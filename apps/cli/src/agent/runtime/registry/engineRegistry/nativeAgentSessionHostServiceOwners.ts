@@ -199,6 +199,7 @@ export function createNativeAgentExecutionRunHostServices(params: Readonly<{
     agentId: string;
     happyHomeDir?: string;
     nativeHome?: AgentExecutionRunHostServicesV1['nativeHome'];
+    readVerifiedWorkflowImage?: Parameters<typeof createAgentInputFilesService>[0]['readVerifiedWorkflowImage'];
     refreshRuntimeAuthViaDaemon?: RuntimeAuthRefreshViaDaemon;
     readResolvedMcpServers?: () => readonly ResolvedSessionMcpServer[];
 }>): AgentExecutionRunHostServicesV1 & Disposable {
@@ -297,6 +298,7 @@ export function createNativeAgentExecutionRunHostServices(params: Readonly<{
             signal: params.signal,
             directory: params.directory,
             assertAvailable: assertActive,
+            readVerifiedWorkflowImage: params.readVerifiedWorkflowImage,
         }),
         ...(authServices ? { auth: Object.freeze({ services: Object.freeze({
             async refreshRuntimeAuth(...args: Parameters<typeof authServices.refreshRuntimeAuth>) {

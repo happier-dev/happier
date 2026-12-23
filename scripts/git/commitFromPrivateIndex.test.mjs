@@ -32,30 +32,31 @@ function fixture(t, { initialBranch } = {}) {
   return { cwd, git, write, messageFile: path.join(cwd, 'message') };
 }
 
-test('a queued launcher still kicks rolling checks after a new input export lands', t => {
+test('a queued launcher still kicks rolling checks after a resource export lands', t => {
   const f = fixture(t);
   f.write('changed', 'after\n');
-  // Simulate an atomic tooling upgrade at the module loader boundary. The
-  // launcher, publication, reconciliation and compiler kick all run for real.
-  const launcher = new URL('./commitFromPrivateIndex.mjs', import.meta.url).href;
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+  const launcher = new URL('./commitFromPrivateIndex.mjs', import.meta.url);
+  const resources = new URL('../../apps/stack/scripts/utils/dev_targets/command_resources.mjs', launcher).href;
+  // Cache the old export surface only inside the launcher, as if it loaded before the update.
+  f.write('stale-resources.mjs', `
+    import assert from 'node:assert/strict';
     import { registerHooks } from 'node:module';
-    const launcher = ${JSON.stringify(launcher)};
-    const inputs = new URL('../workspaces/actionDtoCommitInputs.mjs', launcher).href;
-    const compiler = new URL('../workspaces/commitPackageTypecheck.mjs', launcher).href;
-    let upgraded = false;
-    registerHooks({ load(url, context, next) {
+    const resources = ${JSON.stringify(resources)};
+    const hooks = registerHooks({ load(url, context, next) {
       const file = next(url, context);
-      if (!upgraded) return file;
-      if (url === inputs) return { ...file, source: Buffer.from(file.source).toString() + '\\nexport const newInput = true;' };
-      if (url === compiler) return { ...file, source: Buffer.from(file.source).toString() + "\\nimport { newInput } from './actionDtoCommitInputs.mjs';" };
-      return file;
+      if (url !== resources) return file;
+      return { ...file, source: Buffer.from(file.source).toString().replace(
+        'export function supportsFocusedTestTools', 'function supportsFocusedTestTools',
+      ) };
     } });
-    const { commitFromPrivateIndex } = await import(launcher);
-    upgraded = true;
-    await commitFromPrivateIndex({ paths: ['changed'], messageFile: 'message' });
-  `], { cwd: f.cwd, encoding: 'utf8' });
+    assert.equal('supportsFocusedTestTools' in await import(resources), false);
+    hooks.deregister();
+  `);
+  const result = spawnSync(process.execPath, [
+    '--import', './stale-resources.mjs', fileURLToPath(launcher), '--message-file', 'message', '--', 'changed',
+  ], { cwd: f.cwd, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, f.git('rev-parse', 'HEAD'));
   assert.equal(f.git('show', 'HEAD:changed'), 'after\n');
   assert.match(result.stderr, /rolling HEAD typecheck: no packages/, result.stderr);
 });
@@ -446,7 +447,60 @@ test('waits for an existing index.lock without deleting it', async (t) => {
   assert.equal(f.git('diff', '--cached', '--name-status', '--', 'unrelated'), '');
 });
 
-test('removes its private index scratch on SIGTERM while preserving the foreign lock', { skip: process.platform === 'win32' }, async t => {
+test('normal origin publication reconciles the checkout after ingress scratch disappears while waiting', async t => {
+  const f = fixture(t, { initialBranch: 'v0.3' });
+  const origin = path.join(f.cwd, 'origin.git');
+  f.git('init', '--bare', '-q', origin);
+  f.git('remote', 'add', 'origin', origin);
+  f.git('push', '-q', '--set-upstream', 'origin', 'v0.3');
+  const message = 'fix: publish selected change\n\nSigned-off-by: Fixture Author <fixture@example.invalid>\nLane: FIXTURE-REPLAY\n';
+  f.write('message', message);
+  f.write('changed', 'landed by packet\n');
+  f.write('selected.patch', f.git('diff', '--full-index', '--', 'changed'));
+  f.write('changed', 'base\n');
+  f.write('unrelated', 'foreign stage\n');
+  f.git('add', '--', 'unrelated');
+  const foreignStage = f.git('ls-files', '--stage', '--', 'unrelated');
+  f.write('unrelated', 'foreign checkout\n');
+  const index = path.join(f.cwd, '.git', 'index');
+  const lock = `${index}.lock`;
+  fs.copyFileSync(index, lock);
+
+  const scratch = path.join(f.cwd, 'owned-scratch');
+  fs.mkdirSync(scratch);
+  const child = spawn(process.execPath, [fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)),
+    '--message-file', f.messageFile, '--patch-file', path.join(f.cwd, 'selected.patch')], {
+    cwd: f.cwd, env: { ...process.env, P03_COMMIT_TREE_WORK_DIR: scratch }, stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+  const closed = once(child, 'close');
+  let stderr = '';
+  await Promise.race([
+    new Promise(resolve => child.stderr.on('data', data => {
+      stderr += data;
+      if (stderr.includes('Waiting for shared index lock')) resolve();
+    })),
+    closed.then(() => assert.fail(`commit exited before waiting for the shared index lock: ${stderr}`)),
+  ]);
+  const commit = f.git('rev-parse', 'HEAD').trim();
+  assert.equal(f.git('--git-dir', origin, 'rev-parse', 'refs/heads/v0.3').trim(), commit);
+  assert.equal(f.git('--git-dir', origin, 'show', '-s', '--format=%B', commit).trimEnd(), message.trimEnd());
+  const ingress = fs.readdirSync(scratch, { recursive: true })
+    .filter(name => /^(?:happier-commit|commit-scratch)-[a-zA-Z0-9]{6}$/u.test(path.basename(name)));
+  for (const directory of ingress) fs.rmdirSync(path.join(scratch, directory));
+  fs.renameSync(lock, index);
+
+  const [code] = await closed;
+  assert.equal(code, 0, stderr);
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'changed'), 'utf8'), 'landed by packet\n', stderr);
+  assert.equal(f.git('diff', 'HEAD', '--', 'changed'), '');
+  assert.equal(f.git('ls-files', '--stage', '--', 'unrelated'), foreignStage);
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'unrelated'), 'utf8'), 'foreign checkout\n');
+  assert.deepEqual(ingress, [], 'ingress custody ends before the gate waits');
+  assert.doesNotMatch(stderr, /HSTACK_COMMITTED_CHECKOUT_(?:DRIFT|REPORT_FAILED)/u);
+});
+
+test('retires ingress scratch before a shared index wait and preserves the foreign lock on SIGTERM', { skip: process.platform === 'win32' }, async t => {
   const f = fixture(t);
   const root = path.join(f.cwd, 'owned-scratch');
   fs.mkdirSync(root);
@@ -467,9 +521,7 @@ test('removes its private index scratch on SIGTERM while preserving the foreign 
     })),
     closed.then(() => assert.fail(`commit exited before waiting for the shared index lock: ${stderr}`)),
   ]);
-  const scratch = fs.readdirSync(root, { recursive: true });
-  assert.match(scratch.join('\n'), /(?:happier-commit|commit-scratch)-/u);
-  assert.deepEqual(scratch.filter(name => path.basename(name) === 'index'), [], 'a frozen packet must release its private index before waiting');
+  assert.doesNotMatch(fs.readdirSync(root, { recursive: true }).join('\n'), /(?:happier-commit|commit-scratch)-/u);
   child.kill('SIGTERM');
   const [code, signal] = await closed;
   assert.ok(code === 143 || signal === 'SIGTERM');
@@ -524,6 +576,36 @@ test('dry run validates a candidate without moving HEAD or changing the checkout
   assert.equal(fs.readFileSync(path.join(f.cwd, 'changed'), 'utf8'), 'candidate bytes\n');
 });
 
+test('v0.3 READY rejects each missing commit trailer before checking candidate source', t => {
+  const f = fixture(t, { initialBranch: 'v0.3' });
+  const head = f.git('rev-parse', 'HEAD').trim();
+  const index = f.git('ls-files', '--stage');
+  const dryRun = (option, name) => spawnSync(process.execPath, [
+    fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)),
+    '--message-file', f.messageFile, option, '--', name,
+  ], { cwd: f.cwd, encoding: 'utf8' });
+  f.write('changed', 'candidate bytes\n');
+  f.write('broken.mjs', "import './missing.mjs';\n");
+
+  for (const [option, body, missing] of [
+    ['--dry', 'Lane: READY-FIXTURE\n', /Security-Review:/u],
+    ['--dry', 'Security-Review: none\n', /Lane:/u],
+    ['--dry-run', 'Lane: READY-FIXTURE\nSecurity-Review: \n', /Security-Review:/u],
+  ]) {
+    f.write('message', `fix: selected packet\n\n${body}`);
+    const result = dryRun(option, 'broken.mjs');
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, missing);
+  }
+
+  f.write('message', 'fix: selected packet\n\nLane: READY-FIXTURE\nSecurity-Review: pending\n');
+  const valid = dryRun('--dry-run', 'changed');
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.equal(f.git('show', `${valid.stdout.trim()}:changed`), 'candidate bytes\n');
+  assert.equal(f.git('rev-parse', 'HEAD').trim(), head);
+  assert.equal(f.git('ls-files', '--stage'), index);
+});
+
 test('patches authored before HEAD advanced replay from their explicit base', t => {
   const f = fixture(t);
   f.write('changed', 'foreign beginning\nline 2\nline 3\nline 4\nline 5\noriginal tail\n');
@@ -563,7 +645,7 @@ test('partial patches preserve excluded work and recovery synchronizes without a
   assert.equal(f.git('diff', '--cached', '--name-status', '--', 'changed'), '');
 });
 
-test('reconciles clean replacements and additions while leaving unapplied deletions on disk', async t => {
+test('reconciles clean replacements, additions and deletions from the exact parent', async t => {
   const f = fixture(t);
   f.write('changed', 'selected\n');
   f.write('added', 'new committed file\n');
@@ -583,11 +665,38 @@ test('reconciles clean replacements and additions while leaving unapplied deleti
   assert.equal(f.git('rev-parse', 'HEAD').trim(), commit);
   assert.equal(fs.readFileSync(path.join(f.cwd, 'changed'), 'utf8'), 'selected\n');
   assert.equal(fs.readFileSync(path.join(f.cwd, 'added'), 'utf8'), 'new committed file\n');
-  assert.equal(fs.readFileSync(path.join(f.cwd, 'deleted'), 'utf8'), 'base\n');
-  assert.equal(f.git('diff', 'HEAD', '--', 'changed', 'added'), '');
+  assert.equal(fs.existsSync(path.join(f.cwd, 'deleted')), false);
+  assert.equal(f.git('diff', 'HEAD', '--', 'changed', 'added', 'deleted'), '');
 });
 
-test('merges landed hunks with foreign disk and staging hunks on the same path', async t => {
+test('private DBW patches refresh parent exports, telemetry and typed causes alongside a disjoint draft', async t => {
+  const f = fixture(t);
+  const files = {
+    'deploymentReadAdmissionV1.ts': 'export const isEnvironmentIssuesReadAdmissionV1 = true;\n',
+    'export.ts': 'export const collectorKeyPins = [];\n',
+    'connection.ts': 'export const failureCause = { nativeErrorCode: 42 };\n',
+  };
+  const draft = 'parallel.ts';
+  const base = 'export const previous = true;\n' + '\n'.repeat(8) + '// existing\n';
+  for (const name of [...Object.keys(files), draft]) f.write(name, base);
+  f.git('add', '--', ...Object.keys(files), draft);
+  f.git('commit', '-qm', 'test: shared declarations');
+  for (const [name, text] of Object.entries(files)) f.write(name, text + base);
+  f.write(draft, files['connection.ts'] + base);
+  f.write('dbw.patch', f.git('diff', '--full-index'));
+  for (const name of Object.keys(files)) f.write(name, base);
+  const foreign = base + '// another lane\n';
+  f.write(draft, foreign);
+  f.write('message', 'fix: DBW declarations\n\nLane: FIXTURE-REPLAY\n');
+  const log = t.mock.method(console, 'error');
+  const commit = await commitFromPrivateIndex({ ...f, patchFile: path.join(f.cwd, 'dbw.patch') });
+  assert.equal(f.git('diff', commit, '--', ...Object.keys(files)), '');
+  assert.equal(fs.readFileSync(path.join(f.cwd, draft), 'utf8'), files['connection.ts'] + foreign);
+  const output = log.mock.calls.map(call => String(call.arguments[0]));
+  assert.ok(!output.some(line => line.startsWith('WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ')));
+});
+
+test('leaves foreign disk and staging hunks untouched even when a patch could merge', async t => {
   const f = fixture(t);
   const body = 'a\nb\nc\nd\ne\nf\ng\nh\n';
   f.write('changed', 'base\n' + body + 'tail\n');
@@ -603,15 +712,27 @@ test('merges landed hunks with foreign disk and staging hunks on the same path',
 
   const commit = await commitFromPrivateIndex({ ...f, patchFile });
   assert.equal(f.git('show', commit + ':changed'), 'selected\n' + body + 'tail\n');
-  assert.equal(fs.readFileSync(path.join(f.cwd, 'changed'), 'utf8'), 'selected\n' + body + 'foreign disk\n');
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'changed'), 'utf8'), 'base\n' + body + 'foreign disk\n');
   assert.equal(f.git('ls-files', '--stage', '-z', '--', 'changed'), staged);
 });
 
-function checkoutDrift(stderr) {
+function checkoutDrifts(stderr) {
   const prefix = 'WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ';
-  const diagnostic = stderr.split('\n').find(line => line.startsWith(prefix));
-  assert.ok(diagnostic, stderr);
-  return JSON.parse(diagnostic.slice(prefix.length));
+  const records = stderr.split('\n').filter(line => line.startsWith(prefix));
+  assert.ok(records.length, stderr);
+  return records.map(line => JSON.parse(line.slice(prefix.length)));
+}
+
+function checkoutDrift(stderr) {
+  return checkoutDrifts(stderr)[0];
+}
+
+function checkoutDisposition(output) {
+  const prefix = 'HAPPIER_COMMIT_PUBLICATION_SEGMENT\t';
+  const records = output.filter(line => line.startsWith(prefix)).map(line => JSON.parse(line.slice(prefix.length)));
+  const dispositions = records.filter(record => record.segment === 'checkout-reconciliation');
+  assert.equal(dispositions.length, 1, output.join('\n'));
+  return dispositions[0];
 }
 
 test('published Action help reaches a checkout with a different command draft and holds a competing edit', async t => {
@@ -688,9 +809,10 @@ test('held daemon database changes reach the landing lane without replacing loca
   assert.equal(fs.readFileSync(path.join(f.cwd, root, 'stale.json'), 'utf8'), asset('local', old));
   assert.equal(f.git('show', ':' + root + '/stale.json'), asset('published', next));
   const board = fs.readFileSync(boardPath, 'utf8');
-  assert.deepEqual(readBoardHeadings(board).map(h => [h.kind, ...h.entries.map(e => e.base)]), [['ASK', 'FIXTURE-REPLAY']]);
-  assert.ok(board.includes(root + '/stale.json'));
-  assert.doesNotMatch(board, /(?:current|unrelated)\.json/);
+  assert.equal(board, '# Board\n');
+  const notice = result.stderr.split('\n').find(line => line.includes('FIXTURE-REPLAY'));
+  assert.ok(notice?.includes(root + '/stale.json'), result.stderr);
+  assert.doesNotMatch(notice, /(?:current|unrelated)\.json/);
 });
 
 test('reconciliation holds a whole file when the checkout inserted its new block elsewhere', t => {
@@ -721,13 +843,13 @@ test('reconciliation holds a whole file when the checkout inserted its new block
   assert.equal(fs.readFileSync(path.join(f.cwd, 'later'), 'utf8'), later);
   assert.equal(fs.readFileSync(path.join(f.cwd, 'earlier'), 'utf8'), earlier);
   assert.equal(f.git('show', ':later'), 'foreign staging\n');
-  const records = fs.readFileSync(path.join(f.cwd, '.git/checkout-drift.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const records = checkoutDrifts(child.stderr);
   assert.deepEqual(records.map(row => [row.path, row.reason]), [['earlier', 'unproven-preimage'], ['later', 'unproven-preimage']]);
   const board = fs.readFileSync(boardPath, 'utf8');
-  const headings = readBoardHeadings(board);
-  assert.deepEqual(headings.map(h => [h.kind, ...h.entries.map(entry => entry.base)]), [['ASK', 'FIXTURE-REPLAY']]);
-  assert.match(board, /"earlier"/);
-  assert.match(board, /"later"/);
+  assert.equal(board, '# Board\n');
+  const notice = child.stderr.split('\n').find(line => line.includes('FIXTURE-REPLAY'));
+  assert.match(notice, /"earlier"/);
+  assert.match(notice, /"later"/);
 });
 
 test('reconciliation still merges disjoint edits sharing punctuation, prior text, partial blocks or replacement lines', t => {
@@ -1050,6 +1172,8 @@ export const actions = ${JSON.stringify(actions)};
 
 function approvalProjection(t) {
   const f = fixture(t, { initialBranch: 'v0.3' });
+  fs.mkdirSync(path.join(f.cwd, path.dirname(BOARD_PATH)), { recursive: true });
+  f.write(BOARD_PATH, '# Board\n');
   f.write('message', 'fix: publish approval schema\n\nLane: FIXTURE-REPLAY\n');
   const source = 'packages/protocol/src/approvals/fixture.ts';
   const projection = 'packages/plugin-sdk/src/actions/dtos/approvalsActionDtos.generated.ts';
@@ -1169,11 +1293,17 @@ test('an SDK projection blocked at apply reports the missing new shard, not its 
   fs.mkdirSync(path.join(f.cwd, added));
   f.write(added + '/occupant', 'keep\n');
 
-  await reconcileExactTreeCheckout({ repo: f.cwd, commit: f.git('rev-parse', 'HEAD').trim() });
+  const log = t.mock.method(console, 'error');
+  const commit = f.git('rev-parse', 'HEAD').trim();
+  await reconcileExactTreeCheckout({ repo: f.cwd, commit });
 
   const board = fs.readFileSync(path.join(f.cwd, BOARD_PATH), 'utf8');
   assert.ok(board.includes(added), board);
   assert.ok(!board.includes(map), board);
+  const disposition = checkoutDisposition(log.mock.calls.map(call => String(call.arguments[0])));
+  assert.equal(disposition.commit, commit);
+  assert.equal(disposition.verdict, 'landed-with-checkout-holds');
+  assert.deepEqual(disposition.paths.map(item => item.path).sort(), [added, map].sort());
   assert.equal(fs.readFileSync(path.join(f.cwd, map), 'utf8'), 'export {};\n');
   assert.equal(fs.readFileSync(path.join(f.cwd, added, 'occupant'), 'utf8'), 'keep\n');
 });
@@ -1405,20 +1535,17 @@ test('logs benign unproven-deletion and unproven-preimage overlap locally withou
   assert.equal(checkoutDrift(deletionRun.stderr).reason, 'unproven-deletion');
   assert.equal(fs.readFileSync(boardPath, 'utf8'), initialBoard, 'unproven-deletion must not spam BOARD.md URGENT');
 
-  const ledgerPath = path.join(f.cwd, '.git', 'checkout-drift.jsonl');
-  assert.equal(fs.existsSync(ledgerPath), true, 'benign overlap must be logged to local checkout-drift.jsonl');
-  const records = fs.readFileSync(ledgerPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(records.map(r => r.reason), ['unproven-preimage', 'unproven-deletion']);
+  assert.equal(fs.existsSync(path.join(f.cwd, '.git', 'checkout-drift.jsonl')), false);
 });
 
 for (const lane of ['FIXTURE-REPLAY', undefined]) {
-  test(`mixed patch holds preserve disk and staging and ${lane ? 'batch one ASK to the landing lane' : 'stay local without a lane'}`, async t => {
+  test(`mixed patches advance exact preimages and report held paths ${lane ? 'with a lane' : 'without a lane'}`, async t => {
     const f = fixture(t);
     const boardPath = path.join(f.cwd, BOARD_PATH);
     fs.mkdirSync(path.dirname(boardPath), { recursive: true });
     fs.writeFileSync(boardPath, '# Board\n');
     if (lane) f.write('message', `fix: selected packet\n\nLane: ${lane}\n`);
-    const names = ['first', 'second', 'dirty', 'staged', 'converted', 'removal', 'competing'];
+    const names = ['first', 'second', 'dirty', 'staged', 'converted', 'removal', 'competing', 'disjoint'];
     const parent = 'previous\nkeep\nforeign\nend\n';
     f.write('.gitattributes', 'converted text eol=lf\n');
     for (const name of names) f.write(name, parent);
@@ -1426,27 +1553,41 @@ for (const lane of ['FIXTURE-REPLAY', undefined]) {
     f.git('commit', '-qm', 'test: include foreign work');
     for (const name of names) f.write(name, name === 'removal' ? 'previous\nkeep\nend\n' : 'updated\nkeep\nend\n');
     f.write('competing', 'updated\nkeep\nforeign\nend\n');
+    f.write('disjoint', 'updated\nkeep\nforeign\nend\n');
     f.write('mixed.patch', f.git('diff', '--full-index', '--', ...names));
     f.write('staged', 'foreign staging\n');
     f.git('add', '--', 'staged');
     const disk = { competing: 'draft\nkeep\nforeign\nend\n', dirty: parent + 'extra\n', converted: parent.replaceAll('\n', '\r\n') };
+    disk.disjoint = parent + 'unpublished\n';
     for (const name of names) f.write(name, disk[name] ?? parent);
-    await commitFromPrivateIndex({ ...f, patchFile: path.join(f.cwd, 'mixed.patch') });
-    for (const name of names) assert.equal(fs.readFileSync(path.join(f.cwd, name), 'utf8'), disk[name] ?? parent);
+    const log = t.mock.method(console, 'error');
+    const commit = await commitFromPrivateIndex({ ...f, patchFile: path.join(f.cwd, 'mixed.patch') });
+    const output = log.mock.calls.map(call => String(call.arguments[0]));
+    assert.equal(f.git('rev-parse', 'HEAD').trim(), commit);
+    const advanced = ['first', 'second', 'removal'];
+    for (const name of advanced) assert.equal(fs.readFileSync(path.join(f.cwd, name), 'utf8'), f.git('show', commit + ':' + name), name);
+    assert.equal(fs.readFileSync(path.join(f.cwd, 'disjoint'), 'utf8'), 'updated\nkeep\nforeign\nend\nunpublished\n');
+    const held = names.filter(name => !advanced.includes(name) && name !== 'disjoint');
+    for (const name of held) assert.equal(fs.readFileSync(path.join(f.cwd, name), 'utf8'), disk[name] ?? parent, name);
     assert.equal(f.git('show', ':staged'), 'foreign staging\n');
-    const records = fs.readFileSync(path.join(f.cwd, '.git/checkout-drift.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    assert.deepEqual(records.filter(row => row.reason === 'unproven-deletion').map(row => row.path).sort(), names.filter(name => name !== 'competing').sort());
+    const records = checkoutDrifts(output.join('\n'));
+    assert.deepEqual(records.map(row => row.path).sort(), held.sort());
+    const disposition = checkoutDisposition(output);
+    assert.equal(disposition.commit, commit);
+    assert.equal(disposition.verdict, 'landed-with-checkout-holds');
+    assert.deepEqual(disposition.paths.map(item => item.path).sort(), held);
     const board = fs.readFileSync(boardPath, 'utf8');
-    const headings = readBoardHeadings(board);
-    assert.equal(headings.length, lane ? 1 : 0);
     if (lane) {
-      assert.equal(headings[0].kind, 'ASK');
-      assert.deepEqual(headings[0].entries.map(entry => entry.base), [lane]);
-      assert.match(board, /"first"/);
-      assert.match(board, /"second"/);
-      assert.match(board, /"dirty"/);
-      assert.match(board, /"competing"/);
-      assert.doesNotMatch(board, /"(?:staged|converted|removal)"/);
+      assert.ok(board.includes(lane) && board.includes('"competing"'), board);
+      assert.ok(!board.includes('"disjoint"'), board);
+    } else assert.equal(board, '# Board\n');
+    const notices = output.filter(line => line.startsWith('WARNING HSTACK_COMMITTED_CHECKOUT_REVIEW '));
+    assert.equal(notices.length, lane ? 1 : 0);
+    if (lane) {
+      const notice = notices[0];
+      assert.ok(notice.includes(lane));
+      for (const name of held) assert.ok(notice.includes(JSON.stringify(name)), notice);
+      assert.doesNotMatch(notice, /"(?:first|second|removal)"/);
     }
   });
 }
@@ -1470,7 +1611,7 @@ test('still emits BOARD.md URGENT for genuine missing additions while excluding 
   git('read-tree', 'HEAD');
   git('add', '-A', '--', 'brand-new-addition.txt', 'deleted', 'changed');
   f.write('mixed.patch', git('diff', '--cached', '--binary', '--full-index'));
-  f.write('changed', 'previous\nkeep\nforeign\nend\n');
+  f.write('changed', 'previous\nkeep\nforeign\nend\nforeign follow-up\n');
   f.write('deleted', 'base\n');
   fs.unlinkSync(path.join(f.cwd, 'brand-new-addition.txt'));
   fs.mkdirSync(path.join(f.cwd, 'brand-new-addition.txt'));

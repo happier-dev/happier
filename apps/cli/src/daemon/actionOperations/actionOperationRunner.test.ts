@@ -1425,6 +1425,31 @@ describe('action operation canonical execution observer', () => {
     expect(projectActionOperationSnapshotForV1Reader(store.get(scope, 'refused-creation')!)).not.toHaveProperty('result');
   });
 
+  it('replays a prepared Start with omitted approval options and keeps an explicit clear distinct', async () => {
+    const store = createActionOperationStore();
+    const spec = getActionSpec('session.spawn_new');
+    const runner = createActionOperationRunner({ store, generateOperationId: () => 'prepared-start',
+      resolveAction: () => ({ actionId: spec.id, title: spec.title, operation: spec.operation }) });
+    const result = completeSpawnActionResult({ type: 'error', code: 'permission_denied', retryable: false });
+    const execute = vi.fn(async () => result);
+    const input = {
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+      executionTarget: { serverId: 'home', machineId: scope.machineId },
+      directory: { kind: 'path', path: '/workspace' },
+      creationKey: 'prepared-start',
+    };
+    const request = { actionId: spec.id, scope, requestId: 'prepared-start', execute };
+
+    await expect(runner.observe({ ...request, input: { ...input, approvalProfileId: undefined, capabilitySelection: undefined } }))
+      .resolves.toEqual(result);
+    await expect(runner.observe({ ...request, input })).resolves.toEqual(result);
+    await expect(runner.observe({ ...request, input: { ...input, approvalProfileId: null } })).resolves.toMatchObject({
+      ok: false, errorCode: 'action_request_input_conflict',
+    });
+    expect(store.get(scope, 'prepared-start')?.state).toBe('failed');
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
   it('joins an in-flight exact replay and rejects the same request identity with different input', async () => {
     const store = createActionOperationStore();
     const runner = createActionOperationRunner({

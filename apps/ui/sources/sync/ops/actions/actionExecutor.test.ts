@@ -37,7 +37,7 @@ describe('createActionExecutor', () => {
         }));
         const execute = () => executor.execute('review.start', {
             scope: 'repository',
-            sessionId: 'session-1', engineIds: ['codex'], instructions: 'Review this task.',
+            sessionId: 'session-1', reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review this task.',
         }, { surface: 'voice', authority: 'present_user', actionCaller: { kind: 'host' } });
 
         await expect(execute()).resolves.toMatchObject({

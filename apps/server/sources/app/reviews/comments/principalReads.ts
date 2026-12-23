@@ -1,13 +1,19 @@
 import { db } from "@/storage/db";
 import { workflowRunIdentityWhere } from "@/app/workflows/workflowRunService";
 import { readCurrentCommittedSessionInputMachineTargetInTx } from "@/app/session/messages/sessionInputAdmission";
+import { resolveSessionAccessForOperation, type SessionCapability } from "@/app/session/access/sessionAccess";
+import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { resolveReviewAccessInTx } from "../reviewAccess";
+import { readReviewCommentReviewIds } from "./store";
 
 /** Reuse read facts within one HTTP request; proof and item admission stay with the route. */
-function reuseRequestRead<Args extends unknown[], Result>(read: (...args: Args) => Promise<Result>) {
+function reuseRequestRead<Args extends unknown[], Result>(
+    read: (...args: Args) => Promise<Result>,
+    keyOf: (...args: Args) => string = (...args) => JSON.stringify(args),
+) {
     const pending = new Map<string, Promise<Result>>();
     return (...args: Args): Promise<Result> => {
-        const key = JSON.stringify(args);
+        const key = keyOf(...args);
         let result = pending.get(key);
         if (!result) {
             result = read(...args);
@@ -18,6 +24,7 @@ function reuseRequestRead<Args extends unknown[], Result>(read: (...args: Args) 
 }
 
 export function createReviewCommentPrincipalReads() {
+    const commentReviewIdPending = new Map<string, Promise<string | null | undefined>>();
     return {
         account: reuseRequestRead(async (accountId: string) => db.account.findUnique({
             where: { id: accountId },
@@ -43,6 +50,35 @@ export function createReviewCommentPrincipalReads() {
             where: { id: invocationId, runId }, select: { parentRecordId: true, memberOrdinal: true, attempt: true, lifecycle: true },
         })),
         reviewAccess: reuseRequestRead(async (actorAccountId: string, reviewId: string) => resolveReviewAccessInTx(db, { actorAccountId, reviewId })),
+        sessionAccess: reuseRequestRead(
+            async (
+                accountId: string,
+                sessionId: string,
+                capability: SessionCapability,
+                authentication: SessionAccessAuthentication,
+            ) => resolveSessionAccessForOperation(db, { accountId, sessionId, capability, authentication }),
+            (accountId, sessionId, capability, authentication) => {
+                const { env: _env, ...authIdentity } = authentication;
+                return JSON.stringify([accountId, sessionId, capability, authIdentity]);
+            },
+        ),
+        commentReviewIds: async (commentIds: readonly string[]): Promise<ReadonlyMap<string, string | null>> => {
+            if (commentIds.length === 0) return new Map();
+            const uniqueIds = [...new Set(commentIds)];
+            const missingIds = uniqueIds.filter(id => !commentReviewIdPending.has(id));
+            if (missingIds.length > 0) {
+                const batch = readReviewCommentReviewIds(missingIds);
+                for (const id of missingIds) {
+                    commentReviewIdPending.set(id, batch.then(rows => (rows.has(id) ? rows.get(id)! : undefined)));
+                }
+            }
+            const result = new Map<string, string | null>();
+            const entries = await Promise.all(uniqueIds.map(async id => [id, await commentReviewIdPending.get(id)!] as const));
+            for (const [id, reviewId] of entries) {
+                if (reviewId !== undefined) result.set(id, reviewId);
+            }
+            return result;
+        },
     };
 }
 

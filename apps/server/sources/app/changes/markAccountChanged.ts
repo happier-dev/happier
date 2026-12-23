@@ -8,7 +8,7 @@ import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1,
     TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, readTeamChangeHintV1, readTeamChangeTargetsV1, readDeploymentSavedCheckChangeTargetsV1,
     homeGovernanceFacetAffectsSessionVisibilityV1, readHomeGovernanceChangeHintV1, readAccountSettingsVersionChangeV1, readArtifactKindsV1, readArtifactKindsChangeHintV1, readWorkflowRunChangeHintV1, sessionChangeAffectsTeamSharedResourcesV1, type ChangeKind } from '@happier-dev/protocol/changes';
-import { PluginDomainChangeHintSchema, buildPluginDomainAccountChangeEntityId, type PluginDomainChangeHint } from '@happier-dev/protocol/changes/pluginDomain';
+import { PluginDomainAvailabilityChangeHintSchema, PluginDomainChangeHintSchema, buildPluginDomainAccountChangeEntityId, type PluginDomainChangeHint } from '@happier-dev/protocol/changes/pluginDomain';
 import { mergeReviewCommentChangesHintV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { DISCUSSION_CHANGE_HINT_V1, readDiscussionChangeHintV1, type DiscussionChangeHintV1 } from '@happier-dev/protocol/discussions';
 import { readManagedMachineInventoryChangeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -52,7 +52,7 @@ interface AccountChangeWake {
     rows?: Map<string, AccountChangeRowFacts>;
 }
 
-type PlainBatchChangeKind = "account" | "automation";
+type PlainBatchChangeKind = "account" | "automation" | "pluginDomain";
 
 interface PlainBatchChangeRequest {
     accountId: string;
@@ -161,6 +161,19 @@ export async function flushAccountChangesInTx(tx: Tx): Promise<void> {
     state.phase = 'projecting';
     for (const project of state.projections) await project(tx);
     state.phase = 'complete';
+}
+
+/**
+ * Take the terminal publication locks on the audience declared so far, before
+ * domain work. For a writer that must exclude NO KEY UPDATE holders before its
+ * authority reads but after its resource lock: holding them while waiting for
+ * that resource would cycle with writers that take them under it at terminal
+ * publication. Terminal publication still locks the complete final audience.
+ */
+export async function acquireDeclaredAccountChangePublicationLocksInTx(tx: Tx): Promise<void> {
+    const state = publicationPhase(tx);
+    if (state.phase !== 'domain') throw new Error('Account publication locks must be taken early during domain work');
+    await acquireAccountSessionOwnerMetadataPublicationFencesInTx(tx, [...state.accountIds]);
 }
 
 async function coalesceDiscussionChangeHintInTx(
@@ -447,7 +460,7 @@ export async function acquireAccountChangePublicationLocksInTx(
     tx: Tx,
     recipientAccountIds: readonly string[],
     options?: Readonly<{ includeSingleAccount?: boolean; intent?: AccountAdmissionIntent;
-        sqliteWriterAlreadyHeld?: true; serializingAccountIds?: ReadonlySet<string> }>,
+        sqliteWriterAlreadyHeld?: true; serializingAccountIds?: ReadonlySet<string>; replayWhenBusy?: true }>,
 ): Promise<void> {
     const accountIds = [...new Set(recipientAccountIds)].sort();
     if (accountIds.length === 0) return;
@@ -459,7 +472,7 @@ export async function acquireAccountChangePublicationLocksInTx(
     recordPublicationAudience(state, accountIds);
     if (options?.sqliteWriterAlreadyHeld && getDbProviderFromEnv(process.env, 'postgres') === 'sqlite') return;
     await acquireAccountSessionOwnerMetadataFencesInTx(
-        tx, accountIds, options?.intent ?? 'content', undefined, options?.serializingAccountIds,
+        tx, accountIds, options?.intent ?? 'content', undefined, options?.serializingAccountIds, options?.replayWhenBusy,
     );
 }
 
@@ -562,6 +575,54 @@ export interface MarkAccountChangeBatchEntry {
     readonly wakeEntityIdForAccount?: (accountId: string) => string | undefined;
 }
 
+async function allocateSqliteAccountChangeCursors(
+    tx: Tx,
+    accountIds: readonly string[],
+    counts: ReadonlyMap<string, number>,
+    changedAt: Date,
+    operation: "markAccountChangesBatch" | "markAccountsChanged",
+    touchUpdatedAtByAccountId?: ReadonlySet<string>,
+): Promise<Map<string, number>> {
+    const nextCursorByAccountId = new Map<string, number>();
+    // Two CASE binds and one WHERE bind per Account, plus a possible per-Account updatedAt predicate.
+    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: touchUpdatedAtByAccountId ? 4 : 3, fixedBindings: 1 })) {
+        const touchIds = touchUpdatedAtByAccountId ? ids.filter(id => touchUpdatedAtByAccountId.has(id)) : ids;
+        const updatedAtSql = touchIds.length === 0
+            ? ""
+            : touchIds.length === ids.length
+                ? `, "updatedAt" = ?`
+                : `, "updatedAt" = CASE WHEN "id" IN (${touchIds.map(() => "?").join(", ")}) THEN ? ELSE "updatedAt" END`;
+        const updatedAtBindings = touchIds.length === 0
+            ? []
+            : touchIds.length === ids.length
+                ? [changedAt]
+                : [...touchIds, changedAt];
+        const cursorRows = ids.length === 1
+            ? await tx.$queryRawUnsafe<Array<{ id: string; seq: number | bigint }>>(
+                `UPDATE "Account" SET "seq" = "seq" + ?${updatedAtSql} WHERE "id" = ? RETURNING "id", "seq"`,
+                counts.get(ids[0]!)!, ...updatedAtBindings, ids[0]!,
+            )
+            : await tx.$queryRawUnsafe<Array<{ id: string; seq: number | bigint }>>(
+                `UPDATE "Account" SET "seq" = "seq" + CASE "id"
+                    ${ids.map(() => "WHEN ? THEN ?").join(" ")} END${updatedAtSql}
+                    WHERE "id" IN (${ids.map(() => "?").join(", ")})
+                    RETURNING "id", "seq"`,
+                ...ids.flatMap(accountId => [accountId, counts.get(accountId)!]), ...updatedAtBindings, ...ids,
+            );
+        if (cursorRows.length !== ids.length) {
+            throw new Error(`${operation}: every Account recipient must exist`);
+        }
+        for (const row of cursorRows) {
+            const seq = Number(row.seq);
+            if (!Number.isFinite(seq)) {
+                throw new Error(`${operation}: failed to read every Account cursor`);
+            }
+            nextCursorByAccountId.set(row.id, seq - counts.get(row.id)!);
+        }
+    }
+    return nextCursorByAccountId;
+}
+
 async function publishPlainChangesBatch(
     transaction: Tx,
     deduped: Map<string, PlainBatchChangeRequest>,
@@ -615,7 +676,8 @@ async function publishPlainChangesBatch(
         if (rows.length !== requests.length) {
             throw new Error("markAccountChangesBatch: every Account recipient must exist");
         }
-        for (const row of rows) {
+        const orderedRows = [...rows].sort((a, b) => Number(a.cursor) - Number(b.cursor));
+        for (const row of orderedRows) {
             const cursor = Number(row.cursor);
             if (!Number.isFinite(cursor)) throw new Error("markAccountChangesBatch: failed to read every Account cursor");
             const req = deduped.get(`${row.accountId}\0${row.kind}\0${row.entityId}`);
@@ -629,24 +691,35 @@ async function publishPlainChangesBatch(
         }
         return;
     }
-    const nextCursorByAccountId = new Map<string, number>();
-    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 3, fixedBindings: 1 })) {
-        const updated = await transaction.$executeRawUnsafe(
-            `UPDATE \`Account\` SET \`seq\` = \`seq\` + CASE \`id\`
-                ${ids.map(() => "WHEN ? THEN ?").join(" ")} END, \`updatedAt\` = ?
-                WHERE \`id\` IN (${ids.map(() => "?").join(", ")})`,
-            ...ids.flatMap(accountId => [accountId, counts.get(accountId)!]), changedAt, ...ids,
+    let nextCursorByAccountId: Map<string, number>;
+    if (dialect === "sqlite" && typeof transaction.$queryRawUnsafe === "function") {
+        const touchUpdatedAtByAccountId = new Set<string>();
+        for (const req of requests) {
+            if (req.kind === "account") touchUpdatedAtByAccountId.add(req.accountId);
+        }
+        nextCursorByAccountId = await allocateSqliteAccountChangeCursors(
+            transaction, accountIds, counts, changedAt, "markAccountChangesBatch", touchUpdatedAtByAccountId,
         );
-        if (updated !== ids.length) {
-            throw new Error("markAccountChangesBatch: every Account recipient must exist");
+    } else {
+        nextCursorByAccountId = new Map();
+        for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 3, fixedBindings: 1 })) {
+            const updated = await transaction.$executeRawUnsafe(
+                `UPDATE \`Account\` SET \`seq\` = \`seq\` + CASE \`id\`
+                    ${ids.map(() => "WHEN ? THEN ?").join(" ")} END, \`updatedAt\` = ?
+                    WHERE \`id\` IN (${ids.map(() => "?").join(", ")})`,
+                ...ids.flatMap(accountId => [accountId, counts.get(accountId)!]), changedAt, ...ids,
+            );
+            if (updated !== ids.length) {
+                throw new Error("markAccountChangesBatch: every Account recipient must exist");
+            }
+            const cursorRows = await transaction.account.findMany({
+                where: { id: { in: [...ids] } }, select: { id: true, seq: true },
+            });
+            if (cursorRows.length !== ids.length) {
+                throw new Error("markAccountChangesBatch: failed to read every Account cursor");
+            }
+            for (const row of cursorRows) nextCursorByAccountId.set(row.id, row.seq - counts.get(row.id)!);
         }
-        const cursorRows = await transaction.account.findMany({
-            where: { id: { in: [...ids] } }, select: { id: true, seq: true },
-        });
-        if (cursorRows.length !== ids.length) {
-            throw new Error("markAccountChangesBatch: failed to read every Account cursor");
-        }
-        for (const row of cursorRows) nextCursorByAccountId.set(row.id, row.seq - counts.get(row.id)!);
     }
     const identities = requests.map(({ accountId, kind, entityId }) => ({ accountId, kind, entityId }));
     for (const chunk of portableQueryChunks({ values: identities, bindingsPerValue: 3, fixedBindings: 1 })) {
@@ -764,7 +837,7 @@ type SessionProjectionPublication = Readonly<{
     rowWrittenInTx?: true;
 }>;
 
-type ProjectionChangeKind = "account" | "savedSecretResource" | "session" | "machine" | "artifact" | "automation"
+type ProjectionChangeKind = "account" | "savedSecretResource" | "session" | "share" | "machine" | "artifact" | "automation"
     | typeof MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1;
 
 /** Set-oriented projection publication with optional shared or per-Account Session facts. */
@@ -870,7 +943,7 @@ async function publishAccountProjectionChanges(
                 SELECT "accountId", count(*)::int AS total FROM requested GROUP BY "accountId"
             ), next AS (
                 UPDATE "Account" SET "seq" = "seq" + totals.total,
-                    "updatedAt" = CASE WHEN $2 IN ('session', 'machine', 'artifact', 'automation') THEN "updatedAt" ELSE $3 END
+                    "updatedAt" = CASE WHEN $2 IN ('session', 'share', 'machine', 'artifact', 'automation') THEN "updatedAt" ELSE $3 END
                 FROM totals WHERE "Account"."id" = totals."accountId"
                 RETURNING "Account"."id", "Account"."seq"
             ), artifact_rows AS (
@@ -889,7 +962,7 @@ async function publishAccountProjectionChanges(
                     WHEN $5::boolean THEN jsonb_set($4::jsonb, '{homeGovernance,sessionVisibilityChangedAtCursor}',
                         to_jsonb(next."seq" - totals.total + row_number() OVER (PARTITION BY next."id" ORDER BY requested."entityId")))
                     ELSE $4::jsonb END,
-                CASE WHEN $2 = 'session' AND EXISTS (
+                CASE WHEN $2 IN ('session', 'share') AND EXISTS (
                     SELECT 1 FROM "Session" WHERE "id" = requested."entityId"
                 ) THEN requested."entityId" ELSE NULL END,
                 CASE WHEN $2 = 'machine' AND EXISTS (
@@ -953,32 +1026,38 @@ async function publishAccountProjectionChanges(
         return cursors;
     }
 
-    const nextCursorByAccountId = new Map<string, number>();
-    // Two CASE bindings and one WHERE binding per Account. Each Account's
-    // complete cursor range belongs to exactly one statement and transaction.
-    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 3, fixedBindings: 1 })) {
-        const updated = await tx.$executeRawUnsafe(
-            `UPDATE \`Account\` SET \`seq\` = \`seq\` + CASE \`id\`
-                ${ids.map(() => "WHEN ? THEN ?").join(" ")} END, \`updatedAt\` = ?
-                WHERE \`id\` IN (${ids.map(() => "?").join(", ")})`,
-            ...ids.flatMap(accountId => [accountId, counts.get(accountId)!]), changedAt, ...ids,
-        );
-        if (updated !== ids.length) {
-            throw new Error("markAccountsChanged: every Account recipient must exist");
+    let nextCursorByAccountId: Map<string, number>;
+    if (dialect === "sqlite" && typeof tx.$queryRawUnsafe === "function") {
+        nextCursorByAccountId = await allocateSqliteAccountChangeCursors(tx, accountIds, counts, changedAt, "markAccountsChanged");
+    } else {
+        nextCursorByAccountId = new Map();
+        // Two CASE bindings and one WHERE binding per Account. Each Account's
+        // complete cursor range belongs to exactly one statement and transaction.
+        for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 3, fixedBindings: 1 })) {
+            const updated = await tx.$executeRawUnsafe(
+                `UPDATE \`Account\` SET \`seq\` = \`seq\` + CASE \`id\`
+                    ${ids.map(() => "WHEN ? THEN ?").join(" ")} END, \`updatedAt\` = ?
+                    WHERE \`id\` IN (${ids.map(() => "?").join(", ")})`,
+                ...ids.flatMap(accountId => [accountId, counts.get(accountId)!]), changedAt, ...ids,
+            );
+            if (updated !== ids.length) {
+                throw new Error("markAccountsChanged: every Account recipient must exist");
+            }
+            const cursorRows = await tx.account.findMany({
+                where: { id: { in: [...ids] } }, select: { id: true, seq: true },
+            });
+            if (cursorRows.length !== ids.length) {
+                throw new Error("markAccountsChanged: failed to read every Account cursor");
+            }
+            for (const row of cursorRows) nextCursorByAccountId.set(row.id, row.seq - counts.get(row.id)!);
         }
-        const cursorRows = await tx.account.findMany({
-            where: { id: { in: [...ids] } }, select: { id: true, seq: true },
-        });
-        if (cursorRows.length !== ids.length) {
-            throw new Error("markAccountsChanged: failed to read every Account cursor");
-        }
-        for (const row of cursorRows) nextCursorByAccountId.set(row.id, row.seq - counts.get(row.id)!);
     }
 
     // SQLite supports as few as 999 bound variables. Each identity uses three, and Prisma binds OFFSET.
     const identities = requests.map(({ accountId, entityId }) => ({ accountId, kind, entityId }));
     const identityChunks = portableQueryChunks({ values: identities, bindingsPerValue: 3, fixedBindings: 1 });
     const workflowRunHint = kind === "account" ? readWorkflowRunChangeHintV1(hint) : null;
+    const upsertSqliteWorkflowRows = dialect === "sqlite" && workflowRunHint !== null;
     const retainedByIdentity = new Map<string, Pick<AccountChange, "hint" | "cursor">>();
     for (const identities of identityChunks) {
         if (kind === "artifact" || kind === "session" || (kind === "machine" && hint === undefined)
@@ -989,13 +1068,13 @@ async function publishAccountProjectionChanges(
             });
             for (const row of retained) retainedByIdentity.set(JSON.stringify([row.accountId, row.entityId]), row);
         }
-        await tx.accountChange.deleteMany({ where: { OR: [...identities] } });
+        if (!upsertSqliteWorkflowRows) await tx.accountChange.deleteMany({ where: { OR: [...identities] } });
     }
     const retainedSessionIds = new Set<string>();
     const retainedMachineIds = new Set<string>();
     const storedArtifactKinds = kind === 'artifact' ? new Map<string, string | null>() : undefined;
     for (const ids of portableQueryChunks({ values: [...recipientsByEntity.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
-        if (kind === "session" && !sessionPublication?.rowWrittenInTx) {
+        if ((kind === "session" || kind === "share") && !sessionPublication?.rowWrittenInTx) {
             for (const row of await tx.session.findMany({ where: { id: { in: [...ids] } }, select: { id: true } })) {
                 retainedSessionIds.add(row.id);
             }
@@ -1025,7 +1104,7 @@ async function publishAccountProjectionChanges(
             : workflowRunHint === null ? hint : { workflowRun: { ...workflowRunHint, previousCursor: retained?.cursor ?? null } };
         return { accountId, kind, entityId, cursor, changedAt,
             hint: changeHint,
-            ...(kind === "session" ? { sessionId: sessionPublication?.rowWrittenInTx || retainedSessionIds.has(entityId) ? entityId : null } : {}),
+            ...(kind === "session" || kind === "share" ? { sessionId: sessionPublication?.rowWrittenInTx || retainedSessionIds.has(entityId) ? entityId : null } : {}),
             ...(kind === "machine" ? { machineId: retainedMachineIds.has(entityId) ? entityId : null } : {}),
             ...(storedArtifactKinds ? {
                 artifactId: storedArtifactKinds.has(entityId) ? entityId : null,
@@ -1042,9 +1121,24 @@ async function publishAccountProjectionChanges(
             } : {}),
         };
     });
-    // Six base columns and at most one entity foreign key per row.
-    for (const data of portableQueryChunks({ values: changes, bindingsPerValue: 7 })) {
-        await tx.accountChange.createMany({ data: [...data] });
+    // Workflow hints already carry the replaced cursor. Update the row in place with
+    // the same fields as a fresh Account projection, including its empty entity links.
+    for (const data of portableQueryChunks({ values: changes, bindingsPerValue: upsertSqliteWorkflowRows ? 6 : 7 })) {
+        if (upsertSqliteWorkflowRows) {
+            await tx.$executeRawUnsafe(
+                `INSERT INTO "AccountChange" ("accountId", "kind", "entityId", "cursor", "changedAt", "hint",
+                    "sessionId", "machineId", "artifactId", "accountPetPackageId")
+                    VALUES ${data.map(() => "(?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL)").join(", ")}
+                    ON CONFLICT ("accountId", "kind", "entityId") DO UPDATE SET
+                    "cursor" = excluded."cursor", "changedAt" = excluded."changedAt", "hint" = excluded."hint",
+                    "sessionId" = NULL, "machineId" = NULL, "artifactId" = NULL, "accountPetPackageId" = NULL`,
+                ...data.flatMap(change => [change.accountId, change.kind, change.entityId, change.cursor,
+                    change.changedAt, JSON.stringify(change.hint)]),
+            );
+        } else {
+            // Six base columns and at most one entity foreign key per row.
+            await tx.accountChange.createMany({ data: [...data] });
+        }
     }
 
     const cursors = changes.map(({ accountId, cursor }) => ({ accountId, cursor }))
@@ -1117,23 +1211,45 @@ export async function markAccountChanged(tx: Tx, params: MarkAccountChangedParam
     return pending.publication;
 }
 
-/** Reserve one cursor range for a grouped SQLite Availability transaction. */
-export function markSqlitePluginAvailabilityChanges(
+/**
+ * Batch-publish level-triggered `pluginDomain` availability invalidations for one Account
+ * through the canonical plain-batch owner (1 PostgreSQL CTE or <= 3 SQLite statements).
+ */
+export async function markPluginAvailabilityChanges(
     tx: Tx,
     accountId: string,
     hints: readonly Extract<PluginDomainChangeHint, { pluginDomain: 'availability' }>[],
-): void {
-    if (hints.length === 0) return;
-    if (getDbProviderFromEnv(process.env, 'postgres') !== 'sqlite') {
-        throw new Error('Grouped Availability publication requires SQLite');
+): Promise<AccountChangePublication[]> {
+    if (hints.length === 0) return [];
+    const trimmedAccountId = typeof accountId === 'string' ? accountId.trim() : '';
+    if (!trimmedAccountId) throw new Error('markPluginAvailabilityChanges: accountId is required');
+    const pending: Array<{
+        entityId: string;
+        hint: Extract<PluginDomainChangeHint, { pluginDomain: 'availability' }>;
+        publication: AccountChangePublication;
+        resolve: (cursor: number) => void;
+    }> = [];
+    for (const hint of hints) {
+        const parsedHint = PluginDomainAvailabilityChangeHintSchema.safeParse(hint);
+        if (!parsedHint.success) {
+            throw new Error('markPluginAvailabilityChanges: pluginDomain availability hint is invalid');
+        }
+        const validatedHint = parsedHint.data;
+        pending.push({
+            entityId: buildPluginDomainAccountChangeEntityId(validatedHint),
+            hint: validatedHint,
+            ...pendingCursor(trimmedAccountId),
+        });
     }
-    const changes = hints.map(hint => captureAccountChange({
-        accountId, kind: 'pluginDomain', entityId: buildPluginDomainAccountChangeEntityId(hint), hint,
-    }));
-    enqueueAccountChangePublication(tx, [accountId], async transaction => {
-        let cursor = await allocateAccountCursors(transaction, accountId, changes.length) - changes.length;
-        for (const change of changes) await publishAccountChanged(transaction, change, ++cursor);
-    });
+    await enqueuePlainBatchChanges(tx, pending.map(({ entityId, hint, publication, resolve }) => ({
+        accountId: publication.accountId,
+        kind: 'pluginDomain',
+        entityId,
+        hint,
+        wakeEntityIds: new Set(),
+        resolvers: [resolve],
+    })));
+    return pending.map(row => row.publication);
 }
 
 async function allocateAccountCursors(tx: Tx, accountId: string, count: number): Promise<number> {
@@ -1148,7 +1264,6 @@ async function allocateAccountCursors(tx: Tx, accountId: string, count: number):
 async function publishAccountChanged(
     tx: Tx,
     params: MarkAccountChangedParams,
-    allocatedCursor?: number,
 ): Promise<number> {
     const accountId = typeof params.accountId === 'string' ? params.accountId : '';
     const kindRes = ChangeKindSchema.safeParse(params.kind);
@@ -1334,7 +1449,7 @@ async function publishAccountChanged(
         }
         return {};
     })();
-    const cursor = allocatedCursor ?? await allocateAccountCursors(tx, accountId, 1);
+    const cursor = await allocateAccountCursors(tx, accountId, 1);
 
     // Cursor allocation uses the shared per-Account writer fence for the
     // Prisma providers. Use the actual predecessor covered by that fence.

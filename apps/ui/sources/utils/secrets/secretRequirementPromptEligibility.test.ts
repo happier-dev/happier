@@ -9,6 +9,7 @@ describe('shouldAutoPromptSecretRequirement', () => {
             shouldShowSecretSection: true,
             isModalOpen: false,
             machineEnvPresenceIsLoading: true,
+            savedSecretIsLoading: false,
             selectedMachineId: null,
         });
 
@@ -23,6 +24,7 @@ describe('shouldAutoPromptSecretRequirement', () => {
                 shouldShowSecretSection: true,
                 isModalOpen: false,
                 machineEnvPresenceIsLoading: false,
+                savedSecretIsLoading: false,
                 selectedMachineId: 'm1',
             }),
         ).toBe(false);
@@ -34,6 +36,7 @@ describe('shouldAutoPromptSecretRequirement', () => {
                 shouldShowSecretSection: true,
                 isModalOpen: false,
                 machineEnvPresenceIsLoading: false,
+                savedSecretIsLoading: false,
                 selectedMachineId: 'm1',
             }),
         ).toBe(false);
@@ -47,6 +50,7 @@ describe('shouldAutoPromptSecretRequirement', () => {
                 shouldShowSecretSection: false,
                 isModalOpen: false,
                 machineEnvPresenceIsLoading: false,
+                savedSecretIsLoading: false,
                 selectedMachineId: 'm1',
             }),
         ).toBe(false);
@@ -58,6 +62,7 @@ describe('shouldAutoPromptSecretRequirement', () => {
                 shouldShowSecretSection: true,
                 isModalOpen: true,
                 machineEnvPresenceIsLoading: false,
+                savedSecretIsLoading: false,
                 selectedMachineId: 'm1',
             }),
         ).toBe(false);
@@ -69,6 +74,7 @@ describe('shouldAutoPromptSecretRequirement', () => {
                 shouldShowSecretSection: true,
                 isModalOpen: false,
                 machineEnvPresenceIsLoading: true,
+                savedSecretIsLoading: false,
                 selectedMachineId: 'm1',
             }),
         ).toBe(false);

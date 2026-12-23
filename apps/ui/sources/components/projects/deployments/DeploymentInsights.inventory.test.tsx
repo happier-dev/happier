@@ -1,0 +1,86 @@
+import * as React from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+
+import { standardCleanup } from '@/dev/testkit';
+import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
+
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { DeploymentInsights } = await import('./DeploymentInsights');
+const inventoryPath = '/v1/deployments/environments';
+
+afterEach(async () => {
+    standardCleanup();
+    await homes.reset();
+});
+
+describe('Deployment Insights inventory', () => {
+    it('shows measured counts, admitted zero and unavailable on the signed inventory page', async () => {
+        const homeId = `srv_${'b'.repeat(32)}`;
+        const serverId = await homes.addHome({
+            serverIdentityId: homeId,
+            currentAccount: true,
+            name: 'Insights Home',
+            serverUrl: 'https://insights-inventory.test',
+            accountId: 'insights-viewer',
+            accountEncryptionMode: 'plain',
+        });
+        const account = await captureLazyActionAccountContext(serverId);
+        const open = vi.fn();
+        const fixtures = [
+            { id: 'measured', title: 'Production', product: { status: 'available', events: 12, pageviews: 4 } },
+            { id: 'zero', title: 'Preview', product: { status: 'available', events: 0, pageviews: 0 } },
+            { id: 'unavailable', title: 'Collector', product: { status: 'unavailable' } },
+        ] as const;
+        const items = await Promise.all(fixtures.map(async ({ id, title, product }) => {
+            const environment = createDeploymentEnvironmentHeaderV1({
+                id, serverId: homeId, projectSourceId: 'site', owner: { kind: 'account', accountId: 'insights-viewer' },
+                createdByAccountId: 'insights-viewer', contentArtifactId: `art-${id}`,
+                telemetryPlacement: id === 'unavailable' ? 'machine' : 'hosted',
+                telemetryMachineId: id === 'unavailable' ? 'collector' : null,
+            });
+            await account.createArtifactDocument({
+                artifactId: environment.contentArtifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title },
+                body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment }).content),
+            });
+            return { ...environment, insights: { product, errors: { status: 'unavailable' }, regression: null } };
+        }));
+        homes.answer(serverId, inventoryPath, { select: (_input, request) => ({
+            body: {
+                ok: true, coverage: 'complete', nextCursor: null,
+                items: new URL(request.url).searchParams.get('projection') === 'insights'
+                    ? items : items.map(({ insights: _insights, ...environment }) => environment),
+            },
+        }) });
+        const screen = await renderScreenWithHappierUi(
+            <PluginSurfaceFocusEligibilityProvider active>
+                <DeploymentInsights lifetime={account.accountLifetime} placement="column" subPath="" columnVisible open={open} />
+                <DeploymentInsights lifetime={account.accountLifetime} placement="page" subPath="" columnVisible open={open} />
+            </PluginSurfaceFocusEligibilityProvider>,
+        );
+        try {
+            await waitForHomeGovernance(() => expect(open).toHaveBeenCalledWith('environment/site/measured/product'));
+            const row = (id: string) => screen.findByTestId(`telemetry-insights.environment.${id}`);
+            await waitForHomeGovernance(() => expect(row('measured')).not.toBeNull());
+            expect(row('measured')?.props.accessibilityLabel).toEqual(expect.stringMatching(/Production.*12 events.*4 pageviews.*Errors unavailable.*No regression comparison/));
+            expect(row('zero')?.props.accessibilityLabel).toEqual(expect.stringMatching(/Preview.*0 events.*0 pageviews/));
+            expect(row('unavailable')?.props.accessibilityLabel).toEqual(expect.stringMatching(/Collector.*Product analytics unavailable/));
+            await screen.pressByTestIdAsync('telemetry-insights.environment.zero');
+            expect(open).toHaveBeenLastCalledWith('environment/site/zero/product');
+            expect(homes.requests.filter(request => request.path.split('?')[0] === inventoryPath)).toHaveLength(1);
+        } finally {
+            await screen.unmount();
+            account.dispose();
+        }
+    });
+});

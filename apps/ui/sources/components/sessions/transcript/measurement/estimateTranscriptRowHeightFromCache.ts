@@ -1,3 +1,4 @@
+import { PENDING_MESSAGE_COLLAPSED_LINES, PENDING_QUEUE_MAX_HEIGHT_PX } from '@/components/sessions/pending/pendingQueueContentClipping';
 import {
     resolvePendingMessageRowsForTranscript,
     resolvePendingMessageContentPresentation,
@@ -25,7 +26,6 @@ import { findStructuredMessageRenderer } from '@/components/sessions/transcript/
 import { resolveMessageComposerAttachments, resolveMessageComposerExpressions } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import { parseSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 import type { Message } from "@happier-dev/session-core/messages";
-import { settingsDefaults } from '@/sync/domains/settings/settings';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 // Type-only: the chrome variant is DECIDED by `resolveToolCallsGroupChromeVariant` in that module
 // (the renderer's own owner) and threaded in by `ChatListInternal`. This estimate consumes the
@@ -364,10 +364,10 @@ const PENDING_QUEUE_DISCARDED_SECTION_PX = 53;
 const PENDING_QUEUE_DISCARDED_LABEL_PX = 20;
 /** `discardedReason` line (marginTop 3 + 14.3px line). */
 const PENDING_QUEUE_DISCARDED_REASON_PX = 17;
-const PENDING_QUEUE_SCROLL_MAX_HEIGHT_PX = settingsDefaults.transcriptPendingQueueMaxHeightPx;
+const PENDING_QUEUE_SCROLL_MAX_HEIGHT_PX = PENDING_QUEUE_MAX_HEIGHT_PX;
 
 /** `transcriptPendingMessageCollapsedLines` account default — the clamp a tombstone always paints. */
-const PENDING_QUEUE_COLLAPSED_LINES = settingsDefaults.transcriptPendingMessageCollapsedLines;
+const PENDING_QUEUE_COLLAPSED_LINES = PENDING_MESSAGE_COLLAPSED_LINES;
 
 function estimatePendingQueueTextPx(
     message: Pick<PendingMessage, 'id' | 'text' | 'displayText' | 'localId' | 'createdAt' | 'rawRecord' | 'accountActor'>,

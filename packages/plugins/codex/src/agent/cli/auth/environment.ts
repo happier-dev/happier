@@ -13,10 +13,12 @@ export type CodexEnvironmentAuthTokens = Readonly<{
 /** Reads only the host-declared native auth file; never opens a user home directly. */
 export async function readCodexAuthTokensFromNativeHome(
   nativeHome: AgentSessionHostServices['nativeHome'],
+  options?: Readonly<{ nativeLoginOnly?: boolean }>,
 ): Promise<CodexEnvironmentAuthTokens> {
   try {
     const bytes = (await nativeHome?.readFiles(['auth.json']))?.['auth.json'];
-    return readCodexAuthTokensFromJson(bytes ? JSON.parse(new TextDecoder().decode(bytes)) as unknown : null);
+    const parsed: unknown = bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null;
+    return readCodexAuthTokensFromJson(options?.nativeLoginOnly && !isCodexNativeChatGptAuthFile(parsed) ? null : parsed);
   } catch {
     return readCodexAuthTokensFromJson(null);
   }
@@ -125,16 +127,18 @@ export type CodexNativeAuthCredentials = Readonly<{
   expiresAt: number | null;
 }>;
 
+function isCodexNativeChatGptAuthFile(parsed: unknown): parsed is Record<string, unknown> {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const record = parsed as Record<string, unknown>;
+  return record.auth_mode === 'chatgpt' || (record.auth_mode == null
+    && !(typeof record.OPENAI_API_KEY === 'string' && record.OPENAI_API_KEY.trim()));
+}
+
 /** Strict native import policy; ordinary external auth retains host-owned recovery material. */
 export function readCodexNativeAuthCredentialsFromJson(parsed: unknown): CodexNativeAuthCredentials | null {
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-  const record = parsed as Record<string, unknown>;
-  if ((record.auth_mode != null && record.auth_mode !== 'chatgpt')
-    || (record.auth_mode == null && typeof record.OPENAI_API_KEY === 'string' && record.OPENAI_API_KEY.trim())) {
-    return null;
-  }
+  if (!isCodexNativeChatGptAuthFile(parsed)) return null;
   const { idToken, accessToken, accountId } = readCodexAuthTokensFromJson(parsed);
-  const tokens = record.tokens;
+  const tokens = parsed.tokens;
   if (!tokens || typeof tokens !== 'object' || Array.isArray(tokens)) return null;
   const refresh = (tokens as Record<string, unknown>).refresh_token;
   const refreshToken = typeof refresh === 'string' ? refresh.trim() : '';

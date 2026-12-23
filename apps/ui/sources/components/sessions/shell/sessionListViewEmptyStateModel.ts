@@ -74,6 +74,7 @@ export type SessionListViewEmptyStateModel =
             | 'sessionsList.queryMoreAvailableTitle'
             | 'sessionsList.queryNoMatchesLoadedTitle'
             | 'sessionsList.queryNoMatchesTitle'
+            | 'settingsFeatures.hiddenInactiveSessionsEmptyStateTitle'
             | 'sessionsList.queryAttentionEmptyTitle'
             | 'sessionsList.queryTeamEmptyTitle'
             | 'sessionsList.queryMyWorkEmptyTitle'
@@ -250,8 +251,8 @@ function resolveSessionListViewEmptyStateForSessions(input: Readonly<{
     if (!input.includeInactive && input.hasHiddenInactiveSessions) {
         return {
             mode: 'empty',
-            titleKey: 'sessionsList.queryNoMatchesTitle',
-            descriptionKey: 'sessionsList.queryNoMatchesDescription',
+            titleKey: 'settingsFeatures.hiddenInactiveSessionsEmptyStateTitle',
+            descriptionKey: null,
             action: 'show_inactive',
         };
     }

@@ -1,6 +1,13 @@
+import { randomBytes } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { readEncryptedDataKeyEnvelopeV1Tag, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -47,7 +54,7 @@ async function recoveryHome() {
     vi.resetModules();
   };
 
-  const login = async (dir: string, key: string, flags: readonly string[], selection?: HomeSelectionEnv) => {
+  const login = async (dir: string, key: string, flags: readonly string[], selection?: HomeSelectionEnv, signal?: AbortSignal) => {
     startProcess(dir, selection);
     const { handleAuthEmailNativeCommand } = await import('./nativeEmail');
     const chunks: string[] = [];
@@ -59,7 +66,7 @@ async function recoveryHome() {
     }) as typeof process.stdout.write);
     const reads = home.state.historyReads;
     try {
-      await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', key, ...flags, '--json']);
+      await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', key, ...flags, '--json'], signal);
     } finally {
       stdout.mockRestore();
     }
@@ -110,15 +117,44 @@ async function recoveryHome() {
       host: registered.machine.metadata?.host } };
   };
 
+  // Restore the released BOX wrap and its pin on the same persisted Machine and DEK.
+  const retainClassicalRegistration = async (dir: string) => {
+    const { credentials, machineId, machine } = await registerSavedMachine(dir);
+    if (credentials.encryption?.type !== 'dataKey' || !machine.encryptionKey) throw new Error('Expected the original Machine custody');
+    const { publicKey } = credentials.encryption;
+    const pin = computeContentPublicKeyFingerprint(publicKey);
+    const envelope = sealEncryptedDataKeyEnvelopeV1({
+      suite: 'legacy', purpose: 'machine', dataKey: machine.encryptionKey, recipientPublicKey: publicKey, randomBytes,
+    });
+    home.state.machineFingerprints.set(machineId, pin);
+    home.state.machines.set(machineId, { ...home.state.machines.get(machineId),
+      dataEncryptionKey: Buffer.from(envelope).toString('base64'), contentPublicKeyFingerprint: pin });
+    return machineId;
+  };
+
+  /** What this computer keeps from an approving device that holds `recoverySecret`: its signed installation binding. */
+  const keepApproverBinding = async (machineId: string, token: string, recoverySecret: Uint8Array) => {
+    const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
+    const { readInstallationXWingPublicKey } = await import('@/daemon/identity/readInstallationXWingPublicKey');
+    const { recordPairedInstallationBinding } = await import('@/daemon/machineIdentity/pairedInstallationBinding');
+    const installation = await readOrCreateInstallationIdentity();
+    const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
+    const binding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes,
+      accountMlDsa65Pk: Buffer.from(accountMlDsa65PublicKey).toString('base64url'),
+      payload: { v: 1, homeId, accountId, machineId, installationId: installation.installationId,
+        installationEd25519Pk: installation.publicKey, installationXWingPk: await readInstallationXWingPublicKey(installation) } });
+    expect(await recordPairedInstallationBinding({ binding, token, homeServerIdentityId: homeId, accountMlDsa65PublicKey })).toBe(true);
+  };
+
   /**
    * The kept Machine registered under the original key, then `auth login --force --keep-machine-id` approved by an App
    * holding the current root: it opens the rotated custody, re-pairs the same Machine with it, then saves it.
    */
-  const keptMachineApprovedAgainFromApp = async (dir: string) => {
+  const keptMachineApprovedAgainFromApp = async (dir: string, cancelled = new AbortController()) => {
     home.state.phase = 'original';
     expect(await login(dir, formatRecoveryKey(account.original), ['--server-url', home.origin, '--persist']))
       .toEqual({ exitCode: 0, error: null, historyReads: 0 });
-    const [machineId] = [...home.state.machines.keys()] as [string];
+    const machineId = await retainClassicalRegistration(dir);
     expect(await machineKeyTag(machineId)).toBe(0);
     const before = home.state.machines.get(machineId)?.dataEncryptionKey;
     home.state.phase = 'replaced';
@@ -129,7 +165,8 @@ async function recoveryHome() {
       body: JSON.stringify({ credentialKind: 'terminal' }) })).json() as { token: string };
     const rePair = await resolveMachineSignInRePairTarget();
     const { credentials, persist } = await prepareTerminalEnrollmentCredential({ token: signIn.token, runtimeOrigin: home.origin,
-      opened: { type: 'rotatedContent', authenticated: true, contentRoot: account.contentRoot.slice(), recoveryLocator: account.locator.slice() } });
+      signal: cancelled.signal, opened: { type: 'rotatedContent', authenticated: true, contentRoot: account.contentRoot.slice(), recoveryLocator: account.locator.slice() } });
+    await keepApproverBinding(machineId, signIn.token, account.current);
     expect(await registerMachineWithAuthenticatedHomeRuntime({ credentials, rePair, runtimeOrigin: home.origin })).toEqual({ machineId });
     await persist();
     return { machineId, before };
@@ -146,7 +183,7 @@ async function recoveryHome() {
   };
 
   return { account, home, login, reopen, artifactStore, countReads, machineKeyTag, registerSavedMachine,
-    keptMachineApprovedAgainFromApp, openSavedMachine,
+    keptMachineApprovedAgainFromApp, keepApproverBinding, openSavedMachine, retainClassicalRegistration,
     selectHome: ['--server-url', home.origin, '--persist'],
     originalKey: formatRecoveryKey(account.original), currentKey: formatRecoveryKey(account.current, account.locator) };
 }
@@ -203,17 +240,104 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
       const f = await recoveryHome();
       f.home.state.phase = 'original';
       expect(await f.login(dir, f.originalKey, f.selectHome)).toEqual({ exitCode: 0, error: null, historyReads: 0 });
-      const [machineId] = [...f.home.state.machines.keys()];
-      // Registration sealed this Machine's key as the legacy BOX under the Account's unchanged content key.
+      const machineId = await f.retainClassicalRegistration(dir);
+      // The released registration sealed this Machine's key as the legacy BOX under the Account's unchanged content key.
       expect(await f.machineKeyTag(machineId!)).toBe(0);
+      // The device that approved this Machine signed its installation with the key the replacement retired.
+      await f.keepApproverBinding(machineId, (await f.reopen(dir)).credentials.token, f.account.original);
 
       f.home.state.phase = 'replaced';
       // Only the sign-in's own history read: its original content key already opens the Machine.
       expect(await f.login(dir, f.currentKey, ['--force', '--keep-machine-id'])).toEqual({ exitCode: 0, error: null, historyReads: 1 });
 
+      const currentPin = computeContentPublicKeyFingerprint(Buffer.from(f.account.currentness.signedXWingRecipient.binding.xWingDraft11Pk, 'base64url'));
+      expect(f.home.state.machines.get(machineId)?.contentPublicKeyFingerprint).toBe(currentPin);
       const again = await f.countReads(() => f.registerSavedMachine(dir));
       expect(again).toMatchObject({ value: { registered: { machineId, rotated: false, host: expect.any(String) } }, historyReads: 0 });
       expect([...f.home.state.machines.keys()]).toEqual([machineId]);
+    });
+  }, caseTimeoutMs);
+
+  it.each(['its recovery key', 'the App'])('saves the new sign-in when a re-pair with %s is cancelled just after the Home moved the Machine', async source => {
+    await withTempDir('rotated-cancelled-re-pair-', async dir => {
+      const f = await recoveryHome();
+      const cancelled = new AbortController();
+      f.home.state.onRePaired = () => cancelled.abort(new Error('test_cancelled'));
+      let machineId: string;
+      let previousToken: string | undefined;
+      if (source === 'the App') {
+        ({ machineId } = await f.keptMachineApprovedAgainFromApp(dir, cancelled));
+      } else {
+        f.home.state.phase = 'original';
+        await f.login(dir, f.originalKey, f.selectHome);
+        machineId = await f.retainClassicalRegistration(dir);
+        previousToken = (await f.reopen(dir)).credentials.token;
+        await f.keepApproverBinding(machineId, previousToken, f.account.original);
+        f.home.state.phase = 'replaced';
+        expect(await f.login(dir, f.currentKey, ['--force', '--keep-machine-id'], undefined, cancelled.signal)).toMatchObject({ exitCode: 1 });
+      }
+      expect(cancelled.signal.aborted).toBe(true);
+
+      const again = await f.registerSavedMachine(dir);
+      expect(again.credentials.token).not.toBe(previousToken);
+      expect(again.registered).toMatchObject({ machineId, rotated: false });
+    });
+  }, caseTimeoutMs);
+
+  it('stops the re-pair when this computer registers another Machine during the sign-in', async () => {
+    await withTempDir('rotated-moved-registration-', async dir => {
+      const f = await recoveryHome();
+      f.home.state.phase = 'original';
+      expect(await f.login(dir, f.originalKey, f.selectHome)).toEqual({ exitCode: 0, error: null, historyReads: 0 });
+      const machineId = await f.retainClassicalRegistration(dir);
+      const { credentials, serverId } = await f.reopen(dir);
+      await f.keepApproverBinding(machineId, credentials.token, f.account.original);
+      const pin = f.home.state.machineFingerprints.get(machineId);
+
+      f.home.state.phase = 'replaced';
+      // Another CLI process saves its own registration while this one reads the recovery history.
+      f.home.state.onHistoryRead = () => {
+        const path = join(dir, 'servers', serverId, 'machine-registration.json');
+        const saved = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+        writeFileSync(path, JSON.stringify({ ...saved, machineId: 'another-machine', machineIdByAccountId: { [accountId]: 'another-machine' } }));
+      };
+      expect(await f.login(dir, f.currentKey, ['--force', '--keep-machine-id']))
+        .toMatchObject({ error: 'machine_sign_in_re_pair_unavailable' });
+      expect(f.home.state.machineFingerprints.get(machineId)).toBe(pin);
+      expect((await f.reopen(dir)).credentials.token === credentials.token).toBe(true);
+    });
+  }, caseTimeoutMs);
+
+  it('refuses to re-pair with another Account\'s replaced key, keeping the binding and signing the new sign-in out', async () => {
+    await withTempDir('rotated-other-account-', async dir => {
+      const f = await recoveryHome();
+      f.home.state.phase = 'original';
+      expect(await f.login(dir, f.originalKey, f.selectHome)).toEqual({ exitCode: 0, error: null, historyReads: 0 });
+      const machineId = await f.retainClassicalRegistration(dir);
+      const { credentials, serverId } = await f.reopen(dir);
+      await f.keepApproverBinding(machineId, credentials.token, f.account.original);
+      const registrationPath = join(dir, 'servers', serverId, 'machine-registration.json');
+      const kept = readFileSync(registrationPath, 'utf8');
+
+      // The same Home, answering for the other Account that this person's key opens.
+      const otherId = 'other-owner';
+      const other = await createTwiceReplacedRecoveryAccount({ homeId, accountId: otherId, firstKeyByte: 41 });
+      const otherHome = await startReplacedRecoveryHome({ homeId, accountId: otherId, account: other });
+      onTestFinished(async () => { await otherHome.close(); });
+      otherHome.state.canonicalOrigin = f.home.origin;
+      f.home.state.phase = 'replaced';
+      const refused = await f.login(dir, formatRecoveryKey(other.current, other.locator), ['--force', '--keep-machine-id'],
+        { HAPPIER_ACTIVE_SERVER_ID: serverId, HAPPIER_PUBLIC_SERVER_URL: f.home.origin, HAPPIER_LOCAL_SERVER_URL: otherHome.origin });
+
+      expect(refused).toMatchObject({ exitCode: 1, error: 'machine_sign_in_re_pair_unavailable' });
+      expect(otherHome.state.signIns).toBe(1);
+      expect.soft(readFileSync(registrationPath, 'utf8') === kept, 'kept registration bytes').toBe(true);
+      const newSignIns = [...otherHome.state.bearers];
+      expect(newSignIns).toHaveLength(1);
+      const profile = await fetch(`${otherHome.origin}/v1/account/profile`, { headers: { authorization: `Bearer ${newSignIns[0]}` } });
+      expect.soft(profile.status, 'refused sign-in').toBe(401);
+      expect(otherHome.state.machines.size).toBe(0);
+      expect((await f.reopen(dir)).credentials.token === credentials.token).toBe(true);
     });
   }, caseTimeoutMs);
 
@@ -230,8 +354,7 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
         .toEqual({ exitCode: 0, error: null, historyReads: 0 });
       const { serverId, credentials } = await f.reopen(dir);
       const old = f.home.state;
-      const [machineId] = old.machines.keys();
-      expect(machineId).toBeDefined();
+      const machineId = await f.retainClassicalRegistration(dir);
 
       const moved = await startReplacedRecoveryHome({ homeId, accountId, account: f.account });
       onTestFinished(async () => { await moved.close(); });

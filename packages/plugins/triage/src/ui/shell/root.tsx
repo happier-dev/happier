@@ -47,7 +47,6 @@ import {
 import {
   HAPPIER_COLLECTION_WINDOW_COMPLETE,
   type CollectionHeaderSlots,
-  type HappierCollectionGroup,
   type HappierCollectionWindow,
 } from '@happier-dev/plugin-ui';
 
@@ -106,6 +105,7 @@ import { planTriageTaskViewInventoryV1, TRIAGE_PR_VIEW_INVENTORY_V1 } from '../l
 import {
   TRIAGE_LIST_GROUPS_V1,
   planTriageListItemsV1,
+  triageReviewGroupAxis,
   readTriageSharedGroupReasonsV1,
   readTriageTaskBlockerNameV1,
   type TriageListGroupIdV1,
@@ -677,7 +677,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     });
     return () => { routeQueue.dispose(); };
   }, [route, routeQueue]);
-  const [listFocusRequest, setListFocusRequest] = React.useState<Readonly<{ key: string }> | undefined>();
   // A manual read is one pass, and the list's linked-Session join follows each pass once (`passes`); the Session
   // states themselves are watched live. Asking the join to re-read here as well scanned the links twice per press.
   /**
@@ -839,29 +838,15 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         unavailableReason: text('plugins.triage.tasks.statusDropUnavailable', 'This status needs a choice or is unavailable. Use the task’s status menu.'),
       }),
       { key: 'everythingElse', title: text('plugins.triage.tasks.unclassified', 'Other states') },
-    ] : [
-      { key: 'pinned', title: text('plugins.triage.surface.section.pinned', 'Pinned') },
-      {
-        key: 'needsYou',
-        title: text('plugins.triage.surface.group.needsYou.title', 'Needs you'),
-        description: groupDescription('needsYou', text('plugins.triage.surface.group.needsYou.description', 'You act next')),
-      },
-      {
-        key: 'withAgent',
-        title: text('plugins.triage.surface.group.withAgent.title', 'With an agent'),
-        description: groupDescription('withAgent', text('plugins.triage.surface.group.withAgent.description', 'A linked session is working')),
-      },
-      {
-        key: 'inReview',
-        title: text('plugins.triage.surface.group.inReview.title', 'In review'),
-        description: groupDescription('inReview', text('plugins.triage.surface.group.inReview.description', 'Waiting on someone else')),
-      },
-      {
-        key: 'everythingElse',
-        title: text('plugins.triage.surface.group.everythingElse.title', 'Everything else'),
-        description: groupDescription('everythingElse', text('plugins.triage.surface.group.everythingElse.description', 'Nobody is waiting on you')),
-      },
-    ] satisfies readonly (HappierCollectionGroup & Readonly<{ key: TriageListGroupIdV1 }>)[],
+    ] : triageReviewGroupAxis(text).map(group => {
+      switch (group.key) {
+        case 'pinned': return group;
+        case 'needsYou': return { ...group, description: groupDescription(group.key, text('plugins.triage.surface.group.needsYou.description', 'You act next')) };
+        case 'withAgent': return { ...group, description: groupDescription(group.key, text('plugins.triage.surface.group.withAgent.description', 'A linked session is working')) };
+        case 'inReview': return { ...group, description: groupDescription(group.key, text('plugins.triage.surface.group.inReview.description', 'Waiting on someone else')) };
+        case 'everythingElse': return { ...group, description: groupDescription(group.key, text('plugins.triage.surface.group.everythingElse.description', 'Nobody is waiting on you')) };
+      }
+    }),
     groupOf: readTriageListItemGroup,
   }), [groupDescription, taskGroupItems, taskAudience, text]);
 
@@ -1148,7 +1133,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const focusRow = React.useCallback((key: string) => {
     const hit = rowsByKeyRef.current.get(key);
     if (hit === undefined) return;
-    setListFocusRequest(undefined);
     dispatch({ kind: 'rowFocused', sectionId: hit.sectionId, entryRef: hit.row.entryRef });
   }, []);
 
@@ -1784,10 +1768,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     [rowsByKey],
   );
   const dismissDetail = React.useCallback(() => {
-    if (selectedKey !== null) setListFocusRequest({ key: selectedKey });
     applyLensEdit({ kind: 'detailDismissed', visibleOrder }, 'selection');
     setDetailTab(null);
-  }, [applyLensEdit, selectedKey, visibleOrder]);
+  }, [applyLensEdit, visibleOrder]);
   // Tabs not represented by the canonical route stay mount-local. The same
   // controlled value is consumed by source Tabs and the mounted Action.
   const [detailTab, setDetailTab] = React.useState<Readonly<{ key: string; tab: string; sessionId?: string }> | null>(null);
@@ -1994,7 +1977,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           closeTaskDraft();
           break;
         }
-        if (selectedKey !== null) setListFocusRequest({ key: selectedKey });
         if (await settleLensEditBeforeDurable({ kind: 'detailDismissed', visibleOrder }) === null) return { status: 'rejected' };
         setDetailTab(null);
         break;
@@ -3042,7 +3024,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       <TriageEntryPublicationContext.Provider value={entryPublication}>
       <TriageHeaderPublicationContext.Provider value={readPublishedHeader}>
       <TriageListRowEnvironmentContext.Provider value={rowEnvironment}>
-      <TriageListPreviewBadges demand={previewDemand} serverId={taskAudience === undefined ? surfaceContext.accountScope?.serverId ?? null : null}>
+      <TriageListPreviewBadges demand={previewDemand} visibleItems={items} serverId={taskAudience === undefined ? surfaceContext.accountScope?.serverId ?? null : null}>
         <Collection<TriageListItemV1>
           resizeKey="triage"
           model={collection}
@@ -3335,7 +3317,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           )}
           selection={{
             onFocusedKeyChange: focusRow,
-            ...(listFocusRequest === undefined ? {} : { focusRequest: listFocusRequest }),
             // The bulk set beside the detail cursor, never instead of it.
             multiple: {
               store: bulkSelection,

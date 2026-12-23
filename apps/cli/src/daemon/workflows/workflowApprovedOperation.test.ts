@@ -1,3 +1,4 @@
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
@@ -12,7 +13,7 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
-import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { createEncryptedWorkflowRunKeyCensusFixture, createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { createWorkflowApprovedOperationReader, prepareWorkflowApprovedOperationSnapshot, readTriggerApprovedOperationForRun } from './workflowApprovedOperation';
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { prepareWorkflowApprovedOperation } from '@happier-dev/protocol/actions/executor/workflowRunActions';
@@ -91,12 +92,14 @@ function approvedContext(): ActionExecutorContext {
 async function fixture(withApproval = true, encrypted = false, initial = snapshot(), withRoot = false) {
   const approved = withApproval
     ? await prepareWorkflowApprovedOperationSnapshot({ snapshot: initial, parent, steps, context: approvedContext() }) : initial;
+  const secret = new Uint8Array(32).fill(7);
   const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-    material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
+    material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } });
   const accountEncryption = { kind: 'available' as const, witness: { mode: 'e2ee' as const, version: 1,
     contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material };
   const randomBytes = (length: number) => new Uint8Array(length).fill(3);
-  const preparedKey = encrypted ? await prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption, randomBytes }) : null;
+  const preparedKey = encrypted ? await prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption, randomBytes,
+    census: await createEncryptedWorkflowRunKeyCensusFixture({ accountId, runId, witness: accountEncryption.witness, recoverySecret: secret, randomBytes }) }) : null;
   const mode = preparedKey ? { ...preparedKey.runCrypto, randomBytes } : { mode: 'plain' as const };
   const keyCensus = createPlainWorkflowRunKeyCensusFixture({ runId, accountId });
   const encryption: WorkflowRunReadEncryptionV1 = encrypted ? accountEncryption : { witness: { mode: 'plain' } };

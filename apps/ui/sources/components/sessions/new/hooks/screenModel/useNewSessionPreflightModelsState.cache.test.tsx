@@ -40,6 +40,27 @@ describe('useNewSessionPreflightModelsState (cache)', () => {
     };
   });
 
+  it('names a Session launch approval model through the Machine inventory used by the picker', async () => {
+    const { ActionApprovalFieldsCard } = await import('@/components/approvals/ActionApprovalFieldsCard');
+    const { describeApprovalActionFields } = await import('@/components/approvals/approvalFieldValues');
+    const home = preflight.serverId;
+    const machineId = 'review-machine';
+    preflight.setCapabilityResponder(async target => ({ ok: true, result: {
+      availableModels: [{ id: 'm1', name: target === machineId ? 'Studio model' : 'Unrelated model' }],
+      supportsFreeform: false,
+    } }));
+    const actionArgs = { executionTarget: { serverId: home, machineId },
+      directory: { kind: 'path', path: '/repo' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      modelSelection: { v: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'm1' }, updatedAt: 1 } };
+    const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId={home}
+      presentation={describeApprovalActionFields({ actionId: 'session.spawn_new', actionArgs })} />);
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Studio model'));
+      expect(screen.getTextContent()).not.toContain('Unrelated model');
+    } finally { await screen.unmount(); }
+  });
+
   it('retains a fresh result immediately and revalidates once after returning to the picker', async () => {
 
     capabilityRpc.mockClear();

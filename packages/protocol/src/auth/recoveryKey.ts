@@ -128,18 +128,22 @@ export function parseUnrotatedRecoveryKey(input: string): UnrotatedRecoveryKey |
   return { ok: false, reason: 'requires_enrolled_account' };
 }
 
+function groupBase32Characters(base32: string): string[] {
+  const characters = Array.from(base32);
+  const groups: string[] = [];
+  for (let index = 0; index < characters.length; index += 5) {
+    groups.push(characters.slice(index, index + 5).join(''));
+  }
+  return groups;
+}
+
 function formatBase32RecoveryField(bytes: Uint8Array): string {
   if (bytes.byteLength !== RECOVERY_KEY_BYTE_LENGTH) {
     throw new Error(
       `Invalid recovery key: expected ${RECOVERY_KEY_BYTE_LENGTH} bytes, got ${bytes.byteLength}`,
     );
   }
-  const base32 = bytesToBase32(bytes);
-  const groups: string[] = [];
-  for (let index = 0; index < base32.length; index += 5) {
-    groups.push(base32.slice(index, index + 5));
-  }
-  return groups.join('-');
+  return groupBase32Characters(bytesToBase32(bytes)).join('-');
 }
 
 export function formatRecoveryKey(bytes: Uint8Array, locator?: Uint8Array): string {
@@ -147,6 +151,17 @@ export function formatRecoveryKey(bytes: Uint8Array, locator?: Uint8Array): stri
   return locator === undefined
     ? recoveryField
     : `${ROTATED_RECOVERY_KEY_TAG}:${recoveryField}:${formatBase32RecoveryField(locator)}`;
+}
+
+/**
+ * The groups {@link formatRecoveryKey} prints, one list per `:` field, for a key still being typed or pasted without
+ * its dashes. It reads only the separators, so a masked key that keeps them groups the same way.
+ */
+export function groupRecoveryKeyInput(input: string): string[][] {
+  const fields = input.split(':').map((field) => field.replace(/\s/gu, ''));
+  return fields.map((field, index) => index === 0 && fields.length > 1
+    ? field.split('-')
+    : groupBase32Characters(field.replace(/-/gu, '')));
 }
 
 /** Normalize inputs for legacy consumers whose base64url representation cannot carry a locator. */

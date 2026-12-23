@@ -1,0 +1,17 @@
+{
+    "name": "HappierHomeClientCertificate",
+    "platforms": [
+        "android",
+        "ios"
+    ],
+    "android": {
+        "modules": [
+            "dev.happier.homecertificate.HappierHomeClientCertificateModule"
+        ]
+    },
+    "ios": {
+        "modules": [
+            "HappierHomeClientCertificateModule"
+        ]
+    }
+}

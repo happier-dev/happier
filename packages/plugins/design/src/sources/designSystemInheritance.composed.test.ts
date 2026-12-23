@@ -44,22 +44,41 @@ describe('Project Design System attachment admission', () => {
         expect(result).toEqual({ ok: true });
     });
 
-    it('returns the saved attachment in the Project Source update acknowledgement', async () => {
+    it('returns the saved attachment and reads the selected System once through Project Source admission', async () => {
         const { serverId, sourceId, expectedRevision, patch } = ProjectSourcesUpdateInputV1Schema.parse(proposed);
-        const source = { id: sourceId, revision: expectedRevision, name: 'Checkout' };
+        const source = { id: sourceId, revision: expectedRevision, name: 'Checkout', owner: { kind: 'account', accountId: 'designer' } };
         const attachment = { ...proposed.patch.attachment.attachment,
             ref: { ...proposed.patch.attachment.attachment.ref, serverId } };
         const saved = { ...source, revision: expectedRevision + 1, designBreakpoints: patch.designBreakpoints, attachments: [attachment] };
+        const systemReads: number[] = [];
+        const readSystem = (bodyVersion: number) => {
+            systemReads.push(bodyVersion);
+            return { artifactId: attachment.ref.artifactId, header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1 },
+                revision: { headerVersion: 1, bodyVersion } };
+        };
         const actions = {
             async execute(id: string, value: unknown) {
                 if (id === 'projects.sources.read') return { ok: true, source, canManage: true };
-                if (id === 'artifact.get') return { artifact: { header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1 },
-                    revision: { headerVersion: 1, bodyVersion: attachment.revision.bodyVersion } } };
+                if (id === 'artifact.get') {
+                    const requested = value as { artifactId: string; revision: { bodyVersion: number } };
+                    expect(requested.artifactId).toBe(attachment.ref.artifactId);
+                    return { artifact: readSystem(requested.revision.bodyVersion) };
+                }
                 if (id === 'projects.sources.update') {
-                    expect(ProjectSourcesUpdateInputV1Schema.parse(value)).toMatchObject({
+                    const update = ProjectSourcesUpdateInputV1Schema.parse(value);
+                    expect(update).toMatchObject({
                         serverId, sourceId, expectedRevision, patch: { designBreakpoints: patch.designBreakpoints,
                             attachment: { kind: 'attach', attachment } },
                     });
+                    const prepared = await prepareProjectSourceUpdateV1({ input: update,
+                        readSource: async () => { throw new Error('Already selected Project Source'); },
+                        readArtifact: async (ref, options) => {
+                            expect(ref).toEqual(attachment.ref);
+                            expect(options?.bodyVersion).toBe(attachment.revision.bodyVersion);
+                            return readSystem(options!.bodyVersion!);
+                        },
+                    });
+                    if (!prepared.ok) return prepared;
                     return { ok: true, source: saved };
                 }
                 throw new Error(`Unexpected Action ${id}`);
@@ -71,6 +90,7 @@ describe('Project Design System attachment admission', () => {
                 artifactId: attachment.ref.artifactId, revision: attachment.revision,
                 breakpoints: proposed.patch.designBreakpoints }, { accountScope: { serverId, accountId: 'designer' }, surface: 'ui' });
             expect(result).toEqual({ sourceId, revision: saved.revision, source: saved });
+            expect(systemReads).toEqual([attachment.revision.bodyVersion]);
         } finally { await kit.dispose(); }
     });
 
@@ -82,6 +102,26 @@ describe('Project Design System attachment admission', () => {
             readArtifact: async () => null,
         });
         expect(result).toEqual({ ok: false, error: 'artifact_unavailable' });
+    });
+
+    it('refuses the wrong Artifact kind before preparing or changing a Team grant', async () => {
+        const { serverId, sourceId, expectedRevision, patch } = ProjectSourcesUpdateInputV1Schema.parse(proposed);
+        const source = { id: sourceId, revision: expectedRevision, name: 'Checkout', owner: { kind: 'team', teamId: 'design-team' } };
+        const { ref, revision } = proposed.patch.attachment.attachment;
+        const actions = {
+            async execute(id: string) {
+                if (id === 'projects.sources.read') return { ok: true, source, canManage: true };
+                if (id === 'artifact.get') return { artifact: { artifactId: ref.artifactId,
+                    header: { kind: 'prompt_doc.v2' }, revision: { headerVersion: 1, bodyVersion: revision.bodyVersion } } };
+                throw new Error(`Unexpected Action ${id} for an ineligible Artifact`);
+            },
+        } as ActionsService;
+        const kit = await createPluginTestkit({ manifest: designManifest, module: { activate, activateAccount }, services: { actions } });
+        try {
+            await expect(kit.invokeAction(DESIGN_ACTION_IDS.attach, { sourceId, serverId, expectedRevision,
+                artifactId: ref.artifactId, revision, breakpoints: patch.designBreakpoints },
+            { accountScope: { serverId, accountId: 'designer' }, surface: 'ui' })).rejects.toMatchObject({ code: 'artifact_wrong_kind' });
+        } finally { await kit.dispose(); }
     });
 });
 it('publishes the pinned Design registry sources through the plugin manifest', () => {

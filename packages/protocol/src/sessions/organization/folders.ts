@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { generateKeyBetween } from 'fractional-indexing';
+import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import { SessionFolderWorkspaceRefV1Schema, SessionFolderWorkspaceRefV1StoredSchema, type SessionFolderWorkspaceRefV1 } from '../folders/folderSettings.js';
 import { createProjectAnchorOfKeyV1, createWorkspaceRefResolverV1, normalizeWorkspaceRootPathV1,
   projectWorkspaceRefV1, type WorkspaceRefResolutionContextV1 } from '../../workspaces/workspaceRefResolutionV1.js';
@@ -65,6 +65,22 @@ export function compareSessionSectionOrderV1(
   if (left.sortKey !== null && right.sortKey === null) return -1;
   if (left.sortKey !== right.sortKey) return (left.sortKey ?? '') < (right.sortKey ?? '') ? -1 : 1;
   return compareIds(left.sectionId, right.sectionId);
+}
+
+/** Keep the import cohort's relative order, including ties and the null-key tail. */
+export function normalizeLegacySessionFolderSortKeysV1<T extends Readonly<{
+  folderId?: string;
+  folderKey: string;
+  sortKey: string | null;
+}>>(folders: readonly T[]): readonly T[] {
+  // 0.2.6-dev.138 emitted eight decimal digits for every reordered sibling.
+  if (!folders.some(folder => folder.sortKey !== null && /^\d{8}$/.test(folder.sortKey))) return folders;
+  const orderView = (folder: T) => ({ sectionId: folder.folderId ?? folder.folderKey, sortKey: folder.sortKey });
+  const ordered = folders.slice().sort((left, right) => compareSessionSectionOrderV1(orderView(left), orderView(right)));
+  const keys = generateNKeysBetween(null, null, ordered.length);
+  const keysByFolder = new Map(ordered.map((folder, index) => [folder, keys[index]!]));
+  // The import writer still needs parents before children.
+  return folders.map(folder => ({ ...folder, sortKey: keysByFolder.get(folder)! }));
 }
 
 function compareSectionIds(left: string, right: string): number {

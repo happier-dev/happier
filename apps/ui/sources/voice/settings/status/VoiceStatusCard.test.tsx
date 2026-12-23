@@ -204,6 +204,17 @@ describe('VoiceStatusCard', () => {
     expect(text(screen, 'voice-status-card.quiet')).toContain('Plus');
   });
 
+  it('names Free, not the ended plan, for a person whose plan only keeps its history limits', async () => {
+    const paid = plan('Plus');
+    homes.answer(serverId, '/v1/voice/balance', { body: balance({}) });
+    homes.answer(serverId, '/v1/account/plan', { body: { ...paid,
+      plan: { ...paid.plan, endsAt: Date.now() - 1000, graceEndsAt: Date.now() + 86_400_000 } } });
+    const screen = await renderScreen(<VoiceStatusCard voice={voiceIn('local')} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(text(screen, 'voice-status-card.quiet')).toContain(t('planSurface.free'));
+    expect(text(screen, 'voice-status-card.quiet')).not.toContain('Plus');
+  });
+
   it('omits the monthly meter and depletion message for renewable Voice', async () => {
     const renewable = {
       ...balance({
@@ -219,6 +230,22 @@ describe('VoiceStatusCard', () => {
 
     expect(screen.findAllByTestId('voice-status-card.meter')).toHaveLength(0);
     expect(screen.getTextContent()).toContain('20 min per conversation');
+  });
+
+  it('shows the monthly reset when a self-hosted session quota prevents starting Voice', async () => {
+    const resetsAt = '2027-01-11T12:00:00.000Z';
+    const exhausted: HostedVoiceBalance = {
+      ...balance({ remainingSeconds: 0, monthlyIncludedSeconds: 0, packRemainingSeconds: 0,
+        planId: null, canPurchaseTopUp: false, packOffers: undefined, resetsAt }),
+      sessionLimitSeconds: 1200, status: 'depleted' as const,
+      depletionCause: 'monthly_session_limit',
+    };
+    const screen = await render(voiceIn('hosted'), exhausted, null);
+    const resetDate = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }).format(new Date(resetsAt));
+
+    expect(text(screen, 'voice-status-card.quiet')).toContain(resetDate);
+    expect(text(screen, 'voice-status-card.quiet')).not.toContain(t('settingsVoice.pages.minutes.stoppedAtZero'));
+    expect(homes.requestsFor('/v1/account/plan')).toHaveLength(0);
   });
 
   it('shows the next pack expiry in the hosted balance meter', async () => {

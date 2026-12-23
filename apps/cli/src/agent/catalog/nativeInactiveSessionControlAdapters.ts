@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { issueAgentNativeLaunchQualifierForHost } from '@/plugins/runtime/invocation/services/exec';
 
+import { projectNativeUsageLimitRecoveryResult } from '@happier-dev/agent-session-host/nativeSessionOperations';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
+import { readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
 import {
   type AgentSessionControlContext,
   type AgentSessionGoalMutation,
@@ -10,7 +12,7 @@ import {
   type AgentSessionUsageLimitRecoveryResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { InactiveSessionControlLaunchInputError, InactiveSessionControlProviderError, resolveInactiveSessionControlLaunchScope, type ResolveInactiveSessionControlLaunchScope,
+import { resolveInactiveSessionControlLaunchScope, type ResolveInactiveSessionControlLaunchScope,
   type InactiveSessionControlLaunchScope } from '@/daemon/spawn/inactiveSessionControlLaunchScope';
 import type { WorkStatePublisher } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
@@ -31,8 +33,8 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { resolveAgentContributionQualifiedId } from '@/plugins/projection/registry/agentRoutingIdentity';
 import type { SessionCatalogControlAdapterParams } from '@/session/catalogControls/sessionCatalogControlTypes';
-import { projectNativeVendorPluginCatalog } from '@/session/catalogControls/nativeVendorPluginCatalog';
-import { projectNativeSkillCatalog } from '@/session/catalogControls/nativeSkillCatalog';
+import { projectNativeVendorPluginCatalog } from '@happier-dev/agent-session-host/nativeVendorPluginCatalog';
+import { projectNativeSkillCatalog } from '@happier-dev/agent-session-host/nativeSkillCatalog';
 import type {
   SessionGoalControlAdapter,
   SessionGoalControlAdapterParams,
@@ -75,7 +77,7 @@ type NativeInvocationResolution =
         writableStatuses?: readonly ('active' | 'paused' | 'complete')[];
       }> | null;
     }>
-  | Readonly<{ kind: 'unavailable'; code: string; providerError?: InactiveSessionControlProviderError }>;
+  | Readonly<{ kind: 'unavailable'; code: string; launchError?: PluginError }>;
 
 export type NativeInactiveSessionControlDependencies = Readonly<{
   acquireRuntimeRegistryLease?: () => Promise<RuntimeRegistryLease>;
@@ -92,15 +94,15 @@ function unavailableDiagnostic(code: string) {
   return Object.freeze({ code, severity: 'error' as const });
 }
 
-function unavailableGoalResult(code: string, providerError?: InactiveSessionControlProviderError) {
+function unavailableGoalResult(code: string, launchError?: PluginError) {
   return Object.freeze({
     ok: false as const,
     errorCode: code,
     error: code,
     status: 'unavailable' as const,
     diagnostic: unavailableDiagnostic(code),
-    retryable: providerError?.retryable ?? true,
-    ...(providerError?.details ? { details: providerError.details } : {}),
+    retryable: launchError?.retryable ?? true,
+    ...(launchError?.details === undefined ? {} : { details: launchError.details }),
   });
 }
 
@@ -119,17 +121,6 @@ function unavailableUsageResult(code: string) {
     ok: false as const,
     errorCode: code,
     error: code,
-  });
-}
-
-function toHostUsageResult(result: AgentSessionUsageLimitRecoveryResult): unknown {
-  if (result.status !== 'unsupported' && result.status !== 'unavailable' && result.status !== 'rejected') {
-    return result;
-  }
-  return Object.freeze({
-    ok: false as const,
-    errorCode: result.diagnostic.code,
-    error: result.diagnostic.message ?? result.diagnostic.code,
   });
 }
 
@@ -240,6 +231,7 @@ async function buildControlContext(params: Readonly<{
     isCurrent: params.lease.isCurrent,
   });
   const providerSessionId = readProviderSessionIdSessionState(currentMetadata).value;
+  const runtimeDescriptorV1 = readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata(params.lease.agentId, currentMetadata);
   const baseContext = Object.freeze({
     plugin: Object.freeze({ id: params.lease.pluginId, version: params.lease.pluginVersion }),
     contribution: Object.freeze({
@@ -282,8 +274,10 @@ async function buildControlContext(params: Readonly<{
       ...(params.launchScope.nativeOperation ? { nativeLaunch: issueAgentNativeLaunchQualifierForHost(
         services.exec, undefined, undefined, params.launchScope.nativeOperation,
       ) } : {}),
+      ...(params.launchScope.nativeHome ? { nativeHome: params.launchScope.nativeHome } : {}),
       launchEnvironment: Object.freeze({ values: params.launchScope.environment, unset: [] }),
       ...(providerSessionId ? { providerSessionId } : {}),
+      ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
       connectedAccounts: params.launchScope.connectedAccounts,
     }),
   }) satisfies AgentSessionControlContext;
@@ -361,12 +355,10 @@ async function resolveNativeInvocation(params: Readonly<{
       });
     } catch (error) {
       signal.throwIfAborted();
-      if (error instanceof InactiveSessionControlProviderError) {
-        return { resolution: { kind: 'unavailable', code: error.code, providerError: error }, release };
+      if (isPluginError(error) && error.code !== 'inactive_agent_launch_scope_unavailable') {
+        return { resolution: { kind: 'unavailable', code: error.code, launchError: error }, release };
       }
-      const code = error instanceof InactiveSessionControlLaunchInputError || (isPluginError(error) && error.code === 'agent_cli_not_runnable')
-        ? error.code : 'inactive_agent_launch_scope_unavailable';
-      return { resolution: { kind: 'unavailable', code }, release };
+      return { resolution: { kind: 'unavailable', code: 'inactive_agent_launch_scope_unavailable' }, release };
     }
     const built = await buildControlContext({
       registry,
@@ -412,7 +404,7 @@ async function invokeNative<T>(params: Readonly<{
   operation: NativeInactiveOperation;
   dependencies?: NativeInactiveSessionControlDependencies;
   invoke(resolution: Extract<NativeInvocationResolution, { kind: 'native' }>): Promise<T>;
-  unavailable(code: string, providerError?: InactiveSessionControlProviderError): T;
+  unavailable(code: string, launchError?: PluginError): T;
 }>): Promise<T> {
   let resolved: Awaited<ReturnType<typeof resolveNativeInvocation>>;
   try {
@@ -423,12 +415,13 @@ async function invokeNative<T>(params: Readonly<{
   }
   try {
     if (resolved.resolution.kind === 'unavailable') {
-      return params.unavailable(resolved.resolution.code, resolved.resolution.providerError);
+      return params.unavailable(resolved.resolution.code, resolved.resolution.launchError);
     }
     resolved.resolution.context.signal.throwIfAborted();
     await resolved.resolution.assertCurrent();
     const result = await params.invoke(resolved.resolution);
-    return resolved.resolution.isCurrent()
+    // Admission used the current lease. Retirement cannot discard a settled credit effect.
+    return params.operation === 'usage.consumeResetCredit' || resolved.resolution.isCurrent()
       ? result
       : params.unavailable('inactive_agent_runtime_generation_retired');
   } catch {
@@ -692,7 +685,7 @@ export function createNativeInactiveUsageAdapter(params: Readonly<{
       adapterParams: input,
       operation: `usage.${operation}`,
       dependencies: params.dependencies,
-      invoke: async ({ factory, context }) => toHostUsageResult(
+      invoke: async ({ factory, context }) => projectNativeUsageLimitRecoveryResult(
         await factory.usageLimitRecovery!.execute(
           operation === 'checkNow'
             ? {

@@ -1,5 +1,5 @@
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { resolveCredentialActionAdmissionV1 } from "@happier-dev/protocol/actions/decisionAuthority";
 import type { FastifyReply, FastifyRequest } from "fastify";
 
@@ -10,6 +10,7 @@ type RouteActionAuthorityRequest = Pick<FastifyRequest,
     | "authTokenKind"
     | "apiTokenPrincipal"
     | "externalActionExecutionAuthorized"
+    | "externalActionExecutionAuthorizationBinding"
     | "externalActionEffectActionId"
     | "externalActionExecutionTarget"
     | "params"
@@ -21,8 +22,18 @@ type RouteActionAuthorityRequest = Pick<FastifyRequest,
  * HTTP purpose; the ActionSpec remains the authority owner for the domain effect.
  * Raw PATs never acquire a direct mutation path through this guard.
  */
-export function requireRouteActionAuthority(actionId: ActionId, scope: "account" | "session" = "session",
+export function requireRouteActionAuthority(actionId: ActionId | Readonly<{ contributedActionId: string }>, scope: "account" | "session" = "session",
     ...sharedRouteActionIds: ActionId[]) {
+    if (typeof actionId !== 'string') {
+        return async (request: RouteActionAuthorityRequest, reply: FastifyReply): Promise<unknown> => {
+            const binding = request.externalActionExecutionAuthorizationBinding;
+            if (scope === 'account' && request.externalActionExecutionAuthorized === true
+                && request.externalActionEffectActionId === ACTION_INVOKE_ACTION_ID_V1
+                && binding?.actionId === ACTION_INVOKE_ACTION_ID_V1
+                && binding.contributedActionId === actionId.contributedActionId) return undefined;
+            return requirePresentUser(request, reply);
+        };
+    }
     const spec = getActionSpec(actionId);
     const sharedRouteSpecs = sharedRouteActionIds.map(id => getActionSpec(id));
     return async (request: RouteActionAuthorityRequest, reply: FastifyReply): Promise<unknown> => {

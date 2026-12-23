@@ -1,16 +1,22 @@
+import { WorkflowPaidWorkObservationV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WorkflowCanvasDiscussionSourceV1Schema } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
+import { DiscussionWorkflowProducerV1Schema } from '@happier-dev/protocol/discussions/content';
+import { DiscussionCreateRequestV1Schema, isDiscussionRequestWithinTransportBudgetV1 } from '@happier-dev/protocol/discussions/api';
+import { createDiscussionInTx, prepareDiscussionCreationMutationAccounts } from '@/app/discussions/mutations';
+import { statusForDiscussionFailure } from '../discussions/registerDiscussionRoutes';
 import { requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { MachineAutomationRunClaimGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { WorkflowRunTriageSubjectIndexV1Schema } from '@happier-dev/protocol/automations/automationSubjectV1';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { isTransactionStorageError, readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { z } from "zod/mini";
 import { extend } from "zod/mini";
 import { AutomationAccountCurrentnessWitnessV1Schema } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { isWorkflowRunExecutorStorageOperationV1, WORKFLOW_RUN_STORAGE_HTTP_PATH as PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import { WorkflowInvocationLifecycleV1Schema, WorkflowRunDirectOriginV1Schema, WorkflowRunStateV1Schema, WorkflowRunSummaryV1Schema, WorkflowRunDestinationWriteV1Schema, WORKFLOW_RUN_RECIPIENT_KEY_NEXT_STEP_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowInvocationLifecycleV1Schema, WorkflowRunDirectOriginV1Schema, WorkflowRunStateV1Schema, WorkflowRunSummaryV1Schema, WorkflowRunDestinationWriteV1Schema, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_RUN_RECIPIENT_KEY_NEXT_STEP_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowInvocationListRequestV1Schema, WorkflowRunCancelRequestV1Schema, WorkflowRunSummariesRequestV1Schema, WorkflowRunWaitConditionsV1Schema, WorkflowRunReadStateSetRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { WorkflowDefinitionIdV1Schema, WorkflowInvocationRecordIdSchema } from '@happier-dev/protocol/workflows/workflowIdsV1';
+import { WorkflowDefinitionIdV1Schema, WorkflowInvocationRecordIdSchema, WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { WorkflowRunAdmissionPreparationInputV1Schema, WorkflowRunExecutionAdmissionV1Schema, WorkflowRunRecipientCensusInputV1Schema, WorkflowRunRecipientKeyEnvelopeCommitInputV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { WorkflowRunOnCompleteV1Schema } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { WorkflowDiscussionRoundProgressV1Schema } from '@happier-dev/protocol/workflows';
@@ -21,6 +27,8 @@ import {
     admitWorkflowRun,
     admitWorkflowInvocations,
     reserveWorkflowRunObservation,
+    readWorkflowPaidWorkMonth,
+    settleWorkflowPaidWork,
     commitWorkflowInvocationFact,
     publishWorkflowInvocationDraft,
     completeWorkflowInvocationReview,
@@ -31,6 +39,7 @@ import {
     getWorkflowRunInvocation,
     getCurrentWorkflowRunInvocation,
     initializeWorkflowRunExecution,
+    recordWorkflowTriggerAdmission, readPrivateWorkflowTriggerAdmission,
     listWorkflowRunInvocations,
     listWorkflowRunsForRecovery,
     summarizeWorkflowRuns,
@@ -112,7 +121,18 @@ const PrivateFirstStartShape = {
     restrictedRunGrant: z.optional(MachineAutomationRunClaimGrantV1Schema),
     teamArmingGrantId: z.optional(z.uuid()),
 };
+const TriggerAdmissionRecordShape = {
+    operation: z.literal("invocations.record_admission"), publisherMachineId: z.string().check(z.minLength(1)),
+    runId: z.string().check(z.minLength(1)), occurrenceKey: z.string().check(z.minLength(1)),
+    parentAttempt: z.number().check(z.int(), z.nonnegative()), expectedRevision: z.number().check(z.int(), z.nonnegative()),
+    accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema, ...PrivateFirstStartShape,
+};
+
 const OperationSchema = lazyZodSchema(() => z.discriminatedUnion("operation", [
+    z.strictObject({ operation: z.literal('discussion.canvas.create'),
+        publisherMachineId: z.string().check(z.minLength(1)), runId: WorkflowRunIdV1Schema,
+        source: WorkflowCanvasDiscussionSourceV1Schema, producer: DiscussionWorkflowProducerV1Schema,
+        request: DiscussionCreateRequestV1Schema }),
     extend(WorkflowRunReadStateSetRequestV1Schema, { operation: z.literal("read_state.set") }),
     extend(WorkflowRunRecipientCensusInputV1Schema, { operation: z.literal("run-key.census"), publisherMachineId: z.optional(z.string().check(z.minLength(1))) }),
     extend(WorkflowRunRecipientKeyEnvelopeCommitInputV1Schema, { operation: z.literal("run-key.commit"), publisherMachineId: z.optional(z.string().check(z.minLength(1))) }),
@@ -145,6 +165,15 @@ const OperationSchema = lazyZodSchema(() => z.discriminatedUnion("operation", [
         }
     })),
     z.strictObject({ operation: z.literal("invocations.admit"), publisherMachineId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)), parentAttempt: z.number().check(z.int(), z.nonnegative(), z.int()), expectedRevision: z.number().check(z.int(), z.nonnegative()), accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema, cancelCleanup: z.optional(z.literal(true)), checkpointEnvelope: z.string().check(z.minLength(1)), invocations: z.array(z.strictObject({ id: WorkflowInvocationRecordIdSchema, sequence: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)), parentRecordId: z.string().check(z.minLength(1)), memberOrdinal: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)), lifecycle: z.optional(z.enum(["pending", "waiting_for_capacity", "running", "admitting", "skipped"])), contentEnvelope: z.string().check(z.minLength(1)), replaces: z.optional(z.strictObject({ id: WorkflowInvocationRecordIdSchema, attempt: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)), contentRevision: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)) })) })).check(z.minLength(1)) }),
+    z.discriminatedUnion('decision', [
+        z.strictObject({ ...TriggerAdmissionRecordShape, decision: z.enum(['admitted', 'waiting_for_review']),
+            contentEnvelope: z.string().check(z.minLength(1)), recipientKeyEnvelopes: WorkflowRunRecipientKeyEnvelopesV1Schema }),
+        z.strictObject({ ...TriggerAdmissionRecordShape, decision: z.literal(WORKFLOW_PR_HEAD_UNAVAILABLE_V1) }),
+    ]),
+    z.strictObject({ operation: z.literal("invocations.read_admission"), publisherMachineId: z.string().check(z.minLength(1)),
+        runId: z.string().check(z.minLength(1)), occurrenceKey: z.string().check(z.minLength(1)),
+        parentAttempt: z.number().check(z.int(), z.nonnegative()), expectedRevision: z.number().check(z.int(), z.nonnegative()),
+        ...PrivateFirstStartShape }),
     z.strictObject({ operation: z.literal("invocations.get"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), invocationId: z.string().check(z.minLength(1)) }),
     z.strictObject({ operation: z.literal("invocations.current"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), parentRecordId: z.string().check(z.minLength(1)), memberOrdinal: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)) }),
     z.strictObject({
@@ -156,6 +185,11 @@ const OperationSchema = lazyZodSchema(() => z.discriminatedUnion("operation", [
     InvocationFactOperationSchema,
     z.strictObject({ operation: z.literal("invocations.publish_draft"), ...InvocationContentWriteShape }),
     z.strictObject({ operation: z.literal("invocations.complete_review"), ...InvocationContentWriteShape, mode: z.enum(["use_result", "generate", "withdraw"]) }),
+    z.strictObject({ operation: z.literal("usage.month"), publisherMachineId: z.string().check(z.minLength(1)),
+        runId: z.string().check(z.minLength(1)), parentAttempt: z.number().check(z.int(), z.nonnegative()) }),
+    z.strictObject({ operation: z.literal("usage.settle"), publisherMachineId: z.string().check(z.minLength(1)),
+        runId: z.string().check(z.minLength(1)), parentAttempt: z.number().check(z.int(), z.nonnegative()),
+        observation: WorkflowPaidWorkObservationV1Schema }),
     z.strictObject({ operation: z.literal("transition"), publisherMachineId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)), parentAttempt: z.number().check(z.int(), z.nonnegative(), z.int()), expectedRevision: z.number().check(z.int(), z.nonnegative()), accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema, state: WorkflowRunStateV1Schema, errorCode: WorkflowRunSummaryV1Schema.shape.errorCode, checkpointEnvelope: z.string().check(z.minLength(1)), resultEnvelope: z.optional(z.nullable(z.string())), custodyState: z.optional(z.enum(["pending", "settled"])), settleCustodyWhenClear: z.optional(z.literal(true)), discussionRound: z.optional(WorkflowDiscussionRoundProgressV1Schema), invocationTransitions: z.optional(z.array(z.strictObject({ id: z.string().check(z.minLength(1)), expectedLifecycle: WorkflowInvocationLifecycleV1Schema, lifecycle: WorkflowInvocationLifecycleV1Schema, expectedContentRevision: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)) }))) }),
     z.strictObject({ operation: z.literal("invocations.recover"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), expectedRevision: z.number().check(z.int(), z.nonnegative()), accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema, checkpointEnvelope: z.string().check(z.minLength(1)), recoveries: z.array(z.strictObject({ invocationId: z.string().check(z.minLength(1)), newInvocationId: WorkflowInvocationRecordIdSchema, contentEnvelope: z.string().check(z.minLength(1)) })).check(z.minLength(1)) }),
     z.strictObject({ operation: z.literal("delete"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), expectedRevision: z.number().check(z.int(), z.nonnegative()) }),
@@ -183,21 +217,26 @@ export function registerWorkflowRunStorageRoutes(
             machineId: publisher.machineId, installationId: publisher.machineInstallationId, lifecyclePoolSelections });
         return { recorded: true };
     });
-    app.post(PATH, { preHandler: app.authenticate, schema: { body: OperationSchema } }, async (request, reply) => {
+    app.post(PATH, { preHandler: app.authenticate, config: { allowAdmittedRemoteMcpAction: WORKFLOW_RUN_CANCEL_ACTION_ID_V1 }, schema: { body: OperationSchema } }, async (request, reply) => {
         const body = request.body;
         const executorOperation = isWorkflowRunExecutorStorageOperationV1(body.operation);
         const publisherMachineId = 'publisherMachineId' in body ? body.publisherMachineId : undefined;
         const externalAction = request.externalActionExecutionAuthorized === true;
+        const internalCancel = request.admittedInternalActionId === WORKFLOW_RUN_CANCEL_ACTION_ID_V1;
+        if (internalCancel && body.operation !== 'cancel') {
+            return reply.code(403).send({ error: 'run_access_denied' });
+        }
         if (body.operation === 'admit' && body.subjectIndex && (!externalAction
             || request.externalActionEffectActionId !== WORKFLOW_RUN_START_ACTION_ID_V1)) {
             return reply.code(403).send({ error: 'run_access_denied' });
         }
-        if (!executorOperation && !externalAction && isRestrictedAuthTokenKind(request.authTokenKind)) {
+        if (!executorOperation && !externalAction && !internalCancel && isRestrictedAuthTokenKind(request.authTokenKind)) {
             return reply.code(401).send(null);
         }
         let firstStartAccountId = request.userId;
         let teamFirstStart: Parameters<typeof initializeWorkflowRunExecution>[0]['teamFirstStart'];
-        if ((body.operation === 'accepted-snapshot.resolve' || body.operation === 'initialize') && body.teamArmingGrantId) {
+        if ((body.operation === 'accepted-snapshot.resolve' || body.operation === 'initialize'
+            || body.operation === 'invocations.record_admission' || body.operation === 'invocations.read_admission') && body.teamArmingGrantId) {
             if (body.restrictedRunGrant || isRestrictedAuthTokenKind(request.authTokenKind)) {
                 return reply.code(403).send({ error: 'run_access_denied' });
             }
@@ -220,7 +259,9 @@ export function registerWorkflowRunStorageRoutes(
                 path: PATH,
                 machineId: publisherMachineId,
                 ...('runId' in body && body.runId ? { runId: body.runId } : {}),
-                ...(body.operation === 'admit' ? { purpose: 'admission' as const } : {}),
+                ...(body.operation === 'admit' ? { purpose: 'admission' as const }
+                    : body.operation === 'accepted-snapshot.resolve' || body.operation === 'usage.month'
+                        ? { purpose: 'first_start' as const } : {}),
             });
             if (!publisher) return reply.code(401).send(null);
             if (body.operation === "admit" && body.machineId !== publisher.machineId) {
@@ -230,17 +271,34 @@ export function registerWorkflowRunStorageRoutes(
         try {
             // Carry only server-verified credential facts; the strict body cannot supply Team authority.
             const authentication = request.authAuthority ? readTeamOperationAuthenticationFromRequest(request) : undefined;
+            const readArtifactAuthentication = () => request.authAuthority ? readSessionAccessAuthenticationFromRequest(request) : undefined;
             const lifecyclePoolSelections = app.machineDaemonPresence && (
                 body.operation === 'accepted-snapshot.resolve' || body.operation === 'pause' || body.operation === 'resume'
                 || body.operation === 'cancel' || body.operation === 'origin-input.withdrawn'
                 || body.operation === 'invocations.publish_draft' || body.operation === 'invocations.complete_review'
-                || body.operation === 'transition' || body.operation === 'invocations.recover')
+                || body.operation === 'transition' || body.operation === 'invocations.recover' || body.operation === 'invocations.record_admission')
                 ? await prepareWorkflowRunLifecyclePoolSelections({ runId: body.runId,
                     io: app.machineDaemonPresence })
                 : undefined;
             switch (body.operation) {
-                case "run-key.census": return await inReadSnapshot(tx => readWorkflowRunRecipientCensusInTx(tx, { ...body, actorAccountId: request.userId, authentication }), { transactionClass: "workflow-run-key-census" });
-                case "run-key.commit": return await inTx(tx => commitWorkflowRunRecipientKeyEnvelopesInTx(tx, { ...body, actorAccountId: request.userId }), { transactionClass: "workflow-run-key-commit" });
+                case 'discussion.canvas.create': {
+                    if (!isDiscussionRequestWithinTransportBudgetV1(body.request)) {
+                        return reply.code(400).send({ error: 'discussion_invalid_content' });
+                    }
+                    if (body.runId !== body.source.result.runId) {
+                        return reply.code(403).send({ error: 'discussion_workflow_producer_mismatch' });
+                    }
+                    const input = { actorAccountId: request.userId,
+                        authentication: readSessionAccessAuthenticationFromRequest(request),
+                        request: body.request, producer: body.producer,
+                        workflowCanvasCreation: { source: body.source } };
+                    const result = await inTx(tx => createDiscussionInTx(tx, input), {
+                        prepare: () => prepareDiscussionCreationMutationAccounts(input),
+                    });
+                    return result.ok ? result.value : reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
+                }
+                case "run-key.census": return await inReadSnapshot(tx => readWorkflowRunRecipientCensusInTx(tx, { ...body, actorAccountId: request.userId, authentication, artifactAuthentication: readArtifactAuthentication() }), { transactionClass: "workflow-run-key-census" });
+                case "run-key.commit": return await inTx(tx => commitWorkflowRunRecipientKeyEnvelopesInTx(tx, { ...body, actorAccountId: request.userId, authentication: readArtifactAuthentication() }), { transactionClass: "workflow-run-key-commit" });
                 case "admit": {
                     const root = request.externalActionExecutionAuthorizationBinding;
                     let requesterConfirmation: Parameters<typeof admitWorkflowRun>[0]['requesterConfirmation'];
@@ -251,20 +309,28 @@ export function registerWorkflowRunStorageRoutes(
                         }
                         requesterConfirmation = { ...root, workflowRequesterConfirmation };
                     }
-                    return await admitWorkflowRun({ accountId: request.userId, runId: body.runId, requesterConfirmation, requireOwnedAdmission: !root && !request.restrictedMachineRunAdmission, origin: body.origin, machineId: body.machineId, ...(body.managedCreation ? { managedCreation: body.managedCreation } : {}), subjectIndex: body.subjectIndex, sourceArtifactId: body.sourceArtifactId, visibleTeamId: body.visibleTeamId, executionAdmission: body.executionAdmission, authentication, recipientKeyEnvelopes: body.recipientKeyEnvelopes, accountCurrentness: body.accountCurrentness, acceptedEnvelope: body.acceptedEnvelope, hasCleanup: body.hasCleanup, ...(body.displayEnvelope ? { displayEnvelope: body.displayEnvelope } : {}), ...(body.discussionRoundPattern ? { discussionRoundPattern: body.discussionRoundPattern } : {}), ...(body.resultDelivery ? { resultDelivery: body.resultDelivery } : {}), ...(body.discussionTargetSessionIds ? { discussionTargetSessionIds: body.discussionTargetSessionIds } : {}), ...(body.origin.discussion ? { discussionAuthentication: readSessionAccessAuthenticationFromRequest(request) } : {}) });
+                    return await admitWorkflowRun({ accountId: request.userId, runId: body.runId, requesterConfirmation, requireOwnedAdmission: !root && !request.restrictedMachineRunAdmission, origin: body.origin, machineId: body.machineId, ...(body.managedCreation ? { managedCreation: body.managedCreation } : {}), subjectIndex: body.subjectIndex, sourceArtifactId: body.sourceArtifactId, visibleTeamId: body.visibleTeamId, executionAdmission: body.executionAdmission, authentication, artifactAuthentication: readArtifactAuthentication(), recipientKeyEnvelopes: body.recipientKeyEnvelopes, accountCurrentness: body.accountCurrentness, acceptedEnvelope: body.acceptedEnvelope, hasCleanup: body.hasCleanup, ...(body.displayEnvelope ? { displayEnvelope: body.displayEnvelope } : {}), ...(body.discussionRoundPattern ? { discussionRoundPattern: body.discussionRoundPattern } : {}), ...(body.resultDelivery ? { resultDelivery: body.resultDelivery } : {}), ...(body.discussionTargetSessionIds ? { discussionTargetSessionIds: body.discussionTargetSessionIds } : {}), ...(body.origin.discussion ? { discussionAuthentication: readSessionAccessAuthenticationFromRequest(request) } : {}) });
                 }
+                case "invocations.record_admission":
+                    return await recordWorkflowTriggerAdmission({ ...body, accountId: firstStartAccountId,
+                        machineId: body.publisherMachineId, teamFirstStart, lifecyclePoolSelections });
+                case "invocations.read_admission":
+                    return await readPrivateWorkflowTriggerAdmission({ ...body, accountId: firstStartAccountId,
+                        machineId: body.publisherMachineId, teamFirstStart });
                 case "initialize": return await initializeWorkflowRunExecution({ accountId: firstStartAccountId, teamFirstStart, runId: body.runId, machineId: body.publisherMachineId, parentAttempt: body.parentAttempt, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, checkpointEnvelope: body.checkpointEnvelope, rootInvocation: body.rootInvocation, restrictedRunGrant: body.restrictedRunGrant, ...(body.rootLifecycle ? { rootLifecycle: body.rootLifecycle } : {}) });
                 case "accepted-snapshot.resolve":
-                    return await resolveAutomationWorkflowAcceptedSnapshot({ accountId: firstStartAccountId, teamFirstStart, runId: body.runId, automationId: body.automationId, machineId: body.publisherMachineId, originSessionId: body.originSessionId, resultDelivery: body.resultDelivery, sourceArtifactId: body.sourceArtifactId, visibleTeamId: body.visibleTeamId, authentication, recipientKeyEnvelopes: body.recipientKeyEnvelopes, expectedAttempt: body.expectedAttempt, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, definitionEnvelope: body.definitionEnvelope, acceptedEnvelope: body.acceptedEnvelope, hasCleanup: body.hasCleanup, lifecyclePoolSelections, restrictedRunGrant: body.restrictedRunGrant, ...(body.displayEnvelope ? { displayEnvelope: body.displayEnvelope } : {}) });
+                    return await resolveAutomationWorkflowAcceptedSnapshot({ accountId: firstStartAccountId, teamFirstStart, runId: body.runId, automationId: body.automationId, machineId: body.publisherMachineId, originSessionId: body.originSessionId, resultDelivery: body.resultDelivery, sourceArtifactId: body.sourceArtifactId, visibleTeamId: body.visibleTeamId, authentication, artifactAuthentication: readArtifactAuthentication(), recipientKeyEnvelopes: body.recipientKeyEnvelopes, expectedAttempt: body.expectedAttempt, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, definitionEnvelope: body.definitionEnvelope, acceptedEnvelope: body.acceptedEnvelope, hasCleanup: body.hasCleanup, lifecyclePoolSelections, restrictedRunGrant: body.restrictedRunGrant, ...(body.displayEnvelope ? { displayEnvelope: body.displayEnvelope } : {}) });
                 case "get": {
-                    if (body.projection) return await getWorkflowRunControl({ accountId: request.userId, runId: body.runId, projection: body.projection });
-                    try { return await getWorkflowRun({ accountId: request.userId, runId: body.runId, ...(body.includeUsage ? { includeUsage: true } : {}) }); }
+                    const artifactAuthentication = readArtifactAuthentication();
+                    const actor = { accountId: request.userId, runId: body.runId, authentication: artifactAuthentication };
+                    if (body.projection) return await getWorkflowRunControl({ ...actor, projection: body.projection });
+                    try { return await getWorkflowRun({ ...actor, ...(body.includeUsage ? { includeUsage: true } : {}) }); }
                     catch (error) {
                         if (!(error instanceof WorkflowRunServiceError) || error.code !== "run_not_found" || !body.prepareAdmission) throw error;
                         // The same census owner authorizes the source and Team audience.
                         // Admission still validates currentness and recipient bindings.
                         const keyCensus = await inReadSnapshot(tx => readWorkflowRunRecipientCensusInTx(tx, {
-                            ...body.prepareAdmission, runId: body.runId, actorAccountId: request.userId, authentication,
+                            ...body.prepareAdmission, runId: body.runId, actorAccountId: request.userId, authentication, artifactAuthentication,
                         }), { transactionClass: "workflow-run-key-census" });
                         return { run: null, keyCensus };
                     }
@@ -278,6 +344,7 @@ export function registerWorkflowRunStorageRoutes(
                         return await waitWorkflowRun({
                             accountId: request.userId,
                             runId: body.runId,
+                            authentication: readArtifactAuthentication(),
                             ...(body.conditions === undefined ? {} : { conditions: body.conditions }),
                             ...(body.timeoutSeconds === undefined ? {} : { timeoutSeconds: body.timeoutSeconds }),
                             ...(body.afterRevision === undefined ? {} : { afterRevision: body.afterRevision }),
@@ -288,20 +355,21 @@ export function registerWorkflowRunStorageRoutes(
                         reply.raw.off("close", abort);
                     }
                 }
-                case "pause": return await pauseWorkflowRun({ accountId: request.userId, runId: body.runId, expectedRevision: body.expectedRevision, lifecyclePoolSelections });
-                case "resume": return await resumeWorkflowRunBoundary({ accountId: request.userId, runId: body.runId, expectedRevision: body.expectedRevision, lifecyclePoolSelections });
+                case "pause": return await pauseWorkflowRun({ accountId: request.userId, runId: body.runId, expectedRevision: body.expectedRevision, authentication: readArtifactAuthentication(), lifecyclePoolSelections });
+                case "resume": return await resumeWorkflowRunBoundary({ accountId: request.userId, runId: body.runId, expectedRevision: body.expectedRevision, authentication: readArtifactAuthentication(), lifecyclePoolSelections });
                 case "cancel": {
-                    const input = { accountId: request.userId, runId: body.runId, expectedRevision: body.expectedRevision, lifecyclePoolSelections };
+                    const input = { accountId: request.userId, runId: body.runId, expectedRevision: body.expectedRevision, authentication: readArtifactAuthentication(), lifecyclePoolSelections };
                     return body.machineId ? await cancelWorkflowRunAsMachineOwner({ ...input, machineId: body.machineId }) : await cancelWorkflowRun(input);
                 }
-                case "list": return await listStoredWorkflowRuns(request.userId, body);
-                case "summaries": return await summarizeWorkflowRuns({ accountId: request.userId, ...body.request, pageByteLimit: body.pageByteLimit });
+                case "list": return await listStoredWorkflowRuns(request.userId, body, readArtifactAuthentication());
+                case "summaries": return await summarizeWorkflowRuns({ accountId: request.userId, ...body.request, pageByteLimit: body.pageByteLimit,
+                    authentication: readArtifactAuthentication() });
                 case "delivery.pull": return await pullWorkflowRunOriginDelivery({ accountId: request.userId, originSessionId: body.originSessionId, ...(body.cursor ? { cursor: body.cursor } : {}), ...(body.limit ? { limit: body.limit } : {}), pageByteLimit: body.pageByteLimit });
                 case "delivery.ack": return await ackWorkflowRunOriginDelivery({ accountId: request.userId, runId: body.runId, revision: body.revision });
-                case "read_state.set": return await setWorkflowRunReadState({ accountId: request.userId, runId: body.runId, revision: body.revision, failedAt: body.failedAt });
+                case "read_state.set": return await setWorkflowRunReadState({ accountId: request.userId, runId: body.runId, revision: body.revision, failedAt: body.failedAt, authentication: readArtifactAuthentication() });
                 case "origin-input.withdrawn": return await recordWorkflowRunOriginInputWithdrawn({ accountId: request.userId, originSessionId: body.originSessionId, runId: body.runId, invocationRecordId: body.invocationRecordId, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, lifecyclePoolSelections });
                 case "recovery.list": return await listWorkflowRunsForRecovery({ accountId: request.userId, machineId: body.publisherMachineId, ...(body.runId ? { runId: body.runId } : {}), ...(body.cursor ? { cursor: body.cursor } : {}), ...(body.limit ? { limit: body.limit } : {}), pageByteLimit: body.pageByteLimit });
-                case "invocations.list": return await listWorkflowRunInvocations({ accountId: request.userId, runId: body.runId, ...(body.knownProgressRevisions === undefined ? {} : { knownProgressRevisions: body.knownProgressRevisions }), ...(body.knownContentRevisions === undefined ? {} : { knownContentRevisions: body.knownContentRevisions }), ...(body.cursor ? { cursor: body.cursor } : {}), ...(body.limit ? { limit: body.limit } : {}), ...(body.invocationId !== undefined ? { invocationId: body.invocationId } : {}), ...(body.invocationIds !== undefined ? { invocationIds: body.invocationIds } : {}), ...(body.parentRecordId !== undefined ? { parentRecordId: body.parentRecordId } : {}), ...(body.parentRecordIds !== undefined ? { parentRecordIds: body.parentRecordIds } : {}), ...(body.memberOrdinal !== undefined ? { memberOrdinal: body.memberOrdinal } : {}), ...(body.lifecycles ? { lifecycles: body.lifecycles } : {}), ...(body.progressEnvelopes ? { progressEnvelopes: body.progressEnvelopes } : {}), pageByteLimit: body.pageByteLimit });
+                case "invocations.list": return await listWorkflowRunInvocations({ accountId: request.userId, runId: body.runId, authentication: readArtifactAuthentication(), ...(body.knownProgressRevisions === undefined ? {} : { knownProgressRevisions: body.knownProgressRevisions }), ...(body.knownContentRevisions === undefined ? {} : { knownContentRevisions: body.knownContentRevisions }), ...(body.cursor ? { cursor: body.cursor } : {}), ...(body.limit ? { limit: body.limit } : {}), ...(body.invocationId !== undefined ? { invocationId: body.invocationId } : {}), ...(body.invocationIds !== undefined ? { invocationIds: body.invocationIds } : {}), ...(body.parentRecordId !== undefined ? { parentRecordId: body.parentRecordId } : {}), ...(body.parentRecordIds !== undefined ? { parentRecordIds: body.parentRecordIds } : {}), ...(body.memberOrdinal !== undefined ? { memberOrdinal: body.memberOrdinal } : {}), ...(body.lifecycles ? { lifecycles: body.lifecycles } : {}), ...(body.progressEnvelopes ? { progressEnvelopes: body.progressEnvelopes } : {}), pageByteLimit: body.pageByteLimit });
                 case "invocations.admit": {
                     const admission = {
                         accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
@@ -318,8 +386,16 @@ export function registerWorkflowRunStorageRoutes(
                     };
                     return await admitWorkflowInvocations(admission);
                 }
-                case "invocations.get": return await getWorkflowRunInvocation({ accountId: request.userId, runId: body.runId, invocationId: body.invocationId });
-                case "invocations.current": return await getCurrentWorkflowRunInvocation({ accountId: request.userId, runId: body.runId, parentRecordId: body.parentRecordId, memberOrdinal: BigInt(body.memberOrdinal) });
+                case "invocations.get": return await getWorkflowRunInvocation({ accountId: request.userId, runId: body.runId, authentication: readArtifactAuthentication(), invocationId: body.invocationId });
+                case "invocations.current": return await getCurrentWorkflowRunInvocation({ accountId: request.userId, runId: body.runId, authentication: readArtifactAuthentication(), parentRecordId: body.parentRecordId, memberOrdinal: BigInt(body.memberOrdinal) });
+                case "usage.month": return await readWorkflowPaidWorkMonth({
+                    accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
+                    parentAttempt: body.parentAttempt,
+                });
+                case "usage.settle": return await settleWorkflowPaidWork({
+                    accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
+                    parentAttempt: body.parentAttempt, observation: body.observation,
+                });
                 case "observation.reserve": return await reserveWorkflowRunObservation({
                     accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
                     parentAttempt: body.parentAttempt, accountCurrentness: body.accountCurrentness, key: body.key,
@@ -351,10 +427,10 @@ export function registerWorkflowRunStorageRoutes(
                             ...(body.rootProgress.destinationWrites ? { destinationWrites: body.rootProgress.destinationWrites } : {}),
                         } } : {}) }, prepareLifecyclePools);
                 }
-                case "invocations.publish_draft": return await publishWorkflowInvocationDraft({ ...body, accountId: request.userId, invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision), lifecyclePoolSelections });
-                case "invocations.complete_review": return await completeWorkflowInvocationReview({ ...body, accountId: request.userId, invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision), lifecyclePoolSelections });
+                case "invocations.publish_draft": return await publishWorkflowInvocationDraft({ ...body, accountId: request.userId, invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision), artifactAuthentication: readArtifactAuthentication(), lifecyclePoolSelections });
+                case "invocations.complete_review": return await completeWorkflowInvocationReview({ ...body, accountId: request.userId, authentication, invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision), artifactAuthentication: readArtifactAuthentication(), lifecyclePoolSelections });
                 case "transition": return await transitionWorkflowRun({ accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId, parentAttempt: body.parentAttempt, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, state: body.state, lifecyclePoolSelections, ...(body.errorCode !== undefined ? { errorCode: body.errorCode } : {}), checkpointEnvelope: body.checkpointEnvelope, ...(body.discussionRound ? { discussionRound: body.discussionRound } : {}), ...(body.resultEnvelope !== undefined ? { resultEnvelope: body.resultEnvelope } : {}), ...(body.custodyState ? { custodyState: body.custodyState } : {}), ...(body.settleCustodyWhenClear ? { settleCustodyWhenClear: true } : {}), ...(body.invocationTransitions ? { invocationTransitions: body.invocationTransitions.map((item) => ({ ...item, expectedContentRevision: BigInt(item.expectedContentRevision) })) } : {}) });
-                case "invocations.recover": return await recoverWorkflowInvocations({ accountId: request.userId, runId: body.runId, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, checkpointEnvelope: body.checkpointEnvelope, lifecyclePoolSelections, recoveries: body.recoveries.map((item) => ({ invocationId: item.invocationId, newInvocationId: item.newInvocationId, contentEnvelope: item.contentEnvelope })) });
+                case "invocations.recover": return await recoverWorkflowInvocations({ accountId: request.userId, runId: body.runId, authentication: readArtifactAuthentication(), expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, checkpointEnvelope: body.checkpointEnvelope, lifecyclePoolSelections, recoveries: body.recoveries.map((item) => ({ invocationId: item.invocationId, newInvocationId: item.newInvocationId, contentEnvelope: item.contentEnvelope })) });
                 case "delete": return await deleteWorkflowRun({ accountId: request.userId, runId: body.runId, expectedRevision: body.expectedRevision });
             }
         } catch (error) {

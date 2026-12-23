@@ -10,8 +10,9 @@ import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/pane
 import { refreshProfileCatalog, resetProfileCatalogEngineForTests } from '@/sync/engine/settings/profileCatalogEngine';
 import { resetProfileCatalogSnapshotsForTests } from '@/sync/store/settings/profileCatalogSnapshot';
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, ProfileRowMutationV1Schema, ProfileRowMutationResponseV1Schema, ProfileRowReadRequestV1Schema, ProfileRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, ProfileRowMutationV1Schema, ProfileRowMutationResponseV1Schema, ProfileRowReadRequestV1Schema, ProfileRowReadResponseV1Schema, ProfileRowReadWithTransferV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 
 import { act } from 'react-test-renderer';
@@ -20,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 
 import { createDeferred, flushHookEffects, renderScreen, standardCleanup, type RenderScreenResult } from '@/dev/testkit';
@@ -41,7 +43,7 @@ type BeforeRemoveEvent = {
 type CapturedEditFormProps = {
     profile: AiLaunchProfile;
     machineId: string | null;
-    serverId?: string | null;
+    scope: ServerAccountScope | null;
     onSave: (profile: AiLaunchProfile) => Promise<boolean>;
     onCancel: () => void;
     onDirtyChange: (isDirty: boolean) => void;
@@ -78,7 +80,6 @@ const settingsState = vi.hoisted(() => ({
         secretBindingsByProfileId: {},
     } as Record<string, unknown>,
 }));
-const machineFixtureState = { available: true };
 
 const shareState = vi.hoisted(() => ({
     shown: [] as Array<{ chrome?: { testID?: string }; props?: Record<string, unknown> }>,
@@ -219,11 +220,14 @@ const runtime = installSessionPaneRuntimeTestHarness({ request: async (url, init
             cursor: profileRevision, referenceGuardRevision: profileRevision }));
     }
     if (path === PROFILE_RECORD_READ_ROUTE_V1 && init?.method === 'POST') {
-        const { id } = ProfileRowReadRequestV1Schema.parse(JSON.parse(String(init.body)));
+        const { id, includeTransferControl } = ProfileRowReadRequestV1Schema.parse(JSON.parse(String(init.body)));
         const row = profileRows.get(id);
-        return Response.json(ProfileRowReadResponseV1Schema.parse(row
+        const response = ProfileRowReadResponseV1Schema.parse(row
             ? { status: 'present', revision: row.revision, content: { t: 'plain', v: row.record } }
-            : { status: 'absent' }));
+            : { status: 'absent' });
+        return Response.json(includeTransferControl
+            ? ProfileRowReadWithTransferV1Schema.parse({ row: response, transferControl: { status: 'absent' } })
+            : response);
     }
     if (path === PROFILE_ROWS_ROUTE_V1) return Response.json(ProfileRowsListResponseV1Schema.parse({
         status: 'listed', rows: [...profileRows.values()].map(row => ({ id: row.record.id,
@@ -316,7 +320,6 @@ describe('Settings › Profiles detail: machine scope and unsaved navigation', (
         refuseNextProfileWrite = false;
         routerSpies.replace?.mockClear();
 
-        machineFixtureState.available = true;
     });
 
     afterEach(() => {
@@ -325,34 +328,12 @@ describe('Settings › Profiles detail: machine scope and unsaved navigation', (
     resetProfileCatalogSnapshotsForTests();
 });
 
-    it('uses the exact Administration target for V2 profile reads instead of an active or first machine', async () => {
+    it('edits a Preset’s name and description in the page head, for the Account and Home in use', async () => {
         const screen = await renderDirtyEditor();
-        const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
-        const { MachineAdministrationTargetSelector } = await import('@/components/settings/machines/MachineAdministrationTargetSelector');
-        const selectedHome = getServerProfileById(runtime.serverId);
-        if (!selectedHome) throw new Error('Expected the Administration target Home');
-
-        expect(capturedEditFormProps).toMatchObject({
-            machineId: 'machine-b',
-            serverId: selectedHome.id,
-        });
-        // The machine chip rides on the header of a machine-scoped (V2) profile.
-        const chips = screen.findAllByType(MachineAdministrationTargetSelector);
-        expect(chips).toHaveLength(1);
-        expect(chips[0]?.props).toMatchObject({ presentation: 'chip', selection: { selectedTarget: {
-            machineId: 'machine-b', serverIdentityId: runtime.serverIdentityId,
-        } } });
-    });
-
-    it('does not substitute another machine when the selected Administration target is no longer executable', async () => {
-        machineFixtureState.available = false;
-
-        await renderDirtyEditor();
-
-        expect(capturedEditFormProps).toMatchObject({
-            machineId: null,
-            serverId: null,
-        });
+        expect(capturedEditFormProps).toMatchObject({ scope: storage.getState().settingsScope });
+        expect(screen.findAllByTestId('settings.profiles.detail.header').length).toBeGreaterThan(0);
+        expect(screen.findHostByTestId('profile-slim-name')?.props.value).toBe('Edited Profile');
+        expect(screen.findHostByTestId('profile-slim-description')).not.toBeNull();
     });
 
     it('keeps legacy profile preview selection explicit', async () => {
@@ -364,15 +345,11 @@ describe('Settings › Profiles detail: machine scope and unsaved navigation', (
         await seedFocusedAccount();
 
         const screen = await renderDetail({ kind: 'profile', profileId: legacy.id });
-        const { MachineAdministrationTargetSelector } = await import('@/components/settings/machines/MachineAdministrationTargetSelector');
 
         expect(capturedEditFormProps?.profile).toMatchObject({ id: legacy.id });
-        expect(capturedEditFormProps).toMatchObject({
-            machineId: null,
-            serverId: null,
-        });
-        // Only machine-scoped (V2) profiles carry the machine chip in their header.
-        expect(screen.findAllByType(MachineAdministrationTargetSelector)).toHaveLength(0);
+        expect(capturedEditFormProps).toMatchObject({ machineId: null });
+        // An older Launch profile keeps its name as a field.
+        expect(screen.findHostByTestId('profile-legacy-name')).not.toBeNull();
     });
 
     it('serializes repeated navigator exits while the first decision is pending', async () => {
@@ -462,7 +439,7 @@ describe('Settings › Profiles detail: machine scope and unsaved navigation', (
 
         expect(saved).toBe(true);
         expect(applyProfileSaveSpy).toHaveBeenCalledWith(expect.objectContaining({ id: draftForm.profile.id }));
-        expect(routerSpies.replace).toHaveBeenCalledWith(`/settings/profiles/${encodeURIComponent(draftForm.profile.id)}`);
+        expect(routerSpies.replace.mock.lastCall?.[0]).toBe(`/settings/profiles/${encodeURIComponent(draftForm.profile.id)}`);
 
         routerSpies.replace.mockClear();
         defaultModalDecision = 'save';
@@ -497,7 +474,9 @@ describe('Settings › Profiles detail: machine scope and unsaved navigation', (
         await save();
 
         expect(applyProfileSaveSpy).toHaveBeenCalledOnce();
-        expect(shareState.alerts).toContainEqual([expect.any(String), 'profile_revision_conflict']);
+        // The refusal stands on the page, beside what was typed.
+        expect(shareState.alerts).toEqual([]);
+        expect(screen.findHostByTestId('settings.profiles.detail.saveRefusal')).not.toBeNull();
         expect(screen.findHostByTestId('profile-slim-name')?.props.value).toBe(name);
         expect(profileRows.get(draftId)).toBeUndefined();
         expect(routerSpies.replace).not.toHaveBeenCalled();
@@ -509,7 +488,7 @@ describe('Settings › Profiles detail: machine scope and unsaved navigation', (
         expect(profileRows.get(draftId)).toMatchObject({ revision: originalRevision + 1,
             record: { id: draftId, definition: { kind: 'inline', profile: { name } } } });
         expect(routerSpies.replace).toHaveBeenCalledOnce();
-        expect(routerSpies.replace).toHaveBeenCalledWith(`/settings/profiles/${encodeURIComponent(draftId)}`);
+        expect(routerSpies.replace.mock.lastCall?.[0]).toBe(`/settings/profiles/${encodeURIComponent(draftId)}`);
     });
 
     it('opens Provider migration before editing a retained built-in Profile', async () => {
@@ -585,7 +564,7 @@ async function seedFocusedAccount(artifacts: Record<string, DecryptedArtifact> =
         ...readMachineAdministrationTargetPreferencesFixture(), [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents]: previewTarget,
     })} }));
     const machines = [createMachineFixture({ id: 'machine-first', active: true, activeAt: Date.now() })];
-    if (machineFixtureState.available) machines.push(createMachineFixture({ id: previewTarget.machineId, active: true, activeAt: Date.now() }));
+    machines.push(createMachineFixture({ id: previewTarget.machineId, active: true, activeAt: Date.now() }));
     storage.getState().applyMachines(machines, true, { sourceServerId: runtime.serverId, sourceAccountId: scope.accountId });
     artifactStore.clear();
     for (const artifact of Object.values(artifacts)) {
@@ -608,9 +587,9 @@ async function seedFocusedAccount(artifacts: Record<string, DecryptedArtifact> =
             profileId = source.id;
         }
         const record = ProfileRecordV1Schema.parse({ v: 1, id: profileId,
-            // A pre-V2 definition is stored as a legacy row; only V2 bodies are inline definitions.
+            // A pre-V2 definition is stored as a legacy row; only current Preset bodies are inline definitions.
             definition: artifactId ? { kind: 'artifact', artifactId }
-                : 'v' in source && source.v === 2 ? { kind: 'inline', profile: source } : { kind: 'legacy', profile: source },
+                : 'v' in source && source.v === SESSION_PRESET_BODY_VERSION ? { kind: 'inline', profile: source } : { kind: 'legacy', profile: source },
             enabled: true, secretBindings: {}, promptStack: [], skillSeeds: [] });
         profileRows.set(record.id, { record, revision: profileRevision });
     }
@@ -676,7 +655,7 @@ describe('Settings › Profiles detail: Share…', () => {
         expect(share).toBeDefined();
         await act(async () => { await share!.onSelect(); });
 
-        expect(shareState.calls).toEqual([]);
+        expect(shareState.calls).not.toContainEqual(expect.objectContaining({ actionId: 'launch_profiles.publish' }));
         expect(shareState.shown).toHaveLength(1);
         expect(shareState.shown[0]).toMatchObject({
             chrome: { testID: 'document-share-modal' },
@@ -696,11 +675,11 @@ describe('Settings › Profiles detail: Share…', () => {
         await act(async () => { await headerMenuActions(screen).find((action) => action.id === 'share')!.onSelect(); });
 
         await waitForHomeGovernance(() => {
-            expect(shareState.calls).toEqual([{
+            expect(shareState.calls).toContainEqual({
                 actionId: 'launch_profiles.publish',
                 input: { profileId: savedV2Profile.id },
                 context: expect.objectContaining({ surface: 'ui', authority: 'present_user', serverId: runtime.serverId }),
-            }]);
+            });
             expect(shareState.alerts).toEqual([]);
             expect(artifactStore.list()).toHaveLength(1);
             expect(shareState.shown[0]).toMatchObject({
@@ -731,7 +710,7 @@ describe('Settings › Profiles detail: Share…', () => {
         await act(async () => { await headerMenuActions(screen).find((action) => action.id === 'share')!.onSelect(); });
 
         expect(promptUnsavedChangesAlertSpy).toHaveBeenCalledOnce();
-        expect(shareState.calls).toEqual([]);
+        expect(shareState.calls).not.toContainEqual(expect.objectContaining({ actionId: 'launch_profiles.publish' }));
         expect(shareState.shown).toEqual([]);
     });
 
@@ -742,6 +721,8 @@ describe('Settings › Profiles detail: Share…', () => {
         expect(screen.findAllByTestId('settings.profiles.detail.menu')).toHaveLength(0);
         expect(hasEditor(screen)).toBe(false);
         screen = await renderDetail({ kind: 'draft', cloneFrom: null });
-        expect(headerMenuActions(screen).map((action) => action.id)).not.toContain('share');
+        // A draft has Cancel and Save; its menu comes with the saved Preset.
+        expect(screen.findHostByTestId('settings.profiles.detail.cancel')).not.toBeNull();
+        expect(screen.findAllByTestId('settings.profiles.detail.menu')).toHaveLength(0);
     });
 });

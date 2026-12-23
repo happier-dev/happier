@@ -134,6 +134,10 @@
   "plugins.triage.detailStory.runningSoFar.few": "{count} en curs de moment",
   "plugins.triage.detailStory.runningSoFar.many": "{count} en curs de moment",
   "plugins.triage.detailStory.runningSoFar.other": "{count} en curs de moment",
+  "plugins.github.hosting.repository.create.description": "Crea un repositori a GitHub amb el propietari, el nom i la visibilitat seleccionats.",
+  "plugins.github.hosting.repository.create.title": "Crea un repositori de GitHub",
+  "plugins.github.hosting.repository.get.description": "Consulta els detalls d’un repositori de GitHub pel propietari i el nom.",
+  "plugins.github.hosting.repository.get.title": "Obtén un repositori de GitHub",
   "plugins.github.ui.readFailed": "GitHub no ha pogut completar aquesta lectura.",
   "plugins.github.ui.capabilities.archived": "Aquest repositori està arxivat.",
   "plugins.github.ui.capabilities.unsupported": "Aquest repositori no admet aquest canvi.",
@@ -427,6 +431,7 @@
   "plugins.github.ui.field.changed_files": "Fitxers",
   "plugins.github.ui.tab.checks": "Comprovacions",
   "plugins.github.ui.tab.feedback": "Comentaris",
+  "plugins.github.ui.tab.review": "Revisió",
   "plugins.github.ui.tab.comments": "Comentaris",
   "plugins.github.ui.tab.workSessions": "Sessions de treball",
   "plugins.github.ui.detailTabs": "Detall de l’entrada de GitHub",
@@ -1212,5 +1217,12 @@
   "plugins.github.actions.bulk.enable": "Activa la selecció",
   "plugins.github.actions.bulk.disable": "Desactiva la selecció",
   "plugins.github.actions.bulk.disableConfirm": "Vols desactivar els {count} fluxos seleccionats?",
-  "plugins.github.releases.assets.downloadSelected": "Baixa la selecció"
+  "plugins.github.releases.assets.downloadSelected": "Baixa la selecció",
+  "plugins.scm.forge.github.actions.triage.list-github-scope-units": "Llista els repositoris de GitHub per a PR i incidències",
+  "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace": "Prepara l'espai de treball per revisar una sol·licitud de fusió a GitHub",
+  "plugins.scm.forge.github.actions.github.prepare-repository": "Configura els canals de GitHub",
+  "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "Espera les comprovacions d'una sol·licitud de fusió de GitHub",
+  "plugins.scm.forge.github.actions.github.inspect-connection": "Prova la connexió del canal de GitHub",
+  "plugins.scm.forge.github.actions.github.choose-thread": "Identifica una incidència o una sol·licitud de fusió de GitHub",
+  "plugins.scm.forge.github.actions.github.inspect-principal": "Identifica el compte de GitHub"
 }

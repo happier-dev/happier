@@ -2,15 +2,19 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderHook, standardCleanup } from '@/dev/testkit';
+import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { lightTheme, darkTheme, type Theme } from '@/theme';
 import { createThemeProfileDraft } from '@/theme/profiles/createThemeProfileDraft';
+import { projectThemeLibraryEntry, projectThemeMiniaturePalette } from '@/theme/profiles/themeProfilePresentation';
+import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { THEME_ARTIFACT_KIND } from '@happier-dev/protocol/account/settings/themeProfileArtifact';
+import { parseThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { resetPersistentUiStateForTest } from '@/dev/testkit/cleanup/persistentUiState';
-import { registerNativeThemePreferenceTransitionController } from '@/components/settings/appearance/themePreferenceTransition';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -18,7 +22,8 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { Modal } from '@/modal';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
+import { ThemeProfileRuntimeSync } from '@/theme/ThemeProfileRuntimeSync';
 import { readPersonalizeChoices, type PersonalizeChoices, type PersonalizeStepId } from './personalizeFlowModel';
 
 vi.mock('socket.io-client', async importOriginal =>
@@ -84,6 +89,14 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
+/** The visit beside the App's one theme observer, which applies a try-on and a saved theme to the running App. */
+const renderVisit = async (onExit: () => void) => {
+    await renderScreen(<ThemeProfileRuntimeSync />);
+    return renderHook(() => usePersonalizeFlow({ initialPage: 'look', onExit }));
+};
+const askFirstAccount = () => createSecretSettingsTestHarness({ settings: settingsParse({ ...settingsDefaults,
+    actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } } }) });
+
 describe('Personalize mounted visit', () => {
     it.each([
         ['look', { glass: 'solid' }],
@@ -119,20 +132,22 @@ describe('Personalize mounted visit', () => {
         try {
             const hook = await renderHook(() => usePersonalizeFlow({ initialPage: 'work', onExit: vi.fn() }));
             await act(async () => { hook.getCurrent().update({ listLayout: 'recent_activity' }); });
+            // The person's own Next asks in place and leaves nothing in the Inbox.
+            const declined = holdNativeConfirmation();
             let pending!: Promise<boolean>;
             await act(async () => { pending = hook.getCurrent().next(); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
+            await vi.waitFor(() => expect(declined.presented).toHaveLength(1));
+            expect(account.artifacts.list()).toEqual([]);
             expect(hook.getCurrent()).toMatchObject({ page: 'work', status: 'saving' });
             expect(readSavedProgress().savedSteps).toEqual([]);
             expect(readPersonalizeChoices(storage.getState().settings, storage.getState().localSettings).listLayout).toBe('projects');
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'reject');
-            await act(async () => { expect(await pending).toBe(false); });
+            await act(async () => { declined.settle(false); expect(await pending).toBe(false); });
             expect(hook.getCurrent()).toMatchObject({ page: 'work', status: 'idle', draft: { listLayout: 'recent_activity' } });
 
+            const approved = holdNativeConfirmation();
             await act(async () => { pending = hook.getCurrent().next(); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(2));
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[1]!.id, 'approve');
-            await act(async () => { expect(await pending).toBe(true); });
+            await vi.waitFor(() => expect(approved.presented).toHaveLength(1));
+            await act(async () => { approved.settle(true); expect(await pending).toBe(true); });
             expect(readPersonalizeChoices(storage.getState().settings, storage.getState().localSettings).listLayout).toBe('recent_activity');
             expect(readSavedProgress().savedSteps).toEqual(['work']);
         } finally { standardCleanup(); await account.dispose(); }
@@ -180,31 +195,42 @@ describe('Personalize mounted visit', () => {
     });
 
     it('keeps account profiles through theme preview, latest-state restore, and commit', async () => {
-        const profile = { ...createThemeProfileDraft({ id: 'account-ocean', name: 'Account ocean', now: '2026-10-20T12:00:00.000Z' }),
-            overrides: { light: { 'background.canvas': '#aabbcc' }, dark: { 'background.canvas': '#112233' } } };
-        const account = await createSecretSettingsTestHarness({ settings: settingsParse({ themeProfiles: [profile] }) });
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
+        const id = '33333333-3333-4333-8333-333333333333';
+        const reference = { kind: 'artifact' as const, id };
+        const publish = async (light: string, bodyVersion: number) => {
+            const parsed = parseThemeProfileDocument({ ...createThemeProfileDraft({ id, name: 'Account ocean', now: '2026-10-20T12:00:00.000Z' }),
+                overrides: { light: { 'background.canvas': light }, dark: { 'background.canvas': '#112233' } } });
+            if (!parsed.ok) throw new Error(parsed.error);
+            const entry = projectThemeLibraryEntry(parsed.document);
+            account.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id, title: entry.name, body: JSON.stringify(parsed.document.raw),
+                rawHeader: { v: 1, kind: THEME_ARTIFACT_KIND, title: entry.name, mode: entry.mode, themeSource: entry.source,
+                    compatibility: entry.compatibility, palette: projectThemeMiniaturePalette(parsed.document.profile) },
+                headerVersion: bodyVersion, bodyVersion, seq: bodyVersion, createdAt: 1, updatedAt: bodyVersion, isDecrypted: true,
+                ownerAccountId: account.scope.accountId, access: 'owner', sourceServerId: account.scope.serverId }, account.scope.accountId));
+            await getSyncSingleton().fetchArtifactsList({ kinds: [THEME_ARTIFACT_KIND] });
+        };
         try {
-            storage.getState().applyLocalSettings({ themeProfileSelection: { light: profile.id, dark: profile.id } });
-            const hook = await renderHook(() => usePersonalizeFlow({ initialPage: 'look', onExit: vi.fn() }));
+            await getSyncSingleton().awaitBootstrapForegroundAcquisition();
+            await publish('#aabbcc', 1);
+            storage.getState().applyLocalSettings({ themePreference: 'light', themeProfileSelection: { light: reference, dark: reference } });
+            const hook = await renderVisit(vi.fn());
             await act(async () => { hook.getCurrent().selectTheme('dark'); });
-            expect(boundary.themes?.dark.colors.background.canvas).toBe('#112233');
+            await vi.waitFor(() => expect(boundary.themes?.dark.colors.background.canvas).toBe('#112233'));
             expect(storage.getState().localSettings.themePreference).toBe('light');
-            await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
-                themeProfiles: [{ ...profile, overrides: { light: { 'background.canvas': '#ddeeff' }, dark: { 'background.canvas': '#112233' } } }],
-            })); });
+            await act(async () => { await publish('#ddeeff', 2); });
             await act(async () => { hook.getCurrent().skip(); });
-            expect(boundary.themes?.light.colors.background.canvas).toBe('#ddeeff');
+            await vi.waitFor(() => expect(boundary.themes?.light.colors.background.canvas).toBe('#ddeeff'));
             await hook.unmount();
-            const next = await renderHook(() => usePersonalizeFlow({ initialPage: 'look', onExit: vi.fn() }));
+            const next = await renderVisit(vi.fn());
             await act(async () => { next.getCurrent().selectTheme('dark'); });
             await act(async () => { expect(await next.getCurrent().next()).toBe(true); });
-            expect(storage.getState().localSettings.themeProfileSelection).toEqual({ light: profile.id, dark: profile.id });
-            expect(storage.getState().localSettings.themeProfiles.profiles).toEqual([]);
+            expect(storage.getState().localSettings.themeProfileSelection).toEqual({ light: reference, dark: reference });
         } finally { standardCleanup(); await account.dispose(); }
     });
 
     it('previews a tile without persistence, and Skip restores the saved theme', async () => {
-        const hook = await renderHook(() => usePersonalizeFlow({ initialPage: 'look', onExit: vi.fn() }));
+        const hook = await renderVisit(vi.fn());
         await act(async () => { hook.getCurrent().selectTheme('dark'); });
         expect(boundary.setTheme).toHaveBeenLastCalledWith('dark');
         expect(storage.getState().localSettings.themePreference).toBe('light');
@@ -216,7 +242,7 @@ describe('Personalize mounted visit', () => {
     });
 
     it('leaving an unconfirmed Look restores the saved runtime theme', async () => {
-        const hook = await renderHook(() => usePersonalizeFlow({ initialPage: 'look', onExit: vi.fn() }));
+        const hook = await renderVisit(vi.fn());
         await act(async () => { hook.getCurrent().selectTheme('dark'); });
         await hook.unmount();
         expect(storage.getState().localSettings.themePreference).toBe('light');
@@ -224,22 +250,21 @@ describe('Personalize mounted visit', () => {
     });
 
     it('awaits the theme commit before advancing or recording progress', async () => {
-        let commit!: () => void;
-        const unregister = registerNativeThemePreferenceTransitionController({ run: mutation => new Promise<void>(resolve => {
-            commit = () => { mutation(); resolve(); };
-        }) });
+        const account = await askFirstAccount();
         try {
-            const hook = await renderHook(() => usePersonalizeFlow({ initialPage: 'look', onExit: vi.fn() }));
+            const hook = await renderVisit(vi.fn());
             await act(async () => { hook.getCurrent().selectTheme('dark'); });
-            let pending: Promise<boolean> | boolean;
+            const question = holdNativeConfirmation();
+            let pending!: Promise<boolean>;
             await act(async () => { pending = hook.getCurrent().next(); });
+            await vi.waitFor(() => expect(question.presented).toHaveLength(1));
             expect(hook.getCurrent().page).toBe('look');
             expect(readSavedProgress().savedSteps).toEqual([]);
-            await act(async () => { commit(); expect(await pending).toBe(true); });
+            await act(async () => { question.settle(true); expect(await pending).toBe(true); });
             expect(hook.getCurrent().page).toBe('style');
             expect(storage.getState().localSettings.themePreference).toBe('dark');
             expect(readSavedProgress().savedSteps).toEqual(['look']);
-        } finally { unregister(); }
+        } finally { standardCleanup(); await account.dispose(); }
     });
 
     it('keeps the draft and step on a storage rejection, then retries through the theme owner', async () => {
@@ -274,21 +299,20 @@ describe('Personalize mounted visit', () => {
     });
 
     it('rejects a theme mutation delayed until after its launching Account retires', async () => {
-        let commit!: () => void;
-        const unregister = registerNativeThemePreferenceTransitionController({ run: mutation => new Promise<void>((resolve, reject) => {
-            commit = () => { try { mutation(); resolve(); } catch (error) { reject(error); } };
-        }) });
+        const account = await askFirstAccount();
         try {
             const onExit = vi.fn();
-            const hook = await renderHook(() => usePersonalizeFlow({ initialPage: 'look', onExit }));
+            const hook = await renderVisit(onExit);
             await act(async () => { hook.getCurrent().selectTheme('dark'); });
-            let pending: Promise<boolean> | boolean;
+            const question = holdNativeConfirmation();
+            let pending!: Promise<boolean>;
             await act(async () => { pending = hook.getCurrent().next(); });
-            await act(async () => { storage.setState({ settingsScope: ACCOUNT_B }); });
+            await vi.waitFor(() => expect(question.presented).toHaveLength(1));
+            await act(async () => { storage.setState({ settingsScope: { ...account.scope, accountId: 'bob' } }); });
             const localB = storage.getState().localSettings;
-            await act(async () => { commit(); expect(await pending).toBe(false); });
+            await act(async () => { question.settle(true); expect(await pending).toBe(false); });
             expect(onExit).toHaveBeenCalledTimes(1);
             expect(storage.getState().localSettings).toBe(localB);
-        } finally { unregister(); }
+        } finally { standardCleanup(); await account.dispose(); }
     });
 });

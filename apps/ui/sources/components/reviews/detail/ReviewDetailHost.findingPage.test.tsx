@@ -26,6 +26,9 @@ installSessionFilesViewBoundaries({
   },
 });
 await prepareSessionFilesViewTestkit();
+const { ReviewDetailHost } = await import('./ReviewDetailHost');
+// Transform the lazy body during test setup so it cannot consume a case's timeout.
+await import('@/components/reviews/finding/ReviewFindingBody');
 let fixture:
   | Awaited<ReturnType<typeof createSessionFilesViewFixture>>
   | undefined;
@@ -54,7 +57,6 @@ it.each(['finding', 'overview'] as const)('shows the typed decision refusal safe
     body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
   const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}}
     focusThreadId={page === 'finding' ? root.id : undefined} />);
@@ -80,8 +82,8 @@ it.each(['finding', 'overview'] as const)('shows the typed decision refusal safe
   } finally { await screen.unmount(); }
 });
 
-it('titles a pushed finding with the finding itself under its severity and place, and pins its decision bar', async () => {
-  const reviewId = 'pushed-finding-review';
+it.each(['undecided', 'accept'] as const)('opens a finding with both saved suggestions and the person’s %s decision', async decision => {
+  const reviewId = `pushed-finding-review-${decision}`;
   const first = buildReviewCommentFixture({
     id: 'first-root',
     threadId: 'first-root',
@@ -98,13 +100,17 @@ it('titles a pushed finding with the finding itself under its severity and place
       category: 'correctness',
     },
   });
-  const opened = buildReviewCommentFixture({
+  const firstKey = 'workflow:workflow:executionRun:verify-1';
+  const secondKey = 'workflow:workflow:executionRun:verify-2';
+  const sessionKey = 'agent:open-code:verifier-session';
+  const opened = { ...buildReviewCommentFixture({
     id: 'opened-root',
     threadId: 'opened-root',
     reviewId,
     accountId: 'alice',
     state: 'open',
-    reviewTriageStatus: 'accept',
+    ...(decision === 'accept' ? { reviewTriageStatus: 'accept' } : {}),
+    dispositions: { [secondKey]: 'suggest_ignore', [firstKey]: 'suggest_fix', [sessionKey]: 'suggest_fix' },
     roundOrdinal: 1,
     findingIdentity: 'b'.repeat(64),
     finding: {
@@ -114,7 +120,11 @@ it('titles a pushed finding with the finding itself under its severity and place
       severity: 'high',
       category: 'correctness',
     },
-  });
+  }), dispositionNotes: {
+    [secondKey]: { by: { kind: 'workflow' as const, runId: 'workflow', executionRunId: 'verify-2' }, at: 3, reason: 'Unreachable after the guard.' },
+    [firstKey]: { by: { kind: 'workflow' as const, runId: 'workflow', executionRunId: 'verify-1' }, at: 2, reason: 'Reproduced after opening Settings.' },
+    [sessionKey]: { by: { kind: 'agent' as const, agentId: 'open-code', sessionId: 'verifier-session' }, at: 4, reason: 'Also reproduced in the Session.' },
+  } };
   fixture = await createSessionFilesViewFixture({
     serverUrl: 'https://pushed-finding-review.test',
     request: async (url) => {
@@ -140,7 +150,11 @@ it('titles a pushed finding with the finding itself under its severity and place
           state: 'completed',
           startedAt: 1,
           finishedAt: 2,
-          reviewerIds: [],
+          reviewerIds: ['step-2-reviewer-1', 'step-2-reviewer-2'],
+          reviewerOutcomes: [
+            { reviewerId: 'step-2-reviewer-1', runId: 'verify-1', outcome: 'completed', displayName: 'Codex' },
+            { reviewerId: 'step-2-reviewer-2', runId: 'verify-2', outcome: 'completed', displayName: 'Claude' },
+          ],
           runs: [],
         },
       ],
@@ -157,7 +171,6 @@ it('titles a pushed finding with the finding itself under its severity and place
   fixture.artifacts.replaceStoredRow(
     createPlainArtifactHttpFixture(artifact, 'alice'),
   );
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
   const { PageHeader } = await import('@/components/ui/layout/PageHeader');
   const { t } = await import('@/text');
   const screen = await fixture.render(
@@ -187,11 +200,23 @@ it('titles a pushed finding with the finding itself under its severity and place
     expect(
       screen.findHostByTestId('review-detail:decision:accept')?.props
         .accessibilityState.checked,
-    ).toBe(true);
+    ).toBe(decision === 'accept');
     expect(
       screen.findHostByTestId('review-detail:decision:reject')?.props
         .accessibilityState.checked,
     ).toBe(false);
+    // The page header is available before its lazy body finishes loading.
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Reproduced after opening Settings.'));
+    const rendered = screen.getTextContent();
+    const fix = rendered.indexOf('Reproduced after opening Settings.');
+    const ignore = rendered.indexOf('Unreachable after the guard.');
+    expect(fix).toBeGreaterThan(-1);
+    expect(ignore).toBeGreaterThan(fix);
+    expect(rendered).toContain('Codex');
+    expect(rendered).toContain('Claude');
+    expect(rendered).toContain('OpenCode');
+    expect(rendered).toContain('Also reproduced in the Session.');
+    expect(screen.findHostByTestId('review-finding-suggestion-guidance') !== null).toBe(decision === 'undecided');
   } finally {
     await screen.unmount();
   }
@@ -274,7 +299,6 @@ it('shows the Action refusal when Create task is selected from a pushed finding'
   fixture.artifacts.replaceStoredRow(
     createPlainArtifactHttpFixture(artifact, 'alice'),
   );
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
   const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
   const { t } = await import('@/text');
   const screen = await fixture.render(
@@ -368,7 +392,6 @@ it('heads a pushed fixed finding as Fixed under "Review" in the bar, names its r
     updatedAt: 1,
   };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
   const { PageHeader } = await import('@/components/ui/layout/PageHeader');
   const { t } = await import('@/text');
   const screen = await fixture.render(
@@ -416,7 +439,6 @@ it('gives the phone finding page its own bottom: the decision bar folds the tab 
     body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
   const { KeyboardAwareScrollView } = await import('@/components/ui/keyboardAvoidance/KeyboardAwareScrollView');
   const screen = await fixture.render(<>
     <ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} focusThreadId={root.id} />

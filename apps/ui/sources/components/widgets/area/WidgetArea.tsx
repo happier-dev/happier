@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { WidgetFrameDemandContext, WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
+import { useWidgetFramePlacementDemand, WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -14,7 +14,7 @@ import { WidgetGroupSubjectStateContext, WidgetGroupSubjectStateScope, useWidget
 import { WidgetGroupMenuButton } from '@/components/widgets/group/WidgetGroupMenuButton';
 import { WidgetGroupBar } from '@/components/widgets/group/WidgetGroupBar';
 import { readWidgetGroupTitle } from '@/components/widgets/group/widgetGroupTitle';
-import { buildWidgetGroupMembershipActions, describeWidgetGroup, describeWidgetGroupAmong, resolveWidgetGroupChildSizeLimit, WIDGET_GROUP_ICON, type WidgetGroupOperations } from '@/components/widgets/group/widgetGroupMenu';
+import { buildWidgetGroupMembershipActions, describeWidgetGroup, resolveWidgetGroupChildSizeLimit, resolveWidgetGroupNamesAmong, WIDGET_GROUP_ICON, type WidgetGroupOperations } from '@/components/widgets/group/widgetGroupMenu';
 import { useWidgetCarriedIdentity } from '@/components/widgets/surface/widgetCarriedIdentity';
 import { useWidgetGroupHeaderReading, widgetGroupFollowSource, type WidgetGroupHeaderReading } from '@/components/widgets/group/widgetGroupInputs';
 import { useWidgetGroupCardSource, type WidgetGroupInputReadings } from '@/components/widgets/group/widgetGroupFollowedInputs';
@@ -75,6 +75,7 @@ import { isBuiltinWidgetSwitchedOff, readWidgetDescriptor, readWidgetFrameCaptio
 import { useAtmosphereMoments } from '@/components/atmosphere/atmosphereMoments';
 import { UsageCardScopeSaidContext, UsagePageCaptionFactsContext } from '@/components/settings/usage/widgets/usageWidgetCaption';
 import { t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { PluginSurfaceFocusEligibilityProvider, usePluginSurfaceCurrentUiContextEligibility, usePluginSurfaceFocusEligibility, usePresentedValue } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
@@ -212,7 +213,9 @@ function WidgetAreaUncontrolled(props: WidgetAreaProps & Readonly<{ port: Widget
     return <WidgetAreaWithLayout {...props} layout={layout} />;
 }
 
-function WidgetAreaWithLayout(props: WidgetAreaProps & Readonly<{ port: WidgetAreaPort; layout: WidgetAreaLayout<WidgetSurfaceContext> }>): React.ReactElement {
+// A page header can publish progress while the same admitted layout stays on screen.
+const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: WidgetAreaProps & Readonly<{ port: WidgetAreaPort; layout: WidgetAreaLayout<WidgetSurfaceContext> }>): React.ReactElement {
+    usePreferredLanguage();
     const { layout } = props;
     const loadingFrame = useWidgetAreaFrame(GEOMETRY_PLACEMENT[props.geometry]).style;
     const addAnchorRef = React.useRef<View | null>(null);
@@ -432,7 +435,7 @@ function WidgetAreaWithLayout(props: WidgetAreaProps & Readonly<{ port: WidgetAr
             ) : null}
         </View>
     );
-}
+});
 
 /**
  * A dashboard area draws no sheet: its cards, empty line and Add line start on the area's own edge.
@@ -610,12 +613,14 @@ function WidgetAreaPlacements(props: PlacementsProps): React.ReactElement {
                 count={count}
                 groupOperations={operations}
                 childTitle={childTitle}
+                groupNames={groupNames}
                 {...(parent ? { parent } : {})}
             />
         );
     };
     // Ungroup fans its widgets out to their own cards; Group with merges cards into one (lab widget-groups motion).
     const arrivals = useWidgetGroupMembershipArrivals(props.items);
+    const groupNames = React.useMemo(() => resolveWidgetGroupNamesAmong(items, childTitle), [items, childTitle]);
     const built = items.map((item, index) => item.kind === 'widget' ? renderWidget(item.instance.id, columns[index]!.index, columns[index]!.siblings.length, columns[index]!) : (
         <WidgetAreaGroup
             key={item.id}
@@ -628,6 +633,7 @@ function WidgetAreaPlacements(props: PlacementsProps): React.ReactElement {
             descriptors={item.children.map(child => byId.get(child.instance.id)?.descriptor ?? null)}
             operations={operations}
             childTitle={childTitle}
+            groupNames={groupNames}
             renderChild={(instanceId, placement, labels, header) => {
                 const at = item.children.findIndex(child => child.instance.id === instanceId);
                 return renderWidget(instanceId, at, item.children.length, columns[index]!, { group: item, index: at, wide: placement.wide || phone, labels, header });
@@ -701,12 +707,13 @@ function WidgetAreaGroup(props: PlacementsProps & Readonly<{
     descriptors: readonly (WidgetCandidate | null)[];
     operations: WidgetGroupOperations;
     childTitle: (instanceId: string) => string;
+    groupNames: ReadonlyMap<string, string>;
     renderChild: (instanceId: string, placement: WidgetGroupChildPlacement, labels: WidgetGroupInputReadings, header: WidgetGroupHeaderReading) => React.ReactNode;
 }>) {
     const { group, write } = props;
     const phone = useDeviceType() === 'phone';
     const testID = `${props.testID}.group.${group.id}`;
-    const name = describeWidgetGroupAmong(props.items, group, props.childTitle);
+    const name = props.groupNames.get(group.id) ?? describeWidgetGroup(group, props.childTitle);
     const menu = useWidgetGroupMenu({
         group, childTitle: props.childTitle, candidates: props.descriptors, scope: props.canEdit ? props.surface : null, context: props.context,
         operations: props.operations, showWidth: true, geometry: { phone, columns: props.columns }, testID,
@@ -798,6 +805,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     movementSiblings: readonly WidgetLayoutItemV1[];
     groupOperations: WidgetGroupOperations;
     childTitle: (instanceId: string) => string;
+    groupNames: ReadonlyMap<string, string>;
     /** Inside a group: drawn plain, no frame entry, moves within the group, follows the group's value. */
     parent?: WidgetAreaGroupChild;
 }>) {
@@ -836,15 +844,13 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     // and no longer subscribes to scroll eligibility after that admission.
     const [opened, setOpened] = React.useState(false);
     const { near, measured, measure } = useMeasuredNearViewport(opened ? null : tracker, sectionRef, focused, instance.id);
-    const demand = React.useContext(WidgetFrameDemandContext);
     const demandBuiltinId = instance.definition.kind === 'builtin' ? instance.definition.id
         : candidate?.authoredDefinition?.body.kind === 'builtin' ? candidate.authoredDefinition.body.id : undefined;
     // Collapsed cards wait until expanded; admitted bodies retain their content
     // under withdrawn presentation so expanding shows it at once.
     if (near && !collapsed && !opened) setOpened(true);
     const shown = props.current && focused && opened && !collapsed;
-    React.useLayoutEffect(() => demand?.place(instance.id, demandBuiltinId, measured ? shown : null),
-        [demand, instance.id, demandBuiltinId, measured, shown]);
+    useWidgetFramePlacementDemand(instance.id, demandBuiltinId, measured ? shown : null);
     const lastBodyHeight = useWidgetBodyLastHeight();
     // A hidden retained page keeps the body and ⋯ it last showed (demand withdraws with presentation and
     // with `shown`), so a hide tears nothing down and a show rebuilds nothing.
@@ -897,13 +903,13 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     const values = useWidgetFrameValuesEntries();
     const supportsGroups = supportsWidgetGroupsV1(surface.owner.kind);
 
-    const saveInputs = React.useCallback((bindings: WidgetInstanceV1['bindings']) => runAcknowledgedWidgetSetupCommand(
-        () => write({ actionId: 'widgets.item.inputs.set', instanceId: instance.id, bindings }),
+    const saveInputs = React.useCallback((bindings: WidgetInstanceV1['bindings'], paths?: string[]) => runAcknowledgedWidgetSetupCommand(
+        () => write({ actionId: 'widgets.item.inputs.set', instanceId: instance.id, bindings, ...(paths ? { paths } : {}) }),
         t('widgetAdd.saveFailed'),
     ), [instance.id, write]);
     const edit = useWidgetInputsEditor({
         instance, candidate, scope: surface, context: itemContext, audience: props.isShared ? 'shared' : 'personal',
-        ...(props.canEdit ? { setInputs: saveInputs } : {}), testID,
+        ...(props.canEdit ? { setInputs: saveInputs, patchInputs: true } : {}), testID,
     });
     // An HTML widget's guest frame reaches only what its network choice allows; editors change it through this area's write.
     const network = useWidgetInstanceNetworkEditor({ instance, candidate, scope: surface, admittedViewer: props.admittedViewer ?? undefined, anchorRef: edit.anchorRef, testID,
@@ -934,7 +940,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
         // Inside a group, the line on the hairline reorders within it (lab wgdnd B).
         pointerDestination: (bounds, pointer) => ({ ...resolveEntityFlatRowPosition(instance.id, bounds, pointer), ...(parent ? { groupId: parent.group.id } : {}) }),
         target: widgetLayoutCardDropTarget({ surface, items: props.layoutItems, itemId: instance.id, title,
-            groupLabel: parent ? describeWidgetGroupAmong(props.layoutItems, parent.group, props.childTitle) : props.surfaceName, groupId: parent?.group.id,
+            groupLabel: parent ? (props.groupNames.get(parent.group.id) ?? describeWidgetGroup(parent.group, props.childTitle)) : props.surfaceName, groupId: parent?.group.id,
             describeGroup: group => describeWidgetGroup(group, props.childTitle),
             sourceItem: props.movementSourceItem, area: props.area, canEdit: props.canEdit }),
     } : null);
@@ -1110,6 +1116,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
                 // A core page's rows take their content height (A6/A7): no fixed viewport, size and width kept.
                 {...(surface.owner.kind === 'corePage' ? { bodyHeight: 'content' as const } : {})}
                 menu={menu}
+                accessory={edit.headerChoice}
                 livePicture={widgetCandidateHoldsHtml(candidate)}
                 {...(caretShown ? { disclosure: {
                     collapsed, onCollapsedChange: changeCollapsed,

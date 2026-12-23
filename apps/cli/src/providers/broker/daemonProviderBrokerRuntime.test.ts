@@ -740,7 +740,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
         policy: null,
         modelCatalog: {
           models: [{ id: 'gpt-5' }],
-          resolveCanonicalModelId: (modelId: string) => modelId,
+          resolveModel: (modelId: string) => ({ id: modelId }),
         },
         application: authority.payload.application,
       }),
@@ -841,7 +841,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
         policy: null,
         modelCatalog: {
           models: [{ id: 'gpt-5' }],
-          resolveCanonicalModelId: (modelId: string) => modelId,
+          resolveModel: (modelId: string) => ({ id: modelId }),
         },
         application: authority.payload.application,
       }),
@@ -991,7 +991,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
           policy: null,
           modelCatalog: {
             models: [{ id: modelId }],
-            resolveCanonicalModelId: (modelId: string) => modelId,
+            resolveModel: (modelId: string) => ({ id: modelId }),
           },
           source,
         };
@@ -1776,11 +1776,11 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
       machineId: 'broker-machine', resolveTrustRoots: () => homeTrustRoots, nowMs: () => 150,
       createRequestId: () => 'source-refusal', resolveRequestPolicy: async () => ({ resourceRevision: 7,
         sourceRevision: authority.payload.sourceRevision, application: binding.application, source, policy: null,
-        modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: id => id } }),
+        modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: id => ({ id: id }) } }),
       admitRequest: unused, authorizeModelCatalog: async () => ({ ok: true,
         requestPolicySnapshot: { resourceRevision: 7, source, policy: null } }),
       resolveResourceTestRequestPolicy: async () => ({ resourceRevision: 7, application: binding.application, policy: null,
-        modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: id => id } }),
+        modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: id => ({ id: id }) } }),
       admitResourceTestRequest: async () => ({ ok: true, resourceId: binding.resourceId, resourceRevision: 7,
         brokerMachineId: 'broker-machine', source, operation: { kind: 'resource_test', actorAccountId: binding.actorAccountId },
         usageEventId: null, quotaVisible: true }),
@@ -2683,7 +2683,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         policy: options.requestPolicy?.() ?? null,
         modelCatalog: {
           models: [{ id: 'gpt-5' }, { id: 'gpt-5-mini' }],
-          resolveCanonicalModelId: (modelId: string) => modelId,
+          resolveModel: (modelId: string) => ({ id: modelId }),
         },
         source: brokerSource,
         ...(borrowed ? { borrowedEndpointUrl: borrowed.endpointUrl } : {}),

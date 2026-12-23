@@ -4,7 +4,7 @@ import { getActionSpec } from '../actionSpecs.js';
 import { resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actionExecutor.js';
 import { createWorkspaceExecutionConfigClientV1 } from '../../workspaces/workspaceExecutionConfigClientV1.js';
-import { WorkspaceWorkerPreferenceGetInputV1Schema } from './projectWorkers.js';
+import { WorkspaceWorkerPreferenceGetInputV1Schema } from '../../workspaces/projectWorkerPreferencesV1.js';
 import { ProjectServicePlacementActionInputSchemasV1 } from './projectServicePlacement.js';
 import { computeWorkspaceSyncPolicyDigest } from '../../sessions/control/handoff/workspaceSyncSchemas.js';
 

@@ -198,8 +198,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                 );
                 expect(summary?.sqlCount).toBe(1);
                 expect(result).toEqual({
-                    signIn: { id: signInId, label: 'Chrome on Linux', lastSeenAt: seenAt },
-                    account: { tokenEpoch: 0, status: 'active' },
+                    signIn: { id: signInId, label: 'Chrome on Linux', lastSeenAt: seenAt, machineId: null },
+                    account: { tokenEpoch: 0, status: 'active', encryptionMode: 'plain', settingsVersion: 0 },
                 });
                 expect(result?.signIn.lastSeenAt).toBeInstanceOf(Date);
 

@@ -60,7 +60,10 @@ it.each(['targeted', 'all'])('the post-logout notice stops Home A sockets and ke
             return await native.invoke(command, args);
         } };
     vi.stubGlobal('__TAURI_INTERNALS__', internals);
+    // Saved view state listens for another window's storage changes.
+    const windowEvents = new EventTarget();
     vi.stubGlobal('window', { location: { href: 'tauri://localhost/desktop/app-window' }, __TAURI_INTERNALS__: internals,
+        addEventListener: windowEvents.addEventListener.bind(windowEvents), removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
         __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: (_event: string, id: number) => listeners.delete(id) } });
     vi.stubGlobal('document', {});
     restoreStorage = installLocalStorageMock().restore;

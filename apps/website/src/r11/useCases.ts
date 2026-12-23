@@ -187,7 +187,7 @@ export const USE_CASES: UseCaseRecord[] = [
         steps: [
             {
                 title: 'Start from a saved launch profile',
-                detail: 'Open New Session and pick the profile you saved for feature work. It fills in the machine, the repository, a new worktree, the agent and model, and the session role, so every change starts the same way.',
+                detail: 'Open New Session and choose your saved setup for feature work. Review the agent and model, choose the repository, then create a worktree for this change.',
                 featureSlug: '/features/sessions',
                 featureLabel: 'Sessions',
                 shot: {
@@ -369,7 +369,7 @@ export const USE_CASES: UseCaseRecord[] = [
         steps: [
             {
                 title: 'Invite them under the right role',
-                detail: 'Invite the contractor by email or link as a guest or member. Invitations shows who is still waiting and when each invite expires; once they join, an online device of yours prepares their encrypted access.',
+                detail: 'Invite the contractor by email or link as a guest or member. They see the Team and its Home, sign in if asked, and accept. Invitations shows who is still waiting and when each invite expires. Once they join, an online device of yours prepares their encrypted access.',
                 featureSlug: '/features/teams',
                 featureLabel: 'Teams',
                 shot: {
@@ -548,14 +548,14 @@ export const USE_CASES: UseCaseRecord[] = [
                 shot: {
                     kind: 'lab',
                     id: 'workflows/editor-F1',
-                    mcrop: [880, 80, 1420, 1400],
+                    mcrop: [730, 190, 1520, 1460],
                     size: [2880, 1880],
-                    alt: 'Happier workflow editor configuring parallel worktree stages and triggers.',
+                    alt: 'Workflow Canvas with a GitHub pull request trigger, a review step and two parallel Agent lanes.',
                 },
             },
             {
                 title: 'Review every incoming pull request on arrival',
-                detail: 'An incoming PR triggers an independent Review on the exact head it captured. For outside authors, workspace setup waits until someone approves it.',
+                detail: 'An incoming PR triggers an independent Review on the captured commit. Workspaces for fork heads and outside contributions wait for approval.',
                 featureSlug: '/features/reviews',
                 featureLabel: 'Code reviews',
                 shot: {
@@ -1051,21 +1051,21 @@ export const USE_CASES: UseCaseRecord[] = [
         palette: 'moss',
         eyebrow: 'USE CASE · SELF-HOSTED & REGULATED TEAMS',
         title: 'Connect your own Home and manage access.',
-        lede: 'Start a Home on your own server with one command or the Kubernetes manifests, connect your devices to it, pair new ones with a QR code, and keep track of who can reach it. Post-quantum by default.',
+        lede: 'Start a Home on your own server with one command or the Kubernetes manifests, connect your devices to it, pair new ones with a QR code, and keep track of who can reach it.',
         heroShot: {
             kind: 'real',
             id: 'relay-settings.hero',
             mcrop: [800, 300, 1300, 540],
             alt: 'Happier self-hosted relay configuration showing private server profiles and encryption status.',
         },
-        heroCaption: 'Point every device at your own Home, end-to-end encrypted.',
+        heroCaption: 'Point every device at your own Home and check your Account’s encryption mode.',
         stepsEyebrow: 'FOUR STEPS',
         stepsTitle: 'From a fresh server to managed access.',
         stepsLede: 'A platform team runs its own Home. Each step is something an operator does once, then checks in Home Activity.',
         metaTitle: 'Self-Hosted Happier · Your Own Home | Happier',
-        metaDescription: 'Run your own Home with one command or Kubernetes, pair devices with a QR code, and manage access in Home Activity. Post-quantum by default.',
+        metaDescription: 'Run your own Home with one command or Kubernetes, pair devices with a QR code, and manage access in Home Activity.',
         ogTitle: 'Connect your own Home and manage access',
-        ogDescription: 'A Home on your servers, end-to-end encrypted and post-quantum by default, with device pairing and Home Activity.',
+        ogDescription: 'A Home on your servers with device pairing and Home Activity. Check your Account’s encryption mode.',
         steps: [
             {
                 title: 'Start the Home and connect a client',
@@ -1083,8 +1083,8 @@ export const USE_CASES: UseCaseRecord[] = [
                 },
             },
             {
-                title: 'Check the encryption and pair a device',
-                detail: 'The Account shows its encryption mode: end-to-end encrypted, post-quantum by default. Pair your phone by scanning the QR code; it appears under devices.',
+                title: 'Check your Account’s encryption mode and pair a device',
+                detail: 'Your Account shows its encryption mode. Open Settings → Add your phone on your computer and scan the code with Happier on your phone. After pairing, your phone appears under devices.',
                 featureSlug: '/security',
                 featureLabel: 'Security',
                 shot: {
@@ -1092,7 +1092,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     id: 'sh/mode',
                     ar: 1.0,
                     w: 460,
-                    alt: 'End-to-end encrypted, post-quantum by default, with a phone just paired by QR code.',
+                    alt: 'Account encryption set to end-to-end encrypted, with a phone just paired by QR code.',
                 },
             },
             {
@@ -1134,7 +1134,7 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 icon: 'lock',
                 title: 'Encrypted end to end',
-                detail: 'Post-quantum by default; the Home stores encrypted content it cannot read.',
+                detail: 'On an encrypted Account, supported Session content is encrypted end to end.',
                 href: '/security',
             },
             {
@@ -1176,6 +1176,10 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 q: 'Can Happier run inside a private network?',
                 a: 'Yes. Run the Home inside your network and connect devices and machines to it there.',
+            },
+            {
+                q: 'Can I connect Claude or ChatGPT to my self-hosted Home?',
+                a: 'In 0.3 development, give your Home a public HTTPS address and copy its MCP address from Connect an assistant on the API tokens page. Add it in Claude or ChatGPT, then approve the connection in Happier and choose what it can do.',
             },
             {
                 q: 'Is the self-hosted Home open source?',
@@ -1469,7 +1473,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Check the crawl after the release',
-                detail: 'Growth crawls the linked site after the release and compares it with the last healthy one: status codes, noindex tags, canonicals, titles and social cards. Submit the changed URLs, or open a session on a finding to draft the fix.',
+                detail: 'Growth crawls the linked site after the release and compares it with the last healthy one: status codes, noindex tags, canonicals, titles and social cards. Submit the changed URLs, or open a session on a finding to draft the fix. In 0.3 development builds, a site on Happier Cloud can also run PageSpeed Insights while its history Machine is offline.',
                 featureSlug: '/features/growth',
                 featureLabel: 'Growth',
                 shot: {
@@ -1495,7 +1499,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Compare the funnel and search with the release',
-                detail: 'Every deploy is marked in Insights and in your Search Console history. Compare the signup funnel since the launch with the release before it, then find pages with many impressions and few clicks. In the 0.3 development version, a drop in finalized search clicks can also trigger a notice.',
+                detail: 'Use the live release marker in Insights to compare signup funnel conversion in equal windows before and after launch. In Search Console history, look for pages with many impressions and few clicks. In the 0.3 development version, a drop in finalized search clicks can also trigger a notice.',
                 featureSlug: '/features/insights',
                 featureLabel: 'Insights',
                 shot: {
@@ -1567,8 +1571,8 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 icon: 'chart',
-                title: 'Numbers tied to each release',
-                detail: 'Traffic, sources, and the signup funnel share one timeline with your deploys, so you see what a launch changed.',
+                title: 'Signup trends in release context',
+                detail: 'Review older release markers for context on traffic, sources, and signups. Open the live marker to compare signup funnel conversion.',
                 href: '/features/insights',
             },
         ],
@@ -1594,7 +1598,7 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 slug: '/features/insights',
                 label: 'Insights',
-                why: 'Cookieless pageviews, sources, and funnels, compared before and after each release.',
+                why: 'Cookieless pageviews, sources, and funnels, with an on-demand comparison for the live release.',
                 icon: 'chart',
             },
             {
@@ -2249,7 +2253,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Choose the responsive layout',
-                detail: 'Compare layout directions at desktop and phone width side by side, using your brand rules, and pick the one that reads best at both widths.',
+                detail: 'Compare layout directions at desktop and phone width using your brand rules. In 0.3 development builds, use Import assets to add a supplied logo as editable SVG layers or preserve its original artwork as an image.',
                 featureSlug: '/features/design',
                 featureLabel: 'Design',
                 shot: {
@@ -2416,7 +2420,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Publish a frozen link and choose its access',
-                detail: 'Publish that revision. The link sheet sets who can open it, whether link comments are on, and when the link expires. Later edits stay private until you publish again.',
+                detail: 'Publish that revision. The link sheet sets who can open it, whether link comments are on, and when the link expires. Later edits stay private until you publish again. In 0.3 development builds, use What guests see to check the published revision from the link sheet.',
                 featureSlug: '/features/artifacts',
                 featureLabel: 'Artifacts',
                 shot: {
@@ -3092,8 +3096,8 @@ export const USE_CASES: UseCaseRecord[] = [
                 },
             },
             {
-                title: 'Compare before and after a deploy, and let a regression start a diagnosis',
-                detail: 'Compare p95 latency and funnel conversion before and after a deploy. An armed regression Workflow opens a diagnosis session when your threshold triggers.',
+                title: 'Compare the live release and investigate regressions',
+                detail: 'Open the live release marker to compare equal windows. An armed regression Workflow opens a diagnosis session when your threshold triggers.',
                 featureSlug: '/features/insights',
                 featureLabel: 'Insights',
                 shot: {
@@ -3137,8 +3141,8 @@ export const USE_CASES: UseCaseRecord[] = [
         spotlights: [
             {
                 eyebrow: 'EVERY DEPLOY ON THE CHART',
-                title: 'See what changed after each release.',
-                text: 'Deploys are marked on your charts, so a change in conversion or latency lines up with the release next to it. Happier compares the windows before and after and tells you when the data is inconclusive. Request rate, p95, and errors sit on Home beside your sessions.',
+                title: 'See what changed around the live release.',
+                text: 'Deploys are marked on your charts. Open the live release marker to compare the windows before and after it. Insights shows when the data is inconclusive. Request rate, p95, and errors sit on Home beside your sessions.',
                 points: [
                     'Cookieless pageviews, referrers, and named funnels.',
                     'p95 latency and error rate per route.',
@@ -3185,7 +3189,7 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 icon: 'chart',
                 title: 'Releases you can compare',
-                detail: 'Funnels and latency before and after each deploy, side by side.',
+                detail: 'Funnel conversion before and after the live release, side by side.',
                 href: '/features/insights',
             },
             {
@@ -3232,7 +3236,7 @@ export const USE_CASES: UseCaseRecord[] = [
         faq: [
             {
                 q: 'Does Happier say which deploy caused a drop?',
-                a: 'It compares the windows before and after a deploy and starts a diagnosis session when your threshold is crossed. The diagnosis looks for the cause; the comparison alone does not prove it.',
+                a: 'Open the live release marker to compare the windows before and after it. An armed regression Workflow can start a diagnosis session when your threshold is crossed. The diagnosis looks for the cause.',
             },
             {
                 q: 'Do I need an MCP server for agents to read my data?',
@@ -3462,7 +3466,7 @@ export const USE_CASE_GROUPS: UseCaseGroup[] = [
     {
         id: 'teams',
         label: 'Teams and security',
-        say: 'Scoped contractor access, company sign-in and directory provisioning, and your own Home, post-quantum by default.',
+        say: 'Scoped contractor access, company sign-in and directory provisioning, and your own Home.',
         slugs: ['engineering-teams', 'company-onboarding', 'self-hosted'],
     },
     {

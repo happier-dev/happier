@@ -461,4 +461,4 @@ it('publishes one owner Worktree finding and keeps guest findings in Capture', a
     try { await fixture.stop(); }
     finally { if (image && imageBuilt) await execute('docker', ['image', 'rm', image], dockerOptions); }
   }
-}, 0);
+});

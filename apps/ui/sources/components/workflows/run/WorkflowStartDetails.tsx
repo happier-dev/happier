@@ -121,7 +121,7 @@ function WorkflowStartDetailsBodyForAccount(props: StartParams & Readonly<{
                 // One scroll owner for the Start (pane and phone sheet alike): what runs, where, then its inputs and Start.
                 <ScrollView style={styles.root} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
                     <WorkflowRunComposer {...start.composerProps} autoFocusComposer
-                        directory={props.project?.directory} leadContent={props.children}
+                        leadContent={props.children}
                         contentPaddingHorizontal={COMPOSER_CONTENT_HORIZONTAL_INSET} />
                 </ScrollView>
             ) : <>

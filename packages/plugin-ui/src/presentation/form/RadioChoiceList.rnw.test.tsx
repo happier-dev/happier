@@ -171,6 +171,30 @@ describe('radio choice list', () => {
       expect(Number.parseFloat(getComputedStyle(row('machine')).paddingLeft)).toBe(0);
     });
 
+    it('keeps keyboard focus visible inside both end rows of the choice sheet', () => {
+      const view = mount('vercel');
+      onTestFinished(() => view.unmount());
+      const first = view.container.querySelector<HTMLElement>('[data-testid="target:vercel"]')!;
+      const last = view.container.querySelector<HTMLElement>('[data-testid="target:machine"]')!;
+
+      act(() => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+        first.focus();
+      });
+      const expectInsetRing = (focused: HTMLElement) => {
+        expect(document.activeElement).toBe(focused);
+        const ring = getComputedStyle(focused);
+        const width = Number.parseFloat(ring.outlineWidth);
+        expect(ring.outlineStyle).toBe('solid');
+        expect(width).toBeGreaterThan(0);
+        expect(Number.parseFloat(ring.outlineOffset) + width).toBeLessThanOrEqual(0);
+      };
+      expectInsetRing(first);
+      expect(getComputedStyle(last).outlineStyle).not.toBe('solid');
+      act(() => first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));
+      expectInsetRing(last);
+    });
+
     it('opens the chosen row\'s follow-up fields inside that row, under its text', () => {
       const view = mount('machine');
       onTestFinished(() => view.unmount());

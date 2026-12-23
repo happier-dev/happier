@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import 'fake-indexeddb/auto';
 import { webcrypto } from 'node:crypto';
 import * as React from 'react';
@@ -217,8 +219,10 @@ it('refuses agent self-approval on legacy Give a copy despite explicit Allow, an
     storage.getState().applySessions([session]);
     const draft = BotTemplateDraftV1Schema.parse({ v: 1, state: 'draft', sourceSessionRef: { serverId, sessionId: session.id },
         releaseArtifactId: '5bdb3f40-e1b4-4e6b-b079-3ae53c6f1db4',
-        content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, instructions: { markdown: 'Care for the herbs' },
-            memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
+        content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Care for the herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+            memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
         candidates: { memoryRules: [], skills: [] } });
     const header = projectBotTemplateArtifactHeaderV1(draft);
     homes.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({ id: artifactId, isDecrypted: true,

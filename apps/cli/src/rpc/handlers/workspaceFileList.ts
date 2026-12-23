@@ -1,4 +1,6 @@
+import { clearTimeout, setTimeout } from 'node:timers';
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
+import { resolveBackgroundSearchThreadCount } from '@/processes/backgroundProcessPriority';
 import { run as runRipgrep } from '@/integrations/ripgrep/index';
 import type { FilesystemAccessPolicy } from './fileSystem/accessPolicy/filesystemAccessPolicy';
 import { authorizeFilesystemPath } from './fileSystem/accessPolicy/filesystemPathAuthorization';
@@ -30,6 +32,8 @@ function buildWorkspaceFileListArguments(
     const args = [
         '--no-config',
         '--files',
+        '--threads',
+        String(resolveBackgroundSearchThreadCount()),
         ...(includeHidden ? ['--hidden'] : []),
         ...(maxDepth === undefined ? [] : ['--max-depth', String(maxDepth)]),
         // Native line buffering flushes each filename before traversal completes.
@@ -106,10 +110,40 @@ export function registerWorkspaceFileListHandler(
             });
             if (!authorization.valid) return { ok: false, errorCode: 'path_not_allowed' };
 
-            const deadlineAtMs = parsed.data.budgetMs === undefined ? undefined
+            const budgetDeadlineAtMs = parsed.data.budgetMs === undefined ? undefined
                 : (context?.requestStartedAtMs ?? Date.now()) + parsed.data.budgetMs;
+            const rpcDeadlineAtMs = context?.deadlineAtMs;
+            let listController: AbortController | undefined;
+            let onCallerAbort: (() => void) | undefined;
+            let rpcDeadlineTimer: ReturnType<typeof setTimeout> | undefined;
+            let effectiveSignal = context?.signal;
+            if (rpcDeadlineAtMs !== undefined) {
+                const controller = new AbortController();
+                listController = controller;
+                effectiveSignal = controller.signal;
+                onCallerAbort = () => {
+                    controller.abort(context?.signal?.reason ?? Object.assign(new Error('Workspace file list aborted'), { name: 'AbortError' }));
+                };
+                if (context?.signal?.aborted) onCallerAbort();
+                else context?.signal?.addEventListener('abort', onCallerAbort, { once: true });
+                const armRpcDeadline = () => {
+                    if (controller.signal.aborted) return;
+                    const remainingMs = rpcDeadlineAtMs - Date.now();
+                    if (remainingMs <= 0) {
+                        controller.abort(Object.assign(new Error('Workspace file list RPC deadline expired'), {
+                            name: 'AbortError', code: 'WORKSPACE_FILE_LIST_DEADLINE_EXPIRED',
+                        }));
+                        return;
+                    }
+                    rpcDeadlineTimer = setTimeout(armRpcDeadline, Math.min(2_147_483_647, remainingMs));
+                    if (typeof rpcDeadlineTimer === 'object' && rpcDeadlineTimer !== null && 'unref' in rpcDeadlineTimer) {
+                        (rpcDeadlineTimer as NodeJS.Timeout).unref();
+                    }
+                };
+                armRpcDeadline();
+            }
             try {
-                context?.signal.throwIfAborted();
+                effectiveSignal?.throwIfAborted();
                 if (parsed.data.resultType === 'folder') {
                     const startedAtMs = Date.now();
                     const folders = await listWorkspaceFolders({
@@ -118,8 +152,8 @@ export function registerWorkspaceFileListHandler(
                         includeHidden: parsed.data.includeHidden === true,
                         ...(parsed.data.limit === undefined ? {} : { limit: parsed.data.limit }),
                         ...(parsed.data.maxDepth === undefined ? {} : { maxDepth: parsed.data.maxDepth }),
-                        ...(deadlineAtMs === undefined ? {} : { deadlineAtMs }),
-                        ...(context?.signal ? { signal: context.signal } : {}),
+                        ...(budgetDeadlineAtMs === undefined ? {} : { deadlineAtMs: budgetDeadlineAtMs }),
+                        ...(effectiveSignal ? { signal: effectiveSignal } : {}),
                     });
                     // Counts only: what the page cost and whether it is complete; never paths.
                     logger.infoFile('[WORKSPACE FILE LIST] Folder search', { scannedDirectories: folders.scannedDirectories,
@@ -133,15 +167,16 @@ export function registerWorkspaceFileListHandler(
                     parsed.data.glob,
                 ), {
                     cwd: authorization.resolvedPath,
-                    ...(context?.signal ? { signal: context.signal } : {}),
+                    ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+                    scheduling: 'background',
                     maxStdoutBytes: WORKSPACE_FILE_LIST_MAX_RESPONSE_UTF8_BYTES,
                     // Reuse the operation's payload boundary for native diagnostics;
                     // only OS codes are retained in the file log, never paths/prose.
                     maxStderrBytes: WORKSPACE_FILE_LIST_MAX_RESPONSE_UTF8_BYTES,
                     terminateOnStdoutLimit: true,
-                    ...(deadlineAtMs === undefined ? {} : { deadlineAtMs }),
+                    ...(budgetDeadlineAtMs === undefined ? {} : { deadlineAtMs: budgetDeadlineAtMs }),
                 });
-                context?.signal.throwIfAborted();
+                effectiveSignal?.throwIfAborted();
                 if (result.deadlineExceeded) logger.infoFile('[WORKSPACE FILE LIST] Budget exhausted');
                 if (result.exitCode === 127) return { ok: false, errorCode: 'ripgrep_unavailable' };
                 const osErrorCodes = [...new Set([...result.stderr.matchAll(/\(os error (\d+)\)/gu)]
@@ -168,7 +203,11 @@ export function registerWorkspaceFileListHandler(
                     ...bounded,
                 };
             } catch (error) {
-                if (context?.signal?.aborted || isAbortError(error)) throw error;
+                if (effectiveSignal?.aborted || context?.signal?.aborted || isAbortError(error)) {
+                    if (isAbortError(error)) throw error;
+                    const reason = listController?.signal.reason ?? context?.signal?.reason;
+                    throw isAbortError(reason) ? reason : Object.assign(new Error('Workspace file list aborted'), { name: 'AbortError' });
+                }
                 if (error instanceof Error && 'code' in error && (error.code === 'WORKSPACE_ROOT_NOT_FOUND'
                     || (parsed.data.resultType === 'folder' && (error.code === 'ENOENT' || error.code === 'ENOTDIR')))) {
                     return { ok: false, errorCode: 'root_not_found' };
@@ -178,6 +217,9 @@ export function registerWorkspaceFileListHandler(
                         && (error.code === 'EACCES' || error.code === 'EPERM') ? 'path_not_allowed' : 'ripgrep_failed' };
                 }
                 return { ok: false, errorCode: 'ripgrep_unavailable' };
+            } finally {
+                if (rpcDeadlineTimer !== undefined) clearTimeout(rpcDeadlineTimer);
+                if (onCallerAbort) context?.signal?.removeEventListener('abort', onCallerAbort);
             }
         },
     );

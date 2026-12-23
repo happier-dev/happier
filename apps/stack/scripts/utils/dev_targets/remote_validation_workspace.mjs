@@ -12,6 +12,7 @@ import { writeJsonAtomic } from '../fs/json.mjs';
 import { resolveRemoteValidationPreparationEnv } from './validation_env.mjs';
 import { resolveRemoteValidationPreparationComponents } from './validation_preparation_policy.mjs';
 import { prepareServerSourceAssets } from './remote_server_source_preparation.mjs';
+import { CLI_IN_MEMORY_VITEST_CONFIG, CLI_SOURCE_ONLY_PREPARATION } from '../../../../cli/scripts/vitestPreparation.mjs';
 export { resolveRemoteValidationPreparationEnv } from './validation_env.mjs';
 export { sourceTestNativeScope } from './compiler_test_suites.mjs';
 
@@ -52,9 +53,10 @@ async function prepareTypecheckBatch({ repoDir, componentRelativeDirs, batchRead
 
 // These Node configs resolve localeBundleLoaders.ts, which imports authored
 // translations. Only its .native and .web siblings load the compiled maps.
-// Keep generated worklets, browser modules and grammar imports in all three.
-function usesAuthoredTranslations(repoDir, component, config) {
+// Keep generated worklets, browser modules and grammar imports in all cases.
+function usesAuthoredTranslations(repoDir, component, config, uiAssetPreparation) {
   const known = (component === 'apps/cli' && (config === 'vitest.config.ts' || config === 'vitest.source.integration.config.ts'))
+    || (component === 'apps/ui' && config === 'vitest.config.ts' && uiAssetPreparation === 'source-modules-authored')
     || (component === 'packages/tests' && config === 'vitest.core.slow.config.ts');
   return known && existsSync(join(repoDir, component, config));
 }
@@ -68,15 +70,18 @@ async function prepareUiSourceAssets({
 }) {
   const uiPackageDir = resolve(repoDir, 'apps/ui');
   const outputDir = resolve(uiPackageDir, '.expo/hstack/source-assets');
+  const browserProducer = resolve(uiPackageDir, 'scripts/prepareUiBrowserBundles.mjs');
+  const includeBrowserModules = uiAssetPreparation === 'source-modules-authored' && !includeLocaleBundles
+    && existsSync(browserProducer);
   // [module, export, options]: one producer list for both execution forms.
   const steps = [
-    ...(uiAssetPreparation === 'payload-bundles' ? [] : [
-      [resolve(repoDir, 'apps/ui/scripts/prepareUiBrowserBundles.mjs'), 'prepareUiBrowserBundles', { uiPackageDir }],
+    ...(includeBrowserModules || uiAssetPreparation === 'payload-bundles' ? [] : [
+      [browserProducer, 'prepareUiBrowserBundles', { uiPackageDir }],
     ]),
     [resolve(repoDir, 'apps/ui/scripts/prepareSourceUiAssets.mjs'), 'prepareSourceUiAssets', {
       uiPackageDir, outputDir, recordPath: join(outputDir, SOURCE_UI_ASSET_RECORD_FILENAME),
-      pairedPreparation: pairedUiAssets, includeLocaleBundles,
-      includePublicBrowserWorkers: uiAssetPreparation !== 'source-modules',
+      pairedPreparation: pairedUiAssets, includeLocaleBundles, includeBrowserModules,
+      includePublicBrowserWorkers: !['source-modules', 'source-modules-authored'].includes(uiAssetPreparation),
     }],
   ].filter(([module]) => existsSync(module));
   if (!steps.length) return;
@@ -154,14 +159,21 @@ export async function prepareRemoteValidationWorkspace({
   if (!componentPath) return { ok: true, built: [], skipped: ['repository-root-script-owned'] };
   const normalizedComponentPath = componentPath.replaceAll('\\', '/');
   if (validationKind === 'source-test') {
+    if (normalizedComponentPath === 'apps/cli' && preparationScope === CLI_SOURCE_ONLY_PREPARATION
+      && vitestConfig === CLI_IN_MEMORY_VITEST_CONFIG) {
+      return { ok: true, built: [], skipped: [CLI_SOURCE_ONLY_PREPARATION] };
+    }
     const nativeCustody = resolveCliNativeCustodyOptions({
       componentRelativeDir: normalizedComponentPath, validationKind, requiredTools, preparationScope,
     });
     if (nativeCustody) await prepareCliSourceNativeCustody(repoDir, env, nativeCustody);
     if (componentLoadsUiSource(repoDir, normalizedComponentPath)) {
-      const authored = focusedTest && usesAuthoredTranslations(repoDir, normalizedComponentPath, vitestConfig);
+      const authored = focusedTest && usesAuthoredTranslations(repoDir, normalizedComponentPath, vitestConfig, uiAssetPreparation);
       await prepareUiSourceAssets({ repoDir, env, signal, focusedTest, pairedUiAssets,
-        includeLocaleBundles: !authored, uiAssetPreparation });
+        includeLocaleBundles: !authored,
+        // Direct CLI Node suites import UI modules but never serve the public worker URLs.
+        uiAssetPreparation: uiAssetPreparation ?? (authored && normalizedComponentPath === 'apps/cli' ? 'source-modules' : undefined),
+      });
     }
     if (normalizedComponentPath === 'apps/server') {
       await prepareServerSourceAssets({ repoDir, executionPlacement, focusedTest, env, signal });

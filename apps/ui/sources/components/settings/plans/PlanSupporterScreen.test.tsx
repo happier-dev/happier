@@ -1,6 +1,9 @@
 import * as React from 'react';
+import { ServerRetentionCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/serverRetentionCapabilities';
+import { retentionFeatures } from '@/dev/testkit/fixtures/retentionFeatures';
+
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
-import { Platform } from 'react-native';
+import { Dimensions, Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,10 +16,13 @@ import { AccountAvatar } from '@/components/account/AccountAvatar';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { useResolvedSettingsPageCatalog } from '@/components/settings/catalog/runtime/useResolvedSettingsPageCatalog';
+import { resolveCompactAppDestinations, resolveDestinationRefFromHref } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { CreditsScreen } from '@/components/settings/credits/CreditsScreen';
-import { createDeferred, renderScreen } from '@/dev/testkit';
+import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
 import { pressTestInstanceAsync } from '@/dev/testkit/render/renderScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -110,10 +116,16 @@ const stylePickers = (screen: Awaited<ReturnType<typeof renderScreen>>) => scree
 const texts = (root: { findAll: (predicate: (node: { type: unknown; props: Record<string, unknown> }) => boolean) => Array<{ props: { children?: unknown } }> }) =>
     root.findAll((node) => node.type === 'Text').map((node) => node.props.children).flat(Infinity).filter((value) => typeof value === 'string').join(' | ');
 
-function publishPlansFeatures(serverId: string, paid: boolean, supporter = true) {
+function publishPlansFeatures(serverId: string, paid: boolean, supporter = true, retention = false) {
     const features = createRootLayoutFeaturesResponse({
         features: { plans: { enabled: true, paid: { enabled: paid } }, supporter: { enabled: supporter } },
     });
+    if (retention) {
+        features.capabilities.server = {
+            ...features.capabilities.server,
+            retention: ServerRetentionCapabilitiesSchema.parse(retentionFeatures(Date.now(), 60).capabilities.server.retention),
+        };
+    }
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     return features;
 }
@@ -247,6 +259,8 @@ describe('PlanSupporterScreen', () => {
 
     it.each(['off', 'allowed'] as const)('uses the Account Action policy (%s) when the thank-you enables the Supporter ring', async (policy) => {
         const { SupporterThanksForAccount } = await import('@/components/plans/offer/SupporterThanks');
+        const { settleFirstSupporterRing } = await import('@/sync/domains/purchases/settleFirstSupporterRing');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const accountId = 'supporter-thanks-account';
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
@@ -273,7 +287,10 @@ describe('PlanSupporterScreen', () => {
             await homes.setActionPolicy(serverId, SUPPORTER_RING_SET_ACTION_ID_V1, 'ui', policy);
             const scope = captureActiveServerAccountScopeLifetime();
             if (!scope) throw new Error('Expected the signed Supporter Home');
-            const screen = await renderScreen(<SupporterThanksForAccount editionLabel="Supporter" profileName={null} onClose={() => {}} scope={scope} enableRingByDefault />);
+            // The ring is written once the Account plan shows the pass number, as after a real purchase.
+            await refreshAccountPlan();
+            const ringSettlement = settleFirstSupporterRing(createDefaultActionExecutor(), scope, true);
+            const screen = await renderScreen(<SupporterThanksForAccount editionLabel="Supporter" profileName={null} onClose={() => {}} scope={scope} ringSettlement={ringSettlement} />);
             try {
                 if (policy === 'off') {
                     await vi.waitFor(() => expect(
@@ -369,7 +386,7 @@ describe('PlanSupporterScreen', () => {
                 <>
                     <AccountAvatar id={accountId} size={24} />
                     <PlanSupporterScreen plans supporter />
-                    <SupporterThanksForAccount editionLabel="Supporter" profileName={null} onClose={() => {}} scope={scope} enableRingByDefault={false} />
+                    <SupporterThanksForAccount editionLabel="Supporter" profileName={null} onClose={() => {}} scope={scope} />
                 </>,
             );
             try {
@@ -401,7 +418,7 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
-    it('reads the Cloud Credits profile only when an existing Supporter opens the editor', async () => {
+    it.each([true, false])('reveals the Credits search result for a Supporter (%s) without eagerly reading the Cloud profile', async (isSupporter) => {
         const accountId = 'cloud-credits-account';
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
@@ -421,7 +438,7 @@ describe('PlanSupporterScreen', () => {
             planReads += 1;
             return { body: {
                 ...plan, offers: { ...plan.offers!, billingReference: 'account' },
-                supporter: { active: true, since: 1, number: 7, recurringSince: null },
+                supporter: isSupporter ? { active: true, since: 1, number: 7, recurringSince: null } : plan.supporter,
             } };
         } });
         homes.answer(serverId, 'GET /v1/account/supporter', { select: () => {
@@ -437,10 +454,45 @@ describe('PlanSupporterScreen', () => {
             return { body: { ok: true } };
         } });
         try {
-            const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+            const catalog = await renderHook(() => useResolvedSettingsPageCatalog());
+            const route = () => catalog.getCurrent().search(t('planSurface.creditsOptInTitle'))
+                .find(candidate => candidate.setting?.anchor === 'plan.supporterCredits')?.route;
+            let href: string;
             try {
+                await vi.waitFor(() => expect(catalog.getCurrent().presentationStatus).toBe('ready'));
+                expect(route()).toBe('/settings/plan?setting=plan.supporterCredits');
+                href = route()!;
+            } finally {
+                await catalog.unmount();
+            }
+            const destinations = resolveCompactAppDestinations({ pages: [], builtins: {
+                externalSessions: false, inbox: false, workflows: false, friends: false,
+            } });
+            const destination = resolveDestinationRefFromHref(destinations, href);
+            if (!destination) throw new Error('Expected the published Credits setting destination');
+            const screen = await renderScreen(
+                <DestinationInstanceContext.Provider value={{
+                    tabId: 'plans', ref: destination, pathname: '/settings/plan',
+                    focused: true, visible: true, isFocused: () => true, stackOwned: true,
+                }}>
+                    <PlanSupporterScreen plans supporter />
+                </DestinationInstanceContext.Provider>,
+            );
+            try {
+                if (!isSupporter) {
+                    await vi.waitFor(() => expect(planReads).toBe(1));
+                    expect(screen.findByTestId('plan-supporter-credits')).toBeNull();
+                    expect(screen.findByTestId('plan-supporter-perks-availability')).toBeTruthy();
+                    await vi.waitFor(() => expect(screen.findHostByTestId('setting-reveal.plan.supporterPerks')).toBeTruthy());
+                    expect(profileReads).toBe(0);
+                    const beforeOffer = modal.show!.mock.calls.length;
+                    await screen.pressByTestIdAsync('plan-supporter-perks-availability');
+                    expect(modal.show!.mock.calls).toHaveLength(beforeOffer + 1);
+                    return;
+                }
                 await vi.waitFor(() => expect(screen.findByTestId('plan-supporter-credits')).toBeTruthy());
                 await flush();
+                expect(screen.findHostByTestId('setting-reveal.plan.supporterCredits')).toBeTruthy();
                 expect({ planReads, profileReads }).toEqual({ planReads: 1, profileReads: 0 });
                 expect(screen.findAllByTestId('plan-supporter-credits-switch')).toHaveLength(0);
 
@@ -815,6 +867,29 @@ describe('PlanSupporterScreen', () => {
         expect(planReads).toBe(1);
     });
 
+    it.each([
+        { standing: 'renewing', renews: true, graceEndsAt: null, chip: 'Kept' },
+        { standing: 'ended', renews: false, graceEndsAt: Date.now() + 5 * 86_400_000, chip: '4 leave on' },
+    ])('says on Storage what happens next to the history of a person whose Plus is $standing', async ({ renews, graceEndsAt, chip }) => {
+        publishPlansFeatures(getActiveServerSnapshot().serverId, true, true, true);
+        const day = 86_400_000;
+        const leavesAt = Date.now() + 5 * day;
+        respond = () => Response.json({
+            ...freeOnCloud([]),
+            limits: limits(365, 30, 500),
+            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.now() + (renews ? 20 : -85) * day, renews, graceEndsAt, overdue: false },
+        });
+        leaving = () => Response.json({
+            rule: { retentionDays: 60, noticeDays: 30, floorAt: leavesAt }, count: 4, newestLeavesAt: leavesAt,
+            sessions: ['a', 'b', 'c', 'd'].map((id) => ({ id, leavesAt })), nextCursor: null,
+        });
+        const storage = await renderScreen(<PlanHistoryBody />);
+        await flush();
+        await flush();
+        expect(texts(storage.root.find((node) => node.props.testID === 'plan-history-stats' && node.type === 'View') as never)).toContain(chip);
+        await storage.unmount();
+    });
+
     it('describes custom history limits on Storage without branding the self-hosted server as Cloud', async () => {
         await upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
         respond = () => Response.json(freeOnCloud([]));
@@ -875,6 +950,45 @@ describe('PlanSupporterScreen', () => {
         } finally {
             firstReply.resolve(answer(812));
             await screen.unmount();
+        }
+    });
+
+    it.each([
+        { host: 'self-hosted', serverUrl: 'https://self-hosted.example.test', width: 1440, populated: true },
+        { host: 'Cloud', serverUrl: HAPPIER_CLOUD_SERVER_URL, width: 1440, populated: true },
+        { host: 'self-hosted', serverUrl: 'https://self-hosted.example.test', width: 390, populated: false },
+    ])('shows the Storage history cutoff for $host only with records (width $width)', async ({ host, serverUrl, width, populated }) => {
+        respond = () => Response.json(freeOnCloud([]));
+        await upsertAndActivateServer({ serverUrl });
+        await refreshAccountPlan();
+        expect(getAccountPlanEntry().status).toBe('ready');
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
+        const ticks = populated ? [{ atMs: Date.now() - 86_400_000, messages: 2, pinned: false, leaving: false }] : [];
+        summary = () => Response.json({
+            rule: { retentionDays: 60, noticeDays: 7, floorAt: Date.now() - 86_400_000 * 90 },
+            windowDays: 90, sessions: ticks.length, ticks, pinnedOlderThanCutoff: 0,
+        });
+        try {
+            const screen = await renderScreen(<PlanHistoryBody />);
+            try {
+                await vi.waitFor(() => expect(screen.findHostByTestId('tick-ribbon')).not.toBeNull());
+                await act(async () => screen.findHostByTestId('tick-ribbon')!.props.onLayout({ nativeEvent: { layout: { width: width - 80 } } }));
+                const shown = screen.getTextContent();
+                const cutoff = t('planSurface.ribbonEdge', { days: 60 });
+                if (populated) {
+                    expect(screen.findAllByTestId('tick-ribbon-edge').length).toBeGreaterThan(0);
+                    expect(shown).toContain(host === 'Cloud' ? cutoff : t('planSurface.days', { count: 60 }));
+                    if (host === 'self-hosted') expect(shown).not.toContain(cutoff);
+                } else {
+                    expect(shown).toContain(t('planSurface.ribbonEmpty'));
+                    expect(texts(screen.root as never).split(' | ')).not.toContain(t('planSurface.daysShort', { count: 60 }));
+                    expect(screen.findAllByTestId('tick-ribbon-edge')).toHaveLength(0);
+                }
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            dimensions.mockRestore();
         }
     });
 
@@ -974,7 +1088,40 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
-    it('defers the first Storage summary when its eligible plan arrives behind a retained page', async () => {
+    it('starts the first official Cloud Storage summary on reveal while the plan is pending', async () => {
+        const scope = await activateStorageAccountScope({
+            accountId: 'cloud-storage-account', serverId: getActiveServerSnapshot().serverId,
+        });
+        const plan = createDeferred<Response>();
+        respond = () => plan.promise;
+        let summaryReads = 0;
+        summary = () => {
+            summaryReads += 1;
+            return Response.json({ rule: null, windowDays: 90, sessions: 173, ticks: [], pinnedOlderThanCutoff: 0 });
+        };
+
+        const screen = await renderScreen(retainedStorage(false));
+        try {
+            await flush();
+            expect({ planReads, summaryReads }).toEqual({ planReads: 0, summaryReads: 0 });
+
+            await screen.update(retainedStorage(true));
+            await vi.waitFor(() => expect(planReads).toBe(1));
+            await flush();
+            const whilePlanPending = summaryReads;
+            expect(screen.findHostByTestId('plan-history-stats')).toBeNull();
+
+            await act(async () => plan.resolve(Response.json(freeOnCloud([]))));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('173'));
+            expect({ whilePlanPending, summaryReads }).toEqual({ whilePlanPending: 1, summaryReads: 1 });
+        } finally {
+            await screen.unmount();
+            scope.dispose();
+        }
+    });
+
+    it('defers the first self-hosted Storage summary when its eligible plan arrives behind a retained page', async () => {
+        await upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
         const scope = await activateStorageAccountScope({
             accountId: 'retained-storage-account', serverId: getActiveServerSnapshot().serverId,
         });
@@ -1008,6 +1155,7 @@ describe('PlanSupporterScreen', () => {
     });
 
     it('defers a foreground leaving-session refresh while Storage is retained offscreen', async () => {
+        publishPlansFeatures(getActiveServerSnapshot().serverId, true, true, true);
         const documentBoundary = Object.assign(new EventTarget(), { visibilityState: 'visible' });
         const previousDocument = globalThis.document;
         vi.stubGlobal('document', documentBoundary);
@@ -1052,6 +1200,7 @@ describe('PlanSupporterScreen', () => {
     });
 
     it('marks the Supporter Pack included for a supporter on Cloud, and links the leaving batch on Storage to Keep or let go', async () => {
+        publishPlansFeatures(getActiveServerSnapshot().serverId, true, true, true);
         const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
         const supporterOnly = freeOnCloud([plus]);
         respond = () => new Response(JSON.stringify({
@@ -2075,6 +2224,16 @@ describe('PlanSupporterScreen', () => {
             expect(status).toContain(formatPlanDate(Date.UTC(2027, 1, 1)));
             expect(status).not.toContain(formatPlanDate(Date.UTC(2026, 10, 1)));
             expect(screen.findAllByTestId('plan-ladder-current-plus')).toHaveLength(0);
+            // Ended, so nothing on the page still reads as a paid plan: only the history limits stay.
+            const line = texts(screen.root.find((node) => node.props.testID === 'plan-status-line' && node.type === 'View') as never);
+            expect(line).toContain('Plus ended');
+            expect(line).toContain('Your Plus history limits stay until');
+            expect(line).not.toContain('You’re on');
+            expect(screen.findAllByTestId('plan-ladder-current-free').length).toBeGreaterThan(0);
+            expect(screen.findAllByTestId('plan-member-block')).toHaveLength(0);
+            const supporterPack = texts(screen.root.find((node) => node.props.testID === 'plan-add-on-supporter') as never);
+            expect(supporterPack).not.toContain('Included');
+            expect(supporterPack).toContain('$3');
             const resubscribe = screen.root.findAll((node) => node.props.testID === 'plan-ladder-resubscribe-plus' && node.props.title !== undefined);
             expect(resubscribe.map((node) => node.props.title)).toEqual(['Resubscribe']);
 
@@ -2091,6 +2250,8 @@ describe('PlanSupporterScreen', () => {
             await flush();
             expect(renewing.findAllByTestId('plan-ladder-resubscribe-plus')).toHaveLength(0);
             expect(renewing.findAllByTestId('plan-ladder-current-plus').length).toBeGreaterThan(0);
+            expect(renewing.findAllByTestId('plan-member-block').length).toBeGreaterThan(0);
+            expect(texts(renewing.root.find((node) => node.props.testID === 'plan-add-on-supporter') as never)).toContain('Included');
             await renewing.unmount();
         } finally {
             await cleanup();

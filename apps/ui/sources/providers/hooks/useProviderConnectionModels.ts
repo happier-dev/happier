@@ -118,8 +118,9 @@ export function useProviderConnectionModels(input: Readonly<{
                 serverId: input.serverId,
                 connectionId: input.connectionId,
             };
-            const result = mode === 'probe' && input.machineId
-                ? await refreshProviderConnectionModels({ ...request, machineId: input.machineId }, { signal: controller.signal })
+            const result = mode === 'probe'
+                ? await refreshProviderConnectionModels({ serverId: request.serverId, connectionId: request.connectionId,
+                    ...(input.machineId ? { machineId: input.machineId } : { scope: 'account' as const }) }, { signal: controller.signal })
                 : await describeProviderConnectionModels(request, { signal: controller.signal });
             if (generation.current !== requestGeneration || !requestStillCurrent()) return null;
             if (result.status === 'success') {

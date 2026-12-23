@@ -64,18 +64,31 @@ import { WORKFLOW_RUN_STORAGE_HTTP_PATH, type WorkflowRunStorageOperation } from
 import { registerScmHandlers } from '@/rpc/handlers/scm';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createRequesterHopAccount } from '@/testkit/auth/requesterHop';
+import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccessRead.testkit';
+import * as nativeHttp from '@/utils/loadUndici';
+import { writeStoredCredentialsForServerId } from '@/persistence';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountProfileV4Schema,
+  sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol';
+import { buildGithubPullRequestComparisonSourceV1 } from '../../../../../packages/plugins/scm-github/src/triage/mapping/protocol';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { manifest as portableSourceManifest } from './accountSessionMachineSource.testkit';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 afterAll(() => pluginReloadController.shutdown());
+
+// This suite reads GitHub's Actions and connections; its Workflow starters are unrelated.
+const { workflows: _workflows, ...githubContributes } = GITHUB_MANIFEST.contributes;
+const githubManifest = { ...GITHUB_MANIFEST, contributes: githubContributes };
 
 it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-approval-verify', 'account-agent-approval-verify',
   'plugin-approval-verify', 'unobserved-plugin-approval-verify', 'local-unobserved-plugin-approval-verify', 'workflow-unobserved-plugin-approval-verify', 'workflow-unobserved-plugin-approval-prepare', 'workflow-source-approval-prepare', 'workflow-source-meta-approval-prepare', 'account-approval-reject', 'account-approval-cancel', 'approval-reject', 'approval-cancel', 'owner-verify', 'owner-local-verify', 'owner-prepare', 'owner-foreign-use', 'owner-foreign-manage',
   'owner-unadmitted', 'owner-retarget', 'owner-home', 'workflow-source-session-approval-status',
   'workflow-source-session-approval-account', 'workflow-source-session-owner-approval-prepare',
-  'workflow-source-session-guest-approval-prepare'] as const)('runs mounted source %s through its serving Machine SDK executor without minting an Account root', async shape => {
+  'workflow-source-session-guest-approval-prepare', 'workflow-source-session-owner-comparison-approval-capture',
+  'workflow-source-session-guest-comparison-approval-capture', 'workflow-source-session-unconnected-comparison-approval-capture'] as const)('runs mounted source %s through its serving Machine SDK executor without minting an Account root', async shape => {
   const approvalShape = shape.includes('approval-');
   const accountChild = shape.startsWith('account-');
   const workflowChild = shape.startsWith('workflow-');
@@ -85,9 +98,13 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
   const workflowOwnerPrepare = shape === 'workflow-source-session-owner-approval-prepare';
   const workflowGuestPrepare = shape === 'workflow-source-session-guest-approval-prepare';
   const workflowPrepare = workflowOwnerPrepare || workflowGuestPrepare;
-  const workflowSessionScmRead = workflowSessionStatus || workflowOwnerPrepare;
-  const workflowSessionPrincipal = workflowSessionStatus || workflowAccountSource || workflowPrepare;
-  const separateInstalledAccount = workflowAccountSource || workflowGuestPrepare;
+  // The step Quick Prepare failed at: its pull request comparison, read from the requester's own forge connection.
+  const workflowComparison = shape.endsWith('comparison-approval-capture');
+  const guestComparison = shape === 'workflow-source-session-guest-comparison-approval-capture';
+  const connected = shape !== 'workflow-source-session-unconnected-comparison-approval-capture';
+  const workflowSessionScmRead = workflowSessionStatus || workflowOwnerPrepare || workflowComparison;
+  const workflowSessionPrincipal = workflowSessionStatus || workflowAccountSource || workflowPrepare || workflowComparison;
+  const separateInstalledAccount = workflowAccountSource || workflowGuestPrepare || guestComparison;
   const disabledIsolation = () => ({ enabled: false, status: { kind: 'disabled' as const }, workspaceRoots: [] });
   const sourceSessionId = 'cmx0gyk0q00v9izmc4obotmp3';
   const unobservedPluginChild = workflowChild || shape === 'unobserved-plugin-approval-verify' || shape === 'local-unobserved-plugin-approval-verify';
@@ -122,6 +139,8 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
     const approvalHome = approvalShape ? Fastify() : null;
     const approvalChannel = approvalHome ? await createRequesterCurrentnessSocketHarness() : null;
     const approvalPaths: string[] = [];
+    const providerAuthorizations: (string | null)[] = [];
+    const comparisonBaseSha = 'e'.repeat(40);
     const workflowOperations: WorkflowRunStorageOperation['operation'][] = [];
     const originWorkflowOperations: WorkflowRunStorageOperation['operation'][] = [];
     let workflowStorage: ReturnType<typeof createWorkflowRunStorageTestkit> | undefined;
@@ -145,8 +164,54 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
           publishUnobservedApproval?.(body.id);
         }
       });
-      const features = registerAccountHomeHttp(approvalHome, { accountId, serverId: 'srv_review_home' });
-      if (!workflowAccountSource) registerPlainArtifactRoutes(approvalHome, accountId);
+      const accountHomeFeatures = registerAccountHomeHttp(approvalHome, { accountId, serverId: 'srv_review_home' });
+      const features = workflowComparison ? { ...accountHomeFeatures,
+        features: { ...accountHomeFeatures.features, connectedServices: { enabled: true } },
+        capabilities: { ...accountHomeFeatures.capabilities, connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } } : accountHomeFeatures;
+      if (workflowComparison) {
+        await registerAuthoredAccountActionRelease(approvalHome, accountId, { primary: {
+          manifest: githubManifest, projectRoot: resolve(import.meta.dirname, '../../../../../packages/plugins/scm-github'),
+          entryPath: resolve(import.meta.dirname, '../../../../../packages/plugins/scm-github/src/accountRuntime.ts'),
+          artifactId: 'github-account-runtime', activateExport: 'activate', manifestExport: null,
+        } });
+        vi.stubGlobal('fetch', vi.fn(async (resource: unknown) => {
+          const url = new URL(resource instanceof Request ? resource.url : String(resource));
+          if (!url.pathname.startsWith('/v1/features')) throw new Error(`Unexpected Home fetch ${url.pathname}`);
+          return Response.json(features);
+        }));
+        const authenticationModeId = normalizePluginManifestV2(githubManifest).contributes.connectedAccountDescriptors
+          .find(descriptor => descriptor.id === GITHUB_TEST_ACCOUNT.service.localId)!.authentication.defaultModeId;
+        const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+        const isRequester = (authorization: string | undefined) =>
+          readAccountIdFromToken(authorization?.replace(/^Bearer /u, '') ?? '') === accountId;
+        approvalHome.get('/v1/account/entity-rows/connected-accounts/purposes', async () => ({ status: 'absent', revision: 0 }));
+        approvalHome.get('/v4/connect/qualified/accounts', async request => ({ service: GITHUB_TEST_ACCOUNT.service,
+          accounts: connected && isRequester(request.headers.authorization) ? [QualifiedConnectedAccountProfileV4Schema.parse({
+            ref: GITHUB_TEST_ACCOUNT, status: 'connected', authenticationModeId, revisionSemantics: 'revisioned', credentialRevision,
+            configurationReady: true, configurationRevision: null, kind: 'token', expiresAt: null, displayName: 'Requester GitHub', scopes: [] })] : [] }));
+        approvalHome.get('/v4/connect/qualified/credential', async (request, reply) => connected && isRequester(request.headers.authorization)
+          ? QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: GITHUB_TEST_ACCOUNT, authenticationModeId,
+            revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null,
+            content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain',
+              payload: { v: 1, values: { token: 'requester-github-token' } }, randomBytes: length => new Uint8Array(length) }), metadata: { scopes: [] } })
+          : reply.code(404).send({ error: 'connect_credential_not_found' }));
+        // Provider HTTP is a boundary; every other request keeps the real transport.
+        const http = await nativeHttp.loadUndici();
+        vi.spyOn(nativeHttp, 'loadUndici').mockResolvedValue({ ...http, async fetch(resource, init) {
+          const url = new URL(typeof resource === 'object' && 'url' in resource ? resource.url : String(resource));
+          if (url.hostname !== 'api.github.com') return http.fetch(resource, init);
+          providerAuthorizations.push(new http.Headers(init?.headers).get('authorization'));
+          const { pathname } = url;
+          const pullRequest = { ...GITHUB_PULL_REQUEST_RESPONSE, changed_files: 1,
+            head: { ...GITHUB_PULL_REQUEST_RESPONSE.head, sha: sourceHeadSha }, base: { ...GITHUB_PULL_REQUEST_RESPONSE.base, sha: comparisonBaseSha } };
+          const body = pathname.endsWith('/pulls/1284') ? pullRequest
+            : pathname.includes('/compare/') ? { base_commit: { sha: comparisonBaseSha }, merge_base_commit: { sha: comparisonBaseSha } }
+              : pathname.endsWith('/files') ? [{ sha: 'd'.repeat(40), filename: 'changed.ts', status: 'modified', additions: 1, deletions: 1,
+                changes: 2, patch: '@@ -1 +1 @@\n-old\n+new' }] : GITHUB_PULL_REQUEST_RESPONSE.base.repo;
+          return http.Response.json(body);
+        } });
+      }
+      if (!workflowAccountSource && !workflowComparison) registerPlainArtifactRoutes(approvalHome, accountId);
       if (workflowChild) approvalHome.post<{ Body: WorkflowRunStorageOperation }>(WORKFLOW_RUN_STORAGE_HTTP_PATH, async call => {
         workflowOperations.push(call.body.operation);
         return workflowStorage ? await workflowStorage.execute(call.body) : { runs: [] };
@@ -154,9 +219,17 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
       approvalHome.get('/v1/features', async () => features);
       approvalHome.get('/v1/features/authenticated', async () => features);
       approvalHome.get('/v1/machines', async () => [machine]);
+      // A reopened Run's requester custody checks the Machine access class at Home.
+      if (workflowComparison) approvalHome.get(`/v1/machines/${machineId}/access`, async () =>
+        createMachineAccessReadFixture({ machineId, custodianAccountId, effectiveAccessClass: 'full' }));
       approvalHome.get('/v1/machines/:id', async () => ({ machine }));
       approvalHome.post('/v1/machines/:id/admission/verify', async () => ({ v: 1, ok: true }));
-      if (workflowSessionPrincipal) approvalHome.get(`/v2/sessions/${sourceSessionId}`, async () => ({
+      if (workflowComparison) approvalHome.get(`/v2/sessions/${sourceSessionId}`, async (request, reply) => (
+        readAccountIdFromToken(request.headers.authorization?.replace(/^Bearer /u, '') ?? '') === accountId
+          ? { session: { ...createSessionNotificationContextFixture(sourceSessionId), machineId, encryptionMode: 'plain',
+            metadata: JSON.stringify({ path: root, machineId }) } }
+          : reply.code(404).send({ error: 'not_found' })));
+      else if (workflowSessionPrincipal) approvalHome.get(`/v2/sessions/${sourceSessionId}`, async () => ({
         session: createSessionRecordFixture({ id: sourceSessionId, machineId, encryptionMode: 'plain',
           metadata: JSON.stringify({ path: root, machineId }) }),
       }));
@@ -229,6 +302,13 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
         run: async (_input, context) => {
           sourceEntered = true;
           if (workflowAccountSource) return StrictJsonValueSchema.parse(await context.services.actions.execute({ pluginId: portableSourceManifest.id, localId: 'account-scope' }, {}));
+          if (workflowComparison) {
+            const comparisonSource = buildGithubPullRequestComparisonSourceV1({ instance: providerInput.instance,
+              localRef: { kindId: 'pull-request', collisionScope: 'github:4210', entryId: '1284' },
+              routingToken: providerInput.lastKnownLocator.routingToken, revision: { baseSha: comparisonBaseSha, headSha: sourceHeadSha } });
+            return StrictJsonValueSchema.parse(await context.services.actions.execute('scm.diffSummary.capture',
+              StrictJsonValueSchema.parse({ sessionId: sourceSessionId, cwd: root, source: comparisonSource })));
+          }
           if (workflowSessionScmRead) {
             const status = await context.services.actions.execute('scm.status.snapshot', {
               sessionId: sourceSessionId, detail: 'facts',
@@ -262,21 +342,30 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
       }) });
     if (workflowSessionScmRead) {
       const filesystem = createFilesystemEffectAdmission({ readAgentIsolation: disabledIsolation, resolveHomeServerIdentityId: async () => 'srv_review_home',
-        resolveHostIdentity: async () => ({ machineId, installationId: 'review-installation', custodianAccountId: accountId }),
+        resolveHostIdentity: async () => ({ machineId, installationId: 'review-installation', custodianAccountId }),
       });
       registerScmHandlers(rpc, root, { machineId, registry: createTestGitScmBackendRegistry(),
         selectWorkspaceSource: filesystem.selectWorkspaceSource, admitWorkspaceSource: filesystem.rpc,
         resolveRequester: filesystem.resolveRpcRequester,
       });
     }
+    const githubDeclaration = normalizePluginManifestV2(githubManifest);
+    // The receiving daemon runs Machine SCM as its installed sign-in.
+    if (workflowComparison) await writeStoredCredentialsForServerId(serverId,
+      createRequesterHopAccount({ accountId: custodianAccountId, kind: 'terminal', storedSession: true }).credentials);
     const runtime = await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: homeDir, controller: pluginReloadController,
       plugins: [{ manifest: { ...source.manifest, contributes: { ...source.manifest.contributes,
         ui: { renderers: [{ id: 'panel', kind: 'declarative', root: { kind: 'text', text: 'Review' } }],
           views: [{ id: 'page', container: 'appPage', target: { kind: 'app' }, renderer: 'panel' }] } } }, files: { 'daemon.mjs': 'export function activate() {}' },
         instantiateCommittedModule: () => ({ activate: source.activate }) },
-        ...(workflowAccountSource ? [{ manifest: portableSourceManifest, files: { 'daemon.mjs': 'export function activate() {}' } }] : [])],
-      runtimeOptions: { pluginIds: [source.manifest.id, 'happier.scm.backend.git', ...(workflowAccountSource ? [portableSourceManifest.id] : [])],
-        ...(workflowPrepare ? { agentIsolation: { read: disabledIsolation } } : {}),
+        ...(workflowAccountSource ? [{ manifest: portableSourceManifest, files: { 'daemon.mjs': 'export function activate() {}' } }] : []),
+        ...(workflowComparison ? [{ manifest: githubDeclaration, files: {
+          ...Object.fromEntries(githubDeclaration.contributes.resources.flatMap(resource =>
+            'path' in resource && typeof resource.path === 'string' ? [[resource.path, '{}']] : [])),
+          [githubDeclaration.entrypoints!.daemon!]: 'export function activate() {}' } }] : [])],
+      runtimeOptions: { pluginIds: [source.manifest.id, 'happier.scm.backend.git', ...(workflowAccountSource ? [portableSourceManifest.id] : []),
+        ...(workflowComparison ? [githubDeclaration.id] : [])],
+        ...(workflowPrepare || workflowComparison ? { agentIsolation: { read: disabledIsolation } } : {}),
         ...(workflowSessionScmRead ? { machineActionDirectTargetTransport: { machineId, invoke: rpc.invokeLocal.bind(rpc) } } : {}),
         scopedActionRuntime: { credentials: installedCredentials,
           // Approval persistence has its own composed tests. This Account has
@@ -394,6 +483,13 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
             : { ok: false, errorCode: value.code, error: value.message };
         });
       }
+      const homeRelay = workflowComparison ? vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async call => {
+        // Home relays a Session call only for the Account that owns the Session, and stamps only that Account.
+        if (readAccountIdFromToken(call.credentials.token) !== accountId) throw Object.assign(new Error('forbidden'), { code: 'forbidden' });
+        const { structuredMessageRouting: _routing, ...machineAdmission } = packet.machineAdmission;
+        return rpc.handleRequest({ method: `${machineId}:${call.method}`, params: call.request, callerAuthority: 'account_automation',
+          authorization: call.authorization, machineAdmission });
+      }) : null;
       if (localPluginChild) {
         let approvalContext: RpcActionExecutorContext = { surface: 'plugin' as const, authority: 'account_automation' as const,
           runtimeAccountId: accountId, serverId, serverIdentityId: 'srv_review_home',
@@ -546,8 +642,14 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
         const decision = shape.endsWith('reject') ? 'reject' : shape.endsWith('cancel') ? 'cancel' : 'approve';
         const workflowReplayStart = workflowOperations.length;
         const decided = await decider.executor.execute('approval.request.decide', { artifactId: receipt.artifactId, decision },
-          { surface: workflowAccountSource || workflowPrepare ? 'ui' : 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: accountId,
+          { surface: workflowAccountSource || workflowPrepare || workflowComparison ? 'ui' : 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: accountId,
             serverId, serverIdentityId: 'srv_review_home', actionRequestId: 'approve-review-workspace' });
+        if (guestComparison) {
+          // Another person on the owner's Machine never reaches the forge on the installed Account's connection.
+          expect(decided).toMatchObject({ ok: false, errorCode: expect.any(String) });
+          expect(providerAuthorizations).toEqual([]);
+          return;
+        }
         if (workflowGuestPrepare) {
           expect(decided).toMatchObject({ ok: false, errorCode: 'filesystem_identity_custody_unavailable',
             details: { details: { requestId: expect.stringMatching(/:scm\.reviewWorkspace\.materializePrepared:1$/) } } });
@@ -595,6 +697,16 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
         expect(result).toMatchObject({ ok: true, result: { scope: { accountId, serverId: 'srv_review_home' } } });
         return;
       }
+      if (workflowComparison) {
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: connected
+          ? { success: true, comparison: { endpoints: { before: comparisonBaseSha, after: sourceHeadSha },
+            pullRequest: { baseOid: comparisonBaseSha }, inventory: { state: 'complete', files: [{ path: 'changed.ts' }] } } }
+          : { success: false, errorCode: 'DIFF_UNAVAILABLE', failureCause: { errorCode: expect.stringMatching(/^plugin_(action_form_)?connected_account_/u) } } });
+        // Only the requester's own connection reached the forge.
+        expect([...new Set(providerAuthorizations)]).toEqual(connected ? ['Bearer requester-github-token'] : []);
+        expect(homeRelay).not.toHaveBeenCalled();
+        return;
+      }
       if (workflowSessionStatus) {
         expect(result).toMatchObject({ ok: true, result: { success: true, snapshot: { repo: { isRepo: true } } } });
         return;
@@ -618,4 +730,4 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
       await removeTempDir(root);
     }
   });
-});
+}, 120_000);

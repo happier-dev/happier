@@ -27,6 +27,7 @@ import { readDeploymentDomainTemporaryMachineIdV1 } from './deploymentDomainCont
 export const DeploymentDomainNativeAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('domain'), actionId: z.enum(['deployments.domains.add', 'deployments.domains.remove', 'deployments.domains.verify']),
   environmentId: id, domainId: id, inputDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+  certificateRenewal: z.optional(z.strictObject({ expectedDomainRevision: revision })),
   authoredMetadataDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
   temporaryOriginMachineId: z.optional(id),
   maintenanceSource: z.optional(z.strictObject({
@@ -222,6 +223,8 @@ export function projectDeploymentNativeAdmissionV1(actionId: string, input: unkn
     } : undefined;
     return DeploymentDomainNativeAdmissionV1Schema.parse({ kind: 'domain', actionId, environmentId: value.environmentId,
       domainId: value.domainId,
+      ...('projection' in value && value.projection === 'certificateRenewal'
+        ? { certificateRenewal: { expectedDomainRevision: value.expectedDomainRevision } } : {}),
       ...(temporaryOriginMachineId ? { temporaryOriginMachineId } : {}),
       ...('content' in value || maintenanceSource ? { authoredMetadataDigest: computeDeploymentDomainAuthoredMetadataDigestV1(value) } : {}),
       ...(maintenanceSource ? { maintenanceSource } : {}),

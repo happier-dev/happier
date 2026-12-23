@@ -221,6 +221,26 @@ it('gives a failing check’s cause a second line on a phone', async () => {
   expect(cause.props.numberOfLines).toBe(2);
 });
 
+// A card fits its rows at one row height each (WidgetFrameBodyRowsContext), so a failing cause ellipsizes on its one
+// line there and the Check page, one press away, carries it whole.
+it('keeps a failing check’s cause to one line inside a card', async () => {
+  const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+  const down = { ...(row('api', 'billing.acme.dev/health', { kind: 'available', checks: [{ checkId: 'api',
+    result: { ...result('down', 1, 0), statusCode: 502 },
+    recentResults: [result('up', 2, 120), { ...result('down', 1, 0), statusCode: 502 }], recentResultsCoverage: 'complete',
+    failingSince: NOW - 2 * 60_000, failureStreak: 2, history: { lastObservedAt: NOW, uptimePercent: 99.4, days: [] } }] }) as object) } as never;
+  const screen = await renderScreen(
+    <WidgetFrameBodyRowsContext.Provider value={3}>
+      <ServiceCheckList testID="monitoring.checks" rows={[down]} scope={{ serverId: 'server-1', accountId: 'account-1' } as never}
+        selection={SELECTION} accessibilityLabel="Checks" />
+    </WidgetFrameBodyRowsContext.Provider>,
+  );
+  const lines = screen.root.findAll((node) => node.type === Text && node.props.numberOfLines !== undefined
+    && /since/.test(String([node.props.children].flat().join(''))));
+  expect(lines.length).toBeGreaterThan(0);
+  for (const line of lines) expect(line.props.numberOfLines).toBe(1);
+});
+
 // PAGE-ACCEPT-176 R12-D5: a loopback check leads with its kind and the service it watches; the address it reaches is
 // meta on its second line, never the lead and never dropped.
 it('leads a loopback check with what it watches and keeps its endpoint as meta', async () => {

@@ -3,9 +3,10 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
+import { createManagedPresetRecipientCensusFixture, sealManagedPresetForFixtureAccount, withManagedPresetFixtureDataKey } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 
 // Modal presentation and translation are platform boundaries; admission and pairing stay real.
@@ -63,32 +64,30 @@ describe('managed bootstrap response admission', () => {
         const credentials = { token: createAccountTokenForTests('account', { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(59), 'base64url') };
         const encryption = await createEncryptionFromAuthCredentials(credentials);
-        const serverId = await homes.addHome({ name: 'Requester Home', serverUrl, serverIdentityId: homeId,
-            accountId: 'account', currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
+        const { serverId, currentness } = await addSealingAccountHomeForTests(homes, { name: 'Requester Home', serverUrl, serverIdentityId: homeId,
+            accountId: 'account', currentAccount: true, credentials });
         const launch = { provider: { pluginId: 'custom.compute', localId: 'native' }, schemaVersion: 1,
             name: 'Private guest', choices: {} } as const;
         const controller = { machineId: 'controller', installationId: 'installation' };
         const setup = { scripts: [], items: [] };
         const resource = { contributionRef: launch.provider, schemaVersion: 1,
             value: { namespace: 'private-native-namespace', nativeId: 'private-native-id' } };
-        const { replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1,
+        const { replaceManagedMachinePresetLaunchNameV1,
             projectManagedMachinePresetForRecipientV1 } = await import(
             '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
-        const sealed = sealManagedMachinePresetContentV1({ presetId: 'private-preset', mode: 'e2ee',
-            content: { v: 1, name: launch.name, launch, setup },
-            recipientCensus: [{ account: { kind: 'account', accountId: 'account', name: 'Requester', firstName: 'Requester',
-                lastName: null, username: 'requester', avatarUrl: null }, readiness: { status: 'available',
-                contentPublicKey: encodeBase64(encryption.contentDataKey, 'base64'),
-                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) }, envelopeStatus: 'missing' }],
-            randomBytes: length => new Uint8Array(length).fill(7) });
-        const content = replaceManagedMachinePresetLaunchNameV1({ presetId: 'private-preset', mode: 'e2ee',
-            content: sealed.content, recipients: sealed.recipients, accountId: 'account',
-            accountKey: encryption.getContentPrivateKey(), launchName: launch.name,
-            reviewedFacts: { launch, controller, optionStatus: 'current',
-                billing: { location: 'local', stoppedBilling: 'not-billed' }, prerequisites: [],
-                retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },
-                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, setup },
-            nativeResult: { kind: 'bound', resource }, randomBytes: length => new Uint8Array(length).fill(11) });
+        const recipient = createManagedPresetRecipientCensusFixture({ accountId: 'account', currentness, contentPublicKey: encryption.contentDataKey });
+        const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId: 'account', encryption,
+            preset: { presetId: 'private-preset', content: { v: 1, name: launch.name, launch, setup },
+                recipientCensus: [recipient], randomBytes: length => new Uint8Array(length).fill(7) } });
+        const projection = projectManagedMachinePresetForRecipientV1({ ...sealed, recipientAccountId: 'account' });
+        const content = await withManagedPresetFixtureDataKey({ serverId, accountId: 'account', encryption, projection },
+            dataKey => replaceManagedMachinePresetLaunchNameV1({ presetId: 'private-preset', mode: 'e2ee',
+                content: sealed.content, dataKey, launchName: launch.name,
+                reviewedFacts: { launch, controller, optionStatus: 'current',
+                    billing: { location: 'local', stoppedBilling: 'not-billed' }, prerequisites: [],
+                    retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },
+                    retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, setup },
+                nativeResult: { kind: 'bound', resource }, randomBytes: length => new Uint8Array(length).fill(11) }));
         if (!content) throw new Error('Expected the real controller snapshot producer to seal its native result');
         const { ManagedMachineReadV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
         const read = ManagedMachineReadV1Schema.parse({ machine: { id: 'paid', homeId,

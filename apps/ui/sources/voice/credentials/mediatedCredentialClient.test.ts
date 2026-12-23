@@ -103,10 +103,14 @@ describe('createVoiceClientAccountOperationExecutor', () => {
     expect(line).toContain('mint-client-secret');
   });
 
-  it('names a rejected daemon operation distinctly from an unreachable machine', async () => {
+  it.each([
+    'plugin_voice_provider_result_invalid',
+    'plugin_voice_provider_operation_failed',
+    'plugin_voice_credential_access_unavailable',
+  ] as const)('passes through typed daemon refusal %s distinctly from an unreachable machine', async (errorCode) => {
     const materialize = materializer(async () => ({
       ok: false,
-      errorCode: 'plugin_voice_provider_result_invalid',
+      errorCode,
     }));
 
     await expect(materialize({
@@ -114,10 +118,10 @@ describe('createVoiceClientAccountOperationExecutor', () => {
       parameters: {},
       selection,
       signal: new AbortController().signal,
-    })).rejects.toMatchObject({ code: 'voice_account_operation_unauthorized' });
+    })).rejects.toMatchObject({ code: errorCode });
 
     const line = credentialLogLines()[0]!;
-    expect(line).toContain('plugin_voice_provider_result_invalid');
+    expect(line).toContain(errorCode);
     expect(line).not.toContain('machine_unavailable');
   });
 

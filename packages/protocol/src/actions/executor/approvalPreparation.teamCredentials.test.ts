@@ -1,3 +1,4 @@
+import { getActionSpec } from '../actionSpecs.js';
 import { describe, expect, it } from 'vitest';
 import { openPrivateLabelV1 } from '../../crypto/privateLabelV1.js';
 import { prepareApprovalRequest } from './approvalPreparation.js';
@@ -42,7 +43,7 @@ describe('Team credential source at existing Action admission', () => {
       context: { ...context, surface: 'voice', externalActionExecutionAuthorization: authorization } });
     if (bound) expect(prepared).not.toHaveProperty('preview.teamCredentialDefaults');
     else expect(prepared).toMatchObject({ preview: { teamCredentialDefaults: 'unavailable_without_requester_team',
-      summary: 'Create session.' } });
+      summary: `${getActionSpec('session.spawn_new').title}.` } });
   });
 
   it('keeps each selected Team identity when aggregated references name the same resource', async () => {

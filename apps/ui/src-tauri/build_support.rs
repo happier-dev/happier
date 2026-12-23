@@ -21,10 +21,8 @@ pub enum SidecarUpdateAction {
     CopyAndPermissions,
 }
 
-const IROH_RELEASE_EVIDENCE_RESOURCES: &[&str] = &[
-    "../../../packages/iroh-native/release-evidence/THIRD-PARTY-NOTICES.txt",
-    "../../../packages/iroh-native/release-evidence/sbom.cdx.json",
-];
+const IROH_RELEASE_EVIDENCE_DELETIONS: &str =
+    include_str!("../../stack/scripts/utils/tauri/iroh_release_evidence_deletions.json");
 
 /// Builds the inline Tauri config used by source-only Cargo tests.
 ///
@@ -64,9 +62,9 @@ pub fn tauri_config_without_iroh_release_evidence(
     // both already exclude the base evidence entries. Only map patches need
     // explicit per-entry deletions.
     if let Some(resources) = resources.as_object_mut() {
-        for path in IROH_RELEASE_EVIDENCE_RESOURCES {
-            resources.insert((*path).to_owned(), Value::Null);
-        }
+        let deletions = serde_json::from_str::<Map<String, Value>>(IROH_RELEASE_EVIDENCE_DELETIONS)
+            .expect("valid Iroh release evidence deletion patch");
+        resources.extend(deletions);
     }
 
     serde_json::to_string(&config).map_err(|error| error.to_string())

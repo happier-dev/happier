@@ -87,6 +87,7 @@ export async function openCatalogAction(params: Readonly<{
         ? { ...params.spec.inputHints, fields: params.spec.inputHints.fields.filter(field => !contextualFields.has(field.path)) }
         : params.spec.inputHints ?? { fields: [] });
     const form = createActionInputForm({
+        hostAction: true,
         presentation: { title, description,
             inputHints: { ...inputHints, description: description ?? undefined, submitLabel: inputHints.submitLabel ?? title } },
         initialInput: input,

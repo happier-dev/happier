@@ -70,20 +70,33 @@ it('keeps supplied sheet content mounted across layouts and hands off only suppl
   expect(publicUi.HappierShareSheet).toBeTypeOf('function');
   const copy = vi.fn();
   const done = vi.fn();
+  const note = 'Anyone with the link can view this preview.';
   const sheet = (phone: boolean) => <publicUi.HappierShareSheet presentation="full" phone={phone}
+    note={note}
     handoffs={[{ label: 'Copy link', testID: 'copy', onPress: copy }]}
     done={{ label: 'Done', testID: 'done', onPress: done }}>
     <input aria-label="People" defaultValue="Maya" />
   </publicUi.HappierShareSheet>;
   const mounted = mountThroughReactNativeWeb(surface(sheet(false)));
   try {
+    const findButton = (id: string) => mounted.container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+    expect(getComputedStyle(findButton('copy').parentElement!).flexDirection).toBe('row');
     const input = mounted.container.querySelector('input')!;
     input.value = 'Still typing';
     await mounted.render(surface(sheet(true)));
     expect(mounted.container.querySelector('input')).toBe(input);
     expect(input.value).toBe('Still typing');
-    act(() => mounted.container.querySelector<HTMLElement>('[data-testid="copy"]')!.click());
-    act(() => mounted.container.querySelector<HTMLElement>('[data-testid="done"]')!.click());
+    const copyButton = findButton('copy');
+    const doneButton = findButton('done');
+    const handoffs = copyButton.parentElement!;
+    expect(handoffs.firstElementChild?.textContent).toBe(note);
+    expect(getComputedStyle(handoffs).flexDirection).toBe('column');
+    expect(getComputedStyle(handoffs).alignItems).toBe('stretch');
+    expect(getComputedStyle(copyButton).alignSelf).toBe('stretch');
+    expect(getComputedStyle(doneButton).alignSelf).toBe('stretch');
+    expect(mounted.container.querySelectorAll('[data-testid="done"]')).toHaveLength(1);
+    act(() => copyButton.click());
+    act(() => doneButton.click());
     expect(copy).toHaveBeenCalledOnce();
     expect(done).toHaveBeenCalledOnce();
   } finally { mounted.unmount(); }

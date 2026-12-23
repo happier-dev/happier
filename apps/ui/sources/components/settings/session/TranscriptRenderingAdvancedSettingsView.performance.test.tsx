@@ -8,6 +8,8 @@ import {
     renderSettingsView,
     standardCleanup,
 } from '@/dev/testkit';
+import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import type { HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 
@@ -138,21 +140,45 @@ describe('Transcript advanced settings (performance)', () => {
         expect(screen.findRowByTitle('settingsSession.transcript.advanced.listImplementationTitle')).toBeNull();
     });
 
-    it('edits a number in place and saves the full accepted preference when the field is left', async () => {
+    it('saves the full edited interval to its Account and restores it when Advanced Transcript is reopened', async () => {
+        const serverUrl = 'https://provider-settings-account.test';
+        const home = account.home.findByServerUrl(serverUrl);
+        if (!home?.token) throw new Error('Advanced Transcript requires its restored Account');
+        const settingsPath = '/v2/account/settings';
+        const savedSettings = createAccountSettingsHttpBoundary({ serverUrl, initialAccounts: [{
+            accountId: 'account-a', snapshot: { version: 1, content: { t: 'plain', v: {
+                transcriptStreamingCoalesceEnabled: true, transcriptStreamingCoalesceWindowMs: 16,
+            } } },
+        }] });
+        const answer: HomeDomainAnswer = { select: async (_input, request) => {
+            const response = savedSettings.handle(request.url, request.init);
+            if (!response) throw new Error('Missing Advanced Transcript settings HTTP response');
+            return { status: response.status, body: await response.json() };
+        } };
+        account.home.answer(home.serverId, settingsPath, answer);
+
+        const findField = (screen: Awaited<ReturnType<typeof renderView>>) => screen.findAll((node) =>
+            String(node.type) === 'TextInput' && node.props.testID === 'settings-transcript-advanced-coalesce-window')[0];
         const screen = await renderView();
-        const findField = () => screen.findAll((node) => String(node.type) === 'TextInput'
-            && node.props?.accessibilityLabel === 'settingsSession.transcript.advanced.coalesceWindowPromptTitle')[0] ?? null;
-
-        expect(findField()?.props.value).toBe('16');
-        await act(async () => {
-            findField()?.props.onChangeText('900ms');
+        expect(findField(screen).props.value).toBe('16');
+        await act(async () => { findField(screen).props.onChangeText('900ms'); });
+        expect(findField(screen).props.value).toBe('900');
+        await act(async () => { findField(screen).props.onBlur(); });
+        await vi.waitFor(async () => {
+            const response = savedSettings.handle(new URL(settingsPath, serverUrl), {
+                headers: { Authorization: `Bearer ${home.token}` },
+            });
+            expect(await response?.json()).toMatchObject({
+                content: { t: 'plain', v: { transcriptStreamingCoalesceWindowMs: 900 } },
+            });
         });
-        expect(findField()?.props.value).toBe('900');
-        await act(async () => {
-            findField()?.props.onBlur();
-        });
 
-        await vi.waitFor(() => expect(storage.getState().settings.transcriptStreamingCoalesceWindowMs).toBe(900));
-        expect(findField()?.props.value).toBe('900');
+        standardCleanup();
+        await account.restore({ accountId: 'account-b', machines: [], settings: { transcriptStreamingCoalesceWindowMs: 29 } });
+        expect(findField(await renderView()).props.value).toBe('29');
+
+        standardCleanup();
+        await account.restore({ machines: [], httpAnswers: { [settingsPath]: answer } });
+        expect(findField(await renderView()).props.value).toBe('900');
     });
 });

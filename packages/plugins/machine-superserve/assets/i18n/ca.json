@@ -1,0 +1,15 @@
+{
+  "plugins.machine.superserve.actions.check": "Comprova l'accés a Superserve",
+  "plugins.machine.superserve.actions.options": "Tria una plantilla de Superserve",
+  "plugins.machine.superserve.actions.acquire": "Crea un entorn aïllat de Superserve",
+  "plugins.machine.superserve.actions.reconcile": "Recupera l'entorn aïllat de Superserve",
+  "plugins.machine.superserve.actions.bootstrap": "Prepara la instància convidada de Superserve",
+  "plugins.machine.superserve.actions.inspect": "Inspecciona l'entorn aïllat de Superserve",
+  "plugins.machine.superserve.actions.power": "Canvia l'estat d'engegada a Superserve",
+  "plugins.machine.superserve.actions.destroy": "Suprimeix l'entorn aïllat de Superserve",
+  "plugins.machine.superserve.actions.prepare-build": "Genera una instantània preparada de Superserve",
+  "plugins.machine.superserve.actions.prepare-inspect": "Inspecciona la instantània preparada de Superserve",
+  "plugins.machine.superserve.actions.prepare-destroy": "Suprimeix la instantània preparada de Superserve",
+  "plugins.machine.superserve.actions.exec": "Executa a la instància convidada de Superserve",
+  "plugins.machine.superserve.actions.put-file": "Escriu un fitxer a la instància convidada de Superserve"
+}

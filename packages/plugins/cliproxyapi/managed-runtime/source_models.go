@@ -21,12 +21,16 @@ type sourceModel struct {
 
 // Native capability discovery may reject the registration sentinel. The host's
 // compatibility catalog remains available until an admitted observation replaces
-// it; static compatibility never claims account entitlement.
+// it. Static-only families use the pinned catalog even when the SDK publishes
+// sentinel probe results. Static compatibility never claims account entitlement.
 func managedCompatibilityModels(entry AuthEntry) []*cliproxy.ModelInfo {
-	models := cliproxy.GlobalModelRegistry().GetModelsForClient(entry.ID)
-	if len(models) > 0 {
-		return models
+	family, _ := managedFamilyForProvider(entry.Provider)
+	if !family.StaticCatalog {
+		if models := cliproxy.GlobalModelRegistry().GetModelsForClient(entry.ID); len(models) > 0 {
+			return models
+		}
 	}
+	var models []*cliproxy.ModelInfo
 	for _, model := range managedStaticModels[entry.Provider] {
 		models = append(models, &cliproxy.ModelInfo{ID: model.ID, DisplayName: model.Name,
 			Object: "model", Type: string(entry.Provider), OwnedBy: string(entry.Provider), UserDefined: true})

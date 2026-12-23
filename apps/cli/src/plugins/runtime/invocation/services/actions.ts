@@ -16,12 +16,16 @@ import {
 import { isPluginActionHandlerInvocationNotStartedAdvisory } from '@happier-dev/cli-common/plugins/errors';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { configuration } from '@/configuration';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { createConfirmedSessionSendClaimV1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { createConfirmedSessionSendClaimV1, readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { isDiscussionAgentPublicationActionIdV1 } from '@happier-dev/protocol/discussions/idsV1';
 import { readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { InternalTaskDeleteInputSchema } from '@happier-dev/protocol/actions';
-import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { INTERNAL_TASK_SOURCE_V1 } from '@happier-dev/plugin-sdk/protocol';
 import type {
     AdmittedTargetedOperationExecutionOptions,
     AdmittedTargetedOperationExecutionWithOriginOptions,
@@ -40,7 +44,7 @@ import type {
     PluginInvocationSurface,
 } from '@happier-dev/plugin-sdk/interactions';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginRetainedInputActionIdV1, isScmReviewWorkspaceMaterializationActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginRetainedInputActionIdV1, isScmReviewWorkspaceMaterializationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readPluginSurfaceRefusal } from '@happier-dev/protocol/actions/pluginActionSurface';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -65,17 +69,20 @@ import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugin
 import { validateActionSessionAddressV1, validateContributedActionSessionAddressV1 } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
-import { ArtifactActionInputSchemasV1, ArtifactGetOutputV1ProtocolSchema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { WorkflowActionApprovalContext } from '@/daemon/workflows/actionApproval';
+import { ArtifactActionInputSchemasV1, ArtifactGetOutputV1ProtocolSchema, isDesignWorkArtifactUploadV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { observeAccountChangeRows } from '@/api/observeAccountChanges';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { canUseLocalRuntimeAccount, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
-import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readPluginInvocationRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { matchesAdmittedReviewVerificationSuggestion } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 
 export type PluginActionsServiceSeed = Readonly<{
     admittedRequesterAccountId?: PluginInvocationServicesSeed['admittedRequesterAccountId'];
     requesterAccount?: PluginInvocationServicesSeed['requesterAccount'];
     readApprovalProfileSelection?: PluginInvocationServicesSeed['readApprovalProfileSelection'];
     workflowActionContext?: import('./types').WorkflowAgentActionContext;
+    processOwner?: PluginInvocationServicesSeed['processOwner'];
     sessionListAccess?: ActionExecutorContext['sessionListAccess'];
     plugin: Readonly<{ id: string; version: string }>;
     /** The host-stamped immediate contribution that owns this invocation. */
@@ -170,6 +177,8 @@ export function projectContributedActionExecuteResult(result: ActionExecuteResul
     const pluginFailure = record?.name === 'PluginError' && record.code === result.errorCode
         && (record.message ?? record.code) === result.error ? record : null;
     return { status: 'failed', code: result.errorCode, message: result.error,
+        ...(!pluginFailure && result.errorCode === 'credential_scope_denied'
+            ? { data: executorFailure('action.invoke', result).data } : {}),
         ...(pluginFailure ? { data: pluginFailure,
             ...(typeof pluginFailure.retryable === 'boolean' ? { retryable: pluginFailure.retryable } : {}),
             ...(readPluginActionFailureHandlerInvocation({ code: result.errorCode, message: result.error, data: pluginFailure })
@@ -404,6 +413,7 @@ function executorFailure(
         ...readPluginActionFailureAuthorPayload({
             ...(details?.success ? { details: details.data } : {}),
             ...(result.failureCause ? { failureCause: result.failureCause } : {}),
+            ...(result.effectAttempted === undefined ? {} : { effectAttempted: result.effectAttempted }),
         }),
     });
 }
@@ -480,7 +490,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
     // A contributed child can inherit the UI origin for its own approval
     // policy. Only the pressed Action owns the confirmed Send grant.
     const claimSend = params.seed.surface === 'ui'
-        && params.seed.presentUserIntent === 'confirmed' && confirmedTargets?.length === 1
+        && (params.seed.presentUserIntent === 'confirmed' || confirmedSource?.mountedHostedUiEffect)
+        && confirmedTargets?.length === 1
         ? createConfirmedSessionSendClaimV1(confirmedTargets[0], (admitted, destination) =>
             areServerProfileIdentifiersEquivalent(admitted, destination, identifier =>
                 identifier === confirmedSource?.serverId || identifier === confirmedSource?.serverIdentityId
@@ -679,11 +690,12 @@ export function createPluginInvocationActionsService(params: Readonly<{
     };
     const readObservationAccount = async () => {
         const source: RpcActionExecutorContext | undefined = params.seed.approvalContext;
-        const authorization = params.seed.externalActionContext?.externalActionExecutionAuthorization
-            ?? source?.externalActionExecutionAuthorization ?? source?.callerInputAuthorization;
+        const { authorization, carried } = readPluginInvocationRequester(
+            source, params.seed.externalActionContext?.externalActionExecutionAuthorization,
+        );
         const requesterId = params.seed.admittedRequesterAccountId
             ?? readAdmittedActionRequesterAccountId(source, authorization);
-        const requester = readRequesterAccountActionTransportContext(authorization)
+        const requester = carried
             ?? (authorization ? undefined : source?.requesterSessionBootstrap ?? params.seed.requesterAccount);
         const unavailable = () => createPluginActionHandlerNotStartedError({
             code: 'plugin_action_read_observation_unavailable', message: 'Read observation requires requester Account custody',
@@ -887,7 +899,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
                 return null;
             }
         };
-        const source: RpcActionExecutorContext | undefined = readApprovalContext();
+        const source: (RpcActionExecutorContext & Pick<WorkflowActionApprovalContext, 'workflowActionMachineTransport'>) | undefined
+            = readApprovalContext();
         const executionMachineId = source ? readActionAutomationExecutionMachineV1(source) : undefined;
         // A Discussion publication or an Event occurrence admission belongs to
         // this invocation through approval and native settlement, even without
@@ -898,9 +911,27 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ? params.seed.finiteOperation : undefined;
         // Approval settlement belongs to the invocation even when its caller
         // does not observe operation progress.
+        // An installed Design save keeps its one-use upload reader on this invocation until its Approval
+        // settles, where the Approve can reach it: a signed invocation always runs in the daemon that
+        // receives it, an Agent's unsigned one only when this process is that daemon. A Session that
+        // runs plugins in its own process gets the immediate typed refusal instead of a wait nobody can end.
+        const designUpload = Boolean(options?.artifactBinaryTransfer?.consume)
+            && isDesignWorkArtifactUploadV1(actionId, parsedPluginInput.data);
+        const signedDesignUpload = designUpload
+            && Boolean(source?.externalActionExecutionAuthorization ?? params.seed.externalActionContext?.externalActionExecutionAuthorization);
+        const retainsDesignUpload = signedDesignUpload || designUpload && configuration.isDaemonProcess;
+        // A Session's own private capture keeps its opened view until the parent consumes it
+        // or withdraws, so Approval resumes inside this invocation.
+        const browserOpen = actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1 && executionSurface === 'plugin'
+            ? readRecord(parsedPluginInput.data) : null;
+        const retainsCapture = browserOpen?.retireOnAbort === true
+            && browserOpen.browserSessionId === params.seed.session?.id;
+        const signedRetainedInput = signedDesignUpload || retainsCapture
+            && Boolean(source?.externalActionExecutionAuthorization ?? params.seed.externalActionContext?.externalActionExecutionAuthorization);
         const retainsInput = isScmReviewWorkspaceMaterializationActionIdV1(actionId)
-            || isPluginRetainedInputActionIdV1(actionId);
-        const invocationRetirement = retainsInput ? new AbortController() : null;
+            || isPluginRetainedInputActionIdV1(actionId)
+            || retainsDesignUpload || retainsCapture;
+        const invocationRetirement = retainsInput && !retainsCapture ? new AbortController() : null;
         const executionSignal = invocationRetirement ? AbortSignal.any([signal, invocationRetirement.signal]) : signal;
         const invocationExecutor = retainsInput
             ? params.actionExecutor.bindInvocation?.(executionSignal, {
@@ -911,12 +942,12 @@ export function createPluginInvocationActionsService(params: Readonly<{
                 // abort therefore stays withdrawal even if retirement follows.
                 isRetired: () => params.seed.signal.aborted && !params.seed.isOccurrenceCurrent()
                     && signal.reason === params.seed.signal.reason,
+                ...(signedRetainedInput ? { signedInvocation: true as const } : {}),
             }) ?? actionExecutor
             : actionExecutor;
         const executionRunWorkflowRunId = readWorkflowRunId();
-        const pressedSend = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && isJsonObject(parsedPluginInput.data as JsonValue | undefined)
-            ? claimSend?.((parsedPluginInput.data as Readonly<Record<string, JsonValue>>).sessionId, (sessionAddress?.serverId ?? source?.serverId) ?? undefined)
-            : undefined;
+        const pressedSend = claimSend?.(actionId, parsedPluginInput.data,
+            (sessionAddress?.serverId ?? source?.serverId) ?? undefined);
         const sessionInputSource = readAgentInputSource(agentWitness);
         const executionContext = {
             ...(machineId ? { contributedActionMachineTarget: { machineId, availability: options?.machineAvailability } } : {}),
@@ -945,8 +976,13 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(source?.externalActionExecutionAuthorization
                 ? { externalActionExecutionAuthorization: source.externalActionExecutionAuthorization } : {}),
             ...(source?.externalActionCredential ? { externalActionCredential: source.externalActionCredential } : {}),
+            ...(source?.admittedReadOnlyContributedAction ? { admittedReadOnlyContributedAction: true as const } : {}),
             ...(source?.rpcSessionAuthorization ? { rpcSessionAuthorization: source.rpcSessionAuthorization } : {}),
             ...(source?.externalActionTarget ? { externalActionTarget: source.externalActionTarget } : {}),
+            ...(contributionRef && source?.workflowActionMachineTransport
+                ? { workflowActionMachineTransport: source.workflowActionMachineTransport } : {}),
+            ...(contributionRef && source?.retainBoardDigestSourceUsage
+                ? { retainBoardDigestSourceUsage: source.retainBoardDigestSourceUsage } : {}),
             ...(source?.signExternalActionApprovalInput
                 ? { signExternalActionApprovalInput: source.signExternalActionApprovalInput } : {}),
             ...(source?.callerPermissionMode !== undefined ? { callerPermissionMode: source.callerPermissionMode } : {}),
@@ -958,6 +994,9 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(source?.workspaceWrites !== undefined ? { workspaceWrites: source.workspaceWrites } : {}),
             ...(source?.sessionInputSource ? { sessionInputSource: source.sessionInputSource } : {}),
             ...(executionRunWorkflowRunId ? { executionRunWorkflowRunId } : {}),
+            ...(executionRunWorkflowRunId
+                && matchesAdmittedReviewVerificationSuggestion(source?.reviewVerification, actionId, parsedPluginInput.data)
+                ? { reviewVerification: source?.reviewVerification } : {}),
             ...(source?.executionRunWorkflowScope ? { executionRunWorkflowScope: source.executionRunWorkflowScope } : {}),
             ...(params.seed.externalActionContext ?? {}),
             ...(params.seed.sessionListAccess ? { sessionListAccess: params.seed.sessionListAccess } : {}),
@@ -1019,7 +1058,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const confirmedInput = confirmedParent?.input;
         const confirmedOperands = isJsonObject(confirmedInput) ? confirmedInput.input : undefined;
         const confirmedTaskDelete = actionId === 'tasks.internal.delete'
-            && params.seed.plugin.id === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+            && params.seed.plugin.id === INTERNAL_TASK_SOURCE_V1.pluginId
             && params.seed.contribution?.id === 'tasks/delete-v1'
             && isJsonObject(confirmedOperands) && confirmedOperands.v === 1;
         const reviewedDelete = confirmedTaskDelete
@@ -1040,6 +1079,12 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const executeLocalServiceDetail = executionMachineId && spec.bindings?.rpcMethod === RPC_METHODS.MACHINES_SERVICE_DETAIL
             && isJsonObject(parsedPluginInput.data as JsonValue | undefined) && (parsedPluginInput.data as Readonly<Record<string, JsonValue>>).machineId === executionMachineId
             ? source?.executeHostReviewedChildAction : undefined;
+        // The issuing Session's executor owns its Discussion publisher. A
+        // registry executor has no admitted Session transport of its own.
+        const executeSessionPublication = confirmedHostEffect && isDiscussionAgentPublicationActionIdV1(actionId)
+            && readInitiatingActionCallerV1(source?.actionCaller)?.kind === 'session'
+            ? source?.executeHostReviewedChildAction : undefined;
+        const executeReviewedChild = executeLocalServiceDetail ?? executeSessionPublication;
         const execute = () => reviewedParent ? invokeHostReviewedChildV1({
             parent: reviewedParent,
             context: executionContext,
@@ -1048,8 +1093,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
             // envelope. The shared issuer owns target preparation, not this adapter.
             child: { action: actionId, role: 'actions.execute', input: parsedPluginInput.data as JsonValue },
             admittedReview: { action: actionId, role: 'actions.execute', surface: executionSurface },
-            execute: (input, childContext, childActionId) => executeLocalServiceDetail
-                ? executeLocalServiceDetail(childActionId, input, childContext)
+            execute: (input, childContext, childActionId) => executeReviewedChild
+                ? executeReviewedChild(childActionId, input, childContext)
                 : invocationExecutor.execute(childActionId, input,
                 // The issuer preserves this ordinary plugin provenance and
                 // augments it with host-private review; it does not replace the caller.
@@ -1061,7 +1106,9 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const inactiveStartDetails = actionId === 'execution.run.start'
             ? withExecutionRunStartFailureDetails(undefined, 'outcomeUnknown')
             : undefined;
-        throwIfInactive(params.seed, signal, inactiveStartDetails);
+        // A contributed child's owner decides what a Stop returns. Its settled effect, such as an
+        // accepted provider bill, is reported as it happened; retirement applies at the next call.
+        if (!contributionRef) throwIfInactive(params.seed, signal, inactiveStartDetails);
         if (!result.ok) {
             if (canonicalActionId === 'action.invoke') {
                 const failure = projectContributedActionExecuteResult(result);

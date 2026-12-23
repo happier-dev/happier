@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { observeWorkspaceBundleLock, observeWorkspaceBundleLockPriority, withWorkspaceBundleLock, WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE } from '../../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { resolveWorkspaceBuildAdmissionInvocation, runWorkspaceBuildAdmission, withWorkspaceBuildResources } from './workspace_build_admission.mjs';
+import { HOST_MEMORY_EMERGENCY_KIB } from './admission_memory.mjs';
 import { resolveDependencyRefreshLockPath, withDependencyRefreshLock } from './dependency_refresh.mjs';
 import * as dependencies from './dependency_refresh.mjs';
 import { execFile } from 'node:child_process';
@@ -468,7 +469,7 @@ process.execve('/bin/sh', ['/bin/sh', '-c', scripts[name]], process.env);
 `);
   const nestedPolicy = await resolvePackageCommandPolicy(['pnpm', 'run', 'test:local'], { repoRoot: root, cwd: root, env });
   const pressure = await holdNativeAdmissionFixtureMemory(t, { ...native, env }, {
-    totalKiB: 2 * resolveHeavyweightMemoryFloorKiB(nestedPolicy.heavyClass,
+    totalKiB: HOST_MEMORY_EMERGENCY_KIB + 2 * resolveHeavyweightMemoryFloorKiB(nestedPolicy.heavyClass,
       { machine: placement === 'controller' ? 'local' : 'worker' }), availableKiB: 0,
   });
   const args = placement === 'admission-worker'

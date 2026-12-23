@@ -45,13 +45,14 @@ import {
 } from '@happier-dev/cli-common/firstPartyRuntime/selfHostServerEnv';
 import { getVerbosityLevel } from './utils/cli/verbosity.mjs';
 import { runOrchestratedGuidedAuthFlow, startDaemonPostAuth } from './utils/auth/orchestrated_stack_auth_flow.mjs';
-import { applyStackActiveServerScopeEnv } from './utils/auth/stable_scope_id.mjs';
+import { applyStackActiveServerScopeEnv, applyStackDaemonLifecycleScopeEnv } from './utils/auth/stable_scope_id.mjs';
 import { isLocalishUrl } from './utils/service/auth_guidance.mjs';
 import { buildStackAuthLoginInvocation, resolveBestExpoWebappUrlForAuth, resolveStackAuthCliExecutable } from './utils/auth/stack_guided_login.mjs';
 import { buildAuthSafeStackStartSpec } from './utils/auth/buildAuthSafeStackStartSpec.mjs';
 import {
   findAnyCredentialPathInCliHome,
   findExistingStackCredentialPath,
+  applyStackCredentialScopeEnv,
   resolveStackCredentialPaths,
 } from './utils/auth/credentials_paths.mjs';
 import { resolveReusableAuthSeedSource } from './utils/auth/sources.mjs';
@@ -1322,15 +1323,18 @@ async function cmdLogin({ argv, json }) {
   const recoveryKeyStdin = flags.has('--recovery-key-stdin');
 
   const tty = isTty();
-  const { port, url: internalServerUrl } = await getAuthServerEndpoint();
-  const { defaultPublicUrl, envPublicUrl } = getPublicServerUrlEnvOverride({ env: process.env, serverPort: port, stackName });
-  const { publicServerUrl } = await resolvePublicServerUrl({
+  const endpoint = await resolveStackServerEndpoint();
+  const { port, internalServerUrl } = endpoint;
+  const { defaultPublicUrl, envPublicUrl } = endpoint.publicServerUrl
+    ? { defaultPublicUrl: endpoint.publicServerUrl }
+    : getPublicServerUrlEnvOverride({ env: process.env, serverPort: port, stackName });
+  const publicServerUrl = endpoint.publicServerUrl ?? (await resolvePublicServerUrl({
     internalServerUrl,
     defaultPublicUrl,
     envPublicUrl,
     allowEnable: false,
     stackName,
-  });
+  })).publicServerUrl;
 
   const webappModeRaw =
     (argvKvValue(argv, '--webapp') || (kv.get('--webapp') ?? '')).toString().trim().toLowerCase();
@@ -1417,6 +1421,7 @@ async function cmdLogin({ argv, json }) {
   const flow = 'guided';
 
   const identity = parseCliIdentityOrThrow((kv.get('--identity') ?? '').trim());
+  const isDefaultIdentity = identity === 'default';
   const cliHomeDir = resolveCliHomeDirForIdentity({
     cliHomeDir: resolveAuthStackCliHomeDir({ stackName }),
     identity,
@@ -1431,20 +1436,19 @@ async function cmdLogin({ argv, json }) {
   let env = {
     ...process.env,
     HAPPIER_HOME_DIR: cliHomeDir,
+    HAPPIER_STACK_CLI_IDENTITY: identity,
     HAPPIER_SERVER_URL: internalServerUrl,
     HAPPIER_PUBLIC_SERVER_URL: publicServerUrlForAuth,
     ...(webappUrl ? { HAPPIER_WEBAPP_URL: webappUrl } : {}),
     ...(noOpen ? { HAPPIER_NO_BROWSER_OPEN: '1' } : {}),
     ...(method ? { HAPPIER_AUTH_METHOD: method } : {}),
     ...(force ? { HAPPIER_AUTH_FORCE: '1' } : {}),
+    ...(!isDefaultIdentity ? { HAPPIER_SESSION_AUTOSTART_DAEMON: '0' } : {}),
   };
+  env = applyStackDaemonLifecycleScopeEnv({ env, stackName, cliIdentity: identity });
   env = applyStackActiveServerScopeEnv({ env, stackName, cliIdentity: identity });
   configureStackQaCliCompileCache({ env, cliHomeDir, cliIdentity: identity });
-  const credentialPaths = resolveStackCredentialPaths({ cliHomeDir, serverUrl: internalServerUrl, env });
-  const loginEnv =
-    credentialPaths.activeServerId && credentialPaths.activeServerId !== env.HAPPIER_ACTIVE_SERVER_ID
-      ? { ...env, HAPPIER_ACTIVE_SERVER_ID: credentialPaths.activeServerId }
-      : env;
+  const loginEnv = applyStackCredentialScopeEnv({ serverUrl: internalServerUrl, env });
 
   const cliExecutable = await resolveStackAuthCliExecutable({ rootDir, env: loginEnv });
   const buildLoginInvocation = async (runEnv) => await buildStackAuthLoginInvocation({
@@ -1483,6 +1487,7 @@ async function cmdLogin({ argv, json }) {
       (webappUrl ? `HAPPIER_WEBAPP_URL="${webappUrl}" ` : '') +
       (noOpen ? `HAPPIER_NO_BROWSER_OPEN="1" ` : '') +
       (method ? `HAPPIER_AUTH_METHOD="${method}" ` : '') +
+      (!isDefaultIdentity ? 'HAPPIER_SESSION_AUTOSTART_DAEMON="0" ' : '') +
       provenanceEnv +
       `"${invocation.command}" ${invocation.args.map((arg) => `"${arg}"`).join(' ')}`;
 
@@ -1585,21 +1590,36 @@ async function cmdLogin({ argv, json }) {
       const msg =
         `[auth] ${stackName}: failed to stop the daemon before force login.\n` +
         `[auth] Try stopping it manually:\n` +
-        `  hstack stack daemon ${stackName} stop\n\n` +
+        `  hstack stack daemon ${stackName} stop${isDefaultIdentity ? '' : ` --identity=${identity}`}\n\n` +
         `${String(err?.stack ?? err)}`;
       throw new Error(msg);
     });
   };
 
+  const stopNamedIdentityDaemon = async () => {
+    const { runStackDaemonCommand } = await import('./stack/stack_daemon_command.mjs');
+    return await runStackDaemonCommand({
+      rootDir,
+      stackName,
+      argv: ['stop', `--identity=${identity}`, '--no-open'],
+      json: true,
+      emitResult: false,
+      env: {},
+    });
+  };
+
   let health = await fetchHappierHealth(internalServerUrl);
-  if (force && (await isStackRuntimeOwnerAlive(stackName))) {
+  if (!health.ok && endpoint.source === 'env') {
+    throw new Error(`[auth] ${stackName}: the configured external Home did not return healthy status.`);
+  }
+  if (force && identity === 'default' && (await isStackRuntimeOwnerAlive(stackName))) {
     // Force login clears credentials before invoking the underlying auth flow. If a live stack owner
     // stays up while creds are cleared, it can immediately try to restart the daemon in non-interactive
     // mode and destabilize the runtime. When the stack server is already healthy, stop only the
     // daemon; a full stack restart is reserved for already-unhealthy stacks.
     if (health.ok) {
       await stopRunningStackDaemonForForceLoginOrThrow();
-    } else {
+    } else if (isDefaultIdentity) {
       await restartRunningStackInAuthSafeModeOrThrow();
       health = await fetchHappierHealth(internalServerUrl);
     }
@@ -1680,6 +1700,20 @@ async function cmdLogin({ argv, json }) {
       startedStackForExpoAuth = authSafeStartSpec.startedStackForExpoAuth;
 
       await waitForGuidedServerReadyOrThrow('starting in background');
+    }
+  }
+
+  if (force && identity !== 'default') {
+    const stopFailure = await stopNamedIdentityDaemon().catch(error => ({
+      ok: false, code: error?.code, reason: error?.reason,
+    }));
+    if (stopFailure?.ok === false) {
+      const code = stopFailure.code ?? stopFailure.error ?? 'daemon_stop_incomplete';
+      const { reason } = stopFailure;
+      const recovery = `hstack stack daemon ${stackName} stop --identity=${identity}`;
+      throw Object.assign(new Error(`[auth] ${stackName}: failed to stop ${identity} before force login. Recovery: ${recovery}`), {
+        code, ...(reason ? { reason } : {}), recovery,
+      });
     }
   }
 
@@ -1823,17 +1857,16 @@ async function cmdLogin({ argv, json }) {
     env: scopedEnv,
   });
 
+  // Named identities use the explicit Stack daemon command after sign-in.
+  if (!isDefaultIdentity) return;
+
   try {
     const daemonStart = await startDaemonPostAuth({
-      rootDir,
-      stackName,
-      env: scopedEnv,
-      forceRestart: true,
-      webappUrl: webappUrlForDaemon,
+      rootDir, stackName, env: scopedEnv, forceRestart: true, webappUrl: webappUrlForDaemon,
     });
     if (daemonStart?.ok === false) {
       // eslint-disable-next-line no-console
-      console.error(daemonStart.error ?? `[auth] ${stackName}: post-auth daemon start verification timed out`);
+      console.error(daemonStart.reason ?? daemonStart.error ?? `[auth] ${stackName}: post-auth daemon start verification timed out`);
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);

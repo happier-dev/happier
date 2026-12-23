@@ -1,9 +1,11 @@
 import type { Pool } from 'pg';
+import { z } from 'zod/mini';
 
 import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { PrivateBrokerCredentialEnvelopeV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { PrivateBrokerCredentialEnvelopeV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentIdentifierV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 
 const install = `
@@ -158,6 +160,7 @@ export type PrivateProvisionConsumeInput = PrivateProvisionArmSelector & Readonl
     scheduledFor: number;
     operationId: string;
     digest: string;
+    leaseExpiresAt: number;
     reservation: PrivateProvisionReservation;
 }>;
 export type PrivateProvisionPersistedOperation = Readonly<{
@@ -168,6 +171,18 @@ export type PrivateProvisionPersistedOperation = Readonly<{
     result: unknown;
     completion: unknown;
 }>;
+
+export const privateProvisionErasureCleanupOutcomeSchema = z.strictObject({
+    state: z.literal('cleaned'),
+    runId: DeploymentIdentifierV1Schema,
+    managedId: z.uuid(),
+});
+type PrivateProvisionErasureCleanupOutcome = z.output<typeof privateProvisionErasureCleanupOutcomeSchema>;
+
+/** The provider refused the create, so this operation never held a resource. Matches `operationKeepsArm` below. */
+export function isProviderRefusedProvisionResult(result: unknown): boolean {
+    return typeof result === 'object' && result !== null && (result as { kind?: unknown }).kind === 'rejected';
+}
 
 type EnrollmentRow = {
     broker_id: string; home_id: string; account_id: string; funding_grant_id: string;
@@ -198,6 +213,19 @@ type ProvisionAdmissionRow = ArmRow & {
     funding: FundingRow | null;
     credential: ProviderCredentialRow | null;
 };
+type FundingAdmissionRow = EnrollmentRow & {
+    funding: FundingRow | null;
+    credential: ProviderCredentialRow | null;
+};
+
+/**
+ * An admitted operation keeps its sealed arm only while a provider resource may exist for it: until the exact
+ * erasure cleanup is recorded. A provider-refused create never held one (`isProviderRefusedProvisionResult`). Both shred paths use this.
+ */
+const operationKeepsArm = `EXISTS (SELECT 1 FROM broker_provision_operation operation
+    WHERE operation.broker_id = arm.broker_id AND operation.arm_id = arm.arm_id
+        AND operation.result ->> 'state' IS DISTINCT FROM 'cleaned'
+        AND operation.result ->> 'kind' IS DISTINCT FROM 'rejected')`;
 
 const fundedGrantRows = `SELECT f.broker_id, f.home_id, f.account_id, f.funding_grant_id,
     f.billing_adjustment_key, f.provider_id, p.e2b_template_id, f.resource_tier,
@@ -411,6 +439,23 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             const current = await readArm(input.brokerId, input.armId);
             return current === undefined ? undefined : { arm: armFromRow(current), withdrawn: current.withdrawn };
         },
+        async readFundingAdmission(input: Readonly<{
+            brokerId: string; fundingGrantId: string; providerId: 'e2b';
+        }>) {
+            const { rows } = await pool.query<FundingAdmissionRow>(`SELECT e.*,
+                row_to_json(f) AS funding, row_to_json(c) AS credential
+                FROM broker_provision_enrollment e
+                LEFT JOIN (${fundedGrantRows}) f ON f.broker_id = e.broker_id AND f.funding_grant_id = e.funding_grant_id
+                LEFT JOIN broker_provision_provider_credential c ON c.broker_id = e.broker_id AND c.provider_id = $3
+                WHERE e.broker_id = $1 AND e.funding_grant_id = $2`, [input.brokerId, input.fundingGrantId, input.providerId]);
+            const row = rows[0];
+            if (!row) return undefined;
+            return {
+                enrollment: enrollmentFromRow(row),
+                fundingGrant: row.funding && !row.funding.withdrawn ? fundingFromRow(row.funding) : undefined,
+                providerCredential: row.credential ? providerCredentialFromRow(row.credential) : undefined,
+            };
+        },
         async readProvisionAdmission(input: Pick<PrivateProvisionArm, 'brokerId' | 'armId'>) {
             const { rows } = await pool.query<ProvisionAdmissionRow>(`SELECT a.*,
                 row_to_json(e) AS enrollment, row_to_json(f) AS funding, row_to_json(c) AS credential
@@ -477,6 +522,28 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             const current = await readArm(arm.brokerId, arm.armId);
             return current !== undefined && !current.withdrawn && sameArm(armFromRow(current), arm);
         },
+        /**
+         * Account erasure clears sealed arms that no operation keeps: never admitted, or refused by the provider. It
+         * takes the arm row lock that allocation admission takes before inserting its operation; an operation whose
+         * allocation may exist keeps the arm for its exact cleanup.
+         */
+        async closeAccountArms(homeId: string, accountId: string): Promise<void> {
+            const client = await pool.connect();
+            try {
+                await client.query('BEGIN');
+                await client.query(`SELECT 1 FROM broker_provision_arm WHERE home_id = $1 AND account_id = $2 FOR UPDATE`,
+                    [homeId, accountId]);
+                await client.query(`UPDATE broker_provision_arm arm SET withdrawn = true, serialized_arm = ''
+                    WHERE arm.home_id = $1 AND arm.account_id = $2 AND arm.serialized_arm <> ''
+                        AND NOT ${operationKeepsArm}`, [homeId, accountId]);
+                await client.query('COMMIT');
+            } catch (error) {
+                await client.query('ROLLBACK').catch(() => undefined);
+                throw error;
+            } finally {
+                client.release();
+            }
+        },
         async consumeWithdrawal(input: PrivateProvisionArmSelector): Promise<
             | Readonly<{ kind: 'withdrawn'; arm: PrivateProvisionArm }>
             | Readonly<{ kind: 'replay'; result: unknown }>
@@ -525,7 +592,9 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             wholePositive(input.templateVersion, 'templateVersion');
             wholePositive(input.scheduledFor, 'scheduledFor');
             assertReservation(input.reservation);
-            const expiresAt = allocationExpiresAt(now(), input.reservation.maxLeaseSeconds);
+            wholePositive(input.leaseExpiresAt, 'leaseExpiresAt');
+            const admittedAt = now();
+            const expiresAt = Math.min(input.leaseExpiresAt, allocationExpiresAt(admittedAt, input.reservation.maxLeaseSeconds));
             const { rows } = await pool.query<ArmRow & FundingRow>(`WITH active AS (
                 SELECT a.broker_id, a.home_id, a.account_id, a.funding_grant_id, a.arm_id, a.automation_id,
                     a.template_version, a.trigger_id, a.serialized_arm, a.withdrawn, f.billing_adjustment_key,
@@ -539,7 +608,7 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
                     AND a.arm_id = $5 AND a.automation_id = $6 AND a.template_version = $7 AND a.trigger_id = $8
                     AND NOT a.withdrawn AND NOT f.withdrawn AND f.provider_id = $12 AND f.resource_tier = $13
                     AND f.rate_micros_per_hour = $14 AND f.max_lease_seconds = $15 AND f.reserved_credits = $16 AND f.max_spend_micros = $17
-                    AND p.e2b_template_id = $18
+                    AND p.e2b_template_id = $18 AND $19::bigint > $20::bigint
                 FOR UPDATE OF a, f
             ), consumed AS (
                 INSERT INTO broker_provision_operation (
@@ -553,7 +622,7 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
                 input.templateVersion, input.triggerId, input.scheduledFor, input.operationId, input.digest,
                 input.reservation.providerId, input.reservation.resourceTier, input.reservation.rateMicrosPerHour,
                 input.reservation.maxLeaseSeconds, input.reservation.reservedCredits, input.reservation.maxSpendMicros,
-                input.reservation.e2bTemplateId, expiresAt,
+                input.reservation.e2bTemplateId, expiresAt, admittedAt,
             ]);
             if (rows[0]) return { kind: 'consumed', arm: armFromRow(rows[0]), fundingGrant: fundingFromRow(rows[0]), expiresAt };
             const previous = await readOperation(input.operationId);
@@ -571,6 +640,44 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
                 : null;
         },
         readOutcome,
+        async hasArmOperation(arm: PrivateProvisionArmSelector): Promise<boolean> {
+            const { rows } = await pool.query<{ admitted: boolean }>(`SELECT EXISTS (SELECT 1 FROM broker_provision_operation
+                WHERE broker_id = $1 AND home_id = $2 AND account_id = $3 AND arm_id = $4) AS admitted`,
+            [arm.brokerId, arm.homeId, arm.accountId, arm.armId]);
+            return rows[0]?.admitted === true;
+        },
+        /** Preserve the exact cleanup acknowledgement without retaining the sealed arm or guest receipt. */
+        async settleErasureCleanup(input: Readonly<{
+            operationId: string;
+            arm: PrivateProvisionArmSelector;
+            outcome: PrivateProvisionErasureCleanupOutcome;
+        }>): Promise<boolean> {
+            const client = await pool.connect();
+            const scope = [input.arm.brokerId, input.arm.homeId, input.arm.accountId, input.arm.armId];
+            try {
+                await client.query('BEGIN');
+                // Serialize with provision admission and with cleanup of any other operation of this arm.
+                await client.query(`SELECT 1 FROM broker_provision_arm
+                    WHERE broker_id = $1 AND home_id = $2 AND account_id = $3 AND arm_id = $4 FOR UPDATE`, scope);
+                const recorded = await client.query(`UPDATE broker_provision_operation SET result = $6::jsonb
+                    WHERE broker_id = $1 AND home_id = $2 AND account_id = $3 AND arm_id = $4 AND operation_id = $5`,
+                [...scope, input.operationId, serializable(input.outcome)]);
+                if (recorded.rowCount !== 1) {
+                    await client.query('ROLLBACK');
+                    return false;
+                }
+                await client.query(`UPDATE broker_provision_arm arm SET withdrawn = true,
+                    serialized_arm = CASE WHEN ${operationKeepsArm} THEN arm.serialized_arm ELSE '' END
+                    WHERE arm.broker_id = $1 AND arm.home_id = $2 AND arm.account_id = $3 AND arm.arm_id = $4`, scope);
+                await client.query('COMMIT');
+                return true;
+            } catch (error) {
+                await client.query('ROLLBACK').catch(() => undefined);
+                throw error;
+            } finally {
+                client.release();
+            }
+        },
         async recordNativeProvisionResult(operationId: string, result: AcquireResultV1): Promise<void> {
             // Before guest enrollment this column carries the native acquisition result. Once sealed, it carries the receipt.
             const updated = await pool.query(`UPDATE broker_provision_operation SET result = $2::jsonb

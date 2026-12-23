@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { ExecutableParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
+import { AuthoredExecutableParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { WorkflowBlockIdSchema } from './workflowReferenceV1.js';
 import { DiscussionIdSchema } from '../discussions/content.js';
@@ -30,10 +30,10 @@ export const WorkflowDiscussionRoundProjectResultV1Schema = lazyZodSchema(() => 
   hasNext: z.boolean(),
   throughSeq: z.optional(z.number().check(z.int(), z.nonnegative())),
   context: z.optional(StrictJsonValueSchema),
-  nextParticipants: z.array(ExecutableParticipantSelectionV1Schema),
+  nextParticipants: z.array(AuthoredExecutableParticipantSelectionV1Schema),
   outcomeReferences: z.array(z.strictObject({
     runId: z.string(), invocationRecordId: z.string(),
-    participant: ExecutableParticipantSelectionV1Schema,
+    participant: AuthoredExecutableParticipantSelectionV1Schema,
     executionSessionId: z.optional(z.string()),
     kind: z.enum(['answer', 'pass', 'failed', 'cancelled', 'declined', 'terminal_no_result']),
     result: z.optional(StrictJsonValueSchema),

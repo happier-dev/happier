@@ -13,6 +13,7 @@ import { formatActionInputFieldChoice } from '@/components/sessions/actions/Acti
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import {
     createPluginProjectedActionReviewResolver,
+    presentPluginActionApprovalDescription,
     resolvePluginActionConfirmationDecision,
     resolvePluginProjectedActionPresentation,
 } from '@/sync/domains/plugins/ui/actionPresentation';
@@ -35,14 +36,22 @@ export function useTargetActionApprovalPresentation(
         const action = createPluginProjectedActionReviewResolver(projection)(identity);
         if (!action) return null;
         const input = projectTargetActionApprovalInput(request.input, request.secretInputPaths);
-        const confirmation = resolveTargetActionConfirmationPresentation(action.confirmation, input);
+        // The daemon asks no declared question for a safe Action.
+        const confirmation = action.dangerLevel === 'safe' ? undefined
+            : resolveTargetActionConfirmationPresentation(action.confirmation, input);
         const decision = resolvePluginActionConfirmationDecision(action, confirmation, text => localize(identity.pluginId, text));
         const { inputHints } = resolvePluginProjectedActionPresentation({ pluginId: identity.pluginId, presentation: action, projection, localize });
         const fields = inputHints?.fields.length && !request.inputFields?.length && input
             ? resolveEffectiveActionInputFields({ inputHints }, input.input).filter(field => field.widget !== 'secret')
             : null;
         const draft = input?.input;
-        return { decision: decision.destructive ? decision : null, irreversible: action.irreversible === true, fields,
+        // Without a declared confirmation the request carries only a fixed sentence, so the Action's own name and
+        // description say what is asked.
+        const undeclared = confirmation || request.detail ? null : {
+            title: localize(identity.pluginId, action.title),
+            detail: presentPluginActionApprovalDescription(action.description === undefined ? null : localize(identity.pluginId, action.description)),
+        };
+        return { undeclared, decision: decision.destructive ? decision : null, irreversible: action.irreversible === true, fields,
             draftInput: draft && typeof draft === 'object' && !Array.isArray(draft) ? draft : undefined };
     }, [localize, projection, request]);
     const requests = React.useMemo(() => (review?.fields ?? []).flatMap(field =>
@@ -64,5 +73,5 @@ export function useTargetActionApprovalPresentation(
             },
         };
     }, [resolveOptions, review]);
-    return { fieldPresentation, decision: review?.decision, irreversible: review?.irreversible ?? false };
+    return { fieldPresentation, title: review?.undeclared?.title ?? null, detail: review?.undeclared?.detail ?? null, decision: review?.decision, irreversible: review?.irreversible ?? false };
 }

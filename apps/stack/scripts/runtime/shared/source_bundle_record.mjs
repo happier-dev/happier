@@ -44,21 +44,37 @@ export async function readSourceRuntimeBundleRecord(entrypoint) {
     : null;
 }
 
-export async function readSelectedSourceRuntimeRecord({ stackBaseDir, component, required = true, expectedIdentity }) {
+/** A completion record can outlive the checkout or package it used to mount. */
+export function sourceRuntimeServerDependenciesAvailable(record) {
+  // Pinned source trees have their own retained installation and lifecycle.
+  if (record.sourceTree) return true;
+  const runtimeDir = record.serverDir ?? record.runtimeDir;
+  const files = record.runtimeDependencyClosure?.packageFiles;
+  // Legacy compiled Server bundles have no inventory. The producer replaces
+  // them with a closure whose dependencies have the bundle's own lifetime.
+  return Boolean(runtimeDir && Array.isArray(files)
+    && files.every(path => existsSync(join(runtimeDir, '../..', path))));
+}
+
+export async function readSelectedSourceRuntimeRecord({ stackBaseDir, component, required = true, expectedIdentity, forLaunch = true }) {
   const selected = await readOptionalJson(join(stackBaseDir, 'source-runtime', `selected-${component}.json`));
   if (!selected && !required) return null;
   const record = await readSourceRuntimeBundleRecord(selected?.entrypoint);
   // A stopped Stack's selection no longer pins its bundle; optional readers
   // select again once retention reclaimed it.
-  if (!record && !required) return null;
+  const dependenciesAvailable = !record || !forLaunch || component !== 'server' || sourceRuntimeServerDependenciesAvailable(record);
+  if ((!record || !dependenciesAvailable) && !required) return null;
   if (!record?.identity || record.entrypoint !== selected?.entrypoint || !existsSync(record.entrypoint)
-    || (expectedIdentity && record.identity !== expectedIdentity)) {
+    || !dependenciesAvailable || (expectedIdentity && record.identity !== expectedIdentity)) {
     throw Object.assign(
       new Error(`[source-bundle] selected source ${component} bundle is unavailable; explicitly restart the Stack to select current source`),
       { code: 'source_bundle_unavailable' },
     );
   }
-  return record;
+  const capture = normalizeSourceCapture(selected.sourceCapture);
+  return capture?.revision && capture.inputIdentity === record.sourceCapture?.inputIdentity
+    ? { ...record, sourceCapture: capture }
+    : record;
 }
 
 function normalizeSourceCapture(value) {
@@ -73,10 +89,8 @@ function normalizeSourceCapture(value) {
     ...(revision ? { revision, overlayDigest } : {}), ...(base ? { base } : {}) };
 }
 
-/** `rev=<sha>` or `rev=<sha>+overlay:<digest prefix>`; captures of a dirty checkout have no revision. */
-function formatSourceRevision(capture) {
-  if (!capture?.revision) return 'checkout';
-  return `${capture.revision.slice(0, 12)}${capture.overlayDigest ? `+overlay:${capture.overlayDigest.slice(0, 12)}` : ''}`;
+export function formatSourceCaptureIdentity(capture) {
+  return `rev=${capture?.revision ?? 'checkout'} overlay=${capture?.revision ? capture.overlayDigest ?? 'none' : 'unknown'}`;
 }
 
 /** Capture metadata belongs to the exact immutable product, never its file mtime. */
@@ -90,7 +104,7 @@ export async function readSourceRuntimeCompletionMetadata({ stackBaseDir, compon
     }
     if (!identity) return null;
     const record = entrypoint ? await readSourceRuntimeBundleRecord(entrypoint)
-      : await readSelectedSourceRuntimeRecord({ stackBaseDir, component, required: false });
+      : await readSelectedSourceRuntimeRecord({ stackBaseDir, component, required: false, forLaunch: false });
     if (record?.identity !== identity) return null;
     return { sourceCapture: normalizeSourceCapture(record.sourceCapture),
       ...(record.guestPayload ? { guestPayload: record.guestPayload } : {}) };
@@ -106,9 +120,10 @@ export function formatSourceRuntimeSourceTimes(sourceTimes, sourceCaptures = {})
   if (!entries.length) return '';
   const captures = Object.entries(sourceCaptures).map(([component, capture]) => [component, normalizeSourceCapture(capture)]);
   const identities = captures.map(([component, capture]) => `${component}=${capture?.inputIdentity ?? 'unknown'}`);
-  const revisions = captures.map(([component, capture]) => `${component}=${capture ? formatSourceRevision(capture) : 'unknown'}`);
+  const revisions = captures.map(([component, capture]) => `${component}=${capture?.revision ?? (capture ? 'checkout' : 'unknown')}`);
+  const overlays = captures.map(([component, capture]) => `${component}=${capture?.revision ? capture.overlayDigest ?? 'none' : 'unknown'}`);
   return `sourceTime ${entries.map(([component, time]) => `${component}=${time ?? 'unknown'}`).join(' ')}`
-    + (revisions.length ? ` rev ${revisions.join(' ')}` : '')
+    + (revisions.length ? ` rev ${revisions.join(' ')} overlay ${overlays.join(' ')}` : '')
     + (identities.length ? ` inputIdentity ${identities.join(' ')}` : '');
 }
 

@@ -1,6 +1,7 @@
 import type { RelationshipUpdatedEvent, UserProfile } from '../../domains/social/friendTypes';
 import type { StoreGet, StoreSet } from './_shared';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { markChangedStorageKeys } from '../../domains/state/storageSubscriptions';
 import { areAccountSettingsJsonValuesEqual } from '../../domains/settings/accountSettingsStructuralEquality';
 
 function reconcileUserProfile(previous: UserProfile | null | undefined, next: UserProfile | null): UserProfile | null {
@@ -36,17 +37,21 @@ export function createFriendsDomain<
     applyFriends: (friends) =>
       set((state) => {
         let mergedFriends = state.friends;
+        const changedIds: string[] = [];
         friends.forEach((friend) => {
           const previous = mergedFriends[friend.id];
           const next = reconcileUserProfile(previous, friend);
           if (previous === next) return;
           if (mergedFriends === state.friends) mergedFriends = { ...state.friends };
           mergedFriends[friend.id] = next!;
+          changedIds.push(friend.id);
         });
         if (mergedFriends === state.friends && state.friendsLoaded) return state;
         return {
           ...state,
-          friends: mergedFriends,
+          friends: mergedFriends === state.friends
+            ? state.friends
+            : markChangedStorageKeys(mergedFriends, state.friends, changedIds),
           friendsLoaded: true, // Mark as loaded after first fetch
         };
       }),
@@ -65,14 +70,21 @@ export function createFriendsDomain<
           // Remove from friends if deleted or status is none
           const updatedFriends = { ...state.friends };
           delete updatedFriends[otherUserId];
-          return { ...state, friends: updatedFriends };
+          return {
+            ...state,
+            friends: markChangedStorageKeys(updatedFriends, state.friends, [otherUserId]),
+          };
         }
         if (!otherUser) return state;
         const next = reconcileUserProfile(state.friends[otherUserId], otherUser);
         if (next === state.friends[otherUserId]) return state;
         return {
           ...state,
-          friends: { ...state.friends, [otherUserId]: next! },
+          friends: markChangedStorageKeys(
+            { ...state.friends, [otherUserId]: next! },
+            state.friends,
+            [otherUserId],
+          ),
         };
       }),
     getFriend: (userId) => get().friends[userId],
@@ -83,13 +95,17 @@ export function createFriendsDomain<
     applyUsers: (users) =>
       set((state) => {
         let mergedUsers = state.users;
+        const changedIds: string[] = [];
         for (const [id, user] of Object.entries(users)) {
           const next = reconcileUserProfile(mergedUsers[id], user);
           if (mergedUsers[id] === next) continue;
           if (mergedUsers === state.users) mergedUsers = { ...state.users };
           mergedUsers[id] = next;
+          changedIds.push(id);
         }
-        return mergedUsers === state.users ? state : { ...state, users: mergedUsers };
+        return mergedUsers === state.users
+          ? state
+          : { ...state, users: markChangedStorageKeys(mergedUsers, state.users, changedIds) };
       }),
     getUser: (userId) => get().users[userId], // Returns UserProfile | null | undefined
     assumeUsers: async (userIds) => {

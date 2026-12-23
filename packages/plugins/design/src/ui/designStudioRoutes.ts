@@ -4,10 +4,14 @@
  * sub-path, so Back, Forward and a restored page land on the same view.
  */
 import { z } from 'zod/v4';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { DiscussionMessageRefV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { DesignRepoRefSchema, type DesignRepoRef } from '../actions/designRepoContracts.js';
 import { DesignEvidenceV1Schema, type DesignEvidenceV1 } from '../sources/designEvidenceV1.js';
+import { DESIGN_STUDIO_ID } from './designPage.js';
 
 export type DesignProjectSystemFlow =
   | 'create'
@@ -17,10 +21,15 @@ export type DesignProjectSystemFlow =
 
 export type DesignHomeSystemFlow = Extract<DesignProjectSystemFlow, 'create' | 'registry'>;
 
+export type PublishedDesignSystemScope = Readonly<{
+  projectSourceId: string;
+  revision: Pick<ArtifactRevisionV1, 'bodyVersion'>;
+}>;
+
 export type DesignStudioRoute =
   | Readonly<{ kind: 'work'; artifactId: string }>
   | Readonly<{ kind: 'repo-work'; ref: DesignRepoRef }>
-  | Readonly<{ kind: 'system'; artifactId: string }>
+  | Readonly<{ kind: 'system'; artifactId: string; scope?: PublishedDesignSystemScope }>
   | Readonly<{ kind: 'import' }>
   | Readonly<{ kind: 'systems'; flow: DesignHomeSystemFlow }>
   | Readonly<{ kind: 'project'; flow: DesignProjectSystemFlow }>;
@@ -32,12 +41,23 @@ const PROJECT_FLOWS: readonly DesignProjectSystemFlow[] = [
   'registry-add',
 ];
 
+export function openDesignStudio(
+  hostApi: Pick<PluginUiHostApi, 'openSurface'>,
+  subPath: string,
+  launch?: DesignStudioLaunch,
+  signal?: AbortSignal,
+) {
+  return hostApi.openSurface(DESIGN_STUDIO_ID, launch as JsonValue | undefined, { subPath, ...(signal ? { signal } : {}) });
+}
+
 export const designStudioWorkPath = (artifactId: string) =>
   `work/${encodeURIComponent(artifactId)}`;
 export const designStudioRepoWorkPath = ({ workspaceId, machineId, path }: DesignRepoRef) =>
   `repo-work/${[workspaceId, machineId, path].map(encodeURIComponent).join('/')}`;
-export const designStudioSystemPath = (artifactId: string) =>
-  `system/${encodeURIComponent(artifactId)}`;
+export function designStudioSystemPath(artifactId: string, scope?: PublishedDesignSystemScope) {
+  const path = `system/${encodeURIComponent(artifactId)}`;
+  return scope ? `${path}/${encodeURIComponent(scope.projectSourceId)}/${scope.revision.bodyVersion}` : path;
+}
 export function resolveDesignStudioArtifactPath(kind: unknown, artifactId: string): string | null {
   if (kind === DESIGN_WORK_ARTIFACT_KIND_V1) return designStudioWorkPath(artifactId);
   if (kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1) return designStudioSystemPath(artifactId);
@@ -64,11 +84,25 @@ export function readDesignStudioRoute(
       return null;
     }
   }
+  if (head === 'system' && value) {
+    try {
+      const artifactId = decodeURIComponent(value);
+      if (!rest.length) return { kind: 'system', artifactId };
+      const [encodedSourceId, encodedBodyVersion] = rest;
+      if (rest.length !== 2 || !encodedSourceId || !encodedBodyVersion || !/^\d+$/u.test(encodedBodyVersion)) return null;
+      const bodyVersion = ArtifactRevisionV1Schema.shape.bodyVersion.safeParse(Number(encodedBodyVersion));
+      if (!bodyVersion.success) return null;
+      return {
+        kind: 'system', artifactId,
+        scope: { projectSourceId: decodeURIComponent(encodedSourceId), revision: { bodyVersion: bodyVersion.data } },
+      };
+    } catch {
+      return null;
+    }
+  }
   if (rest.length) return null;
   if (head === 'work' && value)
     return { kind: 'work', artifactId: decodeURIComponent(value) };
-  if (head === 'system' && value)
-    return { kind: 'system', artifactId: decodeURIComponent(value) };
   if (head === DESIGN_STUDIO_IMPORT_PATH && value === undefined)
     return { kind: 'import' };
   if (head === 'systems' && (value === 'create' || value === 'registry'))
@@ -107,7 +141,10 @@ export type DesignStudioProject = z.infer<typeof DesignStudioProjectSchema>;
 const DesignSocialDraftSchema = z.object({ text: z.string().min(1) });
 export type DesignSocialDraft = z.infer<typeof DesignSocialDraftSchema>;
 
-/** What Home, the Project tab and Social open the Studio with; each fact is read on its own, so one bad one drops only itself. */
+/** The saved proposal a chat row opens for review. */
+export type DesignStudioProposal = z.infer<typeof DiscussionMessageRefV1Schema>;
+
+/** What Home, the Project tab, Social and a chat's proposal row open the Studio with; each fact is read on its own, so one bad one drops only itself. */
 export type DesignStudioStarter = 'figma' | 'assets';
 export type DesignStudioLaunch = Readonly<{
   project?: DesignStudioProject;
@@ -115,6 +152,7 @@ export type DesignStudioLaunch = Readonly<{
   repoEvidence?: DesignEvidenceV1;
   starter?: DesignStudioStarter;
   systemTab?: 'components';
+  proposal?: DesignStudioProposal;
 }>;
 
 function launchField(launchInput: unknown, key: keyof DesignStudioLaunch): unknown {
@@ -128,6 +166,12 @@ export function readDesignStudioProject(
 ): DesignStudioProject | undefined {
   const parsed = DesignStudioProjectSchema.safeParse(launchField(launchInput, 'project'));
   return parsed.success ? parsed.data : undefined;
+}
+
+export function readDesignStudioProposal(
+  launchInput: unknown,
+): DesignStudioProposal | undefined {
+  return DiscussionMessageRefV1Schema.safeParse(launchField(launchInput, 'proposal')).data;
 }
 
 export function readDesignSocialDraft(

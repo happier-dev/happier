@@ -1,0 +1,141 @@
+import { createNativeAgentSessionPublications } from '@happier-dev/agent-session-host/nativeAgentSessionPublications';
+import type { PluginInvocationLogSink } from '@happier-dev/agent-session-host/pluginLogger';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { AgentSessionHostServices, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+
+import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
+
+import { createAdmittedHomeCloudInvocation } from './createAdmittedHomeCloudInvocation';
+import { createHomeCloudInvocationServices } from './homeCloudInvocationServices';
+import { bindHomeCloudMetadataPublication, type readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
+import { createHomeCloudPublication } from './homeCloudPublication';
+import type { HomeCloudRequester } from './homeCloudRequester';
+import { openHomeCloudNativeSession } from './openHomeCloudNativeSession';
+import type { prepareAdmittedHomeCloudRuntime } from './prepareAdmittedHomeCloudRuntime';
+import { projectHomeCloudOpenConfiguration } from './projectHomeCloudOpenConfiguration';
+
+type NativePublisherOptions = Parameters<typeof openHomeCloudNativeSession>[0];
+type PublicationOptions = Parameters<typeof createHomeCloudPublication>[0];
+type OpenRequest = NativePublisherOptions['request'];
+
+/** Attach the shared native Session lifecycle to an already registered Home publisher. */
+export async function openAdmittedHomeCloudPublisher(params: Readonly<{
+    authority: HomeSessionPublisherAuthority;
+    prepared: Awaited<ReturnType<typeof prepareAdmittedHomeCloudRuntime>>;
+    metadata: Awaited<ReturnType<typeof readAdmittedHomeCloudOwnerMetadata>>;
+    requester: HomeCloudRequester;
+    signal: AbortSignal;
+    openSignal: AbortSignal;
+    resumedStopRequestId?: string;
+    operations: NativePublisherOptions['operations'];
+    features: AgentSessionHostServices['features'];
+    logSink: PluginInvocationLogSink;
+    classifyTurnFailure: PublicationOptions['classifyTurnFailure'];
+    onRuntimeEnded(): void;
+    reportCleanupFailure(error: unknown): void;
+}>) {
+    const { authority, prepared, metadata, signal } = params;
+    const { agent, descriptor, connectedAccounts, credentialSelection } = prepared;
+    const { localId, identity } = agent;
+    const contribution = { pluginId: identity.pluginId, localId };
+    const occurrenceId = authority.sessionId + ':' + authority.publisherGeneration.toString();
+    const invocationServices = createHomeCloudInvocationServices({
+        plugin: { id: identity.pluginId, version: identity.pluginVersion },
+        contribution: { id: localId, qualifiedId: buildQualifiedPluginContributionKey(contribution) },
+        occurrenceId,
+        signal,
+        logSink: params.logSink,
+    });
+    const runAdmittedEffect = <T>(requester: HomeCloudRequester, effectSignal: AbortSignal, effect: () => T | Promise<T>): Promise<T> =>
+        invocationServices.run(createAdmittedHomeCloudInvocation({
+            agent, publisher: authority, credentialSelection, requester, occurrenceId,
+            signal: AbortSignal.any([signal, effectSignal]),
+            logger: invocationServices.services.logger,
+        }), effect);
+    const metadataPublication = bindHomeCloudMetadataPublication({
+        publisher: authority, agentId: identity.agentId, reportPublicationFailure: params.reportCleanupFailure,
+    });
+    const publication = createHomeCloudPublication({
+        publisher: authority,
+        agentId: identity.agentId,
+        publishProviderSessionId: metadataPublication.publishProviderSessionId,
+        reopensRetainedSession: prepared.providerSessionId !== undefined,
+        provider: identity.agentId,
+        signal,
+        protectProviderContent: invocationServices.protectProviderContent,
+        readAdmittedRequester: invocationServices.readAdmittedRequester,
+        classifyTurnFailure: params.classifyTurnFailure,
+        onRuntimeEnded: params.onRuntimeEnded,
+    });
+    const publications = createNativeAgentSessionPublications({
+        session: metadataPublication,
+        isCurrent: () => !signal.aborted,
+        signal,
+        supportsInFlightSteer: agent.capabilities.delivery.includes('steer'),
+    });
+    let openStarted = false;
+    let runtime: Awaited<ReturnType<typeof openHomeCloudNativeSession>> | undefined;
+    let binding: ReturnType<typeof publication.bind> | undefined;
+    try {
+        // The vendor owns this workspace. The Cloud request has no host filesystem path.
+        const options = {
+            sessionId: authority.sessionId,
+            cwd: '',
+            sessionDirectoryKind: 'managed',
+            runtimeDescriptorV1: descriptor,
+            configuration: projectHomeCloudOpenConfiguration(metadata, contribution),
+            ...(metadata.ownerEnvelope.v.system?.homeCloudOriginalStartRequestedDefault === true
+                ? { originalStartRequestedDefault: true as const }
+                : {}),
+            connectedAccounts,
+        } satisfies Pick<AgentSessionOpenRequest, 'sessionId' | 'cwd' | 'sessionDirectoryKind' | 'runtimeDescriptorV1' | 'configuration' | 'connectedAccounts'>;
+        const request: OpenRequest = prepared.providerSessionId
+            ? { ...options, kind: 'resume', providerSessionId: prepared.providerSessionId }
+            : { ...options, kind: 'create' };
+        return await runAdmittedEffect(params.requester, params.openSignal, async () => {
+            openStarted = true;
+            runtime = await openHomeCloudNativeSession({
+                agent, request, signal, openSignal: params.openSignal, invocationServices,
+                publications,
+                features: params.features,
+                operations: params.operations,
+                publisher: publication,
+                reportCleanupFailure: params.reportCleanupFailure,
+            });
+            binding = publication.bind(runtime);
+            await binding.confirmOpened();
+            await binding.drain();
+            if (params.resumedStopRequestId) {
+                await metadataPublication.clearStopHold(params.resumedStopRequestId).catch(params.reportCleanupFailure);
+            }
+            const openedRuntime = runtime;
+            const openedPublication = binding;
+            return {
+                runtime: openedRuntime, publication: openedPublication, publications, runAdmittedEffect,
+                recordStopHold: metadataPublication.recordStopHold,
+                permissionCeiling: options.configuration.permissionIntent.value ?? 'default',
+                async observeAdmittedTranscript(requester: HomeCloudRequester, effectSignal: AbortSignal) {
+                    const observe = openedRuntime.observeCloudTranscript;
+                    if (!observe) return { status: 'unsupported', code: 'unsupported_operation' } as const;
+                    return await runAdmittedEffect(requester, effectSignal, async () => {
+                        const observed = await observe(AbortSignal.any([signal, effectSignal]));
+                        await openedPublication.drain().catch(params.reportCleanupFailure);
+                        return observed;
+                    });
+                },
+            };
+        });
+    } catch (error) {
+        const report = params.reportCleanupFailure;
+        await Promise.resolve().then(() => binding?.dispose()).catch(report);
+        await Promise.resolve().then(() => publications.dispose()).catch(report);
+        if (runtime) {
+            const openedRuntime = runtime;
+            await Promise.resolve().then(() => openedRuntime.resetOrDisposeRuntime('runtime_recovery')).catch(report);
+        } else if (!openStarted) {
+            // Once it enters the open port, that port owns a failed open's disposal.
+            await Promise.resolve().then(() => agent.dispose()).catch(report);
+        }
+        throw error;
+    }
+}

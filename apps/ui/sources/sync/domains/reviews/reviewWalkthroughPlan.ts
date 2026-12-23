@@ -1,5 +1,5 @@
 import { resolveReviewNarratorPolicy, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
-import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import type { ReviewEngineReviewerSelectionV1, ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
 /**
  * A review engine as the Start review dialog shows it, read from the host's `review.engines.list`
@@ -59,34 +59,45 @@ export function resolveReviewWalkthroughPlan(params: Readonly<{
     reviewers: readonly ReviewReviewerSelectionV1[];
     walkthrough: boolean;
     narratorEngineId: string | null;
+    resolveReviewerEngine?: (reviewer: ReviewEngineReviewerSelectionV1) => ReviewWalkthroughEngine | undefined;
 }>): ReviewWalkthroughPlan {
-    const selected = params.engines.filter((engine) => engine.enabled && params.reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.engineId === engine.engineId));
-    const reviewers = params.reviewers.filter(reviewer => reviewer.kind !== 'engine' || selected.some(engine => engine.engineId === reviewer.engineId));
+    const resolveReviewerEngine = params.resolveReviewerEngine
+        ?? (reviewer => params.engines.find(engine => engine.engineId === reviewer.engineId));
+    const selected: ReviewWalkthroughEngine[] = [];
+    const reviewers = params.reviewers.filter(reviewer => {
+        if (reviewer.kind !== 'engine') return true;
+        const engine = resolveReviewerEngine(reviewer);
+        if (!engine?.enabled) return false;
+        selected.push(engine);
+        return true;
+    });
     if (!params.walkthrough) {
         return { selected, reviewers, walkthrough: false, narrator: null, footer: null, canStart: reviewers.length > 0,
             blocked: reviewers.length > 0 ? null : 'no_engine' };
     }
+    const reviewerOptions = selected.map((engine, index) => ({ engine, reviewerId: String(index) }));
     const policy = resolveReviewNarratorPolicy({
-        selectedEngineIds: selected.map((engine) => engine.engineId),
-        engines: params.engines.map((engine) => ({
-            value: engine.engineId,
+        selectedEngineIds: reviewerOptions.map(({ reviewerId }) => reviewerId),
+        engines: reviewerOptions.map(({ engine, reviewerId }) => ({
+            value: reviewerId,
             enabled: engine.enabled,
             retentionPolicy: engine.retentionPolicy,
             capabilities: { structuredNarration: engine.structuredNarration },
         })),
     });
+    const defaultNarrator = reviewerOptions.find(option => option.reviewerId === policy.defaultNarratorEngineId)?.engine;
     const candidates = params.engines.filter(isNarrationCapable);
     if (!policy.requiresSeparateNarrator) {
+        if (defaultNarrator && !candidates.some(engine => engine.engineId === defaultNarrator.engineId)) candidates.push(defaultNarrator);
         // The reviewer writes its own walkthrough unless the person names a narrator.
         const own = candidates.find((engine) => engine.engineId === params.narratorEngineId)
-            ?? candidates.find((engine) => engine.engineId === policy.defaultNarratorEngineId) ?? null;
+            ?? defaultNarrator ?? null;
         const narrator = { reason: 'own' as const, engineId: own?.engineId ?? null, candidates };
         // Nobody chosen yet: nothing can start, but the narrator stays offered while the walkthrough is on.
         if (reviewers.length === 0) return { selected, reviewers, walkthrough: true, narrator, footer: null, canStart: false, blocked: 'no_engine' };
         return { selected, reviewers, walkthrough: true, narrator, footer: { kind: 'review_then_walkthrough' }, canStart: true, blocked: null };
     }
     const chosen = candidates.find((engine) => engine.engineId === params.narratorEngineId)
-        ?? candidates.find((engine) => engine.engineId === policy.defaultNarratorEngineId)
         ?? candidates[0]
         ?? null;
     const reason = selected.length > 1 ? 'several' as const : 'findings_only' as const;

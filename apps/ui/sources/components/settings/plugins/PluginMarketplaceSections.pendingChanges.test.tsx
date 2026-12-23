@@ -12,7 +12,9 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
 // Platform rendering/navigation, HTTP persistence and Socket transport are the boundaries.
-installSettingsViewCommonModuleMocks({ storage: 'real' });
+installSettingsViewCommonModuleMocks({ storage: 'real',
+    modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module,
+});
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
@@ -24,7 +26,7 @@ const { createWorkspaceNavigationAdapter } = await import('@/components/appShell
 const { createWorkspaceActionAdapter } = await import('@/components/appShell/workspace/workspaceActions');
 const { registerMountedWorkspaceAction } = await import('@/components/appShell/workspace/workspaceActionRuntime');
 const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
-const { buildApprovalHref } = await import('@/components/approvals/approvalNavigation');
+const { Modal, ModalProvider } = await import('@/modal');
 
 async function prepareApproval(machineId = 'machine-a', summary = 'Install reviewed plugin') {
     const actionId = 'plugins.install';
@@ -48,7 +50,7 @@ describe('Pending plugin changes', () => {
     });
     afterEach(async () => { await standardCleanup(); await account.reset(); });
 
-    it('opens the exact ordinary approval, withdraws the old Machine row and settles only through Inbox', async () => {
+    it('reviews the exact pending Plugin in place and withdraws the review when its Machine changes', async () => {
         const artifactId = await prepareApproval();
         let workspace = createWorkspaceState({ id: 'plugins', target: { kind: 'settings', params: { path: 'plugins' } }, pinned: false, preview: false });
         const catalog = resolveCompactAppDestinations({ builtins: { externalSessions: false, inbox: true, workflows: false, friends: false }, pages: [] });
@@ -61,7 +63,11 @@ describe('Pending plugin changes', () => {
             createId: () => `tab-${++id}` });
         const retire = registerMountedWorkspaceAction(async ({ actionId, input }) => adapter(actionId, input));
         const target = (machineId: string) => ({ serverId: account.serverId, machineId });
-        const view = (machineId: string) => <PendingPluginChangesSection active target={target(machineId)} pendingChanges={[]} />;
+        const show = vi.mocked(Modal.show);
+        show.mockClear();
+        const view = (machineId: string) => <ModalProvider>
+            <PendingPluginChangesSection active target={target(machineId)} pendingChanges={[]} />
+        </ModalProvider>;
         const screen = await renderScreen(view('machine-a'));
         try {
             const reviewId = `settings.plugins.management.pendingChanges.${artifactId}.action.review`;
@@ -69,16 +75,30 @@ describe('Pending plugin changes', () => {
             expect(screen.findByTestId(`settings.plugins.management.pendingChanges.${artifactId}.action.reject`)).toBeNull();
             const retainedReview = screen.findAllByTestId(reviewId).find(node => typeof node.props.onPress === 'function')!.props.onPress;
             await screen.pressByTestIdAsync(reviewId);
-            await waitForHomeGovernance(() => expect(commit).toHaveBeenCalled());
-            expect(commit.mock.calls.at(-1)?.[0]).toBe(buildApprovalHref(artifactId, account.serverId));
+            expect(commit).not.toHaveBeenCalled();
+            await waitForHomeGovernance(() => expect(screen.findByTestId('approvals.in-place')).not.toBeNull());
+            const first = show.mock.lastCall?.[0];
+            const firstId = show.mock.results.at(-1)?.value;
+            expect(first).toMatchObject({ chrome: { testID: 'approvals.in-place.modal' }, props: { artifactId, serverId: account.serverId } });
+            if (!first?.onRequestClose || typeof firstId !== 'string') throw new Error('Review did not mount a dismissible dialog');
             const stored = account.home.artifacts(account.serverId).readPlainBody(artifactId);
             expect(ApprovalRequestV2Schema.parse(JSON.parse(stored!))).toMatchObject({ status: 'open', actionArgs: {
                 machineId: 'machine-a', path: '/workspace/reviewed-plugin' } });
+            // Drive the platform dismissal boundary while retaining the real review body and controller.
+            await act(async () => { first.onRequestClose?.(); Modal.hide(firstId); });
+            await waitForHomeGovernance(() => expect(screen.findByTestId('approvals.in-place')).toBeNull());
+            expect(account.home.artifacts(account.serverId).readPlainBody(artifactId)).toBe(stored);
+            await screen.pressByTestIdAsync(reviewId);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('approvals.in-place')).not.toBeNull());
+            expect(show.mock.lastCall?.[0]).toMatchObject({ chrome: { testID: 'approvals.in-place.modal' }, props: { artifactId, serverId: account.serverId } });
             await screen.update(view('machine-b'));
             expect(screen.findByTestId(reviewId)).toBeNull();
-            const opens = commit.mock.calls.length;
+            await waitForHomeGovernance(() => expect(screen.findByTestId('approvals.in-place')).toBeNull());
+            show.mockClear();
             await act(async () => { await retainedReview(); });
-            expect(commit).toHaveBeenCalledTimes(opens);
+            expect(show).not.toHaveBeenCalled();
+            expect(screen.findByTestId('approvals.in-place')).toBeNull();
+            expect(commit).not.toHaveBeenCalled();
             expect(account.home.artifacts(account.serverId).readPlainBody(artifactId)).toBe(stored);
             expect(await decideApprovalAsInbox(account.serverId, artifactId, 'reject')).toMatchObject({ ok: true });
             await screen.update(view('machine-a'));

@@ -38,7 +38,7 @@ import { describeAccountPostAuthResultReason } from '@/components/account/auth/a
 import { AccountServiceHomeAuthenticationAdapter } from '@/components/account/auth/AccountServiceHomeAuthenticationAdapter';
 import { AUTHENTICATED_ACCOUNT_ENTRY_ROUTE } from '@/components/navigation/accountEntry/authenticatedAccountEntryRoute';
 import { t } from '@/text';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 
 import {
     ApprovalProjectionContext,
@@ -73,7 +73,7 @@ function homeLabel(home: ServerProfile): string {
 function describeApprovalDecisionFailure(failure: ApprovalDecisionFailure, home: ServerProfile): string | null {
     if (failure.reason === 'unauthorized') {
         return failure.status === 401
-            ? t('server.homes.signInAgainTitle', { name: homeLabel(home) })
+            ? t('server.homes.signInAgainTitle', { name: resolveHomeSentenceLabel(home, home.id) })
             : t('errors.permissionDenied');
     }
     if (failure.reason === 'not_found') return t('common.unavailable');

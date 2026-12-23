@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { io as connectSocket } from 'socket.io-client';
@@ -3465,7 +3466,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             }],
         }));
         const method = `machine-1:${RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS}`;
-        const pending = Promise.withResolvers<unknown>();
+        const pending = createDeferred<unknown>();
         const dispatch = vi.fn<RpcTargetEmitWithAck>(() => pending.promise);
         const daemonId = 'installed-daemon';
         const { io, rooms, addToRoom, createRoomAwareSocket, emitToRoom } = createRoomAwareIo();

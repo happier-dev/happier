@@ -31,13 +31,11 @@ function usePanelCatalogue(hostApi: RenderContext['hostApi'], launch: WorkbenchL
   const catalogue = React.useMemo(() => {
     if (!launch) return null;
     const { scope, descriptor } = launch;
-    const request = new AbortController();
     const client = createHostTargetCatalogueClient(hostApi);
     const descriptors = new Map<string, DatabaseDescriptorV1>();
-    const resource = createResource(() => readTargetCatalogue(client, scope, request.signal, descriptors, descriptor),
+    const resource = createResource(signal => readTargetCatalogue(client, scope, signal, descriptors, descriptor),
       equivalentTargetCatalogue);
     return { resource, scope, descriptors, close() {
-      request.abort();
       resource.dispose();
       descriptors.clear();
     } };
@@ -113,7 +111,8 @@ function DatabaseRows(
             'No databases found in this checkout’s services',
           )}
         />
-        <TargetDiscoveryDisclosure looked={looked} dotenvUnavailable={dotenvUnavailable} />
+        <TargetDiscoveryDisclosure discovery={scope.kind === 'worktree' ? { looked, scope } : undefined}
+          dotenvUnavailable={dotenvUnavailable} />
       </Stack>
     );
   }
@@ -133,7 +132,7 @@ function DatabaseRows(
           onPress={() => open(target)}
         />
       ))}
-      <TargetDiscoveryDisclosure looked={[]} dotenvUnavailable={dotenvUnavailable} />
+      <TargetDiscoveryDisclosure dotenvUnavailable={dotenvUnavailable} />
     </>
   );
 }

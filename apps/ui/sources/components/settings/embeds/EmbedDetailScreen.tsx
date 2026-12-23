@@ -6,11 +6,12 @@ import { deriveEmbedAccessFromGrantV1 } from '@happier-dev/protocol/embed';
 import { HAPPIER_PAGE_METRICS, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { useGlobalSearchParams, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
-import { ApiTokenGrantModelsPicker } from '@/components/settings/apiTokens/grant/ApiTokenGrantEditor';
+import { ApiTokenGrantModelsPicker, ApiTokenGrantTargetsPicker } from '@/components/settings/apiTokens/grant/ApiTokenGrantEditor';
 import { showApiTokenCreateModal } from '@/components/settings/apiTokens/showApiTokenCreateModal';
 import type { ApiTokenExpiryPreset, ApiTokenSettingsController, ApiTokenSettingsState } from '@/components/settings/apiTokens/apiTokenSettingsController';
 import {
     buildApiTokenCreateRestorePath,
+    buildApiTokenCreateResumePath,
     isApiTokenCreateResumeForActiveAccount,
     readApiTokenCreateResume,
 } from '@/components/settings/apiTokens/apiTokenCreateResume';
@@ -31,6 +32,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { Modal } from '@/modal';
+import { isCurrentAccountEmbedSessionRecipientProven } from '@/sync/api/account/apiTokens';
 import { getServerUrl } from '@/sync/domains/server/serverConfig';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveWebappUrlFromServerUrl } from '@/sync/domains/server/url/resolveWebappUrlFromServerUrl';
@@ -62,6 +64,7 @@ import {
     EmbedComposerSection,
     EmbedModelsSection,
     EmbedSitesSection,
+    EmbedTargetsSection,
     useEmbedGrantPart,
 } from './sections/EmbedAccessSections';
 import { EmbedAppearanceSection } from './sections/EmbedAppearanceSection';
@@ -75,7 +78,7 @@ const PREVIEW_COLUMN_WIDTH_PX = 344;
 /** The preview column starts level with the page header and mirrors that space on its outer edge. */
 const PREVIEW_COLUMN_GUTTER_PX = HAPPIER_PAGE_METRICS.pageHeaderPaddingTopPx;
 
-type Step = 'settings' | 'models' | 'modes' | 'preview';
+type Step = 'settings' | 'targets' | 'models' | 'modes' | 'preview';
 type RouteParam = string | string[] | undefined;
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -211,7 +214,7 @@ export const EmbedEditScreen = React.memo(function EmbedEditScreen() {
         );
     }
     return (
-        <SurfaceStateCard
+        <SurfaceStateCard replacesContent
             testID="settings-embed-detail-missing"
             kind="unavailable"
             title={t('settingsEmbeds.detail.missingTitle')}
@@ -303,15 +306,17 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
         navigate(router, embedDetailPath(reveal.apiToken.tokenId), 'EmbedCreate.created');
     }, [activeScope, controller, createDraft, draftIssue, encryptionReady, labelReady, router]);
 
-    const restoreEncryption = React.useCallback(() => {
+    const openCreateWithDraft = React.useCallback((buildPath: typeof buildApiTokenCreateRestorePath | typeof buildApiTokenCreateResumePath, tag: string) => {
         const serverUrl = String(getActiveServerSnapshot().serverUrl ?? '').trim();
         if (!activeScope || !serverUrl || draftIssue) return;
-        navigate(router, buildApiTokenCreateRestorePath('/settings/embeds/new', createDraft(), {
+        navigate(router, buildPath('/settings/embeds/new', createDraft(), {
             targetServerId: activeScope.serverId,
             targetServerUrl: serverUrl,
             expectedAccountId: activeScope.accountId,
-        }), 'EmbedDetail.restoreEncryption', 'push');
+        }), tag, 'push');
     }, [activeScope, createDraft, draftIssue, router]);
+    const restoreEncryption = React.useCallback(() => openCreateWithDraft(buildApiTokenCreateRestorePath, 'EmbedDetail.restoreEncryption'), [openCreateWithDraft]);
+    const createReplacement = React.useCallback(() => openCreateWithDraft(buildApiTokenCreateResumePath, 'EmbedDetail.createReplacement'), [openCreateWithDraft]);
 
     const remove = React.useCallback(async () => {
         if (!props.token) return;
@@ -350,12 +355,14 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
 
     const header = (
         <SettingsPageHeader
-            title={step === 'models' ? t('settingsEmbeds.models.allowed')
+            title={step === 'targets' ? t('settingsEmbeds.targets.allowed')
+                : step === 'models' ? t('settingsEmbeds.models.allowed')
                 : step === 'modes' ? t('settingsEmbeds.capabilities.permissionModes')
                     : step === 'preview' ? t('settingsEmbeds.preview.title')
                         : create ? t('settingsEmbeds.newTitle') : draft.label || props.token!.label}
             alwaysShowTitle={!create && step === 'settings'}
-            description={step === 'modes' ? t('settingsEmbeds.capabilities.permissionModesDescription')
+            description={step === 'targets' ? t('settingsEmbeds.targets.description')
+                : step === 'modes' ? t('settingsEmbeds.capabilities.permissionModesDescription')
                 : step === 'settings' && create ? t('settingsEmbeds.createDescription') : undefined}
             meta={step === 'settings' ? meta : undefined}
             titleEditor={step !== 'settings' || create ? undefined : {
@@ -384,6 +391,7 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
 
     const settings = (
         <>
+            {props.token ? <EmbedKeyReplacementNotice token={props.token} onCreate={createReplacement} /> : null}
             {enforcedEdit ? <Text style={styles.reconnect} accessibilityLiveRegion="polite">{t('settingsEmbeds.detail.reconnect')}</Text> : null}
             {saveError ? <Text style={styles.error} accessibilityLiveRegion="assertive">{saveError}</Text> : null}
             {create ? (
@@ -406,6 +414,7 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
                 </ItemGroup>
             ) : null}
             <EmbedSitesSection draft={draft} onChange={setDraft} />
+            <EmbedTargetsSection draft={draft} onChange={setDraft} onOpenTargets={() => setStep('targets')} />
             <EmbedCapabilitiesSection
                 draft={draft}
                 onChange={setDraft}
@@ -427,11 +436,14 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
                 <ItemGroup surface="none">
                 <View style={[styles.footer, wide ? styles.footerWide : null]}>
                     <View style={styles.reviewText}>
-                        <Text style={styles.review}>{draftIssue
+                        <Text style={styles.review}>{draftIssue === 'create_not_granted'
+                            ? t('settingsEmbeds.targets.creationMachineRequired')
+                            : draftIssue
                             ? t('settingsApiTokens.errors.grantIncomplete')
                             : formatEmbedSummary(listEmbedSummaryParts({ grant: buildEmbedGrant(draft), embedConfig: draft.config }), summaryNames)}</Text>
-                        <Text testID="settings-embed-key-reach" style={styles.reviewNote}>{t('settingsEmbeds.detail.keyReach')}</Text>
+                        <Text testID="settings-embed-key-reach" style={styles.reviewNote}>{draft.access.targets ? t('settingsEmbeds.detail.keyReachScoped') : t('settingsEmbeds.detail.keyReach')}</Text>
                         {state.encryptionAvailability === 'ready' ? <Text testID="settings-embed-e2ee-trust" style={styles.reviewNote}>{t('settingsEmbeds.detail.e2eeTrust')}</Text> : null}
+                        {state.encryptionAvailability === 'ready' ? <Text testID="settings-embed-recovery-reach" style={styles.reviewNote}>{t('settingsEmbeds.detail.recoveryReach')}</Text> : null}
                         <EmbedEncryptionStatus
                             availability={state.encryptionAvailability}
                             onRestore={restoreEncryption}
@@ -462,7 +474,9 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
         </>
     );
 
-    const picker = step === 'models' ? (
+    const picker = step === 'targets' ? (
+        <ApiTokenGrantTargetsPicker {...grantPart} />
+    ) : step === 'models' ? (
         <ApiTokenGrantModelsPicker {...grantPart} />
     ) : step === 'modes' ? (
         <EmbedPermissionModesPicker draft={draft} onChange={setDraft} agentType={agentType} />
@@ -507,6 +521,33 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
         </View>
     );
 });
+
+/**
+ * An embed whose key this account no longer proves gets no new encrypted chat, however long it
+ * waits: it was made before current keys, or before the recovery key was replaced. A new key fixes
+ * both. A device that can't check says nothing.
+ */
+function EmbedKeyReplacementNotice(props: Readonly<{ token: ApiTokenSettingsToken; onCreate: () => void }>) {
+    const styles = stylesheet;
+    const { token } = props;
+    const [replace, setReplace] = React.useState(false);
+    React.useEffect(() => {
+        const checking = new AbortController();
+        void (token.hasEncryptionAccess
+            ? isCurrentAccountEmbedSessionRecipientProven(token, { signal: checking.signal }) : Promise.resolve(true))
+            .catch(() => true)
+            .then((proven) => { if (!checking.signal.aborted) setReplace(!proven); });
+        return () => checking.abort();
+    }, [token]);
+    if (!replace) return null;
+    return (
+        <View style={styles.encryption} testID="settings-embed-key-replacement">
+            <Text style={styles.reviewNote} accessibilityLiveRegion="polite">{t('settingsEmbeds.detail.keyReplacement')}</Text>
+            <RoundButton testID="settings-embed-create-replacement" size="normal" display="secondary"
+                title={t('settingsEmbeds.detail.createReplacement')} onPress={props.onCreate} />
+        </View>
+    );
+}
 
 /**
  * Whether this account can hold an embed key right now. A plain account and a usable encrypted one say

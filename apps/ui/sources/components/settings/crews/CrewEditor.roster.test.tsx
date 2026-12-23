@@ -1,0 +1,259 @@
+import React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
+import { BUILT_IN_ROLE_IDS_V1, BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { buildRoleCatalog, parseRolesListOutput } from '@/sync/domains/roles/roleCatalog';
+import { t } from '@/text';
+
+import { CrewEditField } from './CrewEditField';
+import { CrewEditor } from './CrewEditor';
+import { CrewRosterRow } from './CrewRosterRow';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+
+afterEach(standardCleanup);
+
+/** Happier's own Roles, as `roles.list` returns them and the catalog owner reads them. */
+const ROLE_ITEMS = parseRolesListOutput({ items: BUILT_IN_ROLE_IDS_V1.map(roleId => ({
+    roleId, role: BUILT_IN_ROLES_V1[roleId], shared: false, viewOnly: false, migratedFromV0_2: false,
+})) })!;
+const ROLES = buildRoleCatalog({ overrides: {}, items: ROLE_ITEMS });
+
+const crew: CrewArtifactV1 = {
+    name: 'Release crew',
+    description: 'Cuts the branch, fixes what blocks it and publishes the notes.',
+    lead: { rowId: 'lead', as: 'session', label: 'Orchestrator', job: 'Run the release' },
+    members: [
+        { rowId: 'planner', parentRowId: 'lead', as: 'session', label: 'Planner', job: 'Split the release' },
+        { rowId: 'builder', parentRowId: 'lead', as: 'session', label: 'Builder', job: 'Fix blockers',
+            setup: { kind: 'preset', presetId: 'quick-fix', presetName: 'Quick fix' } },
+        { rowId: 'writer', as: 'session', label: 'Writer', job: 'Draft the notes' },
+        { rowId: 'scout', as: 'subagent', label: 'Scout', job: 'CI failures' },
+    ],
+};
+
+async function renderSaved(access: 'owner' | 'view' = 'owner') {
+    const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
+    return renderScreen(<CrewEditor api={api} roleEntries={[]} rolesStatus="ready" depthLimit={4} onCreated={() => {}} onClose={() => {}}
+        initial={{ crew, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access } }} />);
+}
+
+it('roots the Sessions tree at the lead, tagged Lead, with no section of its own', async () => {
+    const view = await renderSaved();
+    const groups = view.findAllByType(ItemGroup);
+    expect(groups.map(group => group.props.title)).toEqual(['Sessions', 'Subagents']);
+    const sessions = groups[0]!;
+    // `Item` is memoized: a nested query needs the type its instances carry.
+    const items = sessions.findAllByType(view.findAllByType(Item)[0]!.type).filter(item => /^crew\.row\.[a-z]+$/.test(item.props.testID ?? ''));
+    const rowIds = items.map(item => item.props.testID);
+    const row = (id: string) => items.find(item => item.props.testID === `crew.row.${id}`)?.props;
+    expect(rowIds).toEqual(['crew.row.lead', 'crew.row.planner', 'crew.row.builder', 'crew.row.writer']);
+    expect(row('lead')?.titleQualifier).toBe('Lead');
+    expect(row('planner')?.titleQualifier).toBeUndefined();
+    expect(row('writer')?.titleQualifier).toBeUndefined();
+    expect(row('planner')?.treeGuide).toEqual({ continues: [], last: false });
+    // Add session closes the tree, so the last Session's line runs on to it.
+    expect(row('builder')?.treeGuide).toEqual({ continues: [], last: false });
+    expect(sessions.findAll(node => node.props.testID === 'crew.add.session' && node.props.treeGuide)[0]?.props.treeGuide).toEqual({ continues: [], last: true });
+    expect(row('builder')?.titleMeta).toBe('Quick fix');
+    expect(row('lead')?.treeGuide).toBeUndefined();
+});
+
+it('shows what a row’s Role is told when the row opens', async () => {
+    const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
+    const view = await renderScreen(<CrewEditor api={api} roleEntries={ROLES} rolesStatus="ready" depthLimit={4} onCreated={() => {}} onClose={() => {}}
+        initial={{ crew: { ...crew, members: [{ rowId: 'reviewer', as: 'session', roleId: 'reviewer', job: '' }] },
+            saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } }} />);
+    await view.pressByTestIdAsync('crew.row.reviewer');
+    expect(view.getTextContent()).toContain(readRoleInlineInstructionsV1(BUILT_IN_ROLES_V1.reviewer.instructions));
+});
+
+it.each([['session', false], ['subagent', true]] as const)('offers a %s row the run-only Reviewer: %s', async (as, offered) => {
+    const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
+    const view = await renderScreen(<CrewEditor api={api} roleEntries={ROLES} rolesStatus="ready" depthLimit={4} onCreated={() => {}} onClose={() => {}}
+        initial={{ crew: { ...crew, members: [{ rowId: 'member', as, roleId: 'builder', job: '' }] },
+            saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } }} />);
+    await view.pressByTestIdAsync('crew.row.member');
+    const choices: { id: string }[] = view.findAllByType(ValueFieldSelect).find(field => field.props.testID === 'crew.row.member.role')!.props.items;
+    expect(choices.some(choice => choice.id === 'role:builder')).toBe(true);
+    expect(choices.some(choice => choice.id === 'role:reviewer')).toBe(offered);
+});
+
+it('shows a Crew saved elsewhere, and keeps a name that is still being typed', async () => {
+    const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
+    const saved = (value: CrewArtifactV1, bodyVersion: number) => <CrewEditor api={api} roleEntries={[]} rolesStatus="ready" depthLimit={4}
+        onCreated={() => {}} onClose={() => {}}
+        initial={{ crew: value, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion }, access: 'owner' } }} />;
+    const view = await renderScreen(saved(crew, 2));
+    const header = () => view.findByType(PageHeader).props;
+    await act(async () => { header().titleEditor!.onChangeText('Release and notes'); });
+    await view.update(saved({ ...crew, description: 'Published.' }, 3));
+    expect(header().descriptionEditor?.value).toBe('Published.');
+    expect(header().titleEditor?.value).toBe('Release and notes');
+    // A late reply with an older revision changes nothing.
+    await view.update(saved(crew, 2));
+    expect(header().descriptionEditor?.value).toBe('Published.');
+});
+
+/** A Crew the save check accepts: its rows stand beside the lead. */
+const valid: CrewArtifactV1 = { ...crew, members: crew.members.map(({ parentRowId: _parent, ...row }) => row) };
+
+it('keeps a job being typed when the Crew is saved elsewhere, and asks whose text stays', async () => {
+    const theirs = { ...valid, members: valid.members.map(row => row.rowId === 'writer' ? { ...row, job: 'Write to customers' } : row) };
+    const api = { create: vi.fn(), remove: vi.fn(),
+        update: vi.fn(async () => ({ ok: true, value: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 4 } } })),
+        get: vi.fn(async () => ({ ok: true, value: { crew: theirs, crewId: 'release', revision: { headerVersion: 1, bodyVersion: 3 }, access: 'owner' } })) };
+    const saved = (value: CrewArtifactV1, bodyVersion: number) => <CrewEditor api={api as never} roleEntries={[]} rolesStatus="ready" depthLimit={4}
+        onCreated={() => {}} onClose={() => {}}
+        initial={{ crew: value, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion }, access: 'owner' } }} />;
+    const view = await renderScreen(saved(valid, 2));
+    await view.pressByTestIdAsync('crew.row.writer');
+    const job = () => view.findHostByTestId('crew.row.writer.job')!.props;
+    await act(async () => { view.changeTextByTestId('crew.row.writer.job', 'Draft the notes and the post'); });
+    await view.update(saved(theirs, 3));
+    expect(job().value).toBe('Draft the notes and the post');
+
+    await act(async () => { job().onBlur(); });
+    expect(api.update).not.toHaveBeenCalled();
+    expect(view.getTextContent()).toContain(t('crews.conflict'));
+    await view.pressByTestIdAsync('crew.row.writer.failure.action');
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+    expect(api.update).toHaveBeenCalledWith('release', { headerVersion: 1, bodyVersion: 3 },
+        expect.objectContaining({ members: expect.arrayContaining([expect.objectContaining({ rowId: 'writer', job: 'Draft the notes and the post' })]) }));
+    expect(view.getTextContent()).not.toContain(t('crews.conflict'));
+});
+
+it('says a refused save in plain words and tries it again', async () => {
+    const api = { create: vi.fn(), remove: vi.fn(), get: vi.fn(),
+        update: vi.fn().mockResolvedValueOnce({ ok: false, errorCode: 'artifact_update_failed', error: 'Failed to update artifact: 503' })
+            .mockResolvedValue({ ok: true, value: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 2 } } }) };
+    const view = await renderScreen(<CrewEditor api={api as never} roleEntries={[]} rolesStatus="ready" depthLimit={4} onCreated={() => {}} onClose={() => {}}
+        initial={{ crew: valid, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } }} />);
+    await view.pressByTestIdAsync('crew.row.writer');
+    await act(async () => { view.changeTextByTestId('crew.row.writer.job', 'Draft everything'); });
+    await act(async () => { view.findHostByTestId('crew.row.writer.job')!.props.onBlur(); });
+    expect(view.getTextContent()).toContain(t('crews.saveFailed'));
+    expect(view.getTextContent()).not.toContain('503');
+    expect(view.findHostByTestId('crew.row.writer.job')!.props.value).toBe('Draft everything');
+    await view.pressByTestIdAsync('crew.row.writer.failure.action');
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(2));
+    expect(view.getTextContent()).not.toContain(t('crews.saveFailed'));
+});
+
+it('redraws only the header while the name and description are typed, never the roster', async () => {
+    const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
+    // Called once per row each time the roster draws.
+    const engineLabelForRow = vi.fn(() => null);
+    const view = await renderScreen(<CrewEditor api={api} roleEntries={[]} rolesStatus="ready" depthLimit={4} onCreated={() => {}} onClose={() => {}}
+        engineLabelForRow={engineLabelForRow}
+        initial={{ crew, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } }} />);
+    const header = () => view.findByType(PageHeader).props;
+    engineLabelForRow.mockClear();
+    for (const text of ['R', 'Re', 'Rel']) await act(async () => { header().titleEditor!.onChangeText(text); });
+    await act(async () => { header().descriptionEditor!.onChangeText('Ships it'); });
+    expect(header().titleEditor?.value).toBe('Rel');
+    expect(header().descriptionEditor?.value).toBe('Ships it');
+    // Before: every keystroke redrew all 5 rows (20 calls for these four keystrokes).
+    expect(engineLabelForRow).toHaveBeenCalledTimes(0);
+});
+
+it('says whose crew it is and how many sessions and subagents it has under the title', async () => {
+    const view = await renderSaved();
+    expect(view.findByType(PageHeader).props.meta?.map((fact: { text: string }) => fact.text)).toEqual(['Yours', '4 sessions', '1 subagent']);
+    const shared = await renderSaved('view');
+    expect(shared.findByType(PageHeader).props.meta?.[0]?.text).toBe('Shared with you');
+});
+
+it('shows the crew description in the header, editable only with edit access', async () => {
+    const view = await renderSaved();
+    const header = view.findByType(PageHeader);
+    expect(header.props.descriptionEditor?.value).toBe('Cuts the branch, fixes what blocks it and publishes the notes.');
+    const shared = (await renderSaved('view')).findByType(PageHeader);
+    expect(shared.props.descriptionEditor).toBeUndefined();
+    expect(shared.props.description).toBe('Cuts the branch, fixes what blocks it and publishes the notes.');
+});
+
+it('lets a reader who may only view read a row, with no fields to type in', async () => {
+    const view = await renderSaved('view');
+    await view.pressByTestIdAsync('crew.row.planner');
+    expect(view.getTextContent()).toContain('Split the release');
+    expect(view.findHostByTestId('crew.row.planner.job')).not.toBeNull();
+    expect(view.findHostByTestId('crew.row.planner.instructions')).toBeNull();
+    expect(view.findAll(node => typeof node.props.onChangeText === 'function')).toEqual([]);
+});
+
+it('offers Share beside Start session to the owner, and not in the ⋯ menu', async () => {
+    const onShare = vi.fn();
+    const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
+    const view = await renderScreen(<CrewEditor api={api} roleEntries={[]} rolesStatus="ready" depthLimit={4} onCreated={() => {}} onClose={() => {}}
+        onStart={() => {}} onShare={onShare}
+        initial={{ crew, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } }} />);
+    await view.pressByTestIdAsync('crew.share');
+    expect(onShare).toHaveBeenCalledWith('release', crew);
+    const menu = view.findByType(PageHeader).props.menu as React.ReactElement<{ actions: readonly { id: string }[] }>;
+    expect(menu.props.actions.map(action => action.id)).toEqual(['delete']);
+});
+
+it('adds a row by who does it, and asks for a name only when that Role is already in the crew', async () => {
+    const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
+    const view = await renderScreen(<CrewEditor api={api} roleEntries={ROLES} rolesStatus="ready" depthLimit={4} onCreated={() => {}} onClose={() => {}}
+        initial={{ crew: { name: '', lead: { rowId: 'lead', as: 'session', roleId: 'orchestrator', job: '' }, members: [] }, saved: null }} />);
+    const menu = () => view.findAllByType(DropdownMenu).find(node => node.props.testID === 'crew.add.session.choose')!;
+    const add = async (choice: string) => {
+        await view.pressByTestIdAsync('crew.add.session');
+        expect(menu().props.open).toBe(true);
+        await act(async () => { menu().props.onOpenChange(false); menu().props.onSelect(choice); });
+    };
+    const rows = () => view.findAllByType(CrewRosterRow).map(node => node.props.row);
+
+    expect(view.findByType(PageHeader).props.meta?.map((fact: { text: string }) => fact.text)).toEqual(['Yours', 'Not saved yet']);
+    await add('builder');
+    expect(rows()).toEqual([expect.objectContaining({ rowId: 'lead' }), expect.objectContaining({ as: 'session', roleId: 'builder', job: '' })]);
+    expect(rows()[1]).not.toHaveProperty('label');
+
+    // The same Role again: nothing is added until the row has a name of its own.
+    await add('builder');
+    expect(rows()).toHaveLength(2);
+    await act(async () => { view.findAllByType(CrewEditField).find(node => node.props.testID === 'crew.addRow.name')!.props.onCommit('CI watcher'); });
+    expect(rows()[2]).toMatchObject({ roleId: 'builder', label: 'CI watcher' });
+});
+
+it('says which Role is gone or turned off, and only the lead’s own stops Start', async () => {
+    const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
+    const render = (value: CrewArtifactV1, roleEntries = ROLES, rolesStatus: 'ready' | 'loading' = 'ready') => renderScreen(<CrewEditor api={api} roleEntries={roleEntries}
+        rolesStatus={rolesStatus} depthLimit={4} onCreated={() => {}} onClose={() => {}} onStart={() => {}}
+        initial={{ crew: value, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } }} />);
+    const memberGone: CrewArtifactV1 = { name: 'Release crew', lead: { rowId: 'lead', as: 'session', roleId: 'orchestrator', job: '' },
+        members: [{ rowId: 'writer', as: 'session', roleId: 'deleted-role', job: '' }] };
+    const startDisabled = (view: Awaited<ReturnType<typeof render>>) => view.findByType(PageHeader).props.primaryAction?.disabled;
+
+    const member = await render(memberGone);
+    expect(member.findByTestId('crew.row.writer.roleProblem')).not.toBeNull();
+    expect(member.findByTestId('crew.row.lead.roleProblem')).toBeNull();
+    expect(startDisabled(member)).toBe(false);
+
+    // Turned off in the reader's own Roles.
+    const own = parseRolesListOutput({ items: [{ roleId: 'my-lead', role: { ...BUILT_IN_ROLES_V1.orchestrator, name: 'My lead', enabled: false },
+        shared: false, viewOnly: false, migratedFromV0_2: false }] })!;
+    const lead = await render({ ...memberGone, lead: { ...memberGone.lead!, roleId: 'my-lead' } }, buildRoleCatalog({ overrides: {}, items: own }));
+    expect(lead.findByTestId('crew.row.lead.roleProblem')).not.toBeNull();
+    expect(startDisabled(lead)).toBe(true);
+
+    // Still loading: no Role is called gone.
+    const loading = await render(memberGone, [], 'loading');
+    expect(loading.findByTestId('crew.row.writer.roleProblem')).toBeNull();
+    expect(startDisabled(loading)).toBe(false);
+    // Happier's own Role names itself before the list answers; any other says it is loading, not that it is unavailable.
+    expect(loading.getTextContent()).toContain('Orchestrator');
+    expect(loading.getTextContent()).toContain(t('common.loading'));
+    expect(loading.getTextContent()).not.toContain(t('roles.rail.unavailableRole'));
+});

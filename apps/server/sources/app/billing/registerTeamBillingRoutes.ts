@@ -206,6 +206,7 @@ export function registerTeamBillingRoutes(
         const env = await readHomeEffectiveEnv({ env: input.env, request });
         if (!isServerFeatureEnabledForRequest("plans", env)) return reply.code(503).send({ error: "teams_unavailable" });
         const { teamId } = request.body;
+        const supporterEnabled = isServerFeatureEnabledForRequest("supporter", env);
         const result = await inReadSnapshot(async tx => {
             const qualified = await qualifyTeamBillingOwnerInTx(tx, {
                 teamId, actorAccountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request, env),
@@ -229,7 +230,7 @@ export function registerTeamBillingRoutes(
                 row.requestedRole !== "guest" && (row.status === "pending_approval" || row.status === "pending_confirmation")
                     ? [{ id: row.id, accountId: row.accountId, requestedRole: row.requestedRole,
                         status: row.status, createdAt: row.createdAt.toISOString(),
-                        profile: projectAccountDisplayProfileV1(row.account) }] : []);
+                        profile: projectAccountDisplayProfileV1(row.account, supporterEnabled) }] : []);
             const monthly = billing.price;
             return {
                 ok: true,

@@ -31,6 +31,7 @@ import { StoredJsonContentEnvelopeSchema } from '../../storage/storedJsonContent
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { WorkflowSessionScopeV1Schema, type WorkflowSessionScopeV1 } from '../../workflows/workflowSessionScopeV1.js';
+import { reviewFindingSeverityGroup } from '../reviewFindingSeverityGroup.js';
 export { isWorkflowSessionScopeTargetV1, readWorkflowActionInvocationV1 } from '../../workflows/workflowSessionScopeV1.js';
 
 export const REVIEW_COMMENT_ACTION_IDS_V1 = Object.freeze(ACTION_ID_FAMILIES_V1.review_comments);
@@ -333,8 +334,8 @@ export type ReviewPublicationSummaryPartsV1 = Readonly<{
 export function buildReviewPublicationSummaryV1(input: ReviewPublicationSummaryInputV1): ReviewPublicationSummaryPartsV1 {
   const { verdict, findings, walkthrough, range } = input;
   const verdictLabel = { approve: 'Approve', requestChanges: 'Request changes', comment: 'Comment' }[verdict.kind];
-  const blockers = findings.filter(finding => finding.severity === 'blocker');
-  const shouldFix = findings.filter(finding => finding.severity !== 'blocker' && finding.severity !== 'nit');
+  const blockers = findings.filter(finding => reviewFindingSeverityGroup(finding.severity) === 'blockers');
+  const shouldFix = findings.filter(finding => reviewFindingSeverityGroup(finding.severity) === 'shouldFix');
   const nits = findings.length - blockers.length - shouldFix.length;
   const findingGroup = (title: string, entries: typeof findings) => entries.length > 0
     ? [`**${title}**`, ...entries.map(finding => `- ${publicationLink(publicationText(finding.title), finding.href)}`)].join('\n')

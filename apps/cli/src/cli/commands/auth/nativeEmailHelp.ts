@@ -4,7 +4,7 @@ export const NATIVE_EMAIL_USAGE = [
   '  happier auth email login --email <email> --password <password> [--invitation-token <token>] [--json]',
   '  happier auth email provision --email <email> --password <password> --mode plain|e2ee --verification-token <token> [--invitation-token <token>] [--accept-terms] [--json]',
   '  happier auth email provision --email <email> [--json]   (requests mailbox verification; no Account is created yet)',
-  '  happier auth email connect --email <email> --password <password> [--verification-token <token>] [--yes] [--json]   (enters Account Security enrollment)',
+  '  happier auth email connect [--json]   (requests password enrollment in the App Inbox)',
   '  happier auth email verify-request --email <email> [--json]',
   '  happier auth email reset-request --email <email> [--json]',
   '  happier auth email reset-submit --token <bearer> --new-password <password> [--json]',

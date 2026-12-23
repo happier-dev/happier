@@ -17,6 +17,7 @@ import { ActionOperationDomainRefV1Schema, ActionOperationFailureV1Schema, Actio
   canRetainProjectSetupReviewV1, readActionOperationTerminalResultV1, projectDeploymentBackupFailureResultV1,
   type ActionOperationObservationV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { ProjectPrepareNoLaunchResultV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
 import { OpenProjectResultV1Schema, projectOpenProjectRefusalV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -48,6 +49,7 @@ import { settleReviewedIsolationPredecessors } from './settleReviewedIsolationPr
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { ActionOperationStore, RetainedInvocationInput } from './actionOperationStore';
 import { ProjectOpenReceiptPersistenceError } from './projectOpenReceiptPersistence';
+import { logger } from '@/ui/logger';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import type {
   ActionOperationCancellation,
@@ -62,6 +64,7 @@ import type {
   DeploymentTokenOperationOrigin,
   ManagedCreationContinuationResult,
   RegisterSetupUserServiceRestart,
+  HostActionOperationExecute,
 } from './actionOperationTypes';
 
 type ActiveInvocation = Readonly<{
@@ -172,6 +175,7 @@ export function createActionOperationRunner(deps: Readonly<{
     domainRef?: import('@happier-dev/protocol/actions').ActionOperationDomainRefV1;
     scope: ActionOperationScope;
     requesterWorkAttributionV1?: RequesterWorkAttributionV1;
+    requesterOperationAuthorization?: Parameters<ActionOperationStore['create']>[0]['requesterOperationAuthorization'];
     cancellation?: 'unsupported' | 'supported';
     /** Report the canonical receipt even when an exact request rejoins a settled operation. */
     onOperation?: (operation: import('@happier-dev/protocol/actions').ActionOperationSnapshotV1) => void;
@@ -179,6 +183,7 @@ export function createActionOperationRunner(deps: Readonly<{
       actionRequestId?: string;
       resumeActionRequest?: true;
       signal: AbortSignal;
+      retainRequesterOperation?: Parameters<HostActionOperationExecute>[0]['retainRequesterOperation'];
       earlierActiveResult?: Promise<ActionExecuteResult>;
       requesterWorkAttributionV1?: RequesterWorkAttributionV1;
       updateProgress: (update: ActionOperationProgressUpdate) => void;
@@ -245,7 +250,7 @@ export function createActionOperationRunner(deps: Readonly<{
       return intent;
     };
     const inputIdentity = createCanonicalJsonSigningInput(spawnSelection
-      ? { ...spawnIdentity, ...normalizeSessionCreationSelectionIdentityV1(spawnSelection) }
+      ? projectNativeJsonValueForTransport({ ...spawnIdentity, ...normalizeSessionCreationSelectionIdentityV1(spawnSelection) })
       : comparableInput(request.semanticInput ?? request.input));
     const retainInputs = (): RetainedInvocationInput => ({
       inputIdentity,
@@ -372,6 +377,7 @@ export function createActionOperationRunner(deps: Readonly<{
         }
         if (update.progress) updateProgress(update.progress);
       };
+      let releaseRequesterOperation: (() => Promise<void>) | undefined;
       const result = Promise.resolve().then(async (): Promise<ActionExecuteResult> => {
         try {
           let setupAcceptanceError: ProjectOpenReceiptPersistenceError | undefined;
@@ -381,6 +387,10 @@ export function createActionOperationRunner(deps: Readonly<{
             actionRequestId: request.requestId ?? operationId,
             ...(resumeActionRequest ? { resumeActionRequest: true as const } : {}),
             signal: controller.signal,
+            retainRequesterOperation: (authorization, release) => {
+              deps.store.updateRequesterOperationAuthorization(operationId, authorization);
+              releaseRequesterOperation = release;
+            },
             ...(earlier ? { earlierActiveResult: earlier.result } : {}),
             updateProgress,
             publishOwnerUpdate,
@@ -714,6 +724,9 @@ export function createActionOperationRunner(deps: Readonly<{
           // Retired pending creation observes birth once; transport failure is
           // still uncertainty and must not replace the original pending reply.
           await sessionBirth.reconcile(request.scope, operationId).catch(() => undefined);
+          // Store terminal callbacks synchronously acquire publication custody before this release.
+          try { await releaseRequesterOperation?.(); }
+          catch (error) { logger.warn('Action operation requester cleanup failed', error); }
         }
       });
       // Retain both observations on one invocation. Each spawn caller opts in
@@ -795,6 +808,7 @@ export function createActionOperationRunner(deps: Readonly<{
       ...(request.originRunId !== undefined ? { originRunId: request.originRunId } : {}),
       scope: request.scope,
       ...(request.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: request.requesterWorkAttributionV1 } : {}),
+      ...(request.requesterOperationAuthorization ? { requesterOperationAuthorization: request.requesterOperationAuthorization } : {}),
       title: action.title,
       cancellation,
       ...(request.requestId ? { requestId: request.requestId } : {}),

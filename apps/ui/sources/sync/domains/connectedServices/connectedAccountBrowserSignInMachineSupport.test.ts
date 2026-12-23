@@ -17,6 +17,21 @@ describe('connected account sign-in placement', () => {
     expect(readConnectedAccountModePlacement(unreachable, false).machineRequiredModeIds).toBeUndefined();
   });
 
+  it('keeps Boat OAuth in the browser and routes its API key to a Machine', async () => {
+    const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/machine-boat/src/manifest');
+    const modes = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.[0]?.authentication.modes;
+    if (!modes) throw new Error('Missing Boat connected account modes');
+
+    expect(readConnectedAccountModePlacement(modes, true)).toMatchObject({
+      modeIds: ['oauth'],
+      machineRequiredModeIds: ['token'],
+      machineUnavailableCode: 'connected_account_browser_sign_in_machine_unavailable',
+    });
+    const native = readConnectedAccountModePlacement(modes, false);
+    expect(native.modeIds).toEqual(['token', 'oauth']);
+    expect(native.machineRequiredModeIds).toBeUndefined();
+  });
+
   it('says a service needs a Machine only when no method runs without one', () => {
     const account = { artifactId: 'connected-account-authentication', exportName: 'activate' };
     expect(connectedAccountSignInNeedsMachine({ account, modes: unreachable }, true)).toBe(true);

@@ -362,6 +362,68 @@ describe('shared workflow definition create', () => {
     expect(last.nextCursor).toBeUndefined();
     expect(measureExternalActionResultResponseEnvelopeUtf8BytesV1(last)).toBeLessThanOrEqual(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES);
   });
+  it.each(['exact plugin', 'plugin continuation'] as const)('cancels the pending external read from an %s Action', async route => {
+    const plugin = { workflow: 'plugin:com.acme.workflows/review', pluginId: 'com.acme.workflows',
+      version: '1.2.3', title: 'Review from plugin', definition };
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const saved = { artifactId: definitionId, ...revision, updatedAt: 1,
+      ownerAccountId: 'owner', access: 'owner' as const,
+      header: { kind: 'workflow-definition.v1', definitionId, revision, metadata: { title: 'Saved independently' },
+        previewSteps: workflowDefinitionPreviewStepsV1(definition.blocks) },
+      body: JSON.stringify({ kind: 'workflow-definition.v1', definition }) };
+    const unexpected = (): never => { throw new Error('unexpected_artifact_operation'); };
+    let markReadStarted = () => {};
+    const readStarted = new Promise<void>(resolve => { markReadStarted = resolve; });
+    let finishRead = () => {};
+    let readCancelled = false;
+    const definitions = createWorkflowDefinitionActions({
+      artifactStore: {
+        list: async () => ({ items: [saved] }), read: unexpected, create: unexpected, update: unexpected, delete: unexpected,
+      },
+      encodeListCursor: row => row.artifactId,
+      readWorkflowTriggerSummaries: readEmptyTriggerSummaries,
+      readPluginWorkflows: (_workflow, signal) => new Promise<readonly (typeof plugin)[]>((resolve, reject) => {
+        // This is the pending remote read. The Action must forward its cancellation to this boundary.
+        const abortRead = () => {
+          readCancelled = true;
+          reject(signal?.reason);
+        };
+        finishRead = () => {
+          signal?.removeEventListener('abort', abortRead);
+          resolve([plugin]);
+        };
+        signal?.addEventListener('abort', abortRead, { once: true });
+        markReadStarted();
+      }),
+    });
+    const execute = createWorkflowActionExecutor({
+      isWorkflowFeatureEnabled: () => true, definitions,
+      runs: createWorkflowAccountRunActionOwner({
+        definitions, storage: { execute: unexpected }, resolveAccountId: async () => 'owner',
+        resolveEncryption: async () => ({ kind: 'available',
+          witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+        normalizeAbsolutePath: () => null, randomBytes: unexpected,
+      }),
+    });
+    const list = (input: { workflow?: string; cursor?: string }, signal?: AbortSignal) =>
+      execute({ actionId: 'workflow.definition.list', input, context: { surface: 'agent', signal } });
+    const savedPage = WorkflowDefinitionListResultV1Schema.parse(await list({}));
+    expect(savedPage.definitions).toMatchObject([{ definitionId, contentStatus: 'available' }]);
+    expect(savedPage.nextCursor).toBeDefined();
+    const controller = new AbortController();
+    const pending = list(route === 'exact plugin' ? { workflow: plugin.workflow } : { cursor: savedPage.nextCursor },
+      controller.signal);
+    try {
+      await readStarted;
+      controller.abort();
+      expect(readCancelled).toBe(true);
+      await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+      await expect(list({})).resolves.toEqual(savedPage);
+    } finally {
+      finishRead();
+      await pending;
+    }
+  });
   it('lists read-only plugin workflows through the same Action without reading or writing Artifacts', async () => {
     const plugin = { workflow: 'plugin:com.acme.workflows/review', pluginId: 'com.acme.workflows',
       version: '1.2.3', title: 'Review from plugin', definition };
@@ -500,9 +562,26 @@ describe('shared workflow definition create', () => {
       delete: async () => { writes.push('artifact'); return { ok: false, errorCode: 'artifact_access_forbidden', error: 'forbidden' }; },
     };
     const actions = createWorkflowDefinitionActions({ artifactStore, encodeListCursor: () => 'cursor',
-      assertDefinitionWriteAllowed: () => {}, removeWorkflowTriggers: async () => { writes.push('triggers'); } });
+      assertDefinitionWriteAllowed: () => {}, removeWorkflowTriggers: async () => { writes.push('triggers'); return undefined; } });
     await expect(actions.delete({ definitionId })).rejects.toMatchObject({ code: 'artifact_access_forbidden' });
     expect(writes).toEqual([]);
+  });
+  it.each([true, false])('lets the Home decide who deletes a Team’s Workflow (allowed: %s)', async canDelete => {
+    const writes: string[] = [];
+    const row = { artifactId: definitionId, access: 'admin' as const, owner: { kind: 'team' as const, teamId: 'team' }, canManageGrants: canDelete, canDelete,
+      revision: { headerVersion: 1, bodyVersion: 1 }, publicAudience: 'none' as const, encryptionMode: 'plain' as const, dataKey: null,
+      header: { kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Review' } },
+      body: JSON.stringify({ kind: 'workflow-definition.v1', definition }) };
+    const artifactStore: WorkflowDefinitionArtifactOperations = { read: async () => { throw new Error('A Team Workflow has no public copy to read'); },
+      readPublicLinkResource: async () => row, list: async () => ({ items: [] }), create: async () => undefined,
+      update: async () => ({ ok: false, errorCode: 'not_found', error: 'not_found' }),
+      delete: async id => { writes.push(id); return { ok: true }; } };
+    const actions = createWorkflowDefinitionActions({ artifactStore, encodeListCursor: () => 'cursor',
+      assertDefinitionWriteAllowed: () => {}, removeWorkflowTriggers: async () => { writes.push('triggers'); return undefined; } });
+    const deleted = actions.delete({ definitionId });
+    if (canDelete) await expect(deleted).resolves.toEqual({ deleted: true, definitionId });
+    else await expect(deleted).rejects.toMatchObject({ code: 'artifact_access_forbidden' });
+    expect(writes).toEqual(canDelete ? ['triggers', definitionId] : []);
   });
   it.each(['stale_revision', 'wrong_identity', 'other_kind'] as const)('allows only Workflow owner deletion of a damaged header (%s)', async damage => {
     const writes: string[] = [];
@@ -517,7 +596,7 @@ describe('shared workflow definition create', () => {
       delete: async () => { writes.push('artifact'); return { ok: true }; },
     };
     const owner = createWorkflowDefinitionActions({ artifactStore: store, encodeListCursor: () => '',
-      removeWorkflowTriggers: async () => { writes.push('triggers'); } });
+      removeWorkflowTriggers: async () => { writes.push('triggers'); return undefined; } });
     if (damage === 'other_kind') {
       await expect(owner.delete({ definitionId })).rejects.toMatchObject({ code: 'content_unavailable' });
       expect(writes).toEqual([]);
@@ -778,6 +857,28 @@ describe('shared workflow definition create', () => {
     const actions = createWorkflowDefinitionActions({ artifactStore: store, encodeListCursor: () => 'cursor', assertDefinitionWriteAllowed: () => {} });
     await expect(actions.create({ definitionId, definition, metadata: { title: 'Review' } }, undefined, { surface: 'ui' }))
       .rejects.toMatchObject({ code: 'currentness_conflict' });
+  });
+
+  it('creates a Workflow for the named Team and never settles for a personal one', async () => {
+    const owner = { kind: 'team' as const, teamId: 'release' };
+    const input = { definitionId, owner, definition, metadata: { title: 'Review' } };
+    const created: unknown[] = [];
+    const lost = Object.assign(new Error('artifact_owner_mismatch'), { code: 'artifact_owner_mismatch' });
+    let stored: 'accepts' | 'ignores_owner' = 'accepts';
+    const store: WorkflowDefinitionArtifactOperations = {
+      read: async () => ({ artifactId: definitionId, ownerAccountId: 'owner', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
+        header: { kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Review' } },
+        body: JSON.stringify({ kind: 'workflow-definition.v1', definition }) }),
+      create: async row => { created.push(row.owner); if (stored === 'ignores_owner') throw lost; },
+      list: async () => ({ items: [] }),
+      update: async () => ({ ok: false, errorCode: 'not_found', error: 'not_found' }),
+      delete: async () => ({ ok: true }),
+    };
+    const actions = createWorkflowDefinitionActions({ artifactStore: store, encodeListCursor: () => 'cursor', assertDefinitionWriteAllowed: () => {} });
+    await expect(actions.create(input, undefined, { surface: 'ui' })).resolves.toMatchObject({ definitionId, access: 'admin' });
+    stored = 'ignores_owner';
+    await expect(actions.create(input, undefined, { surface: 'ui' })).rejects.toBe(lost);
+    expect(created).toEqual([owner, owner]);
   });
 
   it('retains the create failure when no same-id Artifact was committed', async () => {

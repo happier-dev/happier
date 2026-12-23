@@ -2,7 +2,7 @@ import {
     CloudDesignPreviewDestinationV1ProtocolSchema, CloudDesignPreviewDestinationV1Schema,
     DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_PREVIEW_PHOTO_DELIVERY_V1, type CloudDesignPreviewDestinationV1,
 } from '@happier-dev/plugin-sdk/resources';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import {
     defineAccountCollection,
     PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
@@ -27,6 +27,7 @@ import {
 
 const publishOptions = {
     cloudDestination: z.optional(CloudDesignPreviewDestinationV1Schema),
+    cloudShareId: z.string().min(1).optional(),
     unsplashPhotoDelivery: z.enum(DESIGN_PREVIEW_PHOTO_DELIVERY_V1).optional(),
 };
 const publishInput = z.union([
@@ -62,7 +63,7 @@ function associatedWork({ repo, workArtifactId }: Readonly<{ repo?: unknown; wor
 
 export const designPreviewActions = {
     /** The frozen previews published from one Work, newest first: the association lives only in `preview-sources`. */
-    [ids.previewList]: defineDesignAccountAction(ids.previewList, 'List Design previews', z.strictObject({ ref: z.union([designArtifactRef, designRepoWorkRef]) }), false,
+    [ids.previewList]: defineDesignAccountAction(ids.previewList, { key: 'plugins.design.actions.preview.list', fallback: 'List Design previews' }, z.strictObject({ ref: z.union([designArtifactRef, designRepoWorkRef]) }), false,
         async ({ ref }, context): Promise<DesignPreviewListResult> => {
             const serverId = context.accountScope?.serverId;
             if (!serverId || ('serverId' in ref && ref.serverId !== serverId)) unavailableSource();
@@ -98,17 +99,16 @@ export const designPreviewActions = {
                 else homePreviews.push({ artifactId, frozenAt: updatedAt });
             }
             return { previews: homePreviews, ...(cloudPreviews.length ? { cloudPreviews } : {}) };
-        }),
+        }, { invokingUi: true }),
     [ids.previewPublish]: {
-        ...defineDesignAccountAction(ids.previewPublish, 'Publish Design preview', publishInput, true, async (input, context) => {
-            const { existingPreviewRef, cloudDestination, unsplashPhotoDelivery = 'embedded' } = input;
+        ...defineDesignAccountAction(ids.previewPublish, { key: 'plugins.design.actions.preview.publish', fallback: 'Publish Design preview' }, publishInput, true, async (input, context) => {
+            const { existingPreviewRef, cloudDestination, cloudShareId, unsplashPhotoDelivery = 'embedded' } = input;
             const serverId = context.accountScope?.serverId;
             if (!serverId) unavailableSource();
             const { signal } = context;
             const sources = requireAccountStorage(context, {
                 code: 'design_preview_source_unavailable', message: 'Preview sources need Account storage.',
             }).collection(designPreviewSources);
-            let preview;
             let sourceRef = 'ref' in input ? input.ref : undefined;
             if (existingPreviewRef) {
                 if (existingPreviewRef.serverId !== serverId) unavailableSource();
@@ -118,16 +118,21 @@ export const designPreviewActions = {
                 const associatedRef = associatedWork(association.value, serverId);
                 if (!associatedRef || (sourceRef && !sameSource(sourceRef, associatedRef))) unavailableSource();
                 sourceRef = associatedRef;
-                preview = await openDesignArtifact(context, existingPreviewRef.artifactId);
+            }
+            if (!sourceRef) unavailableSource();
+            const previewRead = existingPreviewRef ? openDesignArtifact(context, existingPreviewRef.artifactId) : undefined;
+            const readOptions = { verifyAllObserved: true, includeAssets: true, repoAssetDemand: 'scene' } as const;
+            const basisRead = 'ref' in input ? readMutation(context, input, readOptions) : openWork(context, sourceRef, readOptions);
+            // Both reads use the verified association. Preserve the existing preview's refusal if both fail.
+            void basisRead.catch(() => undefined);
+            const preview = previewRead && await previewRead;
+            if (preview) {
                 if (preview.artifact.header.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) unavailableSource();
                 if (preview.artifact.access !== 'owner') throw new PluginError({ code: 'forbidden' });
             }
-            if (!sourceRef) unavailableSource();
             const preferences = readDesignSettings(context);
             void preferences.catch(() => undefined);
-            const readOptions = { verifyAllObserved: true, includeAssets: true, repoAssetDemand: 'scene' } as const;
-            const basis = 'ref' in input ? await readMutation(context, input, readOptions)
-                : await openWork(context, sourceRef, readOptions);
+            const basis = await basisRead;
             const { work } = basis;
             // Anonymous Artifact publishing belongs to the source owner. Copying a Team grant must not confer it.
             if ('artifact' in basis && basis.artifact.access !== 'owner') throw new PluginError({ code: 'forbidden', message: 'Only the Design Work owner can publish a frozen public preview.' });
@@ -138,6 +143,7 @@ export const designPreviewActions = {
             const facts = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title, unsplashPhotoDelivery, ...(sourceVersion === undefined ? {} : { sourceVersion }) };
             // The copy carries when it was frozen, so a destination serving an older copy reports that copy's facts.
             const header = { ...facts, frozenAt: Date.now() };
+            const frozen = { at: header.frozenAt, ...(sourceVersion === undefined ? {} : { version: sourceVersion }) };
             const viewports = await readWorkBreakpoints(context, serverId, basis, preferences);
             const effectiveWork = designWorkWithEffectiveTokens(
                 designWorkWithEffectiveViewports(work, viewports),
@@ -156,18 +162,42 @@ export const designPreviewActions = {
                 const opened = { ...current, header };
                 // An identical refresh keeps the copy and its stamp; a copy frozen before stamps existed gains one.
                 const { frozenAt: stamp, ...currentFacts } = current.header;
-                const saved = sameContent && typeof stamp === 'number' && pluginJsonValuesEqual(currentFacts, facts) ? current
+                const retainedStamp = sameContent && typeof stamp === 'number' && pluginJsonValuesEqual(currentFacts, facts) ? stamp : undefined;
+                const saved = retainedStamp !== undefined ? current
                     : bytes ? await saveDesignPackageContent(context, opened, bytes)
                         : await saveDesignSnapshotContent(context, opened, snapshot);
-                return { ref: { serverId, artifactId: current.artifactId }, revision: saved.revision };
+                const home = { ref: { serverId, artifactId: current.artifactId }, revision: saved.revision };
+                if (cloudDestination) {
+                    try {
+                        if (!cloudShareId) throw new PluginError({ code: 'cloud_link_destination_unavailable' });
+                        const { publishedVersion, frozen } = completed(await context.services.actions.execute('artifact.public_link.update', {
+                            artifactId: current.artifactId, shareId: cloudShareId, cloudDestination, refreshContent: true,
+                        }, { signal }));
+                        if (!publishedVersion) throw new PluginError({ code: 'invalid_action_output' });
+                        return { ...home, publishedVersion, ...(frozen ? { frozen } : {}) };
+                    } catch (error) {
+                        const failure = isPluginError(error) ? error : new PluginError({
+                            // Read the nested Action's settlement code separately from its diagnostic cause.
+                            code: projectActionFailureCauseV1({ cause: error }).errorCode ?? 'action_failed',
+                            failureCause: projectActionFailureCauseV1(error),
+                        });
+                        throw new PluginError({ ...failure.data, code: failure.code,
+                            message: 'The Home preview is saved, but its Cloud copy could not refresh.',
+                            effectAttempted: saved !== current ? true : failure.data.effectAttempted,
+                            details: { ...(failure.details && typeof failure.details === 'object' && !Array.isArray(failure.details)
+                                ? failure.details : failure.details === undefined ? {} : { cloud: failure.details }), home },
+                        }, { cause: error });
+                    }
+                }
+                return { ...home, frozen: { ...frozen, at: retainedStamp ?? frozen.at } };
             }
             const artifactId = globalThis.crypto.randomUUID();
             await sources.put({ id: artifactId, ...('artifact' in basis ? { workArtifactId: basis.artifact.artifactId } : { repo: basis.ref }),
                 ...(cloudDestination ? { cloudDestination } : {}) },
                 { expectedRevision: 'absent', signal });
             const created = await createDesignSnapshotArtifact(context, header, snapshot, media, artifactId);
-            return { ref: { serverId, artifactId: created.artifactId }, revision: created.revision };
-        }, { confirmInUi: true, settings: true }),
+            return { ref: { serverId, artifactId: created.artifactId }, revision: created.revision, frozen };
+        }, { invokingUi: true, confirmInUi: true, settings: true }),
         confirmVerb: 'Publish',
         confirmation: { title: 'Publish this Design preview?', body: 'Save a frozen copy of this version so you can create a public link.',
             confirmLabel: 'Publish', variant: { when: { op: 'truthy' as const, path: 'existingPreviewRef.artifactId' },

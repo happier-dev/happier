@@ -249,4 +249,4 @@ it.skipIf(process.platform === 'win32').each(cases)('remembers setup consent the
     expect(await readFile(join(root, 'teardown-effects'), 'utf8')).toBe('removed');
     expect(await readFile(join(root, 'effects'), 'utf8')).toBe('originalchanged');
   }
-}, 0);
+});

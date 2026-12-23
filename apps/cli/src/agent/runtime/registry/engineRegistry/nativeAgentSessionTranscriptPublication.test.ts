@@ -20,7 +20,7 @@ import { createNativeAgentSessionWorkStateService } from './nativeAgentSessionWo
 import { composeNativeAgentSessionRuntimeContext, createNativeAgentSessionHostServices } from './nativeAgentSession';
 import { createExecutionRunTranscriptProjection } from '@/agent/runtime/bridges/executionRun/messages/sessionStateEmission';
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit';
-import { getSessionCommittedTranscriptLocalIds, shareSessionCommittedTranscriptLocalIds } from '@/api/session/client/transcript/committedTranscriptLocalIdBaseline';
+import { getSessionCommittedTranscriptLocalIds, shareSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { createHostTerminalTranscriptFollowService } from '@/agent/runtime/session/terminal/transcriptFollow';
 import { createExternalSessionTerminalFollowProjector } from '@/session/external/terminalFollowProjection';
 import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';

@@ -324,6 +324,8 @@ describe('Workflow root recovery', () => {
           input: [], result: { kind: 'text' } },
         { kind: 'wait', id: 'check', runWhen: 'always',
           document: { text: 'Confirm output', references: [], attachments: [] } },
+        { kind: 'wait', id: 'repair', runWhen: 'failure',
+          document: { text: 'Repair output', references: [], attachments: [] } },
       ],
     });
     const effect = workflowInvocationKey({ runId, blockId: 'effect', scope: [], attempt: 0 });
@@ -339,6 +341,20 @@ describe('Workflow root recovery', () => {
     expect(h.storage.rowById('recorded-effect')).toEqual(recorded);
     expect(h.storage.rows().filter(row => row.index.parentRecordId === rootId).map(row => [row.index.memberOrdinal, row.index.lifecycle]))
       .toEqual([['0', 'completed'], ['1', 'waiting_for_review']]);
+
+    // The person answers the review; the next pass keeps the positional meaning:
+    // nothing failed, so the failure-only sibling is skipped and the effect stays recorded once.
+    const review = h.storage.rows().find(row => row.index.parentRecordId === rootId && row.index.memberOrdinal === '1')!;
+    await h.reader.execute({ actionId: 'workflow.run.invocations.complete_review', input: { runId,
+      invocation: { recordId: review.index.id }, expectedContentRevision: review.index.contentRevision, mode: 'use_result' },
+      context: { authority: 'present_user', callerPermissionMode: 'yolo' } });
+    await expect(recoveredCoordinator(h.storage)({ runId, attempt: 2, expectedRevision: h.storage.run().revision,
+      acceptedEnvelope: h.acceptedEnvelope, accountCurrentness: encryption.witness })).resolves.toMatchObject({
+      state: 'succeeded',
+    });
+    expect(h.storage.rowById('recorded-effect')).toEqual(recorded);
+    expect(h.storage.rows().filter(row => row.index.parentRecordId === rootId).map(row => [row.index.memberOrdinal, row.index.lifecycle]))
+      .toEqual([['0', 'completed'], ['1', 'completed'], ['2', 'skipped']]);
   });
 
   it.each(['onlyWhen', 'runWhen'] as const)('preserves a false %s after storage refuses the skip', async condition => {

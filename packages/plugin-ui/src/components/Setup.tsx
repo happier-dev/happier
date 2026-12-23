@@ -4,20 +4,14 @@ import {
   HappierSetupSteps,
   type HappierSetupStep,
   type HappierSetupStepGlyphState,
-  type HappierSetupStepsVariant,
+  type HappierSetupStepsProps,
 } from '../presentation/content/SetupSteps.js';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { PluginUiIconGlyph, type IconName } from './Icon.js';
 import { usePluginTheme } from './PluginUiProvider.js';
 
 export type SetupStep = HappierSetupStep;
-export type SetupStepsProps = Readonly<{
-  steps: readonly SetupStep[];
-  plain?: boolean;
-  /** `numbered` (default) setup rail, `checklist` rows for reported progress, or `compact` quiet lines. */
-  variant?: HappierSetupStepsVariant;
-  testID?: string;
-}>;
+export type SetupStepsProps = Pick<HappierSetupStepsProps, 'steps' | 'plain' | 'variant' | 'align' | 'testID'>;
 
 const SETUP_STEP_GLYPH = {
   done: 'check',

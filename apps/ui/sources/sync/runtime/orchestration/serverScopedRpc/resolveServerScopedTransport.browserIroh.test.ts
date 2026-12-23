@@ -162,7 +162,7 @@ describe('resolveServerScopedTransport on a browser host', () => {
                 ),
             },
             credentials: { token: 'first-token' },
-        })).rejects.toBeInstanceOf(ServerScopedTransportUnavailableError);
+        })).rejects.toMatchObject({ name: ServerScopedTransportUnavailableError.name, code: 'transport_unavailable' });
         expect(acquireBrowserCarrierSpy).not.toHaveBeenCalled();
         expect(acquireNativeOriginSpy).not.toHaveBeenCalled();
     });

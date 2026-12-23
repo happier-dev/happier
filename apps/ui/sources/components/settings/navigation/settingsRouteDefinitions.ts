@@ -1,7 +1,7 @@
 import type { TranslationKeyNoParams } from '@/text';
 
 /** Settings sections that own a nested layout; their screens resolve under `/settings/<navigator>`. */
-export type SettingsNestedNavigator = 'account/api-tokens' | 'connected-services' | 'providers' | 'agents' | 'teams' | 'mcp' | 'prompts' | 'prompts/docs' | 'prompts/templates' | 'skills' | 'machines' | 'embeds' | 'profiles' | 'roles' | 'remote-hosts' | 'home/[serverId]' | 'server';
+export type SettingsNestedNavigator = 'account/api-tokens' | 'connected-services' | 'providers' | 'agents' | 'teams' | 'mcp' | 'prompts' | 'prompts/docs' | 'prompts/templates' | 'skills' | 'machines' | 'embeds' | 'profiles' | 'roles' | 'crews' | 'remote-hosts' | 'home/[serverId]' | 'server';
 
 type SettingsRouteChromeDefinition = Readonly<{
     navigator?: SettingsNestedNavigator;
@@ -102,6 +102,7 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     // Identity providers and GitHub Apps live under Sign-in providers; the Policies routes above
     // only redirect links saved before the move.
     { name: 'sign-in-providers', navigator: 'home/[serverId]', titleKey: 'homeGovernance.signInProviders.title' },
+    { name: 'sign-in-providers/certificate/[section]', navigator: 'home/[serverId]', titleKey: 'homeGovernance.certificate.title' },
     { name: 'sign-in-providers/connections/new', navigator: 'home/[serverId]', titleKey: 'identityAdministration.homeWorkosAdd' },
     { name: 'sign-in-providers/connections/[connectionId]', navigator: 'home/[serverId]', titleKey: 'identityAdministration.workosConnectionSection' },
     { name: 'sign-in-providers/identity/new', navigator: 'home/[serverId]', titleKey: 'identityAdministration.createTitle' },
@@ -168,6 +169,10 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'new', navigator: 'profiles', titleKey: 'profiles.addProfile' },
     { name: 'default-environment', navigator: 'profiles', titleKey: 'profiles.noProfile' },
     { name: '[profileId]', navigator: 'profiles', titleKey: 'profiles.editProfile' },
+    { name: 'crews', titleKey: 'crews.title' },
+    { name: 'index', navigator: 'crews', titleKey: 'crews.title' },
+    { name: 'new', navigator: 'crews', titleKey: 'crews.newCrew' },
+    { name: '[crewId]', navigator: 'crews', titleKey: 'crews.title' },
     { name: 'roles', titleKey: 'roles.rail.label' },
     { name: 'index', navigator: 'roles', titleKey: 'roles.rail.label' },
     { name: 'new', navigator: 'roles', titleKey: 'roles.settings.newRole' },
@@ -197,8 +202,6 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'skills/[id]/files/new', navigator: 'prompts', titleKey: 'promptLibrary.newSupportingFile' },
     { name: 'stacks', navigator: 'prompts', titleKey: 'contextPages.account.title' },
     { name: 'stacks/coding', navigator: 'prompts', titleKey: 'contextPages.account.title' },
-    { name: 'stacks/profiles/index', navigator: 'prompts', titleKey: 'promptLibrary.profileStacks' },
-    { name: 'stacks/profiles/[id]', navigator: 'prompts', titleKey: 'promptLibrary.profileStacks' },
     { name: 'stacks/voice', navigator: 'prompts', titleKey: 'promptLibrary.voiceStack' },
     { name: 'memory/[id]', navigator: 'prompts', titleKey: 'memoryContext.memory.title' },
     { name: 'index', navigator: 'prompts/templates', titleKey: 'promptLibrary.templates' },

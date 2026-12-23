@@ -168,7 +168,7 @@ describe('Automations everywhere: input-sensitive plugin effects', () => {
       { method: 'POST', path: AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, statusCode: 502 },
     ]);
     expect(await runs(effect.set.automationId)).toHaveLength(1);
-  }, 0);
+  });
 
   it.each(['apply', 'live'] as const)('settles the %s plugin effect once after ordinary person approval', async (localId) => {
     testDir = await mkdtemp(join(tmpdir(), 'ae-p02-plugin-private-replay-'));
@@ -369,5 +369,5 @@ describe('Automations everywhere: input-sensitive plugin effects', () => {
         parentSessionId: session.sessionId, machineId: machine.target.machineId, path: machine.workspaceDir,
       });
     }, 'Retained live plugin starts one safe review Run');
-  }, 0);
+  });
 });

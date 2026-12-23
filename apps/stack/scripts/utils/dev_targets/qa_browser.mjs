@@ -1,6 +1,6 @@
 import { createHash, randomUUID, X509Certificate } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { readFile, writeFile } from 'node:fs/promises';
+import { access, readFile, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -8,15 +8,20 @@ import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import timers from 'node:timers/promises';
 import { appendBoundedTail, redactFailureDiagnostic, runCaptureResult, spawnProc, killProcessTree } from '../proc/proc.mjs';
+import { runHostAdmittedTask } from '../proc/admission_client.mjs';
+import { QA_BROWSER_ADMISSION_CLASS } from './command_resources.mjs';
 import { runDevTargetCommand } from './executor.mjs';
 import { resolveDevTargetSshConfigFile } from './mutagen_runtime.mjs';
 import { classifyDevTargetSshDiagnostic, resolveDevTargetSshDiagnostic, runDevTargetSshProcess } from './ssh_transport.mjs';
 import { resolveRetryDelayMs } from './supervisor.mjs';
 import { buildRemoteQaBrowserStopCommand, buildSshForwardArgs, buildSshWorkerArgs, resolveRemoteStackStatePaths } from './remote_commands.mjs';
+import { observeSharedLoopback } from './forward_topology.mjs';
 import { loadControlledRuntimeConfig } from './service_placement.mjs';
 import { getHappierTempRoot } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
 import { allocateRegisteredScratch, reclaimScratchBeforeAllocation, removeRegisteredScratch } from './registered_scratch.mjs';
-import { requireSessionName, stopQaBrowsers } from './qa_browser_retirement.mjs';
+import { QA_BROWSER_OWNER_STARTED_AT, requireSessionName, stopQaBrowsers } from './qa_browser_retirement.mjs';
+import { normalizeStackRuntimeOwnerStartedAt } from '../stack/runtime_owner_incarnation.mjs';
+import { readStackRuntimeStateFile } from '../stack/runtime_state.mjs';
 export { stopQaBrowsers } from './qa_browser_retirement.mjs';
 export { runQaBrowserSignin } from './qa_browser_signin.mjs';
 import { resolveExplicitStackEnvFilePath, resolveStackEnvPath } from '../paths/paths.mjs';
@@ -157,9 +162,74 @@ function workerLoopbackOrigin(value) {
 export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki = '', fakeAudio = '', gpu = false,
   workerLoopbackUrl, input = process.stdin, env = process.env,
   writeReady = value => process.stdout.write(`${READY_MARKER}${JSON.stringify(value)}\n`),
-}, { capture = runCaptureResult, signalSource = process } = {}) {
+}, { capture = runCaptureResult, signalSource = process, admit } = {}) {
   requireSessionName(sessionName);
   const localOrigin = workerLoopbackOrigin(workerLoopbackUrl ?? env.HAPPIER_STACK_QA_BROWSER_WORKER_LOOPBACK_URL);
+  const extensionPath = env.HAPPIER_STACK_QA_BROWSER_EXTENSION_PATH;
+  if (extensionPath !== undefined) {
+    if (!isAbsolute(extensionPath)) throw new Error('[dev-targets] browser --extension requires an absolute worker directory');
+    try { await access(join(extensionPath, 'manifest.json')); }
+    catch { throw new Error('[dev-targets] browser --extension requires an unpacked extension with manifest.json on the worker'); }
+  }
+  let resolveClosed;
+  const closed = new Promise(resolve => { resolveClosed = resolve; });
+  // agent-browser detaches Chromium; signal listeners and an unresolved Promise
+  // alone do not keep Node alive. This timer only holds the worker event loop;
+  // it is neither a browser timeout nor a polling policy.
+  const lifetime = setInterval(() => {}, 2_147_483_647);
+  const lifetimeAbort = new AbortController();
+  const close = reason => { resolveClosed(); lifetimeAbort.abort(new Error(reason)); };
+  const controlEnded = () => close('control-eof');
+  let resolveAudio;
+  const audio = fakeAudio === 'file' ? new Promise(resolve => { resolveAudio = resolve; }) : null;
+  const control = createInterface({ input });
+  // Managed custody forwards this control pipe. Its EOF means the owner is
+  // gone; ordinary payload stdin can still be closed from the outset.
+  if (env.HAPPIER_REMOTE_EXEC_CONTROL_STDIN === '1') input.once('end', controlEnded);
+  control.on('line', line => {
+    if (line === 'close') close('controller-close');
+    else if (resolveAudio && line.startsWith('fake-audio:')) resolveAudio(Buffer.from(line.slice('fake-audio:'.length), 'base64'));
+  });
+  const stops = new Map(['SIGINT', 'SIGTERM', 'SIGHUP'].map(signal => [signal, () => close(signal)]));
+  for (const [signal, stop] of stops) signalSource.on(signal, stop);
+  try {
+    const open = browserEnv => runOwnedQaBrowser({ sessionName, proxy, trustSpki, fakeAudio, gpu, localOrigin, extensionPath,
+      env: browserEnv, audio, closed, signal: lifetimeAbort.signal, writeReady, capture });
+    if (!admit) return await open(env);
+
+    // Loss of the controller must leave the queue immediately. Once granted,
+    // use the same control signal to close Chromium under the live reservation.
+    const queued = new AbortController();
+    const cancelQueue = () => {
+      const reason = lifetimeAbort.signal.reason;
+      console.error(`[dev-targets] QA browser admission cancelled session=${sessionName} pid=${process.pid} reason=${reason.message}`);
+      queued.abort(reason);
+    };
+    lifetimeAbort.signal.addEventListener('abort', cancelQueue, { once: true });
+    try {
+      await admit({ className: QA_BROWSER_ADMISSION_CLASS, env, signal: queued.signal, handleProcessSignals: false },
+        async admittedEnv => {
+          lifetimeAbort.signal.removeEventListener('abort', cancelQueue);
+          if (!lifetimeAbort.signal.aborted) await open(admittedEnv);
+          return 0;
+        });
+    } catch (error) {
+      if (!queued.signal.aborted || (error !== queued.signal.reason && error?.cause !== queued.signal.reason)) throw error;
+    } finally {
+      lifetimeAbort.signal.removeEventListener('abort', cancelQueue);
+    }
+  } finally {
+    clearInterval(lifetime);
+    control.close();
+    input.off('end', controlEnded);
+    input.pause();
+    for (const [signal, stop] of stops) signalSource.off(signal, stop);
+  }
+}
+
+async function runOwnedQaBrowser({ sessionName, proxy, trustSpki, fakeAudio, gpu, localOrigin, extensionPath,
+  env, audio, closed, signal, writeReady, capture }) {
+  const headedArgs = gpu || extensionPath ? ['--headed'] : [];
   await reclaimScratchBeforeAllocation(tmpdir());
   const profile = allocateRegisteredScratch('hstack-qa-browser');
   // Keep the IPC identity bounded independently of the human-readable lane
@@ -175,34 +245,15 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
     // only for Chromium/agent-browser's own temporary IPC files.
     ...(process.platform === 'win32' ? {} : { TMPDIR: '/tmp' }),
     AGENT_BROWSER_IDLE_TIMEOUT_MS: '0' };
-  let resolveClosed;
-  const closed = new Promise(resolve => { resolveClosed = resolve; });
-  // agent-browser detaches Chromium; signal listeners and an unresolved Promise
-  // alone do not keep Node alive. This timer only holds the worker event loop;
-  // it is neither a browser timeout nor a polling policy.
-  const lifetime = setInterval(() => {}, 2_147_483_647);
-  const lifetimeAbort = new AbortController();
-  const close = () => { resolveClosed(); lifetimeAbort.abort(); };
-  let resolveAudio;
-  const audio = fakeAudio === 'file' ? new Promise(resolve => { resolveAudio = resolve; }) : null;
-  const control = createInterface({ input });
-  // Managed custody forwards this control pipe. Its EOF means the owner is
-  // gone; ordinary payload stdin can still be closed from the outset.
-  if (env.HAPPIER_REMOTE_EXEC_CONTROL_STDIN === '1') input.once('end', close);
-  control.on('line', line => {
-    if (line === 'close') close();
-    else if (resolveAudio && line.startsWith('fake-audio:')) resolveAudio(Buffer.from(line.slice('fake-audio:'.length), 'base64'));
-  });
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) signalSource.on(signal, close);
   let openedSession = null;
   let failure;
   try {
     const audioPath = audio ? join(profile, 'fake-audio.wav') : null;
     if (audio) {
       const wav = await Promise.race([audio, closed.then(() => null)]);
-      if (wav === null || lifetimeAbort.signal.aborted) return;
+      if (wav === null || signal.aborted) return;
       await writeFile(audioPath, wav, { mode: 0o600 });
-      if (lifetimeAbort.signal.aborted) return;
+      if (signal.aborted) return;
     }
     const proxyPort = proxy ? await unusedPort() : null;
     // OpenSSH's reverse SOCKS route resolves destinations on the controller,
@@ -215,6 +266,7 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
       ...(trustSpki ? [`--ignore-certificate-errors-spki-list=${trustSpki}`] : []), ...(proxy ? [
       `--proxy-server=socks5://127.0.0.1:${proxyPort}`, `--proxy-bypass-list=<-loopback>${localOrigin ? `;${localOrigin}` : ''}`,
     ] : [])];
+    if (signal.aborted) return;
     openedSession = discoverySession; // A failed open can still have created its own daemon.
     // agent-browser 0.34's --args parser splits commas even inside a switch.
     // Let its canonical detector select Chromium, observe that executable via
@@ -223,17 +275,17 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
     // session keeps that daemon's later teardown away from the serving session.
     // Both launches stay in this worker's owned profile and cleanup lifecycle.
     const discoveryEnv = { ...browserEnv, AGENT_BROWSER_SESSION: discoverySession };
-    const discovery = await capture('agent-browser', ['--session', discoverySession, '--profile', profile, ...(gpu ? ['--headed'] : []),
+    const discovery = await capture('agent-browser', ['--session', discoverySession, '--profile', profile, ...headedArgs,
       '--args', [...launchArgs, '--enable-automation'].join(','), 'open', 'about:blank'], { env: discoveryEnv });
     if (!discovery.ok) throw new Error(`[dev-targets] QA browser launch failed: ${discovery.err || discovery.error?.message || discovery.exitCode}`);
-    if (lifetimeAbort.signal.aborted) return;
+    if (signal.aborted) return;
     let executable;
-    try { executable = await readQaBrowserExecutable(profile, lifetimeAbort.signal); }
-    catch (error) { if (lifetimeAbort.signal.aborted) return; throw error; }
+    try { executable = await readQaBrowserExecutable(profile, signal); }
+    catch (error) { if (signal.aborted) return; throw error; }
     const discoveryClose = await capture('agent-browser', ['--session', discoverySession, 'close'], { env: discoveryEnv });
     if (!discoveryClose.ok) throw new Error(`[dev-targets] QA browser executable discovery cleanup failed: ${discoveryClose.err || discoveryClose.exitCode}`);
     openedSession = null;
-    if (lifetimeAbort.signal.aborted) return;
+    if (signal.aborted) return;
     const wrapper = join(profile, 'chromium-desktop');
     const quote = value => `'${value.replace(/'/g, `'"'"'`)}'`;
     // Keep file paths (including commas) out of agent-browser's --args parser.
@@ -243,22 +295,21 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
       ...(audioPath ? [`--use-file-for-fake-audio-capture=${audioPath}`] : []),
     ];
     await writeFile(wrapper, `#!/bin/sh\nexec ${quote(executable)} "$@" ${executableArgs.map(quote).join(' ')}\n`, { mode: 0o700 });
-    if (lifetimeAbort.signal.aborted) return;
+    if (signal.aborted) return;
     openedSession = session;
-    const launch = await capture('agent-browser', ['--session', session, '--profile', profile, ...(gpu ? ['--headed'] : []),
+    const launch = await capture('agent-browser', ['--session', session, '--profile', profile, ...headedArgs,
+      ...(extensionPath ? ['--extension', extensionPath] : []),
       '--executable-path', wrapper, '--args', launchArgs.join(','), 'open', 'about:blank'], { env: browserEnv });
     if (!launch.ok) throw new Error(`[dev-targets] QA browser launch failed: ${launch.err || launch.error?.message || launch.exitCode}`);
+    if (signal.aborted) return;
     const { port, debuggerPath } = await readQaBrowserEndpoint(profile);
+    if (signal.aborted) return;
     writeReady({ port, debuggerPath, profile, session, pid: process.pid, proxyPort });
     await closed;
   } catch (error) {
     failure = error;
     throw error;
   } finally {
-    clearInterval(lifetime);
-    control.close();
-    input.off('end', close);
-    input.pause();
     try {
       await cleanupQaBrowserProfile({ session: openedSession, profile, env: browserEnv }, { capture });
     } catch (error) {
@@ -266,14 +317,12 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
       // Preserve the originating launch/readiness error and retain the cleanup
       // diagnostic without replacing what the caller needs to act on.
       if (failure instanceof Error) failure.cause ??= error;
-    } finally {
-      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) signalSource.off(signal, close);
     }
   }
 }
 
-export async function stopStackQaBrowsers({ stackName, baseDir, sourceDir, env }, { capture = runCaptureResult } = {}) {
-  const local = await stopQaBrowsers({ stackName, envPath: resolveExplicitStackEnvFilePath(env) });
+export async function stopStackQaBrowsers({ stackName, baseDir, sourceDir, env, ownerStartedAt }, { capture = runCaptureResult } = {}) {
+  const local = await stopQaBrowsers({ stackName, envPath: resolveExplicitStackEnvFilePath(env), ownerStartedAt });
   if (env.HAPPIER_STACK_NO_DEV_TARGETS === '1') return { local, remote: [], warnings: [] };
   const loaded = await loadControlledRuntimeConfig({ stackName, sourceDir, initializeQaDaemonPlacement: false, env });
   // Browser placement is independent of service pins; a stopped Stack may
@@ -285,7 +334,7 @@ export async function stopStackQaBrowsers({ stackName, baseDir, sourceDir, env }
     try {
       result = await captureQaBrowserSsh(buildSshWorkerArgs(target, { tty: false,
         sshArgs: sshConfig ? ['-F', sshConfig] : [],
-        remoteCommand: buildRemoteQaBrowserStopCommand(target, { stackName }),
+        remoteCommand: buildRemoteQaBrowserStopCommand(target, { stackName, ownerStartedAt }),
       }), { env, capture });
     } catch (error) {
       return { warning: { code: `browser_cleanup_unreachable:${target.name}`, target: target.name, retryable: true,
@@ -335,7 +384,7 @@ export async function runQaBrowserSession(input, boundaries = {}) {
   }
 }
 
-async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionName, url, extraUrls = [], workerLoopbackUrl, trustCertPath, fakeAudio = false, gpu = false,
+async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionName, url, extraUrls = [], workerLoopbackUrl, trustCertPath, fakeAudio = false, gpu = false, extensionPath,
   env = process.env, onReady,
 }, { signalSource = process, capture = runCaptureResult, spawnProcess = spawnProc,
   stopProcess = child => killProcessTree(child, 'SIGINT', { graceMs: 2_000 }),
@@ -343,6 +392,9 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
 } = {}) {
   requireSessionName(sessionName);
   if (!target || target.platform !== 'posix') throw new Error('[dev-targets] QA browser requires a selected remote POSIX host');
+  const localStack = resolveStackEnvPath(stackName, env);
+  const owner = await readStackRuntimeStateFile(join(localStack.baseDir, 'stack.runtime.json'));
+  const ownerStartedAt = normalizeStackRuntimeOwnerStartedAt(owner?.startedAt);
   url = resolveQaBrowserUrl(url, extraUrls);
   const localOrigin = workerLoopbackOrigin(workerLoopbackUrl);
   if (localOrigin) {
@@ -368,11 +420,14 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
   }
   const sshConfigFile = resolveDevTargetSshConfigFile(target, { stackBaseDir, env });
   const sshArgs = sshConfigFile ? ['-F', sshConfigFile] : [];
-  const probe = await captureQaBrowserSsh(buildSshWorkerArgs(target, { remoteCommand: 'true', tty: false,
-    sshArgs }), { env, capture });
-  if (!probe.ok) {
-    const code = resolveDevTargetSshDiagnostic(probe);
-    throw Object.assign(new Error(`[dev-targets] QA browser host ${target.name} is unavailable (${code}); controller-local browser fallback is disabled`), { code });
+  const sharedLoopback = await observeSharedLoopback({ target, sshArgs, env }, ({ args }) => captureQaBrowserSsh(args, { env, capture }));
+  if (!sharedLoopback) {
+    const probe = await captureQaBrowserSsh(buildSshWorkerArgs(target, { remoteCommand: 'true', tty: false,
+      sshArgs }), { env, capture });
+    if (!probe.ok) {
+      const code = resolveDevTargetSshDiagnostic(probe);
+      throw Object.assign(new Error(`[dev-targets] QA browser host ${target.name} is unavailable (${code}); controller-local browser fallback is disabled`), { code });
+    }
   }
   const signalBus = new EventEmitter();
   const abort = new AbortController();
@@ -404,6 +459,8 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
   const paths = resolveRemoteStackStatePaths(target, { stackName, runtimeMode: 'controlled' });
   const workerEnv = { HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_ENV_FILE: paths.stackEnvPath,
     HAPPIER_STACK_PROCESS_KIND: 'browser',
+    ...(ownerStartedAt ? { [QA_BROWSER_OWNER_STARTED_AT]: ownerStartedAt } : {}),
+    ...(extensionPath !== undefined ? { HAPPIER_STACK_QA_BROWSER_EXTENSION_PATH: extensionPath } : {}),
     ...(localOrigin ? { HAPPIER_STACK_QA_BROWSER_WORKER_LOOPBACK_URL: localOrigin } : {}) };
   const onLine = ({ line }) => {
     if (!line.startsWith(READY_MARKER)) { process.stderr.write(`${line}\n`); return; }
@@ -412,18 +469,18 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
       const ready = JSON.parse(line.slice(READY_MARKER.length));
       if (!Number.isInteger(ready.port) || ready.port < 1 || ready.port > 65535
         || !/^\/devtools\/browser\/[a-zA-Z0-9-]+$/.test(ready.debuggerPath)) throw new Error('[dev-targets] malformed browser readiness');
-      const localPort = await unusedPort();
+      const localPort = sharedLoopback ? ready.port : await unusedPort();
       // This forward belongs to the lane browser, like its remote worker.
       // Inherited producer Stack markers must not make a Stack infra sweep
       // terminate an independently controlled QA browser session.
-      const forwardArgs = buildSshForwardArgs(target, {
+      const forwardArgs = sharedLoopback ? null : buildSshForwardArgs(target, {
         sshArgs,
         forwards: [{ direction: 'reverse-dynamic', listenHost: '127.0.0.1', listenPort: ready.proxyPort },
           { direction: 'local', listenPort: localPort, targetPort: ready.port }],
       });
-      const forwardEnv = { ...env, HAPPIER_STACK_STACK: stackName,
-        HAPPIER_STACK_ENV_FILE: resolveStackEnvPath(stackName, env).envPath,
-        HAPPIER_STACK_PROCESS_KIND: 'browser' };
+      const forwardEnv = forwardArgs && { ...env, HAPPIER_STACK_STACK: stackName,
+        HAPPIER_STACK_ENV_FILE: localStack.envPath,
+        HAPPIER_STACK_PROCESS_KIND: 'browser', [QA_BROWSER_OWNER_STARTED_AT]: ownerStartedAt ?? undefined };
       const signal = abort.signal;
       let retryAttempt = 0;
       while (!workerFinished && !cancelled) {
@@ -436,13 +493,13 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
         let stderrTail = '';
         let phase = 'cdp-discovery';
         let forwardFailureRecord;
-        tunnel = spawnProcess(`browser-forward:${sessionName}`, 'ssh', forwardArgs, forwardEnv,
+        const forward = forwardArgs && spawnProcess(`browser-forward:${sessionName}`, 'ssh', forwardArgs, forwardEnv,
           { silent: true, persistOutput: false, onLine: ({ stream, line }) => {
             if (stream !== 'stderr') return;
             diagnosticReason = classifyDevTargetSshDiagnostic(line) ?? diagnosticReason;
             stderrTail = appendBoundedTail(stderrTail, `[${new Date().toISOString()}] ${redactFailureDiagnostic(line, env)}\n`);
           } });
-        const forward = tunnel;
+        tunnel = forward;
         const forwardFailure = result => {
           const code = resolveDevTargetSshDiagnostic({ ...result, diagnosticReason }) ?? 'ssh-connection-failed';
           if (!forwardFailureRecord) {
@@ -473,7 +530,7 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
                 try {
                   const response = await fetchImpl(`http://127.0.0.1:${localPort}/json/version`, { signal: readinessSignal });
                   if (response.ok && (await response.json()).webSocketDebuggerUrl) break;
-                } catch { /* Forward establishment is observed before declaring readiness. */ }
+                } catch { /* Wait for the CDP listener before declaring readiness. */ }
                 await timers.setTimeout(100, undefined, { signal: readinessSignal });
               }
               if (!readiness) {
@@ -483,10 +540,10 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
               }
             })(),
             ...admissionTimeout,
-            forward.completion.then(result => {
+            ...(forward ? [forward.completion.then(result => {
               readinessExit = result;
               throw forwardFailure(result);
-            }),
+            })] : []),
           ]);
         } catch (error) {
           if (workerFinished || cancelled) break;
@@ -513,13 +570,14 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
             url };
           onReady(readiness);
         }
+        if (!forward) return;
         retryAttempt = 0;
         // The worker/cancellation owns the lifetime. Do not wait for a live
         // forward to exit before finally can close it.
         const ended = await new Promise((resolve, reject) => {
           const onAbort = () => { signal.removeEventListener('abort', onAbort); resolve(null); };
           signal.addEventListener('abort', onAbort, { once: true });
-          void tunnel.completion.then(result => {
+          void forward.completion.then(result => {
             signal.removeEventListener('abort', onAbort); resolve(result);
           }, error => {
             signal.removeEventListener('abort', onAbort); reject(error);
@@ -538,7 +596,7 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
     // Remote SSH workers do not inherit the controller's NODE_OPTIONS.
     // Select the same authored Stack runtime before linking the worker graph.
     const args = ['--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
-      './apps/stack/scripts/utils/dev_targets/qa_browser.mjs', '--worker', sessionName, 'remote'];
+      './apps/stack/scripts/utils/dev_targets/qa_browser.mjs', '--worker', sessionName, sharedLoopback ? 'direct' : 'remote'];
     if (trustSpki || fakeAudio || gpu) args.push(trustSpki);
     if (fakeAudio || gpu) args.push(fakeAudio ? (audioBytes ? 'file' : 'device') : '');
     if (gpu) args.push('gpu');
@@ -582,10 +640,10 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
     if (result.code !== 0) throw new Error(`[dev-targets] remote QA browser worker failed (${result.code ?? result.signal})`);
     await readyTask;
     if (failure) throw failure;
-    if (!cancelled && !readiness) throw new Error('[dev-targets] QA browser exited before CDP readiness');
     if (!cancelled) {
-      throw Object.assign(new Error('[dev-targets] remote QA browser worker exited unexpectedly (0); browser session ended; acquire a new browser'),
-        { code: 'qa-browser-worker-exited' });
+      const reason = readiness ? 'remote QA browser worker exited unexpectedly (0)' : 'QA browser exited before CDP readiness';
+      throw Object.assign(new Error(`[dev-targets] ${reason} stack=${stackName} target=${target.name} session=${sessionName}; browser session ended; acquire a new browser`),
+        { code: 'qa-browser-worker-exited', stackName, target: target.name, sessionName });
     }
   } finally {
     lifecycleFinished = true;
@@ -596,7 +654,8 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--worker') {
-  await runQaBrowserWorker({ sessionName: process.argv[3], proxy: process.argv[4] === 'remote', trustSpki: process.argv[5], fakeAudio: process.argv[6], gpu: process.argv[7] === 'gpu' });
+  await runQaBrowserWorker({ sessionName: process.argv[3], proxy: process.argv[4] === 'remote', trustSpki: process.argv[5], fakeAudio: process.argv[6], gpu: process.argv[7] === 'gpu' },
+    { admit: runHostAdmittedTask });
 }
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--cleanup') {
   requireSessionName(process.argv[3]);

@@ -1,14 +1,19 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { ActionSettingsActionId } from '@happier-dev/protocol/actions/actionSettings';
+import type { ActionSettingsActionId, ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
-import { ActionPicker } from '@/components/settings/actions/picker/ActionPicker';
+import { ActionPicker, ActionPickerFact } from '@/components/settings/actions/picker/ActionPicker';
+import { showNewApprovalProfile } from '@/components/settings/actions/profile/NewApprovalProfileModal';
+import { useActionPolicyWriter } from '@/components/settings/actions/useActionPolicyWriter';
 import type { ActionPickerSelection } from '@/components/settings/actions/picker/actionPickerSelection';
-import { resolveActionSettingsTargetControlState } from '@/components/settings/actions/resolveActionSettingsControlState';
+import { contributionTargetSource } from '@/components/settings/actions/buildActionSettingsEntries';
+import { listActionSettingsTargetDefinitions, type ActionSettingsTargetDefinition } from '@/components/settings/actions/actionSettingsTargetDefinitions';
+import { resolveAccountAnswer } from '@/components/settings/actions/resolveActionSettingsEntryStatusSummary';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -23,47 +28,55 @@ import { StepTransitionFrame } from '@/components/ui/motion';
 import { SelectionListBackChip } from '@/components/ui/selectionList/SelectionListBackChip';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useAllSessions, useAutomations, useActiveMachineFacts, useSessionRowFacts } from '@/sync/store/hooks';
+import { useAutomations, useActiveMachineFacts } from '@/sync/store/hooks';
 import { formatAutomationTriggerLabel } from '@/components/automations/list/automationListFormatting';
 import { useAutomationDefinitionPagination } from '@/components/automations/list/useAutomationDefinitionPagination';
 import { t, usePreferredLanguage } from '@/text';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLine';
-import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useSetting, useSettingsSelector } from '@/sync/domains/state/storage';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
-import type { Session } from '@/sync/domains/state/storageTypes';
-import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 
 import {
     addApiTokenGrantOrigin,
     apiTokenGrantModelKey,
+    API_TOKEN_LIMITED_GRANT_START_V1,
     apiTokenGrantOffersAutomations,
     readApiTokenGrantOriginInput,
+    readApiTokenGrantSelection,
     reconcileApiTokenGrantDeployApproval,
     removeApiTokenGrantOrigin,
     resolveApiTokenGrantDraftIssues,
-    setApiTokenGrantAllActions,
     setApiTokenGrantAllTargets,
     setApiTokenGrantAnyAutomation,
     setApiTokenGrantAnyModel,
     setApiTokenGrantApprove,
     setApiTokenGrantDeployApproval,
+    setApiTokenGrantProfile,
+    setApiTokenGrantSelection,
     toggleApiTokenGrantAutomation,
     toggleApiTokenGrantModel,
     toggleApiTokenGrantTarget,
 } from './apiTokenGrantDraft';
-import { buildApiTokenGrantModelOptions, readApiTokenGrantActionCatalog } from './apiTokenGrantCatalog';
+import { ApiTokenGrantActionsChooser, type ApiTokenGrantProfileSource } from './ApiTokenGrantActionsChooser';
+import { ActionPickerAccountAnswers } from '@/components/settings/actions/picker/ActionPickerAccountAnswers';
+import { useActionSettingsContributions } from '@/components/settings/actions/useActionSettingsContributions';
+import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
+import { buildApiTokenGrantActionCatalog, buildApiTokenGrantModelOptions, readApiTokenGrantActionCatalog, readApiTokenGrantSelectedActions } from './apiTokenGrantCatalog';
 import {
     useApiTokenGrantEnvironmentName,
     useApiTokenGrantModelAgents,
     useApiTokenGrantModelMachine,
     useApiTokenGrantNativeModels,
     useApiTokenGrantNames,
+    useApiTokenGrantProfileLabel,
+    useApiTokenGrantProfileName,
     useApiTokenGrantProviderModelGroups,
     type ApiTokenGrantModelAgent,
+    useApiTokenSessionFacts,
 } from './useApiTokenGrantCatalogs';
 import { formatApiTokenAccessSummary, buildApiTokenAccessSummaryParts } from '../apiTokenSettingsPresentation';
 
@@ -75,7 +88,11 @@ import { formatApiTokenAccessSummary, buildApiTokenAccessSummaryParts } from '..
  * through untouched.
  */
 
-export type ApiTokenGrantPicker = 'actions' | 'automations' | 'targets' | 'models';
+/** `actions` chooses where the Actions come from; `actionList` picks them for this key alone. */
+export type ApiTokenGrantPicker = 'actions' | 'actionList' | 'automations' | 'targets' | 'models';
+
+/** A key calls through the API; an assistant's connection through MCP. */
+export type ApiTokenGrantAudience = 'api' | 'mcp';
 
 export type ApiTokenGrantEditorProps = Readonly<{
     value: ApiTokenGrantV1;
@@ -129,10 +146,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         flex: 1,
         minHeight: 0,
     },
-    accountResult: {
-        color: theme.colors.text.secondary,
-        ...Typography.variant('meta'),
-    },
 }));
 
 /** The open grant picker of one container; its footer reads it to show the picker's Done. */
@@ -149,13 +162,14 @@ export function ApiTokenGrantPickerDone(props: Readonly<{ onPress: () => void }>
 
 /** Whether the open picker scrolls itself: its container then gives it the body's height instead of scrolling around it. */
 export function doesApiTokenGrantPickerFill(picker: ApiTokenGrantPicker | null, grant: ApiTokenGrantV1): boolean {
-    return picker === 'actions' && grant.actions !== null;
+    return picker === 'actionList' && grant.actions !== null;
 }
 
 export const ApiTokenGrantEditor = React.memo(function ApiTokenGrantEditor(props: ApiTokenGrantEditorProps) {
     const { picker, onPickerChange } = props;
     const styles = stylesheet;
-    const close = React.useCallback(() => onPickerChange(null), [onPickerChange]);
+    // The list was opened from the choice, so Back returns there; Done closes both.
+    const close = React.useCallback(() => onPickerChange(picker === 'actionList' ? 'actions' : null), [onPickerChange, picker]);
     const testID = props.testID ?? 'api-token-grant-editor';
     const fills = doesApiTokenGrantPickerFill(picker, props.value);
     // Every edit passes the one coherence step: an edit that widens a token past the exact
@@ -194,10 +208,7 @@ export const ApiTokenGrantEditor = React.memo(function ApiTokenGrantEditor(props
                     <View style={styles.pickerHead}>
                         <SelectionListBackChip label={t('settingsApiTokens.grant.back')} onPress={close} testID={`${testID}-back`} />
                     </View>
-                    {picker === 'actions' ? <ApiTokenGrantActionsPicker value={props.value} onChange={onChange} disabled={props.disabled} /> : null}
-                    {picker === 'automations' ? <ApiTokenGrantAutomationsPicker value={props.value} onChange={onChange} disabled={props.disabled} /> : null}
-                    {picker === 'targets' ? <ApiTokenGrantTargetsPicker value={props.value} onChange={onChange} disabled={props.disabled} /> : null}
-                    {picker === 'models' ? <ApiTokenGrantModelsPicker value={props.value} onChange={onChange} disabled={props.disabled} /> : null}
+                    <ApiTokenGrantPickerBody picker={picker} onPickerChange={onPickerChange} value={props.value} onChange={onChange} disabled={props.disabled} />
                 </View>
             )}
         </StepTransitionFrame>
@@ -210,20 +221,61 @@ type GrantPartProps = Readonly<{
     disabled?: boolean;
 }>;
 
+/** The open picker's own content, for a container that draws its own head and way back (this editor, the consent sheet). */
+export function ApiTokenGrantPickerBody(props: GrantPartProps & Readonly<{
+    picker: ApiTokenGrantPicker;
+    onPickerChange: (picker: ApiTokenGrantPicker) => void;
+    /** Back to the choice from the Action list, keeping its changes; opens the choice by default. */
+    onReturnToChoice?: () => void;
+    /** Which saved profiles can decide here, when the container has asked the Home; the person's own otherwise. */
+    profiles?: ApiTokenGrantProfileSource;
+    /** How this credential calls: whose Account answer a row is compared with. */
+    audience?: ApiTokenGrantAudience;
+}>) {
+    const { disabled, onChange, picker, value } = props;
+    if (picker === 'actions') {
+        return <ApiTokenGrantActionsChooser value={value} onChange={onChange} disabled={disabled} profiles={props.profiles}
+            onOpenList={() => props.onPickerChange('actionList')} />;
+    }
+    if (picker === 'actionList') return <ApiTokenGrantActionsPicker value={value} onChange={onChange} disabled={disabled} audience={props.audience ?? 'api'}
+            onSavedAsProfile={props.onReturnToChoice ?? (() => props.onPickerChange('actions'))} />;
+    if (picker === 'automations') return <ApiTokenGrantAutomationsPicker value={value} onChange={onChange} disabled={disabled} />;
+    if (picker === 'targets') return <ApiTokenGrantTargetsPicker value={value} onChange={onChange} disabled={disabled} />;
+    return <ApiTokenGrantModelsPicker value={value} onChange={onChange} disabled={disabled} />;
+}
+
 /** Actions, reach and models as value summaries, then the Approve switch and, for a deployment token, its Deploys choice. */
 const ApiTokenGrantAccessSection = React.memo(function ApiTokenGrantAccessSection(props: GrantPartProps & Readonly<{
     onOpenPicker: (picker: ApiTokenGrantPicker) => void;
     /** Automatic deploys were just turned off by an edit that widened this token. */
     automaticCleared: boolean;
 }>) {
+    return (
+        <ItemGroup title={t('settingsApiTokens.grant.accessTitle')}>
+            <ApiTokenGrantAccessRows value={props.value} disabled={props.disabled} onOpenPicker={props.onOpenPicker} />
+            <ApiTokenGrantApproveRow value={props.value} onChange={props.onChange} disabled={props.disabled} />
+            {props.automaticCleared || isApiTokenDeploymentGrantV1(props.value) ? (
+                <ApiTokenGrantDeployApprovalRow value={props.value} onChange={props.onChange} disabled={props.disabled} />
+            ) : null}
+        </ItemGroup>
+    );
+});
+
+/** The grant's limits as rows that open their pickers: Actions, Automations where it can run them, Sessions and machines, models. */
+export const ApiTokenGrantAccessRows = React.memo(function ApiTokenGrantAccessRows(props: Readonly<{
+    value: ApiTokenGrantV1;
+    disabled?: boolean;
+    onOpenPicker: (picker: ApiTokenGrantPicker) => void;
+}>) {
     const offersAutomations = apiTokenGrantOffersAutomations(props.value);
     const names = useApiTokenGrantNames(offersAutomations && Boolean(props.value.automationIds?.length));
     const environmentIds = props.value.targets?.environments ?? [];
     const environment = useApiTokenGrantEnvironmentName(environmentIds.length === 1 ? environmentIds[0]! : null);
     const issues = resolveApiTokenGrantDraftIssues(props.value);
-    const { actions, approvalProfile, targets, models } = props.value;
-    const actionsSummary = approvalProfile
-        ? t('settingsApiTokens.detail.readOnlyActions')
+    const { actions, models } = props.value;
+    const profile = useApiTokenGrantProfileLabel(props.value);
+    const actionsSummary = profile !== null
+        ? profile
         : actions === null
         ? t('settingsApiTokens.grant.actions.all')
         : issues.includes('actions_required')
@@ -232,17 +284,7 @@ const ApiTokenGrantAccessSection = React.memo(function ApiTokenGrantAccessSectio
                 ...actions.families.map((family) => names.familyName(family) ?? family),
                 ...actions.ids.map((id) => names.actionName(id) ?? id),
             ]);
-    const targetsSummary = targets === null
-        ? t('settingsApiTokens.grant.targets.all')
-        : issues.includes('targets_required')
-            ? t('settingsApiTokens.grant.targets.none')
-            : [
-                targets.sessions.length > 0 ? t('settingsApiTokens.summary.sessions', { count: targets.sessions.length }) : null,
-                targets.machines.length > 0 ? t('settingsApiTokens.summary.computers', { count: targets.machines.length }) : null,
-                environmentIds.length > 0
-                    ? environment.name ?? t('settingsApiTokens.summary.environments', { count: environmentIds.length })
-                    : null,
-            ].filter(Boolean).join(' · ');
+    const targetsSummary = summarizeApiTokenGrantTargets(props.value, environment.name);
     const automationIds = props.value.automationIds ?? null;
     const automationsSummary = automationIds === null
         ? t('settingsApiTokens.grant.automations.any')
@@ -256,7 +298,7 @@ const ApiTokenGrantAccessSection = React.memo(function ApiTokenGrantAccessSectio
             : summarizeNames(models.map((ref) => names.modelName(ref) ?? ref.modelId));
 
     return (
-        <ItemGroup title={t('settingsApiTokens.grant.accessTitle')}>
+        <>
             <Item
                 testID="api-token-grant-actions"
                 title={t('settingsApiTokens.grant.actions.title')}
@@ -288,11 +330,7 @@ const ApiTokenGrantAccessSection = React.memo(function ApiTokenGrantAccessSectio
                 onPress={() => props.onOpenPicker('models')}
                 disabled={props.disabled}
             />
-            <ApiTokenGrantApproveRow value={props.value} onChange={props.onChange} disabled={props.disabled} />
-            {props.automaticCleared || isApiTokenDeploymentGrantV1(props.value) ? (
-                <ApiTokenGrantDeployApprovalRow value={props.value} onChange={props.onChange} disabled={props.disabled} />
-            ) : null}
-        </ItemGroup>
+        </>
     );
 });
 
@@ -332,6 +370,19 @@ export function ApiTokenGrantDeployApprovalRow(props: GrantPartProps) {
     );
 }
 
+/** The reach a grant names, as its value row reads it; Settings → Embeds shows the same line. */
+export function summarizeApiTokenGrantTargets(grant: ApiTokenGrantV1, environmentName: string | null): string {
+    const { targets } = grant;
+    if (targets === null) return t('settingsApiTokens.grant.targets.all');
+    if (resolveApiTokenGrantDraftIssues(grant).includes('targets_required')) return t('settingsApiTokens.grant.targets.none');
+    const environments = targets.environments?.length ?? 0;
+    return [
+        targets.sessions.length > 0 ? t('settingsApiTokens.summary.sessions', { count: targets.sessions.length }) : null,
+        targets.machines.length > 0 ? t('settingsApiTokens.summary.computers', { count: targets.machines.length }) : null,
+        environments > 0 ? environmentName ?? t('settingsApiTokens.summary.environments', { count: environments }) : null,
+    ].filter(Boolean).join(' · ');
+}
+
 function summarizeNames(names: readonly string[]): string {
     if (names.length <= 2) return names.join(', ');
     return t('settingsApiTokens.summary.namesAndMore', { names: names.slice(0, 2).join(', '), count: names.length - 2 });
@@ -341,6 +392,8 @@ function summarizeNames(names: readonly string[]): string {
 export const ApiTokenGrantApproveRow = React.memo(function ApiTokenGrantApproveRow(props: GrantPartProps & Readonly<{
     /** The consequence while approving is on, in the words of the surface that owns the token (an embed). */
     onDescription?: string;
+    /** `false` when the host restates the choice in its own announced line (the consent sheet's summary). */
+    announceChange?: boolean;
 }>) {
     return (
         <Item
@@ -348,8 +401,8 @@ export const ApiTokenGrantApproveRow = React.memo(function ApiTokenGrantApproveR
             title={t('settingsApiTokens.grant.approve.title')}
             subtitle={props.value.approve ? props.onDescription ?? t('settingsApiTokens.grant.approve.on') : t('settingsApiTokens.grant.approve.off')}
             subtitleLines={0}
-            // The consequence changes with the switch; a screen reader hears it.
-            accessibilityLiveRegion="polite"
+            // The consequence changes with the switch; a screen reader hears it once, here or in the host's own line.
+            accessibilityLiveRegion={props.announceChange === false ? undefined : 'polite'}
             rightElement={(
                 <Switch
                     testID="api-token-grant-approve-switch"
@@ -459,10 +512,11 @@ export const ApiTokenGrantWebsitesSection = React.memo(function ApiTokenGrantWeb
 function ApiTokenGrantReview(props: Readonly<{ value: ApiTokenGrantV1; label: string; expiresAt: string | null }>) {
     const styles = stylesheet;
     const names = useApiTokenGrantNames(props.value.automationIds?.length === 1);
+    const approvalProfileName = useApiTokenGrantProfileName(props.value);
     const summary = formatApiTokenAccessSummary(buildApiTokenAccessSummaryParts({
         token: { grant: props.value, expiresAt: props.expiresAt, hasEncryptionAccess: false },
         nowMs: Date.now(),
-        names,
+        names: { ...names, approvalProfileName },
     }));
     const label = props.label.trim() || t('settingsApiTokens.grant.reviewUnnamed');
     return (
@@ -512,8 +566,7 @@ const ScopeChoice = React.memo(function ScopeChoice(props: Readonly<{
     allTitle: string;
     onlyTitle: string;
     onlySubtitle: string | null;
-    all: boolean | null;
-    currentTitle?: string;
+    all: boolean;
     disabled?: boolean;
     onChange: (all: boolean) => void;
 }>) {
@@ -521,17 +574,13 @@ const ScopeChoice = React.memo(function ScopeChoice(props: Readonly<{
     const selectedMark = <Icon name="check" size={16} color={theme.colors.text.primary} />;
     return (
         <ItemGroup accessibilityRole="radiogroup" accessibilityLabel={props.onlyTitle}>
-            {props.currentTitle ? (
-                <Item title={props.currentTitle} accessibilityRole="radio" webRole="radio" selected
-                    rightElement={selectedMark} showChevron={false} mode="info" />
-            ) : null}
             <Item
                 testID={`${props.testIDPrefix}-all`}
                 title={props.allTitle}
                 accessibilityRole="radio"
                 webRole="radio"
-                selected={props.all === true}
-                rightElement={props.all === true ? selectedMark : undefined}
+                selected={props.all}
+                rightElement={props.all ? selectedMark : undefined}
                 disabled={props.disabled}
                 onPress={() => props.onChange(true)}
                 showChevron={false}
@@ -542,8 +591,8 @@ const ScopeChoice = React.memo(function ScopeChoice(props: Readonly<{
                 subtitle={props.onlySubtitle ?? undefined}
                 accessibilityRole="radio"
                 webRole="radio"
-                selected={props.all === false}
-                rightElement={props.all === false ? selectedMark : undefined}
+                selected={!props.all}
+                rightElement={!props.all ? selectedMark : undefined}
                 disabled={props.disabled}
                 onPress={() => props.onChange(false)}
                 showChevron={false}
@@ -552,56 +601,98 @@ const ScopeChoice = React.memo(function ScopeChoice(props: Readonly<{
     );
 });
 
-/** Every action, or only the ones chosen in the shared picker. It fills the height its container gives it. */
-const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicker(props: GrantPartProps) {
-    const { value, onChange } = props;
-    const { actions } = value;
-    usePreferredLanguage(actions !== null);
-    const setAllActions = useEventCallback((all: boolean) => onChange(setApiTokenGrantAllActions(value, all)));
-    const setActions = useEventCallback((next: ActionPickerSelection) => {
-        onChange({ ...value, actions: { families: [...next.families], ids: [...next.ids] } });
-    });
+/** The Actions picked for this key alone, each Allowed or Ask first. It fills the height its container gives it. */
+const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicker(props: GrantPartProps & Readonly<{
+    audience: ApiTokenGrantAudience;
+    /** The selection became a profile this credential now uses: the choice shows it. */
+    onSavedAsProfile: () => void;
+}>) {
+    const { audience, value, onChange } = props;
+    const { contributedActions, pluginTitles, selection: machines, renderPluginMark } = useActionSettingsContributions();
+    const language = usePreferredLanguage();
+    const catalog = React.useMemo(() => contributedActions.length === 0 ? readApiTokenGrantActionCatalog(audience)
+        : buildApiTokenGrantActionCatalog(contributedActions, pluginTitles, audience), [audience, contributedActions, language, pluginTitles]);
+    const selection = React.useMemo(() => readApiTokenGrantSelection(value), [value]);
+    const setSelection = useEventCallback((next: ActionPickerSelection) => onChange(setApiTokenGrantSelection(value, next)));
+    const write = useActionPolicyWriter();
+    const saveAsProfile = useEventCallback(() => showNewApprovalProfile({ profileRows: [], write, selection: readApiTokenGrantSelectedActions(value, catalog),
+        onCreated: (_profile, created) => {
+            onChange(setApiTokenGrantProfile(value, created));
+            props.onSavedAsProfile();
+        } }));
+    const scmRemoteConfirmPolicy = useSetting('scmRemoteConfirmPolicy');
+    const targets = React.useMemo(() => {
+        const byId = new Map<string, ActionSettingsTargetDefinition>();
+        for (const action of contributedActions) {
+            const target = listActionSettingsTargetDefinitions(contributionTargetSource(action)).find(entry => entry.id === audience);
+            if (target) byId.set(formatQualifiedPluginActionId({ pluginId: action.pluginId, localId: action.localId }), target);
+        }
+        return byId;
+    }, [audience, contributedActions]);
+    const resultOf = React.useCallback((id: string, settings: ActionsSettingsV1) => resolveAccountAnswer({
+        settings, actionId: id as ActionSettingsActionId, targetId: audience, target: targets.get(id), scmRemoteConfirmPolicy,
+    }).answer, [audience, scmRemoteConfirmPolicy, targets]);
+    // A stored Off row (from the API, the CLI or an agent) draws as Off with no choice, never as Allowed. Keyed by content,
+    // so a tick that keeps the same rows keeps every drawn row.
+    const offKey = React.useMemo(() => Object.entries(value.actionPolicy ?? {}).flatMap(([id, row]) =>
+        row.enabled === false || row.disabledSurfaces?.includes(audience) ? [id] : []).sort().join('\n'), [audience, value.actionPolicy]);
+    const off = React.useMemo(() => new Set(offKey ? offKey.split('\n') : []), [offKey]);
+    const resolveMode = React.useCallback((id: string) => off.has(id) ? undefined : 'allowed' as const, [off]);
+    const renderStatus = React.useCallback((id: string) => off.has(id) ? <KeyOffResult actionId={id} />
+        : <ApiTokenActionAccountResult actionId={id} audience={audience} target={targets.get(id)} />, [audience, off, targets]);
+    const renderAccountAnswers = React.useCallback((id: string) => <ActionPickerAccountAnswers actionId={id} contributedActions={contributedActions} />,
+        [contributedActions]);
     return (
         <>
-            <ScopeChoice
-                testIDPrefix="api-token-grant-actions-scope"
-                allTitle={t('settingsApiTokens.grant.actions.all')}
-                onlyTitle={t('settingsApiTokens.grant.onlyThese')}
-                onlySubtitle={null}
-                all={props.value.approvalProfile ? null : actions === null}
-                currentTitle={props.value.approvalProfile ? t('settingsApiTokens.detail.readOnlyActions') : undefined}
+            {/* Whose plugin Actions are listed: the Machine Settings → Actions shows too. */}
+            <MachineAdministrationTargetSelector selection={machines} testIDPrefix="api-token-grant-actions.machine" presentation="chip" />
+            <ActionPicker
+                testID="api-token-grant-actions-picker"
+                catalog={catalog}
+                value={selection}
+                onChange={setSelection}
                 disabled={props.disabled}
-                onChange={setAllActions}
+                resolveMode={resolveMode}
+                renderStatus={renderStatus}
+                resultOf={resultOf}
+                renderAccountAnswers={renderAccountAnswers}
+                renderCategoryMark={renderPluginMark}
             />
-            {actions ? (
-                <ActionPicker
-                    testID="api-token-grant-actions-picker"
-                    catalog={readApiTokenGrantActionCatalog()}
-                    value={actions}
-                    onChange={setActions}
-                    disabled={props.disabled}
-                    renderResult={renderAccountResult}
-                />
-            ) : null}
+            {selection.families.length + selection.ids.length > 0 ? <SaveAsProfileRow disabled={props.disabled} onPress={saveAsProfile} /> : null}
         </>
     );
 });
 
-const renderAccountResult = (id: string) => <ApiTokenActionAccountResult actionId={id} />;
+/** Under the list whatever it shows, and never redrawn by a selection. One line: the sheet it opens says what a profile is for. */
+const SaveAsProfileRow = React.memo(function SaveAsProfileRow(props: Readonly<{ disabled?: boolean; onPress: () => void }>) {
+    return <Item testID="api-token-grant-save-as-profile" title={t('approvalProfilePage.saveAsTitle')}
+        icon={<Icon name="list-checks" />} disabled={props.disabled} onPress={props.onPress} />;
+});
 
-/** The Account's own answer where it is tighter than the token's: a token never widens it. Allowed says nothing. */
-function ApiTokenActionAccountResult(props: Readonly<{ actionId: string }>) {
-    const settings = useSetting('actionsSettingsV1');
-    const state = resolveActionSettingsTargetControlState({ settings, actionId: props.actionId as ActionSettingsActionId, targetId: 'api' });
-    const off = settings.actions[props.actionId as ActionSettingsActionId]?.enabled === false || state.value === 'off';
-    const asks = state.kind === 'approval'
-        && (state.value === 'ask_first' || state.value === 'default' && state.approvalRequiredByPolicy);
-    if (!off && !asks) return null;
-    return (
-        <Text testID={`api-token-grant-action-result:${props.actionId}`} style={stylesheet.accountResult}>
-            {t(off ? 'actionPicker.accountOff' : 'actionPicker.accountAsks')}
-        </Text>
+/** The Account's tighter answer for one mounted row; a row the key itself has off says only that, reading nothing. */
+const ApiTokenActionAccountResult = React.memo(function ApiTokenActionAccountResult(props: Readonly<{
+    actionId: string;
+    audience: ApiTokenGrantAudience;
+    target?: ActionSettingsTargetDefinition;
+}>) {
+    usePreferredLanguage();
+    const answer = useSettingsSelector(
+        ({ actionsSettingsV1: settings, scmRemoteConfirmPolicy }) => resolveAccountAnswer({
+            settings, actionId: props.actionId as ActionSettingsActionId, targetId: props.audience, target: props.target, scmRemoteConfirmPolicy,
+        }).answer,
+        ['actionsSettingsV1', 'scmRemoteConfirmPolicy'],
+        'apiTokenActionAccountResult',
     );
+    if (answer === 'allowed') return null;
+    return (
+        <ActionPickerFact testID={`api-token-grant-action-result:${props.actionId}`}>
+            {t(answer === 'off' ? 'actionPicker.accountOff' : 'actionPicker.accountAsks')}
+        </ActionPickerFact>
+    );
+});
+
+function KeyOffResult(props: Readonly<{ actionId: string }>) {
+    return <ActionPickerFact testID={`api-token-grant-action-result:${props.actionId}`}>{t('settingsActions.modes.off')}</ActionPickerFact>;
 }
 
 /**
@@ -612,7 +703,10 @@ function ApiTokenActionAccountResult(props: Readonly<{ actionId: string }>) {
 /** The same identity the Automations list shows: what starts it, then Off when it is turned off. */
 function describeGrantAutomation(automation: ReturnType<typeof useAutomations>[number], sessionNames: ReadonlyMap<string, string>): string | null {
     const triggerLabels = automation.triggers.map(trigger => formatAutomationTriggerLabel(
-        trigger, trigger.kind === 'sessionLifecycle' ? sessionNames.get(trigger.sourceSessionId) : undefined,
+        trigger,
+        trigger.kind === 'sessionLifecycle' && trigger.sourceSessionId
+            ? sessionNames.get(trigger.sourceSessionId)
+            : undefined,
     ));
     const parts = [
         automation.description,
@@ -626,16 +720,15 @@ export const ApiTokenGrantAutomationsPicker = React.memo(function ApiTokenGrantA
     const automationIds = props.value.automationIds ?? null;
     const automations = useAutomations({ read: automationIds !== null });
     const scope = useActiveServerAccountScope();
-    const sourceIds = React.useMemo(() => new Set(automations.flatMap(automation => automation.triggers.flatMap(
-        trigger => trigger.kind === 'sessionLifecycle' ? [trigger.sourceSessionId] : [],
-    ))), [automations]);
-    const projectSourceName = React.useCallback((session: Session) => sourceIds.has(session.id)
-        ? [session.id, getSessionName(session)] as const : null, [sourceIds]);
-    const readsSources = automationIds !== null && sourceIds.size > 0;
-    const sourceNames = useSessionRowFacts(projectSourceName, readsSources);
+    const sourceIds = React.useMemo(() => Array.from(new Set(automations.flatMap(automation => automation.triggers.flatMap(
+        trigger => trigger.kind === 'sessionLifecycle' && trigger.sourceSessionId ? [trigger.sourceSessionId] : [],
+    )))), [automations]);
+    const readsSources = automationIds !== null && sourceIds.length > 0;
+    const sourceNames = useApiTokenSessionFacts(readsSources ? scope?.serverId : undefined, sourceIds);
     const isSessionVisible = useSessionRecordingVisibility(readsSources);
-    const sessionNames = React.useMemo(() => new Map(sourceNames.filter(([sessionId]) =>
-        isSessionVisible({ sessionId, serverId: scope?.serverId }))), [sourceNames, isSessionVisible, scope?.serverId]);
+    const sessionNames = React.useMemo(() => new Map(sourceNames.flatMap(([sessionId, name]) =>
+        isSessionVisible({ sessionId, serverId: scope?.serverId }) ? [[sessionId, name] as const] : [],
+    )), [sourceNames, isSessionVisible, scope?.serverId]);
     const pagination = useAutomationDefinitionPagination();
     const listed = React.useMemo(() => new Set(automations.map((automation) => automation.id)), [automations]);
     const unlisted = automationIds ? automationIds.filter((id) => !listed.has(id)) : [];
@@ -699,42 +792,10 @@ export const ApiTokenGrantAutomationsPicker = React.memo(function ApiTokenGrantA
 });
 
 export const ApiTokenGrantTargetsPicker = React.memo(function ApiTokenGrantTargetsPicker(props: GrantPartProps) {
-    const { theme } = useUnistyles();
-    const styles = stylesheet;
-    const machines = useActiveMachineFacts();
-    const scope = useActiveServerAccountScope();
-    const presenceNowMs = useMachinePresenceNowMs(machines);
-    useMachineReachabilityRevision(scope != null, scope ?? undefined);
-    const sessions = useAllSessions();
-    const [query, setQuery] = React.useState('');
     const targets = props.value.targets;
-    const isSessionVisible = useSessionRecordingVisibility(targets !== null);
-    const normalized = query.trim().toLowerCase();
-    // The shared machine identity: same-named computers are told apart by host or id, and each row
-    // carries the same presence line as every other machine list, so a retired one reads as offline.
-    const machineNames = React.useMemo(() => resolveMachineDisplayNames(machines), [machines]);
-    const sessionRows = React.useMemo(() => {
-        const selected = new Set(targets?.sessions);
-        return sessions.flatMap((session) => {
-            const visible = isSessionVisible({ sessionId: session.id, serverId: scope?.serverId });
-            if (!visible && !selected.has(session.id)) return [];
-            return [{
-                id: session.id,
-                title: visible ? getSessionName(session) : t('settings.session'),
-                machineName: visible && session.metadata?.machineId ? machineNames.get(session.metadata.machineId) ?? null : null,
-            }];
-        });
-    }, [isSessionVisible, machineNames, scope?.serverId, sessions, targets?.sessions]);
-    const visibleSessions = normalized.length === 0
-        ? sessionRows
-        : sessionRows.filter((row) => `${row.title} ${row.machineName ?? ''}`.toLowerCase().includes(normalized));
     // Environments are granted where a deployment is set up, not chosen from a list here; the ones this
     // grant named when the picker opened stay listed so they can be kept, removed or put back.
     const [openedEnvironments] = React.useState(() => targets?.environments ?? []);
-    const environmentIds = React.useMemo(
-        () => [...new Set([...openedEnvironments, ...(targets?.environments ?? [])])],
-        [openedEnvironments, targets?.environments],
-    );
     const chosen = targets ? targets.sessions.length + targets.machines.length + (targets.environments?.length ?? 0) : 0;
 
     return (
@@ -749,66 +810,119 @@ export const ApiTokenGrantTargetsPicker = React.memo(function ApiTokenGrantTarge
                 onChange={(all) => props.onChange(setApiTokenGrantAllTargets(props.value, all))}
             />
             {targets ? (
-                <>
-                    {environmentIds.length > 0 ? (
-                        <ItemGroup title={t('settingsApiTokens.grant.targets.environments')} description={t('settingsApiTokens.grant.targets.environmentsDescription')}>
-                            {environmentIds.map((environmentId) => (
-                                <ApiTokenGrantEnvironmentRow
-                                    key={environmentId}
-                                    environmentId={environmentId}
-                                    checked={targets.environments?.includes(environmentId) ?? false}
-                                    disabled={props.disabled}
-                                    onToggle={() => props.onChange(toggleApiTokenGrantTarget(props.value, { kind: 'environment', environmentId }))}
-                                />
-                            ))}
-                        </ItemGroup>
-                    ) : null}
-                    <ItemGroup title={t('settingsApiTokens.grant.targets.computers')} description={t('settingsApiTokens.grant.targets.computersDescription')}>
-                        {machines.length === 0 ? (
-                            <Item title={t('settingsApiTokens.grant.targets.noComputers')} mode="info" showChevron={false} />
-                        ) : machines.map((machine) => (
-                            <CheckRow
-                                key={machine.id}
-                                testID={`api-token-grant-machine:${machine.id}`}
-                                title={machineNames.get(machine.id) ?? machine.id}
-                                subtitle={describeMachinePresenceLine(machine, presenceNowMs, undefined, scope).label}
-                                icon={<Icon name="desktop" size={20} color={theme.colors.text.secondary} />}
-                                checked={targets.machines.includes(machine.id)}
-                                disabled={props.disabled}
-                                onToggle={() => props.onChange(toggleApiTokenGrantTarget(props.value, { kind: 'machine', machineId: machine.id }))}
-                            />
-                        ))}
-                    </ItemGroup>
-                    <ItemGroup title={t('settingsApiTokens.grant.targets.sessions')}>
-                        {sessionRows.length > 0 ? (
-                            <View style={{ paddingHorizontal: theme.space.s12, paddingTop: theme.space.s12 }}>
-                                <CompactSearchField
-                                    testID="api-token-grant-sessions-search"
-                                    value={query}
-                                    onChangeText={setQuery}
-                                    placeholder={t('settingsApiTokens.grant.targets.searchSessions')}
-                                    style={styles.search}
-                                />
-                            </View>
-                        ) : null}
-                        {sessionRows.length === 0 ? (
-                            <Item title={t('settingsApiTokens.grant.targets.noSessions')} mode="info" showChevron={false} />
-                        ) : visibleSessions.length === 0 ? (
-                            <Item title={t('settingsApiTokens.grant.targets.noSessionMatches', { query: query.trim() })} mode="info" showChevron={false} />
-                        ) : visibleSessions.map((row) => (
-                            <CheckRow
-                                key={row.id}
-                                testID={`api-token-grant-session:${row.id}`}
-                                title={row.title}
-                                subtitle={row.machineName}
-                                checked={targets.sessions.includes(row.id)}
-                                disabled={props.disabled}
-                                onToggle={() => props.onChange(toggleApiTokenGrantTarget(props.value, { kind: 'session', sessionId: row.id }))}
-                            />
-                        ))}
-                    </ItemGroup>
-                </>
+                <ApiTokenGrantSelectedTargets
+                    value={props.value}
+                    targets={targets}
+                    openedEnvironments={openedEnvironments}
+                    disabled={props.disabled}
+                    onChange={props.onChange}
+                />
             ) : null}
+        </>
+    );
+});
+
+/** Mounted only while restricting to specific targets, so "All" never subscribes to machines or sessions. */
+const ApiTokenGrantSelectedTargets = React.memo(function ApiTokenGrantSelectedTargets(props: Readonly<{
+    value: ApiTokenGrantV1;
+    targets: NonNullable<ApiTokenGrantV1['targets']>;
+    openedEnvironments: readonly string[];
+    disabled?: boolean;
+    onChange: GrantPartProps['onChange'];
+}>) {
+    const { theme } = useUnistyles();
+    const styles = stylesheet;
+    const { targets } = props;
+    const machines = useActiveMachineFacts();
+    const scope = useActiveServerAccountScope();
+    const presenceNowMs = useMachinePresenceNowMs(machines);
+    useMachineReachabilityRevision(scope != null, scope ?? undefined);
+    const sessionFacts = useApiTokenSessionFacts(scope?.serverId, null);
+    const [query, setQuery] = React.useState('');
+    const isSessionVisible = useSessionRecordingVisibility(true);
+    const normalized = query.trim().toLowerCase();
+    // The shared machine identity: same-named computers are told apart by host or id, and each row
+    // carries the same presence line as every other machine list, so a retired one reads as offline.
+    const machineNames = React.useMemo(() => resolveMachineDisplayNames(machines), [machines]);
+    const sessionRows = React.useMemo(() => {
+        const selected = new Set(targets.sessions);
+        return sessionFacts.flatMap(([id, name, machineId]) => {
+            const visible = isSessionVisible({ sessionId: id, serverId: scope?.serverId });
+            if (!visible && !selected.has(id)) return [];
+            return [{
+                id,
+                title: visible ? name : t('settings.session'),
+                machineName: visible && machineId ? machineNames.get(machineId) ?? null : null,
+            }];
+        });
+    }, [isSessionVisible, machineNames, scope?.serverId, sessionFacts, targets.sessions]);
+    const visibleSessions = normalized.length === 0
+        ? sessionRows
+        : sessionRows.filter((row) => `${row.title} ${row.machineName ?? ''}`.toLowerCase().includes(normalized));
+    const environmentIds = React.useMemo(
+        () => [...new Set([...props.openedEnvironments, ...(targets.environments ?? [])])],
+        [props.openedEnvironments, targets.environments],
+    );
+
+    return (
+        <>
+            {environmentIds.length > 0 ? (
+                <ItemGroup title={t('settingsApiTokens.grant.targets.environments')} description={t('settingsApiTokens.grant.targets.environmentsDescription')}>
+                    {environmentIds.map((environmentId) => (
+                        <ApiTokenGrantEnvironmentRow
+                            key={environmentId}
+                            environmentId={environmentId}
+                            checked={targets.environments?.includes(environmentId) ?? false}
+                            disabled={props.disabled}
+                            onToggle={() => props.onChange(toggleApiTokenGrantTarget(props.value, { kind: 'environment', environmentId }))}
+                        />
+                    ))}
+                </ItemGroup>
+            ) : null}
+            <ItemGroup title={t('settingsApiTokens.grant.targets.computers')} description={t('settingsApiTokens.grant.targets.computersDescription')}>
+                {machines.length === 0 ? (
+                    <Item title={t('settingsApiTokens.grant.targets.noComputers')} mode="info" showChevron={false} />
+                ) : machines.map((machine) => (
+                    <CheckRow
+                        key={machine.id}
+                        testID={`api-token-grant-machine:${machine.id}`}
+                        title={machineNames.get(machine.id) ?? machine.id}
+                        subtitle={describeMachinePresenceLine(machine, presenceNowMs, undefined, scope).label}
+                        icon={<Icon name="desktop" size={20} color={theme.colors.text.secondary} />}
+                        checked={targets.machines.includes(machine.id)}
+                        disabled={props.disabled}
+                        onToggle={() => props.onChange(toggleApiTokenGrantTarget(props.value, { kind: 'machine', machineId: machine.id }))}
+                    />
+                ))}
+            </ItemGroup>
+            <ItemGroup title={t('settingsApiTokens.grant.targets.sessions')}>
+                {sessionRows.length > 0 ? (
+                    <View style={{ paddingHorizontal: theme.space.s12, paddingTop: theme.space.s12 }}>
+                        <CompactSearchField
+                            testID="api-token-grant-sessions-search"
+                            value={query}
+                            onChangeText={setQuery}
+                            placeholder={t('settingsApiTokens.grant.targets.searchSessions')}
+                            style={styles.search}
+                        />
+                    </View>
+                ) : null}
+                {sessionRows.length === 0 ? (
+                    <Item title={t('settingsApiTokens.grant.targets.noSessions')} mode="info" showChevron={false} />
+                ) : visibleSessions.length === 0 ? (
+                    <Item title={t('settingsApiTokens.grant.targets.noSessionMatches', { query: query.trim() })} mode="info" showChevron={false} />
+                ) : visibleSessions.map((row) => (
+                    <CheckRow
+                        key={row.id}
+                        testID={`api-token-grant-session:${row.id}`}
+                        title={row.title}
+                        subtitle={row.machineName}
+                        checked={targets.sessions.includes(row.id)}
+                        disabled={props.disabled}
+                        onToggle={() => props.onChange(toggleApiTokenGrantTarget(props.value, { kind: 'session', sessionId: row.id }))}
+                    />
+                ))}
+            </ItemGroup>
         </>
     );
 });

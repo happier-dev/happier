@@ -41,6 +41,7 @@ function resolveNativeBootPathnameContext(pathname: string | null): DesktopWindo
         case '/desktop/pet-overlay':
         case '/desktop/capture':
         case '/desktop/opening':
+        case '/desktop/voice-guidance':
         case '/desktop/capture-selection': return PRESENTER;
         default: return PRIMARY;
     }

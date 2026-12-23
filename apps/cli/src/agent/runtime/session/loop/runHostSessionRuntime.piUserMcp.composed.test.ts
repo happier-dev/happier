@@ -566,7 +566,6 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
       hasPendingProviderInput: () => false,
       getPendingQueueState: () => ({ known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 0 }),
       subscribeExecutionRunActivitySnapshots: () => () => undefined,
-      setOwnerActivityDelivery: () => undefined,
       setSessionRuntimeControls: () => undefined,
       hasOwnerMetadataAuthority: () => true,
       canWriteOwnerMetadata: () => true,
@@ -947,8 +946,8 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
       expect(params.mcpServers.selected?.env).not.toHaveProperty('HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE');
       expect(JSON.stringify(params.mcpServers).includes('materialized-value')).toBe(false);
       if (usesFixtureStdio) {
-        const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
-        const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+        const { Client } = await import('@modelcontextprotocol/client');
+        const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio');
         const { createCustomMcpClientTransport } = await import('@/agent/tools/happierTools/customMcp/createCustomMcpClientTransport');
         const clientInfo = { name: 'selected-user-mcp-test', version: '1' };
         const capabilities = {};

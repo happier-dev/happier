@@ -1,0 +1,15 @@
+{
+  "plugins.machine.e2b.actions.check": "检查 E2B 访问权限",
+  "plugins.machine.e2b.actions.options": "E2B 沙盒选项",
+  "plugins.machine.e2b.actions.acquire": "创建 E2B 沙盒",
+  "plugins.machine.e2b.actions.reconcile": "恢复 E2B 沙盒",
+  "plugins.machine.e2b.actions.bootstrap": "准备 E2B 客户机",
+  "plugins.machine.e2b.actions.inspect": "检查 E2B 沙盒",
+  "plugins.machine.e2b.actions.power": "暂停或恢复 E2B 沙盒",
+  "plugins.machine.e2b.actions.destroy": "删除 E2B 沙盒",
+  "plugins.machine.e2b.actions.prepare-build": "构建 E2B 预置模板",
+  "plugins.machine.e2b.actions.prepare-inspect": "检查 E2B 预置模板",
+  "plugins.machine.e2b.actions.prepare-destroy": "删除 E2B 预置模板",
+  "plugins.machine.e2b.actions.exec": "在 E2B 客户机中执行命令",
+  "plugins.machine.e2b.actions.put-file": "写入 E2B 客户机文件"
+}

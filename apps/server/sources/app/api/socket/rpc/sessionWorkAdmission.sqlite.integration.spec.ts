@@ -32,11 +32,47 @@ describe('Session work admission after Machine grant withdrawal', () => {
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
+    it('requires edit access for demand observation on a stopped Home-hosted Session', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const sessionId = randomUUID();
+        await db.session.create({ data: {
+            id: sessionId, accountId: owner.id, tag: randomUUID(), active: false, encryptionMode: 'plain', metadata: '{}',
+            runtimeMachineTarget: { kind: 'home', homeId: 'srv_session-work-admission', accountId: owner.id, sessionId },
+        } });
+        await db.sessionGrant.createMany({ data: [
+            { principalKind: 'account', sessionId, createdByAccountId: owner.id, accountId: editor.id, accessLevel: 'edit' },
+            { principalKind: 'account', sessionId, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: 'view' },
+        ] });
+        const io = new Server();
+        const presence = createSessionPublisherPresence();
+        const refresh = async (accountId: string) => {
+            const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' });
+            const caller = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+                clientType: 'user-scoped', accountStoredContentCompatibility,
+            } }), { handshake: { auth: { token } } });
+            registerSocketRpcHandlers({ userId: accountId, socket: caller as unknown as Socket, io, sessionPublisherPresence: presence });
+            const callback = vi.fn();
+            await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
+                method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`, params: {},
+            }, callback);
+            expect(callback).toHaveBeenCalledOnce();
+            return callback.mock.calls[0]![0];
+        };
+        try {
+            expect(await refresh(viewer.id)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+            expect(await refresh(editor.id)).toMatchObject({
+                ok: true, result: { status: 'unavailable', code: 'target_unavailable' },
+            });
+        } finally { io.sockets.sockets.clear(); }
+    });
+
     // Attachments require Use; headerless filesystem transfers require Manage.
     // Both enter the real protected receiver guard after Session admission.
-    it.each(['attachment', 'raw'] as const)('refuses new work on the retained publisher while preserving Stop, cancel and reads (%s)', async transferCarrier => {
+    it.each([['attachment', 'plain'], ['raw', 'plain'], ['raw', 'e2ee']] as const)('refuses new work on the retained publisher while preserving Stop, cancel and reads (%s, %s owner)', async (transferCarrier, ownerEncryptionMode) => {
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const guest = await db.account.create({ data: { encryptionMode: ownerEncryptionMode } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: custodian.id,
             installationId: randomUUID(), active: true,
             metadata: encodePlainMachineStoredContent({ host: 'work-admission', platform: 'linux', happyCliVersion: 'test',
@@ -48,7 +84,7 @@ describe('Session work admission after Machine grant withdrawal', () => {
             machineId: machine.id, principal: { kind: 'account', accountId: guest.id }, level: transferCarrier === 'raw' ? 'admin' : 'view' })))
             .toMatchObject({ kind: 'saved' });
         const session = await db.session.create({ data: { accountId: guest.id, tag: randomUUID(),
-            encryptionMode: 'plain', metadata: '{}' } });
+            encryptionMode: ownerEncryptionMode, metadata: '{}' } });
         expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: guest.id,
             machineId: machine.id, sessionId: session.id, data: 'opaque-session-key' }))).toMatchObject({ ok: true });
         const admitted = await resolveSessionScopedSocketBinding({ userId: guest.id, machineId: machine.id, sessionId: session.id });
@@ -93,7 +129,6 @@ describe('Session work admission after Machine grant withdrawal', () => {
             SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2, SESSION_RPC_METHODS.EXECUTION_RUN_ACTION,
             SESSION_RPC_METHODS.SESSION_COMPACT, SESSION_RPC_METHODS.SESSION_GOAL_SET,
             SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW,
-            SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT,
             SESSION_RPC_METHODS.SESSION_ROLLBACK, SESSION_RPC_METHODS.SESSION_CHECKPOINT_CODE_ROLLBACK,
             SESSION_RPC_METHODS.SESSION_CHECKPOINT, SESSION_RPC_METHODS.SESSION_RESTORE];
         try {
@@ -154,6 +189,85 @@ describe('Session work admission after Machine grant withdrawal', () => {
                 .toMatchObject({ kind: 'saved' });
             for (const method of workMethods) {
                 expect(await call(method), method).toMatchObject({ ok: true, result: { delivered: true } });
+            }
+        } finally { io.sockets.sockets.clear(); }
+    });
+
+    it.each(['active Session', 'inactive Machine'] as const)('admits native reset credit only for the Machine custodian through the %s carrier', async carrier => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
+            installationId: randomUUID(), active: true,
+            metadata: encodePlainMachineStoredContent({ host: 'native-credit', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/worker', happyHomeDir: '/worker/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1 } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id,
+            machineId: machine.id, principal: { kind: 'account', accountId: guest.id }, level: 'view' })))
+            .toMatchObject({ kind: 'saved' });
+
+        const io = new Server();
+        const presence = createSessionPublisherPresence();
+        const emitWithAck = vi.fn(async (_event: string, _request: unknown) => ({ delivered: true }));
+        const call = async (accountId: string, origin: 'person' | 'scoped' | 'terminal_agent' | 'editor' = 'person') => {
+            const active = carrier === 'active Session';
+            const session = await db.session.create({ data: { accountId, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+            const callerAccountId = origin === 'editor' ? guest.id : accountId;
+            if (origin === 'editor') await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id,
+                createdByAccountId: accountId, accountId: callerAccountId, accessLevel: 'edit' } });
+            let target = createAuthenticatedFakeSocket({ id: randomUUID(), data: { clientType: 'machine-scoped',
+                userId: owner.id, machineId: machine.id, verifiedMachineInstallationId: machine.installationId,
+                accountStoredContentCompatibility }, timeout: () => ({ emitWithAck }) });
+            if (active) {
+                expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId,
+                    machineId: machine.id, sessionId: session.id, data: 'opaque-session-key' }))).toMatchObject({ ok: true });
+                const admitted = await resolveSessionScopedSocketBinding({ userId: accountId, machineId: machine.id, sessionId: session.id });
+                if (!admitted.ok) throw new Error('Publisher admission failed');
+                target = createAuthenticatedFakeSocket({ id: randomUUID(), data: { clientType: 'session-scoped',
+                    userId: accountId, accountStoredContentCompatibility, sessionScopedBinding: admitted.binding },
+                    timeout: () => ({ emitWithAck }) });
+                io.sockets.sockets.set(target.id, target as unknown as Socket);
+                io.sockets.adapter.rooms.set(getAccountSessionSocketRoom(accountId, session.id), new Set([target.id]));
+                expect(await presence.registerPublisher({ socket: target,
+                    binding: { accountId, machineId: machine.id, sessionId: session.id },
+                    completeActivitySnapshot: { state: 'unknown', activeCount: 0 } })).toMatchObject({ status: 'registered' });
+            }
+            const method = active ? `${session.id}:${SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT}`
+                : `${machine.id}:${RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT}`;
+            io.sockets.sockets.set(target.id, target as unknown as Socket);
+            io.sockets.adapter.rooms.set(buildRpcMethodRoom({ userId: active ? accountId : owner.id, method }), new Set([target.id]));
+            const credential = origin === 'terminal_agent' ? { kind: 'terminal', authority: 'account_automation' } as const
+                : { kind: 'account', authority: 'present_user' } as const;
+            const token = await createAccountTokenForTests(callerAccountId, credential);
+            const caller = origin === 'scoped' ? Object.assign(target, { handshake: { auth: { token } } })
+                : Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+                    clientType: 'user-scoped', authTokenKind: credential.kind, authAuthority: credential.authority,
+                    accountStoredContentCompatibility,
+                } }), { handshake: { auth: { token } } });
+            registerSocketRpcHandlers({ userId: callerAccountId, socket: caller as unknown as Socket, io, sessionPublisherPresence: presence });
+            const callback = vi.fn();
+            await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, { method,
+                params: { sessionId: session.id, issueFingerprint: 'usage-limit:codex:turn:1000:no-reset' } }, callback);
+            expect(callback).toHaveBeenCalledOnce();
+            return callback.mock.calls[0]![0];
+        };
+        try {
+            expect(await call(owner.id)).toMatchObject({ ok: true, result: { delivered: true } });
+            expect(emitWithAck).toHaveBeenCalledOnce();
+            emitWithAck.mockClear();
+            expect.soft(await call(guest.id)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+                effectAttempted: false, failureCause: { errorCode: 'custodian_only' } });
+            expect.soft(emitWithAck).not.toHaveBeenCalled();
+            emitWithAck.mockClear();
+            expect(await call(owner.id, 'scoped')).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+            expect(emitWithAck).not.toHaveBeenCalled();
+            expect(await call(owner.id, 'terminal_agent')).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+                effectAttempted: false, failureCause: { errorCode: 'action_interactive_review_required' } });
+            expect(emitWithAck).not.toHaveBeenCalled();
+            if (carrier === 'active Session') {
+                expect(await call(owner.id, 'editor')).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+                expect(emitWithAck).not.toHaveBeenCalled();
             }
         } finally { io.sockets.sockets.clear(); }
     });

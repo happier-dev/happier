@@ -49,6 +49,10 @@ describe('Voice provider operation failure classification', () => {
       message: 'recipient contract changed',
     })).toBe('credential_access_review_required');
     expect(readVoiceProviderCredentialRemediationCode({
+      code: 'plugin_voice_credential_access_unavailable',
+      message: 'daemon credential access refused',
+    })).toBe('plugin_voice_credential_access_unavailable');
+    expect(readVoiceProviderCredentialRemediationCode({
       code: 'provider_response_invalid',
     })).toBeNull();
     expect(readVoiceProviderCredentialRemediationCode({

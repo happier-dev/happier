@@ -42,7 +42,7 @@ const emptyCount: CountSnapshot = { value: null, loading: true, error: null };
 const entries = new Map<string, Entry>();
 const listeners = new Map<string, Set<() => void>>();
 const scopeId = (serverId: string) => resolveServerProfileScopeIdForIdentifier(serverId) || serverId;
-const queryKey = (serverId: string, filter?: MachinePresetResourceFilter) => JSON.stringify([scopeId(serverId), filter?.sharedWithTeamId ?? null, filter?.presetIds ?? null]);
+const queryKey = (serverId: string, filter?: MachinePresetResourceFilter) => JSON.stringify([scopeId(serverId), filter?.sharedWithTeamId ?? null, filter?.presetIds === undefined ? null : [...new Set(filter.presetIds)].sort()]);
 const homeEntries = (serverId: string) => [...entries.values()].filter(entry => scopeId(entry.lifetime.scope.serverId) === scopeId(serverId));
 let stopObserving: (() => void) | undefined;
 let stopDemanding: (() => void) | undefined;
@@ -127,7 +127,7 @@ function load(serverId: string, entry: Entry) {
         onApprovalSettled: () => { read.awaitingApproval = false; },
     };
     const request = async () => {
-        if (entry.presetIds) {
+        if (entry.presetIds && projection === 'content') {
             const existing = selectCurrentContent(serverId, entry);
             return existing ? { kind: 'succeeded' as const, value: existing } : client.listConfigured(entry.presetIds, options);
         }
@@ -142,7 +142,7 @@ function load(serverId: string, entry: Entry) {
         const presets: ManagedMachinePresetRevisionV1[] = [];
         let cursor: string | undefined;
         do {
-            const result = await client.listPage({ ...options, projection, cursor });
+            const result = await client.listPage({ ...options, projection, cursor, ...(entry.presetIds ? { ids: [...entry.presetIds] } : {}) });
             if (result.kind === 'failed') return result;
             if (result.value.kind !== 'revisions') return { kind: 'failed' as const, code: 'invalid_action_output' };
             presets.push(...result.value.presets);
@@ -300,8 +300,8 @@ export function readMachinePresetsSnapshot(serverId: string, homeId: string, acc
     return readCurrentEntry(serverId, homeId, accountId, filter)?.snapshot ?? empty;
 }
 
-export function readMachinePresetRevisionsSnapshot(serverId: string, homeId: string, accountId?: string): RevisionSnapshot {
-    return readCurrentEntry(serverId, homeId, accountId)?.revisions ?? emptyRevisions;
+export function readMachinePresetRevisionsSnapshot(serverId: string, homeId: string, accountId?: string, filter?: MachinePresetResourceFilter): RevisionSnapshot {
+    return readCurrentEntry(serverId, homeId, accountId, filter)?.revisions ?? emptyRevisions;
 }
 
 export function readMachinePresetCountSnapshot(serverId: string, homeId: string, accountId: string): CountSnapshot {

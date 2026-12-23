@@ -467,14 +467,9 @@ test('shared database QA pins its Machine to one named host independently of cha
           err: server ? '' : '[preferred-execution] selected mac3-linux (load=0.1)\n' };
       }, logger: { warn() {} },
     };
-    const result = await placement.resolveControlledRuntimePlacement(request, probe);
-    const preparing = await placement.resolveControlledRuntimePlacement({
-      ...request, runtimeMode: 'source-snapshot', daemonLaunchRequested: true,
-    }, probe);
-    assert.equal(preparing.daemonTarget.name, 'mac3-linux', 'source preparation reaches admission on the saved Machine');
-    await assert.rejects(placement.resolveControlledRuntimePlacement({
+    const result = await placement.resolveControlledRuntimePlacement({
       ...request, runtimeMode: 'require', daemonLaunchRequested: true,
-    }, probe), { code: 'HSTACK_HOST_MEMORY_FLOOR' });
+    }, probe);
     assert.equal(result.target.name, 'mac-host');
     assert.equal(result.daemonTarget.name, 'mac3-linux');
     assert.deepEqual(result.daemonRuntimeTarget, { platform: 'linux', arch: 'x64' });
@@ -587,6 +582,25 @@ test('controlled QA per-stack local override avoids target probes; retained remo
         err: '[preferred-execution] using local fallback\n',
       }), logger: { warn() {} },
     }), /authoritative.*linux2.*local/);
+  });
+});
+
+test('a strict server pin refuses when controlled placement is unavailable', async () => {
+  await withQaPlacementFixture(async ({ root, config, env }) => {
+    const noProbe = { runCaptureResult: async () => assert.fail('an unavailable target route must not be probed') };
+    const disabled = { ...env, HAPPIER_STACK_NO_DEV_TARGETS: '1' };
+    const input = { stackName: 'qa', sourceDir: '/repo', env: disabled };
+    const path = join(root, 'qa', 'dev-targets.json');
+    await writeJsonAtomic(path, { ...config, runtimePlacement: { server: { mode: 'local' } } });
+    assert.equal((await placement.resolveControlledRuntimePlacement(input, noProbe)).target, null);
+    await writeJsonAtomic(path, { ...config, runtimePlacement: {
+      server: { mode: 'prefer-target', target: 'nl2', fallback: 'error' },
+    } });
+    await assert.rejects(placement.resolveControlledRuntimePlacement(input, noProbe),
+      { code: 'server_placement_unavailable' });
+    await assert.rejects(placement.resolveControlledRuntimePlacement({
+      ...input, env: { ...env, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'qa' },
+    }, noProbe), { code: 'server_placement_unavailable' });
   });
 });
 

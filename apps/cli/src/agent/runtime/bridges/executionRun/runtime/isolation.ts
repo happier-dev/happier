@@ -54,7 +54,8 @@ export function withAgentEphemeralRunIsolation(
                     }
                     const run = createRun(prepared.environment ? {
                         ...options,
-                        isolation: { ...options.isolation, env: { ...options.isolation?.env, ...prepared.environment } },
+                        isolation: { ...options.isolation, env: { ...options.isolation?.env, ...prepared.environment },
+                            unsetEnvKeys: options.isolation?.unsetEnvKeys?.filter(key => !Object.hasOwn(prepared.environment!, key)) },
                     } : options);
                     const discard = prepared.discard;
                     if (!discard) return run;

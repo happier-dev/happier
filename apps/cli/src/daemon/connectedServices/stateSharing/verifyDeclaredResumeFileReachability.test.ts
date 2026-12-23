@@ -135,7 +135,7 @@ describe('verifyDeclaredResumeFileReachability', () => {
     }
   });
 
-  it('resolves Antigravity trajectory filenames without reading database bodies and still requires companion state', async () => {
+  it('resolves Antigravity trajectory filenames without reading database bodies and carries available companion state', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-resume-agy-names-'));
     const id = 'native-conversation';
     const conversations = join(root, 'antigravity-acp', 'conversations');
@@ -160,6 +160,8 @@ describe('verifyDeclaredResumeFileReachability', () => {
         ] });
         expect(opens.mock.calls).toEqual([]);
         await rm(join(conversations, `${id}.meta`));
+        await expect(verify()).resolves.toEqual({ ok: true, resolvedPath: candidate, requiredPaths: [candidate] });
+        await rm(candidate);
         await expect(verify()).resolves.toEqual({ ok: false, reason: 'agy_session_state_not_found', proof: 'conversation_gone' });
       } finally { opens.mockRestore(); syncBuiltinESMExports(); }
     } finally { await rm(root, { recursive: true, force: true }); }

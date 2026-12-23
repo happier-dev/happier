@@ -45,6 +45,8 @@ export function presentApprovalResultDelivery(
      * read as a failed delivery. A successful run's delivered result stays quiet.
      */
     sayDelivered?: boolean;
+    /** The asking computer was removed or replaced: that is why it can't arrive, whatever the last attempt said. */
+    computerGone?: string | null;
   }>,
 ): ApprovalResultDeliveryReceipt | null {
   if (options?.sayDelivered && (delivery?.status === 'accepted' || delivery?.status === 'alreadyAccepted')) {
@@ -79,7 +81,7 @@ export function presentApprovalResultDelivery(
     return {
       kind: 'not_sent',
       detail: t('session.askRecord.notSent'),
-      subtitle,
+      subtitle: options?.computerGone ?? subtitle,
       failure,
     };
   }
@@ -99,7 +101,7 @@ export function presentApprovalResultDelivery(
     return {
       kind: 'unsure',
       detail: t('session.askRecord.unsure'),
-      subtitle: t('session.askRecord.unsureHint'),
+      subtitle: options?.computerGone ?? t('session.askRecord.unsureHint'),
       failure,
     };
   }

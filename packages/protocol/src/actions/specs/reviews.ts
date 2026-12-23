@@ -1,6 +1,8 @@
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../actionIdsReviewHumanV1.js';
 import { ReviewHumanGetInputV1Schema, ReviewHumanActionStateV1Schema, ReviewReviewersSetInputV1Schema, ReviewVerdictActionInputV1Schema, ReviewVerdictSubmitInputV1Schema } from '../../reviews/reviewHumanV1.js';
 import { ReviewListRequestV1Schema, ReviewListResponseV1Schema, ReviewGetRequestV1Schema, ReviewGetResponseV1Schema, ReviewHistoryRequestV1Schema, ReviewHistoryResponseV1Schema } from '../../reviews/reviewListV1.js';
+import { REVIEW_CREATION_AUDIENCE_PATH_V1, ReviewCreationAudienceRequestV1Schema, ReviewCreationAudienceV1Schema } from '../../reviews/reviewCreationAudienceV1.js';
+import { ReviewPublicationPreviewInputV1Schema, ReviewPublicationPreviewOutputV1Schema } from '../../reviews/reviewPublicationPreviewV1.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { selectTeamCredentialSourcesForApproval } from './teamCredentialApproval.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -15,11 +17,13 @@ import type { PreNormalizedActionSpec } from './definition.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
 import { resolveExecutionRunMachineRuntimeDemand } from '../executor/sessionScope.js';
+import { readOnlyExecutionRunPermissionFieldV1 } from '../executionRunActionPermissionMode.js';
 import { ReviewPrepareRoundInputV1Schema, ReviewPreparedRoundV1Schema, ReviewSettleRoundInputV1Schema,
   ReviewNewRoundInputV1Schema, ReviewNewRoundResultV1Schema } from '../../reviews/reviewRoundActionsV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewArtifactV1.js';
 import { MachineTargetV1Schema } from '../../machines/machineAccessV1.js';
-import { REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '../actionIds.js';
+import { resolveReviewExecutionPlacementForInput } from '../executor/reviewEngineInventoryTarget.js';
+import { REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '../actionIds.js';
 
 const ReviewImportInputSchema = lazyZodSchema(() => z.strictObject({
   engineId: ReviewEngineIdSchema,
@@ -30,10 +34,6 @@ const ReviewImportInputSchema = lazyZodSchema(() => z.strictObject({
 
 /** Change and base selection only apply when a Review reads changes, not the whole repository. */
 const REVIEW_SCOPE_IS_CHANGES = { op: 'not', predicate: { op: 'eq', path: 'scope', value: 'repository' } } as const;
-
-function resolveReviewExecutionPlacementForInput(input: unknown): 'machine' | 'session' {
-  return readRecord(readRecord(input).target).kind === 'detached' ? 'machine' : 'session';
-}
 
 function resolveReviewNewRoundExecutionPlacementForInput(input: unknown): 'account' | 'session' | 'machine' {
   return typeof readRecord(input).reviewId === 'string'
@@ -49,7 +49,9 @@ function createReviewActionSpecs(): readonly [
   PreNormalizedActionSpec & { readonly id: typeof REVIEW_NEW_ROUND_ACTION_ID_V1; readonly approval: { readonly result: 'optional'; readonly flow: 'deferred' }; readonly inputSchema: typeof ReviewNewRoundInputV1Schema; readonly outputSchema: typeof ReviewNewRoundResultV1Schema },
   PreNormalizedActionSpec & { readonly id: 'reviews.list'; readonly approval: { readonly result: 'required' }; readonly requiredAuthority: 'account_automation'; readonly inputSchema: typeof ReviewListRequestV1Schema; readonly outputSchema: typeof ReviewListResponseV1Schema },
   PreNormalizedActionSpec & { readonly id: 'review.get'; readonly approval: { readonly result: 'required' }; readonly requiredAuthority: 'account_automation'; readonly inputSchema: typeof ReviewGetRequestV1Schema; readonly outputSchema: typeof ReviewGetResponseV1Schema },
+  PreNormalizedActionSpec & { readonly id: typeof REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1; readonly approval: { readonly result: 'required' }; readonly requiredAuthority: 'account_automation'; readonly inputSchema: typeof ReviewPublicationPreviewInputV1Schema; readonly outputSchema: typeof ReviewPublicationPreviewOutputV1Schema },
   PreNormalizedActionSpec & { readonly id: 'review.history.list'; readonly approval: { readonly result: 'required' }; readonly requiredAuthority: 'account_automation'; readonly inputSchema: typeof ReviewHistoryRequestV1Schema; readonly outputSchema: typeof ReviewHistoryResponseV1Schema },
+  PreNormalizedActionSpec & { readonly id: typeof REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1; readonly approval: { readonly result: 'required' }; readonly requiredAuthority: 'account_automation'; readonly inputSchema: typeof ReviewCreationAudienceRequestV1Schema; readonly outputSchema: typeof ReviewCreationAudienceV1Schema },
   PreNormalizedActionSpec & { readonly id: 'review.start'; readonly approval: { readonly result: 'optional'; readonly flow: 'deferred' }; readonly inputSchema: typeof ReviewStartInputSchema; readonly outputSchema: typeof StrictJsonValueSchema },
   PreNormalizedActionSpec & { readonly id: typeof REVIEW_IMPORT_ACTION_ID_V1; readonly approval: { readonly result: 'optional'; readonly flow: 'deferred' }; readonly inputSchema: typeof ReviewImportInputSchema; readonly outputSchema: typeof StrictJsonValueSchema },
   PreNormalizedActionSpec & { readonly id: 'review.apply'; readonly approval: { readonly result: 'optional'; readonly flow: 'deferred' }; readonly inputSchema: typeof ReviewFindingsApplyInputV1Schema; readonly outputSchema: typeof ReviewFindingsApplyResultV1Schema },
@@ -66,7 +68,7 @@ function createReviewActionSpecs(): readonly [
   bindings: { mcpToolName: 'review_human_get', voiceClientToolName: 'review_human_get' },
   serverTransport: { method: 'GET', path: '/v1/reviews/:reviewId/human' },
   cli: { acceptsServerId: true, commands: [{ path: ['review', 'human', 'get'], visibility: 'canonical' }] },
-  inputHints: { fields: [{ path: 'reviewId', title: 'Review', widget: 'text', required: true }] },
+  inputHints: { description: 'See who was asked to review, their verdicts and what still needs your attention.', fields: [{ path: 'reviewId', title: 'Review', widget: 'text', required: true }] },
   inputSchema: ReviewHumanGetInputV1Schema, outputSchema: ReviewHumanActionStateV1Schema,
 } satisfies PreNormalizedActionSpec,
 {
@@ -77,7 +79,7 @@ function createReviewActionSpecs(): readonly [
   bindings: { mcpToolName: 'review_reviewers_set', voiceClientToolName: 'review_reviewers_set' },
   serverTransport: { method: 'POST', path: '/v1/reviews/:reviewId/reviewers' },
   cli: { acceptsServerId: true, commands: [{ path: ['review', 'reviewers', 'set'], visibility: 'canonical' }] },
-  inputHints: { fields: [{ path: 'reviewId', title: 'Review', widget: 'text', required: true },
+  inputHints: { description: 'Request review from people, Teams or Groups with the required access. Requests do not share the Review.', fields: [{ path: 'reviewId', title: 'Review', widget: 'text', required: true },
     { path: 'roundOrdinal', title: 'Round', widget: 'integer', required: true },
     { path: 'reviewers', title: 'Requested reviewers', widget: 'json', required: true }] },
   inputSchema: ReviewReviewersSetInputV1Schema, outputSchema: ReviewHumanActionStateV1Schema,
@@ -101,6 +103,7 @@ function createReviewActionSpecs(): readonly [
     id: REVIEW_PREPARE_ROUND_ACTION_ID_V1, executionPlacement: 'session', approval: { result: 'optional', flow: 'deferred' },
     title: 'Prepare Review round', safety: 'safe', sideEffectClass: 'external', placements: [],
     description: 'Consume the admitted first round or prepare the next round and capture its comparison before reviewers run.',
+    inputHints: { description: 'Capture the current comparison for the upcoming round before reviewers begin.', fields: [], },
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false },
     bindings: { mcpToolName: 'review_prepare_round', voiceClientToolName: 'review_prepare_round' },
     cli: { acceptsServerId: true, commands: [{ path: ['review', 'prepare-round'], visibility: 'canonical' }] },
@@ -110,9 +113,8 @@ function createReviewActionSpecs(): readonly [
     id: REVIEW_SETTLE_ROUND_ACTION_ID_V1, executionPlacement: 'session', approval: { result: 'optional', flow: 'deferred' },
     title: 'Finish Review round', safety: 'safe', sideEffectClass: 'external', placements: [],
     description: 'Settle one admitted Review round from its host-published reviewer outcomes.',
-    surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false },
-    bindings: { mcpToolName: 'review_settle_round', voiceClientToolName: 'review_settle_round' },
-    cli: { acceptsServerId: true, commands: [{ path: ['review', 'settle-round'], visibility: 'canonical' }] },
+    inputHints: { description: 'Finish the round using the results submitted by its reviewers.', fields: [], },
+    surfaces: { ui: false, cli: false, agent: false, mcp: false, voice: false, rpc: false },
     inputSchema: ReviewSettleRoundInputV1Schema, outputSchema: ReviewRoundBindingV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
@@ -121,9 +123,13 @@ function createReviewActionSpecs(): readonly [
       && ('sessionId' in readRecord(input) || 'target' in readRecord(input)) },
     executionPlacements: ['account', 'session', 'machine'],
     executionPlacementForInput: resolveReviewNewRoundExecutionPlacementForInput,
-    requesterAccountContentDemandForInput: input => resolveReviewNewRoundExecutionPlacementForInput(input) === 'machine',
+    requesterAccountContentDemandForInput: input => {
+      const placement = resolveReviewNewRoundExecutionPlacementForInput(input);
+      return placement === 'session' ? 'own-account' : placement === 'machine';
+    },
     title: 'New Review round', safety: 'safe', sideEffectClass: 'external', placements: [],
     description: 'Review current code in the same Review, reusing the accepted workflow or retained native reviewer.',
+    inputHints: { description: 'Review the current code again in the existing Review using its saved workflow or reviewer.', fields: [], },
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false },
     bindings: { mcpToolName: 'review_new_round', voiceClientToolName: 'review_new_round' },
     cli: { acceptsServerId: true, commands: [{ path: ['review', 'new-round'], visibility: 'canonical' }] },
@@ -137,7 +143,7 @@ function createReviewActionSpecs(): readonly [
     bindings: { mcpToolName: 'reviews_list', voiceClientToolName: 'reviews_list' },
     serverTransport: { method: 'POST', path: '/v1/reviews/list' },
     cli: { acceptsServerId: true, commands: [{ path: ['reviews', 'list'], visibility: 'canonical' }] },
-    inputHints: { fields: [{ path: 'limit', title: 'Page size', widget: 'integer', required: true },
+    inputHints: { description: 'See the Reviews you can access without opening their findings and discussion.', fields: [{ path: 'limit', title: 'Page size', widget: 'integer', required: true },
       { path: 'cursor', title: 'Page cursor', widget: 'text' },
       { path: 'projectSourceId', title: 'Project source', widget: 'text' },
       { path: 'needsDecision', title: 'Needs a decision', widget: 'boolean' }] },
@@ -151,8 +157,28 @@ function createReviewActionSpecs(): readonly [
     bindings: { mcpToolName: 'review_get', voiceClientToolName: 'review_get' },
     serverTransport: { method: 'POST', path: '/v1/reviews/get' },
     cli: { acceptsServerId: true, commands: [{ path: ['review', 'get'], visibility: 'canonical' }] },
-    inputHints: { fields: [{ path: 'reviewId', title: 'Review', widget: 'text', required: true }] },
+    inputHints: { description: 'See the selected Review’s current verdicts, requested reviewers and items needing your attention.', fields: [{ path: 'reviewId', title: 'Review', widget: 'text', required: true }] },
     inputSchema: ReviewGetRequestV1Schema, outputSchema: ReviewGetResponseV1Schema,
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, returnsContent: 'none', executionPlacement: 'account', requiredAuthority: 'account_automation',
+    approval: { result: 'required' }, title: 'Preview Review publication', safety: 'safe', sideEffectClass: 'read',
+    description: 'Read supported verdicts and preview the selected findings for the addressed pull request.',
+    placements: [], surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false },
+    bindings: { mcpToolName: 'review_publication_preview', voiceClientToolName: 'review_publication_preview' },
+    cli: { acceptsServerId: true, commands: [{ path: ['review', 'publication', 'preview'], visibility: 'canonical' }] },
+    projectObservationInput: redactObservationInputPaths('verdict.body'),
+    requesterAccountContentDemandForInput: () => 'own-account',
+    inputHints: { fields: [
+      { path: 'reviewId', title: 'Review', widget: 'text', required: true },
+      { path: 'roundOrdinal', title: 'Round', widget: 'integer', required: true },
+      { path: 'headRevision', title: 'Reviewed head', widget: 'text', required: true },
+      { path: 'pullRequestUrl', title: 'Pull request', widget: 'text', required: true },
+      { path: 'commentIds', title: 'Selected findings', widget: 'json', required: true },
+      { path: 'verdict', title: 'Draft verdict', widget: 'json' },
+      { path: 'includeWalkthrough', title: 'Include saved walkthrough', widget: 'boolean' },
+    ] },
+    inputSchema: ReviewPublicationPreviewInputV1Schema, outputSchema: ReviewPublicationPreviewOutputV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'review.history.list', executionPlacement: 'account', requiredAuthority: 'account_automation',
@@ -162,23 +188,36 @@ function createReviewActionSpecs(): readonly [
     bindings: { mcpToolName: 'review_history_list', voiceClientToolName: 'review_history_list' },
     serverTransport: { method: 'POST', path: '/v1/reviews/history/list' },
     cli: { acceptsServerId: true, commands: [{ path: ['review', 'history', 'list'], visibility: 'canonical' }] },
-    inputHints: { fields: [{ path: 'reviewId', title: 'Review', widget: 'text', required: true },
+    inputHints: { description: 'See past findings for this workflow across the Reviews you can access.', fields: [{ path: 'reviewId', title: 'Review', widget: 'text', required: true },
       { path: 'workflowId', title: 'Workflow', widget: 'text', required: true }] },
     inputSchema: ReviewHistoryRequestV1Schema, outputSchema: ReviewHistoryResponseV1Schema,
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, returnsContent: 'none', executionPlacement: 'account', requiredAuthority: 'account_automation',
+    approval: { result: 'required' }, title: 'Preview Review audience', safety: 'safe', sideEffectClass: 'read',
+    description: 'Read the Team audience a new Review would receive for the selected Project Source.',
+    placements: [], surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false },
+    bindings: { mcpToolName: 'review_creation_audience_preview', voiceClientToolName: 'review_creation_audience_preview' },
+    serverTransport: { method: 'POST', path: REVIEW_CREATION_AUDIENCE_PATH_V1 },
+    cli: { acceptsServerId: true, commands: [{ path: ['review', 'creation-audience', 'preview'], visibility: 'canonical' }] },
+    inputHints: { fields: [{ path: 'projectSourceId', title: 'Project source', widget: 'text', required: true }] },
+    inputSchema: ReviewCreationAudienceRequestV1Schema, outputSchema: ReviewCreationAudienceV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'review.start', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
     approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
     executionChildEffects: [REVIEW_HUMAN_ACTION_IDS_V1.setReviewers],
     executionPlacements: ['session', 'machine'],
-    executionPlacementForInput: resolveReviewExecutionPlacementForInput,
+    executionPlacementForInput: input => resolveReviewExecutionPlacementForInput(input),
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
-    requesterAccountContentDemandForInput: input => resolveReviewExecutionPlacementForInput(input) === 'machine',
+    // Attached Start also persists a Review in the requester's Account.
+    requesterAccountContentDemandForInput: input => resolveReviewExecutionPlacementForInput(input) === 'machine' ? true : 'own-account',
     approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: (input, context) => resolveExecutionRunMachineRuntimeDemand(
       resolveReviewExecutionPlacementForInput(input) === 'machine'
         || context.actionCaller?.kind === 'workflowRun' && readRecord(input).sessionId === undefined
         ? { sessionId: null } : input, context),
+    titleKey: "scmComparison.startReview",
     title: 'Start review',
     sideEffectClass: 'external',
     safety: 'safe',
@@ -220,6 +259,7 @@ function createReviewActionSpecs(): readonly [
           widget: 'textarea',
           required: true,
         },
+        readOnlyExecutionRunPermissionFieldV1('review.start'),
         {
           path: 'teamCredentialModel',
           title: 'Team credential model (json)',
@@ -308,7 +348,7 @@ function createReviewActionSpecs(): readonly [
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: false },
     bindings: { mcpToolName: 'review_import' },
     cli: { acceptsServerId: true, commands: [{ path: ['review', 'import'], visibility: 'canonical' }] },
-    inputHints: { fields: [
+    inputHints: { description: 'Add a saved review result to your review history.', fields: [
       { path: 'machine', title: 'Machine', widget: 'select', inputType: { hostType: 'machine' } },
       { path: 'engineId', title: 'Reviewer', widget: 'select', required: true, optionsSourceId: 'review.engines.available' },
       { path: 'document', title: 'Saved review document', widget: 'secret', multiline: true, required: true },
@@ -352,7 +392,7 @@ function createReviewActionSpecs(): readonly [
   {
     id: 'review.walkthrough', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
     executionPlacements: ['session', 'machine'],
-    executionPlacementForInput: resolveReviewExecutionPlacementForInput,
+    executionPlacementForInput: input => resolveReviewExecutionPlacementForInput(input),
     requesterAccountContentDemandForInput: input => resolveReviewExecutionPlacementForInput(input) === 'machine',
     title: 'Walk through review',
     sideEffectClass: 'external',
@@ -377,7 +417,7 @@ function createReviewActionSpecs(): readonly [
   {
     id: 'review.explain_findings', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
     executionPlacements: ['session', 'machine'],
-    executionPlacementForInput: resolveReviewExecutionPlacementForInput,
+    executionPlacementForInput: input => resolveReviewExecutionPlacementForInput(input),
     requesterAccountContentDemandForInput: input => resolveReviewExecutionPlacementForInput(input) === 'machine',
     title: 'Explain review findings',
     sideEffectClass: 'external',
@@ -415,6 +455,7 @@ export const ReviewEnginesListInputSchema = lazyZodSchema(() => z.looseObject({
   scope: z.optional(ReviewEngineScopeSchema),
   profileSelections: z.optional(z.array(ReviewEngineProfileSelectionSchema)),
   includeExecutionRunProfiles: z.optional(z.boolean()),
+  includeNarrationCapabilities: z.optional(z.boolean()),
   requireNativeStartReadiness: z.optional(z.boolean()),
 }));
 
@@ -422,7 +463,7 @@ function createReviewEngineDiscoveryActionSpecs() {
   return Object.freeze([
   {
     id: REVIEW_ENGINES_LIST_ACTION_ID_V1, returnsContent: 'none', executionPlacement: 'session', approval: {result: 'required'},
-    originalExecution: { daemonIngressSurfaces: ['cli'] },
+    originalExecution: { daemonIngressSurfaces: ['cli'], machineAdmission: 'requester_use' },
     title: 'List review engines',
     sideEffectClass: 'read',
     description: 'List review engines available for an authorized Session or detached Machine.',
@@ -445,6 +486,7 @@ function createReviewEngineDiscoveryActionSpecs() {
       rpc: false,
       },
     inputHints: {
+      description: 'See the review engines available in a Session or on a selected Machine.',
       title: 'List review engines',
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },

@@ -6,7 +6,8 @@ import { createWorkflowAccountRunActionOwner } from "@happier-dev/protocol/actio
 import type { ActionExecuteResult, ActionExecutorContext } from "@happier-dev/protocol/actions";
 import { parseActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
 import { SessionListActionInputV1Schema } from "@happier-dev/protocol/actions/specs/session/reads";
-import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from "@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1";
 import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/teams/credentials/actionIdsV1";
 import { TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1 } from "@happier-dev/protocol/teams/credentials/actionsV1";
 import {
@@ -29,7 +30,9 @@ import { createDiscussionMessageRefV1 } from "@happier-dev/protocol/discussions/
 import { projectSessionSummaryV1 } from "@happier-dev/protocol/sessions/control/contract";
 import { USAGE_PRICE_ACTION_IDS } from "@happier-dev/protocol/usage/usageActionIdsV1";
 import { projectUsageModelPriceDelivery, UsageModelPriceReadInputSchema } from "@happier-dev/protocol/usage/usageModelPriceDelivery";
-import { WorkflowActionInputSchemasV1 } from "@happier-dev/protocol/workflows/actionsV1";
+import {
+    WorkflowActionInputSchemasV1, WorkflowRunSummariesRequestV1Schema,
+} from "@happier-dev/protocol/workflows/actionsV1";
 
 import { listHomeActionArtifacts } from "@/app/artifacts/listHomeActionArtifacts";
 import type { Fastify } from "@/app/api/types";
@@ -53,6 +56,7 @@ import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorCon
 import { discoverCredentialEntitlements, readCredentialEntitlement } from "@/app/teams/credentials/readCredentialEntitlement";
 import { readUsageModelPriceCatalog } from "@/app/usage/usageModelPriceCatalog";
 import { listStoredWorkflowRuns, WorkflowRunListStorageOperationSchema } from "@/app/workflows/runs/listStorage";
+import { summarizeWorkflowRuns } from "@/app/workflows/workflowRunService";
 import { inReadSnapshot } from "@/storage/inTx";
 
 async function listHomeSessions(request: FastifyRequest, rawInput: unknown): Promise<ActionExecuteResult> {
@@ -94,30 +98,36 @@ async function listHomeSessions(request: FastifyRequest, rawInput: unknown): Pro
 }
 
 type HomeAccountRead = Readonly<{
-    content: "catalog" | "account";
+    content: "clear" | "account";
     externalHttp?: true;
+    allowsExplicitMachine?: true;
     execute: (input: unknown, request: FastifyRequest, context: ActionExecutorContext, app: Fastify) => Promise<ActionExecuteResult>;
 }>;
 
-async function listHomeWorkflowRuns(input: unknown, request: FastifyRequest, context: ActionExecutorContext): Promise<ActionExecuteResult> {
-    const actionId = "workflow.run.list";
+async function executeHomeWorkflowRunRead(
+    action: Readonly<{ actionId: "workflow.run.list"; input: ReturnType<typeof WorkflowActionInputSchemasV1["workflow.run.list"]["parse"]> }>
+        | Readonly<{ actionId: typeof WORKFLOW_RUN_SUMMARY_ACTION_ID_V1; input: ReturnType<typeof WorkflowRunSummariesRequestV1Schema.parse> }>,
+    request: FastifyRequest,
+    context: ActionExecutorContext,
+): Promise<ActionExecuteResult> {
     const owner = createWorkflowAccountRunActionOwner({
         resolveAccountId: async () => request.userId,
         resolveSubjectServerId: async () => await readCurrentServerIdentityId(),
         resolveReadEncryption: async () => ({ witness: { mode: "plain" } }),
-        // The list port cannot start work, open a Machine workspace, or prepare recipient keys.
+        // The read ports cannot start work, open a Machine workspace, or prepare recipient keys.
         resolveEncryption: async () => { throw new Error("workflow_run_list_requires_read_encryption"); },
         definitions: { get: async () => { throw new Error("workflow_run_list_has_no_definition_port"); } },
         normalizeAbsolutePath: () => null,
         randomBytes: () => { throw new Error("workflow_run_list_has_no_write_port"); },
         storage: { execute: async operation => {
+            if (operation.operation === "summaries") {
+                return await summarizeWorkflowRuns({ accountId: request.userId, ...operation.request, pageByteLimit: operation.pageByteLimit });
+            }
             return await listStoredWorkflowRuns(request.userId, WorkflowRunListStorageOperationSchema.parse(operation));
         } },
     });
     try {
-        return { ok: true, result: await owner.execute({ actionId,
-            input: WorkflowActionInputSchemasV1[actionId].parse(input), context,
-        }) };
+        return { ok: true, result: await owner.execute({ ...action, context }) };
     } catch (error) {
         const failure = parseActionExecuteFailure(error);
         if (failure) return failure;
@@ -161,11 +171,27 @@ function deploymentReadResult(
     return { ok: false, errorCode, error: errorCode };
 }
 
-async function listHomeDeploymentEnvironments(input: unknown, request: FastifyRequest): Promise<ActionExecuteResult> {
+async function listHomeDeploymentEnvironments(input: unknown, request: FastifyRequest, context: ActionExecutorContext): Promise<ActionExecuteResult> {
     const selection = DeploymentEnvironmentListInputV1Schema.parse(input);
+    const authentication = readTeamOperationAuthenticationFromRequest(request);
     const result = await inReadSnapshot(tx => listDeploymentEnvironmentsInTx(
-        tx, request.userId, selection, readTeamOperationAuthenticationFromRequest(request),
+        tx, request.userId, selection, authentication,
     ));
+    if (result.ok && selection.projection === 'findPreview' && selection.machineId === undefined
+        && selection.previewRepository && selection.findPreview) {
+        const { readHostedNativePreviewsForRepository } = await import('@/app/deployments/hostedDeploymentFindPreview');
+        const nativePreviews = await readHostedNativePreviewsForRepository({
+            serverId: selection.serverId,
+            ...(selection.projectSourceId ? { projectSourceId: selection.projectSourceId } : {}),
+            repository: selection.previewRepository,
+            findPreview: selection.findPreview,
+            requesterAccountId: request.userId,
+            requestId: request.id,
+            authentication,
+            signal: context.signal ?? new AbortController().signal,
+        });
+        return deploymentReadResult({ ...result, nativePreviews });
+    }
     return deploymentReadResult(result);
 }
 
@@ -242,8 +268,17 @@ function getCatalogActionExecutor() {
 }
 
 const accountReadPorts = new Map<ActionId, HomeAccountRead>([
+    [SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1, {
+        content: "clear",
+        externalHttp: true,
+        execute: async () => ({
+            ok: false,
+            errorCode: "client_required",
+            error: "Use a signed-in Happier app or CLI to preview capabilities for this Temporary Computer.",
+        }),
+    }],
     [USAGE_PRICE_ACTION_IDS.get, {
-        content: "catalog",
+        content: "clear",
         externalHttp: true,
         execute: async input => {
             const selection = UsageModelPriceReadInputSchema.parse(input);
@@ -251,7 +286,7 @@ const accountReadPorts = new Map<ActionId, HomeAccountRead>([
         },
     }],
     [TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1, {
-        content: "catalog",
+        content: "clear",
         externalHttp: true,
         execute: async (input, request, _context, app) => {
             if (!await isServerFeatureEnabledForHome("teams.credentialResources", { request })) {
@@ -268,7 +303,14 @@ const accountReadPorts = new Map<ActionId, HomeAccountRead>([
     ["session.list", { content: "account", execute: (input, request) => listHomeSessions(request, input) }],
     ["discussion.list", { content: "account", execute: listHomeDiscussions }],
     ["artifact.list", { content: "account", execute: listHomeArtifacts }],
-    ["workflow.run.list", { content: "account", externalHttp: true, execute: listHomeWorkflowRuns }],
+    ["workflow.run.list", { content: "account", externalHttp: true,
+        execute: (input, request, context) => executeHomeWorkflowRunRead({
+            actionId: "workflow.run.list", input: WorkflowActionInputSchemasV1["workflow.run.list"].parse(input),
+        }, request, context) }],
+    [WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, { content: "clear", externalHttp: true, allowsExplicitMachine: true,
+        execute: (input, request, context) => executeHomeWorkflowRunRead({
+            actionId: WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, input: WorkflowRunSummariesRequestV1Schema.parse(input),
+        }, request, context) }],
     [DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, { content: "account", externalHttp: true, execute: listHomeDeploymentEnvironments }],
     [DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, { content: "account", externalHttp: true, execute: getHomeDeploymentEnvironment }],
     [DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, { content: "account", externalHttp: true, execute: getHomeDeploymentReceipt }],
@@ -278,21 +320,21 @@ const accountReadPorts = new Map<ActionId, HomeAccountRead>([
     [DEPLOYMENT_DOMAIN_PAGE_ACTION_ID_V1, { content: "account", externalHttp: true, execute: pageHomeDeploymentDomains }],
     [DEPLOYMENT_DATA_PAGE_ACTION_ID_V1, { content: "account", externalHttp: true, execute: pageHomeDeploymentData }],
     ["workflow.starters.list", {
-        content: "catalog",
+        content: "clear",
         externalHttp: true,
         execute: (input, _request, context) => getCatalogActionExecutor().execute("workflow.starters.list", input, context),
     }],
     ["workflow.starters.resolve", {
-        content: "catalog",
+        content: "clear",
         externalHttp: true,
         execute: (input, _request, context) => getCatalogActionExecutor().execute("workflow.starters.resolve", input, context),
     }],
     ["action.spec.search", {
-        content: "catalog",
+        content: "clear",
         execute: (input, _request, context) => getCatalogActionExecutor().execute("action.spec.search", input, context),
     }],
     ["action.spec.get", {
-        content: "catalog",
+        content: "clear",
         execute: (input, _request, context) => getCatalogActionExecutor().execute("action.spec.get", input, context),
     }],
 ]);
@@ -311,7 +353,7 @@ export async function executeHomeAccountRead(
     signal: AbortSignal,
     app: Fastify,
 ): Promise<ActionExecuteResult> {
-    if (read.content !== "catalog" && !isExternalActionRequestVersionAllowedForAccountModeV1({
+    if (read.content !== "clear" && !isExternalActionRequestVersionAllowedForAccountModeV1({
         accountEncryptionMode: admission.encryptionMode,
         envelopeVersion: 1,
     })) {

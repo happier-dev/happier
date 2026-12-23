@@ -24,7 +24,7 @@ import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } 
 import { resolveTeamCredentialCapabilities } from '../capabilities';
 import { publishTeamChangedInTx } from '../teamChanges';
 import { recordTeamCredentialResourceActivityInTx } from './resourceActivity';
-import { canonicalUsageLimitMaximum, projectTeamCredentialUsageLimitsInTx, type TeamCredentialUsageLimitRow } from './teamCredentialUsageLimits';
+import { canonicalUsageLimitMaximum, projectTeamCredentialUsageLimitV1, projectTeamCredentialUsageLimitsInTx, type TeamCredentialUsageLimitRow } from './teamCredentialUsageLimits';
 import { resolveTeamCredentialEntitlementInTx } from './resourceAccess';
 import { qualifyTeamCredentialOperationInTx } from './resourceRead';
 import { resolveCurrentTeamCredentialUsageCapabilitiesForResource } from './usageCapabilities';
@@ -213,14 +213,6 @@ function parseLimitRow(row: {
     };
 }
 
-function projectLimit(row: TeamCredentialUsageLimitRow, recorded: number, resetsAt: Date): TeamCredentialUsageLimitV1 {
-    return {
-        id: row.id, subjectKind: row.subjectKind, subjectId: row.subjectId, period: row.period,
-        metric: row.metric, maximum: row.maximum, enabled: row.enabled,
-        currentWindow: { recorded: String(recorded), resetsAtUtc: resetsAt.toISOString() },
-    };
-}
-
 export async function listTeamCredentialUsageLimitsInTx(
     tx: Tx,
     input: Readonly<{ actorAccountId: string; resourceId: string; cursor?: string; limit?: number; authentication: TeamOperationAuthenticationContext }>,
@@ -337,7 +329,10 @@ export async function listTeamCredentialUsageLimitsInTx(
         }
     }
     const evaluation = await projectTeamCredentialUsageLimitsInTx(tx, {
-        resourceId: input.resourceId, actorAccountId: input.actorAccountId, limits: parsedRows,
+        resourceId: input.resourceId,
+        custodianAccountId: auth.resource.custodianAccountId,
+        actorAccountId: input.actorAccountId,
+        limits: parsedRows,
     });
     if (!evaluation.ok && 'unavailable' in evaluation) {
         return { ok: false as const, error: 'cost_limit_unavailable' as const };
@@ -346,7 +341,7 @@ export async function listTeamCredentialUsageLimitsInTx(
     const limits = parsedRows.map((row) => {
         const decision = decisions.get(row.id);
         if (!decision) throw new Error(`Team credential usage limit was not projected: ${row.id}`);
-        return projectLimit(row, decision.recorded, decision.resetsAt);
+        return projectTeamCredentialUsageLimitV1(row, decision);
     });
     const last = page[page.length - 1];
     const nextCursor = rows.length > parsed.data.limit && last
@@ -358,7 +353,7 @@ export async function listTeamCredentialUsageLimitsInTx(
 export async function upsertTeamCredentialUsageLimitInTx(
     tx: Tx,
     input: Readonly<{ actorAccountId: string; body: unknown; authentication: TeamOperationAuthenticationContext }>,
-): Promise<Readonly<{ ok: true; resourceId: string; revision: number; limit: ReturnType<typeof projectLimit> } | { ok: false; error: LimitError }>> {
+): Promise<Readonly<{ ok: true; resourceId: string; revision: number; limit: TeamCredentialUsageLimitV1 } | { ok: false; error: LimitError }>> {
     const parsed = TeamCredentialUsageLimitUpsertInputV1Schema.safeParse(input.body);
     if (!parsed.success) return { ok: false, error: 'invalid_limit' };
     const body = parsed.data;
@@ -374,14 +369,12 @@ export async function upsertTeamCredentialUsageLimitInTx(
     const auth = await resolveManagerResourceInTx(tx, input.actorAccountId, body.resourceId, input.authentication);
     if (!auth.ok) return auth;
     if (auth.resource.revision !== body.expectedRevision) return { ok: false, error: 'resource_changed' };
-    const [groupGrants, memberGrants] = await Promise.all([
-        tx.teamCredentialGroupGrant.findMany({
-            where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
-        }),
-        tx.teamCredentialMemberGrant.findMany({
-            where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
-        }),
-    ]);
+    const groupGrants = await tx.teamCredentialGroupGrant.findMany({
+        where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
+    });
+    const memberGrants = await tx.teamCredentialMemberGrant.findMany({
+        where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
+    });
     const validated = await validateTeamCredentialUsageLimitDraftInTx(tx, {
         teamId: auth.resource.teamId,
         limit: body.limit,
@@ -434,6 +427,7 @@ export async function upsertTeamCredentialUsageLimitInTx(
     const parsedRow = parseLimitRow(row);
     const projection = await projectTeamCredentialUsageLimitsInTx(tx, {
         resourceId: auth.resource.id,
+        custodianAccountId: auth.resource.custodianAccountId,
         actorAccountId: input.actorAccountId,
         limits: [parsedRow],
     });
@@ -446,7 +440,7 @@ export async function upsertTeamCredentialUsageLimitInTx(
         ok: true,
         resourceId: auth.resource.id,
         revision: body.expectedRevision,
-        limit: projectLimit(parsedRow, decision.recorded, decision.resetsAt),
+        limit: projectTeamCredentialUsageLimitV1(parsedRow, decision),
     };
 }
 

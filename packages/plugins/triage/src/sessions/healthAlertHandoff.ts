@@ -147,9 +147,11 @@ async function readFailureSubject(
         case 'workflowRun': {
             const address = { runId: subject.runId };
             const result = await read('workflow.run.get', address);
-            if (result.run.id !== subject.runId) return null;
-            affected = { serverId, machineId: result.run.machineId };
-            const project = result.acceptedContext.workspaceTarget.project;
+            const { machineId } = result.run;
+            const { workspaceTarget } = result.acceptedContext;
+            if (result.run.id !== subject.runId || machineId === null || workspaceTarget === null) return null;
+            affected = { serverId, machineId };
+            const { project } = workspaceTarget;
             if (!workspace && project.workspaceRefId && (!selected || selected.machineId === project.machineId)) {
                 workspace = { serverId, machineId: project.machineId, workspaceId: project.workspaceRefId, rootPath: project.directory };
             }

@@ -27,7 +27,7 @@ import { deriveApprovedDiscussionMutationLocalId } from './discussionPublication
 import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { DiscussionInitialParticipantsV1Schema, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import type { DiscussionDraftReviewV1 } from '@happier-dev/protocol/discussions/api';
-import { DiscussionSecondOpinionStartInputV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
+import { DiscussionSecondOpinionStartInputV1Schema, matchesDiscussionSecondOpinionReviewerLaunchV1 } from '@happier-dev/protocol/discussions/secondOpinionActions';
 import { prepareAnchoredDiscussionCreateV1, prepareSecondOpinionQuestionV1, readDiscussionSecondOpinionSourceV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -271,7 +271,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
           const participant = roster.data.participants.find(row => row.participant.kind === 'model'
             && row.participant.participantSlotId === selected.participantSlotId);
           if (!participant || !('launch' in participant) || !participant.sessionId
-            || !sameStrictJsonValue(participant.launch, selected.selection.launch)) return null;
+            || !matchesDiscussionSecondOpinionReviewerLaunchV1(selected.selection, participant.launch)) return null;
           reviewerSessionId = participant.sessionId;
         }
         actionId = 'discussion.post';

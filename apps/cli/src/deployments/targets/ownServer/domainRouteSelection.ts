@@ -1,7 +1,7 @@
 import type { MachineDeploymentDomainReferenceV1 } from '@happier-dev/protocol/machines/machineDeploymentDomainReferenceV1';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readDeploymentDomainTemporaryMachineIdV1, selectPublicTelemetryCollectorDomainV1, type PublicTelemetryCollectorDomainInputV1,
-    type PublicTelemetryCollectorDomainResultV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readDeploymentDomainServingUrlV1, readDeploymentDomainTemporaryMachineIdV1, selectPublicTelemetryCollectorDomainV1,
+    type DeploymentDomainUrlFactsV1, type PublicTelemetryCollectorDomainInputV1, type PublicTelemetryCollectorDomainResultV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import type { NativeCaddyObservationResult } from '@happier-dev/cli-common/machineSetup';
 import { getTemporaryRelayAccessOffer, readCloudflareNamedControllerSelection, type TemporaryRelayAccessOffer } from '@happier-dev/cli-common/relayAccess';
 import { accessProviderRefsEqualV1, type MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
@@ -12,7 +12,9 @@ import type { DeploymentIngressV1, DeploymentDomainAddInputV1, DeploymentDomainH
 import { DeploymentDomainMachineTopologyV1Schema, type DeploymentDomainMachineTopologyV1, type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { DeploymentDomainChildRpcV1Schema, type DeploymentDomainChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { CLOUDFLARE_TUNNEL_CONNECTOR_LIMIT, DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE } from '@happier-dev/protocol/deployments/cloudflareTunnelConnectorsV1';
-import { readDeploymentDomainArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
+import { isDeploymentDomainAttachedV1, readDeploymentDomainArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
+import { refuseDeploymentArtifactRead } from '../../deploymentFailure';
+import type { EnvironmentVariableBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { createNativeCaddyRoutes, NativeCaddyStartFirstLeg } from '@/machines/reachability/nativeCaddyRoutes';
 import { caddyPublicHttpServerId, type CaddyDomainRouteInput } from './caddyRouteMaterialization';
 import type { Machine } from '@/api/types';
@@ -232,6 +234,60 @@ async function createDomainContentReader(input: DomainInventoryInput, references
         content.set(key, opened);
         return opened;
     };
+}
+
+/** Read the Domains selected by the bindings once, on the Environment's exact runtime link. */
+export async function readDeploymentDomainUrlFactsForHost(input: DomainInventoryInput & Readonly<{
+    sources: readonly EnvironmentVariableBindingV1['source'][];
+    primaryService?: string;
+    get(request: DeploymentDomainGetInputV1): Promise<DeploymentDomainMutationResultV1>;
+}>): Promise<DeploymentDomainUrlFactsV1 | undefined> {
+    const refuse = (errorCode: string): never => {
+        throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode });
+    };
+    const exactIds = new Set<string>();
+    let needsPrimary = false;
+    for (const source of input.sources) {
+        if (source.kind !== 'deploymentFact') continue;
+        if (source.fact === 'domainUrl') exactIds.add(source.domainId);
+        if (source.fact === 'primaryUrl') needsPrimary = true;
+    }
+    if (!needsPrimary && exactIds.size === 0) return undefined;
+    if (needsPrimary && !input.primaryService) return refuse('reference_unavailable');
+
+    const candidates = needsPrimary ? await (async () => {
+        const inventory = await readDeploymentDomainInventoryForHost(input);
+        return inventory.kind === 'ready' ? inventory.domains : refuse(inventory.reason);
+    })() : await Promise.all([...exactIds].map(async domainId => {
+        const row = await input.get({ serverId: input.serverId, environmentId: input.environmentId, domainId });
+        if (!row.ok) return refuse(row.error);
+        if (row.domain.id !== domainId) return refuse('reference_unavailable');
+        return row.domain;
+    }));
+    const relevant = candidates.filter(domain => domain.environmentId === input.environmentId
+        && isDeploymentDomainAttachedV1(domain, { runtimeTargetLinkId: input.targetLinkId })
+        && domain.deletedAtMs === undefined && domain.state !== 'removing');
+    const relevantIds = new Set(relevant.map(domain => domain.id));
+    if ([...exactIds].some(id => !relevantIds.has(id))) return refuse('reference_unavailable');
+    const read = await createDomainContentReader(input, relevant);
+    const domains: DeploymentDomainUrlFactsV1['domains'] = [];
+    let primaryDomainId: string | undefined;
+    const openedDomains = await Promise.all(relevant.map(async domain => ({ domain, opened: await read(domain) })));
+    for (const { domain, opened } of openedDomains) {
+        if (!opened.ok) return refuseDeploymentArtifactRead(opened);
+        const explicit = exactIds.has(domain.id);
+        const target = opened.content.target;
+        const primary = needsPrimary && (target.kind === undefined || target.kind === 'native') && target.service === input.primaryService;
+        if (!explicit && !primary) continue;
+        const url = readDeploymentDomainServingUrlV1(opened.content) ?? refuse('reference_unavailable');
+        if (primary) {
+            if (primaryDomainId !== undefined) return refuse('reference_unavailable');
+            primaryDomainId = domain.id;
+        }
+        domains.push({ domainId: domain.id, revision: domain.revision, url });
+    }
+    if (needsPrimary && primaryDomainId === undefined) return refuse('reference_unavailable');
+    return { domains, ...(primaryDomainId === undefined ? {} : { primaryDomainId }) };
 }
 
 export type TelemetryCollectorDomainEndpoint = PublicTelemetryCollectorDomainResultV1 & Readonly<{

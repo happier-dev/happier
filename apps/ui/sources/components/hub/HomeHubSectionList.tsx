@@ -10,7 +10,7 @@ import {
 
 import { CardGrid, CardGridCell } from '@/components/ui/cardGrid/CardGrid';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { PageColumnProvider } from '@/components/ui/lists/listPresentation';
+import { PageColumnProvider, useDeclaredPageColumn } from '@/components/ui/lists/listPresentation';
 import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
 
 import { isHomeHubCardSection, readHomeHubCardSizeV1, type HomeHubSection } from './layout/homeHubLayout';
@@ -83,8 +83,8 @@ export type HomeHubSectionPlacement = Readonly<{
      */
     ownsRow: boolean;
     /**
-     * The card sits in a row of small cards (three across, or the smalls a lead card left): it keeps its column and
-     * takes the row's regular height.
+     * A small card that takes the regular height: in a row of small cards (three across, or the smalls a lead card
+     * left), and in a phone's one-column stack. It keeps its column and its Small body.
      */
     inRowOfThree: boolean;
     /**
@@ -102,17 +102,17 @@ function joinsSmallRow(section: HomeHubSection<WidgetCandidate>): boolean {
 }
 
 /**
- * The size and footprint a Home card presents at where it landed, from its saved or declared size: a lead card at
- * its Full, a card alone in its row at its full-row size, one in a row of smalls at the row's regular height. Widgets
- * and built-in cards present through this one rule, so cards sharing a row share their declared room.
+ * The body size and frame footprint of a placed Home card. A lead or a card alone has room for its full-row
+ * body. A row of smalls shares regular frame height while each body keeps its Small layout.
  */
 export function resolveHomeHubCardPresentation(size: WidgetSizeV1, placement: HomeHubSectionPlacement,
     declaration?: WidgetSizeDeclarationV1): Readonly<{ size: WidgetSizeV1; footprint: WidgetSizeFootprintV1 }> {
     const presented = placement.leads
         ? resolveWidgetRowOwnerSizeV1('home', resolveWidgetRowOfThreeSizeV1('home', size, declaration), declaration)
-        : placement.ownsRow ? resolveWidgetRowOwnerSizeV1('home', size, declaration)
-        : placement.inRowOfThree ? resolveWidgetRowOfThreeSizeV1('home', size, declaration) : size;
-    return { size: presented, footprint: getWidgetSizeFootprintV1('home', presented)! };
+        : placement.ownsRow ? resolveWidgetRowOwnerSizeV1('home', size, declaration) : size;
+    const footprintSize = placement.inRowOfThree && !placement.ownsRow && !placement.leads
+        ? resolveWidgetRowOfThreeSizeV1('home', size, declaration) : presented;
+    return { size: presented, footprint: getWidgetSizeFootprintV1('home', footprintSize)! };
 }
 
 type Segment = Readonly<{
@@ -175,7 +175,8 @@ function CardRow(props: Readonly<{ slot: Extract<Slot, { kind: 'cards' }>; leadC
                             <CardGridCell key={entry.section.id} span={span} columns={segment.kind === 'threeUp' ? 3 : HOME_HUB_CARD_ROW_COLUMNS} startRow={index === 0}>
                                 {renderSection(entry.section, entry.index, {
                                     ownsRow,
-                                    inRowOfThree: segment.kind === 'threeUp' || (segment.smallsAtRegularHeight === true && joinsSmallRow(entry.section)),
+                                    inRowOfThree: segment.kind === 'threeUp' || (!leads && joinsSmallRow(entry.section)
+                                        && (columns === 1 || segment.smallsAtRegularHeight === true)),
                                     leads,
                                 })}
                             </CardGridCell>
@@ -268,13 +269,19 @@ export function HomeHubSectionList(props: Readonly<{
     renderSection: RenderSection;
 }>) {
     const leadCardId = props.leadCardId ?? null;
+    const inheritedColumn = useDeclaredPageColumn();
     const { sections, readingIds } = React.useMemo(() => firstRunOrder(props.sections, leadCardId), [leadCardId, props.sections]);
     return (
         <>
             {buildSlots(sections).map((slot) => {
                 if (slot.kind === 'cards') return <CardRow key={slot.key} slot={slot} leadCardId={leadCardId} renderSection={props.renderSection} />;
                 const block = props.renderSection(slot.entry.section, slot.entry.index, { ownsRow: false, inRowOfThree: false, leads: false });
-                return readingIds.has(slot.entry.section.id)
+                const isReading = readingIds.has(slot.entry.section.id);
+                if (slot.entry.section.id === HOME_HUB_SETUP_SECTION_ID) {
+                    // Moving setup changes its column, while the keyed provider keeps its panels and readers mounted.
+                    return <PageColumnProvider key={slot.key} value={isReading ? 'reading' : inheritedColumn}>{block}</PageColumnProvider>;
+                }
+                return isReading
                     ? <HomeHubReadingColumn key={slot.key}>{block}</HomeHubReadingColumn>
                     : <React.Fragment key={slot.key}>{block}</React.Fragment>;
             })}

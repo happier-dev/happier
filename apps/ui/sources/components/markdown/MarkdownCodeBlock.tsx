@@ -1,3 +1,5 @@
+import { CODE_HIGHLIGHTING_LIMITS } from '@/components/ui/code/highlighting/evaluateCodeHighlightingBudget';
+import { DIFF_FILE_LIST_VIRTUALIZATION_MIN_FILES } from '@/components/ui/code/diff/diffViewerTypes';
 import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
@@ -12,7 +14,6 @@ import { DiffFilesListView } from '@/components/ui/code/diff/DiffFilesListView';
 import { useDiffFilesExpansionState } from '@/components/ui/code/diff/useDiffFilesExpansionState';
 import { buildDiffBlocks, buildDiffFileEntries, type DiffFileEntry } from '@/components/ui/code/model/diff/diffViewModel';
 import { useSetting } from '@/sync/domains/state/storage';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { t } from '@/text';
 import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
 
@@ -58,10 +59,7 @@ const MarkdownPlainCodeBlock = React.memo((props: MarkdownCodeBlockProps) => {
 });
 
 const MarkdownDiffCodeBlock = React.memo((props: MarkdownCodeBlockProps) => {
-    const tokenizationMaxBytesSetting = useSetting('filesDiffTokenizationMaxBytes');
-    const tokenizationMaxBytes = typeof tokenizationMaxBytesSetting === 'number'
-        ? tokenizationMaxBytesSetting
-        : (settingsDefaults.filesDiffTokenizationMaxBytes as number);
+    const tokenizationMaxBytes = CODE_HIGHLIGHTING_LIMITS.maxBytes;
 
     const canRenderDiff = typeof props.content === 'string' && props.content.length <= tokenizationMaxBytes;
     const [mode, setMode] = React.useState<'diff' | 'code'>(canRenderDiff ? 'diff' : 'code');
@@ -70,7 +68,6 @@ const MarkdownDiffCodeBlock = React.memo((props: MarkdownCodeBlockProps) => {
     const wrapLinesInDiffs = useSetting('wrapLinesInDiffs');
     const showWrapControls = useSetting('showChatCodeBlockWrapControls');
     const showLineNumbersInToolViews = useSetting('showLineNumbersInToolViews');
-    const fileListVirtualizationMinFilesSetting = useSetting('filesDiffFileListVirtualizationMinFiles');
 
     const showLineNumbers = showLineNumbersInToolViews === true;
     const showPrefix = showLineNumbers;
@@ -91,10 +88,7 @@ const MarkdownDiffCodeBlock = React.memo((props: MarkdownCodeBlockProps) => {
         return mode;
     }, [canRenderDiff, files.length, mode]);
 
-    const fileListVirtualizationMinFiles = typeof fileListVirtualizationMinFilesSetting === 'number' && fileListVirtualizationMinFilesSetting > 0
-        ? fileListVirtualizationMinFilesSetting
-        : (settingsDefaults.filesDiffFileListVirtualizationMinFiles as number);
-    const virtualizeFileList = files.length >= fileListVirtualizationMinFiles;
+    const virtualizeFileList = files.length >= DIFF_FILE_LIST_VIRTUALIZATION_MIN_FILES;
 
     const { expandedKeys, toggleExpanded } = useDiffFilesExpansionState({
         files,

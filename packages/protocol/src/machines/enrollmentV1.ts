@@ -4,7 +4,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ManagedEnrollmentCorrelationV1Schema, ManagedEnrollmentFullCorrelationV1Schema } from './managed/actionsV1.js';
 import { AccountArmedWorkflowGrantV1Schema, MachineAutomationRunSecretGrantV1Schema } from '../automations/automationApiV3.js';
-import { HostedRestrictedRunGrantOriginV1Schema } from '../deployments/machineSecretGrantV1.js';
+import { HostedRestrictedRunGrantOriginV1Schema, HostedRestrictedRunGrantOriginV2Schema } from '../deployments/machineSecretGrantV1.js';
 import { AccountPqEnrollmentBindingV1Schema } from '../crypto/accountPqEnrollment.js';
 import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
 import { AutomationAccountCurrentnessWitnessV1Schema } from '../automations/automationAccountCurrentnessV1.js';
@@ -57,10 +57,10 @@ export const DeploymentAppEnrollmentAdmissionResultV1Schema = lazyZodSchema(() =
 /** The approved Run's ciphertext and recipient proof travel on the existing private enrollment stdin. */
 export const ManagedRestrictedRunDeliveryV1Schema = lazyZodSchema(() => z.strictObject({
   ...MachineAutomationRunSecretGrantV1Schema.shape,
-  originProof: HostedRestrictedRunGrantOriginV1Schema,
+  originProof: z.union([HostedRestrictedRunGrantOriginV1Schema, HostedRestrictedRunGrantOriginV2Schema]),
 }));
 const RestrictedRunEnrollmentBindingV1Schema = lazyZodSchema(() => z.strictObject({
-  installationBinding: MachineInstallationBindingV1Schema,
+  installationBinding: MachineInstallationBindingV2Schema,
   restrictedRunGrant: ManagedRestrictedRunDeliveryV1Schema,
 }));
 /** Private native registration handed to the guest by the provision broker. */
@@ -79,7 +79,7 @@ export const ManagedRestrictedEnrollmentRegistrationV1Schema = lazyZodSchema(() 
     accountXWingPk: AccountPqEnrollmentBindingV1Schema.shape.xWingDraft11Pk,
   };
   return z.union([
-    z.strictObject({ ...recipient, restrictedRunGrant: ManagedRestrictedRunDeliveryV1Schema }),
+    z.strictObject({ ...recipient, installationBinding: MachineInstallationBindingV2Schema, restrictedRunGrant: ManagedRestrictedRunDeliveryV1Schema }),
     z.strictObject({ ...recipient, kind: z.literal('machine') }),
     ManagedHostedRestrictedEnrollmentRegistrationV1Schema,
   ]);

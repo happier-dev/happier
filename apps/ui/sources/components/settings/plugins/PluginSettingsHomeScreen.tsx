@@ -22,6 +22,8 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useLocalSettingMutable } from '@/sync/store/hooks';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -59,6 +61,7 @@ import {
     createPluginSettingsViews,
     filterInstalledPlugins,
     installedPluginFilterStatus,
+    pluginPageShowsMachineChip,
     type InstalledPluginStatusFilter,
     type PluginSettingsViewId,
 } from './model/pluginMarketplaceModel';
@@ -159,7 +162,8 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     const targetSelection = state.administrationTargetSelection;
     const targetNeed = readMachineAdministrationTargetNeed(targetSelection).kind;
     const noTarget = targetNeed !== 'selected';
-    const needsMachine = activeView === 'installed' && targetNeed === 'noMachine';
+    // Every view shares the plugin pages' one rule: with no Machine to choose, the header leads to adding one.
+    const needsMachine = !pluginPageShowsMachineChip(state.readOnlySnapshotNotice);
 
     // `?view=browse` (the listing page's breadcrumb, a deep link, the Plugins column) opens the Browse
     // view, and `?view=installed` (the Plugins column) the Installed one.
@@ -227,7 +231,12 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     });
     // An empty Installed page offers its one Add in the body, so the header withholds its own (DESIGN "Emptiness is designed").
     const addInBody = activeView === 'installed' && installedCollectionState === 'empty';
-    const openAdd = () => openPluginAddModal({ host, onInstallGit: state.runGitSourceInstall, onPreviewGit: state.previewGitSource });
+    const previewGitSource = useEventCallback(state.previewGitSource);
+    const openAdd = () => {
+        const account = captureActiveServerAccountScopeCurrentness();
+        openPluginAddModal({ host, onPreviewGit: source => account.isCurrent() ? previewGitSource(source) : Promise.resolve(null),
+            ...('scope' in account ? { gitAccount: account } : {}) });
+    };
     // Where each plugin runs across the Account, from the one plugin/machine matrix owner.
     const installedPresented = isFocused && layoutPresented && !legacyDiscoveryHandoff && activeView === 'installed';
     const machineMatrix = usePluginMachineMatrix({ enabled: installedPresented });
@@ -324,7 +333,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
         {showSnapshotNotice && state.readOnlySnapshotNotice ? (
             <PluginReadOnlySnapshotNotice
                 testID="settings.plugins.marketplace.readOnlySnapshot"
-                reason={state.readOnlySnapshotNotice.reason}
+                notice={state.readOnlySnapshotNotice}
                 onRetry={state.refreshPluginTruth}
             />
         ) : null}
@@ -510,6 +519,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                                     nonInstallable={state.discoverNonInstallable}
                                     selectedSourceTitle={selectedDiscoverSourceTitle}
                                     noTarget={noTarget}
+                                    noTargetMessage={needsMachine ? t('settingsPlugins.targetSelection.noMachine') : undefined}
                                     // The query the shown results answer, not the draft typed since.
                                     searchText={state.discoverResultsSearchText}
                                     onClearSearch={state.clearDiscoverSearch}

@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
+import { TeamArtifactCustodyLossV1Schema } from '../../artifacts/artifactOwnerV1.js';
 import { TEAM_DIRECTORY_ACTION_IDS_V1, type TeamDirectoryActionIdV1 } from './actionIds.js';
 
 import { TeamIdSchema, TeamMembershipIdSchema } from '../membership.js';
@@ -247,6 +248,7 @@ export const TeamDirectorySourceRemovalPreflightV1Schema = lazyZodSchema(() => z
   sourceId: DirectoryIdSchema,
   sourceLabel: DirectoryLabelSchema,
   impact: TeamDirectorySourceRemovalImpactV1Schema,
+  teamArtifactCustodyLoss: z.optional(z.array(TeamArtifactCustodyLossV1Schema)),
 }));
 export type TeamDirectorySourceRemovalPreflightV1 = z.infer<typeof TeamDirectorySourceRemovalPreflightV1Schema>;
 

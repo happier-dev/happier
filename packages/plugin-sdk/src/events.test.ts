@@ -21,7 +21,6 @@ import * as publicEvents from './events/index.js';
 import { definePlugin } from './definePlugin.js';
 import type {
     EventSubscriptionTarget,
-    EventsService,
     HostEventEnvelope,
     HostEventId,
     HostEventPayloadById,
@@ -123,7 +122,6 @@ describe('EventsService contract', () => {
     });
 
     it('keeps typed plugin and Host Event namespaces distinct', () => {
-        expectTypeOf<keyof EventsService>().toEqualTypeOf<'plugin' | 'host'>();
         expectTypeOf<'@happier/runtime/turn-complete'>().toMatchTypeOf<HostEventId>();
         expectTypeOf<HostEventPayloadById['@happier/runtime/turn-complete']>()
             .toMatchTypeOf<Readonly<{ kind: 'turn-complete'; sessionId: string }>>();

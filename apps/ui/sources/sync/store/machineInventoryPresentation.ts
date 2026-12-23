@@ -76,7 +76,7 @@ function createProjection(equal: (previous: Machine, next: Machine) => boolean) 
             ? held : visible === input && next.every((machine, index) => machine === input[index]) ? input as Machine[] : next;
         return { input, value, indexById };
     };
-    const home = (key: string, input: Machine[] | null): Machine[] | null => {
+    const home = (key: string, input: readonly Machine[] | null): Machine[] | null => {
         const previous = homes.get(key);
         const next = input ? lists.get(input) ?? replace(input, previous) ?? project(input, selectVisibleMachineInventory(input), previous) : null;
         if (input && next) lists.set(input, next);
@@ -160,6 +160,12 @@ function createOwner() {
         active(state: StorageState, purpose: MachineInventoryPresentationPurpose): Machine[] {
             const selected = projection(state, purpose);
             return selected.active(state);
+        },
+        scopedNames(state: StorageState, serverIds: readonly string[]): Record<string, Machine[] | null> {
+            const selected = projection(state, 'name');
+            return Object.fromEntries(serverIds.map(serverId => [serverId,
+                selected.home(serverId, resolveMachinesForActiveServerFromState(state, { serverId })),
+            ] as const));
         },
     };
 }

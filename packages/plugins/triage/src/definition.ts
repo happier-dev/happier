@@ -1,3 +1,4 @@
+import { REVIEW_START_ACTION_ID } from './actions/actionIdsReview.js';
 import { observeReviewStart } from './actions/observeReviewStart.js';
 import { TRIAGE_ACCOUNT_ACTIONS, TRIAGE_ACCOUNT_RESOURCES, TRIAGE_ACCOUNT_DEFINITION, type TriageAccountActionSchemas } from './accountDefinition.js';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from './accountExecution.js';
@@ -188,6 +189,7 @@ import { createInternalTaskSourceContributionV1, INTERNAL_TASK_ACTIONS_V1 } from
 import { FINDING_SEVERITY_OPTIONS } from './reviews/findingSeverity.js';
 import { createReviewSourceContributionV1, REVIEW_ACTIONS_V1 } from './reviews/contribution.js';
 import { ScmComparisonSourceProtocolSchema } from '@happier-dev/plugin-sdk/scm';
+import { TRIAGE_LATEST_WIDGET_VIEW_INPUT } from './ui/widget/latestWidgetView.js';
 
 export { TRIAGE_DISPLAY_NAME };
 
@@ -286,7 +288,7 @@ function createTriagePlugin(): TriagePlugin {
     },
     hooks: {
       'associate-pr-review': {
-        declaration: { on: 'action.execute.after', hostAccess: ['account-storage'] },
+        declaration: { on: 'action.execute.after', filters: { actionIds: [REVIEW_START_ACTION_ID] }, hostAccess: ['account-storage'] },
         handler: observeReviewStart,
       },
     },
@@ -573,9 +575,10 @@ function createTriagePlugin(): TriagePlugin {
         container: 'widget',
         target: { kind: 'app' },
         renderer: 'latest-widget',
-        title: { key: 'plugins.triage.widget.latest', fallback: 'New for you' },
+        title: TRIAGE_DISPLAY_NAME,
         icon: 'change-open',
         home: { default: 'shown' },
+        ...TRIAGE_LATEST_WIDGET_VIEW_INPUT,
       }, {
         id: 'my-tasks', container: 'widget', target: { kind: 'app' }, renderer: 'tasks-widget',
         title: { key: 'plugins.triage.tasks.myTasks', fallback: 'My tasks' }, icon: 'task',

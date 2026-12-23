@@ -2,7 +2,6 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import * as publishedProtocol from '@happier-dev/protocol';
 
 import * as protocol from './index.js';
-import * as sessionProtocol from './sessions/index.js';
 import {
     DiscussionIdSchema as canonicalDiscussionIdSchema,
 } from './discussions/content.js';
@@ -141,9 +140,8 @@ describe('protocol package root exports', () => {
         const detail = { kind: 'terminal_host_unavailable', host: 'herdr', reason: 'server_version_unsupported' };
         expect(protocol.TerminalHostUnavailableSpawnErrorDetailSchema.parse(detail)).toEqual(detail);
     });
-    it('exports Session discussion contracts through both public Session barrels', () => {
+    it('exports the canonical Discussion contracts through the package root', () => {
         expect(protocol.DiscussionIdSchema).toBe(canonicalDiscussionIdSchema);
-        expect(sessionProtocol.DiscussionIdSchema).toBe(canonicalDiscussionIdSchema);
     });
 
     it('exports the canonical Runner publication-eligibility contract through the package root', () => {
@@ -664,10 +662,19 @@ describe('protocol package root exports', () => {
     it('exports the canonical action id family catalog', () => {
         expect(protocol.ACTION_ID_FAMILIES_V1.intent_start).toEqual([
             'review.start',
+            'review.import',
+            'review.prepare_round',
+            'review.settle_round',
+            'review.new_round',
+            'review.human.get',
+            'review.reviewers.set',
+            'review.verdict.submit',
+            'review.apply',
             'review.walkthrough',
             'review.explain_findings',
             'subagents.plan.start',
             'subagents.delegate.start',
+            'subagents.side_question.start',
             'voice_agent.start',
         ]);
         expect(publishedProtocol.ACTION_ID_FAMILIES_V1.intent_start)

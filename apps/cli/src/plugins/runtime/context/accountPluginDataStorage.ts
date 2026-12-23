@@ -1,15 +1,20 @@
-import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
+import { snapshotIntentRead, type AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import { readCurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
 import axios from '@/api/client/credentialAxios';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes as nodeRandomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { logger } from '@/ui/logger';
 
-import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema, PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
+import {
+    COLLECTION_WRITER_CLAIM_FORMAT_HEADER, COLLECTION_WRITER_SHARED_ACTION_SCHEMAS_V1,
+    packCollectionWriterManifestClaimV1,
+} from '@happier-dev/protocol/plugins/availability/collectionWriterClaimWire';
 import {
     PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
     PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema,
@@ -74,7 +79,7 @@ import { readAccountEncryptionCurrentnessForRead, waitForObservation } from '@/a
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
-import { openResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { openResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import {
     getActiveAccountSettingsSnapshot,
@@ -116,6 +121,7 @@ export type AccountPluginDataHttpClient = Readonly<{
     post(url: string, body: string, config: Readonly<Record<string, unknown>>): Promise<Readonly<{
         status: number;
         data: unknown;
+        headers?: Readonly<Record<string, unknown>>;
     }>>;
 }>;
 
@@ -234,7 +240,9 @@ export type AccountPluginDataStorageHost = StablePluginAccountStorageHost & Read
         binding: Parameters<StablePluginAccountStorageHost['bind']>[0],
     ): Promise<PluginCollectionPresenceResultV1 & Readonly<{ accountScopeKey: string }>>;
     /** Host declaration publication does not grant the plugin Account storage access. */
-    claimReleaseLessDeclaration(binding: Parameters<StablePluginAccountStorageHost['bind']>[0]): Promise<void>;
+    claimReleaseLessDeclaration(binding: StorageBinding): Promise<void>;
+    /** Stage a prospective development writer without replacing the Account's active writer. */
+    prepareReleaseLessCollectionMigration(binding: StorageBinding): Promise<(() => Promise<void>) | undefined>;
     /** Publish the admitted startup set through the same single-claim owner. */
     claimReleaseLessDeclarations(
         bindings: readonly StorageBinding[],
@@ -347,9 +355,20 @@ function readHomeScopeRefusal(error: unknown): PluginError | null {
         ...(failure.failureCause === undefined ? {} : { failureCause: failure.failureCause }) });
 }
 
+function encodeWriterClaimFallback(
+    claim: Parameters<typeof packCollectionWriterManifestClaimV1>[0],
+    expanded: string,
+    supportsSharedSchemas: boolean,
+): string {
+    if (!supportsSharedSchemas) return expanded;
+    const packed = packCollectionWriterManifestClaimV1(claim);
+    const encoded = packed === null ? null : serializeRequestBody(packed);
+    return encoded !== null && Buffer.byteLength(encoded) < Buffer.byteLength(expanded) ? encoded : expanded;
+}
+
 function passHomeScopeRefusals(http: AccountPluginDataHttpClient): AccountPluginDataHttpClient {
-    const settle = async (url: string, send: () => ReturnType<AccountPluginDataHttpClient['get']>) => {
-        let response: Awaited<ReturnType<AccountPluginDataHttpClient['get']>>;
+    const settle = async <T extends Readonly<{ status: number; data: unknown }>>(url: string, send: () => Promise<T>) => {
+        let response: T;
         try {
             response = await send();
         } catch (error) {
@@ -712,12 +731,8 @@ async function openCollectionRowResourceDataKey(row: PluginCollectionRowV1, cred
 }
 
 async function openCollectionResourceDataKey(envelope: string | null, credentials: StoredCredentials): Promise<Uint8Array> {
-    try {
-        const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: envelope, purpose: 'collection' });
-        if (opened.mode === 'e2ee') return opened.dataKey;
-    } catch {
-        // A marked row never falls back to the Account content key.
-    }
+    const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: envelope, purpose: 'collection' });
+    if (opened.mode === 'e2ee') return opened.dataKey;
     throw collectionDecodeFailureError('content-mode-mismatch');
 }
 
@@ -1040,13 +1055,13 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account encryption currentness request failed', true);
             }
         };
-        const createStoredCollectionRowReader = (
+        const readStoredCollectionHistory = (
             encryption: Awaited<ReturnType<typeof currentEncryption>>,
             credentials: StoredCredentials,
             operationSignal?: AbortSignal,
         ) => {
             const { readPredecessorHistory } = encryption;
-            return readPredecessorHistory && createPluginCollectionLogicalRowReaderV1(async () => {
+            return readPredecessorHistory && (async () => {
                 try {
                     return await readPredecessorHistory(signalFor(operationSignal));
                 } catch (error) {
@@ -1067,6 +1082,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             diagnosticClaimAttemptId?: string;
             diagnosticCollectionId?: string;
             encodedBody?: string | null;
+            onClaimFormat?: (supportsSharedSchemas: boolean) => void;
         }>): Promise<unknown> => {
             const signal = signalFor(input.operationSignal);
             const encodedBody = input.encodedBody === undefined
@@ -1112,6 +1128,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 if (input.kind !== 'mutation') {
                     await assertCurrentAccount(input.credentials, input.operationSignal);
                 }
+                input.onClaimFormat?.(response.headers?.[COLLECTION_WRITER_CLAIM_FORMAT_HEADER]
+                    === COLLECTION_WRITER_SHARED_ACTION_SCHEMAS_V1);
                 if (response.status >= 200 && response.status < 300) return response.data;
                 const rollback = readHomeDomainConfirmedRollbackV1(response.status, response.data);
                 if (rollback) {
@@ -1133,6 +1151,125 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     throw dataError('plugin_collection_outcome_unknown', 'Account Collection mutation outcome is unknown');
                 }
                 throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, `${input.unavailableMessage} failed`, true);
+            }
+        };
+        const claimCollectionWriters = async (
+            manifest: CanonicalPluginManifest,
+            credentials: StoredCredentials,
+            operationSignal?: AbortSignal,
+            prepare?: true,
+            diagnosticClaimAttemptId?: string,
+        ): Promise<unknown> => {
+            let supportsSharedSchemas = false;
+            const digestClaim = { pluginId: manifest.id, manifestDigestSha256: computePluginManifestDigestV2(manifest) };
+            const send = (body: unknown, encodedBody?: string, onClaimFormat?: (supported: boolean) => void) => post({
+                path: COLLECTION_WRITERS_CLAIM_HTTP_PATH,
+                body,
+                ...(encodedBody === undefined ? {} : { encodedBody }),
+                ...(onClaimFormat === undefined ? {} : { onClaimFormat }),
+                credentials,
+                ...(operationSignal ? { operationSignal } : {}),
+                parseError: (value, status) => {
+                    const refusal = asJsonObject(value as JsonValue);
+                    if (!refusal || typeof refusal.error !== 'string') return null;
+                    if (refusal.error === 'plugin_collection_contract_conflict' && status !== 409) return null;
+                    return writerClaimRefusal(refusal.error,
+                        typeof refusal.collectionId === 'string' ? refusal.collectionId : undefined);
+                },
+                unavailableMessage: 'Account Collection writer claim',
+                ...(diagnosticClaimAttemptId ? { diagnosticClaimAttemptId } : {}),
+            });
+            try {
+                return await send({ ...digestClaim, ...(prepare ? { prepare } : {}) }, undefined,
+                    supported => { supportsSharedSchemas = supported; });
+            } catch (error) {
+                if (!isPluginError(error) || error.code !== 'plugin_declaration_not_found') throw error;
+            }
+            // A miss asks for the admitted body once, through the same
+            // publisher proof and claim owner as the digest request.
+            const fallback = { manifest, ...(prepare ? { prepare } : {}) };
+            const expanded = serializeRequestBody(fallback);
+            return await send(fallback, expanded === null ? undefined
+                : encodeWriterClaimFallback(fallback, expanded, supportsSharedSchemas));
+        };
+        const prepareCollectionWriterClaim = async (
+            manifest: CanonicalPluginManifest,
+            credentials: StoredCredentials,
+            operationSignal: AbortSignal | undefined,
+            triggerKind: CandidatePreparationTriggerKind,
+            diagnosticClaimAttemptId?: string,
+            promote = false,
+        ): Promise<(() => Promise<void>) | undefined> => {
+            let preparation;
+            try {
+                preparation = PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(
+                    await claimCollectionWriters(manifest, credentials, operationSignal, true, diagnosticClaimAttemptId),
+                );
+            } catch (error) {
+                if (promote || !isPluginError(error) || error.code !== 'plugin_intent_writable_collections_not_ready') throw error;
+                // The prepare route also refuses a first writer. Confirm absence at the same
+                // Account authority before treating this as an ordinary first publication.
+                const current = snapshotIntentRead(lifecycle.pluginId, PluginAvailabilityIntentReadActionOutputV1Schema.parse(await post({
+                    path: PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'],
+                    body: { pluginId: lifecycle.pluginId, omitDeclarations: true },
+                    kind: 'read',
+                    credentials,
+                    ...(operationSignal ? { operationSignal } : {}),
+                    parseError: () => null,
+                    unavailableMessage: 'Account Collection writer intent',
+                })));
+                if (current.intent === null) return;
+                throw error;
+            }
+            if (!preparation.preparation?.length) {
+                if (!promote) return;
+                throw dataError('plugin_intent_writable_collections_not_ready', 'Collection writer preparation is unavailable');
+            }
+            const runtime = await params.resolveReleaseLessCollectionMigrations?.(lifecycle.pluginId);
+            await assertBoundCurrent(lifecycle, operationSignal);
+            if (!runtime) throw dataError('collection_candidate_preparation_invalid', 'Declaring module migration callbacks are unavailable');
+            const stages: CollectionMigrationCandidateHandle[] = [];
+            const retireStages = async (): Promise<void> => {
+                await Promise.all(stages.map(async stage => {
+                    try {
+                        await stage.retire();
+                    } catch (error) {
+                        // Exact-stage cleanup remains retryable by the Data lifecycle owner.
+                        logger.warnLocalFile('[PLUGIN DATA] Could not retire a Collection candidate stage', {
+                            pluginId: lifecycle.pluginId,
+                            code: isPluginError(error) ? error.code : ACCOUNT_DATA_UNAVAILABLE_CODE,
+                        });
+                    }
+                }));
+            };
+            try {
+                for (const item of preparation.preparation) {
+                    const targetContract = contractsByPluginAndCollection.get(`${lifecycle.pluginId}\u0000${item.binding.target.collectionId}`)?.contract;
+                    if (!targetContract) throw dataError('collection_candidate_preparation_contract_mismatch', 'Target Collection is not admitted');
+                    const stage = host.createCollectionMigrationCandidate({
+                        binding: item.binding,
+                        triggerKind,
+                        sourceContract: normalizePluginAccountCollectionContractV1({ pluginId: lifecycle.pluginId, contribution: item.source }),
+                        targetContract,
+                        declarations: manifest.contributes.accountCollections ?? [],
+                        runtime,
+                        signal: signalFor(operationSignal),
+                        isOccurrenceCurrent: lifecycle.isOccurrenceCurrent,
+                    });
+                    stages.push(stage);
+                    await stage.prepare();
+                }
+                if (promote) await claimCollectionWriters(manifest, credentials, operationSignal, undefined, diagnosticClaimAttemptId);
+                else return retireStages;
+            } catch (error) {
+                // Publication retries resume with the exact staged revisions. A write during the
+                // change removes only its own row's copy, so the other copies stay good for the next
+                // attempt. A rejected development occurrence loses its stage when the candidate is discarded.
+                const resumable = promote && isPluginError(error) && (error.retryable === true
+                    || error.code === 'plugin_intent_writable_collections_not_ready'
+                    || error.code === 'collection_candidate_preparation_source_changed');
+                if (!resumable) await retireStages();
+                throw error;
             }
         };
         /**
@@ -1244,74 +1381,18 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     accountChanged: claim !== undefined && claim.accountLifetimeToken !== lifecycle.accountLifetimeToken,
                     availabilityChanged: claim !== undefined && claim.availabilityChangeKey !== availabilityChangeKey,
                 });
-                const claimOnce = async (prepare?: true) => {
-                    const send = (body: unknown) => post({
-                        path: COLLECTION_WRITERS_CLAIM_HTTP_PATH,
-                        body,
-                        credentials,
-                        ...(operationSignal ? { operationSignal } : {}),
-                        parseError: (value, status) => {
-                            const refusal = asJsonObject(value as JsonValue);
-                            if (!refusal || typeof refusal.error !== 'string') return null;
-                            if (refusal.error === 'plugin_collection_contract_conflict' && status !== 409) return null;
-                            return writerClaimRefusal(refusal.error,
-                                typeof refusal.collectionId === 'string' ? refusal.collectionId : undefined);
-                        },
-                        unavailableMessage: 'Account Collection writer claim',
-                        ...(diagnosticClaimAttemptId ? { diagnosticClaimAttemptId } : {}),
-                    });
-                    try {
-                        return await send({ ...digestClaim, ...(prepare ? { prepare } : {}) });
-                    } catch (error) {
-                        if (!isPluginError(error) || error.code !== 'plugin_declaration_not_found') throw error;
-                    }
-                    // A miss asks for the admitted body once, through the same
-                    // publisher proof and claim owner as the digest request.
-                    return await send({ manifest, ...(prepare ? { prepare } : {}) });
-                };
                 const result: PendingAccountPluginWriterClaim = { ...(publication ? { prioritize: publication.prioritize } : {}),
                     promise: (async () => {
                     try {
-                        if (!await publication?.submit({ digestClaim, manifest })) await claimOnce();
+                        if (!await publication?.submit({ digestClaim, manifest })) {
+                            await claimCollectionWriters(manifest, credentials, operationSignal, undefined, diagnosticClaimAttemptId);
+                        }
                         return;
                     } catch (error) {
                         if (!isPluginError(error)
                             || error.code !== 'plugin_intent_writable_collections_not_ready') throw error;
                     }
-                    const preparation = PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(await claimOnce(true));
-                    if (!preparation.preparation?.length) throw dataError('plugin_intent_writable_collections_not_ready', 'Collection writer preparation is unavailable');
-                    const runtime = await params.resolveReleaseLessCollectionMigrations?.(lifecycle.pluginId);
-                    await assertBoundCurrent(lifecycle, operationSignal);
-                    if (!runtime) throw dataError('collection_candidate_preparation_invalid', 'Declaring module migration callbacks are unavailable');
-                    const stages: CollectionMigrationCandidateHandle[] = [];
-                    try {
-                        for (const item of preparation.preparation) {
-                            const targetContract = contractsByPluginAndCollection.get(`${lifecycle.pluginId}\u0000${item.binding.target.collectionId}`)?.contract;
-                            if (!targetContract) throw dataError('collection_candidate_preparation_contract_mismatch', 'Target Collection is not admitted');
-                            const stage = host.createCollectionMigrationCandidate({
-                                binding: item.binding,
-                                triggerKind,
-                                sourceContract: normalizePluginAccountCollectionContractV1({ pluginId: lifecycle.pluginId, contribution: item.source }),
-                                targetContract,
-                                declarations: manifest.contributes.accountCollections ?? [],
-                                runtime,
-                                signal: signalFor(operationSignal),
-                                isOccurrenceCurrent: lifecycle.isOccurrenceCurrent,
-                            });
-                            stages.push(stage);
-                            await stage.prepare();
-                        }
-                        await claimOnce();
-                    } catch (error) {
-                        // Committed batches survive a transient failure. The next real
-                        // demand resumes their exact revisions through alreadyStaged.
-                        if (!isPluginError(error) || error.retryable !== true) {
-                            await Promise.all(stages.map(async (stage) => {
-                                try { await stage.retire(); } catch { /* Exact-stage cleanup remains retryable by Data lifecycle retirement. */ }
-                            }));
-                        }
-                        throw error;
-                    }
+                    await prepareCollectionWriterClaim(manifest, credentials, operationSignal, triggerKind, diagnosticClaimAttemptId, true);
                 })().then(() => null, (error: unknown) => {
                     // Keep the failed attempt at its declaration owner. A bind or
                     // registry publication is not a recovery action.
@@ -1361,8 +1442,11 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             ...(input.operationSignal ? { operationSignal: input.operationSignal } : {}),
                 parseError: (value, status) => {
                     const error = parseCollectionError(value, input.kind, writerRefusal);
+                    // An Account ahead of this reader admits its claim, so a refused
+                    // read beside a conflict is the conflict: updating won't repair it.
                     return writerRefusal?.code === 'plugin_collection_contract_conflict'
-                        && status === 404 && error?.code === 'collection_unavailable'
+                        && ((status === 404 && error?.code === 'collection_unavailable')
+                            || error?.code === 'collection_update_required')
                         ? writerRefusal : error;
                 },
                 unavailableMessage: 'Account Collection transport is unavailable',
@@ -1379,8 +1463,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             signalFor,
             currentCredentials,
             currentEncryption,
-            createStoredCollectionRowReader,
+            readStoredCollectionHistory,
             ensureWriterClaim,
+            prepareCollectionWriterClaim,
             post,
             request,
         });
@@ -1430,6 +1515,17 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             return Object.freeze({ ...result, accountScopeKey });
         },
         claimReleaseLessDeclaration: publishDeclaration,
+        async prepareReleaseLessCollectionMigration(binding) {
+            const manifest = resolveReleaseLessDeclaration(binding.pluginId);
+            if (binding.signal.aborted || currentAccountScopeKey() === null
+                || !manifest?.contributes.accountCollections.some(collection => collection.migrations.length > 0)) return;
+            const context = createBoundRequestContext({
+                ...binding, accountLifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+            });
+            return await context.prepareCollectionWriterClaim(
+                manifest, await context.currentCredentials(), undefined, 'explicit-candidate',
+            );
+        },
         async claimReleaseLessDeclarations(bindings, census, publication) {
             const first = bindings[0];
             if (!first || currentAccountScopeKey() === null) {
@@ -1487,11 +1583,13 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     items: readonly PluginAvailabilityCollectionWritersClaimActionInputV1[],
                     encodedBody: string,
                 ) => {
+                    let supportsSharedSchemas = false;
                     const output = PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema.parse(await context.post({
                         path: PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
                         credentials,
                         body: { claims: items },
                         encodedBody,
+                        onClaimFormat: supported => { supportsSharedSchemas = supported; },
                         unavailableMessage: 'Account Collection writer publication',
                         parseError: value => {
                             const error = asJsonObject(value as JsonValue);
@@ -1505,7 +1603,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         || [...expected].some(pluginId => !byPluginId.has(pluginId))) {
                         throw dataError(COLLECTION_PROTOCOL_INVALID_CODE, 'Account Collection writer publication is incomplete');
                     }
-                    return byPluginId;
+                    return { byPluginId, supportsSharedSchemas };
                 };
                 type Outcome = ReturnType<typeof PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema.parse>['results'][number];
                 const settle = (claim: Claim, outcome: Outcome | undefined) => {
@@ -1551,8 +1649,11 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     input: PluginAvailabilityCollectionWritersClaimActionInputV1;
                     encoded: string;
                 }>;
-                const sendChunks = async (queued: readonly Claim[], includeManifest: boolean): Promise<Claim[]> => {
-                    const misses: Claim[] = [];
+                const sendChunks = async (
+                    queued: readonly (Claim & { supportsSharedSchemas?: boolean })[],
+                    includeManifest: boolean,
+                ) => {
+                    const misses: (Claim & { supportsSharedSchemas: boolean })[] = [];
                     let chunk: QueuedClaim[] = [];
                     let bytes = CLAIM_BATCH_ENVELOPE_BYTES;
                     const flush = async () => {
@@ -1560,14 +1661,14 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         chunk = [];
                         bytes = CLAIM_BATCH_ENVELOPE_BYTES;
                         if (items.length === 0) return;
-                        const outcomes = await send(items.map(({ input }) => input),
+                        const { byPluginId, supportsSharedSchemas } = await send(items.map(({ input }) => input),
                             CLAIM_BATCH_BODY_PREFIX + items.map(({ encoded }) => encoded).join(',') + CLAIM_BATCH_BODY_SUFFIX);
                         for (const { claim, input } of items) {
                             if (claim.isPrioritized()) continue;
-                            const outcome = outcomes.get(claim.digestClaim.pluginId);
+                            const outcome = byPluginId.get(claim.digestClaim.pluginId);
                             if (outcome && 'error' in outcome && outcome.error === 'plugin_declaration_not_found'
                                 && !('manifest' in input)) {
-                                misses.push(claim);
+                                misses.push({ ...claim, supportsSharedSchemas });
                             } else {
                                 settle(claim, outcome);
                             }
@@ -1588,7 +1689,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         // An individual valid declaration is indivisible under
                         // this protocol. Preserve its receipt in its own request.
                         bytes += inputBytes + (chunk.length > 0 ? 1 : 0);
-                        chunk.push({ claim, input, encoded });
+                        chunk.push({ claim, input, encoded: 'manifest' in input
+                            ? encodeWriterClaimFallback(input, encoded, claim.supportsSharedSchemas === true) : encoded });
                     }
                     await flush();
                     return misses;
@@ -1895,7 +1997,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         value: PluginAccountCollectionValue<PluginAccountCollectionDefinition>;
                         resourceDataKey?: Uint8Array;
                     }>> = [];
-                    const reader = requestContext.createStoredCollectionRowReader(sourceEncryption, credentials);
+                    const readHistory = requestContext.readStoredCollectionHistory(sourceEncryption, credentials);
+                    const reader = readHistory && createPluginCollectionLogicalRowReaderV1(readHistory);
                     try {
                         for (const sourceRow of sourceRows) {
                             await assertBoundCurrent(lifecycle);
@@ -2108,7 +2211,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 signalFor,
                 currentCredentials,
                 currentEncryption,
-                createStoredCollectionRowReader,
+                readStoredCollectionHistory,
                 ensureWriterClaim,
                 post,
                 request,
@@ -2763,6 +2866,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     material: AccountScopedContentCryptoMaterial | null,
                     credentials: StoredCredentials,
                     reader?: ReturnType<typeof createPluginCollectionLogicalRowReaderV1>,
+                    history?: ResourceDataKeyHistory,
                 ): Promise<PluginCollectionRow<PluginAccountCollectionValue<TDefinition>>> => {
                     // Transport and current Account admission still run for every
                     // read. Only the stored logical value is retained by this
@@ -2803,10 +2907,16 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     if (retained?.row.revision === row.revision) {
                         return Object.freeze({ ...retained.row, value: structuredClone(retained.row.value) }) as PluginCollectionRow<PluginAccountCollectionValue<TDefinition>>;
                     }
-                    const decoded = await mergeLogicalRow<PluginAccountCollectionValue<TDefinition>>({
-                        collection, row, encryptionMode: mode, material, reader,
-                        resourceDataKey: await openCollectionRowResourceDataKey(row, credentials),
-                    });
+                    const opened = row.content.t === 'encrypted' && row.content.k === 'collection'
+                        ? await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: row.encryptedDataKey ?? null,
+                            purpose: 'collection', history }) : null;
+                    let decoded: PluginCollectionRow<PluginAccountCollectionValue<TDefinition>>;
+                    try {
+                        decoded = await mergeLogicalRow<PluginAccountCollectionValue<TDefinition>>({ collection, row, encryptionMode: mode, material, reader,
+                            resourceDataKey: opened?.dataKey ?? undefined });
+                    } finally {
+                        if (opened?.mode === 'e2ee' && opened.historical) opened.dataKey.fill(0);
+                    }
                     // The server-issued revision identifies the retained logical row.
                     // Clone values on store and return to isolate callers from retention.
                     rows?.set(row.rowId, {
@@ -2819,13 +2929,16 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     encryption: Awaited<ReturnType<typeof currentEncryption>>,
                     credentials: StoredCredentials,
                     operationSignal: AbortSignal | undefined,
-                    read: (reader?: ReturnType<typeof createPluginCollectionLogicalRowReaderV1>) => Promise<T>,
+                    read: (reader?: ReturnType<typeof createPluginCollectionLogicalRowReaderV1>, history?: ResourceDataKeyHistory) => Promise<T>,
                 ): Promise<T> => {
-                    const reader = createStoredCollectionRowReader(encryption, credentials, operationSignal);
+                    const readHistory = readStoredCollectionHistory(encryption, credentials, operationSignal);
+                    if (!readHistory) return await read();
+                    const history = createRecoverySelectedResealHistoryReader(readHistory);
+                    const reader = createPluginCollectionLogicalRowReaderV1(history);
                     try {
-                        return await read(reader);
+                        return await read(reader, history);
                     } finally {
-                        reader?.dispose();
+                        history.dispose();
                     }
                 };
 
@@ -2858,14 +2971,13 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         }) }),
                         crypto: {
                             accountMaterial: encryption.material,
-                            readPredecessorHistory: encryption.readPredecessorHistory,
+                            readPredecessorHistory: readStoredCollectionHistory(encryption, credentials, operationSignal),
                             readWritePolicy: async () => encryption.writePolicy,
                             randomBytes,
-                            openKey: async encryptedDataKey => {
-                                try {
-                                    const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedDataKey, purpose: 'collection' });
-                                    return opened.mode === 'e2ee' ? opened.dataKey : null;
-                                } catch { return null; }
+                            openKey: async (encryptedDataKey, history) => {
+                                const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedDataKey,
+                                    purpose: 'collection', history });
+                                return opened.mode === 'e2ee' ? opened : null;
                             },
                         },
                         createError: (code, outcome) => dataError(
@@ -2937,8 +3049,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             return null;
                         }
                         const { row } = snapshot;
-                        const materialized = await withStoredRowReader(encryption, credentials, options?.signal, reader => (
-                            materialize(row, encryption.mode, encryption.material, credentials, reader)
+                        const materialized = await withStoredRowReader(encryption, credentials, options?.signal, (reader, history) => (
+                            materialize(row, encryption.mode, encryption.material, credentials, reader, history)
                         ));
                         await assertCurrentAccount(credentials, options?.signal);
                         return materialized;
@@ -3042,8 +3154,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         if (!parsed.success || (requestInput.includeWriterContractRef && !parsed.data.writerContractRef)) {
                             throw dataError(COLLECTION_PROTOCOL_INVALID_CODE, 'Collection query response is invalid');
                         }
-                        const rows = await withStoredRowReader(encryption, credentials, options?.signal, reader => Promise.all(
-                            parsed.data.rows.map(row => materialize(row, encryption.mode, encryption.material, credentials, reader)),
+                        const rows = await withStoredRowReader(encryption, credentials, options?.signal, (reader, history) => Promise.all(
+                            parsed.data.rows.map(row => materialize(row, encryption.mode, encryption.material, credentials, reader, history)),
                         ));
                         await assertCurrentAccount(credentials, options?.signal);
                         const accountScopeKey = resolveBoundScopeKey();

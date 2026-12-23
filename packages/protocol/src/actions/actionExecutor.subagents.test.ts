@@ -171,7 +171,7 @@ describe('ActionExecutor subagent registry actions', () => {
     });
   });
 
-  it('allows subagent reads and rejects lifecycle mutations on the Plugin surface', async () => {
+  it('allows list and get and rejects private subagent Actions on the Plugin surface', async () => {
     const list = vi.fn(async () => ({ rows: [], nextBeforeSeq: null }));
     const get = vi.fn(async () => null);
     const watch = vi.fn(async () => ({ kind: 'snapshot' as const, subagents: [] }));
@@ -213,13 +213,13 @@ describe('ActionExecutor subagent registry actions', () => {
     for (const [actionId, input] of [
       [SESSION_SUBAGENTS_LIST_ACTION_ID, { sessionId: 'other-session' }],
       [SESSION_SUBAGENTS_GET_ACTION_ID, { sessionId: 'other-session', entryId: 'child-entry', toolId: 'child-tool' }],
-      ['sessions.subagents.watch', { id: 'subagent-1', parentSessionId: 'other-session' }],
     ] as const) {
       await expect(executor.execute(ActionIdSchema.parse(actionId), input, context))
         .resolves.toMatchObject({ ok: true });
     }
 
     for (const [actionId, input] of [
+      ['sessions.subagents.watch', { id: 'subagent-1', parentSessionId: 'other-session' }],
       ['sessions.subagents.upsert', upsertInput],
       ['sessions.subagents.updateStatus', updateInput],
       ['sessions.subagents.complete', completeInput],
@@ -234,13 +234,13 @@ describe('ActionExecutor subagent registry actions', () => {
 
     expect(list).toHaveBeenCalledOnce();
     expect(get).toHaveBeenCalledOnce();
-    expect(watch).toHaveBeenCalledOnce();
+    expect(watch).not.toHaveBeenCalled();
     expect(upsert).not.toHaveBeenCalled();
     expect(updateStatus).not.toHaveBeenCalled();
     expect(complete).not.toHaveBeenCalled();
   });
 
-  it('allows subagent reads and rejects lifecycle mutations on the API surface', async () => {
+  it('allows list and get and rejects private subagent Actions on the API surface', async () => {
     const list = vi.fn(async () => ({ rows: [], nextBeforeSeq: null }));
     const get = vi.fn(async () => null);
     const watch = vi.fn(async () => ({ kind: 'snapshot' as const, subagents: [] }));
@@ -260,13 +260,13 @@ describe('ActionExecutor subagent registry actions', () => {
     for (const [actionId, input] of [
       [SESSION_SUBAGENTS_LIST_ACTION_ID, { sessionId: 'other-session' }],
       [SESSION_SUBAGENTS_GET_ACTION_ID, { sessionId: 'other-session', entryId: 'child-entry', toolId: 'child-tool' }],
-      ['sessions.subagents.watch', { id: 'subagent-1', parentSessionId: 'other-session' }],
     ] as const) {
       await expect(executor.execute(ActionIdSchema.parse(actionId), input, context))
         .resolves.toMatchObject({ ok: true });
     }
 
     for (const [actionId, input] of [
+      ['sessions.subagents.watch', { id: 'subagent-1', parentSessionId: 'other-session' }],
       ['sessions.subagents.upsert', {
         id: 'subagent-1',
         parentSessionId: 'other-session',
@@ -295,7 +295,7 @@ describe('ActionExecutor subagent registry actions', () => {
 
     expect(list).toHaveBeenCalledOnce();
     expect(get).toHaveBeenCalledOnce();
-    expect(watch).toHaveBeenCalledOnce();
+    expect(watch).not.toHaveBeenCalled();
     expect(upsert).not.toHaveBeenCalled();
     expect(updateStatus).not.toHaveBeenCalled();
     expect(complete).not.toHaveBeenCalled();

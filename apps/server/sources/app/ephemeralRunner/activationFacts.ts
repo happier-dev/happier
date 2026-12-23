@@ -9,6 +9,15 @@ import { readRunnerCreatorCurrentnessInTx, reconcileRunnerActivationCurrentnessI
 import { RUNNER_ACTIVATION_BINDING_SELECT, runnerActivationBinding } from './activationService';
 import { acquireRunnerActivationLockInTx } from './activationLock';
 
+const RUNNER_ACTIVATION_FACTS_SELECT = {
+    ...RUNNER_ACTIVATION_BINDING_SELECT,
+    state: true,
+    closeReason: true,
+    claim: true,
+    endpointFacts: true,
+    review: true,
+} as const;
+
 export type StoreRunnerEndpointFactsResult =
     | Readonly<{ status: 'stored'; endpointFacts: RunnerEndpointFactsV1 }>
     | Readonly<{ status: 'unavailable' | 'content_mode_mismatch' | 'conflict' }>;
@@ -33,7 +42,10 @@ export async function storeRunnerEndpointFacts(
             throw error;
         }
         await acquireRunnerActivationLockInTx(tx, params.activationId);
-        const row = await tx.ephemeralRunnerActivation.findUnique({ where: { id: params.activationId } });
+        const row = await tx.ephemeralRunnerActivation.findUnique({
+            where: { id: params.activationId },
+            select: RUNNER_ACTIVATION_FACTS_SELECT,
+        });
         if (!row || row.homeServerIdentityId !== options.homeServerIdentityId
             || (row.state !== 'claimed' && row.state !== 'consented')) return { status: 'unavailable' };
         const facts = verifyRunnerEndpointFactsV1({ endpointFacts: params.endpointFacts, claim: row.claim, expectedBinding: runnerActivationBinding(row) });

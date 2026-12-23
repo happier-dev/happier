@@ -15,7 +15,7 @@ import {
     CollectionNavigationRow,
 } from '@/components/ui/lists/collection/CollectionList';
 import { kindCopy } from '@/components/store/catalog/storeKindCopy';
-import { STORE_KIND_ORDER } from '@/components/store/catalog/storeKinds';
+import { STORE_BROWSE_KIND_ORDER } from '@/components/store/catalog/storeKinds';
 import { STORE_KIND_GLYPHS } from '@/components/store/catalog/StoreItemMark';
 import { useStoreUpdatesCount } from '@/components/store/updates/storeUpdatesSummary';
 import { useStorePublishDestinations } from '@/components/store/publish/useStorePublishDestinations';
@@ -34,7 +34,7 @@ import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/wor
 
 type NavigationHref = Parameters<ReturnType<typeof useRouter>['replace']>[0];
 
-const STORE_KINDS = STORE_KIND_ORDER;
+const STORE_KINDS = STORE_BROWSE_KIND_ORDER;
 type ComposedKind = typeof STORE_KINDS[number];
 type StoreColumnView = 'discover' | 'installed' | 'updates' | 'mine' | ComposedKind;
 
@@ -198,12 +198,18 @@ const PluginsDeveloperMenu = React.memo(function PluginsDeveloperMenu() {
     );
 });
 
-const stylesheet = StyleSheet.create(() => ({
+const stylesheet = StyleSheet.create((theme) => ({
     column: {
         flex: 1,
         minHeight: 0,
     },
+    // Pinned under the scrolling kinds, it is parted from them by the column's hairline, as the rail's ruled foot is,
+    // so a row scrolled under it reads as going under rather than overlapping (DESIGN-ACCEPT-STORE-S10-1218 fix 15).
     foot: {
+        flexShrink: 0,
+        paddingTop: theme.space.s4,
         paddingBottom: 8,
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: theme.colors.border.default,
     },
 }));

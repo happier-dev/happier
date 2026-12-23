@@ -41,16 +41,17 @@ function createListReorderActionSpecs() {
   { ...shared, id: 'session.pending.reorder', approval: {result: 'required'}, title: 'Reorder pending input',
     cli: { commands: [{ path: ['session', 'pending', 'reorder'], visibility: 'canonical' }] },
     description: 'Move pending input relative to current membership of an exact Session and recipient queue. Does not transfer input custody or recipients.',
-    inputHints: { fields: [
+    inputHints: { description: 'Change the order of pending input in the selected Session.', fields: [
       ...shared.inputHints.fields,
       { path: 'sessionId', title: 'Session', prompt: 'Which session?', widget: 'text', required: true },
       { path: 'recipient', title: 'Recipient (null for Main)', widget: 'json', required: true },
     ] },
     bindings: { mcpToolName: 'session_pending_reorder' }, inputSchema: PendingReorderInputV1Schema },
-  { ...shared, id: 'tasks.internal.reorder', executionPlacement: 'account', approval: {result: 'required'}, title: 'Reorder unfinished task',
+  { ...shared, id: 'tasks.internal.reorder', executionPlacement: 'account', approval: {result: 'required'}, titleKey: "actionPresentation.titles.todos_reorder", title: 'Reorder unfinished task',
     originalExecution: { accountRoot: 'allowed' },
     cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'reorder'], visibility: 'canonical' }] },
     description: 'Move an undone todo relative to current undone membership. Does not change completion status.',
+    inputHints: { ...shared.inputHints, description: 'Move an unfinished task in your personal order while keeping its completion state.', },
     bindings: { mcpToolName: 'tasks_internal_reorder' }, inputSchema: TodoReorderInputV1Schema },
 ] as const satisfies readonly PreNormalizedActionSpec[];
 }

@@ -27,6 +27,8 @@ export {
 export function useClaimedStackHeaderActions(options?: Readonly<{
     scopeOnly?: boolean;
     release?: boolean;
+    /** Take them only while no other header of the page does (a header inside a list that has its own toolbar). */
+    yields?: boolean;
     drawsMenuRows?: boolean;
     /** Claim exactly this key (a header over its hosted pages, `PageActionsLendScope`); `null` claims nothing. */
     claimKey?: string | null;

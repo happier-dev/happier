@@ -10,6 +10,7 @@ import {
 import { useHomeAddressConnection } from '@/components/homes/add/useHomeAddressConnection';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { isAbortError } from '@/sync/http/abortError';
 
 type RouteHomeConnectionState = Readonly<{
     isConnecting: boolean;
@@ -61,7 +62,7 @@ export function useServerAutoAddFromRoute(params: Readonly<{
                     confirmCanonicalUrl: params.confirmCanonicalUrl ?? confirmCanonicalHomeUrl,
                 });
             } catch (error) {
-                if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+                if (controller.signal.aborted || isAbortError(error)) {
                     if (mountedRef.current) setState({ isConnecting: false, result: null, error: null });
                     return;
                 }

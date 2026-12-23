@@ -7,7 +7,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useModalKeyboardLiftSuppressedStore } from '@/modal/ModalProvider';
 import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
 import { useReportSessionCockpitComposerChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
-import { ComposerKeyboardProvider } from './ComposerKeyboardContext';
+import { ComposerKeyboardProvider, ReportComposerBandHeightContext } from './ComposerKeyboardContext';
 import type { ComposerKeyboardScaffoldProps } from './ComposerKeyboardScaffoldTypes';
 import { useComposerKeyboardLayout } from './useComposerKeyboardLayout.web';
 import { PaneMainBody } from '@/components/ui/panels/paneMainComposerAnchor';
@@ -93,7 +93,8 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
             const top = windowSize.height - y - lift;
             // Where the session column ends: a pane docked beside it (Info, Files) moves this edge in.
             const rightInset = windowSize.width - (x + width);
-            reportComposerChromeHeight(height, Number.isFinite(top) ? top : 0, Number.isFinite(rightInset) ? rightInset : 0);
+            reportComposerChromeHeight(height, Number.isFinite(top) ? top : 0, Number.isFinite(rightInset) ? rightInset : 0,
+                { x, y: y + lift, width, height: measuredHeight, centred: true });
         });
     }, [layout, reportComposerChromeHeight, reportPageComposerChrome, safeAreaBottom]);
     const { height: windowHeight } = useWindowDimensions();
@@ -118,11 +119,13 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
     React.useEffect(() => {
         publishAvailablePanelMaxHeight();
     }, [publishAvailablePanelMaxHeight, windowHeight]);
+    const reportComposerBandHeight = React.useContext(ReportComposerBandHeightContext);
     const handleComposerLayout = React.useCallback((event: LayoutChangeEvent) => {
         layout.setComposerMeasuredHeight(event.nativeEvent.layout.height);
         composerHeightRef.current = event.nativeEvent.layout.height;
+        reportComposerBandHeight?.(event.nativeEvent.layout.height);
         publishComposerBand();
-    }, [layout, publishComposerBand]);
+    }, [layout, publishComposerBand, reportComposerBandHeight]);
     const liftPaddingStyle = useAnimatedStyle(() => ({
         paddingBottom: Math.max(0, layout.bottomInset.value - safeAreaBottom),
     }));

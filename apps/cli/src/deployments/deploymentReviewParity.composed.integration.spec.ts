@@ -169,8 +169,11 @@ it.skipIf(process.platform !== 'linux').each([
             { teamId: team.id, accountId: home.accountId, role: 'owner' },
             ...(actor.id === home.accountId ? [] : [{ teamId: team.id, accountId: actor.id, role: 'member' as const }]),
         ] });
+        const ownerSignIn = await createAccountTokenForTests(home.accountId, {
+            kind: 'account', authority: 'present_user', signIn: 'new',
+        });
         const grant = await fetch(`${home.baseUrl}/v1/machines/${home.machineId}/access`, {
-            method: 'PUT', headers: { Authorization: `Bearer ${home.token}`, 'Content-Type': 'application/json' },
+            method: 'PUT', headers: { Authorization: `Bearer ${ownerSignIn}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({ principal: { kind: 'team', teamId: team.id }, level: 'admin' }),
         });
         expect(grant.status).toBe(200);
@@ -372,7 +375,7 @@ it.skipIf(process.platform !== 'linux').each([
         await db.accessKey.create({ data: { sessionId: row.id, accountId: actor.id, machineId: home.machineId, data: 'fixture' } });
         const lease = await acquirePluginRuntimeRegistryLease();
         cleanup.push(() => lease.release());
-        const session = await startRequesterAccountMcpSession({ credentials, snapshot, serverId: home.serverId,
+        const session = await startRequesterAccountMcpSession({ credentials, snapshot, serverId: home.serverId, homeServerIdentityId: home.serverId,
             serverHttpBaseUrl: home.baseUrl, accountId: actor.id, custodianAccountId: home.accountId,
             machineId: home.machineId, installationId: home.installationId, sessionId: row.id,
             happyHomeDir: home.baseDir, pluginRuntimeRegistryLease: lease });
@@ -408,7 +411,7 @@ it.skipIf(process.platform !== 'linux').each([
                 runtimeAccountId: actor.id, serverId: home.serverId, serverIdentityId: home.serverId,
                 actionRequestId: requestId, externalActionTarget: machine } as const;
             const executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization,
-                credentials: encodeRequesterCredentials(credentials), purpose: { kind: 'external_action' },
+                credentials: await encodeRequesterCredentials(credentials), purpose: { kind: 'external_action' },
                 installationPublicKey: home.keys.publicKey, randomBytes: nacl.randomBytes,
                 invocation: { surface: context.surface, caller: context.actionCaller, authority: context.authority },
             });

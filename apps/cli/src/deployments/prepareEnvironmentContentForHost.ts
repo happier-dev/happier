@@ -3,7 +3,10 @@ import axios from '@/api/client/credentialAxios';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { DeploymentEnvironmentGetInputV1Schema, DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { omitDeploymentEnvironmentPrivateContentPatchV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentPatchV1';
+import {
+    applyDeploymentServiceDefinitionEditV1,
+    omitDeploymentEnvironmentPrivateContentPatchV1,
+} from '@happier-dev/protocol/deployments/deploymentEnvironmentContentPatchV1';
 import { applyEnvironmentSecretBindingsPatchV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { applyDeploymentTelemetryFunnelPatchV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type { ActionExecutorContext, DeploymentActionIdV1, DeploymentEnvironmentCreateInputV1,
@@ -25,10 +28,9 @@ import { projectDeploymentException, projectDeploymentFailure, readHomeStorageRe
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createDeploymentEnvironmentContentArtifactIdV1,
     isDeploymentEnvironmentUpdateNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { readHostAdmittedReviewedChildRoleV1, readHostAdmittedReviewedChildV1, readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { MACHINE_SERVICE_ADOPT_ACTION_ID, MACHINE_SERVICE_ADOPT_CREATE_ROLE_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { isAdmittedTelemetryFunnelUpdate } from './deploymentDefinitionAdmission';
 
 type LoadedEnvironment = Extract<import('zod/mini').infer<typeof DeploymentEnvironmentGetResultV1Schema>, { ok: true }>;
 export type PreparedEnvironmentBindingContent = Readonly<{
@@ -122,6 +124,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
             let loadedUpdate: LoadedEnvironment | undefined;
             let previousDefinition: DeploymentEnvironmentDefinitionV1 | undefined;
             const definitionInput = updateInput?.patch?.definition;
+            const serviceEditInput = updateInput?.patch?.serviceEdit;
             let preparedContent: Readonly<{ input: DeploymentEnvironmentUpdateInputV1;
                 owner: Awaited<ReturnType<typeof readMetadata>>['environment']['owner'] }> | undefined;
             if (request.actionId === 'deployments.environments.update' && 'environmentId' in request.input) {
@@ -142,6 +145,18 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 let desiredOwnServer = previous.content.ownServer;
                 let desiredPreviewTemplate = previous.content.previewTemplate;
                 let desiredTelemetryFunnel = previous.content.telemetryFunnel;
+                let desiredSavedHealthWatcherPins = previous.content.savedHealthWatcherPins;
+                const watcherPin = request.input.patch?.savedHealthWatcherPin;
+                if (watcherPin) {
+                    if (!currentReference) return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
+                    const pins = desiredSavedHealthWatcherPins ?? [];
+                    const existing = pins.find(pin => pin.machineId === watcherPin.machineId && pin.installationId === watcherPin.installationId);
+                    if (!isDeepStrictEqual(existing, watcherPin)) {
+                        desiredSavedHealthWatcherPins = [...pins.filter(pin => pin !== existing), watcherPin];
+                        candidate = { ...candidate, content: { ...candidate.content, savedHealthWatcherPins: desiredSavedHealthWatcherPins } };
+                        preparedContent = { input: request.input, owner: loaded.environment.owner };
+                    }
+                }
                 const funnelPatch = request.input.patch?.telemetryFunnel;
                 if (funnelPatch) {
                     const updated = currentReference && applyDeploymentTelemetryFunnelPatchV1(desiredTelemetryFunnel, funnelPatch);
@@ -180,9 +195,25 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     candidate = { ...candidate, content: { ...candidate.content, ingress: desiredIngress } };
                     preparedContent = { input: request.input, owner: loaded.environment.owner };
                 }
-                if (definitionInput !== undefined) {
+                let resolvedDefinitionInput = definitionInput;
+                if (serviceEditInput !== undefined) {
+                    if (!currentReference || definitionInput !== undefined || previousDefinition.kind !== 'stored') {
+                        return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
+                    }
+                    const merged = await applyDeploymentServiceDefinitionEditV1(previousDefinition.document, serviceEditInput);
+                    if (!merged.ok) return { ok: false, errorCode: merged.error, error: merged.error, details: { reason: merged.reason } };
+                    resolvedDefinitionInput = {
+                        from: 'compose',
+                        document: merged.document,
+                        profiles: previousDefinition.profiles,
+                        services: previousDefinition.services,
+                        ...(previousDefinition.primaryService ? { primaryService: previousDefinition.primaryService } : {}),
+                        ...(previousDefinition.publicFiles ? { publicFiles: previousDefinition.publicFiles } : {}),
+                    };
+                }
+                if (resolvedDefinitionInput !== undefined) {
                     if (!currentReference) return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
-                    const definition = await normalizeStoredComposeDefinitionInput(definitionInput);
+                    const definition = await normalizeStoredComposeDefinitionInput(resolvedDefinitionInput);
                     const contentRevision = resolveDeploymentStoredDefinitionRevisionV1(previousDefinition, definition);
                     if (contentRevision === null) return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
                     const desiredDefinition = { ...definition, contentRevision };
@@ -193,7 +224,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                         preparedContent = { input: request.input, owner: loaded.environment.owner };
                     }
                 }
-                const desiredBackup = definitionInput === undefined ? previous.content.backup : candidate.content.backup;
+                const desiredBackup = resolvedDefinitionInput === undefined ? previous.content.backup : candidate.content.backup;
                 const ownServerPatch = request.input.patch?.ownServer;
                 if (ownServerPatch) {
                     desiredOwnServer = applyOwnServerEnvironmentConfigurationPatchV1(desiredOwnServer, ownServerPatch);
@@ -229,6 +260,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     || !isDeepStrictEqual(desiredOwnServer, candidate.content.ownServer)
                     || !isDeepStrictEqual(desiredPreviewTemplate, candidate.content.previewTemplate)
                     || !isDeepStrictEqual(desiredTelemetryFunnel, candidate.content.telemetryFunnel)
+                    || !isDeepStrictEqual(desiredSavedHealthWatcherPins, candidate.content.savedHealthWatcherPins)
                     || previous.content.eventsPublicKey !== candidate.content.eventsPublicKey
                     || !isDeepStrictEqual(previous.content.previewProvenance, candidate.content.previewProvenance)
                     || !isDeepStrictEqual(desiredBackup, candidate.content.backup)
@@ -241,12 +273,16 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 }
             }
             // Authored source already passed the same admission and revision owners above.
-            if (candidate.content.definition.kind === 'stored' && definitionInput === undefined) {
+            if (candidate.content.definition.kind === 'stored' && definitionInput === undefined && serviceEditInput === undefined) {
                 if (candidate.content.definition.contentRevision !== resolveDeploymentStoredDefinitionRevisionV1(previousDefinition, candidate.content.definition)) {
                     return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
                 }
                 if (previousDefinition?.kind !== 'stored' || previousDefinition.contentRevision !== candidate.content.definition.contentRevision) {
-                    await admitStoredComposeDefinition(candidate.content.definition);
+                    // Adopt admits the captured source before publishing this exact Create input.
+                    const admittedAdoption = request.actionId === 'deployments.environments.create'
+                        && readHostAdmittedReviewedChildRoleV1(request.context, request.actionId, request.input) === MACHINE_SERVICE_ADOPT_CREATE_ROLE_V1
+                        && readHostReviewedParentV1(request.context)?.actionId === MACHINE_SERVICE_ADOPT_ACTION_ID;
+                    if (!admittedAdoption) await admitStoredComposeDefinition(candidate.content.definition);
                 }
             }
             request.context.signal?.throwIfAborted();
@@ -257,16 +293,8 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
             if (preparedContent) {
                 const prepared = preparedContent;
                 const content = candidate.content;
-                const telemetryFunnelRoot = binding?.actionId === ACTION_INVOKE_ACTION_ID_V1
-                    && request.actionId === 'deployments.environments.update'
-                    && binding.deploymentReadAdmission?.actionId === ACTION_INVOKE_ACTION_ID_V1
-                    && 'telemetryCollector' in binding.deploymentReadAdmission
-                    && formatQualifiedPluginActionId(binding.deploymentReadAdmission.action) === TELEMETRY_FUNNEL_SET_ACTION_ID_V1
-                    && binding.deploymentReadAdmission.telemetryCollector.environmentIds.length === 1
-                    && binding.deploymentReadAdmission.telemetryCollector.environmentIds[0] === prepared.input.environmentId
-                    && 'patch' in request.input
-                    && request.input.patch?.telemetryFunnel !== undefined
-                    && Object.keys(request.input.patch).every(key => key === 'telemetryFunnel');
+                const telemetryFunnelRoot = request.actionId === 'deployments.environments.update'
+                    && isAdmittedTelemetryFunnelUpdate(request.context, request.input);
                 if (binding && !telemetryFunnelRoot && (binding.actionId !== request.actionId && child?.actionId !== request.actionId
                     || !isDeploymentEnvironmentUpdateNativeAdmissionV1(native)
                     || native.environmentId !== prepared.input.environmentId)) return { ok: false,

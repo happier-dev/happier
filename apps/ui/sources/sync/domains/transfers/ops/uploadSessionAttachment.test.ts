@@ -9,6 +9,8 @@ import { uploadAttachmentDraftsToSession } from '@/components/sessions/attachmen
 import { classifyTransferFailure } from '../runtime/transferRuntime/plumbing/transferFailureCode';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { t } from '@/text';
+import { storage } from '@/sync/domains/state/storage';
+import { createHydratedPlainMachineFixture, createSessionFixture } from '@/dev/testkit';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
 
 const nativeOpenSpy = vi.hoisted(() => vi.fn());
@@ -97,6 +99,31 @@ function createSessionTransport() {
 }
 
 describe('uploadSessionAttachment', () => {
+    it('sends no file to another person\'s Machine that runs the Session without the person\'s sign-in, and says so', async () => {
+        const previous = storage.getState();
+        const access = { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const;
+        storage.setState({
+            sessions: { s1: createSessionFixture({ id: 's1', metadata: { path: '/repo', host: 'bob.local', machineId: 'bobs-machine' } }) },
+            machines: { 'bobs-machine': createHydratedPlainMachineFixture({ id: 'bobs-machine', accountId: 'bob',
+                machine: { access: { ...access, sessionStart: 'scoped' } } }) },
+        });
+        const transport = createSessionTransport();
+        const applyDraftPatch = vi.fn();
+        try {
+            await uploadAttachmentDraftsToSession({
+                sessionId: 's1', messageLocalId: 'm1', transferContext: transport.transferContext,
+                drafts: [{ id: 'draft', source: { kind: 'memory', name: 'note.txt', bytes: new Uint8Array(1) }, status: 'pending' }],
+                config, applyDraftPatch,
+            }).catch(() => undefined);
+
+            expect(transport.call).not.toHaveBeenCalled();
+            expect(applyDraftPatch).toHaveBeenLastCalledWith('draft', expect.objectContaining({ status: 'error',
+                error: `${t('files.transfers.uploadFailed')} · ${t('errors.sessionOnOthersMachineUnavailable')}` }));
+        } finally {
+            storage.setState({ sessions: previous.sessions, machines: previous.machines });
+        }
+    });
+
     it.each([
         ['oversized file', 'tooLarge'], ['oversized folder', 'tooLarge'],
         ['unknown size', 'sourceUnavailable'], ['invalid path', 'sourceUnavailable'],

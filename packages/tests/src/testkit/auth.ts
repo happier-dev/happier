@@ -35,8 +35,10 @@ export async function createTestTerminalAuth<T extends TestSigningAuth>(
 /** Obtain an unbound, present-user credential for an existing test Account. */
 export async function createTestAccountRecoveryAuth<T extends TestSigningAuth>(
   baseUrl: string, auth: T, proofSuite: KeyChallengeProofSuite = 'ed25519',
+  requestJson?: typeof fetchJson,
+  options?: Readonly<{ requireExistingAccount: true }>,
 ): Promise<T> {
-  return signInTestRecoveryKey(baseUrl, auth, 'account', proofSuite);
+  return signInTestRecoveryKey(baseUrl, auth, 'account', proofSuite, requestJson, options);
 }
 
 /** Enroll an E2EE journey Account through the production recovery path. */
@@ -69,18 +71,22 @@ export async function createPqEnrolledTestAccount(baseUrl: string, homeId: strin
 async function signInTestRecoveryKey<T extends TestSigningAuth>(
   baseUrl: string, auth: T, credentialKind: 'account' | 'terminal',
   proofSuite: KeyChallengeProofSuite = 'ed25519',
+  requestJson = fetchJson,
+  options?: Readonly<{ requireExistingAccount: true }>,
 ): Promise<T> {
   const label = credentialKind === 'terminal' ? 'Terminal' : 'Account';
-  const issue = await fetchJson<unknown>(`${baseUrl}/v1/auth/challenge`, {
+  const issue = await requestJson<unknown>(`${baseUrl}/v1/auth/challenge`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    ...(options ? { redirect: 'error' } : {}),
   });
   if (issue.status !== 200) throw new Error(`${label} challenge failed (${issue.status})`);
   const challenge = KeyChallengeV2IssueResponseSchema.parse(issue.data);
+  if (options && challenge.audience.origin !== new URL(baseUrl).origin) throw new Error('Test Account challenge audience mismatch');
   const signing = tweetnacl.sign.keyPair.fromSeed(auth.accountSigningSeed);
   let signature: Uint8Array<ArrayBuffer>;
   try {
     const signingInput = createKeyChallengeProofSigningInputV3({
-      proofSuite, purpose: 'account', credentialKind, locator: signing.publicKey, challenge,
+      proofSuite, purpose: 'account', credentialKind, locator: signing.publicKey, challenge: { ...challenge, ...options },
     });
     signature = Uint8Array.from(proofSuite === 'ml-dsa-65'
       ? await signInitialAccountMlDsa65Proof(signingInput, auth.accountSigningSeed, randomBytes)
@@ -88,19 +94,35 @@ async function signInTestRecoveryKey<T extends TestSigningAuth>(
   } finally {
     signing.secretKey.fill(0);
   }
-  const response = await fetchJson<{ token?: string }>(`${baseUrl}/v1/auth`, {
+  const response = await requestJson<{ token?: string }>(`${baseUrl}/v1/auth`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
+    ...(options ? { redirect: 'error' } : {}),
     body: JSON.stringify({ proofSuite, challengeId: challenge.challengeId, publicKey: auth.publicKeyBase64,
-      signature: privacyKit.encodeBase64(signature), ...(credentialKind === 'terminal' ? { credentialKind } : {}) }),
+      signature: privacyKit.encodeBase64(signature), ...options, ...(credentialKind === 'terminal' ? { credentialKind } : {}) }),
   });
   if (response.status !== 200 || !response.data?.token) throw new Error(`${label} login failed (${response.status})`);
   return { ...auth, token: response.data.token };
 }
 
-export function createTestAuth(baseUrl: string, options: { allowPlain: true }): Promise<TestSigningAuth | TestAuth>;
+type BeforeTestAuthProvisioning = (accountSigningSeed: Uint8Array) => Promise<void>;
+type TestAuthProvisioningOptions = Readonly<{
+  allowPlain?: true;
+  beforeProvision?: BeforeTestAuthProvisioning;
+}>;
+
+/** Provision an E2EE test Account only after the caller has saved its recovery material. */
+export function createTestAuthWithRecoveryCustody(
+  baseUrl: string, beforeProvision: BeforeTestAuthProvisioning,
+): Promise<TestAuth> {
+  return createTestAuth(baseUrl, { beforeProvision });
+}
+
+export function createTestAuth(baseUrl: string, options: { allowPlain?: never; beforeProvision?: BeforeTestAuthProvisioning }): Promise<TestAuth>;
+export function createTestAuth(baseUrl: string, options: TestAuthProvisioningOptions): Promise<TestSigningAuth | TestAuth>;
 export function createTestAuth(baseUrl: string): Promise<TestAuth>;
-export async function createTestAuth(baseUrl: string, options?: { allowPlain: true }): Promise<TestSigningAuth | TestAuth> {
+export async function createTestAuth(baseUrl: string, options?: TestAuthProvisioningOptions): Promise<TestSigningAuth | TestAuth> {
   const accountSigningSeed = Uint8Array.from(randomBytes(tweetnacl.sign.seedLength));
+  if (options?.beforeProvision) await options.beforeProvision(accountSigningSeed);
   const kp = tweetnacl.sign.keyPair.fromSeed(accountSigningSeed);
   // privacy-kit Bytes is `Uint8Array<ArrayBuffer>`; ensure our buffers are compatible across TS libs.
   const publicKey = Uint8Array.from(kp.publicKey);

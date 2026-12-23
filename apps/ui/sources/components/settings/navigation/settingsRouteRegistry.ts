@@ -13,6 +13,7 @@ import { memoryDocumentHref } from '@/components/memory/memoryDocumentRoutes';
 import { readMachineAddRoutePath } from '@/components/machines/add/machineAddPaths';
 import { hasNewSessionPickerContinuation } from '@/components/sessions/new/navigation/setNewSessionPickerReturnParams';
 import { useNavigationLeavesLargeTitle } from '@/components/ui/layout/navigationTitleChrome';
+import { usePluginSettingsPageStandsInHub } from './pluginSettingsPageParent';
 
 type Translate = (key: TranslationKeyNoParams) => string;
 
@@ -192,12 +193,12 @@ export function resolveSettingsRouteParentPathname(
  * - In full-screen (phone) presentation, every non-index screen keeps the back arrow.
  */
 export function shouldShowSettingsParentBackButton(params: Readonly<{
-    pathname: string | null | undefined;
+    /** The parent `useSettingsParentBack` resolved for the current page. */
+    parentPathname: string | null;
     hideOnTopLevel: boolean;
 }>): boolean {
-    const parentPathname = resolveSettingsRouteParentPathname(params.pathname);
-    if (!parentPathname) return false;
-    if (params.hideOnTopLevel && parentPathname === '/settings') return false;
+    if (!params.parentPathname) return false;
+    if (params.hideOnTopLevel && params.parentPathname === '/settings') return false;
     return true;
 }
 
@@ -218,7 +219,9 @@ export function useSettingsParentBack(tag: string, presentation?: SettingsParent
     const searchOrigin = params[SETTINGS_SEARCH_RETURN_QUERY_PARAM];
     const returnToOrigin = params[SETTINGS_RETURN_QUERY_PARAM] === '1';
     const pickerContinuation = hasNewSessionPickerContinuation(params);
-    const parentHref = searchOrigin === '1' ? '/settings' : resolveSettingsRouteParentHref(pathname, params,
+    // A plugin page the Settings tree stands among the hub's pages returns to the hub, not to its plugin's details.
+    const pluginPageInHub = usePluginSettingsPageStandsInHub(pathname);
+    const parentHref = searchOrigin === '1' || pluginPageInHub ? '/settings' : resolveSettingsRouteParentHref(pathname, params,
         presentation ?? { machineAddPushesWays: phoneSettings });
     const parentPathname = parentHref?.split('?')[0] ?? null;
     const goToParent = React.useCallback(() => {
@@ -259,11 +262,10 @@ function SettingsParentBackButton({
     /** Names the parent screen beside the arrow: the page's own large title is the only title. */
     parentLabel?: Translate;
 }>): React.ReactElement | null {
-    const pathname = usePathname();
     const { parentPathname, goToParent } = useSettingsParentBack('SettingsParentBackButton.back', { machineAddPushesWays: true });
     const parentTitle = useSettingsParentTitle(parentLabel ? parentPathname : null, parentLabel);
 
-    if (!shouldShowSettingsParentBackButton({ pathname, hideOnTopLevel })) {
+    if (!shouldShowSettingsParentBackButton({ parentPathname, hideOnTopLevel })) {
         return null;
     }
 

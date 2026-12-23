@@ -60,15 +60,23 @@ function buildDigestInput(boardId: string, value: BoardDigestValue): DigestInput
     };
 }
 
-/** The one write the sheet makes, for both Start sending (add) and Save (update of the same set). */
-export function buildBoardDigestWrite(boardId: string, value: BoardDigestValue) {
+/** What a digest still needs before it can be sent, in the order the person is asked for it. */
+export type BoardDigestMissing = 'widgets' | 'machine' | 'schedule' | 'disclosure';
+
+/** The one write the sheet makes, for both Start sending (add) and Save (update of the same set), or what it still needs. */
+export function buildBoardDigestWrite(boardId: string, value: BoardDigestValue, encrypted: boolean) {
+    const missing = (part: BoardDigestMissing) => ({ ready: false as const, missing: part });
+    if (value.widgets.length === 0) return missing('widgets');
+    if (value.project === null) return missing('machine');
     const then = { kind: 'doAction', actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, input: buildDigestInput(boardId, value) } as const;
     const target = buildTriggerTarget(then, 'account');
     const trigger = buildTriggerDefinition({ when: value.when, enabled: true, sessionId: null });
-    if (target === null || trigger === null || value.project === null || value.widgets.length === 0) return null;
-    return { target, trigger, project: value.project, executionTarget: buildTriggerExecutionTarget(then), inputs: {},
+    if (target === null || trigger === null) return missing('schedule');
+    // Home refuses to render an encrypted Account's digest it may not read. Asked last: the consent only matters once there is a digest to send.
+    if (encrypted && !value.discloseToHome) return missing('disclosure');
+    return { ready: true as const, write: { target, trigger, project: value.project, executionTarget: buildTriggerExecutionTarget(then), inputs: {},
         // Start sending is the person's consent to every scheduled send of exactly these steps.
-        actionApproval: 'automatic' as const };
+        actionApproval: 'automatic' as const } };
 }
 
 /** The Action input a test send uses: the same digest, sent once now from the chosen Machine. */
@@ -102,9 +110,10 @@ function readSheetValue(set: WorkflowTriggerSetV1, boardId: string): Readonly<{ 
         discloseToHome: input['discloseSnapshotToHomeForRender'] === true,
     };
     // Exactly what the sheet writes, or it is someone's edit: compare with the sheet's own write.
-    const rebuilt = buildBoardDigestWrite(boardId, value);
+    // A record saved without the consent is still this sheet's own; the sheet asks for it.
+    const rebuilt = buildBoardDigestWrite(boardId, value, false);
     const approved = set.context?.actionApprovals?.some(approval => approval.triggerId === trigger.id) === true;
-    if (!rebuilt || !approved || !set.enabled || !trigger.enabled || !sameStrictJsonValue(rebuilt.target, set.target)) return null;
+    if (!rebuilt.ready || !approved || !set.enabled || !trigger.enabled || !sameStrictJsonValue(rebuilt.write.target, set.target)) return null;
     return { triggerId: trigger.id, value };
 }
 

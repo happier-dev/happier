@@ -536,6 +536,8 @@
   "plugins.channels.surface.technicalDetails": "Dettagli tecnici",
   "plugins.channels.surface.providerPluginId": "ID plug-in del fornitore",
   "plugins.channels.surface.selectedMachineId": "ID macchina selezionata",
+  "plugins.channels.surface.updateRequired": "Aggiorna Happier su questa macchina per gestirne le connessioni.",
+  "plugins.channels.surface.contractConflict": "I tuoi dati di Channels sono ancora salvati, ma un’altra versione di Happier li ha salvati in un formato che questa versione non può leggere. Serve una versione corretta di Happier; aggiornare solo questa macchina potrebbe non bastare.",
   "plugins.channels.surface.updateUnavailableTitle": "La modifica non è disponibile durante l'eliminazione",
   "plugins.channels.surface.updateUnavailableDescription": "Questa connessione sta riconciliando il suo stato di interruzione o eliminazione. Aggiorna per il suo stato attuale.",
   "plugins.channels.surface.enabledPolicy": "Abilitato",
@@ -698,6 +700,8 @@
   "plugins.channels.settings.openChannels": "Apri Canali",
   "plugins.channels.surface.openInChannels": "Apri in Canali",
   "plugins.channels.widget.loading": "Caricamento delle conversazioni",
+  "plugins.channels.widget.summaryOne": "conversazione collegata",
+  "plugins.channels.widget.summaryMany": "conversazioni collegate",
   "plugins.channels.widget.noBotsAnyProvider": "Collega un bot per parlare con le tue sessioni da una chat, una casella di posta, un canale o una issue.",
   "plugins.channels.widget.noConversations": "Collega una conversazione a una sessione.",
   "plugins.channels.widget.paused": "In pausa · {provider}",
@@ -915,5 +919,14 @@
   "plugins.channels.settings.conversationsDescription": "Chat collegate alle tue sessioni",
   "plugins.channels.settings.conversationsNoneYet": "Quando qualcosa è connesso, collega le sue chat e issue a una sessione in Canali.",
   "plugins.channels.surface.connectionFix": "Correggi",
-  "plugins.channels.settings.conversationsMore": "Altre {count} in Canali"
+  "plugins.channels.settings.conversationsMore": "Altre {count} in Canali",
+  "plugins.channels.actions.connection.list-v1": "Elenca le connessioni alle conversazioni",
+  "plugins.channels.actions.binding.list-v1": "Elenca i collegamenti delle conversazioni",
+  "plugins.channels.actions.ingress.attention-v1": "Consulta gli avvisi di ricezione delle conversazioni",
+  "plugins.channels.actions.delivery.attention-v1": "Consulta gli avvisi di invio delle conversazioni",
+  "plugins.channels.actions.delivery.read-v1": "Consulta lo stato di consegna di una conversazione",
+  "plugins.channels.actions.connection.pairing-read-v1": "Consulta l’abbinamento della conversazione",
+  "plugins.channels.actions.session-pull-request-relations-v1": "Consulta le pull request collegate a una sessione",
+  "plugins.channels.actions.session-pull-request-binding-v1": "Gestisci il collegamento tra sessione e pull request",
+  "plugins.channels.actions.session-pull-request-watch-v1": "Gestisci il monitoraggio di una pull request"
 }

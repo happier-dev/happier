@@ -1,6 +1,9 @@
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import type { ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.js';
+import { prepareRetainedProfileAttachmentsV1, hasRetainedProfileAttachmentsV1, type RetainedProfileAttachmentConversionV1 } from './convertRetainedProfileAttachmentsV1.js';
+import { retainAccountRoleArtifactV1 } from '../prompts/roles/accountRoleActions.js';
 import type { ProfileCatalogSnapshotV1 } from './profileCatalogV1.js';
+import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { hasProfileTransferSourceV1, listTransferredProfileIdsV1, prepareLegacyProfileRecordsV1, readLegacyProfileRecordsV1, readAiLaunchProfileRecords, readEffectiveProfileSecretBindingsV1, removeTransferredProfileSourcesV1,
   PROFILE_TRANSFERRED_SOURCE_ROOTS_V1, type LegacyProfileRecordPreparationV1 } from './read.js';
 import { ProfileRecordV1Schema, sealProfileRecordContentV1, type ProfileRecordV1, type ProfileRowMutationV1 } from './profileRecordV1.js';
@@ -18,6 +21,7 @@ export type LegacyProfileTransferInputV1 = Readonly<{
   source: Readonly<{ raw: Readonly<Record<string, unknown>>; version: number }>;
   catalog: ProfileCatalogSnapshotV1;
   artifactsById: ReadonlyMap<string, ArtifactSharingResourceV1>;
+  attachmentConversion?: RetainedProfileAttachmentConversionV1;
   providerContributions: readonly Pick<ProviderContributionV1, 'legacyProfileMigrations'>[] | null;
   homeServerId: string;
   mode: 'plain' | 'e2ee';
@@ -66,14 +70,6 @@ export async function cleanupTransferredProfileSourcesV1(input: ProfileTransferS
   input.assertCurrent();
   if (input.signal?.aborted) return pending('cancelled');
   if (input.control.record.phase !== 'active') return pending('authority-not-confirmed');
-  let catalog: ProfileCatalogSnapshotV1;
-  try { catalog = await input.reloadCatalog(); }
-  catch { input.assertCurrent(); return pending(input.signal?.aborted ? 'cancelled' : 'authority-not-confirmed'); }
-  input.assertCurrent();
-  if (input.signal?.aborted) return pending('cancelled');
-  if (catalog.status !== 'ready' || catalog.control?.record.phase !== 'active' || catalog.control.revision !== input.control.revision) {
-    return pending('authority-not-confirmed');
-  }
   let source: Awaited<ReturnType<ProfileTransferSourceCleanupInputV1['readSource']>>;
   try { source = await input.readSource(); }
   catch { input.assertCurrent(); return pending(input.signal?.aborted ? 'cancelled' : 'source-unavailable'); }
@@ -82,6 +78,19 @@ export async function cleanupTransferredProfileSourcesV1(input: ProfileTransferS
   const ids = listTransferredProfileIdsV1(input.control.record);
   const raw = removeTransferredProfileSourcesV1(source.raw, ids);
   if (JSON.stringify(raw) === JSON.stringify(source.raw)) return { status: 'complete' };
+  // Only a cleanup that would write needs a fresh destination census.
+  let catalog: ProfileCatalogSnapshotV1;
+  try { catalog = await input.reloadCatalog(); }
+  catch { input.assertCurrent(); return pending(input.signal?.aborted ? 'cancelled' : 'authority-not-confirmed'); }
+  input.assertCurrent();
+  if (input.signal?.aborted) return pending('cancelled');
+  if (catalog.status !== 'ready' || catalog.control?.record.phase !== 'active' || catalog.control.revision !== input.control.revision) {
+    return pending('authority-not-confirmed');
+  }
+  const transferredIds = new Set(ids);
+  if (catalog.records.some(({ record }) => transferredIds.has(record.id) && hasRetainedProfileAttachmentsV1(record))) {
+    return pending('authority-not-confirmed');
+  }
   let response: Awaited<ReturnType<ProfileTransferSourceCleanupInputV1['replaceSource']>>;
   try { response = await input.replaceSource({ raw, expectedVersion: source.version, expectedProfileTransferRevision: input.control.revision }); }
   catch { input.assertCurrent(); return pending(input.signal?.aborted ? 'cancelled' : 'source-unavailable'); }
@@ -111,6 +120,19 @@ function recordsEqual(left: ProfileRecordV1, right: ProfileRecordV1): boolean {
   return encode(left) === encode(right);
 }
 
+/** Personal Saved Secrets the document still holds; 0.2 let a person delete one that a Profile kept naming. */
+function listUnimportedSavedSecretIdsV1(raw: Readonly<Record<string, unknown>>): ReadonlySet<string> {
+  return new Set((Array.isArray(raw.secrets) ? raw.secrets : []).flatMap((secret: unknown) =>
+    secret && typeof secret === 'object' && 'id' in secret && typeof secret.id === 'string' ? [secret.id] : []));
+}
+
+/** A deleted secret must not hold back the Profiles beside it: its requirement stays, named and unfilled. */
+function withoutDeletedSecretBindings(record: ProfileRecordV1, personal: ReadonlySet<string>): ProfileRecordV1 {
+  const kept = Object.entries(record.secretBindings).filter(([, ref]) =>
+    ref === null || personal.has(ref) || parseSavedSecretRefV1(ref).kind !== 'personal');
+  return kept.length === Object.keys(record.secretBindings).length ? record : { ...record, secretBindings: Object.fromEntries(kept) };
+}
+
 /** Shared destination-first transition; admitted hosts retain transport and resource ownership. */
 export async function transferLegacyProfilesV1(input: LegacyProfileTransferInputV1): Promise<LegacyProfileTransferResultV1> {
   const pending = (reason: Extract<LegacyProfileTransferResultV1, { status: 'pending' }>['reason'], response?: ProfileTransferMutationResponseV1): LegacyProfileTransferResultV1 =>
@@ -134,9 +156,9 @@ export async function transferLegacyProfilesV1(input: LegacyProfileTransferInput
   let prepared = prepareLegacyProfileRecordsV1(source.raw, { artifactsById: input.artifactsById,
     ...(input.providerContributions === null ? {} : { providerContributions: input.providerContributions }) });
   const requiresSourcePreparation = readLegacyProfileRecordsV1(source.raw, { artifactsById: input.artifactsById }).records
-    .some(record => record.definition.kind === 'legacy' && (requiresLegacyAiLaunchProfileProviderSourcePreparationV1(record.definition.profile, record.secretBindings)
+    .some(record => record.definition.kind === 'legacy' && (requiresLegacyAiLaunchProfileProviderSourcePreparationV1(record.definition.profile)
       || listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1(record.definition.profile,
-        input.providerContributions ?? [], record.secretBindings).length > 0));
+        input.providerContributions ?? []).length > 0));
   if (requiresSourcePreparation && input.legacySourcePreparation) {
     // The incumbent RPC owner validates its response; it also owns descriptor admission.
     const response = await input.legacySourcePreparation.prepare({ expectedSettingsVersion: source.version });
@@ -155,6 +177,21 @@ export async function transferLegacyProfilesV1(input: LegacyProfileTransferInput
     if (input.providerContributions === null && requiresSourcePreparation) return pending('provider-classification-unavailable');
   }
 
+  const personalSecretIds = listUnimportedSavedSecretIdsV1(source.raw);
+  const sourceRecords = prepared.records.map(record => withoutDeletedSecretBindings(record, personalSecretIds));
+  const sourceRecordsById = new Map(sourceRecords.map(record => [record.id, record]));
+  const convertedRecords: ProfileRecordV1[] = [];
+  const roleArtifacts = [];
+  for (const record of sourceRecords) {
+    const converted = await prepareRetainedProfileAttachmentsV1(record, input.attachmentConversion);
+    input.assertCurrent();
+    if (input.signal?.aborted) return pending('cancelled');
+    if (!converted) return pending('resources-not-ready');
+    convertedRecords.push(converted.record);
+    if (converted.roleArtifact) roleArtifacts.push(converted.roleArtifact);
+  }
+  prepared = { ...prepared, records: convertedRecords };
+
   const retained = new Map(input.catalog.records.map(row => [row.record.id, row]));
   const deleted = new Set(input.catalog.tombstones?.map(row => row.id));
   const ids = new Set(prepared.records.map(record => record.id));
@@ -164,7 +201,13 @@ export async function transferLegacyProfilesV1(input: LegacyProfileTransferInput
   const imports: ProfileRowMutationV1[] = [];
   for (const record of prepared.records) {
     const existing = retained.get(record.id);
-    if (deleted.has(record.id) || (existing && !recordsEqual(existing.record, record))) return pending('destination-diverged');
+    if (deleted.has(record.id)) return pending('destination-diverged');
+    if (existing && !recordsEqual(existing.record, record)) {
+      // The active catalog's attachment migration will convert equivalent,
+      // already staged predecessor data through its existing row update.
+      const sourceRecord = sourceRecordsById.get(record.id);
+      if (!sourceRecord || !recordsEqual(existing.record, sourceRecord)) return pending('destination-diverged');
+    }
     inventory.push({ kind: 'account_row', id: record.id, revision: existing?.revision ?? 0 });
     if (!existing) {
       const bindings = readEffectiveProfileSecretBindingsV1(record, { artifactsById: input.artifactsById });
@@ -182,10 +225,17 @@ export async function transferLegacyProfilesV1(input: LegacyProfileTransferInput
   const opened = readAiLaunchProfileRecords(prepared.records, { artifactsById: input.artifactsById });
   if (opened.diagnostics.length) return pending('resources-not-ready');
   const secretRefs = [...new Set(opened.entries.flatMap(entry => entry.kind === 'opaque' ? [] : Object.values(entry.profile.secretBindings ?? {}).filter(binding => binding !== null)))];
-  const artifactIds = [...new Set(prepared.records.flatMap(record => [
+  if (input.attachmentConversion) {
+    for (const roleArtifact of roleArtifacts) {
+      await retainAccountRoleArtifactV1({ ...input.attachmentConversion, ...roleArtifact, signal: input.signal });
+      input.assertCurrent();
+      if (input.signal?.aborted) return pending('cancelled');
+    }
+  }
+  const artifactIds = [...new Set([...roleArtifacts.map(role => role.artifactId), ...sourceRecords.flatMap(record => [
     ...(record.definition.kind === 'artifact' ? [record.definition.artifactId] : []), ...record.promptStack
       .filter(entry => entry.ref.serverId === undefined || entry.ref.serverId === input.homeServerId).map(entry => entry.ref.artifactId),
-  ]))];
+  ])])];
   const [secrets, artifacts] = await Promise.all([
     secretRefs.length ? input.readSavedSecretRevisions(secretRefs) : Promise.resolve({ status: 'ready' as const, resourcesByRef: new Map<string, Readonly<{ resourceId: string; revision: number }>>() }),
     artifactIds.length ? input.readArtifactRevisions(artifactIds) : Promise.resolve({ status: 'ready' as const, resourcesByRef: new Map<string, Readonly<{ headerVersion: number; bodyVersion: number }>>() }),
@@ -247,6 +297,21 @@ export async function transferLegacyProfilesV1(input: LegacyProfileTransferInput
     if (input.signal?.aborted) return pending('cancelled');
     if (response.status !== 'updated') return await rereadActive() ?? pending('authority-not-confirmed', response);
     revision = response.revision;
+    if (imports.length > 0) {
+      // The write receipt proves the row versions, not the opened private content.
+      const reopened = await input.reloadCatalog();
+      input.assertCurrent();
+      if (input.signal?.aborted) return pending('cancelled');
+      if (reopened.status !== 'ready' || reopened.controlRevision !== revision
+        || reopened.control?.record.phase !== 'prepared') return pending('authority-not-confirmed');
+      const reopenedRows = new Map(reopened.records.map(row => [row.record.id, row]));
+      const expectedRows = new Map(prepared.records.map(record => [record.id, record]));
+      for (const { id } of imports) {
+        const row = reopenedRows.get(id);
+        const expected = expectedRows.get(id);
+        if (!row || row.revision !== 0 || !expected || !recordsEqual(row.record, expected)) return pending('destination-diverged');
+      }
+    }
   } else {
     activationProof = currentControl;
   }

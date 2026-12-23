@@ -1,0 +1,16 @@
+{
+  "plugins.machine.upstash-box.actions.check": "Upstash Box へのアクセスを確認",
+  "plugins.machine.upstash-box.actions.options": "Upstash Box のサイズを選択",
+  "plugins.machine.upstash-box.actions.acquire": "Upstash Box のサンドボックスを作成",
+  "plugins.machine.upstash-box.actions.reconcile": "Upstash Box のサンドボックスを復旧",
+  "plugins.machine.upstash-box.actions.bootstrap": "Upstash Box のゲスト環境を準備",
+  "plugins.machine.upstash-box.actions.inspect": "Upstash Box のサンドボックスを確認",
+  "plugins.machine.upstash-box.actions.power": "Upstash Box のサンドボックスの稼働状態を変更",
+  "plugins.machine.upstash-box.actions.destroy": "Upstash Box のサンドボックスを削除",
+  "plugins.machine.upstash-box.actions.observe-cleanup": "Upstash Box の削除状況を確認",
+  "plugins.machine.upstash-box.actions.prepare-build": "Upstash Box の準備済みスナップショットを作成",
+  "plugins.machine.upstash-box.actions.prepare-inspect": "Upstash Box の準備済みスナップショットを確認",
+  "plugins.machine.upstash-box.actions.prepare-destroy": "Upstash Box の準備済みスナップショットを削除",
+  "plugins.machine.upstash-box.actions.exec": "Upstash Box のゲスト環境で実行",
+  "plugins.machine.upstash-box.actions.put-file": "Upstash Box のゲスト環境にファイルを書き込む"
+}

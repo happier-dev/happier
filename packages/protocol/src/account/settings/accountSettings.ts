@@ -32,6 +32,22 @@ import { normalizeAttachmentRelativePathV1 } from '../../transfers/attachments/a
 import { BotFaceStyleSchema } from '../../sessions/identity/sessionBotFaceV1.js';
 import { EMOJI_SKIN_TONES } from '../../expressions/emojiSkinTone.js';
 
+const crewSetupRecipientKey = () => z.string().check(z.minLength(1));
+
+/** Deliberate, Account-scoped MCP bindings for a recipient's Crew. */
+export const CrewRecipientChoicesV1Schema = z.object({
+  mcpServers: z.array(z.strictObject({ key: crewSetupRecipientKey(), serverId: crewSetupRecipientKey() })),
+});
+export type CrewRecipientChoicesV1 = z.infer<typeof CrewRecipientChoicesV1Schema>;
+const CrewRecipientChoicesByIdV1Schema = z.record(crewSetupRecipientKey(), CrewRecipientChoicesV1Schema);
+
+export function readCrewRecipientChoicesForIdV1(
+  byCrew: Readonly<Record<string, CrewRecipientChoicesV1>>,
+  crewId: string,
+): CrewRecipientChoicesV1 | undefined {
+  return Object.hasOwn(byCrew, crewId) ? byCrew[crewId] : undefined;
+}
+
 export const BotFacesLayoutSchema = z.enum(['off', 'row', 'grid']);
 
 export const BotMotionSchema = z.enum(['lively', 'reactions', 'still']);
@@ -741,6 +757,27 @@ const ActivitySurfaceHiddenKindsSchema = lazyZodSchema(() =>
     z.array(z.enum(ACTIVITY_SURFACE_ITEM_KINDS)).check(z.maxLength(ACTIVITY_SURFACE_ITEM_KINDS.length)));
 const activitySurfaceHiddenKinds = accountPreference(ActivitySurfaceHiddenKindsSchema, [], 'activity surface visibility');
 
+const PaidAutomaticWorkV1Schema = lazyZodSchema(() => z.discriminatedUnion('mode', [
+    z.strictObject({ mode: z.literal('unlimited') }),
+    z.strictObject({
+        mode: z.literal('bounded'),
+        perRunUsd: z.number().check(z.nonnegative()),
+        perMonthUsd: z.optional(z.number().check(z.nonnegative())),
+    }),
+    z.strictObject({ mode: z.literal('manual') }),
+]));
+const paidAutomaticWork = accountCatalogDefinition(
+    defineStoredReadProjection(z.lazy(() => PaidAutomaticWorkV1Schema),
+        () => z.catch(createStoredReadSchema(PaidAutomaticWorkV1Schema), { mode: 'manual' })),
+    { mode: 'unlimited' },
+    {
+        semanticDomain: 'paid automatic work',
+        classification: 'preference',
+        maximumSerializedValueBytes: ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES,
+        mutationSchema: PaidAutomaticWorkV1Schema,
+    },
+);
+
 const LEGACY_COMPATIBILITY = Object.freeze({
   provenance: 'Pre-PEP Account Settings root retained while its named domain destination is not activated.',
   removalCondition: 'Remove only after the named domain activates its approved SET-08 transfer.',
@@ -1389,6 +1426,8 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
         sessionWork: z.optional(z.object({ rowLayout: z.optional(SessionRowLayoutSchema) })),
         sessions: z.optional(z.looseObject({ groupBy: z.optional(CollectionSessionsGroupingSchema) })),
         artifact: z.optional(z.looseObject({ presentation: z.optional(CollectionArtifactPresentationSchema) })),
+        // The one agent picker's list or grid (F17), the same in every host that draws it.
+        participantPicker: z.optional(z.looseObject({ presentation: z.optional(CollectionTableCardPresentationSchema) })),
     }), {}, 'collection display'),
     collectionSpacesEnabled: accountPreference(CollectionSpacesEnabledV1Schema, true, 'collection spaces enablement'),
     sessionSpacesEnabled: accountPreference(CollectionSpacesEnabledV1Schema, true, 'collection spaces enablement'),
@@ -1464,17 +1503,10 @@ const ACCOUNT_DISPLAY_CATALOG_DEFINITIONS = {
         identityScope: 'person',
         serializeCurrent: (value: number) => bucketNumericSetting(value, 80000, 200000),
     }),
-    executionRunsGuidanceEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'execution guidance'), trackAccountBoolean),
+    crewRecipientChoicesV1: accountPreference(CrewRecipientChoicesByIdV1Schema, {}, 'crew recipient setup'),
+    defaultSubagentsCrewId: accountPreference(z.nullable(z.string().check(z.minLength(1))), null, 'subagents'),
     executionRunsNotifyParentOnCompletionDefault: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'execution guidance'), trackAccountBoolean),
     filesAskWithoutSessionTarget: withAccountSettingAnalytics(accountPreference(z.enum(['detached_run', 'session']), 'detached_run', 'file selection Ask'), trackAccountEnum),
-    executionRunsGuidanceMaxChars: withAccountSettingAnalytics(accountPreference(z.number().check(z.int(), z.minimum(1), z.maximum(64 * 1024)), 4000, 'execution guidance'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'bucket',
-        privacy: 'bucketed',
-        identityScope: 'person',
-        serializeCurrent: (value: number) => bucketNumericSetting(value, 2000, 5000),
-    }),
     attachmentsUploadsUploadLocation: withAccountSettingAnalytics(accountPreference(z.enum(['workspace', 'os_temp']), 'workspace', 'attachment uploads'), trackAccountEnum),
     attachmentsUploadsWorkspaceRelativeDir: accountCatalogDefinition(z.string().check(z.minLength(1), z.maxLength(4 * 1024)), '.happier/uploads', {
         semanticDomain: 'attachment uploads', classification: 'preference', maximumSerializedValueBytes: 4 * 1024,
@@ -1635,6 +1667,68 @@ export function parseRetainedAccountSettingsEntitySourceV1(key: string, value: u
     if (!Object.hasOwn(RETAINED_ACCOUNT_SETTINGS_ENTITY_SOURCES, key)) return undefined;
     return parseAccountSettingMutationValue(
         RETAINED_ACCOUNT_SETTINGS_ENTITY_SOURCES[key as keyof typeof RETAINED_ACCOUNT_SETTINGS_ENTITY_SOURCES], value, true);
+}
+
+function retainedRuntimeTuning<TSchema extends z.core.$ZodType>(
+    schema: TSchema, defaultValue: z.input<TSchema>, semanticDomain: string,
+) {
+    return accountCatalogDefinition(schema, defaultValue, {
+        semanticDomain,
+        classification: 'legacy',
+        maximumSerializedValueBytes: 4 * 1024,
+        compatibility: {
+            provenance: 'Runtime tuning fields formerly stored by the App as Account Settings.',
+            removalCondition: 'Keep until supported predecessor clients no longer read these roots.',
+        },
+    });
+}
+
+// Keep the old fields readable while current runtime owners use their own defaults.
+const ACCOUNT_RETAINED_RUNTIME_TUNING_DEFINITIONS = {
+    scmReviewMaxFiles: retainedRuntimeTuning(accountNonNegativeInteger(), 25, 'source control'),
+    scmReviewMaxChangedLines: retainedRuntimeTuning(accountNonNegativeInteger(), 2000, 'source control'),
+    scmDiffCacheMaxEntries: retainedRuntimeTuning(accountNonNegativeInteger(), 30, 'source control'),
+    scmDiffCacheMaxTotalBytes: retainedRuntimeTuning(accountNonNegativeInteger(), 20 * 1024 * 1024, 'source control'),
+    scmReviewPrefetchAheadCountWeb: retainedRuntimeTuning(accountNonNegativeInteger(), 14, 'source control'),
+    scmReviewPrefetchBehindCountWeb: retainedRuntimeTuning(accountNonNegativeInteger(), 8, 'source control'),
+    scmReviewPrefetchAheadCountNative: retainedRuntimeTuning(accountNonNegativeInteger(), 8, 'source control'),
+    scmReviewPrefetchBehindCountNative: retainedRuntimeTuning(accountNonNegativeInteger(), 4, 'source control'),
+    scmReviewPrefetchConcurrency: retainedRuntimeTuning(accountNonNegativeInteger(), 3, 'source control'),
+    scmReviewPrefetchDebounceMs: retainedRuntimeTuning(accountNonNegativeInteger(), 150, 'source control'),
+    scmSessionAutoRefreshIntervalMs: retainedRuntimeTuning(accountNonNegativeInteger(), 300000, 'source control'),
+    scmFilesAutoRefreshIntervalMs: retainedRuntimeTuning(accountNonNegativeInteger(), 60000, 'source control'),
+    filesDiffFileListVirtualizationMinFiles: retainedRuntimeTuning(accountNonNegativeInteger(), 20, 'file presentation'),
+    filesDiffInlineVirtualizationLineThreshold: retainedRuntimeTuning(accountNonNegativeInteger(), 400, 'file presentation'),
+    filesDiffReviewCommentsInlineVirtualizationLineThreshold: retainedRuntimeTuning(accountNonNegativeInteger(), 120, 'file presentation'),
+    filesDiffInlineVirtualizationByteThreshold: retainedRuntimeTuning(accountNonNegativeInteger(), 120000, 'file presentation'),
+    filesDiffFoldingContextThreshold: retainedRuntimeTuning(accountNonNegativeInteger(), 12, 'file presentation'),
+    filesDiffFoldingContextRadius: retainedRuntimeTuning(accountNonNegativeInteger(), 3, 'file presentation'),
+    filesDiffIntraLineWordDiffMaxPatchLines: retainedRuntimeTuning(accountNonNegativeInteger(), 2000, 'file presentation'),
+    filesDiffIntraLineWordDiffMaxPairs: retainedRuntimeTuning(accountNonNegativeInteger(), 500, 'file presentation'),
+    filesDiffIntraLineWordDiffMaxLineLength: retainedRuntimeTuning(accountNonNegativeInteger(), 800, 'file presentation'),
+    filesDiffTokenizationMaxBytes: retainedRuntimeTuning(accountNonNegativeInteger(), 250000, 'file presentation'),
+    filesDiffTokenizationMaxLines: retainedRuntimeTuning(accountNonNegativeInteger(), 5000, 'file presentation'),
+    filesDiffTokenizationMaxLineLength: retainedRuntimeTuning(accountNonNegativeInteger(), 2000, 'file presentation'),
+    filesCodeViewJsonInferenceMaxBytes: retainedRuntimeTuning(accountNonNegativeInteger(), 40000, 'file presentation'),
+    filesRepositoryTreeWarmCacheEnabled: retainedRuntimeTuning(z.boolean(), true, 'file presentation'),
+    filesImagePreviewCacheMaxEntries: retainedRuntimeTuning(accountNonNegativeInteger(), 32, 'file presentation'),
+    filesImagePreviewCacheMaxTotalBytes: retainedRuntimeTuning(accountNonNegativeInteger(), 96 * 1024 * 1024, 'file presentation'),
+    filesImagePreviewMaxBytes: retainedRuntimeTuning(accountNonNegativeInteger(), 16 * 1024 * 1024, 'file presentation'),
+    filesMarkdownRichEditorMaxBytes: retainedRuntimeTuning(accountNonNegativeInteger(), 256000, 'file editing'),
+    filesMarkdownRichEditorHtmlRoundTripMaxBytes: retainedRuntimeTuning(accountNonNegativeInteger(), 50000, 'file editing'),
+    filesEditorChangeDebounceMs: retainedRuntimeTuning(accountNonNegativeInteger(), 250, 'file editing'),
+    filesEditorBridgeMaxChunkBytes: retainedRuntimeTuning(accountNonNegativeInteger(), 64000, 'file editing'),
+    transcriptPendingQueueMaxHeightPx: retainedRuntimeTuning(accountNonNegativeInteger(), 80, 'transcript presentation'),
+    transcriptPendingQueueExpandedMaxHeightPx: retainedRuntimeTuning(accountNonNegativeInteger(), 520, 'transcript presentation'),
+    transcriptPendingQueueReorderRowHeightPx: retainedRuntimeTuning(accountNonNegativeInteger(), 72, 'transcript presentation'),
+    transcriptPendingMessageCollapseThresholdChars: retainedRuntimeTuning(accountNonNegativeInteger(), 160, 'transcript presentation'),
+    transcriptPendingMessageCollapsedLines: retainedRuntimeTuning(accountNonNegativeInteger(), 2, 'transcript presentation'),
+    transcriptStreamingSettleDelayMs: retainedRuntimeTuning(accountNonNegativeInteger(), 250, 'transcript presentation'),
+    transcriptScrollJumpToBottomRevealViewportRatio: retainedRuntimeTuning(z.number().check(z.minimum(0), z.maximum(1)), 0.4, 'transcript presentation'),
+} as const;
+
+export function isRetainedAccountRuntimeTuningKey(key: string): boolean {
+    return Object.hasOwn(ACCOUNT_RETAINED_RUNTIME_TUNING_DEFINITIONS, key);
 }
 
 const ACCOUNT_LEGACY_ROOT_CATALOG_DEFINITIONS = {
@@ -1927,46 +2021,6 @@ const ACCOUNT_SCM_AND_FILES_CATALOG_DEFINITIONS = {
         serializeCurrentProperties: buildOverrideCountSummaryProperties,
     }),
     scmAskBeforeOverwritingBranchStash: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'source control'), trackAccountBoolean),
-    scmReviewMaxFiles: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 25, 'source control'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'bucket',
-        privacy: 'bucketed',
-        identityScope: 'person',
-        serializeCurrent: serializeNumericSettingBucket(25, 50),
-    }),
-    scmReviewMaxChangedLines: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 2000, 'source control'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'bucket',
-        privacy: 'bucketed',
-        identityScope: 'person',
-        serializeCurrent: serializeNumericSettingBucket(2000, 4000),
-    }),
-    scmDiffCacheMaxEntries: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 30, 'source control'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'bucket',
-        privacy: 'bucketed',
-        identityScope: 'person',
-        serializeCurrent: serializeNumericSettingBucket(10, 30),
-    }),
-    scmDiffCacheMaxTotalBytes: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 20 * 1024 * 1024, 'source control'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'bucket',
-        privacy: 'bucketed',
-        identityScope: 'person',
-        serializeCurrent: serializeNumericSettingBucket(10 * 1024 * 1024, 50 * 1024 * 1024),
-    }),
-    scmReviewPrefetchAheadCountWeb: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 14, 'source control'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(14, 24) }),
-    scmReviewPrefetchBehindCountWeb: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 8, 'source control'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(4, 8) }),
-    scmReviewPrefetchAheadCountNative: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 8, 'source control'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(8, 14) }),
-    scmReviewPrefetchBehindCountNative: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 4, 'source control'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(2, 4) }),
-    scmReviewPrefetchConcurrency: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 3, 'source control'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(3, 5) }),
-    scmReviewPrefetchDebounceMs: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 150, 'source control'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(50, 150) }),
-    scmSessionAutoRefreshIntervalMs: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 300000, 'source control'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(60000, 300000) }),
-    scmFilesAutoRefreshIntervalMs: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 60000, 'source control'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(15000, 60000) }),
     scmCommitMessageGeneratorEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'source control'), trackAccountBoolean),
     /** Null or `{ mode: 'auto' }`: the task runner owner picks on the executing machine. */
     /** Deploy planning uses the same background-task choice owner; null is Auto. */
@@ -1983,17 +2037,6 @@ const ACCOUNT_SCM_AND_FILES_CATALOG_DEFINITIONS = {
     filesDiffSyntaxHighlightingMode: withAccountSettingAnalytics(accountPreference(z.enum(['off', 'simple', 'advanced']), 'advanced', 'file presentation'), trackAccountEnum),
     filesDiffRendererMode: withAccountSettingAnalytics(accountPreference(z.enum(['happier', 'pierre']), 'pierre', 'file presentation'), trackAccountEnum),
     filesDiffPresentationStyle: withAccountSettingAnalytics(accountPreference(z.enum(['unified', 'split']), 'unified', 'file presentation'), trackAccountEnum),
-    filesDiffFileListVirtualizationMinFiles: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 20, 'file presentation'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'bucket',
-        privacy: 'bucketed',
-        identityScope: 'person',
-        serializeCurrent: serializeNumericSettingBucket(10, 30),
-    }),
-    filesDiffInlineVirtualizationLineThreshold: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 400, 'file presentation'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(400, 800) }),
-    filesDiffReviewCommentsInlineVirtualizationLineThreshold: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 120, 'file presentation'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(120, 240) }),
-    filesDiffInlineVirtualizationByteThreshold: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 120000, 'file presentation'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(120000, 250000) }),
     filesChangedFilesRowDensity: withAccountSettingAnalytics(accountPreference(z.enum(['comfortable', 'compact']), 'comfortable', 'file presentation'), trackAccountEnum),
     /** The session Git pane: one scroll (changes → commit → timeline) or two views (Changes | History). */
     scmGitPaneLayout: withAccountSettingAnalytics(accountPreference(z.enum(['unified', 'tabs']), 'unified', 'file presentation'), trackAccountEnum),
@@ -2004,58 +2047,13 @@ const ACCOUNT_SCM_AND_FILES_CATALOG_DEFINITIONS = {
     /** Preferred destination for supported forge resource links; core owns external fallback. */
     scmResourceOpenLocation: withAccountSettingAnalytics(accountPreference(z.enum(['happier', 'github']), 'happier', 'source control'), trackAccountEnum),
     filesDiffFoldingEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'file presentation'), trackAccountBoolean),
-    filesDiffFoldingContextThreshold: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 12, 'file presentation'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(12, 24) }),
-    filesDiffFoldingContextRadius: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 3, 'file presentation'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(3, 6) }),
     filesDiffIntraLineWordDiffEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'file presentation'), trackAccountBoolean),
-    filesDiffIntraLineWordDiffMaxPatchLines: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 2000, 'file presentation'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(2000, 4000) }),
-    filesDiffIntraLineWordDiffMaxPairs: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 500, 'file presentation'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(500, 800) }),
-    filesDiffIntraLineWordDiffMaxLineLength: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 800, 'file presentation'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(800, 2000) }),
-    filesDiffTokenizationMaxBytes: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 250000, 'file presentation'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(250000, 500000) }),
-    filesDiffTokenizationMaxLines: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 5000, 'file presentation'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(5000, 10000) }),
-    filesDiffTokenizationMaxLineLength: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 2000, 'file presentation'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(2000, 4000) }),
-    filesCodeViewJsonInferenceMaxBytes: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 40000, 'file presentation'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(40000, 80000) }),
-    filesRepositoryTreeWarmCacheEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'file presentation'), trackAccountBoolean),
-    filesImagePreviewCacheMaxEntries: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 32, 'file presentation'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(32, 64) }),
-    filesImagePreviewCacheMaxTotalBytes: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 96 * 1024 * 1024, 'file presentation'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(96 * 1024 * 1024, 128 * 1024 * 1024) }),
-    filesImagePreviewMaxBytes: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 16 * 1024 * 1024, 'file presentation'), { trackCurrentState: true, trackChanges: true, valueKind: 'bucket', privacy: 'bucketed', identityScope: 'person', serializeCurrent: serializeNumericSettingBucket(16 * 1024 * 1024, 32 * 1024 * 1024) }),
     filesEditorAutoSave: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'file editing'), trackAccountBoolean),
     filesEditorFormatOnSave: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'file editing'), trackAccountBoolean),
     filesEditorInlayHints: withAccountSettingAnalytics(accountPreference(z.enum(['off', 'parameters', 'all']), 'off', 'file editing'), trackAccountEnum),
     filesEditorSemanticHighlighting: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'file editing'), trackAccountBoolean),
     filesEditorAiSuggestionsV1: accountPolicy(FilesEditorAiSuggestionsV1Schema, DEFAULT_FILES_EDITOR_AI_SUGGESTIONS_V1, 'file editing'),
     markdownDefaultEditMode: withAccountSettingAnalytics(accountPreference(z.enum(['raw', 'rich']), 'rich', 'file editing'), trackAccountEnum),
-    filesMarkdownRichEditorMaxBytes: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 256000, 'file editing'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'bucket',
-        privacy: 'bucketed',
-        identityScope: 'person',
-        serializeCurrent: serializeNumericSettingBucket(256000, 512000),
-    }),
-    filesMarkdownRichEditorHtmlRoundTripMaxBytes: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 50000, 'file editing'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'bucket',
-        privacy: 'bucketed',
-        identityScope: 'person',
-        serializeCurrent: serializeNumericSettingBucket(50000, 100000),
-    }),
-    filesEditorChangeDebounceMs: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 250, 'file editing'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'bucket',
-        privacy: 'bucketed',
-        identityScope: 'person',
-        serializeCurrent: serializeNumericSettingBucket(100, 250),
-    }),
-    filesEditorBridgeMaxChunkBytes: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 64000, 'file editing'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'bucket',
-        privacy: 'bucketed',
-        identityScope: 'person',
-        serializeCurrent: serializeNumericSettingBucket(64000, 96000),
-    }),
     filesEditorWebMonacoEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'file editing'), trackAccountBoolean),
     filesEditorNativeCodeMirrorEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'file editing'), trackAccountBoolean),
 } as const;
@@ -2119,46 +2117,6 @@ const ACCOUNT_TRANSCRIPT_AND_TOOL_CATALOG_DEFINITIONS = {
         serializeCurrent: (value: unknown) => bucketNumericSetting(typeof value === 'string' ? value.length : 0, 128, 512),
     }),
     transcriptBulkCopyFormat: withAccountSettingAnalytics(accountPreference(z.enum(['markdown_labeled', 'plain']), 'markdown_labeled', 'transcript presentation'), trackAccountEnum),
-    transcriptPendingQueueMaxHeightPx: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 80, 'transcript presentation'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'bucket',
-        privacy: 'bucketed',
-        identityScope: 'person',
-        serializeCurrent: serializeNumericSettingBucket(80, 96),
-    }),
-    transcriptPendingQueueExpandedMaxHeightPx: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 520, 'transcript presentation'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'bucket',
-        privacy: 'bucketed',
-        identityScope: 'person',
-        serializeCurrent: serializeNumericSettingBucket(400, 600),
-    }),
-    transcriptPendingQueueReorderRowHeightPx: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 72, 'transcript presentation'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'bucket',
-        privacy: 'bucketed',
-        identityScope: 'person',
-        serializeCurrent: serializeNumericSettingBucket(60, 80),
-    }),
-    transcriptPendingMessageCollapseThresholdChars: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 160, 'transcript presentation'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'bucket',
-        privacy: 'bucketed',
-        identityScope: 'person',
-        serializeCurrent: serializeNumericSettingBucket(160, 320),
-    }),
-    transcriptPendingMessageCollapsedLines: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 2, 'transcript presentation'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'bucket',
-        privacy: 'bucketed',
-        identityScope: 'person',
-        serializeCurrent: serializeNumericSettingBucket(2, 4),
-    }),
     transcriptStreamingCoalesceEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
     transcriptStreamingCoalesceWindowMs: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 16, 'transcript presentation'), {
         trackCurrentState: true,
@@ -2203,14 +2161,6 @@ const ACCOUNT_TRANSCRIPT_AND_TOOL_CATALOG_DEFINITIONS = {
     askBeforeLoadingExternalGifs: accountPreference(z.boolean(), false, 'external media consent'),
     expressionSkinTone: accountPreference(z.enum(EMOJI_SKIN_TONES), 'default', 'expression picker presentation'),
     transcriptStreamingSmoothingEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
-    transcriptStreamingSettleDelayMs: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 250, 'transcript presentation'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'bucket',
-        privacy: 'bucketed',
-        identityScope: 'person',
-        serializeCurrent: serializeNumericSettingBucket(150, 250),
-    }),
     transcriptStreamingPartialOutputEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
     transcriptStreamingMarkdownRenderingEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
     transcriptScrollPinEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
@@ -2231,14 +2181,6 @@ const ACCOUNT_TRANSCRIPT_AND_TOOL_CATALOG_DEFINITIONS = {
         privacy: 'bucketed',
         identityScope: 'person',
         serializeCurrent: serializeNumericSettingBucket(1, 3),
-    }),
-    transcriptScrollJumpToBottomRevealViewportRatio: withAccountSettingAnalytics(accountPreference(z.number().check(z.minimum(0), z.maximum(1)), 0.4, 'transcript presentation'), {
-        trackCurrentState: true,
-        trackChanges: true,
-        valueKind: 'bucket',
-        privacy: 'bucketed',
-        identityScope: 'person',
-        serializeCurrent: (value: number) => bucketNumericSetting(Math.round(value * 100), 50, 100),
     }),
     transcriptScrollJumpToBottomAnimateScroll: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
     permissionPromptSurface: withAccountSettingAnalytics(accountPreference(z.enum(['composer', 'transcript', 'both']), 'composer', 'permission mediation'), trackAccountEnum),
@@ -2338,6 +2280,7 @@ const ACCOUNT_SETTING_CANDIDATES = {
     ...ACCOUNT_CORE_CATALOG_DEFINITIONS,
     ...ACCOUNT_DISPLAY_CATALOG_DEFINITIONS,
     ...ACCOUNT_LEGACY_ROOT_CATALOG_DEFINITIONS,
+    ...ACCOUNT_RETAINED_RUNTIME_TUNING_DEFINITIONS,
     ...ACCOUNT_CONNECTED_SERVICES_CATALOG_DEFINITIONS,
     ...ACCOUNT_SIMPLE_COLLECTION_CATALOG_DEFINITIONS,
     ...ACCOUNT_SESSION_AUTHORING_CATALOG_DEFINITIONS,
@@ -2449,6 +2392,7 @@ const ACCOUNT_SETTING_CANDIDATES = {
             mode: string;
         }) => value.mode,
     }),
+    paidAutomaticWorkV1: paidAutomaticWork,
     usagePacingTargetsV1: accountPreference(UsagePacingTargetsV1Schema, [], 'usage pacing advice', ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES),
     usageNightHoursV1: accountPreference(z.nullable(UsageNightHoursV1Schema), null, 'recorded activity night hours'),
     usageQuotaNotificationsV1: accountPreference(UsageQuotaNotificationsV1Schema, DEFAULT_USAGE_QUOTA_NOTIFICATIONS_V1, 'usage notifications'),

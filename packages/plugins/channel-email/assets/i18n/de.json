@@ -25,5 +25,10 @@
   "channels.email.setup.authResultsDescription": "Den SPF-, DKIM- und DMARC-Ergebnissen deines Empfangsservers vertrauen.",
   "channels.email.setup.domainsDescription": "Nur Adressen dieser Domains können an einer Konversation teilnehmen. Mit Kommas trennen; leer lassen, um alle Domains zu erlauben.",
   "channels.email.setup.historyDescription": "Was von zitierten früheren Nachrichten in einer Antwort erhalten bleibt.",
-  "channels.email.setup.bodyFormatDescription": "Wie Antworten verfasst werden. Markdown, außer du wählst Nur Text."
+  "channels.email.setup.bodyFormatDescription": "Wie Antworten verfasst werden. Markdown, außer du wählst Nur Text.",
+  "plugins.channel.email.actions.notifications.setup": "Ziel für E-Mail-Benachrichtigungen auswählen",
+  "plugins.channel.email.actions.channel.setup-v1": "E-Mail-Kanäle einrichten",
+  "plugins.channel.email.actions.channel.connection-test-v1": "E-Mail-Verbindung testen",
+  "plugins.channel.email.actions.channel.endpoint-resolve-v1": "Postfachziel ermitteln",
+  "plugins.channel.email.actions.channel.principal-resolve-v1": "E-Mail-Identität ermitteln"
 }

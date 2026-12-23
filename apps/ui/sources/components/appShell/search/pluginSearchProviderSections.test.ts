@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
+import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 import type { PluginSurfaceContributedActionTransport } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 
@@ -233,8 +235,10 @@ it.each(['account', 'machine', 'home', 'home partial'] as const)('queries Accoun
         expect(result.options).toMatchObject([{ label: 'needle' }]);
         expect(nestedRead).toMatchObject({ anchor: 'appearance.themeMode' });
         expect(queries).toBe(homeScope ? 2 : 1);
-        if (homeScope) expect(result.resultHint).toContain('Offline');
-        if (providerPlacement === 'home partial') expect(result.resultHint).toContain('Second');
+        // Two missing Machines read as one list with plural copy, never names glued into the singular line.
+        if (homeScope) expect(result.resultHint).toBe(providerPlacement === 'home partial'
+            ? t('universalSearch.machinesNotAnswering', { machines: joinList(['Second', 'Offline']) })
+            : t('universalSearch.machineNotAnswering', { machine: 'Offline' }));
         result.options[0]!.onSelect?.();
         const pending = section.resolve('hold', new AbortController().signal);
         await vi.waitFor(() => expect(queries).toBe(homeScope ? 4 : 2));

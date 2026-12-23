@@ -4,6 +4,7 @@ import type { WidgetDefinitionRefV1, WidgetDefinitionV1, WidgetSurfaceRefV1 } fr
 import { useActiveServerAccountScopeLifetime, useArtifact } from '@/sync/domains/state/storage';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readArtifactOwnerKey } from '@/sync/domains/artifacts/artifactOwnerAccess';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readWidgetDefinitionArtifactV1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
@@ -41,7 +42,7 @@ export function useWidgetDefinition(scope: WidgetSurfaceRefV1, reference: Widget
         if (body.state === 'missing') return { definition: null, state: 'unavailable', reasonCode: 'widget_definition_not_found' };
         if (body.state === 'failed') return { definition: null, state: 'unavailable',
             reasonCode: body.failure instanceof HappyError ? body.failure.code ?? 'widget_definition_unavailable' : 'widget_definition_unavailable' };
-        if (!artifact?.ownerAccountId || artifact.access === undefined) return { definition: null, state: 'loading' };
+        if (!artifact || readArtifactOwnerKey(artifact) === undefined || artifact.access === undefined) return { definition: null, state: 'loading' };
         if (artifact.id !== artifactId || artifact.ownerAccountId !== scope.accountId)
             return { definition: null, state: 'unavailable', reasonCode: 'widget_definition_account_mismatch' };
         if (!artifact.isDecrypted || !artifact.rawHeader || artifact.body === null

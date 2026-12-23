@@ -259,16 +259,15 @@ describe('foundation presentation families', () => {
     const context = createSurfaceContext();
     const mount = mountThroughReactNativeWeb(
       <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
-        <HappierLink label="Documentation" onPress={() => {}} theme={context.theme}>
-          Documentation
-        </HappierLink>
+        <HappierLink label="Documentation" onPress={() => {}} theme={context.theme} />
       </PluginUiProvider>,
     );
 
     const link = mount.container.querySelector<HTMLElement>('[role="link"]');
     expect(link).not.toBeNull();
     const style = getComputedStyle(link!);
-    expect(style.minHeight).toBe('0px');
+    // The link keeps its line: no fabricated touch floor above the text's own line height.
+    expect(Number.parseFloat(style.minHeight)).toBeLessThan(44);
     expect(style.minWidth).toBe('0px');
 
     mount.unmount();
@@ -277,13 +276,11 @@ describe('foundation presentation families', () => {
   it('renders an explicitly themed shared link without an environment provider', () => {
     const context = createSurfaceContext();
     const mount = mountThroughReactNativeWeb(
-      <HappierLink label="Documentation" onPress={() => {}} theme={context.theme}>
-        Documentation
-      </HappierLink>,
+      <HappierLink label="Documentation" onPress={() => {}} theme={context.theme} />,
     );
 
     const link = mount.container.querySelector<HTMLElement>('[role="link"]');
-    const text = link?.firstElementChild as HTMLElement | null;
+    const text = [...(link?.querySelectorAll<HTMLElement>('*') ?? [])].find((node) => node.childElementCount === 0) ?? null;
     const expectedText = document.createElement('span');
     expectedText.style.color = context.theme.colors.accent;
     mount.container.append(expectedText);
@@ -311,25 +308,31 @@ describe('foundation presentation families', () => {
     mount.unmount();
   });
 
-  it('draws metadata as facts read label-then-value: the label at the start, the value at the end of one row', () => {
+  it('draws plain metadata with each label above its value and no dividers', () => {
     const mount = mountFoundation(
-      <Metadata testID="facts" entries={[{ label: 'Location', value: 'Falkenstein' }, { label: 'Image', value: 'Ubuntu 24.04' }]} />,
+      <Metadata
+        testID="facts"
+        entries={[
+          { label: 'Location', value: 'Falkenstein' },
+          { label: 'Image', value: 'Ubuntu 24.04', accessibilityLabel: 'Image: Ubuntu 24.04' },
+        ]}
+      />,
     );
+    onTestFinished(() => mount.unmount());
 
     const facts = mount.container.querySelector<HTMLElement>('[data-testid="facts"]')!;
     const rows = [...facts.children] as HTMLElement[];
     expect(rows.map((row) => row.textContent)).toEqual(['LocationFalkenstein', 'ImageUbuntu 24.04']);
+    expect(rows[1]!.getAttribute('aria-label')).toBe('Image: Ubuntu 24.04');
     for (const row of rows) {
-      expect(getComputedStyle(row).justifyContent).toBe('space-between');
-      const value = row.lastElementChild!.lastElementChild as HTMLElement;
-      expect(getComputedStyle(value).textAlign).toBe('right');
+      const style = getComputedStyle(row);
+      expect(style.flexDirection).toBe('column');
+      expect(Number.parseFloat(style.borderTopWidth) || 0).toBe(0);
     }
     // The value carries the weight; the label is the quiet half.
     const [label, value] = [rows[0]!.firstElementChild as HTMLElement, rows[0]!.lastElementChild!.lastElementChild as HTMLElement];
     const weight = (node: HTMLElement) => Number(node.style.fontWeight) || 400;
     expect(weight(value)).toBeGreaterThan(weight(label));
-
-    mount.unmount();
   });
 
   it('keeps a banner action under the text when the author asks for it, and beside the text otherwise', () => {

@@ -8,6 +8,7 @@ import type { HoverPreviewHandlers } from '@/components/ui/popover/useHoverPrevi
 import type { ScrollEdgeVisibility } from '@/components/ui/scroll/useScrollEdgeFades';
 import { AgentInputSelectionPopover } from '@/components/sessions/agentInput/selection/AgentInputSelectionPopover';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import type { IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
@@ -45,6 +46,11 @@ export type AgentInputContentPopoverHeader = Readonly<{
 
 export type AgentInputContentPopoverConfig = Readonly<{
     renderContent: AgentInputPopoverContent;
+    selectionIcon?: IconName;
+    /** The current choice can't be used: its icon takes the warning colour. */
+    selectionUnavailable?: boolean;
+    /** Names the field and its choice when the visible label alone doesn't. */
+    selectionAccessibilityLabel?: string;
     header?: AgentInputContentPopoverHeader;
     onRequestOpen?: () => void;
     /** Invoked before the shared overlay closes so content-owned async work can be invalidated. */
@@ -85,6 +91,8 @@ export type AgentInputContentPopoverProps = Readonly<{
     onRequestClose: () => void;
     /** `null`: no cap, the shared Popover sizes it from the room beside its anchor (the + menu). */
     maxHeightCap?: number | null;
+    /** `shift` (a menu, with no cap): keeps its whole content height, sliding over its trigger when no side holds it (`Popover`'s `fit`). */
+    fit?: 'shift';
     maxWidthCap?: number;
     testID?: string;
     scrollEnabled?: boolean;
@@ -135,6 +143,7 @@ function OpenAgentInputContentPopover(props: AgentInputContentPopoverProps) {
             {...(props.anchor === undefined ? {} : { anchor: props.anchor })}
             boundaryRef={props.boundaryRef}
             maxHeightCap={props.maxHeightCap === null ? undefined : props.maxHeightCap ?? 420}
+            {...(props.fit ? { fit: props.fit } : {})}
             maxWidthCap={maxWidthCap}
             portalTopBottomLayout={usesMobileWebBoundaryLayout || spansFloatingFormColumn ? 'boundary' : undefined}
             {...(props.phonePresentation === 'sheet' ? { phonePresentation: 'sheet' as const, sheetBackdrop: 'none' as const } : {})}

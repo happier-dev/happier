@@ -2,11 +2,15 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
 import { encodeBase64 } from './base64.js';
+import { deriveEd25519KeyPair } from './ed25519.js';
 import {
   AccountPqEnrollmentBindingV1Schema,
   computeAccountPqEnrollmentPredecessorInstallationId,
   createAccountPqEnrollmentSigningInput,
   createAccountPqPossessionSigningInput,
+  enrollAccountFromRecoverySecretV1,
+  type AccountPqEnrollmentMutationRequestV1,
+  type AccountPqEnrollmentMutationResponseV1,
 } from './accountPqEnrollment.js';
 
 describe('Account PQ enrollment transcript', () => {
@@ -38,5 +42,59 @@ describe('Account PQ enrollment transcript', () => {
     expect(AccountPqEnrollmentBindingV1Schema.safeParse({ ...binding, predecessorInstallations: [member, member] }).success).toBe(false);
     expect(AccountPqEnrollmentBindingV1Schema.safeParse({ ...binding, ed25519Pk: `${binding.ed25519Pk}=` }).success).toBe(false);
     expect(AccountPqEnrollmentBindingV1Schema.safeParse({ ...binding, unrelated: true }).success).toBe(false);
+  });
+});
+
+describe('Recovery-secret Account PQ enrollment', () => {
+  const custody = {
+    homeId: 'srv_account',
+    accountId: 'account-1',
+    recoverySecret: new Uint8Array(32).fill(5),
+    randomBytes: (length: number) => new Uint8Array(length).fill(6),
+    credentialIsCurrent: async () => true,
+  };
+  const ready = {
+    status: 'ready' as const,
+    homeId: custody.homeId,
+    accountId: custody.accountId,
+    ed25519Pk: encodeBase64(deriveEd25519KeyPair(custody.recoverySecret).publicKey, 'base64url'),
+    predecessorInstallations: [],
+  };
+
+  it('preserves the typed Home conflict when prepare returns null', async () => {
+    await expect(enrollAccountFromRecoverySecretV1({
+      ...custody,
+      mutate: async request => {
+        expect(request.operation).toBe('prepare_pq_enrollment');
+        return null;
+      },
+    })).rejects.toMatchObject({ code: 'account_pq_enrollment_conflict' });
+  });
+
+  it.each([
+    { cohort: 'unchanged', expected: ['prepare_pq_enrollment', 'enroll_pq', 'prepare_pq_enrollment'] },
+    { cohort: 'changed', expected: ['prepare_pq_enrollment', 'enroll_pq', 'prepare_pq_enrollment', 'enroll_pq'] },
+  ])('preserves the typed conflict after reconciling an $cohort cohort', async ({ cohort, expected }) => {
+    const operations: AccountPqEnrollmentMutationRequestV1['operation'][] = [];
+    await expect(enrollAccountFromRecoverySecretV1({
+      ...custody,
+      mutate: async request => {
+        operations.push(request.operation);
+        if (request.operation === 'enroll_pq') return null;
+        return cohort === 'changed' && operations.length > 1
+          ? { ...ready, predecessorInstallations: [encodeBase64(new Uint8Array(32).fill(7), 'base64url')] }
+          : ready;
+      },
+    })).rejects.toMatchObject({ code: 'account_pq_enrollment_conflict' });
+    expect(operations).toEqual(expected);
+  });
+
+  it('keeps a non-null ready result from submit a generic enrollment failure', async () => {
+    const result = await enrollAccountFromRecoverySecretV1({
+      ...custody,
+      mutate: async (): Promise<AccountPqEnrollmentMutationResponseV1> => ready,
+    }).catch((error: unknown) => error);
+    expect(result).toBeInstanceOf(Error);
+    expect(result).not.toHaveProperty('code');
   });
 });

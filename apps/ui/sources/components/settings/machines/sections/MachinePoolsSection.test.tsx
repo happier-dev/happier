@@ -116,7 +116,7 @@ describe('MachinePoolsSection', () => {
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
         setRuntimeFetch(async (url) => {
             boundary.requests.push(String(url));
-            if (String(url).endsWith('/v1/features')) {
+            if (/\/v1\/features(?:\/authenticated)?$/.test(String(url))) {
                 if (boundary.featureFetchPending) return new Promise<Response>(() => {});
                 if (boundary.featureFetchFails) throw new Error('network_unreachable');
                 const features = buildServerFeaturesResponse();
@@ -174,9 +174,9 @@ describe('MachinePoolsSection', () => {
         expect(findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.machinePools.add.${boundary.serverId}` })).toBeUndefined();
         expect(boundary.requests.some((url) => url.endsWith('/v1/machines/pools/list'))).toBe(false);
 
-        const callsBeforeRetry = boundary.requests.filter((url) => url.endsWith('/v1/features')).length;
+        const callsBeforeRetry = boundary.requests.filter((url) => url.includes('/v1/features')).length;
         await screen.pressByTestIdAsync(`settings.machinePools.featureRetry.${boundary.serverId}`);
-        await vi.waitFor(() => expect(boundary.requests.filter((url) => url.endsWith('/v1/features')).length).toBeGreaterThan(callsBeforeRetry));
+        await vi.waitFor(() => expect(boundary.requests.filter((url) => url.includes('/v1/features')).length).toBeGreaterThan(callsBeforeRetry));
     });
 
     it('waits for the Home Pool answer instead of flashing an empty section that then disappears', async () => {

@@ -3,13 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { projectLaunchProfileListV1 } from './listProjection.js';
 import type { AiLaunchProfile } from './read.js';
 import { AIBackendProfileSchema } from './backendProfileSchema.js';
-import { LaunchProfileV2Schema } from './v2/schema.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from './v2/schema.js';
 
 const AGENT_IDS = ['claude', 'codex'] as const;
 
 function profile(id: string, name: string, compatibility?: Record<string, boolean>): AiLaunchProfile {
   return {
-    v: 2,
+    v: SESSION_PRESET_BODY_VERSION,
     id,
     name,
     extraEnvironmentVariables: [],
@@ -25,7 +25,7 @@ describe('projectLaunchProfileListV1', () => {
   it.each([false, true])('preserves managed directory intent and rejects competing directory values (legacy: %s)', legacy => {
     const schema = legacy ? AIBackendProfileSchema : LaunchProfileV2Schema;
     const base = { id: 'managed-profile', name: 'Managed', createdAt: 1, updatedAt: 1,
-      ...(legacy ? { authMode: 'machineLogin' } : { v: 2 }) };
+      ...(legacy ? { authMode: 'machineLogin' } : { v: SESSION_PRESET_BODY_VERSION }) };
     const placement = { fixed: { serverId: 'server-1', machineId: 'machine-1' }, directoryIntent: { kind: 'managed' } };
     const profile = schema.parse({ ...base, placement });
     expect(projectLaunchProfileListV1([profile], { agentIds: AGENT_IDS }).items[0])

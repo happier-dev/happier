@@ -3,7 +3,7 @@ const isDeepStrictEqual = (left: unknown, right: unknown): boolean => sameStrict
 import type { ActionExecutorContext, ActionExecuteFailure, ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
 import { ManagedNativeFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { DeploymentBackupRestoreInputV1Schema, DeploymentBackupRestoreResultV1Schema,
-    DeploymentRestoreStepV1Schema, DeploymentBackupRunResultV1Schema, readDeploymentBackupMaintenanceFailureEvidenceV1,
+    DeploymentRestoreStepV1Schema, DeploymentBackupRunReceiptSchema, readDeploymentBackupMaintenanceFailureEvidenceV1,
     DeploymentNativeSnapshotOfferV1Schema, DeploymentNativeSnapshotUnavailableV1Schema, summarizeDeploymentRestoreReviewV1, buildDeploymentRestoreRecoveryActionV1,
     type DeploymentNativeSnapshotOfferV1, type DeploymentNativeSnapshotUnavailableV1, type DeploymentBackupRestoreInputV1, type DeploymentBackupRestoreResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { MachineProvisionerSnapshotResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -187,11 +187,11 @@ export function createDeploymentRestoreActionForHost(host: Readonly<{
                     // A copy whose backup ran on another Machine consumes the Run's admitted result as a pointer;
                     // the executor binds it to the source repository and configuration before anything is restored.
                     const carried = !selected && source.origin ? source.backup : undefined;
-                    const result = DeploymentBackupRunResultV1Schema.safeParse(carried ?? selected?.snapshot.result);
+                    const result = DeploymentBackupRunReceiptSchema.safeParse(carried ?? selected?.snapshot.result);
                     const manifest = result.success && result.data.operationId === source.backupOperationId
                         ? result.data.manifests.find(item => item.snapshot.snapshotId === source.snapshotId) : undefined;
                     if (!manifest) return refuse('backup_required');
-                    if (manifest.mysql && !freshDatabase) return refuse('unsupported_action');
+                    if (manifest.schemaVersion === 1 && manifest.mysql && !freshDatabase) return refuse('unsupported_action');
                     const capture = result.success ? result.data.restoreCaptures?.find(item => isDeepStrictEqual(item.source, manifest)) : undefined;
                     backup = { manifest, ...(capture ? { capture } : {}), ...(carried ? { carried: true as const } : {}) };
                 }

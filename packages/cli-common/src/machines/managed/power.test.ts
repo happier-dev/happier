@@ -1,8 +1,14 @@
 import type { JsonValue } from '@happier-dev/protocol';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { execFile } from 'node:child_process';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { executeManagedMachinePowerIntent } from './power.js';
+import { startManagedNativeGuestDaemon } from './nativeBootstrap.js';
 import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
 
 const machine = ManagedMachineFullV1Schema.parse({
@@ -259,5 +265,76 @@ describe('shared admitted native power', () => {
         expect(value.observation?.power).toBe('running');
         expect(roles).toEqual(['inspect', 'power', 'inspect', 'inspect']);
         expect(waits).toBe(1);
+    });
+
+    it('restarts a retained prepared guest with its install home and prefers an in-place user-home update once installed', async () => {
+        if (process.platform === 'win32') return;
+        const root = await mkdtemp(join(tmpdir(), 'happier-prepared-guest-restart-'));
+        const userHome = join(root, 'user-home');
+        const preparedInstallHome = join(root, 'opt-happier');
+        const preparedBinary = join(preparedInstallHome, 'cli-dev', 'current', 'happier');
+        const updatedBinary = join(userHome, '.happier', 'cli-dev', 'current', 'happier');
+        const observed: string[] = [];
+        try {
+            await mkdir(join(preparedInstallHome, 'cli-dev', 'current'), { recursive: true });
+            await mkdir(userHome, { recursive: true });
+            await writeFile(preparedBinary, '#!/bin/sh\nprintf "prepared|%s|%s\\n" "$HAPPIER_FIRST_PARTY_INSTALL_HOME" "$HAPPIER_MANAGED_GUEST_PROCESS"\n');
+            await chmod(preparedBinary, 0o755);
+
+            const native = {
+                putFile: async () => {},
+                exec: async ({ command }: Readonly<{ command: string }>) => {
+                    const { stdout, stderr } = await promisify(execFile)('/bin/sh', ['-c', command], {
+                        env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: userHome },
+                    });
+                    observed.push(stdout.trim());
+                    return { status: 0, stdout, stderr };
+                },
+            };
+
+            // Before any in-place CLI update, restart uses the prepared binary with its install home.
+            await startManagedNativeGuestDaemon({
+                native,
+                binaryPath: '$HOME/.happier/cli-dev/current/happier',
+                fallbackBinaryPath: preparedBinary,
+                channel: 'dev',
+            });
+            expect(observed[0]).toBe(`prepared|${preparedInstallHome}|1`);
+
+            // After an in-place CLI update installs into $HOME/.happier, restart prefers the updated binary without /opt/happier.
+            await mkdir(join(userHome, '.happier', 'cli-dev', 'current'), { recursive: true });
+            await writeFile(updatedBinary, '#!/bin/sh\nprintf "updated|%s|%s\\n" "$HAPPIER_FIRST_PARTY_INSTALL_HOME" "$HAPPIER_MANAGED_GUEST_PROCESS"\n');
+            await chmod(updatedBinary, 0o755);
+
+            await startManagedNativeGuestDaemon({
+                native,
+                binaryPath: '$HOME/.happier/cli-dev/current/happier',
+                fallbackBinaryPath: preparedBinary,
+                channel: 'dev',
+            });
+            expect(observed[1]).toBe('updated||1');
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('falls back to /opt/happier during retained native guest power start when $HOME/.happier is absent', async () => {
+        let command = '';
+        await executeManagedMachinePowerIntent({
+            machine: { ...machine, enrolledMachineId: 'same-machine', preset: { id: 'prepared', revision: 1, contentEncryptionMode: 'e2ee' } },
+            guestStartup: { channel: 'dev', transport: { kind: 'native', exec: 'exec', putFile: 'put-file' } },
+            invoke: async (role, body): Promise<JsonValue> => {
+                if (role === 'inspect') return { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' };
+                if (role === 'bootstrap') return { kind: 'native', transport: { contributionRef: machine.resource!.contributionRef, schemaVersion: 1 } };
+                if (role === 'exec') {
+                    command = String((body as { argv?: string[] }).argv?.[2] ?? '');
+                    return { stdoutBase64: '', stderrBase64: '', stdoutTruncated: false, stderrTruncated: false,
+                        termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 0 } } };
+                }
+                throw new Error(`Unexpected role: ${role}`);
+            },
+        });
+        expect(command).toContain("HAPPIER_FIRST_PARTY_INSTALL_HOME='/opt/happier'");
+        expect(command).toContain("'/opt/happier/cli-dev/current/happier'");
     });
 });

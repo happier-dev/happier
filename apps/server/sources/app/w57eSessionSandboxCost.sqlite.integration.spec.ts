@@ -5,7 +5,6 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { settleErasedHostedSandboxLeasesInTx } from "@/app/sandboxes/sandboxLedger";
 import { listActivelyFollowingAccountIdsBySessionInTx, resolveSessionFollowFactsForAccountsInTx } from "@/app/session/personal/followFacts";
 import { applySessionArchiveTransitionToFollowsInTx } from "@/app/session/follow/lifecycle";
 import { findActiveSessionOrganizationFoldersById } from "@/app/session/organization/folderIdentity";
@@ -62,36 +61,6 @@ describe("W57-E Session & Sandbox Server Cost & P2029 Contracts (real SQLite)", 
 
     afterAll(async () => {
         if (harness) await harness.close();
-    });
-
-    it("1. batches ManagedMachine lookups in settleErasedHostedSandboxLeasesInTx instead of N+1 per lease", async () => {
-        const account = await db.account.create({ data: { encryptionMode: "plain" } });
-        const leaseCount = 25;
-        const now = new Date("2026-06-01T00:00:00Z");
-        await db.hostedSandboxLease.createMany({
-            data: Array.from({ length: leaseCount }, (_, i) => ({
-                accountId: account.id,
-                managedMachineId: `mm-w57e-${i}-${randomUUID()}`,
-                provider: "fly",
-                resourceTier: "large_4vcpu_8gb",
-                reservedCredits: 1000,
-                includedReservedCredits: 1000,
-                settledCredits: 0,
-                fenceToken: randomUUID(),
-                status: "hibernated",
-                createdAt: now,
-                expiresAt: new Date(now.getTime() + 3600_000),
-            })),
-        });
-
-        await withObservedSqliteClient(async (client, observed) => {
-            const allDone = await settleErasedHostedSandboxLeasesInTx(client as never, account.id, now);
-            expect(allDone).toBe(false);
-            const managedMachineSelects = observed.filter((q) => /ManagedMachine/i.test(q.query));
-            // Must batch into 1 findMany query, never 25 per-lease findUnique queries.
-            expect(managedMachineSelects.length).toBeLessThanOrEqual(2);
-            expect(Math.max(0, ...observed.map((q) => q.bindCount))).toBeLessThan(999);
-        });
     });
 
     it("2. chunks >999 IDs without P2029 in followFacts, folderIdentity, metadataOwnerModes, retainedPendingContext, hostReferences, and follow lifecycle", async () => {

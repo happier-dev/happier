@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { SessionHolderAdoption } from '@/subprocess/supervision/sessionHolderAdoption';
-import { getHolderReplayRange, joinHolderReplayRanges, setHolderReplayRange, type HolderReplayRange } from '@/subprocess/supervision/sessionHolderReplayPosition';
+import { getHolderReplayRange, joinHolderReplayRanges, setHolderReplayRange, type HolderReplayRange } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
 import { takePreparsedAcpFrame } from './createAcpFilteredStdoutReadable';
 
 export class AcpNdJsonProtocolError extends Error {

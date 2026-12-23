@@ -2,11 +2,12 @@ import 'fake-indexeddb/auto';
 import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
     AccountSettingsV2GetResponseSchema} from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { ApprovalRequestV2Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -130,14 +131,15 @@ async function renderSecretTray(request: ReturnType<typeof applyCommandSecretReq
         interaction: { canSendMessages: true, canApprovePermissions: !stopped, canApproveActions: true },
         actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
         navigate: () => {} });
-    const screen = await renderScreen(<SessionTranscriptSourceProvider source={source}>
+    const renderTray = (maxHeightPx: number) => <SessionTranscriptSourceProvider source={source}>
         <AgentInputPermissionRequests sessionId="session-1" serverId={request.serverId} permissionRequests={[]}
             approvalRequests={[{ artifact: request.artifact, approval: request.approval }]} permissionLocationsById={new Map()} metadata={null}
-            canApprovePermissions={!stopped} disabledReason={stopped ? 'inactive' : undefined} maxHeightPx={480}
+            canApprovePermissions={!stopped} disabledReason={stopped ? 'inactive' : undefined} maxHeightPx={maxHeightPx}
             onConfidentialSend={(_request, phase) => { phases.push(phase); }}
             onContentSizeChange={() => {}} onLayout={() => {}} onScroll={() => {}} />
-    </SessionTranscriptSourceProvider>);
-    return { screen, phases };
+    </SessionTranscriptSourceProvider>;
+    const screen = await renderScreen(renderTray(480));
+    return { screen, phases, resize: (height: number) => screen.update(renderTray(height)) };
 }
 
 /** Every tree settles here: the request is drawn and done loading. What it offers is then asserted synchronously. */
@@ -1194,6 +1196,155 @@ describe('confidential approval human continuation', () => {
         expect(writes).toEqual([]);
         expect(storage.getState().artifacts['approval-1']?.body).not.toContain('one-time-value');
         expect(screen.findByTestId('approvals.secret-value')?.props.value ?? '').toBe('');
+    });
+
+    it('shows the private Team invitation reply after the Artifact retires the confidential prompt', async ({ onTestFailed }) => {
+        let stage = 'produce the real Team Ask';
+        onTestFailed(() => { console.info('Team approval witness stage:', stage); });
+        const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+        const { ApprovalDecisionBar } = await import('./ApprovalDecisionBar');
+        const actionId = 'teams.invitations.accept';
+        const serverId = resolveServerProfileScopeIdForIdentifier(connection!.home.id);
+        const artifact = storage.getState().artifacts['approval-1'];
+        if (!artifact?.isDecrypted) throw new Error('Expected the readable approval fixture');
+        const requests: unknown[] = [];
+        const executor = createActionExecutor({ approvalsCreate: async ({ request }) => {
+            requests.push(request);
+            return { artifactId: 'approval-1' };
+        } });
+        await expect(executor.execute(actionId, { v: 1 }, {
+            authority: 'account_automation', surface: 'agent', actionCaller: { kind: 'host' },
+            serverId, serverIdentityId: 'srv_confidential-home', runtimeAccountId: 'account-a',
+            actionRequestId: 'team-invite-accept', defaultSessionId: 'session-1', defaultSessionMachineId: 'machine-1',
+        })).resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'approval-1' } });
+        const produced = ApprovalRequestV2Schema.parse(requests[0]);
+        expect(produced.preview).toMatchObject({ confidentialInputs: { kind: 'action_inputs', paths: ['token'] } });
+        const origin = produced.executionOriginV1;
+        const metadata = { path: '/project', host: 'tester.local', machineId: 'machine-1' };
+        const requester = createSessionListRenderableSessionFixture({ id: 'session-1', metadata });
+        sessionInventory = [createPlainSessionCurrentProjectionRecordFixture({
+            id: requester.id, metadata, active: requester.active, activeAt: requester.activeAt,
+        })];
+        storage.getState().applyServerScopedSessionListRows(connection!.home.id, [requester], { source: 'ordinary', mode: 'replace' });
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: origin.requestId,
+            target: origin.target, input: produced.actionArgs });
+        // A paired terminal stamps its host surface while the request retains the Agent surface.
+        const open = ApprovalRequestV2Schema.parse({ ...produced, executionOriginV1: { ...origin, surface: 'ui', originalActionEnvelope: envelope,
+            externalActionExecutionAuthorization: { v: 1, token: 'signed-invocation', binding: { accountId: 'account-a',
+                authentication: { kind: 'terminal', tokenEpoch: 1 }, custodianAccountId: 'account-a', serverIdentityId: 'srv_confidential-home',
+                machineId: 'machine-1', installationId: 'machine-1-installation', accountEncryptionMode: 'plain', actionId,
+                requestId: origin.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target } } } });
+        const artifactHome = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        home = artifactHome;
+        const publish = (request: typeof open, version: number) => {
+            const header = buildApprovalRequestArtifactHeaderV1(request);
+            const updated = { ...artifact, title: request.summary, header, rawHeader: header, body: JSON.stringify(request),
+                headerVersion: version, bodyVersion: version, updatedAt: request.updatedAtMs };
+            artifactHome.replaceStoredRow(createPlainArtifactHttpFixture(updated, 'account-a'));
+            storage.getState().applyArtifacts([updated]);
+        };
+        publish(open, 2);
+        let releaseReply: (() => void) | undefined;
+        let submission: Promise<void> | undefined;
+        try {
+            stage = 'mount the requester Home approval';
+            const screen = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" serverId={connection!.home.id} />);
+            stage = 'enter the confidential token';
+            await enterOnceValue(screen);
+            await vi.waitFor(() => expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(false));
+            stage = 'dispatch the private reply request';
+            holdPrivateReply = new Promise<void>(resolve => { releaseReply = resolve; });
+            const approve = screen.findAllByType(ApprovalDecisionBar)
+                .map(bar => bar.props.approve)
+                .find(action => action?.testID === 'approvals.secret-continue');
+            if (!approve) throw new Error('Expected the mounted private approval action');
+            act(() => {
+                submission = Promise.resolve(approve.onPress());
+            });
+            await vi.waitFor(() => expect(deliveries).toEqual([expect.objectContaining({ actionId, request: { v: 1 },
+                choices: [{ path: 'token', choice: { kind: 'once', value: 'one-time-value' } }],
+            })]));
+            stage = 'render the durable terminal Artifact';
+            const decidedAtMs = open.updatedAtMs + 1;
+            const execution = { executedAtMs: decidedAtMs + 1, ok: true as const, result: { outcome: 'joined', teamId: 'team-1' } };
+            const settled = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(open, execution),
+                updatedAtMs: execution.executedAtMs, status: 'executed', execution,
+                decision: { kind: 'approve', decidedAtMs, authority: 'present_user' } });
+            expect(settled.preview).toBeUndefined();
+            await act(async () => { publish(settled, 3); });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('approvals.status.executed'));
+            expect(screen.findByTestId('approvals.secret-value')).toBeFalsy();
+            stage = 'render Done after the private reply';
+            await act(async () => { releaseReply?.(); await submission; });
+            expect(screen.getTextContent(), 'private reply after durable Executed').toContain('approvals.confidential.inputsDone');
+            stage = 'reopen the durable result';
+            await screen.unmount();
+            const reopened = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" serverId={connection!.home.id} />);
+            await vi.waitFor(() => expect(reopened.getTextContent()).toContain('approvals.status.executed'));
+            expect(reopened.findByTestId('approvals.secret-outcome')).toBeFalsy();
+        } finally { releaseReply?.(); }
+    });
+
+    it('keeps the consequence attached to the required consent beside the private-entry decisions', async () => {
+        const { screen } = await renderSecretTray(applyCommandSecretRequest());
+        await settleTray(screen);
+        await enterOnceValue(screen);
+
+        const foot = screen.findByTestId('approval-prompt-decision');
+        expect(foot?.findAllByProps({ testID: 'approvals.secret-continue' }).length).toBeGreaterThan(0);
+        const consentBlock = screen.findByTestId('approvals.secret-command-consent-block');
+        expect(consentBlock?.findAllByProps({ testID: 'approvals.secret-command-consent' }).length).toBeGreaterThan(0);
+        expect(consentBlock?.findAllByProps({ children: 'approvals.confidential.commandConsequence' }).length).toBeGreaterThan(0);
+        expect(foot?.parent?.findAllByProps({ testID: 'approvals.secret-command-consent-block' }).length).toBeGreaterThan(0);
+        expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('approvals.secret-continue')?.props.accessibilityHint).toContain('approvals.confidential.commandConsent');
+        await screen.pressByTestIdAsync('approvals.secret-command-consent');
+        expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(false);
+    });
+
+    it('retains explicit consent as its block moves and keeps Send disabled without it in either position', async () => {
+        // The card compares web targets with this browser class, which the node test environment lacks.
+        vi.stubGlobal('HTMLElement', class {});
+        onTestFinished(() => { vi.unstubAllGlobals(); });
+        const { screen, resize } = await renderSecretTray(applyCommandSecretRequest());
+        await settleTray(screen);
+        await enterOnceValue(screen);
+
+        const consentId = 'approvals.secret-command-consent';
+        const blockId = 'approvals.secret-command-consent-block';
+        const sendDisabled = () => screen.findByTestId('approvals.secret-continue')?.props.disabled;
+        const blockInFacts = () => (screen.findByTestId('approval-prompt-facts')?.findAllByProps({ testID: blockId }).length ?? 0) > 0;
+        const blockWrapper = screen.findByTestId(blockId)?.parent;
+        // Moving the block changes what the facts scroll, and the browser reports that new height.
+        const reportFactsHeight = (height: number) => act(async () => {
+            screen.findByTestId('approval-prompt-facts')!.props.onContentSizeChange(390, height);
+        });
+        await act(async () => {
+            screen.findByTestId('approval-prompt-head')!.props.onLayout({ nativeEvent: { layout: { height: 75 } } });
+            screen.findByTestId('approval-prompt-decision')!.props.onLayout({ nativeEvent: { layout: { height: 42 } } });
+            blockWrapper!.props.onLayout({ nativeEvent: { layout: { height: 108 } } });
+            screen.findByTestId('approval-prompt-facts')!.props.onContentSizeChange(390, 130);
+        });
+        expect(blockInFacts()).toBe(false);
+        expect(sendDisabled()).toBe(true);
+        await screen.pressByTestIdAsync(consentId);
+        expect(sendDisabled()).toBe(false);
+
+        await resize(208);
+        expect(blockInFacts()).toBe(true);
+        await reportFactsHeight(130 + 108);
+        expect(blockInFacts()).toBe(true);
+        expect(screen.findByTestId(consentId)?.props.accessibilityState.checked).toBe(true);
+        expect(sendDisabled()).toBe(false);
+        await screen.pressByTestIdAsync(consentId);
+        expect(sendDisabled()).toBe(true);
+
+        await resize(480);
+        expect(blockInFacts()).toBe(false);
+        await reportFactsHeight(130);
+        expect(blockInFacts()).toBe(false);
+        expect(sendDisabled()).toBe(true);
+        expect(deliveries).toEqual([]);
     });
 
     it.each(['machine offline', 'Session stopped'] as const)('answers the agent with a refusal while its %s', async state => {

@@ -1,6 +1,7 @@
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { accountSettingsParse, type ProviderSettingsReadResultV1 } from '@happier-dev/protocol';
-import { readSelectedProviderConnectionCatalogV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+export { createProviderCatalogAdmissionError } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import type { ProviderSettingsReadResultV1 } from '@happier-dev/protocol';
+import { createProviderCatalogAdmissionError, readSelectedProviderConnectionCatalogV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -41,17 +42,4 @@ export function readProviderSettingsForCli(
     settings: composeProviderSettingsV1(catalog.catalog, snapshot.settings.providerDefaultModelSelectionsByAgentTargetKeyV1),
     diagnostics: catalog.status === 'partial' ? catalog.diagnostics : [],
   };
-}
-
-/** One classification for catalog preparation and retained admission refusals. */
-export function createProviderCatalogAdmissionError(
-  catalog: ProviderConnectionsCatalogSnapshotV1 | undefined,
-  identity: Readonly<{ connectionId?: string; machineId?: string }> = {},
-): ReturnType<typeof createProviderErrorV1> {
-  const reason = catalog?.status === 'unavailable' ? catalog.reason : catalog?.status ?? 'not_loaded';
-  const code = reason === 'scope-retired' ? 'provider_authorization_changed'
-    : reason === 'invalid-stored-content' || reason === 'partial' ? 'provider_settings_invalid'
-    : 'provider_catalog_unavailable';
-  return createProviderErrorV1(code, { ...identity,
-    failureCause: { phase: 'providers.catalog', errorClass: 'Error', errorCode: reason, httpStatus: null } });
 }

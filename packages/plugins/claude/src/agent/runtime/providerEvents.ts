@@ -1,5 +1,6 @@
 import { array as zArray, boolean as zBoolean, clone as zClone, discriminatedUnion as zDiscriminatedUnion, enum as zEnum, extend as zExtend, int as zInt, literal as zLiteral, looseObject as zLooseObject, maxLength as zMaxLength, minLength as zMinLength, never as zNever, nonnegative as zNonnegative, nullable as zNullable, number as zNumber, object as zObject, optional as zOptional, positive as zPositive, record as zRecord, refine as zRefine, strictObject as zStrictObject, string as zString, trim as zTrim, union as zUnion, unknown as zUnknown, uuid as zUuid, type ZodMiniObject, type ZodMiniString, type core as ZodCore, type infer as ZodInfer } from 'zod/mini';
 
+import type { AgentSourceTranscriptObservation } from '@happier-dev/plugin-sdk/agents/runtime';
 import { hasClaudeProviderIdentityValue } from '../../protocol/providerIdentity.js';
 import { ClaudeSessionRuntimeIssueSchema } from './issues/runtimeIssues.js';
 
@@ -166,6 +167,13 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
 ]);
 
 export type ClaudeProviderEvent = ZodInfer<typeof ClaudeProviderEventSchema>;
+
+export type ClaudeHistoricalSourceEvent = Extract<ClaudeProviderEvent,
+  { kind: 'tool-result' | 'transcript-agent-message-committed' | 'context-compaction' }>;
+
+export type ClaudeSourceTranscriptObservation = Omit<AgentSourceTranscriptObservation, 'publishHistorical'> & Readonly<{
+  publishHistorical?: (event: ClaudeHistoricalSourceEvent) => Promise<void>;
+}>;
 
 export function readClaudeProviderEvent(value: unknown): ClaudeProviderEvent | null {
   const parsed = ClaudeProviderEventSchema.safeParse(value);

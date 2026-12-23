@@ -1,5 +1,7 @@
 import { VoiceRealtimeToolCallV1Schema, VoiceRealtimeToolResultV1Schema, type VoiceRealtimeJsonValue, type VoiceRealtimeToolCallV1, type VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
 import { decodeVoiceToolInput } from './voiceActionExecution';
+import { executeVoiceToolSequence } from './executeVoiceToolSequence';
+import { isVoiceActionApprovalPending } from './voiceActionResult';
 import { resolveVoiceToolExecutionFailure } from './voiceToolExecutionFailure';
 import type { SpokenActionTurnOrigin } from './executeSpokenAction';
 
@@ -41,6 +43,7 @@ export type RealtimeToolBarrierResult = Readonly<{
 // derive the same human outcome without reconstructing or retaining raw data.
 type RetainedToolResult = Readonly<{
   result: VoiceRealtimeToolResultV1;
+  awaitingApproval?: true;
   redactedFailure?: unknown;
   redactionContext?: unknown;
   fresh?: boolean;
@@ -58,7 +61,7 @@ function publicBarrierResult(value: RetainedBarrierResult): RealtimeToolBarrierR
 type RealtimeToolBarrierDeps = Readonly<{
   validateCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolValidation;
   classifyCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolEffectClass;
-  executeCall: (call: VoiceRealtimeToolCallV1, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin) => Promise<unknown>;
+  executeCall: (call: VoiceRealtimeToolCallV1, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, responseSignal: AbortSignal, personTurnSeq?: number) => Promise<unknown>;
   /** Immutable privacy preferences, compared by value; absent readers retain conservative re-redaction. */
   readRedactionContext?: () => unknown;
   redactResult: (value: unknown, call: VoiceRealtimeToolCallV1) => unknown;
@@ -68,13 +71,14 @@ type RealtimeToolBarrierDeps = Readonly<{
     results: readonly VoiceRealtimeToolResultV1[],
     signal: AbortSignal,
   ) => Promise<void>;
-  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin) => Promise<void>;
+  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number) => Promise<void>;
 }>;
 
 type ResponseRecord = {
   responseId: string;
   calls: readonly VoiceRealtimeToolCallV1[];
   turnOrigin: SpokenActionTurnOrigin;
+  personTurnSeq?: number;
   controller: AbortController;
 };
 
@@ -236,7 +240,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
       );
       if (signal.aborted) return Object.freeze({ status: 'cancelled', results: redactedResults });
       await raceWithAbort(
-        () => deps.continueResponse(responseId, signal, record.turnOrigin),
+        () => deps.continueResponse(responseId, signal, record.turnOrigin, record.personTurnSeq),
         signal,
       );
       if (signal.aborted) return Object.freeze({ status: 'cancelled', results: redactedResults });
@@ -247,11 +251,11 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     }
   };
 
-  const executeOne = async (
-    call: VoiceRealtimeToolCallV1,
-    responseSignal: AbortSignal,
-    turnOrigin: SpokenActionTurnOrigin,
-  ): Promise<RetainedToolResult> => {
+  const cancelUnstarted = (call: VoiceRealtimeToolCallV1) => terminalResult(call, 'cancelled', 'tool_cancelled');
+
+  const prepareCall = (call: VoiceRealtimeToolCallV1):
+    | { admittedCall: VoiceRealtimeToolCallV1; effectClass: RealtimeToolEffectClass }
+    | { refusal: RetainedToolResult } => {
     const validation = deps.validateCall?.(call) ?? (() => {
       const input = decodeVoiceToolInput(call.toolName, call.arguments);
       return input.ok ? { status: 'allowed' as const, call: { ...call, toolName: input.toolName, arguments: input.arguments } }
@@ -259,25 +263,43 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     })();
     if (validation.status === 'rejected') {
       const errorCode = validation.code ?? 'invalid_tool_call';
-      return validation.failure ? redactFailure(call, 'error', { ...validation.failure, errorCode })
-        : terminalResult(call, 'error', errorCode);
+      return { refusal: validation.failure ? redactFailure(call, 'error', { ...validation.failure, errorCode })
+        : terminalResult(call, 'error', errorCode) };
     }
-    const admittedCall = validation.call ?? call;
+    try {
+      const admittedCall = validation.call ?? call;
+      return { admittedCall, effectClass: deps.classifyCall?.(admittedCall) ?? 'read_only' };
+    } catch (error) {
+      return { refusal: error instanceof RealtimeToolExecutionError
+        ? terminalResult(call, error.resultStatus, error.safeCode)
+        : terminalResult(call, 'error', 'tool_failed') };
+    }
+  };
+
+  const executeOne = async (
+    call: VoiceRealtimeToolCallV1,
+    admittedCall: VoiceRealtimeToolCallV1,
+    effectClass: RealtimeToolEffectClass,
+    responseSignal: AbortSignal,
+    turnOrigin: SpokenActionTurnOrigin,
+    personTurnSeq?: number,
+  ): Promise<RetainedToolResult> => {
     const controller = new AbortController();
     const abort = () => controller.abort();
     responseSignal.addEventListener('abort', abort, { once: true });
     try {
-      const effectClass = deps.classifyCall?.(admittedCall) ?? 'read_only';
       const executeAndRedact = async (): Promise<RetainedToolResult> => {
         try {
-          const rawResult = await deps.executeCall(admittedCall, controller.signal, turnOrigin);
+          const rawResult = await deps.executeCall(admittedCall, controller.signal, turnOrigin, responseSignal, personTurnSeq);
           try {
             if (rawResult !== null && typeof rawResult === 'object' && Reflect.get(rawResult, 'ok') === false) {
               const errorCode: unknown = Reflect.get(rawResult, 'errorCode');
               return redactFailure(admittedCall, 'error', { ...rawResult,
                 errorCode: typeof errorCode === 'string' && errorCode ? errorCode : 'tool_failed' });
             }
-            return projectSuccess(admittedCall, rawResult);
+            const result = projectSuccess(admittedCall, rawResult);
+            return effectClass !== 'read_only' && isVoiceActionApprovalPending(rawResult)
+              ? { ...result, awaitingApproval: true } : result;
           } catch {
             return terminalResult(call, 'error', 'redaction_failed');
           }
@@ -350,23 +372,33 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     record: ResponseRecord,
   ): Promise<RetainedBarrierResult> => {
     const controller = record.controller;
-    const retainedEffectResults = (): readonly RetainedToolResult[] => Object.freeze(
-      calls.flatMap((call) => {
+    const cancelledResults = (): readonly RetainedToolResult[] => Object.freeze(
+      calls.map((call) => {
         const outcome = effectOutcomes.get(call.callId);
-        if (!outcome || outcome.fingerprint !== effectFingerprint(call) || !outcome.result) return [];
-        return [projectResultToCall(outcome.result, call)];
+        if (!outcome?.result || outcome.fingerprint !== effectFingerprint(call)) return cancelUnstarted(call);
+        return projectResultToCall(outcome.result, call);
       }),
     );
     if (controller.signal.aborted) {
-      return Object.freeze({ status: 'cancelled', results: Object.freeze([]) });
+      return Object.freeze({ status: 'cancelled', results: Object.freeze(calls.map(cancelUnstarted)) });
     }
-    const completedResults = await Promise.all(calls.map(async (call) => await executeOne(call, controller.signal, record.turnOrigin)));
+    const completedResults = await executeVoiceToolSequence(calls, call => {
+      const prepared = prepareCall(call);
+      if ('refusal' in prepared) return prepared;
+      return {
+        readOnly: prepared.effectClass === 'read_only',
+        run: async () => {
+          const result = await executeOne(call, prepared.admittedCall, prepared.effectClass, controller.signal, record.turnOrigin, record.personTurnSeq);
+          return { result, permitsNextEffect: result.result.status === 'success' && result.awaitingApproval !== true };
+        },
+      };
+    }, controller.signal, cancelUnstarted);
     if (controller.signal.aborted) {
-      return Object.freeze({ status: 'cancelled', results: retainedEffectResults() });
+      return Object.freeze({ status: 'cancelled', results: cancelledResults() });
     }
     const submission = await submitCompletedResults(responseId, completedResults, record);
     if (submission.status === 'cancelled') {
-      return Object.freeze({ status: 'cancelled', results: retainedEffectResults() });
+      return Object.freeze({ status: 'cancelled', results: cancelledResults() });
     }
     return submission;
   };
@@ -376,6 +408,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     calls: readonly unknown[];
     signal?: AbortSignal | null;
     turnOrigin?: SpokenActionTurnOrigin;
+    personTurnSeq?: number;
   }>): Promise<RealtimeToolBarrierResult> => {
     if (disposed) throw new RealtimeToolBarrierError('disposed');
     const responseId = input.responseId;
@@ -393,7 +426,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     if (input.signal?.aborted) abort();
     else input.signal?.addEventListener('abort', abort, { once: true });
     const record: ResponseRecord = {
-      responseId, calls, turnOrigin: input.turnOrigin ?? 'synthetic', controller,
+      responseId, calls, turnOrigin: input.turnOrigin ?? 'synthetic', personTurnSeq: input.personTurnSeq, controller,
     };
     activeResponses.add(record);
     try {

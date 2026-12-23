@@ -4,6 +4,7 @@ import { ArtifactHtmlBundleV1Schema } from './artifactHtmlV1.js';
 import { UiSurfaceCapabilityRequestV1Schema, type UiSurfaceCapabilityRequestV1 } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
 import { resolveHostedWebAssetContentTypeV1 } from '../plugins/ui/hostedWebAssetMime.js';
 import { encodeBase64 } from '../crypto/base64.js';
+import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 
 export { ArtifactWorkspacePublicationSourceV1Schema } from './artifactHtmlV1.js';
 
@@ -53,7 +54,7 @@ export function prepareArtifactWorkspaceFileV1(params: Readonly<{
     | { rootPath: string; sessionId?: never; runId?: never }
   )>;
   file: Readonly<{ bytes: Uint8Array; name: string; path: string; sha: string; bundle?: ArtifactHtmlBundleV1 }>;
-  input: Readonly<{ title?: string; mime?: string; kind?: string; requestedCapabilities?: UiSurfaceCapabilityRequestV1 }>;
+  input: Readonly<{ title?: string; mime?: string; kind?: string; requestedCapabilities?: UiSurfaceCapabilityRequestV1; expectedSha256?: string }>;
 }>) {
   const { file, input, caller } = params;
   const declaredMime = input.mime?.split(';', 1)[0].trim().toLowerCase();
@@ -90,13 +91,23 @@ export function prepareArtifactWorkspaceFileV1(params: Readonly<{
     try { bundle = artifactHtmlBundleFromBodyV1(file.bytes, mime); }
     catch { /* Ordinary file publication retains its existing unavailable-preview result. */ }
   }
+  let transformedBytes: Uint8Array | undefined;
   if (input.requestedCapabilities !== undefined) {
     if (!bundle || kind !== 'html') throw Object.assign(new Error('artifact_source_forbidden'), { code: 'artifact_source_forbidden' });
     bundle = ArtifactHtmlBundleV1Schema.parse({ ...bundle,
       requestedCapabilities: UiSurfaceCapabilityRequestV1Schema.parse(input.requestedCapabilities) });
-    const bytes = new TextEncoder().encode(JSON.stringify(bundle));
-    return { header: { ...header, mime: ARTIFACT_HTML_BUNDLE_MIME_V1, sizeBytes: bytes.length }, source,
-      binary: { bytes, mime: ARTIFACT_HTML_BUNDLE_MIME_V1 }, bundle };
+    transformedBytes = new TextEncoder().encode(JSON.stringify(bundle));
+  }
+  if (input.expectedSha256 !== undefined) {
+    // Unchanged binary and losslessly decoded UTF-8 both retain the captured file digest.
+    const digest = transformedBytes === undefined ? file.sha : computeSha256HexDigest(transformedBytes);
+    if (digest !== input.expectedSha256) {
+      throw Object.assign(new Error('artifact_source_digest_mismatch'), { code: 'artifact_source_digest_mismatch' });
+    }
+  }
+  if (transformedBytes !== undefined) {
+    return { header: { ...header, mime: ARTIFACT_HTML_BUNDLE_MIME_V1, sizeBytes: transformedBytes.length }, source,
+      binary: { bytes: transformedBytes, mime: ARTIFACT_HTML_BUNDLE_MIME_V1 }, bundle };
   }
   return body === undefined ? { header, source, binary: { bytes: file.bytes, mime }, bundle } : { header, source, body, bundle };
 }

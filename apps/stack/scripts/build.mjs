@@ -1,3 +1,4 @@
+import { resolveStackDefaultUiBuildDir } from './runtime/shared/runtime_paths.mjs';
 import './utils/env/env.mjs';
 import { parseArgs } from './utils/cli/args.mjs';
 import { getComponentDir, getDefaultAutostartPaths, getRepoDir, getRootDir, resolveStackBaseDir } from './utils/paths/paths.mjs';
@@ -12,7 +13,7 @@ import { pathToFileURL } from 'node:url';
 import { readFile, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tailscaleServeHttpsUrl } from './tailscale.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
-import { ensureExpoIsolationEnv, getExpoStatePaths, resolveExpoTmpDir, wantsExpoClearCache } from './utils/expo/expo.mjs';
+import { ensureExpoIsolationEnv, getExpoStatePaths, resolveExpoTmpDir, wantsExpoClearCache, STACK_EXPO_STATE_KINDS } from './utils/expo/expo.mjs';
 import { expoExec } from './utils/expo/command.mjs';
 import { getInvokedCwd, inferComponentFromCwd } from './utils/cli/cwd_scope.mjs';
 import { applyStackTauriOverrides } from './utils/tauri/stack_overrides.mjs';
@@ -170,7 +171,7 @@ async function main() {
 
   const outDir = process.env.HAPPIER_STACK_UI_BUILD_DIR?.trim()
     ? process.env.HAPPIER_STACK_UI_BUILD_DIR.trim()
-    : join(getDefaultAutostartPaths().baseDir, 'ui');
+    : resolveStackDefaultUiBuildDir(getDefaultAutostartPaths().baseDir);
 
   // UI is served at root; /ui redirects to /.
 
@@ -210,11 +211,11 @@ async function main() {
 
     const paths = getExpoStatePaths({
       baseDir: getDefaultAutostartPaths().baseDir,
-      kind: 'ui-export',
+      kind: STACK_EXPO_STATE_KINDS.webExport,
       projectDir: uiDir,
       stateFileName: 'ui.export.state.json',
     });
-    const tmpDir = resolveExpoTmpDir({ env, defaultTmpDir: paths.tmpDir, kind: 'ui-export', projectDir: uiDir });
+    const tmpDir = resolveExpoTmpDir({ env, defaultTmpDir: paths.tmpDir, kind: STACK_EXPO_STATE_KINDS.webExport, projectDir: uiDir });
     await ensureExpoIsolationEnv({ env, stateDir: paths.stateDir, expoHomeDir: paths.expoHomeDir, tmpDir });
     const args = ['export', '--platform', 'web', '--output-dir', tmpOutDir, ...(wantsExpoClearCache({ env }) ? ['-c'] : [])];
     await expoExec({ dir: uiDir, args, env, ensureDepsLabel: 'happier-ui' });
@@ -281,11 +282,11 @@ async function main() {
   {
       const paths = getExpoStatePaths({
         baseDir: getDefaultAutostartPaths().baseDir,
-        kind: 'ui-export-tauri',
+        kind: STACK_EXPO_STATE_KINDS.tauriExport,
         projectDir: uiDir,
         stateFileName: 'ui.export.tauri.state.json',
       });
-      const tmpDir = resolveExpoTmpDir({ env: tauriEnv, defaultTmpDir: paths.tmpDir, kind: 'ui-export-tauri', projectDir: uiDir });
+      const tmpDir = resolveExpoTmpDir({ env: tauriEnv, defaultTmpDir: paths.tmpDir, kind: STACK_EXPO_STATE_KINDS.tauriExport, projectDir: uiDir });
       await ensureExpoIsolationEnv({ env: tauriEnv, stateDir: paths.stateDir, expoHomeDir: paths.expoHomeDir, tmpDir });
     }
 

@@ -1,5 +1,7 @@
 import {
     PluginUiExpressionPickV1Schema,
+    PluginUiSuggestExpressionsRequestV1Schema,
+    PluginUiSuggestExpressionsResultV1Schema,
     PluginUiResolveExpressionRequestV1Schema,
     PluginUiResolveExpressionResultV1Schema,
 } from '@happier-dev/protocol/plugins/ui/client';
@@ -8,6 +10,8 @@ import { DiscussionReactionMutationResultV1Schema } from '@happier-dev/protocol/
 import { PluginUiPresentActionFailureRequestV1Schema, PluginUiActionFailurePresentationV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import {
     PluginUiSetPageNavigationRequestV1Schema,
+    PluginUiOpenPageMachinePickerRequestV1Schema,
+    PluginUiPageBackRequestV1Schema,
     PluginUiActionControlRequestV1Schema,
     PluginUiSetUnsavedChangesRequestV1Schema,
     PluginUiWidgetAreaRequestV1Schema,
@@ -1104,6 +1108,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 action,
                 ...(input === undefined ? {} : { input }),
                 ...(options?.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
+                ...(options?.externalActionTarget === undefined ? {} : { externalActionTarget: options.externalActionTarget }),
             });
             if (!actionRequest.success) throwHostApiError('invalid_payload');
             // This mounted-host fact intentionally has no public SDK option
@@ -1225,6 +1230,16 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             assertInstalled('mutateDiscussionReaction');
             const result = await transport.request('mutateDiscussionReaction', input, options?.signal ? { signal: options.signal } : undefined);
             const parsed = DiscussionReactionMutationResultV1Schema.safeParse(result);
+            if (!parsed.success) throwHostApiError('invalid_response');
+            return parsed.data;
+        },
+        suggestExpressions: async (input, options) => {
+            assertActive(options?.signal);
+            assertInstalled('suggestExpressions');
+            const payload = PluginUiSuggestExpressionsRequestV1Schema.safeParse(input);
+            if (!payload.success) throwHostApiError('invalid_payload');
+            const result = await transport.request('suggestExpressions', payload.data, options?.signal ? { signal: options.signal } : undefined);
+            const parsed = PluginUiSuggestExpressionsResultV1Schema.safeParse(result);
             if (!parsed.success) throwHostApiError('invalid_response');
             return parsed.data;
         },
@@ -1353,6 +1368,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             assertInstalled('readSession');
             const payload = PluginUiReadSessionRequestV1Schema.safeParse({ sessionId,
                 ...(options?.includeActivity !== undefined ? { includeActivity: options.includeActivity } : {}),
+                ...(options?.includeModelSelection !== undefined ? { includeModelSelection: options.includeModelSelection } : {}),
             });
             if (!payload.success) throwHostApiError('invalid_payload');
             const result = PluginUiReadSessionResultV1Schema.safeParse(await transport.request(
@@ -1652,6 +1668,15 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             assertInstalled('setPageNavigation');
             const payload = PluginUiSetPageNavigationRequestV1Schema.parse({ navigation });
             await transport.request('setPageNavigation', payload, options?.signal ? { signal: options.signal } : undefined);
+        },
+        openPageMachinePicker: async (input, options) => {
+            assertInstalled('openPageMachinePicker');
+            const payload = PluginUiOpenPageMachinePickerRequestV1Schema.parse(input);
+            await transport.request('openPageMachinePicker', payload, options?.signal ? { signal: options.signal } : undefined);
+        },
+        pageBack: async (options) => {
+            assertInstalled('pageBack');
+            await transport.request('pageBack', PluginUiPageBackRequestV1Schema.parse({}), options?.signal ? { signal: options.signal } : undefined);
         },
         deviceState: async (input, options) => {
             assertActive(options?.signal);

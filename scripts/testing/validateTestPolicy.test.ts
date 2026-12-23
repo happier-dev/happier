@@ -189,3 +189,38 @@ test('test:policy rejects another occurrence of a baselined file-level violation
   assert.equal(report.exitCode, 1);
   assert.deepEqual(report.policy.enforcedFindings.map(({ ruleId }) => ruleId), ['no-hidden-skip-alias']);
 });
+
+test('test:policy enforces the FSL boundary for MIT production inputs with the FSL trees absent', async (t) => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'happier-test-policy-fsl-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const files = {
+    'apps/cli/src/index.ts': "import '@happier-dev/server';",
+    'apps/ui/sources/index.tsx': "export type { Server } from '../../server/sources/types';",
+    'packages/sdk/src/index.ts': "export const load = () => import('@happier-dev/relay-server/runtime');",
+    'packages/sdk/package.json': JSON.stringify({
+      optionalDependencies: { '@happier-dev/relay-server': 'workspace:*' },
+      devDependencies: { '@happier-dev/server': 'workspace:*' },
+    }),
+    'apps/cli/src/action.composed.child.ts': "import '@happier-dev/server';",
+    'apps/ui/sources/account.composed.fixture.ts': "import '@happier-dev/server';",
+    'apps/cli/src/index.test.ts': "import '@happier-dev/server';",
+    'apps/ui/sources/dev/testkit/harness/server.ts': "import '@happier-dev/server';",
+    'apps/stack/scripts/server.mjs': "import '@happier-dev/server';",
+    'packages/tests/src/server.ts': "import '@happier-dev/relay-server';",
+    'packages/sdk/src/serverClient.ts': "import '@happier-dev/server-client';",
+  };
+  for (const [file, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(rootDir, file)), { recursive: true });
+    writeFileSync(join(rootDir, file), content);
+  }
+
+  const report = await runTestPolicy({ rootDir, baseline: [] });
+
+  assert.equal(report.exitCode, 1);
+  assert.deepEqual(report.extensionImportBoundaries.violations.map(({ filePath, specifier }) => [filePath, specifier]), [
+    ['apps/cli/src/index.ts', '@happier-dev/server'],
+    ['apps/ui/sources/index.tsx', '../../server/sources/types'],
+    ['packages/sdk/package.json', '@happier-dev/relay-server'],
+    ['packages/sdk/src/index.ts', '@happier-dev/relay-server/runtime'],
+  ]);
+});

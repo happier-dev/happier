@@ -10,6 +10,7 @@ import type { WorkflowCondition } from '@happier-dev/protocol/workflows';
 import type { JsonValue } from '@happier-dev/protocol';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { Session } from 'node:inspector/promises';
+import { manifest as socialManifest } from '@happier-dev/plugins-social/manifest';
 import { projectWorkflowPromptContext, renderWorkflowPromptContext } from './workflowPromptContext';
 
 import {
@@ -746,6 +747,35 @@ describe('workflow input materialization', () => {
       .toEqual({ topic: 'event', limit: 3, fallback: null });
     expect(() => bindAutomationWorkflowInputs({ definition, evidence: {}, constants: { limit: 'bad' } }))
       .toThrowError('invalid_input');
+  });
+
+  it.each<{ name: string; constants: Record<string, WorkflowJsonValue> }>([
+    { name: 'scalar', constants: { scheduledPostId: 'published-post' } },
+    { name: 'rotation', constants: { scheduledPostIds: ['first-post', 'next-post'] } },
+  ])('delivers retained $name Evergreen constants to the Action on the next scheduled occurrence', async ({ constants }) => {
+    const workflow = socialManifest.contributes.workflows?.find(({ id }) => id === 'social-evergreen');
+    if (!workflow) throw new Error('Registered Evergreen Workflow is missing');
+    const scheduledFor = 1_714_000_000_000;
+    const evidence = { v: 1, kind: 'schedule', scheduledFor } as const;
+    const triggerId = 'trigger-evergreen';
+    const cause = AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerId, triggerKind: 'schedule', triggerRevision: 4,
+      occurredAt: scheduledFor, evidence: { scheduledFor },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+    });
+    const seed = resolveAutomationWorkflowOccurrenceSeed({ automationId: 'evergreen-schedule', cause, openedEvidence: null });
+    const materialize = async () => {
+      const inputs = bindAutomationWorkflowInputs({ definition: workflow.definition, evidence: seed, constants });
+      const boundRuntime = { ...runtime, inputs };
+      const [entry] = workflow.definition.blocks;
+      const [step] = entry?.kind === 'if'
+        ? (await evaluateWorkflowCondition(entry.when, boundRuntime) ? entry.then : entry.otherwise ?? [])
+        : [entry];
+      if (step?.kind !== 'action') throw new Error('Evergreen Action is missing for this saved schedule');
+      return Object.fromEntries(await Promise.all(Object.entries(step.input ?? {}).map(async ([name, binding]) =>
+        [name, await resolveWorkflowActionFieldBinding(binding, boundRuntime)] as const)));
+    };
+    await expect(materialize()).resolves.toEqual(constants);
   });
 
   it('ignores undeclared schedule evidence for a zero-input workflow', () => {

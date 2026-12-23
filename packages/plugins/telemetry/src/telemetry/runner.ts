@@ -34,7 +34,6 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
     let collector: TelemetryCollector | undefined;
     let withdrawCollector: (() => void) | undefined;
     let withdrawEndpoint: (() => void) | undefined;
-    let teams = new Map<string, string>();
     let findings: ReturnType<typeof startProductionFindingObserver> | undefined;
     let databaseFindings: ReturnType<typeof startDatabaseFindingProjection> | undefined;
     let issues: ReturnType<typeof startCollectorIssueProjection> | undefined;
@@ -86,8 +85,7 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
                 try {
                     const databaseBindings = context.services.deploymentTelemetry.databaseBindings;
                     issues = startCollectorIssueProjection({ account: context.issues?.account, runtime,
-                        publicationBatch: context.issues?.publicationBatch ?? (() => async () => {}),
-                        teamOf: environmentId => teams.get(environmentId) });
+                        publicationBatch: context.issues?.publicationBatch ?? (() => async () => {}) });
                     if (context.findings && databaseBindings) {
                         databaseFindings = startDatabaseFindingProjection({ ...context.findings, runtime,
                             context: { ...context.findings.context, signal }, source: databaseBindings });
@@ -125,7 +123,6 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
             readAssignments: () => context.services.deploymentTelemetry.readAssignments({ signal: context.signal }),
             subscribeAssignmentsChanged: refresh => context.services.deploymentTelemetry.subscribeAssignmentsChanged(refresh),
             onAssignmentsReconciled(assignments) {
-                teams = new Map(assignments.flatMap(assignment => assignment.teamId ? [[assignment.environmentId, assignment.teamId] as const] : []));
                 const environmentIds = assignments.map(assignment => assignment.environmentId);
                 databaseFindings?.assignmentsChanged(environmentIds);
                 issues?.reconcileEnvironments(environmentIds);

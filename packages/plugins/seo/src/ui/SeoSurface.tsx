@@ -16,6 +16,7 @@ import {
   Text,
 } from '@happier-dev/plugin-ui';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
+import type { SeoDeployComparisonReport } from '../gsc.js';
 import type { Site } from '../sites.js';
 import { gscServiceRef, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import {
@@ -44,8 +45,9 @@ import {
   type SeoAgentIntent,
   type SeoAuditRead,
   type SeoCrawlList,
+  type SeoCrawledPage,
+  type SeoDiff,
   type SeoGrowthFilters,
-  type SeoIssue,
   type SeoKeywordMetric,
   type SeoPeriod,
   type SeoReport,
@@ -59,10 +61,11 @@ import {
 } from './Overview.js';
 import { SeoAudit, type SeoAuditMode } from './Audit.js';
 import { SeoGrowthTab, type SeoGrowthSubtab, type SeoPlaybooksProps } from './Growth.js';
-import { readCrawlDiff, readCrawlPages, useSeoHistory } from './historyReads.js';
+import { mergeCrawlDiff, useSeoHistory } from './historyReads.js';
+import { useSeoSites } from './siteReads.js';
 import { SeoSiteForm } from './SiteForm.js';
 import { useSeoPlaybooks } from './useSeoPlaybooks.js';
-import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
+import { errorCode, errorMessage, useSeoPagedRead, useSeoRead } from './useSeoRead.js';
 import { SeoLinkGraph, SeoAiBots, SeoUrlInspection, SeoSearchSources } from './Crawl.js';
 import { findingSummary, indexNowReceipts, inspectionView, type SeoIndexNowReceiptRow } from './crawlModel.js';
 import { SeoSiteMoveSurface } from './SiteMove.js';
@@ -75,6 +78,18 @@ import { SOURCE_SETUP } from './sources.js';
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 export { SEO_HISTORY_RESOURCE } from './historyReads.js';
 const OFFLINE_CODE = 'seo_history_machine_unavailable';
+
+type CrawlPages = { items: SeoCrawledPage[]; nextCursor: string | null };
+type ReceiptCursor = { key: string; host: string };
+type ReceiptPage = { items: SeoIndexNowReceiptRow[]; nextCursor: ReceiptCursor | null; placement?: 'cloud' | 'machine' };
+
+function MoreSeoRows({ title, paging }: Readonly<{
+  title: string;
+  paging: { hasMore: boolean; busy: boolean; failure?: { message: string; code: string }; loadMore: () => void };
+}>) {
+  if (paging.failure) return <ErrorState title={paging.failure.message} details={paging.failure.code} onRetry={paging.loadMore} />;
+  return paging.hasMore ? <Button title={title} size="small" variant="plain" busy={paging.busy} onPress={paging.loadMore} /> : null;
+}
 
 /** What `indexnow/submit` answered when it sent nothing, in words. */
 const INDEXNOW_NOTES: Readonly<Record<string, string>> = {
@@ -95,7 +110,7 @@ function parseHistory(content: Readonly<{ bytes: Uint8Array }> | undefined): Seo
 
 function DeploySearchImpact({ crawlId, read }: Readonly<{
   crawlId: string;
-  read: (crawlId: string, signal: AbortSignal) => Promise<SeoReport['deployComparison']>;
+  read: (crawlId: string, signal: AbortSignal) => Promise<SeoDeployComparisonReport['deployComparison']>;
 }>) {
   const [comparison, retry] = useSeoRead(signal => read(crawlId, signal), [read, crawlId], true);
   if (comparison.kind === 'loading') return <LoadingState title="Reading Search impact" />;
@@ -169,27 +184,13 @@ export function SeoSiteSurface(
     maxDifficulty: null,
   });
 
-  // The site row (Account Collection) and where its history lives.
-  const [siteRead] = useSeoRead(
-    initialSite ? null : async (signal) => {
-      let cursor: string | null = null;
-      do {
-        const page: { items: Site[]; nextCursor: string | null } = await exec(
-          SEO_ACTION_IDS.sitesList, cursor ? { cursor } : {}, signal);
-        const site = page.items.find((item) => item.id === siteId);
-        if (site) return site;
-        cursor = page.nextCursor;
-      } while (cursor);
-      throw Object.assign(new Error('This site is no longer in your Account.'), { code: 'seo_site_not_found' });
-    },
-    [exec, siteId],
-  );
-  const site = savedSite ?? initialSite ?? (siteRead.kind === 'ready' ? siteRead.value : null);
+  const { value: inventory } = useSeoSites({ enabled: initialSite === undefined });
+  const site = savedSite ?? initialSite ?? inventory.value?.find(candidate => candidate.id === siteId);
   const connectedAccount = site?.gscConnectedAccountId
     ? { service: gscServiceRef, accountId: site.gscConnectedAccountId } : null;
   const searchAccountId = connectedAccount?.accountId;
   const readDeployImpact = React.useCallback(async (crawlId: string, signal: AbortSignal) => {
-    const report = await exec<Pick<SeoReport, 'deployComparison'>>(SEO_ACTION_IDS.gscReport, { siteId, compareDeployCrawlId: crawlId, comparisonOnly: true,
+    const report = await exec<SeoDeployComparisonReport>(SEO_ACTION_IDS.gscReport, { siteId, compareDeployCrawlId: crawlId, comparisonOnly: true,
       connectedAccount: { service: gscServiceRef, accountId: searchAccountId },
       ...(device !== 'all' ? { device } : {}), ...(country ? { country } : {}),
     }, signal);
@@ -203,7 +204,7 @@ export function SeoSiteSurface(
   );
 
   // Crawls are pushed: the history Resource re-reads crawls.list whenever a crawl or sync commits on the home Machine.
-  const { resource: historyResource, refresh: refreshHistory } = useSeoHistory(initialSite?.id);
+  const { resource: historyResource, refresh: refreshHistory } = useSeoHistory(siteId);
   const { crawls, latest, deploymentCrawlIds } = React.useMemo(() => {
     const crawls = parseHistory(historyResource.value);
     return {
@@ -214,14 +215,12 @@ export function SeoSiteSurface(
         .map((item) => item.crawlId) ?? []),
     };
   }, [historyResource.value]);
-  // The initial history revision is the baseline for these reads. Starting earlier
-  // can issue both requests again as soon as the first snapshot arrives.
-  const historyReady = historyResource.value !== undefined || historyResource.error !== undefined;
   const latestCrawlId = latest?.crawlId ?? null;
   const syncedAt = crawls?.searchSyncedAt ?? null;
-
+  const [historyBaseline, setHistoryBaseline] = React.useState({ siteId, seen: false,
+    syncedAt, latestCrawlId, deploymentCrawlIds, auditRevision: 0, reportRevision: 0 });
   const [reportRead, retryReport] = useSeoRead(
-    site && historyReady
+    site
       ? (signal) =>
           exec<SeoReport>(
             SEO_ACTION_IDS.gscReport,
@@ -229,36 +228,69 @@ export function SeoSiteSurface(
             signal,
           )
       : null,
-    [exec, site?.id, syncedAt, latestCrawlId, deploymentCrawlIds],
+    [exec, site?.id, historyBaseline.reportRevision],
   );
   const [filteredReport, retryFilteredReport] = useSeoRead(
-    site && historyReady && connectedAccount && (device !== 'all' || country)
+    site && connectedAccount && (device !== 'all' || country)
       ? signal => exec<SeoReport>(SEO_ACTION_IDS.gscReport, { siteId, connectedAccount,
           ...(device !== 'all' ? { device } : {}), ...(country ? { country } : {}) }, signal)
       : null,
-    [exec, site?.id, connectedAccount?.accountId, device, country, syncedAt, latestCrawlId, deploymentCrawlIds],
+    [exec, site?.id, connectedAccount?.accountId, device, country, historyBaseline.reportRevision],
     true,
   );
   const [auditRead, retryAudit] = useSeoRead(
-    site && historyReady
+    site
       ? (signal) => exec<SeoAuditRead>(SEO_ACTION_IDS.audit, { siteId }, signal)
       : null,
-    [exec, site?.id, syncedAt, latestCrawlId],
-  );
-  const [diffRead, retryDiff] = useSeoRead(
-    site && tab === 'audit' && auditMode === 'diff' && diffCrawlId
-      ? signal => readCrawlDiff(exec, siteId, diffCrawlId, signal) : null,
-    [exec, site?.id, diffCrawlId], true,
+    [exec, site?.id, historyBaseline.auditRevision],
   );
 
-  // What the open issue's pages send, read from the latest crawl's pages only when a social-card issue is open.
-  const openCode = openIssueId === 'missing_og_card' ? openIssueId : null;
-  const needCrawlPages = tab === 'audit' && auditMode === 'audit' && !!openCode || tab === 'growth' && growthTab === 'crawled';
-  const [crawlPagesRead, retryCrawlPages] = useSeoRead(
-    site && needCrawlPages && latestCrawlId
-      ? signal => readCrawlPages(exec, siteId, latestCrawlId, signal) : null,
-    [exec, site?.id, latestCrawlId], true,
+  if (historyBaseline.siteId !== siteId || (crawls && (!historyBaseline.seen ||
+    historyBaseline.syncedAt !== syncedAt || historyBaseline.latestCrawlId !== latestCrawlId ||
+    historyBaseline.deploymentCrawlIds !== deploymentCrawlIds))) {
+    const sameSite = historyBaseline.siteId === siteId;
+    const laterHistory = sameSite && historyBaseline.seen;
+    const firstHistory = sameSite && !historyBaseline.seen && site ? crawls : null;
+    const auditedCrawlId = auditRead.kind === 'ready' ? auditRead.value.crawl?.crawlId ?? null : null;
+    const firstAuditNeedsRefresh = firstHistory !== null && (syncedAt !== null || auditedCrawlId !== latestCrawlId);
+    // The full Report does not expose a Search sync or the successful crawl behind its opportunities.
+    const firstReportNeedsRefresh = firstHistory !== null && (syncedAt !== null || latestCrawlId !== null ||
+      firstHistory.items.some(item => item.deploymentId !== null));
+    const crawlOrSyncChanged = laterHistory &&
+      (historyBaseline.syncedAt !== syncedAt || historyBaseline.latestCrawlId !== latestCrawlId);
+    const deploymentsChanged = laterHistory && historyBaseline.deploymentCrawlIds !== deploymentCrawlIds;
+    setHistoryBaseline({ siteId, seen: crawls !== null, syncedAt, latestCrawlId, deploymentCrawlIds,
+      auditRevision: historyBaseline.auditRevision + Number(firstAuditNeedsRefresh || crawlOrSyncChanged),
+      reportRevision: historyBaseline.reportRevision + Number(firstReportNeedsRefresh || crawlOrSyncChanged || deploymentsChanged) });
+  }
+  const diffPaging = useSeoPagedRead<SeoDiff, string>(
+    site && tab === 'audit' && auditMode === 'diff' && diffCrawlId
+      ? (after, signal) => exec(SEO_ACTION_IDS.crawlDiff, { siteId, crawlId: diffCrawlId, ...(after ? { after } : {}) }, signal) : null,
+    mergeCrawlDiff, [exec, site?.id, diffCrawlId],
   );
+  const { result: diffRead, retry: retryDiff } = diffPaging;
+
+  const baselineAudit = auditRead.kind === 'ready' ? auditRead.value : null;
+  const audit = React.useMemo(() => baselineAudit?.crawl && extensions?.crawl?.crawlId === baselineAudit.crawl.crawlId
+    ? { ...baselineAudit, extensions: extensions.extensions, sourceErrors: extensions.sourceErrors }
+    : baselineAudit, [baselineAudit, extensions]);
+  const issues = React.useMemo(() => audit ? auditIssues(audit) : [], [audit]);
+  const openCard = issues.find(issue => issue.id === openIssueId && issue.code === 'missing_og_card');
+  const auditedCrawlId = audit?.crawl?.crawlId;
+  const cardPaging = useSeoPagedRead<CrawlPages, string>(
+    site && tab === 'audit' && auditMode === 'audit' && openCard && auditedCrawlId
+      ? (after, signal) => exec(SEO_ACTION_IDS.pagesList, {
+          siteId, crawlId: auditedCrawlId, urls: openCard.pages, ...(after ? { after } : {}),
+        }, signal) : null,
+    (previous, next) => ({ ...next, items: [...previous.items, ...next.items] }), [exec, site?.id, auditedCrawlId, openCard],
+  );
+  const cardPagesRead = cardPaging.result;
+  const crawlPaging = useSeoPagedRead<CrawlPages, string>(
+    site && tab === 'growth' && growthTab === 'crawled' && latestCrawlId
+      ? (after, signal) => exec(SEO_ACTION_IDS.pagesList, { siteId, crawlId: latestCrawlId, ...(after ? { after } : {}) }, signal) : null,
+    (previous, next) => ({ ...next, items: [...previous.items, ...next.items] }), [exec, site?.id, latestCrawlId],
+  );
+  const { result: crawlPagesRead, retry: retryCrawlPages } = crawlPaging;
 
   // URL Inspection is read only and runs when the person opens a page's inspection, never on render.
   const [inspectionRead, retryInspection] = useSeoRead(
@@ -269,26 +301,25 @@ export function SeoSiteSurface(
     [exec, site?.id, inspectUrl, connectedAccount?.accountId], true,
   );
 
-  // IndexNow receipts are read only while Search sources is open, every page of them.
-  const [receiptsRead, retryReceipts] = useSeoRead(
+  const receiptPaging = useSeoPagedRead<ReceiptPage, ReceiptCursor>(
     site && showSources && site.indexNowKey
-      ? async (signal) => {
-          const rows: SeoIndexNowReceiptRow[] = [];
-          let placement: 'cloud' | 'machine' = 'machine';
-          let after: { key: string; host: string } | null = null;
-          do {
-            const page: { items: SeoIndexNowReceiptRow[]; nextCursor: { key: string; host: string } | null; placement?: 'cloud' | 'machine' } =
-              await exec(SEO_ACTION_IDS.indexNowReceipts, after ? { siteId, after } : { siteId }, signal);
-            rows.push(...page.items);
-            placement = page.placement ?? placement;
-            after = page.nextCursor;
-          } while (after);
-          return { rows, placement };
-        }
+      ? (after, signal) => exec(SEO_ACTION_IDS.indexNowReceipts, after ? { siteId, after } : { siteId }, signal)
       : null,
-    [exec, site?.id, showSources, site?.indexNowKey],
-    true,
+    (previous, next) => ({ ...next, items: [...previous.items, ...next.items], placement: next.placement ?? previous.placement }),
+    [exec, site?.id, site?.indexNowKey],
   );
+  const { result: receiptsRead, retry: retryReceipts } = receiptPaging;
+  const report = reportRead.kind === 'ready' ? reportRead.value : null;
+  const latestDeploy = React.useMemo(() => showSources ? [...(report?.deploys ?? [])].sort((a, b) =>
+    (b.deploymentObservedAt ?? b.startedAt) - (a.deploymentObservedAt ?? a.startedAt))[0] : undefined,
+  [showSources, report]);
+  const machineReceipts = receiptsRead.kind === 'ready' && (receiptsRead.value.placement ?? 'machine') === 'machine'
+    ? receiptsRead.value : undefined;
+  const lastDeployHasReceipt = machineReceipts?.items.some(receipt => receipt.deploymentId === latestDeploy?.deploymentId);
+  const checkLatestDeploy = showSources && machineReceipts && latestDeploy && receiptPaging.hasMore && !lastDeployHasReceipt;
+  const [latestReceipts, retryLatestReceipts] = useSeoRead<ReceiptPage>(checkLatestDeploy
+    ? (signal) => exec(SEO_ACTION_IDS.indexNowReceipts, { siteId, deploymentId: latestDeploy.deploymentId }, signal)
+    : null, [exec, siteId, latestDeploy?.deploymentId], true);
 
   const crawl = useExecutePluginAction(action(SEO_ACTION_IDS.crawlRun));
   const indexNow = useExecutePluginAction(action(SEO_ACTION_IDS.indexNowSubmit));
@@ -323,7 +354,7 @@ export function SeoSiteSurface(
     [exec, site?.id, site?.workspaceTarget?.directory], true,
   );
 
-  if (removed) return <SeoGrowthLanding />;
+  if (removed) return <SeoGrowthLanding removedSiteId={siteId} />;
   // Adding or editing a site is a flow sheet over the page it started from.
   const siteFormSheet = siteForm ? <SeoSiteForm site={siteForm === 'edit' ? site ?? undefined : undefined}
     onCancel={() => setSiteForm(null)} onSave={(updated) => {
@@ -337,8 +368,8 @@ export function SeoSiteSurface(
       setSiteForm(null);
     }} /> : null;
 
-  if (!site) return siteRead.kind === 'failed'
-    ? <ErrorState title="This site could not be read" details={siteRead.code} />
+  if (!site) return inventory.error || inventory.value
+    ? <ErrorState title="This site could not be read" details={inventory.error ? errorCode(inventory.error) : 'seo_site_not_found'} />
     : <LoadingState title="Reading the site" />;
   const machineName = machineRead.kind === 'ready' && machineRead.value.status === 'ready'
     ? machineRead.value.displayName : 'its home Machine';
@@ -348,12 +379,6 @@ export function SeoSiteSurface(
     ) ||
     (historyResource.error !== undefined &&
       errorCode(historyResource.error) === OFFLINE_CODE);
-  const report = reportRead.kind === 'ready' ? reportRead.value : null;
-  const baselineAudit = auditRead.kind === 'ready' ? auditRead.value : null;
-  const audit = baselineAudit?.crawl && extensions?.crawl?.crawlId === baselineAudit.crawl.crawlId
-    ? { ...baselineAudit, extensions: extensions.extensions, sourceErrors: extensions.sourceErrors }
-    : baselineAudit;
-  const issues: readonly SeoIssue[] = audit ? auditIssues(audit) : [];
   const header = siteHeader(site, {
     machineName,
     machineOnline: !offline,
@@ -362,7 +387,6 @@ export function SeoSiteSurface(
   const hasSelection = device !== 'all' || country !== null;
   const chartReport = hasSelection && filteredReport.kind === 'ready' ? filteredReport.value : report;
   const days = chartReport ? chartDays(chartReport.daily, period) : [];
-
   const history: SeoOverviewHistory = chartReport
     ? {
         kind: 'ready',
@@ -424,9 +448,7 @@ export function SeoSiteSurface(
   });
   if (showSources) {
     const deploys = report?.deploys ?? [];
-    const receipts = receiptsRead.kind === 'ready' ? indexNowReceipts(receiptsRead.value.rows, deploys) : null;
-    const latestDeploy = [...deploys].sort((a, b) =>
-      (b.deploymentObservedAt ?? b.startedAt) - (a.deploymentObservedAt ?? a.startedAt))[0];
+    const receipts = receiptsRead.kind === 'ready' ? indexNowReceipts(receiptsRead.value.items, deploys) : null;
     const sendIndexNow = async (input: Record<string, unknown>, target: string) => {
       setIndexNowNote(null);
       setIndexNowTarget(target);
@@ -434,8 +456,10 @@ export function SeoSiteSurface(
       setIndexNowTarget(null);
       if (outcome.status !== 'success') return;
       const { status } = outcome.result as { status: string };
-      if (status === 'settled') retryReceipts();
-      else setIndexNowNote(INDEXNOW_NOTES[status] ?? 'Nothing was sent to IndexNow.');
+      if (status === 'settled') {
+        retryReceipts();
+        if (checkLatestDeploy) retryLatestReceipts();
+      } else setIndexNowNote(INDEXNOW_NOTES[status] ?? 'Nothing was sent to IndexNow.');
     };
     const indexNowError = indexNow.execution.status === 'error' || indexNow.execution.status === 'outcomeUnknown'
       ? indexNow.execution : null;
@@ -444,6 +468,8 @@ export function SeoSiteSurface(
         <Button title="Back to the site" variant="plain" size="small" onPress={() => setShowSources(false)} />
         {receiptsRead.kind === 'failed' && site.indexNowKey ? <ErrorState title="IndexNow receipts could not be read"
           description={receiptsRead.message} details={receiptsRead.code} onRetry={retryReceipts} /> : null}
+        {checkLatestDeploy && latestReceipts.kind === 'failed' ? <ErrorState title="The latest deploy’s IndexNow receipt could not be read"
+          description={latestReceipts.message} details={latestReceipts.code} onRetry={retryLatestReceipts} /> : null}
         {indexNowError ? <ErrorState title={indexNowError.message} details={indexNowError.code} /> : null}
         {indexNowNote ? <ErrorState kind="unavailable" layout="line" title={indexNowNote} /> : null}
         <SeoSearchSources
@@ -456,8 +482,8 @@ export function SeoSiteSurface(
           }}
           receipts={receipts}
           retrying={indexNowTarget}
-          submit={receiptsRead.kind === 'ready' && receiptsRead.value.placement === 'machine'
-            && receipts && latestDeploy && !receipts.some((receipt) => receipt.deploymentId === latestDeploy.deploymentId)
+          submit={machineReceipts && latestDeploy && !lastDeployHasReceipt
+            && (!receiptPaging.hasMore || (latestReceipts.kind === 'ready' && latestReceipts.value.items.length === 0))
             ? {
                 title: latestDeploy.commitSha
                   ? `Submit changed pages from ${latestDeploy.commitSha.slice(0, 7)}`
@@ -472,6 +498,7 @@ export function SeoSiteSurface(
             void sendIndexNow({ deploymentId, host, retry: true,
               ...(receiptRevision === undefined ? {} : { receiptRevision }) }, `${deploymentId}:${host}`)}
         />
+        <MoreSeoRows title="Load more receipts" paging={receiptPaging} />
         {siteFormSheet}
       </Stack>
     );
@@ -514,7 +541,7 @@ export function SeoSiteSurface(
         { id: 'sources', label: 'Search sources' },
         { id: 'move', label: 'Move site' },
         ...(connectedAccount && site.gscProperty ? [{ id: 'sync', label: 'Sync Search Console now', disabled: offline || sync.execution.status === 'pending' }] : []),
-        { id: 'remove', label: 'Remove site', destructive: true, disabled: offline || remove.execution.status === 'pending' },
+        { id: 'remove', label: 'Remove site', destructive: true, disabled: remove.execution.status === 'pending' },
       ]}
       onMenuSelect={onSiteAction}
       crawling={crawl.execution.status === 'pending'}
@@ -525,14 +552,12 @@ export function SeoSiteSurface(
       keywords={tab === 'keywords' ? (
         <SeoSiteKeywordsSurface
           site={site}
-          report={report}
-          findings={audit?.findings ?? []}
+          searchSyncedAt={syncedAt}
           onInspect={setInspectUrl}
           onAgent={openAgent}
         />
       ) : null}
-      learning={tab === 'learning' ? <SeoSiteLearning siteId={siteId} machineName={machineName}
-        connectedAccount={connectedAccount} latestLearningArtifactId={site.latestLearningArtifactId} /> : null}
+      learning={tab === 'learning' ? <SeoSiteLearning site={site} machineName={machineName} connectedAccount={connectedAccount} /> : null}
       overview={
         <Stack gap="medium">
         {hasSelection && filteredReport.kind === 'failed' ? <ErrorState title="Search filter could not be applied"
@@ -609,8 +634,8 @@ export function SeoSiteSurface(
           severity={severity}
           onSeverityChange={setSeverity}
           detail={(issue) => {
-            const cardPages = issue.code === 'missing_og_card' && crawlPagesRead.kind === 'ready'
-              ? crawlPagesRead.value.filter((page) => issue.pages.includes(page.url)) : null;
+            const cardPages = issue === openCard && cardPagesRead.kind === 'ready'
+              ? cardPagesRead.value.items : null;
             const sample = cardPages?.find(page => page.ogImage) ?? cardPages?.[0];
             return {
               share: sample ? {
@@ -659,6 +684,8 @@ export function SeoSiteSurface(
             onRecrawl: crawlNow,
           }}
         />
+        {auditMode === 'diff' ? <MoreSeoRows title="Load more changes" paging={diffPaging} /> : null}
+        {auditMode === 'audit' && openCard ? <MoreSeoRows title="Load more social previews" paging={cardPaging} /> : null}
         {auditMode === 'audit' && audit?.crawl && !openIssueId ? (
           <>
             <SeoLinkGraph
@@ -692,11 +719,12 @@ export function SeoSiteSurface(
             queries={report && growthTab === 'queries' ? report.queries.map(row => queryRow(row, keywordMetrics?.[row.key])) : []}
             searchPages={report && growthTab === 'pages' ? report.pages.map(row => searchPageRow(row, site.baseUrl)) : []}
             crawledPages={growthTab === 'crawled' && crawlPagesRead.kind === 'ready'
-              ? crawlPagesRead.value.map(page => crawledPageRow(page, site.baseUrl)) : []}
+              ? crawlPagesRead.value.items.map(page => crawledPageRow(page, site.baseUrl)) : null}
             crawlPagesFeedback={latestCrawlId && growthTab === 'crawled' && crawlPagesRead.kind === 'loading'
               ? <LoadingState title="Reading crawled pages" rows={4} />
               : crawlPagesRead.kind === 'failed' ? <ErrorState title={crawlPagesRead.message}
-                  details={crawlPagesRead.code} onRetry={retryCrawlPages} /> : null}
+                  details={crawlPagesRead.code} onRetry={retryCrawlPages} /> : growthTab === 'crawled'
+                ? <MoreSeoRows title="Load more crawled pages" paging={crawlPaging} /> : null}
             onOptimize={(row) =>
               openAgent({
                 skill: 'seo-growth',
@@ -706,7 +734,8 @@ export function SeoSiteSurface(
             }
             onOpenPage={(url) => void hostApi.openExternalLink(url)}
             referrals={growthTab === 'referrals' ? (
-              <SeoSiteReferrals site={site} now={now} report={report} onAgent={openAgent} />
+              <SeoSiteReferrals site={site} now={now} report={report} onAgent={openAgent}
+                onChooseGoal={() => setSiteForm('edit')} />
             ) : null}
             playbooks={{
               ...playbooks,
@@ -738,34 +767,31 @@ export function SeoSiteSurface(
 }
 
 /** Landing view when Growth opens from the rail with no siteId: picks the first site or shows the first-run scene. */
-function SeoGrowthLanding() {
+function SeoGrowthLanding({ removedSiteId }: Readonly<{ removedSiteId?: string }> = {}) {
   const hostApi = usePluginHostApi();
   const [adding, setAdding] = React.useState(false);
-  const [read, retry] = useSeoRead(
-    (signal) =>
-      hostApi.executeAction(action(SEO_ACTION_IDS.sitesList), {} as never, {
-        signal,
-      }) as Promise<{ items: Site[] }>,
-    [hostApi],
-  );
-  if (read.kind === 'loading') {
+  const [selectedId, setSelectedId] = React.useState<string>();
+  const { value: sites, refresh } = useSeoSites();
+  if (!sites.value && !sites.error) {
     return <LoadingState title="Reading sites" rows={4} />;
   }
-  if (read.kind === 'failed') {
+  if (!sites.value) {
     return (
       <ErrorState
         title="Sites could not be read"
-        description={read.message}
-        details={read.code}
+        description={errorMessage(sites.error)}
+        details={errorCode(sites.error)}
         retryLabel="Retry"
-        onRetry={retry}
+        onRetry={() => void refresh()}
       />
     );
   }
   const addSheet = adding ? <SeoSiteForm onCancel={() => setAdding(false)} onSave={(site) =>
     void hostApi.openSurface({ pluginId: SEO_PLUGIN_ID, localId: 'growth' }, { siteId: site.id })} /> : null;
-  const first = read.value.items[0];
-  if (first) return <SeoSiteSurface siteId={first.id} initialSite={first} />;
+  const selected = sites.value.find(site => site.id === selectedId && site.id !== removedSiteId)
+    ?? sites.value.find(site => site.id !== removedSiteId);
+  if (selected?.id !== selectedId) setSelectedId(selected?.id);
+  if (selected) return <SeoSiteSurface key={selected.id} siteId={selected.id} initialSite={selected} />;
   return (
     <>
       <SeoFirstRun

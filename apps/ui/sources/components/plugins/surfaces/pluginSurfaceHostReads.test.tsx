@@ -2,6 +2,14 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
+import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import type { ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { createActionOperationRunner } from '../../../../../cli/src/daemon/actionOperations/actionOperationRunner';
+import { createActionOperationStore as createDaemonOperationStore } from '../../../../../cli/src/daemon/actionOperations/actionOperationStore';
+import { dispatchPluginSurfaceAction } from './pluginSurfaceActionDispatch';
 import { prepareReviewRoundV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
@@ -18,11 +26,14 @@ import type { PluginUiResourceEntry } from '@happier-dev/plugin-ui/advanced';
 import { PluginHostApiProviderInternal } from '../../../../../../packages/plugin-ui/src/hostApi/context';
 import { PluginUiProviderInternal } from '../../../../../../packages/plugin-ui/src/components/PluginUiProvider';
 import { HappierReviewSummaryHost } from '../../../../../../packages/plugin-ui/src/components/ReviewSummaryHost';
+import { Tabs } from '../../../../../../packages/plugin-ui/src/components/Tabs';
 import * as machineRpcModule from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { createDeferred, createMachineFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
+import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { connectHostedWebActionClient } from '@/dev/testkit/connectHostedWebActionClient';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
@@ -145,20 +156,24 @@ function hosted(controller: ReturnType<typeof createBoundPluginSurfaceController
     const unwatch = controller.subscribeResourceInvalidations(event => bridge.publishResourceSubscriptionEvent(event));
     let sequence = 0;
     let ready = false;
+    const dispatch = async (message: PluginUiJsonObjectV1) => {
+        if (!ready) {
+            await bridge({ version: 1, identity, sequence: ++sequence, kind: 'ready', payload: {} });
+            ready = true;
+        }
+        const payload = PluginUiHostApiWireEnvelopeV1Schema.parse({ ...message, wireVersion: 1, identity });
+        return await bridge({ version: 1, identity, sequence: ++sequence, kind: 'hostApi',
+            payload: PluginUiJsonValueV1Schema.parse(payload) });
+    };
     const send = async (message: PluginUiJsonObjectV1) => {
-        let result: Awaited<ReturnType<typeof bridge>> | undefined;
-        await act(async () => {
-            if (!ready) {
-                await bridge({ version: 1, identity, sequence: ++sequence, kind: 'ready', payload: {} });
-                ready = true;
-            }
-            const payload = PluginUiHostApiWireEnvelopeV1Schema.parse({ ...message, wireVersion: 1, identity });
-            result = await bridge({ version: 1, identity, sequence: ++sequence, kind: 'hostApi', payload: PluginUiJsonValueV1Schema.parse(payload) });
-        });
+        let result: Awaited<ReturnType<typeof dispatch>> | undefined;
+        await act(async () => { result = await dispatch(message); });
         if (!result) throw new Error('Hosted request did not settle');
         return result;
     };
-    return { pushes, send, dispose() { unwatch(); bridge.dispose(); } };
+    // A held watch must allow other messages to cross the bridge before its
+    // acknowledgement settles. It cannot own a concurrent React act scope.
+    return { pushes, send, dispatch, dispose() { unwatch(); bridge.dispose(); } };
 }
 
 async function settleUsageDetail(entry: PluginUiResourceEntry) {
@@ -352,7 +367,7 @@ describe('mounted native and hosted host reads', () => {
             expect(home!.requests.filter(request => request.path.split('?')[0] === '/v1/reviews/comments')).toHaveLength(1);
         } finally { release?.dispose(); native.dispose(); }
     });
-    it.each(['current', 'moved', 'cold summary'] as const)('projects protected round evidence and decides %s from the bound PR Review', async scenario => {
+    it.each(['current', 'moved', 'cold summary', 'retained summary'] as const)('projects protected round evidence and decides %s from the bound PR Review', async scenario => {
         const status = scenario === 'moved' ? scenario : 'current';
         const reviewId = 'scored-pr-review';
         const observedHead = 'b'.repeat(40);
@@ -413,20 +428,105 @@ describe('mounted native and hosted host reads', () => {
             rawHeader: header,
             body: JSON.stringify({ v: 1, rounds }),
         }, 'account-a');
+        const makeFinding = (id: string, fingerprint: string, title: string) => storePlainReviewCommentFixture(
+            buildReviewCommentFixture({ id, reviewId, findingIdentity: fingerprint.repeat(64),
+                finding: { id, title, severity: 'high', category: 'correctness', summary: 'A persisted finding.' } }),
+        );
+        const firstFinding = makeFinding('first-finding', 'a', 'Check the old comparison');
+        const changedFindings = [makeFinding('changed-finding', 'b', 'Keep the refreshed socket'),
+            makeFinding('other-finding', 'c', 'Retain the new cursor')];
+        const releaseDetail = createDeferred<void>();
+        const releaseFindings = createDeferred<void>();
+        let changed = false;
         const { controller, native, lifetime } = await mount(async request => {
-            if (request.url.pathname === '/v1/reviews/get') return Response.json({
-                review: { reviewId, projectSourceId: null, workflowId: null, subjectKind,
-                    sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 2, startedAt: 3, finishedAt: 4,
-                    createdAt: 1, updatedAt: 4, counts: { total: 0, needsDecision: 0 } },
-                human: { reviewId, roundOrdinal: 2, requests: [], verdicts: [],
-                    needsYou: { reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: false,
-                        requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
-            });
+            const findingCount = scenario === 'retained summary' ? (changed ? changedFindings.length : 1) : 0;
+            if (request.url.pathname === '/v1/reviews/get') {
+                if (changed) await releaseDetail.promise;
+                return Response.json({
+                    review: { reviewId, projectSourceId: null, workflowId: null, subjectKind,
+                        sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 2, startedAt: 3, finishedAt: 4,
+                        createdAt: 1, updatedAt: 4 + findingCount, counts: { total: findingCount, needsDecision: findingCount } },
+                    human: { reviewId, roundOrdinal: 2, requests: [], verdicts: [],
+                        needsYou: { reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: false,
+                            requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
+                });
+            }
             if (request.url.pathname === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(request.body,
                 id => id === reviewId ? { ok: true, artifactId: id, artifact } : { ok: false, artifactId: id, error: 'not_found' });
+            if (request.url.pathname === '/v1/reviews/comments') {
+                if (changed) await releaseFindings.promise;
+                return Response.json({ items: scenario === 'retained summary' ? (changed ? changedFindings : [firstFinding]) : [], cursor: null });
+            }
             if (request.url.pathname === `/v1/artifacts/${reviewId}`) return Response.json(projectArtifactBoundaryReadRow(artifact));
             return undefined;
         }, true, resource, undefined, 'happier.scm.forge.github');
+        if (scenario === 'retained summary') {
+            const context = createPluginSurfaceContextFixture({ mount: { kind: 'destination',
+                destination: { pluginId: 'happier.scm.forge.github', localId: 'summary' }, container: 'appPage' }, target: { kind: 'app' } });
+            const panel = (selected: 'overview' | 'files') => (
+                <PluginUiProviderInternal hostApi={native.api} resourceStore={controller.resourceStore}
+                    accountLifetime={lifetime} mountedPluginId="happier.scm.forge.github" context={context}>
+                    <Tabs value={selected} onValueChange={() => {}} ariaLabel="Pull request" tabList="host">
+                        <Tabs.Item value="overview" title="Overview" retention="retain">
+                            <HappierReviewSummaryHost reviewId={reviewId} pullRequest={{ roundOrdinal: second.roundOrdinal, observedHead }} />
+                        </Tabs.Item>
+                        <Tabs.Item value="files" title="Files" />
+                    </Tabs>
+                </PluginUiProviderInternal>
+            );
+            const requests = home!.requests;
+            const count = (path: string) => requests.filter(request => request.url.pathname === path).length;
+            const reads = () => [count('/v1/reviews/get'), count('/v1/reviews/comments')];
+            let phase = 'mount';
+            onTestFailed(() => { console.info('[retained-pr-review]', { phase, reads: reads() }); });
+            let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+            try {
+                screen = await renderScreen(panel('overview'));
+                const mounted = screen;
+                phase = 'initial detail and finding';
+                await vi.waitFor(() => {
+                    expect(mounted.getTextContent()).toContain('1 finding to decide');
+                    expect(mounted.getTextContent()).toContain('Check the old comparison');
+                });
+                await flushHookEffects();
+                expect(reads()).toEqual([1, 1]);
+                phase = 'hide after the cold read';
+                await mounted.update(panel('files'));
+                expect(reads()).toEqual([1, 1]);
+                phase = 'render unchanged reveal';
+                await mounted.update(panel('overview'));
+                phase = 'settle unchanged reveal';
+                // Both native owners release their snapshots with the last listener. A sole reader must readmit them.
+                await expect.poll(() => mounted.getTextContent()).toContain('Check the old comparison');
+                await expect.poll(reads).toEqual([2, 2]);
+                await flushHookEffects();
+                await mounted.update(panel('files'));
+                phase = 'notify while hidden';
+                changed = true;
+                publishHomeAccountChange(lifetime.scope.serverId, [reviewId], { changeKinds: ['artifact'] });
+                await flushHookEffects();
+                expect(reads()).toEqual([2, 2]);
+                phase = 'first visible render with both responses held';
+                await mounted.update(panel('overview'));
+                expect(mounted.getTextContent(), 'first visible Review shows neither old verdict nor old finding')
+                    .not.toMatch(/1 finding to decide|Check the old comparison/);
+                await expect.poll(reads).toEqual([3, 3]);
+                phase = 'fresh detail with findings still held';
+                releaseDetail.resolve();
+                await vi.waitFor(() => expect(mounted.getTextContent()).toContain('2 findings to decide'));
+                expect(mounted.getTextContent()).not.toContain('Check the old comparison');
+                phase = 'fresh detail and findings';
+                releaseFindings.resolve();
+                await vi.waitFor(() => expect(mounted.getTextContent()).toContain('Keep the refreshed socket'));
+                expect(reads()).toEqual([3, 3]);
+            } finally {
+                releaseDetail.resolve();
+                releaseFindings.resolve();
+                await screen?.unmount();
+                native.dispose();
+            }
+            return;
+        }
         const { loadSavedScmDiffSummaryResult, retireScmDiffSummaryScope } = await import('@/sync/ops/scmDiffSummary/generate');
         if (scenario === 'cold summary') {
             // Hold the real saved-results network request. Round evidence and Findings are both ready on Home.
@@ -495,6 +595,26 @@ describe('mounted native and hosted host reads', () => {
         const screen = await renderScreen(<PluginHostApiProviderInternal hostApi={native.api} resourceStore={controller.resourceStore}
             accountLifetime={lifetime} mountedPluginId="happier.scm.forge.github"><Probe /></PluginHostApiProviderInternal>);
         try {
+            if (scenario === 'current') {
+                const prior = storage.getState();
+                const settingsScope = { serverId: 'foreground-home', accountId: 'foreground-account' };
+                try {
+                    const readQuality = async () => {
+                        const content = await native.api.readResource(resource);
+                        return JSON.parse(new TextDecoder().decode(content.bytes)).roundQuality;
+                    };
+                    await act(async () => {
+                        storage.setState({ settingsScope, settings: { ...settingsDefaults, reviewQualityAggregation: 'lowest' } });
+                        saveAccountSettings(lifetime.scope, { ...settingsDefaults, reviewQualityAggregation: 'median' }, 1);
+                    });
+                    expect(await readQuality()).toMatchObject({ aggregation: 'median', score: 3.5 });
+                    await expect.poll(() => evidence?.quality).toMatchObject({ aggregation: 'median', score: 3.5 });
+                    await act(async () => { saveAccountSettings(lifetime.scope, settingsDefaults, 2); });
+                    await expect.poll(() => evidence?.quality).toMatchObject({ aggregation: 'lowest', score: 2 });
+                } finally {
+                    await act(async () => { storage.setState({ settingsScope: prior.settingsScope, settings: prior.settings }); });
+                }
+            }
             if (status === 'current') {
                 await expect.poll(() => evidence).toMatchObject({ status, roundOrdinal: second.roundOrdinal,
                     reviewedHead: observedHead, quality: { roundOrdinal: second.roundOrdinal, score: 2 },
@@ -799,6 +919,208 @@ describe('mounted native and hosted host reads', () => {
         } finally { phase = `cleanup after ${phase}`; await watch?.dispose(); frame.dispose(); native.dispose(); }
     });
 
+    it('waits for the admitted B operation while its mount A is offline, then keeps progress and terminal pushes', async () => {
+        let enabled = true;
+        const { controller, lifetime, native } = await mount(() => undefined, () => enabled);
+        // This fixture's ordinary mounted daemon interaction is disabled. Its Account host reads remain available.
+        const identity = { pluginId: 'acme.usage', localId: 'run' };
+        const actionId = buildQualifiedPluginContributionKey(identity);
+        const requestId = 'selected-b-cutout';
+        const resource = { hostRead: 'action.operations.get', input: { requestIdentity: { actionId, requestId } } } as const;
+        const operation = { version: 1, visibility: 'activity', progress: 'reported', cancellation: 'supported',
+            presentation: { onStart: 'current' } } as const;
+        const projected = PluginProjectedActionV2Schema.parse({ id: identity.localId, pluginId: identity.pluginId,
+            occurrenceId: 'selected-b-source', title: 'Run', scopes: ['global'], surfaces: ['ui', 'plugin'],
+            execution: { target: 'daemon' }, dangerLevel: 'safe', available: true, operation });
+        // The daemon store produces snapshots from the actual dispatcher-selected transport target.
+        // Its snapshot push delivery is the process/network boundary; both stores and runner stay real.
+        const daemonStore = createDaemonOperationStore({ onSnapshot: snapshot => actionOperationStore.mergeSnapshots({
+            serverId: lifetime.scope.serverId, snapshots: [snapshot] }) });
+        const runner = createActionOperationRunner({ store: daemonStore,
+            resolveAction: id => ({ actionId: id, title: 'Run', operation }) });
+        const releaseWork = createDeferred<void>();
+        let update: ((label: string) => void) | undefined;
+        let operationSignal: AbortSignal | undefined;
+        const events: unknown[] = [];
+        const read = async () => PluginUiActionOperationHostReadResultV1Schema.parse(JSON.parse(
+            new TextDecoder().decode((await native.api.readResource(resource)).bytes)));
+        let watchingSettled = false;
+        const watching = native.api.watchResource(resource, event => events.push(event)).then(value => {
+            watchingSettled = true; return value;
+        }, error => { watchingSettled = true; throw error; });
+        // Observe an early wrong-target refusal without an unhandled-rejection RED.
+        void watching.catch(() => undefined);
+        let dispatched: ReturnType<typeof dispatchPluginSurfaceAction> | undefined;
+        let watch: Awaited<typeof watching> | undefined;
+        try {
+        await flushHookEffects();
+        expect(watchingSettled).toBe(false);
+        // A remains machine-1 with disabled daemon interaction. B comes from the admitted binding,
+        // never from a manufactured operation snapshot or an authored watch Machine.
+        dispatched = dispatchPluginSurfaceAction({ action: identity, actionRequestId: requestId,
+            resolveContributedAction: () => projected,
+            contributedAction: { machineId: 'selected-machine-b', serverId: lifetime.scope.serverId, accountLifetime: lifetime,
+                execute: async (machineId, request) => {
+                    const result = await runner.observe({ actionId: request.qualifiedActionId, requestId: request.requestId,
+                        input: request.input, scope: { accountId: lifetime.scope.accountId, machineId },
+                        cancellation: request.operation?.cancellation ?? 'unsupported', execute: async context => {
+                            operationSignal = context.signal;
+                            update = label => context.updateProgress({ label });
+                            update('Running selected B');
+                            await releaseWork.promise;
+                            return context.signal.aborted
+                                ? { ok: false, errorCode: 'cancelled', error: 'Stopped' }
+                                : { ok: true, result: { completed: true } };
+                        } });
+                    return { supported: true, result: result.ok
+                        ? { ok: true, result: PluginJsonValueV2Schema.parse(result.result) }
+                        : { ok: false, code: result.errorCode } };
+                } },
+        });
+            watch = await watching;
+            const first = await read();
+            expect(first).toMatchObject({ observation: 'available', operation: { actionId, requestId,
+                scope: { accountId: lifetime.scope.accountId, machineId: 'selected-machine-b' },
+                state: 'running', progress: { label: 'Running selected B' } } });
+            expect(first.operation?.scope.machineId).not.toBe('machine-1');
+            // The one admitted finite observation follows its owner after admission; progress is not a new Action.
+            enabled = false;
+            update?.('Saving selected B');
+            await expect.poll(async () => (await read()).operation?.progress?.label).toBe('Saving selected B');
+            expect(events.some(event => typeof event === 'object' && event !== null && 'kind' in event
+                && event.kind === 'error')).toBe(false);
+            expect(operationSignal?.aborted).toBe(false);
+            releaseWork.resolve();
+            expect(await dispatched).toMatchObject({ ok: true, result: { completed: true } });
+            await expect.poll(async () => (await read()).operation?.state).toBe('succeeded');
+            expect(events.some(event => typeof event === 'object' && event !== null && 'kind' in event
+                && event.kind === 'invalidated')).toBe(true);
+            await expect(native.api.readResource({ ...resource, input: { requestIdentity: { actionId:
+                buildQualifiedPluginContributionKey({ pluginId: 'other.plugin', localId: identity.localId }), requestId } } }))
+                .rejects.toMatchObject({ code: 'plugin_action_caller_forbidden' });
+        } finally {
+            releaseWork.resolve(); await dispatched; controller.dispose();
+            watch ??= await watching.catch(() => undefined);
+            await watch?.dispose(); native.dispose();
+        }
+    });
+
+    it('releases the last exact-request observer before first publication', async () => {
+        let canRead = true;
+        let detachedAdmissions = 0;
+        const { controller, lifetime, native } = await mount(() => undefined, () => {
+            if (!canRead) detachedAdmissions += 1;
+            return canRead;
+        });
+        const actionId = buildQualifiedPluginContributionKey({ pluginId: 'acme.usage', localId: 'run' });
+        const requestId = 'abandoned-before-publication';
+        const resource = { hostRead: 'action.operations.get', input: { requestIdentity: { actionId, requestId } } } as const;
+        const entry = controller.resourceStore!.getEntry(resource);
+        const first = new AbortController();
+        const last = new AbortController();
+        const firstRead = native.api.readResource(resource, { signal: first.signal }).catch((error: unknown) => error);
+        const lastRead = native.api.readResource(resource, { signal: last.signal }).catch((error: unknown) => error);
+        const operation = { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } } as const;
+        const daemonStore = createDaemonOperationStore({ onSnapshot: snapshot => actionOperationStore.mergeSnapshots({
+            serverId: lifetime.scope.serverId, snapshots: [snapshot] }) });
+        const runner = createActionOperationRunner({ store: daemonStore,
+            resolveAction: id => ({ actionId: id, title: 'Run', operation }) });
+        try {
+            await flushHookEffects();
+            expect(entry.getSnapshot().pending).toBe('initial');
+            first.abort();
+            expect(await firstRead).toMatchObject({ code: 'unavailable' });
+            expect(entry.getSnapshot().pending).toBe('initial');
+            last.abort();
+            expect(await lastRead).toMatchObject({ code: 'unavailable' });
+            expect(entry.getSnapshot().pending).toBe('idle');
+
+            // A late daemon result must not admit a detached read. The next reader
+            // still uses the normal Account owner and obtains the terminal operation.
+            canRead = false;
+            await runner.observe({ actionId, requestId, scope: { accountId: lifetime.scope.accountId, machineId: 'selected-machine-b' },
+                input: {}, execute: async () => ({ ok: true, result: { completed: true } }) });
+            await flushHookEffects();
+            expect(detachedAdmissions).toBe(0);
+            expect(entry.getSnapshot()).toMatchObject({ pending: 'idle' });
+            expect(entry.getSnapshot().error).toBeUndefined();
+            canRead = true;
+            const result = await native.api.readResource(resource);
+            expect(PluginUiActionOperationHostReadResultV1Schema.parse(JSON.parse(new TextDecoder().decode(result.bytes))))
+                .toMatchObject({ observation: 'available', operation: { requestId, state: 'succeeded' } });
+        } finally { first.abort(); last.abort(); native.dispose(); }
+    });
+
+    it('cancels a hosted exact-request watch before publication while the page stays current', async () => {
+        const { controller, lifetime, native } = await mount(() => undefined);
+        let mountedRequestId: string | undefined;
+        const frame = hosted(controller, request => {
+            if (request.method === 'watchResource') mountedRequestId ??= request.requestId;
+        });
+        const actionId = buildQualifiedPluginContributionKey({ pluginId: 'acme.usage', localId: 'run' });
+        const requestId = 'opening-hosted-watch';
+        const subscriptionId = 'hosted-operation-watch';
+        const resource = { hostRead: 'action.operations.get', input: { requestIdentity: { actionId, requestId } } } as const;
+        const open = (id: string) => frame.dispatch({ kind: 'subscribe', method: 'watchResource',
+            requestId: id, subscriptionId, payload: { resource } });
+        const close = () => frame.send({ kind: 'disposeHostResource', requestId: 'dispose-hosted-watch', subscriptionId });
+        let settled = false;
+        await frame.send({ kind: 'negotiate', apiRange: '*' });
+        const abandoned = open(requestId).finally(() => { settled = true; });
+        try {
+            await flushHookEffects();
+            expect(settled).toBe(false);
+            expect(mountedRequestId).toBeTypeOf('string');
+            // This is the SDK's pre-acknowledgement withdrawal sequence.
+            await frame.send({ kind: 'cancel', requestId });
+            await close();
+            await flushHookEffects();
+            expect(settled).toBe(true);
+            expect(controller.isCurrent()).toBe(true);
+
+            // A real daemon publication still reaches the page. A new watch
+            // can reuse the retired wire subscription id and see the result.
+            const operation = { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } } as const;
+            const daemonStore = createDaemonOperationStore({ onSnapshot: snapshot => actionOperationStore.mergeSnapshots({
+                serverId: lifetime.scope.serverId, snapshots: [snapshot] }) });
+            const runner = createActionOperationRunner({ store: daemonStore,
+                resolveAction: id => ({ actionId: id, title: 'Run', operation }) });
+            await runner.observe({ actionId, requestId: mountedRequestId!,
+                scope: { accountId: lifetime.scope.accountId, machineId: 'selected-machine-b' },
+                input: {}, execute: async () => ({ ok: true, result: { completed: true } }) });
+            await expect(open('watch-the-existing-operation')).resolves.toMatchObject({ kind: 'result',
+                payload: { result: { subscriptionId } } });
+            await close();
+        } finally { controller.dispose(); await abandoned; frame.dispose(); native.dispose(); }
+    });
+
+    it('never discloses another Account operation under an exact-request watch and retires its pending observer', async () => {
+        const { lifetime, native } = await mount(() => undefined);
+        const identity = { pluginId: 'acme.usage', localId: 'run' };
+        const actionId = buildQualifiedPluginContributionKey(identity);
+        const requestId = 'other-person-request';
+        const resource = { hostRead: 'action.operations.get', input: { requestIdentity: { actionId, requestId } } } as const;
+        const operation = { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } } as const;
+        const daemonStore = createDaemonOperationStore({ onSnapshot: snapshot => actionOperationStore.mergeSnapshots({
+            serverId: lifetime.scope.serverId, snapshots: [snapshot] }) });
+        const runner = createActionOperationRunner({ store: daemonStore,
+            resolveAction: id => ({ actionId: id, title: 'Other person', operation }) });
+        await runner.observe({ actionId, requestId, scope: { accountId: 'different-person', machineId: 'selected-machine-b' },
+            input: {}, execute: async () => ({ ok: true, result: { privateValue: 'must-not-disclose' } }) });
+        const observer = new AbortController();
+        let disclosed = false;
+        const pending = native.api.readResource(resource, { signal: observer.signal }).then(value => {
+            disclosed = true; return value;
+        }).catch((error: unknown) => error);
+        try {
+            await flushHookEffects();
+            expect(disclosed).toBe(false);
+            observer.abort();
+            expect(await pending).toMatchObject({ code: 'unavailable' });
+            expect(disclosed).toBe(false);
+        } finally { observer.abort(); native.dispose(); }
+    });
+
     it('follows a mounted Action request to the distinct daemon operation and streams only its progress', async () => {
         const { controller, lifetime, native } = await mount(() => undefined);
         let mountedRequestId: string | undefined;
@@ -813,21 +1135,24 @@ describe('mounted native and hosted host reads', () => {
         const publish = (snapshot: ReturnType<typeof ActionOperationSnapshotV1Schema.parse>) =>
             actionOperationStore.mergeSnapshots({ serverId: lifetime.scope.serverId, snapshots: [snapshot] });
         const progress = { kind: 'determinate', label: 'Installing local runtime', current: 64, total: 128 } as const;
-        const reads = () => home!.requests.length;
+        // Bootstrap can finish its independent Session discovery while the operation watch settles.
+        const reads = () => home!.requests
+            .map(request => request.url.pathname)
+            .filter(path => path !== '/v2/sessions/metadata-upgrades');
         const updates = () => frame.pushes.filter(value => value && typeof value === 'object'
             && 'payload' in value && JSON.stringify(value).includes('"kind":"invalidated"'));
         try {
             await frame.send({ kind: 'negotiate', apiRange: '*' });
-            const ack = await frame.send({ kind: 'subscribe', method: 'watchResource', requestId: requestIdentity.requestId,
+            const pendingAck = frame.dispatch({ kind: 'subscribe', method: 'watchResource', requestId: requestIdentity.requestId,
                 subscriptionId: 'cutout-watch', payload: { resource } });
-            expect(ack.payload, JSON.stringify(ack.payload)).toMatchObject({ kind: 'result' });
+            await Promise.resolve();
             // Hosted Action dispatch stamps its envelope request ID into the daemon operation.
             // The watch uses that same transport namespace even though the guest only knows its local ID.
             expect(mountedRequestId).toBeTypeOf('string');
             expect(mountedRequestId).not.toBe(requestIdentity.requestId);
             const expected = ActionOperationSnapshotV1Schema.parse({
                 version: 1, operationId: 'separate-daemon-operation', revision: 1, actionId: requestIdentity.actionId,
-                requestId: mountedRequestId, state: 'running', scope: { accountId: lifetime.scope.accountId, machineId: 'machine-1' },
+                requestId: mountedRequestId, state: 'running', scope: { accountId: lifetime.scope.accountId, machineId: 'selected-machine-b' },
                 title: 'Run local action', createdAt: 1, startedAt: 2, cancellation: 'supported', progress,
             });
             const baselineReads = reads();
@@ -835,28 +1160,80 @@ describe('mounted native and hosted host reads', () => {
             publish({ ...expected, operationId: 'different-machine-operation', requestId: 'other-machine-request',
                 scope: { ...expected.scope, machineId: 'other-machine' } });
             publish({ ...expected, operationId: 'other-request', requestId: 'other-cutout-request' });
-            await flushHookEffects();
+            await Promise.resolve();
             expect(updates()).toHaveLength(0);
 
             publish(expected);
+            const ack = await pendingAck;
+            expect(ack.payload, JSON.stringify(ack.payload)).toMatchObject({ kind: 'result' });
+            publish({ ...expected, revision: 2, progress: { ...progress, current: 96 } });
             await expect.poll(() => updates().length).toBe(1);
             const read = await frame.send({ kind: 'request', method: 'readResource', requestId: 'cutout-read', payload: { resource } });
             expect(read.payload).toMatchObject({ kind: 'result' });
             const payload = read.payload as { result: { bytesBase64: string } };
             const snapshot = PluginUiActionOperationHostReadResultV1Schema.parse(JSON.parse(
                 new TextDecoder().decode(decodeBase64(payload.result.bytesBase64))));
-            expect(snapshot).toMatchObject({ operation: { operationId: expected.operationId, requestId: expected.requestId, progress } });
-            const wrongMachine = await native.api.readResource({ ...resource, input: {
+            expect(snapshot).toMatchObject({ operation: { operationId: expected.operationId, requestId: expected.requestId, progress: { ...progress, current: 96 } } });
+            const otherOwnMachine = await native.api.readResource({ ...resource, input: {
                 requestIdentity: { ...requestIdentity, requestId: 'other-machine-request' },
             } });
             expect(PluginUiActionOperationHostReadResultV1Schema.parse(JSON.parse(
-                new TextDecoder().decode(wrongMachine.bytes)))).toEqual({ operation: null, observation: 'unavailable' });
-            expect(reads()).toBe(baselineReads);
+                new TextDecoder().decode(otherOwnMachine.bytes)))).toMatchObject({ operation: { operationId: 'different-machine-operation', scope: { machineId: 'other-machine' } }, observation: 'available' });
+            expect(reads()).toEqual(baselineReads);
 
             await expect(native.api.readResource({ ...resource, input: { requestIdentity: { ...requestIdentity,
                 actionId: buildQualifiedPluginContributionKey({ pluginId: 'other.plugin', localId: 'run' }) } } }))
                 .rejects.toMatchObject({ code: 'plugin_action_caller_forbidden' });
         } finally { frame.dispose(); native.dispose(); }
+    });
+
+    it('reopens an interrupted mounted approval read and receives the exact pushed decline', async () => {
+        const artifactId = 'draw-ask';
+        const actionId = SESSION_INPUT_HANDOFF_ACTION_ID_V1;
+        const resource = { hostRead: 'approval.result', input: { artifactId, actionId } } as const;
+        const firstRead = createDeferred<void>();
+        const reopenedRead = createDeferred<void>();
+        let reads = 0;
+        let request: ApprovalRequestV2;
+        const { controller, lifetime, native, mountAnotherController } = await mount(http => {
+            if (http.url.pathname !== `/v1/artifacts/${artifactId}`) return undefined;
+            const version = request.status === 'open' ? 1 : 2;
+            const artifact = createPlainArtifactHttpFixture({ id: artifactId, title: 'Send design markup', isDecrypted: true,
+                headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version,
+                rawHeader: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) }, 'account-a');
+            if (++reads === 1) firstRead.resolve();
+            if (reads === 2) reopenedRead.resolve();
+            return Response.json(artifact);
+        }, true, reference, undefined, 'happier.design');
+        request = { v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'system' },
+            requestedSurface: 'plugin', actionId, actionArgs: {}, summary: 'Send design markup', executionOriginV1: {
+                v: 1, authority: 'present_user', surface: 'plugin', caller: { kind: 'plugin', pluginId: 'happier.design',
+                    contributionLocalId: 'summary', sourceCustody: { kind: 'development', registeredRootId: 'development-root' } },
+                serverId: lifetime.scope.serverId, accountId: lifetime.scope.accountId, actionId, requestId: 'original-draw',
+            } };
+        const interrupt = new AbortController();
+        try {
+            const first = native.api.readResource(resource, { signal: interrupt.signal }).then(
+                () => 'settled', (error: unknown) => error);
+            expect(await Promise.race([firstRead.promise.then(() => 'reading'), first])).toBe('reading');
+            interrupt.abort();
+            expect(await first).toMatchObject({ code: 'unavailable', diagnostics: [{ code: 'aborted', severity: 'error' }] });
+            controller.dispose();
+            const frame = hosted(mountAnotherController());
+            try {
+                await frame.send({ kind: 'negotiate', apiRange: '*' });
+                const read = frame.dispatch({ kind: 'request', method: 'readResource', requestId: 'reopened-draw', payload: { resource } });
+                expect(await Promise.race([reopenedRead.promise.then(() => 'reading'), read])).toBe('reading');
+                request = { ...request, status: 'rejected', updatedAtMs: 2, decision: { kind: 'reject', decidedAtMs: 2 } };
+                publishHomeAccountChange(lifetime.scope.serverId, [artifactId], { changeKinds: ['artifact'] });
+                const response = await read;
+                expect(response.payload).toMatchObject({ kind: 'result', result: { bytesBase64: expect.any(String) } });
+                const content = response.payload as { result: { bytesBase64: string } };
+                expect(JSON.parse(new TextDecoder().decode(decodeBase64(content.result.bytesBase64)))).toEqual({
+                    settled: true, result: { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' },
+                });
+            } finally { frame.dispose(); }
+        } finally { interrupt.abort(); native.dispose(); }
     });
 
     it('observes authoritative Artifact revisions without disclosing inaccessible Artifacts', async () => {
@@ -909,6 +1286,28 @@ describe('mounted native and hosted host reads', () => {
                 { kind: 'error', code: 'denied', diagnostics: ['plugin_resource_not_found'] },
             ]);
         } finally { frame.dispose(); native.dispose(); }
+    });
+
+    it('tells a mounted plugin that this Account’s Discussions changed, without content and not for a read mark', async () => {
+        const resource = { hostRead: 'discussion.list', input: { anchorCanvasArtifactId: 'design-work' } } as const;
+        const { native, lifetime } = await mount(() => undefined, true, resource);
+        const events: unknown[] = [];
+        const publish = (cursor: number, accountId = 'account-a', hint?: unknown) =>
+            publishMountedDiscussionChanges({ serverId: lifetime.scope.serverId, accountId,
+                changes: [{ cursor, kind: 'discussion', entityId: 'new-discussion', changedAt: cursor, ...(hint ? { hint } : {}) }] });
+        const watch = await native.api.watchResource(resource, event => { events.push(event); });
+        try {
+            publish(1, 'other-account');
+            publish(2, 'account-a', { v: 1, discussions: true, changes: { readState: true } });
+            await flushHookEffects();
+            expect(events).toHaveLength(0);
+            publish(3);
+            await expect.poll(() => events).toMatchObject([{ kind: 'invalidated' }]);
+            await watch.dispose();
+            publish(4);
+            await flushHookEffects();
+            expect(events).toHaveLength(1);
+        } finally { native.dispose(); }
     });
 
     it('publishes one content-free Discussion invalidation to both SDK transports, with no unrelated work and no out-of-scope read', async () => {

@@ -21,6 +21,7 @@ import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from '../../../inputs/inputTypes.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
+import { CODEX_RESET_LIMIT_OPTION } from '../usageResetReview.js';
 import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
 
 
@@ -34,8 +35,44 @@ export const SessionTurnCancelInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: SessionTargetV1Schema,
 }));
 
+export const SessionWakeScheduleInputV1Schema = lazyZodSchema(() => {
+  const reason = z.optional(z.string().check(z.trim(), z.minLength(1)));
+  return z.union([
+    z.strictObject({ at: z.iso.datetime({ offset: true }), reason }),
+    z.strictObject({ inMinutes: z.number().check(z.positive()), reason }),
+  ]);
+});
+export const SessionWakeCancelInputV1Schema = lazyZodSchema(() => z.strictObject({ wakeId: z.string().check(z.minLength(1)) }));
+export const SessionScheduledWakeV1Schema = lazyZodSchema(() => z.strictObject({ wakeId: z.string().check(z.minLength(1)),
+  scheduledAt: z.iso.datetime(), reason: z.optional(z.string().check(z.minLength(1))) }));
+export type SessionScheduledWakeV1 = z.infer<typeof SessionScheduledWakeV1Schema>;
+
+function createSessionWakeActionSpecs() {
+  const common = {
+    executionPlacement: 'session', agentMachineReach: 'outside', requiredAuthority: 'account_automation',
+    approval: { result: 'none' }, safety: 'safe', placements: [],
+    originalExecution: { daemonIngressSurfaces: [] },
+    surfaces: { ui: false, cli: false, agent: true, mcp: true, rpc: false, voice: false, api: false },
+  } as const;
+  return [
+    { ...common, id: 'session.wake.schedule', title: 'Schedule a wake', sideEffectClass: 'write',
+      description: 'Wake this Session after a delay in minutes or at an absolute time. A busy Session takes the wake when it next becomes idle.',
+      bindings: { mcpToolName: 'session_wake_schedule' },
+      inputSchema: SessionWakeScheduleInputV1Schema, outputSchema: SessionScheduledWakeV1Schema },
+    { ...common, id: 'session.wake.list', title: 'List scheduled wakes', sideEffectClass: 'read',
+      description: 'List the pending wakes for this Session.', bindings: { mcpToolName: 'session_wake_list' },
+      inputSchema: lazyZodSchema(() => z.strictObject({})),
+      outputSchema: lazyZodSchema(() => z.strictObject({ wakes: z.array(SessionScheduledWakeV1Schema) })) },
+    { ...common, id: 'session.wake.cancel', title: 'Cancel a scheduled wake', sideEffectClass: 'write',
+      description: 'Cancel a pending wake by its ID.', bindings: { mcpToolName: 'session_wake_cancel' },
+      inputSchema: SessionWakeCancelInputV1Schema,
+      outputSchema: lazyZodSchema(() => z.strictObject({ cancelled: z.boolean() })) },
+  ] as const satisfies readonly PreNormalizedActionSpec[];
+}
+
 function createSessionLifetimeControlActionSpecs() {
   return Object.freeze([
+  ...createSessionWakeActionSpecs(),
   {
     id: 'session.compact', executionPlacement: 'session', approval: { result: 'none' },
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
@@ -45,7 +82,7 @@ function createSessionLifetimeControlActionSpecs() {
     safety: 'safe', sideEffectClass: 'write', placements: ['session_action_menu', 'command_palette'],
     bindings: { voiceClientToolName: 'session_compact', mcpToolName: 'session_compact', rpcMethod: SESSION_RPC_METHODS.SESSION_COMPACT },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    inputHints: { title: 'Compact conversation', fields: [
+    inputHints: { description: 'Ask the current Agent to condense the Session’s conversation history.', title: 'Compact conversation', fields: [
       { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
       { path: 'instructions', title: 'What the summary must keep', widget: 'textarea' },
     ] },
@@ -67,6 +104,7 @@ function createSessionLifetimeControlActionSpecs() {
     bindings: { voiceClientToolName: 'session_turn_cancel', mcpToolName: 'session_turn_cancel', rpcMethod: 'abort' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputHints: {
+      description: 'Request cancellation of the current turn while keeping the session process available.',
       title: 'Stop current turn',
       fields: [{ path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true }],
     },
@@ -88,7 +126,7 @@ function createSessionLifetimeControlActionSpecs() {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: SessionRunnerRuntimeRefreshActionInputV1Schema,
     outputSchema: RestartSessionRunnerResultV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Check the selected Session’s current runtime again.', fields: [
       { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
       { path: 'machineId', title: 'Hosting machine id', widget: 'text', required: true },
       { path: 'serverId', title: 'Home id', widget: 'text' },
@@ -102,7 +140,8 @@ function createSessionLifetimeControlActionSpecs() {
     // Stop ends existing work, so it decides no Machine reach (docs/actions.md).
     id: 'session.stop', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
-    title: 'Stop session',
+    titleKey: "sessionInfo.stopSession",
+    title: 'Stop Session',
     description: 'Stop the specified session. Explicit Stop holds automatic wake until Resume or a new message send; lifecycle control only frees the runner.',
     safety: 'safe',
     sideEffectClass: 'write',
@@ -178,6 +217,7 @@ function createSessionLifetimeControlActionSpecs() {
   {
     id: 'session.pendingInput.interruptAndRun', executionPlacement: 'session', approval: {result: 'required'},
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
+    titleKey: "session.pendingMessages.actions.interruptAndRunNow",
     title: 'Interrupt and run now',
     description: 'Interrupt the live provider turn so its exact native queued prompt can run now.',
     safety: 'danger',
@@ -219,11 +259,31 @@ function createSessionLifetimeControlActionSpecs() {
 export const SESSION_LIFETIME_CONTROL_ACTION_SPECS: ReturnType<typeof createSessionLifetimeControlActionSpecs> = lazyActionSpecArray(createSessionLifetimeControlActionSpecs);
 
 
+const resetCreditReviewSchema = lazyZodSchema(() => z.object({ sessionId: z.string(), issueFingerprint: z.optional(z.string()),
+  agentId: z.optional(z.string()), resumePromptMode: z.optional(z.enum(['standard', 'off', 'custom'])),
+  spends: z.literal('one'), limit: z.literal('codex_unstated') }));
+const resetCreditReview = {
+  technicalInputPaths: ['issueFingerprint', 'agentId'], inputSchema: resetCreditReviewSchema, retainInputOnSettlement: true,
+  projectInput: (raw: unknown) => resetCreditReviewSchema.parse({ ...SessionUsageLimitConsumeResetCreditRequestV1Schema.parse(raw),
+    spends: 'one', limit: 'codex_unstated' }),
+  inputHints: { fields: [
+    { path: 'sessionId', title: 'Session', widget: 'text' },
+    { path: 'spends', title: 'Uses', widget: 'select', options: [
+      { value: 'one', label: 'One usage reset from the Codex login on that computer. It cannot be returned.',
+        labelKey: 'approvals.usageReview.oneCodexLoginReset' }] },
+    { path: 'limit', title: 'Limit', widget: 'select', options: [
+      CODEX_RESET_LIMIT_OPTION] },
+    { path: 'resumePromptMode', title: 'Continue with', widget: 'select', options: [
+      { value: 'standard', label: 'Standard' }, { value: 'off', label: 'Off' }, { value: 'custom', label: 'Custom' }] },
+    { path: 'issueFingerprint', title: 'Usage limit', widget: 'text' },
+    { path: 'agentId', title: 'Agent', widget: 'text' },
+  ] },
+} satisfies NonNullable<PreNormalizedActionSpec['approvalPresentation']>;
 function createSessionRecoveryActionSpecs() {
   return Object.freeze([
   {
     id: 'session.read_state.set', approval: {result: 'none'},
-    title: 'Mark a session read',
+    title: 'Mark a Session read',
     description: 'Set the caller\u2019s own private read position in a session. Does not resolve approvals, mentions or human attention.',
     safety: 'safe',
     executionPlacement: 'account',
@@ -232,6 +292,7 @@ function createSessionRecoveryActionSpecs() {
     bindings: { mcpToolName: 'session_read_state_set', voiceClientToolName: 'session_read_state_set' },
     sideEffectClass: 'write',
     inputHints: {
+      description: 'Move your private read position in this Session while keeping approvals and mentions pending.',
       title: 'Mark a session read',
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'select', required: true,
@@ -383,15 +444,17 @@ function createSessionRecoveryActionSpecs() {
   {
     id: 'session.usageLimit.consumeResetCredit', executionPlacement: 'session', approval: {result: 'required'},
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
+    originalExecution: { machineAdmission: 'custodian_only' },
+    approvalPolicy: { uiConfirmation: 'policy', deciderRequirementForInput: () => 'person' },
     irreversible: true,
     sideEffectClass: 'external',
     title: 'Apply usage-limit reset credit',
-    description: 'Ask the session runtime to spend a connected-service reset credit for usage-limit recovery.',
+    description: 'Ask the Machine custodian to approve spending a reset credit from their native Codex login for this session.',
     safety: 'danger',
     placements: [],
     bindings: { mcpToolName: 'session_usage_limit_consume_reset_credit' },
     examples: {
-      mcp: { argsExample: '{"sessionId":"{{sessionId}}"}' },
+      mcp: { argsExample: '{"sessionId":"{{sessionId}}","issueFingerprint":"usage-limit:codex:turn-1:1000:5000"}' },
     },
     surfaces: {
       ui: true,
@@ -402,10 +465,12 @@ function createSessionRecoveryActionSpecs() {
       rpc: false,
     },
     inputHints: {
-      description: 'Use a reset credit from your connected account to lift a session\'s usage limit now.',
+      description: 'With the Machine custodian’s approval, spend a reset credit from their native Codex login.',
       title: 'Apply reset credit',
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
+        { path: 'issueFingerprint', title: 'Issue fingerprint', widget: 'text', required: true,
+          description: 'Use the current Session usage-limit recovery issue fingerprint.' },
         {
           path: 'provider',
           title: 'Provider',
@@ -424,6 +489,7 @@ function createSessionRecoveryActionSpecs() {
         },
       ],
     },
+    approvalPresentation: resetCreditReview,
     outputSchema: StrictJsonValueSchema,
     inputSchema: SessionUsageLimitConsumeResetCreditRequestV1Schema,
   } satisfies PreNormalizedActionSpec,
@@ -453,7 +519,7 @@ function createSessionPendingActionSpecs() {
     bindings: { mcpToolName: 'session_pending_send_now' },
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'pending', 'send-now'], visibility: 'canonical' }] },
     inputSchema: SessionPendingSendNowInputSchema, outputSchema: SessionPendingSendNowResultSchema,
-    inputHints: { fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true },
+    inputHints: { description: 'Try sending the selected queued message immediately.', fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true },
       { path: 'localId', title: 'Pending message id', widget: 'text', required: true },
       { path: 'deliveryIntent', title: 'Delivery intent', widget: 'select', required: true, options: [
         { value: 'steer_now', label: 'Steer' }, { value: 'interrupt_and_send', label: 'Send now' },
@@ -469,7 +535,7 @@ function createSessionPendingActionSpecs() {
     serverTransport: { method: 'POST', path: '/v2/sessions/:sessionId/pending/:localId/restore' },
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'pending', 'requeue'], visibility: 'canonical' }] },
     inputSchema: SessionPendingDeliveryRecoveryInputV1Schema, outputSchema: SessionPendingDeliveryRecoveryResultV1Schema,
-    inputHints: { fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true },
+    inputHints: { description: 'Return a discarded message to the selected Session’s queue.', fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true },
       { path: 'localId', title: 'Pending message id', widget: 'text', required: true }] },
   } satisfies PreNormalizedActionSpec,
   {

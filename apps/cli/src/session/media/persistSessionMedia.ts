@@ -1,7 +1,6 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
-import { tmpdir } from 'node:os';
-import { dirname, extname, join } from 'node:path';
+import { dirname, extname } from 'node:path';
 
 import { configuration } from '@/configuration';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
@@ -10,7 +9,7 @@ import { ensureSessionMediaIgnoreRule } from '@/transfers/targets/ensureSessionM
 import {
   DEFAULT_SESSION_MEDIA_TRANSFER_CONFIG,
   persistedSessionMediaCategoryToTransferCategory,
-  resolveConfiguredSessionMediaTransferTarget,
+  createSessionMediaTransferTargetResolver,
   type SessionMediaTransferConfig,
 } from '@/transfers/targets/resolveSessionMediaTransferTarget';
 import { resolveWorkspaceFileUploadTarget } from '@/transfers/targets/resolveWorkspaceFileUploadTarget';
@@ -178,10 +177,8 @@ export async function persistSessionMedia(params: Readonly<{
 
   const config = params.config ?? DEFAULT_SESSION_MEDIA_TRANSFER_CONFIG;
   const transferCategory = persistedSessionMediaCategoryToTransferCategory(params.input.category);
-  const tempUploadRoot = join(tmpdir(), 'happier', 'uploads', randomUUID());
-  const resolvedTarget = resolveConfiguredSessionMediaTransferTarget({
+  const resolvedTarget = createSessionMediaTransferTargetResolver()({
     config,
-    tempUploadRoot,
     workingDirectory: params.workingDirectory,
     accessPolicy: params.accessPolicy,
     category: transferCategory,

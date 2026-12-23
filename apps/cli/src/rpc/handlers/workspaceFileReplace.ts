@@ -1,6 +1,8 @@
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createHash } from 'node:crypto';
+import { clearTimeout, setTimeout } from 'node:timers';
 import { run as runRipgrep } from '@/integrations/ripgrep/index';
+import { resolveBackgroundSearchThreadCount } from '@/processes/backgroundProcessPriority';
 import { computeFileReplacement, decodeReplaceFileText } from '@happier-dev/protocol/machines/workspaceFilesReplace';
 import { applyInverseEdits } from '@happier-dev/protocol/diff/hunks';
 import { isFilesystemWriteGuardErrorCode } from '@happier-dev/protocol/actions/filesystemActionFamily';
@@ -9,7 +11,7 @@ import { DaemonWorkspaceFileReplacePreviewRequestSchema, DaemonWorkspaceFileRepl
   type DaemonWorkspaceFileReplacePreviewResponse, type DaemonWorkspaceFileReplaceApplyResponse } from '@happier-dev/protocol/machines/workspaceFiles';
 import type { FilesystemAccessPolicy } from './fileSystem/accessPolicy/filesystemAccessPolicy';
 import { authorizeFilesystemPath, authorizeFilesystemPathWithinRoot } from './fileSystem/accessPolicy/filesystemPathAuthorization';
-import { isSafeRelativeWorkspacePath, workspaceFileExclusionArguments } from './workspaceFilePaths';
+import { formatBroadContentSearchRootMessage, isBroadContentSearchRoot, isSafeRelativeWorkspacePath, selectSuggestedKnownProjectRoots, workspaceFileExclusionArguments } from './workspaceFilePaths';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { registerActionSpecRpcHandlers } from './registerActionSpecRpcHandlers';
 import type { RpcActionExecutor } from './_actionDispatchAdapter';
@@ -22,7 +24,46 @@ type FileResult = ApplySuccess['results'][number];
 type PreviewSuccess = Extract<DaemonWorkspaceFileReplacePreviewResponse, { ok: true }>;
 type FilesystemEffectContext = Readonly<{
   signal?: AbortSignal;
+  deadlineAtMs?: number;
+  readKnownProjectRoots?: () => readonly string[];
 }>;
+
+const MAX_NATIVE_TIMER_DELAY_MS = 2_147_483_647;
+
+function linkReplaceDeadlineSignal(context: FilesystemEffectContext | undefined): Readonly<{
+  signal: AbortSignal;
+  dispose: () => void;
+}> {
+  const controller = new AbortController();
+  const onCallerAbort = () => {
+    controller.abort(context?.signal?.reason ?? Object.assign(new Error('Workspace file replace preview aborted'), { name: 'AbortError' }));
+  };
+  if (context?.signal?.aborted) onCallerAbort();
+  else context?.signal?.addEventListener('abort', onCallerAbort, { once: true });
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const schedule = () => {
+    if (context?.deadlineAtMs === undefined || controller.signal.aborted) return;
+    const remainingMs = context.deadlineAtMs - Date.now();
+    if (remainingMs <= 0) {
+      controller.abort(Object.assign(new Error('Workspace file replace preview RPC deadline expired'), {
+        name: 'AbortError', code: 'WORKSPACE_REPLACE_DEADLINE_EXPIRED',
+      }));
+      return;
+    }
+    timer = setTimeout(schedule, Math.min(MAX_NATIVE_TIMER_DELAY_MS, remainingMs));
+    timer.unref?.();
+  };
+  schedule();
+
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      if (timer !== undefined) clearTimeout(timer);
+      context?.signal?.removeEventListener('abort', onCallerAbort);
+    },
+  };
+}
 
 /** Destination absence through the admitted source (same outcome code as the guarded writer). */
 async function assertWorkspaceFileAbsent(path: string): Promise<void> {
@@ -59,25 +100,46 @@ export async function previewWorkspaceFileReplace(
     const request = parsed.data;
     const root = authorizeFilesystemPath({ targetPath: request.rootPath, defaultDirectory: workingDirectory, accessPolicy });
     if (!root.valid) return { ok: false, code: 'root_not_allowed' };
+    if (await isBroadContentSearchRoot(root.resolvedPath)) {
+      const suggested = context?.readKnownProjectRoots
+        ? await selectSuggestedKnownProjectRoots({
+          candidates: context.readKnownProjectRoots(),
+          refusedRootPath: root.resolvedPath,
+          defaultDirectory: workingDirectory,
+          accessPolicy,
+        })
+        : [];
+      return {
+        ok: false,
+        code: 'root_too_broad',
+        message: formatBroadContentSearchRootMessage(root.resolvedPath, suggested),
+      };
+    }
     const matcher = { query: request.query, replacement: request.replacement, matchCase: request.matchCase ?? false, regex: request.regex ?? false };
     const files: PreviewSuccess['files'] = [];
     const skipped = { notText: 0 };
     let coverage: PreviewSuccess['coverage'] = 'complete';
     let lastPath = request.cursor?.path;
+    const { signal: scanSignal, dispose: disposeScanSignal } = linkReplaceDeadlineSignal(context);
     try {
       // Validate even an empty corpus through the one JavaScript matcher.
       computeFileReplacement(new Uint8Array(), matcher);
-      context?.signal?.throwIfAborted();
+      scanSignal.throwIfAborted();
       // Rust and JavaScript regexes can disagree even when both compile (for
       // example Unicode word boundaries), and rg omits empty files from queried
       // results. Inventory regex candidates so the JS owner alone decides hits.
-      const discovery = await runRipgrep(['--no-config', '--null',
+      const discovery = await runRipgrep([
+        '--no-config', '--null',
+        '--threads', String(resolveBackgroundSearchThreadCount()),
         ...(request.includeHidden ? ['--hidden'] : []), ...workspaceFileExclusionArguments(),
-        ...(matcher.regex ? ['--files', '--', '.'] : ['--files-with-matches', '--binary', '--fixed-strings',
+        ...(matcher.regex ? ['--files', '--', '.'] : ['--files-with-matches', '--fixed-strings',
           ...(!matcher.matchCase ? ['--ignore-case'] : []), '--', request.query, '.'])], {
-        cwd: root.resolvedPath, signal: context?.signal, maxStderrBytes: WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES,
+        cwd: root.resolvedPath,
+        signal: scanSignal,
+        scheduling: 'background',
+        maxStderrBytes: WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES,
       });
-      context?.signal?.throwIfAborted();
+      scanSignal.throwIfAborted();
       if (discovery.exitCode === 127) return { ok: false, code: 'ripgrep_unavailable' };
       if (discovery.exitCode !== 0 && discovery.exitCode !== 1) {
         if (discovery.exitCode !== 2 || !discovery.stdout) return { ok: false, code: 'ripgrep_failed' };
@@ -87,19 +149,19 @@ export async function previewWorkspaceFileReplace(
       const longestCursor = paths.reduce((longest, path) => responseBytes(path) > responseBytes(longest) ? path : longest, '');
       // Reserve the largest envelope produced by this scan. Measure each
       // bounded match once, never stringify an oversized repeated-line page.
-      const envelopeBytes = responseBytes({ ok: true, files: [], skipped: { notText: paths.length }, hasMore: false, coverage: 'complete', cursor: { path: longestCursor } });
+      const envelopeBytes = responseBytes({ ok: true, files: [], skipped: { notText: paths.length }, hasMore: false, coverage: 'complete', binaryFilesSkipped: true, cursor: { path: longestCursor } });
       let filesBytes = 0;
       for (const path of paths) {
-        context?.signal?.throwIfAborted();
+        scanSignal.throwIfAborted();
         if (request.cursor && path <= request.cursor.path) continue;
         const authorization = isSafeRelativeWorkspacePath(path)
           ? authorizeFilesystemPathWithinRoot({ targetPath: path, rootPath: root.resolvedPath, defaultDirectory: workingDirectory, accessPolicy })
           : { valid: false as const };
         if (!authorization.valid) { coverage = 'partial'; lastPath = path; continue; }
         let bytes: Buffer;
-        context?.signal?.throwIfAborted();
+        scanSignal.throwIfAborted();
         try { bytes = await currentWorkspaceSource().readFile(authorization.resolvedPath); } catch { coverage = 'partial'; lastPath = path; continue; }
-        context?.signal?.throwIfAborted();
+        scanSignal.throwIfAborted();
         const replacement = computeFileReplacement(bytes, matcher);
         if (replacement.kind === 'skip') { skipped.notText++; coverage = 'partial'; lastPath = path; continue; }
         if (!replacement.matches.length) { lastPath = path; continue; }
@@ -124,17 +186,24 @@ export async function previewWorkspaceFileReplace(
         }
         const additionBytes = fileBytes + (files.length ? 1 : 0);
         if (envelopeBytes + filesBytes + additionBytes > WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES) {
-          context?.signal?.throwIfAborted();
-          return { ok: true, files, skipped, hasMore: true, coverage: 'partial', cursor: { path: lastPath! } };
+          scanSignal.throwIfAborted();
+          return { ok: true, files, skipped, hasMore: true, coverage: 'partial', binaryFilesSkipped: true, cursor: { path: lastPath! } };
         }
         files.push(file); filesBytes += additionBytes; lastPath = path;
       }
-      context?.signal?.throwIfAborted();
-      return { ok: true, files, skipped, hasMore: false, coverage };
+      scanSignal.throwIfAborted();
+      return { ok: true, files, skipped, hasMore: false, coverage, binaryFilesSkipped: true };
     } catch (error) {
-      if (context?.signal?.aborted || error instanceof Error && error.name === 'AbortError') throw error;
+      if (scanSignal.aborted || context?.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        if (error instanceof Error && error.name === 'AbortError') throw error;
+        throw scanSignal.reason instanceof Error && scanSignal.reason.name === 'AbortError'
+          ? scanSignal.reason
+          : Object.assign(new Error('Workspace file replace preview aborted'), { name: 'AbortError' });
+      }
       if (readErrorCode(error) === 'WORKSPACE_ROOT_NOT_FOUND') return { ok: false, code: 'root_not_found' };
       return { ok: false, code: error instanceof SyntaxError ? 'invalid_pattern' : 'ripgrep_failed' };
+    } finally {
+      disposeScanSignal();
     }
 }
 

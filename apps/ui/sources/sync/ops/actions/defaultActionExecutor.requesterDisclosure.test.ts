@@ -23,6 +23,7 @@ import { createExistingSessionDirectoryPreflightResult, createPlainSessionCurren
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -271,12 +272,20 @@ describe('requester credential disclosure at the human Action front door', () =>
     });
 
     it.each([
-        { actionId: 'workflow.run.start', lifetimeSession: false },
-        { actionId: 'workflow.trigger.add', lifetimeSession: false },
-        { actionId: 'workflow.trigger.update', lifetimeSession: false },
-        { actionId: 'workflow.trigger.add', lifetimeSession: true },
+        { actionId: 'workflow.run.start', lifetimeSession: false, accessClass: 'full' },
+        { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'full' },
+        { actionId: 'workflow.trigger.update', lifetimeSession: false, accessClass: 'full' },
+        { actionId: 'workflow.trigger.add', lifetimeSession: true, accessClass: 'full' },
+        { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'restricted' },
+        { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: undefined },
+        { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'refused' },
+        { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'http-refused' },
+        { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'machine-unavailable' },
+        { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'unreachable' },
+        { actionId: 'workflow.run.start', lifetimeSession: false, accessClass: 'refused' },
+        { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'key_pending' },
     ] as const)(
-        'discloses requester retention before approving $actionId on a shared Machine (Session lifetime=$lifetimeSession)', async ({ actionId, lifetimeSession }) => {
+        'reviews requester retention before approving $actionId on a shared Machine (Session lifetime=$lifetimeSession, class=$accessClass)', async ({ actionId, lifetimeSession, accessClass }) => {
         const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow requester Home', serverUrl: 'https://workflow-disclosure.test',
             serverIdentityId: 'srv_workflow_disclosure', accountId: 'bob', currentAccount: true });
         await harness.requireUiApproval(serverId, actionId);
@@ -286,8 +295,13 @@ describe('requester credential disclosure at the human Action front door', () =>
             installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const };
         answerMachineAccessClass(serverId, machine);
-        harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
-            machineId: 'alice-machine', custodian, access: { ...machine.access, effectiveAccessClass: 'full' as const },
+        harness.answer(serverId, '/v1/machines/alice-machine/access', accessClass === 'refused'
+            ? { body: { kind: 'refused', code: 'access_denied' } }
+            : accessClass === 'http-refused' ? { status: 403, body: { kind: 'refused', code: 'access_denied' } }
+            : accessClass === 'machine-unavailable' ? { body: { kind: 'refused', code: 'machine_unavailable' } }
+            : accessClass === 'unreachable' ? { status: 503, body: { error: 'unavailable' } } : { body: {
+            machineId: 'alice-machine', custodian, access: { ...machine.access,
+                ...(accessClass === 'key_pending' ? { accessState: 'key_pending' } : { effectiveAccessClass: accessClass }) },
             canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
         } });
         harness.answer(serverId, '/v3/automations/workflow-trigger', { body: {
@@ -322,6 +336,24 @@ describe('requester credential disclosure at the human Action front door', () =>
         });
         try {
             const result = await pending;
+            if (accessClass !== 'full') {
+                expect(ActionExecuteFailureSchema.parse(result)).toMatchObject({ ok: false,
+                    errorCode: accessClass === 'key_pending' ? 'session_data_key_unavailable'
+                        : accessClass === 'unreachable' ? 'machine_access_request_failed'
+                        : accessClass === 'machine-unavailable' ? 'target_unavailable'
+                        : accessClass === 'refused' && actionId === 'workflow.run.start' ? 'permission_denied' : 'access_denied' });
+                if (accessClass === 'refused' && actionId === 'workflow.trigger.add') {
+                    expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ errorCode: 'access_denied', effectAttempted: false,
+                        failureCause: { errorCode: 'access_denied' } });
+                }
+                const { Modal } = await import('@/modal');
+                expect(vi.mocked(Modal.show).mock.calls.some(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')).toBe(false);
+                expect(machineDispatch).not.toHaveBeenCalled();
+                expect(harness.requestsFor(`/v1/actions/${actionId}`)).toEqual([]);
+                expect(harness.requestsFor(`/v1/actions/${actionId}/execution-authorization`)).toEqual([]);
+                expect(harness.artifacts(serverId).list()).toEqual([]);
+                return;
+            }
             expect(result, JSON.stringify(result) + ' requests: ' + harness.requests.map(request => request.path).join(' ')).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
             const { Modal } = await import('@/modal');
             const review = vi.mocked(Modal.show).mock.calls.find(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')?.[0];
@@ -930,7 +962,8 @@ describe('requester credential disclosure at the human Action front door', () =>
 
     // P03 R11 ruling: the rare review→confirm path re-dispatches as a fresh invocation and may re-read
     // Machine grants once; no per-invocation custody carrier is kept between the two presses.
-    it('confirms a carried daemon review with at most two Machine grants reads (P03 R11)', async () => {
+    it.each(['full', 'restricted before the review'] as const)('confirms a carried daemon review with at most two Machine grants reads (P03 R11, %s)', async access => {
+        let requesterDispatches = 0;
         const homeId = 'srv_requester_confirm';
         const serverId = await addHomeWithMachineAccessClass({ name: 'Original requester Home', serverUrl: 'https://requester-confirm.test',
             serverIdentityId: homeId, accountId: 'bob', currentAccount: true });
@@ -943,11 +976,13 @@ describe('requester credential disclosure at the human Action front door', () =>
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
         answerMachineAccessClass(serverId, machine);
-        harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
+        // The review describes the access that holds when it is shown, not when the start was first pressed.
+        harness.answer(serverId, '/v1/machines/alice-machine/access', { select: () => ({ body: {
             machineId: 'alice-machine', custodian,
-            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready',
+                ...(access !== 'full' && requesterDispatches > 0 ? { effectiveAccessClass: 'restricted' } : {}) },
             canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
-        } });
+        } }) });
         harness.answer(serverId, '/v1/actions/session.spawn_new/execution-authorization', { select: body => {
             const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-confirm-root', binding: {
@@ -957,7 +992,6 @@ describe('requester credential disclosure at the human Action front door', () =>
                 target: mint.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(mint.envelope),
             } }) };
         } });
-        let requesterDispatches = 0;
         harness.answer(serverId, '/v1/actions/session.spawn_new', { select: body => {
             const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             requesterDispatches += 1;
@@ -984,14 +1018,18 @@ describe('requester credential disclosure at the human Action front door', () =>
         // The carried review is completed by the person's own preview builder, so the requester's custody is disclosed.
         expect(previews).toHaveLength(1);
         expect(previews[0]).toMatchObject({ requesterCredentialDisclosure: {
-            disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine' } });
+            disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine', fullSignIn: access === 'full' } });
+        const { t } = await import('@/text');
+        expect(previews[0]).toMatchObject({ summary: expect.stringContaining(
+            t(access === 'full' ? 'machineRequester.fullSignIn' : 'machineRequester.scopedSignIn', { machine: 'alice-machine' })) });
         expect(requesterDispatches).toBe(2);
         expect(harness.requestsFor('/v1/machines/alice-machine/access').length).toBeLessThanOrEqual(2);
     });
 
     it.each([
-        { surface: 'ui', route: 'native' }, { surface: 'ui', route: 'provider' }, { surface: 'ui', route: 'auth-free' },
-    ] as const)('discloses the original requester custody before a $surface $route Ask can launch', async ({ surface, route }) => {
+        { surface: 'ui', route: 'native', pendingReview: false }, { surface: 'ui', route: 'provider', pendingReview: false },
+        { surface: 'ui', route: 'auth-free', pendingReview: false }, { surface: 'ui', route: 'native', pendingReview: true },
+    ] as const)('discloses the original requester custody before a $surface $route Ask can launch (pending review=$pendingReview)', async ({ surface, route, pendingReview }) => {
         const serverId = await addHomeWithMachineAccessClass({ name: 'Original requester Home', serverUrl: 'https://requester-disclosure.test',
             serverIdentityId: 'srv_requester_disclosure', accountId: 'bob', currentAccount: true });
         const home = harness.findByServerUrl('https://requester-disclosure.test');
@@ -1004,11 +1042,11 @@ describe('requester credential disclosure at the human Action front door', () =>
             installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const };
         answerMachineAccessClass(serverId, machine);
-        harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
+        harness.answer(serverId, '/v1/machines/alice-machine/access', { select: () => ({ body: {
             machineId: 'alice-machine', custodian,
-            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: pendingReview && harness.requestsFor('/v1/actions/session.spawn_new').length > 0 ? 'key_pending' : 'ready' },
             canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
-        } });
+        } }) });
         answerDaemonCarriedReview(serverId, 'srv_requester_disclosure', 'session.spawn_new');
         const agentTargetKey = 'agent:happier.agent.claude/claude';
         if (route !== 'native') {
@@ -1066,6 +1104,17 @@ describe('requester credential disclosure at the human Action front door', () =>
             // the Approval a daemon creates for another surface (voice) takes its disclosure from the daemon side
             // (UI SYSTEM ORCH correction, option 1), so it is not exercised through this fixture.
             const result = await pending;
+            if (pendingReview) {
+                expect(ActionExecuteFailureSchema.parse(result)).toMatchObject({ ok: false, errorCode: 'session_data_key_unavailable',
+                    details: { type: 'error', code: 'session_data_key_unavailable', retryable: false } });
+                const { Modal } = await import('@/modal');
+                expect(vi.mocked(Modal.show).mock.calls.some(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')).toBe(false);
+                expect(harness.requestsFor('/v1/actions/session.spawn_new')).toHaveLength(1);
+                expect(harness.requestsFor('/v1/actions/session.spawn_new/execution-authorization')).toHaveLength(1);
+                expect(harness.artifacts(serverId).list()).toEqual([]);
+                expect(machineDispatch.mock.calls.some(([request]) => request?.payload?.kind === 'requester_session_bootstrap_v1')).toBe(false);
+                return;
+            }
             expect(result, JSON.stringify(result) + ' requests: ' + harness.requests.map(request => request.path).join(' ')).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
             const { Modal } = await import('@/modal');
             const review = vi.mocked(Modal.show).mock.calls.find(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')?.[0];

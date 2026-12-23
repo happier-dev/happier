@@ -9,6 +9,7 @@ import { useReturningGreeting } from '@/components/onboarding/preAuth/useReturni
 import { useRowActionHoverHost } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
 import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { SessionGettingStartedGuidance } from '@/components/sessions/guidance/SessionGettingStartedGuidance';
+import { isUsageQueryWidget, readStandaloneUsageWidgetClauses, UsageWidgetBatchProvider } from '@/components/settings/usage/widgets/usageWidgetBatch';
 import { useSessionGettingStartedGuidanceBaseModel } from '@/components/sessions/guidance/useSessionGettingStartedGuidanceBaseModel';
 import { isSessionGettingStartedGuidanceHome } from '@/components/sessions/guidance/gettingStartedModel';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -26,6 +27,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { createNearViewportTracker, createExactWidgetViewportTracker, type NearViewportTracker } from '@/components/widgets/nearViewport';
 import { resolveWidgetInstanceTitle, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { useWidgetFrameRename } from '@/components/widgets/frame/useWidgetFrameRename';
+import { useWidgetFrameValuesEntries } from '@/components/widgets/frame/widgetFrameBodyActions';
 import { useWidgetInputsEditor } from '@/components/widgets/surface/useWidgetInputsEditor';
 import { useWidgetInstanceNetworkEditor } from '@/components/widgets/surface/useWidgetInstanceNetworkEditor';
 import { useWidgetDefinitionFlows } from '@/components/widgets/definitions/useWidgetDefinitionFlows';
@@ -35,7 +37,7 @@ import { WidgetGroupFrame } from '@/components/widgets/group/WidgetGroupFrame';
 import { readWidgetGroupTitle } from '@/components/widgets/group/widgetGroupTitle';
 import { WidgetGroupMenuButton } from '@/components/widgets/group/WidgetGroupMenuButton';
 import { WidgetGroupBar } from '@/components/widgets/group/WidgetGroupBar';
-import { buildWidgetGroupMembershipActions, describeWidgetGroup, describeWidgetGroupAmong, resolveWidgetGroupChildSizeLimit, WIDGET_GROUP_ICON, type WidgetGroupOperations } from '@/components/widgets/group/widgetGroupMenu';
+import { buildWidgetGroupMembershipActions, describeWidgetGroup, resolveWidgetGroupChildSizeLimit, resolveWidgetGroupNamesAmong, WIDGET_GROUP_ICON, type WidgetGroupOperations } from '@/components/widgets/group/widgetGroupMenu';
 import { useWidgetCarriedIdentity } from '@/components/widgets/surface/widgetCarriedIdentity';
 import { useWidgetGroupHeaderReading, type WidgetGroupHeaderReading } from '@/components/widgets/group/widgetGroupInputs';
 import { useWidgetGroupCardSource, type WidgetGroupInputReadings } from '@/components/widgets/group/widgetGroupFollowedInputs';
@@ -72,14 +74,14 @@ import { useHomeHubLayout, type HomeHubLayout } from './layout/useHomeHubLayout'
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useIsDataReady } from '@/sync/domains/state/storage';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { SessionSurfaceEntityDragHandle, SessionSurfaceEntityFeedback, SessionSurfaceEntityTargetFeedback, useSessionSurfaceCarriedStyle, useSessionSurfaceEntityDrag, useSessionSurfaceGeometryRefresh, type SessionSurfaceEntityBinding } from '@/components/sessions/board/SessionSurfaceEntityDrag';
 import { useWidgetMovementAdmission } from '@/components/widgets/surface/useWidgetMovementAdmission';
 import { widgetEntitySourceRef, widgetMovementRefused } from '@/sync/ops/actions/widgetEntityMovement';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { useUnistyles } from 'react-native-unistyles';
 import { useAtmosphere } from '@/components/atmosphere/useAtmosphere';
 import { atmosphereStageStore, useAtmospherePictureShown, useAtmosphereSending, useAtmosphereSendDissolving } from '@/components/atmosphere/atmosphereStage';
@@ -126,6 +128,7 @@ const HOME_LOOK_TARGET: LookTarget = Object.freeze({ surface: 'home' });
 /** Home has no Session of its own: a Session input there is chosen, never borrowed from the page. */
 const HOME_CONTEXT: WidgetSurfaceContext = Object.freeze({});
 const isWorkspaceInputPending = (workspace: WorkspaceNavigationContextValue | null) => workspace?.inputPending === true;
+const isWorkspaceRootHome = (workspace: WorkspaceNavigationContextValue | null) => workspace?.active === true && workspace.launchPathname === '/';
 
 type SlotProps = Readonly<{
     index: number;
@@ -143,6 +146,9 @@ type SlotProps = Readonly<{
     /** Move handles show only while Home is being customized; in view mode a widget's ⋯ is its frame's to show (WidgetFrame). */
     showGrips: boolean;
     groupOperations: WidgetGroupOperations;
+    /** Resolved once per visible layout for O(1) child title and group ordinal lookups. */
+    childTitle: (instanceId: string) => string;
+    groupNames: ReadonlyMap<string, string>;
     /** The carried widget's current placement on its own surface, for a group's width admission. */
     movementSourceItem: WidgetLayoutItemV1 | undefined;
 }>;
@@ -202,21 +208,30 @@ function HubBuiltinSlot(props: SlotProps & Readonly<{
     );
 }
 
-function describeContainer(items: readonly WidgetLayoutItemV1[], groupId: string | undefined, childTitle: (instanceId: string) => string): string {
-    const group = groupId ? items.find((item): item is WidgetLayoutGroupV1 => item.kind === 'group' && item.id === groupId) : undefined;
-    return group ? describeWidgetGroupAmong(items, group, childTitle) : t('common.home');
+function describeContainer(
+    items: readonly WidgetLayoutItemV1[],
+    groupId: string | undefined,
+    childTitle: (instanceId: string) => string,
+    groupNames: ReadonlyMap<string, string>,
+): string {
+    if (!groupId) return t('common.home');
+    const resolved = groupNames.get(groupId);
+    if (resolved !== undefined) return resolved;
+    const group = items.find((item): item is WidgetLayoutGroupV1 => item.kind === 'group' && item.id === groupId);
+    return group ? describeWidgetGroup(group, childTitle) : t('common.home');
 }
 
 /** A Home card's drop target: the line above or below it, in its group when it is grouped. */
 function homeCardTarget(input: Readonly<{ surface: WidgetSurfaceRefV1; items: readonly WidgetLayoutItemV1[]; itemId: string; title: string;
     topLevelIds: readonly string[];
-    groupId: string | undefined; sourceItem: WidgetLayoutItemV1 | undefined; childTitle: (instanceId: string) => string }>): Pick<SessionSurfaceEntityBinding, 'target' | 'pointerDestination' | 'getWidgetAreaTarget'> {
+    groupId: string | undefined; sourceItem: WidgetLayoutItemV1 | undefined; childTitle: (instanceId: string) => string;
+    groupNames: ReadonlyMap<string, string> }>): Pick<SessionSurfaceEntityBinding, 'target' | 'pointerDestination' | 'getWidgetAreaTarget'> {
     return {
         target: widgetLayoutCardDropTarget({ surface: input.surface, items: input.items, itemId: input.itemId, title: input.title,
             topLevelIds: input.topLevelIds,
             // The chooser heads a card's places with the container they are in: its group, or Home.
             groupId: input.groupId, sourceItem: input.sourceItem,
-            groupLabel: describeContainer(input.items, input.groupId, input.childTitle),
+            groupLabel: describeContainer(input.items, input.groupId, input.childTitle, input.groupNames),
             describeGroup: group => describeWidgetGroup(group, input.childTitle) }),
         pointerDestination: (bounds, pointer) => resolveWidgetCardPointerDestination(input.itemId, input.groupId, bounds, pointer),
         getWidgetAreaTarget: () => ({ surface: input.surface, groupId: input.groupId ?? null, itemId: input.itemId,
@@ -232,11 +247,10 @@ function homeCardTarget(input: Readonly<{ surface: WidgetSurfaceRefV1; items: re
  */
 function HubGroupSlot(props: SlotProps & Readonly<{ section: HubGroupSection }>) {
     const phone = !useIsTablet();
-    const { section, layout } = props;
+    const { section, layout, childTitle, groupNames } = props;
     const group = section.group;
     const testID = `home-hub.section.${section.id}`;
-    const childTitle = React.useMemo(() => homeChildTitle(layout.sections), [layout]);
-    const name = describeWidgetGroupAmong(layout.items, group, childTitle);
+    const name = groupNames.get(group.id) ?? describeWidgetGroup(group, childTitle);
     const candidates = React.useMemo(() => section.children.map(child => child.widget ?? null), [section.children]);
     const cells = React.useMemo(() => resolveWidgetGroupCells('home', section.children.map(child => ({ id: child.id, size: child.size }))),
         [section.children]);
@@ -327,24 +341,39 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
         account ? { serverId: account.serverId, accountId: account.accountId, owner: { kind: 'home' } } : null
     ), [account]);
     // Edit inputs… and the card's repair line: this copy only, through the Home layout owner.
-    const saveInputs = React.useCallback((bindings: WidgetInputBindingsV1) => (
-        runWidgetSetupCommand(() => setInputs(instance.id, bindings), t('widgetAdd.saveFailed'))
+    const saveInputs = React.useCallback((bindings: WidgetInputBindingsV1, paths?: string[]) => (
+        runWidgetSetupCommand(() => setInputs(instance.id, bindings, paths), t('widgetAdd.saveFailed'))
     ), [instance.id, setInputs]);
     // Inside a group with inputs, following the group is one of this copy's choices.
     const groupContext = props.parent?.group.group.context;
     const groupLabels = props.parent?.labels;
     const context = React.useMemo(() => widgetGroupSurfaceContext(HOME_CONTEXT, groupContext, groupLabels), [groupContext, groupLabels]);
-    const edit = useWidgetInputsEditor({ instance, candidate: widget, scope, context, audience: 'personal', setInputs: saveInputs, testID });
+    const edit = useWidgetInputsEditor({ instance, candidate: widget, scope, context, audience: 'personal', setInputs: saveInputs, patchInputs: true, testID });
     const followed = useWidgetGroupCardSource(instance, widget, HOME_CONTEXT, scope?.owner, groupContext, groupLabels, props.parent?.header);
-    const childTitle = React.useMemo(() => homeChildTitle(props.layout.sections), [props.layout]);
+    const { items } = props.layout;
+    const { topLevelIds, groupOperations, widgetDrag, homeSurface, movementSourceItem, childTitle, groupNames } = props;
+    const { id, size } = props.section;
     // Group destinations walk the whole layout and fit each group: the menu asks for them only when it opens.
-    const groupActions = () => buildWidgetGroupMembershipActions({ instanceId: instance.id, size: props.section.size, items: props.layout.items,
-        topLevelIds: props.topLevelIds, childTitle, operations: props.groupOperations });
+    const groupActions = React.useCallback(() => buildWidgetGroupMembershipActions({ instanceId: id, size, items,
+        topLevelIds, childTitle, operations: groupOperations }), [id, size, items, topLevelIds, childTitle, groupOperations]);
     const parent = props.parent;
-    const sizeLimit = parent ? resolveWidgetGroupChildSizeLimit({ group: parent.group.group, groupName: homeHubSectionTitle(parent.group),
-        surface: 'home', sizes: resolveWidgetSizeChoicesV1('home', widget?.sizeDeclaration).sizes }) : undefined;
-    const inGroup = parent ? { index: parent.index, count: parent.group.children.length,
-        onMove: (delta: -1 | 1) => props.groupOperations.move(instance.id, parent.index + delta, parent.group.id) } : undefined;
+    const group = parent?.group;
+    const groupIndex = parent?.index;
+    const sizeLimit = React.useMemo(() => group ? resolveWidgetGroupChildSizeLimit({ group: group.group, groupName: homeHubSectionTitle(group),
+        surface: 'home', sizes: resolveWidgetSizeChoicesV1('home', widget?.sizeDeclaration).sizes }) : undefined, [group, widget?.sizeDeclaration]);
+    const inGroup = React.useMemo(() => group && groupIndex !== undefined ? { index: groupIndex, count: group.children.length,
+        onMove: (delta: -1 | 1) => groupOperations.move(id, groupIndex + delta, group.id) } : undefined, [group, groupIndex, groupOperations, id]);
+    const followSource = React.useMemo(() => followed
+        ? { value: followed.value, wide: parent?.wide ?? true, groupNamesValue: followed.namedInHeader } : undefined, [followed, parent?.wide]);
+    const title = resolveWidgetInstanceTitle(instance, widget);
+    const groupId = group?.id;
+    const entityDrag = React.useMemo<SessionSurfaceEntityBinding | undefined>(() => widgetDrag && homeSurface ? {
+        ...widgetDrag,
+        ...homeCardTarget({ surface: homeSurface, items, itemId: id, topLevelIds, title, groupId, sourceItem: movementSourceItem, childTitle, groupNames }),
+        title,
+        getItem: () => items.some(item => item.kind === 'widget' ? item.instance.id === id
+            : item.children.some(child => child.instance.id === id)) ? { kind: 'home-section', scope: widgetDrag.scope, sectionId: id } : null,
+    } : undefined, [widgetDrag, homeSurface, items, id, topLevelIds, title, groupId, movementSourceItem, childTitle, groupNames]);
     // An HTML copy's guest frame reaches only what its network choice allows (the Board's panel).
     const network = useWidgetInstanceNetworkEditor({ instance, candidate: widget, scope, anchorRef: edit.anchorRef, testID,
         setNetwork: value => runWidgetSetupCommand(() => setNetwork(instance.id, value), t('sessionBoard.item.network.failed')) });
@@ -352,7 +381,7 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
     const definition = useWidgetDefinitionFlows({ instance, size: props.section.size, scope, providedContext: widgetProvidedContext(context), anchorRef: edit.anchorRef, editInputs: edit.editInputs, testID });
     // Rename stays optional (lab dbind N1): an empty name, or the widget's own, goes back to it.
     const renaming = useWidgetFrameRename({
-        title: resolveWidgetInstanceTitle(instance, widget),
+        title,
         testID,
         serverId: scope?.serverId,
         onRename: (next) => {
@@ -360,8 +389,10 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
             if (displayName !== instance.displayName) return rename(instance.id, displayName);
         },
     });
+    // A chart's "Show all" is a line of this menu, as on every other widget area, never one inside the card's held height.
+    const values = useWidgetFrameValuesEntries();
     // "Open <plugin>" is the card's footer; the menu keeps Edit inputs, Rename, width, hide, move and Customize.
-    const menu = (
+    const menu = React.useMemo(() => (
         <HubSectionMenu
             section={props.section}
             index={props.index}
@@ -374,10 +405,12 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
             {...(definition.about ? { onAbout: definition.about } : {})}
             {...(definition.addTo ? { onAddTo: definition.addTo } : {})}
             {...(inGroup ? { inGroup } : {})}
+            valuesActions={values.actions}
             groupActions={groupActions}
             {...(sizeLimit ? { sizeLimit } : {})}
         />
-    );
+    ), [values.actions, props.section, props.index, props.layout, props.onCustomize, edit.anchorRef, edit.editInputs, renaming.begin,
+        network.onNetwork, definition.about, definition.addTo, inGroup, groupActions, sizeLimit]);
     return (
         <>
             <HubWidgetSection
@@ -389,6 +422,8 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
                 inRowOfThree={props.inRowOfThree === true}
                 leads={props.leads === true}
                 menu={menu}
+                lendValues={values.lend}
+                accessory={edit.headerChoice}
                 frameStyle={frameStyle}
                 tracker={props.tracker}
                 titleEditor={renaming.field}
@@ -396,19 +431,9 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
                 showGrip={props.showGrips}
                 preview={props.layout.preview}
                 groupBindings={groupContext}
-                {...(followed ? { followSource: { value: followed.value, wide: parent?.wide ?? true, groupNamesValue: followed.namedInHeader } } : {})}
+                {...(followSource ? { followSource } : {})}
                 {...(edit.onRepairInputs ? { onRepairInputs: edit.onRepairInputs } : {})}
-                {...(props.widgetDrag && props.homeSurface ? { entityDrag: { ...props.widgetDrag,
-                    // The line between cards reorders here; inside a group, within that group (lab wgdnd B).
-                    ...homeCardTarget({ surface: props.homeSurface, items: props.layout.items, itemId: props.section.id,
-                        topLevelIds: props.topLevelIds,
-                        title: resolveWidgetInstanceTitle(props.section.instance, props.section.widget),
-                        groupId: props.parent?.group.id, sourceItem: props.movementSourceItem, childTitle }),
-                    title: resolveWidgetInstanceTitle(props.section.instance, props.section.widget),
-                    getItem: () => props.layout.items.some(item => item.kind === 'widget' ? item.instance.id === props.section.id
-                        : item.children.some(child => child.instance.id === props.section.id))
-                        ? { kind: 'home-section', scope: props.widgetDrag!.scope, sectionId: props.section.id } : null,
-                } } : {})}
+                {...(entityDrag ? { entityDrag } : {})}
             />
             {edit.popover}
             {definition.panel}
@@ -498,6 +523,11 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const localChrome = React.useContext(WorkspaceLocalChromeContext);
     const prepainting = localChrome !== null;
     const layout = useHomeHubLayout(prepainting);
+    const [usageClauses] = React.useState(readStandaloneUsageWidgetClauses);
+    const usageWidgetIds = React.useMemo(() => layout.sections
+        .flatMap(section => section.hidden || section.kind === 'builtin' ? [] : section.kind === 'group' ? section.children : [section])
+        .filter(section => !section.hidden && section.widget && section.instance.definition.kind === 'builtin' && isUsageQueryWidget(section.instance.definition.id))
+        .map(section => section.instance.id), [layout.sections]);
     const topLevelIds = layout.order;
     const [customizeOpen, setCustomizeOpen] = React.useState(false);
     // Brief me (lab voice-moments B0/B1): the greeting turns into the brief, in place, while open.
@@ -536,9 +566,12 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const focused = useIsFocused();
     const presented = useLayoutPresentationActive();
     const closeCustomize = React.useCallback(() => setCustomizeOpen(false), []);
-    // The getting-started guidance is Home only while none of the Home's machines runs; with no machine
-    // yet, Home itself is shown and its widgets carry the first steps (58d AF1).
-    const guidanceIsHome = isSessionGettingStartedGuidanceHome(guidance.kind);
+    const rootHome = useOptionalWorkspaceNavigation(isWorkspaceRootHome);
+    const dataReady = useIsDataReady();
+    const presentingVerifiedLayout = Platform.OS === 'web' && rootHome && layout.hasSnapshot;
+    // Keep the verified layout through core restore. The Machines answer can make
+    // guidance choose the daemon setup while the Account's Settings are still loading.
+    const guidanceIsHome = isSessionGettingStartedGuidanceHome(guidance.kind) && (!presentingVerifiedLayout || dataReady);
     const hasLocalLayout = layout.preview && layout.hasSnapshot;
     const home = useActiveServerSnapshot();
     const accountId = localChrome?.profileId ?? (accountScope?.serverId === home.serverId ? accountScope.accountId : null);
@@ -557,7 +590,8 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const layoutPending = workspacePending || prepainting || layout.preview || retainWarmFrame;
     // Settings › Appearance asks Home to open its own Customize.
     React.useEffect(() => layoutPending ? undefined : subscribeHomeCustomizeRequest(openCustomize), [layoutPending, openCustomize]);
-    const hubShown = warmFrame || (!guidancePending && !guidanceIsHome);
+    const waitsForGuidance = guidancePending && !warmFrame && !presentingVerifiedLayout;
+    const hubShown = !waitsForGuidance && (!guidanceIsHome || warmFrame);
     useCurrentUiContextLocalCommands(!layoutPending && focused && accountScope && hubShown ? [{
         key: `${accountScope.serverId}:${accountScope.accountId}:home-customize`,
         title: `${t(customizeOpen ? 'common.done' : 'homeIndex.customize')}: ${t('common.home')}`,
@@ -596,7 +630,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const planetPane = React.useMemo(() => ({ width: heroFrame.pane.width,
         height: homePlanetDrawnHeight(heroFrame.pane.height, planetFadeTo !== undefined
             ? { to: planetFadeTo } : undefined) }), [heroFrame.pane.height, heroFrame.pane.width, planetFadeTo]);
-    const homeLoading = (!warmFrame && guidancePending) || (!guidanceIsHome && !layout.hasSnapshot && layout.status === 'loading');
+    const homeLoading = waitsForGuidance || (!guidanceIsHome && !layout.hasSnapshot && layout.status === 'loading');
     const homeCovered = usePersonalHomeBootstrapCovered();
     const [homePlanetDrawn, setHomePlanetDrawn] = React.useState(false);
     const onHomePlanetDrawn = React.useCallback(() => setHomePlanetDrawn(true), []);
@@ -717,6 +751,59 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     } : null);
     useSessionSurfaceGeometryRefresh(homeDrop.refresh);
     const homeListRef = React.useCallback((node: ScrollView | null) => { listRef.current = node; homeDrop.ref(node); }, [homeDrop.ref]);
+    const language = usePreferredLanguage();
+    const childTitle = React.useMemo(() => {
+        void language;
+        return homeChildTitle(layout.sections);
+    }, [layout.sections, language]);
+    const groupNames = React.useMemo(() => {
+        void language;
+        return resolveWidgetGroupNamesAmong(layout.items, childTitle);
+    }, [layout.items, childTitle, language]);
+
+    // Hooks stay above every early return below, so a gate that gives way to the full Home keeps one hook order.
+    const listSections = React.useMemo(
+        () => heroComposer || briefOpen
+            ? layout.sections.filter(section => !(heroComposer && section.id === HOME_HUB_COMPOSER_SECTION_ID)
+                && !(briefOpen && section.id === HOME_HUB_ATTENTION_SECTION_ID))
+            : layout.sections,
+        [briefOpen, heroComposer, layout.sections],
+    );
+    // Under the atmosphere the composer's suggestions step back so it stays the one hero (quiet links over
+    // Horizon, glass pills over a Wallpaper and Rise), wherever the composer sits; tiles only on the plain page.
+    // With no machine yet no suggestion could run, so the composer stands alone until the first one joins (58d AF1).
+    const firstRun = guidance.kind === 'connect_machine';
+    const firstRunLeadId = firstRun ? resolveHomeHubFirstRunLeadId(layout.sections) : null;
+    const wallpaper = atmosphere.source === 'picture' && atmosphere.picture.layout === 'wallpaper';
+    const atmosphereSuggestions = firstRun ? 'none' as const : wallpaper || planetSource ? 'pills' as const : 'links' as const;
+    const composerSuggestions = heroActive || firstRun ? atmosphereSuggestions : 'tiles' as const;
+    // A hero measurement only reaches the section list when it changes below-hero admission.
+    const sectionList = React.useMemo(() => {
+        const slotProps = { layout, topLevelIds, onCustomize: openCustomize, placeholder: greeting.subtitle, composerSuggestions, onMachineSetupOpenChange: setMachineSetupOpen, tracker: widgetViewport, widgetDrag,
+            customizing: customizeOpen, showGrips: customizeOpen, groupOperations, childTitle, groupNames, movementSourceItem: movement.sourceItem, homeSurface: surface };
+        return (
+            <HomeHubSectionList
+                // Under the atmosphere a composer that leads Home stands in the hero; moved lower, it stays where it was put.
+                // While open, the brief replaces Needs your attention (lab B1): one list of those facts, not two.
+                sections={listSections}
+                // With no machine yet, where agents will run is the one question: Machines leads the cards (58d AF1).
+                leadCardId={firstRunLeadId}
+                renderSection={(section, index, placement) => {
+                    if (section.kind === 'builtin') {
+                        if (!showBelowHeroSections && (section.id === HOME_HUB_SETUP_SECTION_ID || section.id === HOME_HUB_ATTENTION_SECTION_ID)) return null;
+                        return <HubSectionSlot key={section.id} section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />;
+                    }
+                    return (
+                        // Ungroup fans its widgets out to their own cards; Group with merges cards into one.
+                        <WidgetGroupMembershipArrivalView key={section.id} arrival={arrivals.get(section.id)} style={styles.card}>
+                            <HubSectionSlot section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />
+                        </WidgetGroupMembershipArrivalView>
+                    );
+                }}
+            />
+        );
+    }, [arrivals, childTitle, composerSuggestions, customizeOpen, firstRunLeadId, greeting.subtitle, groupNames, groupOperations, layout,
+        listSections, movement.sourceItem, openCustomize, showBelowHeroSections, surface, topLevelIds, widgetDrag, widgetViewport]);
 
     // Until the model knows, the pane holds Home's own shape (the greeting, the composer, the rows under it), the
     // same placeholder the shell draws while Home's page loads, so the two waits read as one and nothing is blank.
@@ -743,18 +830,8 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
         </HomeReachabilityGate>);
     }
 
-    // Under the atmosphere the composer's suggestions step back so it stays the one hero (quiet links over
-    // Horizon, glass pills over a Wallpaper and Rise), wherever the composer sits; tiles only on the plain page.
-    // With no machine yet no suggestion could run, so the composer stands alone until the first one joins (58d AF1).
-    const firstRun = guidance.kind === 'connect_machine';
-    const firstRunLeadId = firstRun ? resolveHomeHubFirstRunLeadId(layout.sections) : null;
     const homeEmpty = observedGuidance.kind !== 'loading' && observedGuidance.kind !== 'select_session';
     const inboxPresented = briefOpen || layout.sections.some(section => section.id === HOME_HUB_ATTENTION_SECTION_ID && !section.hidden);
-    const wallpaper = atmosphere.source === 'picture' && atmosphere.picture.layout === 'wallpaper';
-    const atmosphereSuggestions = firstRun ? 'none' as const : wallpaper || planetSource ? 'pills' as const : 'links' as const;
-    const composerSuggestions = heroActive || firstRun ? atmosphereSuggestions : 'tiles' as const;
-    const slotProps = { layout, topLevelIds, onCustomize: openCustomize, placeholder: greeting.subtitle, composerSuggestions, onMachineSetupOpenChange: setMachineSetupOpen, tracker: widgetViewport, widgetDrag,
-        customizing: customizeOpen, showGrips: customizeOpen, groupOperations, movementSourceItem: movement.sourceItem, homeSurface: surface };
     // Desktop Brief me sits on the greeting's line (lab B0): the hero's headline, or the page header's
     // actions; phone gives it the page's width under the Bots' faces (lab B0p).
     const briefEntry = phone ? null : <VoiceBriefButton open={briefOpen} />;
@@ -769,7 +846,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
         <View style={styles.headerActions}>
             {!heroActive ? <LookChip target={HOME_LOOK_TARGET} /> : null}
             {heroActive ? null : briefEntry}
-            <HubCustomizeButton open={customizeOpen} onOpenChange={next => next ? openCustomize() : closeCustomize()} />
+            {customizeOpen ? null : <HubCustomizeButton onPress={openCustomize} />}
         </View>
     );
     const sections = (
@@ -790,28 +867,9 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
             </React.Suspense>
             <SessionSurfaceEntityFeedback kind="home-section" scope={accountScope} address={null} testID="home-hub.widget-move" />
             <SessionSurfaceEntityTargetFeedback drag={homeDrop} testID="home-hub.widget-move" />
-            <HomeHubSectionList
-                // Under the atmosphere a composer that leads Home stands in the hero; moved lower, it stays where it was put.
-                // While open, the brief replaces Needs your attention (lab B1): one list of those facts, not two.
-                sections={heroComposer || briefOpen
-                    ? layout.sections.filter(section => !(heroComposer && section.id === HOME_HUB_COMPOSER_SECTION_ID)
-                        && !(briefOpen && section.id === HOME_HUB_ATTENTION_SECTION_ID))
-                    : layout.sections}
-                // With no machine yet, where agents will run is the one question: Machines leads the cards (58d AF1).
-                leadCardId={firstRunLeadId}
-                renderSection={(section, index, placement) => {
-                    if (section.kind === 'builtin') {
-                        if (!showBelowHeroSections && (section.id === HOME_HUB_SETUP_SECTION_ID || section.id === HOME_HUB_ATTENTION_SECTION_ID)) return null;
-                        return <HubSectionSlot key={section.id} section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />;
-                    }
-                    return (
-                        // Ungroup fans its widgets out to their own cards; Group with merges cards into one.
-                        <WidgetGroupMembershipArrivalView key={section.id} arrival={arrivals.get(section.id)} style={styles.card}>
-                            <HubSectionSlot section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />
-                        </WidgetGroupMembershipArrivalView>
-                    );
-                }}
-            />
+            <UsageWidgetBatchProvider enabled={!prepainting && !layout.preview} clauses={usageClauses} queryWidgetIds={usageWidgetIds}>
+                {sectionList}
+            </UsageWidgetBatchProvider>
             {customizeOpen && widgetDrag && surface ? (
                 <HomeNewRowTarget widgetDrag={widgetDrag} surface={surface} layout={layout} topLevelIds={topLevelIds} sourceItem={movement.sourceItem} />
             ) : null}
@@ -884,16 +942,19 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
                     {/* The first thing under the hero, whichever it is: Rise's body ends above this. */}
                     <View testID="home-hub.below-hero" ref={heroFrame.nextRef} onLayout={heroFrame.measure}>
                         {/* The present and Customize sit on the column the hero and the composer share, right under the
-                            composer: what waits in the Inbox is said at the fold, before what finished while you were away. */}
-                        <HomeHubReadingColumn>
-                            <ItemGroup surface="none">
-                                <View style={styles.statusRow}>
-                                    <View style={styles.statusLine}><HubStatusLine home={renderHomeLine} inboxPresented={inboxPresented} empty={homeEmpty} /></View>
-                                    {headerActions}
-                                </View>
-                            </ItemGroup>
-                        </HomeHubReadingColumn>
-                        {heroComposer ? phoneLead : null}
+                            composer: what waits in the Inbox is said at the fold, before what finished while you were away.
+                            On a phone this lead stands whole above the floating bar: the hero's foot is measured by it. */}
+                        <View ref={heroFrame.foldLeadRef} onLayout={heroFrame.measure}>
+                            <HomeHubReadingColumn>
+                                <ItemGroup surface="none">
+                                    <View style={styles.statusRow}>
+                                        <View style={styles.statusLine}><HubStatusLine home={renderHomeLine} inboxPresented={inboxPresented} empty={homeEmpty} /></View>
+                                        {headerActions}
+                                    </View>
+                                </ItemGroup>
+                            </HomeHubReadingColumn>
+                            {heroComposer ? phoneLead : null}
+                        </View>
                         {heroComposer ? <HomeHubReadingColumn><HomeCompletedBots /></HomeHubReadingColumn> : null}
                     </View>
                     </React.Fragment> : (

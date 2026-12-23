@@ -5,6 +5,7 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 import { registerSessionLeavingRoutes } from './registerSessionLeavingRoutes';
+import { registerSessionListingRoutes } from './registerSessionListingRoutes';
 
 describe('Session retention notice delivery', () => {
     let harness: LightSqliteHarness;
@@ -50,6 +51,113 @@ describe('Session retention notice delivery', () => {
             expect(nextResponse.statusCode).toBe(200);
             expect(nextResponse.json()).toMatchObject(expected);
             await expect.poll(async () => (await db.simpleCache.findUniqueOrThrow({ where: { key } })).value).toBe(first);
+        } finally { await app.close(); }
+    });
+
+    it('annotates ordinary list rows beyond the signed Leaving page and excludes a pinned row', async () => {
+        const dayMs = 86_400_000;
+        const now = Date.now();
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__ENABLED', 'true');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__STARTS_AT', new Date(now - dayMs).toISOString());
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__NOTICE_DAYS', '1');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__MODE', 'remove_cloud_copy');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS', '30');
+        const accountId = 'notice-list-tail';
+        await db.account.create({ data: { id: accountId, encryptionMode: 'plain' } });
+        const session = (id: string, daysAgo: number) => ({
+            id, accountId, tag: id, metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted',
+            updatedAt: new Date(now - daysAgo * dayMs), lastActiveAt: new Date(now - daysAgo * dayMs),
+        });
+        await db.session.createMany({ data: [
+            ...Array.from({ length: 200 }, (_, index) => session('leaving-prefix-' + index, 80)),
+            session('leaving-tail', 60), session('pinned-control', 40),
+        ] });
+        await db.sessionPin.create({ data: { accountId, sessionId: 'pinned-control' } });
+        const app = createAuthenticatedTestApp();
+        registerSessionLeavingRoutes(app);
+        registerSessionListingRoutes(app);
+        const get = (url: string) => app.inject({ method: 'GET', url, headers: { 'x-test-user-id': accountId } });
+        try {
+            const notice = await get('/v2/sessions/leaving?projection=ids&limit=200');
+            expect(notice.statusCode).toBe(200);
+            const { rule, count, sessions } = notice.json();
+            expect(count).toBe(201);
+            expect(sessions).toHaveLength(200);
+            expect(sessions.some((row: { id: string }) => row.id === 'leaving-tail')).toBe(false);
+            await expect.poll(() => db.simpleCache.findUnique({
+                where: { key: 'retention.session-notice.v1:' + accountId },
+            })).not.toBeNull();
+
+            const listed = await get('/v2/sessions?limit=10');
+            expect(listed.statusCode).toBe(200);
+            const rows = listed.json().sessions as Array<{ id: string; cloudCopyLeavesAt?: number }>;
+            expect(rows.find(row => row.id === 'leaving-tail')).toMatchObject({ cloudCopyLeavesAt: rule.floorAt });
+            expect(rows.find(row => row.id === 'pinned-control')).not.toHaveProperty('cloudCopyLeavesAt');
+            // A new signed rule is authoritative on the next ordinary refresh.
+            vi.stubEnv('HAPPIER_SERVER_RETENTION__NOTICE_DAYS', '3');
+            const renewed = await get('/v2/sessions/leaving?projection=ids&limit=200');
+            expect(renewed.statusCode).toBe(200);
+            const renewedFloor = renewed.json().rule.floorAt;
+            expect(renewedFloor).toBeGreaterThan(rule.floorAt);
+            await expect.poll(async () => JSON.parse((await db.simpleCache.findUniqueOrThrow({
+                where: { key: 'retention.session-notice.v1:' + accountId },
+            })).value).policyVersion).toContain(',3,30]');
+            const refreshed = await get('/v2/sessions?limit=10');
+            expect(refreshed.statusCode).toBe(200);
+            expect(refreshed.json().sessions.find((row: { id: string }) => row.id === 'leaving-tail'))
+                .toMatchObject({ cloudCopyLeavesAt: renewedFloor });
+        } finally { await app.close(); }
+    });
+
+    it('agrees across pages and replaces the cohort after swapping indistinguishable tail rows', async () => {
+        const dayMs = 86_400_000;
+        const now = Date.now();
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__ENABLED', 'true');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__STARTS_AT', new Date(now - dayMs).toISOString());
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__NOTICE_DAYS', '1');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__MODE', 'delete_inactive');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS', '30');
+        const accountId = 'notice-whole-batch';
+        await db.account.create({ data: { id: accountId, encryptionMode: 'plain' } });
+        const at = new Date(now - 60 * dayMs);
+        const row = (id: string) => ({
+            id, accountId, tag: id, metadata: '{}', encryptionMode: 'plain',
+            updatedAt: at, lastActiveAt: at,
+        });
+        await db.session.createMany({ data: [
+            ...Array.from({ length: 200 }, (_, index) => row('head-' + index)),
+            row('tail-a'), row('tail-b'), row('tail-d'),
+        ] });
+        const app = createAuthenticatedTestApp();
+        registerSessionLeavingRoutes(app);
+        const leaving = async (cursor?: string) => {
+            const query = new URLSearchParams({ projection: 'ids', limit: '200', ...(cursor ? { cursor } : {}) });
+            const response = await app.inject({ method: 'GET', url: '/v2/sessions/leaving?' + query,
+                headers: { 'x-test-user-id': accountId } });
+            expect(response.statusCode).toBe(200);
+            return response.json();
+        };
+        try {
+            const initial = await leaving();
+            await expect.poll(() => db.simpleCache.findUnique({
+                where: { key: 'retention.session-notice.v1:' + accountId },
+            })).not.toBeNull();
+            const first = await leaving();
+            expect(first).toMatchObject({ count: 203, nextCursor: expect.any(String) });
+            expect(first.sessions).toHaveLength(200);
+            const tail = await leaving(first.nextCursor);
+            expect(tail).toMatchObject({ count: 203, sessions: [{ id: 'tail-a' }, { id: 'tail-b' }, { id: 'tail-d' }] });
+            expect(typeof first.batchId).toBe('string');
+            expect(first.batchId).toBe(initial.batchId);
+            expect(tail.batchId).toBe(first.batchId);
+
+            await db.sessionPin.create({ data: { accountId, sessionId: 'tail-b' } });
+            await db.session.create({ data: row('tail-c') });
+            const replacement = await leaving();
+            expect(replacement).toMatchObject({
+                count: first.count, newestLeavesAt: first.newestLeavesAt, sessions: first.sessions,
+            });
+            expect(replacement.batchId).not.toBe(first.batchId);
         } finally { await app.close(); }
     });
 });

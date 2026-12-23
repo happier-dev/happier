@@ -2,6 +2,8 @@ import { PluginUiDeviceStateRequestV1Schema, PluginUiDeviceStateResultV1Schema, 
     PluginUiPresenceSnapshotV1Schema, type PluginUiHostSubscriptionMethodV1 } from '@happier-dev/protocol/plugins/ui/client';
 import {
     PluginUiExpressionPickV1Schema,
+    PluginUiSuggestExpressionsRequestV1Schema,
+    PluginUiSuggestExpressionsResultV1Schema,
     PluginUiResolveExpressionRequestV1Schema,
     PluginUiResolveExpressionResultV1Schema,
 } from '@happier-dev/protocol/plugins/ui/client';
@@ -28,6 +30,7 @@ import { projectNativeJsonValueForTransport } from '../protocol/strictJsonValue.
 import { resolvePluginUiHostApiVersionV1, isPluginUiHostMethodSupportedInVersionV1, PluginUiHostApiWireIdentityV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PLUGIN_UI_BROWSE_MEDIA_RESULT_SCHEMAS_V1, PluginUiBrowseMediaRequestV1Schema, type PluginUiBrowseMediaRequestV1, type PluginUiBrowseMediaResultV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { PluginUiOpenSideChatRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiOpenPageMachinePickerRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenAutomationEventRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenManagedMachineConfigurationRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenDeploymentRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
@@ -221,14 +224,15 @@ function asJsonResourceReference(reference: Parameters<PluginUiHostApi['watchRes
     if (!parsed.success) throw new PluginUiHostApiClientError('invalid_payload', 'Resource reference is invalid.');
     return parsed.data;
 }
-function createExecuteActionRequest(action: PluginReference, input?: JsonValue, sessionAddress?: PluginUiActionExecutionOptions['sessionAddress']) {
+function createExecuteActionRequest(action: PluginReference, input?: JsonValue, options?: PluginUiActionExecutionOptions) {
     const parsed = PluginUiExecuteActionRequestV1Schema.safeParse({
         // Preserve the author-provided runtime shape for the strict Protocol
         // owner. Projecting first would silently drop unknown object fields and
         // create a second, weaker Action grammar at this transport boundary.
         action,
         ...(input === undefined ? {} : { input }),
-        ...(sessionAddress === undefined ? {} : { sessionAddress }),
+        ...(options?.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
+        ...(options?.externalActionTarget === undefined ? {} : { externalActionTarget: options.externalActionTarget }),
     });
     if (!parsed.success) {
         throw new PluginUiHostApiClientError('invalid_payload', 'executeAction request is invalid.');
@@ -578,6 +582,7 @@ export async function createPluginUiHostApiClientFromTransport(
                 message.error.retryable,
                 {
                     ...(message.error.details === undefined ? {} : { details: message.error.details }),
+                    ...(message.error.effectAttempted === undefined ? {} : { effectAttempted: message.error.effectAttempted }),
                     ...(message.error.actionHandlerInvocation === undefined ? {} : { actionHandlerInvocation: message.error.actionHandlerInvocation }),
                     ...(message.error.remediation === undefined ? {} : { remediation: message.error.remediation }),
                     ...(message.error.failureCause === undefined ? {} : { failureCause: message.error.failureCause }),
@@ -922,7 +927,7 @@ export async function createPluginUiHostApiClientFromTransport(
             }
             return (await request(
                 'executeAction',
-                createExecuteActionRequest(action, input, requestOptions?.sessionAddress),
+                createExecuteActionRequest(action, input, requestOptions),
                 requestOptions?.signal,
                 selectedActionInput,
                 consumeSelectedActionInput ? true : undefined,
@@ -1035,6 +1040,14 @@ export async function createPluginUiHostApiClientFromTransport(
             // The result schema is selected by the request's own operation.
             return parsed.data as PluginUiBrowseMediaResultV1<TRequest['op']>;
         },
+        openPageMachinePicker: async (input, options) => {
+            const payload = PluginUiOpenPageMachinePickerRequestV1Schema.safeParse(input);
+            if (!payload.success) throw new PluginUiHostApiClientError('invalid_payload', 'Machine picker request is invalid.');
+            await request('openPageMachinePicker', payload.data, options?.signal);
+        },
+        pageBack: async options => {
+            await request('pageBack', {}, options?.signal);
+        },
         openExpressionPicker: async options => {
             const result = await request('openExpressionPicker', options?.mode ? { mode: options.mode } : null, options?.signal);
             const parsed = PluginUiExpressionPickV1Schema.safeParse(result);
@@ -1045,6 +1058,14 @@ export async function createPluginUiHostApiClientFromTransport(
             const result = await request('mutateDiscussionReaction', input, options?.signal);
             const parsed = DiscussionReactionMutationResultV1Schema.safeParse(result);
             if (!parsed.success) throw new PluginUiHostApiClientError('malformed_response', 'Discussion reaction result is invalid.');
+            return parsed.data;
+        },
+        suggestExpressions: async (input, options) => {
+            const payload = PluginUiSuggestExpressionsRequestV1Schema.safeParse(input);
+            if (!payload.success) throw new PluginUiHostApiClientError('invalid_payload', 'Expression suggestion input is invalid.');
+            const result = await request('suggestExpressions', payload.data, options?.signal);
+            const parsed = PluginUiSuggestExpressionsResultV1Schema.safeParse(result);
+            if (!parsed.success) throw new PluginUiHostApiClientError('malformed_response', 'Expression suggestions are invalid.');
             return parsed.data;
         },
         resolveExpression: async (input, options) => {
@@ -1140,6 +1161,7 @@ export async function createPluginUiHostApiClientFromTransport(
         readSession: async (sessionId, requestOptions) => {
             const payload = PluginUiReadSessionRequestV1Schema.safeParse({ sessionId,
                 ...(requestOptions?.includeActivity !== undefined ? { includeActivity: requestOptions.includeActivity } : {}),
+                ...(requestOptions?.includeModelSelection !== undefined ? { includeModelSelection: requestOptions.includeModelSelection } : {}),
             });
             if (!payload.success) {
                 throw new PluginUiHostApiClientError('invalid_payload', 'readSession request is invalid.');

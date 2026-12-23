@@ -174,7 +174,7 @@ describe('resolveWorkStatusTone', () => {
         expect(status({ ...base, workerKind: 'execution_run', workerId: 'run_1', ownerState: 'timeout', wake: 'finished' }))
             .toMatchObject({ bucket: 'finished', tone: 'attention', word: t('sessionWork.workerUpdate.state.timedOut') });
         expect(status({ ...base, workerKind: 'session', workerId: 'worker', ownerState: 'settled', wake: 'finished' }))
-            .toMatchObject({ bucket: 'finished', tone: 'neutral', word: t('sessionWork.workerUpdate.state.settled') });
+            .toMatchObject({ bucket: 'finished', tone: 'neutral', word: t('sessionWork.workerUpdate.state.finished') });
         // A wake that needs the person says so, whatever the owner's last state was.
         expect(status({ ...base, workerKind: 'session', workerId: 'worker', ownerState: 'settled', wake: 'needs_you' }))
             .toMatchObject({ bucket: 'needs_you', tone: 'attention', word: t('sessionWork.workerUpdate.state.needsYou') });
@@ -186,7 +186,7 @@ describe('resolveWorkStatusTone', () => {
             .toMatchObject({ bucket: 'finished', tone: 'neutral', word: t('sessionWork.workerUpdate.state.neededYou') });
         expect(earlier({ ...base, workerKind: 'session', workerId: 'worker', ownerState: 'failed', wake: 'needs_you' }).tone).toBe('danger');
         expect(earlier({ ...base, workerKind: 'session', workerId: 'worker', ownerState: 'settled', wake: 'finished' }).word)
-            .toBe(t('sessionWork.workerUpdate.state.settled'));
+            .toBe(t('sessionWork.workerUpdate.state.finished'));
         expect(status({ ...base, workerKind: 'session', workerId: 'worker', ownerState: 'stalled', wake: 'stalled' }))
             .toMatchObject({ bucket: 'offline', tone: 'neutral', word: t('sessionWork.workerUpdate.state.stalled') });
         expect(status({ ...base, workerKind: 'session', workerId: 'worker', ownerState: 'stalled', wake: 'finished' }))

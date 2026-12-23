@@ -43,6 +43,8 @@ export type NormalizedLocalServiceInventoryEntry = Readonly<{
     protocol: 'tcp';
     detectedAt: number;
     establishedConnections?: number | null;
+    /** Redacted command of the actual socket owner, consumed by local Provider discovery. */
+    listenerCommand?: string;
     lastSeenAt: number;
     state: 'listening' | 'stale' | 'gone' | 'unknown';
     source: 'detected';
@@ -207,9 +209,10 @@ export function normalizeLocalServiceScan(input: Readonly<{
         if (listener.pid !== undefined && internalProcessPidSet?.has(listener.pid)) continue;
         const address = classifyAddress(listener.address);
         if (internalEndpoints.length > 0 && isInternalListener(listener, address)) continue;
-        const recovered = listener.pid
+        const lineage = listener.pid
             ? projectProcessLineage(listener.pid)
             : undefined;
+        const recovered = lineage?.presentation;
         const owned = listener.pid === undefined ? undefined : ownershipByPid.get(listener.pid);
         const workspaceMatch = owned?.workspacePath
             ? { workspace: { path: owned.workspacePath, association: 'process_tree' as const }, workspaceAssociationConfidence: 'high' as const }
@@ -249,6 +252,7 @@ export function normalizeLocalServiceScan(input: Readonly<{
             protocol: listener.protocol,
             establishedConnections: owned?.owner && incompleteSocketOwners.has(processOwnerKey(owned.owner))
                 ? null : listener.establishedConnections ?? null,
+            ...(lineage?.listenerCommand ? { listenerCommand: lineage.listenerCommand } : {}),
             detectedAt: previousById.get(id)?.detectedAt ?? now,
             lastSeenAt: now,
             state: 'listening',

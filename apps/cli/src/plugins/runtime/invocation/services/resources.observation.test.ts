@@ -3648,6 +3648,37 @@ describe('dynamic resource descriptor observations', () => {
 });
 
 describe('surface-scoped dynamic Resources (SDK-EU-28)', () => {
+    it('passes the current Review finding to a mounted Resource producer', async () => {
+        const pluginId = 'acme.alpha';
+        const resourceId = 'review-presentation';
+        const owner = await createStablePluginResourcesOwner({
+            registry: registry([dynamicContribution(pluginId, resourceId, 'surface')]),
+            generations: new Map(),
+            dynamicOccurrenceIdsByPluginId: dynamicGenerationIds(),
+            dynamicProducers: [{ pluginId, localId: resourceId, runtime: {
+                read({ context }) { return JSON.stringify(context.kind === 'surface' ? context.review ?? null : null); },
+                observe: () => ({ dispose() {} }),
+            } }],
+        });
+        const controller = new AbortController();
+        const common = { pluginId, resourceId, signal: controller.signal, isOccurrenceCurrent: () => true };
+        const surface = { kind: 'surface', mountInstanceKey: 'review-finding', launchInput: null, target: { kind: 'app' } } as const;
+        const firstReview = { kind: 'finding', reviewId: 'review-a', commentId: 'comment-a', namespace: pluginId,
+            extension: { featureId: 'first-slice' } } as const;
+        const nextReview = { ...firstReview, commentId: 'comment-b', extension: { featureId: 'next-slice' } } as const;
+        try {
+            const first = await owner.bindForResource({ ...common, context: { ...surface, review: firstReview } });
+            expect(JSON.parse(Buffer.from((await first.read(resourceId)).bytes).toString())).toEqual(firstReview);
+
+            const next = await owner.bindForResource({ ...common, context: { ...surface, review: nextReview } });
+            expect(JSON.parse(Buffer.from((await next.read(resourceId)).bytes).toString())).toEqual(nextReview);
+            await expect(first.read(resourceId)).rejects.toMatchObject({ code: 'plugin_resource_context_unavailable' });
+        } finally {
+            controller.abort();
+            owner.retirePlugin(pluginId);
+        }
+    });
+
     describe('surface Session authority', () => {
         const context = { kind: 'surface' as const, mountInstanceKey: 'session-rail', launchInput: { sessionId: 'foreign-session' },
             target: { kind: 'session' as const, sessionId: 'session-a' } };

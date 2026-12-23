@@ -1,15 +1,18 @@
 import { getConfig } from '@expo/config';
-import { compileModsAsync, withAndroidManifest, withPlugins } from '@expo/config-plugins';
+import { AndroidConfig, IOSConfig, compileModsAsync, withAndroidManifest, withPlugins } from '@expo/config-plugins';
 import { describe, expect, it } from 'vitest';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveEasBuildProfileEnv } from '../../../../../scripts/pipeline/expo/resolve-eas-build-profile-env.mjs';
 
 import { PUSH_NOTIFICATION_BUNDLED_SOUND_FILES } from '@happier-dev/protocol/push/pushNotificationActions';
 
 const DEFAULT_EAS_PROJECT_ID = '2a550bd7-e4d2-4f59-ab47-dcb778775cee';
 const DEFAULT_UPDATES_URL = `https://u.expo.dev/${DEFAULT_EAS_PROJECT_ID}`;
+const CUSTOM_EAS_PROJECT_ID = '881612e7-931b-4e8f-a9f9-55a453a98dea';
 
 function getUiDir(): string {
     return join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -161,8 +164,8 @@ async function compileAndroidManifest(
     return compiled._internal?.modResults?.android?.manifest?.manifest;
 }
 
-function withCleanEnv<T>(fn: () => T): T {
-    const keys = [
+function withCleanEnv<T>(fn: () => T, overrides: Record<string, string> = {}): T {
+    const keys = new Set([
         'APP_ENV',
         'HAPPIER_APP_VARIANT_OVERRIDE',
         'EXPO_PUBLIC_EAS_PROJECT_ID',
@@ -198,14 +201,16 @@ function withCleanEnv<T>(fn: () => T): T {
         'HAPPIER_TERMINAL_NATIVE_BUILD_EVIDENCE_ID',
         'HAPPIER_TERMINAL_NATIVE_SOURCE_STATE_SHA256',
         'HAPPIER_TERMINAL_NATIVE_DEPENDENCY_CLOSURE_SHA256',
-    ] as const;
+        ...Object.keys(overrides),
+    ]);
 
-    const previous: Partial<Record<(typeof keys)[number], string | undefined>> = {};
+    const previous: Record<string, string | undefined> = {};
     for (const key of keys) {
         previous[key] = process.env[key];
         delete process.env[key];
     }
     try {
+        Object.assign(process.env, overrides);
         return fn();
     } finally {
         for (const key of keys) {
@@ -219,6 +224,57 @@ function withCleanEnv<T>(fn: () => T): T {
     }
 }
 
+function getNativeProfileConfig(profileId: string, {
+    localOverrides,
+    runtimePolicy,
+    pipelineRuntimeVersion,
+}: {
+    localOverrides?: Record<string, unknown>;
+    runtimePolicy?: string;
+    pipelineRuntimeVersion?: string;
+} = {}) {
+    const uiDir = getUiDir();
+    const env = resolveEasBuildProfileEnv({ easJsonPath: join(uiDir, 'eas.json'), profileId });
+    if (runtimePolicy !== undefined) env.HAPPIER_EXPO_RUNTIME_VERSION_POLICY = runtimePolicy;
+    if (pipelineRuntimeVersion !== undefined) env.HAPPIER_EXPO_RUNTIME_VERSION = pipelineRuntimeVersion;
+    const evaluate = () => {
+        clearDynamicConfigModuleCache();
+        // Expo's public config intentionally filters out the native signing fields.
+        return getConfig(uiDir, { skipSDKVersionRequirement: true, isPublicConfig: false }).exp;
+    };
+
+    if (!localOverrides) return withCleanEnv(evaluate, env);
+
+    const directory = mkdtempSync(join(tmpdir(), 'happier-ota-config-'));
+    const configPath = join(directory, 'app.local.cjs');
+    try {
+        writeFileSync(configPath, `module.exports = ${JSON.stringify({ expo: localOverrides })}`);
+        return withCleanEnv(evaluate, { ...env, EXPO_APP_LOCAL_CONFIG_PATH: configPath });
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
+}
+
+function expectOfficialUpdateVerifier(
+    exp: ReturnType<typeof getNativeProfileConfig>,
+    channel: string,
+    nativeId: string,
+) {
+    expect(exp.extra?.eas?.projectId).toBe(DEFAULT_EAS_PROJECT_ID);
+    expect(exp.ios?.bundleIdentifier).toBe(nativeId);
+    expect(exp.android?.package).toBe(nativeId);
+    expect(exp.updates?.url).toBe(DEFAULT_UPDATES_URL);
+    expect(exp.updates?.requestHeaders?.['expo-channel-name']).toBe(channel);
+    expect(resolve(getUiDir(), exp.updates?.codeSigningCertificate ?? '')).toBe(join(getUiDir(), 'certs', 'updates.pem'));
+    expect(exp.updates?.codeSigningMetadata).toEqual({ keyid: 'main', alg: 'rsa-v1_5-sha256' });
+
+    const iosRuntime = exp.ios?.runtimeVersion ?? exp.runtimeVersion;
+    const androidRuntime = exp.android?.runtimeVersion ?? exp.runtimeVersion;
+    expect(iosRuntime).toEqual(expect.stringMatching(/\S/));
+    expect(iosRuntime).not.toBe(readUiPackageJson().happierExpoRuntimeVersion);
+    expect(androidRuntime).toBe(iosRuntime);
+}
+
 describe('app.config.js', () => {
     it('isolates alpha builds and updates from the 0.2 Expo runtimes', () => {
         const configs = ['alpha', 'dev', 'preview', 'production'].map((environment) => withCleanEnv(() => {
@@ -230,7 +286,7 @@ describe('app.config.js', () => {
         expect(alpha.android?.package).toBe('dev.happier.app.alpha');
         expect(alpha.scheme).toBe('happier-alpha');
         expect(alpha.updates?.requestHeaders?.['expo-channel-name']).toBe('alpha');
-        expect(alpha.runtimeVersion).toMatch(/-alpha$/);
+        expect(alpha.runtimeVersion).toBe(`${readUiPackageJson().happierExpoRuntimeVersion}-alpha`);
         expect(alpha.runtimeVersion).not.toBe('0.2.14-native');
         for (const lane of predecessorLanes) expect(alpha.runtimeVersion).not.toEqual(lane.runtimeVersion);
 
@@ -548,16 +604,172 @@ describe('app.config.js', () => {
         expect(envValue).toBe('production');
     });
 
-    it.each([undefined, 'internalpreview', 'preview', 'production'])(
-        'uses the configured native runtime train for OTA updates (APP_ENV=%s)',
-        (appEnv) => {
-            const exp = withCleanEnv(() => {
-                if (appEnv) process.env.APP_ENV = appEnv;
-                return getPublicConfig();
-            });
-            expect(exp.runtimeVersion).toBe(readUiPackageJson().happierExpoRuntimeVersion);
-        },
-    );
+    it('uses the configured native runtime train for the default development app', () => {
+        expect(withCleanEnv(getPublicConfig).runtimeVersion).toBe(readUiPackageJson().happierExpoRuntimeVersion);
+    });
+
+    it.each([
+        ['production', 'production', 'dev.happier.app'],
+        ['production-apk', 'production', 'dev.happier.app'],
+        ['production-preview', 'preview', 'dev.happier.app'],
+        ['production-preview-apk', 'preview', 'dev.happier.app'],
+        ['internalpreview', 'internalpreview', 'dev.happier.app.internalpreview'],
+        ['internalpreview-apk', 'internalpreview', 'dev.happier.app.internalpreview'],
+    ])('configures %s for signed %s updates on both native platforms', (profileId, channel, nativeId) => {
+        expectOfficialUpdateVerifier(getNativeProfileConfig(profileId), channel, nativeId);
+    });
+
+    it('embeds the same verifier and signed runtime in the internalpreview iOS and Android update config', async () => {
+        const baseRuntime = readUiPackageJson().happierExpoRuntimeVersion;
+        const exp = getNativeProfileConfig('internalpreview', {
+            localOverrides: {
+                ios: { runtimeVersion: `${baseRuntime}-ios` },
+                android: { runtimeVersion: `${baseRuntime}-android` },
+            },
+        });
+        const uiDir = getUiDir();
+        const certificate = readFileSync(join(uiDir, 'certs', 'updates.pem'), 'utf8');
+        const metadata = { keyid: 'main', alg: 'rsa-v1_5-sha256' };
+        const headers = { 'expo-channel-name': 'internalpreview' };
+
+        const [plist, manifest, strings] = await Promise.all([
+            IOSConfig.Updates.setUpdatesConfigAsync(uiDir, exp, {}),
+            AndroidConfig.Updates.setUpdatesConfigAsync(uiDir, exp, {
+                manifest: {
+                    $: { 'xmlns:android': 'http://schemas.android.com/apk/res/android' },
+                    queries: [],
+                    application: [{ $: { 'android:name': '.MainApplication' } }],
+                },
+            }),
+            AndroidConfig.Updates.applyRuntimeVersionFromConfigForProjectRootAsync(uiDir, exp, { resources: {} }),
+        ]);
+
+        const iosKeys = IOSConfig.Updates.Config;
+        expect(plist[iosKeys.CODE_SIGNING_METADATA]).toEqual(metadata);
+        expect(plist[iosKeys.CODE_SIGNING_CERTIFICATE]).toBe(certificate);
+        expect(plist[iosKeys.UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY]).toEqual(headers);
+        expect(plist[iosKeys.RUNTIME_VERSION]).toBe(exp.runtimeVersion);
+        expect(plist[iosKeys.RUNTIME_VERSION]).not.toBe(baseRuntime);
+
+        const androidKeys = AndroidConfig.Updates.Config;
+        const getMetadataValue = (key: string) => AndroidConfig.Manifest.getMainApplicationMetaDataValue(manifest, key);
+        expect(JSON.parse(getMetadataValue(androidKeys.CODE_SIGNING_METADATA) ?? 'null')).toEqual(metadata);
+        expect(getMetadataValue(androidKeys.CODE_SIGNING_CERTIFICATE)).toBe(certificate);
+        expect(JSON.parse(getMetadataValue(androidKeys.UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY) ?? 'null')).toEqual(headers);
+        expect(getMetadataValue(androidKeys.RUNTIME_VERSION)).toBe('@string/expo_runtime_version');
+        expect(strings.resources.string?.find((item) => item.$.name === 'expo_runtime_version')?._)
+            .toBe(plist[iosKeys.RUNTIME_VERSION]);
+    });
+
+    it.each(['preview', 'preview-apk'])('leaves the retired standalone %s identity unsigned', (profileId) => {
+        const exp = getNativeProfileConfig(profileId);
+        expect(exp.ios?.bundleIdentifier).toBe('dev.happier.app.preview');
+        expect(exp.android?.package).toBe('dev.happier.app.preview');
+        expect(exp.updates?.requestHeaders?.['expo-channel-name']).toBe('preview');
+        expect(exp.updates?.codeSigningCertificate).toBeUndefined();
+        expect(exp.updates?.codeSigningMetadata).toBeUndefined();
+    });
+
+    it.each([
+        ['production', 'fingerprint'],
+        ['production-preview', 'appVersion'],
+        ['internalpreview', 'fingerprint'],
+    ])('keeps the fixed signed runtime for %s when %s is requested', (profileId, runtimePolicy) => {
+        const baseline = getNativeProfileConfig(profileId);
+        const overridden = getNativeProfileConfig(profileId, { runtimePolicy });
+        // The current config diverts this runtime to a policy object.
+        expect(overridden.ios?.runtimeVersion ?? overridden.runtimeVersion)
+            .toBe(baseline.ios?.runtimeVersion ?? baseline.runtimeVersion);
+        expect(overridden.android?.runtimeVersion ?? overridden.runtimeVersion)
+            .toBe(baseline.android?.runtimeVersion ?? baseline.runtimeVersion);
+        expect(overridden.updates?.codeSigningCertificate).toBe(baseline.updates?.codeSigningCertificate);
+    });
+
+    it.each([
+        { variant: 'without local overrides', localOverrides: undefined },
+        { variant: 'with local overrides', localOverrides: { updates: { fallbackToCacheTimeout: 321 } } },
+    ])('uses the fixed signed runtime for pipeline input $variant', ({ localOverrides }) => {
+        const profile = 'production-preview';
+        const baseRuntime = readUiPackageJson().happierExpoRuntimeVersion;
+        const legacyPipeline = getNativeProfileConfig(profile, {
+            localOverrides,
+            pipelineRuntimeVersion: baseRuntime,
+        });
+
+        if (localOverrides) {
+            expect(legacyPipeline.updates?.fallbackToCacheTimeout).toBe(localOverrides.updates.fallbackToCacheTimeout);
+        }
+        expect(legacyPipeline.runtimeVersion).not.toBe(baseRuntime);
+
+        const fixedRuntime = getNativeProfileConfig(profile, { localOverrides }).runtimeVersion;
+        if (typeof fixedRuntime !== 'string') throw new Error('Expected a fixed signed runtime');
+        const matchingPipeline = getNativeProfileConfig(profile, { localOverrides, pipelineRuntimeVersion: fixedRuntime });
+        for (const exp of [legacyPipeline, matchingPipeline]) {
+            expect(exp.runtimeVersion).toBe(fixedRuntime);
+            expect(exp.ios?.runtimeVersion ?? exp.runtimeVersion).toBe(fixedRuntime);
+            expect(exp.android?.runtimeVersion ?? exp.runtimeVersion).toBe(fixedRuntime);
+        }
+    });
+
+    it('keeps signed compatibility after merging an official local override', () => {
+        const previousRuntime = readUiPackageJson().happierExpoRuntimeVersion;
+        const exp = getNativeProfileConfig('production-preview', {
+            localOverrides: {
+                runtimeVersion: previousRuntime,
+                ios: { runtimeVersion: previousRuntime },
+                android: { runtimeVersion: previousRuntime },
+                updates: {
+                    fallbackToCacheTimeout: 321,
+                    codeSigningCertificate: './certs/fixture.pem',
+                    codeSigningMetadata: { keyid: 'fixture', alg: 'rsa-v1_5-sha256' },
+                },
+            },
+        });
+
+        expectOfficialUpdateVerifier(exp, 'preview', 'dev.happier.app');
+        expect(exp.updates?.fallbackToCacheTimeout).toBe(321);
+    });
+
+    it('keeps the custom verifier and runtime after a local override changes the update project', () => {
+        const updates = {
+            url: `https://u.expo.dev/${CUSTOM_EAS_PROJECT_ID}`,
+            codeSigningCertificate: './certs/fixture.pem',
+            codeSigningMetadata: { keyid: 'fixture', alg: 'rsa-v1_5-sha256' },
+        };
+        const exp = getNativeProfileConfig('production', {
+            localOverrides: {
+                extra: { eas: { projectId: CUSTOM_EAS_PROJECT_ID } },
+                runtimeVersion: 'custom-root',
+                ios: { runtimeVersion: 'custom-ios' },
+                android: { runtimeVersion: 'custom-android' },
+                updates,
+            },
+        });
+
+        expect(exp.extra?.eas?.projectId).toBe(CUSTOM_EAS_PROJECT_ID);
+        expect(exp.updates).toMatchObject(updates);
+        expect(exp.runtimeVersion).toBe('custom-root');
+        expect(exp.ios?.runtimeVersion).toBe('custom-ios');
+        expect(exp.android?.runtimeVersion).toBe('custom-android');
+    });
+
+    it('keeps a custom Updates endpoint on the official project outside the signed runtime', () => {
+        const url = 'https://updates.example.test/custom';
+        const exp = getNativeProfileConfig('production', {
+            runtimePolicy: 'appVersion',
+            localOverrides: { updates: { url } },
+        });
+        expect(exp.extra?.eas?.projectId).toBe(DEFAULT_EAS_PROJECT_ID);
+        expect(exp.updates?.url).toBe(url);
+        expect(exp.updates?.codeSigningCertificate).toBeUndefined();
+        expect(exp.runtimeVersion).toEqual({ policy: 'appVersion' });
+    });
+
+    it.each(['alpha', 'publicdev'])('leaves the %s signing configuration unchanged', (profileId) => {
+        const exp = getNativeProfileConfig(profileId);
+        expect(exp.updates?.codeSigningCertificate).toBeUndefined();
+        expect(exp.updates?.codeSigningMetadata).toBeUndefined();
+    });
 
     it('keeps Expo fingerprint runtime policy for the publicdev lane', () => {
         const exp = withCleanEnv(() => {
@@ -589,6 +801,7 @@ describe('app.config.js', () => {
     it('allows forcing an Expo runtime policy for development diagnostics', () => {
         const exp = withCleanEnv(() => {
             process.env.APP_ENV = 'production';
+            process.env.EXPO_PUBLIC_EAS_PROJECT_ID = CUSTOM_EAS_PROJECT_ID;
             process.env.HAPPIER_EXPO_RUNTIME_VERSION_POLICY = 'appVersion';
             return getPublicConfig();
         });
@@ -599,6 +812,7 @@ describe('app.config.js', () => {
     it('allows forcing an explicit Expo runtime version for maintenance OTA trains', () => {
         const exp = withCleanEnv(() => {
             process.env.APP_ENV = 'preview';
+            process.env.EXPO_PUBLIC_EAS_PROJECT_ID = CUSTOM_EAS_PROJECT_ID;
             process.env.HAPPIER_EXPO_RUNTIME_VERSION = '18';
             return getPublicConfig();
         });

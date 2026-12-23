@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetQualifiedConnectedAccountQuotaSnapshotStore } from '@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore';
-import { createQualifiedQuotaTestHarness, quotaTestResponse } from './qualifiedConnectedAccountQuotaTestHarness';
+import { createQualifiedQuotaTestHarness, quotaTestProviderUsageResponse, quotaTestProviderUsageSnapshot, quotaTestResponse } from './qualifiedConnectedAccountQuotaTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { buildProviderAccountUsageMaterialChangesV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import type { QualifiedConnectedAccountQuotaSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -380,6 +382,74 @@ describe('qualifiedConnectedAccountQuotaSnapshotStore', () => {
             finishOldRead?.(Response.json(quotaTestResponse(snapshot)));
             release();
             store.__resetQualifiedConnectedAccountQuotaSnapshotStore();
+        }
+    });
+
+    it.each([
+        { wake: 'before the GET', early: true, late: false, outcome: 'success', addressedReads: 0 },
+        { wake: 'after the GET starts', early: false, late: true, outcome: 'success', addressedReads: 1 },
+        { wake: 'before and after the GET starts', early: true, late: true, outcome: 'success', addressedReads: 1 },
+        { wake: 'before a failed GET', early: true, late: false, outcome: 'get failure', addressedReads: 1 },
+        { wake: 'before a refused POST', early: true, late: false, outcome: 'post refusal', addressedReads: 1 },
+    ])('reads an addressed wake observed $wake during manual refresh', async ({ early, late, outcome, addressedReads }) => {
+        const store = await import('@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore');
+        const context = buildContext('server-a', 1);
+        const key = store.buildQualifiedQuotaSnapshotScopeKey(context);
+        const initial = { v: 1, ref, activeAccountId: 'provider-work', fetchedAt: Date.now() - 3_000,
+            staleAfterMs: 60_000, planLabel: null, accountLabel: null, meters: [] } satisfies QualifiedConnectedAccountQuotaSnapshotV4;
+        const fresh = { ...initial, fetchedAt: initial.fetchedAt + 1_000 };
+        const latestAt = fresh.fetchedAt + (late || outcome !== 'success' ? 1_000 : 0);
+        const usage = quotaTestProviderUsageSnapshot(latestAt);
+        const publishWake = () => publishHomeAccountChange(context.serverBasis.serverId,
+            buildProviderAccountUsageMaterialChangesV1(usage.recordId).map(change => change.entityId),
+            { changeKinds: ['account'], providerAccountUsageRecordIds: [usage.recordId] });
+        const view = () => store.getQualifiedQuotaSnapshotEntry(key);
+        getQuotaMock.mockImplementation(async () => Response.json(quotaTestResponse(initial)));
+        boundary.usageRead.mockImplementation(async () => Response.json({
+            ...quotaTestProviderUsageResponse(usage), sources: [{ bindingKind: 'account', ref }],
+        }));
+        const release = store.retainQualifiedQuotaSnapshotPolling(key, context);
+        const post = createDeferred<Response>();
+        const requiredRead = createDeferred<Response>();
+        const olderResponse = createDeferred<Response>();
+        try {
+            await vi.waitFor(() => expect(view()).toMatchObject({ loading: false, usageRecordId: usage.recordId }));
+            boundary.refresh.mockReturnValueOnce(post.promise);
+            const refresh = store.refreshQualifiedQuotaSnapshot(key, context);
+            await vi.waitFor(() => expect(boundary.refresh).toHaveBeenCalledOnce());
+            if (outcome === 'get failure') {
+                // A read already in flight when the wake arrives cannot discharge it.
+                getQuotaMock.mockReturnValueOnce(olderResponse.promise);
+                const olderRead = store.reloadQualifiedQuotaSnapshotAfterRecovery(context);
+                await vi.waitFor(() => expect(boundary.read).toHaveBeenCalledTimes(2));
+                publishWake();
+                olderResponse.resolve(Response.json(quotaTestResponse(initial)));
+                await olderRead;
+            } else if (early) {
+                publishWake();
+            }
+            expect(boundary.usageRead).not.toHaveBeenCalled();
+            boundary.read.mockClear();
+            if (outcome !== 'post refusal') getQuotaMock.mockReturnValueOnce(requiredRead.promise);
+            post.resolve(outcome === 'post refusal' ? Response.json({ error: 'connect_group_not_found' }, { status: 404 })
+                : Response.json({ success: true }));
+            if (outcome !== 'post refusal') {
+                await vi.waitFor(() => expect(boundary.read).toHaveBeenCalledOnce());
+                if (late) publishWake();
+                requiredRead.resolve(outcome === 'get failure' ? Response.json({ error: 'not_found' }, { status: 404 })
+                    : Response.json(quotaTestResponse(fresh)));
+            }
+            await refresh;
+            await flushAsyncTurns();
+            expect(view()).toMatchObject({ snapshot: { fetchedAt: latestAt }, loading: false, refreshing: false });
+            expect(boundary.read).toHaveBeenCalledTimes(outcome === 'post refusal' ? 0 : 1);
+            expect(boundary.usageRead).toHaveBeenCalledTimes(addressedReads);
+            if (addressedReads) expect(boundary.usageRead).toHaveBeenCalledWith(usage.recordId);
+        } finally {
+            post.resolve(Response.json({ success: true }));
+            olderResponse.resolve(Response.json(quotaTestResponse(initial)));
+            requiredRead.resolve(Response.json(quotaTestResponse(fresh)));
+            release();
         }
     });
 

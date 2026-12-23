@@ -1,5 +1,7 @@
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
+import { projectExternalActionRequesterInvocationContextV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -30,7 +32,7 @@ import { enforceExternalActionResponseEnvelopeLimitV1, ExternalActionHttpErrorSc
 import { projectUsageAccountingSessionIds, projectUsageAccountingSessionMembership } from '@happier-dev/protocol/usage/usageAccountingMembership';
 import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { usageAppCallsSourceId } from '@happier-dev/plugin-sdk/usage';
-import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID, USAGE_PRICE_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { USAGE_CALENDAR_EXPORT_ACTION_ID_V1, USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID, USAGE_PRICE_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { UsageFileResultSchema } from '@happier-dev/protocol/usage/usageExport';
@@ -2484,6 +2486,109 @@ describe('CLI and MCP personal usage Account transport', () => {
     expect(paths.every(path => !path.includes('refresh'))).toBe(true);
     await app.close();
   });
+  it('exports Calendar with the admitted Agent Session Account and refuses a crossed quota source', async () => {
+    const app = fastify();
+    const origin = 'http://usage-agent-calendar.test';
+    const serverIdentityId = 'srv_home';
+    const target = { kind: 'machine', machineId: 'installed-machine' } as const;
+    const installationId = 'installed-identity';
+    const actionId = USAGE_CALENDAR_EXPORT_ACTION_ID_V1;
+    const custodian = { accountId: 'installed-account', token: 'installed-bearer', encryption: null };
+    const requester = { accountId: 'agent-requester', token: 'requester-bearer', keys: tweetnacl.box.keyPair() };
+    const installation = tweetnacl.sign.keyPair();
+    const caller = { kind: 'session', sessionId: 'requester-agent-session', starterDepth: 0, turnDepth: 1 } as const;
+    const invocation = projectExternalActionRequesterInvocationContextV1({
+      surface: 'agent', authority: 'account_automation', actionCaller: caller, defaultSessionId: caller.sessionId,
+    });
+    if (!invocation) throw new Error('Agent invocation is unavailable');
+    const source = { bindingKind: 'account' as const, ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'requester-quota' } };
+    const crossedRef = { ...source.ref, accountId: 'installed-quota' };
+    const recordKey = { providerId: 'test', accountSubjectId: 'requester-subject', subjectKind: 'account' as const, quotaScope: 'account' as const };
+    const snapshot = ProviderAccountUsageSnapshotV1Schema.parse({ v: 1,
+      recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: 'test',
+      accountSubject: { kind: 'providerSubject', id: 'requester-subject' }, observedAtMs: 100, fetchedAtMs: 100,
+      staleAfterMs: 1000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+      meters: [{ meterId: 'week', label: 'Weekly', used: 20, limit: 100, utilizationPct: 20, unit: 'requests',
+        status: 'ok', resetsAt: Date.UTC(2026, 9, 12, 4, 30) }],
+    });
+    const encryption = { type: 'dataKey' as const, machineKey: requester.keys.secretKey, publicKey: requester.keys.publicKey };
+    const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee',
+      contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(requester.keys.publicKey) });
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+    const settings = { version: 1, content: sealAccountSettingsV2RawContent({ credentials: { token: requester.token, encryption }, raw: {},
+      writePolicy, envelopeKind: 'encrypted', randomBytes }) };
+    const sealed = sealProviderAccountUsageSnapshot({ material: encryption, snapshot, writePolicy, randomBytes });
+    const record = { content: { t: 'encrypted', c: sealed.ciphertext },
+      metadata: { fetchedAt: 100, staleAfterMs: 1000, status: 'ok' }, sources: [source] };
+    const resolutionPath = '/v4/connect/qualified/provider-account-usage/sources/resolve';
+    const recordPath = '/v4/connect/qualified/provider-account-usage/record';
+    const readQuotaSource = async (request: FastifyRequest, reply: FastifyReply) => {
+      const { source: value } = request.query as { source: string };
+      const selected = QualifiedConnectedServiceUsageSourceV4Schema.parse(JSON.parse(value));
+      if (selected.ref.accountId !== source.ref.accountId) return reply.code(409).send({ error: 'ownership_unproven' });
+      return { source, recordId: snapshot.recordId, providerAccountId: 'requester-subject', fetchedAt: 100, staleAfterMs: 1000 };
+    };
+    app.addHook('preHandler', async request => {
+      const framed = decodeExternalActionHttpBodyV1(request.body);
+      const bearer = request.headers.authorization;
+      if (bearer) expect(bearer).toBe(`Bearer ${requester.token}`);
+      else expect(request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]
+        ?? framed?.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe('home-admitted-agent-action');
+    });
+    app.get('/v1/account/profile', async () => ({ id: requester.accountId }));
+    app.post('/v1/account/profile', async () => ({ id: requester.accountId }));
+    app.route({ method: ['GET', 'POST'], url: '/v1/account/encryption/currentness', handler: async () => currentness });
+    app.route({ method: ['GET', 'POST'], url: '/v2/account/settings', handler: async () => settings });
+    app.route({ method: ['GET', 'POST'], url: resolutionPath, handler: readQuotaSource });
+    app.route({ method: ['GET', 'POST'], url: recordPath, handler: async () => record });
+    app.post('/v2/pending/reset-starts/read', async () => ({ entries: [] }));
+    app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId), async () => ({ ok: true }));
+    cleanup = installAxiosFastifyAdapter({ app, origin });
+    vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
+      installationId, createdAt: 1, publicKey: encodeBase64(installation.publicKey, 'base64url'),
+      privateKey: encodeBase64(installation.secretKey, 'base64url') });
+
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...createAccountServerActionDeps({
+      token: custodian.token, credentials: custodian, serverId: 'home', serverIdentityId, serverHttpBaseUrl: origin,
+      externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: installation.secretKey,
+    }) });
+    const run = async (ref: typeof source.ref, requestId: string) => {
+      const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-agent-action', binding: {
+        accountId: requester.accountId, custodianAccountId: custodian.accountId,
+        authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+        serverIdentityId, machineId: target.machineId, installationId, target, actionId, requestId, requestEnvelopeDigest: 'A'.repeat(43),
+        sessionActionSource: { machineId: target.machineId, installationId },
+        sessionActionOrigin: { v: 1, caller, sourceTurnId: 'requester-agent-turn', callerPermissionMode: null, requestId },
+      } });
+      const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, invocation,
+        purpose: { kind: 'external_action' }, credentials: { token: requester.token, encryption: {
+          publicKey: encodeBase64(requester.keys.publicKey), machineKey: encodeBase64(requester.keys.secretKey),
+        } }, installationPublicKey: installation.publicKey, randomBytes });
+      const prepared = await prepareInstalledRequesterAccountActionContext({
+        authorization, purpose: { kind: 'external_action' }, machineId: target.machineId, serverId: 'home', serverHttpBaseUrl: origin,
+        ownCredentials: custodian,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId }),
+        createExecutor: () => executor,
+      });
+      if (!prepared) throw new Error('Agent requester custody was not admitted');
+      try {
+        return await prepared.executor.execute(actionId, { query: normalizeUsageQuery({}), selectedEvents: [{ account: ref, kind: 'reset', meterId: 'week' }] },
+          { surface: 'agent', authority: 'account_automation', actionCaller: caller, defaultSessionId: caller.sessionId,
+            serverId: 'home', serverIdentityId, actionRequestId: requestId, externalActionTarget: target,
+            externalActionExecutionAuthorization: prepared.authorization, actionsSettings: prepared.actionsSettings });
+      } finally { await prepared.dispose?.(); }
+    };
+    try {
+      const result = await run(source.ref, 'own-quota');
+      expect(result.ok, result.ok ? '' : result.errorCode).toBe(true);
+      const file = UsageFileResultSchema.parse(result.ok ? result.result : undefined);
+      expect(new TextDecoder().decode(decodeBase64(file.base64))).toContain('DTSTART:20261012T043000Z\r\n');
+      const crossed = await run(crossedRef, 'crossed-quota');
+      expect(crossed).toMatchObject({ ok: false, errorCode: 'ownership_unproven' });
+      expect(crossed).not.toHaveProperty('result');
+    } finally { await app.close(); }
+  });
+
   it('asks for every key a grouped Project\'s usage may carry, from one census read (owner 11-08)', async () => {
     const app = fastify();
     const admitted: Array<ReturnType<typeof UsageAnalyticsQueryRequestSchema.parse>> = [];
@@ -2621,7 +2726,9 @@ describe('CLI and MCP personal usage Account transport', () => {
     expect(disclosed).toBe(false);
     await app.close();
   });
-  it.each([1, 51])('signs the exact query effect and body and preserves an unmarked Home scope denial (%s slices)', async count => {
+  it.each([
+    { count: 1, compact: false }, { count: 51, compact: false }, { count: 1, compact: true },
+  ])('signs the exact query effect and preserves an unmarked Home scope denial ($count slices, compact: $compact)', async ({ count, compact }) => {
     const app = fastify();
     const signer = tweetnacl.sign.keyPair();
     const target = { kind: 'machine' as const, machineId: 'machine' };
@@ -2631,8 +2738,11 @@ describe('CLI and MCP personal usage Account transport', () => {
       grant: API_TOKEN_FULL_GRANT_V1, machineId: 'machine', actionId: 'usage.query', requestId: 'request',
       requestEnvelopeDigest: 'A'.repeat(43), target,
     } });
-    const path = count === 1 ? '/v2/usage/query' : '/v2/usage/query-batch';
+    const batch = compact || count > 1;
+    const path = batch ? '/v2/usage/query-batch' : '/v2/usage/query';
+    const observedPaths: string[] = [];
     app.post(path, async (request, reply) => {
+      observedPaths.push(request.url);
       expect(request.headers.authorization).toBeUndefined();
       const framed = decodeExternalActionHttpBodyV1(request.body);
       expect(framed).not.toBeNull();
@@ -2642,9 +2752,9 @@ describe('CLI and MCP personal usage Account transport', () => {
       const signature = headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
       expect(typeof signature === 'string' && verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token,
         effectActionId: 'usage.query', target, installationId: 'installation', requestId: 'request', method: 'POST',
-        path, body, publicKey: signer.publicKey, signature })).toBe(true);
-      const queries = count === 1 ? [UsageAnalyticsQueryRequestSchema.parse(body)]
-        : UsageAnalyticsQueryBatchRequestSchema.parse(body).queries;
+        path: request.url, body, publicKey: signer.publicKey, signature })).toBe(true);
+      const queries = batch ? UsageAnalyticsQueryBatchRequestSchema.parse(body).queries
+        : [UsageAnalyticsQueryRequestSchema.parse(body)];
       expect(queries).toHaveLength(count);
       expect(queries.every(query => query.filters?.machineIds?.[0] === 'selected')).toBe(true);
       return reply.code(403).send({ error: 'credential_scope_denied' });
@@ -2652,10 +2762,14 @@ describe('CLI and MCP personal usage Account transport', () => {
     cleanup = installAxiosFastifyAdapter({ app, origin: 'http://usage.test' });
     const deps = createAccountServerActionDeps({ token: 'daemon-token-must-not-cross', serverId: 'home',
       serverIdentityId: 'home', serverHttpBaseUrl: 'http://usage.test', externalActionMachineRequestPrivateKey: signer.secretKey,
-      externalActionMachineInstallationId: 'installation' });
+      externalActionMachineInstallationId: 'installation',
+      resolveServerFeaturesSnapshot: () => compact
+        ? { status: 'ready', features: { features: { usage: { compactBatch: { enabled: true } } }, capabilities: {} } }
+        : undefined });
     const query = normalizeUsageQuery({ machines: ['selected'], includeComparison: false });
     const result = UsageQueryBatchResultSchema.parse(await deps.usageActions!.query({ queries: Array.from({ length: count }, (_, index) => normalizeUsageQuery({ ...query, period: { startMs: index, endMs: index + 100 } })) }, { surface: 'api',
       externalActionTarget: target, externalActionExecutionAuthorization: authorization }));
+    expect(observedPaths).toEqual([path]);
     expect(result.results).toHaveLength(count);
     for (const slice of result.results) {
       expect(slice).toMatchObject({
@@ -2738,6 +2852,56 @@ describe('CLI and MCP personal usage Account transport', () => {
     } finally {
       await app.close();
     }
+  });
+
+  it('reads selected shared quota through the Stdio requester’s Machine after Home qualifies the Session', async () => {
+    const app = fastify();
+    const sessionId = 'borrower-session';
+    const selection = { resourceId: 'shared-muse', service: { pluginId: 'example.accounts', localId: 'muse' } };
+    const windows = [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: 604800000, remainingPct: 98, resetsAt: null }];
+    const machineReads: string[] = [];
+    const origin = 'http://stdio-recipient-quota.test';
+    const actors = ['borrower', 'foreign'] as const;
+    registerAccountingRoutes(app, async () => response);
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
+    app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
+    app.get('/v1/account/profile', async request => ({
+      id: request.headers.authorization === 'Bearer borrower' ? 'borrower' : 'foreign',
+      connectedAccountsV4: [], connectedAccountGroupsV4: [],
+    }));
+    app.post(PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, async (request, reply) => {
+      expect(actors.map(actor => `Bearer ${actor}`)).toContain(request.headers.authorization);
+      expect(request.body).toEqual({ queries: [{ teamQuotaForSession: { sessionId } }] });
+      const qualified = request.headers.authorization === 'Bearer borrower'
+        ? { selection, value: { ok: false, reasonCode: 'machine_required' } }
+        : { value: { ok: false, reasonCode: 'resource_forbidden' } };
+      return reply.type('application/x-ndjson').send(JSON.stringify({
+        index: 0, kind: 'team_quota_for_session', ...qualified,
+      }) + '\n');
+    });
+    cleanup = installAxiosFastifyAdapter({ app, origin });
+    const query = normalizeUsageQuery({ session: [sessionId], includeAccounting: false, includeComparison: false,
+      includeQuota: true, includeQuotaHistory: false, includeSessionEvidence: false,
+      includeTranscriptEvidence: false, includeWorkEvidence: false, includeCoach: false });
+    const read = async (actor: typeof actors[number]) => {
+      const deps = createAccountServerActionDeps({
+        token: actor, credentials: { token: actor, encryption: null }, serverId: 'home', serverHttpBaseUrl: origin,
+        readTeamCredentialQuotaOnMachine: async (request: Readonly<{ resourceId: string; sessionId?: string }>) => {
+          expect(request).toMatchObject({ resourceId: selection.resourceId, sessionId });
+          machineReads.push(actor);
+          return { ok: true as const, windows };
+        },
+      });
+      return UsageQueryBatchResultSchema.parse(await deps.usageActions!.query({ queries: [query] }, { surface: 'mcp' })).results[0];
+    };
+    try {
+      const [recipient, foreign] = await Promise.all(actors.map(read));
+      expect(foreign?.sharedQuota).toBeUndefined();
+      expect(foreign?.sources).toContainEqual({ source: 'quota', status: 'error', errorCode: 'resource_forbidden' });
+      expect(recipient).toMatchObject({ sharedQuota: [{ ...selection, windows }],
+        sources: expect.arrayContaining([{ source: 'quota', status: 'available' }]) });
+      expect(machineReads).toEqual(['borrower']);
+    } finally { await app.close(); }
   });
 
   it('projects a signed recipient’s broker quota without substituting the installed Account', async () => {

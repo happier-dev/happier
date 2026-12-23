@@ -12,6 +12,7 @@ import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
+import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { findAndClaimStoppedHostedPresetMachineInTx } from '@/app/machines/managed/hostedPresetController';
 import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
 import { readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
@@ -2059,6 +2060,416 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             });
         } finally {
             await worker.stop();
+        }
+    });
+
+    it('W100B-8: binds archived restore immediately without awaiting deleteHostedArchive, and settles archive cleanup before worker.settled()', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant-w100b8-primary:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 5_000,
+        }));
+
+        const presetId = randomUUID();
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop' });
+        const { run: firstRun } = await admitRunForPreset(account.id, presetId);
+
+        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        const events: string[] = [];
+        let deleteResolved = false;
+        let markDeleteStarted!: () => void;
+        let releaseDelete!: (value: boolean) => void;
+        const deleteStarted = new Promise<void>(resolve => { markDeleteStarted = resolve; });
+        const deleteGate = new Promise<boolean>(resolve => { releaseDelete = resolve; });
+        let markReadyPlacement!: () => void;
+        const readyPlacementReached = new Promise<void>(resolve => { markReadyPlacement = resolve; });
+        let restorePhase = false;
+        const onError = vi.fn();
+
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { e2b: 0.4 }, now: () => new Date(clockMs) },
+            provisionSandbox: async ({ managed }) => ({
+                nativeResource: { sandboxId: `sbx-${managed.id}` },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            stopHostedMachine: async () => undefined,
+            archiveHostedMachine: async ({ managedId }) => ({
+                recoveryRef: `snap-w100b8-${managedId}`,
+                releaseVm: async () => undefined,
+            }),
+            restoreHostedMachine: async ({ enrolledMachineId }) => {
+                // Restored sandbox daemon is reachable so ready-placement + Run bind execute immediately.
+                await db.machine.update({
+                    where: { id: enrolledMachineId },
+                    data: { active: true, lastActiveAt: new Date() },
+                });
+                events.push('restore-done');
+            },
+            deleteHostedArchive: async () => {
+                events.push('delete-started');
+                markDeleteStarted();
+                const result = await deleteGate;
+                deleteResolved = true;
+                events.push('delete-resolved');
+                return result;
+            },
+            onReadyPlacement: async () => {
+                if (restorePhase) {
+                    events.push('ready-placement');
+                    markReadyPlacement();
+                }
+            },
+            onError,
+        });
+
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+
+            // Idle-stop and archive the Machine at +7d.
+            clockMs += 5 * 60_000;
+            const idleSince = new Date(Date.now() - 120_000);
+            await db.managedMachine.update({ where: { id: managed.id }, data: { createdAt: idleSince } });
+            await db.machine.update({
+                where: { id: managed.enrolledMachineId! },
+                data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: idleSince },
+            });
+            await db.automationRun.update({ where: { id: firstRun.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+            worker.wake();
+            await worker.settled();
+
+            clockMs += HOSTED_SANDBOX_ARCHIVE_AFTER_MS;
+            worker.wake();
+            await worker.settled();
+            expect(projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).hostedLifecycle)
+                .toMatchObject({ state: 'archived', recoveryRef: `snap-w100b8-${managed.id}` });
+
+            // Trigger archived restore while deleteHostedArchive remains pending.
+            clockMs += 24 * 60 * 60 * 1000;
+            restorePhase = true;
+            const { run: restoreRun } = await admitRunForPreset(account.id, presetId);
+            worker.wake();
+
+            await deleteStarted;
+            const readyOutcome = await Promise.race([
+                readyPlacementReached.then(() => 'ready' as const),
+                new Promise<'blocked'>(resolve => setTimeout(() => resolve('blocked'), 1_500)),
+            ]);
+            expect(readyOutcome).toBe('ready');
+
+            // Verify the Run assignment is persisted in SQLite BEFORE deleteHostedArchive resolves.
+            let boundBeforeDeleteResolved = false;
+            const deadline = Date.now() + 1_500;
+            while (Date.now() < deadline) {
+                const assignment = await db.automationRunAssignment.findFirst({
+                    where: { runId: restoreRun.id, machineId: managed.enrolledMachineId! },
+                });
+                if (assignment) {
+                    boundBeforeDeleteResolved = !deleteResolved;
+                    break;
+                }
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            expect(boundBeforeDeleteResolved).toBe(true);
+            expect(deleteResolved).toBe(false);
+
+            // worker.settled() MUST still wait until the in-flight archive cleanup finishes.
+            let settledBeforeDelete = false;
+            const settledPromise = worker.settled().then(() => {
+                if (!deleteResolved) settledBeforeDelete = true;
+            });
+            await new Promise(resolve => setTimeout(resolve, 50));
+            expect(settledBeforeDelete).toBe(false);
+            expect(deleteResolved).toBe(false);
+
+            releaseDelete(true);
+            await settledPromise;
+            expect(deleteResolved).toBe(true);
+            expect(onError).not.toHaveBeenCalled();
+            expect(events).toEqual(['restore-done', 'delete-started', 'ready-placement', 'delete-resolved']);
+            expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } }))
+                .toMatchObject({ status: 'running' });
+        } finally {
+            releaseDelete(true);
+            await worker.stop();
+        }
+    });
+
+    it('W100B-8: isolates deleteHostedArchive rejections from bind success and from ready-placement refusals', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant-w100b8-errors:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 10_000,
+        }));
+
+        const presetId = randomUUID();
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop' });
+        const { run: firstRun } = await admitRunForPreset(account.id, presetId);
+
+        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        let deleteRejectMode = false;
+        let throwTermsRefusal = false;
+        let markDeleteStarted = () => undefined;
+        let markRefusalThrown = () => undefined;
+        let resolveDelete: (value: boolean) => void = () => undefined;
+        let rejectDelete: (error: Error) => void = () => undefined;
+        let deleteGate: Promise<boolean> = Promise.resolve(true);
+        const onError = vi.fn();
+
+        const resetDeleteGate = () => {
+            const started = new Promise<void>(resolve => { markDeleteStarted = resolve; });
+            deleteGate = new Promise<boolean>((resolve, reject) => {
+                resolveDelete = resolve;
+                rejectDelete = reject;
+            });
+            return started;
+        };
+
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { e2b: 0.4 }, now: () => new Date(clockMs) },
+            provisionSandbox: async ({ managed }) => ({
+                nativeResource: { sandboxId: `sbx-${managed.id}` },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            stopHostedMachine: async () => undefined,
+            archiveHostedMachine: async ({ managedId }) => ({
+                recoveryRef: `snap-w100b8-err-${managedId}`,
+                releaseVm: async () => undefined,
+            }),
+            restoreHostedMachine: async ({ enrolledMachineId }) => {
+                await db.machine.update({
+                    where: { id: enrolledMachineId },
+                    data: { active: true, lastActiveAt: new Date() },
+                });
+            },
+            deleteHostedArchive: async () => {
+                if (!deleteRejectMode) return true;
+                markDeleteStarted();
+                return await deleteGate;
+            },
+            onReadyPlacement: async () => {
+                if (throwTermsRefusal) {
+                    markRefusalThrown();
+                    throw new HostedTermsOptInRequiredError();
+                }
+            },
+            onError,
+        });
+
+        const stopAndArchive = async (managed: { id: string; enrolledMachineId: string | null }, runId: string) => {
+            clockMs += 5 * 60_000;
+            const idleSince = new Date(Date.now() - 120_000);
+            await db.managedMachine.update({ where: { id: managed.id }, data: { createdAt: idleSince } });
+            await db.machine.update({
+                where: { id: managed.enrolledMachineId! },
+                data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: idleSince },
+            });
+            await db.automationRun.update({ where: { id: runId }, data: { state: 'succeeded', finishedAt: new Date() } });
+            worker.wake();
+            await worker.settled();
+            clockMs += HOSTED_SANDBOX_ARCHIVE_AFTER_MS;
+            worker.wake();
+            await worker.settled();
+        };
+
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+
+            // Case 1: deleteHostedArchive rejects AFTER bind succeeds -> onError notified, bind unaffected.
+            await stopAndArchive(managed, firstRun.id);
+            clockMs += 24 * 60 * 60 * 1000;
+            deleteRejectMode = true;
+            const started1 = resetDeleteGate();
+            const { run: okBindRun } = await admitRunForPreset(account.id, presetId);
+            worker.wake();
+            await started1;
+            const deadline1 = Date.now() + 1_500;
+            let bound1 = false;
+            while (Date.now() < deadline1) {
+                if (await db.automationRunAssignment.findFirst({ where: { runId: okBindRun.id, machineId: managed.enrolledMachineId! } })) {
+                    bound1 = true;
+                    break;
+                }
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            expect(bound1).toBe(true);
+            const cleanupError1 = new Error('cloud archive delete 503');
+            rejectDelete(cleanupError1);
+            await worker.settled();
+
+            expect(onError).toHaveBeenCalledWith(cleanupError1);
+            const okRunAfter = await db.automationRun.findUniqueOrThrow({ where: { id: okBindRun.id } });
+            expect(okRunAfter.state).not.toBe('failed');
+            expect(projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).hostedLifecycle)
+                .toMatchObject({ state: 'running' });
+
+            // Case 2: onReadyPlacement throws typed refusal while deleteHostedArchive is still pending and then rejects ->
+            // cleanup still settles in finally and NEVER overwrites the typed refusal.
+            onError.mockClear();
+            await stopAndArchive(managed, okBindRun.id);
+            clockMs += 24 * 60 * 60 * 1000;
+            throwTermsRefusal = true;
+            const refusalThrown = new Promise<void>(resolve => { markRefusalThrown = resolve; });
+            const started2 = resetDeleteGate();
+            const { run: refusedRun } = await admitRunForPreset(account.id, presetId);
+            worker.wake();
+            await started2;
+            const refusalOutcome = await Promise.race([
+                refusalThrown.then(() => 'thrown' as const),
+                new Promise<'blocked'>(resolve => setTimeout(() => resolve('blocked'), 1_500)),
+            ]);
+            expect(refusalOutcome).toBe('thrown');
+            let settledBeforeCleanupReject = false;
+            const settled2 = worker.settled().then(() => { settledBeforeCleanupReject = true; });
+            await new Promise(resolve => setTimeout(resolve, 50));
+            expect(settledBeforeCleanupReject).toBe(false);
+            const cleanupError2 = new Error('cloud archive delete timeout');
+            rejectDelete(cleanupError2);
+            await settled2;
+
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: refusedRun.id } }))
+                .toMatchObject({ state: 'failed', errorCode: 'terms_acceptance_required' });
+            expect(onError).toHaveBeenCalledWith(cleanupError2);
+        } finally {
+            resolveDelete(true);
+            await worker.stop();
+        }
+    });
+
+    it('W100B-8: replayed archived restore also binds immediately without awaiting deleteHostedArchive', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant-w100b8-replay:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 5_000,
+        }));
+
+        const presetId = randomUUID();
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop' });
+        const { run: firstRun } = await admitRunForPreset(account.id, presetId);
+
+        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        const setupWorker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { e2b: 0.4 }, now: () => new Date(clockMs) },
+            provisionSandbox: async ({ managed }) => ({
+                nativeResource: { sandboxId: `sbx-${managed.id}` },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            stopHostedMachine: async () => undefined,
+            archiveHostedMachine: async ({ managedId }) => ({
+                recoveryRef: `snap-w100b8-replay-${managedId}`,
+                releaseVm: async () => undefined,
+            }),
+            restoreHostedMachine: async () => undefined,
+            deleteHostedArchive: async () => true,
+        });
+
+        let managedId = '';
+        let enrolledMachineId = '';
+        try {
+            await setupWorker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            managedId = managed.id;
+            enrolledMachineId = managed.enrolledMachineId!;
+
+            clockMs += 5 * 60_000;
+            const idleSince = new Date(Date.now() - 120_000);
+            await db.managedMachine.update({ where: { id: managedId }, data: { createdAt: idleSince } });
+            await db.machine.update({
+                where: { id: enrolledMachineId },
+                data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: idleSince },
+            });
+            await db.automationRun.update({ where: { id: firstRun.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+            setupWorker.wake();
+            await setupWorker.settled();
+
+            clockMs += HOSTED_SANDBOX_ARCHIVE_AFTER_MS;
+            setupWorker.wake();
+            await setupWorker.settled();
+        } finally {
+            await setupWorker.stop();
+        }
+
+        // Simulate worker restart mid-restore: Machine already claimed (desired='start', archived) with reserved lease.
+        clockMs += 24 * 60 * 60 * 1000;
+        const { run: replayRun } = await admitRunForPreset(account.id, presetId);
+        const reserved = await reserveHostedSandboxLease({
+            funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+            accountId: account.id,
+            managedMachineId: managedId,
+            provider: 'e2b',
+            resourceTier: 'standard_2vcpu_4gb',
+            now: new Date(clockMs),
+            maxLeaseSeconds: 3600,
+            globalDailyLimitUsd: 10,
+            providerRates: { e2b: 0.4 },
+            allowReopenHibernated: true,
+        });
+        await inTx(tx => findAndClaimStoppedHostedPresetMachineInTx(tx, {
+            homeId,
+            requesterAccountId: account.id,
+            presetId,
+            runId: replayRun.id,
+            managedId,
+            fundedLease: { leaseId: reserved.id, fenceToken: reserved.fenceToken },
+            now: new Date(clockMs),
+        }));
+
+        let deleteResolved = false;
+        let markDeleteStarted!: () => void;
+        let releaseDelete!: (value: boolean) => void;
+        const deleteStarted = new Promise<void>(resolve => { markDeleteStarted = resolve; });
+        const deleteGate = new Promise<boolean>(resolve => { releaseDelete = resolve; });
+        const onError = vi.fn();
+
+        const replayWorker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { e2b: 0.4 }, now: () => new Date(clockMs) },
+            restoreHostedMachine: async () => {
+                await db.machine.update({
+                    where: { id: enrolledMachineId },
+                    data: { active: true, lastActiveAt: new Date() },
+                });
+            },
+            deleteHostedArchive: async () => {
+                markDeleteStarted();
+                const res = await deleteGate;
+                deleteResolved = true;
+                return res;
+            },
+            onError,
+        });
+
+        try {
+            await deleteStarted;
+            let boundBeforeDeleteResolved = false;
+            const deadline = Date.now() + 1_500;
+            while (Date.now() < deadline) {
+                if (await db.automationRunAssignment.findFirst({ where: { runId: replayRun.id, machineId: enrolledMachineId } })) {
+                    boundBeforeDeleteResolved = !deleteResolved;
+                    break;
+                }
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            expect(boundBeforeDeleteResolved).toBe(true);
+            expect(deleteResolved).toBe(false);
+
+            releaseDelete(true);
+            await replayWorker.settled();
+            expect(deleteResolved).toBe(true);
+            expect(onError).not.toHaveBeenCalled();
+        } finally {
+            releaseDelete(true);
+            await replayWorker.stop();
         }
     });
 });

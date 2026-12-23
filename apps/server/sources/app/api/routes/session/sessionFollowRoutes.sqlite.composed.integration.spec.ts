@@ -88,7 +88,7 @@ describe('Account Session Follow HTTP resource', () => {
             const response = await app.inject({ method: 'GET', url: resolveSessionFollowActionRequest('follow.list', request).path });
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toEqual({ follows: [expect.objectContaining({ source })] });
-            const workflow = await db.automationRun.create({ data: { accountId: owner.id, originKind: 'direct',
+            const workflow = await db.automationRun.create({ data: { accountId: owner.id, linkedAccountId: owner.id, originKind: 'direct',
                 automationId: null, causeKind: null, causeOccurredAt: null, workflowAcceptedSnapshotEnvelope: '{}',
                 state: 'running', workflowCustodyState: 'pending', scheduledAt: new Date(), dueAt: new Date(), revision: 1 } });
             const workflowSource = { kind: 'workflow_run' as const, runId: workflow.id };
@@ -151,7 +151,7 @@ describe('Account Session Follow HTTP resource', () => {
 
     it('keeps a Workflow Run personal Follow at its current revision', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const run = await db.automationRun.create({ data: { accountId: owner.id, originKind: 'direct',
+        const run = await db.automationRun.create({ data: { accountId: owner.id, linkedAccountId: owner.id, originKind: 'direct',
             automationId: null, causeKind: null, causeOccurredAt: null,
             workflowAcceptedSnapshotEnvelope: '{}', state: 'running', workflowCustodyState: 'pending',
             scheduledAt: new Date(), dueAt: new Date(), revision: 3 } });

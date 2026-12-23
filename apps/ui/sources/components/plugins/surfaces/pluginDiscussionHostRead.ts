@@ -1,5 +1,6 @@
 import { createPluginUiResourceStore, type PluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import { watchMountedDiscussions } from '@/sync/domains/discussions/discussionChangeWatch';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 /** Content-free observation over the incumbent AccountChange and Resource owners. */
@@ -48,6 +49,39 @@ export function createPluginDiscussionHostReadStore(input: Readonly<{
             const dispose = () => {
                 unwatch();
                 unmount();
+                options?.signal?.removeEventListener('abort', dispose);
+            };
+            options?.signal?.addEventListener('abort', dispose, { once: true });
+            if (options?.signal?.aborted) dispose();
+            return { dispose };
+        },
+    } });
+}
+
+/** Says that this Account's Discussions changed, so a list can be read again. Content stays with `discussion.list`. */
+export function createPluginDiscussionListHostReadStore(input: Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+}>): PluginUiResourceStore {
+    let revision = 0;
+    return createPluginUiResourceStore({ accountLifetime: input.lifetime, client: {
+        async readResource() {
+            const bytes = new TextEncoder().encode(JSON.stringify({ revision }));
+            return { contentType: 'application/json', bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
+        },
+        async watchResource(_resource, listener, options) {
+            const changed = () => {
+                if (!input.lifetime.isCurrent()) return;
+                revision += 1;
+                listener({ kind: 'invalidated' });
+            };
+            const watch = watchMountedDiscussions({ scope: input.lifetime.scope, address: input.lifetime.scope,
+                onInvalidated: (discussionIds, _revisions, readStateOnlyIds) => {
+                    if (discussionIds.some(id => !readStateOnlyIds?.has(id))) changed();
+                },
+                onSnapshotInvalidated: changed,
+            });
+            const dispose = () => {
+                watch.dispose();
                 options?.signal?.removeEventListener('abort', dispose);
             };
             options?.signal?.addEventListener('abort', dispose, { once: true });

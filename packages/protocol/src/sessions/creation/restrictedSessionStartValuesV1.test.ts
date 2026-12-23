@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { AcpCatalogRecordV1Schema } from '../../acp/catalog/catalogSchemasV1.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
-import { LaunchProfileV2Schema } from '../../profiles/v2/schema.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import { prepareRestrictedSessionStartV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
 
 const shared = formatSharedSavedSecretRefV1('resource-1');
@@ -13,14 +13,17 @@ const agentEntry = (env: Record<string, unknown> = {}) => AcpCatalogRecordV1Sche
   createdAt: 1, updatedAt: 1,
 }] }).definitions[0]!;
 const profile = (fields: Record<string, unknown> = {}, source: Partial<AiLaunchProfile> = {}): AiLaunchProfile => ({
-  ...LaunchProfileV2Schema.parse({ v: 2, id: 'profile-1', name: 'Work', createdAt: 1, updatedAt: 1, ...fields }), ...source });
+  ...LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'profile-1', name: 'Work', createdAt: 1, updatedAt: 1, ...fields }), ...source });
 
 function prepare(input: Readonly<{
   agent?: ReturnType<typeof agentEntry> | null; profile?: AiLaunchProfile | null; revision?: number | null;
   spawnInput?: Partial<Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput']>;
 }>) {
   const reads = { readAgentDefinition: vi.fn(async () => input.agent ?? null), readLaunchProfile: vi.fn(async () => input.profile ?? null),
-    readSavedSecretRevision: vi.fn(async () => input.revision === undefined ? 4 : input.revision) };
+    readSavedSecretRevisions: vi.fn(async (resourceIds: readonly string[]) => {
+      const revision = input.revision === undefined ? 4 : input.revision;
+      return new Map(revision === null ? [] : resourceIds.map(resourceId => [resourceId, revision]));
+    }) };
   return { reads, result: prepareRestrictedSessionStartV1({ ...reads, spawnInput: {
     ...(input.agent !== undefined ? { agentTarget } : {}), ...(input.profile !== undefined ? { profileId: 'profile-1' } : {}), ...input.spawnInput } }) };
 }
@@ -48,12 +51,30 @@ describe('start values for another person\'s Machine', () => {
     expect(JSON.stringify(prepared.ok && prepared.startValues)).not.toContain(shared);
   });
 
+  it('reads the union of Profile and Agent defaults once and reports a withdrawn Agent default', async () => {
+    const agentOnly = formatSharedSavedSecretRefV1('agent-only');
+    const readSavedSecretRevisions = vi.fn(async (_resourceIds: readonly string[]) => new Map([['resource-1', 4]]));
+    const prepared = await prepareRestrictedSessionStartV1({
+      spawnInput: { profileId: 'profile-1', agentTarget },
+      readLaunchProfile: async () => profile({ envVarRequirements: [{ name: 'PROFILE_TOKEN' }] },
+        { secretBindings: { PROFILE_TOKEN: shared } }),
+      readAgentDefinition: async () => agentEntry({
+        SAME_RESOURCE: { t: 'savedSecret', secretId: shared },
+        AGENT_TOKEN: { t: 'savedSecret', secretId: agentOnly },
+      }),
+      readSavedSecretRevisions,
+    });
+    expect(prepared).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',
+      effectAttempted: false, details: { name: 'AGENT_TOKEN', reason: 'unavailable' } });
+    expect(readSavedSecretRevisions).toHaveBeenCalledExactlyOnceWith(['resource-1', 'agent-only']);
+  });
+
   it('keeps the secret the person picked for this start over the default', async () => {
     const picked = { ref: formatSharedSavedSecretRefV1('picked'), revision: 9 };
     const { reads, result } = prepare({ profile: profile({ envVarRequirements: [{ name: 'PROFILE_TOKEN' }] }, { secretBindings: { PROFILE_TOKEN: shared } }),
       spawnInput: { secretReferenceOverlay: { v: 1, bindings: { PROFILE_TOKEN: picked } } } });
     await expect(result).resolves.toMatchObject({ ok: true, secretReferenceOverlay: { bindings: { PROFILE_TOKEN: picked } } });
-    expect(reads.readSavedSecretRevision).not.toHaveBeenCalled();
+    expect(reads.readSavedSecretRevisions).not.toHaveBeenCalled();
   });
 
   it.each([

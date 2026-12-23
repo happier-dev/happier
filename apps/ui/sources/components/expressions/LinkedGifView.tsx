@@ -1,21 +1,25 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { usePostedGif } from '@happier-dev/plugin-ui/data';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { LinkedGifExpressionRefV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 
 import {
   resolveLinkedGif,
-  type LinkedGifResolution,
   type PluginMediaSourceHostContext,
 } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
 import { Icon } from '@/components/ui/icons/Icon';
 import { MediaPicture } from '@/components/ui/media/MediaPicture';
 import { Text } from '@/components/ui/text/Text';
-import { useSetting } from '@/sync/store/settingsReadHooks';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 
 import { useExpressionMediaSourceContext } from './useExpressionMediaSources';
+
+const GIF_PREFERENCE_KEYS = ['askBeforeLoadingExternalGifs'] as const;
 
 export type LinkedGifViewProps = Readonly<{
   expression: LinkedGifExpressionRefV1;
@@ -31,18 +35,18 @@ export type LinkedGifContentProps = LinkedGifViewProps &
     mediaSourcesRevision?: unknown;
   }>;
 
-type GifState =
-  | Readonly<{ kind: 'resolving'; label: string }>
-  | LinkedGifResolution;
-
 /**
  * A posted linked GIF. Resolution belongs to `resolveLinkedGif`: with no admitted source it reads
  * "GIF unavailable" and fetches nothing; behind "Ask before loading external GIFs" it waits for a tap.
  */
-export function LinkedGifView(props: LinkedGifViewProps): React.ReactElement {
-  const { context, mediaSourcesRevision } = useExpressionMediaSourceContext();
-  const askBeforeLoadingExternalGifs =
-    useSetting('askBeforeLoadingExternalGifs');
+export function LinkedGifView({ accountLifetime, ...props }: LinkedGifViewProps &
+  Readonly<{ accountLifetime: ServerAccountScopeLifetime | null }>): React.ReactElement {
+  const { context, mediaSourcesRevision } = useExpressionMediaSourceContext(true, accountLifetime);
+  const { settings } = useScopedAccountSettingsValues(
+    accountLifetime?.isCurrent() ? accountLifetime.scope : null, GIF_PREFERENCE_KEYS, { requireAccepted: true },
+  );
+  const askBeforeLoadingExternalGifs = settings?.askBeforeLoadingExternalGifs
+    ?? settingsDefaults.askBeforeLoadingExternalGifs;
   return (
     <LinkedGifContent
       {...props}
@@ -59,56 +63,23 @@ export function LinkedGifContent(
   const { theme } = useUnistyles();
   const {
     context,
-    expression,
+    expression: { providerId, vendorId, label, attribution },
     askBeforeLoadingExternalGifs,
     mediaSourcesRevision,
   } = props;
-  const [consent, setConsent] = React.useState(false);
-  // An answer belongs to the exact admission and consent it was decided under. A linked image is shown only while
-  // those inputs are unchanged, so a withdrawn source or re-asked consent drops the URL at once; a label state stays
-  // up while the owner re-decides, so an unchanged "unavailable" does not flicker.
-  const inputs = React.useMemo(
-    () => ({ context, expression, askBeforeLoadingExternalGifs, consent, mediaSourcesRevision }),
-    [askBeforeLoadingExternalGifs, consent, context, expression, mediaSourcesRevision],
+  const resolve = React.useCallback((consent: boolean, signal: AbortSignal) =>
+    resolveLinkedGif(context, { kind: 'linked_gif', providerId, vendorId, label, attribution },
+      { askBeforeLoadingExternalGifs, consent }, signal),
+    [askBeforeLoadingExternalGifs, attribution, context, label, providerId, vendorId],
   );
-  const [settled, setSettled] = React.useState<Readonly<{
-    inputs: typeof inputs;
-    resolution: LinkedGifResolution;
-  }> | null>(null);
-  React.useEffect(() => {
-    const controller = new AbortController();
-    const settle = (resolution: LinkedGifResolution) => {
-      if (!controller.signal.aborted) setSettled({ inputs, resolution });
-    };
-    void resolveLinkedGif(
-      inputs.context,
-      inputs.expression,
-      {
-        askBeforeLoadingExternalGifs: inputs.askBeforeLoadingExternalGifs,
-        consent: inputs.consent,
-      },
-      controller.signal,
-    ).then(settle, () =>
-      settle({ kind: 'unavailable', label: inputs.expression.label }),
-    );
-    return () => controller.abort();
-  }, [inputs]);
-  const state: GifState =
-    settled &&
-    (settled.inputs === inputs || settled.resolution.kind !== 'linked')
-      ? settled.resolution
-      : { kind: 'resolving', label: expression.label };
-  // A link that resolved but whose image will not load reads as its label, unavailable.
-  const onImageError = React.useCallback(() => {
-    setSettled((current) =>
-      current?.inputs === inputs && current.resolution.kind === 'linked'
-        ? {
-            inputs,
-            resolution: { kind: 'unavailable', label: current.resolution.label },
-          }
-        : current,
-    );
-  }, [inputs]);
+  const { state, grantConsent, onImageError } = usePostedGif({
+    providerId,
+    vendorId,
+    label,
+    consentScope: context.accountLifetime,
+    availability: mediaSourcesRevision,
+    resolve,
+  });
 
   // The frame keeps one size through every state, so a GIF that loads does not move the thread.
   const frameWidth = theme.space.s48 * 5;
@@ -171,7 +142,7 @@ export function LinkedGifContent(
         testID={testID}
         accessibilityRole="button"
         accessibilityLabel={`${state.label}, ${t('agentInput.expressions.tapToLoad')}`}
-        onPress={() => setConsent(true)}
+        onPress={grantConsent}
         style={styles.root}
       >
         {placeholder}

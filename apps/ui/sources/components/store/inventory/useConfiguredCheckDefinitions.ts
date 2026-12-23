@@ -21,6 +21,7 @@ import { useAutomations, useStorage } from '@/sync/domains/state/storage';
 import { retainAutomationDefinitionDetailsDemand } from '@/sync/domains/automations/automationReadDemand';
 import { useAutomationDefinitionPagination } from '@/components/automations/list/useAutomationDefinitionPagination';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
+import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 export type ConfiguredCheckDefinitionFacts =
     | Readonly<{ kind: 'loading' | 'unavailable' }>
@@ -56,7 +57,7 @@ export function configuredCheckDefinitionKey(automationId: string, triggerId: st
  * material, E2EE Accounts with their current material, and an Account whose material is unavailable gets null.
  */
 export async function openConfiguredCheckContentAccess(lifetime: ServerAccountScopeLifetime,
-    signal: AbortSignal, captured?: Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext')['captureLazyActionAccountContext']>>): Promise<PluginEventAutomationStoredContentAccess | null> {
+    signal: AbortSignal, captured?: LazyActionAccountContext): Promise<PluginEventAutomationStoredContentAccess | null> {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     if (!lifetime.isCurrent()) return null;
     const account = captured ?? await captureLazyActionAccountContext(lifetime.scope.serverId, signal, undefined, lifetime.scope);
@@ -111,9 +112,9 @@ function definitionReadFailure(error: unknown): DefinitionRead {
             ? error.code : 'action_failed' } };
 }
 
-/** Saved Checks consume the Account's unfiltered Automation window, including Home monitors. */
 const EMPTY_AUTOMATION_SCOPE = Object.freeze({ automations: Object.freeze([]) as readonly string[] });
 
+/** Saved Checks consume the Account's unfiltered Automation window, including Home monitors. */
 export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifetime | null, presented: boolean,
     selection?: ConfiguredCheckSelection, complete = false) {
     const reader = usePluginAccountAvailabilityReader(lifetime?.scope ?? null, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, { enabled: presented });
@@ -121,27 +122,35 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
     const triggerId = selection?.triggerId;
     type Snapshot = Readonly<{ lifetime: ServerAccountScopeLifetime; automationId: string | undefined; triggerId: string | undefined;
         automations: readonly AutomationDefinition[]; privateDetails: PrivateCheckDetails;
-        read: DefinitionRead }>;
+        read: DefinitionRead;
+        selectedInput?: Readonly<{ cached: AutomationDefinition | undefined; attempt: number }> }>;
     const [snapshot, setSnapshot] = React.useState<Snapshot | null>(null);
     const snapshotRef = React.useRef(snapshot);
     snapshotRef.current = snapshot;
     const [attempt, setAttempt] = React.useState(0);
     const listEnabled = presented && lifetime !== null && automationId === undefined;
-    const selectedAutomationScope = React.useMemo(
-        () => (presented && automationId !== undefined ? { automations: [automationId] as const } : EMPTY_AUTOMATION_SCOPE),
-        [automationId, presented],
-    );
     const catalogAutomations = useAutomations({ enabled: listEnabled });
-    const selectedCached = useStorage(state => presented && automationId !== undefined ? state.automations[automationId] : undefined, selectedAutomationScope);
+    const selectedAutomationId = presented && lifetime ? automationId : undefined;
+    const selectedAutomationScope = React.useMemo(
+        () => selectedAutomationId === undefined
+            ? EMPTY_AUTOMATION_SCOPE
+            : { automations: [selectedAutomationId], profileScope: true as const },
+        [selectedAutomationId],
+    );
+    const selectedCached = useStorage(
+        state => selectedAutomationId !== undefined && lifetime
+            && areServerAccountScopesEqual(state.profileScope, lifetime.scope) ? state.automations[selectedAutomationId] : undefined,
+        selectedAutomationScope,
+    );
     const catalogRead = useStorage(state => listEnabled ? state.automationDefinitionRead : null);
     const catalogRevision = useStorage(state => listEnabled && complete ? state.selectFocusedAccountTriggerRevision(state) : null);
     const pagination = useAutomationDefinitionPagination({ enabled: listEnabled, until: includesConfiguredCheck });
     const [listRead, setListRead] = React.useState<Readonly<{ lifetime: ServerAccountScopeLifetime; read: DefinitionRead }> | null>(null);
     const refreshRequested = React.useRef(false);
     const retry = React.useCallback(() => {
-        if (automationId === undefined) refreshRequested.current = true;
+        refreshRequested.current = true;
         setAttempt(value => value + 1);
-    }, [automationId]);
+    }, []);
     React.useEffect(() => {
         if (!listEnabled || !lifetime) return;
         const active = captureActiveServerAccountScopeLifetime();
@@ -164,49 +173,63 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
         if (!presented || !lifetime) return;
         const active = captureActiveServerAccountScopeLifetime();
         if (!active || !areServerAccountScopesEqual(active.scope, lifetime.scope)) return;
-        const controller = new AbortController();
-        const retirement = lifetime.onRetire(() => controller.abort());
         const prior = snapshotRef.current?.lifetime === lifetime && snapshotRef.current.automationId === automationId
             && snapshotRef.current.triggerId === triggerId
             ? snapshotRef.current : null;
-        let retained = prior;
+        const selectedInput = automationId === undefined ? undefined : { cached: selectedCached, attempt };
+        const forceRefresh = selectedInput !== undefined && (refreshRequested.current
+            || (prior?.selectedInput !== undefined && prior.selectedInput.attempt !== attempt));
+        if (selectedInput && !forceRefresh && prior?.read.kind === 'available'
+            && prior.selectedInput?.cached === selectedCached) return;
+        const controller = new AbortController();
+        const retirement = lifetime.onRetire(() => controller.abort());
         const publish = (next: Snapshot) => {
-            if (!controller.signal.aborted) {
-                retained = next;
-                setSnapshot(previous => retainDeep(previous, next));
-            }
+            if (controller.signal.aborted) return;
+            if (selectedInput) refreshRequested.current = false;
+            setSnapshot(previous => retainDeep(previous, next));
         };
-        void import('@/sync/ops/actions/actionAccountContext').then(async ({ captureLazyActionAccountContext }) => {
-            const account = await captureLazyActionAccountContext(lifetime.scope.serverId, controller.signal, undefined, lifetime.scope);
-            try {
-                const readAccess = () => openConfiguredCheckContentAccess(lifetime, controller.signal, account);
-                if (automationId !== undefined && !prior && selectedCached) {
-                    const privateDetails = await readConfiguredCheckPrivateDetails([selectedCached], readAccess, triggerId);
-                    publish({ lifetime, automationId, triggerId, automations: [selectedCached], privateDetails, read: { kind: 'available' } });
+        void (async () => {
+            let account: LazyActionAccountContext | undefined;
+            const openAccount = async () => {
+                if (!account) {
+                    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+                    account = await captureLazyActionAccountContext(lifetime.scope.serverId, controller.signal, undefined, lifetime.scope);
                 }
-                const definitions = automationId !== undefined
-                    ? [createAutomationDefinitionFromDetail(await getAutomationDefinition(account.credentials, automationId, account))]
-                    : catalogAutomations;
+                return account;
+            };
+            try {
+                const readAccess = async () => openConfiguredCheckContentAccess(lifetime, controller.signal, await openAccount());
+                let definitions = catalogAutomations;
+                if (automationId !== undefined) {
+                    if (!forceRefresh && selectedCached?.detail.kind === 'available') definitions = [selectedCached];
+                    else {
+                        const opened = await openAccount();
+                        definitions = [createAutomationDefinitionFromDetail(await getAutomationDefinition(opened.credentials, automationId, opened))];
+                    }
+                }
                 const privateDetails = await readConfiguredCheckPrivateDetails(definitions, readAccess, triggerId);
-                publish({ lifetime, automationId, triggerId, automations: definitions, privateDetails, read: { kind: 'available' } });
-            } finally { account.dispose(); }
-        }).catch((error: unknown) => {
+                publish({ lifetime, automationId, triggerId, automations: definitions, privateDetails, read: { kind: 'available' }, selectedInput });
+            } finally { account?.dispose(); }
+        })().catch((error: unknown) => {
             const missing = automationId !== undefined && error instanceof AutomationApiError && error.status === 404;
             const read: DefinitionRead = missing ? { kind: 'missing' } : definitionReadFailure(error);
-            publish({ lifetime, automationId, triggerId, automations: missing ? [] : retained?.automations ?? [], privateDetails: missing ? {} : retained?.privateDetails ?? {},
-                read });
+            publish({ lifetime, automationId, triggerId, automations: missing ? [] : prior?.automations ?? [], privateDetails: missing ? {} : prior?.privateDetails ?? {},
+                read, selectedInput });
         });
         return () => { controller.abort(); retirement.dispose(); };
     }, [lifetime, presented, automationId, triggerId, attempt, catalogAutomations, selectedCached]);
     React.useEffect(() => {
-        if (!presented || !lifetime || automationId === undefined) return;
+        if (!lifetime || automationId === undefined) return;
+        // A retained surface observes invalidation while hidden and reads again only when presented.
         return subscribeHomeAccountChange(event => {
             if (event.workflowTriggersAffect === false) return;
             retry();
         }, { serverIds: [lifetime.scope.serverId], reconnect: { readNotCurrent: () => snapshotRef.current?.read.kind === 'unavailable' } });
-    }, [lifetime, presented, retry, automationId]);
+    }, [lifetime, retry, automationId]);
     const current = snapshot?.lifetime === lifetime && snapshot.automationId === automationId && snapshot.triggerId === triggerId ? snapshot : null;
     const read = automationId !== undefined ? current?.read ?? null
+        : complete ? listRead?.lifetime === lifetime && listRead.read.kind === 'unavailable' ? listRead.read
+            : current?.automations === catalogAutomations && listRead?.lifetime === lifetime ? current.read : null
         : lifetime?.isCurrent() && catalogRead?.lifetime.isCurrent()
             && areServerAccountScopesEqual(catalogRead.lifetime.scope, lifetime.scope) ? catalogRead.result
             : listRead?.lifetime === lifetime ? listRead.read : null;

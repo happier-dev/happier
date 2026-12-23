@@ -72,7 +72,7 @@ export function resolveProcessOwnership(input: Readonly<{
     }
     const workspaceRoots: IndexedRoot[] = [];
     for (const entry of rootsByOwner.values()) {
-        if (entry.root.owner.kind !== 'container' && entry.root.workspacePath) workspaceRoots.push(entry);
+        if (entry.root.owner.kind !== 'container' && !entry.root.ancestryOnly && entry.root.workspacePath) workspaceRoots.push(entry);
     }
     const findOrdinaryFence = (cgroup: string | undefined, jobs: readonly string[] | undefined): HappierProcessRoot | undefined => {
         let bestRoot: HappierProcessRoot | undefined;
@@ -149,8 +149,8 @@ export function resolveProcessOwnership(input: Readonly<{
             for (const tag of fence ? [] : fenceTags) {
                 if (!tag || tag.daemonScopeKey !== input.daemonScopeKey) continue;
                 const candidate = rootsByOwner.get(processOwnerKey(tag.owner));
-                if (candidate) { fence = candidate.root; break; }
-                markerUnknown = true;
+                if (candidate && !candidate.root.ancestryOnly) { fence = candidate.root; break; }
+                if (!candidate) markerUnknown = true;
             }
             if (fence) evidence[0] = { kind: 'fence', state: 'met', reason: platform === 'win32' ? 'windows_job' : 'linux_scope' };
             else if (row.cgroup || row.jobs) evidence[0] = { kind: 'fence', state: 'not_met', reason: 'outside_fence' };
@@ -191,6 +191,8 @@ export function resolveProcessOwnership(input: Readonly<{
                         if (!candidate) {
                             markerUnknown = true;
                             evidence[2] = { kind: 'marker', state: 'not_available', reason: 'marker_owner_unknown' };
+                        } else if (candidate.ancestryOnly && (!parent || processOwnerKey(parent.owner) !== parsedOwnerKey)) {
+                            evidence[2] = { kind: 'marker', state: 'not_met', reason: 'no_live_root' };
                         } else {
                             const created = platform === 'linux' ? candidate.ownerCreatedStartTimeMs : candidate.ownerCreatedAtMs;
                             if (created === undefined) {
@@ -231,6 +233,11 @@ export function resolveProcessOwnership(input: Readonly<{
         if (fence && !indexedByRoot.get(fence)?.live && parent
             && indexedByRoot.get(parent)?.ownerKey !== indexedByRoot.get(fence)?.ownerKey
             && parent.pid === fence.pid && equalProcessStart(parent.start, fence.start)) selected = parent;
+        // An exact Run root inside the shared Happier fence owns its own subtree.
+        if (selected === fence && fence?.owner.kind === 'happier' && parent?.ancestryOnly) {
+            selected = parent;
+            evidence[0] = { kind: 'fence', state: 'not_met', reason: 'outside_fence' };
+        }
         // Runs have their own invoking runtime inside a Session's hosting process/fence.
         if (marker?.owner.kind === 'run' && (!selected || selected.owner.kind === 'session'
             && (!marker.owner.sessionId || marker.owner.sessionId === selected.owner.sessionId))) selected = marker;
@@ -262,7 +269,8 @@ export function resolveProcessOwnership(input: Readonly<{
     for (const item of baseResults) {
         const row = index.byPid.get(item.pid);
         const indexedRoot = item.owner ? rootsByOwner.get(processOwnerKey(item.owner)) : undefined;
-        if (item.level === 'proven' && row?.pgid !== undefined && indexedRoot && indexedRoot.root.owner.kind !== 'container') {
+        if (item.level === 'proven' && row?.pgid !== undefined && indexedRoot && indexedRoot.root.owner.kind !== 'container'
+            && !indexedRoot.root.ancestryOnly) {
             const previous = provenGroupOwners.get(row.pgid);
             if (!provenGroupOwners.has(row.pgid)) provenGroupOwners.set(row.pgid, indexedRoot);
             else if (previous && previous.ownerKey !== indexedRoot.ownerKey) provenGroupOwners.set(row.pgid, null);

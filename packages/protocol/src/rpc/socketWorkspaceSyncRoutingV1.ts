@@ -9,6 +9,7 @@ import { AgentPermissionIntentV1Schema } from '../runtime/permissionIntentV1.js'
 import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
 import { ActionRequestAttributionV1Schema } from '../actions/actionRequestAttributionSchemaV1.js';
 import { SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
+import { ManagedWorkspaceRefV2WriteSchema } from '../workspaces/workspaceRefV1.js';
 
 export const SessionActionRpcOriginV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -25,6 +26,8 @@ export const SessionActionRpcOriginV1Schema = lazyZodSchema(() => z.strictObject
     workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
   })),
   requestId: z.string().check(z.trim(), z.minLength(1)),
+  /** The approval record this delivery spends. Only the replaying host sets it; the receiving Session reads and matches the record. */
+  approvalArtifactId: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));
 export type SessionActionRpcOriginV1 = Readonly<z.infer<typeof SessionActionRpcOriginV1Schema>>;
 
@@ -46,6 +49,8 @@ export const WorkspaceSyncTargetRoutingV1Schema = lazyZodSchema(() => z.strictOb
   operationId: z.string().check(z.trim(), z.minLength(1)),
   accountServerId: z.string().check(z.trim(), z.minLength(1)),
   targetMachineId: z.string().check(z.trim(), z.minLength(1)),
+  /** The managed Machine behind this controller that holds the target folder. */
+  targetManaged: z.optional(z.pick(ManagedWorkspaceRefV2WriteSchema, { managedId: true, controller: true })),
   targetRootPath: z.string().check(z.trim(), z.minLength(1)),
   targetContext: WorkspaceSyncSourceContextV1Schema,
 }));

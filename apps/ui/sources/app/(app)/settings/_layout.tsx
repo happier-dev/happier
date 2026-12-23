@@ -17,7 +17,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useHostedVoiceBalanceDemand } from '@/sync/domains/voice/hostedVoiceBalanceResource';
 import { useSetting } from '@/sync/store/hooks';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { getPreferredLanguage, t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 
 function VoiceSettingsBalanceDemand() {
     const path = useDestinationPathname();
@@ -39,7 +39,7 @@ function SettingsLayoutBody() {
     const pageTopOpen = useNavigationPageTopOpen();
     const publisher = useNavigationTitleChromePublisher();
     const { theme } = useUnistyles();
-    const preferredLanguage = getPreferredLanguage();
+    const preferredLanguage = usePreferredLanguage();
 
     const deviceType = useDeviceType();
     // On tablet/desktop settings is presented as a modal (there is no bottom tab bar); on

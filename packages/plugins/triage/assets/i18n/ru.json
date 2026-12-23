@@ -282,7 +282,11 @@
   "plugins.triage.sessionLinks.empty.inviteDescription": "Привяжите пул-реквест или задачу либо начните сессию с них. Они останутся здесь со статусом и комментариями, в одном касании от подробностей.",
   "plugins.triage.sessionLinks.browse": "Открыть PRs & Issues",
   "plugins.triage.widget.needYou": "Нужны вы: {count}",
+  "plugins.triage.widget.summary.needsYou": "ждёт вас",
+  "plugins.triage.widget.summary.needYou": "ждут вас",
   "plugins.triage.widget.latest": "Новое для вас",
+  "plugins.triage.widget.more": "Ещё {count}",
+  "plugins.triage.widget.byRepository": "По репозиториям",
   "plugins.triage.widget.loading": "Загружаем последние записи",
   "plugins.triage.widget.empty": "Пока ничего нового",
   "plugins.triage.widget.empty.description": "Pull request, задачи и оповещения появляются здесь, как только поступают.",
@@ -335,6 +339,7 @@
   "plugins.triage.surface.row.state.active": "Активно",
   "plugins.triage.surface.row.state.resolved": "Решено",
   "plugins.triage.surface.row.state.closed": "Закрыто",
+  "plugins.triage.surface.row.state.ignored": "Игнорируется",
   "plugins.triage.surface.row.state.suppressed": "Скрыто",
   "plugins.triage.surface.row.state.unknown": "Состояние неизвестно",
   "plugins.triage.surface.row.stale": "Устарело",
@@ -1097,5 +1102,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "Очистка превью остановлена",
   "plugins.triage.preview.badge.removed": "Превью удалено",
   "plugins.triage.preview.badge.outdated": "Превью отстаёт",
-  "plugins.triage.preview.badge.unavailable": "Превью недоступно"
+  "plugins.triage.preview.badge.unavailable": "Превью недоступно",
+  "plugins.triage.surface.detail.taskDeleted": "Эта задача удалена."
 }

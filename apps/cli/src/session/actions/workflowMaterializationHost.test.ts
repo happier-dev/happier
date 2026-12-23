@@ -15,6 +15,7 @@ import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/cata
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 
@@ -139,7 +140,7 @@ describe('exact-machine workflow materialization effects', () => {
     let readable = true;
     const artifactReads: string[] = [];
     const storedRole = () => {
-      const role = RoleArtifactV1Schema.parse({ name: 'Selected', instructions, runsAs: { kind: 'session' },
+      const role = RoleArtifactV1Schema.parse({ name: 'Selected', instructions: roleInstructionsFromTextV1(instructions), runsAs: { kind: 'session' },
         engine: { agentTargetKey: 'agent:test.agent/agent' }, workspaceWrites: 'deny', enabled: true, secondOpinion: 'off' });
       return { id: roleId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
         header: encodePlainArtifactStoredContent({ kind: 'role.v1', name: role.name }),
@@ -199,11 +200,14 @@ describe('exact-machine workflow materialization effects', () => {
           protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { installed: {
             id: 'installed', identity: { pluginId: 'test.agent', localId: 'agent' },
             capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+          }, claude: { id: 'claude', identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
+            capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
           } } } };
         if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {
-          'cli.installed': { ok: true, data: { installed: true, version: '1', latestVersion: null,
+          'tool.executionRuns': { ok: true, data: { available: true, features: { detachedScope: true }, backends: { claude: { available: true } } } },
+          ...Object.fromEntries(['cli.installed', 'cli.claude'].map(id => [id, { ok: true, data: { installed: true, version: '1', latestVersion: null,
             update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
-            platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } },
+            platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } }])),
         } };
         throw new Error(`Unexpected Workflow machine boundary: ${method}`);
       },
@@ -221,10 +225,16 @@ describe('exact-machine workflow materialization effects', () => {
     }
     const host = await resolve(target);
     expect(artifactReads).toEqual([]);
+    // An unattended Run starts a Role nobody gave an Agent as the CLI starts a Session: with its default Agent.
+    const unattended = await materializeWorkflowAcceptedSnapshotV1({ ...host, context, admission: { kind: 'user' },
+      definition: { ...authored, blocks: [{ ...authored.blocks[0], execution: { roleId: 'scout' } }] } });
+    expect(unattended, JSON.stringify(unattended)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ role: { roleId: 'scout' },
+      selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } }] } });
+    artifactReads.length = 0;
     instructions = 'Freshly updated before first use';
     const withRole = { ...authored, blocks: [{ ...authored.blocks[0], execution: { roleId: roleId } }] };
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ ...host, definition: withRole, context, admission: { kind: 'user' } });
-    expect(accepted).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ role: { roleId, instructions } }] } });
+    expect(accepted).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ role: { roleId, instructions: roleInstructionsFromTextV1(instructions) } }] } });
     expect(artifactReads.filter(path => path === `/v1/artifacts/${roleId}`)).toHaveLength(1);
     expect(artifactReads).not.toContain('/v1/artifacts');
     expect(artifactReads).not.toContain('/v1/artifacts/read');

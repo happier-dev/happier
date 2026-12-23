@@ -45,7 +45,9 @@ export const WORK_BOARD_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = la
   inputSchema: WorkBoardActionInputSchemasV1[id],
   outputSchema: WorkBoardActionOutputSchemasV1[id],
   inputHints: { title: WORK_BOARD_ACTION_TITLES[id],
-    ...(id === 'boards.list' ? { description: 'Execute with action_execute {"actionId":"boards.list","input":{}}. This discoverable Action does not need a dedicated boards_list tool.' } : {}),
+    description: id === 'boards.list'
+      ? 'Execute with action_execute {"actionId":"boards.list","input":{}}. This discoverable Action does not need a dedicated boards_list tool.'
+      : 'Create, edit or remove a Board, or change its items, layout and shared widget inputs.',
     fields: id === 'boards.list' ? [] : [
     { path: 'boardId', title: 'Board id', widget: 'text', description: 'Optional; must match the intent target when supplied.' },
     { path: 'intent', title: 'Board intent', widget: 'json', required: true,
@@ -86,6 +88,7 @@ export const SESSION_BOARD_ACTION_SPECS: readonly SessionBoardActionSpec[] = laz
       rpc: false,
     },
     inputHints: {
+      description: 'See visuals and layout for the current Session Board.',
       title: 'Read Board',
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
@@ -125,6 +128,7 @@ export const SESSION_BOARD_ACTION_SPECS: readonly SessionBoardActionSpec[] = laz
       rpc: false,
     },
     inputHints: {
+      description: 'Add or update a visual on the Session Board.',
       title: 'Show a Session visual',
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
@@ -164,6 +168,7 @@ export const SESSION_BOARD_ACTION_SPECS: readonly SessionBoardActionSpec[] = laz
       rpc: false,
     },
     inputHints: {
+      description: 'Remove the selected visual from the Session Board.',
       title: 'Remove a Board item',
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
@@ -199,6 +204,7 @@ export const SESSION_BOARD_ACTION_SPECS: readonly SessionBoardActionSpec[] = laz
       rpc: false,
     },
     inputHints: {
+      description: 'Rearrange the visuals on the Session Board.',
       title: 'Organize the Board',
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },

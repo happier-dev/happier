@@ -16,7 +16,7 @@ import { readPublicProfileForAccount } from "@/app/account/profile/publicProfile
 import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx } from "@/app/plans/accountPlanState";
-import { readProvenSupporterRecord, SUPPORTER_PROFILE_SELECT, toSupporterProfile } from "@/app/supporter/supporterPerks";
+import { readSupporterLookupRecord, SUPPORTER_PROFILE_SELECT, toSupporterProfile } from "@/app/supporter/supporterPerks";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 
@@ -112,7 +112,7 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
 
     if (!params.billingConfigured) return;
 
-    // Happier Cloud: a detached record's code is its bearer. Attached records use the session GET.
+    // Happier Cloud: a code reads its own facts, attached or detached. Profile writes stay detached-only.
     app.post("/v1/supporter/lookup", {
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "supporter.lookup") },
         schema: {
@@ -124,8 +124,8 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
         },
     }, async (request, reply) => {
         const { code } = request.body as z.infer<typeof SupporterLookupRequestV1Schema>;
-        const result = await readProvenSupporterRecord(db, { kind: "code", code });
-        if (result.status === "refused" || !result.record) return reply.code(404).send({ error: "not_found" });
-        return reply.send({ ...toSupporterFactsV1(result.record), ...toSupporterProfile(result.record) });
+        const record = await readSupporterLookupRecord(db, code);
+        if (!record) return reply.code(404).send({ error: "not_found" });
+        return reply.send({ ...toSupporterFactsV1(record), ...toSupporterProfile(record) });
     });
 }

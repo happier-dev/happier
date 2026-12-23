@@ -21,6 +21,7 @@ const ApiTokenSettingsControllerContext = React.createContext<ApiTokenSettingsCo
  */
 export const ApiTokenSettingsScope = React.memo(function ApiTokenSettingsScope(props: Readonly<{
     controller?: ApiTokenSettingsController;
+    readOnMount?: boolean;
     children: React.ReactNode;
 }>) {
     const ownedRef = React.useRef<ApiTokenSettingsController | null>(null);
@@ -29,8 +30,8 @@ export const ApiTokenSettingsScope = React.memo(function ApiTokenSettingsScope(p
     const activeServerAccountScope = useActiveServerAccountScope();
 
     React.useEffect(() => {
-        void controller.refresh();
-    }, [activeServerAccountScope?.accountId, activeServerAccountScope?.serverId, controller]);
+        if (props.readOnMount !== false) void controller.refresh();
+    }, [activeServerAccountScope?.accountId, activeServerAccountScope?.serverId, controller, props.readOnMount]);
 
     React.useInsertionEffect(() => {
         if (props.controller) return undefined;

@@ -148,9 +148,11 @@ Bun 1.4.2 can return a successful spawn without working input/output
 ([upstream issue](https://github.com/oven-sh/bun/issues/25822)). Module-load success
 therefore cannot establish backend usability. Re-enable native POSIX selection
 only after the bundled runtime passes interactive input/output and cleanup checks.
-The relay requires Python 3, applies the initial window size, and reports
+The relay requires Python 3. It sets the child's `TERM` from the requested PTY
+name when provided, applies the initial window size, and reports
 `terminal_resize_unavailable` for subsequent resizes. Node-hosted and Windows
-backend selection are unchanged.
+backend selection are unchanged. Holder-backed interactive shells receive the
+same terminal type through the holder's command environment.
 
 In 0.3 development, remote SSH machine setup installs the selected CLI through
 the canonical first-party payload installer after host trust and before relay
@@ -339,7 +341,13 @@ instead of falling back to a release. Managed acquire, repair and Update read th
 Home's explicit `capabilities.guestCli` identity through the shared supplier.
 `source: 'home-payload'` selects the admitted source Home archive when advertised,
 or the existing controller-local payload, and reports `guest_payload_missing` when
-neither is available. In 0.3 development, source-built Homes can opt in with
+neither is available. In current 0.3 development, preset Prepare and its recovery
+identity lookup also select this advertised target pin. Builders receiving inline
+files get the Home archive through the controller; explicit guest-download builders
+keep downloading from the advertised Home HTTPS endpoint. Prepare needs finalized
+controller-local metadata only when Home has no advertised archive; without either
+source it retains `guest_cli_identity_unavailable`.
+In 0.3 development, source-built Homes can opt in with
 `HAPPIER_DEV_GUEST_CLI_EXPORT=1` before source-runtime preparation. Preparation uses
 the existing CLI payload and SCP archive owners, retains one archive per produced
 target with the server runtime, and advertises its exact SHA-256 and Home download
@@ -352,7 +360,9 @@ preparation. The path must be absolute on the Home's preparation host. Preparati
 copies registered foreign-target archives into its own retained output and verifies
 the copied bytes against the producer's SHA-256. Targets being built locally keep
 the local producer. Bundle reuse includes the registered target/digest list;
-removing or replacing a registration requires preparation again. After every mac-host rebuild, re-register its new archive path and SHA-256 before preparing the Home again. No Linux-to-Mac
+removing or replacing a registration requires preparation again. After every
+mac-host rebuild, re-register its new archive path and SHA-256 before preparing
+the Home again. No Linux-to-Mac
 cross-build or public fallback is introduced. Home captures its own descriptor in the
 existing Create admission. Update/Retry receives a new Home-owned snapshot through
 its admitted root or the existing authenticated Account context response; requester
@@ -706,6 +716,10 @@ One request-scoped exception exists: `AgentCliSourcePolicy` (`packages/cli-commo
 
 The isolated-member launch path uses the same owner with `sourcePolicy: 'member'`. It ignores endpoint path overrides and inherited `PATH`, then resolves the member's declared user install locations or the managed install. The native member launch boundary qualifies that selected executable before launch, so a vendor-recipe Agent installed for the member can run without allowing an owner-private binary or configuration to substitute.
 
+Configured Agent bin directories such as `PI_CODING_AGENT_DIR` resolve relative
+paths against the resolver's working directory. The launcher receives an
+absolute executable path.
+
 Model Provider endpoints are not Agent executables. Provider discovery may use only the bounded detector and local-command declarations owned by the Provider contribution and the canonical local-services/runtime abstractions. An adopted local service is observed but never stopped or restarted by Happier. A Provider process started through the managed-local-service path is owned by that path; Provider code must not spawn `node`, package managers, or vendor commands directly. See [Providers](./providers.md#local-discovery-and-process-ownership).
 
 In current development source, vendor installers preserve the Windows process
@@ -713,6 +727,10 @@ environment's `Path` spelling; cloning that environment and replacing it with an
 empty `PATH` prevents executable resolution. Only POSIX recipes prepend user
 install directories. Windows recipes declare `powershell.exe` in their owning
 Agent plugins, which also supply the copyable installation guidance.
+In current 0.3 development, a vendor install succeeds only when the launcher can
+resolve the CLI using the caller's environment and source policy. A recipe that
+exits with an error can still succeed if it made a previously unavailable CLI
+resolvable. A failed native update reports the updater's error.
 
 In current development source (not yet released), Windows x64 CLI and hstack payloads carry
 `happier-service-launcher.exe`, the native task launcher described in
@@ -826,8 +844,9 @@ This does not copy or migrate credentials from a previous data home.
   Terminal offers cleanup before app removal; success quits the app. The native owner excludes
   running setup tasks and blocks new ones through shutdown. Windows NSIS/MSI removal invokes the
   same `hsetup desktop uninstall` owner before deleting app files; updates preserve components.
-  Real Windows removal refuses a running Desktop app; quit normally and retry. Normal Quit waits
-  for active native setup or component removal, so it cannot abandon an in-flight helper.
+  Real Windows removal refuses a running Desktop app; quit normally and retry. If a native
+  system task is active, including a tray status refresh, the desktop shell keeps the Quit request
+  and reruns its normal shutdown policy after the last executor or component cleanup finishes.
   Older NSIS installers can invoke a newer uninstaller in place during replacement without an
   update flag. Those ambiguous in-place invocations preserve components; explicit in-place
   administrative removal therefore needs the settings action or helper cleanup first.
@@ -986,6 +1005,11 @@ retains the same explicit display identity. Happier does not select an unrelated
 display merely because its socket exists.
 The same driver validates window/primary-desktop PNG dimensions and retained capture
 geometry. Its viewer process cannot evict the model process's one-shot action binding.
+In 0.3 development, Computer viewer PNGs can also carry the capture's native bounds
+and scale in an ancillary chunk. The bytes travel with the image through its existing
+relay and encryption path. Existing PNG readers display the image without using
+the chunk. The viewer reports native geometry only when the capture driver supplies
+it, and an image at the negotiated frame limit can still arrive without it.
 Unknown input completion quarantines the source without replay. Explicit target
 reselection waits for actual exit of the old native process before replacing
 the source; the replacement needs a fresh capture before input. Requesting
@@ -1262,8 +1286,10 @@ On a sibling command checkout, the dispatcher publishes its reservation under
 the replica lifecycle lock. After settlement, the last reservation on a
 worker releases the marker-owned command replica. The retirement owner checks
 worker process use and pauses the exact one-way writer before removing the
-replica. A later dispatch rematerializes it and resumes that session through
-the normal synchronization barrier. Service placements, other workers and
+replica. A first synchronization can fail before the replica exists. Settlement
+still pauses its writer if the session was created. A later dispatch
+rematerializes the replica and resumes the session through the normal
+synchronization barrier. Service placements, other workers and
 the controller checkout keep their own lifecycles.
 
 Remaining workspace dist consumers share build-mode selection and compiler
@@ -1319,7 +1345,11 @@ Packaged and source Node CLI invocations that load the command graph enable the
 V8 compile cache by default, including daemon startup and the Session host.
 The default directory is `cache/node-compile-cache` under the active Happier
 Home. On POSIX the CLI gives the identity cache directory owner-only permissions.
-Windows uses the Home directory's inherited access controls. Operators can set
+Windows uses the Home directory's inherited access controls. On POSIX hosts the
+stack's `configureStackCliCompileCache` instead points every stack CLI process,
+any identity and its Session runners included, at one owner-only
+`cache/qa-node-compile-cache-<uid>` under the stack's canonical home, passed as
+`HAPPIER_STACK_QA_CLI_COMPILE_CACHE_DIR`. Operators can set
 `NODE_COMPILE_CACHE` to choose a directory or `NODE_DISABLE_COMPILE_CACHE=1` to
 disable caching. If cache initialization fails, the CLI reports
 `HAPPIER_COMPILE_CACHE_UNAVAILABLE` on stderr and continues startup.
@@ -2137,11 +2167,31 @@ In 0.3 development, revision-pinned QA stacks run Server Light, the daemon and
 its Session Hosts from an authored source tree by default. A Stack reload
 selects one committed revision plus its declared overlay and prepares the tree
 on each execution host. Daemon-hosted
-processes inherit the selected CLI entrypoint. Repo-dev uses compiled
-development services and continues to follow checkout edits with
-`hstack dev --watch`. Local daemon recovery starts the selected bundle, or
-prepares a cold-start bundle when the live checkout has no selection. Finite
-source tooling can still execute the authored source.
+processes inherit the selected CLI entrypoint. Committed repo-dev also serves
+its Server and daemon from pinned source. Metro and its shared runtime and Web
+publications follow the rolling generator’s `refs/p03/generated-current` ref.
+The generator refreshes the ref about every 15 minutes, so an App fix reaches
+Metro that much later than origin. The follower logs both revisions and the time
+between their commit timestamps; a lag well past 15 minutes means the refresh
+needs attention.
+If the generated ref is missing, it logs the fallback to `origin/v0.3`.
+The Server and daemon prepare a replacement when the operator moves the local
+`refs/happier/repo-dev-serving` ref. Create the ref before the first full
+activation and move it to later commits with the same command. A serving
+revision outside the generated ref’s history produces a warning in the
+existing reload log.
+
+```sh
+git update-ref --create-reflog refs/happier/repo-dev-serving <chosen-commit>
+```
+
+The existing runtime reload leaves Metro running and trials the replacement
+Server with an isolated database while the incumbent serves. The serving
+Server starts after the incumbent listener is released. In a moving checkout,
+`hstack dev --watch` continues to follow source edits. Local daemon recovery
+starts the selected runtime, and a moving checkout can prepare a cold-start
+bundle when it has no selection. Finite source tooling can execute authored
+source.
 
 The existing rolling repository producer prepares publications when HEAD
 or the dependency installation changes. An explicit reload of a revision
@@ -2151,6 +2201,11 @@ once for the revision, overlay and target inputs. Subsequent Stacks adopt
 the completed records without taking a build lease. The retention owner keeps
 the latest committed publication per service configuration available across
 repo-dev checkout builds.
+
+After startup admission, a default App or Home seat uses the controller’s generated
+revision and fetches that commit through the worker’s existing shallow source
+mirror. A missing ref keeps the worker’s `origin/v0.3` selection. An explicit
+commit or named Home keeps its selected source.
 
 Managed QA Stacks use the shared authored revision base by default. Reload
 with the desired `--rev` and `--overlay`, and reload again to apply changes
@@ -2175,10 +2230,11 @@ controller revision descriptor wins. If the ref is absent, one log line reports
 the fallback to the previous selection: the QA train's green record when eligible,
 then the latest local producer revision, then HEAD. `stack dev` keeps its live
 source-dev capture. Execution-host mirrors carry no Git metadata
-of the controller's (a `.git` there, such as one holding Session checkpoints, is
-unrelated history; the controller marks mirror Stacks and producers with
-`HAPPIER_STACK_SOURCE_MIRROR=1` and `canResolveSourceRevisions` never reads it),
-so the controller writes a finite revision description (revision tree listing,
+from the controller. The controller marks mirror Stacks and producers with
+`HAPPIER_STACK_SOURCE_MIRROR=1`. A direct command can select revisions from local
+Git only when HEAD contains `pnpm-workspace.yaml`. A mirror whose local Git
+contains only Session checkpoints uses the checkout capture path.
+For placed commands, the controller writes a finite revision description (revision tree listing,
 Git blobs for tracked paths within the selected workspace owners, untracked authored paths,
 overlay digests), and each host's worker deletes it after use. In committed-mode
 development, worker startup checks and flushes each target's primary checkout
@@ -2319,7 +2375,11 @@ failed preparation preserves the running graph.
 For a local source `stack dev --restart`, the restart owner selects the sealed
 development components before requesting the incumbent stop. The gated runner
 carries those identities through the Stack environment overlay and opens the
-selected records on launch. A selection refusal leaves the incumbent serving.
+selected records on launch. When the development stack preserves its daemon,
+the new runner asks the incumbent to restart through its control endpoint. The
+successor loads the selected source and keeps the daemon's Machine socket
+runtime identity, so it can reclaim its lease after a server backend restart.
+A selection refusal leaves the incumbent serving.
 
 The shared build-input inventory owns fingerprint membership; the bundle's emitted-code
 hash owns runtime identity. Bundle directories are private allocations; their
@@ -2369,16 +2429,27 @@ exited process during inspection releases its pin. An unreadable process
 keeps the affected products. Windows keeps shared products until an equivalent
 process observation is available.
 Source-bundle preparation measures free disk on the producer's write
-filesystem after admission and before creating build data. It reports
-`WORKER_DISK_FLOOR_NOT_MET` with the measured free space when the host floor
-is unmet. Placed producers use the configured worker floor. Local repository producers that route commands to workers observe the controller's 45 GB reserve.
+filesystem after admission and before creating build data. Controller producers
+return `COMMIT_GATE_DISK_LOW` below the same emergency floor as revision archives.
+Local repository producers that route commands to workers also budget the
+measured size of the pending capture. Placed producers keep their configured
+worker floor and report `WORKER_DISK_FLOOR_NOT_MET` when it is unmet.
+The controller's optional revision publisher checks its temporary filesystem
+before describing a revision. It removes the descriptor after its last consumer
+settles. On POSIX, the next allocation reclaims descriptors and revision input
+staging left by exited publishers. Live publishers keep their scratch.
+Placed upload cleanup remains on the worker.
+The controller revision archive transport also uses process-owned scratch on
+POSIX. It keeps the archive through upload settlement and reclaims an interrupted
+producer’s archive on the next archive allocation.
 A finalized Stack stop invokes the same owner after releasing source selections.
 Reload settlement does so after releasing its rollback incumbent, including
 reloads that adopt an already published product. Local dev daemon launch settlement
 also checks retention on failure, and a failed source-runtime producer checks it after
 the worker releases build custody. Linux reclamation reuses the filesystem
 owner's open-descriptor, mapping and inode census, with no age boundary. Read-only previews
-do not acquire publication locks or create directories. Emitted code remains unchanged between restarts. The existing
+do not acquire publication locks or create directories. Placed servers' reported
+UI paths belong to their worker's retention census. Emitted code remains unchanged between restarts. The existing
 server can also serve a finite source web export with `--ui=export`. Explicit
 `--ui=export` starts and reloads in 0.3 development require a named cut before
 preparation. Systemic runs
@@ -2432,12 +2503,13 @@ worker headless. Successful replacement smoke is retained in the Stack's writabl
 export), and database provider. Missing identities and failed smoke never reuse
 a receipt. Receipt publication failure is logged and preserves the successful smoke result.
 
-Pinned performance QA uses
-`hstack stack start <name> --runtime=source --restart --verify --rev=<commit> --ui=export`.
-Its readiness check requires the production UI selected by that reload. The
-server host can adopt an existing shared export, or the reload can request the
-producer's shared export for that cut. A borrowed Expo UI cannot satisfy this
-check. Moving-source development can continue to use borrowed Expo.
+In 0.3 development, borrowed UI readiness waits through an owned repo-dev restart.
+The restart controller attaches its actual successor before stopping the incumbent;
+the successor adopts the existing owner-exit observer before background handoff.
+Expo readiness or a terminal controller, runner, or Expo failure settles that
+restart result, including remotely placed services. QA verification receives the
+producer's typed failure. A source selection without an attached restart publisher
+remains an unavailable UI observation.
 
 Same-host Stacks sharing
 the configured source-products store reuse completed read-only web bytes when
@@ -2454,10 +2526,25 @@ export without changing another Stack's shared bytes. Export mode has no Metro
 process or hot reload. `--ui=borrowed` explicitly selects the default moving Expo
 producer. Code preparation precedes an explicit UI export,
 and one-shot bundlers release their services rather than retain idle heaps in the Stack lifecycle owner.
+
+In 0.3 development, command-replica retirement persists its intent before querying
+Mutagen; the next managed `hstack dev-targets sync-service start` retries pending
+work. Mutagen 0.18.1 termination leaves endpoint caches behind, so the shared
+Mutagen runtime owner removes only the terminated session's exact `_alpha` and
+`_beta` cache files in its controller data directory. A successful inventory can
+also settle a previously owned pending session's absence. Failed termination
+preserves caches; failed cleanup retains pending intent beside the termination
+result. Session-only project repair preserves the source and replacement project.
+The lock owner removes an empty waiter directory when its last participant exits.
+Native CLI auto-start alone does not drain retirement, and remote-agent cache
+directories remain outside this controller cleanup contract.
+
 On a live checkout, `hstack stack daemon <name> start|restart`
 prepares current daemon and plugin code on the observed host. A revision-pinned
 Stack relaunches the selected daemon and uses a Stack reload to change revision.
 Both launch paths use the Session-preserving replacement owner.
+A replacement daemon keeps the environment of the daemon it replaces; under a Stack
+it leaves out settings that belong to the Server. To apply a changed daemon environment, run `hstack stack daemon <name> stop` and then `start`.
 Status and stop use the recorded source CLI launch or the Stack's selected
 daemon bundle. If the bundle is unavailable, status reads daemon state and
 stop uses retained process custody. Native artifact activation serves built
@@ -2565,7 +2652,6 @@ node apps/stack/bin/hstack.mjs stack happier <stack> --identity=<name> -- self _
   --version local-<guest payload identity> --managed-guest
 ```
 
-
 Controller CLI/auth uses its own retained
 source bundle without replacing the remote role identities. Built QA uses `--runtime=built` and the
 existing target-compatible selection instead. New `--qa`/`agent-qa-*` stacks request linux3, linux2 and linux1 through
@@ -2631,9 +2717,11 @@ write placement or fall back to the controller. Host selection observations bypa
 admission, dependency preparation, and workspace synchronization through the exact observation
 commands in the canonical executor policy. The
 memory sampler still reads current native admission reservations; browser startup retains its
-source-readiness barrier. The browser lifecycle returns an owned forwarded CDP endpoint to the
-controller. A lane-owned loopback reverse SOCKS forward uses the existing SSH transport owner to
-reach the controller's server and borrowed Expo ingress. Chromium proxies
+source-readiness barrier. The browser lifecycle returns a loopback CDP endpoint to the controller.
+When `observeSharedLoopback` verifies the same Linux boot and network namespace, the controller
+attaches to Chromium's own CDP listener and Chromium connects to Home and Expo directly.
+Otherwise, the lane owns an SSH CDP forward and a reverse SOCKS forward to reach the controller's
+server and borrowed Expo ingress. Chromium proxies
 loopback traffic through that route, preserving the original origins and canonical Home address even
 after authentication adopts the Home descriptor. Temporary-port URL rewriting is not used. The foreground browser handle owns cleanup; it does not register another runtime
 or copy user Agent credentials. Linux service memory observes daemon/browser process trees alongside
@@ -2654,7 +2742,7 @@ Each failed transport reports its canonical SSH unavailability reason. An authen
 settles without retrying, and a forward lost before initial readiness requests worker cleanup.
 Browser start remains a retained foreground owner: keep its handle alive while using its browser,
 and stop only that owner when the lane finishes. In current 0.3 development, the experimental
-identity-path gateway is parked; fresh starts publish the ordinary SSH-forward HTTP base URL.
+identity-path gateway is parked; fresh starts publish the ordinary loopback HTTP base URL.
 Sign-in and perf discovery share one reader that preserves the full returned URL, including paths
 from already-running gateway sessions. No running browser is migrated by this source change.
 A retained profile can be recovered on its original target through
@@ -2920,8 +3008,11 @@ Renamed and directory-index entrypoints are owned by
 `packages/protocol/export-aliases.json`; tests, declaration inputs and fixture
 support stay private. Run Protocol's `generate:exports` command after adding or
 moving a public module, or let local workspace preparation refresh the map before
-capture, then commit the resulting map. AUTO prepares the controller's map before
-synchronization; workers verify the synchronized map without writing it.
+capture, then commit the resulting map. AUTO prepares the primary checkout's map
+on the controller before synchronization. With `--repo`, the executing worker runs
+the existing Protocol preparation/verification after dependency bootstrap, so the
+controller's selected worktree needs no local install for that preparation.
+Workers verify the synchronized map without writing it.
 Preparation delegates to the same atomic,
 idempotent generator, which requires the development TypeScript tooling. CI and
 artifact/package publication verify the committed map without writing. Captured

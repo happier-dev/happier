@@ -5,6 +5,7 @@ import type {
   AgentSessionGoalControl,
   AgentSessionGoalControlContext,
   AgentSessionUsageLimitRecoveryControl,
+  AgentSessionUsageLimitRecoveryResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import {
@@ -26,8 +27,15 @@ import {
   readCodexGoalPayload,
   type CodexGoalProjection,
 } from './appServer/work/goalProjection.js';
-import { readCodexUsageLimitRecoveryResult } from '../auth/services/quota/rateLimitSnapshot.js';
+import { readCodexUsageLimitRecoveryEvidence, readCodexUsageLimitRecoveryResult } from '../auth/services/quota/rateLimitSnapshot.js';
 import { readCodexRuntimeRateLimitsSnapshot } from '../auth/services/quota/runtimeRateLimits.js';
+import { mapCodexRateLimitResetCredits } from '../auth/services/quota/rateLimitResetCredits.js';
+import {
+  consumeCodexRateLimitResetCredit,
+  fetchCodexRateLimitResetCredits,
+} from '../auth/services/quota/rateLimitResetCreditsClient.js';
+import { readCodexApiKey, readCodexAuthTokensFromNativeHome } from '../cli/auth/environment.js';
+import { supportsCodexNativeResetCreditRuntime } from '../../protocol/runtimeDescriptorV1.js';
 
 function diagnostic(code: string, message = code) {
   return { code, severity: 'error' as const, message };
@@ -190,23 +198,117 @@ const createCatalog = (readSessionCatalog: (sessionId: string) => CodexSessionCa
 });
 
 export function createCodexUsageLimitRecoveryControl(
-  readSnapshot: (context: AgentSessionControlContext) => Promise<unknown> = async (context) =>
+  readSnapshot: (
+    context: AgentSessionControlContext,
+    options?: Readonly<{ includeResetCreditInventory?: boolean }>,
+  ) => Promise<unknown> = async (context) =>
     await withControlClient(context, async (client) => (
       await readCodexRuntimeRateLimitsSnapshot({
         request: (method, params) => client.request(method, params, { signal: context.signal }),
       })
     ).rawSnapshot),
+  usesConnectedAccount: () => boolean = () => false,
 ): AgentSessionUsageLimitRecoveryControl {
+  function connectedAccountRefusal(): AgentSessionUsageLimitRecoveryResult {
+    return { status: 'unsupported', diagnostic: diagnostic('codex_reset_credit_connected_account') };
+  }
+  function signInRefusal(): AgentSessionUsageLimitRecoveryResult {
+    return { status: 'rejected', retryable: false, diagnostic: diagnostic('codex_reset_credit_sign_in_required') };
+  }
+  /** The limit can settle without this request spending: it had already reset, or the provider knew its key. */
+  function withoutSpend(result: AgentSessionUsageLimitRecoveryResult): AgentSessionUsageLimitRecoveryResult {
+    return { ...result, diagnostic: { code: 'codex_reset_credit_not_used', severity: 'info',
+      message: "This request didn't use a reset credit." } };
+  }
+  function probeUnavailable(): AgentSessionUsageLimitRecoveryResult {
+    return { status: 'unavailable', retryable: true, diagnostic: diagnostic('codex_usage_limit_probe_failed') };
+  }
+
   return {
     async execute(request, context) {
-      if (request.kind !== 'checkNow') {
-        return { status: 'unsupported', diagnostic: diagnostic('codex_reset_credit_unsupported') };
+      const consuming = request.kind === 'consumeResetCredit';
+      let spent = true;
+      if (consuming) {
+        if (context.session.connectedAccounts.length > 0 || usesConnectedAccount()) return connectedAccountRefusal();
+        const { session, services, signal } = context;
+        if (session.activity === 'inactive' && !supportsCodexNativeResetCreditRuntime(session.runtimeDescriptorV1)) {
+          return { status: 'unsupported', diagnostic: diagnostic('codex_reset_credit_unsupported') };
+        }
+        if (readCodexApiKey(session.launchEnvironment?.values ?? {})) {
+          return { status: 'unsupported', diagnostic: diagnostic('codex_reset_credit_native_login_required') };
+        }
+        let limit: ReturnType<typeof readCodexUsageLimitRecoveryEvidence>;
+        try {
+          limit = readCodexUsageLimitRecoveryEvidence(
+            await readSnapshot(context, { includeResetCreditInventory: false }), Date.now(),
+          );
+        } catch {
+          return probeUnavailable();
+        }
+        if (!limit || limit.exhaustedWindowsExpired) return probeUnavailable();
+        if (limit.result.status === 'ready') return withoutSpend(limit.result);
+        if (limit.resetAtMs === null) {
+          return { status: 'unavailable', retryable: true,
+            diagnostic: diagnostic('codex_reset_credit_window_unavailable', "Codex did not report when this limit resets. This attempt didn't use a reset credit.") };
+        }
+
+        // The live probe above lets Codex refresh its native login before we open it.
+        const { accessToken, accountId } = await readCodexAuthTokensFromNativeHome(session.nativeHome, { nativeLoginOnly: true });
+        if (!accessToken || !accountId) {
+          return { status: 'unsupported', diagnostic: diagnostic('codex_reset_credit_native_login_required') };
+        }
+        const client = { accessToken, accountId, runtimeFetch: services.http, signal };
+        let inventory: ReturnType<typeof mapCodexRateLimitResetCredits>;
+        try {
+          inventory = mapCodexRateLimitResetCredits({ rawResetCredits: await fetchCodexRateLimitResetCredits(client) });
+        } catch (error) {
+          const { httpStatus } = readUnexpectedActionErrorDiagnosticV1(error);
+          if (httpStatus === 401 || httpStatus === 403) return signInRefusal();
+          return { status: 'unavailable', retryable: true, diagnostic: diagnostic('codex_reset_credit_inventory_unavailable') };
+        }
+        if (!inventory) {
+          return { status: 'unavailable', retryable: true, diagnostic: diagnostic('codex_reset_credit_inventory_unavailable') };
+        }
+        if (inventory.credits.some(credit => credit.status === 'redeeming')) {
+          return { status: 'unavailable', retryable: false, diagnostic: diagnostic('outcome_unknown') };
+        }
+        // Reset readings for the same weekly window differed by up to 4 seconds, so round the redeem key only.
+        const window = Math.round(limit.resetAtMs / 300_000);
+        signal.throwIfAborted();
+        try {
+          const outcome = await consumeCodexRateLimitResetCredit({
+            ...client,
+            // Use the provider's account-level selector on every try. Choosing today's
+            // first available credit could change the request after a lost reply.
+            idempotencyKey: `${accountId}:${window}:reset-credit`,
+          });
+          if (outcome.code === 'no_credit') {
+            return { status: 'rejected', retryable: false, diagnostic: diagnostic('codex_reset_credit_no_available_credit') };
+          }
+          spent = outcome.code === 'reset';
+        } catch (error) {
+          const { httpStatus } = readUnexpectedActionErrorDiagnosticV1(error);
+          if (httpStatus === 401 || httpStatus === 403) return signInRefusal();
+          if (httpStatus !== null && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408) {
+            return { status: 'rejected', retryable: false, diagnostic: diagnostic('codex_reset_credit_rejected') };
+          }
+          return { status: 'unavailable', retryable: false, diagnostic: diagnostic('outcome_unknown') };
+        }
       }
       try {
         const snapshot = await readSnapshot(context);
+        if (consuming) {
+          const settled = readCodexUsageLimitRecoveryEvidence(snapshot, Date.now())?.result
+            ?? { status: 'waiting' as const, diagnostic: diagnostic('codex_usage_limit_probe_failed') };
+          return spent ? settled : withoutSpend(settled);
+        }
         return readCodexUsageLimitRecoveryResult(snapshot, Date.now());
       } catch {
-        return { status: 'unavailable', retryable: true, diagnostic: diagnostic('codex_usage_limit_probe_failed') };
+        if (consuming) {
+          const unread = { status: 'waiting' as const, diagnostic: diagnostic('codex_usage_limit_probe_failed') };
+          return spent ? unread : withoutSpend(unread);
+        }
+        return probeUnavailable();
       }
     },
   };

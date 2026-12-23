@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { PluginSecretSourceAcquisitionV1 } from '@happier-dev/plugin-sdk';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { readAccountSettingsSecretValue, type AccountSettingsSecretReadCustody } from './settingsSecretsKey';
 import { SecretStringV1Schema } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
-import type { SavedSecretImportSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import type { SavedSecretImportSourceV1, SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSavedSecretCatalogFingerprintV1, parseSavedSecretCatalogReferenceV1, projectSavedSecretCatalogCollisionStateV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -29,6 +30,7 @@ export type SavedSecretCatalogResourceInputV1 = Omit<SavedSecretCatalogResourceV
   displayName: string | null;
   storedContent: SavedSecretResourceStoredContentV1 | null;
   resourceDataKey?: Uint8Array;
+  resourceKeyFailureCause?: ActionFailureCauseV1;
   deploymentReferenceState?: 'referenced' | 'unreferenced' | 'unavailable';
 }>;
 
@@ -37,6 +39,8 @@ export type SavedSecretCatalogState = 'ready' | 'temporarily_unavailable' | 'dis
 /** Transient migration outcome, independent of usable resource material. */
 export type SavedSecretLegacyImportResultV1 =
   | Readonly<{ status: 'complete'; sourceSettingsVersion?: number;
+      /** Older secrets this Account can't open. They hold up nothing else, and their old copy is untouched. */
+      unreadable?: readonly SavedSecretUnreadableImportV1[];
       verifiedReferences?: readonly Readonly<{ source: SavedSecretImportSourceV1; resourceRef: string; revision: number }>[] }>
   | Readonly<{ status: 'pending'; reason: 'source-unavailable' | 'source-uncharacterized' | 'conflict' | 'outcome-unknown' | 'history-pending' }>;
 
@@ -63,6 +67,7 @@ export type SavedSecretResolutionV1 =
         | 'mode_incompatible'
         | 'corrupt';
       sourceFailure?: Omit<Extract<PluginSecretSourceAcquisitionV1, { ok: false }>, 'ok'>;
+      failureCause?: ActionFailureCauseV1;
     }>;
 
 export type SavedSecretResolutionFailureStatusV1 = Exclude<
@@ -286,7 +291,10 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
     }
     const installedContent = input.isCurrent ? input.openedInstallationContents?.get(resource.resourceId) : undefined;
     if (!installedContent && resource.encryptionMode === 'e2ee' && !resource.resourceDataKey) {
-      return { status: 'temporarily_unavailable' };
+      return {
+        status: 'temporarily_unavailable',
+        ...(resource.resourceKeyFailureCause ? { failureCause: resource.resourceKeyFailureCause } : {}),
+      };
     }
     if (!installedContent && !resource.storedContent) return { status: 'corrupt' };
     return {

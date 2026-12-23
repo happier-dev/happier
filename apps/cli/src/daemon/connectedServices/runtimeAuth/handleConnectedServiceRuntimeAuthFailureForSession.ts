@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedAccountServiceKey, ConnectedServiceBindingsV2, QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol';
 import type { MultiProviderPoolRecoveryV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS, CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
 import {
   type ConnectedServiceAuthGroupSwitchCoordinator,
@@ -31,6 +32,8 @@ import {
 } from './resolveConnectedServiceRuntimeAuthRecoverySelection';
 import { parseConnectedServiceBindingSelections } from '../parseConnectedServicesBindings';
 import { assessPinnedTeamPoolExhaustion } from './assessPinnedTeamPoolExhaustion';
+import { buildConnectedServiceUxDiagnostic } from '../diagnostics/connectedServiceUxDiagnostics';
+import type { ConnectedServiceRuntimeAuthRecoveryTranscriptEventV1 } from './projection/connectedServiceRuntimeAuthRecoveryProjection';
 
 import type { ConnectedServiceProviderAdoptedGenerationTarget } from '../sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
 
@@ -134,7 +137,15 @@ export type RuntimeAuthRecoverySuperseded = Readonly<{
   profileId: string | null;
 }>;
 
+type ScopedRuntimeAuthFailure =
+  | Readonly<{ status: 'not_classified' }>
+  | Readonly<{
+      status: 'scoped_access_ended';
+      transcriptEvent: ConnectedServiceRuntimeAuthRecoveryTranscriptEventV1;
+    }>;
+
 export type RuntimeAuthFailureSourceAuthorization =
+  | ScopedRuntimeAuthFailure
   | Readonly<{ status: 'not_applicable'; reason: 'no_connected_service_binding' }>
   | Readonly<{
       status: 'authorized';
@@ -206,18 +217,74 @@ export function applyAuthorizedRuntimeAuthFailureSourceBinding(
   });
 }
 
-export async function authorizeConnectedServiceRuntimeAuthFailureSource(input: Readonly<{
-  getChildren: () => ReadonlyArray<TrackedSession>;
+type OrdinaryRuntimeAuthSourceResolvers = Readonly<{
   resolveInactiveSession?: (input: Readonly<{ sessionId: string }>) => Promise<InactiveRuntimeAuthSession | null>;
   resolveRegisteredRuntimeAuthFailureSource?: RegisteredRuntimeAuthFailureSourceBindingResolver | null;
   resolveCurrentRuntimeAuthFailureSource?: RuntimeAuthFailureSourceBindingResolver | null;
   resolveProviderQualifiedRuntimeAuthFailureSource?: ProviderQualifiedRuntimeAuthFailureSourceResolver | null;
   resolvePinnedTeamPoolSourceMetadata?: PinnedTeamPoolSourceMetadataResolver;
+}>;
+
+type RuntimeAuthFailureSourceInput = Readonly<{
+  getChildren: () => ReadonlyArray<TrackedSession>;
   recoveryInvocationSource?: RuntimeAuthRecoveryInvocationSource;
   sessionId: string;
   classification: ConnectedServiceRuntimeFailureClassification | null;
+  nowMs?: () => number;
+}> & OrdinaryRuntimeAuthSourceResolvers;
+
+function settleScopedRuntimeAuthFailure(
+  tracked: TrackedSession,
+  classification: ConnectedServiceRuntimeFailureClassification | null,
+  nowMs: () => number,
+): ScopedRuntimeAuthFailure {
+  if (!classification || classification.groupId !== null
+    || (classification.kind !== 'auth_expired' && classification.kind !== 'refresh_failed')) {
+    return { status: 'not_classified' };
+  }
+  const { serviceId, profileId, expectedCredentialRevision } = classification;
+  const access = tracked.sessionGrantConnectedAccountAccess?.get(serviceId);
+  if (!access || profileId !== access.profileId
+    || (expectedCredentialRevision != null && expectedCredentialRevision !== access.credentialRevision)) {
+    return { status: 'not_classified' };
+  }
+  const reason = classification.providerAccessWithdrawn === true ? 'provider_access_withdrawn'
+    : access.expiresAtMs <= nowMs() ? 'access_only_expired' : null;
+  if (!reason) return { status: 'not_classified' };
+
+  const diagnostic = buildConnectedServiceUxDiagnostic({
+    code: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
+    failurePhase: 'runtime_auth_recovery', source: 'runtime_auth_recovery', serviceId, profileId,
+    retryable: false, diagnostics: { reason },
+    suggestedActions: [CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS.reconnectProfile],
+  });
+  return {
+    status: 'scoped_access_ended',
+    transcriptEvent: {
+      type: 'connected-service-runtime-auth-recovery', status: 'cancelled', terminal: true,
+      serviceId, profileId, reason, diagnostic,
+    },
+  };
+}
+
+export async function authorizeConnectedServiceRuntimeAuthFailureSource(input: RuntimeAuthFailureSourceInput & Readonly<{
+  withOrdinarySourceResolvers?: (
+    run: (resolvers: OrdinaryRuntimeAuthSourceResolvers) => Promise<RuntimeAuthFailureSourceAuthorization>,
+  ) => Promise<RuntimeAuthFailureSourceAuthorization>;
 }>): Promise<RuntimeAuthFailureSourceAuthorization> {
   const tracked = findTrackedSession(input.getChildren(), input.sessionId);
+  if (tracked?.scopedSessionRequester) {
+    return settleScopedRuntimeAuthFailure(tracked, input.classification, input.nowMs ?? Date.now);
+  }
+  const authorize = (resolvers: OrdinaryRuntimeAuthSourceResolvers) =>
+    authorizeOrdinaryRuntimeAuthFailureSource({ ...input, ...resolvers }, tracked);
+  return input.withOrdinarySourceResolvers ? await input.withOrdinarySourceResolvers(authorize) : await authorize(input);
+}
+
+async function authorizeOrdinaryRuntimeAuthFailureSource(
+  input: RuntimeAuthFailureSourceInput,
+  tracked: TrackedSession | null,
+): Promise<RuntimeAuthFailureSourceAuthorization> {
   const inactive = tracked ? null : await input.resolveInactiveSession?.({ sessionId: input.sessionId }) ?? null;
   if (!tracked && !inactive) return { status: 'session_not_found' };
   let classification = input.classification;
@@ -888,6 +955,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       errorCode: 'connected_service_auth_group_authority_resolution_unavailable';
     }>
   | RuntimeRecoveryActionRequired
+  | ScopedRuntimeAuthFailure
   | RuntimeCredentialRefreshed
   | RuntimeAuthRecoverySuperseded
   | MultiProviderPoolRuntimeRecoveryResult

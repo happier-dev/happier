@@ -23,10 +23,6 @@ import {
   AccountEncryptionModeResponseSchema,
 } from '@happier-dev/protocol/account/encryptionMode';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
-import {
-  AccountPqEnrollmentMutationResponseV1Schema,
-  enrollAccountFromRecoverySecretV1,
-} from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import {
   PROJECT_ACCOUNT_ROWS_ROUTE_V1,
@@ -41,7 +37,7 @@ import {
 } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import tweetnacl from 'tweetnacl';
 
-import { createTestAccountRecoveryAuth, createTestAuth } from './auth';
+import type { TestAuth, TestSigningAuth } from './auth';
 import { fetchJson } from './http';
 import { createMachineInstallationIdentityFixture, registerMachineIdentity } from './machineIdentity';
 import { encryptDataKeyBase64 } from './rpcCrypto';
@@ -78,17 +74,15 @@ const CENSUS_INGEST_BATCH_SIZE = 64;
 
 export async function seedUsageQaAccount(input: Readonly<{
   baseUrl: string;
+  auth: TestSigningAuth | TestAuth;
+  accountId: string;
   preset: keyof typeof USAGE_QA_PRESETS;
   nowMs?: number;
-  saveRecoveryKey?: (key: string) => Promise<void>;
 }>) {
-  const { baseUrl } = input;
+  const { baseUrl, auth, accountId } = input;
   const preset = USAGE_QA_PRESETS[input.preset];
   const census = input.preset === 'census';
   const nowMs = input.nowMs ?? Date.now();
-  let auth = await createTestAuth(baseUrl, { allowPlain: true });
-  const recoveryKey = formatRecoveryKey(auth.accountSigningSeed);
-  await input.saveRecoveryKey?.(recoveryKey);
   const headers = {
     Authorization: `Bearer ${auth.token}`,
     'Content-Type': 'application/json',
@@ -107,6 +101,12 @@ export async function seedUsageQaAccount(input: Readonly<{
     return response.data;
   }
 
+  const profile = await request<{ id?: unknown }>('/v1/account/profile');
+  if (!accountId || profile?.id !== accountId) {
+    throw Object.assign(new Error('Usage QA seed credential does not match the admitted Account'), {
+      code: 'fixture_account_identity_mismatch',
+    });
+  }
   const account = AccountEncryptionModeResponseSchema.parse(await request<unknown>('/v1/account/encryption'));
   const features = FeaturesResponseSchema.parse(await request<unknown>('/v1/features'));
   const serverId = features.capabilities.serverIdentity.serverIdentityId;
@@ -115,26 +115,6 @@ export async function seedUsageQaAccount(input: Readonly<{
     ? { type: 'dataKey' as const, machineKey: auth.accountMachineKey, contentRoot: deriveAccountContentRootV2(auth.accountSigningSeed) }
     : null;
   if (account.mode === 'e2ee' && !material) throw new Error('Usage QA missing Account content key');
-  if (account.mode === 'e2ee') {
-    auth = await createTestAccountRecoveryAuth(baseUrl, auth);
-    headers.Authorization = `Bearer ${auth.token}`;
-    const profile = await request<{ id: string }>('/v1/account/profile');
-    await enrollAccountFromRecoverySecretV1({
-      homeId: serverId,
-      accountId: profile.id,
-      recoverySecret: auth.accountSigningSeed,
-      randomBytes,
-      credentialIsCurrent: async () => true,
-      mutate: async body => {
-        const response = await fetchJson<{ error?: string }>(baseUrl + '/v1/account/encryption', {
-          method: 'PATCH', headers, redirect: 'error', body: JSON.stringify(body),
-        });
-        if (response.status === 409 && response.data?.error === 'account_pq_enrollment_conflict') return null;
-        if (response.status !== 200) throw new Error(`Usage QA Account proof enrollment failed (status=${response.status})`);
-        return AccountPqEnrollmentMutationResponseV1Schema.parse(response.data);
-      },
-    });
-  }
   const currentness = AccountEncryptionCurrentnessResponseSchema.parse(await request<unknown>(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1));
   if (currentness.mode !== account.mode) throw new Error('Usage QA Account mode changed during provisioning');
   if (currentness.mode === 'e2ee' && currentness.accountScopedWriteV2At === undefined) {
@@ -330,7 +310,8 @@ export async function seedUsageQaAccount(input: Readonly<{
   }
   const quota = await seedUsageQaQuota({ request, material, nowMs, writePolicy, includeCensusAccount: census });
   return {
-    auth, accountMode: account.mode, recoveryKey, quota, sampleSessionId: sampleSession.sessionId, sampleWorkDurationMs: sampleSession.duration,
+    auth, accountMode: account.mode, recoveryKey: formatRecoveryKey(auth.accountSigningSeed),
+    quota, sampleSessionId: sampleSession.sessionId, sampleWorkDurationMs: sampleSession.duration,
     counts: { days: preset.days, sessions: preset.sessions, outsideSessions: preset.outsideSessions, events: eventCount, tokens },
   };
 }

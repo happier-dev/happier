@@ -448,7 +448,8 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
     }, [attempt, changeSignal, readDemanded, identity, readRequest, addressed, accountLifetime, lifetime, sharedLifetime, selected, health, context, retainFocusedSettlement, shareInFlight, shareAttachedPage, shareSettledRead, queryKey]);
     // A settled failure stays actionable even while realtime reconnects. Home recovery
     // still retries the read automatically without turning its failed answer into loading.
-    const homeSettling = useActiveHomeSettling() && !addressed;
+    // The focused Account read is the active Home's own read: nothing else retries it when the Home answers again.
+    const homeSettling = useActiveHomeSettling() && (!addressed || retainFocusedSettlement);
     const failedRef = React.useRef(false);
     failedRef.current = state.identity === identity && state.status === 'failed';
     const wasSettling = React.useRef(false);
@@ -471,5 +472,3 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         loadMore, status: request === null ? 'ready' as const : status, retry,
         retryable: unavailableAccount === undefined || unavailableAccount.retry !== undefined, acknowledge };
 }
-
-export { useWorkflowInlineLabelsById } from './useWorkflowTriggerSetsById';

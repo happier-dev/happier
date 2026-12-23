@@ -30,12 +30,12 @@ type BootstrapInput = Readonly<{
 const bootstrap = { v: 1, disposition: 'ordinary_requester' } as const;
 
 /** Rotated material travels only in a box for the verified same-Account installation. */
-export function prepareSessionHandoffRequesterBootstrap(input: BootstrapInput) {
+export async function prepareSessionHandoffRequesterBootstrap(input: BootstrapInput) {
   const { request, credentials } = input;
   if (credentials.encryption?.type === 'rotatedContent' && readAccountE2eeCustody(credentials) === 'active') {
     return sealRotatedRequesterBootstrap(input);
   }
-  return { ...request, requesterBootstrap: { ...bootstrap, credentials: encodeRequesterCredentials(credentials) } };
+  return { ...request, requesterBootstrap: { ...bootstrap, credentials: await encodeRequesterCredentials(credentials) } };
 }
 
 async function sealRotatedRequesterBootstrap(input: BootstrapInput) {
@@ -47,7 +47,7 @@ async function sealRotatedRequesterBootstrap(input: BootstrapInput) {
   const serverUrl = requester?.serverHttpBaseUrl ?? input.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const installed = await readExternalActionInstalledMachine({ serverHttpBaseUrl: serverUrl, machineId,
     headers: { Authorization: `Bearer ${credentials.token}` }, signal });
-  const requesterBootstrap = { ...bootstrap, credentials: encodeRequesterCredentials(credentials, {
+  const requesterBootstrap = { ...bootstrap, credentials: await encodeRequesterCredentials(credentials, {
     requesterAccountId, targetOwnerAccountId: installed?.access?.custodian.accountId,
   }) };
   const refuseKey = (errorCode: 'installation_key_unbound' | 'installation_key_mismatch') =>

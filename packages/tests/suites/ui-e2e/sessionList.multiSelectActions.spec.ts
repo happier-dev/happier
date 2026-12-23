@@ -1,14 +1,12 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
 
-import { createTestAuthMtls } from '../../src/testkit/auth';
+import { createTestAuth } from '../../src/testkit/auth';
 import { registerMachineIdentity } from '../../src/testkit/machineIdentity';
 import { repoRootDir } from '../../src/testkit/paths';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { startForwardedHeaderProxy } from '../../src/testkit/uiE2e/forwardedHeaderProxy';
+import { fetchSessionsV2 } from '../../src/testkit/sessions';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { seedDismissedPendingSetupIntent } from '../../src/testkit/uiE2e/pendingSetupIntent';
 import {
@@ -20,9 +18,13 @@ import {
   fetchSessionOrganizationSnapshot,
   readPinnedSessionIdsFromOrganizationSnapshot,
 } from '../../src/testkit/uiE2e/sessionOrganization';
-import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
+import { buildCredentialsAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
+import { installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
+import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 
 import { sessionListOccurrenceId, sessionListRowTestId } from '../../src/testkit/uiE2e/sessionListRowTestId';
+
+test.use(secretBearingBrowserCapturePolicy);
 
 let rowServerId: string;
 const rowTestId = (sessionId: string) => sessionListRowTestId(rowServerId, sessionId);
@@ -30,12 +32,6 @@ const rowTestId = (sessionId: string) => sessionListRowTestId(rowServerId, sessi
 const run = createRunDirs({ runLabel: 'ui-e2e-session-list-multi-select-actions' });
 
 const SEEDED_MACHINE_ID = 'seeded-session-list-multi-select-machine';
-const IDENTITY_HEADERS = {
-  email: `session-list-multi-select-${run.runId}@example.com`,
-  issuer: 'happier-ui-e2e-session-list-multi-select',
-  fingerprint: `session-list-multi-select-${run.runId}`,
-} as const;
-
 const SESSION_CREATE_TIMESTAMP_SEPARATION_MS = 35;
 const STORAGE_SCOPE = `e2e-session-list-multi-select-${run.runId}`;
 
@@ -67,10 +63,6 @@ function createDeferred(): Deferred {
 function safeActionId(actionId: string): string {
   const stableActionId = actionId.startsWith('ui.') ? actionId.slice(3) : actionId;
   return stableActionId.replace(/[^a-zA-Z0-9_-]+/g, '-');
-}
-
-function platformSelectionModifier(): 'Control' | 'Meta' {
-  return process.platform === 'darwin' ? 'Meta' : 'Control';
 }
 
 async function pauseForDistinctCreatedAt(): Promise<void> {
@@ -143,6 +135,12 @@ async function expectSelectionCount(page: Page, count: number): Promise<void> {
   });
 }
 
+async function enterSelectionFromRow(page: Page, sessionId: string): Promise<void> {
+  await page.getByTestId(testIds.row(sessionId)).click({ button: 'right' });
+  await page.getByText('Select', { exact: true }).filter({ visible: true }).first().click();
+  await expectSelectionCount(page, 1);
+}
+
 function normalizeSelectedState(value: string | null): boolean | null {
   if (value === 'true' || value === 'checked' || value === 'selected') return true;
   if (value === 'false' || value === 'unchecked' || value === 'unselected') return false;
@@ -167,29 +165,16 @@ async function expectSessionSelectionState(page: Page, sessionId: string, select
   ).toBe(selected);
 }
 
-async function waitForVisible(locator: Locator, timeout: number): Promise<boolean> {
-  return locator.waitFor({ state: 'visible', timeout }).then(
-    () => true,
-    () => false,
-  );
-}
-
 async function clickSelectionAction(page: Page, actionId: string): Promise<void> {
   const action = page.getByTestId(testIds.selectionAction(actionId));
   await expect(action).toHaveCount(1, { timeout: 60_000 });
   await action.click();
 
   const confirm = page.getByTestId(testIds.selectionConfirm(actionId));
-  const actionStarted = await Promise.race([
-    waitForVisible(confirm, 5_000).then((visible) => (visible ? 'confirm' as const : 'timeout' as const)),
-    waitForVisible(page.getByTestId(testIds.selectionProgress), 5_000).then((visible) => (
-      visible ? 'started' as const : 'timeout' as const
-    )),
-    waitForVisible(page.getByTestId(testIds.selectionResult), 5_000).then((visible) => (
-      visible ? 'started' as const : 'timeout' as const
-    )),
-  ]);
-  if (actionStarted === 'confirm') {
+  const progress = page.getByTestId(testIds.selectionProgress);
+  const result = page.getByTestId(testIds.selectionResult);
+  await expect(confirm.or(progress).or(result).first()).toBeAttached({ timeout: 60_000 });
+  if (await confirm.isVisible()) {
     await expect(confirm).toBeEnabled({ timeout: 60_000 });
     await confirm.click();
   }
@@ -203,7 +188,6 @@ async function expectBulkResult(params: Readonly<{
   skipped?: number;
 }>): Promise<void> {
   const result = params.page.getByTestId(testIds.selectionResult);
-  await expect(result).toBeVisible({ timeout: 120_000 });
   await expect(result).toHaveAttribute('data-action-id', params.actionId, { timeout: 60_000 });
   await expect(result).toHaveAttribute('data-succeeded-count', String(params.succeeded), { timeout: 60_000 });
   await expect(result).toHaveAttribute('data-failed-count', String(params.failed ?? 0), { timeout: 60_000 });
@@ -220,61 +204,32 @@ test.describe('ui e2e: session list multi-select actions', () => {
   test.describe.configure({ mode: 'serial' });
 
   const suiteDir = run.testDir('session-list-multi-select-actions-suite');
-  const cliHomeDir = resolve(join(suiteDir, 'cli-home'));
 
   let server: StartedServer | null = null;
   let ui: StartedUiWeb | null = null;
   let uiBaseUrl: string | null = null;
-  let proxyStop: (() => Promise<void>) | null = null;
+  let uiHomeUrl: string;
   let token: string | null = null;
 
   test.beforeAll(async () => {
     test.setTimeout(resolveUiWebBeforeAllTimeoutMs(process.env));
-    await mkdir(cliHomeDir, { recursive: true });
-    await writeFile(resolve(join(cliHomeDir, 'AGENTS.md')), '# UI e2e fixture\n', 'utf8');
 
     server = await startServerLight({
       testDir: suiteDir,
       dbProvider: 'sqlite',
       extraEnv: {
         HAPPIER_BUILD_FEATURES_DENY: 'sharing.contentKeys',
-        HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0',
-
+        HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
+        AUTH_ANONYMOUS_SIGNUP_ENABLED: '1',
         HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
-
-        HAPPIER_FEATURE_AUTH_MTLS__ENABLED: '1',
-        HAPPIER_FEATURE_AUTH_MTLS__MODE: 'forwarded',
-        HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: '1',
-        HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: '1',
-        HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: 'san_email',
-        HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS: 'example.com',
-        HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS: IDENTITY_HEADERS.issuer,
-        HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_EMAIL_HEADER: 'x-happier-client-cert-email',
-        HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_ISSUER_HEADER: 'x-happier-client-cert-issuer',
-        HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FINGERPRINT_HEADER: 'x-happier-client-cert-sha256',
-
-        HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED: '1',
-        HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID: 'mtls',
       },
     });
 
-    const proxy = await startForwardedHeaderProxy({
-      targetBaseUrl: server.baseUrl,
-      identityHeaders: {
-        'x-happier-client-cert-email': IDENTITY_HEADERS.email,
-        'x-happier-client-cert-issuer': IDENTITY_HEADERS.issuer,
-        'x-happier-client-cert-sha256': IDENTITY_HEADERS.fingerprint,
-      },
-    });
-    proxyStop = proxy.stop;
-
-    const auth = await createTestAuthMtls(server.baseUrl, {
-      email: IDENTITY_HEADERS.email,
-      issuer: IDENTITY_HEADERS.issuer,
-      fingerprint: IDENTITY_HEADERS.fingerprint,
-    });
+    uiHomeUrl = server.baseUrl;
+    const auth = await createTestAuth(server.baseUrl, { allowPlain: true });
+    if ('accountMachineKey' in auth) throw new Error('Multiselect requires a Plain fixture Account');
     token = auth.token;
     await registerMachineIdentity({
       baseUrl: server.baseUrl,
@@ -283,16 +238,16 @@ test.describe('ui e2e: session list multi-select actions', () => {
       metadata: 'session-list-multi-select-machine',
     });
 
-    rowServerId = await resolveCanonicalServerIdForUi(proxy.baseUrl);
+    rowServerId = await resolveCanonicalServerIdForUi(uiHomeUrl);
 
     ui = await startUiWeb({
       testDir: suiteDir,
       env: {
         ...process.env,
         EXPO_PUBLIC_DEBUG: '1',
-        EXPO_PUBLIC_HAPPY_SERVER_URL: proxy.baseUrl,
+        EXPO_PUBLIC_HAPPY_SERVER_URL: uiHomeUrl,
         EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: STORAGE_SCOPE,
-        HAPPIER_E2E_UI_WEB_MODE: 'export',
+        HAPPIER_E2E_UI_WEB_MODE: process.env.HAPPIER_E2E_UI_WEB_MODE ?? 'export',
       },
     });
 
@@ -302,11 +257,26 @@ test.describe('ui e2e: session list multi-select actions', () => {
   test.afterAll(async () => {
     test.setTimeout(120_000);
     await ui?.stop().catch(() => {});
-    await proxyStop?.().catch(() => {});
     await server?.stop().catch(() => {});
   });
 
-  test('selects non-contiguous sessions with the platform modifier and pins them in one local batch', async ({ page }) => {
+  async function openSeededHome(page: Page, appUrl: string, accountToken: string): Promise<void> {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await seedDismissedPendingSetupIntent(page, STORAGE_SCOPE);
+    await installAuthBootstrapStorageSnapshot(page, buildCredentialsAuthBootstrapStorageSnapshot({
+      serverUrl: uiHomeUrl,
+      serverIdentityId: rowServerId,
+      storageScope: STORAGE_SCOPE,
+      credentials: { token: accountToken },
+    }));
+    const url = new URL('/', appUrl);
+    url.searchParams.set('server', uiHomeUrl);
+    url.searchParams.set('happier_hmr', '0');
+    await gotoDomContentLoadedWithRetries(page, url.href, 300_000);
+    await expect(page.getByTestId('home-hub').filter({ visible: true })).toHaveCount(1, { timeout: 180_000 });
+  }
+
+  test('selects non-contiguous sessions with the row menu and checkboxes and pins them in one local batch', async ({ page }) => {
     test.setTimeout(720_000);
     if (!server || !uiBaseUrl || !token) throw new Error('missing server/ui fixtures');
 
@@ -317,21 +287,15 @@ test.describe('ui e2e: session list multi-select actions', () => {
       titlePrefix: 'multi-select pin',
     });
 
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await seedDismissedPendingSetupIntent(page, STORAGE_SCOPE);
-    await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 300_000);
-    await waitForInitialAppUi({ page, timeoutMs: 180_000 });
+    await openSeededHome(page, uiBaseUrl, token);
     await expectRowsVisible(page, seededIds);
 
     const visibleIds = await readVisibleOrderForSeededSessions(page, seededIds);
     const selectedIds = [visibleIds[0]!, visibleIds[2]!];
-    const selectionModifier = platformSelectionModifier();
-
-    await page.getByTestId(testIds.row(selectedIds[0]!)).click({ modifiers: [selectionModifier] });
-    await expectSelectionCount(page, 1);
+    await enterSelectionFromRow(page, selectedIds[0]!);
     await expectSessionSelectionState(page, selectedIds[0]!, true);
 
-    await page.getByTestId(testIds.row(selectedIds[1]!)).click({ modifiers: [selectionModifier] });
+    await page.getByTestId(testIds.selectionCheckbox(selectedIds[1]!)).click();
     await expectSelectionCount(page, 2);
     await expectSessionSelectionState(page, selectedIds[0]!, true);
     await expectSessionSelectionState(page, selectedIds[1]!, true);
@@ -361,18 +325,12 @@ test.describe('ui e2e: session list multi-select actions', () => {
       titlePrefix: 'Fix account sign-in',
     });
 
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await seedDismissedPendingSetupIntent(page, STORAGE_SCOPE);
-    await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 300_000);
-    await waitForInitialAppUi({ page, timeoutMs: 180_000 });
+    await openSeededHome(page, uiBaseUrl, token);
     await expectRowsVisible(page, seededIds);
 
     const visibleIds = await readVisibleOrderForSeededSessions(page, seededIds);
     const rangeIds = visibleIds.slice(1, 4);
-    const selectionModifier = platformSelectionModifier();
-
-    await page.getByTestId(testIds.row(rangeIds[0]!)).click({ modifiers: [selectionModifier] });
-    await expectSelectionCount(page, 1);
+    await enterSelectionFromRow(page, rangeIds[0]!);
 
     await page.getByTestId(testIds.row(rangeIds[rangeIds.length - 1]!)).click({ modifiers: ['Shift'] });
     await expectSelectionCount(page, rangeIds.length);
@@ -380,18 +338,15 @@ test.describe('ui e2e: session list multi-select actions', () => {
       await expectSessionSelectionState(page, sessionId, true);
     }
 
-    await test.info().attach('archive-selected-wide', {
-      body: await page.screenshot(), contentType: 'image/png',
-    });
-
     const archiveGate = createDeferred();
-    let delayedFirstArchive = false;
-    let pendingSessionId: string | null = null;
-    const archiveUrl = (url: URL) => /^\/v2\/sessions\/[^/]+\/archive$/.test(url.pathname);
+    const homeOrigin = new URL(uiHomeUrl).origin;
+    const archiveUrl = (url: URL) => url.origin === homeOrigin && /^\/v2\/sessions\/[^/]+\/archive$/.test(url.pathname);
+    const requestedIds = new Set<string>();
     await page.route(archiveUrl, async (route) => {
-      if (!delayedFirstArchive) {
-        delayedFirstArchive = true;
-        pendingSessionId = new URL(route.request().url()).pathname.split('/')[3] ?? null;
+      const request = route.request();
+      if (request.method() === 'POST') {
+        const sessionId = new URL(request.url()).pathname.split('/')[3]!;
+        requestedIds.add(sessionId);
         await archiveGate.promise;
       }
       await route.continue();
@@ -400,37 +355,27 @@ test.describe('ui e2e: session list multi-select actions', () => {
     try {
       await clickSelectionAction(page, 'ui.session.archive');
       const progress = page.getByTestId(testIds.selectionProgress);
-      await expect(progress).toBeVisible({ timeout: 60_000 });
       await expect(progress).toHaveAttribute('data-action-id', 'ui.session.archive', { timeout: 60_000 });
-      expect(delayedFirstArchive).toBe(true);
-      expect(pendingSessionId).not.toBeNull();
-      const pendingRow = page.getByTestId(rowTestId(pendingSessionId!));
-      await expect(pendingRow.getByRole('img', { name: /archiving/i })).toBeVisible({ timeout: 60_000 });
-      for (const view of [
-        { name: 'wide-light', width: 1440, height: 900, colorScheme: 'light' },
-        { name: 'wide-dark', width: 1440, height: 900, colorScheme: 'dark' },
-        { name: 'phone-dark', width: 390, height: 844, colorScheme: 'dark' },
-        { name: 'phone-light', width: 390, height: 844, colorScheme: 'light' },
-      ] as const) {
-        await page.emulateMedia({ colorScheme: view.colorScheme });
-        await page.setViewportSize({ width: view.width, height: view.height });
-        await test.info().attach(`archive-pending-${view.name}`, {
-          body: await page.screenshot(), contentType: 'image/png',
-        });
-      }
-      await page.setViewportSize({ width: 1440, height: 900 });
-      await page.emulateMedia({ colorScheme: 'light' });
+      await expect.poll(() => requestedIds.size, { timeout: 60_000 }).toBeGreaterThan(0);
+      const pendingSessionId = requestedIds.values().next().value!;
+      expect(rangeIds).toContain(pendingSessionId);
+      await expect(page.getByTestId(rowTestId(pendingSessionId)))
+        .toHaveAccessibleName(/archiving/i, { timeout: 60_000 });
       archiveGate.resolve();
 
       await expectBulkResult({ page, actionId: 'ui.session.archive', succeeded: rangeIds.length });
+      expect(requestedIds).toEqual(new Set(rangeIds));
     } finally {
       archiveGate.resolve();
       await page.unrouteAll({ behavior: 'wait' });
     }
 
+    const { sessions: archivedSessions } = await fetchSessionsV2(server.baseUrl, token, { archivedOnly: true });
+    expect(new Set(archivedSessions.map(session => session.id))).toEqual(new Set(rangeIds));
     for (const sessionId of rangeIds) {
       await expect(page.getByTestId(testIds.row(sessionId))).toHaveCount(0, { timeout: 120_000 });
     }
+    await expect(page.getByTestId(testIds.row(visibleIds[0]!))).toBeVisible();
 
     await exitSelection(page);
   });

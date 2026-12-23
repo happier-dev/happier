@@ -18,7 +18,7 @@ import type {
 import type { PluginMachineExecutionOriginSelectionV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 
 import { installNewSessionComponentsCommonModuleMocks } from '../../sessions/new/components/newSessionComponentsTestHelpers';
-import { PluginMachineExecutionChipFitContext, type PluginMachineExecutionChipFit } from './pluginMachineExecutionChipFit';
+import { PluginMachineExecutionChipFitContext, PluginMachineExecutionChipPlacePendingContext, type PluginMachineExecutionChipFit } from './pluginMachineExecutionChipFit';
 
 type PresentedOrigin = ServerScopedMachinePresentation & Readonly<{
     candidate: PluginMachineExecutionOriginCandidateV1;
@@ -54,6 +54,12 @@ type CapturedItemProps = Readonly<{
 const capturedPickerProps: CapturedPickerProps[] = [];
 const capturedItemProps: CapturedItemProps[] = [];
 const capturedGroupTitleProps: Readonly<{ title?: React.ReactNode }>[] = [];
+
+// The chooser's Machine roster is a virtualized list; the canonical recycler seam renders its rows.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
+});
 
 installNewSessionComponentsCommonModuleMocks({
     text: async () => {
@@ -346,6 +352,27 @@ describe('PluginMachineExecutionOriginSelector', () => {
         });
     });
 
+    it('lists no Machine the settled inventory no longer has, while one it has not read yet stays', async () => {
+        const online = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
+        const gone = { ...candidate({ machineId: 'machine-gone', materializationId: 'mat-gone', version: '0.0.0' }),
+            validation: { kind: 'rejected' as const, reason: 'missing' as const } };
+        const unread = { ...candidate({ machineId: 'machine-unread', materializationId: 'mat-unread', version: '1.0.0' }),
+            validation: { kind: 'rejected' as const, reason: 'unknown' as const } };
+        const fixture = selection({
+            candidates: [online, gone, unread],
+            state: { kind: 'selected', origin: { serverIdentityId: 'srv_one', materializationRef: { machineId: 'machine-a', materializationId: 'mat-a', pluginId: 'acme.plugin' } }, candidate: online, selectionSource: 'auto' },
+        });
+        capturedPickerProps.length = 0;
+        capturedItemProps.length = 0;
+        await renderScreen(React.createElement(PluginMachineExecutionOriginSelectorView, {
+            selection: fixture.value,
+            testIDPrefix: 'plugin.origin',
+        }));
+        await act(async () => { capturedItemProps.find((item) => item.testID === 'plugin.origin.current')?.onPress?.(); });
+        const listed = capturedPickerProps[0]!.groups.flatMap((group) => group.machines).map((machine) => machine.id);
+        expect(listed).toEqual(['machine-a', 'machine-unread']);
+    });
+
     it('keeps a typed selection conflict visible instead of silently dropping it', async () => {
         const machineA = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
         const fixture = selection({
@@ -540,14 +567,35 @@ it('draws the section row as value and chevron, and as an inert reason when no M
     await second.unmount();
 });
 
-it('keeps an unavailable chip as the Run-on control while the body owns the failure sentence', async () => {
+it('names the unavailable Run-on state on the chip while the body keeps the failure sentence', async () => {
+    // Auto's only Machine went offline: the chip says what it can do now, as the rail chip does,
+    // and leaves the reason and its recovery to the body.
     const machine = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
     const fixture = selection({ candidates: [machine], state: { kind: 'unavailable', storedOrigin: null, candidates: [machine], reasons: ['offline'] } });
     const screen = await renderScreen(<PluginMachineExecutionOriginSelectorView selection={fixture.value} presentation="chip" testIDPrefix="run-on" />);
     const filter = screen.root.findAll(node => node.props.filter?.id === 'plugin-execution')[0]?.props.filter;
-    expect(filter).toBeDefined();
-    expect(filter?.valueLabel ?? null).toBeNull();
     expect(filter?.label).toBeTruthy();
+    expect(filter?.valueLabel).toBe('settingsPlugins.surfaces.runOnAutoUnavailable');
+    await screen.unmount();
+});
+
+it('waits for its place while the page loads, also when a person must choose', async () => {
+    const machine = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
+    const chosen = selection({ candidates: [machine], state: { kind: 'selected', candidate: machine, selectionSource: 'auto', origin: { serverIdentityId: 'srv_one',
+        materializationRef: { machineId: 'machine-a', materializationId: 'mat-a', pluginId: 'acme.plugin' } } } });
+    const unavailable = selection({ candidates: [machine], state: { kind: 'unavailable', storedOrigin: null, candidates: [machine], reasons: ['offline'] } });
+    const page = (pending: boolean, value: typeof chosen.value) => <PluginMachineExecutionChipPlacePendingContext.Provider value={pending}>
+        <PluginMachineExecutionOriginSelectorView selection={value} presentation="chip" testIDPrefix="run-on" />
+    </PluginMachineExecutionChipPlacePendingContext.Provider>;
+    const screen = await renderScreen(page(true, chosen.value));
+    const chips = () => screen.root.findAll(node => node.props.filter?.id === 'plugin-execution');
+    expect(chips()).toHaveLength(0);
+    await screen.update(page(false, chosen.value));
+    expect(chips().length).toBeGreaterThan(0);
+    await screen.update(page(true, unavailable.value));
+    expect(chips()).toHaveLength(0);
+    await screen.update(page(false, unavailable.value));
+    expect(chips().length).toBeGreaterThan(0);
     await screen.unmount();
 });
 
@@ -585,7 +633,11 @@ it('publishes the selected Auto Machine as a rail menu row and opens the same ch
     expect(filter()?.open).toBe(true);
     expect(screen.root.findAll(node => node.props.externalAnchor === anchor)).not.toHaveLength(0);
     await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 320 }); });
+    // The same chooser as the chip's: its Machine list at the row's anchor, with the chosen Machine's row in it.
+    expect(screen.root.findAll(node => node.props.testID === 'run-on.picker-list').length).toBeGreaterThan(0);
     expect(screen.getTextContent()).toContain('machines.destinations.yours');
+    const row = screen.root.findAll(node => node.props.testID === 'run-on.picker-option:rail-menu-machine')[0];
+    expect(row?.props).toMatchObject({ title: 'Studio', subtitle: 'common.version 1.0.0', selected: true, disabled: false });
     await screen.unmount();
 }));
 

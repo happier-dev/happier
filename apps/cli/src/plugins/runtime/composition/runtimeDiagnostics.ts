@@ -22,7 +22,26 @@ export function createRuntimeDiagnostics(input: Readonly<{
         ),
     };
 
-    function readCurrentScmBackendDiagnostics(): Readonly<Record<string, readonly PluginCompatibilityDiagnostic[]>> {
+    const emptyScmDiagnostics: Readonly<Record<string, readonly PluginCompatibilityDiagnostic[]>> = Object.freeze({});
+    function hasActivatedScmBackendsFor(pluginIds: Iterable<string>): boolean {
+        if (activation.activatedPluginIds.size === 0) return false;
+        const scmPluginIds = new Set<string>();
+        for (const backend of contributions.scmBackends ?? []) scmPluginIds.add(backend.pluginId);
+        for (const registration of activation.scmBackendRegistrations ?? []) scmPluginIds.add(registration.pluginId);
+        for (const backend of activation.scmBackendsById.values()) {
+            if (backend.pluginId) scmPluginIds.add(backend.pluginId);
+        }
+        if (scmPluginIds.size === 0) return false;
+        for (const pluginId of pluginIds) {
+            if (activation.activatedPluginIds.has(pluginId) && scmPluginIds.has(pluginId)) return true;
+        }
+        return false;
+    }
+
+    function readCurrentScmBackendDiagnostics(
+        affectedPluginIds?: Iterable<string>,
+    ): Readonly<Record<string, readonly PluginCompatibilityDiagnostic[]>> {
+        if (!hasActivatedScmBackendsFor(affectedPluginIds ?? activation.activatedPluginIds)) return emptyScmDiagnostics;
         return createPluginScmBackendRegistryFromRuntimeRegistry({
             contributes: contributions,
             scmBackendsById: activation.scmBackendsById,
@@ -74,7 +93,7 @@ export function createRuntimeDiagnostics(input: Readonly<{
                 agent.identity ? [agent.identity.pluginId] : []
             )),
         ]);
-        const scmDiagnosticsByPluginId = readCurrentScmBackendDiagnostics();
+        const scmDiagnosticsByPluginId = readCurrentScmBackendDiagnostics(affectedPluginIds);
         for (const pluginId of affectedPluginIds) {
             refreshPluginDiagnostics(pluginId, scmDiagnosticsByPluginId);
         }
@@ -91,10 +110,10 @@ export function createRuntimeDiagnostics(input: Readonly<{
         )));
         if (added.length === 0) return;
         providerProjectionDiagnosticsByPluginId[pluginId] = Object.freeze([...existing, ...added]);
-        refreshPluginDiagnostics(pluginId, readCurrentScmBackendDiagnostics());
+        refreshPluginDiagnostics(pluginId, readCurrentScmBackendDiagnostics([pluginId]));
     }
 
-    const initialScmDiagnosticsByPluginId = readCurrentScmBackendDiagnostics();
+    const initialScmDiagnosticsByPluginId = readCurrentScmBackendDiagnostics(activation.activatedPluginIds);
     for (const pluginId of activation.activatedPluginIds) {
         refreshPluginDiagnostics(pluginId, initialScmDiagnosticsByPluginId);
     }

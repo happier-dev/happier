@@ -21,6 +21,7 @@ import { useServerCredentialAccountScopes } from '@/sync/domains/scope/useServer
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 
 import { sessionTagKey } from '../sessionTagUtils';
+import { isAbortError } from '@/sync/http/abortError';
 
 export const SESSION_LIST_MEMORY_SEARCH_DEBOUNCE_MS = 300;
 export const SESSION_LIST_MEMORY_SEARCH_MIN_QUERY_LENGTH = 2;
@@ -133,7 +134,7 @@ export function useSessionListMemorySearchContext(
 }
 
 function isAbortSupersession(error: unknown, signal: AbortSignal): boolean {
-    return signal.aborted || (error instanceof Error && error.name === 'AbortError');
+    return signal.aborted || isAbortError(error);
 }
 
 function resolveMemorySearchFailureReason(error: unknown): string {

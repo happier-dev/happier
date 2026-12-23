@@ -22,10 +22,11 @@ import {
   verifyTerminalAuthEnrollmentRuntime,
 } from '@/auth/terminalAuthEnrollmentClient';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
+import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
 import { registerAndPersistRestrictedBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
 import {
   persistTerminalEnrollmentCredential,
-  registerAndPersistManagedTerminalEnrollmentCredential,
+  registerAndPersistTerminalEnrollmentCredential,
   registerTerminalEnrollmentMachine,
 } from '@/auth/persistTerminalEnrollmentCredential';
 import {
@@ -35,7 +36,12 @@ import {
 } from '@/features/serverFeaturesClient';
 import { retryHomeOperation, REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS } from '@/api/client/retryHomeOperation';
 import { configuration } from '@/configuration';
+import { resolveApprovedMachineSignInRePair } from '@/ui/auth';
 import { adoptServerProfileHomeConnectionDescriptor, readExactServerProfileForHomeIdentity, setServerProfileEndpointsById, upsertServerProfileByUrl } from '@/server/serverProfiles';
+import { readSavedCliHomeProfile } from '@/server/homeTarget';
+import { stopDaemon } from '@/daemon/controlClient';
+import { restartDaemonAndWait } from '@/daemon/restartDaemonAndWait';
+import { logger } from '@/ui/logger';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
 
 const MAX_PROVISIONING_RESPONSE_B64_CHARS = 4096;
@@ -104,25 +110,53 @@ async function delayWithSignal(ms: number, signal: AbortSignal | undefined): Pro
   });
 }
 
-async function selectRemoteUrlEnrollmentProfile(target: ResolvedHomeTarget, homeServerIdentityId: string, snapshot: CliServerFeaturesSnapshot): Promise<string> {
+type RemoteUrlEnrollmentProfile = Readonly<{
+  profileId: string;
+  /** Publishes the Home's routes on an already saved profile, once the new sign-in has replaced the old one. */
+  publishRoutes?: () => Promise<unknown>;
+}>;
+
+async function selectRemoteUrlEnrollmentProfile(target: ResolvedHomeTarget, homeServerIdentityId: string, snapshot: CliServerFeaturesSnapshot): Promise<RemoteUrlEnrollmentProfile> {
   const observation = resolveAuthenticatedExactHomeConnectionDescriptorObservation({ snapshot, expectedHomeServerIdentityId: homeServerIdentityId });
   if (observation.kind === 'available') {
-    const { profile, outcome } = await adoptServerProfileHomeConnectionDescriptor({
-      descriptor: observation.descriptor, suggestedName: 'custom', webappUrl: target.webappUrl, observation: 'exact',
-    });
-    if (outcome !== 'stale') {
-      await setServerProfileEndpointsById({ id: profile.id, serverUrl: profile.serverUrl,
-        localServerUrl: target.applicationUrl, webappUrl: profile.webappUrl });
-    }
-    return profile.id;
+    const publishRoutes = async (): Promise<string> => {
+      const { profile, outcome } = await adoptServerProfileHomeConnectionDescriptor({
+        descriptor: observation.descriptor, suggestedName: 'custom', webappUrl: target.webappUrl, observation: 'exact',
+      });
+      if (outcome !== 'stale') {
+        await setServerProfileEndpointsById({ id: profile.id, serverUrl: profile.serverUrl,
+          localServerUrl: target.applicationUrl, webappUrl: profile.webappUrl });
+      }
+      return profile.id;
+    };
+    // The entered address reports its own identity. Until enrollment succeeds, a Home already saved under that
+    // identity keeps its routes, so its saved sign-in cannot be sent to an address that only claims to be it.
+    const saved = await readSavedCliHomeProfile(homeServerIdentityId);
+    return saved?.homeConnectionDescriptor?.homeServerIdentityId === homeServerIdentityId
+      ? { profileId: saved.id, publishRoutes }
+      : { profileId: await publishRoutes() };
   }
   // Without a published descriptor, authenticated identity can select an existing scope but cannot replace its routes.
   if (snapshot.status === 'ready' && snapshot.provenance === 'authenticated') {
     const retained = await readExactServerProfileForHomeIdentity(homeServerIdentityId);
-    if (retained) return retained.id;
+    if (retained) return { profileId: retained.id };
   }
-  return (await upsertServerProfileByUrl({ name: 'custom', serverUrl: target.canonicalAuthUrl,
-    localServerUrl: target.applicationUrl, webappUrl: target.webappUrl })).id;
+  return { profileId: (await upsertServerProfileByUrl({ name: 'custom', serverUrl: target.canonicalAuthUrl,
+    localServerUrl: target.applicationUrl, webappUrl: target.webappUrl })).id };
+}
+
+/** A running daemon still holds the replaced sign-in and would send it to the new routes, so it stops before they are saved. */
+async function publishWithoutRunningDaemon(publishRoutes: () => Promise<unknown>, signal?: AbortSignal): Promise<void> {
+  const stopped = await stopDaemon({ ...(signal ? { signal } : {}) });
+  try {
+    await publishRoutes();
+  } finally {
+    // The computer may be reachable only through its daemon, so it comes back even when the routes were not saved.
+    if (stopped.status === 'stopped') {
+      const restarted = await restartDaemonAndWait().catch(() => ({ ok: false }));
+      if (!restarted.ok) logger.warn('[AUTH] The daemon did not restart after enrollment. Run: happier daemon start');
+    }
+  }
 }
 
 /**
@@ -175,7 +209,7 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
 
   try {
     throwIfStopped(params.signal, deadlineMs);
-    const initialSnapshot = await fetchServerFeaturesSnapshot({
+    const initialSnapshot = acquired.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
       serverUrl: acquired.runtime.runtimeOrigin,
       timeoutMs: remainingMs(deadlineMs),
       signal: params.signal,
@@ -275,6 +309,9 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
       if (claimedIdentity !== verified.homeServerIdentityId) {
         throw enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Remote Home enrollment response identity does not match the selected Home.');
       }
+      const httpHomeIdentityId = params.target.descriptor ? undefined : claimedIdentity;
+      // The person signs in to the Home that just identified itself here, so its new sign-in may be sent to it.
+      if (httpHomeIdentityId) acceptSignInHome(acquired.runtime.runtimeOrigin);
       const token = typeof claimData.token === 'string' ? claimData.token : '';
       const responseB64 = typeof claimData.response === 'string' ? claimData.response : '';
       if (!token || !responseB64 || responseB64.length > MAX_PROVISIONING_RESPONSE_B64_CHARS) {
@@ -319,24 +356,29 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
       throwIfStopped(params.signal, deadlineMs);
       const complete = async () => {
         throwIfStopped(params.signal, deadlineMs);
-        if (managedEnrollment) {
-          return await registerAndPersistManagedTerminalEnrollmentCredential({ token, opened,
-            runtimeOrigin: acquired.runtime.runtimeOrigin, managedEnrollment,
+        const approvedRePair = managedEnrollment ? null : await resolveApprovedMachineSignInRePair(token);
+        if (managedEnrollment || approvedRePair) {
+          return await registerAndPersistTerminalEnrollmentCredential({ token, opened,
+            runtimeOrigin: acquired.runtime.runtimeOrigin, httpHomeIdentityId, managedEnrollment,
+            approvedRePairInstallation: approvedRePair?.installation, initialAdminAccess: params.initialAdminAccess,
             pairingMachineId: installationBindingCandidate.machineId,
             machineDisplayName: params.machineDisplayName, initialMachineMetadata: params.initialMachineMetadata, deploymentAppBinding: params.deploymentAppBinding,
             homeRetry,
             assertCurrent: () => throwIfStopped(params.signal, deadlineMs) });
         }
         const persisted = await persistTerminalEnrollmentCredential({ token, opened,
-          runtimeOrigin: acquired.runtime.runtimeOrigin, signal: params.signal, timeoutMs: remainingMs(deadlineMs) });
+          runtimeOrigin: acquired.runtime.runtimeOrigin, httpHomeIdentityId, signal: params.signal, timeoutMs: remainingMs(deadlineMs) });
         const machineId = await registerTerminalEnrollmentMachine(persisted.credentials, acquired.runtime.runtimeOrigin,
           undefined, homeRetry, { initialAdminAccess: params.initialAdminAccess });
         throwIfStopped(params.signal, deadlineMs);
         return { machineId, encryptionType: persisted.encryptionType };
       };
-      const remoteProfileId = params.target.descriptor ? configuration.activeServerId
+      const selected: RemoteUrlEnrollmentProfile = params.target.descriptor ? { profileId: configuration.activeServerId }
         : await selectRemoteUrlEnrollmentProfile(params.target, claimedIdentity, authenticatedSnapshot);
+      const remoteProfileId = selected.profileId;
       const completion = params.target.descriptor ? await complete() : await runWithServerProfileSelection(remoteProfileId, complete);
+      const { publishRoutes } = selected;
+      if (publishRoutes) await runWithServerProfileSelection(remoteProfileId, () => publishWithoutRunningDaemon(publishRoutes, params.signal));
       return {
         success: true,
         homeServerIdentityId: verified.homeServerIdentityId,

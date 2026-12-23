@@ -63,6 +63,8 @@ const { DeploymentEnvironmentDetail } =
   await import('./DeploymentEnvironmentDetail');
 const { PresentedDetailNavigationProvider } =
   await import('@/components/appShell/rightSidebar/usePresentedDetailNavigation');
+const { AccountNoticeInvestigationBoundary } =
+  await import('@/hooks/inbox/AccountNoticeInvestigationProvider');
 
 const scope = {
   serverId: 'home',
@@ -85,6 +87,7 @@ function receipts(environmentId: string) {
 
 async function renderHistory(
   listHistory: (query: DeploymentHistoryQueryV1) => unknown,
+  tab: 'history' | 'overview' = 'history',
 ) {
   const detail = createDeploymentEnvironmentDetailV1();
   const controller = createDeploymentReadControllerV1({
@@ -112,22 +115,24 @@ async function renderHistory(
     const [, setTick] = React.useState(0);
     rerenderParent = () => setTick((tick) => tick + 1);
     return (
-      <PresentedDetailNavigationProvider>
-        <DeploymentEnvironmentDetail
-          controller={controller}
-          environmentId={detail.environment.id}
-          demand={shown}
-          accountId={scope.accountId}
-          serverId="home"
-          phone={false}
-          deploy={null}
-          review={noReview}
-          onOpenReceipt={(id) => {
-            opened.push(id);
-          }}
-          destination={{ tab: 'history', section: null }}
-        />
-      </PresentedDetailNavigationProvider>
+      <AccountNoticeInvestigationBoundary>
+        <PresentedDetailNavigationProvider>
+          <DeploymentEnvironmentDetail
+            controller={controller}
+            environmentId={detail.environment.id}
+            demand={shown}
+            accountId={scope.accountId}
+            serverId="home"
+            phone={false}
+            deploy={null}
+            review={noReview}
+            onOpenReceipt={(id) => {
+              opened.push(id);
+            }}
+            destination={{ tab, section: null }}
+          />
+        </PresentedDetailNavigationProvider>
+      </AccountNoticeInvestigationBoundary>
     );
   }
   const screen = await renderScreen(<Parent />);
@@ -168,6 +173,20 @@ describe('Environment → History', () => {
     try {
       expect(await view.settle('project-deployments.environment.history')).not.toBeNull();
       expect(queries.map(query => query.attemptsOnly === true)).toEqual([false]);
+    } finally { await view.screen.unmount(); view.controller.retire(); }
+  });
+
+  it('bounds non-History Overview history fetch with a finite limit instead of an unbounded 500-row read', async () => {
+    const environmentId = createDeploymentEnvironmentDetailV1().environment.id;
+    const queries: DeploymentHistoryQueryV1[] = [];
+    const view = await renderHistory(query => {
+      queries.push(query);
+      return { items: receipts(environmentId), nextCursor: 'cursor-older-page' };
+    }, 'overview');
+    try {
+      expect(await view.settle('project-deployments.receipt.row.receipt-two')).not.toBeNull();
+      expect(queries).toHaveLength(1);
+      expect(queries[0]).toEqual({ attemptsOnly: true, limit: 25 });
     } finally { await view.screen.unmount(); view.controller.retire(); }
   });
 

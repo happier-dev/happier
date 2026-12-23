@@ -12,16 +12,13 @@ import { McpToolLaunchPoliciesV1Schema } from '@happier-dev/protocol/mcp/servers
 import { AgentSessionProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1';
 import { ComposerStagedMediaReleaseIntentV1Schema, MAX_COMPOSER_STAGED_MEDIA_RELEASE_INTENTS_V1 } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { AgentIdV1Schema } from '@happier-dev/protocol/agents/agentIdV1';
-import { InputHintsSchema as ActionInputHintsSchema } from '@happier-dev/protocol/inputs/inputFields';
-import { ActionSafetySchema } from '@happier-dev/protocol/actions/safetyVocabulary';
+import { PluginToolCatalogDescriptorSchema } from '@/plugins/runtime/toolCatalogDescriptor';
 import { ComposerAttachmentMessageAcceptedV1Schema, ComposerAttachmentResolveRequestV1Schema, ComposerAttachmentResolveResultV1Schema } from '@happier-dev/protocol/plugins/contributions/composerAttachmentRuntimeV1';
 import { ComposerReferenceCandidateV1Schema, ComposerReferenceResolutionV1Schema } from '@happier-dev/protocol/plugins/contributions/composer-reference-providers';
 import { ConnectedServicesProviderStateSharingPolicyV1Schema } from '@happier-dev/protocol/account/settings/connected-services';
 import { ModelSelectionApplyPolicySchema } from '@happier-dev/protocol/providers/compatibility/v1';
 import { ProviderRuntimeBindingBasisV1Schema, SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { PluginActionAvailabilityV2Schema, PluginActionDefinitionExamplesV1Schema } from '@happier-dev/protocol/plugins/actions/v2';
-import { PluginJsonSchemaV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/agentContributionV2';
 import { PluginRuntimeCapabilityFamilyV1Schema } from '@happier-dev/protocol/plugins/runtime/api';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
@@ -193,22 +190,7 @@ const AgentRuntimeDaemonCompositionToolPromptContributionV1Schema =
  * the daemon action owner will revalidate on execution.
  */
 const AgentRuntimeDaemonCompositionToolBindingV1Schema = lazyZodSchema(() => z.strictObject({
-  tool: z.strictObject({
-    toolId: z.string().check(z.trim(), z.minLength(1), z.maxLength(1_024)),
-    actionId: z.string().check(z.trim(), z.minLength(1), z.maxLength(1_024)),
-    name: z.string().check(z.trim(), z.minLength(1), z.maxLength(4_096)),
-    title: z.string().check(z.trim(), z.minLength(1), z.maxLength(4_096)),
-    description: z.string().check(z.trim(), z.minLength(1), z.maxLength(4_096)),
-    inputSchema: PluginJsonSchemaV2Schema,
-    outputSchema: z.optional(PluginJsonSchemaV2Schema),
-    inputHints: z.optional(ActionInputHintsSchema),
-    safety: z.optional(ActionSafetySchema),
-    examples: z.optional(PluginActionDefinitionExamplesV1Schema),
-    promptSnippet: z.optional(z.string().check(z.trim(), z.minLength(1))),
-    promptGuidelines: z.optional(z.array(z.string().check(z.trim(), z.minLength(1))).check(z.maxLength(256))),
-    availability: z.optional(PluginActionAvailabilityV2Schema),
-    surfaces: z.array(z.enum(['agent', 'mcp', 'cli'])).check(z.minLength(1), z.maxLength(3)),
-  }),
+  tool: PluginToolCatalogDescriptorSchema,
   expectedContributorOccurrenceId: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
 }));
 

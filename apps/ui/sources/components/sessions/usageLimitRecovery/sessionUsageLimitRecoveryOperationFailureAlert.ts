@@ -1,5 +1,8 @@
 import type { ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
-import type { SessionUsageLimitRecoveryOperationResultErrorStatusV1 } from '@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1';
+import {
+    normalizeSessionUsageLimitRecoveryOperationResultV1,
+    type SessionUsageLimitRecoveryOperationResultErrorStatusV1,
+} from '@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1';
 import type { MultiProviderPoolRecoveryV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 
 import {
@@ -20,7 +23,28 @@ export type SessionUsageLimitRecoveryOperationFailureResult = Readonly<{
     errorCode?: string;
     uxDiagnostic?: ConnectedServiceUxDiagnosticV1;
     multiProviderPoolRecoveryV1?: MultiProviderPoolRecoveryV1;
+    /** The operation settled, then recording, scheduling or continuing its recovery failed. */
+    recoveryLifecycle?: true;
+    /** The settled reset spent nothing, so its follow-up failure must not say one was applied. */
+    resetCreditNotUsed?: true;
 }>;
+
+/** True only when the provider's own settled answer says this request spent no reset credit. */
+export function isResetCreditNotUsed(result: unknown): boolean {
+    const settled = normalizeSessionUsageLimitRecoveryOperationResultV1(result);
+    return settled.ok && settled.diagnostics?.diagnosticCode === 'codex_reset_credit_not_used';
+}
+
+/** A settled reset keeps its own result; a failed follow-up step is reported beside it, never instead of it. */
+export function readSessionUsageLimitRecoveryLifecycleFailure(result: Readonly<{
+    ok: boolean;
+    diagnostics?: Readonly<Record<string, unknown>>;
+}>): SessionUsageLimitRecoveryOperationFailureResult | null {
+    const errorCode = result.ok ? result.diagnostics?.recoveryLifecycleErrorCode : undefined;
+    return typeof errorCode === 'string' && errorCode.length > 0
+        ? { ok: false, errorCode, recoveryLifecycle: true, ...(isResetCreditNotUsed(result) ? { resetCreditNotUsed: true } : {}) }
+        : null;
+}
 
 export type SessionUsageLimitRecoveryOperationFailureAlert = Readonly<{
     title: string;

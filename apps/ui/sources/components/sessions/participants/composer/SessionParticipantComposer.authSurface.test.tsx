@@ -5,7 +5,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { RPC_ERROR_CODES, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema, SessionConsumptionReplaceAckV1Schema } from '@happier-dev/protocol/sessions/sessionConsumptionV1';
 import { SessionUserMessageSendRequestSchema, SessionUserMessageSendResponseSchema } from '@happier-dev/protocol/sessions/userMessageRpc';
@@ -118,10 +118,13 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 
 
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createMachineFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
 
 
 const submittedSessionIds: string[] = [];
+const projectionMachineIds: string[] = [];
 installDisconnectedServerSocketBoundary((socket) => {
     configureConnectedServerSocketBoundary(socket);
     vi.mocked(socket.connect).mockImplementation(() => {
@@ -140,6 +143,9 @@ installDisconnectedServerSocketBoundary((socket) => {
             throw new Error('Invalid Socket RPC request');
         }
         const separator = payload.method.indexOf(':');
+        if (payload.method.slice(separator + 1) === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            projectionMachineIds.push(payload.method.slice(0, separator));
+        }
         if (payload.method.slice(separator + 1) === SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND) {
             SessionUserMessageSendRequestSchema.parse(payload.params);
             submittedSessionIds.push(payload.method.slice(0, separator));
@@ -217,6 +223,7 @@ describe('SessionParticipantComposer auth send surface', () => {
         agentInputSpy.mockClear();
         modalAlertSpy.mockClear();
         submittedSessionIds.length = 0;
+        projectionMachineIds.length = 0;
         resetServerFeaturesClientForTests();
     });
 
@@ -226,6 +233,47 @@ describe('SessionParticipantComposer auth send surface', () => {
         connection = null;
         resetServerFeaturesClientForTests();
         vi.restoreAllMocks();
+    });
+
+    it('does not request composer sections for a launch sheet whose host supplies the only input', async () => {
+        const accountId = 'participant-projection-account';
+        const machine = createMachineFixture({ id: 'review-launch-machine', activeAt: Date.now(), storageMode: 'plain' });
+        connection = await restoreServerAccountForTest({
+            serverUrl: 'https://participant-projection.example.test',
+            accountId,
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: accountId }));
+                if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+                if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                    return Response.json(FeaturesResponseSchema.parse({ features: {} }));
+                }
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                return createPlainMachineReadHttpResponseFixture(path, init, accountId, machine)
+                    ?? createEmptyAccountBootstrapHttpResponse(path, init)
+                    ?? new Response('{}', { status: 404 });
+            },
+        });
+        const serverId = connection.home.id;
+        storage.getState().activateProfileScope({ serverId, accountId });
+        await vi.waitFor(() => expect(storage.getState().profile.id).toBe(accountId));
+        await publishMachineInventoryForTest({ serverId, accountId }, [machine]);
+
+        const composer = (inputHidden: boolean, workspace?: { machineId: string; cwd: string }) =>
+            <SessionParticipantComposer sessionId={null} serverId={serverId} workspace={workspace}
+                canSendMessages recipient={null} inputHidden={inputHidden} />;
+        const screen = await renderScreen(composer(true));
+        const selection = { machineId: machine.id, cwd: '/tmp' };
+        await screen.update(composer(true, selection));
+        await act(async () => { await flushHookEffects({ cycles: 12, turns: 4 }); });
+        const hiddenRequests = [...projectionMachineIds];
+        expect(agentInputSpy).not.toHaveBeenCalled();
+
+        await screen.update(composer(false, selection));
+        await vi.waitFor(() => expect(projectionMachineIds).toContain(machine.id));
+        expect(agentInputSpy).toHaveBeenCalled();
+        expect(hiddenRequests).toEqual([]);
     });
 
     it('surfaces not_authenticated from the real Session send path instead of silently enqueueing', async () => {

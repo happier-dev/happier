@@ -10,6 +10,7 @@ import { clearMachineRpcDirectRouteGrants } from '@/sync/domains/machines/peer/m
 import { attachManagedSessionHumanPresenceSocket } from '@/sync/domains/session/humanPresence/attachManagedSessionHumanPresenceSocket';
 import { attachManagedSessionConsumptionSocket } from '@/sync/runtime/attachManagedSessionConsumptionSocket';
 import { notifyExecutionRunActivityReconnect } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { expireFailedServerFeaturesSnapshotForConnect } from '@/sync/api/capabilities/serverFeaturesClient';
 import { applyUiActionAutomationUpdateV1, reconnectUiActionAutomationsV1 } from '@/sync/ops/actions/actionAutomations';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { Socket } from 'socket.io-client';
@@ -68,10 +69,11 @@ import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable }
 import {
     areServerProfileIdentifiersEquivalent,
     getServerProfileById,
+    resolveHomeCarrierDescriptor,
     resolveServerProfileScopeIdForIdentifier,
     subscribeActiveServerRuntimeOrigin,
 } from '@/sync/domains/server/serverProfiles';
-import { resolveSocketIoTransportsForCarrier } from '@/sync/runtime/socketIoTransports';
+import { resolveSocketIoDial, resolveSocketIoTransportsForCarrier } from '@/sync/runtime/socketIoTransports';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { storage } from '@/sync/domains/state/storage';
 import {
@@ -86,24 +88,30 @@ import {
 } from '@happier-dev/connection-supervisor';
 import {
     invalidateServerReachabilitySupervisor,
+    peekServerReachabilityScope,
     peekServerReachabilityState,
+    reportServerReachabilityProbeResult,
     reportServerRestarting,
     startServerReachabilitySupervisor,
     stopServerReachabilitySupervisor,
     subscribeServerReachabilityState,
     withdrawServerReachabilityTransport,
+    recheckPlainHttpHomeForDial,
 } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { createSocketConnectionSupervisor } from '@/sync/runtime/connectivity/createSocketConnectionSupervisor';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
 import { registerExternalSessionStatusDemandTransport } from '@/sync/runtime/orchestration/externalSessions/externalSessionStatusDemandCoordinator';
 import { isServerRuntimeTransportPublished, resolveActiveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
-import { getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime';
 import { ServerScopedTransportUnavailableError, type HomeCarrier } from '@/sync/runtime/homeCarrier';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import { HomeClientCertificateTransportError, readHomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 import { MachineLiveStreamPayloadErrorV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
 import { createMachineLiveStreamSocketTransport, type ResolvedMachineLiveStreamContent } from '@/sync/domains/machines/peer/mediation/stream/socketTransport';
 import { resolveMachineLiveStreamContent } from '@/sync/runtime/orchestration/serverScopedRpc/resolveMachineLiveStreamContent';
 import { isAppliedActiveServerCredentialAdmitted } from '@/sync/runtime/orchestration/connectionManager';
+import { lendHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
 import { createCapturedServerReadTransport, type CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { areServerAccountScopesEqual, createServerAccountScope, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -114,7 +122,7 @@ import {
     withdrawMachinePresenceForScope,
     type MachineReachabilityScope,
 } from '@/sync/domains/machines/reachability/machineReachability';
-import { isHomeCredentialCurrent, publishRecoveredHomeCredential, retainsObservedHomeCredential, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { isHomeCredentialCurrent, publishHomeAccountChange, publishRecoveredHomeCredential, retainsObservedHomeCredential, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
 import { FOREGROUND_SOCKET_VERIFICATION_GRACE_MS, SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { withTimeout } from '@/utils/timing/time';
@@ -324,6 +332,7 @@ export interface SyncSocketConfig {
     runtimeOrigin?: string;
     carrier?: 'https' | 'iroh';
     homeCarrier?: HomeCarrier | null;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
 }
 
 /**
@@ -432,6 +441,7 @@ class ApiSocket {
     private reachabilityUnsubscribe: (() => void) | null = null;
     private reachabilityServerUrl: string | null = null;
     private reachabilityToken: string | null = null;
+    private reachabilityCertificateEndpoint: PreparedHomeCertificateEndpoint | undefined;
     private runtimeOriginUnsubscribe: (() => void) | null = null;
     private socketTransport: ManagedConnectionTransport | null = null;
     private scopedConnectionSupervisor: ManagedConnectionSupervisor | null = null;
@@ -467,9 +477,10 @@ class ApiSocket {
                 if (event.previousCredentials && areCredentialsEqual(config.credentials, event.previousCredentials)
                     && retainsObservedHomeCredential(config.credentials, event)) {
                     config.credentials = event.credentials;
-                    if (peekServerReachabilityState(config.endpoint, config.token)?.phase === 'auth_failed') {
+                    if (peekServerReachabilityState(config.endpoint, config.token, config.certificateEndpoint)?.phase === 'auth_failed') {
                         void invalidateServerReachabilitySupervisor({
                             serverUrl: config.endpoint, token: config.token, supersede: true,
+                            certificateEndpoint: config.certificateEndpoint,
                         }).catch(() => {});
                     }
                     return;
@@ -558,8 +569,10 @@ class ApiSocket {
         const endpoint = this.config.endpoint;
         const config = this.config;
         const token = config.token;
+        // Readiness is shared per Home and sign-in, and can probe before a replacement connection has lent its
+        // own reader. A connection replaced by the same sign-in is not withdrawn: read whichever one is current.
         const readToken = config.credentials === undefined ? undefined
-            : () => this.config === config ? config.credentials?.token ?? null : null;
+            : () => this.config?.endpoint === endpoint && this.config.token === token ? this.config.credentials?.token ?? null : null;
         const snapshot = getActiveServerSnapshot();
         const serverUrl = canonicalizeServerUrl(endpoint) || endpoint;
         const hasCapturedServerTarget = Boolean(
@@ -567,7 +580,7 @@ class ApiSocket {
         );
         const focusedProfile = getServerProfileById(this.config.serverId ?? snapshot.serverId);
         if (
-            focusedProfile?.homeConnectionDescriptor
+            ((focusedProfile && resolveHomeCarrierDescriptor(focusedProfile)) || this.config.certificateEndpoint)
             && (!this.config.serverId || this.config.serverId === snapshot.serverId)
             && (this.config.generation === undefined || this.config.generation === snapshot.generation)
             && canonicalizeServerUrl(endpoint) === canonicalizeServerUrl(snapshot.serverUrl)
@@ -577,6 +590,7 @@ class ApiSocket {
             this.config.carrier = snapshot.carrier;
             this.config.runtimeOrigin = snapshot.runtimeOrigin;
             this.config.homeCarrier = getActiveServerHomeCarrier();
+            this.config.certificateEndpoint = getActiveServerCertificateEndpoint() ?? undefined;
         }
         // `carrier` is set by — and only by — a completed transport publication,
         // whether that published a runtime origin or a semantic carrier that has
@@ -590,28 +604,7 @@ class ApiSocket {
             || (hasCapturedServerTarget || awaitsVerifiedHomeCarrier ? null : resolveActiveServerRuntimeOrigin(snapshot))
             || serverUrl;
 
-        if (
-            this.reachabilityUnsubscribe
-            && this.reachabilityServerUrl
-            && (this.reachabilityServerUrl !== serverUrl || this.reachabilityToken !== token)
-        ) {
-            const previousServerUrl = this.reachabilityServerUrl;
-            const previousToken = this.reachabilityToken;
-            this.reachabilityUnsubscribe();
-            this.reachabilityUnsubscribe = null;
-            this.reachabilityServerUrl = null;
-            this.reachabilityToken = null;
-            void stopServerReachabilitySupervisor(previousServerUrl, previousToken);
-        }
-
-        if (!this.reachabilityUnsubscribe) {
-            this.reachabilityServerUrl = serverUrl;
-            this.reachabilityToken = token;
-            this.reachabilityUnsubscribe = subscribeServerReachabilityState(serverUrl, (state) => {
-                this.applyManagedConnectionState(state);
-                this.handleReachabilityStateChange(state);
-            }, token);
-        }
+        this.observeManagedReachability(serverUrl, token, config.certificateEndpoint);
 
         if (!this.runtimeOriginUnsubscribe) {
             this.runtimeOriginUnsubscribe = subscribeActiveServerRuntimeOrigin((nextSnapshot) => {
@@ -622,25 +615,34 @@ class ApiSocket {
                     || canonicalizeServerUrl(this.config.endpoint) !== canonicalizeServerUrl(nextSnapshot.serverUrl)
                 ) return;
                 const nextHomeCarrier = getActiveServerHomeCarrier();
+                const previousCertificate = this.config.certificateEndpoint;
+                const nextCertificate = getActiveServerCertificateEndpoint() ?? undefined;
                 const isPublished = isServerRuntimeTransportPublished(nextSnapshot);
                 const nextRuntimeOrigin = isPublished
                     ? resolveActiveServerRuntimeOrigin(nextSnapshot) || this.config.endpoint : undefined;
                 if (nextRuntimeOrigin !== (this.config.runtimeOrigin || this.config.endpoint)
-                    || nextHomeCarrier !== (this.config.homeCarrier ?? null)) {
+                    || nextHomeCarrier !== (this.config.homeCarrier ?? null)
+                    || nextCertificate !== previousCertificate) {
                     this.accountEncryptionObservation?.disconnected();
                 }
                 this.config.carrier = nextSnapshot.carrier;
                 this.config.homeCarrier = nextHomeCarrier;
                 this.config.runtimeOrigin = nextRuntimeOrigin;
+                this.config.certificateEndpoint = nextCertificate;
+                if (previousCertificate && previousCertificate !== nextCertificate) {
+                    void withdrawServerReachabilityTransport(this.config.endpoint, this.config.token, previousCertificate);
+                }
                 if (!isPublished) {
                     // Unpublication is not authority to select canonical HTTPS.
                     // The existing connection owner will publish its next policy
                     // decision; meanwhile stop readiness and its socket traffic.
-                    void withdrawServerReachabilityTransport(this.config.endpoint, this.config.token);
+                    if (!previousCertificate) void withdrawServerReachabilityTransport(this.config.endpoint, this.config.token);
                     return;
                 }
+                this.observeManagedReachability(serverUrl, this.config.token, nextCertificate);
                 void startServerReachabilitySupervisor({
                     serverUrl: this.config.endpoint,
+                    certificateEndpoint: nextCertificate,
                     token: this.config.token,
                     readToken,
                     runtimeOrigin: nextRuntimeOrigin,
@@ -661,10 +663,40 @@ class ApiSocket {
             token,
             readToken,
             runtimeOrigin,
+            certificateEndpoint: config.certificateEndpoint,
             homeCarrier: 'homeCarrier' in this.config
                 ? this.config.homeCarrier ?? null
                 : getActiveServerHomeCarrier(),
         });
+    }
+
+    private observeManagedReachability(serverUrl: string, token: string, certificateEndpoint?: PreparedHomeCertificateEndpoint): void {
+        if (
+            this.reachabilityUnsubscribe
+            && this.reachabilityServerUrl
+            && (this.reachabilityServerUrl !== serverUrl || this.reachabilityToken !== token
+                || this.reachabilityCertificateEndpoint !== certificateEndpoint)
+        ) {
+            const previousServerUrl = this.reachabilityServerUrl;
+            const previousToken = this.reachabilityToken;
+            const previousCertificate = this.reachabilityCertificateEndpoint;
+            this.reachabilityUnsubscribe();
+            this.reachabilityUnsubscribe = null;
+            this.reachabilityServerUrl = null;
+            this.reachabilityToken = null;
+            this.reachabilityCertificateEndpoint = undefined;
+            void stopServerReachabilitySupervisor(previousServerUrl, previousToken, previousCertificate);
+        }
+
+        if (!this.reachabilityUnsubscribe) {
+            this.reachabilityServerUrl = serverUrl;
+            this.reachabilityToken = token;
+            this.reachabilityCertificateEndpoint = certificateEndpoint;
+            this.reachabilityUnsubscribe = subscribeServerReachabilityState(serverUrl, (state) => {
+                this.applyManagedConnectionState(state);
+                this.handleReachabilityStateChange(state);
+            }, token, certificateEndpoint);
+        }
     }
 
     private rearmRequestConfiguration(): void {
@@ -699,14 +731,16 @@ class ApiSocket {
         if (!options?.preserveHttpRequests) this.requestConfigurationAbortController.abort('socket-disconnected');
         const previousServerUrl = this.reachabilityServerUrl;
         const previousToken = this.reachabilityToken;
+        const previousCertificate = this.reachabilityCertificateEndpoint;
         this.reachabilityUnsubscribe?.();
         this.runtimeOriginUnsubscribe?.();
         this.runtimeOriginUnsubscribe = null;
         this.reachabilityUnsubscribe = null;
         this.reachabilityServerUrl = null;
         this.reachabilityToken = null;
+        this.reachabilityCertificateEndpoint = undefined;
         if (previousServerUrl) {
-            void stopServerReachabilitySupervisor(previousServerUrl, previousToken);
+            void stopServerReachabilitySupervisor(previousServerUrl, previousToken, previousCertificate);
         }
         // Intentional disconnects (app backgrounding, server switch, logout) must not be treated as a "reconnect".
         // Reset these flags so the next successful connect becomes a new baseline (no onReconnected callback).
@@ -1173,10 +1207,11 @@ class ApiSocket {
      * this socket installation and credential: once either is replaced it reports disconnected
      * and refuses to emit, so a captured caller can never be retargeted to another Home.
      */
-    lendScopedSocketClient(target: Readonly<{ serverUrl: string; reachabilityServerUrl?: string; token: string }>): ScopedSocketClient | null {
+    lendScopedSocketClient(target: Readonly<{ serverUrl: string; reachabilityServerUrl?: string; token: string; certificateEndpoint?: PreparedHomeCertificateEndpoint }>): ScopedSocketClient | null {
         return this.lendConnectedAccountSocket(config => {
             const endpointKey = createServerUrlComparableKey(config.endpoint);
             return Boolean(config.token && config.token === target.token && endpointKey
+                && config.certificateEndpoint?.endpoint.leaseId === target.certificateEndpoint?.endpoint.leaseId
                 && endpointKey === createServerUrlComparableKey(target.reachabilityServerUrl ?? target.serverUrl));
         });
     }
@@ -1416,6 +1451,21 @@ class ApiSocket {
         });
     }
 
+    /** An explicit Account reader can share the installed transport when both captures match. */
+    createReadTransportForCapturedAccount(target: PreparedSocketRequestTarget & Readonly<{
+        credentials: AuthCredentials;
+        certificateEndpoint?: PreparedHomeCertificateEndpoint;
+    }>): CapturedServerReadTransport | undefined {
+        const config = this.config;
+        if (!config?.credentials || !this.isPreparedRequestTargetCurrent(target)
+            || (config.runtimeOrigin ?? config.endpoint) !== (target.runtimeOrigin ?? target.endpoint)
+            || config.certificateEndpoint !== target.certificateEndpoint
+            || resolveAuthCredentialsScopeKey({ ...config.credentials, token: config.token }) !== resolveAuthCredentialsScopeKey(target.credentials)) {
+            return undefined;
+        }
+        return this.createReadTransportForPreparedTarget(target);
+    }
+
     /** Pending reads borrow this actual configuration, never a later matching profile. */
     createReadTransportForPreparedTarget(target: PreparedSocketRequestTarget): CapturedServerReadTransport | undefined {
         const config = this.config;
@@ -1426,25 +1476,25 @@ class ApiSocket {
         const controller = this.requestConfigurationAbortController;
         const socket = this;
         const request = this.createRequestForPreparedTarget(target);
+        const { runtimeOrigin, certificateEndpoint } = config;
+        // Recovery can change the token without replacing the configuration. Only the incumbent HTTP request may admit its own recovery.
+        const isCurrent = () => socket.config === config && socket.requestConfigurationAbortController === controller
+            && !controller.signal.aborted && config.token === capturedToken && socket.isPreparedRequestTargetCurrent(target);
+        const canLend = () => isCurrent() && config.runtimeOrigin === runtimeOrigin && config.certificateEndpoint === certificateEndpoint;
         const transport = createCapturedServerReadTransport({
             serverId: target.serverId,
             credentials: { ...config.credentials, token: capturedToken },
-            prepared: { ...target, endpointUrl: target.endpoint, scope: controller, request },
+            prepared: { ...target, runtimeOrigin, certificateEndpoint, endpointUrl: target.endpoint, scope: controller, request },
         });
-        return {
+        return lendHttpConditionalTransportScope<CapturedServerReadTransport>({
             serverId: transport.serverId,
             get key() { return transport.key; },
             scope: controller,
             async read(path, init, options, consumeResponse) {
-                // Recovery may mutate this config's token without replacing its controller.
-                // The incumbent request owns admitting its own recovered response; only later dispatch is refused here.
-                if (socket.config !== config || socket.requestConfigurationAbortController !== controller
-                    || controller.signal.aborted || config.token !== capturedToken || !socket.isPreparedRequestTargetCurrent(target)) {
-                    throw new StaleServerGenerationError();
-                }
+                if (!isCurrent()) throw new StaleServerGenerationError();
                 return await transport.read(path, init, options, consumeResponse);
             },
-        };
+        }, transport, canLend);
     }
 
     private isPreparedRequestTargetCurrent(target: PreparedSocketRequestTarget): boolean {
@@ -1509,6 +1559,7 @@ class ApiSocket {
                 const capturedRuntimeOrigin = config.runtimeOrigin;
                 const capturedCarrier = config.carrier;
                 const capturedHomeCarrier = config.homeCarrier ?? null;
+                const capturedCertificate = config.certificateEndpoint;
                 const requestConfigurationAbortController = this.requestConfigurationAbortController;
                 let recoveredToken: string | null = null;
                 const isPreparedConfigOwned = () => (
@@ -1520,6 +1571,7 @@ class ApiSocket {
                     && this.config.runtimeOrigin === capturedRuntimeOrigin
                     && this.config.carrier === capturedCarrier
                     && (this.config.homeCarrier ?? null) === capturedHomeCarrier
+                    && this.config.certificateEndpoint === capturedCertificate
                     && this.requestConfigurationAbortController === requestConfigurationAbortController
                 );
                 const isPreparedConfigCurrent = () => (
@@ -1553,6 +1605,7 @@ class ApiSocket {
                     && this.config.runtimeOrigin === capturedRuntimeOrigin
                     && this.config.carrier === capturedCarrier
                     && (this.config.homeCarrier ?? null) === capturedHomeCarrier
+                    && this.config.certificateEndpoint === capturedCertificate
                     && this.config.token === recovery.recoveredToken
                     && recovery.isCurrent()
                 );
@@ -1576,6 +1629,7 @@ class ApiSocket {
                     endpointUrl: endpoint,
                     ...(capturedRuntimeOrigin ? { runtimeOrigin: capturedRuntimeOrigin } : {}),
                     ...(capturedHomeCarrier ? { homeCarrier: capturedHomeCarrier } : {}),
+                    ...(capturedCertificate ? { certificateEndpoint: capturedCertificate } : {}),
                     credentials: { ...config.credentials, token: capturedToken },
                     ...(config.credentials ? { readCurrentCredentials: () => config.credentials ?? null } : {}),
                     serverId: capturedServerId,
@@ -1682,7 +1736,7 @@ class ApiSocket {
             const requestKey = canDedupe
                 // Intentionally exclude `snapshot.generation` from the de-dupe key so concurrent callers still share
                 // a single in-flight fetch even if the active server generation changes while bootstrapping.
-                ? `${serverId ?? ''}:${method}:${url}:read:${requestOptions.recoveryRead ?? 'unbounded'}:tk:${getOrCreateTokenCacheKey(credentialsToken)}`
+                ? `${serverId ?? ''}:${method}:${url}:read:${requestOptions.recoveryRead ?? 'unbounded'}:tk:${getOrCreateTokenCacheKey(credentialsToken)}:ct:${config.certificateEndpoint?.endpoint.leaseId ?? ''}`
                 : null;
 
             let result: RequestResult;
@@ -1870,13 +1924,24 @@ class ApiSocket {
                 onStateChange: (socketState) => {
                     if (this.activeConnectionSupervisor !== supervisor || this.config !== config || config.isCurrent?.() === false) return;
                     if (socketState.phase !== 'online' && socketState.lastErrorMessage) {
-                        this.setError(new Error(socketState.lastErrorMessage));
+                        const certificateFailure = config.certificateEndpoint && readHomeClientCertificateFailureCode(socketState.failure?.code);
+                        this.setError(certificateFailure
+                            ? new HomeClientCertificateTransportError(certificateFailure.code)
+                            : new Error(socketState.lastErrorMessage));
                     }
                     if (socketState.phase === 'connecting') {
                         if (!isRetryOfKnownFailure(socketState, this.currentStatus === 'disconnected')) this.updateStatus('connecting');
                     }
                     else if (socketState.phase === 'online') this.updateStatus('connected');
-                    else this.updateStatus(socketState.phase === 'auth_failed' ? 'error' : 'disconnected');
+                    else if (socketState.phase === 'auth_failed') {
+                        this.updateStatus('error');
+                        // The Home refused this sign-in, as it does right after revoking it. An idle page sends no
+                        // request that would tell the connection.
+                        reportServerReachabilityProbeResult(config.endpoint, { status: 'auth_failed', statusCode: 401 },
+                            peekServerReachabilityScope(config.endpoint, config.token, config.certificateEndpoint) ?? undefined,
+                            config.token, config.certificateEndpoint);
+                    }
+                    else this.updateStatus('disconnected');
                 },
             });
             this.activeConnectionSupervisor = supervisor;
@@ -1917,8 +1982,12 @@ class ApiSocket {
             : socketRole.clientType === 'session-scoped'
                 ? `${socketRole.clientType}:${socketRole.sessionId.length}:${socketRole.sessionId}:${socketRole.machineId ?? ''}`
                 : `${socketRole.clientType}:${socketRole.machineId.length}:${socketRole.machineId}`;
-        const key = `${transportEndpoint}|${config.token}|${homeCarrier?.endpointId ?? ''}|${roleKey}`;
-        return { key, socketRole, transportEndpoint, homeCarrier, carrier, token: config.credentials?.token ?? config.token };
+        const certificateEndpoint = carrier === 'iroh' ? undefined : config.certificateEndpoint;
+        const key = JSON.stringify([transportEndpoint, config.token, homeCarrier?.endpointId ?? null,
+            certificateEndpoint?.endpoint.leaseId ?? null, roleKey]);
+        return { key, socketRole, transportEndpoint, homeCarrier, carrier, certificateEndpoint,
+            token: config.credentials?.token ?? config.token };
+
     }
 
     private verifyOnlineAccountSocket(signal?: AbortSignal): boolean {
@@ -1997,18 +2066,21 @@ class ApiSocket {
     }
 
     private createSocketTransport(target: ReturnType<ApiSocket['readSocketTransportTarget']>) {
-        const { transportEndpoint, token, socketRole, carrier, homeCarrier } = target;
+        const { transportEndpoint, token, socketRole, carrier, homeCarrier, certificateEndpoint } = target;
         const config = this.config;
         const credentials = config?.credentials;
         const serverId = config?.serverId;
         return createHappierSocket({
-            endpoint: transportEndpoint,
+            ...resolveSocketIoDial(transportEndpoint, certificateEndpoint),
             connectTimeoutMs: SERVER_PEER_LIVENESS_WINDOW_MS,
             token,
             ...(socketRole.clientType === 'user-scoped' && config && credentials && serverId ? {
                 resolveToken: async () => {
                     if (this.config !== config || !config.credentials || config.isCurrent?.() === false) {
                         throw createNotAuthenticatedError();
+                    }
+                    if (!homeCarrier && !certificateEndpoint) {
+                        await recheckPlainHttpHomeForDial({ serverUrl: config.endpoint, runtimeOrigin: transportEndpoint, token: config.token });
                     }
                     const { refreshStoredCredentialsForServer, tokenExpiresSoon } = await import('@/auth/storage/refreshStoredCredentials');
                     if (this.config !== config || !config.credentials || config.isCurrent?.() === false) {
@@ -2021,6 +2093,7 @@ class ApiSocket {
                         serverId,
                         credentials: held,
                         runtimeOrigin: transportEndpoint,
+                        ...(certificateEndpoint ? { certificateEndpoint } : {}),
                         ...(homeCarrier ? { homeCarrier } : {}),
                     });
                     if (!current || config.isCurrent?.() === false
@@ -2053,6 +2126,7 @@ class ApiSocket {
     ): boolean {
         return this.socket === socket && this.config === config && config.credentials !== null && config.isCurrent?.() !== false
             && this.socketTransportKey === target.key
+            && this.config.certificateEndpoint === target.certificateEndpoint
             && (config.runtimeOrigin || config.endpoint) === target.transportEndpoint
             && ('homeCarrier' in config
                 ? config.homeCarrier ?? null
@@ -2066,19 +2140,20 @@ class ApiSocket {
         isCurrent: () => boolean,
         staged?: true,
     ) {
-        const { homeCarrier, transportEndpoint } = target;
+        const { homeCarrier, transportEndpoint, certificateEndpoint } = target;
         return createSocketAccountEncryptionObservation({
             credentials,
             serverId: config.serverId,
             endpointUrl: config.endpoint,
             runtimeOrigin: transportEndpoint,
-            homeCarrierEndpointId: homeCarrier?.endpointId ?? null,
+            homeCarrierEndpointId: homeCarrier?.endpointId ?? certificateEndpoint?.endpoint.leaseId ?? null,
             request: createServerFetchAtEndpoint({ endpointUrl: config.endpoint,
                 credentials, serverId: config.serverId, runtimeOrigin: config.runtimeOrigin,
                 readCurrentCredentials: () => this.config === config ? config.credentials ?? null : null,
                 isCurrent, recoverStoredCredentials: true,
                 onRecoveredCredentials: (recovered, issuedToken) => this.acceptRecoveredAppCredentials(config, recovered, issuedToken),
                 ...(homeCarrier ? { homeCarrier } : {}),
+                ...(certificateEndpoint ? { certificateEndpoint } : {}),
             }),
             isCurrent,
             staged,
@@ -2150,6 +2225,12 @@ class ApiSocket {
                 if (accountScoped) reconnectUiActionAutomationsV1({ serverId: consumptionServerId,
                     accountId: parseToken(transportConfig.token) });
                 this.reconnectedListeners.forEach((listener) => this.observeSubscriberResult(listener()));
+            } else if (accountScoped) {
+                // A baseline connect (cold open, or a Retry that re-initialized the socket) has nothing to
+                // catch up, but a read that failed before it has no other retry. It must not reuse the
+                // features answer that failed while the Home was unreachable.
+                expireFailedServerFeaturesSnapshotForConnect({ serverId: consumptionServerId });
+                publishHomeAccountChange(consumptionServerId, undefined, { source: 'connected', changesCatchUp: true, firstConnect: true });
             }
             this.hasConnectedOnce = true;
             this.pendingReconnectNotification = false;
@@ -2452,6 +2533,13 @@ class ApiSocket {
             projected = this.captureProjectedMachineContent(machineId);
         }
         const { usePlaintextParams, machineEncryption, isMachineCurrent } = projected;
+        if (handler && usePlaintextParams) {
+            // The Machine projection selects the codec. The authenticated Account transport admits Plain replies.
+            const accountMode = await this.accountEncryptionObservation?.binding.read(context?.signal).catch(() => null);
+            if (accountMode?.mode !== 'plain') {
+                return { error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+            }
+        }
         if (!usePlaintextParams && !machineEncryption) {
             // Cannot speak the machine-scoped e2ee envelope — fail closed. The daemon cannot decrypt
             // this non-encrypted body and treats it as an unavailable UI.

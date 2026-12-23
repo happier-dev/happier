@@ -1,10 +1,16 @@
 export { projectArtifactFolderTreeV1 } from '../resources.js';
 export { hasResourceAccessLevelV1 } from './artifacts.js';
+export { readIconifyJsonV1 } from './iconifyJson.js';
 export { openZipEntriesV1, writeZipEntriesV1 } from './zipEntries.js';
+export { readTarGzipEntriesV1 } from './tarEntries.js';
+export type { TarEntryV1 } from './tarEntries.js';
 export {
     ANALYTICS_VIEW_ACTION_IDS,
+    ANALYTICS_VIEW_DOCUMENT_ID,
     ANALYTICS_VIEW_ARTIFACT_KIND_V1,
     ANALYTICS_VIEWS_PLUGIN_ID,
+    ARTIFACT_LIST_PAGE_MAX_ITEMS_V1,
+    ASSET_PACK_ARTIFACT_KIND_V1,
     ArtifactAccessActionOutputSchemasV1,
     ArtifactActionInputSchemasV1,
     ArtifactActionOutputSchemasV1,
@@ -26,7 +32,11 @@ export {
     readDesignPreviewPhotoDeliveryV1,
     DESIGN_SYSTEM_ARTIFACT_KIND_V1,
     DESIGN_WORK_ARTIFACT_KIND_V1,
+    decodeRegistryAssetPackBodyV1,
     PublicShareReviewOwnerOpenedCommentsV1Schema,
+    RegistryAssetItemTypeV1Schema,
+    RegistryAssetMediaTypeV1Schema,
+    RegistryAssetPackPayloadV1Schema,
     StoredContentPublicSharesListResponseV1Schema,
 } from './artifacts.js';
 export type {
@@ -35,10 +45,12 @@ export type {
     CanvasEditOperationV1,
     CanvasNodeRefV1,
     CloudDesignPreviewDestinationV1,
+    RegistryAssetItemTypeV1,
+    RegistryAssetPackPayloadV1,
 } from './artifacts.js';
 export {
     DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1,
-    classifyStoreCopyReadFailureV1,
+    classifyStoreCopyReadFailureV1, storeCopyUpdateUpstreamV1,
     evaluateStoreCopyUpdateV1,
     RegistryCopyLineageV1Schema,
     RegistryItemPointerV1Schema,

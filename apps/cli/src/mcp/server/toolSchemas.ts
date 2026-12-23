@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from 'zod';
 import { createPluginJsonSchemaZodObjectAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { zodSchemaToJsonSchemaObject, type JsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { projectActionOutputJsonSchema } from '@happier-dev/protocol/actions/actionCatalog';
@@ -9,6 +9,9 @@ import type { HappierBuiltInToolDefinition } from '@/agent/tools/happierTools/ty
 import { bindContextualActionToolInput, projectSessionBoundActionToolInputSchema } from '@/agent/tools/happierTools/actionToolContext';
 import { projectMcpToolInputJsonSchema, rewriteMcpJsonSchemaReferences } from './projectMcpToolInputJsonSchema';
 import { compactToolJsonSchema } from './compactToolJsonSchema';
+
+// The SDK boundary preserves object-shaped structured results.
+export const HappierMcpStructuredContentSchema = z.record(z.string(), z.unknown());
 
 let cachedApprovalRequestCreatedResultJsonSchema: JsonSchemaObject | undefined;
 function getApprovalRequestCreatedResultJsonSchema(): JsonSchemaObject {
@@ -28,8 +31,8 @@ function getOperationAcceptedResultJsonSchema(): JsonSchemaObject {
 
 // Input presentation depends on the schema and supplied field names, never
 // Session values. Keep static schema conversion out of subsequent Session starts.
-const inputSchemas = new WeakMap<object, Map<string, z.ZodMiniType>>();
-const outputSchemas = new WeakMap<object, z.ZodMiniType | null>();
+const inputSchemas = new WeakMap<object, Map<string, z.ZodType>>();
+const outputSchemas = new WeakMap<object, z.ZodType | null>();
 
 export function toMcpToolInputSchema(params: Readonly<{
     actionId: string | null | undefined;
@@ -39,7 +42,7 @@ export function toMcpToolInputSchema(params: Readonly<{
     sessionRootPath?: string | null;
     sessionWorkspace?: WorkspaceAddressV1 | null;
     contextualDefaults: HappierBuiltInToolDefinition['contextualDefaults'];
-}>): z.ZodMiniType {
+}>): z.ZodType {
     const context = {
         defaultSessionId: params.sessionId,
         defaultSessionMachineId: params.sessionMachineId,
@@ -66,16 +69,16 @@ export function toMcpToolInputSchema(params: Readonly<{
         : params.inputSchema;
     const result = toMcpToolObjectSchema(contextualInputSchema, 'inputSchema');
     if (params.inputSchema && typeof params.inputSchema === 'object') {
-        const entries = cache ?? new Map<string, z.ZodMiniType>();
+        const entries = cache ?? new Map<string, z.ZodType>();
         entries.set(key, result);
         inputSchemas.set(params.inputSchema, entries);
     }
     return result;
 }
 
-export function toMcpToolObjectSchema(schema: unknown, field: 'inputSchema'): z.ZodMiniType;
-export function toMcpToolObjectSchema(schema: unknown, field: 'outputSchema'): z.ZodMiniType | undefined;
-export function toMcpToolObjectSchema(schema: unknown, field: 'inputSchema' | 'outputSchema'): z.ZodMiniType | undefined {
+export function toMcpToolObjectSchema(schema: unknown, field: 'inputSchema'): z.ZodType;
+export function toMcpToolObjectSchema(schema: unknown, field: 'outputSchema'): z.ZodType | undefined;
+export function toMcpToolObjectSchema(schema: unknown, field: 'inputSchema' | 'outputSchema'): z.ZodType | undefined {
     if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
         throw new Error(`Plugin tool ${field} must be a JSON Schema object`);
     }
@@ -120,10 +123,10 @@ export function toMcpToolObjectSchema(schema: unknown, field: 'inputSchema' | 'o
     // Validate externally declared plugin schemas at admission. For host-owned
     // parsers, names and direct calls do not consume the discovery document.
     let jsonSchema = declaredZodSchema ? undefined : projectInput();
-    // MCP SDK 1.25 recognizes an object definition before projecting discovery.
+    // The SDK projects the same object-shaped discovery schema through Standard Schema.
     // Parsing remains pass-through, including omitted/non-object arguments:
     // canonical Action dispatch owns validation and typed field repair.
-    const adapter: z.ZodMiniType = z.looseObject({});
+    const adapter: z.ZodType = z.looseObject({});
     adapter._zod.run = z.unknown()._zod.run;
     adapter._zod.processJSONSchema = (_ctx, json) => {
         jsonSchema ??= projectInput();

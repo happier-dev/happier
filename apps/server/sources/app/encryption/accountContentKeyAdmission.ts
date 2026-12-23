@@ -1,6 +1,8 @@
 import { completeAccountContentRootUpgradeInTx } from "./completeAccountContentRootUpgrade";
+import { accountPqUnenrolledFields, isAccountPqUnenrolledRow } from "./accountPqUnenrolled";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
-import { timingSafeEqual } from "node:crypto";
+import { publishRetainedWorkflowRunReadinessWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Prisma } from "@prisma/client";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -12,7 +14,7 @@ import {
     ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1,
 } from '@happier-dev/protocol/crypto/accountContentKeyBindingFormatV1';
 import { verifyAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
-import { type ContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { computeContentPublicKeyFingerprint, type ContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
 import {
     AccountPqEnrollmentBindingV1Schema,
@@ -38,7 +40,7 @@ import type { MachineInstallationRecipientV1 } from '@happier-dev/protocol/machi
 import { encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 
-import { isTrulyKeylessPlainAccountRow, resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
+import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import type { Tx } from "@/storage/inTx";
 import { LRUTtlMap } from "@/utils/collections/lru";
 import { publishAccountEncryptionCurrentnessAfterTx } from './accountEncryptionCurrentness';
@@ -249,10 +251,7 @@ function verifyStoredAccountContentKeyBinding(account: Readonly<{
 }
 
 const accountPqEnrollmentSelect = {
-    publicKey: true, status: true, encryptionMode: true,
-    pqSigningPublicKey: true, xWingContentPublicKey: true,
-    pqEnrollmentIncumbentSignature: true, pqEnrollmentPossessionSignature: true,
-    pqEnrollmentPredecessorInstallations: true, pqRecoveryRotationProofV1: true,
+    publicKey: true, status: true, encryptionMode: true, ...accountPqUnenrolledFields,
 } as const;
 
 type AccountPqEnrollmentRow = Prisma.AccountGetPayload<{ select: typeof accountPqEnrollmentSelect }>;
@@ -264,6 +263,29 @@ function accountPqEnrollmentHistoryFilter(): Prisma.AccountWhereInput[] {
         { pqRecoveryHistoryCapsule: null },
         { pqRecoveryRotationProofV1: { not: getActivePrismaRuntime().AnyNull } },
     ];
+}
+
+// Same budget and rule as `verifiedBindingsV1`: verification is a pure function of
+// the exact proof and the admitted Home/Account/locator, so only positive results
+// are kept, keyed by a digest of both. A cold E2EE recipient costs about 10 ms of
+// synchronous Ed25519 + ML-DSA-65 work; uncached, a Team write repeated it for every
+// recipient while holding the Team lock. Each entry keeps the proof (~9 KB).
+const verifiedPqCurrentBindings = new LRUTtlMap<string, AccountPqCurrentBindingProof>({
+    maxSize: VERIFIED_CONTENT_KEY_BINDINGS_V1_MAX_ENTRIES,
+});
+
+async function verifyAccountPqCurrentBindingOnce(
+    input: AccountPqCurrentBindingProof,
+    expected: Parameters<typeof verifyAccountPqCurrentBinding>[1],
+): Promise<AccountPqCurrentBindingProof | null> {
+    const key = createHash('sha256')
+        .update(JSON.stringify([expected.homeId, expected.accountId, expected.ed25519Pk, input]))
+        .digest('latin1');
+    const cached = verifiedPqCurrentBindings.get(key);
+    if (cached) return cached;
+    const proof = await verifyAccountPqCurrentBinding(input, expected);
+    if (proof) verifiedPqCurrentBindings.set(key, proof);
+    return proof;
 }
 
 async function readAccountPqEnrollmentStateInTx(tx: Tx, accountId: string) {
@@ -291,11 +313,10 @@ async function readAccountPqEnrollmentState({ account, homeId, accountId }: Read
         const { binding, possessionSignature } = stored.data;
         if (binding.mlDsa65Pk !== encodeBase64(pqSigningPublicKey, 'base64url')
             || binding.xWingDraft11Pk !== encodeBase64(xWingContentPublicKey, 'base64url')) return null;
-        const proof = await verifyAccountPqCurrentBinding({ binding, possessionSignature }, expected);
+        const proof = await verifyAccountPqCurrentBindingOnce({ binding, possessionSignature }, expected);
         return proof ? { status: "rotated" as const, expected, proof, mode: account.encryptionMode } : null;
     }
-    if (pqSigningPublicKey === null && xWingContentPublicKey === null && pqEnrollmentIncumbentSignature === null
-        && pqEnrollmentPossessionSignature === null && pqEnrollmentPredecessorInstallations === null) {
+    if (isAccountPqUnenrolledRow(account)) {
         return { status: "unenrolled" as const, expected, mode: account.encryptionMode };
     }
     if (!pqSigningPublicKey || !xWingContentPublicKey) return null;
@@ -322,6 +343,28 @@ export async function readAdmittedAccountPqEnrollmentInTx(tx: Tx, accountId: str
     return state?.status === "enrolled" && state.mode === "e2ee" ? state.enrollment : null;
 }
 
+/** Raw pin continuity from a verified classical binding to the same Account's initial hybrid recipient. */
+export async function readInitialMachineRecipientPinContinuityInTx(tx: Tx, accountId: string): Promise<Readonly<{
+    classical: string;
+    hybrid: string;
+}> | null> {
+    const account = await tx.account.findUnique({
+        where: { id: accountId, OR: accountPqEnrollmentHistoryFilter() },
+        select: { ...accountPqEnrollmentSelect, contentPublicKey: true, contentPublicKeySig: true },
+    });
+    const homeId = await readCurrentServerIdentityId(process.env, tx);
+    const state = await readAccountPqEnrollmentState({ account, homeId, accountId });
+    if (!account || state?.status !== "enrolled" || state.mode !== "e2ee") return null;
+    const classicalBinding = verifyStoredAccountContentKeyBinding(account);
+    if (!classicalBinding) return null;
+    const proof = await readAccountPqBindingProof(state);
+    if (!proof || proof.binding.v !== 1) return null;
+    return {
+        classical: classicalBinding.contentPublicKeyFingerprint,
+        hybrid: computeContentPublicKeyFingerprint(decodeBase64(proof.binding.xWingDraft11Pk, 'base64url')),
+    };
+}
+
 /** Return only the exact persisted, signed binding for current recipient and rotation admission. */
 export async function readCurrentAccountPqBindingInTx(tx: Tx, accountId: string): Promise<Readonly<{
     binding: AccountPqCurrentBindingProof['binding'];
@@ -334,7 +377,7 @@ export async function readCurrentAccountPqBindingInTx(tx: Tx, accountId: string)
 
 async function readAccountPqBindingProof(state: Awaited<ReturnType<typeof readAccountPqEnrollmentState>>) {
     if (!state || state.status === "unenrolled" || state.status === "incomplete_initial") return null;
-    return state.status === "rotated" ? state.proof : verifyAccountPqCurrentBinding(state.enrollment, state.expected);
+    return state.status === "rotated" ? state.proof : verifyAccountPqCurrentBindingOnce(state.enrollment, state.expected);
 }
 
 /** The caller supplies only Account IDs it has already admitted to the resource audience. */
@@ -354,6 +397,11 @@ export type AccountResourceRecipientRefusal = Extract<AccountRecipientEnvelopeRe
 export type AccountResourceRecipientAdmission =
     | Readonly<{ status: "available"; value: CurrentAccountResourceRecipient }>
     | AccountResourceRecipientRefusal;
+
+export function projectResourceBirthRecipientState(admission: AccountResourceRecipientAdmission | undefined) {
+    if (admission?.status === "available") return "current" as const;
+    return admission?.reason === "encryption_setup_required" ? "predecessor" as const : "unavailable" as const;
+}
 
 export async function readCurrentAccountResourceRecipientsInTx(
     tx: Tx, accountIds: readonly string[],
@@ -515,13 +563,17 @@ export async function admitFirstAccountPqEnrollmentForModeConversionInTx(tx: Tx,
         pqRecoveryHistoryCapsule: true, accountScopedWriteV2At: true,
     } });
     const homeId = await readCurrentServerIdentityId(process.env, tx);
-    if (!account || !homeId || !isTrulyKeylessPlainAccountRow(account)
+    const mode = account ? resolveEffectiveAccountEncryptionModeFromAccountRow(account) : null;
+    if (!account || !homeId || mode?.status !== "ready" || mode.mode !== "plain"
         || account.pqRecoveryHistoryCapsule !== null || account.accountScopedWriteV2At !== null) return null;
     const state = await readAccountPqEnrollmentState({
         account: { ...account, publicKey: verifiedAccountPublicKeyHex }, homeId, accountId,
     });
-    // A truly keyless Plain Account has no E2EE predecessor installation cohort.
-    if (state?.status !== 'unenrolled' || candidate.binding.predecessorInstallations.length !== 0) return null;
+    if (state?.status !== 'unenrolled') return null;
+    // The first enrollment of a Plain Account admits no predecessor reader: that needs the full enrollment path.
+    const { readMachinePredecessorInstallationsInTx } = await import('@/app/machines/machinePredecessorInstallations');
+    if (candidate.binding.predecessorInstallations.length !== 0
+        || (await readMachinePredecessorInstallationsInTx(tx, accountId)).length !== 0) return null;
     const enrollment = await verifyAccountPqEnrollmentV1(candidate, state.expected);
     if (!enrollment) return null;
     await writeAccountPqEnrollmentInTx(tx, accountId, enrollment);
@@ -548,9 +600,11 @@ export async function admitAccountPqEnrollmentInTx(
     const { expected } = state;
     const admitted = state.status === "enrolled" ? await verifyAccountPqEnrollmentV1(state.enrollment, expected) : null;
     if (state.mode === "plain") {
-        return request.operation === "prepare_pq_enrollment" && admitted
-            ? { status: "enrolled", enrollment: admitted }
-            : { status: "conflict" };
+        // A Plain Account never enrolls on its own: its first enrollment is part of the E2EE conversion that
+        // admits it. Prepare still reports the facts that conversion will pin for an unenrolled Account.
+        if (request.operation !== "prepare_pq_enrollment") return { status: "conflict" };
+        if (admitted) return { status: "enrolled", enrollment: admitted };
+        if (state.status !== "unenrolled") return { status: "conflict" };
     }
     if (admitted) {
         if (request.operation === "enroll_pq") {
@@ -585,9 +639,10 @@ export async function admitAccountPqEnrollmentInTx(
     }, expected);
     if (!enrollment) return { status: "conflict" };
     await writeAccountPqEnrollmentInTx(tx, accountId, enrollment);
-    await markAccountChanged(tx, { accountId, kind: "account", entityId: "self", hint: { pqEnrollmentAvailable: true } });
+    const cursor = await markAccountChanged(tx, { accountId, kind: "account", entityId: "self", hint: { pqEnrollmentAvailable: true } });
     const completed = await completeAccountContentRootUpgradeInTx(tx, accountId, enrollment);
     if (!completed) await publishAccountEncryptionCurrentnessAfterTx(tx, accountId);
+    await publishRetainedWorkflowRunReadinessWakesInTx(tx, { accountId, cursor });
     return { status: "enrolled", enrollment };
 }
 

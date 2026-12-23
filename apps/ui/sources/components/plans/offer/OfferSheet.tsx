@@ -22,6 +22,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { SUPPORTER_PASS_STYLE_IDS } from '@/sync/domains/settings/registry/local/supporterPassStyleSetting';
 import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
+import { settleFirstSupporterRing, type FirstSupporterRingSettlement } from '@/sync/domains/purchases/settleFirstSupporterRing';
 import type { Package } from '@/sync/domains/purchases/types';
 import { shouldEnableSupporterRingForPurchase } from '@/sync/domains/plans/supporterPerks';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -128,7 +129,13 @@ export function OfferSheet(props: OfferSheetProps) {
     const nextNumber = useAccountPlanValue(selectNextSupporterNumber);
     const joined = supporter?.active === true && supporter.number !== null;
     const enableRingByDefault = useAccountPlanValue(selectFirstRing);
-    const [confirmedFirstSupport, setConfirmedFirstSupport] = React.useState<Readonly<{ enableRingByDefault: boolean }> | null>(null);
+    const [confirmedFirstSupport, setConfirmedFirstSupport] = React.useState<Readonly<{
+        ringSettlement?: FirstSupporterRingSettlement;
+        returning?: boolean;
+    }> | null>(null);
+    const confirmFirstSupport = React.useCallback((account: ServerAccountScopeLifetime, enableRing: boolean) => {
+        setConfirmedFirstSupport({ ringSettlement: settleFirstSupporterRing(actions, account, enableRing) });
+    }, [actions]);
     const pendingCheckout = React.useRef<{
         checkoutId?: string;
         acceptsSupporterCode: boolean;
@@ -141,6 +148,10 @@ export function OfferSheet(props: OfferSheetProps) {
     React.useEffect(() => {
         if (scope?.isCurrent() && confirmedFirstSupport && joined) setStep('thanks');
     }, [confirmedFirstSupport, joined, scope]);
+
+    // Paid and confirmed, with only the pass number still to arrive: nothing is left to finish in a
+    // browser, and going back to the amounts would invite a second purchase.
+    const paidAwaitingNumber = step === 'pending' && confirmedFirstSupport !== null;
 
     const amountMinor = resolveAmountMinor(choice);
     const belowMinimum = amountMinor !== null && amountMinor < offer.minimumMinor;
@@ -173,6 +184,12 @@ export function OfferSheet(props: OfferSheetProps) {
                 return;
             }
             const opened = BillingCheckoutOpenResultV1Schema.parse(result.result);
+            // Someone who already holds a number and buys again in the store is paid and confirmed:
+            // thanked again at once, with the ring left as they set it.
+            if (joinedAtStart && opened.storePurchaseCompleted) {
+                setConfirmedFirstSupport({ returning: true });
+                return;
+            }
             if (joinedAtStart && opened.checkoutId === undefined) {
                 onClose();
                 return;
@@ -184,14 +201,14 @@ export function OfferSheet(props: OfferSheetProps) {
                 enableRingByDefault,
                 scope,
             };
-            if (opened.storePurchaseCompleted) setConfirmedFirstSupport({ enableRingByDefault });
+            if (opened.storePurchaseCompleted) confirmFirstSupport(scope, enableRingByDefault);
             setStep('pending');
         } catch {
             setError(t('planSurface.checkoutOpenFailed'));
         } finally {
             setBusy(false);
         }
-    }, [actions, amountMinor, belowMinimum, checkoutAvailable, enableRingByDefault, hosted, interval, joined, onClose, scope]);
+    }, [actions, amountMinor, belowMinimum, checkoutAvailable, confirmFirstSupport, enableRingByDefault, hosted, interval, joined, onClose, scope]);
 
     const checkAgain = React.useCallback(async () => {
         if (step !== 'pending' || busy || !scope?.isCurrent()) return;
@@ -203,7 +220,7 @@ export function OfferSheet(props: OfferSheetProps) {
             if (checkout && result.status === 'settled') {
                 pendingCheckout.current = null;
                 if (checkout.joinedAtStart) setStep('choose');
-                else setConfirmedFirstSupport({ enableRingByDefault: checkout.enableRingByDefault });
+                else confirmFirstSupport(checkout.scope, checkout.enableRingByDefault);
             } else if (result.status === 'refused') {
                 pendingCheckout.current = null;
                 setStep('choose');
@@ -214,7 +231,7 @@ export function OfferSheet(props: OfferSheetProps) {
         } finally {
             setBusy(false);
         }
-    }, [actions, busy, scope, step]);
+    }, [actions, busy, confirmFirstSupport, scope, step]);
 
     const applyCode = React.useCallback(async () => {
         if (!scope?.isCurrent()) return;
@@ -226,12 +243,13 @@ export function OfferSheet(props: OfferSheetProps) {
                 surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId,
             });
             if (!scope.isCurrent()) return;
-            if (result.ok) setConfirmedFirstSupport(joinedAtStart ? null : { enableRingByDefault });
-            else setError(supporterCodeApplyError(result.errorCode));
+            if (result.ok) {
+                if (!joinedAtStart) confirmFirstSupport(scope, enableRingByDefault);
+            } else setError(supporterCodeApplyError(result.errorCode));
         } finally {
             setBusy(false);
         }
-    }, [actions, code, enableRingByDefault, joined, scope]);
+    }, [actions, code, confirmFirstSupport, enableRingByDefault, joined, scope]);
 
     const passStyles = SUPPORTER_PASS_STYLE_IDS.length;
     const perks = [
@@ -266,8 +284,9 @@ export function OfferSheet(props: OfferSheetProps) {
             kind: 'card',
             header: 'question',
             screenKey: step,
-            title: t('planSurface.sheetTitle'),
-            subtitle: step === 'pending' ? t('planSurface.pendingLine') : t('planSurface.sheetLeadShort'),
+            title: paidAwaitingNumber ? t('planSurface.thanksTitle') : t('planSurface.sheetTitle'),
+            subtitle: paidAwaitingNumber ? t('planSurface.paidPendingLine')
+                : step === 'pending' ? t('planSurface.pendingLine') : t('planSurface.sheetLeadShort'),
             testID: 'supporter-offer-sheet',
             scrollHost: 'bounded',
             phonePresentation: 'sheet',
@@ -277,9 +296,11 @@ export function OfferSheet(props: OfferSheetProps) {
             footer: (
                 <View style={phoneSheet && (hosted || step === 'pending') ? styles.phoneFooter : undefined}>
                     <ModalCardFooterActions
-                        {...(phoneSheet ? {} : { lead: purchaseNote(billingNote) })}
+                        lead={purchaseNote(billingNote, phoneSheet)}
                     >
-                        {step === 'pending' ? (
+                        {paidAwaitingNumber ? (
+                            <RoundButton title={t('planSurface.done')} size="small" display="inverted" onPress={onClose} testID="supporter-pending-done" />
+                        ) : step === 'pending' ? (
                             <RoundButton title={t('planSurface.cancel')} size="small" display="inverted" onPress={() => {
                                 pendingCheckout.current = null;
                                 setConfirmedFirstSupport(null);
@@ -303,13 +324,14 @@ export function OfferSheet(props: OfferSheetProps) {
                 </View>
             ),
         });
-    }, [billingNote, busy, checkAgain, disabledReason, hosted, pass, pay, payTitle, phoneSheet, rail, setChrome, step]);
+    }, [billingNote, busy, checkAgain, disabledReason, hosted, onClose, paidAwaitingNumber, pass, pay, payTitle, phoneSheet, rail, setChrome, step]);
 
     if (step === 'thanks' && scope && confirmedFirstSupport) {
         return (
             <SupporterThanksForAccount
                 scope={scope}
-                enableRingByDefault={confirmedFirstSupport.enableRingByDefault}
+                ringSettlement={confirmedFirstSupport.ringSettlement}
+                returning={confirmedFirstSupport.returning}
                 editionLabel={t('planSurface.passSupporterEdition')}
                 profileName={profileName ?? null}
                 onClose={onClose}
@@ -332,7 +354,7 @@ export function OfferSheet(props: OfferSheetProps) {
     );
 
     if (step === 'pending') {
-        return <View style={[styles.body, { paddingHorizontal: gutter }]} testID="supporter-pending">{pack}{error ? <Text style={styles.error} testID="supporter-offer-error" accessibilityRole="alert" accessibilityLiveRegion="polite">{error}</Text> : null}{phoneSheet ? purchaseNote(billingNote) : null}</View>;
+        return <View style={[styles.body, { paddingHorizontal: gutter }]} testID="supporter-pending">{pack}{error ? <Text style={styles.error} testID="supporter-offer-error" accessibilityRole="alert" accessibilityLiveRegion="polite">{error}</Text> : null}</View>;
     }
 
     return (
@@ -409,18 +431,17 @@ export function OfferSheet(props: OfferSheetProps) {
                     )
                 ) : null}
                 {error ? <Text style={styles.error} testID="supporter-offer-error" accessibilityRole="alert" accessibilityLiveRegion="polite">{error}</Text> : null}
-                {phoneSheet ? purchaseNote(billingNote) : null}
             </View>
         </View>
     );
 }
 
-/** How the purchase bills (when it renews or is one payment) and the legal links: on every way to pay. */
-function purchaseNote(billingNote: string | null) {
+/** How the purchase bills (when it renews or is one payment) and the legal links: by the button, on every way to pay. */
+function purchaseNote(billingNote: string | null, centered: boolean) {
     return (
         <View style={styles.footerNote} testID="supporter-purchase-note">
-            {billingNote ? <Text variant="meta" style={styles.secondary}>{billingNote}</Text> : null}
-            <PurchaseLegalFinePrint />
+            {billingNote ? <Text variant="meta" style={[styles.secondary, centered ? styles.centered : null]}>{billingNote}</Text> : null}
+            <PurchaseLegalFinePrint align={centered ? 'center' : 'start'} />
         </View>
     );
 }
@@ -451,6 +472,9 @@ const styles = StyleSheet.create((theme) => ({
         justifyContent: 'center',
         columnGap: theme.space.s8,
         rowGap: theme.space.s4,
+    },
+    centered: {
+        textAlign: 'center',
     },
     footerNote: {
         gap: theme.space.s2,

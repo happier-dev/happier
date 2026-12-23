@@ -1,3 +1,4 @@
+import { isWorkflowAdmissionReviewInvocationV1, WorkflowPrAdmissionReviewFactsV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -36,8 +37,8 @@ export type { WorkflowInvocationReviewBuffers } from '@/sync/store/domains/workf
 export function WorkflowInvocationReview(props: Readonly<{
     run: WorkflowRunSummaryV1;
     callerAccess: WorkflowRunGetResultV1['callerAccess'];
-    acceptedContext: WorkflowRunAcceptedContextV1;
-    definition: WorkflowDefinitionV1;
+    acceptedContext?: WorkflowRunAcceptedContextV1;
+    definition?: WorkflowDefinitionV1;
     invocation: WorkflowRunInvocationIndexV1;
     progress: WorkflowProgressEnvelopeV1;
     contentRevision: string;
@@ -71,13 +72,27 @@ export function WorkflowInvocationReview(props: Readonly<{
     const workflowRunDetailActions = React.useMemo(() => createWorkflowRunDetailActions({ accountLifetime }), [accountLifetime]);
     const waitIdentity = React.useMemo(() => {
         if (progress.blockKind !== 'wait') return undefined;
+        if (isWorkflowAdmissionReviewInvocationV1(invocation)) {
+            const facts = WorkflowPrAdmissionReviewFactsV1Schema.safeParse(progress.input);
+            if (!facts.success) return undefined;
+            const { repository, number, author, headSha } = facts.data;
+            return { ...props.waitPresentation,
+                allowWithdraw: false,
+                title: t('workflows.review.prAdmissionTitle'),
+                prompt: '',
+                waitingLabel: `${repository} #${number} · ${author ?? t('workflows.review.prAdmissionUnknownAuthor')} · ${headSha}`,
+                primaryLabel: t('workflows.review.prAdmissionApprove'),
+                consequence: t('workflows.review.prAdmissionConsequence'),
+            };
+        }
+        if (!props.definition || !props.acceptedContext) return undefined;
         const block = resolveWorkflowInvocationBlock({ definition: props.definition,
             frozenChildren: props.acceptedContext.frozenChildren, invocationPath: progress.invocationPath });
         return block?.kind === 'wait' ? { title: props.stepTitle === undefined ? workflowBlockReferenceLabel(block) : undefined,
             subtitle: props.stepTitle === undefined ? props.stepSubtitle : undefined, prompt: block.document.text,
             ...props.waitPresentation } : undefined;
-    }, [props.definition, props.acceptedContext.frozenChildren, props.stepSubtitle, props.stepTitle,
-        props.waitPresentation, progress.blockKind, progress.invocationPath]);
+    }, [props.definition, props.acceptedContext, props.stepSubtitle, props.stepTitle,
+        props.waitPresentation, invocation, progress.blockKind, progress.input, progress.invocationPath]);
     const mounted = useMountedRef();
     const [draft, setDraft] = React.useState(() => buffers.drafts.get(invocation.id));
     const [reading, setReading] = React.useState<WorkflowReviewReading>(() => buffers.readings.get(invocation.id)
@@ -257,6 +272,7 @@ export function WorkflowInvocationReview(props: Readonly<{
         props.onSettled(result.run, choice.mode === 'generate' ? undefined : invocation.id);
     });
     const editPlan = async (value: JsonValue, revision: string) => perform(async (current) => {
+        if (!props.acceptedContext) return;
         const seed = buildWorkflowPlanReviewSeed({ value, proposal, run: props.run, acceptedContext: props.acceptedContext });
         if (invocation.lifecycle !== 'completed') {
             const result = await workflowRunDetailActions.completeReview({ runId: props.run.id, invocation: { recordId: invocation.id },
@@ -267,7 +283,7 @@ export function WorkflowInvocationReview(props: Readonly<{
         if (current()) props.onOpenDraft(seed);
     });
     const runPlan = async (value: JsonValue, revision: string) => {
-        if (!proposal || busy.current || !props.callerAccess.canEdit || !props.active || !props.confirmed || !props.current()) return;
+        if (!props.acceptedContext || !proposal || busy.current || !props.callerAccess.canEdit || !props.active || !props.confirmed || !props.current()) return;
         props.onOpenDraft({ ...buildWorkflowPlanReviewSeed({ value, proposal, run: props.run, acceptedContext: props.acceptedContext }),
             planReview: { invocationId: invocation.id, expectedContentRevision: revision, value,
                 ...(earlierPlanRunId ? { runId: deriveWorkflowPlanRunId(props.run.id, invocation.id, proposal) } : {}),

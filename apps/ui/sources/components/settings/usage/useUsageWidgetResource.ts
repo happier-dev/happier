@@ -30,7 +30,8 @@ export function useUsageWidgetResourceSubscription(entry: UsageQueryResourceEntr
 export type UsageWidgetBodyModel = Readonly<{
     requestedQuery: UsageWidgetQueryIdentity | null; shownQuery: UsageWidgetQueryIdentity | null;
     slice: UsageQueryResultSlice | null; pending: boolean; error: PluginUiResourceSnapshot['error'] | null;
-    freshness: PluginUiResourceSnapshot['freshness']; updatingPreviousPeriod: boolean;
+    /** Only for a reader that says it (the iOS Home Screen widgets). A body on screen shows its sources' own state. */
+    freshness?: PluginUiResourceSnapshot['freshness']; updatingPreviousPeriod: boolean;
     /** The shown facts' own read is in flight. Another source still outstanding is that source's state, not this. */
     refreshing: boolean;
     refresh(callerContext?: ActionExecutorContext, options?: { failedOnly: true }): Promise<ActionExecuteResult | void>;
@@ -55,7 +56,8 @@ export async function retryUsageWidgetResource(
     return code ? failure(code) : { ok: true, result: { status: 'refreshed' } };
 }
 const EMPTY_SNAPSHOT: PluginUiResourceSnapshot = Object.freeze({ freshness: 'unknown', pending: 'idle', subscription: 'ended' });
-type UsageWidgetBodySnapshot = Readonly<Pick<PluginUiResourceSnapshot, 'freshness' | 'error'> & {
+type UsageWidgetBodySnapshot = Readonly<Pick<PluginUiResourceSnapshot, 'error'> & {
+    freshness: PluginUiResourceSnapshot['freshness'] | undefined;
     pending: boolean; readActivity: boolean;
     current: boolean; authorityLost: boolean; presentationReady: boolean; slice: UsageQueryResultSlice | undefined;
     row: UsageWidgetQueryRow | undefined;
@@ -171,7 +173,8 @@ export function useUsageWidgetBodyModel(resource: UsageWidgetResource, instanceI
     projectSlice: UsageWidgetSliceProjection = identitySlice): UsageWidgetBodyModel {
     const row = resource.plan.widgets.get(instanceId);
     const rows = React.useMemo(() => row ? [row] : NO_QUERY_ROWS, [row]);
-    return useUsageWidgetQueryModel(resource, instanceId, rows, acceptsEverySlice, projectSlice);
+    return useUsageWidgetQueryModelSelection(resource, instanceId, rows, acceptsEverySlice, projectSlice,
+        selectBodySnapshot, Object.is, undefined, true).model;
 }
 
 /** Bodies and page choices share the same query identity and period continuity. */
@@ -211,7 +214,7 @@ export function useUsageWidgetQuerySliceWithAnswer<T>(
 
 function useUsageWidgetQuerySnapshot(resource: Pick<UsageWidgetResource, 'entry' | 'lifetime'> | null, instanceId: string,
     rows: readonly UsageWidgetQueryRow[], acceptsSlice: (slice: UsageQueryResultSlice) => boolean,
-    projectSlice: UsageWidgetSliceProjection, hasSettledRead?: (slice: UsageQueryResultSlice) => boolean,
+    projectSlice: UsageWidgetSliceProjection, hasSettledRead?: (slice: UsageQueryResultSlice) => boolean, readsFreshness = false,
 ): () => UsageWidgetBodySnapshot {
     const entry = resource?.entry ?? null;
     const lifetime = resource?.lifetime ?? null;
@@ -280,7 +283,8 @@ function useUsageWidgetQuerySnapshot(resource: Pick<UsageWidgetResource, 'entry'
             const retainedFreshness = !shownReadPending && snapshot.pending !== 'idle'
                 && snapshot.subscription === 'live' && !snapshot.error && slice !== undefined && previous?.slice === slice
                 ? previous.freshness : undefined;
-            const freshness = slice?.sources.some(source => source.errorCode || source.status === 'stale') ? 'stale'
+            // Reopening a retained answer moves it from stale to fresh with nothing new to draw.
+            const freshness = !readsFreshness ? undefined : slice?.sources.some(source => source.errorCode || source.status === 'stale') ? 'stale'
                 : retainedFreshness ?? snapshot.freshness;
             const readActivity = current && snapshot.pending !== 'idle' && shownReadPending;
             const pending = current && (!presentationReady || slice?.pending === true || readActivity || !slice && snapshot.pending !== 'idle')
@@ -307,7 +311,7 @@ function useUsageWidgetQuerySnapshot(resource: Pick<UsageWidgetResource, 'entry'
                 identity, retained, periodContinuity };
             return previous;
         };
-    }, [entry, lifetime, rows, acceptsSlice, projectSlice, instanceId, hasSettledRead]);
+    }, [entry, lifetime, rows, acceptsSlice, projectSlice, instanceId, hasSettledRead, readsFreshness]);
     const { current, authorityLost, slice, identity, periodContinuity, row } = getSnapshot();
     const priorKey = row?.key;
     // This is a mounted presentation continuity ref, not a second query cache or source of facts.
@@ -338,10 +342,10 @@ function useUsageWidgetQueryModelSelection<T>(resource: Pick<UsageWidgetResource
     rows: readonly UsageWidgetQueryRow[], acceptsSlice: (slice: UsageQueryResultSlice) => boolean,
     projectSlice: UsageWidgetSliceProjection, select: (snapshot: UsageWidgetBodySnapshot) => T,
     equal: (left: T, right: T) => boolean,
-    hasSettledRead?: (slice: UsageQueryResultSlice) => boolean): Readonly<{ model: UsageWidgetBodyModel; selection: T }> {
+    hasSettledRead?: (slice: UsageQueryResultSlice) => boolean, readsFreshness = false): Readonly<{ model: UsageWidgetBodyModel; selection: T }> {
     const entry = resource?.entry ?? null;
     const lifetime = resource?.lifetime ?? null;
-    const getSnapshot = useUsageWidgetQuerySnapshot(resource, instanceId, rows, acceptsSlice, projectSlice, hasSettledRead);
+    const getSnapshot = useUsageWidgetQuerySnapshot(resource, instanceId, rows, acceptsSlice, projectSlice, hasSettledRead, readsFreshness);
     const read = React.useCallback(() => select(getSnapshot()), [getSnapshot, select]);
     const selection = useUsageWidgetSelectedSnapshot(entry, read, equal);
     const snapshot = getSnapshot();

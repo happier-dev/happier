@@ -10,11 +10,12 @@ import { join } from 'node:path';
 import { buildOpenCodeSessionMcpProjection } from './mcpRegistration.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
-import type { AgentExecutionRunConversationEventV1, AgentSessionModelsSnapshot, AgentSessionModelsSource, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentExecutionRunConversationEventV1, AgentExecutionRunRuntimeContextV1, AgentSessionModelsSnapshot, AgentSessionModelsSource, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentSessionModesSnapshot, AgentSessionModesSource } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
 
 import { createOpenCodeServerRuntimeAssembly } from './assembly.js';
+import { openOpenCodeServerExecutionRunConversation } from './nativeExecutionRun.js';
 import { readOpenCodeSessionRuntimeHandleFromMetadata } from '../../identity/runtimeDescriptor.js';
 import { createOpenCodeAgentRuntime } from '../nativeRuntime.js';
 import { readOpenCodeServerEndpoint } from './endpoint.js';
@@ -280,6 +281,72 @@ describe('OpenCode server managed-service assembly', () => {
           .resolves.toMatchObject({ status: 'unsupported' });
       }
     } finally { await assembly.dispose(); }
+  });
+
+  it.each([true, false])('delivers detached Judge images only when the Run host verifies both (%s)', async bothVerified => {
+    const baseline = { id: 'baseline-artifact', kind: 'image' as const, mimeType: 'image/png',
+      url: 'data:image/png;base64,iVBORw0KGgo=' };
+    const draft = { id: 'draft-artifact', kind: 'image' as const, mimeType: 'image/png',
+      url: 'data:image/png;base64,iVBORw0KGgoA' };
+    const verified = bothVerified ? [baseline, draft] : [baseline];
+    const prompts: unknown[] = [];
+    const ctx = createContextFixture({
+      managedServerBaseUrl: 'http://127.0.0.1:49213',
+      managedServerRequest: async input => {
+        const path = input.pathAndQuery.split('?')[0];
+        if (path === '/event') return {
+          ok: true, status: 200, headers: { 'content-type': 'text/event-stream' },
+          body: new ReadableStream<Uint8Array>({ start(controller) {
+            controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","properties":{}}\n\n'));
+            input.signal?.addEventListener('abort', () => controller.close(), { once: true });
+          } }),
+        };
+        if (input.method === 'POST' && path?.endsWith('/message') && input.body) {
+          prompts.push(JSON.parse(new TextDecoder().decode(input.body)));
+        }
+        const body = path === '/session' ? { id: 'oc-judge' } : { id: 'oc-judge-input' };
+        return { ok: true, status: 200, headers: { 'content-type': 'application/json' },
+          body: new Response(JSON.stringify(body)).body };
+      },
+    });
+    const runId = 'run-judge';
+    const inputFiles: NonNullable<AgentExecutionRunRuntimeContextV1['executionRun']['services']['inputFiles']> = {
+      async readVerifiedImage(image) {
+        if (image.kind !== 'image') return null;
+        const matched = verified.find(candidate => candidate.id === image.id && candidate.url === image.url
+          && candidate.mimeType === image.mimeType);
+        return matched ? { url: matched.url, mimeType: matched.mimeType } : null;
+      },
+    };
+    // The test provides only the host service ports used by the OpenCode Run opener.
+    const context = {
+      scope: { kind: 'execution_run', executionRunId: runId },
+      executionRun: { id: runId, services: { inputFiles } },
+      signal: ctx.abort.signal,
+      services: { exec: ctx.exec, logger: ctx.logger, interactions: ctx.ui,
+        managedServices: ctx.managedServices, storage: ctx.storage },
+    } as unknown as AgentExecutionRunRuntimeContextV1;
+    const conversation = await openOpenCodeServerExecutionRunConversation({
+      kind: 'create', runId, cwd: '/repo', profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
+      input: { text: 'Compare the two rendered frames' },
+    }, context);
+    try {
+      const result = await conversation.send({ inputIds: ['judge-turn'],
+        input: { text: 'Compare the two rendered frames', structuredInput: { v: 1, imageInputs: [baseline, draft] } },
+        delivery: { kind: 'newTurn', turnId: 'judge-turn' },
+      });
+      if (bothVerified) {
+        expect(result).toMatchObject({ status: 'admitted' });
+        expect(prompts).toEqual([expect.objectContaining({ parts: [
+          { type: 'text', text: 'Compare the two rendered frames' },
+          { type: 'file', mime: baseline.mimeType, url: baseline.url },
+          { type: 'file', mime: draft.mimeType, url: draft.url },
+        ] })]);
+      } else {
+        expect(result).toMatchObject({ status: 'rejected', diagnostic: { code: 'browser_media_unavailable' } });
+        expect(prompts).toEqual([]);
+      }
+    } finally { await conversation.dispose(); }
   });
 
   it.each(['omitted', 'custom', 'malformed', 'refused'] as const)(

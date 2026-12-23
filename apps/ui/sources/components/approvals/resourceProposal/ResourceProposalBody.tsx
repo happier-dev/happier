@@ -504,8 +504,12 @@ function pileBarFor(
 function pileNote(controller: ResourceProposalController): string | null {
   const { display, model } = controller;
   if (display.kind === 'ask') {
-    if (model.kind === 'processes') return t(model.actionId === 'machines.processes.kill'
-      ? 'machineProcesses.kill.treeBody' : 'resourceProposal.note.processes');
+    if (model.kind === 'processes') {
+      if (model.actionId !== 'machines.processes.kill') return t('resourceProposal.note.processes');
+      // Only a Session has a conversation to keep, so the promise needs every listed process to belong to one.
+      return t(controller.rows.every(row => (row.facts?.process?.owner ?? row.item.owner)?.kind === 'session')
+        ? 'machineProcesses.kill.treeBody' : 'machineProcesses.kill.workTreeBody');
+    }
     return model.storageMode === 'delete'
       ? t('machineStorage.review.whereDeleteNote')
       : model.emptyAfter

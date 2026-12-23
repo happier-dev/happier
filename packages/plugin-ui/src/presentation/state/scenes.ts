@@ -412,12 +412,25 @@ function resolvePlanets(spec: MomentPlanet | null, state: HappierScenePlanetStat
 
 // ─── props ────────────────────────────────────────────────────────────────────────────────────────
 
+/**
+ * The tower prop's line art (anchor bottom-centre, y up negative, `height` units tall): the empty scene's tower, and
+ * the mast a running service stands as ({@link ListeningMasts}), so both draw one tower.
+ */
+export const HAPPIER_SCENE_TOWER = Object.freeze({
+  legs: 'M-6 0L0-27L6 0',
+  braces: 'M-3.9-9.5h7.8M-2-18h4',
+  beaconY: -29.2,
+  waves: 'M-5.2-33.5a7.2 7.2 0 0 0 0 8.6M5.2-33.5a7.2 7.2 0 0 1 0 8.6',
+  height: 34,
+});
+
 type CatalogProp = Readonly<{ group: string; float: number; marks: readonly HappierResolvedSceneMark[] }>;
 const prop = (group: string, float: number, marks: readonly HappierResolvedSceneMark[]): CatalogProp => ({ group, float, marks });
 
 /** The catalog: original single-stroke props, anchored bottom-centre on the ground, ~10–26 units tall. */
 const PROPS: Readonly<Record<HappierScenePropId, CatalogProp>> = Object.freeze({
-  tower: prop('signals', 0, [path('M-6 0L0-27L6 0'), path('M-3.9-9.5h7.8M-2-18h4'), circle(0, -29.2, 1.7), path('M-5.2-33.5a7.2 7.2 0 0 0 0 8.6M5.2-33.5a7.2 7.2 0 0 1 0 8.6', 'faint', { dash: '1 2.4' })]),
+  tower: prop('signals', 0, [path(HAPPIER_SCENE_TOWER.legs), path(HAPPIER_SCENE_TOWER.braces),
+    circle(0, HAPPIER_SCENE_TOWER.beaconY, 1.7), path(HAPPIER_SCENE_TOWER.waves, 'faint', { dash: '1 2.4' })]),
   dish: prop('signals', 0, [path('M-1 0h8M3 0v-7'), path('M-6-19a12 12 0 0 0 15 10z'), path('M1.5-13.5l5-5'), circle(7, -19, 1.1)]),
   satellite: prop('signals', 10, [path('M-3-24h6v6h-6z'), path('M-3-21h-10M3-21h10'), path('M-13-24v6h-0M-9-24v6M9-24v6M13-24v6', 'faint'), path('M0-18v3'), circle(0, -14, 1)]),
   beacon: prop('signals', 0, [path('M-2.6 0L-1.6-20h3.2L2.6 0'), rect(-2.8, -25.5, 5.6, 5.5, .8), path('M-3.6-25.5h7.2L0-29z'), path('M5.5-22.8h6M-5.5-22.8h-6', 'accent', { dash: '1.6 2' })]),

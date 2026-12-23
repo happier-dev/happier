@@ -2,12 +2,16 @@ import { access, mkdir, readdir, readFile, stat, symlink, writeFile } from 'node
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
+import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ExternalActionExecutionAuthorizationV1Schema, readExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineSessionHandoffRpcHandlers } from '@/api/machine/sessionHandoff/handlers';
+import { isTerminalHandoffStatus } from '@/api/machine/sessionHandoff/prepareTargetState';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { agentLaunchOperationParent, retireAgentLaunchOperationRuntime } from '@/daemon/agentIsolation/agentLaunchRuntimeFs';
 import { publishAgentLaunchMaterials } from '@/daemon/agentIsolation/agentLaunchShim';
@@ -19,6 +23,7 @@ import { prepareDaemonConnectedServices } from '@/daemon/spawn/prepareDaemonConn
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { prepareManagedSessionDirectoryRemovalAsMember } from '@/session/creation/memberSessionDirectoryRemoval';
+import { createRequesterHopFixture } from '@/testkit/auth/requesterHop';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { workspaceCheckoutFilesystemBoundary, workspaceCheckoutNativeBoundary as boundary } from '@/workspaces/activation/workspaceCheckoutNative.testkit';
 import { runWorkspaceEffectWorker } from '@/workspaces/activation/workspaceEffectWorker';
@@ -27,6 +32,7 @@ import { writeMemberSessionHandoffArtifact } from './memberExport';
 import { prepareMemberSessionHandoffImport } from './memberImport';
 import { prepareSessionHandoffMemberRuntime } from './memberRuntime';
 import { createSessionHandoffSourceExportStore } from '../state/sessionHandoffSourceExportStore';
+import { createSessionHandoffPrepareTargetJobStore } from '../prepare/sessionHandoffPrepareTargetJobStore';
 import { readSessionHandoffAgentBundleRecords } from './records';
 
 const memberCli = '/opt/happier-member/current/happier';
@@ -363,6 +369,100 @@ it.skipIf(process.platform !== 'linux')('runs handoff import inside the member c
     await expect(readFile(join(configDir, 'projects', source.projectId, 'native.jsonl'), 'utf8')).resolves.toBe(transcript);
     expect(boundary.phases).toContain('native_spawn');
     expect(boundary.childFailure).toBeUndefined();
+  });
+});
+
+// The receiving leaf reads Home's TARGET admission only through the A6 accessor: the capture preflight's
+// verified value that Home copied onto this continuation. Restricted runs on the receiving installation's
+// own key with no source record or requester sign-in; Full and absent keep the requester-record gate.
+it.skipIf(process.platform !== 'linux').each(['restricted', 'full', 'absent'] as const)('prepares the held Session on the receiving Machine from the copied capture admission (%s)', async placement => {
+  const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+  onTestFinished(() => plugins.dispose());
+  await withTempDir('handoff-receiving-member-', async root => {
+    const activeServerDir = join(root, 'receiver');
+    const configDir = join(root, 'claude');
+    const handoffId = 'held-handoff';
+    // The requester differs from the Account installed on the receiving Machine.
+    const hop = createRequesterHopFixture({ installed: { accountId: 'custodian' }, requester: { accountId: 'member' },
+      foreign: { accountId: 'another-member' }, sessionId: 'source-session' });
+    // The in-process worker sees the member's HOME, as the native launch gives it.
+    const daemon = memberDaemon(root, undefined, { accountId: hop.atHop.accountId, projectChildEnvironment: true });
+    const admission = { ...daemon.context.machineAdmission!, custodianAccountId: hop.installed.accountId };
+    const { machineId, installationId } = admission;
+    const homeId = 'home';
+    const sourceMachineId = 'source-machine';
+    const targetPath = join(daemon.workspaceRoot, 'target');
+    const installation = tweetnacl.sign.keyPair();
+    const installationPublicKey = Buffer.from(installation.publicKey).toString('base64url');
+    const workspaceTargetAdmission = placement === 'absent' ? undefined : {
+      machineAdmission: { ...admission, effectiveAccessClass: placement }, ownership: 'foreign' as const, accessClass: placement,
+      destinationInstallation: { machineId, installationId, installationPublicKey } };
+    // The continuation as Home issues it: the root's request id, no Session origin, the held TARGET.
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-prepare-child', binding: {
+      accountId: hop.atHop.accountId, authentication: { kind: 'account', tokenEpoch: 0 },
+      serverIdentityId: homeId, machineId, custodianAccountId: hop.installed.accountId, installationId,
+      target: { kind: 'machine', machineId }, actionId: SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1,
+      requestId: 'root-request', requestEnvelopeDigest: 'a'.repeat(43), ...(placement === 'restricted' ? { restrictedTarget: true } : {}),
+      accountEncryptionMode: 'plain', admittedMachineRole: admission.role,
+      handoffAdmission: { sessionId: hop.agentSession.sessionId, sourceMachineId, targetMachineId: machineId,
+        sourceInstallationId: 'source-installation', targetInstallationId: installationId },
+      handoffContinuation: { handoffId, rootRequestId: 'root-request', rootRequestEnvelopeDigest: 'b'.repeat(43), holdTarget: true,
+        ...(workspaceTargetAdmission ? { workspaceTargetAdmission } : {}) },
+    } });
+    expect(readExternalActionHandoffWorkspaceTargetAdmissionV1(authorization.binding)?.accessClass)
+      .toBe(placement === 'absent' ? undefined : placement);
+    const transcript = '{"type":"assistant","text":"copied to the receiving member"}\n';
+    const handlers = new Map<string, RpcHandler>();
+    const rpcHandlerManager = { registerHandler: (method: string, handler: RpcHandler) => handlers.set(method, handler) } as unknown as RpcHandlerManager;
+    vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
+    await mkdir(activeServerDir, { mode: 0o700 });
+    await mkdir(join(root, 'target'));
+    registerMachineSessionHandoffRpcHandlers({
+      rpcHandlerManager, localMachineId: machineId, runtimeConfig: { activeServerDir }, memberHandoffRuntime: daemon,
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+        features: { sessions: { enabled: true, handoff: { enabled: true } }, machines: { enabled: true,
+          transfer: { enabled: true, directPeer: { enabled: true } } } }, capabilities: {},
+      }) }),
+      requesterBootstrapBoundary: { serverId: homeId, serverHttpBaseUrl: 'http://home.test', happyHomeDir: root,
+        getObservedServerIdentityId: () => homeId, readInstallation: async () => ({ machineId, identity: {
+          version: 1, installationId, createdAt: 1, publicKey: installationPublicKey,
+          privateKey: Buffer.from(installation.secretKey).toString('base64url'),
+        } }) },
+      acquirePayloadTransport: async () => ({ strategy: 'direct_peer', release: async () => {},
+        requestPayload: async ({ destinationPath }) => {
+          await writeSessionHandoffAgentBundleArtifact({ filePath: destinationPath,
+            agentBundle: { agentId: 'claude', remoteSessionId: 'native', transcriptBase64: Buffer.from(transcript).toString('base64') } });
+        },
+      }),
+    });
+    const context: RpcHandlerContext = { ...daemon.context, machineAdmission: admission, callerInputAuthorization: authorization };
+    const prepare = handlers.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3)!;
+    const request = { handoffId, sessionId: hop.agentSession.sessionId, sourceMachineId, targetMachineId: machineId,
+      sourceSessionStorageMode: 'persisted', negotiatedTransportStrategy: 'direct_peer', targetPath };
+    const jobs = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+    const refusedBinding = { ok: false, errorCode: 'target_unavailable', failureCause: { phase: 'session.handoff.requester.binding' } };
+    if (placement !== 'restricted') {
+      // Without a Restricted admission the leaf keeps today's gate: this requester holds no record here.
+      await expect(prepare(request, context)).resolves.toMatchObject(refusedBinding);
+      await expect(jobs.findByHandoffId(handoffId)).resolves.toBeNull();
+      expect(boundary.phases).not.toContain('native_spawn');
+      return;
+    }
+    // Another person's admission at the receiving Machine never matches this binding.
+    await expect(prepare(request, { ...context, machineAdmission: { ...admission, actorAccountId: hop.foreign.accountId } }))
+      .resolves.toMatchObject(refusedBinding);
+    await expect(jobs.findByHandoffId(handoffId)).resolves.toBeNull();
+    await expect(prepare(request, context)).resolves.toMatchObject({ handoffId, status: { jobId: expect.any(String) } });
+    // Environment residual: ready_for_cutover needs the plugin daemon module, which fails to load here (plugin_daemon_module_load_failed, as in the base import tests).
+    await vi.waitFor(async () => {
+      await expect(jobs.findByHandoffId(handoffId)).resolves.toMatchObject({
+        prepareTargetAuthorization: { binding: { accountId: hop.atHop.accountId, handoffContinuation: { handoffId,
+          workspaceTargetAdmission: { accessClass: 'restricted', machineAdmission: { effectiveAccessClass: 'restricted' } } } } } });
+      expect(boundary.phases).toContain('native_spawn');
+    });
+    // Let the prepare job settle before the temporary root is removed.
+    await vi.waitFor(async () => expect(isTerminalHandoffStatus((await jobs.findByHandoffId(handoffId))!.status)).toBe(true));
   });
 });
 

@@ -1,13 +1,58 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { tmpdir } from 'node:os';
+import { installNativeHostManifests, SUPPORTED_CHROMIUM_BROWSERS } from './installNativeHost';
+import { composeActionCliInput, parseActionCliCommandInput } from '../../../cli/actions/parseCommandInput';
+import { findCompiledActionCliCommandAsync } from '../../../cli/actions/compiledCommands';
+import { stripTransportTokens } from '../../../cli/actions/executeCommand';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockChrome } from './extension.testkit';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren(); });
+
+describe('BR1 offline popup setup recovery', () => {
+  it.each([
+    { extensionId: 'browser-bridge@happier.dev', rejection: false, expected: ['firefox'] },
+    { extensionId: 'browser-bridge@happier.dev', rejection: true, expected: ['firefox'] },
+    { extensionId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', rejection: false, expected: [...SUPPORTED_CHROMIUM_BROWSERS] },
+    { extensionId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', rejection: true, expected: [...SUPPORTED_CHROMIUM_BROWSERS] },
+  ])('BR1 offline copied setup installs the actual browser: $extensionId / $rejection', async ({ extensionId, rejection, expected }) => {
+    const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
+    document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
+    const writeText = vi.fn(async (_command: string) => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    vi.stubGlobal('chrome', { runtime: { id: extensionId,
+      sendMessage: async () => { if (rejection) throw new Error('Worker unavailable'); return undefined; },
+      connect: () => { throw new Error('Worker unavailable'); },
+    } });
+    await import('../../../../../browser-extension/popup.js');
+    document.dispatchEvent(new Event('DOMContentLoaded'));
+    await vi.waitFor(() => expect(document.getElementById('connectSection')?.hidden).toBe(false));
+    document.getElementById('copySetupBtn')!.click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledOnce());
+    const command = await findCompiledActionCliCommandAsync(['browser', 'bridge', 'install']);
+    if (!command) throw new Error('Browser bridge install command unavailable');
+    const argv = writeText.mock.calls[0]![0].split(' ').slice(1);
+    const parsed = parseActionCliCommandInput(command, stripTransportTokens(command, argv));
+    if (!parsed.ok) throw new Error('Copied setup command was refused');
+    const composed = composeActionCliInput({ parsed, canonicalSchema: command.spec.inputSchema,
+      callerSchema: command.callerSchema, context: { actionId: command.actionId, invocationId: 'offline-setup' } });
+    expect(composed.ok).toBe(true);
+    if (!composed.ok) throw new Error('Copied setup input was refused');
+    const input = composed.input as { extensionIds: string[]; browsers?: ('firefox' | 'chrome')[] };
+    const homeDir = mkdtempSync(join(tmpdir(), 'happier-popup-offline-'));
+    try {
+      await expect(installNativeHostManifests({ ...input, platform: 'linux', homeDir,
+        hostExecutablePath: '/usr/local/bin/happier' })).resolves.toMatchObject({
+        written: expected.map(browser => ({ browser })),
+      });
+    } finally { rmSync(homeDir, { recursive: true, force: true }); }
+  });
+});
 
 describe('toolbar element capture handoff', () => {
   it.each([

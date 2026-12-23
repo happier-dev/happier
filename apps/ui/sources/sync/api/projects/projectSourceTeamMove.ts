@@ -118,7 +118,13 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                 const withdrawArtifacts: string[] = [];
                 const share = async (artifactId: string, childRole: string) => {
                     const result = ArtifactAccessGrantMutationResponseV1Schema.parse(await invoke('artifact.access.grants.set', childRole,
-                        { artifactId, principal: teamPrincipal(input.teamId), accessLevel: 'admin' }));
+                        { artifactId, principal: teamPrincipal(input.teamId), accessLevel: 'admin' }).catch(error => {
+                        if (!(error instanceof MoveStopped) || error.failure?.effectAttempted !== true) throw error;
+                        // The Team has access, but not the key yet. Show the saved access with the rest of the partial move.
+                        resourceEffects.artifacts.push({ artifactId, preparation: { status: 'pending' } });
+                        changed = true;
+                        throw new MoveStopped('held', error.failure);
+                    }));
                     resourceEffects.artifacts.push({ artifactId: result.artifactId,
                         ...(result.preparation ? { preparation: result.preparation } : {}) });
                     changed ||= result.changed;

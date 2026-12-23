@@ -1,5 +1,6 @@
 import { PetImportOutcomeV1Schema } from '../../pets/importActionV1.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { PortableStartOmissionV1Schema } from '../../artifacts/portableStartArtifactsV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ArtifactCreateIdV1Schema } from '../../artifacts/artifactIdV1.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
@@ -10,9 +11,9 @@ import { BotTemplateCandidatesV1Schema, BotTemplateContentV1Schema, BotTemplateC
   BotTemplatePreviewResultV1Schema } from './botTemplateV1.js';
 export { BotTemplateArtifactPresentationV1Schema, type BotTemplateArtifactPresentationV1,
   BotTemplatePreviewResultV1Schema, type BotTemplatePreviewResultV1 } from './botTemplateV1.js';
-import { SessionSpawnNewActionInputV2Schema, SessionSpawnNewActionAgentAuthoringInputV2Schema, SessionServerStartSpawnDraftV1Schema,
+import { SessionSpawnNewMachineActionInputV2Schema, SessionSpawnNewActionAgentAuthoringInputV2Schema, projectSessionServerStartSpawnDraftV1,
   admitSessionSpawnNewActionInputV2, type SessionServerStartSpawnDraftV1 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
-import { SessionSpawnNewActionResultV1Schema } from '../../sessions/creation/sessionSpawnNewResultV1.js';
+import { SessionSpawnNewMachineActionResultV1Schema } from '../../sessions/creation/sessionSpawnNewResultV1.js';
 import { SessionBotFaceV1AuthoringSchema } from '../../sessions/identity/sessionBotFaceV1.js';
 import { BotTemplateSetupSelectionsV1Schema } from './templateSetupSelectionsV1.js';
 export { BotTemplateSetupSelectionsV1Schema, projectBotTemplateSetupSelectionsForReviewV1,
@@ -53,12 +54,23 @@ export const BotTemplateExportFileInputV1Schema = lazyZodSchema(() => z.strictOb
 export const BotTemplateExportFileResultV1Schema = lazyZodSchema(() => z.strictObject({
   fileName: z.string().check(z.minLength(1)), contentBase64: z.string(), contentKind: z.enum(['utf8', 'binary']) }));
 export type BotTemplateExportFileResultV1 = z.infer<typeof BotTemplateExportFileResultV1Schema>;
+export const BotTemplateSavedSetupV1Schema = lazyZodSchema(() => z.strictObject({
+  roleId: ArtifactCreateIdV1Schema, presetId: ArtifactCreateIdV1Schema,
+}));
+export type BotTemplateSavedSetupV1 = z.infer<typeof BotTemplateSavedSetupV1Schema>;
+
+/** A confirmed start refusal can leave the private setup ready for another launch attempt. */
+export const BotTemplateStartRefusalDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  savedSetup: BotTemplateSavedSetupV1Schema, refusal: z.optional(z.unknown()),
+}));
+
 /** Uses the existing ordinary creation vocabulary; the owner replaces first input and Bot identity. */
 export const BotTemplateInstantiateInputV1Schema = lazyZodSchema(() => z.strictObject({
   source: BotTemplateReleaseSourceV2Schema, expectedVersion: BotTemplateVersionV1Schema,
-  expectedRevision: z.optional(ArtifactRevisionV1Schema), creation: SessionSpawnNewActionInputV2Schema,
+  expectedRevision: z.optional(ArtifactRevisionV1Schema), creation: SessionSpawnNewMachineActionInputV2Schema,
   name: z.optional(z.string().check(z.trim(), z.minLength(1))), face: z.optional(SessionBotFaceV1AuthoringSchema),
   setup: z.optional(BotTemplateSetupSelectionsV1Schema),
+  savedSetup: z.optional(BotTemplateSavedSetupV1Schema),
 }));
 export type BotTemplateInstantiateInputV1 = z.infer<typeof BotTemplateInstantiateInputV1Schema>;
 /** Authenticated Agent Sessions inherit omitted Machine and Agent choices at the ordinary start owner. */
@@ -68,11 +80,7 @@ export const BotTemplateInstantiateAgentAuthoringInputV1Schema = lazyZodSchema((
 /** Original requester admission binds the public draft; host-sealed birth operands stay local. */
 export function projectBotTemplateInstantiationRequesterInputV1(input: BotTemplateInstantiateInputV1):
   Omit<BotTemplateInstantiateInputV1, 'creation'> & Readonly<{ creation: SessionServerStartSpawnDraftV1 }> {
-  const creation = admitSessionSpawnNewActionInputV2(input.creation);
-  return { ...input, creation: SessionServerStartSpawnDraftV1Schema.parse(Object.fromEntries(
-    Object.keys(SessionServerStartSpawnDraftV1Schema.shape).filter(key => Object.hasOwn(creation, key))
-      .map(key => [key, Reflect.get(creation, key)]),
-  )) };
+  return { ...input, creation: projectSessionServerStartSpawnDraftV1(admitSessionSpawnNewActionInputV2(input.creation)) };
 }
 export const BotTemplateDraftResultV1Schema = lazyZodSchema(() => z.strictObject({
   draftArtifactId: ArtifactCreateIdV1Schema, revision: ArtifactRevisionV1Schema,
@@ -81,7 +89,8 @@ export const BotTemplateDraftResultV1Schema = lazyZodSchema(() => z.strictObject
     includes: z.strictObject({ memoryRules: z.number().check(z.int(), z.nonnegative()), skills: z.number().check(z.int(), z.nonnegative()),
       software: z.number().check(z.int(), z.nonnegative()), connectedAccounts: z.number().check(z.int(), z.nonnegative()),
       mcpServers: z.number().check(z.int(), z.nonnegative()) }),
-    leftOut: z.strictObject({ memoryRules: z.number().check(z.int(), z.nonnegative()), skills: z.number().check(z.int(), z.nonnegative()) }) }),
+    leftOut: z.strictObject({ memoryRules: z.number().check(z.int(), z.nonnegative()), skills: z.number().check(z.int(), z.nonnegative()),
+      setup: z.optional(z.array(PortableStartOmissionV1Schema)) }) }),
 }));
 export type BotTemplateDraftResultV1 = z.infer<typeof BotTemplateDraftResultV1Schema>;
 export const BotTemplateReleaseResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -103,8 +112,8 @@ export const BotTemplateActionInputSchemasV1 = {
 export const BotTemplatePetOutcomeV1Schema: typeof PetImportOutcomeV1Schema = PetImportOutcomeV1Schema;
 export type BotTemplatePetOutcomeV1 = z.infer<typeof BotTemplatePetOutcomeV1Schema>;
 export const BotTemplateInstantiateResultV1Schema = lazyZodSchema(() => z.union([
-  z.extend(SessionSpawnNewActionResultV1Schema.def.options[0], { petOutcome: z.optional(BotTemplatePetOutcomeV1Schema) }),
-  ...SessionSpawnNewActionResultV1Schema.def.options.slice(1),
+  z.extend(SessionSpawnNewMachineActionResultV1Schema.def.options[0], { petOutcome: z.optional(BotTemplatePetOutcomeV1Schema) }),
+  ...SessionSpawnNewMachineActionResultV1Schema.def.options.slice(1),
 ]));
 export const BotTemplateActionOutputSchemasV1 = {
   'template.draft': BotTemplateDraftResultV1Schema,

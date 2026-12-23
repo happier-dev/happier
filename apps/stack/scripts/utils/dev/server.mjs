@@ -46,7 +46,7 @@ import { ensureSourceServerWorkspacePackagesBuilt } from '../server/source_serve
 import { resolveServerRuntimeLaunchSpec } from '../../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
 import { runServerRuntimeMigration } from '../../runtime/launch/runServerRuntimeMigration.mjs';
 import { preflightSourceRuntimeMigrations } from '../../runtime/launch/preflightSourceRuntimeMigrations.mjs';
-import { readSelectedSourceRuntimeRecord } from '../../runtime/shared/source_bundle_record.mjs';
+import { formatSourceCaptureIdentity, readSelectedSourceRuntimeRecord } from '../../runtime/shared/source_bundle_record.mjs';
 import { assertSharedDatabaseMigrationsApplied } from '../server/shared_database_migration_gate.mjs';
 import {
   readDevReloadWatchChangeSignature as readDevServerWatchChangeSignature,
@@ -653,12 +653,12 @@ export async function stopStackOwnedServerForRestart(
   return { stopped: Boolean(stopPid), pid: recordedPid };
 }
 
-export async function prepareDevServerRestartSource({ repoDir, stackBaseDir, serverComponentName, serverDir, env, pending }) {
+export async function prepareDevServerRestartSource({ repoDir, stackBaseDir, serverComponentName, serverDir, env, pending, prepared }) {
   const serverEnv = { ...env, HAPPIER_STACK_DEV_AUTO_REFRESH_DEPS: '1' };
   const dbProvider = applyServerHostDatabaseProviderEnv({ serverComponentName, env: serverEnv });
   applyDevServerLightDatabaseEnv({ serverComponentName, baseDir: stackBaseDir, serverDir, serverEnv, dbProvider });
   const { buildSourceRuntimeBundle } = await import('../../build/build_source_runtime.mjs');
-  const built = await buildSourceRuntimeBundle({ repoDir, stackBaseDir, pending, component: 'server',
+  const built = prepared ?? await buildSourceRuntimeBundle({ repoDir, stackBaseDir, pending, component: 'server',
     serverComponent: serverComponentName, dbProvider, env: serverEnv, devStartup: true });
   return {
     built,
@@ -681,30 +681,43 @@ function applyDevServerLightDatabaseEnv({ serverComponentName, baseDir, serverDi
 }
 
 async function prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentName, serverEnv, reuseSelected = false,
-  currentServerDir, preparedIdentity, preparedMigrations }) {
-  const { buildSourceRuntimeBundle } = await import('../../build/build_source_runtime.mjs');
+  currentServerDir, preparedIdentity, preparedMigrations, trial = false }) {
+  const { activatePreparedSourceRuntimeSelection, admitSourceRuntimeReload, buildSourceRuntimeBundle, readCommittedServerSourceCapture } =
+    await import('../../build/build_source_runtime.mjs');
   const dbProvider = applyServerHostDatabaseProviderEnv({ serverComponentName, env: serverEnv });
   const logger = sourceRuntimeOptions.logger ?? console;
   if (!preparedIdentity) logger.log(`[local] server: preparing ${reuseSelected ? 'retained' : 'current'} source generation (${serverComponentName}/${dbProvider})`);
-  const built = preparedIdentity
-    ? await readSelectedSourceRuntimeRecord({ stackBaseDir: sourceRuntimeOptions.stackBaseDir,
-      component: 'server', expectedIdentity: preparedIdentity })
-    : await buildSourceRuntimeBundle({ ...sourceRuntimeOptions, component: 'server',
-      serverComponent: serverComponentName, dbProvider,
-      env: serverEnv, devStartup: true, reuseSelected, waitForSourceChanges: reuseSelected === 'if-available' });
+  const { committed, stackBaseDir, signal } = sourceRuntimeOptions;
+  let built;
+  let activate;
+  if (preparedIdentity) {
+    built = await readSelectedSourceRuntimeRecord({ stackBaseDir, component: 'server', expectedIdentity: preparedIdentity });
+  } else if (committed) {
+    const { prepareCommittedSourceRuntimeComponents } = await import('../../build/source_revision_tree.mjs');
+    const components = await prepareCommittedSourceRuntimeComponents({ ...sourceRuntimeOptions, env: serverEnv,
+      components: [{ component: 'server', serverComponent: serverComponentName, dbProvider }] });
+    built = components.server;
+    if (trial && built.env.HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR) {
+      await admitSourceRuntimeReload({ stackBaseDir, components, signal, env: serverEnv, logger });
+    }
+    activate = () => activatePreparedSourceRuntimeSelection({ stackBaseDir, components, signal });
+  } else {
+    built = await buildSourceRuntimeBundle({ ...sourceRuntimeOptions, component: 'server', serverComponent: serverComponentName,
+      dbProvider, env: serverEnv, devStartup: true, reuseSelected, waitForSourceChanges: reuseSelected === 'if-available' });
+  }
   if (preparedIdentity && (built.serverComponent !== serverComponentName || built.dbProvider !== dbProvider)) {
     throw Object.assign(new Error('[local] selected server source changed after restart preparation'),
       { code: 'source_bundle_unavailable' });
   }
-  logger.log(`[local] server: ${built.lastGreen ? 'retained' : 'captured'} source generation ${built.identity} ready`);
-  const launchSpec = { ...resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch: built,
+  logger.log(`[local] server: ${built.lastGreen ? 'retained' : 'captured'} source generation ${built.identity} selected`);
+  const sourceCapture = await readCommittedServerSourceCapture({ repoDir: sourceRuntimeOptions.repoDir, built, env: serverEnv });
+  const launchSpec = { ...resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch: { ...built, sourceCapture },
     migrationsEnabled: !preparedMigrations && resolveServerMigrationsEnabled(serverEnv), env: serverEnv,
-    stackBaseDir: sourceRuntimeOptions.stackBaseDir }), source: 'runtime' };
-  if (!preparedMigrations) {
-    await preflightSourceRuntimeMigrations({ server: built, env: serverEnv,
-      stackBaseDir: sourceRuntimeOptions.stackBaseDir, signal: sourceRuntimeOptions.signal, currentServerDir });
-  }
-  return launchSpec;
+    stackBaseDir }), source: 'runtime', ...(activate ? { activate } : {}) };
+  if (preparedMigrations) return launchSpec;
+  const appliedCapturedMigrations = await preflightSourceRuntimeMigrations({ server: built, env: serverEnv,
+    stackBaseDir: sourceRuntimeOptions.stackBaseDir, signal: sourceRuntimeOptions.signal, currentServerDir });
+  return appliedCapturedMigrations ? { ...launchSpec, migration: { mode: 'disabled' } } : launchSpec;
 }
 
 export async function preflightDevServerRestart(
@@ -720,7 +733,7 @@ export async function preflightDevServerRestart(
   delete serverEnv.HAPPIER_STACK_SERVER_RESTART_PREFLIGHT_ALREADY_DONE;
   if (sourceRuntimeOptions) {
     return { ran: true, reason: 'captured-source', sourceRuntimeLaunchSpec: await prepareCapturedDevServer({
-      sourceRuntimeOptions, serverComponentName, serverEnv, currentServerDir: serverDir,
+      sourceRuntimeOptions, serverComponentName, serverEnv, currentServerDir: serverDir, trial: true,
     }) };
   }
   const enabled = String(serverEnv.HAPPIER_STACK_SERVER_RESTART_PREFLIGHT ?? '').trim() !== '0';
@@ -2348,7 +2361,8 @@ export function createDevServerReloadExecutor({
           serverDir,
           serverComponentName,
           serverEnv,
-          ...(sourceRuntimeOptions ? { sourceRuntimeOptions } : {}),
+          ...(sourceRuntimeOptions ? { sourceRuntimeOptions: { ...sourceRuntimeOptions,
+            ...(context.sourceRevision ? { sourceRevision: context.sourceRevision } : {}) } } : {}),
           reloadMigrationMode: reloadPlan.migrationMode,
           consoleImpl: logger,
           logger,
@@ -2388,6 +2402,10 @@ export function createDevServerReloadExecutor({
           restartFailureTracker.reset();
           if (preparedSourceRuntimeLaunchSpec) {
             priorRuntimeServerLaunchSpec = preparedSourceRuntimeLaunchSpec;
+            await preparedSourceRuntimeLaunchSpec.activate?.().catch(error => {
+              logger.error(`[local] server replaced; source selection publication failed (${error.code ?? error.name})`);
+            });
+            logger.log(`[local] server: source generation ${preparedSourceRuntimeLaunchSpec.identity} activated (pid=${serverProcRef.current.pid}) ${formatSourceCaptureIdentity(preparedSourceRuntimeLaunchSpec.sourceCapture)}`);
             if (sourceRuntimeOptions) {
               const { retainAfterSourcePublication } = await import('../../build/build_source_runtime.mjs');
               await retainAfterSourcePublication(sourceRuntimeOptions);

@@ -21,7 +21,9 @@ export const en = {
     operationTitleTakeoverPersisted: 'Import and take over',
     operationMaterializeAvailable: 'Import this linked session to use its transcript offline or share it.',
     operationTitleContinueInNewSession: 'Continue in a new session',
+    operationTitleContinuedInNewSession: 'Continued in a new session',
     operationContinueInNewSessionAvailable: 'To keep going, continue in a new session that starts from this conversation.',
+    operationContinueInNewSessionToSend: "Continue in a new session to send",
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>
         `${agent} on ${machine}: ${status}`,
     externalAgentRunsOnMachine: ({ agent, machine }: { agent: string; machine: string }) =>
@@ -53,6 +55,7 @@ export const en = {
     operationErrorImport: 'The message import was interrupted.',
     operationErrorPublication: 'The imported snapshot could not be published.',
     operationErrorAdmission: 'Happier could not safely take control of this session.',
+    operationErrorAdmissionRetryable: 'Happier could not take control of this session this time. Try again.',
     operationErrorNativeLaunchTimeout: 'The Agent did not respond in time to prepare Takeover.',
     operationErrorNativeLaunchDenied: 'The Agent denied access to this session.',
     operationErrorExternalWriter: 'Stop the outside Agent before trying again. Happier will not merge or stop it automatically.',
@@ -82,6 +85,8 @@ export const en = {
     operationActionErrorInvalidState: 'This action is not available for the operation’s current state.',
     operationActionErrorNotAllowed: 'You do not have permission to control this operation.',
     operationActionErrorUnavailable: 'The operation action could not be completed. Try again from its latest progress.',
+    nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
+        `${agent} isn’t installed on ${machine}. Install it there, then try again, or choose another Agent.`,
     operationImportProgress: 'Import progress',
     operationImportCountUnknown: ({ imported }: { imported: number }) => `${imported} messages imported`,
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `${imported} of ~${total} messages`,

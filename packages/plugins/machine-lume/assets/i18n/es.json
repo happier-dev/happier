@@ -31,5 +31,17 @@
   "machineLume.presentation.lume_http": "Conexión no disponible",
   "machineLume.presentation.lume_response": "Respuesta del entorno no disponible",
 "machineLume.configure.keepPasswordLogin": "Mantener el inicio de sesión con contraseña",
-"machineLume.configure.keepPasswordLoginDescription": "Permite iniciar sesión por SSH con la contraseña de la imagen. Déjalo desactivado para usar solo claves SSH. Se aplica a invitados macOS."
+"machineLume.configure.keepPasswordLoginDescription": "Permite iniciar sesión por SSH con la contraseña de la imagen. Déjalo desactivado para usar solo claves SSH. Se aplica a invitados macOS.",
+  "plugins.machine.lume.actions.prepare-build": "Preparar máquina virtual base de Lume",
+  "plugins.machine.lume.actions.prepare-inspect": "Inspeccionar imagen preparada de Lume",
+  "plugins.machine.lume.actions.prepare-destroy": "Eliminar imagen preparada de Lume",
+  "plugins.machine.lume.actions.install": "Instalar Lume",
+  "plugins.machine.lume.actions.check": "Comprobar disponibilidad de Lume",
+  "plugins.machine.lume.actions.options": "Consultar opciones de imagen y almacenamiento de Lume",
+  "plugins.machine.lume.actions.acquire": "Crear instancia invitada de Lume",
+  "plugins.machine.lume.actions.reconcile": "Recuperar el aprovisionamiento específico de la instancia invitada de Lume",
+  "plugins.machine.lume.actions.bootstrap": "Resolver el arranque protegido por SSH de Lume",
+  "plugins.machine.lume.actions.inspect": "Inspeccionar la instancia invitada específica de Lume",
+  "plugins.machine.lume.actions.power": "Cambiar estado de encendido de la instancia invitada de Lume",
+  "plugins.machine.lume.actions.destroy": "Eliminar la instancia invitada específica de Lume"
 }

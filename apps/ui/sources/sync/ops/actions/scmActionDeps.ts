@@ -1,5 +1,7 @@
 import { getActionSpec, requiresExplicitScmMachineTarget, isScmDiffSummaryRunAction } from '@happier-dev/protocol/actions/actionSpecs';
 import { getScmRpcSideEffectClass, type ScmCommitCreateActionInput } from '@happier-dev/protocol/actions/scmGitActionSpecs';
+import { SCM_HOSTING_REPOSITORY_RESOLVE_ADDRESS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
+import { parseScmHostingRepositoryAddressV1, projectScmHostingRepositoryAddressV1, type ScmHostingRepositoryResolveAddressRequestV1 } from '@happier-dev/protocol/scm/repositoryClone';
 import { ScmDiffSummaryResultClearInputSchema, ScmDiffSummaryResultResponseSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { executeScmDiffSummaryClear } from '@happier-dev/protocol/scm';
 import { ScmComparisonCaptureOutputSchema, ScmReviewedMarkInputSchema, ScmReviewedUnmarkInputSchema, buildScmReviewedMarksKey, createScmReviewedMarksRecordPort, buildScmComparisonSourceKey, buildScmReviewScopeId, buildReviewUnits, ScmStatusSnapshotResponseSchema, ScmDiffFileResponseSchema, type ScmReviewedMarksSource } from '@happier-dev/protocol/scm';
@@ -132,6 +134,17 @@ export function createUiScmAction(
             })();
             if (!evidence) return { success: false, errorCode: 'reviewed_marks_unavailable', error: 'The selected change evidence is unavailable for this caller.' };
             return writeReviewedMarks(evidence, selection, actionId === 'scm.diffSummary.reviewed.mark', context);
+        }
+        if (actionId === SCM_HOSTING_REPOSITORY_RESOLVE_ADDRESS_ACTION_ID_V1 && context.surface === 'ui' && !target) {
+            const [{ githubHostingProviderAdapter }, { parseScmRemoteUrl }] = await Promise.all([
+                import('@happier-dev/plugins-scm-github/repository-directory'),
+                import('@happier-dev/plugin-sdk/scm'),
+            ]);
+            throwIfAborted(context.signal);
+            const { address } = input as ScmHostingRepositoryResolveAddressRequestV1;
+            const remote = parseScmHostingRepositoryAddressV1(address, parseScmRemoteUrl);
+            return finish(remote.kind === 'remote' ? projectScmHostingRepositoryAddressV1(remote,
+                githubHostingProviderAdapter.detectRemote({ remoteName: null, remoteUrl: remote.url })) : remote);
         }
         const machineInventory = requiresExplicitScmMachineTarget(actionId);
         if (machineInventory && target?.kind !== 'machine') return { ok: false, errorCode: 'machine_not_selected', error: 'machine_not_selected' };

@@ -2,7 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionMessageRefV1Schema } from '../sessions/messages/sessionMessageRefV1.js';
 import { DocPassageRefV1Schema } from '../artifacts/artifactCollaborationV1.js';
-import { ExecutableParticipantSelectionV1Schema } from './executableParticipants.js';
+import { AuthoredExecutableParticipantSelectionV1Schema } from './executableParticipants.js';
 import { DiscussionIdSchema, DiscussionSessionParticipantRefV1Schema } from './references.js';
 import { DiscussionInitialAccountParticipantsV1Schema } from './participants.js';
 import { DiscussionDocPassageReplyTargetV1Schema } from './replyTargets.js';
@@ -26,11 +26,11 @@ export const DiscussionSecondOpinionPreviewSourceV1Schema = lazyZodSchema(() => 
 export type DiscussionSecondOpinionPreviewSourceV1 = z.infer<typeof DiscussionSecondOpinionPreviewSourceV1Schema>;
 
 export const DiscussionSecondOpinionReviewerV1Schema = lazyZodSchema(() => z.strictObject({
-  selection: ExecutableParticipantSelectionV1Schema,
+  selection: AuthoredExecutableParticipantSelectionV1Schema,
   sourceAccess: z.optional(z.enum(['read', 'quote_only'])),
   participantSlotId: z.optional(DiscussionIdSchema),
-}).check(z.refine(value => value.selection.kind !== 'model' || value.participantSlotId !== undefined,
-  'A selected model requires its retry-stable participant slot')));
+}).check(z.refine(value => value.selection.kind === 'session' || value.participantSlotId !== undefined,
+  'A new reviewer requires its retry-stable participant slot')));
 export type DiscussionSecondOpinionReviewerV1 = z.infer<typeof DiscussionSecondOpinionReviewerV1Schema>;
 
 export const DiscussionSecondOpinionPreviewInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -61,7 +61,7 @@ export const DiscussionSecondOpinionPreviewV1Schema = lazyZodSchema(() => z.stri
     disclosure: DiscussionSecondOpinionDisclosureV1Schema,
   })),
   reviewers: z.array(z.strictObject({
-    selection: ExecutableParticipantSelectionV1Schema,
+    selection: AuthoredExecutableParticipantSelectionV1Schema,
     sourceAccess: z.enum(['read', 'quote_only']),
     participantSlotId: z.optional(DiscussionIdSchema),
     runtimeAccountId: z.nullable(DiscussionIdSchema),

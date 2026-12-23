@@ -7,6 +7,7 @@ import {
 import { applyAccountSettingsHistoryRestoreV1, normalizeTransferredAccountSettingsHistoryV1 } from './accountSettingsHistoryRestoreV1.js';
 import { AccountSettingsHistorySavedSecretTransferV1Schema } from './accountSettingsApiV2.js';
 import { WebhookNotificationChannelV1Schema } from './notificationChannels.js';
+import { HAPPIER_REPLAY_MIN_SEED_CHARS } from '../../sessions/replaySeedBudget.js';
 import { DEFAULT_PROVIDER_SETTINGS_V1 } from '../../providers/settings/v1.js';
 
 const historicalProviderSelection = { 'agent:codex': { v: 1 as const, updatedAt: 1,
@@ -233,7 +234,7 @@ describe('applyAccountSettingsHistoryRestoreV1', () => {
     const origins = { 'acme.plugin': { serverIdentityId: 'srv_home', materializationRef: {
       machineId: 'machine-one', materializationId: 'materialization-one', pluginId: 'acme.plugin',
     } } };
-    const history = { sessionReplayMaxSeedChars: 1024, machineAdministrationSelectionsV1: { v: 1,
+    const history = { sessionReplayMaxSeedChars: HAPPIER_REPLAY_MIN_SEED_CHARS - 1, machineAdministrationSelectionsV1: { v: 1,
       targetsByKey: { agents: { serverIdentityId: 'srv_home', machineId: 'machine-one' } }, pluginExecutionOriginsByPluginId: origins } };
     expect(applyAccountSettingsHistoryRestoreV1({}, history)).toEqual({ status: 'applied', raw: {
       schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION, sessionReplayMaxSeedChars: 120000,

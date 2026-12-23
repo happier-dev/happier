@@ -483,13 +483,21 @@ describe('Runner Agent protocol', () => {
       selectedToolBindings: [{
         tool: {
           toolId: 'example.agent-context-companion/review-summary-tool',
-          actionId: 'review-summary',
+          actionId: 'example.agent-context-companion/actions/review-summary-tool',
           name: 'review_summary',
           title: 'Review summary',
           description: 'Summarize the bounded review transcript.',
           inputSchema: { type: 'object', additionalProperties: false },
           inputHints: {},
           safety: 'safe',
+          contextualDefaults: { sessionId: 'current_session' },
+          actionDefinition: {
+            id: 'example.agent-context-companion/actions/review-summary-tool',
+            safety: 'safe',
+            sideEffectClass: 'read',
+            returnsContent: 'none',
+          },
+          toolExposure: { mcp: 'discoverable_only' },
           examples: { voice: { argsExample: '{}' } },
           promptSnippet: 'Use review_summary when it helps the current turn.',
           promptGuidelines: ['Keep the summary tied to the requested review scope.'],
@@ -519,8 +527,24 @@ describe('Runner Agent protocol', () => {
 
     expect(AgentRuntimeDaemonTurnContributionRequestV1Schema.safeParse(request).success)
       .toBe(true);
-    expect(AgentRuntimeDaemonTurnContributionsResultV1Schema.safeParse(result).success)
-      .toBe(true);
+    const { contextualDefaults, actionDefinition, toolExposure } = result.selectedToolBindings[0].tool;
+    expect(AgentRuntimeDaemonTurnContributionsResultV1Schema.safeParse(result)).toMatchObject({
+      success: true,
+      data: {
+        selectedToolBindings: [{
+          expectedContributorOccurrenceId: result.selectedToolBindings[0].expectedContributorOccurrenceId,
+          tool: { contextualDefaults, actionDefinition, toolExposure },
+        }],
+        additionalInstructions: result.additionalInstructions,
+      },
+    });
+    expect(AgentRuntimeDaemonTurnContributionsResultV1Schema.safeParse({
+      ...result,
+      selectedToolBindings: [{
+        ...result.selectedToolBindings[0],
+        tool: { ...result.selectedToolBindings[0].tool, runtimeCredentials: {} },
+      }],
+    }).success).toBe(false);
     expect(AgentRuntimeDaemonTurnContributionsResultV1Schema.safeParse({
       ...result,
       prompt: 'replace the complete provider prompt',

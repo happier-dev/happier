@@ -32,8 +32,9 @@ export { DeploymentHealthStatusV1Schema, DeploymentHealthRoleV1Schema, Deploymen
 export { HealthAlertIdentityV1Schema, healthAlertIdentityTupleV1, type HealthAlertIdentityV1 } from './healthAlertIdentityV1.js';
 export { createHealthCheckSourceInstanceIdV1, HealthCheckSubjectV1Schema, HealthCheckSubjectV1ProtocolSchema, type HealthCheckSubjectV1 } from '../deployments/healthCheckSubjectV1.js';
 export { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_KINDS_V1, HealthCheckKindV1Schema, HealthCheckStatusV1Schema,
-  HealthCheckResultV1Schema, HealthCheckResultV1ProtocolSchema,
-  type HealthCheckKindV1, type HealthCheckStatusV1, type HealthCheckResultV1 } from '../deployments/healthCheckV1.js';
+  HealthCheckResultV1Schema, HealthCheckResultV1ProtocolSchema, DeploymentDomainCertificateRenewalObservationV1Schema,
+  type HealthCheckKindV1, type HealthCheckStatusV1, type HealthCheckResultV1,
+  type DeploymentDomainCertificateRenewalObservationV1 } from '../deployments/healthCheckV1.js';
 export { HealthCheckDefinitionV1Schema, HealthCheckSourceConfigV1Schema, HealthCheckSourceConfigV1ProtocolSchema,
   HealthCheckAlertChannelV1Schema, HealthCheckAlertsV1Schema, type HealthCheckAlertChannelV1, type HealthCheckAlertsV1,
   HealthCheckSetupInputV1Schema, HealthCheckSetupInputV1ProtocolSchema, type HealthCheckSetupInputV1,

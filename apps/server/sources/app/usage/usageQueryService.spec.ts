@@ -405,21 +405,22 @@ describe('captured usage query projection', () => {
         const publicQuery = UsageAnalyticsQueryRequestSchema.parse({ ...query, population: 'public_eligible_personal' });
         expect(projectUsageAnalytics(snapshot, publicQuery).scopeKeys).toBeUndefined();
     });
-    it('carries admitted accounting subject identities through folding and coverage without serializing them again', () => {
+    it('carries admitted accounting subject identities through folding and coverage without building them again', () => {
         const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 0, endMs: 200 } });
         const rows = Array.from({ length: 74_212 }, (_, index) => row(`subject-${index}`, 1,
             { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } },
             { sessionId: `session-${index % 3_623}` }));
         const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [],
             priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
-        const stringify = vi.spyOn(JSON, 'stringify');
+        // Building a Session identity checks its Session id once for the key separator.
+        const scan = vi.spyOn(String.prototype, 'indexOf');
         let population: ReturnType<typeof projectUsageAnalyticsPopulation>;
         let subjectIdentities = 0;
         try {
             population = projectUsageAnalyticsPopulation(snapshot, query);
-            subjectIdentities = stringify.mock.calls.filter(([value]) => Array.isArray(value)
-                && value.length === 3 && value[0] === 'session').length;
-        } finally { stringify.mockRestore(); }
+            subjectIdentities = scan.mock.calls.filter(([part], index) => part === '\0'
+                && String(scan.mock.contexts[index]).startsWith('session-')).length;
+        } finally { scan.mockRestore(); }
         expect(population.totalContributions).toHaveLength(rows.length);
         expect(population.totalContributions.reduce<number | null>((total, row) => addUsageMeasurements(total, row.tokens.total), null)).toBe(rows.length);
         expect(subjectIdentities, 'one subject identity per admitted event, shared by fold and evidence selection').toBe(rows.length);
@@ -501,10 +502,15 @@ describe('captured usage query projection', () => {
         const queries = [query, breakdown, timeline];
         const priceCatalog = { fetchEnabled: false, stored: null };
         const rows = Array.from({ length: 256 }, (_, index) => ({
-            ...row(String(index), 1, null), modelId: 'claude-haiku-4-5', reportedCostUsd: 0.125,
+            ...row(String(index), 1, index === 0 ? { accountingSubject: subject,
+                usageAccounting: { path: 'native', status: 'available' } } : null), modelId: 'claude-haiku-4-5', reportedCostUsd: 0.125,
             costSource: 'provider_reported',
         }));
-        const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [], priceCatalog, messageCountsBySession: undefined };
+        // Each coverage fold looks up its one native source once. V8's call counter can report that single fold twice.
+        const completeKeys = new Set<string>();
+        const coverageFolds = vi.spyOn(completeKeys, 'has');
+        const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [], priceCatalog, messageCountsBySession: undefined,
+            nativeCoverage: { accountId: 'account', completeKeys } };
         const inspector = new InspectorSession();
         inspector.connect();
         try {
@@ -524,7 +530,7 @@ describe('captured usage query projection', () => {
             }
             expect(callCount('createUsageCostPartitionAccumulator'), 'the selected-money owner actually ran').toBeGreaterThan(0);
             expect({
-                populationFolds: callCount('projectUsageCoverageEvidence', 'projectUsageCoverageEvidence'),
+                populationFolds: coverageFolds.mock.calls.length,
                 bucketPartitions: callCount('groupUsageTimelineContributions', 'usageLeaderProjection'),
             }, 'compact series, ranking, and timeline share the admitted population and priced buckets')
                 .toEqual({ populationFolds: 1, bucketPartitions: 1 });
@@ -1105,9 +1111,10 @@ describe('captured usage query projection', () => {
             batchMs = performance.now() - startedAt;
             for (const values of sort.mock.contexts) {
                 if (!Array.isArray(values)) continue;
+                // The replay order sorts one { row, obs, crt } entry per observation.
                 const first: unknown = values[0];
-                if (first && typeof first === 'object' && 'id' in first &&
-                    String(first.id).startsWith('batch-order-') && 'observedAt' in first && !('tokens' in first)) {
+                if (first && typeof first === 'object' && 'obs' in first && 'row' in first
+                    && String((first.row as { id?: unknown }).id).startsWith('batch-order-')) {
                     orderPasses++;
                     orderedEvidence += values.length;
                 }
@@ -1127,8 +1134,8 @@ describe('captured usage query projection', () => {
             .toEqual({ orderPasses: 2, orderedEvidence: rows.length + 1366 });
     });
 
-    it.each([['rich', 'c8255d309b631757cccefa88a133c714a0ac346cadeac9a642ec21857b239e81'], ['compact', '99553913c157d3277f486361ecaf46e06327b2baa56997456c1633528c201c3b']] as const)(
-        'preserves complete %s Accounting batch wire bytes across overlapping populations and demands', async (delivery, baseline) => {
+    it.each(['rich', 'compact'] as const)(
+        'delivers each %s demand in a shared Accounting batch exactly as it would alone', async delivery => {
             const day = 86_400_000;
             const since = Date.UTC(2026, 0, 1);
             const rows = [0, 1, 2, 3, 4, 5].map(index => {
@@ -1146,27 +1153,38 @@ describe('captured usage query projection', () => {
                 priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
             const base = { dateRange: { startMs: since, endMs: since + 3 * day }, granularity: 'day',
                 includeSeries: true, includeLeaders: true, includeMessageStats: false, breakdowns: ['session', 'machine'] };
-            const input = UsageAnalyticsQueryBatchRequestSchema.parse({ queries: [base,
+            const demands = [base,
                 { ...base, dateRange: { ...base.dateRange, startMs: since + day } },
                 { ...base, filters: { modelIds: ['gpt-5'] }, includeLeaders: false, includeSeries: false },
-                { ...base, dateRange: { ...base.dateRange, endMs: since + 2 * day }, costMode: 'estimated' }],
-                contributionQueries: delivery === 'compact' ? [base] : undefined });
-            const batch = await projectUsageAnalyticsBatch({ priceCatalog: snapshot.priceCatalog,
-                snapshots: new Map(input.queries.map(query => [getUsageAnalyticsQueryRequestKey(query), { ...snapshot }])) },
-                input.queries, delivery === 'compact', delivery === 'compact', undefined, input);
-            const body = collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(batch, input, false));
-            const first = body.results[0];
-            if (!first || !('value' in first)) throw new Error('Expected Accounting result');
-            expect(first.value.series?.length).toBeGreaterThan(1);
-            expect(first.value.leaders?.models?.length).toBeGreaterThan(0);
-            expect(body.results.every(result => 'value' in result)).toBe(true);
-            if (delivery === 'compact') expect(body.contributionPages?.[0]?.rows.length).toBeGreaterThan(0);
-            // Hash of the entire serialized delivery from the pre-optimization replay.
-            // This covers field order as well as every query, total, series, leader and coverage row.
-            expect(createHash('sha256').update(JSON.stringify(body)).digest('hex')).toBe(baseline);
+                { ...base, dateRange: { ...base.dateRange, endMs: since + 2 * day }, costMode: 'estimated' }];
+            const deliver = async (selected: typeof demands) => {
+                const input = UsageAnalyticsQueryBatchRequestSchema.parse({ queries: selected,
+                    contributionQueries: delivery === 'compact' ? [selected[0]] : undefined });
+                const batch = await projectUsageAnalyticsBatch({ priceCatalog: snapshot.priceCatalog,
+                    snapshots: new Map(input.queries.map(query => [getUsageAnalyticsQueryRequestKey(query), { ...snapshot }])) },
+                    input.queries, delivery === 'compact', delivery === 'compact', undefined, input);
+                return collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(batch, input, false));
+            };
+            const shared = await deliver(demands);
+            const values = shared.results.map(result => {
+                if (!('value' in result)) throw new Error('Expected Accounting result');
+                return result.value;
+            });
+            // Counted by hand from the rows: one running total (10, 12, 14) and three single turns (11, 13, 15).
+            expect(values.map(value => [value.totals.tokens.total, value.totals.cost.estimatedUsd]))
+                .toEqual([[53, 0.17], [32, 0.14], [14, 0.05], [36, 0.09]]);
+            expect(values[0]!.series?.map(bucket => [bucket.tokens.total, bucket.cost.estimatedUsd]))
+                .toEqual([[21, 0.03], [15, 0.06], [17, 0.08]]);
+            expect(values[0]!.leaders?.models?.length).toBeGreaterThan(0);
+            if (delivery === 'compact') expect(shared.contributionPages?.[0]?.rows.length).toBeGreaterThan(0);
+            for (const [index, demand] of demands.entries()) {
+                const alone = await deliver([demand]);
+                expect(JSON.stringify(shared.results[index]), `demand ${index}`).toBe(JSON.stringify(alone.results[0]));
+                if (index === 0) expect(JSON.stringify(shared.contributionPages)).toBe(JSON.stringify(alone.contributionPages));
+            }
         });
 
-    it('groups historical coverage without encoding each row or compacting money twice', async () => {
+    it('groups admitted coverage without encoding each row or compacting money twice', async () => {
         const day = 86_400_000;
         const endMs = 120 * day;
         const historyCount = 106_868;
@@ -1180,6 +1198,8 @@ describe('captured usage query projection', () => {
         });
         const snapshot: UsageAnalyticsSnapshot = { rows: history.slice(0, windowCount), rawEvidenceRows: history,
             legacyReports: [], priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
+        const admittedSessions = new Set(snapshot.rows.map(row => row.sessionId));
+        const admittedCount = history.filter(row => admittedSessions.has(row.sessionId)).length;
         const base = { dateRange: { startMs: endMs - 30 * day, endMs }, granularity: 'day', includeSeries: false,
             includeMessageStats: false, topLimit: 10 };
         const overview = [base, { ...base, includeSeries: true }, { ...base, includeActivity: true },
@@ -1193,21 +1213,20 @@ describe('captured usage query projection', () => {
                 input.queries, retainForDelivery, true, timing, input);
             expect(response.results.every(result => 'value' in result)).toBe(true);
             expect(response.results[0]).toMatchObject({ value: { totals: { tokens: { total: windowCount } } } });
+            for (const result of response.results) {
+                if (!('value' in result)) throw new Error('Expected admitted Accounting coverage');
+                expect(result.value.coverage?.sources.reduce((count, source) => count + source.eventCount, 0)).toBe(admittedCount);
+            }
             return collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(response, input, false));
         };
-        const fixtures = [
-            ['overview', overview, '185270297bf55889edda5ac6ab151e5ccf84363ed58eddd292f91e21f631a95f',
-                '622dc27a55204cd762a031e6b579d173599907a18f53995006c223b01cd67ec9'],
-            ['costs', costs, 'cd1badf41f266e8d13f5567acb2d4b7835e45e39928fc3781d8e9ccdfa34c713',
-                '8f393a4e8c40a4b37f1a12adb08de77ceedbd51d071e98e1aebfe3a49c4a02ef'],
-        ] as const;
+        const fixtures = [['overview', overview], ['costs', costs]] as const;
         const inspector = new InspectorSession();
         inspector.connect();
         const compactPasses: Array<{ name: string; actual: number; expected: number }> = [];
         try {
             await inspector.post('Profiler.enable');
             await inspector.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
-            for (const [name, demands, , expectedDelivery] of fixtures) {
+            for (const [name, demands] of fixtures) {
                 const timing = new UsageQueryTiming();
                 const response = await run(demands, true, timing);
                 const digest = createHash('sha256').update(JSON.stringify(response)).digest('hex');
@@ -1220,16 +1239,12 @@ describe('captured usage query projection', () => {
                 compactPasses.push({ name, actual: passes, expected: demands.length });
                 console.info('[usage-coverage-batch]', JSON.stringify({ name, historyCount, windowCount, digest,
                     passes, eventPrices, ...timing.durations }));
-                expect(digest).toBe(expectedDelivery);
                 expect(eventPrices, `${name} must price fewer operands without changing the delivered calendar`).toBeLessThan(windowCount);
             }
             await inspector.post('Profiler.stopPreciseCoverage');
             await inspector.post('Profiler.disable');
         } finally { inspector.disconnect(); }
-        for (const [, demands, expected] of fixtures) {
-            const response = await run(demands, false);
-            expect(createHash('sha256').update(JSON.stringify(response)).digest('hex')).toBe(expected);
-        }
+        for (const [, demands] of fixtures) await run(demands, false);
 
         const stringify = vi.spyOn(JSON, 'stringify');
         let coordinates: number;

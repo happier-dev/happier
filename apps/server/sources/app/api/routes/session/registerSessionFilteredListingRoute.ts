@@ -1,3 +1,4 @@
+import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { SessionListQueryResponseV1Schema, SessionRuntimeManagedSubtreeListResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { SessionListQueryV1Schema, SessionListUnavailableQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { z } from 'zod/mini';
@@ -62,6 +63,7 @@ export function registerSessionFilteredListingRoute(app: Fastify): void {
                 userId: request.userId,
                 authentication: readSessionAccessAuthenticationFromRequest(request),
                 source: { kind: 'query', query: request.body },
+                retentionEnv: await readRequestHomeEnv(request),
                 timing,
                 rowRepresentabilityWhere: createSessionMetadataListRepresentabilityWhere(
                     readAccountStoredContentCompatibilityForHttpRequest(request),

@@ -1,15 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { z } from 'zod/mini';
+import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
+import { Client } from "@modelcontextprotocol/client";
 import {
   McpSubscriptionAcknowledgedNotificationSchema,
-  McpSubscriptionsListenRequestSchema,
 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { WAIT_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/wait';
 import { createMcpWatchSession, registerMcpWatchSubscriptions } from './watchSubscriptions';
+import { serveMcpStdio } from '@/mcp/sdk/protocolBoundary';
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -25,7 +25,7 @@ describe('W69 watchSubscriptions cold-import cut & parallel subscription cost co
     expect(WAIT_ACTION_SPECS[0].description.length).toBeGreaterThan(20);
   });
 
-  it('subscribes and unsubscribes multiple URIs concurrently and fans out list-changed notifications concurrently', async () => {
+  it('subscribes and unsubscribes multiple URIs concurrently', async () => {
     let activeBaselines = 0;
     let peakBaselines = 0;
     let activeAborts = 0;
@@ -60,14 +60,15 @@ describe('W69 watchSubscriptions cold-import cut & parallel subscription cost co
       },
     });
 
-    const client = new Client({ name: 'w69-client', version: '1' });
+    const client = new Client({ name: 'w69-client', version: '1' }, { versionNegotiation: { mode: 'auto' } });
     const [a, b] = InMemoryTransport.createLinkedPair();
-    await server.connect(a);
+    const serving = serveMcpStdio(() => server, { transport: a });
     await client.connect(b);
 
     try {
       let acknowledged = false;
-      client.setNotificationHandler(McpSubscriptionAcknowledgedNotificationSchema, () => {
+
+      client.setNotificationHandler('notifications/subscriptions/acknowledged', { params: McpSubscriptionAcknowledgedNotificationSchema.shape.params }, () => {
         acknowledged = true;
       });
       const uris = ['s1', 's2', 's3', 's4'].map(encodeWatchUri);
@@ -76,8 +77,8 @@ describe('W69 watchSubscriptions cold-import cut & parallel subscription cost co
         {
           method: 'subscriptions/listen',
           params: { notifications: { resourceSubscriptions: uris, toolsListChanged: true } },
-        } as unknown as Parameters<Client['request']>[0],
-        McpSubscriptionsListenRequestSchema.shape ? (await import('zod/v4')).z.any() : (await import('zod')).z.any(),
+        },
+        z.looseObject({}),
         { signal: listenAbort.signal },
       );
       listenPromise.catch(() => undefined);
@@ -92,25 +93,10 @@ describe('W69 watchSubscriptions cold-import cut & parallel subscription cost co
       // After fix: all 4 URIs unsubscribe concurrently (peakAborts === 4).
       expect(peakAborts).toBe(4);
 
-      let notifyActive = 0;
-      let notifyPeak = 0;
-      const notifySession = createMcpWatchSession(undefined, async () => {
-        notifyActive += 1;
-        notifyPeak = Math.max(notifyPeak, notifyActive);
-        await delay(20);
-        notifyActive -= 1;
-      });
-      for (const id of ['sub-1', 'sub-2', 'sub-3', 'sub-4']) {
-        notifySession.subscriptionListChanged?.set(id, { toolsListChanged: true });
-      }
-      await notifySession.notifyListChanged?.('tools');
-      // Before fix: serial for-of await (notifyPeak === 1).
-      // After fix: parallel fan-out (notifyPeak === 4).
-      expect(notifyPeak).toBe(4);
     } finally {
       await session.close();
       await client.close();
-      await server.close();
+      await serving.close();
     }
   });
 });

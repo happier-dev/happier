@@ -36,7 +36,15 @@ import { resolveFreshPluginMachineExecutionOrigin } from '@/sync/domains/machine
 import { readCurrentAppShellPluginUiExecutionOriginCandidates, subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { readSeededPluginEventAutomationSetupFailure, readPluginEventAutomationWatcherFailure, resolvePluginEventAutomationObserverMaterialization,
     type PluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
-import { useAllProfileMachineInventorySnapshots } from '@/sync/domains/machines/useMachineInventorySnapshots';
+import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
+import {
+    useAllProfileMachineInventorySnapshots,
+    type MachineInventoryFactsSelector,
+} from '@/sync/domains/machines/useMachineInventorySnapshots';
+import {
+    isLiveMachineInventoryRow,
+    readMachineInventoryRowReadiness,
+} from '@/sync/domains/machines/resolveServerScopedMachines';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import {
     useActivePluginAccountAvailabilityReader,
@@ -296,6 +304,14 @@ function readMaximumObservationAgeMs(value: string): Readonly<{
  * exact no-invoke Action form, and leaves durable writing to the incumbent
  * Automation API/store owner.
  */
+const selectAutomationWatcherMachineFacts: MachineInventoryFactsSelector = (machine, _scope, _nowMs, availability) => [
+    isPersistentMachine(machine),
+    isLiveMachineInventoryRow(machine, true),
+    readMachineInventoryRowReadiness(machine),
+    availability,
+    machine.availability?.kind ?? null,
+];
+
 export function usePluginEventAutomationComposer(params: Readonly<{
     machineId: string | null;
     serverId: string | null;
@@ -324,7 +340,6 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const { executeValue: executeWebhookAction } = useMountedActionExecution(accountLifetime?.scope);
     const availabilityReader = useActivePluginAccountAvailabilityReader();
     const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier();
-    const machineSnapshots = useAllProfileMachineInventorySnapshots();
     const initialEditSeed = params.initialEditSeed ?? null;
     const initialSetupSeed = params.newSourceSetup?.seed ?? params.initialSetupSeed;
     const movingSavedSource = params.savedSourceSetup?.chooseWatcher === true;
@@ -333,6 +348,13 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const [selectedEvent, setSelectedEvent] = React.useState<DaemonContributionRegistryProjectionAutomationEligibleEventV1 | null>(null);
     const selectedEventRef = React.useRef(selectedEvent);
     selectedEventRef.current = selectedEvent;
+    const watcherPluginId = selectedEvent?.event.identity.pluginId ?? initialEditSeed?.eventRef.pluginId ?? initialEventRef?.pluginId ?? '';
+    const needsMachineSnapshots = Boolean(watcherPluginId || params.newSourceSetup);
+    const machineSnapshots = useAllProfileMachineInventorySnapshots(
+        needsMachineSnapshots,
+        undefined,
+        selectAutomationWatcherMachineFacts,
+    );
     const [configuredSetup, setConfiguredSetup] = React.useState<PluginEventAutomationCreateDraft | null>(null);
     // An override survives reconfiguring the same source. Absence preserves the persisted choice.
     const [approvalProfileOverride, setApprovalProfileOverride] = React.useState<Readonly<{ value: string | null }> | null>(null);
@@ -517,7 +539,6 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         () => availabilityReader?.readMaterializations() ?? null,
         [availabilityReader],
     );
-    const watcherPluginId = selectedEvent?.event.identity.pluginId ?? initialEditSeed?.eventRef.pluginId ?? initialEventRef?.pluginId ?? '';
     const monitoringMachineId = nativeSetupResume?.machineId ?? (initialSetupSeed && (!selectedEvent
         || arePluginContributionIdentitiesEqual(initialSetupSeed.eventRef, selectedEvent.event.identity))
         ? initialSetupSeed.monitoringMachineId : undefined);

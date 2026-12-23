@@ -87,7 +87,7 @@ it("erases a member while a Home administrator has an unrelated Session in fligh
             const result = await deletion;
             const body = await result.json();
             expect(result.status, JSON.stringify(body)).toBe(200);
-            expect(AccountErasureResponseV1Schema.parse(body)).toEqual({ status: "deleted" });
+            expect(AccountErasureResponseV1Schema.parse(body)).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
             expect(await db.account.findUnique({ where: { id: target.id } })).toBeNull();
             expect(await db.session.findUnique({ where: { id: session.id } })).not.toBeNull();
         }, { authentication: "real" });

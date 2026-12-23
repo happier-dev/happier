@@ -197,6 +197,17 @@ function encodeSessionIdPathSegment(sessionId: string): string {
   return encodeURIComponent(String(sessionId ?? ''));
 }
 
+/** The one Session detail GET path: the reader requests it and callers that sign before reading sign it. */
+export function sessionDetailRequestPath(sessionId: string, accessProjectionVersion: 1 | undefined,
+  projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION): string {
+  const queryParams = [
+    ...(accessProjectionVersion === 1 ? ['accessProjectionVersion=1'] : []),
+    ...(projection ? [`projection=${projection}`] : []),
+  ];
+  const query = queryParams.length > 0 ? `?${queryParams.join('&')}` : '';
+  return `/v2/sessions/${encodeSessionIdPathSegment(sessionId)}${query}`;
+}
+
 export async function fetchAdmittedSessionBrowserPolicy(params: Readonly<{
   token: string;
   sessionId: string;
@@ -323,18 +334,16 @@ const sessionByIdInFlightRequests = new Map<string, Promise<SessionByIdHttpRespo
 function buildSessionByIdInFlightKey(params: Readonly<{
   serverUrl: string;
   token: string;
-  encodedSessionId: string;
+  /** The Session detail path with its query (access projection version and record projection): each selects a different body. */
+  requestPath: string;
   requestPurpose: string;
-  /** The request's query (access projection version and record projection): each selects a different body. */
-  query: string;
   timeoutMs: number;
 }>): string {
   return [
     params.serverUrl,
     params.token,
-    params.encodedSessionId,
+    params.requestPath,
     params.requestPurpose,
-    params.query,
     String(params.timeoutMs),
   ].join('\u0000');
 }
@@ -344,7 +353,7 @@ async function getSessionByIdResponse(params: Readonly<{
   authorizationHeaders?: Readonly<Record<string, string>>;
   resolveAuthorizationHeaders?: (request: Readonly<{
     method: 'GET'; path: string;
-  }>) => Readonly<Record<string, string>> | null;
+  }>) => Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
   sessionId: string;
   serverUrl?: string;
   reason: SessionSnapshotRefreshReason;
@@ -354,15 +363,9 @@ async function getSessionByIdResponse(params: Readonly<{
   projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION;
 }>): Promise<SessionByIdHttpResponse> {
   const serverUrl = params.serverUrl ?? resolveServerHttpBaseUrl();
-  const encodedSessionId = encodeSessionIdPathSegment(params.sessionId);
-  const queryParams = [
-    ...(params.accessProjectionVersion === 1 ? ['accessProjectionVersion=1'] : []),
-    ...(params.projection ? [`projection=${params.projection}`] : []),
-  ];
-  const query = queryParams.length > 0 ? `?${queryParams.join('&')}` : '';
-  const sessionDetailUrl = `${serverUrl}/v2/sessions/${encodedSessionId}${query}`;
-  const requestPath = `/v2/sessions/${encodedSessionId}${query}`;
-  const resolvedAuthorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path: requestPath })
+  const requestPath = sessionDetailRequestPath(params.sessionId, params.accessProjectionVersion, params.projection);
+  const sessionDetailUrl = `${serverUrl}${requestPath}`;
+  const resolvedAuthorizationHeaders = await params.resolveAuthorizationHeaders?.({ method: 'GET', path: requestPath })
     ?? (params.resolveAuthorizationHeaders ? null : params.authorizationHeaders);
   if (params.resolveAuthorizationHeaders && !resolvedAuthorizationHeaders) {
     throw createExternalActionHeaderRefusalError();
@@ -408,9 +411,8 @@ async function getSessionByIdResponse(params: Readonly<{
   const key = buildSessionByIdInFlightKey({
     serverUrl,
     token: params.token,
-    encodedSessionId,
+    requestPath,
     requestPurpose: resolveSessionSnapshotRequestPurpose(resolveSessionSnapshotRequestCoalescingReason(params.reason)),
-    query,
     timeoutMs,
   });
   const existing = sessionByIdInFlightRequests.get(key);
@@ -442,7 +444,7 @@ type SessionByIdRequest = Readonly<{
   authorizationHeaders?: Readonly<Record<string, string>>;
   resolveAuthorizationHeaders?: (request: Readonly<{
     method: 'GET'; path: string;
-  }>) => Readonly<Record<string, string>> | null;
+  }>) => Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
   sessionId: string;
   serverUrl?: string;
   reason: SessionSnapshotRefreshReason;
@@ -512,8 +514,8 @@ export async function fetchRestrictedSessionAttachDetail(params: Pick<SessionByI
   const { resolveAuthorizationHeaders, ...request } = params;
   const result = await readSessionByIdPayload({
     ...request,
-    ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: (target) => {
-      const proof = resolveAuthorizationHeaders(target);
+    ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: async (target) => {
+      const proof = await resolveAuthorizationHeaders(target);
       return proof ? { ...proof, Authorization: `Bearer ${params.token}` } : null;
     } } : {}),
   });
@@ -741,6 +743,21 @@ export async function* fetchSessionOrganizationPlacementBatches(
       yield { ok: false, error };
     }
   }
+}
+
+/** The Account's active Folder definitions, still sealed; the caller opens them with its display host. */
+export async function fetchSessionOrganizationFolders(params: Readonly<{ token: string; signal?: AbortSignal }>) {
+  const path = '/v2/session-organization?includeTags=false&includeLabels=false';
+  const response = await axios.get(`${resolveServerHttpBaseUrl()}${path}`, {
+    headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.token}` },
+    ...(params.signal ? { signal: params.signal } : {}),
+    timeout: configuration.sessionControlHttpTimeoutMs,
+    validateStatus: () => true,
+  });
+  if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status, response.data);
+  if (response.status !== 200) throwUnexpectedStatusError(path, response.status);
+  return parseOrThrow(SessionOrganizationSnapshotResponseSchema, response.data,
+    'Unexpected /v2/session-organization response shape').snapshot.folders;
 }
 
 /** Strict reads require every requested assignment batch to be available. */

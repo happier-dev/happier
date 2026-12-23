@@ -8,7 +8,7 @@ import {
   parseConversationConnectionWebhookSourceInstanceIdV1, type ConversationProviderFailureV1,
 } from '@happier-dev/channels-protocol/v1';
 
-import { fetchMail, parseProviderEmail, readEmailConnectionConfig } from './channelActions.js';
+import { fetchMail, inboundEmailContentOptions, parseProviderEmail, readEmailConnectionConfig } from './channelActions.js';
 import { EMAIL_CHANNEL_ACTION_IDS, EMAIL_CHANNEL_PLUGIN_ID, EMAIL_RESEND_WEBHOOK_ID } from './constants.js';
 import { normalizeEmailAddress } from './email/address.js';
 import { projectEmailObservation } from './email/observation.js';
@@ -55,7 +55,7 @@ export async function receiveResendEmail(
 
   const snapshot = ConversationProviderConnectionsSnapshotV1Schema.parse(await context.services.actions.execute(
     { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead },
-    { connectionId, webhookEndpointId }, { signal: context.signal }));
+    { connectionId, webhookEndpointId, includeObservationBindings: true }, { signal: context.signal }));
   const connection = snapshot[connectionId];
   if (!connection?.enabled) return { kind: 'settled', disposition: 'ignored' };
   const config = readEmailConnectionConfig(connection);
@@ -75,7 +75,7 @@ export async function receiveResendEmail(
   // The receiving mailbox retains the same original that reply and attachment Actions address.
   const raw = await fetchMail(messageId, config, connection, transport, context);
   if (raw.kind !== 'raw') return providerFailure(raw);
-  const mail = await parseProviderEmail(Buffer.from(raw.mimeBase64, 'base64'), config, context);
+  const mail = await parseProviderEmail(Buffer.from(raw.mimeBase64, 'base64'), inboundEmailContentOptions(config, connection.bindings), context);
   if (isPluginError(mail)) return { kind: mail.retryable ? 'retry' : 'deadLetter', code: mail.code };
   if (mail.messageId !== messageId || mail.from === null || normalizeEmailAddress(mail.from) !== verified.from) {
     return { kind: 'settled', disposition: 'ignored' };

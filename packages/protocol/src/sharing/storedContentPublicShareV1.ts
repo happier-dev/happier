@@ -13,6 +13,8 @@ import { DiscussionLocalIdSchema, DiscussionMessageIdSchema, DiscussionTextMessa
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../sessions/messages/sessionStoredMessageContent.js';
 import { SessionMessageRoleSchema } from '../sessions/messages/sessionMessageRole.js';
 import { OpenedMessageReactionV1Schema, ReactionFactV1Schema } from '../expressions/reactionsV1.js';
+import { ArtifactJsonUpdateHttpInputV1Schema } from '../artifacts/artifactMutationHttpV1.js';
+import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { ArtifactCreateIdV1Schema } from '../artifacts/artifactIdV1.js';
 import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -140,16 +142,23 @@ export async function openPublicShareReviewEmailsV1(input: Readonly<{
   return addresses;
 }
 
-const publicReviewContent = lazyZodSchema(() => z.discriminatedUnion('t', [
-  z.strictObject({ t: z.literal('plain'), v: z.lazy(() => DiscussionTextMessageContentV1Schema).check(z.refine(
-    content => !!content.publicReview && !content.externalSource && content.parts.every(part => part.t === 'text'),
-  )) }),
-  z.strictObject({ t: z.literal('encrypted'), c: z.base64() }),
-]));
+function createPublicReviewContentSchema(author: 'guest' | 'owner') {
+  return lazyZodSchema(() => z.discriminatedUnion('t', [
+    z.strictObject({ t: z.literal('plain'), v: z.lazy(() => DiscussionTextMessageContentV1Schema).check(z.refine(
+      content => !!content.publicReview && !content.externalSource && content.parts.every(
+        part => part.t === 'text' || (author === 'owner' && part.t === 'expression'),
+      ),
+    )) }),
+    z.strictObject({ t: z.literal('encrypted'), c: z.base64() }),
+  ]));
+}
+
+const guestReviewContent = createPublicReviewContentSchema('guest');
+const ownerReviewContent = createPublicReviewContentSchema('owner');
 
 export const PublicShareReviewCommentInputV1Schema = lazyZodSchema(() => z.strictObject({
   localId: DiscussionLocalIdSchema,
-  content: publicReviewContent,
+  content: guestReviewContent,
   replyTo: z.optional(DiscussionMessageIdSchema),
   email: z.optional(PublicShareReviewEmailV1Schema),
 }).check(z.refine(value => !value.replyTo || value.content.t === 'encrypted' || !value.content.v.publicReview?.pin)));
@@ -162,13 +171,13 @@ export const PublicShareReviewOwnerModerationV1Schema = lazyZodSchema(() => z.ex
 }));
 export const PublicShareReviewOwnerReplyV1Schema = lazyZodSchema(() => z.extend(PublicShareReviewOwnerCommentTargetV1Schema, {
   comment: z.strictObject({
-    localId: DiscussionLocalIdSchema, content: publicReviewContent, replyTo: DiscussionMessageIdSchema,
+    localId: DiscussionLocalIdSchema, content: ownerReviewContent, replyTo: DiscussionMessageIdSchema,
   }).check(z.refine(value => value.content.t === 'encrypted' || !value.content.v.publicReview?.pin)),
 }));
 export const PublicShareReviewMutationResultV1Schema = lazyZodSchema(() => z.strictObject({ success: z.literal(true) }));
 
 export const PublicShareReviewCommentEditV1Schema = lazyZodSchema(() => z.strictObject({
-  content: publicReviewContent,
+  content: guestReviewContent,
 }));
 
 export const PublicShareReviewKeyMaterialV1Schema = lazyZodSchema(() => z.strictObject({
@@ -265,7 +274,24 @@ export type PublicShareReviewCommentV1 = z.infer<typeof PublicShareReviewComment
 export type PublicShareReviewCommentInputV1 = z.infer<typeof PublicShareReviewCommentInputV1Schema>;
 export type PublicShareReviewKeyMaterialV1 = z.infer<typeof PublicShareReviewKeyMaterialV1Schema>;
 
-export const StoredContentPublicShareCreateRequestV1Schema = lazyZodSchema(() => z.strictObject({
+/** The content and both compare-and-set versions of an existing frozen Workflow copy. */
+export const WorkflowPublicShareCopyMutationV1Schema = lazyZodSchema(() => {
+  const stored = ArtifactJsonUpdateHttpInputV1Schema.shape;
+  return z.strictObject({
+    header: z.nonoptional(stored.header), body: z.nonoptional(stored.body),
+    expectedHeaderVersion: z.nonoptional(stored.expectedHeaderVersion), expectedBodyVersion: z.nonoptional(stored.expectedBodyVersion),
+    provenance: stored.provenance, provenanceDataEncryptionKey: stored.provenanceDataEncryptionKey,
+    expectedOwnerContentPublicKeyFingerprint: stored.expectedOwnerContentPublicKeyFingerprint,
+  });
+});
+export type WorkflowPublicShareCopyMutationV1 = z.infer<typeof WorkflowPublicShareCopyMutationV1Schema>;
+
+const WorkflowPublicShareCopyMutationFromArtifactUpdateV1Schema = lazyZodSchema(() => z.object(WorkflowPublicShareCopyMutationV1Schema.shape));
+export function readWorkflowPublicShareCopyMutationFromArtifactUpdateV1(input: unknown): WorkflowPublicShareCopyMutationV1 {
+  return WorkflowPublicShareCopyMutationFromArtifactUpdateV1Schema.parse(input);
+}
+
+const StoredContentPublicShareCreateBaseV1Schema = lazyZodSchema(() => z.strictObject({
   ...PublicShareCommentSettingsV1Schema.shape,
   reviewKeys: z.optional(PublicShareReviewKeyMaterialV1Schema),
   useReviewDefaults: z.optional(z.literal(true)),
@@ -277,6 +303,16 @@ export const StoredContentPublicShareCreateRequestV1Schema = lazyZodSchema(() =>
   maxUses: z.optional(z.number().check(z.int(), z.positive())),
   isConsentRequired: z.optional(z.boolean()),
   networkOff: z.optional(z.boolean()),
+}));
+export const StoredContentPublicShareCreateRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  ...StoredContentPublicShareCreateBaseV1Schema.shape,
+  workflowCopyMutation: z.optional(WorkflowPublicShareCopyMutationV1Schema),
+  workflowSourceArtifactId: z.optional(z.string().check(z.minLength(1))),
+  previousWorkflowLink: z.optional(z.strictObject({
+    artifactId: z.string().check(z.minLength(1)),
+    shareId: z.string().check(z.minLength(1)),
+    preserveBearer: z.optional(z.literal(true)),
+  })),
 }));
 export type StoredContentPublicShareCreateRequestV1 = z.infer<typeof StoredContentPublicShareCreateRequestV1Schema>;
 
@@ -313,6 +349,7 @@ export type StoredContentPublicSharesListResponseV1 = z.infer<typeof StoredConte
 export const StoredContentPublicShareCreateResponseV1Schema = lazyZodSchema(() => z.strictObject({
   publicShare: StoredContentPublicShareV1Schema,
   viewerOrigin: z.string().check(z.url()),
+  workflowCopyRevision: z.optional(ArtifactRevisionV1Schema),
 }));
 
 export const CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1 = '/v1/account-directory/design-preview-publications';
@@ -338,7 +375,7 @@ const cloudDesignRevisionWrite = z.strictObject({
 
 /** The connected Account sends its own recipient envelope and the independent fragment envelope. */
 export const CloudDesignPreviewPublicationCreateV1Schema = lazyZodSchema(() => z.strictObject({
-  ...z.omit(StoredContentPublicShareCreateRequestV1Schema, { subject: true, keyDerivation: true, useReviewDefaults: true }).shape,
+  ...z.omit(StoredContentPublicShareCreateBaseV1Schema, { subject: true, keyDerivation: true, useReviewDefaults: true }).shape,
   artifactId: ArtifactCreateIdV1Schema,
   header: cloudDesignCiphertext,
   body: cloudDesignCiphertext,
@@ -364,9 +401,16 @@ export const CloudDesignPreviewPublicationUpdateV1Schema = lazyZodSchema(() => z
 }).check(z.refine(value => value.blob === undefined || value.body !== undefined)));
 export type CloudDesignPreviewPublicationUpdateV1 = z.infer<typeof CloudDesignPreviewPublicationUpdateV1Schema>;
 
+export const CloudDesignPreviewPublicationReadQueryV1Schema = lazyZodSchema(() => z.strictObject({
+  includeBody: z.optional(z.literal('true')),
+  previewBodyVersion: z.optional(z.coerce.number().check(z.int(), z.positive())),
+}));
+
 export const CloudDesignPreviewPublicationV1Schema = lazyZodSchema(() => z.strictObject({
   ...StoredContentPublicShareCreateResponseV1Schema.shape,
   header: z.optional(cloudDesignCiphertext),
+  body: z.optional(cloudDesignCiphertext),
+  blob: z.optional(cloudDesignBlob),
   headerVersion: cloudDesignVersion,
   bodyVersion: cloudDesignVersion,
   dataEncryptionKey: cloudDesignCiphertext,

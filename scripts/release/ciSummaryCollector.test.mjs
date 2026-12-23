@@ -33,7 +33,7 @@ test('explicit CLI selection owns the managed runtime without spilling into othe
 });
 
 test('every run selector resolves to its complete job set', () => {
-  assert.deepEqual(SELECTOR_JOBS.run_ui, ['ui-unit', 'ui-integration', 'ui', 'action-map-drift']);
+  assert.deepEqual(SELECTOR_JOBS.run_ui, ['ui-unit', 'ui-integration', 'ui', 'action-map-drift', 'voice-visual-mit-only']);
   assert.deepEqual(SELECTOR_JOBS.run_shared_packages, ['shared-packages-unit', 'process-identity-windows', 'session-holder-windows']);
   assert.deepEqual(SELECTOR_JOBS.run_build_smoke, ['build-smoke']);
   assert.deepEqual(SELECTOR_JOBS.run_installers_smoke, [
@@ -50,6 +50,7 @@ test('every run selector resolves to its complete job set', () => {
   assert.deepEqual(Object.keys(SELECTOR_JOBS).sort(), [...new Set(declaredSelectors)].sort());
 
   const jobs = YAML.parse(workflow)?.jobs ?? {};
+  assert.ok(jobs.ci_summary.needs.includes('voice-visual-mit-only'));
   for (const [selector, selectedJobs] of Object.entries(SELECTOR_JOBS)) {
     const selectorPattern = new RegExp(`inputs\\.${selector}(?![a-z0-9_])`, 'u');
     const jobsUsingSelector = Object.entries(jobs)
@@ -74,12 +75,14 @@ test('explicit selection requires every selected job while leaving unrelated ski
     'ui',
     'ui-integration',
     'ui-unit',
+    'voice-visual-mit-only',
   ]);
 
   const summary = collectCiSummary({
     needs: {
       ui: { result: 'skipped' },
       'ui-unit': { result: 'success' },
+      'voice-visual-mit-only': { result: 'skipped' },
       'ui-integration': { result: 'success' },
       'action-map-drift': { result: 'success', outputs: { command_executed: 'true' } },
       // run_shared_packages owns this job; a UI-only selection skips it.
@@ -89,7 +92,7 @@ test('explicit selection requires every selected job while leaving unrelated ski
     },
     requiredJobs: required,
   });
-  assert.deepEqual(summary.failures.map(({ id }) => id), ['ui']);
+  assert.deepEqual(summary.failures.map(({ id }) => id), ['ui', 'voice-visual-mit-only']);
 });
 
 test('explicit selection is authoritative regardless of the reusable caller event', () => {

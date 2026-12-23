@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { growthGscDimensionRowPrefix, growthGscSyncStateRowId } from '@happier-dev/protocol/growth/gscRowsV1';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { db } from '@/storage/db';
@@ -28,7 +29,7 @@ it('erases Cloud Growth placement and history with their Account and retains ano
         await expect(store.writeSiteRows(siteId, 1, [site])).resolves.toEqual({ ok: true });
     }
 
-    await expect(deleteAccountForErasure({ accountId: account.id })).resolves.toEqual({ status: 'deleted' });
+    await expect(deleteAccountForErasure({ accountId: account.id })).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
     await expect(owner.readPlacement(siteId)).resolves.toBeNull();
     await expect(owner.listSiteRows(siteId, 'site', { take: 10 })).resolves.toEqual([]);
     await expect(other.listSiteRows(siteId, 'site', { take: 10 })).resolves.toEqual([site]);
@@ -84,38 +85,98 @@ it('writes and signals only changed GSC snapshots with bounded SQL statements', 
     const siteId = randomUUID();
     const property = 'sc-domain:example.com';
     await store.createPlacement(siteId, { kind: 'cloud' });
-    const rows = Array.from({ length: 30 }, (_, index) => ({ kind: 'gscDay' as const,
-        id: `${property}:2026-11-${String(index + 1).padStart(2, '0')}`,
-        value: { property, date: `2026-11-${String(index + 1).padStart(2, '0')}`,
-            clicks: index, impressions: 100, ctr: index / 100, position: 5, syncedAt: 1 } }));
-    const snapshot = [...rows, { kind: 'gscDimension' as const, id: JSON.stringify([property, 'query', 'growth']),
-        value: { property, dimension: 'query', key: 'growth', windowStart: '2026-11-01', windowEnd: '2026-11-30',
-            clicks: 30, impressions: 300, ctr: 0.1, position: 5, syncedAt: 1 } }];
+    const daily = Array.from({ length: 28 }, (_, index) => ({
+        date: `2026-11-${String(index + 1).padStart(2, '0')}`,
+        clicks: index, impressions: 100, ctr: index / 100, position: 5,
+    }));
+    const snapshot = {
+        property, window: { windowStart: '2026-11-01', windowEnd: '2026-11-28' }, latestFinalDate: '2026-11-28', syncedAt: 1,
+        daily, dimensions: [{ dimension: 'query' as const, key: 'growth', clicks: 30, impressions: 300, ctr: 0.1, position: 5 }],
+    };
     const writes = (start: number) => sqlStatements.slice(start)
         .filter(sql => /^\s*(?:INSERT|UPDATE|DELETE)\b/i.test(sql)).length;
     let start = sqlStatements.length;
-    expect(await store.writeGscSnapshot(siteId, 1, property, snapshot)).toEqual({ ok: true });
+    expect(await store.writeGscSnapshot(siteId, 1, snapshot)).toEqual({ ok: true });
     expect(writes(start)).toBeLessThan(10);
     const firstChange = await db.accountChange.findFirstOrThrow({ where: { accountId: owner.id },
         select: { cursor: true } });
-    const firstKeySuffix = Buffer.from(rows[0]!.id).toString('hex');
+    const firstKeySuffix = Buffer.from(`${property}:${daily[0]!.date}`).toString('hex');
     const original = await db.userKVStore.findFirstOrThrow({ where: { accountId: owner.id,
         key: { endsWith: firstKeySuffix } }, select: { id: true } });
     start = sqlStatements.length;
-    expect(await store.writeGscSnapshot(siteId, 1, property,
-        snapshot.map(row => ({ ...row, value: { ...row.value, syncedAt: 2 } })))).toEqual({ ok: true });
+    expect(await store.writeGscSnapshot(siteId, 1, { ...snapshot, syncedAt: 2 })).toEqual({ ok: true });
     expect(writes(start)).toBe(0);
     expect(await db.accountChange.findFirstOrThrow({ where: { accountId: owner.id },
         select: { cursor: true } })).toEqual(firstChange);
     start = sqlStatements.length;
-    expect(await store.writeGscSnapshot(siteId, 1, property,
-        snapshot.map((row, index) => index === 0 ? { ...row, value: { ...row.value, clicks: 50 } } : row))).toEqual({ ok: true });
+    expect(await store.writeGscSnapshot(siteId, 1, { ...snapshot, syncedAt: 3,
+        daily: [{ ...daily[0]!, clicks: 50 }, ...daily.slice(1)] })).toEqual({ ok: true });
     expect(writes(start)).toBeLessThan(10);
     expect((await db.accountChange.findFirstOrThrow({ where: { accountId: owner.id },
         select: { cursor: true } })).cursor).toBeGreaterThan(firstChange.cursor);
     expect((await store.listSiteRows(siteId, 'gscDay', { take: 30 }))[0]?.value).toMatchObject({ clicks: 50 });
     expect(await db.userKVStore.findFirstOrThrow({ where: { accountId: owner.id,
         key: { endsWith: firstKeySuffix } }, select: { id: true } })).toEqual(original);
+});
+
+it('retains the earlier GSC observation when correcting a later window', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    const property = 'sc-domain:example.com';
+    const prior = { windowStart: '2026-10-11', windowEnd: '2026-11-07' };
+    const current = { windowStart: '2026-11-08', windowEnd: '2026-12-05' };
+    const query = (key: string, clicks: number) => ({ dimension: 'query' as const, key, clicks, impressions: 100,
+        ctr: clicks / 100, position: 5 });
+    const page = { ...query('https://example.com/', 3), dimension: 'page' as const };
+    const write = (window: typeof prior, dimensions: readonly (ReturnType<typeof query> | typeof page)[]) =>
+        store.writeGscSnapshot(siteId, 1, { property, window, latestFinalDate: window.windowEnd, syncedAt: 1, daily: [], dimensions });
+    const elapsed = query('growth', 4);
+    const observed = query('growth', 12);
+    const dropped = query('obsolete', 8);
+    await expect(store.createPlacement(siteId, { kind: 'cloud' })).resolves.toMatchObject({ ok: true, revision: 1 });
+    await expect(write(prior, [elapsed, page])).resolves.toEqual({ ok: true });
+    await expect(write(current, [observed, dropped])).resolves.toEqual({ ok: true });
+    const corrected = query('growth', 13);
+    await expect(write(current, [corrected])).resolves.toEqual({ ok: true });
+
+    const history = await store.listPlacedSiteRows(siteId, 'gscDimension', { take: 10 });
+    expect(history?.map(row => row.value)).toMatchObject([
+        { ...elapsed, ...prior }, { ...corrected, ...current },
+    ]);
+    await expect(store.listPlacedSiteRows(siteId, 'gscDimension', {
+        take: 10, idPrefix: growthGscDimensionRowPrefix(property, 'query', prior),
+    })).resolves.toMatchObject([{ value: { ...elapsed, ...prior } }]);
+    const empty = { windowStart: '2026-11-09', windowEnd: '2026-12-06' };
+    await expect(write(empty, [])).resolves.toEqual({ ok: true });
+    await expect(store.readSiteRow(siteId, 'site', growthGscSyncStateRowId(property)))
+        .resolves.toMatchObject({ value: empty });
+    await expect(store.listPlacedSiteRows(siteId, 'gscDimension', { take: 10 }))
+        .resolves.toMatchObject([{ value: { ...corrected, ...current } }]);
+});
+
+it('carries forward an eligible legacy GSC query during the first dated observation', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    const property = 'sc-domain:example.com';
+    const prior = { windowStart: '2026-10-11', windowEnd: '2026-11-07' };
+    const window = { windowStart: '2026-11-08', windowEnd: '2026-12-05' };
+    const oldId = JSON.stringify([property, 'query', 'growth']);
+    const observation = { property, dimension: 'query', key: 'growth', ...prior,
+        clicks: 4, impressions: 32, ctr: 0.125, position: 11, syncedAt: 1 };
+    await expect(store.createPlacement(siteId, { kind: 'cloud' })).resolves.toMatchObject({ ok: true, revision: 1 });
+    await expect(store.writeSiteRows(siteId, 1, [
+        { kind: 'site', id: growthGscSyncStateRowId(property), value: { property, latestFinalDate: prior.windowEnd, syncedAt: 1 } },
+        { kind: 'gscDimension', id: oldId, value: observation },
+    ])).resolves.toEqual({ ok: true });
+    await expect(store.writeGscSnapshot(siteId, 1, {
+        property, window, latestFinalDate: window.windowEnd, syncedAt: 2, daily: [], dimensions: [],
+    })).resolves.toEqual({ ok: true });
+    await expect(store.readSiteRow(siteId, 'gscDimension', oldId)).resolves.toBeNull();
+    await expect(store.listPlacedSiteRows(siteId, 'gscDimension', {
+        take: 10, idPrefix: growthGscDimensionRowPrefix(property, 'query', prior),
+    })).resolves.toMatchObject([{ value: observation }]);
 });
 
 it('cuts over only after an idempotent import at the current placement revision', async () => {

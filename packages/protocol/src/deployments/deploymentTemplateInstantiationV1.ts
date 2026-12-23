@@ -2,8 +2,7 @@ import { RegistryAppMappingV1Schema } from '../registries/registryAppMappingV1.j
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRecord } from '../inputs/inputRecords.js';
-import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
-import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { DeploymentEnvironmentIntendedPlatformV1Schema } from './storedAppInputV1.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
 import { DeploymentTemplateRefV1Schema, DeploymentDigestV1Schema, DeploymentComposeSelectorsV1Schema, DeploymentStoredDefinitionV1Schema,
   StoredAppPresetInputV1Schema, StoredAppPresetBindingsV1Schema, EnvironmentVariableBindingInputV1Schema, DeploymentSecretBindingSourceV1Schema,
@@ -281,7 +280,7 @@ export const DeploymentEnvironmentCreateIntentInputV1Schema = lazyZodSchema(() =
   })),
   mode: z.optional(z.enum(['preview', 'apply'])),
   /** The platform selected for a draft whose runtime association is a later effect. */
-  intendedPlatform: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
+  intendedPlatform: DeploymentEnvironmentIntendedPlatformV1Schema,
   definition: z.optional(z.union([DeploymentStoredDefinitionInputV1Schema, DeploymentCatalogAppDefinitionInputV1Schema, DeploymentFolderDefinitionInputV1Schema,
     z.strictObject({ from: z.literal('repository'), ref: DeploymentTextV1Schema, compose: z.optional(DeploymentRepositoryComposeV1Schema),
       railpack: z.optional(DeploymentRailpackOverridesV1Schema) }).check(z.refine(value =>

@@ -1,3 +1,4 @@
+import type { ConnectedAccountMaterialization } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildKimiSelectedModelConfig } from './models.js';
 
 function record(value: unknown): Record<string, unknown> {
@@ -7,7 +8,7 @@ function record(value: unknown): Record<string, unknown> {
 export async function materializeKimiConfig(input: Readonly<{
   modelResponse: unknown; apiBase: string; accessToken: string; selectedConfig?: string | null;
   existingConfig?: Uint8Array;
-}>): Promise<Uint8Array> {
+}>): Promise<Extract<ConnectedAccountMaterialization, { kind: 'files' }>> {
   const { parse, stringify } = await import('smol-toml');
   const existing = input.existingConfig ? parse(new TextDecoder().decode(input.existingConfig)) : {};
   const selected = input.selectedConfig ? record(JSON.parse(input.selectedConfig)) : {};
@@ -22,5 +23,10 @@ export async function materializeKimiConfig(input: Readonly<{
     services[name] = { ...service, base_url: `${input.apiBase}/${name === 'moonshot_search' ? 'search' : 'fetch'}`, api_key: input.accessToken };
   }
   const config = { ...existing, ...selected, ...catalog, services };
-  return new TextEncoder().encode(stringify(config));
+  return {
+    kind: 'files',
+    files: { 'config.toml': new TextEncoder().encode(stringify(config)) },
+    modelContextWindows: Object.fromEntries(Object.entries(catalog.models)
+      .map(([id, model]) => [id, model.max_context_size])),
+  };
 }

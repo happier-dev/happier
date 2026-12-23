@@ -149,7 +149,7 @@ const topology = {
       label: 'Backups',
       icon: 'clock',
       title: 'Nightly backups & Restore Drills',
-      say: 'Stream encrypted restic backups to R2, SFTP, or another Machine, verify manifests, and run scheduled Restore Drills in an isolated Environment.',
+      say: 'Stream encrypted restic backups to R2, SFTP, or another Machine, verify manifests, and run scheduled Restore Drills in an isolated Environment. Manual Supabase backups cover project schemas and list the managed schemas they exclude.',
       focus: ['db', 'backup', 'drill'],
       flows: [
         { link: 'ldb', dir: 1, kind: 'job', at: 0.3, label: 'restic' },
@@ -356,7 +356,7 @@ const DB_SOURCES = [
   ['cloud', 'Neon and Supabase', 'PostgreSQL, with preview branches per pull request'],
   ['rocket', 'Railway', 'PostgreSQL and MySQL'],
   ['key', 'Any connection string', 'Saved as a secret, or used once and never stored; tested before it connects'],
-  ['apps', 'More engines from plugins', 'Third-party engines appear in the same Workbench'],
+  ['apps', 'More engines from plugins', 'Optional ClickHouse, DuckDB and BigQuery plugins add read-only SQL. Estimate BigQuery cost in Console and set automatic work limits in Account settings.'],
 ];
 const Y = '<span class="dbm__y">Yes</span>';
 const N = '<span class="dbm__n">No</span>';
@@ -626,7 +626,7 @@ export default {
           time: 'Step 1',
           station: 'Discover',
           title: 'Your databases, already listed',
-          text: 'Dev databases from your worktrees (Where Happier looked names the dotenv files it checked), deployed Environments and linked Neon, Supabase or Railway databases show up on their own. Open a .sqlite, .db or .sqlite3 file from any Files list in the read-only SQLite viewer, connect others privately from Saved Secrets, and share them with a Team from the Databases rail.',
+          text: 'Find saved connections and linked Neon, Supabase or Railway databases by name in the command palette. Each linked result opens its exact Project Environment database. Dev servers shows databases from your worktrees, and Where Happier looked names the dotenv files it checked. Open a .sqlite, .db or .sqlite3 file from any Files list in the read-only SQLite viewer, connect others privately from Saved Secrets, and share them with a Team from the Databases rail.',
           pic: { ...FIND_DEV, crop: [880, 200, 1880, 1300], alt: 'Database Workbench listing local worktree dev databases and deployed Environments.' },
         },
         {

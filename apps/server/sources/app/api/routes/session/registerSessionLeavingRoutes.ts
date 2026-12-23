@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod/mini';
 import {
     computeSessionLeavesAt,
@@ -17,25 +18,23 @@ import {
 } from '@happier-dev/protocol/retention/sessionLeavingV1';
 import { SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/organization/batch';
 
-import { resolveLimitTable } from '@/app/plans/accountLimits';
-import { readAccountPlanEntitlementInTx } from '@/app/plans/accountPlanEntitlement';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
-import { inReadSnapshot } from '@/storage/inTx';
-import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
-import { retentionEligibleSessionWhere, retentionSessionStorageWhere } from '@/app/retention/retentionEligibleSessionWhere';
-import { resolveRetentionNoticeRule, RETENTION_DAY_MS } from '@/app/retention/retentionNotice';
+import { accountLeavingSessionWhere, latestActivityMs, readAccountLeavingNoticeInTx } from '@/app/retention/sessionRetentionNoticeProjection';
+import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { storageSql, storedDateTimestamp } from '@/storage/storageSql';
+import { retentionSessionStorageWhere } from '@/app/retention/retentionEligibleSessionWhere';
+import { RETENTION_DAY_MS } from '@/app/retention/retentionNotice';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import { db } from '@/storage/db';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { keepLeavingSession } from '@/app/session/retention/keepLeavingSession';
 import {
-    readSessionRetentionNoticeDeadline,
     recordDeliveredSessionRetentionNotice,
 } from '@/app/retention/sessionRetentionNoticeDelivery';
 
 import type { Fastify } from '../../types';
-import { createV2SessionOwnerRowSelect, mapV2SessionOwnerRow } from '@/app/session/listing/rows';
+import { createV2SessionOwnerRowSelect, mapV2SessionOwnerRow, readSessionResponsibilitySupporterDecision } from '@/app/session/listing/rows';
 
 const SUMMARY_WINDOW_DAYS = 90;
 const RULE_SCHEMA = z.object({
@@ -50,34 +49,368 @@ const PAGE_QUERY = z.optional(z.object({
     projection: z.optional(z.enum(["full", "ids"])),
 }));
 
-async function readNoticeRule(accountId: string, now: Date, env: NodeJS.ProcessEnv) {
-    const policy = readRetentionPolicyFromEnv(env);
-    const { mode } = policy.domains.sessions;
-    if (!policy.enabled || mode === 'keep_forever') return null;
-    const table = resolveLimitTable(env);
-    if (!table.ok) return null;
-    const entitlement = await inReadSnapshot(tx => readAccountPlanEntitlementInTx(tx, accountId, table, now));
-    if (!entitlement) return null;
-    const { resolved } = entitlement;
-    const graceEndsAt = resolved.graceEndsAt?.getTime() ?? null;
-    const remainingGrace = graceEndsAt === null ? null : graceEndsAt - now.getTime();
-    const noticeDays = policy.noticeDays!;
-    const rule = resolveRetentionNoticeRule({
-        policy,
-        now,
-        graceEndsAt: graceEndsAt ?? resolved.previousGraceEndsAt?.getTime(),
-        retentionDays: remainingGrace !== null && remainingGrace <= noticeDays * RETENTION_DAY_MS
-            ? table.base.sessionRetentionDays
-            : resolved.limits.sessionRetentionDays,
-    });
-    if (!rule || policy.startsAt === undefined) return null;
-    const notice = { mode, startsAt: policy.startsAt, noticeDays: rule.noticeDays, retentionDays: rule.retentionDays };
-    const { deadline, recorded } = await readSessionRetentionNoticeDeadline(notice, accountId, now);
-    return { rule: { ...rule, floorAt: Math.max(rule.floorAt, deadline) }, notice, recorded };
+const SQLITE_HASH_P1 = 2_147_483_647n;
+const SQLITE_HASH_P2 = 2_147_483_629n;
+const SQLITE_HASH_PREFIX_LEN = 32;
+const SQLITE_HASH_SUFFIX_LEN = 16;
+const SQLITE_HASH_POSITIONS: readonly number[] = [
+    ...Array.from({ length: SQLITE_HASH_PREFIX_LEN }, (_, index) => index + 1),
+    ...Array.from({ length: SQLITE_HASH_SUFFIX_LEN }, (_, index) => -(index + 1)),
+];
+
+function buildSqlitePositionWeights(base: number, mod: number): readonly number[] {
+    const weights: number[] = [];
+    let current = base % mod;
+    for (let index = 0; index < SQLITE_HASH_POSITIONS.length; index++) {
+        weights.push(current);
+        current = (current * base) % mod;
+    }
+    return weights;
 }
 
-function latestActivityMs(updatedAt: Date, lastActiveAt: Date) {
-    return Math.max(updatedAt.getTime(), lastActiveAt.getTime());
+const SQLITE_W1 = buildSqlitePositionWeights(131, 1_000_003);
+const SQLITE_W2 = buildSqlitePositionWeights(257, 999_983);
+const SQLITE_CHAR_SUM_1_SQL = SQLITE_HASH_POSITIONS
+    .map((pos, index) => `COALESCE(UNICODE(SUBSTR(s."id", ${pos}, 1)), 0) * ${SQLITE_W1[index]!}`)
+    .join(' + ');
+const SQLITE_CHAR_SUM_2_SQL = SQLITE_HASH_POSITIONS
+    .map((pos, index) => `COALESCE(UNICODE(SUBSTR(s."id", ${pos}, 1)), 0) * ${SQLITE_W2[index]!}`)
+    .join(' + ');
+
+type AccountLeavingNotice = NonNullable<Awaited<ReturnType<typeof readAccountLeavingNoticeInTx>>>;
+
+interface LeavingSummaryRow {
+    readonly id: string;
+    readonly updatedAt: Date;
+    readonly lastActiveAt: Date;
+}
+
+interface LeavingBatchSummary {
+    readonly count: number;
+    readonly newestLeavesAt: number | null;
+    readonly batchId: string | null;
+}
+
+interface SqliteLeavingAggregateRow {
+    count: bigint | number | string;
+    maxUpdatedAt: Date | bigint | number | string | null;
+    maxLastActiveAt: Date | bigint | number | string | null;
+    h1: bigint | number | string | null;
+    h2: bigint | number | string | null;
+    h3: bigint | number | string | null;
+    h4: bigint | number | string | null;
+}
+
+interface Md5XorLeavingAggregateRow {
+    count: bigint | number | string;
+    maxUpdatedAt: Date | bigint | number | string | null;
+    maxLastActiveAt: Date | bigint | number | string | null;
+    h1: bigint | number | string | null;
+    h2: bigint | number | string | null;
+    h3: bigint | number | string | null;
+}
+
+function positiveMod(value: bigint, modulus: bigint): bigint {
+    return ((value % modulus) + modulus) % modulus;
+}
+
+function computeSqliteCohortDigest(rows: readonly LeavingSummaryRow[]): readonly [bigint, bigint, bigint, bigint] {
+    let h1 = 0n;
+    let h2 = 0n;
+    let h3 = 0n;
+    let h4 = 0n;
+    for (const row of rows) {
+        const codePoints = Array.from(row.id, (ch) => ch.codePointAt(0)!);
+        const len = BigInt(codePoints.length);
+        const u = BigInt(row.updatedAt.getTime());
+        const a = BigInt(row.lastActiveAt.getTime());
+
+        let sum1 = len * 1_000_033n
+            + positiveMod(u, SQLITE_HASH_P1) * 3n
+            + positiveMod(u / SQLITE_HASH_P1, SQLITE_HASH_P1) * 7n
+            + positiveMod(a, SQLITE_HASH_P1) * 11n
+            + positiveMod(a / SQLITE_HASH_P1, SQLITE_HASH_P1) * 13n;
+        let sum2 = len * 1_000_037n
+            + positiveMod(u, SQLITE_HASH_P2) * 5n
+            + positiveMod(u / SQLITE_HASH_P2, SQLITE_HASH_P2) * 17n
+            + positiveMod(a, SQLITE_HASH_P2) * 19n
+            + positiveMod(a / SQLITE_HASH_P2, SQLITE_HASH_P2) * 23n;
+
+        for (let index = 0; index < SQLITE_HASH_POSITIONS.length; index++) {
+            const pos = SQLITE_HASH_POSITIONS[index]!;
+            const cp = pos > 0
+                ? (codePoints[pos - 1] ?? 0)
+                : (codePoints[codePoints.length + pos] ?? 0);
+            if (cp !== 0) {
+                const cpBig = BigInt(cp);
+                sum1 += cpBig * BigInt(SQLITE_W1[index]!);
+                sum2 += cpBig * BigInt(SQLITE_W2[index]!);
+            }
+        }
+
+        const r1 = sum1 % SQLITE_HASH_P1;
+        const r2 = sum2 % SQLITE_HASH_P2;
+        h1 += r1;
+        h2 += r2;
+        h3 += (r1 * r1 + r2) % SQLITE_HASH_P1;
+        h4 += (r2 * r2 + r1) % SQLITE_HASH_P2;
+    }
+    return [h1, h2, h3, h4];
+}
+
+function computeMd5XorCohortDigest(rows: readonly LeavingSummaryRow[]): readonly [bigint, bigint, bigint] {
+    let h1 = 0n;
+    let h2 = 0n;
+    let h3 = 0n;
+    for (const row of rows) {
+        const digest = createHash('md5')
+            .update(`${row.id}:${row.updatedAt.getTime()}:${row.lastActiveAt.getTime()}`)
+            .digest();
+        const p1 = (BigInt(digest[0]!) << 48n)
+            | (BigInt(digest[1]!) << 40n)
+            | (BigInt(digest[2]!) << 32n)
+            | (BigInt(digest[3]!) << 24n)
+            | (BigInt(digest[4]!) << 16n)
+            | (BigInt(digest[5]!) << 8n)
+            | BigInt(digest[6]!);
+        const p2 = (BigInt(digest[7]!) << 48n)
+            | (BigInt(digest[8]!) << 40n)
+            | (BigInt(digest[9]!) << 32n)
+            | (BigInt(digest[10]!) << 24n)
+            | (BigInt(digest[11]!) << 16n)
+            | (BigInt(digest[12]!) << 8n)
+            | BigInt(digest[13]!);
+        const p3 = (BigInt(digest[14]!) << 8n) | BigInt(digest[15]!);
+        h1 ^= p1;
+        h2 ^= p2;
+        h3 ^= p3;
+    }
+    return [h1, h2, h3];
+}
+
+function buildLeavingBatchId(
+    rule: AccountLeavingNotice['rule'],
+    count: number,
+    newestLeavesAt: number,
+    digestParts: readonly bigint[],
+): string {
+    const hash = createHash('sha256');
+    hash.update(JSON.stringify([
+        'v2',
+        count,
+        rule.retentionDays,
+        rule.noticeDays,
+        newestLeavesAt,
+        ...digestParts.map((part) => part.toString()),
+    ]));
+    return hash.digest('base64url');
+}
+
+function summarizeLeavingCohortRows(
+    rows: readonly LeavingSummaryRow[],
+    rule: AccountLeavingNotice['rule'],
+): LeavingBatchSummary {
+    if (rows.length === 0) return { count: 0, newestLeavesAt: null, batchId: null };
+    let latest = -Infinity;
+    for (const row of rows) {
+        latest = Math.max(latest, latestActivityMs(row.updatedAt, row.lastActiveAt));
+    }
+    const newestLeavesAt = computeSessionLeavesAt(latest, rule);
+    const { dialect } = storageSql();
+    const digestParts = dialect === 'sqlite'
+        ? computeSqliteCohortDigest(rows)
+        : computeMd5XorCohortDigest(rows);
+    return {
+        count: rows.length,
+        newestLeavesAt,
+        batchId: buildLeavingBatchId(rule, rows.length, newestLeavesAt, digestParts),
+    };
+}
+
+function resolveLeavingWhereCutoff(
+    where: ReturnType<typeof accountLeavingSessionWhere>,
+    admission: AccountLeavingNotice,
+    now: Date,
+): Date {
+    const updatedAt = where.updatedAt;
+    if (updatedAt && typeof updatedAt === 'object' && 'lt' in updatedAt && updatedAt.lt instanceof Date) {
+        return updatedAt.lt;
+    }
+    return new Date(now.getTime() + (admission.rule.noticeDays - admission.rule.retentionDays) * RETENTION_DAY_MS + 1);
+}
+
+async function readLeavingBatchSummaryInTx(
+    tx: Tx,
+    where: ReturnType<typeof accountLeavingSessionWhere>,
+    admission: AccountLeavingNotice,
+    userId: string,
+    now: Date,
+): Promise<LeavingBatchSummary> {
+    const { sql, identifier: id, mysql, dialect } = storageSql();
+    const cutoff = resolveLeavingWhereCutoff(where, admission, now);
+    const cutoffParam = dialect === 'sqlite' ? cutoff.getTime() : cutoff;
+    const storageFilter = admission.notice.mode === 'remove_cloud_copy'
+        ? sql.sql`
+            AND s.${id('cloudCopyLeftAt')} IS NULL
+            AND s.${id('currentStorageState')} IN ('hosted', 'snapshot_complete')
+            AND NOT (${mysql
+                ? sql.sql`CAST(SUBSTR(s.${id('tag')}, 1, 10) AS BINARY) = CAST('direct:v1:' AS BINARY)`
+                : sql.sql`SUBSTR(s.${id('tag')}, 1, 10) = 'direct:v1:'`} AND s.${id('seq')} = 0)
+        `
+        : sql.empty;
+    const whereClause = sql.sql`
+        s.${id('accountId')} = ${userId}
+        AND s.${id('active')} = FALSE
+        AND s.${id('updatedAt')} < ${cutoffParam}
+        AND s.${id('lastActiveAt')} < ${cutoffParam}
+        AND NOT EXISTS (
+            SELECT 1 FROM ${id('SessionPin')} p WHERE p.${id('sessionId')} = s.${id('id')}
+        )
+        ${storageFilter}
+    `;
+
+    if (dialect === 'sqlite') {
+        const [row] = await tx.$queryRaw<SqliteLeavingAggregateRow[]>(sql.sql`
+            SELECT
+                COUNT(*) AS ${id('count')},
+                MAX(cohort.${id('updatedAt')}) AS ${id('maxUpdatedAt')},
+                MAX(cohort.${id('lastActiveAt')}) AS ${id('maxLastActiveAt')},
+                SUM(cohort.${id('r1')}) AS ${id('h1')},
+                SUM(cohort.${id('r2')}) AS ${id('h2')},
+                SUM((cohort.${id('r1')} * cohort.${id('r1')} + cohort.${id('r2')}) % 2147483647) AS ${id('h3')},
+                SUM((cohort.${id('r2')} * cohort.${id('r2')} + cohort.${id('r1')}) % 2147483629) AS ${id('h4')}
+            FROM (
+                SELECT
+                    s.${id('updatedAt')} AS ${id('updatedAt')},
+                    s.${id('lastActiveAt')} AS ${id('lastActiveAt')},
+                    (
+                        LENGTH(s.${id('id')}) * 1000033
+                        + (((s.${id('updatedAt')} % 2147483647) + 2147483647) % 2147483647) * 3
+                        + ((((s.${id('updatedAt')} / 2147483647) % 2147483647) + 2147483647) % 2147483647) * 7
+                        + (((s.${id('lastActiveAt')} % 2147483647) + 2147483647) % 2147483647) * 11
+                        + ((((s.${id('lastActiveAt')} / 2147483647) % 2147483647) + 2147483647) % 2147483647) * 13
+                        + ${sql.raw(SQLITE_CHAR_SUM_1_SQL)}
+                    ) % 2147483647 AS ${id('r1')},
+                    (
+                        LENGTH(s.${id('id')}) * 1000037
+                        + (((s.${id('updatedAt')} % 2147483629) + 2147483629) % 2147483629) * 5
+                        + ((((s.${id('updatedAt')} / 2147483629) % 2147483629) + 2147483629) % 2147483629) * 17
+                        + (((s.${id('lastActiveAt')} % 2147483629) + 2147483629) % 2147483629) * 19
+                        + ((((s.${id('lastActiveAt')} / 2147483629) % 2147483629) + 2147483629) % 2147483629) * 23
+                        + ${sql.raw(SQLITE_CHAR_SUM_2_SQL)}
+                    ) % 2147483629 AS ${id('r2')}
+                FROM ${id('Session')} s
+                WHERE ${whereClause}
+            ) cohort
+        `);
+        const count = row ? Number(row.count) : 0;
+        if (count === 0 || !row || row.maxUpdatedAt === null || row.maxLastActiveAt === null) {
+            return { count: 0, newestLeavesAt: null, batchId: null };
+        }
+        const latest = Math.max(
+            storedDateTimestamp(row.maxUpdatedAt),
+            storedDateTimestamp(row.maxLastActiveAt),
+        );
+        const newestLeavesAt = computeSessionLeavesAt(latest, admission.rule);
+        return {
+            count,
+            newestLeavesAt,
+            batchId: buildLeavingBatchId(admission.rule, count, newestLeavesAt, [
+                BigInt(row.h1 ?? 0),
+                BigInt(row.h2 ?? 0),
+                BigInt(row.h3 ?? 0),
+                BigInt(row.h4 ?? 0),
+            ]),
+        };
+    }
+
+    const [row] = dialect === 'postgres'
+        ? await tx.$queryRaw<Md5XorLeavingAggregateRow[]>(sql.sql`
+            SELECT
+                COUNT(*) AS ${id('count')},
+                MAX(cohort.${id('updatedAt')}) AS ${id('maxUpdatedAt')},
+                MAX(cohort.${id('lastActiveAt')}) AS ${id('maxLastActiveAt')},
+                BIT_XOR(
+                    (get_byte(cohort.${id('digest')}, 0)::bigint << 48)
+                    | (get_byte(cohort.${id('digest')}, 1)::bigint << 40)
+                    | (get_byte(cohort.${id('digest')}, 2)::bigint << 32)
+                    | (get_byte(cohort.${id('digest')}, 3)::bigint << 24)
+                    | (get_byte(cohort.${id('digest')}, 4)::bigint << 16)
+                    | (get_byte(cohort.${id('digest')}, 5)::bigint << 8)
+                    | get_byte(cohort.${id('digest')}, 6)::bigint
+                ) AS ${id('h1')},
+                BIT_XOR(
+                    (get_byte(cohort.${id('digest')}, 7)::bigint << 48)
+                    | (get_byte(cohort.${id('digest')}, 8)::bigint << 40)
+                    | (get_byte(cohort.${id('digest')}, 9)::bigint << 32)
+                    | (get_byte(cohort.${id('digest')}, 10)::bigint << 24)
+                    | (get_byte(cohort.${id('digest')}, 11)::bigint << 16)
+                    | (get_byte(cohort.${id('digest')}, 12)::bigint << 8)
+                    | get_byte(cohort.${id('digest')}, 13)::bigint
+                ) AS ${id('h2')},
+                BIT_XOR(
+                    (get_byte(cohort.${id('digest')}, 14)::bigint << 8)
+                    | get_byte(cohort.${id('digest')}, 15)::bigint
+                ) AS ${id('h3')}
+            FROM (
+                SELECT
+                    s.${id('updatedAt')} AS ${id('updatedAt')},
+                    s.${id('lastActiveAt')} AS ${id('lastActiveAt')},
+                    decode(
+                        md5(
+                            s.${id('id')}
+                            || ':' || CAST(ROUND(EXTRACT(EPOCH FROM s.${id('updatedAt')}) * 1000) AS BIGINT)::text
+                            || ':' || CAST(ROUND(EXTRACT(EPOCH FROM s.${id('lastActiveAt')}) * 1000) AS BIGINT)::text
+                        ),
+                        'hex'
+                    ) AS ${id('digest')}
+                FROM ${id('Session')} s
+                WHERE ${whereClause}
+            ) cohort
+        `)
+        : await tx.$queryRaw<Md5XorLeavingAggregateRow[]>(sql.sql`
+            SELECT
+                COUNT(*) AS ${id('count')},
+                MAX(cohort.${id('updatedAt')}) AS ${id('maxUpdatedAt')},
+                MAX(cohort.${id('lastActiveAt')}) AS ${id('maxLastActiveAt')},
+                BIT_XOR(CAST(CONV(SUBSTR(cohort.${id('digest')}, 1, 14), 16, 10) AS UNSIGNED)) AS ${id('h1')},
+                BIT_XOR(CAST(CONV(SUBSTR(cohort.${id('digest')}, 15, 14), 16, 10) AS UNSIGNED)) AS ${id('h2')},
+                BIT_XOR(CAST(CONV(SUBSTR(cohort.${id('digest')}, 29, 4), 16, 10) AS UNSIGNED)) AS ${id('h3')}
+            FROM (
+                SELECT
+                    s.${id('updatedAt')} AS ${id('updatedAt')},
+                    s.${id('lastActiveAt')} AS ${id('lastActiveAt')},
+                    MD5(
+                        CONCAT(
+                            s.${id('id')},
+                            ':',
+                            (TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', s.${id('updatedAt')}) DIV 1000),
+                            ':',
+                            (TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', s.${id('lastActiveAt')}) DIV 1000)
+                        )
+                    ) AS ${id('digest')}
+                FROM ${id('Session')} s
+                WHERE ${whereClause}
+            ) cohort
+        `);
+    const count = row ? Number(row.count) : 0;
+    if (count === 0 || !row || row.maxUpdatedAt === null || row.maxLastActiveAt === null) {
+        return { count: 0, newestLeavesAt: null, batchId: null };
+    }
+    const latest = Math.max(
+        storedDateTimestamp(row.maxUpdatedAt),
+        storedDateTimestamp(row.maxLastActiveAt),
+    );
+    const newestLeavesAt = computeSessionLeavesAt(latest, admission.rule);
+    return {
+        count,
+        newestLeavesAt,
+        batchId: buildLeavingBatchId(admission.rule, count, newestLeavesAt, [
+            BigInt(row.h1 ?? 0),
+            BigInt(row.h2 ?? 0),
+            BigInt(row.h3 ?? 0),
+        ]),
+    };
 }
 
 export function registerSessionLeavingRoutes(app: Fastify) {
@@ -91,6 +424,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
                     rule: RULE_SCHEMA,
                     count: z.int(),
                     newestLeavesAt: z.nullable(z.int()),
+                    batchId: z.nullable(z.string()),
                     sessions: z.union([
                         z.array(z.intersection(V2SessionRecordSchema, z.object({ leavesAt: z.int() }))),
                         z.array(SessionLeavingCompactRowV1Schema),
@@ -104,7 +438,8 @@ export function registerSessionLeavingRoutes(app: Fastify) {
     }, async (request, reply) => {
         const now = new Date();
         const userId = request.userId;
-        const notice = await readNoticeRule(request.userId, now, await readRequestHomeEnv(request));
+        const env = await readRequestHomeEnv(request);
+        const notice = await inReadSnapshot(tx => readAccountLeavingNoticeInTx(tx, userId, now, env));
         if (!notice) return reply.code(404).send({ error: 'Retention notice unavailable' });
         const { rule, notice: identity, recorded } = notice;
         // The first successful notice for this policy starts the Account window; later pages reuse that receipt.
@@ -120,28 +455,26 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         const afterId = cursor ? decodeV2SessionListCursorV1(cursor) : null;
         if (cursor && !afterId) return reply.code(400).send({ error: 'Invalid cursor format' });
 
-        const cutoff = new Date(now.getTime() + (rule.noticeDays - rule.retentionDays) * RETENTION_DAY_MS + 1);
-        const where = { accountId: userId, ...retentionEligibleSessionWhere(cutoff, identity.mode) };
+        const where = accountLeavingSessionWhere(notice, userId, now);
         const pageWhere = { ...where, ...(afterId ? { id: { gt: afterId } } : {}) };
         if (projection === "ids") {
-            const [totals, rows] = await Promise.all([
-                db.session.aggregate({ where, _count: true, _max: { updatedAt: true, lastActiveAt: true } }),
-                db.session.findMany({
+            const { summary, rows } = await inReadSnapshot(async (tx) => {
+                const rows = await tx.session.findMany({
                     where: pageWhere,
                     select: { id: true, updatedAt: true, lastActiveAt: true, archivedAt: true },
                     orderBy: { id: 'asc' },
                     take: limit + 1,
-                }),
-            ]);
-            const { updatedAt, lastActiveAt } = totals._max;
+                });
+                const summary = !afterId && rows.length <= limit
+                    ? summarizeLeavingCohortRows(rows, rule)
+                    : await readLeavingBatchSummaryInTx(tx, where, notice, userId, now);
+                return { summary, rows };
+            });
             const page = rows.slice(0, limit);
             recordDelivery();
             return reply.send({
                 rule,
-                count: totals._count,
-                newestLeavesAt: updatedAt && lastActiveAt
-                    ? computeSessionLeavesAt(latestActivityMs(updatedAt, lastActiveAt), rule)
-                    : null,
+                ...summary,
                 sessions: page.map(row => ({
                     id: row.id,
                     leavesAt: computeSessionLeavesAt(latestActivityMs(row.updatedAt, row.lastActiveAt), rule),
@@ -150,26 +483,26 @@ export function registerSessionLeavingRoutes(app: Fastify) {
                 nextCursor: rows.length > limit ? encodeV2SessionListCursorV1(page[page.length - 1]!.id) : null,
             });
         }
-        const [totals, rows] = await Promise.all([
-            db.session.aggregate({ where, _count: true, _max: { updatedAt: true, lastActiveAt: true } }),
-            db.session.findMany({
+        const { summary, rows, supporterEnabled } = await inReadSnapshot(async (tx) => {
+            const rows = await tx.session.findMany({
                 where: pageWhere,
                 select: createV2SessionOwnerRowSelect(userId),
                 orderBy: { id: 'asc' },
                 take: limit + 1,
-            }),
-        ]);
-        const { updatedAt, lastActiveAt } = totals._max;
+            });
+            const summary = !afterId && rows.length <= limit
+                ? summarizeLeavingCohortRows(rows, rule)
+                : await readLeavingBatchSummaryInTx(tx, where, notice, userId, now);
+            const supporterEnabled = await readSessionResponsibilitySupporterDecision(rows, { tx });
+            return { summary, rows, supporterEnabled };
+        });
         const page = rows.slice(0, limit);
         recordDelivery();
         return reply.send({
             rule,
-            count: totals._count,
-            newestLeavesAt: updatedAt && lastActiveAt
-                ? computeSessionLeavesAt(latestActivityMs(updatedAt, lastActiveAt), rule)
-                : null,
+            ...summary,
             sessions: page.map(row => ({
-                ...mapV2SessionOwnerRow(row),
+                ...mapV2SessionOwnerRow(row, { supporterEnabled }),
                 leavesAt: computeSessionLeavesAt(latestActivityMs(row.updatedAt, row.lastActiveAt), rule),
             })),
             nextCursor: rows.length > limit ? encodeV2SessionListCursorV1(page[page.length - 1]!.id) : null,
@@ -241,42 +574,49 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         const now = new Date();
-        const admission = await readNoticeRule(request.userId, now, await readRequestHomeEnv(request));
-        const rule = admission?.rule ?? null;
+        const env = await readRequestHomeEnv(request);
         const windowStartMs = now.getTime() - SUMMARY_WINDOW_DAYS * RETENTION_DAY_MS;
-        const olderThan = rule ? new Date(now.getTime() - rule.retentionDays * RETENTION_DAY_MS) : null;
-        const rows = await db.session.findMany({
-            where: {
-                accountId: request.userId,
-                ...retentionSessionStorageWhere(admission?.notice.mode ?? 'remove_cloud_copy'),
-                OR: [
-                    { updatedAt: { gte: new Date(windowStartMs) } },
-                    ...(olderThan ? [{
+        const windowStart = new Date(windowStartMs);
+        const { rule, rows, pinnedOlderThanCutoff } = await inReadSnapshot(async tx => {
+            const admission = await readAccountLeavingNoticeInTx(tx, request.userId, now, env);
+            const rule = admission?.rule ?? null;
+            const storageWhere = retentionSessionStorageWhere(admission?.notice.mode ?? 'remove_cloud_copy');
+            const olderThan = rule ? new Date(now.getTime() - rule.retentionDays * RETENTION_DAY_MS) : null;
+            const rows = await tx.session.findMany({
+                where: {
+                    accountId: request.userId,
+                    ...storageWhere,
+                    updatedAt: { gte: windowStart },
+                },
+                select: {
+                    updatedAt: true,
+                    lastActiveAt: true,
+                    seq: true,
+                    active: true,
+                    sessionPins: { take: 1, select: { sessionId: true } },
+                },
+                orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+            });
+            const pinnedOlderThanCutoff = olderThan
+                ? await tx.session.count({
+                    where: {
+                        accountId: request.userId,
+                        ...storageWhere,
                         updatedAt: { lt: olderThan },
                         lastActiveAt: { lt: olderThan },
                         sessionPins: { some: {} },
-                    }] : []),
-                ],
-            },
-            select: {
-                updatedAt: true,
-                lastActiveAt: true,
-                seq: true,
-                active: true,
-                sessionPins: { take: 1, select: { sessionId: true } },
-            },
-            orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+                    },
+                })
+                : 0;
+            return { rule, rows, pinnedOlderThanCutoff };
         });
-        let pinnedOlderThanCutoff = 0;
-        const ticks = rows.flatMap(row => {
+        const ticks = rows.map(row => {
             const atMs = row.updatedAt.getTime();
             const activity = latestActivityMs(row.updatedAt, row.lastActiveAt);
             const pinned = row.sessionPins.length > 0;
-            if (pinned && olderThan !== null && activity < olderThan.getTime()) pinnedOlderThanCutoff++;
-            if (atMs < windowStartMs) return [];
             const leaving = Boolean(rule && !pinned && !row.active
                 && computeSessionLeavesAt(activity, rule) <= now.getTime() + rule.noticeDays * RETENTION_DAY_MS);
-            return [{ atMs, messages: row.seq, pinned, leaving }];
+            return { atMs, messages: row.seq, pinned, leaving };
         });
         return reply.send({ rule, windowDays: SUMMARY_WINDOW_DAYS, sessions: ticks.length, ticks, pinnedOlderThanCutoff });
     });

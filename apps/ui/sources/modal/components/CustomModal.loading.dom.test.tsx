@@ -75,6 +75,40 @@ it.each(['Escape', 'backdrop'] as const)('dismisses the held form through %s', a
 });
 
 it.each([
+    { width: 1440, anchored: false },
+    { width: 1440, anchored: true },
+    { width: 390, anchored: false },
+])('goes back one flow step at $width px (anchored=$anchored), then closes on Escape', async ({ width, anchored }) => {
+    viewport.width = width;
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(host);
+    const close = vi.fn();
+    const back = vi.fn();
+    const escape = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    try {
+        const base = config(true);
+        const initial = { ...base, chrome: {
+            ...base.chrome, ...(anchored ? { anchor: { kind: 'rect' as const, rect: { left: 80, top: 80, width: 32, height: 24 } } } : {}),
+        } };
+        await act(async () => root.render(<CustomModal visible onClose={close} config={{
+            ...initial, chrome: { ...initial.chrome, header: 'question', back: { onPress: back, testID: 'flow-back' } },
+        }} />));
+        await act(async () => {
+            if (width === 390) document.querySelector<HTMLElement>('[data-testid="flow-back-head"]')!.click();
+            else escape();
+        });
+        expect(back).toHaveBeenCalledOnce();
+        expect(close).not.toHaveBeenCalled();
+        await act(async () => root.render(<CustomModal visible onClose={close} config={initial} />));
+        await act(async () => { escape(); });
+        expect(close).toHaveBeenCalledOnce();
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+it.each([
     { width: 1440, reducedMotion: false },
     { width: 390, reducedMotion: false },
     { width: 390, reducedMotion: true },

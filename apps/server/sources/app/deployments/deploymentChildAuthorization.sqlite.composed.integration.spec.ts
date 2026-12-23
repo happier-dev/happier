@@ -10429,6 +10429,77 @@ describe('deployment children retain their controller Action authority', () => {
         }, { authentication: 'real' });
     });
 
+    it.each(['plain', 'e2ee'] as const)('admits only the captured public Caddy renewal observation in a %s Team', async mode => {
+        const { f, input, envelope: creationEnvelope, target, authorization: creation } = await domainRootFixture(mode, true, true);
+        await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { edgeMachineId: f.member.id } });
+        const created = await inTx(tx => createDeploymentDomainInTx(tx, f.account.id, {
+            ...input, placements: [...input.placements, {
+                ...input.placements[0]!, nativeServer: 'public', listener: 'public',
+            }], actionOperationId: crypto.randomUUID(), requestId: creationEnvelope.requestId,
+        }, {}, creation.binding));
+        if (!created.ok || !created.domain.placements?.length) throw new Error(JSON.stringify(created));
+        const capture = created.domain.placements.find(value => value.listener === 'public');
+        if (!capture) throw new Error('Public Domain placement missing');
+        const actionId = 'deployments.domains.verify';
+        const scope = { serverId, environmentId: input.environmentId, domainId: input.domainId };
+        const authored = { ...scope, expectedRevision: created.revision, expectedDomainRevision: created.domain.revision,
+            requestKey: crypto.randomUUID(), projection: 'certificateRenewal' as const };
+        const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
+        const requestId = crypto.randomUUID();
+        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({
+            writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            binding: { serverIdentityId: serverId, accountId: f.account.id, authentication, actionId, requestId, target },
+            input: authored, material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes,
+        }) : { v: 1 as const, requestId, target, input: authored };
+        const native = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope });
+        const authorization = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+            accountId: f.account.id, authentication, actionId, machineId: f.controller.id, target, requestId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        }, { input: mode === 'e2ee' ? native : authored, deploymentNativeAdmission: native });
+        expect(authorization.binding.accountId).not.toBe(f.member.accountId);
+        expect(authorization.binding.accountId).not.toBe(f.controller.accountId);
+        expect(authorization.binding.deploymentNativeAdmission).toMatchObject({
+            certificateRenewal: { expectedDomainRevision: authored.expectedDomainRevision },
+        });
+        const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'domain', actionId, input: scope,
+            machineId: f.member.id, installationId: f.member.installationId, capture,
+            expectedDomainRevision: created.domain.revision, projection: authored.projection,
+        });
+        if (job.kind !== 'domain') throw new Error('Expected Domain job');
+        const method = `${job.machineId}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`;
+        const verify = (params: typeof job) => {
+            const deploymentChildRouting = projectDeploymentChildRoutingV1(params);
+            const childId = crypto.randomUUID();
+            return verifyExternalActionMachineRpcExecution({ v: 1, authorization, effectActionId: actionId, target,
+                installationId: f.controller.installationId, deploymentChildRouting,
+                machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: authorization.token,
+                    effectActionId: actionId, target, installationId: f.controller.installationId,
+                    method, requestId: childId, params, deploymentChildRouting, privateKey: f.controller.keys.secretKey }),
+            }, { method, requestId: childId, params, originalActionEnvelope: envelope });
+        };
+        expect(await verify(job)).toMatchObject({ deploymentChildAdmission: {
+            routing: projectDeploymentChildRoutingV1(job), destinationCodecAdmission: { actorAccountId: f.account.id },
+        } });
+        const { projection: _unbound, ...ordinaryVerify } = job;
+        expect(await verify(ordinaryVerify)).toBeNull();
+        expect(await verify({ ...job, expectedDomainRevision: job.expectedDomainRevision + 1 })).toBeNull();
+        const failed = { capture, state: 'failed' as const };
+        const body = DeploymentDomainTransitionInputV1Schema.parse({ ...scope, expectedDomainRevision: created.domain.revision,
+            observations: [{ ...failed, proof: signMachineInstallationProof({ privateKey: f.member.keys.secretKey,
+                payload: deploymentDomainObservationProofPayloadV1({ expectedDomainRevision: created.domain.revision, observation: failed }) }) }],
+        });
+        const domainAdmission = authorization.binding.deploymentNativeAdmission;
+        if (!domainAdmission || !isDeploymentDomainNativeAdmissionV1(domainAdmission)) throw new Error('Domain projection missing');
+        const { certificateRenewal: _renewal, ...ordinaryAdmission } = domainAdmission;
+        expect(readExternalActionDeploymentDomainPurpose({ ...authorization.binding, deploymentNativeAdmission: ordinaryAdmission }, actionId,
+            { method: 'POST', path: `/v1/deployments/environments/${scope.environmentId}/domains/${scope.domainId}/transitions`, body }, () => null))
+            .toMatchObject({ kind: 'transition' });
+        const route = `/v1/deployments/environments/${scope.environmentId}/domains/${scope.domainId}/transitions`;
+        expect(readExternalActionDeploymentDomainPurpose(authorization.binding, actionId,
+            { method: 'POST', path: route, body }, () => null)).toBeNull();
+    });
+
     async function admittedDomainChildFixture(mode: 'plain' | 'e2ee') {
         const { f, input, envelope, target, authorization } = await domainRootFixture(mode, false, true);
         const actionOperationId = crypto.randomUUID();

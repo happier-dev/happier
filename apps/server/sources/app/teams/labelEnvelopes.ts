@@ -1,3 +1,4 @@
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import type {
   TeamLabelEnvelopeBindingV1,
   TeamLabelEnvelopeRepairsV1,
@@ -141,48 +142,46 @@ async function readStoredTeamLabelsInTx(
     }
     return rows;
   }
-  const [groups, resources, keys, pools] = await Promise.all([
-    readChunkedByTeamAndOptionalIds('team_group', (teamChunk, idChunk) =>
-      tx.teamGroup.findMany({
-        where: { teamId: { in: [...teamChunk] }, ...(idChunk ? { id: { in: [...idChunk] } } : {}) },
-        select: { id: true, teamId: true, name: true, description: true },
-      }),
-    ),
-    readChunkedByTeamAndOptionalIds('team_credential_resource', (teamChunk, idChunk) =>
-      tx.teamCredentialResource.findMany({
-        where: {
-          teamId: { in: [...teamChunk] },
-          ...(idChunk ? { id: { in: [...idChunk] } } : {}),
-        },
-        select: { id: true, teamId: true, displayName: true },
-      }),
-    ),
-    readChunkedByTeamAndOptionalIds('team_credential_external_api_key', (teamChunk, idChunk) =>
-      tx.teamCredentialExternalApiKey.findMany({
-        where: {
-          resource: { teamId: { in: [...teamChunk] } },
-          ...(idChunk ? { id: { in: [...idChunk] } } : {}),
-        },
-        select: {
-          id: true,
-          label: true,
-          resource: { select: { teamId: true } },
-        },
-      }),
-    ),
-    readChunkedByTeamAndOptionalIds('machine_pool', (teamChunk, idChunk) =>
-      tx.machinePool.findMany({
-        where: { teamId: { in: [...teamChunk] }, ...(idChunk ? { id: { in: [...idChunk] } } : {}) },
-        select: {
-          id: true,
-          teamId: true,
-          accountId: true,
-          name: true,
-          description: true,
-        },
-      }),
-    ),
-  ]);
+  const groups = await readChunkedByTeamAndOptionalIds('team_group', (teamChunk, idChunk) =>
+    tx.teamGroup.findMany({
+      where: { teamId: { in: [...teamChunk] }, ...(idChunk ? { id: { in: [...idChunk] } } : {}) },
+      select: { id: true, teamId: true, name: true, description: true },
+    }),
+  );
+  const resources = await readChunkedByTeamAndOptionalIds('team_credential_resource', (teamChunk, idChunk) =>
+    tx.teamCredentialResource.findMany({
+      where: {
+        teamId: { in: [...teamChunk] },
+        ...(idChunk ? { id: { in: [...idChunk] } } : {}),
+      },
+      select: { id: true, teamId: true, displayName: true },
+    }),
+  );
+  const keys = await readChunkedByTeamAndOptionalIds('team_credential_external_api_key', (teamChunk, idChunk) =>
+    tx.teamCredentialExternalApiKey.findMany({
+      where: {
+        resource: { teamId: { in: [...teamChunk] } },
+        ...(idChunk ? { id: { in: [...idChunk] } } : {}),
+      },
+      select: {
+        id: true,
+        label: true,
+        resource: { select: { teamId: true } },
+      },
+    }),
+  );
+  const pools = await readChunkedByTeamAndOptionalIds('machine_pool', (teamChunk, idChunk) =>
+    tx.machinePool.findMany({
+      where: { teamId: { in: [...teamChunk] }, ...(idChunk ? { id: { in: [...idChunk] } } : {}) },
+      select: {
+        id: true,
+        teamId: true,
+        accountId: true,
+        name: true,
+        description: true,
+      },
+    }),
+  );
   return [
     ...groups.flatMap((row) =>
       (['name', 'description'] as const).map((field) => ({
@@ -310,13 +309,15 @@ export async function readTeamLabelEnvelopeWorkInTx(
     })),
   ]));
   const memberSetsByTeam = new Map([...memberIdsByTeam].map(([teamId, ids]) => [teamId, new Set(ids)]));
+  const supporterEnabled = [...accountsById.values()].some((account) => account.supporterRing === true)
+    && await isServerFeatureEnabledForHome("supporter", { tx });
   const projected = new Map<string, Census[number]>();
   const projectRecipient = (id: string) => {
     const existing = projected.get(id);
     if (existing) return existing;
     const account = accountsById.get(id);
     if (!account) return undefined;
-    const recipient = projectStoredResourceRecipientEnvelopeCensusV1(account, null);
+    const recipient = projectStoredResourceRecipientEnvelopeCensusV1(account, null, supporterEnabled);
     projected.set(id, recipient);
     return recipient;
   };

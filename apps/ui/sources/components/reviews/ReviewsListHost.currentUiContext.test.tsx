@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Dimensions, StyleSheet } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
@@ -13,6 +14,8 @@ import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExe
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { WorkspaceRouteBody } from '@/app/(app)/reviews';
+import { AppShellColumnContext } from '@/components/navigation/shell/appRail/appShellColumnContext';
+import { ReviewsListHost } from '@/components/reviews/ReviewsListHost';
 import { t } from '@/text';
 
 // The physical recycler and DOM portal are boundaries; the collection, filter and commands stay real.
@@ -28,10 +31,16 @@ afterEach(async () => {
     retireActiveServerAccountScopeLifetime();
     await home?.dispose();
     home = undefined;
+    vi.mocked(Dimensions.get).mockRestore();
     vi.unstubAllGlobals();
 });
 
-it('changes the mounted collection search, query and selected space through semantic commands', async () => {
+it.each([
+    { layout: 'phone', width: 390, columnVisible: false },
+    { layout: 'collapsed desktop', width: 1440, columnVisible: false },
+    { layout: 'desktop column', width: 1440, columnVisible: true },
+])('changes the mounted $layout Reviews search, query and selected space through semantic commands', async ({ width, columnVisible }) => {
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, fontScale: 1, scale: 1 });
     const requests: unknown[] = [];
     const release = { ...createDefaultCollectionSpaceV1('review'), id: 'release', name: 'Release',
         membership: { mode: 'filter_or_manual' as const }, filter: { needsDecision: true } };
@@ -51,7 +60,12 @@ it('changes the mounted collection search, query and selected space through sema
         } });
     const server = home.homes.a!;
     publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
-    const screen = await renderMountedCurrentUiContext(<WorkspaceRouteBody />);
+    const screen = await renderMountedCurrentUiContext(
+        <AppShellColumnContext.Provider value={{ present: width > 390, columnVisible }}>
+            <WorkspaceRouteBody />
+            {columnVisible ? <ReviewsListHost surface="column" /> : null}
+        </AppShellColumnContext.Provider>,
+    );
     const executor = createDefaultActionExecutor();
     const commands = () => readCurrentUiContextActionReader({ surface: 'agent' })!.readCurrentUiContext()!.commands;
     const invoke = async (control: string, input: PluginUiJsonValueV1) => {
@@ -63,11 +77,30 @@ it('changes the mounted collection search, query and selected space through sema
         }, { surface: 'agent' }); });
         return result;
     };
-    await reportCollectionLayout(screen, 'reviews:list');
-    await vi.waitFor(() => expect(screen.findHostByTestId('reviews:row:review-pull_request')).not.toBeNull());
+    const rowPrefix = columnVisible ? 'reviews:column:row' : 'reviews:row';
+    await reportCollectionLayout(screen, columnVisible ? 'reviews:column' : 'reviews:list');
+    await vi.waitFor(() => expect(screen.findHostByTestId(`${rowPrefix}:review-pull_request`)).not.toBeNull());
+    const searchField = () => {
+        const field = screen.findHostByTestId('reviews:search');
+        for (let node = field; node; node = node.parent) {
+            if (StyleSheet.flatten(node.props.style)?.display === 'none') return null;
+        }
+        return field;
+    };
+    expect(searchField()).toBeNull();
+    expect(await invoke('reviews.query', { disclosure: 'open' })).toMatchObject({ ok: true });
+    expect(searchField()?.props.value).toBe('');
+    expect(await invoke('reviews.query', { disclosure: 'open' })).toMatchObject({ ok: true });
+    expect(searchField()?.props.value).toBe('');
+    await act(async () => searchField()?.props.onKeyPress({ nativeEvent: { key: 'Escape' } }));
+    expect(searchField()).toBeNull();
+    await screen.pressByTestIdAsync('reviews:search:toggle');
+    expect(searchField()?.props.value).toBe('');
+    expect(await invoke('reviews.query', { disclosure: 'close' })).toMatchObject({ ok: true });
+    expect(searchField()).toBeNull();
     expect(await invoke('reviews.query', { value: t('reviewWalkthrough.collection.subjectPullRequest') })).toMatchObject({ ok: true });
     expect(screen.findByTestId('reviews:search')?.props.value).toBe(t('reviewWalkthrough.collection.subjectPullRequest'));
-    expect(screen.findHostByTestId('reviews:row:review-repository')).toBeNull();
+    expect(screen.findHostByTestId(`${rowPrefix}:review-repository`)).toBeNull();
     expect(await invoke('reviews.view', { state: 'running' })).toMatchObject({ ok: true });
     await vi.waitFor(() => expect(requests.at(-1)).toMatchObject({ state: 'running' }));
     expect(await invoke('reviews.view', { state: 'invented' })).toMatchObject({ ok: false });
@@ -76,5 +109,5 @@ it('changes the mounted collection search, query and selected space through sema
     await vi.waitFor(() => expect(requests.at(-1)).toMatchObject({ spaceId: 'release', needsDecision: true }));
     expect(screen.getTextContent()).toContain('Release');
     expect(await invoke('reviews.query', { value: '' })).toMatchObject({ ok: true });
-    expect(screen.findHostByTestId('reviews:row:review-repository')).not.toBeNull();
+    expect(screen.findHostByTestId(`${rowPrefix}:review-repository`)).not.toBeNull();
 });

@@ -17,6 +17,19 @@ import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } f
 export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' | 'data' | 'deps' | 'ctx' | 'parsed'>): Promise<ActionExecuteResult | null> {
   const { actionId, data, deps, ctx, parsed } = inv;
   const requesterContext = ctx.authority || isAgentCaller(ctx) ? { context: ctx } : {};
+  if (actionId === 'session.wake.schedule' || actionId === 'session.wake.list' || actionId === 'session.wake.cancel') {
+    const caller = ctx.actionCaller;
+    if (caller?.kind !== 'session' || ctx.runtimeRunId) {
+      return { ok: false, errorCode: 'not_authenticated', error: 'A current Session caller is required' };
+    }
+    if (!deps.sessionWakeControl) {
+      return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+    }
+    return completeActionResult(await deps.sessionWakeControl({ actionId, sessionId: caller.sessionId,
+      input: parsed.data as import('../../actionSpecs.js').AdmittedActionInputById[typeof actionId],
+      requestId: ctx.actionRequestId ?? undefined, signal: ctx.signal }));
+  }
+
 
         if (actionId === 'session.status.get') {
           const sessionId = normalizeId(data.sessionId);

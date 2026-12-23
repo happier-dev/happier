@@ -50,16 +50,16 @@ describe('forwardHappierBridgeTool', () => {
       return { content: [{ type: 'text' as const, text: 'ok' }], isError: false };
     });
 
-    const sendNotification = vi.fn(async () => undefined);
+    const notify = vi.fn(async () => undefined);
     await forwardHappierBridgeTool('long_running', {}, {
       _meta: { progressToken: 'progress-1', callId: 'codex-native-call', 'claudecode/toolUseId': 'claude-native-call' },
-      sendNotification,
+      notify,
     }, callHttpTool);
 
     expect(callHttpTool).toHaveBeenCalledWith('long_running', {}, expect.objectContaining({
       requestMetadata: { progressToken: 'progress-1', callId: 'codex-native-call', 'claudecode/toolUseId': 'claude-native-call' },
     }));
-    expect(sendNotification).toHaveBeenCalledWith({
+    expect(notify).toHaveBeenCalledWith({
       method: 'notifications/progress',
       params: { progressToken: 'progress-1', progress: 1 },
     });

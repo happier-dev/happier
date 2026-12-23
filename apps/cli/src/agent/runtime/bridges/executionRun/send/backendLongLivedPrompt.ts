@@ -35,11 +35,11 @@ import { isExecutionRunTranscriptCustodyError } from '../executionRunTranscriptP
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from '../settleExecutionRunController';
 import { createExecutionRunDiagnosticError, projectExecutionRunError } from '../errors';
 import { buildExecutionRunResultContractPrompt, decodeExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
-import { projectExecutionRunWorkflowInputAcceptance, type ExecutionRunWorkflowObservationSink } from '../executionRunWorkflowObservation';
+import { projectExecutionRunWorkflowInputAcceptance, projectExecutionRunWorkflowTurnStart, type ExecutionRunWorkflowObservationSink } from '../executionRunWorkflowObservation';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { publishExecutionRunTurn } from '../publishExecutionRunTurn';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
-import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@/agent/runtime/turns/runtimeTurnOperations';
+import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
 import { redactExecutionRunResultValue } from '@/agent/executionRuns/profiles/shared/redactExecutionRunResultValue';
@@ -395,6 +395,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     ? ctrl2.backend.subscribeRuntimeEvents?.((event) => {
       if (event.kind === 'input-accepted') {
         if (localInputId && event.inputIds.includes(localInputId)) projectExecutionRunWorkflowInputAcceptance(ctrl2, args.runId, event);
+      } else if (event.kind === 'turn-start') {
+        projectExecutionRunWorkflowTurnStart(ctrl2, args.runId, event);
       } else if ((event.kind === 'input-rejected' || event.kind === 'input-custody-unknown')
         && event.inputIds.includes(nativeInputId)) {
         observedInputFailure.current = { kind: event.kind, cause: createExecutionRunDiagnosticError(
@@ -506,6 +508,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         && (!localInputId || ctrl2.lastInputTurn?.inputIds.includes(localInputId))
         ? ctrl2.lastInputTurn : undefined;
       const completedTurnId = observedTurn?.turnId ?? turnId;
+      const consumedWorkflowImageCount = ctrl2.currentInputTurn?.consumedWorkflowImageCount;
       releaseTurnInteraction();
       if (localInputId) {
         const error = observedTurn?.error ?? (decoded.ok ? undefined
@@ -515,6 +518,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
           turnId: completedTurnId,
           inputIds: [localInputId],
           state: error ? 'failed' : 'completed',
+          ...(!error && consumedWorkflowImageCount !== undefined ? { consumedWorkflowImageCount } : {}),
           ...(error ? { error } : result ? { result } : {}),
         };
         ctrl2.currentInputTurn = undefined;

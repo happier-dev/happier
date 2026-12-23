@@ -25,11 +25,12 @@ import type {
 /**
  * `queued`: two waiting messages. `held`: queued behind a withdrawn Machine grant. `stopped`: a person stopped
  * the Session and its message waits (menu: the way forward, then Remove). `notSent`: a message the Session refused
- * (a reset Team model connection). `approvalResult`: a decided approval's failed result waiting to reach the Agent.
+ * (a reset Team model connection). `firstRefused` / `firstUnknown`: a new Session's first message that wasn't sent,
+ * or whose delivery nobody confirmed. `approvalResult`: a decided approval's failed result waiting to reach the Agent.
  * `run` / `runCopy` / `runFailed` / `wake` / `ready`: the Session's machine run above its queued message
  * (machine-pick-1204 group G), from the creation and wake projections at fixture progress.
  */
-export const PENDING_MESSAGES_SCENES = ['queued', 'held', 'stopped', 'notSent', 'approvalResult',
+export const PENDING_MESSAGES_SCENES = ['queued', 'held', 'stopped', 'notSent', 'firstRefused', 'firstUnknown', 'approvalResult',
   'run', 'runCopy', 'runFailed', 'wake', 'ready'] as const;
 export type PendingMessagesScene = (typeof PENDING_MESSAGES_SCENES)[number];
 
@@ -80,6 +81,11 @@ const APPROVAL_RESULT: readonly PendingMessage[] = [{
   rawRecord: { meta: { [SESSION_MESSAGE_PROVENANCE_META_KEY]: buildTrustedHostSessionInputAdmissionV1('mcp').provenance } },
 } as PendingMessage];
 
+const firstMessage = (pendingLaunch: PendingMessage['pendingLaunch']): readonly PendingMessage[] => [{
+  ...queuedMessage('dev-first-message', 'Fix the flaky checkout test and open a PR against main.', 7),
+  source: 'local_outbound', sendState: 'failed', pendingLaunch,
+}];
+
 const STOPPED: readonly PendingMessage[] = MESSAGES.slice(0, 1);
 const RUN_MESSAGES: readonly PendingMessage[] = [
   queuedMessage('dev-pending-run', 'Fix the flaky checkout test and open a PR against main.', 6),
@@ -116,6 +122,9 @@ function sceneMessages(scene: PendingMessagesScene): readonly PendingMessage[] {
   if (scene === 'notSent') return [];
   if (scene === 'stopped') return STOPPED;
   if (scene === 'approvalResult') return APPROVAL_RESULT;
+  if (scene === 'firstRefused') return firstMessage({ state: 'failed', draftId: null,
+    message: t('session.pendingMessages.admissionRejected.targetUnavailable') });
+  if (scene === 'firstUnknown') return firstMessage({ state: 'unresolved' });
   if (PENDING_RUN_SCENES.has(scene)) return RUN_MESSAGES;
   return MESSAGES;
 }

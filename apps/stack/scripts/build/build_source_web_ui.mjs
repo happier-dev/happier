@@ -1,5 +1,6 @@
 import { readGreenSourceRuntimeCandidateGroups, sourceRuntimeCaptureUnavailable } from './source_runtime_last_green.mjs';
 import { existsSync } from 'node:fs';
+import { reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
 import { allocateRegisteredScratch, reclaimScratchBeforeAllocation, removeRegisteredScratch } from '../utils/dev_targets/registered_scratch.mjs';
 import { removeOwnedDirectorySync, setBundleReadOnly } from '../utils/fs/fs.mjs';
 import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
@@ -32,6 +33,51 @@ import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspa
 import { readSourceRevisionDescriptor, resolveSourceRevisionIdentity, sourceRevisionKey, writeSourceRevisionDescriptor } from './source_revision.mjs';
 import { resolveRevisionDependencyRoot, sourceRevisionTreesRoot, releaseRevisionInstallPins, withSourcePluginUiInputCache } from './source_revision_install.mjs';
 import { readJsonIfExists } from '../utils/fs/json.mjs';
+
+const SOURCE_WEB_EXPO_STATE_KIND = 'source-web-export';
+// The shared Expo state on nl3 occupied this many allocated bytes on
+// 2026-12-20, with internal hardlinks deduplicated.
+const MEASURED_SOURCE_WEB_EXPORT_BYTES = 16_178_216_960;
+
+async function sourceWebExportDiskDemand({ baseDir, stackBaseDir, repoDir, env }) {
+  const { getExpoStateRoot, resolveExpoTmpDir } = await import('../utils/expo/expo.mjs');
+  const kind = SOURCE_WEB_EXPO_STATE_KIND;
+  const cacheBaseDir = getExpoStateRoot({ baseDir, kind });
+  // An override places scratch under a separate shared root. Its consumer
+  // chooses the key after selecting the revision's dependency installation.
+  const tmpDir = resolveExpoTmpDir({ env, kind, defaultTmpDir: cacheBaseDir, projectDir: join(repoDir, 'apps/ui') });
+  return { cacheBaseDir, scratchRoot: tmpDir === cacheBaseDir ? cacheBaseDir : dirname(tmpDir),
+    outputRoot: join(dirname(stackBaseDir), 'source-bundles'),
+    requiredAdditionalBytes: MEASURED_SOURCE_WEB_EXPORT_BYTES };
+}
+
+const sourceWebCaptureLockPath = baseDir => resolve(baseDir, 'source-web.lock');
+
+/** The operator names obsolete, reproducible Expo cache keys. Prove custody
+ * with the same lock as the exporter, then run the worker's reference census. */
+export async function retireSourceWebExpoCacheKeys({ baseDir, keys, dryRun = true, signal }) {
+  if (typeof baseDir !== 'string' || !baseDir || !Array.isArray(keys) || !keys.length
+    || keys.some(key => typeof key !== 'string' || !/^[a-f0-9]{12}$/u.test(key))) {
+    throw new Error('Expo cache retirement requires its source-runtime directory and exact cache keys');
+  }
+  if (process.platform !== 'linux') {
+    throw new Error('Source-web Expo cache retirement requires Linux process reference observation');
+  }
+  const { getExpoStateRoot } = await import('../utils/expo/expo.mjs');
+  const cacheRoot = getExpoStateRoot({ baseDir: resolve(baseDir), kind: SOURCE_WEB_EXPO_STATE_KIND });
+  return await withJsonOwnerFileLock(async () => {
+    const info = await lstat(cacheRoot).catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!info) return { reclaimableRoots: 0, reclaimedRoots: 0, reclaimedNames: [] };
+    if (!info.isDirectory()) throw new Error('Source-web Expo cache root must be a directory');
+    return reapHistoricalTempRoots(cacheRoot, '/proc', {
+      candidateNames: [...new Set(keys)], minimumAgeMs: null, singleDevice: true, dryRun,
+    });
+  }, { lockPath: sourceWebCaptureLockPath(baseDir), wait: false, staleAfterMs: Infinity,
+    signal, errorLabel: 'source-web capture lock' });
+}
 
 /** Default QA adopts a matching publication; only explicit export requests
  * admit producer work. Consumers keep the selected result through publication. */
@@ -390,7 +436,10 @@ async function runSharedSourceWebExport({ repoDir, context, signal, inputs }) {
       command: process.execPath, args: [fileURLToPath(import.meta.url), JSON.stringify({ ...inputs, shared: true })],
       locks: [{ path: sourceRuntimeProducerBuildLockPath(context.producerStackBaseDir), kind: 'workspace', timeoutMs: null,
         errorLabel: 'source runtime producer lock' }],
-      env: context.env, signal, cwd: repoDir, admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS, stdio: ['ignore', 'pipe', 'pipe'],
+      env: context.env, signal, cwd: repoDir, admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS,
+      disk: process.platform === 'linux' && context.env.HAPPIER_DEV_TARGET_EXECUTION === '1'
+        ? await sourceWebExportDiskDemand({ ...inputs, repoDir, env: context.env }) : undefined,
+      stdio: ['ignore', 'pipe', 'pipe'],
       onStderr: chunk => process.stderr.write(chunk) });
     if (result.error) throw result.error;
     if (result.status !== 0) {
@@ -591,12 +640,8 @@ export async function withSourceWebUiInputs({ repoDir, baseDir, env = process.en
         const { buildPierreWorkerAssets } = await import('../../../ui/tools/diffs/buildPierreWorker.mjs');
         buildPierreWorkerAssets({ repoRootDir: captured.repoDir, expoAppDir: captured.uiProjectDir });
       }
-      const prepareBundles = join(captured.uiProjectDir, 'scripts/prepareUiBrowserBundles.mjs');
-      if (existsSync(prepareBundles)) {
-        const { prepareUiBrowserBundles } = await import(pathToFileURL(prepareBundles).href);
-        await prepareUiBrowserBundles({ uiPackageDir: captured.uiProjectDir });
-      }
       await prepareSourcePluginUiInventory({ repoDir, inputRepoDir: captured.repoDir,
+        prepareBrowserBundles: true,
         outputDir: contextDir, artifactStoreDir: join(contextDir, 'inputs/artifacts'), treesRoot, env, signal, stdoutStream });
       return await consume({ captured, inventoryPath: join(contextDir, 'inputs/inventory.js'), uiProjectDir: captured.uiProjectDir });
     } catch (error) {
@@ -604,23 +649,36 @@ export async function withSourceWebUiInputs({ repoDir, baseDir, env = process.en
     } finally {
       removeOwnedDirectorySync(workspace);
     }
-  }), { lockPath: `${contextDir}.lock`, timeoutMs: Infinity, staleAfterMs: Infinity,
+  }), { lockPath: sourceWebCaptureLockPath(baseDir), timeoutMs: Infinity, staleAfterMs: Infinity,
     signal, errorLabel: 'source-web capture lock' });
 }
 
 async function finishSourceWebPayload(uiDir, functionalQa) {
   await assertWebArtifactPayload({ payloadDir: uiDir, entrypoint: 'index.html' });
   const started = performance.now();
-  if (!functionalQa) await precompressUiWebAssets({ dir: uiDir });
+  if (!functionalQa) await precompressUiWebAssets({ dir: uiDir, sourceBuild: true });
   console.log(`[source-ui] phase=web-precompression status=${functionalQa ? 'skipped' : 'completed'} elapsedMs=${Math.round(performance.now() - started)}`);
 }
 
 async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, inventoryPath, uiProjectDir, env, signal, runImpl, functionalQa }) {
   const { resolveExpoBin, prepareExpoCommandEnv } = await import('../utils/expo/command.mjs');
   const { env: isolatedEnv } = await prepareExpoCommandEnv({
-    baseDir, kind: 'source-web-export', projectDir: join(repoDir, 'apps/ui'),
+    baseDir, kind: SOURCE_WEB_EXPO_STATE_KIND, projectDir: join(repoDir, 'apps/ui'),
     baseEnv: await sourceWebExportEnv(env),
   });
+  // Keep the transform store for the captured project while retiring each
+  // attempt's temporary files. Metro keys individual source edits itself.
+  const { resolveMetroConfigFingerprint, resolveExpoMetroCacheRoot, reapExpoMetroCacheGenerations } =
+    await import('../utils/dev/expo_dev.mjs');
+  const currentFingerprint = await resolveMetroConfigFingerprint({ projectDir: uiProjectDir, env: isolatedEnv });
+  const cache = { tmpDir: isolatedEnv.TMPDIR, currentFingerprint };
+  const cacheRoot = resolveExpoMetroCacheRoot(cache);
+  if (cacheRoot) {
+    await mkdir(cacheRoot, { recursive: true });
+    await reapExpoMetroCacheGenerations(cache);
+    isolatedEnv.HAPPIER_UI_METRO_CACHE_ROOT = cacheRoot;
+    isolatedEnv.HAPPIER_UI_METRO_CACHE_IDENTITY = JSON.stringify([currentFingerprint, await sourceWebBuildOptions({ repoDir, env })]);
+  }
   await reclaimScratchBeforeAllocation(isolatedEnv.TMPDIR);
   const scratch = allocateRegisteredScratch('export-scratch', isolatedEnv.TMPDIR, 'export-');
   try {
@@ -660,13 +718,20 @@ async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, in
  * Metro imports this launcher in plain Node. Load finite export and reload
  * tooling only from their entry points, and let the existing child load source. */
 export async function prepareSourcePluginUiInventory({ repoDir, inputRepoDir = repoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication = false, preparePlugins = true, env = process.env, signal,
-  stdoutStream = process.stdout, devStartup = false, treesRoot }) {
+  stdoutStream = process.stdout, devStartup = false, treesRoot, prepareBrowserBundles = false }) {
   await runSourceBuildCommand({ repoDir, scriptPath: fileURLToPath(import.meta.url),
-    args: [JSON.stringify({ repoDir: inputRepoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins, treesRoot })], env, signal, captureStdout: false, captureStderr: true, stdoutStream, devStartup });
+    args: [JSON.stringify({ repoDir: inputRepoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins, treesRoot, prepareBrowserBundles })], env, signal, captureStdout: false, captureStderr: true, stdoutStream, devStartup });
 }
 
-async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins = true, treesRoot }) {
+async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins = true, treesRoot, prepareBrowserBundles }) {
   const uiProjectDir = join(repoDir, 'apps/ui');
+  // Keep the captured bundle compiler in the finite preparation process.
+  // Its esbuild service exits with this process before Metro starts.
+  const prepareBundles = join(uiProjectDir, 'scripts/prepareUiBrowserBundles.mjs');
+  if (prepareBrowserBundles && existsSync(prepareBundles)) {
+    const { prepareUiBrowserBundles } = await import(pathToFileURL(prepareBundles).href);
+    await prepareUiBrowserBundles({ uiPackageDir: uiProjectDir, env: process.env });
+  }
   const packages = await readWorkspacePackages(repoDir);
   const uiPackage = JSON.parse(await readFile(join(uiProjectDir, 'package.json'), 'utf8'));
   const cliPackage = JSON.parse(await readFile(join(repoDir, 'apps/cli/package.json'), 'utf8'));
@@ -716,7 +781,11 @@ async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, ret
 // Finite preparation and Expo reuse one containing native admission envelope.
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const options = JSON.parse(process.argv[2]);
-  if (options.shared || options.privateExport) {
+  if (options.retireExpoCacheKeys) {
+    const result = await retireSourceWebExpoCacheKeys({ baseDir: options.baseDir,
+      keys: options.retireExpoCacheKeys, dryRun: options.apply !== true });
+    process.stdout.write(JSON.stringify(result) + '\n');
+  } else if (options.shared || options.privateExport) {
     const cancellation = new AbortController();
     const interrupt = () => cancellation.abort();
     process.once('SIGINT', interrupt);

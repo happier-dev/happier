@@ -3,6 +3,7 @@ import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit';
 
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { HappyError } from '@/utils/errors/errors';
 
 import { deploymentPartialRecoveryTab, readDeploymentActionResult, runDeploymentAction, useDeploymentChangePress } from './deploymentActionOutcome';
@@ -24,6 +25,24 @@ it('refreshes a successful save while preserving unavailable preview enrollment 
     expect(hook.getCurrent().followup).toEqual(followup);
     await act(async () => { await hook.getCurrent().press(async () => ({ ok: true, previewEnrollment: { status: 'enrolled' } })); });
     expect(hook.getCurrent().followup).toBeNull();
+  } finally { await hook.unmount(); }
+});
+
+it('keeps the native Domain save and the outside check refusal together', async () => {
+  const refreshed = vi.fn();
+  const healthCoverage = {
+    status: 'unavailable' as const,
+    errorCode: 'credential_scope_denied',
+    failureCause: { phase: 'deployment.reviewed_child', errorClass: 'Error' as const, errorCode: 'child_mismatch', httpStatus: null },
+  };
+  const hook = await renderHook(() => useDeploymentChangePress(null, refreshed));
+  try {
+    await act(async () => {
+      expect(await hook.getCurrent().press(async () => ({ ok: true, healthCoverage }))).toBe(true);
+    });
+    expect(refreshed).toHaveBeenCalledOnce();
+    expect(hook.getCurrent().outcome).toBeNull();
+    expect(hook.getCurrent().followup).toEqual(healthCoverage);
   } finally { await hook.unmount(); }
 });
 
@@ -63,6 +82,16 @@ describe('deployment press outcome', () => {
       expect(outcome).toMatchObject({ kind: 'refused', code: 'deployment_domain_native_unavailable',
         failure: { errorCode: 'deployment_domain_native_unavailable', details, failureCause } });
     }
+  });
+
+  it('keeps a Home request reference when it is the only diagnostic on a deployment refusal', async () => {
+    const errorCode = 'deployment_access_denied';
+    const requestId = 'deploy-refused-a';
+    const outcome = await runDeploymentAction(async () => {
+      requireActionSuccess({ ok: false, error: errorCode, errorCode, requestId }, DEPLOYMENT_DEPLOY_ACTION_ID_V1);
+      return { ok: true };
+    }, DEPLOYMENT_DEPLOY_ACTION_ID_V1);
+    expect(outcome).toMatchObject({ kind: 'refused', code: errorCode, failure: { errorCode, requestId } });
   });
 
   it('keeps the Home answer that an offline Cancel is pending on its accepted receipt', async () => {

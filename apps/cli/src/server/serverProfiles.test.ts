@@ -4,15 +4,83 @@ import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { configuration, reloadConfiguration } from '@/configuration';
-import { readAccountChangesCursors, writeAccountChangesCursor, readCredentials, readSettings, readStoredCredentialsForServerId, updateSettings, writeCredentialsDataKey, writeCredentialsTokenOnlyForServerId, writeStoredCredentialsForServerId } from '@/persistence';
+import { clearDeliberateHomeSignOut, hasDeliberateHomeSignOut, readAccountChangesCursors, writeAccountChangesCursor, readCredentials, readSettings, readStoredCredentialsForServerId, updateSettings, writeCredentialsDataKey, writeCredentialsTokenOnlyForServerId, writeStoredCredentialsForServerId } from '@/persistence';
 import { deriveServerIdFromName, deriveServerIdFromUrl } from '@/server/serverId';
 import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 describe('server profiles', () => {
-  const envKeys = ['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL'] as const;
+  const envKeys = ['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL',
+    'HAPPIER_TOKEN', 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE'] as const;
   let envScope = createEnvKeyScope(envKeys);
+
+  it('retains a deliberate sign-out only for that profile until sign-in or removal', async () => {
+    await withTempDir('happier-cli-home-sign-out-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
+        HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined });
+      reloadConfiguration();
+      const profiles = await import('./serverProfiles');
+      const { signOutActiveHome } = await import('@/cli/commands/auth/retireActiveHomeSignIn');
+      const { authAndPrepareDaemonMachineIfNeeded } = await import('@/ui/auth');
+      const firstUrl = 'https://first.example.test';
+      const secondUrl = 'https://second.example.test';
+      const first = await profiles.addServerProfile({ name: 'first', serverUrl: firstUrl, webappUrl: firstUrl });
+      const second = await profiles.addServerProfile({ name: 'second', serverUrl: secondUrl, webappUrl: secondUrl });
+      await profiles.useServerProfile(first.id);
+      reloadConfiguration();
+      await writeStoredCredentialsForServerId(first.id, { token: 'local-sign-in', encryption: null });
+      await writeStoredCredentialsForServerId(second.id, { token: 'other-sign-in', encryption: null });
+      const settingsBeforeSignOut = await readFile(configuration.settingsFile, 'utf8');
+      await signOutActiveHome(null);
+      expect(await readFile(configuration.settingsFile, 'utf8')).toBe(settingsBeforeSignOut);
+      await expect(readStoredCredentialsForServerId(first.id)).resolves.toBeNull();
+
+      // Selecting the Home again must not adopt a credential under its old URL key.
+      await writeStoredCredentialsForServerId(deriveServerIdFromUrl(firstUrl), { token: 'old-sign-in', encryption: null });
+      await profiles.useServerProfile(first.id);
+      reloadConfiguration();
+      await expect(authAndPrepareDaemonMachineIfNeeded()).rejects.toThrow('You are signed out of this Home.');
+      await profiles.useServerProfile(second.id);
+      reloadConfiguration();
+      expect(await hasDeliberateHomeSignOut(first.id)).toBe(true);
+      expect(await hasDeliberateHomeSignOut(second.id)).toBe(false);
+      await expect(readStoredCredentialsForServerId(second.id)).resolves.toMatchObject({ token: 'other-sign-in' });
+      const settingsBeforeSignIn = await readFile(configuration.settingsFile, 'utf8');
+      await clearDeliberateHomeSignOut(first.id);
+      expect(await readFile(configuration.settingsFile, 'utf8')).toBe(settingsBeforeSignIn);
+      expect(await hasDeliberateHomeSignOut(first.id)).toBe(false);
+      await profiles.useServerProfile(first.id);
+      reloadConfiguration();
+      await signOutActiveHome(null);
+      await profiles.useServerProfile(second.id);
+      reloadConfiguration();
+      await profiles.removeServerProfile(first.id);
+      await profiles.addServerProfile({ name: 'first', serverUrl: firstUrl, webappUrl: firstUrl });
+      expect(await hasDeliberateHomeSignOut(first.id)).toBe(false);
+    });
+  });
+
+  it('does not retain deliberate sign-out when the credential cannot be removed', async () => {
+    await withTempDir('happier-cli-failed-sign-out-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+      const current = await import('@/configuration');
+      current.reloadConfiguration();
+      const { addServerProfile } = await import('./serverProfiles');
+      const { signOutActiveHome } = await import('@/cli/commands/auth/retireActiveHomeSignIn');
+      const { hasDeliberateHomeSignOut } = await import('@/persistence');
+      const serverUrl = 'https://sign-out.example.test';
+      const profile = await addServerProfile({ name: 'sign-out', serverUrl, webappUrl: serverUrl, use: true });
+      current.reloadConfiguration();
+      expect(current.configuration.activeServerId).toBe(profile.id);
+      mkdirSync(current.configuration.privateKeyFile);
+
+      await expect(signOutActiveHome(null)).rejects.toMatchObject({ code: expect.any(String) });
+      await expect(hasDeliberateHomeSignOut(profile.id)).resolves.toBe(false);
+    });
+  });
 
   it('binds portable visual acknowledgements through an established Home and publishes portable transcript correspondence', async () => {
     await withTempDir('happier-cli-visual-home-', async homeDir => {
@@ -195,6 +263,9 @@ describe('server profiles', () => {
         if (scenario === 'unsafe-http') throw new Error('Unsafe carrier must not receive a credential');
         if (scenario === 'public' && String(url).endsWith('/authenticated')) return new Response(null, { status: 404 });
         if (scenario === 'public') return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: published.homeServerIdentityId } }, homeConnectionDescriptor: published });
+        if (String(url) === 'http://127.0.0.1:3012/v1/features') {
+          return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: published.homeServerIdentityId } } });
+        }
         expect(String(url)).toBe('http://127.0.0.1:3012/v1/features/authenticated');
         expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer fixture-port-token');
         return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: published.homeServerIdentityId } },
@@ -216,6 +287,61 @@ describe('server profiles', () => {
         expect(await getServerProfile(id)).toMatchObject({ serverUrl: oldOrigin, homeConnectionDescriptor: oldDescriptor });
         if (scenario === 'unsafe-http') expect(fetch).not.toHaveBeenCalled();
       }
+    });
+  });
+
+  it.each(['valid', 'revoked'] as const)('renews the retained sign-in before reconciling its moved public endpoint (%s)', async (refresh) => {
+    await withTempDir('happier-cli-retained-home-', async homeDir => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+      reloadConfiguration();
+      const { setServerProfileEndpointsById, adoptServerProfileHomeConnectionDescriptor, getServerProfile } = await import('./serverProfiles');
+      const id = 'stack_retained__id_default';
+      const oldOrigin = 'https://old-stack.example.test';
+      const newOrigin = 'https://moved-stack.example.test';
+      const localOrigin = 'http://127.0.0.1:3012';
+      await setServerProfileEndpointsById({ id, serverUrl: oldOrigin, localServerUrl: localOrigin, webappUrl: oldOrigin, use: true });
+      const saved = { v: 1 as const, homeServerIdentityId: 'srv_retained', canonicalServerUrl: oldOrigin,
+        revision: 1, endpoints: [{ kind: 'https' as const, url: oldOrigin }] };
+      await adoptServerProfileHomeConnectionDescriptor({ descriptor: saved, expectedProfileId: id, observation: 'exact' });
+      const tokenAt = (offset: number) => `e30.${Buffer.from(JSON.stringify({
+        sub: 'account', sid: 'sign-in', exp: Math.floor(Date.now() / 1000) + offset,
+        provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+      })).toString('base64url')}.fixture`;
+      const expired = tokenAt(-300);
+      const current = tokenAt(3600);
+      await writeCredentialsTokenOnlyForServerId(id, { token: expired, refreshCredential: 'hpr1.signin.fixture' });
+      const published = { ...saved, revision: 2, canonicalServerUrl: newOrigin,
+        endpoints: [{ kind: 'https' as const, url: newOrigin }] };
+      let refreshRequests = 0;
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
+        if (String(url) === `${localOrigin}/v1/features`) {
+          return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: saved.homeServerIdentityId } } });
+        }
+        if (String(url) === `${localOrigin}/v1/auth/refresh-credential`) {
+          refreshRequests += 1;
+          return refresh === 'valid'
+            ? Response.json({ token: current, refreshCredential: 'hpr1.signin.rotated' })
+            : Response.json({ error: 'invalid_refresh_credential' }, { status: 401 });
+        }
+        if (String(url) === `${localOrigin}/v1/features/authenticated`) {
+          if (new Headers(init?.headers).get('Authorization') !== `Bearer ${current}`) {
+            return new Response(null, { status: 401 });
+          }
+          return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: saved.homeServerIdentityId } },
+            homeConnectionDescriptor: published });
+        }
+        return new Response(null, { status: 404 });
+      }));
+      const reconcile = setServerProfileEndpointsById({ id, serverUrl: newOrigin, localServerUrl: localOrigin, webappUrl: newOrigin });
+      if (refresh === 'valid') {
+        await expect(reconcile).resolves.toMatchObject({ id, homeConnectionDescriptor: published });
+        expect((await readStoredCredentialsForServerId(id))?.token === current).toBe(true);
+      } else {
+        await expect(reconcile).rejects.toMatchObject({ code: 'not_authenticated' });
+        expect(await getServerProfile(id)).toMatchObject({ homeConnectionDescriptor: saved });
+      }
+      expect(refreshRequests).toBe(1);
     });
   });
 
@@ -606,6 +732,21 @@ describe('server profiles', () => {
       const out = await removeServerProfile('selfhost', { force: true });
       expect(out.removed.id).toBe('selfhost');
       expect(out.active.id).toBe('cloud');
+    });
+  });
+
+  it('leaves no server active after removing the active one when no Cloud profile is saved', async () => {
+    await withTempDir('happier-cli-servers-remove-last-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+
+      vi.resetModules();
+      const { addServerProfile, getActiveServerProfile, listServerProfiles, removeServerProfile } = await import('./serverProfiles');
+      const added = await addServerProfile({ name: 'selfhost', serverUrl: 'https://stack.example.test',
+        webappUrl: 'https://app.example.test', use: true });
+
+      expect(await removeServerProfile(added.id, { force: true })).toMatchObject({ removed: { id: added.id }, active: null });
+      expect(await getActiveServerProfile({ required: false })).toBeNull();
+      expect(await listServerProfiles()).toEqual([]);
     });
   });
 

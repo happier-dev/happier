@@ -490,6 +490,17 @@ export async function upsertAccountDirectoryLink(params: Readonly<{
     }));
 }
 
+export async function readAccountDirectoryLinkSubject(
+    accountId: string,
+    issuerServerIdentityId: string,
+): Promise<string | null> {
+    const link = await inReadSnapshot(tx => tx.accountDirectoryLink.findUnique({
+        where: { accountId_issuerServerIdentityId: { accountId, issuerServerIdentityId } },
+        select: { issuerSubjectId: true },
+    }), { singleStatementRead: true });
+    return link?.issuerSubjectId ?? null;
+}
+
 export async function deleteAccountDirectoryLink(params: Readonly<{ accountId: string; issuerServerIdentityId: string }>): Promise<void> {
     await inTx(async (tx) => {
         await acquireAccountSessionOwnerMetadataFencesInTx(tx, [params.accountId], "exclusive");

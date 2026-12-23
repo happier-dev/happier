@@ -9,6 +9,7 @@
   "newSession.factoryCloud.computerId": "Factory 计算机 ID",
   "newSession.factoryCloud.workspaceRequired": "输入 Factory 环境或计算机 ID",
   "newSession.factoryCloud.consequence": "Factory 会在所选工作区中运行此会话。控制机器按需读取更新。",
+  "newSession.factoryCloud.textOnly": "Factory Cloud 支持文本消息。请移除附件或选择其他运行位置。",
   "newSession.factoryCloud.open": "打开 Factory",
   "newSession.factoryCloud.waiting": "Factory 正在等待输入",
   "newSession.factoryCloud.paused": "刷新以查看更新，或打开 Factory",

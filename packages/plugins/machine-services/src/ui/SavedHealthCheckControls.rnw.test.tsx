@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { createElement as h, act } from 'react';
 import { afterEach, expect, it } from 'vitest';
-import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, type HealthCheckStatusV1 } from '@happier-dev/plugin-sdk';
+import { createHealthCheckSourceInstanceIdV1, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, type HealthCheckStatusV1 } from '@happier-dev/plugin-sdk';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { HEALTH_CHECK_NOW_ACTION_REF } from '../actionIds.js';
 import { SavedHealthCheckControls } from './SavedHealthCheckControls.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -36,13 +37,9 @@ it.each([
             surfaceContext: createSurfaceContextFixture(),
             adapter: createPluginUiRnwSemanticSurfaceAdapter(),
             // The host Action transport is the boundary; the real saved-check
-            // selector, kind dispatch and rendered status remain under test.
+            // selector, saved-observer dispatch and rendered status remain under test.
             handlers: { executeAction: async ({ action, input }) => {
                 calls.push({ action, input });
-                if (typeof action === 'object' && action.localId === 'health/kinds') return [{
-                    pluginId, id: kind, title: kind, action: `health/${kind}`,
-                    configSchema: { type: 'object', additionalProperties: false, properties: {} },
-                }];
                 return { status, observedAt: 1000,
                     ...(reason ? { cause: { kind: 'heartbeat', vantage: 'sameMachine', observerMachineId: 'observer', reason } } : {}),
                     evidence: { v: 1, items: [{
@@ -55,6 +52,8 @@ it.each([
     expect(calls).toEqual([]);
     await act(async () => { await page.press(await page.getByRole('button', { name: 'Check now' })); });
     await expect(page.getByText(label)).resolves.toBeDefined();
-    expect(calls.at(-1)).toMatchObject({ action: { pluginId, localId: `health/${kind}` },
-        input: { checkId: check.checkId } });
+    expect(calls).toEqual([{
+        action: HEALTH_CHECK_NOW_ACTION_REF,
+        input: { sourceInstanceId: createHealthCheckSourceInstanceIdV1(subject), checkId: check.checkId },
+    }]);
 });

@@ -498,6 +498,18 @@ describe('whole external Action encryption', () => {
         envelope: { ...envelope, projectSourceCheckoutId }, binding: sourceBinding, material })).toBeNull();
     }
   });
+  it('rejects a sealed Source Setup read routed to a different Source', () => {
+    const sourceBinding = { ...binding, actionId: 'projects.sources.setupRequirements' };
+    const input = { serverId: binding.serverIdentityId, sourceId: 'published-source' };
+    const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: sourceBinding, input, material, randomBytes });
+    expect(envelope.projectSourceSetupRead).toEqual(input);
+    expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      envelope, binding: sourceBinding, material })).toEqual({ input });
+    expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      envelope: { ...envelope, projectSourceSetupRead: { ...input, sourceId: 'other-source' } },
+      binding: sourceBinding, material })).toBeNull();
+  });
   it('binds Link Environment routing without exposing sealed provider content', () => {
     const linkBinding = { ...binding, actionId: 'deployments.targets.link' };
     const input = { serverId: binding.serverIdentityId, environmentId: 'admitted-environment',

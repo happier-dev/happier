@@ -5,6 +5,7 @@ import { setClipboardImageSafe } from '@/utils/ui/clipboard';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import type { UsageRecapDeliveryOutcome } from '@happier-dev/protocol/usage/usageRecap';
+import { isAbortError } from '@/sync/http/abortError';
 
 function downloadDataUriOnWeb(dataUri: string, fileName: string): boolean {
     try {
@@ -126,7 +127,7 @@ export async function deliverUsageImageFileResult(file: UsageImageFile, intent: 
             ? { kind: 'delivered' } : { kind: 'failed', reason: 'delivery_failed' };
     } catch (error) {
         if (authority.signal?.aborted || authority.isCurrent?.() === false
-            || error instanceof Error && error.name === 'AbortError') return { kind: 'cancelled' };
+            || isAbortError(error)) return { kind: 'cancelled' };
         log.log(`Failed to deliver usage image: ${error instanceof Error ? error.message : String(error)}`);
         return { kind: 'failed', reason: 'delivery_failed' };
     }

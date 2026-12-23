@@ -7,13 +7,13 @@ import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUr
 export type ReversePairingHomeFailure = Exclude<
     Extract<ServerFeaturesSnapshot, { status: 'error' }>['reason'],
     'response_status'
->;
+> | 'address_mismatch';
 
 export function resolveReversePairingHome(profile: ServerProfile, publicDiscovery?: Readonly<{
     serverIdentityId: string | null;
     descriptor?: HomeConnectionDescriptorV1;
 }>): Readonly<{ descriptor: HomeConnectionDescriptorV1; requiresAuthenticatedObservation: boolean }>
-    | Readonly<{ reason: 'identity_conflict' }>
+    | Readonly<{ reason: 'identity_conflict' | 'address_mismatch' }>
     | null {
     const stored = buildHomeConnectionDescriptorForProfile(profile);
     if (stored && profile.serverIdentityId === stored.homeServerIdentityId) {
@@ -31,7 +31,10 @@ export function resolveReversePairingHome(profile: ServerProfile, publicDiscover
     // request on the exact HTTPS Home reached by Welcome. Only authenticated features
     // can establish the stored descriptor after approval.
     const contactedHome = createServerUrlComparableKey(profile.serverUrl);
-    if (!contactedHome || createServerUrlComparableKey(descriptor.canonicalServerUrl) !== contactedHome) return null;
+    if (!contactedHome) return null;
+    // An address the person kept is stored with the Home and never gets here. This one was not, for example
+    // because an organization policy pins it, so nothing vouches that both addresses are the same Home.
+    if (createServerUrlComparableKey(descriptor.canonicalServerUrl) !== contactedHome) return { reason: 'address_mismatch' };
     if (!descriptor.endpoints.some((endpoint) => endpoint.kind === 'https'
         && createServerUrlComparableKey(endpoint.url) === contactedHome)) return null;
     return {

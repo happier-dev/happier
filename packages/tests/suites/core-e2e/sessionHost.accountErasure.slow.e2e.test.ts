@@ -91,4 +91,4 @@ it.skipIf(process.platform !== 'linux')('ends the real Session host on its first
     timeout: 20_000, message: 'auth_failed settles and exits the exact Session host after erasure',
   }).not.toBe(start);
   expect(await readHostDiagnostic(line => line.includes('account_access_revoked'))).toBe(true);
-}, 0);
+});

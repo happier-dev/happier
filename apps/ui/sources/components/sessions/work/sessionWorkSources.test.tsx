@@ -164,6 +164,36 @@ describe('the Session Work operation source', () => {
             }, { serverId: f.home.id });
         } finally { storage.setState(initial, true); await f.dispose(); }
     });
+    it('projects the lead status from its addressed Home and updates when its own Session changes', async () => {
+        const { createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://crew-lead-status.test', serverIdentityId: 'srv_crew_lead_status', accountId: 'account',
+            request: async url => new URL(String(url)).pathname === '/v1/account/encryption/currentness'
+                ? Response.json(createPlainAccountEncryptionCurrentnessFixture()) : new Response(null, { status: 404 }),
+        });
+        const initial = storage.getState();
+        const serverId = connection.home.id;
+        const now = Date.now();
+        const lead = createSessionFixture({ id: 'lead', serverId, active: true, activeAt: now });
+        const working = { ...lead, thinking: true, thinkingAt: now };
+        const waiting = { ...lead, viewer: createSessionViewerFixture({
+            attention: { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' },
+        }), agentState: { requests: { r1: { kind: 'permission' as const, tool: 'Bash', arguments: {},
+            createdAt: now, turnId: 't1' } } } };
+        storage.setState({ sessions: { lead: { ...working, serverId: 'other-home' } } });
+        try {
+            const hook = await renderHook(() => useSessionWorkSourcesOwner({ sessionId: 'lead', serverId, ownerMetadata: null,
+                agentActivity: useSessionAgentActivity({ sessionId: 'lead', serverId }) }));
+            try {
+                expect(hook.getCurrent().leadStatus).toBeNull();
+                await act(async () => { storage.setState({ sessions: { lead: working } }); });
+                expect(hook.getCurrent().leadStatus).toMatchObject({ bucket: 'working' });
+                await act(async () => { storage.setState({ sessions: { lead: waiting } }); });
+                expect(hook.getCurrent().leadStatus).toMatchObject({ bucket: 'needs_you', attentionType: 'approval' });
+            } finally { await hook.unmount(); }
+        } finally { storage.setState(initial, true); await connection.dispose(); }
+    });
+
     it('says what a report waiting for permission wants, from the request when it is held and from its kind otherwise', async () => {
         const { createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const { resolveSessionListHomeKey } = await import('@/sync/domains/session/listing/sessionListRowStateLookup');

@@ -52,17 +52,22 @@ export function describeManagedRemovalResource(resource: ManagedResourceDependen
     const name = managedResourceProvider(resource)?.name ?? t('common.machine');
     const state = managedResourceState(resource, name);
     // A may-exist line already names the resource; it is not said twice.
-    if (state?.kind === 'mayExist') return describeManagedLifecycleState(state).line;
+    if (state?.kind === 'mayExist') return `${describeManagedLifecycleState(state).cause} ${t('managedCleanup.checkAtProvider')}`;
     // The review's lead already says provider charges may continue: a state's cause is enough here.
     const presentation = state ? describeManagedLifecycleState(state) : null;
     return presentation ? `${name} · ${presentation.cause ?? presentation.line}` : name;
+}
+
+/** The lead when a whole Account is erased, by its person or by a Home administrator. */
+export function accountErasureReviewLead(): readonly string[] {
+    return [t('managedCleanup.eraseReview'), t('managedCleanup.pendingDetail')];
 }
 
 /** Native owners supply non-secret recovery facts and validate these exact expectations on retry. */
 export async function reviewManagedResourceRemoval(
     resources: readonly ManagedResourceDependencyV1[],
     modal: Pick<IModal, 'confirm'> = Modal,
-    options?: Readonly<{ confirmationRequired: boolean }>,
+    options?: Readonly<{ confirmationRequired?: boolean; lead?: readonly string[] }>,
 ): Promise<ManagedResourceDispositionV1[] | null> {
     const dispositions = resources.map((resource): ManagedResourceDispositionV1 => {
         const lifecycle = {
@@ -83,7 +88,7 @@ export async function reviewManagedResourceRemoval(
         undefined,
         {
             messageParagraphs: [
-                { text: t('managedCleanup.removalReview') },
+                ...(options?.lead ?? [t('managedCleanup.removalReview')]).map(text => ({ text })),
                 ...resources.flatMap(resource => {
                     const facts = managedResourceFacts(resource);
                     const consoleUrl = isManagedOpaquePresetResourceDependencyV1(resource) ? undefined : resource.recovery?.consoleUrl;

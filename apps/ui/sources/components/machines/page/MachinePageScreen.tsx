@@ -56,6 +56,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
+import { MachineNotFoundPage } from './MachineNotFoundPage';
 import { machinesIndexHref } from './machinePageHref';
 
 const styles = StyleSheet.create(() => ({
@@ -262,21 +263,19 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
             serverId: managedEnrolled.serverId }, door) as never} />;
     }
 
+    if (!machine && !target.isHydratingMachine) return <MachineNotFoundPage />;
+
     if (!machine || target.namePending) {
-        // The page keeps its identity while the machine loads or when it no longer exists: the same
-        // header with a placeholder name, then the state where the sections would be. A Machine whose name is still
-        // opening stays here too, so its tabs and sections land once, under the name the page keeps, and nothing moves.
+        // The page keeps its identity while the machine loads: the same header with a placeholder name, then the
+        // loading state where the sections would be. A Machine whose name is still opening stays here too, so its
+        // tabs and sections land once, under the name the page keeps, and nothing moves.
         return (
             <>
                 <Stack.Screen options={screenOptions} />
                 <ItemList pageColumn={MACHINE_PAGE_COLUMN}>
                     {withHeaderBack(<MachinePageHeader target={target} managedIdentity={null} renaming={false} onRename={rename.start} tab={tab.entry.id} />)}
                     <ItemGroup surface="none">
-                        {target.isHydratingMachine || target.namePending ? (
-                            <SurfaceStateCard testID="machine-detail-loading" kind="loading" title={t('common.loading')} />
-                        ) : (
-                            <SurfaceStateCard testID="machine-detail-not-found" kind="unavailable" title={t('machine.notFound')} reason={t('machine.notFoundReason')} />
-                        )}
+                        <SurfaceStateCard testID="machine-detail-loading" kind="loading" title={t('common.loading')} />
                     </ItemGroup>
                 </ItemList>
             </>

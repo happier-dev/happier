@@ -7,13 +7,21 @@ import {
     resolveHomeCarrierPreferredTransport,
     type HomeApplicationCarrierEligibility,
 } from '@happier-dev/cli-common/homeEnrollment';
-import { classifyIrohHomeCarrierFailure, IrohError, IROH_HOME_TUNNEL_PROBE_FAILED_ERROR } from '@happier-dev/iroh-native';
+import {
+    classifyIrohHomeCarrierFailure,
+    IrohError,
+    IROH_HOME_TUNNEL_PROBE_FAILED_ERROR,
+    type IrohHomeCarrierFailureClassification,
+} from '@happier-dev/iroh-native';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { isLiteralLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getSavedHomeConnectionSnapshot } from '@/sync/domains/server/serverProfiles';
+import { resolveHomeClientCertificateOrigin, resolveIndependentHttpsServerOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
+import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { HomeCarrierAuthenticationRefusal } from '@/sync/runtime/homeCarrier';
 import {
     acquireBrowserIrohHomeCarrier,
     resolveBrowserIrohHomeCarrierEligibility,
@@ -23,7 +31,11 @@ import {
 import { resolveBrowserIrohHostDecision } from '@/sync/runtime/browserIroh/hostEligibility';
 import { acquireIrohHomeRuntimeOrigin } from '@/sync/runtime/nativeIrohTunnels/runtime';
 import { probeIrohHomeTunnelOrigin } from '@/sync/runtime/nativeIrohTunnels/probe';
+import { prepareHomeClientCertificateEndpoint, type PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
+import { readHomeClientCertificateFailure, type HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
 import type { ServerReachabilityLease } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import type {
     IrohHomeRuntimeOriginLease,
     IrohHomeTunnelAcquireInput,
@@ -35,15 +47,24 @@ export { createOwnedHomeCarrierRelease, drainRetainedHomeCarrierReleases };
 export type AcquiredHomeCarrier =
     | Readonly<{ kind: 'browser_iroh'; carrier: BrowserIrohHomeCarrier; release: () => Promise<void> }>
     | Readonly<{ kind: 'native_iroh'; lease: IrohHomeRuntimeOriginLease; release: () => Promise<void> }>
-    | Readonly<{ kind: 'https'; runtimeOrigin: string }>
+    | Readonly<{ kind: 'https'; runtimeOrigin: string; verifiedHttpsBindingId?: string | null }>
     | Readonly<{ kind: 'unavailable'; error: unknown }>
-    | Readonly<{ kind: 'fail_closed'; error: unknown; fallbackAllowed: boolean }>;
+    | Readonly<{ kind: 'fail_closed'; error: unknown; fallbackAllowed: boolean; certificateRepair?: HomeClientCertificateRepair }>;
+
+function homeCarrierFailure(
+    error: unknown,
+    classification?: IrohHomeCarrierFailureClassification,
+): unknown {
+    return classification?.authRefusal ? new HomeCarrierAuthenticationRefusal(classification.authRefusal, error) : error;
+}
 
 export type HomeCarrierAcquisitionInput = Readonly<{
     applicationCarrierEligibility?: HomeApplicationCarrierEligibility;
     descriptor: HomeConnectionDescriptorV1;
     verification: IrohHomeTunnelVerification;
     credentials?: AuthCredentials;
+    certificateScope?: 'home' | 'accountService';
+    certificate?: Readonly<{ attempt?: HomeCertificateAttempt; signal?: AbortSignal }>;
     acquireNative?: (input: IrohHomeTunnelAcquireInput) => Promise<IrohHomeRuntimeOriginLease>;
     /** Optional consumer-owned handoff for the verified HTTPS origin readiness lease. */
     onReadyLease?: (lease: ServerReachabilityLease) => void;
@@ -81,8 +102,100 @@ function isPlainHttpOrigin(origin: string): boolean {
     }
 }
 
+async function verifyApplicationOrigin(input: Readonly<{
+    runtimeOrigin: string;
+    canonicalServerUrl: string;
+    serverIdentityId: string;
+    verification: IrohHomeTunnelVerification;
+    certificateEndpoint: PreparedHomeCertificateEndpoint | null;
+    onReadyLease?: (lease: ServerReachabilityLease) => void;
+    redirect?: 'error';
+    reuseVerifiedHttps?: true;
+    signal?: AbortSignal;
+}>): Promise<void> {
+    const result = await probeIrohHomeTunnelOrigin(input.runtimeOrigin, {
+        remoteHostId: input.serverIdentityId,
+        homeServerIdentityId: input.serverIdentityId,
+        canonicalServerUrl: input.canonicalServerUrl,
+        verification: input.verification,
+    }, {
+        ...(input.certificateEndpoint ? { certificateEndpoint: input.certificateEndpoint } : {}),
+        ...(input.onReadyLease ? { onReadyLease: input.onReadyLease } : {}),
+        ...(input.redirect ? { redirect: input.redirect } : {}),
+        ...(input.reuseVerifiedHttps ? { reuseVerifiedHttps: input.reuseVerifiedHttps } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+    });
+    if (result.ok) return;
+    const message = `${IROH_HOME_TUNNEL_PROBE_FAILED_ERROR}:${result.reason}`;
+    throw result.reason === 'identity-mismatch' ? new HomeCarrierPolicyError('identity_mismatch', message) : new Error(message);
+}
+
+export type ApprovedHomeCertificateDispatchInput = Readonly<{
+    target: Readonly<{ status: 'ready'; applicationUrl: string }>;
+    canonicalAuthUrl: string;
+    expectedHome?: Readonly<{ serverIdentityId: string; verification: IrohHomeTunnelVerification }>;
+    credentials: AuthCredentials | null;
+    certificateAttempt?: HomeCertificateAttempt | null;
+    signal?: AbortSignal;
+}>;
+
+type ApprovedHomeCertificateRequest = <T>(path: string, init: RequestInit, consumeResponse: (response: Response) => Promise<T>) => Promise<T>;
+
+/**
+ * Operates on M14's approved HTTPS target. Supply expectedHome when admission still needs the
+ * established Home's identity check. The operation retains its listener through response parsing.
+ */
+export async function withApprovedHomeCertificateDispatch<T>(
+    input: ApprovedHomeCertificateDispatchInput,
+    operation: (request: ApprovedHomeCertificateRequest) => Promise<T>,
+): Promise<T> {
+    throwIfAborted(input.signal);
+    const target = new URL(input.target.applicationUrl);
+    if (target.protocol !== 'https:' || target.username || target.password || target.search || target.hash) {
+        throw new TypeError('Invalid approved Home certificate address');
+    }
+    const runtimeOrigin = target.href.replace(/\/+$/, '');
+    const certificateEndpoint = await prepareHomeClientCertificateEndpoint(runtimeOrigin, input.certificateAttempt, input.signal);
+    let active = true;
+    try {
+        if (input.expectedHome) {
+            await verifyApplicationOrigin({
+                runtimeOrigin,
+                canonicalServerUrl: input.canonicalAuthUrl,
+                certificateEndpoint,
+                ...input.expectedHome,
+                redirect: 'error',
+                reuseVerifiedHttps: true,
+                ...(input.signal ? { signal: input.signal } : {}),
+            });
+        }
+        throwIfAborted(input.signal);
+        const request = createServerFetchAtEndpoint({
+            endpointUrl: input.canonicalAuthUrl,
+            runtimeOrigin,
+            credentials: input.credentials,
+            isCurrent: () => active,
+            ...(input.expectedHome ? { serverId: input.expectedHome.serverIdentityId } : {}),
+            ...(certificateEndpoint ? { certificateEndpoint } : {}),
+            ...(input.signal ? { signal: input.signal } : {}),
+        });
+        return await operation(async (path, init, consumeResponse) => {
+            const url = new URL(runtimeOrigin + path);
+            if (!path.startsWith('/') || url.origin !== target.origin || !url.href.startsWith(runtimeOrigin + '/') || url.hash) {
+                throw new TypeError('Certificate request must stay within its approved Home address');
+            }
+            return await request(url.href, { ...init, redirect: 'error' }, { retry: 'none', recoveryRead: false }, consumeResponse);
+        });
+    } finally {
+        active = false;
+        await certificateEndpoint?.endpoint.release();
+    }
+}
+
 /** UI platform adapter for the one owner-neutral carrier selection/recovery policy. */
 export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionInput): Promise<AcquiredHomeCarrier> {
+    const { attempt, signal } = input.certificate ?? {};
+    throwIfAborted(signal);
     const selected = getSavedHomeConnectionSnapshot({ serverIdentityId: input.descriptor.homeServerIdentityId,
         canonicalServerUrl: input.descriptor.canonicalServerUrl });
     const browserHost = resolveBrowserIrohHostDecision();
@@ -91,7 +204,8 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
     if (selected?.runtimeOrigin && preferredTransport !== 'iroh' && !isPlainHttpOrigin(selected.runtimeOrigin)) {
         return { kind: 'https', runtimeOrigin: selected.runtimeOrigin };
     }
-    let verifiedApplicationOrigin: string | null = null;
+    let certificateRefusal: { error: unknown; repair: HomeClientCertificateRepair } | undefined;
+    let verifiedApplication: Readonly<{ origin: string; certificateBindingId: string | null }> | null = null;
     let verifiedLease: ServerReachabilityLease | null = null;
     let verifiedLeaseOrigin: string | null = null;
     const releaseVerifiedLease = async (): Promise<void> => {
@@ -107,41 +221,70 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
         verifiedLeaseOrigin = null;
         input.onReadyLease(lease);
     };
-    const verifyApplicationOrigin = async (runtimeOrigin: string): Promise<void> => {
-        const result = await probeIrohHomeTunnelOrigin(runtimeOrigin, {
-            remoteHostId: input.descriptor.homeServerIdentityId,
-            homeServerIdentityId: input.descriptor.homeServerIdentityId,
-            canonicalServerUrl: input.descriptor.canonicalServerUrl,
-            verification: input.verification,
-        }, input.onReadyLease ? {
-            onReadyLease: (lease) => {
-                const previous = verifiedLease;
-                verifiedLease = lease;
-                verifiedLeaseOrigin = runtimeOrigin;
-                if (previous) void previous.release().catch(() => {});
-            },
-        } : undefined);
-        const message = `${IROH_HOME_TUNNEL_PROBE_FAILED_ERROR}:${result.reason}`;
-        if (!result.ok) {
-            throw result.reason === 'identity-mismatch' ? new HomeCarrierPolicyError('identity_mismatch', message) : new Error(message);
+    const probeApplicationOrigin = async (runtimeOrigin: string): Promise<void> => {
+        let certificateEndpoint: PreparedHomeCertificateEndpoint | null = null;
+        let transferred = false;
+        try {
+            certificateEndpoint = await prepareHomeClientCertificateEndpoint(runtimeOrigin, attempt, signal, input.certificateScope);
+            const heldEndpoint = certificateEndpoint;
+            await verifyApplicationOrigin({
+                runtimeOrigin,
+                canonicalServerUrl: input.descriptor.canonicalServerUrl,
+                serverIdentityId: input.descriptor.homeServerIdentityId,
+                verification: input.verification,
+                certificateEndpoint,
+                ...(resolveIndependentHttpsServerOrigin(runtimeOrigin) ? { redirect: 'error' } : {}),
+                ...(signal ? { signal } : {}),
+                ...(input.onReadyLease ? {
+                    onReadyLease: (lease: ServerReachabilityLease) => {
+                        const previous = verifiedLease;
+                        verifiedLease = heldEndpoint ? {
+                            async release() {
+                                try { await lease.release(); }
+                                finally { await heldEndpoint.endpoint.release(); }
+                            },
+                        } : lease;
+                        transferred = true;
+                        verifiedLeaseOrigin = runtimeOrigin;
+                        if (previous) void previous.release().catch(() => {});
+                    },
+                } : {}),
+            });
+            verifiedApplication = { origin: runtimeOrigin, certificateBindingId: certificateEndpoint?.bindingId ?? null };
+        } catch (error) {
+            const failure = readHomeClientCertificateFailure(error);
+            if (failure && resolveHomeClientCertificateOrigin(runtimeOrigin)) {
+                certificateRefusal = { error, repair: { address: runtimeOrigin, failure } };
+            }
+            throw error;
+        } finally {
+            if (!transferred) await certificateEndpoint?.endpoint.release();
         }
-        verifiedApplicationOrigin = runtimeOrigin;
     };
     // HTTPS is the same Home only once this origin proves it. A Home with no Iroh endpoint
     // keeps the certificate trust model over HTTPS; over plain HTTP, which has none, its saved
     // public identity is compared first. That catches a different Home, not an impostor.
     const admitApplicationOrigin = async (runtimeOrigin: string): Promise<AcquiredHomeCarrier> => {
-        if ((preferredTransport === 'iroh' || isPlainHttpOrigin(runtimeOrigin)) && runtimeOrigin !== verifiedApplicationOrigin) {
+        if ((preferredTransport === 'iroh' || isPlainHttpOrigin(runtimeOrigin)) && runtimeOrigin !== verifiedApplication?.origin) {
             try {
-                await verifyApplicationOrigin(runtimeOrigin);
+                await probeApplicationOrigin(runtimeOrigin);
             } catch (error) {
-                return classifyIrohHomeCarrierFailure(error).fallbackAllowed
+                if (readHomeClientCertificateFailure(error)) {
+                    const certificateRepair = certificateRefusal && certificateRefusal.error === error ? certificateRefusal.repair : undefined;
+                    return { kind: 'fail_closed', error, fallbackAllowed: false, certificateRepair };
+                }
+                const classification = classifyIrohHomeCarrierFailure(error);
+                return classification.fallbackAllowed
                     ? { kind: 'unavailable', error }
-                    : { kind: 'fail_closed', error, fallbackAllowed: false };
+                    : { kind: 'fail_closed', error: homeCarrierFailure(error, classification), fallbackAllowed: false };
             }
         }
         handOffVerifiedLease(runtimeOrigin);
-        return { kind: 'https', runtimeOrigin };
+        return {
+            kind: 'https', runtimeOrigin,
+            ...(runtimeOrigin === verifiedApplication?.origin && resolveIndependentHttpsServerOrigin(runtimeOrigin)
+                ? { verifiedHttpsBindingId: verifiedApplication.certificateBindingId } : {}),
+        };
     };
     try {
     // The address the person kept or entered through is the chosen route, not proof of the Home.
@@ -161,24 +304,25 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
         const canonical = new URL(input.descriptor.canonicalServerUrl);
         if (canonical.protocol === 'http:' && isLiteralLoopbackHostname(canonical.hostname)) {
             try {
-                await verifyApplicationOrigin(canonical.origin);
+                await probeApplicationOrigin(canonical.origin);
                 handOffVerifiedLease(canonical.origin);
                 return { kind: 'https', runtimeOrigin: canonical.origin };
             } catch (error) {
-                if (!classifyIrohHomeCarrierFailure(error).fallbackAllowed) {
-                    return { kind: 'fail_closed', error, fallbackAllowed: false };
+                const classification = classifyIrohHomeCarrierFailure(error);
+                if (!classification.fallbackAllowed) {
+                    return { kind: 'fail_closed', error: homeCarrierFailure(error, classification), fallbackAllowed: false };
                 }
             }
         }
     }
-    const result = await acquireHomeCarrierByPolicy<UiIrohCarrierValue>({
+    const result = await acquireHomeCarrierByPolicy<UiIrohCarrierValue, IrohHomeCarrierFailureClassification>({
         applicationCarrierEligibility: readHomeApplicationCarrierEligibility() === 'standard_only'
             ? 'standard_only'
             : input.applicationCarrierEligibility ?? 'automatic',
         descriptor: input.descriptor,
         preferredTransport,
         classifyFailure: classifyIrohHomeCarrierFailure,
-        ...(browser ? { probeApplicationOrigin: verifyApplicationOrigin } : {}),
+        ...(browser ? { probeApplicationOrigin } : {}),
         acquireIroh: async ({ endpoint }) => {
             if (browserHost.eligible) {
                 const request = browserRequestFor(input);
@@ -216,7 +360,15 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
     });
 
     if (result.kind === 'https') return await admitApplicationOrigin(result.runtimeOrigin);
-    if (result.kind !== 'iroh') return result;
+    if (result.kind === 'fail_closed') {
+        return {
+            kind: result.kind,
+            error: homeCarrierFailure(result.error, result.classification),
+            fallbackAllowed: result.fallbackAllowed,
+            ...(certificateRefusal && certificateRefusal.error === result.error ? { certificateRepair: certificateRefusal.repair } : {}),
+        };
+    }
+    if (result.kind === 'unavailable') return result;
     if (result.carrier.value.kind === 'browser') {
         const carrier = { ...result.carrier.value.carrier, release: result.release };
         return { kind: 'browser_iroh', carrier, release: result.release };

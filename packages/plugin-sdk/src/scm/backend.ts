@@ -106,6 +106,7 @@ import type {
 } from './projections.js';
 import type { PluginJsonValueV2 } from '../identity.js';
 import type { PluginLocalizedStringV2 } from '../manifest.js';
+import type { ConnectedAccountRef } from '../connectedAccounts.js';
 import { SCM_OPERATION_ERROR_CODES, ScmOperationErrorCodeSchema } from './operationError.js';
 
 /** Preserve a thrown backend's typed failure, including an execution refusal. */
@@ -130,6 +131,7 @@ export type ScmReviewWorkspaceMaterializePreparedRequest = Readonly<{
     cwd: string;
     displayName: string;
     sourceTip: ScmReviewWorkspaceSourceTip;
+    connectedAccount?: Readonly<{ providerId: string; account: ConnectedAccountRef }>;
     verification?: Readonly<{ targetPath: string }>;
 }>;
 
@@ -388,6 +390,7 @@ export type WorkspaceCheckoutCreationResult = Readonly<{
     targetPath: string;
     branchName: string;
     created: boolean;
+    worktreeInclude?: Extract<ScmWorktreeCreateResponse, { success: true }>['worktreeInclude'];
 }>;
 
 export type WorkspaceCheckoutMaterializationRequest = Readonly<{
@@ -403,6 +406,7 @@ export type WorkspaceCheckoutMaterializationResult = Readonly<{
     targetPath: string;
     branchName: string;
     created: boolean;
+    worktreeInclude?: Extract<ScmWorktreeCreateResponse, { success: true }>['worktreeInclude'];
 }>;
 
 export type WorkspaceCheckoutRealizationRequest = Readonly<{
@@ -419,6 +423,7 @@ export type WorkspaceCheckoutRealizationResult = Readonly<{
     targetPath: string;
     branchName: string;
     created: boolean;
+    worktreeInclude?: Extract<ScmWorktreeCreateResponse, { success: true }>['worktreeInclude'];
 }>;
 
 export type WorkspaceTransferEntry = Readonly<{

@@ -52,13 +52,17 @@ describe('plugin lifecycle confirmation policy', () => {
       }
       const ownUi = { surface: 'ui' as const, authority: 'present_user' as const };
       const destructive = id === 'plugins.trust.forget';
-      expect(resolveActionApprovalRouting({ actionId, spec, input, settings, context: ownUi }).required).toBe(destructive);
+      // The person's own press never asks for an approval; it confirms in place when destructive or set to Ask.
+      const ownPress = resolveActionApprovalRouting({ actionId, spec, input, settings, context: ownUi });
+      expect(ownPress.required).toBe(false);
+      expect(ownPress.uiConfirmationRequired === true).toBe(destructive);
       for (const surface of ['ui', 'agent', 'mcp'] as const) {
         const waived = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [id]: [surface] } });
         expect(await executor.execute(actionId, input, { surface, actionsSettings: waived })).toMatchObject({ ok: true, result: { change: { kind: 'committed' } } });
       }
       const ask = ActionsSettingsV1Schema.parse({ v: 1, actions: { [id]: { approvalRequiredSurfaces: ['ui'] } } });
-      expect(resolveActionApprovalRouting({ actionId, spec, input, settings: ask, context: ownUi }).required).toBe(true);
+      expect(resolveActionApprovalRouting({ actionId, spec, input, settings: ask, context: ownUi }))
+        .toMatchObject({ required: false, uiConfirmationRequired: true });
     });
   }
 });

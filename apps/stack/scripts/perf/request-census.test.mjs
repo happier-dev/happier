@@ -1,4 +1,6 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -7,8 +9,221 @@ import { runNodeCapture } from '../testkit/core/run_node_capture.mjs';
 import { registeredBudgets } from './journeys/registry.mjs';
 import { summarizeHowYouWorkEvidenceRequest } from './journeys/usage.mjs';
 import { budgetsFromRuns, censusRouteKey, checkCensusBudgets, summarizeCensusFlow } from './request-census.mjs';
+import { joinWholeFlow } from './whole-flow.mjs';
 
 const frame = (type, extra = '') => ({ direction: 'received', opcode: 1, payload: `42["update",{"body":{"t":"${type}"${extra}}}]` });
+
+function mountedCensusCdp(readPostData) {
+  const cdp = new EventEmitter();
+  cdp.send = async (method, { requestId } = {}) => {
+    if (method === 'Network.enable') return {};
+    if (method === 'Network.getResponseBody') return { body: 'private-response' };
+    if (method === 'Network.getRequestPostData' && readPostData) return { postData: await readPostData(requestId) };
+    assert.fail(`Unexpected command on a mounted page: ${method}`);
+  };
+  return cdp;
+}
+
+test('a mounted journey records only its action window and keeps unavailable roles explicit', async () => {
+  const { createJourneyCensus } = await import('./journey-census.mjs');
+  const origin = 'https://private-home.test';
+  const marketplace = 'https://private-marketplace.test';
+  const cdp = mountedCensusCdp();
+  const request = (requestId, url, method = 'POST', type = 'Fetch') => {
+    cdp.emit('Network.requestWillBeSent', { requestId, timestamp: 2, wallTime: Date.now() / 1000, type,
+      request: { url, method, headers: { authorization: 'private-header' }, postData: 'private-body' } });
+    cdp.emit('Network.responseReceived', { requestId, response: { status: 200, headers: { 'x-request-id': 'req-secret' } } });
+    cdp.emit('Network.dataReceived', { requestId, dataLength: 23, encodedDataLength: 14 });
+    cdp.emit('Network.loadingFinished', { requestId, timestamp: 2.035, encodedDataLength: 38 });
+  };
+  const census = await createJourneyCensus({ cdp, serverOrigin: origin, publicOrigins: { marketplace },
+    routeTemplates: ['/v2/account/settings/history/:version/restore'] });
+  request('before', origin + '/v1/features');
+  await census.start('restore');
+  request('in-window', origin + '/v2/account/settings/history/9/restore?token=private-query');
+  request('unknown', origin + '/v1/unregistered/private-item');
+  request('marketplace', marketplace + '/api/private-catalog', 'GET');
+  request('image', marketplace + '/v1/images/private-thumbnail', 'GET', 'Image');
+  request('out-of-origin', 'https://external.test/v1/private-external');
+  cdp.emit('Network.requestWillBeSent', { requestId: 'redirect', timestamp: 3, type: 'Fetch',
+    request: { url: marketplace + '/private-image-redirect', method: 'GET' } });
+  cdp.emit('Network.requestWillBeSent', { requestId: 'redirect', timestamp: 3.02, type: 'Fetch',
+    request: { url: 'https://external.test/private-cdn-image', method: 'GET' }, redirectResponse: { status: 302 } });
+  cdp.emit('Network.dataReceived', { requestId: 'redirect', dataLength: 59, encodedDataLength: 53 });
+  cdp.emit('Network.loadingFinished', { requestId: 'redirect', timestamp: 3.05, encodedDataLength: 76 });
+  const row = await census.stop();
+  assert.equal(row.status, 'ok');
+  assert.equal(row.requests, 4);
+  assert.deepEqual(row.routeBytes['POST /v2/account/settings/history/:version/restore'],
+    { count: 1, up: 12, encoded: 38, decoded: 23, bodyWire: 14 });
+  assert.equal(row.requestDetails[0].process, 'ui');
+  assert.equal(row.routes['POST [route 1]'], 1);
+  assert.equal(row.routes['GET [marketplace route 1]'], 1);
+  assert.deepEqual(row.routeBytes['GET [marketplace route 2]'], { count: 1, up: 0 });
+  assert.deepEqual(row.coverage, { uiNetwork: 'observed', uiWebSocket: 'unobserved', reactProbe: 'unobserved', homeLog: 'unobserved',
+    uiNetworkOrigins: { home: { requests: 2, preflights: 0, assets: 0 }, marketplace: { requests: 2, preflights: 0, assets: 1 } },
+    daemonSpans: 'unobserved', sessionLogSpans: 'unobserved', cliTransport: 'unobserved' });
+  assert.doesNotMatch(JSON.stringify(row), /private-|req-secret/u);
+});
+
+async function mountedSessionCensus(readPostData) {
+  const { createJourneyCensus } = await import('./journey-census.mjs');
+  const home = 'https://private-home.test';
+  const external = 'https://private-external.test';
+  const route = '/v2/sessions/read-batch';
+  const cdp = mountedCensusCdp(readPostData);
+  const census = await createJourneyCensus({ cdp, serverOrigin: home, publicOrigins: { external }, routeTemplates: [route] });
+  let timestamp = 2;
+  const emit = (method, event) => cdp.emit(`Network.${method}`, { timestamp: ++timestamp, ...event });
+  const request = (requestId, payload, { url = home + route, method = 'POST', hasPostData } = {}) => {
+    emit('requestWillBeSent', { requestId, type: 'Fetch', request: { url, method, hasPostData,
+      headers: { authorization: 'private-header' }, postData: payload === undefined ? undefined : JSON.stringify(payload) } });
+  };
+  const finish = requestId => {
+    emit('responseReceived', { requestId, response: { status: 200, headers: { 'x-request-id': 'req-secret' } } });
+    emit('loadingFinished', { requestId, encodedDataLength: 10 });
+  };
+  const fail = (requestId, canceled) => emit('loadingFailed', { requestId, canceled, errorText: 'private-network-error' });
+  emit('webSocketCreated', { requestId: 'ws', url: 'wss://private-home.test/v1/updates/?token=private-socket-query' });
+  emit('webSocketHandshakeResponseReceived', { requestId: 'ws', response: { status: 101 } });
+  const update = (body, direction = 'Received') => emit(`webSocketFrame${direction}`, { requestId: 'ws',
+    response: { opcode: 1, payloadData: `42${JSON.stringify(['update', { id: 'private-update', body }])}` } });
+  await census.start('session-demand');
+  return { census, request, finish, fail, update, home, external, route };
+}
+
+test('Session batch details allowlist the projection and exclude other methods, paths and origins', async () => {
+  const { census, request, finish, home, external, route } = await mountedSessionCensus();
+  const payload = { sessionIds: ['private-session'], includeTurns: false, includeSnapshot: true, includeMessages: false };
+  request('home', payload, { url: `${home}${route}?projection=owner-metadata&token=private-query` });
+  finish('home');
+  request('subtree-a', { ...payload, accessProjectionVersion: 1, underSessionId: 'private-session' });
+  request('subtree-b', { ...payload, accessProjectionVersion: 1, underSessionId: 'private-other' },
+    { url: `${home}${route}?projection=private-unknown` });
+  request('get', payload, { method: 'GET' });
+  request('sibling', payload, { url: `${home}${route}/private-path` });
+  request('external', payload, { url: external + route });
+  const observed = await census.stop();
+  const evidence = observed.requestDetails.flatMap(row => row.sessionReadBatch ?? []);
+  assert.equal(evidence.length, 3);
+  assert.deepEqual(evidence[0].projection, { mode: 'owner-metadata', snapshot: true, turns: false, messages: false });
+  assert.deepEqual(evidence[0].sessions, [{ ordinal: 1 }]);
+  assert.deepEqual(evidence.slice(1).map(({ projection }) => [projection.accessProjectionVersion, projection.underSessionOrdinal]),
+    [[1, 1], [1, 2]]);
+  assert.equal(evidence[2].projection.mode, undefined);
+  assert.doesNotMatch(JSON.stringify(observed), /private-|req-secret/u);
+});
+
+test('Session batch positions keep their sequence frontiers and join received updates in the same window', async () => {
+  const { census, request, finish, update } = await mountedSessionCensus();
+  update({ t: 'new-session', id: 'private-b', seq: 0 });
+  request('batch', { sessionIds: ['private-b', 'private-a'], includeSnapshot: false, includeMessages: true, messageAfterSeqs: [0, 7] });
+  census.setPhase('settle');
+  update({ t: 'update-session', id: 'private-a', sid: 'private-b', metadata: 'private-content' });
+  update({ t: 'new-message', id: 'private-a', sid: 'private-b', delivery: 'full',
+    message: { id: 'private-message', seq: 1, content: 'private-content' } });
+  update({ t: 'message-updated', sid: 'private-a', delivery: 'hint', message: { id: 'private-hint', seq: 8 } });
+  update({ t: 'pending-changed', sid: 'private-b', pendingCount: 1 });
+  update({ t: 'pending-changed', sid: 'private-a' }, 'Sent');
+  update({ t: 'delete-session', sid: 'private-a' });
+  finish('batch');
+  const observed = await census.stop();
+  const [detail] = observed.requestDetails;
+  assert.equal(detail.phase, 'action');
+  assert.ok(detail.sessionReadBatch);
+  assert.deepEqual(detail.sessionReadBatch.sessions, [{ ordinal: 1, afterSeq: 0 }, { ordinal: 2, afterSeq: 7 }]);
+  assert.deepEqual(observed.sessionUpdates.map(({ type, ordinal, phase, messageSeq }) => ({ type, ordinal, phase, messageSeq })), [
+    { type: 'new-session', ordinal: 1, phase: 'action', messageSeq: undefined },
+    { type: 'update-session', ordinal: 2, phase: 'settle', messageSeq: undefined },
+    { type: 'new-message', ordinal: 1, phase: 'settle', messageSeq: 1 },
+    { type: 'message-updated', ordinal: 2, phase: 'settle', messageSeq: 8 },
+    { type: 'pending-changed', ordinal: 1, phase: 'settle', messageSeq: undefined },
+    { type: 'delete-session', ordinal: 2, phase: 'settle', messageSeq: undefined },
+  ]);
+  const [birth, ...laterUpdates] = observed.sessionUpdates;
+  const order = [birth.eventOrder, detail.sessionReadBatch.eventOrder, ...laterUpdates.map(row => row.eventOrder), detail.sessionReadBatch.settledOrder];
+  assert.ok(order.every((value, i) => Number.isInteger(value) && (i === 0 || value > order[i - 1])));
+  assert.doesNotMatch(JSON.stringify(observed), /private-|req-secret/u);
+
+  await census.start('next-window');
+  update({ t: 'update-session', id: 'private-a' });
+  request('batch-next', { sessionIds: ['private-a'] });
+  const next = await census.stop();
+  assert.equal(next.sessionUpdates[0].ordinal, 1);
+  assert.deepEqual(next.requestDetails[0].sessionReadBatch.sessions, [{ ordinal: 1 }]);
+  assert.equal(next.requestDetails[0].sessionReadBatch.projection, undefined);
+});
+
+test('Session batch terminal events distinguish an abort, failure and completion from a pending request', async () => {
+  const { census, request, finish, fail } = await mountedSessionCensus();
+  for (const id of ['abort', 'failure', 'complete', 'pending']) request(id, { sessionIds: ['private-session'] });
+  fail('abort', true);
+  fail('failure', false);
+  finish('complete');
+  const observed = await census.stop();
+  assert.deepEqual(observed.requestDetails.map(row => row.sessionReadBatch?.outcome), ['aborted', 'failed', 'completed', 'pending']);
+  assert.equal(observed.requestDetails[3].sessionReadBatch.settledOrder, undefined);
+  assert.doesNotMatch(JSON.stringify(observed), /private-|req-secret/u);
+});
+
+test('missing Session batch bodies use CDP fallback and malformed or unavailable bodies leave demand unobserved', async () => {
+  const { census, request } = await mountedSessionCensus(async id => {
+    if (id === 'fallback') return JSON.stringify({ sessionIds: ['private-session'], includeSnapshot: false,
+      includeMessages: true, latestMessageOnly: true });
+    if (id === 'malformed') return '{private-malformed';
+    throw new Error('private-cdp-error');
+  });
+  for (const id of ['fallback', 'malformed', 'unavailable']) request(id, undefined, { hasPostData: true });
+  request('misaligned', { sessionIds: ['private-session', 'private-next'], includeSnapshot: false, includeMessages: true, messageAfterSeqs: [4] });
+  const observed = await census.stop();
+  const [fallback, malformed, unavailable, misaligned] = observed.requestDetails.map(row => row.sessionReadBatch);
+  assert.ok(fallback);
+  assert.equal(fallback.projection.latestMessageOnly, true);
+  assert.deepEqual(fallback.sessions, [{ ordinal: 1 }]);
+  for (const row of [malformed, unavailable]) {
+    assert.equal(row.projection, undefined);
+    assert.equal(row.sessions, undefined);
+    assert.equal(row.outcome, 'pending');
+  }
+  assert.deepEqual(misaligned.sessions.map(row => row.afterSeq), [undefined, undefined]);
+  assert.doesNotMatch(JSON.stringify(observed), /private-|req-secret/u);
+});
+
+test('a signed CLI bracket joins Home-side observations without claiming CLI transport coverage', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 });
+  const { createJourneyCensus } = await import('./journey-census.mjs');
+  const { parseLogRecords } = await import('./analysis.mjs');
+  const runtime = { server: { pid: 7 }, identity: { roles: { server: { selected: 'build', loaded: 'build' } } } };
+  const sampleRequests = async ({ startMs, endMs }) => {
+    if (endMs === undefined) return runtime;
+    const records = parseLogRecords(JSON.stringify({ time: startMs, msg: 'request completed', reqId: 'req-secret', responseTime: 0,
+      res: { route: '/v2/account/settings/history/:version/restore', method: 'POST', requestBytes: 16, responseBodyWireBytes: 41,
+        requestOrigin: { process: 'cli', owner: 'settings', purpose: 'restore' } }, body: 'private-body' }));
+    return { ...runtime, logs: { homeLogAvailable: true, records: records.map(record => ({ ...record, role: 'server' })) } };
+  };
+  const census = await createJourneyCensus({ sampleRequests });
+  await census.start('restore-cli');
+  t.mock.timers.tick(5);
+  const row = await census.stop();
+  assert.equal(row.wholeFlow.status, 'captured');
+  assert.equal(row.coverage.uiNetwork, 'unobserved');
+  assert.equal(row.coverage.homeLog, 'observed');
+  assert.equal(row.coverage.cliTransport, 'unobserved');
+  assert.equal(row.requests, 1);
+  assert.equal(row.requestDetails[0].process, 'cli');
+  assert.equal(row.bytes.httpBodyWire, 41);
+  assert.doesNotMatch(JSON.stringify(row), /private-|req-secret/u);
+});
+
+test('a mounted capture keeps unmatched Home requests separate when browser correlation is incomplete', () => {
+  const completed = (requestId, origin) => ({ module: 'home-http', role: 'server', atMs: 105, durationMs: 2,
+    method: 'GET', url: '/v2/changes', requestId, origin });
+  const records = [completed('req-matched'), completed('req-untagged'), completed('req-cli', { process: 'cli' })];
+  const joined = joinWholeFlow(records, { startMs: 100, endMs: 110 }, { browser: true,
+    browserEvidence: { requestIds: new Set(['req-matched']), hasUncorrelatedRequests: true } });
+  assert.deepEqual(joined.requests.map(row => row.requestId), ['req-cli']);
+  assert.deepEqual(joined.unjoinedHomeRequests.map(row => row.requestId), ['req-untagged']);
+});
 
 test('a flow counts requests by route, socket events by type and full snapshot reads', () => {
   const flow = summarizeCensusFlow({

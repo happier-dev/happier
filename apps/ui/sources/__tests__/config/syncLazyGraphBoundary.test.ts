@@ -73,6 +73,26 @@ it('compiles language recognition with zero Shiki payload modules and preserves 
     expect(lookup.resolveShikiLanguageId('not-a-language')).toBe('text');
 });
 
+it('starts the plugin hosts with the Design identity and none of its render or Work modules', async () => {
+    const designRoot = resolve(process.cwd(), '../../packages/plugins/design');
+    const designExports: Record<string, Record<string, string>> = JSON.parse(readFileSync(resolve(designRoot, 'package.json'), 'utf8')).exports;
+    const staticImports = async (entryPoints: string[]) => {
+        const result = await build({ entryPoints, bundle: false, format: 'esm', platform: 'browser', outdir: 'unwritten', metafile: true, write: false });
+        return Object.values(result.metafile!.outputs).flatMap(output => output.imports)
+            .filter(dependency => dependency.kind !== 'dynamic-import').map(dependency => dependency.path);
+    };
+    const designPackage = '@happier-dev/plugins-design';
+    const designImports = new Set((await staticImports([
+        'hostedWeb/PluginHostedWebPane.tsx', 'surfaces/PluginSurfaceHost.tsx', 'surfaces/pluginSurfaceActionDispatch.ts',
+    ].map(file => resolve(process.cwd(), 'sources/components/plugins', file))))
+        .filter(specifier => specifier === designPackage || specifier.startsWith(`${designPackage}/`)));
+    expect(designImports.size).toBeGreaterThan(0);
+    for (const specifier of designImports) {
+        const source = designExports[`.${specifier.slice(designPackage.length)}`]['happier-source'];
+        expect(await staticImports([resolve(designRoot, source)]), `${specifier} loads more than the identity`).toEqual([]);
+    }
+});
+
 it('does not allocate parallel lazy entries for Expo-owned workspace routes', () => {
     const file = resolve(process.cwd(), 'sources/components/appShell/workspace/workspaceRouteBodies.ts');
     const ast = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);

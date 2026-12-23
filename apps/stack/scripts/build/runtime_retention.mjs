@@ -126,7 +126,7 @@ export async function collectExternalRuntimeSnapshotReferences({ producerStackBa
   return inspected.filter(Boolean);
 }
 
-export async function assertRuntimeProducerCanBeRemoved({ producerStackBaseDir, stacksStorageRoot }) {
+export async function assertRuntimeProducerCanBeRemoved({ producerStackBaseDir, stacksStorageRoot, operation = 'archive' }) {
   const references = await collectExternalRuntimeSnapshotReferences({
     producerStackBaseDir,
     stacksStorageRoot,
@@ -135,7 +135,7 @@ export async function assertRuntimeProducerCanBeRemoved({ producerStackBaseDir, 
 
   const consumers = [...new Set(references.map((reference) => reference.consumerStackName))].sort();
   throw new Error(
-    `[runtime] cannot archive runtime producer while these stacks depend on it: ${consumers.join(', ')}. `
+    `[runtime] cannot ${operation} runtime producer while these stacks depend on it: ${consumers.join(', ')}. `
     + 'Select another runtime snapshot for those stacks first.',
   );
 }

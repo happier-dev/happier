@@ -1,8 +1,8 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { lstat, access, chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { watch } from 'node:fs';
+import { lstat, access, open, chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import fs, { watch } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
@@ -14,6 +14,7 @@ import { runInNewContext } from 'node:vm';
 import { run } from '../utils/proc/proc.mjs';
 import { exportSourceWebUi, withSourceWebUiInputs } from './build_source_web_ui.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
+import { findUiInstalledPackageDirs } from '../../../ui/tools/postinstall/installedPackageDirs.mjs';
 import { startRunningStackOwner } from '../testkit/core/running_stack_owner.mjs';
 import { prepareFiniteSourceWebFixture, relocateSourceOwnerImports } from '../testkit/core/source_web_fixture.mjs';
 import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from '../testkit/core/native_admission_fixture.mjs';
@@ -28,7 +29,10 @@ import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.
 import { inspectDependencyInputs, inspectDependencyRefresh, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, resolveDependencyRefreshMarkerPath, withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
 import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
 import { resolveHeavyweightMemoryFloorKiB } from '../utils/dev_targets/remote_commands.mjs';
-import { isJsonOwnerFileLockActive } from '../utils/proc/jsonOwnerFileLock.mjs';
+import { createAdmissionBroker } from '../utils/proc/admission_broker.mjs';
+import { runHostAdmittedTask } from '../utils/proc/admission_client.mjs';
+import { inspectWorkerDiskBudget } from '../utils/dev_targets/worker_disk_budget.mjs';
+import { isJsonOwnerFileLockActive, withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
 import { isWorkspaceBundleLockActive, withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { resolveSourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
 import { resolveSourceTreeRevision, writeSourceRevisionArchive } from './source_revision_tree.mjs';
@@ -106,6 +110,107 @@ test('a descriptor-only export preserves the typed unavailable revision archive 
   { code: 'HAPPIER_SOURCE_REVISION_DEPENDENCIES_MISMATCH', phase: 'source-producer', sourceStack: 'producer' });
 });
 
+test('a shared source-web export cannot start when its Expo cache would cross the host floor',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'web-disk-' });
+    const native = await installNativeAdmissionFixture({ root: fixture.root });
+    const repoDir = fixture.path('repo');
+    const stackBaseDir = fixture.path('stacks/producer');
+    const cacheRoot = join(stackBaseDir, 'source-runtime', 'source-web-export');
+    const outputRoot = fixture.path('stacks/source-bundles');
+    let limitedRoot = cacheRoot;
+    await mkdir(repoDir);
+    const memoryKiB = 64 * 1024 * 1024;
+    const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: path => {
+        const capacity = path === limitedRoot ? 21_000_000_000 : 80_000_000_000;
+        return { device: path, availableBytes: capacity, totalBytes: capacity };
+      },
+    });
+    const broker = createAdmissionBroker({ root: native.admissionRoot, oldLockPath: fixture.path('legacy.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }),
+      readHostMemory: () => ({ hostAvailableMemoryKiB: memoryKiB, hostTotalMemoryKiB: memoryKiB }),
+      readCpuCapacity: () => 16, admitDisk: disk, checkDisk: disk });
+    await broker.start();
+    t.after(() => broker.close());
+
+    const launched = fixture.path('source-web-started');
+    const launcher = fixture.path('launcher.sh');
+    await writeFile(launcher, `#!/bin/sh\nprintf started > '${launched}'\nexit 91\n`);
+    const url = new URL('./build_source_web_ui.mjs', import.meta.url);
+    const relocated = fixture.path('export-owner.mjs');
+    const source = (await readFile(url, 'utf8'))
+      .replace("fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url))", JSON.stringify(launcher));
+    await writeFile(relocated, relocateSourceOwnerImports(source, url));
+    const { publishProducerSourceWebUi } = await import(pathToFileURL(relocated));
+    const env = {
+      ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1',
+      HAPPIER_STACK_STACK: 'producer', HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer',
+      HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot, HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture',
+      HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '20000000000',
+    };
+    const exportRevision = env => publishProducerSourceWebUi({
+      repoDir, stackBaseDir, revision: { revision: 'a'.repeat(40) }, uiInputDigest: 'b'.repeat(64), env, signal: t.signal,
+    });
+    await assert.rejects(exportRevision(env), { code: 'HSTACK_DISK_UNAVAILABLE' });
+    await runHostAdmittedTask({ className: 'focused-validation', repoDir, env },
+      admittedEnv => assert.rejects(exportRevision(admittedEnv), { code: 'HSTACK_DISK_UNAVAILABLE' }));
+    await assert.rejects(access(launched), { code: 'ENOENT' });
+    await assert.rejects(access(cacheRoot), { code: 'ENOENT' });
+    // The publication filesystem can be mounted separately from the Expo cache.
+    limitedRoot = outputRoot;
+    await assert.rejects(exportRevision(env), { code: 'HSTACK_DISK_UNAVAILABLE' });
+    await assert.rejects(access(launched), { code: 'ENOENT' });
+
+    limitedRoot = undefined;
+    await runHostAdmittedTask({ className: 'focused-validation', repoDir, env }, async admittedEnv => {
+      const result = await runHostAdmittedTask({ className: 'source-web-export', repoDir, env: admittedEnv,
+        cacheBaseDir: cacheRoot, scratchRoot: cacheRoot, outputRoot, requiredAdditionalBytes: 16_178_216_960 },
+      nestedEnv => nestedEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT);
+      assert.equal(result, admittedEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT);
+    });
+  });
+
+test('source-web cache retirement waits for capture custody and only retires the named key',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'web-cache-' });
+    const baseDir = fixture.path('source-runtime');
+    const stale = 'abcdef012345';
+    const keep = '012345abcdef';
+    const root = join(baseDir, 'source-web-export');
+    for (const key of [stale, keep]) {
+      await mkdir(join(root, key, 'expo-home'), { recursive: true });
+      await writeFile(join(root, key, 'expo-home', 'cache'), key);
+    }
+    const { retireSourceWebExpoCacheKeys } = await import('./build_source_web_ui.mjs');
+    const retire = (keys, dryRun) => retireSourceWebExpoCacheKeys({ baseDir, keys, dryRun, signal: t.signal });
+    // The test's process is the only modeled owner on this worker. Read its
+    // real paths and descriptors without relying on unrelated host visibility.
+    const readdirSync = fs.readdirSync;
+    const census = t.mock.method(fs, 'readdirSync', (path, ...args) =>
+      path === '/proc' ? [String(process.pid)] : readdirSync(path, ...args));
+    syncBuiltinESMExports();
+    t.after(() => { census.mock.restore(); syncBuiltinESMExports(); });
+    await withJsonOwnerFileLock(async () => {
+      await assert.rejects(retire([stale], false), { code: 'EJSONOWNERFILELOCKBUSY' });
+      assert.equal(await readFile(join(root, stale, 'expo-home', 'cache'), 'utf8'), stale);
+    }, { lockPath: join(baseDir, 'source-web.lock'), signal: t.signal });
+    const handle = await open(join(root, stale, 'expo-home', 'cache'));
+    try {
+      const retained = await retire([stale], false);
+      assert.equal(retained.retainedRoots, 1, retained.observationUnavailable);
+      assert.deepEqual(retained.reclaimedNames, []);
+    } finally { await handle.close(); }
+    const preview = await retire([stale], true);
+    assert.equal(preview.reclaimableRoots, 1, preview.observationUnavailable);
+    await access(join(root, stale));
+    const applied = await retire([stale], false);
+    assert.deepEqual(applied.reclaimedNames, [stale], applied.observationUnavailable);
+    await assert.rejects(access(join(root, stale)), { code: 'ENOENT' });
+    assert.equal(await readFile(join(root, keep, 'expo-home', 'cache'), 'utf8'), keep);
+    await assert.rejects(retire(['../source-web'], false));
+  });
+
 test('a clean source tree provides the installed portable Pierre worker to Expo public export', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-web-pierre-worker-' });
   const repoDir = fixture.path('repo');
@@ -139,6 +244,29 @@ test('a clean source tree provides the installed portable Pierre worker to Expo 
     assert.deepEqual((await readdir(expoPublicDir)).filter(name => name.startsWith('pierre-diff-worker')), [worker]);
   });
   await assert.rejects(access(join(publicDir, worker)), { code: 'ENOENT' });
+});
+
+test('clean source web preparation serves the installed Monaco loader and editor', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-web-monaco-' });
+  const repoDir = fixture.path('repo');
+  await prepareFiniteSourceWebFixture({ sourceRepo: fileURLToPath(new URL('../../../../', import.meta.url)), repoDir });
+  const uiDir = join(repoDir, 'apps/ui');
+  const [monacoPackage] = findUiInstalledPackageDirs('monaco-editor', { uiPackageDir: uiDir });
+  assert.ok(monacoPackage, 'the source UI must have its declared Monaco dependency');
+  const installed = join(monacoPackage, 'min', 'vs');
+  const publicAssets = join(uiDir, 'public', 'monaco');
+  await rm(publicAssets, { recursive: true, force: true });
+  const env = { ...process.env, HAPPIER_UI_VENDOR_WEB_ASSETS: '1' };
+
+  await withSourceWebUiInputs({ repoDir, baseDir: fixture.path('state'), env,
+    tree: { dir: repoDir, revision: { revision: 'a'.repeat(40) } } }, async ({ uiProjectDir }) => {
+    for (const asset of ['loader.js', 'editor/editor.main.js']) {
+      const expected = await readFile(join(installed, asset));
+      assert.ok(expected.length > 0);
+      assert.deepEqual(await readFile(join(uiProjectDir, 'public', 'monaco', 'vs', asset)), expected);
+    }
+  });
+  await assert.rejects(access(publicAssets), { code: 'ENOENT' });
 });
 
 test('dependency publication web export discards a spanned candidate and returns only the rebuild', async t => {
@@ -1481,7 +1609,7 @@ test('source web export uses fresh private source projections and one-shot origi
     await access(join(options.cwd, '../cli/scripts/buildPublication.mjs'));
     assert.equal(options.env.CI, '1');
     assert.equal(options.env.EXPO_PUBLIC_HAPPIER_SERVER_URL, '');
-    assert.equal(options.env.EXPO_PUBLIC_DEBUG, exportCalls === 1 ? '0' : '1');
+    assert.equal(options.env.EXPO_PUBLIC_DEBUG, expectedOutputDir === outputDir ? '0' : '1');
     assert.deepEqual(residentEsbuildChildren().filter(pid => !existingEsbuildChildren.has(pid)), [],
       'source preparation must release its esbuild service before Expo starts');
     const inventory = await readFile(options.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, 'utf8');
@@ -1493,14 +1621,16 @@ test('source web export uses fresh private source projections and one-shot origi
     assert.match(inventory, /happier\.machine\.hetzner/);
     assert.ok(inventory.includes(join(baseDir, 'source-web')));
     const uiDir = args[args.indexOf('--output-dir') + 1];
-    exportInputs.push({ tmpDir: options.env.TMPDIR,
+    exportInputs.push({ tmpDir: options.env.TMPDIR, cacheRoot: options.env.HAPPIER_UI_METRO_CACHE_ROOT,
+      cacheIdentity: options.env.HAPPIER_UI_METRO_CACHE_IDENTITY,
       inventoryPath: options.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, uiDir });
     await mkdir(uiDir);
     await writeFile(join(uiDir, 'index.html'), '<!doctype html><html><script src="./app.js"></script></html>');
     await writeFile(join(uiDir, 'app.js'), `globalThis.ready = ${exportCalls};\n`.repeat(300));
   };
   const result = await exportSourceWebUi({ repoDir, baseDir, outputDir, env, runImpl });
-  assert.equal(exportCalls, 1);
+  const firstInput = exportInputs.at(-1);
+  assert.ok(firstInput);
   assert.equal(result.uiDir, join(outputDir, 'web'));
   assert.equal(result.entrypoint, 'index.html');
   await assert.rejects(access(join(result.uiDir, 'node_modules')), { code: 'ENOENT' });
@@ -1510,11 +1640,17 @@ test('source web export uses fresh private source projections and one-shot origi
   expectedOutputDir = join(scratch, 'second-export');
   delete env.EXPO_PUBLIC_DEBUG;
   const second = await exportSourceWebUi({ repoDir, baseDir, outputDir: expectedOutputDir, env, runImpl });
-  assert.equal(exportCalls, 2);
-  assert.equal(exportInputs[0].tmpDir, exportInputs[1].tmpDir,
-    'explicit rebuilds must preserve the canonical Expo cache directory');
-  assert.ok(exportInputs[0].tmpDir.startsWith(baseDir));
-  assert.equal(exportInputs[0].inventoryPath, exportInputs[1].inventoryPath,
+  const secondInput = exportInputs.at(-1);
+  assert.notEqual(firstInput.tmpDir, secondInput.tmpDir);
+  for (const input of exportInputs) {
+    await assert.rejects(access(input.tmpDir), { code: 'ENOENT' });
+    assert.ok(input.cacheRoot?.startsWith(baseDir), 'Metro must retain transforms outside disposable Expo scratch');
+    await access(input.cacheRoot);
+  }
+  assert.equal(firstInput.cacheRoot, secondInput.cacheRoot);
+  assert.notEqual(firstInput.cacheIdentity, secondInput.cacheIdentity,
+    'changing the public debug option must invalidate transforms');
+  assert.equal(firstInput.inventoryPath, secondInput.inventoryPath,
     'the compiler retains its validated candidates across exports in one context');
   assert.notEqual(result.uiDir, second.uiDir);
   assert.equal(await readFile(join(result.uiDir, 'app.js'), 'utf8'), firstBytes);

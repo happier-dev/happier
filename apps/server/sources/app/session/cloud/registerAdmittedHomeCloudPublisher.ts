@@ -1,0 +1,103 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
+
+import { publishSessionPublisherReachability } from '@/app/presence/publishSessionPublisherReachability';
+import type { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import type { HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
+import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
+import { publishSessionAfterCommit } from '@/app/session/publishSessionAfterCommit';
+
+import { dispatchAdmittedHomeCloudPendingTurn } from './dispatchAdmittedHomeCloudPendingTurn';
+import { drainHomeCloudPendingInputs } from './drainHomeCloudPendingInputs';
+import type { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
+import { openAdmittedHomeCloudPublisher } from './openAdmittedHomeCloudPublisher';
+
+type Presence = Pick<ReturnType<typeof createSessionPublisherPresence>, 'registerHomePublisher' | 'closeHomePublisher'>;
+
+type RegisteredOpenInput = Parameters<typeof openAdmittedHomeCloudPublisher>[0];
+export type OpenHomeCloudPublisher = (params: Pick<RegisteredOpenInput, 'prepared' | 'requester' | 'openSignal' | 'resumedStopRequestId'>
+    & Readonly<{
+        placement: HomeSessionRuntimePlacement;
+        expectedPublisherGeneration: bigint;
+        metadata?: Awaited<ReturnType<typeof readAdmittedHomeCloudOwnerMetadata>>;
+    }>) => Promise<void>;
+
+/** Adopt the registered generation before the admitted Open reaches the vendor. */
+export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters<typeof openAdmittedHomeCloudPublisher>[0], 'authority'> & Readonly<{
+    presence: Presence;
+    placement: HomeSessionRuntimePlacement;
+    expectedPublisherGeneration: bigint;
+}>) {
+    const { presence, placement, expectedPublisherGeneration, ...open } = params;
+    const { sessionId, accountId: publisherAccountId } = placement;
+    const { signal: hostSignal, openSignal, requester, reportCleanupFailure } = open;
+    const lifetime = new AbortController();
+    const signal = AbortSignal.any([hostSignal, lifetime.signal]);
+    let authority: HomeSessionPublisherAuthority | undefined;
+    let openOwnsCleanup = false;
+    try {
+        signal.throwIfAborted();
+        openSignal.throwIfAborted();
+        const registered = await presence.registerHomePublisher({ ...placement, expectedPublisherGeneration }, {
+            state: 'unknown', activeCount: 0,
+        });
+        if (registered.status === 'rejected') throw new PluginError({ code: registered.reason, effectAttempted: false });
+        authority = { ...placement, publisherGeneration: registered.publisherGeneration };
+        void publishSessionAfterCommit(sessionId, 'Runtime registered', () => publishSessionPublisherReachability({
+            sessionId, publisherAccountId, result: registered,
+        }));
+        // The native Open now owns prepared plugin cleanup, including partial Open failure.
+        openOwnsCleanup = true;
+        const opened = await openAdmittedHomeCloudPublisher({ ...open, authority, signal });
+        const publisher = authority;
+        let closing: Promise<Awaited<ReturnType<Presence['closeHomePublisher']>>> | undefined;
+        function close(reason: Parameters<typeof opened.runtime.resetOrDisposeRuntime>[0], mutationId: string) {
+            closing ??= Promise.resolve().then(async () => {
+                lifetime.abort();
+                try {
+                    return await presence.closeHomePublisher(publisher, mutationId);
+                } finally {
+                    await Promise.resolve().then(() => opened.publication.dispose()).catch(reportCleanupFailure);
+                    await Promise.resolve().then(() => opened.publications.dispose()).catch(reportCleanupFailure);
+                    await opened.runtime.resetOrDisposeRuntime(reason).catch(reportCleanupFailure);
+                }
+            });
+            return closing;
+        }
+        let pendingWake = false;
+        let drainingPending = false;
+        function wakePending() {
+            if (signal.aborted) return;
+            pendingWake = true;
+            if (drainingPending) return;
+            drainingPending = true;
+            void (async () => {
+                try {
+                    while (pendingWake && !signal.aborted) {
+                        pendingWake = false;
+                        await drainHomeCloudPendingInputs({
+                            publisher, signal,
+                            dispatchTurn: turn => dispatchAdmittedHomeCloudPendingTurn({
+                                ...turn, publisher, opened, signal, wakePendingMaterialization: wakePending,
+                                reportPublicationFailure: reportCleanupFailure,
+                            }),
+                            readPermissionCeiling: () => opened.permissionCeiling,
+                            reportPublicationFailure: reportCleanupFailure,
+                        }).catch(error => {
+                            if (!signal.aborted) reportCleanupFailure(error);
+                        });
+                    }
+                } finally {
+                    drainingPending = false;
+                }
+            })();
+        }
+        // Open reconciles accepted input even when its wake happened while stopped.
+        wakePending();
+        return { authority, opened, signal, close, wakePending };
+    } catch (error) {
+        lifetime.abort();
+        if (authority) await presence.closeHomePublisher(authority, requester.requestId).catch(reportCleanupFailure);
+        if (!openOwnsCleanup) await open.prepared.agent.dispose().catch(reportCleanupFailure);
+        throw error;
+    }
+}

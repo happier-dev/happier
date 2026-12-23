@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from '../../actions/actionExecutor.js';
 import { createWorkBoardArtifactBoundary } from '../../boards/workBoardArtifactV1.testkit.js';
@@ -15,8 +17,10 @@ import type { BotTemplateActionIdV1 } from './botTemplateActionsV1.js';
 import type { BotTemplateOperationPortV1 } from './botTemplateOperations.js';
 
 const sourceSessionRef = { serverId: 'home', sessionId: 'source-bot' };
-const content = { v: 1 as const, identity: { name: 'Helper', description: 'Reusable helper' }, instructions: { markdown: 'Help with work.' },
-  memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } };
+const content = { v: 1 as const, identity: { name: 'Helper', description: 'Reusable helper' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Helper', instructions: roleInstructionsFromTextV1('Help with work.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+  memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } };
 const draftId = '7e23f798-230a-42f3-931f-e38b20736333';
 const releaseId = '84a6bc9c-0418-44f6-a593-8a751bde13e0';
 function fixture(options?: { grant?: () => Promise<void>; signedInLink?: BotTemplateOperationPortV1['signedInLink']; ownerDisplayName?: string | null;
@@ -131,8 +135,8 @@ describe('template Actions through the executor', () => {
     expect(await recreating).toMatchObject({ ok: true, result: { draftArtifactId: draftId, summary: { includes: { skills: 2 } } } });
     const stored = await f.boundary.forAccount('author').read(draftId);
     expect(stored && readBotTemplateArtifactV1(stored)).toMatchObject({ state: 'draft', candidates: {
-      skills: [expect.objectContaining({ key: 'skill-1', title: 'selected', entries: savedSkill.fileContents }),
-        expect.objectContaining({ key: 'skill-2', title: 'also-selected', entries: secondSavedSkill.fileContents })],
+      skills: [expect.objectContaining({ key: 'skill-1', title: 'selected', sourceSkillId: selected.skillId, entries: savedSkill.fileContents }),
+        expect.objectContaining({ key: 'skill-2', title: 'also-selected', sourceSkillId: alsoSelected.skillId, entries: secondSavedSkill.fileContents })],
     } });
     expect(started).toEqual([selected.skillId, alsoSelected.skillId]);
 
@@ -180,7 +184,8 @@ describe('template Actions through the executor', () => {
       draftArtifactId: draftId, revision: { headerVersion: 2, bodyVersion: 2 },
     } });
     const current = f.boundary.rows.get(draftId);
-    expect(await f.run('template.draft', { ...reviewed, content: { ...content, instructions: { markdown: 'Stale edit' } } }))
+    expect(await f.run('template.draft', { ...reviewed, content: { ...content, startsAs: { ...content.startsAs, role: { ...content.startsAs.role,
+                instructions: roleInstructionsFromTextV1('Stale edit') } } } }))
       .toMatchObject({ ok: false, errorCode: 'version_mismatch' });
     expect(f.boundary.rows.get(draftId)).toEqual(current);
     expect(await f.run('template.draft', { ...reviewed, draftArtifactId: releaseId }))
@@ -280,10 +285,10 @@ describe('template Actions through the executor', () => {
   });
   it('downloads the exact binary companion without creating recipient content', async () => {
     const f = fixture();
-    const portable = { ...content, skills: [{ key: 'guide', title: 'Guide', bundleSchemaId: 'skills.skill_md_v1', entries: [
+    const portable = { ...content, startsAs: { ...content.startsAs, skills: [{ key: 'guide', title: 'Guide', bundleSchemaId: 'skills.skill_md_v1', entries: [
       { path: 'SKILL.md', contentBase64: 'LS0tCm5hbWU6IGd1aWRlCmRlc2NyaXB0aW9uOiBndWlkZQotLS0KSGVscC4=', contentKind: 'utf8' },
       { path: 'images/example.bin', contentBase64: 'AAH//g==', contentKind: 'binary' },
-    ] }] };
+    ] }] } };
     await f.run('template.draft', { sourceSessionRef, content: portable });
     await f.run('template.release', { draftArtifactId: draftId, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, version: '1.0.0', changelog: '' });
     const before = [...f.events];
@@ -352,6 +357,47 @@ describe('template Actions through the executor', () => {
     expect(row).toHaveProperty('savedBy', null);
     expect(row.header).not.toHaveProperty('sourceSessionRef');
     expect(f.events.at(-1)).toBe(`grant:${releaseId}:view`);
+  });
+
+  it('retains a Store listing locator on its same draft and release Artifacts through normal saves', async () => {
+    const f = fixture();
+    const author = f.boundary.forAccount('author');
+    const draftPublishedAs = { indexUrl: 'https://index.invalid', listingId: 'draft-listing' };
+    const releasePublishedAs = { indexUrl: 'https://index.invalid', listingId: 'release-listing' };
+    await f.run('template.draft', { sourceSessionRef, content });
+    const originalDraft = await author.read(draftId);
+    if (!originalDraft || typeof originalDraft.body !== 'string') throw new Error('The Artifact test boundary must create the draft');
+    const publishedDraft = await author.update({ artifactId: draftId, expectedRevision: originalDraft.revision,
+      header: { ...originalDraft.header, publishedAs: draftPublishedAs }, body: originalDraft.body });
+    expect(publishedDraft).toEqual({ ok: true, revision: { headerVersion: 2, bodyVersion: 2 } });
+    if (!publishedDraft.ok) throw new Error('The Artifact test boundary must acknowledge the draft locator update');
+
+    const saved = await f.run('template.draft', { sourceSessionRef, content: { ...content,
+      firstTask: 'Keep publishing from this listing.' }, expectedRevision: publishedDraft.revision });
+    expect(saved).toMatchObject({ ok: true, result: { revision: { headerVersion: 3, bodyVersion: 3 } } });
+    const reopenedDraft = await author.read(draftId);
+    expect(reopenedDraft?.header).toMatchObject({ publishedAs: draftPublishedAs });
+    expect(readBotTemplateArtifactV1(reopenedDraft!)).toMatchObject({ state: 'draft' });
+
+    const firstRelease = await f.run('template.release', { draftArtifactId: draftId,
+      expectedRevision: reopenedDraft!.revision, version: '1.0.0', changelog: 'First publication' });
+    expect(firstRelease).toMatchObject({ ok: true, result: { revision: { headerVersion: 1, bodyVersion: 1 } } });
+    const originalRelease = await author.read(releaseId);
+    if (!originalRelease || typeof originalRelease.body !== 'string') throw new Error('The Artifact test boundary must create the release');
+    expect(originalRelease.header).not.toHaveProperty('publishedAs');
+    const publishedRelease = await author.update({ artifactId: releaseId, expectedRevision: originalRelease.revision,
+      header: { ...originalRelease.header, publishedAs: releasePublishedAs }, body: originalRelease.body });
+    expect(publishedRelease).toEqual({ ok: true, revision: { headerVersion: 2, bodyVersion: 2 } });
+    if (!publishedRelease.ok) throw new Error('The Artifact test boundary must acknowledge the release locator update');
+
+    const nextRelease = await f.run('template.release', { draftArtifactId: draftId,
+      expectedRevision: reopenedDraft!.revision, version: '1.0.1', changelog: 'Next publication' });
+    expect(nextRelease).toMatchObject({ ok: true, result: { artifactId: releaseId, reused: false,
+      revision: { headerVersion: 3, bodyVersion: 3 } } });
+    const reopenedRelease = await author.read(releaseId);
+    expect(reopenedRelease?.header).toMatchObject({ publishedAs: releasePublishedAs });
+    expect(readBotTemplateArtifactV1(reopenedRelease!)).toMatchObject({ state: 'released', release: { version: '1.0.1' } });
+    expect(JSON.parse(String(reopenedRelease!.body))).not.toHaveProperty('publishedAs');
   });
 
   it('refuses a non-owner incumbent returned by same-id draft creation', async () => {
@@ -433,7 +479,8 @@ describe('template Actions through the executor', () => {
     const input = { draftArtifactId: draftId, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, version: '1.0.0', changelog: '' };
     await f.run('template.release', input);
     const releasedBody = f.boundary.rows.get(releaseId)!.body;
-    const changed = { ...content, instructions: { markdown: 'New reusable instructions' } };
+    const changed = { ...content, startsAs: { ...content.startsAs, role: { ...content.startsAs.role,
+                instructions: roleInstructionsFromTextV1('New reusable instructions') } } };
     await f.run('template.draft', { sourceSessionRef, draftArtifactId: draftId, expectedRevision: input.expectedRevision, content: changed });
     expect(f.boundary.rows.get(releaseId)!.body).toEqual(releasedBody);
     expect(await f.run('template.release', { ...input, expectedRevision: { headerVersion: 2, bodyVersion: 2 } }))

@@ -245,6 +245,31 @@ describe('WidgetFrame', () => {
         expect(mounts).toBe(1);
         expect(screen.getTextContent()).toContain('all retained rows');
     });
+    // Home's Daily card holds its one-row footprint through its empty state, so the state must fit it: at the pane's
+    // scene and padding its title and line were cut off below the scene.
+    it.each([['wide', 'compact', 1, 'thumb'], ['full', 'regular', 2, 'details']] as const)(
+        'fits an empty scene to the room of a card that holds its footprint (%s)', async (size, height, rowSpan, art) => {
+            const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+            const { SceneArt } = await import('@/components/ui/surfaces/SceneArt');
+            const screen = await renderScreen(<WidgetFrame testID="held" frameStyle="card" placement="home" title="Daily" bodyHeight="footprint"
+                widgetPresentation={{ size, footprint: { columns: 2, columnSpan: 2, rowSpan, height, width: 'full' } }}
+                body={{ kind: 'content', children: <SurfaceStateCard testID="empty" kind="empty" replacesContent scene="noNotes" title="No usage" reason="Later" /> }} />);
+            expect(screen.findByType(SceneArt).props.size).toBe(art);
+        });
+    it('gives a Small card at the regular height the same total room with or without a footer', async () => {
+        const allowance = async (footer: boolean, size: 'small' | 'medium') => {
+            let observed: ReturnType<typeof useWidgetPresentation>;
+            function Body() { observed = useWidgetPresentation(); return <>words</>; }
+            const screen = await renderScreen(<WidgetFrame testID="foot" frameStyle="card" placement="home" title="Workflows"
+                widgetPresentation={{ size, footprint: { columns: 2, columnSpan: 1, rowSpan: 2, height: 'regular', width: 'half' } }}
+                footer={footer ? { kind: 'open', label: 'Open Workflows', onPress: () => {} } : null} body={{ kind: 'content', children: <Body /> }} />);
+            await screen.unmount();
+            return observed!.bodyAllowance!;
+        };
+        // Its picture gives way to the footer row, so cards beside it or above it in a phone's stack stand at one height.
+        expect(await allowance(false, 'small') - await allowance(true, 'small')).toBe(40);
+        expect(await allowance(true, 'medium')).toBe(await allowance(false, 'medium'));
+    });
     it('lets a grouped widget grow with its rows while preserving its declared room', async () => {
         const { HappierScrollArea } = await import('@happier-dev/plugin-ui/presentation');
         let observed: ReturnType<typeof useWidgetPresentation>;
@@ -690,6 +715,26 @@ describe('WidgetFrame', () => {
         // Real content on a phone is its rows' height too: Home cards hug their content (owner 2026-11-18).
         const rows = await renderFrame({ widgetPresentation: medium });
         expect(StyleSheet.flatten(rows.findByTestId('frame.viewport')!.props.style).height).toBeUndefined();
+    });
+
+    it.each([false, true])('holds a phone Home card at the same footprint while its read settles empty (grouped: %s)', async (grouped) => {
+        device.type = 'phone';
+        const presentation = { size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, height: 'regular', width: 'half' } } as const;
+        const render = (ready: boolean) => <WidgetFrame testID="frame" frameStyle="card" placement="home"
+            title="Usage over time" widgetPresentation={presentation} bodyHeight="footprint" grouped={grouped}
+            body={ready ? { kind: 'content', children: <UsageBodyInsufficient testID="usage-empty" title="Nothing yet" /> }
+                : { kind: 'loading', accessibilityLabel: 'Loading usage' }} />;
+        const screen = await renderScreen(render(false));
+        const viewportHeight = () => {
+            const style = StyleSheet.flatten(screen.findByTestId('frame.viewport')!.props.style);
+            return style.height ?? style.minHeight;
+        };
+        const loadingHeight = viewportHeight();
+        expect(loadingHeight).toBeGreaterThan(0);
+        await screen.update(render(true));
+        await flushHookEffects({ cycles: 2 });
+        expect(screen.getTextContent()).toContain('Nothing yet');
+        expect(viewportHeight()).toBe(loadingHeight);
     });
 
     it('names a failure in the person\'s terms and offers the one fixing action', async () => {

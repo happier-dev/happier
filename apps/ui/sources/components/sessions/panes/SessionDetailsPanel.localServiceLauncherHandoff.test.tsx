@@ -273,6 +273,7 @@ describe('SessionDetailsPanel local service launcher handoff', () => {
             if (!artifact || typeof artifact.body !== 'string') throw new Error('Expected pending approval');
             const parsed = approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body);
             if (parsed?.family !== 'built_in') throw new Error('Expected built-in approval');
+            expect(parsed.request.actionArgs).toMatchObject({ scopeId: requestedScope });
             if (addressing === 'stopped') {
                 const session = storage.getState().sessions['session-a'];
                 if (!session) throw new Error('Expected asking Session');
@@ -309,7 +310,8 @@ describe('SessionDetailsPanel local service launcher handoff', () => {
                 const settled = await context.fetchArtifact(artifactId);
                 const settledBody = settled && typeof settled.body === 'string'
                     ? approvalArtifactBodyMatchesHeaderV1(settled.header ?? {}, settled.body) : null;
-                expect(settledBody).toMatchObject({ family: 'built_in', request: { actionArgs: { scopeId: requestedScope } } });
+                // A settled request keeps a compact receipt, not its arguments (ddbce367980).
+                expect(settledBody).toMatchObject({ family: 'built_in', request: { actionArgs: null } });
             } finally { await hook.unmount(); }
         } finally { context.dispose(); await screen.unmount(); }
     });

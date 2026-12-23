@@ -76,4 +76,4 @@ it('F1 discovers the same selected target without scanning unrelated Home Machin
   } finally {
     await fixture.stop();
   }
-}, 0);
+});

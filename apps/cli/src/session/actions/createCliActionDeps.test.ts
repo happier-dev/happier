@@ -1,3 +1,10 @@
+import { createProfileOperations } from '@happier-dev/protocol/profiles/profileOperations';
+import { createProfileActionExecuteV1 } from '@happier-dev/protocol/profiles/profileActionsV1';
+import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { projectAdmittedSpawnProfileValues } from '@/daemon/spawn/resolveSpawnLaunchProfileDefaults';
+import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -1139,7 +1146,7 @@ describe('createCliActionDeps hook dispatch', () => {
     setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network',
       settings: accountSettings, rawSettings: {}, settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: 1,
       promptLibraryCatalog: { status: 'ready', rows: [{ revision: 1, record: { key: 'role-overrides', value: { v: 1, overrides: {
-        [roleId]: { roleId, instructionsOverride: 'Account-specific instructions.' },
+        [roleId]: { roleId, instructionsOverride: roleInstructionsFromTextV1('Account-specific instructions.') },
       } } } }], tombstones: [], diagnostics: [] } });
     const realApprovals = await vi.importActual<typeof import('@/session/actions/approvals/artifactStore')>('@/session/actions/approvals/artifactStore');
     createCliApprovalsArtifactStore.mockImplementation(realApprovals.createCliApprovalsArtifactStore);
@@ -1149,7 +1156,9 @@ describe('createCliActionDeps hook dispatch', () => {
     createSpawnedSession.mockImplementation(realCreation.createSpawnedSession);
     lookupSessionsByTags.mockResolvedValue({ state: 'available', tags: [], sessions: [] });
     validateStoredAuthTokenAgainstActiveServer.mockResolvedValue({ state: 'valid', httpStatus: 200 });
-    const userRole = { ...BUILT_IN_ROLES_V1.reviewer, name: 'Payments reviewer', instructions: 'Review payment retry safety.' };
+    // A Session start admits only a Role that runs as a Session.
+    const userRole = { ...BUILT_IN_ROLES_V1.reviewer, name: 'Payments reviewer', instructions: 'Review payment retry safety.',
+      runsAs: { kind: 'session' } };
     const stored = { artifactId: 'payments-reviewer', header: { kind: 'role.v1' }, body: JSON.stringify(userRole),
       revision: { headerVersion: 1, bodyVersion: 1 }, ownerAccountId: 'account', access: 'owner' as const };
     // Artifact storage and native process launch are system boundaries. Source
@@ -1180,7 +1189,7 @@ describe('createCliActionDeps hook dispatch', () => {
     });
     expect(spawn.mock.calls[0]?.[0]).toMatchObject({ initialSessionRolesV1: {
       roleId, overrides: {}, notes: '', sessionRoles: {
-        [roleId]: { roleId, instructions: 'Account-specific instructions.' },
+        [roleId]: { roleId, instructions: roleInstructionsFromTextV1('Account-specific instructions.') },
         builder: { roleId: 'builder' }, 'payments-reviewer': { roleId: 'payments-reviewer', name: 'Payments reviewer' },
       },
     } });
@@ -1202,7 +1211,8 @@ describe('createCliActionDeps hook dispatch', () => {
     lookupSessionsByTags.mockResolvedValue({ state: 'available', tags: [], sessions: [] });
     validateStoredAuthTokenAgainstActiveServer.mockResolvedValue({ state: 'valid', httpStatus: 200 });
     const roleId = 'legacy-payments-reviewer';
-    const role = { ...BUILT_IN_ROLES_V1.reviewer, name: 'Legacy payments reviewer', instructions: 'Review payment retry safety.' };
+    const role = { ...BUILT_IN_ROLES_V1.reviewer, name: 'Legacy payments reviewer', instructions: 'Review payment retry safety.',
+      runsAs: { kind: 'session' } };
     const stored = { id: roleId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
       header: encodePlainArtifactStoredContent({ kind: 'role.v1', title: role.name }),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify(role) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -1211,6 +1221,7 @@ describe('createCliActionDeps hook dispatch', () => {
     const classification = { status: 'partial', unclassifiedCount: 1, reason: 'unclassified_legacy_rows' };
     const headerQueries: string[] = [];
     const bodyReads: string[][] = [];
+    let roleReads = 0;
     // HTTP and the native launch/socket are the replaced system boundaries.
     // Artifact selection, Role resolution, Action and creation settlement stay real.
     const defaultGet = vi.mocked(axios.get).getMockImplementation()!;
@@ -1222,6 +1233,8 @@ describe('createCliActionDeps hook dispatch', () => {
         return { status: 200, data: { items: url.searchParams.has('unclassified') ? [legacyHeader] : [],
           hasUnclassified: true, coverage: classification } };
       }
+      // Start admission opens the selected Role by id; the id read needs no classification.
+      if (url.pathname === `/v1/artifacts/${roleId}`) { roleReads += 1; return { status: 200, data: stored }; }
       if (url.pathname === '/v2/sessions/legacy-role-session') throw new Error('Session visibility is not available yet');
       if (url.pathname.startsWith('/v1/machines/')) return defaultGet(input, options);
       throw new Error(`Unexpected legacy Role GET ${url.pathname}`);
@@ -1257,10 +1270,11 @@ describe('createCliActionDeps hook dispatch', () => {
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', disposition: 'created', sessionId: 'legacy-role-session' } });
       expect(spawn).toHaveBeenCalledTimes(1);
       expect(spawn.mock.calls[0]?.[0]).toMatchObject({ initialSessionRolesV1: { roleId, sessionRoles: {
-        [roleId]: { roleId, instructions: role.instructions },
+        [roleId]: { roleId, instructions: roleInstructionsFromTextV1(role.instructions) },
       } } });
       expect(headerQueries).toEqual(['indexed', 'true']);
       expect(bodyReads).toEqual([[roleId]]);
+      expect(roleReads).toBe(1);
       expect(post).toHaveBeenCalledTimes(1);
     } finally { get.mockRestore(); post.mockRestore(); socket.mockRestore(); resetActiveAccountSettingsSnapshotForTests(); }
   });
@@ -1293,6 +1307,67 @@ describe('createCliActionDeps hook dispatch', () => {
       admittedInput: { ...start, profileRevision: { record: 4 } }, actionCaller: { kind: 'host' } });
     expect(spawn.mock.calls.map(([request]) => request)).toMatchObject([{ profileId: 'work', profileRevision: { record: 4 } }]);
     expect(result).toEqual({ type: 'error', code: 'spawn_failed', retryable: false, launchError });
+  });
+
+  it('refuses a prepared direct start when the selected Profile revision changed before native launch', async () => {
+    const credentials = { token: 'token', encryption: null, credentialProvenance: 'stored_session' } as const;
+    const accountSettings = AccountSettingsSchema.parse({});
+    resetActiveAccountSettingsSnapshotForTests();
+    setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network',
+      settings: accountSettings, rawSettings: {}, settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: 1 });
+    const realCatalog = await vi.importActual<typeof import('@/agent/catalog/snapshot')>('@/agent/catalog/snapshot');
+    readAgentCatalogSnapshot.mockImplementation(realCatalog.readAgentCatalogSnapshot);
+    const realCreation = await vi.importActual<typeof import('@/session/services/createSpawnedSession')>('@/session/services/createSpawnedSession');
+    createSpawnedSession.mockImplementation(realCreation.createSpawnedSession);
+    lookupSessionsByTags.mockResolvedValue({ state: 'available', tags: [], sessions: [] });
+    validateStoredAuthTokenAgainstActiveServer.mockResolvedValue({ state: 'valid', httpStatus: 200 });
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const profileId = 'revision-witness';
+    const record = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true, promptStack: [], secretBindings: {},
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId,
+        name: 'Revision witness', createdAt: 1, updatedAt: 1 } } });
+    let revision = 1;
+    const catalog = () => ({ status: 'ready' as const, source: 'destination' as const, authority: 'active' as const,
+      controlRevision: 1, control: { revision: 1, record: { v: 1 as const, phase: 'active' as const,
+        sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] } },
+      records: [{ record, revision }], diagnostics: [], referenceGuardRevision: 1 });
+    const spawn = vi.fn<DirectSpawnedSessionTransport['spawn']>(async request => {
+      // Supply the receiving Machine boundary and its current catalog. The daemon's
+      // launch value projection makes the revision decision from the real wire request.
+      const nativeRequest = SpawnDaemonSessionRequestSchema.parse(request);
+      const current = readProfilesFromAccountSettings({}, undefined, { lastUsedProfile: null }, catalog());
+      const launch = projectAdmittedSpawnProfileValues(nativeRequest, undefined, current);
+      return launch.ok ? { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'The Machine accepted an edited Profile' } : launch.result;
+    });
+    const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings }),
+      sessionSpawnDirectTargetTransport: { machineId: 'machine-2',
+        prepare: async () => ({ ok: true, directory: '/repo', directoryKind: 'path', directoryCreationRequired: false, checkout: null }),
+        spawnedSession: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) } } });
+    const executor = createActionExecutor({
+      ...deps,
+      actionAutomations: createEmptyActionAutomationPort('account'),
+      readSessionStartAgentRouting: key => key === buildBackendTargetKeyV2(target) ? { target, key } : undefined,
+      profileActionExecute: createProfileActionExecuteV1({ operations: createProfileOperations({
+        readCatalog: catalog,
+        writeRecord: async () => { throw new Error('Start must not edit the Profile'); },
+        deleteRecord: async () => { throw new Error('Start must not delete the Profile'); },
+      }) }),
+    });
+    const prepared = await executor.prepare('session.spawn_new', { creationKey: 'prepared-profile-revision',
+      executionTarget: { serverId: configuration.activeServerId, machineId: 'machine-2' },
+      directory: { kind: 'path', path: '/repo' }, organizationPlacement: { sectionId: null, tagIds: [] },
+      agentTarget: target, profileId,
+      connectedServices: { v: 2, bindingsByServiceId: {} } },
+    { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: configuration.activeServerId });
+    if (prepared.kind !== 'ready') throw new Error(JSON.stringify(prepared.result));
+    revision = 2;
+    const result = await prepared.invocation.run();
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.calls.map(([request]) => request)).toMatchObject([{ profileId, profileRevision: { record: 1 } }]);
+    expect(result).toMatchObject({ ok: false, errorCode: 'spawn_failed', details: { type: 'error', retryable: false, launchError: {
+      code: 'profile_launch_unavailable', profileRefusal: { profileId, reason: 'profile_changed' },
+    } } });
   });
 
   it.each(['agent_cli_missing', 'agent_signed_out', 'SPAWN_VALIDATION_FAILED', 'SPAWN_FAILED', 'INVALID_REQUEST'] as const)(

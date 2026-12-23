@@ -3,6 +3,7 @@ import { ArtifactPublishFromFileInputV1Schema } from './artifactActionsV1.js';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1 } from './artifactHtmlV1.js';
 import { prepareArtifactWorkspaceFileV1 } from './artifactWorkspaceFileV1.js';
 import { ArtifactWorkspaceSourceV1Schema } from './artifactBinaryV1.js';
+import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 
 it('admits a closed explicit workspace source without changing the legacy Session input', () => {
   const workspace = { machineId: 'machine', rootPath: '/repo' };
@@ -73,18 +74,27 @@ describe('workspace HTML publication', () => {
     }
   });
 
-  it.each([true, false])('stores the approved network choice in published HTML bytes (folder=%s)', folder => {
+  it.each([true, false])('rejects the source digest and accepts the transformed HTML digest (folder=%s)', folder => {
     const requestedCapabilities = { networkOrigins: ['https://cdn.example.com'] };
     const input = ArtifactPublishFromFileInputV1Schema.parse({ path: folder ? 'site' : 'index.html', requestedCapabilities });
     const original = folder ? new TextEncoder().encode(JSON.stringify(bundle)) : new TextEncoder().encode('<h1>Hello</h1>');
-    const content = prepareArtifactWorkspaceFileV1({ caller: { sessionId: 'session', machineId: 'machine' },
-      file: { bytes: original, name: folder ? 'site' : 'index.html', path: input.path, sha: 'a'.repeat(64), ...(folder ? { bundle } : {}) }, input });
+    const caller = { sessionId: 'session', machineId: 'machine' };
+    const file = { bytes: original, name: folder ? 'site' : 'index.html', path: input.path,
+      sha: computeSha256HexDigest(original), ...(folder ? { bundle } : {}) };
+    const content = prepareArtifactWorkspaceFileV1({ caller, file, input });
     expect(content.bundle).toMatchObject({ requestedCapabilities });
     expect(content.binary).toBeDefined();
     const stored = JSON.parse(new TextDecoder().decode(content.binary!.bytes));
     expect(stored).toEqual(content.bundle);
     expect(content.header).toMatchObject({ mime: ARTIFACT_HTML_BUNDLE_MIME_V1, sizeBytes: content.binary!.bytes.length });
-    expect(content.source.sha).toBe('a'.repeat(64));
+    expect(content.source.sha).toBe(file.sha);
     expect(bundle).not.toHaveProperty('requestedCapabilities');
+
+    const admittedOriginal = ArtifactPublishFromFileInputV1Schema.parse({ ...input, expectedSha256: file.sha });
+    expect(() => prepareArtifactWorkspaceFileV1({ caller, file, input: admittedOriginal }))
+      .toThrowError(expect.objectContaining({ code: 'artifact_source_digest_mismatch' }));
+    const admittedPublished = ArtifactPublishFromFileInputV1Schema.parse({ ...input,
+      expectedSha256: computeSha256HexDigest(content.binary!.bytes) });
+    expect(prepareArtifactWorkspaceFileV1({ caller, file, input: admittedPublished })).toEqual(content);
   });
 });

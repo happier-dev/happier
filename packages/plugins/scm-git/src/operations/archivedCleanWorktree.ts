@@ -9,6 +9,7 @@ import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { resolveGitDefaultRef } from '../statusSnapshot.js';
 import { withGitWorktreeMutation } from './worktreeMutationQueue.js';
+import { mayAnyGitBaseContainEquivalentPatch } from './branchIntegration.js';
 import { detectPatchIdMergedInBase } from './worktreePatchIdMerged.js';
 
 const unavailable: ScmArchivedCleanWorktreeResult = { status: 'unavailable' };
@@ -90,6 +91,13 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
               }
             }
             candidateBaseRefs = [...tips];
+            if (candidateBaseRefs.length > 1) {
+              const mayMatch = await mayAnyGitBaseContainEquivalentPatch({
+                cwd: path, signal, head: headOid, baseTips: candidateBaseRefs,
+              });
+              signal?.throwIfAborted();
+              if (!mayMatch) return retained('unpublished_commits');
+            }
           }
           let mergedByPatchId = false;
           let rejectedProbe = false;

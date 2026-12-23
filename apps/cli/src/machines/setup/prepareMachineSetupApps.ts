@@ -9,7 +9,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
   DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentTemplateInstantiationReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readMachineSetupAppIdentityV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
-import type { MachineSetupAcceptedAppRunV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
+import { machineSetupSourceOriginKeyV1, type MachineSetupAcceptedAppRunV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { readDeploymentEnvironmentArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
@@ -47,8 +47,14 @@ async function observeApps(input: MachineSetupLocalPlanInputV1, plan: MachineSet
     const identity = readMachineSetupAppIdentityV1(app.item);
     const candidates = origin?.kind === 'retained' && identity !== undefined ? references.get(identity) ?? [] : [];
     const start = requests.length;
+    const source = plan.sources[app.sourceIndex];
+    const presetFacts = source?.kind === 'accountPreset'
+      ? plan.sourceFacts?.[machineSetupSourceOriginKeyV1(source)]?.acceptedAppRuns : undefined;
     if (input.mode) for (const reference of candidates) requests.push({ intent: app.item.definition,
-      ...(app.item.authoredKey === undefined ? {} : { authoredKey: app.item.authoredKey }), reference });
+      ...(app.item.authoredKey === undefined ? {} : { authoredKey: app.item.authoredKey }), reference,
+      ...(source?.kind === 'accountPreset' && presetFacts?.some(fact => sameStrictJsonValue(fact, reference))
+        ? { retainedPreset: { presetId: source.presetId, presetRevision: source.presetRevision,
+          contentEncryptionMode: source.contentEncryptionMode } } : {}) });
     return { app, origin, start, count: requests.length - start };
   });
   // Reuse DF's exact Run/page reader only for saved references. Ordinary reads

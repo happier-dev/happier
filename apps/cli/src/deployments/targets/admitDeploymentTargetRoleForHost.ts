@@ -51,6 +51,8 @@ export type DeploymentTargetRoleAdmissionHost<Detail extends DeploymentTargetRol
     resolveEnvironmentApprovalScope?: import('@happier-dev/protocol').ActionExecutorDeps['resolveEnvironmentApprovalScope'];
     readEnvironment(request: Readonly<{ environmentId: string; targetLinkId?: string; includeDataTargetLinkContent?: true;
         context: ActionExecutorContext }>): Promise<Detail & DeploymentTargetRoleEnvironment>;
+    listEnvironmentInventory?(input: import('@happier-dev/protocol/deployments/deploymentActionsV1').DeploymentEnvironmentListInputV1,
+        context: ActionExecutorContext): Promise<unknown>;
     readReceipt(request: Readonly<{ environmentId: string; deploymentId: string; context: ActionExecutorContext }>): Promise<DeploymentReceiptDetailV1>;
     assertCurrent(context: ActionExecutorContext): Promise<void>;
 }>;

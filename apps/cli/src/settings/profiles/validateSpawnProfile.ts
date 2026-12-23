@@ -1,4 +1,4 @@
-import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
+import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { ProfileCatalogUnavailableError, readProfileCollectionFromAccountSnapshot,
   type AccountSettingsProfilesSnapshot } from './readProfilesFromAccountSettings';
@@ -7,20 +7,32 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { LaunchProfileV2, AiLaunchProfileSourceV1, ArtifactSharingResourceV1 } from '@happier-dev/protocol';
 import { validateLaunchProfileV2ReservedEnvironment } from '@happier-dev/protocol/profiles/v2/schema';
 
+export type SpawnProfileEnvironment =
+  | Readonly<{ kind: 'legacy' }>
+  | Readonly<{ kind: 'slim'; profile: Parameters<typeof validateLaunchProfileV2ReservedEnvironment>[0] }>;
+
 type SpawnProfileValidationResult =
   | Readonly<{ ok: true; kind: 'none' | 'legacy' | 'slim' }>
-  | Readonly<{ ok: false; reason: 'reserved_environment' | 'profile_changed' | 'profile_overlay_mismatch'; message: string }>;
+  | Readonly<{ ok: false; reason: 'reserved_environment' | 'profile_changed' | 'profile_overlay_mismatch' | 'profile_resume_unavailable'; message: string }>;
 
 const RETAINED_LEGACY_PROFILE_IDS = new Set(['azure-openai', 'gemini-api-key', 'gemini-vertex']);
 
 export type CanonicalSpawnProfileResolution =
-  | Readonly<{ ok: true; kind: 'none' | 'legacy' }>
+  | Readonly<{ ok: true; kind: 'none' }>
+  | Readonly<{ ok: true; kind: 'legacy'; profile?: AiLaunchProfile }>
   | Readonly<{
       ok: true;
       kind: 'slim';
       profile: LaunchProfileV2 & AiLaunchProfileSourceV1;
     }>
-  | Readonly<{ ok: false; reason: 'profile_changed' | 'profile_overlay_mismatch'; message: string }>;
+  | Readonly<{ ok: false; reason: 'profile_changed' | 'profile_overlay_mismatch' | 'profile_resume_unavailable'; message: string }>;
+
+export function isSpawnProfileRevisionCurrent(
+  profile: Parameters<typeof readLaunchProfileRevisionV1>[0],
+  expected: LaunchProfileRevisionV1 | undefined,
+): boolean {
+  return expected === undefined || sameStrictJsonValue(readLaunchProfileRevisionV1(profile), expected);
+}
 
 function rawProfileId(value: unknown): string | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -59,8 +71,7 @@ export function resolveCanonicalSpawnProfile(input: Readonly<{
 
   const changedSinceSelection = (profile: Parameters<typeof readLaunchProfileRevisionV1>[0]): boolean =>
     (Object.hasOwn(input, 'expectedProfileRecordRevision') && profile.profileRecordRevision !== input.expectedProfileRecordRevision)
-    || (input.expectedRevision !== undefined
-      && !sameStrictJsonValue(readLaunchProfileRevisionV1(profile), input.expectedRevision));
+    || !isSpawnProfileRevisionCurrent(profile, input.expectedRevision);
   const refuseChanged = () => ({ ok: false, reason: 'profile_changed',
     message: `Launch profile '${profileId}' changed after selection` } as const);
 
@@ -86,7 +97,7 @@ export function resolveCanonicalSpawnProfile(input: Readonly<{
       const profile = visible.length === 1 ? visible[0] : undefined;
       if (profile && !isLaunchProfileV2(profile) && profile.profileRecordRevision === undefined
         && profile.enabled !== false && input.profilesSnapshot.enabledByProfileId[profileId] !== false) {
-        return changedSinceSelection(profile) ? refuseChanged() : { ok: true, kind: 'legacy' };
+        return changedSinceSelection(profile) ? refuseChanged() : { ok: true, kind: 'legacy', profile };
       }
     }
     if (!destinationAuthority && input.expectedProfileRecordRevision === undefined && RETAINED_LEGACY_PROFILE_IDS.has(profileId)) {
@@ -96,7 +107,7 @@ export function resolveCanonicalSpawnProfile(input: Readonly<{
     const completed = input.profilesSnapshot?.terminalMigratedProfileIds?.has(profileId) === true;
     return {
       ok: false,
-      reason: 'profile_overlay_mismatch',
+      reason: 'profile_resume_unavailable',
       message: completed
         ? `Launch profile '${profileId}' was migrated; omit --profile and select its provider connection or Default Environment`
         : `Launch profile '${profileId}' is not present in canonical account settings`,
@@ -114,23 +125,24 @@ export function resolveCanonicalSpawnProfile(input: Readonly<{
   if (profile.enabled === false) return { ok: false, reason: 'profile_overlay_mismatch', message: `Launch profile '${profileId}' is disabled` };
   return isLaunchProfileV2(profile)
     ? { ok: true, kind: 'slim', profile }
-    : { ok: true, kind: 'legacy' };
+    : { ok: true, kind: 'legacy', profile };
 }
 
 /**
- * Checks the canonical V2 Profile declaration against the selected Agent's
- * reserved environment. Explicit invocation values are validated at spawn input.
+ * Checks the selected Profile declaration against the Agent's reserved environment.
+ * An admitted declaration carries the Profile format without reopening Settings.
  */
 export function validateSpawnProfileEnvironment(input: Readonly<{
-  rawSettings: Readonly<Record<string, unknown>> | null | undefined;
-  profileId: string | null | undefined;
-  artifactsById?: ReadonlyMap<string, ArtifactSharingResourceV1>;
-  profileCatalog?: ProfileCatalogSnapshotV1;
-  profilesSnapshot?: AccountSettingsProfilesSnapshot;
   reservedEnvironmentVariableNames: ReadonlySet<string>;
-}>): SpawnProfileValidationResult {
-  const resolved = resolveCanonicalSpawnProfile(input);
-  if (!resolved.ok || resolved.kind !== 'slim') return resolved;
+}> & (Pick<Parameters<typeof resolveCanonicalSpawnProfile>[0],
+  'rawSettings' | 'profileId' | 'artifactsById' | 'profileCatalog' | 'profilesSnapshot'> | Readonly<{
+    admittedEnvironment: SpawnProfileEnvironment;
+  }>)): SpawnProfileValidationResult {
+  const resolved = 'admittedEnvironment' in input
+    ? { ok: true as const, ...input.admittedEnvironment }
+    : resolveCanonicalSpawnProfile(input);
+  if (!resolved.ok) return resolved;
+  if (resolved.kind !== 'slim') return { ok: true, kind: resolved.kind };
   const { profile } = resolved;
 
   try {

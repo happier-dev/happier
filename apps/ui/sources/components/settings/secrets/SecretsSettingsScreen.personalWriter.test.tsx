@@ -149,7 +149,7 @@ it('renames and replaces an imported private resource directly, but confirms del
     expect(confirm).toHaveBeenCalledTimes(1);
     // The Action policy asks, and the question names the secret and says what deleting it does.
     expect(confirm.mock.calls[0]?.[0]).toContain('Personal renamed');
-    expect(confirm.mock.calls[0]?.[1]).toContain('secretsSettings.deleteNote');
+    expect(confirm.mock.calls[0]?.[1]).toContain('approvals.irreversibleNote');
     expect(confirm.mock.calls[0]?.[2]).toMatchObject({ destructive: true });
     expect(home.persistedSettings.secrets).toEqual([]);
     expect(home.settingsWrites).toHaveLength(settingsWritesBeforeEdit);
@@ -419,7 +419,9 @@ it.each([
 });
 
 it('names the Provider connection in a deletion refusal without exposing its binding path', async () => {
-    home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
+    // fea9fbcfd45: on a Plain Account the Home decides whether a secret is in use.
+    home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }), handleRequest: async path =>
+        path === '/v1/account/saved-secrets/resources/delete' ? Response.json({ error: 'resource_in_use' }, { status: 400 }) : null });
     const { entry } = await home.addOwnerResource();
     const { ProviderConnectionsCatalogV1Schema, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } = await import(
         '@happier-dev/protocol/providers/connections/connectionRowsV1');

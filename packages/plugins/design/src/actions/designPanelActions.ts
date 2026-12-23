@@ -2,42 +2,86 @@ import { z } from 'zod/v4';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowRunGetResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
-import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automations';
-import { parseWorkflowLiteralEngineSelectionV1 } from '@happier-dev/plugin-sdk/automations';
-import { WorkflowDirectRunAdmissionIdV1Schema } from '@happier-dev/plugin-sdk/automations';
+import {
+    formatWorkflowDefinitionRefV1,
+    parseWorkflowLiteralEngineSelectionV1,
+    WorkflowDirectRunAdmissionIdV1Schema,
+} from '@happier-dev/plugin-sdk/automations';
 
 import { DesignPanelTargetSchema } from './designPanelResultActions.js';
 import { designId } from '../artifacts/designMarkup.js';
-import { designPanelPublication, DESIGN_PANEL_WORKFLOW } from '../workflows/designPanel.js';
+import { DEFAULT_DESIGN_EXPLORATION_MODE, DesignExplorationModeSchema, DesignPanelImproveEngineLabelsSchema, DesignPanelImproveInputSchema, DesignPanelPreviousSchema } from '../workflows/designPanelResults.js';
+import { designPanelPublication, DESIGN_PANEL_IMPROVE_WORKFLOW, DESIGN_PANEL_WORKFLOW } from '../workflows/designPanel.js';
 import { defineDesignAccountAction } from './designActions.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
+import { DesignPanelKeepSchema } from '../artifacts/designExplore.js';
+import { resolveDesignPanelKeep } from './designMixActions.js';
 
 const pinnedArtifact = {
     ref: z.strictObject({ serverId: designId, artifactId: designId }),
     revision: ArtifactRevisionV1Schema,
 };
 const engineSelection = z.union([z.string(), z.looseObject({})]);
-const input = z.strictObject({
-    runId: WorkflowDirectRunAdmissionIdV1Schema,
-    sessionId: designId,
+const panelInputs = z.strictObject({
     brief: z.string().trim().min(1),
+    mode: DesignExplorationModeSchema.optional(),
     target: DesignPanelTargetSchema,
     system: z.strictObject(pinnedArtifact).optional(),
     evidence: z.array(z.strictObject(pinnedArtifact)).optional(),
     engines: z.array(engineSelection).min(1),
-    judgeEngine: engineSelection.optional(),
+    judgeEngine: engineSelection.nullish(),
+    keep: z.array(DesignPanelKeepSchema).optional(),
+});
+const input = panelInputs.partial().extend({
+    runId: WorkflowDirectRunAdmissionIdV1Schema,
+    sessionId: z.optional(designId),
+    improve: DesignPanelImproveInputSchema.optional(),
+    engineLabels: DesignPanelImproveEngineLabelsSchema.optional(),
+    previous: DesignPanelPreviousSchema.optional(),
+    note: z.string().describe('For an Explore badge, copy the person’s exact accompanying message, including an empty message. Put generation instructions in brief.').optional(),
 });
 
-export function designPanelRegenerationInput(accepted: unknown, sessionId: string) {
-    if (!isRecord(accepted) || !Array.isArray(accepted.judgeSelection)) {
-        throw new Error('The original Design panel inputs are unavailable.');
+function designPanelWorkflowReference(pluginId: string, workflow = DESIGN_PANEL_WORKFLOW) {
+    return formatWorkflowDefinitionRefV1({ kind: 'plugin', contribution: { pluginId, localId: workflow.id } });
+}
+
+export function readDesignPanelRunResult(result: unknown, runId: string, sessionId: string, pluginId: string): z.output<typeof WorkflowRunGetResultV1Schema> {
+    if (isPluginActionApprovalRequestCreated(result)) {
+        throw new PluginError({ code: 'approval_required', message: 'Opening this Design panel requires approval.' });
     }
-    const { brief, target, system, evidence, engines, judgeSelection: [judgeEngine] } = accepted;
-    const next = input.parse({ runId: globalThis.crypto.randomUUID(), sessionId, brief, target,
-        ...(system == null ? {} : { system }), ...(evidence === undefined ? {} : { evidence }), engines,
-        ...(judgeEngine === undefined ? {} : { judgeEngine }) });
+    const observation = WorkflowRunGetResultV1Schema.safeParse(result);
+    if (!observation.success) {
+        throw new PluginError({ code: 'design_content_unavailable', message: 'The Workflow result could not be read.' });
+    }
+    const { run, acceptedContext: { source } } = observation.data;
+    if (run.id !== runId || run.origin.kind !== 'direct' || run.origin.originSessionId !== sessionId
+        || source.kind !== 'catalog' || (source.ref !== designPanelWorkflowReference(pluginId)
+          && source.ref !== designPanelWorkflowReference(pluginId, DESIGN_PANEL_IMPROVE_WORKFLOW))) {
+        throw new PluginError({ code: 'session_target_unavailable', message: 'This Design panel does not belong to this Session.' });
+    }
+    return observation.data;
+}
+
+export function readDesignPanelAcceptedInput(accepted: unknown) {
+    if (!isRecord(accepted) || !Array.isArray(accepted.judgeSelection)) {
+        throw new PluginError({ code: 'design_content_unavailable', message: 'The original Design panel inputs are unavailable.' });
+    }
+    const { mode, target, system, evidence, engines, judgeSelection: [judgeEngine], previous } = accepted;
+    const request = isRecord(accepted.request) ? accepted.request : undefined;
+    const brief = request?.brief ?? accepted.brief;
+    if (typeof brief !== 'string') {
+        throw new PluginError({ code: 'design_content_unavailable', message: 'The original Design panel inputs are unavailable.' });
+    }
+    const note = typeof accepted.note === 'string' ? accepted.note : undefined;
+    const keep = request?.references;
+    return { brief, ...(note === undefined ? {} : { note }), ...(mode === undefined ? {} : { mode }), target, ...(system == null ? {} : { system }), ...(evidence === undefined ? {} : { evidence }), engines,
+        ...(judgeEngine === undefined ? {} : { judgeEngine }), ...(previous === undefined ? {} : { previous }), ...(keep === undefined ? {} : { keep }) };
+}
+
+export function designPanelRegenerationInput(accepted: unknown, sessionId: string) {
+    const next = input.parse({ ...readDesignPanelAcceptedInput(accepted), runId: globalThis.crypto.randomUUID(), sessionId });
     return projectNativeJsonValueForTransport(next);
 }
 
@@ -48,24 +92,91 @@ function selectEngine(engine: z.infer<typeof engineSelection>) {
 }
 
 export const designPanelStartAction = {
-    ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelStart, 'Start a Design panel', input, true,
-        async ({ runId, brief, target, system, evidence, engines, judgeEngine }, context) => {
+    ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelStart, { key: 'plugins.design.actions.panel.start', fallback: 'Start a Design panel' }, input, true,
+        async ({ runId, sessionId, previous, note, improve, engineLabels, ...explicit }, context) => {
             const targets = context.sessionTargetsV1?.targets;
-            const session = targets?.length === 1 ? targets[0] : undefined;
-            if (!session || [target, ...(system ? [system] : []), ...(evidence ?? [])]
-                .some(artifact => artifact.ref.serverId !== session.serverId)) {
+            const session = sessionId && targets?.length === 1 ? targets[0] : undefined;
+            if ((sessionId || previous || improve) && !session) {
                 throw new PluginError({ code: 'session_target_unavailable', message: 'Select a Session and Design references on the same Home.' });
             }
+            const serverId = session?.serverId ?? context.accountScope?.serverId;
+            if (improve && session) {
+                if (improve.ref.serverId !== session.serverId) {
+                    throw new PluginError({ code: 'session_target_unavailable', message: 'Select a Session and Design references on the same Home.' });
+                }
+                if (explicit.engines?.length !== 1 || explicit.judgeEngine == null) {
+                    throw new PluginError({ code: 'invalid_input', message: 'Choose one engine to improve the design and a Judge engine.' });
+                }
+                let brief = explicit.brief;
+                if (brief === undefined && previous) {
+                    const prior = await context.services.actions.execute(WORKFLOW_RUN_GET_ACTION_ID_V1,
+                        { runId: previous.runId, includeUsage: false }, { signal: context.signal });
+                    const { acceptedContext } = readDesignPanelRunResult(prior, previous.runId, session.sessionId, context.plugin.id);
+                    brief = typeof acceptedContext.inputs.brief === 'string'
+                        ? acceptedContext.inputs.brief : readDesignPanelAcceptedInput(acceptedContext.inputs).brief;
+                }
+                return context.services.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
+                    runId,
+                    source: { kind: 'catalog', workflow: designPanelWorkflowReference(context.plugin.id, DESIGN_PANEL_IMPROVE_WORKFLOW),
+                        pluginVersion: context.plugin.version },
+                    inputs: { improve, rounds: improve.rounds, brief: brief ?? '', engines: explicit.engines.map(selectEngine),
+                        judgeEngine: selectEngine(explicit.judgeEngine), ...(engineLabels ? { engineLabels } : {}),
+                        publication: designPanelPublication(runId, session) },
+                    executionTarget: { kind: 'session' },
+                }, { sessionAddress: session, signal: context.signal });
+            }
+            // Each round keeps only the parts explicitly selected for it.
+            const keep = explicit.keep ?? [];
+            if (keep.some(part => part.ref.serverId !== serverId)) {
+                throw new PluginError({ code: 'session_target_unavailable', message: 'Select a Session and Design references on the same Home.' });
+            }
+            const openingKeptParts = previous && keep.length ? Promise.allSettled([resolveDesignPanelKeep(context, keep)]) : undefined;
+            let fields: unknown = explicit;
+            let previousBoardItemId: string | undefined;
+            if (previous && session) {
+                const prior = await context.services.actions.execute(WORKFLOW_RUN_GET_ACTION_ID_V1,
+                    { runId: previous.runId, includeUsage: false }, { signal: context.signal });
+                const observation = readDesignPanelRunResult(prior, previous.runId, session.sessionId, context.plugin.id);
+                const { previous: _priorRound, keep: _keptParts, note: _priorNote, ...defaults } = readDesignPanelAcceptedInput(observation.acceptedContext.inputs);
+                fields = { ...defaults, ...explicit };
+                const publication = observation.acceptedContext.inputs.publication;
+                if (isRecord(publication) && publication.runId === previous.runId) {
+                    previousBoardItemId = previous.runId;
+                }
+            }
+            const parsed = panelInputs.safeParse(fields);
+            if (!parsed.success) {
+                throw new PluginError({ code: 'invalid_input', message: 'Choose a Design brief, target and at least one engine.' });
+            }
+            const { brief, mode = DEFAULT_DESIGN_EXPLORATION_MODE, target, system, evidence, engines, judgeEngine } = parsed.data;
+            if ([target, ...(system ? [system] : []), ...(evidence ?? [])]
+                .some(artifact => artifact.ref.serverId !== serverId)) {
+                throw new PluginError({ code: session ? 'session_target_unavailable' : 'design_content_unavailable',
+                    message: 'Select Design references on this Home.' });
+            }
+            const [openedKeptParts] = openingKeptParts ? await openingKeptParts : [];
+            if (openedKeptParts?.status === 'rejected') throw openedKeptParts.reason;
+            const kept = openedKeptParts?.value ?? await resolveDesignPanelKeep(context, keep);
             return context.services.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
                 runId,
-                source: { kind: 'catalog', workflow: formatWorkflowDefinitionRefV1({
-                    kind: 'plugin', contribution: { pluginId: context.plugin.id, localId: DESIGN_PANEL_WORKFLOW.id },
-                }), pluginVersion: context.plugin.version },
-                inputs: { brief, target, system: system ?? null, evidence: evidence ?? [], engines: engines.map(selectEngine),
-                    judgeSelection: judgeEngine === undefined ? [] : [selectEngine(judgeEngine)],
-                    publication: designPanelPublication(runId, session) },
-                executionTarget: { kind: 'session' },
-            }, { sessionAddress: session, signal: context.signal });
+                source: { kind: 'catalog', workflow: designPanelWorkflowReference(context.plugin.id), pluginVersion: context.plugin.version },
+                inputs: { request: { brief, references: keep, ...kept }, mode, target, system: system ?? null, evidence: evidence ?? [], engines: engines.map(selectEngine),
+                    judgeSelection: judgeEngine == null ? [] : [selectEngine(judgeEngine)],
+                    ...(note === undefined ? {} : { note }), ...(previous ? { previous } : {}), ...(previousBoardItemId ? { previousBoardItemId } : {}),
+                    ...(session ? { publication: designPanelPublication(runId, session) } : {}) },
+                executionTarget: session ? { kind: 'session' } : { kind: 'detached_run' },
+            }, { signal: context.signal, ...(session ? { sessionAddress: session } : {}) });
         }),
+    confirmVerb: 'Draw',
+    confirmation: {
+        // A first round, Try again, Regenerate and Explore again all draw, with any number of engines.
+        title: 'Draw designs?', body: 'These engines draw from the brief. The designs appear on the session’s Board.', confirmLabel: 'Draw',
+        inputFields: [{ path: 'target.ref', title: 'Design' }, { path: 'brief', title: 'Brief' }, { path: 'engines', title: 'Engines' }],
+        variant: { when: { op: 'truthy' as const, path: 'improve' }, title: 'Keep improving this design?',
+            body: 'One engine redraws the design and the other reviews it, for up to the number of rounds below. Every round stays on the session’s Board.', confirmLabel: 'Keep improving',
+            inputFields: [{ path: 'improve.ref', title: 'Design' }, { path: 'improve.revision.bodyVersion', title: 'Revision' }, { path: 'improve.rounds', title: 'Rounds, at most' },
+                { path: 'engines', title: 'Improve with' }, { path: 'judgeEngine', title: 'Review with' }, { path: 'brief', title: 'Brief' }] },
+    },
+    description: 'Before starting a panel, use the Session’s Ask the user Action to ask one decision question and wait if the audience, desired feeling, or trade-off is still open and would change the design. Start directly for a clear request, including Styles of the same approach, or for a sent Explore badge.',
     sessionTarget: { field: 'sessionId', cardinality: 'one' } as const,
 };

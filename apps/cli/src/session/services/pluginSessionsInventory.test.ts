@@ -34,6 +34,7 @@ import type { ChangeEntry } from '@happier-dev/protocol/changes';
 import * as sessionSockets from '@/api/session/sockets';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createPluginInvocationServiceBinding, createPluginInvocationServicesFactory } from '@/plugins/runtime/invocation/services/factory';
 
 const socketBoundary = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('@/api/session/sockets', async (importOriginal) => ({
@@ -144,7 +145,7 @@ function createTestPluginSessionsInventory(
   });
 }
 
-it('decodes an inline raster without a Session read and rejects malformed or mislabeled uploads', async () => {
+it('the daemon plugin invocation decodes an inline raster without a Session read and rejects malformed or mislabeled uploads', async () => {
   const readCredentials = vi.fn(async () => credentials);
   const sessions = createTestPluginSessionsInventory({
     credentials, readCredentials, currentSessionId: null, isCurrent: () => true,
@@ -152,7 +153,21 @@ it('decodes an inline raster without a Session read and rejects malformed or mis
   const sharp = (await import('sharp')).default;
   const png = await sharp({ create: { width: 80, height: 40, channels: 3, background: '#112233' } }).png().toBuffer();
   const base64 = png.toString('base64');
-  const decode = sessions.decodeImagePixels!;
+  const createServices = createPluginInvocationServicesFactory({ sessions: { bind: () => sessions } });
+  const services = createServices({
+    plugin: { id: 'test.inline-image', version: '1.0.0' },
+    contribution: { id: 'extract', qualifiedId: 'test.inline-image/actions/extract' },
+    occurrenceId: 'inline-image',
+    correlationId: 'extract-screenshot',
+    surface: 'cli',
+    signal: new AbortController().signal,
+    isOccurrenceCurrent: () => true,
+  }, createPluginInvocationServiceBinding('inline-image', 'inline-image-binding'));
+  expect(services.availability('sessions')).toEqual({ status: 'available' });
+  expect(services.sessions.current).toBeNull();
+  const decode = services.sessions.decodeImagePixels;
+  expect(decode).toBeTypeOf('function');
+  if (!decode) throw new Error('Public Sessions service dropped the inline image decoder');
   const preview = await decode({ mimeType: 'image/png', base64 });
   expect(preview).toMatchObject({ width: 64, height: 32 });
   expect([...preview.rgba.subarray(0, 4)]).toEqual([17, 34, 51, 255]);

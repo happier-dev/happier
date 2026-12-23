@@ -14,6 +14,9 @@ import { SESSION_WORK_STATUS_BUCKETS_V1, SESSION_WORK_STATUS_TONES_V1 } from '..
 import { SessionForkPointSchema } from '../../sessions/forkPoint.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
+import { ExternalActionTargetV1Schema } from '../../actions/externalActionApi.js';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { WorkflowProjectTargetV1Schema } from '../../workflows/workflowWorkspaceV1.js';
 import { ARTIFACT_FOLDER_SET_ACTION_ID_V1 } from '../../prompts/library/artifactFolderActionIdsV1.js';
 import { SESSION_APPROVAL_PROFILE_SET_ACTION_ID } from '../../actions/actionPolicyActionIds.js';
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
@@ -25,12 +28,15 @@ import { WorkspaceManifestRelativePathSchema } from '../../workspaces/manifestSc
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { AutomationEventSourceInstanceIdV1Schema } from '../../automations/automationEventJsonBoundsV1.js';
 import { HealthCheckAlertChannelV1Schema } from '../../deployments/healthCheckSourceV1.js';
+import { DeploymentEnvironmentOpenProposedServiceEditV1Schema } from '../../deployments/deploymentEnvironmentContentPatchV1.js';
 import { MachineTargetV1Schema } from '../../machines/machineAccessV1.js';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../../actions/notificationConfigurationActionIds.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionIdentityAdditionsV1Schema } from '../../sessions/identity/sessionBotV1.js';
+import { SessionStartsAsCrewV1Schema } from '../../sessions/creation/sessionSetupBodyV1.js';
 import { SessionPromptStackV1Schema } from '../../sessions/context/sessionContextV1.js';
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
+import { SessionModelSelectionSchema } from '../../providers/selection/schemas.js';
 import { AgentSessionCompactionAvailabilityV1Schema } from '../../sessions/control/sessionCompactionAvailabilityV1.js';
 import { ActionSessionAddressV1Schema } from '../../actions/sessionTargetV1.js';
 import { SessionIdSchema } from '../../sessions/idsV1.js';
@@ -108,7 +114,7 @@ import {
   SessionAwarenessWorkspaceV1Schema,
 } from '../../sessions/awareness/projectionV1.js';
 import { ScmHostingRepositoryIdentityV1Schema } from '../../scm/hostingRepositoryIdentity.js';
-import { ProjectKeyV1Schema, SessionAcceptedWorkspaceV1Schema, SessionAcceptedWorkspaceV2Schema } from '../../workspaces/workspaceRefV1.js';
+import { ProjectKeyV1Schema, SessionAcceptedWorkspaceV1Schema, SessionAcceptedWorkspaceV2Schema, WorkspaceAddressV1Schema } from '../../workspaces/workspaceRefV1.js';
 import { PluginUiNewSessionSeedOriginV1Schema } from './newSessionSeedOrigin.js';
 import { VoiceTrackedSessionAddressV1Schema } from '../../sessions/follow/voiceTrackedSessionAddressV1.js';
 import { InboxItemAttentionTypeV1Schema } from '../../sessions/follow/sessionFollowPolicyV1.js';
@@ -353,6 +359,8 @@ export const PluginUiSessionStateV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   /** Canonical Session selection, independent of catalog presentation and installed availability. */
   agentTarget: z.optional(AgentExecutionTargetV1Schema),
+  /** The Session's chosen model with its source, only when the read asks for it and the viewer owns the choice. */
+  modelSelection: z.optional(SessionModelSelectionSchema),
   compaction: z.optional(AgentSessionCompactionAvailabilityV1Schema),
   /** Private accepted checkout facts; unknown or ambiguous correspondence remains absent. */
   acceptedWorkspace: z.optional(SessionAcceptedWorkspaceV2Schema),
@@ -400,6 +408,8 @@ export const PluginUiReadSessionRequestV1Schema = lazyZodSchema(() => z.strictOb
   sessionId: z.string().check(z.trim(), z.minLength(1)),
   /** False omits latestActivity and avoids transcript-tail acquisition; omission preserves full state. */
   includeActivity: z.optional(z.boolean()),
+  /** Asked for explicitly, so readers built before this field never receive it. */
+  includeModelSelection: z.optional(z.boolean()),
 }));
 export type PluginUiReadSessionRequestV1 = z.infer<typeof PluginUiReadSessionRequestV1Schema>;
 /** `null` is a Session this Account's client cannot reach, never an error. */
@@ -536,7 +546,7 @@ export const PluginUiOpenSurfaceRequestV1Schema = lazyZodSchema(() => z.strictOb
   /** The page location history holds under `subPath` (a database's root under its Console), as `replacePageLocation`'s. */
   backLocation: zMini.optional(PluginUiSubPathV1Schema),
   instanceKey: zMini.optional(PluginUiInstanceKeyV1Schema),
-  presentation: zMini.optional(PluginUiSurfacePresentationV1Schema),
+  presentation: zMini.optional(z.union([PluginUiSurfacePresentationV1Schema, z.literal('temporary')])),
 }));
 export type PluginUiOpenSurfaceRequestV1 =
   z.infer<typeof PluginUiOpenSurfaceRequestV1Schema>;
@@ -560,6 +570,7 @@ export const PluginUiOpenDeploymentRequestV1Schema = lazyZodSchema(() => z.stric
   receiptId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   tab: z.optional(z.string().check(z.trim(), z.minLength(1))),
   section: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  proposedServiceEdit: z.optional(DeploymentEnvironmentOpenProposedServiceEditV1Schema),
 }));
 export type PluginUiOpenDeploymentRequestV1 = z.infer<typeof PluginUiOpenDeploymentRequestV1Schema>;
 
@@ -654,7 +665,12 @@ export const PluginUiExecuteActionRequestV1Schema = lazyZodSchema(() => z.strict
   // the surface-navigation launch budget does not bound an invocation.
   input: zMini.optional(PluginUiJsonValueV1Schema),
   sessionAddress: zMini.optional(ActionSessionAddressV1Schema),
-}));
+  externalActionTarget: z.optional(ExternalActionTargetV1Schema),
+}).check(z.refine(request => request.externalActionTarget === undefined
+  || (request.sessionAddress === undefined && request.externalActionTarget.kind === 'machine'), {
+  path: ['externalActionTarget'],
+  message: 'Machine placement cannot accompany a Session',
+})));
 export type PluginUiExecuteActionRequestV1 =
   z.infer<typeof PluginUiExecuteActionRequestV1Schema>;
 
@@ -870,6 +886,8 @@ const SessionAuthoringOpenSeedV1Schema = lazyZodSchema(() => z.strictObject({
     { message: 'Descriptive evidence must fit the Composer attachment value contract.' },
   ))),
   profileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  /** Qualified by the draft's Home and opened by Session admission when sent. */
+  crewId: z.optional(SessionStartsAsCrewV1Schema.shape.crewId),
   agentTarget: z.optional(AgentExecutionTargetV1Schema),
   /** Initial authoring choice; the Session default/policy owner keeps later choices and locks. */
   permissionMode: z.optional(asProtocolZod(AgentPermissionIntentV1Schema)),
@@ -901,7 +919,9 @@ const SessionAuthoringOpenSeedV1Schema = lazyZodSchema(() => z.strictObject({
   { message: 'Seeded attachments must fit the Composer attachment instance contract.' }),
   z.refine(seed => !seed.directoryIntent || seed.placement?.directory === undefined
     && (seed.directoryIntent.kind !== 'managed' || seed.checkoutIntent === undefined || seed.checkoutIntent === 'none'),
-  { message: 'A directory intent cannot compete with a placement path or request a managed checkout.' })));
+  { message: 'A directory intent cannot compete with a placement path or request a managed checkout.' }),
+  z.refine(seed => seed.crewId === undefined || seed.profileId === undefined,
+    { message: 'Select either a Crew or a Preset for this draft.' })));
 export const PluginUiNewSessionSeedV1Schema = lazyZodSchema(() => z.safeExtend(SessionAuthoringOpenSeedV1Schema, {
   postCreateAction: z.optional(PluginUiNewSessionPostCreateActionV1Schema),
   creationReview: z.optional(PluginUiNewSessionCreationReviewV1Schema),
@@ -966,6 +986,28 @@ export const PluginUiOpenNewSessionRequestV1Schema = lazyZodSchema(() => z.safeE
 }));
 export type PluginUiOpenNewSessionRequestV1 = z.infer<typeof PluginUiOpenNewSessionRequestV1Schema>;
 
+/**
+ * A `canvas` app page opens the host's own Machine picker from the Machine chip it draws (`context().page.machine`).
+ * `anchor` is the chip's rectangle in the page's own viewport, so the picker opens beside it; a phone presents it as a
+ * sheet. Presentation only: choosing a Machine goes through the host's existing execution-origin Action.
+ */
+export const PluginUiOpenPageMachinePickerRequestV1Schema = lazyZodSchema(() => z.strictObject({
+    anchor: z.optional(z.strictObject({
+        x: z.number(),
+        y: z.number(),
+        width: z.number().check(z.nonnegative()),
+        height: z.number().check(z.nonnegative()),
+    })),
+}));
+export type PluginUiOpenPageMachinePickerRequestV1 = z.infer<typeof PluginUiOpenPageMachinePickerRequestV1Schema>;
+
+/**
+ * A `canvas` app page's Back: the host takes its own back step for the page (the one its header Back takes), so the
+ * page returns to whatever opened it. Offered while `context().page.back` is true.
+ */
+export const PluginUiPageBackRequestV1Schema = lazyZodSchema(() => z.strictObject({}));
+export type PluginUiPageBackRequestV1 = z.infer<typeof PluginUiPageBackRequestV1Schema>;
+
 /** The original null request opens the composer picker. */
 export const PluginUiOpenExpressionPickerRequestV1Schema = lazyZodSchema(() => z.nullable(z.strictObject({
     mode: z.literal('react'),
@@ -978,6 +1020,26 @@ export const PluginUiExpressionPickV1Schema = lazyZodSchema(() => z.nullable(z.u
     LinkedGifExpressionRefV1Schema,
 ])));
 export type PluginUiExpressionPickV1 = z.infer<typeof PluginUiExpressionPickV1Schema>;
+
+export const PluginUiSuggestExpressionsRequestV1Schema = lazyZodSchema(() => z.strictObject({
+    text: z.string(),
+    selection: z.strictObject({ start: z.int().check(z.nonnegative()), end: z.int().check(z.nonnegative()) }),
+}));
+export type PluginUiSuggestExpressionsRequestV1 = z.infer<typeof PluginUiSuggestExpressionsRequestV1Schema>;
+
+export const PluginUiSuggestExpressionsResultV1Schema = lazyZodSchema(() => z.strictObject({
+    rows: z.array(z.strictObject({
+        key: z.string(),
+        label: z.string(),
+        choice: MessageReactionV1Schema,
+        replacement: z.strictObject({
+            start: z.int().check(z.nonnegative()),
+            end: z.int().check(z.nonnegative()),
+            text: z.string(),
+        }),
+    })),
+}));
+export type PluginUiSuggestExpressionsResultV1 = z.infer<typeof PluginUiSuggestExpressionsResultV1Schema>;
 
 export const PluginUiResolveExpressionRequestV1Schema = lazyZodSchema(() => z.strictObject({
     expression: ExpressionRefV1Schema,
@@ -1015,8 +1077,18 @@ export type PluginUiPreparedReviewWorkspaceResultV1 = z.infer<
 
 export const PluginUiSelectActionInputHostRequestV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
+    hostAction: z.strictObject({ action: z.literal('externalActionTarget'), projection: z.literal('machineTarget') }),
+  }),
+  z.strictObject({
+    hostAction: z.strictObject({ action: z.literal(WORKFLOW_RUN_START_ACTION_ID_V1), projection: z.literal('workflowPlacement') }),
+  }),
+  z.strictObject({
     hostAction: z.strictObject({ action: z.literal(ARTIFACT_FOLDER_SET_ACTION_ID_V1), projection: z.literal('artifactFolder') }),
     folderId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+  }),
+  z.strictObject({
+    hostAction: z.strictObject({ action: z.literal('externalActionTarget'), projection: z.literal('projectCheckout') }),
+    projectQuery: PluginUiSessionPlacementProjectQueryV1Schema,
   }),
   z.strictObject({
     hostAction: z.strictObject({ action: z.literal(SESSION_APPROVAL_PROFILE_SET_ACTION_ID), projection: z.literal('approvalProfile') }),
@@ -1058,6 +1130,8 @@ export const PluginUiSelectActionInputHostRequestV1Schema = lazyZodSchema(() => 
     hostAction: z.strictObject({ action: z.literal('review.start'), projection: z.literal('composition') }),
     sessionId: z.string().check(z.minLength(1)),
     serverId: z.optional(z.string().check(z.minLength(1))),
+    /** A subject already bound by the caller. The label is display-only and carries no execution authority. */
+    capturedSubjectLabel: z.optional(z.string().check(z.trim(), z.minLength(1))),
     /** An incomplete authoring seed; the completed result uses the canonical start schema. */
     draft: PluginUiSelectionDraftV1Schema,
   }),
@@ -1120,13 +1194,20 @@ const PluginUiSelectActionInputExecutionRunLaunchV1Schema = lazyZodSchema(() => 
 /** Exact no-invoke settlements, targeted submission, or cancellation. */
 export const PluginUiSelectActionInputResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
+    kind: z.literal('machineTarget'),
+    target: MachineTargetV1Schema,
+    machineDisplayName: z.nullable(z.string()),
+  }),
+  z.strictObject({
     kind: z.literal('approvalProfile'),
     profileId: z.nullable(ApprovalProfileIdV1Schema),
     label: z.string().check(z.trim(), z.minLength(1)),
   }),
   z.strictObject({ kind: z.literal('notificationDestination'), channel: HealthCheckAlertChannelV1Schema }),
+  z.strictObject({ kind: z.literal('workflowPlacement'), project: WorkflowProjectTargetV1Schema }),
   z.strictObject({ kind: z.literal('artifactFolder'), folderId: z.nullable(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('sessionPlacement'), candidate: PluginUiSessionPlacementCandidateV1Schema }),
+  z.strictObject({ kind: z.literal('projectCheckout'), checkout: WorkspaceAddressV1Schema }),
   z.strictObject({ kind: z.literal('sessionAddress'), session: ActionSessionAddressV1Schema }),
   PluginUiSelectActionInputTargetedSubmittedV1Schema,
   PluginUiSelectActionInputServerStartDraftV1Schema,

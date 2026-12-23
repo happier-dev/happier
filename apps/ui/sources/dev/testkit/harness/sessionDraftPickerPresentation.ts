@@ -6,9 +6,11 @@ import { storage } from '@/sync/domains/state/storage';
 
 /** The inspection Action resolves its Machine from the real Session record. */
 export function publishSessionDraftPickerFixture(scope: ServerAccountScope, sessionId: string) {
-    storage.setState({ sessions: { ...storage.getState().sessions, [sessionId]: createSessionFixture({
+    const session = createSessionFixture({
         id: sessionId, serverId: scope.serverId, metadata: { machineId: 'machine-1', path: '/repo', host: 'tester.local', flavor: 'claude' },
-    }) } });
+    });
+    storage.setState({ sessions: { ...storage.getState().sessions, [sessionId]: session } });
+    return session;
 }
 
 /** Mount the real draft Action presentation seam around an isolated picker owner. */

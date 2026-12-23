@@ -8,5 +8,21 @@
   "machineLima.presentation.qemu_unavailable": "QEMU nicht verfügbar",
   "machineLima.presentation.qemu_driver_unavailable": "QEMU nicht verfügbar",
   "machineLima.presentation.vz_driver_unavailable": "Virtualisierung nicht verfügbar",
-  "machineLima.presentation.agent_session_memory_too_small": "Zu wenig Arbeitsspeicher für eine Agenten-Session. Wähle mindestens {minimumGiB} GiB. Wir empfehlen {recommendedGiB} GiB."
+  "machineLima.presentation.agent_session_memory_too_small": "Zu wenig Arbeitsspeicher für eine Agenten-Session. Wähle mindestens {minimumGiB} GiB. Wir empfehlen {recommendedGiB} GiB.",
+  "plugins.machine.lima.actions.prepare-build": "Vorbereitete Lima-Basis erstellen",
+  "plugins.machine.lima.actions.prepare-inspect": "Vorbereitete Lima-Basis prüfen",
+  "plugins.machine.lima.actions.prepare-destroy": "Vorbereitete Lima-Basis löschen",
+  "plugins.machine.lima.actions.install": "Lima installieren",
+  "plugins.machine.lima.actions.check": "Lima-Verfügbarkeit prüfen",
+  "plugins.machine.lima.actions.options": "Lima-Startoptionen abrufen",
+  "plugins.machine.lima.actions.acquire": "Lima-Gast bereitstellen",
+  "plugins.machine.lima.actions.reconcile": "Bestimmten Lima-Gast wiederherstellen",
+  "plugins.machine.lima.actions.bootstrap": "Privaten Lima-Bootstrap-Transport ermitteln",
+  "plugins.machine.lima.actions.inspect": "Lima-Gast prüfen",
+  "plugins.machine.lima.actions.resize": "Größe des Lima-Gasts ändern",
+  "plugins.machine.lima.actions.power": "Betriebszustand des Lima-Gasts ändern",
+  "plugins.machine.lima.actions.destroy": "Bestimmten Lima-Gast löschen",
+  "plugins.machine.lima.actions.exec": "Private Lima-Bootstrap-E/A ausführen",
+  "plugins.machine.lima.actions.stream": "Privaten Kanal zum Lima-Gast öffnen",
+  "plugins.machine.lima.actions.put-file": "Private Lima-Bootstrap-Datei schreiben"
 }

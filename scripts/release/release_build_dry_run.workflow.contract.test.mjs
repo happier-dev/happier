@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const workflow = (name) => parse(readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
 
@@ -31,6 +32,29 @@ test('the weekly dev build cannot publish or receive signing secrets', () => {
   const source = JSON.stringify(buildOnly.steps);
   assert.match(source, /--no-push/);
   assert.doesNotMatch(source, /secrets\.|login-action/);
+});
+
+test('Docker uses the dispatched SHA or the weekly v0.3 ref without a source-resolution job', () => {
+  const { jobs } = workflow('release-build-dry-run');
+  const { docker } = jobs;
+  assert.equal(docker.needs, undefined);
+  const github = {
+    repository: 'happier-dev/happier',
+    event_name: 'workflow_dispatch',
+    ref: 'refs/heads/v0.3',
+    sha: 'a'.repeat(40),
+  };
+  const admitted = (context) => evaluate(docker.if, {}, {}, context);
+  const source = (context) => evaluate(docker.with.source_ref, {}, {}, context);
+
+  assert.equal(admitted(github), true);
+  assert.equal(source(github), github.sha);
+  assert.equal(admitted({ ...github, ref: 'refs/heads/dev' }), false);
+  assert.equal(admitted({ ...github, repository: 'fork/happier' }), false);
+
+  const scheduled = { ...github, event_name: 'schedule', ref: 'refs/heads/dev' };
+  assert.equal(admitted(scheduled), true);
+  assert.equal(source(scheduled), 'refs/heads/v0.3');
 });
 
 test('the weekly workflow builds the source-backed images without published binary inputs', {

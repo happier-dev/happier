@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -668,6 +669,48 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
         expect(authMock.loginWithCredentials).not.toHaveBeenCalled();
         expect(generatedAsyncBytes).toHaveLength(1);
         expect([...generatedAsyncBytes[0]!]).toEqual(new Array(32).fill(0));
+    });
+
+    it('discards the closed Restore entry on Forward so the next native Back can leave Welcome', async () => {
+        const browser = await installBrowserRuntimeForTests({ url: 'https://app.example.test/previous' });
+        try {
+            const { history } = browser.window;
+            history.pushState({ id: 'welcome' }, '', '/');
+            let settleTraversal: (() => void) | undefined;
+            browser.window.addEventListener('popstate', () => {
+                const settle = settleTraversal;
+                settleTraversal = undefined;
+                settle?.();
+            }, { capture: true });
+            const traverse = async (direction: 'back' | 'forward') => {
+                let traversed = false;
+                settleTraversal = () => { traversed = true; };
+                await act(async () => {
+                    history[direction]();
+                    await vi.waitFor(() => expect(traversed, `the browser did not move ${direction}`).toBe(true), { timeout: 5_000 });
+                });
+            };
+            const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
+            const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
+
+            await screen.pressByTestIdAsync('welcome-scan-existing-home');
+            await vi.waitFor(() => expect(screen.findByTestId('unauth-shell-route-restore')).toBeTruthy());
+
+            await traverse('back');
+            expect(browser.window.location.pathname).toBe('/');
+            expect(screen.findByTestId('welcome-scan-existing-home')).toBeTruthy();
+            expect(screen.findByTestId('unauth-shell-route-restore')).toBeNull();
+            const welcomeEntry = history.state;
+
+            await traverse('forward');
+            await vi.waitFor(() => expect(history.state, 'Forward returned to a discarded Restore entry').toEqual(welcomeEntry), { timeout: 5_000 });
+            expect(screen.findByTestId('unauth-shell-route-restore')).toBeNull();
+
+            await traverse('back');
+            expect(browser.window.location.pathname).toBe('/previous');
+        } finally {
+            browser.restore();
+        }
     });
 
     it('keeps returning mobile users in workflow and navigates restore and relay through the shell', async () => {

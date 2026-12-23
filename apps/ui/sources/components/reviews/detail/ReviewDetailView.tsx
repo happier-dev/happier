@@ -23,10 +23,12 @@ import {
   PageHeaderMenu,
   type PageHeaderMenuAction,
 } from '@/components/ui/layout/PageHeaderEntityParts';
+import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import {
   SegmentedTabBar,
@@ -34,7 +36,7 @@ import {
 } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemLoadStateRows, type ItemLoadState } from '@/components/ui/lists/ItemLoadStateRows';
-import { SkeletonSectionTitle, SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
+import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { Text } from '@/components/ui/text/Text';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
@@ -93,6 +95,7 @@ export type ReviewDetailTab = Readonly<{
 
 export type ReviewDetailViewProps = Readonly<{
   title: string;
+  subjectIcon?: IconName;
   /** The header's facts: what was reviewed, the round, when it started. */
   meta: readonly PageHeaderMetaFact[];
   /** The one primary for this view (Submit review when it is asked of you, else New round once settled). */
@@ -180,11 +183,11 @@ export function ReviewDetailView(
   return (
     <ItemList testID={props.testID ?? 'review-detail'} pageColumn="wide"
       onLayout={props.activeTab === 'changes' ? forwardChangesLayout : undefined}>
-      <ReviewDetailHeader title={props.title} meta={props.meta} primaryAction={props.primaryAction}
+      <ReviewDetailHeader title={props.title} subjectIcon={props.subjectIcon} meta={props.meta} primaryAction={props.primaryAction}
         menu={props.menu} selection={props.headerSelection} submitting={Boolean(props.submit)} pending={props.detailPending} />
       <PageContentColumn style={styles.column}>
         {props.glance || props.detailPending || showsQuality || props.notice ? (
-          // The glance stands on the sections' sheet edge; the notice line brings that edge itself, so both glyphs align.
+          // The glance stands on the section titles' text edge (J5 P4); the notice line brings its own edge.
           <View style={styles.lead}>
             {props.glance || props.detailPending || showsQuality ? <View style={styles.leadInset}>
               {props.detailPending ? <ReviewGlancePending /> : props.glance ? <ReviewGlanceLine glance={props.glance} /> : null}
@@ -247,6 +250,7 @@ const readNoSelection = () => noSelection;
 
 function ReviewDetailHeader(props: Readonly<{
   title: string;
+  subjectIcon: ReviewDetailViewProps['subjectIcon'];
   meta: ReviewDetailViewProps['meta'];
   primaryAction: ReviewDetailViewProps['primaryAction'];
   menu: ReviewDetailViewProps['menu'];
@@ -261,6 +265,7 @@ function ReviewDetailHeader(props: Readonly<{
   const primaryAction = selectedHeader ? selectedHeader.primaryAction : props.primaryAction;
   const menu = selectedHeader?.menu ?? props.menu;
   return <PageHeader title={props.title} meta={props.meta} reserveNarrowMetaLines={2}
+    leading={props.subjectIcon ? <PageHeaderMarkIcon name={props.subjectIcon} /> : undefined} markSpan="title"
     pagePrimaryAction={props.submitting ? undefined : primaryAction
       ?? (props.pending ? { title: t('reviewWalkthrough.detail.submitReview'), pending: true } : undefined)}
     menu={menu.length > 0 ? <PageHeaderMenu testID="review-detail:more" actions={menu} /> : undefined}
@@ -373,7 +378,7 @@ const GROUP_STATUS_ICON: Record<ReviewDetailRoundGroup['status'], IconName> = {
 };
 
 /**
- * The round: one page section (a round picker in its title once there are several), one row per group
+ * The round: one page section (untitled for a single round, a round picker in its title once there are several), one row per group
  * of reviewers naming each participant with its own mark and what it did in this round.
  */
 function ReviewDetailRoundSection(props: Readonly<{
@@ -398,9 +403,12 @@ function ReviewDetailRoundSection(props: Readonly<{
             testIDPrefix="review-detail:rounds"
             accessibilityLabel={t('reviewWalkthrough.detail.rounds')}
         />
-    ) : t('reviewWalkthrough.detail.round', { round: props.round.ordinal });
+    // A single round is already named by the header's facts ("Round 1"); its section needs a title only to pick a round.
+    ) : undefined;
     return (
-        <ItemGroup testID="review-detail:round" title={title}>
+        // Untitled, a single round stands with the verdict above it: its leading space is the page column's gap,
+        // not a section's (J5 N4, lab verdict → steps).
+        <ItemGroup testID="review-detail:round" title={title} header={title ? undefined : 'none'}>
             {props.round.groups.map(group => (
                 <Item
                     key={group.id}
@@ -467,7 +475,7 @@ function toneStyle(
 function ReviewDetailRoundPending() {
   const rowMetrics = usePageRowMetrics();
   return (
-    <ItemGroup testID="review-detail:loading:round" title={<SkeletonSectionTitle />}>
+    <ItemGroup testID="review-detail:loading:round" header="none">
       <Item title={<SkeletonTitle lineHeight={rowMetrics.title.lineHeight} />} showChevron={false} bottomElementInset="text"
         bottomElement={<View style={styles.participantPending}><SkeletonTitle lineHeight={PARTICIPANT_LINE_HEIGHT} line="meta" /></View>} />
     </ItemGroup>
@@ -524,13 +532,15 @@ export function ReviewDetailState(
 
 /** The sections' sheet edge inside the page column: page-level lines align with the sheets below them. */
 const CONTENT_INSET_PX = resolveItemGroupContentHorizontalInsetPx();
+/** The section titles' text edge, a heading's optical inset in from the sheet edge: the verdict reads on it (J5 P4). */
+const TEXT_EDGE_PX = CONTENT_INSET_PX + PAGE_LIST_METRICS.headingOpticalInsetPx;
 /** A participant line's height (its name at the body role), which a pending group reserves. */
 const PARTICIPANT_LINE_HEIGHT = Typography.variant('body').lineHeight;
 
 const styles = StyleSheet.create((theme) => ({
     column: { gap: theme.space.s16, paddingBottom: theme.space.s32 },
     lead: { gap: theme.space.s8, paddingTop: theme.space.s16 },
-    leadInset: { gap: theme.space.s8, paddingHorizontal: CONTENT_INSET_PX },
+    leadInset: { gap: theme.space.s8, paddingHorizontal: TEXT_EDGE_PX },
     quality: { gap: theme.space.s4 },
     qualityLine: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap' },
     qualityReviewer: { flexDirection: 'row', alignItems: 'baseline', gap: theme.space.s8, minWidth: 0 },

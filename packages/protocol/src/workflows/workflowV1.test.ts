@@ -1,6 +1,7 @@
 import * as z from 'zod/mini';
 import { describe, expect, it } from 'vitest';
 import Ajv from 'ajv';
+import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 
 import {
   WorkflowDefinitionSchema,
@@ -373,7 +374,7 @@ describe('workflow definition normalization', () => {
   });
   it('normalizes role-backed Agent and non-Agent leaves through the canonical owner', () => {
     const result = validateWorkflowDefinition({ version: 1,
-      roles: [{ roleId: 'builder', name: 'Builder', instructions: 'Build carefully', runsAs: { kind: 'session' } }],
+      roles: [{ roleId: 'builder', name: 'Builder', instructions: roleInstructionsFromTextV1('Build carefully'), runsAs: { kind: 'session' } }],
       defaults: { roleId: 'builder' },
       blocks: [textStep('build', 'Build'),
         { kind: 'action', id: 'notify', actionId: 'user.notify', input: { message: { kind: 'literal', value: 'Done' } } },

@@ -2,14 +2,12 @@ import * as React from 'react';
 import type { CloudDesignPreviewDestinationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { subscribeAccountDirectoryCredentialMutations } from '@/auth/storage/tokenStorage';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import type { createDesignCloudPreviewPublicLink } from '@/sync/api/accountDirectory/designCloudPreviewPublicLink';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent, resolveUniqueServerProfileByUrl, subscribeAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
 
 type ConnectedCloud = Readonly<{
     key: string;
     destination: CloudDesignPreviewDestinationV1;
-    link: ReturnType<typeof createDesignCloudPreviewPublicLink>;
 }>;
 
 export function useDesignCloudLinkDestination(scope: ServerAccountScope, eligible: boolean) {
@@ -38,7 +36,6 @@ export function useDesignCloudLinkDestination(scope: ServerAccountScope, eligibl
                 setConnected({
                     key: JSON.stringify([destination.endpoint, destination.serverIdentityId, destination.accountId]),
                     destination,
-                    link: bridge.createDesignCloudPreviewPublicLink({ scope, destination }),
                 });
             }).catch(() => {});
         };

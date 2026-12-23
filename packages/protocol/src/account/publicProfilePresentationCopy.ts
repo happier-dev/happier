@@ -107,7 +107,7 @@ export const PUBLIC_USAGE_CHART_COPY_EN = {
   coverageContextOnlyShort: "Context only",
   shippedCount: ({ count }: {
     count: string | number;
-  }) => `${count} merged pull requests linked to agent work`,
+  }) => `${count} merged pull ${Number(count) === 1 ? 'request' : 'requests'} linked to agent work`,
   noDate: "No date",
   mixed: "Mixed",
   noMergeDate: "No merge date",

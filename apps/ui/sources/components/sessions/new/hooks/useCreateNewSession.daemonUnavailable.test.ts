@@ -767,6 +767,153 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     vi.clearAllMocks();
   });
 
+  it.each([
+    { title: 'submits no-Machine Cursor Start', receivesSession: false },
+    { title: 'opens the created Home Cursor Session', receivesSession: true },
+  ])('$title', async ({ receivesSession }) => {
+    const { useCreateNewSession, scope, storageState, additionalBoundary, machineRpcSpy, modalAlertSpy } =
+      await setupTaskHarness({ httpsHome: true });
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+    const { SESSION_SPAWN_NEW_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { ExternalActionRequestEnvelopeV1Schema, projectExternalActionResponseEnvelopeV1 } =
+      await import('@happier-dev/protocol/actions/externalActionApi');
+    const { SessionSpawnNewHomeActionInputV2Schema } =
+      await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+
+    storage.getState().applyMachines([], true, { sourceServerId: scope.serverId });
+    const prompt = 'Review the Cloud workspace';
+    const providerEnvironment = { selection: { savedEnvironmentId: 'selected-environment' } };
+    const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.cursor } as const;
+    const starts: unknown[] = [];
+    const router = { push: vi.fn(), replace: vi.fn() };
+    const sessionId = 'created-home-cursor-session';
+    const onAfterCreatedSettled = vi.fn();
+    additionalBoundary.http = async (url, init) => {
+      if (url.pathname === '/v2/sessions/' + sessionId) return Response.json({
+        session: createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true }),
+      });
+      if (init?.method !== 'POST' || url.pathname !== '/v1/actions/' + SESSION_SPAWN_NEW_ACTION_ID_V1) return null;
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init.body)));
+      expect(envelope.target).toBeUndefined();
+      starts.push(SessionSpawnNewHomeActionInputV2Schema.parse(envelope.input));
+      return Response.json(projectExternalActionResponseEnvelopeV1({
+        v: 1, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: envelope.requestId,
+        execution: receivesSession ? { ok: true, result: {
+          type: 'success', disposition: 'created', sessionId,
+          executionTarget: { kind: 'home', homeId: 'target-home' },
+          organizationPlacement: { sectionId: null, tagIds: [] },
+          initialInput: { status: 'accepted', localId: 'home-cursor-first-prompt' },
+        } } : { ok: false, errorCode: 'cloud_credential_missing', error: 'cloud_credential_missing' },
+      }));
+    };
+    machineRpcSpy.mockClear();
+
+    const { useNewSessionAttachmentsController } = await import('../attachments/useNewSessionAttachmentsController');
+    const { useNewSessionComposerDocument } = await import('./screenModel/useNewSessionComposerDocument');
+    const draftId = 'home-cursor-start';
+    const promptStore = createNewSessionPromptStore(prompt);
+    const canSubmitRef = { current: true };
+    const composerAttachments = { persistedAttachments: [], composerAttachmentEntriesById: {} };
+    const homePlacement = { hostedByHome: true };
+    const hook = await renderHook(() => {
+      const [isCreating, setIsCreating] = React.useState(false);
+      const composerDocument = useNewSessionComposerDocument({
+        ...composerAttachments, draftId, draftScope: scope, promptStore,
+        scopeKey: draftId, canSubmitRef, isSubmitting: isCreating,
+      });
+      const creator = useCreateNewSession(createRetryParams(storageState.settings, {
+        router, draftId, draftScope: scope, targetServerId: scope.serverId, allowedTargetServerIds: [scope.serverId],
+        selectedMachineId: null, selectedMachine: null, selectedPath: '', directoryKind: 'managed',
+        agentType: 'cursor', permissionMode: 'yolo', promptStore, setIsCreating,
+        authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({
+          prompt, directory: '', directoryKind: 'managed', agentTarget, providerEnvironment, connectedServices: null,
+          permissionMode: 'yolo',
+          ...(receivesSession ? { transcriptStorage: 'persisted', capabilitySelection: {} } : {}),
+        }),
+      }));
+      return useNewSessionAttachmentsController({
+        ...homePlacement, isCreating, promptStore, composerDocument, selectedProfileId: null,
+        selectedMachineId: null, targetServerId: scope.serverId, textOnlyReason: 'Cloud accepts text only',
+        handleCreateSession: opts => creator.handleCreateSession({
+          ...opts,
+          onAfterCreatedSettled: outcome => {
+            opts?.onAfterCreatedSettled?.(outcome);
+            onAfterCreatedSettled(outcome);
+          },
+        }),
+      });
+    });
+    try {
+      await act(async () => {
+        hook.getCurrent().handleSend();
+        await flushHookEffects({ cycles: 8, turns: 4 });
+      });
+      await vi.waitFor(() => {
+        if (receivesSession) expect(onAfterCreatedSettled).toHaveBeenCalled();
+        else expect(modalAlertSpy).toHaveBeenCalled();
+      });
+      expect(starts, JSON.stringify(modalAlertSpy.mock.calls.at(-1)?.slice(0, 2))).toMatchObject([{
+        agentTarget, sessionPlacement: { kind: 'home' }, directory: { kind: 'managed' },
+        configuration: { providerEnvironment }, permissionMode: 'yolo', initialInput: { text: prompt },
+      }]);
+      expect(machineRpcSpy).not.toHaveBeenCalled();
+      if (receivesSession) {
+        expect(onAfterCreatedSettled).toHaveBeenCalledWith({ status: 'accepted', sessionId });
+        expect(router.replace).toHaveBeenCalledWith(`/session/${sessionId}?serverId=${scope.serverId}`, expect.anything());
+      } else {
+        expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain('cloud_credential_missing');
+        expect(router.replace).not.toHaveBeenCalled();
+      }
+    } finally { await hook.unmount(); }
+  });
+
+  it.each([
+    { title: 'stops a Home Cloud Session in the App', action: 'stop' },
+    { title: 'reopens a Home Cloud Session in the App', action: 'open' },
+    { title: 'messages a Home Cloud Session in the App', action: 'message' },
+  ] as const)('$title', async ({ action }) => {
+    const { scope, additionalBoundary, machineRpcSpy } = await setupTaskHarness({ httpsHome: true });
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } =
+      await import('@happier-dev/protocol/actions/actionIds');
+    const { ExternalActionRequestEnvelopeV1Schema, projectExternalActionResponseEnvelopeV1 } =
+      await import('@happier-dev/protocol/actions/externalActionApi');
+    const sessionId = 'retained-home-cursor-session';
+    const actionId = action === 'stop' ? SESSION_STOP_ACTION_ID_V1
+      : action === 'open' ? SESSION_OPEN_ACTION_ID_V1 : SESSION_MESSAGE_SEND_ACTION_ID_V1;
+    const input = action === 'stop' ? { sessionId }
+      : action === 'open' ? { sessionId, intent: 'resume' } : { sessionId, message: 'Keep going' };
+    const receipt = action === 'stop' ? { sessionId, stopped: true }
+      : action === 'open' ? { sessionId, status: 'opened' } : { status: 'accepted', localId: 'home-cursor-follow-up' };
+    const envelopes: unknown[] = [];
+    storage.getState().applyMachines([], true, { sourceServerId: scope.serverId });
+    const session = {
+      ...createPlainSessionCurrentProjectionRecordFixture({
+        id: sessionId, active: action !== 'open', metadata: { path: '', host: '' },
+      }),
+      runtimePlacement: { kind: 'home' } as const,
+    };
+    additionalBoundary.http = async (url, init) => {
+      if (url.pathname === '/v2/sessions/' + sessionId) return Response.json({ session });
+      if (init?.method !== 'POST' || url.pathname !== '/v1/actions/' + actionId) return null;
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init.body)));
+      envelopes.push(envelope);
+      return Response.json(projectExternalActionResponseEnvelopeV1({
+        v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result: receipt },
+      }));
+    };
+    machineRpcSpy.mockClear();
+
+    const result = await createDefaultActionExecutor().execute(actionId, input, {
+      surface: 'ui', authority: 'present_user', serverId: scope.serverId,
+    });
+    expect(envelopes, JSON.stringify(result)).toMatchObject([{ input }]);
+    expect(result).toMatchObject({ ok: true, result: receipt });
+    expect(machineRpcSpy).not.toHaveBeenCalled();
+  });
+
   it.each(['fresh', 'reopened-preset', 'prewarmed-without-child', 'delayed-retry'] as const)('reuses the managed child Session receipt without duplicate persisted Sessions (%s)', async mode => {
     const delayedRetry = mode === 'delayed-retry';
     const context = await setupCurrentAccountSessionActionHarness();
@@ -990,6 +1137,8 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const hook = await renderHook(() => context.useCreateNewSession(params));
     await act(async () => { await hook.getCurrent().handleCreateSession(); });
     expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(launchMessage);
+    expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).not.toContain('workspace_preparation_failed');
+    expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).not.toContain('spawn_failed');
     const buttons = context.modalAlertSpy.mock.calls.at(-1)?.[2] as
       ReadonlyArray<{ text: string; onPress?: () => void }> | undefined;
     const technical = buttons?.find(button => button.text === 'approvals.technicalDetails');
@@ -1017,16 +1166,20 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
   });
 
   it.each([
-    ['string', 'Draft commit refused', 'action_failed'],
-    ['typed object', { ok: false, error: 'Draft revision is unavailable', message: 'Draft revision is unavailable', errorCode: 'draft_revision_unavailable' }, 'draft_revision_unavailable'],
-  ])('preserves a %s rejection from submitted authoring', async (_kind, cause, code) => {
+    ['string', 'Draft commit refused', 'action_failed', 'newSession.failedToStart'],
+    ['typed object', { ok: false, error: 'Draft revision is unavailable', message: 'Draft revision is unavailable', errorCode: 'draft_revision_unavailable' }, 'draft_revision_unavailable', 'Draft revision is unavailable'],
+  ])('preserves a %s rejection from submitted authoring', async (_kind, cause, code, reason) => {
     const { useCreateNewSession, modalAlertSpy, storageState } = await setupHarness();
     const params = createRetryParams(storageState.settings, {
       flushAuthoringDraft: () => { throw cause; },
     });
     const hook = await renderHook(() => useCreateNewSession(params));
     await act(async () => { await hook.getCurrent().handleCreateSession(); });
-    expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(typeof cause === 'string' ? cause : cause.message);
+    // The typed refusal's own sentence leads; its code stays behind Technical details.
+    const [, body, buttons] = modalAlertSpy.mock.calls.at(-1)!;
+    expect(body).toBe(reason);
+    const technical = (buttons as Array<{ text?: string; onPress?: () => void }>).find((button) => button.text === 'approvals.technicalDetails');
+    technical!.onPress!();
     expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(code);
     await hook.unmount();
   });
@@ -2789,6 +2942,51 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     }
   });
 
+  it.each([{ brokenReads: 1 }, { brokenReads: 2 }])('never calls an accepted start failed when $brokenReads outcome read(s) break off', async ({ brokenReads }) => {
+    const context = await setupTaskHarness();
+    const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
+    const { resolveSessionSpawnNewResultFailureMessage } = await import('@/sync/ops/actions/sessionSpawnFailurePresentation');
+    const userAttemptId = `broken-outcome-read-${brokenReads}`;
+    const result = { ...spawnSuccess('broken-read-session'), executionTarget: { serverId: context.scope.serverId, machineId: 'm1' } };
+    const operation = { version: 1 as const, operationId: `broken-read-operation-${brokenReads}`, revision: 1,
+      actionId: 'session.spawn_new' as const, state: 'running' as const, scope: { accountId: context.scope.accountId, machineId: 'm1' },
+      requestId: userAttemptId, title: 'Create session', createdAt: 1, startedAt: 2, cancellation: 'supported' as const };
+    let outcomeReads = 0;
+    context.additionalBoundary.rpc = async (method) => {
+      if (method === ACTION_OPERATION_RPC_METHODS_V2.list) return { items: [operation], nextCursor: null };
+      if (method !== ACTION_OPERATION_RPC_METHODS_V2.get) return undefined;
+      outcomeReads += 1;
+      if (outcomeReads <= brokenReads) throw new TypeError('Failed to fetch');
+      return { kind: 'found', operation: { ...operation, state: 'succeeded', revision: 2, settledAt: 3, result: projectSessionSpawnNewActionResultV1(result) } };
+    };
+    context.storageState.applySessions([createSessionFixture({ id: result.sessionId, serverId: context.scope.serverId, encryptionMode: 'plain' })]);
+    // The Machine's receipt names its operation, so the start Action makes the first read itself.
+    context.sessionSpawnNewActionBoundarySpy.mockResolvedValueOnce({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
+      operation: { ...result.executionTarget, operationId: operation.operationId } });
+    const router = { push: vi.fn(), replace: vi.fn() };
+    const hook = await renderHook(() => context.useCreateNewSession(createRetryParams(context.storageState.settings, {
+      draftScope: context.scope, targetAccountScope: context.scope, targetServerId: context.scope.serverId,
+      allowedTargetServerIds: [context.scope.serverId], draftId: `broken-read-draft-${brokenReads}`, launchUserAttemptId: userAttemptId,
+      promptStore: createNewSessionPromptStore('One requester prompt'), router,
+    })));
+    try {
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      expect(outcomeReads).toBe(2);
+      expect(context.sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(1);
+      if (brokenReads === 1) {
+        expect(router.replace).toHaveBeenCalledWith(expect.stringContaining('/session/broken-read-session'), expect.anything());
+        expect(context.modalAlertSpy).not.toHaveBeenCalled();
+      } else {
+        expect(router.replace).not.toHaveBeenCalled();
+        const [, message] = context.modalAlertSpy.mock.calls[0] ?? [];
+        expect(message).toBe(resolveSessionSpawnNewResultFailureMessage({ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }, userAttemptId));
+        expect(message).not.toContain('newSession.failedToStart');
+      }
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   it.each(['succeeded', 'retired'] as const)('retains requester acceptance without custodian-only operation pushes through %s and ignores a mis-wired neighbor', async terminalState => {
     const context = await setupTaskHarness();
     const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
@@ -3045,24 +3243,108 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
   });
 
   it.each([
+    // A browser fetch that never reached its Home rejects with this exact TypeError.
+    { name: 'a launch that fails to reach its Home', rejection: () => new TypeError('Failed to fetch'),
+      body: 'newSession.failedToStart', code: 'action_failed' },
+    // An adapter carries the Action failure, with the terminal creation test's typed result in its details.
+    { name: 'a thrown typed start refusal', rejection: () => Object.assign(new Error('spawn adapter rejected'), {
+      ok: false, errorCode: 'spawn_failed', error: 'spawn adapter rejected', details: {
+        type: 'error', code: 'spawn_failed', retryable: false,
+        launchError: { kind: 'launch_error', code: 'workspace_preparation_failed', message: 'The workspace could not be prepared',
+          failureCause: { phase: 'client_start', failureReason: 'unknown' } },
+      } satisfies SessionSpawnNewResultV1 }),
+      body: 'The workspace could not be prepared', code: 'spawn_failed' },
+  ])('presents $name in one sentence, with codes behind Technical details', async (launch) => {
+    const { useCreateNewSession, modalAlertSpy, sessionSpawnNewActionBoundarySpy } = await setupHarness();
+    sessionSpawnNewActionBoundarySpy.mockRejectedValueOnce(launch.rejection());
+    const machineEnvPresence: UseMachineEnvPresenceResult = {
+      isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {},
+    };
+    const hook = await renderHook(() =>
+      useCreateNewSession({
+        launchIntentSignature: 'test-launch-intent',
+        router: { push: vi.fn(), replace: vi.fn() },
+        selectedMachineId: 'm1',
+        selectedPath: '/tmp',
+        selectedMachine: { id: 'm1', active: true, activeAt: Date.now(), metadata: { host: 'devbox' } },
+        setIsCreating: vi.fn(),
+        setIsResumeSupportChecking: vi.fn(),
+        useProfiles: false,
+        selectedProfileId: null,
+        profileMap: new Map(),
+        recentMachinePaths: [],
+        agentType: 'codex' as any,
+        permissionMode: 'default' as PermissionMode,
+        modelMode: 'default' as ModelMode,
+        promptStore: createNewSessionPromptStore('Start here'),
+        resumeSessionId: '',
+        agentNewSessionOptions: null,
+        machineEnvPresence,
+        secrets: [],
+        secretBindingsByProfileId: {},
+        selectedSecretIdByProfileIdByEnvVarName: {},
+        resolveSavedSecretReference,
+        sessionOnlySecretValueByProfileIdByEnvVarName: {},
+        selectedMachineCapabilities: {},
+        targetServerId: undefined,
+        allowedTargetServerIds: undefined,
+      }),
+    );
+
+    await act(async () => {
+      await hook.getCurrent().handleCreateSession();
+    });
+    await flushHookEffects({ runOnlyPendingTimers: true });
+
+    const failureAlerts = modalAlertSpy.mock.calls.filter((call) => call[0] === 'common.error');
+    expect(failureAlerts).toHaveLength(1);
+    const [, body, buttons] = failureAlerts[0]!;
+    // One human sentence: no exception text, error code or technical field inlined.
+    expect(String(body)).toContain(launch.body);
+    for (const raw of ['Failed to fetch', 'spawn adapter rejected', 'spawn_failed', 'workspace_preparation_failed', 'action_failed']) {
+      expect(String(body)).not.toContain(raw);
+    }
+    const technical = (buttons as Array<{ text?: string; onPress?: () => void }>).find((button) => button.text === 'approvals.technicalDetails');
+    expect(technical).toBeDefined();
+    modalAlertSpy.mockClear();
+    technical!.onPress!();
+    expect(modalAlertSpy).toHaveBeenCalledWith('approvals.technicalDetails', expect.stringContaining(launch.code), undefined);
+    expect(String(modalAlertSpy.mock.calls[0]?.[1])).not.toContain('Failed to fetch');
+
+    await hook.unmount();
+  });
+
+  it.each([
     {
-      initialInput: { status: 'outcomeUnknown' as const, localId: 'input-session-created', code: 'transport_unavailable' },
+      initialInput: { status: 'rejected', code: 'session_input_target_unavailable' } as const,
+      expectedTitle: 'newSession.initialInputRejectedTitle',
+      expectedLabel: 'session.pendingMessages.admissionRejected.targetUnavailable',
+    },
+    {
+      initialInput: {
+        status: 'outcomeUnknown' as const,
+        localId: 'input-session-created',
+        code: 'session_input_rejoin_unavailable',
+      },
       // The Session exists and the draft is kept: the title says what to do, never a bare "Error".
       expectedTitle: 'newSession.initialInputNotConfirmedTitle',
       expectedLabel: 'newSession.initialInputNotConfirmed',
     },
     {
+      // Home already holds a message under this id, so nobody may claim it wasn't sent.
       initialInput: { status: 'rejected' as const, code: 'session_input_idempotency_conflict' as const },
-      expectedTitle: 'newSession.initialInputRejectedTitle',
-      expectedLabel: 'session.pendingMessages.admissionRejected.idempotencyConflict',
+      expectedTitle: 'newSession.initialInputNotConfirmedTitle',
+      expectedLabel: 'newSession.initialInputNotConfirmed',
     },
     {
       initialInput: { status: 'rejected', code: 'session_input_storage_unavailable' } as const,
       expectedTitle: 'newSession.initialInputRejectedTitle',
       expectedLabel: 'session.pendingMessages.admissionRejected.storageUnavailable',
     },
-  ])('preserves and explains a $initialInput.status ($initialInput.code) first prompt without sending it twice', async ({ initialInput, expectedTitle, expectedLabel }) => {
+  ])('opens a Session with a failed-send row and a kept draft for $initialInput.status ($initialInput.code)', async ({ initialInput, expectedTitle, expectedLabel }) => {
     const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, storageState, modalAlertSpy, scope } = await setupTaskHarness();
+    const { getPendingMessageVisualState } = await import('@/components/sessions/pending/pendingMessageVisualState');
+    const { storage } = await import('@/sync/domains/state/storageStore');
     const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
     await prepareSessionDraftPersistenceStorage();
     const { getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
@@ -3075,11 +3357,14 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       initialInput,
     });
     let firstPromptAtNavigation: string | undefined;
+    let rowsAtNavigation: typeof storageState.sessionPending[string]['messages'] = [];
     let warnedBeforeNavigation = false;
+    const code = initialInput.code;
     const router = { push: vi.fn(), replace: vi.fn(() => {
       firstPromptAtNavigation = readDraftComposerText(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'session-created' }));
+      rowsAtNavigation = storage.getState().sessionPending['session-created']?.messages ?? [];
       warnedBeforeNavigation = modalAlertSpy.mock.calls.some((call) => typeof call[1] === 'string'
-        && call[1].includes(expectedLabel) && call[1].includes(initialInput.code));
+        && call[1].includes(expectedLabel) && call[1].includes(code));
     }) };
     const hook = await renderHook(() => useCreateNewSession(createRetryParams(storageState.settings, {
       promptStore: createNewSessionPromptStore('Keep this first prompt'), router,
@@ -3093,11 +3378,54 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const { sync } = await import('@/sync/sync');
     expect(sync.sendMessage).not.toHaveBeenCalled();
     expect(router.replace).toHaveBeenCalledTimes(1);
+    expect(rowsAtNavigation).toEqual([
+      expect.objectContaining({ text: 'Keep this first prompt', accountActor: expect.objectContaining({ serverId: scope.serverId, accountId: scope.accountId }), localId: 'localId' in initialInput ? initialInput.localId : expect.any(String) }),
+    ]);
+    expect(getPendingMessageVisualState(rowsAtNavigation[0]!)).toMatchObject({
+      kind: 'send_failed',
+      deliveryBlockedPresentation: {
+        labelKey: expectedTitle,
+        isUnknown: expectedTitle === 'newSession.initialInputNotConfirmedTitle',
+        message: expectedTitle === 'newSession.initialInputNotConfirmedTitle'
+          ? 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain'
+          : expectedLabel,
+      },
+    });
     // Launch dialogs pass their optional buttons through; `undefined` keeps the default OK.
-    expect(modalAlertSpy).toHaveBeenCalledWith(expectedTitle, expect.stringContaining(initialInput.code), undefined);
+    expect(modalAlertSpy).toHaveBeenCalledWith(expectedTitle, expect.stringContaining(code), undefined);
     expect(modalAlertSpy).toHaveBeenCalledWith(expectedTitle, expect.stringContaining(expectedLabel), undefined);
     expect(warnedBeforeNavigation).toBe(true);
     expect(firstPromptAtNavigation).toBe('Keep this first prompt');
+    await hook.unmount();
+  });
+
+  it('opens a Session without notice or kept draft when Home already stores its unconfirmed first message', async () => {
+    const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, storageState, modalAlertSpy, scope, additionalBoundary } = await setupTaskHarness();
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const sessionId = 'session-already-delivered';
+    const localId = 'input-already-delivered';
+    const prompt = 'Already delivered prompt';
+    const session = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId });
+    additionalBoundary.http = async url => url.pathname === `/v2/sessions/${sessionId}/messages/by-local-id/${localId}`
+      ? Response.json({ message: { id: 'delivered', seq: 1, localId, createdAt: 1,
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: prompt } } } } })
+      : url.pathname === `/v2/sessions/${sessionId}` ? Response.json({ session }) : null;
+    harness.storageState.applySessions([createSessionFixture({ id: sessionId, serverId: scope.serverId, encryptionMode: 'plain' })]);
+    sessionSpawnNewActionBoundarySpy.mockResolvedValueOnce({
+      ...spawnSuccess(sessionId), executionTarget: { serverId: scope.serverId, machineId: 'm1' },
+      initialInput: { status: 'outcomeUnknown', localId, code: 'machine_socket_ack_timeout' },
+    });
+    const router = { push: vi.fn(), replace: vi.fn() };
+    const hook = await renderHook(() => useCreateNewSession(createRetryParams(storageState.settings, {
+      promptStore: createNewSessionPromptStore(prompt), router,
+      draftScope: scope, targetServerId: scope.serverId, allowedTargetServerIds: [scope.serverId], targetAccountScope: scope,
+    })));
+    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    expect(router.replace).toHaveBeenCalledTimes(1);
+    expect(modalAlertSpy).not.toHaveBeenCalled();
+    expect(readDraftComposerText(getSessionDraftSnapshot(scope, { kind: 'session', sessionId }))).toBeFalsy();
+    expect((storage.getState().sessionPending[sessionId]?.messages ?? []).filter(row => row.sendState === 'failed')).toEqual([]);
     await hook.unmount();
   });
 

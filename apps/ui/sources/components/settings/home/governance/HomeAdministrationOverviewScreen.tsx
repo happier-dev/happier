@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import type {
     HomeAccountRowV1,
     HomeGovernanceProjectionV1,
@@ -99,6 +100,19 @@ export function resolveHomeOverviewAttention(input: Readonly<{
 }>): AttentionItem[] {
     const { serverId, settings, mail, reach } = input;
     const items: AttentionItem[] = [];
+    // The owner-only warning about the running server leads: until it is rotated, sign-ins and sealed
+    // data are unprotected. Runtime carries what to do and how far rotating keys reaches.
+    if (settings?.configurationWarning === 'server_sample_master_secret') {
+        items.push({
+            id: 'sampleSecret',
+            icon: 'key',
+            tone: 'warning',
+            title: t('homeGovernance.runtime.sampleSecretTitle'),
+            body: t('homeGovernance.runtime.sampleSecretBody'),
+            actionLabel: t('homeGovernance.overviewPage.review'),
+            path: homeAdministrationRuntimePath(serverId),
+        });
+    }
     const ignored = settings?.entries.filter((entry) => entry.applied?.ignoredReason) ?? [];
     const firstIgnored = ignored[0];
     if (firstIgnored?.applied?.ignoredReason) {
@@ -135,7 +149,8 @@ export function resolveHomeOverviewAttention(input: Readonly<{
     }
     // A sign-in platform half set up is trouble: the row it leads to opens with the missing field.
     for (const platform of settings ? selectHomeSignInPlatforms(settings) : []) {
-        if (platform.state.kind !== 'partly_set') continue;
+        // Certificate's own trouble is on its card's state line, not a credential the Home lacks.
+        if (platform.id === 'certificate' || platform.state.kind !== 'partly_set') continue;
         items.push({
             id: `platform:${platform.id}`,
             icon: homeSignInPlatformMark(platform.id),
@@ -513,6 +528,17 @@ const HomeOverviewNameRow = React.memo(function HomeOverviewNameRow(props: Reado
     }, []);
     const { writing, write } = useHomeSettingsWrite({ context, home: reads, onFieldError, onFailure: setError });
     const current = typeof entry?.value === 'string' && entry.value.trim() ? entry.value : context.homeName;
+    const navigation = useNavigation();
+    const discard = React.useCallback(() => {
+        setDraft(null);
+        setError(null);
+    }, []);
+    useUnsavedDraftNavigationGuard({
+        navigation,
+        isDirty: entry !== undefined && draft !== null && draft.trim() !== current,
+        onDiscard: discard,
+        tag: 'HomeOverviewNameRow.beforeRemove',
+    });
     const rename = React.useCallback(async () => {
         const trimmed = draft?.trim();
         if (!trimmed || trimmed === current || writing) return;
@@ -548,7 +574,7 @@ const HomeOverviewNameRow = React.memo(function HomeOverviewNameRow(props: Reado
                             error={error}
                             style={SCHEMA_FIELD_INPUT_STYLE}
                         />
-                        <RoundButton testID="home-overview-name.cancel" size="small" display="inverted" title={t('common.cancel')} disabled={writing} onPress={() => { setDraft(null); setError(null); }} />
+                        <RoundButton testID="home-overview-name.cancel" size="small" display="inverted" title={t('common.cancel')} disabled={writing} onPress={discard} />
                         <RoundButton testID="home-overview-name.save" size="small" title={t('common.save')} loading={writing} disabled={!context.mutationsAvailable || !draft.trim() || draft.trim() === current} onPress={() => void rename()} />
                     </SectionButtonRow>
                 ) : canRename ? (

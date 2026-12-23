@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
+import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
@@ -16,8 +17,9 @@ import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListR
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
+import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { useLeavingSessionsValue, type LeavingSessionsEntry } from '@/sync/domains/session/retention/leavingSessionsResource';
+import { readLeavingSessionPolicy, useLeavingSessionsValue, type LeavingSessionsEntry } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { useLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useMachineListForServerSelection } from '@/sync/store/hooks';
@@ -85,7 +87,8 @@ function FootArrival(props: Readonly<{ children: React.ReactNode; style: React.C
 }
 
 const MachineLeavingFoot = React.lazy(() => import('./MachineLeavingFoot'));
-const selectAccountRetentionDays = (entry: LeavingSessionsEntry) => entry.data?.rule.retentionDays;
+const selectLeavingRetentionDays = (entry: LeavingSessionsEntry) => entry.data?.rule.retentionDays;
+const selectAccountRetentionDays = (entry: AccountPlanEntry) => entry.data?.limits.sessionRetentionDays;
 
 function selectKeptDeparturePublications(machines: readonly Machine[]): string {
     return JSON.stringify(machines.flatMap(machine => {
@@ -121,16 +124,22 @@ export const LeavingFoot = React.memo(function LeavingFoot() {
     const serverId = activeServer.serverId;
     const dismissal = useLeavingFootDismissal(serverId);
     const features = useServerFeaturesRuntimeSnapshot();
-    const policy = features.status === 'ready' ? features.features.capabilities.server.retention : undefined;
-    const accountRetentionDays = useLeavingSessionsValue(selectAccountRetentionDays);
-    const policyStartsAt = policy?.enabled && policy.sessions.mode === 'remove_cloud_copy'
+    const policy = readLeavingSessionPolicy(features);
+    const leavingRetentionDays = useLeavingSessionsValue(selectLeavingRetentionDays);
+    const plans = features.status === 'ready' ? readServerEnabledBit(features.features, 'plans') : null;
+    const policyStartsAt = policy?.sessions.mode === 'remove_cloud_copy'
         && dismissal?.policyStartsAt !== policy.startsAt ? policy.startsAt : undefined;
     const readPolicyDeadline = React.useCallback((now: number) =>
         policyStartsAt !== undefined && policyStartsAt > now ? policyStartsAt : null, [policyStartsAt]);
     const nowMs = useSessionListRuntimeDeadlineNowMs(readPolicyDeadline, policyStartsAt !== undefined);
+    const showPolicy = policyStartsAt !== undefined && nowMs < policyStartsAt;
+    const accountRetentionDays = useAccountPlan(selectAccountRetentionDays, {
+        enabled: plans === true && showPolicy && leavingRetentionDays === undefined && view === null,
+    });
 
     const showLeaving = view !== null
-        && !(dismissal?.leavingThrough !== undefined && dismissal.leavingThrough >= view.newestLeavesAt);
+        && !(view.batchId ? dismissal?.batchId === view.batchId
+            : dismissal?.leavingThrough !== undefined && dismissal.leavingThrough >= view.newestLeavesAt);
     const dismissLabel = t('keepOrLetGo.dismiss');
 
     if (showLeaving) {
@@ -157,25 +166,26 @@ export const LeavingFoot = React.memo(function LeavingFoot() {
                     iconName="x"
                     size={24}
                     accessibilityLabel={dismissLabel}
-                    onPress={() => dismissLeavingNotice(serverId, { through: newestLeavesAt })}
+                    onPress={() => dismissLeavingNotice(serverId, { through: newestLeavesAt, batchId: view.batchId })}
                     testID="leaving-foot-dismiss"
                 />
             </FootArrival>
         );
     }
 
-    if (policyStartsAt !== undefined && nowMs < policyStartsAt && policy?.sessions.mode === 'remove_cloud_copy') {
+    if (showPolicy && policy?.sessions.mode === 'remove_cloud_copy') {
         const isCloud = isHappierCloudServerUrl(activeServer.serverUrl);
         const serverName = isCloud ? 'Happier Cloud' : getServerProfileById(serverId)?.name || activeServer.serverUrl;
+        const date = formatLeavingDate(policyStartsAt, nowMs);
+        const days = leavingRetentionDays ?? (plans === true ? accountRetentionDays : undefined)
+            ?? (plans === false ? policy.sessions.inactivityDays : undefined);
         return (
             <FootArrival key={`policy:${policyStartsAt}`} testID="leaving-foot-policy" style={styles.well}>
                 <View style={styles.text}>
                     <Text style={styles.detail}>
-                        {t('keepOrLetGo.policyFoot', {
-                            date: formatLeavingDate(policyStartsAt, nowMs),
-                            days: accountRetentionDays ?? policy.sessions.inactivityDays,
-                            serverName,
-                        })}
+                        {days === undefined
+                            ? t('keepOrLetGo.policyFootUnknownPeriod', { date, serverName })
+                            : t('keepOrLetGo.policyFoot', { date, days, serverName })}
                     </Text>
                 </View>
                 {isCloud ? <RoundButton size="small" display="inverted" title={t('keepOrLetGo.learnMore')}

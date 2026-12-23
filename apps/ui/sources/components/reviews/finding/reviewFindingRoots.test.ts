@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 
 import { buildReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 
-import { projectReviewFindingRoots } from './reviewFindingRoots';
+import { buildReviewFindingTaskDraft, projectReviewFindingRoots } from './reviewFindingRoots';
 
 it('sorts durable finding roots by severity and keeps report order within a severity', () => {
     const reviewId = 'review-with-findings';
@@ -20,4 +20,19 @@ it('sorts durable finding roots by severity and keeps report order within a seve
     const { rows } = projectReviewFindingRoots(reviewId, [low, firstHigh, secondHigh]);
 
     expect(rows.map(row => row.rowId)).toEqual([firstHigh.id, secondHigh.id, low.id]);
+});
+it('seeds an editable Task title from the selected finding and keeps canonical Review references', () => {
+    const rows = [
+        { rowId: 'finding-a', finding: { title: 'Handle an empty order' },
+            taskOrigin: { reviewId: 'review', findingIds: ['root-a', 'root-a-merged'] } },
+        { rowId: 'finding-b', finding: { title: 'An unrelated finding' },
+            taskOrigin: { reviewId: 'review', findingIds: ['root-b'] } },
+    ];
+    expect(buildReviewFindingTaskDraft(rows, ['finding-a'])).toEqual({
+        title: 'Handle an empty order',
+        originReview: { reviewId: 'review', findingIds: ['root-a', 'root-a-merged'] },
+    });
+    expect(buildReviewFindingTaskDraft(rows, ['finding-a', 'finding-b'])).toEqual({
+        originReview: { reviewId: 'review', findingIds: ['root-a', 'root-a-merged', 'root-b'] },
+    });
 });

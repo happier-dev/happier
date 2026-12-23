@@ -171,7 +171,7 @@ describe('encryption telemetry', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(4));
 
         const wrapped = await encryption.encryptEncryptionKey(new Uint8Array(32).fill(5), { suite: 'legacy', purpose: 'session' });
-        const opened = await encryption.decryptEncryptionKey(Buffer.from(wrapped).toString('base64'));
+        const opened = await encryption.decryptEncryptionKey(Buffer.from(wrapped).toString('base64'), { dataKeyPurpose: undefined });
 
         expect(opened).toEqual(new Uint8Array(32).fill(5));
         expect(findEvent('sync.encryption.account.encryptDataKey')).toMatchObject({
@@ -225,7 +225,7 @@ describe('encryption telemetry', () => {
             },
         });
 
-        await expect(encryption.decryptEncryptionKey('not-reference-decodable')).resolves.toEqual(nativeDataKey);
+        await expect(encryption.decryptEncryptionKey('not-reference-decodable', { dataKeyPurpose: undefined })).resolves.toEqual(nativeDataKey);
         expect(findEvent('sync.crypto.worker.bridgeSerialize')).toMatchObject({
             fields: expect.objectContaining({
                 operation: 1,
@@ -260,7 +260,7 @@ describe('encryption telemetry', () => {
             },
         });
 
-        const decrypted = await encryption.decryptEncryptionKeys(encryptedValues);
+        const decrypted = await encryption.decryptEncryptionKeys(encryptedValues, { dataKeyPurpose: undefined });
 
         expect(Array.from(decrypted)).toEqual([null]);
         expect(encryptedValues.mapCalls).toBe(1);
@@ -283,7 +283,7 @@ describe('encryption telemetry', () => {
             },
         });
 
-        const decrypted = await encryption.decryptEncryptionKeys(encryptedValues);
+        const decrypted = await encryption.decryptEncryptionKeys(encryptedValues, { dataKeyPurpose: undefined });
 
         expect(Array.from(decrypted)).toEqual([null]);
         expect(encryptedValues.mapCalls).toBe(1);
@@ -328,7 +328,7 @@ describe('encryption telemetry', () => {
             },
         });
 
-        await expect(encryption.decryptEncryptionKey(Buffer.from(wrapped).toString('base64'))).resolves.toEqual(dataKey);
+        await expect(encryption.decryptEncryptionKey(Buffer.from(wrapped).toString('base64'), { dataKeyPurpose: undefined })).resolves.toEqual(dataKey);
         expect(findEvent('sync.crypto.worker.bridgeSerialize')).toMatchObject({
             fields: expect.objectContaining({
                 operation: 1,
@@ -374,8 +374,8 @@ describe('encryption telemetry', () => {
         });
 
         // A stale scope opened nothing: the whole batch is cancelled, never three refusals.
-        await expect(encryption.decryptEncryptionKeys(inputs)).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
-        await expect(encryption.decryptEncryptionKeys(inputs)).resolves.toEqual([dataKeys[0], null, dataKeys[1]]);
+        await expect(encryption.decryptEncryptionKeys(inputs, { dataKeyPurpose: undefined })).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
+        await expect(encryption.decryptEncryptionKeys(inputs, { dataKeyPurpose: undefined })).resolves.toEqual([dataKeys[0], null, dataKeys[1]]);
     });
 
     it('falls back when native data-key decrypt returns non-ok status', async () => {
@@ -419,7 +419,7 @@ describe('encryption telemetry', () => {
             },
         });
 
-        await expect(encryption.decryptEncryptionKeys([envelope])).resolves.toEqual([dataKey]);
+        await expect(encryption.decryptEncryptionKeys([envelope], { dataKeyPurpose: undefined })).resolves.toEqual([dataKey]);
     });
 
     it('falls back when native data-key decrypt returns a short result', async () => {
@@ -465,7 +465,7 @@ describe('encryption telemetry', () => {
             },
         });
 
-        await expect(encryption.decryptEncryptionKeys(envelopes)).resolves.toEqual(dataKeys);
+        await expect(encryption.decryptEncryptionKeys(envelopes, { dataKeyPurpose: undefined })).resolves.toEqual(dataKeys);
     });
 
     it('warms the configured native worker and records its capability', async () => {
@@ -573,7 +573,7 @@ describe('encryption telemetry', () => {
         }).warmNativeCryptoWorkerForDiagnostics;
 
         await warmup!.call(encryption);
-        await expect(encryption.decryptEncryptionKey('not-reference-decodable')).resolves.toEqual(nativeDataKey);
+        await expect(encryption.decryptEncryptionKey('not-reference-decodable', { dataKeyPurpose: undefined })).resolves.toEqual(nativeDataKey);
 
         expect(probeCount).toBe(1);
     });

@@ -84,12 +84,17 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
   if (!selection) {
     throw new PluginError({ code: 'connected_account_required', message: 'Select a Factory Cloud Connected Account.' });
   }
-  const key = await context.services.connectedAccounts.materialize(FACTORY_CLOUD_PURPOSE,
-    { kind: 'httpHeaders', origin: FACTORY_CLOUD_ORIGIN, headerNames: ['authorization'] },
-    { expectedAccount: selection.account, signal: context.signal });
-  const authorization = key.kind === 'httpHeaders' ? key.headers.authorization : undefined;
-  if (!authorization) throw new PluginError({ code: 'connected_account_materialization_missing', message: 'The selected Factory Cloud key is unavailable.' });
-  const headers = { authorization, Accept: 'application/json' };
+  const account = selection.account;
+  async function acquireAuthorization(signal: AbortSignal) {
+    const key = await context.services.connectedAccounts.materialize(FACTORY_CLOUD_PURPOSE,
+      { kind: 'httpHeaders', origin: FACTORY_CLOUD_ORIGIN, headerNames: ['authorization'] },
+      { expectedAccount: account, signal });
+    const authorization = key.kind === 'httpHeaders' ? key.headers.authorization : undefined;
+    if (!authorization) throw new PluginError({ code: 'connected_account_materialization_missing',
+      message: 'The selected Factory Cloud key is unavailable.', effectAttempted: false });
+    return authorization;
+  }
+  await acquireAuthorization(context.signal);
 
   const { emit, stamp, signalFor } = cloudTurn;
   const modelSelection = request.configuration?.model;
@@ -104,10 +109,11 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
   let sending = false;
   let custodyUnknown = false;
 
-  async function call(path: string, signal: AbortSignal, payload?: { target: Target; prompt: string; model?: string }): Promise<unknown> {
+  async function call(authorization: string, path: string, signal: AbortSignal,
+    payload?: { target: Target; prompt: string; model?: string }): Promise<unknown> {
     const response = await context.services.http.request({ url: `${FACTORY_CLOUD_ORIGIN}/api/v0${path}`,
       method: payload ? 'POST' : 'GET', redirect: 'error', headers: {
-        ...headers, ...(payload ? { 'Content-Type': 'application/json' } : {}),
+        authorization, Accept: 'application/json', ...(payload ? { 'Content-Type': 'application/json' } : {}),
       }, ...(payload ? { body: new TextEncoder().encode(JSON.stringify(payload)) } : {}) }, { signal });
     if (response.status !== (payload ? 202 : 200)) {
       throw new PluginError({ code: `factory_cloud_http_${response.status}`, message: `Factory returned HTTP ${response.status}.` });
@@ -133,7 +139,8 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
       sending = true;
       let accepted: { sessionId: string; computerId: string; messageId: string };
       try {
-        const receipt = await call('/droid/execute', signal, {
+        const authorization = await acquireAuthorization(signal);
+        const receipt = await call(authorization, '/droid/execute', signal, {
           target,
           prompt: input.input.text,
           ...(target.kind !== 'session' && explicitModel !== null ? { model: explicitModel } : {}),
@@ -143,6 +150,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         accepted = { sessionId: receipt.sessionId, computerId: receipt.computerId, messageId: receipt.messageId };
       } catch (error) {
         const code = isPluginError(error) ? error.code : null;
+        if (isPluginError(error) && error.data.effectAttempted === false) return reject(issue(error.code, error.message));
         if (code && /^factory_cloud_http_(400|401|403|404|409|422|429)$/u.test(code)) {
           return reject(issue(code, 'Factory declined the turn.'));
         }
@@ -169,7 +177,8 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
       const query = new URLSearchParams(computerId ? { computerId } : {});
       const turn = active;
       try {
-        const status = await call(`${path}?${query}`, signal);
+        const authorization = await acquireAuthorization(signal);
+        const status = await call(authorization, `${path}?${query}`, signal);
         if (!isRecord(status) || status.sessionId !== sessionId
           || (status.status !== 'idle' && status.status !== 'pending' && status.status !== 'running')) return invalidResponse();
         if (!computerId && identifier(status.computerId)) {
@@ -179,10 +188,10 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         // The API documents 100 as the maximum page size. A later demand resumes the vendor cursor.
         query.set('limit', '100');
         if (after) query.set('cursor', after);
-        const pendingMessages = call(`${path}/messages?${query}`, signal);
+        const pendingMessages = call(authorization, `${path}/messages?${query}`, signal);
         // Elicitations exist only for eligible Factory organizations. The Factory page owns answers.
         const pendingElicitations = status.status !== 'idle' || (turn && !turn.terminalTurn)
-          ? call(`${path}/elicitations`, signal).catch(error => {
+          ? call(authorization, `${path}/elicitations`, signal).catch(error => {
             if (!isPluginError(error) || !/^factory_cloud_http_(403|404)$/u.test(error.code)) throw error;
             return null;
           })

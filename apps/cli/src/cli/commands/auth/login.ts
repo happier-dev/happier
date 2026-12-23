@@ -1,8 +1,9 @@
 import os from 'node:os';
 
+import { configuration } from '@/configuration';
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
-import { clearCredentials, readStoredCredentials } from '@/persistence';
+import { clearCredentials, clearDeliberateHomeSignOut, hasDeliberateHomeSignOut, readStoredCredentials } from '@/persistence';
 import { clearMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { authAndSetupMachineIfNeeded, resolveMachineSignInRePairTarget } from '@/ui/auth';
 import { isDaemonStopIncompleteError, stopDaemon } from '@/daemon/controlClient';
@@ -41,6 +42,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
   const requireAccountMaterial = args.includes('--recover-account-material');
   const options = argvBeforeOptionTerminator(args);
   const forceAuth = args.includes('--force') || args.includes('-f');
+  let requireManualSignIn = forceAuth;
   const keepMachineId = options.includes('--keep-machine-id');
   if (keepMachineId && (!options.includes('--force') && !options.includes('-f')
     || hasFlagValue(options, '--email') || hasFlagValue(options, '--key') || requireAccountMaterial)) {
@@ -73,6 +75,11 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
 
   if (waitTimeoutSeconds !== null) {
     process.env.HAPPIER_AUTH_WAIT_TIMEOUT_MS = String(waitTimeoutSeconds * 1000);
+  }
+
+  const selectedHomeProfileId = configuration.activeServerId;
+  if (await hasDeliberateHomeSignOut(selectedHomeProfileId)) {
+    await clearDeliberateHomeSignOut(selectedHomeProfileId);
   }
 
   if (forceAuth) {
@@ -117,6 +124,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
     let existingCreds = readiness.credentials;
 
     if (readiness.unusableReason === 'credentials-rejected' && existingCreds) {
+        requireManualSignIn = true;
         const replacementAccountId = readAccountIdFromToken(existingCreds.token);
         const out = createOutputBuilder();
         out.line(warn('Stored credentials were rejected by the selected server'));
@@ -155,7 +163,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
       return;
     }
 
-    if (existingCreds && !readiness.machineRegistered) {
+    if (existingCreds && !readiness.machineRegistered && !readiness.machineRegistrationReason) {
       const out = createOutputBuilder();
       out.line(warn('Credentials exist but machine ID is missing'));
       out.line(`  This can happen if --auth flag was used previously`);
@@ -168,6 +176,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
   try {
     const result = await authAndSetupMachineIfNeeded({
       callerIntent,
+      ...(requireManualSignIn ? { requireManualSignIn: true } : {}),
       ...(requireAccountMaterial ? { requireAccountMaterial: true } : {}),
       ...(rePair ? { rePair } : {}),
       ...(signal ? { signal } : {}),

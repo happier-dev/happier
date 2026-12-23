@@ -1,6 +1,8 @@
 import { createPluginEnablementUnavailableError } from '@/plugins/projection/registry/builtIn/enablement';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { getProfileDefaultBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
+import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
+import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import { assertProfileCompatibleWithBackendTarget, resolveAccountProfileForSessionStart } from '@/settings/profiles/resolveProfileForAgent';
 import { DEFAULT_AGENT_ID } from '@happier-dev/agents';
 import { SessionSpawnNewActionInputV2Schema, type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -290,22 +292,28 @@ export async function normalizeSessionCreateSpawnRequest(
     invalidSessionCreateArgument('--path is required.');
   }
   const profileId = nonEmptyString(request.profileId);
-  const selectedProfile = profileId ? await (async () => {
+  const builtInPreset = profileId ? readBuiltInSessionPreset(profileId) : undefined;
+  const selectedProfile = profileId && !builtInPreset ? await (async () => {
     const credentials = await readStoredCredentials();
     if (!credentials) throw new Error('Authentication required to select a launch Profile.');
     const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
     const accountSettingsContext = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'auto' });
     return (await resolveAccountProfileForSessionStart({ query: profileId, credentials, accountSettingsContext })).profile;
   })() : null;
-  const preferredTarget = !request.backendTargetKey && selectedProfile ? getProfileDefaultBackendTarget(selectedProfile) : null;
+  const modernPreset = selectedProfile !== null && isLaunchProfileV2(selectedProfile);
+  const preferredTarget = !request.backendTargetKey && selectedProfile && !modernPreset
+    ? getProfileDefaultBackendTarget(selectedProfile) : null;
   const effectiveRequest = preferredTarget
     ? { ...request, backendTargetKey: buildBackendTargetKeyV2(preferredTarget) } : request;
   const updatedAtMs = deps.now();
+  const deferPresetAgent = (builtInPreset !== undefined || modernPreset) && !request.backendTargetKey;
   const [executionTarget, resolvedAgent] = await Promise.all([
     resolveExecutionTarget(request, deps),
-    resolveAgentTarget(effectiveRequest, deps),
+    deferPresetAgent ? null : resolveAgentTarget(effectiveRequest, deps),
   ]);
-  if (selectedProfile) assertProfileCompatibleWithBackendTarget(selectedProfile, resolvedAgent.agentTarget);
+  if (selectedProfile && !modernPreset && resolvedAgent) {
+    assertProfileCompatibleWithBackendTarget(selectedProfile, resolvedAgent.agentTarget);
+  }
   const providerConnectionId = nonEmptyString(request.providerConnectionId);
   const modelId = providerConnectionId ? request.modelId : nonEmptyString(request.modelId);
   if (providerConnectionId && !modelId) {
@@ -327,7 +335,7 @@ export async function normalizeSessionCreateSpawnRequest(
   // a model literally named `default`, so the canonical resolver — not this
   // adapter — decides whether a flat argv pair is a real structured selection.
   const modelSelectionRef = (() => {
-    if (!modelId) return null;
+    if (!modelId || !resolvedAgent) return null;
     try {
       return resolveSessionModelSelectionInputRefV1({
         agentTargetKey: resolvedAgent.backendTargetKey,
@@ -341,7 +349,10 @@ export async function normalizeSessionCreateSpawnRequest(
   const candidate = {
     executionTarget,
     directory: { kind: 'path', path: directory },
-    agentTarget: resolvedAgent.agentTarget,
+    ...(resolvedAgent ? { agentTarget: resolvedAgent.agentTarget } : {}),
+    ...(!resolvedAgent && modelId ? {
+      modelSelectionInput: { modelId, updatedAt: updatedAtMs, ...(providerConnectionId ? { providerConnectionId } : {}) },
+    } : {}),
     ...(modelSelectionRef
       ? {
           modelSelection: {
@@ -370,5 +381,5 @@ export async function normalizeSessionCreateSpawnRequest(
   if (!parsed.success) {
     invalidSessionCreateArgument('the requested Session creation fields are invalid.');
   }
-  return { input: parsed.data, ...(resolvedAgent.agentId ? { agentId: resolvedAgent.agentId } : {}) };
+  return { input: parsed.data, ...(resolvedAgent?.agentId ? { agentId: resolvedAgent.agentId } : {}) };
 }

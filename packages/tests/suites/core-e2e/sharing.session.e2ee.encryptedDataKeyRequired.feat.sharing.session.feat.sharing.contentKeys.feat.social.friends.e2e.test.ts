@@ -6,16 +6,20 @@ import {
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
   createSessionOwnerMetadataV1,
   deriveBoxPublicKeyFromSeed,
+  FeaturesResponseSchema,
   openEncryptedDataKeyEnvelopeV1,
   projectSessionSharedMetadataV1,
   sealEncryptedDataKeyEnvelopeV1,
   sealSessionOwnerMetadataEnvelopeV1,
   V2SessionByIdResponseSchema,
 } from '@happier-dev/protocol';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealPreparedSessionGrantRecipientV1 } from '@happier-dev/protocol/sessions/access/sessionRecipientEnvelopeBindingV1';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchJson } from '../../src/testkit/http';
-import { createTestAuth } from '../../src/testkit/auth';
+import { createPqEnrolledTestAccount, createTestAuth } from '../../src/testkit/auth';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
 import { decryptDataKeyBase64, encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
@@ -35,7 +39,7 @@ describe('core e2e: e2ee direct share requires encryptedDataKey', () => {
     server = null;
   });
 
-  it('rejects missing/invalid envelopes and lets the recipient open the projected Session key and content', async () => {
+  it('keeps an unenrolled recipient waiting, then lets the enrolled recipient open the Session until access is removed', async () => {
     const testDir = run.testDir('sharing-session-e2ee-encrypted-datakey-required');
     server = await startServerLight({
       testDir,
@@ -46,30 +50,28 @@ describe('core e2e: e2ee direct share requires encryptedDataKey', () => {
     });
 
     const owner = await createTestAuth(server.baseUrl);
-    const recipient = await createTestAuth(server.baseUrl);
+    const unenrolledRecipient = await createTestAuth(server.baseUrl);
 
     const ownerId = await fetchAccountId(server.baseUrl, owner.token);
-    const recipientId = await fetchAccountId(server.baseUrl, recipient.token);
+    const recipientId = await fetchAccountId(server.baseUrl, unenrolledRecipient.token);
 
     await setUsername(server.baseUrl, owner.token, 'owner_e2ee_share');
-    await setUsername(server.baseUrl, recipient.token, 'recipient_e2ee_share');
+    await setUsername(server.baseUrl, unenrolledRecipient.token, 'recipient_e2ee_share');
     await addFriend(server.baseUrl, owner.token, recipientId);
-    await addFriend(server.baseUrl, recipient.token, ownerId);
+    await addFriend(server.baseUrl, unenrolledRecipient.token, ownerId);
 
     const sessionKey = Uint8Array.from(randomBytes(32));
     const metadata = { path: '/tmp/direct-share-private-path', host: 'owner-device', name: 'Shared encrypted session' };
     const sharedMetadata = projectSessionSharedMetadataV1({ metadata, agentState: null });
     const ownerProjection = createSessionOwnerMetadataV1({ metadata });
     if (!ownerProjection.ok) throw new Error('Unsupported owner metadata fixture');
-    const sealFor = (accountMachineKey: Uint8Array) => Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+    const ownerDataKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({
       purpose: 'session',
       suite: 'legacy',
       dataKey: sessionKey,
-      recipientPublicKey: deriveBoxPublicKeyFromSeed(accountMachineKey),
+      recipientPublicKey: deriveBoxPublicKeyFromSeed(owner.accountMachineKey),
       randomBytes,
     })).toString('base64');
-    const ownerDataKey = sealFor(owner.accountMachineKey);
-    const recipientDataKey = sealFor(recipient.accountMachineKey);
 
     const create = await fetchJson<{ session: { id: string; encryptionMode: string } }>(`${server.baseUrl}/v1/sessions`, {
       method: 'POST',
@@ -99,26 +101,38 @@ describe('core e2e: e2ee direct share requires encryptedDataKey', () => {
     if (typeof sessionId !== 'string') throw new Error('Missing fixture Session');
     expect(create.data?.session?.encryptionMode).toBe('e2ee');
 
-    // The canonical grant route: a ready recipient of an E2EE Session needs its envelope.
-    const setGrant = (accountEnvelopeInput?: { v: 1; encryptedDataKey: string }) => fetchJson<{
-      error?: string;
-      changed?: boolean;
-    }>(`${server!.baseUrl}/v2/sessions/access-grants/set`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${owner.token}`,
-        'Content-Type': 'application/json',
-        ...currentHeaders,
-      },
-      body: JSON.stringify({
-        sessionId,
-        subject: { kind: 'account', accountId: recipientId },
-        accessLevel: 'view',
-        canApprovePermissions: false,
-        ...(accountEnvelopeInput ? { accountEnvelopeInput } : {}),
-      }),
-      timeoutMs: 15_000,
+    const accessGrants = <T>(operation: 'set' | 'list' | 'remove', body: Record<string, unknown>) =>
+      fetchJson<T>(`${server!.baseUrl}/v2/sessions/access-grants/${operation}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${owner.token}`, 'Content-Type': 'application/json', ...currentHeaders },
+        body: JSON.stringify({ sessionId, ...body }),
+        timeoutMs: 15_000,
+      });
+    const subject = { kind: 'account', accountId: recipientId } as const;
+    const setGrant = (accountEnvelopeInput?: unknown) => accessGrants<{ error?: string; changed?: boolean }>('set', {
+      subject, accessLevel: 'view', canApprovePermissions: false,
+      ...(accountEnvelopeInput ? { accountEnvelopeInput } : {}),
     });
+    const prepareRecipient = () => accessGrants<{ kind?: string; reason?: string }>('list', {
+      recipientAccountId: recipientId, prepareRecipientEnvelope: true,
+    });
+    const readAsRecipient = (token: string) => fetchJson<unknown>(`${server!.baseUrl}/v2/sessions/${sessionId}`, {
+      headers: { Authorization: `Bearer ${token}`, ...currentHeaders },
+    });
+
+    // The Account hasn't enrolled a current key. Access is granted and the key stays pending.
+    expect((await prepareRecipient()).data).toMatchObject({ kind: 'unavailable', reason: 'encryption_setup_required' });
+    const pending = await setGrant();
+    expect(pending.status).toBe(200);
+    expect(pending.data?.changed).toBe(true);
+    const waiting = await readAsRecipient(unenrolledRecipient.token);
+    expect(waiting.status).toBe(200);
+    expect(V2SessionByIdResponseSchema.parse(waiting.data).session.dataEncryptionKey).toBeNull();
+
+    const features = await fetchJson<unknown>(`${server.baseUrl}/v1/features`);
+    const homeId = FeaturesResponseSchema.parse(features.data).capabilities.serverIdentity.serverIdentityId;
+    if (!homeId) throw new Error('Missing Home identity');
+    const { auth: recipient } = await createPqEnrolledTestAccount(server.baseUrl, homeId, unenrolledRecipient);
 
     const missing = await setGrant();
     expect(missing.status).toBe(400);
@@ -127,21 +141,23 @@ describe('core e2e: e2ee direct share requires encryptedDataKey', () => {
     const invalid = await setGrant({ v: 1, encryptedDataKey: Buffer.from('x').toString('base64') });
     expect(invalid.status).toBe(400);
 
-    const ok = await setGrant({ v: 1, encryptedDataKey: recipientDataKey });
+    const recipientEnvelope = await sealPreparedSessionGrantRecipientV1({
+      prepared: (await prepareRecipient()).data, accountId: recipientId, homeId, dataKey: sessionKey, randomBytes,
+    });
+    if (!recipientEnvelope) throw new Error('The enrolled recipient has no prepared key');
+    const ok = await setGrant(recipientEnvelope);
     expect(ok.status).toBe(200);
     expect(ok.data?.changed).toBe(true);
 
-    const fetched = await fetchJson<unknown>(`${server.baseUrl}/v2/sessions/${sessionId}`, {
-      headers: { Authorization: `Bearer ${recipient.token}`, ...currentHeaders },
-    });
+    const fetched = await readAsRecipient(recipient.token);
     expect(fetched.status).toBe(200);
     const projected = V2SessionByIdResponseSchema.parse(fetched.data).session;
-    expect(projected.dataEncryptionKey).toBe(recipientDataKey);
+    expect(projected.dataEncryptionKey).toBe(recipientEnvelope.encryptedDataKey);
     expect(projected.ownerMetadata).toBeUndefined();
     if (typeof projected.dataEncryptionKey !== 'string') throw new Error('Recipient envelope missing from projection');
     const opened = openEncryptedDataKeyEnvelopeV1({
-      envelope: Buffer.from(projected.dataEncryptionKey, 'base64'),
-      recipientSecretKeyOrSeed: recipient.accountMachineKey,
+      envelope: Buffer.from(projected.dataEncryptionKey, 'base64'), purpose: 'session', kem: await loadXWingDraft11(),
+      recipient: await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recipient.accountSigningSeed))),
     });
     expect(opened).toEqual(sessionKey);
     if (!opened) throw new Error('Recipient could not open its projected Session key');
@@ -158,5 +174,8 @@ describe('core e2e: e2ee direct share requires encryptedDataKey', () => {
       viewerToken: recipient.token,
       outsiderToken: (await createTestAuth(server.baseUrl)).token,
     });
+
+    expect((await accessGrants('remove', { subject })).status).toBe(200);
+    expect((await readAsRecipient(recipient.token)).status).toBe(404);
   }, 180_000);
 });

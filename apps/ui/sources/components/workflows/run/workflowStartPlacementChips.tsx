@@ -33,6 +33,7 @@ export function createWorkflowStartPlacementChips(
     machines?: readonly Machine[];
     accountLifetime?: ServerAccountScopeLifetime | null;
     onChange?: (target: WorkflowAuthoringTarget) => void;
+    ownedMachinesOnly?: boolean;
     /** What the Machine chip says before a Machine is known; defaults to "Choose". */
     fallbackLabel?: string;
     testID: string;
@@ -55,6 +56,7 @@ export function createWorkflowStartPlacementChips(
     target,
     params.onChange !== undefined,
     params.machines?.length ?? null,
+    params.ownedMachinesOnly === true,
   ]);
   // Until a Machine is set the folder chip waits in place, disabled, so nothing jumps (owner 2026-11-13).
   const folderLabel =
@@ -87,6 +89,7 @@ export function createWorkflowStartPlacementChips(
         <WorkflowStartPlacementPicker
           {...shared}
           picker="machine"
+          ownedMachinesOnly={params.ownedMachinesOnly}
           args={args}
         />
       ),

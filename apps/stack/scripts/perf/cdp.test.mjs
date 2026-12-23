@@ -1,9 +1,12 @@
+// @happier-test-preparation source
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { createCdpConnection } from '../../../ui/scripts/perf/agentBrowserUiPerfAudit.mjs';
 import { startCapture } from './capture.mjs';
+import { runLive } from './request-census.mjs';
+import { createJourneyCensus } from './journey-census.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { readFile } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
@@ -44,22 +47,77 @@ test('the existing audit CDP transport delivers unsolicited events alongside req
 
 test('capture composes CDP events and retains original or visibly unproven attribution when a served map changes', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-perf-profile-' });
-  let ownedSocket;
+  const sockets = new Set();
   let servedMap = { version: 3, sources: ['src/Original.ts'], names: ['originalOwner'], mappings: 'AAAAA' };
   const server = createServer((request, response) => {
     response.setHeader('content-type', 'application/json');
     if (request.url === '/bundle.map') return response.end(JSON.stringify(servedMap));
     response.end(JSON.stringify([{ id: 'owned', type: 'page', webSocketDebuggerUrl: `ws://127.0.0.1:${server.address().port}/page` }]));
   });
-  t.after(() => { ownedSocket?.destroy(); server.close(); });
+  t.after(() => {
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  });
   const epoch = Date.now();
+  function reportHttpResponses(send, wallTime, timestamp, failedRequestId) {
+    const request = (requestId, path, method = 'GET', redirect = {}) => send({ method: 'Network.requestWillBeSent', params: {
+      requestId, timestamp, wallTime, request: { method, url: 'http://app.test/v1/' + path + '?key=never-save' },
+      ...redirect,
+    } });
+    const response = (requestId, status, hasExtraInfo, headers = {}, cache = {}) => send({ method: 'Network.responseReceived', params: {
+      requestId, timestamp, hasExtraInfo, response: { status, headers, ...cache },
+    } });
+    const extra = (requestId, statusCode) => send({ method: 'Network.responseReceivedExtraInfo', params: {
+      requestId, statusCode, headers: { 'set-cookie': 'never-save' },
+    } });
+    const finish = (requestId, dataLength, encodedDataLength, transfer) => {
+      send({ method: 'Network.dataReceived', params: { requestId, timestamp, dataLength, encodedDataLength } });
+      send({ method: 'Network.loadingFinished', params: { requestId, timestamp, encodedDataLength: transfer } });
+    };
+    extra('profile', 304);
+    request('profile', 'account/profile');
+    response('profile', 200, true, { 'content-length': '685' });
+    finish('profile', 2133, 0, 93);
+
+    request('late-304', 'account/revalidated');
+    response('late-304', 200, true, { 'content-length': '5132' });
+    finish('late-304', 9487, 0, 81);
+    extra('late-304', 304);
+
+    // Redirects reuse their CDP request ID. Each true flag consumes one extra event.
+    request('currentness', 'other-host-hop');
+    request('currentness', 'cached-hop', 'GET', { redirectResponse: { status: 302 }, redirectHasExtraInfo: true });
+    extra('currentness', 302);
+    extra('currentness', 200);
+    request('currentness', 'account/currentness', 'GET', { redirectResponse: { status: 302 }, redirectHasExtraInfo: false });
+    response('currentness', 200, true, { 'content-length': '6900' });
+    finish('currentness', 9451, 6900, 7181);
+
+    request('cached-200', 'account/cached');
+    response('cached-200', 200, false, {}, { fromDiskCache: true });
+    finish('cached-200', 41, 0, 0);
+
+    request('head', 'account/head', 'HEAD');
+    response('head', 200, false);
+    finish('head', 0, 0, 17);
+    request('no-content', 'account/empty');
+    response('no-content', 204, false);
+    finish('no-content', 0, 0, 19);
+
+    if (failedRequestId) {
+      request(failedRequestId, 'account/failed');
+      send({ method: 'Network.loadingFailed', params: { requestId: failedRequestId, timestamp, errorText: 'net::ERR_FAILED' } });
+      extra(failedRequestId, 403);
+    }
+  }
   const rendererDelayMs = 15827;
-  let rendererClockRequests = 0;
+  let rendererClockRequests = 0, navigations = 0;
   const asyncDepthCommands = [];
   let traceCategories;
   const map = 'data:application/json;base64,' + Buffer.from(JSON.stringify({ version: 3, sources: ['src/Owner.ts'], names: ['realOwner'], mappings: 'AAAAA' })).toString('base64');
   server.on('upgrade', (request, socket) => {
-    ownedSocket = socket;
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
     const accept = createHash('sha1').update(request.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     let buffered = Buffer.alloc(0);
@@ -77,6 +135,7 @@ test('capture composes CDP events and retains original or visibly unproven attri
         if (buffered.length < offset + 4 + length) return;
         const mask = buffered.subarray(offset, offset + 4), body = Buffer.from(buffered.subarray(offset + 4, offset + 4 + length));
         buffered = buffered.subarray(offset + 4 + length);
+        if (opcode === 8) { socket.end(Buffer.from([0x88, 0])); return; }
         if (opcode !== 1) continue;
         for (let index = 0; index < body.length; index++) body[index] ^= mask[index % 4];
         const message = JSON.parse(body.toString());
@@ -107,16 +166,21 @@ test('capture composes CDP events and retains original or visibly unproven attri
         if (message.method === 'Runtime.evaluate' && message.params.expression === 'Date.now()') rendererClockRequests++;
         if (message.method === 'Runtime.evaluate') result = { result: { value: message.params.expression === 'Date.now()' ? epoch + rendererDelayMs
           : message.params.expression === 'location.href' ? 'http://app.test/'
+          : message.params.expression === 'document.visibilityState' ? 'visible'
+          : message.params.expression.includes('app-rail') ? true
           : message.params.expression.includes("performance.mark('happier-perf:") ? { epochMs: epoch + (message.params.expression.includes('happier-perf:end') ? 100 : 0), startTime: message.params.expression.includes('happier-perf:end') ? 10100 : 10000, timeOrigin: epoch - 10000 }
           : message.params.expression.includes('.collect()') ? { commits: 2, renders: 3, components: {}, timeOrigin: epoch - 10000,
             longTasks: [{ atMs: 9900, durationMs: 60 }, { atMs: 10020, durationMs: 60 }, { atMs: 10101, durationMs: 60 }],
             renderers: [{ version: '19' }], telemetryAvailable: true,
             diagnostics: { scopedRpcSetupAvailable: true, timeOrigin: epoch - 10000, supportedEntryTypes: ['measure', 'long-animation-frame'], loafs: [], reactMeasures: [{name:'\u200bOwner',startTime:10000,duration:2,track:'Components ⚛'}], storeNotifications: [{atMs:epoch,changedKeys:['machines']}], socketEvents: [] },
             telemetry: { events: [{ name: 'sync.store.storage.notify', count: 2 }] } } : undefined } };
+        if (message.method === 'Page.navigate') reportHttpResponses(send, Date.now() / 1000, 10, `failed-${++navigations}`);
+        if (message.method === 'Network.getResponseBody') result = { body: '{}', base64Encoded: false };
         if (message.method === 'Profiler.start') {
           // The simulated trace owns this clock; host setup delay must not move
           // its requests outside the fixed epoch..epoch+100 capture window.
           const timestamp = 10;
+          reportHttpResponses(send, epoch / 1000, timestamp);
           send({ method: 'Network.requestWillBeSent', params: { requestId: 'socket-poll', wallTime: epoch / 1000, timestamp,
             request: { method: 'POST', url: 'http://app.test/v1/updates/?transport=polling&sid=never-save-connection',
               postData: '40' + JSON.stringify({ clientPurpose: 'sync', clientType: 'user-scoped', private: 'never-save' }) }, initiator: { type: 'script' } } });
@@ -205,6 +269,7 @@ test('capture composes CDP events and retains original or visibly unproven attri
             request: { method: 'GET', url: 'http://app.test/v1/data' }, initiator: { type: 'script' } } });
           send({ method: 'Network.loadingFailed', params: { requestId: 'canceled', timestamp, canceled: true, errorText: 'net::ERR_ABORTED' } });
           send({ method: 'Network.loadingFailed', params: { requestId: 'unknown-failure', timestamp, errorText: 'never-save private URL or diagnostic' } });
+          send({ method: 'Network.responseReceivedExtraInfo', params: { requestId: 'unknown-failure', statusCode: 403, headers: { 'set-cookie': 'never-save' } } });
           send({ method: 'Runtime.bindingCalled', params: { name: '__happierPerfTelemetry', payload: '{"events":[{"name":"sync.store.storage.notify","count":3}]}' } });
           send({ method: 'Runtime.bindingCalled', params: { name: '__happierPerfTelemetry', payload: '{"events":[{"name":"sync.store.storage.notify","count":3}]}' } });
           send({ method: 'Network.webSocketFrameReceived', params: { timestamp, response: { opcode: 1, payloadData: '42["update",{"body":{"t":"new-message","delivery":"hint"},"token":"never-save"}]' } } });
@@ -241,7 +306,62 @@ test('capture composes CDP events and retains original or visibly unproven attri
     assert.ok(result.cpu.functions.some(row => row.name === 'externalOwner' && row.mapped === false));
     assert.ok(result.attribution.mapFailures.some(row => row.scriptId === '2' && row.reason === 'external-map-pairing-unproven'));
     assert.deepEqual(result.sockets.slice(-2).map(row => row.bytes), [4, 2], 'all non-text CDP payloads use base64, including control messages');
-    assert.equal(result.network.requests, 9);
+    assert.equal(result.network.requests, 17);
+    await t.test('counts 304 transfer but zero body in a profile capture', () => {
+      const byId = id => result.network.records.findLast(row => row.requestId === id);
+      for (const [id, transferred] of [['profile', 93], ['late-304', 81]]) {
+        const { status, wireStatus, decodedBytes, encodedBodyBytes, encodedBytes } = byId(id);
+        assert.deepEqual({ status, wireStatus, decodedBytes, encodedBodyBytes, encodedBytes },
+          { status: 200, wireStatus: 304, decodedBytes: 0, encodedBodyBytes: 0, encodedBytes: transferred });
+      }
+      assert.equal(byId('currentness').wireStatus, 200);
+      assert.equal(byId('currentness').decodedBytes, 9451);
+      assert.equal(byId('cached-200').decodedBytes, 41);
+      assert.equal(byId('cached-200').encodedBodyBytes, null);
+      assert.equal(byId('head').decodedBytes, 0);
+      assert.equal(byId('no-content').decodedBytes, 0);
+      assert.equal(byId('unknown-failure').decodedBytes, null);
+      assert.equal(byId('unknown-failure').wireStatus, undefined);
+    });
+    await t.test('counts 304 transfer but zero body in the route census', async () => {
+      const { flows: { revisit } } = await runLive({
+        cdp: `http://127.0.0.1:${server.address().port}`, ui: 'http://app.test', server: 'http://app.test',
+        flows: 'revisit', requests: true, 'quiet-ms': 0,
+      });
+      assert.equal(revisit.status, 'ok');
+      const profile = 'GET /v1/account/profile';
+      assert.deepEqual(revisit.routeBytes[profile], { count: 1, up: 0, encoded: 93, decoded: 0, bodyWire: 0 });
+      assert.equal(revisit.requestDetails.find(row => row.endpoint === profile).wireStatus, 304);
+      assert.equal(revisit.routeBytes['GET /v1/account/revalidated'].decoded, 0);
+      assert.equal(revisit.routeBytes['GET /v1/account/currentness'].decoded, 9451);
+      assert.equal(revisit.routeBytes['GET /v1/account/cached'].decoded, 41);
+      assert.equal(revisit.routeBytes['GET /v1/account/cached'].bodyWire, undefined);
+      assert.equal(revisit.routeBytes['HEAD /v1/account/head'].bodyWire, 0);
+      assert.equal(revisit.routeBytes['GET /v1/account/empty'].bodyWire, 0);
+    });
+    await t.test('mounted census keeps late 304 distinct from a failed request across windows', async () => {
+      const cdp = await createCdpConnection(`ws://127.0.0.1:${server.address().port}/page`);
+      try {
+        const profile = '/v1/account/profile';
+        const late = '/v1/account/revalidated';
+        const currentness = '/v1/account/currentness';
+        const failed = '/v1/account/failed';
+        const census = await createJourneyCensus({ cdp, serverOrigin: 'http://app.test',
+          routeTemplates: [profile, late, currentness, failed] });
+        for (const flow of ['first', 'second']) {
+          await census.start(flow);
+          await cdp.send('Page.navigate', { url: 'http://app.test/' });
+          const mounted = await census.stop();
+          assert.deepEqual(mounted.routeBytes[`GET ${profile}`], { count: 1, up: 0, encoded: 93, decoded: 0, bodyWire: 0 });
+          assert.deepEqual(mounted.routeBytes[`GET ${late}`], { count: 1, up: 0, encoded: 81, decoded: 0, bodyWire: 0 });
+          assert.equal(mounted.routeBytes[`GET ${currentness}`].decoded, 9451);
+          assert.equal(mounted.requestDetails.find(row => row.endpoint === `GET ${profile}`).wireStatus, 304);
+          assert.equal(mounted.requestDetails.find(row => row.endpoint === `GET ${failed}`).wireStatus, undefined);
+          assert.equal(mounted.routeBytes[`GET ${failed}`].bodyWire, undefined);
+          assert.ok(!JSON.stringify(mounted).includes('never-save'));
+        }
+      } finally { cdp.close(); }
+    });
     assert.equal(result.socketConnections.length, 6);
     const connection = result.socketConnections[0];
     assert.equal(connection.purpose, 'Account');
@@ -293,14 +413,14 @@ test('capture composes CDP events and retains original or visibly unproven attri
       'setup and finalization tasks must not enter the measured-window count');
     assert.equal(rendererClockRequests, 0, 'a delayed renderer must never be the wall/monotonic clock source');
     assert.ok(result.clock.nativePairs.length >= 5);
-    assert.equal(result.network.encodedBytes, 25);
-    assert.equal(result.network.encodedBytesObserved, 75);
+    assert.equal(result.network.encodedBytes, 7416);
+    assert.equal(result.network.encodedBytesObserved, 7466);
     assert.equal(result.network.records.find(row => row.requestId === 'n').encodedBodyBytes, 17);
     assert.equal(result.network.records.find(row => row.requestId === 'n').requestBodyBytes, 0);
     assert.equal(result.network.records.find(row => row.requestId === 'canceled').decodedBytes, null);
     assert.equal(result.sockets.find(row => row.event === 'update').type, 'new-message');
     assert.equal(result.sockets.find(row => row.event === 'update').delivery, 'hint');
-    assert.equal(result.network.decodedBytes, 42, 'sum decoded chunks only for responses completed within the window');
+    assert.equal(result.network.decodedBytes, 9534, 'sum decoded chunks only for responses completed within the window');
     assert.equal(result.network.records.find(row => row.requestId === 'late').decodedBytes, 91);
     assert.equal(result.network.dispositions.canceled, 1);
     assert.equal(result.network.dispositions.completedAfterWindow, 1);

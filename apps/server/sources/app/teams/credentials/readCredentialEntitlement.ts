@@ -4,7 +4,7 @@ import { inReadSnapshot } from '@/storage/inTx';
 import type { TeamCredentialResourceDiscoverInputV1, TeamCredentialResourceReadInputV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
 import { projectTeamCredentialCatalogBrokerReadiness } from './brokerReadiness';
-import { projectTeamCredentialCatalogModels } from './catalogModels';
+import { projectTeamCredentialCatalogApplications, projectTeamCredentialCatalogModels } from './catalogModels';
 import { isTeamCredentialModelAllowed } from './providerModelProjection';
 import { readTeamCredentialCatalogInTx, readTeamCredentialDiscoveryInTx } from './resourceRead';
 
@@ -49,20 +49,7 @@ export async function discoverCredentialEntitlements(
     if (!catalog.ok) return catalog;
     const current = await projectTeamCredentialCatalogBrokerReadiness(app, catalog);
     if (input.applications) {
-        const applicationPages = await Promise.all(input.applications.map(application => {
-            // Each application projector owns its mutable rows and refusals.
-            const page = { nextCursor: current.page.nextCursor, resources: current.page.resources.map(resource => ({
-                ...resource,
-                providerModels: [...resource.providerModels],
-                ...(catalog.unavailableNativeResourceIds.has(resource.id) ? {
-                    deliveryUnavailableReason: 'provider_credential_transport_unavailable' as const,
-                    recoveryAction: 'choose_another_resource' as const,
-                } : {}),
-            })) };
-            return current.projectionRequests.length > 0
-                ? projectTeamCredentialCatalogModels(app, { ...current, page }, application)
-                : page;
-        }));
+        const applicationPages = await projectTeamCredentialCatalogApplications(app, current, input.applications);
         return { ok: true, page: { ...current.page, failures: catalog.page.failures, applicationPages } } as const;
     }
     const page = input.application && current.projectionRequests.length > 0

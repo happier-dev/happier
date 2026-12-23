@@ -34,6 +34,8 @@ export type SessionAgentPickerOptionPresentation = Readonly<{
     statusMarker?: React.ReactNode;
     /** The status mark's own operation (install from the download glyph). */
     statusAction?: AgentInputChipPickerOption['statusAction'];
+    /** Where the row belongs is not known yet: it waits, unnamed, after every placed row. */
+    placementPending?: true;
 }>;
 
 export type SessionAgentPickerOptionBehavior = Pick<
@@ -91,9 +93,12 @@ export function resolveSessionAgentPickerOptionIcon(
  *
  * This is the single option/detail composition behind every Agent picker surface:
  * New Session, the in-session composer picker, and fork/source-context authoring.
- * Favorites lead, then applicable rows, then de-emphasized rows, then blocked rows,
- * so the eye lands on what can actually be chosen before what cannot.
+ * Favorites lead, then catalog order inside each rail group, with rows still waiting for their place last.
+ * A row's availability changes only how it looks, never where it sits: a Machine going offline while the
+ * picker is open must not slide another Agent under the pointer.
  */
+const PENDING_PLACEMENT_SECTION_ID = 'placementPending';
+
 export function buildSessionAgentPickerOptions(
     params: BuildSessionAgentPickerOptionsParams,
 ): ReadonlyArray<AgentInputChipPickerOption> {
@@ -106,9 +111,8 @@ export function buildSessionAgentPickerOptions(
     );
 
     const sectionRankById = new Map<string, number>();
-    const available: AgentInputChipPickerOption[] = [];
-    const muted: AgentInputChipPickerOption[] = [];
-    const disabled: AgentInputChipPickerOption[] = [];
+    const placed: AgentInputChipPickerOption[] = [];
+    const pending: AgentInputChipPickerOption[] = [];
 
     for (const entry of sortedEntries) {
         const presentation = params.resolvePresentation(entry);
@@ -126,6 +130,7 @@ export function buildSessionAgentPickerOptions(
             disabled: presentation.disabled,
             muted: presentation.muted,
             ...(presentation.section ? { sectionId: presentation.section.id, sectionLabel: presentation.section.label } : {}),
+            ...(presentation.placementPending ? { placementPending: true as const, sectionId: PENDING_PLACEMENT_SECTION_ID } : {}),
             ...(presentation.statusMarker ? { statusMarker: presentation.statusMarker } : {}),
             ...(presentation.statusAction ? { statusAction: presentation.statusAction } : {}),
             railAction: params.resolveRailAction?.(context),
@@ -133,15 +138,11 @@ export function buildSessionAgentPickerOptions(
         };
         if (presentation.section) sectionRankById.set(presentation.section.id, presentation.section.rank);
 
-        if (option.disabled) {
-            disabled.push(option);
+        if (option.placementPending) {
+            pending.push(option);
             continue;
         }
-        if (option.muted) {
-            muted.push(option);
-            continue;
-        }
-        available.push(option);
+        placed.push(option);
     }
 
     // Grouped rows keep their group's order (the rail draws one heading per group, in first-seen order).
@@ -153,6 +154,8 @@ export function buildSessionAgentPickerOptions(
             .map(({ option }) => option));
     return [
         ...(params.leadingOptions ?? []),
-        ...byGroup([...available, ...muted, ...disabled]),
+        ...byGroup(placed),
+        // Rows whose place is not known yet wait after every group, so none lands above a row already drawn.
+        ...pending,
     ];
 }

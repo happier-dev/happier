@@ -4,14 +4,19 @@ import { ProviderOffersQueryV1Schema, ProviderOffersResponseV1Schema } from '@ha
 import { createServerFeatureGatePreHandler, readHomeEffectiveEnv } from '../features/catalog/serverFeatureGate';
 import { listPresentQualifiedConnectedAccountServices } from '../api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import type { Fastify } from '../api/types';
+import { createAccountScopedHttpEntityTagOnSend } from '../api/utils/httpEntityTagOnSend';
 import { readProviderOffers, resolveProviderOffers } from './providerOffers';
+
+const providerOffersEntityTagOnSend = createAccountScopedHttpEntityTagOnSend('provider-offers:v1');
 
 export function registerProviderOfferRoutes(app: Fastify, env: NodeJS.ProcessEnv = process.env): void {
     app.get('/v1/provider-offers', {
         preHandler: [app.authenticate, createServerFeatureGatePreHandler('plans', env)],
+        onSend: providerOffersEntityTagOnSend,
         attachValidation: true,
         schema: { querystring: ProviderOffersQueryV1Schema, response: {
             200: ProviderOffersResponseV1Schema,
+            304: z.undefined(),
             400: z.strictObject({ error: z.literal('invalid_provider_offer_request') }),
             404: z.strictObject({ error: z.literal('not_found') }),
             503: z.strictObject({ error: z.literal('provider_offers_config_invalid') }),

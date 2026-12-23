@@ -5,6 +5,7 @@ import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_I
 import type { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { requestSessionStop } from '@/session/services/requestSessionStop';
 import type { setSessionMode } from '@/session/services/setSessionMode';
@@ -256,7 +257,12 @@ export function createCliControlActionDeps(
         : { ok: false, status: 'partial_failure', sessionId, diagnostics: { errorCode: 'invalid_response' } };
     },
 
-    sessionStop: async ({ sessionId, stopIntent, context, signal }) => {
+    sessionStop: async request => {
+      // Replay installs the original private requester ports on the effect context
+      // after the deciding Account's executor has been constructed.
+      const { sessionId, stopIntent, context, signal } = request;
+      const nativeStop = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization)?.sessionStop;
+      if (nativeStop) return await nativeStop(request);
       if (!params.credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }

@@ -5,7 +5,8 @@ import { AgentsBackendsListOutputSchema } from '../../agentBackendInventory.js';
 import { SessionStatusResultSchema } from '../../../sessions/control/contract.js';
 import { buildQualifiedPluginContributionKey } from '../../../plugins/contributionIdentity.js';
 import { resolveBackendTargetKeyV2 } from '../../../backends/targets/backendTargetRefV2.js';
-import { reviewReviewerIdentitiesForStartV1, type ReviewStartInput } from '../../../reviews/reviewStart.js';
+import { RoleActionOutputSchemasV1 } from '../../../prompts/roles/roleActionsV1.js';
+import { reviewReviewerIdentitiesForStartV1, type ReviewReviewerSelectionV1, type ReviewStartInput } from '../../../reviews/reviewStart.js';
 
 /** Resolve the composed Review's display names once, independently of SCM capture. */
 export async function readReviewReviewerIdentitiesV1(reviewInput: ReviewStartInput, ctx: ActionExecutorContext,
@@ -28,7 +29,14 @@ export async function readReviewReviewerIdentitiesV1(reviewInput: ReviewStartInp
     catalogs.set(key, read);
     return read;
   };
-  const modelNamesRead = Promise.all(reviewers.flatMap(reviewer => reviewer.kind !== 'model' ? [] : [(async () => {
+  const startedNamesRead = Promise.all(reviewers.flatMap(reviewer => reviewer.kind !== 'model'
+    && !(reviewer.kind === 'agent' && reviewer.choice.kind === 'role') ? [] : [(async () => {
+    if (reviewer.kind === 'agent') {
+      // The Role's name is copy too. Admission refuses a Role that is gone.
+      const read = reviewer.choice.kind === 'role' ? await executeHostChild('roles.get', { roleId: reviewer.choice.roleId }, ctx) : undefined;
+      const entry = read?.ok ? RoleActionOutputSchemasV1['roles.get'].safeParse(read.result) : undefined;
+      return [reviewer, entry?.success ? entry.data.role.name : undefined] as const;
+    }
     const { executionTarget, agentTarget } = reviewer.launch;
     const targetKey = resolveBackendTargetKeyV2(agentTarget);
     // The catalog supplies copy only. Its availability does not decide whether to launch this reviewer.
@@ -54,9 +62,9 @@ export async function readReviewReviewerIdentitiesV1(reviewInput: ReviewStartInp
     });
     return [key, { displayName: item?.label, agentId }] as const;
   }));
-  const [modelNameEntries, sessionIdentityEntries] = await Promise.all([modelNamesRead, sessionIdentitiesRead]);
-  const modelNames = new Map(modelNameEntries);
+  const [startedNameEntries, sessionIdentityEntries] = await Promise.all([startedNamesRead, sessionIdentitiesRead]);
+  const startedNames = new Map<ReviewReviewerSelectionV1, string | undefined>(startedNameEntries);
   const sessionIdentities = new Map(sessionIdentityEntries);
   return reviewReviewerIdentitiesForStartV1(reviewInput, undefined,
-    reviewer => sessionIdentities.get(sessionKey(reviewer.session)), reviewer => modelNames.get(reviewer));
+    reviewer => sessionIdentities.get(sessionKey(reviewer.session)), reviewer => startedNames.get(reviewer));
 }

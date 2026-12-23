@@ -8,7 +8,7 @@ vi.mock('@/modal', async () => {
 
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
-import { alertApprovalFailure, assertApprovalExecutionSucceeded, presentRecordedApprovalFailure } from './useApprovalDecisionHandler';
+import { alertApprovalFailure, assertApprovalExecutionSucceeded, presentApprovalFailure, presentRecordedApprovalFailure } from './useApprovalDecisionHandler';
 
 describe('approval decision execution outcome', () => {
     it('presents an unconfirmed managed Delete through the shared Action failure presenter', async () => {
@@ -24,6 +24,12 @@ describe('approval decision execution outcome', () => {
             { code: failure.errorCode, failureCause: failure.failureCause }));
         expect(alert).toHaveBeenLastCalledWith(t('toolView.pending.unknownTitle'),
             t('toolView.pending.unknownDescription'), expect.any(Array));
+    });
+    it('tells a window that cannot finish the Ask where to approve it, without a bare code', () => {
+        const failure = { ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable',
+            details: { reason: 'live_invocation_unavailable' }, effectAttempted: false };
+        expect(presentRecordedApprovalFailure(failure).reason).toBe(t('approvals.approveWhereAsked'));
+        expect(presentApprovalFailure(failure).reason).toBe(t('approvals.approveWhereAsked'));
     });
     it('keeps confirmed execution cancellation quiet without treating the cancelled effect as success', () => {
         let cancelled: unknown;

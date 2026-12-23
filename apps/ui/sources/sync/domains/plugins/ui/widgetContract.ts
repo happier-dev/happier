@@ -1,4 +1,4 @@
-import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { PluginUiInlineSurfaceMountV1, PluginUiWidgetHomeV1 } from '@happier-dev/protocol/plugins/ui';
 import { PluginUiWidgetHomeV1Schema, resolvePluginUiInlineSurfaceSlotV1, selectPluginUiWidgetEntriesV1 } from '@happier-dev/protocol/plugins/ui';
 
@@ -43,26 +43,50 @@ export function readWidgetHomeDefault(placement: PluginUiInlineSurfacePlacementP
     return home.success ? home.data.default : 'available';
 }
 
-/** Every admitted widget, independent of the physical surface hosting its instance. */
+type WidgetPlacementMatch =
+    | Readonly<{ kind: 'absent' | 'ambiguous' }>
+    | Readonly<{ kind: 'unique'; placement: PluginUiInlineSurfacePlacementProjection }>;
+
+function readWidgetPlacementMatch(placements: readonly PluginUiInlineSurfacePlacementProjection[]): WidgetPlacementMatch {
+    if (placements.length === 0) return { kind: 'absent' };
+    if (placements.length !== 1) return { kind: 'ambiguous' };
+    return { kind: 'unique', placement: placements[0]! };
+}
+
+/** Every uniquely named, admitted widget, independent of its physical host. */
 export function selectRenderableWidgetPlacements(
     projection: PluginUiProjectionModel,
     policyContext?: PluginUiPolicyEvaluationContext,
 ): readonly PluginUiInlineSurfacePlacementProjection[] {
-    return Object.freeze(selectPluginUiWidgetEntriesV1(Object.values(projection.surfacePlacementsById))
-        .filter((entry) => entry.availability.state === 'available' && canRenderPluginUiProjectionEntry(entry, policyContext)));
+    const placementsBySurface = new Map<string, PluginUiInlineSurfacePlacementProjection[]>();
+    // Count declarations before policy filtering: an unavailable duplicate is still ambiguous.
+    for (const placement of selectPluginUiWidgetEntriesV1(Object.values(projection.surfacePlacementsById))) {
+        const key = buildQualifiedPluginContributionKey(placement.binding.surface);
+        const placements = placementsBySurface.get(key);
+        if (placements) placements.push(placement);
+        else placementsBySurface.set(key, [placement]);
+    }
+    const renderable: PluginUiInlineSurfacePlacementProjection[] = [];
+    for (const placements of placementsBySurface.values()) {
+        const match = readWidgetPlacementMatch(placements);
+        if (match.kind === 'unique' && match.placement.availability.state === 'available'
+            && canRenderPluginUiProjectionEntry(match.placement, policyContext)) renderable.push(match.placement);
+    }
+    return Object.freeze(renderable);
 }
 
 /**
- * Every projected widget placement for one exact qualified identity and
- * target. Callers still require exactly one: a duplicate identity is a
- * projection violation, never an ordering tie-break.
+ * The placement for one exact qualified identity and optional target.
+ * A duplicate is a projection violation, never an ordering tie-break.
  */
-export function selectWidgetPlacementsBySurface(
+export function resolveWidgetPlacementBySurface(
     projection: PluginUiProjectionModel,
     surface: PluginContributionIdentityV1,
     target?: WidgetTargetKind,
-): readonly PluginUiInlineSurfacePlacementProjection[] {
-    return selectPluginUiWidgetEntriesV1(Object.values(projection.surfacePlacementsById), { surface, targetKind: target });
+): WidgetPlacementMatch {
+    return readWidgetPlacementMatch(selectPluginUiWidgetEntriesV1(
+        Object.values(projection.surfacePlacementsById), { surface, targetKind: target },
+    ));
 }
 
 /**

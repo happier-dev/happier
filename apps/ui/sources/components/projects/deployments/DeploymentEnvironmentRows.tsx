@@ -23,6 +23,8 @@ import { ItemGroup, ItemGroupDefaultSurfaceProvider } from '@/components/ui/list
 import { useItemGroupRowPosition } from '@/components/ui/lists/ItemGroupRowPosition';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
+import { Tooltip } from '@/components/ui/overlays/Tooltip';
+import { useIsWidgetFrameBody } from '@/components/widgets/frame/widgetFrameBody';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text } from '@/components/ui/text/Text';
 import { useCompactRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
@@ -277,9 +279,8 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
     },
     byline: (row, layout) => {
       const columns = layout?.fieldColumns === true;
-      // Beside the columns, a fact that has one shows only where the person chose it in Columns, never under the name.
       const facts = columns
-        ? contributed.byline.filter(fact => fact.field.declaration.column === undefined)
+        ? contributed.byline.filter(fact => !layout.shownColumnKeys?.has(fact.field.id))
         : contributed.byline.slice(0, 2);
       const deploying = row.steps?.some(step => step.state === 'running') === true;
       const caption = deploying ? formatDeployingRowStepCaption(row.steps, row.stepCaption) : row.stepCaption;
@@ -293,20 +294,21 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
       );
       const age = !columns && !row.steps ? row.lastDeployAtMs : null;
       if (cause === null && age === null && line === null && facts.length === 0) return null;
+      const rowId = testID(row);
+      const onOpen = () => openEnvironment(row);
+      const bylineReadout = { testID: `${rowId}.byline`, onOpen };
       return <View pointerEvents="box-none" style={rowStyles.byline}>
-        {age !== null || line !== null ? <View pointerEvents="none" style={rowStyles.bylineTextWrap}>
-          {age === null ? <Text variant="meta" numberOfLines={1} style={rowStyles.meta}>{line}</Text>
-            : <DeploymentRowAge atMs={age} prefix={[line, row.lastDeployVersion].filter(Boolean).join(' · ')} />}
-        </View> : null}
+        {age !== null ? <DeploymentRowAge atMs={age} prefix={[line, row.lastDeployVersion].filter(Boolean).join(' · ')}
+          readout={bylineReadout} /> : line !== null ? <DeploymentBylineText text={line} {...bylineReadout} /> : null}
         {facts.map(fact => <ServiceBylineFact key={fact.field.id} fact={fact}
-          environmentId={row.environmentId} collectorMachineId={row.collectorMachineId} testID={`${testID(row)}:byline:${fact.field.id}`}
-          onOpen={() => openEnvironment(row)} />)}
-        {cause !== null ? <View pointerEvents="none" testID={`${testID(row)}.causeWrap`} style={rowStyles.bylineCauseWrap}>
-          <Text variant="meta" numberOfLines={2} style={rowStyles.meta} testID={`${testID(row)}.cause`}>{cause}</Text>
-        </View> : null}
+          environmentId={row.environmentId} collectorMachineId={row.collectorMachineId} testID={`${rowId}:byline:${fact.field.id}`}
+          onOpen={onOpen} />)}
+        {cause !== null ? <Tooltip label={cause} onPress={onOpen} testID={`${rowId}.causeWrap`} style={rowStyles.bylineCauseControl}>
+          <Text variant="meta" numberOfLines={2} style={rowStyles.meta} testID={`${rowId}.cause`}>{cause}</Text>
+        </Tooltip> : null}
       </View>;
     },
-    bylineHasControls: contributed.byline.length > 0,
+    bylineHasControls: true,
     fields: contributed.columns.map(column => ({ ...column, listColumn: !phone,
       ...('field' in column ? { control: true } : {}),
       render: row => renderDeploymentEnvironmentColumn(column, row, testID(row), openEnvironment),
@@ -378,14 +380,31 @@ function useAuthoredRows(items: readonly EnvironmentItem[], parts: readonly RowP
   }, [accountId, items, parts, presentations]);
 }
 
+type DeploymentBylineReadout = Readonly<{ testID: string; onOpen: () => void }>;
+
+function DeploymentBylineText(props: DeploymentBylineReadout & Readonly<{ text: string; children?: React.ReactNode }>) {
+  return <Tooltip label={props.text} onPress={props.onOpen} testID={props.testID} style={rowStyles.bylineTextControl}>
+    {props.children ?? <Text variant="meta" style={rowStyles.meta} numberOfLines={1}>{props.text}</Text>}
+  </Tooltip>;
+}
+
 function DeploymentRowAge(props: Readonly<{
   atMs: number;
   prefix: string | null;
+  readout?: DeploymentBylineReadout;
 }>) {
   const age = useCompactRelativeTime(props.atMs);
-  return <Text variant="meta" style={rowStyles.meta} numberOfLines={1}>
-    {props.prefix ? `${props.prefix} · ${age}` : age}
-  </Text>;
+  const text = props.prefix ? `${props.prefix} · ${age}` : age;
+  if (!props.readout) return <Text variant="meta" style={rowStyles.meta} numberOfLines={1}>{text}</Text>;
+  // A narrow row cuts what leads the line, never the time (R6-LIVE N15).
+  return <DeploymentBylineText text={text} {...props.readout}>
+    {props.prefix ? (
+      <View style={rowStyles.ageLine}>
+        <Text variant="meta" style={rowStyles.meta} numberOfLines={1}>{props.prefix}</Text>
+        <Text variant="meta" style={rowStyles.age} numberOfLines={1}>{` · ${age}`}</Text>
+      </View>
+    ) : undefined}
+  </DeploymentBylineText>;
 }
 
 function DeploymentRemovedState(props: Readonly<{ atMs: number; testID: string }>) {
@@ -477,6 +496,9 @@ export function ServicesPageList<Item>(props: Readonly<{
   const inSection = useItemGroupRowPosition() !== null;
   const enclosingEdgePx = React.useContext(HappierColumnEdgeContext);
   const sheetAfter = React.useContext(ServicesPageSheetAfterContext);
+  // A Home card's body is its own list scope (the frame starts it): the rows stand on the card's edges under its
+  // summary, with no page column and no column bar (lab Checks and Status cards).
+  const inCard = useIsWidgetFrameBody();
   const collection = (
     <CoreCollectionScope renderCollectionRowPresentation={props.columns ? renderServiceColumnRowPresentation : undefined}>
       <Collection<Item>
@@ -486,7 +508,7 @@ export function ServicesPageList<Item>(props: Readonly<{
         anatomy={props.anatomy}
         accessibilityLabel={props.accessibilityLabel}
         presentation={props.presentation ?? 'list'}
-        {...(props.hideListColumnHeader ? { hideListColumnHeader: true } : {})}
+        {...(props.hideListColumnHeader || inCard ? { hideListColumnHeader: true } : {})}
         detail="none"
         scroll="page"
         minListWidth={0}
@@ -500,6 +522,7 @@ export function ServicesPageList<Item>(props: Readonly<{
       />
     </CoreCollectionScope>
   );
+  if (inCard) return collection;
   return (
     <HappierColumnEdgeContext.Provider value={inSection ? HAPPIER_PAGE_METRICS.sheetInsetPx : enclosingEdgePx}>
     <ListPresentationProvider value="page" pageInsets="contained">
@@ -521,8 +544,10 @@ const rowStyles = StyleSheet.create((theme) => ({
   byline: {
     flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', flexShrink: 1, columnGap: theme.space.s8, rowGap: theme.space.s2,
   },
-  bylineTextWrap: { flexShrink: 1, minWidth: 0 },
-  bylineCauseWrap: { width: '100%', minWidth: 0 },
+  bylineTextControl: { flexShrink: 1, minWidth: 0, pointerEvents: 'auto' },
+  bylineCauseControl: { width: '100%', minWidth: 0, pointerEvents: 'auto' },
+  ageLine: { flexDirection: 'row', minWidth: 0 },
+  age: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 0 },
   stepDots: { flexDirection: 'row', alignItems: 'center', gap: 3 },
   stepDot: { width: 5, height: 5, borderRadius: 999 },
   stepDotNow: { width: 12 },

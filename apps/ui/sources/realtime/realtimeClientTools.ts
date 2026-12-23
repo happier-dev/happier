@@ -5,7 +5,9 @@ import {
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveToolSessionId } from '@/voice/tools/resolveToolSessionId';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
+import { resolveVoiceActionExecution, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
 import {
+  isVoiceSdkSafeActionSpec,
   listVoiceClientToolNames,
   listVoiceSdkSafeToolActionSpecs,
 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -21,12 +23,14 @@ import {
  */
 type RealtimeClientTools = Readonly<Record<string, VoiceToolHandler>>;
 
-export function createRealtimeClientTools(input: Readonly<{
+type RealtimeClientToolContext = Readonly<{
   currentUiContext?: VoiceCurrentUiToolPort;
   currentServerId?: string;
   resolveCurrentSessionAddress?: () => Promise<SessionAddress | null>;
-}> = {}): RealtimeClientTools {
-  const allTools = createVoiceToolHandlers({
+}>;
+
+function createRealtimeClientToolHandlers(input: RealtimeClientToolContext): RealtimeClientTools {
+  return createVoiceToolHandlers({
     currentServerId: input.currentServerId,
     resolveCurrentSessionAddress: input.resolveCurrentSessionAddress,
     resolveSessionId: async (explicitSessionId) =>
@@ -36,6 +40,10 @@ export function createRealtimeClientTools(input: Readonly<{
       }),
     ...(input.currentUiContext ? { currentUiContext: input.currentUiContext } : {}),
   });
+}
+
+export function createRealtimeClientTools(input: RealtimeClientToolContext = {}): RealtimeClientTools {
+  const allTools = createRealtimeClientToolHandlers(input);
   const tools: Record<string, VoiceToolHandler> = {};
   for (const toolName of listVoiceClientToolNames()) {
     const handler = allTools[toolName];
@@ -48,17 +56,20 @@ export function createRealtimeClientTools(input: Readonly<{
  * Direct SDK execute callbacks have no canonical call identity. Effects use
  * canonical tool calls and the Action barrier; these callbacks execute reads.
  */
-export function createRealtimeReadOnlyClientTools(input: Readonly<{
-  currentUiContext?: VoiceCurrentUiToolPort;
-  currentServerId?: string;
-  resolveCurrentSessionAddress?: () => Promise<SessionAddress | null>;
-}> = {}): RealtimeClientTools {
-  const allTools = createRealtimeClientTools(input);
+export function createRealtimeReadOnlyClientTools(input: RealtimeClientToolContext = {}): RealtimeClientTools {
+  const allTools = createRealtimeClientToolHandlers(input);
   const tools: Record<string, VoiceToolHandler> = {};
   for (const spec of listVoiceSdkSafeToolActionSpecs()) {
     const toolName = String(spec.bindings?.voiceClientToolName ?? '').trim();
     const handler = allTools[toolName];
     if (toolName && handler) tools[toolName] = handler;
   }
+  tools[VOICE_ACTION_EXECUTE_TOOL_NAME] = async parameters => {
+    const target = resolveVoiceActionExecution(parameters);
+    if (!target || target.toolName || !isVoiceSdkSafeActionSpec(target.spec)) {
+      throw new Error('voice_read_tool_unavailable');
+    }
+    return allTools[VOICE_ACTION_EXECUTE_TOOL_NAME]!(parameters);
+  };
   return Object.freeze(tools);
 }

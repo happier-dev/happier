@@ -328,6 +328,45 @@ describe('HappierCollectionList (list presentation)', () => {
     mount.unmount();
   });
 
+  it('hands focus back to the magnifier that returns when the field closes, so the magnifier sees its focus', async () => {
+    // The magnifier is gone while the field stands in its place and mounts again on close; the focus it is handed
+    // must reach it as a focus event, or its keyboard ring never draws (J28, Visual Check p311).
+    let query = 'release';
+    const focusEvents: string[] = [];
+    const searchHost: HappierCollectionListHost = {
+      ...host,
+      SearchToggle: (props) => (
+        <Pressable testID={props.testID} onPress={props.onPress} onFocus={() => { focusEvents.push('toggle'); }}
+          ref={(node: unknown) => {
+            const element = node as { focus?: () => void } | null;
+            props.controlRef?.(element ? { focus: () => element.focus?.() } : null);
+          }}><Text>find</Text></Pressable>
+      ),
+      SearchField: (props) => (
+        <View>
+          <TextInput testID={props.testID ?? 'search'} value={props.value} placeholder={props.placeholder} />
+          {props.onClose ? <Pressable testID="search:close" onPress={props.onClose}><Text>close</Text></Pressable> : null}
+        </View>
+      ),
+    };
+    const list = () => (
+      <HappierCollectionList host={searchHost} title="Sessions"
+        search={{ testID: 'search', value: query, onChangeText: (next) => { query = next; }, placeholder: 'Search sessions', collapsible: true }}>
+        <Text>row</Text>
+      </HappierCollectionList>
+    );
+    const mount = mountThroughReactNativeWeb(list());
+    expect(mount.container.querySelector('[data-testid="search:toggle"]')).toBeNull();
+    await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="search:close"]')!.click(); });
+    await mount.render(list());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const toggle = mount.container.querySelector<HTMLElement>('[data-testid="search:toggle"]');
+    expect(toggle).not.toBeNull();
+    expect(document.activeElement).toBe(toggle);
+    expect(focusEvents).toEqual(['toggle']);
+    mount.unmount();
+  });
+
   it('keeps the magnifier and the add control together at the title row\'s end', () => {
     const searchHost: HappierCollectionListHost = {
       ...host,
@@ -428,7 +467,12 @@ describe('HappierCollectionList (list presentation)', () => {
 
       await mount.render(<HappierCollectionListGroupLabel host={glyphHost} testID="folder" title="geometry" count={3}
         disclosure={{ expanded: false, onToggle: () => {}, alwaysShowChevron: true }} />);
-      expect(hiddenFrom('text-groupCount')).toBe(true);
+      // Folded, a folder says how many rows it hides; open, its rows are listed and no empty place parts name and chevron.
+      expect(hiddenFrom('text-groupCount')).toBe(false);
+      expect(hiddenFrom('folder:chevron')).toBe(false);
+      await mount.render(<HappierCollectionListGroupLabel host={glyphHost} testID="folder" title="geometry" count={3}
+        disclosure={{ expanded: true, onToggle: () => {}, alwaysShowChevron: true }} />);
+      expect(mount.container.querySelector('[data-testid="text-groupCount"]')).toBeNull();
       expect(hiddenFrom('folder:chevron')).toBe(false);
 
       // A plain label says its count the same way.

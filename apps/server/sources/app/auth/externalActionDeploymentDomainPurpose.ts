@@ -44,6 +44,7 @@ export function readExternalActionDeploymentDomainPurpose(binding: ExternalActio
     const projection = reviewedCreate ? proof.reviewedChild?.deploymentNativeAdmission : binding.deploymentNativeAdmission;
     const admitted = isDeploymentDomainNativeAdmissionV1(projection) ? projection : null;
     if (admitted && admitted.actionId !== effectActionId || !admitted && !reviewedCreate && !teardownRemoval && !membershipAdd) return null;
+    if (admitted?.certificateRenewal !== undefined) return null;
     const secret = EnvironmentSecretLaunchAdmissionInputV1Schema.safeParse(proof.body);
     if (isDeploymentDomainAddActionIdV1(effectActionId) && (admitted || membershipAdd) && secret.success
         && secret.data.materialization.kind === 'domain' && secret.data.materialization.use === undefined

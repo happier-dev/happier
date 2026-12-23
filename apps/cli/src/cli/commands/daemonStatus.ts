@@ -62,6 +62,9 @@ async function tryReadLightweightDaemonStatusSnapshot(): Promise<unknown | null>
   }
 
   const { machineId, machineRegistrationState, machineRegistered } = registrationResult.registration;
+  const homeRoute = daemonRunning && daemonState?.homeRoute
+    ? (await import('@/daemon/homeRouteStatus')).readPublishedDaemonHomeRoute(daemonState.homeRoute)
+    : undefined;
   return {
     server: {
       activeServerId: ctx.activeServerId,
@@ -84,6 +87,7 @@ async function tryReadLightweightDaemonStatusSnapshot(): Promise<unknown | null>
       startupSource: typeof daemonState?.startupSource === 'string' ? daemonState.startupSource : undefined,
       serviceManaged: daemonServiceManaged,
       serviceLabel: daemonServiceLabel,
+      ...(homeRoute ? { homeRoute } : {}),
     },
     service: {
       installed: false,
@@ -249,10 +253,11 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
       if (runningState.httpPort) {
         console.log(`  HTTP Port: ${runningState.httpPort}`);
       }
+      const { formatUnregisteredMachine, readPublishedDaemonHomeRoute } = await import('@/daemon/homeRouteStatus');
       console.log(`  Machine RPCs: ${inspection.machineControlReady === true
         ? chalk.green('registered')
         : inspection.machineControlReady === false
-          ? chalk.red('not registered — this daemon cannot serve machine RPCs')
+          ? chalk.red(await formatUnregisteredMachine(readPublishedDaemonHomeRoute(runningState.homeRoute)))
           : chalk.gray('(unknown — readiness unconfirmed)')}`);
     } else if (inspection.status === 'starting') {
       console.log(chalk.yellow('⚠️  Daemon is starting or control status is unknown'));
@@ -261,6 +266,12 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
       console.log(chalk.yellow('⚠️  Daemon state exists but process not running (stale)'));
     } else {
       console.log(chalk.red('❌ Daemon is not running'));
+    }
+
+    if (state?.homeRoute && (inspection.status === 'starting' || inspection.status === 'running')) {
+      const { readPublishedDaemonHomeRoute, formatPublishedDaemonHomeRoute } = await import('@/daemon/homeRouteStatus');
+      const homeRoute = readPublishedDaemonHomeRoute(state.homeRoute);
+      if (homeRoute) console.log(`  Home connection: ${await formatPublishedDaemonHomeRoute(homeRoute)}`);
     }
 
     if (state) {

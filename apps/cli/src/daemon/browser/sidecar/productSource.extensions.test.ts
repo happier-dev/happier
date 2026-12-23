@@ -84,9 +84,7 @@ describe('persistent browser profile launch', () => {
             });
             },
         });
-        const runtime = await factory({ machineId: 'machine', readMachineMemory: () => ({ reported: true,
-            totalBytes: 8 * 1024 ** 3, availableBytes: 8 * 1024 ** 3, usedBytes: 0,
-            pressure: { level: 'calm', source: 'none' } }) });
+        const runtime = await factory({ machineId: 'machine' });
         if (!runtime.ok) throw new Error(runtime.errorCode);
         const broker = createBrowserDaemonControlBroker();
         broker.registerAdapter(runtime.adapter);

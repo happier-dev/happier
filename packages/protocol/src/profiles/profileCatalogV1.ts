@@ -4,10 +4,10 @@ import { ProfileReferenceGuardReadResponseV1Schema, openProfileRecordContentV1, 
 import { openProfileTransferContentV1, type ProfileTransferControlV1, type ProfileTransferRowReadResponseV1 } from './profileTransferV1.js';
 import { PROFILE_TRANSFER_ACCOUNT_SCOPED_BLOB_KIND_V1 } from './profileTransferSchemaV1.js';
 import { resolveProfileCatalogAuthorityV1 } from './read.js';
-import { convertStackSkillEntriesV1, readStackSkillIdsV1 } from '../prompts/library/skills/convertStackSkillEntriesV1.js';
+import { prepareRetainedProfileAttachmentsV1, hasRetainedProfileAttachmentsV1, type RetainedProfileAttachmentConversionV1 } from './convertRetainedProfileAttachmentsV1.js';
+import { retainAccountRoleArtifactV1 } from '../prompts/roles/accountRoleActions.js';
 
-type ProfileSkillMigrationV1 = Readonly<{
-  readArtifactHeaders: Parameters<typeof readStackSkillIdsV1>[1]['readArtifactHeaders'];
+type ProfileAttachmentMigrationV1 = RetainedProfileAttachmentConversionV1 & Readonly<{
   beforeWrite?(catalog: Extract<ProfileCatalogSnapshotV1, { status: 'partial' }>): Promise<boolean>;
   writeRecord(record: ProfileRecordV1, expectedRevision: number): Promise<
     Readonly<{ status: 'updated'; revision: number }> | Readonly<{ status: 'unavailable' | 'conflict' }>>;
@@ -89,7 +89,7 @@ type ProfileCatalogLoadInputV1 = Readonly<{
   /** Genuine captured predecessor baseline; omitted for pure conversion/reference censuses. */
   readSource?: () => Promise<unknown>;
   /** Runtime projections opt in; reference/transfer censuses remain read-only. */
-  skillMigration?: ProfileSkillMigrationV1;
+  attachmentMigration?: ProfileAttachmentMigrationV1;
   signal?: AbortSignal;
 }>;
 
@@ -215,32 +215,33 @@ async function readProfileCatalogV1(input: ProfileCatalogLoadInputV1,
   const inventory = { records, tombstones, diagnostics, referenceGuardRevision: guard.revision,
     authority: control?.record.phase === 'active' ? 'active' as const : 'inactive' as const, control, controlRevision,
     ...(source ? { source } : {}) };
-  if (complete && diagnostics.length === 0 && input.skillMigration
+  if (complete && diagnostics.length === 0 && input.attachmentMigration
     && (source === 'destination' || control?.record.phase === 'active')) {
-    const updates: ProfileCatalogRecordV1[] = [];
-    for (const row of records) {
-      const classified = await readStackSkillIdsV1(row.record.promptStack.filter(entry => entry.enabled && entry.skillMigrationV1 !== true), input.skillMigration);
-      if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-      if (classified.status !== 'ready') return { status: 'unavailable', reason: 'invalid-stored-content' };
-      const converted = convertStackSkillEntriesV1(row.record.promptStack, { kind: 'profile' }, classified);
-      const skillSeeds = [...new Set([...row.record.skillSeeds, ...converted.skillIds])];
-      if (JSON.stringify(skillSeeds) === JSON.stringify(row.record.skillSeeds)
-        && converted.remainingEntries.every((entry, index) => entry === row.record.promptStack[index])) continue;
-      // Retained entry ids are the start/attach authority for old Session exclusions.
-      updates.push({ revision: row.revision, record: { ...row.record, skillSeeds, promptStack: converted.remainingEntries } });
-    }
-    if (updates.length > 0 && input.skillMigration.beforeWrite) {
+    const migration = input.attachmentMigration;
+    const pending = records.filter(({ record }) => hasRetainedProfileAttachmentsV1(record));
+    if (pending.length && migration.beforeWrite) {
       const projection = { ...inventory, status: 'partial' as const };
-      if (!await input.skillMigration.beforeWrite(projection)) return projection;
+      if (!await migration.beforeWrite(projection)) return projection;
     }
-    for (const row of updates) {
+    const conversions = [];
+    for (const row of pending) {
       if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-      const written = await input.skillMigration.writeRecord(row.record, row.revision);
+      const converted = await prepareRetainedProfileAttachmentsV1(row.record, migration);
+      if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
+      if (!converted) return { status: 'unavailable', reason: 'invalid-stored-content' };
+      conversions.push({ ...converted, revision: row.revision });
+    }
+    for (const conversion of conversions) {
+      if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
+      if (conversion.roleArtifact) {
+        await retainAccountRoleArtifactV1({ ...migration, ...conversion.roleArtifact, signal: input.signal ?? migration.signal });
+        if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
+      }
+      const written = await migration.writeRecord(conversion.record, conversion.revision);
       if (written.status !== 'updated') return { status: 'unavailable', reason: written.status === 'conflict' ? 'reference-conflict' : 'unreachable' };
     }
-    // Updates advance the reference guard. Admit a fresh full census, rather than
-    // pairing new records with the pre-write reference/transfer capture.
-    if (updates.length > 0) return readProfileCatalogV1(input, history);
+    // Updates advance the reference guard. Admit a fresh full census.
+    if (pending.length) return readProfileCatalogV1(input, history);
   }
   return { ...inventory, status: complete && diagnostics.length === 0 ? 'ready' : 'partial' };
 }

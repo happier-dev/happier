@@ -12,14 +12,14 @@ import type { ShareSheetActions, ShareSheetModel, ShareSheetPresentation } from 
 import { createDocumentShareAdapter, type DocumentShareKind } from './documentShareAdapter';
 import { useDocumentShareController } from './useDocumentShareController';
 import { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
-import { designRepoPreviewShareSubject, designWorkPreviewShareSubject, updateDesignPreviewLink, type DesignRepoShareIntent } from './designPreviewShareSubject';
+import { designRepoPreviewShareSource, designWorkPreviewShareSource, updateDesignPreviewLink, type DesignRepoShareIntent } from './designPreviewShareSubject';
 import { DocumentPublicLinkSection } from './DocumentPublicLinkSection';
 import { useDocumentSharedFolderSections } from './DocumentSharedFolderSection';
 import { DocumentSignedInLinkDetails, useSignedInLinkOperation } from './DocumentSignedInLinkSection';
 import { Switch } from '@/components/ui/forms/Switch';
 import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
 import { ReviewedDocumentShareSheet, type ReviewedDocumentShareSelection } from './ReviewedDocumentShareSheet';
-import { useLinkedWorkflowShareOffer } from './useLinkedWorkflowShareOffer';
+import { useLinkedDocumentShareOffer } from './useLinkedDocumentShareOffer';
 import { Modal } from '@/modal';
 import { Text } from '@/components/ui/text/Text';
 import { useStorePublishDestinations } from '@/components/store/publish/useStorePublishDestinations';
@@ -54,8 +54,8 @@ export type DocumentShareSheetProps = Readonly<{
 const DEFAULT_TEST_ID = 'document-share-editor';
 function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ scope: ServerAccountScope }>): React.ReactElement {
     const controller = useDocumentShareController({ artifactId: props.artifactId, kind: props.kind, scope: props.scope,
-        reviewLinkedWorkflows: props.kind === 'approval-profile.v1' });
-    const linkedWorkflows = useLinkedWorkflowShareOffer({ scope: props.scope, linked: controller.linkedWorkflows,
+        reviewLinked: true });
+    const linkedDocuments = useLinkedDocumentShareOffer({ scope: props.scope, kind: props.kind, linked: controller.linked,
         grants: controller.model.grants });
     const publicLinkEnabled = useFeatureEnabled('sharing.public', { scopeKind: 'spawn', serverId: props.scope.serverId });
     const sharingPolicy = getArtifactKindPolicyV1(props.kind);
@@ -122,15 +122,15 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const canManagePublicLink = publicLinkAllowed && canManageLinks;
     const signedInRow = signedInLinkAllowed && canManageLinks;
     const { artifactId, scope } = props;
-    const workSubject = React.useMemo(() => workPreview ? designWorkPreviewShareSubject(scope, artifactId, props.revision) : undefined,
+    const workSource = React.useMemo(() => workPreview ? designWorkPreviewShareSource(scope, artifactId, props.revision) : undefined,
         [workPreview, scope.serverId, scope.accountId, artifactId, props.revision]);
-    const homeLink = useDocumentPublicLinkController({ artifactId, scope, kind: anonymousKind, subject: workSubject,
-        enabled: publicLinkAllowed && controller.canLoadPublicLink, canManage: canManagePublicLink });
+    const workSubject = React.useMemo(() => workSource?.(), [workSource]);
     const linkDestination = useDesignCloudLinkDestination(scope, workPreview && canManagePublicLink);
     const cloud = linkDestination.cloud;
-    const cloudSubject = React.useMemo(() => cloud ? designWorkPreviewShareSubject(scope, artifactId, props.revision, cloud.destination) : undefined,
-        [cloud, scope.serverId, scope.accountId, artifactId, props.revision]);
+    const cloudSubject = React.useMemo(() => cloud ? workSource?.(cloud.destination) : undefined, [cloud, workSource]);
     const cloudSelected = linkDestination.selection === 'cloud';
+    const homeLink = useDocumentPublicLinkController({ artifactId, scope, kind: anonymousKind, subject: workSubject,
+        enabled: !cloudSelected && publicLinkAllowed && controller.canLoadPublicLink, canManage: canManagePublicLink });
     const cloudLink = useDocumentPublicLinkController({ artifactId, scope, subject: cloudSubject, cloud,
         enabled: cloudSelected && controller.canLoadPublicLink, canManage: cloud !== undefined });
     const publicLink = cloudSelected ? cloudLink : homeLink;
@@ -138,9 +138,10 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         enabled: signedInLinkAllowed && controller.canLoadPublicLink, canManage: signedInRow });
     const signedInOperation = useSignedInLinkOperation(!signedInLink.loaded || signedInLink.loading || signedInLink.readOnly);
     const existingPreviewId = publicLink.publication?.subject.id;
-    const updatePreview = anonymousKind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && canManagePublicLink && existingPreviewId
+    const existingPreviewShareId = publicLink.publication?.id;
+    const updatePreview = anonymousKind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && canManagePublicLink && existingPreviewId && existingPreviewShareId
         ? (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => updateDesignPreviewLink(scope, existingPreviewId, isCurrent, photoDelivery,
-            cloudSelected && cloud ? { destination: cloud.destination, uploadPreview: cloudLink.uploadPreview } : undefined) : undefined;
+            cloudSelected && cloud ? { destination: cloud.destination, shareId: existingPreviewShareId } : undefined) : undefined;
     const folderSections = useDocumentSharedFolderSections({ scope: props.scope, artifactId: props.artifactId,
         editable: controller.model.editable });
     const publicLinkState = publicLink.error ? t('common.error')
@@ -152,7 +153,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         grants: controller.grants,
         grantRows: controller.model.grants,
         privateChoices: controller.privateChoices,
-        ...(linkedWorkflows.offer ? { linkedWorkflows: linkedWorkflows.offer } : {}),
+        ...(linkedDocuments.offer ? { linkedDocuments: linkedDocuments.offer } : {}),
         ...(props.linkPath ? { linkPath: props.linkPath } : {}),
         ...(props.onSendCopy ? { sendCopy: props.onSendCopy } : {}),
         loading: controller.loading,
@@ -207,7 +208,6 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         // A sheet with people to manage opens on the People composition (and a guest link's tab); grants apply as made.
         ...(canManagePublicLink || signedInRow ? {
             composition: 'people' as const,
-            footnote: t('shareSheet.documents.footnote'),
             summary: [
                 { icon: props.description ? 'info' as const : 'live' as const, text: props.description ?? t('shareSheet.documents.summary.live') },
                 ...(props.sealed ? [{ icon: 'lock' as const, text: t('shareSheet.documents.summary.sealed') }] : []),
@@ -226,7 +226,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         } } : {}),
     };
     return <>
-        {linkedWorkflows.run}
+        {linkedDocuments.run}
         <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions} adapter={adapter}
             presentation={props.presentation ?? 'full'} onRequestClose={props.onRequestClose} testID={props.testID ?? DEFAULT_TEST_ID}
             {...(props.publishHeaderActions ? { publishHeaderActions: props.publishHeaderActions } : {})} />
@@ -247,22 +247,24 @@ type RepoDocumentShareSheetProps = Readonly<{ scope: ServerAccountScope; repo: D
 
 function RepoDocumentLink({ scope, repo, onRequestClose }: RepoDocumentShareSheetProps): React.ReactElement {
     const enabled = useFeatureEnabled('sharing.public', { scopeKind: 'spawn', serverId: scope.serverId });
-    const subject = React.useMemo(() => designRepoPreviewShareSubject(scope, repo), [scope, repo]);
+    const source = React.useMemo(() => designRepoPreviewShareSource(scope, repo), [scope, repo]);
+    const subject = React.useMemo(() => source(), [source]);
     const kind = DESIGN_PREVIEW_ARTIFACT_KIND_V1;
-    const homeLink = useDocumentPublicLinkController({ scope, kind, subject, enabled, canManage: enabled });
     const linkDestination = useDesignCloudLinkDestination(scope, enabled);
     const suggestCloudLinks = useHappierCloudSuggestion(scope, 'happierCloud.hostLinks');
     const connectCloud = useConnectHappierCloud(onRequestClose);
     const cloud = linkDestination.cloud;
-    const cloudSubject = React.useMemo(() => designRepoPreviewShareSubject(scope, repo, cloud?.destination), [scope, repo, cloud]);
+    const cloudSubject = React.useMemo(() => source(cloud?.destination), [source, cloud]);
     const cloudSelected = linkDestination.selection === 'cloud';
+    const homeLink = useDocumentPublicLinkController({ scope, kind, subject, enabled: enabled && !cloudSelected, canManage: enabled });
     const cloudLink = useDocumentPublicLinkController({ scope, subject: cloudSubject, cloud,
         enabled: cloudSelected, canManage: cloud !== undefined });
     const link = cloudSelected ? cloudLink : homeLink;
     const previewId = link.publication?.subject.id;
-    const updatePreview = previewId
+    const existingPreviewShareId = link.publication?.id;
+    const updatePreview = previewId && existingPreviewShareId
         ? (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => updateDesignPreviewLink(scope, previewId, isCurrent, photoDelivery,
-            cloudSelected && cloud ? { destination: cloud.destination, uploadPreview: cloudLink.uploadPreview } : undefined) : undefined;
+            cloudSelected && cloud ? { destination: cloud.destination, shareId: existingPreviewShareId } : undefined) : undefined;
     if (!enabled) return <Text>{t('shareSheet.documents.errors.unavailable')}</Text>;
     return <DocumentPublicLinkSection key={`${link.scopeKey}:${link.publication?.id ?? 'off'}:${link.publication?.updatedAt ?? ''}`}
         link={link} kind={kind} idPrefix="" updatePreview={updatePreview}

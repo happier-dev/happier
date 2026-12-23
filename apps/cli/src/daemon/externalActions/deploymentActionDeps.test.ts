@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { databaseActionLocalIdV1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
 
@@ -74,6 +75,15 @@ it.each([
     true,
   ],
   [
+    'telemetry regression comparison',
+    telemetryReadAdmission(databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1), {
+      serverId: 'srv_home',
+      environmentId: 'environment',
+      measure: { kind: 'errorRate', route: '/shipments' },
+    }),
+    true,
+  ],
+  [
     'telemetry funnel read',
     telemetryReadAdmission('funnel/read', {
       serverId: 'srv_home',
@@ -85,7 +95,7 @@ it.each([
   ],
   ['an unadmitted plugin Action', undefined, false],
 ] as const)(
-  'gives an action.invoke root the daemon deployment owner only for %s that may bind its login',
+  'gives an action.invoke root the daemon deployment owner when needed by %s',
   (_name, admission, expected) => {
     expect(needsDaemonDeploymentActionDeps('action.invoke', admission)).toBe(
       expected,

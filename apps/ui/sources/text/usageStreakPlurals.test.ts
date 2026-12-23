@@ -27,3 +27,21 @@ describe('Usage recap active-day plurals', () => {
         expect(period(1)).not.toBe(period(2).replace('2', '1'));
     });
 });
+
+// "1 Merged PRs" (Shipped card, D1): the counted unit and the lines beside it take the singular for one.
+describe('Usage merged-PR plurals', () => {
+    it.each([['en', en], ['de', de], ['fr', fr], ['es', es], ['it', itLocale], ['pt', pt], ['ca', ca], ['pl', pl], ['ru', ru]] as const)('inflects the merged-PR unit in %s', (_name, locale) => {
+        const { mergedPrsUnit } = locale.usage.board.page;
+        expect(mergedPrsUnit({ count: 1 })).not.toBe(mergedPrsUnit({ count: 5 }));
+    });
+
+    it.each([['en', en], ['de', de], ['fr', fr], ['es', es], ['it', itLocale], ['pt', pt], ['ca', ca], ['pl', pl]] as const)('inflects the linked-PR count in %s', (_name, locale) => {
+        const { shippedCount } = locale.usage.board.charts;
+        expect(shippedCount({ count: 1 })).not.toBe(shippedCount({ count: 5 }).replace('5', '1'));
+    });
+
+    it.each([['en', en], ['de', de], ['fr', fr], ['es', es], ['pt', pt], ['ca', ca]] as const)('inflects the pull-request caption in %s', (_name, locale) => {
+        const { outcomesCaption } = locale.usage.board.work;
+        expect(outcomesCaption({ count: 1 })).not.toBe(outcomesCaption({ count: 2 }).replace('2', '1'));
+    });
+});

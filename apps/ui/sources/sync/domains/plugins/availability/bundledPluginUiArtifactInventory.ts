@@ -29,6 +29,8 @@ export type PluginHostBundledUiDeclaration = Readonly<{
     hasMachineRecipes?: boolean;
     /** Authored Check titles for presentation before full declarations load. */
     healthCheckKindTitles?: readonly Readonly<{ id: string; title: string }>[];
+    /** Complete placement facts for Actions with a placement, while their declarations stay lazy. */
+    actionPlacements?: readonly Pick<PluginActionContributionV2, 'scopes' | 'surfaces' | 'placementBindings'>[];
     /** Authored review presentation while the full declaration stays lazy. */
     actionPresentations?: readonly (Pick<PluginActionContributionV2, 'id'> & PluginProjectedActionReviewPresentation)[];
     entriesById: PluginDeclaredUiEntriesV1;

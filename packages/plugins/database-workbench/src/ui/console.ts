@@ -1,9 +1,13 @@
+import type { DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import {
     DATABASE_STATEMENT_RUN_ACTION_ID_V1,
     DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1,
 } from '@happier-dev/database-protocol';
 import {
+    DatabaseBuiltinEngineIdV1Schema,
     type DatabaseDescriptorV1,
+    type DatabaseFailureCauseV1,
+    type DatabaseReadStatementInputV1,
     type DatabaseOperationResultV1,
     type DatabaseStatementV1,
     type DatabaseValueV1,
@@ -20,11 +24,29 @@ import { databaseActionSettlement } from './actionSettlement.js';
 import { workbenchTargetKey } from '../targetIdentity.js';
 import { normalizeSavedQuerySql, savedQueryRef, type SavedQuery } from './savedQueries.js';
 
+type ConsoleReadRequest = DatabaseReadStatementInputV1 | DatabaseStatementReadSavedQueryInputV1;
+
+function nextStatementPage(result?: DatabaseOperationResultV1) {
+    if (!result?.ok || result.operation !== 'statement.run') return undefined;
+    const completeness = result.results.at(-1)?.completeness;
+    if (completeness && !completeness.complete && (completeness.continuation?.kind === 'rerun' || completeness.continuation?.kind === 'provider')) {
+        return completeness.continuation;
+    }
+    return undefined;
+}
+
+export function hasPricedDatabaseStatements(descriptor: DatabaseDescriptorV1): boolean {
+    return descriptor.capabilities.some(capability =>
+        capability.operation === 'statement.run' && capability.available && capability.pricing === 'provider_bytes');
+}
+
 export type ConsoleExecution = Readonly<{
     mode: 'read' | 'write'; running: boolean;
     result?: DatabaseOperationResultV1;
     error?: Readonly<{
         message: string; hint?: string; code?: string; phase?: string; requestId?: string; outcomeUnknown?: true;
+        cause?: DatabaseFailureCauseV1;
+        details?: unknown;
         range?: ConsoleSelection; positionedIn?: string; statementRange?: ConsoleSelection;
     }>;
 }>;
@@ -40,9 +62,9 @@ export type WorkbenchConsoleHost = Readonly<{
     consoleState(targetKey: string): ReturnType<typeof createConsoleState>;
     target(targetKey: string): DatabaseDescriptorV1;
     statementRanges: WorkbenchOptions['statementRanges'];
-    client: Pick<WorkbenchClient, 'presentDeviceStorageError' | 'readDemandSubscriptionId'>;
+    client: Pick<WorkbenchClient, 'presentDeviceStorageError' | 'readDemandSubscriptionId' | 'writeDemandSubscriptionId'>;
 }>;
-export function createConsole(instance: WorkbenchConsoleHost, targetKey: string) {
+export function createConsole(instance: WorkbenchConsoleHost, targetKey: string, pageRows?: number) {
     const text = instance.consoleState(targetKey);
     const selection = createKeyedState<ConsoleSelection>(() => ({ start: 0, end: 0 }));
     const execution = createKeyedState<ConsoleExecution>(() => ({ mode: 'read', running: false }));
@@ -54,15 +76,27 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
     function flushDraft() {
         return text.flushDraft().catch(instance.client.presentDeviceStorageError);
     }
-    function binding(explainMode?: 'plan' | 'analyze'): WorkbenchControlBinding {
+    let originalRead: ConsoleReadRequest | undefined;
+    function binding(explainMode?: 'plan' | 'analyze', page = false, estimateOnly = false): WorkbenchControlBinding {
         let submitted: ReturnType<typeof selectConsoleStatements> = [];
         let submittedSql: string | undefined;
         const controller: PluginUiActionControlController = {
             async prepare({ signal }) {
                 if (closed || signal.aborted || execution.get('run').running) return null;
-                const mode = execution.get('run').mode;
+                const heldExecution = execution.get('run');
+                const mode = heldExecution.mode;
+                if (page) {
+                    const next = nextStatementPage(heldExecution.result);
+                    if (!next || !originalRead) return null;
+                    execution.set('run', { mode, running: true, result: heldExecution.result });
+                    const input = next.kind === 'provider'
+                        ? { ...originalRead, pricing: next.request }
+                        : { ...originalRead, demand: next.demand };
+                    return { input: projectNativeJsonValueForTransport(input) };
+                }
                 const sql = text.get().sql;
-                const { engine, target } = instance.target(targetKey);
+                const descriptor = instance.target(targetKey);
+                const { engine, target } = descriptor;
                 const selected = selection.get('selection');
                 const statements = selectConsoleStatements(sql, selected, explainMode ? 'read' : mode,
                     () => instance.statementRanges(sql, engine));
@@ -91,29 +125,48 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
                 const demandMatches = !savedOperand || workbenchTargetKey(target) === workbenchTargetKey({
                     kind: 'connection', ...savedOperand.connectionRef,
                 });
-                const subscriptionId = demandMatches && (explainMode || mode === 'read')
-                    ? await instance.client.readDemandSubscriptionId?.(target, signal)
-                    : undefined;
+                let subscriptionId: string | undefined;
+                if (!explainMode && mode === 'write') subscriptionId = instance.client.writeDemandSubscriptionId?.(target);
+                else if (demandMatches) subscriptionId = await instance.client.readDemandSubscriptionId?.(target, signal);
                 if (closed || signal.aborted || execution.get('run').running) return null;
-                const demand = subscriptionId === undefined ? {} : { subscriptionId };
+                const demand: Pick<DatabaseReadStatementInputV1, 'subscriptionId'> =
+                    subscriptionId === undefined ? {} : { subscriptionId };
                 submitted = statements;
                 submittedSql = sql;
-                execution.set('run', { mode: execution.get('run').mode, running: true });
-                return { input: projectNativeJsonValueForTransport(savedOperand
-                    ? { operation: 'statement.run', mode, savedQuery: savedQueryRef(savedOperand), parameters: values[0] ?? [], ...demand }
-                    : explainMode
+                if (!explainMode && mode === 'read') {
+                    const readDemand: Pick<DatabaseReadStatementInputV1, 'subscriptionId' | 'demand'> =
+                        pageRows === undefined || DatabaseBuiltinEngineIdV1Schema.safeParse(engine).success
+                            ? demand : { ...demand, demand: { rows: pageRows } };
+                    const read: ConsoleReadRequest = savedOperand
+                        ? { operation: 'statement.run', mode, savedQuery: savedQueryRef(savedOperand), parameters: operands[0]!.parameters, ...readDemand }
+                        : { operation: 'statement.run', target, mode, statement: operands[0]!, ...readDemand };
+                    if (estimateOnly) {
+                        if (!hasPricedDatabaseStatements(descriptor)) return null;
+                        execution.set('run', { mode, running: true });
+                        return { input: projectNativeJsonValueForTransport({ ...read, pricing: { kind: 'estimate' } }) };
+                    }
+                    originalRead = read;
+                    execution.set('run', { mode, running: true });
+                    return { input: projectNativeJsonValueForTransport(read) };
+                }
+                originalRead = undefined;
+                if (estimateOnly) return null;
+                execution.set('run', { mode, running: true });
+                const input = explainMode
                     ? { operation: 'statement.explain', target, statement: operands[0]!, mode: explainMode, accessMode: 'read', ...demand }
-                    : mode === 'read' ? { operation: 'statement.run', target, mode, statement: operands[0]!, ...demand }
-                        : { operation: 'statement.run', target, mode, executionMode: 'transaction', statements: operands }) };
+                    : { operation: 'statement.run', target, mode, executionMode: 'transaction', statements: operands, ...demand };
+                return { input: projectNativeJsonValueForTransport(input) };
             },
             onSettled(value) {
                 if (closed) return;
                 const settled = databaseActionSettlement(value, explainMode ? 'statement.explain' : 'statement.run');
-                const mode = execution.get('run').mode;
+                const { mode, result: previousResult } = execution.get('run');
+                const retainedPage = page && previousResult?.ok ? previousResult : undefined;
                 if (settled.status === 'success') {
                     const result = settled.result;
                     if (result.ok) {
                         execution.set('run', { mode, running: false, result });
+                        if (estimateOnly || page) return;
                         const finishedAt = Date.now();
                         void text.recordMany(submitted.map(({ sql }, index) => {
                             const statement = result.operation === 'statement.run' ? result.results[index] : undefined;
@@ -124,12 +177,13 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
                     } else {
                         const cause = 'cause' in result ? result.cause : undefined;
                         const statement = submitted[cause?.statementIndex ?? 0];
-                        if (!explainMode && result.status === 'failed' && cause?.source === 'engine' && statement) {
+                        if (!explainMode && !estimateOnly && result.status === 'failed' && cause?.source === 'engine' && statement) {
                             void text.record({ sql: statement.sql, finishedAt: Date.now(), failed: true }).catch(instance.client.presentDeviceStorageError);
                         }
                         const characters = statement ? [...statement.sql] : [];
                         const offset = cause?.position && statement ? characters.slice(0, cause.position - 1).join('').length + statement.range.start : undefined;
-                        execution.set('run', { mode, running: false, result, error: { code: result.code,
+                        execution.set('run', { mode, running: false, result: retainedPage ?? result, error: { code: result.code,
+                            ...(cause ? { cause } : {}),
                             message: cause?.message ?? ('reason' in result ? result.reason ?? result.code : result.code),
                             ...(cause?.hint ? { hint: cause.hint } : {}),
                             ...(result.status === 'outcome_unknown' ? { outcomeUnknown: true } : {}),
@@ -141,13 +195,14 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
                     const details = settled.details;
                     const detailPhase = details && typeof details === 'object' && 'phase' in details ? details.phase : undefined;
                     const phase = settled.failureCause?.phase ?? (typeof detailPhase === 'string' ? detailPhase : undefined);
-                    execution.set('run', { mode, running: false, error: {
+                    execution.set('run', { mode, running: false, result: retainedPage, error: {
                         code: settled.code, message: settled.message,
+                        ...(details === undefined ? {} : { details }),
                         ...(phase ? { phase } : {}),
                         ...(settled.requestId ? { requestId: settled.requestId } : {}),
                         ...(settled.status === 'outcomeUnknown' ? { outcomeUnknown: true } : {}),
                     } });
-                } else execution.set('run', { mode, running: false });
+                } else execution.set('run', { mode, running: false, result: retainedPage });
                 submitted = [];
                 submittedSql = undefined;
             },
@@ -156,6 +211,8 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
             controller, get signal() { return cancellation.signal; } };
     }
     const run = binding();
+    const next = binding(undefined, true);
+    const estimate = binding(undefined, false, true);
     const explain = binding('plan');
     const analyze = binding('analyze');
     return {
@@ -184,13 +241,15 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
         flushDraft,
         dismissError(error: NonNullable<ConsoleExecution['error']>) {
             const held = execution.get('run');
-            if (held.error === error) execution.set('run', { mode: held.mode, running: false });
+            if (held.error === error) execution.set('run', {
+                mode: held.mode, running: false, ...(held.result?.ok ? { result: held.result } : {}),
+            });
         },
         setSelection: (value: ConsoleSelection) => { const held = selection.get('selection'); if (held.start !== value.start || held.end !== value.end) selection.set('selection', value); },
         setMode: (mode: ConsoleExecution['mode']) => { const held = execution.get('run'); if (held.mode !== mode) execution.set('run', { ...held, mode }); },
         setParameters: (value: readonly (readonly DatabaseValueV1[])[]) => { parameterInputs.set('parameters', value.map(inputs => inputs.map(parameterInput))); },
         setParameterInputs: (value: readonly (readonly ConsoleParameterInput[])[]) => { parameterInputs.set('parameters', value); },
-        run: () => run, explain: (mode: 'plan' | 'analyze' = 'plan') => mode === 'analyze' ? analyze : explain,
+        run: () => run, estimate: () => estimate, next: () => next, canContinue: (result?: DatabaseOperationResultV1) => nextStatementPage(result) !== undefined, explain: (mode: 'plan' | 'analyze' = 'plan') => mode === 'analyze' ? analyze : explain,
         cancel: async () => {
             if (!execution.get('run').running) return;
             const running = cancellation;

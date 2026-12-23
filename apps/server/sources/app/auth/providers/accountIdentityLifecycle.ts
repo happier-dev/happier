@@ -1,6 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
 import { db } from '@/storage/db';
-import { afterTx, inTx, type Tx } from '@/storage/inTx';
+import { afterTx, inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { isPrismaErrorCode } from '@/storage/prisma';
 import { markAccountProjectionChanges } from '@/app/changes/markAccountChanged';
 import { acquireAccountSessionOwnerMetadataFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
@@ -9,10 +10,13 @@ import { buildUpdateAccountUpdate, eventRouter } from '@/app/events/eventRouter'
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { buildAccountIdentitiesChangeV1 } from '@happier-dev/protocol/changes';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { storageSql } from '@/storage/storageSql';
 import type { PreparedIdentityConnection } from './identityProviders/types';
 import { buildLinkedIdentityManagementProjectionInTx } from './accountLinkedIdentityManagement';
 import { isAccountIdentityEligibleForGenericPresentation } from '@/app/auth/methods/registry';
+import { readSignInPolicyGeneration } from '@/app/auth/signInPolicyGeneration';
 import { changeUsernameInTx } from '@/app/social/usernameUpdate';
+import { buildHomeLoginEligibilityEnv, readHomeConfigSnapshotInTx } from '@/app/home/settings/homeSettings';
 import type { PreparedAccountAvatarBootstrap } from '@/app/account/profile/accountAvatar';
 
 export type IdentityManagementDeniedReason = 'required_by_team' | 'last_login_method' | 'management_unavailable';
@@ -29,9 +33,12 @@ export class IdentityManagementDeniedError extends Error {
 
 async function readIdentityManagementInTx(tx: Tx, input: { accountId: string; provider: string }) {
     const provider = input.provider.trim().toLowerCase();
+    const generation = readSignInPolicyGeneration();
+    const home = await readHomeConfigSnapshotInTx(tx);
     const projection = await buildLinkedIdentityManagementProjectionInTx(tx, {
         accountId: input.accountId,
-        env: process.env,
+        env: buildHomeLoginEligibilityEnv(home, generation),
+        homeGovernancePolicy: home.homeGovernancePolicy,
     });
     return projection.find((item) => item.providerId === provider) ?? null;
 }
@@ -76,12 +83,15 @@ async function publishIdentityChanges(tx: Tx, accountIdsInput: readonly string[]
     const accountIds = [...new Set(accountIdsInput)].sort();
     if (accountIds.length === 0) return;
     const accountChunks = portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 2 });
-    const accountRows = await Promise.all(accountChunks.map(ids => tx.account.findMany({
-        where: { id: { in: [...ids] } },
-        select: { id: true, name: true, username: true, avatar: true },
-        orderBy: { id: 'asc' },
-    })));
-    const accounts = accountRows.flat();
+    const accountSelect = { id: true, name: true, username: true, avatar: true } as const;
+    const accounts: Array<Prisma.AccountGetPayload<{ select: typeof accountSelect }>> = [];
+    for (const ids of accountChunks) {
+        accounts.push(...await tx.account.findMany({
+            where: { id: { in: [...ids] } },
+            select: accountSelect,
+            orderBy: { id: 'asc' },
+        }));
+    }
     if (accounts.length !== accountIds.length) throw new Error('account-not-found');
     const linkedProvidersByAccountId = await fetchLinkedProvidersForAccounts({
         tx,
@@ -208,6 +218,235 @@ export async function linkIdentityInTx(tx: Tx, intent: IdentityLinkIntent): Prom
     await publishIdentityChange(tx, intent.accountId);
 }
 
+export type MtlsIdentityChange = Readonly<{
+    current: Readonly<{
+        id: string;
+        accountId: string;
+        providerUserId: string;
+        providerLogin: string | null;
+        profile: unknown;
+    }>;
+    next: Readonly<{
+        providerUserId: string;
+        providerLogin: string | null;
+        profile: Prisma.InputJsonValue;
+    }>;
+}>;
+
+export class MtlsIdentitySnapshotStaleError extends Error {
+    constructor() {
+        super('mtls-identity-snapshot-stale');
+        this.name = 'MtlsIdentitySnapshotStaleError';
+    }
+}
+
+const mtlsIdentitySnapshotSelect = {
+    id: true, accountId: true, providerUserId: true, providerLogin: true, profile: true,
+} as const;
+
+const mtlsMappingIdentitySelect = {
+    ...mtlsIdentitySnapshotSelect,
+    eligibilityStatus: true,
+    eligibilityReason: true,
+    eligibilityCheckedAt: true,
+    eligibilityNextCheckAt: true,
+} as const;
+
+type MtlsMappingIdentity = Prisma.AccountIdentityGetPayload<{ select: typeof mtlsMappingIdentitySelect }>;
+type VerifiedMtlsIdentityChange = MtlsIdentityChange & Readonly<{ current: MtlsMappingIdentity }>;
+
+function findMtlsSubjectCollisions(
+    changes: readonly MtlsIdentityChange[], occupied: readonly Pick<MtlsMappingIdentity, 'accountId' | 'providerUserId'>[],
+): ReadonlySet<string> {
+    const occupants = new Map(occupied.map(({ accountId, providerUserId }) => [providerUserId, accountId]));
+    const destinations = new Map<string, string>();
+    const collisions = new Set<string>();
+    for (const { current: { accountId }, next: { providerUserId } } of changes) {
+        const occupant = occupants.get(providerUserId);
+        if (occupant !== undefined && occupant !== accountId) collisions.add(accountId);
+        const otherDestination = destinations.get(providerUserId);
+        if (otherDestination !== undefined) {
+            collisions.add(otherDestination);
+            collisions.add(accountId);
+        }
+        destinations.set(providerUserId, accountId);
+    }
+    return collisions;
+}
+
+/** Read the complete certificate cohort after the enclosing Home write admits it exclusively. */
+export async function readMtlsMappingIdentitiesInTx(tx: Tx, admittedAccountIds: readonly string[]) {
+    const rows = await tx.accountIdentity.findMany({
+        where: { provider: 'mtls' },
+        select: { ...mtlsMappingIdentitySelect, updatedAt: true },
+        orderBy: { accountId: 'asc' },
+    });
+    const admitted = new Set(admittedAccountIds);
+    if (admitted.size !== rows.length || rows.some(row => !admitted.has(row.accountId))) {
+        throw new TransactionReplayRequiredError('transaction-account-audience-changed');
+    }
+
+    return {
+        rows,
+        prepareChanges(resolveNext: (accountId: string) => MtlsIdentityChange['next'] | null) {
+            const changes = rows.flatMap(current => {
+                const next = resolveNext(current.accountId);
+                return next ? [{ current, next }] : [];
+            });
+            const collisions = findMtlsSubjectCollisions(changes, rows);
+            if (collisions.size > 0) return { status: 'collision', accountIds: collisions } as const;
+
+            return {
+                status: 'ready',
+                // Reuse the same admitted rows and checked destinations on this transaction only.
+                async apply() {
+                    const changedMappings = changes.filter(({ current, next }) =>
+                        current.providerUserId !== next.providerUserId || current.providerLogin !== next.providerLogin);
+                    await writeVerifiedMtlsIdentityChangesInTx(tx, changedMappings);
+                },
+            } as const;
+        },
+    };
+}
+
+// Includes the generated ID and timestamps, and all four authoritative eligibility fields.
+export const MTLS_IDENTITY_REBIND_BINDINGS_PER_ROW = 13;
+
+function sameMtlsIdentityEvidence(current: MtlsIdentityChange['current'], next: MtlsIdentityChange['next']): boolean {
+    return current.providerUserId === next.providerUserId && current.providerLogin === next.providerLogin
+        && isDeepStrictEqual(current.profile, next.profile);
+}
+
+async function updateMtlsIdentityEvidenceInTx(tx: Tx, changes: readonly MtlsIdentityChange[]): Promise<void> {
+    if (changes.length === 0) return;
+    const { sql, identifier, dialect } = storageSql();
+    const id = identifier('id');
+    const login = identifier('providerLogin');
+    const profile = identifier('profile');
+    const updatedAt = new Date();
+    for (const chunk of portableQueryChunks({ values: changes, bindingsPerValue: 5, fixedBindings: 2 })) {
+        const logins = chunk.map(({ current, next }) => sql.sql`WHEN ${current.id} THEN ${next.providerLogin}`);
+        const profiles = chunk.map(({ current, next }) => {
+            const encoded = JSON.stringify(next.profile);
+            const value = dialect === 'postgres' ? sql.sql`CAST(${encoded} AS jsonb)`
+                : dialect === 'mysql' ? sql.sql`CAST(${encoded} AS JSON)` : sql.sql`${encoded}`;
+            return sql.sql`WHEN ${current.id} THEN ${value}`;
+        });
+        const written = await tx.$executeRaw(sql.sql`
+            UPDATE ${identifier('AccountIdentity')}
+            SET ${login} = CASE ${id} ${sql.join(logins, ' ')} ELSE ${login} END,
+                ${profile} = CASE ${id} ${sql.join(profiles, ' ')} ELSE ${profile} END,
+                ${identifier('updatedAt')} = ${updatedAt}
+            WHERE ${identifier('provider')} = ${'mtls'}
+                AND ${id} IN (${sql.join(chunk.map(({ current }) => current.id))})
+        `);
+        if (written !== chunk.length) throw new MtlsIdentitySnapshotStaleError();
+    }
+}
+
+/** Apply one admitted mapping or evidence refresh without transferring a subject between Accounts. */
+export async function applyMtlsIdentityChangesInTx(
+    tx: Tx, changes: readonly MtlsIdentityChange[],
+): Promise<readonly string[]> {
+    if (changes.every(({ current, next }) => sameMtlsIdentityEvidence(current, next))) return [];
+    const accountIds = [...new Set(changes.map(({ current }) => current.accountId))].sort();
+    if (accountIds.length !== changes.length) throw new MtlsIdentitySnapshotStaleError();
+    await acquireAccountSessionOwnerMetadataFencesInTx(tx, accountIds, 'exclusive');
+
+    const byId = new Map<string, MtlsMappingIdentity>();
+    for (const ids of portableQueryChunks({ values: changes.map(({ current }) => current.id), bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.accountIdentity.findMany({
+            where: { provider: 'mtls', id: { in: [...ids] } },
+            select: mtlsMappingIdentitySelect,
+        });
+        for (const row of rows) byId.set(row.id, row);
+    }
+    const verified: VerifiedMtlsIdentityChange[] = [];
+    for (const { current, next } of changes) {
+        const actual = byId.get(current.id);
+        if (!actual || actual.accountId !== current.accountId
+            || actual.providerUserId !== current.providerUserId || actual.providerLogin !== current.providerLogin
+            || !isDeepStrictEqual(actual.profile, current.profile)) {
+            throw new MtlsIdentitySnapshotStaleError();
+        }
+        verified.push({ current: actual, next });
+    }
+
+    const rebinding = verified.filter(({ current, next }) => current.providerUserId !== next.providerUserId);
+    const destinations = new Set(rebinding.map(({ next }) => next.providerUserId));
+    const occupied: Array<Pick<MtlsMappingIdentity, 'providerUserId' | 'accountId'>> = [];
+    for (const subjects of portableQueryChunks({
+        values: [...destinations],
+        bindingsPerValue: 1,
+        fixedBindings: 1,
+    })) {
+        const rows = await tx.accountIdentity.findMany({
+            where: { provider: 'mtls', providerUserId: { in: [...subjects] } },
+            select: { providerUserId: true, accountId: true },
+        });
+        occupied.push(...rows);
+    }
+    if (occupied.some(({ providerUserId }) => !destinations.has(providerUserId))
+        || findMtlsSubjectCollisions(rebinding, occupied).size > 0) {
+        throw new ProviderAlreadyLinkedError();
+    }
+    return writeVerifiedMtlsIdentityChangesInTx(tx, verified);
+}
+
+async function writeVerifiedMtlsIdentityChangesInTx(
+    tx: Tx, changes: readonly VerifiedMtlsIdentityChange[],
+): Promise<readonly string[]> {
+    const changed = changes.filter(({ current, next }) => !sameMtlsIdentityEvidence(current, next));
+    const rebinding = changed.filter(({ current, next }) => current.providerUserId !== next.providerUserId);
+    await updateMtlsIdentityEvidenceInTx(tx, changed.filter(({ current, next }) => current.providerUserId === next.providerUserId));
+    // Replace the row lifetime so a delayed refresh of the old subject cannot update the new binding.
+    for (const ids of portableQueryChunks({ values: rebinding.map(({ current }) => current.id), bindingsPerValue: 1, fixedBindings: 1 })) {
+        const { count } = await tx.accountIdentity.deleteMany({ where: { provider: 'mtls', id: { in: [...ids] } } });
+        if (count !== ids.length) throw new MtlsIdentitySnapshotStaleError();
+    }
+    try {
+        for (const chunk of portableQueryChunks({ values: rebinding, bindingsPerValue: MTLS_IDENTITY_REBIND_BINDINGS_PER_ROW })) {
+            await tx.accountIdentity.createMany({ data: chunk.map(({ current, next }) => ({
+                accountId: current.accountId, provider: 'mtls', ...next, showOnProfile: false,
+                eligibilityStatus: current.eligibilityStatus, eligibilityReason: current.eligibilityReason,
+                eligibilityCheckedAt: current.eligibilityCheckedAt, eligibilityNextCheckAt: current.eligibilityNextCheckAt,
+            })) });
+        }
+    } catch (error) {
+        if (isPrismaErrorCode(error, 'P2002')) throw new ProviderAlreadyLinkedError();
+        throw error;
+    }
+    // The projected certificate status is still connected for every affected Account.
+    return changed.map(({ current }) => current.accountId).sort();
+}
+
+export async function readMtlsIdentityForAccountInTx(tx: Tx, accountId: string): Promise<MtlsIdentityChange['current'] | null> {
+    return await tx.accountIdentity.findUnique({
+        where: { accountId_provider: { accountId, provider: 'mtls' } },
+        select: mtlsIdentitySnapshotSelect,
+    });
+}
+
+export async function applySignedInMtlsIdentityInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    expectedIdentityId: string | null;
+    identity: MtlsIdentityChange['next'];
+}>): Promise<void> {
+    await acquireAccountSessionOwnerMetadataFencesInTx(tx, [input.accountId], 'exclusive');
+    const current = await readMtlsIdentityForAccountInTx(tx, input.accountId);
+    if ((current?.id ?? null) !== input.expectedIdentityId) throw new MtlsIdentitySnapshotStaleError();
+    if (current?.providerUserId === input.identity.providerUserId) {
+        await applyMtlsIdentityChangesInTx(tx, [{ current, next: input.identity }]);
+        return;
+    }
+    await linkIdentityInTx(tx, {
+        accountId: input.accountId,
+        provider: 'mtls',
+        ...input.identity,
+        showOnProfile: false,
+    });
+}
+
 export async function unlinkIdentityInTx(tx: Tx, input: { accountId: string; provider: string; clearMatchingUsername?: string | null }): Promise<void> {
     await acquireAccountSessionOwnerMetadataFencesInTx(tx, [input.accountId], "exclusive");
     const management = await readIdentityManagementInTx(tx, input);
@@ -280,7 +519,9 @@ export async function refreshIdentity(input: { accountId: string; provider: stri
         const { count } = await tx.accountIdentity.updateMany({
             where: { id: input.identityId, accountId: input.accountId, provider: input.provider }, data: input.data,
         });
-        if (count) await publishIdentityChange(tx, input.accountId);
+        const scheduleOnly = Object.keys(input.data).every(field =>
+            field === 'eligibilityCheckedAt' || field === 'eligibilityNextCheckAt');
+        if (count && !scheduleOnly) await publishIdentityChange(tx, input.accountId);
         // An offboarding verdict revokes sign-in like every other credential revocation: other API
         // nodes may have admitted (and cached) this Account from the stored result while this check ran.
         if (count && input.data.eligibilityStatus === "ineligible") {
@@ -320,17 +561,21 @@ export async function readIdentityEligibilityStatus(identityId: string): Promise
 }
 
 export async function setIdentityVisibilityInTx(tx: Tx, input: { accountId: string; provider: string; showOnProfile: boolean }): Promise<boolean> {
-    if (!isAccountIdentityEligibleForGenericPresentation(process.env, input.provider)) return false;
+    if (input.provider === 'mtls' || !isAccountIdentityEligibleForGenericPresentation(process.env, input.provider)) return false;
     await acquireAccountSessionOwnerMetadataFencesInTx(tx, [input.accountId], "content");
     const management = await readIdentityManagementInTx(tx, input);
     if (management && !management.canPublishProfile) {
         throw new IdentityManagementDeniedError(management.publishProfileReason ?? 'management_unavailable');
     }
+    const identity = { accountId: input.accountId, provider: input.provider };
     const { count } = await tx.accountIdentity.updateMany({
-        where: { accountId: input.accountId, provider: input.provider }, data: { showOnProfile: input.showOnProfile },
+        where: { ...identity, showOnProfile: !input.showOnProfile }, data: { showOnProfile: input.showOnProfile },
     });
-    if (count) await publishIdentityChange(tx, input.accountId);
-    return count > 0;
+    if (count > 0) {
+        await publishIdentityChange(tx, input.accountId);
+        return true;
+    }
+    return await tx.accountIdentity.findFirst({ where: identity, select: { id: true } }) !== null;
 }
 
 /** Called inside the provider instance's revision-checked delete transaction. */

@@ -48,6 +48,12 @@ function FoldedChoiceMenu(props: Readonly<{ items: readonly DropdownMenuItem[]; 
                 { id: 'sort:date', title: 'Date', testID: 'sort-date' },
                 { id: 'sort:folders', title: 'Folders first', testID: 'sort-folders', checked: true, keepMenuOpen: true },
             ] } },
+            { id: 'filter', title: 'Status', testID: 'menu-filter', submenu: { items: [
+                { id: 'filter:is', title: 'is…', testID: 'filter-is', submenu: { inPlace: true, items: [
+                    { id: 'filter:open', title: 'open', testID: 'filter-open', checked: false, keepMenuOpen: true },
+                    { id: 'filter:apply', title: 'Add filter', testID: 'filter-apply' },
+                ] } },
+            ] } },
         ]}
         header={<DropdownMenu open={choicesOpen} onOpenChange={setChoicesOpen} trigger={null} items={props.items}
             onSelect={props.onPick} />} />;
@@ -105,5 +111,17 @@ it('closes the whole menu for a choice in its own submenu, and keeps it open for
         await press('sort-date');
         await vi.waitFor(() => expect(row('menu-rename')).toBeNull());
         expect(row('sort-name')).toBeNull();
+    });
+});
+
+it('keeps the menu open for a checkbox two submenus deep, and closes it for the choice that ends the step', async () => {
+    await withMenu(CHOICES, async () => {
+        await press('menu-filter');
+        await press('filter-is');
+        await press('filter-open');
+        expect(row('filter-open')).not.toBeNull();
+        await press('filter-apply');
+        await vi.waitFor(() => expect(row('filter-apply')).toBeNull());
+        expect(row('menu-rename')).toBeNull();
     });
 });

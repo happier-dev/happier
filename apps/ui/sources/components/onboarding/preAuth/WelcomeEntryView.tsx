@@ -9,6 +9,7 @@ import * as React from 'react';
 import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
 import { useLaunchCurtainState } from '@/boot/launchCurtain';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -20,12 +21,13 @@ import { Typography } from '@/constants/Typography';
 
 import { STEP_DOOR_WIDTH_PX, StepOrDivider, StepQuietActions } from '@/components/onboarding/unauthShell/StepFormParts';
 import { RelayRetentionDisclosure } from '@/components/onboarding/unauthShell/RelayRetentionDisclosure';
+import type { StepWay } from '@/components/onboarding/unauthShell/StepWayWells';
 import { ShellHeaderClearanceContext, ShellWelcomeOverflowContext, useShellCornerDoor, useShellCornerNote } from '@/components/onboarding/unauthShell/shellCorner';
 import { OrganizationPolicyInvalidHelp, OrganizationPolicyManagedLine } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { HomeContextLine } from '@/components/onboarding/ui/ActiveRelaySummary';
 import { t } from '@/text';
 
-import { WelcomeActionCard, WelcomeHomeDoor, WelcomeWayButton } from './WelcomeActionCard';
+import { WelcomeActionCard, WelcomeHomeDoor, WelcomeWays, type WelcomeWay } from './WelcomeActionCard';
 import { WelcomeActionList, type WelcomeActionAdmission } from './WelcomeActionList';
 import { WelcomeHeadline } from './WelcomeHeadline';
 import type { WelcomeEntryViewModel } from './welcomeEntryViewModel';
@@ -35,7 +37,7 @@ export type { WelcomeEntryViewModel } from './welcomeEntryViewModel';
 export type WelcomeEntryViewInteraction = Readonly<{
     admission: WelcomeActionAdmission;
     getActionId: (index: number) => string | undefined;
-    onAction: (index: number) => Promise<void> | void;
+    onAction: (index: number, certificateSource?: HomeCertificateSignInSource) => Promise<void> | void;
     /** A notice's one way on (Try again, or the alternative choice), by its test id. */
     onNoticeAction: (testID: string) => void;
     /** Opens the Home choice: the Home door, and Choose another Home when the Home can't be used. */
@@ -58,12 +60,12 @@ export const WelcomeEntryView = React.memo(function WelcomeEntryView({
     compact: boolean;
     interaction?: WelcomeEntryViewInteraction;
     /** Marks the host puts first on the ways row. They can remain visible during approval. */
-    waysLeading?: React.ReactNode;
+    waysLeading?: readonly StepWay[];
     /**
      * A ways list's chosen way (`model.ways`) and what it holds once chosen (its form), shown in its row. Choosing a
      * row is `interaction.onAction(index)`; the host keeps the choice and draws the step's primary.
      */
-    chosenWay?: Readonly<{ index: number; detail?: React.ReactNode }>;
+    chosenWay?: Readonly<{ id: string; detail?: React.ReactNode }>;
 }>) {
     useUnistyles();
     if (model.ways) return <WelcomeWaysList model={model} ways={model.ways} interaction={interaction} chosen={chosenWay} />;
@@ -79,22 +81,22 @@ function WelcomeWaysList({ model, ways, interaction, chosen }: Readonly<{
     model: WelcomeEntryViewModel;
     ways: NonNullable<WelcomeEntryViewModel['ways']>;
     interaction?: WelcomeEntryViewInteraction;
-    chosen?: Readonly<{ index: number; detail?: React.ReactNode }>;
+    chosen?: Readonly<{ id: string; detail?: React.ReactNode }>;
 }>) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
     const glyphSize = HAPPIER_CHOICE_ROW_METRICS.leadingMarkPx;
     // While a way signs in, the chosen row keeps its ink and only the others hold still (lab s6).
     const busy = interaction !== undefined && interaction.admission.pendingActionId !== null;
-    const options = ways.map(({ index, display }): HappierRadioChoiceOption<string> => ({
-        id: String(index),
+    const options = ways.map(({ id, display }): HappierRadioChoiceOption<string> => ({
+        id,
         testID: display.testID,
         title: display.title,
         ...(display.subtitle ? { description: display.subtitle } : {}),
         ...(display.tag ? { tag: display.tag } : {}),
         ...(display.iconName ? { leading: <Icon name={display.iconName} size={glyphSize} color={theme.colors.text.primary} /> } : {}),
-        detail: chosen?.index === index ? chosen.detail : undefined,
-        ...(busy && chosen?.index !== index ? { disabled: true } : {}),
+        detail: chosen?.id === id ? chosen.detail : undefined,
+        ...(busy && chosen?.id !== id ? { disabled: true } : {}),
     }));
     return (
         <View testID="welcome-way-rows" style={stylesheet.waysList}>
@@ -106,9 +108,12 @@ function WelcomeWaysList({ model, ways, interaction, chosen }: Readonly<{
                     presentation="rows"
                     theme={pluginTheme}
                     accessibilityLabel={t('welcome.placeHeadingTitle')}
-                    value={chosen ? String(chosen.index) : null}
+                    value={chosen?.id ?? null}
                     disabled={!interaction}
-                    onChange={(id) => { void interaction?.onAction(Number(id)); }}
+                    onChange={(id) => {
+                        const way = ways.find((candidate) => candidate.id === id);
+                        if (way) void interaction?.onAction(way.index);
+                    }}
                     options={options}
                 />
             ) : null}
@@ -123,24 +128,31 @@ function WelcomeDoors({
     model: WelcomeEntryViewModel;
     compact: boolean;
     interaction?: WelcomeEntryViewInteraction;
-    waysLeading?: React.ReactNode;
+    waysLeading?: readonly StepWay[];
 }>) {
     const styles = stylesheet;
     const [doorPressed, setDoorPressed] = React.useState(false);
     const onDoorPressedChange = model.heading?.rotation && Platform.OS === 'web' ? setDoorPressed : undefined;
     const actionIdAt = (index: number) => interaction?.getActionId(index) ?? `welcome-action-${index}`;
+    const secondaryAt = (index: number, display: WelcomeEntryViewModel['doors'][number]['display']) => {
+        if (!display.browserChoice) return undefined;
+        return {
+            testID: `${display.testID}-browser`, title: display.browserChoice,
+            onPress: interaction ? () => interaction.onAction(index, 'browser') : noAction,
+        };
+    };
     const renderAction = ({ index, display }: WelcomeEntryViewModel['doors'][number]) => {
         const actionId = actionIdAt(index);
-        return <WelcomeActionCard key={actionId} {...display} actionId={actionId}
-            onPressedChange={onDoorPressedChange}
-            disabled={!interaction} onPress={interaction ? () => interaction.onAction(index) : noAction} />;
+        const secondary = secondaryAt(index, display);
+        return <React.Fragment key={actionId}>
+            <WelcomeActionCard {...display} actionId={actionId} onPressedChange={onDoorPressedChange}
+                disabled={!interaction} onPress={interaction ? () => interaction.onAction(index, display.certificateSource) : noAction} />
+            {secondary ? <WelcomeActionCard {...secondary} presentation="link" disabled={!interaction} /> : null}
+        </React.Fragment>;
     };
-    const renderWay = ({ index, display }: WelcomeEntryViewModel['quietWays'][number]) => {
-        const actionId = actionIdAt(index);
-        return <WelcomeWayButton key={actionId} testID={display.testID} actionId={actionId} title={display.title}
-            subtitle={display.subtitle} iconName={display.iconName} disabled={!interaction}
-            onPress={interaction ? () => interaction.onAction(index) : noAction} />;
-    };
+    const quietWays = model.quietWays.map(({ index, display }): WelcomeWay => ({ ...display, actionId: actionIdAt(index),
+        disabled: !interaction, onPress: interaction ? () => interaction.onAction(index, display.certificateSource) : noAction,
+        secondary: secondaryAt(index, display) }));
     // A computer's shell takes the self-hosting door to its top-right corner; a phone keeps it under the column.
     const selfHostingInCorner = useShellCornerDoor(model.selfHosting ? {
         testID: model.selfHosting.display.testID, label: model.selfHosting.display.title, onPress: interaction?.onSelfHosting,
@@ -149,10 +161,9 @@ function WelcomeDoors({
     const retentionInCorner = useShellCornerNote(model.retention
         ? { disclosure: model.retention, onRetry: interaction?.onRetryRetention }
         : null);
-    const hasWays = model.quietWays.length > 0 || waysLeading != null;
-    // A lone way in is named (a captionless mark alone reads as a riddle), and the "or" only parts it from something
-    // above it: the doors, or a host's own content where the Welcome has no heading.
-    const loneWay = waysLeading == null && model.quietWays.length === 1 ? model.quietWays[0]! : null;
+    const hasWays = model.quietWays.length > 0 || (waysLeading?.length ?? 0) > 0;
+    // The "or" only parts the ways from something above them: the doors, or a host's own content where the Welcome has
+    // no heading.
     const waysParted = model.doors.length > 0 || model.primaryDoorPending === true || model.heading == null;
     const noticeAction = interaction?.onNoticeAction;
     const firstRun = useFirstRunWorkflowMotion();
@@ -228,17 +239,8 @@ function WelcomeDoors({
                             // The ways row (owner 2026-11-19): a centred "or", then round marks without captions.
                             <View testID="welcome-quiet-ways" style={[styles.quietWays, waysParted ? null : styles.quietWaysAlone]}>
                                 {waysParted ? <StepOrDivider label={t('common.or')} /> : null}
-                                {loneWay ? (
-                                    <WelcomeActionCard {...loneWay.display} presentation="pill" primary={false}
-                                        actionId={actionIdAt(loneWay.index)} disabled={!interaction}
-                                        onPressedChange={onDoorPressedChange}
-                                        onPress={interaction ? () => interaction.onAction(loneWay.index) : noAction} />
-                                ) : (
-                                    <View role="group" aria-label={model.quietWaysTitle} style={[styles.waysRow, compact ? styles.waysRowCompact : null]}>
-                                        {waysLeading}
-                                        {model.quietWays.map(renderWay)}
-                                    </View>
-                                )}
+                                <WelcomeWays ways={quietWays} leading={waysLeading} label={model.quietWaysTitle} compact={compact}
+                                    onPressedChange={onDoorPressedChange} />
                             </View>
                         ) : null}
                     </View>}
@@ -525,18 +527,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     // Lab Approve: 44 px wells 20 px apart on one line, centred under the "or" (a longer row reaches past the doors'
     // width evenly on both sides rather than wrapping under itself).
-    waysRow: {
-        flexDirection: 'row',
-        alignSelf: 'center',
-        justifyContent: 'center',
-        gap: theme.space.s20,
-    },
-    // A phone spreads the row across the column (lab phone Approve), so every way fits on the one line.
-    waysRowCompact: {
-        alignSelf: 'stretch',
-        justifyContent: 'space-between',
-        gap: 0,
-    },
     // The headline's own sentence (`lead`), well above the doors' subtitles and the trust line (`body`).
     intro: {
         ...Typography.variant('lead'),

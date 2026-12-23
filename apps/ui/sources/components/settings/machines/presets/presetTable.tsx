@@ -225,13 +225,14 @@ export function usePresetTableAnatomy(
       }] : []),
     ];
     return {
-      glyph: (item) =>
+      glyph: (item, layout) =>
         item.preset ? (
           <ManagedPresetMark
             serverId={item.serverId}
             accountScope={item.accountScope}
             preset={item.preset}
             size={MANAGED_PROVISIONER_MARK_SIZE.row}
+            includeOfferFacts={layout?.fieldColumns === true}
           />
         ) : null,
       title: (item) => describePresetTableKeyPending(item)?.title ?? item.title,

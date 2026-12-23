@@ -1,6 +1,9 @@
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import * as React from 'react';
 import 'fake-indexeddb/auto';
+// Step 1's choices are their own chunk; its module graph takes far longer to transform than any wait in a case.
+import '@/components/onboarding/personalize/PersonalizeStepBody';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
@@ -224,6 +227,13 @@ function AccountShell({ children }: React.PropsWithChildren) {
     </InjectedAuthProvider>;
 }
 
+/** A Home that answers and declares the CLI its machines install, so every way to add one is offered. */
+const homeOffersMachineSetup = () => {
+    state.featureSnapshot.mockResolvedValue({ status: 'ready', features: FeaturesResponseSchema.parse({
+        features: {}, capabilities: { guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } },
+    }) });
+};
+
 const phoneWindow = () => {
     state.phone = true;
     state.window = { width: 360, height: 800 };
@@ -297,7 +307,6 @@ describe('HubSetupSection on Home (tiles)', () => {
         expect((await renderSection()).findByTestId('hub-setup.addName')).toBeNull();
     });
     it('starts Voice setup after the ready Home presentation and retains it on focus changes', async () => {
-        const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
         const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         const { presentReadyHome } = await import('./homeArrival');
         const queryPermission = vi.fn(async () => ({ state: 'prompt' as const }));
@@ -333,7 +342,7 @@ describe('HubSetupSection on Home (tiles)', () => {
     it.each(['tiles', 'checklist'] as const)('completes phone setup only after successful pairing from %s and keeps completion in the existing synced layout', async (presentation) => {
         vi.useFakeTimers();
         const profiles = await import('@/sync/domains/server/serverProfiles');
-        const [{ computeHomeQrBindingProofV2}, { FeaturesResponseSchema}] = await Promise.all([import('@happier-dev/protocol/crypto/qrProvisioningV2'), import('@happier-dev/protocol/features/payload/featuresResponseSchema')]);
+        const { computeHomeQrBindingProofV2 } = await import('@happier-dev/protocol/crypto/qrProvisioningV2');
         const { parseHomeQrInviteDeepLink } = await import('@/auth/pairing/pairingUrl');
         const { decodeBase64, encodeBase64 } = await import('@/encryption/base64');
         const previousServerId = getActiveServerId();
@@ -433,9 +442,10 @@ describe('HubSetupSection on Home (tiles)', () => {
     it('drops its machine and agent sign-in items while Home places the Machines and Capacity widgets (58d AF1)', async () => {
         state.dismissed = true;
         state.servicesOffered = true;
-        // The first-run showcase places Capacity and Machines: their empty states carry these steps.
+        // The default places Capacity and the person added Machines: their empty states carry these steps.
         const { order, hidden, items } = getHomeHubDefaultLayoutV1();
-        state.layout = { order, hidden, items };
+        state.layout = { order: [...order, 'machines-widget'], hidden, items: [...items,
+            { kind: 'widget', instance: { v: 1, id: 'machines-widget', definition: { kind: 'builtin', id: 'machine_fleet' }, bindings: {} } }] };
         const computer = await renderSection();
         expect(computer.findByTestId('hub-setup.addMachine')).toBeNull();
         expect(computer.getTextContent()).not.toContain('tile:connectServices');
@@ -500,6 +510,7 @@ describe('HubSetupSection on Home (tiles)', () => {
 
     it('Another computer offers a Home pairing link first and keeps the terminal as an alternative', async () => {
         state.dismissed = true;
+        homeOffersMachineSetup();
         const screen = await renderSection();
         await act(async () => { screen.pressByTestId('hub-setup.addMachine.action'); });
         await vi.waitFor(() => {
@@ -518,6 +529,7 @@ describe('HubSetupSection on Home (tiles)', () => {
         const home = await upsertServerProfile({ serverUrl: 'https://machine-draft.test', name: 'Draft Home' });
         const other = await upsertServerProfile({ serverUrl: 'https://machine-other.test', name: 'Other Home' });
         state.dismissed = true;
+        homeOffersMachineSetup();
         try {
             await setActiveServerId(home.id);
             const screen = await renderSection();

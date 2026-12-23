@@ -21,6 +21,7 @@ import {
   type DaemonLockSnapshot,
 } from '@happier-dev/cli-common/process';
 import type { readDaemonState as readDaemonStateFn } from '@/persistence';
+import type { ProcessOwnerRef } from '@/processes/ownerTag';
 import { daemonPost, resolveDaemonStopAcknowledgementTimeoutMs, type DaemonControlRequestOptions } from './controlHttp';
 import { inspectPublishedDaemonPresence } from './controlLiveness';
 import {
@@ -217,12 +218,14 @@ export async function restartDaemonHttp(): Promise<{ status: 'restarting' | 'alr
   throw new Error('Invalid daemon restart response');
 }
 
-export async function stopDaemonHttp(params: {
+type DaemonStopRequest = Readonly<{
   logout?: boolean;
   stopSessions?: boolean;
   signal?: AbortSignal;
   target?: DaemonControlRequestOptions['target'];
-} = {}): Promise<void> {
+}>;
+
+async function postDaemonStop(params: DaemonStopRequest): Promise<unknown> {
   const result = await daemonPost('/stop', {
     ...(params.logout === true ? { logout: true } : {}),
     ...(params.stopSessions === true ? { stopSessions: true } : {}),
@@ -230,6 +233,39 @@ export async function stopDaemonHttp(params: {
   if (result?.error) {
     throw new Error(result.error);
   }
+  return result;
+}
+
+export async function stopDaemonHttp(params: DaemonStopRequest = {}): Promise<void> {
+  await postDaemonStop(params);
+}
+
+/** Removing a service requires its exact daemon to acknowledge physical Session cleanup. */
+export async function stopPublishedDaemonWithSessions(
+  target: NonNullable<Awaited<ReturnType<typeof readDaemonStateFn>>>,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
+  const { configuration } = await import('@/configuration');
+  const observation = createPublishedDaemonOwnerObservation(target, configuration.daemonLockFile);
+  if (!target.controlToken || !await observation.isPresent()) {
+    throw new DaemonStopIncompleteError({ reason: 'graceful_stop_unconfirmed', pid: target.pid });
+  }
+
+  const result = await postDaemonStop({ stopSessions: true, target, signal });
+  const reply = result && typeof result === 'object'
+    ? result as Readonly<{ status?: unknown; sessionResults?: unknown }>
+    : undefined;
+  if (reply?.status === 'session_cleanup_incomplete') {
+    throw new DaemonStopIncompleteError({ reason: 'session_cleanup_incomplete', pid: target.pid });
+  }
+  if (reply?.status !== 'stopping' || !Array.isArray(reply.sessionResults)) {
+    throw new DaemonStopIncompleteError({ reason: 'graceful_stop_unconfirmed', pid: target.pid });
+  }
+
+  observation.acknowledgeStop();
+  await waitForProcessDeath(target.pid, resolveDaemonStopWaitForDeathTimeoutMs(), observation, signal);
+  await observation.reclaimIfDead();
 }
 
 /**
@@ -255,8 +291,11 @@ export async function cleanupDaemonState(): Promise<void> {
   }
 }
 
+export type DaemonStopSessionProcess = Readonly<{ pid: number; owner: ProcessOwnerRef }>;
+export type DaemonStopSessionSurvivor = DaemonStopSessionProcess & Readonly<{ reasonCode: string }>;
+
 export type DaemonStopResult = Readonly<
-  | { status: 'not_running' }
+  | { status: 'not_running'; endedSessionProcesses?: readonly DaemonStopSessionProcess[] }
   | { status: 'stopped'; method: 'graceful' | 'force' }
 >;
 
@@ -265,6 +304,7 @@ export type DaemonStopIncompleteReason =
   | 'process_identity_unavailable'
   | 'process_identity_unverified'
   | 'graceful_stop_unconfirmed'
+  | 'session_cleanup_incomplete'
   | 'force_kill_unconfirmed'
   | 'control_client_failure';
 
@@ -273,16 +313,22 @@ export class DaemonStopIncompleteError extends Error {
   readonly code = 'daemon_stop_incomplete';
   readonly reason: DaemonStopIncompleteReason;
   readonly pid: number | undefined;
+  /** Session processes that outlived a no-daemon `--kill-sessions` stop. */
+  readonly survivors: readonly DaemonStopSessionSurvivor[] | undefined;
 
-  constructor(input: Readonly<{ reason: DaemonStopIncompleteReason; pid?: number }>) {
+  constructor(input: Readonly<{ reason: DaemonStopIncompleteReason; pid?: number; survivors?: readonly DaemonStopSessionSurvivor[] }>) {
+    const survivors = input.survivors?.length
+      ? `; Session processes still running: ${input.survivors.map(survivor => `PID ${survivor.pid}`).join(', ')}`
+      : '';
     super(
       input.pid === undefined
-        ? `Daemon stop is incomplete (${input.reason})`
-        : `Daemon stop is incomplete for PID ${input.pid} (${input.reason})`,
+        ? `Daemon stop is incomplete (${input.reason})${survivors}`
+        : `Daemon stop is incomplete for PID ${input.pid} (${input.reason})${survivors}`,
     );
     this.name = 'DaemonStopIncompleteError';
     this.reason = input.reason;
     this.pid = input.pid;
+    this.survivors = input.survivors;
   }
 }
 
@@ -571,6 +617,24 @@ async function requestDaemonStopAcknowledgement(params: NonNullable<Parameters<t
   }
 }
 
+/**
+ * With no daemon, its Session processes have no live owner left to stop them.
+ * The left-behind owner ends what remains; anything it cannot end is reported.
+ */
+async function notRunning(stopSessions: boolean): Promise<DaemonStopResult> {
+  if (!stopSessions) return { status: 'not_running' };
+  const [{ endHomeLeftBehindProcesses }, { listSessionMarkers }, { configuration }] = await Promise.all([
+    import('@/daemon/processes/leftBehind/endHomeLeftBehind'),
+    import('@/daemon/sessionRegistry'),
+    import('@/configuration'),
+  ]);
+  const result = await endHomeLeftBehindProcesses({ happierHomeDir: configuration.happyHomeDir, markers: await listSessionMarkers() });
+  if (result.status === 'incomplete') {
+    throw new DaemonStopIncompleteError({ reason: 'session_cleanup_incomplete', survivors: result.survivors });
+  }
+  return { status: 'not_running', endedSessionProcesses: result.ended };
+}
+
 export async function stopDaemon(params: {
   logout?: boolean;
   stopSessions?: boolean;
@@ -578,7 +642,7 @@ export async function stopDaemon(params: {
 } = {}): Promise<DaemonStopResult> {
   params.signal?.throwIfAborted();
   if (!hasAnyDaemonLifecycleArtifactSync()) {
-    return { status: 'not_running' };
+    return await notRunning(params.stopSessions === true);
   }
   const lightCtx = resolveLightweightActiveServerContext();
   if (lightCtx) {
@@ -588,7 +652,7 @@ export async function stopDaemon(params: {
       const observation = createPublishedDaemonOwnerObservation(state, lightCtx.daemonLockFile);
       if (!await observation.isPresent()) {
         await observation.reclaimIfDead();
-        return { status: 'not_running' };
+        return await notRunning(params.stopSessions === true);
       }
       try {
         await requestDaemonStopAcknowledgement({
@@ -627,7 +691,7 @@ export async function stopDaemon(params: {
       const lockPid = readDaemonLockPid();
       if (!lockPid) {
         logger.debug('No daemon state found');
-        return { status: 'not_running' };
+        return await notRunning(params.stopSessions === true);
       }
 
       logger.debug(`No daemon state found; falling back to daemon lock PID ${lockPid}`);
@@ -637,7 +701,7 @@ export async function stopDaemon(params: {
     const observation = createPublishedDaemonOwnerObservation(state, configuration.daemonLockFile);
     if (!await observation.isPresent()) {
       await observation.reclaimIfDead();
-      return { status: 'not_running' };
+      return await notRunning(params.stopSessions === true);
     }
     logger.debug(`Stopping daemon with PID ${state.pid}`);
 
@@ -745,7 +809,7 @@ export function createPublishedDaemonOwnerObservation(
   };
 }
 
-async function waitForProcessDeath(
+export async function waitForProcessDeath(
   pid: number,
   timeout: number | null,
   observation?: PublishedDaemonOwnerObservation,
@@ -763,11 +827,12 @@ async function waitForProcessDeath(
   }
   const start = Date.now();
   while (timeout === null || Date.now() - start < timeout) {
+    signal?.throwIfAborted();
     const liveness = probeProcessLiveness(pid);
     if (liveness === 'absent') return;
     // A pid we may not signal cannot be watched to its death here; fail as before rather than wait.
     if (liveness === 'access_denied') throw new Error(`Process ${pid} cannot be observed by this user`);
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await delay(100, undefined, { signal });
   }
   throw new Error('Process did not die within timeout');
 }

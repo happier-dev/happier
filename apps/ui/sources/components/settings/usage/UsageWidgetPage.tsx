@@ -47,14 +47,14 @@ import { t } from '@/text';
 import { usageCostBasisLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { UsageFilterBar, usageTokensCostMetricOptions } from './UsageFilterBar';
 import { omitUsagePlanDependentPlacements, readUsagePagePlansFold, readUsageOutcomesPlacementAbsence, readUsagePlanFitPlacementAbsence, usagePagePlacementAbsenceReason, type UsagePageCardRef, type UsagePagePlacementAbsence } from './widgets/plans/usagePlansPagePlacements';
-import { useUsagePlansNowMs } from './widgets/plans/useUsagePlans';
-import { createUsageAgentSeriesColor, readUsageChartAgentIds, UsageAgentColorProvider } from './usageAccent';
+import { readUsagePlansClockBoundaries, useUsagePlansNowMs } from './widgets/plans/useUsagePlans';
+import { readUsageChartAgentIds, UsageAgentColorProvider, useUsageAgentSeriesColor } from './usageAccent';
 import { isUsageScopeFilterNarrowed, clearedUsageScope, USAGE_SCOPE_CLEAR_COMMAND, USAGE_SCOPE_FILTER_ALL, USAGE_SESSION_CLEAR_COMMAND, useUsageWidgetPageFilters, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
 import { useUsageAppEnvironments } from './useUsageAppEnvironments';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import { UsageAppsNothingRecorded } from './UsageAppsNothingRecorded';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { UsageDrillProvider, usageDrillFromPageFilters } from './usageDrill';
+import { UsageDrillProvider, useUsagePageDrill } from './usageDrill';
 import { SessionRetentionNotice } from '@/components/sessions/info/SessionRetentionNotice';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import {
@@ -257,9 +257,13 @@ function UsagePageDocument(props: UsagePageDocumentProps) {
       .map(row => row.instance.id) : undefined;
   }, [readyItems, omissions]);
   const setOmittedWidgets = React.useCallback((omitted: readonly string[], retained: readonly string[]) => {
-    setPlacementOmissions(previous => previous && previous.items === readyItems && sameStrictJsonValue(previous.omitted, omitted)
-      && previous.retained.size === retained.length && retained.every(id => previous.retained.has(id)) ? previous
-      : { items: readyItems, omitted, retained: new Set(retained) });
+    setPlacementOmissions(previous => {
+      // Before anything is published, nothing is omitted: an empty list then changes nothing.
+      const current = previous?.items === readyItems ? previous : null;
+      return sameStrictJsonValue(current?.omitted ?? [], omitted) && (current?.retained.size ?? 0) === retained.length
+        && retained.every(id => current?.retained.has(id)) ? previous
+        : { items: readyItems, omitted, retained: new Set(retained) };
+    });
   }, [readyItems]);
   const inventoryOnly = queryWidgetIds?.length === 0;
   // The pending context still renders the admitted layout. Its cached batch must
@@ -269,7 +273,7 @@ function UsagePageDocument(props: UsagePageDocumentProps) {
   const { visitMetric } = props.page;
   const clauses = React.useMemo(() => visitMetric === undefined ? queryOverrides : { ...queryOverrides, metric: visitMetric },
     [queryOverrides, visitMetric]);
-  return <UsageWidgetBatchProvider authority={props.qualifiedAuthority} enabled={layout.state.status === 'ready'} clauses={clauses} inventoryQuery={inventoryQuery} inventoryOnly={inventoryOnly} callerContext={callerContext} callerQuery={callerContext ? props.page.callerQuery : undefined}
+  return <UsageWidgetBatchProvider page authority={props.qualifiedAuthority} enabled={layout.state.status === 'ready'} clauses={clauses} inventoryQuery={inventoryQuery} inventoryOnly={inventoryOnly} callerContext={callerContext} callerQuery={callerContext ? props.page.callerQuery : undefined}
     queryWidgetIds={queryWidgetIds} retainedWidgetIds={omissions?.retained}>
     {/* The route's Session is the host fact bodies read; a widget's Session pin is not (J-B58). */}
     <UsageSessionPageHost value={props.sessionId ?? null}><UsagePageDocumentContent {...props} layout={layout} admittedPeriod={admittedQuery?.period}
@@ -340,7 +344,10 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   // With plans but no paced window, Projections folds into Limits the same way (82B B3).
   const holdsLimits = rows.some(row => row.instance.definition.kind === 'builtin' && row.instance.definition.id === 'usage_capacity');
   const costsView = ready?.preset?.id === 'costs';
-  const plansNowMs = useUsagePlansNowMs(holdsLimits || costsView);
+  const selectPlanBoundaries = React.useCallback((slices: readonly UsageQueryResultSlice[]) =>
+    holdsLimits || costsView ? slices.flatMap(readUsagePlansClockBoundaries) : [], [holdsLimits, costsView]);
+  const planBoundaries = useUsageWidgetBatchSelection(selectPlanBoundaries, sameStrictJsonValue);
+  const plansNowMs = useUsagePlansNowMs(planBoundaries, holdsLimits || costsView);
   const selectPlansFold = React.useCallback((slices: readonly UsageQueryResultSlice[]) =>
     holdsLimits ? readUsagePagePlansFold(slices, plansNowMs) : 'unknown', [holdsLimits, plansNowMs]);
   const plansReading = useUsageWidgetBatchSelection(selectPlansFold, Object.is);
@@ -537,15 +544,13 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   const clearSession = React.useCallback((context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => {
     void selectFilter(USAGE_SESSION_CLEAR_COMMAND.field, USAGE_SESSION_CLEAR_COMMAND.id, context, invocation);
   }, [selectFilter]);
-  const drill = React.useMemo(() => ({
-    ...usageDrillFromPageFilters(admittedFilters),
-    selectLayout: session ? undefined : selectPublishedLayout,
-  }), [admittedFilters, selectPublishedLayout, session]);
+  const drill = useUsagePageDrill(scopeFilters, selectFilter, session ? undefined : selectPublishedLayout);
   const agentFilterOptions = scopeFilters.find(filter => filter.field === 'agents')?.options;
   const { theme } = useUnistyles();
-  const agentColor = React.useMemo(() => createUsageAgentSeriesColor(theme, [
+  const agentPopulation = React.useMemo(() => [
     ...resultAgents, ...(agentFilterOptions ?? []).filter(option => option.id !== USAGE_SCOPE_FILTER_ALL).map(option => option.id),
-  ]), [theme, resultAgents, agentFilterOptions]);
+  ], [resultAgents, agentFilterOptions]);
+  const agentColor = useUsageAgentSeriesColor(theme, agentPopulation);
 
   const selected = tabs.find((tab) => tab.id === selectedLayoutId) ?? null;
   // Drawn on first paint from the view list's local edited fact, so the line never arrives late and pushes the widgets.

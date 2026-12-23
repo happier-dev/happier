@@ -1,5 +1,6 @@
 import type { PluginAgentExternalLinkedTakeoverWriterSafetyV1 } from '@happier-dev/protocol/plugins/backendDefinitionV1';
 
+import { externalSessionNeedsNewSession } from '@/components/sessions/model/useExternalSessionContinueInNewSession';
 import type { ChatFooterExternalControlState } from '@/components/sessions/transcript/ChatFooter';
 import {
     chatFooterExternalControlOffersWayForward,
@@ -103,8 +104,7 @@ function resolveContinueInNewSession(
     const owner = input.externalSessionContinueInNewSession;
     if (!owner || (!owner.available && !owner.inFlight)) return null;
     if (input.externalSessionOperationBlocksNewOperation === true) return null;
-    if (status == null || status.runnerActive === true) return null;
-    if (status.canTakeOverDirect === true || status.canTakeOverPersist === true) return null;
+    if (status == null || !externalSessionNeedsNewSession(status)) return null;
     return {
         requestEnabled:
             input.hasWriteAccess === true

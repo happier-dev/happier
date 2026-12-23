@@ -102,42 +102,40 @@ async function loadDisplayInventory(
     tx: Tx,
     accountId: string,
 ): Promise<SessionOrganizationDisplayInventory> {
-    const [checkpoint, folders, tags, labels, sessionAppearances] = await Promise.all([
-        tx.sessionOrganizationCheckpoint.findUnique({
-            where: { accountId },
-            select: { version: true },
-        }),
-        tx.sessionOrganizationFolder.findMany({
-            where: { accountId, displayDbValue: { not: null } },
-            select: {
-                id: true,
-                displayDbValue: true,
-                updatedAt: true,
-            },
-        }),
-        tx.sessionOrganizationTag.findMany({
-            where: { accountId, displayDbValue: { not: null } },
-            select: {
-                id: true,
-                displayDbValue: true,
-                updatedAt: true,
-            },
-        }),
-        tx.sessionOrganizationLabel.findMany({
-            where: { accountId, displayDbValue: { not: null } },
-            select: {
-                id: true,
-                labelKind: true,
-                scopeKey: true,
-                displayDbValue: true,
-                updatedAt: true,
-            },
-        }),
-        tx.sessionAppearance.findMany({
-            where: { accountId },
-            select: { id: true, sessionId: true, displayDbValue: true, updatedAt: true },
-        }),
-    ]);
+    const checkpoint = await tx.sessionOrganizationCheckpoint.findUnique({
+        where: { accountId },
+        select: { version: true },
+    });
+    const folders = await tx.sessionOrganizationFolder.findMany({
+        where: { accountId, displayDbValue: { not: null } },
+        select: {
+            id: true,
+            displayDbValue: true,
+            updatedAt: true,
+        },
+    });
+    const tags = await tx.sessionOrganizationTag.findMany({
+        where: { accountId, displayDbValue: { not: null } },
+        select: {
+            id: true,
+            displayDbValue: true,
+            updatedAt: true,
+        },
+    });
+    const labels = await tx.sessionOrganizationLabel.findMany({
+        where: { accountId, displayDbValue: { not: null } },
+        select: {
+            id: true,
+            labelKind: true,
+            scopeKey: true,
+            displayDbValue: true,
+            updatedAt: true,
+        },
+    });
+    const sessionAppearances = await tx.sessionAppearance.findMany({
+        where: { accountId },
+        select: { id: true, sessionId: true, displayDbValue: true, updatedAt: true },
+    });
     return {
         version: checkpoint?.version ?? 0,
         sessionAppearances,

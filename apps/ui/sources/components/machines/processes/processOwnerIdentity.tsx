@@ -37,16 +37,43 @@ export function describeProcessTitle(
 }
 
 /**
- * What a row named by `displayName` also is, so two "Node" or "Agent" rows stay tellable apart: its role in
- * words and its native process name ("Dev server · node"). Rows titled by their role or name already say it.
+ * What a row also is beyond its title, so two "node" or "Test runner" rows stay tellable apart: the part that tells it
+ * from its siblings first (its command as delivered, redacted on the machine, else its native name), then its role in
+ * words when the title doesn't say it ("playwright-mcp · MCP server", "vitest run payments", "scripts/seed.js").
  */
 export function describeProcessIdentity(
-  row: Pick<ProcessRowV1, 'role' | 'name' | 'browserEngine' | 'displayName'>,
+  row: Pick<ProcessRowV1, 'role' | 'name' | 'browserEngine' | 'displayName' | 'command'>,
 ): string | null {
-  if (row.browserEngine || !row.displayName) return null;
-  const parts = [row.role ? t(`machineProcesses.roles.${row.role}`) : null, row.name]
-    .filter((part): part is string => part !== null && part !== row.displayName);
+  if (row.browserEngine) return null;
+  const title = describeProcessTitle(row);
+  const command = row.command?.trim();
+  // A row titled by its native name says what it runs after it ("node" → "scripts/seed.js").
+  const own = command && command !== row.name ? (title === row.name && command.startsWith(`${row.name} `)
+    ? command.slice(row.name.length + 1) : command) : row.name;
+  const role = row.role ? t(`machineProcesses.roles.${row.role}`) : null;
+  const parts = [own, role].filter((part): part is string => !!part && part !== title);
   return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/** Roles a person recognises by the command they ran, not by the role's name ("vitest run payments", not "Test runner"). */
+const COMMAND_TITLED_ROLES: ReadonlySet<NonNullable<ProcessRowV1['role']>> = new Set(['test_runner', 'type_checker']);
+
+/**
+ * A row where its command has no line of its own (Session Resources' list, lab r3 `tab-live`): the title is what the
+ * person recognises, and the line under it says what it is, with no word said twice. A catalog name or browser engine
+ * titles the row; a runner the person started, or a process with no known role, is titled by its command as delivered
+ * (redacted on the machine), else its native name. The role, in words, goes underneath.
+ */
+export function describeProcessListIdentity(
+  row: Pick<ProcessRowV1, 'role' | 'name' | 'browserEngine' | 'displayName' | 'command'>,
+): Readonly<{ title: string; identity: string | null }> {
+  const role = row.role ? t(`machineProcesses.roles.${row.role}`) : null;
+  if (row.browserEngine) return { title: describeProcessTitle(row), identity: null };
+  const command = row.command?.trim() || null;
+  const title = row.displayName
+    ?? ((!row.role || COMMAND_TITLED_ROLES.has(row.role)) && command ? command : row.name);
+  const same = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'accent' }) === 0;
+  return { title, identity: role && !same(role, title) ? role : null };
 }
 
 function rootOf(owner: OwnerRowV1): ProcessRowV1 | null {
@@ -230,11 +257,18 @@ const ROLE_ICONS: Partial<Record<NonNullable<ProcessRowV1['role']>, IconName>> =
     dev_server: 'cube',
     browser: 'globe',
     database: 'hard-drives',
+    test_runner: 'flask',
+    type_checker: 'list-checks',
+    language_server: 'code',
+    mcp_server: 'puzzle-piece',
   };
 
-/** A process's glyph: the few roles a person recognises by shape; everything else is a quiet dot. */
+/**
+ * A process's glyph by what it does (lab r2 row glyphs); a process with no known role is a program file. An Agent
+ * process takes its Session's Agent mark at the row (see the anatomy), so it has no role glyph here.
+ */
 export function processGlyphName(role: ProcessRowV1['role']): IconName | null {
-  return role ? (ROLE_ICONS[role] ?? null) : null;
+  return role ? (ROLE_ICONS[role] ?? null) : 'file-code';
 }
 
 export type ProcessOwnerStatus = Readonly<{

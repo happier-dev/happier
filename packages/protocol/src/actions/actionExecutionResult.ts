@@ -20,6 +20,9 @@ export { ActionFailureCauseV1ProtocolSchema, ActionFailureCauseV1Schema, readAct
 export { readActionErrorCodeV1 } from './actionErrorClassV1.js';
 export { readActionFailurePresentationV1, projectActionFailureForAgentV1, type ActionFailurePresentationV1 } from './actionFailurePresentation.js';
 
+/** An older requester admission needs to be issued again before it can create an Ask. */
+export const REQUESTER_READMISSION_REQUIRED_REASON_V1 = 'requester_readmission_required';
+
 /** Approval conflicts expose only the compared subject's fixed field names. */
 export const ApprovalRequestConflictFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
   mismatches: z.array(z.enum(['v', 'actionId', 'requestInputDigest', 'actionArgs',
@@ -38,7 +41,7 @@ export const ActionAutomationNoticeV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type ActionAutomationNoticeV1 = Readonly<z.infer<typeof ActionAutomationNoticeV1Schema>>;
 export const ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1 = 'matching_unavailable';
-const ActionAutomationNoticesV1Schema = lazyZodSchema(() => z.array(ActionAutomationNoticeV1Schema));
+export const ActionAutomationNoticesV1Schema = lazyZodSchema(() => z.array(ActionAutomationNoticeV1Schema));
 
 export function readActionAutomationNoticesV1(value: unknown): readonly ActionAutomationNoticeV1[] | undefined {
   if (value === undefined) return undefined;
@@ -229,6 +232,25 @@ export type ActionExecuteFailure = Readonly<Omit<z.infer<typeof ActionExecuteFai
   automationNotices?: readonly ActionAutomationNoticeV1[] | undefined;
 }>;
 
+export const APPROVAL_NOT_SUPPORTED_REASONS_V1 = {
+  requestCreationUnavailable: 'request_creation_unavailable',
+  requesterSignInRequired: 'requester_sign_in_required',
+  continuationUnavailable: 'continuation_unavailable',
+} as const;
+
+type ApprovalNotSupportedReasonV1 = typeof APPROVAL_NOT_SUPPORTED_REASONS_V1[keyof typeof APPROVAL_NOT_SUPPORTED_REASONS_V1];
+
+/** Approval hosts know which part of the approval flow they could not serve. */
+export function createApprovalNotSupportedFailureV1(reason: ApprovalNotSupportedReasonV1): ActionExecuteFailure {
+  const errorCode = 'approvals_not_supported';
+  return { ok: false, errorCode, error: errorCode,
+    failureCause: {
+      phase: reason === APPROVAL_NOT_SUPPORTED_REASONS_V1.continuationUnavailable ? 'approval.continuation' : 'approval.artifact_create',
+      errorClass: 'Error', errorCode, httpStatus: null, nativeErrorReason: reason,
+    },
+  };
+}
+
 function readDeclaredActionFailureCode(error: unknown): string | null {
   try {
     const failure = parseActionExecuteFailure(error);
@@ -396,8 +418,11 @@ export function projectActionExecuteFailure(result: ActionExecuteFailure, fallba
 }
 
 /** Preserve the public failure contract when a Promise consumer uses thrown Errors. */
-export function createActionExecuteFailureError(result: ActionExecuteFailure): Error & ActionExecuteFailure & Readonly<{ code: string }> {
-  const failure = projectActionExecuteFailure(result);
+export function createActionExecuteFailureError(
+  result: ActionExecuteFailure,
+  fallbackRequestId?: string,
+): Error & ActionExecuteFailure & Readonly<{ code: string }> {
+  const failure = projectActionExecuteFailure(result, fallbackRequestId);
   return Object.assign(new Error(failure.error), failure, { code: failure.errorCode });
 }
 

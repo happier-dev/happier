@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from './actionExecutor.js';
+import { REVIEW_SETTLE_ROUND_ACTION_ID_V1 } from './actionIds.js';
 import { createReviewRecordPortV1, type ReviewArtifactTransportV1 } from '../reviews/reviewArtifactV1.js';
 
 describe('Review workflow settlement', () => {
@@ -45,12 +46,22 @@ it('retains every question and assumption with reviewer provenance through Workf
   const questionSummary = { runRef: { runId: 'run', callId: 'call', backendId: 'claude' },
     questions: [{ id: 'q', text: 'Which boundary?', status: 'open' }, { id: 'q2', text: 'Who owns it?', status: 'answered' }],
     assumptions: [{ id: 'a', text: 'Single writer' }] };
-  const result = await createActionExecutor({ reviewRecords: () => records }).execute('review.settle_round', {
+  const executor = createActionExecutor({ reviewRecords: () => records });
+  const input = {
     reviewRound, reviewerResults: [{ reviewRound, reviewedFingerprint: null, commentIds: [],
       perEngineOutcome: [{ key: 'first', runId: 'run', outcome: 'completed', materialization: { kind: 'complete' }, questionSummary },
         { key: 'second', runId: 'run2', outcome: 'completed', materialization: { kind: 'complete' },
           questionSummary: { ...questionSummary, runRef: { ...questionSummary.runRef, runId: 'run2' } } }] }],
-  }, { surface: 'ui', actionCaller: { kind: 'workflowRun', runId: 'workflow-run',
+  };
+  const cli = { surface: 'cli' as const, authority: 'account_automation' as const };
+  await expect(executor.execute('action.spec.get', { id: REVIEW_SETTLE_ROUND_ACTION_ID_V1 }, cli))
+    .resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
+  await expect(executor.execute('action.spec.get', { id: REVIEW_SETTLE_ROUND_ACTION_ID_V1 }, { ...cli, workflowActionContractRead: true }))
+    .resolves.toMatchObject({ ok: true, result: { actionSpec: { id: REVIEW_SETTLE_ROUND_ACTION_ID_V1 } } });
+  await expect(executor.execute(REVIEW_SETTLE_ROUND_ACTION_ID_V1, input, cli))
+    .resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
+  const result = await executor.execute(REVIEW_SETTLE_ROUND_ACTION_ID_V1, input, {
+    surface: 'agent', actionCaller: { kind: 'workflowRun', runId: 'workflow-run',
     authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } } });
   expect(result.ok).toBe(true);
   expect((await records.read('questions'))?.rounds[0]?.reviewerQuestionSummaries).toEqual([

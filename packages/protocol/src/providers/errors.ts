@@ -162,8 +162,9 @@ export type ProviderErrorV1 = z.infer<typeof ProviderErrorV1Schema>;
 export function providerBindingIncompatibilityCodeV1(
   result: Extract<ProviderBindingCompatibilityV1, { status: 'incompatible' }>,
 ): ProviderErrorCodeV1 {
-  return result.reasons.includes('model_context_window_required')
-    ? 'model_context_window_required' : 'provider_incompatible_with_agent';
+  if (result.reasons.includes('model_context_window_required')) return 'model_context_window_required';
+  if (result.reasons.includes('credential_transport_unavailable')) return 'provider_credential_transport_unavailable';
+  return 'provider_incompatible_with_agent';
 }
 
 export function createProviderErrorV1(
@@ -212,20 +213,6 @@ export function createSavedSecretProviderErrorV1(
   return createProviderErrorV1(SAVED_SECRET_REASON_PROVIDER_CODES[reason], { ...context, savedSecretReason: reason });
 }
 
-/**
- * Whether the same Provider request can succeed unchanged after a failure that attempted no effect.
- * A Home failure is final only when the Home definitely refused: a 4xx other than 408 and 429.
- */
-export function isRetryableProviderActionFailureV1(failure: Readonly<{ errorCode: string; details?: unknown }>): boolean {
-  const error = ProviderErrorV1Schema.safeParse(failure.details);
-  if (error.success) return error.data.retryable && error.data.code === failure.errorCode;
-  const status = failure.details && typeof failure.details === 'object' && 'httpStatus' in failure.details
-    ? failure.details.httpStatus : undefined;
-  if (typeof status === 'number') return status < 400 || status >= 500 || status === 408 || status === 429;
-  // Without a status, only silence or an unreadable answer from the Home is known to be repeatable.
-  return failure.errorCode === 'home_unreachable' || failure.errorCode === 'home_invalid';
-}
-
 function readProviderRecoveryCode(code: string | undefined): ProviderErrorCodeV1 | undefined {
   if (isActionOutcomeUnknownErrorCodeV1(code)) return 'provider_rpc_mutation_outcome_unknown';
   switch (code) {
@@ -255,6 +242,11 @@ export function providerErrorFromRpcFailure(
   const typed = ProviderErrorV1Schema.safeParse(failure?.details ?? caught);
   if (typed.success) return ProviderErrorV1Schema.parse({ ...context, ...typed.data, ...(requestId ? { requestId } : {}),
     ...(!typed.data.failureCause && failure?.failureCause ? { failureCause: failure.failureCause } : {}) });
+
+  if (outcomeCode === 'requester_account_material_unavailable' && failure?.effectAttempted === false
+    && failureCause && 'nativeErrorReason' in failureCause && failureCause.nativeErrorReason === 'requester_settings_changed') {
+    return createProviderErrorV1('provider_authorization_changed', errorContext);
+  }
 
   // An authored Provider outcome owns recovery. Nested diagnostics explain it
   // and supply a fallback only for an unclassified Action outcome.

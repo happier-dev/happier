@@ -1,7 +1,7 @@
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot as projectSessionPurposeBindings } from '@happier-dev/cli-common/connectedAccounts';
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
-import type { ConnectedAccountPurposeDeclarationV1, ConnectedAccountServiceKey, ConnectedServiceBindingsV2, ConnectedServiceCredentialRecordV1, ConnectedServiceCredentialRevisionV1, ConnectedServiceId, PluginContributionIdentityV1, QualifiedConnectedAccountRef, QualifiedConnectedAccountPurposeBindingV1, QualifiedConnectedAccountPurposeV1, QualifiedConnectedAccountRequestAuthUseV1 } from '@happier-dev/protocol';
+import type { ConnectedAccountPurposeDeclarationV1, ConnectedAccountServiceKey, ConnectedServiceBindingsV2, ConnectedServiceCredentialRecordV1, ConnectedServiceCredentialRevisionV1, ConnectedServiceId, PluginContributionIdentityV1, QualifiedConnectedAccountRef, QualifiedConnectedAccountPurposeBindingV1, QualifiedConnectedAccountRequestAuthUseV1 } from '@happier-dev/protocol';
 import {
     ConnectedAccountRequestAuthError,
     type ConnectedAccountRequestAuthResolvedBinding,
@@ -16,10 +16,7 @@ import type {
 import {
     parseHttpHeadersRequestAuthMaterial,
 } from './parseHttpHeadersRequestAuthMaterial';
-import {
-    projectTeamResourceSelectionToSessionPurposeBinding,
-    type ConnectedAccountTeamDirectMaterialOrigin,
-} from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
+import type { ConnectedAccountTeamDirectMaterialOrigin } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
 
 export type QualifiedPurposeTeamDirectMaterialOrigin = ConnectedAccountTeamDirectMaterialOrigin;
 
@@ -53,78 +50,10 @@ export function projectConnectedServiceBindingsToQualifiedPurposeBindings(input:
     return projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot(input).bindings;
 }
 
-export function projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot(input: Readonly<{
-    consumer: PluginContributionIdentityV1;
-    declarations: readonly ConnectedAccountPurposeDeclarationV1[];
-    bindings: ConnectedServiceBindingsV2;
-}>): Readonly<{
-    purposes: readonly QualifiedConnectedAccountPurposeV1[];
-    bindings: readonly QualifiedConnectedAccountPurposeBindingV1[];
-    /** Present only when a direct Team selection is bound (lane 10 child 06 :506-508). */
-    directMaterialOrigins?: readonly QualifiedPurposeTeamDirectMaterialOrigin[];
-}> {
-    const purposes: QualifiedConnectedAccountPurposeV1[] = [];
-    const projected: QualifiedConnectedAccountPurposeBindingV1[] = [];
-    const directMaterialOrigins: QualifiedPurposeTeamDirectMaterialOrigin[] = [];
-    for (const declaration of input.declarations) {
-        const qualifiedService = typeof declaration.service === 'string'
-            ? Object.freeze({
-                pluginId: input.consumer.pluginId,
-                localId: declaration.service,
-            })
-            : declaration.service;
-        const qualifiedServiceKey = buildQualifiedPluginContributionKey(qualifiedService);
-        const legacyServiceId = resolveFirstPartyConnectedAccountServiceId(qualifiedService);
-        const purpose = Object.freeze({
-            consumer: Object.freeze({ ...input.consumer }),
-            purpose: declaration.purpose,
-        });
-        purposes.push(purpose);
-        const binding = input.bindings.bindingsByServiceId[qualifiedServiceKey]
-            ?? (legacyServiceId
-                ? input.bindings.bindingsByServiceId[legacyServiceId]
-                : undefined);
-        if (!binding) continue;
-        if (binding.source === 'team_resource') {
-            // The Session's own Team selection: a direct one binds its
-            // disclosed member and carries the materialization origin (lane 10
-            // child 06 :506-508); a brokered one is served by its broker.
-            const teamBinding = projectTeamResourceSelectionToSessionPurposeBinding({
-                purpose,
-                service: qualifiedService,
-                selection: binding,
-            });
-            if (!teamBinding) continue;
-            projected.push(teamBinding.binding);
-            directMaterialOrigins.push(teamBinding.origin);
-            continue;
-        }
-        if (binding.source !== 'connected') continue;
-
-        projected.push(Object.freeze({
-            purpose,
-            target: binding.selection === 'group'
-                ? Object.freeze({
-                    kind: 'group' as const,
-                    service: Object.freeze({ ...qualifiedService }),
-                    groupId: binding.groupId,
-                })
-                : Object.freeze({
-                    kind: 'account' as const,
-                    account: Object.freeze({
-                        service: Object.freeze({ ...qualifiedService }),
-                        accountId: binding.profileId,
-                    }),
-                }),
-        }));
-    }
-    return Object.freeze({
-        purposes: Object.freeze(purposes),
-        bindings: Object.freeze(projected),
-        ...(directMaterialOrigins.length > 0
-            ? { directMaterialOrigins: Object.freeze(directMaterialOrigins) }
-            : {}),
-    });
+export function projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot(
+    input: Omit<Parameters<typeof projectSessionPurposeBindings>[0], 'resolveLegacyServiceId'>,
+) {
+    return projectSessionPurposeBindings({ ...input, resolveLegacyServiceId: resolveFirstPartyConnectedAccountServiceId });
 }
 
 type FirstPartyRequestAuthProjection = Readonly<{

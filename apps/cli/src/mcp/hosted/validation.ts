@@ -1,4 +1,4 @@
-import { ToolSchema } from '@modelcontextprotocol/sdk/types.js';
+import { ToolSchema } from "@/mcp/sdk/core";
 
 const HOSTED_TOOL_NAME_SEGMENT_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
 

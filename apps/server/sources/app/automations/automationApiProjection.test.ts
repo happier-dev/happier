@@ -1,3 +1,4 @@
+import { createAutomationProjectionScheduleFixture as scheduleAutomation } from "./automationApiProjection.testFixtures";
 import { describe, expect, it } from "vitest";
 import { sealWorkflowFinalResultStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows";
 import {
@@ -94,67 +95,6 @@ function strictEventExecutionRecipe(): string {
     return serialized.serialized;
 }
 
-function scheduleAutomation() {
-    return {
-        id: "automation-schedule",
-        accountId: "account-1",
-        cloudSiteId: null,
-        cloudJobKind: null,
-        cloudDataViewId: null,
-        cloudDataViewRevision: null,
-        cloudScheduledPostId: null,
-        cloudMediaHandoffs: null,
-        cloudGrowthTarget: null,
-        cloudTeamId: null,
-        workflowDefinitionId: null,
-        scopeSessionId: null,
-        name: "Daily summary",
-        description: null,
-        enabled: true,
-        targetType: "new_session" as const,
-        templateCiphertext: V2_TEMPLATE_CIPHERTEXT,
-        templateVersion: 2,
-        lastRunAt: null,
-        createdAt: DATE,
-        updatedAt: DATE,
-        assignments: [{ machineId: "machine-1", enabled: true, priority: 0, updatedAt: DATE }],
-        triggers: [{
-            id: "trigger-schedule",
-            automationId: "automation-schedule",
-            kind: "schedule" as const,
-            enabled: true,
-            revision: 1,
-            deletedAt: null,
-            scheduleKind: "interval" as const,
-            scheduleExpr: null,
-            everyMs: 60_000,
-            timezone: null,
-            nextRunAt: DATE,
-            eventPluginId: null,
-            eventLocalId: null,
-            sourceSelectorId: null,
-            sourceContractVersion: null,
-            observationTransport: null,
-            webhookEndpointId: null,
-            observationStartsAt: null,
-            watcherMachineId: null,
-            watcherMachineInstallationId: null,
-            watcherPluginId: null,
-            watcherMaterializationId: null,
-            definitionEnvelope: null,
-            sessionLifecycleFilterJson: null,
-            sessionLifecycleEventsJson: null,
-            sessionLifecyclePolicyKind: null,
-            sessionLifecycleMatchCount: null,
-            remainingOccurrences: null,
-            sourceSessionId: null,
-            sourceTurnId: null,
-            createdAt: DATE,
-            updatedAt: DATE,
-            eventSourceStatus: null,
-        }],
-    };
-}
 
 function eventAutomation() {
     return {
@@ -752,6 +692,20 @@ describe("Automation API projections", () => {
         expect(toAutomationRunV3DetailApiDto(run, "e2ee")).toMatchObject({
             triggerEvidenceEnvelope, executionInputEnvelope: null,
             workflowRun: { recipeKind: "workflow-v2", workflowRunId: "run-event" },
+        });
+        expect(toAutomationRunV3ListApiDto(run)).not.toHaveProperty("triggerEvidenceEnvelope");
+        expect(() => toAutomationRunV3DetailApiDto(run, "plain")).toThrow(AutomationStoredContentReadError);
+    });
+
+    it("returns the retained Account-mode Conversation evidence with exact Workflow Run detail", () => {
+        // A PR comment start seals its pull request inside this evidence; only the Run's own detail carries it.
+        const triggerEvidenceEnvelope = JSON.stringify({ t: "encrypted", c: "opaque-conversation-evidence" });
+        const run = { ...conversationRun(), workflowCustodyState: "settled" as const,
+            workflowAcceptedSnapshotEnvelope: "opaque-accepted-snapshot", triggerEvidenceEnvelope, resultEnvelope: null };
+
+        expect(toAutomationRunV3DetailApiDto(run, "e2ee")).toMatchObject({
+            cause: { kind: "conversation" }, triggerEvidenceEnvelope, executionInputEnvelope: null,
+            workflowRun: { recipeKind: "workflow-v2", workflowRunId: "run-conversation" },
         });
         expect(toAutomationRunV3ListApiDto(run)).not.toHaveProperty("triggerEvidenceEnvelope");
         expect(() => toAutomationRunV3DetailApiDto(run, "plain")).toThrow(AutomationStoredContentReadError);

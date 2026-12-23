@@ -86,6 +86,7 @@ export async function prepareMachinePoolPrivateLabelsForWriteInTx(params: Readon
                 expectedRecipientAccountIds,
                 envelopes,
                 recipientsById,
+                authorAccountId: params.authorAccountId,
             }) !== null) return { kind: 'invalid_recipients' };
         }
     }

@@ -528,4 +528,4 @@ it('P01.F2 Session scopes and habit lifetime', async () => {
   expect((await readLifetimeSets(goalNeighborLifetime.sessionId)).find(set =>
     set.automationId === neighborContinuation.set.automationId)?.triggers)
     .toEqual(expect.arrayContaining([expect.objectContaining({ id: neighborContinuation.triggerId, enabled: true })]));
-}, 0);
+});

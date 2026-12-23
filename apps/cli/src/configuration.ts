@@ -22,12 +22,13 @@ import { resolveCliHappyHomeDir } from './configuration/resolveCliHappyHomeDir'
 import { ensurePrivateDirectoryPreservingTraversalSync } from './utils/fs/protectedLocalState'
 import {
   readActiveServerFromSettingsFile,
+  readServerSelectionCertificate,
   resolveServerSelection,
   type RecoveryHomeAddress,
 } from './configuration/serverSelection'
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
-import { loadOrganizationPolicy } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
+import { loadCliOrganizationPolicy } from './configuration/organizationPolicy';
 import { SessionRuntimeConfiguration } from './configuration/sessionRuntimeConfiguration';
 import { readHostedSessionScope } from './agent/runtime/lifecycle/hostedSessionScope';
 
@@ -68,6 +69,7 @@ class Configuration extends SessionRuntimeConfiguration {
   public readonly serverUrl: string
   /** Configured profile route. Runtime requests use resolveServerHttpBaseUrl() instead. */
   public readonly apiServerUrl: string
+  public readonly homeClientCertificate: unknown;
   public readonly recoveryHomeAddressOverride: RecoveryHomeAddress | undefined;
   /**
    * Deprecated alias: historically used as “public URL for QR/deep links”.
@@ -111,7 +113,7 @@ class Configuration extends SessionRuntimeConfiguration {
   // Daemon-local memory embedding requests; transcript window policy is Session-scoped.
   public readonly memoryEmbeddingsRemoteRequestTimeoutMs: number
 
-  constructor(organizationPolicy: OrganizationPolicyLoadResult = loadOrganizationPolicy()) {
+  constructor(organizationPolicy: OrganizationPolicyLoadResult = loadCliOrganizationPolicy()) {
     super(process.env);
     this.organizationPolicy = organizationPolicy;
     // Check if we're running as daemon based on process args
@@ -171,6 +173,7 @@ class Configuration extends SessionRuntimeConfiguration {
     this.publicServerUrl = resolved.serverUrl
     this.webappUrl = resolved.webappUrl
     this.activeServerId = sanitizeServerIdForFilesystem(resolved.activeServerId, 'cloud')
+    this.homeClientCertificate = readServerSelectionCertificate(persisted, this.activeServerId);
 
     this.activeServerDir = join(this.serversDir, this.activeServerId)
     this.legacyPrivateKeyFile = join(this.happyHomeDir, 'access.key')

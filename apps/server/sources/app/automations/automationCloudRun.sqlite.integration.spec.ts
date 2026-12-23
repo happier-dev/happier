@@ -1,3 +1,4 @@
+import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -226,15 +227,21 @@ describe('Cloud Automation occurrence', () => {
             .resolves.toMatchObject({ accountId: pro.id });
     });
 
-    it('creates a Cloud GSC interval from the canonical writer with no Machine assignment', async () => {
+    it.each(['home', 'private_broker'] as const)('creates a %s Cloud GSC interval without a Machine and resumes private custody after pause', async issuer => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const siteId = randomUUID();
-        const secret = { resourceId: randomUUID(), revision: 1 };
+        const isPrivate = issuer === 'private_broker';
+        const secret = { resourceId: isPrivate ? `broker:${randomUUID()}` : randomUUID(), revision: 1,
+            ...(isPrivate ? { issuer } : {}) };
+        const cloudGrowth = { siteId, jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
+            connectedAccountId: 'gsc-one', secret } as const;
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const schedule = { kind: 'interval', scheduleExpr: null, timezone: null, everyMs: 86_400_000 } as const;
+        const startsAt = Date.now() + schedule.everyMs;
         await createHostedGrowthStore(account.id).createPlacement(siteId, { kind: 'cloud' });
         const created = await inTx(tx => createAutomationInTx(tx, { accountId: account.id, input: {
             automationId: randomUUID(), name: 'Search Console daily', enabled: true, assignments: [],
-            cloudGrowth: { siteId, jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
-                connectedAccountId: 'gsc-one', secret },
+            cloudGrowth,
             executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
                 workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
                     executionTarget: { kind: 'detached_run' }, inlineDefinition: WorkflowDefinitionV1Schema.parse({
@@ -242,14 +249,42 @@ describe('Cloud Automation occurrence', () => {
                             message: { kind: 'literal', value: 'Search Console' },
                         } }],
                     }) } } },
-            triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: {
-                kind: 'schedule', enabled: true, schedule: { kind: 'interval', scheduleExpr: null,
-                    timezone: null, everyMs: 86_400_000 },
-            } }],
+            triggers: [{ triggerId, ...(isPrivate ? { intervalStartsAt: startsAt } : {}),
+                trigger: { kind: 'schedule', enabled: true, schedule } }],
         } }));
         expect(await db.automation.findUniqueOrThrow({ where: { id: created.id }, select: {
             cloudGrowthTarget: true, assignments: { select: { machineId: true } },
         } })).toMatchObject({ cloudGrowthTarget: { siteId, secret }, assignments: [] });
+        if (!isPrivate) return;
+
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const url = `/v3/automations/${created.id}`;
+            const headers = { 'x-test-user-id': account.id };
+            const read = await app.inject({ method: 'GET', url, headers });
+            expect(read.statusCode, read.body).toBe(200);
+            const active = AutomationDefinitionDetailSchema.parse(read.json());
+            const reconcile = { name: active.name, description: active.description, assignments: [], removedTriggers: [] };
+            const pausedResponse = await app.inject({ method: 'PUT', url, headers, payload: {
+                ...reconcile, expectedTemplateVersion: active.templateVersion, enabled: false,
+                triggers: [{ kind: 'existing', triggerId, expectedRevision: active.triggers[0]!.revision, enabled: false }],
+            } });
+            expect(pausedResponse.statusCode, pausedResponse.body).toBe(200);
+            const paused = AutomationDefinitionDetailSchema.parse(pausedResponse.json());
+            expect(paused).toMatchObject({ enabled: false, cloudGscSchedule: { siteId, issuer },
+                triggers: [{ id: triggerId, enabled: false }] });
+            const resumedAt = startsAt + schedule.everyMs;
+            const resumeResponse = await app.inject({ method: 'PUT', url, headers, payload: {
+                ...reconcile, expectedTemplateVersion: paused.templateVersion, enabled: true, cloudGrowth,
+                triggers: [{ kind: 'existing', triggerId, expectedRevision: paused.triggers[0]!.revision,
+                    enabled: true, intervalStartsAt: resumedAt, trigger: { kind: 'schedule', advanceRevision: true, schedule } }],
+            } });
+            expect(resumeResponse.statusCode, resumeResponse.body).toBe(200);
+            const resumed = AutomationDefinitionDetailSchema.parse(resumeResponse.json());
+            expect(resumed).toMatchObject({ id: created.id, enabled: true, cloudGscSchedule: { siteId, issuer },
+                triggers: [{ id: triggerId, enabled: true, revision: paused.triggers[0]!.revision + 1 }] });
+            expect(await db.automationTrigger.findUnique({ where: { id: triggerId } }))
+                .toMatchObject({ nextRunAt: new Date(resumedAt) });
+        });
     });
 
     it('refuses a stale Cloud GSC occurrence when its saved target changes before claim', async () => {
@@ -377,10 +412,36 @@ describe('Cloud Automation occurrence', () => {
                 newId: unexpected, openContext: async () => workflowContext,
                 sealContext: unexpected, resolveWorkflow: unexpected,
             });
-            const listed = await actions.list({ automationId: automation.id });
+            const initial = await read();
+            const initialTrigger = initial.triggers[0]!;
+            const retained = { expectedTemplateVersion: initial.templateVersion, name: initial.name,
+                description: initial.description, enabled: initial.enabled, assignments: [],
+                triggers: [{ kind: 'existing', triggerId: initialTrigger.id, expectedRevision: initialTrigger.revision }],
+                removedTriggers: [] };
+            const refusedEdit = await app.inject({ method: 'PUT', url: `/v3/automations/${automation.id}`, headers,
+                payload: { ...retained, triggers: [{ ...retained.triggers[0], trigger: {
+                    kind: 'schedule', schedule: { kind: 'once', scheduledAt: now.getTime() + 60_000 },
+                } }] } });
+            expect(refusedEdit.statusCode, refusedEdit.body).toBe(400);
+            expect(refusedEdit.json()).toEqual({ error: 'Cloud target replacement is required' });
+            expect(await read()).toMatchObject({ templateVersion: initial.templateVersion, triggers: initial.triggers });
+            const unchanged = await app.inject({ method: 'PUT', url: `/v3/automations/${automation.id}`, headers, payload: retained });
+            expect(unchanged.statusCode, unchanged.body).toBe(200);
+            expect(AutomationDefinitionDetailSchema.parse(unchanged.json())).toMatchObject({
+                executionPlacement: 'cloud', assignments: [], enabled: true, triggers: initial.triggers,
+            });
+            expect(await read()).toMatchObject({ executionPlacement: 'cloud', assignments: [], triggers: initial.triggers });
+            const listed = WorkflowTriggerListResultV1Schema.parse(await actions.list({ automationId: automation.id }));
             expect(listed.sets).toHaveLength(1);
-            await actions.update({ automationId: automation.id, expectedRevision: listed.sets[0]!.revision,
-                patch: { enabled: false } });
+            expect(listed.sets[0]).toMatchObject({ executionPlacement: 'cloud', placements: [] });
+            expect(listed.sets[0]!.project).toBeUndefined();
+            const updated = WorkflowTriggerWriteResultV1Schema.parse(await actions.update({ automationId: automation.id,
+                expectedRevision: listed.sets[0]!.revision, patch: { enabled: false } }));
+            expect(updated.set).toMatchObject({ executionPlacement: 'cloud', enabled: false });
+            const reopened = WorkflowTriggerListResultV1Schema.parse(await actions.list({ automationId: automation.id }));
+            expect(reopened.sets[0]).toMatchObject({ executionPlacement: 'cloud', placements: [], enabled: false });
+            expect(reopened.sets[0]!.triggers).toEqual(updated.set.triggers);
+            expect(await read()).toMatchObject({ executionPlacement: 'cloud', assignments: [] });
         });
 
         expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id }, select: {
@@ -635,7 +696,7 @@ describe('Cloud Automation occurrence', () => {
         }, include: { triggers: true } });
         const trigger = automation.triggers[0]!;
         const run = await db.automationRun.create({ data: {
-            accountId: account.id, automationId: automation.id, cloudJobKind: 'data_view_run',
+            accountId: account.id, linkedAccountId: account.id, automationId: automation.id, cloudJobKind: 'data_view_run',
             cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
             triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
             causeOccurredAt: now, causeScheduledFor: new Date(now.getTime() - 1_000),
@@ -756,7 +817,7 @@ describe('Cloud Automation occurrence', () => {
             }, include: { triggers: true } });
             const trigger = automation.triggers[0]!;
             return db.automationRun.create({ data: {
-                accountId, automationId: automation.id, cloudJobKind: 'data_view_run',
+                accountId, linkedAccountId: accountId, automationId: automation.id, cloudJobKind: 'data_view_run',
                 cloudDataViewId: view.id, cloudDataViewRevision: 1,
                 triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule',
                 causeTriggerRevision: trigger.revision, causeOccurredAt: now,
@@ -806,7 +867,7 @@ describe('Cloud Automation occurrence', () => {
         }, include: { triggers: true } });
         const trigger = automation.triggers[0]!;
         const run = await db.automationRun.create({ data: {
-            accountId: account.id, automationId: automation.id, cloudJobKind: 'data_view_run',
+            accountId: account.id, linkedAccountId: account.id, automationId: automation.id, cloudJobKind: 'data_view_run',
             cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
             triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
             causeOccurredAt: now, causeScheduledFor: new Date(now.getTime() - 1_000),
@@ -844,7 +905,7 @@ describe('Cloud Automation occurrence', () => {
             }, include: { triggers: true } });
             const trigger = automation.triggers[0]!;
             const run = await db.automationRun.create({ data: {
-                accountId: account.id, automationId: automation.id, cloudJobKind: 'data_view_run',
+                accountId: account.id, linkedAccountId: account.id, automationId: automation.id, cloudJobKind: 'data_view_run',
                 cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
                 triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
                 causeOccurredAt: now, causeScheduledFor: new Date(now.getTime() - 1_000),
@@ -852,18 +913,18 @@ describe('Cloud Automation occurrence', () => {
                     evidence: { v: 1, kind: 'schedule', scheduledFor: now.getTime() - 1_000 } }),
                 scheduledAt: new Date(now.getTime() - 1_000), dueAt: new Date(now.getTime() - 1_000),
             } });
-            return { artifact, run };
+            return { artifact, run, accountId: account.id };
         };
 
         const renamed = await createRun();
-        expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: renamed.artifact.accountId,
+        expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: renamed.accountId,
             artifactId: renamed.artifact.id, header: {
                 bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'data-view.v1', title: 'Renamed' })),
                 expectedVersion: 1 } }))).toMatchObject({ ok: true });
         expect((await claimNextCloudAutomationRun({ workerId: randomUUID() }))?.runId).toBe(renamed.run.id);
 
         const edited = await createRun();
-        expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: edited.artifact.accountId,
+        expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: edited.accountId,
             artifactId: edited.artifact.id, body: {
                 bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ value: 'Edited query' })),
                 expectedVersion: 1 } }))).toMatchObject({ ok: true });
@@ -873,7 +934,7 @@ describe('Cloud Automation occurrence', () => {
 
         const deleted = await createRun();
         const completed = await db.automationRun.create({ data: {
-            accountId: deleted.run.accountId, automationId: deleted.run.automationId,
+            accountId: deleted.run.accountId, linkedAccountId: deleted.run.accountId, automationId: deleted.run.automationId,
             cloudJobKind: 'data_view_run', cloudDataViewId: deleted.run.cloudDataViewId,
             cloudDataViewRevision: deleted.run.cloudDataViewRevision,
             triggerId: deleted.run.triggerId, causeKind: 'trigger', causeTriggerKind: 'schedule',
@@ -883,7 +944,7 @@ describe('Cloud Automation occurrence', () => {
             scheduledAt: now, dueAt: now, state: 'succeeded',
             dataViewResultCiphertext: Buffer.from('retained-projection'), dataViewResultRowCount: 1,
         } });
-        expect(await deleteArtifact({ actorUserId: deleted.artifact.accountId,
+        expect(await deleteArtifact({ actorUserId: deleted.accountId,
             artifactId: deleted.artifact.id })).toMatchObject({ ok: true });
         expect(await db.dataView.count({ where: { viewArtifactId: deleted.artifact.id } })).toBe(0);
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: completed.id }, select: {
@@ -903,7 +964,7 @@ describe('Cloud Automation occurrence', () => {
             expect(denied.json()).toEqual({ ok: false, code: 'data_view_not_found' });
 
             for (const _ of [1, 2]) {
-                const response = await remove(withdrawn.artifact.accountId);
+                const response = await remove(withdrawn.accountId);
                 expect(response.statusCode).toBe(200);
                 expect(response.json()).toEqual({ ok: true });
             }
@@ -918,7 +979,7 @@ describe('Cloud Automation occurrence', () => {
         const claim = await claimNextCloudAutomationRun({ workerId });
         expect(claim?.runId).toBe(running.run.id);
         expect(await startCloudAutomationRun({ runId: running.run.id, workerId, attempt: claim!.attempt })).toBe(true);
-        expect(await deleteArtifact({ actorUserId: running.artifact.accountId,
+        expect(await deleteArtifact({ actorUserId: running.accountId,
             artifactId: running.artifact.id })).toMatchObject({ ok: true });
         expect(await settleCloudAutomationRun({ runId: running.run.id, workerId, attempt: claim!.attempt,
             outcome: { kind: 'succeeded' }, projection: { ciphertext: Buffer.from('late-projection'), rowCount: 1 } })).toBe(true);

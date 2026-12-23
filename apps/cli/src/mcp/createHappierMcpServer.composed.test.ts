@@ -1,3 +1,7 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
@@ -5,11 +9,9 @@ import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import Ajv from 'ajv';
 import { z } from 'zod/mini';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client, StreamableHTTPClientTransport, InMemoryTransport } from "@modelcontextprotocol/client";
 import { accountSettingsParse, deriveSessionCreationTagV1, FeaturesResponseSchema, normalizeActionsSettingsV1, projectSessionAccessCapabilitiesV1, SessionCreationCorrespondenceV1Schema, SessionInputRequestSchema, V2SessionByIdResponseSchema, V2SessionListResponseSchema, type AccountSettings } from '@happier-dev/protocol';
 import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { encrypt, decrypt, encodeBase64 } from '@/api/encryption';
@@ -134,6 +136,7 @@ function installActionCatalogDaemonControlTransport(
 async function installAccountCatalogDaemonTransport(params: Readonly<{
   sessionId: string;
   readMetadata: () => Readonly<Record<string, unknown>> | null;
+  isRecipient?: () => boolean;
   mode?: 'plain' | 'e2ee';
   serveAccountCatalog?: boolean;
   machineActionDirectTargetTransport?: Parameters<typeof createCliActionExecutorFromCredentials>[0]['machineActionDirectTargetTransport'];
@@ -155,7 +158,7 @@ async function installAccountCatalogDaemonTransport(params: Readonly<{
     const metadata = params.readMetadata();
     if (!metadata) return reply.code(404).send({ error: 'not_found' });
     return { session: createSessionRecordFixture({ id: params.sessionId, encryptionMode: mode,
-      share: null,
+      share: params.isRecipient?.() ? { accessLevel: 'admin', canApprovePermissions: true } : null,
       metadata: mode === 'plain' ? JSON.stringify(metadata) : encodeBase64(encrypt(secret, 'legacy', metadata)),
     }) };
   });
@@ -173,7 +176,7 @@ async function installAccountCatalogDaemonTransport(params: Readonly<{
       ? getResolvedContributionRegistry() : createResolvedContributionRegistry({}), pluginIds: [] }) });
   await registryLease.release();
   const control = installActionCatalogDaemonControlTransport(executor);
-  return { executor, getSessionReads: () => sessionReads, close: async () => {
+  return { executor, credentials, getSessionReads: () => sessionReads, close: async () => {
     restore(); await control.close(); await app.close();
   } };
 }
@@ -186,10 +189,16 @@ const catalogHostTurn = {
 };
 
 function createProductionSessionDaemonExecutor(credentials: Parameters<typeof createCliActionExecutorFromCredentials>[0]['credentials'],
-  createExecutor?: Parameters<typeof createDaemonSessionAccountActionExecutor>[0]['createExecutor']) {
+  createExecutor?: Parameters<typeof createDaemonSessionAccountActionExecutor>[0]['createExecutor'],
+  catalogMode?: 'plain' | 'e2ee') {
   return createDaemonSessionAccountActionExecutor({
     serverId: getTestServerBinding().serverId, serverHttpBaseUrl: getTestServerBinding().serverUrl,
     token: credentials.token, credentials, machineId: 'machine-1',
+    ...(catalogMode ? { readAccountEncryptionMode: async (signal?: AbortSignal) => {
+      const { readAccountEncryptionCurrentnessForRead } = await import('@/api/client/accountEncryptionCurrentnessObservation');
+      return (await readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token,
+        serverBaseUrl: getTestServerBinding().serverUrl, signal })).mode;
+    } } : {}),
     // Home authorization issuance is the remote boundary. The production daemon
     // and credentialed executor consume its strict, request-bound result.
     prepareExternalActionAuthorization: async ({ operation, sessionActionOrigin }) => {
@@ -199,7 +208,7 @@ function createProductionSessionDaemonExecutor(credentials: Parameters<typeof cr
       return { target, authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-home-authorization', binding: {
         accountId: 'account-1', authentication: { kind: 'account', tokenEpoch: 0 },
         serverIdentityId: 'srv_test-home', machineId: 'machine-1', custodianAccountId: 'account-1', installationId: 'fixture-installation',
-        actionId: operation.actionId, requestId: operation.requestId, target, accountEncryptionMode: 'plain',
+        actionId: operation.actionId, requestId: operation.requestId, target, accountEncryptionMode: catalogMode ?? 'plain',
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: operation.requestId, target, input: operation.input })),
         sessionActionOrigin, sessionActionSource: { machineId: 'machine-1', installationId: 'fixture-installation' },
       } }) };
@@ -873,6 +882,86 @@ describe('createHappierMcpServer real host admission', () => {
         }).success).toBe(true);
       }
     } finally { await client.close(); bridge.happierMcpServer.stop(); await sessionAuthority.close(); await daemon.close(); }
+  }, 30_000);
+
+  it.each(['account', 'session'] as const)('reaches committed Review preflight from its native Session caller (%s custody)', async authorityScope => {
+    await withTempDir('f1-review-', async cwd => {
+      const git = (...args: string[]) => runScmExecutable(cwd, 'git', args);
+      git('init');
+      git('-c', 'user.name=Review fixture', '-c', 'user.email=fixture@example.test', 'commit', '--allow-empty', '-m', 'base');
+      const baseCommit = git('rev-parse', 'HEAD');
+      await writeFile(join(cwd, 'total.txt'), '2 + 2 = 5\n');
+      git('add', 'total.txt');
+      git('-c', 'user.name=Review fixture', '-c', 'user.email=fixture@example.test', 'commit', '-m', 'comparison');
+      const headRef = git('rev-parse', 'HEAD');
+      const sessionId = 'c666666666666666666666672';
+      const machineId = 'machine-1';
+      const accountSettings = accountSettingsParse({});
+      const metadata = createTestMetadata({ machineId, path: cwd });
+      const catalogs = await installAccountCatalogDaemonTransport({ sessionId, serveAccountCatalog: true,
+        readMetadata: () => metadata });
+      const { credentials } = catalogs;
+      setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettings, rawSettings: {},
+        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+        scopeKey: runWithServerHttpBaseUrl(getTestServerBinding().serverUrl, () => resolveAccountSettingsScopeKey(credentials)),
+        promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] },
+      });
+      vi.spyOn(daemonControlClient, 'readDaemonPluginCatalog').mockResolvedValue({ kind: 'available', plugins: [], tools: [] });
+      const backendTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
+      const modelSelection = { agentTargetKey: 'agent:happier.agent.opencode/opencode',
+        providerConnectionId: 'pc_772b2066-8bb9-4832-8082-ea867eff0672', modelId: 'deepseek-flash' };
+      const readRoleSources = createRoleSourceReader({});
+      const sessionRoles = createSessionRoleContext({ readMetadata: () => metadata,
+        readOrganization: async () => ({}), readRoleSources,
+        readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }),
+        readAppliedChildSelection: () => ({ status: 'applied', backendTarget, modelId: modelSelection.modelId,
+          modelSelection, connectedServices: null }),
+      });
+      const host = hostClient(sessionId, { runtimeActionMachineId: machineId, getBackendTarget: () => backendTarget,
+        getMetadataSnapshot: () => metadata, getCurrentSessionLocation: () => ({ machineId, path: cwd }),
+        getSessionRoleContext: () => sessionRoles, readRoleSources,
+        getActiveTurnAdmissionWitness: () => ({ turnId: 'catalog-turn', inputId: 'catalog-input', userMessageSeq: 1, userMessageSeqs: [1],
+          agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, callerPermissionMode: 'default',
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } }),
+      });
+      let manager: ExecutionRunHostBridge | undefined;
+      const registration = registerExecutionRunHandlers(host.rpcHandlerManager, { sessionId, cwd, parentProvider: 'opencode',
+        sendAcp: async () => {}, onManagerCreated: created => { manager = created; } });
+      const daemonExecute = createProductionSessionDaemonExecutor(credentials);
+      const authority = await createSessionDaemonAuthorityFixture({ sessionId, agentStartPolicy: accountSettings,
+        execute: operation => daemonExecute(operation, { sessionId, isCurrent: async () => true }) });
+      process.env.HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT = '1';
+      const bridge = await createHappierMcpBridge(host, { authorityScope, sessionCredentials: credentials,
+        ...(authorityScope === 'account' ? { credentials, accountSettings } : {
+          actionsSettingsProvider: createScopedRuntimeActionSettingsProvider(normalizeActionsSettingsV1({})),
+        }),
+      });
+      const client = new Client({ name: 'native-review-admission-test', version: '1' });
+      try {
+        const config = bridge.mcpServers.happier;
+        await client.connect(new StdioClientTransport({ command: config.command,
+          args: [...(config.args ?? [])], env: config.env ? { ...config.env } : undefined }));
+        const reply = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: {
+          actionId: 'review.start', input: { cwd, scope: 'changes', changeType: 'committed',
+            base: { kind: 'commit', baseCommit }, headRef, instructions: 'Review the committed comparison without editing files.',
+            reviewers: [{ kind: 'engine', engineId: 'opencode', childSelection: 'agentDefault', modelSelection }],
+          },
+        } }));
+        const content = reply.content.find(item => item.type === 'text');
+        if (content?.type !== 'text') throw new Error('Missing native review result');
+        const result: unknown = JSON.parse(content.text);
+        // Account custody reads locally and reaches Project lookup. Restricted
+        // custody reaches the daemon's typed refusal on this uninstalled fixture.
+        expect(result, JSON.stringify(result)).toMatchObject({
+          errorCode: authorityScope === 'account' ? 'project_association_unavailable' : 'not_authenticated',
+        });
+        expect(authority.actionRequestCount).toBe(authorityScope === 'session' ? 1 : 0);
+        expect(manager?.listPublicForRequest({}, sessionId)).toEqual([]);
+      } finally {
+        await client.close(); await bridge.happierMcpServer.stop(); await authority.close();
+        registration.dispose(); await manager?.dispose(); await catalogs.close();
+      }
+    });
   }, 30_000);
 
   it.each(['account', 'session'] as const)('retains intent-dependent policy repair and no-creation evidence through native MCP (%s)', async authorityScope => {
@@ -1876,6 +1965,46 @@ describe('createHappierMcpServer real host admission', () => {
     } finally {
       await daemon.close();
     }
+  });
+
+  it.each(['plain', 'e2ee'] as const)('reads the requester Session once per admitted catalog search (%s)', async (mode) => {
+    const sessionId = 'c444444444444444444444444';
+    const controller = new AbortController();
+    let memoryEnabled = true;
+    let recipient = false;
+    let cancelDuringRead = false;
+    const daemon = await installAccountCatalogDaemonTransport({
+      sessionId, mode, isRecipient: () => recipient,
+      readMetadata: () => {
+        if (cancelDuringRead) controller.abort();
+        return { ...createTestMetadata(), work: { memoryEnabled } };
+      },
+    });
+    const execute = createProductionSessionDaemonExecutor(daemon.credentials, () => daemon.executor, mode);
+    const search = (requestId: string) => execute({
+      kind: 'action.execute', actionId: 'action.spec.search', requestId, input: { query: 'memory', limit: 100 },
+      witness: { ...catalogHostTurn.getActiveTurnPermissionWitness(), inputId: 'catalog-input', userMessageSeq: 1,
+        userMessageSeqs: [1], workDepth: 0, callerPermissionMode: 'yolo',
+        agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } },
+    }, { sessionId, isCurrent: async () => true, signal: controller.signal });
+    try {
+      for (const enabled of [true, false]) {
+        memoryEnabled = enabled;
+        const result = await search('catalog-' + enabled);
+        if (!result.ok) throw new Error(result.errorCode);
+        const { actionSpecs } = z.object({ actionSpecs: z.array(z.object({ id: z.string() })) }).parse(result.result);
+        expect(actionSpecs.some(spec => spec.id === 'memory.remember')).toBe(enabled);
+      }
+      const admittedReads = daemon.getSessionReads();
+      recipient = true;
+      await expect(search('catalog-recipient')).resolves.toMatchObject({
+        ok: false, errorCode: 'target_unavailable', details: { reason: 'session_not_owner' },
+      });
+      recipient = false;
+      cancelDuringRead = true;
+      await expect(search('catalog-cancelled')).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+      expect(admittedReads).toBe(2);
+    } finally { await daemon.close(); }
   });
 
   it.each(['plain', 'e2ee'] as const)('uses live Session memory choice for direct tools, discovery and generic write admission (%s)', async (mode) => {

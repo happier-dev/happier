@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import { expect, it, vi } from 'vitest';
 import { normalizePluginAccountCollectionContractV1, PluginAvailabilityCollectionWritersClaimActionInputV1Schema,
-  PluginCollectionCandidatePreparationStageRequestV1Schema, type PluginAccountCollectionContributionV1 } from '@happier-dev/protocol';
+  PluginCollectionCandidatePreparationStageRequestV1Schema, PluginCollectionGetRequestV1Schema, type PluginAccountCollectionContributionV1 } from '@happier-dev/protocol';
 
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
@@ -280,7 +280,7 @@ it('settles watched edits and restoration of previously adopted source bytes', a
   }
 }, 120_000);
 
-it.each(['identity', 'throwing'] as const)('settles a higher-version development Collection with a %s migration', async migration => {
+it.each(['identity', 'throwing'] as const)('settles a higher-version development Collection with %s migration', async migration => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-development-collection-upgrade-')));
   const entryPath = join(root, 'plugin.ts');
   const pluginId = 'acme.development-collection-upgrade';
@@ -300,7 +300,6 @@ it.each(['identity', 'throwing'] as const)('settles a higher-version development
     content: { t: 'plain' as const, v: { title: 'retained' } }, projection: { id: 'row-1' } };
   let staged: ReturnType<typeof PluginCollectionCandidatePreparationStageRequestV1Schema.parse>['items'][number]['target'] | undefined;
   let writerVersion = 1;
-  let preparations = 0;
   let retired = false;
   const dependencies: AccountPluginDataStorageHostDependencies = {
     readCredentials: async () => ({ token: 'development-migration-fixture', encryption: null }),
@@ -319,10 +318,10 @@ it.each(['identity', 'throwing'] as const)('settles a higher-version development
           writableCollections: [ref(writerVersion === 1 ? source : target)], revision: String(writerVersion) };
         if (url.endsWith('/collection-writers/claim')) {
           const request = PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(input);
+          if (!('manifest' in request)) return { status: 404, data: { error: 'plugin_declaration_not_found' } };
           const declaration = request.manifest.contributes.accountCollections[0]!;
           if (declaration.schemaVersion === 1) return { status: 200, data: { intent } };
           if (request.prepare) {
-            preparations += 1;
             return { status: 200, data: { intent, preparation: [{ source, binding: {
               source: ref(source), target: ref(target), candidate: { releaseVersion: request.manifest.version,
                 artifactDigest: `sha256:${'a'.repeat(64)}`, releaseLessManifest: request.manifest },
@@ -346,7 +345,8 @@ it.each(['identity', 'throwing'] as const)('settles a higher-version development
           return { status: 200, data: { status: 'retired' } };
         }
         if (url.endsWith('/v1/plugins/data/get')) {
-          if (preparations > 0 && writerVersion === 1) return { status: 404, data: { error: 'collection_unavailable' } };
+          const request = PluginCollectionGetRequestV1Schema.parse(input);
+          if (request.readerContext.schemaVersion !== writerVersion) return { status: 404, data: { error: 'collection_unavailable' } };
           return { status: 200, data: { row: staged ? { ...retained, ...staged } : retained, absenceEpoch: 0 } };
         }
         throw new Error(`Unexpected migration fixture HTTP request: ${url}`);
@@ -387,26 +387,32 @@ it.each(['identity', 'throwing'] as const)('settles a higher-version development
       pluginId, localId: 'identity', input: {}, surface: 'cli',
     })).resolves.toMatchObject({ status: 'executed', value: { version: 1 } });
     await writeVersion(2);
-    await vi.waitFor(async () => {
-      const status = await owner.changeService.controlPluginDevelopment!({ kind: 'status' });
-      expect(status.status.plugins).toContainEqual(expect.objectContaining({ pluginId, phase: 'active' }));
-      expect(reloadController.readCurrentPluginOccurrenceId?.(pluginId)).not.toBe(incumbentOccurrence);
-      expect(preparations).toBeGreaterThan(0);
-    }, { timeout: 120_000 });
+    const reload = await owner.changeService.controlPluginDevelopment!({ kind: 'reload', rootPath: entryPath });
+    const settlement = reload.status.plugins.find(item => item.pluginId === pluginId);
     expect(await owner.changeService.listPendingPluginChanges()).toEqual({ changes: [] });
     const registry = reloadController.getState().activeRegistry!;
     const read = () => registry.readUiResource!({ callerPluginId: pluginId, resourceId: 'state',
       expectedCallerOccurrenceId: reloadController.readCurrentPluginOccurrenceId!(pluginId)! });
     if (migration === 'identity') {
-      expect(writerVersion).toBe(2);
+      expect(reload).toMatchObject({ kind: 'status' });
+      expect(settlement?.phase).toBe('active');
+      expect(reloadController.readCurrentPluginOccurrenceId?.(pluginId)).not.toBe(incumbentOccurrence);
       expect(staged?.content).toEqual({ t: 'plain', v: { title: 'retained' } });
       const resource = await read();
       expect(JSON.parse(new TextDecoder().decode(resource!.bytes))).toMatchObject({ value: { id: 'row-1', title: 'retained' } });
+      expect(writerVersion).toBe(2);
     } else {
+      expect(reload).toMatchObject({ kind: 'failed', code: 'plugin_collection_invalid_value' });
       expect(writerVersion).toBe(1);
       expect(staged).toBeUndefined();
       expect(retired).toBe(true);
-      await expect(read()).rejects.toMatchObject({ code: 'collection_unavailable' });
+      expect(settlement?.phase).toBe('retained_incumbent');
+      expect(settlement?.diagnostic?.code).toBe('plugin_collection_invalid_value');
+      expect(reloadController.readCurrentPluginOccurrenceId?.(pluginId)).toBe(incumbentOccurrence);
+      await expect(registry.targetActionInvocations.invoke({ pluginId, localId: 'identity', input: {}, surface: 'cli' }))
+        .resolves.toMatchObject({ status: 'executed', value: { version: 1 } });
+      const resource = await read();
+      expect(JSON.parse(new TextDecoder().decode(resource!.bytes))).toMatchObject({ value: { id: 'row-1', title: 'retained' } });
     }
   } finally {
     await owner.changeService.shutdown();

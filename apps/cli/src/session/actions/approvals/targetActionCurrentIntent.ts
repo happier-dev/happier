@@ -69,6 +69,7 @@ function createTargetActionApprovalRequestCandidate(
     ...(liveOnly ? { approvalInputCustody: 'live_only' } : {}),
     ...(action.accountId ? { accountId: action.accountId } : {}),
     ...(action.resourceId ? { resourceId: action.resourceId } : {}),
+    ...(currentIntent.answeringApp ? { answeringApp: currentIntent.answeringApp } : {}),
     sourceCustody: action.sourceCustody,
     policyFingerprint: action.policyFingerprint,
     subjectFingerprint: fingerprint,
@@ -78,9 +79,9 @@ function createTargetActionApprovalRequestCandidate(
     ...(action.deciderRequirement === undefined ? {} : { deciderRequirement: action.deciderRequirement }),
     ...(requesterConfirmation === undefined ? {} : { requesterConfirmation }),
     ...(currentIntent.automaticChecks ? { automaticChecks: currentIntent.automaticChecks } : {}),
-    summary: confirmation
-      ? resolveLocalizedConfirmationText(confirmation.title)
-      : 'Action approval required',
+    // An Action that asks no question of its own is named by its declared title. One line: readers take a second one
+    // for the App's own description.
+    summary: resolveLocalizedConfirmationText(confirmation?.title ?? action.title ?? 'Action approval required').replace(/\s+/g, ' ').trim(),
     ...(confirmation?.body
       ? { detail: resolveLocalizedConfirmationText(confirmation.body) }
       : {}),
@@ -197,7 +198,10 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
         settleTargetActionApprovalReplayInputs(request, decidedRequest.data.status).input)) {
       return { status: 'unavailable', code: 'plugin_action_current_intent_mismatch', mismatch: { field: 'fingerprint_source' } };
     }
-    if (result.decision !== 'approve') {
+    if (result.decision === 'canceled') {
+      return { status: 'rejected', code: 'approval_canceled' };
+    }
+    if (result.decision === 'reject') {
       return { status: 'rejected', code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE };
     }
     // A recorded approval decision is history once its effect has settled.

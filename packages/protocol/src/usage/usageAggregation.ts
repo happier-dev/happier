@@ -1,4 +1,4 @@
-import type { UsageAccountingMetadata, UsageAnalyticsTokens, UsageObservationCost, UsageObservationTokens } from './usageAnalyticsContracts.js';
+import type { UsageAccountingMetadata, UsageAnalyticsTokens, UsageObservationCost, UsageObservationTokens, UsageTokenCategories } from './usageAnalyticsContracts.js';
 import { readUsageSelectedCostMissing, resolveEffectiveUsageCostUsd, resolveUsageCostBasis, vendorApiEquivalentUsageCostSource, type UsageCostMode, type UsageSelectedCostBasis, type UsageSelectedCostMissing } from './usageCostFacts.js';
 import { addUsageMoney, createUsageMoneyAccumulator, hasUsageMoneyProvenance, readUsageMoney, usageMoneyToNumber, withUsageMoney, type ExactUsageMoney } from './usageMoney.js';
 
@@ -84,6 +84,13 @@ export function addUsageTokens(left: UsageObservationTokens, right: UsageObserva
             : addUsageMoney(readUsageMoney(left, field, a), readUsageMoney(right, field, b));
     }
     return exact ? withUsageMoney(total, exact) : total;
+}
+
+export function addUsageTokenCategories(left: UsageTokenCategories, right: UsageTokenCategories): UsageTokenCategories {
+    const longCacheWrite = (left.longCacheWrite ?? 0) + (right.longCacheWrite ?? 0);
+    const total: UsageTokenCategories = addUsageTokens(left, right);
+    if (longCacheWrite > 0) total.longCacheWrite = longCacheWrite;
+    return total;
 }
 
 /** Fold raw monetary operands before publishing their public numeric representation. */

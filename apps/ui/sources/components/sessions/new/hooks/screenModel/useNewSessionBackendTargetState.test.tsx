@@ -7,6 +7,8 @@ import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getRes
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
+import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { resolveSessionStartV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import { createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -122,6 +124,23 @@ describe('useNewSessionBackendTargetState', () => {
         managedBackendTarget = null;
         await hook.rerender();
         expect(resolveBackendTargetKeyV2(hook.getCurrent().authoredBackendTarget!)).toBe('agent:happier.agent.codex/codex');
+        await hook.unmount();
+    });
+    it('keeps the Agent a chosen Preset names when it is missing, until the person picks another', async () => {
+        const missing = buildConfiguredAcpAgentSelectionV1('removed-agent').agentTarget;
+        const codex = resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' });
+        const codexTarget = parseBackendTargetKeyV2(codex);
+        if (codexTarget.kind !== 'agent') throw new Error('Codex is an Agent');
+        const routing = { key: codex, target: codexTarget };
+        const hook = await renderHook(() => useNewSessionBackendTargetState({ entries: configuredPreferredEntries, projectionPhase: 'ready',
+            previewStart: ({ authoredTarget }) => resolveSessionStartV1({ composer: { target: authoredTarget ? routing : undefined },
+                preset: { id: 'preset', preferredAgentTargetKey: resolveBackendTargetKeyV2(missing) },
+                managed: {}, account: { target: routing }, routingFor: key => key === codex ? routing : undefined }) }));
+        expect(hook.getCurrent().backendTarget).toEqual(missing);
+        expect(hook.getCurrent().authoredBackendTarget).toBeNull();
+        expect(hook.getCurrent().selectedRuntimeCarrierAgentId).toBeNull();
+        await act(async () => hook.getCurrent().setBackendTarget({ kind: 'backend', backendId: 'codex' }));
+        expect(resolveBackendTargetKeyV2(hook.getCurrent().backendTarget)).toBe(codex);
         await hook.unmount();
     });
     it.each(['warm', 'delayed'] as const)('reopens the owned draft Agent, model and account after %s hydration', async (hydration) => {

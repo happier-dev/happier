@@ -67,11 +67,15 @@ lifecycle state:
 Search resolves accounts by name on Homes that offer it; older Homes report that
 search is unavailable rather than silently returning nothing.
 
-Open a person to see their sign-in email and methods, linked identity providers,
-Teams and roles, Machine and API-token counts, and recent administration events.
+Open a person to see their Account ID and the day the account was created, their
+sign-in email and methods, linked identity providers, Teams and roles, Machine and
+API-token counts, and recent administration events. A person without a name is
+**Unnamed account**: tell them apart by the Account ID, which the deletion
+confirmation repeats.
 These are administration facts; token contents and encryption keys are not shown.
 **Sign out everywhere** ends the person's device sign-ins without deleting their
-account. Device sessions are not tracked individually; API tokens are separate.
+account. The person can end an individual sign-in from **Settings → Account →
+Devices**. API tokens are managed separately.
 
 A failed refresh keeps the last-known detail with a visible error and **Retry**.
 If the Home says the account is gone or you can no longer read it, that answer
@@ -141,6 +145,19 @@ to its versions and asset files. The publisher sees the reason in **Store → My
 listings** and can submit an appeal. Existing copies stay with their recipients.
 Use **Restore** to lift a restriction or **Dismiss** to close a report without
 changing the listing. The Home records each decision in **Activity**.
+
+For a court order, copyright takedown, illegal content or malware, **Purge**
+permanently deletes the listing's metadata and published pack bytes from this
+Community Index. Confirm the consequence and give the removal reason. Reports
+and appeals remain recorded, and messages referencing removed assets display
+their `:label:` fallback. Purge cannot delete copies already downloaded elsewhere.
+Ordinary withdrawal and Account erasure retain published pack bytes.
+
+The same operator Purge Action is available to the CLI, agents and MCP, with
+Home operator admission and approval. Its optional `version` input removes only
+that version; other versions remain available. A purged version cannot be
+replaced at its old address.
+If an operator erases their Account, Home Activity loses their Purge entries and recorded reasons. Purged addresses stay reserved.
 
 ## Policies
 
@@ -288,6 +305,17 @@ shows a failure with **Retry**, retaining useful last-known facts during refresh
 **Features** shows server capabilities, with common choices first and advanced
 families below. Unavailable rows explain their dependency, deployment lock or
 build restriction. Device-only feature choices stay in the device's settings.
+
+To offer linked GIFs from KLIPY in 0.3 development, enable **Built-in content
+services** and keep the KLIPY plugin enabled. Use a key configured for
+family-safe GIFs. A personal **Application key** in the KLIPY plugin's
+Account settings takes precedence over the Home key. When the deployment
+sets `HAPPIER_KLIPY_APP_KEY`, clearing the personal key switches that Account
+to the Home key. Turn off **Built-in content services** to disable the
+bundled GIF source for the Home. In the Account's Transcript settings, turn on
+**Ask before loading external GIFs** to choose when to load a posted
+GIF. Opening a posted GIF while the service or plugin is off shows its label
+and **GIF unavailable**.
 
 **Data** controls automatic deletion and per-domain retention, including the
 **System records** disclosure. **Run a dry run** reports what would be deleted

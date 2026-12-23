@@ -63,7 +63,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Automatio
         if (recipe.kind !== "available") throw new Error("Claim fixture recipe unavailable");
         const automation = await db.automation.create({ data: { accountId: owner.id,
             name: "Bounded claim", enabled: true, templateCiphertext: recipe.serialized, templateVersion: 1 } });
-        const run = await db.automationRun.create({ data: { accountId: owner.id, automationId: automation.id,
+        const run = await db.automationRun.create({ data: { accountId: owner.id, linkedAccountId: owner.id, automationId: automation.id,
             state: "queued", scheduledAt: new Date(0), dueAt: new Date(0), executionInputEnvelope: recipe.serialized,
             ...encodeAutomationRunCause(AutomationRunCauseSchema.parse({ kind: "manual", invokedAt: Date.now() })),
             assignments: { create: { machineId, priority: 0 } },
@@ -74,7 +74,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Automatio
             accountId: recipient.id, accessLevel: "view" } });
         // This nonterminal Run is assigned to the worker but cannot be claimed.
         // Its Session has an additional publication recipient absent from run.
-        const future = await db.automationRun.create({ data: { accountId: owner.id,
+        const future = await db.automationRun.create({ data: { accountId: owner.id, linkedAccountId: owner.id,
             originKind: "direct", causeKind: null, originSessionId: session.id,
             state: "queued", workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "{}",
             scheduledAt: new Date("2099-01-01"), dueAt: new Date("2099-01-01"),

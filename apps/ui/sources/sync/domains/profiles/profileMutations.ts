@@ -1,5 +1,5 @@
 import { randomUUID } from '@/platform/randomUUID';
-import { type LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
+import { SESSION_PRESET_BODY_VERSION, type LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import { createProfileDuplicateDraftV1 } from '@happier-dev/protocol/profiles/profileOperations';
@@ -9,7 +9,7 @@ import { type AIBackendProfile } from '@/sync/domains/profiles/profileCompatibil
 
 export function createEmptyCustomProfile(): LaunchProfileV2 {
     return {
-        v: 2,
+        v: SESSION_PRESET_BODY_VERSION,
         id: randomUUID(),
         name: '',
         extraEnvironmentVariables: [],

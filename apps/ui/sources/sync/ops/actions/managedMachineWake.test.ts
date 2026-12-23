@@ -3,6 +3,7 @@ import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/m
 import { ManagedMachineReadV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor, createHostReviewedChildPortV1, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
@@ -39,24 +40,49 @@ installApprovalCommonModuleMocks();
 afterEach(async () => { await standardCleanup(); });
 
 describe('managed explicit execution readiness', () => {
-    it.each(['demand', 'pending', 'unavailable'] as const)('joins one cold Home census after reconnect before starting a Session (%s)', async phase => {
+    it('preserves the offline Home refusal during question Action wake preparation', async () => {
+        const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://offline-question.test',
+            serverIdentityId: 'srv_offline_question', accountId: 'question-owner' }], route: () => undefined });
+        const account = await captureLazyActionAccountContext(homes.homes.a!.id);
+        try {
+            const answerAtDaemon = vi.fn(async () => ({ ok: true }));
+            const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+                prepareHostReviewedChildren: request => prepareUiManagedMachineWake(request, account),
+                sessionUserActionAnswer: answerAtDaemon,
+            }));
+            // The browser run reaches this real carrier owner after Chromium goes offline.
+            // Publish the supervisor's boundary snapshot here and let the carrier create its refusal.
+            storage.getState().setEndpointConnectivity({ status: 'offline', reason: null, attempt: 0,
+                nextRetryAt: null, lastConnectedAt: null, lastDisconnectedAt: null, lastErrorMessage: null });
+            const result = await executor.execute(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, {
+                sessionId: 'offline-question-session', requestId: 'question-1',
+                answers: [{ question: 'Continue?', values: ['Yes'] }],
+            }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                serverId: account.serverId, serverIdentityId: account.serverIdentityId, runtimeAccountId: account.accountId });
+
+            expect(result).toMatchObject({ ok: false, errorCode: 'transport_unavailable' });
+            expect(answerAtDaemon).not.toHaveBeenCalled();
+        } finally { account.dispose(); await homes.dispose(); }
+    });
+
+    it.each(['list failed', 'list pending', 'Machine unavailable'] as const)('waits for the addressed Machine, not the whole list, before a cold Session Start (%s)', async phase => {
         const census = createDeferred<Response>();
-        const censusStarted = createDeferred<void>();
+        const machineRead = createDeferred<Response>();
+        const machineReadStarted = createDeferred<void>();
         const machine = createMachineFixture({ id: 'reconnected-host', active: true, managedMachineRef: null });
         const published = createPlainMachineRowFixture({ id: machine.id, accountId: 'reconnected-owner', machine });
         let demand = false;
-        const inventoryRequests: string[] = [];
+        const machineReads: unknown[] = [];
         const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://cold-start.test',
             serverIdentityId: 'srv_cold_start', accountId: 'reconnected-owner' }], route: request => {
             if (request.path === '/v1/machines') {
                 if (!demand) return Response.json([]);
-                inventoryRequests.push(request.path);
-                censusStarted.resolve();
-                return census.promise;
+                return phase === 'list pending' ? census.promise : Response.json({ error: 'unavailable' }, { status: 503 });
             }
             if (request.path === '/v1/machines/read-batch') {
-                inventoryRequests.push(request.path);
-                return Response.json({ results: [{ machineId: machine.id, status: 'found', machine: published }] });
+                machineReads.push(request.body);
+                machineReadStarted.resolve();
+                return machineRead.promise;
             }
             return undefined;
         } });
@@ -75,7 +101,7 @@ describe('managed explicit execution readiness', () => {
         }));
         demand = true;
         const sync = (await import('@/sync/runtime/getSyncSingleton')).getSyncSingleton();
-        const incumbent = phase === 'pending' ? sync.refreshMachines({ serverId: account.serverId }) : Promise.resolve();
+        const incumbent = phase === 'list pending' ? sync.refreshMachines({ serverId: account.serverId }) : Promise.resolve();
         const start = (creationKey: string) => executor.execute('session.spawn_new', {
             creationKey, executionTarget: { serverId: account.serverId, machineId: machine.id },
             directory: { kind: 'path', path: '/repo' }, organizationPlacement: { sectionId: null, tagIds: [] },
@@ -84,10 +110,11 @@ describe('managed explicit execution readiness', () => {
             serverId: account.serverId, serverIdentityId: account.serverIdentityId, runtimeAccountId: account.accountId });
         const launch = start('cold-home-start');
         try {
-            expect(await Promise.race([censusStarted.promise.then(() => 'census'), launch.then(() => 'settled')])).toBe('census');
+            expect(await Promise.race([machineReadStarted.promise.then(() => 'machine-read'), launch.then(() => 'settled')])).toBe('machine-read');
             expect(spawns).toBe(0);
-            census.resolve(phase === 'unavailable' ? Response.json({ error: 'unavailable' }, { status: 503 }) : Response.json([published]));
-            if (phase === 'unavailable') {
+            machineRead.resolve(phase === 'Machine unavailable' ? Response.json({ error: 'unavailable' }, { status: 503 })
+                : Response.json({ results: [{ machineId: machine.id, status: 'found', machine: published }] }));
+            if (phase === 'Machine unavailable') {
                 expect(await launch).toMatchObject({ ok: false, errorCode: 'machine_inventory_unavailable',
                     failureCause: { phase: 'machines.inventory', httpStatus: 503 }, details: { remedy: 'retry' } });
                 expect(spawns).toBe(0);
@@ -97,10 +124,11 @@ describe('managed explicit execution readiness', () => {
                 expect(storage.getState().machineListByServerId[account.serverId]?.map(row => row.id)).toContain(machine.id);
                 expect(await start('cold-home-another')).toMatchObject({ ok: true, result: { type: 'pending', outcome: 'accepted' } });
                 expect(spawns).toBe(2);
+                expect(machineReads).toEqual([{ machineIds: [machine.id] }]);
             }
-            expect(inventoryRequests).toEqual(['/v1/machines']);
         } finally {
             census.resolve(Response.json([published]));
+            machineRead.resolve(Response.json({ error: 'unavailable' }, { status: 503 }));
             await launch;
             await incumbent;
             account.dispose();
@@ -149,7 +177,7 @@ describe('managed explicit execution readiness', () => {
             }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                 serverId: account.serverId, serverIdentityId: account.serverIdentityId, runtimeAccountId: account.accountId });
             expect(result).toMatchObject(active ? { ok: true, result: { type: 'pending', outcome: 'accepted' } }
-                : { ok: true, result: { type: 'error', code: 'machine_offline', retryable: true } });
+                : { ok: false, errorCode: 'machine_offline' });
             expect(spawns).toBe(1);
             expect(managedReads).toEqual([]);
             expect(targetReads).toEqual(classified ? [] : [{ machineIds: ['ordinary'] }]);
@@ -395,22 +423,12 @@ describe('managed explicit execution readiness', () => {
         } finally { signal.abort(); await operation.catch(() => {}); account.dispose(); await homes.dispose(); }
     });
 
-    it('skips pre-send Session and Machine HTTP reads for an active mounted Composer send while keeping fresh reads for a stopped Session', async () => {
+    it('skips pre-send Session and Machine HTTP reads for an active mounted Composer send and leaves a stopped Session to delivery', async () => {
         const homeRequests: string[] = [];
         const homes = await serveAccountHomes({
             homes: [{ key: 'a', serverUrl: 'https://composer-send-fastpath.test', serverIdentityId: 'srv_composer_fast', accountId: 'owner' }],
             route: request => {
                 homeRequests.push(`${request.method} ${request.path}`);
-                if (request.path === '/v2/sessions/sess-stopped') {
-                    return Response.json({
-                        session: {
-                            id: 'sess-stopped', seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
-                            metadata: JSON.stringify({ path: '/repo', host: 'box', machineId: 'm1' }),
-                            metadataVersion: 1, agentState: null, agentStateVersion: 0,
-                            dataEncryptionKey: null, encryptionMode: 'plain', archivedAt: null,
-                        },
-                    });
-                }
                 return undefined;
             },
         });
@@ -481,13 +499,14 @@ describe('managed explicit execution readiness', () => {
                 isRecipient: false,
             });
 
-            await prepareUiManagedMachineWake({
+            // The Home places and wakes accepted input, and delivery reads the stopped Session itself.
+            expect(await prepareUiManagedMachineWake({
                 actionId: 'session.message.send',
                 input: { sessionId: 'sess-stopped', message: 'wake' },
                 context,
                 machineRuntimeDemand: { target: { kind: 'session', sessionId: 'sess-stopped' }, activation: 'accepted-input' },
-            }, account, true);
-            expect(homeRequests.some(req => req.includes('/v2/sessions/sess-stopped'))).toBe(true);
+            }, account, true)).toBeNull();
+            expect(homeRequests).toEqual([]);
         } finally {
             signal.abort();
             account.dispose();

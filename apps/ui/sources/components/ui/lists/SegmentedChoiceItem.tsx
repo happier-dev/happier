@@ -85,6 +85,7 @@ export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItem
         icon: options[index]?.icon,
         disabled: segment.disabled,
         unavailableReason: segment.unavailableReason,
+        description: options[index]?.description,
     })), [options, row.segments]);
     // A composed title (a label node) names the group through the row's accessible name.
     const title = typeof itemProps.title === 'string' ? itemProps.title : itemProps.accessibilityLabel;

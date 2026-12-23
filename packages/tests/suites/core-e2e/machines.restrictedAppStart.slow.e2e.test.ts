@@ -26,9 +26,11 @@ import { enrollAtAppSignIn } from '../../src/testkit/enrollAtAppSignIn';
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
 import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
+import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { rotateTestAccountRecoveryKey } from '../../src/testkit/rotateTestAccountRecoveryKey';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 import { startTeamSetupFFixture } from '../../src/testkit/teamSetupF';
 
@@ -163,6 +165,46 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}) {
     operationReads: () => operationReads };
 }
 
+async function startScopedMemberSession() {
+  const shared = await shareMachineWithMember();
+  const { accept, fixture, member, shareAs, socketMessages, start } = shared;
+  await shareAs('full');
+  const started = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Scoped Session start'));
+  if (started.type !== 'success') throw new Error(`Scoped Session start failed: ${started.type}`);
+  expect(socketMessages().some(message => {
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.safeParse(findSealedAuthorization(message.replace(/^\d+/u, '')));
+    return authorization.success && authorization.data.binding.actionId === 'session.spawn_new'
+      && authorization.data.binding.restrictedSessionSpawnCodec === true;
+  })).toBe(true);
+  const { sessionId } = started;
+  const { baseUrl } = fixture.server;
+  const token = member.auth.token;
+  const readSession = () => fetchSessionV2(baseUrl, token, sessionId);
+  const stop = async () => {
+    await accept(member.executeAsPerson('session.stop', { sessionId }), 'Stop scoped Session');
+    await waitFor(async () => !(await readSession()).active, { context: 'Scoped Session stopped at Home' });
+  };
+  return { ...shared, sessionId, baseUrl, token, readSession, stop };
+}
+
+it('keeps explicit Queue input pending without reopening a stopped scoped Session', async () => {
+  const { accept, baseUrl, fixture, member, readSession, sessionId, stop, token } = await startScopedMemberSession();
+  await accept(member.executeAsPerson('session.message.send', { sessionId, message: 'First turn before Queue' }), 'First turn');
+  await fixture.assertSessionAgentOutput(member, sessionId);
+  await stop();
+  const localId = randomUUID();
+  const requestedAction = { v: 1, kind: 'enqueue' } as const;
+  const result = await accept(member.executeAsPerson('session.message.send', {
+    sessionId, localId, message: 'Keep this queued until the next turn', requestedAction, reply: 'none',
+  }), 'Queue input on stopped scoped Session');
+  expect(result).toMatchObject({ status: 'accepted', localId });
+  const pending = await listPendingQueueV2({ baseUrl, token, sessionId });
+  expect(pending.status).toBe(200);
+  expect(pending.data.pending).toEqual([expect.objectContaining({ localId, requestedAction, status: 'queued' })]);
+  expect(await readSession()).toMatchObject({ active: false });
+  expect(await fetchAllMessages(baseUrl, token, sessionId)).not.toContainEqual(expect.objectContaining({ localId }));
+});
+
 it('uses a Session on another person\'s Machine without ever handing over a post-quantum Account\'s sign-in', async () => {
   const { fixture, owner, member, machine, accept, shareAs, start, takeSentActions, socketMessages, carriesSignIn, testDir, operationReads } =
     await shareMachineWithMember();
@@ -281,7 +323,7 @@ it('uses a Session on another person\'s Machine without ever handing over a post
     `operation reads sent ${operationReads()}, opened ${openedReads}`].join('\n');
   expect(signIns, context).toEqual([]);
   expect(openedReads, context).toBe(operationReads());
-}, 0);
+});
 
 it('runs the member\'s own Before check once, before the Restricted start reaches the Home, and signs that rule into it', async () => {
   let checkFile: string | undefined;
@@ -314,7 +356,7 @@ it('runs the member\'s own Before check once, before the Restricted start reache
   expect(signed).toMatchObject([{ machineId: machine.target.machineId, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [
     { automationId: rule.set.automationId, triggerId: rule.triggerId, triggerRevision: rule.triggerRevision },
   ] }]);
-}, 0);
+});
 
 it('starts a member\'s own Agent and launch profile on that Machine after the member replaced their recovery key', async () => {
   const { fixture, workspace, member, machine, accept, grantAs, accountIdOf } = await shareMachineWithMember();
@@ -391,4 +433,4 @@ await import(${JSON.stringify(pathToFileURL(stubPath).href)});
       expect(packet.includes(encodeBase64(value, encoding)), `the packet holds the ${fact}`).toBe(false);
     }
   }
-}, 0);
+});

@@ -1,29 +1,28 @@
 import { memo, useCallback, useState, type ReactElement, type ReactNode } from 'react';
-import { Pressable, StyleSheet, View, type ViewStyle } from 'react-native';
+import { StyleSheet, View, type ViewStyle } from 'react-native';
 import { HappierRowActionRevealSlot } from '../collection/RowActionRevealSlot.js';
-import type { HappierStyleProp } from '../portableTypes.js';
 import type { HappierGestureResponderEvent, HappierLayoutChangeEvent } from '../portableTypes.js';
 import type { HappierWorkMapNode } from './workMap.js';
 import { resolveHappierWorkStatusSurfaceStyle, softenHappierWorkColor, type HappierWorkStatusTone } from './workStatus.js';
 import type { HappierWorkColors, HappierWorkHost, HappierWorkTextRole, HappierWorkTheme } from './workTheme.js';
 import type { HappierWorkMapNodeAppearance, HappierWorkMapNodePresentation, WorkMapStyles } from './WorkMapView.js';
 import { useMapNodeSelected, type MapSelection } from './mapSelection.js';
-import { readKeyboardEventKey } from '../interaction/Pressable.js';
+import { HappierPressable } from '../interaction/Pressable.js';
 import { useHappierMaterialColorResolver } from '../layout/Surface.js';
 
 /**
  * The open card keeps its own ground and tone and is ringed (lab `.wm-node.on`, `.wm-node.need.on`): a
  * paper gap, then a held step's amber, or the ink. A grey fill would bury a held step's amber.
  */
-function selectedCardRing(colors: HappierWorkColors, tone: HappierWorkStatusTone): ViewStyle {
+function selectedCardRing(colors: HappierWorkColors, tone: HappierWorkStatusTone) {
   // A held step's ring is its card ring strengthened (the hue at 70%), so selection reads as the same hue, not a darker one.
   const ring = tone === 'attention' ? softenHappierWorkColor(colors.attention.border, 0.7) ?? colors.attention.border : colors.text;
   return { boxShadow: `0 0 0 2px ${colors.surface}, 0 0 0 3.5px ${ring}` };
 }
 
 /** A held card is warmed amber; a failed one stays paper, its failure said by its status glyph alone (red on the glyph only). */
-function cardToneSurface(tone: HappierWorkStatusTone, colors: HappierWorkColors): ViewStyle | null {
-  return tone === 'danger' ? null : resolveHappierWorkStatusSurfaceStyle(tone, colors) as ViewStyle | null;
+function cardToneSurface(tone: HappierWorkStatusTone, colors: HappierWorkColors) {
+  return tone === 'danger' ? null : resolveHappierWorkStatusSurfaceStyle(tone, colors);
 }
 
 function detailRole(compact: boolean): HappierWorkTextRole {
@@ -136,26 +135,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
     <Text testID={`${testIDPrefix}-node-${node.nodeId}-label-ordinal`} role={role}
       style={{ color: theme.colors.secondaryText }}>{presentation.ordinal}</Text>
   );
-  return (
-    <Pressable
-      testID={`${testIDPrefix}-node-${node.nodeId}`}
-      accessibilityRole={readOnly || editingLabel ? undefined : 'button'}
-      accessibilityState={{ selected, ...(disabled && !readOnly ? { disabled: true } : {}) }}
-      disabled={disabled}
-      accessible={editingLabel ? false : undefined}
-      tabIndex={editingLabel ? -1 : undefined}
-      accessibilityLabel={props.accessibilityLabel}
-      onPress={editingLabel ? undefined : (event) => props.onOpen(node, event)}
-      {...(disabled || editingLabel || props.onNodeKeyDown === undefined ? {} : {
-        onKeyDown: (event: Readonly<{ preventDefault(): void; stopPropagation(): void }>) => {
-          const key = readKeyboardEventKey(event);
-          if (key !== null && props.onNodeKeyDown?.(node, key)) {
-            event.preventDefault();
-            event.stopPropagation();
-          }
-        },
-      })}
-      style={({ pressed }) => [
+  const nodeStyle = (pressed: boolean) => [
         appearance === 'card' ? styles.card : appearance === 'lane' ? styles.laneCaption : styles.headerRow,
         appearance === 'frame' && props.detailBelow && node.labelDetail !== undefined ? styles.headerRowDetailed : null,
         wrapRow ? styles.rowWrap : null,
@@ -165,8 +145,9 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
         selected ? appearance === 'card' ? selectedCardRing({ ...theme.colors, surface: surfaceColor }, tone) : styles.rowSelected : null,
         pressed && !disabled && !editingLabel ? styles.rowPressed : null,
         props.rowDecoration ? styles.rowDecorated : null,
-      ]}
-    >
+  ];
+  const content = (
+    <>
       {props.rowDecoration ? (
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
           {props.rowDecoration}
@@ -191,7 +172,8 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
           testID={`${testIDPrefix}-node-${node.nodeId}-label`}
           role={role}
           strong={selected}
-          // A name is read in full (DESIGN-9 P5): the node grows rather than ellipsizing it. A compact map's
+          {...(node.labelLines === undefined ? {} : { numberOfLines: node.labelLines })}
+          // An authored name is read in full (DESIGN-9 P5): the node grows rather than ellipsizing it. A compact map's
           // card is one line while its name fits (lab `.wm.sm .wm-node`); a longer name, or a heading with
           // what it tests, wraps instead of being cut. Words keep whole because the copy keeps its floor
           // (`copyMinWidth`); only a token wider than the whole row breaks inside itself (web's default
@@ -222,7 +204,26 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
       {stackStatus || statusOnSecondLine ? null : appearance === 'card'
         ? <View style={styles.trailingStatus} onLayout={onTrailingStatusLayout}>{props.status}</View>
         : props.status}
-    </Pressable>
+    </>
+  );
+  // A read-only map, or a card whose title is being edited, is not a control: it carries no button semantics.
+  if (readOnly || editingLabel) {
+    return <View testID={`${testIDPrefix}-node-${node.nodeId}`} accessible={editingLabel ? false : undefined}
+      accessibilityLabel={editingLabel ? undefined : props.accessibilityLabel} style={nodeStyle(false)}>{content}</View>;
+  }
+  return (
+    <HappierPressable
+      testID={`${testIDPrefix}-node-${node.nodeId}`}
+      // The open node is the current item (aria-current on the web, the selected state on native).
+      current={selected ? true : undefined}
+      disabled={disabled}
+      accessibilityLabel={props.accessibilityLabel}
+      onPress={event => props.onOpen(node, event ?? { nativeEvent: null })}
+      onKeyDown={disabled || props.onNodeKeyDown === undefined ? undefined : key => props.onNodeKeyDown?.(node, key) === true}
+      style={({ pressed }) => nodeStyle(pressed)}
+    >
+      {content}
+    </HappierPressable>
   );
 }
 
@@ -242,7 +243,7 @@ function WorkMapItemControls(props: Readonly<{
       {...(props.onHover ? { onPointerEnter: () => setHovered(true), onPointerLeave: () => setHovered(false) } : {})}
     >
       {card ? props.children : <View style={styles.controlledRowPress}>{props.children}</View>}
-      <HappierRowActionRevealSlot revealed={hovered || !props.onHover} style={(card ? styles.cardControls : null) as HappierStyleProp}>
+      <HappierRowActionRevealSlot revealed={hovered || !props.onHover} style={card ? styles.cardControls : null}>
         {props.controls}
       </HappierRowActionRevealSlot>
     </View>

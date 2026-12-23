@@ -80,6 +80,7 @@ export type WorkspaceReplaceFileResult = Readonly<{
 export type WorkspaceReplaceErrorCode =
   | 'invalid_pattern'
   | 'root_not_allowed'
+  | 'root_too_broad'
   | 'root_not_found'
   | 'unavailable'
   | 'target_unavailable'
@@ -455,6 +456,7 @@ function previewError(
   if (
     response.code === 'invalid_pattern' ||
     response.code === 'root_not_allowed' ||
+    response.code === 'root_too_broad' ||
     response.code === 'root_not_found'
   )
     return response.code;

@@ -112,3 +112,21 @@ describe('HappierCollectionRowContent resting trailing that holds focus', () => 
     }
   });
 });
+
+describe('HappierCollectionRowContent mark at larger text (UI System ruling 2026-12-22)', () => {
+  it('grows the mark column with the title and leaves it as it was at 1x', () => {
+    const columnAt = (textScale: number | undefined) => {
+      const view = mountThroughReactNativeWeb(
+        <HappierCollectionRowContent density="compact" fills={FILLS} textScale={textScale}
+          identity={<span data-testid="mark" />} title={<span>Session title</span>} />,
+      );
+      try {
+        const column = view.container.querySelector<HTMLElement>('[data-testid="mark"]')!.parentElement!;
+        return { width: Number.parseFloat(getComputedStyle(column).width), height: Number.parseFloat(getComputedStyle(column).height) };
+      } finally { view.unmount(); }
+    };
+    const resting = columnAt(undefined);
+    expect(columnAt(1)).toEqual(resting);
+    expect(columnAt(2)).toEqual({ width: resting.width * 2, height: resting.height * 2 });
+  });
+});

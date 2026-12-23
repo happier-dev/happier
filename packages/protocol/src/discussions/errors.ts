@@ -58,9 +58,10 @@ export const DiscussionErrorCodeV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type DiscussionErrorCodeV1 = z.infer<typeof DiscussionErrorCodeV1Schema>;
 
-/** A committed share can report a definite recipient refusal. Other preparation failures leave delivery uncertain. */
+/** A committed share can report a definite key refusal. Other preparation failures leave delivery uncertain. */
 export function projectDiscussionGrantRecipientPreparationFailureV1(error: unknown) {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+  if (code === 'resource_encryption_material_unavailable') return 'encryption_material_unavailable';
   return code === 'recipient_key_unavailable' || code === 'discussion_data_key_changed' ? code : 'outcome_unknown';
 }
 

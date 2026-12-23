@@ -466,6 +466,7 @@ export function createGitHostingRepositoryPublishOperation(
                         success: false,
                         error: pushed.error ?? 'Failed to publish current branch',
                         errorCode: pushed.errorCode ?? SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+                        ...(pushed.outcome ? { outcome: pushed.outcome } : {}),
                         repository,
                         remote,
                         stdout: pushed.stdout,

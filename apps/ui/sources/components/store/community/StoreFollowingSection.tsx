@@ -69,22 +69,22 @@ export const StoreFollowingSection = React.memo(function StoreFollowingSection(
 
   React.useEffect(() => {
     if (!enabled || !scope?.serverId || !scope?.accountId) return;
-    let active = true;
+    const lifetime = new AbortController();
     setState({ kind: 'loading' });
     void readCommunityFollowingListings({
       serverId: scope.serverId,
       accountId: scope.accountId,
-    }).then((result) => {
-      if (!active) return;
+    }, lifetime.signal).then((result) => {
+      if (lifetime.signal.aborted) return;
       if (result.ok) {
         setState({ kind: 'ready', listings: result.listings });
       } else {
         setState({ kind: 'error' });
       }
+    }, () => {
+      if (!lifetime.signal.aborted) setState({ kind: 'error' });
     });
-    return () => {
-      active = false;
-    };
+    return () => lifetime.abort();
   }, [enabled, scope?.serverId, scope?.accountId, reloadToken]);
 
   if (!enabled) return null;

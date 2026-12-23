@@ -20,13 +20,14 @@ export function usesSharedDatabase(env) {
 
 /** The reload owner invokes this on the server host before retiring its incumbent.
  * Shared-source environment projection disables deploy; the existing ledger owner
- * still checks every required migration before that consumer can activate. */
+ * still checks every required migration before that consumer can activate.
+ * Returns whether the captured runtime's own migration process completed. */
 export async function preflightSourceRuntimeMigrations({ server, env, stackBaseDir, signal, currentServerDir }) {
-  if (!server) return;
+  if (!server) return false;
   signal?.throwIfAborted();
   // PGlite's incumbent owns its exclusive data-directory lock. Its existing
   // exclusive reload path deploys only after that process releases the lock.
-  if (server.dbProvider === 'pglite') return;
+  if (server.dbProvider === 'pglite') return false;
   // An explicit dev restart can retain executable code while FINAL migrations
   // have advanced. Deploy the current checkout, never the older bundle catalog.
   const retainedRestart = server.lastGreen && currentServerDir;
@@ -51,6 +52,7 @@ export async function preflightSourceRuntimeMigrations({ server, env, stackBaseD
   };
   signal?.addEventListener('abort', cancel, { once: true });
   try {
+    let appliedCapturedMigrations = false;
     if (retainedRestart) {
       const shared = await assertSharedDatabaseMigrationsApplied({ serverDir: currentServerDir, env: serverEnv });
       if (!shared) {
@@ -71,10 +73,11 @@ export async function preflightSourceRuntimeMigrations({ server, env, stackBaseD
         }
       }
     } else {
-      await runServerRuntimeMigration({ serverLaunchSpec, sourceServerDir: currentServerDir, env: serverEnv, children,
+      appliedCapturedMigrations = await runServerRuntimeMigration({ serverLaunchSpec, sourceServerDir: currentServerDir, env: serverEnv, children,
         isCancellationRequested: () => signal?.aborted === true });
     }
     signal?.throwIfAborted();
+    return appliedCapturedMigrations;
   } catch (error) {
     await recordSourceReloadRefusal({ stackBaseDir, error, env: serverEnv });
     throw error;

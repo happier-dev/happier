@@ -25,6 +25,7 @@ import { readCapabilitySelectionCarrierV1, SessionCapabilitySelectionAuthoringV1
 import { SpawnSessionExecutionAuthorizationSchema } from '@happier-dev/protocol/spawnSession';
 import { findSpawnConfigOptionAliasConflicts, mergeSpawnConfigOptionAliases } from '@happier-dev/protocol/actions/sessionSpawnConfigOptions';
 import type { SpawnConfigOptionValue } from '@happier-dev/protocol';
+import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { canUseCustodianAccountForMachineRequest, RequesterWorkAttributionV1Schema } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { isAdmittedRequesterSessionBootstrapCurrent } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { createSessionStartupProjectSpawn } from './sessionStartupProjectOperation';
@@ -420,10 +421,16 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
                 errorMessage: 'Requester Machine target mismatch' };
         }
         if (requesterAdmission || requesterBootstrap) {
+            // A manager's bootstrap belongs to its own Session, so it cannot launch the child. Its
+            // admitted Account admits the Resume; the launch then opens the child's own custody.
+            const manager = readRequesterAccountActionTransportContext(
+                context?.localActionContext?.resumeActionContext?.externalActionExecutionAuthorization);
             const current = requesterBootstrap
                 ? requesterBootstrap.attribution.serverId === params.serverId
                     && await isAdmittedRequesterSessionBootstrapCurrent(context)
-                : await canUseCustodianAccountForMachineRequest(context);
+                : manager && manager.authorization.binding.accountId === requesterAdmission?.actorAccountId
+                    ? await manager.isCurrent()
+                    : await canUseCustodianAccountForMachineRequest(context);
             if (context?.signal?.aborted) return cancelled();
             if (!current) return projectDaemonSpawnUnavailable('requester_machine_admission_unavailable', 'Requester Machine admission unavailable');
         }
@@ -462,7 +469,7 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
                     actionId: 'session.spawn_new', externalActionExecutionAuthorization: context!.callerInputAuthorization }),
                 ...(hostReviewedChild ? { hostReviewedChild } : {}),
             }
-            : hostReviewedChild || restrictedLocalActionPair
+            : hostReviewedChild || restrictedLocalActionPair || localActionContext?.admittedPresetSecretBindingsV1
                 ? {
                     ...buildActionExecutorContextForRpc({
                         ...context,
@@ -595,7 +602,7 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
         if (typeof directory !== 'string' || directory.length === 0) {
             return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, errorMessage: 'Directory is required' };
         }
-        if (!parsedTransportRequest.data.agentTarget && !parsedTransportRequest.data.backendTarget) {
+        if (!parsedTransportRequest.data.agentTarget && !parsedTransportRequest.data.backendTarget && !effectiveProfileId) {
             return {
                 type: 'error',
                 errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,

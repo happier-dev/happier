@@ -1,5 +1,6 @@
+import { listAppRegistrySources } from '@/registries/appRegistrySources';
 import * as React from 'react';
-import { listRegistrySourcesV1, type RegistryKindV1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
+import { type RegistryKindV1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { selectRegistrySources } from './registrySourceSelection';
 import { usePromptLibraryCatalogSelection } from '@/sync/store/usePromptLibraryCatalog';
 import type { PromptLibraryCatalogValueSnapshot } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
@@ -28,7 +29,7 @@ export function useRegistryListSourceSelection(kind: RegistryKindV1 | undefined,
 
 /** The exact Action acquires its Account row. Only an unanswered plugin source can hold the read here. */
 export function useRegistryItemSourceSelection(kind: RegistryKindV1, enabled: boolean, sourceIds: readonly string[], scope?: ServerAccountScope) {
-    return useRegistrySourceSelection(enabled, sourceIds, kind, scope, { waitForAccountRow: false });
+    return useRegistrySourceSelection(enabled, sourceIds, kind, scope, { exactItem: true });
 }
 
 /** A selected listing consumes its configured descriptor without acquiring the source-list catalog. */
@@ -47,14 +48,14 @@ export function useRegistrySourceDescriptor(sourceId: string, enabled = true, sc
         readPluginSources, readPluginSources);
     const pluginSources = React.useMemo(() => JSON.parse(pluginSelection) as RegistrySourceDescriptorV1[], [pluginSelection]);
     const select = React.useCallback((snapshot: PromptLibraryCatalogValueSnapshot<'registry-sources'>) => registrySourceRevision(
-        listRegistrySourcesV1({ record: snapshot.value ?? { v: 2, sources: [], disabledSourceIds: [] }, pluginSources }), [sourceId]),
+        listAppRegistrySources({ record: snapshot.value ?? { v: 2, sources: [], disabledSourceIds: [] }, pluginSources }), [sourceId]),
     [pluginSources, sourceId]);
     const selection = usePromptLibraryCatalogSelection('registry-sources', select, scope, { enabled: active, rowOnly: true });
     return React.useMemo(() => (JSON.parse(selection) as RegistrySourceDescriptorV1[])[0], [selection]);
 }
 
 function useRegistrySourceSelection(enabled: boolean, sourceIds?: readonly string[], kind?: RegistryKindV1, scope?: ServerAccountScope,
-    { waitForAccountRow = true }: { waitForAccountRow?: boolean } = {}) {
+    { exactItem = false }: { exactItem?: boolean } = {}) {
     const presented = useLayoutPresentationActive();
     const active = enabled && presented;
     // A Machine still owing its registry sources may carry the only source of this kind (Deploy an app's starters),
@@ -81,14 +82,15 @@ function useRegistrySourceSelection(enabled: boolean, sourceIds?: readonly strin
     const select = React.useCallback((snapshot: PromptLibraryCatalogValueSnapshot<'registry-sources'>) => {
         // Partial plugin membership cannot veto known catalogs; each admitted source reports its own failure.
         const { sources, matching, resolving } = selectRegistrySources({ record: snapshot.value,
-            recordLoading: waitForAccountRow && snapshot.value === null && snapshot.status === 'loading', pluginSources, pluginsResolving, kind, selectedIds });
+            recordLoading: !exactItem && snapshot.value === null && snapshot.status === 'loading', pluginSources, pluginsResolving, kind, selectedIds });
         const fingerprint = (ids: readonly string[] | undefined) => ids === undefined
             ? JSON.stringify([snapshot.revision, pluginSources]) : registrySourceRevision(sources, ids);
-        const consumedIds = kind === undefined ? selectedIds : matching.map(source => source.id);
+        // The exact Action still consumes the requested source when it refuses a disabled descriptor.
+        const consumedIds = exactItem || kind === undefined ? selectedIds : matching.map(source => source.id);
         const titles = kind === undefined ? [] : matching.map((source): [string, string] => [source.id, source.title]);
         return held.current = retainDeep(held.current, { fingerprint: fingerprint(consumedIds), priorFingerprint: fingerprint(priorIds),
             consumedIds: consumedIds ?? null, resolving, titles });
-    }, [selectedIds, priorIds, pluginSources, kind, pluginsResolving, waitForAccountRow]);
+    }, [selectedIds, priorIds, pluginSources, kind, pluginsResolving, exactItem]);
     const { fingerprint, priorFingerprint, consumedIds, resolving, titles } = usePromptLibraryCatalogSelection('registry-sources', select, scope, { enabled: active, rowOnly: true });
     const sourceTitles = React.useMemo(() => new Map(titles), [titles]);
     const previous = lifetime.current;

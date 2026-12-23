@@ -18,6 +18,12 @@ describe('buildAgentAuthoringSessionSeed', () => {
         });
     });
 
+    it('opens the ordinary authoring draft with the Crew prompt and no Machine override', () => {
+        expect(buildAgentAuthoringSessionSeed({ intent: 'createCrew', target: null })).toEqual({
+            prompt: 'crews.describePrompt',
+        });
+    });
+
     it('lets New Session pick the last used machine when Agents manages none, and keeps one prompt per intent', () => {
         expect(buildAgentAuthoringSessionSeed({ intent: 'addAgent', target: null })).toEqual({
             prompt: 'settingsAgents.authoring.addAgentPrompt',

@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -116,6 +117,9 @@ describe('a period with nothing recorded', () => {
     const credentials = (await TokenStorage.getCredentialsForServerUrl(
       server.serverUrl,
     ))!;
+    // A card draws its body from code fetched on first use, and the page reads nothing before its bodies ask.
+    // Loading that code is this machine's work, not the page's: finish it first.
+    await import('./widgets/UsageWidgetBody');
     const screen = await renderScreen(
       <InjectedAuthProvider credentials={credentials}>
         <MainAppTabStateProvider>
@@ -161,4 +165,48 @@ describe('a period with nothing recorded', () => {
     expect(text).not.toContain(t('usage.board.page.noUsageReason'));
     expect(text).not.toContain(t('usage.board.work.emptyReason'));
   });
+});
+
+it('does not redraw the cold Overview for an empty list of omitted widgets', async () => {
+  const layoutStarted = createDeferred<void>();
+  const releaseLayout = createDeferred<void>();
+  const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+  home = await serveActionHomes({
+    homes: [{ key: 'a', serverUrl: 'https://usage-overview-omissions.test', accountId: 'account-a' }],
+    route: (request) => {
+      if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+      if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
+      if (request.method === 'GET' && request.path.startsWith('/v1/artifacts/')) {
+        layoutStarted.resolve();
+        return releaseLayout.promise.then(() => artifacts.handle(request.url.toString(), { method: request.method }));
+      }
+      return artifacts.handle(request.url.toString(), { method: request.method })
+        ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+    },
+  });
+  const server = home.homes.a!;
+  publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+  const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+  const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+  // React reports a commit caused by a layout effect's own update as a nested update.
+  let layoutEffectUpdates = 0;
+  const screen = await renderScreen(
+    <React.Profiler id="cold-overview" onRender={(_, phase) => { if (phase === 'nested-update') layoutEffectUpdates++; }}>
+      <InjectedAuthProvider credentials={credentials}>
+        <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+          <UsageWidgetPage initialFilters={{ layoutId: 'overview', period: '7days', metric: 'tokens', costMode: 'auto', focus: null }} />
+        </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+      </InjectedAuthProvider>
+    </React.Profiler>,
+    pageGeometry,
+  );
+  try {
+    await layoutStarted.promise;
+    await flushHookEffects({ cycles: 10 });
+    expect(screen.findHostByTestId('usage-area.loading')).not.toBeNull();
+    expect(home.httpRequests.filter(request => request.path === '/v2/usage/query-batch')).toHaveLength(0);
+    expect(layoutEffectUpdates).toBe(0);
+  } finally {
+    await act(async () => releaseLayout.resolve());
+  }
 });

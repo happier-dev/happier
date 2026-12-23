@@ -2,6 +2,7 @@ import axios from 'axios';
 import type { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from 'vitest';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { addSealingAccountHomeForTests, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
@@ -16,10 +17,11 @@ import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } 
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { encodeBase64, decodeBase64 } from '@/encryption/base64';
-import { openEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequestV1Schema, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -34,7 +36,7 @@ import { WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflo
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { SharedSavedSecretCreateInputV1Schema, SavedSecretResourceEnvelopeRepairInputV1Schema,
+import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretListOutputV1Schema, SavedSecretResourceEnvelopeRepairInputV1Schema,
     SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { DeploymentBindingsSetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -132,12 +134,12 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     const mode = options.mode ?? (options.failure === 'secret-preparation-pending' ? 'e2ee' : 'plain');
     const accountSecret = new Uint8Array(32).fill(11);
     const serverIdentityId = 'srv_composed_move';
-    const serverId = await homes.addHome({ name: 'Composed Move', serverUrl: 'https://composed-source-move.test',
-        serverIdentityId, accountId: 'account-owner', currentAccount: true, accountEncryptionMode: mode,
-        ...(mode === 'e2ee' ? { credentials: { token: createAccountTokenForTests('account-owner', { currentAccount: true }),
-            secret: encodeBase64(accountSecret, 'base64url') } } : {}),
-    });
-    if (mode === 'e2ee') answerMoveEncryptedCurrentness(serverId, accountSecret);
+    const home = { name: 'Composed Move', serverUrl: 'https://composed-source-move.test',
+        serverIdentityId, accountId: 'account-owner', currentAccount: true };
+    const sealedHome = mode === 'e2ee' ? await addSealingAccountHomeForTests(homes, { ...home, credentials: {
+        token: createAccountTokenForTests(home.accountId, { currentAccount: true }), secret: encodeBase64(accountSecret, 'base64url'),
+    } }) : null;
+    const serverId = sealedHome?.serverId ?? await homes.addHome(home);
     let source = ProjectSourceV1Schema.parse({ id: 'source-app', revision: 4, name: 'App', createdByAccountId: 'account-owner',
         owner: { kind: 'account', accountId: 'account-owner' }, audience: [
             { principal: { kind: 'account', accountId: 'account-owner' }, level: 'view' },
@@ -173,8 +175,11 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     } });
     answerMoveDefaults(serverId, source.id, source.revision);
     homes.answer(serverId, '/v1/deployments/environments', { select: (_raw, request) => {
-        expect(new URL(request.url).searchParams.get('includeDeleted')).toBe('true');
-        return { body: { ok: true, items: [detail.environment], nextCursor: null } };
+        const query = new URL(request.url).searchParams;
+        expect(query.get('projectSourceId')).toBe(source.id);
+        // Move inventory includes retained Environments. The later collector read uses the active list.
+        if (query.get('includeDeleted') !== 'true') expect(effects).toContain('bindings');
+        return { body: { ok: true, items: [detail.environment], nextCursor: null, coverage: 'complete' } };
     } });
     homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}`, { select: (_raw, request) => {
         // Inventory opts in; the canonical bindings and approval-scope owners also
@@ -217,27 +222,37 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
         for (const link of detail.targetLinks) await writer.createArtifactDocument({ artifactId: link.targetLink.contentArtifactId,
             header: { kind: 'deployment-target-link.v1', title: 'Target' }, body: JSON.stringify(link.content) });
     } finally { writer.dispose(); }
+    const teamAccountId = 'team-member';
+    const teamSigningSeed = new Uint8Array(32).fill(53);
     const teamKey = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(54));
-    const teamFingerprint = computeContentPublicKeyFingerprint(teamKey.publicKey);
-    if (mode === 'e2ee' && options.failure !== 'secret-preparation-pending') {
+    const teamProof = mode === 'e2ee' && options.failure !== 'secret-preparation-pending'
+        ? await makeSignedAccountResourceRecipient({ homeId: serverIdentityId, accountId: teamAccountId,
+            recoverySecret: new Uint8Array(32).fill(55), incumbentSigningSeed: teamSigningSeed }) : null;
+    const teamRecipient = teamProof && await createXWingDraft11Recipient(teamProof.xWingSeed);
+    const kem = teamRecipient && await loadXWingDraft11();
+    const openTeamKey = (encryptedDataKey: string, purpose: 'artifact' | 'artifact-provenance' | 'saved-secret') => {
+        if (!teamRecipient || !kem) throw new Error('Expected the Team member fixture recipient');
+        const key = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(encryptedDataKey), purpose, recipient: teamRecipient, kem });
+        if (!key) throw new Error(`Expected the Team member to open its ${purpose} key`);
+        return key;
+    };
+    if (teamProof) {
         // This HTTP fixture extends the existing Artifact persistence boundary
         // with a real Team audience and committed recipient envelopes.
         const artifacts = homes.artifacts(serverId);
-        const signing = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(53));
-        const recipient = { recipientAccountId: 'team-member', contentKey: { status: 'available' as const,
+        const signing = nacl.sign.keyPair.fromSeed(teamSigningSeed);
+        const recipient = { ...teamProof.projection, recipientAccountId: teamAccountId, contentKey: { status: 'available' as const,
             accountSigningPublicKey: Buffer.from(signing.publicKey).toString('hex'), contentPublicKey: encodeBase64(teamKey.publicKey),
             contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey,
-                contentPublicKey: teamKey.publicKey })) }, contentPublicKeyFingerprint: teamFingerprint };
+                contentPublicKey: teamKey.publicKey })) }, contentPublicKeyFingerprint: teamProof.verified.bindingFingerprint };
         const envelopes = new Map<string, ReturnType<typeof ArtifactRecipientKeyEnvelopeCommitInputV1Schema.parse>['recipientKeyEnvelopes'][number]>();
         const serveCommit = (artifactId: string) => homes.answer(serverId, `POST /v1/artifacts/${artifactId}/access/key-envelopes`, { select: async raw => {
             const input = ArtifactRecipientKeyEnvelopeCommitInputV1Schema.parse(raw);
             const envelope = input.recipientKeyEnvelopes[0]!;
             expect(input.recipientKeyEnvelopes).toHaveLength(1);
             expect(envelope.recipientAccountId).toBe('team-member');
-            const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope.encryptedDataKey),
-                recipientSecretKeyOrSeed: teamKey.secretKey });
-            const provenanceKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope.encryptedProvenanceDataKey!),
-                recipientSecretKeyOrSeed: teamKey.secretKey });
+            const dataKey = openTeamKey(envelope.encryptedDataKey, 'artifact');
+            const provenanceKey = openTeamKey(envelope.encryptedProvenanceDataKey!, 'artifact-provenance');
             const artifact = artifacts.read(artifactId)!;
             expect(await new ArtifactEncryption(dataKey!).decryptBody(artifact.body!)).toMatchObject({ body: expect.any(String) });
             expect(await openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: artifact.bodyVersion!,
@@ -271,11 +286,9 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
         } });
     }
     const materials = new Map<string, ReturnType<typeof SavedSecretResourceMaterialsResponseV1Schema.parse>['resources'][number]>();
-    const material = (resourceId: string, storedContent: unknown, revision: number, key?: Uint8Array) => SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
-        resourceId, encryptionMode: mode, storedContent,
-        recipientEnvelope: key ? { encryptedDataKey: encryptDataKeyForRecipientV0(key,
-            encodeBase64(encryption!.contentDataKey, 'base64')),
-        recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption!.contentDataKey) } : null,
+    const material = (resourceId: string, storedContent: unknown, revision: number,
+        recipientEnvelope: { encryptedDataKey: string; recipientContentPublicKeyFingerprint: string } | null) =>
+        SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{ resourceId, encryptionMode: mode, storedContent, recipientEnvelope,
         entry: {
             ref: `happier:shared-secret:v1:${resourceId}`, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'account-owner',
             name: 'Password', kind: 'token', revision, materialStatus: 'ready',
@@ -287,19 +300,31 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     const original = material('original', mode === 'plain'
         ? sealSavedSecretResourceStoredContentV1({ resourceId: 'original', mode, content })
         : sealSavedSecretResourceStoredContentV1({ resourceId: 'original', mode, resourceDataKey: resourceKey!,
-            content, randomBytes: nacl.randomBytes }), 2, resourceKey);
+            content, randomBytes: nacl.randomBytes }), 2, resourceKey && encryption ? {
+        encryptedDataKey: encodeBase64(await encryption.encryptEncryptionKey(resourceKey, { suite: 'legacy', purpose: 'saved-secret' })),
+        recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey),
+    } : null);
     materials.set('original', original);
+    homes.answer(serverId, 'GET /v1/account/saved-secrets/resources', {
+        select: () => ({ body: SharedSavedSecretListOutputV1Schema.parse({
+            resources: Array.from(materials.values(), resource => resource.entry),
+        }) }),
+    });
     homes.answer(serverId, '/v1/account/saved-secrets/resources/materials', { select: (_raw, request) => {
         const id = new URL(request.url).searchParams.get('resourceId');
         return { body: { resources: id && materials.has(id) ? [materials.get(id)] : [] } };
     } });
-    homes.answer(serverId, SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'], { select: async raw => {
+    homes.answer(serverId, SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'], { select: raw => {
         const input = SharedSavedSecretCreateInputV1Schema.parse(raw);
         effects.push('secret-copy');
         expect(effects).toContain('machine-team');
         expect(input).toMatchObject({ teamGrants: ['team'], accountGrants: [], groupGrants: [] });
-        const createdKey = encryption ? await encryption.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, scope) : null;
-        materials.set(input.resourceId, material(input.resourceId, input.storedContent, 1, createdKey ?? undefined));
+        const envelope = input.keyEnvelopes?.[0];
+        if (mode === 'e2ee') expect(envelope?.recipientAccountId).toBe(home.accountId);
+        materials.set(input.resourceId, material(input.resourceId, input.storedContent, 1, envelope ? {
+            encryptedDataKey: envelope.encryptedDataKey,
+            recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
+        } : null));
         return { body: { resourceId: input.resourceId, revision: 1 } };
     } });
     if (mode === 'e2ee') {
@@ -309,19 +334,22 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
                 const resourceId = new URL(request.url).searchParams.get('resourceId');
                 return { body: { resourceId, revision: 1, nextCursor: null, recipients: [{
                     account: { kind: 'account', accountId: 'team-member', firstName: 'Team member', lastName: null, username: null, avatarUrl: null },
-                    readiness: { status: 'available', contentPublicKey: encodeBase64(teamKey.publicKey), contentPublicKeyFingerprint: teamFingerprint },
-                    envelopeStatus: resourceId && preparedSecretIds.has(resourceId) ? 'prepared' : 'missing',
+                    readiness: { status: 'available', contentPublicKey: encodeBase64(teamKey.publicKey),
+                        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(teamKey.publicKey) },
+                    ...teamProof?.projection, envelopeStatus: resourceId && preparedSecretIds.has(resourceId) ? 'prepared' : 'missing',
                 }] } };
             } });
         homes.answer(serverId, 'POST /v1/account/saved-secrets/resources/envelopes/repair', { select: async raw => {
             const input = SavedSecretResourceEnvelopeRepairInputV1Schema.parse(raw);
             const stored = materials.get(input.resourceId)!;
             if (!('recipientEnvelope' in stored) || !stored.recipientEnvelope) throw new Error('Expected ready E2EE Secret material');
-            const ownerKey = await encryption!.decryptEncryptionKey(stored.recipientEnvelope.encryptedDataKey, scope);
+            const ownerKey = await encryption!.decryptEncryptionKey(stored.recipientEnvelope.encryptedDataKey, {
+                ...scope, dataKeyPurpose: 'saved-secret', workClass: 'interactive',
+            });
+            if (!ownerKey) throw new Error('Expected the copied Secret to retain its Account owner envelope');
             expect(input.keyEnvelopes).toHaveLength(1);
             expect(input.keyEnvelopes[0]!.recipientAccountId).toBe('team-member');
-            expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(input.keyEnvelopes[0]!.encryptedDataKey),
-                recipientSecretKeyOrSeed: teamKey.secretKey })).toEqual(ownerKey);
+            expect(openTeamKey(input.keyEnvelopes[0]!.encryptedDataKey, 'saved-secret')).toEqual(ownerKey);
             preparedSecretIds.add(input.resourceId);
             return { body: { resourceId: input.resourceId, revision: input.expectedRevision } };
         } });
@@ -407,9 +435,16 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     homes.answer(serverId, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, { select: () => {
         throw new Error('Move to Team must reissue CI tokens via create+revoke, not update');
     } });
-    homes.answer(serverId, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, { body: {
-        contentEncryptionMode: mode,
-        recipients: [],
+    homes.answer(serverId, `POST ${PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH}`, { select: raw => {
+        expect(PrivateLabelRecipientCensusRequestV1Schema.parse(raw).owner).toEqual({ kind: 'account', accountId: home.accountId });
+        const currentness = sealedHome?.currentness;
+        return { body: PrivateLabelRecipientCensusResponseV1Schema.parse({ contentEncryptionMode: mode,
+            recipients: currentness && encryption ? [{
+                account: { kind: 'account', accountId: home.accountId, firstName: 'Owner', lastName: null, username: null, avatarUrl: null },
+                readiness: { status: 'available', contentPublicKey: encodeBase64(encryption.contentDataKey, 'base64'),
+                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) },
+                envelopeStatus: 'missing', recipientEd25519Pk: currentness.recipientEd25519Pk, signedXWingRecipient: currentness.signedXWingRecipient,
+            }] : [] }) };
     } });
     const workflow = createWorkflowAutomationHttpBoundary();
     const automationId = '11111111-1111-4111-8111-111111111111';
@@ -693,7 +728,9 @@ describe('Source admission through the default Account Action host', () => {
         expect(JSON.stringify(result)).not.toContain('move-secret-sentinel');
     });
 
-    it('records the applied binding and exact candidate but keeps Account ownership when Team preparation cannot finish', async () => {
+    it.each([{ cause: 'transient', refusal: { status: 503, body: { error: 'unavailable' } } },
+        { cause: 'refused key', refusal: { status: 409, body: { error: 'recipient_key_unavailable', reason: 'plain_account' } } },
+    ])('records the applied binding and exact candidate but keeps Account ownership when Team preparation cannot finish ($cause)', async ({ refusal }) => {
         const scenario = await openMoveScenario();
         const artifacts = homes.artifacts(scenario.serverId);
         const afterReview = async () => { artifacts.afterNextCreate(async () => {
@@ -705,7 +742,7 @@ describe('Source admission through the default Account Action host', () => {
                 if (!response) throw new Error('Expected existing Artifact grant boundary');
                 // Semantic grant ACK is retained; its required fresh content read
                 // fails at the network boundary below the real preparation owner.
-                homes.answer(scenario.serverId, `GET /v1/artifacts/${candidate.id}`, { status: 503, body: { error: 'unavailable' } });
+                homes.answer(scenario.serverId, `GET /v1/artifacts/${candidate.id}`, refusal);
                 return { status: response.status, body: await response.json() };
             } });
         }); return true; };

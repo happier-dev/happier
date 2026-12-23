@@ -36,9 +36,9 @@ export { readTeamCredentialLaunchReadinessRefusal } from './sessionTeamCredentia
 
 /** Standalone CLI reads and Session launch defaulting share declared purposes. */
 function readDefaultPurposeDeclarations(agentId: string, contributions: AgentSpawnPurposeContributions,
-  catalogEntry?: AgentCatalogEntry | null, purposeDemand?: 'agent', bindings?: ConnectedServiceBindingsV2) {
+  catalogEntry?: AgentCatalogEntry | null, purposeDemand?: 'agent', bindings?: ConnectedServiceBindingsV2, sessionSource?: 'local' | 'cloud') {
   return contributions.agentDefinitionsById.has(agentId)
-    ? resolveLaunchPurposeDeclarations({ agentId, contributions, catalogEntry, purposeDemand, bindings })
+    ? resolveLaunchPurposeDeclarations({ agentId, contributions, catalogEntry, purposeDemand, bindings, sessionSource })
     : resolveSystemToolLaunchPurposeDeclarations(contributions).filter(({ consumer }) =>
         buildQualifiedPluginContributionKey(consumer) === agentId);
 }
@@ -58,16 +58,18 @@ export function agentSupportsSpawnConnectedServicesDefaults(agentId: string, cat
   return readSpawnConnectedAccountServiceIds(agentId, catalogEntry, contributions).length > 0;
 }
 
-/** Only the Agent's unchosen optional purposes compete with a selected model credential. */
+/** A selected model settles optional authentication alongside a separate Cloud launch credential. */
 export function readOptionalAgentSpawnPurposeKeys(params: Readonly<{
   agentId: string;
   catalogEntry?: AgentCatalogEntry | null;
   contributions?: AgentSpawnPurposeContributions;
+  sessionSource?: 'local' | 'cloud';
 }>): ReadonlySet<string> {
   const agent = resolveAgentSpawnPurposeDeclarations({
     ...params, contributions: params.contributions ?? readCurrentContributionRegistry(),
   });
-  return new Set(agent?.declarations.filter(declaration => !declaration.required).map(declaration =>
+  return new Set(agent?.declarations.filter(declaration =>
+    !declaration.required && (params.sessionSource !== 'cloud' || declaration.sessionSource !== 'cloud')).map(declaration =>
     qualifiedPurposeKey({ consumer: agent.consumer, purpose: declaration.purpose })));
 }
 
@@ -370,13 +372,14 @@ export async function readSessionSpawnConnectedServicesDefaultOptions(
 export function readAgentPurposeDefaults(params: Readonly<{
   onlySavedDefaults?: boolean;
   purposeDemand?: 'agent';
+  sessionSource?: 'local' | 'cloud';
   agentId: string;
   contributions?: AgentSpawnPurposeContributions;
   catalogEntry?: AgentCatalogEntry | null;
   purposeCatalog?: ConnectedAccountCatalogSnapshotV1;
 }>): readonly AgentConnectedAccountPurposeDefault[] {
   const declarations = readDefaultPurposeDeclarations(params.agentId,
-    params.contributions ?? readCurrentContributionRegistry(), params.catalogEntry, params.purposeDemand);
+    params.contributions ?? readCurrentContributionRegistry(), params.catalogEntry, params.purposeDemand, undefined, params.sessionSource);
   return declarations.flatMap(({ consumer, snapshot }) => resolveAgentConnectedAccountPurposeDefaults({
     ...(params.onlySavedDefaults ? { onlySavedDefaults: true } : {}),
     ...(params.purposeCatalog?.status === 'ready' && params.purposeCatalog.record.key === 'purposes'

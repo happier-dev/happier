@@ -91,19 +91,19 @@ function exposureBindingKey(row: LocalServicePublicExposureV1): string {
     return createCanonicalJsonSigningInput(row.serviceTarget ?? [row.sessionId ?? null, row.previewId]);
 }
 
-export function applyLocalServicePublicPreviewRevocation(
+export function applyLocalServicePublicPreviewExposureReceipt(
     state: LocalServicePublicPreviewState,
-    revocation: LocalServicePublicExposureV1,
+    exposure: LocalServicePublicExposureV1,
 ): LocalServicePublicPreviewState {
-    const current = state.exposuresById.get(revocation.exposureId);
-    if (areExposuresEquivalent(current, revocation)) return state;
+    const current = state.exposuresById.get(exposure.exposureId);
+    if (areExposuresEquivalent(current, exposure)) return state;
     const exposuresById = new Map(state.exposuresById);
-    exposuresById.set(revocation.exposureId, revocation);
+    exposuresById.set(exposure.exposureId, exposure);
     reconcileRevokedExposures(state.exposuresById, exposuresById);
-    if (!current && !exposuresById.has(revocation.exposureId)) return state;
+    if (!current && !exposuresById.has(exposure.exposureId)) return state;
     return {
         ...state,
-        machineId: revocation.machineId,
+        machineId: exposure.machineId,
         exposureIds: [...exposuresById.keys()],
         exposuresById,
     };
@@ -132,6 +132,7 @@ function reconcileRevokedExposures(
 export function applyLocalServicePublicPreviewSnapshot(
     state: LocalServicePublicPreviewState,
     snapshot: LocalServicePublicPreviewSnapshotV1,
+    exposuresAtReadStart?: LocalServicePublicPreviewState['exposuresById'],
 ): LocalServicePublicPreviewState {
     if (state.machineId === snapshot.machineId && state.generatedAt !== null
         && snapshot.generatedAt < state.generatedAt) return state;
@@ -145,7 +146,17 @@ export function applyLocalServicePublicPreviewSnapshot(
                 : exposure,
         );
     }
-    if (state.machineId === snapshot.machineId) reconcileRevokedExposures(state.exposuresById, exposuresById);
+    if (state.machineId === snapshot.machineId) {
+        // A read already in flight cannot retire a share first observed while it was outstanding.
+        if (exposuresAtReadStart && exposuresAtReadStart !== state.exposuresById) {
+            for (const [id, exposure] of state.exposuresById) {
+                if (exposure.state === 'active' && !exposuresAtReadStart.has(id) && !exposuresById.has(id)) {
+                    exposuresById.set(id, exposure);
+                }
+            }
+        }
+        reconcileRevokedExposures(state.exposuresById, exposuresById);
+    }
     const exposureIds = [...exposuresById.keys()];
     const sameIds = state.exposureIds.length === exposureIds.length
         && exposureIds.every((id, index) => id === state.exposureIds[index]);

@@ -38,7 +38,7 @@ export async function canReadFollowSourceInTx(tx: Tx, input: Readonly<{
         discussionId: source.discussionId, accountId: input.accountId,
         authentication: input.authentication }) !== null;
     if (input.authentication.apiTokenGrant?.targets != null) return false;
-    return await resolveWorkflowRunAccessInTx(tx, { actorAccountId: input.accountId, runId: source.runId }) !== null;
+    return await resolveWorkflowRunAccessInTx(tx, { actorAccountId: input.accountId, runId: source.runId, authentication: input.authentication }) !== null;
 }
 
 /** Batched source read admission delegating each kind to its single canonical batch owner. */
@@ -117,7 +117,7 @@ export async function canReadFollowSourcesInTx(tx: Tx, input: Readonly<{
             });
             runRows.push(...rows);
         }
-        const admittedRuns = await resolveReadableWorkflowRunIdsInTx(tx, input.accountId, runRows);
+        const admittedRuns = await resolveReadableWorkflowRunIdsInTx(tx, input.accountId, runRows, input.authentication);
         for (const runId of admittedRuns) readableWorkflowRunIds.add(runId);
     }
 

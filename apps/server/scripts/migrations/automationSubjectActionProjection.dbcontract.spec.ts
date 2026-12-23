@@ -30,7 +30,7 @@ describe('Automation subject and Action native persistence', () => {
             await db.automationTrigger.create({ data: { id: consentId, automationId, kind: 'action',
                 consentForAutomationId: 'shared-workflow', consentForTriggerId: 'shared-trigger', consentedWorkflowRevision: 9 } });
             const occurredAt = new Date();
-            await db.automationRun.create({ data: { id: runId, accountId, automationId, triggerId,
+            await db.automationRun.create({ data: { id: runId, accountId, linkedAccountId: accountId, automationId, triggerId,
                 state: 'succeeded', causeKind: 'trigger', causeTriggerKind: 'action', causeTriggerRevision: 0,
                 causeOccurredAt: occurredAt, occurrenceKey: randomUUID(), causeActionEvidenceJson: '{"actionId":"session.stop","requestId":"request","phase":"after","status":"succeeded"}',
                 scheduledAt: occurredAt, dueAt: occurredAt, resultEnvelopeBytes: new Uint8Array([0, 255, 1]) } });
@@ -45,7 +45,7 @@ describe('Automation subject and Action native persistence', () => {
                 '`causePluginEventEvidenceJson`=\'{}\'']) {
                 await expect(db.$executeRawUnsafe(sql(`UPDATE \`AutomationRun\` SET ${mutation} WHERE \`id\`=${parameter}`), runId)).rejects.toMatchObject({ code: 'P2010' });
             }
-            await db.automationRun.create({ data: { id: presenceRunId, accountId, automationId, triggerId,
+            await db.automationRun.create({ data: { id: presenceRunId, accountId, linkedAccountId: accountId, automationId, triggerId,
                 state: 'succeeded', causeKind: 'trigger', causeTriggerKind: 'pluginEvent', causeTriggerRevision: 0,
                 causeOccurredAt: occurredAt, occurrenceKey: randomUUID(),
                 causeEventPluginId: 'happier.machine.services', causeEventLocalId: 'machine-offline', causeSourceSelectorId: 'presence-source',

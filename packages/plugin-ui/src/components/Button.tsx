@@ -275,7 +275,8 @@ export function useButtonFace(variant: ButtonVariant, size: ButtonSize, disabled
       )}
       <View style={state.busy ? { opacity: 0, flexShrink: 1 } : { flexShrink: 1 }}>
         {typeof content.children === 'string' || content.children === undefined ? (
-          <HappierText {...{ dataSet: labelSurface.dataSet }} variant="label" {...(content.singleLine === true ? { numberOfLines: 1 } : {})} style={[{ color: labelColor, textAlign: 'center' }, labelSurface.style]}>
+          // One label for every labelled button, the host's inline actions included: the lab's `.btn`, whatever its size.
+          <HappierText {...{ dataSet: labelSurface.dataSet }} variant="body" emphasis="semiBold" {...(content.singleLine === true ? { numberOfLines: 1 } : {})} style={[{ color: labelColor, textAlign: 'center' }, labelSurface.style]}>
             {content.children}
           </HappierText>
         ) : content.children}

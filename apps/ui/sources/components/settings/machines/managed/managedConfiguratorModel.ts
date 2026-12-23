@@ -17,11 +17,12 @@ import type { MachineRetentionDefaultsV1, MachineRetentionOverrideV1 } from '@ha
 import type { MachineProvisionerCheckResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { isMachineProvisionerCredentialPurposeRequiredV1, readMachineProvisionerPrerequisitesV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { InputHints } from '@happier-dev/protocol/inputs/inputFields';
-import { seedInputByFieldHints, writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
+import { resolveEffectiveInputFields, seedInputByFieldHints, writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { MACHINE_PROVISIONER_DIMENSIONS_V1, type MachineProvisionerDimensionV1, projectMachineProvisionerSelectionV1, readMachineProvisionerSelectionForLaunchV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { resolveDeclaredInputLeaves } from '@happier-dev/protocol/plugins/actions/inputSchemaTraversal';
 import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
+import { removeActionInputPath } from '@/components/plugins/actions/actionInputForm';
 import { managedSizeMemoryRecommendation } from './managedSizeMemoryRecommendation';
 import { describeManagedProvisionerReadiness } from './managedProvisionerReadiness';
 
@@ -220,12 +221,22 @@ export function managedConfiguratorPresetLaunch(draft: ManagedConfiguratorDraft,
         ...(draft.credentials?.length ? { credentials: draft.credentials } : {}) });
     return launch.success ? launch.data : null;
 }
-/** Saved launchs use the existing persistence projection; current edits remain strictly admitted. */
+/** An optional field the person emptied was never entered: the provider is asked without it. A required one stays, so the form stays incomplete. */
+function withoutBlankOptionalFields(input: Readonly<Record<string, unknown>>, hints?: InputHints): Readonly<Record<string, unknown>> {
+    if (!hints) return input;
+    let next = input;
+    for (const field of resolveEffectiveInputFields({ inputHints: hints }, input, { includeHidden: true })) {
+        const value = readInputPath(next, field.path);
+        if (!field.required && value !== undefined && isBlankInput(value)) next = removeActionInputPath(next, field.path);
+    }
+    return next;
+}
+/** Saved launches use the existing persistence projection; current edits remain strictly admitted. */
 export function managedConfiguratorOptionsSelectors(draft: ManagedConfiguratorDraft, inputSchema: PluginJsonSchemaV2, hints?: InputHints) {
     const schema = createPluginJsonSchemaZodValueAdapter(inputSchema);
     // A fresh launch starts from the provider's declared field defaults; a saved one reads only what it stored.
     const seeded = (value: Readonly<Record<string, unknown>>) => hints ? seedInputByFieldHints({ inputHints: hints }, value) : value;
-    const parsed = draft.optionsSelectors !== undefined ? schema.safeParse(seeded(draft.optionsSelectors))
+    const parsed = draft.optionsSelectors !== undefined ? schema.safeParse(withoutBlankOptionalFields(seeded(draft.optionsSelectors), hints))
         : draft.preset && draft.selected ? createStoredReadSchema(schema).safeParse(draft.selected.launch)
             : schema.safeParse(seeded({}));
     return parsed.success ? PluginJsonValueV2Schema.parse(parsed.data) : null;
@@ -240,8 +251,12 @@ export function managedConfiguratorRefusedSelectorPath(inputSchema: PluginJsonSc
     const schema = createPluginJsonSchemaZodValueAdapter(inputSchema);
     return paths.find(path => {
         const value = readInputPath(input, path);
-        return value !== undefined && !schema.safeParse(writeInputPath({}, path, value)).success;
+        return !isBlankInput(value) && !schema.safeParse(writeInputPath({}, path, value)).success;
     });
+}
+/** A field is blank when its value is absent or empty text: nothing was entered, so there is nothing to refuse or to send. */
+export function isBlankInput(value: unknown): boolean {
+    return value === undefined || value === null || value === '';
 }
 export function setManagedConfiguratorOptionsSelectors(draft: ManagedConfiguratorDraft,
     selectors: Readonly<Record<string, unknown>>): ManagedConfiguratorDraft {

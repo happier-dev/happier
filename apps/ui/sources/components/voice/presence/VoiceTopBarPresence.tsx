@@ -151,7 +151,11 @@ const VoiceTopBarPill = React.memo(function VoiceTopBarPill(props: Readonly<{
                 </View>
             </HappierPressable>}
             showDivider={(voice.canStop && !voice.recoveryAvailable) || (!voice.live && Boolean(voice.ended))}
-            transport={<VoiceTransport voice={voice} readAloud={props.readAloud} size="pill" testID={`${props.testID}-transport`} />}
+            // While the glance is open it carries a failed attempt's remedies (Retry · Choose a machine · ×) beside
+            // their reason, so the pill does not offer a second Retry and Dismiss under the same pointer.
+            transport={open && !reading && (voice.recoveryAvailable || voice.canDismissFailedAttempt === true)
+                ? null
+                : <VoiceTransport voice={voice} readAloud={props.readAloud} size="pill" testID={`${props.testID}-transport`} />}
             overlay={<VoiceGlancePopover open={open} anchorRef={anchorRef} placement="bottom" onRequestClose={close} />}
         />
     );

@@ -32,6 +32,34 @@ describe('local history inventory', () => {
         expect(walks).toBe(3);
     });
 
+    it('answers a waiting list when the Storage watch re-arms, then stops the census once nobody waits', async () => {
+        const began = createDeferred();
+        const enumerated = createDeferred();
+        let censusSignal: AbortSignal | undefined;
+        const source: LocalHistorySource = {
+            key: { agentId: 'fixture', sourceKey: 'fixture' }, label: 'Fixture', storage: 'files',
+            async listMetadata(signal) {
+                censusSignal = signal;
+                began.resolve();
+                await enumerated.promise;
+                signal?.throwIfAborted();
+                return [{ remoteSessionId: 'session', updatedAtMs: 100, logFacts: { sizeBytes: 2, primaryPath: '/fixture/session.jsonl' } }];
+            },
+            async describe(candidates) {
+                return candidates.map(({ remoteSessionId }) => ({ remoteSessionId, exists: true, sizeBytes: 2,
+                    subagentTranscripts: 0, paths: ['/fixture/session.jsonl'], mtimeMs: 100 }));
+            },
+        };
+        const inventory = createAgentSessionsInventory({ discover: async () => [source], readKept: async () => [] });
+        const releaseWatch = inventory.retainView();
+        const listed = inventory.list({});
+        await began.promise;
+        releaseWatch();
+        enumerated.resolve();
+        await expect(listed).resolves.toMatchObject({ rows: [{ remoteSessionId: 'session' }], totalCount: 1 });
+        expect(censusSignal?.aborted).toBe(true);
+    });
+
     it('revalidates a persisted path after closing Storage without enumerating the whole source', async () => {
         const path = '/fixture/project/session.jsonl';
         const companion = '/fixture/project/session/subagents';

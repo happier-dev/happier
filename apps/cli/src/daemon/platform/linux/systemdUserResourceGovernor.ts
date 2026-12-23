@@ -9,8 +9,8 @@ import { LINUX_USER_SESSION_ENV_KEYS } from '@/utils/processEnv/environmentKeys'
 import { execFileWithDeadline } from '@happier-dev/cli-common/process';
 import type { MachineGuardStateV1 } from '@happier-dev/protocol/machines/guard/guardStateV1';
 import {
+  buildServiceCommandEnv,
   buildSystemdUserRuntimePropertiesArgs,
-  HAPPIER_CRITICAL_SLICE_MEMORY_LOW_BYTES,
   HAPPIER_CRITICAL_SLICE_NAME,
 } from '@happier-dev/cli-common/service';
 
@@ -23,9 +23,17 @@ const HAPPIER_JOBS_SLICE_EXPECTED_PROPERTIES = [
   ['CPUWeight', '50'],
   ['IOWeight', '50'],
 ] as const;
-const HAPPIER_CRITICAL_SLICE_EXPECTED_PROPERTIES = [
-  ['MemoryLow', String(HAPPIER_CRITICAL_SLICE_MEMORY_LOW_BYTES)],
-] as const;
+export function isManagedSessionSlice(slice: string): boolean {
+  // Sessions launched by an older daemon retain their original scope after a restart.
+  return slice === HAPPIER_CRITICAL_SLICE_NAME || slice === HAPPIER_JOBS_SLICE_NAME;
+}
+
+export async function isInSystemdJobsSlice(): Promise<boolean> {
+  if (process.platform !== 'linux') return false;
+  const cgroup = await readFile('/proc/self/cgroup', 'utf8').catch(() => '');
+  const path = /^(?:0:|\d+:name=systemd):([^\n]*)$/mu.exec(cgroup)?.[1];
+  return path?.split('/').includes(HAPPIER_JOBS_SLICE_NAME) ?? false;
+}
 
 export type SystemdUserScopedLaunchSpec = Readonly<{
   filePath: string;
@@ -189,7 +197,7 @@ async function isSystemdUserSliceReady(
 }
 
 function buildSystemdUserScopedLaunchSpecForSlice(
-  params: Readonly<{ launchSpec: SystemdUserScopedLaunchSpec; unit?: string; properties?: readonly string[]; expandEnvironment?: false }>,
+  params: Readonly<{ launchSpec: SystemdUserScopedLaunchSpec; unit?: string; properties?: readonly string[]; expandEnvironment?: false; collect?: boolean }>,
   sliceName: string,
   scopeArgs: readonly string[],
 ): SystemdUserScopedLaunchSpec {
@@ -199,7 +207,7 @@ function buildSystemdUserScopedLaunchSpecForSlice(
       '--user',
       '--scope',
       '--quiet',
-      ...(sliceName === HAPPIER_JOBS_SLICE_NAME ? ['--collect'] : []),
+      ...(params.collect ? ['--collect'] : []),
       ...(params.unit ? [`--unit=${params.unit}`] : []),
       ...(params.properties ?? []).flatMap(property => ['-p', property]),
       ...(params.expandEnvironment === false ? ['--expand-environment=no'] : []),
@@ -278,15 +286,21 @@ async function readLaunchSystemdUserManager(params: Readonly<{
   environment: NodeJS.ProcessEnv;
   execFile?: SystemdUserResourceGovernorExecFile;
 }>): Promise<SystemdUserManager | null> {
-  const runtimeDirectory = params.environment.XDG_RUNTIME_DIR;
-  if (params.environment !== process.env || params.execFile || !runtimeDirectory) return readSystemdUserManager(params);
-  const socketPath = posix.join(runtimeDirectory, 'systemd/private');
-  const socket = await stat(socketPath, { bigint: true }).catch(() => undefined);
-  if (!socket) return readSystemdUserManager(params);
+  if (params.execFile) return readSystemdUserManager(params);
+  const runtimeDirectory = params.environment.XDG_RUNTIME_DIR
+    || (typeof process.getuid === 'function' ? `/run/user/${process.getuid()}` : undefined);
+  const socketPath = runtimeDirectory ? posix.join(runtimeDirectory, 'systemd/private') : undefined;
+  const socket = socketPath ? await stat(socketPath, { bigint: true }).catch(() => undefined) : undefined;
+  if (!socket) {
+    // Without either a systemd user private socket or a session D-Bus address,
+    // `systemctl --user` cannot reach a user manager; skip spawning it on every launch.
+    if (!params.environment.DBUS_SESSION_BUS_ADDRESS) return null;
+    return readSystemdUserManager(params);
+  }
   const identity = JSON.stringify([runtimeDirectory, params.environment.PATH, params.environment.DBUS_SESSION_BUS_ADDRESS,
     `${socket.dev}:${socket.ino}:${socket.ctimeNs}`]);
   const known = hostSystemdUserManager;
-  if (known?.identity === identity && await acceptsConnections(socketPath)) return known.result;
+  if (known?.identity === identity && await acceptsConnections(socketPath!)) return known.result;
 
   const observation = { identity, result: readSystemdUserManager(params) };
   hostSystemdUserManager = observation;
@@ -343,6 +357,7 @@ export async function prepareSystemdUserScopeLaunch(params: Readonly<{
 
 export function buildSystemdUserScopedLaunchSpec(params: Readonly<{
   launchSpec: SystemdUserScopedLaunchSpec;
+  purpose?: 'session';
   unit?: string;
   properties?: readonly string[];
   expandEnvironment?: false;
@@ -355,8 +370,9 @@ export function buildSystemdUserScopedLaunchSpec(params: Readonly<{
     ? buildSessionScopeExitLaunchSpec({ launchSpec: params.launchSpec, unit: params.unit, capture: params.sessionExitCapture }) : params.launchSpec;
   // A scope's default OOMPolicy=stop tears down the runner and its agent when the kernel OOM-kills any
   // one process inside it, such as a tool command; with continue only the killed process fails.
-  return buildSystemdUserScopedLaunchSpecForSlice({ ...params, launchSpec }, HAPPIER_JOBS_SLICE_NAME, [
-    // An explicit kernel-default weight makes systemd enable CPU control for job scopes.
+  const slice = params.purpose === 'session' ? HAPPIER_CRITICAL_SLICE_NAME : HAPPIER_JOBS_SLICE_NAME;
+  return buildSystemdUserScopedLaunchSpecForSlice({ ...params, launchSpec, collect: true }, slice, [
+    // An explicit kernel-default weight enables CPU control for these scopes.
     '--property=CPUWeight=100',
     `--nice=${niceValue}`,
     ...(params.supportsScopeOomPolicy ? ['--property=OOMPolicy=continue'] : []),
@@ -402,19 +418,24 @@ async function probeSystemdRunEnvironmentExpansionOption(params: Readonly<{
   } catch { return null; }
 }
 
-export async function isSystemdUserCriticalResourceGovernorReady(params: Readonly<{
-  platform?: NodeJS.Platform;
-  environment?: NodeJS.ProcessEnv;
-  execFile?: SystemdUserResourceGovernorExecFile;
-}> = {}): Promise<boolean> {
-  return await isSystemdUserSliceReady(params, {
-    sliceName: HAPPIER_CRITICAL_SLICE_NAME,
-    expectedProperties: HAPPIER_CRITICAL_SLICE_EXPECTED_PROPERTIES,
-  });
-}
-
-export function buildSystemdUserCriticalScopedLaunchSpec(params: Readonly<{
+export async function prepareSystemdUserDaemonLaunch(params: Readonly<{
   launchSpec: SystemdUserScopedLaunchSpec;
-}>): SystemdUserScopedLaunchSpec {
-  return buildSystemdUserScopedLaunchSpecForSlice(params, HAPPIER_CRITICAL_SLICE_NAME, []);
+  environment: NodeJS.ProcessEnv;
+}>): Promise<Readonly<{ launchSpec: SystemdUserScopedLaunchSpec; environment: NodeJS.ProcessEnv }> | null> {
+  if (process.platform !== 'linux') return null;
+  const environment = buildServiceCommandEnv({
+    cmd: 'systemctl', args: ['--user'], env: params.environment, uid: process.getuid?.(),
+  });
+  if ((await readSystemdUserManager({ environment }))?.controlGroup !== undefined) {
+    return {
+      launchSpec: buildSystemdUserScopedLaunchSpecForSlice(params, HAPPIER_CRITICAL_SLICE_NAME, []),
+      environment,
+    };
+  }
+  if (await isInSystemdJobsSlice()) {
+    throw Object.assign(new Error('Cannot start a daemon inside the jobs slice without a reachable systemd user manager.'), {
+      code: 'DAEMON_SCOPE_UNAVAILABLE',
+    });
+  }
+  return null;
 }

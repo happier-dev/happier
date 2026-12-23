@@ -45,7 +45,7 @@ describe('resources policy Action front door', () => {
     expect(isApprovalRequiredByActionsSettings(ActionIdSchema.parse('machines.resources.policy.get'), settings, { surface: 'agent' })).toBe(false);
     expect(isApprovalRequiredByActionsSettings(ActionIdSchema.parse('machines.resources.policy.set'), settings, { surface: 'agent' })).toBe(true);
     expect(isApprovalRequiredByActionsSettings(ActionIdSchema.parse('machines.resources.policy.set'), settings, { surface: 'ui' })).toBe(false);
-    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.MACHINES_RESOURCES_POLICY_SET)).toMatchObject({ sharedMachineAccess: 'custodian_only' });
+    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.MACHINES_RESOURCES_POLICY_SET)).toMatchObject({ sharedMachineAccess: 'manage' });
     const calls: unknown[] = [];
     // Boundary fixture supplies only the policy transport; unrelated Action transports are not invoked.
     const executor = createActionExecutor({ machineResourcesPolicyAction: async request => { calls.push(request.input); return { status: 'unavailable' }; } } as unknown as ActionExecutorDeps);

@@ -17,6 +17,7 @@ import {
 } from './DesignCanvasEditor.js';
 import { DesignWorkV1Schema, editDesignWorkLayers, type DesignLayerEditV1, type DesignLayerTreeV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { addDesignProgressiveBlur, designMaskFadeOf, designProgressiveBlurOf } from './designEffects.js';
+import { designFramePlacements } from './designWorkProjection.js';
 import { parseDesignCssLines } from './designEditorParts.js';
 
 beforeAll(() => {
@@ -49,7 +50,6 @@ async function mount(
   document.body.append(container);
   containers.push(container);
   const onEdit = vi.fn();
-  const onMix = vi.fn();
   const commits = vi.fn();
   const root = createRoot(container);
   await act(async () => {
@@ -57,7 +57,6 @@ async function mount(
       <Profiler id="Design canvas" onRender={commits}><DesignCanvasEditor
         title="Pricing hero"
         onEdit={onEdit}
-        onMix={onMix}
         readCode={async () => ''}
         {...props}
       /></Profiler>,
@@ -75,37 +74,10 @@ async function mount(
     container,
     root,
     onEdit,
-    onMix,
     commits,
     button,
     unmount: () => act(async () => root.unmount()),
   };
-}
-
-function pressLayer(container: HTMLElement, layerId: string) {
-  const node = [...container.querySelectorAll('[data-dce-placement]')]
-    .map((host) =>
-      host.shadowRoot?.querySelector(`[data-sc-layer="${layerId}"]`),
-    )
-    .find(Boolean) as HTMLElement;
-  const event = new MouseEvent('pointerdown', {
-    bubbles: true,
-    composed: true,
-    cancelable: true,
-    clientX: 10,
-    clientY: 10,
-    buttons: 1,
-  });
-  Object.defineProperty(event, 'pointerId', { value: 1 });
-  node.dispatchEvent(event);
-  const up = new MouseEvent('pointerup', {
-    bubbles: true,
-    composed: true,
-    clientX: 10,
-    clientY: 10,
-  });
-  Object.defineProperty(up, 'pointerId', { value: 1 });
-  node.dispatchEvent(up);
 }
 
 describe('DesignCanvasEditor', () => {
@@ -187,11 +159,101 @@ describe('DesignCanvasEditor', () => {
         layer.dispatchEvent(new MouseEvent('pointermove', { clientX: 40, clientY: 40 }));
         layer.dispatchEvent(new MouseEvent('pointerup'));
       });
-      const send = editor.button('Send to session')!;
+      const send = editor.button('Tell the agent')!;
       expect(send.disabled).toBe(true);
       await act(async () => send.click());
       expect(editor.container.querySelector('[role="region"][aria-label="Markup"]')?.textContent).toContain('1 mark');
     } finally { await editor.unmount(); }
+  });
+
+  it('keeps canvas markup with its source variant while another variant is shown', async () => {
+    const editor = await mount({ work: createCheckoutFlowResult(), chrome: 'details', showLevels: true,
+      focusNodeId: 'payment-error-card-declined-v1', initialSelection: null });
+    try {
+      await act(async () => editor.button('Draw')!.click());
+      const svg = editor.container.querySelector<SVGSVGElement>('svg[aria-label="Markup"]')!;
+      Object.defineProperty(svg, 'setPointerCapture', { value: () => {}, configurable: true });
+      await act(async () => {
+        for (const [type, x, y] of [['pointerdown', 100, 100], ['pointermove', 140, 160], ['pointerup', 140, 160]] as const) {
+          const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 });
+          Object.defineProperty(event, 'pointerId', { value: 7 }); svg.dispatchEvent(event);
+        }
+      });
+      const input = editor.container.querySelector<HTMLInputElement>('.dce-markbar input')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Only the single column');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const variant = (name: string) => Array.from(editor.container.querySelectorAll<HTMLButtonElement>('.dce-vseg [role=tab]'))
+        .find(tab => tab.textContent === name)!;
+      await act(async () => variant('#2 Summary').click());
+      expect(editor.container.querySelector('.dce-markbar')).toBeNull();
+      expect(editor.container.querySelector('svg[aria-label="Markup"] path.mark')).toBeNull();
+      await act(async () => variant('#1 Single column').click());
+      expect(editor.container.querySelector('.dce-markbar input')).toHaveProperty('value', 'Only the single column');
+      expect(editor.container.querySelector('svg[aria-label="Markup"] path.mark')).not.toBeNull();
+    } finally { await editor.unmount(); }
+  });
+
+  it('keeps canvas markup on the selected page after a focused variant, cancels the unfinished stroke, and sends that page frame', async () => {
+    // Compose two real Work fixture producers at the published Work-schema boundary.
+    const flow = createCheckoutFlowResult();
+    const pages = createPricingWork();
+    const work = DesignWorkV1Schema.parse({ ...flow, roots: [...flow.roots, 'onboarding'],
+      nodes: { ...flow.nodes, onboarding: pages.nodes.onboarding, welcome: pages.nodes.welcome, connect: pages.nodes.connect },
+      frames: { ...flow.frames, welcome: pages.frames.welcome, connect: pages.frames.connect },
+      viewports: [...flow.viewports, ...pages.viewports.filter(viewport => !flow.viewports.some(existing => existing.id === viewport.id))],
+    });
+    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='), character => character.charCodeAt(0));
+    const image = HTMLImageElement.prototype as { decode?: () => Promise<void> };
+    const previousDecode = image.decode;
+    image.decode = async () => {};
+    let renderedSvg = '';
+    // Browser decoding and PNG encoding are genuine boundaries; scene projection and crop remain real.
+    const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: (value: HTMLImageElement) => { renderedSvg = decodeURIComponent(value.src); },
+    } as unknown as CanvasRenderingContext2D);
+    const encode = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done, mime) => {
+      done(Object.assign(new Blob([png], { type: mime }), { arrayBuffer: async () => png.buffer }));
+    });
+    const onSendMarkup = vi.fn<NonNullable<DesignCanvasEditorProps['onSendMarkup']>>(async () => ({ delivered: false, outcome: 'Keep this draft' }));
+    const editor = await mount({ work, chrome: 'details', showLevels: true, exportRevision: 9, onSendMarkup,
+      focusNodeId: 'payment-error-card-declined-v1', initialSelection: null });
+    const pointer = (type: string, wx: number, wy: number) => {
+      const svg = editor.container.querySelector<SVGSVGElement>('svg[aria-label="Markup"]')!;
+      Object.defineProperty(svg, 'setPointerCapture', { value: () => {}, configurable: true });
+      const camera = /translate\(([-\d.]+) ([-\d.]+)\) scale\(([-\d.]+)\)/u.exec(svg.querySelector('g')!.getAttribute('transform')!)!;
+      const [x, y, zoom] = camera.slice(1).map(Number) as [number, number, number];
+      const event = new MouseEvent(type, { bubbles: true, clientX: x + wx * zoom, clientY: y + wy * zoom, button: 0 });
+      Object.defineProperty(event, 'pointerId', { value: 21 }); svg.dispatchEvent(event);
+    };
+    try {
+      await act(async () => editor.button('Draw')!.click());
+      await act(async () => { pointer('pointerdown', 10, 10); pointer('pointermove', 20, 20); });
+      expect(editor.container.querySelector('svg[aria-label="Markup"] path.mark')).not.toBeNull();
+      await act(async () => editor.button('Layers')!.click());
+      const page = Array.from(editor.container.querySelectorAll<HTMLButtonElement>('.dce-pg'))
+        .find(button => button.querySelector('.t')?.textContent === 'Onboarding')!;
+      await act(async () => page.click());
+      expect(editor.container.querySelector('svg[aria-label="Markup"] path.mark')).toBeNull();
+      expect(editor.container.querySelector('svg[aria-label="Markup"] path.halo')).toBeNull();
+      await act(async () => pointer('pointerup', 20, 20));
+      expect(editor.container.querySelector('.dce-markbar')).toBeNull();
+      const target = designFramePlacements(work, 'onboarding').find(placement => placement.frameId === 'welcome')!;
+      await act(async () => {
+        pointer('pointerdown', target.x + 10, target.y + 10);
+        pointer('pointermove', target.x + 40, target.y + 40);
+        pointer('pointerup', target.x + 40, target.y + 40);
+      });
+      await act(async () => editor.button('Tell the agent')!.click());
+      expect(onSendMarkup).toHaveBeenCalledOnce();
+      expect(onSendMarkup.mock.calls[0]?.[2].frames.map(frame => frame.frameId)).toEqual(['welcome']);
+      expect(renderedSvg).toContain('Welcome');
+      expect(renderedSvg).not.toContain('Try again');
+    } finally {
+      await editor.unmount(); context.mockRestore(); encode.mockRestore();
+      if (previousDecode) image.decode = previousDecode; else delete image.decode;
+    }
   });
 
   it('Details on a multi-level result: crumbs with case counts, position, and the variant switch', async () => {
@@ -222,7 +284,7 @@ describe('DesignCanvasEditor', () => {
     await editor.unmount();
   });
 
-  it('Targeted Mix: Select to Mix, press parts on two variants, chips and badges follow, Mix selected sends them', async () => {
+  it('keeps the existing Discussion pin during Details pan and zoom', async () => {
     const work = createPricingHeroResult();
     const header = layerIdByName(work, 'f1', 'Header');
     const editor = await mount({
@@ -236,27 +298,9 @@ describe('DesignCanvasEditor', () => {
     expect(
       editor.container.querySelectorAll('[data-dce-placement]'),
     ).toHaveLength(3);
-    await act(async () => editor.button('Select to Mix')!.click());
-    await act(async () =>
-      pressLayer(editor.container, header),
-    );
-    await act(async () =>
-      pressLayer(editor.container, layerIdByName(work, 'f2', 'PlanCard')),
-    );
-    const chips = [
-      ...editor.container.querySelectorAll('.dce-mixbar .dce-chip'),
-    ].map((chip) => chip.textContent);
-    expect(chips).toEqual(['#1 · Header', '#2 · PlanCard']);
-    expect(
-      [...editor.container.querySelectorAll('.dce-mixbadge')].map(
-        (badge) => badge.textContent,
-      ),
-    ).toEqual(['✓ #1 · Header', '✓ #2 · PlanCard']);
     const viewport = editor.container.querySelector('[aria-label="Design canvas"]')!;
     const pin = viewport.querySelector('.dce-pin');
-    const badges = [...viewport.querySelectorAll('.dce-mixbadge')];
     expect(pin).not.toBeNull();
-    expect(badges).toHaveLength(2);
     const changes: MutationRecord[] = [];
     const mutations = new MutationObserver(records => changes.push(...records));
     mutations.observe(viewport, { childList: true, subtree: true });
@@ -272,16 +316,6 @@ describe('DesignCanvasEditor', () => {
     measureViewport.mockRestore();
     mutations.disconnect();
     expect(viewport.querySelector('.dce-pin')).toBe(pin);
-    expect([...viewport.querySelectorAll('.dce-mixbadge')]).toEqual(badges);
-    await act(async () => editor.button('Mix selected')!.click());
-    expect(editor.onMix).toHaveBeenCalledWith(
-      [
-        expect.objectContaining({ label: '#1 · Header', frameId: 'f1' }),
-        expect.objectContaining({ label: '#2 · PlanCard', frameId: 'f2' }),
-      ],
-      '',
-    );
-    expect(editor.container.querySelector('.dce-mixbar')).toBeNull();
     await editor.unmount();
   });
 
@@ -298,6 +332,119 @@ describe('DesignCanvasEditor', () => {
     expect(viewport.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true }))).toBe(true);
     node.dispatchEvent(new FocusEvent('blur'));
     expect(editor.onEdit).toHaveBeenCalledTimes(0);
+  });
+
+  it('draws the host Machine chip in the Studio band and opens the host picker at its rect, and in phone More', async () => {
+    const open = vi.fn();
+    const pageMachine = { label: 'Studio Mac', note: 'Auto', open };
+    const desk = await mount({ work: createPricingWork(), chrome: 'studio', pageMachine });
+    try {
+      const chip = desk.container.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Plugin runs on Studio Mac, Auto"]');
+      expect(chip).not.toBeNull();
+      await act(async () => chip!.click());
+      expect(open).toHaveBeenCalledWith(expect.objectContaining({ x: expect.any(Number), width: expect.any(Number) }));
+    } finally {
+      await desk.unmount();
+    }
+    open.mockClear();
+    const phone = await mount({ work: createPricingWork(), chrome: 'touch', initialSelection: null, pageMachine });
+    try {
+      await act(async () => phone.container.querySelector<HTMLButtonElement>('button[aria-label="More"]')!.click());
+      const row = [...document.querySelectorAll<HTMLButtonElement>('button.dce-machine')].find(b => b.textContent?.includes('Runs on Studio Mac'));
+      expect(row).toBeDefined();
+      await act(async () => row!.click());
+      expect(open).toHaveBeenCalledWith();
+    } finally {
+      await phone.unmount();
+    }
+    const plain = await mount({ work: createPricingWork(), chrome: 'studio' });
+    try {
+      expect(plain.container.querySelector('.dce-machine')).toBeNull();
+    } finally {
+      await plain.unmount();
+    }
+  });
+
+  it('Phone: keeps the pill header\u2019s trailing end clear of the host\u2019s own control by the room it asks', async () => {
+    const asked = await mount({ work: createPricingWork(), chrome: 'touch', initialSelection: null, headerEndInsetPx: 52 });
+    try {
+      expect(asked.container.querySelector<HTMLElement>('.dce-touch')!.style.getPropertyValue('--dce-ttop-end')).toBe('52px');
+    } finally {
+      await asked.unmount();
+    }
+    const none = await mount({ work: createPricingWork(), chrome: 'touch', initialSelection: null });
+    try {
+      expect(none.container.querySelector<HTMLElement>('.dce-touch')!.style.getPropertyValue('--dce-ttop-end')).toBe('');
+    } finally {
+      await none.unmount();
+    }
+  });
+
+  it('names a repo-backed Work\u2019s checkout by Project and folder, with its save and Commit, in the band and the phone strip', async () => {
+    const onCommitCheckout = vi.fn();
+    const onOpenFile = vi.fn();
+    const manifestHash = '0e41b77'.padEnd(64, '0');
+    const checkout = {
+      ref: { kind: 'repo' as const, workspaceId: 'ws_8f2c71', machineId: 'machine_d182', path: '.happier/designs/launch-carousel/work.json' },
+      // A frame edit acknowledges a new file revision while the manifest hash can stay the same.
+      basis: { manifestHash, files: {} }, status: 'saved' as const, revision: '3f9a2c1'.padEnd(64, '0'),
+      projectName: 'happier-web', machineName: 'Studio Mac', onOpenFile,
+    };
+    const desk = await mount({ work: createPricingWork(), chrome: 'studio', checkout, onCommitCheckout });
+    try {
+      const band = desk.container.querySelector<HTMLElement>('.dce-band')!;
+      const identity = band.querySelector<HTMLElement>('[role="note"]');
+      expect(identity, 'the band names the checkout').not.toBeNull();
+      expect(identity!.textContent).toContain('happier-web');
+      expect(identity.textContent).toContain('launch-carousel');
+      expect(identity.textContent).not.toContain('work.json');
+      // A person sees names, never the checkout's Workspace or Machine ids.
+      expect(band.textContent).not.toContain('ws_8f2c71');
+      expect(band.textContent).not.toContain('machine_d182');
+      expect(band.querySelector('[role="status"]')!.textContent).toContain('3f9a2c1');
+      expect(band.querySelector('[role="status"]')!.textContent).not.toContain('0e41b77');
+      await act(async () => band.querySelector<HTMLButtonElement>('button[aria-label="Open file"]')!.click());
+      expect(onOpenFile).toHaveBeenCalledOnce();
+      const commits = [...band.querySelectorAll<HTMLButtonElement>('button')].filter(button => button.textContent === 'Commit…');
+      expect(commits).toHaveLength(1);
+      await act(async () => commits[0]!.click());
+      expect(onCommitCheckout).toHaveBeenCalledOnce();
+    } finally {
+      await desk.unmount();
+    }
+    const phone = await mount({ work: createPricingWork(), chrome: 'touch', initialSelection: null, checkout: { ...checkout, status: 'unsaved' }, onCommitCheckout });
+    try {
+      expect(phone.container.querySelector('.dce-ttop')!.textContent).toContain('happier-web · launch-carousel');
+      const strip = phone.container.querySelector<HTMLElement>('.dce-checkout-strip')!;
+      expect(strip.querySelector('[role="status"]')!.getAttribute('data-state')).toBe('unsaved');
+      await act(async () => [...strip.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Commit…')!.click());
+      expect(onCommitCheckout).toHaveBeenCalledTimes(2);
+      // The phone's Open file is one press away in More; Commit is not repeated there.
+      await act(async () => phone.container.querySelector<HTMLButtonElement>('.dce-ttop button[aria-label="More"]')!.click());
+      const sheet = [...document.querySelectorAll<HTMLButtonElement>('button')];
+      expect(sheet.filter(button => button.textContent === 'Commit…')).toHaveLength(1);
+      await act(async () => sheet.find(button => button.textContent === 'Open file')!.click());
+      expect(onOpenFile).toHaveBeenCalledTimes(2);
+    } finally {
+      await phone.unmount();
+    }
+  });
+
+  it('Phone: draws the pill Back only when there is a way back', async () => {
+    const onBack = vi.fn();
+    const withBack = await mount({ work: createPricingWork(), chrome: 'touch', initialSelection: null, onBack });
+    try {
+      await act(async () => withBack.container.querySelector<HTMLButtonElement>('.dce-ttop button[aria-label="Back"]')!.click());
+      expect(onBack).toHaveBeenCalledOnce();
+    } finally {
+      await withBack.unmount();
+    }
+    const without = await mount({ work: createPricingWork(), chrome: 'touch', initialSelection: null });
+    try {
+      expect(without.container.querySelector('.dce-ttop button[aria-label="Back"]')).toBeNull();
+    } finally {
+      await without.unmount();
+    }
   });
 
   it('Phone: with no viewport chosen, Save as image targets the Mobile frame the phone fit centers', async () => {
@@ -1825,6 +1972,26 @@ describe('Studio visible controls', () => {
     } finally { await text.unmount(); }
   });
 
+  it('orders the Details foot like the card and lets a viewer draw only where the drawing reaches an agent', async () => {
+    const onRefine = vi.fn();
+    const onRegenerate = vi.fn();
+    const base = { work: createPricingWork(), chrome: 'details' as const, canEdit: false, onRefine, onRegenerate, onImplement: vi.fn(async () => undefined) };
+    const details = await mount({ ...base, onSendMarkup: vi.fn() });
+    try {
+      const foot = details.container.querySelector<HTMLElement>('.dce-dfoot')!;
+      const names = () => [...foot.querySelectorAll<HTMLButtonElement>('button')].map(b => b.getAttribute('aria-label') ?? b.textContent?.trim());
+      expect(names()).toEqual(['Refine', 'More', expect.stringMatching(/^Implement/)]);
+      // One Refine: the header leaves it to the foot.
+      expect(details.container.querySelector('.dce-dhead')!.textContent).not.toContain('Refine');
+      await act(async () => foot.querySelector<HTMLButtonElement>('[aria-label=More]')!.click());
+      await act(async () => [...foot.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find(b => b.textContent === 'Regenerate')!.click());
+      expect(onRegenerate).toHaveBeenCalledOnce();
+      expect(details.button('Draw')).toBeDefined();
+    } finally { await details.unmount(); }
+    const elsewhere = await mount(base);
+    try { expect(elsewhere.button('Draw')).toBeUndefined(); } finally { await elsewhere.unmount(); }
+  });
+
   it('a Layers row eye hides and shows its layer through set_styles without selecting it; a hidden row dims and keeps its eye', async () => {
     const work = createPricingWork();
     work.frames[frameId]!.layerTree = { roots: ['a', 'b'], nodes: Object.fromEntries(['a', 'b'].map(id => [id, {
@@ -2261,7 +2428,8 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       expect([...panel.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual(['Textures', 'Your uploads']);
       await openInsertPanel(view.element, 'textures');
       await act(async () => insertChoice(panel, 'Grain').click());
-      expect(onInsertMediaSource).toHaveBeenCalledWith(expect.objectContaining({ label: 'Grain', size: 'cover' }), { frameId, replace: 'hero-image' });
+      // A media source names no Work asset; only a reused upload does.
+      expect(onInsertMediaSource).toHaveBeenCalledWith(expect.objectContaining({ label: 'Grain', size: 'cover' }), { frameId, replace: 'hero-image' }, undefined);
       await act(async () => view.button('Replace image').click());
       await openInsertPanel(view.element, 'uploads');
       const chooser = view.element.querySelector<HTMLInputElement>('input[type="file"][aria-label="Replace image file"]')!;
@@ -2301,12 +2469,12 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       const thread = editor.container.querySelector('[aria-label="Comment thread"]')!;
       expect(thread.textContent).toContain('The active decision.');
       expect(thread.textContent).not.toContain('An old resolved decision.');
-      await act(async () => [...thread.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === 'Ask agent')!.click());
+      await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
       expect(onAskAgent).toHaveBeenCalledWith({ frameId, nodeId: hero }, '', activeParent);
     } finally { await editor.unmount(); }
   });
 
-  it('offers private Ask agent on a Studio link-review thread without exposing Resolve', async () => {
+  it('sends a Studio link-review thread privately to the agent without exposing Resolve', async () => {
     const work = createPricingWork();
     const hero = name(work, 'Hero');
     const onAskAgent = vi.fn(async () => undefined);
@@ -2336,7 +2504,7 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       const pin = editor.container.querySelector<HTMLButtonElement>('.dce-pin')!;
       expect(pin).not.toBeNull();
       await act(async () => pin.click());
-      const ask = editor.button('Ask agent');
+      const ask = editor.button('Send');
       expect(ask).toBeDefined();
       expect(editor.button('Resolve')).toBeUndefined();
       await act(async () => ask!.click());
@@ -2364,7 +2532,6 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
             work={work}
             chrome="studio"
             onEdit={editor.onEdit}
-            onMix={editor.onMix}
             readCode={async () => ''}
             sideChatDocked
           />,
@@ -2381,7 +2548,6 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
             work={work}
             chrome="studio"
             onEdit={editor.onEdit}
-            onMix={editor.onMix}
             readCode={async () => ''}
             sideChatDocked={false}
           />,
@@ -2406,6 +2572,13 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       await resize(860);
       expect(editor.container.querySelector('[data-testid="design-inspector-strip"]')).not.toBeNull();
       expect(editor.container.querySelector('.dce-rail.r:not(.dce-rail-strip)')).toBeNull();
+      await resize(1440);
+      expect(editor.container.querySelector('[data-testid="design-inspector-strip"]')).toBeNull();
+      // The docked Insert panel takes the left rail's room: beside the app sidebar the tool pill no longer fits with the Inspector.
+      await resize(1112);
+      expect(editor.container.querySelector('[data-testid="design-inspector-strip"]')).toBeNull();
+      await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-tools button[aria-label="Insert"]')!.click());
+      expect(editor.container.querySelector('[data-testid="design-inspector-strip"]')).not.toBeNull();
       await resize(1440);
       expect(editor.container.querySelector('[data-testid="design-inspector-strip"]')).toBeNull();
     } finally {

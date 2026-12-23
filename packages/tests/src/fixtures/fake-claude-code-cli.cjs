@@ -17,7 +17,6 @@ const fs = require('node:fs');
 const readline = require('node:readline');
 const { createHash, randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { createRequire } = require('node:module');
 const { resolveClaudeProjectId } = require('../testkit/claudeProjectId.cjs');
 const {
   fakeClaudeEchoResponseText,
@@ -72,7 +71,7 @@ const sessionId =
   process.env.HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID ||
   process.env.HAPPY_E2E_FAKE_CLAUDE_SESSION_ID ||
   (typeof resumeSessionId === 'string' && resumeSessionId.trim() ? resumeSessionId : null) ||
-  `fake-claude-session-${randomUUID()}`;
+  randomUUID();
 const processNonce = randomUUID();
 const logPath = process.env.HAPPIER_E2E_FAKE_CLAUDE_LOG || process.env.HAPPY_E2E_FAKE_CLAUDE_LOG || '';
 const shouldLogFullStdin = /^(1|true|yes|on)$/i.test(
@@ -250,10 +249,11 @@ async function callSessionMcpTool({ id: commandId, name, arguments: args }) {
     const relay = mergedMcpServers.happier;
     if (!relay || typeof relay.command !== 'string') throw new Error('Session MCP relay unavailable');
     phase = 'initialize';
-    const requireCli = createRequire(path.resolve(__dirname, '../../../../apps/cli/package.json'));
-    const { Client } = requireCli('@modelcontextprotocol/sdk/client/index.js');
-    const { StdioClientTransport } = requireCli('@modelcontextprotocol/sdk/client/stdio.js');
-    client = new Client({ name: 'fake-claude', version: '1' });
+    const [{ Client }, { StdioClientTransport }] = await Promise.all([
+      import('@modelcontextprotocol/client'),
+      import('@modelcontextprotocol/client/stdio'),
+    ]);
+    client = new Client({ name: 'fake-claude', version: '1' }, { supportedProtocolVersions: ['2025-11-25'] });
     await client.connect(new StdioClientTransport({ command: relay.command, args: relay.args ?? [],
       env: relay.env ?? {}, stderr: 'ignore' }));
     phase = 'tool_call';
@@ -284,6 +284,8 @@ void runHookForwarder({
     session_id: sessionId,
     // Match the real Claude transcript location expected by the CLI handoff export path.
     transcript_path: transcriptPath,
+    // Claude names how the Session started; Happier accepts a resume only on this proof.
+    source: resumeSessionId ? 'resume' : 'startup',
   },
   logPath,
   invocationId,
@@ -431,7 +433,16 @@ async function runSdkStreamUntilEof() {
   }
 
   const continuityScenario = scenario === 'daemon-runtime-continuity';
-  const sdkModel = (continuityScenario ? findArgValue(argv, '--model') : null) || 'fake-claude';
+  const usageAccounting = scenario === 'usage-accounting';
+  const sdkModel = usageAccounting
+    ? 'recap-private-model-witness'
+    : (continuityScenario ? findArgValue(argv, '--model') : null) || 'fake-claude';
+  // Rules like [{ prompt: 'text the prompt contains', input_tokens, output_tokens }]; the first match names the turn's tokens.
+  const turnUsageRules = process.env.HAPPIER_E2E_FAKE_CLAUDE_TURN_USAGE ? JSON.parse(process.env.HAPPIER_E2E_FAKE_CLAUDE_TURN_USAGE) : null;
+  const runningUsage = { input: 0, output: 0 };
+  let sdkUsage = usageAccounting
+    ? { input_tokens: 19, output_tokens: 7, cache_read_input_tokens: 5, cache_creation_input_tokens: 3 }
+    : { input_tokens: 1, output_tokens: 1 };
 
   function createSystemInitMessage() {
     const mcpServers = Object.keys(mergedMcpServers || {}).map((name) => ({
@@ -491,7 +502,7 @@ async function runSdkStreamUntilEof() {
         content,
         stop_reason: 'end_turn',
         stop_sequence: null,
-        usage: { input_tokens: 1, output_tokens: 1 },
+        usage: sdkUsage,
       },
     };
   }
@@ -512,10 +523,21 @@ async function runSdkStreamUntilEof() {
       subtype: 'success',
       result: `FAKE_CLAUDE_DONE_${turn}`,
       num_turns: turn,
-      usage: { input_tokens: 1, output_tokens: 1 },
-      modelUsage: {},
+      usage: sdkUsage,
+      modelUsage: usageAccounting ? {
+        [sdkModel]: {
+          inputTokens: sdkUsage.input_tokens,
+          outputTokens: sdkUsage.output_tokens,
+          cacheReadInputTokens: sdkUsage.cache_read_input_tokens,
+          cacheCreationInputTokens: sdkUsage.cache_creation_input_tokens,
+        },
+      } : turnUsageRules ? {
+        // The native result reports running totals for the whole Session.
+        [sdkModel]: { inputTokens: runningUsage.input, outputTokens: runningUsage.output,
+          cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+      } : {},
       permission_denials: [],
-      total_cost_usd: 0,
+      total_cost_usd: usageAccounting ? 0.85 : 0,
       duration_ms: 1,
       duration_api_ms: 1,
       is_error: false,
@@ -685,6 +707,13 @@ async function runSdkStreamUntilEof() {
 
     const now = Date.now();
     turn += 1;
+    if (turnUsageRules) {
+      const { input_tokens, output_tokens, omitCacheFields } = turnUsageRules.find(rule => String(promptText).includes(rule.prompt));
+      // The native Agent reports zeros for unused cache, but passes on a gateway's message that leaves both fields out.
+      sdkUsage = { input_tokens, output_tokens, ...(omitCacheFields ? {} : { cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }) };
+      runningUsage.input += input_tokens;
+      runningUsage.output += output_tokens;
+    }
 
     const sessionTool = drivesSessionMcp ? readSessionMcpToolCommand(submittedPrompt) : undefined;
     if (sessionTool) {
@@ -795,11 +824,14 @@ async function runSdkStreamUntilEof() {
         request.request.tool_use_id = toolUseId;
         return { toolUseId, request };
       });
-      const answers = requests.map(async ({ request }, index) => {
+      const answers = requests.map(async ({ toolUseId, request }, index) => {
         const response = await stdinReader.awaitControlResponse(request.request_id);
+        const behavior = response?.response?.behavior;
+        const answer = response?.response?.updatedInput?.answers?.[input.questions[0].question];
         safeAppendJsonl(logPath, { type: 'parallel_run_question_answer', invocationId,
-          requestId: request.request_id, nativeQuestion: index + 1, behavior: response?.response?.behavior,
-          answer: response?.response?.updatedInput?.answers?.[input.questions[0].question] });
+          requestId: request.request_id, nativeQuestion: index + 1, behavior, answer });
+        return { type: 'tool_result', tool_use_id: toolUseId,
+          content: behavior === 'allow' ? (answer ?? 'Answered') : 'Question declined', is_error: behavior !== 'allow' };
       });
       emitSdk(createAssistantMessage(requests.map(({ toolUseId }) => ({
         type: 'tool_use', id: toolUseId, name: 'AskUserQuestion', input,
@@ -807,7 +839,7 @@ async function runSdkStreamUntilEof() {
       emitSdk(requests[0].request);
       await waitForRuntimeContinuityReleaseFile();
       emitSdk(requests[1].request);
-      await Promise.all(answers);
+      emitSdk(createUserMessage(await Promise.all(answers)));
       emitSdk(createAssistantMessage([{ type: 'text', text: 'Both native questions settled.' }]));
       emitSdk(createResultSuccess());
       continue;
@@ -1095,7 +1127,19 @@ async function runSdkStreamUntilEof() {
       emitSdk(createAssistantMessage([{ type: 'thinking', thinking: part1 }]));
       emitSdk(createAssistantMessage([{ type: 'thinking', thinking: part2 }]));
       emitSdk(createAssistantMessage([{ type: 'thinking', thinking: part3 }]));
-      emitSdk(createAssistantMessage([{ type: 'text', text: `FAKE_CLAUDE_OK_${turn}` }]));
+      emitSdk(createAssistantMessage([{
+        type: 'text',
+        text: [
+          `FAKE_CLAUDE_OK_${turn}`,
+          '',
+          '```mermaid',
+          'flowchart LR',
+          'A[Collect requirements] --> B[Compare approaches] --> C[Draft implementation]',
+          'C --> D[Review the proposal] --> E[Make the changes] --> F[Verify existing behavior]',
+          'F --> G[Run validation] --> H[Review the results] --> I[Ready for release]',
+          '```',
+        ].join('\n'),
+      }]));
       emitSdk(createResultSuccess());
       continue;
     }
@@ -1188,6 +1232,12 @@ async function runSdkStreamUntilEof() {
     }
 
     if (scenario === 'review-json') {
+      const hold = process.env.HAPPIER_E2E_FAKE_CLAUDE_REVIEW_HOLD_FILE;
+      if (hold && fs.existsSync(hold)) {
+        safeAppendJsonl(logPath, { type: 'review_held', invocationId });
+        await waitForRuntimeContinuityReleaseFile();
+      }
+      const findingsJson = process.env.HAPPIER_E2E_FAKE_CLAUDE_REVIEW_FINDINGS;
       const assistant = createAssistantMessage([
         {
           type: 'text',
@@ -1197,7 +1247,7 @@ async function runSdkStreamUntilEof() {
             overviewMarkdown: 'Synthetic native Review fixture.',
             questions: [],
             assumptions: [],
-            findings: [
+            findings: findingsJson === undefined ? [
               {
                 id: `f_${turn}_1`,
                 title: 'Fake finding',
@@ -1209,7 +1259,7 @@ async function runSdkStreamUntilEof() {
                 endLine: 1,
                 suggestion: 'No-op',
               },
-            ],
+            ] : JSON.parse(findingsJson),
           }),
         },
       ]);
@@ -1234,6 +1284,30 @@ async function runSdkStreamUntilEof() {
       ]);
 
       emitSdk(assistant);
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
+    // Execute from the actual vendor process: Agent-visible contexts intentionally
+    // carry no bearer, and the real Session MCP owner admits this Agent tree.
+    const sessionActionMarker = 'SESSION_MCP_ACTION_JSON:';
+    const sessionActionIndex = promptText.indexOf(sessionActionMarker);
+    if (sessionActionIndex >= 0) {
+      const request = JSON.parse(promptText.slice(sessionActionIndex + sessionActionMarker.length).trim());
+      const toolUseId = randomUUID();
+      const proposal = createAssistantMessage([{ type: 'tool_use', id: toolUseId,
+        name: 'mcp__happier__action_execute', input: { actionId: request.actionId, input: request.input } }]);
+      proposal.message.stop_reason = 'tool_use';
+      // Native model readback comes from the causing assistant packet. A tool
+      // cannot precede that packet, as it did in this fixture's first MCP turn.
+      emitSdk(proposal);
+      const { executeSessionMcpAction } = await importSessionMcpSource('cli/commands/toolsSessionMcp.ts');
+      const result = await executeSessionMcpAction(request.actionId, request.input, { actionRequestId: request.actionRequestId });
+      safeAppendJsonl(logPath, { type: 'session_mcp_action_result', invocationId,
+        requestId: request.requestId, result, pid: process.pid, ts: Date.now() });
+      emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolUseId,
+        content: JSON.stringify(result), is_error: !result.ok }]));
+      emitSdk(createAssistantMessage([{ type: 'text', text: `FAKE_CLAUDE_OK_${turn}` }]));
       emitSdk(createResultSuccess());
       continue;
     }
@@ -1571,30 +1645,6 @@ async function runSdkStreamUntilEof() {
         userTextPreview: promptText.slice(holdMarkerOffset, holdMarkerOffset + 800),
       });
       await waitForRuntimeContinuityReleaseFile();
-    }
-
-    // Execute from the actual vendor process: Agent-visible contexts intentionally
-    // carry no bearer, and the real Session MCP owner admits this Agent tree.
-    const sessionActionMarker = 'SESSION_MCP_ACTION_JSON:';
-    const sessionActionIndex = promptText.indexOf(sessionActionMarker);
-    if (sessionActionIndex >= 0) {
-      const request = JSON.parse(promptText.slice(sessionActionIndex + sessionActionMarker.length).trim());
-      const toolUseId = randomUUID();
-      const proposal = createAssistantMessage([{ type: 'tool_use', id: toolUseId,
-        name: 'mcp__happier__action_execute', input: { actionId: request.actionId, input: request.input } }]);
-      proposal.message.stop_reason = 'tool_use';
-      // Native model readback comes from the causing assistant packet. A tool
-      // cannot precede that packet, as it did in this fixture's first MCP turn.
-      emitSdk(proposal);
-      const { executeSessionMcpAction } = await importSessionMcpSource('cli/commands/toolsSessionMcp.ts');
-      const result = await executeSessionMcpAction(request.actionId, request.input, { actionRequestId: request.actionRequestId });
-      safeAppendJsonl(logPath, { type: 'session_mcp_action_result', invocationId,
-        requestId: request.requestId, result, pid: process.pid, ts: Date.now() });
-      emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolUseId,
-        content: JSON.stringify(result), is_error: !result.ok }]));
-      emitSdk(createAssistantMessage([{ type: 'text', text: `FAKE_CLAUDE_OK_${turn}` }]));
-      emitSdk(createResultSuccess());
-      continue;
     }
 
     // Long streaming run (P03-LONG-TRANSCRIPT): a prompt "lsl <rounds> <deltas> <deltaMs>" streams N rounds of

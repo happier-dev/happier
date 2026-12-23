@@ -209,7 +209,7 @@ describe('filesystem Action parity', () => {
     expect(spec.inputSchema.safeParse({ ...input, source: { ...input.source, kind: 'entry_tree', entryTree: { ...entryTree, rootPath: '/invented' } } }).success).toBe(false);
     expect(spec.operation).toMatchObject({ version: 1, visibility: 'activity' });
     expect(resolveActionApprovalRouting({ actionId: spec.id, spec, input,
-      context: { surface: 'cli', authority: 'account_automation' } }))
+      context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } }))
       .toMatchObject({ required: true, flow: 'blocking', result: 'required' });
   });
 
@@ -224,11 +224,13 @@ describe('filesystem Action parity', () => {
       expect(spec.inputSchema.safeParse({ ...input, requesterAccountId: 'untrusted' }).success).toBe(false);
       expect(spec.executionPlacement).toBe('machine');
       expect(spec.operation).toMatchObject({ version: 1, visibility: 'activity' });
-      // Admission cannot hand custody to durable replay: the invoking byte
-      // driver must remain mounted until the approval decision arrives.
-      expect(resolveActionApprovalRouting({ actionId: spec.id, spec, input,
-        context: { surface: 'cli', authority: 'account_automation' } }))
+      // The person's own invocation keeps the live result, so its byte driver stays
+      // mounted until the decision. Automation defers to the deciding person.
+      const route = (context: ActionExecutorContext) => resolveActionApprovalRouting({ actionId: spec.id, spec, input, context });
+      expect(route({ surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } }))
         .toMatchObject({ required: true, flow: 'blocking', result: 'required' });
+      expect(route({ surface: 'cli', authority: 'account_automation' }))
+        .toMatchObject({ required: true, flow: 'deferred', result: 'required' });
       expect(spec.outputSchema.safeParse({ success: true }).success).toBe(false);
     }
     const cancel = getActionSpec(ActionIdSchema.parse('daemon.filesystem.transfer.cancel'));

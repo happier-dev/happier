@@ -37,7 +37,8 @@ export function createConnectedAccountCredentialSettlement(params: Readonly<{
      */
     prepareCredentialSecretRotations?(input: Readonly<{ secrets: readonly Readonly<{ resourceId: string; value: string }>[] }>):
         Promise<Readonly<{ status: 'prepared'; updates: readonly SharedSavedSecretUpdateInputV1[] }>
-            | Readonly<{ status: 'conflict' | 'unavailable' }>>;
+            | Readonly<{ status: 'conflict' }>
+            | Readonly<{ status: 'unavailable' }>>;
     readCredential(account: QualifiedConnectedAccountRef): Promise<QualifiedConnectedAccountCredentialSnapshotV4 | null>;
     readConfiguration(account: QualifiedConnectedAccountRef): Promise<ReturnType<typeof QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse> | null>;
     readHttpStatus(error: unknown): number | null | undefined;

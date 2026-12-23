@@ -244,8 +244,12 @@ describe('mounted database workbench host owners', () => {
                 access: async () => { throw new Error('Not requested'); }, subscribeOwnWrites: () => () => {},
                 cancel: async () => {}, navigate: async () => {}, setUnsavedChanges: async () => {}, presentDeviceStorageError: () => {} },
         });
-        const activity = await renderHook((presented: boolean) => useDatabaseActivity(targetKey,
-            { kind: 'stats.read', group: 'activity', selection: { page: { rows: 10 } } }, presented), {
+        let activityRenders = 0;
+        const activity = await renderHook((presented: boolean) => {
+            activityRenders += 1;
+            return useDatabaseActivity(targetKey,
+                { kind: 'stats.read', group: 'activity', selection: { page: { rows: 10 } } }, presented);
+        }, {
             initialProps: false,
             wrapper: ({ children }) => <PluginUiPresentationHostProviderInternal host={host}>
                 <WorkbenchProvider instance={instance}>{children}</WorkbenchProvider>
@@ -269,6 +273,21 @@ describe('mounted database workbench host owners', () => {
             expect(operation).toHaveBeenCalledTimes(1);
             await advance(60_000);
             expect(operation).toHaveBeenCalledTimes(6);
+            const { publishActiveScopedPluginSettingsChanges } = await import(
+                '@/sync/domains/plugins/settings/scopedPluginSettingsChangeWatch'
+            );
+            const beforeSettingsRefresh = settingsReads;
+            const beforeSettingsRender = activityRenders;
+            revision += 1;
+            await act(async () => {
+                publishActiveScopedPluginSettingsChanges([{
+                    cursor: revision, kind: 'pluginDomain', entityId: `pluginDomain/${pluginId}/settings`,
+                    changedAt: revision, hint: { pluginDomain: 'settings', pluginId, scope: 'account', revision },
+                }]);
+                await vi.advanceTimersByTimeAsync(0);
+            });
+            expect(settingsReads).toBe(beforeSettingsRefresh + 1);
+            expect(activityRenders).toBe(beforeSettingsRender);
             await act(async () => updatePresence(false, 'neighbor'));
             await advance(12_000);
             expect(operation).toHaveBeenCalledTimes(7);

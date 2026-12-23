@@ -1,4 +1,6 @@
+import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { isSessionWithoutRequesterSignInCauseV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import {
   projectActionExecuteFailure,
   projectActionFailureForAgentV1,
@@ -8,6 +10,7 @@ import {
 import { readDeploymentInstallationReplacementRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import { describeKeyHandoffRefusal } from '@/cli/actions/teamArtifactCustodyText';
 import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 
 export type CliActionFailure = Readonly<{
@@ -22,23 +25,29 @@ export type CliActionFailure = Readonly<{
   automationNotices?: ActionExecuteResult['automationNotices'];
 }>;
 
+type CliActionFailurePresentationOptions = Readonly<{ actionId?: string; reviewStart?: boolean }>;
+
 export function resolveActionFailureMessage(
   message: string | undefined,
   failureCause?: ActionFailureCauseV1,
   errorCode?: string,
   details?: unknown,
-  options?: Readonly<{ reviewStart?: boolean }>,
+  options?: CliActionFailurePresentationOptions,
 ): string | undefined {
   const settings = describeAccountRoleSettingsStartRefusalV1({ errorCode, details, failureCause, reviewStart: options?.reviewStart });
   if (settings) return settings.message;
   if (errorCode === 'present_user_required' && message !== API_TOKEN_PRESENT_USER_REFUSAL) {
     // Account deletion names the app's own screen: the Home refused it, so there is no request to approve.
     if (isRecord(details) && isRecord(details.home) && typeof details.remedy === 'string') return details.remedy;
+    if (options?.actionId === MACHINE_REMOVE_ACTION_ID_V1) {
+      return 'Open Machines → Details → Remove machine in the signed-in Happier app.';
+    }
     return 'Review and approve this Action in the Happier app.';
   }
   if (errorCode === 'recipient_key_unavailable' && isRecord(details) && details.reason === 'encryption_setup_required') {
     return 'Finish encryption setup on a signed-in device, or use your recovery key with `happier auth recovery-key login`.';
   }
+  if (isSessionWithoutRequesterSignInCauseV1(failureCause)) return SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1;
   if (failureCause?.errorCode === 'machine_manage_required') {
     return 'This Action needs Manage on this Machine.';
   }
@@ -46,12 +55,14 @@ export function resolveActionFailureMessage(
     && isRecord(details) && details.reasonCode === 'credential_scope_denied') {
     return 'Approve this request in the Happier app. A terminal credential cannot approve its own request.';
   }
+  const handoff = !message || message === errorCode ? describeKeyHandoffRefusal(errorCode, details) : undefined;
+  if (handoff) return handoff;
   const replacement = readDeploymentInstallationReplacementRefusalV1(errorCode, details);
   return replacement && (!message || message === errorCode) ? replacement.remedy : message;
 }
 
 export function projectCliActionFailure(failure: CliActionFailure, requestId?: string,
-  options?: Readonly<{ reviewStart?: boolean }>): Omit<CliActionFailure, 'errorCode' | 'errorMessage'> & Readonly<{ code: string; message?: string }> {
+  options?: CliActionFailurePresentationOptions): Omit<CliActionFailure, 'errorCode' | 'errorMessage'> & Readonly<{ code: string; message?: string }> {
   const errorMessage = resolveActionFailureMessage(failure.errorMessage, failure.failureCause, failure.errorCode, failure.details, options);
   const projected = projectActionFailureForAgentV1(projectActionExecuteFailure({ ok: false, ...failure,
     error: errorMessage ?? failure.errorCode }, requestId));

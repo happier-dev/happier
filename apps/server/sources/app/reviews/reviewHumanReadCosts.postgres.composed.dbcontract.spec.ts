@@ -446,6 +446,23 @@ it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless 
         ...(arm === 0 ? { principalKind: 'account', accountId: reader.id }
             : arm === 1 ? { principalKind: 'team', teamId: team.id } : { principalKind: 'group', teamGroupId: group.id }) });
     await db.artifactGrant.createMany({ data: wanted.slice(1).map((row, index) => grant(row.id, index)) });
+    const workflowRunId = randomUUID();
+    const workflowReviews = wanted.map((row, index) => ({
+        artifact: { ...row, id: randomUUID() }, runId: index === 0 ? workflowRunId : randomUUID(),
+    }));
+    const privateWorkflowReview = { ...wanted[1]!, id: randomUUID(), updatedAt: new Date(2000) };
+    await db.artifact.createMany({ data: [...workflowReviews.map(row => row.artifact), privateWorkflowReview] });
+    await db.reviewMetadata.createMany({ data: [...workflowReviews.map(row => row.artifact), privateWorkflowReview].map(row => ({
+        artifactId: row.id, projectSourceId, subjectKind: 'comparison', sourceKind: 'workflow',
+        state: 'completed', currentRoundOrdinal: 1, startedAt: at,
+    })) });
+    await db.artifactGrant.createMany({ data: workflowReviews.slice(1).map(({ artifact }, index) => grant(artifact.id, index)) });
+    await db.reviewWorkflowRun.createMany({ data: [
+        ...workflowReviews.map(({ artifact, runId }) => ({ reviewId: artifact.id, roundOrdinal: 1, runId,
+            composedWorkflowRunId: runId === workflowRunId ? null : workflowRunId })),
+        { reviewId: workflowReviews[0]!.artifact.id, roundOrdinal: 2, runId: randomUUID(), composedWorkflowRunId: workflowRunId },
+        { reviewId: privateWorkflowReview.id, roundOrdinal: 1, runId: randomUUID(), composedWorkflowRunId: workflowRunId },
+    ] });
     const principal = { kind: 'account', accountId: reader.id } as const;
     for (const row of wanted.slice(1)) {
         await db.reviewRequestedReviewer.create({ data: { reviewId: row.id, roundOrdinal: 1, required: true,
@@ -487,8 +504,12 @@ it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless 
     const context = { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true } as const;
     const selection = { limit: 2, projectSourceId, subjectKind: 'comparison', sourceKind: 'direct' } as const;
     const expected = [...wanted].sort((left, right) => right.id.localeCompare(left.id));
+    const workflowSelection = { ...selection, sourceKind: 'workflow', workflowRunId } as const;
+    const expectedWorkflow = workflowReviews.map(({ artifact, runId }) => ({ reviewId: artifact.id, workflowRunId: runId }))
+        .sort((left, right) => right.reviewId.localeCompare(left.reviewId));
     const measurements: Array<{ inventory: number; selection: string; candidateRows: number; candidateBytes: number;
-        countQueries: number; artifactQueries: number; requestQueries: number; statements: number }> = [];
+        candidateQueries: number; countQueries: number; artifactQueries: number; requestQueries: number;
+        directWorkflowSeeks: number; composedWorkflowSeeks: number; statements: number }> = [];
     let inventory = 0;
     for (const size of [1000, 10000]) {
         while (inventory < size) {
@@ -503,26 +524,37 @@ it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless 
                 state: 'completed', currentRoundOrdinal: 1, startedAt: at })) });
             await db.artifactGrant.createMany({ data: noise.filter(row => row.accountId === owner.id)
                 .map((row, index) => grant(row.id, index % 3)) });
+            await db.reviewWorkflowRun.createMany({ data: noise.filter((_row, index) => (inventory + index) % 6 >= 4)
+                .map(row => ({ reviewId: row.id, roundOrdinal: 1, runId: randomUUID(), composedWorkflowRunId: randomUUID() })) });
             inventory += noise.length;
         }
         // Warm only transport/auth setup; every measured read below is one separately demanded page.
         expect((await executor.execute('reviews.list', selection, context)).ok).toBe(true);
         const read = async (request: ReviewListRequestV1, name: string) => {
             const measured = { inventory, selection: name, candidateRows: 0, candidateBytes: 0,
-                countQueries: 0, artifactQueries: 0, requestQueries: 0, statements: 0 };
+                candidateQueries: 0, countQueries: 0, artifactQueries: 0, requestQueries: 0,
+                directWorkflowSeeks: 0, composedWorkflowSeeks: 0, statements: 0 };
             statements.length = 0;
-            const restore = observePrismaRequests(db, { after: (query, result) => {
+            const restore = observePrismaRequests(observedClient ?? db, { after: (query, result) => {
                 if (query.model === 'ReviewComment' || query.model === 'ReviewCommentAppearance') {
                     throw new Error('List must count in SQL rather than materializing comment bodies or appearances');
                 }
-                if (query.model !== 'Artifact' || !Array.isArray(result)) return;
+                if (!Array.isArray(result)) return;
+                if (query.model === 'ReviewWorkflowRun' && query.action === 'findMany' && query.args && typeof query.args === 'object'
+                    && 'where' in query.args && query.args.where && typeof query.args.where === 'object') {
+                    if ('runId' in query.args.where) measured.directWorkflowSeeks++;
+                    if ('composedWorkflowRunId' in query.args.where) measured.composedWorkflowSeeks++;
+                }
+                const candidates = query.rawSql?.includes('ReviewMetadata') && /ORDER BY[\s\S]+LIMIT/i.test(query.rawSql);
+                if (query.model !== 'Artifact' && !candidates) return;
                 for (const row of result) {
                     expect(row).not.toHaveProperty('header');
                     expect(row).not.toHaveProperty('body');
-                    if (row && typeof row === 'object' && 'reviewMetadata' in row) {
-                        measured.candidateRows++;
-                        measured.candidateBytes += Buffer.byteLength(JSON.stringify(row));
-                    }
+                }
+                if (candidates) {
+                    measured.candidateQueries++;
+                    measured.candidateRows += result.length;
+                    measured.candidateBytes += result.reduce((bytes, row) => bytes + Buffer.byteLength(JSON.stringify(row)), 0);
                 }
             } });
             try {
@@ -535,10 +567,14 @@ it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless 
                     && /LIMIT/.test(query)).length;
                 measured.requestQueries = statements.filter(query => query.includes('ReviewRequestedReviewerAccount') && query.includes('caller')).length;
                 measured.statements = statements.length;
+                expect(measured.candidateQueries).toBe(1);
                 expect(measured.countQueries).toBe(1);
                 const needsRequestState = request.scope !== 'myWork' || page.items.some(item => item.reviewId === wanted[0]!.id);
                 expect(measured.requestQueries).toBe(Number(request.scope === 'myWork') + Number(needsRequestState));
-                expect(measured.candidateRows).toBeLessThanOrEqual(4 * (request.limit + 1));
+                expect(measured.directWorkflowSeeks).toBe(Number(request.workflowRunId !== undefined));
+                expect(measured.composedWorkflowSeeks).toBe(Number(request.workflowRunId !== undefined));
+                expect(measured.candidateRows).toBeGreaterThan(0);
+                expect(measured.candidateRows).toBeLessThanOrEqual(request.limit + 1);
                 expect(statements.some(query => /^\s*(?:INSERT|UPDATE|DELETE)\b/.test(query))).toBe(false);
                 measurements.push(measured);
                 console.info(`[review-list-http] mode=${encryptionMode} ${JSON.stringify(measured)}`);
@@ -572,14 +608,20 @@ it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless 
         const myWorkLast = await read({ ...myWork, cursor: myWorkFirst.cursor! }, 'my-work-continuation');
         expect(myWorkLast.items.map(row => row.reviewId)).toEqual(expected.slice(2).map(row => row.id));
         expect(myWorkLast.cursor).toBeNull();
+        const workflowFirst = await read(workflowSelection, 'workflow-first');
+        const workflowRows = (page: typeof workflowFirst) => page.items.map(({ reviewId, workflowRunId }) => ({ reviewId, workflowRunId }));
+        expect(workflowRows(workflowFirst)).toEqual(expectedWorkflow.slice(0, 2));
+        expect(workflowFirst.cursor).toEqual(expect.any(String));
+        const workflowLast = await read({ ...workflowSelection, cursor: workflowFirst.cursor! }, 'workflow-continuation');
+        expect(workflowRows(workflowLast)).toEqual(expectedWorkflow.slice(2));
+        expect(workflowLast.cursor).toBeNull();
         const changed = await executor.execute('reviews.list', { ...selection, sourceKind: 'workflow', cursor: first.cursor! }, context);
         expect(changed).toMatchObject({ ok: false, errorCode: 'review_comment_invalid_filter' });
     }
-    for (const name of ['first', 'continuation', 'needs-decision', 'needs-decision-continuation', 'my-work-first', 'my-work-continuation']) {
+    for (const name of new Set(measurements.map(row => row.selection))) {
         const [small, large] = measurements.filter(row => row.selection === name);
         expect(large).toEqual({ ...small!, inventory: 10000 });
     }
-    expect(measurements.every(row => row.candidateRows > 0 && row.artifactQueries > 0)).toBe(true);
 });
 
 it('filters public Review pages by the shared Updated bounds before every grant-arm LIMIT', async () => {

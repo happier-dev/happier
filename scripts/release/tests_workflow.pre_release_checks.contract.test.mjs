@@ -1,3 +1,4 @@
+import { evaluate } from './releaseConditionsTestkit.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -10,7 +11,7 @@ import { CLI_BINARY_TARGETS } from '../../packages/cli-common/src/componentArtif
 const workflow = YAML.parse(readFileSync(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
 const dependencies = (job) => Array.isArray(job.needs) ? job.needs : [job.needs];
 function admitted(job, outputs, eventName, explicit = false) {
-  return Function('inputs', 'needs', 'github', `return (${job.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)(
+  return evaluate(job.if,
     { select_jobs_explicitly: explicit, run_self_host_schtasks: explicit },
     { ci_plan: { outputs } }, { event_name: eventName, ref_name: 'v0.3', base_ref: 'v0.3' });
 }
@@ -166,4 +167,26 @@ test('pre-release selection streams only paths changed since the admitted baseli
       run_self_host_schtasks: 'false', run_packaged_cli: 'true', run_mobile_native: 'false',
     });
   } finally { rmSync(scratch, { recursive: true, force: true }); }
+});
+
+test('only v0.3 source test dispatches refresh generated Protocol exports; releases and other refs verify them', () => {
+  const refreshes = (github) => evaluate(workflow.env.HAPPIER_PROTOCOL_EXPORTS_REFRESH, {}, {},
+    { event_name: 'workflow_dispatch', ref: 'refs/heads/v0.3', workflow: 'CI — Tests', ...github });
+  assert.equal(refreshes({}), '1');
+  assert.equal(refreshes({ workflow: 'CI — Tests (manual dispatch)' }), '1');
+  assert.equal(refreshes({ workflow: 'RELEASE — Verify artifacts (post-build)' }), '0');
+  assert.equal(refreshes({ ref: 'refs/heads/dev' }), '0');
+  assert.equal(refreshes({ event_name: 'push' }), '0');
+  const archive = workflow.jobs['gate-prepare'].steps.find((step) => step.name?.startsWith('Archive the current run'));
+  for (const file of ['hostProvidedProtocolSubpaths', 'hostProvidedProtocolModules', 'hostProvidedProtocolModuleLoaders']) {
+    assert.ok(archive.run.includes(`packages/protocol/src/plugins/ui/${file}.generated.ts`),
+      `consumers of the prepared workspace need the refreshed ${file}`);
+  }
+});
+
+test('the Docker release check builds the native addon before it packs the npm packages that declare it', () => {
+  const steps = workflow.jobs['release-assets-docker'].steps;
+  const native = steps.findIndex((step) => step.run?.includes('@happier-dev/iroh-native run build:native'));
+  const validation = steps.findIndex((step) => step.run?.includes('--suite docker-release-assets'));
+  assert.ok(native >= 0 && native < validation);
 });

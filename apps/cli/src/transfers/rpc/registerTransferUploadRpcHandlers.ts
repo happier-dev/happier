@@ -1,6 +1,4 @@
-import { randomUUID } from 'crypto';
-import { tmpdir } from 'os';
-import { join, basename } from 'path';
+import { basename } from 'node:path';
 
 import type { RpcHandlerInvoker, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -11,7 +9,7 @@ import { TransferSessionStore } from '@happier-dev/transfers/node';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { createFilesystemEffectRpcRegistrar, type FilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import {
-  resolveTransferUploadInitTarget,
+  createTransferUploadInitTargetResolver,
   type TransferUploadInitRequest,
   type TransferUploadInitAttachmentDeps,
 } from '../targets/resolveTransferUploadInitTarget';
@@ -51,7 +49,7 @@ export function registerTransferUploadRpcHandlers(
     sessionAttachment?: Readonly<{ sessionId: string; uploadLocation?: 'workspace' }>;
   }>,
 ): RpcHandlerInvoker {
-  const tempUploadRoot = join(tmpdir(), 'happier', 'uploads', randomUUID());
+  const resolveTransferUploadInitTarget = createTransferUploadInitTargetResolver();
 
   return registerUploadTransferLifecycleHandlers<TransferUploadInitResponse, TransferUploadFinalizeResponse, unknown>({
     rpcHandlerManager: deps.prepareNativeTransfer ? createNativeFilesystemTransferRpcRegistrar(deps.effectAdmission
@@ -118,7 +116,6 @@ export function registerTransferUploadRpcHandlers(
         workingDirectory: deps.workingDirectory,
         accessPolicy: deps.accessPolicy,
         request: uploadRequest,
-        tempUploadRoot,
         additionalAllowedWriteDirs: deps.getAdditionalAllowedWriteDirs?.(),
         sessionRpcTransferMaxBytes: deps.sessionRpcTransferMaxBytes ?? null,
         ...(deps.finalizeFileOperations ? { finalizeFileOperations: deps.finalizeFileOperations } : {}),
@@ -138,13 +135,14 @@ export function registerTransferUploadRpcHandlers(
           ? {
               ...resolved.target,
               finalizeUpload: async (input) => {
-                const mimeType = uploadRequest.directoryEntries === undefined
+                const mimeType = resolved.directoryPaths === undefined
                   ? await sniffSessionMediaMimeTypeFromFile(input.tempPath) : null;
                 const finalized = await resolved.target.finalizeUpload(input);
                 if (finalized.success) {
-                  if (uploadRequest.directoryEntries !== undefined) deps.store.issueDirectoryAttachment({
+                  if (resolved.directoryPaths !== undefined) deps.store.issueDirectoryAttachment({
                     uploadId: input.uploadId, sessionId: deps.sessionAttachment!.sessionId,
                     filePath: resolved.target.destPath, name: basename(resolved.target.destPath), displayPath: finalized.path,
+                    directoryPaths: resolved.directoryPaths,
                     ...(uploadRequest.attachmentId ? { attachmentId: uploadRequest.attachmentId } : {}),
                   });
                   else deps.store.issueAttachment({

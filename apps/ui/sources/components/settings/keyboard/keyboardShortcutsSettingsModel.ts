@@ -1,6 +1,6 @@
 import { resolveKeyboardCommands } from '@/keyboard/commands';
 import { browserShortcutConflicts, formatKeybindingLabel, keybindingRulesAreSemanticallyEqual, parseKeybindingRule } from '@/keyboard/bindings';
-import { getEffectiveKeyboardBindings, isKeybindingRuleAvailable, resolveKeyboardWebHost } from '@/keyboard/runtime';
+import { getEffectiveKeyboardBindings, getKeybindingAvailabilityFailure, isKeybindingRuleAvailable, resolveKeyboardWebHost } from '@/keyboard/runtime';
 import type {
     KeyboardCommandId,
     KeyboardCommand,
@@ -28,6 +28,8 @@ export type KeyboardShortcutBindingSource = 'default' | 'custom' | 'plugin';
 
 export type KeyboardShortcutSettingsBinding = Readonly<{
     rule: KeybindingRule;
+    /** Where the rule sits in the command's full effective list, which edits and removals address. */
+    ruleIndex: number;
     label: string;
     source: KeyboardShortcutBindingSource;
     available: boolean;
@@ -45,7 +47,10 @@ export type KeyboardShortcutSettingsBinding = Readonly<{
 export type KeyboardShortcutSettingsCommandRow = Readonly<{
     commandId: KeyboardCommandId;
     available?: boolean;
+    /** The shortcuts that apply on this platform and host, each label once. */
     bindings: readonly KeyboardShortcutSettingsBinding[];
+    /** Every effective rule, other platforms' included: an edit writes them all back. */
+    rules: readonly KeybindingRule[];
     source: KeyboardShortcutBindingSource;
     titleKey: KeyboardCommandSettingsTitleKey;
     title?: string;
@@ -151,22 +156,35 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
         const source: KeyboardShortcutBindingSource = hasOverride ? 'custom'
             : command.id.startsWith('action:') && parseQualifiedPluginActionId(command.id.slice('action:'.length)) ? 'plugin' : 'default';
         const effectiveRules = getEffectiveKeyboardBindings(command.id, overrides);
-        const bindings: KeyboardShortcutSettingsBinding[] = new Array(effectiveRules.length);
+        const registryRules = hasOverride ? getEffectiveKeyboardBindings(command.id, {}) : effectiveRules;
+        const bindings: KeyboardShortcutSettingsBinding[] = [];
+        const shownLabels = new Set<string>();
         let firstAvailableRule: KeybindingRule | null = null;
         let hasBrowserConflict = false;
+        let heldBySingleKeyToggle = 0;
 
         for (let b = 0; b < effectiveRules.length; b += 1) {
             const rule = effectiveRules[b]!;
-            const available = isKeybindingRuleAvailable(rule, {
+            const failure = getKeybindingAvailabilityFailure(rule, {
                 commandId: command.id,
                 platform: params.platform,
                 surface: params.surface,
                 webHost: params.webHost,
                 singleKeyShortcutsEnabled,
             });
+            const available = failure === null;
             const label = formatKeybindingLabel(rule, params.platform);
-            bindings[b] = {
+            // The registry's rules for another platform or host are not shortcuts here, and a default chord shows once.
+            // An edit writes the command's other registry rules back into the override, so they are recognised there too.
+            // A rule the person wrote stays listed, with its "not available here" note, so it can still be removed.
+            if (!hasOverride || registryRules.some(({ binding, webHost }) => binding === rule.binding && webHost === rule.webHost)) {
+                if (failure === 'platform' || failure === 'host' || shownLabels.has(label)) continue;
+                shownLabels.add(label);
+            }
+            if (failure === 'single-key') heldBySingleKeyToggle += 1;
+            bindings.push({
                 rule,
+                ruleIndex: b,
                 label,
                 source,
                 available,
@@ -178,7 +196,7 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
                     webHost: rule.webHost ?? null,
                     singleKeyScope: command.singleKeyScope ?? null,
                 },
-            };
+            });
             if (available) {
                 if (firstAvailableRule === null) firstAvailableRule = rule;
                 if (!disabled) {
@@ -210,18 +228,15 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
             });
         }
 
-        const effectiveBinding = firstAvailableRule ?? effectiveRules[0] ?? null;
-        const defaultLabel = effectiveBinding
-            ? (firstAvailableRule !== null
-                ? bindings.find((b) => b.rule === firstAvailableRule)!.label
-                : bindings[0]!.label)
-            : null;
+        const effectiveBinding = firstAvailableRule ?? bindings[0]?.rule ?? null;
+        const defaultLabel = firstAvailableRule !== null
+            ? bindings.find((b) => b.rule === firstAvailableRule)!.label
+            : bindings[0]?.label ?? null;
 
         let registryDefaultLabel: string | null;
         if (!hasOverride) {
             registryDefaultLabel = defaultLabel;
         } else {
-            const registryRules = getEffectiveKeyboardBindings(command.id, {});
             let registryBinding: KeybindingRule | null = null;
             for (let r = 0; r < registryRules.length; r += 1) {
                 const candidate = registryRules[r]!;
@@ -243,6 +258,7 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
         const row: KeyboardShortcutSettingsCommandRow = {
             commandId: command.id,
             bindings,
+            rules: effectiveRules,
             source,
             titleKey: command.settingsTitleKey,
             ...(command.available === undefined ? {} : { available: command.available }),
@@ -254,6 +270,8 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
             hasOverride,
         };
         commandRows[i] = row;
+        // While the single-key toggle is Off these keys do nothing: the toggle above is the one place that speaks of them.
+        if (bindings.length > 0 && heldBySingleKeyToggle === bindings.length) continue;
 
         const groupId = resolveKeyboardShortcutCommandGroupId(command.id);
         let groupRows = rowsByGroupId.get(groupId);

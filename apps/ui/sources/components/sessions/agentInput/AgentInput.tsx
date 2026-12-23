@@ -295,6 +295,7 @@ import type {
     AgentInputStatusBadge as AgentInputStatusBadgeDescriptor,
 } from './agentInputContracts';
 import { projectAgentInputAttachmentRowItems, readAgentInputImageNumbers } from './agentInputContracts';
+import { resolveAttachmentError, resolveAttachmentNote } from './agentInputAttachmentIssue';
 import { describeComposerFileDropOutcome } from '@/components/sessions/composer/composerFileDropOutcome';
 import type { AgentInputSendIntentOptions, AgentInputSendOptions } from './agentInputSendOptions';
 import type { MessageSendMode } from '@/sync/domains/session/control/submitMode';
@@ -511,6 +512,8 @@ interface AgentInputProps {
     /** A named primary action, such as creating an automation from a New Session draft. */
     submitLabel?: string;
     submitTooltipLabel?: string;
+    /** Why Send can't be used now: a disabled Send stays reachable and says so on hover and focus. */
+    submitDisabledReason?: string;
     sendIcon?: React.ReactNode;
     permissionMode?: PermissionMode;
     /** Resolved launch preview; running Sessions report this through metadata. */
@@ -791,6 +794,8 @@ interface AgentInputProps {
      * room for that plus a floor of text lines when cards stack above it.
      */
     onTextlessHeightChange?: (height: number) => void;
+    /** Reports the text's natural height, whatever cap it is shown under: the cards above give it that room. */
+    onTextHeightChange?: (height: number) => void;
     /**
      * Defaults to native-floating so existing-session web composers stay flex-bounded
      * without a late measured cap. New-session/modal hosts should use host-constrained
@@ -812,6 +817,8 @@ interface AgentInputProps {
     extraActionChips?: ReadonlyArray<AgentInputExtraActionChip>;
     /** UI-only Browser/Review presentation rendered before file/image attachments. */
     attachmentRowItems?: ReadonlyArray<AgentInputAttachmentsRowItem>;
+    /** The host is still reading its stored files: a reference without a row is not known to be removed yet. */
+    attachmentsLoading?: boolean;
     /**
      * A control rendered immediately before the submit button, at the trailing
      * edge of the action row.
@@ -1224,8 +1231,8 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         // No gap of its own: Send's leading margin is the one gap before it (`AGENT_INPUT_SEND_LEADING_GAP_PX`).
     },
     /**
-     * Phone, with an armed switch: the send cluster is the only occupant of its own row, under the
-     * chip rail and at the trailing edge where Send sits, so the rail keeps its natural wrap and
+     * Phone, with an armed switch or a named Send: the send cluster is the only occupant of its own row,
+     * under the chip rail and at the trailing edge where Send sits, so the rail keeps its natural wrap and
      * the sentence ("Continue via ...") gets the card's whole width before it ellipsizes.
      */
     actionButtonsContainerArmedRow: {
@@ -1532,7 +1539,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const textlessHeightPx = composerBlockHeightPx !== null && inputContainerHeightPx !== null
         ? Math.max(0, Math.round(composerBlockHeightPx - inputContainerHeightPx + fieldContainerChromeHeightPx))
         : null;
-    const onTextlessHeightChange = props.onTextlessHeightChange;
+    const { onTextHeightChange, onTextlessHeightChange } = props;
     React.useEffect(() => {
         if (textlessHeightPx !== null) onTextlessHeightChange?.(textlessHeightPx);
     }, [onTextlessHeightChange, textlessHeightPx]);
@@ -1541,7 +1548,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     );
     const handleInputContentHeightChange = React.useCallback((height: number) => {
         updateNullableLayoutHeight(setInputContentHeightPx, height);
-    }, []);
+        onTextHeightChange?.(height);
+    }, [onTextHeightChange]);
     const hasInputExpansion = Boolean(props.inputExpansion);
     React.useEffect(() => {
         setInputExpansionToggleVisible((currentVisible) => resolveAgentInputExpansionToggleVisible({
@@ -1785,10 +1793,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         return `${t('status.unknown')} (${shortId})`;
         }, [props.profileId, props.profileSelectionLabel, currentProfile]);
 
-            const profileIcon = React.useMemo<IconName>(() => {
-                // Always show a stable "profile" icon so the chip reads as Profile selection (not "current provider").
-                return 'user-circle';
-            }, []);
+    const profileIcon: IconName = props.profilePopover?.selectionIcon ?? 'code';
+    const profileIconColor = props.profilePopover?.selectionUnavailable ? theme.colors.state.warning.foreground : undefined;
 
     const agentInputEnterToSend = useSetting('agentInputEnterToSend');
     const agentInputEnterToSendNative = useSetting('agentInputEnterToSendNative');
@@ -3171,9 +3177,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
     const agentPickerOptions = React.useMemo<ReadonlyArray<AgentInputChipPickerOption>>(() => {
         if (props.engineControls === 'none') return [];
-        if ((props.agentPickerOptions?.length ?? 0) > 0) {
-            return props.agentPickerOptions ?? [];
-        }
+        // A caller's list stands even when it is empty: a Machine may allow none of the Agents.
+        if (props.agentPickerOptions) return props.agentPickerOptions;
         const composeAgentPickerOptions = props.composeAgentPickerOptions;
         if (!composeAgentPickerOptions) {
             return internalAgentPickerOptions;
@@ -3222,10 +3227,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const [showActionMenu, setShowActionMenu] = React.useState(false);
     const onSelectionOverlayDismiss = React.useCallback((id: AgentInputSelectionOverlayId) => {
         if (id === 'machine') props.machinePopover?.onRequestClose?.();
-    }, [props.machinePopover]);
+        if (id === 'profile') props.profilePopover?.onRequestClose?.();
+    }, [props.machinePopover, props.profilePopover]);
     const onSelectionOverlayOpen = React.useCallback((id: AgentInputSelectionOverlayId) => {
         if (id === 'machine') props.machinePopover?.onRequestOpen?.();
-    }, [props.machinePopover]);
+        if (id === 'profile') props.profilePopover?.onRequestOpen?.();
+    }, [props.machinePopover, props.profilePopover]);
     const resetStartAvailable = props.resetStartEnabled === true && submitEnabled
         && props.sessionId !== undefined && props.sessionAddress !== undefined
         && !props.armedContinuationTarget;
@@ -3619,13 +3626,19 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     readableMarker };
             }
             const attachment = attachments.get(parsed.opaque);
-            if (!attachment || attachment.status === 'error') {
+            if (!attachment && props.attachmentsLoading) {
+                return { ...reference, binding, state: 'pending', label, accessibilityLabel: label, readableMarker: label };
+            }
+            if (!attachment) {
                 return { ...reference, binding, state: 'removed', label: t('composerReferences.attachmentRemoved'),
                     accessibilityLabel: t('composerReferences.attachmentRemoved'), readableMarker: label };
             }
             const number = imageNumbers.get(parsed.opaque);
             const state = attachment.status === 'uploading' || (attachment.attachmentType === 'folder' && attachment.status === 'pending')
-                ? 'pending' : attachment.availability && attachment.availability !== 'ready' ? 'unavailable' : 'ready';
+                ? 'pending' : attachment.status === 'error' || (attachment.availability && attachment.availability !== 'ready') ? 'unavailable' : 'ready';
+            const issue = resolveAttachmentError(attachment) ?? resolveAttachmentNote(attachment);
+            const name = number === undefined ? attachment.accessibilityLabel ?? attachment.label
+                : t('composerReferences.imageAccessibility', { number, name: attachment.label });
             const thumbnail = attachment.kind === 'media' && attachment.media === 'image'
                 ? attachment.renderedPreview ?? (attachment.preview?.kind === 'image'
                     ? <Image source={{ uri: attachment.preview.uri }} style={{ width: '100%', height: '100%' }} contentFit="cover" />
@@ -3633,8 +3646,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 : undefined;
             return { ...reference, binding, state,
                 label: number === undefined ? attachment.label : t('composerReferences.imageNumber', { number }),
-                accessibilityLabel: number === undefined ? attachment.accessibilityLabel ?? attachment.label
-                    : t('composerReferences.imageAccessibility', { number, name: attachment.label }),
+                accessibilityLabel: issue ? `${name}: ${issue}` : name,
+                ...(issue ? { stateDetail: issue } : {}),
                 readableMarker: attachment.pastedText ? `[${attachment.label}]`
                     : number === undefined ? `[${attachment.attachmentType === 'folder' ? 'Folder' : 'File'}: ${attachment.label}]` : `[Image #${number}]`,
                 ...(thumbnail === undefined ? {} : { thumbnail }),
@@ -3644,7 +3657,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 }) } : {}),
             };
         });
-    }, [referencedAttachmentItems, props.sessionAddress, props.composerFileScope, props.composerReferenceHost, props.referenceStates, structuredInputMentions,
+    }, [referencedAttachmentItems, props.attachmentsLoading, props.sessionAddress, props.composerFileScope, props.composerReferenceHost, props.referenceStates, structuredInputMentions,
         composerDropScope, referenceRouter, openReferenceFile, canOpenReferenceFile]);
     const activePastedTextRow = dictationEditable && surfacePresented && pastedTextEditor?.scope === attachmentIntakeScope
         ? referencedAttachmentItems.find(item => item.attachmentId === pastedTextEditor.attachmentId) : undefined;
@@ -4246,6 +4259,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         hasProfile,
         profileChipAnchorRef,
         profileIcon,
+        profileIconColor,
+        profileAccessibilityLabel: props.profilePopover?.selectionAccessibilityLabel,
         profileLabel,
         onProfilePress: handleProfilePress,
         hasEnvVars,
@@ -4292,11 +4307,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // An armed switch (Agent, source or model) names its destination in words and brings its own
     // cancel, so on a phone the send cluster needs most of the card's width. Beside a scrolling rail it
     // takes its own row under the rail instead of squeezing the rail; a wrapping rail carries it on its
-    // last line (`trailingClusterRidesRail`).
-    const armedFooterOwnsRow = submitEnabled
+    // last line (`trailingClusterRidesRail`). A Send the host names ("Create automation") fills a row of its own
+    // under either rail, so every chip above it stays readable (lab `fAuto` setp).
+    const namedSubmitFillsRow = submitEnabled && props.submitLabel !== undefined && isMobileLayoutWidth(screenWidth);
+    const submitOwnsRow = namedSubmitFillsRow || (submitEnabled
         && (props.armedContinuationTarget != null || props.armedRouteContinuation != null)
         && isMobileLayoutWidth(screenWidth)
-        && actionBarShouldScroll;
+        && actionBarShouldScroll);
 
     // Each rail's controls take half of the one chip gap (`actionButtonsLeft*` and the native chip margin).
     const chipRowReach = React.useMemo(() => resolveAgentInputChipRailHitReach(AGENT_INPUT_ACTION_CHIP_GAP_X), []);
@@ -4620,9 +4637,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             sessionId={props.sessionId}
             submitAccessibilityLabel={submitAccessibilityLabel}
             submitLabel={redirectLabel ?? props.submitLabel}
+            fillsRow={namedSubmitFillsRow}
             // A named Send says its key too ("Post to GitHub (⌘↵)"): the second send key, as the person bound it.
             submitTooltipLabel={props.submitTooltipLabel === undefined ? undefined
                 : withShortcut(props.submitTooltipLabel, sendMenuShortcuts[props.alternateSendMode ?? 'agent_queue'])}
+            submitDisabledReason={props.submitDisabledReason}
             disabled={submitButtonDisabled}
             isSending={props.isSending}
             isStopping={isAborting}
@@ -4647,7 +4666,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // last rail, at the card's bottom-right corner (calm-shell C2p, b-new3-Ap): beside the last chips when
     // they fit, otherwise on their own line. Beside both rails, as on wider screens, the pair narrowed every
     // rail into extra lines and stranded Send mid-card. A scrolling rail keeps the pair beside it.
-    const trailingClusterRidesRail = isMobileLayoutWidth(screenWidth) && !actionBarShouldScroll;
+    const trailingClusterRidesRail = isMobileLayoutWidth(screenWidth) && !actionBarShouldScroll && !submitOwnsRow;
     const railTrailingCluster = trailingClusterRidesRail && (trailingAccessory != null || submitButtonNode != null) ? (
         <View style={styles.trailingClusterOnRail}>
             {trailingAccessory}
@@ -4862,13 +4881,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     updateLayoutHeight(setActionFooterHeightPx, event.nativeEvent.layout.height);
                 }}
             >
-                <View style={[styles.actionButtonsContainer, armedFooterOwnsRow ? styles.actionButtonsContainerArmedRow : null]}>
+                <View style={[styles.actionButtonsContainer, submitOwnsRow ? styles.actionButtonsContainerArmedRow : null]}>
                 <View
                     style={[
                         screenWidth < 420 ? styles.actionButtonsColumnNarrow : styles.actionButtonsColumn,
                         isMobileLayoutWidth(screenWidth) ? styles.actionButtonsColumnMobile : null,
                         showSecondaryControlsRow ? styles.actionButtonsColumnTwoRails : null,
-                        armedFooterOwnsRow ? styles.actionButtonsColumnArmedRow : null,
+                        submitOwnsRow ? styles.actionButtonsColumnArmedRow : null,
                     ]}
                 >{[
                     <View
@@ -4932,7 +4951,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     <View
                         style={[
                             styles.trailingAccessoryInline,
-                            armedFooterOwnsRow ? styles.trailingAccessoryArmedRow : null,
+                            submitOwnsRow ? styles.trailingAccessoryArmedRow : null,
                         ]}
                     >
                         {trailingAccessory}

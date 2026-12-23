@@ -13,6 +13,7 @@ import { Text } from '@/components/ui/text/Text';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { AskHappierMark } from '@/components/sessions/bots/AskHappierOfferCard';
 import { useAskHappierOpener } from '@/components/sessions/bots/useAskHappierOffer';
+import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 
 
 const CHANGELOG_FEATURE_ID = 'app.ui.changelog' as const satisfies FeatureId;
@@ -44,9 +45,9 @@ const styles = StyleSheet.create((theme, runtime) => ({
         alignSelf: 'flex-start',
         marginBottom: theme.space.s12,
     },
+    // The body shares the title's left edge: the page's own column, no second inset.
     entryBodyContainer: {
-        borderRadius: 12,
-        padding: theme.space.s16,
+        paddingVertical: theme.space.s16,
     },
     markdownText: {
         ...Typography.default('regular'),
@@ -142,9 +143,11 @@ function ChangelogScreenEnabled() {
     );
 }
 
-export default function ChangelogScreen() {
+export function WorkspaceRouteBody() {
     if (getFeatureBuildPolicyDecision(CHANGELOG_FEATURE_ID) === 'deny') {
         return null;
     }
     return <ChangelogScreenEnabled />;
 }
+
+export default function ChangelogScreen() { return <WorkspaceRouteEntry Body={WorkspaceRouteBody} />; }

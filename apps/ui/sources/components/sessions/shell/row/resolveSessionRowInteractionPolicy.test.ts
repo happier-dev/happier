@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { resolveSessionRowInteractionPolicy } from './resolveSessionRowInteractionPolicy';
 
@@ -91,6 +91,25 @@ describe('resolveSessionRowInteractionPolicy', () => {
         contextMenuWasOpen: false,
         dragEnabled: true,
     } as const;
+
+    it('does no serialization for repeated and distinct row interactions', () => {
+        const calls = Array.from({ length: 1_000 }, (_, index) => ({
+            ...phoneRow,
+            platformOs: index % 2 === 0 ? 'ios' : 'web',
+            touchPrimaryPointer: index % 3 === 0,
+            contextMenuOpen: index % 5 === 0,
+            organizeMode: index % 7 === 0,
+        }));
+        const stringify = vi.spyOn(JSON, 'stringify');
+        let serializations: number;
+        try {
+            for (const input of calls) resolveSessionRowInteractionPolicy(input);
+            serializations = stringify.mock.calls.length;
+        } finally {
+            stringify.mockRestore();
+        }
+        expect(serializations).toBe(0);
+    });
 
     it('reveals native triage for a row without an Archive action', () => {
         const input = { ...phoneRow, platformOs: 'ios', touchPrimaryPointer: true, canArchiveSession: false, hasLeadingActions: true };

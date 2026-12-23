@@ -1,6 +1,13 @@
+import {
+    prepareHomeClientCertificateEndpoint,
+    type PreparedHomeCertificateEndpoint,
+} from '@/sync/runtime/homeClientCertificates/runtime';
+import { readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
+import { homeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/native';
 import { HOME_ORIGIN_PRIVATE_HEADERS, writeHomeRequestOrigin } from '@/sync/http/requestOrigin';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
-import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
+import { bufferResponse } from '@/sync/http/bufferResponse';
+import { createHomeTransportFetch } from '@/sync/http/createHomeTransportFetch';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { normalizeRequestBodyHeaders } from '@/sync/http/requestBodyHeaders';
 import { isIdempotentServerRead, withServerReadLifetime, type ServerFetchOptions } from '@/sync/http/client';
@@ -13,6 +20,8 @@ import {
 
 import {
     acquireServerReachabilitySupervisor,
+    assertSameHomeAnswers,
+    holdSignInWhileHomeReconnects,
     peekServerReachabilityScope,
     reportServerReachabilityProbeResult,
     reportServerUnreachable,
@@ -65,6 +74,7 @@ type ReachableFetchParams = Readonly<{
     signal?: AbortSignal;
     /** Verified request origin; reachability and auth audience remain keyed by serverUrl. */
     runtimeOrigin?: string;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     /** Called after reachability/origin guards pass and immediately before dispatch. */
     onIssued?: () => void;
     requestOrigin?: ServerFetchOptions['requestOrigin'];
@@ -163,15 +173,26 @@ async function performReachableFetch<T>(params: ReachableFetchParams, consumeRes
     const cancellation = mergeAbortSignals([params.signal, params.init.signal ?? undefined]);
     const signal = cancellation.signal;
     const acquisitionLifetime = new AbortController();
-    const reachabilityPromise = acquireServerReachabilitySupervisor({
-        serverUrl: params.serverUrl,
-        token: effectiveToken,
-        signal: acquisitionLifetime.signal,
-        ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
-    });
-    let reachability: Awaited<typeof reachabilityPromise> | null = null;
+    let ownedCertificate: PreparedHomeCertificateEndpoint | null = null;
+    let reachabilityPromise: ReturnType<typeof acquireServerReachabilitySupervisor> | undefined;
+    let reachability: Awaited<ReturnType<typeof acquireServerReachabilitySupervisor>> | undefined;
 
     try {
+        // URL-only Home callers share this exact HTTPS admission with explicit Home readers.
+        // Requests aimed elsewhere never borrow the selected Home's native identity.
+        if (!params.certificateEndpoint && transportOrigin?.protocol === 'https:'
+            && tryParseUrl(requestUrl, requestTransportOrigin)?.origin === transportOrigin.origin
+            && (homeClientCertificateNative || readOrganizationPolicy().status !== 'absent')) {
+            ownedCertificate = await prepareHomeClientCertificateEndpoint(requestTransportOrigin, null, signal);
+        }
+        const certificateEndpoint = params.certificateEndpoint ?? ownedCertificate ?? undefined;
+        reachabilityPromise = acquireServerReachabilitySupervisor({
+            serverUrl: params.serverUrl,
+            token: effectiveToken,
+            signal: acquisitionLifetime.signal,
+            certificateEndpoint,
+            ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
+        });
         await waitForServerReachable({
             serverUrl: params.serverUrl,
             token: effectiveToken,
@@ -181,9 +202,12 @@ async function performReachableFetch<T>(params: ReachableFetchParams, consumeRes
             timeoutMs: params.timeoutMs,
             stopOnOffline: params.stopOnOffline,
             acceptAuthFailed: true,
+            certificateEndpoint,
         });
         reachability = await reachabilityPromise;
-        const probeReportScope = peekServerReachabilityScope(params.serverUrl, effectiveToken);
+        // The wait ends once this Home is online, at whichever address it is by then. An unchanged address costs nothing.
+        if (hasAuth) await holdSignInWhileHomeReconnects({ serverUrl: params.serverUrl, runtimeOrigin: requestTransportOrigin, ...(signal ? { signal } : {}) });
+        const probeReportScope = peekServerReachabilityScope(params.serverUrl, effectiveToken, certificateEndpoint);
         let issued = false;
         const markIssued = () => {
             if (issued) return;
@@ -193,26 +217,33 @@ async function performReachableFetch<T>(params: ReachableFetchParams, consumeRes
         let response: Response;
         try {
             response = await fetchWithCredentialRedirectRefusal(requestUrl, { ...params.init, headers, signal },
-                (url, init) => runtimeFetchManualResponse(url, init, markIssued), HOME_ORIGIN_PRIVATE_HEADERS);
+                createHomeTransportFetch(null, markIssued, undefined, { certificateEndpoint }), HOME_ORIGIN_PRIVATE_HEADERS);
         } catch (error) {
-            if (issued && !signal?.aborted) reportServerUnreachable(params.serverUrl, error, effectiveToken);
+            if (issued && !signal?.aborted) reportServerUnreachable(params.serverUrl, error, effectiveToken, certificateEndpoint);
             throw error;
         }
+        if (hasAuth && response.status === 401) {
+            await assertSameHomeAnswers({ serverUrl: params.serverUrl, runtimeOrigin: requestTransportOrigin, ...(signal ? { signal } : {}) });
+        }
         const probe = classifyEndpointResponse(response, hasAuth);
-        if (probe) reportServerReachabilityProbeResult(params.serverUrl, probe, probeReportScope ?? undefined, effectiveToken);
-        if (!consumeResponse) return response;
-        const result = await consumeResponse(response);
+        if (probe) reportServerReachabilityProbeResult(params.serverUrl, probe, probeReportScope ?? undefined, effectiveToken, certificateEndpoint);
+        if (!consumeResponse && !ownedCertificate) return response;
+        const result = consumeResponse ? await consumeResponse(response) : await bufferResponse(response);
         throwIfAborted(signal);
         return result;
     } finally {
         cancellation.dispose();
         acquisitionLifetime.abort();
-        if (reachability) {
-            await reachability.release();
-        } else {
-            // Cancellation ends this caller immediately; shared startup may
-            // still be serving others. Release this lease when it arrives.
-            void reachabilityPromise.then(lease => lease.release()).catch(() => {});
+        try {
+            if (reachability) {
+                await reachability.release();
+            } else {
+                // Cancellation ends this caller immediately; shared startup may
+                // still be serving others. Release this lease when it arrives.
+                void reachabilityPromise?.then(lease => lease.release()).catch(() => {});
+            }
+        } finally {
+            if (ownedCertificate) await ownedCertificate.endpoint.release();
         }
     }
 }

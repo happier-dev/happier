@@ -11,7 +11,7 @@ import { WorkflowLiteralEngineSelectionV1Schema, type WorkflowLiteralEngineSelec
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
-import { normalizeExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
+import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import type { WorkflowStepExecutionSelection, WorkflowStepSelectionV1, WorkflowLeafExecutionTargetV1 } from './workflowV1.js';
 import type { ConnectedServiceBindingsV2 } from '../connect/connectedServiceBindings.js';
 import { readAuthoredSessionModelSelection, replaceProviderModelCredentialBinding } from '../teams/credentials/sessionBindingIntentV1.js';
@@ -140,10 +140,11 @@ export function listWorkflowAcceptedLeafSelectionsV1(leaf: WorkflowMaterializedL
   if (leaf.unavailableEngine) return [];
   const participants = leaf.participantBindings ? leaf.participantBindings.selections.map(selected => ({ ...leaf,
     participant: selected.participant, selection: selected.selection, executionTarget: selected.executionTarget,
-    role: selected.role })) : [leaf];
+    role: selected.role, initialTriggers: selected.initialTriggers, admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 })) : [leaf];
   const engines = participants.flatMap(participantLeaf => participantLeaf.engineBindings
     ? participantLeaf.engineBindings.selections.map(selected => ({ ...participantLeaf,
-      selection: selected.selection, executionTarget: selected.executionTarget, role: selected.role }))
+      selection: selected.selection, executionTarget: selected.executionTarget, role: selected.role,
+      initialTriggers: selected.initialTriggers, admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 }))
     : [participantLeaf]);
   return leaf.sessionBindings ? engines.flatMap(engine => leaf.sessionBindings!.targets.map(target => ({ ...engine,
     selection: { ...engine.selection, conversation: { kind: 'existing_session' as const,
@@ -174,14 +175,15 @@ export function resolveWorkflowAcceptedStepSelectionV1(leaf: WorkflowMaterialize
     const reference = leaf.participantBindings.reference;
     const raw = reference.kind === 'item' ? itemValue : inputs?.[reference.name];
     const selectedValue = raw === undefined ? undefined : readWorkflowValuePathV1(raw, reference.path ?? []);
-    const participant = normalizeExecutableParticipantSelectionV1(selectedValue);
+    const participant = normalizeAuthoredExecutableParticipantSelectionV1(selectedValue);
     const selected = participant
       ? getOrBuildBindingLookupIndex(leaf.participantBindings.selections, candidate => candidate.value)
         .get(createCanonicalJsonSigningInput(participant))
       : undefined;
     if (!selected) throw new WorkflowStepSelectionErrorV1({ code: 'invalid_input' });
     leaf = { ...leaf, participant: selected.participant, selection: selected.selection,
-      executionTarget: selected.executionTarget, role: selected.role };
+      executionTarget: selected.executionTarget, role: selected.role,
+      initialTriggers: selected.initialTriggers, admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 };
   }
   if (leaf.sessionBindings) {
     const value = inputs?.[leaf.sessionBindings.inputName];
@@ -204,7 +206,8 @@ export function resolveWorkflowAcceptedStepSelectionV1(leaf: WorkflowMaterialize
     : undefined;
   if (!selected) throw new WorkflowStepSelectionErrorV1({ code: 'invalid_input' });
   return { ...leaf, selection: { ...selected.selection,
-    ...(leaf.sessionBindings ? { conversation: leaf.selection.conversation } : {}) }, executionTarget: selected.executionTarget, role: selected.role };
+    ...(leaf.sessionBindings ? { conversation: leaf.selection.conversation } : {}) }, executionTarget: selected.executionTarget, role: selected.role,
+    initialTriggers: selected.initialTriggers, admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 };
 }
 
 // Value-only authoring consumers preserve the flat Session selection type.
@@ -247,7 +250,6 @@ export function resolveWorkflowStepSelectionV1(input: ResolveWorkflowStepSelecti
       selection.agentTarget = target?.kind === 'agent' ? target : { kind: 'agent', identity };
       const modelSelection = readRoleEngineSessionModelSelectionV1(role.engine, input.roleSelection?.defaultModelSelection);
       if (modelSelection) selection.modelSelection = modelSelection;
-      if (role.profileId !== undefined && selection.profileId === undefined) selection.profileId = role.profileId;
       effort = role.engine.effort;
     } else if ('agentTarget' in engine) {
       selection.agentTarget = engine.agentTarget;
@@ -266,7 +268,7 @@ export function resolveWorkflowStepSelectionV1(input: ResolveWorkflowStepSelecti
     if (input.purpose !== 'authoring') {
       const raw = participant.kind === 'input' ? input.inputs?.[participant.name] : input.itemValue;
       const selected = raw === undefined ? undefined : readWorkflowValuePathV1(raw, participant.path ?? []);
-      if (!normalizeExecutableParticipantSelectionV1(selected)) throw new WorkflowStepSelectionErrorV1({ code: 'invalid_input' });
+      if (!normalizeAuthoredExecutableParticipantSelectionV1(selected)) throw new WorkflowStepSelectionErrorV1({ code: 'invalid_input' });
     }
     selection = { ...withoutWorkflowModelBinding(selection) };
     delete selection.agentTarget;

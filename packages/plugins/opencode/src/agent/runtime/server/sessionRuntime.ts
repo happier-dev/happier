@@ -13,6 +13,7 @@ import { AgentInputImageUnavailableError, AgentRuntimeJsonValueSchema } from '@h
 import {
   createAgentSessionPreAdmissionBuffer,
   createAgentSessionPreAdmissionOutput,
+  projectAgentSessionModelsSnapshot,
   publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -236,31 +237,30 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
   let activeTurnId: string | null = null;
   let providerSessionId: string | null = null;
   let availableCommands: Array<Readonly<{ name: string; description?: string }>> | null = null;
-  const canonicalProviderBindingModelId = params.request.providerBinding
-    ? params.request.providerBinding.model.id.trim()
-    : null;
+  const binding = params.request.providerBinding;
+  const canonicalProviderBindingModelId = binding?.model.id.trim() ?? null;
   const modelListeners = new Set<(snapshot: AgentSessionModelsSnapshot) => void>();
   const readModels = (): AgentSessionModelsSnapshot => {
-    const catalog = params.operations.readModelCatalog();
+    const { appliedProviderVariant, ...catalog } = params.operations.readModelCatalog();
     const nativeModelId = catalog.currentModelId ?? null;
     const effectiveModelId = params.request.providerBinding && nativeModelId === params.providerModelId
       ? canonicalProviderBindingModelId : nativeModelId;
     // Private dispatch configuration does not observe Account model membership.
     // The shared publication owner consumes this provenance and keeps native controls.
-    return {
-      ...(catalog.models !== null
-        ? catalog
-        : {
-            observedAt: 0,
-            models: effectiveModelId ? [{ id: effectiveModelId, name: effectiveModelId }] : [],
-          }),
-      ...(catalog.catalogConfidence === undefined ? {} : { catalogConfidence: catalog.catalogConfidence }),
-      ...(catalog.currentModelEvidence === undefined ? {} : { currentModelEvidence: catalog.currentModelEvidence }),
-      ...(params.request.providerBinding
+    return projectAgentSessionModelsSnapshot({
+      ...catalog,
+      ...(catalog.models === null ? {
+        observedAt: 0,
+        models: effectiveModelId ? [{ id: effectiveModelId, name: effectiveModelId }] : [],
+      } : {}),
+      ...(binding
         ? { catalogConfidence: 'account_unverified' as const }
         : params.catalogConfidence === undefined ? {} : { catalogConfidence: params.catalogConfidence }),
       currentModelId: effectiveModelId,
-    };
+      ...(binding?.connectionId && effectiveModelId && effectiveModelId === canonicalProviderBindingModelId ? {
+        currentReasoningEffort: { modelId: effectiveModelId, providerConnectionId: binding.connectionId, value: appliedProviderVariant ?? null },
+      } : {}),
+    });
   };
   const modelsBinding = params.models?.bind({
     read: readModels,

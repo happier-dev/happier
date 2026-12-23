@@ -13,7 +13,7 @@ function resolveTimeoutMs(): number {
   return 5000;
 }
 
-export async function probeServerVersion(serverUrlRaw: string): Promise<ProbeServerVersionResult> {
+export async function probeServerVersion(serverUrlRaw: string, fetchImpl?: typeof fetch): Promise<ProbeServerVersionResult> {
   const serverUrl = String(serverUrlRaw ?? '').trim().replace(/\/+$/, '');
   if (!serverUrl) {
     return { ok: false, url: '', status: null, error: 'missing_server_url' };
@@ -24,7 +24,9 @@ export async function probeServerVersion(serverUrlRaw: string): Promise<ProbeSer
 
   try {
     const parsedUrl = new URL(url);
-    const { status, contentType, body } = await readUrlText(parsedUrl, timeoutMs);
+    const { status, contentType, body } = fetchImpl
+      ? await readUrlTextViaHomeFetch(parsedUrl, timeoutMs, fetchImpl)
+      : await readUrlText(parsedUrl, timeoutMs);
 
     if (status !== 200) {
       return { ok: false, url, status, error: `http_${status}` };
@@ -57,6 +59,19 @@ export async function probeServerVersion(serverUrlRaw: string): Promise<ProbeSer
 }
 
 type ReadUrlTextResult = Readonly<{ status: number; contentType: string; body: string }>;
+
+async function readUrlTextViaHomeFetch(url: URL, timeoutMs: number, fetchImpl: typeof fetch): Promise<ReadUrlTextResult> {
+  const response = await fetchImpl(url, {
+    headers: { accept: 'application/json, text/plain;q=0.9, */*;q=0.8' },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  return {
+    status: response.status,
+    contentType: response.headers.get('content-type')?.toLowerCase() ?? '',
+    body: await response.text(),
+  };
+}
 
 function decodeChunkedBody(raw: string): string {
   let cursor = 0;

@@ -1,18 +1,21 @@
-import { getActionSpec, listActionSpecMcpToolBindings } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ActionId, ActionsSettingsV1 } from '@happier-dev/protocol';
+import { getActionSpec, listActionSpecMcpToolBindings, listDefaultDirectMcpToolActionIds } from '@happier-dev/protocol/actions/actionSpecs';
 import { lazyActionSpecArray } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import { ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/actions/actionInvokeInput';
 
 import type { HappierBuiltInToolDefinition } from './types';
+import type { HappierBuiltInToolSurface } from './actionToolCatalog';
 import {
   actionExecuteToolInputSchema,
   changeTitleToolInputSchema,
 } from './manualToolContracts';
 
-function buildActionBackedTools(): readonly HappierBuiltInToolDefinition[] {
+function buildActionBackedTools(include?: (id: ActionId) => boolean): readonly HappierBuiltInToolDefinition[] {
   const tools: HappierBuiltInToolDefinition[] = [];
 
   // Select by declared tool name first: only bound Actions are normalized.
   for (const [name, id] of listActionSpecMcpToolBindings()) {
+    if (include && !include(id)) continue;
     const spec = getActionSpec(id);
 
     const tool: HappierBuiltInToolDefinition = {
@@ -71,3 +74,17 @@ export const HAPPIER_BUILT_IN_TOOLS: readonly HappierBuiltInToolDefinition[] = l
 ] as const));
 
 export const HAPPIER_BUILT_IN_TOOL_NAMES: readonly string[] = lazyActionSpecArray(() => Object.freeze(HAPPIER_BUILT_IN_TOOLS.map((tool) => tool.name)));
+
+/** Keep catalog order, including configured and Run-required candidates. The surface filter owns admission. */
+export function listBuiltInToolCandidates(
+  surface: HappierBuiltInToolSurface,
+  settings?: ActionsSettingsV1 | null,
+  requiredDirectActionIds?: readonly ActionId[],
+): readonly HappierBuiltInToolDefinition[] {
+  if (surface !== 'agent' && surface !== 'mcp') return HAPPIER_BUILT_IN_TOOLS;
+  const defaults = listDefaultDirectMcpToolActionIds(surface);
+  const candidates = buildActionBackedTools(id => defaults.includes(id)
+    || settings?.actions?.[id]?.toolExposureModes?.[surface] === 'direct'
+    || (surface === 'agent' && requiredDirectActionIds?.includes(id) === true));
+  return dedupeToolsByName([...MANUAL_TOOLS, ...candidates]);
+}

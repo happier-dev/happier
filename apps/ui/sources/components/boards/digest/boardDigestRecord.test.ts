@@ -3,7 +3,7 @@ import type { WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 
 import { createWidgetSnapshotCaptureSlot } from '@/components/widgets/definitions/widgetSnapshotCapture';
 
-import { readBoardDigestWidgetReach } from './boardDigestRecord';
+import { buildBoardDigestWrite, readBoardDigestWidgetReach, type BoardDigestValue } from './boardDigestRecord';
 
 const installed: WidgetInstanceV1 = { v: 1, id: 'view', bindings: {},
     definition: { kind: 'installed', surface: { pluginId: 'happier.analytics-views', localId: 'view' } } } as WidgetInstanceV1;
@@ -32,5 +32,25 @@ describe('what a Board digest would send from each widget', () => {
         const artifact = { ...installed, definition: { kind: 'artifact', artifactId: 'page' } } as WidgetInstanceV1;
         expect(readBoardDigestWidgetReach({ instance: artifact, bodyKind: 'html', capture: undefined })).toBe('unsendable');
         expect(readBoardDigestWidgetReach({ instance: artifact, bodyKind: 'declarative', capture: mountedSlot(chart({ period: true })) })).toBe('sends');
+    });
+});
+
+describe('what keeps a Board digest from being sent', () => {
+    const ready = { when: { kind: 'schedule', schedule: null, expression: '0 9 * * *', timezone: null }, channels: [], message: '',
+        project: { kind: 'machine', machineId: 'm1' }, widgets: ['w1'], discloseToHome: false } as unknown as BoardDigestValue;
+
+    it('names the first thing a digest still needs, and asks an encrypted Account for its consent last', () => {
+        const missing = (value: BoardDigestValue, encrypted = true) => {
+            const built = buildBoardDigestWrite('board', value, encrypted);
+            return built.ready ? null : built.missing;
+        };
+        const unscheduled = { ...ready.when, schedule: null, expression: ' ' };
+        expect(missing({ ...ready, widgets: [], project: null, when: unscheduled })).toBe('widgets');
+        expect(missing({ ...ready, project: null, when: unscheduled })).toBe('machine');
+        expect(missing({ ...ready, when: unscheduled })).toBe('schedule');
+        expect(missing(ready)).toBe('disclosure');
+        expect(missing({ ...ready, discloseToHome: true })).toBeNull();
+        // A plain Home already reads what it renders.
+        expect(missing(ready, false)).toBeNull();
     });
 });

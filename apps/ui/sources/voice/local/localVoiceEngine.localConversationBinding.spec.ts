@@ -20,7 +20,7 @@ import type { PartialOptions as ElevenLabsStartOptions } from '@elevenlabs/clien
 import {
     getStorage, loadLocalVoiceEngineWithCompatState, registerLocalVoiceEngineHarnessHooks,
     machineRpcWithServerScope, localVoiceHomeId, localVoiceSpeechOutputBoundary, replaceLocalVoiceSessionHttpSeed,
-    setLocalVoiceHttpResponder,
+    setLocalVoiceHttpResponder, localVoiceMetadataHttpObserver,
     waitForLocalVoiceBoundaryEvent,
     waitForLocalVoiceState,
     emitSpeechRecEvent, expoSpeechSpeak, localVoiceAgentRpc, localVoicePendingEnqueue,
@@ -58,6 +58,18 @@ function requireNativeVoiceSpawnReview() {
         return createCarrier(request);
     });
     return createCarrier;
+}
+
+/**
+ * End retires the carrier's runner; the daemon's presence then reports the
+ * carrier inactive. An active carrier with a reachable Machine is reused
+ * without Resume (c3344333283), so a Resume case starts from this projection.
+ */
+async function projectRetiredCarrier(sessionId: string | undefined): Promise<void> {
+    const storage = await getStorage();
+    const carrier = sessionId ? storage.getState().sessions[sessionId] : undefined;
+    if (!carrier) throw new Error(`Expected Voice carrier ${sessionId}`);
+    storage.getState().applySessions([{ ...carrier, active: false, updatedAt: Math.max(Date.now(), carrier.updatedAt + 1) }]);
 }
 
 async function getLocalConversationSnapshot() {
@@ -98,6 +110,29 @@ async function configureAgentMode(): Promise<void> {
     });
     for (const id of [...previousServerSeedIds, 'session-1']) replaceLocalVoiceSessionHttpSeed(id);
 }
+
+/**
+ * A synced Voice Home carrier the person continues. Its continuation recipe
+ * carries no birth binding, so Start must commit this target's binding itself.
+ */
+async function seedRetainedVoiceHomeCarrier() {
+    const storage = await getStorage();
+    const config = readLocalConversationVoiceSettings(storage.getState().settings.voice);
+    const carrier = createSessionFixture({ id: 'retained-voice-carrier', serverId: localVoiceHomeId,
+        active: true, presence: 'online', metadata: {
+            ...buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true }),
+            voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
+            machineId: 'machine-1', path: '/daemon/managed/carrier', host: 'voice.test', flavor: 'claude',
+            permissionMode: config.agent.permissionIntent,
+            agentRuntimeCapabilitiesV1: { localControl: { supported: true } },
+        } });
+    storage.__setState({ sessions: { ...storage.getState().sessions, [carrier.id]: carrier } });
+    replaceLocalVoiceSessionHttpSeed(carrier.id);
+    return { serverId: localVoiceHomeId, sessionId: carrier.id };
+}
+
+const isRunStart = (method: string) => method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
+    || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1;
 
 type MachineRequest = Readonly<{ method: string; payload: unknown; machineId: string; serverId: string }>;
 function interceptVoiceSpawn(beforeReply: (request: MachineRequest) => Promise<void>) {
@@ -168,6 +203,71 @@ describe('local voice engine local conversation binding', () => {
             expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
         } finally {
             await lifecycle.dispose();
+        }
+    }, 60_000);
+
+    it('commits the continued carrier binding before its Run starts, so the first Send of a Home-qualified Agent text Start reaches the Run', async () => {
+        await configureAgentMode();
+        const carrier = await seedRetainedVoiceHomeCarrier();
+        const target = { serverId: localVoiceHomeId, sessionId: 'session-1' };
+        // The daemon's prompt preparation reads the carrier binding from the Home
+        // when the Run starts; record which of the two reached the Home first.
+        const order: string[] = [];
+        localVoiceMetadataHttpObserver.mockImplementation(observation => {
+            if (observation.method === 'PATCH' && observation.path === `/v2/sessions/${carrier.sessionId}` && observation.status === 200) {
+                order.push('binding-committed');
+            }
+        });
+        const incumbent = sessionRpcWithServerScope.getMockImplementation();
+        if (!incumbent) throw new Error('Missing canonical Session RPC boundary');
+        sessionRpcWithServerScope.mockImplementation(request => {
+            if (isRunStart(request.method)) order.push('run-start');
+            return incumbent(request);
+        });
+        const runStarted = waitForLocalVoiceBoundaryEvent('agent-start');
+
+        await localVoiceEngine.toggleLocalVoiceTurn('session-1', undefined, target,
+            { kind: 'continue', conversationSessionAddress: carrier });
+        await runStarted;
+
+        const runStartIndex = order.indexOf('run-start');
+        expect(runStartIndex).toBeGreaterThan(0);
+        expect(order.slice(0, runStartIndex)).toContain('binding-committed');
+        const storage = await getStorage();
+        expect(storage.getState().sessions[carrier.sessionId]?.metadata?.voiceConversationBindingV1).toMatchObject({
+            adapterId: 'local_conversation', controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+            targetSessionId: target.sessionId, targetServerId: target.serverId,
+        });
+        // The first Send resolves the same binding rather than voice_session_binding_required.
+        const { ensureDefaultLocalVoiceQaBinding } = await import('@/voice/qa/ensureDefaultLocalVoiceQaBinding');
+        expect(await ensureDefaultLocalVoiceQaBinding({ controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+            requestedTargetSessionAddress: target })).toMatchObject({
+            conversationSessionId: carrier.sessionId, targetSessionAddress: target,
+        });
+        await expect(localVoiceEngine.sendLocalVoiceAgentTextTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'File the Session'))
+            .resolves.toBeUndefined();
+        expect(localVoiceAgentRpc.readRetainedRun()).toMatchObject({ status: 'running' });
+    }, 60_000);
+
+    it('refuses a Home-qualified Agent text Start before any Run when the continued carrier binding cannot be committed', async () => {
+        await configureAgentMode();
+        const carrier = await seedRetainedVoiceHomeCarrier();
+        const target = { serverId: localVoiceHomeId, sessionId: 'session-1' };
+        let rejectedBindingWrites = 0;
+        setLocalVoiceHttpResponder(request => {
+            if (request.method !== 'PATCH' || request.path !== `/v2/sessions/${carrier.sessionId}` || rejectedBindingWrites > 0) return undefined;
+            rejectedBindingWrites += 1;
+            return Response.json({ error: 'Failed to update session' }, { status: 500 });
+        });
+        try {
+            await expect(localVoiceEngine.toggleLocalVoiceTurn('session-1', undefined, target,
+                { kind: 'continue', conversationSessionAddress: carrier })).rejects.toMatchObject({ status: 500 });
+            expect(rejectedBindingWrites).toBe(1);
+            // A Run started now would prepare its prompt without the binding (voice_target_binding_missing).
+            expect(localVoiceAgentRpc.requests.filter(request => isRunStart(request.method))).toEqual([]);
+            expect(localVoiceAgentRpc.readRetainedRun()).toBeNull();
+        } finally {
+            setLocalVoiceHttpResponder(null);
         }
     }, 60_000);
 
@@ -509,6 +609,7 @@ describe('local voice engine local conversation binding', () => {
             expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
             expect(voiceAgentSessions.isActive(VOICE_AGENT_GLOBAL_SESSION_ID)).toBe(false);
             expect(localVoiceAgentRpc.readRetainedRun()).toBeNull();
+            await projectRetiredCarrier(binding?.conversationSessionId);
             const continuedStart = waitForLocalVoiceBoundaryEvent('agent-start', 2);
             await lifecycle.toggle(target);
             await continuedStart;
@@ -582,6 +683,7 @@ describe('local voice engine local conversation binding', () => {
         try {
             await lifecycle.toggle(target);
             await lifecycle.stop(VOICE_AGENT_GLOBAL_SESSION_ID);
+            await projectRetiredCarrier('voice-home-session');
             machineRpcWithServerScope.mockImplementation(async (request: MachineRequest) => {
                 if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE
                     || request.method === RPC_METHODS.SPAWN_HAPPY_SESSION) {
@@ -625,11 +727,15 @@ describe('local voice engine local conversation binding', () => {
         const incumbent = machineRpcWithServerScope.getMockImplementation();
         if (!incumbent) throw new Error('Missing canonical machine Socket boundary');
         const { readVoiceSessionOwnerMetadataFromState } = await import('@/voice/shared/readVoiceSessionOwnerMetadata');
+        const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
         const seedArchive = (sessionId: string, archivedAt: number | null) => {
             const session = storage.getState().sessions[sessionId]!;
+            // The Home row stores the carrier's own owner metadata. Since e67375bfdb1
+            // the carrier is born with it, and the Voice read also merges server-derived
+            // list facts that are never owner input.
             replaceLocalVoiceSessionHttpSeed(sessionId, createPlainSessionCurrentProjectionRecordFixture({
                 id: sessionId, active: false, archivedAt, metadataVersion: session.metadataVersion,
-                metadata: readVoiceSessionOwnerMetadataFromState(storage.getState(), sessionId),
+                metadata: readSessionOwnerMetadataView(session),
             }));
         };
         const resumeReady = createDeferred<void>();
@@ -847,6 +953,7 @@ describe('local voice engine local conversation binding', () => {
             if (ingress === 'resume') {
                 await lifecycle.toggle(target);
                 await lifecycle.stop(VOICE_AGENT_GLOBAL_SESSION_ID);
+                await projectRetiredCarrier('voice-home-session');
                 refuseLaunch = true;
             }
             const { createVoiceExecutionTransport } = await import('@/voice/runtime/execution/VoiceExecutionTransport');
@@ -910,14 +1017,18 @@ describe('local voice engine local conversation binding', () => {
         expect(rejectBinding).toBeTypeOf('function');
         const providerId = 'happier.voice.elevenlabs/realtime-elevenlabs';
         const storage = await getStorage();
-        const [{ writeVoiceProviderSettingsConfig }, { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS },
+        const [{ createElevenLabsByoSettings, answerElevenLabsProviderApi }, { pushRuntimeFetchOverlay },
+            { acceptHostedVoiceProcessing }, { resolveDeviceLocalSettingsSecretsKey }, { sealSecretsDeep },
             { createBuiltinVoiceAdapterAssembly }, { createSessionMetadataHttpBoundary },
             { buildVoiceTranscriptHistorySessionMetadata, VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG },
             { SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema },
             { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, createPlainSessionOwnerMetadataEnvelopeV1 },
             { answerVoiceRealtimePreparationHttpRequest }, { PROMPT_LIBRARY_ROWS_ROUTE_V1 }] = await Promise.all([
-            import('@/sync/domains/settings/voiceSettings'),
-            import('../../../../../packages/plugins/elevenlabs/src/protocol/voice/index'),
+            import('@/dev/testkit/harness/elevenLabsVoiceRuntime'),
+            import('@/utils/system/runtimeFetch'),
+            import('@happier-dev/protocol/voice/settings/providerSelection'),
+            import('@/auth/storage/deviceLocalSecretKey'),
+            import('@/sync/encryption/secretSettings'),
             import('@/dev/testkit/harness/builtinVoiceAdapters'),
             import('@/dev/testkit/harness/sessionMetadataHttpBoundary'),
             import('@/voice/persistence/voiceTranscriptHistorySession'),
@@ -926,9 +1037,21 @@ describe('local voice engine local conversation binding', () => {
             import('@/dev/testkit/harness/voiceRealtimePreparationHttpBoundary'),
             import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1'),
         ]);
-        const voice = writeVoiceProviderSettingsConfig(storage.getState().settings.voice, providerId,
-            ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS);
-        storage.__setState({ settings: { ...storage.getState().settings, voice: { ...voice, providerId } } });
+        // ElevenLabs starts only on its bring-your-own path (f5d18447478 made BYO the
+        // default; hosted conversation is authorized for Happier Voice alone), and every
+        // third-party Start needs the Account's processing acknowledgement (eb3c6205bd3).
+        // The saved key is held sealed under this device's local custody, as the store keeps it at rest.
+        const scope = storage.getState().settingsScope;
+        if (!scope) throw new Error('Expected hydrated Voice Home Settings');
+        const settingsSecretsKey = await resolveDeviceLocalSettingsSecretsKey(scope);
+        if (!settingsSecretsKey) throw new Error('Expected device-local Settings secret custody');
+        const accepted = { ...storage.getState().settings, voice: acceptHostedVoiceProcessing(storage.getState().settings.voice) };
+        const byoSettings = sealSecretsDeep(await createElevenLabsByoSettings({ hydrated: accepted,
+            settingsVersion: storage.getState().settingsVersion ?? 0 }), settingsSecretsKey);
+        storage.__setState({ settings: byoSettings });
+        // The ElevenLabs HTTP API is the external provider edge; Home requests keep their route.
+        const restoreRuntimeFetch = pushRuntimeFetchOverlay(next => async (input, init) =>
+            await answerElevenLabsProviderApi(input, init) ?? await next(input, init));
         const history = createSessionFixture({ id: 'binding-provider-history', serverId: localVoiceHomeId,
             encryptionMode: 'plain', active: false, metadata: { path: '/voice', host: 'test',
                 ...buildVoiceTranscriptHistorySessionMetadata() } });
@@ -946,8 +1069,6 @@ describe('local voice engine local conversation binding', () => {
                 ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) };
             if (request.path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return answerVoiceRealtimePreparationHttpRequest(
                 request.url, storage.getState().settings) ?? undefined;
-            if (request.path === '/v1/voice/token') return Response.json({ allowed: true, token: 'binding-provider-token',
-                leaseId: 'binding-provider-lease', bindingNonce: 'binding-provider-nonce', expiresAtMs: Date.now() + 60_000 });
             if (request.path === '/v1/voice/session/complete' || request.path === '/v1/voice/session/release') return Response.json({ ok: true });
             if (request.path === '/v1/sessions' && request.method === 'POST') return historyHttp.createSessionFromPost(history.id, init);
             if (request.path === '/v2/sessions/lookup-by-tags') {
@@ -1004,6 +1125,7 @@ describe('local voice engine local conversation binding', () => {
             await assembly.dispose();
             registerVoiceAdapters(previousAdapters);
             setLocalVoiceHttpResponder(null);
+            restoreRuntimeFetch();
         }
     }, 60_000);
 });

@@ -21,12 +21,13 @@ import { ProviderErrorItems } from '@/components/settings/providers/ProviderErro
 import { SettingsCollectionPage } from '@/components/settings/shell/SettingsCollectionPage';
 import { SettingAnchor, SettingSection, useSettingRevealRequested } from '@/components/settings/shell/SettingRow';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { PROVIDER_CONNECTION_COLLECTION_STATUS, PROVIDER_CONNECTION_STATUS_KEY, type ProviderConnectionPresentationStatus } from '@/providers/connection/presentation';
 import { ProviderIcon } from '@/providers/connection/ProviderIcon';
 import { useProviderSettingsTarget } from '@/providers/hooks/targetMachine';
 import { useProviderConnections, type ProviderConnectionRefreshScope } from '@/providers/hooks/useProviderConnections';
 import { useProviderCatalogCounts } from '@/providers/hooks/useProviderCatalogCounts';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { useNavigationFocusReturn } from '@/utils/navigation/useNavigationFocusReturn';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -78,6 +79,74 @@ function resolveConnectionRowSubtitle(row: ProviderCollectionConnectionRow): str
     return [row.provenance, row.keySaved ? t('settingsProviders.authoring.apiKey') : null].filter(Boolean).join(' · ');
 }
 
+type ProviderConnectionRowProps = Readonly<{
+    row: ProviderCollectionConnectionRow;
+    iconColor: React.ComponentProps<typeof ProviderIcon>['color'];
+    open: (href: string) => void;
+    // The row reads translations through t(), so a locale change must invalidate the memo.
+    language: ReturnType<typeof usePreferredLanguage>;
+}>;
+
+const ProviderConnectionRailRow = React.memo(function ProviderConnectionRailRow({
+    row, rail, selected, iconColor, open,
+}: ProviderConnectionRowProps & Readonly<{ rail: boolean; selected: boolean }>) {
+    const status = PROVIDER_CONNECTION_COLLECTION_STATUS[row.status];
+    return (
+        <Item
+            rowRole="catalogRow"
+            testID={`settings-provider-connection:${row.connectionId}`}
+            title={row.title}
+            titleMeta={row.catalogCount === null ? undefined : t('settingsProvidersCollection.modelsSaved', row.catalogCount)}
+            // A state other than healthy leads line 2 in words (lab t:providers), before the connection's provenance.
+            subtitle={status ? <CollectionStatusLine status={status}
+                label={t(PROVIDER_CONNECTION_STATUS_KEY[row.status])}
+                description={resolveConnectionRowSubtitle(row)}
+                testID={`settings-provider-connection-status:${row.connectionId}`} /> : resolveConnectionRowSubtitle(row)}
+            icon={(
+                <HappierCollectionListMark rowRole="catalogRow" dimmed={row.off}>
+                    <ProviderIcon contributionKey={row.contributionKey} icon={row.icon} size={20} color={iconColor} />
+                </HappierCollectionListMark>
+            )}
+            titleStyle={row.off ? collectionListStyles.dimmedTitle : undefined}
+            selected={rail ? selected : undefined}
+            accessibilityCurrent={rail && selected ? 'page' : undefined}
+            density="compact"
+            showChevron={false}
+            pressableStyle={collectionListStyles.row}
+            onPress={() => open(row.detailRoute)}
+        />
+    );
+});
+
+// The home uses a trailing status and shorter credential facts than the rail.
+const ProviderConnectionHomeRow = React.memo(function ProviderConnectionHomeRow({ row, iconColor, open }: ProviderConnectionRowProps) {
+    const status = PROVIDER_CONNECTION_COLLECTION_STATUS[row.status];
+    const facts = [
+        resolveConnectionRowSubtitle(row) || null,
+        row.catalogCount === null ? null : t('settingsProvidersCollection.modelsSaved', row.catalogCount),
+    ].filter(Boolean).join(' · ');
+    return (
+        <Item
+            testID={`settings-provider-connection:${row.connectionId}`}
+            title={row.title}
+            // On or Off is the row's one trailing word; only trouble takes over the fact line, in words.
+            subtitle={status && row.trouble ? <CollectionStatusLine status={status}
+                label={t(PROVIDER_CONNECTION_STATUS_KEY[row.status])}
+                description={facts}
+                testID={`settings-provider-connection-status:${row.connectionId}`} />
+                // A gateway with no account behind it needs the person: the amber sign-in voice, then its fix.
+                : row.needsAccount ? <CollectionStatusLine status="signIn"
+                    label={t('common.off')}
+                    description={t('settingsProvidersCollection.gateway.needsAccountStatus')}
+                    testID={`settings-provider-connection-status:${row.connectionId}`} />
+                : facts || undefined}
+            icon={<ProviderIcon contributionKey={row.contributionKey} icon={row.icon} size={20} color={iconColor} />}
+            detail={row.trouble || row.needsAccount ? undefined : row.off ? t('common.off') : t('common.on')}
+            onPress={() => open(row.detailRoute)}
+        />
+    );
+});
+
 /**
  * The Providers collection: the connections this Account has, augmented by
  * the local model servers found on a selected machine. `rail` is the narrow list beside a connection's
@@ -95,6 +164,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
     const router = useRouter();
     const pathname = usePathname().replace(/\/+$/, '');
     const { theme } = useUnistyles();
+    const language = usePreferredLanguage();
     const { enabled, presentation: availabilityPresentation } = useProviderFeatureAvailability();
     const localDiscoveryEnabled = useFeatureEnabled('providers.localDiscovery');
     const providerTarget = useProviderSettingsTarget({ rows: rail ? 'selected' : 'choices' });
@@ -186,36 +256,12 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
         if (result !== true) fireAndForget(result, { tag: 'ProviderConnectionsSettingsScreen.openTeamResource' });
     }, [captureNavigationFocusReturn, router, serverId]);
 
-    const renderConnectionRow = (row: ProviderCollectionConnectionRow) => {
-        const selected = row.connectionId === props.selectedConnectionId;
-        const status = PROVIDER_CONNECTION_COLLECTION_STATUS[row.status];
-        return (
-            <Item
-                rowRole="catalogRow"
-                key={row.connectionId}
-                testID={`settings-provider-connection:${row.connectionId}`}
-                title={row.title}
-                titleMeta={row.catalogCount === null ? undefined : t('settingsProvidersCollection.modelsSaved', row.catalogCount)}
-                // A state other than healthy leads line 2 in words (lab t:providers), before the connection's provenance.
-                subtitle={status ? <CollectionStatusLine status={status}
-                    label={t(PROVIDER_CONNECTION_STATUS_KEY[row.status])}
-                    description={resolveConnectionRowSubtitle(row)}
-                    testID={`settings-provider-connection-status:${row.connectionId}`} /> : resolveConnectionRowSubtitle(row)}
-                icon={(
-                    <HappierCollectionListMark rowRole="catalogRow" dimmed={row.off}>
-                        <ProviderIcon contributionKey={row.contributionKey} icon={row.icon} size={20} color={theme.colors.text.secondary} />
-                    </HappierCollectionListMark>
-                )}
-                titleStyle={row.off ? collectionListStyles.dimmedTitle : undefined}
-                selected={rail ? selected : undefined}
-                accessibilityCurrent={rail && selected ? 'page' : undefined}
-                density="compact"
-                showChevron={false}
-                pressableStyle={collectionListStyles.row}
-                onPress={() => navigate(row.detailRoute)}
-            />
-        );
-    };
+    const openConnection = useEventCallback(navigate);
+    const renderConnectionRow = (row: ProviderCollectionConnectionRow) => (
+        <ProviderConnectionRailRow key={row.connectionId} row={row} rail={rail}
+            selected={row.connectionId === props.selectedConnectionId} iconColor={theme.colors.text.secondary}
+            open={openConnection} language={language} />
+    );
 
     const renderFoundRow = (row: ProviderCollectionFoundRow) => {
         const pending = mutation.isPending(row.pendingKey);
@@ -285,35 +331,10 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
         );
     };
 
-    // A home row (lab `cr` crProv): mark · name · its key and models · On or Off, opening the provider.
-    const renderHomeConnectionRow = (row: ProviderCollectionConnectionRow) => {
-        const status = PROVIDER_CONNECTION_COLLECTION_STATUS[row.status];
-        const facts = [
-            resolveConnectionRowSubtitle(row) || null,
-            row.catalogCount === null ? null : t('settingsProvidersCollection.modelsSaved', row.catalogCount),
-        ].filter(Boolean).join(' · ');
-        return (
-            <Item
-                key={row.connectionId}
-                testID={`settings-provider-connection:${row.connectionId}`}
-                title={row.title}
-                // On or Off is the row's one trailing word; only trouble takes over the fact line, in words.
-                subtitle={status && row.trouble ? <CollectionStatusLine status={status}
-                    label={t(PROVIDER_CONNECTION_STATUS_KEY[row.status])}
-                    description={facts}
-                    testID={`settings-provider-connection-status:${row.connectionId}`} />
-                    // A gateway with no account behind it needs the person: the amber sign-in voice, then its fix.
-                    : row.needsAccount ? <CollectionStatusLine status="signIn"
-                        label={t('common.off')}
-                        description={t('settingsProvidersCollection.gateway.needsAccountStatus')}
-                        testID={`settings-provider-connection-status:${row.connectionId}`} />
-                    : facts || undefined}
-                icon={<ProviderIcon contributionKey={row.contributionKey} icon={row.icon} size={20} color={theme.colors.text.secondary} />}
-                detail={row.trouble || row.needsAccount ? undefined : row.off ? t('common.off') : t('common.on')}
-                onPress={() => navigate(row.detailRoute)}
-            />
-        );
-    };
+    const renderHomeConnectionRow = (row: ProviderCollectionConnectionRow) => (
+        <ProviderConnectionHomeRow key={row.connectionId} row={row} iconColor={theme.colors.text.secondary}
+            open={openConnection} language={language} />
+    );
     const homeProviders = shownConnections.filter(row => !row.gateway);
     const homeHasGateways = shownConnections.some(row => row.gateway);
 

@@ -107,12 +107,14 @@ export type BrowserRuntimeWorkspaceOpeningAdapter = Readonly<{
 
 export type CreateBrowserRuntimeActionExecutorInput = Readonly<{
     control?: BrowserRuntimeControlAdapter;
-    resolveControl?: (input: Readonly<{ browserSessionId: string; viewId: string; kind?: BrowserCommandV1['kind'] }>) => BrowserRuntimeControlAdapter | null | undefined;
+    resolveControl?: (input: Readonly<{ browserSessionId: string; viewId: string; kind?: BrowserCommandV1['kind'] }>,
+        scope?: ServerAccountScope) => BrowserRuntimeControlAdapter | null | undefined;
     automation?: BrowserRuntimeAutomationAdapter;
     diagnostics?: BrowserRuntimeDiagnosticsAdapter;
     resolveDiagnostics?: (input: Readonly<{ browserSessionId: string; viewId: string }>) => BrowserRuntimeDiagnosticsAdapter | null | undefined;
     resolveAutomation?: (
         input: Readonly<{ browserSessionId: string; viewId?: string }>,
+        scope?: ServerAccountScope,
     ) => BrowserRuntimeAutomationAdapter | null | undefined;
     recordingAttach?: BrowserRecordingAttachAdapter;
     resolveRecordingAttach?: (
@@ -362,10 +364,10 @@ async function executeBrowserControlAction(
     // A Machine-targeted open creates the daemon-owned Browser before any viewer exists.
     // Mounted in-app engines supply their control explicitly and retain their local policy owner.
     const machineTarget = args.context.externalActionTarget;
-    const control = input.control ?? input.resolveControl?.(command.data) ?? undefined;
-    const defaultSessionId = args.context.defaultSessionId?.trim();
+    const scope = createServerAccountScope(resolveServerProfileScopeIdForIdentifier(args.context.serverId), args.context.runtimeAccountId);
+    const control = input.control ?? input.resolveControl?.(command.data, scope ?? undefined) ?? undefined;
     const machineBrowserSessionId = input.executeOnMachine && machineTarget?.kind === 'machine' && machineTarget.machineId.trim()
-        && defaultSessionId ? defaultSessionId : undefined;
+        ? args.context.defaultSessionId?.trim() || command.data.browserSessionId : undefined;
     if (command.data.kind === 'openView' && control && command.data.target.kind === 'externalUrl') {
         const resolved = await resolveBrowserAddressTarget({ target: command.data.target,
             facts: control.readAddressFacts?.(), accountLifetime: control.accountLifetime, context: args.context,
@@ -429,7 +431,6 @@ async function executeBrowserControlAction(
         return await executeBrowserMachineAction(args, command.data, input.executeOnMachine, 'browser_control_route_unavailable', control);
     }
 
-    // A managed open needs a Machine route and the Session whose Browser session will own the view.
     let result = dispatchBrowserControlCommand(state, command.data, {
         ...control.readDispatchOptions?.(command.data),
         ...(machineBrowserSessionId ? { managedBrowserSessionId: machineBrowserSessionId } : {}),
@@ -506,7 +507,8 @@ async function executeBrowserAutomationAction(
     if (!parsed.ok) return parsed.result;
 
     const target = readBrowserViewInput(parsed.input);
-    const control = target ? input.control ?? input.resolveControl?.(target) : null;
+    const scope = createServerAccountScope(resolveServerProfileScopeIdForIdentifier(args.context.serverId), args.context.runtimeAccountId);
+    const control = target ? input.control ?? input.resolveControl?.(target, scope ?? undefined) : null;
     const state = control?.readState();
     const view = target ? state?.viewsById[target.viewId] : null;
     if (!view && args.context.externalActionTarget?.kind === 'machine') {
@@ -522,7 +524,7 @@ async function executeBrowserAutomationAction(
     if (args.actionId === 'browser.automation.timeline.get') {
         const viewInput = readBrowserViewInput(parsed.input);
         if (!viewInput) return invalidParametersResult;
-        const controlService = (input.automation ?? input.resolveAutomation?.(viewInput))?.controlService;
+        const controlService = (input.automation ?? input.resolveAutomation?.(viewInput, scope ?? undefined))?.controlService;
         if (!controlService) {
             return browserRuntimeActionDisabledResult('browser_automation_unavailable');
         }
@@ -541,7 +543,7 @@ async function executeBrowserAutomationAction(
         if (!args.context?.authority) {
             return BrowserAutomationCancelActiveResultV1Schema.parse({ v: 1, outcome: 'owner_mismatch', canceledCount: 0 });
         }
-        const controlService = (input.automation ?? input.resolveAutomation?.(viewInput))?.controlService;
+        const controlService = (input.automation ?? input.resolveAutomation?.(viewInput, scope ?? undefined))?.controlService;
         if (!controlService) {
             return browserRuntimeActionDisabledResult('browser_automation_unavailable');
         }
@@ -552,7 +554,7 @@ async function executeBrowserAutomationAction(
     if (!request.success) {
         return invalidParametersResult;
     }
-    const controlService = (input.automation ?? input.resolveAutomation?.(request.data))?.controlService;
+    const controlService = (input.automation ?? input.resolveAutomation?.(request.data, scope ?? undefined))?.controlService;
     if (!controlService) {
         return browserRuntimeActionDisabledResult('browser_automation_unavailable');
     }

@@ -16,6 +16,7 @@ import { useMachineAttention } from '@/sync/domains/machines/resources/useMachin
 import { MACHINE_CARD_METRICS_HEIGHT_PX, MachineCardBody } from '@/components/machines/index/MachineCardBody';
 import { useHeldByInteraction } from '@/components/widgets/NearViewportWindow';
 import { createNearViewportTracker } from '@/components/widgets/nearViewport';
+import { WidgetDotStrip } from '@/components/widgets/frame/WidgetDotStrip';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import {
   machinePageHref,
@@ -24,6 +25,7 @@ import {
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import {
+  describeFleetTitle,
   describeMachineAttentionWord,
   describeMachineReasonDetail,
   resolveMachineReasonAction,
@@ -45,7 +47,9 @@ import {
 import { MachineCliLogoRow } from '@/components/sessions/new/components/MachineCliLogoRow';
 import { UPDATES_ROUTE } from '@/components/updates/updatesRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { CARD_GRID, resolveCardGridColumns } from '@/components/ui/cardGrid/cardGridMetrics';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -58,7 +62,8 @@ import {
   PageCollectionVirtualizer, useOptionalPluginUiScrollActivityTracker,
   type CollectionVirtualizerRequest, type PageCollectionGeometry,
 } from '@happier-dev/plugin-ui/advanced';
-import { HappierDisclosure, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { fitWidgetBodyRows, useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { HAPPIER_PAGE_METRICS, HAPPIER_PAGE_TEXT, HappierDisclosure } from '@happier-dev/plugin-ui/presentation';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useMachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
 import type { MachineResourceKey } from '@/sync/domains/machines/resources/machineRpc';
@@ -76,6 +81,7 @@ import { selectMachineCollectionMembership } from '@/components/settings/machine
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
+import { useWidgetSummaryHeightPx, WidgetSummary } from '@/components/widgets/frame/WidgetSummary';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useMachinesCapabilitySnapshots } from '@/updates/machineCapabilitySnapshots';
 import { useMachineUpdateRun } from '@/updates/machineUpdateRuns';
@@ -110,6 +116,8 @@ const readFleetServerId = (row: FleetMachine) => row.serverId;
 const readFleetKey = (row: FleetMachine) => row.key;
 
 const UPDATE_WAITING = new Set(['available', 'required']);
+/** The most machines a Small strip names; a half-width row holds three or four names, a full one more. */
+const FLEET_STRIP_MAX = 8;
 
 export type FleetMachine = Readonly<{
   key: string;
@@ -173,11 +181,7 @@ export function resolveFleetPresentation(
  * (the All machines card body) with its agents and a waiting update.
  */
 export function MachineFleetWidget(props: MachineWidgetBodyProps) {
-  return (
-    <MachineWorkingCountsProvider>
-      <FleetBody {...props} />
-    </MachineWorkingCountsProvider>
-  );
+  return <FleetBody {...props} />;
 }
 
 /**
@@ -198,10 +202,10 @@ export function useMachineFleetModel(owningServerId?: string, attentionDetails: 
   // means "still reading", never "no machines" (the same readiness owner as the Setup checklist).
   const machineListSettled = useIsMachineListSettled(serverId);
   const machineListStatus = useMachineListStatusForServer(serverId);
-  // The fleet draws the active Home's roster: a launch to a surface showing it (Settings Overview, the widget)
-  // reads the roster with it instead of after the destination paints (`useAccountInventoryDemand`).
+  // The fleet can request the live Account inventory even when its widget surface names that Home explicitly.
+  // A fleet for another Home continues to use that Home's own scoped readers.
   const presented = useLayoutPresentationActive();
-  useAccountInventoryDemand(['machines'], presented && !explicitServerId);
+  useAccountInventoryDemand(['machines'], presented, explicitServerId ? accountScope : undefined);
   const managedServerIds = React.useMemo(() => serverId ? [serverId] : [], [serverId]);
   const managed = useManagedMachineInventory(managedServerIds, undefined, undefined, true);
   const managedMachines = managed.machinesByServerId[serverId];
@@ -243,13 +247,50 @@ export function useMachineFleetModel(owningServerId?: string, attentionDetails: 
 
 function FleetBody(props: MachineWidgetBodyProps) {
   const size = useMachineWidgetSize();
+  const model = useMachineFleetModel(props.serverId, size === 'large' ? 'none' : 'reasons');
+  const reportWindow = useFleetWindowDemand(model.serverId);
+  const door = useMachinesDoor();
+  const router = useRouter();
+  const openMachine = React.useCallback((target: Readonly<{ serverId: string; machineId: string }>, tab?: MachinePageTabParams | null) => {
+    const result = runGuardedNavigation(() => router.push(machinePageHref({ door, target, ...(tab ? { tab } : {}) }) as never));
+    if (result !== true) fireAndForget(result, { tag: 'MachineFleetWidget.open' });
+  }, [door, router]);
+  const openIndex = React.useCallback(() => {
+    const result = runGuardedNavigation(() => router.push(machinesIndexHref(door) as never));
+    if (result !== true) fireAndForget(result, { tag: 'MachineFleetWidget.index' });
+  }, [door, router]);
+
+  return <MachineFleetWidgetView testID={props.testID} input={props.input} model={model}
+    reportWindow={reportWindow} openMachine={openMachine} openIndex={openIndex} />;
+}
+
+export type MachineFleetWidgetModel = Pick<ReturnType<typeof useMachineFleetModel>,
+  'serverId' | 'status' | 'settled' | 'refresh' | 'fleet' | 'presence' | 'ranked' | 'needsByKey' | 'reportingCount'>;
+
+/** Shared Fleet body, with roster, navigation and visible-row demand supplied by its mount. */
+type FleetViewProps = Pick<MachineWidgetBodyProps, 'input' | 'testID'> & Readonly<{
+  model: MachineFleetWidgetModel;
+  reportWindow: FleetWindowReport;
+  openMachine: FleetRowPresentation['onOpen'];
+  openIndex(): void;
+}>;
+
+export function MachineFleetWidgetView(props: FleetViewProps) {
+  return <MachineWorkingCountsProvider><FleetContent {...props} /></MachineWorkingCountsProvider>;
+}
+
+function FleetContent(props: FleetViewProps) {
+  const { openMachine, openIndex, reportWindow } = props;
+  const size = useMachineWidgetSize();
+  const presentation = useWidgetPresentation();
+  const { theme } = useUnistyles();
   // The widget reads every machine, so its frame says so where a bound one names its machine (lab rw H).
   useWidgetFrameBodyCaption(t('machines.widgets.body.activity.allMachines'));
   const { style: deviceStyle, metrics: deviceMetrics } = useMachineSummarySettingValue();
   const { style, metrics } = React.useMemo(() => resolveFleetPresentation(props.input, { style: deviceStyle, metrics: deviceMetrics }),
     [props.input, deviceStyle, deviceMetrics]);
-  const { serverId, status, settled: machineListSettled, refresh, fleet, presence, ranked, needsByKey } =
-    useMachineFleetModel(props.serverId, size === 'large' ? 'none' : 'reasons');
+  const { serverId, status, settled: machineListSettled, refresh, fleet, presence, ranked, needsByKey, reportingCount } =
+    props.model;
   const rowReasons = useMachineAttentionRowReader(needsByKey);
   const { offline } = presence;
   const hasFleetRows = fleet.length > 1;
@@ -267,19 +308,22 @@ function FleetBody(props: MachineWidgetBodyProps) {
       const row = previewByKey.get(key);
       return row ? [row] : [];
     });
-    const preview = attention.slice(0, 2);
+    // Small names its machines in one strip (Home widgets r5): the ones that need a look, then the held preview.
+    const cap = size === 'small' ? FLEET_STRIP_MAX : 2;
+    const preview = attention.slice(0, cap);
     for (const key of heldPreview.current) {
-      if (preview.length === 2) break;
+      if (preview.length === cap) break;
       const row = previewByKey.get(key);
       if (row && !preview.includes(row)) preview.push(row);
     }
     for (const row of presence.online) {
-      if (preview.length === 2) break;
+      if (preview.length === cap) break;
       if (!preview.includes(row)) preview.push(row);
     }
     heldPreview.current = preview.map(row => row.key);
+    if (size === 'small') return preview.concat(presence.unknown.slice(0, cap - preview.length));
     return attention.length > 0 ? attention : preview.concat(presence.unknown.slice(0, 2 - preview.length));
-  }, [presence.online, presence.unknown, previewByKey, ranked]);
+  }, [presence.online, presence.unknown, previewByKey, ranked, size]);
   const language = usePreferredLanguage();
   // Ranked subjects come from the same online fleet. With no attention the preview takes up to
   // two online rows, then fills any remaining slot with unknown presence.
@@ -292,17 +336,54 @@ function FleetBody(props: MachineWidgetBodyProps) {
       count => t('machines.widgets.body.fleet.offlineGroup', { count }), false);
     return describeRest(calmCount, offlineGroups, listedAttentionCount);
   }, [calmCount, hasFleetRows, language, listedAttentionCount, offlineGroups, size]);
-  const reportWindow = useFleetWindowDemand(serverId);
-  const door = useMachinesDoor();
-  const router = useRouter();
-  const openMachine = React.useCallback((target: Readonly<{ serverId: string; machineId: string }>, tab?: MachinePageTabParams | null) => {
-    const result = runGuardedNavigation(() => router.push(machinePageHref({ door, target, ...(tab ? { tab } : {}) }) as never));
-    if (result !== true) fireAndForget(result, { tag: 'MachineFleetWidget.open' });
-  }, [door, router]);
-  const openIndex = React.useCallback(() => {
-    const result = runGuardedNavigation(() => router.push(machinesIndexHref(door) as never));
-    if (result !== true) fireAndForget(result, { tag: 'MachineFleetWidget.index' });
-  }, [door, router]);
+
+  const rows = listed ? listedRows : online;
+  const offlineRows = size === 'tall' ? offline : NO_FLEET_ROWS;
+  const allowance = presentation?.bodyAllowance;
+  const width = presentation?.geometry?.width;
+  const freshnessHeight = status === 'error' || status === 'signedOut' || status === 'loading'
+    ? HAPPIER_PAGE_METRICS.controlHeightPx : 0;
+  const quietLineHeight = Number(HAPPIER_PAGE_TEXT.meta.lineHeight);
+  const foldedHeight = folded && size !== 'tall' ? quietLineHeight * 2 : 0;
+  // The card leads with how many machines are online (Home widgets r5); its one sentence is the fleet title's
+  // "who needs a look", only when one does. Large draws a card per machine and says it on each.
+  const summaryShown = hasFleetRows && size !== 'large';
+  const lookSubject = ranked.length === 1 ? needsByKey.get(ranked[0]!) : undefined;
+  const sentence = summaryShown && ranked.length > 0
+    ? describeFleetTitle({ lookCount: ranked.length, lookSubject, reportingCount }) ?? undefined : undefined;
+  const summaryHeight = useWidgetSummaryHeightPx(summaryShown ? { unit: true, sentence: sentence !== undefined } : null);
+  const fit = React.useMemo(() => {
+    if (allowance === undefined || size === 'large') return { rows, offlineRows, omitted: 0, compact: false };
+    const columnLayout = size === 'full' || size === 'wide';
+    const columns = columnLayout && width !== undefined && width >= 2 * MACHINE_WIDGET_COLUMN_MIN_WIDTH + MACHINE_WIDGET_COLUMN_GAP ? 2 : 1;
+    const onlineBands = Math.ceil(rows.length / columns);
+    const baseRow = Math.max(ITEM_COMPACT_MIN_HEIGHT_PX, size === 'small' ? ITEM_COMPACT_MIN_HEIGHT_PX : quietLineHeight * 2);
+    const attentionHeight = quietLineHeight * 3 + theme.space.s8 + theme.space.s2 * 2
+      + theme.space.s6 + HAPPIER_PAGE_METRICS.smallControlHeightPx;
+    const gap = theme.space.s12;
+    const leadingHeight = (freshnessHeight > 0 ? freshnessHeight + gap : 0)
+      + (summaryHeight > 0 ? summaryHeight + gap : 0)
+      + (foldedHeight > 0 ? foldedHeight + gap : 0)
+      + (columnLayout && columns === 1 && rows.length > 1 ? gap : 0);
+    const fitRows = (compact: boolean) => fitWidgetBodyRows({ count: onlineBands + offlineRows.length, allowance,
+      leadingHeight,
+      overflowHeight: HAPPIER_PAGE_METRICS.smallControlHeightPx + gap,
+      rowHeight: index => baseRow + (index < onlineBands
+        ? !compact && size !== 'small' && index < ranked.length ? attentionHeight : 0
+        : index === onlineBands ? quietLineHeight + theme.space.s4 : 0),
+    });
+    const detailed = fitRows(false);
+    // Keep an attention-ranked meter row when its open detail would crowd out the entire roster.
+    const compact = size !== 'small' && onlineBands > 0 && ranked.length > 0 && detailed.count === 0;
+    const result = compact ? fitRows(true) : detailed;
+    const visibleOnline = Math.min(rows.length, result.count * columns);
+    const visibleOffline = Math.max(0, result.count - onlineBands);
+    return { rows: rows.slice(0, visibleOnline), offlineRows: offlineRows.slice(0, visibleOffline), compact,
+      omitted: rows.length + offlineRows.length - visibleOnline - visibleOffline };
+  }, [allowance, foldedHeight, freshnessHeight, summaryHeight, offlineRows, quietLineHeight, ranked.length, rows, size, theme.space, width]);
+  const overflow = React.useCallback((count: number) => count > 0 ? <SectionActionButton testID={`${props.testID}.more`}
+    title={t('homeWidgets.yourHomeMore', { count })} destination onPress={openIndex} /> : null,
+  [language, openIndex, props.testID]);
 
   if (fleet.length === 0 && (status === 'error' || status === 'signedOut')) {
     return <MachineWidgetState kind="error" onRetry={refresh} testID={props.testID} />;
@@ -323,20 +404,41 @@ function FleetBody(props: MachineWidgetBodyProps) {
       reason={t('machines.widgets.body.fleet.oneMachineBody')} action={{ label: t('machines.widgets.body.fleet.addMachine'), onPress: openIndex }}
       testID={props.testID} /></>;
   }
+  const summary = summaryShown ? (
+    <WidgetSummary testID={`${props.testID}.summary`}
+      figure={t('machines.widgets.body.fleet.summaryOf', { online: presence.online.length, total: fleet.length })}
+      unit={t('machines.widgets.body.fleet.summaryUnit', { count: fleet.length })}
+      {...(sentence ? { sentence, tone: 'warning' as const } : {})} />
+  ) : null;
   if (size === 'large') return <>{freshness}<FleetCards fleet={fleet} serverId={serverId} style={style} metrics={metrics}
+    allowance={allowance === undefined ? undefined : allowance - freshnessHeight} renderOverflow={overflow}
     openMachine={openMachine} testID={props.testID} reportWindow={reportWindow} /></>;
   if (size === 'small' || size === 'wide') {
     // Small shows the reason in a word. Wide keeps the same subjects in two columns.
     if (listedRows.length === 0 && folded) {
       return <>{freshness}<MachineWidgetState kind="unavailable" size="line" title={folded} testID={props.testID} /></>;
     }
+    if (size === 'small') {
+      // Small: the summary over one strip of named dots, offline last, and how many more the row could not hold.
+      const named = listedRows.concat(offline.slice(0, Math.max(0, FLEET_STRIP_MAX - listedRows.length)));
+      return (
+        <MachineWidgetColumn testID={props.testID}>
+          {freshness}
+          {summary}
+          <FleetDotStrip machines={named} total={fleet.length} needs={needsByKey} width={width}
+            onOpen={openMachine} onOpenIndex={openIndex} testID={props.testID} />
+        </MachineWidgetColumn>
+      );
+    }
     return (
       <MachineWidgetColumn testID={props.testID}>
         {freshness}
-        <FleetRowSequence rows={listedRows} columns={size === 'wide'} compact={size === 'small'} reasons={rowReasons}
-          style={style} metrics={size === 'small' ? NO_METRICS : metrics} onOpen={openMachine} testID={props.testID}
+        {summary}
+        <FleetRowSequence rows={fit.rows} columns compact={fit.compact} reasons={rowReasons}
+          style={style} metrics={metrics} onOpen={openMachine} testID={props.testID}
           reportWindow={reportWindow} sequence="online" />
         {folded ? <Text testID={`${props.testID}.rest`} numberOfLines={2} style={styles.rest}>{folded}</Text> : null}
+        {overflow(fit.omitted)}
       </MachineWidgetColumn>
     );
   }
@@ -350,8 +452,10 @@ function FleetBody(props: MachineWidgetBodyProps) {
   return (
     <MachineWidgetColumn testID={props.testID}>
       {freshness}
-      <FleetWindowedRows size={size} online={online} offline={offline} offlineText={folded} reasons={rowReasons} style={style}
+      {summary}
+      <FleetWindowedRows size={size} online={fit.rows} offline={fit.offlineRows} offlineText={folded} compact={fit.compact} reasons={rowReasons} style={style}
         metrics={metrics} onOpen={openMachine} testID={props.testID} reportWindow={reportWindow} />
+      {overflow(fit.omitted)}
     </MachineWidgetColumn>
   );
 }
@@ -463,14 +567,15 @@ const FleetWindowedRows = React.memo(function FleetWindowedRows(
     online: readonly FleetMachine[];
     offline: readonly FleetMachine[];
     offlineText: string | null;
+    compact: boolean;
     reasons: MachineAttentionRowReader;
     reportWindow: FleetWindowReport;
   }>,
 ) {
-  const { size, online, offline, offlineText, ...presentation } = props;
+  const { size, online, offline, offlineText, compact, ...presentation } = props;
   return (
     <>
-      <FleetRowSequence {...presentation} rows={online} sequence="online" columns={size === 'full'} compact={false} />
+      <FleetRowSequence {...presentation} rows={online} sequence="online" columns={size === 'full'} compact={compact} />
       {size !== 'tall' && offlineText ? <Text testID={`${props.testID}.rest`} numberOfLines={2} style={styles.rest}>{offlineText}</Text> : null}
       {size === 'tall' && offline.length > 0 ? (
         <>
@@ -512,6 +617,7 @@ function useFleetMeterKeys(serverId: string, rows: readonly FleetMachine[]): rea
 
 /** One demand owner per widget, even when two columns change their ranges together. */
 function useFleetWindowDemand(serverId: string): FleetWindowReport {
+  const presented = useLayoutPresentationActive();
   const [windows, setWindows] = React.useState<ReadonlyMap<string, readonly FleetMachine[]>>(() => new Map());
   const reportWindow = React.useCallback<FleetWindowReport>((sequence, rows) => {
     setWindows(previous => {
@@ -523,7 +629,7 @@ function useFleetWindowDemand(serverId: string): FleetWindowReport {
     });
   }, []);
   const eligible = React.useMemo(() => [...windows.values()].flat(), [windows]);
-  useMachineResourceLiveDemand(useFleetMeterKeys(serverId, eligible), { detail: 'summary' });
+  useMachineResourceLiveDemand(useFleetMeterKeys(serverId, eligible), { detail: 'summary', enabled: presented });
   return reportWindow;
 }
 
@@ -584,7 +690,7 @@ function describeFleetUnreachable(
  * One machine: its mark, name, what it is doing and its strip (row-local reads). A machine that needs the person
  * opens its block in place — the reason in tone, one line of detail, its one action — through the shared
  * disclosure (height + opacity, instant under reduced motion); recovering folds it back, nothing else moves.
- * `compact` (Small) says only the reason, in a word, at the row's end.
+ * A compact row gives the reason in one word beside the name and keeps the meter.
  */
 const FleetMachineRow = React.memo(function FleetMachineRow(props: FleetRowPresentation & Readonly<{
   entry: FleetMachine;
@@ -607,15 +713,16 @@ const FleetMachineRow = React.memo(function FleetMachineRow(props: FleetRowPrese
   const strip = entry.online && props.metrics.length > 0
     ? <FleetMeters target={target} style={props.style} metrics={props.metrics} layout="under" testID={`${props.testID}.strip`} />
     : undefined;
-  const doing = entry.online && !props.compact
-    ? <Text numberOfLines={1} style={styles.doing}>{subtitle}</Text>
+  const compactReason = props.compact ? word : null;
+  const doing = entry.online
+    ? <Text numberOfLines={1} style={compactReason && tone ? [styles.word, { color: tone }] : styles.doing}>{compactReason ?? subtitle}</Text>
     : undefined;
   const header = (
     <Item testID={props.testID} title={entry.name} titleEllipsizeMode="middle" subtitle={doing ? undefined : subtitle} titleAccessory={doing}
       icon={<Icon name={resolveMachineKindGlyph({ isThisComputer: entry.thisComputer, platform: entry.machine.metadata?.platform })} color={entry.online ? theme.colors.text.secondary : theme.colors.text.tertiary} />}
       onPress={() => props.onOpen(target)} showChevron={false} accessoryLayout="adaptive"
       {...(word ? { accessibilityLabel: `${entry.name}, ${word}` } : {})}
-      rightElement={props.compact && word && tone ? <Text numberOfLines={1} style={[styles.word, { color: tone }]}>{word}</Text> : strip} />
+      rightElement={strip} />
   );
   if (props.compact) return header;
   const action = reason ? resolveMachineReasonAction(reason) : null;
@@ -641,6 +748,42 @@ const FleetMachineRow = React.memo(function FleetMachineRow(props: FleetRowPrese
 function noop(): void {}
 
 /**
+ * Fleet Small's strip: the machines in the held order, each dot in the attention ink when it needs a look, calm green
+ * online, quiet when unknown or offline. "N more" opens Machines.
+ */
+const FleetDotStrip = React.memo(function FleetDotStrip(props: Readonly<{
+  machines: readonly FleetMachine[];
+  total: number;
+  needs: ReadonlyMap<string, MachineAttentionEntry>;
+  width: number | undefined;
+  onOpen: (target: Readonly<{ serverId: string; machineId: string }>) => void;
+  onOpenIndex: () => void;
+  testID: string;
+}>) {
+  const { theme } = useUnistyles();
+  return <WidgetDotStrip testID={props.testID} total={props.total} width={props.width} onOpenAll={props.onOpenIndex}
+    items={props.machines.map(entry => {
+      const need = props.needs.get(entry.key);
+      const reason = need ? selectHeadlineReason(need.attention) : null;
+      const word = reason ? describeMachineAttentionWord(reason)
+        : entry.nativeWord ?? (entry.online === null ? t('common.unknown')
+          : entry.online ? null : t('machines.widgets.body.common.offline'));
+      return {
+        key: entry.key,
+        name: entry.name,
+        color: reason ? resolveMachineAttentionWordColor(theme.colors)
+          : entry.online === true ? theme.colors.state.success.foreground
+            : theme.colors.text.tertiary,
+        // An offline machine is a ring: it belongs to the fleet but is not there (lab Machines Wide).
+        hollow: !reason && entry.online === false,
+        accessibilityLabel: word ? `${entry.name}, ${word}` : entry.name,
+        testID: `${props.testID}.strip.${entry.machine.id}`,
+        onPress: () => props.onOpen({ serverId: entry.serverId, machineId: entry.machine.id }),
+      };
+    })} />;
+});
+
+/**
  * Large (AGW-20, plan 10 D2 default): every machine's card — the All machines card body with its metric tiles,
  * the agents an earlier detect found while it is online, and an Update action when one is waiting. Nothing is
  * asked of a machine: the agents are the last cached answer.
@@ -654,9 +797,12 @@ const FleetCards = React.memo(function FleetCards(
     openMachine: (target: Readonly<{ serverId: string; machineId: string }>) => void;
     testID: string;
     reportWindow: FleetWindowReport;
+    allowance?: number;
+    renderOverflow: (count: number) => React.ReactNode;
   }>,
 ) {
   const [width, setWidth] = React.useState<number | null>(null);
+  const textScale = useResolvedUiTextScale();
   const onLayout = React.useCallback((event: LayoutChangeEvent) => {
     const next = event.nativeEvent.layout.width;
     if (next > 0) setWidth(next);
@@ -669,9 +815,17 @@ const FleetCards = React.memo(function FleetCards(
   const geometry = React.useMemo<PageCollectionGeometry>(() => {
     const height = PAGE_ROW_TOUCH_MIN_HEIGHT_PX + (hasMetrics ? MACHINE_CARD_METRICS_HEIGHT_PX : 0);
     return { width, headerHeight: 0, defaultRowHeight: height, rowHeight: () => height, rowGapPx: CARD_GRID.gapPx,
-      directory: { columns: width === null ? 1 : resolveCardGridColumns(width), columnGapPx: CARD_GRID.gapPx, flatItems: true } };
-  }, [hasMetrics, width]);
+      directory: { columns: width === null ? 1 : resolveCardGridColumns(width, { textScale }), columnGapPx: CARD_GRID.gapPx, flatItems: true } };
+  }, [hasMetrics, textScale, width]);
   const thisComputerId = thisComputer.machineId;
+  const columns = geometry.directory?.columns ?? 1;
+  const cards = React.useMemo(() => {
+    if (props.allowance === undefined) return props.fleet;
+    const fit = fitWidgetBodyRows({ count: Math.ceil(props.fleet.length / columns), allowance: props.allowance,
+      rowHeight: index => geometry.defaultRowHeight + (index === 0 ? 0 : CARD_GRID.gapPx),
+      overflowHeight: HAPPIER_PAGE_METRICS.controlHeightPx });
+    return props.fleet.slice(0, fit.count * columns);
+  }, [columns, geometry.defaultRowHeight, props.allowance, props.fleet]);
   const renderRow = React.useCallback((entry: FleetMachine) => (
     <FleetMachineCard entry={entry} style={style} metrics={metrics} openMachine={openMachine}
       accountScope={accountScope} thisComputerId={thisComputerId} testID={`${testID}.card.${entry.machine.id}`} />
@@ -679,9 +833,10 @@ const FleetCards = React.memo(function FleetCards(
   return (
     <View testID={testID}>
       <View testID={`${testID}.cards`} onLayout={onLayout}>
-        <FleetOrderedWindow sequence="cards" rows={props.fleet} geometry={geometry} renderRow={renderRow}
+        <FleetOrderedWindow sequence="cards" rows={cards} geometry={geometry} renderRow={renderRow}
           meters={hasMetrics} reportWindow={props.reportWindow} testID={testID} />
       </View>
+      {props.renderOverflow(props.fleet.length - cards.length)}
     </View>
   );
 });

@@ -181,7 +181,7 @@ async function openVendorSession(request: AgentSessionOpenRequest): Promise<Agen
       await new Promise<void>(resolve => allocation.close(() => resolve()));
       const origin = `http://127.0.0.1:${address.port}`;
       const argv = [...spec.mode.launch.args ?? [], '--port', String(address.port)];
-      const env = { HOME: nativeHome, ...(process.env.PATH ? { PATH: process.env.PATH } : {}), ...spec.mode.launch.env };
+      const env = { HOME: nativeHome, ...spec.mode.launch.env };
       boundaries.recordLaunch({ argv: [vendor.executablePath, ...argv], env });
       const child = spawn(vendor.executablePath, argv, { cwd: request.cwd, env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
       child.stdout.on('data', bytes => onTrace(String(bytes)));
@@ -223,7 +223,9 @@ async function openVendorSession(request: AgentSessionOpenRequest): Promise<Agen
   } } as unknown as AgentSessionRuntimeContext;
   try {
     const runtime = await createOpenCodeAgentRuntime({ plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version }, agent: { id: 'opencode' }, signal: controller.signal });
-    const session = await runtime.sessions.open({ ...request, launchEnvironment: { values: vendorEnvironment, unset: [] },
+    // The host's native launch environment carries the Session's command lookup.
+    const session = await runtime.sessions.open({ ...request,
+      launchEnvironment: { values: { ...(process.env.PATH ? { PATH: process.env.PATH } : {}), ...vendorEnvironment }, unset: [] },
       mcpServers: { ...request.mcpServers, happier: Object.values(request.mcpServers ?? {})[0]! } }, context);
     session.watch(boundaries.recordRuntimeEvent);
     return { ...session, async dispose(reason) { try { await session.dispose(reason); } finally { await owned?.dispose(); } } };

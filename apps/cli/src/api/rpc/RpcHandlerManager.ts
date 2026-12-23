@@ -31,6 +31,7 @@ import type {
 } from './types';
 import { RPC_ADMISSION_PREDICATES, type RpcAdmissionPredicate } from './types';
 import type { Socket } from 'socket.io-client';
+import { readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { SOCKET_RPC_EVENTS, SocketRpcCancellationPayloadSchema, SocketRpcRequestIdSchema, SessionTransferRoutingV1Schema, SessionTransferRpcMethodV1Schema, SessionActionRpcOriginV1Schema, isSessionActionRpcMethodV1, SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1, SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { readStructuredMessageActionRoutingV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import type { SocketRpcTransportAcknowledgementV1 } from '@happier-dev/protocol/socketRpc';
@@ -59,7 +60,7 @@ import { isSocketRpcMachineReadServerOriginAuthorizationContext, SOCKET_RPC_SERV
 import { MACHINE_REPAIR_BROKER_RELAY_RPC_METHODS_V1, MachineRepairBrokerRelayRpcOriginV1Schema } from '@happier-dev/protocol/machines/managed/repairBrokerV1';
 import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncTargetRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema,
     WorkspaceSyncSeedRoutingV1Schema, isWorkspaceSyncSourceWriterTargetMethodV1, isWorkspaceSyncTargetMethodV1 } from '@happier-dev/protocol/socketRpc';
-import { WorkspaceSyncHandoffSourcePhaseRequestV1Schema, WorkspaceSyncPrepareBetweenRequestV1Schema, WorkspaceSyncTargetBootstrapPrepareV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { SessionHandoffWorkspaceEndpointsSettledV1Schema, WorkspaceSyncHandoffSourcePhaseRequestV1Schema, WorkspaceSyncPrepareBetweenRequestV1Schema, WorkspaceSyncTargetBootstrapPrepareV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { isDeepStrictEqual } from 'node:util';
 import { resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
@@ -260,6 +261,7 @@ export class RpcHandlerManager {
     private readonly scopeKind: RpcHandlerConfig['scopeKind'];
     private readonly localMachineId: string | null;
     private rpcContent: SocketRpcContent | typeof ACCOUNT_MODE_DOWNGRADE_UNVERIFIED | null;
+    private contentRefusal: Readonly<{ error: string; errorCode: string }> | null = null;
     private readonly authorizeRequest: RpcHandlerConfig['authorizeRequest'];
     private readonly resolveSessionDecisionContext: RpcHandlerConfig['resolveSessionDecisionContext'];
     private readonly resolveSessionBrowserContent: RpcHandlerConfig['resolveSessionBrowserContent'];
@@ -334,10 +336,14 @@ export class RpcHandlerManager {
 
     adoptEncryptionContext(context: Pick<RpcHandlerConfig, 'encryptionMode' | 'encryptionKey' | 'encryptionVariant'>): void {
         this.rpcContent = this.createEncryptionContent(context);
+        this.contentRefusal = null;
     }
 
-    retireEncryptionContext(refusal: typeof ACCOUNT_MODE_DOWNGRADE_UNVERIFIED | null = null): void {
+    /** `contentRefusal` is the typed cause and sentence callers get while no content can open. */
+    retireEncryptionContext(refusal: typeof ACCOUNT_MODE_DOWNGRADE_UNVERIFIED | null = null,
+        contentRefusal: Readonly<{ error: string; errorCode: string }> | null = null): void {
         this.rpcContent = refusal;
+        this.contentRefusal = contentRefusal;
     }
 
     private createEncryptionContent(context: Pick<RpcHandlerConfig, 'encryptionMode' | 'encryptionKey' | 'encryptionVariant'>): SocketRpcContent {
@@ -540,6 +546,10 @@ export class RpcHandlerManager {
         // Admission captures its reply codec; later key adoption only affects new requests.
         const admittedContent = this.rpcContent;
         if (!admittedContent || admittedContent === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED) {
+            if (source === 'authenticated_home_socket' && this.contentRefusal) {
+                diagnostic.outcomeCode = this.contentRefusal.errorCode;
+                return { ...this.contentRefusal, effectAttempted: false };
+            }
             // Only the current authenticated Home carrier receives the content-free custody refusal.
             const errorCode = source === 'authenticated_home_socket' && admittedContent === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED
                 ? admittedContent : RPC_ERROR_CODES.UPDATE_REQUIRED;
@@ -782,6 +792,7 @@ export class RpcHandlerManager {
                 || !isDeepStrictEqual(workspaceSyncSourceExecution.data.externalActionExecution.authorization, parsedInputAuthorization.data))) return false;
             return doesWorkspaceSyncSourceRootMatchRouting(parsedInputAuthorization.data, workspaceSyncSourceRouting.data);
         })();
+        const isStoppedResetCredit = targetMethod === RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT;
         const machineInputAuthorizationMatchesRequest = (() => {
             if (!parsedInputAuthorization?.success || !machineAdmission?.success || !this.authorizeRequest) return false;
             const binding = parsedInputAuthorization.data.binding;
@@ -793,7 +804,10 @@ export class RpcHandlerManager {
             return binding.machineId === this.scopePrefix && binding.machineId === this.localMachineId
                 && admission.machineId === binding.machineId && admission.installationId === binding.installationId
                 && admission.actorAccountId === binding.accountId && admission.custodianAccountId === binding.custodianAccountId
-                && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+                // The stopped reset receiver opens the exact signed Session after decoding.
+                && (isStoppedResetCredit
+                    ? source === 'authenticated_home_socket' && binding.target.kind === 'session'
+                    : binding.target.kind === 'machine' && binding.target.machineId === binding.machineId)
                 && request.method === `${this.scopePrefix}:${this.readUnprefixedMethod(request.method)}`
                 && (effectActionId === binding.actionId
                     || isReviewScmPreparationEffectV1(binding.actionId, targetMethod))
@@ -827,7 +841,11 @@ export class RpcHandlerManager {
             const binding = parsedInputAuthorization.data.binding;
             const privateAccountCustody = !!parsedInputAuthorization.data.requesterAccountContext && !!this.prepareRequesterAccountContext;
             const apiRootAdmission = 'grant' in binding && !parsedInputAuthorization.data.requesterAccountContext && !!this.authorizeRequest;
-            if (!privateAccountCustody && !apiRootAdmission) return false;
+            // A foreign requester's signed retained effect spends this Session's own custody;
+            // its daemon forwards the Home-verified root without an Account box.
+            const retainedSessionEffect = source === 'authenticated_home_socket' && !parsedInputAuthorization.data.requesterAccountContext
+                && !!this.authorizeRequest && readRetainedSessionActionCustodyIdV1(binding) === this.scopePrefix;
+            if (!privateAccountCustody && !apiRootAdmission && !retainedSessionEffect) return false;
             const expectedAuthority = resolveExternalActionRootInvocationAuthority(parsedInputAuthorization.data);
             // Session roots use the same declared method/effect owner as
             // Machine roots. Keep transition's existing composite input phase.
@@ -1441,6 +1459,16 @@ export class RpcHandlerManager {
                     handler => { onRequest = handler; }, () => controller.abort(new Error('RPC operation Stop requested')));
                 localActionContext = { ...localActionContext, ...remoteOperation };
             }
+            if (request.continuation === true && privateMethod === RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3) {
+                // The issuing App's own request carries the captured pair back; no other caller answers it.
+                const returnTo = SocketRpcContinuationReturnV1Schema.safeParse(request.continuationReturn);
+                if (returnTo.success && this.socket && requestId) {
+                    const handback = createSocketRpcContinuation({ socket: this.socket, requestId, method: request.method,
+                        content: rpcContent, returnTo: returnTo.data, signal: controller.signal,
+                        onRequest: async () => { throw new Error('Handoff handback only sends requests'); } });
+                    operationContinuation = handback;
+                }
+            }
             if (privateMethod === RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW) {
                 const returnTo = SocketRpcContinuationReturnV1Schema.safeParse(request.continuationReturn);
                 if (request.continuation !== true || !returnTo.success || !this.socket || !requestId) return await deny('machine_admission');
@@ -1501,6 +1529,10 @@ export class RpcHandlerManager {
                     ? { sendModelInventoryUpdate: operationContinuation.call } : {}),
                 ...(privateMethod === RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET_BATCH_V1 && operationContinuation
                     ? { sendPoolSelectionResult: operationContinuation.call } : {}),
+                ...(privateMethod === RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3 && operationContinuation ? {
+                    settleHandoffWorkspaceEndpoints: async (value: unknown) =>
+                        SessionHandoffWorkspaceEndpointsSettledV1Schema.parse(await operationContinuation!.call(value)),
+                } : {}),
                 reportSessionEffect: (effect: NonNullable<RpcHandlerActiveExecution['sessionEffect']>) => this.reportSessionEffect(handlerExecutionId, effect),
                 reportOperationDiagnostics: (operation: RpcOperationDiagnostics) => this.reportOperationDiagnostics(diagnostic, operation),
                 requestStartedAtMs,

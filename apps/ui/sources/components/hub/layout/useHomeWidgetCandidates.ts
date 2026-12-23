@@ -1,32 +1,14 @@
 import * as React from 'react';
 
-import { useAppShellPluginUiProjectionModel } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { selectWidgetCandidates, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { useAtmosphereMoments } from '@/components/atmosphere/atmosphereMoments';
-import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
 import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
 
 const NO_CANDIDATES: readonly WidgetCandidate[] = Object.freeze([]);
-
-function sameCandidates(left: readonly WidgetCandidate[], right: readonly WidgetCandidate[]): boolean {
-    return left.length === right.length && left.every((candidate, index) => {
-        const other = right[index]!;
-        return candidate.key === other.key
-            && candidate.title === other.title
-            && candidate.description === other.description
-            && candidate.pluginName === other.pluginName
-            && candidate.sharedPluginName === other.sharedPluginName
-            && candidate.icon === other.icon
-            && candidate.homeDefault === other.homeDefault
-            && candidate.target === other.target
-            && candidate.sessionInputPath === other.sessionInputPath
-            && stableJsonStringify(candidate.inputSchema) === stableJsonStringify(other.inputSchema)
-            && stableJsonStringify(candidate.connectedAccountPurposeBindings) === stableJsonStringify(other.connectedAccountPurposeBindings)
-            && stableJsonStringify(candidate.sizeDeclaration) === stableJsonStringify(other.sizeDeclaration)
-            && stableJsonStringify(candidate.inputs) === stableJsonStringify(other.inputs);
-    });
-}
 
 /**
  * The installed App-target widgets Home may show. The inventory is recomputed only when the app
@@ -37,14 +19,17 @@ function sameCandidates(left: readonly WidgetCandidate[], right: readonly Widget
  * stays inside that widget.
  */
 export function useHomeWidgetCandidates(localize?: PluginLocalizedTextResolver, policyContext?: PluginUiPolicyEvaluationContext, enabled = true): readonly WidgetCandidate[] {
-    const projection = useAppShellPluginUiProjectionModel();
+    const { projection, scope } = useAppShellPluginUiProjection(value => ({
+        projection: value.pluginUiProjection,
+        scope: value.accountLifetime?.scope ?? null,
+    }), enabled);
+    const presented = useLayoutPresentationActive();
+    usePluginAccountAvailabilityDemand(scope, enabled && presented);
     const moments = useAtmosphereMoments();
     const previous = React.useRef<readonly WidgetCandidate[] | null>(null);
     return React.useMemo(() => {
         if (!enabled) return NO_CANDIDATES;
-        const next = selectWidgetCandidates(projection, policyContext, moments, localize);
-        if (previous.current && sameCandidates(previous.current, next)) return previous.current;
-        previous.current = next;
-        return next;
+        previous.current = selectWidgetCandidates(projection, policyContext, moments, localize, previous.current);
+        return previous.current;
     }, [projection, moments, localize, policyContext, enabled]);
 }

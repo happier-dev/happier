@@ -7,17 +7,85 @@ import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } fro
 import { PluginUiPresentActionFailureRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { HappyError } from '@/utils/errors/errors';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-import { t } from '@/text';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 
 import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage, resolveActionExecutionFailureTitle } from './resolveActionExecutionFailureMessage';
 import { resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('localizes a typed webhook enrollment refusal and preserves other feature refusals', async () => {
+        await preloadTranslations('de');
+        const previous = getPreferredLanguage();
+        const failure = { ok: false as const, errorCode: 'feature_unavailable',
+            message: 'Plugin webhooks are off on this Home. A Home owner can turn them on in Home settings, under Features.' };
+        const failureCause = { phase: 'heartbeat.endpoint.enroll', errorClass: 'AxiosError' as const,
+            errorCode: failure.errorCode, httpStatus: 404 };
+        try {
+            setPreferredLanguageFromSettings('de');
+            const presentation = presentActionExecutionFailure({ ...failure, failureCause });
+            expect(presentation.reason).toBe(
+                'Plugin-Webhooks sind auf diesem Home ausgeschaltet. Ein Home-Eigentümer kann sie in den Home-Einstellungen unter Funktionen einschalten.',
+            );
+            expect(presentation.technicalDetails).toEqual(expect.arrayContaining([
+                expect.objectContaining({ key: 'code', value: 'feature_unavailable' }),
+                expect.objectContaining({ key: 'causePhase', value: 'heartbeat.endpoint.enroll' }),
+            ]));
+            expect(presentation.technicalDetails.filter(fact => fact.value === 'feature_unavailable')).toHaveLength(1);
+            expect(presentation.technicalDetails).not.toContainEqual(expect.objectContaining({ key: 'errorClass' }));
+            expect(presentActionExecutionFailure({ ...failure, failureCause: { ...failureCause, phase: 'deployment.feature.read' } }).reason)
+                .toBe(failure.message);
+            expect(presentActionExecutionFailure(failure).reason).toBe(failure.message);
+        } finally {
+            setPreferredLanguageFromSettings(previous);
+        }
+    });
+    it('says an API token is gone when the Home no longer has the selected one', () => {
+        expect(presentActionExecutionFailure({ ok: false, errorCode: 'api_token_required', error: 'api_token_required' }, 'Fallback').reason)
+            .toBe(t('approvalProfileConnections.failure.connectionGone'));
+    });
+    it('explains why an approval could not be saved and preserves its typed cause', () => {
+        const failure = {
+            ok: false as const,
+            ...normalizeActionExecutorThrownError(
+                new AccountRecipientKeyUnavailableError('encryption_inconsistent'),
+                'approval.artifact_create',
+            ),
+            requestId: 'approval-attempt',
+            effectAttempted: false,
+        };
+        const presentation = presentActionExecutionFailure(failure, 'Fallback');
+        expect(presentation.reason).toMatch(/encryption.*another.*device/i);
+        expect(presentation.technicalDetails).toEqual(expect.arrayContaining([
+            expect.objectContaining({ key: 'requestId', value: failure.requestId }),
+            expect.objectContaining({ key: 'causePhase', value: 'approval.artifact_create' }),
+            expect.objectContaining({ key: 'reason', value: 'encryption_inconsistent' }),
+        ]));
+    });
+
+    it('offers signed-in App recovery when a legacy host supplies no capability reason', () => {
+        const code = 'approvals_not_supported';
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, 'Fallback'))
+            .toMatch(/request approval.*signed in/i);
+    });
+
+    it.each([
+        ['approval.artifact_create', 'request_creation_unavailable', /request approval.*signed in/i],
+        ['approval.artifact_create', 'requester_sign_in_required', /request approval.*signed in/i],
+        ['approval.continuation', 'continuation_unavailable', /continue.*approval.*Open Happier/i],
+    ])('presents the current host refusal from %s with reason %s', (phase, nativeErrorReason, guidance) => {
+        const errorCode = 'approvals_not_supported';
+        const failure = { ok: false, errorCode, error: errorCode, failureCause: {
+            phase, errorClass: 'Error', errorCode, httpStatus: null, nativeErrorReason,
+        } };
+        expect(resolveActionExecutionFailureMessage(failure, 'Fallback')).toMatch(guidance);
+    });
+
     it('distinguishes withheld Reviewer settings from a failed Settings read in a Review start result', () => {
         const code = 'account_role_overrides_unavailable';
         const runStart = { v: 1, runCreation: 'noRunCreated' };
@@ -42,6 +110,32 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionFailureMessage(result('credentials-unavailable'), t('common.requestFailed')))
             .toBe(t('workflows.problem.accountRolesUnavailable'));
     });
+
+    it.each(['codex_reset_credit_sign_in_required', 'codex_reset_credit_native_login_required'])(
+        'presents the Codex login repair on a settled Action for %s', (code) => {
+            const expected = t('newSession.codexCloud.signInRequired');
+            expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, 'fallback'))
+                .toBe(expected);
+            expect(resolveActionExecutionErrorMessage({ code }, '', { closedCodesOnly: true })).toBe(expected);
+        });
+
+    it('names a typed Session id that opens no Session, rather than a missing artifact', () => {
+        expect(resolveActionExecutionErrorMessage({ errorCode: 'session_not_found' }, '', { closedCodesOnly: true }))
+            .toBe(t('errors.sessionNotFound'));
+    });
+
+    it('names the missing Session behind choices that come from a Session (walkthrough Narrator)', () => {
+        const reason = resolveActionExecutionErrorMessage({ errorCode: 'session_not_selected' }, '', { closedCodesOnly: true });
+        expect(reason).not.toBe('');
+        expect(reason).toBe(t('errors.sessionNotSelected'));
+    });
+
+    it('explains why a reset credit was left unused when Codex has no reset time', () => {
+        const code = 'codex_reset_credit_window_unavailable';
+        const expected = t('session.usageLimitRecovery.resetCreditWindowUnavailable');
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, 'fallback')).toBe(expected);
+        expect(resolveActionExecutionErrorMessage({ code }, 'fallback', { closedCodesOnly: true })).toBe(expected);
+    });
     it('names the existing Account recovery step for unfinished recipient enrollment', () => {
         const project = (reason: 'encryption_setup_required' | 'encryption_inconsistent') =>
             resolveActionExecutionFailureMessage({ ok: false,
@@ -49,6 +143,11 @@ describe('Action failure presentation', () => {
         expect(project('encryption_setup_required')).toContain(t('navigation.restoreWithSecretKey'));
         expect(project('encryption_setup_required')).toContain(t('errors.clientRequired'));
         expect(project('encryption_inconsistent')).not.toContain(t('navigation.restoreWithSecretKey'));
+    });
+    it('tells the person to update when the Account recipient key cannot be prepared by this version', () => {
+        expect(resolveActionExecutionFailureMessage({ ok: false,
+            ...normalizeActionExecutorThrownError(new AccountRecipientKeyUnavailableError('update_required')) }, 'fallback'))
+            .toBe(t('settingsAccount.encryptionUpdateRequired'));
     });
     it('guides a refused in-session model change to a new session', () => {
         const activeSelection = {
@@ -149,6 +248,13 @@ describe('Action failure presentation', () => {
         }, 'fallback')).toBe(t('settingsProviders.errors.modelNotFoundDescription'));
     });
 
+    it('says a provider refusal for any Action and leaves a Session start or Agent cause to its caller', () => {
+        const say = (errorCode: string) => resolveActionExecutionFailureMessage({ ok: false, errorCode }, 'the caller’s own sentence');
+        expect(say('provider_secret_missing')).toBe(t('settingsProviders.errors.secretMissingDescription'));
+        expect(say('machine_target_not_current')).toBe('the caller’s own sentence');
+        expect(say('claude_billing_error')).toBe('the caller’s own sentence');
+    });
+
     it('says what a typed refusal means and what the person can do, never its code', () => {
         const say = (failure: Record<string, unknown>) => resolveActionExecutionFailureMessage({ ok: false, ...failure }, 'fallback');
         expect(say({ errorCode: 'requester_credential_disclosure_required', error: 'requester_credential_disclosure_required' }))
@@ -163,6 +269,9 @@ describe('Action failure presentation', () => {
         expect(say({ ...restricted, failureCause: { phase: 'execution_authorization', errorClass: 'Error',
             errorCode: 'requester_account_material_unavailable', httpStatus: null, nativeErrorReason: 'requester_settings_changed' } }))
             .toBe(t('errors.requesterSettingsChanged'));
+        expect(say({ ...restricted, failureCause: { phase: 'approval.artifact_create', errorClass: 'Error',
+            errorCode: 'requester_account_material_unavailable', httpStatus: null, nativeErrorReason: 'requester_readmission_required' } }))
+            .toBe(t('errors.requesterReadmissionRequired'));
         // A Send held by a person's Stop: the sender's receipt carries the hold as its cause.
         expect(say({ errorCode: 'held_by_person' })).toBe(t('errors.sessionHeldByPerson'));
         expect(say({ errorCode: 'session_input_target_unavailable', failureCause: { phase: 'session.message.send',
@@ -324,6 +433,34 @@ describe('Action failure presentation', () => {
             .toBe(t('errors.networkError'));
         expect(resolveActionExecutionFailureMessage(failure, 'fallback')).toBe(t('errors.networkError'));
     });
+    it.each(['Failed to fetch', 'Load failed'])('uses shared network copy for %s and keeps typed refusals', error => {
+        const rejection = new TypeError(error);
+        const failure = { ok: false as const, ...normalizeActionExecutorThrownError(rejection) };
+        expect(resolveActionExecutionErrorMessage(rejection, 'fallback')).toBe(t('errors.networkError'));
+        expect(resolveActionExecutionFailureMessage(failure, 'fallback')).toBe(t('errors.networkError'));
+        expect(resolveActionExecutionFailureMessage({ ...failure, errorCode: 'action_forbidden' }, 'fallback'))
+            .toBe(t('errors.permissionDenied'));
+    });
+    it('explains how to retry a question answer when the Home could not be reached', () => {
+        const options = { retryIntent: 'send-question-answer' } as const;
+        const offline = new HappyError('server_unreachable', true, { code: 'server_unreachable', kind: 'network' });
+        const endpointOffline = new HappyError('server_unreachable', false, { code: 'endpoint_offline', kind: 'network' });
+        const unconfirmed = new RpcError('Disconnected after sending', RPC_ERROR_CODES.OUTCOME_UNKNOWN);
+
+        expect(resolveActionExecutionErrorMessage(offline, 'fallback', options)).toBe(t('tools.askUserQuestion.offlineRetry'));
+        expect(resolveActionExecutionErrorMessage(endpointOffline, 'fallback', options)).toBe(t('tools.askUserQuestion.offlineRetry'));
+        expect(resolveActionExecutionErrorMessage(offline, 'fallback')).toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
+        expect(resolveActionExecutionErrorMessage(endpointOffline, 'fallback')).toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
+        expect(resolveActionExecutionErrorMessage(unconfirmed, 'fallback', options)).toBe(t('errors.scmOutcomeUnknown'));
+    });
+    it('explains a carrier refusal for any Action and offers question-specific recovery when requested', () => {
+        const refusal = new ServerScopedTransportUnavailableError();
+        const options = { retryIntent: 'send-question-answer' } as const;
+        expect(resolveActionExecutionErrorMessage(refusal, 'fallback')).toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
+        expect(resolveActionExecutionErrorMessage(refusal, 'fallback', options)).toBe(t('tools.askUserQuestion.offlineRetry'));
+        expect(presentActionExecutionFailure({ ok: false, errorCode: refusal.code }, 'fallback', { closedCodesOnly: true }).reason)
+            .toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
+    });
     it('says the Home did not answer when a Home read fails in transport or behind its proxy, never its code', () => {
         for (const code of ['network_error', 'http_error']) {
             expect(resolveActionExecutionErrorMessage(new HappyError(code, false, { kind: 'network', code }), 'fallback'))
@@ -470,6 +607,14 @@ describe('Action failure presentation', () => {
         }
         expect(resolveActionExecutionErrorMessage(new PluginError({ code: 'outcome_unknown' }), 'Fallback', options))
             .toBe(t('errors.scmOutcomeUnknown'));
+    });
+
+    it('shows a declined approval in the App\'s own declined wording, not a generic failure', () => {
+        const declined = t('approvals.status.rejected');
+        expect(resolveActionExecutionErrorMessage(new PluginError({ code: 'approval_rejected' }), 'Fallback')).toBe(declined);
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' }, 'Fallback')).toBe(declined);
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' }, 'Fallback',
+            { notAppliedMessage: 'Not saved' })).toBe('Not saved');
     });
 
     it.each([
@@ -641,6 +786,17 @@ describe('Action failure presentation', () => {
             expect(resolveActionExecutionErrorMessage({ kind: 'refused', errorCode }, 'Couldn’t add it.')).toBe(t('widgetAdd.refusals.writeUnconfirmed'));
         }
         expect(resolveActionExecutionErrorMessage({ kind: 'refused', errorCode: 'something_else' }, 'Couldn’t add it.')).toBe('Couldn’t add it.');
+    });
+
+    it('explains an unsupported public widget in both placement and field refusals', () => {
+        const reasonCode = 'widget_public_profile_presentation_unavailable';
+        const copy = t('widgetAdd.refusals.publicPresentationUnavailable');
+        const placement = { ok: false, errorCode: reasonCode, error: reasonCode };
+        const input = { ok: false, errorCode: 'widget_inputs_invalid', error: 'widget_inputs_invalid',
+            details: { status: 'denied', fields: [{ path: 'input', status: 'denied', reasonCode }] } };
+
+        expect(resolveActionExecutionFailureMessage(placement, 'Fallback')).toBe(copy);
+        expect(resolveActionExecutionFailureMessage(input, 'Fallback')).toBe(copy);
     });
 
     it('says what is wrong with a widget input the Home refused, from the refusal\'s own reason', () => {

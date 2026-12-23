@@ -1,10 +1,8 @@
-import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import * as React from 'react';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowWorkspaceSelection } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -33,6 +31,7 @@ import { Typography } from '@/constants/Typography';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { buildMachineOwnershipGroups } from '@/sync/domains/machines/machineOwnershipGroups';
 import {
     selectWorkflowProjectMachine,
     setWorkflowProjectDirectory,
@@ -50,7 +49,6 @@ import { useMachineOwnIsolationStatus } from '@/hooks/machine/useMachineOwnIsola
 import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { useStableRecentPathsResolver } from '@/utils/sessions/useStableRecentPathsForMachine';
 
-import { workflowEditorStyles } from './workflowEditorStyles';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkflowEditorAccountMemory } from '../screens/useWorkflowEditorAccountMemory';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
@@ -108,12 +106,6 @@ const styles = StyleSheet.create((theme) => ({
     },
     path: {
         ...Typography.mono(),
-    },
-    control: {
-        minWidth: 0,
-        flexShrink: 1,
-        paddingHorizontal: theme.space.s8,
-        borderRadius: theme.borderRadius.md,
     },
     chip: { maxWidth: '100%', flexShrink: 1 },
     chipLabel: { minWidth: 0, flexShrink: 1 },
@@ -665,11 +657,24 @@ function WorkflowWhereChips(props: WorkflowWhereInput & Readonly<{
  */
 export function WorkflowStartPlacementPicker(props: WorkflowWhereInput & Readonly<{
     picker: 'machine' | 'folder';
+    ownedMachinesOnly?: boolean;
     args: AgentInputContentPopoverRenderArgs;
     testIDPrefix: string;
 }>): React.ReactElement | null {
     const { choice } = useWorkflowWhereChoices(props);
-    const { machinePopover, pathPopover } = useSessionPlacementPopovers({ ...choice, testIDPrefix: props.testIDPrefix });
+    const ownedMachines = React.useMemo(() => props.ownedMachinesOnly
+        ? buildMachineOwnershipGroups(choice.machines ?? []).find(group => group.key === 'owned')?.machines ?? []
+        : undefined, [choice.machines, props.ownedMachinesOnly]);
+    const { machinePopover, pathPopover } = useSessionPlacementPopovers({
+        ...choice,
+        testIDPrefix: props.testIDPrefix,
+        ...(ownedMachines === undefined ? {} : {
+            machine: null,
+            machines: ownedMachines,
+            onSelectManagedMachine: undefined,
+            configuredSandboxChoice: undefined,
+        }),
+    });
     const content = (props.picker === 'machine' ? machinePopover : pathPopover).renderContent;
     return <>{typeof content === 'function' ? content(props.args) : content}</>;
 }
@@ -696,7 +701,6 @@ function ProjectCheckoutPicker(props: Readonly<{
     const workspaceValue = props.workspace?.value;
     const onChangeWorkspace = props.workspace?.onChange;
     const stepScope = props.workspace?.step;
-    const { theme } = useUnistyles();
     const [openState, setOpen] = React.useState(false);
     const open = props.controlled !== undefined || openState;
     const onControlledClose = props.controlled?.onClose;
@@ -828,22 +832,15 @@ function ProjectCheckoutPicker(props: Readonly<{
                         style={AGENT_INPUT_CHIP_ICON_STYLE} />)}
                     <Text numberOfLines={1} style={[chipContext.textStyle, styles.chipLabel]}>{picker.selectedLabel}</Text>
                 </AgentInputRailChip>
-            ) : <View ref={anchorRef} collapsable={false}>
-                <HappierPressable
-                    testID={`${props.testIDPrefix}-project-checkout`}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${t('newSession.checkout.selectTitle')}: ${picker.selectedLabel}`}
-                    expanded={open}
-                    onPress={scope === undefined ? () => setOpen(current => !current) : () => { void commands.invoke(open ? 'close' : 'open'); }}
-                    style={(state) => [
-                        workflowEditorStyles.actionTarget,
-                        styles.control,
-                        state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
-                    ]}
-                >
-                    <Text numberOfLines={1} style={styles.value}>{picker.selectedLabel}</Text>
-                </HappierPressable>
-            </View>}
+            ) : <SessionAuthoringFieldSelectTrigger
+                anchorRef={anchorRef}
+                title={t('newSession.checkout.selectTitle')}
+                label={picker.selectedLabel}
+                span="column"
+                open={open}
+                onPress={toggle}
+                testID={props.testIDPrefix + '-project-checkout'}
+            />}
             <AgentInputSelectionListPopover
                 currentUiContextCommandScope={scope === undefined ? undefined : `${scope}.checkout.list`}
                 open={open}

@@ -12,6 +12,7 @@ import {
 
 import type { openOrdinaryNewSessionSeed } from '../../sessions/new/newSessionSeedNavigation';
 import type { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
+import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChatPresentation';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -290,19 +291,27 @@ export function createPluginOpenSideChatHostApiHandler(input: Pick<PluginOpenNew
         if (parsed.data.kind === 'existing') {
             const result = await input.sideChat.open({ serverId: parsed.data.serverId, sessionId: parsed.data.sessionId },
                 recordRef, () => isCurrent() && !input.lifetimeSignal?.aborted && !options?.signal?.aborted);
-            if (result.status === 'applied') return null;
+            if (result.status === 'applied' || isSideChatOpenPresented(result)) return null;
             return errorPayload(isCurrent() ? 'unavailable' : 'stale_surface', result.reason);
         }
+        const pluginSource = recordRef ? {
+            contribution: buildQualifiedPluginContributionKey({ pluginId: input.pluginId, localId: input.contributionLocalId }),
+            seed: parsed.data.seed,
+        } : undefined;
         return createPluginOpenNewSessionHandler({
             ...input,
             executeSelectedOperation: async () => errorPayload('invalid_payload', 'side_chat_prepared_workspace_unsupported'),
             openNewSession: async params => {
                 const { buildNewSessionSeedRoute, openOrdinaryNewSessionSeed } = await import('../../sessions/new/newSessionSeedNavigation');
+                if (recordRef && pluginSource && params.isCurrent() && !params.signal?.aborted) {
+                    const resumed = input.sideChat.resumePluginDraft?.(scope, recordRef, pluginSource);
+                    if (resumed) return { kind: 'opened', ...resumed };
+                }
                 let accepted = false;
                 const result = await openOrdinaryNewSessionSeed({ ...params, presentation: {
                     navigateToNewSession: entry => {
                         accepted = input.sideChat.openDraft(scope, {
-                            params: buildNewSessionSeedRoute(entry, scope).params, recordRef,
+                            params: buildNewSessionSeedRoute(entry, scope).params, recordRef, pluginSource,
                         });
                     },
                 } });

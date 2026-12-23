@@ -35,7 +35,7 @@ import {
 } from '@happier-dev/connection-supervisor';
 
 import { HappierActionError, HappierClientClosedError, HappierTransportError } from '../errors.js';
-import type { ActionExecute } from '../types.js';
+import type { ActionExecute, HappierConnectOptions } from '../types.js';
 import type { HappierSessionController, HappierSessionLiveOptions, HappierSessionSnapshot } from './types.js';
 
 type SessionSnapshot = Record<string, unknown> & { encryptionMode: 'plain' | 'e2ee' };
@@ -48,6 +48,7 @@ type LiveParams = Readonly<{
   openContent: (snapshot: SessionSnapshot, signal: AbortSignal) => Promise<Readonly<{ context: SessionStoredContentContext; dispose: () => void }>>;
   closeSignal: AbortSignal;
   registerCloseCleanup: (close: () => Promise<void>) => () => void;
+  socketOptions?: NonNullable<HappierConnectOptions['transport']>['socketOptions'];
   options?: HappierSessionLiveOptions;
 }>;
 
@@ -386,8 +387,8 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     }
     await refreshQuestionTurns(captured, forceRefreshTurns || archivedChanged || cancelledTurnChanged);
   };
-  const fetchPage = (afterSeq: number, captured: AbortSignal) => fetchSessionMessagesPage({
-    sessionId: params.sessionId, scope: 'all', afterSeq, signal: captured,
+  const fetchPage = (afterSeq: number, captured: AbortSignal, limit?: number) => fetchSessionMessagesPage({
+    sessionId: params.sessionId, scope: 'all', afterSeq, limit, signal: captured,
     requestJson: (path, requestSignal) => params.read(path, requestSignal ?? captured),
   });
   const openRows = async (rows: readonly (SessionMessageV1 & { openFailure?: TranscriptOpenedFollowOutputV1['items'][number]['openFailure'] })[], captured: AbortSignal) => {
@@ -549,7 +550,7 @@ export async function createSessionController(params: LiveParams): Promise<Happi
       // Sequence numbers may be sparse. Only an authoritative page proves
       // that rows exist before the caller's selected history boundary.
       const older = await fetchSessionMessagesPage({ sessionId: params.sessionId, scope: 'all',
-        beforeSeq: initialAfterSeq + 1, signal,
+        beforeSeq: initialAfterSeq + 1, limit: 1, signal,
         requestJson: (path, requestSignal) => params.read(path, requestSignal ?? signal) });
       assertCurrent();
       publish({ history: { loading: true, hasMoreOlder: older.messages.length > 0 } });
@@ -582,8 +583,10 @@ export async function createSessionController(params: LiveParams): Promise<Happi
         return changes;
       };
       if (selected === 'socket') {
+        const socketOptions = params.socketOptions;
         const viewer = createHappierSocket({ endpoint: params.endpoint, token: params.token,
           clientType: 'session-scoped', sessionId: params.sessionId, clientPurpose: 'sdk-live',
+          ...(socketOptions ? { resolveSocketTransport: async () => socketOptions(new URL(params.endpoint)) } : {}),
           authExtras: buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) });
         socket = viewer.socket;
         return {
@@ -599,13 +602,16 @@ export async function createSessionController(params: LiveParams): Promise<Happi
             // not fall between the change-feed read and viewer subscription.
             await viewer.transport.connect();
             const changes = await beforeConnect();
-            changesCursor = changes.cursor;
             // This follower was bound before connection with the old message
             // watermark. A cursor reset invalidates that binding; the existing
             // supervisor recreates it from the reset canonical lastSeq.
-            if (changes.reset) throw new HappierTransportError('The Session history cursor was reset.', { code: 'session_cursor_reset' });
+            if (changes.reset) {
+              changesCursor = changes.cursor;
+              throw new HappierTransportError('The Session history cursor was reset.', { code: 'session_cursor_reset' });
+            }
             await followed.repair(changes.targets);
             assertCurrent(captured);
+            changesCursor = changes.cursor;
           },
           disconnect: async (options) => { child.abort(); await viewer.transport.disconnect(options); },
           destroy: async () => { child.abort(); await viewer.transport.destroy(); },

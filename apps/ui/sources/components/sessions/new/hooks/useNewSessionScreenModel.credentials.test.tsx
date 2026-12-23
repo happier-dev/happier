@@ -11,6 +11,7 @@ import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/mod
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
 import { MachinePublishedResourceSummaryV1Schema } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
+import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
 import { NewSessionEmbeddedHostProvider } from '../navigation/newSessionHost';
 import type { NewSessionPathSelectionContentProps } from '../components/NewSessionPathSelectionContent';
 import { createDeferred, createMachineFixture, createPlainMachineRowFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -36,6 +37,7 @@ import { readCachedDaemonMergedProjectionCacheEntry } from '@/agents/backendCata
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { getSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
@@ -425,7 +427,7 @@ describe('New Session selected credential launch gate', () => {
         const profileId = 'credential-late-profile';
         const profileRecord = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true,
             promptStack: [], secretBindings: {}, definition: { kind: 'inline', profile: {
-                v: 2, id: profileId, name: 'Draft profile', compatibilityByTargetKey: { 'agent:happier.agent.claude/claude': true },
+                ...createEmptyCustomProfile(), id: profileId, name: 'Draft profile', compatibilityByTargetKey: { 'agent:happier.agent.claude/claude': true },
                 preferredAgentTargetKey: 'agent:happier.agent.claude/claude', createdAt: 1, updatedAt: 1,
             } },
         });
@@ -534,6 +536,12 @@ describe('New Session selected credential launch gate', () => {
         rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: Record<string, unknown> }) => {
             if (method.includes('contributionRegistryProjection.describe')) return { protocolVersion: 1, projection };
             if (method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) {
+                if (payload?.includeSavedConnections === true) {
+                    return { ...providerProjection, combinedProjection: {
+                        savedConnections: { status: 'success', groupCount: providerProjection.groups.length },
+                        managedSources: { status: 'success' },
+                    } };
+                }
                 if (scenario.selected === 'account-provider' && payload?.connectedServices) return accountProjection;
                 return providerProjection;
             }
@@ -968,7 +976,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         };
         const profileRecord = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true,
             promptStack: [], secretBindings: {}, definition: { kind: 'inline', profile: {
-                v: 2, id: profileId, name: 'Scoped catalog profile', compatibilityByTargetKey,
+                ...createEmptyCustomProfile(), id: profileId, name: 'Scoped catalog profile', compatibilityByTargetKey,
                 preferredAgentTargetKey: input.profile === 'configured-only' ? configuredKey : bundledKey,
                 createdAt: 1, updatedAt: 1,
             } },
@@ -1119,6 +1127,43 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             },
         };
     }
+
+    it('shows current Machine recovery after a refused Side Chat Send and keeps the prompt', async () => {
+        const fixture = await restoreCatalogAuthoringFixture({ name: 'side-chat-machine-recovery', target: bundledTarget });
+        const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
+        const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const { t } = await import('@/text');
+        const machineId = 'credential-devbox';
+        const spawn = vi.fn<NonNullable<React.ComponentProps<typeof NewSessionEmbeddedHostProvider>['host']['executeSpawnAction']>>()
+            .mockResolvedValue({ ok: true, result: { type: 'error', code: 'agent_signed_out', agentId: 'claude', retryable: false } });
+        const host = { kind: 'sideChat' as const, createdSessionPresentation: 'inPlace' as const,
+            params: { machineId, directory: '/repo' }, targetServerId: fixture.scope.serverId, executeSpawnAction: spawn,
+            setParams: () => {}, openDraft: () => {}, onHandedOff: () => {}, demanded: true };
+        function Composer() {
+            const model = useNewSessionScreenModel({ draftId: fixture.draftId });
+            return model.variant === 'simple' ? <NewSessionSimplePanel {...model.simpleProps} /> : null;
+        }
+        const screen = await renderScreen(<NewSessionEmbeddedHostProvider host={host}><Composer /></NewSessionEmbeddedHostProvider>);
+        onTestFinished(() => screen.unmount());
+        const prompt = 'Keep this Side Chat prompt';
+        const signedOutRecovery = t('machineAgents.signInOrSwitchMachine', { agent: 'Claude' });
+        const input = () => screen.tree.findHostByTestId('new-session-composer-input');
+        await vi.waitFor(() => expect(input()).not.toBeNull());
+        await act(async () => screen.tree.changeTextByTestId('new-session-composer-input', prompt));
+        const send = 'new-session-composer-send';
+        await vi.waitFor(() => expect(screen.tree.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false));
+        await screen.pressByTestIdAsync(send);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(signedOutRecovery));
+        expect(spawn).toHaveBeenCalledOnce();
+        expect(input()?.props.value).toBe(prompt);
+
+        await act(async () => { recordMachineRequestFailed({ ...fixture.scope, machineId }); });
+        // The card keeps one current Machine cause, in its existing outcome slot.
+        expect(screen.findByTestId('session-isolation-outcome')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('machineDetailPage.isolation.outcome.offline', { machine: 'tester.local' }));
+        expect(screen.getTextContent()).not.toContain(signedOutRecovery);
+        expect(input()?.props.value).toBe(prompt);
+    });
 
     it('keeps projected Agent options across unrelated launcher renders and updates favorite actions', async () => {
         const fixture = await restoreCatalogAuthoringFixture({ name: 'picker-reprojection', target: bundledTarget, includeCodex: true, mutableSettings: true, providersEnabled: true });
@@ -1791,6 +1836,22 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         } finally { await screen.unmount(); }
     });
 
+    async function chooseStartAsPreset(
+        current: () => Extract<ReturnType<typeof useNewSessionScreenModel>, { variant: 'simple' }>,
+        presetId: string,
+    ) {
+        await act(async () => { current().simpleProps.profilePopover?.onRequestOpen?.(); });
+        const popover = current().simpleProps.profilePopover;
+        const renderContent = popover?.renderContent;
+        if (typeof renderContent !== 'function') throw new Error('Expected Start as picker');
+        const content = renderContent({ maxHeight: 560, requestClose: () => popover?.onRequestClose?.() });
+        if (!React.isValidElement(content)) throw new Error('Expected Start as picker content');
+        const screen = await renderScreen(content);
+        try {
+            await screen.pressByTestIdAsync(`start-as-row:preset:${presetId}`);
+        } finally { await screen.unmount(); }
+    }
+
     it.each([
         { surface: 'seeded-profile', seedDraft: true, seedProfile: true, configuredAction: false, contextual: true, presentationEnabled: false },
         { surface: 'configured-action', seedDraft: true, seedProfile: false, configuredAction: true, contextual: true, presentationEnabled: false },
@@ -1812,20 +1873,10 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         };
         try {
             expect(current().simpleProps.useProfiles).toBe(scenario.contextual);
-            expect(current().simpleProps.selectedProfileId).toBe(scenario.seedProfile || (!scenario.seedDraft && scenario.presentationEnabled)
-                ? fixture.profileId : null);
+            // A remembered Preset can appear in the picker. A fresh composer starts with sparse Code.
+            expect(current().simpleProps.selectedProfileId).toBe(scenario.seedProfile ? fixture.profileId : null);
             if (scenario.contextual) {
-                const renderContent = current().simpleProps.profilePopover?.renderContent;
-                if (typeof renderContent !== 'function') throw new Error('Expected contextual Profile picker');
-                const content = renderContent({ maxHeight: 560, requestClose: () => {} });
-                if (!React.isValidElement<React.ComponentProps<typeof import('../components/NewSessionProfilePopoverBrowserContent').NewSessionProfilePopoverBrowserContent>>(content)) {
-                    throw new Error('Expected real Profile picker content');
-                }
-                const props = content.props.profilesListProps;
-                const profile = props.customProfiles?.find(profile => profile.id === fixture.profileId);
-                const onPressProfile = props.onPressProfile;
-                if (!profile || !onPressProfile) throw new Error('Expected available Profile');
-                await act(async () => { await onPressProfile(profile); });
+                await chooseStartAsPreset(current, fixture.profileId);
                 expect(current().simpleProps.selectedProfileId).toBe(fixture.profileId);
                 if (scenario.seedDraft) {
                     await vi.waitFor(() => expect(readNewSessionDraftFromRepository(fixture)?.selectedProfileId).toBe(fixture.profileId));
@@ -1836,34 +1887,26 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('keeps explicit Default Environment and Profile selections through remembered-choice refreshes', async () => {
+    it('keeps sparse Code and explicit Preset selections through remembered-choice refreshes', async () => {
         const fixture = await restoreCatalogAuthoringFixture({ name: 'explicit-profile-depth', target: bundledTarget,
             profile: 'bundled-only', seedDraft: false, rememberedProfile: 'available' });
         const hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }));
-        const getProfileContent = () => {
+        const current = () => {
             const model = hook.getCurrent();
             if (model.variant !== 'simple') throw new Error('Expected simple launcher');
-            const renderContent = model.simpleProps.profilePopover?.renderContent;
-            if (typeof renderContent !== 'function') throw new Error('Expected Profile picker renderer');
-            const content = renderContent({ maxHeight: 560, requestClose: () => {} });
-            if (!React.isValidElement<React.ComponentProps<typeof import('../components/NewSessionProfilePopoverBrowserContent').NewSessionProfilePopoverBrowserContent>>(content)) {
-                throw new Error('Expected real Profile picker content');
-            }
-            const props = content.props.profilesListProps;
-            if (!props.onPressDefaultEnvironment || !props.onPressProfile) throw new Error('Expected Profile selection callbacks');
-            return { model, props, onPressDefaultEnvironment: props.onPressDefaultEnvironment, onPressProfile: props.onPressProfile };
+            return model;
         };
         try {
-            expect(getProfileContent().model.simpleProps.selectedProfileId).toBe(fixture.profileId);
-            await act(async () => { getProfileContent().onPressDefaultEnvironment(); });
+            expect(current().simpleProps.selectedProfileId).toBeNull();
+            await chooseStartAsPreset(current, fixture.profileId);
+            expect(current().simpleProps.selectedProfileId).toBe(fixture.profileId);
+            await chooseStartAsPreset(current, DEFAULT_SESSION_PRESET_ID);
             await act(async () => { storage.getState().applyAuthoringMemory({ lastUsedProfile: 'deleted-profile' }); });
             await act(async () => { storage.getState().applyAuthoringMemory({ lastUsedProfile: fixture.profileId }); });
-            expect(getProfileContent().model.simpleProps.selectedProfileId).toBeNull();
-            const profile = getProfileContent().props.customProfiles?.find(profile => profile.id === fixture.profileId);
-            if (!profile) throw new Error('Expected available Profile');
-            await act(async () => { await getProfileContent().onPressProfile(profile); });
+            expect(current().simpleProps.selectedProfileId).toBeNull();
+            await chooseStartAsPreset(current, fixture.profileId);
             await act(async () => { storage.getState().applyAuthoringMemory({ lastUsedProfile: 'deleted-profile' }); });
-            expect(getProfileContent().model.simpleProps.selectedProfileId).toBe(fixture.profileId);
+            expect(current().simpleProps.selectedProfileId).toBe(fixture.profileId);
         } finally { await hook.unmount(); }
     });
 
@@ -2091,20 +2134,18 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         } finally { await fixture.restoreReady(); await hook.unmount(); }
     });
 
-    it('reconciles a genuinely incompatible Profile only against complete ready ACP authority', async () => {
+    it('keeps the authored Agent and Preset in a restored draft when their targets disagree', async () => {
         const fixture = await restoreCatalogAuthoringFixture({ name: 'ready-incompatible', target: configuredTarget, profile: 'bundled-only' });
         const hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }));
         try {
-            await vi.waitFor(() => {
-                const model = hook.getCurrent();
-                if (model.variant !== 'simple') throw new Error('Expected real simple launcher');
-                expect(model.simpleProps.selectedProfileId).toBe(fixture.profileId);
-                expect(model.simpleProps.agentPickerSelectedOptionId).toBe(bundledKey);
-                expect(model.simpleProps.canCreate).toBe(true);
-                const draft = readNewSessionDraftFromRepository(fixture);
-                expect(draft?.selectedProfileId).toBe(fixture.profileId);
-                expect(draft?.backendTarget && resolveBackendTargetKeyV2(draft.backendTarget)).toBe(bundledKey);
-            });
+            const model = hook.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected real simple launcher');
+            expect(model.simpleProps.selectedProfileId).toBe(fixture.profileId);
+            expect(model.simpleProps.agentPickerSelectedOptionId).toBe(configuredKey);
+            const draft = readNewSessionDraftFromRepository(fixture);
+            expect(draft?.selectedProfileId).toBe(fixture.profileId);
+            const target = draft?.agentTarget ?? draft?.backendTarget;
+            expect(target && resolveBackendTargetKeyV2(target)).toBe(configuredKey);
         } finally { await hook.unmount(); }
     });
 });

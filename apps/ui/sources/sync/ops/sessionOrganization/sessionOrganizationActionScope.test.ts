@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CreateOrUpdateSessionOrganizationFolderRequestSchema, CreateOrUpdateSessionOrganizationTagRequestSchema,
+import { CreateOrUpdateSessionOrganizationTagRequestSchema, SessionOrganizationFolderWriteRequestSchema,
     ReorderSessionOrganizationRequestSchema, SetSessionFolderAssignmentRequestSchema, MutateSessionTagAssignmentsRequestSchema} from '@happier-dev/protocol/sessions/organization/mutations';
 import {
     type SessionOrganizationFolder} from '@happier-dev/protocol/sessions/organization/folders';
@@ -198,6 +198,7 @@ describe('Session organization Action scope', () => {
         const accountId = 'account-sections';
         const serverId = await home.addHome({ name: 'Sections Home', serverUrl: 'https://sections.example', accountId });
         let folders: SessionOrganizationFolder[] = [];
+        const folderWrites: string[] = [];
         const assignments = new Map<string, string>();
         home.answer(serverId, 'GET /v2/session-organization', { select: (_input, request) => {
             const query = new URL(request.url).searchParams;
@@ -212,15 +213,21 @@ describe('Session organization Action scope', () => {
             } } };
         } });
         home.answer(serverId, 'POST /v2/session-organization/folders', { select: input => {
-            const request = CreateOrUpdateSessionOrganizationFolderRequestSchema.parse(input);
+            const { sortKeyRepairs, ...request } = SessionOrganizationFolderWriteRequestSchema.parse(input);
             if (!request.folderId) throw new Error('Section owner must allocate its identity before dispatch');
+            folderWrites.push(request.folderId);
             const folder: SessionOrganizationFolder = {
                 ...request, folderId: request.folderId, folderKey: request.folderKey ?? request.folderId,
                 parentFolderId: request.parentFolderId ?? null, parentFolderKey: request.parentFolderKey ?? null,
                 sortKey: request.sortKey ?? null, display: request.display ?? null,
                 archivedAt: null, createdAt: 1, updatedAt: 2,
             };
-            folders = [...folders.filter(current => current.folderId !== folder.folderId), folder];
+            const repairs = new Map(sortKeyRepairs?.map(repair => [repair.folderId, repair.sortKey] as const));
+            const siblings = folders.filter(current => current.folderId !== folder.folderId).map(current => {
+                const sortKey = repairs.get(current.folderId);
+                return sortKey ? { ...current, sortKey, updatedAt: folder.updatedAt } : current;
+            });
+            folders = [...siblings, folder];
             return { body: { folder } };
         } });
         home.answer(serverId, BATCH_ROUTE, batchAnswer({ folder: (sessionId, input) => {
@@ -250,8 +257,14 @@ describe('Session organization Action scope', () => {
             folders: expect.arrayContaining(retained.map(folder => expect.objectContaining({ folderId: folder.folderId,
                 displayState: { status: 'locked', reason: 'invalid_stored_display' } }))),
         } });
+        const writeCountBeforeReorder = folderWrites.length;
+        const requestCountBeforeReorder = home.requests.length;
         expect(await execute('session.folders.reorder', { folderId, beforeFolderId: null }, context))
             .toMatchObject({ ok: true, result: { folderId } });
+        expect(folderWrites.slice(writeCountBeforeReorder)).toEqual([folderId]);
+        expect(home.requests.slice(requestCountBeforeReorder)
+            .filter(request => request.path.startsWith('/v2/session-organization'))
+            .map(request => request.path)).toEqual(['/v2/session-organization/folders']);
         expect(folders.filter(folder => retained.some(row => row.folderId === folder.folderId))
             .map(({ sortKey: _sortKey, updatedAt: _updatedAt, ...folder }) => folder))
             .toEqual(retained.map(({ sortKey: _sortKey, updatedAt: _updatedAt, ...folder }) => folder));
@@ -291,6 +304,35 @@ describe('Session organization Action scope', () => {
             .toMatchObject({ parentFolderId: null, parentFolderKey: null });
         expect(publications).toHaveLength(2);
     });
+    it('fetches complete folder definitions for reorder when the current Home only has a scoped read', async () => {
+        const accountId = 'account-scoped-folders';
+        const serverId = await home.addHome({ name: 'Scoped Home', serverUrl: 'https://scoped-folders.example', accountId });
+        const { resolveSessionOrganizationMutationScope } = await import('./sessionOrganizationMutationOwner');
+        const { fetchAndApplySessionOrganizationSnapshot } = await import('./fetchSessionOrganizationSnapshot');
+        const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+        const resolved = await resolveSessionOrganizationMutationScope(serverId);
+        if (!resolved.ok) throw new Error('Expected test Home scope');
+        const partial = createSectionSnapshotResponseFixture({ folderId: 'moving', name: 'Moving' });
+        const moving = { ...partial.snapshot.folders[0]!, sortKey: 'a1' };
+        const before = { ...createSectionSnapshotResponseFixture({ folderId: 'before', name: 'Before' }).snapshot.folders[0]! };
+        home.answer(serverId, 'GET /v2/session-organization', { select: (_input, request) => {
+            const folderIds = new URL(request.url).searchParams.get('folderIds');
+            return { body: { snapshot: { ...partial.snapshot, folders: folderIds ? [moving] : [moving, before] } } };
+        } });
+        await fetchAndApplySessionOrganizationSnapshot({ ...resolved.scope, request: { includeFolders: true, folderIds: ['moving'] } });
+        home.answer(serverId, 'POST /v2/session-organization/folders', { select: input => {
+            const request = SessionOrganizationFolderWriteRequestSchema.parse(input);
+            return { body: { folder: { ...moving, sortKey: request.sortKey } } };
+        } });
+        const start = home.requests.length;
+        expect(await scopedHomeActionExecutor({ serverId, accountId })(
+            'session.folders.reorder', { folderId: 'moving', beforeFolderId: 'before' },
+            { serverId, surface: 'ui', authority: 'present_user' },
+        )).toMatchObject({ ok: true, result: { folderId: 'moving', sortKey: 'Zz' } });
+        expect(home.requests.slice(start).filter(request => request.path.startsWith('/v2/session-organization'))
+            .map(request => request.path.split('?')[0])).toEqual(['/v2/session-organization', '/v2/session-organization/folders']);
+    });
+
     it('admits section membership, tag-label assignment and attention through Actions before writing', async () => {
         const serverId = await home.addHome({ name: 'Info Home', serverUrl: 'https://info-home.example', accountId: 'account-a' });
         home.answer(serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {

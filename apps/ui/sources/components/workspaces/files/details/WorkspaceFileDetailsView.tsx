@@ -1,3 +1,5 @@
+import { DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS } from '@/components/ui/code/editor/codeEditorTypes';
+import { FILE_PREVIEW_MAX_BYTES } from '@/components/ui/media/imagePreviewCache';
 import * as React from 'react';
 import { ReviewFileComments, type FileReviewCommentsBinding } from './ReviewFileComments';
 import type { CapturedFileReviewContext } from '@/utils/url/sessionFileDeepLink';
@@ -48,6 +50,7 @@ import type { FileViewerFindMemory } from './useFileViewerFind';
 import { useFindSurfaceRuntime } from '@/keyboard/KeyboardShortcutProvider';
 import { FileEditorPanel, FileMarkdownEditorPanel, type FileEditorPanelProps } from '@/components/workspaces/files/file/editor/FileEditorPanel';
 import { FileEditorAskControls } from '@/components/workspaces/files/file/editor/FileEditorAskControls';
+import { PopoverBoundaryProvider } from '@/components/ui/popover';
 import { useFileEditorInlineComment } from '@/components/workspaces/files/file/editor/FileEditorInlineComment';
 import { FileReadAskControls } from '@/components/workspaces/files/file/FileReadAskControls';
 import { useNativeLineRangeSelection } from '@/components/ui/code/selection/nativeLineRangeSelection';
@@ -776,11 +779,9 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const wrapLinesInDiffs = useSetting('wrapLinesInDiffs');
     const filesEditorAutoSave = useSetting('filesEditorAutoSave');
     const filesEditorFormatOnSave = useSetting('filesEditorFormatOnSave');
-    const filesEditorChangeDebounceMs = useSetting('filesEditorChangeDebounceMs');
-    const filesEditorBridgeMaxChunkBytes = useSetting('filesEditorBridgeMaxChunkBytes');
     const filesEditorWebMonacoEnabled = useSetting('filesEditorWebMonacoEnabled');
     const filesEditorNativeCodeMirrorEnabled = useSetting('filesEditorNativeCodeMirrorEnabled');
-    const filesImagePreviewMaxBytes = useSetting('filesImagePreviewMaxBytes');
+    const filesImagePreviewMaxBytes = FILE_PREVIEW_MAX_BYTES;
 
     const scrollFades = useScrollEdgeFades({
         enabledEdges: { top: true, bottom: true },
@@ -1093,7 +1094,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         filesEditorNativeCodeMirrorEnabled: filesEditorNativeCodeMirrorEnabled === true,
         filesEditorAutoSave: filesEditorAutoSave === true,
         filesEditorFormatOnSave,
-        filesEditorChangeDebounceMs: typeof filesEditorChangeDebounceMs === 'number' ? filesEditorChangeDebounceMs : 0,
+        filesEditorChangeDebounceMs: DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS,
         mountedRef, refreshAll, readFileForSave, publishSavedFile, persistedDraft: persistedDraft ?? null, persistDraft,
         initialEditing: !evidenceOnly && fileView.mode === 'edit', onStopEditing: stopEditing,
         panePersistenceFailed: pane.persistenceFailed, agentName: editorAttribution.agentName,
@@ -1740,7 +1741,10 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     // Offline or behind: the content we hold stays at full strength under one line (FV1o, OR-1); editing
     // is never blocked. One cause, one line: a page above that already says it is not repeated here.
     const stale = Boolean(fileContent || diffContent !== null) && (checkoutReachability.unreachable || staleSince !== null);
-    const freshnessShown = stale && !checkoutReachability.announced;
+    const editingNoticeShown = isEditorSelected && !editorState.comparison;
+    const editorAnnouncesOutage = editingNoticeShown && !editorHeader.conflict && editorHeader.refusal?.kind !== 'awaitingApproval';
+    const freshnessShown = stale && !checkoutReachability.announced && !(checkoutReachability.unreachable && editorAnnouncesOutage);
+    const retryFreshness = React.useCallback(() => { void retryMachineReachability(); onRefresh(); }, [onRefresh]);
     const errorShown = Boolean(error) && !stale && !previewTooLarge && !fatalError;
     // The lines under the header, kept as one element while none of their facts change so the memoized header
     // does not redraw for a render that did not touch them.
@@ -1749,9 +1753,11 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
             {freshnessShown ? (
                 <SurfaceFreshnessLine
                     testID="file-details-freshness"
-                    asOf={staleSince ?? checkoutReachability.lastSeenAt}
-                    reason={checkoutReachability.unreachable ? unavailableReason : (error ?? unavailableReason)}
-                    action={{ label: t('common.retry'), onPress: () => { void retryMachineReachability(); onRefresh(); } }}
+                    asOf={staleSince ?? checkoutReachability.runtime.lastSeenAt}
+                    reason={checkoutReachability.unreachable ? '' : (error ?? unavailableReason)}
+                    machineUnreachable={checkoutReachability.unreachable
+                        ? { name: checkoutReachability.machineName, retry: retryFreshness } : undefined}
+                    action={checkoutReachability.unreachable ? undefined : { label: t('common.retry'), onPress: retryFreshness }}
                 />
             ) : null}
             {errorShown && error ? (
@@ -1763,12 +1769,12 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                 />
             ) : null}
             {codeIntelligence.notice}
-            <FileEditorNoticeLine editor={editorHeader} editing={isEditorSelected && !editorState.comparison}
+            <FileEditorNoticeLine editor={editorHeader} editing={editingNoticeShown}
                 reachability={checkoutReachability} agentName={editorAttribution.agentName}
                 onOpenApproval={openEditorApproval} />
         </>
-    ), [freshnessShown, errorShown, staleSince, checkoutReachability, unavailableReason, error, onRefresh,
-        codeIntelligence.notice, editorHeader, isEditorSelected, editorState.comparison, editorAttribution.agentName, openEditorApproval]);
+    ), [freshnessShown, errorShown, staleSince, checkoutReachability, unavailableReason, error, retryFreshness,
+        codeIntelligence.notice, editorHeader, editingNoticeShown, editorAttribution.agentName, openEditorApproval]);
     const textKind = fileViewer.kind === 'markdown' || fileViewer.kind === 'code' || fileViewer.kind === 'html';
     const bodyLoading = !showingCapturedChanges && !isEditingFile && !tooLarge && (
         (displayMode === 'diff' && !diffContent && (isDiffLoading || isLoading))
@@ -2002,8 +2008,6 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                             accessory={editorAccessoryWithLanguage}
                             inlineComment={editorComment.comment}
                             wrapLines={effectiveWrapLines} showLineNumbers={showLineNumbers}
-                            changeDebounceMs={typeof filesEditorChangeDebounceMs === 'number' ? filesEditorChangeDebounceMs : undefined}
-                            bridgeMaxChunkBytes={typeof filesEditorBridgeMaxChunkBytes === 'number' ? filesEditorBridgeMaxChunkBytes : undefined}
                             onReady={onCodeEditorReady} onEditorHandleChange={onRawMarkdownHandleChange} initialLine={initialLine}
                         />
                     ) : (
@@ -2026,8 +2030,6 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                         history={editorState.history}
                         wrapLines={effectiveWrapLines}
                         showLineNumbers={showLineNumbers}
-                        changeDebounceMs={typeof filesEditorChangeDebounceMs === 'number' ? filesEditorChangeDebounceMs : undefined}
-                        bridgeMaxChunkBytes={typeof filesEditorBridgeMaxChunkBytes === 'number' ? filesEditorBridgeMaxChunkBytes : undefined}
                         changeMarkers={changeMarkers}
                         accessory={editorAccessoryWithLanguage}
                         peek={editorPeek}
@@ -2036,9 +2038,11 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                     )}
                     <FileEditorAgentPresence handle={readyEditorHandle} presence={agentPresence} />
                     {scope ? (
-                        <FileEditorAskControls handle={readyEditorHandle} scopeId={props.scopeId} scope={scope} filePath={filePath}
-                            savedText={fileContent?.isBinary ? undefined : fileContent?.content} sessionId={sessionId || null} active={isActive}
-                            onCommentSelection={editorComment.onCommentSelection} />
+                        <PopoverBoundaryProvider axis="horizontal" boundaryRef={findFocusRoot}>
+                            <FileEditorAskControls handle={readyEditorHandle} scopeId={props.scopeId} scope={scope} filePath={filePath}
+                                savedText={fileContent?.isBinary ? undefined : fileContent?.content} sessionId={sessionId || null} active={isActive}
+                                onCommentSelection={editorComment.onCommentSelection} />
+                        </PopoverBoundaryProvider>
                     ) : null}
                     {/* Blame in Edit: the gutter markers open the same run card (a portal popover at the run's line). */}
                     {blameRegion.card}

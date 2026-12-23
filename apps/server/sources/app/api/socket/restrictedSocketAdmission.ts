@@ -23,6 +23,7 @@ type RestrictedSessionSocketAdmission = Readonly<{
     sessionId: string;
     scope: RestrictedMachineSessionPlacement;
     binding: VerifiedExternalActionExecutionRequest["binding"];
+    requesterSignInId?: string;
 }>;
 
 export type RestrictedSocketAdmission =
@@ -65,14 +66,15 @@ export async function resolveRestrictedSessionSocketAdmission(input: Readonly<{
     }, action, { method, url: path, params: { sessionId } }, "runtime-socket");
     if (typeof scope !== "object" || scope.kind !== "runtime-socket" || machineId !== scope.machineId) return null;
 
-    const admission: RestrictedSessionSocketAdmission = { kind: "restricted-session", sessionId, scope, binding: action.binding };
+    const admission: RestrictedSessionSocketAdmission = { kind: "restricted-session", sessionId, scope, binding: action.binding,
+        ...(action.requesterSignInId ? { requesterSignInId: action.requesterSignInId } : {}) };
     return await isRestrictedSessionSocketAdmissionCurrent(admission) ? admission : null;
 }
 
 export async function isRestrictedSessionSocketAdmissionCurrent(admission: RestrictedSessionSocketAdmission): Promise<boolean> {
     return await inReadSnapshot(async tx => {
         const session = await readRunningRestrictedMachineSessionInTx(tx, admission.scope, admission.sessionId);
-        return Boolean(session && await verifyCurrentExternalActionPrincipalInTx(tx, admission.binding));
+        return Boolean(session && await verifyCurrentExternalActionPrincipalInTx(tx, admission.binding, admission.requesterSignInId));
     });
 }
 

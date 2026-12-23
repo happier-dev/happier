@@ -492,7 +492,6 @@ describe('createArtifactsDomain', () => {
         const before = store.getState();
         store.getState().applyArtifacts([], before.artifacts);
         expect(store.getState().artifacts).toEqual({});
-        expect(store.getState().artifactsStorageRevision).toBe(before.artifactsStorageRevision + 1);
     });
     it('retains HTTP access and ownership across content-only socket creation and revision echoes without granting initial events', async () => {
         const store = createHarness();

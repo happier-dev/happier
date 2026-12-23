@@ -1,4 +1,6 @@
 import type { CertificateAuthenticationFailure } from '@/auth/flows/executeHomeAuthentication';
+import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { router } from 'expo-router';
@@ -25,10 +27,16 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { isSameServerUrl, normalizeServerUrl, setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { readConfiguredServerUrlEnv } from '@/sync/domains/server/readConfiguredServerUrlEnv';
 import { defaultHomeNameForAddress, getServerProfileById, listServerProfiles, removeServerProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { connectHomeAtAddress } from '@/sync/ops/home/connectHomeAtAddress';
+import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
+import { canPickHomeCertificateForRepair } from '@/components/homes/add/homeCertificateRepairAction';
+import { log } from '@/log';
+import { cancelHomeClientCertificateAttempt } from '@/sync/runtime/homeClientCertificates/runtime';
+import { readHomeCertificateAttempt, type HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
+import type { HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
 import { classifyPairingLink } from '@/auth/pairing/classifyPairingLink';
 import { confirmCanonicalHomeUrl, confirmInsecureHomeHttp, homeConnectFailureMessage, resolveHomeConnectLink } from '@/components/homes/add/homeConnectPresentation';
 import { openAddHome } from '@/components/homes/add/openAddHome';
@@ -59,9 +67,6 @@ import { ConfirmSwitchRelayStep, type RelaySwitchDecision } from '../steps/Confi
 import { resolveReverseQrTargetProfileId, useLoginLeadsWithLink } from '@/components/onboarding/restore/loginWays';
 import { canUseCurrentDeviceQrScanner } from '@/utils/platform/qrScannerSupport';
 import { useEndpointReadinessMap } from '../hooks/useEndpointReadinessMap';
-import {
-    setOnboardingWizardAwaitingAuthResumeIntent,
-} from '../state/wizardResume';
 import { getWizardStepDefinition, wizardStepRegistry } from '../state/wizardStepRegistry';
 import {
     resolveWizardAdvance,
@@ -70,11 +75,11 @@ import {
 import { renderOnboardingWizardStepBody } from './OnboardingWizardSurface.renderWizardStepBody';
 import { onboardingWizardSurfaceStylesheet } from './OnboardingWizardSurface.styles';
 import { WideStepColumn } from '../unauthShell/stepBack';
+import { isWebMixedContentBlocked } from '@/sync/runtime/connectivity/createEndpointReadinessProbe';
 import { SelectionTiles, type SelectionTile } from '@/components/ui/forms/SelectionTiles';
 import {
     buildDefaultRelaySelection,
     ensureCanonicalCloudRelayProfile,
-    isWebMixedContentBlockedEndpoint,
     resolveCanonicalCloudRelayProfile,
     resolveRelaySwitchUrl,
     resolveTrueLocalRelayRuntimeBindUrl,
@@ -83,6 +88,7 @@ import { useWizardChromeOverrides } from '../hooks/useWizardChromeOverrides';
 import type { WizardChoice } from './relaySelection/relaySelectionTypes';
 import { resolveAddHomePaths } from '@/components/homes/add/addHomeFlowModel';
 import { Icon } from '@/components/ui/icons/Icon';
+import { isAbortError } from '@/sync/http/abortError';
 
 export type OnboardingWizardSurfaceProps = Readonly<{
     testID?: string;
@@ -103,6 +109,7 @@ export type OnboardingWizardSurfaceProps = Readonly<{
     initialStepId?: WizardStepId;
     initialServerUrl?: string;
     onInitialServerUrlConnected?: () => void;
+    presentHomeCertificateRepair?: (repair: HomeClientCertificateRepair & Readonly<{ signal?: AbortSignal }>) => Promise<HomeCertificateAttempt | null>;
     onAbandonAuthentication?: () => void;
 
     /** Provider sign-in on the selected sign-in service. Never touches the focused Home. */
@@ -114,6 +121,7 @@ export type OnboardingWizardSurfaceProps = Readonly<{
 
 export type WelcomeAuthenticationActionContext = Readonly<{
     signal: AbortSignal;
+    automatic?: true;
     emailProvision?: WelcomeAuthenticationMethod;
     /** Opens the shared email/password controller as the next step of this workflow. */
     presentEmailPassword: (request: EmailPasswordAuthStepRequest) => void;
@@ -210,6 +218,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
     const [certificateProblem, setCertificateProblem] = React.useState<Readonly<{
         request: WelcomeAuthenticationMethod;
         outcome: CertificateAuthenticationFailure;
+        homeGeneration: number;
     }> | null>(null);
     const [oauthBrowserWait, setOAuthBrowserWait] = React.useState<OAuthBrowserWait | null>(null);
     const [accountDirectoryContinuationIntent, setAccountDirectoryContinuationIntent] = React.useState<AccountContinuationIntent | null>(null);
@@ -246,15 +255,21 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         });
     });
     const currentState = React.useRef(state);
+    const homeAddressAttempt = React.useRef<AbortController | null>(null);
+    React.useEffect(() => () => homeAddressAttempt.current?.abort(), []);
     const onAbandonAuthentication = props.onAbandonAuthentication;
     const dispatch = React.useCallback((action: WizardAction, kind?: 'back' | 'notice') => {
         const previous = currentState.current;
         const next = wizardReducer(previous, action);
         if (next === previous) return;
+        const moveKind = kind ?? (action.type === 'wizard/back' ? 'back' : 'step');
         const commit = () => {
+            homeAddressAttempt.current?.abort();
             currentState.current = next;
             setState(next);
-            if (previous.currentStepId !== 'welcome' && next.currentStepId === 'welcome') onAbandonAuthentication?.();
+            // Only Back gives up the sign-in. Choosing a service or signing in again also returns to Welcome,
+            // and the root gate still owes that attempt its destination.
+            if (moveKind === 'back' && previous.currentStepId !== 'welcome' && next.currentStepId === 'welcome') onAbandonAuthentication?.();
         };
         if (next.currentStepId === previous.currentStepId) {
             commit();
@@ -262,7 +277,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         }
         runStepMove({
             layer: 'workflow',
-            kind: kind ?? (action.type === 'wizard/back' ? 'back' : 'step'),
+            kind: moveKind,
             fromWelcome: previous.currentStepId === 'welcome',
             toWelcome: next.currentStepId === 'welcome',
             commit,
@@ -296,6 +311,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         serverUrl: string,
         onFailure?: (message: string) => void,
     ): Promise<ServerProfile | null> => {
+        homeAddressAttempt.current?.abort();
         const showFailure = onFailure ?? ((message: string) => Modal.alert(t('common.error'), message));
         const saved = listServerProfiles().find((profile) => (
             isSameServerUrl(profile.serverUrl, serverUrl)
@@ -308,13 +324,36 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             return saved;
         }
 
+        const attempt = new AbortController();
+        homeAddressAttempt.current = attempt;
+        const { signal } = attempt;
         try {
-            const result = await connectHomeAtAddress({
+            const connect = (certificateAttempt?: HomeCertificateAttempt) => connectHomeAtAddress({
                 serverUrl,
                 source: 'url',
                 confirmInsecureHttp: confirmInsecureHomeHttp,
                 confirmCanonicalUrl: confirmCanonicalHomeUrl,
+                certificateAttempt, signal,
             });
+            let result = await connect();
+            signal.throwIfAborted();
+            const origin = resolveHomeClientCertificateOrigin(serverUrl);
+            if (origin && result.kind === 'unreachable' && result.certificateFailure
+                && (props.presentHomeCertificateRepair || canPickHomeCertificateForRepair(result.certificateFailure))) {
+                const presentRepair = props.presentHomeCertificateRepair
+                    ?? (await import('@/components/homes/add/HomeAddressDecisionQuestion')).presentHomeCertificateChoice;
+                const candidate = await presentRepair({ address: serverUrl, failure: result.certificateFailure, signal });
+                if (!candidate) return null;
+                try {
+                    if (signal.aborted || !readHomeCertificateAttempt(candidate, origin)) return null;
+                    result = await connect(candidate);
+                    signal.throwIfAborted();
+                } finally {
+                    await cancelHomeClientCertificateAttempt(serverUrl, candidate).catch(() => {
+                        log.log('[homeClientCertificate] Could not release an onboarding certificate trial');
+                    });
+                }
+            }
             if (result.kind === 'connected') {
                 const switched = await setActiveServerAndSwitch({ serverId: result.profile.id, scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()) });
                 if (switched === 'blocked') return null;
@@ -325,28 +364,30 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             if (failureMessage) showFailure(failureMessage);
             return null;
         } catch (error) {
-            if (error instanceof Error && error.name === 'AbortError') return null;
+            if (isAbortError(error)) return null;
             showFailure(t('errors.operationFailed'));
             return null;
+        } finally {
+            if (homeAddressAttempt.current === attempt) homeAddressAttempt.current = null;
         }
-    }, [props.onInitialServerUrlConnected]);
+    }, [props.onInitialServerUrlConnected, props.presentHomeCertificateRepair]);
 
     const applyWizardAdvanceResolution = React.useCallback(async (
         resolution: WizardAdvanceResolution,
         onAddressFailure?: (message: string) => void,
-    ): Promise<boolean> => {
+    ): Promise<void> => {
         let connectedProfile: ServerProfile | null = null;
         for (const effect of resolution.effects) {
             switch (effect.type) {
                 case 'activateServerUrl':
                     connectedProfile = await connectAndFocusHomeAddress(effect.serverUrl, onAddressFailure);
-                    if (!connectedProfile) return false;
+                    if (!connectedProfile) return;
                     break;
                 case 'activateServerProfile':
                     if (await setActiveServerAndSwitch({
                         serverId: effect.serverId,
                         scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
-                    }) === 'blocked') return false;
+                    }) === 'blocked') return;
                     break;
                 case 'setRelaySelection':
                     dispatch({
@@ -360,9 +401,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                             : effect.relaySelection,
                     });
                     break;
-                case 'persistOnboardingIntent':
-                    setOnboardingWizardAwaitingAuthResumeIntent(connectedProfile?.serverUrl ?? effect.relayUrl);
-                    break;
                 case 'clearRelayAccessDraft':
                     relayAccessRunnerRef.current = undefined;
                     relayAccessRemoteHostRef.current = undefined;
@@ -375,20 +413,10 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         if (resolution.nextStepId) {
             dispatch({ type: 'wizard/goToStep', stepId: resolution.nextStepId });
         }
-        return true;
     }, [connectAndFocusHomeAddress, dispatch, state.context.mode]);
 
     const stepId = state.currentStepId;
     const welcomeAuthenticationRef = React.useRef<{ controller: AbortController; stepId: WizardStepId } | null>(null);
-    React.useEffect(() => {
-        if (stepId !== 'auth_oauth_browser_wait') setOAuthBrowserWait(null);
-        if (stepId !== 'auth_certificate') setCertificateProblem(null);
-        const current = welcomeAuthenticationRef.current;
-        if (current && current.stepId !== stepId) {
-            current.controller.abort();
-            welcomeAuthenticationRef.current = null;
-        }
-    }, [stepId]);
     React.useEffect(() => () => {
         welcomeAuthenticationRef.current?.controller.abort();
         welcomeAuthenticationRef.current = null;
@@ -397,18 +425,28 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         request: WelcomeAuthenticationMethod,
         action: ((request: WelcomeAuthenticationMethod, context: WelcomeAuthenticationActionContext) => Promise<void> | void) | undefined,
         emailProvision?: WelcomeAuthenticationMethod,
+        automatic?: true,
     ) => {
         if (!action || welcomeAuthenticationRef.current) return;
         const controller = new AbortController();
         const active = { controller, stepId };
+        const homeGeneration = getActiveServerSnapshot().generation;
         welcomeAuthenticationRef.current = active;
         try {
+            if (!automatic && request.authority.purpose === 'home') {
+                const target = resolveHomeAuthenticationTarget(request.authority.target);
+                if (target) {
+                    await TokenStorage.clearHomeDeliberateSignOut({ serverUrl: target.canonicalServerUrl, serverId: target.serverId });
+                }
+                if (controller.signal.aborted) return;
+            }
             await action(request, {
                 signal: controller.signal,
+                ...(automatic ? { automatic } : {}),
                 ...(emailProvision ? { emailProvision } : {}),
                 presentCertificateOutcome: (outcome) => {
                     if (welcomeAuthenticationRef.current !== active || controller.signal.aborted) return;
-                    setCertificateProblem({ request, outcome });
+                    setCertificateProblem({ request, outcome, homeGeneration });
                     if (active.stepId !== 'auth_certificate') {
                         active.stepId = 'auth_certificate';
                         dispatch({ type: 'wizard/goToStep', stepId: 'auth_certificate' });
@@ -435,6 +473,63 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             }
         }
     }, [stepId]);
+    const automaticHomeAttempts = React.useRef(new Set<string>());
+    const automaticEntry = props.authEntryOptions.automaticAuthenticationAction;
+    const automaticTarget = props.authEntryOptions.requestedHomeTarget;
+    const authoritativeEntry = props.authEntryOptions.serverAvailability === 'ready' && !props.authEntryOptions.authEntryUnavailable;
+    const automaticSelectedHome = props.authEntryOptions.observedHomeServerIdentityId;
+    const automaticEntryAvailable = props.isHomeAuthenticated === false && authoritativeEntry
+        && !props.accountServiceEntry?.selectedInWelcome && !props.onAbandonAuthentication;
+    React.useEffect(() => {
+        if (stepId !== 'auth_oauth_browser_wait') setOAuthBrowserWait(null);
+        if (stepId !== 'auth_certificate') setCertificateProblem(null);
+        const current = welcomeAuthenticationRef.current;
+        if (current && current.stepId !== stepId) {
+            current.controller.abort();
+            welcomeAuthenticationRef.current = null;
+        }
+        if (!automaticEntryAvailable || !props.onContinueWithHomeAuthentication || !automaticEntry
+            || automaticTarget?.kind !== 'saved_profile' || (stepId !== 'welcome' && stepId !== 'auth')
+            || (automaticEntry.execution.kind !== 'oauth' && automaticEntry.execution.kind !== 'mtls')) return;
+        const home = resolveHomeAuthenticationTarget(automaticTarget);
+        if (!home || home.serverIdentityId !== automaticSelectedHome
+            || !areServerProfileIdentifiersEquivalent(activeServerSnapshot.serverId, home.serverId)
+            || automaticHomeAttempts.current.has(home.serverIdentityId)) return;
+        const controller = new AbortController();
+        const generation = activeServerSnapshot.generation;
+        const canStart = () => !controller.signal.aborted && getActiveServerSnapshot().generation === generation
+            && !welcomeAuthenticationRef.current && !automaticHomeAttempts.current.has(home.serverIdentityId);
+        const showStorageUnavailable = () => {
+            automaticHomeAttempts.current.add(home.serverIdentityId);
+            Modal.alert(t('appBoot.storageUnavailableTitle'), t('settingsAccount.accountServiceCustodyBody'));
+        };
+        void (async () => {
+            const scope = { serverUrl: home.canonicalServerUrl, serverId: home.serverId };
+            const storageReadFailure = 'surface' as const;
+            const [intent, credentials, pending] = await Promise.all([
+                TokenStorage.readHomeAutomaticSignInIntent(scope),
+                TokenStorage.getCredentialsForServerUrl(scope.serverUrl, { ...scope, storageReadFailure, requireConfirmedAbsence: true }),
+                TokenStorage.readPendingExternalAuthStateForServerUrl(home.endpointUrl, { serverId: home.serverIdentityId, storageReadFailure }),
+            ]).catch(() => {
+                if (canStart()) showStorageUnavailable();
+                return ['unavailable', null, null] as const;
+            });
+            if (!canStart() || credentials || (pending?.value && !pending.serverMismatch)) return;
+            if (intent === 'unavailable') {
+                showStorageUnavailable();
+                return;
+            }
+            if (intent === 'signed_out') return;
+            automaticHomeAttempts.current.add(home.serverIdentityId);
+            await runWelcomeAuthenticationAction({
+                ...automaticEntry, authority: { purpose: 'home', target: automaticTarget }, intendedHome: automaticTarget,
+            }, props.onContinueWithHomeAuthentication, undefined, true);
+        })().catch(() => {
+            if (!controller.signal.aborted) automaticHomeAttempts.current.add(home.serverIdentityId);
+        });
+        return () => controller.abort();
+    }, [activeServerSnapshot.generation, activeServerSnapshot.serverId, automaticEntry, automaticEntryAvailable, automaticSelectedHome, automaticTarget,
+        props.onContinueWithHomeAuthentication, runWelcomeAuthenticationAction, stepId]);
     const [restoreNavigationLocked, setRestoreNavigationLocked] = React.useState(false);
     React.useEffect(() => {
         if (stepId !== 'auth_restore') setRestoreNavigationLocked(false);
@@ -702,7 +797,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                 ? isSameServerUrl(activeSnapshot.serverUrl, cloudRelay.serverUrl)
                 : undefined;
 
-        return await applyWizardAdvanceResolution(resolveWizardAdvance(
+        await applyWizardAdvanceResolution(resolveWizardAdvance(
             stateForAdvance,
             wizardStepRegistry,
             {
@@ -1013,7 +1108,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                 && (
                     relayReadinessByEndpoint.get(selectedRelayEndpointForReadiness)?.status === 'unavailable'
                     || relayReadinessByEndpoint.get(selectedRelayEndpointForReadiness)?.status === 'blocked'
-                    || isWebMixedContentBlockedEndpoint(selectedRelayEndpointForReadiness)
+                    || isWebMixedContentBlocked(selectedRelayEndpointForReadiness)
                 )
             )
         ))
@@ -1040,7 +1135,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         const selection = state.context.relaySelection;
         const relayUrl = selection.serverUrl ? String(selection.serverUrl).trim() : '';
         if (selection.choiceId === 'customUrl' && relayUrl.length > 0) {
-            setOnboardingWizardAwaitingAuthResumeIntent(relayUrl);
             dispatch({ type: 'wizard/goToStep', stepId: state.context.authIntent === 'restore' ? 'auth_restore' : 'auth' });
             return;
         }
@@ -1157,29 +1251,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         dispatch({ type: 'wizard/goToStep', stepId: 'auth_service_select' });
     }, []);
 
-    const handleRelaySelectAdvance = React.useCallback(async () => {
-        const isManualRelayEntry =
-            state.context.relaySelection.choiceId === 'customUrl'
-            && !state.context.relaySelection.relayProfileId
-            && !String(state.context.relaySelection.serverUrl ?? '').trim();
-        const relayUrl = isManualRelayEntry
-            ? null
-            : (selectedRelayFooterUrl || snapshotRelayUrl || null);
-        const choiceId = state.context.relaySelection.choiceId;
-        const settingUpHome = choiceId === 'remoteComputer' || (choiceId === 'thisComputer' && props.isDesktopShell);
-        if (await handleAdvance() && !settingUpHome) {
-            setOnboardingWizardAwaitingAuthResumeIntent(relayUrl);
-        }
-    }, [
-        handleAdvance,
-        props.isDesktopShell,
-        selectedRelayFooterUrl,
-        snapshotRelayUrl,
-        state.context.relaySelection.choiceId,
-        state.context.relaySelection.relayProfileId,
-        state.context.relaySelection.serverUrl,
-    ]);
-
     const handleRelayAccessAdvance = React.useCallback(async () => {
         if (preparedPersonalHome) {
             if (await connectAndFocusHomeAddress(preparedPersonalHome.serverUrl)) {
@@ -1246,7 +1317,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                 : stepId === 'relay_enter_url'
                     ? handleSaveCustomRelayUrl
                     : stepId === 'relay_select'
-                        ? handleRelaySelectAdvance
+                        ? handleAdvance
                     : stepId === 'desktop_handoff'
                         ? () => {
                             dispatch({ type: 'wizard/setRelaySelection', relaySelection: { choiceId: 'thisComputer', serverUrl: null, relayProfileId: null, locked: false } });
@@ -1307,11 +1378,9 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                                             locked: false,
                                         },
                                     });
-                                    setOnboardingWizardAwaitingAuthResumeIntent(profile.serverUrl);
                                 } else {
                                     const fallbackSelection = buildDefaultRelaySelection();
                                     dispatch({ type: 'wizard/setRelaySelection', relaySelection: fallbackSelection });
-                                    setOnboardingWizardAwaitingAuthResumeIntent(fallbackSelection.serverUrl);
                                 }
 
                                 dispatch({ type: 'wizard/setRelaySwitchConfirmationPending', pending: false });
@@ -1422,6 +1491,15 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         certificateOutcome: certificateProblem?.outcome,
         onRetryCertificate: () => {
             if (certificateProblem) void handleContinueWithHomeAuthentication(certificateProblem.request);
+        },
+        onRestoreCertificateAccount: () => {
+            if (certificateProblem?.outcome.reason !== 'restore_required'
+                || certificateProblem.request.authority.purpose !== 'home') return;
+            const current = getActiveServerSnapshot();
+            const home = resolveHomeAuthenticationTarget(certificateProblem.request.authority.target);
+            if (current.generation !== certificateProblem.homeGeneration || !home
+                || !areServerProfileIdentifiersEquivalent(current.serverId, home.serverId)) return;
+            dispatch({ type: 'wizard/goToStep', stepId: 'auth_restore' });
         },
         onEmailPasswordClose: () => {
             setEmailPasswordRequest(null);

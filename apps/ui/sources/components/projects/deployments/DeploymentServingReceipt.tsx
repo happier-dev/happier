@@ -45,7 +45,7 @@ export type DeploymentCardAction = Readonly<{ label: string; onPress: () => void
  * 7f3e2b1"), its cause or commit, its steps from the pushed attempt, and the live log band of its receipt.
  */
 export type DeploymentCardRun = Readonly<{
-  kind: 'running' | 'failed' | 'cancelled';
+  kind: 'running' | 'failed' | 'cancelled' | 'unconfirmed';
   title: string;
   lead: string | null;
   startedAtMs: number | null;
@@ -92,9 +92,9 @@ export const DeploymentServingReceipt = React.memo(
       /**
        * Serving on a Machine with no address yet (f-e15): the card says where it answers and offers Add address. One
        * presentation for the deploy result and the Environment Overview (UI-FIDELITY-R3 R3-9). Ignored when `address`
-       * is set.
+       * is set. Only a passed health check says it answers; without one it runs, as its receipt says (R6-LIVE N3).
        */
-      noAddress?: Readonly<{ machine: string; onAddAddress: () => void; testIDPrefix: string }> | null;
+      noAddress?: Readonly<{ machine: string; healthy: boolean; onAddAddress: () => void; testIDPrefix: string }> | null;
       /** Secondary pending custom address row (f-e16 DNS pending: second URL box + CNAME hint + Check again). */
       pendingAddress?: Readonly<{
         text: string;
@@ -125,7 +125,7 @@ export const DeploymentServingReceipt = React.memo(
     const run = props.run ?? null;
     const noAddress = props.noAddress ?? null;
     const address: typeof props.address = props.address ?? (noAddress ? {
-      text: t('newApp.deploy.liveNoAddress', { machine: noAddress.machine }),
+      text: t(noAddress.healthy ? 'newApp.deploy.liveNoAddress' : 'newApp.deploy.liveNoAddressRunning', { machine: noAddress.machine }),
       muted: true,
       attention: null,
       actions: (
@@ -156,6 +156,9 @@ export const DeploymentServingReceipt = React.memo(
     const built = !run && !props.still && receipt ? receiptLine(receipt, builtOn) : null;
     const hasLog = (receipt?.facts.logs.length ?? 0) > 0;
     const disclosure = built?.railpack ? undefined : props.logDisclosure;
+    // A phone has no room for that sentence beside its button: the button stands under it, as on the Overview (R6-LIVE D-6).
+    const noAddressSaid = noAddress !== null && !props.address;
+    const addressStacks = noAddressSaid && props.phone;
     const logLabel = built && (built.railpack || hasLog)
       ? t(built.railpack ? 'projects.deployments.preparation.railpack.buildPlan' : 'projects.deployments.deployLog')
       : null;
@@ -173,22 +176,24 @@ export const DeploymentServingReceipt = React.memo(
     // With nothing serving, the deploy is the card's title (lab siaR3 q8a/q8c); while something serves, its address is.
     const runLeads = run !== null && !address;
     if (framed && !run) {
-      const incompleteSteps = built?.steps.some(step => step.state !== 'succeeded');
+      // A step that did not apply is finished (R6-LIVE D-5).
+      const incompleteSteps = built?.steps.some(step => step.state !== 'succeeded' && step.state !== 'skipped');
       return (
         <View
           style={styles.framedServing}
           testID="project-deployments.environment.serving.card"
         >
           {address ? (
-            <View style={styles.framedAddressBox}>
+            <View style={[styles.framedAddressBox, addressStacks ? styles.framedAddressBoxStacked : null]}>
               <View style={styles.framedAddressRow}>
                 <View style={styles.addressLeading}>
-                  {address.leading ?? <StatusDot color={theme.colors.state.success.foreground} size={6} />}
+                  {address.leading ?? <StatusDot size={6} color={noAddressSaid && !noAddress?.healthy
+                    ? theme.colors.text.tertiary : theme.colors.state.success.foreground} />}
                 </View>
                 <Text
                   variant={address.muted ? 'body' : 'label'}
                   style={[address.muted ? styles.secondary : styles.primary, styles.framedAddressText]}
-                  numberOfLines={1}
+                  numberOfLines={addressStacks ? 2 : 1}
                   testID="project-deployments.environment.live"
                 >
                   {address.text}
@@ -202,8 +207,9 @@ export const DeploymentServingReceipt = React.memo(
                     {address.statusNote}
                   </Text>
                 ) : null}
-                {address.actions}
+                {addressStacks ? null : address.actions}
               </View>
+              {addressStacks ? <View style={styles.framedAddressActions}>{address.actions}</View> : null}
               {address.attention}
             </View>
           ) : null}
@@ -275,7 +281,7 @@ export const DeploymentServingReceipt = React.memo(
       );
     }
     // In a sheet the run's heading is the sheet's own head ("Deploying storefront", "Couldn’t deploy", f-e1, f-e9), so the
-    // card drops it and keeps its Cancel beside the steps (UI-FIDELITY-R4 R4-3).
+    // card drops it, and its Cancel stands in the sheet's footer (UI-FIDELITY-R4 R4-3, R6-LIVE N1).
     const omitRunHeader = framed && runLeads;
     return (
       <View
@@ -353,18 +359,18 @@ export const DeploymentServingReceipt = React.memo(
               </View>
             )}
             {!runLeads && props.phone && hasRunActions(run) ? <View style={styles.phoneActions}><RunActions run={run} /></View> : null}
-            {omitRunHeader && hasRunActions(run) ? <View style={styles.framedRunActions}><RunActions run={run} /></View> : null}
             {run.steps.length > 0 ? (
               <View style={omitRunHeader ? styles.tracksFramed : styles.tracks}>
-                <DeploymentStepStrip variant="full" narrow={props.phone} dimmed={run.dimmed === true} steps={run.steps}
+                {/* A phone keeps a dot per step and names the one it is at, with its time (R6-LIVE D-4). */}
+                <DeploymentStepStrip variant={props.phone ? 'dots' : 'full'} dimmed={run.dimmed === true} steps={run.steps}
                   activeStepStartedAtMs={run.kind === 'running' ? run.startedAtMs : null}
                   testID="project-deployments.environment.run.steps" />
               </View>
-            ) : runQueued(run) ? (
-              // Queued, its steps are not recorded yet: their place is held so the card does not grow when they are (R9 D4).
+            ) : run.kind === 'running' && (run.startedAtMs === null || !props.platformTitle) ? (
+              // Its steps are not recorded or read yet: their place is held so the card does not grow when they are (R9 D4).
               <View style={[omitRunHeader ? styles.tracksFramed : styles.tracks, styles.reserved]} aria-hidden importantForAccessibility="no-hide-descendants"
                 pointerEvents="none">
-                <DeploymentStepStrip variant="full" narrow={props.phone} steps={RESERVED_STEPS}
+                <DeploymentStepStrip variant={props.phone ? 'dots' : 'full'} steps={RESERVED_STEPS}
                   testID="project-deployments.environment.run.steps.reserved" />
               </View>
             ) : null}
@@ -498,10 +504,8 @@ function ServingFactText(props: HappierFactStripTextProps) {
   );
 }
 
-/** A running deploy not started yet: its steps and elapsed time are still to be recorded. */
-const runQueued = (run: DeploymentCardRun) => run.kind === 'running' && run.startedAtMs === null;
-/** A placeholder step that only measures the tracks' height while they are held; it is never shown. */
-const RESERVED_STEPS: readonly DeploymentStepV1[] = [{ id: 'reserved', label: ' ', state: 'pending' }];
+/** A placeholder step that only measures the strip's height, name and time included, while it is held; never shown. */
+const RESERVED_STEPS: readonly DeploymentStepV1[] = [{ id: 'reserved', label: ' ', state: 'running', durationMs: 0 }];
 
 function hasRunActions(run: DeploymentCardRun) {
   return run.action !== null || Boolean(run.secondaryAction);
@@ -654,13 +658,15 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: 0,
     minWidth: 0,
   },
+  // The sentence over its button: the box takes their height instead of the one line's.
+  framedAddressBoxStacked: { height: 'auto', paddingVertical: theme.space.s12, gap: theme.space.s10 },
+  framedAddressActions: { flexDirection: 'row' },
   framedAddressRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
   framedAddressText: { flex: 1, minWidth: 0 },
   framedPendingGroup: { gap: theme.space.s8, minWidth: 0 },
   framedFacts: { minWidth: 0 },
   framedBuilt: { minWidth: 0, gap: theme.space.s12 },
   framedLog: { alignSelf: 'flex-start' },
-  framedRunActions: { flexDirection: 'row', justifyContent: 'flex-end', marginBottom: theme.space.s8 },
   top: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s16 },
   topText: { flex: 1, minWidth: 0, gap: theme.space.s2 },
   addressRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },

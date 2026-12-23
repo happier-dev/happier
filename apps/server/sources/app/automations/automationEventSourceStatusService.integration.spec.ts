@@ -151,6 +151,7 @@ describe("Automation Event source status", () => {
             () => db.automationEventSourceCatalogStatus.deleteMany(),
             () => db.automationEventSourceStatus.deleteMany(),
             () => db.automationEventCatalogState.deleteMany(),
+            () => db.automationTriggerDisposition.deleteMany(),
             () => db.automationRunEvent.deleteMany(),
             () => db.automationRun.deleteMany(),
             () => db.automationAssignment.deleteMany(),
@@ -344,6 +345,38 @@ describe("Automation Event source status", () => {
             },
         });
     }
+
+    it('retains one dated gap disposition after observing, deduplicates repeated gap status, and records the next distinct gap', async () => {
+        await seed();
+        const report = (state: 'attention' | 'observing', code: 'observation_gap' | 'none') => reportAutomationEventSourceStatusV1({
+            accountId: ACCOUNT_ID, caller, input: { kind: 'source', automationId: AUTOMATION_ID,
+                triggerId: TRIGGER_ID, triggerRevision: TRIGGER_REVISION,
+                eventRef: { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID }, sourceSelectorId: SOURCE_SELECTOR_ID,
+                state, code, nextRetryAt: null, observedDelta: 0, admittedDelta: 0, skippedDelta: 0 },
+        });
+        const gaps = () => db.automationTriggerDisposition.findMany({ where: { triggerId: TRIGGER_ID, reasonCode: 'observation_gap' }, orderBy: { observedAt: 'asc' } });
+        await report('observing', 'none');
+        expect(await gaps()).toEqual([]);
+        const before = Date.now();
+        await report('attention', 'observation_gap');
+        const [first] = await gaps();
+        expect(first).toMatchObject({ automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, disposition: 'source_unavailable', reasonCode: 'observation_gap', runId: null });
+        expect(first!.observedAt.getTime()).toBeGreaterThanOrEqual(before);
+        expect(first!.observedAt.getTime()).toBeLessThanOrEqual(Date.now());
+        await report('attention', 'observation_gap');
+        expect(await gaps()).toEqual([first]);
+        await report('observing', 'none');
+        await report('observing', 'none');
+        expect(await gaps()).toEqual([first]);
+        // This is the canonical History store reader, including its Account audience predicate.
+        const { listAutomationTriggerDispositionsInSnapshot } = await import('./automationTriggerDispositionStore');
+        const history = await listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID });
+        expect(history).toContainEqual(expect.objectContaining({ id: first!.id, observedAt: first!.observedAt.getTime(), reasonCode: 'observation_gap' }));
+        expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(0);
+        await report('attention', 'observation_gap');
+        expect(await gaps()).toHaveLength(2);
+        expect((await gaps())[0]).toEqual(first);
+    });
 
     it("writes one bounded source summary only for the exact current source watcher", async () => {
         await seed();

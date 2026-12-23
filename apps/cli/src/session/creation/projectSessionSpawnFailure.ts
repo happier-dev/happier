@@ -66,13 +66,16 @@ function classifySessionSpawnFailure(input: SpawnFailureInput): Extract<SessionS
   if (normalized.status === 'error' && normalized.agentId
     && (normalized.errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
       || normalized.errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT)) {
+    const detail = normalized.errorDetail?.kind === 'launch_error' && normalized.errorDetail.code === normalized.errorCode
+      ? normalized.errorDetail : undefined;
     return { type: 'error', code: normalized.errorCode, agentId: normalized.agentId, retryable: false,
       ...(normalized.errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT ? { launchError: {
-        kind: 'launch_error' as const, code: normalized.errorCode,
-        message: 'Sign in to the Agent on the target Machine. If using Connected Accounts, select a Connected Account profile for this Session or recipe, or configure an Account default profile before retrying.',
+        ...(detail ?? { kind: 'launch_error' as const, code: normalized.errorCode,
+          message: 'Sign in to the Agent on the target Machine. If using Connected Accounts, select a Connected Account profile for this Session or recipe, or configure an Account default profile before retrying.' }),
         failureCause: { phase: 'authentication' as const,
           failureReason: 'authentication_required' as const,
-          ...(input.requestId ? { requestId: input.requestId } : {}) },
+          ...(input.requestId ? { requestId: input.requestId } : {}),
+          ...detail?.failureCause },
       } } : {}),
     };
   }
@@ -93,7 +96,7 @@ function classifySessionSpawnFailure(input: SpawnFailureInput): Extract<SessionS
   const nativeCode = nativeFailure?.kind === 'spawn_failure' ? nativeFailure.errno : undefined;
   let spawnFailure: SpawnFailureV1 | undefined;
   if (nativeFailure?.kind === 'spawn_failure') {
-    const { kind: _kind, ...cause } = nativeFailure;
+    const { kind: _kind, cwd: _cwd, ...cause } = nativeFailure;
     spawnFailure = cause;
   }
   // executeSpawnSessionRequest and launch-witness admission carry closed

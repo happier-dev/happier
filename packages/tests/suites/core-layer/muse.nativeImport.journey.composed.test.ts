@@ -242,4 +242,4 @@ process.stdout.write = (chunk, ...args) => writeBoundary(selectedNativeId
     }
     if (failures.length) throw new AggregateError(failures, 'J5 native import cleanup failed');
   }
-}, 0);
+});

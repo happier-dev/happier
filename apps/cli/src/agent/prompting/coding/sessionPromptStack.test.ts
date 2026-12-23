@@ -1,10 +1,11 @@
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { PromptLibraryRecordV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
-import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_RECORD_READ_ROUTE_V1, ProfileRecordV1Schema, ProfileRowReadRequestV1Schema, ProfileRowReadWithTransferV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import {
@@ -49,15 +50,17 @@ it.each(['coding', 'voice'] as const)('%s awaits prompt inventory invalidated wh
   const profileRelease = createDeferred<void>();
   const promptRelease = createDeferred<void>();
   const profile = ProfileRecordV1Schema.parse({ v: 1, id: 'selected', enabled: true, promptStack: [], secretBindings: {},
-    definition: { kind: 'inline', profile: { v: 2, id: 'selected', name: 'Selected', createdAt: 1, updatedAt: 1 } } });
+    definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'selected', name: 'Selected', createdAt: 1, updatedAt: 1 } } });
+  const content = { t: 'plain', v: profile } as const;
   // Replace only Home HTTP; Profile loading, captured Account refresh and prompt readiness stay real.
   vi.spyOn(axios, 'get').mockImplementation(async input => {
     const path = new URL(String(input)).pathname;
+    if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
       settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
     if (path === '/v1/account/entity-rows/profiles') {
       profileIssued.resolve(); await profileRelease.promise;
-      return { status: 200, data: { status: 'listed', rows: [{ id: profile.id, revision: 1, content: { t: 'plain', v: profile } }],
+      return { status: 200, data: { status: 'listed', rows: [{ id: profile.id, revision: 1, content }],
         nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } } };
     }
     if (path.endsWith('/reference-guard')) return { status: 200, data: { status: 'ready', revision: 1 } };
@@ -71,6 +74,16 @@ it.each(['coding', 'voice'] as const)('%s awaits prompt inventory invalidated wh
     if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
     throw new Error(`Unexpected preparation boundary: ${path}`);
   });
+  vi.spyOn(axios, 'post').mockImplementation(async (input, body: unknown) => {
+    const path = new URL(String(input)).pathname;
+    expect(path).toBe(PROFILE_RECORD_READ_ROUTE_V1);
+    expect(ProfileRowReadRequestV1Schema.parse(body)).toEqual({ id: profile.id, includeTransferControl: true });
+    profileIssued.resolve();
+    await profileRelease.promise;
+    return { status: 200, data: ProfileRowReadWithTransferV1Schema.parse({
+      row: { status: 'present', revision: 1, content }, transferControl: { status: 'absent' },
+    }) };
+  });
   let settled = false;
   const preparation = (surface === 'coding'
     ? prepareSessionPromptStackInputs({ credentials, metadata: { profileId: profile.id }, machineId: 'prompt-machine',
@@ -80,7 +93,8 @@ it.each(['coding', 'voice'] as const)('%s awaits prompt inventory invalidated wh
   // Observe rejection without letting the runner turn it into an unrelated unhandled failure.
   void preparation.catch(() => undefined);
   try {
-    await profileIssued.promise;
+    const profileReadStarted = await Promise.race([profileIssued.promise.then(() => true), preparation.then(() => false)]);
+    expect(profileReadStarted).toBe(true);
     beginActivePromptLibraryCatalogRefresh({ scopeKey, lifetimeToken });
     profileRelease.resolve();
     await new Promise<void>(resolve => setImmediate(resolve));

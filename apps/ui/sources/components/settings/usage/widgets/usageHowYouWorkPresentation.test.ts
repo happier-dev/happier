@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { projectScheduledWorkflowRows } from '@/components/workflows/triggers/scheduledWorkflowRows';
 import {
   groupUsageTodayLanes,
   listUsageNightHours,
@@ -10,6 +12,8 @@ import {
   formatUsageDurationCompact,
   formatUsageDurationExact,
   formatUsageLookbackPeriod,
+  presentUsageSchedulePoint,
+  selectUsageLaterToday,
 } from './usageHowYouWorkPresentation';
 
 const MIN = 60_000;
@@ -23,6 +27,25 @@ const labels = {
 };
 
 describe('How you work presentation', () => {
+  it('draws time points in reverse order before midnight on the Usage clock', () => {
+    const now = Date.UTC(2026, 11, 12, 21, 0);
+    const midnight = now + 2 * 60 * MIN;
+    const set = (name: string, nextRunAt: number, enabled = true) => WorkflowTriggerSetV1Schema.parse({
+      automationId: name, name, revision: 1, enabled, health: 'available',
+      triggers: [{ id: `${name}-schedule`, revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+        triggerDefinitionEnvelope: null, kind: 'schedule', nextRunAt,
+        schedule: { kind: 'interval', scheduleExpr: null, everyMs: MIN, timezone: null } }],
+    });
+    const rows = projectScheduledWorkflowRows([
+      set('Tomorrow', midnight), set('Check billing', now + MIN), set('Past', now),
+      set('Paused', now + MIN, false), set('Ship report', midnight - MIN),
+    ]);
+    const points = selectUsageLaterToday(rows, now, 60).map(point => presentUsageSchedulePoint(point, () => null));
+    expect(points).toEqual([
+      expect.objectContaining({ label: 'Ship report', kind: 'point', start: 1439, end: null, datum: { label: 'Ship report', value: '23:59' } }),
+      expect.objectContaining({ label: 'Check billing', kind: 'point', start: 1321, end: null, datum: { label: 'Check billing', value: '22:01' } }),
+    ]);
+  });
   it('reuses formatters across a set of rolling-window labels', () => {
     const numberFormat = vi.spyOn(Intl, 'NumberFormat');
     try {
@@ -159,6 +182,16 @@ describe('How you work presentation', () => {
       value: 0,
       color: 'empty',
     });
+  });
+
+  it('reads every time of day on the clock Rhythm uses (USAGE 346 D5)', async () => {
+    const { formatUsageClockHour } = await import('./usageHowYouWorkPresentation');
+    const { usageChartClock } = await import('./usageChartHost');
+    const { formatUsageHourLabel } = await import('@/sync/api/account/formatUsageRhythmLabel');
+    expect(formatUsageClockHour(18)).toBe(formatUsageHourLabel(18));
+    expect(usageChartClock(18)).toBe(formatUsageHourLabel(18));
+    expect(usageChartClock(7.5)).toBe('7:30 AM');
+    expect(usageChartClock(24)).toBe(formatUsageHourLabel(0));
   });
 
   it('states the query calendar offset rather than assuming local time', () => {

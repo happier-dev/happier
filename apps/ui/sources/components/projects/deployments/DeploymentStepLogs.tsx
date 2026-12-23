@@ -149,8 +149,9 @@ export function DeploymentLogBand(
   return (
     <View testID={props.testID} style={[styles.band, props.style]}>
       {/* With steps, the running step's track says it is at work; a deploy that records none says it on its log. */}
+      {/* Settled, a failed step's cause wraps so it reads whole; any other band keeps one row per line (R8-P1 P3-2). */}
       <StepLogBody testID={props.testID} logs={logs} machineName={null} offlineLogMachine={null} tail={props.lines}
-        logLineStart={props.logLineStart} working={props.running && facts.steps.length === 0} running={props.running} />
+        failedStep={isFailedStep(open.step)} logLineStart={props.logLineStart} working={props.running && facts.steps.length === 0} running={props.running} />
     </View>
   );
 }
@@ -512,6 +513,7 @@ function stepExecution(step: DeploymentStepV1, running: boolean) {
 function stepStateNote(step: DeploymentStepV1): string | undefined {
   if (step.state === 'cancelled') return t('projects.deployments.stateCancelled');
   if (step.state === 'outcome_unknown') return t('projects.deployments.stateUnknown');
+  if (step.state === 'skipped') return t('projects.deployments.stateSkipped');
   return undefined;
 }
 
@@ -665,7 +667,7 @@ function StepLogBody(
       revealedLine={viewer.viewState?.revealedLine ?? null}
       navigation={logs.navigation}
       {...(effectiveTail !== undefined ? { tail: working ? Math.max(1, effectiveTail - 1) : effectiveTail, tailSettled: !working,
-        tailReserved: false, tailClampLines: bandRunning || phone, tailTone: 'secondary' as const, tailDimOldest: false }
+        tailReserved: false, tailClampLines: bandRunning || phone || !props.failedStep, tailTone: 'secondary' as const, tailDimOldest: false }
         : { openAtCause: props.failedStep === true })}
     />
   );

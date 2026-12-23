@@ -154,7 +154,9 @@ export function createAgentSessionsInventory(deps: Readonly<{
         return () => {
             if (!active) return;
             active = false;
-            if (--viewCount === 0) invalidate();
+            // The Storage watch re-arms on every change. A census a caller still
+            // waits for ends with its last reader in readSnapshot.
+            if (--viewCount === 0 && !snapshot?.pendingReads) invalidate();
         };
     }
 

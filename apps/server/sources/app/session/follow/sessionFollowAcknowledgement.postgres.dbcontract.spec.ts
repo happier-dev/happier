@@ -465,7 +465,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('F
             const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: encodePlainMachineStoredContent({}), installationId,
                 dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)) } });
             const source = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
-                agentStateVersion: 1, pendingUserActionRequestCount: 1 } });
+                active: true, agentStateVersion: 1, pendingUserActionRequestCount: 1 } });
             await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id, createdByAccountId: account.id, accountId: viewer.id, accessLevel: 'view' } });
             await db.accessKey.create({ data: { accountId: account.id, sessionId: source.id, machineId: machine.id,
                 data: MACHINE_PLAIN_DATA_KEY_MARKER } });

@@ -1,6 +1,8 @@
 import { isDeploymentBrokerGrantResourceIdV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentPostgresBackupScopeV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import type { DeploymentBackupRestoreResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { PrivateBrokerDeploymentEffectReviewV1Schema, type PrivateBrokerDeploymentEffectIntentV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
@@ -15,7 +17,8 @@ import { t } from '@/text';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type { DeploymentActorPresentation } from './useDeploymentActorPresentations';
 import { readDeploymentRefusal } from './deploymentActionOutcome';
-import { readDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1, type DeploymentFailureRecoveryPresentationV1, type DeploymentRefusalRequestV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import type { DeploymentFailureRecoveryPresentationV1, DeploymentRefusalRequestV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { readDeploymentFailureRecoveryText, readDeploymentRefusalRecoveryText } from './deploymentRecoveryText';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
@@ -25,6 +28,12 @@ import { DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION, type PublishTargetRec
 import { deploymentRevisionLabelV1 as deploymentRevisionLabel } from '@happier-dev/deployments';
 import { deploymentReceiptTitleV1, deploymentSettledReceiptStateV1 as deploymentSettledReceiptState } from '@happier-dev/deployment-protocol/v1';
 export { deploymentRevisionLabel, deploymentSettledReceiptState };
+
+export function formatDeploymentBackupExcludedSchemas(schemas: DeploymentPostgresBackupScopeV1['excludedSchemas'] | undefined): string | undefined {
+  if (!schemas?.length) return undefined;
+  return t('projects.deployments.backupExcludedSchemas', { schemas: schemas.map(({ name, projectObjectCount }) => projectObjectCount > 0
+    ? t('projects.deployments.backupExcludedSchemaObjects', { name, count: projectObjectCount }) : name).join(', ') });
+}
 
 /** Read failures carry Home transport and authority codes from their owners. */
 export function deploymentReadIssue(code: string | null | undefined): 'homeUnreachable' | 'withdrawn' | 'readFailed' {
@@ -197,6 +206,30 @@ export function deploymentFailureTitle(failure: DeploymentReceiptFailureV1 | nul
     case 'deploy':
       return deployFailureTitle(failure?.phase);
   }
+}
+
+export function presentDeploymentRestoreReceiptGuidance(
+  result: Pick<Exclude<DeploymentBackupRestoreResultV1, { kind: 'prepared' }>, 'kind' | 'nextAction'>,
+  code: string,
+  safetyBackup: unknown,
+) {
+  const snapshotIncomplete = result.kind === 'recoveryRequired' && code === 'restore_snapshot_incomplete';
+  const points: string[] = [];
+  if (result.nextAction === 'inspectManagedDatabase') {
+    points.push(t('projects.deployments.receipt.restoreInspectManagedDatabase'));
+  } else if (result.kind === 'notActivated' && result.nextAction === 'checkServiceHealth') {
+    points.push(t('projects.deployments.restoreCheckWriters'));
+  } else if (result.kind === 'notActivated' && result.nextAction === 'retryFreshDatabaseRestore') {
+    points.push(t('projects.deployments.settingsSections.restoreExtended.freshRetry'));
+  }
+  if (snapshotIncomplete && isRecord(safetyBackup) && safetyBackup.kind === 'verified') {
+    points.push(t('projects.deployments.receipt.restoreSafetyBackupRetained'));
+  }
+  return {
+    title: snapshotIncomplete ? t('projects.deployments.receipt.restoreSnapshotIncompleteTitle') : undefined,
+    reason: snapshotIncomplete ? t('projects.deployments.receipt.restoreSnapshotIncompleteReason') : undefined,
+    points: points.length > 0 ? [points] : undefined,
+  };
 }
 
 const DEPLOYMENT_FAILED_CODE = 'deployment_failed';
@@ -399,7 +432,7 @@ export function deploymentStateNotice(
       if (failure?.code === 'deployment_activation_not_observed') return { tone: 'warning', text: deploymentFailureTitle(failure) };
       // A recorded typed cause (T2-RECEIPT) gets the recovery owner's remedy; without one, check the Machine first.
       const cause = failure?.failureCause?.errorCode;
-      const recovery = cause ? readDeploymentRefusalRecoveryV1(cause) : null;
+      const recovery = cause ? readDeploymentRefusalRecoveryText(cause) : null;
       return { tone: 'warning', text: recovery?.remedy ?? t('projects.deployments.unknownBody') };
     }
     case 'running_unverified':
@@ -435,7 +468,7 @@ export function deploymentSettledStateLabel(state: ReceiptState): string {
 }
 
 type HealthAggregate = NonNullable<DeploymentEnvironmentDetailV1['healthAggregate']>;
-type HealthEvidence = Pick<HealthAggregate, 'status'> & Partial<Pick<HealthAggregate, 'members' | 'primarySavedCheck'>>;
+type HealthEvidence = Pick<HealthAggregate, 'status'> & Partial<Pick<HealthAggregate, 'members' | 'primarySavedCheck' | 'savedChecksUnavailable'>>;
 
 /** Only current native evidence can confirm that a running service lacks a check. */
 export function deploymentEnvironmentHealthKind(
@@ -616,6 +649,9 @@ export function deploymentHealthFact(
   const kind = deploymentEnvironmentHealthKind(health);
   const deploying = latestState === 'queued' || latestState === 'running';
   if (kind === 'unchecked' && !deploying) return { value: t('projects.deployments.review.noHealthCheck') };
+  if (health?.savedChecksUnavailable && (kind === 'unknown' || kind === 'unchecked')) {
+    return { value: t('projects.deployments.services.checkSavedResultsUnavailable'), tone: 'attention' };
+  }
   if (!health || kind === 'unknown' || kind === 'unchecked') {
     return { value: t('projects.deployments.monitoring.notChecked'),
       ...(deploying || health?.primarySavedCheck ? {} : { offerCheck: true as const }) };
@@ -742,6 +778,12 @@ export function deploymentActorIsViewer(actor: ActionActorV1 | null | undefined,
   return actor?.actorKind === 'person' && actor.accountId === viewerAccountId;
 }
 
+export function readManagedDatabaseBackupRebind(code: string, cause: ActionFailureCauseV1 | undefined) {
+  if (code !== 'target_mismatch' || cause?.errorCode !== 'write_connection_setup_required') return null;
+  const copy = 'projects.deployments.settingsSections.databaseAccess.backup';
+  return { title: t(`${copy}.savedLoginMismatch`), remedy: t(`${copy}.savedLoginMismatchBody`), label: t(`${copy}.rebind`) };
+}
+
 /**
  * A refusal's recovery from its one owner, with the Machine it points at named as the person sees it everywhere else
  * ("NLDW3-5-36-33 · a729"), never by its raw id (QA-SWEEP-172 #201). The protocol owner names only the id it carries.
@@ -764,7 +806,7 @@ export function readDeploymentRefusalRecovery(
   } satisfies DeploymentFailureRecoveryPresentationV1;
   const detailsCause = isRecord(details) ? details.failureCause : undefined;
   const cause = context?.failureCause ?? (detailsCause === undefined ? undefined : ActionFailureCauseV1Schema.safeParse(detailsCause).data);
-  const recovery = readDeploymentRefusalRecoveryV1(cause?.errorCode === 'deployment_image_rate_limited'
+  const recovery = readDeploymentRefusalRecoveryText(cause?.errorCode === 'deployment_image_rate_limited'
     ? cause.errorCode : errorCode, details, request, cause);
   if (recovery?.nextAction.destination === 'registryCredentials') {
     const registry = cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === 'docker_hub'
@@ -798,8 +840,8 @@ export function describeDeploymentDomainAdminAccessRefusal(causeCode: string | n
 }
 
 /** The same for a failure's recovery (every refused code has one); every deployment refusal surface reads one of these two. */
-export function readDeploymentFailureRecovery(...args: Parameters<typeof readDeploymentFailureRecoveryV1>) {
-  return nameRecoveryMachine(readDeploymentFailureRecoveryV1(...args));
+export function readDeploymentFailureRecovery(...args: Parameters<typeof readDeploymentFailureRecoveryText>) {
+  return nameRecoveryMachine(readDeploymentFailureRecoveryText(...args));
 }
 
 function nameRecoveryMachine<T extends DeploymentFailureRecoveryPresentationV1>(recovery: T): T {

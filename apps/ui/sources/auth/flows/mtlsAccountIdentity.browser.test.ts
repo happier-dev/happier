@@ -1,0 +1,105 @@
+import { createHash } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { openAuthSessionAsync } from 'expo-web-browser';
+
+import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { Modal } from '@/modal';
+import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
+import type { ServerAccountRequestOptions, ServerAccountResponseRequest } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+
+import { beginMtlsIdentityConnection } from './mtlsAccountIdentity';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('expo-web-browser', () => ({ openAuthSessionAsync: vi.fn(), dismissAuthSession: vi.fn() }));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+
+const app = 'https://app.example.test';
+const gateway = 'https://certificate-home.example.test:8443/happier';
+const callback = `${app}/mtls?accountIdentity=1`;
+const browserStart = `${gateway}/v1/auth/mtls/start?handoffReference=syntheticReference`;
+const pending = 'pendingBoundBrowserCode';
+const verifiedName = 'Home-verified certificate name';
+const accountId = 'account-browser-review';
+
+afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
+
+describe('cross-origin certificate Account review', () => {
+    it.each(['connect', 'replace'] as const)('returns the verified %s identity to the originating Account before any claim', async intent => {
+        vi.stubGlobal('location', new URL(`${app}/settings/account`));
+        const storage = installLocalStorageMock();
+        const locks = installWebLockManagerMock();
+        try {
+            const profile = await adoptHomeProfile({
+                descriptor: { serverUrl: gateway, canonicalServerUrl: gateway, homeServerIdentityId: 'srv_browser_review' },
+                source: 'url',
+                descriptorAuthority: 'current_connection_observation',
+            });
+            const purpose = `account_identity_${intent}`;
+            const calls: string[] = [];
+            let proofHash: string | undefined;
+            vi.mocked(openAuthSessionAsync).mockImplementationOnce(async (url, returnTo) => {
+                expect(url).toBe(browserStart);
+                expect(returnTo).toBe(callback);
+                calls.push('browser return');
+                return { type: 'success', url: `${callback}&code=${pending}` };
+            });
+            vi.spyOn(Modal, 'confirm').mockImplementationOnce(async (_title, _message, options) => {
+                await options?.beforeConfirm?.();
+                return true;
+            });
+
+            function respond(path: string, init?: RequestInit): Response {
+                const body = JSON.parse(String(init?.body));
+                if (path === '/v1/auth/mtls/start') {
+                    expect(body).toEqual({ purpose, proofHash: expect.stringMatching(/^[0-9a-f]{64}$/), returnTo: callback });
+                    proofHash = body.proofHash;
+                    calls.push('prepare browser');
+                    return Response.json({ startUrl: browserStart });
+                }
+                expect(body).toEqual({ purpose, code: pending, proof: expect.any(String) });
+                expect(createHash('sha256').update(body.proof).digest('hex')).toBe(proofHash);
+                if (path === '/v1/auth/mtls') {
+                    calls.push('verified preview');
+                    return Response.json({ success: true, pending, intent, identity: { displayName: verifiedName } });
+                }
+                expect(path).toBe('/v1/auth/mtls/claim');
+                calls.push('claim');
+                return Response.json({ success: true, connected: true });
+            }
+            function request(path: string, init?: RequestInit, options?: ServerAccountRequestOptions): Promise<Response>;
+            function request<T>(path: string, init: RequestInit | undefined, options: ServerAccountRequestOptions | undefined,
+                consume: (response: Response) => Promise<T>): Promise<T>;
+            async function request<T>(path: string, init?: RequestInit, _options?: ServerAccountRequestOptions,
+                consume?: (response: Response) => Promise<T>): Promise<T | Response> {
+                const response = respond(path, init);
+                return consume ? await consume(response) : response;
+            }
+            const input = {
+                scope: { serverId: profile.id, accountId },
+                credentials: { token: createAccountTokenForTests(accountId) },
+                request: request satisfies ServerAccountResponseRequest,
+                assertCurrent() {},
+                intent,
+            };
+            const outcome = await beginMtlsIdentityConnection(input);
+            expect(outcome).toMatchObject({ kind: 'confirm', intent, displayName: verifiedName });
+            expect(calls).toEqual(['prepare browser', 'browser return', 'verified preview']);
+            if (outcome.kind !== 'confirm') return;
+
+            if (intent === 'replace') {
+                outcome.cancel();
+                expect(calls).toEqual(['prepare browser', 'browser return', 'verified preview']);
+                return;
+            }
+            await expect(outcome.confirm()).resolves.toEqual({ kind: 'connected' });
+            expect(calls).toEqual(['prepare browser', 'browser return', 'verified preview', 'claim']);
+        } finally {
+            locks.restore();
+            storage.restore();
+        }
+    });
+});

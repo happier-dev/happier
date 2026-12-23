@@ -77,7 +77,7 @@ const TOGETHER_POINTS = [
 /** #hosting: who can read a shared session, wherever the Home runs. */
 const KEY_PATH = [
     { icon: 'team', who: 'You & authorized teammates', can: 'Decrypt', note: 'Your devices hold the keys', tone: 'yes' },
-    { icon: 'homes', who: 'Happier Home', can: 'Ciphertext only', note: 'Runs membership and policy, holds no session keys', tone: 'no' },
+    { icon: 'homes', who: 'Happier Home', can: 'Encrypted Session content', note: 'Syncs ciphertext and runs membership and policy', tone: 'no' },
     { icon: 'machines', who: 'Execution machine', can: 'Sees what it runs', note: 'Reads what is sent to it to run the agent', tone: 'run' },
 ];
 const WHERE = [
@@ -123,7 +123,7 @@ const WHY = [
     {
         icon: 'lock',
         title: 'Encrypted on your devices',
-        text: 'End-to-end encrypted and post-quantum by default, on Happier Cloud or your own servers. The Home holds no session keys.',
+        text: 'Encrypted Accounts protect supported Session content end to end. Your Home can read content stored in plaintext mode.',
         href: '#hosting',
     },
     {
@@ -499,7 +499,7 @@ const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
     {
         q: 'How does end-to-end encryption work with retention and storage policies?',
         a: [
-            'Fresh Happier servers default to end-to-end encrypted storage only: transcripts and session payloads are encrypted on client devices before upload, and plaintext writes are rejected. The people and machines you give a session to can read it, because that is how they work on it.',
+            'Fresh standalone Happier servers default to end-to-end encrypted storage. Clients encrypt supported Session content before upload and the server rejects plaintext writes. The people and machines you give a Session to can read the content you send them.',
             'Retention policies run on session metadata timestamps and activity state, so your server can automatically purge inactive sessions on the schedule you set without ever needing to decrypt a transcript. A dry run counts what each rule would delete first, and changes apply from the next clean-up. Organisations that manage encryption at the infrastructure layer and require server-side indexing can explicitly select that storage policy; on a plaintext session the server can read the transcript.',
         ],
     },
@@ -520,14 +520,14 @@ const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
     {
         q: 'Can admins read our conversations?',
         a: [
-            'Conversations are end-to-end encrypted by default, and a Team or Home admin role opens no one’s private conversations. Someone who runs the machine a session works on is trusted with what is sent to that machine.',
+            'Supported Session content is end-to-end encrypted on encrypted Accounts. A Team or Home admin role alone does not grant access to encrypted conversations. The Machine that runs a Session can read what is sent to it.',
             'A self-hosted server can choose plaintext storage instead, if you want server-side indexing; that choice is explicit and stated in the server’s policy.',
         ],
     },
     {
-        q: 'How does post-quantum encryption work in Happier?',
+        q: 'What changes in the 0.3 encryption preview?',
         a: [
-            'End-to-end encryption is post-quantum by default: a hybrid key exchange (X25519 with ML-KEM-768) and post-quantum signatures (ML-DSA-65). Data from before 0.3 keeps the protection it was created with.',
+            'In the 0.3 preview, Happier uses X-Wing (X25519 with ML-KEM-768) key wrapping for verified, eligible recipients and ML-DSA-65 proofs for enrolled Accounts. Messages added to an existing Session after an ordinary upgrade use that Session’s existing key. Copies of a key sealed with X25519 alone keep that protection.',
             'Happier Voice, Always-On inbound payloads and the external model API are processed in transit, and any machine you choose to run a session on sees what is sent to it.',
         ],
     },
@@ -1041,10 +1041,10 @@ export function R11EnterprisePage() {
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
                             <p className="ed-eyebrow">ENCRYPTION &amp; HOSTING</p>
-                            <h2 id="hosting-h">End-to-end encrypted, post‑quantum by default.</h2>
+                            <h2 id="hosting-h">Encryption and storage</h2>
                         </div>
                         <figure className="ent-keys" data-quiet="">
-                            <ol className="ent-keys__path ed-glass" aria-label="Who can read a shared session">
+                            <ol className="ent-keys__path ed-glass" aria-label="Who can read an end-to-end encrypted Session">
                                 {KEY_PATH.map((k) => (
                                     <li key={k.who} data-tone={k.tone}>
                                         <canvas data-dot-icon={k.icon} data-size={32} aria-hidden="true" />
@@ -1055,9 +1055,9 @@ export function R11EnterprisePage() {
                                 ))}
                             </ol>
                             <figcaption className="ent-keys__cap">
-                                <b>Hybrid X25519 + ML‑KEM‑768 key exchange, ML‑DSA‑65 signatures.</b>{' '}
-                                Happier Voice and Always-On inbound payloads are processed in transit, and the machine
-                                running a session sees what is sent to it.
+                                <b>End-to-end encrypted Session sync.</b>{' '}
+                                The Machine running a Session sees what is sent to it. Hosted services you turn on, including Happier Voice
+                                and Always-On, can process the data they receive.
                             </figcaption>
                         </figure>
                         <div className="ent-where" data-quiet="">

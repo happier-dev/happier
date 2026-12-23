@@ -8,6 +8,8 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { deploymentEnvironmentRoute } from '@/components/projects/deployments/deploymentNavigation';
 import { useDeploymentProject } from '@/components/projects/deployments/useDeploymentProject';
 import { useDeploymentEnvironmentRecord } from '@/components/projects/deployments/useDeploymentReads';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { Text } from '@/components/ui/text/Text';
 import { WorkflowProjectTargetControl } from '@/components/workflows/editor/WorkflowProjectTargetControl';
@@ -24,6 +26,8 @@ import { TriggerPresetCustodyRow } from './TriggerArmCustodyRow';
 import { FieldSelect } from './TriggerPopover';
 
 const styles = StyleSheet.create((theme) => ({
+    valueRow: { paddingVertical: theme.space.s8 },
+    runsOnValue: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, rowGap: theme.space.s4 },
     controllerValue: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
 }));
 
@@ -69,9 +73,17 @@ export function TriggerRunsOnRow(props: Readonly<{
     target: WorkflowProjectTargetV1 | null;
     onChange: (next: WorkflowProjectTargetV1) => void;
     description: string;
+    executionPlacement?: WorkflowTriggerSetV1['executionPlacement'];
+    presentation?: 'field' | 'value';
+    onUseSame?: () => void;
     cloudPlacement?: Readonly<{ selected: boolean; onChange: (selected: boolean) => void }>;
 }>): React.ReactElement {
     const { cloudPlacement } = props;
+    if (props.executionPlacement === 'cloud') return <View style={[workflowEditorStyles.actionFieldRow, props.presentation === 'value' ? styles.valueRow : undefined]} testID={props.testID}>
+        <WorkflowFieldPair label={t('workflows.triggers.card.runsOn')} trackKey="trigger-runs-on">
+            <Text style={workflowEditorStyles.actionFieldText}>{t('setupOnboarding.relayCloudTitle')}</Text>
+        </WorkflowFieldPair>
+    </View>;
     return <>
         {cloudPlacement ? <FieldSelect
             testID={`${props.testID}-placement`}
@@ -90,6 +102,19 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
         props.accountLifetime?.scope.serverId,
         props.target?.machineId ?? null,
     );
+    if (props.presentation === 'value') return <View style={[workflowEditorStyles.actionFieldRow, styles.valueRow]} testID={props.testID}>
+        <WorkflowFieldPair label={t('workflows.triggers.card.runsOn')} trackKey="trigger-runs-on">
+            <View style={styles.runsOnValue}>
+                <WorkflowProjectTargetControl accountLifetime={props.accountLifetime} purpose="trigger" presentation="value"
+                    target={props.target} machineName={props.target === null ? null : machineLabel ?? t('machine.unnamedMachine')}
+                    machineEditable onChange={(next) => { if (isWorkflowProjectTarget(next)) props.onChange(next); }}
+                    testIDPrefix={props.testID} />
+                {props.onUseSame ? <TextLinkButton testID={`${props.testID}-use-same`} tone="quiet"
+                    label={t('workflows.triggers.card.useSame')} onPress={props.onUseSame} /> : null}
+            </View>
+        </WorkflowFieldPair>
+        <WorkflowRequesterDisclosure machineId={props.target?.machineId} accountLifetime={props.accountLifetime} retention="trigger" />
+    </View>;
     return (
         <>
         <WorkflowProjectTargetControl

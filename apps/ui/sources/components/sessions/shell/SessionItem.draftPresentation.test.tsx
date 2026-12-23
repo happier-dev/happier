@@ -11,6 +11,7 @@ import { StyleSheet } from 'react-native';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
+const textScale = vi.hoisted(() => ({ value: null as number | null }));
 const confirmDeleteDraft = vi.hoisted(() => vi.fn(async () => true));
 
 vi.mock('react-native', async () => {
@@ -65,7 +66,7 @@ installSessionShellCommonModuleMocks({
             overrides: {
                 useHasUnreadMessages: () => false,
                 useSession: () => null,
-                useLocalSetting: ((_key: string) => null) as never,
+                useLocalSetting: ((key: string) => key === 'uiFontScale' ? textScale.value : null) as never,
             },
         });
     },
@@ -110,6 +111,17 @@ describe('SessionItem existing-session draft presentation', () => {
         expect(StyleSheet.flatten(container.props.style).opacity).toBeUndefined();
         await screen.update(scene('none'));
         expect(backdrops()).toHaveLength(0);
+    });
+
+    it.each([null, 1.5, 2])('keeps the draft on the row\'s one detail line at text size %s', async (scale) => {
+        textScale.value = scale;
+        try {
+            const session = createSessionFixture({ id: 'session-draft-scale', active: false });
+            const screen = await renderScreen(<SessionItem session={session} onDeleteDraft={vi.fn()}
+                rowViewModel={createSessionItemRowViewModel({ session, overrides: { draft: { hasPreview: true } } })}
+                draftPreview={{ gate: ALWAYS_ACTIVE, subscribe: () => () => undefined, getPreview: () => 'Please summarise the open points of the handoff' }} />);
+            expect(screen.findByTestId('session-list-draft-preview:session-draft-scale')?.props.numberOfLines).toBe(1);
+        } finally { textScale.value = null; }
     });
 
     it('presents and deletes the repository draft without deleting the session row', async () => {

@@ -13,8 +13,7 @@ import { workStatusWordStyle } from '@/components/work/status/workStatusTreatmen
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { Typography } from '@/constants/Typography';
 import { shadowLevelStyle } from '@/shadowElevation';
-import { useStorage } from '@/sync/domains/state/storage';
-import { readSessionListRowForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { useSessionListRowSelector } from '@/sync/domains/state/storage';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { getSessionName, getSessionWorkContext } from '@/utils/sessions/sessionUtils';
@@ -59,20 +58,14 @@ function readBodyRefreshAtMs(body: BoardCardBody, nowMs: number): number | null 
 }
 
 const NO_SESSION_ADDRESSES: readonly SessionAddress[] = Object.freeze([]);
-const EMPTY_STORAGE_SCOPE = Object.freeze({});
-
-function buildServerSessionListScope(serverId: string) {
-    const keys = resolveSessionListHomeSubscriptionKeys(serverId);
-    return keys.length > 0 ? { sessionListRowsByServerId: keys } : EMPTY_STORAGE_SCOPE;
-}
 
 /** The session's context line, read from its own row by this card only. */
 const SessionContext = React.memo(function SessionContext(props: Readonly<{ serverId: string; sessionId: string }>) {
-    const scope = React.useMemo(() => buildServerSessionListScope(props.serverId), [props.serverId]);
-    const subtitle = useStorage((state) => {
-        const row = readSessionListRowForServerId(state.sessionListRowsByServerId, props.serverId, props.sessionId);
-        return row ? getSessionWorkContext(row, props.serverId) : null;
-    }, scope);
+    const subtitle = useSessionListRowSelector(
+        props.serverId,
+        props.sessionId,
+        (row) => (row ? getSessionWorkContext(row, props.serverId) : null),
+    );
     return <Text numberOfLines={1} style={styles.kind}>{t('boards.kinds.session')}
         {subtitle ? <Text style={styles.context}>{' · '}{subtitle}</Text> : null}
     </Text>;
@@ -233,12 +226,12 @@ export function BoardCardActionButton(props: Readonly<{
 
 function BoardTaskSessionButton(props: Readonly<{ cardKey: string; serverId: string; sessionId: string; onOpen: () => void; disabled?: boolean }>) {
     const isSessionVisible = useSessionRecordingVisibility();
-    const scope = React.useMemo(() => buildServerSessionListScope(props.serverId), [props.serverId]);
-    const name = useStorage(state => {
-        if (!isSessionVisible(props)) return t('boards.kinds.session');
-        const row = readSessionListRowForServerId(state.sessionListRowsByServerId, props.serverId, props.sessionId);
-        return row ? getSessionName(row) : props.sessionId;
-    }, scope);
+    const visible = isSessionVisible(props);
+    const name = useSessionListRowSelector(
+        visible ? props.serverId : null,
+        visible ? props.sessionId : '',
+        (row) => (!visible ? t('boards.kinds.session') : row ? getSessionName(row) : props.sessionId),
+    );
     return <RoundButton testID={`board-card:${props.cardKey}:session:${props.serverId}:${props.sessionId}`} size="small" display="secondary"
         disabled={props.disabled} title={t('inbox.openSession', { session: name })}
         onPress={props.onOpen} />;

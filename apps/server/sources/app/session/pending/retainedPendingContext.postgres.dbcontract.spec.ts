@@ -11,9 +11,12 @@ import { createPresentUserSessionAccessAuthentication } from '@/app/session/acce
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { blockPendingDelivery, enqueuePendingMessage, enqueuePendingMessageByAuthenticatedMachine, resolveAcceptedPendingDelivery } from './pendingMessageService';
-import { materializeNextPendingMessage } from './materializeNextPendingMessage';
+import { freshHomeCloudPendingClaim, materializeNextPendingMessage } from './materializeNextPendingMessage';
+import { homeCloudPendingRequester } from './homeCloudPendingRequester';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { hasCanonicalFollowProviderInputAcceptanceInTx } from '@/app/session/follow/providerInputAcceptance';
 import { inTx } from '@/storage/inTx';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 
 describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('retained Pending context (disposable PostgreSQL)', () => {
     beforeAll(async () => {
@@ -29,6 +32,70 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('r
         await db.$connect();
     });
     afterAll(async () => { await db.$disconnect(); vi.unstubAllEnvs(); });
+
+    it('blocks a conflicting Home rejoin and projects its custody without a fresh dispatch proof', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const activeAt = new Date();
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+            active: true, lastActiveAt: activeAt, publisherGeneration: 1n, publisherGenerationLastActiveAt: activeAt,
+        } });
+        const homeId = await getOrCreateServerIdentityId();
+        const placement = { kind: 'home', homeId, accountId: owner.id, sessionId: session.id } as const;
+        await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: placement } });
+        const target = { actorUserId: owner.id, sessionId: session.id };
+        const localId = randomUUID();
+        const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Pending original' } } } as const;
+        expect(await enqueuePendingMessage({ ...target, localId, content,
+            authentication: createPresentUserSessionAccessAuthentication(),
+            requestedAction: { v: 1, kind: 'send_now' },
+        })).toMatchObject({ ok: true, didWrite: true });
+        const followerIds = [randomUUID(), randomUUID(), randomUUID()];
+        for (const followerId of followerIds) {
+            await expect(enqueuePendingMessage({ ...target, localId: followerId, content,
+                authentication: createPresentUserSessionAccessAuthentication(), requestedAction: { v: 1, kind: 'enqueue' },
+            })).resolves.toMatchObject({ ok: true, didWrite: true });
+        }
+        const claim = () => materializeNextPendingMessage({
+            ...target, publisherAuthority: { ...placement, publisherGeneration: 1n }, custodyLocalIds: [localId],
+            deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready',
+        });
+        const receivedBodies: unknown[] = [];
+        const receivedRequesters: unknown[] = [];
+        const stop = observePrismaRequests(db, { after(request, result) {
+            if (request.model !== 'SessionPendingMessage' || !request.action.startsWith('find')) return;
+            for (const row of Array.isArray(result) ? result : [result]) {
+                if (typeof row !== 'object' || row === null) continue;
+                if ('content' in row) receivedBodies.push(row.content);
+                if ('requesterBootstrap' in row) receivedRequesters.push(row.requesterBootstrap);
+            }
+        } });
+        const first = await claim().finally(stop);
+        expect.soft(receivedBodies).toHaveLength(1);
+        expect.soft(receivedRequesters).toHaveLength(1);
+        expect(first).toMatchObject({ ok: true, didMaterialize: true, message: { localId, content, providerAction: 'send' } });
+        expect(first[freshHomeCloudPendingClaim]).toBe(true);
+        expect(first[homeCloudPendingRequester]).toMatchObject({ accountId: owner.id });
+        const rejoined = await claim();
+        expect(rejoined).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+        expect(rejoined[homeCloudPendingRequester]).toEqual(first[homeCloudPendingRequester]);
+        expect(rejoined[freshHomeCloudPendingClaim]).toBeUndefined();
+
+        const existing = { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Different original' } } } as const;
+        await db.sessionMessage.create({ data: {
+            sessionId: session.id, seq: 1, localId, messageRole: 'user', content: existing,
+        } });
+        const blocked = await claim();
+        expect(blocked).toMatchObject({
+            ok: true, didMaterialize: false, pendingCount: 1 + followerIds.length, pendingBlockedCount: 1,
+            custodyDeliveryStatuses: [{ localId, deliveryStatus: { status: 'blocked', reason: 'unknown' } }],
+        });
+        expect(blocked[freshHomeCloudPendingClaim]).toBeUndefined();
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: false,
+            pendingVersion: blocked.ok ? blocked.pendingVersion : undefined });
+        expect(await db.sessionMessage.findMany({ where: { sessionId: session.id }, select: { content: true } }))
+            .toEqual([{ content: existing }]);
+    });
 
     it('accepts fresh Run input while retaining an earlier unclaimed unavailable refusal', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });

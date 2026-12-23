@@ -1,6 +1,9 @@
 import type { ExternalActionRequestEnvelope } from './externalActionApi.js';
+import { isCrewRowRunActionV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from './actionIds.js';
+import { readNonEmptyString, readRecord } from '../inputs/inputRecords.js';
 import { findActionSpec } from './actionSpecs.js';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from './workflowTriggerActionIds.js';
+import { SessionSpawnNewHomePlacementV1Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import type { ActionExecutorContext, ActionMachineRuntimeDemandV1 } from './executor/types.js';
 import { resolveExternalActionTargetFromInputV1 } from './externalActionTargetSelectors.js';
 import { resolveMachineRpcGovernance } from '../machines/peer/mediation/rpc/governanceV1.js';
@@ -8,7 +11,7 @@ import { resolveMachineRpcRoutePolicy } from '../machines/peer/mediation/rpc/rou
 
 /** Native Starts have their own admission; other drives use the Action runtime declaration. */
 const AGENT_START_ACTIONS_V1 = {
-  'session.spawn_new': { kind: 'spawn_new' },
+  [SESSION_SPAWN_NEW_ACTION_ID_V1]: { kind: 'spawn_new' },
   'review.start': { kind: 'review' },
   'execution.run.start': { kind: 'execution_run', source: 'execution_run', intent: undefined },
   'subagents.plan.start': { kind: 'execution_run', source: 'subagents_plan', intent: 'plan' },
@@ -21,6 +24,10 @@ type AgentStartActionV1 = typeof AGENT_START_ACTIONS_V1[keyof typeof AGENT_START
 export function readAgentStartActionV1(actionId: string): AgentStartActionV1 | undefined {
   return Object.hasOwn(AGENT_START_ACTIONS_V1, actionId)
     ? AGENT_START_ACTIONS_V1[actionId as keyof typeof AGENT_START_ACTIONS_V1] : undefined;
+}
+
+export function readCrewRunRowSelectorV1(actionId: string, input: unknown): string | undefined {
+  return isCrewRowRunActionV1(actionId) ? readNonEmptyString(readRecord(input).crewRowId) ?? undefined : undefined;
 }
 
 type AgentMachineReachSpecV1 = NonNullable<ReturnType<typeof findActionSpec>>;
@@ -87,7 +94,11 @@ export function readExternalActionMachineReachTargetV1(
   actionId: string,
   envelope: ExternalActionRequestEnvelope,
   fallback?: { kind: 'machine'; machineId: string },
-): Readonly<{ kind: 'machine'; machineId: string } | { kind: 'session'; sessionId: string } | { kind: 'unresolved' }> | null {
+): Readonly<{ kind: 'machine'; machineId: string } | { kind: 'session'; sessionId: string } | { kind: 'home' } | { kind: 'unresolved' }> | null {
+  if (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && envelope.v === 1
+    && SessionSpawnNewHomePlacementV1Schema.safeParse(readRecord(envelope.input).sessionPlacement).success) {
+    return { kind: 'home' };
+  }
   const target = envelope.target ?? fallback;
   if (isAgentStartActionV1(actionId)) return target ?? { kind: 'unresolved' };
   if (!hasAgentMachineDriveActionV1(actionId) || hasHomeAdmittedMachinePlacement(actionId)) return null;

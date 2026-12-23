@@ -5,6 +5,7 @@ import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/enc
 
 import { deriveAccountEncryptionCurrentnessFromRow } from './accountContentKeyAdmission';
 import { deriveAccountEncryptionMigrationKeyFingerprints } from './accountEncryptionTransition';
+import { accountPqUnenrolledFields, isAccountPqUnenrolledRow } from './accountPqUnenrolled';
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from './accountRecipientEnvelopeReadiness';
 import { buildUpdateAccountUpdate, eventRouter } from '@/app/events/eventRouter';
 import { afterTx, type Tx } from '@/storage/inTx';
@@ -43,14 +44,16 @@ type AccountEncryptionCurrentnessRow = Readonly<{
     pqSigningPublicKey?: Uint8Array | null;
     xWingContentPublicKey?: Uint8Array | null;
     pqRecoveryRotationProofV1?: unknown;
+    pqEnrollmentIncumbentSignature?: Uint8Array | null;
+    pqEnrollmentPossessionSignature?: Uint8Array | null;
+    pqEnrollmentPredecessorInstallations?: unknown;
 }>;
 
 export const accountEncryptionCurrentnessSelect = {
     publicKey: true, encryptionMode: true,
     contentPublicKey: true, contentPublicKeySig: true,
     encryptionModeUpdatedAt: true, seq: true, settingsVersion: true,
-    accountScopedWriteV2At: true, accountScopedResealComplete: true, pqSigningPublicKey: true,
-    xWingContentPublicKey: true, pqRecoveryRotationProofV1: true,
+    accountScopedWriteV2At: true, accountScopedResealComplete: true, ...accountPqUnenrolledFields,
 } as const;
 
 /** The same admitted, key-free Account fact is exposed over HTTP and pushed after a write. */
@@ -59,7 +62,12 @@ export function projectAccountEncryptionCurrentnessFromRow(
 ): AccountEncryptionCurrentnessResponse | null {
     const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
     if (currentness.status !== 'ready') return null;
-    const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account, currentness);
+    const classicalReadiness = deriveAccountRecipientEnvelopeReadinessFromRow(account, currentness);
+    // Other Accounts seal Session and resource keys only to an enrolled current recipient.
+    const readiness = classicalReadiness.status === 'available' && currentness.currentness.encryptionMode === 'e2ee'
+        && isAccountPqUnenrolledRow(account)
+        ? { status: 'unavailable' as const, reason: 'encryption_setup_required' as const }
+        : classicalReadiness;
     return admitResponse(AccountEncryptionCurrentnessResponseSchema, {
         mode: currentness.currentness.encryptionMode,
         version: account.seq,
@@ -102,6 +110,9 @@ export async function publishAccountEncryptionCurrentnessAfterTx(tx: Tx, account
                 void import('@/app/session/encryption/sessionDataKeyEnvelopeService')
                     .then(({ publishSessionRecipientReadinessWake }) => publishSessionRecipientReadinessWake(accountId))
                     .catch(() => log({ module: 'session-recipient-envelopes', level: 'warn' }, 'Could not publish Session recipient readiness wake'));
+                void import('@/app/machines/machineAccessEffects')
+                    .then(({ publishMachineRecipientReadinessWake }) => publishMachineRecipientReadinessWake(accountId))
+                    .catch(() => log({ module: 'machine-recipient-envelopes', level: 'warn' }, 'Could not publish Machine recipient readiness wake'));
             }
         });
     });

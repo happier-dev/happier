@@ -4,6 +4,8 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AccountSecurityGetResponseV1Schema, PasswordMutationPreparationRequestV1Schema, PasswordMutationPreparationResponseV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordMutationResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { E2eeAccountPasswordCredentialV1Schema, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { PROTECTED_DESTINATION_PARAM } from '@/auth/routing/authRouting';
+import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { KeyChallengeV2AuthRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
@@ -43,6 +45,9 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const HOME_A_URL = 'https://home-a.example.test';
 const HOME_B_URL = 'https://home-b.example.test';
+const HOME_C_URL = 'http://192.0.2.10:3005';
+const HOME_URLS = { a: HOME_A_URL, b: HOME_B_URL, c: HOME_C_URL };
+type HomeKey = keyof typeof HOME_URLS;
 const SECURITY = '/v1/account/security';
 const PREPARE = '/v1/auth/password/mutation/challenge';
 const CHANGE = '/v1/account/password/change';
@@ -57,15 +62,15 @@ let local: ReturnType<typeof installLocalStorageMock>;
 let blockFocus = false;
 let restorePortal: (() => void) | null = null;
 
-function challenge(home: 'a' | 'b') {
+function challenge(home: HomeKey) {
     return keyChallengeV2Fixture({ challengeId: `challenge-${home}`,
-        audience: { origin: home === 'a' ? HOME_A_URL : HOME_B_URL, serverIdentityId: `srv_home_${home}` },
+        audience: { origin: HOME_URLS[home], serverIdentityId: `srv_home_${home}` },
     });
 }
 function answerSecurity(serverId: string, mode: 'plain' | 'e2ee' = 'e2ee') {
     homes.answer(serverId, SECURITY, { body: AccountSecurityGetResponseV1Schema.parse({ v: 1, encryptionMode: mode, nativeEmail: 'person@example.test', password: { status: 'enrolled', revision: 7 } }) });
 }
-function answerPreparation(serverId: string, home: 'a' | 'b', respondAfter?: Promise<void>, proofSuite?: 'ml-dsa-65') {
+function answerPreparation(serverId: string, home: HomeKey, respondAfter?: Promise<void>, proofSuite?: 'ml-dsa-65') {
     homes.answer(serverId, PREPARE, { select: input => {
         const request = PasswordMutationPreparationRequestV1Schema.parse(input);
         if (!('newE2eePassword' in request)) throw new Error('Expected E2EE password material');
@@ -80,8 +85,29 @@ function answerPreparation(serverId: string, home: 'a' | 'b', respondAfter?: Pro
         }) }) };
     } });
 }
-function root(home: 'a' | 'b') { return <AuthProvider initialCredentials={null}><E2eePasswordRecoveryScreen homeTarget={`srv_home_${home}`} /></AuthProvider>; }
-async function mount(home: 'a' | 'b' = 'a') { screen = await renderScreen(root(home)); await waitForHomeGovernance(() => expect(screen?.findByTestId('restore-manual-secret-input')).not.toBeNull()); }
+function answerHome(id: string, home: HomeKey) {
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+        serverIdentity: { serverIdentityId: `srv_home_${home}` }, auth: { keyChallenge: { v2: true } },
+    } });
+    homes.answer(id, '/v1/features', { body: features });
+    homes.answer(id, '/v1/features/authenticated', { body: features });
+    homes.answer(id, '/v1/auth/challenge', { body: challenge(home) });
+    homes.answer(id, '/v1/auth', { body: { token } });
+    answerSecurity(id); answerPreparation(id, home);
+    homes.answer(id, CHANGE, { body: AccountPasswordMutationResponseV1Schema.parse({ v: 1, status: 'updated' }) });
+    homes.answer(id, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+}
+function root(home: HomeKey, returnTo?: string) {
+    return <AuthProvider initialCredentials={null}>
+        <WizardAuthReturnRouteContext.Provider value={returnTo ? { returnTo, abandon: vi.fn() } : null}>
+            <E2eePasswordRecoveryScreen homeTarget={`srv_home_${home}`} />
+        </WizardAuthReturnRouteContext.Provider>
+    </AuthProvider>;
+}
+async function mount(home: HomeKey = 'a', returnTo?: string) {
+    screen = await renderScreen(root(home, returnTo));
+    await waitForHomeGovernance(() => expect(screen?.findByTestId('restore-manual-secret-input')).not.toBeNull());
+}
 async function proveKey(backup = key) {
     await act(async () => { screen!.findByTestId('restore-manual-secret-input')!.props.onChangeText(backup); });
     await screen!.pressByTestIdAsync('restore-manual-submit');
@@ -119,18 +145,7 @@ beforeEach(async () => {
     // Both Accounts exist on their Homes while this device holds neither credential.
     await TokenStorage.removeCredentialsForServerUrl(HOME_A_URL, { serverId: homeAProfileId });
     await TokenStorage.removeCredentialsForServerUrl(HOME_B_URL, { serverId: homeBProfileId });
-    for (const [id, home] of [[homeAProfileId, 'a'], [homeBProfileId, 'b']] as const) {
-        const features = createRootLayoutFeaturesResponse({ capabilities: {
-            serverIdentity: { serverIdentityId: `srv_home_${home}` }, auth: { keyChallenge: { v2: true } },
-        } });
-        homes.answer(id, '/v1/features', { body: features });
-        homes.answer(id, '/v1/features/authenticated', { body: features });
-        homes.answer(id, '/v1/auth/challenge', { body: challenge(home) });
-        homes.answer(id, '/v1/auth', { body: { token } });
-        answerSecurity(id); answerPreparation(id, home);
-        homes.answer(id, CHANGE, { body: AccountPasswordMutationResponseV1Schema.parse({ v: 1, status: 'updated' }) });
-        homes.answer(id, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
-    }
+    for (const [id, home] of [[homeAProfileId, 'a'], [homeBProfileId, 'b']] as const) answerHome(id, home);
     resetServerFeaturesClientForTests();
     installPasswordKdfWorkerBoundary();
     router.replace.mockClear(); router.back.mockClear(); router.canGoBack.mockReturnValue(true);
@@ -194,6 +209,19 @@ it('replaces a password using the current tagged backup and original Account loc
     await waitForHomeGovernance(async () => expect(await TokenStorage.getCredentialsForServerUrl(HOME_A_URL, { serverId: homeAProfileId }))
         .toMatchObject({ secret: key, recoveryLocator: encodedLocator, legacyContentKey: rotated.legacyContentKey }));
 });
+it('hands the protected sign-in entry back only after recovering the exact Home', async () => {
+    // The root gate read and admitted the pending destination from the recovery URL.
+    const returnTo = '/?' + new URLSearchParams({
+        [PROTECTED_DESTINATION_PARAM]: JSON.stringify(['/settings/account', 'srv_home_b', false, 'account-1']),
+    });
+    await mount('b', returnTo);
+    await proveKey();
+    expect(router.replace).not.toHaveBeenCalled();
+    await replacePassword();
+    await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith(returnTo));
+    expect(getActiveServerSnapshot().serverId).toBe(resolveServerProfileScopeIdForIdentifier(homeBProfileId));
+});
+
 it('activates the exact recovered Home before showing its content, with another Home focused', async () => {
     await recoverOnHomeB(); await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith('/'));
     expect(getActiveServerSnapshot().serverId).toBe(resolveServerProfileScopeIdForIdentifier(homeBProfileId));
@@ -234,4 +262,25 @@ it('retires password preparation before effects when the exact Home target chang
     await act(async () => { release(); });
     expect(homes.requestsFor(CHANGE)).toHaveLength(0);
     expect(await TokenStorage.getCredentialsForServerUrl(HOME_A_URL, { serverId: homeAProfileId })).toBeNull();
+});
+it.each(['the Home', 'another machine', 'another machine after the first step'])('asks who answers before the replacement password leaves (%s answers)', async (answers) => {
+    const home = await homes.addHome({ name: 'Home C', serverUrl: HOME_C_URL, serverIdentityId: 'srv_home_c', accountId: 'account-1', credentials: { token, secret: key }, accountEncryptionMode: 'e2ee', active: false });
+    await TokenStorage.removeCredentialsForServerUrl(HOME_C_URL, { serverId: home });
+    answerHome(home, 'c');
+    await mount('c'); await proveKey();
+    await waitForHomeGovernance(() => expect(screen?.findByTestId('e2ee-password-recovery-password'), screen!.getTextContent()).not.toBeNull());
+    const takeOver = () => homes.answer(home, '/v1/features', { body: createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'srv_another_machine' } } }) });
+    if (answers === 'another machine') takeOver();
+    let release = () => {};
+    if (answers === 'another machine after the first step') answerPreparation(home, 'c', new Promise<void>(resolve => { release = () => { takeOver(); resolve(); }; }));
+    const submission = replacePassword(answers === 'the Home');
+    if (answers === 'another machine after the first step') await waitForHomeGovernance(() => expect(homes.requestsFor(PREPARE)).toHaveLength(1));
+    release();
+    await submission;
+
+    if (answers === 'the Home') { expect(homes.requestsFor(PREPARE)).toHaveLength(1); return; }
+    expect(homes.requestsFor(PREPARE)).toHaveLength(answers === 'another machine' ? 0 : 1);
+    expect(homes.requestsFor(CHANGE)).toHaveLength(0);
+    await waitForHomeGovernance(() => expect(screen!.getTextContent()).toContain(t('errors.homeIdentityMismatch', { home: 'Home C' })));
+    expect(screen!.findByTestId('e2ee-password-recovery-password')!.props.value).toBe(PASSWORD);
 });

@@ -1,10 +1,9 @@
 import type { PluginUiSelectActionInputRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
-import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 
 import { fetchSessionListQueryPageForHome } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
-import { readSessionListRowsForServerId, resolveSessionListHomeKey } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readSessionListAcceptedWorkspaceRef } from '@/sync/domains/session/sessionAcceptedWorkspace';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -29,30 +28,20 @@ export function createSessionSelectionPageReader(scope: ServerAccountScope, quer
     });
 }
 
-/** Choosing a Session to read also admits view-only access. Both pickers use the same list-page owner. */
-export function createOpenSessionPageReader(
-    serverId: string,
-    botQuery?: Readonly<{ query: SessionListQueryV1 | null }>,
-): SessionSelectionPageReader {
-    return createPageReader(serverId, (row, state) => {
-        if (!isReadableSessionSelectionCandidate(row)) return false;
-        if (!botQuery) return true;
-        const homeKey = resolveSessionListHomeKey(state.sessionListBotRowsByServerId, serverId);
-        return homeKey !== null && state.sessionListBotRowsByServerId[homeKey]?.[row.id] !== undefined;
-    }, botQuery?.query);
+/** Choosing a Session or Bot to read also admits view-only access: the ordinary pages carry both. */
+export function createOpenSessionPageReader(serverId: string): SessionSelectionPageReader {
+    return createPageReader(serverId, row => isReadableSessionSelectionCandidate(row));
 }
 
 function createPageReader(
     serverId: string,
     select: (candidate: SessionListRenderableSession & { serverId: string }, state: ReturnType<typeof storage.getState>) => boolean,
-    query?: SessionListQueryV1 | null,
 ): SessionSelectionPageReader {
     return async (cursor, signal) => {
         const page = await fetchSessionListQueryPageForHome(serverId, {
             membership: 'rowOnly',
             hydration: 'inline',
-            source: query ? { kind: 'query', body: query, allowV1Fallback: false }
-                : { kind: 'ordinary', path: '/v2/sessions', allowV1Fallback: true },
+            source: { kind: 'ordinary', path: '/v2/sessions', allowV1Fallback: true },
             cursor,
             signal,
         });

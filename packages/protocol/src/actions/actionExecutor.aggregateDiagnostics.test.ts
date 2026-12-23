@@ -60,7 +60,10 @@ it.each(['start', 'narration'] as const)('records a review %s transport failure 
     instructions: 'Review', outputs: ['walkthrough'], narrator: { engineId: 'claude' }, comparisonId: 'c'.repeat(64),
     cwd: '/workspace', source: { kind: 'workingTree' } }, { ...context, defaultSessionMachineId: 'm1' });
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { narration: { state: 'failed' } } });
-  expect(JSON.stringify(result)).not.toContain('failureCause');
+  // A failed start keeps its typed cause for the caller, never the transport's own text or stack.
+  if (phase === 'start') expect(result).toMatchObject({ result: { results: [{ ok: false,
+    failureCause: { errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: null, phase: 'action.execution_run.fanout.start' } }] } });
+  else expect(JSON.stringify(result)).not.toContain('failureCause');
   expect(diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({
     source: phase === 'start' ? 'action.execution_run.fanout.start' : 'action.review.narration',
     failureCause: expect.objectContaining({ errorClass: 'TypeError', errorCode: 'ECONNRESET' }),

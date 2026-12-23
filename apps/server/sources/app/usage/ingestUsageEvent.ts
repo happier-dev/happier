@@ -1,3 +1,4 @@
+import { PAID_AUTOMATIC_WORK_USAGE_SOURCE } from './usageSourceClassifier';
 import {
     USAGE_EVENT_INGEST_REFUSALS,
     UsageEventIngestRequestSchema,
@@ -48,7 +49,7 @@ export async function ingestNativeUsageEvents(accountId: string, rows: readonly 
     let inputRefusal: UsageEventIngestRefusalCode | undefined;
     for (const row of rows) {
         const parsed = UsageEventIngestRequestSchema.safeParse(row);
-        if (!parsed.success || !parsed.data.subject
+        if (!parsed.success || parsed.data.source === PAID_AUTOMATIC_WORK_USAGE_SOURCE || !parsed.data.subject
             || (sourceCoverage && !isSameNativeUsageCoverageSource(sourceCoverage, parsed.data.subject))) {
             inputRefusal = 'invalid-params';
             break;

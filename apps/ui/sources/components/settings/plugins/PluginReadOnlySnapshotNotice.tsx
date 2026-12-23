@@ -1,12 +1,14 @@
 import * as React from 'react';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { t } from '@/text';
 
-import type { PluginReadOnlySnapshotReason } from './model/pluginMarketplaceModel';
+import type { PluginReadOnlySnapshotNoticeState, PluginReadOnlySnapshotReason } from './model/pluginMarketplaceModel';
 
-function resolveNoticeSubtitle(reason: Exclude<PluginReadOnlySnapshotReason, 'refreshing'>): string {
-    if (reason === 'noTarget') return t('settingsPlugins.surfaces.chooseMachineInstalled');
+function resolveNoticeSubtitle(reason: Exclude<PluginReadOnlySnapshotReason, 'refreshing'>, noTargetDescription: string | undefined): string {
+    if (reason === 'noTarget') return noTargetDescription ?? t('settingsPlugins.surfaces.chooseMachineInstalled');
     if (reason === 'installationUnavailable') {
         return t('settingsPlugins.installationReadUnavailable');
     }
@@ -33,22 +35,45 @@ function resolveNoticeTitle(reason: Exclude<PluginReadOnlySnapshotReason, 'refre
  */
 export const PluginReadOnlySnapshotNotice = React.memo(function PluginReadOnlySnapshotNotice(props: Readonly<{
     testID: string;
-    reason: PluginReadOnlySnapshotReason;
+    /** The plugin model's notice: for a missing target it carries what the Machine selection still needs. */
+    notice: PluginReadOnlySnapshotNoticeState;
+    /** What choosing a machine gets on this page ("manage this plugin on it"); the plugin list's sentence otherwise. */
+    noTargetDescription?: string;
     onRetry?: () => void;
 }>) {
+    const { reason } = props.notice;
     // Retained content is already visible. Routine refresh is not a warning or a second
     // whole-surface loading state; failed reads below retain their recovery action.
-    if (props.reason === 'refreshing') return null;
+    if (reason === 'refreshing') return null;
+    // No Machine in the Home: there is nothing to choose, so the notice leads to adding one.
+    if (props.notice.reason === 'noTarget' && props.notice.need.kind === 'noMachine') {
+        return <PluginNoMachineNotice testID={props.testID} />;
+    }
     // Only failed reads from a reachable machine can be retried here.
-    const onRetry = props.reason === 'projectionUnavailable' || props.reason === 'installationUnavailable' ? props.onRetry : undefined;
+    const onRetry = reason === 'projectionUnavailable' || reason === 'installationUnavailable' ? props.onRetry : undefined;
     return (
         <AttentionBanner
             testID={props.testID}
             tone="warning"
-            title={resolveNoticeTitle(props.reason)}
-            description={resolveNoticeSubtitle(props.reason)}
+            title={resolveNoticeTitle(reason)}
+            description={resolveNoticeSubtitle(reason, props.noTargetDescription)}
             accessibilityLiveRegion="polite"
             action={onRetry ? { label: t('common.retry'), onPress: onRetry, testID: `${props.testID}-retry` } : null}
         />
     );
 });
+
+/** No Machine to choose yet: the chooser above is empty, so the notice names the need and opens Add a machine. */
+function PluginNoMachineNotice(props: Readonly<{ testID: string }>) {
+    const addMachine = useAddMachineAction(useRouter());
+    return (
+        <AttentionBanner
+            testID={props.testID}
+            tone="warning"
+            title={t('widgetGlances.needsMachineTitle')}
+            description={t('settingsPlugins.targetSelection.noMachine')}
+            accessibilityLiveRegion="polite"
+            action={addMachine}
+        />
+    );
+}

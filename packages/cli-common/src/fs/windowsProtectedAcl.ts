@@ -1,6 +1,7 @@
 import { execFile, spawnSync } from 'node:child_process';
 import { win32 } from 'node:path';
 
+import { toWindowsExtendedLengthPathForFs } from '../firstPartyRuntime/runtimeFsPath.js';
 import { requireWindowsSystemToolPath } from '../process/windows/windowsSystemToolPath.js';
 
 export type WindowsProtectedPathKind = 'directory' | 'file';
@@ -83,7 +84,10 @@ const WINDOWS_ACL_APPLY_SCRIPT = [
   '$inheritance = if ($Kind -eq "directory") { "OICI" } else { "" }',
   '$sddl = "D:P(A;$inheritance;FA;;;$Sid)(A;$inheritance;FA;;;$SystemSid)"',
   '$acl.SetSecurityDescriptorSddlForm($sddl, [System.Security.AccessControl.AccessControlSections]::Access)',
-  'Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop',
+  // Persist only the modified DACL. The PowerShell file-system provider can
+  // attempt to write the audit ACL even when callers have changed only access rules.
+  '$item = if ($Kind -eq "directory") { [System.IO.DirectoryInfo]::new($Path) } else { [System.IO.FileInfo]::new($Path) }',
+  '$item.SetAccessControl($acl)',
   '}',
 ].join('\n');
 
@@ -214,12 +218,18 @@ function verifyWindowsAclSnapshot(snapshot: WindowsAclSnapshot, currentUserSid: 
   if (expectedSids.size !== 0) throw new Error(`Windows protected path is missing a required ACL entry (${details})`);
 }
 
+// icacls.exe and Windows PowerShell fail with "path not found" past MAX_PATH unless they
+// receive the extended-length form, while Node opens those paths natively.
+function toolPath(path: string): string {
+  return toWindowsExtendedLengthPathForFs(path, 'win32');
+}
+
 function applyArgs(input: Readonly<{ path: string; kind: WindowsProtectedPathKind }>, sid: string): string[] {
-  return ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_ACL_APPLY_SCRIPT, input.path, sid, LOCAL_SYSTEM_SID, input.kind];
+  return ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_ACL_APPLY_SCRIPT, toolPath(input.path), sid, LOCAL_SYSTEM_SID, input.kind];
 }
 
 function inspectionArgs(path: string): string[] {
-  return ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_ACL_INSPECTION_SCRIPT, path];
+  return ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_ACL_INSPECTION_SCRIPT, toolPath(path)];
 }
 
 export function createWindowsProtectedAclBoundary(params: Readonly<{
@@ -242,7 +252,7 @@ export function createWindowsProtectedAclBoundary(params: Readonly<{
   return Object.freeze({
     async applyAndVerify(input) {
       const sid = await resolveSid();
-      await runChecked('icacls.exe', [input.path, '/setowner', `*${sid}`]);
+      await runChecked('icacls.exe', [toolPath(input.path), '/setowner', `*${sid}`]);
       await runChecked('powershell.exe', applyArgs(input, sid));
       await verify(input);
     },
@@ -271,7 +281,7 @@ export function createWindowsProtectedAclBoundarySync(params: Readonly<{
   return Object.freeze({
     applyAndVerify(input) {
       const sid = resolveSid();
-      runChecked('icacls.exe', [input.path, '/setowner', `*${sid}`]);
+      runChecked('icacls.exe', [toolPath(input.path), '/setowner', `*${sid}`]);
       runChecked('powershell.exe', applyArgs(input, sid));
       verify(input);
     },

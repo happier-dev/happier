@@ -181,20 +181,18 @@ async function applyResourceReplacementInTx(
         return { ok: false, error: "resource_corrupt" };
     }
 
-    const [currentGroups, currentMembers, currentLimits] = await Promise.all([
-        tx.teamCredentialGroupGrant.findMany({
-            where: { resourceId: resource.id },
-            select: { teamGroupId: true, deliveryMode: true, allowTeamAutomations: true },
-        }),
-        tx.teamCredentialMemberGrant.findMany({
-            where: { resourceId: resource.id },
-            select: { teamMembershipId: true, deliveryMode: true, allowTeamAutomations: true },
-        }),
-        tx.teamCredentialUsageLimit.findMany({
-            where: { resourceId: resource.id },
-            select: { id: true, subjectKind: true, subjectId: true, period: true, metric: true, enabled: true },
-        }),
-    ]);
+    const currentGroups = await tx.teamCredentialGroupGrant.findMany({
+        where: { resourceId: resource.id },
+        select: { teamGroupId: true, deliveryMode: true, allowTeamAutomations: true },
+    });
+    const currentMembers = await tx.teamCredentialMemberGrant.findMany({
+        where: { resourceId: resource.id },
+        select: { teamMembershipId: true, deliveryMode: true, allowTeamAutomations: true },
+    });
+    const currentLimits = await tx.teamCredentialUsageLimit.findMany({
+        where: { resourceId: resource.id },
+        select: { id: true, subjectKind: true, subjectId: true, period: true, metric: true, enabled: true },
+    });
     const currentAudience = readTeamCredentialAudience({ allMembersDeliveryMode: resource.allMembersDeliveryMode,
         groupGrants: currentGroups, memberGrants: currentMembers });
     if (!currentAudience.success) return { ok: false, error: "resource_corrupt" };
@@ -452,10 +450,8 @@ async function applyResourceReplacementInTx(
     });
     if (updated.count !== 1) return { ok: false, error: "resource_changed" };
     if (nextAudienceChanged) {
-        await Promise.all([
-            tx.teamCredentialGroupGrant.deleteMany({ where: { resourceId: resource.id } }),
-            tx.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id } }),
-        ]);
+        await tx.teamCredentialGroupGrant.deleteMany({ where: { resourceId: resource.id } });
+        await tx.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id } });
         if (scopedNextAudience.groupGrants.length > 0) {
             const rows = scopedNextAudience.groupGrants.map((grant) => ({ resourceId: resource.id, ...grant }));
             for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 5 })) {
@@ -688,10 +684,8 @@ export async function updateTeamCredentialResourceInTx(
         const consent = await authority.requireCustodianConsent();
         if (!consent.ok) return consent;
     }
-    const [currentGroups, currentMembers] = await Promise.all([
-        tx.teamCredentialGroupGrant.findMany({ where: { resourceId: resource.id }, select: { teamGroupId: true, deliveryMode: true, allowTeamAutomations: true } }),
-        tx.teamCredentialMemberGrant.findMany({ where: { resourceId: resource.id }, select: { teamMembershipId: true, deliveryMode: true, allowTeamAutomations: true } }),
-    ]);
+    const currentGroups = await tx.teamCredentialGroupGrant.findMany({ where: { resourceId: resource.id }, select: { teamGroupId: true, deliveryMode: true, allowTeamAutomations: true } });
+    const currentMembers = await tx.teamCredentialMemberGrant.findMany({ where: { resourceId: resource.id }, select: { teamMembershipId: true, deliveryMode: true, allowTeamAutomations: true } });
     const currentAudience = readTeamCredentialAudience({ allMembersDeliveryMode: resource.allMembersDeliveryMode,
         groupGrants: currentGroups, memberGrants: currentMembers });
     if (!currentAudience.success) return { ok: false, error: 'resource_corrupt' };
@@ -818,10 +812,8 @@ export async function updateTeamCredentialResourceInTx(
     } });
     if (updated.count !== 1) return { ok: false, error: "resource_changed" };
     if (isLoweringDisclosure) {
-        await Promise.all([
-            tx.teamCredentialGroupGrant.deleteMany({ where: { resourceId: resource.id } }),
-            tx.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id } }),
-        ]);
+        await tx.teamCredentialGroupGrant.deleteMany({ where: { resourceId: resource.id } });
+        await tx.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id } });
         if (storedNextAudience.groupGrants.length) await tx.teamCredentialGroupGrant.createMany({
             data: storedNextAudience.groupGrants.map(grant => ({ resourceId: resource.id, ...grant })),
         });

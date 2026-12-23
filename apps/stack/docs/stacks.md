@@ -93,6 +93,10 @@ Changes to the shared checkout's dependency publication are reported as capture 
 they do not refuse a QA launch. Moving-source development keeps its dependency checks.
 Daemon status reads report capture drift as information and remain available.
 
+For a stack with a persisted remote server placement, start source with `--runtime=source`.
+If the remote placement is unavailable or target execution is disabled, startup refuses before
+preparing a local server. To move retained server data, use the explicit server placement move.
+
 Dev mode:
 
 ```bash
@@ -138,6 +142,12 @@ hands off ownership or the command returns a pending runner. Losing the starter
 during that interval interrupts its runner. A background runner keeps running
 after handoff.
 
+When a background launch requests a daemon against an external Home, it
+waits for the runner to publish the daemon placement. A placed daemon that
+needs credentials reports `readiness=sign-in-required` and remains available
+for sign-in. `stack dev --background` exits nonzero when the runner fails or
+readiness stays pending. A pending runner continues in the background.
+
 Build UI for a stack (server-light serving):
 
 ```bash
@@ -177,6 +187,8 @@ running service or a verified endpoint.
 
 `hstack dev <name> --no-server --server-url=<url>` uses the supplied Home and
 starts without selecting a local server port.
+In 0.3 development, a placed daemon connects directly to an external Home,
+so its worker must be able to reach that URL.
 Archiving a Stack on its execution host releases its service port reservations.
 Any listener still bound on that host continues to occupy its port.
 
@@ -210,10 +222,13 @@ closure is unchanged. Changed runtime dependencies and unfinished or failed
 dependency publications still require recovery through the dependency owner.
 
 `hstack stack dev <stack> --restart` prepares the current daemon source before
-replacing it through the daemon lifecycle owner. A restart of the build
-authority refuses with a busy publication lease while a source-bundle build
-holds that lease. Retry after the build completes. Ordinary startup and
-recovery continue to use the retained source generation.
+replacing it through the daemon lifecycle owner. When restarting the build
+authority, the command waits for the active source producer to release its
+publication lease before retiring the running stack. On Linux, a source build
+can release its compute reservation while it still holds the lease to finish
+publishing. A `publication-blocked` waiter can therefore appear alongside
+zero active reservations. Ordinary startup and recovery continue to use the
+retained source generation.
 
 In 0.3 development, the repository development daemon captures the checkout
 once per source build. Its build holds the installed checkout inputs through
@@ -344,23 +359,33 @@ policy from the selected commit before launching services. Repo-dev follows the
 primary checkout's `origin/v0.3` reflog. Other committed stacks follow the primary
 checkout's HEAD reflog. The follower checks out the selected commit in the detached
 worktree, and Git rewrites only the changed files. When the policy inputs change, the follower also
-refreshes the generated module. The live watchers react as to an edit. A daemon
-reload replaces the running daemon only when it prepared a different source
-generation; an unchanged generation or a failed build keeps it. Daemon recovery
-starts a daemon only when none is present and keeps a live daemon whose control
-endpoint does not answer. The
-reload coordinator coalesces: one advance at a time, and commits landing meanwhile
-end in one advance to the newest commit. `stack dev <stack> --restart` first moves
-the clean worktree to the followed ref's newest commit, then prepares dependencies,
-Expo, bundles and migrations on it while the incumbent still serves; a preparation
-failure, including a worktree that preparation dirtied, leaves the incumbent serving.
-Keep the worktree clean. Local edits and
-untracked files outside Git's ignore rules refuse startup or advance. A refused
-advance keeps the loaded revision, records `runtime.committedHead.phase = refused`
-in `stack info`, and, with
-`HAPPIER_STACK_BOARD=<board path relative to the primary checkout>`, posts one
-URGENT to Systemic and the committing lanes. Stack info shows `runtime.sourceMode`
-(`live`/`committed`) and `runtime.committedHead`. A checkout that is not a linked
+refreshes the generated module. Metro observes the changed files directly. The
+checkout follows new commits while runtime work is in flight, including in
+background dev sessions. The reload coordinator finishes the active work and
+coalesces intervening changes into a pass over the newest inputs. Local services
+activate when their own preparation and readiness checks pass. Optional worker
+publication proceeds independently, with failures reported in the Stack log.
+The committed migration selection is republished when its migration inputs
+change. For a watched server replacement, the Stack log identifies the selected
+source generation and then reports its activation with the serving process PID.
+
+With `--no-watch`, the checkout still advances and server and daemon refreshes
+require an explicit restart. An unchanged daemon generation or a failed build
+keeps the incumbent. Daemon recovery starts a daemon only when none is present
+and keeps a live daemon whose control endpoint does not answer. A refused runtime
+build or replacement is reported by the runtime reload coordinator, and subsequent
+commits can still refresh the services.
+
+`stack dev <stack> --restart` first moves the clean worktree to the followed
+ref's newest commit, then prepares dependencies, Expo, bundles and migrations on
+it while the incumbent serves. A preparation failure leaves the incumbent serving.
+Keep the worktree clean. Local edits and untracked files outside Git's ignore
+rules refuse startup or advance. A refused checkout advance keeps the previous
+checkout revision and records `runtime.committedHead.phase = refused` in
+`stack info`. With `HAPPIER_STACK_BOARD=<board path relative to the primary checkout>`,
+it also posts one URGENT to Systemic and the committing lanes. Stack info shows
+`runtime.sourceMode` (`live`/`committed`) and `runtime.committedHead` for the
+checkout. Read the component runtime state to see what's serving. A checkout that is not a linked
 worktree is refused, so committed mode never runs the shared checkout. Web exports
 stay on demand, built from the same stable path.
 
@@ -398,8 +423,8 @@ Stack. That derivation also writes each plugin package's ignored
 carries only the committed ones), so Plugin UI preparation finds every
 manifest; a change to the generator itself builds a new base. Each reload prepares a new tree beside the running one; `stack stop`
 (including a restart's stop) releases every tree except the selected one, and a
-base no Stack tree references is deleted (the newest base per host is kept). QA Stacks never build their own
-web export: they adopt the producer's shared export or use live Expo.
+base no Stack tree references is deleted (the newest base per host is kept). QA Stacks
+use the shared Expo producer or adopt the shared web export for the named cut.
 
 Native runtime support (packaged Provider runtime binaries, process-custody
 helpers, the Iroh addon and Session holders) comes from the daemon support owner,
@@ -437,13 +462,18 @@ capture; this does not provide automatic rollback or overlapping handover.
 Execution hosts have no Git metadata: the controller ships a description of the
 selected revision to each host's reload worker, which deletes it after use.
 
-App-only screen edits are served by borrowed Expo/Metro, which reads the live
-checkout; refresh the app or browser to replay them. A QA verdict on a revision
-uses that revision's shared web export (`--ui=export` builds it once; every Stack
-on the same revision and overlay adopts it). On a source tree the export reads the
-Stack's server tree, so commits and edits in the checkout while it waits for
-admission neither change nor refuse it; a base also keeps the UI's generated
-inputs (vendored `public/` assets).
+For shared QA, borrowed Expo serves the producer's committed checkout. To
+verify an App change, have the producer load the commit that carries it, then
+reopen the browser and verify the loaded App revision and the intended Home.
+
+On 2026-12-22, signed Team Sessions and Machine Setup overlapped on Metro `5fb07b46af813cbc` while an unrelated dirty [Services manifest](../../cli/assets/bundled-plugin-manifests/machine-services.json) broke native Discovery.
+Team Sessions cold-opened that bundle. Machine Setup hard-reopened on `c7dd8ac0ea6fad50` and still showed the archived preset.
+The [QA board readbacks](../../../.project/plans/2026-10-26-implementation/BOARD.md) are at 13:57, 13:59, 14:01, and 14:02 UTC.
+
+A source Stack using `--ui=export` adopts the shared export for its named cut
+and matching overlay. The export reads the Stack's server tree, which keeps
+its selected inputs while it waits for admission, including generated UI inputs
+such as vendored `public/` assets.
 
 Every verdict includes elapsed milliseconds. `NOT_READY` identifies the failing
 check and its evidence; `READY` includes the component identities. Verification
@@ -543,10 +573,12 @@ replacement, and waits for its readiness. Activation records the selection it
 replaces (`source-runtime/rollback.json`), and retirement keeps that
 revision's tree. If the replacement fails to start or become ready after
 retirement, the controller's restart owner selects the incumbent revision
-again (on each execution host too) and restarts it once, then reports
-`ESOURCERELOADROLLEDBACK`, or `ESOURCERELOADROLLBACKFAILED` if the incumbent
-revision did not restart either. A readiness budget that runs out on a live
-runner is reported as pending, not rolled back. A successful reload releases
+again (on each execution host too) and restarts it once. It reports
+`ESOURCERELOADROLLEDBACK` after confirming readiness, or
+`ESOURCERELOADROLLBACKFAILED` if the incumbent fails to reach readiness. If the
+incumbent runner stays alive past its readiness budget, the failure carries
+`ESTACKREADINESSPENDING` and the runner continues starting. A live replacement
+that exhausts its readiness budget stays pending. A successful reload releases
 the controller's rollback record. The controller and execution hosts retire
 obsolete server and daemon trees once the replacement is ready. A tree stays
 on disk while a Stack on the host selects it, a rollback record names it, or
@@ -675,7 +707,9 @@ Refresh a named participant with the same command and `--identity=<name>`, then 
 
 For an exported-UI-only change, use `node ./apps/stack/scripts/repo_local.mjs stack build exp1 --web --runtime=source --json`. This follows the observed server host and replaces its served export through the existing publication owner, keeping the server and daemons running. Reload the browser after publication. These component commands report their own results; they do not run the full reload READY verification. `stack runtime activate --web|--server|--daemon` selects native artifact snapshots and does not restart running source components.
 
-Source startup with `--ui=borrowed` skips the web export and uses the configured `HAPPIER_STACK_EXPO_SOURCE_STACK`. Setting the producer reference alone does not select borrowed UI. UI-only changes need a deliberate browser reload.
+Select `--ui=borrowed` at source startup to use the producer named by
+`HAPPIER_STACK_EXPO_SOURCE_STACK`. Reopen the browser after the producer loads
+a new App revision.
 
 On a revision-tree source Stack, include `--managed-guest` on the reload when the daemon will install a source-built CLI into a managed guest. Ordinary daemon reloads skip the native guest payload. Source Homes configured to export guest CLI archives still prepare their advertised payloads.
 
@@ -911,6 +945,8 @@ Set `HAPPIER_STACK_REMOTE_SERVER_ENV_FILE` or `HAPPIER_STACK_REMOTE_DAEMON_ENV_F
 
 SQLite `DATABASE_URL=file:...` values belong to the host that owns the retained database and are not projected from the controller. The target keeps its existing local database URL. Network database URLs, including PostgreSQL URLs, remain explicit operator settings and are projected.
 
+Creating a placed Server Light Stack with PostgreSQL requires `DATABASE_URL` in the operator Stack env. The worker passes that projected value to Stack creation through standard input.
+
 Known input-file settings (including `NODE_EXTRA_CA_CERTS`, scoped Git CA paths and `HAPPIER_MANAGED_NODE_BIN`) and `NODE_PATH` directories must be readable on the target; relative paths use its repository directory. Missing paths yield `remote_stack_env_path_unavailable` and stop lifecycle retries. A missing `HAPPIER_MANAGED_NODE_BIN` error names its configured target path and tells you to remove or correct the override in the controller stack env before starting again; it does not fall back to another runtime. Other file-setting failures name only the variable, keeping its value private. Provision files on the target and configure their target paths here; files are not copied.
 
 To remove keys:
@@ -1033,6 +1069,11 @@ To check / authenticate a stack, run:
 hstack stack auth <stack> status
 hstack stack auth <stack> login
 ```
+
+For a named daemon-only Stack, set `HAPPIER_SERVER_URL` in the Stack's `env`
+file to use that Home for login before the daemon starts. If the Home's public
+address differs, set `HAPPIER_PUBLIC_SERVER_URL` in the same file. A verified
+running endpoint takes precedence.
 
 Notes:
 - You can run **multiple daemons for the same stack** on **different accounts** using `--identity=<name>`.

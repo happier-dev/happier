@@ -4,6 +4,8 @@ import type {
   WorkflowValidationIssue,
 } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { readWorkflowDocumentAuthoredDetailsV1, type WorkflowDocumentAuthoredDetailsV1, type WorkflowDocumentYamlLocationV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
+
 import type { TranslationKeyNoParams } from '@/text';
 
 import {
@@ -44,6 +46,7 @@ export type WorkflowImportResult =
     /** A fresh unsaved review draft. Never the caller's `currentDraft`. */
     draft: WorkflowEditorDraft;
     definition: WorkflowDefinitionV1;
+    description?: string;
   }>
   | Readonly<{
     ok: false;
@@ -55,6 +58,7 @@ export type WorkflowImportResult =
      */
     messageKey: TranslationKeyNoParams | null;
     issues: readonly WorkflowValidationIssue[];
+    yamlLocation?: WorkflowDocumentYamlLocationV1;
     /** The unchanged `currentDraft`, by identity. */
     draft: WorkflowEditorDraft;
     /**
@@ -63,6 +67,7 @@ export type WorkflowImportResult =
      * never expose a draft that could silently discard unknown input.
      */
     repairDraft?: WorkflowEditorDraft;
+    description?: string;
   }>;
 
 const IMPORT_FAILURE_MESSAGE_KEYS = {
@@ -80,7 +85,7 @@ type WorkflowImportParams = Readonly<{
   /** The draft currently open in the editor; returned unchanged on failure. */
   currentDraft: WorkflowEditorDraft;
   draftId: string;
-  /** The document carries no title, so the review draft is unnamed by default. */
+  /** Fallback title when the document omits one. */
   name?: string;
 }>;
 
@@ -104,9 +109,11 @@ export async function importWorkflowDocumentViaAction(params: WorkflowImportPara
 /** Export open authored content through the same validated Action as saved definitions. */
 export async function exportWorkflowDocumentViaAction(params: Readonly<(
   { draft: WorkflowEditorDraft } | { definition: WorkflowDefinitionV1 }
-) & { accountLifetime?: ServerAccountScopeLifetime | null; format?: 'yaml' }>) {
+) & WorkflowDocumentAuthoredDetailsV1 & { accountLifetime?: ServerAccountScopeLifetime | null; format?: 'yaml' }>) {
+  const title = 'draft' in params ? params.draft.name.trim() || undefined : params.title;
   return callWorkflowAction({ actionId: 'workflow.definition.export',
     input: { draft: 'draft' in params ? buildWorkflowDefinitionCandidate(params.draft) : params.definition,
+      ...readWorkflowDocumentAuthoredDetailsV1({ title, description: params.description }),
       ...(params.format === undefined ? {} : { format: params.format }) },
     ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }),
     parseResult: value => WorkflowDefinitionExportResultV1Schema.parse(value) });
@@ -125,7 +132,7 @@ function projectImportedWorkflowDocument(params: WorkflowImportParams, parsed: W
     code: WorkflowImportFailureCode,
     issues: readonly WorkflowValidationIssue[] = [],
     repairDraft?: WorkflowEditorDraft,
-  ): WorkflowImportResult => ({
+  ): Extract<WorkflowImportResult, { ok: false }> => ({
     ok: false,
     code,
     messageKey: code === 'invalid_definition' ? null : IMPORT_FAILURE_MESSAGE_KEYS[code],
@@ -136,30 +143,33 @@ function projectImportedWorkflowDocument(params: WorkflowImportParams, parsed: W
 
   if (!parsed.ok) {
     if (parsed.code === 'workflow_document_invalid_json') return failure('invalid_json');
-    if (parsed.code === 'workflow_document_invalid_yaml') return failure('invalid_yaml');
+    if (parsed.code === 'workflow_document_invalid_yaml') return {
+      ...failure('invalid_yaml'), ...(parsed.yamlLocation === undefined ? {} : { yamlLocation: parsed.yamlLocation }),
+    };
     if (parsed.code === 'workflow_document_unsupported_version') return failure('unsupported_version');
     if (parsed.code === 'workflow_document_invalid') return failure('invalid_document');
     const definition = parsed.normalizedDefinition;
-    return failure(
+    return { ...failure(
       'invalid_definition',
       parsed.issues,
       definition === undefined
         ? undefined
         : buildWorkflowEditorDraftFromDefinition({
           draftId: params.draftId,
-          name: params.name ?? '',
+          name: parsed.title ?? params.name ?? '',
           definition,
         }),
-    );
+    ), ...(parsed.description === undefined ? {} : { description: parsed.description }) };
   }
   const definition = parsed.document.definition;
 
   return {
     ok: true,
     definition,
+    ...(parsed.document.description === undefined ? {} : { description: parsed.document.description }),
     draft: buildWorkflowEditorDraftFromDefinition({
       draftId: params.draftId,
-      name: params.name ?? '',
+      name: parsed.document.title ?? params.name ?? '',
       definition,
       editability: parsed.editability,
     }),

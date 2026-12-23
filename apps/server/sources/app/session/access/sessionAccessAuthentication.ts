@@ -1,6 +1,6 @@
 import type { AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import type { ApiTokenGrantV1, CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
-import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionServerPrincipalV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import {
     qualifyTeamAuthenticationsInTx,
@@ -45,21 +45,30 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
     externalActionInputConstraints?: CallerInputConstraintsV1;
     externalActionExecutionAuthorizationBinding?: Pick<ExternalActionExecutionAuthorizationBindingV1, 'sessionActionOrigin'>
         & Partial<Pick<ExternalActionExecutionAuthorizationBindingV1, 'actionId' | 'approvalDecisionAdmission'>>;
-}>): SessionAccessAuthentication {
-    if (!request.authAuthority) {
+}>, admittedExternalCaller?: ExternalActionServerPrincipalV1): SessionAccessAuthentication {
+    const authority = admittedExternalCaller?.authority ?? request.authAuthority;
+    if (!authority) {
         throw new Error("Verified request authentication authority is unavailable");
     }
     if (request.externalActionExecutionAuthorized === true && !request.externalActionInputConstraints) {
         throw new Error("Verified Action input constraints are unavailable");
     }
+    const installedOrigin = admittedExternalCaller && 'sessionActionOrigin' in admittedExternalCaller
+        ? admittedExternalCaller.sessionActionOrigin : undefined;
+    const signedAuthentication = admittedExternalCaller && 'authentication' in admittedExternalCaller
+        ? admittedExternalCaller.authentication : undefined;
     const contentDisclosureSessionId = request.sessionRuntimePrincipal?.sessionId
+        ?? installedOrigin?.caller.sessionId
         ?? (request.externalActionExecutionAuthorized === true
             ? request.externalActionExecutionAuthorizationBinding?.sessionActionOrigin?.caller.sessionId : undefined);
+    const tokenEpoch = signedAuthentication?.tokenEpoch ?? request.authTokenEpoch;
     return {
         env: process.env,
-        authority: request.authAuthority,
-        ...(isVerifiedPresentPersonRequest(request) ? { verifiedPresentAccountCredential: true } : {}),
-        authenticationEvidence: request.authTokenAuthenticationEvidence,
+        authority,
+        ...(authority === "present_user" && isVerifiedPresentPersonRequest(request)
+            ? { verifiedPresentAccountCredential: true } : {}),
+        authenticationEvidence: signedAuthentication
+            ? signedAuthentication.evidence : request.authTokenAuthenticationEvidence,
         ...(request.externalActionExecutionAuthorized === true
             && request.externalActionExecutionAuthorizationBinding?.actionId === 'approval.request.decide'
             ? { approvalDecisionAdmission: request.externalActionExecutionAuthorizationBinding.approvalDecisionAdmission } : {}),
@@ -76,7 +85,7 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
         ...(request.apiTokenPrincipal
             && !(request.externalActionExecutionAuthorized === true && request.externalActionSessionAccessAdmitted === true)
             ? { apiTokenGrant: request.apiTokenPrincipal.grant } : {}),
-        ...(request.authTokenEpoch !== undefined ? { tokenEpoch: request.authTokenEpoch } : {}),
+        ...(tokenEpoch !== undefined ? { tokenEpoch } : {}),
         ...(request.sessionRuntimePrincipal
             ? { sessionRuntimePrincipal: request.sessionRuntimePrincipal }
             : {}),

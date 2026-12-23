@@ -136,6 +136,8 @@ export type NativeDiskScanRecord = z.infer<typeof scanRecord>;
 export type NativeDiskScanSummary = z.infer<typeof summary>;
 export type NativeDiskMeasureRequest = Readonly<{
     paths: readonly string[];
+    /** Omit these subtrees from enclosing roots. Explicit roots within them still get measured. */
+    excludedPaths?: readonly string[];
     /** Additional distinct reclaimability sets, evaluated by the same physical walk. */
     unions?: readonly Readonly<{ id: string; paths: readonly string[]; excludeIncomplete?: boolean }>[];
     /** Only pile review asks the Linux backend to measure shared extents. */
@@ -152,6 +154,8 @@ export type NativeDiskScanRequest = Readonly<{
     resumeFrom?: readonly string[];
     /** Same interrupted scan's retained Skip boundaries; never fresh-scan exclusions. */
     skippedPaths?: readonly string[];
+    /** Subtrees outside this index's disclosure scope, excluded before measurement. */
+    excludedPaths?: readonly string[];
     priorityHints?: readonly string[];
     atomicRules?: readonly Readonly<{ names?: readonly string[]; manifests?: readonly string[]; parentName?: string;
         manifestParentLevel?: number; paths?: readonly string[] }>[];

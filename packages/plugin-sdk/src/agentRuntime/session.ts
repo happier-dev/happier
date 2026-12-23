@@ -5,6 +5,7 @@ import type {
   TerminalHostHandle,
 } from '@happier-dev/agents';
 import type { AgentTerminalLaunchPlan, AgentTerminalLaunchRequest } from './surfaces.js';
+import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import type { NativeSubagentControlRequestV1, NativeSubagentControlResultV1 } from '@happier-dev/protocol/sessions/subagents';
 import type { MANAGED_SESSION_HOOKS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PluginDevLoopActionInputById, PluginDevLoopActionResultById } from '../actions/dtos/pluginDevLoopActionDtos.generated.js';
@@ -116,33 +117,7 @@ export type AgentConnectedServicesProviderStateSharingPolicy = Readonly<{
 
 export type AgentSessionProviderBinding = Readonly<{
   upstream: AgentSessionProviderBindingUpstream;
-  model: Readonly<{
-    id: string;
-    name: string;
-    description?: string;
-    contextWindowTokens?: number;
-    extendedContextModelId?: string;
-    modelOptions?: readonly Readonly<{
-      id: string;
-      name: string;
-      description?: string;
-      type: string;
-      currentValue: string;
-      options?: readonly Readonly<{
-        value: string;
-        name: string;
-        description?: string;
-      }>[];
-      overridesWhenOn?: Readonly<{
-        optionIds: readonly string[];
-        forcedValue?: string;
-      }>;
-    }>[];
-    capabilities?: Readonly<{
-      toolRoundTrips?: 'supported' | 'unsupported' | 'unknown';
-      reasoningControls?: 'supported' | 'unsupported' | 'unknown';
-    }>;
-  }>;
+  model: ProviderModelDescriptorV1;
   materialization:
     | Readonly<{ v: 1; kind: 'spawnEnv' }>
     | Readonly<{
@@ -580,6 +555,23 @@ export type AgentSessionRuntimeEvent =
       diagnostic: PluginDiagnosticData;
     }>;
 
+type SourceDerivedRuntimeEvent = Extract<AgentSessionRuntimeEvent,
+  { kind: 'tool-result' | 'transcript-message-committed' } | { kind: 'context-compaction'; phase: 'completed' }>;
+
+/** A native historical fact with its original source timestamp and no live Turn ownership. */
+export type AgentHistoricalSourceTranscriptEvent = {
+  [Event in SourceDerivedRuntimeEvent as Event['kind']]: Omit<Event, 'sessionId' | 'sequence' | 'turnId' | 'agentTurnId'>;
+}[SourceDerivedRuntimeEvent['kind']];
+
+export type AgentSourceTranscriptObservation = Readonly<{
+  providerSessionId: string;
+  sourceId: string;
+  row: JsonValue;
+  phase?: 'initial_replay';
+  /** Resolves once the host has taken durable custody of a derived historical fact. */
+  publishHistorical?: (event: AgentHistoricalSourceTranscriptEvent) => Promise<void>;
+}>;
+
 export type AgentSessionRuntimeAuthApplyRequest = Readonly<{
   serviceId: string;
   reason?:
@@ -955,18 +947,16 @@ export interface AgentSessionRuntime extends Disposable {
   ): void | Promise<void>;
   /**
    * Receives ordered native source evidence after preceding output has durable
-   * custody. Initial replay establishes provider correlation only; it must not
-   * admit historical rows as fresh work. Omitted phase retains live semantics.
+   * custody. Initial replay establishes provider correlation and may publish
+   * historical derived facts. It must not admit historical rows as fresh work.
+   * Omitted phase retains live semantics for the observed row.
    */
-  observeSourceTranscript?(input: Readonly<{
-    providerSessionId: string;
-    sourceId: string;
-    row: JsonValue;
-    phase?: 'initial_replay';
-  }>): Promise<void>;
+  observeSourceTranscript?(input: AgentSourceTranscriptObservation): Promise<void>;
   /** Fetch catch-up history for this admitted Cloud Session on current user demand. */
   readCloudTranscript?(input: Readonly<{
     after: string | null;
+    /** The latest unfinished host Turn and the vendor ID it was accepted under, for a runtime opened after it. */
+    retainedTurn?: Readonly<{ turnId: string; agentTurnId: string }>;
     signal: AbortSignal;
   }>): Promise<
     | Readonly<{

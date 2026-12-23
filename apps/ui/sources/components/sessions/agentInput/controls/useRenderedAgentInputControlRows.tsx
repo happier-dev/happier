@@ -47,6 +47,8 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
     hasProfile: boolean;
     profileChipAnchorRef: React.RefObject<View | null>;
     profileIcon: IconName;
+    profileIconColor?: string;
+    profileAccessibilityLabel?: string;
     profileLabel: string | null;
     onProfilePress: () => void;
     hasEnvVars: boolean;
@@ -138,6 +140,8 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
             hasProfile: params.hasProfile,
             profileChipAnchorRef: params.profileChipAnchorRef,
             profileIcon: params.profileIcon,
+            profileIconColor: params.profileIconColor,
+            profileAccessibilityLabel: params.profileAccessibilityLabel,
             profileLabel: params.profileLabel,
             onProfilePress: params.onProfilePress,
             hasEnvVars: params.hasEnvVars,
@@ -242,6 +246,8 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
         params.permissionChipLabel,
         params.profileChipAnchorRef,
         params.profileIcon,
+        params.profileIconColor,
+        params.profileAccessibilityLabel,
         params.profileLabel,
         params.resumeIsChecking,
         params.resumeChipAnchorRef,

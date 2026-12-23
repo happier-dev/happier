@@ -333,5 +333,6 @@
   "plugins.azureDevops.ui.files.added": "Afegit",
   "plugins.azureDevops.ui.files.deleted": "Suprimit",
   "plugins.azureDevops.ui.files.renamed": "Canviat de nom",
-  "plugins.azureDevops.ui.files.folder": "Carpeta"
+  "plugins.azureDevops.ui.files.folder": "Carpeta",
+  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace": "Prepara l'espai de treball de revisió d'Azure DevOps"
 }

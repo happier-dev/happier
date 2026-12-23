@@ -6,6 +6,7 @@ import { Encryption } from '@/sync/encryption/encryption';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
 import { resetSessionByIdHttpReadsForTests } from '@/sync/engine/sessions/sessionByIdHttp';
 import { createSessionAccessFixture, createSessionFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { resolveMachineLiveStreamContent } from './resolveMachineLiveStreamContent';
 
 // HTTP is the boundary: Session access projection, key admission and cipher stay real.
@@ -23,6 +24,30 @@ afterEach(() => { fetchBoundary.mockReset(); resetSessionByIdHttpReadsForTests()
 const requestUrl = (input: unknown) => input instanceof Request ? input.url : String(input);
 
 describe('Session Browser live-stream content', () => {
+    it('reads the Session through the certificate its Home requires', async () => {
+        const sessionId = 'session-protected';
+        const response = createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId,
+            metadataLayoutVersion: 1, metadata: null, ownerMetadataView: null, access: createSessionAccessFixture('view') }));
+        const listener = 'http://127.0.0.1:49177';
+        const certificateEndpoint: PreparedHomeCertificateEndpoint = {
+            origin: 'https://session-browser.test', bindingId: 'stream-certificate',
+            endpoint: {
+                leaseId: 'stream-lease',
+                requestUrl: upstream => `${listener}${new URL(upstream).pathname}${new URL(upstream).search}`,
+                requestHeaders: headers => { const next = new Headers(headers); next.set('x-admission', 'stream'); return next; },
+                socketDial: endpoint => ({ endpoint, extraHeaders: {} }),
+                release: async () => {},
+            },
+        };
+        fetchBoundary.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => (
+            requestUrl(input).startsWith(listener) && new Headers(init?.headers).get('x-admission') === 'stream'
+                ? Response.json(response) : new Response(null, { status: 400 })
+        ));
+        await expect(resolveMachineLiveStreamContent({ machineId: 'owner-machine', targetServerId: 'home',
+            targetServerUrl: 'https://session-browser.test', token: 'token', credentials: { token: 'token' },
+            encryption: null, certificateEndpoint }, sessionId)).resolves.toEqual({ mode: 'plain' });
+    });
+
     it.each(['plain', 'e2ee', 'missing-key'] as const)('uses the shared Session material without opening a Machine key (%s)', async mode => {
         const accountSecret = new Uint8Array(32).fill(7);
         const encryption = await Encryption.create(accountSecret);

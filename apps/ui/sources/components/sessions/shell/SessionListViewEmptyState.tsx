@@ -56,7 +56,7 @@ function resolveAction(
     if (action === 'browse_all_accessible') {
         return { titleKey: sessionListSubjectCopyKey('sessionsList.queryBrowseAllAccessible', props.filters.show), onPress: props.onBrowseAllAccessible };
     }
-    if (action === 'show_inactive') return { titleKey: 'sessionsList.filtersInactiveShow', onPress: props.onShowInactive };
+    if (action === 'show_inactive') return { titleKey: 'sessionsList.filterClearOne', onPress: props.onShowInactive };
     return null;
 }
 

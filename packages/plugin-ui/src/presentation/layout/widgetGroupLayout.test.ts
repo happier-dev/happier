@@ -99,17 +99,31 @@ describe('packWidgetGroupBands', () => {
       {
         kind: 'columns',
         key: 'a',
-        columns: [
-          [
-            { id: 'a', rowSpan: 1 },
-            { id: 'c', rowSpan: 1 },
-          ],
-          [{ id: 'b', rowSpan: 1 }],
-        ],
+        columns: [[{ id: 'a', rowSpan: 1 }], [{ id: 'b', rowSpan: 1 }]],
+        taller: 0,
+      },
+      {
+        kind: 'columns',
+        key: 'c',
+        columns: [[{ id: 'c', rowSpan: 1 }], []],
         taller: 0,
         slot: 1,
       },
     ]);
+  });
+
+  it('starts a new band wherever both columns line up, so half children beside each other share their top and bottom edges', () => {
+    // Lab u3how: Parallel beside Run length, Your planet beside Personal records, Week tide beside Daylight.
+    const bands = packWidgetGroupBands(
+      cells(['medium', 'parallel'], ['medium', 'runs'], ['medium', 'planet'], ['medium', 'records'], ['medium', 'tide'], ['medium', 'daylight']),
+      2,
+    );
+    expect(bands.map((band) => band.kind === 'columns' ? band.columns.map((column) => column.map((cell) => cell.id)) : band.key))
+      .toEqual([[['parallel'], ['runs']], [['planet'], ['records']], [['tide'], ['daylight']]]);
+    // A tall child beside two shorter ones still shares one band with them; the next pair starts its own.
+    expect(packWidgetGroupBands(cells(['tall', 'daily'], ['medium', 'summary'], ['medium', 'capacity'], ['medium', 'a'], ['medium', 'b']), 2)
+      .map((band) => band.kind === 'columns' ? band.columns.map((column) => column.map((cell) => cell.id)) : band.key))
+      .toEqual([[['daily'], ['summary', 'capacity']], [['a'], ['b']]]);
   });
 
   it('does not treat the short side of a taller neighbour as a lone child', () => {

@@ -2,6 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { AgentModelOptionValueIdSchema, type AgentModelOption, type AgentModelOptionSchema, type ProviderModelDescriptorV1 } from '../../models/descriptor.js';
 import type { AgentProviderRequirementsV1 } from '../compatibility/v1.js';
+import type { ProviderWireProtocol } from '../capabilities/v1.js';
 import { providerCatalogFields } from './fields.js';
 
 export const REASONING_EFFORT_NOT_ALLOWED = 'reasoning_effort_not_allowed' as const;
@@ -15,6 +16,11 @@ export type TeamReasoningEffortRefusalV1 = z.infer<typeof TeamReasoningEffortRef
 export function presentTeamReasoningEffortRefusal(refusal: TeamReasoningEffortRefusalV1, agentTitle = 'this Agent'): string {
   const allowed = refusal.allowedValues.map(formatReasoningEffortTierLabel).join(', ');
   const runnable = refusal.runnableValues.map(formatReasoningEffortTierLabel).join(', ');
+  if (refusal.allowedValues.some(isProviderThinkingSwitchValue) || refusal.runnableValues.some(isProviderThinkingSwitchValue)) {
+    return runnable
+      ? `This Team allows these thinking choices for this model: ${allowed}. ${agentTitle} can use ${runnable}.`
+      : `This Team allows these thinking choices for this model: ${allowed}. ${agentTitle} cannot apply them.`;
+  }
   return runnable
     ? `This Team allows only ${allowed} effort for this model, and ${agentTitle} can run ${runnable}.`
     : `This Team allows only ${allowed} effort for this model, and ${agentTitle} cannot apply any reasoning effort for it.`;
@@ -41,10 +47,75 @@ export function readProviderReasoningEffortOption(
   return values.size === option.options.length && values.has(option.currentValue) ? option : null;
 }
 
-type AgentReasoningSupport = Pick<AgentProviderRequirementsV1, 'supportsReasoningEffort' | 'reasoningEffortValues'>;
+type AgentReasoningSupport = Pick<AgentProviderRequirementsV1,
+  'supportsReasoningEffort' | 'reasoningEffortValues' | 'supportsThinkingControl'>;
+
+const thinkingSwitchValues = ['off', 'on'] as const;
+type ThinkingSwitchValue = typeof thinkingSwitchValues[number];
+
+export function isProviderThinkingSwitchValue(value: unknown): value is ThinkingSwitchValue {
+  return thinkingSwitchValues.some(candidate => candidate === value);
+}
+
+/** Read vendor Chat switches at request admission. An absent switch leaves the default intact. */
+export function readProviderChatThinkingSwitch(body: unknown): ThinkingSwitchValue | undefined {
+  const type = providerCatalogFields.optionalData(providerCatalogFields.optionalData(body, 'thinking'), 'type');
+  if (type === 'enabled' || type === 'disabled') return type === 'enabled' ? 'on' : 'off';
+  return undefined;
+}
+
+/**
+ * Read the reasoning fields shared by OpenRouter Responses and Chat.
+ * A binary enablement with a named tier retains the named tier.
+ */
+export function readProviderOpenAiRequestReasoning(body: unknown): Readonly<{
+  effort: unknown;
+  hasBudget: boolean;
+  conflicting: boolean;
+}> | null {
+  const reasoning = providerCatalogFields.optionalData(body, 'reasoning');
+  const enabled = providerCatalogFields.optionalData(reasoning, 'enabled');
+  if (enabled !== undefined && typeof enabled !== 'boolean') return null;
+  const effort = providerCatalogFields.optionalData(reasoning, 'effort');
+  const hasBudget = providerCatalogFields.optionalData(reasoning, 'max_tokens') !== undefined;
+  const choice = enabled === undefined ? undefined : enabled ? 'on' : 'off';
+  return {
+    effort: effort === undefined ? choice : effort,
+    hasBudget,
+    conflicting: (hasBudget && effort !== undefined)
+      || (enabled === false && (hasBudget || (effort !== undefined && effort !== 'none')))
+      || (enabled === true && effort === 'none'),
+  };
+}
+
+function canSendProviderThinkingControl(
+  format: ProviderModelDescriptorV1['thinkingControl'],
+  protocol: ProviderWireProtocol | undefined,
+): boolean {
+  if (format === 'thinking-type') return protocol === 'openai-chat';
+  return format === 'reasoning-enabled' && (protocol === 'openai-chat' || protocol === 'openai-responses');
+}
+
+/** Translate a canonical binary choice into the model's declared vendor request fields. */
+export function buildProviderThinkingControlBody(
+  format: ProviderModelDescriptorV1['thinkingControl'],
+  protocol: ProviderWireProtocol,
+  value: ThinkingSwitchValue,
+): Readonly<Record<string, unknown>> | undefined {
+  if (!canSendProviderThinkingControl(format, protocol)) return undefined;
+  const enabled = value === 'on';
+  return format === 'thinking-type' ? { thinking: { type: enabled ? 'enabled' : 'disabled' } } : { reasoning: { enabled } };
+}
 
 /** The Agent's native transport may accept fewer effort tiers than a Provider exposes. */
-export function canAgentApplyProviderReasoningEffort(agent: AgentReasoningSupport, effort: unknown): boolean {
+export function canAgentApplyProviderReasoningEffort(
+  agent: AgentReasoningSupport,
+  effort: unknown,
+  model?: Pick<ProviderModelDescriptorV1, 'thinkingControl'>,
+  protocol?: ProviderWireProtocol,
+): boolean {
+  if (isProviderThinkingSwitchValue(effort)
+    && (agent.supportsThinkingControl !== true || !canSendProviderThinkingControl(model?.thinkingControl, protocol))) return false;
   return agent.supportsReasoningEffort === true
     && (agent.reasoningEffortValues === undefined || agent.reasoningEffortValues.some(value => value === effort));
 }
@@ -53,11 +124,11 @@ export function canAgentApplyProviderReasoningEffort(agent: AgentReasoningSuppor
 export function projectProviderModelReasoningForAgent<TModel extends ProviderModelDescriptorV1>(
   model: TModel,
   agent: AgentReasoningSupport,
+  protocol?: ProviderWireProtocol,
 ): TModel {
   if (!model.modelOptions) return model;
   const effort = readProviderReasoningEffortOption(model);
-  if (effort && agent.supportsReasoningEffort === true && agent.reasoningEffortValues === undefined) return model;
-  const options = effort?.options?.filter(option => canAgentApplyProviderReasoningEffort(agent, option.value));
+  const options = effort?.options?.filter(option => canAgentApplyProviderReasoningEffort(agent, option.value, model, protocol));
   if (effort && options?.length) {
     if (options.length === effort.options!.length) return model;
     const currentValue = options.some(option => option.value === effort.currentValue)
@@ -95,6 +166,7 @@ export function formatProviderReasoningEffortLevelLabel(level: ProviderReasoning
  */
 export function formatReasoningEffortTierLabel(tier: string): string {
   switch (tier) {
+    case 'none': return 'Off';
     case 'low': return 'Low';
     case 'medium': return 'Medium';
     case 'high': return 'High';
@@ -105,6 +177,8 @@ export function formatReasoningEffortTierLabel(tier: string): string {
 }
 
 const catalogReasoningEffortLevels = ['none', 'minimal', ...PROVIDER_REASONING_EFFORT_LEVELS_V1] as const;
+const providerReasoningValues = [...catalogReasoningEffortLevels, ...thinkingSwitchValues] as const;
+type ProviderReasoningValue = typeof providerReasoningValues[number];
 
 function projectProviderReasoningModelOptions(levels: readonly string[], defaultEffort: unknown): readonly z.output<typeof AgentModelOptionSchema>[] {
   if (levels.length === 0) return [];
@@ -116,11 +190,11 @@ function projectProviderReasoningModelOptions(levels: readonly string[], default
 
 /** One effort-select projection for endpoint evidence, static facts and user declarations. */
 export function buildProviderReasoningModelOptions(input: Readonly<{
-  supportedLevels: readonly ProviderReasoningEffortLevelV1[];
-  defaultEffort?: ProviderReasoningEffortLevelV1 | null;
+  supportedLevels: readonly ProviderReasoningValue[];
+  defaultEffort?: ProviderReasoningValue | null;
 }>): readonly z.output<typeof AgentModelOptionSchema>[] {
   return projectProviderReasoningModelOptions(
-    PROVIDER_REASONING_EFFORT_LEVELS_V1.filter(level => input.supportedLevels.includes(level)),
+    providerReasoningValues.filter(level => input.supportedLevels.includes(level)),
     input.defaultEffort,
   );
 }

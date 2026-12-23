@@ -7,6 +7,13 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { verifySpawnResumeReachability } from '@/daemon/connectedServices/verifySpawnResumeReachability';
 import * as processTree from '@/processes/terminate/terminateProcessTree';
+import type { ApiClient } from '@/api/api';
+import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
+import { resolveConnectedServiceAuthForSpawn } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
+import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
+import { MUSE_ACCOUNT_SERVICE, MUSE_NATIVE_PURPOSE } from '../connectedAccounts/declarations.js';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { MUSE_MSP_PLAYBACK_SCRIPT, readMuseMspProcessAudit, waitForMuseMspProcessAudit } from './testkit/mspProcess.js';
 import { readMuseRecord } from './events.js';
@@ -20,6 +27,81 @@ describe('Muse native resume proof through the admitted catalog', () => {
       runtimeOptions: { pluginIds: ['happier.agent.muse'] } });
   });
   afterAll(async () => { await runtime?.dispose(); await pluginReloadController.shutdown(); });
+
+  it('reopens the retained native Session when the daemon has a different ambient XDG data directory', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'muse-connected-resume-native-environment-'));
+    const script = join(directory, 'native-playback.cjs');
+    const capture = await readFile(new URL('./testkit/fixtures/isolated-resume-fork-after.json', import.meta.url), 'utf8');
+    // A real MSP reply supplies the identity. Selecting the unrelated data root
+    // produces the same native refusal as a read after Stop on Muse 1.5.1.
+    await writeFile(script, `
+process.env.MUSE_TEST_RECORDING = ${JSON.stringify(capture)};
+process.env.MUSE_TEST_PLAYBACK_STEPS = ${JSON.stringify(JSON.stringify([{ requestRow: 26, receiveUntilRow: 28 }]))};
+if (process.env.XDG_DATA_HOME) {
+    const captured = JSON.parse(process.env.MUSE_TEST_RECORDING);
+    captured.rows[27].message = {jsonrpc:'2.0', id:captured.rows[27].message.id,
+        error:{code:-32020, message:'Session not found', data:{kind:'sessionNotFound'}}};
+    process.env.MUSE_TEST_RECORDING = JSON.stringify(captured);
+}
+${MUSE_MSP_PLAYBACK_SCRIPT}`);
+    const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+    writeExecutableShimSync({ dir: directory, fileName: process.platform === 'win32' ? 'muse.cmd' : 'muse',
+      contents: process.platform === 'win32'
+        ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`
+        : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} "$@"\n` });
+    const service = MUSE_ACCOUNT_SERVICE;
+    const account = { service, accountId: 'native-import' };
+    const { owner } = createForegroundPurposeOwnerFixture({
+      consumer: { pluginId: service.pluginId, localId: 'muse' },
+      purpose: MUSE_NATIVE_PURPOSE,
+      service,
+      accountId: account.accountId,
+      materializeAccount: async ({ request }) => request.kind === 'files'
+        ? { kind: 'files', files: { 'muse/auth.json': Buffer.from('{}') } }
+        : { kind: 'environment', env: {} },
+    });
+    try {
+      const pending = resolveConnectedServiceAuthForSpawn({
+        agentId: 'muse',
+        connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
+          [buildQualifiedPluginContributionKey(service)]: { source: 'connected', selection: 'profile', profileId: account.accountId },
+        } },
+        materializationKey: 'muse-retained',
+        activeServerDir: join(directory, 'server'),
+        baseDir: join(directory, 'materialized'),
+        sessionDirectory: directory,
+        credentials: { token: 'fixture-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
+        api: { getAccountEncryptionMode: async () => 'e2ee' } as unknown as ApiClient,
+        connectedAccountsOwner: owner,
+        activateQualifiedPurposeBindings: snapshot => owner.activateSessionPurposeBindings({
+          sessionId: 'muse-retained', purposes: snapshot.purposes, bindings: snapshot.bindings,
+        }),
+        resolveQualifiedPurposeBindingSnapshot: bindings => resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+          agentId: 'muse', bindings, contributions: runtime.registry.contributes,
+        }),
+        qualifiedConnectedAccountApi: {
+          listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({
+            service, accounts: [{ ref: account, status: 'connected', authenticationModeId: 'native-import',
+              revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+              configurationReady: true, configurationRevision: null, kind: 'token', expiresAt: null, scopes: [] }],
+          }),
+          readGroup: async () => { throw new Error('Profile launch must not read a group'); },
+        },
+        processEnv: { HOME: directory, PATH: `${directory}${delimiter}${process.env.PATH ?? ''}`,
+          XDG_DATA_HOME: join(directory, 'unrelated-daemon-data') },
+        vendorResumeId: nativeSessionId,
+        resumeReachabilityRequired: true,
+      });
+      await expect(pending).resolves.toMatchObject({ env: { XDG_CONFIG_HOME: expect.any(String) } });
+      const result = await pending;
+      try {
+        expect(result?.targetMaterializedRoot).toBeTruthy();
+      } finally {
+        await result?.materializationPurposeLease?.dispose();
+        await result?.cleanupOnExit?.();
+      }
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
 
   it.each([
     { outcome: 'found', incompleteCleanup: false },

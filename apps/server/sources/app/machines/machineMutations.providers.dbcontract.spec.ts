@@ -5,6 +5,7 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 import { db, getDbProviderFromEnv, initDbMysql, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createMachineWithInstallationIdentityInTx } from './machineMutations';
+import { expectGoneMachineDeclarations } from './machineDeclarationRemoval.testkit';
 
 const provider = getDbProviderFromEnv(process.env, 'postgres');
 
@@ -27,6 +28,9 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Machine creati
     afterAll(async () => {
         if (connected) await shutdownDbClient();
     });
+
+    it.each(["removed", "same installation replaced", "other installation replaced"] as const)(
+        "keeps plugin declarations only for Machines that can still claim (%s)", expectGoneMachineDeclarations, 60_000);
 
     it.each(['persistent', 'ephemeral_session_runner'] as const)(
         'creates an inactive %s with the actual UTC observation in a non-UTC database session', async kind => {

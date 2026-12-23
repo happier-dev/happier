@@ -100,6 +100,7 @@ import {
 } from './runnerAgentDaemonFacets';
 import {
     prepareRunnerDaemonPluginServices,
+    prepareRunnerProviderBindingReplacement,
 } from './runnerDaemonPluginServices';
 import { createRunnerManagedProviderConsumerAccess } from './runnerManagedProviderConsumerAccess';
 import { createSessionBrokerApplicationEvidence, type SessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
@@ -739,6 +740,11 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
         async prepareManagedProviderBinding(params) {
             return await requireClaimed()
                 .prepareManagedProviderBinding?.(params) ?? null;
+        },
+        async prepareProviderBindingReplacement(params) {
+            const prepare = requireClaimed().prepareProviderBindingReplacement;
+            if (!prepare) throw createRunnerSourceUnavailableError('Runner Provider replacement authority is unavailable');
+            return await prepare(params);
         },
         async authorizeNewTurn(witness, options) {
             return await requireClaimed()
@@ -1626,6 +1632,16 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
             })();
             return await runtimePromise;
         },
+        async prepareProviderBindingReplacement(params) {
+            return await prepareRunnerProviderBindingReplacement({
+                ...params,
+                dispatch: (operation, options) => dispatchCurrentRunnerDaemonPluginService({
+                    authority: expectedAuthority,
+                    operation,
+                    ...options,
+                }),
+            });
+        },
         async prepareManagedProviderBinding(params) {
             sessionLaunchEnvironment = params.environment;
             if (!preparedManagedProviderBindingPromise) {
@@ -1952,7 +1968,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
             });
             return await prepareRunnerDaemonPluginServices({
                 ...(params.processOwner ? { processOwner: params.processOwner } : {}),
-                invocationId: params.processOwner?.kind === 'run' ? params.correlationId : randomUUID(),
+                invocationId: randomUUID(),
                 ...(params.processOwner?.kind === 'run' ? {} : {
                     bindHostScmCommandRunner: (runner: ScmCommandRunner, checkpointPhaseRunner: RepositoryCheckpointPhaseRunner) => {
                         sessionScmCommandRunner = runner;

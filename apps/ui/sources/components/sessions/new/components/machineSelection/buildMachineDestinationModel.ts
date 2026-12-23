@@ -79,6 +79,7 @@ export function resolveMachineDestinationPurposeEligibility(
 ): Readonly<{ eligible: true; managedWake?: 'asleep' | 'starting'; worker?: Extract<ProjectWorkerStatusResultV1, { eligible: true }> }>
     | (Extract<ReturnType<typeof resolveMachineDestinationWorkerRefusal>, { reason: 'needs_copy' }> & Readonly<{ worker: ProjectWorkerStatusResultV1 }>)
     | Readonly<{ eligible: false; reason: 'new_session_wake_unavailable'; newSessionWake?: NonNullable<Machine['managedInputRuntime']>['newSessionWake']; worker?: never }>
+    | Readonly<{ eligible: false; reason: 'run_only'; worker?: never }>
     | Readonly<{ eligible: false; reason: 'access_unavailable' | 'content_unavailable' | 'worker_status_unavailable' | 'worker_refused'; worker?: ProjectWorkerStatusResultV1; statusFailed?: true }> {
     const shared = machine?.isShared === true || facts?.ownership === 'shared';
     // Boards retain owned unreadable items; they do not dispatch work or disclose locked content.
@@ -89,6 +90,8 @@ export function resolveMachineDestinationPurposeEligibility(
         return { eligible: false, reason: 'access_unavailable' };
     }
     if (shared && machine?.metadata === null) return { eligible: false, reason: 'content_unavailable' };
+    // Home decides that this Machine serves only its admitted Run; the person's own start would be refused.
+    if (purpose === 'session' && machine?.access?.sessionStart === 'run_only') return { eligible: false, reason: 'run_only' };
     const presence = machine ? resolveMachinePickerPresence(machine, undefined, scope) : undefined;
     const managedWake = purpose === 'session' && !presence?.selectable ? machine?.managedInputRuntime?.wakeState
         : purpose === 'finite' ? facts?.managedWake : undefined;
@@ -186,6 +189,7 @@ export function describeMachineDestinationEligibility(
     purpose?: MachineDestinationPurposeV1,
 ): string | undefined {
     if (eligibility.eligible) return undefined;
+    if (eligibility.reason === 'run_only') return t('machines.destinations.runOnly');
     if (eligibility.reason === 'new_session_wake_unavailable') {
         if (eligibility.newSessionWake?.kind !== 'unavailable') return t('common.unavailable');
         return eligibility.newSessionWake.reason === 'controller_unavailable'

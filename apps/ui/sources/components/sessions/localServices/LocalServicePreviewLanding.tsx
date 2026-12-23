@@ -62,10 +62,12 @@ export function LocalServicePreviewLanding(props: Readonly<{ exposureId: string 
             return <ItemList><SurfaceStateCard testID={`${testID}-no-access`} kind="denied" title={title}
                 reason={t('localServices.publicPreview.landing.noAccess')} action={openHappier('no-access')} /></ItemList>;
         case 'ended':
-            return <ItemList><SurfaceStateCard testID={`${testID}-ended`} kind="unavailable" title={title}
-                reason={t('localServices.publicPreview.landing.ended')} action={openHappier('ended')} /></ItemList>;
+            return <ItemList><SurfaceStateCard testID={`${testID}-ended`} replacesContent kind="unavailable" title={title}
+                reason={state.reason === 'public_preview_disabled'
+                    ? t('localServices.publicPreview.landing.publicSharingOff')
+                    : t('localServices.publicPreview.landing.ended')} action={openHappier('ended')} /></ItemList>;
         case 'unavailable':
-            return <ItemList><SurfaceStateCard testID={`${testID}-unavailable`} kind="error" title={title}
+            return <ItemList><SurfaceStateCard testID={`${testID}-unavailable`} replacesContent kind="error" title={title}
                 reason={t('localServices.publicPreview.landing.unavailable')}
                 action={{ label: t('common.retry'), testID: `${testID}-retry`,
                     onPress: () => setAttempt((value) => value + 1) }} /></ItemList>;

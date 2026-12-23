@@ -1,11 +1,14 @@
 import * as React from 'react';
+import { DATABASE_WORKBENCH_CHART_EDITOR_V1, DatabaseWorkbenchChartEditLaunchV1Schema } from '@happier-dev/database-protocol/v1';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { DatabaseDescriptorV1, DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
   Action,
   Button,
   EmptyState,
+  ErrorState,
   Icon,
   Item,
   ItemGroup,
@@ -18,14 +21,22 @@ import {
   Stack,
   defineUiSurface,
   useHappierPageChrome,
+  useHappierPageName,
   usePluginTranslation,
   usePluginUiFocusTarget,
 } from '@happier-dev/plugin-ui';
 import { AutomationsSection, useHappierCollectionLayout } from '@happier-dev/plugin-ui/components';
-import { useHostDatabaseWorkbench, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
+import {
+  isPluginActionConfirmationDeclined,
+  projectPluginActionControlExecutionV1,
+  type PluginActionExecution,
+  useHostDatabaseWorkbench,
+  usePluginSurfaceActivity,
+} from '@happier-dev/plugin-ui/hostApi';
 import {
   WorkbenchProvider,
   useDatabaseMachineDisplayName,
+  useDatabaseMachineOffline,
   useWorkbenchInstance,
   useWorkbenchMode,
   useWorkbenchPlace,
@@ -42,9 +53,10 @@ import { StagedBar, StagedReview } from './StagedChanges.js';
 import { OverviewFacts } from './OverviewFacts.js';
 import { OverviewAccess, OverviewSource } from './OverviewSections.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
+import { MachineOfflineState, workbenchTargetName, worktreeMachine } from './MachineOfflineState.js';
 import { DatabaseForget, SaveDatabaseForTeam } from './DatabaseConnection.js';
 import { DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1 } from '../../actionIdsDatabaseConnections.js';
-import { useWorkbenchReadRecovery, workbenchReadRefusalCode } from './readRecovery.js';
+import { useWorkbenchReadRecovery, workbenchReadRefusal } from './readRecovery.js';
 import { TableDirectory } from './TableDirectory.js';
 import { type RailIntent, UnreachedWorkbenchRail, WorkbenchRail } from './WorkbenchRail.js';
 import { createHostTargetCatalogueClient, replaceWorkbenchPageLocation } from './hostClient.js';
@@ -60,7 +72,8 @@ import {
 import { decodeWorkbenchSubPath, type WorkbenchPlace, type WorkbenchSavedQueryIntent, type WorkbenchTargetDisplay } from './subPath.js';
 import { OpenSavedQueryIntent, savedQueryBadgeWord, useSavedQueryList, useSavedQueryTeams } from './SavedQueries.js';
 import { savedQueryRef, type SavedQuery } from '../savedQueries.js';
-import { openWorkbenchPage } from './openWorkbenchPage.js';
+import { SavedQueryViewChartPage } from './SavedQueryViewForm.js';
+import { openWorkbenchDescriptorPage, openWorkbenchPage } from './openWorkbenchPage.js';
 import { isOneTimeConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
 import { databaseEngineName, databaseFacts } from './engines.js';
 
@@ -193,6 +206,7 @@ function DatabaseCatalogue({ hostApi }: Pick<RenderContext, 'hostApi'>) {
   const { data: page, error: readError } = useResource(resource);
   const nextCursor = page?.nextCursor;
   const [openError, setOpenError] = React.useState<unknown>();
+  const [migrationExecution, setMigrationExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
   const error = openError ?? readError;
   React.useEffect(() => () => resource.cancel(), [resource]);
   const retry = () => {
@@ -217,7 +231,16 @@ function DatabaseCatalogue({ hostApi }: Pick<RenderContext, 'hostApi'>) {
     <ItemGroup title={t('plugins.database.catalogue.connections', 'Connections')}
       action={teamId ? undefined : <Action.Control action={DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1} variant="plain"
         title={t('plugins.database.catalogue.migrate', 'Migrate saved connections from this Machine')}
-        reviewedInput={{}} controller={{ prepare: () => ({ input: {} }), onSettled: retry }} />}>
+        reviewedInput={{}} controller={{
+          prepare: () => ({ input: {} }),
+          onSettled: value => {
+            const result = projectPluginActionControlExecutionV1(value, t);
+            if (isPluginActionConfirmationDeclined(result)) return;
+            setMigrationExecution(result);
+            if (result.status === 'success' && !isPluginActionApprovalRequestCreated(result.result)) retry();
+          },
+        }} />}>
+      {!teamId ? <Action.Failure execution={migrationExecution} /> : null}
       {error ? <CatalogueReadFailure error={error} refresh={retry} /> : null}
       {!error && !page ? <LoadingState layout="line" rows={1} /> : null}
       {page?.targets.length === 0 ? <EmptyState layout="line"
@@ -225,7 +248,7 @@ function DatabaseCatalogue({ hostApi }: Pick<RenderContext, 'hostApi'>) {
         description={teamId ? undefined : t('plugins.database.catalogue.emptyDetail', 'Connect a database from Dev servers to add it here.')} /> : null}
       {page?.targets.map(descriptor => <Item key={workbenchTargetKey(descriptor.target)} title={descriptor.label}
         icon={<Icon name="database" tone="secondary" />} subtitle={databaseFacts(descriptor)} showChevron
-        onPress={() => { void openWorkbenchPage(hostApi, descriptor).catch(setOpenError); }} />)}
+        onPress={() => { void openWorkbenchDescriptorPage(hostApi, descriptor).catch(setOpenError); }} />)}
       {nextCursor ? <Item title={t('plugins.database.catalogue.next', 'More connections')} showChevron
         onPress={() => { setOpenError(undefined); readPage(nextCursor); }} /> : null}
     </ItemGroup>
@@ -292,27 +315,44 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
   filePreview?: boolean;
 }>) {
   const linked = useLinkedWorkbench(context, target, display, !filePreview);
-  const failure = linked.status === 'unavailable' ? linked : null;
-  const recovery = useWorkbenchReadRecovery(target, workbenchReadRefusalCode(failure?.error),
-    () => failure?.retry());
+  const machine = target.kind === 'worktree' ? worktreeMachine(target) : undefined;
+  const machineOffline = useDatabaseMachineOffline(machine?.serverId, machine?.machineId);
+  const error = linked.status === 'loading' ? undefined : linked.error;
+  const refusal = linked.status === 'ready' ? linked.refusal : undefined;
+  const recovery = useWorkbenchReadRecovery(target, refusal ?? workbenchReadRefusal(error), () => {
+    if (linked.status !== 'loading') linked.retry();
+  });
   if (linked.status === 'loading') return <LoadingState layout="line" rows={1} />;
-  if (linked.status === 'unavailable') {
-    // A database the page could not reach keeps its rail beside its state: the state speaks for this database's content
-    // only and its pages stay a press away (lab dbFind/offline). Read setup is the page's own flow; a file preview has
-    // no page address for the rail to open.
-    const beside = (state: UnreachedState) => filePreview ? state(false)
-      : <UnreachedWorkbenchLayout context={context} target={target} display={display} place={root ? undefined : place} state={state} />;
-    if (recovery.fullPage) return recovery.render({ display });
-    return beside(railNamesIt => recovery.render({ display, railNamesIt })
-      ?? <CatalogueReadFailure error={linked.error} refresh={linked.retry} />);
+  let readState: React.ReactNode;
+  if (linked.status === 'ready' && linked.reopening) {
+    readState = <LoadingState layout="line" rows={1} />;
+  } else if (linked.status === 'unavailable' || refusal || error !== undefined) {
+    // An offline Machine settles before anything the database could answer, so it is the page's one state (lab dbFind/offline).
+    if (machineOffline && target.kind === 'worktree') {
+      const offline = (railNamesIt: boolean) => <MachineOfflineState hostApi={context.hostApi} target={target}
+        name={workbenchTargetName(target, display)} titled={!railNamesIt} retry={linked.retry} />;
+      readState = filePreview ? offline(true)
+        : <UnreachedWorkbenchLayout context={context} target={target} display={display} place={root ? undefined : place} state={offline} />;
+    } else {
+      // A database the page could not reach keeps its rail beside its state: the state speaks for this database's content
+      // only and its pages stay a press away (lab dbFind/offline). Read setup is the page's own flow; a file preview has
+      // no page address for the rail to open.
+      const beside = (state: UnreachedState) => filePreview ? state(false)
+        : <UnreachedWorkbenchLayout context={context} target={target} display={display} place={root ? undefined : place} state={state} />;
+      readState = recovery.fullPage ? recovery.render({ display })
+        : beside(railNamesIt => recovery.render({ display, railNamesIt })
+          ?? <CatalogueReadFailure error={refusal ?? error} refresh={linked.retry} />);
+    }
   }
+  if (linked.status === 'unavailable') return readState;
   // Reading through the Account relay without a held connection changes nothing the person can act on, so the page
   // says nothing about it.
   return <MountedWorkbenchPage context={context} place={place} root={root} filePreview={filePreview}
-    launch={readWorkbenchLaunchInput(context, linked.descriptor)} client={linked.client} savedQuery={savedQuery} />;
+    launch={readWorkbenchLaunchInput(context, linked.descriptor)} client={linked.client} savedQuery={savedQuery}
+    readState={readState} openedAttempt={linked.openedAttempt} />;
 }
 
-function MountedWorkbenchPage({ context, launch, place, root, client, filePreview = false, savedQuery }: Readonly<{
+function MountedWorkbenchPage({ context, launch, place, root, client, filePreview = false, savedQuery, readState, openedAttempt }: Readonly<{
   context: RenderContext;
   savedQuery?: WorkbenchSavedQueryIntent;
   launch: WorkbenchLaunchInput | null;
@@ -321,6 +361,8 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
   root: boolean;
   client?: WorkbenchClient;
   filePreview?: boolean;
+  readState?: React.ReactNode;
+  openedAttempt?: number;
 }>) {
   const translate = usePluginTranslation();
   const descriptor = launch?.descriptor;
@@ -342,6 +384,15 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
   const options = React.useMemo(() => ({ pageLocation: !filePreview }), [filePreview]);
   const instance = useWorkbenchMount(context, launch, initial, options, client);
   useMountedWorkbenchAddress(context, instance, targetKey);
+  const lastOpened = React.useRef({ instance, openedAttempt });
+  React.useLayoutEffect(() => {
+    if (openedAttempt === undefined) return;
+    const previous = lastOpened.current;
+    lastOpened.current = { instance, openedAttempt };
+    if (instance && targetKey && previous.instance === instance && previous.openedAttempt !== openedAttempt) {
+      instance.refresh(targetKey);
+    }
+  }, [instance, openedAttempt, targetKey]);
   React.useEffect(() => {
     if (filePreview) instance?.adopt(place);
   }, [filePreview, instance, place]);
@@ -356,6 +407,7 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
       />
     );
   }
+  if (readState !== undefined) return readState;
   return (
     <WorkbenchProvider instance={instance} targetKey={targetKey}>
       {savedQuery ? <OpenSavedQueryIntent targetKey={targetKey} savedQuery={savedQuery} /> : null}
@@ -402,8 +454,8 @@ function UnreachedWorkbenchLayout({ context, target, display, place, state }: Re
       stackedPane="detail"
       list={() => (
         <UnreachedWorkbenchRail
-          // An address written without a descriptor carries no display facts: the rail names it by its role, as the state does.
-          name={display?.label ?? translate('plugins.database.rail.unnamed', 'This database')}
+          // An address written without a descriptor carries no display facts: a file still has its name, the rest their role.
+          name={workbenchTargetName(target, display) ?? translate('plugins.database.rail.unnamed', 'This database')}
           facts={display ? databaseFacts({ engine: display.engine, origin: { label: display.origin } }) : ''}
           mode={place?.mode}
           onOpen={open}
@@ -431,16 +483,21 @@ function FileWorkbenchBack() {
 }
 
 /** A cold link in the stacked layout needs a rail entry for Back. The split already shows the rail. */
-function WorkbenchPageHistory({ root, place }: Readonly<{ root: boolean; place: WorkbenchPlace }>) {
+function WorkbenchPageHistory({ root, place, targetKey }: Readonly<{ root: boolean; place: WorkbenchPlace; targetKey: string }>) {
   const instance = useWorkbenchInstance();
   const layout = useHappierCollectionLayout();
   const chrome = useHappierPageChrome();
+  const readBackLocation = useHostDatabaseWorkbench()?.readBackLocation;
   const hasWayBack = chrome?.showsBack === true || chrome?.renderBack != null;
   const coldPlace = React.useRef<WorkbenchPlace | null>(root || hasWayBack ? null : place);
   const leavingForRoot = React.useRef(false);
 
   React.useEffect(() => {
     if (!leavingForRoot.current && layout?.mode === 'split') coldPlace.current = null;
+    if (coldPlace.current && !leavingForRoot.current && layout?.mode === 'stacked' && readBackLocation) {
+      const previous = decodeWorkbenchSubPath(readBackLocation());
+      if (previous.root && previous.target && workbenchTargetKey(previous.target) === targetKey) coldPlace.current = null;
+    }
     const pending = coldPlace.current;
     if (!pending) {
       instance.adopt(place);
@@ -451,7 +508,7 @@ function WorkbenchPageHistory({ root, place }: Readonly<{ root: boolean; place: 
       leavingForRoot.current = true;
       void instance.openRoot().catch(() => { coldPlace.current = null; });
     }
-  }, [instance, layout?.mode, place, root]);
+  }, [instance, layout?.mode, place, readBackLocation, root, targetKey]);
   return null;
 }
 
@@ -460,6 +517,8 @@ function WorkbenchLayout(props: Readonly<{ targetKey: string; root: boolean; fil
   const label = useWorkbenchInstance().target(props.targetKey).label;
   const [forgotten, setForgotten] = React.useState(false);
   const forget = React.useCallback(() => setForgotten(true), []);
+  // Above the split, so a phone's pushed place keeps its tab's name. A file preview keeps the file's.
+  useHappierPageName(props.filePreview || forgotten ? undefined : label);
   if (forgotten) {
     return (
       <EmptyState
@@ -482,13 +541,27 @@ function WorkbenchLayout(props: Readonly<{ targetKey: string; root: boolean; fil
             <WorkbenchMain targetKey={props.targetKey} root={props.root} />
           </Stack>
         : <>
-            {props.place ? <WorkbenchPageHistory root={props.root} place={props.place} /> : null}
+            {props.place ? <WorkbenchPageHistory root={props.root} place={props.place} targetKey={props.targetKey} /> : null}
             <WorkbenchMain targetKey={props.targetKey} root={props.root} onForgot={forget} />
           </>}
     />
   );
 }
 
-export const renderSurface = defineUiSurface(WorkbenchPage);
+function WorkbenchChartEditorDestination({ launchInput, launch }: RenderContext) {
+  const t = usePluginTranslation();
+  const chart = DatabaseWorkbenchChartEditLaunchV1Schema.safeParse(launchInput ?? launch?.input);
+  return chart.success
+    ? <SavedQueryViewChartPage key={chart.data.editChartArtifactId} artifactId={chart.data.editChartArtifactId} />
+    : <ErrorState title={t('plugins.database.savedQuery.openViewToEdit', 'Open a saved chart to edit it')} />;
+}
+
+export const renderSurface = defineUiSurface(function WorkbenchDestination(context) {
+  const { mount } = context.surface;
+  if (mount.kind === 'destination' && mount.destination.localId === DATABASE_WORKBENCH_CHART_EDITOR_V1.localId) {
+    return <WorkbenchChartEditorDestination {...context} />;
+  }
+  return <WorkbenchPage {...context} />;
+});
 export { activateWorkbenchClientActions as activate } from './openWorkbench.js';
 export { openWorkbenchPage } from './openWorkbenchPage.js';

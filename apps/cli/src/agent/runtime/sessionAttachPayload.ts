@@ -43,7 +43,8 @@ export type CommittedLaunchTuple = z.infer<typeof CommittedLaunchTupleSchema>;
 export const RestrictedSessionSocketProofSchema = lazyZodSchema(() => z.object({
   [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: z.string().check(z.minLength(1)),
   [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: z.string().check(z.minLength(1)),
-  [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: z.literal('session.spawn_new'),
+  // The signed start or reopen's own Action: Home admits the proof only when it names that exact Action.
+  [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: z.string().check(z.minLength(1)),
   [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: z.string().check(z.minLength(1)),
 }));
 export type RestrictedSessionSocketProof = z.infer<typeof RestrictedSessionSocketProofSchema>;
@@ -74,6 +75,30 @@ export function bindRestrictedSessionRuntime<T extends object>(session: T, runti
 }
 export function readRestrictedSessionRuntime(session: object): RestrictedSessionRuntime | undefined {
   return restrictedSessionRuntimes.get(session);
+}
+
+/** The runtime a scoped Start hands its Session: the requester is the principal and the Machine's bearer the only token. */
+export function buildRestrictedSessionRuntime(input: Readonly<{
+  sessionId: string;
+  binding: Readonly<{ machineId: string; accountId: string; serverIdentityId: string }>;
+  projection: Readonly<{ serverId: string; serverHttpBaseUrl: string }>;
+  machineBearer: string;
+  proof: RestrictedSessionRuntime['proof'];
+  detailProof: RestrictedSessionRuntime['detailProof'];
+}>): RestrictedSessionRuntime {
+  return { sessionId: input.sessionId, machineId: input.binding.machineId, accountId: input.binding.accountId,
+    serverId: input.projection.serverId, serverIdentityId: input.binding.serverIdentityId,
+    serverUrl: input.projection.serverHttpBaseUrl, machineBearer: input.machineBearer,
+    proof: input.proof, detailProof: input.detailProof };
+}
+
+/** What a Session client runs as: a scoped Start's requester on the Machine's bearer, else the installed sign-in. */
+export function readRestrictedSessionLaunchPrincipal(
+  session: object,
+  installedToken: string,
+): Readonly<{ token: string; runtimePrincipalAccountId?: string }> {
+  const runtime = restrictedSessionRuntimes.get(session);
+  return runtime ? { token: runtime.machineBearer, runtimePrincipalAccountId: runtime.accountId } : { token: installedToken };
 }
 
 /** Match the create request's exact bearer without putting it in the attach file. */

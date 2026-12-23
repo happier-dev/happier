@@ -154,11 +154,23 @@ export async function captureNativeComposeDefinition(input: Readonly<{
         }
     }
     const bound = new Set(rows.keys());
+    const isDirectSameNameReference = (
+        name: string,
+        originalEnvironment: Record<string, unknown>,
+        fileEnvironment: Record<string, unknown>,
+    ): boolean => {
+        const raw = Object.hasOwn(originalEnvironment, name) ? originalEnvironment[name] : fileEnvironment[name];
+        if (raw === null) return true;
+        if (!Object.hasOwn(originalEnvironment, name) || typeof raw !== 'string') return false;
+        const row = rows.get(name);
+        return row !== undefined && valueFreeString(raw) === placeholder(name, row.required);
+    };
     for (const { serviceName, service, originalEnvironment, fileEnvironment, names } of serviceEnvironments) {
         service.environment = Object.fromEntries([...names].map(name => {
             if (!/^[a-z_][a-z0-9_]*$/iu.test(name)) unavailable();
             let bindingName = name;
-            if ((environmentNameCounts.get(name) ?? 0) > 1 && !bound.has(name)) {
+            if (!isDirectSameNameReference(name, originalEnvironment, fileEnvironment)
+                && ((environmentNameCounts.get(name) ?? 0) > 1 || bound.has(name))) {
                 const servicePrefix = serviceName.replace(/[^a-z0-9_]/giu, '_').replace(/^[0-9]/u, digit => `_${digit}`);
                 const alias = `${servicePrefix}_${name}`;
                 // Keep the original container key and allocate an unoccupied
@@ -179,9 +191,10 @@ export async function captureNativeComposeDefinition(input: Readonly<{
     model.name = source.projectName;
     const document = JSON.stringify(valueFree(model));
     const services = Object.keys(model.services);
-    await normalizeStoredComposeDefinitionInput({ from: 'compose', document, profiles, services });
+    const origin = { projectName: source.projectName, dockerEndpoint: source.engineId, workingDirectory: source.workingDirectory };
+    await normalizeStoredComposeDefinitionInput({ from: 'compose', document, profiles, services }, origin);
     options?.signal?.throwIfAborted();
-    return { origin: { projectName: source.projectName, dockerEndpoint: source.engineId, workingDirectory: source.workingDirectory },
+    return { origin,
         configFiles: [...source.configFiles], containerIds: [...source.containerIds].sort(), document, services, profiles,
         availableProfiles: [...availableProfiles].sort(), variables: [...rows.values()].sort((a, b) => a.name.localeCompare(b.name)) };
 }

@@ -183,5 +183,5 @@ it.skipIf(!process.env.HAPPIER_E2E_SSH_HOST)(
       try { await fixture.stop(); } catch (error) { failures.push(error); }
     }
     if (failures.length) throw new AggregateError(failures, `SSH journey failed; artifacts: ${testDir}`);
-  }, 0,
+  },
 );

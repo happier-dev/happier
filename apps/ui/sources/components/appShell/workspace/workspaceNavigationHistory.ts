@@ -1,5 +1,5 @@
 import type { DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
-import { reduceWorkspaceState, sameDestinationRef, type WorkspaceAction, type WorkspaceState } from './workspaceState';
+import { reduceWorkspaceState, sameDestinationRef, type WorkspaceAction, type WorkspaceState, type WorkspaceTab } from './workspaceState';
 
 export type WorkspaceNavigationEntry = Readonly<{
     tabId: string;
@@ -9,6 +9,7 @@ export type WorkspaceNavigationEntry = Readonly<{
     sectionPathname?: string | null;
     /** The preceding entry owns the mounted editor that opened this destination. */
     retainedFromTabId?: string;
+    temporaryOpener?: WorkspaceTab['temporaryOpener'];
 }>;
 
 export type WorkspaceNavigationHistory = Readonly<{

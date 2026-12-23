@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { destructiveGitCommand, shellCommands } from './shellCommands.mjs';
 import { evaluateDependencyPatchGuard } from './dependencyPatchGuard.mjs';
 import { evaluateRefWriteGuard } from './refWriteGuard.mjs';
-import { evaluateStaleWriteGuard } from './staleWriteGuard.mjs';
+import { evaluateAddFileOverwrite, evaluateStaleWriteGuard } from './staleWriteGuard.mjs';
 import { evaluateSearchCommandGuard } from './searchCommandGuard.mjs';
 
 // Preserve Bash command substitution: only string fields are used, and trailing
@@ -17,6 +17,8 @@ export function evaluateGitGuard(event) {
   const dependencyRefusal = evaluateDependencyPatchGuard(event, commands);
   // PreToolUse hooks block only on exit 2 with the reason on stderr.
   if (dependencyRefusal) return { status: 2, stdout: '', stderr: dependencyRefusal };
+  const overwriteRefusal = tool === 'apply_patch' ? evaluateAddFileOverwrite(event) : '';
+  if (overwriteRefusal) return { status: 2, stdout: '', stderr: overwriteRefusal };
   if (!commands.length || (process.env.ALLOW_DESTRUCTIVE_GIT && process.env.ALLOW_DESTRUCTIVE_GIT !== '0')) {
     return { status: 0, stdout: '', stderr: '' };
   }

@@ -39,12 +39,8 @@ async function withDevDaemonLaunchRetention(sourceRuntimeOptions, launch) {
 /**
  * The dev daemon runs the same moving-source bundle the Stack source runtime uses
  * (`buildSourceRuntimeBundle`, esbuild, no whole-package typecheck, no CLI dist
- * publication). It is selected and recorded through the existing
- * `sourceRuntimeLaunchUpdate` seam of `startLocalDaemonWithAuth`.
- *
- * Live development startup resolves current source through the source runtime
- * producer, reusing a completed capture only when its inputs still match.
- * Pinned QA selection remains with the same source runtime owner.
+ * publication). Committed dev prepares a pinned source tree. Both hand off
+ * through the `sourceRuntimeLaunchUpdate` seam of `startLocalDaemonWithAuth`.
  */
 export async function prepareDevDaemonSourceRuntime({
   sourceRuntimeOptions,
@@ -58,15 +54,28 @@ export async function prepareDevDaemonSourceRuntime({
   logger = console,
 } = {}) {
   if (!preparedSourceIdentity) logger.log(`[local] daemon: preparing ${reuseSelected ? 'retained' : 'current'} source generation`);
-  const built = preparedSourceIdentity
-    ? await readSelectedSourceRuntimeRecord({ stackBaseDir: sourceRuntimeOptions.stackBaseDir,
-      component: 'daemon', expectedIdentity: preparedSourceIdentity })
-    : await buildSourceRuntimeBundleImpl({ ...sourceRuntimeOptions, component: 'daemon', env,
-      devStartup: true, reuseSelected, waitForSourceChanges: false });
+  const { committed, stackBaseDir, signal, requireRetainedRecovery } = sourceRuntimeOptions ?? {};
+  let built;
+  let activate;
+  if (preparedSourceIdentity || (committed && reuseSelected === 'recovery')) {
+    built = await readSelectedSourceRuntimeRecord({ stackBaseDir, component: 'daemon', expectedIdentity: preparedSourceIdentity,
+      required: Boolean(preparedSourceIdentity || requireRetainedRecovery) });
+  }
+  if (!built && committed) {
+    const { prepareCommittedSourceRuntimeComponents } = await import('../../build/source_revision_tree.mjs');
+    const { activatePreparedSourceRuntimeSelection, probePreparedSourceRuntimeBundle } = await import('../../build/build_source_runtime.mjs');
+    const components = await prepareCommittedSourceRuntimeComponents({ ...sourceRuntimeOptions, env, components: [{ component: 'daemon' }] });
+    built = components.daemon;
+    await probePreparedSourceRuntimeBundle({ built, component: 'daemon', repoDir: sourceRuntimeOptions.repoDir, env, signal });
+    activate = () => activatePreparedSourceRuntimeSelection({ stackBaseDir, components, signal });
+  }
+  built ??= await buildSourceRuntimeBundleImpl({ ...sourceRuntimeOptions, component: 'daemon', env,
+    devStartup: true, reuseSelected, waitForSourceChanges: false });
   logger.log(`[local] daemon: ${built.lastGreen ? 'retained' : 'captured'} source generation ${built.identity} ready`);
   return {
     launch: { entrypoint: built.entrypoint, cliDir: built.cliDir, env: built.env ?? {} },
     identity: built.identity,
+    ...(activate ? { activate } : {}),
   };
 }
 
@@ -263,20 +272,29 @@ export async function startDevDaemon({
             ...(preparedSourceIdentity && { preparedSourceIdentity }),
             reuseSelected: !restart && (preserveExistingRunning ? 'recovery' : true),
           });
-          return await withDevDaemonLaunchRetention(sourceRuntimeOptions, () => startLocalDaemonWithAuthImpl({
-            cliBin,
-            cliHomeDir,
-            internalServerUrl,
-            publicServerUrl,
-            runtimeStatePath,
-            isShuttingDown,
-            forceRestart: Boolean(restart),
-            preserveExistingRunning: Boolean(preserveExistingRunning),
-            env,
-            stackName,
-            cliIdentity,
-            sourceRuntimeLaunchUpdate,
-          }));
+          return await withDevDaemonLaunchRetention(sourceRuntimeOptions, async () => {
+            const started = await startLocalDaemonWithAuthImpl({
+              cliBin,
+              cliHomeDir,
+              internalServerUrl,
+              publicServerUrl,
+              runtimeStatePath,
+              isShuttingDown,
+              forceRestart: Boolean(restart),
+              preserveSessionsOnRestart: Boolean(restart && runtimeStatePath),
+              preserveExistingRunning: Boolean(preserveExistingRunning),
+              env,
+              stackName,
+              cliIdentity,
+              sourceRuntimeLaunchUpdate,
+            });
+            if (started?.started !== false) {
+              await sourceRuntimeLaunchUpdate.activate?.().catch(error => {
+                logger.warn(`[local] daemon started; source selection publication failed (${error.code ?? error.name})`);
+              });
+            }
+            return started;
+          });
         }).finally(() => {
           if (inFlightDevDaemonStarts.get(scope)?.start === start) inFlightDevDaemonStarts.delete(scope);
         });
@@ -345,12 +363,14 @@ export function createHappyCliReloadExecutor({
   });
   return {
     target: 'daemon',
-    async build() {
+    async build({ sourceRevision } = {}) {
       if (!startDaemon) return { skipped: true, reason: 'daemon-disabled' };
       successor = null;
       await workspacePreparation?.build();
       logger.log('[local] watch: happier-cli changed → preparing the daemon source generation...');
-      successor = await prepareDevDaemonSourceRuntimeImpl({ sourceRuntimeOptions, env });
+      successor = await prepareDevDaemonSourceRuntimeImpl({
+        sourceRuntimeOptions: sourceRevision ? { ...sourceRuntimeOptions, sourceRevision } : sourceRuntimeOptions, env,
+      });
       const ping = await pingDaemonImpl({
         cliHomeDir,
         serverUrl: internalServerUrl,
@@ -384,6 +404,11 @@ export function createHappyCliReloadExecutor({
         stackName, serverUrl: internalServerUrl, env,
       }) : [];
     const settleReplacement = async result => {
+      if (result.restarted) {
+        await successor.activate?.().catch(error => {
+          logger.warn(`[local] daemon replaced; source selection publication failed (${error.code ?? error.name})`);
+        });
+      }
       await restartStackIdentityDaemons({ stackName, identities, skipped,
         stackBaseDir: runtimeStatePath ? dirname(runtimeStatePath) : null }, {
         startIdentityDaemonImpl: identity => launchSuccessor({
@@ -409,12 +434,13 @@ export function createHappyCliReloadExecutor({
         return await settleReplacement({ skipped: true, reason: 'daemon-source-already-active' });
       }
       try {
-        await launchSuccessor({
+        const started = await launchSuccessor({
           forceRestart: true,
           // Session runners survive a source reload. The control restart needs the
           // Stack runtime state to select and attest the successor launch.
           preserveSessionsOnRestart: Boolean(runtimeStatePath),
         });
+        if (started?.started === false) return { skipped: true, reason: started.reason ?? 'live-daemon' };
       } catch (error) {
         if (!isDaemonControlRestartUnavailableError(error)) throw error;
         logger.warn('[local] watch: daemon control /restart is unavailable; keeping the current daemon running.');
@@ -433,7 +459,8 @@ export function createHappyCliReloadExecutor({
       );
       return { skipped: true, reason: `daemon-control-unavailable:${ping?.reason ?? 'unknown'}` };
     }
-    await launchSuccessor({ forceRestart: false, preserveExistingRunning: true });
+    const started = await launchSuccessor({ forceRestart: false, preserveExistingRunning: true });
+    if (started?.started === false) return { skipped: true, reason: started.reason ?? 'live-daemon' };
     return await settleReplacement({ restarted: true, mode: 'cold-start' });
   }
 }

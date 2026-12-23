@@ -8,12 +8,12 @@ import { CODEX_PLUGIN } from '../../manifest.js';
 const credentialRef = { service: OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE, accountId: 'chosen-account' };
 const allowed = { id: 'personal', name: 'Personal', status: 'ready', versionRevision: 2, latestReadyVersionId: 'version' };
 
-async function fixture(respond: (url: URL) => { body?: unknown; status?: number }) {
+async function fixture(respond: (url: URL) => Promise<{ body?: unknown; status?: number }> | { body?: unknown; status?: number }) {
   const calls: HttpRequest[] = [];
   const http = createPluginHttpFixture({
     async request(request) {
       calls.push(request);
-      const { body, status } = respond(new URL(request.url));
+      const { body, status } = await respond(new URL(request.url));
       return { status: status ?? 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body ?? {})) };
     },
   });
@@ -58,7 +58,7 @@ describe('Codex Cloud environment options', () => {
           { value: { id: 'shared', name: 'Shared', shared: true }, label: 'Shared' },
         ],
       });
-      expect(calls.map(call => {
+      const params = calls.map(call => {
         const url = new URL(call.url);
         expect(url.origin + url.pathname).toBe('https://codex-cloud-backend.chatgpt.com/v2/environment-configs');
         expect(call).toMatchObject({
@@ -66,9 +66,13 @@ describe('Codex Cloud environment options', () => {
           credentialBinding: { kind: 'connectedAccountPurpose', headerNames: ['authorization', 'chatgpt-account-id'] },
         });
         return Object.fromEntries(url.searchParams);
-      })).toEqual([
+      });
+      expect(params).toHaveLength(3);
+      expect(params.filter(entry => entry.scope === 'user')).toEqual([
         { scope: 'user', limit: '100', omitDraft: 'true' },
         { scope: 'user', limit: '100', omitDraft: 'true', cursor: 'second+' },
+      ]);
+      expect(params.filter(entry => entry.scope === 'workspace')).toEqual([
         { scope: 'workspace', limit: '100', omitDraft: 'true' },
       ]);
     } finally { await kit.dispose(); }
@@ -83,6 +87,66 @@ describe('Codex Cloud environment options', () => {
     const { kit } = await fixture(response);
     try {
       await expect(kit.invokeAction('cloud-environments', { credentialRef })).rejects.toMatchObject({ code });
+    } finally { await kit.dispose(); }
+  });
+
+  it('reads user and workspace scopes concurrently and keeps the user entry when workspace resolves first', async () => {
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const resolutionOrder: string[] = [];
+    const { kit } = await fixture(async url => {
+      const scope = url.searchParams.get('scope') ?? '';
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      try {
+        await new Promise<void>(resolve => setTimeout(resolve, scope === 'user' ? 30 : 5));
+        resolutionOrder.push(scope);
+        if (scope === 'workspace') {
+          return {
+            body: {
+              data: [
+                { ...allowed, id: 'overlap', name: 'Workspace Copy' },
+                { ...allowed, id: 'workspace-only', name: 'Workspace Only' },
+              ],
+            },
+          };
+        }
+        return {
+          body: {
+            data: [
+              { ...allowed, id: 'overlap', name: 'User Copy' },
+              { ...allowed, id: 'user-only', name: 'User Only' },
+            ],
+          },
+        };
+      } finally {
+        inFlight -= 1;
+      }
+    });
+    try {
+      const result = await kit.invokeAction('cloud-environments', { credentialRef });
+      expect(peakInFlight).toBe(2);
+      expect(resolutionOrder).toEqual(['workspace', 'user']);
+      expect(result).toEqual({
+        items: [
+          { id: 'overlap', name: 'User Copy' },
+          { id: 'user-only', name: 'User Only' },
+          { id: 'workspace-only', name: 'Workspace Only', shared: true },
+        ],
+      });
+    } finally { await kit.dispose(); }
+  });
+
+  it('propagates a cursor-cycle error from workspace scope while user scope succeeds', async () => {
+    const { kit } = await fixture(async url => {
+      if (url.searchParams.get('scope') === 'workspace') {
+        return { body: { data: [], nextCursor: 'loop' } };
+      }
+      return { body: { data: [allowed], nextCursor: null } };
+    });
+    try {
+      await expect(kit.invokeAction('cloud-environments', { credentialRef }))
+        .rejects.toMatchObject({ code: 'codex_cloud_environment_response_invalid' });
     } finally { await kit.dispose(); }
   });
 });

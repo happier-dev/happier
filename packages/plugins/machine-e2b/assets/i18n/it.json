@@ -1,0 +1,15 @@
+{
+  "plugins.machine.e2b.actions.check": "Verifica l’accesso a E2B",
+  "plugins.machine.e2b.actions.options": "Opzioni per le sandbox E2B",
+  "plugins.machine.e2b.actions.acquire": "Crea una sandbox E2B",
+  "plugins.machine.e2b.actions.reconcile": "Recupera una sandbox E2B",
+  "plugins.machine.e2b.actions.bootstrap": "Prepara l’istanza guest E2B",
+  "plugins.machine.e2b.actions.inspect": "Ispeziona una sandbox E2B",
+  "plugins.machine.e2b.actions.power": "Sospendi o riprendi una sandbox E2B",
+  "plugins.machine.e2b.actions.destroy": "Elimina una sandbox E2B",
+  "plugins.machine.e2b.actions.prepare-build": "Crea un modello preconfigurato E2B",
+  "plugins.machine.e2b.actions.prepare-inspect": "Ispeziona un modello preconfigurato E2B",
+  "plugins.machine.e2b.actions.prepare-destroy": "Elimina un modello preconfigurato E2B",
+  "plugins.machine.e2b.actions.exec": "Esegui un comando nell’istanza guest E2B",
+  "plugins.machine.e2b.actions.put-file": "Scrivi un file nell’istanza guest E2B"
+}

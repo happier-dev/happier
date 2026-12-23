@@ -3,11 +3,10 @@ import '@/dev/testkit/harness/syncSingletonLoader';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ScmDiffSummaryResultSchema, ScmReviewedMarksRecordSchema, applyScmReviewedKeysIntent, buildScmReviewedMarksKey, buildScmReviewScopeId } from '@happier-dev/protocol/scm';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
-import { decideApprovalAsInbox, installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
+import { installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
 import { decodeBase64StoredJsonContentEnvelope, encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -75,6 +74,7 @@ beforeEach(async () => {
     await homes.reset();
     boundary.clear.mockReset();
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true);
+    vi.mocked(Modal.show).mockClear();
 });
 afterEach(async () => { standardCleanup(); await homes.reset(); });
 async function addHome(name: string) {
@@ -102,8 +102,8 @@ function savedResultFixture() {
 describe('Prepare walkthrough preference', () => {
     it.each([
         { policy: 'default', confirm: true, prompts: 1, deleted: true, approvals: 0 },
-        { policy: 'require', confirm: true, prompts: 0, deleted: true, approvals: 1 },
-        { policy: 'require', confirm: false, prompts: 0, deleted: false, approvals: 1 },
+        { policy: 'require', confirm: true, prompts: 1, deleted: true, approvals: 0 },
+        { policy: 'require', confirm: false, prompts: 1, deleted: false, approvals: 0 },
         { policy: 'waive', confirm: true, prompts: 0, deleted: true, approvals: 0 },
         { policy: 'default', confirm: false, prompts: 1, deleted: false, approvals: 0 },
     ] as const)('uses shared $policy approval for Clear (confirmed: $confirm)', async ({ policy, confirm, prompts, deleted, approvals }) => {
@@ -114,12 +114,8 @@ describe('Prepare walkthrough preference', () => {
         const machine = createMachineFixture({ id: 'approval-machine' });
         await publishMachineInventoryForTest({ serverId: home.id, accountId: 'saved-account' },
             [{ ...machine, metadata: { ...machine.metadata!, displayName: 'Studio' } }]);
-        homes.answer(home.id, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
-            actionsSettingsV1: { v: 1, actions: policy === 'require'
-                ? { 'scm.diffSummary.result.clear': { approvalRequiredSurfaces: ['ui'] } } : {},
-                ...(policy === 'waive' ? { approvalWaivedSurfaces: { 'scm.diffSummary.result.clear': ['ui'] } } : {}),
-            },
-        } } } });
+        if (policy === 'require') await homes.requireUiApproval(home.id, 'scm.diffSummary.result.clear');
+        if (policy === 'waive') await homes.setActionPolicy(home.id, 'scm.diffSummary.result.clear', 'ui', 'allowed');
         const saved = savedResultFixture();
         const kv = createAccountKvHttpFixture();
         const reviewScope = buildScmReviewScopeId({ repositoryRootPath: '/repo', source: saved.output.comparison!.source });
@@ -151,8 +147,10 @@ describe('Prepare walkthrough preference', () => {
             exists = false;
             return { success: true, resultId: 'saved', comparisonId: saved.output.sourceKey };
         });
-        vi.mocked(Modal.confirm).mockResolvedValue(confirm);
-        const screen = await renderSettingsView(<WalkthroughSavedSettings machineId="approval-machine" serverId={home.id}
+        const person = createDeferred<boolean>();
+        if (policy === 'require') vi.mocked(Modal.confirm).mockReturnValueOnce(person.promise);
+        else vi.mocked(Modal.confirm).mockResolvedValue(confirm);
+        const screen = await renderSettingsView(<WalkthroughSavedSettings explainEnabled machineId="approval-machine" serverId={home.id}
             machineName="Studio" machineAvailability="online" prepareAfterTurn={false}
             onPrepareAfterTurn={() => {}} modelAvailable />);
         const clearButton = () => screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.clear');
@@ -161,29 +159,18 @@ describe('Prepare walkthrough preference', () => {
         const costText = t('walkthroughSettings.cost', { amount: new Intl.NumberFormat(undefined,
             { style: 'currency', currency: 'USD' }).format(0.25), partial: true });
         expect(screen.getTextContent()).toContain(costText);
-        await screen.update(<WalkthroughSavedSettings machineId="approval-machine" serverId={home.id}
+        await screen.update(<WalkthroughSavedSettings explainEnabled machineId="approval-machine" serverId={home.id}
             machineName="Studio" machineAvailability="online" prepareAfterTurn={false}
             onPrepareAfterTurn={() => {}} modelAvailable={false} />);
         expect(lists).toBe(1);
         await screen.pressByTestIdAsync('settings.sourceControl.savedWalkthroughs.clear');
         if (policy === 'require') {
-            await vi.waitFor(() => expect(homes.artifacts(home.id).list()).toHaveLength(1));
+            await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+                chrome: expect.objectContaining({ testID: 'actions.confirmation-review.modal' }),
+            })));
             expect(exists).toBe(true);
             expect(boundary.clear).not.toHaveBeenCalled();
-            expect(clearButton()?.props.disabled).toBe(true);
-            const approvalId = homes.artifacts(home.id).list()[0]!.id;
-            const pending = ApprovalRequestV2Schema.parse(JSON.parse(homes.artifacts(home.id).readPlainBody(approvalId)!));
-            expect(pending.approval?.flow).toBe('blocking');
-            const decision = await decideApprovalAsInbox(home.id, approvalId, confirm ? 'approve' : 'reject');
-            expect(decision.ok).toBe(true);
-            const status = decision.ok && decision.result && typeof decision.result === 'object' && 'status' in decision.result
-                ? decision.result.status : null;
-            const terminal = ApprovalRequestV2Schema.parse(JSON.parse(homes.artifacts(home.id).readPlainBody(approvalId)!));
-            const failure = terminal.execution?.ok === false ? terminal.execution : null;
-            const reason = failure?.details && typeof failure.details === 'object' && 'reason' in failure.details
-                ? failure.details.reason : null;
-            expect(confirm ? status === 'approved' || status === 'executed' : status === 'rejected',
-                JSON.stringify({ status, errorCode: failure?.errorCode, reason })).toBe(true);
+            await act(async () => person.resolve(confirm));
         }
         await vi.waitFor(() => {
             expect(deleted ? clearButton() === null : clearButton()?.props.disabled === false,
@@ -196,9 +183,14 @@ describe('Prepare walkthrough preference', () => {
         if (deleted) expect(usageReads.at(-1)).toBe(false);
         expect(screen.getTextContent()).toContain(costText);
         expect(Modal.confirm).toHaveBeenCalledTimes(prompts);
-        if (prompts > 0) expect(Modal.confirm).toHaveBeenCalledWith(t('walkthroughSettings.clearTitle'),
-            t('walkthroughSettings.clearDescription', { machine: 'Studio' }), expect.objectContaining({ destructive: true,
-                confirmText: t('walkthroughSettings.clear') }));
+        if (prompts > 0) expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+            chrome: expect.objectContaining({
+                testID: 'actions.confirmation-review.modal',
+                title: t('walkthroughSettings.clearTitle'),
+                subtitle: t('walkthroughSettings.clearDescription', { machine: 'Studio' }),
+            }),
+            props: expect.objectContaining({ destructive: true, confirmLabel: t('walkthroughSettings.clear') }),
+        }));
         expect(exists).toBe(!deleted);
         expect(boundary.clear).toHaveBeenCalledTimes(deleted ? 1 : 0);
         expect(screen.getTextContent()).not.toContain(t('walkthroughSettings.clearFailed'));
@@ -216,28 +208,41 @@ describe('Prepare walkthrough preference', () => {
             bytes: 12, updatedAtMs: 1 }], count: 1, bytes: 12 });
         boundary.read = async () => ({ success: true, result: saved });
         boundary.clear.mockResolvedValue({ success: true, resultId: saved.resultId, comparisonId: saved.output.sourceKey });
-        const screen = await renderSettingsView(<WalkthroughSavedSettings machineId="retired-machine" serverId={home.id}
+        const person = createDeferred<boolean>();
+        vi.mocked(Modal.confirm).mockReturnValueOnce(person.promise);
+        vi.mocked(Modal.hide).mockClear();
+        const view = <WalkthroughSavedSettings explainEnabled machineId="retired-machine" serverId={home.id}
             machineName="Studio" machineAvailability="online" prepareAfterTurn={false}
-            onPrepareAfterTurn={() => {}} modelAvailable />);
-        await vi.waitFor(() => expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.clear')?.props.disabled).toBe(false));
-        await screen.pressByTestIdAsync('settings.sourceControl.savedWalkthroughs.clear');
-        await vi.waitFor(() => expect(homes.artifacts(home.id).list()).toHaveLength(1));
-        const approvalId = homes.artifacts(home.id).list()[0]!.id;
-        await screen.unmount();
-        await vi.waitFor(() => expect(ApprovalRequestV2Schema.parse(JSON.parse(homes.artifacts(home.id).readPlainBody(approvalId)!)).status).toBe('canceled'));
-        const decision = await decideApprovalAsInbox(home.id, approvalId, 'approve');
-        expect(decision.ok).toBe(false);
+            onPrepareAfterTurn={() => {}} modelAvailable />;
+        const clearButtonId = 'settings.sourceControl.savedWalkthroughs.clear';
+        const screen = await renderSettingsView(view);
+        await vi.waitFor(() => expect(screen.findHostByTestId(clearButtonId)?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync(clearButtonId);
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
         expect(boundary.clear).not.toHaveBeenCalled();
-        expect(Modal.confirm).not.toHaveBeenCalled();
+
+        await screen.unmount();
+        expect(Modal.hide).toHaveBeenCalledTimes(1);
+        await act(async () => person.resolve(true));
+        expect(homes.artifacts(home.id).list()).toHaveLength(0);
+        expect(boundary.clear).not.toHaveBeenCalled();
+
+        // A fresh mount can ask again. Canceling makes Clear available again.
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+        const reopened = await renderSettingsView(view);
+        await vi.waitFor(() => expect(reopened.findHostByTestId(clearButtonId)?.props.disabled).toBe(false));
+        await reopened.pressByTestIdAsync(clearButtonId);
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(reopened.findHostByTestId(clearButtonId)?.props.disabled).toBe(false));
+        expect(boundary.clear).not.toHaveBeenCalled();
+        await reopened.unmount();
     });
 
     it.each(['default', 'require'] as const)('retains marks-cleanup failure after the saved inventory empties and retries only the marks (%s)', async retryPolicy => {
         const home = await addHome('Saved cleanup');
         await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId: home.id,
             accountId: 'saved-account', machineId: 'cleanup-machine' });
-        if (retryPolicy === 'require') homes.answer(home.id, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
-            actionsSettingsV1: { v: 1, actions: { 'scm.diffSummary.reviewed.unmark': { approvalRequiredSurfaces: ['ui'] } } },
-        } } } });
+        if (retryPolicy === 'require') await homes.requireUiApproval(home.id, 'scm.diffSummary.reviewed.unmark');
         const saved = savedResultFixture();
         const comparison = saved.output.comparison!;
         const scopeId = buildScmReviewScopeId({ repositoryRootPath: comparison.repository.rootPath, source: comparison.source });
@@ -248,9 +253,11 @@ describe('Prepare walkthrough preference', () => {
             mutations: [{ key, value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: marked }), version: -1 }],
         }) });
         let cleanupUnavailable = true;
-        for (const path of ['/v1/kv', `/v1/kv/${encodeURIComponent(key)}`]) homes.answer(home.id, path, {
+        for (const path of ['/v1/kv', '/v1/kv/bulk', `/v1/kv/${encodeURIComponent(key)}`]) homes.answer(home.id, path, {
             select: async (_input, request) => {
-                if (request.init?.method === 'POST' && cleanupUnavailable) return { status: 503, body: { error: 'unavailable' } };
+                if (path === '/v1/kv' && request.init?.method === 'POST' && cleanupUnavailable) {
+                    return { status: 503, body: { error: 'unavailable' } };
+                }
                 const response = await kv.handleFetch(request.url, request.init);
                 if (!response) throw new Error('Missing Account KV boundary');
                 return { status: response.status, body: await response.json() };
@@ -268,7 +275,7 @@ describe('Prepare walkthrough preference', () => {
             exists = false;
             return { success: true, resultId: saved.resultId, comparisonId: comparison.id };
         });
-        const screen = await renderSettingsView(<WalkthroughSavedSettings machineId="cleanup-machine" serverId={home.id}
+        const screen = await renderSettingsView(<WalkthroughSavedSettings explainEnabled machineId="cleanup-machine" serverId={home.id}
             machineName="Studio" machineAvailability="online" prepareAfterTurn={false}
             onPrepareAfterTurn={() => {}} modelAvailable />);
         await vi.waitFor(() => expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.clear')?.props.disabled).toBe(false));
@@ -279,18 +286,20 @@ describe('Prepare walkthrough preference', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.retryMarksCleanup')?.props.disabled).toBe(false));
         const readsBeforeRetry = resultReads;
         cleanupUnavailable = false;
-        await screen.pressByTestIdAsync('settings.sourceControl.savedWalkthroughs.retryMarksCleanup');
+        const retryButtonId = 'settings.sourceControl.savedWalkthroughs.retryMarksCleanup';
         if (retryPolicy === 'require') {
-            await vi.waitFor(() => expect(homes.artifacts(home.id).list()).toHaveLength(1));
-            expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.retryMarksCleanup')?.props.disabled).toBe(true);
-            expect(await decideApprovalAsInbox(home.id, homes.artifacts(home.id).list()[0]!.id, 'reject')).toMatchObject({ ok: true });
-            await vi.waitFor(() => expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.retryMarksCleanup')?.props.disabled).toBe(false));
+            const decline = createDeferred<boolean>();
+            vi.mocked(Modal.confirm).mockReturnValueOnce(decline.promise);
+            await screen.pressByTestIdAsync(retryButtonId);
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(2));
+            expect(kv.read(key)?.value).toBeTruthy();
+            await act(async () => decline.resolve(false));
+            await vi.waitFor(() => expect(screen.findHostByTestId(retryButtonId)?.props.disabled).toBe(false));
             expect(screen.getTextContent()).toContain(t('walkthroughSettings.clearMarksCleanupFailed'));
-            await screen.pressByTestIdAsync('settings.sourceControl.savedWalkthroughs.retryMarksCleanup');
-            await vi.waitFor(() => expect(homes.artifacts(home.id).list()).toHaveLength(2));
-            expect(await decideApprovalAsInbox(home.id, homes.artifacts(home.id).list()[1]!.id, 'approve')).toMatchObject({ ok: true });
+            expect(kv.read(key)?.value).toBeTruthy();
         }
-        await vi.waitFor(() => expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.retryMarksCleanup') === null).toBe(true));
+        await screen.pressByTestIdAsync(retryButtonId);
+        await vi.waitFor(() => expect(screen.findHostByTestId(retryButtonId)).toBeNull());
         expect(screen.getTextContent()).not.toContain(t('walkthroughSettings.clearMarksCleanupFailed'));
         expect(screen.getTextContent()).toContain(t('walkthroughSettings.savedCount', { count: 0, bytes: '0\u00A0B' }));
         expect(boundary.clear).toHaveBeenCalledTimes(1);
@@ -300,7 +309,8 @@ describe('Prepare walkthrough preference', () => {
         const envelope = decodeBase64StoredJsonContentEnvelope(value!);
         if (envelope?.t !== 'plain') throw new Error('Expected a plain Account fixture');
         expect(ScmReviewedMarksRecordSchema.parse(envelope.v).reviewedChangeKeys).toEqual([]);
-        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(Modal.confirm).toHaveBeenCalledTimes(retryPolicy === 'require' ? 3 : 1);
+        expect(homes.artifacts(home.id).list()).toHaveLength(0);
         await screen.unmount();
     });
 
@@ -313,7 +323,7 @@ describe('Prepare walkthrough preference', () => {
         const home = await addHome('Saved costs');
         const pending = createDeferred<unknown>();
         boundary.list = async () => pending.promise;
-        const view = (modelAvailable: boolean) => <WalkthroughSavedSettings
+        const view = (modelAvailable: boolean) => <WalkthroughSavedSettings explainEnabled
             machineId="cost-machine" serverId={home.id} machineName="Computer" machineAvailability="online"
             prepareAfterTurn={false} onPrepareAfterTurn={() => {}} modelAvailable={modelAvailable} />;
         const screen = await renderSettingsView(view(false));
@@ -330,6 +340,21 @@ describe('Prepare walkthrough preference', () => {
         await screen.update(view(true));
         expect(screen.getTextContent()).toContain(expected);
         expect(screen.getTextContent()).not.toContain(t('walkthroughSettings.chooseModelFirst'));
+        await screen.unmount();
+    });
+
+    it('names Explain changes, not the missing model, as why Prepare after each turn is unavailable while Explain is off', async () => {
+        const home = await addHome('Explain off');
+        boundary.list = async () => ({ success: true, results: [], count: 0, bytes: 0 });
+        const view = (explainEnabled: boolean) => <WalkthroughSavedSettings explainEnabled={explainEnabled}
+            machineId="explain-machine" serverId={home.id} machineName="Computer" machineAvailability="online"
+            prepareAfterTurn={false} onPrepareAfterTurn={() => {}} modelAvailable={false} />;
+        const screen = await renderSettingsView(view(false));
+        expect(screen.getTextContent()).toContain(t('walkthroughSettings.explainOffFirst'));
+        expect(screen.getTextContent()).not.toContain(t('walkthroughSettings.chooseModelFirst'));
+        await screen.update(view(true));
+        expect(screen.getTextContent()).toContain(t('walkthroughSettings.chooseModelFirst'));
+        expect(screen.getTextContent()).not.toContain(t('walkthroughSettings.explainOffFirst'));
         await screen.unmount();
     });
 
@@ -372,7 +397,7 @@ describe('Prepare walkthrough preference', () => {
         const { createScmDiffSummarySavedResultOperations } = await import('@/sync/ops/scmDiffSummary/savedResultOperations');
         expect(await createScmDiffSummarySavedResultOperations({ machineId: 'populated', serverId: home.id,
             accountId: 'saved-account', shouldContinue: () => true }).list()).toEqual(listed);
-        const view = (machineId: string) => <WalkthroughSavedSettings machineId={machineId} serverId={home.id} machineName="Computer"
+        const view = (machineId: string) => <WalkthroughSavedSettings explainEnabled machineId={machineId} serverId={home.id} machineName="Computer"
             machineAvailability="online"
             prepareAfterTurn={false} onPrepareAfterTurn={() => {}} modelAvailable={false} />;
         const screen = await renderSettingsView(view('empty'));
@@ -393,7 +418,7 @@ describe('Prepare walkthrough preference', () => {
     });
 
     it('names its machine prerequisite and offers no Clear while no machine is chosen', async () => {
-        const screen = await renderSettingsView(<WalkthroughSavedSettings machineId={null} serverId={null} machineName=""
+        const screen = await renderSettingsView(<WalkthroughSavedSettings explainEnabled machineId={null} serverId={null} machineName=""
             machineAvailability="unselected" prepareAfterTurn={false} onPrepareAfterTurn={() => {}} modelAvailable />);
         expect(screen.getTextContent()).toContain(t('walkthroughSettings.chooseMachine'));
         expect(screen.getTextContent()).not.toContain(t('settingsSourceControl.page.routing.chooseMachineDescription'));
@@ -402,7 +427,7 @@ describe('Prepare walkthrough preference', () => {
     });
 
     it('waits for a chosen machine by name instead of asking to choose one', async () => {
-        const screen = await renderSettingsView(<WalkthroughSavedSettings machineId={null} serverId={null} machineName="Studio Mac"
+        const screen = await renderSettingsView(<WalkthroughSavedSettings explainEnabled machineId={null} serverId={null} machineName="Studio Mac"
             machineAvailability="missing" prepareAfterTurn={false} onPrepareAfterTurn={() => {}} modelAvailable />);
         expect(screen.getTextContent()).toContain(t('walkthroughSettings.waitingMachine', { machine: 'Studio Mac' }));
         expect(screen.getTextContent()).not.toContain(t('walkthroughSettings.chooseMachine'));
@@ -413,7 +438,7 @@ describe('Prepare walkthrough preference', () => {
     it('allows opting out with an unavailable model but refuses opting in', async () => {
         function Controlled() {
             const [enabled, setEnabled] = React.useState(true);
-            return <WalkthroughSavedSettings machineId={null} serverId={null} machineName=""
+            return <WalkthroughSavedSettings explainEnabled machineId={null} serverId={null} machineName=""
                 machineAvailability="unselected"
                 prepareAfterTurn={enabled} onPrepareAfterTurn={setEnabled} modelAvailable={false} />;
         }

@@ -86,12 +86,14 @@ describe('merge facts for many branches', () => {
         await writeFile(join(f.repo, '.git', 'path-order'), 'b first\na second\n');
         git(f.repo, 'config', 'diff.orderFile', '.git/path-order');
 
-        const { statuses } = await observe(f.repo, ['ancestor', 'squashed', 'rebased', 'updated', 'open', 'lookalike', 'emptied', 'unrelated', 'main']);
+        const { statuses, launches } = await observe(f.repo, ['ancestor', 'squashed', 'rebased', 'updated', 'open', 'lookalike', 'emptied', 'unrelated', 'main']);
         expect(statuses).toEqual({
             ancestor: 'merged_ancestry', main: 'merged_ancestry',
             squashed: 'merged_patch_id', rebased: 'merged_patch_id', updated: 'merged_patch_id',
             open: 'unmerged', lookalike: 'unmerged', emptied: 'unmerged', unrelated: 'unmerged',
         });
+        expect(launches.filter(args => args[0] === 'rev-list' && args.includes('--merges'))).toEqual([]);
+        expect(launches.filter(args => args[0] === 'diff' && args.includes('--name-only'))).toEqual([]);
     }, 60_000);
 
     it('starts no Git process for another branch that has not landed', async () => {

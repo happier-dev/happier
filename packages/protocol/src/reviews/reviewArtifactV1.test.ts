@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createReviewRecordPortV1, projectReviewRoundQualityV1, ReviewArtifactBodyV1Schema, ReviewRoundComparisonCaptureV1Schema, type ReviewArtifactTransportV1 } from './reviewArtifactV1.js';
+import { createReviewRecordPortV1, openReviewArtifactV1, projectReviewRoundQualityV1, REVIEW_ARTIFACT_KIND_V1, ReviewArtifactBodyV1Schema, ReviewRoundComparisonCaptureV1Schema, type ReviewArtifactTransportV1 } from './reviewArtifactV1.js';
 import { presentReviewRoundQualityV1 } from './reviewQualityPresentationV1.js';
 import { ReviewReviewerOutcomeV1Schema } from './reviewPublicationEvidence.js';
 import { ArtifactJsonCreateHttpInputV1Schema } from '../artifacts/artifactMutationHttpV1.js';
@@ -26,6 +26,41 @@ function fixture() {
 }
 
 describe('durable Review rounds', () => {
+  it('reopens a persisted reviewer summary written before extensions were added', () => {
+    const artifactId = 'legacy-review';
+    const legacySummary = {
+      reviewerId: 'original-reviewer',
+      runRef: { runId: 'original-run', callId: 'original-call', backendId: 'roborev' },
+      overviewMarkdown: 'Checked the captured change.',
+      questions: [{ id: 'q1', text: 'Which callers use this change?', status: 'answered' }],
+      assumptions: [{ id: 'a1', text: 'The captured base is authoritative.' }],
+    };
+    const artifact = openReviewArtifactV1({
+      artifactId,
+      header: { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: artifactId, title: 'Legacy Review' },
+      body: JSON.stringify({ v: 1, rounds: [{
+        ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+        reviewerIds: [legacySummary.reviewerId], runs: [], reviewerQuestionSummaries: [legacySummary],
+      }] }),
+    });
+    expect(artifact.rounds[0]?.reviewerQuestionSummaries).toStrictEqual([legacySummary]);
+  });
+
+  it.each([{ kind: 'branch', base: 'main', head: 'feature' }, { kind: 'commit', commit: 'abc123' }] as const)(
+    'persists a cold $kind subject from the creation capture across later rounds', async source => {
+      const f = fixture();
+      const comparisonId = 'a'.repeat(64);
+      const start = { reviewId: 'captured-subject', title: 'Review', subjectKind: 'comparison' as const,
+        sourceKind: 'direct' as const, reviewerIds: [], startedAt: 1, initialState: 'completed' as const };
+      await f.records.start({ ...start, comparisonId, comparisonCapture: {
+        target: { kind: 'machine', machineId: 'source-machine' },
+        input: { cwd: '/checkout', source, comparisonId },
+      } });
+      await f.records.start({ ...start, newRound: true, startedAt: 2 });
+      expect((await f.transport.read(start.reviewId))?.header).toMatchObject({ comparisonSubjectKind: source.kind });
+      expect(await f.records.read(start.reviewId)).toMatchObject({ comparisonSubjectKind: source.kind });
+    },
+  );
   it.each(['completed', 'cancelled'] as const)('retains the admitted workflow when a replay immediately settles as %s', async outcome => {
     const f = fixture();
     const input = { reviewId: 'replay-review', title: 'Review', subjectKind: 'repository' as const,
@@ -69,6 +104,83 @@ describe('durable Review rounds', () => {
     expect((await f.records.read(input.reviewId))?.rounds[0]).toMatchObject({
       state: 'completed', finishedAt: 2, runs: [{ kind: 'workflow', runId: 'workflow' }],
     });
+  });
+  it('settles when the receipt link wins the Artifact revision race', async () => {
+    const f = fixture();
+    const input = { reviewId: 'running-review', title: 'Review', subjectKind: 'repository' as const,
+      sourceKind: 'direct' as const, reviewerIds: ['one'], startedAt: 1 };
+    const { reviewRound, updateHandle } = await f.records.start(input);
+    const run = { kind: 'execution' as const, runId: 'actual-run', machineId: 'review-machine', sessionId: 'review-session' };
+    const update = f.transport.update;
+    f.transport.update = async patch => {
+      f.transport.update = update;
+      // The creator commits the Start receipt while the terminal writer holds revision one.
+      await f.records.linkExecutionRun({ ...reviewRound, run, updateHandle });
+      return update(patch);
+    };
+    await f.records.settle({ ...reviewRound, outcome: 'completed', finishedAt: 3, runs: [run],
+      reviewerOutcomes: [{ key: 'one', runId: run.runId, outcome: 'completed', materialization: { kind: 'complete' } }] });
+    expect((await f.records.read(input.reviewId))?.rounds[0]).toMatchObject({
+      state: 'completed', finishedAt: 3, runs: [run], reviewerOutcomes: [{ runId: run.runId, outcome: 'completed' }],
+    });
+  });
+  it.each([{ sameRun: true }, { sameRun: false }])(
+    'accepts a concurrent terminal incumbent only for the already-linked Run (same Run: $sameRun)', async ({ sameRun }) => {
+      const f = fixture();
+      const { reviewRound, updateHandle } = await f.records.start({ reviewId: 'running-review', title: 'Review',
+        subjectKind: 'repository', sourceKind: 'direct', reviewerIds: ['one'], startedAt: 1 });
+      const run = { kind: 'execution' as const, runId: 'attached-run', machineId: 'review-machine', sessionId: 'review-session' };
+      await f.records.linkExecutionRun({ ...reviewRound, run, updateHandle });
+      const incumbent = sameRun ? run : { ...run, sessionId: 'different-session' };
+      const read = f.transport.read;
+      let settlementReads = 0;
+      f.transport.read = (...args) => {
+        settlementReads += 1;
+        return read(...args);
+      };
+      const update = f.transport.update;
+      let updates = 0;
+      const conflicts: string[] = [];
+      f.transport.update = async patch => {
+        if (++updates === 1) {
+          // Both writers reach the persistence boundary with the same already-linked revision.
+          await f.records.settle({ ...reviewRound, outcome: 'completed', finishedAt: 3, runs: [incumbent],
+            reviewerOutcomes: [{ key: 'one', runId: incumbent.runId, outcome: 'completed', materialization: { kind: 'complete' } }] });
+        }
+        const result = await update(patch);
+        if (!result.ok) conflicts.push(result.errorCode);
+        return result;
+      };
+      const stale = await f.records.settle({ ...reviewRound, outcome: 'failed', finishedAt: 4, runs: [run] })
+        .then(round => ({ round }), (error: unknown) => ({ errorCode: error instanceof Error && 'code' in error ? error.code : null }));
+      f.transport.read = read;
+      const persisted = (await f.records.read(reviewRound.reviewId))?.rounds[0];
+      expect(persisted).toMatchObject({ state: 'completed', finishedAt: 3, runs: [incumbent] });
+      expect(conflicts).toEqual(['version_mismatch']);
+      expect(updates).toBe(2);
+      expect(stale).toEqual(sameRun ? { round: persisted } : { errorCode: 'version_mismatch' });
+      expect(settlementReads).toBeLessThanOrEqual(3);
+    });
+  it.each([
+    { caseName: 'same Run, Machine and Session', matches: true, candidate: (run: { kind: 'execution'; runId: string; machineId: string; sessionId: string }) => run },
+    { caseName: 'different Run', matches: false, candidate: (run: { kind: 'execution'; runId: string; machineId: string; sessionId: string }) => ({ ...run, runId: 'different-run' }) },
+    { caseName: 'different Machine', matches: false, candidate: (run: { kind: 'execution'; runId: string; machineId: string; sessionId: string }) => ({ ...run, machineId: 'different-machine' }) },
+    { caseName: 'different Session', matches: false, candidate: (run: { kind: 'execution'; runId: string; machineId: string; sessionId: string }) => ({ ...run, sessionId: 'different-session' }) },
+  ])('accepts a fresh terminal incumbent only for the already-linked $caseName', async ({ matches, candidate }) => {
+    const f = fixture();
+    const { reviewRound, updateHandle } = await f.records.start({ reviewId: 'terminal-review', title: 'Review',
+      subjectKind: 'repository', sourceKind: 'direct', reviewerIds: [], startedAt: 1 });
+    const run = { kind: 'execution' as const, runId: 'linked-run', machineId: 'review-machine', sessionId: 'review-session' };
+    await f.records.linkExecutionRun({ ...reviewRound, run, updateHandle });
+    await f.records.settle({ ...reviewRound, outcome: 'completed', finishedAt: 3, runs: [run] });
+    const persisted = (await f.records.read(reviewRound.reviewId))?.rounds[0];
+    const writesBeforeRetry = f.writes();
+
+    const retry = await f.records.settle({ ...reviewRound, outcome: 'failed', finishedAt: 4, runs: [candidate(run)] })
+      .then(round => ({ round }), (error: unknown) => ({ errorCode: error instanceof Error && 'code' in error ? error.code : null }));
+
+    expect(retry).toEqual(matches ? { round: persisted } : { errorCode: 'version_mismatch' });
+    expect(f.writes()).toBe(writesBeforeRetry);
   });
   it('creates a completed person-only round in one write accepted by the Artifact request contract', async () => {
     const f = fixture();

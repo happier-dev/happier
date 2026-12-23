@@ -4,7 +4,7 @@ import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { classifyWorkflowReviewEntryV1, applyWorkflowInvocationFactV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressSnapshotV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressSnapshotV1, parseWorkflowStoredContentEnvelopeV1, prepareWorkflowDestinationPublicationV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import type { WorkflowRunEncryptionV1, JsonValue, WorkflowAcceptedSnapshotV1, WorkflowInvocationLifecycleV1, WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1, WorkflowRunSummaryV1, WorkflowUsageV1, WorkflowMaterializedLeafV1 } from '@happier-dev/protocol';
@@ -21,7 +21,7 @@ import { logger } from '@/ui/logger';
 import { decodeWorkflowStepResultObservation, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode } from './stepExecution';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionErrorCodeV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowCoordinatorInvocation } from './coordinator';
 import type { ApprovalExecutionOriginV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { DiscussionInviteInputV1Schema } from '@happier-dev/protocol/discussions/actions';
@@ -31,6 +31,14 @@ import { WorkflowDiscussionPublicationUnavailable } from './workflowDiscussionPu
 import { hasRetainedWorkflowActionOperation, LOST_ACTION_OPERATION_CODE } from './actionOperationObservation';
 import { resolveWorkflowSessionLaunch } from './sessionStepLaunch';
 import { WORKFLOW_RECOVERABLE_INVOCATION_LIFECYCLES_V1 as RECOVERABLE_INVOCATION_LIFECYCLES } from '@happier-dev/protocol/workflows';
+import { WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { settleWorkflowReviewRound, type WorkflowReviewSettlementFailure } from './reviewRoundSettlement';
+import { buildWorkflowActionContext } from './workflowActionContext';
+import { createWorkflowPaidWorkSettlement, readAutomaticPaidWorkOrigin, workflowMayHaveRetainedPaidWork,
+  WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES } from './paidWorkAction';
+
+type WorkflowReviewSettlementContext = Pick<Parameters<typeof settleWorkflowReviewRound>[0],
+  'resolveReviewServices' | 'requesterWorkAttributionV1'>;
 
 function hasActiveWorkflowRunCustody(run: WorkflowRunSummaryV1): boolean {
   return !isTerminalAutomationRunStateV3(run.state) && run.workflowCustodyState === 'pending';
@@ -60,7 +68,8 @@ type RecoveredInvocationPublisher = (input: Readonly<{
 export type WorkflowInvocationRecoveryObservation = (
   | Readonly<{ kind: 'unresolved'; code?: string; failureCause?: ActionFailureCauseV1; waitForCompletion?: () => Promise<void>;
     setupConsentOutput?: Readonly<{ operation: ActionOperationSnapshotV1 }> }>
-  | Readonly<{ kind: 'completed'; result: JsonValue; usage?: WorkflowUsageV1 }>
+  /** `resultHeld`: the approved Action ran and its private result stayed with the person. */
+  | Readonly<{ kind: 'completed'; result: JsonValue; resultHeld?: true; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'skipped'; code?: string; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'failed'; code: string; result?: JsonValue; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
@@ -332,6 +341,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       if (!isWorkflowJsonObject(schema)) {
         return { kind: 'unresolved', code: 'workflow_invocation_binding_unavailable' };
       }
+      if (observation.resultHeld) return observation;
       const value = step.pauseForReview && invocation.progress.review?.resultSource?.kind === 'published'
         && invocation.progress.result !== undefined ? invocation.progress.result : observation.result;
       const validated = validateExecutionRunProfileResult(value, { kind: 'json', schema });
@@ -499,10 +509,16 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     const sealMode = params.encryption.runCrypto.mode === 'e2ee'
       ? { ...params.encryption.runCrypto, randomBytes: getRandomBytes }
       : params.encryption.runCrypto;
+    // A hydrated root already has its separate destination rows. Preserve
+    // the same-snapshot digest and do not write those destinations inline.
+    const { progress: storedProgress } = progress.destinationSnapshotDigest === undefined
+      ? { progress: nextProgress }
+      : prepareWorkflowDestinationPublicationV1({ accountId: params.accountId, runId: params.run.id,
+          ...sealMode, progress: nextProgress, previous: progress, changedDestinationOrdinals: [] });
     const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
       ...sealMode,
       binding,
-      progress: nextProgress,
+      progress: storedProgress,
     }));
     const updatedIndex = await commitFact(exactIndex, lifecycle, contentEnvelope,
       resolvingUncertain ? 'observed_terminal_execution' : undefined).catch((error: unknown) => {
@@ -526,7 +542,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
   };
   return {
     openInvocationRow, readInvocation, readAcceptedSnapshot, resolveFrozenLeaf, actionContractFromResolved,
-    commitFact, commitObservation, resolveFrozenActionContract, refreshRootStepProgress,
+    commitFact, commitObservation, resolveFrozenActionContract, loadProjectionStore, refreshRootStepProgress,
     publishSettledInvocations, failRootPublication,
     getCachedRunBody: () => latestRunBody,
     getCachedRootRow: () => cachedRootRow,
@@ -612,6 +628,7 @@ export async function isWorkflowDiscussionModelReservationCurrent(params: Workfl
 
 async function recoverInvocationCustody(params: Readonly<{
   accountId: string;
+  machineId: string;
   run: WorkflowRunSummaryV1;
   trigger: WorkflowRecoveryTrigger;
   encryption: WorkflowRunEncryptionV1;
@@ -631,15 +648,16 @@ async function recoverInvocationCustody(params: Readonly<{
   parentAttempt: number;
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
   onInvocationSettled?: RecoveredInvocationPublisher;
+  paidWorkActionExecutor?: Parameters<typeof createWorkflowPaidWorkSettlement>[0]['actionExecutor'];
   onCompletionPending?: (index: WorkflowRunInvocationIndexV1, wait: () => Promise<void>) => void;
-}>): Promise<ReconciledInvocationCustody | null> {
+}> & WorkflowReviewSettlementContext): Promise<ReconciledInvocationCustody | WorkflowReviewSettlementFailure | null> {
   const reconciled: ReconciledInvocationTransition[] = [];
   let allResolved = true;
   let cancellationRequested = false;
   const { parentAttempt, ...writerParams } = params;
   const {
     openInvocationRow, readInvocation, resolveFrozenLeaf, actionContractFromResolved,
-    commitObservation, commitFact, refreshRootStepProgress,
+    commitObservation, commitFact, loadProjectionStore, readAcceptedSnapshot, refreshRootStepProgress,
     publishSettledInvocations, failRootPublication, getCachedRunBody, getCachedRootRow,
   } = createWorkflowInvocationRecoveryFactWriter({
     ...writerParams, parentAttempt, ...(params.run.state === 'interrupted' ? { expectedRevision: params.run.revision } : {}),
@@ -647,19 +665,19 @@ async function recoverInvocationCustody(params: Readonly<{
     // Ordinary equal control hints still cannot re-fire failed publications.
     retryFailedPublications: params.trigger !== 'control',
   });
-  let cursor: string | undefined;
-  let deferredRootRefreshPending = false;
-  do {
+  const readInvocationPage = async (lifecycles: readonly WorkflowInvocationLifecycleV1[], cursor: string | undefined,
+    includeRoot: boolean) => {
     const pageBody = record(await params.storage.execute({
       operation: 'invocations.list', runId: params.run.id,
-      lifecycles: [...RECOVERABLE_INVOCATION_LIFECYCLES],
+      lifecycles: [...lifecycles],
       progressEnvelopes: true,
       pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
       ...(cursor ? { cursor } : {}),
     }, params.signal ? { signal: params.signal } : {}));
     if (!pageBody || !Array.isArray(pageBody.invocations)) throw new Error('workflow_recovery_response_invalid');
     const envelopes = record(pageBody.progressEnvelopesByInvocationId);
-    const parsedIndexes = pageBody.invocations.map((rawIndex) => WorkflowRunInvocationIndexV1Schema.parse(rawIndex));
+    const parsedIndexes = pageBody.invocations.map(rawIndex => WorkflowRunInvocationIndexV1Schema.parse(rawIndex))
+      .filter(index => includeRoot || index.parentRecordId !== null);
     const prefetchedInvocations = new Map<string, Awaited<ReturnType<typeof readInvocation>>>();
     const missingReadIds: string[] = [];
     const inlineOpened = parsedIndexes.map((index) => {
@@ -672,9 +690,67 @@ async function recoverInvocationCustody(params: Readonly<{
       const fetched = await Promise.all(missingReadIds.map(async (id) => [id, await readInvocation(id)] as const));
       for (const [id, row] of fetched) prefetchedInvocations.set(id, row);
     }
+    return { parsedIndexes, opened: parsedIndexes.map((index, ordinal) =>
+      inlineOpened[ordinal] ?? prefetchedInvocations.get(index.id)),
+      nextCursor: typeof pageBody.nextCursor === 'string' ? pageBody.nextCursor : undefined };
+  };
+  let cursor: string | undefined;
+  let deferredRootRefreshPending = false;
+  do {
+    const { parsedIndexes, opened, nextCursor } = await readInvocationPage(RECOVERABLE_INVOCATION_LIFECYCLES, cursor, true);
+    // Observe independent leaf executions concurrently while keeping durable
+    // fact commits strictly sequential in page order to avoid parent CAS races.
+    type LeafObservationOutcome =
+      | Readonly<{
+          ok: true;
+          preResolvedActionLeaf: Readonly<{ ok: true; value: Awaited<ReturnType<typeof resolveFrozenLeaf>> } | { ok: false }> | undefined;
+          observed: WorkflowInvocationRecoveryObservation;
+        }>
+      | Readonly<{ ok: false; error: unknown }>;
+    const leafTasks = new Map<number, Promise<LeafObservationOutcome>>();
+    if (!params.signal?.aborted) {
+      for (let idx = 0; idx < parsedIndexes.length; idx += 1) {
+        const index = parsedIndexes[idx]!;
+        const invocation = opened[idx];
+        if (!invocation || invocation.index.lifecycle !== index.lifecycle) continue;
+        const exactIndex = invocation.index;
+        const progress = invocation.progress;
+        const currentLifecycle = exactIndex.lifecycle;
+        if ((currentLifecycle === 'pending' || currentLifecycle === 'waiting_for_capacity')
+          && !(params.run.state === 'interrupted' && progress.blockKind === 'step')) continue;
+        if (progress.blockKind !== 'step' && progress.blockKind !== 'action') continue;
+        leafTasks.set(idx, (async (): Promise<LeafObservationOutcome> => {
+          try {
+            let preResolvedActionLeaf: Readonly<{ ok: true; value: Awaited<ReturnType<typeof resolveFrozenLeaf>> } | { ok: false }> | undefined;
+            let frozenActionContract: WorkflowMaterializedLeafV1['actionContract'] | undefined;
+            if (progress.blockKind === 'action') {
+              try {
+                const resolved = await resolveFrozenLeaf(invocation);
+                preResolvedActionLeaf = { ok: true, value: resolved };
+                frozenActionContract = await actionContractFromResolved(invocation, resolved);
+              } catch {
+                preResolvedActionLeaf = { ok: false };
+              }
+            }
+            const observed = await params.reconcileInvocation({
+              run: params.run, index: exactIndex,
+              progress,
+              ...(progress.blockKind === 'action' ? { frozenActionContract } : {}),
+              terminalParent: isTerminalAutomationRunStateV3(params.run.state),
+              cancellationRequested: currentLifecycle === 'cancel_requested',
+              parentAttempt: params.parentAttempt, trigger: params.trigger,
+              ...(params.signal ? { signal: params.signal } : {}),
+            });
+            return { ok: true, preResolvedActionLeaf, observed };
+          } catch (error) {
+            return { ok: false, error };
+          }
+        })());
+      }
+    }
     for (let idx = 0; idx < parsedIndexes.length; idx += 1) {
       const index = parsedIndexes[idx]!;
-      const invocation = inlineOpened[idx] ?? prefetchedInvocations.get(index.id);
+      const invocation = opened[idx];
       if (!invocation || invocation.index.lifecycle !== index.lifecycle) {
         allResolved = false;
         continue;
@@ -752,26 +828,14 @@ async function recoverInvocationCustody(params: Readonly<{
         allResolved = false;
         continue;
       }
-      let preResolvedActionLeaf: Readonly<{ ok: true; value: Awaited<ReturnType<typeof resolveFrozenLeaf>> } | { ok: false }> | undefined;
-      let frozenActionContract: WorkflowMaterializedLeafV1['actionContract'] | undefined;
-      if (progress.blockKind === 'action') {
-        try {
-          const resolved = await resolveFrozenLeaf(invocation);
-          preResolvedActionLeaf = { ok: true, value: resolved };
-          frozenActionContract = await actionContractFromResolved(invocation, resolved);
-        } catch {
-          preResolvedActionLeaf = { ok: false };
-        }
+      const leafTask = leafTasks.get(idx);
+      const leafOutcome = leafTask ? await leafTask : undefined;
+      if (!leafOutcome) {
+        allResolved = false;
+        continue;
       }
-      const observed = await params.reconcileInvocation({
-        run: params.run, index: exactIndex,
-        progress,
-        ...(progress.blockKind === 'action' ? { frozenActionContract } : {}),
-        terminalParent: isTerminalAutomationRunStateV3(params.run.state),
-        cancellationRequested: currentLifecycle === 'cancel_requested',
-        parentAttempt: params.parentAttempt, trigger: params.trigger,
-        ...(params.signal ? { signal: params.signal } : {}),
-      });
+      if (!leafOutcome.ok) throw leafOutcome.error;
+      const { preResolvedActionLeaf, observed } = leafOutcome;
       const transition = await commitObservation(invocation, observed, {
         deferRootRefresh: true,
         ...(preResolvedActionLeaf !== undefined ? { preResolvedLeaf: preResolvedActionLeaf } : {}),
@@ -789,7 +853,7 @@ async function recoverInvocationCustody(params: Readonly<{
       // existing settlement contract keeps this original input recoverable.
       if (transition.lifecycle === 'needs_attention') allResolved = false;
     }
-    cursor = typeof pageBody.nextCursor === 'string' ? pageBody.nextCursor : undefined;
+    cursor = nextCursor;
   } while (cursor && !params.signal?.aborted);
   // A child fact and its root projection are separate row writes. A prior
   // publication failure leaves the terminal child outside the recovery index;
@@ -828,6 +892,43 @@ async function recoverInvocationCustody(params: Readonly<{
             && root.progress.blockKind === 'root';
         }
       }
+    }
+  }
+  if (allResolved && !params.signal?.aborted && (cancellationRequested || params.run.state === 'cancelled')) {
+    const accepted = await readAcceptedSnapshot();
+    if (accepted) {
+      const origin = readAutomaticPaidWorkOrigin(params.run.origin);
+      if (origin && workflowMayHaveRetainedPaidWork(accepted)) {
+        const settle = createWorkflowPaidWorkSettlement({ runId: params.run.id, parentAttempt,
+          machineId: params.machineId, storage: params.storage,
+          ...(params.paidWorkActionExecutor ? { actionExecutor: params.paidWorkActionExecutor } : {}),
+          ...(params.signal ? { signal: params.signal } : {}),
+          resolveActionContext: () => ({ runtimeAccountId: params.accountId, ...buildWorkflowActionContext({ ...accepted, runId: params.run.id,
+            workspace: accepted.workspaceTarget.project, automationId: origin.automationId, automationCause: origin.cause,
+            ...(params.signal ? { signal: params.signal } : {}),
+          }, params.requesterWorkAttributionV1) }),
+        });
+        let cursor: string | undefined;
+        do {
+          const page = await readInvocationPage(WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES, cursor, false);
+          for (const opened of page.opened) {
+            if (!opened) throw new Error('workflow_invocation_content_unavailable');
+            const { execution, result } = opened.progress;
+            if (execution?.kind === 'action') await settle(execution, result ?? null);
+          }
+          cursor = page.nextCursor;
+        } while (cursor && !params.signal?.aborted);
+      }
+      const reviewFailure = await settleWorkflowReviewRound({ runId: params.run.id, accepted, outcome: 'cancelled',
+        resolveReviewServices: params.resolveReviewServices, requesterWorkAttributionV1: params.requesterWorkAttributionV1,
+        signal: params.signal,
+        readInvocations: async () => {
+          const loaded = refreshedLoaded ?? await loadProjectionStore(true);
+          if (!loaded) throw new Error('workflow_root_invocation_missing');
+          return await loaded.store.listByLifecycle({ runId: params.run.id, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 });
+        },
+      });
+      if (reviewFailure) return reviewFailure;
     }
   }
   return allResolved && !params.signal?.aborted
@@ -932,10 +1033,11 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
   storage: Storage;
   resolveAccountEncryption: (signal?: AbortSignal) => Promise<AvailableAutomationAccountEncryptionV1>;
   reconcileInvocation: Parameters<typeof recoverInvocationCustody>[0]['reconcileInvocation'];
+  paidWorkActionExecutor?: Parameters<typeof createWorkflowPaidWorkSettlement>[0]['actionExecutor'];
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
   onInvocationSettled?: RecoveredInvocationPublisher;
-}>): (trigger: WorkflowRecoveryTrigger, signal?: AbortSignal, workflowRunId?: string) => Promise<void> {
-  let inFlight: Promise<void> | null = null;
+}> & WorkflowReviewSettlementContext): (trigger: WorkflowRecoveryTrigger, signal?: AbortSignal, workflowRunId?: string) => Promise<void> {
+  let inFlight: Promise<ReadonlyMap<string, WorkflowReviewSettlementFailure>> | null = null;
   const requestedRecovery = new Map<string | undefined, Readonly<{ trigger: WorkflowRecoveryTrigger; signal?: AbortSignal }>>();
   const completionWaits = new Set<string>();
   const onReviewEntered = params.onReviewEntered ?? createWorkflowRunReviewEntryNotificationHandler();
@@ -944,7 +1046,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
     trigger: WorkflowRecoveryTrigger,
     accountEncryption: AvailableAutomationAccountEncryptionV1,
     signal?: AbortSignal,
-  ): Promise<void> => {
+  ): Promise<WorkflowReviewSettlementFailure | undefined> => {
     const { run } = candidate;
     if (signal?.aborted) return;
     const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await params.storage.execute({
@@ -968,8 +1070,10 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
       ...(signal ? { signal } : {}),
     });
     const reconciledCustody = await recoverInvocationCustody({
-      accountId: params.accountId, run, parentAttempt: candidate.parentAttempt, trigger, encryption, storage: params.storage,
+      accountId: params.accountId, machineId: params.machineId, run, parentAttempt: candidate.parentAttempt, trigger, encryption, storage: params.storage,
       reconcileInvocation: params.reconcileInvocation, ...(signal ? { signal } : {}),
+      ...(params.paidWorkActionExecutor ? { paidWorkActionExecutor: params.paidWorkActionExecutor } : {}),
+      resolveReviewServices: params.resolveReviewServices, requesterWorkAttributionV1: params.requesterWorkAttributionV1,
       onReviewEntered,
       ...(params.onInvocationSettled ? { onInvocationSettled: params.onInvocationSettled } : {}),
       onCompletionPending: (index, wait) => {
@@ -1000,6 +1104,12 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
         }).finally(() => { completionWaits.delete(key); });
       },
     });
+    if (reconciledCustody && 'error' in reconciledCustody) {
+      logger.warn('[workflowRecovery] Review settlement unavailable; Run custody remains pending', {
+        runId: run.id, errorCode: readActionErrorCodeV1(reconciledCustody.error) ?? 'action_failed',
+      });
+      return reconciledCustody;
+    }
     if (reconciledCustody
       && (isTerminalAutomationRunStateV3(run.state) || reconciledCustody.cancellationRequested || reconciledCustody.publicationFailed)) {
       await settleRecoveredRun({
@@ -1014,9 +1124,11 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
         ...(signal ? { signal } : {}),
       });
     }
+    return undefined;
   };
   const recoverIndexedCandidates = async (trigger: WorkflowRecoveryTrigger, signal?: AbortSignal, workflowRunId?: string) => {
     const accountEncryption = await params.resolveAccountEncryption(signal);
+    let reviewFailure: WorkflowReviewSettlementFailure | undefined;
     let cursor: string | undefined;
     do {
       const page = parseRunPage(await params.storage.execute({
@@ -1029,8 +1141,8 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
       const outcomes = await Promise.all(page.candidates.map(async (candidate) => {
         if (signal?.aborted) return { ok: true as const };
         try {
-          await recoverCandidate(candidate, trigger, accountEncryption, signal);
-          return { ok: true as const };
+          const failure = await recoverCandidate(candidate, trigger, accountEncryption, signal);
+          return { ok: true as const, candidate, failure };
         } catch (error) {
           return { ok: false as const, candidate, error };
         }
@@ -1042,7 +1154,10 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
         return;
       }
       for (const outcome of outcomes) {
-        if (outcome.ok) continue;
+        if (outcome.ok) {
+          if (workflowRunId && outcome.candidate?.run.id === workflowRunId) reviewFailure = outcome.failure;
+          continue;
+        }
         if (!(outcome.error instanceof WorkflowDiscussionPublicationUnavailable)) throw outcome.error;
         if (outcome.error.pending) continue;
         logger.warn('[workflowRecovery] Discussion publication unavailable; Run custody remains pending', {
@@ -1051,26 +1166,32 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
       }
       cursor = page.nextCursor;
     } while (cursor && !signal?.aborted);
+    return reviewFailure;
+  };
+  const recoverRequested = async () => {
+    const failures = new Map<string, WorkflowReviewSettlementFailure>();
+    try {
+      // Keep distinct Run hints, including arrivals after a page was read.
+      // Broad lifecycle recovery has its own demand and never replaces them.
+      while (requestedRecovery.size) {
+        const [runId, request] = requestedRecovery.entries().next().value!;
+        requestedRecovery.delete(runId);
+        if (request.signal?.aborted) continue;
+        const failure = await recoverIndexedCandidates(request.trigger, request.signal, runId);
+        if (!runId) continue;
+        if (failure) failures.set(runId, failure);
+        else failures.delete(runId);
+      }
+      return failures;
+    } finally {
+      inFlight = null;
+    }
   };
   return async (trigger, signal, workflowRunId) => {
     if (signal?.aborted) return;
     requestedRecovery.set(workflowRunId, { trigger, ...(signal ? { signal } : {}) });
-    if (inFlight) return await inFlight;
-    const operation = (async () => {
-      try {
-        // Keep distinct Run hints, including arrivals after a page was read.
-        // Broad lifecycle recovery has its own demand and never replaces them.
-        while (requestedRecovery.size) {
-          const [runId, request] = requestedRecovery.entries().next().value!;
-          requestedRecovery.delete(runId);
-          if (request.signal?.aborted) continue;
-          await recoverIndexedCandidates(request.trigger, request.signal, runId);
-        }
-      } finally {
-        inFlight = null;
-      }
-    })();
-    inFlight = operation;
-    await operation;
+    const failures = await (inFlight ??= recoverRequested());
+    const failure = workflowRunId ? failures.get(workflowRunId) : undefined;
+    if (failure) throw failure.error;
   };
 }

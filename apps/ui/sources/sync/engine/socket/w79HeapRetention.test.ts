@@ -26,10 +26,6 @@ import {
   subscribeKvPrefixChanges,
 } from "./kvUpdateDispatcher";
 import {
-  getOrCreateScopedCacheTokenKey,
-  resetScopedCacheTokenKeysForTests,
-} from "@/sync/runtime/orchestration/serverScopedRpc/scopedCacheTokenKey";
-import {
   resetScopedMachineTransportCacheForTests,
   resolveScopedMachineTransport,
 } from "@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool";
@@ -74,7 +70,6 @@ function createTestAccountLifetime(scope: ServerAccountScope): ServerAccountScop
 describe("UI sync/hooks heap retention & lifecycle eviction contracts", () => {
   beforeEach(() => {
     resetScopedMachineTransportCacheForTests();
-    resetScopedCacheTokenKeysForTests();
     executeFrontDoorMock.mockReset();
     executeUiAccountActionMock.mockReset();
     detectCapabilitiesMock.mockReset();
@@ -115,7 +110,7 @@ describe("UI sync/hooks heap retention & lifecycle eviction contracts", () => {
     unsub();
   });
 
-  it("U2: serverScopedRpcPool & scopedCacheTokenKey evict departed Home entries while preserving unrelated Homes", async () => {
+  it("U2: scoped Machine transport evicts departed Home evidence and preserves unrelated Homes", async () => {
     const credsA = { token: "u2-token-a", secret: "u2-secret-a" };
     const credsB = { token: "u2-token-b", secret: "u2-secret-b" };
     admitHomeCredential("srv-a", credsA);
@@ -138,7 +133,7 @@ describe("UI sync/hooks heap retention & lifecycle eviction contracts", () => {
     const resA = await resolveScopedMachineTransport({
       serverId: "srv-a",
       serverUrl: "https://a.test",
-      token: credsA.token,
+      credentials: credsA,
       machineId: "m1",
       accountId: "acct-1",
       expectedAccountMode: "plain",
@@ -147,7 +142,7 @@ describe("UI sync/hooks heap retention & lifecycle eviction contracts", () => {
     const resB = await resolveScopedMachineTransport({
       serverId: "srv-b",
       serverUrl: "https://b.test",
-      token: credsB.token,
+      credentials: credsB,
       machineId: "m1",
       accountId: "acct-2",
       expectedAccountMode: "plain",
@@ -156,19 +151,10 @@ describe("UI sync/hooks heap retention & lifecycle eviction contracts", () => {
 
     expect(resA?.context?.isCurrent()).toBe(true);
     expect(resB?.context?.isCurrent()).toBe(true);
-    const keyABefore = getOrCreateScopedCacheTokenKey(credsA.token);
-    const keyBBefore = getOrCreateScopedCacheTokenKey(credsB.token);
-
-    // Depart srv-a only.
+    // A replacement Account retires only its Home's captured evidence.
     admitHomeCredential("srv-a", { token: "u2-token-a-next", secret: "u2-secret-a-next" });
-
-    // srv-a transport evidence must be evicted (no longer current) and token key evicted.
     expect(resA?.context?.isCurrent()).toBe(false);
-    expect(getOrCreateScopedCacheTokenKey(credsA.token)).not.toBe(keyABefore);
-
-    // Unrelated srv-b must keep its exact cache entry and opaque token identity.
     expect(resB?.context?.isCurrent()).toBe(true);
-    expect(getOrCreateScopedCacheTokenKey(credsB.token)).toBe(keyBBefore);
   });
 
   it("U3: sessionMessageInputSchema evicts retained schema when accountLifetime retires", async () => {
@@ -218,7 +204,7 @@ describe("UI sync/hooks heap retention & lifecycle eviction contracts", () => {
     life2.retire();
   });
 
-  it("U4a: useMachineCapabilitiesCache evicts unreferenced superseded cacheKeySalt and retired account scopes", async () => {
+  it("U4a: useMachineCapabilitiesCache evicts unreferenced superseded cacheKeySalt and the entries of an Account that left its Home", async () => {
     detectCapabilitiesMock.mockImplementation(async () => ({
       supported: true,
       response: {
@@ -229,8 +215,10 @@ describe("UI sync/hooks heap retention & lifecycle eviction contracts", () => {
       },
     }));
 
+    admitHomeCredential("srv-u4a", { token: "u4a-token-a", secret: "u4a-secret-a" });
+    admitHomeCredential("srv-u4a-other", { token: "u4a-token-other", secret: "u4a-secret-other" });
     const lifeA = createTestAccountLifetime({ serverId: "srv-u4a", accountId: "acct-a" });
-    const lifeB = createTestAccountLifetime({ serverId: "srv-u4a", accountId: "acct-b" });
+    const lifeOther = createTestAccountLifetime({ serverId: "srv-u4a-other", accountId: "acct-a" });
 
     // Populate gen-1 with an active subscriber so it stays pinned while observed.
     const unsubGen1 = subscribeMachineCapabilitiesCacheState("m1", "srv-u4a", "gen-1", () => {}, "acct-a");
@@ -270,19 +258,23 @@ describe("UI sync/hooks heap retention & lifecycle eviction contracts", () => {
     expect(getMachineCapabilitiesCacheState("m1", "srv-u4a", "gen-2", "acct-a")).toBeNull();
     expect(getMachineCapabilitiesCacheState("m1", "srv-u4a", "gen-3", "acct-a")?.status).toBe("loaded");
 
-    // Populate acct-b on same server, then retire acct-a only.
+    // One reader's ended lifetime keeps the answer other readers of the same Account still use.
     await prefetchMachineCapabilities({
       machineId: "m1",
-      serverId: "srv-u4a",
+      serverId: "srv-u4a-other",
       cacheKeySalt: "gen-1",
       request: { requests: [{ id: "cli.codex" }] },
-      accountLifetime: lifeB,
+      accountLifetime: lifeOther,
     });
     lifeA.retire();
+    expect(getMachineCapabilitiesCacheState("m1", "srv-u4a", "gen-3", "acct-a")?.status).toBe("loaded");
+
+    // The Account leaves its Home: nothing it read stays, and another Home keeps its own answers.
+    admitHomeCredential("srv-u4a", { token: "u4a-token-next", secret: "u4a-secret-next" });
     expect(getMachineCapabilitiesCacheState("m1", "srv-u4a", "gen-3", "acct-a")).toBeNull();
     expect(getLatestMachineCapabilityCacheState("m1", "srv-u4a", "cli.codex", "acct-a")).toBeNull();
-    expect(getMachineCapabilitiesCacheState("m1", "srv-u4a", "gen-1", "acct-b")?.status).toBe("loaded");
-    lifeB.retire();
+    expect(getMachineCapabilitiesCacheState("m1", "srv-u4a-other", "gen-1", "acct-a")?.status).toBe("loaded");
+    lifeOther.retire();
   });
 
   it("U4b: useSkillsLibrary evicts departed Home lastKnown cache on accountLeft while preserving other Homes", async () => {

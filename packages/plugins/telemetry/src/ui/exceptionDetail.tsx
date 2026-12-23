@@ -241,7 +241,7 @@ function FixVerification({ data, locale, nowMs }: Readonly<{
     const coverage = data.fixVerificationCoverage;
     const reasons = coverage === undefined ? [description.replace('{version}', version)] : [
       text('plugins.telemetry.exceptions.verification.incompleteCoverage', 'Traffic coverage for {version} is incomplete.').replace('{version}', version),
-      ...telemetryComparisonReasons(coverage.reasons, (key, fallback) => text('plugins.telemetry.comparison.' + key, fallback)),
+      ...telemetryComparisonReasons(coverage.reasons, (key, fallback) => text(`plugins.telemetry.comparison.${key}`, fallback)),
     ];
     const traffic = coverage?.requestCount === undefined ? undefined
       : formatVerificationTraffic(coverage.requestCount, coverage.window, locale, nowMs, text);
@@ -256,34 +256,40 @@ function FixVerification({ data, locale, nowMs }: Readonly<{
 
 function spreadTiles(
   data: ExceptionDetailDataV1,
-  requestsAffected: number | null,
+  requestsAffected: number | 'pending' | null,
+  trendWindowLabel: string,
   text: Translate,
   locale: string,
 ): readonly TriageDetailSpreadTileV1[] {
   return [
     // Counts cover the collector's retained window, so the total is approximate.
     {
+      kind: 'count',
       id: 'events',
       label: text('plugins.telemetry.exceptions.events', 'Events'),
       value: `~${formatCount(locale, data.count, 'compact')}`,
+      windowLabel: text('plugins.telemetry.exceptions.retentionWindow', 'Collector retention window'),
     },
     // Distinct traces the group reached in the trend's window; occurrences without trace context aren't counted.
     ...(requestsAffected === null
       ? []
       : [
           {
+            kind: 'count' as const,
             id: 'requests-affected',
             label: text(
               'plugins.telemetry.exceptions.requestsAffected',
               'Requests affected',
             ),
-            value: formatCount(locale, requestsAffected, 'compact'),
+            ...(requestsAffected === 'pending' ? { pending: true as const } : { value: formatCount(locale, requestsAffected, 'compact') }),
+            windowLabel: trendWindowLabel,
           },
         ]),
     ...(data.resolution?.version === undefined
       ? []
       : [
           {
+            kind: 'text' as const,
             id: 'resolved-in',
             label: text(
               'plugins.telemetry.exceptions.resolvedInTile',
@@ -295,33 +301,36 @@ function spreadTiles(
   ];
 }
 
-/** The collector's per-bucket counts as the shared Spread trend; absent until the window was read. */
+/** The collector's per-bucket counts and first-read state as the shared Spread trend. */
 function trendOf(
   controller: ExceptionOccurrencesControllerV1 | null,
   text: Translate,
-): Readonly<{ trend: TriageDetailTrendV1 | null; requestsAffected: number | null }> {
+  windowLabel: string,
+): Readonly<{ trend: TriageDetailTrendV1 | null; requestsAffected: number | 'pending' | null }> {
   const state = controller?.state;
-  if (state === undefined || state.kind !== 'ready')
+  if (state === undefined || state.kind === 'disabled' || state.kind === 'unavailable')
     return { trend: null, requestsAffected: null };
+  const labels = {
+    label: text(
+      'plugins.telemetry.exceptions.trendLabel',
+      'Events every {hours} hours',
+    ).replace('{hours}', String(EXCEPTION_TREND_BUCKET_MS / 3_600_000)),
+    windowLabel,
+  };
+  if (state.kind !== 'ready') return { trend: { ...labels, pending: true }, requestsAffected: 'pending' };
+  const snapshot = state.trend;
+  if (snapshot === null) return { trend: null, requestsAffected: state.requestsAffected };
+  const last = snapshot.buckets.at(-1);
+  const partial = last !== undefined && last.since <= snapshot.readAtMs && snapshot.readAtMs < last.until ? last : undefined;
   return {
     requestsAffected: state.requestsAffected,
-    trend:
-      state.trend === null
-        ? null
-        : {
-            label: text(
-              'plugins.telemetry.exceptions.trendLabel',
-              'Events every {hours} hours',
-            ).replace('{hours}', String(EXCEPTION_TREND_BUCKET_MS / 3_600_000)),
-            windowLabel: text(
-              'plugins.telemetry.exceptions.trendWindow',
-              'Last 7 days',
-            ),
-            points: state.trend.map((bucket) => ({
-              atMs: bucket.since,
-              count: bucket.count,
-            })),
-          },
+    trend: {
+      ...labels,
+      ...(partial === undefined ? {} : { partialLabel: text('plugins.telemetry.exceptions.trendPartial', 'So far') }),
+      points: snapshot.buckets.map(bucket => bucket === partial
+        ? { atMs: snapshot.readAtMs, count: bucket.count, partial: true }
+        : { atMs: bucket.since, count: bucket.count }),
+    },
   };
 }
 
@@ -390,7 +399,8 @@ function OverviewPanel({
     if (active) demand?.();
   }, [active, demand]);
   useDemandedIssueCounts(data, active ? refresh : null);
-  const { trend, requestsAffected } = trendOf(controller, text);
+  const trendWindowLabel = text('plugins.telemetry.exceptions.trendWindow', 'Last 7 days');
+  const { trend, requestsAffected } = trendOf(controller, text, trendWindowLabel);
   // The Resolved-in tile states a named fix; the sentence speaks only when there is no version to name.
   const sentence =
     data.resolution?.version === undefined
@@ -414,7 +424,7 @@ function OverviewPanel({
   ];
   const spread = (
     <TriageDetailSpread
-      tiles={spreadTiles(data, requestsAffected, text, locale)}
+      tiles={spreadTiles(data, requestsAffected, trendWindowLabel, text, locale)}
       trend={trend}
       locale={locale}
       nowMs={nowMs}
@@ -931,10 +941,11 @@ function ExceptionWrites({
 }>): React.ReactElement {
   const { execution, execute } = useExecutePluginAction(TRANSITION_ACTION);
   const writes = React.useMemo((): readonly TriageSourceWriteV1[] => {
+    // Whole keys, never built from the id: the translation check reads the ones written in the source.
     const write = (
       id: 'resolve' | 'reopen' | 'ignore' | 'unignore',
-      title: string,
-      applied: string,
+      [title, titleKey]: readonly [string, string],
+      [appliedTitle, appliedTitleKey]: readonly [string, string],
     ): TriageSourceWriteV1 => ({
       id,
       action: TRANSITION_ACTION,
@@ -945,19 +956,23 @@ function ExceptionWrites({
         action: id,
       },
       title,
-      titleKey: `plugins.telemetry.exceptions.write.${id}`,
+      titleKey,
       variant: 'secondary',
-      appliedTitle: applied,
-      appliedTitleKey: `plugins.telemetry.exceptions.write.${id}.applied`,
+      appliedTitle,
+      appliedTitleKey,
     });
     if (data.status === 'open')
       return [
-        write('resolve', 'Resolve', 'Resolved'),
-        write('ignore', 'Ignore', 'Ignored'),
+        write('resolve', ['Resolve', 'plugins.telemetry.exceptions.write.resolve'],
+          ['Resolved', 'plugins.telemetry.exceptions.write.resolve.applied']),
+        write('ignore', ['Ignore', 'plugins.telemetry.exceptions.write.ignore'],
+          ['Ignored', 'plugins.telemetry.exceptions.write.ignore.applied']),
       ];
     if (data.status === 'resolved')
-      return [write('reopen', 'Reopen', 'Reopened')];
-    return [write('unignore', 'Stop ignoring', 'No longer ignored')];
+      return [write('reopen', ['Reopen', 'plugins.telemetry.exceptions.write.reopen'],
+        ['Reopened', 'plugins.telemetry.exceptions.write.reopen.applied'])];
+    return [write('unignore', ['Stop ignoring', 'plugins.telemetry.exceptions.write.unignore'],
+      ['No longer ignored', 'plugins.telemetry.exceptions.write.unignore.applied'])];
   }, [data.environmentId, data.status, issueId, serverId]);
   return <TriageSourceWrites writes={writes} sourceName="Happier" readResult={readTransition}
     {...(header ? { headerWrite: writes[0]!.id } : {})}

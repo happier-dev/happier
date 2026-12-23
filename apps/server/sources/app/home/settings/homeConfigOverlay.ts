@@ -1,6 +1,7 @@
 import { readServerConfig, readServerConfigRaw, serializeServerConfigValue, readStoredServerConfigValue, type ServerConfigEnv, type ServerConfigReadValue } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { type ServerConfigApply, type ServerConfigEditable, type ServerConfigEntry, type ServerConfigRegistry, type ServerConfigValue } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
 import { type HomeSettingDeclarationV1 } from '@happier-dev/protocol/home/governance';
+import { HOME_CERTIFICATE_SETTING_KEYS } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 
 import { SERVER_CONFIG_REGISTRY } from '@/config/serverConfigRegistry';
 import { readServerConfigRuntimeValue, resolveServerConfigRuntimeDefault } from '@/config/serverConfigRuntimeDefaults';
@@ -285,6 +286,8 @@ export type HomeSettingProjection = Readonly<{
     readOnlyReason?: string;
     /** Present for secret entries only: whether env or the Home has a value. */
     secretSet?: boolean;
+    /** The recorded certificate source or format if a deployment lock hides it. */
+    recordedMappingValue?: string;
     /** The registry facts a client renders the entry from (§3.14 "Console rendering"). */
     declaration: HomeSettingDeclaration;
     /**
@@ -384,7 +387,14 @@ export function projectHomeSettings(params: Readonly<{
         };
         let row: HomeSettingProjection;
         if (resolved) {
-            row = { ...base, ...resolved };
+            const recordedMappingValue = resolved.fixed && (entry.key === HOME_CERTIFICATE_SETTING_KEYS.identitySource
+                || entry.key === HOME_CERTIFICATE_SETTING_KEYS.forwardedFormat)
+                ? readPersistedValue(entry, params.persisted)
+                : undefined;
+            row = {
+                ...base, ...resolved,
+                ...(typeof recordedMappingValue === 'string' ? { recordedMappingValue } : {}),
+            };
         } else {
             const fixed = readServerConfigRaw(params.env, entry) !== null;
             const homeSet = !fixed && entry.editable === 'home' && persistedSecrets.has(entry.key);

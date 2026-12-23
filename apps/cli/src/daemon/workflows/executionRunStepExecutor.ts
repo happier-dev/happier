@@ -1,11 +1,12 @@
 import { areWorkflowRetainedRuntimeSelectionsEqualV1, projectWorkflowRetainedRuntimeSelectionV1, WorkflowRetainedRuntimeSelectionV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
-import { resolveWorkflowStepResultContractV1, WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS } from '@happier-dev/protocol/workflows';
+import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunResumeHandleProviderSessionV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ExecutionRunResultContractV1, ExecutionRunResumeHandle, WorkflowAuthoredProducerRef, WorkflowProgressEnvelopeV1, WorkflowRetainedRuntimeSelectionV1 } from '@happier-dev/protocol';
 
@@ -14,8 +15,9 @@ type ExecutionRunResumeHandleProviderSessionV1 = Extract<
   Readonly<{ kind: 'provider_session.v1' }>
 >;
 import { areExecutionRunBackendTargetsEqual } from '@/agent/runtime/bridges/executionRun/backendTargets';
-import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowObservation } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
+import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowInputImage, type ExecutionRunWorkflowObservation } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
 import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
+import { projectVerifiedArtifactInputImage } from '@/session/attachments/createAgentInputFilesService';
 
 import type {
   RpcActionExecutor,
@@ -108,10 +110,11 @@ async function actionContextFor(
   }>,
 ): Promise<RpcActionExecutorContext> {
   const ownerContext = await deps.buildActionContext({ ...params, workDepth: deps.workDepth });
-  const workflowContext = buildWorkflowActionContext({ ...params, approvalProfileId: params.execution.approvalProfileId });
-  return {
+  const approvalProfileId = observation ? observation.runtimeSelection.approvalProfileId : params.execution.approvalProfileId;
+  const workflowContext = buildWorkflowActionContext({ ...params, approvalProfileId });
+  const context: RpcActionExecutorContext = {
     ...ownerContext,
-    ...(params.execution.approvalProfileId === undefined ? {} : { approvalProfileId: params.execution.approvalProfileId }),
+    ...(approvalProfileId !== undefined ? { approvalProfileId } : {}),
     approvalProfileChange: workflowContext.approvalProfileChange,
     actionCaller: workflowContext.actionCaller,
     executionRunWorkflowRunId: params.runId,
@@ -120,6 +123,9 @@ async function actionContextFor(
       ? {
           executionRunWorkflowObservationSink: {
             workflowRunId: params.runId,
+            ...(!params.observationOnly && params.input.imageInputs?.length ? {
+              openInputImages: (signal: AbortSignal) => openWorkflowExecutionRunImages(deps, params, context, signal),
+            } : {}),
             commit: async (value: ExecutionRunWorkflowObservation) => {
               if (value.localInputId !== observation.localInputId) {
                 throw new Error('workflow_invocation_fact_conflict');
@@ -128,6 +134,10 @@ async function actionContextFor(
               // does not. Reclaim observes the same input with its current
               // store. Cancellation still records late acceptance for cleanup.
               if (classifyWorkflowAbort(params.signal) === 'interrupted') return;
+              if (value.kind === 'turn_started') {
+                params.onAgentTurnStarted?.(value.runId, value.turnId);
+                return;
+              }
               if (value.kind === 'project_setup') {
                 const operation = value.operation;
                 const target = operation.domainRef;
@@ -166,6 +176,7 @@ async function actionContextFor(
       : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   };
+  return context;
 }
 
 function classifyActionFailure(
@@ -180,6 +191,14 @@ function classifyActionFailure(
   if ((start && readExecutionRunStartRunCreation(result.details) !== 'noRunCreated')
     || isActionOutcomeUnknownErrorCodeV1(result.errorCode)) {
     return { kind: 'outcome_uncertain', code: result.errorCode, ...diagnostic };
+  }
+  if (start && result.errorCode === 'invalid_parameters') {
+    const refusal = ExecutionRunStartFailureDetailsV1Schema.safeParse(result.details);
+    const issues = refusal.success ? refusal.data.issues : undefined;
+    const issue = issues?.length === 1 ? issues[0] : undefined;
+    if (issue?.code === 'too_big' && issue.path.length === 1 && issue.path[0] === 'instructions') {
+      return { kind: 'failed', code: 'workflow_input_too_large', ...diagnostic };
+    }
   }
   if (result.errorCode === 'execution_run_initial_input_outcome_unknown') {
     return { kind: 'needs_attention', code: result.errorCode, ...diagnostic };
@@ -208,9 +227,19 @@ function classifyActionFailure(
 
 function projectObservation(
   observation: Exclude<WorkflowDetachedExecutionRunObservation, { kind: 'pending' }>,
+  params: Parameters<WorkflowStepExecutor>[0],
 ): WorkflowStepExecutionResult {
   switch (observation.kind) {
-    case 'completed': return { kind: 'completed', result: observation.result, resultEncoding: 'typed' };
+    case 'completed': {
+      if (params.step.imageInputs === undefined) {
+        return { kind: 'completed', result: observation.result, resultEncoding: 'typed' };
+      }
+      const consumedImageCount = observation.consumedWorkflowImageCount ?? 0;
+      if (consumedImageCount !== (params.input.imageInputs?.length ?? 0)) {
+        return { kind: 'failed', code: 'browser_media_unavailable' };
+      }
+      return { kind: 'completed', result: observation.result, resultEncoding: 'typed', consumedImageCount };
+    }
     case 'failed':
     case 'needs_attention':
     case 'outcome_uncertain': return observation;
@@ -336,7 +365,7 @@ async function observeExactRunInput(params: Readonly<{
       ? await settleOwnedRunInputAfterAbort(params)
       : actionFailure.current;
   }
-  if (observation && observation.kind !== 'pending') return projectObservation(observation);
+  if (observation && observation.kind !== 'pending') return projectObservation(observation, params.executionParams);
   if (params.executionParams.signal?.aborted) return await settleOwnedRunInputAfterAbort(params);
   return { kind: 'outcome_uncertain', code: 'execution_run_input_result_unavailable' };
 }
@@ -375,7 +404,7 @@ async function settleOwnedRunInputAfterAbort(params: Readonly<{
   });
   return settled.kind === 'unresolved'
     ? { ...settled, kind: 'outcome_uncertain' }
-    : projectObservation(settled);
+    : projectObservation(settled, params.executionParams);
 }
 
 function validateConversation(
@@ -397,16 +426,14 @@ function buildNativeAgentRunStartInput(params: Readonly<{
   localInputId: string;
   instructions: string;
   permissionMode: string;
+  selection: WorkflowRetainedRuntimeSelectionV1;
 }>): Record<string, unknown> {
-  const { executionParams, sessionId, localInputId } = params;
-  const selection = executionParams.execution;
+  const { executionParams, sessionId, localInputId, selection } = params;
   const modelSelection = selection.modelSelection;
   const runModelSelection = modelSelection
     ? projectActionWorkflowSelectionInputV1('execution.run.start', {}, { modelSelection })
     : undefined;
-  const toolFree = executionParams.tools !== undefined || executionParams.step.decisionMode !== undefined;
-  const allowedTools = toolFree ? [...(executionParams.tools ?? [])] : selection.allowedTools;
-  const unlistedTools = toolFree ? ('deny' as const) : selection.unlistedTools;
+  const { allowedTools, unlistedTools } = selection;
   return {
     sessionId,
     intent: 'agent',
@@ -418,6 +445,8 @@ function buildNativeAgentRunStartInput(params: Readonly<{
     ...(selection.approvalProfileId === undefined ? {} : { approvalProfileId: selection.approvalProfileId }),
     // The Session vocabulary's launch Profile; the Run's own profileId names its plugin execution Profile.
     ...(selection.profileId ? { launchProfileId: selection.profileId } : {}),
+    ...(selection.codingPromptBehaviorOverrides === undefined ? {}
+      : { codingPromptBehaviorOverrides: selection.codingPromptBehaviorOverrides }),
     ...(selection.secretReferenceOverlay ? { secretReferenceOverlay: selection.secretReferenceOverlay } : {}),
     permissionMode: params.permissionMode,
     ...(allowedTools !== undefined ? { allowedTools } : {}),
@@ -459,14 +488,14 @@ function workflowExecutionRunStartContext(
 }
 
 type DetachedRunPreparationParams = Omit<Parameters<WorkflowStepPreparer>[0], 'producerBinding'>
-  & Pick<Parameters<WorkflowStepExecutor>[0], 'producerBinding'>;
+  & Pick<Parameters<WorkflowStepExecutor>[0], 'producerBinding' | 'tools'>;
 
 async function resolveRetainedConversation(
   deps: WorkflowDetachedExecutionRunStepExecutorDeps,
   params: DetachedRunPreparationParams,
-  requestedRuntimeSelection: WorkflowRetainedRuntimeSelectionV1,
+  resolution: ReturnType<typeof resolveWorkflowConversationSelection>,
+  requestedRuntimeSelection?: WorkflowRetainedRuntimeSelectionV1,
 ): Promise<WorkflowExecutionRunConversation | null> {
-  const resolution = resolveWorkflowConversationSelection(params);
   if (resolution.kind === 'unavailable') {
     throw new WorkflowExecutionRunCompositionError('workflow_conversation_unavailable');
   }
@@ -475,9 +504,6 @@ async function resolveRetainedConversation(
       throw new WorkflowExecutionRunCompositionError('workflow_conversation_unavailable');
     }
     const execution = resolution.execution;
-    if (!areWorkflowRetainedRuntimeSelectionsEqualV1(execution.runtimeSelection, requestedRuntimeSelection)) {
-      throw new WorkflowExecutionRunCompositionError('workflow_conversation_unavailable');
-    }
     return {
       runId: execution.runId,
       machineId: params.recoveryPreviousWorkspace.machineId,
@@ -504,7 +530,7 @@ async function resolveRetainedConversation(
     throw new WorkflowExecutionRunCompositionError('workflow_conversation_unavailable');
   }
   if (conversation) {
-    if (!areWorkflowRetainedRuntimeSelectionsEqualV1(
+    if (!requestedRuntimeSelection || !areWorkflowRetainedRuntimeSelectionsEqualV1(
       conversation.runtimeSelection,
       requestedRuntimeSelection,
     )) {
@@ -514,20 +540,44 @@ async function resolveRetainedConversation(
   return conversation;
 }
 
-function assertDetachedRunAuthoringSupported(
-  params: DetachedRunPreparationParams,
-): void {
-  if (WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS.some((field) => Object.hasOwn(params.execution, field))) {
-    throw new WorkflowExecutionRunCompositionError('target_unavailable');
+async function openWorkflowExecutionRunImages(
+  deps: WorkflowDetachedExecutionRunStepExecutorDeps,
+  params: Parameters<WorkflowStepExecutor>[0],
+  context: RpcActionExecutorContext,
+  nativeSignal: AbortSignal,
+): Promise<readonly ExecutionRunWorkflowInputImage[]> {
+  const signal = params.signal ? AbortSignal.any([params.signal, nativeSignal]) : nativeSignal;
+  const images: ExecutionRunWorkflowInputImage[] = [];
+  for (const { serverId, artifactId, revision } of params.input.imageInputs ?? []) {
+    signal.throwIfAborted();
+    let bytes: Uint8Array | undefined;
+    const read = await deps.actionExecutor.execute('artifact.get', { artifactId, revision }, {
+      ...context, signal, artifactReadOnly: true,
+      artifactBinaryTransfer: {
+        expectedHomeServerId: serverId,
+        opened(id, content) { if (id === artifactId) bytes = content; },
+      },
+    });
+    signal.throwIfAborted();
+    if (!read.ok) throw Object.assign(new Error(read.error), { code: read.errorCode, failureCause: read.failureCause });
+    const parsed = ArtifactActionOutputSchemasV1['artifact.get'].safeParse(read.result);
+    const artifact = parsed.success ? parsed.data.artifact : null;
+    if (artifact?.artifactId !== artifactId || artifact.revision.bodyVersion !== revision.bodyVersion
+      || artifact.revision.headerVersion !== revision.headerVersion) throw new WorkflowExecutionRunCompositionError('artifact_revision_unavailable');
+    const declaredMime = typeof artifact.body === 'object' && typeof artifact.body?.mime === 'string' ? artifact.body.mime : undefined;
+    const image = bytes && declaredMime && projectVerifiedArtifactInputImage(bytes, declaredMime);
+    if (!image) throw new WorkflowExecutionRunCompositionError('artifact_content_unavailable');
+    images.push({ id: artifactId, ...image });
   }
+  return images;
 }
 
-function buildWorkflowStructuredInput(
-  input: Parameters<WorkflowStepExecutor>[0]['input'],
-) {
-  if (input.references.length === 0 && input.attachments.length === 0) return undefined;
+function buildWorkflowStructuredInput(input: Parameters<WorkflowStepExecutor>[0]['input']) {
+  const imageCount = input.imageInputs?.length ?? 0;
+  if (input.references.length === 0 && input.attachments.length === 0 && imageCount === 0) return undefined;
   return HappierStructuredInputV1Schema.parse({
     v: 1,
+    ...(imageCount > 0 ? { workflowImageInputCount: imageCount } : {}),
     ...(input.references.length > 0 ? { mentions: input.references } : {}),
     ...(input.attachments.length > 0 ? { composerAttachments: input.attachments } : {}),
   });
@@ -547,7 +597,15 @@ export async function prepareWorkflowDetachedExecutionRunStep(
       runtimeSelection: params.invocation.execution.runtimeSelection ?? {},
     };
   }
-  assertDetachedRunAuthoringSupported(params);
+  const conversation = resolveWorkflowConversationSelection(params);
+  if (conversation.kind === 'retained') {
+    const retainedConversation = await resolveRetainedConversation(deps, params, conversation);
+    const runtimeSelection = retainedConversation?.runtimeSelection;
+    if (!runtimeSelection?.permissionMode) {
+      throw new WorkflowExecutionRunCompositionError('workflow_conversation_unavailable');
+    }
+    return { kind: 'workflow_detached_execution_run', retainedConversation, runtimeSelection };
+  }
   const permission = assertNonEscalatingPermissionMode({
     requestedMode: params.execution.permissionMode ?? 'default',
     callerMode: params.authorization.admittedPermissionCeiling,
@@ -555,17 +613,18 @@ export async function prepareWorkflowDetachedExecutionRunStep(
   if (!permission.ok) {
     throw new WorkflowExecutionRunCompositionError('workflow_permission_escalation_denied');
   }
-  const toolFree = ('tools' in params && params.tools !== undefined) || params.step.decisionMode !== undefined;
+  const toolFree = params.tools !== undefined || params.step.decisionMode !== undefined;
   const runtimeSelection = projectWorkflowRetainedRuntimeSelectionV1({
     ...params.execution,
     permissionMode: permission.normalizedMode,
-    ...(toolFree ? { allowedTools: [], unlistedTools: 'deny' as const } : {}),
+    ...(toolFree ? { allowedTools: [...(params.tools ?? [])], unlistedTools: 'deny' as const } : {}),
   });
   return {
     kind: 'workflow_detached_execution_run',
     retainedConversation: await resolveRetainedConversation(
       deps,
       params,
+      conversation,
       runtimeSelection,
     ),
     runtimeSelection,
@@ -696,7 +755,6 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
     const resultContract: ExecutionRunResultContractV1 = resolveWorkflowStepResultContractV1(params.step);
     const renderedText = params.input.renderedText
       ?? withWorkflowRoleInstructions(params.input.text, deps.resolveRoleInstructions?.(params));
-    const structuredInput = buildWorkflowStructuredInput(params.input);
     const context = await actionContextFor(deps, params, { localInputId, runtimeSelection });
     const retainApproval = async (actionId: 'execution.run.start' | 'execution.run.send', value: unknown,
       retainedRunId?: string, providerResumeIdentity?: ExecutionRunResumeHandleProviderSessionV1): Promise<boolean> => {
@@ -726,6 +784,8 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
       });
     }
 
+    const structuredInput = buildWorkflowStructuredInput(params.input);
+
     if (retainedConversation) {
       await params.beforeInputAdmission(renderedText);
       assertWorkflowAdmissionSignal(params.signal);
@@ -752,7 +812,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         if (sent.errorCode !== 'execution_run_not_found') {
           return classifyActionFailure(sent, { kind: 'send', id: sendContext.actionRequestId, signal: params.signal });
         }
-        const selection = params.execution;
+        const selection = runtimeSelection;
         const providerResumeIdentity = retainedConversation.providerResumeIdentity;
         if (!selection.agentTarget || !providerResumeIdentity
           || !areExecutionRunBackendTargetsEqual(
@@ -772,6 +832,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
               sessionId: null,
               localInputId,
               instructions: renderedText,
+              selection: runtimeSelection,
               permissionMode,
             }),
             resumeHandle: providerResumeIdentity,
@@ -789,7 +850,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         acceptedProviderResumeIdentity = providerResumeIdentity;
       }
     } else {
-      const selection = params.execution;
+      const selection = runtimeSelection;
       if (!selection.agentTarget) return { kind: 'failed', code: 'target_unavailable' };
       await params.beforeInputAdmission(renderedText);
       assertWorkflowAdmissionSignal(params.signal);
@@ -802,6 +863,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
             sessionId: null,
             localInputId,
             instructions: renderedText,
+            selection: runtimeSelection,
             permissionMode,
           }),
           ...(structuredInput ? { structuredInput } : {}),

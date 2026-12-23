@@ -196,10 +196,10 @@ export const AZURE_DEVOPS_PLUGIN = definePlugin({
     }, {
       id: AZURE_DEVOPS_TRIAGE_PURPOSE,
       capability: 'connectedAccounts',
-      reason: 'Materialize only the exact selected Azure DevOps account for Azure DevOps API requests.',
+      reason: 'Select the configured Azure DevOps account and materialize it for Azure DevOps API requests.',
       scope: {
         serviceRefs: [AZURE_DEVOPS_CONNECTED_ACCOUNT_ID],
-        operations: ['use'],
+        operations: ['select', 'use'],
         materializationKinds: ['httpHeaders'],
       },
     }, {
@@ -318,7 +318,7 @@ export const AZURE_DEVOPS_PLUGIN = definePlugin({
       run: receiveAzureDevOpsWebhook,
     },
     [AZURE_DEVOPS_TRIAGE_ACTION_IDS.prepareReviewWorkspace]: {
-      title: 'Prepare Azure DevOps review workspace',
+      title: { key: 'plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace', fallback: 'Prepare Azure DevOps review workspace' },
       description: 'Revalidates one selected pull request and materializes its source tip locally.',
       surfaces: sources.operations.prepareReviewWorkspace.declaration.surfaces,
       dangerLevel: sources.operations.prepareReviewWorkspace.declaration.dangerLevel,
@@ -422,7 +422,6 @@ export const AZURE_DEVOPS_PLUGIN = definePlugin({
           defaultModeId: AZURE_DEVOPS_MANUAL_MODE_ID,
           modes: [{
             id: AZURE_DEVOPS_MANUAL_MODE_ID,
-            browserReachability: 'unreachable',
             kind: 'manual',
             setup: {
               url: 'https://learn.microsoft.com/en-us/azure/devops/organizations/accounts/use-personal-access-tokens-to-authenticate?view=azure-devops',

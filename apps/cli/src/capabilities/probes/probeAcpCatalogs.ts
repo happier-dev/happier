@@ -2,6 +2,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentPreflightJsonRpcRequestClientV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentModelsProbeObservation, ProbedCatalogOptionValue } from '@happier-dev/protocol/capabilities';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { buildAcpModelPickerMetadata } from '@/agent/acp/connection/acpModelPickerMetadata';
 import type { SessionConfigOption, SessionModelState } from '@/agent/acp/sessionSettings/sessionSettingsState';
 
 /** Defer loading sessionSettingsState (and its @agentclientprotocol/sdk schema graph) until an ACP controls probe actually runs. */
@@ -40,6 +41,7 @@ type AcpPreflightSessionParams = Readonly<{
   cwd: string;
   signal: AbortSignal;
   authenticationMethodId?: string;
+  parameterizedModelPicker?: boolean;
   modelConfigOptionId?: string;
   readOnlyPermissionModeConfigOptionId?: string;
   configOptionOverrides?: Readonly<Record<string, ProbedCatalogOptionValue>>;
@@ -86,9 +88,13 @@ async function withAcpPreflightSession<TResult>(
   });
   try {
     const discover = async (): Promise<TResult> => {
+      const pickerMetadata = buildAcpModelPickerMetadata(params.parameterizedModelPicker);
       const initializeResult = await params.client.request('initialize', {
         protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientCapabilities: {
+          fs: { readTextFile: false, writeTextFile: false }, terminal: false,
+          ...(pickerMetadata ? { _meta: pickerMetadata } : {}),
+        },
       });
       const initialized = asRecord(initializeResult);
       params.signal.throwIfAborted();
@@ -105,7 +111,10 @@ async function withAcpPreflightSession<TResult>(
         await params.client.request('authenticate', { methodId: authentication.methodId, ...(authentication.metadata === undefined ? {} : { _meta: authentication.metadata }) });
       }
       params.signal.throwIfAborted();
-      const session = asRecord(await params.client.request('session/new', { cwd: params.cwd, mcpServers: [] }));
+      const session = asRecord(await params.client.request('session/new', {
+        cwd: params.cwd, mcpServers: [],
+        ...(pickerMetadata ? { _meta: pickerMetadata } : {}),
+      }));
       const sessionId = session?.sessionId;
       if (!session || typeof sessionId !== 'string' || !sessionId.trim()) throw new Error('ACP session/new omitted its native session identifier');
       nativeSessionId = sessionId;

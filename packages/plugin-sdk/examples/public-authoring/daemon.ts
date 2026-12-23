@@ -431,24 +431,19 @@ function readExternalSessionDigestInput(value: unknown): Readonly<{
     return { agentId, maxCandidates, maxItemsPerCandidate };
 }
 
-export const runReviewSummary: ActionRegistrationHandler = async (value, context) => {
-    await context.ui?.status.set('review-summary', 'Summarizing review…');
+export const runReviewSummary: ActionRegistrationHandler = async (value) => {
     const input = readReviewSummaryInput(value);
     const source = input.transcript || 'No transcript was provided.';
     const firstSentence = source.split(/[.!?]\s/u)[0]?.trim() || source;
 
-    try {
-        return {
-            summary: firstSentence,
-            bullets: source
-                .split(/\n+/u)
-                .map((line) => line.trim())
-                .filter(Boolean)
-                .slice(0, input.maxBullets),
-        };
-    } finally {
-        await context.ui?.status.set('review-summary', null);
-    }
+    return {
+        summary: firstSentence,
+        bullets: source
+            .split(/\n+/u)
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .slice(0, input.maxBullets),
+    };
 };
 
 /**

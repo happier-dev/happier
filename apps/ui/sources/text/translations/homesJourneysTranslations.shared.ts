@@ -151,6 +151,58 @@ export type HomesJourneysTranslation = Readonly<{
     nudgeDismiss: string;
     moveHome: string;
     useService: (params: Service) => string;
+    /** A client certificate on the Home address step: chosen on this device, carried by Connect. */
+    certificate: Readonly<{
+        use: string;
+        unnamed: string;
+        validUntil: (params: Readonly<{ date: string }>) => string;
+        forAddress: (params: Readonly<{ address: string }>) => string;
+        reuseTitle: string;
+        chooseOtherCertificate: string;
+        about: (params: Readonly<{ host: string }>) => string;
+        aboutIssuer: (params: Readonly<{ issuer: string; host: string }>) => string;
+        options: string;
+        replace: string;
+        remove: string;
+        importCertificate: string;
+        chooseAnother: string;
+        passwordTitle: string;
+        passwordBody: string;
+        passwordLabel: string;
+        import: string;
+        requiredTitle: string;
+        requiredBody: string;
+        rejectedTitle: string;
+        rejectedBody: string;
+        expiredTitle: string;
+        expiredBody: string;
+        unavailableTitle: string;
+        unavailableBody: string;
+        lockedTitle: string;
+        lockedBody: string;
+        revokedTitle: string;
+        revokedBody: string;
+        managedUnavailableBody: string;
+        unsupportedTitle: string;
+        unsupportedBody: string;
+        unreadableTitle: string;
+        unreadableBody: string;
+        noKeyTitle: string;
+        noKeyBody: string;
+        wrongPasswordTitle: string;
+        wrongPasswordBody: string;
+        proxyTitle: string;
+        proxyBody: string;
+        untrustedTitle: string;
+        untrustedBody: string;
+        installBody: string;
+        thisDevice: string;
+        checking: string;
+        expiredOn: (params: Readonly<{ date: string }>) => string;
+        managed: string;
+        removeTitle: string;
+        removeBody: (params: Readonly<{ host: string }>) => string;
+    }>;
 }>;
 
 
@@ -291,6 +343,57 @@ export const en: HomesJourneysTranslation = {
     nudgeDismiss: 'Dismiss forever on this device',
     moveHome: 'Move Home…',
     useService: ({ service }) => `Use ${service}`,
+    certificate: {
+        use: 'Use a client certificate',
+        unnamed: 'Client certificate',
+        validUntil: ({ date }) => `Valid until ${date}`,
+        forAddress: ({ address }) => `For ${address}`,
+        reuseTitle: "Use your certificate here too?",
+        chooseOtherCertificate: "Choose another certificate",
+        about: ({ host }) => `Used only for ${host}. It stays on this device.`,
+        aboutIssuer: ({ issuer, host }) => `Issued by ${issuer}. Used only for ${host}. It stays on this device.`,
+        options: 'Certificate options',
+        replace: 'Replace certificate',
+        remove: 'Remove certificate',
+        importCertificate: 'Import certificate',
+        chooseAnother: 'Choose another file',
+        passwordTitle: 'Certificate password',
+        passwordBody: 'Enter the password that came with this certificate.',
+        passwordLabel: 'Certificate password',
+        import: 'Import',
+        requiredTitle: 'This Home needs a certificate',
+        requiredBody: 'Use the certificate provided for this Home. It stays on this device.',
+        rejectedTitle: 'Your certificate wasn’t accepted',
+        rejectedBody: 'Check it’s the one for this Home, or ask for a new one.',
+        expiredTitle: 'Your certificate has expired',
+        expiredBody: 'Ask for a new one, then replace it here.',
+        unavailableTitle: 'The certificate couldn’t be used',
+        unavailableBody: 'Choose it again to carry on.',
+        lockedTitle: 'The client certificate is locked',
+        lockedBody: 'Unlock this device or work profile. If the certificate is still locked, ask your IT administrator for help.',
+        revokedTitle: 'Your organization withdrew the certificate',
+        revokedBody: 'Ask your IT administrator to restore certificate access for this Home.',
+        managedUnavailableBody: 'Ask your IT administrator to check the certificate assigned to this Home.',
+        unsupportedTitle: 'This certificate can’t be used here',
+        unsupportedBody: 'Ask for a certificate this device supports.',
+        unreadableTitle: 'That file can’t be opened',
+        unreadableBody: 'Choose the certificate file provided for this Home.',
+        noKeyTitle: 'This file has no private key',
+        noKeyBody: 'Ask for the file that includes its key.',
+        wrongPasswordTitle: 'That password didn’t open it',
+        wrongPasswordBody: 'Use the password that came with this file.',
+        proxyTitle: 'A proxy is in the way',
+        proxyBody: 'Happier couldn’t connect through this network’s proxy. Ask your IT administrator for help, or try another network you’re allowed to use.',
+        untrustedTitle: 'This Home can’t be verified',
+        untrustedBody: 'This device doesn’t trust the Home’s own certificate. Ask the person who runs it.',
+        installBody: 'Install the certificate provided for this Home on this device, then try again.',
+        thisDevice: 'This device',
+        checking: 'Checking it with the Home…',
+        expiredOn: ({ date }) => `Expired ${date}`,
+        managed: 'Managed by your organization',
+        removeTitle: 'Remove this certificate?',
+        removeBody: ({ host }) => `Happier stops using it for ${host}. To connect again, you’ll need to choose a certificate.`,
+    },
 };
 
 

@@ -264,7 +264,9 @@ returns `{ mode: 'preview', sourceConfig, destinationSelectionContext?, testCont
 Destination selection uses the returned controller or service-owner Machine
 target; the editor may run on a different observer. The optional Test context
 identifies an existing saved revision. Saving uses the existing full
-setup input, including explicit checks and cadence.
+setup input, including explicit checks and cadence. If a direct Environment
+save omits alerts, the saved choice applies. On the first save, the same
+Account and Project defaults apply as in the preview.
 
 ## Accepted machine starts in development
 

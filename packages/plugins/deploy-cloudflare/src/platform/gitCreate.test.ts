@@ -14,7 +14,6 @@ import { CLOUDFLARE_BUILD_IMAGE_PIN, CLOUDFLARE_BUILD_NODE_VERSION, CLOUDFLARE_W
 const credentialRef = { service: { pluginId: entry.manifest.id, localId: 'cloudflare' }, accountId: 'profile' };
 it.each([
   { product: 'pages', sourceMethod: 'upload', notices: ['final at creation', 'Uploads build on the selected Machine'] },
-  { product: 'pages', sourceMethod: 'gitIntegration', notices: ['final at creation', 'latest commit', 'branch'] },
   { product: 'workers', sourceMethod: 'upload', notices: ['Pushing to the repository will not deploy'] },
   { product: 'workers', sourceMethod: 'gitIntegration', notices: ['Workers Builds', 'branch'] },
 ])('inspects the $product $sourceMethod notice before Create without resource discovery', async ({ product, sourceMethod, notices }) => {
@@ -43,6 +42,26 @@ it.each([
     expect(await kit.invokeAction(alias, { ...productDraft,
       credentialPrincipal: { ...draft.credentialPrincipal, purpose: { ...draft.credentialPrincipal.purpose,
         consumer: { pluginId: entry.manifest.id, localId: alias } } } })).toEqual(result);
+  } finally { await kit.dispose(); }
+});
+
+it.each(['targets-inspect-v1', 'pages-inspect'])('reports unobservable Pages Git access through %s before Create', async localId => {
+  const request = vi.fn<(request: HttpRequest) => never>(() => {
+    throw new Error('Pages draft inspection cannot observe the installation from Cloudflare');
+  });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
+    http: createPluginHttpFixture({ request }),
+  } });
+  try {
+    await expect(kit.invokeAction(localId, {
+      v: 1, serverId: 'home', credentialRef,
+      credentialPrincipal: { kind: 'account', accountId: 'owner', purpose: { consumer: { pluginId: entry.manifest.id,
+        localId }, purpose: 'deploy.manage' }, target: { kind: 'account', account: credentialRef } },
+      providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+      sourceMethod: 'gitIntegration',
+      ...(localId === 'targets-inspect-v1' ? { product: 'pages' } : {}),
+    })).rejects.toMatchObject({ code: 'repository_access_unobservable' });
+    expect(request).not.toHaveBeenCalled();
   } finally { await kit.dispose(); }
 });
 function input(kind: string) {

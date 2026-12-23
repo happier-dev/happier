@@ -302,3 +302,46 @@ export function validateServerConfigValue<E extends ServerConfigEntryInput>(
         }
     }
 }
+
+/*
+ * The two list-shaped certificate settings are stored as one string each. These read and write them the way the
+ * server reads them, so an editor that shows one entry per row never disagrees with what the server applies.
+ */
+
+/** `HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS`: DNs (which hold commas) by `;` or newline, otherwise CNs by `,` or newline. */
+export function splitHomeCertificateIssuers(raw: string | null | undefined): string[] {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (!trimmed) return [];
+    const separator = trimmed.includes('=') ? /[;\n]+/g : /[,\n]+/g;
+    return trimmed.split(separator).map((entry) => entry.trim()).filter(Boolean);
+}
+
+/** One line the server splits back the same way: `; ` once any entry is a DN (its commas stay inside it), else `, `. */
+export function joinHomeCertificateIssuers(issuers: readonly string[]): string {
+    const unique = [...new Set(issuers.map((issuer) => issuer.trim()).filter(Boolean))];
+    return unique.join(unique.some((issuer) => issuer.includes('=')) ? '; ' : ', ');
+}
+
+const TRUST_ALL = new Set(['true', 'yes', 'on']);
+const TRUST_NONE = new Set(['false', 'no', 'off']);
+
+/** `HAPPIER_SERVER_TRUST_PROXY`: unset, every peer, no peer, or the listed addresses and ranges. */
+export type HomeTrustedProxies =
+    | Readonly<{ kind: 'unset' }>
+    | Readonly<{ kind: 'all' }>
+    | Readonly<{ kind: 'none' }>
+    | Readonly<{ kind: 'list'; addresses: readonly string[] }>;
+
+export function readHomeTrustedProxies(raw: string | null | undefined): HomeTrustedProxies {
+    const value = typeof raw === 'string' ? raw.trim() : '';
+    if (!value) return { kind: 'unset' };
+    const keyword = value.toLowerCase();
+    if (TRUST_ALL.has(keyword)) return { kind: 'all' };
+    if (TRUST_NONE.has(keyword)) return { kind: 'none' };
+    const addresses = value.split(',').map((address) => address.trim()).filter(Boolean);
+    return addresses.length > 0 ? { kind: 'list', addresses } : { kind: 'unset' };
+}
+
+export function joinHomeTrustedProxies(addresses: readonly string[]): string {
+    return [...new Set(addresses.map((address) => address.trim()).filter(Boolean))].join(', ');
+}

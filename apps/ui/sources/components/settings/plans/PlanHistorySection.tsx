@@ -29,6 +29,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { GoldChip } from './GoldChip';
 import { usePlanSurfaceVisibility } from './usePlanSurfaceVisibility';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
+import { resolveAccountPlanStandingV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 
 const RIBBON_INSET = 20;
@@ -143,7 +144,7 @@ export function PlanHistoryBody() {
     const isOfficialCloud = isHappierCloudServerUrl(serverUrl);
     const compact = useDeviceType() === 'phone';
     const showRetention = data !== null && (isOfficialCloud || data.limits.sessionRetentionDays !== null);
-    const summaryState = useRetentionSummaryOnOpen(showRetention, serverId);
+    const summaryState = useRetentionSummaryOnOpen(isOfficialCloud || showRetention, serverId);
     // The server's history heading leads while the plan reads, so the common case (a card) never retitles on arrival.
     const serverTitle = t(isOfficialCloud ? 'planSurface.historyTitle' : 'planSurface.selfHistoryTitle');
     if (!data) return <YourHistoryGroup title={settledWithoutPlan ? t('planSurface.yourHistoryTitle') : serverTitle} totalSessions={null} />;
@@ -173,7 +174,7 @@ export function PlanHistoryBody() {
                 {showRetention ? (
                     <>
                     <View style={styles.grow} />
-                    <HistoryChip isMember={data.plan !== null} keptForLabel={sessionsPeriod !== null
+                    <HistoryChip isMember={resolveAccountPlanStandingV1(data.plan).state === 'current'} keptForLabel={sessionsPeriod !== null
                         ? t('planSurface.keptFor', { period: formatRetentionPeriod(sessionsPeriod) })
                         : null}
                     />
@@ -184,7 +185,7 @@ export function PlanHistoryBody() {
             <>
             <View style={styles.ribbonWrap}>
                 {summary ? (
-                    <PlanHistoryRibbon summary={summary} nowMs={summaryState.readAtMs} retentionDays={sessionsPeriod} compact={compact} />
+                    <PlanHistoryRibbon summary={summary} nowMs={summaryState.readAtMs} retentionDays={sessionsPeriod} compact={compact} isOfficialCloud={isOfficialCloud} />
                 ) : summaryState.status === 'error' ? (
                     <Text variant="body" style={styles.secondary}>{t('planSurface.ribbonUnavailable')}</Text>
                 ) : null}
@@ -224,10 +225,10 @@ export function PlanHistoryBody() {
  * server's window, pins as gold dots, sessions leaving soon as outlines, and this plan's edge where it
  * falls inside the window. Assistive technology reads the counts.
  */
-function PlanHistoryRibbon(props: Readonly<{ summary: SessionRetentionSummary; nowMs: number; retentionDays: number | null; compact: boolean }>) {
+function PlanHistoryRibbon(props: Readonly<{ summary: SessionRetentionSummary; nowMs: number; retentionDays: number | null; compact: boolean; isOfficialCloud: boolean }>) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
-    const { summary, nowMs, retentionDays, compact } = props;
+    const { summary, nowMs, retentionDays, compact, isOfficialCloud } = props;
     const ticks = React.useMemo(() => summary.ticks.map((tick) => ({
         at: tick.atMs, magnitude: tick.messages, marked: tick.pinned, outlined: tick.leaving,
     })), [summary.ticks]);
@@ -238,7 +239,11 @@ function PlanHistoryRibbon(props: Readonly<{ summary: SessionRetentionSummary; n
     }], [compact, nowMs]);
     const edge = retentionDays === null ? null : {
         at: nowMs - retentionDays * DAY_MS,
-        label: compact ? t('planSurface.daysShort', { count: retentionDays }) : t('planSurface.ribbonEdge', { days: retentionDays }),
+        label: compact
+            ? t('planSurface.daysShort', { count: retentionDays })
+            : isOfficialCloud
+                ? t('planSurface.ribbonEdge', { days: retentionDays })
+                : t('planSurface.days', { count: retentionDays }),
     };
     const counts = {
         sessions: summary.ticks.filter((tick) => tick.atMs >= domain.start).length,
@@ -263,7 +268,7 @@ function PlanHistoryRibbon(props: Readonly<{ summary: SessionRetentionSummary; n
 }
 
 /**
- * The history card's chip: a member's "Kept a year after last use" in gold; on Free, the next
+ * The history card's chip: a member's "Kept a year after last use" in gold; on Free or after a plan ended, the next
  * batch leaving ("4 leave on 31 Dec") from the same leaving read the session list uses.
  */
 function HistoryChip(props: Readonly<{ isMember: boolean; keptForLabel: string | null }>) {

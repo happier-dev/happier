@@ -9,7 +9,7 @@ import {
   readHappierTempDirOwnerForDirectory, readHappierTempDirOwnerLiveness,
 } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
 import { reapCompletedCommandTempRoot, reapHistoricalTempRoots } from './historical_temp_roots.mjs';
-import { CONTROLLER_DISK_FLOOR_BYTES } from '../../../../../scripts/workspaces/commitGateDiskFloor.mjs';
+import { CONTROLLER_DISK_FLOOR_BYTES } from '../../../../../scripts/workspaces/controllerDiskFloorBytes.mjs';
 
 const scratchPurposes = new Set(['commit-scratch', 'export-scratch', 'hstack-qa-browser']);
 const nativeCustody = fileURLToPath(new NodeURL('./remote_execution_custody.sh', import.meta.url));
@@ -166,7 +166,7 @@ export function removeRegisteredScratch(directory) {
 // leaves headroom for larger transforms. Both targets yield to the controller's
 // two-hour working set, including older transforms that have just been read.
 export function trimTsxTransformCache(root, { maxEntries = 16_384, maxBytes = 256 * 1024 ** 2 } = {}) {
-  const result = { entries: 0, bytes: 0, removed: 0 };
+  const result = { entries: 0, bytes: 0, removed: 0, removedBytes: 0 };
   if (process.platform !== 'linux') return result;
   const uid = process.geteuid();
   const directory = join(root, `tsx-${uid}`);
@@ -174,8 +174,8 @@ export function trimTsxTransformCache(root, { maxEntries = 16_384, maxBytes = 25
   if (!info?.isDirectory() || info.uid !== uid || (info.mode & 0o002)) return result;
 
   const transformName = /^\d+-[a-f0-9]{40}$/u;
-  // Compare one eviction batch against a full retained working set. The
-  // existing idle-priority timer continues with the remaining files next time.
+  // Compare one eviction batch against a full retained working set. Keep
+  // scanning past recent entries so they cannot hide older eviction candidates.
   const batch = Math.max(1, maxEntries);
   const cutoff = Date.now() - 2 * 60 * 60 * 1000;
   const records = [];
@@ -187,10 +187,11 @@ export function trimTsxTransformCache(root, { maxEntries = 16_384, maxBytes = 25
       const stat = lstatSync(path, { throwIfNoEntry: false });
       if (!stat?.isFile() || stat.uid !== uid) continue;
       const bytes = stat.blocks * 512;
-      records.push({ path, stat, bytes, usedAt: Math.max(stat.mtimeMs, stat.atimeMs) });
+      const usedAt = Math.max(stat.mtimeMs, stat.atimeMs);
+      if (usedAt < cutoff) records.push({ path, stat, bytes, usedAt });
       result.entries++;
       result.bytes += bytes;
-      if (records.length >= maxEntries + batch) {
+      if (result.entries >= maxEntries + batch && records.length >= batch) {
         result.partial = true;
         break;
       }
@@ -200,9 +201,9 @@ export function trimTsxTransformCache(root, { maxEntries = 16_384, maxBytes = 25
   }
   if (result.entries <= maxEntries && result.bytes <= maxBytes) return result;
   records.sort((a, b) => a.usedAt - b.usedAt);
-  for (const { path, stat, bytes, usedAt } of records) {
+  for (const { path, stat, bytes } of records) {
     if (result.entries <= maxEntries && result.bytes <= maxBytes) break;
-    if (result.removed >= batch || usedAt >= cutoff) break;
+    if (result.removed >= batch) break;
     const current = lstatSync(path, { throwIfNoEntry: false });
     if (current) {
       if (current.dev !== stat.dev || current.ino !== stat.ino || current.ctimeMs !== stat.ctimeMs
@@ -210,6 +211,7 @@ export function trimTsxTransformCache(root, { maxEntries = 16_384, maxBytes = 25
       try {
         unlinkSync(path);
         result.removed++;
+        if (current.nlink === 1) result.removedBytes += bytes;
       } catch (error) {
         if (error.code !== 'ENOENT') throw error;
       }
@@ -221,13 +223,15 @@ export function trimTsxTransformCache(root, { maxEntries = 16_384, maxBytes = 25
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [, , operation, directory] = process.argv;
-  if (process.argv.length !== 4) throw new Error('Expected an operation and a temporary directory');
+  const [, , operation, directory, completedScope] = process.argv;
+  if (process.argv.length !== 4 && !(operation === '--retire-command-temp-root' && process.argv.length === 5)) {
+    throw new Error('Expected an operation and a temporary directory');
+  }
   if (operation === '--trim-tsx-transform-cache') {
     const result = trimTsxTransformCache(directory);
     if (result.removed) console.log(`[tsx-transform-cache] ${JSON.stringify(result)}`);
   } else if (operation === '--retire-command-temp-root') {
-    reapCompletedCommandTempRoot(directory);
+    reapCompletedCommandTempRoot(directory, { completedScope });
     void reclaimScratchBeforeAllocation(dirname(directory));
   } else {
     throw new Error('Unknown temporary storage operation: ' + operation);

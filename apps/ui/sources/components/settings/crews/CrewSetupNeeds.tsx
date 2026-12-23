@@ -1,0 +1,61 @@
+import * as React from 'react';
+import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
+
+import { botTemplateNeedLine, SETUP_NEED_KINDS } from '@/components/sessions/bots/templates/BotTemplatePreview';
+import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon } from '@/components/ui/icons/Icon';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { useScopedConnectedAccounts } from '@/hooks/server/connectedServices/useScopedConnectedAccounts';
+import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { t } from '@/text';
+
+/**
+ * What a Crew works best with. It never blocks saving or starting. Whether an account is connected is read from the
+ * reader's own Home and nothing here is remembered, so what is left to do is always what is really missing.
+ */
+export function CrewSetupNeeds({ needs, scope, title, description, connect = false, missingOnly = false, onLater, testID }: Readonly<{
+    needs: SetupNeedsV1;
+    scope: ServerAccountScope | null;
+    title: string;
+    description?: string;
+    /** Offers Connect on an account that is not connected yet. */
+    connect?: boolean;
+    /** Only the accounts still missing: nothing reads whether software or tools are already set up. */
+    missingOnly?: boolean;
+    /** Puts the section away for now; what is missing shows again once the Crew is saved. */
+    onLater?: () => void;
+    testID: string;
+}>) {
+    const accounts = useScopedConnectedAccounts(scope, needs.connectedAccounts.length > 0);
+    const rows = SETUP_NEED_KINDS.flatMap(({ kind, icon }) => needs[kind].map(need => {
+        const service = 'serviceId' in need
+            ? parseQualifiedPluginContributionKey(resolveQualifiedConnectedAccountServiceKey(need.serviceId)) : null;
+        const connected = service && accounts.status === 'ready' ? accounts.accounts.some(({ ref, status }) =>
+            status === 'connected' && ref.service.pluginId === service.pluginId && ref.service.localId === service.localId) : null;
+        return { key: `${kind}.${need.key}`, icon, need, service, connected };
+    })).filter(row => !missingOnly || row.connected === false);
+    if (rows.length === 0) return null;
+    return <ItemGroup title={title} description={description} action={onLater
+        ? <SectionActionButton testID={`${testID}.later`} title={t('crews.setUpLater')} onPress={onLater} /> : undefined}>
+        {rows.map(({ key, icon, need, service, connected }) => {
+            const offer = connect && connected === false;
+            return <Item key={key} testID={`${testID}.${key}`} mode="info" showChevron={false}
+                title={need.name} subtitle={botTemplateNeedLine(need)} subtitleLines={0}
+                icon={'serviceId' in need ? <ConnectedServiceMark legacyServiceId={need.serviceId} service={service} size="card" />
+                    : <Icon name={icon} />}
+                detail={connected === null || offer ? undefined : t(connected ? 'crews.connected' : 'crews.notConnected')}
+                rightElement={offer && service ? <RoundButton testID={`${testID}.${key}.connect`} size="small" display="secondary"
+                    title={t('botTemplateRecipient.connect')} onPress={() => {
+                        void presentConnectSheet({ scope, service, intent: 'link' }).then(result => {
+                            if (result.kind !== 'dismissed') accounts.retry();
+                        });
+                    }} /> : undefined} />;
+        })}
+    </ItemGroup>;
+}

@@ -1,6 +1,7 @@
 import { getIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
 import { irohMachineTransferRuntimeActivity } from '@/sync/runtime/nativeIrohTunnels/machineTransferLifecycle';
 import { getNativeSshTunnelRuntime } from '@/sync/runtime/nativeSshTunnels/runtime';
+import { homeClientCertificateEndpointActivity } from '@/sync/runtime/homeClientCertificates/runtime';
 import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 
 export type NativeLoopbackTunnelRuntimeActivity = Readonly<{
@@ -53,6 +54,7 @@ export function startNativeLoopbackTunnelRuntimeAppStateLifecycle(): void {
                 markForeground: async () => await getIrohHomeTunnelRuntime().markForeground(),
             },
             irohMachineTransferRuntimeActivity,
+            homeClientCertificateEndpointActivity,
         ],
     });
 }

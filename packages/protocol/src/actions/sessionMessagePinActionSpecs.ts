@@ -31,6 +31,7 @@ function createSessionMessagePinActionSpecs() {
   approvalPolicy: { uiConfirmation: 'direct' },
   title: 'Read or change message pins',
   description: 'Read, pin or unpin transcript messages in the answering device’s device-local Account and Session-scoped pin store. Acts on that device; pins do not sync across devices.',
+  inputHints: { description: 'See, pin or unpin Session messages on this device. These pins stay on this device.', fields: [], },
   safety: 'danger', sideEffectClass: 'external', executionPlacement: 'client', placements: [],
   safetyForInput: (input) => readRecord(input).op === 'read' ? 'safe' : 'danger',
   surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },

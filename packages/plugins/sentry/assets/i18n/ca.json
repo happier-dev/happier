@@ -204,6 +204,7 @@
   "plugins.sentry.ui.lastObservation": "Mostrant l'última observació",
   "plugins.sentry.ui.sentryNow": "Sentry ara",
   "plugins.sentry.ui.spread.users": "Usuaris afectats",
+  "plugins.sentry.ui.spread.issueLifetime": "Des de la primera detecció",
   "plugins.sentry.ui.spread.trend": "Esdeveniments per hora",
   "plugins.sentry.ui.spread.window": "Últimes 24 hores",
   "plugins.sentry.ui.noTagValues.description": "Sentry no ha registrat valors per aquesta etiqueta en aquest problema.",

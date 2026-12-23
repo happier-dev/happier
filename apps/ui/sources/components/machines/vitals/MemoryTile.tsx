@@ -81,6 +81,7 @@ export const MemoryTile = React.memo(function MemoryTile(
     freshness: VitalsChartFreshness;
     live: boolean;
     nowMs: number;
+    expectedMemoryReturnBytes?: number;
     /** A Metric widget's "Warn above": percent of memory in use. */
     warnAbovePct?: number;
   }>,
@@ -291,6 +292,9 @@ export const MemoryTile = React.memo(function MemoryTile(
       ) : null}
       <VitalsTileSecondary>
         <MemoryComposition memory={memory} />
+        {props.expectedMemoryReturnBytes === undefined ? null : (
+          <GuardMemoryReturnMeter memory={memory} expectedReturnBytes={props.expectedMemoryReturnBytes} tone={pressured ? tone : 'calm'} />
+        )}
       </VitalsTileSecondary>
       <VitalsTileSecondary tier="tertiary">
       {memory.swap ? (
@@ -310,6 +314,33 @@ export const MemoryTile = React.memo(function MemoryTile(
     </VitalsTile>
   );
 });
+
+function GuardMemoryReturnMeter(props: Readonly<{
+  memory: ReportedMemory;
+  expectedReturnBytes: number;
+  tone: 'calm' | 'warn' | 'crit';
+}>) {
+  const { usedBytes, totalBytes } = props.memory;
+  if (totalBytes <= 0 || usedBytes <= 0 || props.expectedReturnBytes <= 0) return null;
+
+  const figure = formatMachinePartOfWhole(usedBytes, totalBytes, 'memory', 'whole');
+  const label = t('machineGuard.memory.title');
+  const note = t('machineGuard.ladder.freesAbout', { amount: formatMachineBytes(props.expectedReturnBytes, 'memory') });
+  const whole = t('machineVitals.ofTotal', { total: figure.whole });
+  return (
+    <VitalsMeterRow
+      label={label}
+      part={figure.part}
+      whole={whole}
+      used={usedBytes}
+      capacity={totalBytes}
+      tone={props.tone}
+      reclaimable={props.expectedReturnBytes}
+      note={note}
+      accessibilityLabel={`${label}, ${figure.part} ${whole}, ${note}`}
+    />
+  );
+}
 
 function MemoryComposition(props: Readonly<{ memory: ReportedMemory }>) {
   const language = usePreferredLanguage();

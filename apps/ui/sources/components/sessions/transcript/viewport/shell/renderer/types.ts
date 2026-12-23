@@ -316,6 +316,8 @@ export type TranscriptListRendererProps<TItem> = Readonly<{
      * Room the list keeps after its last row for what floats over its end (the transcript's floating clearance:
      * the selection bar, a Voice companion). On web it is scroll room past the end that the list's own layout does
      * not count, so it appearing or going moves no row, at any scroll position: a short scroll reveals the last row.
+     * Room already there when the list mounts is counted, for as long as this list lives: it opens with its last row
+     * clear of what floats there.
      */
     endRoomPx?: number;
 }>;

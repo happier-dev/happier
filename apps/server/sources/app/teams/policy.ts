@@ -237,10 +237,12 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         managedDefaults = { team: stored?.defaults?.team ?? {}, groups };
     } else if (managedDefaults !== undefined && managedDefaults !== null) {
         const groupIds = Object.keys(managedDefaults.groups);
-        const groups = (await Promise.all(portableQueryChunks({ values: groupIds, bindingsPerValue: 1, fixedBindings: 2 })
-            .map(ids => tx.teamGroup.findMany({
+        const groups: Array<{ id: string; archivedAt: Date | null }> = [];
+        for (const ids of portableQueryChunks({ values: groupIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            groups.push(...await tx.teamGroup.findMany({
                 where: { id: { in: [...ids] }, teamId: input.teamId }, select: { id: true, archivedAt: true },
-            })))).flat();
+            }));
+        }
         if (groups.length !== groupIds.length) return { ok: false, error: "group_not_found" };
         for (const group of groups) {
             // A full Team save may carry a retained preference for restoration;

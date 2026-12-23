@@ -27,6 +27,25 @@ function readEnvelopeAgentId(envelope: HookEventEnvelopeV1): string | null {
   return normalizeNonEmpty((envelope as { agentId?: unknown }).agentId);
 }
 
+function readEnvelopeActionId(envelope: HookEventEnvelopeV1): string | null {
+  const payload = envelope.payload;
+  if (!payload || typeof payload !== 'object') return null;
+  return normalizeNonEmpty((payload as { actionId?: unknown }).actionId);
+}
+
+export function matchesActionHookFilter(
+  filters: Readonly<{ actionIds?: readonly string[] }> | undefined,
+  actionId: string | null | undefined,
+): boolean {
+  if (!Array.isArray(filters?.actionIds) || filters.actionIds.length === 0) return true;
+  const normalizedActionId = normalizeNonEmpty(actionId);
+  if (!normalizedActionId) return false;
+  for (let i = 0; i < filters.actionIds.length; i += 1) {
+    if (normalizeNonEmpty(filters.actionIds[i]) === normalizedActionId) return true;
+  }
+  return false;
+}
+
 export function matchesHookRegistrationFilters(
   envelope: HookEventEnvelopeV1,
   registration: ResolvedActivatedHookRegistration,
@@ -91,6 +110,10 @@ export function matchesHookDefinitionFilters(
     if (!eventNames.includes(envelope.eventId)) {
       return false;
     }
+  }
+
+  if (!matchesActionHookFilter(filters, readEnvelopeActionId(envelope))) {
+    return false;
   }
 
   return true;

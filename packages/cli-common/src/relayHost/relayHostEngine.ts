@@ -462,6 +462,7 @@ function buildRelayRuntimeServiceSpec(params: Readonly<{
     programArgs: [params.serverBinaryPath],
     workingDirectory: params.installRoot,
     env: params.env,
+    protectEnv: true,
     stdoutPath: params.stdoutPath,
     stderrPath: params.stderrPath,
   };
@@ -942,6 +943,8 @@ function resolveServiceDefinitionBaseUrl(params: Readonly<{
   if (params.backend !== 'systemd-user' && params.backend !== 'systemd-system') {
     return null;
   }
+  // A unit that keeps its settings in a file is a current install; that channel's own status reports its address.
+  if (/^EnvironmentFile=/mu.test(params.definitionText)) return null;
   const envText = parseSystemdUnitEnvironmentText(params.definitionText);
   if (!envText.trim()) return null;
   return resolveConfiguredSelfHostBaseUrl({
@@ -1597,7 +1600,8 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       ?? (!installed ? parsed.purpose : undefined);
     const envPath = join(defaults.configDir, 'server.env');
     const envText = existsSync(envPath) ? await readFile(envPath, 'utf8').catch(() => '') : '';
-    const defaultBaseUrl = `http://${defaults.serverHost}:${defaults.serverPort}`;
+    const defaultBaseUrl = typeof state?.baseUrl === 'string' && state.baseUrl.trim()
+      ? state.baseUrl.trim() : `http://${defaults.serverHost}:${defaults.serverPort}`;
     let baseUrl = resolveConfiguredSelfHostBaseUrl({
       // Persisted Personal Home purpose remains the canonical origin authority when erase or
       // recovery removes the managed environment but intentionally retains classification.
@@ -1951,6 +1955,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       ...(purpose ? { purpose } : {}),
       version,
       runServiceCommands: policy.runServiceCommands !== false,
+      signal: parsed.signal,
       skipHealthCheck: policy.skipHealthCheck === true,
       cleanupLegacyServiceBeforeInstall,
       ...(assertPersonalHomeMutationPrecondition ? { assertPersonalHomeMutationPrecondition } : {}),
@@ -2097,6 +2102,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const uninstallRuntime = async (): Promise<void> => {
       await applyServicePlan(plan, {
         runCommands: true,
+        signal: parsed.signal,
       });
       const terminalServiceState = resolveLocalServiceState({
         backend,
@@ -2540,12 +2546,11 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
             backend,
             action: parsed.action,
             label: serviceName,
-            definitionPath: definition.path,
-            ...(requiresFreshPersonalHomeReceipt ? { definitionContents: definition.contents } : {}),
+            ...(requiresFreshPersonalHomeReceipt ? { definition } : { definitionPath: definition.path }),
             taskName: `Happier\\${serviceName}`,
             persistent: parsed.action === 'activate' || parsed.action === 'quarantine',
           });
-          await applyServicePlan(plan, { runCommands: true });
+          await applyServicePlan(plan, { runCommands: true, signal: parsed.signal });
           await ensureLocalRelayHealthy();
           if (parsed.action === 'stop') {
             const terminalServiceState = resolveLocalServiceState({ backend, label: serviceName });

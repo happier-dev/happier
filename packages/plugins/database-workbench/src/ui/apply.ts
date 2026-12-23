@@ -4,7 +4,7 @@ import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { createStagedEdits } from './drafts.js';
-import type { WorkbenchApplyOutcome, WorkbenchChange, WorkbenchControlBinding } from './models.js';
+import type { WorkbenchApplyOutcome, WorkbenchChange, WorkbenchClient, WorkbenchControlBinding } from './models.js';
 import { databaseActionSettlement } from './actionSettlement.js';
 
 type ApplyHost = Readonly<{
@@ -12,15 +12,18 @@ type ApplyHost = Readonly<{
     readChanges(): readonly WorkbenchChange[];
     draftKey(change: WorkbenchChange): string;
     target(targetKey: string): DatabaseDescriptorV1;
+    client: Pick<WorkbenchClient, 'writeDemandSubscriptionId'>;
     isClosed(): boolean;
     blocksApply(): boolean;
     holdPageForWrite(): ((committed: boolean) => Promise<void> | undefined) | undefined;
     onOutcome(value: WorkbenchApplyOutcome | undefined): void;
 }>;
 
-export function projectStagedApplyInput(target: DatabaseDescriptorV1['target'], relation: DatabaseRelationV1,
-    changes: readonly WorkbenchChange[]) {
-    return projectNativeJsonValueForTransport({ operation: 'edits.apply', target, relation, changes: changes.map(item => item.change) });
+export function projectStagedApplyInput(client: Pick<WorkbenchClient, 'writeDemandSubscriptionId'>,
+    target: DatabaseDescriptorV1['target'], relation: DatabaseRelationV1, changes: readonly WorkbenchChange[]) {
+    const subscriptionId = client.writeDemandSubscriptionId?.(target);
+    return projectNativeJsonValueForTransport({ operation: 'edits.apply', target, relation, changes: changes.map(item => item.change),
+        ...(subscriptionId === undefined ? {} : { subscriptionId }) });
 }
 
 export function createApplyControl(host: ApplyHost, targetKey: string, relation: DatabaseRelationV1): WorkbenchControlBinding {
@@ -34,7 +37,8 @@ export function createApplyControl(host: ApplyHost, targetKey: string, relation:
             if (host.isClosed() || signal.aborted || submitted.length || host.blocksApply()) return null;
             submitted = host.readChanges();
             if (!submitted.length) return null;
-            const input = projectStagedApplyInput(host.target(targetKey).target, relation, submitted);
+            const target = host.target(targetKey).target;
+            const input = projectStagedApplyInput(host.client, target, relation, submitted);
             releasePage = host.holdPageForWrite();
             host.onOutcome(undefined);
             return { input };

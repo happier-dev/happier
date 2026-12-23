@@ -2,5 +2,5 @@ import type { PluginProjectedActionV2 } from '@happier-dev/protocol/daemon/contr
 
 export type PluginProjectedActionReviewPresentation = Pick<
     PluginProjectedActionV2,
-    'title' | 'dangerLevel' | 'inputHints' | 'confirmation' | 'confirmVerb' | 'irreversible'
+    'title' | 'description' | 'dangerLevel' | 'inputHints' | 'confirmation' | 'confirmVerb' | 'irreversible'
 >;

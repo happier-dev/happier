@@ -8,6 +8,7 @@ import { readScopedProcessTotal, toScopedDetail } from './projectScopedMachinePr
 import { parkWatch } from '@/daemon/lifecycle/parkWatch';
 import { subscribeProcessLaunchDiscovery } from '@/processes/launchNotification';
 import { MACHINE_WATCH_WINDOW_MS } from '@happier-dev/protocol/rpc/machineWatchWindow';
+import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { MachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
 import type { LocalServiceInventoryRoutes } from '@/daemon/local/services/inventory/routes';
 import type { NormalizedLocalServiceInventorySnapshot } from '@/daemon/local/services/inventory/scanner';
@@ -37,6 +38,33 @@ export type MachineProcessesViewOptions = Readonly<{
     readCeiling?: ProcessesProjectionOptions['readCeiling'];
 }>;
 
+/** All scopes projected together on this discovery contribute to the same Home read. */
+function batchDiscoveryRequesterIdentities(read: ReadProcessRequesterIdentities): ReadProcessRequesterIdentities {
+    type Identity = NonNullable<ReturnType<ProcessRequesterDisplayIdentities['get']>>;
+    const requested = new Map<string, Promise<Identity | undefined>>();
+    let pending: { accountIds: Set<string>; result: Promise<ProcessRequesterDisplayIdentities> } | undefined;
+    return async accountIds => {
+        const reads = accountIds.map(accountId => {
+            const existing = requested.get(accountId);
+            if (existing) return existing;
+            if (!pending) {
+                const batch = new Set<string>();
+                pending = { accountIds: batch, result: Promise.resolve().then(() => {
+                    pending = undefined;
+                    return read([...batch]);
+                }) };
+            }
+            pending.accountIds.add(accountId);
+            const result = pending.result.then(identities => identities.get(accountId));
+            requested.set(accountId, result);
+            return result;
+        });
+        const identities = new Map<string, Identity>();
+        for (const identity of await Promise.all(reads)) if (identity) identities.set(identity.accountId, identity);
+        return identities;
+    };
+}
+
 /** The view consumes ownership and the Left-behind pass; it never owns another census or ownership rule. */
 export function createMachineProcessesView(options: MachineProcessesViewOptions) {
     const metrics = createProcessMetrics();
@@ -49,6 +77,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
     };
     let bootTimeMs = options.bootTimeMs;
     let latestRead: ProcessOwnershipRead | undefined;
+    let latestDiscoveryAtMs: number | undefined;
     let latestMetricAtMs: number | undefined;
     const listeners = new Set<() => void>();
     const allProcessListeners = new Set<() => void>();
@@ -58,11 +87,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
     type Discovery = ReturnType<typeof indexProcessDiscovery>;
     let discovery: Discovery | undefined;
     const currentMetrics = new Map<number, ProcessMetrics>();
-    let discoveryIdentities: Promise<ProcessRequesterDisplayIdentities> | undefined;
-    // One grant-list read per retained discovery serves the broad and scoped watches alike.
-    const readDiscoveryIdentities: ReadProcessRequesterIdentities | undefined = options.readRequesterIdentities
-        ? () => (discoveryIdentities ??= options.readRequesterIdentities!())
-        : undefined;
+    let readDiscoveryIdentities: ReadProcessRequesterIdentities | undefined;
     type Scope = Readonly<{
         discovery: NonNullable<typeof discovery>;
         candidates: readonly number[];
@@ -110,12 +135,15 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
                 }
             }
             discovery = next;
-            discoveryIdentities = undefined;
+            readDiscoveryIdentities = options.readRequesterIdentities && batchDiscoveryRequesterIdentities(options.readRequesterIdentities);
             scopes.clear();
         }
         latestRead = read;
         latestMetricAtMs = read.status === 'ok' ? read.snapshot.capturedAtMs : undefined;
+        latestDiscoveryAtMs = latestMetricAtMs ?? Date.now();
     };
+    const discoveryExpired = () => latestDiscoveryAtMs !== undefined
+        && Date.now() - latestDiscoveryAtMs >= MACHINE_WATCH_WINDOW_MS;
     const prepare = async () => {
         if (options.platform === 'linux' && bootTimeMs === undefined) bootTimeMs = await readProcessOwnershipBootTimeMs(options.platform);
     };
@@ -258,25 +286,21 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             let firstMetricObservation = true;
             let portsChangedDuringWarmup = false;
             unsubscribeVitals = options.machineVitals.subscribe(() => {
-                const ownership = latestRead;
                 const sample = options.machineVitals.observation();
-                if (ticking || !sample || ownership?.status !== 'ok' || !discovery) return;
+                if (ticking || !sample || !latestRead) return;
                 ticking = (async () => {
                     const vitals = options.machineVitals.state();
-                    // A long-lived equal scoped watch still needs periodic ownership discovery.
-                    const refreshDue = vitals.state === 'reporting'
-                        && Date.now() - ownership.snapshot.capturedAtMs >= MACHINE_WATCH_WINDOW_MS
-                        && demands.size > 0;
+                    // An admitted scoped watch can need discovery even before it has a usable census.
+                    const refreshDue = vitals.state === 'reporting' && demands.size > 0 && discoveryExpired();
                     if (refreshDue) {
                         const read = await captureWatch('fresh', () => !disposed && !controller.signal.aborted && listeners.size > 0);
                         if (disposed || controller.signal.aborted || !listeners.size) return;
+                        retainDiscovery(read);
                         if (read.status !== 'ok') {
                             clearMetrics();
-                            metricError = read.reason;
                             notify();
                             return;
                         }
-                        retainDiscovery(read);
                         await Promise.all([...demands.values()].map(demand => demand.resolve()));
                         if (disposed || controller.signal.aborted || !listeners.size) return;
                     }
@@ -428,7 +452,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
                 if (disposed) clearMetrics();
                 else {
                     metricExpiry = setTimeout(() => {
-                        metricExpiry = undefined; clearMetrics(); latestRead = undefined; discovery = undefined; discoveryIdentities = undefined; scopes.clear(); latestMetricAtMs = undefined; retainPorts(undefined);
+                        metricExpiry = undefined; clearMetrics(); latestRead = undefined; latestDiscoveryAtMs = undefined; discovery = undefined; readDiscoveryIdentities = undefined; scopes.clear(); latestMetricAtMs = undefined; retainPorts(undefined);
                     }, MACHINE_WATCH_WINDOW_MS);
                     metricExpiry.unref?.();
                 }
@@ -448,11 +472,11 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         const retained = retain ? scopes.get(key) : undefined;
         if (retained) return retained;
         let identities: ProcessRequesterDisplayIdentities | undefined;
-        // Retained discovery shares one grant list until it retires; an unretained read asks Home itself.
+        // Retained discovery shares labels by Account; an unretained read asks Home itself.
         const readIdentities = retain ? readDiscoveryIdentities : options.readRequesterIdentities;
         const resolveIdentities: ReadProcessRequesterIdentities | undefined = readIdentities
-            ? async () => {
-                identities = await readIdentities();
+            ? async accountIds => {
+                identities = await readIdentities(accountIds);
                 return identities;
             }
             : undefined;
@@ -507,8 +531,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         await prepare();
         if (disposed || signal?.aborted) return false;
         const retryDiscovery = retryUnavailable && latestRead?.status === 'unavailable';
-        if (!latestRead || discoveryDirty || retryDiscovery || (latestRead.status === 'ok'
-            && Date.now() - latestRead.snapshot.capturedAtMs >= MACHINE_WATCH_WINDOW_MS)) {
+        if (!latestRead || discoveryDirty || retryDiscovery || (latestRead.status === 'ok' && discoveryExpired())) {
             const read = await captureWatch('shared', () => !disposed && !signal?.aborted);
             if (disposed || signal?.aborted) return false;
             retainDiscovery(read);
@@ -549,21 +572,23 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         }
         return failed;
     }
+    function unchangedWatch(signal?: AbortSignal): { changed: false } {
+        // An elapsed park can re-arm. Disposal is terminal even while the daemon can still answer RPCs.
+        if (disposed && !signal?.aborted) throw new RpcError('Processes view closed', RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE);
+        return { changed: false };
+    }
+
     async function watchScoped(request: MachineProcessesScopedWatchInputV1, requester: ProcessRequester,
         signal?: AbortSignal): Promise<MachineProcessesScopedWatchResultV1> {
-        if (!await refreshScopedDiscovery(request.cursor === undefined, request.kind === 'detail', signal)) return { changed: false };
+        if (!await refreshScopedDiscovery(request.cursor === undefined, request.kind === 'detail', signal)) return unchangedWatch(signal);
         const ids = request.kind === 'detail' ? [request.sessionId] : request.sessionIds;
-        let resolution: { discovery: typeof discovery; scopes: Promise<readonly Scope[]> } | undefined;
+        let resolution: ReturnType<typeof readScopedResolution> | undefined;
         let subscribed: (() => void) | undefined;
         let admitted: readonly Scope[] = [];
         const resolve = async () => {
             while (!disposed) {
                 const indexed = discovery;
-                if (!resolution || resolution.discovery !== indexed) {
-                    const read = latestRead;
-                    resolution = { discovery: indexed, scopes: read?.status === 'ok' && indexed
-                        ? Promise.all(ids.map(id => resolveScope(read, indexed, request, requester, id))) : Promise.resolve([]) };
-                }
+                if (!resolution || resolution.discovery !== indexed) resolution = readScopedResolution(ids, request, requester);
                 const scopes = await resolution.scopes;
                 if (indexed !== discovery) continue;
                 admitted = scopes;
@@ -598,7 +623,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         watches.add(controller);
         try {
             await resolve();
-            if (controller.signal.aborted || disposed) return { changed: false };
+            if (controller.signal.aborted || disposed) return unchangedWatch(signal);
             let current = snapshot();
             const result = await parkWatch({
                 isNewer: () => current.cursor !== request.cursor,
@@ -618,7 +643,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
                 signal: controller.signal,
             });
             return result.changed && !controller.signal.aborted && !disposed
-                ? { changed: true, ...result.snapshot } : { changed: false };
+                ? { changed: true, ...result.snapshot } : unchangedWatch(signal);
         } finally { watches.delete(controller); signal?.removeEventListener('abort', abort); }
     }
 
@@ -652,14 +677,14 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         watchScoped,
         async watch(request: MachineProcessesWatchInputV1, requester: ProcessRequester, signal?: AbortSignal): Promise<MachineProcessesWatchResultV1> {
             await prepare();
-            if (signal?.aborted || disposed) return { changed: false };
+            if (signal?.aborted || disposed) return unchangedWatch(signal);
             if (request.since === undefined || request.scope === 'all' && (requester.accountId !== requester.custodianAccountId || !options.allProcessesVisible())) {
                 const read = await captureWatch('shared', () => !disposed && !signal?.aborted);
-                if (signal?.aborted || disposed) return { changed: false };
+                if (signal?.aborted || disposed) return unchangedWatch(signal);
                 retainDiscovery(read);
                 retainPorts(options.localServiceRoutes?.readCurrentSnapshot());
                 const answer = await project(read, request, requester, false, { ports });
-                return signal?.aborted || disposed ? { changed: false } : { changed: true, answer };
+                return signal?.aborted || disposed ? unchangedWatch(signal) : { changed: true, answer };
             }
             let ownershipAtArm = latestRead;
             let since = request.since;
@@ -667,7 +692,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             const ownershipCapturedAtMs = latestRead?.status === 'ok' ? latestRead.snapshot.capturedAtMs : undefined;
             if (discoveryDirty || ownershipCapturedAtMs === undefined || Date.now() - ownershipCapturedAtMs >= MACHINE_WATCH_WINDOW_MS) {
                 const read = await captureWatch('shared', () => !disposed && !signal?.aborted);
-                if (signal?.aborted || disposed) return { changed: false };
+                if (signal?.aborted || disposed) return unchangedWatch(signal);
                 retainDiscovery(read);
                 if (!refreshForDiscovery) {
                     // Expired custody was refreshed before parking. That read
@@ -676,7 +701,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
                     since = Math.max(since, latestMetricAtMs ?? 0);
                 }
             }
-            if (signal?.aborted || disposed) return { changed: false };
+            if (signal?.aborted || disposed) return unchangedWatch(signal);
             const read = () => project(latestRead!, request, requester, true);
             const newer = () => !!latestRead && (latestRead.status !== 'ok'
                 || resolveMachineProcessesUnavailableReason(latestRead, request, requester, { platform: options.platform,
@@ -692,9 +717,9 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
                 const answer = await parkWatch({ isNewer: newer,
                     subscribe: listener => subscribe(listener, request.scope), read,
                     signal: controller.signal });
-                if (!answer.changed) return { changed: false };
+                if (!answer.changed) return unchangedWatch(signal);
                 const snapshot = await answer.snapshot;
-                return controller.signal.aborted || disposed ? { changed: false } : { changed: true, answer: snapshot };
+                return controller.signal.aborted || disposed ? unchangedWatch(signal) : { changed: true, answer: snapshot };
             } finally { watches.delete(controller); signal?.removeEventListener('abort', abort); }
         },
         async get(request: MachineProcessesGetInputV1, requester: ProcessRequester): Promise<MachineProcessesGetResultV1> {
@@ -732,9 +757,9 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         dispose() { disposed = true; for (const controller of watches) controller.abort();
             unsubscribeLaunches();
             unsubscribeVitals?.(); unsubscribeSampling?.(); releaseLive?.(false); activeController?.abort(); portsController?.abort();
-            scopes.clear(); discovery = undefined; discoveryIdentities = undefined;
+            scopes.clear(); discovery = undefined; readDiscoveryIdentities = undefined;
             clearTimeout(metricExpiry); metricExpiry = undefined; clearMetrics();
-            retainPorts(undefined); latestRead = undefined; latestMetricAtMs = undefined; },
+            retainPorts(undefined); latestRead = undefined; latestDiscoveryAtMs = undefined; latestMetricAtMs = undefined; },
     };
 }
 export type MachineProcessesView = ReturnType<typeof createMachineProcessesView>;

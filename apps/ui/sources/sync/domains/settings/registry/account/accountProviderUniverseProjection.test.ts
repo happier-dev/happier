@@ -50,7 +50,7 @@ describe('account agent target projection', () => {
                 'acme.review.backend': 'persisted',
             },
         };
-        const migrated = applyAccountSettingsCompatibilityMigrations({
+        const { settings: migrated } = applyAccountSettingsCompatibilityMigrations({
             input,
             settings: accountSettingsParse(input),
             inputSchemaVersion: 5,

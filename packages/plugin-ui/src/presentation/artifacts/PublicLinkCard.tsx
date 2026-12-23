@@ -31,7 +31,7 @@ export type HappierPublicLinkCardProps = Readonly<{
   /** Under the options of a first link, where the replacement note stands for a new one. */
   unpublishedNote?: string;
   colors: Readonly<{ border: string; inset: string; surface: string; text: string; secondary: string; success: string }>;
-  typography: Readonly<{ title: HappierPortableStyle; subtitle: HappierPortableStyle; emphasizedSubtitle: HappierPortableStyle; mono: HappierPortableStyle; consentTitle: HappierPortableStyle }>;
+  typography: Readonly<{ title: HappierPortableStyle; subtitle: HappierPortableStyle; emphasizedSubtitle: HappierPortableStyle; mono: HappierPortableStyle; /** The flow field label role, for every option's title (expiry, uses, consent, network). */ label: HappierPortableStyle }>;
   Text: ComponentType<Readonly<{ children?: ReactNode; style?: HappierStyleProp; testID?: string; numberOfLines?: number; selectable?: boolean }>>;
   linkMark: ReactNode;
   statusMark: ReactNode;
@@ -45,7 +45,7 @@ export type HappierPublicLinkCardProps = Readonly<{
   /** Another operation on the issued link (a document's Access log), in the same row after New link. */
   linkControl?: ReactNode;
   turnOffControl: ReactNode;
-  /** Null withdraws the whole offer to make a link: the Home cannot publish until it is set up. */
+  /** Null withdraws the whole offer to make a link: the Home cannot publish until it is set up. Inline, an unpublished link opens on its options instead. */
   createControl: ReactNode;
   expiryControl: ReactNode;
   usesControl: ReactNode;
@@ -56,6 +56,7 @@ export type HappierPublicLinkCardProps = Readonly<{
   networkControl?: ReactNode;
   /** Who may comment and what guests see, chosen with the other options (a document's link). */
   commentsControl?: ReactNode;
+  /** Null when there is nothing to go back to (an inline Link tab's first setup). */
   cancelControl: ReactNode;
   submitControl: ReactNode;
   /** Settings of the issued link that change in place, under its actions. */
@@ -66,7 +67,8 @@ export type HappierPublicLinkCardProps = Readonly<{
 export function HappierPublicLinkCard(props: HappierPublicLinkCardProps) {
   const { Text, colors, typography } = props;
   const meta = [typography.subtitle, { color: colors.secondary }];
-  const label = [typography.emphasizedSubtitle, { color: colors.secondary }];
+  // Every option's title is one flow field label, like the comment fields beside them.
+  const optionTitle = [typography.label, { color: colors.text }];
   return (
     <View testID={props.testID} style={props.presentation === 'inline' ? styles.inline : [styles.card, { borderColor: colors.border, backgroundColor: colors.inset }]}>
       {props.presentation !== 'inline' ? <View style={styles.top}>
@@ -95,18 +97,20 @@ export function HappierPublicLinkCard(props: HappierPublicLinkCardProps) {
         <View style={styles.actions}>{props.createControl}</View>
       </> : null}
       {props.configuring ? <View style={styles.options} testID="session-public-link-options">
-        <View style={styles.optionGroup}><Text style={label}>{props.expiresLabel}</Text>{props.expiryControl}</View>
-        <View style={styles.optionGroup}><Text style={label}>{props.usesLabel}</Text>{props.usesControl}</View>
+        {/* In a sheet the setup is the tab itself, so it opens on what a link grants. */}
+        {props.presentation === 'inline' && !props.published ? <Text style={meta}>{props.description}</Text> : null}
+        <View style={styles.optionGroup}><Text style={optionTitle}>{props.expiresLabel}</Text>{props.expiryControl}</View>
+        <View style={styles.optionGroup}><Text style={optionTitle}>{props.usesLabel}</Text>{props.usesControl}</View>
         <View style={styles.consent}>
           <View style={styles.consentText}>
-            <Text style={[typography.consentTitle, { color: colors.text }]}>{props.consentTitle}</Text>
+            <Text style={optionTitle}>{props.consentTitle}</Text>
             <Text style={meta}>{props.consentDescription}</Text>
           </View>
           {props.consentControl}
         </View>
         {props.networkControl ? <View style={styles.consent}>
           <View style={styles.consentText}>
-            <Text style={[typography.consentTitle, { color: colors.text }]}>{props.networkTitle}</Text>
+            <Text style={optionTitle}>{props.networkTitle}</Text>
             {props.networkDescription ? <Text style={meta}>{props.networkDescription}</Text> : null}
           </View>
           {props.networkControl}

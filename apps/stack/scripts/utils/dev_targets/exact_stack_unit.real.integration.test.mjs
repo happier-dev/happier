@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -57,7 +58,7 @@ test('a separate Stack unit consumes an exact payload’s locked dependencies an
       '--', process.execPath, '--input-type=module', '--eval', consume, lockPath], { env });
     const status = JSON.parse(stdout);
     assert.equal(status.dependencyFailure, undefined, 'the Stack unit must not wait on its exact payload’s dependency writer');
-    assert.match(status.cgroup, new RegExp(`/${unit.replaceAll('.', '\\.')}(?:\\n|$)`, 'u'));
+    assert.match(status.cgroup, new RegExp(`/happier-jobs\\.slice/${unit.replaceAll('.', '\\.')}(?:\\n|$)`, 'u'));
     assert.notEqual(status.cgroup, payloadCgroup);
     assert.equal(status.slot, null);
     assert.equal(status.token, null);

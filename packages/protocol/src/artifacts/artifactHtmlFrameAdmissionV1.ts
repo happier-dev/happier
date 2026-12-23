@@ -18,7 +18,9 @@ declare const HTMLLinkElement: NativeDomPrototype;
 declare const Attr: NativeDomPrototype;
 declare const DOMTokenList: NativeDomPrototype;
 declare const NamedNodeMap: NativeDomPrototype;
-declare const XMLHttpRequest: NativeDomPrototype;
+declare const XMLHttpRequest: Readonly<{ prototype: {
+  open(this: unknown, method: string, url: string | URL, async?: boolean, username?: string | null, password?: string | null): void;
+} }>;
 declare const CustomElementRegistry: NativeDomPrototype;
 declare const DOMImplementation: NativeDomPrototype;
 
@@ -331,7 +333,30 @@ function installFrameAdmission(hasNetworkHintRel: typeof isArtifactHtmlNetworkHi
  * no DNS/preconnect hints, and every nested-frame producer) applies to Artifact HTML from agents or other people,
  * not to trusted plugin-authored pages (owner ruling 2026-10-29).
  */
-export function artifactHtmlFrameAdmissionScriptV1(egressCeiling: boolean): string {
-  if (!egressCeiling) return '';
-  return `(${installFrameAdmission.toString()})(${isArtifactHtmlNetworkHintRelV1.toString()},${egressCeiling});`;
+export function installArtifactHtmlFrameAdmissionV1(): void {
+  installFrameAdmission(isArtifactHtmlNetworkHintRelV1, true);
+}
+
+/** Installed before authored code; resolves bytes locally, never via a host service. */
+export function installArtifactHtmlGuestResourcesV1(urls: Readonly<Record<string, string>>, entrypoint: string): void {
+  const resolve = (value: string, from = entrypoint): string => {
+    const url = new URL(value, from);
+    if (url.origin !== new URL(entrypoint).origin) return url.href;
+    const key = url.origin + url.pathname;
+    if (!Object.hasOwn(urls, key)) throw new TypeError('HTML bundle resource is missing: ' + url.pathname);
+    return urls[key] + url.hash;
+  };
+  Object.defineProperty(globalThis, '__HAPPIER_HTML_BUNDLE_RESOLVE_V1__', { value: resolve, writable: false, configurable: false });
+  const fetchResource = globalThis.fetch.bind(globalThis);
+  globalThis.fetch = (input, init) => {
+    try {
+      const source = input instanceof Request ? input.url : String(input);
+      const target = resolve(source);
+      return fetchResource(input instanceof Request ? new Request(target, input) : target, { ...init, credentials: 'omit' });
+    } catch (error) { return Promise.reject(error); }
+  };
+  const openResource = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function(method: string, url: string | URL, async = true, username?: string | null, password?: string | null) {
+    return Reflect.apply(openResource, this, [method, resolve(String(url)), async, username, password]);
+  };
 }

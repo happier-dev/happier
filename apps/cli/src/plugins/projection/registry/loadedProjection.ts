@@ -23,6 +23,7 @@ import type {
     ResolvedWorkflowContribution,
     ResolvedInputTypeContribution,
     ResolvedBotTemplateContribution,
+    ResolvedCrewContribution,
     ResolvedAtmospherePictureContribution,
     ResolvedSoundContribution,
     ResolvedThemeContribution,
@@ -337,6 +338,7 @@ export function projectLoadedPluginRegistry(
     const roleCandidates: ResolvedRoleContribution[] = [];
     const workflowCandidates: ResolvedWorkflowContribution[] = [];
     const botTemplateCandidates: ResolvedBotTemplateContribution[] = [];
+    const crewCandidates: ResolvedCrewContribution[] = [];
     const inputTypeCandidates: ResolvedInputTypeContribution[] = [];
     const atmospherePictureCandidates: ResolvedAtmospherePictureContribution[] = [];
     const soundCandidates: ResolvedSoundContribution[] = [];
@@ -937,6 +939,11 @@ export function projectLoadedPluginRegistry(
             pluginId: contribution.pluginId, pluginVersion: contribution.pluginVersion, identity: contribution.identity!,
             manifestPath: contribution.manifestPath, definition: contribution.definition });
     }
+    for (const contribution of pluginRegistry.crews) {
+        crewCandidates.push({ provenance: readProvenance(contribution), source: { kind: contribution.sourceSpec.kind },
+            pluginId: contribution.pluginId, pluginVersion: contribution.pluginVersion, identity: contribution.identity!,
+            manifestPath: contribution.manifestPath, definition: contribution.definition });
+    }
     for (const contribution of pluginRegistry.inputTypes) {
         inputTypeCandidates.push({ provenance: readProvenance(contribution), source: { kind: contribution.sourceSpec.kind },
             pluginId: contribution.pluginId, pluginVersion: contribution.pluginVersion, identity: contribution.identity!,
@@ -1143,6 +1150,7 @@ export function projectLoadedPluginRegistry(
         roles: Object.freeze(roleCandidates),
         workflows: Object.freeze(workflowCandidates),
         botTemplates: Object.freeze(botTemplateCandidates),
+        crews: Object.freeze(crewCandidates),
         inputTypes: Object.freeze(inputTypeCandidates),
         atmospherePictures: Object.freeze(atmospherePictureCandidates),
         sounds: Object.freeze(soundCandidates),

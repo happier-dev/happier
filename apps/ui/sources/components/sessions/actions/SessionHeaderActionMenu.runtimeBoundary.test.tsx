@@ -559,19 +559,20 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         }
     });
 
-    // F-JOURNEY-UI live (390): Share pushed ?mobileSurface=collaboration but the mounted phone cockpit stayed on chat,
-    // because the menu opened People through its own pane-less opener. The host Session owns that opener.
-    it('keeps Share beside Give a copy and hands it to the host Session, which owns the Access destination', async () => {
+    it('keeps Share beside Give a copy and hands the source anchor to the host Session sheet', async () => {
         const serverId = homes.homes.projection!.id;
         const session = createSessionFixture({ ...storage.getState().sessions.sess_1!,
             metadata: { machineId: MACHINE_ID, path: '/workspace', host: 'projection.local', bot: { kind: 'bot' } },
         });
         storage.setState({ sessions: { [session.id]: session } });
         const target = { serverId, sessionId: session.id };
-        const selectedByHost: string[] = [];
+        const selectedByHost: Array<Readonly<{ actionId: string; anchor: unknown }>> = [];
         const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session}
             collaborationHeader={{ target }} destinationsInMenu
-            onSelectExtraItem={(actionId) => { selectedByHost.push(actionId); return actionId === 'header.share'; }} />);
+            onSelectExtraItem={(actionId, ...args: unknown[]) => {
+                selectedByHost.push({ actionId, anchor: args[0] });
+                return actionId === 'header.share';
+            }} />);
         const menu = screen.findByType(DropdownMenu);
         const rows: ReadonlyArray<{ id: string; category?: string; subtitle?: string }> = menu.props.items;
         const shareIndex = rows.findIndex(row => row.id === 'header.share');
@@ -580,8 +581,9 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         expect(rows[shareIndex + 1]?.category).toBe(rows[shareIndex]?.category);
         expect(rows[shareIndex + 1]?.subtitle).toBeTruthy();
         expect(rows.some(row => row.id === 'header.openCollaboration')).toBe(true);
-        await act(async () => { menu.props.onSelect('header.share'); });
-        expect(selectedByHost).toEqual(['header.share']);
+        const anchor = { kind: 'rect' as const, rect: { left: 321, top: 45, width: 28, height: 28 } };
+        await act(async () => { menu.props.onSelect('header.share', { anchor }); });
+        expect(selectedByHost).toEqual([{ actionId: 'header.share', anchor }]);
         expect(vi.mocked(router.push)).not.toHaveBeenCalled();
     });
 

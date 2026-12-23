@@ -18,7 +18,8 @@ export type {
     DeploymentTargetPreparationBaseV1, DeploymentTargetCreateInputV1, DeploymentTargetInspectInputV1,
     DeploymentTargetLinkRoleInputV1, DeploymentTargetLifecycleInputV1,
     DeploymentTargetDeployInputV1, DeploymentTargetUploadDeployInputV1,
-    DeploymentTargetObserveInputV1, DeploymentTargetCancelInputV1,
+    DeploymentTargetObserveInputV1, DeploymentTargetFindPreviewInputV1, DeploymentTargetFindPreviewMatchV1,
+    DeploymentTargetFindPreviewPullRequestRefV1, DeploymentTargetFindPreviewResultV1, DeploymentTargetCancelInputV1,
     DeploymentTargetPriorDeploymentRefV1, DeploymentTargetRollbackInputV1,
     DeploymentTargetPromoteInputV1, DeploymentTargetTeardownInputV1,
     DeploymentTargetRuntimeRoleV1, DeploymentTargetRoleInputV1,
@@ -28,7 +29,7 @@ export type {
     DeploymentTargetVariablesReadInputV1, DeploymentTargetVariablesReadResultV1,
 } from './deploymentTargets.js';
 export { DeploymentDomainTunnelOwnershipV1ProtocolSchema, DeploymentDomainTunnelDispositionV1ProtocolSchema,
-    DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema, DeploymentTargetDomainResultV1ProtocolSchema, DeploymentTargetRoleInputProtocolSchemasV1, DeploymentTargetLogsResultV1ProtocolSchema,
+    DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema, DeploymentTargetDomainResultV1ProtocolSchema, DeploymentTargetRoleInputProtocolSchemasV1, DeploymentTargetFindPreviewInputV1ProtocolSchema, DeploymentTargetFindPreviewResultV1ProtocolSchema, DeploymentTargetLogsResultV1ProtocolSchema,
     DeploymentTargetLinkProviderContentV1ProtocolSchema, DeploymentTargetDraftInspectResultV1ProtocolSchema,
     DeploymentTargetVariablesReadResultV1ProtocolSchema, DeploymentTargetVariablesSyncResultV1ProtocolSchema,
     DeploymentTargetRoleResultV1ProtocolSchema, DeploymentTargetPreparationBaseV1ProtocolSchema,
@@ -49,6 +50,8 @@ export type { HealthCheckSetupPreviewInputV1, HealthCheckSetupPreviewResultV1 } 
 export { HealthCheckSetupPreviewInputV1ProtocolSchema, HealthCheckSetupPreviewResultV1ProtocolSchema } from './healthCheckKinds.js';
 export { createHealthCheckSourceInstanceIdV1, HEALTH_CHECK_KINDS_V1, readHealthCheckTransitionV1, HealthCheckSubjectV1ProtocolSchema, HealthCheckResultV1ProtocolSchema, HealthCheckSourceConfigV1ProtocolSchema, HealthCheckTransitionV1ProtocolSchema, SavedHealthCheckSelectorV1ProtocolSchema } from './healthCheckKinds.js';
 export { HealthCheckTcpConfigV1ProtocolSchema, HealthCheckDnsConfigV1ProtocolSchema, HealthCheckHeartbeatConfigV1ProtocolSchema } from './healthCheckKinds.js';
+export { ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1, EnvironmentSavedHealthReadActionMetadataV1, EnvironmentHealthSampleV1ProtocolSchema,
+    EnvironmentSavedHealthReadInputV1ProtocolSchema } from './healthCheckKinds.js';
 export { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1, HealthCheckSetupInputV1ProtocolSchema, HealthCheckSetupDraftV1ProtocolSchema,
     HealthCheckHttpConfigV1ProtocolSchema, isHealthCheckLoopbackRefusedV1 } from './healthCheckKinds.js';
 export type { HealthCheckSetupInputV1, HealthCheckSetupDraftV1 } from './healthCheckKinds.js';
@@ -253,6 +256,7 @@ export type { PluginPath } from './services/io.js';
 export type { PluginReference } from './identity.js';
 export type { DecideCanvasEditProposalService } from './services/index.js';
 export type { GrowthPlacementService } from './services/index.js';
+export type { HomeMediaService } from './services/index.js';
 export type { ReportAutomationReplyDeliveredService } from './services/index.js';
 export type { PluginRemediationData } from './availability.js';
 export type { PluginServiceId } from './services/index.js';
@@ -305,3 +309,5 @@ export { DeploymentDomainDnsRecordInputV1ProtocolSchema, DeploymentDomainDnsReco
     type DeploymentDomainDnsRecordInputV1, type DeploymentDomainDnsRecordResultV1 } from './deploymentTargets.js';
 
 export { readCanonicalPaddedBase64DecodedLength } from './identity.js';
+
+export { DeploymentDatabaseEndpointV1Schema } from './deploymentTargets.js';

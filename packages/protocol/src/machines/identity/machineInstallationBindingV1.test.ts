@@ -11,13 +11,49 @@ import {
     computeMachineInstallationPairingAccountDigestV1,
     createMachineInstallationBindingSigningInputV1,
     readVerifiedMachineInstallationPairingCandidateV1,
+    sealMachineInstallationKeySelfBindingV1,
     signMachineInstallationBindingV1,
     tagMachineInstallationPairingCandidateV1,
     verifyMachineInstallationBindingV1,
+    verifyMachineInstallationKeySelfBindingV1,
     type MachineInstallationBindingPayloadV1,
 } from './machineInstallationBindingV1.js';
 
 const fixedRandom = (length: number) => new Uint8Array(length).fill(7);
+
+describe('own Machine installation self-binding', () => {
+    const target = {
+        homeId: 'srv_bindingFixture',
+        accountId: 'account-fixture',
+        machineId: 'machine-fixture',
+        installationId: 'installation-3',
+        installationPublicKey: deriveEd25519KeyPair(new Uint8Array(32).fill(3)).publicKey,
+    };
+    const contentRoot = new Uint8Array(32).fill(1);
+
+    it('opens the retained Ed25519 binding for its original scope', async () => {
+        // Serialized by the Ed25519-only writer from ba3c79b2c88 using this target and fixedRandom.
+        const binding = 'AQcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHB2f6Gg+CXMOzyEPI45X/4qMONNipAxWhOXW9j7LHh3N1ANTTFDdjHIPoF9F8ykWyAA==';
+        expect(verifyMachineInstallationKeySelfBindingV1({ binding, expected: target, contentRoot })).toBe(true);
+
+        const { publicKey: installationXWingPublicKey } = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
+        const currentTarget = { ...target, installationXWingPublicKey };
+        expect(verifyMachineInstallationKeySelfBindingV1({ binding, expected: currentTarget, contentRoot })).toBe(false);
+    });
+
+    it('opens a current binding only for its published recipient', async () => {
+        const { publicKey: installationXWingPublicKey } = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
+        const currentTarget = { ...target, installationXWingPublicKey };
+        const binding = sealMachineInstallationKeySelfBindingV1({ target: currentTarget, contentRoot, randomBytes: fixedRandom });
+        expect(verifyMachineInstallationKeySelfBindingV1({ binding, expected: currentTarget, contentRoot })).toBe(true);
+        expect(verifyMachineInstallationKeySelfBindingV1({ binding, expected: target, contentRoot,
+            publishedInstallationXWingPublicKey: installationXWingPublicKey })).toBe(true);
+
+        const { publicKey: otherRecipient } = await createXWingDraft11Recipient(new Uint8Array(32).fill(9));
+        const otherTarget = { ...currentTarget, installationXWingPublicKey: otherRecipient };
+        expect(verifyMachineInstallationKeySelfBindingV1({ binding, expected: otherTarget, contentRoot })).toBe(false);
+    });
+});
 
 async function installation(seedByte: number) {
     const { publicKey: xwing } = await createXWingDraft11Recipient(new Uint8Array(32).fill(seedByte + 1));

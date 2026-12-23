@@ -183,7 +183,7 @@ describe("automationRunRetentionRule", () => {
         });
         const finishedAt = new Date("2026-07-01T00:00:00.000Z");
         const run = await db.automationRun.create({ data: {
-            accountId: owner.id, state: "failed", originKind: "direct", causeKind: null,
+            accountId: owner.id, linkedAccountId: owner.id, state: "failed", originKind: "direct", causeKind: null,
             workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: "{}",
             scheduledAt: finishedAt, dueAt: finishedAt, finishedAt,
         } });
@@ -221,7 +221,7 @@ describe("automationRunRetentionRule", () => {
         });
         const finishedAt = new Date("2026-07-01T00:00:00.000Z");
         const run = await db.automationRun.create({ data: {
-            accountId: owner.id, state: "failed", originKind: "direct", causeKind: null,
+            accountId: owner.id, linkedAccountId: owner.id, state: "failed", originKind: "direct", causeKind: null,
             workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: "{}",
             scheduledAt: finishedAt, dueAt: finishedAt, finishedAt,
         } });
@@ -263,7 +263,7 @@ describe("automationRunRetentionRule", () => {
         } });
         const finishedAt = new Date("2026-07-01T00:00:00.000Z");
         const run = await db.automationRun.create({ data: {
-            accountId: owner.id, automationId: automation.id, state: "failed", causeKind: "manual",
+            accountId: owner.id, linkedAccountId: owner.id, automationId: automation.id, state: "failed", causeKind: "manual",
             causeOccurredAt: finishedAt, workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: "{}",
             scheduledAt: finishedAt, dueAt: finishedAt, finishedAt,
         } });
@@ -388,7 +388,7 @@ describe("automationRunRetentionRule", () => {
                 ? { executionInputEnvelope: RETENTION_FROZEN_EXECUTION_INPUT }
                 : {}),
             automationId: "automation-event-retention",
-            accountId: account.id,
+            accountId: account.id, linkedAccountId: account.id,
             triggerId: "trigger-event-retention",
             causeKind: "trigger" as const,
             causeTriggerKind: "pluginEvent" as const,
@@ -416,7 +416,7 @@ describe("automationRunRetentionRule", () => {
             return {
                 ...fixture,
                 automationId: "automation-conversation-retention",
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 triggerId: null,
                 causeKind: "conversation" as const,
                 causeOccurredAt: finishedAt,
@@ -610,7 +610,7 @@ describe("automationRunRetentionRule", () => {
                 {
                     id: "run-account-default-aged",
                     automationId: "automation-account-default-retention",
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     state: "failed",
                     causeKind: "manual",
                     causeOccurredAt: new Date("2026-07-01T00:00:00.000Z"),
@@ -621,7 +621,7 @@ describe("automationRunRetentionRule", () => {
                 {
                     id: "run-account-default-recent",
                     automationId: "automation-account-default-retention",
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     state: "failed",
                     causeKind: "manual",
                     causeOccurredAt: recentFinishedAt,
@@ -636,7 +636,7 @@ describe("automationRunRetentionRule", () => {
                 {
                     id: "run-account-keep-forever-aged",
                     automationId: "automation-account-keep-forever",
-                    accountId: keepForeverAccount.id,
+                    accountId: keepForeverAccount.id, linkedAccountId: keepForeverAccount.id,
                     state: "failed",
                     causeKind: "manual",
                     causeOccurredAt: new Date("2026-07-01T00:00:00.000Z"),
@@ -728,7 +728,7 @@ describe("automationRunRetentionRule", () => {
                 {
                     id: "run-global-maximum-default",
                     automationId: "automation-global-maximum-default",
-                    accountId: defaultAccount.id,
+                    accountId: defaultAccount.id, linkedAccountId: defaultAccount.id,
                     state: "failed",
                     causeKind: "manual",
                     causeOccurredAt: tenDaysAgo,
@@ -739,7 +739,7 @@ describe("automationRunRetentionRule", () => {
                 {
                     id: "run-global-maximum-keep-forever-aged",
                     automationId: "automation-global-maximum-keep-forever",
-                    accountId: keepForeverAccount.id,
+                    accountId: keepForeverAccount.id, linkedAccountId: keepForeverAccount.id,
                     state: "failed",
                     causeKind: "manual",
                     causeOccurredAt: tenDaysAgo,
@@ -750,7 +750,7 @@ describe("automationRunRetentionRule", () => {
                 {
                     id: "run-global-maximum-keep-forever-recent",
                     automationId: "automation-global-maximum-keep-forever",
-                    accountId: keepForeverAccount.id,
+                    accountId: keepForeverAccount.id, linkedAccountId: keepForeverAccount.id,
                     state: "failed",
                     causeKind: "manual",
                     causeOccurredAt: fiveDaysAgo,
@@ -854,7 +854,7 @@ describe("automationRunRetentionRule", () => {
                 {
                     id: "run-retention-compaction-event",
                     automationId: "automation-retention-compaction-event",
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     state: "failed",
                     triggerId: "trigger-retention-content-event",
                     causeKind: "trigger",
@@ -878,7 +878,7 @@ describe("automationRunRetentionRule", () => {
                 {
                     id: "run-retention-compaction-conversation",
                     automationId: "automation-retention-compaction-conversation",
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     state: "succeeded",
                     causeKind: "conversation",
                     causeOccurredAt: finishedAt,
@@ -905,7 +905,7 @@ describe("automationRunRetentionRule", () => {
                 {
                     id: "run-retention-compaction-active",
                     automationId: "automation-retention-compaction-event",
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     state: "running",
                     triggerId: "trigger-retention-content-event",
                     causeKind: "trigger",
@@ -1050,7 +1050,7 @@ describe("automationRunRetentionRule", () => {
                 {
                     id: "run-manual-clear-terminal",
                     automationId: "automation-manual-clear-target",
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     state: "failed",
                     causeKind: "manual",
                     causeOccurredAt: at,
@@ -1061,7 +1061,7 @@ describe("automationRunRetentionRule", () => {
                 {
                     id: "run-manual-clear-queued",
                     automationId: "automation-manual-clear-target",
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     state: "queued",
                     causeKind: "manual",
                     causeOccurredAt: at,
@@ -1072,7 +1072,7 @@ describe("automationRunRetentionRule", () => {
                 {
                     id: "run-manual-clear-claimed",
                     automationId: "automation-manual-clear-target",
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     state: "claimed",
                     causeKind: "manual",
                     causeOccurredAt: at,
@@ -1083,7 +1083,7 @@ describe("automationRunRetentionRule", () => {
                 {
                     id: "run-manual-clear-running",
                     automationId: "automation-manual-clear-target",
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     state: "running",
                     causeKind: "manual",
                     causeOccurredAt: at,
@@ -1094,7 +1094,7 @@ describe("automationRunRetentionRule", () => {
                 {
                     id: "run-manual-clear-other",
                     automationId: "automation-manual-clear-other",
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     state: "failed",
                     causeKind: "manual",
                     causeOccurredAt: at,
@@ -1159,7 +1159,7 @@ describe("automationRunRetentionRule", () => {
             data: ["run-clear-released-event-first", "run-clear-released-event-final"].map((id) => ({
                 id,
                 automationId: "automation-clear-released-event-trigger",
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 state: "failed" as const,
                 triggerId: "trigger-clear-released-event",
                 causeKind: "trigger" as const,
@@ -1238,7 +1238,7 @@ describe("automationRunRetentionRule", () => {
             data: {
                 id: "run-retention-released-event-final",
                 automationId: "automation-retention-released-event-trigger",
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 state: "failed",
                 triggerId: "trigger-retention-released-event",
                 causeKind: "trigger",
@@ -1336,7 +1336,7 @@ describe("automationRunRetentionRule", () => {
                 {
                     id: "run-finalize-expired",
                     automationId: "automation-deleted-without-run",
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     state: "cancelled",
                     causeKind: "conversation",
                     triggerEvidenceEnvelope: JSON.stringify({ t: "plain", v: {} }),
@@ -1351,7 +1351,7 @@ describe("automationRunRetentionRule", () => {
                 {
                     id: "run-finalize-retained",
                     automationId: "automation-deleted-with-run",
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     state: "running",
                     causeKind: "conversation",
                     triggerEvidenceEnvelope: JSON.stringify({ t: "plain", v: {} }),

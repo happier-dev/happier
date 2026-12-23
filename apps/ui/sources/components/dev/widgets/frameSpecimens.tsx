@@ -13,6 +13,9 @@ import { projectSessionAgentPlan } from '@/components/sessions/companion/plan/se
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { WidgetFrame, type WidgetFrameStyle } from '@/components/widgets/frame/WidgetFrame';
+import { WidgetFrameHeaderAction } from '@/components/widgets/frame/widgetFrameHeaderBinding';
+import { SelectionListFilterChip } from '@/components/ui/selectionList';
+import { Icon } from '@/components/ui/icons/Icon';
 import { projectSessionBoard, type SessionBoardItemProjection } from '@/sync/domains/session/board';
 
 import type { WidgetSpecimenFrames } from './widgetSpecimenTypes';
@@ -187,6 +190,35 @@ function StatesBoard(props: Readonly<{ phone: boolean }>) {
     );
 }
 
+/** WM: a plugin widget's Machine chip in its header; the title keeps its line whatever the names' lengths. */
+const MACHINE_CHIP_CARDS = [
+    { id: 'short', title: 'Design panel', source: 'Design', machine: 'NLDW3-5-36-33' },
+    { id: 'long-title', title: 'Requests, errors and slowest routes this week', source: 'Telemetry', machine: 'NLDW3-5-36-33' },
+    { id: 'long-machine', title: 'Analytics view', source: 'Analytics', machine: 'Studio Mac for Product Analytics' },
+    { id: 'short-machine', title: 'My tasks', source: 'PRs & Issues', machine: 'devbox' },
+    { id: 'german', title: 'Externe Unterhaltungen', source: 'Kanäle', machine: 'Rechner im Büro' },
+] as const;
+
+function MachineChipBoard(props: Readonly<{ phone: boolean }>) {
+    return (
+        <View style={props.phone ? stylesheet.phonePane : stylesheet.states}>
+            {MACHINE_CHIP_CARDS.map(card => (
+                <View key={card.id} style={props.phone ? null : stylesheet.stateCell}>
+                    <WidgetFrame testID={`specimen-machine-${card.id}`} frameStyle="card" placement="board" narrow mark="puzzle-piece"
+                        title={card.title} source={card.source} menu={<Icon name="dots-three" size={20} />}
+                        body={{ kind: 'content', children: <>
+                            <WidgetFrameHeaderAction>{() => <SelectionListFilterChip filter={{
+                                id: 'run-on', label: 'Run on', valueLabel: card.machine, testID: `specimen-machine-${card.id}-chip`,
+                                options: [{ id: 'machine', label: card.machine }], onChange: NOOP,
+                            }} />}</WidgetFrameHeaderAction>
+                            <Text style={stylesheet.caption}>{card.source}</Text>
+                        </> }} />
+                </View>
+            ))}
+        </View>
+    );
+}
+
 /** WA: the arrival ring is one-shot, so the specimen can replay the arrival (a fresh mount). */
 function ArrivalSpecimen(props: Readonly<{ phone: boolean }>) {
     const [mount, setMount] = React.useState(0);
@@ -264,6 +296,7 @@ export const FRAME_SPECIMEN_FRAMES: WidgetSpecimenFrames = {
     ),
     WA: ({ phone }) => <ArrivalSpecimen phone={phone} />,
     WS: ({ phone }) => <StatesBoard phone={phone} />,
+    WM: ({ phone }) => <MachineChipBoard phone={phone} />,
     // Settings → Appearance → Widgets: the real section (reads and writes this device's settings).
     WKs: ({ phone }) => (
         <View style={phone ? stylesheet.phonePane : stylesheet.settingsPane}>

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
+import type { Tool } from "@modelcontextprotocol/client";
 import { estimateTokensV1 } from '@happier-dev/protocol/capabilities/estimateTokensV1';
 import { codeModeStdioServer, openCodeModeMcpFixture } from './codeModeMcp.testkit';
 import { connectSessionMcpClient } from './sessionMcpLocalClient';

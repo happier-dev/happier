@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { act, useState, type ReactNode } from 'react';
+import { act, useMemo, useState, type ReactNode } from 'react';
 import { Text } from 'react-native';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -17,6 +17,7 @@ import { SOCIAL_ACTIONS, socialActionId } from '../actionIds.js';
 import * as social from '../manifest.js';
 import { scheduledPosts } from '../postRecords.js';
 import { activateAccount as activateSeoAccount } from '../../../seo/src/accountRuntime.js';
+import { activate as activateBing, bingAccount } from '../../../seo/src/bing.js';
 import { keywordLists } from '../../../seo/src/keywords.js';
 import * as seo from '../../../seo/src/manifest.js';
 import { SEO_ACTION_IDS } from '../../../seo/src/seoActionIds.js';
@@ -143,6 +144,7 @@ async function mountNative(
   handlers: PluginUiTestkitHostHandlers,
   launchInput?: JsonValue,
   adapterOptions?: Parameters<typeof createPluginUiRnwSemanticSurfaceAdapter>[0],
+  surfaceContext = createSurfaceContextFixture({ locale: 'en-US', platform: 'web' }),
 ) {
   let fixture!: PluginUiTestkit;
   await act(async () => {
@@ -151,7 +153,7 @@ async function mountNative(
       authorPlugin: { id: 'happier.social', version: '0.0.0' },
       surface: context => surface({ ...context, activity: { active: true } }),
       ...(launchInput === undefined ? {} : { launchInput }),
-      surfaceContext: createSurfaceContextFixture({ locale: 'en-US', platform: 'web' }),
+      surfaceContext,
       adapter: createPluginUiRnwSemanticSurfaceAdapter(adapterOptions),
       handlers,
     });
@@ -207,18 +209,110 @@ describe('Social native surfaces', () => {
     expect([accounts.mock.calls.length, profiles.mock.calls.length, history.mock.calls.length]).toEqual([1, 1, 1]);
   });
 
+  it('starts retained Settings reads and its scheduled summary only on presentation', async () => {
+    const { default: surface } = await import('./SocialSettingsSurface.js');
+    const accounts = vi.fn(() => nativeAccounts);
+    const attention = vi.fn(() => ({ needYou: 2 }));
+    let setPresented: ((active: boolean) => void) | undefined;
+    const retained = defineUiSurface(context => {
+      const [active, setActive] = useState(false);
+      setPresented = setActive;
+      return surface({ ...context, activity: { active } });
+    });
+    await mountNative(retained, {
+      executeAction: ({ action }) => {
+        if (action === 'connectedServices.accounts.list') return accounts();
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) return attention();
+        return null;
+      },
+    });
+    expect(accounts).not.toHaveBeenCalled();
+    expect(attention).not.toHaveBeenCalled();
+    await act(async () => { setPresented?.(true); });
+    await vi.waitFor(() => {
+      expect(accounts).toHaveBeenCalled();
+      expect(attention).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('retires the detail watch while retained Posts are hidden and reopens it when presented', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const observe = vi.fn<(signal: AbortSignal | undefined) => void>();
+    const dispose = vi.fn();
+    let setPresented: ((active: boolean) => void) | undefined;
+    const retained = defineUiSurface(context => {
+      const [active, setActive] = useState(true);
+      setPresented = setActive;
+      const hostApi = useMemo<PluginUiHostApi>(() => ({
+        ...context.hostApi,
+        watchCurrentUiAction: async (_listener, options) => {
+          observe(options?.signal);
+          return { dispose };
+        },
+      }), [context.hostApi]);
+      return surface({ ...context, activity: { active }, hostApi });
+    });
+    const page = await mountNative(retained, {
+      executeAction: ({ action }) => {
+        if (action === 'connectedServices.accounts.list') return nativeAccounts;
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) {
+          return { items: [{ id: 'draft', account: nativeAccount, revision: 1, scheduledAt: NOW,
+            parts: [{ text: 'Retained draft to edit' }], automation: { enabled: true }, outcome: null }], nextCursor: null };
+        }
+        return null;
+      },
+    });
+    const row = (await page.getAllByRole('button')).find(({ name }) => name?.includes('Retained draft to edit'));
+    if (!row) throw new Error('Scheduled draft is missing');
+    await page.press(row);
+    expect(observe).toHaveBeenCalledTimes(1);
+    const signal = observe.mock.calls[0]?.[0];
+    await act(async () => { setPresented?.(false); });
+    expect(signal?.aborted).toBe(true);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(observe).toHaveBeenCalledTimes(1);
+    await act(async () => { setPresented?.(true); });
+    expect(observe).toHaveBeenCalledTimes(2);
+    expect(observe.mock.calls[1]?.[0]).not.toBe(signal);
+  });
+
   it('lets a new Account open connection settings when post history is unavailable', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const opened: unknown[] = [];
     const page = await mountNative(surface, {
       executeAction: ({ action }) => {
         if (action === 'connectedServices.accounts.list') return { accounts: [] };
-        throw new PluginError({ code: 'machine_unavailable' });
+        throw new PluginError({ code: 'unavailable', diagnostics: [{ code: 'plugin_surface_contributed_action_unavailable:interaction_disabled', severity: 'warning' }] });
       },
       openSurface: request => { opened.push(request); },
     });
     await page.press(await page.getByRole('button', { name: 'Open Settings → Social' }));
     expect(opened).toHaveLength(1);
+  });
+
+  it('presents Add Machine, not a history failure, on an Account without a Machine', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const message = 'Add or connect a machine to use this here.';
+    const remediation = { kind: 'openSettings', path: '/settings/machines/add' } as const;
+    const presentActionFailure = vi.fn(() => ({ reason: message, nextStep: null, technicalDetails: [] }));
+    const history = vi.fn();
+    // As the host refuses a Machine-placed read when the Account has no Machine (pluginSurfaceActionAcquisition.ts).
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        if (action === 'connectedServices.accounts.list') return { accounts: [] };
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) history();
+        throw new PluginError({ code: 'unavailable', message, remediation, retryable: false,
+          diagnostics: [{ code: 'plugin_surface_action_projection_unavailable', severity: 'error' }] });
+      },
+      presentActionFailure,
+    });
+    await page.getByRole('button', { name: 'Open Settings → Social' });
+    await vi.waitFor(() => expect(history).toHaveBeenCalled());
+    await vi.waitFor(() => expect(document.body.textContent).toContain(message));
+    expect(document.body.textContent).not.toContain('Social posts could not be loaded');
+    expect(presentActionFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ failure: expect.objectContaining({ errorCode: 'unavailable', message, remediation }) }),
+    );
   });
 
   it('reads Social history once while the qualified account profile is still pending', async () => {
@@ -244,24 +338,35 @@ describe('Social native surfaces', () => {
     }
   });
 
-  it('retries the failed Social read without restarting the successful one', async () => {
+  it('shows the retained Posts row while connected inventory is pending and retries only failed inventory', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
+    const saved = { id: 'retained-inventory-failure', account: nativeAccount, scheduledAt: NOW,
+      parts: [{ text: 'Retained release after inventory failure' }], automation: null,
+      outcome: { status: 'failed', code: 'rate_limited' } };
+    const inventory = Promise.withResolvers<typeof nativeAccounts>();
     let accountReads = 0;
     let historyReads = 0;
     const page = await mountNative(surface, {
       executeAction: ({ action }) => {
         if (action === 'action.spec.get') throw new Error('unknown_action');
         if (action === 'connectedServices.accounts.list') {
-          if (++accountReads === 1) throw new Error('Account read failed');
+          if (++accountReads === 1) return inventory.promise;
           return nativeAccounts;
         }
-        if (typeof action !== 'string' && action.localId === 'account-info/list') return null;
-        historyReads++;
-        return { items: [], nextCursor: null };
+        if (typeof action === 'object' && action.localId === 'account-info/list') return null;
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) {
+          historyReads++;
+          return { items: [saved], nextCursor: null };
+        }
+        throw new Error('Unexpected Social Posts Action');
       },
     });
+    expect(await page.queryByText('Retained release after inventory failure')).toBeDefined();
+    expect(await page.queryByRole('button', { name: 'Retry' })).toBeUndefined();
+    await act(async () => { inventory.reject(new Error('Account read failed')); });
     await act(async () => { await page.press(await page.getByRole('button', { name: 'Retry' })); });
     expect(await page.queryByRole('button', { name: 'Retry' })).toBeUndefined();
+    expect(await page.queryByText('Retained release after inventory failure')).toBeDefined();
     expect(accountReads).toBe(2);
     expect(historyReads).toBe(1);
   });
@@ -487,13 +592,47 @@ describe('Social native surfaces', () => {
     expect(reads.slice().sort()).toEqual(['accounts', 'accounts', 'history']);
   });
 
-  it('scrolls as one page in its column, its read notice under the header and no empty Accounts box', async () => {
+  it('shows a new Account with no Machine its networks and no failed-read notice', async () => {
     const { default: surface } = await import('./SocialSettingsSurface.js');
+    const reads: string[] = [];
+    await mountNative(surface, {
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        reads.push(id);
+        if (id === 'connectedServices.accounts.list') return { accounts: [] };
+        throw new PluginError({ code: 'unavailable', diagnostics: [{ code: 'plugin_surface_contributed_action_unavailable:interaction_disabled', severity: 'warning' }] });
+      },
+    });
+    expect(byTestId('social.settings.network.x')?.textContent).toContain('Not connected');
+    expect(document.body.textContent).not.toContain('Some Social details could not be loaded');
+    expect(reads).toContain(SOCIAL_ACTIONS.scheduledList);
+  });
+
+  it('presents the mounted scheduled Action refusal and its Add Machine remediation in Settings', async () => {
+    const { default: surface } = await import('./SocialSettingsSurface.js');
+    const message = 'Add a machine to run this action';
+    const remediation = { kind: 'openSettings', path: '/settings/machines/add' } as const;
+    const presentActionFailure = vi.fn(() => ({ reason: message, nextStep: null, technicalDetails: [] }));
     await mountNative(surface, {
       executeAction: ({ action }) => {
         if (action === 'connectedServices.accounts.list') return { accounts: [] };
-        throw new PluginError({ code: 'machine_unavailable' });
+        if (typeof action !== 'string' && action.localId === SOCIAL_ACTIONS.providersList) return { providers: [] };
+        throw new PluginError({ code: 'unavailable', message, remediation,
+          diagnostics: [{ code: 'plugin_surface_action_projection_unavailable', severity: 'error' }] });
       },
+      presentActionFailure,
+    });
+    expect(document.body.textContent).toContain(message);
+    expect(document.body.textContent).not.toContain('Some Social details could not be loaded');
+    expect(presentActionFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ failure: expect.objectContaining({ errorCode: 'unavailable', message, remediation }) }),
+    );
+  });
+
+  it('scrolls as one page in its column, its read notice under the header and no empty Accounts box', async () => {
+    const { default: surface } = await import('./SocialSettingsSurface.js');
+    await mountNative(surface, {
+      executeAction: () => { throw new PluginError({ code: 'machine_unavailable' }); },
     });
     const text = document.body.textContent ?? '';
     expect(text.indexOf('Some Social details could not be loaded')).toBeGreaterThan(text.indexOf('Connected accounts and approval preferences'));
@@ -506,6 +645,95 @@ describe('Social native surfaces', () => {
       .some(node => Number.parseFloat(getComputedStyle(node).borderTopWidth) > 0);
     expect(bordered('social.settings.posts')).toBe(true);
     expect(bordered('social.settings.accounts')).toBe(false);
+  });
+
+  it('keeps scheduled attention visible after the last Social account disconnects', async () => {
+    const { default: surface } = await import('./SocialSettingsSurface.js');
+    await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return { accounts: [] };
+        if (id === SOCIAL_ACTIONS.providersList) return { providers: [] };
+        if (id === SOCIAL_ACTIONS.scheduledList) {
+          expect(input).toEqual({ summary: true });
+          return { needYou: 1 };
+        }
+        throw new Error('Unexpected Social Settings Action');
+      },
+    });
+    expect(document.body.textContent).toContain('1 need you');
+  });
+
+  it('shows the retained Settings attention while connected inventory is pending and retries only failed inventory', async () => {
+    const { default: surface } = await import('./SocialSettingsSurface.js');
+    const inventory = Promise.withResolvers<typeof nativeAccounts>();
+    let accountReads = 0;
+    let summaryReads = 0;
+    let catalogReads = 0;
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') {
+          if (++accountReads === 1) return inventory.promise;
+          return nativeAccounts;
+        }
+        if (id === SOCIAL_ACTIONS.providersList) {
+          catalogReads++;
+          return { providers: [] };
+        }
+        if (id === SOCIAL_ACTIONS.scheduledList) {
+          expect(input).toEqual({ summary: true });
+          summaryReads++;
+          return { needYou: 1 };
+        }
+        throw new Error('Unexpected Social Settings Action');
+      },
+    });
+    expect(document.body.textContent).toContain('1 need you');
+    expect(await page.queryByRole('button', { name: 'Retry' })).toBeUndefined();
+    await act(async () => { inventory.reject(new Error('Account read failed')); });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Retry' })); });
+    expect(await page.queryByRole('button', { name: 'Retry' })).toBeUndefined();
+    expect(document.body.textContent).toContain('1 need you');
+    expect(accountReads).toBe(2);
+    expect(summaryReads).toBe(1);
+    expect(catalogReads).toBe(1);
+  });
+
+  it('reopens retained Social posts after the last Social account disconnects', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const saved = { id: 'retained', account: nativeAccount, scheduledAt: NOW,
+      parts: [{ text: 'Retained release after disconnect' }], automation: null,
+      outcome: { status: 'failed', code: 'rate_limited' } };
+    const connects: unknown[] = [];
+    const page = await mountNative(surface, {
+      openConnectedAccounts: ({ request }) => { connects.push(request); },
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return { accounts: [] };
+        if (id === SOCIAL_ACTIONS.scheduledList) return { items: [saved], nextCursor: null };
+        if (id === 'action.spec.get') throw new Error('unknown_action');
+        throw new Error('Unexpected Social Posts Action');
+      },
+    });
+    await page.press(await buttonNamed(page, 'Retained release after disconnect'));
+    await page.press(await page.getByRole('button', { name: 'Post now' }));
+    expect(connects).toEqual([nativeAccount]);
+    expect(document.body.textContent).not.toContain('Social posts could not be loaded');
+  });
+
+  it('reports scheduled history read failures after the last Social account disconnects', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        if (action === 'connectedServices.accounts.list') return { accounts: [] };
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) {
+          throw new PluginError({ code: 'plugin_action_storage_read_failed' });
+        }
+        throw new Error('Unexpected Social Posts Action');
+      },
+    });
+    expect(await page.getByText('Social posts could not be loaded')).toBeDefined();
   });
 
   it('opens the registered Posts page from Settings and reads the attention count', async () => {
@@ -577,6 +805,124 @@ describe('Social native surfaces', () => {
     expect(calls.slice(-2)).toEqual([['scheduled-cancel', { scheduledPostId: upcoming.id }], ['scheduled-list', {}]]);
     await page.press(await page.getByRole('tab', { name: 'Published' }));
     expect(document.body.textContent).toContain('Missed release');
+  });
+
+  it('presents the typed Send reply refusal and keeps the Published reply draft editable', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const networkPost = { id: 'release-note', url: 'https://x.com/alice/status/release-note' };
+    const parentComment = { id: 'launch-comment', author: 'Morgan', text: 'Looking forward to this' };
+    const row = { id: 'published-release', account: nativeAccount, scheduledAt: NOW,
+      parts: [{ text: 'Published release' }], automation: null, outcome: { status: 'published', posts: [networkPost] } };
+    const message = 'Reply action refused';
+    const reason = 'Reconnect this account before replying';
+    const presentActionFailure = vi.fn(() => ({ reason, nextStep: null, technicalDetails: [] }));
+    const send = vi.fn((_input: JsonValue | undefined) => {
+      throw new PluginError({ code: 'denied', message });
+    });
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === SOCIAL_ACTIONS.scheduledList) return { items: [row], nextCursor: null };
+        if (id === SOCIAL_ACTIONS.repliesList) return { items: [parentComment], nextCursor: null };
+        if (id === SOCIAL_ACTIONS.reply) return send(input);
+        return null;
+      },
+      presentActionFailure,
+    });
+
+    await page.press(await page.getByRole('tab', { name: 'Published' }));
+    await page.press(await buttonNamed(page, 'Published release'));
+    await page.press(await page.getByRole('button', { name: 'Reply' }));
+    await enterText('Your reply', 'Thanks for trying it');
+    await page.press(await page.getByRole('button', { name: 'Send reply' }));
+
+    expect(send).toHaveBeenCalledWith({ account: nativeAccount, postId: networkPost.id,
+      parentCommentId: parentComment.id, part: { text: 'Thanks for trying it' } });
+    const draft = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Your reply"]');
+    expect(draft()?.value).toBe('Thanks for trying it');
+    await enterText('Your reply', 'Thanks for trying the release');
+    expect(draft()?.value).toBe('Thanks for trying the release');
+    expect(document.body.textContent).toContain(parentComment.text);
+    await vi.waitFor(() => expect(document.body.textContent).toContain(reason));
+    expect(document.body.textContent).not.toContain(message);
+    expect(presentActionFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ failure: expect.objectContaining({ errorCode: 'denied', message }) }),
+    );
+  });
+
+  it('keeps the proposed slot editable and presents the typed Save refusal', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const original = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
+    const suggested = original + 86_400_000;
+    const row = { id: 'release-schedule', account: nativeAccount, scheduledAt: original,
+      parts: [{ text: 'Release schedule' }], automation: { automationId: 'schedule', enabled: true, missedSchedules: [] }, outcome: null };
+    const message = 'This update requires approval';
+    const reason = 'Confirm this change in Approvals';
+    const presentActionFailure = vi.fn(() => ({ reason, nextStep: null, technicalDetails: [] }));
+    const save = vi.fn((_input: JsonValue | undefined) => { throw new PluginError({ code: 'approval_required', message }); });
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === SOCIAL_ACTIONS.scheduledList) return { items: [row], nextCursor: null };
+        if (id === SOCIAL_ACTIONS.nextSlot) return { scheduledAt: suggested };
+        if (id === SOCIAL_ACTIONS.scheduledUpdate) return save(input);
+        return null;
+      },
+      presentActionFailure,
+    });
+    await page.press(await buttonNamed(page, 'Release schedule'));
+    await page.press(await page.getByRole('button', { name: 'Reschedule…' }));
+    await page.press(await page.getByRole('button', { name: 'Next available slot' }));
+    const dateField = () => document.querySelector<HTMLInputElement>('[data-testid="social.edit.scheduledAt-date-input"]');
+    const proposedDay = dateField()?.value;
+    expect(proposedDay).toBeTruthy();
+    expect(save).not.toHaveBeenCalled();
+    await page.press(await page.getByRole('button', { name: 'Save changes' }));
+    expect(save).toHaveBeenCalledWith({ account: nativeAccount, scheduledPostId: row.id, scheduledAt: suggested });
+    expect(dateField()?.value).toBe(proposedDay);
+    expect((await page.getByRole('button', { name: 'Save changes' })).state?.disabled).toBeFalsy();
+    await vi.waitFor(() => expect(document.body.textContent).toContain(reason));
+    expect(document.body.textContent).not.toContain(message);
+    expect(presentActionFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ failure: expect.objectContaining({ errorCode: 'approval_required', message }) }),
+    );
+  });
+
+  it('shows the typed host reason when cancellation is refused and retains the queued post', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const scheduledAt = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
+    const row = { id: 'release-cancellation', account: nativeAccount, scheduledAt,
+      parts: [{ text: 'Release cancellation' }], automation: { automationId: 'schedule', enabled: true, missedSchedules: [] }, outcome: null };
+    const message = 'Cancellation refused';
+    const reason = 'This schedule belongs to another member';
+    const refreshedText = 'Release cancellation still scheduled';
+    let responseRow = row;
+    const presentActionFailure = vi.fn(() => ({ reason, nextStep: null, technicalDetails: [] }));
+    const cancel = vi.fn((_input: JsonValue | undefined) => {
+      responseRow = { ...row, parts: [{ text: refreshedText }] };
+      throw new PluginError({ code: 'denied', message });
+    });
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === SOCIAL_ACTIONS.scheduledList) return { items: [responseRow], nextCursor: null };
+        if (id === SOCIAL_ACTIONS.scheduledCancel) return cancel(input);
+        return null;
+      },
+      presentActionFailure,
+    });
+    await page.press(await buttonNamed(page, 'Release cancellation'));
+    await page.press(await page.getByRole('button', { name: 'Cancel post' }));
+    expect(cancel).toHaveBeenCalledWith({ scheduledPostId: row.id });
+    await vi.waitFor(() => expect(document.body.textContent).toContain(reason));
+    expect(document.body.textContent).not.toContain(message);
+    await vi.waitFor(() => expect(byTestId(`social.post.detail.${row.id}`)?.textContent).toContain(refreshedText));
+    expect(presentActionFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ failure: expect.objectContaining({ errorCode: 'denied', message }) }),
+    );
   });
 
   it('sends the remaining parts of the selected thread and refreshes the original row', async () => {
@@ -788,7 +1134,7 @@ describe('Growth → Social → Posts', () => {
   });
 
   it('without a connected account leads to Settings → Social instead of an empty queue', async () => {
-    const { page, calls } = await postsPage({ accounts: [] });
+    const { page, calls } = await postsPage({ accounts: [], posts: [], published: [] });
     expect(document.body.textContent).toContain('Connect an account to post');
     expect(byTestId('social.queue')).toBeNull();
     await page.press(
@@ -1432,6 +1778,62 @@ describe('Growth → Social → New post', () => {
   const PNG = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82);
   const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
+  it('uses the registered Preview for each destination and carries the same approved keys after editing', async () => {
+    const site = { id: 'launch-site', displayName: 'Lumen', baseUrl: 'https://lumen.dev',
+      serverId: 'server-1', environmentId: 'marketing', conversionGoalEvent: 'signup' };
+    const sitesList = vi.fn(async () => ({ items: [site], nextCursor: null }));
+    const owner = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services: {
+      actions: { execute: async (action: string | { pluginId: string; localId: string }) => {
+        if (typeof action === 'object' && action.pluginId === 'happier.seo' && action.localId === 'sites/list') return sitesList();
+        throw new PluginError({ code: 'action_unavailable' });
+      } },
+    } as never });
+    mediaHosts.push(owner);
+    type Preview = { targets: { account: ReturnType<typeof accountFor>; publicToken: string; parts: { text: string }[] }[] };
+    const previews: Preview[] = [];
+    const approvalInputs: unknown[] = [];
+    const page = await liveComposer(['x', 'bluesky'], () => { throw new Error('Bypassed the approval boundary'); }, {}, {
+      'action.spec.get': () => ({}),
+      'sites/list': sitesList,
+      [SOCIAL_ACTIONS.preview]: async input => {
+        const result = await owner.invokeAction(SOCIAL_ACTIONS.preview, input as JsonValue, { surface: 'ui' });
+        previews.push(result as Preview);
+        return result;
+      },
+      [SOCIAL_ACTIONS.publish]: input => {
+        approvalInputs.push(input);
+        return { kind: 'approval_request_created', artifactId: 'review', actionId: 'happier.social/actions/post-publish' };
+      },
+    }, { overlays: true });
+    expect(sitesList).toHaveBeenCalledTimes(0);
+    await vi.waitFor(() => expect(byTestId('social.compose.trackLinks')).not.toBeNull());
+    await page.press(await page.findByRole('button', { name: 'Track links for a Site' }));
+    // The Site picker replaces the Track links button once the Sites read settles.
+    await vi.waitFor(() => expect(byTestId('social.compose.trackLinks')).toBeNull());
+    const siteChoice = await buttonNamed(page, 'Site');
+    expect(sitesList).toHaveBeenCalledOnce();
+    await page.press(siteChoice);
+    await page.press(await page.findByRole('menuitemradio', { name: 'Lumen' }));
+    await enterText('Post text', 'https://lumen.dev/launch?utm_campaign=launch#guide');
+    await page.press(await page.findByRole('button', { name: 'Preview tracked links' }));
+    const issued = previews[0]!.targets.map(target => target.publicToken);
+    expect(new Set(issued).size).toBe(2);
+    expect(issued.every(key => typeof key === 'string' && key.length > 0)).toBe(true);
+    expect(approvalInputs).toHaveLength(0);
+    await enterText('Post text', 'https://lumen.dev/updated?utm_campaign=launch#guide');
+    await page.press(await page.findByRole('button', { name: 'Preview tracked links' }));
+    expect(previews.map(preview => preview.targets.map(target => target.publicToken))).toEqual([issued, issued]);
+    const revised = previews[1]!;
+    for (const [index, target] of revised.targets.entries()) {
+      const link = new URL(target.parts[0]!.text);
+      expect([link.pathname, link.searchParams.get('utm_campaign'), link.searchParams.get('happier_post'), link.hash])
+        .toEqual(['/updated', 'launch', issued[index], '#guide']);
+    }
+    expect(approvalInputs).toHaveLength(0);
+    await page.press(await buttonNamed(page, 'Post to 2 accounts'));
+    expect(approvalInputs).toEqual([expect.objectContaining({ attributionSiteId: site.id, targets: revised.targets })]);
+  });
+
   it('reads a project file from the bound project through the real media/prepare and publishes its verified digest', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'social-attach-'));
     tempDirs.push(directory);
@@ -1747,7 +2149,14 @@ describe('Growth → Social → New post', () => {
     const requesterAccount = { accountId: 'publisher' };
     const inScope = createInMemoryAccountCollection({ definition: keywordLists, pluginId: seo.PLUGIN_MANIFEST.id }).collection;
     const foreign = createInMemoryAccountCollection({ definition: keywordLists, pluginId: seo.PLUGIN_MANIFEST.id }).collection;
-    const library = await createPluginTestkit({ manifest: seo.PLUGIN_MANIFEST, module: { ...seo.plugin, activateAccount: activateSeoAccount } });
+    const library = await createPluginTestkit({ manifest: seo.PLUGIN_MANIFEST, module: {
+      ...seo.plugin,
+      activateAccount(api, target) {
+        const bing = bingAccount.declaration.authentication.account;
+        if (target?.artifactId === bing.artifactId && target.exportName === bing.exportName) return activateBing(api);
+        return activateSeoAccount(api, target);
+      },
+    } });
     mediaHosts.push(library);
     const seoOptions = { surface: 'ui' as const, requesterAccount, services: {
       storage: { account: { collection: () => inScope } as PluginAccountStorageScope },
@@ -1832,6 +2241,126 @@ describe('Growth → Social → New post', () => {
     })).toBeDefined());
   });
 
+  it('keeps scheduled history linked to its own Automations across Machine and Cloud pages', async () => {
+    const project = { machineId: 'schedule-machine', directory: '/work/release' };
+    const unrelated = { automationId: 'unrelated-workflow', enabled: true, revision: 1,
+      project: { machineId: 'unrelated-machine', directory: '/work/unrelated' }, triggers: [] };
+    const automations = [unrelated];
+    const addTrigger = getActionSpec('workflow.trigger.add').id;
+    const listTriggers = getActionSpec('workflow.trigger.list').id;
+    const { collection } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
+    const query = vi.fn((request: Parameters<typeof collection.query>[0]) => collection.query({ ...request, limit: 1 }));
+    const cloud = new Map<string, { value: JsonValue; revision: number }>();
+    const execute = vi.fn(async (id: string, _input: unknown, options?: ActionExecutionOptions) => {
+      switch (id) {
+        case addTrigger: {
+          const set = { automationId: `scheduled-${automations.length}`, enabled: true, revision: 1, project, triggers: [] };
+          automations.push(set);
+          return { set };
+        }
+        case listTriggers: return { sets: automations };
+        case SOCIAL_SCHEDULED_POST_ACTION_V1.create:
+        case SOCIAL_SCHEDULED_POST_ACTION_V1.put: {
+          const value = scheduledPosts.schema.parse(options?.cloudSocialPost?.value);
+          const revision = (cloud.get(value.id)?.revision ?? 0) + 1;
+          cloud.set(value.id, { value, revision });
+          return { scheduledPostId: value.id, revision };
+        }
+        case SOCIAL_SCHEDULED_POST_ACTION_V1.list:
+          options?.cloudSocialPost?.openedPage?.({ rows: [...cloud.values()] });
+          return { count: cloud.size };
+        default: throw new PluginError({ code: 'action_unavailable' });
+      }
+    });
+    const actionHost = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services: {
+      storage: { account: { collection: () => ({ ...collection, query }) } },
+      actions: { execute },
+      connectedAccounts: {
+        async getBinding() { return { account: nativeAccount, service: nativeAccount.service, purpose: 'social' }; },
+        async materialize() { return { kind: 'environment', env: { HAPPIER_SOCIAL_GRANT: JSON.stringify({
+        token: 'test-token', scopes: [], identity: { id: 'alice', handle: 'alice', displayName: 'Alice', profileUrl: 'https://x.com/alice' },
+      }) } }; } },
+    } as never });
+    mediaHosts.push(actionHost);
+    const invokeOptions = { surface: 'ui' as const, requesterAccount: { accountId: 'requester' },
+      chosenMachine: { machineId: project.machineId, installationId: 'installation' } };
+    const schedule = (text: string, campaign: string, onCloud = false) => actionHost.invokeAction(SOCIAL_ACTIONS.schedule, {
+      account: nativeAccount, project, campaign, parts: [{ text }], scheduledAt: Date.now() + 86_400_000,
+      ...(onCloud ? { siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential: { resourceId: 'social-secret', revision: 1 } } : {}),
+    }, invokeOptions) as Promise<{ scheduledPostId: string; automationId: string }>;
+    const local = await schedule('Machine continuation copy', 'release');
+    const filtered = await schedule('Different campaign copy', 'other');
+    const hosted = await schedule('Cloud continuation copy', 'release', true);
+
+    execute.mockClear();
+    const first = await actionHost.invokeAction(SOCIAL_ACTIONS.scheduledList, { campaign: 'release' }, invokeOptions);
+    expect(first).toEqual({ items: [], nextCursor: '1' });
+    expect(execute).not.toHaveBeenCalled();
+
+    const socialReads: { input: JsonValue; result: unknown }[] = [];
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const page = await mountNative(surface, { executeAction: async ({ action, input }) => {
+      if (action === 'connectedServices.accounts.list') return nativeAccounts;
+      if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) {
+        const args = (input ?? {}) as JsonValue;
+        const result = await actionHost.invokeAction(SOCIAL_ACTIONS.scheduledList, args, invokeOptions);
+        socialReads.push({ input: args, result });
+        return result;
+      }
+      return null;
+    } });
+    for (const text of ['Different campaign copy', 'Machine continuation copy', 'Cloud continuation copy']) {
+      await vi.waitFor(async () => {
+        expect((await page.getAllByRole('button')).some(button => button.name?.includes(text))).toBe(true);
+      });
+    }
+
+    expect(socialReads).toEqual([
+      { input: {}, result: { items: [expect.objectContaining({ id: filtered.scheduledPostId,
+        automation: expect.objectContaining({ automationId: filtered.automationId }) })], nextCursor: '1' } },
+      { input: { cursor: '1' }, result: { items: [expect.objectContaining({ id: local.scheduledPostId,
+        automation: expect.objectContaining({ automationId: local.automationId }) })], nextCursor: 'cloud:' } },
+      { input: { cursor: 'cloud:' }, result: { items: [expect.objectContaining({ id: hosted.scheduledPostId,
+        automation: expect.objectContaining({ automationId: hosted.automationId }) })], nextCursor: null } },
+    ]);
+  });
+
+  it('reads and retries the Campaign Keyword Lists despite a discovery refusal', async () => {
+    const sent: unknown[] = [];
+    const readLists = vi.fn()
+      .mockRejectedValueOnce(new PluginError({ code: 'unavailable', retryable: true }))
+      .mockResolvedValue({ items: [{ id: 'release-list', name: 'Release notes' }, { id: 'copy-list', name: 'Canonical copy' }], nextCursor: null });
+    const page = await liveComposer(['x'], (_, input) => {
+      sent.push(input);
+      return { status: 'published' };
+    }, {}, {
+      'action.spec.get': () => { throw new PluginError({ code: 'unavailable' }); },
+      [SEO_ACTION_IDS.keywordsList]: readLists,
+    });
+
+    expect(readLists).not.toHaveBeenCalled();
+    await enterText('Campaign tag', 'lumen');
+    await page.press(await page.findByRole('button', { name: 'Retry loading Keyword Lists' }));
+    await page.press(await page.findByRole('checkbox', { name: 'Canonical copy' }));
+    expect(await page.queryByRole('checkbox', { name: 'Release notes' })).toBeDefined();
+    expect(byTestId('social.compose.keywordsMissing')).toBeNull();
+    await page.press(await buttonNamed(page, 'Post to 1 accounts'));
+    expect(sent).toEqual([expect.objectContaining({ campaign: 'lumen', keywordListIds: ['copy-list'] })]);
+  });
+
+  it('distinguishes disabled Campaign Keyword Lists from a failed read that can be retried', async () => {
+    const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
+      'action.spec.get': () => ({}),
+      [SEO_ACTION_IDS.keywordsList]: () => {
+        throw new PluginError({ code: 'denied', diagnostics: [{ code: 'plugin_action_disabled', severity: 'warning' }] });
+      },
+    });
+
+    await enterText('Campaign tag', 'lumen');
+    await vi.waitFor(() => expect(byTestId('social.compose.keywordsMissing')).not.toBeNull());
+    expect(await page.queryByRole('button', { name: 'Retry loading Keyword Lists' })).toBeUndefined();
+  });
+
   it('carries a known campaign tag with its Keyword Lists', async () => {
     await postsPage({ compose: true, plugins: ALL_PLUGINS });
     await enterText('Campaign tag', 'launch-1-43');
@@ -1889,7 +2418,8 @@ describe('Growth: Social live published posts', () => {
     outcome: { status: 'published', publishedAt: Date.now() - 5 * 60_000, posts: [{ id: 'tweet', url: 'https://x.com/alice/status/tweet' }] },
     automation: { automationId: 'a-1', enabled: false, missedSchedules: [], project: { machineId: 'machine-1', directory: '/work/lumen' } } };
 
-  async function livePublished(actions: Readonly<Record<string, (input: unknown) => unknown>>, analytics = false, launchInput?: JsonValue) {
+  async function livePublished(actions: Readonly<Record<string, (input: unknown) => unknown>>, analytics = false, launchInput?: JsonValue,
+    openSideChat?: PluginUiTestkitHostHandlers['openSideChat']) {
     const { default: surface } = await import('./SocialPostsSurface.js');
     return mountNative(surface, {
       executeAction: ({ action, input }) => {
@@ -1907,17 +2437,72 @@ describe('Growth: Social live published posts', () => {
         if (local === 'scheduled-list') return { items: [sent], nextCursor: null };
         return null;
       },
-    }, launchInput);
+      ...(openSideChat ? { openSideChat } : {}),
+    }, launchInput, undefined, createSurfaceContextFixture({
+      locale: 'en-US', platform: 'web', accountScope: { serverId: 'social-test-home', accountId: nativeAccount.accountId },
+    }));
   }
 
-  it('opens on the tab the Growth column names, already reading its replies', async () => {
+  it('opens on the tab the Growth column names, and reads replies from an older runtime', async () => {
     const page = await livePublished({ 'replies/inbox': () => ({
       items: [{ scheduledPostId: 'sent', account: nativeAccount, postId: 'tweet', postUrl: 'https://x.com/alice/status/tweet',
         status: 'available', replies: [{ id: 'c1', author: 'Morgan', text: 'Congrats on the launch' }], nextCursor: null }],
       nextCursor: null,
     }) }, false, { view: 'replies' });
     await page.getByRole('tab', { name: 'Replies', state: { selected: true } });
-    expect(byTestId('social.replies')?.textContent).toContain('Congrats on the launch');
+    await vi.waitFor(() => expect(byTestId('social.replies')?.textContent).toContain('Congrats on the launch'));
+  });
+
+  it('opens and reopens the first Replies page independently of older scheduled history', async () => {
+    const olderReceipt = { ...sent, id: 'outside-first-page', automationId: 'older-automation',
+      parts: [{ text: 'Root of the thread' }, { text: 'Context from the exact older post' }],
+      outcome: { ...sent.outcome, posts: [
+        { id: 'older-thread-root', url: 'https://x.com/alice/status/older-thread-root' },
+        { id: 'older-network-post', url: 'https://x.com/alice/status/older-network-post' },
+      ] } };
+    for (const deferOlderPage of [false, true]) {
+      const older = Promise.withResolvers<{ items: typeof sent[]; nextCursor: null }>();
+      if (!deferOlderPage) older.resolve({ items: [olderReceipt], nextCursor: null });
+      const inboxRead = vi.fn(() => ({
+        publications: [olderReceipt],
+        items: [{ scheduledPostId: olderReceipt.id, account: nativeAccount, postId: 'older-network-post',
+          postUrl: olderReceipt.outcome.posts[1]!.url, status: 'available',
+          replies: [{ id: 'c1', author: 'Morgan', text: 'First visible reply' }], nextCursor: null }],
+        nextCursor: null,
+      }));
+      const olderHistory = vi.fn(() => older.promise);
+      const readProject = vi.fn(() => ({ sets: [{
+        automationId: olderReceipt.automationId, project: { machineId: 'older-machine', directory: '/work/older' },
+      }] }));
+      const agent = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSideChat']>>();
+      try {
+        const page = await livePublished({
+          [SOCIAL_ACTIONS.scheduledList]: input => (input as { cursor?: string }).cursor
+            ? olderHistory()
+            : { items: [sent], nextCursor: 'older-history' },
+          [SOCIAL_ACTIONS.repliesInbox]: inboxRead,
+          'workflow.trigger.list': readProject,
+        }, false, { view: 'replies' }, agent);
+        await page.getByRole('tab', { name: 'Replies', state: { selected: true } });
+        await vi.waitFor(() => expect(byTestId('social.replies')?.textContent).toContain('First visible reply'));
+        expect(inboxRead).toHaveBeenCalledTimes(1);
+        expect(olderHistory).not.toHaveBeenCalled();
+        expect(readProject).not.toHaveBeenCalled();
+        expect(byTestId('social.reply.c1')?.textContent).toContain(olderReceipt.parts[1]!.text);
+        await page.press(await page.getByRole('button', { name: 'Reply with agent' }));
+        await vi.waitFor(() => expect(agent).toHaveBeenCalledOnce());
+        expect(readProject).toHaveBeenCalledExactlyOnceWith({ automationId: 'older-automation' });
+        expect(agent.mock.calls[0]?.[0].request).toMatchObject({ kind: 'seed', seed: {
+          prompt: expect.stringMatching(/reply to c1 on post older-network-post .*Scheduled post ID: outside-first-page\./),
+          placement: { kind: 'exactTarget', serverId: 'social-test-home', machineId: 'older-machine', directory: '/work/older' },
+        } });
+        await page.press(await page.getByRole('button', { name: 'New post' }));
+        await vi.waitFor(() => expect(olderHistory).toHaveBeenCalledOnce());
+      } finally {
+        await act(async () => older.resolve({ items: [olderReceipt], nextCursor: null }));
+        for (const fixture of mounted.splice(0)) await fixture.dispose();
+      }
+    }
   });
 
   it('fills the Replies tab lazily from the reply inbox, avoids fetching on Queue, and loads continuation pages on request', async () => {
@@ -1952,48 +2537,68 @@ describe('Growth: Social live published posts', () => {
     expect(byTestId('social.replies.loadMore')).toBeNull();
   });
 
-  it('reads Sites once for Replies and waits to request site-scoped metrics for the selected post', async () => {
-    const sitePage = { items: [{ baseUrl: 'https://lumen.dev', serverId: 'server-1', environmentId: 'marketing' }], nextCursor: null };
-    const pendingSites = Promise.withResolvers<typeof sitePage>();
-    const sites = vi.fn(() => pendingSites.promise);
+  it('reads the selected reply’s publication metrics once without a Site lookup', async () => {
+    const sites = vi.fn(() => ({ items: [], nextCursor: null }));
     const metrics = vi.fn((_input: unknown) => ({ status: 'unsupported', siteVisits: { status: 'available', count: 42 } }));
-    try {
-      const page = await livePublished({
-        'happier.seo/sites/list': sites,
-        'replies/inbox': () => ({
-          items: [{ scheduledPostId: 'sent', account: nativeAccount, postId: 'tweet', postUrl: 'https://x.com/alice/status/tweet',
-            status: 'available', replies: [{ id: 'c1', author: 'Morgan', text: 'Congrats on the launch' }], nextCursor: null }],
-          nextCursor: null,
-        }),
-        'published-metrics': metrics,
-      }, true);
-      expect(sites).toHaveBeenCalledTimes(0);
-      await page.press(await page.getByRole('tab', { name: 'Replies' }));
-      await page.press(await vi.waitFor(() => buttonNamed(page, 'Morgan')));
-      expect(metrics).toHaveBeenCalledTimes(0);
-      expect(sites).toHaveBeenCalledTimes(1);
-      pendingSites.resolve(sitePage);
-      await vi.waitFor(() => expect(byTestId('social.metric.siteClicks')?.textContent).toContain('42'));
-      expect(metrics.mock.calls).toEqual([[{ account: nativeAccount, postId: 'tweet', scheduledPostId: 'sent',
-        telemetry: { serverId: 'server-1', environmentId: 'marketing' } }]]);
-      expect(sites).toHaveBeenCalledTimes(1);
-    } finally { pendingSites.resolve(sitePage); }
-  });
-
-  it('shows the site visits published-metrics measured for the site the post links to, and not measured otherwise', async () => {
-    const metrics: unknown[] = [];
-    const sites = vi.fn(() => ({ items: [{ baseUrl: 'https://lumen.dev', serverId: 'server-1', environmentId: 'marketing' }], nextCursor: null }));
     const page = await livePublished({
       'happier.seo/sites/list': sites,
-      'published-metrics': (input) => { metrics.push(input); return { status: 'unsupported', siteVisits: { status: 'available', count: 42 } }; },
+      'replies/inbox': () => ({
+        items: [{ scheduledPostId: 'sent', account: nativeAccount, postId: 'tweet', postUrl: 'https://x.com/alice/status/tweet',
+          status: 'available', replies: [{ id: 'c1', author: 'Morgan', text: 'Congrats on the launch' }], nextCursor: null }],
+        nextCursor: null,
+      }),
+      'published-metrics': metrics,
+    }, true);
+    expect(sites).toHaveBeenCalledTimes(0);
+    await page.press(await page.getByRole('tab', { name: 'Replies' }));
+    await page.press(await vi.waitFor(() => buttonNamed(page, 'Morgan')));
+    await vi.waitFor(() => expect(byTestId('social.metric.siteClicks')?.textContent).toContain('42'));
+    expect(metrics).toHaveBeenCalledExactlyOnceWith({ account: nativeAccount, postId: 'tweet', scheduledPostId: 'sent' });
+    expect(sites).toHaveBeenCalledTimes(0);
+  });
+
+  it('opens the exact attributed publication and reads its measured site visits once', async () => {
+    const publicationKey = 'post.exact.from.preview';
+    const metrics = vi.fn((_input: unknown) => ({ status: 'unsupported',
+      siteVisits: { status: 'available', count: 42, asOf: NOW, observedEntries: 45,
+        goals: [{ event: 'subscription', count: 0 }] } }));
+    const history = vi.fn(() => ({ items: [
+      { ...sent, id: 'other', publicToken: 'post.someone.else', outcome: { ...sent.outcome,
+        posts: [{ id: 'another-tweet', url: 'https://x.com/alice/status/other' }] } },
+      { ...sent, publicToken: publicationKey },
+    ], nextCursor: null }));
+    const page = await livePublished({
+      'scheduled-list': history,
+      'published-metrics': metrics,
+    }, true, { publicationKey });
+    await page.getByRole('tab', { name: 'Published', state: { selected: true } });
+    await vi.waitFor(() => expect(byTestId('social.metric.siteClicks')?.textContent).toContain('42'));
+    expect(history).toHaveBeenCalledOnce();
+    expect(metrics).toHaveBeenCalledExactlyOnceWith({ account: nativeAccount, postId: 'tweet', scheduledPostId: 'sent' });
+    expect(byTestId('social.performance')?.textContent).toMatch(/Conversions\s*0/i);
+    expect(byTestId('social.performance')?.textContent).toContain('subscription');
+    expect(byTestId('social.performance')?.textContent).toContain('45 site entries observed');
+  });
+
+  it('keeps network metrics available when a publication still needs a conversion goal', async () => {
+    const sites = vi.fn(() => ({ items: [], nextCursor: null }));
+    const reads: unknown[] = [];
+    const page = await livePublished({
+      'happier.seo/sites/list': sites,
+      'published-metrics': (input) => {
+        reads.push(input);
+        return { status: 'available', asOf: NOW, counts: { likes: 7 }, siteVisits: { status: 'goal_required' } };
+      },
     }, true);
     expect(sites).toHaveBeenCalledTimes(0);
     await page.press(await page.getByRole('tab', { name: 'Published' }));
     await page.press(await buttonNamed(page, 'Shipped release'));
-    expect(sites).toHaveBeenCalledOnce();
-    expect(metrics).toEqual([{ account: nativeAccount, postId: 'tweet', scheduledPostId: 'sent',
-      telemetry: { serverId: 'server-1', environmentId: 'marketing' } }]);
-    expect(byTestId('social.metric.siteClicks')?.textContent).toContain('42');
+    expect(reads).toEqual([{ account: nativeAccount, postId: 'tweet', scheduledPostId: 'sent' }]);
+    const performance = byTestId('social.performance')?.textContent;
+    expect(performance).toContain('Choose a goal');
+    expect(byTestId('social.metric.siteClicks')?.textContent ?? '').not.toMatch(/\b0\b/);
+    expect(performance).toMatch(/Likes\s*7/);
+    expect(sites).toHaveBeenCalledTimes(0);
   });
 
   it('schedules the follow-up with social-auto-plug-schedule from the post\u2019s own project', async () => {
@@ -2012,6 +2617,30 @@ describe('Growth: Social live published posts', () => {
 describe('Social surface: Send to Social', () => {
   const capture = { artifactId: 'launch-card', artifactRevision: { bodyVersion: 4, headerVersion: 1 }, sha256: 'b'.repeat(64),
     mimeType: 'image/png', size: 48_213, altText: 'Lumen 1.43 launch card' } as const;
+
+  it('waits for retained Posts to be presented before preparing the handoff', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const prepare = vi.fn(() => ({ path: 'attachment.png', ...capture }));
+    let setPresented: ((active: boolean) => void) | undefined;
+    const retained = defineUiSurface(context => {
+      const [active, setActive] = useState(false);
+      setPresented = setActive;
+      return surface({ ...context, activity: { active } });
+    });
+    await mountNative(retained, {
+      executeAction: ({ action }) => {
+        if (action === 'connectedServices.accounts.list') return nativeAccounts;
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.mediaPrepare) return prepare();
+        return { items: [], nextCursor: null };
+      },
+    }, { compose: { media: [capture] } });
+    expect(prepare).not.toHaveBeenCalled();
+    await act(async () => { setPresented?.(true); });
+    await vi.waitFor(() => {
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(byTestId('social.compose.visuals')?.textContent).toContain('attachment.png');
+    });
+  });
 
   it('opens the Composer with the handed-over images, attached from their capture digest with no Artifact read', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
@@ -2041,7 +2670,10 @@ describe('Social surface: Send to Social', () => {
   it('lists every Design warning under its image and names each refused image with the owner’s reason', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const check = (code: string, message: string) => ({ code, severity: 'warning', frameId: 'f1', nodeId: 'n1', message });
-    const warned = { ...capture, designChecks: [check('contrast', 'Headline contrast is 3.1:1.'), check('safe_zone', 'Logo sits in the Story chrome.')] };
+    const warned = { ...capture, designReport: {
+      issues: [check('contrast_not_checked', 'Headline backdrop could not be measured.'), check('safe_zone_overflow', 'Logo sits in the Story chrome.')],
+      summary: { errors: 0, warnings: 2 },
+    } };
     await mountNative(surface, {
       executeAction: ({ action, input }) => {
         const id = typeof action === 'string' ? action : action.localId;
@@ -2056,7 +2688,7 @@ describe('Social surface: Send to Social', () => {
       },
     }, { compose: { media: [warned, { ...capture, artifactId: 'denied-card' }, { ...capture, artifactId: 'gone-card' }] } });
     const checks = byTestId('social.compose.media.0.checks')?.textContent;
-    expect(checks).toContain('Headline contrast is 3.1:1.');
+    expect(checks).toContain('Headline backdrop could not be measured.');
     expect(checks).toContain('Logo sits in the Story chrome.');
     expect(byTestId('social.compose.media.1')).toBeNull();
     expect(byTestId('social.compose.handoffRefused.1')?.textContent).toContain('This isn’t allowed here.');
@@ -2212,7 +2844,7 @@ describe('Social surface: Send to Social', () => {
 });
 
 describe('Social surface: optional plugins', () => {
-  it('opens the connection prompt without reading scheduled history, Sites, or probing integrations', async () => {
+  it('opens the connection prompt with empty history without reading Sites or probing integrations', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const siteReads = vi.fn(() => ({ items: [], nextCursor: null }));
     let historyReads = 0;
@@ -2231,7 +2863,7 @@ describe('Social surface: optional plugins', () => {
       },
     });
     expect(byTestId('social.noAccount')).not.toBeNull();
-    expect(historyReads).toBe(0);
+    expect(historyReads).toBe(1);
     expect(integrationProbes).toBe(0);
     expect(siteReads).toHaveBeenCalledTimes(0);
   });

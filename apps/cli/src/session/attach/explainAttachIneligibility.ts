@@ -10,6 +10,7 @@ export type AttachIneligibilityCategory =
   | 'machine_identity_mismatch'
   | 'no_local_state'
   | 'archived_or_inactive'
+  | 'session_key_retired'
   | 'metadata_unreadable'
   | 'unsupported_agent';
 
@@ -54,6 +55,10 @@ export function explainAttachIneligibility(input: Readonly<{
         : 'This session is no longer active and cannot be attached.',
       nextStepHint: 'Use `happier resume` to revive a stopped session.',
     };
+  }
+
+  if (eligibility.reasonCode === 'session_key_retired') {
+    return { category: eligibility.reasonCode, shortReason: 'read-only; fork it to continue', fullReason: eligibility.reason };
   }
 
   if (eligibility.reasonCode === 'metadata_unavailable') {

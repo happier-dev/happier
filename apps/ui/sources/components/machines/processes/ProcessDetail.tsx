@@ -235,7 +235,8 @@ export const ProcessDetail = React.memo(function ProcessDetail(
             samples={props.samples}
             machineName={props.machineName}
           />
-          <ItemGroup header="none">
+          {/* The facts that are always true, in the one label/value anatomy the kill dialog uses. */}
+          <ItemGroup header="none" rows="facts">
             {row.ports && row.ports.length > 0 ? (
               <Item
                 title={t('machineProcesses.detail.facts.port')}
@@ -469,7 +470,10 @@ const styles = StyleSheet.create((theme) => ({
     flexWrap: 'wrap',
     gap: theme.space.s6,
   },
+  // A one-word Session title or process name wraps inside the page instead of running past its edge.
   chainPart: {
+    flexShrink: 1,
+    minWidth: 0,
     ...Typography.variant('meta'),
     color: theme.colors.text.primary,
   },

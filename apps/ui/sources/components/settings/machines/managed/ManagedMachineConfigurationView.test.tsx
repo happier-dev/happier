@@ -7,10 +7,13 @@ import {
   createPlainManagedMachinePresetFixture,
   createMachineProvisionerOptionsFixture,
   createDelegatedManagedPresetFixture,
+  createManagedPresetRecipientCensusFixture,
+  sealManagedPresetForFixtureAccount,
   createManagedControllerMachineFixture as createMachineFixture,
 } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import * as React from 'react';
 import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
@@ -785,6 +788,7 @@ describe('mounted managed configurator', () => {
     const optionsSchema = defineProtocolObject({ image: image.optional(), region: region.optional(), vcpus: vcpus.optional(),
       timeoutMs: timeoutMs.optional() }, { policy: 'closed' }).jsonSchema;
     const native = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox', launchSchema } };
+    const providerName = resolvePluginLocalizedStringV2Text(native.descriptor.title);
     const action = PluginProjectedActionV2Schema.parse({ id: 'options', pluginId: provisioner.contribution.pluginId,
       occurrenceId: provisioner.occurrenceId, title: 'Native options', scopes: ['machine'], surfaces: ['cli', 'plugin'],
       execution: { target: 'daemon' }, available: true, dangerLevel: 'safe',
@@ -857,12 +861,18 @@ describe('mounted managed configurator', () => {
       expect(drawn('image')).toBe(1);
       // A size it refuses is said once, by name, with no band and no row repeating it; the fields keep their places.
       await typeSize(0);
-      await waitForHomeGovernance(async () => expect(await footerText()).toContain(t('managedMachines.options.fieldNotOffered', { field: 'vCPUs', provider: native.descriptor.title })));
+      await waitForHomeGovernance(async () => expect(await footerText()).toContain(t('managedMachines.options.fieldNotOffered', { field: 'vCPUs', provider: providerName })));
       expect(screen.findByTestId('managed-config.retained-choice')).toBeNull();
       expect(occurrences(screen.getTextContent(), unavailable) + occurrences(await footerText(), unavailable)).toBe(0);
       expect(screen.findByTestId('managed-config.flow.more.body')).toBeNull();
       expect(drawn('image')).toBe(1);
       expect(drawn('vcpus')).toBe(1);
+      // F20: a field the person left empty entered nothing for the provider to refuse; the footer says what is needed.
+      await typeSize(2);
+      await act(async () => screen.tree.findAllByType(HappierInputField).find(node => node.props.field.path === 'image')!.props.onChange(''));
+      await waitForHomeGovernance(async () => expect(await footerText()).toContain(t('session.actionsDraft.validation.requiredField', { field: 'Image' })));
+      expect(await footerText()).not.toContain(t('managedMachines.options.fieldNotOffered', { field: 'Image', provider: providerName }));
+      expect(drawn('image')).toBe(1);
     } finally { await screen.unmount(); }
   });
   it('projects the pool owner answer before Use without deciding availability again', async () => {
@@ -2775,27 +2785,26 @@ describe('mounted managed configurator', () => {
   it('keeps the decrypted preset name when saving Edit choices on an E2EE preset', async () => {
     const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
     const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
-    const { sealManagedMachinePresetContentV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
-    const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint');
+    const { addSealingAccountHomeForTests } = await import('@/dev/testkit/harness/accountResourceRecipient');
     const { ManagedMachinePresetV1Schema, ManagedMachinePresetUpdateInputV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
     const credentials = { token: createAccountTokenForTests('owner', { currentAccount: true }),
       secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') };
     const encryption = await createEncryptionFromAuthCredentials(credentials);
-    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://encrypted-preset-edit.example.test',
-      serverIdentityId: 'srv_add_server', accountId: 'owner', currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
-    const recipient = { account: { kind: 'account' as const, accountId: 'owner', name: null, firstName: null, lastName: null, username: null, avatarUrl: null },
-      readiness: { status: 'available' as const, contentPublicKey: encodeBase64(encryption.contentDataKey, 'base64'),
-        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) },
-      envelopeStatus: 'prepared' as const };
+    const homeId = 'srv_add_server';
+    const { serverId, currentness } = await addSealingAccountHomeForTests(harness, { name: 'Compute', serverUrl: 'https://encrypted-preset-edit.example.test',
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true, credentials });
+    const recipient = createManagedPresetRecipientCensusFixture({ accountId: 'owner', currentness, contentPublicKey: encryption.contentDataKey });
     const content = { v: 1 as const, name: 'BL2-RP 190 guest preset',
       launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'bl2-rp-187g', choices: { cpu: 2 } } };
-    const preset = ManagedMachinePresetV1Schema.parse({ id: 'e2ee-preset', homeId: 'srv_add_server', revision: 0,
+    const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId: 'owner', encryption,
+      preset: { presetId: 'e2ee-preset', content, recipientCensus: [recipient],
+        randomBytes: length => new Uint8Array(length).fill(23) } });
+    const preset = ManagedMachinePresetV1Schema.parse({ id: 'e2ee-preset', homeId, revision: 0,
       owner: { kind: 'account', accountId: 'owner' }, contentEncryptionMode: 'e2ee', controller: defaultController,
-      ...sealManagedMachinePresetContentV1({ presetId: 'e2ee-preset', mode: 'e2ee', content, recipientCensus: [{ ...recipient, envelopeStatus: 'missing' }],
-        randomBytes: length => new Uint8Array(length).fill(23) }) });
+      ...sealed });
     harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
     harness.answer(serverId, '/v1/machines/presets/recipient-census', {
-      body: { kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [recipient] } });
+      body: { kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [{ ...recipient, envelopeStatus: 'prepared' }] } });
     harness.answer(serverId, '/v1/machines/presets/update', { select: value => ({ body: { kind: 'saved',
       preset: applyManagedMachinePresetUpdateFixture(preset, ManagedMachinePresetUpdateInputV1Schema.parse(value)) } }) });
     await publishPresetEditorDeclaration(serverId, createMachineProvisionerEditorManifestFixture({ pluginId: provisioner.contribution.pluginId, descriptor: provisioner.descriptor }));
@@ -2973,6 +2982,84 @@ describe('mounted managed configurator', () => {
     expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toEqual([]);
     await screen.unmount();
   });
+
+  it.each(['setup-only', 'creation-backed'] as const)(
+    'preserves the %s Store draft revision when its selected read finds a newer preset', async mode => {
+      const homeId = 'srv_add_server';
+      const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://continuation-newer-read-${mode}.example.test`,
+        serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+      const creation = mode === 'creation-backed'
+        ? { launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Research bot', choices: { cpu: 2 } }, controller: defaultController }
+        : undefined;
+      const base = { id: 'research', homeId, revision: 2, name: 'Research bot',
+        owner: { kind: 'account', accountId: 'owner' }, ...creation,
+        setup: MachineSetupV1Schema.parse({ scripts: [{ body: 'echo original', affects: 'none' }] }),
+      } satisfies Parameters<typeof createPlainManagedMachinePresetFixture>[0];
+      const peerSetup = MachineSetupV1Schema.parse({ scripts: [{ body: 'echo peer', affects: 'none' }] });
+      const peerControllerName = 'Peer controller';
+      const peer = createPlainManagedMachinePresetFixture({ ...base, revision: 3, setup: peerSetup,
+        ...(creation ? { controllerDisplayName: peerControllerName } : {}) });
+      const { ManagedMachinePresetUpdateInputV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+      let stored: ManagedMachinePresetV1 = creation ? createPlainManagedMachinePresetFixture(base) : peer;
+      harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
+      harness.answer(serverId, '/v1/machines/presets/update', { select: value => {
+        const request = ManagedMachinePresetUpdateInputV1Schema.parse(value);
+        if (request.expectedRevision !== stored.revision) {
+          return { status: 409, body: { kind: 'conflict', currentRevision: stored.revision } };
+        }
+        stored = applyManagedMachinePresetUpdateFixture(stored, request);
+        return { body: { kind: 'saved', preset: stored } };
+      } });
+      if (creation) await publishPresetEditorDeclaration(serverId,
+        createMachineProvisionerEditorManifestFixture({ pluginId: provisioner.contribution.pluginId, descriptor: provisioner.descriptor }));
+      const onReturn = vi.fn();
+      const continuation = { item: softwareItem, draft: { name: base.name, setup: base.setup, ...(creation ? { creation } : {}) },
+        preset: { id: base.id, revision: base.revision }, onReturn };
+      const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+      const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+        provisioner={creation ? buildQualifiedPluginContributionKey(provisioner.contribution) : ''}
+        presetId={base.id} presetOnly presetContinuation={continuation}
+        {...(creation ? { initialController: defaultController } : {})} />);
+      try {
+        const setup = () => screen.tree.findAll(node => node.props.testID === 'managed-config.setup'
+          && typeof node.props.onChange === 'function')[0]?.props.setup;
+        const expected = { ...base.setup, items: [softwareItem] };
+        await waitForHomeGovernance(() => expect(setup(), screen.getTextContent()).toEqual(expected));
+        if (creation) {
+          // The creation draft is mounted when Home reports the peer's edit. Its controller label
+          // can only appear after the editor has applied the newer selected row.
+          const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+          stored = peer;
+          await act(async () => publishHomeAccountChange(serverId, undefined, { source: 'socket', machineResourcesAffect: true }));
+          await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(peerControllerName));
+        }
+        const presetReads = () => harness.requestsFor('/v1/machines/presets/get');
+        const selectedPreset = expect.objectContaining({ serverId, input: { homeId, id: base.id } });
+        expect(presetReads()).toContainEqual(selectedPreset);
+        expect(setup()).toEqual(expected);
+        expect(presetWrites()).toHaveLength(0);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled, screen.getTextContent()).toBe(false));
+        const readsBeforeSave = presetReads().length;
+        await act(async () => screen.pressByTestId('managed-config.create'));
+        // A stale Save selects the incumbent at admission and settles before any write.
+        await waitForHomeGovernance(() => expect(
+          screen.findByTestId('managed-config.error') !== null || presetWrites().length > 0,
+          screen.getTextContent(),
+        ).toBe(true));
+        expect(presetReads().slice(readsBeforeSave)).toContainEqual(selectedPreset);
+        expect(presetWrites()).toHaveLength(0);
+        expect(screen.getTextContent()).toContain(t('machinePresets.conflict'));
+        expect(screen.findByTestId('managed-config.error-action')).toBeTruthy();
+        expect(setup()).toEqual(expected);
+        expect(stored).toEqual(peer);
+        expect(onReturn).not.toHaveBeenCalled();
+        await act(async () => screen.pressByTestId('managed-config.continuation-cancel'));
+        expect(onReturn).toHaveBeenCalledTimes(1);
+        expect(presetWrites()).toHaveLength(0);
+      } finally {
+        await screen.unmount();
+      }
+    });
 
   it('returns from a setup-only preset continuation on Cancel without writing anything', async () => {
     const initial = await mountAddRoute('setup-only-continuation-cancel');

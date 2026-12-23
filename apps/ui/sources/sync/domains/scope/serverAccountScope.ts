@@ -3,6 +3,13 @@ export type ServerAccountScope = Readonly<{
     accountId: string;
 }>;
 
+/** Host-private requester retained by a locally admitted Account Action and its children. */
+export const admittedAccountActionRequester = Symbol('admittedAccountActionRequester');
+
+export type AdmittedAccountActionRequester = Readonly<{
+    [admittedAccountActionRequester]?: ServerAccountScope;
+}>;
+
 /** Currentness and synchronous retirement for one exact Home/Account scope. */
 export type ServerAccountScopeLifetime = Readonly<{
     scope: ServerAccountScope;

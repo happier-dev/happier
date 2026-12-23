@@ -1,0 +1,15 @@
+{
+  "plugins.machine.superserve.actions.check": "Check Superserve access",
+  "plugins.machine.superserve.actions.options": "Choose Superserve template",
+  "plugins.machine.superserve.actions.acquire": "Create Superserve sandbox",
+  "plugins.machine.superserve.actions.reconcile": "Recover Superserve sandbox",
+  "plugins.machine.superserve.actions.bootstrap": "Prepare Superserve guest",
+  "plugins.machine.superserve.actions.inspect": "Inspect Superserve sandbox",
+  "plugins.machine.superserve.actions.power": "Change Superserve power",
+  "plugins.machine.superserve.actions.destroy": "Delete Superserve sandbox",
+  "plugins.machine.superserve.actions.prepare-build": "Build Superserve prepared snapshot",
+  "plugins.machine.superserve.actions.prepare-inspect": "Inspect Superserve prepared snapshot",
+  "plugins.machine.superserve.actions.prepare-destroy": "Delete Superserve prepared snapshot",
+  "plugins.machine.superserve.actions.exec": "Run in Superserve guest",
+  "plugins.machine.superserve.actions.put-file": "Write Superserve guest file"
+}

@@ -387,7 +387,8 @@ describe('per-Session soft memory ceiling owner', () => {
       { kind: 'system_oom_kill', note: 'This Session ran out of memory.' },
     ]);
   });
-  it('enforces a fresh systemd Session ceiling from canonical launch custody without a precommitted Session identity', async () => {
+  it.each(['happier-critical.slice', 'happier-jobs.slice'])(
+    'enforces a fresh systemd Session ceiling under %s without a precommitted Session identity', async (slice) => {
     const f = await fixture();
     const daemonScopeKey = '0123456789ab';
     // The launch has no Session identity; the accepted runner binds it afterwards.
@@ -399,7 +400,7 @@ describe('per-Session soft memory ceiling owner', () => {
     const physicalUnit = launch.args.find(arg => arg.startsWith('--unit='))?.slice('--unit='.length);
     expect(launch.linuxLaunchUnit).toBe(physicalUnit);
     const tracked = { ...f.readTarget().tracked, linuxLaunchUnit: launch.linuxLaunchUnit };
-    const prefix = `/user.slice/user-1000.slice/user@1000.service/happier-jobs.slice/${physicalUnit}`;
+    const prefix = `/user.slice/user-1000.slice/user@1000.service/happier.slice/${slice}/${physicalUnit}`;
     const principal = { kind: 'uid', value: '1000' } as const;
     const rows: ProcessCensusRow[] = [
       { pid: 10, ppid: 1, start: { startTimeMs: 10 }, principal, name: 'happier', memory: null, cpuTimeUs: null },

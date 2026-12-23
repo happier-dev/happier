@@ -18,19 +18,27 @@ export async function bootstrapLocalStackSourceRuntime() {
   // can exhaust their observation deadline before the command even starts.
   if (entry === resolve(repoDir, 'apps/stack/scripts/utils/proc/proc.mjs')
       && process.argv[2] === '--happier-foreground-custody') return;
-  const { registerStackToolingPackagePin } = await import('./localToolingPackagePin.mjs');
+  const { registerStackToolingPackagePin, usesCommittedToolingInstall } = await import('./localToolingPackagePin.mjs');
   // Inherited preloads must not turn emitted CLI/server product children into
   // source consumers. Only repository tooling participates in this bootstrap.
   if (!registerStackToolingPackagePin({ repoDir })) return;
-  const committedToolingRoot = process.env.HAPPIER_STACK_COMMITTED_TOOLING_REPO;
-  if (committedToolingRoot && resolve(committedToolingRoot) === resolve(repoDir)) {
+  if (usesCommittedToolingInstall(repoDir)) {
     // The placed Stack owner holds the exact install for this committed root.
     await import(source.href);
   } else {
     // Protect the mutable checkout's import before dependency repair and
     // finite capacity admission, then release before the entry runs.
     const { withDependencyConsumption } = await import('../scripts/utils/proc/dependency_refresh.mjs');
-    await withDependencyConsumption({ installDir: repoDir }, () => import(source.href));
+    // Relay shutdown must still be able to release a host when there is
+    // no disk for an install. Read the published installation under the
+    // usual lock through both dispatchers and the relay command itself.
+    const args = process.argv.slice(2).filter(arg => !arg.startsWith('-'));
+    const stopRelay = (entry === resolve(repoDir, 'apps/stack/bin/hstack.mjs')
+        && args[0] === 'tools' && args[1] === 'iroh-relay' && args[2] === 'stop')
+      || (entry === resolve(repoDir, 'apps/stack/scripts/tools.mjs')
+        && args[0] === 'iroh-relay' && args[1] === 'stop')
+      || (entry === resolve(repoDir, 'apps/stack/scripts/iroh_relay.mjs') && args[0] === 'stop');
+    await withDependencyConsumption({ installDir: repoDir, refresh: !stopRelay }, () => import(source.href));
   }
   // Source-tool children inherit this registration and re-evaluate entry ownership.
   const option = `--import=${JSON.stringify(fileURLToPath(import.meta.url))}`;

@@ -5,7 +5,9 @@
  * the page, which rows the Layers body draws, which colours and styles the selection carries), so the Studio, the
  * Details pane and the phone sheets read the same answers.
  */
-import type { DesignLayerV1 } from '../../artifacts/designMarkup.js';
+import { designElementName, designElementText, designLayerName } from '../../artifacts/designLayerNames.js';
+export { designLayerName } from '../../artifacts/designLayerNames.js';
+import type { DesignLayerTreeV1, DesignLayerV1 } from '../../artifacts/designMarkup.js';
 import { DEFAULT_DESIGN_BREAKPOINTS, type DesignBreakpointProjection } from '../../artifacts/designSystemV1.js';
 import {
   designLayerLocation,
@@ -174,43 +176,6 @@ export type DesignLayerRow = Readonly<{
   expanded: boolean;
 }>;
 
-const TAG_NAMES: Readonly<Record<string, string>> = {
-  h1: 'Heading',
-  h2: 'Heading',
-  h3: 'Heading',
-  h4: 'Heading',
-  h5: 'Heading',
-  h6: 'Heading',
-  p: 'Paragraph',
-  span: 'Text',
-  img: 'Image',
-  svg: 'Vector',
-  button: 'Button',
-  nav: 'Nav',
-  header: 'Header',
-  footer: 'Footer',
-  section: 'Section',
-  article: 'Card',
-  ul: 'List',
-  ol: 'List',
-  li: 'Item',
-  main: 'Main',
-  aside: 'Aside',
-  label: 'Label',
-  div: 'Box',
-};
-
-function textOf(frame: DesignFrameV1, layer: ElementLayer): string | null {
-  if (layer.children.length === 0) return null;
-  let text = '';
-  for (const id of layer.children) {
-    const child = frame.layerTree.nodes[id];
-    if (child?.kind !== 'text') return null;
-    text += child.text;
-  }
-  return text.trim() || null;
-}
-
 function elementChildren(
   frame: DesignFrameV1,
   layer: ElementLayer,
@@ -228,22 +193,10 @@ function hasElementChild(frame: DesignFrameV1, layer: ElementLayer): boolean {
   return false;
 }
 
-function nameOfElement(layer: ElementLayer, text: string | null): string {
-  const named =
-    layer.attributes['data-name'] ??
-    layer.attributes['aria-label'] ??
-    layer.attributes.title;
-  if (named) return named;
-  if (text) return text.length > 32 ? `${text.slice(0, 31)}…` : text;
-  return TAG_NAMES[layer.tag] ?? layer.tag;
-}
-
-/** A layer's name: its `data-name` (agents and imports set it), its label, its text, or its element's role. */
-export function designLayerName(frame: DesignFrameV1, layerId: string): string {
-  const layer = frame.layerTree.nodes[layerId];
-  if (!layer) return '';
-  if (layer.kind === 'text') return layer.text.trim().slice(0, 40) || 'Text';
-  return nameOfElement(layer, textOf(frame, layer));
+/** Name a changed layer independently of the text that changed. */
+export function designLayerRoleName(tree: DesignLayerTreeV1, layerId: string): string {
+  const layer = tree.nodes[layerId];
+  return layer?.kind === 'element' ? designElementName(layer, null) : 'Text';
 }
 
 function glyphOfElement(
@@ -271,7 +224,7 @@ export function designLayerGlyph(
   layer: ElementLayer,
   stylesOf: DesignStylesOf = inlineStyles,
 ): DesignLayerGlyph {
-  return glyphOfElement(layerId, layer, textOf(frame, layer) !== null, stylesOf);
+  return glyphOfElement(layerId, layer, designElementText(frame, layer) !== null, stylesOf);
 }
 
 const GLYPH_KIND: Readonly<Record<DesignLayerGlyph, string>> = {
@@ -332,14 +285,14 @@ export function designLayerRows(
   const visit = (id: string, depth: number) => {
     const layer = frame.layerTree.nodes[id];
     if (layer?.kind !== 'element' || definitionsHolder(frame, layer)) return;
-    const text = textOf(frame, layer);
+    const text = designElementText(frame, layer);
     const open = expanded.has(id);
     const children = text === null && open ? elementChildren(frame, layer) : null;
     const expandable = text === null && (children !== null ? children.length > 0 : hasElementChild(frame, layer));
     rows.push({
       id,
       depth,
-      name: nameOfElement(layer, text),
+      name: designElementName(layer, text),
       glyph: glyphOfElement(id, layer, text !== null, stylesOf),
       expandable,
       expanded: open,

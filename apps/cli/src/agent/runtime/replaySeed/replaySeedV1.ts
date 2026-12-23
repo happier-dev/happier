@@ -1,6 +1,6 @@
 import { makeHappierAuthoredPromptTextInertForSession } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 
-import type { DurableProviderInputAcceptanceV1 } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { DurableProviderInputAcceptanceV1 } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { logger } from '@/ui/logger';
 
 export type { DurableProviderInputAcceptanceV1 };

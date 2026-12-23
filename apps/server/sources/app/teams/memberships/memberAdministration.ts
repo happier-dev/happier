@@ -15,6 +15,8 @@ import {
 } from "@happier-dev/protocol/teams";
 
 import { buildAccountTextPrefixFilter } from "@/app/account/accountTextPrefixFilter";
+import { readTeamArtifactCustodyRefusalInTx, type TeamArtifactKeyHandoffRefusal } from "@/app/artifacts/artifactTeamCustody";
+import type { TeamArtifactCustodyLossV1 } from "@happier-dev/protocol/artifacts/artifactOwnerV1";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -49,7 +51,7 @@ import { assertTeamCanGrowInTx, hasActiveTeamPlan, type TeamGrowthRefusal } from
 import { isSeatedTeamRole } from "./effectiveMembership";
 import { sessionHistoryAccessOf } from "./sessionHistory";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
-import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import { isServerFeatureEnabledForHome, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
 import { withdrawIneligibleDirectoryGroupContributionsInTx } from "./externalFacts";
 import {
@@ -90,6 +92,7 @@ export type TeamMemberServiceError = Extract<TeamErrorCodeV1,
     | "managed_by_directory"
     | "management_conflict"
     | "team_owner_transfer_required"
+    | "artifact_key_handoff_required"
     | "account_not_found"
     | "account_ineligible"
     | "team_seat_request_conflict"
@@ -97,12 +100,16 @@ export type TeamMemberServiceError = Extract<TeamErrorCodeV1,
 
 export type TeamMemberServiceResult<T> =
     | Readonly<{ ok: true; value: T }>
-    | Readonly<{ ok: false; error: TeamMemberServiceError }>;
+    | Readonly<{ ok: false; error: TeamMemberServiceError; details?: Readonly<{ items: TeamArtifactCustodyLossV1[] }> }>;
 
 export type TeamMemberSeatPending = Readonly<{ ok: true; outcome: "seat_pending"; requestId: string }>;
 
 function denied(error: TeamMemberServiceError): Readonly<{ ok: false; error: TeamMemberServiceError }> {
     return { ok: false, error };
+}
+
+function handoffRequired(refusal: TeamArtifactKeyHandoffRefusal) {
+    return { ok: false, error: refusal.error, details: { items: refusal.items } } as const;
 }
 
 function actorFacts(context: TeamActorContext): TeamMemberActorFacts {
@@ -347,7 +354,7 @@ async function projectMemberInTx(
         actor,
         teamArchivedAt: input.context.team.archivedAt,
         activeOwnerCount: input.context.activeOwnerCount,
-        supporterEnabled: input.supporterEnabled,
+        supporterEnabled: input.supporterEnabled ?? (row.account.supporterRing === true && await isServerFeatureEnabledForHome("supporter", { tx })),
         managementTransferTargets: needsTransferTarget
             ? await readManagementTransferTargetsInTx(tx, {
                 teamId: input.context.team.id,
@@ -501,6 +508,8 @@ export async function listTeamMembersForActorInTx(
         : EMPTY_TRANSFER_TARGETS;
     const last = rows.length > limit ? page[page.length - 1] : undefined;
 
+    const supporterEnabled = input.supporterEnabled ?? (page.some((row) => row.account.supporterRing === true)
+        && await isServerFeatureEnabledForHome("supporter", { tx }));
     return {
         ok: true,
         value: {
@@ -510,7 +519,7 @@ export async function listTeamMembersForActorInTx(
                 teamArchivedAt: context.team.archivedAt,
                 activeOwnerCount: context.activeOwnerCount,
                 managementTransferTargets,
-                supporterEnabled: input.supporterEnabled,
+                supporterEnabled,
             })),
             nextCursor: last
                 ? encodeTeamMembersCursorV1({
@@ -678,6 +687,10 @@ export async function setTeamMemberRoleForActorInTx(
     }
 
     if (target.role !== input.role) {
+        const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, {
+            teamId: input.teamId, accountId: target.accountId, nextRole: input.role,
+        });
+        if (custodyRefusal) return handoffRequired(custodyRefusal);
         if (target.role === TeamRole.guest && target.status === TeamMembershipStatus.active
             && isSeatedTeamRole(input.role)
             && hasActiveTeamPlan(context.team, await readTransactionDatabaseTime(tx))) {
@@ -795,6 +808,12 @@ async function setTeamMemberStatusForActorInTx(
             && await wouldStrandTeamInTx(tx, { target, activeOwnerCount: context.activeOwnerCount })) {
             return denied("team_owner_transfer_required");
         }
+        if (input.status === TeamMembershipStatus.suspended) {
+            const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, {
+                teamId: input.teamId, accountId: target.accountId,
+            });
+            if (custodyRefusal) return handoffRequired(custodyRefusal);
+        }
         await setTeamMembershipStatusInTx(tx, {
             teamId: input.teamId,
             membershipId: target.id,
@@ -884,6 +903,10 @@ export async function removeTeamMemberForActorInTx(
     const qualified = await qualifyTeamViewerInTx(tx, { context, authentication: input.authentication });
     if (!qualified.ok) return qualified;
     if (!selfRemoval && await wouldStrandTeamInTx(tx, { target, activeOwnerCount: context.activeOwnerCount })) return denied("team_owner_transfer_required");
+    const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, {
+        teamId: input.teamId, accountId: target.accountId,
+    });
+    if (custodyRefusal) return handoffRequired(custodyRefusal);
 
     await withTeamSessionAccessEffectsInTx(tx, {
         teamId: input.teamId, accountIds: [target.accountId],
@@ -970,16 +993,14 @@ export async function setTeamMemberManagementForActorInTx(
     const qualified = await qualifyTeamViewerInTx(tx, { context, authentication: input.authentication });
     if (!qualified.ok) return qualified;
 
-    const [current, currentIdentityConnectionManagement] = await Promise.all([
-        tx.teamProvisionedIdentity.findUnique({
-            where: { teamMembershipId: target.id },
-            select: { id: true, directorySourceId: true, state: true },
-        }),
-        tx.teamMembershipIdentityConnectionManagement.findUnique({
-            where: { teamMembershipId: target.id },
-            select: { teamMembershipId: true },
-        }),
-    ]);
+    const current = await tx.teamProvisionedIdentity.findUnique({
+        where: { teamMembershipId: target.id },
+        select: { id: true, directorySourceId: true, state: true },
+    });
+    const currentIdentityConnectionManagement = await tx.teamMembershipIdentityConnectionManagement.findUnique({
+        where: { teamMembershipId: target.id },
+        select: { teamMembershipId: true },
+    });
 
     let nextIdentityId: string | null = null;
     let changesManagement = current !== null || currentIdentityConnectionManagement !== null;

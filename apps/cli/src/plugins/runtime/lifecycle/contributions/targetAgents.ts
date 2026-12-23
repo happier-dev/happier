@@ -100,8 +100,11 @@ import {
     createBoundedAgentExternalSessionsContribution,
     createUnavailableAgentExternalSessionsManagedEndpointRead,
 } from '../../../../session/external/agentExternalSessionsInvocation';
-import type { AgentExternalSessionsManagedEndpointReadHost } from '../../../../session/external/agentExternalSessionsInvocation';
-import type { BoundedAgentExternalSessionsContribution } from '../../../../session/external/agentExternalSessionsInvocation';
+import type {
+    AgentExternalSessionsManagedEndpointReadHost,
+    BoundedAgentExternalSessionsContribution,
+    RetainedExternalSessionNativeHome,
+} from '../../../../session/external/agentExternalSessionsInvocation';
 import {
     resolveContributionOwnedManagedServiceEndpointReadHost,
     type ContributionOwnedManagedServiceEndpointReadHostCache,
@@ -210,6 +213,7 @@ type AgentRuntimeRegistrationLeaseBase = Readonly<{
     importNativeExternalSession?(request: Omit<AgentExternalSessionNativeImportRequest, 'exec' | 'managedServices'>,
         approvalContext?: ActionExecutorContext): Promise<AgentExternalSessionNativeImportResult>;
     bindExternalSessionsHttpPurpose?(purpose: ExternalSessionHttpPurpose): BoundedAgentExternalSessionsContribution;
+    bindExternalSessionsNativeHome?(nativeHome: RetainedExternalSessionNativeHome): BoundedAgentExternalSessionsContribution;
     /**
      * Host-synthesized Agent session-lifecycle controls for a resume-only ACP
      * source. Deliberately outside `externalSessions`: the public External
@@ -1404,7 +1408,7 @@ function createLease(params: Readonly<{
     const externalSessionContribution = params.registration.externalSessions
         && composeAcpExternalHistorySource(params.registration.externalSessions, { pluginId: params.pluginId, agentId: params.agentId });
     const bindExternalSessions = externalSessionContribution
-        ? (selectedHttpPurpose?: ExternalSessionHttpPurpose) => createBoundedAgentExternalSessionsContribution({
+        ? (selectedHttpPurpose?: ExternalSessionHttpPurpose, nativeHome?: RetainedExternalSessionNativeHome) => createBoundedAgentExternalSessionsContribution({
                 contribution: externalSessionContribution,
                 identity: {
                     pluginId: params.pluginId,
@@ -1436,6 +1440,8 @@ function createLease(params: Readonly<{
                         materialization: selectedHttpPurpose.materialization,
                         signal,
                     }),
+                } : nativeHome && contributionOwnedManagedEndpointRead ? {
+                    managedEndpointRead: input => contributionOwnedManagedEndpointRead.demand({ ...input, nativeHome }),
                 } : managedEndpointRead ? { managedEndpointRead } : {}),
             })
         : undefined;
@@ -1602,7 +1608,12 @@ function createLease(params: Readonly<{
             },
         } : {}),
         ...(bindExternalSessions && !params.boundedExternalSessions
-            ? { bindExternalSessionsHttpPurpose: bindExternalSessions }
+            ? {
+                bindExternalSessionsHttpPurpose: bindExternalSessions,
+                ...(contributionOwnedManagedEndpointRead ? {
+                    bindExternalSessionsNativeHome: (nativeHome: RetainedExternalSessionNativeHome) => bindExternalSessions(undefined, nativeHome),
+                } : {}),
+            }
             : {}),
         ...(externalSessionCandidateLifecycle
             ? { externalSessionCandidateLifecycle }

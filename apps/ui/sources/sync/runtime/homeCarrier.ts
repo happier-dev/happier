@@ -15,6 +15,9 @@
  * (which must stay lazily loaded).
  */
 
+import type { IrohHomeCarrierFailureClassification } from '@happier-dev/iroh-native';
+import type { PreparedHomeCertificateEndpoint } from './homeClientCertificates/runtime';
+
 /**
  * Engine.IO's `createSocket` contract, narrowed to what a carrier supplies:
  * given the URI Engine.IO wants to reach, return a `WebSocket`-like object.
@@ -31,6 +34,13 @@ export class ServerScopedTransportUnavailableError extends Error {
     constructor() {
         super('No verified transport is available for the target Home');
         this.name = 'ServerScopedTransportUnavailableError';
+    }
+}
+
+export class HomeCarrierAuthenticationRefusal extends Error {
+    constructor(readonly code: NonNullable<IrohHomeCarrierFailureClassification['authRefusal']>, cause: unknown) {
+        super('Home carrier authentication was refused', { cause });
+        this.name = 'HomeCarrierAuthenticationRefusal';
     }
 }
 
@@ -59,3 +69,23 @@ export type HomeCarrier = Readonly<{
     request: (url: string, init: RequestInit, beforeIssue?: HomeCarrierBeforeIssue) => Promise<Response>;
     createWebSocket: HomeCarrierWebSocketFactory;
 }>;
+
+/** Everything a request needs to reach a Home. The three travel together: a missing one is another route. */
+export type HomeTransportFields = Readonly<{
+    runtimeOrigin?: string;
+    homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
+}>;
+
+/** Pass a resolved transport on whole, instead of copying its fields one by one. */
+export function homeTransportFields(transport: Readonly<{
+    runtimeOrigin?: string | null;
+    homeCarrier?: HomeCarrier | null;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint | null;
+}> | null | undefined): HomeTransportFields {
+    return {
+        ...(transport?.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
+        ...(transport?.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+        ...(transport?.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
+    };
+}

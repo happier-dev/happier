@@ -139,6 +139,10 @@ afterEach(async () => {
     await account.reset();
 });
 
+const [{ ReviewDetailHost }, { ReviewDetailView }] = await Promise.all([
+    import('@/components/reviews/detail/ReviewDetailHost'),
+    import('@/components/reviews/detail/ReviewDetailView'),
+]);
 const { SourceControlSettingsView } = await import('./SourceControlSettingsView');
 const { Item } = await import('@/components/ui/lists/Item');
 const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
@@ -188,10 +192,14 @@ describe('SourceControlSettingsView', () => {
             const email = screen.findByTestId('settings.sourceControl.gitIdentity.email');
             expect(name).not.toBeNull();
             expect(email).not.toBeNull();
+            // Nothing is typed yet, so there is nothing to save and nothing to cancel.
+            expect(screen.findByTestId('settings.sourceControl.gitIdentity.save')!.props.disabled).toBe(true);
+            expect(screen.findByTestId('settings.sourceControl.gitIdentity.cancel')!.props.disabled).toBe(true);
             await act(async () => {
                 name!.props.onChangeText('Alex Example');
                 email!.props.onChangeText('alex@example.test');
             });
+            expect(screen.findByTestId('settings.sourceControl.gitIdentity.cancel')!.props.disabled).toBe(false);
             expect(storage.getState().settings.scmGitIdentity).toBeNull();
             await screen.pressByTestIdAsync('settings.sourceControl.gitIdentity.save');
             await vi.waitFor(() => expect(storage.getState().settings.scmGitIdentity).toEqual({
@@ -240,10 +248,6 @@ describe('SourceControlSettingsView', () => {
     });
 
     it('changes the open Review Host from the lowest score to the median through the mounted Settings control', async () => {
-        const [{ ReviewDetailHost }, { ReviewDetailView }] = await Promise.all([
-            import('@/components/reviews/detail/ReviewDetailHost'),
-            import('@/components/reviews/detail/ReviewDetailView'),
-        ]);
         const artifact: DecryptedArtifact = {
             id: 'quality-review', title: 'Quality Review', isDecrypted: true,
             header: { kind: 'review.v1', v: 1, reviewId: 'quality-review', title: 'Quality Review' },
@@ -254,9 +258,13 @@ describe('SourceControlSettingsView', () => {
                 ] }] }),
             access: 'owner', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         };
+        await restoreViewAccount();
+        const addressedScope = captureActiveServerAccountScopeLifetime()?.scope;
+        if (!addressedScope) throw new Error('Expected the mounted Settings Account');
+        rpc.intercept(RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST, async () => ({ success: true, results: [], count: 0, bytes: 0 }));
         const screen = await renderView(<>
             <SourceControlSettingsView />
-            <ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />
+            <ReviewDetailHost artifact={artifact} addressedScope={addressedScope} bodyState="ready" onRetry={() => {}} />
         </>);
         const readQuality = () => screen.tree.findByType(ReviewDetailView).props.quality;
         expect(readQuality()).toMatchObject({ aggregation: 'lowest', score: 1 });
@@ -297,6 +305,15 @@ describe('SourceControlSettingsView', () => {
         } finally {
             vi.unstubAllEnvs();
         }
+    });
+    it('turns the Walkthrough controls off together while Explain changes is off', async () => {
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
+        try {
+            expect(screen.findByTestId('settings.sourceControl.outputLanguage')!.props.disabled).toBe(true);
+            screen.pressRowByTitle('walkthroughSettings.enabled');
+            await vi.waitFor(() => expect(storage.getState().settings['scm.diffSummary.enabled']).toEqual(true));
+            await vi.waitFor(() => expect(screen.findByTestId('settings.sourceControl.outputLanguage')!.props.disabled).toBeFalsy());
+        } finally { await screen.unmount(); }
     });
     it('writes explicit explain preferences but does not offer prefetch without an eligible selected model', async () => {
         const screen = await renderView(React.createElement(SourceControlSettingsView));
@@ -709,5 +726,39 @@ describe('SourceControlSettingsView', () => {
         await vi.waitFor(() => expect(storage.getState().settings.voiceCleanupRunnerV1).toBe('inherit'));
         await act(async () => { screen.pressRowByTitle('settingsBackgroundTasks.turnOff'); });
         await vi.waitFor(() => expect(storage.getState().settings.voiceCleanupRunnerV1).toBeNull());
+    });
+
+    it('draws an opened runner as a labelled row of its group, not a bare select', async () => {
+        const { BackgroundTasksSettingsView } = await import('../llmTasks/BackgroundTasksSettingsView');
+        const screen = await renderView(<BackgroundTasksSettingsView />);
+        const runnerRows = () => screen.findAll((node) => /^background-tasks-session_title-.+-row$/.test(String(node.props?.testID ?? '')));
+        expect(runnerRows()).toHaveLength(0);
+        await act(async () => { screen.pressRowByTitle('settingsBackgroundTasks.defaultRunner'); });
+        expect(runnerRows().length).toBeGreaterThan(0);
+    });
+
+    it('announces a runner row as expanded only while its choices are open', async () => {
+        const { BackgroundTasksSettingsView } = await import('../llmTasks/BackgroundTasksSettingsView');
+        const { BACKGROUND_TASKS_SETTINGS } = await import('../llmTasks/backgroundTasksSettings');
+        const screen = await renderView(<BackgroundTasksSettingsView />);
+        const header = () => screen.findByTestId(`background-tasks-${BACKGROUND_TASKS_SETTINGS.settings.defaultRunner.anchor}`);
+        expect(header()?.props.accessibilityState?.expanded).toBe(false);
+        await act(async () => { screen.pressRowByTitle('settingsBackgroundTasks.defaultRunner'); });
+        expect(header()?.props.accessibilityState?.expanded).toBe(true);
+    });
+
+    it('lists the session title generator directly above the Session titles runner', async () => {
+        const { BackgroundTasksSettingsView } = await import('../llmTasks/BackgroundTasksSettingsView');
+        const { BACKGROUND_TASKS_SETTINGS } = await import('../llmTasks/backgroundTasksSettings');
+        const screen = await renderView(<BackgroundTasksSettingsView />);
+        const refs = BACKGROUND_TASKS_SETTINGS.settings;
+        const rowIds = [
+            'background-tasks-session-title-generator',
+            ...[refs.sessionTitleRunner, refs.commitMessageRunner, refs.voiceCleanupRunner, refs.memoryRunner].map((ref) => `background-tasks-${ref.anchor}`),
+        ];
+        const order = screen.findAll((node) => rowIds.includes(String(node.props?.testID ?? '')))
+            .map((node) => String(node.props.testID));
+        const seen = [...new Set(order)];
+        expect(seen[seen.indexOf('background-tasks-session-title-generator') + 1]).toBe(`background-tasks-${refs.sessionTitleRunner.anchor}`);
     });
 });

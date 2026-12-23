@@ -167,7 +167,7 @@ export function presentProviderModelRow(input: Readonly<{
                 tokens: formatWithCachedNumberFormatter(input.reportedOutputTokens),
             }));
         }
-        if (input.reportedMessagesUpdates) {
+        if (input.reportedMessagesUpdates && 'systemPromptUpdate' in input.reportedMessagesUpdates) {
             pushDetail(t('settingsProviders.models.reportedMessagesUpdates', {
                 protocol: endpointProtocolLabel('anthropic'),
                 systemInHistory: input.reportedMessagesUpdates.systemPromptUpdate === 'in-history',

@@ -15,7 +15,6 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { createJiti } from 'jiti';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { ErrorCode as McpErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { readEffectiveAgentSessionCompactionCapability } from '@happier-dev/agents';
 import { applyModelIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { SessionStartupInputRefusalError } from '@/agent/runtime/session/input/sessionStartupInputRefusal';
@@ -182,7 +181,7 @@ import {
 import { createNativeAgentSessionServices } from './nativeAgentSessionInteractions';
 import type { UsageObservation } from '@/usage/usageObservation';
 import { buildUsageEventIngestRequest } from '@/usage/buildUsageEventIngestRequest';
-import type { RuntimeTurnPromptMeta } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createPluginTerminalHostService } from '@/plugins/runtime/context/terminalHost';
 import type { SessionClientPort } from '@/api/session/sessionClientPort';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
@@ -253,12 +252,13 @@ import { createBoundedAgentExternalSessionsContribution } from '@/session/extern
 import { createAgentExternalSessionsExecutionSurface } from '@/agent/runtime/registry/agentExternalSessionsExecutionSurface';
 import { resolveExternalSessionSourceFromAgentProjection } from '@/plugins/projection/registry/externalSessionSources';
 import { deriveNativeUsageAccountingIdentity, deriveNativeUsageOverlapIdentity } from '@/usage/collector/nativeUsageAccountingIdentity';
-import { loadCommittedTranscriptLocalIdBaseline } from '@/api/session/client/transcript/committedTranscriptLocalIdBaseline';
+import { getSessionCommittedTranscriptLocalIds, loadCommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { ApprovalRequestSchema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { SdkErrorCode } from "@modelcontextprotocol/server";
 
 it.each([undefined, []])('omits MCP servers without probing them when deny allows no tools (%j)', async (allowedTools) => {
     const policy = { unlistedTools: 'deny' as const, allowedTools };
@@ -3809,20 +3809,57 @@ describe('native Agent session host adapter', () => {
         }
     });
 
-    it('observes history through the admitted Cloud runtime and its replacement', async () => {
+    it('reads Cloud replay once per binding and recognizes a same-sequence alias committed after resume', async () => {
         const agentId = 'acme-cloud-observer';
         const { agent, backend } = createExternalContributionFixtures(agentId);
         const runtimeDescriptorV1 = { v: 1, agentId, agent: { source: 'cloud' } } as const;
         const directory = '/tmp/acme-cloud-observer';
         const binding = buildPluginSessionBindingInput({ credentials, directory, startedBy: 'terminal' });
-        const read = vi.fn(async () => ({
-            status: 'unavailable' as const,
-            diagnostic: { code: 'vendor_history_not_entitled', severity: 'error' as const },
-        }));
-        const replacementRead = vi.fn(async () => ({
-            status: 'unavailable' as const,
-            diagnostic: { code: 'vendor_history_absent', severity: 'error' as const },
-        }));
+        const sessionId = 'cloud-observer';
+        const messageCount = 6_001;
+        let baselinePages = 0;
+        let resumeAliasCommitted = false;
+        const delivered: string[] = [];
+        const sessionPort: ReturnType<typeof createNativeSessionClientTestPort> = createNativeSessionClientTestPort(sessionId, {
+            fetchCommittedTranscriptLocalIdBaseline: options => loadCommittedTranscriptLocalIdBaseline({
+                ...options,
+                localIds: getSessionCommittedTranscriptLocalIds(sessionPort),
+                async fetchPage({ limit, beforeSeq }) {
+                    baselinePages++;
+                    const newest = (beforeSeq ?? messageCount + 1) - 1;
+                    const count = Math.min(newest, limit);
+                    const messages = Array.from({ length: count }, (_row, index) => {
+                        const seq = newest - index;
+                        const localId = seq === 1 ? 'native-1' : `segment-${seq}`;
+                        return {
+                            seq, localId,
+                            ...(seq === 6 && resumeAliasCommitted ? {
+                                meta: {
+                                    happierStreamSegmentV1: {
+                                        v: 1, segmentKind: 'assistant', segmentState: 'complete',
+                                        segmentLocalId: localId, sourceMessageId: 'native-6',
+                                    },
+                                },
+                            } : {}),
+                        };
+                    });
+                    const hasMore = newest > count;
+                    return { messages, hasMore, nextBeforeSeq: hasMore ? newest - count + 1 : null };
+                },
+            }),
+            enqueueAgentMessageCommitted: async (_provider, _body, { localId }) => {
+                delivered.push(localId);
+                return { persisted: true, delivered: true, committedSequence: messageCount + 1 };
+            },
+        } satisfies Pick<SessionClientPort, 'fetchCommittedTranscriptLocalIdBaseline' | 'enqueueAgentMessageCommitted'>);
+        const replay = (...sequences: number[]) => ({
+            status: 'replay' as const,
+            events: sequences.map(seq => ({
+                kind: 'transcript-message-committed' as const, role: 'assistant' as const,
+                sequence: seq, sessionId, messageId: `native-${seq}`, text: `provider row ${seq}`, emittedAtMs: 1,
+            })),
+            nextCursor: sequences.length ? `provider-${sequences.at(-1)}` : null,
+        });
         const plan = await createNativeAgentRuntimeSessionPlan({
             runtime: { sessions: { async open(request) {
                 expect(request.runtimeDescriptorV1).toEqual(runtimeDescriptorV1);
@@ -3830,7 +3867,10 @@ describe('native Agent session host adapter', () => {
                     send: async () => ({ status: 'admitted' }),
                     watch: () => ({ dispose() {} }),
                     dispose() {},
-                    readCloudTranscript: request.kind === 'resume' ? replacementRead : read,
+                    readCloudTranscript: async () => {
+                        if (request.kind !== 'resume') return replay(1);
+                        return resumeAliasCommitted ? replay(6, messageCount + 1) : replay();
+                    },
                 };
             } } },
             lease: createLease(agentId), agent, backend,
@@ -3840,20 +3880,27 @@ describe('native Agent session host adapter', () => {
         if (!plan.config.createSessionRuntime) throw new Error('expected runtime factory');
         const created = await plan.config.createSessionRuntime({
             directory, metadata: { runtimeDescriptorV1 }, machineId: 'machine-1',
-            session: createNativeSessionClientTestPort('cloud-observer'),
+            session: sessionPort,
             transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
             getPermissionMode: () => 'default', setThinking() {}, memoryRecallGuidanceEnabled: false,
         } as never);
         try {
             const observe = created.nativeRuntime?.observeCloudTranscript;
             if (!observe) throw new Error('Cloud observation did not reach the bound host runtime');
-            await expect(observe()).resolves.toEqual({ status: 'unavailable', code: 'vendor_history_not_entitled' });
+            expect(baselinePages).toBe(0);
+            await expect(observe()).resolves.toEqual({ status: 'observed' });
+            expect({ baselinePages, delivered }).toEqual({ baselinePages: 13, delivered: [] });
             await created.operations.resetOrDisposeRuntime('runtime_recovery', {
                 kind: 'resume', providerSessionId: 'exact-provider-session', importHistory: false,
             });
-            await expect(observe()).resolves.toEqual({ status: 'unavailable', code: 'vendor_history_absent' });
-            expect(read).toHaveBeenCalledOnce();
-            expect(replacementRead).toHaveBeenCalledOnce();
+            await expect(observe()).resolves.toEqual({ status: 'observed' });
+            const pagesBeforeResumedReplay = baselinePages;
+            // The finalizer adds a native ID to the existing durable row. Its sequence stays 6.
+            resumeAliasCommitted = true;
+            await expect(observe()).resolves.toEqual({ status: 'observed' });
+            expect({ pagesBeforeResumedReplay, baselinePages, delivered }).toEqual({
+                pagesBeforeResumedReplay: 13, baselinePages: 26, delivered: ['native-6002'],
+            });
         } finally {
             await created.operations.resetOrDisposeRuntime('runtime_recovery');
         }
@@ -7506,11 +7553,11 @@ describe('native Agent session host adapter', () => {
             request: { kind: 'create', sessionId: 'codex-catalog-refusal', cwd: '/repo' },
             failure: { phase: 'agent_runtime_open', code: 'mcp_tool_catalog_unavailable',
                 failureCause: expect.objectContaining({ phase: 'client_start', failureReason: 'unclassified_provider_error',
-                    providerErrorCode: McpErrorCode.ConnectionClosed }) } }));
+                    providerErrorCode: SdkErrorCode.ConnectionClosed }) } }));
         expect(attestations).not.toContainEqual(expect.objectContaining({ phase: 'prepare' }));
     });
 
-    it.each(['before-open', 'factory-open', 'outcome-unknown', 'action-outcome-unknown', 'after-commit', 'commit-ack-lost', 'typed-startup', 'typed-startup-cleanup-fails', 'attestation-unavailable'] as const)(
+    it.each(['before-open', 'factory-open', 'outcome-unknown', 'action-outcome-unknown', 'after-commit', 'commit-ack-lost', 'typed-startup', 'typed-startup-cleanup-fails', 'startup-child-exit', 'attestation-unavailable'] as const)(
         'preserves native startup outcome for %s without exposing the native error body', async phase => {
         const agentId = 'acme-failed-construction';
         const contributions = createExternalContributionFixtures(agentId);
@@ -7524,6 +7571,11 @@ describe('native Agent session host adapter', () => {
                     watch: () => ({ dispose: () => undefined }), dispose: async () => undefined };
                 if (phase === 'outcome-unknown') throw createNativeAgentSessionEffectBoundaryError('outcome_unknown_after_dispatch');
                 if (phase === 'action-outcome-unknown') throw new PluginError({ code: 'action_outcome_unknown', message: 'PRIVATE_ACTION_BODY' });
+                if (phase === 'startup-child-exit') throw Object.assign(new Error('PRIVATE_NATIVE_CONSTRUCTION'), {
+                    failureCause: { code: 'agent_startup_transport_failed', phase: 'client_start',
+                        failureReason: 'unclassified_provider_error', providerErrorCode: 1,
+                        providerErrorMessage: 'Native initialization refused\napi_key=[REDACTED]' },
+                });
                 if (typedStartup) throw new PluginError({ code: 'agent_startup_failed',
                     message: 'PRIVATE_NATIVE_CONSTRUCTION', details: { failureCause: { code: 'agent_startup_failed',
                         phase: 'client_start', failureReason: 'unclassified_provider_error',
@@ -7560,6 +7612,13 @@ describe('native Agent session host adapter', () => {
         if (phase === 'outcome-unknown' || phase === 'action-outcome-unknown' || phase === 'after-commit' || phase === 'commit-ack-lost' || phase === 'attestation-unavailable') {
             expect(attestations).not.toContainEqual(expect.objectContaining({ phase: 'refused' }));
             if (phase === 'after-commit' || phase === 'commit-ack-lost') expect(attestations).toContainEqual(expect.objectContaining({ phase: 'commit' }));
+        } else if (phase === 'startup-child-exit') {
+            expect(attestations).toContainEqual(expect.objectContaining({ phase: 'refused',
+                failure: expect.objectContaining({ failureCause: expect.objectContaining({
+                    code: 'agent_startup_transport_failed', phase: 'client_start', providerErrorCode: 1,
+                    providerErrorMessage: expect.stringContaining('Native initialization refused'),
+                }) }),
+            }));
         } else {
             expect(attestations).toContainEqual(expect.objectContaining({ phase: 'refused',
                 request: { kind: 'create', sessionId: 'failed-construction', cwd: '/repo' }, providerSessionId: null,
@@ -11904,8 +11963,15 @@ describe('native Agent session host adapter', () => {
             session, 'continuation-session', undefined, undefined, undefined, undefined, undefined,
             undefined, undefined, [], undefined, undefined, undefined, reader => { readWitness = reader; },
         );
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId: 'continuation-session', enqueueSessionTurnMutation: mutation => { mutations.push(mutation); },
+            },
+            readCurrentTurnInput: () => runtime.readCurrentTurnAuthorityInput?.() ?? null,
+        });
         runtime.subscribeRuntimeEvents(event => {
             if (event.kind === 'turn-start') starts.push(parseHostEventPayloadV1('@happier/runtime/turn-start', event));
+            lifecycle.observeRuntimeEvent(event);
         });
         await runtime.sendTurnPrompt('first', {
             localId: 'input-original', turnId: 'first', userMessageSeq: 10,
@@ -11928,6 +11994,14 @@ describe('native Agent session host adapter', () => {
             inputId: 'input-original', turnId: 'continued', userMessageSeq: 10,
             causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
         });
+        await lifecycle.drainAcceptedLifecycle();
+        expect(mutations.filter(mutation => mutation.action === 'begin')).toMatchObject([
+            { turnId: 'first', currentAuthorityInputId: 'input-original' },
+            { turnId: 'second', currentAuthorityInputId: 'input-newer' },
+            { turnId: 'continued', currentAuthorityInputId: 'input-original' },
+        ]);
+        expect(mutations.find(mutation => mutation.action === 'begin' && mutation.turnId === 'continued'))
+            .not.toHaveProperty('startingInputId');
         emit({ kind: 'turn-complete', turnId: 'continued' });
         expect(readWitness()).toBeNull();
         emit({ kind: 'turn-start', turnId: 'reused', startedBy: 'provider', causedByTurnId: 'first', continuationId: 'task' });
@@ -12079,7 +12153,11 @@ describe('native Agent session host adapter', () => {
         const persona = { serverId: 'home', sessionId };
         const attribution = { requestRef: 'initial', requester, persona, origin: null };
         const caller = { kind: 'session' as const, sessionId, starterDepth: 1, turnDepth: 2 };
-        const ceiling = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const };
+        const ceiling = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const,
+            sourceAuthority: { kind: 'mediatedExternal' as const, mediatorPluginId: 'happier.channels',
+                sourceRef: 'binding-1', sourceRevisionOrEpoch: 'rev-1', remoteApprovalMaxScope: 'off' as const,
+                admittedPermissionCeiling: 'default' as const, approvalProfileId: 'profile:channel-original' },
+        };
         const narrowed = {
             kind: 'admittedSessionInputV1' as const,
             admittedPermissionCeiling: 'read-only' as const,
@@ -12088,6 +12166,7 @@ describe('native Agent session host adapter', () => {
                 mediatorPluginId: 'happier.channels',
                 sourceRef: 'binding-1',
                 sourceRevisionOrEpoch: 'rev-1',
+                approvalProfileId: 'profile:channel-steered',
                 admittedPermissionCeiling: 'read-only' as const,
                 remoteApprovalMaxScope: 'off' as const,
             },
@@ -12117,11 +12196,22 @@ describe('native Agent session host adapter', () => {
         };
         const acceptSteer = () => {
             if (!deliveredSteer) throw new Error('Expected steer dispatch');
-            listener?.({ ...identity(), kind: 'input-accepted', inputIds: deliveredSteer.inputIds, delivery: deliveredSteer.delivery });
+            listener?.({ ...identity(), emittedAtMs: 100, kind: 'input-accepted', inputIds: deliveredSteer.inputIds, delivery: deliveredSteer.delivery });
             deliveredSteer = undefined;
         };
         const runtime = createNativeAgentSessionOperations(session, sessionId);
         const read = () => runtime.readActiveTurnAdmissionWitness?.();
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId, enqueueSessionTurnMutation: mutation => { mutations.push(mutation); },
+            },
+            readStartingInput: id => {
+                const inputId = runtime.readTurnStartingInputId?.(id);
+                return inputId ? { turnId: id, inputId } : null;
+            },
+            readCurrentTurnInput: () => runtime.readCurrentTurnAuthorityInput?.() ?? null,
+        });
+        runtime.subscribeRuntimeEvents(event => lifecycle.observeRuntimeEvent(event));
 
         try {
             await runtime.sendTurnPrompt('initial', {
@@ -12129,13 +12219,22 @@ describe('native Agent session host adapter', () => {
                 userMessageSeq: 7, userMessageSeqs: [6, 7],
                 causalPermissionAuthority: ceiling, actionRequestAttributionV1: attribution,
             });
-            const admitted = read();
+            let admitted = read();
             expect(admitted).toMatchObject({ inputId: 'initial', turnId, agentStartCaller: caller, causalPermissionAuthority: ceiling });
+            await runtime.steerInFlightTurn('owner steer without a profile', { localId: 'owner-first' });
+            acceptSteer();
+            await lifecycle.drainAcceptedLifecycle();
+            expect(runtime.readCurrentTurnAuthorityInput?.()).toEqual({ turnId, inputId: 'initial' });
+            expect(read()?.causalPermissionAuthority?.sourceAuthority?.approvalProfileId).toBe('profile:channel-original');
+            expect(mutations.filter(mutation => mutation.action === 'touch_active')).toHaveLength(0);
+            admitted = read();
             await runtime.steerInFlightTurn('narrow', {
                 localId: 'narrow', userMessageSeq: 8, userMessageSeqs: [8],
                 causalPermissionAuthority: narrowed, actionRequestAttributionV1: { ...attribution, requestRef: 'narrow' },
             });
             expect(read()).toEqual(admitted);
+            await lifecycle.drainAcceptedLifecycle();
+            expect(mutations.filter(mutation => mutation.action === 'touch_active')).toHaveLength(0);
             Object.assign(deliveredSteer?.causalPermissionAuthority ?? {}, { admittedPermissionCeiling: 'yolo' });
             acceptSteer();
             expect(read()).toMatchObject({
@@ -12150,16 +12249,34 @@ describe('native Agent session host adapter', () => {
             await runtime.steerInFlightTurn('legacy', { localId: 'legacy' });
             acceptSteer();
             expect(read()).toMatchObject({ inputId: 'initial', sourceInputId: 'legacy', causalPermissionAuthority: ceiling, actionRequestAttributionV1: attribution });
+            await lifecycle.drainAcceptedLifecycle();
+            expect(runtime.readCurrentTurnAuthorityInput?.()).toEqual({ turnId, inputId: 'initial' });
+            expect(read()?.causalPermissionAuthority?.sourceAuthority?.approvalProfileId).toBe('profile:channel-original');
+            expect(mutations.filter(mutation => mutation.action === 'begin')).toMatchObject([
+                { turnId, startingInputId: 'initial', currentAuthorityInputId: 'initial' },
+            ]);
+            expect(mutations.filter(mutation => mutation.action === 'touch_active')).toMatchObject([
+                { turnId, currentAuthorityInputId: 'narrow' },
+                { turnId, currentAuthorityInputId: 'initial' },
+            ]);
+            expect(mutations.filter(mutation => mutation.action === 'touch_active').every(mutation => !('startingInputId' in mutation))).toBe(true);
+            await runtime.steerInFlightTurn('another owner steer', { localId: 'owner-again' });
+            acceptSteer();
+            await lifecycle.drainAcceptedLifecycle();
+            expect(runtime.readCurrentTurnAuthorityInput?.()).toEqual({ turnId, inputId: 'initial' });
+            expect(mutations.filter(mutation => mutation.action === 'touch_active')).toHaveLength(2);
 
             const previousSource = read();
             await expect(runtime.steerInFlightTurn('authority change', {
                 localId: 'authority-change',
                 ...(change === 'permission'
-                    ? { causalPermissionAuthority: { ...ceiling, admittedPermissionCeiling: 'yolo' } }
+                    ? { causalPermissionAuthority: { ...ceiling, admittedPermissionCeiling: 'yolo',
+                        sourceAuthority: { ...ceiling.sourceAuthority, admittedPermissionCeiling: 'yolo' } } }
                     : { actionRequestAttributionV1: { ...attribution, requester: { ...requester, accountId: 'other' } } }),
             })).rejects.toThrow('requires fresh turn admission');
             expect(deliveredSteer).toBeUndefined();
             expect(read()).toEqual(previousSource);
+            expect(runtime.readCurrentTurnAuthorityInput?.()).toEqual({ turnId, inputId: 'initial' });
 
             listener?.({ ...identity(), kind: 'turn-complete', turnId });
             await runtime.sendTurnPrompt('fresh turn', {

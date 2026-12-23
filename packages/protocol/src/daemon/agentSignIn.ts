@@ -6,7 +6,10 @@ import { DaemonTerminalLaunchIntentSchema, DaemonTerminalCloseResponseSchema } f
 
 export { AGENT_SIGN_IN_PREPARE_RPC_METHOD, AGENT_SIGN_IN_STATUS_RPC_METHOD } from './agentSignInMethods.js';
 
-export const AgentSignInStatusRequestSchema = lazyZodSchema(() => z.strictObject({ agentId: z.string().check(z.trim(), z.minLength(1)) }));
+export const AgentSignInStatusRequestSchema = lazyZodSchema(() => z.strictObject({
+  agentId: z.string().check(z.trim(), z.minLength(1)),
+  definitionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}));
 export const AgentSignInPrepareRequestSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AgentSignInStatusRequestSchema, {
   method: z.optional(z.enum(['native', 'connected'])),
   serviceId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -75,6 +78,7 @@ export type MachinesAgentsSignInStartOutput =
   | Exclude<z.output<typeof MachinesAgentsSignInStartOutputSchema>, { status: string }>
   | ConnectedAccountAttemptResponse;
 
-export function machineAgentSignInTerminalKey(machineId: string, agentId: string): string {
-  return `provider-login:${machineId}:${agentId}`;
+export function machineAgentSignInTerminalKey(machineId: string, agentId: string, definitionId?: string): string {
+  return definitionId === undefined ? `provider-login:${machineId}:${agentId}`
+    : `provider-login-definition:${JSON.stringify([machineId, definitionId])}`;
 }

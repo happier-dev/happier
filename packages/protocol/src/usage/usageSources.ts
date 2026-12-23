@@ -54,6 +54,12 @@ export function buildUsageSourceDismissalsKvKey(machineId: string): string {
   return usageSourceDismissalsKvPrefix + encodeURIComponent(machineId);
 }
 
+/** Broad inventory reads merge Account disposition. Exact source reads stay on the Machine. */
+export function usageSourceInventoryReadsDismissals(admittedInput: unknown): boolean {
+  return typeof admittedInput === 'object' && admittedInput !== null
+    && (!('sourceId' in admittedInput) || admittedInput.sourceId === undefined);
+}
+
 export function isUsageSourceDismissalsKvKey(key: string): boolean {
   if (!key.startsWith(usageSourceDismissalsKvPrefix)) return false;
   try {
@@ -77,7 +83,7 @@ export function isUsageSourceMissing(source: Pick<UsageSourceV1, 'root' | 'conse
   if (source.errorCode && source.errorCode !== 'source_unavailable' && source.errorCode !== 'agent_unavailable'
       && source.errorCode !== 'unavailable' && source.errorCode !== 'unsupported') return false;
   return source.root.path === null && source.consent === 'disabled' && source.pendingCount === 0 && source.asOfMs === null
-    && (source.status === 'unavailable' || source.status === 'unsupported' || source.status === 'error');
+    && (source.status === 'unavailable' || source.status === 'error');
 }
 
 /** Discovery presentation only; capture custody and per-root consent/history are never removed. */

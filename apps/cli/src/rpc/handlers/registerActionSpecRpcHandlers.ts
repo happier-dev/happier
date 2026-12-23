@@ -24,6 +24,7 @@ import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/acti
 import { ActionOperationFailureV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { ManagedMachineActionIdV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_MACHINE_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { SKILL_MACHINE_ACTION_OUTPUT_SCHEMAS_V1, type SkillMachineActionIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 
 import {
@@ -139,19 +140,20 @@ export function unwrapActionResultForRpc(actionId: ActionId, result: ActionExecu
     if (result.ok) {
         return result.result;
     }
-    let details: unknown = projectSessionHandoffFailureDetails(actionId, result) ?? ((actionId === 'execution.run.start'
-        || (actionId === 'execution.run.ensure_or_start'
+    const runStartDetails = (actionId === 'execution.run.start'
+        || ((actionId === 'execution.run.ensure_or_start' || actionId === 'execution.run.action')
             && readObjectValue(result.details, 'executionRunStart') !== undefined))
         ? withExecutionRunStartFailureDetails(
             result.details,
             readExecutionRunStartRunCreation(result.details),
         )
-        : undefined);
+        : undefined;
+    let details: unknown = projectSessionHandoffFailureDetails(actionId, result) ?? runStartDetails;
     if (actionId === 'execution.run.action') {
         const runtimeIssueV1 = sanitizeSessionRuntimeIssueV1(readObjectValue(result.details, 'runtimeIssueV1'));
         const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(result);
         if (runtimeIssueV1 || uxDiagnostic) {
-            details = { ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}), ...(uxDiagnostic ? { uxDiagnostic } : {}) };
+            details = { ...runStartDetails, ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}), ...(uxDiagnostic ? { uxDiagnostic } : {}) };
         }
     }
     if (result.errorCode === 'unsupported_action') {
@@ -236,7 +238,8 @@ async function resolveActionExecutor<TActionId extends ActionId>(
 ): Promise<RpcActionExecutor<TActionId>> {
     const requester = readRequesterAccountRpcActionExecutor({ actionId: request.actionId,
         requesterApprovalDecision: request.ingress?.requesterApprovalDecision,
-        callerInputAuthorization: request.ingress?.callerInputAuthorization });
+        callerInputAuthorization: request.ingress?.callerInputAuthorization,
+        rpcSessionAuthorization: request.ingress?.authorization?.kind === 'session.write' ? request.ingress.authorization : undefined });
     if (requester) return requester;
     if (params.actionExecutor) {
         return params.actionExecutor;
@@ -363,7 +366,9 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
             const typedActionId = actionId;
             if (context?.machineAdmission
                 && (typedActionId === 'session.spawn_new' || typedActionId === 'execution.run.start'
-                    || typedActionId === 'workflow.run.start')
+                    || typedActionId === 'workflow.run.start'
+                    // These reach every managed Machine of the Account they run as, not only this one.
+                    || MANAGED_MACHINE_ACTION_IDS_V1.some(id => id === typedActionId))
                 && !await (await import('@/daemon/lifecycle/requesterWorkAttribution')).canUseCustodianAccountForMachineRequest(context)
                 && !(typedActionId !== 'session.spawn_new' && context.callerInputAuthorization?.requesterAccountExecutor
                     && await context.callerInputAuthorization.requesterAccountProjection?.isCurrent())
@@ -499,6 +504,7 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                     ...(context?.machineAdmission ? { machineAdmission: context.machineAdmission } : {}),
                     ...(context?.verifyMachineAdmissionCurrent ? { verifyMachineAdmissionCurrent: context.verifyMachineAdmissionCurrent } : {}),
                     ...(context?.requesterSessionBootstrap ? { requesterSessionBootstrap: context.requesterSessionBootstrap } : {}),
+                    ...(context?.settleHandoffWorkspaceEndpoints ? { settleHandoffWorkspaceEndpoints: context.settleHandoffWorkspaceEndpoints } : {}),
                     ...(context?.admittedStopSessionId ? { admittedStopSessionId: context.admittedStopSessionId } : {}),
                     ...(context?.callerInputAuthorization ? { callerInputAuthorization: context.callerInputAuthorization } : {}),
                     ...(context?.originalActionEnvelope ? { originalActionEnvelope: context.originalActionEnvelope } : {}),

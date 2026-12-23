@@ -550,7 +550,7 @@ describe('session trigger form', () => {
         });
         expect(readSessionAttentionKindFilter(blocked)).toEqual({ kind: 'kinds', kinds: ['blocked'] });
 
-        // Selecting a different kind replaces the /attentionKind clause while keeping unrelated clauses.
+        // Both selected kinds share one /attentionKind clause and keep unrelated clauses.
         const withOther = {
             v: 1 as const,
             all: [
@@ -561,7 +561,7 @@ describe('session trigger form', () => {
         expect(setSessionAttentionKindFilter(withOther, 'decision')).toEqual({
             v: 1,
             all: [
-                { field: '/attentionKind', op: 'eq', value: 'decision' },
+                { field: '/attentionKind', op: 'in', values: ['blocked', 'decision'] },
                 { field: '/changedFiles', op: 'eq', value: true },
             ],
         });

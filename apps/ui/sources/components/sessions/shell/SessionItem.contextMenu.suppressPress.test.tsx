@@ -550,59 +550,55 @@ describe('SessionItem context menu press suppression', () => {
         expect(navigateToSessionSpy).toHaveBeenCalledWith('/session/sess_reorder_drag?serverId=server_a', expect.objectContaining({ dangerouslySingular: expect.any(Function) }));
     });
 
-    it('opens the iOS native context menu from a press-in timer before release', async () => {
-        vi.useFakeTimers();
-
+    it.each(['ios', 'android'] as const)('opens once at 350 ms and consumes native %s hold release', async (platform) => {
+        platformState.os = platform;
         const SessionItem = await importSessionItem();
-
-        const session = createSessionFixture({
-            id: 'sess_press_in',
-            seq: 1,
-            createdAt: 1,
-            updatedAt: 1,
-            active: true,
-            activeAt: 1,
-            metadata: null,
-            metadataVersion: 1,
-            agentState: null,
-            agentStateVersion: 1,
-            thinking: false,
-            thinkingAt: 0,
-            presence: 'online',
-        });
-
-        const onNativeContextMenuOpenChange = vi.fn();
-
+        const session = createSessionFixture({ id: 'sess_hold', active: true, metadata: null });
+        const openTimes: number[] = [];
+        let holdStart = 0;
         const screen = await renderScreen(
             <SessionItem
                 session={session}
                 selected={false}
                 compact={false}
-                dragEnabled={false}
                 nativeContextMenuOpen={false}
-                onNativeContextMenuOpenChange={onNativeContextMenuOpenChange}
+                onNativeContextMenuOpenChange={(open) => {
+                    if (open) openTimes.push(Date.now() - holdStart);
+                }}
             />,
         );
 
-        const itemPressable = screen.findHostByTestId('session-list-item-sess_press_in');
-        if (!itemPressable) throw new Error('expected native long-press session pressable');
-        expect(itemPressable.props.onPressIn).toEqual(expect.any(Function));
-
+        vi.useFakeTimers();
+        const row = screen.findHostByTestId('session-list-item-sess_hold');
+        if (!row) throw new Error('expected native long-press session pressable');
+        expect(row.props.onLongPress).toEqual(expect.any(Function));
+        const event = { nativeEvent: { pageX: 16, pageY: 32 } };
+        let armedTimers = 0;
+        let opensBeforeThreshold = 0;
         await act(async () => {
-            itemPressable.props.onPressIn();
+            holdStart = Date.now();
+            const timersBeforePress = vi.getTimerCount();
+            // The test renderer supplies host props, so dispatch the native Pressable boundary
+            // using its configured delay (React Native defaults to 500 ms when absent).
+            setTimeout(() => row.props.onLongPress(event), row.props.delayLongPress ?? 500);
+            row.props.onPressIn?.(event);
+            armedTimers = vi.getTimerCount() - timersBeforePress;
             vi.advanceTimersByTime(349);
+            opensBeforeThreshold = openTimes.length;
         });
-        expect(onNativeContextMenuOpenChange).not.toHaveBeenCalled();
-
+        await act(async () => { vi.advanceTimersByTime(151); });
         await act(async () => {
-            vi.advanceTimersByTime(1);
+            row.props.onPressOut?.(event);
+            await pressTestInstanceAsync(row, 'session row release');
         });
-        expect(onNativeContextMenuOpenChange).toHaveBeenCalledWith(true);
 
-        await act(async () => {
-            await pressTestInstanceAsync(itemPressable, 'session list item');
-        });
+        console.info('[fo-fr23-native-hold]', JSON.stringify({ platform, armedTimers, openTimes, navigations: navigateToSessionSpy.mock.calls.length }));
         expect(navigateToSessionSpy).not.toHaveBeenCalled();
+        expect(opensBeforeThreshold).toBe(0);
+        expect({ armedTimers, openTimes }, 'one native hold timer and one menu open').toEqual({
+            armedTimers: 1,
+            openTimes: [350],
+        });
     });
 
     it('adds Android ripple feedback to the session row pressable', async () => {

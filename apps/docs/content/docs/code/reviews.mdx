@@ -33,8 +33,16 @@ Then start the Review again. This choice is separate from the account you use
 to find merge requests and issues in PRs & Issues. If the checkout is still
 missing, reopen the Project and try again.
 
+When the selected Project Source has a Team audience, Review Start previews who
+will receive the Review. An Agent or integration can request the same preview for
+that Project Source through [Host Actions](/plugins/api/host-actions). Starting the
+Review applies the Home’s current sharing policy.
+
 In **Who**, choose the reviewers and their model, role and connection where
-offered. Each selection has its own launch choices. Add a step when you want
+offered. In development builds, you can also choose a saved Session Preset or
+a Role that runs as a Session. Either starts a fresh, read-only reviewer on
+the Review's Machine. Presets that start a Crew are not listed. Each selection
+has its own launch choices. Add a step when you want
 another stage of review or verification. A generic coding Agent can review
 without native JSON output support; Happier asks for structured findings and
 uses its existing repair turn if needed. A final parsing failure is visible.
@@ -43,6 +51,13 @@ In 0.3 development, a fresh model Session for a Review requires an Agent that
 can enforce read-only workspace access. The Agent picker lists eligible
 Agents for the selected Machine. An existing Session keeps its current
 workspace permissions when you add it as a reviewer.
+
+When a native Codex or Claude Code Review starts from the repository directory,
+the Agent can read project instructions from that checkout. Put Codex guidance
+in `AGENTS.md` and Claude Code guidance in `CLAUDE.md` with project instruction
+loading enabled. The Agent's own instruction settings determine what it loads.
+See [Codex project instructions](https://developers.openai.com/codex/guides/agents-md)
+and [Claude Code project instructions](https://code.claude.com/docs/en/memory).
 
 Setup and unsupported-scope reasons belong to the selected reviewer. Repair its
 setup or choose another reviewer. Happier does not silently replace a captured
@@ -113,6 +128,12 @@ forge, such as "3 of 9 viewed". **Hide viewed** removes those files from the
 list and says how many it hid, with **Show** to bring them back. A file that
 changed after you viewed it loses its mark and says so.
 
+In 0.3 development builds, a queued GitHub Review captures the base and head
+from the event that started it. Happier checks the live head before posting
+to the pull request. A round that covers a selected
+revision range offers comments in the Review publication sheet. Approve and
+Request changes require a round that covers the whole pull request.
+
 A finding can retain a location, explanation, suggested fix and plugin evidence.
 Its relation to the selected changes comes from captured code evidence.
 Insufficient or conflicting evidence stays unknown. A **Seen before** link or
@@ -124,6 +145,12 @@ lists each reviewer's score and reason. In **Settings → Source control → Wal
 choose the lowest score or the median. When the median falls between two whole
 numbers, the displayed score uses the lower one. Partial rounds retain the
 individual reviewer evidence and have no combined score.
+
+In 0.3 development, open a finding to read each Double-check reviewer's
+suggestion and reason. A suggestion to ignore a finding leaves it under
+**Needs decision**. Use **Implement fix** to select findings for Apply, or
+**Ignore** to dismiss them. You can return to the Review later to read the
+suggestions alongside your decisions.
 
 Choose **Implement fix**, **Ignore**, **Decide later** or **Ask for clarification**
 for a finding. A reviewer's verdict and its native evidence remain separate
@@ -167,6 +194,9 @@ commits change only excluded files, Happier leaves the Review as it is.
 Choose **Review all changes** to run a full round. If Happier can’t
 verify the earlier commit or the branch was rewritten, choose **Review all
 changes**. Each new round requests fresh verdicts from the Review’s roster.
+If a new round requests a required Group that has been archived, the
+requirement stays open with no eligible reviewers. Use **Edit requirements**
+in the Review to remove the requirement or choose another reviewer.
 Findings outside a partial round are marked **Not rechecked in this round**,
 and the score and published summary identify the commit range. The built-in
 pull-request push Workflow starts full rounds.
@@ -196,7 +226,10 @@ Stop cancels the selected work. Findings already returned remain subject to
 their reported coverage; cancellation does not establish successful completion.
 Fix an authentication or setup failure on the executing Machine, then retry
 explicitly. For CodeRabbit rate limits, wait for the vendor's reported recovery
-time and retry; Happier does not automatically repeat the review.
+time and retry; Happier does not automatically repeat the review. When
+Happier can read the failed Run for a direct Review, the Review shows the
+failure and offers **New round**. If the Review asks you to re-link the
+Machine, re-link it before retrying.
 
 Start a **New round** when you want another pass on changed code. Resumable
 Agents may offer follow-up; single-run engines start again. Optional

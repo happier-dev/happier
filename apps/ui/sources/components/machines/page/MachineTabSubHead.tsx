@@ -52,17 +52,17 @@ export function MachineTabSubHead(props: Readonly<{
     children?: React.ReactNode;
 }>) {
     const { theme } = useUnistyles();
-    // One Back per page: under a phone bar that already draws one (in-app history), the crumb steps aside, as a
-    // PageHeader's does; a deep link without history keeps it.
+    // A standalone Machine page has a named parent even after a direct link. Tab details
+    // defer to the surrounding Back when that chrome already draws one.
     const chromeShowsBack = useNavigationChromeShowsBack();
-    const back = props.underNativeChrome && chromeShowsBack ? null : props.back;
+    const back = props.placement !== 'page' && props.underNativeChrome && chromeShowsBack ? null : props.back;
     // Its crumb is the page's one Back: inside Settings the shell's floating back steps aside.
     useClaimSettingsBack(back !== null);
     return (
         <ItemGroup surface="none" header="none" testID={props.testID}
             style={props.placement === 'page' ? (props.underNativeChrome ? styles.pageUnderChrome : styles.page) : undefined}>
             {back ? (
-                <HappierPressable testID={back.testID} accessibilityRole="link" accessibilityLabel={back.label}
+                <HappierPressable testID={back.testID} accessibilityRole="button" accessibilityLabel={back.label}
                     onPress={back.onPress} style={(state) => [styles.back, state.pressed ? styles.backPressed : null]}>
                     {(state) => (
                         <>
@@ -76,7 +76,7 @@ export function MachineTabSubHead(props: Readonly<{
             {props.title === null ? null : (
                 <View style={[styles.titleLine, back ? null : styles.titleLineAlone]}>
                     {props.mark ? <View style={styles.mark}>{props.mark}</View> : null}
-                    <Text accessibilityRole="header" aria-level={props.placement === 'page' ? 1 : 2} style={styles.title}>{props.title}</Text>
+                    <Text accessibilityRole="header" aria-level={props.placement === 'page' ? 1 : 2} numberOfLines={2} style={styles.title}>{props.title}</Text>
                     {props.aside ? <Text style={styles.aside}>{props.aside}</Text> : null}
                     {props.actions ? (
                         <View testID={props.testID ? `${props.testID}-actions` : undefined} style={styles.actions}>{props.actions}</View>
@@ -160,7 +160,10 @@ const styles = StyleSheet.create((theme) => ({
         marginTop: theme.space.s4,
         paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx,
     },
+    // A name can be a whole command (a process with no better one): it wraps inside the page and ends after two lines.
     title: {
+        flexShrink: 1,
+        minWidth: 0,
         ...Typography.default('semiBold'),
         ...happierPageTextMetrics('pageTitle'),
         color: theme.colors.text.primary,

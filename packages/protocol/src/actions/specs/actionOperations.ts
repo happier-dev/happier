@@ -192,7 +192,7 @@ function createActionOperationActionSpecs() {
   invocationServerIdForInput: actionInputServerId(ActionOperationActionInputSchemasV1[id], input => input.serverId),
   id, approval: { result: 'required' },
   approvalPolicy: id === ACTION_OPERATION_CANCEL_ACTION_ID_V1
-    ? { uiConfirmation: 'policy', directSurfaces: ['api', 'mcp'] }
+    ? { uiConfirmation: 'policy', directSurfaces: ['api', 'mcp'], mountedHostedUiDirect: true }
     : { uiConfirmation: 'direct' },
   title: titles[id], description: summaries[id],
   safety: id === ACTION_OPERATION_CANCEL_ACTION_ID_V1 || id === ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1 ? 'danger' : 'safe',
@@ -203,7 +203,7 @@ function createActionOperationActionSpecs() {
   bindings: { mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_'),
     ...(id === ACTION_OPERATION_CANCEL_ACTION_ID_V1 ? { rpcMethod: ACTION_OPERATION_RPC_METHODS_V1.cancel } : {}) },
   cli: { commands: [{ path: id.split('.'), visibility: 'canonical' }] },
-  inputHints: { title: titles[id], fields: inputFields[id] },
+  inputHints: { title: titles[id], description: summaries[id], fields: inputFields[id] },
   inputSchema: ActionOperationActionInputSchemasV1[id], outputSchema: ActionOperationActionOutputSchemasV1[id],
   ...(id === ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1 ? {
     approvalInputCustody: 'live_only' as const, projectObservationInput: redactObservationInputPaths('answer'),

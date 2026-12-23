@@ -2,6 +2,7 @@ import {
   createManagedEndpointSupervisor,
   DEFAULT_MANAGED_CONNECTION_POLICY,
 } from '@happier-dev/connection-supervisor';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Machine, MachineMetadata } from '@/api/types';
@@ -9,6 +10,7 @@ import { MachineContentPublicKeyMismatchError } from '@/api/machine/machineRegis
 import type { Settings } from '@/persistence';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
+import { logger } from '@/ui/logger';
 
 import {
   startMachineRegistrationRetryLoop,
@@ -234,6 +236,28 @@ describe('startMachineRegistrationRetryLoop', () => {
     expect(registrationRequest).toHaveBeenCalledTimes(1);
     expect(retryWakeSource.probeReadiness).not.toHaveBeenCalled();
     expect(params.onMachineRegistered).not.toHaveBeenCalled();
+  });
+
+  it('settles registration with the Account content re-link recovery when the local root is missing', async () => {
+    vi.useFakeTimers();
+    const warning = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const onRegistrationSettled = vi.fn();
+    const params = createLoopParams({ onRegistrationSettled });
+    const recovery = new PairingContentRelinkRequiredError();
+    const registrationRequest = vi.mocked(params.api.getOrCreateMachine).mockRejectedValue(recovery);
+
+    try {
+      startMachineRegistrationRetryLoop(params);
+      await flushTimers();
+      expect(onRegistrationSettled).toHaveBeenCalledOnce();
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining(recovery.message), expect.objectContaining({ code: recovery.code }));
+
+      await vi.advanceTimersByTimeAsync(params.machineRegistrationRetryBaseDelayMs);
+      expect(registrationRequest).toHaveBeenCalledTimes(1);
+      expect(params.onMachineRegistered).not.toHaveBeenCalled();
+    } finally {
+      warning.mockRestore();
+    }
   });
 
   it('cleans up a pending readiness wake when shutdown cancels retry sleep', async () => {

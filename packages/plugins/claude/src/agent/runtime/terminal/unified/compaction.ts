@@ -6,6 +6,7 @@ type Compaction = Readonly<{
   phase: 'completed';
   trigger: 'manual' | 'automatic' | 'idle' | 'unknown';
   emittedAtMs: number;
+  historical?: true;
 } & ReturnType<typeof readClaudeCompactionMetadata>>;
 
 /** Assemble native boundary/summary/notice output on the ordered transcript seam. */
@@ -13,7 +14,7 @@ export function createClaudeUnifiedCompactionProjection() {
   let sessionId: string | null = null;
   let pending: Readonly<{ kind: 'boundary' | 'notice'; event: Compaction }> | null = null;
   return {
-    observe(row: unknown, providerSessionId: string, observedAtMs: number): readonly Compaction[] {
+    observe(row: unknown, providerSessionId: string, observedAtMs: number, historical?: true): readonly Compaction[] {
       if (sessionId !== providerSessionId) { sessionId = providerSessionId; pending = null; }
       const classification = classifyClaudeNativeTranscriptRow(row);
       if (classification.sidechain || !classification.row) return [];
@@ -27,7 +28,8 @@ export function createClaudeUnifiedCompactionProjection() {
         const compactionId = createClaudeCompactBoundaryEventId({ providerSessionId,
           nativeBoundaryId: typeof classification.row.uuid === 'string' ? classification.row.uuid : null, observedAtMs });
         if (!compactionId) return [];
-        const event = { compactionId, phase: 'completed' as const, trigger: 'idle' as const, emittedAtMs: observedAtMs };
+        const event = { compactionId, phase: 'completed' as const, trigger: 'idle' as const, emittedAtMs: observedAtMs,
+          ...(historical ? { historical } : {}) };
         pending = { kind: 'notice', event };
         return [event];
       }
@@ -41,11 +43,14 @@ export function createClaudeUnifiedCompactionProjection() {
           ? (metadata as Readonly<Record<string, unknown>>).trigger : undefined;
         const event: Compaction = { compactionId, phase: 'completed', emittedAtMs: observedAtMs,
           trigger: nativeTrigger === 'manual' ? 'manual' : nativeTrigger === 'auto' ? 'automatic' : 'unknown',
+          ...(historical ? { historical } : {}),
           ...(lifecycle.tokenCountBefore === undefined ? {} : { tokenCountBefore: lifecycle.tokenCountBefore }),
           ...(lifecycle.tokenCountAfter === undefined ? {} : { tokenCountAfter: lifecycle.tokenCountAfter }),
           ...(lifecycle.tokenCountSource === undefined ? {} : { tokenCountSource: lifecycle.tokenCountSource }) };
         if (pending?.kind === 'notice' && event.trigger !== 'manual') {
-          const measured = { ...event, compactionId: pending.event.compactionId, trigger: 'idle' as const };
+          // Measurements can arrive after the cutoff for the same historical compaction.
+          const measured = { ...event, compactionId: pending.event.compactionId, trigger: 'idle' as const,
+            ...(pending.event.historical ? { historical: true as const } : {}) };
           pending = null;
           return [measured];
         }

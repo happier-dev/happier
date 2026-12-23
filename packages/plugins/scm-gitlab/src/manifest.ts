@@ -1,6 +1,7 @@
 import { gitlabRepositoryPublishing } from './repositoryPublishing.js';
 import { GITLAB_HOSTING_OPERATION_ACTIONS_V1 } from './hostingActions.js';
 import { GITLAB_HOSTING_OPERATION_ACTION_IDS_V1 } from './hostingActionIds.js';
+import { GITLAB_RESOLVE_REF_ACTION_ID } from './actions/resolveRefActionIds.js';
 import { gitlabPortableAuthentication } from './auth/connectedAccountRuntime.js';
 import { GITLAB_ACCOUNT_ACTIONS, readGitlabActionDeclaration } from './accountActions.js';
 import { definePlugin } from '@happier-dev/plugin-sdk';
@@ -43,7 +44,7 @@ import { prepareGitlabReviewWorkspaceAction, verifyGitlabReviewWorkspaceAction }
 export const GITLAB_PLUGIN = definePlugin({
   id: GITLAB_PLUGIN_ID,
   version: '0.0.0',
-  displayName: 'GitLab SCM hosting provider',
+  displayName: 'GitLab',
   description: 'Detects GitLab remotes and provides GitLab repository operations.',
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
@@ -111,6 +112,7 @@ export const GITLAB_PLUGIN = definePlugin({
         kind: 'gitlab',
         authService: GITLAB_CONNECTED_ACCOUNT_ID,
         operationActions: GITLAB_HOSTING_OPERATION_ACTION_IDS_V1,
+        resolveRefAction: GITLAB_RESOLVE_REF_ACTION_ID,
         capabilities: ['detect', 'clone', 'fetch', 'push', 'pullRequest'],
       },
       runtime: {
@@ -132,7 +134,6 @@ export const GITLAB_PLUGIN = definePlugin({
           defaultModeId: GITLAB_PERSONAL_ACCESS_TOKEN_MODE_ID,
           modes: [{
             id: GITLAB_PERSONAL_ACCESS_TOKEN_MODE_ID,
-            browserReachability: 'unreachable',
             kind: 'manual',
             setup: {
               url: 'https://gitlab.com/-/user_settings/personal_access_tokens',
@@ -168,7 +169,6 @@ export const GITLAB_PLUGIN = definePlugin({
             },
           }, {
             id: GITLAB_SELF_HOSTED_PERSONAL_ACCESS_TOKEN_MODE_ID,
-            browserReachability: 'unreachable',
             kind: 'manual',
             setup: {
               url: 'https://docs.gitlab.com/user/profile/personal_access_tokens/',

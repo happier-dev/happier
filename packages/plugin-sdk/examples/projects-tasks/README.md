@@ -35,9 +35,9 @@ open tasks for its bounded `project-a` binding. It uses the same query fields;
 the host Collection List owns its accessible loading, empty, and retryable
 last-known-good error states without a daemon tunnel or a second query path.
 
-The package export for `./ui/panel.native` is compiled once as a universal CommonJS artifact. The
-SDK build owner supplies the compiler configuration; no package-root bundler
-config or generated artifact is checked in. This source
+The `./happier-plugin-ui/projects-tasks-native` export points to `./ui/panel.tsx`.
+The SDK compiles it once as a universal CommonJS artifact and supplies the
+configuration. There is no package-root bundler config or checked-in artifact. This source
 package does not by itself prove empty-workspace installation,
 daemon-offline behavior, or device rendering; those are separate loaded-runtime
 validation gates on the existing development stack.

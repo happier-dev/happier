@@ -150,6 +150,9 @@ const UNMEASURED_RUNNER_JOBS = new Set([
   // Admission installs historical snapshots; use the containing hosted-job deadline.
   'release.yml/release_preflight',
   'tests.yml/gate-unit',
+  'tests.yml/gate-protocol',
+  'tests.yml/gate-ui-smoke',
+  'tests.yml/voice-visual-mit-only',
   'tests.yml/journey-agents',
   'tests.yml/journey-providers',
   'tests.yml/cliproxyapi-managed-runtime',

@@ -10,6 +10,7 @@ import type { resolveAutomationAuthoringAvailability } from '@/components/sessio
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useWorkflowRunNowController } from '@/components/workflows/run/useWorkflowRunNowController';
 import { formatTriggerSetSummary } from '@/components/workflows/triggers/formatTriggerSummary';
+import { lowerTriggerSentenceStart } from '@/components/workflows/triggers/lowerTriggerSentenceStart';
 import { DEFAULT_NEW_SESSION_AUTOMATION_DRAFT, type NewSessionAutomationDraft, type NewSessionAutomationTriggerDraft } from '@/sync/domains/automations/automationDraft';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -215,7 +216,9 @@ export function useNewSessionAutomationCreation(params: Readonly<{
         if (result && lifetime.isCurrent()) navigateWithBlurOnWeb(() => router.push(createWorkflowRunRoute(result.run.id, lifetime.scope.serverId)));
     }, [confirmation, router, runNow]);
     const status = React.useMemo(() => confirmation
-        ? { kind: 'created' as const, when: formatTriggerSetSummary(confirmation.triggers.map(({ definition }) => definition), { form: 'clause' }) }
+        // "It runs every day at 9:00 AM": the schedule continues the sentence, so it loses its row capital.
+        ? { kind: 'created' as const, when: lowerTriggerSentenceStart(formatTriggerSetSummary(
+            confirmation.triggers.map(({ definition }) => definition), { form: 'clause' })) }
         : recovery && failure ? { kind: 'failed' as const, message: failure, savedDefinition: true }
             : composerAutomation && missing ? { kind: 'needs' as const, missing }
                 : composerAutomation && failure ? { kind: 'failed' as const, message: failure } : null,

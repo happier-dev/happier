@@ -1,4 +1,5 @@
 import axios, { AxiosHeaders } from 'axios';
+import { randomBytes } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { io } from 'socket.io-client';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -15,6 +16,30 @@ import { createCliActionExecutor } from '@/session/actions/createCliActionExecut
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createLocalMachineActionTransportFixture } from '@/testkit/apiMachineTransport';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectPresentSessionSpawnFirstInputCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { configuration } from '@/configuration';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
+import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
+import { decryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createSpawnedSession, type CreateSpawnedSessionParams } from '@/session/services/createSpawnedSession';
+import { buildSessionSpawnInitialInputAdmissionForLocalIdV1 } from '@/session/services/sessionInputAdmissionIdentity';
 // Load the real lazy creation graph during collection, before the test budget.
 import '@/session/services/createSpawnedSession';
 
@@ -54,26 +79,27 @@ it.each([
   // The published Machine is Plain independently of the requester's Account mode.
   vi.mocked(io).mockImplementation(() => createApiSessionSocketStub({
     emitWithAck: (event, payload) => new Promise(resolve => {
-      const method = payload && typeof payload === 'object' ? Reflect.get(payload, 'method') : null;
-      // The Machine's installed catalog and CLI probe are native transport facts.
-      if (event === 'rpc-call' && method === `machine-1:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`) {
-        resolve({ ok: true, result: { protocolVersion: 1, projection: { v: 2, generation: 1,
-          familiesById: {}, agentsById: { codex: { id: 'codex', title: 'Codex', capabilities: {
-            sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } } });
-        return;
-      }
-      if (event === 'rpc-call' && method === `machine-1:${RPC_METHODS.CAPABILITIES_DETECT}`) {
-        resolve({ ok: true, result: { protocolVersion: 1, results: { 'cli.codex': { ok: true, checkedAt: 1, data: {
-          installed: true, version: '1.0', latestVersion: null, update: { supported: false, command: null },
-          signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
-          install: { available: false, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] } } } } });
-        return;
-      }
       if (!respondToExactMachineSessionSpawnRpc({ event, args: [payload, resolve], machineId: 'machine-1', sessionId })) {
         throw new Error(`Unexpected Machine socket event ${event}:${payload && typeof payload === 'object' ? Reflect.get(payload, 'method') : ''}`);
       }
     }),
   }) as ReturnType<typeof io>);
+  // An own-Machine Start reads the installed catalog and CLI probe through the daemon's local transport.
+  const localMachine = createLocalMachineActionTransportFixture('machine-1');
+  const machineActionDirectTargetTransport: typeof localMachine = { ...localMachine, invoke: async (method, ...args) => {
+    if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+      return { protocolVersion: 1, projection: { v: 2, generation: 1,
+        familiesById: {}, agentsById: { codex: { id: 'codex', title: 'Codex', capabilities: {
+          sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } };
+    }
+    if (method === RPC_METHODS.CAPABILITIES_DETECT) {
+      return { protocolVersion: 1, results: { 'cli.codex': { ok: true, checkedAt: 1, data: {
+        installed: true, version: '1.0', latestVersion: null, update: { supported: false, command: null },
+        signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
+        install: { available: false, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] } } } };
+    }
+    return await localMachine.invoke(method, ...args);
+  } };
   const token = `e30.${Buffer.from(JSON.stringify({ sub: credentialAccountId })).toString('base64url')}.signature`;
   const credentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(9) } };
   const grant = { ...API_TOKEN_FULL_GRANT_V1,
@@ -220,7 +246,7 @@ it.each([
     serverId: 'home-a', serverIdentityId: 'home-a', serverHttpBaseUrl: 'https://home-a.example.test',
     externalActionMachineInstallationId: 'installation-1', externalActionMachineRequestPrivateKey: keys.secretKey,
     actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
-    machineActionDirectTargetTransport: createLocalMachineActionTransportFixture('machine-1'),
+    machineActionDirectTargetTransport,
     sessionSpawnDirectTargetTransport: { machineId: 'machine-1',
       // The daemon supplies its already-opened local metadata at this boundary.
       readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
@@ -263,4 +289,190 @@ it.each([
     expect(births).toEqual([]);
     expect(spawn).not.toHaveBeenCalled();
   }
+});
+
+// A guest starts a Session on another person's Machine. Home answers the guest's signed Start and hides
+// the Session from the Machine owner's credential alone, as its Session detail route does.
+async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?: false; withholdKeyAfterLaunch?: true; retry?: true | 'unreadable' } = {}) {
+  return await withRestrictedMachineStartupClient(async installed => {
+    const [sessionId, machineId, homeId, serverHttpBaseUrl] = ['guest-session', 'owner-machine', 'srv_cliFixture', 'http://home.test'];
+    const { installationId } = installed;
+    const installation = await readOrCreateInstallationIdentity();
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'machine-owner', sid: 'installed-sign-in' })).toString('base64url')}.signature`;
+    // The owner's Account can open its own content; none of it may serve the guest's Session.
+    const credentials = { token, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(9) } };
+    await installed.installUnsigned({ accountId: 'machine-owner', machineId });
+    const target = { kind: 'machine' as const, machineId };
+    const spawnInput = SessionSpawnNewInputV2Schema.parse({ creationKey: 'guest-start', executionTarget: { serverId: homeId, machineId },
+      directory: { kind: 'path', path: '/repo' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      initialInput: { text: 'Start here.' } });
+    // Home projects this tag from the present person's Start (auth.ts, verifiedPresentSessionSpawnCreationTag).
+    const creationTag = projectPresentSessionSpawnFirstInputCreationTagV1(spawnInput, 'guest-request');
+    if (!creationTag) throw new Error('Expected a first-input creation tag');
+    const minted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-start', binding: {
+      actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: mode,
+      accountId: 'guest', custodianAccountId: 'machine-owner', serverIdentityId: homeId, machineId, installationId,
+      requestId: 'guest-request', requestEnvelopeDigest: 'a'.repeat(43), target, restrictedTarget: true,
+      ...(options.signedFirstInput === false ? {} : { verifiedPresentSessionSpawnCreationTag: creationTag }),
+      ...(mode === 'e2ee' ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [] } : {}),
+    } });
+    const dataKey = new Uint8Array(randomBytes(32));
+    let sealedStart = minted;
+    let birth: Parameters<typeof retainRestrictedSessionBirthCarrier>[1]['birth'] | undefined;
+    let machineEnvelope: string | null = null;
+    if (mode === 'e2ee') {
+      birth = { sessionDataKey: encodeBase64(dataKey),
+        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', contentRoot: randomBytes(32), purpose: 'session', dataKey, randomBytes })),
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) },
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          ownerMetadata: { v: 1, workspace: { path: '/repo', host: 'guest' } }, randomBytes }) };
+      sealedStart = sealManagedControllerActionCodecV1({ authorization: minted, restrictedSessionBirth: birth,
+        material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) },
+        invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
+        installationPublicKey: decodeBase64(installed.installationEd25519Pk, 'base64url'),
+        installationXWing: { publicKey: decodeBase64(installed.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() }, randomBytes });
+      const recoverySecret = randomBytes(32);
+      const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString('base64url');
+      const recipient = { v: 1 as const, homeId, machineId, installationId, accountId: 'machine-owner',
+        installationEd25519Pk: installed.installationEd25519Pk, installationXWingPk: installed.installationXWingPk };
+      const paired = await signMachineInstallationBindingV1({ payload: recipient, recoverySecret, accountMlDsa65Pk, randomBytes });
+      const sealed = paired && await sealMachineInstallationDataKeyEnvelopeV1({ dataKey, binding: paired, expected: recipient,
+        accountMlDsa65Pk, scope: { purpose: 'session', sessionId }, randomBytes });
+      if (!sealed) throw new Error('Expected the Session key sealed to this installation');
+      machineEnvelope = encodeBase64(sealed);
+    }
+    const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: sealedStart, serverId: configuration.activeServerId,
+      serverIdentityId: homeId, serverHttpBaseUrl, target, installationId, privateKey: installation.privateKey, rootAdmitted: true,
+      isCurrent: async () => true });
+    if (!authorization) throw new Error('Expected the installed daemon to hold the signed Start');
+    if (birth) retainRestrictedSessionBirthCarrier(authorization, { birth });
+
+    const ownerReads: string[] = [];
+    let launched = false;
+    let retrying = false;
+    let bornSession: ReturnType<typeof createSessionRecordFixture> | undefined;
+    vi.mocked(axios.post).mockImplementation(async (url, body: unknown) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/sessions') {
+        const created = bornSession === undefined;
+        const row = body as Parameters<typeof createSessionRecordFixture>[0] & { sharedMetadata: { ciphertext: string } };
+        bornSession ??= createSessionRecordFixture({ id: sessionId, encryptionMode: mode, metadataLayoutVersion: 1, active: true,
+          metadata: row.sharedMetadata.ciphertext, ownerMetadata: row.ownerMetadata, agentState: row.agentState, dataEncryptionKey: null, share: null });
+        return { status: 200, data: { created, session: { id: sessionId, encryptionMode: mode } } };
+      }
+      if (path === `/v1/sessions/${sessionId}/machine-secret-grants`) return { status: 200, data: { ok: true, grants: [] } };
+      // The guest's Session is in none of the Machine owner's lookups.
+      if (path === '/v2/sessions/lookup-by-tags') { ownerReads.push(path); return { status: 200, data: { sessions: [] } }; }
+      throw new Error(`Unexpected Home write ${path}`);
+    });
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v2/sessions' || path === '/v2/sessions/archived') {
+        ownerReads.push(path);
+        return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
+      }
+      if (path.startsWith('/v2/sessions')) {
+        const signature = AxiosHeaders.from(config?.headers).get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER);
+        if (!signature || !verifyExternalActionMachineRequestV1({ authorizationToken: 'home-signed-start', effectActionId: 'session.spawn_new',
+          target, installationId, requestId: 'guest-request', publicKey: decodeBase64(installation.publicKey, 'base64url'),
+          method: 'GET', path, signature: String(signature) })) {
+          ownerReads.push(path);
+          return { status: 404, data: { error: 'Session not found' } };
+        }
+        // Home answers a signed read it no longer admits, or whose key was not delivered, with this refusal.
+        if (launched && (options.withholdKeyAfterLaunch || retrying && options.retry === 'unreadable')) {
+          return { status: 403, data: { error: 'credential_scope_denied' } };
+        }
+        return { status: 200, data: { session: bornSession, restrictedRuntimeAdmission: { v: 1 }, accessKey: { machineEnvelope } } };
+      }
+      // The spawn's own sign-in check is the one read the Machine owner makes.
+      if (path === '/v1/account/profile') return { status: 200, data: { id: 'machine-owner' } };
+      ownerReads.push(path);
+      // Home lets the owner read their own Account, but that Account must not decide anything for the guest.
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'e2ee', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      return { status: 403, data: { error: 'credential_scope_denied' } };
+    });
+    vi.stubGlobal('fetch', vi.fn(async (url: unknown) => {
+      const { pathname } = new URL(url instanceof Request ? url.url : String(url));
+      if (pathname === '/v1/account/profile') return Response.json({ id: 'machine-owner' });
+      if (pathname !== '/v1/features') {
+        ownerReads.push(pathname);
+        return Response.json({ error: 'credential_scope_denied' }, { status: 403 });
+      }
+      return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
+    }));
+
+    // The Machine socket to Home is the boundary: Home stores one input per localId.
+    const admitted: { request: ReturnType<typeof SessionPendingEnqueueByMachineRequestV1Schema.parse>; authorization: unknown }[] = [];
+    const machineAdmissionTransport: NonNullable<CreateSpawnedSessionParams['machineAdmissionTransport']> = async (raw, context) => {
+      const request = SessionPendingEnqueueByMachineRequestV1Schema.parse(raw);
+      const status = admitted.some(input => input.request.localId === request.localId) ? 'alreadyAccepted' as const : 'accepted' as const;
+      admitted.push({ request, authorization: context?.callerInputAuthorization });
+      return { status, localId: request.localId };
+    };
+    const start = () => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createSpawnedSession({ credentials, serverIdentityId: homeId,
+      directory: '/repo', machineId, accountEncryptionCurrentness: null, sessionCreationTag: creationTag,
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      initialInput: { text: 'Start here.' },
+      // The Start Action hands over only a root that carries the signed first-input tag.
+      ...(options.signedFirstInput === false ? {} : { initialInputAuthorization: authorization }),
+      buildInitialInputHandoff: localId => buildSessionSpawnInitialInputAdmissionForLocalIdV1({
+        actionCaller: { kind: 'host' }, callerSurface: 'ui', callerAuthority: 'present_user', localId }),
+      machineAdmissionTransport,
+      directTransport: { resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }), spawn: async request => {
+        // The Agent process is the boundary; the Session birth and attach use the production owner.
+        const committed = await commitDaemonLaunchSession({ credentials, directory: request.directory,
+          api: { getOrCreateSession: async () => { throw new Error('The Machine owner must not create the guest Session'); } },
+          options: { ...request, spawnActionContext: { externalActionExecutionAuthorization: authorization } } });
+        if (!committed.ok) return committed.result;
+        launched = true;
+        return { type: 'success', sessionId, sessionCreationOutcome: committed.session.sessionCreationOutcome };
+      } } }));
+    const retry = () => { launched = false; retrying = true; return start(); };
+    return { sessionId, homeId, machineId, creationTag, authorization, dataKey, admitted, ownerReads,
+      first: await start(), retried: options.retry ? await retry() : undefined };
+  });
+}
+
+it.each(['plain', 'e2ee'] as const)("admits a guest's first message as the guest on another person's Machine, and rejoins it on retry (%s)", async mode => {
+  const f = await startAsGuest(mode, { retry: true });
+  const localId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: f.creationTag });
+  expect(f.first).toMatchObject({ disposition: 'created', sessionId: f.sessionId, initialInput: { status: 'accepted', localId } });
+  expect(f.admitted[0]).toMatchObject({ authorization: { binding: { accountId: 'guest' } },
+    request: { sessionId: f.sessionId, targetMachineId: f.machineId, localId, requestedAction: { kind: 'send_now' },
+      content: { t: mode === 'plain' ? 'plain' : 'encrypted' } } });
+  const { content } = f.admitted[0]!.request;
+  const record = content.t === 'plain' ? content.v
+    : decryptSessionPayload({ ctx: { encryptionKey: f.dataKey, encryptionVariant: 'dataKey' }, ciphertextBase64: content.c });
+  expect(record).toMatchObject({ role: 'user', content: { type: 'text', text: 'Start here.' }, meta: { happierInputRequestV1: {
+    actionRequestAttributionV1: { requester: { serverId: f.homeId, accountId: 'guest' } } } } });
+
+  expect(f.retried).toMatchObject({ disposition: 'rejoined', sessionId: f.sessionId, initialInput: { status: 'alreadyAccepted', localId } });
+  expect(f.admitted).toHaveLength(2);
+  expect(f.admitted[1]!.request.requestEqualityEvidenceV1).toEqual(f.admitted[0]!.request.requestEqualityEvidenceV1);
+  expect(f.ownerReads).toEqual([]);
+});
+
+it.each(['plain', 'e2ee'] as const)("refuses a first message the guest did not sign instead of sending it as the Machine owner (%s)", async mode => {
+  const f = await startAsGuest(mode, { signedFirstInput: false });
+  expect(f.first).toMatchObject({ sessionId: f.sessionId, initialInput: { status: 'rejected', code: 'session_input_unauthorized' } });
+  expect(f.admitted).toEqual([]);
+  expect(f.ownerReads).toEqual([]);
+});
+
+it.each(['plain', 'e2ee'] as const)("does not report an accepted first message as unsent when the retry cannot open the Session (%s)", async mode => {
+  const f = await startAsGuest(mode, { retry: 'unreadable' });
+  expect(f.first).toMatchObject({ initialInput: { status: 'accepted' } });
+  expect(f.retried).toMatchObject({ disposition: 'rejoined', initialInput: { status: 'outcomeUnknown',
+    localId: buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: f.creationTag }), code: 'session_input_rejoin_unavailable' } });
+  expect(f.admitted).toHaveLength(1);
+  expect(f.ownerReads).toEqual([]);
+});
+
+it("refuses an encrypted guest's first message when this installation has no key for it", async () => {
+  const f = await startAsGuest('e2ee', { withholdKeyAfterLaunch: true });
+  expect(f.first).toMatchObject({ sessionId: f.sessionId, initialInput: { status: 'rejected', code: 'session_input_target_unavailable' } });
+  expect(f.admitted).toEqual([]);
+  expect(f.ownerReads).toEqual([]);
 });

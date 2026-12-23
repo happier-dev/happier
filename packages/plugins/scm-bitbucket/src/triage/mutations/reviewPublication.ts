@@ -1,5 +1,12 @@
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { projectTriageSourceInvocationFailureV1 } from '@happier-dev/triage-sources/runtime';
+import { parseScmPatchPaths, splitUnifiedDiffByFile } from '@happier-dev/plugin-sdk/scm';
+import {
+  isTriageReviewPublicationHeadAnchorCoveredV1,
+  projectTriageReviewPublicationHeadLineSpansV1,
+  projectTriageSourceInvocationFailureV1,
+  readTriageReviewPublicationHeadAnchorV1,
+  type TriageReviewPublicationHeadLineSpanV1,
+} from '@happier-dev/triage-sources/runtime';
 import type {
   ReviewCommentClaimPublicationDispatchResponseV1,
   ReviewCommentPublicationEntryV1,
@@ -16,6 +23,7 @@ import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { BitbucketTriageApiClient } from '../apiClient.js';
 import { walkBitbucketCollection } from '../collection.js';
+import { buildBitbucketRepositoryTopicDiffUrl } from '../detail/routes.js';
 import {
   isBitbucketPossiblyAppliedFailure,
   type BitbucketTriageFailure,
@@ -130,29 +138,53 @@ async function readCommentCollection(
   return { ok: true, matchMarker: indexReviewCommentPublicationMarkersV1(comments, row => row.externalRef) };
 }
 
-function inlineForEntry(
+type HeadDiffEvidence = Readonly<{ spans: ReadonlyMap<string, readonly TriageReviewPublicationHeadLineSpanV1[]> }>
+  | Readonly<{ failure: BitbucketTriageFailure }>;
+type ComparisonRevisions = Readonly<{ headRevision: string; baseRevision: string }>;
+
+async function readHeadDiffEvidence(
+  dependencies: PublicationDependencies,
+  revisions: ComparisonRevisions,
+): Promise<HeadDiffEvidence> {
+  const spans = new Map<string, readonly TriageReviewPublicationHeadLineSpanV1[]>();
+  const url = buildBitbucketRepositoryTopicDiffUrl(dependencies.route, revisions);
+  if (url === null) return { spans };
+  const diff = await dependencies.client.requestRawDiff({ url, redirect: 'error', signal: dependencies.signal });
+  if (!diff.ok) return { failure: diff.failure };
+  if (diff.kind === 'tooLarge') return { spans };
+  for (const patch of splitUnifiedDiffByFile(diff.text, { preserveText: true })) {
+    const firstHunk = patch.indexOf('\n@@ ');
+    if (firstHunk < 0) continue;
+    const destination = /^\+\+\+ .*$/mu.exec(patch.slice(0, firstHunk))?.[0];
+    const path = destination === undefined ? undefined : parseScmPatchPaths(destination)[0];
+    if (!path) continue;
+    spans.set(path, spans.has(path) ? [] : projectTriageReviewPublicationHeadLineSpansV1(patch));
+  }
+  return { spans };
+}
+
+async function inlineForEntry(
   entry: ReviewCommentPublicationEntryV1,
   plan: ReviewCommentPublicationPlanV1,
-): Readonly<Record<string, unknown>> | null {
-  // Bitbucket's `from`/`to` identify one old/new diff line; they are not a
-  // start/end range. A canonical range cannot be narrowed to its last line.
-  if (entry.anchor.kind !== 'line'
-    || entry.snapshot.kind !== 'text'
-    || entry.snapshot.diffContext === undefined
-    || plan.baseRevision === null
-    || plan.headRevision === null
-  ) return null;
+  readEvidence: (revisions: ComparisonRevisions) => Promise<HeadDiffEvidence>,
+): Promise<Readonly<{ path: string; from: number } | { path: string; to: number }> | Readonly<{ failure: BitbucketTriageFailure }> | null> {
+  // Bitbucket's from/to identify one old/new diff line. It cannot publish a range.
+  if (entry.anchor.kind !== 'line' || entry.snapshot.kind !== 'text'
+    || entry.snapshot.diffContext === undefined || plan.baseRevision === null || plan.headRevision === null) return null;
   const diff = entry.snapshot.diffContext;
-  if (diff.baseSha !== plan.baseRevision
-    || diff.headSha !== plan.headRevision
-    || (diff.startSha !== undefined && diff.startSha !== plan.baseRevision)
-    || (entry.snapshot.commitSha !== undefined && entry.snapshot.commitSha !== plan.headRevision)
-  ) return null;
-  const line = entry.anchor.line;
   const side = entry.anchor.side ?? diff.side;
-  return side === 'before'
-    ? { path: entry.anchor.filePath, from: line }
-    : { path: entry.anchor.filePath, to: line };
+  const { filePath: path, line } = entry.anchor;
+  if (diff.baseSha === plan.baseRevision && diff.headSha === plan.headRevision
+    && (diff.startSha === undefined || diff.startSha === plan.baseRevision)
+    && (entry.snapshot.commitSha === undefined || entry.snapshot.commitSha === plan.headRevision)) {
+    return side === 'before' ? { path, from: line } : { path, to: line };
+  }
+  const anchor = readTriageReviewPublicationHeadAnchorV1(entry, plan.headRevision);
+  if (anchor === null) return null;
+  const evidence = await readEvidence({ headRevision: plan.headRevision, baseRevision: plan.baseRevision });
+  if ('failure' in evidence) return evidence;
+  const spans = evidence.spans.get(anchor.path);
+  return spans && isTriageReviewPublicationHeadAnchorCoveredV1(anchor, spans) ? { path, to: line } : null;
 }
 
 function verdictState(plan: ReviewCommentPublicationPlanV1): RequestedVerdict | null | undefined {
@@ -309,7 +341,6 @@ export async function publishBitbucketReviewComment(
     return { kind: 'rejected', reason: 'unsupported_anchor', observation: initial.observation };
   }
 
-  let inline: Readonly<Record<string, unknown>> | null | undefined;
   if (input.mode.kind === 'create') {
     if (input.plan.baseRevision === null
       || initial.observation.snapshot.reviewRevision?.baseSha !== input.plan.baseRevision
@@ -319,7 +350,6 @@ export async function publishBitbucketReviewComment(
     if (input.plan.headRevision === null || initial.headCommit !== input.plan.headRevision) {
       return { kind: 'rejected', reason: 'head_advanced', observation: initial.observation };
     }
-    inline = inlineForEntry(entry, input.plan);
   } else {
     if (input.plan.baseRevision !== null || input.plan.headRevision !== null) {
       return { kind: 'rejected', reason: 'unsupported_anchor', observation: initial.observation };
@@ -365,26 +395,34 @@ export async function publishBitbucketReviewComment(
     } else if (before.kind === 'failed' || instruction === 'reconcile') {
       outcome = { kind: 'uncertain' };
       if (before.kind === 'failed') failure = dependencies.toTriageFailure(before.failure);
-    } else if (inline === null) {
-      outcome = { kind: 'failed', code: 'anchor_unresolvable' };
     } else {
-      const written = await writeComment(
-        dependencies,
-        `${entry.body}\n\n${marker}`,
-        inline,
-        parentCommentId,
-      );
-      if (written.ok) {
-        outcome = { kind: 'published', externalRef: written.externalRef };
-      } else if (isBitbucketPossiblyAppliedFailure(written.failure)) {
-        const after = await reconcileOne(dependencies, marker, undefined, parentCommentId);
-        outcome = after.kind === 'found'
-          ? { kind: 'published', externalRef: after.externalRef }
-          : { kind: 'uncertain' };
-        if (after.kind !== 'found') failure = dependencies.toTriageFailure(written.failure);
+      const inline = input.mode.kind === 'create'
+        ? await inlineForEntry(entry, input.plan, revisions => readHeadDiffEvidence(dependencies, revisions))
+        : undefined;
+      if (inline === null) {
+        outcome = { kind: 'failed', code: 'anchor_unresolvable' };
+      } else if (inline !== undefined && 'failure' in inline) {
+        outcome = failedOutcome(inline.failure);
+        failure = dependencies.toTriageFailure(inline.failure);
       } else {
-        outcome = failedOutcome(written.failure);
-        failure = dependencies.toTriageFailure(written.failure);
+        const written = await writeComment(
+          dependencies,
+          `${entry.body}\n\n${marker}`,
+          inline,
+          parentCommentId,
+        );
+        if (written.ok) {
+          outcome = { kind: 'published', externalRef: written.externalRef };
+        } else if (isBitbucketPossiblyAppliedFailure(written.failure)) {
+          const after = await reconcileOne(dependencies, marker, undefined, parentCommentId);
+          outcome = after.kind === 'found'
+            ? { kind: 'published', externalRef: after.externalRef }
+            : { kind: 'uncertain' };
+          if (after.kind !== 'found') failure = dependencies.toTriageFailure(written.failure);
+        } else {
+          outcome = failedOutcome(written.failure);
+          failure = dependencies.toTriageFailure(written.failure);
+        }
       }
     }
   }
@@ -457,10 +495,6 @@ export async function publishBitbucketReview(
   }
   const summaryIndexes = routing.verdictSummaryEntryIndexes;
   const summaryIndexSet = new Set(summaryIndexes);
-  const inline: readonly (Readonly<Record<string, unknown>> | 'summary' | null)[] =
-    input.plan.entries.map((entry, index) => summaryIndexSet.has(index)
-      ? 'summary'
-      : inlineForEntry(entry, input.plan));
 
   let claim: ReviewCommentClaimPublicationDispatchResponseV1;
   try {
@@ -486,12 +520,13 @@ export async function publishBitbucketReview(
     initialCommentsPromise ??= readCommentCollection(dependencies);
     return initialCommentsPromise;
   };
+  let headDiffEvidence: Promise<HeadDiffEvidence> | undefined;
+  const readEvidence = (revisions: ComparisonRevisions) => headDiffEvidence ??= readHeadDiffEvidence(dependencies, revisions);
   let stopped = false;
   let firstFailure: TriageSourceFailureV1 | undefined;
   for (let index = 0; index < input.plan.entries.length; index += 1) {
     const entry = input.plan.entries[index]!;
     const correlation = claim.entries[index]!;
-    const projection = inline[index]!;
     const instruction = claim.instructions.entries[index]!;
     const prior = claim.priorResult?.entries[index]?.outcome;
     if ((instruction === 'confirmed' || instruction === 'held') && prior !== undefined) {
@@ -511,9 +546,11 @@ export async function publishBitbucketReview(
       settleEntry(index, { kind: 'skippedPriorFailure' });
       continue;
     }
-    if (projection === 'summary') continue;
-    if (projection === null) {
-      settleEntry(index, { kind: 'failed', code: 'anchor_unresolvable' });
+    if (summaryIndexSet.has(index)) continue;
+    const projection = await inlineForEntry(entry, input.plan, readEvidence);
+    if (projection === null || 'failure' in projection) {
+      settleEntry(index, projection === null ? { kind: 'failed', code: 'anchor_unresolvable' } : failedOutcome(projection.failure));
+      if (projection !== null) firstFailure ??= dependencies.toTriageFailure(projection.failure);
       stopped = true;
       continue;
     }

@@ -1,3 +1,5 @@
+import { prepareExecuteSpawnSessionRequest } from '@/daemon/startup/prepareExecuteSpawnSessionRequest';
+import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitization';
 import { access, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -81,6 +83,27 @@ describe('createSpawnNewSessionLifecycleActionHandler', () => {
       .toMatchObject({ type: 'success', sessionId: 'agent-session' });
     expect(spawnSession.mock.calls[0]?.[0]).toMatchObject({ agentTarget, ...(withModel ? { modelSelection } : {}) });
     expect(spawnSession.mock.calls[0]?.[0].backendTarget).toBeUndefined();
+  });
+
+  it('refuses a fresh private spawn with an unadmitted Preset before launching', async () => {
+    const launch = vi.fn();
+    const start = createSpawnNewSessionLifecycleActionHandler({
+      spawnSession: async options => {
+        const admitted = await prepareExecuteSpawnSessionRequest({
+          request: { options, credentials: { token: 'test-owner', encryption: null } },
+          validateEnvVarRecordStrict,
+        });
+        if ('type' in admitted) return admitted;
+        launch();
+        return { type: 'success', sessionId: 'unexpected-session' };
+      },
+    });
+
+    expect(await start({ directory: '/repo', profileId: 'focused',
+      backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+      connectedServices: { v: 2, bindingsByServiceId: {} },
+    })).toMatchObject({ type: 'error', errorDetail: { code: 'invalid_params' } });
+    expect(launch).not.toHaveBeenCalled();
   });
 
   it('rejects a model selected for another canonical Agent before runner launch', async () => {

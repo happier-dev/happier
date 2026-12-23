@@ -1,7 +1,10 @@
 
 
 export type ShareSheetTranslations = Readonly<{
-    publicLink: Readonly<{ connectCloud: string; nothingSharedYet: string; frozenAt: (params: Readonly<{ version: number; when: string }>) => string; frozenWhen: (params: Readonly<{ when: string }>) => string; newerVersions: (params: Readonly<{ count: number }>) => string; servedBy: (params: Readonly<{ name: string }>) => string; unsplashNetwork: (params: Readonly<{ host: string }>) => string; unsplashGuestSummary: string; workflowEnvironment: (params: Readonly<{ names: string }>) => string; description: string; workflowDescription: string; workflowGrants: string; grants: string; linkLabel: string; gone: string; audit: string; auditEmpty: string; comments: Readonly<{ title: string; off: string; viewOnly: string; open: string; offDescription: string; viewOnlyDescription: string; openDescription: string; guestsSee: string; ownAndReplies: string; everyone: string; ownAndRepliesDescription: string; everyoneDescription: string; newLinkNeeded: string; changeFailed: string; }>; ownerUpdateRequired: string; ownerUpdateRequiredDescription: string }>;
+    /** Grants apply as they are made in every share sheet. */
+    footnote: string;
+    levels: Readonly<{ canView: string }>;
+    publicLink: Readonly<{ whatGuestsSee: string; connectCloud: string; nothingSharedYet: string; frozenAt: (params: Readonly<{ version: number; when: string }>) => string; frozenWhen: (params: Readonly<{ when: string }>) => string; newerVersions: (params: Readonly<{ count: number }>) => string; servedBy: (params: Readonly<{ name: string }>) => string; unsplashNetwork: (params: Readonly<{ host: string }>) => string; unsplashGuestSummary: string; workflowOlderLink: string; workflowFixedValues: (params: Readonly<{ steps: string }>) => string; workflowEnvironment: (params: Readonly<{ names: string }>) => string; description: string; workflowDescription: string; workflowGrants: string; grants: string; linkLabel: string; gone: string; audit: string; auditEmpty: string; comments: Readonly<{ title: string; off: string; viewOnly: string; open: string; offDescription: string; viewOnlyDescription: string; openDescription: string; guestsSee: string; ownAndReplies: string; everyone: string; ownAndRepliesDescription: string; everyoneDescription: string; newLinkNeeded: string; changeFailed: string; }>; ownerUpdateRequired: string; ownerUpdateRequiredDescription: string }>;
     suggestions: (params: Readonly<{ kind: string }>) => string;
     profileAgentsMore: (params: Readonly<{ count: number }>) => string;
     whoHasAccess: string;
@@ -30,6 +33,7 @@ export type ShareSheetTranslations = Readonly<{
     browseGroups: string;
     membersOnlyLink: string;
     allLoaded: string;
+    searchIncomplete: string;
     noConnectedPeople: string;
     noMatchingPeople: (params: Readonly<{ query: string }>) => string;
     copyLink: string;
@@ -54,7 +58,7 @@ export type ShareSheetTranslations = Readonly<{
     tasks: Readonly<{
         shareTitle: (params: Readonly<{ name: string }>) => string;
         title: string;
-        levels: Readonly<{ canView: string; canEdit: string }>;
+        levels: Readonly<{ canEdit: string }>;
         help: Readonly<{ view: string; edit: string }>;
         notes: Readonly<{ linkedAccess: string; encrypted: string }>;
         disclosure: Readonly<{
@@ -78,8 +82,7 @@ export type ShareSheetTranslations = Readonly<{
     folders: Readonly<{
         title: string;
         description: string;
-        footnote: string;
-        levels: Readonly<{ canView: string; canComment: string; canEdit: string; admin: string }>;
+        levels: Readonly<{ canComment: string; canEdit: string; admin: string }>;
         help: Readonly<{ view: string; comment: string; edit: string; admin: string }>;
         notes: Readonly<{ higherWins: string; sealed: string }>;
         via: (params: Readonly<{ name: string }>) => string;
@@ -90,7 +93,9 @@ export type ShareSheetTranslations = Readonly<{
         newFolderMessage: string;
         namePlaceholder: string;
         create: string;
-        moveOut: Readonly<{ title: (params: Readonly<{ name: string }>) => string; message: string; loses: string; confirm: string }>;
+        movedInto: (params: Readonly<{ name: string }>) => string;
+        movedOut: (params: Readonly<{ name: string }>) => string;
+        moveOut: Readonly<{ title: (params: Readonly<{ name: string }>) => string; message: string; loses: string; retains: string; confirm: string }>;
         inside: string;
         topLevel: string;
         preparingKeys: (progress: { completed: number; total: number }) => string;
@@ -99,8 +104,6 @@ export type ShareSheetTranslations = Readonly<{
     documents: Readonly<{
         title: string;
         shareTitle: (params: Readonly<{ name: string }>) => string;
-        /** The tabbed sheet's footer line: grants apply as they are made. */
-        footnote: string;
         publishDescription: string;
         /** The People tab's same-Home link row: its name, and the state line under it. */
         signedInLink: Readonly<{ title: string; off: string; on: string }>;
@@ -111,7 +114,7 @@ export type ShareSheetTranslations = Readonly<{
         /** Who can open it, counting the owner among the people. */
         audience: (params: Readonly<{ people: number; teams: number }>) => string;
         shareMenu: string;
-        levels: Readonly<{ canUse: string; canRead: string; canComment: string; canEdit: string; admin: string }>;
+        levels: Readonly<{ canUse: string; canComment: string; canEdit: string; admin: string }>;
         help: Readonly<{
             workflowUse: string;
             documentUse: string;
@@ -140,13 +143,21 @@ export type ShareSheetTranslations = Readonly<{
             loadFailed: string;
             notNow: string;
         }>;
+        usedByCrew: Readonly<{
+            title: (params: Readonly<{ audience: string }>) => string;
+            hint: string;
+            shareAll: string;
+            loadFailed: string;
+        }>;
         errors: Readonly<{ unavailable: string; ownerOnly: string; noAccess: string; notFound: string; subjectUnavailable: string; failed: string }>;
     }>;
 }>;
 
 
 export const shareSheetTranslationsEnglish = { en: {
-        publicLink: { connectCloud: "Connect Happier Cloud to host links there", nothingSharedYet: "Nothing is shared yet.", frozenAt: ({ version, when }: Readonly<{ version: number; when: string }>) => `Frozen at version ${version} · ${when}`, frozenWhen: ({ when }: Readonly<{ when: string }>) => `Frozen ${when}`, newerVersions: ({ count }: Readonly<{ count: number }>) => count === 1 ? "1 newer version stays private. Updating keeps the same link, key and comments." : `${count} newer versions stay private. Updating keeps the same link, key and comments.`, servedBy: ({ name }: Readonly<{ name: string }>) => `Served by ${name}`, unsplashNetwork: ({ host }: Readonly<{ host: string }>) => `Linked photos can contact ${host}.`, unsplashGuestSummary: "What guests see · Loads images from Unsplash", workflowEnvironment: ({ names }: Readonly<{ names: string }>) => `Steps set environment values (${names}). Anyone with the link can read them.`, comments: { title: "Comments", off: "Off", viewOnly: "View only", open: "Open", offDescription: "Guests see the content only. Comments stay with you.", viewOnlyDescription: "Guests read the comments you show. They can’t post.", openDescription: "Guests comment under a name, without an account.", guestsSee: "Guests see", ownAndReplies: "Own + replies", everyone: "Everyone’s", ownAndRepliesDescription: "Each guest sees their own comments and your replies.", everyoneDescription: "Every guest sees all shown comments.", newLinkNeeded: "This link was made before guest comments. Make a new link to turn them on.", changeFailed: "Could not change comments" }, workflowDescription: "Anyone with the link can read this workflow, without an account.", workflowGrants: "Read-only workflow.", description: "Anyone with the link can read this document, without an account.", grants: "Read-only document.", linkLabel: "Link to this document", gone: "This link was already turned off or replaced.", audit: "Access log", auditEmpty: "No visits recorded yet.", ownerUpdateRequired: "This link is being updated by its owner", ownerUpdateRequiredDescription: "Ask the owner to open Happier, then try this link again." },
+        footnote: 'Changes apply as you make them.',
+        levels: { canView: "Can view" },
+        publicLink: { whatGuestsSee: "What guests see", connectCloud: "Connect Happier Cloud to host links there", nothingSharedYet: "Nothing is shared yet.", frozenAt: ({ version, when }: Readonly<{ version: number; when: string }>) => `Frozen at revision ${version}${when ? ` · ${when}` : ""}`, frozenWhen: ({ when }: Readonly<{ when: string }>) => `Frozen ${when}`, newerVersions: ({ count }: Readonly<{ count: number }>) => count === 1 ? "1 newer version stays private. Updating keeps the same link, key and comments." : `${count} newer versions stay private. Updating keeps the same link, key and comments.`, servedBy: ({ name }: Readonly<{ name: string }>) => `Served by ${name}`, unsplashNetwork: ({ host }: Readonly<{ host: string }>) => `Linked photos can contact ${host}.`, unsplashGuestSummary: "What guests see · Loads images from Unsplash", workflowOlderLink: "This older link can still show changes to the workflow.", workflowFixedValues: ({ steps }: Readonly<{ steps: string }>) => `The public copy leaves out local values from ${steps}.`, workflowEnvironment: ({ names }: Readonly<{ names: string }>) => `The public copy leaves out these environment values (${names}).`, comments: { title: "Comments", off: "Off", viewOnly: "View only", open: "Open", offDescription: "Guests see the content only. Comments stay with you.", viewOnlyDescription: "Guests read the comments you show. They can’t post.", openDescription: "Guests comment under a name, without an account.", guestsSee: "Guests see", ownAndReplies: "Own + replies", everyone: "Everyone’s", ownAndRepliesDescription: "Each guest sees their own comments and your replies.", everyoneDescription: "Every guest sees all shown comments.", newLinkNeeded: "This link was made before guest comments. Make a new link to turn them on.", changeFailed: "Could not change comments" }, workflowDescription: "Anyone with the link can read a copy of this workflow. Use Update to publish saved changes.", workflowGrants: "Read-only workflow.", description: "Anyone with the link can read this document, without an account.", grants: "Read-only document.", linkLabel: "Link to this document", gone: "This link was already turned off or replaced.", audit: "Access log", auditEmpty: "No visits recorded yet.", ownerUpdateRequired: "This link is being updated by its owner", ownerUpdateRequiredDescription: "Ask the owner to open Happier, then try this link again." },
         suggestions: ({ kind }: Readonly<{ kind: string }>) => `Suggested ${kind}`,
         profileAgentsMore: ({ count }: Readonly<{ count: number }>) => `+${count} more`,
         whoHasAccess: 'Who has access',
@@ -174,6 +185,7 @@ export const shareSheetTranslationsEnglish = { en: {
         browseGroups: 'Browse all Team Groups',
         membersOnlyLink: 'Copy link is for people who already have access.',
         allLoaded: 'All results loaded',
+        searchIncomplete: 'Search results may be incomplete',
         noConnectedPeople: 'Only people you’re connected with appear here.',
         noMatchingPeople: ({ query }) => `No friend or teammate matches “${query}”. Connect first to share.`,
         copyLink: 'Copy link',
@@ -184,7 +196,7 @@ export const shareSheetTranslationsEnglish = { en: {
         tasks: {
             shareTitle: ({ name }) => `Share ${name}`,
             title: "Task sharing",
-            levels: { canView: "Can view", canEdit: "Can edit" },
+            levels: { canEdit: "Can edit" },
             help: { view: "read the task, its notes and links", edit: "change it for everyone it’s shared with" },
             notes: { linkedAccess: "Linked Sessions and tasks keep their own access.", encrypted: "Your tasks are end-to-end encrypted, so people who use Home-managed storage can’t open them." },
             disclosure: {
@@ -230,8 +242,7 @@ export const shareSheetTranslationsEnglish = { en: {
         folders: {
             title: "Folder sharing",
             description: "Everything in this folder, now and later. Anything added later is shared the same way.",
-            footnote: "Changes apply as you make them.",
-            levels: { canView: "Can view", canComment: "Can comment", canEdit: "Can edit", admin: "Admin" },
+            levels: { canComment: "Can comment", canEdit: "Can edit", admin: "Admin" },
             help: { view: "open everything in it", comment: "open everything in it and add comments", edit: "change everything in it", admin: "change everything in it and manage sharing" },
             notes: { higherWins: "Each item gives people the role named here. Shared more widely on an item, the higher role wins.", sealed: "Sealed to each person’s key by this device, in the background." },
             via: ({ name }) => `Via ${name}`,
@@ -242,7 +253,9 @@ export const shareSheetTranslationsEnglish = { en: {
             newFolderMessage: "People you add to the folder get everything you move into it.",
             namePlaceholder: "Folder name",
             create: "Create",
-            moveOut: { title: ({ name }) => `Move out of ${name}?`, message: "Moving it out removes the access the folder gave.", loses: "Loses what the folder gave", confirm: "Move and remove access" },
+            movedInto: ({ name }) => `Moved into ${name}`,
+            movedOut: ({ name }) => `Moved out of ${name}`,
+            moveOut: { title: ({ name }) => `Move out of ${name}?`, message: "Moving it out removes the access the folder gave.", loses: "Loses what the folder gave", retains: "Keeps access", confirm: "Move and remove access" },
             inside: "Inside",
             topLevel: "Top level",
             preparingKeys: ({ completed, total }) => `Preparing keys · ${completed} of ${total}`,
@@ -251,14 +264,13 @@ export const shareSheetTranslationsEnglish = { en: {
         documents: {
             title: 'Sharing',
             shareTitle: ({ name }) => `Share “${name}”`,
-            footnote: 'Changes apply as you make them.',
             publishDescription: 'A public copy anyone can find, use and remix',
             signedInLink: { title: 'Anyone signed in with the link', off: 'Off. Only the people above can open it.', on: 'On. Anyone signed in to this Home with the link can open it.' },
             summary: { live: 'The live copy. Changes sync for everyone with access.', sealed: 'Sealed to each person’s key. Your Home never sees the content.' },
             guestPreview: { emptyTitle: 'No public link yet', emptyBody: 'Anyone with the link can open a frozen preview of this Work, without an account.', publish: 'Publish a frozen preview' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'person' : 'people'}`; const tl = `${teams} ${teams === 1 ? 'Team' : 'Teams'}`; if (teams === 0 && people <= 1) return 'Only you can open it.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} and ${tl} can open it.` : `${only} can open it.`; },
             shareMenu: 'Share…',
-            levels: { canUse: 'Can use', canRead: 'Can read', canComment: 'Can comment', canEdit: 'Can edit', admin: 'Admin' },
+            levels: { canUse: 'Can use', canComment: 'Can comment', canEdit: 'Can edit', admin: 'Admin' },
             help: {
                 workflowUse: 'see and run it',
                 roleUse: "apply it in their sessions; personal changes stay in their Settings",
@@ -291,6 +303,12 @@ export const shareSheetTranslationsEnglish = { en: {
                 shared: 'Shared',
                 loadFailed: 'Couldn’t load the Workflows that use this profile.',
                 notNow: 'Not now',
+            },
+            usedByCrew: {
+                title: ({ audience }) => `Also share what this crew uses with ${audience}?`,
+                hint: 'Without these, the rows that use them can’t start.',
+                shareAll: 'Share all',
+                loadFailed: 'Couldn’t load what this crew uses.',
             },
             errors: {
                 unavailable: 'Sharing isn’t available here yet.',

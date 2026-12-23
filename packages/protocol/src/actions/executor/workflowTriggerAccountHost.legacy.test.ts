@@ -123,10 +123,10 @@ async function conversionApprovalFixture(surface: 'agent' | 'mcp' | 'cli' = 'mcp
       return { artifactId: 'conversion-approval' };
     },
     approvalsGet: async () => request,
-    approvalsUpdate: async ({ request: next }) => {
+    approvalsUpdate: async ({ request: next, expectedStatus }) => {
       const parsed = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(next)));
       if (!request) throw new Error('Missing approval');
-      const transition = decideApprovalRequestTransition(request, parsed);
+      const transition = decideApprovalRequestTransition(request, parsed, { expectedStatus });
       if (transition.ok) request = parsed;
       return transition;
     },

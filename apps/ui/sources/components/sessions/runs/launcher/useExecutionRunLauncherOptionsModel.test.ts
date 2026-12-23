@@ -5,7 +5,10 @@ import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/mod
 import type { ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+
 import { renderHook, standardCleanup } from '@/dev/testkit';
+import { t } from '@/text';
 import { useExecutionRunLauncherOptionsModel } from './useExecutionRunLauncherOptionsModel';
 import { applyExecutionRunChildSelection } from './executionRunChildChoice';
 
@@ -43,6 +46,27 @@ function availableReviewEngine(engineId: string): ReviewEngineListItem {
     return { engineId, label: engineId, enabled: true, capabilities: { structuredNarration: true } };
 }
 const REVIEW_ENGINES = ['claude', 'codex'].map(availableReviewEngine);
+
+it('fills in no Agent or permission for a crew row, and gives the choice back when a picked Agent is gone', async () => {
+    const hook = await renderHook(({ codex }: { codex: boolean }) => {
+        const [actionInput, setActionInput] = React.useState<Record<string, unknown>>({ crewRowId: 'scout', instructions: 'Read the last run' });
+        const model = useExecutionRunLauncherOptionsModel({
+            sessionId: 'session_1', intent: 'delegate', singleTarget: true, actionInput, setActionInput,
+            enabledAgentIds: ['codex', 'claude'], executionRunsBackends: {
+                ...(codex ? { codex: { available: true, intents: ['delegate'] } } : {}), claude: { available: true, intents: ['delegate'] },
+            }, acpCatalogSnapshot: { status: 'ready', revision: 1, record: { v: 1, definitions: [] } },
+            initialBackendTarget: { kind: 'backend', backendId: 'claude' }, fallbackAgentId: 'claude', machineCapabilitiesState: { status: 'idle' },
+        });
+        return { model, actionInput };
+    }, { initialProps: { codex: true } });
+    expect(hook.getCurrent().actionInput).toEqual({ crewRowId: 'scout', instructions: 'Read the last run' });
+    expect(hook.getCurrent().model.targetRequirement).toBeNull();
+    const codex = hook.getCurrent().model.backendChoices.find((choice) => choice.backendId === 'codex')!.targetKey;
+    await act(async () => hook.getCurrent().model.onSelectBackend(codex));
+    expect(hook.getCurrent().actionInput.backendTargetKeys).toEqual([codex]);
+    await hook.rerender({ codex: false });
+    expect(hook.getCurrent().actionInput).toEqual({ crewRowId: 'scout', instructions: 'Read the last run' });
+});
 
 it('retains a model belonging to an engine runner when its Agent differs from the engine', async () => {
     const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
@@ -100,6 +124,49 @@ it('preserves the authored run selection when its required Account catalog is lo
     });
     expect(hook.getCurrent().actionInput.backendTargetKeys).toEqual(['acpBackend:review-bot']);
     expect(hook.getCurrent().model.backendChoices).toEqual([]);
+});
+
+it('offers a configured ACP Agent the generic permissions with their limits', async () => {
+    // Account settings write this record; the real catalog resolver below turns it into the launcher's choice.
+    const record = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+        id: 'review-bot', name: 'review-bot', title: 'Review bot', launch: { kind: 'npm', package: 'fixture', version: '1.0', args: [] },
+        env: {}, createdAt: 1, updatedAt: 1,
+    }] });
+    const hook = await renderHook(() => {
+        const [actionInput, setActionInput] = React.useState<Record<string, unknown>>({});
+        const model = useExecutionRunLauncherOptionsModel({
+            sessionId: 'session_1', intent: 'delegate', singleTarget: true, actionInput, setActionInput,
+            enabledAgentIds: [], executionRunsBackends: { 'review-bot': { available: true, intents: ['delegate'] } },
+            acpCatalogSnapshot: { status: 'ready', revision: 1, record },
+            initialBackendTarget: null, fallbackAgentId: null, machineCapabilitiesState: { status: 'idle' },
+        });
+        return { actionInput, model };
+    });
+    const configured = hook.getCurrent().model.backendChoices.find((choice) => choice.title === 'Review bot');
+    expect(configured).toBeDefined();
+    await act(async () => hook.getCurrent().model.onSelectBackend(configured!.targetKey));
+    expect(hook.getCurrent().model.visiblePermissionModeOptions.map(({ value, description }) => [value, description])).toEqual([
+        ['default', ''],
+        ['read_only', t('agentInput.permissionMode.readOnlyDescription')],
+        ['workspace_write', t('agentInput.permissionMode.safeYoloDescription')],
+        ['yolo', t('agentInput.permissionMode.yoloDescription')],
+    ]);
+    // A start that can write chooses nothing for the person; a read-only start keeps its one permission.
+    expect(hook.getCurrent().actionInput).not.toHaveProperty('permissionMode');
+});
+
+it('keeps the read-only permission a plan start has always chosen', async () => {
+    const hook = await renderHook(() => {
+        const [actionInput, setActionInput] = React.useState<Record<string, unknown>>({});
+        useExecutionRunLauncherOptionsModel({
+            sessionId: 'session_1', intent: 'plan', singleTarget: true, actionInput, setActionInput,
+            enabledAgentIds: ['codex'], executionRunsBackends: { codex: { available: true, intents: ['plan'] } },
+            acpCatalogSnapshot: { status: 'ready', revision: 1, record: { v: 1, definitions: [] } },
+            initialBackendTarget: { kind: 'backend', backendId: 'codex' }, fallbackAgentId: 'codex', machineCapabilitiesState: { status: 'idle' },
+        });
+        return actionInput;
+    });
+    expect(hook.getCurrent().permissionMode).toBe('read_only');
 });
 
 it('retains repeated engine models, Session reviewers and requested people when adding an engine', async () => {

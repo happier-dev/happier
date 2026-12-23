@@ -95,7 +95,7 @@ function paintMegaIcons(container: HTMLElement | null, theme: 'dark' | 'light') 
 
 export type R11NavProps = {
     activeSlug?: string;
-    plusPrice: string;
+    plusPrice: string | null;
     storeLinks: (Pick<StoreKind, 'id' | 'icon' | 'label' | 'hint'> & { href: string })[];
     useCases: (Pick<UseCaseRecord, 'slug' | 'icon' | 'label' | 'hint'> & { featured: boolean })[];
 };

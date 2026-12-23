@@ -20,9 +20,9 @@ describe('resolveExecutionRunSelectionLabel', () => {
 
   it('uses the admitted Machine model title only for the Run’s exact Agent target', () => {
     const profiles = [
-      ...buildScmDiffSummaryModelProfiles({ backendTarget: { kind: 'backend', backendId: 'claude' },
+      ...buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget: { kind: 'backend', backendId: 'claude' },
         models: [{ id: 'gpt-6-luna', name: 'Other Agent model', capabilities: { structuredOutput: 'supported' } }] }),
-      ...buildScmDiffSummaryModelProfiles({ backendTarget: { kind: 'backend', backendId: 'codex' },
+      ...buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget: { kind: 'backend', backendId: 'codex' },
         models: [{ id: 'gpt-6-luna', name: 'GPT-6-Luna', capabilities: { structuredOutput: 'supported' } }] }),
     ];
     const native = resolveRunNativeModelLabel({ kind: 'builtInAgent', agentId: 'codex' }, profiles);
@@ -118,7 +118,7 @@ describe('resolveExecutionRunSelectionLabel', () => {
     expect(resolveRunAnsweringEngine({ backendTarget: codex, modelId: 'gpt-6-luna', sessionModels }))
       .toEqual({ label: 'GPT-6-Luna', agentId: 'codex' });
     expect(resolveRunAnsweringEngine({ backendTarget: codex, modelId: 'gpt-6-luna', sessionModels,
-      catalogProfiles: buildScmDiffSummaryModelProfiles({ backendTarget: { kind: 'backend', backendId: 'codex' },
+      catalogProfiles: buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget: { kind: 'backend', backendId: 'codex' },
         models: [{ id: 'gpt-6-luna', name: 'Different Machine title' }] }) }))
       .toEqual({ label: 'GPT-6-Luna', agentId: 'codex' });
     expect(resolveRunAnsweringEngine({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, modelId: 'gpt-6-luna', sessionModels })?.label)
@@ -161,7 +161,7 @@ describe('resolveExecutionRunSelectionLabel', () => {
           'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'opaque-account-id' },
         } } },
       });
-      const nativeModelCatalog = buildScmDiffSummaryModelProfiles({ backendTarget: readBackendTargetRefV2(run.backendTarget),
+      const nativeModelCatalog = buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget: readBackendTargetRefV2(run.backendTarget),
         models: [{ id: 'gpt-6-luna', name: 'GPT-6-Luna' }] });
       const screen = await renderScreen(React.createElement(SessionExecutionRunInfoCard, { run, serverId: runHome, nativeModelCatalog }));
       await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Run account'));

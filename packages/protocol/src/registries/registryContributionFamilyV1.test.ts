@@ -30,7 +30,8 @@ const forbidden = async (): Promise<never> => { throw new Error('List must not r
 
 describe('registry contribution-family selection through Action and RPC', () => {
   it('projects cold template descriptors and search keywords from the manifest without reading release bodies', () => {
-    expect([...PluginContributionFamilyV2Schema.options].sort()).toEqual(Object.keys(PluginContributesV2Schema.parse({})).sort());
+    // `crews` has no default, so signed declarations without Crews keep their bytes.
+    expect([...PluginContributionFamilyV2Schema.options].sort()).toEqual(Object.keys(PluginContributesV2Schema.parse({ crews: [] })).sort());
     const botTemplates = [{ id: 'review', path: './templates/review.json' }];
     const compatibility = createPluginCompatibilityProjectionV1({ manifest: {
       schemaVersion: 2, id: 'acme.templates', version: '1.0.0', displayName: 'Templates',

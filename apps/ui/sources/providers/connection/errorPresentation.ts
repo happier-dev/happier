@@ -10,6 +10,7 @@ import {
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import type { ConnectedServiceCredentialKindRecovery } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import type { TranslationKeyNoParams } from '@/text';
+import { resolveApprovalNotSupportedDescriptionKey } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { canDispatchProviderRecoveryAction, type ProviderRecoveryAvailability } from './recovery';
 
 export type ProviderErrorPresentation = Readonly<{
@@ -315,6 +316,11 @@ export function presentProviderError(input: unknown): ProviderErrorPresentation 
         ...(error.sourceProfileId ? { sourceProfileId: error.sourceProfileId } : {}),
         ...(error.retryAfterMs !== undefined ? { retryAfterMs: error.retryAfterMs } : {}),
     };
+    const approvalDescriptionKey = resolveApprovalNotSupportedDescriptionKey(error.failureCause?.errorCode, error.failureCause);
+    if (approvalDescriptionKey) return {
+        titleKey: 'common.unavailable', descriptionKey: approvalDescriptionKey,
+        action: null, severity: 'warning', scope: null, context,
+    };
     return {
         ...PRESENTATIONS[error.code],
         ...(error.credentialKindRecovery ? {
@@ -354,6 +360,8 @@ export function presentProviderRecoveryAction(
     availability: ProviderRecoveryAvailability,
 ): Readonly<{ titleKey: TranslationKeyNoParams }> | null {
     const parsed = ProviderErrorV1Schema.safeParse(input);
-    if (!parsed.success || !canDispatchProviderRecoveryAction(parsed.data, availability)) return null;
+    if (!parsed.success
+        || resolveApprovalNotSupportedDescriptionKey(parsed.data.failureCause?.errorCode, parsed.data.failureCause)
+        || !canDispatchProviderRecoveryAction(parsed.data, availability)) return null;
     return { titleKey: RECOVERY_ACTION_TITLE_KEYS[parsed.data.action] };
 }

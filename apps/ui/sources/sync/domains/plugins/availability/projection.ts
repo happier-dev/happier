@@ -442,8 +442,14 @@ export function usePluginSettingsAvailability(
 }
 
 /** Exact Home consumers share Availability's descriptive projection and scope admission. */
-export function usePluginAccountUiProjectionInputs(scope: ServerAccountScope | null,
-    options?: Readonly<{ enabled?: boolean; observeOnly?: boolean; pluginIds?: readonly string[]; addressedCensus?: boolean }>): PluginAccountUiProjectionInputs | null {
+type PluginAccountAvailabilityPresentationOptions = Readonly<{
+    enabled?: boolean;
+    observeOnly?: boolean;
+    pluginIds?: readonly string[];
+    addressedCensus?: boolean;
+}>;
+
+function usePluginAccountAvailabilityPresentation(scope: ServerAccountScope | null, options?: PluginAccountAvailabilityPresentationOptions): void {
     const enabled = options?.enabled !== false;
     const pluginIds = options?.pluginIds;
     const needsAddressedRead = options?.addressedCensus === true || pluginIds !== undefined;
@@ -463,11 +469,31 @@ export function usePluginAccountUiProjectionInputs(scope: ServerAccountScope | n
         }
     }, [active, addressed, matchesActive, options?.addressedCensus, options?.observeOnly, pluginIds]);
     useAvailabilityScopeRetirement(enabled ? scope?.accountId ?? null : null, enabled ? scope?.serverId ?? null : null);
-    const reader = enabled && scope ? readPluginAccountAvailability(scope) : null;
+}
+
+export function usePluginAccountUiProjectionInputs(scope: ServerAccountScope | null,
+    options?: PluginAccountAvailabilityPresentationOptions): PluginAccountUiProjectionInputs | null {
+    usePluginAccountAvailabilityPresentation(scope, options);
+    const reader = options?.enabled !== false && scope ? readPluginAccountAvailability(scope) : null;
     const readSnapshot = React.useCallback(() => reader?.readUiProjectionInputs() ?? null, [reader]);
     const subscribe = React.useCallback((listener: () => void) =>
         reader?.subscribe(() => queueMicrotask(listener)) ?? noAvailabilitySubscription(), [reader]);
     return React.useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
+}
+
+/** Catalogs share one Account Availability demand and observe only a change in the requested enablement facts. */
+export function useDisabledAccountPluginIds(scope: ServerAccountScope | null, pluginIds: readonly string[], active: boolean): readonly string[] {
+    usePluginAccountAvailabilityPresentation(scope, { enabled: active, pluginIds });
+    const read = useShallow(React.useCallback(() => scope ? readDisabledAccountPluginIds(scope, pluginIds) : [], [pluginIds, scope]));
+    const subscribe = React.useCallback((listener: () => void) => active && scope
+        ? readPluginAccountAvailability(scope).subscribe(() => queueMicrotask(listener))
+        : noAvailabilitySubscription(), [active, scope]);
+    return React.useSyncExternalStore(subscribe, read, read);
+}
+
+export function readDisabledAccountPluginIds(scope: ServerAccountScope, pluginIds: readonly string[]): readonly string[] {
+    const reader = readPluginAccountAvailability(scope);
+    return pluginIds.filter(pluginId => reader.readCurrentAccountEnablement(pluginId) === false);
 }
 
 /**

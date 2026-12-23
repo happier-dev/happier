@@ -8,9 +8,12 @@ import { SkillUpdateFileV1Schema } from '../../prompts/library/skills/skillActio
 import { BotTemplateInstanceSchema } from './templateInstanceV1.js';
 import type { BotTemplateInstance } from './templateInstanceV1.js';
 import { BotTemplateSetupSelectionsV1Schema } from './templateSetupSelectionsV1.js';
-import { BotTemplateContentV1Schema, BotTemplateDraftRefV1Schema, BotTemplatePreviewResultV1Schema,
+import { BotTemplateContentV1Schema, BotTemplatePreviewResultV1Schema,
   BotTemplateSourceSessionRefV1Schema, BotTemplateVersionV1Schema } from './botTemplateV1.js';
 
+const fieldChanges = lazyZodSchema(() => z.array(z.strictObject({
+  field: z.string(), choice: z.enum(['mine', 'offered', 'same', 'conflict']),
+})));
 const choices = lazyZodSchema(() => z.record(z.string(), ThreeWayTextChoiceV1Schema));
 export const BotTemplateUpdateDiffInputV1Schema = lazyZodSchema(() => z.strictObject({ sessionRef: BotTemplateSourceSessionRefV1Schema }));
 export const BotTemplateUpdateDiffResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -21,11 +24,14 @@ export const BotTemplateUpdateDiffResultV1Schema = lazyZodSchema(() => z.strictO
   offer: z.enum(['available', 'current', 'skipped', 'stopped']),
   upstream: BotTemplatePreviewResultV1Schema,
   acceptedSuggestions: z.strictObject({ firstTask: BotTemplateContentV1Schema.shape.firstTask,
-    suggestedAgent: BotTemplateContentV1Schema.shape.suggestedAgent,
     channels: BotTemplateContentV1Schema.shape.needs.shape.channels,
     pausedWorkflows: BotTemplateContentV1Schema.shape.pausedWorkflows,
     workedExample: BotTemplateContentV1Schema.shape.workedExample }),
-  instructions: z.nullable(z.strictObject({ ref: BotTemplateDraftRefV1Schema, title: z.string(), revision: ArtifactRevisionV1Schema, comparison: ThreeWayTextComparisonV1Schema })),
+  startsAs: z.strictObject({
+    role: z.strictObject({ id: z.string(), revision: ArtifactRevisionV1Schema, name: z.string(), fields: fieldChanges,
+      comparison: ThreeWayTextComparisonV1Schema }),
+    preset: z.strictObject({ id: z.string(), revision: z.number().check(z.int(), z.nonnegative()), name: z.string(), fields: fieldChanges }),
+  }),
   skills: z.array(z.strictObject({ key: z.string(), title: z.string(), status: z.enum(['added', 'removed', 'existing', 'deleted']),
     canTake: z.boolean(), skillId: z.optional(z.string()), revision: z.optional(z.string()), files: z.array(SkillUpdateFileV1Schema) })),
   needs: BotTemplateContentV1Schema.shape.needs,
@@ -33,8 +39,11 @@ export const BotTemplateUpdateDiffResultV1Schema = lazyZodSchema(() => z.strictO
 export const BotTemplateUpdateApplyInputV1Schema = lazyZodSchema(() => z.strictObject({
   sessionRef: BotTemplateSourceSessionRefV1Schema, expectedVersion: BotTemplateVersionV1Schema,
   expectedRevision: z.optional(ArtifactRevisionV1Schema),
-  instructions: z.optional(z.strictObject({ expectedRevision: ArtifactRevisionV1Schema,
-    choices: z.optional(choices), markdown: z.optional(z.string()) })),
+  startsAs: z.optional(z.strictObject({
+    role: z.optional(z.strictObject({ expectedRevision: ArtifactRevisionV1Schema,
+      choices: z.optional(choices), markdown: z.optional(z.string()) })),
+    preset: z.optional(z.strictObject({ expectedRevision: z.number().check(z.int(), z.nonnegative()) })),
+  })),
   skills: z.optional(z.record(z.string(), z.strictObject({ choice: z.enum(['keep', 'take', 'remove', 'skip']),
     expectedRevision: z.optional(z.string()), choices: z.optional(choices), hunkChoices: z.optional(z.record(z.string(), choices)) }))),
   takeIdentity: z.optional(z.boolean()),

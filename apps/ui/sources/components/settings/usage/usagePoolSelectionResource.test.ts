@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, type ConnectedServicePoolSelectionGetRequestV1,
     type ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
@@ -87,8 +88,8 @@ describe('Usage qualified pool selection Resource', () => {
 
     it('withholds a late Machine response when its captured Home Account retires', async () => {
         const fixture = await serveSelectionHome('retired');
-        const issued = Promise.withResolvers<AbortSignal | undefined>();
-        const late = Promise.withResolvers<typeof response>();
+        const issued = createDeferred<AbortSignal | undefined>();
+        const late = createDeferred<typeof response>();
         vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockImplementation(async <R, A>(input: ServerScopedMachineRpcParams<A>) => {
             input.onIssued?.();
             issued.resolve(input.signal);

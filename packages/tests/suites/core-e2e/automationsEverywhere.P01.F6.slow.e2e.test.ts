@@ -273,7 +273,7 @@ it('P01.F6 settled producer fact survives notification fan-out', async () => {
   await assertCredentialAttentionLifecycle(fixture);
   await assertAcceptedTurnStartLifecycle(fixture, actor, machine);
   await assertSetupSettlement(fixture, actor, machine);
-}, 0);
+});
 
 it('Storage reviews squash and rewritten worktrees as Safe and restores the exact retired checkout', async () => {
   const testDir = createRunDirs({ runLabel: 'core' }).testDir('storage-worktree-patch-id');
@@ -392,4 +392,4 @@ it('Storage reviews squash and rewritten worktrees as Safe and restores the exac
     .toEqual([{ entryId, status: 'restored', path: paths.squash }]);
   expect(checkoutWhileRetired).toMatchObject([{ status: 'rejected', reason: { code: 'ENOENT' } }]);
   expect(await snapshot()).toEqual(original);
-}, 0);
+});

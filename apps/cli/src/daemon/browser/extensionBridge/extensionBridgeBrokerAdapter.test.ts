@@ -93,6 +93,7 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
     const aliceScope = {
       requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' },
     };
+    bridge.handleIncomingBridgeMessage({ kind: 'hello', capabilities: { cdpAutomation: true } });
     const openResult = await broker.dispatchCommand(openCmd, aliceScope);
     expect(openResult.status).toBe('dispatched');
     if (openResult.status === 'dispatched') {
@@ -224,6 +225,7 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
       adapter,
     });
 
+    bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true } });
     const attached = await handler.execute(
       'browser.bridge.attachTab',
       { browserSessionId: 'sess-adopt', viewId: 'view-adopted-77', tabId: 77 },
@@ -483,6 +485,7 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
       requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' },
     };
 
+    bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true } });
     await adapter.dispatchCommand(
       {
         kind: 'openView',
@@ -511,6 +514,7 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
     bridge.handleIncomingBridgeMessage({
       kind: 'hello',
       browser: 'chromium',
+      capabilities: { cdpAutomation: true },
       attachedTabs: [
         {
           targetId: 'tab-restored-2',

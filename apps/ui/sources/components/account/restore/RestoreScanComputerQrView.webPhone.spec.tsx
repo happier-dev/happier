@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Dimensions } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import tweetnacl from 'tweetnacl';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { HomeQrInviteV2Schema, HomeQrPairingStatusV2Schema, computeHomeQrBindingProofV2,
     createHomeQrReverseInviteV2, deriveHomeQrRendezvousSecretV2,
@@ -10,6 +11,7 @@ import { makeAuthorizedHomeQrResponseForTests } from '@/auth/flows/homeQrTokenRe
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { enrollmentPollingBackoffMs } from '@/auth/enrollment/enrollmentPollingBackoff';
 import { createDeferred, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -69,6 +71,7 @@ const { openMarkdownLinkUrl } = await import('@/components/markdown/enriched/enr
 const { RestoreScanComputerQrView } = await import('./RestoreScanComputerQrView');
 const { QrCodeScannerView } = await import('@/components/qr/QrCodeScannerView');
 const { RestoreIndexEmbedded } = await import('@/components/onboarding/restore/RestoreIndexEmbedded');
+const { StepWaysRow } = await import('@/components/onboarding/unauthShell/StepFormParts');
 const { FIRST_RUN_WORKFLOW_LAYER, StepMotionLayer } = await import('@/components/ui/motion/stepMotion/StepMotionLayer');
 
 const home = HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: 'srv_home_b',
@@ -98,8 +101,9 @@ function forwardInvite() {
         issuedAtMs: Date.now() - 1_000, expiresAtMs: Date.now() + 120_000 });
 }
 const requesterKeys = new Map<string, Uint8Array>();
-async function reverseInvite() {
-    const material = await createHomeQrReverseInviteV2({ home, recipientProfile: 'box-bundle', nowMs: Date.now(), requestedDeviceLabel: 'Marta’s phone' });
+async function reverseInvite(requestedDeviceLabel: string | null = 'Marta’s phone') {
+    const material = await createHomeQrReverseInviteV2({ home, recipientProfile: 'box-bundle', nowMs: Date.now(),
+        ...(requestedDeviceLabel === null ? {} : { requestedDeviceLabel }) });
     requesterKeys.set(material.invite.pairId, material.requesterPublicKey);
     return material.invite;
 }
@@ -303,6 +307,27 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         }
     });
 
+    // VISUAL-E round 12, lab No camera: a refused camera is said plainly, Paste becomes the step's action and Retry the
+    // quiet second; the paste well is not offered twice.
+    it('makes Paste the step’s action when the camera is refused, with Retry as the quiet second way', async () => {
+        const allowed = boundary.permission;
+        boundary.permission = { ...allowed, granted: false, status: 'denied' };
+        try {
+            const onOpenPairingLinkEntry = vi.fn();
+            const headings: unknown[] = [];
+            const screen = await mount({ entryIntent: 'enter_home', embedded: true, onOpenPairingLinkEntry,
+                onHeadingChange: (heading) => { headings.push(heading); } });
+            await flushHookEffects();
+            expect(headings.at(-1)).toBe('camera_refused');
+            expect(screen.findByTestId('restore-scan-retry-permission')).not.toBeNull();
+            expect(screen.findByTestId('restore-enter-pairing-link')).toBeNull();
+            await screen.pressByTestIdAsync('restore-scan-paste-link');
+            expect(onOpenPairingLinkEntry).toHaveBeenCalledOnce();
+        } finally {
+            boundary.permission = allowed;
+        }
+    });
+
     it('renders the real scanner and keeps pairing-link entry reachable on web', async () => {
         const onOpenPairingLinkEntry = vi.fn();
         const screen = await mount({ onOpenPairingLinkEntry });
@@ -310,6 +335,21 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(screen.findByTestId('restore-open-manual')).not.toBeNull();
         expect(screen.findByTestId('restore-show-qr-instead')).toBeNull();
         expect(screen.findByTestId('restore-pairing-link-details')).toBeNull();
+        await screen.pressByTestIdAsync('restore-enter-pairing-link');
+        expect(onOpenPairingLinkEntry).toHaveBeenCalledOnce();
+    });
+
+    it('offers pairing-link entry when Welcome hosts the phone scanner actions', async () => {
+        const onOpenPairingLinkEntry = vi.fn();
+        const screen = await mount({
+            entryIntent: 'enter_home',
+            embedded: true,
+            onOpenPairingLinkEntry,
+            renderAdditionalSignInWays: (_onLeave, ways) => <StepWaysRow ways={ways ?? []} />,
+        });
+
+        expect(screen.findByType('CameraView')).toBeTruthy();
+        expect(screen.findByTestId('restore-enter-pairing-link')).not.toBeNull();
         await screen.pressByTestIdAsync('restore-enter-pairing-link');
         expect(onOpenPairingLinkEntry).toHaveBeenCalledOnce();
     });
@@ -417,6 +457,16 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(screen.getTextContent()).not.toContain('connect.confirmCodeComparisonBody');
         expect(profiles.getActiveServerSnapshot().serverId).toBe(focusedHomeId);
     });
+    it.each([
+        { name: 'a named phone', label: 'Marta’s phone', approve: 'connect.addRequesterDevice' },
+        { name: 'an unnamed device', label: null, approve: 'connect.addRequesterDeviceUnnamed' },
+    ])('answers the question for $name with a primary that names what it asks about', async ({ label, approve }) => {
+        await trustTargetHome();
+        const screen = await mount();
+        await scan(screen, await reverseInvite(label));
+        const button = screen.findAllByTestId('restore-enrollment-approve').find(node => typeof node.props.action === 'function');
+        expect(button?.props.title).toBe(approve);
+    });
     it('declines a requester invite back to where the person was, with one line that can ask again', async () => {
         await trustTargetHome();
         const onBack = vi.fn();
@@ -453,7 +503,7 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         await trustTargetHome();
         const cases = [
             { endpoint: 'complete', status: 409, body: { error: 'already_completed' }, title: 'connect.requesterAlreadyAddedTitle', next: 'restore-enrollment-open-devices' },
-            { endpoint: 'start', status: 400, body: { error: 'invalid_proposed_expiry' }, title: 'connect.requesterDeviceNotAddedNamed', next: 'restore-enrollment-scan-new' },
+            { endpoint: 'start', status: 400, body: { error: 'invalid_proposed_expiry' }, title: 'connect.requesterDeviceNotAddedTitleNamed', next: 'restore-enrollment-scan-new' },
         ] as const;
         for (const problem of cases) {
             http[problem.endpoint].mockImplementation(() => Response.json(problem.body, { status: problem.status }));
@@ -469,6 +519,22 @@ describe('RestoreScanComputerQrView (web phone)', () => {
             http.start.mockReset().mockImplementation(() => Response.json({ pairId: activeInvite.pairId, expiresAt: new Date(activeInvite.expiresAtMs).toISOString() }));
             http.complete.mockReset().mockImplementation(() => Response.json({}));
         }
+    });
+    it('lets a newer requester question replace the previous device’s outcome line', async () => {
+        await trustTargetHome();
+        const first = await mount();
+        const added = await beginRequesterApproval(first, await reverseInvite('Marta’s phone'));
+        await added.completion;
+        await vi.waitFor(() => expect(readPresentationNotices()).toEqual([expect.objectContaining({ key: 'requester-device-added' })]));
+        await first.unmount();
+
+        http.complete.mockImplementation(() => Response.json({ error: 'already_completed' }, { status: 409 }));
+        const second = await mount();
+        const problem = await beginRequesterApproval(second, await reverseInvite('Marta’s phone'));
+        await problem.completion;
+        expect(second.getTextContent()).toContain('connect.requesterAlreadyAddedTitle');
+        expect(readPresentationNotices()).toEqual([]);
+        await second.unmount();
     });
     it.each(['scan', 'paste', 'native', 'desktop', 'transcript'] as const)('never asks about a new device’s expired code from %s and offers a fresh scan', async origin => {
         await trustTargetHome();
@@ -503,6 +569,35 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(observed('/v1/auth/account/response')).toHaveLength(1);
         expect(observed('/v1/auth/pairing/start').at(-1)?.body).toMatchObject({ pairId: invite.pairId });
     });
+    it('retains the requester approval and reports the certificate refusal at its exact port', async () => {
+        const address = 'https://verified-home-b.test:8443';
+        focusedRuntimeOrigin = address;
+        const descriptor = HomeConnectionDescriptorV1Schema.parse({
+            ...home, revision: home.revision + 1, endpoints: [{ kind: 'https', url: address }],
+        });
+        expect((await profiles.adoptHomeProfile({
+            descriptor, source: 'manual', descriptorAuthority: 'current_connection_observation',
+            addressSelection: {
+                serverIdentityId: descriptor.homeServerIdentityId,
+                enteredUrl: address, canonicalServerUrl: home.canonicalServerUrl, useCanonical: false,
+            },
+        })).id).toBe(targetHomeId);
+        await trustTargetHome();
+        http.features.mockImplementation(({ url }) =>
+            url.origin === address ? new Response('Bad Request', { status: 400 }) : Response.json(features));
+        const renderCertificateRepair = vi.fn(() => null);
+        const screen = await mount({ renderCertificateRepair });
+        const { completion } = await beginRequesterApproval(screen);
+        await completion;
+        expect(observed('/v1/features').some(({ url }) => url.origin === address)).toBe(true);
+        expect(renderCertificateRepair).toHaveBeenCalledWith(expect.objectContaining({
+            address, failure: { code: 'http_bad_request' }, retryWithCertificate: expect.any(Function),
+        }));
+        expect(observed('/v1/auth/pairing/start')).toHaveLength(0);
+        expect(observed('/v1/auth/account/response')).toHaveLength(0);
+        await screen.unmount();
+    });
+
     it('sends an approved requester through the focused transport without re-reading fresh features', async () => {
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         await TokenStorage.setCredentialsForServerUrl(home.canonicalServerUrl, { serverId: targetHomeId }, encryptedApprover);
@@ -666,6 +761,48 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(http.request.mock.calls[1]?.[0].body).toEqual(http.request.mock.calls[0]?.[0].body);
         expect(screen.getTextContent()).toContain('connect.homeAddedPreservedFocusBody');
     });
+    it('stops retry timer wakes and requests while a scan tab is hidden, then resumes enrollment', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        const firstReply = hold();
+        http.register.mockImplementationOnce(() => firstReply.promise);
+        const screen = await mount();
+        const { completion } = await beginScan(screen);
+        expect(observed('/v2/auth/account/request')).toHaveLength(1);
+
+        const schedule = globalThis.setTimeout;
+        let retryWakes = 0;
+        const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) =>
+            schedule(() => {
+                if (delay === enrollmentPollingBackoffMs(1)) retryWakes += 1;
+                callback(...args);
+            }, delay));
+        function setVisibility(visibilityState: 'visible' | 'hidden') {
+            Object.defineProperty(browser.document, 'visibilityState', { configurable: true, value: visibilityState });
+            browser.document.dispatchEvent(new browser.window.Event('visibilitychange'));
+        }
+
+        try {
+            await act(async () => { firstReply.resolve(Response.json({}, { status: 503 })); });
+            expect(boundary.retried).toHaveBeenCalledOnce();
+            await act(async () => {
+                setVisibility('hidden');
+                await vi.advanceTimersByTimeAsync(2_000);
+            });
+            expect.soft(retryWakes, 'hidden retry timer wakes').toBe(0);
+            expect.soft(observed('/v2/auth/account/request'), 'requests while hidden').toHaveLength(1);
+
+            await act(async () => {
+                setVisibility('visible');
+                await vi.advanceTimersByTimeAsync(2_000);
+            });
+            await act(async () => { await completion; });
+            expect(http.register).toHaveBeenCalledTimes(2);
+            expect(screen.getTextContent()).toContain('connect.homeAddedPreservedFocusBody');
+        } finally {
+            timer.mockRestore();
+        }
+    });
     it('retries a transient target feature request until the exact invite succeeds', async () => {
         vi.useFakeTimers(); vi.spyOn(Math, 'random').mockReturnValue(0);
         http.features.mockImplementationOnce(() => { throw new TypeError('Network disconnected'); });
@@ -709,6 +846,42 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(http.features).toHaveBeenCalledOnce(); expect(boundary.retried).not.toHaveBeenCalled();
         expect(screen.getTextContent()).toContain('terminal.invalidConnectionLinkDescription');
     });
+    it('keeps the pasted Home invitation available to Retry after cancelling contact with an unreachable Home', async () => {
+        vi.useFakeTimers();
+        http.features.mockImplementation(() => { throw new TypeError('Failed to fetch'); });
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}>
+            <StepMotionLayer layerKey={FIRST_RUN_WORKFLOW_LAYER}>
+                <RestoreIndexEmbedded entryIntent="enter_home" initialView="paste" onBack={() => {}} />
+            </StepMotionLayer>
+        </AuthProvider>);
+        const link = buildHomeQrInviteDeepLink({ invite: activeInvite });
+        await act(async () => screen.findByTestId('restore-pairing-link-input')!.props.onChangeText(link));
+        await vi.waitFor(() => expect(observed('/v1/features').some(({ url }) =>
+            url.origin === new URL(activeInvite.home.canonicalServerUrl).origin)).toBe(true));
+        expect(observed('/v1/auth/pairing/request')).toHaveLength(0);
+
+        await vi.waitFor(() => expect(screen.findByTestId('restore-enrollment-cancel')).not.toBeNull());
+        await screen.pressByTestIdAsync('restore-enrollment-cancel');
+
+        expect(screen.findByTestId('restore-enrollment-retry')).not.toBeNull();
+        await expectNoAdoption();
+
+        const { Modal } = await import('@/modal');
+        const confirm = vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        http.features.mockImplementation(() => Response.json(features));
+        await screen.pressByTestIdAsync('restore-enrollment-retry');
+
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+        expect(observed('/v2/auth/account/request')).toHaveLength(0);
+        expect(observed('/v1/auth/pairing/request')).toHaveLength(0);
+        await vi.waitFor(() => expect(screen.findByTestId('restore-enrollment-retry')).not.toBeNull());
+        await screen.pressByTestIdAsync('restore-enrollment-retry');
+
+        await vi.waitFor(() =>
+            expect(observed('/v1/auth/pairing/request').map(({ body }) => body.pairId)).toEqual([activeInvite.pairId]));
+        expect(confirm).toHaveBeenCalledTimes(2);
+    });
+
     it('keeps the first-open paste form visible while a submitted pairing link awaits credentials', async () => {
         const pending = hold();
         http.poll.mockImplementation(() => pending.promise);
@@ -761,6 +934,22 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(screen.findByTestId('restore-enrollment-scan-new') !== null).toBe(needsNewCode);
         expect(boundary.alert).not.toHaveBeenCalled(); await expectNoAdoption();
     });
+    it('keeps the key saved for this Home when the person declines a scanned sign-in for another Account', async () => {
+        const { Modal } = await import('@/modal');
+        const key = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(7));
+        const saved = { token: createAccountTokenForTests('earlier-account'),
+            encryption: { machineKey: encodeBase64(key.secretKey), publicKey: encodeBase64(key.publicKey) } };
+        const read = () => TokenStorage.getCredentialsForServerUrl(home.canonicalServerUrl, { serverId: targetHomeId });
+        await TokenStorage.setCredentialsForServerUrl(home.canonicalServerUrl, { serverId: targetHomeId }, saved);
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        http.poll.mockImplementation(request => authorized(request));
+        const screen = await mount();
+        await scan(screen);
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(screen.getTextContent()).toContain('settingsAccount.accountKeyReplacement.kept');
+        expect(await read()).toEqual(saved);
+        expect(boundary.replace).not.toHaveBeenCalled();
+    });
     it('cancels a pre-request attempt quietly and ignores a stale successful registration', async () => {
         const held = hold(); http.register.mockImplementation(() => held.promise);
         const screen = await mount(); const { completion } = await beginScan(screen);
@@ -807,6 +996,23 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(boundary.replace).toHaveBeenCalledWith('/');
         expect(boundary.preventRemove).toHaveBeenLastCalledWith(false);
     });
+    it('leaves the root-owned protected destination available after a phone QR signs in', async () => {
+        // The root gate supplied this entry to the embedded Welcome scanner.
+        const returnTo = '/?' + new URLSearchParams({
+            onboardingDestination: JSON.stringify(['/settings/account', targetHomeId, false, null]),
+        });
+        // Load the root return context after real App and browser preparation.
+        const { WizardAuthReturnRouteContext } = await import('@/components/onboarding/state/wizardResume');
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}>
+            <WizardAuthReturnRouteContext.Provider value={{ returnTo, abandon: vi.fn() }}>
+                <RestoreScanComputerQrView entryIntent="enter_home" embedded />
+            </WizardAuthReturnRouteContext.Provider>
+        </AuthProvider>);
+        await scan(screen);
+        expect(profiles.getActiveServerSnapshot().serverId).toBe(profiles.resolveServerProfileScopeIdForIdentifier(targetHomeId));
+        expect(boundary.replace).not.toHaveBeenCalledWith('/');
+    });
+
     it('resumes the retained terminal approval after signing into its Home by phone QR', async () => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
         await profiles.setActiveServerId(targetHomeId);

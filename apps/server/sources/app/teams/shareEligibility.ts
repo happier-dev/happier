@@ -1,11 +1,11 @@
 import type { Tx } from '@/storage/inTx';
-import type { Prisma } from '@prisma/client';
-import { AccountStatus, TeamMembershipStatus } from '@/storage/prisma';
+import { AccountStatus, RelationshipStatus, TeamMembershipStatus } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveGrantableTeamsForActorInTx } from '@/app/teams/queries';
 import { resolveGrantableTeamGroupsForActorInTx } from '@/app/teams/groups/grantableGroups';
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import type { TeamActorContext } from '@/app/teams/actorContext';
 
 /**
  * The one share-eligibility rule for every shareable resource (Sessions, Machines,
@@ -39,7 +39,7 @@ export type ShareSubjectDetailedResolution =
 export function validateShareAccountSubjectIdentity(
   params: Readonly<{
     actorAccountId: string;
-    resourceOwnerAccountId: string;
+    resourceOwnerAccountId: string | null;
     subjectAccountId: string;
   }>,
 ): Extract<
@@ -62,7 +62,7 @@ export async function resolveShareAccountSubjectsInTx(
   tx: Tx,
   params: Readonly<{
     actorAccountId: string;
-    resourceOwnerAccountId: string;
+    resourceOwnerAccountId: string | null;
     subjectAccountIds: readonly string[];
     hasExistingGrant: boolean;
     removingExistingGrant?: boolean;
@@ -82,20 +82,19 @@ export async function resolveShareAccountSubjectsInTx(
       params.subjectAccountIds.filter((id) => !identityErrors.has(id)),
     ),
   ];
-  const accounts = (
-    await Promise.all(
-      portableQueryChunks({
-        values: candidateIds,
-        bindingsPerValue: 1,
-        fixedBindings: 1,
-      }).map((ids) =>
-        tx.account.findMany({
-          where: { id: { in: [...ids] } },
-          select: { id: true, status: true },
-        }),
-      ),
-    )
-  ).flat();
+  const accounts: Array<{ id: string; status: AccountStatus }> = [];
+  for (const ids of portableQueryChunks({
+    values: candidateIds,
+    bindingsPerValue: 1,
+    fixedBindings: 1,
+  })) {
+    accounts.push(
+      ...(await tx.account.findMany({
+        where: { id: { in: [...ids] } },
+        select: { id: true, status: true },
+      })),
+    );
+  }
   const accountsById = new Map(
     accounts.map((account) => [account.id, account]),
   );
@@ -108,27 +107,9 @@ export async function resolveShareAccountSubjectsInTx(
     activeCandidateIds.length === 0
       ? new Set(activeCandidateIds)
       : new Set(
-          (
-            await Promise.all(
-              portableQueryChunks({
-                values: activeCandidateIds,
-                bindingsPerValue: 1,
-                fixedBindings: 10,
-              }).map((ids) =>
-                tx.account.findMany({
-                  where: {
-                    AND: [
-                      { id: { in: [...ids] } },
-                      buildShareEligibleAccountWhere(params.actorAccountId),
-                    ],
-                  },
-                  select: { id: true },
-                }),
-              ),
-            )
-          )
-            .flat()
-            .map((account) => account.id),
+          await readShareEligibleAccountIdsInTx(tx, params.actorAccountId, {
+            candidateAccountIds: activeCandidateIds,
+          }),
         );
 
   return params.subjectAccountIds.map((accountId): ShareSubjectResolution => {
@@ -149,46 +130,162 @@ export async function resolveShareAccountSubjectsInTx(
 }
 
 /**
- * Accounts the actor may newly share with: accepted friends (the released source)
- * and active co-members of a current Team, because colleagues on the same Home
- * Team are exactly as legitimate. The collaboration directory projects the same
- * predicate so people pickers offer only these Accounts.
+ * Resolve the exact Account ids eligible for new shares and collaboration
+ * discovery via indexed UserRelationship and TeamMembership reads (zero
+ * Account table scans).
+ *
+ * This is the single canonical owner of the friendship + active non-archived
+ * co-Team eligibility rule; callers enforce `AccountStatus.active` at their
+ * own Account read boundary. When `candidateAccountIds` is provided, reads are
+ * scoped to those candidates and co-member lookups are skipped once every
+ * candidate is already satisfied by friendship.
  */
-export function buildShareEligibleAccountWhere(
+export async function readShareEligibleAccountIdsInTx(
+  tx: Tx,
   actorAccountId: string,
-): Prisma.AccountWhereInput {
-  return {
-    id: { not: actorAccountId },
-    status: AccountStatus.active,
-    OR: [
-      {
-        RelationshipsFrom: {
-          some: { toUserId: actorAccountId, status: 'friend' },
-        },
-      },
-      {
-        RelationshipsTo: {
-          some: { fromUserId: actorAccountId, status: 'friend' },
-        },
-      },
-      {
-        teamMemberships: {
-          some: {
-            status: TeamMembershipStatus.active,
-            team: {
-              archivedAt: null,
-              memberships: {
-                some: {
-                  accountId: actorAccountId,
-                  status: TeamMembershipStatus.active,
-                },
-              },
-            },
+  options?: Readonly<{ candidateAccountIds?: readonly string[] }>,
+): Promise<readonly string[]> {
+  const candidateIds =
+    options?.candidateAccountIds === undefined
+      ? undefined
+      : [
+          ...new Set(
+            options.candidateAccountIds.filter((id) => id !== actorAccountId),
+          ),
+        ];
+  if (candidateIds !== undefined && candidateIds.length === 0) {
+    return [];
+  }
+
+  const candidateChunks =
+    candidateIds === undefined
+      ? undefined
+      : portableQueryChunks({
+          values: candidateIds,
+          bindingsPerValue: 1,
+          fixedBindings: 2,
+        });
+
+  const incomingFriends: Array<{ fromUserId: string }> = [];
+  if (candidateChunks === undefined) {
+    incomingFriends.push(
+      ...(await tx.userRelationship.findMany({
+        where: { toUserId: actorAccountId, status: RelationshipStatus.friend },
+        select: { fromUserId: true },
+      })),
+    );
+  } else {
+    for (const chunk of candidateChunks) {
+      incomingFriends.push(
+        ...(await tx.userRelationship.findMany({
+          where: {
+            fromUserId: { in: [...chunk] },
+            toUserId: actorAccountId,
+            status: RelationshipStatus.friend,
           },
+          select: { fromUserId: true },
+        })),
+      );
+    }
+  }
+  const outgoingFriends: Array<{ toUserId: string }> = [];
+  if (candidateChunks === undefined) {
+    outgoingFriends.push(
+      ...(await tx.userRelationship.findMany({
+        where: {
+          fromUserId: actorAccountId,
+          status: RelationshipStatus.friend,
         },
-      },
-    ],
-  };
+        select: { toUserId: true },
+      })),
+    );
+  } else {
+    for (const chunk of candidateChunks) {
+      outgoingFriends.push(
+        ...(await tx.userRelationship.findMany({
+          where: {
+            fromUserId: actorAccountId,
+            toUserId: { in: [...chunk] },
+            status: RelationshipStatus.friend,
+          },
+          select: { toUserId: true },
+        })),
+      );
+    }
+  }
+  const actorMemberships = await tx.teamMembership.findMany({
+    where: {
+      accountId: actorAccountId,
+      status: TeamMembershipStatus.active,
+      team: { archivedAt: null },
+    },
+    select: { teamId: true },
+  });
+
+  const eligible = new Set<string>();
+  for (const row of incomingFriends) {
+    if (row.fromUserId !== actorAccountId) eligible.add(row.fromUserId);
+  }
+  for (const row of outgoingFriends) {
+    if (row.toUserId !== actorAccountId) eligible.add(row.toUserId);
+  }
+
+  const teamIds = [...new Set(actorMemberships.map((row) => row.teamId))];
+  if (teamIds.length === 0) {
+    return [...eligible];
+  }
+
+  if (candidateIds === undefined) {
+    for (const chunk of portableQueryChunks({
+      values: teamIds,
+      bindingsPerValue: 1,
+      fixedBindings: 2,
+    })) {
+      const coMembers = await tx.teamMembership.findMany({
+        where: {
+          teamId: { in: [...chunk] },
+          status: TeamMembershipStatus.active,
+          accountId: { not: actorAccountId },
+        },
+        select: { accountId: true },
+      });
+      for (const row of coMembers) {
+        if (row.accountId !== actorAccountId) eligible.add(row.accountId);
+      }
+    }
+    return [...eligible];
+  }
+
+  const remainingCandidates = candidateIds.filter((id) => !eligible.has(id));
+  if (remainingCandidates.length === 0) {
+    return [...eligible];
+  }
+
+  for (const teamChunk of portableQueryChunks({
+    values: teamIds,
+    bindingsPerValue: 2,
+    fixedBindings: 2,
+  })) {
+    for (const candidateChunk of portableQueryChunks({
+      values: remainingCandidates,
+      bindingsPerValue: 1,
+      fixedBindings: 2 + teamChunk.length,
+    })) {
+      const coMembers = await tx.teamMembership.findMany({
+        where: {
+          teamId: { in: [...teamChunk] },
+          accountId: { in: [...candidateChunk] },
+          status: TeamMembershipStatus.active,
+        },
+        select: { accountId: true },
+      });
+      for (const row of coMembers) {
+        if (row.accountId !== actorAccountId) eligible.add(row.accountId);
+      }
+    }
+  }
+
+  return [...eligible];
 }
 
 /**
@@ -202,7 +299,7 @@ export async function resolveShareSubjectInTx(
   tx: Tx,
   params: Readonly<{
     actorAccountId: string;
-    resourceOwnerAccountId: string;
+    resourceOwnerAccountId: string | null;
     subject: ShareSubject;
     /** An existing grant may be edited or downgraded after discovery eligibility ends. */
     hasExistingGrant: boolean;
@@ -225,7 +322,7 @@ export async function resolveShareSubjectWithDetailsInTx(
   tx: Tx,
   params: Readonly<{
     actorAccountId: string;
-    resourceOwnerAccountId: string;
+    resourceOwnerAccountId: string | null;
     subject: ShareSubject;
     hasExistingGrant: boolean;
     removingExistingGrant?: boolean;
@@ -251,38 +348,34 @@ export async function resolveShareSubjectWithDetailsInTx(
       return { ok: false, error: 'subject_ineligible' };
     }
     if (!params.hasExistingGrant) {
-      const eligible = await tx.account.findFirst({
-        where: {
-          AND: [
-            { id: subject.accountId },
-            buildShareEligibleAccountWhere(params.actorAccountId),
-          ],
-        },
-        select: { id: true },
-      });
-      if (!eligible) return { ok: false, error: 'subject_ineligible' };
+      const eligibleIds = await readShareEligibleAccountIdsInTx(
+        tx,
+        params.actorAccountId,
+        { candidateAccountIds: [subject.accountId] },
+      );
+      if (!eligibleIds.includes(subject.accountId)) {
+        return { ok: false, error: 'subject_ineligible' };
+      }
     }
     return { ok: true, subject, details: { kind: 'account', account } };
   }
   const needsDiscovery =
     !params.removingExistingGrant && !params.hasExistingGrant;
   if (subject.kind === 'team') {
-    const [team, grantableTeamIds] = await Promise.all([
-      tx.team.findUnique({
-        where: { id: subject.teamId },
-        select: {
-          id: true,
-          archivedAt: true,
-          memberships: { select: { accountId: true } },
-        },
-      }),
-      needsDiscovery
-        ? resolveGrantableTeamsForActorInTx(tx, {
-            actorAccountId: params.actorAccountId,
-            teamIds: [subject.teamId],
-          })
-        : Promise.resolve(new Set<string>()),
-    ]);
+    const team = await tx.team.findUnique({
+      where: { id: subject.teamId },
+      select: {
+        id: true,
+        archivedAt: true,
+        memberships: { select: { accountId: true } },
+      },
+    });
+    const grantableTeamIds = needsDiscovery
+      ? await resolveGrantableTeamsForActorInTx(tx, {
+          actorAccountId: params.actorAccountId,
+          teamIds: [subject.teamId],
+        })
+      : new Set<string>();
     if (!team) return { ok: false, error: 'subject_not_found' };
     if (
       !params.removingExistingGrant &&
@@ -300,24 +393,22 @@ export async function resolveShareSubjectWithDetailsInTx(
       },
     };
   }
-  const [group, grantableTeamIds] = await Promise.all([
-    tx.teamGroup.findUnique({
-      where: { id: subject.groupId },
-      select: {
-        id: true,
-        teamId: true,
-        archivedAt: true,
-        team: { select: { archivedAt: true } },
-        memberships: { select: { teamMembership: { select: { accountId: true } } } },
-      },
-    }),
-    needsDiscovery
-      ? resolveGrantableTeamsForActorInTx(tx, {
-          actorAccountId: params.actorAccountId,
-          teamIds: [subject.teamId],
-        })
-      : Promise.resolve(new Set<string>()),
-  ]);
+  const group = await tx.teamGroup.findUnique({
+    where: { id: subject.groupId },
+    select: {
+      id: true,
+      teamId: true,
+      archivedAt: true,
+      team: { select: { archivedAt: true } },
+      memberships: { select: { teamMembership: { select: { accountId: true } } } },
+    },
+  });
+  const grantableTeamIds = needsDiscovery
+    ? await resolveGrantableTeamsForActorInTx(tx, {
+        actorAccountId: params.actorAccountId,
+        teamIds: [subject.teamId],
+      })
+    : new Set<string>();
   if (!group || group.teamId !== subject.teamId) {
     return { ok: false, error: 'subject_not_found' };
   }
@@ -353,10 +444,12 @@ export async function resolveShareSubjectsInTx(
   tx: Tx,
   params: Readonly<{
     actorAccountId: string;
-    resourceOwnerAccountId: string;
+    resourceOwnerAccountId: string | null;
     subjects: readonly ShareSubject[];
     hasExistingGrant: boolean;
     removingExistingGrant?: boolean;
+    /** Already admitted in this operation's exact transaction; never retain across requests. */
+    actorContexts?: ReadonlyMap<string, TeamActorContext>;
   }>,
 ): Promise<
   readonly Readonly<{
@@ -364,13 +457,17 @@ export async function resolveShareSubjectsInTx(
     removalEligibility: ShareSubjectResolution;
   }>[]
 > {
+  if (params.subjects.length === 0) return [];
   const accountIds = params.subjects.flatMap((subject) =>
     subject.kind === 'account' ? [subject.accountId] : [],
   );
-  const accountResolutions = await resolveShareAccountSubjectsInTx(tx, {
-    ...params,
-    subjectAccountIds: accountIds,
-  });
+  const accountResolutions =
+    accountIds.length > 0
+      ? await resolveShareAccountSubjectsInTx(tx, {
+          ...params,
+          subjectAccountIds: accountIds,
+        })
+      : [];
   const accountsById = new Map(
     accountIds.map((id, index) => [id, accountResolutions[index]!]),
   );
@@ -381,21 +478,36 @@ export async function resolveShareSubjectsInTx(
       ),
     ),
   ];
-  const teams = (
-    await Promise.all(
-      portableQueryChunks({
-        values: teamIds,
-        bindingsPerValue: 1,
-        fixedBindings: 1,
-      }).map((ids) =>
-        tx.team.findMany({
-          where: { id: { in: [...ids] } },
-          select: { id: true, archivedAt: true },
-        }),
-      ),
-    )
-  ).flat();
-  const teamsById = new Map(teams.map((team) => [team.id, team]));
+  const teamsById = new Map<string, { id: string; archivedAt: Date | null }>();
+  const missingTeamIds: string[] = [];
+  for (const teamId of teamIds) {
+    const context = params.actorContexts?.get(teamId);
+    if (
+      context &&
+      context.actorAccountId === params.actorAccountId &&
+      context.team.id === teamId
+    ) {
+      teamsById.set(teamId, {
+        id: context.team.id,
+        archivedAt: context.team.archivedAt,
+      });
+    } else {
+      missingTeamIds.push(teamId);
+    }
+  }
+  if (missingTeamIds.length > 0) {
+    for (const ids of portableQueryChunks({
+      values: missingTeamIds,
+      bindingsPerValue: 1,
+      fixedBindings: 1,
+    })) {
+      const teams = await tx.team.findMany({
+        where: { id: { in: [...ids] } },
+        select: { id: true, archivedAt: true },
+      });
+      for (const team of teams) teamsById.set(team.id, team);
+    }
+  }
   const groupIds = [
     ...new Set(
       params.subjects.flatMap((subject) =>
@@ -403,48 +515,60 @@ export async function resolveShareSubjectsInTx(
       ),
     ),
   ];
-  const groups = (
-    await Promise.all(
-      portableQueryChunks({
-        values: groupIds,
-        bindingsPerValue: 1,
-        fixedBindings: 1,
-      }).map((ids) =>
-        tx.teamGroup.findMany({
-          where: { id: { in: [...ids] } },
-          select: {
-            id: true,
-            teamId: true,
-            archivedAt: true,
-            team: { select: { archivedAt: true } },
-          },
-        }),
-      ),
-    )
-  ).flat();
-  const groupsById = new Map(groups.map((group) => [group.id, group]));
+  const groupsById = new Map<
+    string,
+    {
+      id: string;
+      teamId: string;
+      archivedAt: Date | null;
+      team: { archivedAt: Date | null };
+    }
+  >();
+  if (groupIds.length > 0) {
+    for (const ids of portableQueryChunks({
+      values: groupIds,
+      bindingsPerValue: 1,
+      fixedBindings: 1,
+    })) {
+      const chunkGroups = await tx.teamGroup.findMany({
+        where: { id: { in: [...ids] } },
+        select: {
+          id: true,
+          teamId: true,
+          archivedAt: true,
+          team: { select: { archivedAt: true } },
+        },
+      });
+      for (const group of chunkGroups) groupsById.set(group.id, group);
+    }
+  }
   const needsDiscovery =
     !params.removingExistingGrant && !params.hasExistingGrant;
-  const grantableTeamIds = needsDiscovery
-    ? await resolveGrantableTeamsForActorInTx(tx, {
-        actorAccountId: params.actorAccountId,
-        teamIds: [
-          ...teamIds,
-          ...params.subjects.flatMap((subject) =>
-            subject.kind === 'group' ? [subject.teamId] : [],
-          ),
-        ],
-      })
-    : new Set<string>();
-  const grantableGroups = needsDiscovery
-    ? await resolveGrantableTeamGroupsForActorInTx(tx, {
-        actorAccountId: params.actorAccountId,
-        groups: params.subjects.flatMap((subject) =>
-          subject.kind === 'group' ? [subject] : [],
-        ),
-        grantableTeamIds,
-      })
-    : new Map<string, never>();
+  const discoveryTeamIds = [
+    ...teamIds,
+    ...params.subjects.flatMap((subject) =>
+      subject.kind === 'group' ? [subject.teamId] : [],
+    ),
+  ];
+  const grantableTeamIds =
+    needsDiscovery && discoveryTeamIds.length > 0
+      ? await resolveGrantableTeamsForActorInTx(tx, {
+          actorAccountId: params.actorAccountId,
+          teamIds: discoveryTeamIds,
+          actorContexts: params.actorContexts,
+        })
+      : new Set<string>();
+  const groupSubjects = params.subjects.flatMap((subject) =>
+    subject.kind === 'group' ? [subject] : [],
+  );
+  const grantableGroups =
+    needsDiscovery && groupSubjects.length > 0
+      ? await resolveGrantableTeamGroupsForActorInTx(tx, {
+          actorAccountId: params.actorAccountId,
+          groups: groupSubjects,
+          grantableTeamIds,
+        })
+      : new Map<string, never>();
   const results: {
     eligibility: ShareSubjectResolution;
     removalEligibility: ShareSubjectResolution;

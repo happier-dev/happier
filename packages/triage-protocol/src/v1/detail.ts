@@ -33,6 +33,9 @@ import { TriageReviewSkipV1Schema } from './reviewSkip.js';
  * linked. Sources receive no Session metadata beyond these three fields
  * (`CONTRACT.md` §7).
  */
+/** The Account action admitting the durable facts of one selected Entry. */
+export const TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 = 'entries/read-detail-v1';
+
 export const TriageLinkedSessionProjectionV1Schema = defineProtocolObject({
     sessionId: SessionIdSchema,
     displayTitle: TriageTextV1ProtocolSchema.optional(),

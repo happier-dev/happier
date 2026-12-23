@@ -1,6 +1,13 @@
-import { PatchSessionDataKeyEnvelopesResultV1Schema, SessionDataKeyEnvelopeErrorCodeV1Schema, SessionDataKeyEnvelopePageV1Schema } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
+import {
+    PatchSessionDataKeyEnvelopesResultV1Schema,
+    SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1,
+    SessionDataKeyEnvelopeDuePageV1Schema,
+    SessionDataKeyEnvelopeErrorCodeV1Schema,
+    SessionDataKeyEnvelopePageV1Schema,
+    type PatchSessionDataKeyEnvelopeRequestV1,
+    type SessionDataKeyEnvelopeDuePageV1,
+} from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import type { CurrentSessionDataKeyEnvelopeTransport } from '@/sync/encryption/prepareCurrentSessionDataKeyEnvelopes';
 import type { ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import type { ServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { SessionAccessApiError } from './sessionAccessHttpFailure';
@@ -11,11 +18,11 @@ const envelopePages = createScopedResolutionSingleFlight<ReturnType<typeof Sessi
 /** Discovery/preparation read exceptions; only explicit diagnostics read the whole audience. */
 export type SessionDataKeyEnvelopeCollectionState = 'action_required' | 'all';
 
-export type BoundEnvelopeCollection = Readonly<{
+export type BoundEnvelopeAuthority = Readonly<{
     authority: ServerAccountRequestAuthority;
     guard: ServerAccountScopeRequestGuard;
-    sessionId: string;
 }>;
+export type BoundEnvelopeCollection = BoundEnvelopeAuthority & Readonly<{ sessionId: string }>;
 
 function envelopeCollectionPath(sessionId: string): string {
     return `/v2/sessions/${encodeURIComponent(sessionId)}/data-key/envelopes`;
@@ -52,18 +59,34 @@ function admitEnvelopeResponse(response: Pick<Response, 'ok' | 'status'>, payloa
     return payload;
 }
 
+export async function readSessionDataKeyEnvelopeDuePage(
+    bound: BoundEnvelopeAuthority,
+    cursor: string | null,
+): Promise<SessionDataKeyEnvelopeDuePageV1 | null> {
+    const path = cursor === null
+        ? SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1
+        : `${SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1}?${new URLSearchParams({ cursor }).toString()}`;
+    try {
+        return SessionDataKeyEnvelopeDuePageV1Schema.parse(await requestEnvelopeCollection(bound, { path }));
+    } catch (error) {
+        // A pre-due Home leaves its existing sharing paths available.
+        if (error instanceof SessionAccessApiError && error.status === 404) return null;
+        throw error;
+    }
+}
+
 /** One captured authority spans discovery and every mutation of a preparation pass. */
 export function createEnvelopeTransport(bound: Readonly<{
     authority: Pick<ServerAccountRequestAuthority, 'request' | 'readTransport'>;
     guard: ServerAccountScopeRequestGuard;
     sessionId: string;
 }>,
-    state: SessionDataKeyEnvelopeCollectionState = 'action_required'): CurrentSessionDataKeyEnvelopeTransport {
+    state: SessionDataKeyEnvelopeCollectionState = 'action_required') {
     const path = envelopeCollectionPath(bound.sessionId);
     const transport = bound.authority.readTransport;
     const readScope = (key = transport?.key) => transport?.scope ?? (key ? JSON.stringify([key, bound.sessionId]) : undefined);
     return {
-        fetchPage: async cursor => {
+        fetchPage: async (cursor: string | null) => {
             bound.guard.check();
             const transportKey = transport?.key;
             const scope = readScope(transportKey);
@@ -78,7 +101,7 @@ export function createEnvelopeTransport(bound: Readonly<{
                 }, { scope, signal: bound.guard.signal, fresh: !transport });
             } finally { bound.guard.check(); }
         },
-        patchPage: async request => {
+        patchPage: async (request: PatchSessionDataKeyEnvelopeRequestV1) => {
             bound.guard.check();
             const scope = readScope();
             try {

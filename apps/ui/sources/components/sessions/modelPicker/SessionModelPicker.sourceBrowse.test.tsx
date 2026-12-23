@@ -110,6 +110,29 @@ beforeEach(async () => {
 });
 
 describe('SessionModelPicker source browsing', () => {
+  it('uses the projected name for the selected source and reads connections for an unnamed failure', async () => {
+    const row = gatewayRow('gateway-model', 'Gateway model');
+    const group = createProviderModelProjectionGroupFixture({ connectionId: GATEWAY,
+      providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named', connectionDisplayNameMode: 'custom', rows: [row] });
+    const unnamedFailure = ProviderConnectionIdSchema.parse('pc_unavailable');
+    const picker = (includeFailure: boolean) => <SessionModelPicker agentTargetKey={AGENT}
+      declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={[group]} providerProjectionAuthoritative
+      selected={row.ref} onSelect={() => {}} sourceBrowse={{ machineId: CUSTOM_PROVIDER_MACHINE, serverId }}
+      projectionFailures={includeFailure ? [{ connectionId: unnamedFailure,
+        error: createProviderErrorV1('provider_connection_not_found', { connectionId: unnamedFailure }) }] : undefined} />;
+    const broadDescribeCount = () => rpc.state.requests.filter(request => request.machineId === CUSTOM_PROVIDER_MACHINE
+      && request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE
+      && !(request.payload as { connectionId?: string }).connectionId).length;
+    const screen = await renderScreen(picker(false));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('model-picker-runs-through:value')).not.toBeNull());
+    await flushHookEffects();
+    const describesWithProjectedName = broadDescribeCount();
+    expect(screen.findByTestId('model-picker-runs-through:value')?.props.children).toBe('Gateway · Work');
+    await screen.update(picker(true));
+    await waitForHomeGovernance(() => expect(broadDescribeCount()).toBe(1));
+    expect(describesWithProjectedName).toBe(0);
+  });
+
   it('offers the quota read only for the selected shared Connected Service source', async () => {
     const selection = { kind: 'team_credential_provider_model' as const, teamId: 'team-a', resourceId: 'shared-source',
       expectedResourceRevision: 1, deliveryMode: 'brokered' as const, agentTargetKey: AGENT, modelId: 'shared-model' };

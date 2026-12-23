@@ -45,10 +45,11 @@ function scaffoldLayout(
 type Caps = ReturnType<typeof useSessionComposerInputCaps>;
 const expansion = { expanded: false, setExpanded: () => {} };
 
-function Probe(props: Readonly<{ cardsContentHeight: number; textlessHeight: number; onCaps: (caps: Caps) => void }>) {
+function Probe(props: Readonly<{ cardsContentHeight: number; textlessHeight: number; textHeight: number; onCaps: (caps: Caps) => void }>) {
     props.onCaps(useSessionComposerInputCaps({
         cardsContentHeight: props.cardsContentHeight,
         textlessHeight: props.textlessHeight,
+        textHeight: props.textHeight,
         expansion,
     }));
     return null;
@@ -61,11 +62,11 @@ const TEXTLESS = 110;
 /** Two lines of the composer's 22 pt text. */
 const TWO_LINES = 44;
 
-async function capsFor(cardsContentHeight: number): Promise<Caps> {
+async function capsFor(cardsContentHeight: number, textHeight = 0, room = PHONE_KEYBOARD_UP): Promise<Caps> {
     let caps: Caps | null = null;
     await renderScreen(
-        <ComposerKeyboardProvider layout={scaffoldLayout(PHONE_KEYBOARD_UP)}>
-            <Probe cardsContentHeight={cardsContentHeight} textlessHeight={TEXTLESS} onCaps={(next) => { caps = next; }} />
+        <ComposerKeyboardProvider layout={scaffoldLayout(room)}>
+            <Probe cardsContentHeight={cardsContentHeight} textlessHeight={TEXTLESS} textHeight={textHeight} onCaps={(next) => { caps = next; }} />
         </ComposerKeyboardProvider>,
     );
     return caps!;
@@ -79,6 +80,25 @@ describe('the Session composer column (owner 2026-11-11)', () => {
         // The cards get what the floor leaves, as a scrolling max height, so the column never passes the tabs.
         expect(caps.cardsMaxHeight).toBe(PHONE_KEYBOARD_UP.availablePanelHeight - (TEXTLESS + TWO_LINES));
         expect(caps.cardsMaxHeight + caps.maxPanelHeight!).toBeLessThanOrEqual(PHONE_KEYBOARD_UP.availablePanelHeight);
+    });
+
+    it.each([
+        ['keyboard up', PHONE_KEYBOARD_UP],
+        ['at rest', { availablePanelHeight: 560, keyboardHeight: 0 }],
+    ])('takes the room for the written lines from the cards, never from the composer: %s', async (_state, room) => {
+        const written = 4 * 22;
+        const caps = await capsFor(900, written, room);
+        // Every written line stands, and cards, controls and text together fit the room exactly.
+        expect(caps.inputMaxHeight).toBeGreaterThanOrEqual(written);
+        expect(caps.cardsMaxHeight).toBe(room.availablePanelHeight - TEXTLESS - written);
+        expect(caps.cardsMaxHeight + TEXTLESS + Math.min(written, caps.inputMaxHeight!)).toBeLessThanOrEqual(room.availablePanelHeight);
+    });
+
+    it('keeps cards in view above a very long text, which scrolls inside its usual height', async () => {
+        const room = { availablePanelHeight: 560, keyboardHeight: 0 };
+        const caps = await capsFor(900, 2000, room);
+        expect(caps.cardsMaxHeight).toBeGreaterThan(0);
+        expect(caps.cardsMaxHeight + TEXTLESS + caps.inputMaxHeight!).toBeLessThanOrEqual(room.availablePanelHeight);
     });
 
     it('lets short cards stand whole and gives the input the rest', async () => {

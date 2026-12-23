@@ -3,18 +3,16 @@ import { describe, expect, it } from 'vitest';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import { StoredLaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
-import { buildSlimProfileSave } from './slimProfileDraft';
+import { buildSlimProfileSave, presetSetupDraft, readPresetSetup } from './slimProfileDraft';
+import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
 import { getAllAgentProviderOwnedEnvironmentKeys } from '@/agents/registry/registryCore';
 
 const base = {
-    v: 2 as const,
-    id: 'profile-a', name: 'Profile A', extraEnvironmentVariables: [],
-    defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
-    createdAt: 1, updatedAt: 1,
+    ...createEmptyCustomProfile(), id: 'profile-a', name: 'Profile A', createdAt: 1, updatedAt: 1,
 };
 
 describe('buildSlimProfileSave', () => {
-    it('edits an admitted V2 body without losing private attachments or row and Artifact revision evidence', () => {
+    it('edits an admitted Preset body without losing private attachments or row and Artifact revision evidence', () => {
         const profile = { ...base, artifactId: 'shared-profile-document',
             revision: { headerVersion: 3, bodyVersion: 4 }, profileRecordRevision: 7,
             enabled: false, secretBindings: { TOKEN: 'happier:shared-secret:v1:token-resource' },
@@ -30,15 +28,44 @@ describe('buildSlimProfileSave', () => {
         } });
     });
 
-    it('saves the Skills this Profile adds, and an emptied list removes them instead of keeping the old seeds', () => {
-        const profile = { ...base, skillSeeds: ['lint-id', 'review-id'] } satisfies AiLaunchProfile;
+    it('selects and clears the Role a Preset starts as while preserving it on unrelated edits', () => {
         const draft = { name: 'Profile A', description: '', extraEnvironmentVariables: [] };
-        expect(buildSlimProfileSave(profile, { ...draft, skillSeeds: ['review-id', 'docs-id'] }, () => 10))
-            .toMatchObject({ status: 'success', profile: { skillSeeds: ['review-id', 'docs-id'] } });
-        expect(buildSlimProfileSave(profile, { ...draft, skillSeeds: [] }, () => 10))
-            .toMatchObject({ status: 'success', profile: { skillSeeds: [] } });
-        expect(buildSlimProfileSave(profile, draft, () => 10))
-            .toMatchObject({ status: 'success', profile: { skillSeeds: ['lint-id', 'review-id'] } });
+        const startsAs = { kind: 'role', roleId: 'assistant' } as const;
+        const selected = buildSlimProfileSave(base, { ...draft, startsAs });
+        expect(selected).toMatchObject({ status: 'success', profile: { startsAs } });
+        if (selected.status !== 'success') throw new Error(selected.message);
+        expect(buildSlimProfileSave(selected.profile, { ...draft, name: 'Renamed' })).toMatchObject({
+            status: 'success', profile: { name: 'Renamed', startsAs },
+        });
+        const cleared = buildSlimProfileSave(selected.profile, { ...draft, startsAs: undefined });
+        if (cleared.status !== 'success') throw new Error(cleared.message);
+        expect(cleared.profile.startsAs).toBeUndefined();
+    });
+
+    it('persists chosen rules and tools while preserving explicit clears in a Preset', () => {
+        const profile = { ...base, approvalProfileId: 'original-approval' };
+        const capabilitySelection = { mcp: { v: 1 as const, forceIncludeServerIds: ['research'], forceExcludeServerIds: [] } };
+        const draft = { name: 'Profile A', description: '', extraEnvironmentVariables: [], capabilitySelection };
+        const selected = buildSlimProfileSave(profile, { ...draft, approvalProfileId: 'new-approval' });
+        expect(selected).toMatchObject({ status: 'success', profile: { approvalProfileId: 'new-approval', capabilitySelection } });
+        const cleared = buildSlimProfileSave(profile, { ...draft, approvalProfileId: null, connectedAccounts: null });
+        expect(cleared).toMatchObject({ status: 'success', profile: { approvalProfileId: null, connectedAccounts: null, capabilitySelection } });
+    });
+
+    it('persists the selected capability payload and retains it on a later rename', () => {
+        const profile = { ...base, capabilitySelection: { skills: {
+            v: 1,
+            forceIncludeSkillIds: ['lint-id'],
+            forceExcludeSkillIds: ['local-id'],
+            excludeNativeSkillNames: [],
+        } } } satisfies AiLaunchProfile;
+        const draft = { name: 'Profile A', description: '', extraEnvironmentVariables: [] };
+        const selection = { skills: { ...profile.capabilitySelection.skills, forceIncludeSkillIds: [] } };
+        const edited = buildSlimProfileSave(profile, { ...draft, capabilitySelection: selection }, () => 10);
+        if (edited.status !== 'success') throw new Error(edited.message);
+        expect(edited.profile.capabilitySelection).toEqual(selection);
+        expect(buildSlimProfileSave(edited.profile, { ...draft, name: 'Renamed' }, () => 11))
+            .toMatchObject({ status: 'success', profile: { capabilitySelection: selection } });
     });
 
     it('retains admitted stored environment rows beyond the new-profile authoring bound', () => {
@@ -132,6 +159,17 @@ describe('buildSlimProfileSave', () => {
             .toMatchObject({ status: 'success', profile: { envVarRequirements: draft.envVarRequirements } });
     });
 
+    it('allows a native Pi credential with the bundled Agent registry', () => {
+        const reserved = getAllAgentProviderOwnedEnvironmentKeys(null);
+        const draft = { name: 'Pi OpenRouter', description: '', extraEnvironmentVariables: [],
+            envVarRequirements: [{ name: 'OPENROUTER_API_KEY', kind: 'secret' as const, required: true }] };
+        expect(buildSlimProfileSave(base, draft, Date.now, reserved))
+            .toMatchObject({ status: 'success', profile: { envVarRequirements: draft.envVarRequirements } });
+        expect(buildSlimProfileSave(base, {
+            ...draft, envVarRequirements: [{ name: 'HAPPIER_PI_PROVIDER_API_KEY', kind: 'secret', required: true }],
+        }, Date.now, reserved)).toMatchObject({ status: 'error', field: 'extraEnvironmentVariables' });
+    });
+
     it('rejects static and dynamically reserved secret requirements without an environment row', () => {
         for (const name of ['ANTHROPIC_API_KEY', 'ADAPTER_AUTH_TOKEN']) {
             const draft = { name: 'Unsafe', description: '', extraEnvironmentVariables: [],
@@ -202,13 +240,28 @@ describe('buildSlimProfileSave', () => {
     });
 });
 
+describe('a Preset and the Setup inside it', () => {
+    it('removes a choice from the saved Preset once the edited Setup no longer has it', () => {
+        const profile = { ...base, preferredAgentTargetKey: 'agent:happier.agent.codex/codex', approvalProfileId: 'careful',
+            defaultPermissionModeByTargetKey: { 'agent:happier.agent.codex/codex': 'plan' } } satisfies AiLaunchProfile;
+        const { approvalProfileId, preferredAgentTargetKey, ...setup } = readPresetSetup(profile);
+        expect({ approvalProfileId, preferredAgentTargetKey }).toEqual({
+            approvalProfileId: 'careful', preferredAgentTargetKey: 'agent:happier.agent.codex/codex' });
+        const saved = buildSlimProfileSave(profile, { name: 'Profile A', description: '', extraEnvironmentVariables: [], ...presetSetupDraft(setup) });
+        if (saved.status !== 'success') throw new Error(saved.message);
+        expect(saved.profile.approvalProfileId).toBeUndefined();
+        expect(saved.profile.preferredAgentTargetKey).toBeUndefined();
+        expect(saved.profile.defaultPermissionModeByTargetKey).toEqual(profile.defaultPermissionModeByTargetKey);
+    });
+});
+
 describe('buildSlimProfileSave placement and checkout preferences', () => {
     it('sets Hidden and clears it when the person switches back to Default', () => {
         const draft = { name: 'Focused', description: '', extraEnvironmentVariables: [] };
         const hidden = buildSlimProfileSave(base, { ...draft, toolCalls: 'hidden' });
         expect(hidden).toMatchObject({ status: 'success', profile: { toolCalls: 'hidden' } });
         if (hidden.status !== 'success') throw new Error('Expected to save a Preset');
-        expect(buildSlimProfileSave(hidden.profile, draft)).toMatchObject({
+        expect(buildSlimProfileSave(hidden.profile, { ...draft, toolCalls: undefined })).toMatchObject({
             status: 'success', profile: { toolCalls: undefined },
         });
     });
@@ -245,18 +298,15 @@ describe('buildSlimProfileSave placement and checkout preferences', () => {
     });
 
     it('clears a preference the person removed rather than retaining the stored one', () => {
-        // The save spreads the stored profile, so an omitted member would keep
-        // the old value and "No preference" would silently do nothing.
+        // The editor names every field it shows: naming one without a value removes it, leaving one out keeps it.
         const pinned = {
             ...base,
             placement: 'ask' as const,
             checkout: 'reuse_workspace' as const,
         };
-        const saved = buildSlimProfileSave(pinned, {
-            name: 'Focused',
-            description: '',
-            extraEnvironmentVariables: [],
-        });
+        const draft = { name: 'Focused', description: '', extraEnvironmentVariables: [] };
+        expect(buildSlimProfileSave(pinned, draft)).toMatchObject({ status: 'success', profile: { placement: 'ask', checkout: 'reuse_workspace' } });
+        const saved = buildSlimProfileSave(pinned, { ...draft, placement: undefined, checkout: undefined });
         expect(saved.status).toBe('success');
         expect(saved.status === 'success' ? saved.profile.placement : 'unset').toBeUndefined();
         expect(saved.status === 'success' ? saved.profile.checkout : 'unset').toBeUndefined();
@@ -270,6 +320,7 @@ describe('buildSlimProfileSave placement and checkout preferences', () => {
             // A pin with no machine is not a weaker pin; it is a target nothing
             // can run on, and the profile owner is what refuses it.
             placement: { fixed: { serverId: 'server-1', machineId: '' } },
-        })).toMatchObject({ status: 'error' });
+            // The name is fine, so the refusal must not ask for one.
+        })).toMatchObject({ status: 'error', field: 'setup' });
     });
 });

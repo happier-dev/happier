@@ -15,11 +15,11 @@ type AssistantSpeechParams = {
 };
 
 /** Prepare protocol speech without claiming the physical latest-wins target. */
-export function prepareAssistantSpeech(params: AssistantSpeechParams) {
+export function prepareAssistantSpeech(params: AssistantSpeechParams, onPlaybackReady: () => void) {
   const { config } = resolveLocalVoiceAdapterSettings(params.settings);
   return prepareWithLocalTtsProvider({ ...params, text: params.text.trim(),
     tts: parseLocalVoiceTtsSettings(config?.tts),
-  });
+  }, onPlaybackReady);
 }
 
 /** Complete assistant text enters the shared Markdown speech policy exactly once. */

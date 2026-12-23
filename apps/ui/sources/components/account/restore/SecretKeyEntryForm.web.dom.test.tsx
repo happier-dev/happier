@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { UnauthenticatedStepHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
 
 import { SecretKeyEntryForm } from './SecretKeyEntryForm';
@@ -14,6 +15,9 @@ import { t } from '@/text';
 vi.mock('react-native', async () => await vi.importActual('react-native-web'));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+// The native animation and gradient boundaries keep real RNW hosts, which flatten the styles React DOM refuses as arrays.
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
+vi.mock('expo-linear-gradient', async () => ({ LinearGradient: (await vi.importActual<typeof import('react-native-web')>('react-native-web')).View }));
 
 it('keeps keyboard focus and the invalid draft after Enter submits the real web input', async () => {
     vi.useFakeTimers();
@@ -116,6 +120,35 @@ it('uses a password input with autocomplete disabled until the user explicitly r
     }
 });
 
+it.each([
+    { name: 'original', key: formatRecoveryKey(new Uint8Array(32).fill(7)) },
+    { name: 'replaced', key: formatRecoveryKey(new Uint8Array(32).fill(7), new Uint8Array(32).fill(9)) },
+])('draws the $name key in the groups its saved copy prints, masked and shown', async ({ key }) => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => {
+            root.render(<SecretKeyEntryForm submitTitle="Continue" onSubmit={async () => ({ kind: 'completed' })} />);
+        });
+        const input = container.querySelector<HTMLInputElement>('[data-testid="restore-manual-secret-input"]')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, key);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        const drawnGroups = () => [...input.parentElement!.firstElementChild!.children]
+            .flatMap(row => [...row.children].map(group => group.textContent ?? ''));
+        const savedGroups = key.split(/[:-]/u);
+        expect(drawnGroups().map(group => group.length)).toEqual(savedGroups.map(group => group.length));
+        expect(drawnGroups().join('')).not.toMatch(/[A-Z0-9]/u);
+        await act(async () => { container.querySelector<HTMLElement>('[data-testid="restore-manual-secret-reveal"]')!.click(); });
+        expect(drawnGroups()).toEqual(savedGroups);
+    } finally {
+        await act(async () => { root.unmount(); });
+        container.remove();
+    }
+});
+
 afterEach(() => {
     delete (HTMLElement.prototype as { offsetWidth?: number }).offsetWidth;
 });
@@ -125,7 +158,7 @@ function layOutKeyColumnAt(widthPx: number) {
     Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
         configurable: true,
         get(this: HTMLElement) {
-            return this.querySelector(':scope > [data-testid="restore-manual-secret-input"]') ? widthPx : 0;
+            return this.querySelector(':scope > * > [data-testid="restore-manual-secret-input"]') ? widthPx : 0;
         },
     });
 }

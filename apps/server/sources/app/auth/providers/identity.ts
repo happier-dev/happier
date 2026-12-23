@@ -1,7 +1,7 @@
 import type { Context } from "@/context";
 import { db } from "@/storage/db";
 import { unlinkIdentity } from "./accountIdentityLifecycle";
-import { resolveAuthMethodIdForAccountIdentityProvider } from "@/app/auth/methods/registry";
+import { canDisconnectThroughExternalIdentityRoute } from "@/app/auth/methods/registry";
 import type { PreparedIdentityConnection } from "./identityProviders/types";
 import { resolveIdentityRuntimeById, resolveRuntime } from "./identityProviderCatalog";
 import type { ProviderReference } from "./providerReference";
@@ -75,8 +75,7 @@ export async function disconnectExternalIdentity(params: { providerId: string; c
     const provider = (await resolveIdentityRuntimeById(process.env, providerId))?.provider;
     if (provider) return await provider.disconnect({ ctx: params.ctx });
 
-    // Native AuthMethods own their own routes even when they persist an AccountIdentity row.
-    if (resolveAuthMethodIdForAccountIdentityProvider(process.env, providerId) !== null) {
+    if (!canDisconnectThroughExternalIdentityRoute(process.env, providerId)) {
         throw new Error("unsupported-provider");
     }
 

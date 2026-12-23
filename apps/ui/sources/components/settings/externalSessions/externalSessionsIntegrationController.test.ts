@@ -613,6 +613,46 @@ describe('externalSessionsIntegrationController', () => {
         await hook.unmount();
     });
 
+    it('keeps hook rows actionable and the source refusal typed across pages and retry', async () => {
+        const denied = { code: 'permission_denied', retryable: false } as const;
+        const failed = { code: 'operation_failed', retryable: true } as const;
+        const row = { agent, status: { state: 'installed_disabled', installationId: 'installation-a' } } as const;
+        const firstPage = {
+            ok: true, rows: [row], nextCursor: 'second-page', diagnostics: [],
+            autoLinkSourceResult: { ok: false, diagnostic: denied },
+        } as const;
+        const failedPage = {
+            ok: true, rows: [row], nextCursor: null, diagnostics: [],
+            autoLinkSourceResult: { ok: false, diagnostic: failed },
+        } as const;
+        const status = vi.fn<ExternalSessionsHookManagementTransport['status']>()
+            .mockResolvedValueOnce({ ...firstPage, rows: [row], diagnostics: [] })
+            .mockResolvedValueOnce({ ok: true, rows: [], diagnostics: [], nextCursor: null })
+            .mockResolvedValueOnce({ ...failedPage, rows: [row], diagnostics: [] })
+            .mockResolvedValueOnce({
+                ok: true, rows: [row], nextCursor: null, diagnostics: [],
+                autoLinkSourceResult: { ok: true, rows: [] },
+            });
+        const transport = { status, install: vi.fn(), disable: vi.fn(), enable: vi.fn(), uninstall: vi.fn() };
+        const hook = await renderHook(() => useExternalSessionsIntegrationController({
+            machineId: 'machine-1', projectionGeneration: 1, transport, includeAutoLinkSources: true,
+        }));
+
+        expect(hook.getCurrent().integrations).toMatchObject([{ installationId: 'installation-a' }]);
+        expect(hook.getCurrent().operations).not.toBeNull();
+        expect(hook.getCurrent().autoLinkSources).toBeNull();
+        expect(hook.getCurrent().inventoryState).toMatchObject({ status: 'partial', autoLinkSourceDiagnostic: denied });
+        await act(async () => await hook.getCurrent().loadMoreInventory());
+        expect(hook.getCurrent().inventoryState).toMatchObject({ status: 'partial', autoLinkSourceDiagnostic: denied });
+
+        await act(async () => await hook.getCurrent().retryInventory());
+        expect(hook.getCurrent().inventoryState).toMatchObject({ status: 'partial', autoLinkSourceDiagnostic: failed });
+        await act(async () => await hook.getCurrent().retryInventory());
+        expect(hook.getCurrent().autoLinkSources).toEqual([]);
+        expect(hook.getCurrent().inventoryState).toEqual({ status: 'ready', diagnosticCodes: [] });
+        await hook.unmount();
+    });
+
     it('keeps a newer Retry Inventory result authoritative over an older same-scope Check Again', async () => {
         const agentB = { pluginId: 'com.example.external-agent', localId: 'assistant-b' } as const;
         const staleRecheck = createDeferred<

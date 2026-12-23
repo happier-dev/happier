@@ -21,7 +21,7 @@ export type PluginActionExecution<Result = unknown> =
   | Readonly<{ status: 'pending' }>
   | Readonly<{ status: 'success'; result: Result; requestId?: string }>
   | Readonly<PluginActionFailureAuthorPayloadV1 & { status: 'error'; code: string; message: string; authoredMessage?: string; retryable: boolean; requestId?: string }>
-  | Readonly<PluginActionFailureAuthorPayloadV1 & { effectAttempted?: boolean; status: 'outcomeUnknown'; code: string; message: string; authoredMessage?: string; requestId?: string }>;
+  | Readonly<PluginActionFailureAuthorPayloadV1 & { effectAttempted?: boolean; status: 'outcomeUnknown'; code: string; message: string; authoredMessage?: string; requestId?: string; retryable?: true }>;
 
 /**
  * The rejection codes that mean "the request reached the host and we stopped
@@ -115,16 +115,18 @@ export function projectPluginActionRejectionV1<Result>(error: unknown, translate
   const receiptLost = details !== null && typeof details === 'object' && !Array.isArray(details)
     && Reflect.get(details, 'layer') === 'transport'
     && Reflect.get(details, 'phase') === 'settlement';
+  const retryable = (error as { retryable?: unknown } | null)?.retryable === true;
   if (OUTCOME_UNKNOWN_ERROR_CODES.has(code) || isActionOutcomeUnknownErrorCodeV1(code)
     || (error as { effectAttempted?: unknown } | null)?.effectAttempted === true || receiptLost) {
-    return { ...metadata, status: 'outcomeUnknown', code, message, ...(requestId === undefined ? {} : { requestId }) };
+    return { ...metadata, status: 'outcomeUnknown', code, message,
+      ...(retryable ? { retryable: true } : {}), ...(requestId === undefined ? {} : { requestId }) };
   }
   return {
     ...metadata,
     status: 'error',
     code: confirmationDeclined ? CONFIRMATION_DECLINED_CODE : code,
     message,
-    retryable: (error as { retryable?: unknown } | null)?.retryable === true,
+    retryable,
     ...(requestId === undefined ? {} : { requestId }),
   };
 }

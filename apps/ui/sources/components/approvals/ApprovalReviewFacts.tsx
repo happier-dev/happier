@@ -53,6 +53,7 @@ import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { DeploymentAddPortsFacts } from './DeploymentAddPortsFacts';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
 import { ActionApprovalFieldsCard } from './ActionApprovalFieldsCard';
 import { ApprovalIncludedSteps } from './ApprovalIncludedSteps';
@@ -163,12 +164,13 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   const petImport = React.useMemo(() => readPetImportConfirmationV1(request), [request]);
   const handoff = React.useMemo(() => HandoffTargetReplacementApprovalV1Schema.safeParse(readRecord(preview).handoffTargetReplacementApproval), [preview]);
   const generic = !deployment && !environmentUpdate && !previewCreate && !template && !command && !computer && !edit && !resource && !props.resourceProposal && !petImport;
-  const fields = React.useMemo(() => generic && props.fields === undefined ? describeApprovalRequestFields(request) : null, [generic, props.fields, request]);
+  const language = usePreferredLanguage();
+  const fields = React.useMemo(() => generic && props.fields === undefined ? describeApprovalRequestFields(request) : null, [generic, language, props.fields, request]);
   // A teardown or an Environment update reads by its facts; the request's own ids stay one press away under Technical details.
   const removalTechnicalRows = React.useMemo(() => props.technical !== 'diagnostics'
     && (isDeploymentRemovalReview(deployment) || environmentUpdate || previewCreate)
     ? describeApprovalRequestFields(request).rows.flatMap(row => row.kind === 'value' ? [{ ...row, technical: true as const }] : [])
-    : undefined, [deployment, environmentUpdate, previewCreate, props.technical, request]);
+    : undefined, [deployment, environmentUpdate, language, previewCreate, props.technical, request]);
   const reboot = readRecord(readRecord(preview).machineRebootReview);
   const accountErasure = React.useMemo(() => (actionId === ACCOUNT_DELETE_ACTION_ID_V1
     ? AccountErasureReviewV1Schema.safeParse(readRecord(preview).accountErasure) : null), [actionId, preview]);

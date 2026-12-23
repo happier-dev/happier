@@ -26,6 +26,7 @@ export const en = {
         turn: 'Turn',
         latestTurn: 'Latest turn',
         branch: ({ head, base }: { head: string; base: string }) => `${head} vs ${base}`,
+        againstBase: ({ base }: { base: string }) => `vs ${base}`,
         commit: ({ commit }: { commit: string }) => `Commit ${commit}`,
     },
     tabTitle: ({ view, scope }: { view: string; scope: string }) => `${view} · ${scope}`,

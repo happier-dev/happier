@@ -82,6 +82,19 @@ export const VOICE_CONVERSATIONS_SETTINGS = defineSettingsPage({
                 canApproveRequests: { storage: voiceSettingBinding('canApproveRequests') },
             },
         },
+        sharing: {
+            titleKey: 'settingsVoice.visual.sharingTitle',
+            settings: {
+                summonShare: { storage: voiceSettingBinding('visual.summonShare') },
+                defaultAccess: { storage: voiceSettingBinding('visual.defaultAccess') },
+            },
+        },
+        observation: {
+            titleKey: 'settingsVoice.visual.observationTitle',
+            settings: {
+                observationMode: { storage: voiceSettingBinding('visual.observationMode') },
+            },
+        },
         language: {
             titleKey: 'settingsVoice.languageTitle',
             settings: {

@@ -24,4 +24,5 @@ export function isPierreWorkerAssetFile(name) {
 export const UI_BROWSER_BUNDLE_PATHS = Object.freeze({
     hostedGuest: 'sources/components/plugins/hostedWeb/guestBootstrap.generated.ts',
     stream: 'sources/components/stream/renderers/webview/bundle.generated.ts',
+    artifactViewerLoaders: 'sources/components/artifacts/artifactReadOnlyViewerLoaders.generated.js',
 });

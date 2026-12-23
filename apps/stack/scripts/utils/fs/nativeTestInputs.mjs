@@ -4,9 +4,18 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import cliDistBuildManifest from '../../../../../packages/cli-common/cliDistBuildManifest.cjs';
 import { collectInternalWorkspaceDependencyNames } from '../../../../../scripts/workspaces/workspacePackageDependencies.mjs';
 
+export function authoredTestPreparation(source) {
+  return /^\/\/ @happier-test-preparation (source|source-condition|host-native)\r?\n/u.exec(source)?.[1];
+}
+
 export function nativeTestPreparationDeclaration(path, source) {
-  return /\.test\.mjs$/.test(path)
-    ? /^\/\/ @happier-test-preparation (source|source-condition)\r?\n/.exec(source)?.[1] : undefined;
+  const preparation = authoredTestPreparation(source);
+  if (preparation === 'host-native') return /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(path) ? preparation : undefined;
+  return /\.test\.mjs$/u.test(path) ? preparation : undefined;
+}
+
+export function nativeTestRequiredToolsDeclaration(source) {
+  return /^(?:\/\/ @happier-test-preparation [^\r\n]+\r?\n)?\/\/ @happier-test-required-tools ([^\r\n]+)/u.exec(source)?.[1];
 }
 
 /** Discover native test inputs before component-wide workspace preparation.
@@ -39,7 +48,8 @@ export function readNativeTestPreparationDemand(repoDir, entryPath, { sourceCond
     catch { return null; }
     // The suite owns its preparation declaration. `source-condition` holds only
     // when the run selects authored exports (--conditions=happier-source).
-    const declared = entries.has(path) ? nativeTestPreparationDeclaration(path, source) : undefined;
+    const declaration = entries.has(path) ? nativeTestPreparationDeclaration(path, source) : undefined;
+    const declared = declaration === 'host-native' ? undefined : declaration;
     if (declared === 'source-condition' && !sourceCondition) return null;
     // A loader or NODE_OPTIONS can change module loading, so only the suite's
     // own declaration (never graph discovery) decides preparation then.

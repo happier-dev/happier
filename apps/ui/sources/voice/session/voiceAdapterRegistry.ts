@@ -104,6 +104,7 @@ export function resolveVoiceAdapterSurfaceCapabilities(
       controlSessionScope: capability.controlSessionScope,
       requiresVoiceAgentFeature: capability.requiresVoiceAgentFeature,
       bargeInEnabled: capability.bargeInEnabled && typeof adapter?.bargeIn === 'function',
+      ...(capability.canUseBrowserTools === true ? { canUseBrowserTools: true } : {}),
       cancelResponse: capability.cancelResponse === 'immediate' ? 'immediate' : 'unsupported',
       ...(capability.interruptionPolicy !== undefined
         ? { interruptionPolicy: capability.interruptionPolicy }
@@ -147,6 +148,7 @@ export function resolveVoiceAdapterContextChannel(
     if (!channel
       || typeof channel.sendContextualUpdate !== 'function'
       || typeof channel.sendTextMessage !== 'function'
+      || (channel.canReceiveAutomaticSessionUpdates !== undefined && typeof channel.canReceiveAutomaticSessionUpdates !== 'function')
       || (channel.announceAssistantText !== undefined && typeof channel.announceAssistantText !== 'function')) {
       return null;
     }
@@ -157,6 +159,8 @@ export function resolveVoiceAdapterContextChannel(
         ? 'session_context'
         : 'current_ui_only',
       sendContextualUpdate: channel.sendContextualUpdate,
+      ...(channel.canReceiveAutomaticSessionUpdates
+        ? { canReceiveAutomaticSessionUpdates: channel.canReceiveAutomaticSessionUpdates } : {}),
       sendTextMessage: channel.sendTextMessage,
       ...(channel.announceAssistantText ? { announceAssistantText: channel.announceAssistantText } : {}),
     });

@@ -30,6 +30,7 @@ export const SessionTurnFactsV1Schema = lazyZodSchema(() => z.strictObject({
 export type SessionTurnFactsV1 = z.infer<typeof SessionTurnFactsV1Schema>;
 
 const SessionTurnMutationIdV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(SessionIndexedIdentifierMaxLengthV1)));
+export const SessionTurnInputIdV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(SessionIndexedIdentifierMaxLengthV1)));
 const SessionTurnAgentIdV1Schema = AgentIdV1Schema;
 const SessionTurnAgentTurnIdV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(SessionIndexedIdentifierMaxLengthV1)));
 const SessionTurnObservedAtV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
@@ -122,7 +123,9 @@ const CanonicalSessionTurnMutationV1Schema = lazyZodSchema(() => z.discriminated
     action: z.literal('begin'),
     automationLifecycleFacts: z.optional(AutomationSessionLifecycleFactsSchema),
     /** Host-correlated input that caused this exact native turn start. */
-    startingInputId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(SessionIndexedIdentifierMaxLengthV1))),
+    startingInputId: z.optional(SessionTurnInputIdV1Schema),
+    /** Input whose admitted authority currently governs this turn (including continuations). */
+    currentAuthorityInputId: z.optional(SessionTurnInputIdV1Schema),
     initiator: z.optional(SessionTurnInitiatorV1Schema),
     workDepth: z.optional(SessionWorkDepthV1Schema),
     workflowInvocation: z.optional(SessionTurnWorkflowInvocationV1Schema),
@@ -130,6 +133,8 @@ const CanonicalSessionTurnMutationV1Schema = lazyZodSchema(() => z.discriminated
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TurnScopedMutationBaseV1Schema, {
     action: z.literal('touch_active'),
+    /** Accepted steering replaces the current source, never the turn's starting input. */
+    currentAuthorityInputId: z.optional(SessionTurnInputIdV1Schema),
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TurnScopedMutationBaseV1Schema, {
     action: z.literal('attach_agent_turn_id'),

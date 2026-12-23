@@ -24,6 +24,7 @@ import {
   tryReadGithubPositiveDecimal,
 } from './githubProviderContracts.js';
 import { createGithubRequestHeaders } from './githubRequestHeaders.js';
+import { correlateGithubTransportError } from './githubResponseFailure.js';
 import { clearGithubConditionalReads } from './githubConditionalRead.js';
 
 export type GithubApiResponseV1 = Readonly<{
@@ -503,15 +504,21 @@ function createGithubApiClientWithAuthorization(
         ? context.services.http.prepareRead({ ...request, method: 'POST', intent: 'graphqlQuery' }, { signal: context.signal })
         : context.services.http.prepareRead({ ...request, method: 'GET', intent: 'get' }, { signal: context.signal });
     };
-    const prepared = safeRead ? await prepareExactRead() : null;
-    const response = await owner.request({ ...request, ...(input.readOnlyGraphql === undefined ? {} : { readOnlyGraphql: input.readOnlyGraphql }) }, {
-      signal: context.signal,
-      ...(prepared ? { disposeTransport: () => prepared.dispose() } : {}),
-      transport: (request, signal) => prepared ? prepared.request({ signal }) : context.services.http.request({
-        ...request,
-        redirect: request.redirect ?? 'error',
-      }, { signal }),
-    });
+    let response: GithubApiResponseV1;
+    try {
+      const prepared = safeRead ? await prepareExactRead() : null;
+      response = await owner.request({ ...request, ...(input.readOnlyGraphql === undefined ? {} : { readOnlyGraphql: input.readOnlyGraphql }) }, {
+        signal: context.signal,
+        ...(prepared ? { disposeTransport: () => prepared.dispose() } : {}),
+        transport: (request, signal) => prepared ? prepared.request({ signal }) : context.services.http.request({
+          ...request,
+          redirect: request.redirect ?? 'error',
+        }, { signal }),
+      });
+    } catch (error) {
+      context.signal.throwIfAborted();
+      throw correlateGithubTransportError(error, context.requestId);
+    }
     context.signal.throwIfAborted();
     return Object.freeze({
       status: response.status,
@@ -598,18 +605,19 @@ export async function resolveGithubBoundApiClient(
       message: 'The GitHub request did not carry this plugin’s native Connected Service.',
     });
   }
-  const binding = await context.services.connectedAccounts.getBinding(GITHUB_CONNECTED_ACCOUNT_PURPOSE, { signal: context.signal });
-  if (service !== undefined && binding !== null) {
+  const account = context.githubSelectedAccount
+    ?? (await context.services.connectedAccounts.getBinding(GITHUB_CONNECTED_ACCOUNT_PURPOSE, { signal: context.signal }))?.account;
+  if (service !== undefined && account !== undefined) {
     throw new PluginError({ code: 'github_credential_mismatch', message: 'The explicit native GitHub service cannot substitute a Connected Account.' });
   }
   const materialized = await context.services.connectedAccounts.materialize(
     GITHUB_CONNECTED_ACCOUNT_PURPOSE,
     { kind: 'httpHeaders', origin: GITHUB_API_ORIGIN, headerNames: ['authorization'] },
-    { signal: context.signal, ...(binding ? { expectedAccount: binding.account } : { nativeService }) },
+    { signal: context.signal, ...(account ? { expectedAccount: account } : { nativeService }) },
   );
   return {
-    client: await createGithubApiClientFromMaterialization(context, materialized, binding?.account),
-    source: binding ? 'github' : 'gh',
+    client: await createGithubApiClientFromMaterialization(context, materialized, account),
+    source: account ? 'github' : 'gh',
   };
 }
 
@@ -625,7 +633,7 @@ export async function createGithubApiClient(
   if (credentialRef === null) return createGithubNativeApiClient(context, GITHUB_CONNECTED_ACCOUNT_SERVICE);
   const account = 'service' in credentialRef ? credentialRef
     : credentialRef.selection.deliveryMode === 'direct' ? credentialRef.selection.disclosedMember
-      : (await context.services.connectedAccounts.getBinding(GITHUB_CONNECTED_ACCOUNT_PURPOSE, { signal: context.signal }))?.account;
+      : context.githubSelectedAccount ?? (await context.services.connectedAccounts.getBinding(GITHUB_CONNECTED_ACCOUNT_PURPOSE, { signal: context.signal }))?.account;
   if (!account) throw new PluginError({ code: 'github_credential_unavailable', message: 'The Team Action has no materialized GitHub account' });
   assertGithubCredentialRef(context, account);
   const materialized = await context.services.connectedAccounts.materialize(
@@ -686,6 +694,7 @@ export function decodeGithubJsonResponse(response: GithubApiResponseV1): unknown
     throw new PluginError({
       code: 'github_api_response_invalid',
       message: 'GitHub returned an invalid JSON API response.',
+      ...(response.requestId === undefined ? {} : { details: { requestId: response.requestId } }),
     });
   }
 }

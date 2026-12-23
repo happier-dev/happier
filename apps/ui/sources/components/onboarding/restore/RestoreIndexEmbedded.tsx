@@ -22,7 +22,8 @@ import { useOpenRequesterApprovalRoute } from '@/components/account/restore/useO
 
 import { resolveRequestedQrTargetProfileId, resolveReverseQrTargetProfileId, useLoginLeadsWithLink } from './loginWays';
 import { UnauthenticatedStepHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
-import { StepRowWayButton, useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
+import { useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
+import type { StepWay } from '@/components/onboarding/unauthShell/StepWayWells';
 import { StepWaysRow } from '@/components/onboarding/unauthShell/StepFormParts';
 import { t } from '@/text';
 
@@ -95,7 +96,7 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
         history: [], direction: 'replace',
     });
     // The camera says where to point it while it is live; a scan's result titles itself as a problem step.
-    const [scannerHeading, setScannerHeading] = React.useState<'camera' | 'result' | null>(() => (
+    const [scannerHeading, setScannerHeading] = React.useState<'camera' | 'camera_refused' | 'result' | null>(() => (
         props.initialResult ? 'result' : props.initialPairingLink ? null : 'camera'
     ));
     const defaultView = props.initialView ?? (showScannerFirst ? 'scanner' : 'qr');
@@ -132,7 +133,8 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
 
     const firstOpenEntry = firstRun && props.entryIntent === 'enter_home';
     const renderPasteEntry = (submit: (link: string) => Promise<boolean>) => {
-        const help = t(phone && openScanner ? 'connect.signInPairingLinkHelpScan' : 'connect.signInPairingLinkHelp');
+        // What to paste, in one line (lab CN_PASTE); the ways under the form name the other ways in themselves.
+        const help = t('connect.signInPairingLinkHelp');
         const subtitle = firstOpenEntry && !openQr ? `${help}\n\n${t('connect.signInPairingLinkNeedsHttps')}` : help;
         return (
             <View style={VIEW_STYLE}>
@@ -145,26 +147,20 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
                     autoFocus={!phone}
                 />
                 {(() => {
-                    const ways = <>
-                        {props.entryIntent === 'enter_home' ? (
-                            <StepRowWayButton testID="restore-open-manual" iconName="key"
-                                accessibilityLabel={t('connect.secretKeyInputLabel')} tooltip={t('connect.secretKeyInputLabel')}
-                                onPress={openSecretKeyLogin} />
-                        ) : null}
-                        {openScanner ? (
-                            <StepRowWayButton testID="restore-sign-in-use-camera" iconName="camera"
-                                accessibilityLabel={t('homesJourneys.useCamera')} tooltip={t('homesJourneys.useCamera')}
-                                onPress={openScanner} />
-                        ) : null}
-                        {openQr ? (
-                            <StepRowWayButton testID="restore-sign-in-show-qr" iconName="qr-code"
-                                accessibilityLabel={t('connect.signInShowQr')} tooltip={t('connect.signInShowQr')}
-                                onPress={openQr} />
-                        ) : null}
-                    </>;
+                    const ways: StepWay[] = [
+                        ...(props.entryIntent === 'enter_home' ? [{
+                            testID: 'restore-open-manual', title: t('connect.secretKeyInputLabel'), iconName: 'key', onPress: openSecretKeyLogin,
+                        } satisfies StepWay] : []),
+                        ...(openScanner ? [{
+                            testID: 'restore-sign-in-use-camera', title: t('homesJourneys.useCamera'), iconName: 'camera', onPress: openScanner,
+                        } satisfies StepWay] : []),
+                        ...(openQr ? [{
+                            testID: 'restore-sign-in-show-qr', title: t('connect.signInShowQr'), iconName: 'qr-code', onPress: openQr,
+                        } satisfies StepWay] : []),
+                    ];
                     return props.renderAdditionalSignInWays
                         ? props.renderAdditionalSignInWays(undefined, ways)
-                        : props.entryIntent === 'enter_home' || openScanner || openQr ? <StepWaysRow>{ways}</StepWaysRow> : null;
+                        : ways.length > 0 ? <StepWaysRow ways={ways} /> : null;
                 })()}
             </View>
         );
@@ -208,7 +204,11 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
                 : renderPasteEntry(submitPastedPairingLink)
         ) : activeView === 'scanner' ? (
             <View style={VIEW_STYLE}>
-            {scannerHeading === 'result' ? null : scannerHeading === 'camera' && props.entryIntent === 'enter_home'
+            {scannerHeading === 'result' ? null : scannerHeading === 'camera_refused'
+                // Lab No camera: say plainly that Happier can't use the camera, and how to let it.
+                ? <UnauthenticatedStepHeading title={t('connect.cameraRefusedTitle')}
+                    subtitle={t(Platform.OS === 'web' ? 'connect.cameraRefusedWeb' : 'connect.cameraRefusedNative')} />
+                : scannerHeading === 'camera' && props.entryIntent === 'enter_home'
                 ? <UnauthenticatedStepHeading title={t('connect.pointAtComputerTitle')} subtitle={t('connect.pointAtComputerSubtitle')} />
                 : firstOpenEntry ? null
                     : <UnauthenticatedStepHeading title={t('setupOnboarding.authRestoreTitle')} subtitle={t('setupOnboarding.authRestoreSubtitle')} />}

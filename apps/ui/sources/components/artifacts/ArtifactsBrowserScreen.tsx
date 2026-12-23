@@ -69,11 +69,13 @@ import { ArtifactFolderTree, useArtifactFolderCommands, type ArtifactFolderTreeH
 import { ARTIFACT_KIND_ICONS, artifactKindFact, artifactKindFilterLabel } from './artifactKindPresentation';
 import { ArtifactProvenanceLabel, readArtifactProvenanceFallback } from './ArtifactProvenance';
 import { ArtifactQuotaNotice } from './ArtifactQuotaNotice';
+import { presentLockedArtifact } from './presentLockedArtifact';
 import { ArtifactView } from './ArtifactView';
 import { readArtifactOperationCapabilities, useArtifactOperations } from './useArtifactOperations';
 import { useOpenArtifactStorage } from './useOpenArtifactStorage';
 import { ArtifactBrowserSelection } from './ArtifactBrowserSelection';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useArtifactRowActivity, useArtifactRowBusy } from './useArtifactRowActivity';
 import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
 
 const SORTS: readonly ArtifactBrowserSort[] = ['updated_desc', 'created_desc', 'title_asc', 'size_desc'];
@@ -212,35 +214,7 @@ export function ArtifactsBrowser(props: Readonly<{
     const rowOperations = useArtifactOperations(null, handleDeleted);
     const rowOperationsRef = React.useRef(rowOperations);
     rowOperationsRef.current = rowOperations;
-    const deletingIdRef = React.useRef<string | null>(rowOperations.deletingArtifactId);
-    const deletingListenersRef = React.useRef<Map<string, Set<() => void>>>(new Map());
-    React.useEffect(() => {
-        const previous = deletingIdRef.current;
-        const next = rowOperations.deletingArtifactId;
-        if (previous === next) return;
-        deletingIdRef.current = next;
-        const notify = (id: string | null) => {
-            if (id === null) return;
-            const listeners = deletingListenersRef.current.get(id);
-            if (listeners) for (const listener of listeners) listener();
-        };
-        notify(previous);
-        notify(next);
-    }, [rowOperations.deletingArtifactId]);
-    const subscribeRowDeleting = React.useCallback((key: string, listener: () => void) => {
-        const map = deletingListenersRef.current;
-        let bucket = map.get(key);
-        if (!bucket) {
-            bucket = new Set();
-            map.set(key, bucket);
-        }
-        bucket.add(listener);
-        return () => {
-            bucket.delete(listener);
-            if (bucket.size === 0) map.delete(key);
-        };
-    }, []);
-    const isRowDeleting = React.useCallback((key: string) => deletingIdRef.current === key, []);
+    const rowActivity = useArtifactRowActivity(rowOperations.deletingArtifactIds);
 
     const model = useHappierCollection<ArtifactBrowserRow>({
         items: rows,
@@ -362,9 +336,8 @@ export function ArtifactsBrowser(props: Readonly<{
         shareArtifact: (artifact, anchor) => rowOperationsRef.current.shareArtifact(artifact, anchor),
         openHistory: (artifact) => rowOperationsRef.current.openHistory(artifact),
         removeArtifact: (artifact) => rowOperationsRef.current.removeArtifact(artifact),
-        subscribeRowDeleting,
-        isRowDeleting,
-    }), [handleDeleted, isRowDeleting, openArtifact, phoneLayout, subscribeRowDeleting]);
+        activity: rowActivity,
+    }), [handleDeleted, openArtifact, phoneLayout, rowActivity]);
     const selection = React.useMemo(() => ({ store: model.selectionStore!, retainedSelectionKeys: eligibleKeys }), [model.selectionStore, eligibleKeys]);
     const collectionSelection = React.useMemo(() => ({ multiple: selection }), [selection]);
     const selectionClearance = model.selection?.count ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null;
@@ -470,25 +443,15 @@ type ArtifactRowCommands = Readonly<{
     shareArtifact: (artifact: DecryptedArtifact, anchor?: ShareSheetAnchor) => void;
     openHistory: (artifact: DecryptedArtifact) => void;
     removeArtifact: (artifact: DecryptedArtifact) => Promise<unknown>;
-    subscribeRowDeleting: (key: string, listener: () => void) => () => void;
-    isRowDeleting: (key: string) => boolean;
+    activity: ReturnType<typeof useArtifactRowActivity>;
 }>;
 
 const ArtifactRowCommandsContext = React.createContext<ArtifactRowCommands | null>(null);
 const EMPTY_ROW_ACTIONS: CollectionRowActions = Object.freeze({});
-const NOOP_UNSUBSCRIBE = () => {};
 
 function useArtifactRowActions(row: ArtifactBrowserRow): CollectionRowActions {
     const commands = React.useContext(ArtifactRowCommandsContext);
-    const subscribeDeleting = React.useCallback(
-        (listener: () => void) => (commands ? commands.subscribeRowDeleting(row.key, listener) : NOOP_UNSUBSCRIBE),
-        [commands, row.key],
-    );
-    const getDeletingSnapshot = React.useCallback(
-        () => (commands ? commands.isRowDeleting(row.key) : false),
-        [commands, row.key],
-    );
-    const deleting = React.useSyncExternalStore(subscribeDeleting, getDeletingSnapshot);
+    const deleting = useArtifactRowBusy(commands?.activity, row.key);
     const capabilities = React.useMemo(() => readArtifactOperationCapabilities(row.artifact), [row.artifact]);
     const onSecondaryAction = useEventCallback((id: string, selection?: { anchorRef?: React.RefObject<unknown> }) => {
         if (!commands) return;
@@ -500,7 +463,9 @@ function useArtifactRowActions(row: ArtifactBrowserRow): CollectionRowActions {
     // A phone's row opens the artifact, whose own page carries Share, History and Delete (lab A1p: no ⋯ on every row).
     const phone = commands?.phone ?? false;
     return React.useMemo<CollectionRowActions>(() => {
-        if (!commands || phone || !capabilities.canRead) return EMPTY_ROW_ACTIONS;
+        if (!commands || phone) return EMPTY_ROW_ACTIONS;
+        // Opening an item without a key says how the key arrives; nothing else works on it yet.
+        if (!capabilities.canRead) return { secondaryActions: [{ id: 'open', label: t('common.open') }], onSecondaryAction };
         return {
             busy: deleting,
             secondaryActions: [
@@ -832,7 +797,7 @@ function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserS
     const glyphPx = presentation === 'list' && !phone ? HAPPIER_COLLECTION_LIST_METRICS.rowGlyph : ICON_SIZE.md;
     return React.useMemo((): CollectionAnatomy<ArtifactBrowserRow> => ({
         glyph: (row) => <Icon name={row.artifact.isDecrypted === false ? 'lock' : rowKindFact(row).icon} size={glyphPx} color={theme.colors.text.secondary} />,
-        title: (row) => (row.artifact.isDecrypted === false ? t('settingsAccount.restoreRequiredTitle') : rowTitle(row)),
+        title: (row) => (row.artifact.isDecrypted === false ? presentLockedArtifact(row.artifact).title : rowTitle(row)),
         // A phone's one list line says what the row is: its kind, then where it came from (owner 11-11).
         where: phoneList ? (row) => <ArtifactListFacts row={row}
             fact={bySize ? formatShortRelativeTime(row.artifact.updatedAt) : formatStoredSize(row)} /> : (row) => {
@@ -845,10 +810,11 @@ function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserS
         // Shared card anatomy composes the held kind, age and provenance as quiet facts; a card's foot adds the size. A phone
         // card's foot stays one line: the kind, then the sorted-by fact (the age is the Collection's own, under date sorts).
         ...(phoneList ? {} : presentation === 'grid' ? { reason: (row: ArtifactBrowserRow) => {
-            const kind = rowKindFact(row).label;
-            const size = formatStoredSize(row);
-            return size === null || (phone && !bySize) ? kind : `${kind} · ${size}`;
-        } } : { reason: (row: ArtifactBrowserRow) => rowKindFact(row).label }),
+            // An unopened item's exact kind isn't known here, so it is never called a Document.
+            const kind = row.artifact.isDecrypted === false ? null : rowKindFact(row).label;
+            const size = phone && !bySize ? null : formatStoredSize(row);
+            return [kind, size].filter(Boolean).join(' · ') || null;
+        } } : { reason: (row: ArtifactBrowserRow) => row.artifact.isDecrypted === false ? null : rowKindFact(row).label }),
         // Each row's stored size: in the table a Size column wide enough for its bar (the Storage view's items column);
         // on a phone row, the title line's end under Largest first.
         ...(presentation === 'grid' ? {} : phoneList ? (bySize ? {

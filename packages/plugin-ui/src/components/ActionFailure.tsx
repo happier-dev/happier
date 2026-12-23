@@ -1,28 +1,35 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
 import { presentActionFailure, type PluginUiActionFailurePresentationV1, type PluginUiActionFailureV1 } from '@happier-dev/plugin-sdk/ui';
 
 import { usePluginHostApi } from '../hostApi/context.js';
 import type { PluginActionExecution } from '../hostApi/executeAction.js';
+import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
+import { PluginUiSurfaceNoticeContext } from '../presentationHost/surfaceNotice.js';
 import { ErrorState, type ErrorStateProps } from './State.js';
 
 type Failure = Extract<PluginActionExecution, { status: 'error' | 'outcomeUnknown' }>;
 
 /** Show the reason and disclose the safe technical details of a settled Action failure. */
-export function ActionFailure({ execution, kind, onRetry, retryLabel }: Readonly<{
+export function ActionFailure({ execution, kind, onRetry, retryLabel, readTimeoutMessage }: Readonly<{
   execution: PluginActionExecution;
+  /** The load-failure copy for this surface when the Action owner marks a timeout as a retryable read. */
+  readTimeoutMessage?: string;
 }> & Pick<ErrorStateProps, 'kind' | 'onRetry' | 'retryLabel'>) {
   const failure = execution.status === 'error' || execution.status === 'outcomeUnknown' ? execution : null;
-  const envelope = useMemo(() => failure ? actionFailureEnvelope(failure) : null, [failure]);
+  const envelope = useMemo(() => failure ? actionFailureEnvelope(failure, readTimeoutMessage) : null, [failure, readTimeoutMessage]);
   if (!envelope) return null;
   return <ActionFailureState failure={envelope} kind={kind} onRetry={onRetry} retryLabel={retryLabel} />;
 }
 
-function actionFailureEnvelope(failure: Failure): PluginUiActionFailureV1 {
+function actionFailureEnvelope(failure: Failure, readTimeoutMessage: string | undefined): PluginUiActionFailureV1 {
+  // The host dispatch sets retryable on an unknown Action timeout when its admitted effect is read-only.
+  const readTimedOut = failure.status === 'outcomeUnknown' && failure.code === 'timeout' && failure.retryable === true;
+  const message = (readTimedOut ? readTimeoutMessage : undefined) ?? failure.authoredMessage;
   return {
     ok: false,
     errorCode: failure.code,
     error: failure.message,
-    ...(failure.authoredMessage === undefined ? {} : { message: failure.authoredMessage }),
+    ...(message === undefined ? {} : { message }),
     ...(failure.details === undefined ? {} : { details: failure.details }),
     ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
     ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
@@ -39,6 +46,10 @@ export function ActionFailureState({ failure, kind, onRetry, retryLabel, layout 
   failure: PluginUiActionFailureV1;
 }> & Pick<ErrorStateProps, 'kind' | 'onRetry' | 'retryLabel' | 'layout' | 'testID'>) {
   const host = usePluginHostApi();
+  const surfaceNotice = useContext(PluginUiSurfaceNoticeContext);
+  const presentationHost = useOptionalPluginUiPresentationHost();
+  const recovery = surfaceNotice === null ? presentationHost?.renderActionFailureRecovery?.(failure) : undefined;
+  const hasRecovery = recovery !== undefined;
   const [presented, setPresented] = useState<Readonly<{
     failure: PluginUiActionFailureV1;
     host: typeof host;
@@ -46,6 +57,7 @@ export function ActionFailureState({ failure, kind, onRetry, retryLabel, layout 
   }> | null>(null);
 
   useEffect(() => {
+    if (hasRecovery) return;
     const controller = new AbortController();
     void presentActionFailure(host, failure, { signal: controller.signal }).then(presentation => {
       if (!controller.signal.aborted) setPresented({ failure, host, presentation });
@@ -53,13 +65,19 @@ export function ActionFailureState({ failure, kind, onRetry, retryLabel, layout 
       // The synchronous reason and code remain available if presentation is withdrawn.
     });
     return () => controller.abort();
-  }, [failure, host]);
+  }, [failure, hasRecovery, host]);
+
+  if (recovery) return recovery;
 
   const presentation = presented?.failure === failure && presented.host === host ? presented.presentation : null;
+  const inline = layout === 'line';
+  const details = presentation?.technicalDetails.map(({ key, label, value }) =>
+    inline && (key === 'code' || key === 'causePhase') ? value : `${label}: ${value}`,
+  ).join(inline ? ' · ' : '\n');
   // `denied` draws a refusal by policy (editing turned off) without the failed colour; the caller reads the typed code.
   return <ErrorState layout={layout} kind={kind} testID={testID}
     title={presentation?.reason ?? failure.message ?? failure.error ?? failure.errorCode}
     description={presentation?.nextStep ?? undefined}
-    details={presentation?.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n') || failure.errorCode}
+    details={details || failure.errorCode}
     onRetry={onRetry} retryLabel={retryLabel} />;
 }

@@ -17,7 +17,7 @@ import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '../../../../connect/connectedServicePoolSelection.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '../../../../connect/connectedAccountDaemonRpcV1.js';
 import { resolveSocketRpcSessionAuthorization } from '../../../../rpc/socket.js';
-import { ACTION_IDS, REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId } from '../../../../actions/actionIds.js';
+import { ACTION_IDS, REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, isWorkspaceSyncRelationshipWriteActionId } from '../../../../actions/actionIds.js';
 import { MACHINE_CAPABILITIES_DETECT_ACTION_ID } from '../../../../actions/specs/machineConnectionActionIdsV1.js';
 
 async function importRpcPolicy() {
@@ -25,6 +25,26 @@ async function importRpcPolicy() {
 }
 
 describe('MachineRpcRoutePolicyV1', () => {
+  it('lets an admitted MCP Test spend only its own native probe at the selected installation', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const target = { machineId: 'selected-machine', installationId: 'selected-installation' };
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'mcp-test-root', binding: {
+      accountId: 'requester', custodianAccountId: 'installer', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', ...target, actionId: 'mcp.servers.test',
+      requestId: 'approved-mcp-test', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: target.machineId },
+    } }).binding;
+    const method = RPC_METHODS.DAEMON_MCP_SERVERS_TEST;
+    expect(resolve(method, binding, target)).toBe(binding.actionId);
+    expect(resolve(method, binding)).toBe(binding.actionId);
+    expect(resolve(method, binding, { ...target, installationId: 'replacement' })).toBeNull();
+    expect(resolve(method, binding, { ...target, machineId: 'elsewhere' })).toBeNull();
+    expect(resolve(method, { ...binding, target: { kind: 'session', sessionId: 'other' } }, target)).toBeNull();
+    expect(resolve(method, { ...binding, actionId: 'mcp.servers.read' }, target)).toBeNull();
+    expect(resolve(method)).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_MCP_SERVERS_DETECT, binding, target)).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, binding, target)).toBeNull();
+  });
   it('retains the connected account Revoke root only on the owned control carrier', async () => {
     const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
     const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'revoke-root', binding: {
@@ -158,6 +178,22 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolve(method, { ...binding, target: { kind: 'machine', machineId: 'other' } })).toBeNull();
     expect(resolve(method, binding, { machineId: 'machine', installationId: 'other' })).toBeNull();
   });
+  it('derives the inventory Action a native capability probe answers from its signed root', async () => {
+    const { resolveCapabilityInvocationExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'models-root', binding: {
+      accountId: 'member', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+      actionId: 'agents.models.list', requestId: 'models', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' },
+    } }).binding;
+    expect(resolve('probeModels', binding)).toBe('agents.models.list');
+    expect(resolve('probeModes', { ...binding, actionId: 'agents.session_modes.list' })).toBe('agents.session_modes.list');
+    expect(resolve('probeConfigOptions', { ...binding, actionId: 'agents.config_options.list' })).toBe('agents.config_options.list');
+    expect(resolve('probeConfigOptions', binding)).toBeNull();
+    expect(resolve('install', binding)).toBeNull();
+    expect(resolve('probeModels')).toBeNull();
+    expect(resolve('probeModels', { ...binding, target: { kind: 'machine', machineId: 'other' } })).toBeNull();
+  });
   it('spends only the exact fresh-spawn root on its private directory preflight', async () => {
     const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
     const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'spawn-root', binding: {
@@ -248,7 +284,7 @@ describe('MachineRpcRoutePolicyV1', () => {
     // Captured from the public table before removing access overlays, including
     // duplicate rows and their order; independent of the rewritten declarations.
     // Includes later reviewed declarations: install Use, managed rollout/resize,
-    // Project definitions, legacy Sync Manage and private managed-service custody.
+    // Project definitions, legacy Sync Manage, private managed-service custody, and native reset credits.
     expect(MACHINE_RPC_ROUTE_POLICIES.map(({ method, sharedMachineAccess }) => [method, sharedMachineAccess]))
       .toEqual(beforeEffectiveAccess);
     expect(resolveMachineRpcRoutePolicy('unknown.method')).toMatchObject({
@@ -500,6 +536,21 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolve(RPC_METHODS.SPAWN_HAPPY_SESSION, scoped)).toBeNull();
     expect(resolve(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE, scoped)).toBeNull();
   });
+  it('projects the signed model transition only from the model Action bound to a Session', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const method = SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION;
+    const scoped = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-model', binding: {
+      accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: `srv_${'a'.repeat(32)}`, machineId: 'native', installationId: 'native-installation',
+      custodianAccountId: 'custodian', actionId: 'session.model.set', requestId: 'model-request', requestEnvelopeDigest: 'b'.repeat(43),
+      target: { kind: 'session', sessionId: 'exact-session' },
+    } }).binding;
+    expect(resolve(method, scoped)).toBe('session.model.set');
+    expect(resolve(method, { ...scoped, target: { kind: 'machine', machineId: 'native' } })).toBeNull();
+    // Each signed Session method spends only its own declared Action.
+    expect(resolve(method, { ...scoped, actionId: SESSION_RPC_METHODS.SESSION_ROLLBACK })).toBeNull();
+    expect(resolve(SESSION_RPC_METHODS.SESSION_ROLLBACK, scoped)).toBeNull();
+  });
   it('spends only the matching filesystem transfer direction and exact Machine root', async () => {
     const { resolveMachineRpcExternalActionEffectV1 } = await import('./routePolicyV1');
     const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-transfer', binding: {
@@ -580,11 +631,26 @@ describe('MachineRpcRoutePolicyV1', () => {
     [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, 'session.usageLimit.waitResume.enable'],
     [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, 'session.usageLimit.waitResume.cancel'],
     [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, 'session.usageLimit.checkNow'],
-    [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT, 'session.usageLimit.consumeResetCredit'],
   ])('admits %s under a signed requester only as its own Usage Action', async (method, actionId) => {
     const { resolveMachineRpcExternalActionEffectV1 } = await import('./routePolicyV1');
     expect(resolveMachineRpcExternalActionEffectV1(method)).toBe(actionId);
   });
+  it.each([RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT, SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT])(
+    'binds %s to the exact admitted native reset credit custodian', async method => {
+      const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+      const actionId = SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit;
+      const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'native-reset-root', binding: {
+        accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+        serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', actionId,
+        requestId: 'original', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'session', sessionId: 'limited-session' },
+      } }).binding;
+      expect(resolve(method, binding, { machineId: 'machine', installationId: 'installation' })).toBe(actionId);
+      expect(resolve(method, binding, { machineId: 'machine', installationId: 'retired' })).toBeNull();
+      expect(resolve(method, { ...binding, accountId: 'guest' })).toBeNull();
+      expect(resolve(method, { ...binding, actionId: SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow })).toBeNull();
+      expect(resolve(method)).toBeNull();
+    },
+  );
   it('binds committed-copy review to the public read without granting shared Machine access or removal', async () => {
     const { resolveMachineRpcRoutePolicy, resolveMachineRpcExternalActionEffectV1 } = await import('./routePolicyV1');
     const method = RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT;
@@ -1499,6 +1565,7 @@ describe('MachineRpcRoutePolicyV1', () => {
       RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT,
       SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT,
     ]) {
+      expect(protocol.resolveMachineRpcRoutePolicy(method).sharedMachineAccess).toBe('custodian_only');
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
         routeClass: 'server_required',
         serverRequiredReason: 'billing',

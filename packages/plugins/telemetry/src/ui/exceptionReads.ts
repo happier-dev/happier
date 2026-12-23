@@ -78,7 +78,8 @@ export type ExceptionOccurrencesStateV1 =
       items: readonly ExceptionOccurrenceV1[];
       readAtMs: number;
       /** The group's counts per bucket and the distinct requests it reached, from the first page's window. */
-      trend: readonly ExceptionTrendBucketV1[] | null;
+      /** Occurrence pagination updates the list's read time while retaining this Spread snapshot. */
+      trend: Readonly<{ buckets: readonly ExceptionTrendBucketV1[]; readAtMs: number }> | null;
       requestsAffected: number | null;
       hasMore: boolean;
       loadingMore: boolean;
@@ -207,12 +208,15 @@ export function useExceptionOccurrences(
           mode === 'more' && retained !== null
             ? [...retained.items, ...read.items]
             : read.items;
+        const readAtMs = Date.now();
         return {
           kind: 'ready',
           items,
-          readAtMs: Date.now(),
+          readAtMs,
           trend:
-            mode === 'first' ? (read.trend ?? null) : (retained?.trend ?? null),
+            mode === 'first'
+              ? (read.trend === undefined ? null : { buckets: read.trend, readAtMs })
+              : (retained?.trend ?? null),
           requestsAffected:
             mode === 'first'
               ? (read.requestsAffected ?? null)

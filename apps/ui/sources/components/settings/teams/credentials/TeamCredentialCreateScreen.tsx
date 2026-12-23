@@ -28,6 +28,7 @@ import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import { teamCredentialCreatePath, teamCredentialDetailPath } from '../teamsRoutes';
 import { credentialApprovalFailureMessage, credentialDirectExportFailureMessage, credentialFailureMessage, deliveryModeLabel, limitMetricLabel, limitPeriodLabel, limitSubjectKindLabel, presentCredentialListReadFailure, presentCredentialSourceReadFailure, requestProtocolKindLabel, sessionUsePolicyLabel, sourceKindLabel } from './teamCredentialPresentation';
 import { TeamCredentialAudiencePicker } from './TeamCredentialAudiencePicker';
+import { TeamCredentialSharingTermsNote } from './TeamCredentialSharingTermsNote';
 import { useOpenedTeamCredentialBrokerPoolNames } from './teamCredentialPrivateLabels';
 import { TeamCredentialSourceMachinePicker, TeamCredentialSourcePicker } from './TeamCredentialSourcePicker';
 import { submitTeamCredentialOffer } from './teamCredentialOfferSubmit';
@@ -431,7 +432,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         </ItemGroup>
         {/* One primary action closes the form, as every Team form does (TeamMemberAddScreen). */}
         <ItemGroup surface="none">
-            <SectionButtonRow>
+            <SectionButtonRow footnote={<TeamCredentialSharingTermsNote />} footnoteTestID="team-credential-create-sharing-terms">
                 <RoundButton testID="team-credential-create-cancel" size="small" display="secondary" title={t('common.cancel')} disabled={busy} onPress={() => router.back()} />
                 <RoundButton testID="team-credential-create-submit" size="small" title={t('teams.credentials.create.submit')} loading={busy} disabled={!ready} onPress={async () => {
                     // `ready` already excludes an unparseable request policy; restating it here

@@ -41,7 +41,7 @@ function createMachineResourcesActionSpecs() {
     inputSchema: MachineResourcesOutcomesReadInputV1Schema, outputSchema: MachineResourcesOutcomesReadResultV1Schema,
     invocationServerIdForInput: actionInputServerId(MachineResourcesOutcomesReadInputV1Schema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'resources', 'outcomes', 'read'], visibility: 'canonical' }] },
-    inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text', required: true },
+    inputHints: { description: 'See the latest backup and resource pressure results available for your Account.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text', required: true },
       { path: 'keys', title: 'Changed summary keys', widget: 'json' }] },
   },
   {
@@ -54,7 +54,7 @@ function createMachineResourcesActionSpecs() {
     inputSchema: MachineResourcesPolicyGetInputV1Schema, outputSchema: MachineResourcesPolicyGetResultV1Schema,
     invocationServerIdForInput: actionInputServerId(MachineResourcesPolicyGetInputV1Schema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'resources', 'policy', 'get'], visibility: 'canonical' }] },
-    inputHints: { fields },
+    inputHints: { description: 'A machine’s alerts, guard and cleanup settings, also while it is offline.', fields },
   },
   {
     id: 'machines.resources.policy.set', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'] }, approval: {result: 'required'}, title: 'Change resource settings',
@@ -74,7 +74,7 @@ function createMachineResourcesActionSpecs() {
         { path: 'patch', title: 'Policy patch', widget: 'json' },
         { path: 'allProcessesVisible', title: 'Show all processes', widget: 'boolean' },
       ] } },
-    inputHints: { fields: [...fields, { path: 'expectedRevision', title: 'Expected revision', widget: 'number', required: true }, { path: 'patch', title: 'Policy patch', widget: 'json', required: true }] },
+    inputHints: { description: 'Change this Machine’s resource alerts, monitoring and cleanup settings.', fields: [...fields, { path: 'expectedRevision', title: 'Expected revision', widget: 'number', required: true }, { path: 'patch', title: 'Policy patch', widget: 'json', required: true }] },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[];
 }

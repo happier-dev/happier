@@ -6,7 +6,7 @@ import * as drivers from '@/storage/prismaDriverAdapters';
 type Statement = { sql: string; rows: number; ms: number; plan?: unknown[][] };
 
 /** Observe real statement and transaction costs below Prisma's relation loader. */
-export function observeDiscussionAttentionSql() {
+export function observeDiscussionAttentionSql(inspectQuery?: (query: SqlQuery) => void) {
     let capture: { statements: Statement[]; explain: Array<() => Promise<void>>; explainStatement?: (sql: string) => boolean } | undefined;
     const original = drivers.createPrismaDriverAdapter;
     const spy = vi.spyOn(drivers, 'createPrismaDriverAdapter').mockImplementation((provider, url, options) => {
@@ -16,6 +16,7 @@ export function observeDiscussionAttentionSql() {
             get(owner, property, receiver) {
                 if (property === 'queryRaw') return async (query: SqlQuery) => {
                     if (!capture) return owner.queryRaw(query);
+                    inspectQuery?.(query);
                     const statement = { sql: query.sql, rows: 0, ms: 0 } as Statement;
                     capture.statements.push(statement);
                     if (capture.explainStatement?.(query.sql)

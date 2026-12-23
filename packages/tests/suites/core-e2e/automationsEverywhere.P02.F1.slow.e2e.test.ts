@@ -244,5 +244,5 @@ describe('Automations everywhere: after commit', () => {
       await mcp.client.close();
       await mcp.transport.close();
     }
-  }, 0);
+  });
 });

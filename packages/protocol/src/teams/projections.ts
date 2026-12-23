@@ -10,7 +10,7 @@ import {
   readTeamKeysetTextV1,
 } from './cursor.js';
 import { TeamErrorCodeV1Schema } from './errors.js';
-import { isTeamPrincipalRoleV1, TeamPolicyV1Schema, TeamRoleV1Schema } from './team.js';
+import { isTeamPrincipalRoleV1, normalizeTeamNameV1, TEAM_NAME_MAX_LENGTH_V1, TeamPolicyV1Schema, TeamRoleV1Schema } from './team.js';
 
 /**
  * Whether an admission screen offers the history-horizon choice for this role.
@@ -136,8 +136,7 @@ export type TeamSummaryV1 = z.infer<typeof TeamSummaryV1Schema>;
  * mixed flag, which keeps one stable ordering per page sequence and matches the
  * separate collapsed section the directory renders.
  *
- * There is no `query` field: Team search is not part of this contract, and a
- * filter DSL is explicitly out of scope.
+ * An optional Team name lookup narrows the sequence before paging.
  */
 export const TEAM_DIRECTORY_PAGE_LIMIT_MAX_V1 = 100;
 
@@ -166,6 +165,7 @@ export const TeamsListInputV1Schema = lazyZodSchema(() => z.strictObject({
   archived: z.enum(['active', 'archived']),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(TEAM_DIRECTORY_PAGE_LIMIT_MAX_V1))),
   cursor: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+  query: z.optional(z.string().check(z.maxLength(TEAM_NAME_MAX_LENGTH_V1))),
 }));
 export type TeamsListInputV1 = z.infer<typeof TeamsListInputV1Schema>;
 
@@ -189,12 +189,14 @@ export type TeamDirectoryCursorDecodeV1 =
 
 /**
  * Binds a cursor to the exact query that produced it. A cursor decoded against
- * a different scope or archived filter is rejected rather than silently
+ * a different scope, archive filter, or name lookup is rejected rather than silently
  * restarting at page one, which would otherwise look like duplicated rows.
  * `limit` is excluded: changing page size mid-sequence is legitimate.
  */
 export function teamDirectoryQueryKeyV1(input: TeamsListInputV1): string {
-  return `v1:${input.scope}:${input.archived}`;
+  const base = `v1:${input.scope}:${input.archived}`;
+  const query = normalizeTeamNameV1(input.query ?? '');
+  return query ? `${base}:${query}` : base;
 }
 
 /**

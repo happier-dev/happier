@@ -332,6 +332,9 @@ describe('git workspace integration', { timeout: 20_000 }, () => {
             await writeTrackedFile(sourceRoot, 'packages/app/index.ts', 'export const app = true;\n');
             await runGit(sourceRoot, ['commit', '-m', 'initial']);
 
+            await writeFile(join(sourceRoot, '.git/info/exclude'), '.env.local\n.worktreeinclude\n');
+            await writeFile(join(sourceRoot, '.env.local'), 'APP_MODE=fixture\n');
+            await writeFile(join(sourceRoot, '.worktreeinclude'), '.env.local\n../outside.cfg\n');
             const createdRoot = join(sourceRoot, '.dev', 'worktree', 'feature', 'auth');
 
             const createdCheckout = await runWithRealGitScmRuntime(() => createGitWorkspaceCheckout({
@@ -358,6 +361,8 @@ describe('git workspace integration', { timeout: 20_000 }, () => {
                 targetPath: await realpath(createdRoot),
                 branchName: 'feature/auth',
                 created: true,
+                worktreeInclude: { copiedPaths: ['.env.local'], skippedPaths: [],
+                    refusedPaths: [{ path: '../outside.cfg', reason: 'path_traversal' }] },
             });
 
             await expect(runGit(createdRoot, ['rev-parse', '--show-toplevel'])).resolves.toBe(await realpath(createdRoot));

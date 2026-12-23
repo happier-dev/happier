@@ -56,18 +56,19 @@ export function createManagedEndpointSupervisor(config: ManagedEndpointSuperviso
     clearRetryTimer();
     const now = Date.now();
     const failure = probe?.status === 'server_unreachable' ? probe.failure : undefined;
+    const terminal = failure?.retryable === false;
     publish({
       phase: 'offline',
       reason: deriveManagedConnectionReason({ probe }),
       attempt,
-      nextRetryAt: failure ? null : now + delayMs,
+      nextRetryAt: terminal ? null : now + delayMs,
       lastConnectedAt: state.lastConnectedAt,
       lastDisconnectedAt: now,
       lastErrorMessage: readProbeErrorMessage(probe, state.lastErrorMessage),
       lastProbe: probe ?? state.lastProbe,
       ...(failure ? { failure } : {}),
     });
-    if (failure) return;
+    if (terminal) return;
     retryTimer = setTimeout(() => {
       retryTimer = null;
       void runProbe({ attempt, initial: false });
@@ -217,7 +218,7 @@ export function createManagedEndpointSupervisor(config: ManagedEndpointSuperviso
   }
 
   async function waitUntilOnline(params?: Readonly<{ timeoutMs?: number }>): Promise<void> {
-    if (state.failure) throw Object.assign(new Error(state.lastErrorMessage ?? 'Endpoint request refused'), state.failure);
+    if (state.failure?.retryable === false) throw Object.assign(new Error(state.lastErrorMessage ?? 'Endpoint request refused'), state.failure);
     if (state.phase === 'online') return;
     if (state.phase === 'auth_failed') {
       throw new Error('Endpoint auth failed');
@@ -235,7 +236,7 @@ export function createManagedEndpointSupervisor(config: ManagedEndpointSuperviso
 
       let unsubscribe = () => {};
       unsubscribe = subscribe((s) => {
-        if (s.failure) {
+        if (s.failure?.retryable === false) {
           cleanup();
           reject(Object.assign(new Error(s.lastErrorMessage ?? 'Endpoint request refused'), s.failure));
           return;

@@ -13,6 +13,7 @@ import type {
     AgentExecutionRunConversationRuntimeV1,
     AgentExecutionRunRuntimeContextV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createNativeAgentExecutionRunContextLeaseFactory, createNativeAgentExecutionRunHostRuntime, type NativeAgentSessionContextLeaseFactory } from './nativeAgentExecutionRun';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
@@ -27,9 +28,9 @@ import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
 import { requireSessionHolderExecutablePath } from '@/subprocess/supervision/sessionHolder';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
@@ -909,6 +910,54 @@ it.each([
     } finally { await host.dispose(); }
 });
 
+it.each(['finite', 'retained'] as const)('hands a Workflow step’s captured images to a %s detached Agent', async lifetime => {
+    const runId = `workflow-images-${lifetime}`;
+    const lease = { pluginId: 'acme.detached', pluginVersion: '1.0.0', agentId: 'acme.detached/default',
+        localAgentId: 'default', occurrenceId: runId, isCurrent: () => true };
+    const image = { id: 'frame', url: 'data:image/png;base64,iVBORw0KGgo=', mimeType: 'image/png' } as const;
+    const consumed: unknown[] = [];
+    const start = { intent: 'delegate', runClass: lifetime === 'finite' ? 'bounded' : 'long_lived',
+        retentionPolicy: lifetime === 'finite' ? 'ephemeral' : 'resumable', ioMode: 'request_response',
+        readWorkflowInputImages: (localInputId: string) => localInputId === 'judge-input' ? async () => [image] : undefined,
+        recordWorkflowImageConsumption: (localInputId: string, count: number) => { consumed.push([localInputId, count]); },
+    } as const;
+    const received: unknown[] = [];
+    const factory = {
+        async openConversation(_request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1): Promise<AgentExecutionRunConversationRuntimeV1> {
+            let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+            return {
+                watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
+                async send(request) {
+                    received.push(...await resolveVerifiedAgentInputImages(
+                        readAgentInputImageReferences(request.input.structuredInput), context.executionRun.services.inputFiles));
+                    listener?.({ kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' });
+                    listener?.({ kind: 'turn-complete', turnId: request.delivery.turnId });
+                    return { status: 'admitted' };
+                },
+                async dispose() {},
+            };
+        },
+    };
+    const createExecutionRunContext = createNativeAgentExecutionRunContextLeaseFactory({ lease, runId, start, permissionMode: 'read-only',
+        controllerOccurrenceId: `${runId}-controller`, callId: `${runId}-call`, sidechainId: `${runId}-sidechain`,
+        runtimeRegistry: null, directory: '/repo', machineId: 'machine', accountSettings: null,
+    });
+    const host = createNativeAgentExecutionRunHostRuntime({
+        runtime: { sessions: { async open() { throw new Error('No Session identity'); }, executionRunContextV1: factory } },
+        executionRunContextV1: factory, lease, supportsResume: false, retainedConversation: lifetime === 'retained',
+        options: { cwd: '/repo', runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'read-only', start },
+        createExecutionRunContext, resolveStructuredInputForDispatch: createExecutionRunContext.resolveStructuredInputForDispatch,
+    });
+    try {
+        const { runtimeId } = await host.provisionRuntime();
+        await host.deliverInput(runtimeId, { text: 'Compare the frames', structuredInput: { v: 1, workflowImageInputCount: 1 } },
+            { localId: 'judge-input' });
+        await host.waitForTurnCompletion?.();
+        expect(received).toEqual([expect.objectContaining({ url: image.url, mimeType: 'image/png' })]);
+        expect(consumed).toEqual([['judge-input', 1]]);
+    } finally { await host.dispose(); }
+});
+
 it.each(['public', 'narrowed', 'no_tools'] as const)('keeps detached %s native approvals on the active input authority', async source => {
     const runId = `authority-${source}`;
     const permissionMode = source === 'public' ? 'read_only' : source === 'no_tools' ? 'no_tools' : 'yolo';
@@ -1086,7 +1135,7 @@ it.each(lifetimes)('recovers only accepted failure, never an unknown-custody inp
 });
 });
 
-it.each(['retained', 'finite'] as const)('keeps detached %s conversation lifetime distinct from turn completion', async kind => {
+it.each(['retained', 'finite', 'held-job-wake'] as const)('preserves detached %s conversation lifetime and checkpoint', async kind => {
     const sends: AgentSessionSendRequest[] = [];
     const opens: AgentExecutionRunOpenRequest[] = [];
     let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
@@ -1097,7 +1146,7 @@ it.each(['retained', 'finite'] as const)('keeps detached %s conversation lifetim
         async send(input, options) {
             sends.push(input);
             expect(options).not.toHaveProperty('effectiveCallerPermissionMode');
-            if (kind === 'finite') expect(options).not.toHaveProperty('permissionIntent');
+            if (kind !== 'retained') expect(options).not.toHaveProperty('permissionIntent');
             else expect(options).toMatchObject({ permissionIntent: 'read-only' });
             if (kind === 'retained') expect(readWitness?.()).toMatchObject({
                 inputId: input.inputIds[0], turnId: input.delivery.turnId,
@@ -1105,7 +1154,8 @@ it.each(['retained', 'finite'] as const)('keeps detached %s conversation lifetim
                 callerPermissionMode: 'read-only',
             });
             // A delayed duplicate from the previous turn must not settle this one.
-            if (sends.length > 1) listener?.({ kind: 'turn-complete', turnId: sends[0]!.delivery.turnId });
+            if (kind === 'retained' && sends.length > 1) listener?.({ kind: 'turn-complete', turnId: sends[0]!.delivery.turnId });
+            listener?.({ kind: 'provider-session-id', providerSessionId: 'native-held-job-thread' });
             listener?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
             listener?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
             listener?.({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text: `reply-${sends.length}` });
@@ -1129,8 +1179,9 @@ it.each(['retained', 'finite'] as const)('keeps detached %s conversation lifetim
         lease: { pluginId: 'acme.detached', pluginVersion: '1.0.0', agentId: 'acme.detached/default', localAgentId: 'default', occurrenceId: 'retained-fixture', isCurrent: () => true },
         options: { cwd: '/repo', runId: 'detached-lifetime', scope: 'detached', backendId: 'acme.detached/default', permissionMode: 'read_only',
             causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
-            start: { intent: 'delegate', runClass: kind === 'retained' ? 'long_lived' : 'bounded', retentionPolicy: 'resumable' } },
-        supportsResume: false,
+            start: { intent: 'delegate', runClass: kind === 'retained' ? 'long_lived' : 'bounded', retentionPolicy: 'resumable',
+                ...(kind === 'held-job-wake' ? { prepareHeldChildJobEnvironment: async () => ({}) } : {}) } },
+        supportsResume: kind === 'held-job-wake',
     });
     const messages: AgentMessage[] = [];
     host.subscribeMessages(message => messages.push(message));
@@ -1140,6 +1191,16 @@ it.each(['retained', 'finite'] as const)('keeps detached %s conversation lifetim
         if (kind === 'finite') {
             await expect(host.deliverInput('detached-lifetime', { text: 'second' }, { localId: 'second' })).rejects.toThrow('already terminated');
             expect(sends.map(send => send.input.text)).toEqual(['first']);
+        } else if (kind === 'held-job-wake') {
+            const wake = { localId: 'job-terminal', managedChildJobWake: true } as const;
+            await expect(host.deliverInput('detached-lifetime', {
+                text: 'Child succeeded. Log: journalctl --user-unit=job.service',
+            }, wake)).resolves.toMatchObject({ status: 'admitted' });
+            await host.waitForTurnCompletion?.();
+            expect(opens).toMatchObject([{ kind: 'create' }, { kind: 'resume', checkpointId: 'native-held-job-thread' }]);
+            expect(sends.map(send => send.input.text)).toEqual(['first', 'Child succeeded. Log: journalctl --user-unit=job.service']);
+            expect(sends[1]?.inputIds).toEqual(['job-terminal']);
+            expect(messages.filter(message => message.type === 'model-output').map(message => message.textDelta)).toEqual(['reply-1', 'reply-2']);
         } else {
             for (const text of ['second', 'third']) {
                 await host.deliverInput('detached-lifetime', { text }, { localId: text,
@@ -1153,9 +1214,9 @@ it.each(['retained', 'finite'] as const)('keeps detached %s conversation lifetim
             expect(readWitness?.()).toBeNull();
             expect(messages.filter(message => message.type === 'model-output').map(message => message.textDelta)).toEqual(['reply-1', 'reply-2', 'reply-3']);
         }
-        expect(opens).toHaveLength(1);
+        expect(opens).toHaveLength(kind === 'held-job-wake' ? 2 : 1);
     } finally { await host.dispose(); }
-    await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(kind === 'held-job-wake' ? 2 : 1));
 });
 
 it.each(['unsupported', 'supported', 'pending-custody'] as const)('preserves an idle retained native failure without replaying a completed input (resume=%s)', async resume => {

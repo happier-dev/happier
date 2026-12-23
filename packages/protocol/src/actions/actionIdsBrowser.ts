@@ -1,3 +1,6 @@
+import type { BrowserAutomationActionKindV1 } from '../browser/automation/kinds.js';
+import type { RuntimeActionIdV1 } from './actionIds.js';
+
 /** Browser mutation IDs are leaf data so admission can classify them during catalog loading. */
 export const BROWSER_PROFILE_MUTATION_ACTION_IDS = ['browser.profile.create', 'browser.profile.select', 'browser.profile.delete'] as const;
 export const BROWSER_PROFILE_ACTION_IDS = ['browser.profile.list', ...BROWSER_PROFILE_MUTATION_ACTION_IDS] as const;
@@ -49,4 +52,53 @@ export const BROWSER_BRIDGE_ACTION_IDS = [
 export type BrowserBridgeActionIdV1 = typeof BROWSER_BRIDGE_ACTION_IDS[number];
 export function isBrowserBridgeActionIdV1(actionId: string): actionId is BrowserBridgeActionIdV1 {
   return (BROWSER_BRIDGE_ACTION_IDS as readonly string[]).includes(actionId);
+}
+export const BROWSER_VIEW_OPEN_ACTION_ID_V1 = 'browser.view.open';
+
+const BROWSER_VOICE_VIEW_ACTION_BINDINGS = {
+  'browser.view.list': { kind: 'listViews', access: 'see' },
+  [BROWSER_VIEW_OPEN_ACTION_ID_V1]: { kind: 'openView', access: 'use' },
+  'browser.view.focus': { kind: 'focusView', access: 'use' },
+} as const;
+
+export type BrowserVoiceViewActionIdV1 = keyof typeof BROWSER_VOICE_VIEW_ACTION_BINDINGS;
+
+export function isBrowserVoiceViewActionIdV1(actionId: string): actionId is BrowserVoiceViewActionIdV1 {
+  return Object.hasOwn(BROWSER_VOICE_VIEW_ACTION_BINDINGS, actionId);
+}
+
+/** The picker owns view selection. These tools operate within that disclosure. */
+const BROWSER_VOICE_ACTION_BINDINGS = {
+  ...BROWSER_VOICE_VIEW_ACTION_BINDINGS,
+  'browser.automation.status': { kind: 'getStatus', access: 'see' },
+  'browser.automation.semanticSnapshot': { kind: 'semanticSnapshot', access: 'see' },
+  'browser.automation.queryElements': { kind: 'queryElements', access: 'see' },
+  'browser.automation.snapshot': { kind: 'snapshot', access: 'see' },
+  'browser.automation.waitFor': { kind: 'waitFor', access: 'see' },
+  'browser.automation.getInteractionState': { kind: 'getInteractionState', access: 'see' },
+  'browser.automation.navigate': { kind: 'navigate', access: 'use' },
+  'browser.automation.click': { kind: 'click', access: 'use' },
+  'browser.automation.tap': { kind: 'tap', access: 'use' },
+  'browser.automation.type': { kind: 'type', access: 'use' },
+  'browser.automation.press': { kind: 'press', access: 'use' },
+  'browser.automation.scroll': { kind: 'scroll', access: 'use' },
+  'browser.automation.hover': { kind: 'hover', access: 'use' },
+  'browser.automation.focus': { kind: 'focus', access: 'use' },
+  'browser.automation.select': { kind: 'select', access: 'use' },
+  'browser.automation.setValue': { kind: 'setValue', access: 'use' },
+  'browser.automation.drag': { kind: 'drag', access: 'use' },
+  'browser.automation.cancelActive': { kind: 'cancelActive', access: 'use' },
+} as const satisfies Partial<Record<RuntimeActionIdV1, Readonly<{
+  kind: BrowserAutomationActionKindV1 | 'cancelActive' | typeof BROWSER_VOICE_VIEW_ACTION_BINDINGS[BrowserVoiceViewActionIdV1]['kind'];
+  access: 'see' | 'use';
+}>>>;
+
+type BrowserVoiceActionIdV1 = keyof typeof BROWSER_VOICE_ACTION_BINDINGS;
+
+export function isBrowserVoiceActionIdV1(actionId: string): actionId is BrowserVoiceActionIdV1 {
+  return Object.hasOwn(BROWSER_VOICE_ACTION_BINDINGS, actionId);
+}
+
+export function readBrowserVoiceActionBindingV1(actionId: string) {
+  return isBrowserVoiceActionIdV1(actionId) ? { id: actionId, ...BROWSER_VOICE_ACTION_BINDINGS[actionId] } : null;
 }

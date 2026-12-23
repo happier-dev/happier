@@ -1,8 +1,9 @@
 import { DEFAULT_PROJECT_REPOSITORY_PROVIDER_KIND_V1, type ProjectStarterCreateInputV1, type ProjectStarterCreateOutputV1, type ProjectStarterCreateResumeV1 } from '@happier-dev/protocol/projects/starters/createV1';
 import { WorkspaceAddressV1Schema, type WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectCheckoutParentPath } from '../activation/projectOpenChoices';
 import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
-import { ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
+import { ScmOperationErrorCodeSchema, ScmOperationOutcomeSchema, SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 
 /**
  * The New app flow's typed boundary to `projects.starters.create` (Plan 60 §3.2, contract posted by
@@ -145,11 +146,14 @@ export function readStarterCreateOutcome(
     const resume = (value.resume as ProjectStarterCreateResumeV1 | undefined) ?? previousResume;
     const code = text(value.code) ?? 'starter_create_failed';
     if (code === 'scm_account_required') return { kind: 'needsScmAccount' };
-    // A known checkout can resume even if the next step lost its response.
-    if (code === 'outcome_unknown' && !resume)
+    const outcome = ScmOperationOutcomeSchema.safeParse(value.outcome);
+    const outcomeUnknown = (outcome.success && outcome.data.kind === 'outcome_unknown')
+      || isActionOutcomeUnknownErrorCodeV1(code) || code === SCM_OPERATION_ERROR_CODES.COMMAND_OUTCOME_UNKNOWN;
+    // Keep an uncertain publication visible even when the checkout and repo already exist.
+    if (outcomeUnknown && (!resume || resume.publishPending || value.phase === 'publish'))
       return {
         kind: 'outcomeUnknown',
-        repositoryUrl: text(value.repositoryUrl),
+        repositoryUrl: text(value.repositoryUrl) ?? resume?.repositoryUrl ?? null,
       };
     return {
       kind: 'failed',

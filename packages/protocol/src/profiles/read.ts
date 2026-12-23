@@ -8,7 +8,7 @@ import {
   type HistoricalAiBackendProfileV1,
 } from './historicalCompatibilityV1.js';
 export { isHistoricalBuiltInAiLaunchProfileIdV1 } from './historicalCompatibilityV1.js';
-import { StoredLaunchProfileV2Schema, type LaunchProfileV2 } from './v2/schema.js';
+import { SESSION_PRESET_BODY_VERSION, StoredLaunchProfileV2Schema, type LaunchProfileV2 } from './v2/schema.js';
 import type { ProviderSettingsMigrationStateV1 } from '../providers/settings/v1.js';
 import type { ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.js';
 import { LaunchProfileArtifactReferenceV1Schema, readLaunchProfileArtifactV1, readLaunchProfileArtifactForReferenceCensusV1 } from '../launchProfiles/launchProfileArtifactV1.js';
@@ -21,12 +21,15 @@ import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/save
 import type { ProfileTransferControlV1 } from './profileTransferV1.js';
 import type { ProviderContributionV1 } from '../providers/contributions/v1.js';
 import { listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1, requiresLegacyAiLaunchProfileProviderSourcePreparationV1 } from '../providers/migrations/legacyProfilesV1.js';
+import { SessionPresetStartsAsV1Schema, SessionSetupBodyV1Schema } from '../sessions/creation/sessionSetupBodyV1.js';
 import { LaunchProfileIdV2Schema } from './v2/profileId.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
 export type AiLaunchProfileSourceV1 = Readonly<{
+  startsAs?: NonNullable<ProfileRecordV1['convertedSetup']>['startsAs'];
+  capabilitySelection?: NonNullable<ProfileRecordV1['convertedSetup']>['capabilitySelection'];
   artifactId?: string;
   secretBindings?: Readonly<Record<string, string>>;
   shared?: boolean;
@@ -37,37 +40,53 @@ export type AiLaunchProfileSourceV1 = Readonly<{
   skillSeeds?: readonly string[];
   profileRecordRevision?: number;
 }>;
-export type AiLaunchProfile = (HistoricalAiBackendProfileV1 | LaunchProfileV2) & AiLaunchProfileSourceV1;
+type OpenedPresetV1 = LaunchProfileV2 & AiLaunchProfileSourceV1 & Readonly<{ isBuiltIn?: true }>;
+export type AiLaunchProfile = (HistoricalAiBackendProfileV1 & AiLaunchProfileSourceV1) | OpenedPresetV1;
 
-/** Opened public results are closed; stored compatibility remains body-owner defined. */
-export const AiLaunchProfileV1Schema = lazyZodSchema(() => {
+function buildAiLaunchProfileProjectionV1() {
   const source = {
     artifactId: z.optional(LaunchProfileArtifactReferenceV1Schema.shape.artifactId),
     secretBindings: z.optional(z.readonly(ProfileSecretBindingsV1Schema)),
     shared: z.optional(z.boolean()), viewOnly: z.optional(z.boolean()),
     revision: z.optional(z.readonly(ArtifactRevisionV1Schema)),
     enabled: z.optional(z.boolean()),
-    promptStack: z.optional(z.readonly(z.array(PromptStackEntryV1Schema))),
-    skillSeeds: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
     profileRecordRevision: z.optional(ProfileRowRevisionV1Schema),
   };
-  return z.union([
-    (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(AIBackendProfileSchema, { ...source,
+  return {
+    legacy: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(AIBackendProfileSchema, { ...source,
+      startsAs: z.optional(SessionPresetStartsAsV1Schema),
+      capabilitySelection: SessionSetupBodyV1Schema.shape.capabilitySelection,
       codingPromptBehaviorV1: z.optional((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(HistoricalCodingPromptBehaviorProfileOverrideV1Schema._zod.def.innerType)),
       codingPromptBehaviorOverrides: z.optional(CodingPromptBehaviorOverridesV1Schema),
     })),
-    (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(StoredLaunchProfileV2Schema, source)),
-  ]);
+    preset: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(StoredLaunchProfileV2Schema, { ...source, isBuiltIn: z.optional(z.literal(true)) })),
+  };
+}
+
+/** Opened public results are closed; retained attachments remain readable during conversion. */
+export const AiLaunchProfileV1Schema = lazyZodSchema(() => {
+  const { legacy, preset } = buildAiLaunchProfileProjectionV1();
+  const retained = {
+    promptStack: z.optional(z.readonly(z.array(PromptStackEntryV1Schema))),
+    skillSeeds: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
+  };
+  return z.union([z.safeExtend(legacy, retained), z.safeExtend(preset, retained)]);
+});
+
+/** Existing editors can save projected bodies with their original identity and revision. */
+export const AiLaunchProfileSaveV1Schema = lazyZodSchema(() => {
+  const { legacy, preset } = buildAiLaunchProfileProjectionV1();
+  return z.union([legacy, preset]);
 });
 
 export function isLaunchProfileV2(profile: AiLaunchProfile): profile is LaunchProfileV2 {
-  return 'v' in profile && profile.v === 2;
+  return 'v' in profile && profile.v === SESSION_PRESET_BODY_VERSION;
 }
 
 type ArtifactProfileSource = AiLaunchProfileSourceV1;
 export type AiLaunchProfileCollectionEntry =
   | (Readonly<{ kind: 'legacy'; profile: HistoricalAiBackendProfileV1 & AiLaunchProfileSourceV1; raw: unknown }> & ArtifactProfileSource)
-  | (Readonly<{ kind: 'slim'; profile: LaunchProfileV2 & AiLaunchProfileSourceV1; raw: unknown }> & ArtifactProfileSource)
+  | (Readonly<{ kind: 'slim'; profile: OpenedPresetV1; raw: unknown }> & ArtifactProfileSource)
   | Readonly<{ kind: 'opaque'; raw: unknown }>;
 
 export type AiLaunchProfileReadDiagnostic = Readonly<{
@@ -208,7 +227,7 @@ export function readAiLaunchProfileCollection(raw: unknown, options?: Readonly<{
       });
       return;
     }
-    diagnostics.push({ index, reason: typeof version === 'number' && version > 2 ? 'future_version' : 'malformed' });
+    diagnostics.push({ index, reason: typeof version === 'number' && version > SESSION_PRESET_BODY_VERSION ? 'future_version' : 'malformed' });
     entries.push({ kind: 'opaque', raw: entry });
   });
   if (options?.includeShared) {
@@ -250,7 +269,7 @@ export function createLegacyProfileCloneRecordV1(input: Readonly<{
     : artifact ? readLaunchProfileArtifactV1(artifact)?.profile : undefined;
   if (!body || 'v' in body || body.id !== input.source.id
     || !(body.authMode === 'machineLogin' || body.requiresMachineLogin || body.requiresMachineLoginTargetKey)
-    || requiresLegacyAiLaunchProfileProviderSourcePreparationV1(body, input.source.secretBindings)
+    || requiresLegacyAiLaunchProfileProviderSourcePreparationV1(body)
     || !LaunchProfileIdV2Schema.safeParse(input.id).success || input.id === input.source.id
     || isHistoricalBuiltInAiLaunchProfileIdV1(input.id)) return null;
   const effective = readEffectiveProfileSecretBindingsV1(input.source, { artifactsById: input.artifactsById ?? new Map() });
@@ -310,7 +329,8 @@ export function readAiLaunchProfileRecords(raw: readonly unknown[], options?: Re
       return;
     }
     const profileRecordRevision = options?.recordRevisionsById?.get(record.id);
-    const source = { enabled: record.enabled, promptStack: record.promptStack,
+    const source = { ...record.convertedSetup, enabled: record.enabled,
+      ...(record.promptStack.length > 0 ? { promptStack: record.promptStack } : {}),
       ...(record.skillSeeds.length > 0 ? { skillSeeds: record.skillSeeds } : {}),
       secretBindings: resolveEffectiveProfileSecretBindingsV1(entry.profile.secretBindings ?? {}, record.secretBindings),
       ...(profileRecordRevision === undefined ? {} : { profileRecordRevision }) };
@@ -393,11 +413,10 @@ function readLegacyProfileRecords(raw: Readonly<Record<string, unknown>>, option
       diagnostics.push({ profileId: profile.id, reason: 'malformed' });
       return;
     }
-    const canonicalBindings = sourceBindings.data;
     if (forTransfer && hasPersistedDefinition && !artifactId && listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1({
       environmentVariables: isLaunchProfileV2(profile) ? profile.extraEnvironmentVariables : profile.environmentVariables,
       envVarRequirements: profile.envVarRequirements ?? [],
-    }, options?.providerContributions ?? [], canonicalBindings).length > 0) {
+    }, options?.providerContributions ?? []).length > 0) {
       diagnostics.push({ profileId: profile.id, reason: 'inline-secret-requires-promotion' });
       return;
     }
@@ -473,7 +492,9 @@ export function prepareLegacyProfileRecordsV1(raw: Readonly<Record<string, unkno
   return readLegacyProfileRecords(raw, options, true);
 }
 
-/** Fetching stays in the mode-aware, grant-authorized Artifact store; all hosts share this inventory. */
+/** Fetching stays in the mode-aware, grant-authorized Artifact store; all hosts share this inventory.
+ * The reference input may still be loading while the independent shared inventory is read.
+ */
 export async function loadAiLaunchProfileArtifacts(raw: unknown, store: Readonly<{
   read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<ArtifactSharingResourceV1 | null>;
   readMany?: (artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal }>) =>
@@ -482,8 +503,9 @@ export async function loadAiLaunchProfileArtifacts(raw: unknown, store: Readonly
     items: readonly ArtifactSharingResourceV1[]; nextCursor?: string;
   }>>;
 }>, signal?: AbortSignal): Promise<ReadonlyMap<string, ArtifactSharingResourceV1>> {
+  const [references, sharedIds] = await Promise.all([raw, listSharedLaunchProfileIds(store, signal)]);
   const ids = new Set<string>();
-  for (const row of Array.isArray(raw) ? raw : []) {
+  for (const row of Array.isArray(references) ? references : []) {
     const record = StoredProfileRecordV1Schema.safeParse(row);
     if (record.success) {
       if (record.data.definition.kind === 'artifact') ids.add(record.data.definition.artifactId);
@@ -492,21 +514,7 @@ export async function loadAiLaunchProfileArtifacts(raw: unknown, store: Readonly
     const reference = createStoredReadSchema(LaunchProfileArtifactReferenceV1Schema).safeParse(row);
     if (reference.success) ids.add(reference.data.artifactId);
   }
-  if (store.list) {
-    let cursor: string | undefined;
-    do {
-      signal?.throwIfAborted();
-      // The canonical Artifact selector owns indexed demand and witnessed legacy
-      // header discovery; Profiles never needs an unrelated classified inventory.
-      const page = await store.list({ kind: 'launch-profile.v1', limit: 500,
-        ...(cursor ? { cursor } : {}), ...(signal ? { signal } : {}) });
-      for (const item of page.items) {
-        if (item.header.kind === 'launch-profile.v1' && ['view', 'edit', 'admin'].includes(item.access ?? '')) ids.add(item.artifactId);
-      }
-      if (page.nextCursor !== undefined && page.nextCursor === cursor) throw Object.assign(new Error('artifact_list_cursor_invalid'), { code: 'artifact_list_cursor_invalid' });
-      cursor = page.nextCursor;
-    } while (cursor);
-  }
+  for (const id of sharedIds) ids.add(id);
   const artifacts = new Map<string, ArtifactSharingResourceV1>();
   const orderedIds = [...ids];
   if (store.readMany && orderedIds.length > 0) {
@@ -528,6 +536,27 @@ export async function loadAiLaunchProfileArtifacts(raw: unknown, store: Readonly
     }
   }
   return artifacts;
+}
+
+async function listSharedLaunchProfileIds(
+  store: Pick<Parameters<typeof loadAiLaunchProfileArtifacts>[1], 'list'>, signal?: AbortSignal,
+): Promise<readonly string[]> {
+  if (!store.list) return [];
+  const ids: string[] = [];
+  let cursor: string | undefined;
+  do {
+    signal?.throwIfAborted();
+    // The canonical Artifact selector owns indexed demand and witnessed legacy
+    // header discovery; Profiles never needs an unrelated classified inventory.
+    const page = await store.list({ kind: 'launch-profile.v1', limit: 500,
+      ...(cursor ? { cursor } : {}), ...(signal ? { signal } : {}) });
+    for (const item of page.items) {
+      if (item.header.kind === 'launch-profile.v1' && ['view', 'edit', 'admin'].includes(item.access ?? '')) ids.push(item.artifactId);
+    }
+    if (page.nextCursor !== undefined && page.nextCursor === cursor) throw Object.assign(new Error('artifact_list_cursor_invalid'), { code: 'artifact_list_cursor_invalid' });
+    cursor = page.nextCursor;
+  } while (cursor);
+  return ids;
 }
 
 function readOwnStringId(raw: unknown): string | null {

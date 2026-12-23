@@ -26,6 +26,7 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { useHorizontalScrollEdgeMask } from '@/components/ui/scroll/useHorizontalScrollEdgeMask';
 
 import { CollectionSpaceIcon } from './CollectionSpaceIcon';
+import { collectionSpaceIconKey } from './collectionSpaceGlyphs';
 
 import {
   useCollectionSpaceReorderBinding,
@@ -67,7 +68,7 @@ export function useCollectionSpacesStripEdgeMask(): HappierCollectionSpacesStrip
   return useHorizontalScrollEdgeMask({ fadePx: STRIP_FADE_PX, style: stylesheet.tabs });
 }
 
-/** The host's tab bar on a strip: the sliding ink selection fill, its glyphs named for hover and assistive technology. */
+/** The host's tab bar on a strip: the sliding ink selection fill, its glyphs named for hover and assistive technology or its tabs named in words, as the strip decides. */
 export function renderCollectionSpacesStripTabs(
   input: HappierCollectionSpacesStripTabsInput,
   onTabContextMenu?: React.ComponentProps<typeof SegmentedTabBar>['onTabContextMenu'],
@@ -78,7 +79,7 @@ export function renderCollectionSpacesStripTabs(
       // reveal would keep the old slots: a new order measures afresh.
       key={input.items.map((item) => item.id).join('\u0000')}
       presentation="plain"
-      labels="none"
+      labels={input.labels}
       compact
       segmentSizing="content"
       role="tablist"
@@ -103,7 +104,8 @@ const EDIT_ITEM = 'edit';
 
 /**
  * Core's spaces strip (lab `clspaces`): plugin-ui's strip with one glyph per saved space on the ink selection fill.
- * New space lives in the column title menu (one New per header). The list title names the selected space, so the strip carries no words. With a pointer a tab
+ * New space lives in the column title menu (one New per header). The list title names the selected space, so the strip carries no words while every
+ * space wears its own glyph; two spaces wearing one glyph (one saved before glyphs were kept apart) show their names. With a pointer a tab
  * drags sideways to a new place (the shared flat reorder, horizontal); on touch and from the keyboard the same
  * reorder lives in Manage spaces.
  */
@@ -152,7 +154,9 @@ export const CollectionSpacesStrip = React.memo(function CollectionSpacesStrip(
     () =>
       props.items.map((item) => ({
         id: item.id,
-        label: item.shortcut ? `${item.name} · ${item.shortcut}` : item.name,
+        label: item.name,
+        ...(item.shortcut ? { shortcut: item.shortcut } : {}),
+        glyph: collectionSpaceIconKey(item.icon),
         icon: (
           <CollectionSpaceIcon
             icon={item.icon}

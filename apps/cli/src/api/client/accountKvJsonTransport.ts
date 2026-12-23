@@ -2,7 +2,7 @@ import axios from '@/api/client/credentialAxios';
 import { z } from 'zod/mini';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
-import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedPredecessorHistorySource } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1, isRotatedAccountContentRootV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { AccountKvReadUnavailableError, createAccountKvCipher, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
 import type { ScmReviewedMarksJsonTransport } from '@happier-dev/protocol/scm';
@@ -17,7 +17,7 @@ import { readAccountEncryptionCurrentnessForRead } from './accountEncryptionCurr
 import { fetchAccountEncryptionCurrentness, isAccountEncryptionCurrentnessRouteAbsent } from './accountEncryptionCurrentness';
 import { readAccountEncryptionModeOnce } from './accountEncryptionMode';
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
-import { isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from './classifyServerEndpointError';
+import { classifyServerEndpointError, isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from './classifyServerEndpointError';
 import { createAuthenticationHttpStatusError, isAuthenticationStatus, readHttpStatus } from './httpStatusError';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveConnectedServicesServerApiTimeoutMs } from './connectedServicesServerApiTimeout';
@@ -27,18 +27,20 @@ export type CliAccountKvJsonTransportParams = Readonly<{
   credentials: StoredCredentials; key: string; serverBaseUrl?: string; signal?: AbortSignal; shouldContinue?: () => boolean;
   /** Storage already admitted with this Account's bearer for the same invocation's read. */
   readStorage?: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>;
+  /** Borrow this invocation's history, or pass null for current-only custody. */
+  readHistory?: AccountScopedPredecessorHistorySource | null;
   resolveAuthorizationHeaders: (request: AccountKvAuthorizationRequest) =>
     Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 }>;
 class AccountKvJsonTransportError extends Error {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly status?: number) {
     super(message, { cause: createActionExecuteFailureError({ ok: false, errorCode: code, error: message }) });
   }
 }
 function accountKvHttpFailure(response: Readonly<{ status: number; data: unknown }>, message: string): Error {
   return isAuthenticationStatus(response.status)
     ? createAuthenticationHttpStatusError(response.status, message, response.data)
-    : new AccountKvJsonTransportError('account_kv_unavailable', message);
+    : new AccountKvJsonTransportError('account_kv_unavailable', message, response.status);
 }
 
 /** Identity reads may borrow; sealing and final authority use fresh admission by default. */
@@ -66,21 +68,29 @@ export async function readCliAccountPredecessorHistory(
   params: Omit<Parameters<typeof resolveCliAccountContentStorageContext>[0], 'predecessor' | 'usage'> & Readonly<{
     /** The Account identity this operation already admitted; the history then needs no second currentness read. */
     admittedCurrentness?: AccountEncryptionIdentity;
+    /** A page can still present rows that open with current custody while the history endpoint is unavailable. */
+    allowUnavailableHistory?: boolean;
   }>,
 ): Promise<RecoverySelectedResealHistory | null> {
-  const { admittedCurrentness, ...read } = params;
-  try {
-    const storage = admittedCurrentness
-      ? await resolveCliAccountContentStorageForIdentity({ ...read, currentness: admittedCurrentness, predecessor: 'read',
-        predecessorHistoryHome: { serverBaseUrl: read.serverBaseUrl ?? resolveServerHttpBaseUrl(),
-          authorizationHeaders: read.authorizationHeaders } })
-      : await resolveCliAccountContentStorageContext({ ...read, predecessor: 'read', usage: 'identity' });
-    return await storage.readPredecessorHistory?.() ?? null;
-  } catch (error) {
+  const { admittedCurrentness, allowUnavailableHistory, ...read } = params;
+  const storage = await (admittedCurrentness
+    ? resolveCliAccountContentStorageForIdentity({ ...read, currentness: admittedCurrentness, predecessor: 'read',
+      predecessorHistoryHome: { serverBaseUrl: read.serverBaseUrl ?? resolveServerHttpBaseUrl(),
+        authorizationHeaders: read.authorizationHeaders } })
+    : resolveCliAccountContentStorageContext({ ...read, predecessor: 'read', usage: 'identity' })
+  ).catch(error => {
     // Custody that doesn't match this Account has no history to borrow; transport and sign-in failures keep their cause.
     if (error instanceof AccountKvJsonTransportError && error.code === 'account_storage_currentness_unavailable') return null;
+    if (allowUnavailableHistory && admittedCurrentness) read.signal?.throwIfAborted();
     throw error;
-  }
+  });
+  return await storage?.readPredecessorHistory?.().catch(error => {
+    if (!allowUnavailableHistory) throw error;
+    read.signal?.throwIfAborted();
+    const { kind } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
+    if (kind === 'network' || kind === 'timeout' || kind === 'server_error') return null;
+    throw error;
+  }) ?? null;
 }
 
 /**
@@ -88,10 +98,18 @@ export async function readCliAccountPredecessorHistory(
  * cannot open asks for it, at most one read happens, and the lease ends with the operation. Nothing it opens writes.
  */
 export async function withCliReadRecoveryHistory<T>(
-  params: Parameters<typeof readCliAccountPredecessorHistory>[0],
+  params: Parameters<typeof readCliAccountPredecessorHistory>[0] & Readonly<{
+    /** Resolve the operation's Home authorization only if a record needs history. */
+    resolveAuthorizationHeaders?: () => Readonly<Record<string, string>> | null;
+  }>,
   use: (history: Pick<ReturnType<typeof createRecoverySelectedResealHistoryReader>, 'read'>) => Promise<T>,
 ): Promise<T> {
-  const history = createRecoverySelectedResealHistoryReader(() => readCliAccountPredecessorHistory(params));
+  const { resolveAuthorizationHeaders, ...read } = params;
+  const history = createRecoverySelectedResealHistoryReader(async () => {
+    const authorizationHeaders = resolveAuthorizationHeaders ? resolveAuthorizationHeaders() : read.authorizationHeaders;
+    if (authorizationHeaders === null) return null;
+    return await readCliAccountPredecessorHistory({ ...read, authorizationHeaders });
+  });
   try {
     return await use(history);
   } finally {
@@ -108,16 +126,18 @@ export async function resolveCliAccountContentStorageWithPredecessorHome(params:
   timeoutMs?: number;
   request?: Parameters<typeof fetchAccountEncryptionCurrentness>[0]['request'];
   requestMode?: Parameters<typeof readAccountEncryptionModeOnce>[0]['request'];
+  authorizationHeaders?: Readonly<Record<string, string>>;
+  admittedCurrentness?: AccountEncryptionIdentity;
 }>) {
   const serverBaseUrl = params.serverBaseUrl.replace(/\/+$/, '');
   const credentials = params.credentials?.token === params.token ? params.credentials : undefined;
-  const currentness = await fetchAccountEncryptionCurrentness({ ...params, credentials, serverBaseUrl }).catch(error => {
-    if (params.signal?.aborted || !isAccountEncryptionCurrentnessRouteAbsent(error)) throw error;
+  const currentness = params.admittedCurrentness ?? await fetchAccountEncryptionCurrentness({ ...params, credentials, serverBaseUrl }).catch(error => {
+    if (params.authorizationHeaders || params.signal?.aborted || !isAccountEncryptionCurrentnessRouteAbsent(error)) throw error;
     return null;
   });
   if (currentness) {
     if (credentials?.encryption) return await resolveCliAccountContentStorageForIdentity({ ...params, credentials, currentness,
-      predecessorHistoryHome: { serverBaseUrl } });
+      predecessorHistoryHome: { serverBaseUrl, authorizationHeaders: params.authorizationHeaders } });
     return { mode: currentness.mode, material: null, readPredecessorHistory: undefined,
       admittedWritePolicy: admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }) };
   }
@@ -157,7 +177,8 @@ function makePredecessorHistoryReader(input: Readonly<{
   const locator = encryption.type === 'dataKey' ? undefined : encryption.recoveryLocator;
   if (encryption.type !== 'dataKey' && !locator) return undefined;
   const authorizationHeaders = input.authorizationHeaders ?? { Authorization: `Bearer ${token}` };
-  const headers = new Headers(authorizationHeaders);
+  // The host carries requester metadata on Symbols alongside the HTTP proof.
+  const headers = new Headers(Object.entries(authorizationHeaders));
   if (headers.get('authorization') !== `Bearer ${token}` || EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1.some(name => headers.has(name))) {
     return undefined;
   }
@@ -265,10 +286,13 @@ export async function resolveCliAccountContentStorageForIdentity(params: Readonl
     ...recipientReadiness, ...unavailableHistory };
 }
 
-export function createCliAccountKvCipher(admitted: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>) {
+export function createCliAccountKvCipher(
+  admitted: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>,
+  readHistory: AccountScopedPredecessorHistorySource | null | undefined = admitted.readPredecessorHistory,
+) {
   return createAccountKvCipher({ mode: admitted.mode, material: admitted.material,
     writePolicy: admitted.admittedWritePolicy,
-    readPredecessorHistory: admitted.readPredecessorHistory,
+    readPredecessorHistory: readHistory ?? undefined,
     dataKeyCipher: key => ({
       seal: async value => encodeBase64(encrypt(key, 'dataKey', value)),
       open: async encoded => {
@@ -335,7 +359,7 @@ export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccoun
     return mutationResponse.parse(response.data);
   };
   const openRow = (row: { key: string; value: string | null; version: number }, admitted: Context) => openAccountKvJsonRow({
-    row, cipher: createCliAccountKvCipher(admitted), requireCurrent: check,
+    row, cipher: createCliAccountKvCipher(admitted, params.readHistory), requireCurrent: check,
   });
   let rowAdmission: Promise<Context> | undefined;
   return {

@@ -13,7 +13,7 @@ import type {
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import tweetnacl from 'tweetnacl';
 
-import { createTestTerminalAuth, type TestAuth } from './auth';
+import { createTestTerminalAuth, type TestAuth, type TestSigningAuth } from './auth';
 
 const CLI_HOME_DIR_MODE = 0o700;
 const CLI_HOME_FILE_MODE = 0o600;
@@ -182,6 +182,10 @@ export async function seedCliDataKeyAuthForServer(params: {
 
 export type TestAccountCliAuthMode = 'legacy' | 'dataKey' | 'tokenOnly';
 
+type TestAccountCliAuthInput =
+  | Readonly<{ mode: 'tokenOnly'; auth: TestSigningAuth }>
+  | Readonly<{ mode: TestAccountCliAuthMode; auth: TestAuth }>;
+
 export type TestAccountCliAuthCredentials =
   | Readonly<{
       token: string;
@@ -199,10 +203,7 @@ export type TestAccountCliAuthCredentials =
       token: string;
     }>;
 
-export function buildTestAccountCliAuthCredentials(params: Readonly<{
-  auth: TestAuth;
-  mode: TestAccountCliAuthMode;
-}>): TestAccountCliAuthCredentials {
+export function buildTestAccountCliAuthCredentials(params: TestAccountCliAuthInput): TestAccountCliAuthCredentials {
   if (params.mode === 'legacy') {
     return {
       token: params.auth.token,
@@ -227,11 +228,9 @@ export function buildTestAccountCliAuthCredentials(params: Readonly<{
   return { token: params.auth.token };
 }
 
-export async function seedCliAuthForTestAccount(params: {
+export async function seedCliAuthForTestAccount(params: TestAccountCliAuthInput & {
   cliHome: string;
   serverUrl: string;
-  auth: TestAuth;
-  mode: TestAccountCliAuthMode;
   replacementCandidate?: SeedReplacementCandidate;
   expectedHomeServerIdentityId?: string;
 }): Promise<{ serverId: string; machineId: string; token: string }> {
@@ -256,7 +255,7 @@ export async function seedCliAuthForTestAccount(params: {
     cliHome: params.cliHome,
     serverUrl: params.serverUrl,
     token: auth.token,
-    credentials: buildTestAccountCliAuthCredentials({ auth, mode: params.mode }),
+    credentials: { ...buildTestAccountCliAuthCredentials(params), token: auth.token },
     replacementCandidate: params.replacementCandidate,
     homeConnectionDescriptor,
   });

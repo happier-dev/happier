@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/plugin-ui/components';
 import {
   REGISTRY_FORMAT_KINDS_V1,
+  isCommunityIndexCatalogUrlV1,
   type RegistryFormatV1,
   type RegistryKindV1,
   type RegistrySourceDescriptorV1,
@@ -414,6 +415,19 @@ function RegistrySourceDetail(
       ? undefined
       : (page.total ??
         (page.nextCursor === null ? page.items.length : undefined));
+  const catalogUrl = !('packageContent' in source) && source.format === 'happier-catalog' ? source.url : null;
+  const index = catalogUrl !== null && isCommunityIndexCatalogUrlV1(catalogUrl);
+  // A mixed catalog has no one-kind count, except a plugin catalog's plugins. An Index is always mixed.
+  const countLabel = count === undefined || (!props.kind && readKind !== 'plugin' && (index || source.kinds.length > 1))
+    ? null : registryItemCountLabel(readKind, count);
+  const refresh = () => {
+    void items.refresh();
+    // Adding the same link again takes over kinds a catalog gained since; the refresh above reports a failed read.
+    // An Index already answers every kind.
+    if (editable && !props.kind && catalogUrl !== null && !index) {
+      void mutations.create({ url: catalogUrl }).catch(() => {});
+    }
+  };
   const status = page?.status ?? null;
   const failure =
     status !== null && status.state !== 'ok'
@@ -530,9 +544,7 @@ function RegistrySourceDetail(
         facts={{
           extra: [
             registrySourceKindLabel(source),
-            ...(count === undefined
-              ? []
-              : [registryItemCountLabel(readKind, count)!]),
+            ...(countLabel ? [countLabel] : []),
           ],
         }}
       />
@@ -557,7 +569,6 @@ function RegistrySourceDetail(
               editable={mutations.ready}
               onChangeText={setName}
               onBlur={commitName}
-              onSubmitEditing={commitName}
               returnKeyType="done"
               accessibilityLabel={t('capabilities.registries.detail.nameTitle')}
             />
@@ -596,7 +607,7 @@ function RegistrySourceDetail(
               }
               loading={items.loading && source.enabled}
               disabled={!source.enabled}
-              onPress={() => void items.refresh()}
+              onPress={refresh}
               testID={`${props.testID}:refresh-now`}
             />
           }

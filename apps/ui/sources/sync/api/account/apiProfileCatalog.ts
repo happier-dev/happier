@@ -1,3 +1,5 @@
+import { createRoleArtifactStoreV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import type { RetainedProfileAttachmentConversionV1 } from '@happier-dev/protocol/profiles/convertRetainedProfileAttachmentsV1';
 import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import {
     PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileReferenceGuardReadResponseV1Schema, ProfileRowsListResponseV1Schema,
@@ -128,6 +130,12 @@ async function readResponse(context: ProfileAccountContext, path: string, signal
     return value;
 }
 
+function prepareProfileAttachmentConversion(context: ProfileAccountContext, signal?: AbortSignal): RetainedProfileAttachmentConversionV1 {
+    return { accountId: context.accountId, artifactStore: createRoleArtifactStoreV1(context.workflowArtifacts), signal,
+        readArtifactHeaders: refs => readCatalogStackSkillHeaders(context, refs, signal),
+    };
+}
+
 /** Full opened inventory; partial data can be displayed but cannot authorize a write or conversion. */
 async function readCapturedProfileCatalog(context: ProfileAccountContext, mode: 'plain' | 'e2ee', material: AccountScopedContentCryptoMaterial | null,
     readPredecessorHistory: ReadAccountScopedPredecessorHistory | undefined, signal?: AbortSignal, readSource?: () => Promise<unknown>, onPage?: (page: ProfileRowsListResponseV1) => void,
@@ -135,9 +143,9 @@ async function readCapturedProfileCatalog(context: ProfileAccountContext, mode: 
     beforeSkillMigration?: (catalog: Extract<ProfileCatalogSnapshotV1, { status: 'partial' }>) => Promise<boolean>): Promise<ProfileCatalogSnapshotV1> {
     const catalog = await loadProfileCatalogV1({ mode, material, readPredecessorHistory, signal,
         ...(readSource ? { readSource } : {}),
-        ...(migrateSkills ? { skillMigration: {
+        ...(migrateSkills ? { attachmentMigration: {
+            ...prepareProfileAttachmentConversion(context, signal),
             beforeWrite: beforeSkillMigration,
-            readArtifactHeaders: refs => readCatalogStackSkillHeaders(context, refs, signal),
             writeRecord: async (record: ProfileRecordV1, expectedRevision: number) => {
                 // A descriptive read becomes a migration write only here.
                 return await admitProfileAccount(context, async (captured, currentMode, currentMaterial, writePolicy, readPredecessorHistory) => {
@@ -228,19 +236,27 @@ async function readCapturedProfileCatalogProjection(context: ProfileAccountConte
             return true;
         } : undefined;
     const capturedSource: { baseline: Awaited<ReturnType<typeof readProfileTransferSourceInContext>> | null } = { baseline: null };
-    let catalog = await readCapturedProfileCatalog(context, mode, material, readPredecessorHistory, signal, async () => {
+    const catalogRead = readCapturedProfileCatalog(context, mode, material, readPredecessorHistory, signal, async () => {
         capturedSource.baseline = await readProfileTransferSourceInContext(context, 'identity');
         return capturedSource.baseline.source.raw;
     }, undefined, migrateSkills, 'projection', beforeSkillMigration);
+    const references = catalogRead.then(catalog => {
+        if (catalog.status !== 'ready' && catalog.status !== 'partial') return [];
+        const legacy = capturedSource.baseline?.source.raw.profiles;
+        return [...catalog.records.map(row => row.record), ...(catalog.source === 'legacy' && Array.isArray(legacy) ? legacy : [])];
+    });
+    const artifactRead = loadAiLaunchProfileArtifacts(references, context.workflowArtifacts, signal)
+        .then(value => ({ value }), (error: unknown) => ({ error }));
+    let catalog = await catalogRead;
     if (catalog.status !== 'ready' && catalog.status !== 'partial') return { catalog, artifactsById: new Map(), source: null };
     // An opened active control is destination authority even when stale source roots remain.
     // Every other case needs the genuine baseline; row presence never decides the source.
     if (!catalog.source) return { catalog: { status: 'unavailable', reason: 'invalid-stored-content' }, artifactsById: new Map(), source: null };
     const baseline = capturedSource.baseline;
     let source = catalog.source;
-    const references = [...catalog.records.map(row => row.record),
-        ...(source === 'legacy' && Array.isArray(baseline?.source.raw.profiles) ? baseline.source.raw.profiles : [])];
-    const artifactsById = await loadAiLaunchProfileArtifacts(references, context.workflowArtifacts, signal);
+    const artifacts = await artifactRead;
+    if ('error' in artifacts) throw artifacts.error;
+    const artifactsById = artifacts.value;
     context.assertCurrent();
     let transfer: LegacyProfileTransferResultV1 | undefined;
     let cleanup: ProfileTransferSourceCleanupResultV1 | undefined;
@@ -271,6 +287,7 @@ async function readCapturedProfileCatalogProjection(context: ProfileAccountConte
         transfer = await admitProfileAccount(context, async (_captured, writeMode, writeMaterial, writePolicy, writeHistory) => {
             if (writeMode !== mode) throw new ProfileRowOperationError('account-mode-mismatch');
             return transferLegacyProfilesV1({ source: baseline.source, catalog, artifactsById,
+                attachmentConversion: prepareProfileAttachmentConversion(context, signal),
                 // UI has no admitted Machine Provider descriptor lease. The canonical transfer
                 // owner refuses historical environment classification, not display/repair.
                 providerContributions: null, homeServerId: context.serverId, mode: writeMode, material: writeMaterial, writePolicy, assertCurrent: context.assertCurrent, signal, randomBytes: getRandomBytes,

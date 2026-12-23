@@ -1,5 +1,6 @@
 import { useContext, useEffect, useMemo, type ReactElement, type ReactNode } from 'react';
 
+import { useHappierCollectionLayout } from '../presentation/collection/collectionLayout.js';
 import { HappierPageHeader, HappierPageHeadingBindingContext } from '../presentation/layout/PageHeader.js';
 import type { HappierPageCountPart } from '../presentation/layout/PageCountLine.js';
 import { HappierPageLargeTitleDrawnContext, useHappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
@@ -96,9 +97,12 @@ export function PageHeader(props: PageHeaderProps): ReactElement {
   // actions, in its row rather than letting the host hoist them into navigation chrome.
   const hostActions = headingRef === undefined && chrome?.renderNavigationActions !== undefined;
   const hoisted = hostActions && !entity && chrome.showsTitle;
+  // Inside a list (its first-run page), the list's own toolbar has the route's controls in every state; this header
+  // comes and goes with the list's content, so it takes them only where no toolbar does.
+  const inList = useHappierCollectionLayout() !== null;
   const actions = hostActions ? chrome.renderNavigationActions?.(props.actions == null ? null : bridgeSurface(
     hoisted ? normalizeHappierPageOperations(props.actions, (value, key) => resolveAuthorText(translate, value, key)) : props.actions,
-  ), entity ? 'page' : 'navigation') : props.actions;
+  ), entity ? 'page' : 'navigation', undefined, undefined, inList) : props.actions;
   const title = resolveAuthorText(translate, props.title, props.titleKey) ?? props.title;
   // A collection detail keeps its heading in the body; any other page names itself in the chrome that
   // hides its title, exactly as a core page header does, so a phone never loses the page's identity.

@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as activeAccountSettingsSnapshot from './activeAccountSettingsSnapshot';
@@ -538,11 +540,11 @@ describe('active account settings snapshot publication', () => {
     const base = { ...snapshot({ scopeKey: 'scope-a', version: 1, timing: 'after_runtime_idle' }),
       promptLibraryCatalog: { status: 'ready' as const, rows: [], tombstones: [], diagnostics: [] } };
     setActiveAccountSettingsSnapshot({ ...base, rawSettings: { rolesV1: { overrides: {
-      builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: 'CURRENT', futureField: true },
+      builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('CURRENT'), futureField: true },
     }, futureField: true } } });
     const bound = { scopeKey: 'scope-a', lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() };
     expect(activeAccountSettingsSnapshot.readActiveAccountRoleOverrides(bound)).toEqual({ status: 'ready', overrides: {
-      builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: 'CURRENT' },
+      builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('CURRENT') },
     } });
     setActiveAccountSettingsSnapshot({ ...base, settingsVersion: 2, rawSettings: { rolesV1: { overrides: { builder: { roleId: 'builder', workspaceWrites: 'unexpected' } } } } });
     expect(activeAccountSettingsSnapshot.readActiveAccountRoleOverrides(bound)).toEqual({ status: 'unavailable', reason: 'invalid-stored-content' });
@@ -560,13 +562,13 @@ describe('active account settings snapshot publication', () => {
       source: 'none', promptLibraryCatalog: { status: 'ready', tombstones: [], diagnostics: [], rows: [
         { revision: 3, record: { key: 'coding', value: { v: 1, scope: { kind: 'coding' }, entries: [entry] } } },
         { revision: 4, record: { key: 'role-overrides', value: { v: 1, overrides: {
-          builder: { roleId: 'builder', instructionsOverride: 'DESTINATION', workspaceWrites: 'deny' },
+          builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('DESTINATION'), workspaceWrites: 'deny' },
         } } } },
       ] },
     });
     const bound = { scopeKey: 'scope-a', lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() };
     expect(activeAccountSettingsSnapshot.readActiveAccountRoleOverrides(bound))
-      .toEqual({ status: 'ready', overrides: { builder: { roleId: 'builder', instructionsOverride: 'DESTINATION', workspaceWrites: 'deny' } } });
+      .toEqual({ status: 'ready', overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('DESTINATION'), workspaceWrites: 'deny' } } });
     expect(activeAccountSettingsSnapshot.readActiveAccountPromptStackSources({ ...bound, surface: 'coding' }))
       .toEqual({ status: 'ready', accountEntries: [entry], profileEntries: [] });
     expect(activeAccountSettingsSnapshot.readActiveAccountPromptStackSources({ ...bound, surface: 'voice' }).status).toBe('unavailable');
@@ -675,7 +677,7 @@ describe('active account settings snapshot publication', () => {
 
   it('admits an actually opened granted Profile without membership, but rejects absence without that selection evidence', () => {
     const content = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1',
-      profile: { v: 2, id: 'grant-only', name: 'Granted', createdAt: 1, updatedAt: 1 }, secretBindings: {} });
+      profile: { v: SESSION_PRESET_BODY_VERSION, id: 'grant-only', name: 'Granted', createdAt: 1, updatedAt: 1 }, secretBindings: {} });
     const resource = { artifactId: 'granted-definition', header: buildLaunchProfileArtifactHeaderV1(content),
       body: JSON.stringify(content), access: 'view', ownerAccountId: 'other-account',
       revision: { headerVersion: 2, bodyVersion: 3 } } satisfies ArtifactSharingResourceV1;
@@ -688,7 +690,8 @@ describe('active account settings snapshot publication', () => {
       .toEqual({ status: 'unavailable', reason: 'profile-target-unavailable' });
     const admitted = { ...bound, profilesSnapshot: readProfilesFromAccountSettings({}, new Map([[resource.artifactId, resource]]),
       { lastUsedProfile: null }, profileCatalog) };
-    expect(admitted.profilesSnapshot.visibleProfiles).toMatchObject([{ id: 'grant-only', artifactId: resource.artifactId }]);
+    expect(admitted.profilesSnapshot.visibleProfiles.find(profile => profile.id === bound.profileId))
+      .toMatchObject({ artifactId: resource.artifactId });
     expect(activeAccountSettingsSnapshot.readActiveAccountPromptStackSources(admitted))
       .toEqual({ status: 'ready', accountEntries: [], profileEntries: [] });
     clearActiveAccountSettingsSnapshot();

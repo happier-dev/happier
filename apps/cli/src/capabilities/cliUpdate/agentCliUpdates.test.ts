@@ -9,6 +9,9 @@ import { createCapabilitiesService, type Capability } from '@/capabilities/servi
 import { buildMachineAgentsDetectRequest } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
 
+import { PLUGIN_MANIFEST as ANTIGRAVITY_PLUGIN_MANIFEST } from '@happier-dev/plugins-antigravity/manifest';
+import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
+import { projectNativeAgentCliRuntimeDescriptor } from '@/plugins/projection/registry/agentCliRuntimeDescriptor';
 
 import { withAgentCliUpdates } from './agentCliUpdates';
 import { fetchAgentCliLatestVersion } from '@happier-dev/cli-common/agents';
@@ -110,6 +113,28 @@ describe.skipIf(process.platform === 'win32')('withAgentCliUpdates (K6)', () => 
 
     await cap.detect({ request: { id: 'cli.claude', params: { includeLatestVersion: true, bypassCache: true } }, context: { cliSnapshot: null } });
     expect(fetchLatestVersion).toHaveBeenCalledTimes(2);
+  });
+
+  it('offers the Antigravity installer\'s agy its own updater against the latest GitHub release', async () => {
+    const agent = normalizePluginManifestV2(ANTIGRAVITY_PLUGIN_MANIFEST).contributes.agents?.[0];
+    if (!agent?.cli) throw new Error('Expected the Antigravity CLI declaration');
+    const runtimeSpec = projectNativeAgentCliRuntimeDescriptor({ agentId: 'antigravity', title: agent.title, cli: agent.cli });
+    // Google's install.sh places the binary at ~/.local/bin/agy.
+    const agy = join(home, '.local', 'bin', 'agy');
+    writeFileSync(agy, '#!/bin/sh\n', { mode: 0o755 });
+    // GitHub's release API is the network boundary; the release owner and source choice stay real.
+    const fetchImpl = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => new Response(
+      JSON.stringify(String(url).includes('google-antigravity/antigravity-cli') ? { tag_name: '1.5.18' } : {}), { status: 200 }));
+    const cap = withAgentCliUpdates({
+      descriptor: { id: 'cli.antigravity', kind: 'cli', title: 'Antigravity CLI' },
+      detect: async () => ({ available: true, resolvedPath: agy, resolutionSource: 'system', version: '1.5.11' }),
+    }, 'antigravity', deps({ resolveRuntimeSpec: () => runtimeSpec, fetchLatestVersion: undefined }));
+
+    await expect(cap.detect({ request: { id: 'cli.antigravity', params: { includeLatestVersion: true, bypassCache: true } },
+      context: { cliSnapshot: null } })).resolves.toMatchObject({
+      version: '1.5.11', installSource: 'native', updateSupported: true, updateCommand: `${agy} update`, latestVersion: '1.5.18',
+    });
+    expect(fetchImpl.mock.calls.some(([url]) => String(url).includes('google-antigravity/antigravity-cli'))).toBe(true);
   });
 
   it('keeps latest versions consistent with the installed package when switching OpenCode generations', async () => {

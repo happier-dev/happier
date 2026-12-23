@@ -38,7 +38,7 @@ test('request-only stack captures join Home records without a disposable bed or 
       requestOrigin: { process, owner: 'session', purpose: 'create', callSite: 'session/create.ts#create' } },
     body: 'private-test-body',
   });
-  await writeFile(log, [completed('ui', 12), completed('daemon', 15), completed('runner', 55), completed('cli', 180)].join('\n'));
+  await writeFile(log, [completed('ui', 12), completed('daemon', 15), completed('cli', 55), completed('cli', 180)].join('\n'));
   const completedAt = new Date(startMs + 180);
   await utimes(log, completedAt, completedAt);
   await writeFile(input, JSON.stringify({ fixture: 'small', flows: { coldEmpty: {
@@ -54,7 +54,7 @@ test('request-only stack captures join Home records without a disposable bed or 
   const row = JSON.parse(bytes).flows.coldEmpty;
   assert.equal(row.wholeFlow.status, 'captured');
   assert.equal(row.wholeFlow.source, 'stack');
-  assert.deepEqual(row.requestDetails.map(request => request.process), ['ui', 'daemon', 'runner']);
+  assert.deepEqual(row.requestDetails.map(request => request.process), ['ui', 'daemon', 'cli']);
 
   const profile = await runNodeCapture([...args, '--backend-profile=server,daemon',
     '--cdp', 'http://127.0.0.1:1', '--ui', 'http://127.0.0.1:1', '--server', 'http://127.0.0.1:1'], { cwd: process.cwd(), env });

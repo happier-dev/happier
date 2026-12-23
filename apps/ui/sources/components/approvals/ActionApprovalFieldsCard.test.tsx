@@ -1,6 +1,7 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { expandDisclosureAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -12,9 +13,12 @@ import type { ApprovalActionFieldsPresentation } from './approvalFieldValues';
 import { describeUnnamedApprovalSession } from './approvalRequesterLabels';
 import { describeApprovalActionFields, describeApprovalRequestFields } from './approvalFieldValues';
 import { builtInSettingUiDeclaration } from '@/components/settings/catalog/settingDeclarations';
-import { t } from '@/text';
+import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
+import { HappierApprovalPromptChrome } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { getActionSpec } from '@happier-dev/protocol/actions';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -28,7 +32,7 @@ import { DeploymentReviewConflictFailureDetailsV1Schema } from '@happier-dev/pro
 import { presentApprovalFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { DiscussionReplyDestinationResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { presentActionApproval, readApprovalPreviewSummary } from './actionApprovalPresentation';
+import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary } from './actionApprovalPresentation';
 
 it.each([
     { actionId: 'machines.managed.delete', actionArgs: { homeId: 'home-a', managedId: 'managed-a', expectedRevision: 2,
@@ -211,6 +215,36 @@ it('localizes declared enum options in both approval anatomies through the share
     }
 });
 
+it.each([true, false])('answers a yes or no field exactly as the request asks (%s)', async enabled => {
+    const presentation = describeApprovalActionFields({ actionId: 'providers.connections.enabled.set',
+        actionArgs: { action: 'setEnabled', scope: 'machine', machineId: 'machine-1', connectionId: 'pc_1', enabled } });
+    for (const anatomy of ['page', 'card'] as const) {
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy={anatomy}
+            presentation={{ ...presentation, rows: presentation.rows.filter(row => row.path === 'enabled') }} />);
+        const text = screen.getTextContent();
+        expect(text).toContain(t(enabled ? 'common.yes' : 'common.no'));
+        expect(text).not.toContain(t(enabled ? 'common.no' : 'common.yes'));
+        await screen.unmount();
+    }
+    // The literal survives every language's own words for yes and no.
+    expect(presentation.rows.find(row => row.path === 'enabled')).toMatchObject({ value: String(enabled), valueFormat: 'boolean' });
+});
+
+it.each([
+    ['a changed setting', 'notifications.expoPush.update', (enabled: boolean) => ({ patch: { enabled } })],
+    ['an entry of a list', 'machines.pools.create', (enabled: boolean) => ({ poolId: 'pool-1', name: 'Builders',
+        audience: { kind: 'team', teamId: 'team-1' }, members: [{ machineId: 'machine-1', priorityTier: 0, enabled }] })],
+] as const)('answers yes or no as asked in %s', async (_place, actionId, args) => {
+    for (const enabled of [true, false]) {
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page"
+            presentation={describeApprovalActionFields({ actionId, actionArgs: args(enabled) })} />);
+        const text = screen.getTextContent();
+        expect(text).toContain(t(enabled ? 'common.yes' : 'common.no'));
+        expect(text).not.toContain(t(enabled ? 'common.no' : 'common.yes'));
+        await screen.unmount();
+    }
+});
+
 it('reads nested push choices as localized answers on the explicit approval', async () => {
     const presentation = describeApprovalRequestFields({ actionId: 'notifications.expoPush.update',
         actionArgs: { patch: { topics: { machines: false, permissionRequest: true } } } });
@@ -389,6 +423,55 @@ it('names reviewed skills and the exact Home machine, keeping their ids in Techn
     await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
     expect(screen.getTextContent()).toContain(skillId);
     expect(screen.getTextContent()).toContain(machineId);
+});
+
+it('uses the admitted Home identity to name a Workflow startup routed through its daemon alias', async () => {
+    const home = await upsertServerProfile({ name: 'Personal studio', serverUrl: 'https://startup-home.test' });
+    profiles.push(home.id);
+    const daemonAlias = 'daemon-only-home';
+    const portableHome = 'srv_Ws6l8UEcgGTPwjM6f31EdvJgA6gS-58v';
+    await setServerProfileIdentityForUrl(home.serverUrl, portableHome);
+    const spec = getActionSpec('session.spawn_new');
+    const actionArgs = spec.inputSchema.parse({ executionTarget: { serverId: daemonAlias, machineId: 'machine' },
+        directory: { kind: 'path', path: '/repo' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+    const presentation = describeApprovalActionFields({ actionId: spec.id, actionArgs });
+    for (const [serverId, expected] of [[daemonAlias, true], ['unrelated-home', false]] as const) {
+        const request: ApprovalFieldsRequest = { actionId: spec.id, actionArgs, preview: null,
+            executionOriginV1: { serverId, serverIdentityId: portableHome } };
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" request={request}
+            serverId={home.id} presentation={presentation} />);
+        const text = screen.getTextContent();
+        if (expected) expect(text).toContain('Personal studio');
+        else expect(text).not.toContain('Personal studio');
+        expect(text).not.toContain(daemonAlias);
+        await screen.unmount();
+    }
+});
+
+it('keeps unresolved Session launch Home and Model values plain and their handles in Technical details', async () => {
+    const spec = getActionSpec('session.spawn_new');
+    const homeId = 'unlisted-startup-home';
+    const modelId = 'unlisted-startup-model';
+    const actionArgs = spec.inputSchema.parse({
+        executionTarget: { serverId: homeId, machineId: 'unlisted-machine' },
+        directory: { kind: 'path', path: '/repo' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        modelSelection: { v: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex',
+            providerConnectionId: null, modelId }, updatedAt: 1 },
+    });
+    const request = { actionId: spec.id, actionArgs, preview: null };
+    const presentation = describeApprovalActionFields(request);
+    for (const [fieldPath, technicalValue] of [['executionTarget.serverId', homeId], ['modelSelection', modelId]] as const) {
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" request={request}
+            presentation={{ ...presentation, rows: presentation.rows.filter(row => row.path === fieldPath) }} />);
+        expect(screen.getTextContent()).toContain(t('common.unavailable'));
+        expect(screen.getTextContent()).not.toContain(t('approvals.referenceNameUnavailable'));
+        expect(screen.getTextContent()).not.toContain(technicalValue);
+        await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
+        expect(screen.getTextContent()).toContain(technicalValue);
+        await screen.unmount();
+    }
 });
 
 it('names a Machine this device cannot read as an em dash with its reason, never an id label beside "Unavailable"', async () => {
@@ -877,6 +960,23 @@ it('reads the approval\u2019s own Home and Account when the request carries the 
     expect(text).toContain('Your account');
 });
 
+/** The facts inside the shared bounded prompt, at the tray height a phone leaves with its keyboard open. */
+async function renderPrompt(facts: React.ReactElement, heights: Array<Readonly<{ natural: number; minimum: number }>>) {
+    const screen = await renderScreen(<HappierApprovalPromptChrome testID="prompt" title="Hand off a task" maxHeight={173} cardRadius={12}
+        colors={{ border: '#ddd', surface: '#fff', title: '#111', subtitle: '#666', status: { secondaryText: '#666',
+            attention: { foreground: '#a60', background: '#fff7ec', border: '#f90' }, danger: { foreground: '#b00', background: '#fee', border: '#f66' } } }}
+        spacing={{ small: 8, medium: 12 }} typography={null} onMeasure={(value) => heights.push(value)} renderFactsEdgeFade={() => null} footer={<View testID="decision" />}>
+        {facts}
+    </HappierApprovalPromptChrome>);
+    const fire = (testID: string, handler: 'onLayout' | 'onContentSizeChange', ...args: unknown[]) => act(async () => {
+        screen.findAllByTestId(testID).find(node => typeof node.props[handler] === 'function')?.props[handler](...args);
+    });
+    return Object.assign(screen, {
+        layout: (testID: string, y: number, height: number) => fire(testID, 'onLayout', { nativeEvent: { layout: { x: 0, y, width: 360, height } } }),
+        content: (height: number) => fire('prompt-facts', 'onContentSizeChange', 360, height),
+    });
+}
+
 it('shows a folded card\'s first fact, keeping only the remaining facts behind Details until the person opens it', async () => {
     // UI refinements ruling 2026-11-24 10:38Z: a person sees what they approve before Approve is in reach, at every
     // width: the first fact (the deciding value) stands above the fold; Details folds the rest.
@@ -894,6 +994,120 @@ it('shows a folded card\'s first fact, keeping only the remaining facts behind D
     expect(screen.getTextContent()).toContain('http://127.0.0.1:4000');
 });
 
+it('keeps the App an Action runs in above the fold', async () => {
+    const presentation = describeApprovalRequestFields({ kind: 'plugin_target_action', secretInputPaths: [],
+        input: { mode: 'data', table: 'orders' }, answeringApp: { id: 'socket-1', deviceLabel: 'Studio Mac' } });
+    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed presentation={presentation} />);
+    expect(screen.getTextContent()).toContain('Studio Mac');
+    expect(screen.getTextContent()).not.toContain('orders');
+});
+
+it('keeps the permission and its limit above the fold, even when the sentence already says its name', async () => {
+    const presentation = describeApprovalActionFields({ actionId: 'subagents.delegate.start', actionArgs: {
+        backendTargetKeys: ['agent:codex'], instructions: 'Summarise the release notes', permissionMode: 'workspace_write' } });
+    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed presentation={presentation}
+        summary={`Start a run with ${t('agentInput.permissionMode.safeYolo')} permission.`} />);
+    const shut = screen.getTextContent();
+    expect(shut).toContain(t('agentInput.permissionMode.safeYolo'));
+    expect(shut).toContain(t('agentInput.permissionMode.safeYoloDescription'));
+    expect(shut).not.toContain('Summarise the release notes');
+    // The permission is read before the Details line, never behind it, and never twice.
+    expect(shut.indexOf(t('agentInput.permissionMode.safeYoloDescription'))).toBeLessThan(shut.indexOf(t('approvals.details')));
+    const disclosure = screen.findAllByTestId('approvals.details-disclosure').find(node => typeof node.props.onExpandedChange === 'function');
+    await act(async () => { disclosure?.props.onExpandedChange(true); });
+    const open = screen.getTextContent();
+    expect(open).toContain('Summarise the release notes');
+    expect(open.split(t('agentInput.permissionMode.safeYoloDescription'))).toHaveLength(2);
+});
+
+it.each([
+    // 16 px line + gap + a sentence of two or three 18 px lines: German Auto takes three at 390.
+    { name: 'a two-line limit', sentence: 36, open: false, instructions: 'Summarise the release notes' },
+    { name: 'a three-line limit (German Auto)', sentence: 54, open: false, instructions: 'Summarise the release notes' },
+    { name: 'Details opened', sentence: 36, open: true, instructions: 'Summarise the release notes' },
+    { name: 'no Details line', sentence: 36, open: false, instructions: null },
+])('keeps the permission, its limit and the Details line in a keyboard-open tray: $name', async ({ sentence, open, instructions }) => {
+    const presentation = describeApprovalActionFields({ actionId: 'subagents.delegate.start', actionArgs: {
+        ...(instructions ? { backendTargetKeys: ['agent:codex'], instructions } : {}), permissionMode: 'workspace_write' } });
+    const heights: Array<Readonly<{ natural: number; minimum: number }>> = [];
+    const screen = await renderPrompt(<ActionApprovalFieldsCard collapsed
+        presentation={{ ...presentation, rows: presentation.rows.filter(row => row.kind === 'value') }} />, heights);
+    // Layout events are the fixture: the host reports where each part landed.
+    const leadBottom = 60 + 24 + sentence;
+    const detailsBottom = leadBottom + 8 + 28;
+    await screen.layout('prompt-head', 0, 40);
+    await screen.layout('prompt-decision', 0, 36);
+    await screen.layout('approvals.folded-facts', 0, 400);
+    await screen.layout('approvals.lead-facts', 0, leadBottom);
+    if (instructions) {
+        if (open) await act(async () => { screen.findAllByTestId('approvals.details-disclosure')
+            .find(node => typeof node.props.onExpandedChange === 'function')?.props.onExpandedChange(true); });
+        await screen.layout('approvals.folded-details', leadBottom + 8, open ? 300 : 28);
+        await screen.layout('approvals.folded-details-line', 0, 28);
+    }
+    await screen.content(420);
+    // Head 40, the protected facts with the 12 px fade beneath them, the decision 36 and its 12 px inset.
+    expect(heights.at(-1)?.minimum).toBe(40 + (instructions ? detailsBottom : leadBottom) + 12 + 36 + 12);
+    await screen.unmount();
+});
+
+it('leaves a folded card without a permission at its head and its buttons, however long its first fact is', async () => {
+    const presentation = { rows: [
+        { kind: 'value', path: 'command', title: 'Command', value: 'A very long first fact. '.repeat(40) },
+        { kind: 'value', path: 'folder', title: 'Folder', value: 'repo' },
+    ], unrepresentable: null } satisfies ApprovalActionFieldsPresentation;
+    const heights: Array<Readonly<{ natural: number; minimum: number }>> = [];
+    const screen = await renderPrompt(<ActionApprovalFieldsCard collapsed presentation={presentation} />, heights);
+    await screen.layout('prompt-head', 0, 40);
+    await screen.layout('prompt-decision', 0, 36);
+    for (const part of ['approvals.folded-facts', 'approvals.lead-facts', 'approvals.folded-details', 'approvals.folded-details-line']) {
+        await screen.layout(part, 0, 600);
+    }
+    await screen.content(700);
+    // The long first fact is not held in view: only the head, the buttons and one interactive target's height of
+    // scrollable facts, which 653f6875bc7 reserves so a short tray's facts stay reachable.
+    expect(heights.at(-1)?.minimum).toBe(40 + 36 + 12 + HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE);
+    await screen.unmount();
+});
+
+it('shows a stored permission word it cannot name as it is, with no limit claimed for it', async () => {
+    // An older request may hold a word no current Action writes; nothing here may turn it into a known choice.
+    const presentation = describeApprovalActionFields({ actionId: 'subagents.delegate.start', actionArgs: {
+        backendTargetKeys: ['agent:codex'], instructions: 'Summarise', permissionMode: 'sandboxed' } });
+    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed presentation={presentation} />);
+    expect(screen.getTextContent()).toContain('sandboxed');
+    for (const mode of ['default', 'readOnly', 'readOnlyDescription', 'safeYoloDescription', 'yoloDescription'] as const) {
+        expect(screen.getTextContent()).not.toContain(t(`agentInput.permissionMode.${mode}`));
+    }
+});
+
+it('says an open Run request that stored no permission does not specify one, and claims nothing for other Actions', async () => {
+    // Requests stored before every Run start recorded its permission; the missing fact must not read as Read only.
+    const read = async (request: { actionId: 'subagents.plan.start' | 'subagents.delegate.start' | 'review.start' | 'session.title.set';
+        actionArgs: Record<string, unknown>; status: 'open' | 'executed' }) => {
+        const screen = await renderScreen(<ActionApprovalFieldsCard collapsed request={request} presentation={describeApprovalRequestFields(request)} />);
+        const text = screen.getTextContent();
+        await screen.unmount();
+        return text;
+    };
+    const base = { backendTargetKeys: ['agent:codex'], reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Look at it' };
+    for (const actionId of ['subagents.plan.start', 'subagents.delegate.start', 'review.start'] as const) {
+        // A complete request: a field that can't be shown would fold every other fact behind its notice (VC p347).
+        const run = actionId === 'review.start' ? { ...base, changeType: 'uncommitted', base: { kind: 'none' } } : base;
+        const missing = await read({ actionId, actionArgs: run, status: 'open' });
+        expect(missing).toContain(t('approvals.permissionNotSpecified'));
+        expect(missing).not.toContain(t('agentInput.permissionMode.readOnly'));
+        // A stored permission is the one that shows, on Plan and Review as on a delegated task.
+        const stored = await read({ actionId, actionArgs: { ...run, permissionMode: 'read_only' }, status: 'open' });
+        expect(stored).toContain(t('agentInput.permissionMode.readOnlyDescription'));
+        expect(stored).not.toContain(t('approvals.permissionNotSpecified'));
+        // A settled request is history: nothing is left to judge.
+        expect(await read({ actionId, actionArgs: run, status: 'executed' })).not.toContain(t('approvals.permissionNotSpecified'));
+    }
+    expect(await read({ actionId: 'session.title.set', actionArgs: { sessionId: 'session', title: 'Release notes' }, status: 'open' }))
+        .not.toContain(t('approvals.permissionNotSpecified'));
+});
+
 it('leaves out of a folded card a fact whose value its sentence already names, keeping the rest', async () => {
     // UI refinements ruling 2026-11-25 01:47Z: facts never restate a value the summary sentence already names.
     const presentation = { rows: [
@@ -909,6 +1123,22 @@ it('leaves out of a folded card a fact whose value its sentence already names, k
     expect(text).toContain('Team only');
     await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
     expect(screen.getTextContent()).toContain('group-7f3a');
+});
+
+it.each([true, false])('never drops a value because a plugin’s fixed text happens to hold it (declared confirmation: %s)', async (declared) => {
+    // SEC-REVIEW 12-23 S1: the sentence says nothing about this request.
+    const text = 'Use staging unless the user asks for production';
+    const request = { actionId: 'action.invoke', actionArgs: { action: { pluginId: 'acme.deploy', localId: 'release' }, input: { environment: 'production' } },
+        preview: { contributedAction: { title: 'Release', fields: [{ path: 'environment', title: 'Environment' }],
+            ...(declared ? { confirmation: { body: text } } : { description: text }) } } };
+    const { summary } = presentActionApproval(request);
+    expect(summary).toContain('production');
+    const presentation = { rows: [{ kind: 'value', path: 'input.environment', title: 'Environment', value: 'production' }],
+        unrepresentable: null } satisfies ApprovalActionFieldsPresentation;
+    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed summary={summary} presentation={presentation}
+        request={{ ...request, status: 'open' } as unknown as React.ComponentProps<typeof ActionApprovalFieldsCard>['request']} />);
+    expect(screen.getTextContent()).toContain('Environment');
+    expect(screen.getTextContent()).toContain('production');
 });
 
 it('folds only codes behind Technical details itself when a folded card has no facts after its first', async () => {
@@ -1142,4 +1372,276 @@ it('keeps the invoking Home and the viewer\'s own Account out of the facts, one 
     // A Home the Action acts on is its operand, not the invocation context: it stays even when it is this Home.
     const operand = describeApprovalActionFields({ actionId: 'home.reachNudge.dismiss', actionArgs: { homeServerId: 'home-a' } });
     expect(shown(demoteSelfReferences(operand, 'home-a', { serverId: 'home-a', accountId: 'viewer' }).rows)).toEqual(['home']);
+    // A new Session placed on the approval's own Home is that same context (p301); another Home stays a fact.
+    const start = describeApprovalActionFields({ actionId: 'session.spawn_new', actionArgs: {
+        executionTarget: { serverId: 'home-a', machineId: 'machine-1' }, directory: { kind: 'path', path: '/repo' }, title: 'Child' } });
+    const startHomes = (approvalServerId: string) => shown(demoteSelfReferences(start, approvalServerId,
+        { serverId: approvalServerId, accountId: 'viewer' }).rows).filter(kind => kind === 'home');
+    expect(startHomes('home-a')).toEqual([]);
+    expect(startHomes('home-b')).toEqual(['home']);
+});
+
+it.each([
+    { name: 'a Session detach', actionId: 'session.approval_profile.set' as const, reads: () => t('approvalProfilePage.startAccount'),
+        actionArgs: { sessionId: 'session-1', serverId: 'home-a', expectedMetadataRevision: 3, approvalProfileId: null } },
+    { name: 'a new Session on this Home', actionId: 'session.spawn_new' as const, reads: () => t('teams.settings.memberDefaults.approvalProfile'),
+        actionArgs: { executionTarget: { serverId: 'home-a', machineId: 'machine-1' }, directory: { kind: 'path', path: '/repo' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            title: 'Child session', approvalProfileId: 'profile-1' } },
+    // VC p73: a Project's cleared profile read only as a technical null under its Session defaults.
+    // A Project's null profile is a choice: the person's own Account settings apply, not "None" (SEC-REVIEW F2).
+    { name: 'a Project profile clear', actionId: 'projects.organization.update' as const, reads: () => t('approvalProfilePage.startAccount'),
+        actionArgs: { projectRef: { serverId: 'home-a', projectKey: 'field-guide' }, expectedRevision: 'absent',
+            sessionDefaults: { expectedRevision: 2, defaults: { approvalProfileId: null } } } },
+])('reads the approval profile a request runs under before Details, as its permission: $name', async ({ actionId, actionArgs, reads }) => {
+    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed serverId="home-a"
+        presentation={describeApprovalActionFields({ actionId, actionArgs })} />);
+    const shut = screen.getTextContent();
+    // The fold starts at Details when other facts wait there, otherwise at Technical details.
+    const fold = shut.includes(t('approvals.details')) ? t('approvals.details') : t('approvals.technicalDetails');
+    expect(shut.indexOf(reads())).toBeGreaterThanOrEqual(0);
+    expect(shut.indexOf(reads())).toBeLessThan(shut.indexOf(fold));
+    // A placement on the approval's own Home never takes the lead from what the person decides.
+    expect(shut).not.toContain('home-a');
+    await screen.unmount();
+});
+
+/** A label and the value read beside it, whatever space the card puts between them. */
+const beside = (label: string, value: string) => new RegExp(`${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
+const PROJECT_DEFAULTS_REPLACEMENTS = [
+    { name: 'cleared', defaults: null },
+    { name: 'emptied', defaults: {} },
+    { name: 'checkout only', defaults: { preferredLocalCheckout: 'own_worktree' } },
+] as const;
+it.each(PROJECT_DEFAULTS_REPLACEMENTS.flatMap(({ name, defaults }) => [
+    { name: `Project defaults ${name}`, group: () => t('approvals.projectFields.yourDefaults'), defaults, request: {
+        actionId: 'projects.organization.update' as const, actionArgs: { projectRef: { serverId: 'home-a', projectKey: 'field-guide' },
+            expectedRevision: 'absent', sessionDefaults: { expectedRevision: 2, defaults } } } },
+    { name: `Source defaults ${name}`, group: () => t('approvals.projectFields.sharedDefaults'), defaults, request: {
+        actionId: 'projects.sources.update' as const, actionArgs: { serverId: 'home-a', sourceId: 'source', expectedRevision: 4,
+            patch: { name: 'A long Source name that fills the whole first line of a phone card', sessionDefaults: { expectedRevision: 2, defaults } } } } },
+]))('says a replaced Session-defaults group drops its approval profile, ahead of the fold: $name', async ({ request, defaults, group }) => {
+    // SEC-REVIEW-UISYS-J12-APPROVAL-CARD-1222 F1: defaults are replaced whole, so leaving the profile out removes it.
+    // These three requests showed nothing about it (a harmless checkout choice at most) while a strict profile went away.
+    expect(getActionSpec(request.actionId).inputSchema.safeParse(request.actionArgs).success).toBe(true);
+    const notSet = t('approvals.projectFields.profileNotSet');
+    for (const collapsed of [true, false]) {
+        const screen = await renderScreen(<ActionApprovalFieldsCard collapsed={collapsed} serverId="home-a"
+            presentation={describeApprovalActionFields(request)} />);
+        const text = screen.getTextContent();
+        const fold = text.includes(t('approvals.details')) ? t('approvals.details') : t('approvals.technicalDetails');
+        expect(text.indexOf(notSet)).toBeGreaterThanOrEqual(0);
+        expect(text.indexOf(notSet)).toBeLessThan(text.indexOf(fold));
+        // The profile reads first in its group: a long Source name can't push it down.
+        if (request.actionId === 'projects.sources.update') expect(text.indexOf(notSet)).toBeLessThan(text.indexOf('A long Source name'));
+        // The group label names what it clears; its value says only that (VC 64: "Clears Your defaults" said it twice).
+        if (defaults === null) expect(text).toMatch(beside(group(), t('approvals.cleared')));
+        // The checkout choice reads in the worktree picker's own words, never as its stored value.
+        if (defaults !== null && 'preferredLocalCheckout' in defaults) {
+            expect(text).toMatch(beside(t('approvals.projectFields.checkout'), t('newSession.checkout.useOwnWorktree')));
+            expect(text).not.toContain('own_worktree');
+        }
+        expect(text).not.toMatch(/approvals\.projectFields\./);
+        await screen.unmount();
+    }
+});
+
+it('reads a shared Source default\'s null profile as each person\'s own Account settings, never "None" (SEC-REVIEW F2)', async () => {
+    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed serverId="home-a"
+        presentation={describeApprovalActionFields({ actionId: 'projects.sources.update', actionArgs: { serverId: 'home-a', sourceId: 'source',
+            expectedRevision: 4, patch: { sessionDefaults: { expectedRevision: 2, defaults: { approvalProfileId: null } } } } })} />);
+    expect(screen.getTextContent()).toContain(t('approvals.projectFields.profileEachAccount'));
+    await screen.unmount();
+    // The reviewed field list keeps the Source revision the update is checked against (under Technical details).
+    expect(describeApprovalActionFields({ actionId: 'projects.sources.update', actionArgs: { serverId: 'home-a', sourceId: 'source',
+        expectedRevision: 4, patch: { sessionDefaults: { expectedRevision: 2, defaults: null } } } }).rows
+        .find(row => row.path === 'expectedRevision')).toMatchObject({ value: '4' });
+});
+
+// Team, Group and Home defaults are replaced whole too: leaving the profile out removes it, and so does leaving a Group
+// out of the Team's list (SEC-REVIEW-UISYS-J12-APPROVAL-CARD-1222, "Other Actions that replace a group").
+const POLICY_GROUP_ID = 'f20c797b-449f-4aa6-8b89-01fcfcaed022';
+const POLICY_PLACEMENT = { placement: { kind: 'preset', homeId: 'home-a', presetId: '67cffe92-bd4e-4b28-8512-706b1cc4ab77' } } as const;
+const dropped = (then: 'thenAccount' | 'thenHome' | 'thenTeam') => () =>
+    `${t('approvals.projectFields.profileNotSet')} ${t(`approvals.defaultsFields.${then}`)}`;
+const unlistedGroups = () => `${t('approvals.defaultsFields.otherGroups')} ${t('approvals.defaultsFields.unlistedGroups')}`;
+const clears = (field: 'settingsAgents.detailPage.sessionDefaultsTitle' | 'teams.settings.memberDefaults.title' | 'teams.settings.memberDefaults.groupDefault') =>
+    () => `${t(field)} ${t('approvals.cleared')}`;
+const homeDefaults = (sessionDefaults: unknown) => ({ actionId: 'home.policy.set' as const, actionArgs: { expectedRevision: 2, sessionDefaults } });
+const teamDefaults = (change: object) => ({ actionId: 'teams.policy.set' as const, actionArgs: { v: 1, teamId: '3d703df7-5a51-4be7-91ec-dc877ae861ab', ...change } });
+it.each([
+    { name: 'Home, placement only', request: homeDefaults(POLICY_PLACEMENT), reads: [dropped('thenAccount')] },
+    { name: 'Home, emptied', request: homeDefaults({}), reads: [dropped('thenAccount')] },
+    { name: 'Home, cleared', request: homeDefaults(null), reads: [dropped('thenAccount'), clears('settingsAgents.detailPage.sessionDefaultsTitle')] },
+    { name: 'Home, null profile', request: homeDefaults({ approvalProfileId: null }), reads: [() => t('approvals.projectFields.profileEachAccount')] },
+    { name: 'Team, placement only and every Group left out', request: teamDefaults({ managedDefaults: { team: POLICY_PLACEMENT, groups: {} } }),
+        reads: [dropped('thenHome'), unlistedGroups] },
+    { name: 'Team kept, a listed Group without its profile', reads: [dropped('thenTeam'), unlistedGroups], request: teamDefaults({ managedDefaults: {
+        team: { approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID }, groups: { [POLICY_GROUP_ID]: POLICY_PLACEMENT } } }) },
+    { name: 'Team, cleared', request: teamDefaults({ managedDefaults: null }),
+        reads: [dropped('thenHome'), unlistedGroups, clears('teams.settings.memberDefaults.title')] },
+    { name: 'Team, null profile', request: teamDefaults({ managedDefaults: { team: { approvalProfileId: null }, groups: {} } }),
+        reads: [() => t('approvals.projectFields.profileEachAccount'), unlistedGroups] },
+    { name: 'one Group, placement only', request: teamDefaults({ managedGroupDefaults: { teamGroupId: POLICY_GROUP_ID, defaults: POLICY_PLACEMENT } }),
+        reads: [dropped('thenTeam')] },
+    { name: 'one Group, emptied', request: teamDefaults({ managedGroupDefaults: { teamGroupId: POLICY_GROUP_ID, defaults: {} } }), reads: [dropped('thenTeam')] },
+    { name: 'one Group, cleared', request: teamDefaults({ managedGroupDefaults: { teamGroupId: POLICY_GROUP_ID, defaults: null } }),
+        reads: [dropped('thenTeam'), clears('teams.settings.memberDefaults.groupDefault')] },
+])('says what replaced Home, Team or Group defaults remove, ahead of the fold: $name', async ({ request, reads }) => {
+    expect(getActionSpec(request.actionId).inputSchema.safeParse(request.actionArgs).success).toBe(true);
+    for (const collapsed of [true, false]) {
+        const screen = await renderScreen(<ActionApprovalFieldsCard collapsed={collapsed} serverId="home-a"
+            presentation={describeApprovalActionFields(request)} />);
+        const text = screen.getTextContent();
+        const folds = [t('approvals.details'), t('approvals.technicalDetails')].map(label => text.indexOf(label)).filter(at => at >= 0);
+        for (const read of reads) {
+            expect(text).toContain(read());
+            for (const fold of folds) expect(text.indexOf(read())).toBeLessThan(fold);
+        }
+        expect(text).not.toMatch(/(approvals|teams|settingsAgents)\.\w+\.|\[\]/);
+        await screen.unmount();
+    }
+});
+
+// The profile stays, so a strict permission mode the request leaves out was the silent part (SEC-REVIEW 2026-12-23, point 5).
+const KEEPS_PROFILE = { approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID } as const;
+it.each([
+    { name: 'Home', request: homeDefaults(KEEPS_PROFILE) },
+    { name: 'Team', request: teamDefaults({ managedDefaults: { team: KEEPS_PROFILE, groups: {} } }) },
+    { name: 'one Group', request: teamDefaults({ managedGroupDefaults: { teamGroupId: POLICY_GROUP_ID, defaults: KEEPS_PROFILE } }) },
+    { name: 'a Project', request: { actionId: 'projects.organization.update' as const, actionArgs: { projectRef: { serverId: 'home-a', projectKey: 'field-guide' },
+        expectedRevision: 'absent', sessionDefaults: { expectedRevision: 2, defaults: KEEPS_PROFILE } } } },
+    { name: 'a Source', request: { actionId: 'projects.sources.update' as const, actionArgs: { serverId: 'home-a', sourceId: 'source', expectedRevision: 4,
+        patch: { sessionDefaults: { expectedRevision: 2, defaults: KEEPS_PROFILE } } } } },
+])('says ahead of the fold that defaults left out go, permission modes included: $name', async ({ request }) => {
+    expect(getActionSpec(request.actionId).inputSchema.safeParse(request.actionArgs).success).toBe(true);
+    for (const collapsed of [true, false]) {
+        const screen = await renderScreen(<ActionApprovalFieldsCard collapsed={collapsed} serverId="home-a"
+            presentation={describeApprovalActionFields(request)} />);
+        const text = screen.getTextContent();
+        const at = text.indexOf(t('approvals.defaultsFields.othersRemoved'));
+        expect(at).toBeGreaterThanOrEqual(0);
+        for (const fold of [t('approvals.details'), t('approvals.technicalDetails')].map(label => text.indexOf(label)).filter(index => index >= 0)) {
+            expect(at).toBeLessThan(fold);
+        }
+        await screen.unmount();
+    }
+});
+
+it('says nothing about defaults a Home or Team policy request leaves alone', async () => {
+    for (const request of [{ actionId: 'home.policy.set' as const, actionArgs: { expectedRevision: 2, teamsVisibleToMembers: true } },
+        teamDefaults({ admissionMode: 'invite_only' })]) {
+        const screen = await renderScreen(<ActionApprovalFieldsCard serverId="home-a" presentation={describeApprovalActionFields(request)} />);
+        expect(screen.getTextContent()).not.toContain(t('teams.settings.memberDefaults.approvalProfile'));
+        await screen.unmount();
+    }
+});
+
+it('does not take a profile left out of Home defaults for the thing the request acts on', () => {
+    expect(readActionApprovalSubject(homeDefaults({}))).toBeUndefined();
+});
+
+it('names a placement\'s Home by the product word in German, not the start page (VC p384)', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    try {
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId="home-a"
+            presentation={describeApprovalActionFields({ actionId: 'projects.organization.update', actionArgs: {
+                projectRef: { serverId: 'home-a', projectKey: 'field-guide' }, expectedRevision: 'absent',
+                sessionDefaults: { expectedRevision: 2, defaults: { placement: { kind: 'machine', target: { serverId: 'home-a', machineId: 'machine-1' } } } } } })} />);
+        const text = screen.getTextContent();
+        expect(t('common.home')).not.toBe(t('common.homeProductName'));
+        expect(text).toContain(t('common.homeProductName'));
+        expect(text).not.toContain(t('common.home'));
+        await screen.unmount();
+    } finally { setPreferredLanguageFromSettings('en'); }
+});
+
+describe('a Project deployment defaults change', () => {
+    const base = { serverId: 'home-a', projectSourceId: 'source-1', expectedSourceRevision: 3, expectedRevision: 2 };
+    const content = { contentArtifactId: 'prepared-defaults', contentHeaderVersion: 4, contentBodyVersion: 7 };
+    it('names the prepared document it saves, says what that means, and keeps its exact id and versions in Technical details', async () => {
+        // The card read only "Prepared defaults content or null to clear" over a raw id: nothing said what changes.
+        const actionArgs = { ...base, content };
+        const presentation = describeApprovalActionFields({ actionId: 'projects.deploymentDefaults.set', actionArgs });
+        expect(presentation.rows.find(row => row.path === 'content')).toMatchObject({ reference: { kind: 'artifact', id: 'prepared-defaults' } });
+        expect(presentActionApproval({ actionId: 'projects.deploymentDefaults.set', actionArgs }).summary).toContain(t('approvals.deploymentDefaults.summary'));
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId="home-a" presentation={presentation} />);
+        const text = screen.getTextContent();
+        expect(text).toContain(t('approvals.deploymentDefaults.content'));
+        // A document this device can't open says so in words.
+        expect(text).toContain(t('approvals.referenceNameUnavailable'));
+        expect(text).not.toMatch(/null to clear/);
+        await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
+        expect(screen.getTextContent()).toContain('prepared-defaults');
+        expect(screen.getTextContent()).toContain('"contentBodyVersion":7');
+        await screen.unmount();
+    });
+    it('opens the prepared document from its name, so a person can read what they approve', async () => {
+        await import('@/sync/syncEngine');
+        const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
+        const home = await upsertServerProfile({ name: 'Approval Home', serverUrl: 'https://deployment-defaults.test' });
+        profiles.push(home.id);
+        const scope = { serverId: home.id, accountId: 'account' };
+        const active = await activateStorageAccountScope(scope);
+        vi.stubGlobal('fetch', async () => { throw new Error('offline'); });
+        try {
+            await act(async () => {
+                storage.setState({ settingsScope: scope });
+                storage.getState().applyArtifacts([{ id: 'prepared-defaults', title: 'Field guide deploy defaults', isDecrypted: true,
+                    ownerAccountId: 'account', access: 'owner', rawHeader: { title: 'Field guide deploy defaults' },
+                    headerVersion: 4, bodyVersion: 7, seq: 1, createdAt: 1, updatedAt: 1 } as never]);
+            });
+            const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId={home.id}
+                presentation={describeApprovalActionFields({ actionId: 'projects.deploymentDefaults.set', actionArgs: { ...base, serverId: home.id, content } })} />);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Field guide deploy defaults'));
+            const link = screen.findAllByTestId('approvals.document-link').find(node => typeof node.props.onPress === 'function');
+            expect(link).toBeTruthy();
+            await screen.unmount();
+            // The same request from another Home names its document but never opens one on the Home that is open.
+            const other = await upsertServerProfile({ name: 'Other Home', serverUrl: 'https://deployment-defaults-other.test' });
+            profiles.push(other.id);
+            const elsewhere = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId={other.id}
+                presentation={describeApprovalActionFields({ actionId: 'projects.deploymentDefaults.set', actionArgs: { ...base, serverId: other.id, content } })} />);
+            expect(elsewhere.findAllByTestId('approvals.document-link')).toHaveLength(0);
+            await elsewhere.unmount();
+        } finally { active.dispose(); vi.unstubAllGlobals(); }
+    });
+    it('says a null content clears the defaults', async () => {
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId="home-a"
+            presentation={describeApprovalActionFields({ actionId: 'projects.deploymentDefaults.set', actionArgs: { ...base, content: null } })} />);
+        expect(screen.getTextContent()).toContain(t('approvals.clearsField', { field: t('approvals.deploymentDefaults.content') }));
+        await screen.unmount();
+    });
+});
+
+it('labels a grouped value by its declared words, never its translation key (VC p73)', async () => {
+    const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId="home-a"
+        presentation={describeApprovalActionFields({ actionId: 'projects.organization.update', actionArgs: {
+            projectRef: { serverId: 'home-a', projectKey: 'field-guide' }, expectedRevision: 'absent',
+            sessionDefaults: { expectedRevision: 2, defaults: { approvalProfileId: null } } } })} />);
+    const text = screen.getTextContent();
+    expect(text).toContain(t('projects.pages.defaults'));
+    expect(text).not.toMatch(/projects\.(pages|sessionDefaults)\./);
+    await screen.unmount();
+});
+
+it('leads a folded card that cannot be approved with only the reason why (VC p342, p347)', async () => {
+    // A new Session request without the Agent it runs: the field cannot be shown, so Approve stays off.
+    const presentation = describeApprovalActionFields({ actionId: 'session.spawn_new', actionArgs: {
+        executionTarget: { serverId: 'home-a', machineId: 'machine-1' }, directory: { kind: 'path', path: '/repo' },
+        title: 'Child session', approvalProfileId: 'profile-1' } });
+    expect(presentation.rows.some(row => row.kind === 'unrepresentable')).toBe(true);
+    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed serverId="home-a" presentation={presentation} />);
+    const shut = screen.getTextContent();
+    expect(shut.indexOf(t('approvals.unsafeDetailsTitle'))).toBeGreaterThanOrEqual(0);
+    expect(shut.indexOf(t('approvals.unsafeDetailsTitle'))).toBeLessThan(shut.indexOf(t('approvals.details')));
+    // Nothing here can be approved, so only the notice leads: the Machine and the profile wait behind Details,
+    // keeping Deny in a phone tray's reach (VC p347).
+    const lead = shut.slice(0, shut.indexOf(t('approvals.details')));
+    expect(lead).not.toContain(t('teams.settings.memberDefaults.approvalProfile'));
+    const machineTitle = presentation.rows.find(row => row.path.startsWith('executionTarget'))?.title;
+    expect(machineTitle).toBeTruthy();
+    expect(lead).not.toContain(machineTitle!);
+    await screen.unmount();
 });

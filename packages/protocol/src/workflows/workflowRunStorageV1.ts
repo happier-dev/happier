@@ -1,12 +1,52 @@
+import { SerializedUsageCostUsdSchema } from '../usage/usageMoney.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { deriveWorkflowReplacementId } from './workflowInvocationIdentityV1.js';
 
 export const WorkflowRunObservationReservationResponseV1Schema = lazyZodSchema(() => z.strictObject({
   reserved: z.boolean(),
   runId: z.string().check(z.minLength(1)),
 }));
 
+export const WorkflowPaidWorkObservationV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string().check(z.minLength(1)),
+  observedAt: z.number().check(z.int(), z.nonnegative()),
+  reportedCostUsd: z.number().check(z.nonnegative()),
+}));
+export type WorkflowPaidWorkObservationV1 = z.infer<typeof WorkflowPaidWorkObservationV1Schema>;
+
+export const WorkflowPaidWorkMonthV1Schema = lazyZodSchema(() => z.strictObject({
+  settledUsd: SerializedUsageCostUsdSchema,
+}));
+
 export const WORKFLOW_RUN_STORAGE_HTTP_PATH = '/v3/automations/runs/workflow-storage';
+
+/** A host-owned sibling of the execution root, outside the authored member slots. */
+export const WORKFLOW_ADMISSION_REVIEW_SLOT_V1 = Object.freeze({
+  parentRecordId: null,
+  memberOrdinal: '1',
+  attempt: '0',
+  // Execution sequences grow from zero. The signed database maximum is reserved for this sibling.
+  sequence: '9223372036854775807',
+});
+
+export const WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1 = 'approve-pull-request-head';
+
+export function workflowAdmissionReviewIdV1(runId: string): string {
+  return deriveWorkflowReplacementId(['workflow.admission-review', runId]);
+}
+
+export function isWorkflowAdmissionReviewInvocationV1(row: Readonly<{ id: string; runId: string; sequence: string | bigint }>): boolean {
+  return String(row.sequence) === WORKFLOW_ADMISSION_REVIEW_SLOT_V1.sequence && row.id === workflowAdmissionReviewIdV1(row.runId);
+}
+
+export const WorkflowPrAdmissionReviewFactsV1Schema = lazyZodSchema(() => z.strictObject({
+  occurrenceKey: z.string().check(z.minLength(1)),
+  headSha: z.string().check(z.regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)),
+  repository: z.string().check(z.minLength(1)),
+  number: z.number().check(z.int(), z.positive()),
+  author: z.optional(z.string().check(z.minLength(1))),
+}));
 
 /**
  * The storage owner admits these reads and durable intents through ordinary
@@ -43,9 +83,16 @@ export function isWorkflowRunExecutorStorageOperationV1(operation: unknown): boo
 /** Storage operations sent by workflow owners and workers. */
 export type WorkflowRunStorageOperation = Readonly<Record<string, unknown> & {
   operation:
+    | 'discussion.canvas.create'
     | 'admit' | 'accepted-snapshot.resolve' | 'initialize' | 'get' | 'wait' | 'pause' | 'resume' | 'cancel' | 'delete' | 'read_state.set' | 'list' | 'summaries' | 'recovery.list'
-    | 'observation.reserve' | 'invocations.list' | 'invocations.admit' | 'invocations.get' | 'invocations.current' | 'invocations.fact'
+    | 'observation.reserve' | 'invocations.list' | 'invocations.admit' | 'invocations.record_admission' | 'invocations.read_admission' | 'invocations.get' | 'invocations.current' | 'invocations.fact'
     | 'invocations.publish_draft' | 'invocations.complete_review' | 'transition' | 'invocations.recover'
     | 'delivery.pull' | 'delivery.ack' | 'origin-input.withdrawn' | 'run-key.census' | 'run-key.commit';
-}>;
+}> | Readonly<Record<string, unknown> & {
+  runId: string;
+  parentAttempt: number;
+} & (
+  | { operation: 'usage.month' }
+  | { operation: 'usage.settle'; observation: WorkflowPaidWorkObservationV1 }
+)>;
 

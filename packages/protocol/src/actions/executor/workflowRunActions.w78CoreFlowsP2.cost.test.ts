@@ -64,7 +64,7 @@ function makeInvocation(params: Readonly<{
 }
 
 describe('workflowRunActions W78 cost contracts', () => {
-  it('reads applicable prior invocation progress envelopes concurrently in readSeedInvocationGraph during seeded workflow.run.start', async () => {
+  it('reads applicable prior invocation progress in one batched page during seeded workflow.run.start', async () => {
     const blocks = Array.from({ length: 6 }, (_, i) => ({
       kind: 'step' as const,
       id: `step-${i}`,
@@ -111,7 +111,6 @@ describe('workflowRunActions W78 cost contracts', () => {
       lifecycle: i === blocks.length - 1 ? 'failed' : 'completed',
     }));
     const allInvs = [rootInv, ...stepInvs];
-    const invById = new Map(allInvs.map((entry) => [entry.index.id, entry]));
 
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
       mode: 'plain',
@@ -150,8 +149,7 @@ describe('workflowRunActions W78 cost contracts', () => {
       ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
     });
 
-    let inFlight = 0;
-    let maxInFlight = 0;
+    const progressReads: number[] = [];
     const owner = createWorkflowAccountRunActionOwner({
       resolveAccountId: async () => accountId,
       definitions: { read: async () => ({}) } as never,
@@ -168,21 +166,16 @@ describe('workflowRunActions W78 cost contracts', () => {
             };
           }
           if (op.operation === 'invocations.list') {
+            const requested = op.invocationIds as readonly string[] | undefined;
+            const rows = requested ? allInvs.filter((e) => requested.includes(e.index.id)) : allInvs;
+            if (op.progressEnvelopes) progressReads.push(rows.length);
             return {
-              invocations: allInvs.map((e) => e.index),
+              invocations: rows.map((e) => e.index),
               parentRevision: run.revision,
               keyCensus,
-            };
-          }
-          if (op.operation === 'invocations.get') {
-            inFlight += 1;
-            maxInFlight = Math.max(maxInFlight, inFlight);
-            await new Promise((resolve) => setTimeout(resolve, 20));
-            inFlight -= 1;
-            const entry = invById.get(op.invocationId);
-            if (!entry) throw Object.assign(new Error('not_found'), { code: 'invocation_not_found' });
-            return {
-              invocation: { index: entry.index, contentEnvelope: entry.contentEnvelope, parentRevision: run.revision },
+              ...(op.progressEnvelopes ? {
+                progressEnvelopesByInvocationId: Object.fromEntries(rows.map((e) => [e.index.id, e.contentEnvelope])),
+              } : {}),
             };
           }
           if (op.operation === 'admit') {
@@ -227,6 +220,7 @@ describe('workflowRunActions W78 cost contracts', () => {
       },
     });
     expect(res).toMatchObject({ admission: 'created' });
-    expect(maxInFlight).toBeGreaterThanOrEqual(4);
+    // One read opens every applicable row; a read per invocation would reach `unexpected_op`.
+    expect(progressReads).toEqual([allInvs.length]);
   });
 });

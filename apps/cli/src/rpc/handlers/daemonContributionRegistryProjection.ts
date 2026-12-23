@@ -24,8 +24,10 @@ import type { ApiMachineClient } from '@/api/apiMachine';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { projectMachineRecipeReadTarget } from '@/machines/setup/machineRecipeActionDeps';
 import { buildActionExecutorContextForRpc } from './_actionDispatchAdapter';
+import { readMachineHomeId } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { isDelegatedActionRequesterV1 } from '@happier-dev/protocol/actions/delegatedRequesterV1';
-import { createDaemonHostResourceRead, readDaemonHostResourceActionFailure } from './daemonHostResourceRead';
+import { createDaemonHostResourceActionFailure, createDaemonHostResourceRead, readDaemonHostResourceActionFailure } from './daemonHostResourceRead';
+import { readDatabaseProviderReadRecoveryDetailsV1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
 import { openDaemonActionReadWatch } from './actionReadWatch';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -96,6 +98,8 @@ import {
 } from '@/plugins/projection/registry/composer';
 import {
     adaptTargetActivationFacts,
+    CLIENT_READ_INTROSPECTION_FAMILIES,
+    mapActivationHostToRegistrationHost,
     type PluginTargetActivationIntrospectionSnapshot,
 } from '@/plugins/projection/introspection/targetActivationFacts';
 import { mapPluginSourceToDiagnosticSource } from '@/plugins/projection/introspection/source';
@@ -456,10 +460,17 @@ async function resolveHostedWebFeatureDecision(
         }));
 }
 
+function normalizeActionPluginIds(pluginIds?: readonly string[]): readonly string[] | undefined {
+    if (!pluginIds) return undefined;
+    return Object.freeze([...new Set(pluginIds)].sort((left, right) => left.localeCompare(right)));
+}
+
 type ProjectionOutputContext = Readonly<{
     eventObservationBindings?: boolean;
     externalSessionNativeImport?: boolean;
+    actionSecretInputPaths?: boolean;
     selection?: ProjectionClientContext['selection'];
+    actionPluginIds?: readonly string[];
     pluginUiHostRuntime?: ReturnType<typeof resolvePluginUiProjectionHostRuntime>;
     requestedLocale?: string;
 }>;
@@ -470,8 +481,11 @@ function createProjectionOutputContext(input: ProjectionOutputContext) {
     const reactNative = input.pluginUiHostRuntime?.reactNativeBundles;
     return {
         selection: input.selection ?? 'full',
+        actionPluginIds: input.selection === 'workflowMaterialization' && input.actionPluginIds
+            ? normalizeActionPluginIds(input.actionPluginIds) : null,
         eventObservationBindings: full && input.eventObservationBindings === true,
         externalSessionNativeImport: input.externalSessionNativeImport === true,
+        actionSecretInputPaths: full && input.actionSecretInputPaths === true,
         // Artifact admission consumes physical-frame availability and the Host
         // UI API, rather than the app release/channel or adapter's name.
         pluginUiHostRuntime: full ? {
@@ -484,35 +498,90 @@ function createProjectionOutputContext(input: ProjectionOutputContext) {
     };
 }
 
-export function projectResourceRequesterContext(context?: RpcHandlerContext, mountedSurface = false) {
+export async function projectResourceRequesterContext(
+    context?: RpcHandlerContext,
+    mountedSurface = false,
+    resolveExecutionOrigin?: DaemonContributionRegistryProjectionRegistrationOptions['resolvePluginProjectionExecutionOriginContext'],
+) {
     if (!context) return undefined;
     const executorContext = buildActionExecutorContextForRpc({ ...context, actionId: 'action.invoke' });
-    // The mounted Resource's read Actions use the same requester and Machine admitted at ingress.
-    const actionContext = context.originalActionEnvelope && context.callerInputAuthorization
-        ? context.localActionContext : mountedSurface && context.machineAdmission ? executorContext : undefined;
-    return projectPluginResourceRequesterContext(executorContext, actionContext);
+    if (context.originalActionEnvelope && context.callerInputAuthorization) {
+        return projectPluginResourceRequesterContext(executorContext, context.localActionContext);
+    }
+    const admission = mountedSurface ? executorContext.machineAdmission : undefined;
+    if (!admission) return projectPluginResourceRequesterContext(executorContext);
+
+    // Mounted reads carry the receiving Machine's authenticated Home to nested Actions.
+    const serverId = executorContext.serverId ?? context.localActionContext?.serverId;
+    const serverIdentityId = executorContext.serverIdentityId
+        ?? (executorContext.callerInputAuthorization || serverId ? undefined
+            : readMachineHomeId(await resolveExecutionOrigin?.(), admission.machineId));
+    return projectPluginResourceRequesterContext(executorContext, {
+        ...executorContext,
+        ...(serverId ? { serverId } : {}),
+        ...(serverIdentityId ? { serverIdentityId } : {}),
+    });
 }
 
-function projectTargetActivationFactsForCacheKey(
-    facts: ProjectionLease['targetActivationFacts'],
-): unknown {
+function projectTargetActivationFactsForCacheKey(params: Readonly<{
+    facts: ProjectionLease['targetActivationFacts'];
+    registry: ResolvedContributionRegistry;
+    selection: ProjectionClientContext['selection'];
+}>): unknown {
+    const { facts, registry, selection } = params;
     if (!facts) return null;
-    // Project only the fields adaptTargetActivationFacts actually consumes; omit
-    // occurredAtMs when a healthy target has no diagnostics so clock ticks never
-    // trigger spurious full-projection rebuilds.
-    return facts.map((fact) => ({
-        pluginId: fact.pluginId,
-        pluginVersion: fact.pluginVersion,
-        source: fact.source,
-        occurrenceId: fact.occurrenceId,
-        host: fact.host,
-        platform: fact.platform,
-        status: fact.status,
-        diagnostics: fact.diagnostics,
-        ...(fact.diagnostics.length > 0 || fact.status === 'unavailable'
-            ? { occurredAtMs: fact.occurredAtMs }
-            : {}),
-    }));
+    // Only activation facts that can affect this projection selection belong in
+    // the cache key: unavailable targets, diagnostics, or stale catalog metadata
+    // affect Action availability and diagnostics across execution selections,
+    // whereas clean healthy activations only affect contributionIntrospection on
+    // the full projection when the plugin declares a required client-read
+    // candidate (CLIENT_READ_INTROSPECTION_FAMILIES). Omitting no-op healthy
+    // activations prevents lazy plugin starts from triggering full rebuilds.
+    const targetsByPluginId = new Map(registry.activationTargets.map((target) => [target.pluginId, target]));
+    let clientReadCandidateHostsByPluginId: Map<string, Set<'daemon' | 'client'>> | undefined;
+    if (selection === undefined) {
+        clientReadCandidateHostsByPluginId = new Map();
+        for (const candidate of registry.introspectionContributions ?? []) {
+            if (candidate.registration !== 'required') continue;
+            if (!CLIENT_READ_INTROSPECTION_FAMILIES.has(candidate.family)) continue;
+            const hosts = clientReadCandidateHostsByPluginId.get(candidate.pluginId) ?? new Set();
+            hosts.add(candidate.runtimeRegistrationHost ?? 'daemon');
+            clientReadCandidateHostsByPluginId.set(candidate.pluginId, hosts);
+        }
+    }
+    const relevant: Array<Record<string, unknown>> = [];
+    for (const fact of facts) {
+        const currentTarget = targetsByPluginId.get(fact.pluginId);
+        if (!currentTarget) continue;
+        const currentMetadata = (
+            fact.pluginVersion === currentTarget.manifest.version
+            && fact.source === mapPluginSourceToDiagnosticSource(currentTarget.sourceSpec)
+        );
+        const hasFailureOrDiagnostic = (
+            !currentMetadata
+            || fact.status === 'unavailable'
+            || fact.diagnostics.length > 0
+        );
+        const affectsClientIntrospection = (
+            selection === undefined
+            && clientReadCandidateHostsByPluginId?.get(fact.pluginId)?.has(
+                mapActivationHostToRegistrationHost(fact.host),
+            ) === true
+        );
+        if (!hasFailureOrDiagnostic && !affectsClientIntrospection) continue;
+        relevant.push({
+            pluginId: fact.pluginId,
+            pluginVersion: fact.pluginVersion,
+            source: fact.source,
+            occurrenceId: fact.occurrenceId,
+            host: fact.host,
+            platform: fact.platform,
+            status: fact.status,
+            diagnostics: fact.diagnostics,
+            ...(hasFailureOrDiagnostic ? { occurredAtMs: fact.occurredAtMs } : {}),
+        });
+    }
+    return relevant;
 }
 
 function createProjectionCacheKeyParts(input: ProjectionOutputContext & Readonly<{
@@ -521,6 +590,7 @@ function createProjectionCacheKeyParts(input: ProjectionOutputContext & Readonly
     brandAssetsByPluginId: Readonly<Record<string, PluginProjectionBrandAssetV2>>;
     brandAssetsSerialized?: string;
     pluginExecutionOriginsByPluginId: Readonly<Record<string, PluginMachineExecutionOriginV1>>;
+    registry: ResolvedContributionRegistry;
     pluginFinalPolicyCurrentRuntimesById?: ReadonlyMap<string, PluginFinalPolicyCurrentRuntime>;
     targetActivationFacts?: ProjectionLease['targetActivationFacts'];
     pluginDiagnosticsByPluginId?: ProjectionLease['pluginDiagnosticsByPluginId'];
@@ -537,7 +607,11 @@ function createProjectionCacheKeyParts(input: ProjectionOutputContext & Readonly
         pluginFinalPolicyCurrentRuntimes: execution && input.pluginFinalPolicyCurrentRuntimesById
             ? [...input.pluginFinalPolicyCurrentRuntimesById.entries()].sort(([left], [right]) => left.localeCompare(right))
             : [],
-        targetActivationFacts: execution ? projectTargetActivationFactsForCacheKey(input.targetActivationFacts) : null,
+        targetActivationFacts: execution ? projectTargetActivationFactsForCacheKey({
+            facts: input.targetActivationFacts,
+            registry: input.registry,
+            selection: input.selection,
+        }) : null,
         pluginDiagnosticsByPluginId: execution ? input.pluginDiagnosticsByPluginId ?? null : null,
     };
     return Object.fromEntries(Object.entries(parts).map(([name, value]) => [
@@ -1450,8 +1524,10 @@ async function acquireProjectionContributionRegistryLease(
 type ProjectionClientContext = Readonly<{
     eventObservationBindings?: boolean;
     externalSessionNativeImport?: boolean;
+    actionSecretInputPaths?: boolean;
     sectionRead?: Exclude<DaemonContributionRegistryProjectionDescribeRequest, { selection: string }>['sectionRead'];
     selection?: Exclude<DaemonContributionRegistryProjectionDescribeRequest['selection'], 'skills' | 'mountedActions'>;
+    actionPluginIds?: readonly string[];
     locale?: string;
     reactNativeHostRuntimeIdentity?: DaemonReactNativeHostRuntimeIdentityV1;
     hostedWebFrameCapability?: DaemonHostedWebFrameCapabilityV1;
@@ -1525,22 +1601,30 @@ async function withProjectionBuild<T>(
             requestedLocale: context.locale,
             eventObservationBindings: context.eventObservationBindings,
             externalSessionNativeImport: context.externalSessionNativeImport,
+            actionSecretInputPaths: context.actionSecretInputPaths,
         }));
         // A page finishes the immutable revision already advertised to this
         // output context. Its plugin-wide facts belong to that build, rather
         // than being read and serialized again for every body page.
         const complete = lease.runtimeRegistry ? projectionBuildsByKey.get(contextKey) : undefined;
         if (context.sectionRead && complete) return await consume(complete, lease);
+        const normalizedActionPluginIds = context.selection === 'workflowMaterialization'
+            ? normalizeActionPluginIds(context.actionPluginIds)
+            : undefined;
+        const selectedActionPluginIdSet = normalizedActionPluginIds ? new Set(normalizedActionPluginIds) : undefined;
         const pluginExecutionOriginsByPluginId = execution ? await timeWebLatencyPhase('pluginProjection.executionOrigins', () => resolvePluginExecutionOriginsForProjection(
             opts,
             lease.registry,
             lease.runtimeRegistry,
+            selectedActionPluginIdSet,
         )) : {};
         const baseInputs: ProjectionBuildInputs = {
             generation,
             eventObservationBindings: full && context.eventObservationBindings === true,
             externalSessionNativeImport: context.externalSessionNativeImport,
+            actionSecretInputPaths: context.actionSecretInputPaths,
             ...(context.selection ? { selection: context.selection } : {}),
+            ...(normalizedActionPluginIds ? { actionPluginIds: normalizedActionPluginIds } : {}),
             ...(resolvedPluginUiHostRuntime ? { resolvedPluginUiHostRuntime } : {}),
             brandAssetsByPluginId: {},
             pluginExecutionOriginsByPluginId,
@@ -1565,8 +1649,10 @@ async function withProjectionBuild<T>(
                 pluginFinalPolicyCurrentRuntimesById: lease.runtimeRegistry?.pluginFinalPolicyCurrentRuntimesById,
             };
             const parts = createProjectionCacheKeyParts({ generation, registryCacheToken: lease.cacheToken,
+                registry: lease.registry,
                 eventObservationBindings: currentInputs.eventObservationBindings,
                 externalSessionNativeImport: currentInputs.externalSessionNativeImport,
+                actionSecretInputPaths: currentInputs.actionSecretInputPaths,
                 selection: context.selection, pluginUiHostRuntime: resolvedPluginUiHostRuntime,
                 brandAssetsByPluginId: currentInputs.brandAssetsByPluginId,
                 ...(brandAssetsResult ? { brandAssetsSerialized: brandAssetsResult.serialized } : {}),
@@ -1599,7 +1685,7 @@ async function withProjectionBuild<T>(
             const prepared = capture({ ...baseInputs, installedPackages,
                 pluginExecutionOriginsByPluginId: execution
                     ? await timeWebLatencyPhase('pluginProjection.refreshExecutionOrigins', () =>
-                        resolvePluginExecutionOriginsForProjection(opts, lease.registry, lease.runtimeRegistry)) : {},
+                        resolvePluginExecutionOriginsForProjection(opts, lease.registry, lease.runtimeRegistry, selectedActionPluginIdSet)) : {},
             });
             const cachedAfterPreparation = readCached(prepared.inputKey);
             if (cachedAfterPreparation) return cachedAfterPreparation;
@@ -1613,9 +1699,20 @@ async function withProjectionBuild<T>(
             // Hash the complete full output once, alongside its existing
             // immutable build. Generation alone omits live authority/context
             // changes, and the projection omits the response's catalog siblings.
+            const frozenProjection = Object.freeze({
+                ...content.projection,
+                installedPackagesById: Object.freeze(content.projection.installedPackagesById),
+                agentsById: Object.freeze(content.projection.agentsById),
+                actionsById: Object.freeze(content.projection.actionsById),
+                resourcesById: Object.freeze(content.projection.resourcesById),
+                settingsById: Object.freeze(content.projection.settingsById),
+                familiesById: Object.freeze(content.projection.familiesById),
+                diagnostics: Object.freeze(content.projection.diagnostics),
+            }) as typeof content.projection;
+            const frozenContent = { ...content, projection: frozenProjection };
             const response = full ? Object.freeze({ ...content,
                 projectionDigest: createHash('sha256').update(JSON.stringify(content)).digest('hex'),
-            }) : content;
+            }) : Object.freeze(frozenContent);
             if (trace) {
                 try {
                     logger.debugLocalFile('[web-latency]', {
@@ -1665,7 +1762,9 @@ type ProjectionBuildInputs = Readonly<{
     generation: number;
     eventObservationBindings?: boolean;
     externalSessionNativeImport?: boolean;
+    actionSecretInputPaths?: boolean;
     selection?: ProjectionClientContext['selection'];
+    actionPluginIds?: readonly string[];
     resolvedPluginUiHostRuntime?: ReturnType<typeof resolvePluginUiProjectionHostRuntime>;
     installedPackages: readonly PluginCatalogEntry[];
     brandAssetsByPluginId: Readonly<Record<string, PluginProjectionBrandAssetV2>>;
@@ -1722,6 +1821,7 @@ function buildSelectedProjection(
     if (inputs.selection === 'workflowMaterialization') return { protocolVersion: 1,
         projection: buildPluginWorkflowMaterializationProjectionV2({
             registry: lease.registry, generation: inputs.generation,
+            ...(inputs.actionPluginIds ? { actionPluginIds: inputs.actionPluginIds } : {}),
             pluginExecutionOriginsByPluginId: inputs.pluginExecutionOriginsByPluginId,
             resolveActionPresentUserGatePolicy: lease.runtimeRegistry?.resolveActionPresentUserGatePolicy,
             pluginFinalPolicyCurrentRuntimesById: inputs.pluginFinalPolicyCurrentRuntimesById,
@@ -1811,6 +1911,7 @@ function buildProjection(
         generation,
         installedPackages: buildInputs.installedPackages,
         externalSessionNativeImport: buildInputs.externalSessionNativeImport,
+        actionSecretInputPaths: buildInputs.actionSecretInputPaths,
         pluginDiagnosticsByPluginId: lease.pluginDiagnosticsByPluginId,
         pluginUiHostRuntime,
         brandAssetsByPluginId,
@@ -2029,6 +2130,7 @@ async function describeProjection(
             return { protocolVersion: 1, projection: buildPluginMountedActionsProjectionV2({
                 registry: lease.registry, generation, actions: request.actions,
                 requestedLocale: request.locale,
+                actionSecretInputPaths: request.actionSecretInputPaths === true,
                 callerPluginIds: request.callers.map(caller => caller.pluginId),
                 pluginExecutionOriginsByPluginId,
                 pluginUiHostRuntime,
@@ -2158,7 +2260,8 @@ async function describeProjection(
     return await withProjectionBuild(opts, { ...request, eventObservationBindings: request.selection === undefined
         && request.supportedEventObservationBindingVersions?.includes(1) === true,
         externalSessionNativeImport: (request.selection === undefined || request.selection === 'agents')
-            && request.externalSessionNativeImport === true },
+            && request.externalSessionNativeImport === true,
+        actionSecretInputPaths: request.selection === undefined && request.actionSecretInputPaths === true },
         request.selection === 'connectedAccountAdmission' || request.selection === 'workflowMaterialization', (build) => {
         signal?.throwIfAborted();
         if (request.selection === undefined && request.deferredSections === true && build.readDeferredSections) {
@@ -2361,6 +2464,7 @@ async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
         entryMissing: string;
     }>;
     readArtifactFile?: (path: string) => Promise<Uint8Array>;
+    signal?: AbortSignal;
 }>): Promise<
     | Readonly<{
         ok: true;
@@ -2370,6 +2474,7 @@ async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
     }>
     | Readonly<{ ok: false; response: DaemonPluginUiArtifactBytesReadResponse }>
 > {
+    params.signal?.throwIfAborted();
     const uniqueFiles = new Set(params.graph.files.map((file) => file.relativePath));
     if (uniqueFiles.size !== params.graph.files.length || !uniqueFiles.has(params.graph.entry)) {
         return Object.freeze({
@@ -2385,34 +2490,61 @@ async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
         });
     }
     const installedRoot = join(pluginRootPath, GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH);
-    const loadedFiles: Array<Readonly<{ relativePath: string; bytes: Uint8Array; digest: PluginUiArtifactDigestV1 }>> = [];
-    for (const file of params.graph.files) {
-        const resolved = await resolveContainedPluginResourcePath({
-            pluginRootPath: installedRoot,
-            resourcePath: file.relativePath,
-        });
-        if (!resolved) {
-            return Object.freeze({
-                ok: false,
-                response: artifactBytesError('artifact_unavailable', [params.diagnostics.pathInvalid]),
+    type LoadedArtifactFile = Readonly<{ relativePath: string; bytes: Uint8Array; digest: PluginUiArtifactDigestV1 }>;
+    type ArtifactFileLoadOutcome =
+        | Readonly<{ ok: true; file: LoadedArtifactFile }>
+        | Readonly<{ ok: false; response: DaemonPluginUiArtifactBytesReadResponse }>;
+    const fileReader = params.readArtifactFile
+        ?? ((path: string) => readFile(path, params.signal ? { signal: params.signal } : undefined));
+    const settled = await Promise.allSettled(
+        params.graph.files.map(async (file): Promise<ArtifactFileLoadOutcome> => {
+            params.signal?.throwIfAborted();
+            const resolved = await resolveContainedPluginResourcePath({
+                pluginRootPath: installedRoot,
+                resourcePath: file.relativePath,
             });
-        }
-        try {
-            const bytes = await (params.readArtifactFile ?? readFile)(resolved.absolutePath);
-            const digest = bytes.byteLength === file.byteSize ? computePluginUiArtifactSha256DigestV1(bytes) : null;
-            if (digest === null || digest !== file.digest) {
+            params.signal?.throwIfAborted();
+            if (!resolved) {
                 return Object.freeze({
                     ok: false,
-                    response: artifactBytesError('artifact_integrity_failed', [params.diagnostics.fileIntegrityFailed]),
+                    response: artifactBytesError('artifact_unavailable', [params.diagnostics.pathInvalid]),
                 });
             }
-            loadedFiles.push(Object.freeze({ relativePath: file.relativePath, bytes, digest }));
-        } catch {
-            return Object.freeze({
-                ok: false,
-                response: artifactBytesError('artifact_read_failed', [params.diagnostics.readFailed]),
-            });
+            try {
+                const bytes = await fileReader(resolved.absolutePath);
+                params.signal?.throwIfAborted();
+                const digest = bytes.byteLength === file.byteSize ? computePluginUiArtifactSha256DigestV1(bytes) : null;
+                if (digest === null || digest !== file.digest) {
+                    return Object.freeze({
+                        ok: false,
+                        response: artifactBytesError('artifact_integrity_failed', [params.diagnostics.fileIntegrityFailed]),
+                    });
+                }
+                return Object.freeze({
+                    ok: true,
+                    file: Object.freeze({ relativePath: file.relativePath, bytes, digest }),
+                });
+            } catch (error) {
+                if (params.signal?.aborted) {
+                    throw error;
+                }
+                return Object.freeze({
+                    ok: false,
+                    response: artifactBytesError('artifact_read_failed', [params.diagnostics.readFailed]),
+                });
+            }
+        }),
+    );
+    params.signal?.throwIfAborted();
+    const loadedFiles: LoadedArtifactFile[] = [];
+    for (const outcome of settled) {
+        if (outcome.status === 'rejected') {
+            throw outcome.reason;
         }
+        if (!outcome.value.ok) {
+            return outcome.value;
+        }
+        loadedFiles.push(outcome.value.file);
     }
 
     const integrity = verifyPluginUiArtifactFileSetIntegrityV1({
@@ -2452,6 +2584,7 @@ type GeneratedReactNativeArtifactReadParams = Readonly<{
         | ResolvedGeneratedReactNativeClientContributionArtifactOwner;
     identity: Readonly<{ artifactDigest: PluginUiArtifactDigestV1 }>;
     readArtifactFile?: (path: string) => Promise<Uint8Array>;
+    signal?: AbortSignal;
 }>;
 
 /**
@@ -2482,6 +2615,7 @@ async function readGeneratedReactNativeArtifactBytesByCacheIdentity(
             entryMissing: 'generated_react_native_entry_missing',
         },
         ...(params.readArtifactFile ? { readArtifactFile: params.readArtifactFile } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
     });
     if (!loaded.ok) return loaded.response;
     // The success contract pins `format: 'plainJs'`, so this authority verifies
@@ -2517,6 +2651,7 @@ async function readGeneratedHostedWebArtifactBytesByCacheIdentity(params: Readon
     owner: ResolvedGeneratedHostedWebArtifactOwner;
     identity: Readonly<{ artifactDigest: PluginUiArtifactDigestV1 }>;
     readArtifactFile?: (path: string) => Promise<Uint8Array>;
+    signal?: AbortSignal;
 }>): Promise<DaemonPluginUiArtifactBytesReadResponse> {
     const graph = findGeneratedHostedWebArtifactGraph(params);
     if (!graph || graph.tier !== 'hostedWeb' || graph.builtWith.staging !== 'staticDirectory') {
@@ -2537,6 +2672,7 @@ async function readGeneratedHostedWebArtifactBytesByCacheIdentity(params: Readon
             entryMissing: 'generated_hosted_web_entry_missing',
         },
         ...(params.readArtifactFile ? { readArtifactFile: params.readArtifactFile } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
     });
     if (!loaded.ok) return loaded.response;
 
@@ -2562,6 +2698,7 @@ async function readHostedWebArtifactBytesByCacheIdentity(params: Readonly<{
     registry: ResolvedContributionRegistry;
     identity: Readonly<{ artifactDigest: PluginUiArtifactDigestV1 }>;
     readArtifactFile?: (path: string) => Promise<Uint8Array>;
+    signal?: AbortSignal;
 }>): Promise<DaemonPluginUiArtifactBytesReadResponse> {
     const generatedOwner = collectResolvedGeneratedHostedWebArtifactOwners(params.registry)
         .map((owner) => ({ owner, graph: findGeneratedHostedWebArtifactGraph({ owner, identity: params.identity }) }))
@@ -2607,7 +2744,9 @@ function readPluginUiResourceWatchFailure(error: unknown): Readonly<{
 export async function readDaemonPluginUiArtifactBytes(
     raw: unknown,
     opts?: DaemonContributionRegistryProjectionRegistrationOptions,
+    signal?: AbortSignal,
 ): Promise<DaemonPluginUiArtifactBytesReadResponse> {
+    signal?.throwIfAborted();
     const request = DaemonPluginUiArtifactBytesReadRequestSchema.safeParse(raw);
     if (!request.success) {
         return artifactBytesError('invalid_request', ['plugin_ui_artifact_bytes_request_invalid']);
@@ -2615,6 +2754,7 @@ export async function readDaemonPluginUiArtifactBytes(
 
     const lease = await acquireProjectionRuntimeRegistryLease(opts);
     try {
+        signal?.throwIfAborted();
         if (request.data.artifactFamily === 'reactNative') {
             const owner = [
                 ...collectResolvedGeneratedReactNativeArtifactOwners(lease.registry.contributes),
@@ -2628,11 +2768,13 @@ export async function readDaemonPluginUiArtifactBytes(
             return await readGeneratedReactNativeArtifactBytesByCacheIdentity({
                 registry: lease.registry.contributes, owner, identity: request.data.cacheIdentity,
                 ...(opts?.readArtifactFile ? { readArtifactFile: opts.readArtifactFile } : {}),
+                ...(signal ? { signal } : {}),
             });
         }
         return await readHostedWebArtifactBytesByCacheIdentity({
             registry: lease.registry.contributes, identity: request.data.cacheIdentity,
             ...(opts?.readArtifactFile ? { readArtifactFile: opts.readArtifactFile } : {}),
+            ...(signal ? { signal } : {}),
         });
     } finally {
         await lease.release();
@@ -2963,7 +3105,9 @@ export function registerDaemonContributionRegistryProjectionHandler(
             }
             const value = await lease.registry.readUiResource({
                 ...(requesterAccountId ? { requesterAccountId } : {}),
-                ...(context ? { requesterContext: projectResourceRequesterContext(context, request.data.context?.kind === 'surface') } : {}),
+                ...(context ? { requesterContext: await projectResourceRequesterContext(
+                    context, request.data.context?.kind === 'surface', opts?.resolvePluginProjectionExecutionOriginContext,
+                ) } : {}),
                 expectedCallerOccurrenceId: request.data.expectedCallerOccurrenceId,
                 callerPluginId: request.data.callerPluginId,
                 resourceId: request.data.resource.localId,
@@ -3214,7 +3358,9 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 execute: (actionRead, signal, observation) => executeStructuredMessageAction(actionRead, { ...context, signal }, observation),
             }) : await lease.registry.openUiResourceWatch({
                 ...(requesterAccountId ? { requesterAccountId } : {}),
-                ...(context ? { requesterContext: projectResourceRequesterContext(context, request.data.context?.kind === 'surface') } : {}),
+                ...(context ? { requesterContext: await projectResourceRequesterContext(
+                    context, request.data.context?.kind === 'surface', opts?.resolvePluginProjectionExecutionOriginContext,
+                ) } : {}),
                 expectedCallerOccurrenceId: request.data.expectedCallerOccurrenceId,
                 callerPluginId: request.data.callerPluginId,
                 subscriptionId: request.data.subscriptionId,
@@ -3238,6 +3384,10 @@ export function registerDaemonContributionRegistryProjectionHandler(
             }
             return DaemonPluginUiResourceWatchOpenResponseSchema.parse({ ok: true, ...opened });
         } catch (error) {
+            if (databaseReference && context?.originalActionEnvelope && isPluginError(error)) {
+                const details = readDatabaseProviderReadRecoveryDetailsV1(error.code, error.details);
+                if (details) throw createDaemonHostResourceActionFailure({ ok: false, errorCode: error.code, error: error.code, details });
+            }
             if (!('callerPluginId' in request.data) && context?.originalActionEnvelope
                 && readDaemonHostResourceActionFailure(error)) throw error;
             return DaemonPluginUiResourceWatchOpenResponseSchema.parse(
@@ -3513,6 +3663,8 @@ export function registerDaemonContributionRegistryProjectionHandler(
             const accountClientAction = invocation.kind === 'clientPluginAction'
                 && mountedCaller.status === 'available' && mountedCaller.approvalInputCustody === 'live_only';
             const relayedUiPress = accountClientAction && invocationSurface === 'ui';
+            const homeAdmittedMountedCaller = mountedCaller.status === 'available'
+                && (accountClientAction || invocation.kind === 'mountedPluginSurface') ? mountedCaller : undefined;
             // The Account connection carries the child of the admitted Client Action.
             // An Agent or MCP origin can only lower the transport's authority.
             const delegatedClientAction = invocation.kind === 'clientPluginAction' && mountedCaller.status === 'available'
@@ -3529,6 +3681,13 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 ...automationContext,
                 ...context?.localActionContext,
                 ...rpcApprovalContext,
+                // A regular Account child or mounted surface press has a Home-admitted
+                // Machine receipt but no separate signed Action envelope. Its mounted
+                // caller already resolved the Home of this exact installed Machine.
+                ...(homeAdmittedMountedCaller && rpcApprovalContext.machineAdmission
+                    && !rpcApprovalContext.callerInputAuthorization && !rpcApprovalContext.serverIdentityId
+                    && !context?.localActionContext?.serverId
+                    ? { serverIdentityId: homeAdmittedMountedCaller.executionServerIdentityId } : {}),
                 ...(relayedUiPress && rpcApprovalContext.surface === 'rpc' ? { surface: 'ui' as const } : {}),
                 ...(delegatedClientAction ? { surface: invocationSurface, authority: 'account_automation' as const } : {}),
                 ...(context?.machineAdmission ? { runtimeAccountId: context.machineAdmission.actorAccountId } : {}),
@@ -3539,6 +3698,17 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 ...(context?.localActionContext?.actionRequestId ?? context?.transportRequestId
                     ? { actionRequestId: context?.localActionContext?.actionRequestId ?? context?.transportRequestId } : {}),
             };
+            const reviewedContext: ActionExecutorContext = { ...approvalContext, surface: invocationSurface };
+            const nativeReview = request.data.presentUserIntent === 'confirmed' && resolvedAction
+                && (invocationSurface === 'ui' || invocationSurface === 'voice')
+                && (isPresentUserHostInvocation(reviewedContext)
+                    || isHomeAdmittedPresentUserHostInvocation(reviewedContext, 'action.invoke'))
+                ? resolvedAction : null;
+            // The mount identifies the UI caller. The Action executor admits the Machine target occurrence separately.
+            const admittedApprovalContext = nativeReview && invocationSurface === 'ui'
+                && invocation.kind === 'mountedPluginSurface' && mountedCaller.status === 'available'
+                && mountedCaller.caller.pluginId === nativeReview.pluginId
+                ? reviewedContext : approvalContext;
             const attempt = await traceStage('contributed.execute', () => executeContributedAction({
                 daemonHoldsApprovalWaiter: true,
                 runtimeRegistry: lease.registry,
@@ -3547,18 +3717,14 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 ...(readObservation || request.data.requiredReadOnly ? { requiredReadOnly: true as const } : {}),
                 ...(request.data.input === undefined ? {} : { input: request.data.input }),
                 expectedContributorOccurrenceId: request.data.expectedContributorOccurrenceId,
-                approvalContext,
+                approvalContext: admittedApprovalContext,
                 // This internal press marker selects the child's UI policy only
                 // with verified person authority. Settled child consent still
                 // comes exclusively from the reviewed-child port below.
                 ...(relayedUiPress ? { presentUserIntent: 'confirmed' as const } : {}),
-                ...(request.data.presentUserIntent === 'confirmed' && resolvedAction
-                    && (invocationSurface === 'ui' || invocationSurface === 'voice')
-                    && (isPresentUserHostInvocation({ ...approvalContext, surface: invocationSurface })
-                        || isHomeAdmittedPresentUserHostInvocation({ ...approvalContext, surface: invocationSurface }, 'action.invoke'))
-                    ? { reviewedChild: createHostReviewedChildPortV1({
-                        actionId: 'action.invoke', context: approvalContext, reviewAdmitted: true,
-                        input: { action: { pluginId: resolvedAction.pluginId, localId: resolvedAction.definition.id },
+                ...(nativeReview ? { reviewedChild: createHostReviewedChildPortV1({
+                        actionId: 'action.invoke', context: admittedApprovalContext, reviewAdmitted: true,
+                        input: { action: { pluginId: nativeReview.pluginId, localId: nativeReview.definition.id },
                             ...(request.data.input === undefined ? {} : { input: request.data.input }),
                             expectedContributorOccurrenceId: request.data.expectedContributorOccurrenceId },
                     }) } : {}),

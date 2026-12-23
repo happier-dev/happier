@@ -24,7 +24,7 @@ function createFilesystemActionSpecs() {
     sideEffectClass: 'read',
     outputSchema: FilesystemReadFileOutputSchema,
     inputSchema: FilesystemReadFileInputSchema,
-    inputHints: { fields: [
+    inputHints: { description: 'Read a file or part of it in the authorized workspace.', fields: [
       { path: 'rootPath', title: 'Workspace root', widget: 'text', required: true },
       { path: 'path', title: 'File path', widget: 'text', required: true },
       { path: 'offset', title: 'Offset', widget: 'text' },
@@ -44,7 +44,7 @@ function createFilesystemActionSpecs() {
     outputSchema: FilesystemWriteFileOutputSchema,
     approvalPresentation: { summary: describeWriteFileApprovalSummary, projectInput: projectWriteFileApprovalInput },
     inputSchema: FilesystemWriteFileInputSchema,
-    inputHints: { fields: [
+    inputHints: { description: 'Write a file in the authorized workspace.', fields: [
       { path: 'rootPath', title: 'Workspace root', widget: 'text', required: true },
       { path: 'path', title: 'File path', widget: 'text', required: true },
       { path: 'content', title: 'Content', description: 'Base64-encoded file bytes', widget: 'text', required: true },
@@ -64,7 +64,7 @@ function createFilesystemActionSpecs() {
     inputSchema: FilesystemCreateDirectoryInputSchema,
     outputSchema: FilesystemMutationOutputSchema,
     approvalPresentation: { summary: describeCreateDirectoryApprovalSummary },
-    inputHints: { fields: [
+    inputHints: { description: 'Create a folder in the authorized workspace.', fields: [
       { path: 'rootPath', title: 'Workspace root', widget: 'text', required: true },
       { path: 'path', title: 'Directory path', widget: 'text', required: true },
     ] },
@@ -82,7 +82,7 @@ function createFilesystemActionSpecs() {
     inputSchema: FilesystemRenameInputSchema,
     outputSchema: FilesystemMutationOutputSchema,
     approvalPresentation: { summary: describeRenameApprovalSummary },
-    inputHints: { fields: [
+    inputHints: { description: 'Rename a file or folder in the authorized workspace.', fields: [
       { path: 'rootPath', title: 'Workspace root', widget: 'text', required: true },
       { path: 'from', title: 'Source path', widget: 'text', required: true },
       { path: 'to', title: 'Destination path', widget: 'text', required: true },
@@ -103,7 +103,7 @@ function createFilesystemActionSpecs() {
     inputSchema: FilesystemDeleteInputSchema,
     outputSchema: FilesystemMutationOutputSchema,
     approvalPresentation: { summary: describeDeleteApprovalSummary },
-    inputHints: { fields: [
+    inputHints: { description: 'Delete a file or folder from the authorized workspace.', fields: [
       { path: 'rootPath', title: 'Workspace root', widget: 'text', required: true },
       { path: 'path', title: 'Path', widget: 'text', required: true },
       { path: 'recursive', title: 'Delete directory contents', widget: 'boolean', required: true },
@@ -124,7 +124,7 @@ function createFilesystemActionSpecs() {
     operation: { version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'activity' } },
     inputSchema: FilesystemCopyInputSchema,
     outputSchema: FilesystemCopyOutputSchema,
-    inputHints: { fields: [
+    inputHints: { description: 'Copy a file or folder within the authorized workspace or to another authorized location.', fields: [
       { path: 'rootPath', title: 'Local workspace root', widget: 'text' },
       { path: 'from', title: 'Local source path', widget: 'text' },
       { path: 'to', title: 'Local destination path', widget: 'text' },
@@ -146,7 +146,7 @@ function createFilesystemActionSpecs() {
     bindings: { rpcMethod: RPC_METHODS.DAEMON_FILESYSTEM_UPLOAD, mcpToolName: 'daemon_filesystem_upload', voiceClientToolName: 'daemonFilesystemUpload' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: FilesystemUploadInputSchema, outputSchema: FilesystemUploadOutputSchema,
-    inputHints: { fields: [
+    inputHints: { description: 'Upload a file from the prepared source to the authorized workspace.', fields: [
       { path: 'rootPath', title: 'Workspace root', widget: 'text', required: true },
       { path: 'path', title: 'Destination path', widget: 'text', required: true },
       { path: 'source', title: 'Prepared source', widget: 'json', required: true },
@@ -164,7 +164,7 @@ function createFilesystemActionSpecs() {
     bindings: { rpcMethod: RPC_METHODS.DAEMON_FILESYSTEM_DOWNLOAD, mcpToolName: 'daemon_filesystem_download', voiceClientToolName: 'daemonFilesystemDownload' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: FilesystemDownloadInputSchema, outputSchema: FilesystemDownloadOutputSchema,
-    inputHints: { fields: [
+    inputHints: { description: 'Download a file from the authorized workspace to the approved destination.', fields: [
       { path: 'rootPath', title: 'Workspace root', widget: 'text', required: true },
       { path: 'path', title: 'Source path', widget: 'text', required: true },
       { path: 'destination', title: 'Admitted destination', widget: 'json', required: true },
@@ -179,7 +179,7 @@ function createFilesystemActionSpecs() {
     bindings: { rpcMethod: RPC_METHODS.DAEMON_FILESYSTEM_TRANSFER_CANCEL, mcpToolName: 'daemon_filesystem_transfer_cancel', voiceClientToolName: 'daemonFilesystemTransferCancel' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: FilesystemTransferCancelInputSchema, outputSchema: FilesystemTransferCancelOutputSchema,
-    inputHints: { fields: [
+    inputHints: { description: 'Cancel a file transfer you started in the authorized workspace.', fields: [
       { path: 'rootPath', title: 'Workspace root', widget: 'text', required: true },
       { path: 'direction', title: 'Transfer direction', widget: 'text', required: true },
       { path: 'transferId', title: 'Owned transfer', widget: 'text', required: true },
@@ -196,7 +196,7 @@ function createFilesystemActionSpecs() {
     sideEffectClass: 'read',
     outputSchema: FilesystemListDirectoryOutputSchema,
     inputSchema: FilesystemListDirectoryInputSchema,
-    inputHints: { fields: [
+    inputHints: { description: 'See what is inside a folder in the authorized workspace.', fields: [
       { path: 'rootPath', title: 'Workspace root', widget: 'text', required: true },
       { path: 'path', title: 'Directory path', widget: 'text', required: true },
       { path: 'includeGitIgnore', title: 'Include Git ignore state', widget: 'boolean' },
@@ -213,7 +213,7 @@ function createFilesystemActionSpecs() {
     sideEffectClass: 'read',
     outputSchema: FilesystemGetDirectoryTreeOutputSchema,
     inputSchema: FilesystemGetDirectoryTreeInputSchema,
-    inputHints: { fields: [
+    inputHints: { description: 'See the folder structure below a location in the authorized workspace.', fields: [
       { path: 'rootPath', title: 'Workspace root', widget: 'text', required: true },
       { path: 'path', title: 'Directory path', widget: 'text', required: true },
       { path: 'maxDepth', title: 'Maximum depth', widget: 'text', required: true },
@@ -230,7 +230,7 @@ function createFilesystemActionSpecs() {
     sideEffectClass: 'read',
     outputSchema: DaemonFilesystemListRootsResponseSchema,
     inputSchema: EmptyObjectSchema,
-    inputHints: { fields: [] },
+    inputHints: { description: 'See which roots the Machine makes available in its File browser.', fields: [] },
   } satisfies PreNormalizedActionSpec,
   {
     id: FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory, executionPlacement: 'machine', approvalPolicy: { rpcConfirmation: true }, approval: {result: 'required'},
@@ -243,7 +243,7 @@ function createFilesystemActionSpecs() {
     sideEffectClass: 'read',
     outputSchema: DaemonFilesystemListDirectoryResponseSchema,
     inputSchema: DaemonFilesystemListDirectoryRequestSchema,
-    inputHints: { fields: [{ path: 'path', title: 'Directory path', widget: 'text', required: true }] },
+    inputHints: { description: 'Browse a folder within a root the Machine makes available.', fields: [{ path: 'path', title: 'Directory path', widget: 'text', required: true }] },
   } satisfies PreNormalizedActionSpec,
   {
     id: FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles, executionPlacement: 'machine', approvalPolicy: { rpcConfirmation: true }, approval: {result: 'required'},
@@ -256,7 +256,7 @@ function createFilesystemActionSpecs() {
     sideEffectClass: 'read',
     inputSchema: DaemonWorkspaceFileListRequestSchema,
     outputSchema: DaemonWorkspaceFileListResponseSchema,
-    inputHints: { fields: [
+    inputHints: { description: 'Find files by name or pattern in the authorized workspace.', fields: [
       { path: 'rootPath', title: 'Workspace root', widget: 'text', required: true },
       { path: 'query', title: 'Filename query', widget: 'text' },
       { path: 'glob', title: 'File glob', widget: 'text' },

@@ -1452,13 +1452,17 @@ async function createNativePublicationFixture(t, fixtureDir) {
 test('captured package builds reuse unchanged emits and publish the same changed declaration as a clean compiler', async (t) => {
   const { repoDir, packageDir, packageJson, config } = await createNativePublicationFixture(t,
     await createPackageFixture(t, 'native-captured-emit'));
+  const lifecycleTemp = join(repoDir, 'node_modules', '.tmp');
+  await mkdir(lifecycleTemp, { recursive: true });
+  withPatchedProcessEnv(t, { TMPDIR: lifecycleTemp, TEMP: lifecycleTemp, TMP: lifecycleTemp });
   await writeJson(join(packageDir, 'package.json'), { ...packageJson, scripts: { build: 'node build.mjs' } });
-  Object.assign(config.compilerOptions, { incremental: true, sourceMap: true, declarationMap: true });
+  Object.assign(config.compilerOptions, { incremental: true, sourceMap: true, declarationMap: true, resolveJsonModule: true });
   await writeJson(join(packageDir, 'tsconfig.json'), config);
   const index = join(packageDir, 'src/index.ts');
   const sibling = join(packageDir, 'src/stable.ts');
   await writeFile(index, 'export const value = 1;\n');
-  await writeFile(sibling, 'export const stable = true;\n');
+  await writeJson(join(packageDir, 'src/data.json'), { stable: true });
+  await writeFile(sibling, 'export { default as stable } from "./data.json" with { type: "json" };\n');
   const dist = join(packageDir, 'dist');
   const passes = [];
   let compilerDist;
@@ -1488,8 +1492,10 @@ test('captured package builds reuse unchanged emits and publish the same changed
     },
   });
   await build();
+  assert.deepEqual(JSON.parse(await readFile(join(dist, 'data.json'), 'utf8')), { stable: true });
   await writeFile(index, 'export const value = "changed";\n');
   await build();
+  assert.deepEqual(JSON.parse(await readFile(join(dist, 'data.json'), 'utf8')), { stable: true });
   assert.ok(passes[0].includes('stable.d.ts'));
   assert.ok(passes[1].includes('index.d.ts'));
   assert.ok(!passes[1].includes('stable.d.ts'), 'recapturing sources should not re-emit the unchanged sibling');

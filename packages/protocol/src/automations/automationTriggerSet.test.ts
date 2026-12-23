@@ -52,7 +52,7 @@ describe('Automation trigger-set API', () => {
           trigger: {
             kind: 'sessionLifecycle',
             enabled: true,
-            sourceSessionId: 'session-1',
+            subject: { kind: 'session', serverId: 'home', sessionId: 'session-1' },
             events: ['parentTurnCompleted', 'userActionRequired'],
             policy: { kind: 'nextMatches', count: 3 },
           },
@@ -72,7 +72,7 @@ describe('Automation trigger-set API', () => {
       trigger: {
         kind: 'sessionLifecycle',
         enabled: true,
-        sourceSessionId: 'session-1',
+        subject: { kind: 'session', serverId: 'home', sessionId: 'session-1' },
         events: ['parentTurnFailed'],
       },
     } as const;

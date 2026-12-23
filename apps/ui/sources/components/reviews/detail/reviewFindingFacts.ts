@@ -2,7 +2,7 @@ import type { ReviewFindingRoundStatusV1 } from '@happier-dev/protocol/reviews/c
 import type { ReviewFindingScopeAttribution } from '@happier-dev/protocol/reviews/reviewFindingClassification';
 import type { ReviewWorkflowHistoryResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
-import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { isReviewCommentSuggestionDispositionV1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { readReviewFindingDecisionV1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 
 import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -42,6 +42,11 @@ export function reviewHistoryFacts(item: Pick<ReviewHistoryItem,
     return facts;
 }
 
+function resolveFindingAgentName(agentId: string): string | null {
+    const canonical = resolveAgentIdFromFlavor(normalizeAgentCatalogId(agentId));
+    return canonical ? resolveAgentCatalogTitle(canonical) : null;
+}
+
 /**
  * Who made a finding's current decision and when (lab detail-finding-vB "by you, 4m ago"), from the latest transition
  * that set a decision. A person other than the viewer reads by time alone; an agent (the verifier) by its Agent's name.
@@ -53,7 +58,28 @@ export function reviewFindingDecidedNote(comment: Pick<ReviewCommentV1, 'transit
     const time = formatShortRelativeTime(decided.transitionedAt);
     const by = decided.transitionedBy;
     if (by.kind === 'user' && by.userId === viewerAccountId) return t('reviewWalkthrough.detail.decidedByYou', { time });
-    const agentId = by.kind === 'agent' ? resolveAgentIdFromFlavor(normalizeAgentCatalogId(by.agentId)) : null;
-    return agentId ? t('reviewWalkthrough.detail.decidedBy', { name: resolveAgentCatalogTitle(agentId), time })
+    const name = by.kind === 'agent' ? resolveFindingAgentName(by.agentId) : null;
+    return name ? t('reviewWalkthrough.detail.decidedBy', { name, time })
         : t('reviewWalkthrough.detail.decidedAt', { time });
+}
+
+/** A saved suggestion is advice beside triage. The admitted actor supplies credit, even when its label is missing. */
+export function reviewFindingSuggestions(
+    comment: Pick<ReviewCommentV1, 'dispositions' | 'dispositionNotes'> | undefined,
+    reviewers: ReadonlyMap<string, Readonly<{ name: string | null; order: number }>>,
+): readonly Readonly<{ key: string; source: string; reason: string }>[] {
+    if (!comment?.dispositionNotes) return [];
+    return Object.entries(comment.dispositionNotes).flatMap(([key, note]) => {
+        const disposition = comment.dispositions[key];
+        if (!isReviewCommentSuggestionDispositionV1(disposition)) return [];
+        const reviewer = note.by.kind === 'workflow' && note.by.executionRunId
+            ? reviewers.get(note.by.executionRunId) : undefined;
+        const agentName = note.by.kind === 'agent' ? resolveFindingAgentName(note.by.agentId) : null;
+        const name = agentName ?? reviewer?.name ?? t('reviewWalkthrough.detail.unnamedVerifier');
+        const time = formatShortRelativeTime(note.at);
+        return [{
+            key, reason: note.reason, at: note.at, order: reviewer?.order ?? Number.MAX_SAFE_INTEGER,
+            source: t(disposition === 'suggest_fix' ? 'reviewWalkthrough.detail.suggestsFix' : 'reviewWalkthrough.detail.suggestsIgnore', { name, time }),
+        }];
+    }).sort((a, b) => a.order - b.order || a.at - b.at);
 }

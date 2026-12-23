@@ -19,6 +19,12 @@ export const ACCOUNT_DISPLAY_PROFILE_SELECT = {
     supporterRing: true,
 } as const;
 
+/** Render the same bounded Account field selection for a PostgreSQL JSON projection. */
+export function postgresAccountDisplayProfileJsonSql(accountAlias: string): string {
+    const fields = Object.keys(ACCOUNT_DISPLAY_PROFILE_SELECT).map((field) => `'${field}', ${accountAlias}."${field}"`);
+    return `jsonb_build_object(${fields.join(", ")})`;
+}
+
 export type AccountDisplayProfileRow = Readonly<{
     id: string;
     name: string | null;
@@ -49,7 +55,7 @@ export function resolveSupporterDisplay(row: Readonly<{ supporterRing?: boolean 
  * to disclose beside an already-authorized resource. Never returns identity,
  * email, role, relationship, key, or access information.
  */
-export function projectAccountDisplayProfileV1(row: AccountDisplayProfileRow, supporterEnabled = true): AccountDisplayProfileV1 {
+export function projectAccountDisplayProfileV1(row: AccountDisplayProfileRow, supporterEnabled: boolean): AccountDisplayProfileV1 {
     return AccountDisplayProfileV1Schema.parse({
         name: row.name,
         ...projectAccountNameToLegacyFieldsV1(row.name),

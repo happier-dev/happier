@@ -7,7 +7,7 @@ import { HAPPIER_PAGE_METRICS, type HappierCollectionGrouping, type HappierColle
 import type { ReviewListItemV1, ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { useIsFocused, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
-import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { CollectionAddMenu } from '@/components/ui/lists/collection/CollectionAddMenu';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -16,6 +16,7 @@ import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/lau
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { CollectionList, CollectionSearchToggle } from '@/components/ui/lists/collection/CollectionList';
@@ -28,7 +29,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useArtifact } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { ReviewDetailHost } from '@/components/reviews/detail/ReviewDetailHost';
 import { ReviewReadFailure } from '@/components/reviews/ReviewReadFailure';
 import { useProjectSourceNames } from '@/components/projects/sources/useProjectSources';
@@ -46,10 +47,12 @@ import {
     reviewSubjectLabel,
     useReviewSpaceMembership,
     useReviewsCollectionView,
+    useReviewsSearch,
     useReviewsSpaceHeader,
     type ReviewsCollectionView,
 } from './list/useReviewsCollectionView';
 import { reviewRowFact, ReviewRowFactText } from './list/reviewRowFact';
+import { reviewSubjectIcon } from './list/reviewSubjectLabel';
 import { ReviewsEmptyInvitation } from './habit/ReviewsEmptyInvitation';
 import { openSavedReviewImport } from './list/openSavedReviewImport';
 
@@ -58,11 +61,7 @@ const passThrough = (children: React.ReactNode) => children;
 type ReviewRow = ReviewListResponseV1['items'][number];
 const EMPTY_ITEMS: readonly ReviewRow[] = Object.freeze([]);
 const EMPTY_STRINGS: readonly string[] = Object.freeze([]);
-/**
- * Home's Reviews section is a glance, not the collection: the first rows that wait on the person, then the whole
- * collection one press away (U8 G2). It matches the other short Home lists' preview length.
- */
-const HOME_REVIEWS_PREVIEW_ROWS = 5;
+const RUNNING_GLYPH_BADGE = Object.freeze({ live: true } as const);
 /** The Reviews destination's glyph (its rail entry), so the empty page reads as Reviews rather than an Inbox. */
 const REVIEWS_GLYPH = 'check-square';
 const REVIEWS_ROUTE = '/reviews';
@@ -75,8 +74,16 @@ const latestOpenReview = (items: readonly ReviewRow[]): ReviewRow | null => item
  * saved views. The title chevron is the view menu, the strip holds the spaces and + New space, a dragged Review joins
  * a space by dropping on its tab, and search waits behind its icon. Rows open their Review.
  */
-export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home' | 'column' | 'hub' }> = {}): React.ReactElement {
+export type ReviewsListHostProps = Readonly<{
+    surface?: 'home' | 'column' | 'hub';
+    /** Home's section menu, beside the section's title. */
+    hubMenu?: React.ReactNode;
+}>;
+
+export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostProps = {}): React.ReactElement | null {
     const focused = useIsFocused();
+    const { theme } = useUnistyles();
+    const glyphColor = theme.colors.text.secondary;
     const presented = useLayoutPresentationActive();
     const { columnVisible } = useAppShellColumn();
     // Beside the Reviews column the column is the list and carries its saved views, filter, search and "+"; the page
@@ -86,7 +93,11 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     const besideColumn = surface === 'home' && columnVisible;
     const overview = surface === 'hub';
     const pathname = usePathname();
-    const view = useReviewsCollectionView(focused, surface === 'home', besideColumn || surface === 'column' && columnVisible && pathname === REVIEWS_ROUTE);
+    const columnOwnsCommands = surface === 'column' && columnVisible && pathname === REVIEWS_ROUTE;
+    const view = useReviewsCollectionView(focused, surface === 'home', {
+        homePreview: overview,
+        openLatest: besideColumn || columnOwnsCommands,
+    });
     const { list } = view;
     const router = useRouter();
     const scope = useActiveServerAccountScope();
@@ -100,7 +111,7 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
         onPress: () => (addMenuOpener.current ?? startReview)() } : null);
     // A saved native review joins the collection through its catalog Action's own form; an admitted import opens it.
     const importReview = React.useCallback(() => {
-        if (scope) void openSavedReviewImport({ serverId: scope.serverId, onImported: id => router.push(artifactViewRoute(id) as never) });
+        if (scope) void openSavedReviewImport({ serverId: scope.serverId, onImported: id => router.push(reviewViewRoute(id) as never) });
     }, [router, scope]);
     const add = React.useMemo((): ReviewsAdd | undefined => scope ? { start: startReview, importSaved: importReview, opener: addMenuOpener } : undefined,
         [importReview, scope, startReview]);
@@ -111,22 +122,17 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     const reviewLabel = t('detailsSurface.review.title');
     const moreLabel = t('common.more');
     const searching = view.searchQuery.trim().length > 0;
-    const loaded = view.items ?? EMPTY_ITEMS;
-    // P02's per-person result owns attention; aggregate pending counts do not say who must decide. Needs you leads.
-    const attention = React.useMemo(() => overview ? [
-        ...loaded.filter(item => item.needsYou.needsYou),
-        ...loaded.filter(item => !item.needsYou.needsYou && item.state === 'running'),
-    ] : loaded, [loaded, overview]);
-    const items = React.useMemo(() => surface === 'hub' ? attention.slice(0, HOME_REVIEWS_PREVIEW_ROWS) : attention, [attention, surface]);
+    const { matchingCount } = view;
+    const items = view.items ?? EMPTY_ITEMS;
     const openAll = React.useCallback(() => router.push(REVIEWS_ROUTE as never), [router]);
     const window = React.useMemo((): HappierCollectionWindow => surface === 'hub'
-        ? (attention.length > items.length || list.cursor ? { kind: 'partial', continuations: [{ key: 'all',
-            label: t('reviewWalkthrough.collection.showAll', { count: attention.length }), load: openAll }] } : { kind: 'complete' })
+        ? (matchingCount > items.length || list.cursor ? { kind: 'partial', continuations: [{ key: 'all',
+            label: matchingCount > 0 ? t('reviewWalkthrough.collection.showAll', { count: matchingCount }) : moreLabel, load: openAll }] } : { kind: 'complete' })
         : list.cursor ? { kind: 'partial', continuations: [{ key: 'more', label: moreLabel,
             load: list.loadMore, busy: list.status === 'loading_more' }] } : { kind: 'complete' },
-    [attention.length, items.length, list.cursor, list.loadMore, list.status, moreLabel, openAll, surface]);
+    [matchingCount, items.length, list.cursor, list.loadMore, list.status, moreLabel, openAll, surface]);
     const open = React.useCallback((key: string | null) => {
-        if (key !== null) router.push(artifactViewRoute(key) as never);
+        if (key !== null) router.push(reviewViewRoute(key) as never);
     }, [router]);
     const projectIds = React.useMemo(() => {
         if (!list.items?.length) return EMPTY_STRINGS as readonly (string | null)[];
@@ -154,8 +160,8 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     const model = useHappierCollection<ReviewRow>({
         items, keyOf, groups, window, openKey, onOpenChange: open,
     });
-    // The Artifact owner opens sealed headers; the collection only presents those exact titles.
-    const { titles } = view;
+    // The Artifact owner opens the sealed titles and subject kinds.
+    const { titles, comparisonSubjects } = view;
     const anatomy = React.useMemo((): CollectionAnatomy<ReviewRow> => {
         const factCache = new WeakMap<ReviewRow, ReturnType<typeof reviewRowFact>>();
         const rowFactOf = (item: ReviewRow) => {
@@ -171,29 +177,32 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
         // No fact, no lead: an empty lead would still draw its separator.
         const factOf = (item: ReviewRow) => rowFactOf(item)
             ? <ReviewRowFactText item={item} suffix={narrowRows ? roundOf(item) : undefined} /> : null;
-        // A fact that already says the state ("Couldn't finish") is not repeated in the byline.
-        const bylineOf = (item: ReviewRow) => [reviewSubjectLabel(item.subjectKind),
-            rowFactOf(item)?.saysState ? null : reviewStateLabel(item.state), roundOf(item)]
+        // A fact that already says the state ("Couldn't finish") is not repeated in the byline. The glyph shows the kind,
+        // so the visible byline leads with the state ("Running · Round 3"); the row's name still says the kind (J5 D6).
+        const bylineOf = (item: ReviewRow) => [rowFactOf(item)?.saysState ? null : reviewStateLabel(item.state), roundOf(item)]
             .filter(Boolean).join(' · ');
         return {
-            wrapItem: (item, children) => <WorkspaceDestinationRow href={artifactViewRoute(item.reviewId)} existingMenu
+            wrapItem: (item, children) => <WorkspaceDestinationRow href={reviewViewRoute(item.reviewId)} existingMenu
                 entityTitle={titleOf(item)} entityItem={scope ? { kind: 'artifact', scope, artifactId: item.reviewId } : null}>
                 {children}
             </WorkspaceDestinationRow>,
-            glyph: () => null, loadingGlyph: false, title: titleOf,
+            glyph: item => <Icon name={reviewSubjectIcon(item, comparisonSubjects.get(item.reviewId))} size={ICON_SIZE.sm} color={glyphColor} />,
+            // A Review still at work carries the shared live mark on its glyph (J5 D6).
+            glyphBadge: item => item.state === 'running' ? RUNNING_GLYPH_BADGE : null,
+            title: titleOf,
             // A long title ellipsizes on its one line on every Reviews list; the row keeps its height (N3).
             titleTruncates: true,
             // Until its sealed title opens, the title's place holds the skeleton bar, never "Review" (U8 R8 L3).
             titlePending: item => titles.has(item.reviewId) && titles.get(item.reviewId) === undefined,
             columnTitles: { title: reviewLabel },
-            accessibilityLabel: item => [titleOf(item), rowFactOf(item)?.label, bylineOf(item), ageOf(item)]
+            accessibilityLabel: item => [titleOf(item), rowFactOf(item)?.label, reviewSubjectLabel(item.subjectKind), bylineOf(item), ageOf(item)]
                 .filter(Boolean).join(' · '),
             byline: item => narrowRows && rowFactOf(item) ? null : bylineOf(item),
             ...(narrowRows ? { bylineLead: factOf } : { reason: factOf }),
             age: ageOf,
             testID: item => `${surface === 'hub' ? 'reviews:home:row' : surface === 'column' ? 'reviews:column:row' : 'reviews:row'}:${item.reviewId}`,
         };
-    }, [narrowRows, reviewLabel, scope, surface, titles]);
+    }, [comparisonSubjects, glyphColor, narrowRows, reviewLabel, scope, surface, titles]);
     const rowSecondaryActions = React.useMemo((): readonly ReviewRowSecondaryAction[] => {
         const actions: ReviewRowSecondaryAction[] = [
             ...view.spaces.filter(space => resolveReviewSpaceAddEligibility(space, view.activeSpace?.id ?? null) === 'allowed').map(space => ({
@@ -208,13 +217,14 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     const failure = list.error ? <ReviewReadFailure testID="reviews:list-failed" actionId="review.list" failure={list.error}
         onRetry={list.refresh} note={t('reviewWalkthrough.collection.listFailedNote')}
         {...(list.items?.length ? { size: 'line' as const } : { replacesContent: true })} /> : null;
+    const loading = list.items === null && list.error === null;
     const collection = <ReviewRowActionsContext.Provider value={rowSecondaryActions}><Collection model={model} anatomy={anatomy} presentation="list" detail="none"
         accessibilityLabel={t('homeSettings.groups.reviews')} useRowActions={useReviewRowActions}
         scroll={surface === 'column' ? 'collection' : groups ? 'page-virtualized' : 'page'} minListWidth={0} minDetailWidth={0} preferredListRatio={1}
-        loading={list.items === null && list.error === null} testID={surface === 'hub' ? 'reviews:home' : surface === 'column' ? 'reviews:column' : 'reviews:list'}
+        loading={loading} testID={surface === 'hub' ? 'reviews:home' : surface === 'column' ? 'reviews:column' : 'reviews:list'}
         empty={failure ?? (searching ? <SurfaceStateCard kind="empty" title={t('ui.pluginUi.empty')} replacesContent />
-            : overview && list.items?.length ? <SurfaceStateCard kind="empty"
-                title={t('reviewWalkthrough.collection.caughtUp')} replacesContent />
+            : overview ? (window.kind === 'complete' && list.items?.length ? <SurfaceStateCard kind="empty"
+                title={t('reviewWalkthrough.collection.caughtUp')} replacesContent /> : null)
             // The column beside the page says one line; the page owns the invitation and its Start a review (lab list-empty).
             : surface === 'column' ? <SurfaceStateCard testID="reviews:empty" kind="empty" size="line" layout="inline"
                 title={t('reviewWalkthrough.collection.columnEmpty')} />
@@ -228,14 +238,21 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
         relevantServerIds={relevantServerIds}>{null}</HomeReachabilityGate>;
     const startWithReviews = scope && list.items?.length ? startReview : undefined;
     if (surface === 'column') return <CoreCollectionScope>
-        <ReviewsColumnList view={view} add={add} notices={<>{homeNotice}{list.items?.length ? failure : null}</>}>{collection}</ReviewsColumnList>
+        <ReviewsColumnList view={view} add={add} commandOwner={columnOwnsCommands}
+            notices={<>{homeNotice}{list.items?.length ? failure : null}</>}>{collection}</ReviewsColumnList>
+    </CoreCollectionScope>;
+    // Keep a partial result or a read failure reachable. The first Review invitation belongs to /reviews (U7b D-7).
+    if (surface === 'hub') return loading || view.isFirstRun ? null : <CoreCollectionScope>
+        <ItemGroup title={t('homeSettings.groups.reviews')} action={hubMenu} density="compact">
+            {list.items?.length ? failure : null}{collection}
+        </ItemGroup>
     </CoreCollectionScope>;
     if (surface !== 'home') return <CoreCollectionScope>
         {homeNotice}{list.items?.length ? failure : null}{collection}
     </CoreCollectionScope>;
     // The latest of the column's current rows: a Review its view or search leaves out never stays open here.
     const latest = besideColumn ? latestOpenReview(items) : null;
-    if (latest) return <ReviewsLatestOpen reviewId={latest.reviewId} />;
+    if (latest) return <ReviewDetailHost key={latest.reviewId} reviewId={latest.reviewId} />;
     // Until the first answer, the page beside the loading column stays empty rather than drawing a header it then drops.
     if (besideColumn && list.items === null && list.error === null) return <View style={styles.grow} />;
     return <ReviewsCollectionPage view={view} failure={failure} homeNotice={homeNotice} controls={!besideColumn}
@@ -258,12 +275,6 @@ function ReviewsNoneOpen({ hasReviews, startReview }: Readonly<{ hasReviews: boo
             {...(startReview ? { primaryAction: { label: t('reviewWalkthrough.detail.startReview'), onPress: startReview,
                 testID: 'reviews:start' } } : {})} />
     </View>;
-}
-
-/** `/reviews` beside its column with Reviews: the latest opens in place, as the Boards index opens its first board. */
-function ReviewsLatestOpen({ reviewId }: Readonly<{ reviewId: string }>): React.ReactElement {
-    const artifact = useArtifact(reviewId);
-    return <ReviewDetailHost key={reviewId} reviewId={reviewId} artifact={artifact} />;
 }
 
 /**
@@ -304,16 +315,17 @@ type ReviewsAdd = Readonly<{ start: () => void; importSaved: () => void; opener:
  * view is the title; search behind its magnifier ends in the funnel; View options opens the same filter editor; the "+"
  * opens the two ways to add. The spaces take the band under the title, and the notices stand under the head.
  */
-function ReviewsColumnList({ view, add, notices, children }: Readonly<{
-    view: ReviewsCollectionView; add?: ReviewsAdd; notices: React.ReactNode; children: React.ReactNode;
+function ReviewsColumnList({ view, add, commandOwner, notices, children }: Readonly<{
+    view: ReviewsCollectionView; add?: ReviewsAdd; commandOwner: boolean; notices: React.ReactNode; children: React.ReactNode;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const header = useReviewsSpaceHeader(view, 'reviews-space', 'section');
     const { searchQuery, setSearchQuery } = view;
+    const disclosure = useReviewsSearch(view, { commandOwner, held: header.searchHeld });
     const search = React.useMemo(() => ({
         value: searchQuery, onChangeText: setSearchQuery, placeholder: t('reviewWalkthrough.collection.search'),
-        testID: 'reviews:search', collapsible: true, trailing: header.filterButton, held: header.searchHeld,
-    }), [header.filterButton, header.searchHeld, searchQuery, setSearchQuery]);
+        testID: 'reviews:search', collapsible: true, trailing: header.filterButton, held: header.searchHeld, disclosure,
+    }), [disclosure, header.filterButton, header.searchHeld, searchQuery, setSearchQuery]);
     const openFilters = header.openFilters;
     const viewOptions = React.useMemo(() => (
         <CollectionColumnsMenuTrigger testID="reviews:view-menu" iconName="sliders-horizontal" label={t('sessionsList.viewOptions')}>
@@ -334,17 +346,19 @@ function ReviewsColumnList({ view, add, notices, children }: Readonly<{
 }
 
 /**
- * The phone page's head, the one every phone main screen opens on (lab list-home-390): the Home line, then the saved view
- * as the page's title with search and the "+" on its row, and the spaces under it. The open search ends in the filter,
- * which the title's menu opens too.
+ * A phone with Reviews opens on the main-screen head: the saved view is its title, with search and the "+" on its row,
+ * and spaces underneath. First run keeps only the Reviews title because its invitation owns Start a review. The open
+ * search ends in the filter, which the title's menu opens too.
  */
 function ReviewsPhoneHead({ view, add }: Readonly<{ view: ReviewsCollectionView; add?: ReviewsAdd }>): React.ReactElement {
     const header = useReviewsSpaceHeader(view, 'reviews-space', 'page');
     const { searchQuery, setSearchQuery } = view;
+    const disclosure = useReviewsSearch(view, { disclosureAvailable: !view.isFirstRun });
     const search = React.useMemo(() => ({
         value: searchQuery, onChangeText: setSearchQuery, placeholder: t('reviewWalkthrough.collection.search'),
-        testID: 'reviews:search', trailing: header.filterButton,
-    }), [header.filterButton, searchQuery, setSearchQuery]);
+        testID: 'reviews:search', trailing: header.filterButton, disclosure,
+    }), [disclosure, header.filterButton, searchQuery, setSearchQuery]);
+    if (view.isFirstRun) return <MainScreenHeader testID="reviews:header" title={t('homeSettings.groups.reviews')} />;
     return <>
         <MainScreenHeader testID="reviews:header" title={t('homeSettings.groups.reviews')} titleControl={header.titleControl}
             search={search} createTrigger={add ? <ReviewsAddMenu add={add} /> : null}
@@ -375,22 +389,20 @@ function ReviewsSearchScope(): React.ReactElement {
 /** A wide page's controls, one line under its title: the saved view, its spaces, then the filter and search. */
 function ReviewsControls({ view }: Readonly<{ view: ReviewsCollectionView }>): React.ReactElement {
     const header = useReviewsSpaceHeader(view, 'reviews-space', 'section');
-    const [searchOpen, setSearchOpen] = React.useState(false);
-    const searching = searchOpen || view.searchQuery.length > 0;
-    const closeSearch = React.useCallback(() => { setSearchOpen(false); view.setSearchQuery(''); }, [view]);
+    const disclosure = useReviewsSearch(view);
     return <>
         <View testID="reviews:scope-line" style={styles.controlLine}>
             {header.titleControl}
             <View style={styles.strip}>{header.strip}</View>
             {header.filterButton}
             <CollectionSearchToggle testID="reviews:search:toggle" accessibilityLabel={t('reviewWalkthrough.collection.search')}
-                open={searching} onPress={() => (searching ? closeSearch() : setSearchOpen(true))} />
+                open={disclosure.open} onPress={disclosure.toggle} controlRef={disclosure.toggleRef} />
         </View>
-        {searching ? <View style={styles.searchLine}>
+        {disclosure.open ? <View style={styles.searchLine}>
             <CompactSearchField testID="reviews:search" accessibilityLabel={t('reviewWalkthrough.collection.search')}
                 placeholder={t('reviewWalkthrough.collection.search')} value={view.searchQuery}
-                onChangeText={view.setSearchQuery} autoFocus
-                onKeyPress={event => { if (event.nativeEvent.key === 'Escape') closeSearch(); }} />
+                onChangeText={view.setSearchQuery} autoFocus={disclosure.focusOnOpen}
+                onKeyPress={disclosure.onKeyPress} />
             {view.searchQuery.trim() ? <ReviewsSearchScope /> : null}
         </View> : null}
         {header.conditionRow ? <View style={styles.stripLine}>{header.conditionRow}</View> : null}

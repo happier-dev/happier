@@ -196,11 +196,15 @@ Office documents, EPUB books and ZIP archives in Files in the 0.3 development so
 
 Site crawling, technical SEO and Search Console reporting, plus optional keyword research.
 
+In Keywords, choose **New list** to name a reusable list and enter one keyword per line. You can save the list without a Machine or Search Console account. **Build a list with agent** opens a Session for assisted research.
+
 For a Cloud-placed site, daily Search Console sync can run from Home while your Machines are offline. Select a Home-managed Saved Secret with hosted sync permission so Home can use it for the scheduled run.
 
 In the 0.3 development source, Search Console sync sends a critical search notice when a site’s clicks fall by at least 30% between consecutive finalized 28-day windows and the earlier window had at least 50 clicks. The notice can fire again after clicks recover.
 
 Link the site to a deployment Environment, enable the post-deploy crawl and publish the site’s IndexNow key file. For a Cloud-placed site, Home checks that file on the serving site before submitting changed URLs, even while your Machines are offline. The public key travels with the Cloud crawl inputs when you move the site.
+
+Enable the optional **SEO deploy-impact learning** Workflow for a Cloud-placed site to review retained deploy evidence while your Machines are offline. After an eligible run completes, its result links to editable takeaways in Artifacts. The review shows which observations were comparable and flags evidence that is too sparse to draw a conclusion.
 
 | Plugin | Id | What it does |
 | --- | --- | --- |
@@ -210,6 +214,29 @@ Link the site to a deployment Environment, enable the post-deploy crawl and publ
 ### Social
 
 Publish and schedule posts and manage replies across connected social accounts.
+
+Enable **Social weekly learning** to review previous posts from retained history. On an eligible Always-On Cloud plan, the Workflow can write its editable Artifact while your Machines are offline. When drafting for a campaign that uses weekly learning, the Social skill opens your latest editable takeaways. Scheduling and publishing a new draft follow the ordinary approval settings.
+
+To schedule this review on an Always-On Home through Actions, use `workflow.trigger.add` with the Social weekly template and the `workflow_template` Cloud target. Supply your Project’s Machine ID and directory, then review the request normally. This example schedules Monday at 09:00 UTC.
+
+```bash
+happier actions invoke workflow.trigger.add --input-json '{
+  "workflow": "plugin:happier.social/social-weekly-learning",
+  "project": { "machineId": "<machine-id>", "directory": "<project-directory>" },
+  "cloudGrowth": {
+    "jobKind": "workflow_template",
+    "workflow": "plugin:happier.social/social-weekly-learning",
+    "siteId": null
+  },
+  "trigger": {
+    "kind": "schedule",
+    "enabled": true,
+    "schedule": { "kind": "cron", "scheduleExpr": "0 9 * * 1", "everyMs": null, "timezone": "UTC" }
+  }
+}'
+```
+
+Open the run in Workflows when it finishes. Its result links to the editable Artifact. Pause the saved schedule in Automations to stop future reviews.
 
 | Plugin | Id | What it does |
 | --- | --- | --- |
@@ -222,6 +249,8 @@ Create design work and generate React from design layers.
 In 0.3 development builds, press **Insert** (or `I`) in Studio to open one panel beside the canvas, or a sheet on a phone. It holds **Templates** (your own designs, as whole designs or single frames), **Components**, **Photos**, **Icons and shapes**, **Illustrations**, **Stickers**, **Textures** and **Your uploads**. Photos, icons, illustrations and stickers come from the asset packs installed from the Store and the media sources your Home and plugins offer, so a category without a source says so. Each set shows its licence, and a credit stays with the image it belongs to. **Replace image** in the Style tab opens the same panel on that image and keeps its size and position.
 
 In 0.3 development builds, use **Save to library…** from a layer’s menu to make that layer a reusable block. You can give the block a name and a category and save it to a Design System. If your Project has no attached Design System, the sheet defaults to your **Personal library**. Saving your first block there creates the library.
+
+In 0.3 development builds, an Agent's Design save that includes an image and asks for approval needs a Session run by the daemon. In a Session that runs its own plugins, the save is refused with a note to review the approval setting, and the request stays in your Inbox until you decline it.
 
 | Plugin | Id | What it does |
 | --- | --- | --- |
@@ -274,7 +303,7 @@ useful to know before you build on it.
 | `ui` | 105 |
 | `resources` | 86 |
 | `actions` | 56 |
-| `connectedAccountDescriptors` | 51 |
+| `connectedAccountDescriptors` | 52 |
 | `systemTools` | 33 |
 | `agents` | 25 |
 | `machineProvisioners` | 22 |

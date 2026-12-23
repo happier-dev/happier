@@ -12,6 +12,7 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { parseToken } from '@/utils/auth/parseToken';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, AutomationActionAdmitRequestV1Schema } from '../../../../../../packages/protocol/src/automations/automationActionOccurrenceV1';
 
@@ -695,9 +696,12 @@ async function startSpokenConfirmation(serverId: string, adapterId: string, canA
 }
 
 describe('current UI context Voice tool port', () => {
-    it('refuses another Design record before dispatch and only delivers the bound Action settlement', async () => {
+    it.each([
+        { name: 'applied', buildResult: (value: unknown) => ({ applied: value }) },
+        { name: 'pending', buildResult: () => ({ kind: 'approval_request_created', artifactId: 'approval', actionId: ACTION_INVOKE_ACTION_ID_V1 }) },
+    ])('refuses another Design record before dispatch and delivers the bound $name Action result', async ({ buildResult }) => {
         const action = CLIENT_ACTION_ID;
-        const handler = vi.fn(async (value: unknown) => ({ applied: value }));
+        const handler = vi.fn(async (value: unknown) => buildResult(value));
         const fixture = createCurrentUiClientActionFixture({ handler, surfaces: ['agent'] });
         await fixture.composition.reconcile([fixture.activation]);
         const record = { kind: 'happier.design/design-work', id: 'mounted-work' };
@@ -728,12 +732,11 @@ describe('current UI context Voice tool port', () => {
             expect(handler).not.toHaveBeenCalled();
             expect(receive).not.toHaveBeenCalled();
             const boundInput = { ref, frameId: 'active-frame', expectedFrameRevision: 4, operations };
+            const result = buildResult(boundInput);
             await expect(invoke({ commandId: COMMAND_ID, recordPin: record, input: { operations },
                 context: { surface: 'agent', actionCaller: { kind: 'session', sessionId: 'editing-chat', starterDepth: 0, turnDepth: 0 } } }))
-                .resolves.toEqual({ ok: true, result: { applied: boundInput } });
-            // The publisher learns which Session's turn made the edit, so only that Side Chat offers its Undo.
-            expect(receive).toHaveBeenCalledExactlyOnceWith({ action: action.localId, input: boundInput, result: { applied: boundInput } },
-                'editing-chat');
+                .resolves.toEqual({ ok: true, result });
+            expect(receive).toHaveBeenCalledExactlyOnceWith({ action: action.localId, input: boundInput, result }, 'editing-chat');
         } finally {
             await fixture.composition.unload();
         }
@@ -1960,6 +1963,47 @@ describe('current UI context Voice tool port', () => {
         }
     });
 
+    it('answers a caller with the Home\'s reason when the Account\'s plugins can\'t be read, and says nothing ran', async () => {
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { clearPluginAccountAvailabilityProjection, failPluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { AppShellPluginUiProjectionValueProvider, useAppShellPluginUiProjection } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { readCurrentAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-client.test',
+            accountId: 'current-ui-account', request: homes.request });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the current Account');
+        // What the Availability reader publishes when the Home refuses the Account's plugin list.
+        failPluginAccountAvailabilityProjection({ scope: lifetime.scope, code: 'plugin_availability_unavailable' });
+        function Runtime() {
+            const defaults = useAppShellPluginUiProjection(value => value);
+            return React.createElement(AppShellPluginUiProjectionValueProvider, { declarationReady: true, value: { ...defaults,
+                ...lifetime!.scope, accountLifetime: lifetime, pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, phase: 'current',
+                accountCensusPending: false, interactionEnabled: true, clientExecutableActivation: { status: 'ready' } } });
+        }
+        const screen = await renderScreen(React.createElement(Runtime));
+        const execute = vi.fn(async () => ({ ok: true as const, result: null }));
+        const receive = createCurrentUiContributedActionRpcHandler({ machineId: CLIENT_ACTION_HOST_ORIGIN.machineId,
+            ...lifetime.scope, readProjection: readCurrentAppShellPluginUiProjection, isCurrent: lifetime.isCurrent, execute });
+        try {
+            const reply = await receive({ v: 1, action: CLIENT_ACTION_ID, input: null, surface: 'agent',
+                expectedContributorOccurrenceId: CLIENT_ACTION_OCCURRENCE_ID });
+            expect(reply).toMatchObject({ ok: false, errorCode: 'plugin_availability_unavailable', actionHandlerInvocation: 'notStarted' });
+            expect(execute).not.toHaveBeenCalled();
+        } finally { clearPluginAccountAvailabilityProjection(); await screen.unmount(); await connection.dispose(); }
+    });
+
+    it('keeps the typed reason of a lookup that throws', async () => {
+        const execute = vi.fn(async () => ({ ok: true as const, result: null }));
+        const receive = createCurrentUiContributedActionRpcHandler({ machineId: CLIENT_ACTION_HOST_ORIGIN.machineId, serverId: clientHomeId,
+            readProjection: () => { throw Object.assign(new Error('Account changed'), { code: 'action_account_scope_changed' }); },
+            isCurrent: () => true, execute });
+        expect(await receive({ v: 1, action: CLIENT_ACTION_ID, input: null, surface: 'agent',
+            expectedContributorOccurrenceId: CLIENT_ACTION_OCCURRENCE_ID }))
+            .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed', actionHandlerInvocation: 'notStarted' });
+        expect(execute).not.toHaveBeenCalled();
+    });
+
     it('delivers contributed Actions through the real Machine reverse registration and refuses a mis-bound receiver', async () => {
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-client.test',
@@ -2027,9 +2071,10 @@ describe('current UI context Voice tool port', () => {
         try {
             // Membership follows the published presence observation, so registration settles after the mount.
             await vi.waitFor(() => expect(methods.has(`${machineId}:${RPC_METHODS.UI_ACTION_EXECUTE}`)).toBe(true));
-            // An app with no current contributed client declaration is not an
-            // answering receiver merely because it sees the Machine census.
-            expect(methods.has(`${machineId}:${RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE}`)).toBe(false);
+            // An App with no plugin loaded still answers: the call is what asks its Machine for the plugin.
+            expect(await dispatch({ v: 1, action: CLIENT_ACTION_ID, input: null, surface: 'agent',
+                expectedContributorOccurrenceId: fixture.action.occurrenceId }, {}))
+                .toMatchObject({ ok: false, errorCode: 'contributed_action_unavailable' });
             await runtime.update(React.createElement(Runtime, { projection: fixture.projection }));
             const { readCurrentAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
             expect(readCurrentAppShellPluginUiProjection()).toBe(fixture.projection);
@@ -2071,7 +2116,7 @@ describe('current UI context Voice tool port', () => {
             expect(await dispatch({ v: 1, action: CLIENT_ACTION_ID, input: null, surface: 'cli',
                 expectedContributorOccurrenceId: fixture.action.occurrenceId }, {}))
                 .toMatchObject({ ok: false, errorCode: 'plugin_action_client_target_unavailable' });
-            expect(deliveries).toBe(4);
+            expect(deliveries).toBe(5);
         } finally {
             await runtime.unmount(); emit.mockRestore(); unregisterPort();
             await fixture.composition.unload(); await connection.dispose();

@@ -1,5 +1,10 @@
 import type { DeploymentEnvironmentDestinationV1, DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
+import {
+    DeploymentEnvironmentProposedServiceEditV1Schema,
+    type DeploymentEnvironmentProposedServiceEditV1,
+} from '@happier-dev/protocol/deployments/deploymentEnvironmentContentPatchV1';
 import type { SettingsCollectionFilter } from '@/components/settings/shell/settingsCollectionAdapter';
+import { getTempData, peekTempData, storeTempData } from '@/utils/sessions/tempDataStore';
 
 /**
  * Where an Environment's Automations live: they close its Overview (pfc-redesign r4 dEnvOv KEEP, owner-approved 11-13).
@@ -18,11 +23,14 @@ export const SERVICES_ROUTE = '/projects/deployments';
 /** One saved Check (an Automation's health trigger) as its own Services page; the details pane's Open as page. */
 export const SERVICE_CHECK_ROUTE = '/projects/deployments/check';
 
-export type ServiceCheckAddress = Readonly<{ automationId: string; triggerId: string; checkId?: string }>;
+export type ServiceCheckAddress = Readonly<{ automationId: string; triggerId: string; checkId?: string;
+    /** The shared Environment a colleague's check is read through; absent for the person's own check. */
+    environmentId?: string }>;
 
 export function buildServiceCheckHref(input: ServiceCheckAddress): string {
     return `${SERVICE_CHECK_ROUTE}?automation=${encodeURIComponent(input.automationId)}&trigger=${encodeURIComponent(input.triggerId)}`
-        + (input.checkId === undefined ? '' : `&check=${encodeURIComponent(input.checkId)}`);
+        + (input.checkId === undefined ? '' : `&check=${encodeURIComponent(input.checkId)}`)
+        + (input.environmentId === undefined ? '' : `&environment=${encodeURIComponent(input.environmentId)}`);
 }
 
 export function readServiceCheckRouteParams(params: Readonly<Record<string, string | string[] | undefined>>): ServiceCheckAddress | null {
@@ -30,8 +38,9 @@ export function readServiceCheckRouteParams(params: Readonly<Record<string, stri
     const triggerId = params.trigger;
     const checkId = params.check;
     if (typeof automationId !== 'string' || !automationId || typeof triggerId !== 'string' || !triggerId) return null;
-    if (checkId === undefined) return { automationId, triggerId };
-    return typeof checkId === 'string' && checkId ? { automationId, triggerId, checkId } : null;
+    const environment = typeof params.environment === 'string' && params.environment ? { environmentId: params.environment } : {};
+    if (checkId === undefined) return { automationId, triggerId, ...environment };
+    return typeof checkId === 'string' && checkId ? { automationId, triggerId, checkId, ...environment } : null;
 }
 
 type DeploymentEnvironmentAddress = Readonly<{
@@ -44,8 +53,59 @@ type DeploymentEnvironmentAddress = Readonly<{
     database?: string;
     /** Open the existing Detach review for this target. */
     detachTargetLinkId?: string;
+    /** Opaque in-memory draft ID for a proposed service definition edit scoped to this serverId + environmentId. */
+    proposedServiceEditDraftId?: string;
     pluginPage?: Readonly<{ pluginId: string; localId: string; subPath?: string; view?: string | null }>;
 }>;
+
+const DEPLOYMENT_PROPOSED_SERVICE_EDIT_DRAFT_KIND = 'deployment.proposedServiceEdit.v1' as const;
+
+type StoredDeploymentProposedServiceEditDraft = Readonly<{
+    kind: typeof DEPLOYMENT_PROPOSED_SERVICE_EDIT_DRAFT_KIND;
+    serverId: string;
+    environmentId: string;
+    proposedServiceEdit: DeploymentEnvironmentProposedServiceEditV1;
+}>;
+
+/** Store a private proposed service edit in scoped in-memory handoff state so its values never enter URLs. */
+export function storeDeploymentProposedServiceEditDraft(input: Readonly<{
+    serverId: string;
+    environmentId: string;
+    proposedServiceEdit: DeploymentEnvironmentProposedServiceEditV1;
+}>): string {
+    const proposedServiceEdit = DeploymentEnvironmentProposedServiceEditV1Schema.parse(input.proposedServiceEdit);
+    return storeTempData({
+        kind: DEPLOYMENT_PROPOSED_SERVICE_EDIT_DRAFT_KIND,
+        serverId: input.serverId,
+        environmentId: input.environmentId,
+        proposedServiceEdit,
+    } satisfies StoredDeploymentProposedServiceEditDraft);
+}
+
+/** Non-destructive scoped read so React render replays retain custody until explicitly dismissed or confirmed. */
+export function readDeploymentProposedServiceEditDraft(input: Readonly<{
+    draftId: string | null | undefined;
+    serverId: string;
+    environmentId: string;
+}>): DeploymentEnvironmentProposedServiceEditV1 | null {
+    if (typeof input.draftId !== 'string' || input.draftId.trim().length === 0) return null;
+    const stored = peekTempData<StoredDeploymentProposedServiceEditDraft>(input.draftId);
+    if (
+        stored?.kind !== DEPLOYMENT_PROPOSED_SERVICE_EDIT_DRAFT_KIND
+        || stored.serverId !== input.serverId
+        || stored.environmentId !== input.environmentId
+    ) {
+        return null;
+    }
+    const parsed = DeploymentEnvironmentProposedServiceEditV1Schema.safeParse(stored.proposedServiceEdit);
+    return parsed.success ? parsed.data : null;
+}
+
+/** Discard a proposed service edit draft once its Environment review is dismissed or navigation aborts. */
+export function consumeDeploymentProposedServiceEditDraft(draftId: string | null | undefined): void {
+    if (typeof draftId !== 'string' || draftId.trim().length === 0) return;
+    getTempData(draftId);
+}
 
 /** Native Environment identity never needs a checkout/WorkspaceRef; `deploymentId` opens one of its receipts. */
 export function deploymentEnvironmentRoute(input: DeploymentEnvironmentAddress) {
@@ -61,6 +121,7 @@ export function deploymentEnvironmentRoute(input: DeploymentEnvironmentAddress) 
             ...(input.setup ? { deploymentSetup: input.setup } : {}),
             ...(input.database ? { deploymentService: input.database } : {}),
             ...(input.detachTargetLinkId ? { deploymentDetachTarget: input.detachTargetLinkId } : {}),
+            ...(input.proposedServiceEditDraftId ? { deploymentServiceEditDraftId: input.proposedServiceEditDraftId } : {}),
             ...(input.pluginPage ? {
                 deploymentPlugin: input.pluginPage.pluginId,
                 deploymentPluginPage: input.pluginPage.localId,
@@ -105,6 +166,7 @@ export function buildDeploymentEnvironmentHref(input: DeploymentEnvironmentAddre
         + ('deploymentSetup' in params ? `&deploymentSetup=${encodeURIComponent(params.deploymentSetup!)}` : '')
         + ('deploymentService' in params ? `&deploymentService=${encodeURIComponent(params.deploymentService!)}` : '')
         + ('deploymentDetachTarget' in params ? `&deploymentDetachTarget=${encodeURIComponent(params.deploymentDetachTarget!)}` : '')
+        + ('deploymentServiceEditDraftId' in params ? `&deploymentServiceEditDraftId=${encodeURIComponent(params.deploymentServiceEditDraftId!)}` : '')
         + ('deploymentPlugin' in params ? `&deploymentPlugin=${encodeURIComponent(params.deploymentPlugin!)}&deploymentPluginPage=${encodeURIComponent(params.deploymentPluginPage!)}` : '')
         + ('deploymentPluginPath' in params ? `&deploymentPluginPath=${encodeURIComponent(params.deploymentPluginPath!)}` : '')
         + ('deploymentPluginView' in params ? `&deploymentPluginView=${encodeURIComponent(params.deploymentPluginView!)}` : '');

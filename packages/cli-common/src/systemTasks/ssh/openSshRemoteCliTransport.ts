@@ -27,6 +27,7 @@ export function createOpenSshRemoteCliTransport(input: Readonly<{
   knownHostsPath?: string;
   channel: PublicReleaseRingLabel;
   signal?: AbortSignal;
+  homeFetchImpl?: typeof fetch;
   exec?: DedicatedDaemonBootstrapExec;
   emit?: InteractiveSystemTaskContext['emit'];
 }>): RemoteCliInstallTransport {
@@ -67,6 +68,7 @@ export function createOpenSshRemoteCliTransport(input: Readonly<{
       ...(input.signal ? { signal: input.signal } : {}),
       onPhase: phase => input.emit?.({ type: 'progress', stepId: `ssh.payload.${phase}`, message: PAYLOAD_PHASE_LABELS[phase] }),
     }, {
+      homeFetchImpl: input.homeFetchImpl,
       resolveRemoteReleaseTarget: async ({ signal }) => {
         const result = await exec({ command: [
           "printf '{\"platform\":\"%s\",\"arch\":\"%s\"}\\n'",

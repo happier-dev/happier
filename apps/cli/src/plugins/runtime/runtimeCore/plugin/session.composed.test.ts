@@ -7,7 +7,7 @@ import { createCodexNativeAppServerSessionRuntime } from '../../../../../../../p
 import { createCodexAppServerRuntime, startCodexAppServerRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { RuntimeTurnOperations } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { RpcHandler } from '@/api/rpc/types';
 import type { Credentials, StoredCredentials } from '@/persistence';
 import { registerSessionControlHandlers } from '@/rpc/handlers/sessionControls';
@@ -23,7 +23,7 @@ import { MetadataSchema } from '@happier-dev/session-core/state';
 import { projectAgentPreflightSessionControlsCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
 import { probeAgentModesBestEffort } from '@/capabilities/probes/agentModesProbe';
 import { preflightCatalogEntryFixture } from '@/capabilities/probes/preflightSessionControlsProbeAdapter.testkit';
-import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeNormalizer, type SessionProviderInputOutcome } from '@/agent/runtime/session/input/providerInputOutcome';
+import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeNormalizer, type SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import type { AgentSessionModesSnapshot, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   ProviderConnectionIdSchema,

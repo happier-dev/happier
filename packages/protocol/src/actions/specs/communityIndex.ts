@@ -1,10 +1,13 @@
-import { COMMUNITY_INDEX_ACTION_IDS_V1 as ids } from '../actionIds.js';
+import { COMMUNITY_INDEX_ACTION_IDS_V1 as ids, STORE_ADOPT_ACTION_ID_V1 } from '../actionIds.js';
+import { ARTIFACT_CREATE_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
+import { StoreAdoptInputV1Schema, StoreAdoptResultV1Schema } from '../../registries/registryStoreCopyV1.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import {
   COMMUNITY_INDEX_HTTP_PATH_V1,
+  COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1,
   CommunityIndexAdoptionReceiptV1Schema,
   CommunityIndexCreatorParamsV1Schema,
   CommunityIndexEngagementV1Schema,
@@ -13,8 +16,10 @@ import {
   CommunityIndexLikeInputV1Schema,
   CommunityIndexListingUpdateReceiptV1Schema,
   CommunityIndexMetadataPatchV1Schema,
+  CommunityIndexMineV1Schema,
   CommunityIndexModerateInputV1Schema,
   CommunityIndexModerationReceiptV1Schema,
+  CommunityIndexPurgeInputV1Schema,
   CommunityIndexPresentUserReportInputV1Schema,
   CommunityIndexReportDetailsInputV1Schema,
   CommunityIndexReportParamsV1Schema,
@@ -22,9 +27,22 @@ import {
   CommunityIndexReportsV1Schema,
   CommunityIndexPublishInputV1Schema,
   CommunityIndexPublishReceiptV1Schema,
+  CommunityIndexPublisherPreviewQueryV1Schema,
+  CommunityIndexPublisherPreviewV1Schema,
   CommunityIndexSlugParamsV1Schema,
   CommunityIndexRepublishInputV1Schema,
 } from '../../registries/communityIndexV1.js';
+
+import type { PreNormalizedActionSpec } from '../actionSpecs.js';
+import type { ActionSurfaces } from '../metadata.js';
+import {
+  CommunityIndexAppealActionInputV1Schema, CommunityIndexPublisherReadActionInputV1Schema,
+  CommunityIndexMetadataActionInputV1Schema,
+  CommunityIndexPublishActionInputV1Schema,
+  CommunityIndexRepublishActionInputV1Schema,
+  CommunityIndexWithdrawActionInputV1Schema,
+  splitCommunityIndexPublisherRequestV1,
+} from '../communityIndexPublisher.js';
 
 const root = COMMUNITY_INDEX_HTTP_PATH_V1;
 const listing = `${root}/listings/:slug`;
@@ -52,48 +70,91 @@ const presentUserReport = {
   outputSchema: CommunityIndexReportReceiptV1Schema,
 } as const;
 
+function publisherActionRow<T extends PreNormalizedActionSpec>(row: T, inputSchema: z.ZodMiniType) {
+  return { ...row, inputSchema, serverTransport: { ...row.serverTransport!, inputSchema: row.inputSchema },
+    executionPlacements: ['account', 'machine'] as const,
+    executionPlacementForInput: (input: unknown, _caller: unknown, surface: keyof ActionSurfaces) =>
+      splitCommunityIndexPublisherRequestV1(input) && surface !== 'ui' && surface !== 'cli' ? 'machine' as const : 'account' as const,
+  };
+}
+
+const adoptStoreItem = {
+  id: STORE_ADOPT_ACTION_ID_V1,
+  title: 'Copy Store item',
+  executionChildEffects: [ARTIFACT_CREATE_ACTION_ID_V1],
+  description: 'Copy one pinned Store item into the requesting Account.',
+  safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', returnsContent: 'none',
+  approval: { result: 'required' }, approvalPolicy: { uiConfirmation: 'direct' },
+  requesterAccountContentDemandForInput: () => true,
+  placements: [], surfaces: { ui: true, voice: false, cli: true, rpc: true, mcp: true, agent: true },
+  bindings: { rpcMethod: STORE_ADOPT_ACTION_ID_V1, mcpToolName: 'store_adopt' },
+  inputSchema: StoreAdoptInputV1Schema, outputSchema: StoreAdoptResultV1Schema,
+  cli: { acceptsServerId: true, commands: [{ path: ['store', 'adopt'], visibility: 'canonical' }] },
+  inputHints: { description: 'Copy the selected version into your Account.', fields: [
+    { path: 'kind', title: 'Item kind', widget: 'text', required: true },
+    { path: 'source', title: 'Store source, item ID and version', widget: 'json', required: true },
+  ] },
+} as const satisfies PreNormalizedActionSpec;
+
 export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
-  { ...homeDomainActionRow({ ...publication, id: ids.publish, title: 'Publish to Store',
+  adoptStoreItem,
+  { ...publisherActionRow(homeDomainActionRow({ ...publication, id: ids.publish, title: 'Publish to Store',
     description: 'Publish the reviewed plaintext payload and public byline to the selected Community Index.',
+    inputHints: { description: 'Publish the reviewed content and public byline to the selected Community Index. The public copy is not encrypted.', fields: [], },
     cliPath: ['store', 'publish'], path: `${root}/listings`,
-    inputSchema: CommunityIndexPublishInputV1Schema, outputSchema: CommunityIndexPublishReceiptV1Schema }),
+    inputSchema: CommunityIndexPublishInputV1Schema, outputSchema: CommunityIndexPublishReceiptV1Schema }), CommunityIndexPublishActionInputV1Schema),
     bindings: { mcpToolName: 'store_publish' } },
-  { ...homeDomainActionRow({ ...publication, id: ids.publishVersion, title: 'Publish Store listing version',
+  { ...publisherActionRow(homeDomainActionRow({ ...publication, id: ids.publishVersion, title: 'Publish Store listing version',
     description: 'Publish new reviewed plaintext for an existing Community listing.',
+    inputHints: { description: 'Publish the reviewed new version of a Community listing in plaintext.', fields: [], },
     cliPath: ['store', 'listing', 'publish-version'], path: `${listing}/versions`,
     inputSchema: lazyZodSchema(() => z.strictObject({
       ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexRepublishInputV1Schema.shape,
-    })), outputSchema: CommunityIndexPublishReceiptV1Schema }),
+    })), outputSchema: CommunityIndexPublishReceiptV1Schema }), CommunityIndexRepublishActionInputV1Schema),
     bindings: { mcpToolName: 'store_listing_publish_version' } },
-  { ...homeDomainActionRow({ ...publication, id: ids.updateMetadata, title: 'Edit Store listing',
+  { ...publisherActionRow(homeDomainActionRow({ ...publication, id: ids.updateMetadata, title: 'Edit Store listing',
     description: 'Update the public metadata of an existing listing.',
+    inputHints: { description: 'Update the public metadata of an existing listing.', fields: [], },
     cliPath: ['store', 'listing', 'update-metadata'], path: listing, method: 'PATCH',
     inputSchema: lazyZodSchema(() => z.strictObject({
       ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexMetadataPatchV1Schema.shape,
     }).check(z.refine(({ slug: _slug, ...patch }) => CommunityIndexMetadataPatchV1Schema.safeParse(patch).success))),
-    outputSchema: CommunityIndexListingUpdateReceiptV1Schema }),
+    outputSchema: CommunityIndexListingUpdateReceiptV1Schema }), CommunityIndexMetadataActionInputV1Schema),
     bindings: { mcpToolName: 'store_listing_update_metadata' } },
-  { ...homeDomainActionRow({ ...publication, id: ids.withdraw, title: 'Withdraw Store listing',
-    description: 'Withdraw an existing Community listing from discovery.', cliPath: ['store', 'withdraw'],
+  { ...publisherActionRow(homeDomainActionRow({ ...publication, id: ids.withdraw, title: 'Withdraw Store listing',
+    description: 'Withdraw an existing Community listing from discovery.', inputHints: { description: 'Withdraw an existing Community listing from discovery.', fields: [], }, cliPath: ['store', 'withdraw'],
     path: `${listing}/withdraw`, method: 'DELETE', inputSchema: CommunityIndexSlugParamsV1Schema,
-    outputSchema: CommunityIndexListingUpdateReceiptV1Schema }),
+    outputSchema: CommunityIndexListingUpdateReceiptV1Schema }), CommunityIndexWithdrawActionInputV1Schema),
     bindings: { mcpToolName: 'store_withdraw' } },
   homeDomainActionRow({ ...adoption, id: ids.use, title: 'Record Store use',
-    description: 'Record adoption of a Community listing after the copy succeeds.', cliPath: ['store', 'use'],
+    description: 'Record adoption of a Community listing after the copy succeeds.', inputHints: { description: 'Record adoption of a Community listing after the copy succeeds.', fields: [], }, cliPath: ['store', 'use'],
     path: `${listing}/use`, inputSchema: CommunityIndexSlugParamsV1Schema }),
   homeDomainActionRow({ ...adoption, id: ids.like, title: 'Set Store listing like',
-    description: 'Like a Community listing or remove your like.', cliPath: ['store', 'listing', 'like'], path: `${listing}/like`,
+    description: 'Like a Community listing or remove your like.', inputHints: { description: 'Like a Community listing or remove your like.', fields: [], }, cliPath: ['store', 'listing', 'like'], path: `${listing}/like`,
     inputSchema: lazyZodSchema(() => z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexLikeInputV1Schema.shape })) }),
   homeDomainActionRow({ ...adoption, id: ids.follow, title: 'Set Store creator follow',
-    description: 'Follow or unfollow a Community creator.', cliPath: ['store', 'creator', 'follow'], path: `${root}/creators/:accountId/follow`,
+    description: 'Follow or unfollow a Community creator.', inputHints: { description: 'Follow or unfollow a Community creator.', fields: [], }, cliPath: ['store', 'creator', 'follow'], path: `${root}/creators/:accountId/follow`,
     inputSchema: lazyZodSchema(() => z.strictObject({ ...CommunityIndexCreatorParamsV1Schema.shape, ...CommunityIndexFollowInputV1Schema.shape })) }),
   homeDomainActionRow({ id: ids.engagementRead, title: 'Read Store listing engagement',
-    description: 'Read your current like and creator-follow state for one Community listing.', cliPath: ['store', 'listing', 'engagement'],
+    description: 'Read your current like and creator-follow state for one Community listing.', inputHints: { description: 'Read your current like and creator-follow state for one Community listing.', fields: [], }, cliPath: ['store', 'listing', 'engagement'],
     approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read', mcp: true,
     method: 'GET', path: `${listing}/engagement`, inputSchema: CommunityIndexSlugParamsV1Schema,
     outputSchema: CommunityIndexEngagementV1Schema }),
+  publisherActionRow(homeDomainActionRow({ id: ids.mine, title: 'List my Store listings',
+    description: 'Read your published listings, each with its current status and version. Name one slug to read its full version history.',
+    cliPath: ['store', 'listing', 'mine'],
+    approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read', mcp: true,
+    method: 'GET', path: `${root}/mine`, inputSchema: CommunityIndexPublisherPreviewQueryV1Schema,
+    outputSchema: CommunityIndexMineV1Schema }), CommunityIndexPublisherReadActionInputV1Schema),
+  publisherActionRow(homeDomainActionRow({ id: ids.publisherPreview, title: 'Read Store publisher preview',
+    description: 'Read your public byline for a new listing or preview an exact listing you own.',
+    cliPath: ['store', 'listing', 'publisher-preview'],
+    approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read', mcp: true,
+    method: 'GET', path: COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1,
+    inputSchema: CommunityIndexPublisherPreviewQueryV1Schema, outputSchema: CommunityIndexPublisherPreviewV1Schema }),
+    CommunityIndexPublisherReadActionInputV1Schema),
   homeDomainActionRow({ id: ids.following, title: 'List followed Store creators',
-    returnsContent: 'none', description: 'Read live Community listings from creators you follow.', cliPath: ['store', 'following', 'list'],
+    returnsContent: 'none', description: 'Read live Community listings from creators you follow.', inputHints: { description: 'Read live Community listings from creators you follow.', fields: [], }, cliPath: ['store', 'following', 'list'],
     approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read', mcp: true,
     method: 'GET', path: `${root}/following`, inputSchema: z.strictObject({}), outputSchema: CommunityIndexFollowingV1Schema }),
   { ...homeDomainActionRow({ ...presentUserReport, id: ids.report, title: 'Report Store listing',
@@ -102,23 +163,32 @@ export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.
     inputSchema: lazyZodSchema(() => z.strictObject({
       ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexPresentUserReportInputV1Schema.shape,
     })) }), requiredAuthority: 'present_user' as const },
-  homeDomainActionRow({ ...presentUserReport, id: ids.appeal, mcp: true, title: 'Appeal Store listing restriction',
+  publisherActionRow(homeDomainActionRow({ ...presentUserReport, id: ids.appeal, mcp: true, title: 'Appeal Store listing restriction',
     description: 'Send the publisher’s appeal or counter-notice to the Community Index operator.',
+    inputHints: { description: 'Send the publisher’s appeal or counter-notice to the Community Index operator.', fields: [], },
     cliPath: ['store', 'listing', 'appeal'], path: `${listing}/appeal`,
     inputSchema: lazyZodSchema(() => z.strictObject({
       ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexReportDetailsInputV1Schema.shape,
-    })) }),
+    })) }), CommunityIndexAppealActionInputV1Schema),
   homeDomainActionRow({ id: ids.reports, title: 'List Community Index reports',
-    description: 'Read open Community Index reports as a Home operator.', cliPath: ['operator', 'community-index', 'reports', 'list'],
+    description: 'Read open Community Index reports as a Home operator.', inputHints: { description: 'Read open Community Index reports as a Home operator.', fields: [], }, cliPath: ['operator', 'community-index', 'reports', 'list'],
     approval: { result: 'required' }, safety: 'safe', sideEffectClass: 'read', agent: false, mcp: true,
     method: 'GET', path: `${operator}/reports`, inputSchema: z.strictObject({}), outputSchema: CommunityIndexReportsV1Schema }),
   homeDomainActionRow({ ...moderation, id: ids.restrict, title: 'Restrict Store listing',
     description: 'Remove a Community listing from discovery and direct reads with an audited reason.',
+    inputHints: { description: 'Remove a Community listing from discovery and direct reads with an audited reason.', fields: [], },
     cliPath: ['operator', 'community-index', 'listing', 'restrict'], path: `${operator}/listings/:slug/restrict`, inputSchema: listingModerationInput }),
   homeDomainActionRow({ ...moderation, id: ids.restore, title: 'Restore Store listing',
     description: 'Restore a restricted Community listing with an audited reason.',
+    inputHints: { description: 'Restore a restricted Community listing with an audited reason.', fields: [], },
     cliPath: ['operator', 'community-index', 'listing', 'restore'], path: `${operator}/listings/:slug/restore`, inputSchema: listingModerationInput }),
+  homeDomainActionRow({ ...moderation, id: ids.purge, agent: true, irreversible: true, confirmVerb: 'Purge',
+    title: 'Purge Store listing',
+    description: 'Permanently delete Community Index listing metadata and published bytes for a legal or abuse removal. An optional version limits deletion to that version. Referencing messages fall back to :label:. Reports and appeals are retained.',
+    cliPath: ['operator', 'community-index', 'listing', 'purge'], path: `${operator}/listings/:slug/purge`,
+    inputSchema: lazyZodSchema(() => z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexPurgeInputV1Schema.shape })) }),
   homeDomainActionRow({ ...moderation, id: ids.dismiss, title: 'Dismiss Community Index report',
     description: 'Dismiss a Community Index report with an audited reason.',
+    inputHints: { description: 'Dismiss a Community Index report with an audited reason.', fields: [], },
     cliPath: ['operator', 'community-index', 'report', 'dismiss'], path: `${operator}/reports/:reportId/dismiss`, inputSchema: reportModerationInput }),
 ] as const));

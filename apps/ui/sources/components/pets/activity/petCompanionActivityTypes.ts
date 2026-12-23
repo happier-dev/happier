@@ -16,4 +16,6 @@ export type PetCompanionActivityModel = Readonly<{
 export type BuildPetCompanionActivityModelInput = Readonly<{
     projection: SharedActivityProjection;
     dismissedTrayItemKeys?: ReadonlySet<string> | readonly string[];
+    /** The Session the person is looking at (`sessionAddressKey`): the pet's bubble does not name it back to them. */
+    viewedSessionKey?: string | null;
 }>;

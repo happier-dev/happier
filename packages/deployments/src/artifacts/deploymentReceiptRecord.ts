@@ -1,8 +1,6 @@
 import { z } from '@happier-dev/protocol/zodRuntimePolicy';
-import { DeploymentReceiptHeaderV1Schema, DeploymentReceiptMetadataV1Schema, DeploymentReceiptListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentReceiptHeaderV1Schema, DeploymentReceiptListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentStateV1Schema, deploymentInProgressStates, DeploymentStepV1Schema } from '@happier-dev/protocol/deployments/deploymentStateV1';
-import { DeploymentContentV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
-import { deploymentStoredContentV1Schema } from './storedDeploymentContent.js';
 
 type DeploymentPromotionEnvironment = Readonly<{ id: string; protection: string; projectSourceId: string }>;
 
@@ -55,12 +53,8 @@ export {
     DeploymentContentV1Schema,
     type DeploymentContentV1,
 } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
-export const DeploymentStoredContentV1Schema = deploymentStoredContentV1Schema(DeploymentContentV1Schema);
-export type DeploymentStoredContentV1 = z.infer<typeof DeploymentStoredContentV1Schema>;
-export const DeploymentV1Schema = z.extend(DeploymentReceiptMetadataV1Schema, {
-    content: DeploymentStoredContentV1Schema,
-});
-export type DeploymentV1 = z.infer<typeof DeploymentV1Schema>;
+export { DeploymentStoredContentV1Schema, DeploymentV1Schema, type DeploymentStoredContentV1, type DeploymentV1 }
+    from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
 export { DeploymentReceiptHeaderV1Schema };
 export type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol';
 export { DeploymentReceiptListResultV1Schema };

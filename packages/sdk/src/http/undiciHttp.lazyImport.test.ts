@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { build } from 'esbuild';
 import { describe, expect, it } from 'vitest';
 
@@ -13,8 +14,8 @@ const REPO_ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 const SDK_INDEX_SOURCE_URL = new URL('../index.ts', import.meta.url).href;
 const TEST_TOKEN = 'hap_v1_123e4567-e89b-42d3-a456-426614174000_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 
-describe('undiciHttp lazy import cost contract', () => {
-  it('sends a request and closes when Undici is loaded from a split ESM chunk', async () => {
+describe('Undici HTTP exchange on Node', () => {
+  it('decodes gzip and closes when Undici is loaded from a split ESM chunk', async () => {
     const output = await mkdtemp(join(tmpdir(), 'happier-sdk-undici-chunk-'));
     try {
       await build({
@@ -29,8 +30,12 @@ describe('undiciHttp lazy import cost contract', () => {
       });
       const code = [
         'import { createServer } from "node:http";',
+        'import { gzipSync } from "node:zlib";',
         'import { createHttpExchange } from "./undiciHttp.mjs";',
-        'const server = createServer((_request, reply) => reply.end("sdk-loopback"));',
+        'const server = createServer((_request, reply) => {',
+        '  reply.setHeader("content-encoding", "gzip");',
+        '  reply.end(gzipSync("sdk-loopback"));',
+        '});',
         'await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));',
         'const exchange = createHttpExchange();',
         'try {',
@@ -99,6 +104,41 @@ describe('undiciHttp lazy import cost contract', () => {
     } finally {
       await exchange.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it.each(['abort', 'close'] as const)('settles an unfinished gzip body on %s', async (ending) => {
+    const payload = Buffer.from('first streamed chunk');
+    const compressed = gzipSync(payload);
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-encoding': 'gzip', 'content-length': compressed.length });
+      response.write(compressed.subarray(0, -8)); // Hold back the gzip footer so the body remains open.
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP test endpoint.');
+
+    const exchange = createHttpExchange();
+    const controller = new AbortController();
+    try {
+      const response = await exchange.request(new URL(`http://127.0.0.1:${address.port}/stream`), {
+        method: 'GET', headers: {}, signal: controller.signal,
+      });
+      const body = response.body[Symbol.asyncIterator]();
+      expect(await body.next()).toEqual({ done: false, value: payload });
+
+      if (ending === 'abort') {
+        const reason = new Error('Canceled by the caller');
+        const failed = expect(body.next()).rejects.toBe(reason);
+        controller.abort(reason);
+        await failed;
+      } else {
+        const failed = expect(body.next()).rejects.toBeInstanceOf(Error);
+        await Promise.all([failed, exchange.close()]);
+      }
+    } finally {
+      await exchange.close();
+      await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
 });

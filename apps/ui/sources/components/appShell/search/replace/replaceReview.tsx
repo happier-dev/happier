@@ -531,7 +531,9 @@ function reviewSections(
     const label =
       model.error === 'invalid_pattern'
         ? t('universalSearch.replace.invalidPattern')
-        : model.error === 'update_required'
+        : model.error === 'root_too_broad'
+          ? t('universalSearch.content.rootTooBroad')
+          : model.error === 'update_required'
           ? t('universalSearch.replace.updateRequired', {
               machine: context.machineLabel,
             })
@@ -551,7 +553,7 @@ function reviewSections(
               tone="danger"
               label={label}
               action={
-                model.error === 'invalid_pattern' ? undefined : (
+                model.error === 'invalid_pattern' || model.error === 'root_too_broad' ? undefined : (
                   <TextLinkButton
                     tone="strong"
                     size="meta"

@@ -1,5 +1,6 @@
 import { act, useState, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { Dimensions, View } from 'react-native';
 
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import {
@@ -27,6 +28,36 @@ function listTree(context: ReturnType<typeof createSurfaceContext>, children: Re
     </PluginUiProvider>
   );
 }
+
+describe('plugin-ui ItemGroup section action', () => {
+  it.each([
+    ['trailing', 'row'],
+    [undefined, 'column'],
+  ] as const)('keeps a described section\'s lone icon on the title line on a phone when it is %s', (actionLayout, direction) => {
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+    const context = createSurfaceContext();
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <ItemGroup
+          title="Connections"
+          description="Apps and accounts Happier can talk through"
+          surface="none"
+          actionLayout={actionLayout}
+          action={<View testID="section-add" style={{ width: 32, height: 32 }} />}
+        >
+          <Item title="Happier QA" />
+        </ItemGroup>
+      </PluginUiProvider>,
+    );
+    try {
+      const heading = view.container.querySelector<HTMLElement>('[data-testid="section-add"]')!.parentElement!.parentElement!;
+      expect(heading.style.flexDirection).toBe(direction);
+    } finally {
+      view.unmount();
+      dimensions.mockRestore();
+    }
+  });
+});
 
 describe('plugin-ui List item presentation', () => {
   it('exposes only the opened Item as current and moves that state when another opens', () => {

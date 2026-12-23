@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createSession } from './sessions';
+import { createSession, createSessionWithCiphertexts } from './sessions';
 
 function createFakeResponse(body: unknown, opts?: { status?: number }) {
   const status = opts?.status ?? 200;
@@ -36,4 +36,13 @@ describe('createSession', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('names the refusal Home answered with', async () => {
+    globalThis.fetch = vi.fn(async () => createFakeResponse({
+      error: 'Session metadata privacy upgrade required', code: 'metadata_privacy_upgrade_required',
+    }, { status: 409 })) as any;
+
+    await expect(createSessionWithCiphertexts({
+      baseUrl: 'http://localhost:1234', token: 'token', metadataCiphertextBase64: 'AA==',
+    })).rejects.toThrow('metadata_privacy_upgrade_required');
+  });
 });

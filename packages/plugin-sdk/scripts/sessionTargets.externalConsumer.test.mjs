@@ -38,14 +38,14 @@ test('generated external Action clients accept shared targets without widening e
     const roleSet: PluginActionInputById['session.role.set'] = { sessionId: genericTarget, roleId: 'orchestrator' };
     const roleOverride: PluginActionInputById['session.roles.override.set'] = { sessionId: workers, roleId: 'orchestrator', workspaceWrites: 'deny' };
     const roleOverrideClear: PluginActionInputById['session.roles.override.clear'] = { sessionId: workers, roleId: 'orchestrator' };
-    const roleAdd: PluginActionInputById['session.roles.add'] = { sessionId: workers, roleId: 'scout', role: {
-      name: 'Scout', instructions: 'Read and report.', runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true,
+    const roleAdd: PluginActionInputById['session.roles.add'] = { sessionId: workers, row: {
+      rowId: 'scout', as: 'session', label: 'Scout', job: 'Read and report.',
     } };
-    const roleRemove: PluginActionInputById['session.roles.remove'] = { sessionId: workers, roleId: 'scout' };
+    const roleRemove: PluginActionInputById['session.roles.remove'] = { sessionId: workers, rowId: 'scout' };
     const notes: PluginActionInputById['session.notes.set'] = { sessionId: { selector: 'manager' }, notes: 'Verify before reporting.' };
     const applyRoles: PluginActionInputById['session.roles.apply_to_reports'] = { sessionId: { selector: 'self' } };
-    // @ts-expect-error Role identity is not a Session selector.
-    const invalidRole: PluginActionInputById['session.roles.remove'] = { sessionId: workers, roleId: workers };
+    // @ts-expect-error A crew row's identity is not a Session selector.
+    const invalidRow: PluginActionInputById['session.roles.remove'] = { sessionId: workers, rowId: workers };
     // @ts-expect-error The manager CAS witness remains an exact identity, not an operational selector.
     const invalidManager: PluginActionInputById['session.manager.set'] = { sessionId: workers, managerSessionId: null, expectedManagerSessionId: workers };
     const inspect: PluginActionInputById['session.targets.resolve'] = {

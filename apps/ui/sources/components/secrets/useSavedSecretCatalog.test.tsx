@@ -5,7 +5,7 @@ import { SavedSecretResourceMaterialV1Schema } from '@happier-dev/protocol/accou
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
-import { createDeferred, createRenderCommitCounter, renderHook, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
+import { createDeferred, createRenderCommitCounter, renderHook, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -63,9 +63,44 @@ describe('useSavedSecretCatalog resource authority', () => {
         const details = alert?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
         expect(details).toBeDefined();
         details?.onPress?.();
-        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain('resource_changed');
+        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain('revision_conflict');
         expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain('dispatch');
         expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).not.toContain('private-draft-value');
+    });
+
+    it.each([
+        { refusal: 'in use', mode: 'plain', status: 400, error: 'resource_in_use' },
+        { refusal: 'in use', mode: 'e2ee', status: 400, error: 'resource_in_use' },
+        { refusal: 'forbidden', mode: 'plain', status: 403, error: 'forbidden' },
+    ] as const)('says why a secret could not be deleted and keeps the secret ($refusal, $mode)', async ({ refusal, mode, status, error }) => {
+        const settings = settingsParse({ secrets: [],
+            actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'secrets.delete': ['ui'] } }),
+        });
+        home = await createSecretSettingsTestHarness({ mode, settings, ...(refusal === 'in use' ? { rawSettings: { ...settings,
+            providerSettingsV1: { secretBindingsByConnectionId: { work: { account: { apiKey: 'happier:shared-secret:v1:resource-a' } } } },
+        } } : {}), handleRequest: async path => path === '/v1/account/saved-secrets/resources/delete'
+            ? Response.json({ error }, { status }) : null });
+        const { entry } = await home.addOwnerResource(mode);
+        home.resources[0] = SavedSecretResourceMaterialV1Schema.parse({ ...home.resources[0],
+            entry: { ...entry, audience: { accounts: [], teams: [], groups: [] } } });
+        const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const hook = await renderHook(() => useSavedSecretCatalog({ includeMaterial: true, scope: home!.scope }));
+        await vi.waitFor(() => expect(hook.getCurrent().personalSecrets).toHaveLength(1));
+        vi.mocked(Modal.alert).mockClear();
+
+        await act(async () => { expect(await hook.getCurrent().personalMutations.delete(hook.getCurrent().personalSecrets[0]!)).toBe(false); });
+        expect(Modal.alert).toHaveBeenCalledTimes(1);
+        const [title, body] = vi.mocked(Modal.alert).mock.calls[0]!;
+        if (refusal === 'in use') {
+            expect(title).toBe(t('secrets.catalog.inUseTitle'));
+            expect(body).not.toBe(t('secrets.catalog.inUseBody', { places: '' }));
+        } else {
+            const { resolveActionExecutionErrorMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+            expect(body).toBe(resolveActionExecutionErrorMessage({ code: 'forbidden' }, t('secrets.catalog.operationFailed')));
+        }
+        expect(hook.getCurrent().personalSecrets).toHaveLength(1);
     });
 
     it('keeps the private creation Home cause when rejecting the promise consumed by editors', async () => {
@@ -107,7 +142,7 @@ describe('useSavedSecretCatalog resource authority', () => {
         }, { surface: 'ui', authority: 'present_user', serverId: home.scope.serverId, expectedAccountId: home.scope.accountId });
         expect(refusedReads, result.ok ? 'unexpected_success' : JSON.stringify(result)).toBeGreaterThan(0);
         if (refusal === 'denied') expect(result).toMatchObject({ ok: false,
-            errorCode: 'account-encryption-currentness-unavailable', details: { httpStatus: 403 } });
+            errorCode: 'forbidden', details: { httpStatus: 403 } });
         else {
             expect(result.ok).toBe(false);
             expect(JSON.stringify(result)).not.toContain('private-boundary-message');

@@ -3,7 +3,7 @@ import axios from '@/api/client/credentialAxios';
 import type { UsageEventIngestRequest, UsageNativeAccountingSubject, UsageNativeAccountingEvidence, UsageRequestAttribution } from '@happier-dev/protocol';
 import {
     isUsageEventIngestRefusalCode, readUsageEventIngestRefusalCode, USAGE_NATIVE_EVENT_INGEST_BATCH_PATH,
-    UsageNativeEventIngestBatchResponseSchema, type UsageEventIngestRefusalCode, type UsageNativeSourceCoverage,
+    UsageNativeEventIngestBatchResponseSchema, type UsageAccountRuntimeEventIngestRequest, type UsageEventIngestRefusalCode, type UsageNativeSourceCoverage,
 } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { readActionCredentialScopeDeniedHttpFailureV1, type ActionCredentialScopeDeniedFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -14,7 +14,7 @@ import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLo
 import { logger } from '@/ui/logger';
 
 import type { UsageObservation } from './usageObservation';
-import { buildUsageEventIngestRequest } from './buildUsageEventIngestRequest';
+import { buildAccountRuntimeUsageEventIngestRequest, buildUsageEventIngestRequest } from './buildUsageEventIngestRequest';
 
 type PostJsonResult = Readonly<{ ok: true; data?: unknown }>;
 
@@ -191,14 +191,14 @@ export function createUsageObservationPublisher(params: Readonly<{
     }
 
     async function publishOverHttp(
-        request: UsageEventIngestRequest,
-        native: boolean,
+        request: UsageEventIngestRequest | UsageAccountRuntimeEventIngestRequest,
+        recognizesIngestRefusals: boolean,
         signal: AbortSignal | undefined,
     ): Promise<UsageObservationPublishResult> {
-        const result = await postWithBearerRecovery(USAGE_EVENT_INGEST_PATH, request, native, signal);
+        const result = await postWithBearerRecovery(USAGE_EVENT_INGEST_PATH, request, recognizesIngestRefusals, signal);
         if (result.ok) return { status: 'sent', transport: 'http' };
         if (result.errorCode) return { status: 'failed', errorCode: result.errorCode };
-        return isUnsupportedHttpStatus(result.status) || (native && result.status === 400)
+        return isUnsupportedHttpStatus(result.status) || (recognizesIngestRefusals && result.status === 400)
             ? { status: 'unsupported' } : publishFailure(result.error);
     }
 
@@ -329,6 +329,10 @@ export function createUsageObservationPublisher(params: Readonly<{
             }
             const failure = await flush();
             return settled(failure);
+        },
+        async publishAccountRuntime(input: Pick<UsageObservationPublishInput, 'observation' | 'observedAt' | 'externalKey'>): Promise<UsageObservationPublishResult> {
+            const request = buildAccountRuntimeUsageEventIngestRequest({ ...input, observedAt: input.observedAt ?? Date.now() });
+            return request ? await publishOverHttp(request, true, undefined) : { status: 'skipped' };
         },
         async publish(input: UsageObservationPublishInput): Promise<UsageObservationPublishResult> {
             if (input.signal?.aborted) return { status: 'failed' };

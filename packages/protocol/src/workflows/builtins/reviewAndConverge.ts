@@ -100,6 +100,7 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
         const transcript = includeSessionTranscript && transcriptInput ? [input('transcriptInput')] : [];
         const reviewerId = reviewReviewerIdForSelectionV1(reviewerIndex, stepIndex);
         const onlyWhen = reviewerLeafRunsWhenV1(reviewerId);
+        const verification = stage.kind === 'verify' ? { reviewVerification: round } : {};
         if (reviewer.kind === 'engine') {
           // Native Workflow reviewers run in the admitted workspace. The source
           // Session stays in round preparation and Apply, not their Run target.
@@ -111,6 +112,7 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
           const bindings: Record<string, WorkflowActionFieldBindingV1> = Object.fromEntries(Object.entries(leafInput)
             .filter(([, value]) => value !== undefined).map(([key, value]) => [key, literal(StrictJsonValueSchema.parse(value))]));
           return [{ id: `branch-${reviewerId}`, blocks: [{ kind: 'action' as const, id: reviewerId, name: 'Run the selected reviewer', actionId: 'review.start', onlyWhen,
+            ...verification,
             ...(reviewer.roleId ? { execution: { roleId: reviewer.roleId } } : {}),
             input: { ...bindings, target: literal({ kind: 'detached' }), reviewers: literal([StrictJsonValueSchema.parse(participant)]),
               instructions: { kind: 'text' as const,
@@ -129,6 +131,7 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
           ? { ...participant, launch: { ...reviewer.launch, permissionMode: 'read-only' } } : participant);
         declarations.push({ name: participantName, valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } });
         return [{ id: `branch-${reviewerId}`, blocks: [{ kind: 'step' as const, id: reviewerId, name: 'Review with the selected participant', onlyWhen,
+          ...verification,
           document: document(instructions), execution: { participant: { kind: 'input' as const, name: participantName }, permissionMode: 'read-only' as const },
           input: [prepared, literal({ kind: 'review_session.v1', reviewerId }), ...previous, ...transcript], result: { kind: 'json' as const, schema: reviewTerminalSchema() },
         }] }];

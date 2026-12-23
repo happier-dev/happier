@@ -111,7 +111,7 @@ import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/pl
 import { createSessionRuntimeModesPublisher } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { evaluateNativeForkEligibility, readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents';
-import { createAgentSessionTurnInvariant } from '@/agent/runtime/session/turn/agentSessionTurnInvariant';
+import { createAgentSessionTurnInvariant } from '@happier-dev/agent-session-host/agentSessionTurnInvariant';
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
@@ -128,6 +128,7 @@ import { ingestBundledPluginManifest, readBundledPluginManifestInput } from '@/p
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { PLUGIN_MANIFEST as ANTIGRAVITY_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/antigravity/src/manifest';
 import { QWEN_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/qwen/src/agent/acp/definition';
+import { GROK_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/grok/src/agent/acp/definition';
 import { GROK_ACP_HISTORY } from '../../../../../../../packages/plugins/grok/src/agent/acp/historyControls';
 import { normalizePluginDeclarativeAcpRuntime } from '../definition/plugin';
 
@@ -324,6 +325,23 @@ function writePublicComposerAgent(dir: string): string {
       const selectedOptions = {};
       // FX 0.0.14 session/new capture, 2026-10-27; E-fx-live-probe.md §3.
       let configCatalog = ${JSON.stringify(createFxConfigOptionsFixture())};
+      const cursorConfigOptions = () => [
+        { id: 'model', name: 'Model', category: 'model', type: 'select',
+          currentValue: selectedModel ?? 'default',
+          options: [{ value: 'default', name: 'Auto' }, { value: 'gpt-6-luna', name: 'Luna' }] },
+        ...(selectedModel === 'gpt-6-luna' ? [{
+          id: 'reasoning', name: 'Reasoning', category: 'thought_level', type: 'select',
+          currentValue: selectedOptions.reasoning ?? 'medium',
+          options: [{ value: 'none', name: 'None' }, { value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }],
+        }] : []),
+      ];
+      const grokConfigOptions = () => [
+        { id: 'model', name: 'Model', category: 'model', type: 'select',
+          currentValue: 'grok-4.7', options: [{ value: 'grok-4.7', name: 'Grok 4.7' }] },
+        { id: 'reasoning_effort', name: 'Reasoning effort', category: 'thought_level', type: 'select',
+          currentValue: selectedOptions.reasoning_effort ?? 'high',
+          options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
+      ];
       const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
       // This scripted ACP producer supports these concrete modes for the raw-policy scenario.
       // Advertisement and setter admission share the producer's catalog.
@@ -344,6 +362,8 @@ function writePublicComposerAgent(dir: string): string {
               options: [{ value: 'brief', name: 'Brief' }, { value: 'thorough', name: 'Thorough' }] },
           ];
         }
+        if (result.sessionId && scenario === 'grok-native-controls') result.configOptions = grokConfigOptions();
+        if (result.sessionId && scenario === 'cursor-scoped-reasoning') result.configOptions = cursorConfigOptions();
         if (result.sessionId && scenario === 'config-catalog') {
           result.configOptions = configCatalog;
           send({ jsonrpc: '2.0', method: 'session/update', params: {
@@ -687,6 +707,29 @@ function writePublicComposerAgent(dir: string): string {
               ok(request.id, {});
             }
           } else if (request.method === 'session/set_config_option') {
+            if (scenario === 'grok-native-controls') {
+              const { configId, value } = request.params;
+              const option = grokConfigOptions().find(option => option.id === configId);
+              if (!option?.options.some(choice => choice.value === value)) {
+                send({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'Unavailable control' } });
+                continue;
+              }
+              selectedOptions[configId] = value;
+              ok(request.id, { configOptions: grokConfigOptions() });
+              continue;
+            }
+            if (scenario === 'cursor-scoped-reasoning') {
+              const { configId, value } = request.params;
+              const option = cursorConfigOptions().find(option => option.id === configId);
+              if (!option?.options.some(choice => choice.value === value)) {
+                send({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'Unavailable control' } });
+                continue;
+              }
+              if (configId === 'model') selectedModel = value;
+              else selectedOptions[configId] = value;
+              ok(request.id, { configOptions: cursorConfigOptions() });
+              continue;
+            }
             if (scenario === 'config-catalog') {
               if (request.params.configId === 'provider' && request.params.value === 'gateway') {
                 send({ jsonrpc: '2.0', id: request.id, error: { code: -32600,
@@ -1237,6 +1280,10 @@ function writePublicComposerAgent(dir: string): string {
                 updateRaw(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } });
               } else {
                 if (input === 'text') update(sessionId, 'Cursor reply');
+                if (input === 'billing' || input === 'billing-followed-by-text') {
+                  update(sessionId, '\\n\\nAdd a payment method to continue');
+                  if (input === 'billing-followed-by-text') update(sessionId, ' is the notice shown in the example.');
+                }
                 if (input === 'tools' || input === 'text') {
                   updateRaw(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'native-read-' + input, title: 'Read file', kind: 'read', status: 'in_progress', rawInput: { path: 'file.txt' } });
                   updateRaw(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'native-read-' + input, status: 'completed', rawOutput: { text: 'tool output' } });
@@ -1590,6 +1637,9 @@ function writePublicComposerAgent(dir: string): string {
               || scenario === 'projected-config-models'
             ) {
               update(sessionId, JSON.stringify({ selectedMode, selectedModel, selectedOptions }));
+              ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'grok-native-controls') {
+              update(sessionId, selectedOptions.reasoning_effort ?? 'high');
               ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario === 'auth' || scenario === 'auth-dynamic') {
               update(sessionId, JSON.stringify({ lifecycleMethods, initializeMetadata, newSessionMetadata }));
@@ -2555,6 +2605,7 @@ describe('createPublicAcpSession', () => {
           if (scope === 'finite') {
             for (const [input, expected] of [
               ['text', 'run-complete'], ['empty', 'cursor_empty_provider_response'], ['limited', 'acp_turn_failed'],
+              ['billing', 'cursor_payment_method_required'],
             ] as const) {
               const run = await createExecutionRunHostBackendFromConversationRuntime({
                 request: { ...request, input: { text: input } }, openConversation: () => openConversation(input),
@@ -2565,6 +2616,7 @@ describe('createPublicAcpSession', () => {
                 await vi.waitFor(() => expect(events.find(event => event.kind === 'run-complete' || event.kind === 'run-failed'))
                   .toMatchObject(expected === 'run-complete' ? { kind: expected } : { kind: 'run-failed', diagnostic: { code: expected } }));
                 if (input === 'text') expect(events).toContainEqual(expect.objectContaining({ kind: 'output-delta', text: 'Cursor reply' }));
+                if (input === 'billing') expect(events.some(event => event.kind === 'output-delta')).toBe(false);
                 if (input === 'limited') expect(events.find(event => event.kind === 'run-failed'))
                   .toMatchObject({ diagnostic: { details: { stopReason: 'max_tokens' } } });
               } finally { watch.dispose(); await run.dispose(); }
@@ -2588,6 +2640,7 @@ describe('createPublicAcpSession', () => {
               for (const [input, expected] of [
                 ['text', 'turn-complete'], ['empty', 'cursor_empty_provider_response'], ['tools', 'cursor_empty_provider_response'],
                 ['limited', 'acp_turn_failed'], ['cancelled', 'turn-cancelled'], ['refused', 'acp_turn_refused'],
+                ['billing', 'cursor_payment_method_required'], ['billing-followed-by-text', 'turn-complete'],
               ] as const) {
                 const turnId = `cursor-${input}`;
                 await expect(conversation.send({ inputIds: [turnId], input: { text: input },
@@ -2602,6 +2655,24 @@ describe('createPublicAcpSession', () => {
                   .toMatchObject(expected === 'turn-complete' ? { kind: expected } : expected === 'turn-cancelled'
                     ? { kind: expected, cause: 'user' } : { kind: 'turn-failed', diagnostic: { code: expected } }));
                 if (input === 'text') expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'Cursor reply', turnId }));
+                if (input === 'billing' || input === 'billing-followed-by-text') {
+                  const assistantText = events.flatMap(event => event.kind === 'message-delta' && event.turnId === turnId
+                    && event.channel === 'assistant' ? [event.text] : []).join('');
+                  if (input === 'billing-followed-by-text') {
+                    expect(assistantText.trim()).toBe('Add a payment method to continue is the notice shown in the example.');
+                  } else {
+                    expect(assistantText).toBe('');
+                    const failure = events.find(event => event.kind === 'turn-failed' && event.turnId === turnId);
+                    if (failure?.kind !== 'turn-failed') throw new Error('Expected the billing refusal');
+                    expect(failure.diagnostic.details).toMatchObject({ runtimeAuthClassification: {
+                      kind: 'plan', quotaScope: 'account', serviceId: 'happier.agent.cursor/cursor-account',
+                    } });
+                    const issue = classifyPrimarySessionRuntimeIssue({ provider: 'cursor', cause: 'session_error', error: failure.diagnostic });
+                    expect(issue).toMatchObject({ code: 'cursor_payment_method_required', status: 'failed', usageLimit: {
+                      quotaScope: 'account', action: { kind: 'open_url', labelKey: 'cursor_billing', url: 'https://cursor.com/dashboard' },
+                    } });
+                  }
+                }
                 if (input === 'text' || input === 'tools') {
                   const call = events.find(event => event.kind === 'tool-call' && event.turnId === turnId);
                   expect(call).toMatchObject({ kind: 'tool-call' });
@@ -3841,6 +3912,65 @@ describe('createPublicAcpSession', () => {
     });
   });
 
+  it('applies reasoning first advertised by the selected ACP model before the first turn and can switch it live', async () => {
+    await withTempDir('happier-public-acp-cursor-scoped-reasoning-', async dir => {
+      const fixture = createFixture(dir, 'cursor-scoped-reasoning');
+      const configuration = {
+        mode: { value: null, updatedAtMs: 0 }, model: { value: 'gpt-6-luna', updatedAtMs: 1, selectionSource: 'explicit' as const },
+        permissionIntent: { value: null, updatedAtMs: 0 }, options: {
+          reasoning: { value: 'none', updatedAtMs: 1 },
+          unavailable: { value: 'ignored', updatedAtMs: 1 },
+        },
+      };
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-cursor-scoped-reasoning', cwd: dir,
+        configuration,
+      }, { ...fixture.options, definition: { mcp: { policy: 'drop' }, modelConfigOptionId: 'model' } }, fixture.dependencies);
+      const expectEffort = (effort: string) => expect(fixture.readModels()).toMatchObject({
+        currentModelId: 'gpt-6-luna',
+        models: expect.arrayContaining([expect.objectContaining({ id: 'gpt-6-luna',
+          modelOptions: expect.arrayContaining([expect.objectContaining({ id: 'reasoning', currentValue: effort })]),
+        })]),
+      });
+      try {
+        expectEffort('none');
+        await expect(session.updateConfiguration!({ ...configuration, options: {
+          reasoning: { value: 'low', updatedAtMs: 2 },
+        } })).resolves.toMatchObject({ status: 'applied', changed: ['options.reasoning'] });
+        expectEffort('low');
+      } finally { await session.dispose(); }
+    });
+  });
+
+  it('delivers live Grok effort through the advertised ACP option on the next prompt', async () => {
+    await withTempDir('happier-public-acp-grok-effort-', async dir => {
+      const fixture = createFixture(dir, 'grok-native-controls');
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-grok-effort', cwd: dir }, {
+        ...fixture.options,
+        definition: { mcp: { policy: 'drop' }, models: GROK_ACP_RUNTIME_DEFINITION.models },
+      }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(event); });
+      try {
+        expect(fixture.readModels()).toMatchObject({
+          currentModelId: 'grok-4.7',
+          models: [expect.objectContaining({ modelOptions: [expect.objectContaining({
+            id: 'reasoning_effort', currentValue: 'high',
+          })] })],
+        });
+        await expect(session.updateConfiguration!({
+          mode: { value: null, updatedAtMs: 0 },
+          model: { value: null, updatedAtMs: 0 },
+          permissionIntent: { value: null, updatedAtMs: 0 },
+          options: { reasoning_effort: { value: 'low', updatedAtMs: 1 } },
+        })).resolves.toMatchObject({ status: 'applied', changed: ['options.reasoning_effort'] });
+        await session.send({ inputIds: ['grok-effort'], input: { text: 'report applied effort' },
+          delivery: { kind: 'newTurn', turnId: 'grok-effort' } });
+        await collectUntil(events, 'turn-complete');
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'low' }));
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
   it('publishes full ACP configuration catalogs, setter responses, notification refresh and live commands', async () => {
     await withTempDir('happier-public-acp-config-catalog-', async (dir) => {
       const fixture = createFixture(dir, 'config-catalog');
@@ -4072,6 +4202,7 @@ describe('createPublicAcpSession', () => {
         expect(fixture.readModels()).toEqual({
           observedAt: expect.any(Number),
           currentModelId: 'provider-current',
+          currentModelEvidence: 'provider_observed',
           models: [{
             id: 'provider-current',
             name: 'Provider current',

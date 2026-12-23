@@ -75,6 +75,18 @@ export const WorkspaceWorkerPreferenceExpectationV1Schema = lazyZodSchema(() => 
 ]));
 export type WorkspaceWorkerPreferenceExpectationV1 = z.infer<typeof WorkspaceWorkerPreferenceExpectationV1Schema>;
 
+export const WorkspaceWorkerPreferenceGetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  workspace: WorkspaceExecutionConfigAddressV1Schema,
+}));
+export const WorkspaceWorkerPreferenceResetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkspaceWorkerPreferenceGetInputV1Schema, {
+  expectedRevision: WorkspaceExecutionConfigRevisionV1Schema,
+  expected: WorkspaceWorkerPreferenceExpectationV1Schema,
+})));
+export const WorkspaceWorkerPreferenceSetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkspaceWorkerPreferenceResetInputV1Schema, {
+  next: WorkspaceWorkerPreferenceV1Schema,
+})));
+export const WorkspaceWorkerPreferenceSetInputV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(WorkspaceWorkerPreferenceSetInputV1Schema));
+
 const PreferenceObservationSchema = lazyZodSchema(() => z.object({
   preference: WorkspaceWorkerPreferenceV1Schema,
   revision: WorkspaceExecutionConfigRevisionV1Schema,

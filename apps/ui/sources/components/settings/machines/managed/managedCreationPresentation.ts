@@ -83,6 +83,16 @@ export function managedCreationSetup(machine: ManagedMachineReadSnapshotV1, oper
     return { ...setup, recoveryActions };
 }
 
+/**
+ * The one step a stopped Setup leads with. Setup runs on the machine itself, so it can only be retried where the machine
+ * answers; until then finishing its installation is the only thing that helps. `null`: Setup isn't waiting.
+ */
+export function resolveManagedSetupMainStep(setup: ReturnType<typeof managedCreationSetup>,
+    installation: Readonly<{ canRetry: boolean; guestOnline: boolean | undefined }>): 'setup' | 'installation' | null {
+    if (!setup?.recoveryActions.includes('retrySetup')) return null;
+    return installation.canRetry && installation.guestOnline !== true ? 'installation' : 'setup';
+}
+
 /** What the page knows beside the row: the controller's name and presence, and the provider's display name. */
 export type ManagedCreationContext = Readonly<{
     controller?: Readonly<{ name: string; online: boolean }>;

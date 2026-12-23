@@ -10,7 +10,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { resolveInboxItemPageRoute, type InboxItemFocus } from './inboxItemFocus';
 import { readInboxWorkflowRunTitle } from './workGroups/inboxWorkflowReason';
 import { formatAutomationRunStateLabel } from '@/components/automations/list/automationListFormatting';
-import { reviewSubjectLabel } from '@/components/reviews/list/reviewSubjectLabel';
+import { reviewAttentionByline } from '@/components/reviews/list/reviewSubjectLabel';
 import { formatReviewRequesterByline, reviewRequesterPrincipal } from '@/components/reviews/reviewRequesterPresentation';
 import type { SessionQuestionContextV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import type { PersonalFollowOnceOccurrenceV1, PersonalRunFollowOnceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
@@ -410,8 +410,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                 facts: { word: t('inbox.work.healthNotice.failing') } }) } : {};
             const review = entry.header.reviewAttention;
             const reviewByline = review ? { sourceLabel: [
-                t(review.requestedVerdict ? 'reviewWalkthrough.detail.requestedFromYou' : 'reviewWalkthrough.collection.needsYourDecision'),
-                reviewSubjectLabel(review.subjectKind),
+                reviewAttentionByline(review),
                 formatReviewRequesterByline(reviewRequesterPrincipal(review.requestedBy, input.accountServerId),
                     input.reviewRequesterNames, input.viewerAccountId),
             ].filter(label => label !== null).join(' · ') } : {};

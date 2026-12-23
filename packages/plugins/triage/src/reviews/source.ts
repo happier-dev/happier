@@ -1,7 +1,7 @@
 import { isPluginActionApprovalRequestCreated, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import { ReviewAttentionV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readOwnedAccountNoticeHeaderV1, ReviewAttentionV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import {
-    MAX_TRIAGE_LIST_WINDOW_ROWS_V1, reviewTriageLocalRefV1,
+    MAX_TRIAGE_LIST_WINDOW_ROWS_V1, readReviewTriageRouteV1, reviewTriageLocalRefV1,
     type TriageGetInputV1, type TriageGetResultV1, type TriageReadAttentionInputV1,
     type TriageReadAttentionResultV1, type TriageScanInputV1, type TriageScanResultV1,
 } from '@happier-dev/triage-protocol/v1';
@@ -70,12 +70,33 @@ export async function readOneReviewAttentionV1(reviewId: string, context: Contex
 
 /** Finite pages reconnect through the existing lifecycle; no Review polling. */
 export async function readReviewAttentionV1(input: TriageReadAttentionInputV1, context: Context): Promise<TriageReadAttentionResultV1> {
-    const result = await context.services.actions.execute('reviews.list', { limit: MAX_TRIAGE_LIST_WINDOW_ROWS_V1,
+    const result = await context.services.actions.execute('reviews.list', { scope: 'needsYou', limit: MAX_TRIAGE_LIST_WINDOW_ROWS_V1,
         ...(input.cursor ? { cursor: input.cursor.token } : {}) }, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(result)) return { kind: 'failed', failure: unavailable };
     const headers = await readHeaders(result.items.map(review => review.reviewId), context);
     return { kind: 'page', items: result.items.map(review => attention(review.needsYou, review, header(review.reviewId, headers))),
         nextPage: result.cursor !== null, ...(result.cursor === null ? {} : { cursor: { v: 1, token: result.cursor } }) };
+}
+
+/** Reconnect can settle an existing Inbox notice even when its Review left the attention selection. */
+export async function readUnresolvedReviewNoticeIdsV1(context: Context): Promise<ReadonlySet<string>> {
+    const ids = new Set<string>();
+    let cursor: string | undefined;
+    do {
+        const page = await context.services.actions.execute('artifact.list', { kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1,
+            ...(cursor === undefined ? {} : { cursor }) }, { signal: context.signal });
+        if (isPluginActionApprovalRequestCreated(page)) throw new Error('Review notices unavailable');
+        for (const artifact of page.items) {
+            const notice = readOwnedAccountNoticeHeaderV1(artifact, artifact.ownerAccountId);
+            const target = notice?.page;
+            if (notice?.source.kind !== 'plugin' || !target || !('pageId' in target) || notice.resolved) continue;
+            const reviewId = readReviewTriageRouteV1(notice.source.pluginId, target.pageId, target.subPath);
+            if (reviewId !== null) ids.add(reviewId);
+        }
+        cursor = page.nextCursor;
+        context.signal.throwIfAborted();
+    } while (cursor !== undefined);
+    return ids;
 }
 
 /**

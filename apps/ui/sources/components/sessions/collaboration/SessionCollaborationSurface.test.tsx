@@ -5,9 +5,7 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createCollaborationSessionRecord, createSessionCollaborationHttpBoundary } from '@/dev/testkit/harness/sessionCollaborationNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
-import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { SessionSharingCompatibilityRoute } from '@/app/(app)/session/[id]/sharing';
 import { resolveTeamSignInDestination } from '@/components/teams/entry/teamSignInHome';
 
@@ -22,6 +20,7 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { SessionCollaborationSurface } from './SessionCollaborationSurface';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { publishSessionCollaborationIntent, resetSessionCollaborationIntentsForTests } from './sessionCollaborationIntent';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
@@ -41,7 +40,6 @@ const transport = vi.hoisted(() => ({
     requests: [] as Array<Readonly<{ origin: string; path: string; method: string; authorization: string | null }>>,
     publicationReachable: true,
     featureReadGate: null as Promise<void> | null,
-    teamShare: null as ((path: string, body: unknown) => Response | undefined) | null,
 }));
 const nativeFocus = vi.hoisted(() => ({
     findNodeHandle: vi.fn<(target: unknown) => number | null>(() => null),
@@ -212,7 +210,6 @@ beforeEach(async () => {
     transport.requests.length = 0;
     transport.publicationReachable = true;
     transport.featureReadGate = null;
-    transport.teamShare = null;
     credentials.unreadable = false;
     route.pathname = '/session/same-id';
     route.params = {};
@@ -245,8 +242,7 @@ beforeEach(async () => {
             if (payload && typeof payload === 'object' && 'sub' in payload && typeof payload.sub === 'string') accountId = payload.sub;
         }
         const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
-        return (accountId === credentials.accountId ? transport.teamShare?.(parsed.pathname, body) : undefined)
-            ?? await network.route({ url: parsed, path: parsed.pathname, method: init?.method ?? 'GET', body, accountId })
+        return await network.route({ url: parsed, path: parsed.pathname, method: init?.method ?? 'GET', body, accountId })
             ?? Response.json({ error: 'not_found' }, { status: 404 });
     }));
     // The app entry installs this real facade; the discussion owner reaches it
@@ -276,6 +272,25 @@ async function publishCollaboration(serverId: string): Promise<void> {
     await publishFeatures(serverId, ['sharing.session', 'sharing.public', 'sessions.conversations']);
 }
 
+// The presentation boundary records the request; mount its real body under the canonical chrome host.
+function readPresentedSessionShare() {
+    type ShareModal = Readonly<{
+        component: React.ComponentType<CustomModalInjectedProps>;
+        props: Record<string, unknown>;
+        chrome?: { testID?: string; title?: string; subtitle?: React.ReactNode; phonePresentation?: string; anchor?: unknown };
+    }>;
+    return publicationModal.show.mock.calls.map(([config]) => config as ShareModal)
+        .filter(config => config.chrome?.testID === 'session-share-modal').at(-1);
+}
+
+async function renderPresentedSessionShare(options?: Parameters<typeof renderScreen>[1], onChrome?: React.ComponentProps<typeof ModalChromeHost>['onChrome']) {
+    await vi.waitFor(() => expect(readPresentedSessionShare()).toBeDefined());
+    const { component: Share, props } = readPresentedSessionShare()!;
+    return renderScreen(<AppPaneProvider><ModalChromeHost onChrome={onChrome}>
+        {setChrome => <Share {...props} onClose={() => {}} setChrome={setChrome} />}
+    </ModalChromeHost></AppPaneProvider>, options);
+}
+
 describe('SessionCollaborationSurface', () => {
     it('presents loading then refusal for a retained deep link whose exact Home denies collaboration', async () => {
         const active = await upsertServerProfile({ name: 'Pending feature Home', serverUrl: 'https://pending-collaboration.example.test' });
@@ -288,13 +303,16 @@ describe('SessionCollaborationSurface', () => {
         storage.setState({ profileScope: { serverId: active.id, accountId: credentials.accountId } });
         serveSession(active.id);
 
-        const screen = await renderScreen(
+        const pane = await renderScreen(
             <AppPaneProvider>
                 <SessionCollaborationSurface target={{ serverId: active.id, sessionId: 'same-id' }} />
             </AppPaneProvider>,
         );
-        await vi.waitFor(() => expect(screen.findByTestId('session-collaboration-admission-loading')).not.toBeNull());
+        await vi.waitFor(() => expect(pane.findByTestId('session-collaboration-admission-loading')).not.toBeNull());
         await act(async () => featureRead.resolve());
+        await vi.waitFor(() => expect(pane.findByTestId('session-collaboration-access-card')).not.toBeNull());
+        await pane.pressByTestIdAsync('session-collaboration-access-card');
+        const screen = await renderPresentedSessionShare();
         await vi.waitFor(() => expect(screen.findByTestId('session-collaboration-sharing-off')).not.toBeNull());
         await screen.unmount();
     });
@@ -327,9 +345,10 @@ describe('SessionCollaborationSurface', () => {
             } }));
         });
         publishSessionCollaborationIntent({ serverId: profile.id, sessionId: 'same-id' }, 'publicLink');
-        const screen = await renderScreen(<AppPaneProvider>
+        const pane = await renderScreen(<AppPaneProvider>
             <SessionCollaborationSurface target={{ serverId: profile.id, sessionId: 'same-id' }} />
         </AppPaneProvider>);
+        const screen = await renderPresentedSessionShare();
         await vi.waitFor(() => expect(snapshotRequests(profile.id).length).toBeGreaterThan(0));
         // The link itself lives in the Share panel; there is no separate publication dialog.
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-create')).not.toBeNull());
@@ -345,7 +364,7 @@ describe('SessionCollaborationSurface', () => {
         const issuedUrl = shownUrl();
         expect(issuedUrl).toMatch(/^https:\/\/public-viewer\.example\.test\/s\/[^#]+#k=.+$/);
         expect(writes).toEqual(['create']);
-        expect(publicationModal.show).not.toHaveBeenCalled();
+        expect(readPresentedSessionShare()).toBeDefined();
 
         home.snapshotResponse = () => { throw new Error('offline'); };
         await invalidate(2);
@@ -384,9 +403,10 @@ describe('SessionCollaborationSurface', () => {
             return undefined;
         };
         publishSessionCollaborationIntent({ serverId: profile.id, sessionId: 'same-id' }, 'publicLink');
-        const screen = await renderScreen(<AppPaneProvider>
+        const pane = await renderScreen(<AppPaneProvider>
             <SessionCollaborationSurface target={{ serverId: profile.id, sessionId: 'same-id' }} />
         </AppPaneProvider>);
+        const screen = await renderPresentedSessionShare();
         // A link made earlier cannot be shown again; the card says so and still offers its controls.
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-hidden')).not.toBeNull());
         expect(screen.getTextContent()).toContain(t('session.collaboration.pane.linkGrants'));
@@ -451,11 +471,12 @@ describe('SessionCollaborationSurface', () => {
         const activeSession = storage.getState().sessions['same-id'];
         publishSessionCollaborationIntent({ serverId: profile.id, sessionId: 'same-id' }, 'access');
 
-        const screen = await renderScreen(
+        const pane = await renderScreen(
             <AppPaneProvider>
                 <SessionCollaborationSurface target={{ serverId: profile.id, sessionId: 'same-id' }} />
             </AppPaneProvider>,
         );
+        const screen = await renderPresentedSessionShare();
         await vi.waitFor(() => expect(screen.findByTestId('session-access-editor:collaboration')).not.toBeNull());
         expect(storage.getState().sessionListRowsByServerId[profile.id]).toBe(rows);
         expect(storage.getState().sessionListIndexByServerId[profile.id]).toBe(index);
@@ -468,7 +489,6 @@ describe('SessionCollaborationSurface', () => {
         expect(screen.findByTestId('session-public-link-card')).toBeNull();
         await screen.pressByTestIdAsync('session-access-editor:collaboration:session-access-public-link');
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-card')).not.toBeNull());
-        await screen.pressByTestIdAsync('session-public-link-create');
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-options')).not.toBeNull());
         await act(async () => { screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
         await screen.pressByTestIdAsync(peopleTab);
@@ -511,14 +531,14 @@ describe('SessionCollaborationSurface', () => {
         serveSession(active.id);
         transport.publicationReachable = false;
 
-        const screen = await renderScreen(
+        const pane = await renderScreen(
             <AppPaneProvider>
                 <SessionCollaborationSurface target={{ serverId: active.id, sessionId: 'same-id' }} />
             </AppPaneProvider>,
         );
-        // The access card at the pane's foot grows into the Share panel.
-        await vi.waitFor(() => expect(screen.findByTestId('session-collaboration-access-card')).not.toBeNull());
-        await screen.pressByTestIdAsync('session-collaboration-access-card');
+        await vi.waitFor(() => expect(pane.findByTestId('session-collaboration-access-card')).not.toBeNull());
+        await pane.pressByTestIdAsync('session-collaboration-access-card');
+        const screen = await renderPresentedSessionShare();
         // One access editor, mounted as the panel's only vertical scroll owner.
         await vi.waitFor(() => expect(screen.findByTestId('session-access-editor:collaboration')).not.toBeNull());
         // Publication is a sibling section with its own failure boundary: an
@@ -528,40 +548,32 @@ describe('SessionCollaborationSurface', () => {
         await screen.pressByTestIdAsync('session-access-editor:collaboration:session-access-public-link');
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-retry')).not.toBeNull());
         expect(screen.findByTestId('session-access-editor:collaboration')).not.toBeNull();
-        expect(screen.findByTestId('session-collaboration-access-body')?.props.style).toMatchObject({ flex: 1, minHeight: 0 });
+        expect(pane.findByTestId('session-access-editor:collaboration')).toBeNull();
     });
 
-    it('names the Home in the Share panel by the name the Home publishes, not by its address', async () => {
-        // A profile saved under its address has no device-local name; the Home's own published
-        // name is how every other surface names it, so the Share panel says it too.
-        const active = await upsertServerProfile({ name: 'collaboration-home-name.example.test', serverUrl: 'https://collaboration-home-name.example.test' });
-        credentials.serverId = active.id;
-        const home = homeFor(active.id);
-        home.features = { ...home.features, homePresentation: { v: 1, displayName: 'Northwind Studio' } };
-        await publishFeatures(active.id, ['sharing.session', 'sharing.public'], ['sessions.conversations']);
-        storage.setState((state) => ({
-            profileScope: { serverId: active.id, accountId: credentials.accountId },
-            sessions: {
-                ...state.sessions,
-                'same-id': {
-                    id: 'same-id', metadata: null, currentStorageState: 'hosted', transcriptShareable: true,
-                    access: { capabilities: { managePublicLink: true } },
-                } as unknown as Session,
-            },
+    it('names Share from the exact Home snapshot while another Home has the same Session id', async () => {
+        const active = await upsertServerProfile({ name: 'Active Home', serverUrl: 'https://share-title-active.example.test' });
+        const home = await upsertServerProfile({ name: 'Session Home', serverUrl: 'https://share-title-exact.example.test' });
+        credentials.serverId = home.id;
+        await publishFeatures(home.id, ['sharing.session', 'sharing.public'], ['sessions.conversations']);
+        storage.setState({ profileScope: { serverId: active.id, accountId: credentials.accountId },
+            sessions: { 'same-id': createSessionFixture({ id: 'same-id', serverId: active.id,
+                metadata: { name: 'Wrong active title', path: '/wrong', host: 'active' } }) } });
+        homeFor(home.id).sessions.set('same-id', createCollaborationSessionRecord('same-id', {
+            metadata: JSON.stringify({ v: 1, summary: { text: 'Release notes', updatedAt: 2 } }),
         }));
-        serveSession(active.id);
-
-        const screen = await renderScreen(
-            <AppPaneProvider>
-                <SessionCollaborationSurface target={{ serverId: active.id, sessionId: 'same-id' }} />
-            </AppPaneProvider>,
-        );
-        await vi.waitFor(() => expect(screen.findByTestId('session-collaboration-access-card')).not.toBeNull());
-        await screen.pressByTestIdAsync('session-collaboration-access-card');
-        await vi.waitFor(() => expect(screen.findByTestId('session-access-editor:collaboration')).not.toBeNull());
-        const text = screen.getTextContent();
-        expect(text).toContain(t('session.collaboration.pane.shareBody', { home: 'Northwind Studio' }));
-        expect(text).not.toContain(t('session.collaboration.pane.shareBody', { home: t('common.home') }));
+        publishSessionCollaborationIntent({ serverId: home.id, sessionId: 'same-id' }, 'access');
+        const pane = await renderScreen(<AppPaneProvider>
+            <SessionCollaborationSurface target={{ serverId: home.id, sessionId: 'same-id' }} />
+        </AppPaneProvider>);
+        let title: React.ReactNode;
+        const sheet = await renderPresentedSessionShare(undefined, (chrome) => {
+            title = chrome?.kind === 'card' ? chrome.title : undefined;
+        });
+        await vi.waitFor(() => expect(title).toBe(t('shareSheet.documents.shareTitle', { name: 'Release notes' })));
+        expect(readPresentedSessionShare()?.chrome?.subtitle).toBe(t('session.sharing.session'));
+        await sheet.unmount();
+        await pane.unmount();
     });
 
     it('opens conversations-first: the present line, one Responsible row, the conversations, and the access card at the foot', async () => {
@@ -612,9 +624,8 @@ describe('SessionCollaborationSurface', () => {
         expect(screen.findByTestId('session-collaboration-mode:access')).toBeNull();
         // The access editor is not built until the card is pressed.
         expect(screen.findByTestId('session-access-editor:collaboration')).toBeNull();
-        // The visible card reads grants, but the closed editor has no demand
-        // for encryption recipients, Team candidates, or candidate policy.
-        await vi.waitFor(() => expect(transport.requests.some(request => request.path === '/v2/sessions/access-grants/list')).toBe(true));
+        // People mounts no full access controller; grants and details are read only after Share opens.
+        expect(transport.requests.filter(request => request.path === '/v2/sessions/access-grants/list')).toHaveLength(0);
         expect(transport.requests.filter(request => request.path.endsWith('/data-key/envelopes')
             || request.path === '/v1/teams/list'
             || request.path === '/v2/sessions/access-candidates/inspect')).toHaveLength(0);
@@ -738,16 +749,15 @@ describe('SessionCollaborationSurface', () => {
         }));
         serveSession(active.id);
 
-        const screen = await renderScreen(
+        const pane = await renderScreen(
             <AppPaneProvider>
                 <SessionCollaborationSurface target={{ serverId: active.id, sessionId: 'same-id' }} />
             </AppPaneProvider>,
         );
-        // Sharing with people is not on this Home: the pane keeps explaining what it is for and
-        // offers what still works, a public link.
+        await vi.waitFor(() => expect(pane.findByTestId('session-collaboration-access-card')).not.toBeNull());
+        await pane.pressByTestIdAsync('session-collaboration-access-card');
+        const screen = await renderPresentedSessionShare();
         await vi.waitFor(() => expect(screen.findByTestId('session-collaboration-sharing-off')).not.toBeNull());
-        await vi.waitFor(() => expect(screen.findByTestId('session-collaboration-sharing-off-action')).not.toBeNull());
-        await screen.pressByTestIdAsync('session-collaboration-sharing-off-action');
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-card')).not.toBeNull());
         expect(screen.findByTestId('session-access-editor:collaboration')).toBeNull();
     });
@@ -791,7 +801,8 @@ describe('SessionCollaborationSurface', () => {
         expect(screen.findByTestId('session-collaboration-access-card')).not.toBeNull();
     });
 
-    it('grows the Share panel for an explicit Access intent on first mount and folds it back into the card', async () => {
+    // Opus container ruling: Share is the shared anchored/phone-sheet modal; People stays collaboration.
+    it.each(['People row', 'Access intent'] as const)('opens the canonical Share sheet from %s while leaving collaboration in its pane', async (entry) => {
         const active = await upsertServerProfile({ name: 'Collaboration modes Home', serverUrl: 'https://collaboration-modes.example.test' });
         credentials.serverId = active.id;
         await publishCollaboration(active.id);
@@ -806,33 +817,45 @@ describe('SessionCollaborationSurface', () => {
             },
         }));
         serveSession(active.id, { managePublicLink: false });
-        publishSessionCollaborationIntent({ serverId: active.id, sessionId: 'same-id' }, 'access');
+        if (entry === 'Access intent') publishSessionCollaborationIntent({ serverId: active.id, sessionId: 'same-id' }, 'access');
 
         const screen = await renderScreen(
             <AppPaneProvider>
                 <SessionCollaborationSurface target={{ serverId: active.id, sessionId: 'same-id' }} />
             </AppPaneProvider>,
         );
-        await vi.waitFor(() => expect(screen.findByTestId('session-access-editor:collaboration')).not.toBeNull());
-        // The panel covers the pane; the conversations beneath keep their place but are inert.
-        await vi.waitFor(() => expect(screen.findByTestId('session-collaboration-share-panel')?.props.pointerEvents).toBe('auto'));
-        expect(screen.findByTestId('session-collaboration-main-column')?.props).toMatchObject({
-            pointerEvents: 'none',
-            accessibilityElementsHidden: true,
-            importantForAccessibility: 'no-hide-descendants',
-        });
-        expect(screen.findByTestId('session-collaboration-modes')).toBeNull();
-
-        // ⌄ folds it back into the card; the panel is retained (its search and scroll survive) but inert.
-        await screen.pressByTestIdAsync('session-collaboration-share-collapse');
-        await vi.waitFor(() => expect(screen.findByTestId('session-collaboration-main-column')?.props.pointerEvents).toBe('auto'));
-        await vi.waitFor(() => expect(screen.findByTestId('session-collaboration-share-panel')?.props.pointerEvents).toBe('none'));
-        expect(screen.findByTestId('session-access-editor:collaboration')).not.toBeNull();
         await vi.waitFor(() => expect(screen.findByTestId('session-discussion-activity-list')).not.toBeNull());
-
-        // Pressing the card grows it again.
+        if (entry === 'People row') await screen.pressByTestIdAsync('session-collaboration-access-card');
+        type ShareModal = Readonly<{
+            component: React.ComponentType<CustomModalInjectedProps>;
+            props: Record<string, unknown>;
+            chrome?: { testID?: string; title?: string; subtitle?: React.ReactNode; phonePresentation?: string; anchor?: unknown };
+        }>;
+        const readShare = () => publicationModal.show.mock.calls.map(([config]) => config as ShareModal)
+            .filter(config => config.chrome?.testID === 'session-share-modal').at(-1);
+        expect(readShare()).toBeDefined();
+        const config = readShare()!;
+        expect(config.chrome).toMatchObject({ phonePresentation: 'sheet', title: expect.any(String) });
+        expect(config.chrome?.subtitle).toBeTruthy();
+        if (entry === 'People row') expect(config.chrome?.anchor).toBeDefined();
+        // The modal owns the editor. People never mounts a second embedded copy or morph container.
+        expect(screen.findByTestId('session-access-editor:collaboration')).toBeNull();
+        expect(screen.findByTestId('session-collaboration-share-panel')).toBeNull();
+        expect(screen.findByTestId('session-presence-section')).not.toBeNull();
+        const { component: Share, props } = config;
+        const close = vi.fn();
+        const sheet = await renderScreen(<AppPaneProvider><ModalChromeHost>
+            {setChrome => <Share {...props} onClose={close} setChrome={setChrome} />}
+        </ModalChromeHost></AppPaneProvider>);
+        await vi.waitFor(() => expect(sheet.findByTestId('session-access-editor:collaboration:session-access-search')).not.toBeNull());
+        expect(sheet.findByTestId('session-collaboration-share-collapse')).toBeNull();
+        await sheet.pressByTestIdAsync('session-access-editor:collaboration:session-access-done');
+        expect(close).toHaveBeenCalled();
+        await sheet.unmount();
+        publicationModal.show.mockClear();
         await screen.pressByTestIdAsync('session-collaboration-access-card');
-        await vi.waitFor(() => expect(screen.findByTestId('session-collaboration-share-panel')?.props.pointerEvents).toBe('auto'));
+        expect(readShare()).toBeDefined();
+        expect(screen.findByTestId('session-discussion-activity-list')).not.toBeNull();
     });
 
     it('focuses the initially requested public link after delayed session hydration mounts its anchor', async () => {
@@ -859,19 +882,17 @@ describe('SessionCollaborationSurface', () => {
         nativeFocus.findNodeHandle.mockImplementation((target) => (
             [...nativeNodes.values()].find((node) => node === target)?.id ?? null
         ));
-        const screen = await renderScreen(
-            <AppPaneProvider>
-                <SessionCollaborationSurface target={{ serverId: active.id, sessionId: 'same-id' }} />
-            </AppPaneProvider>,
-            {
+        const pane = await renderScreen(<AppPaneProvider>
+            <SessionCollaborationSurface target={{ serverId: active.id, sessionId: 'same-id' }} />
+        </AppPaneProvider>);
+        const screen = await renderPresentedSessionShare({
                 createNodeMock: (element) => {
                     const testID = (element as { props?: { testID?: string } }).props?.testID;
                     const node = { id: nativeNodes.size + 1, focus: () => focused(testID) };
                     if (testID) nativeNodes.set(testID, node);
                     return node;
                 },
-            },
-        );
+            });
         await vi.waitFor(() => expect(snapshotRequests(active.id).length).toBeGreaterThan(0));
         await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
         expect(screen.findByTestId('session-collaboration-public-link-anchor')).toBeNull();
@@ -883,6 +904,8 @@ describe('SessionCollaborationSurface', () => {
         expect(nativeFocus.setAccessibilityFocus).toHaveBeenLastCalledWith(
             nativeNodes.get('session-collaboration-public-link-anchor')?.id,
         );
+        await screen.unmount();
+        await pane.unmount();
     });
 
     it('focuses the requested anchor when an already-mounted surface consumes a new intent', async () => {
@@ -925,37 +948,30 @@ describe('SessionCollaborationSurface', () => {
             publishSessionCollaborationIntent({ serverId: active.id, sessionId: 'same-id' }, 'access');
         });
 
-        await vi.waitFor(() => expect(screen.findByTestId('session-collaboration-share-panel')?.props.pointerEvents).toBe('auto'));
-        await vi.waitFor(() => expect(focused).toHaveBeenCalledWith('session-collaboration-access-body'));
-        await vi.waitFor(() => expect(nativeFocus.setAccessibilityFocus).toHaveBeenCalledWith(
-            nativeNodes.get('session-collaboration-access-body')?.id,
-        ));
-
-        await act(async () => {
-            publishSessionCollaborationIntent({ serverId: active.id, sessionId: 'same-id' }, 'publicLink');
-        });
-        expect(screen.findByTestId('session-access-editor:collaboration:session-access-pane:link')).not.toBeNull();
-        await vi.waitFor(() => expect(nativeFocus.setAccessibilityFocus).toHaveBeenLastCalledWith(
-            nativeNodes.get('session-collaboration-public-link-anchor')?.id,
-        ));
-
-        nativeFocus.setAccessibilityFocus.mockClear();
+        const first = await renderPresentedSessionShare();
+        await vi.waitFor(() => expect(first.findByTestId('session-access-editor:collaboration:session-access-search')).not.toBeNull());
+        await first.unmount();
+        publicationModal.show.mockClear();
         await act(async () => {
             publishSessionCollaborationIntent({ serverId: active.id, sessionId: 'same-id' }, 'access');
             publishSessionCollaborationIntent({ serverId: active.id, sessionId: 'same-id' }, 'publicLink');
         });
-        await vi.waitFor(() => expect(nativeFocus.setAccessibilityFocus).toHaveBeenCalledWith(
+        const link = await renderPresentedSessionShare({ createNodeMock: element => {
+            const testID = (element as { props?: { testID?: string } }).props?.testID;
+            const node = { id: nativeNodes.size + 1, focus: () => focused(testID) };
+            if (testID) nativeNodes.set(testID, node);
+            return node;
+        } });
+        await vi.waitFor(() => expect(link.findByTestId('session-access-editor:collaboration:session-access-pane:link')).not.toBeNull());
+        await vi.waitFor(() => expect(nativeFocus.setAccessibilityFocus).toHaveBeenLastCalledWith(
             nativeNodes.get('session-collaboration-public-link-anchor')?.id,
         ));
-        expect(nativeFocus.setAccessibilityFocus).not.toHaveBeenCalledWith(
-            nativeNodes.get('session-collaboration-access-body')?.id,
-        );
-
-        nativeFocus.setAccessibilityFocus.mockClear();
+        expect(publicationModal.show.mock.calls.filter(([config]) => (config as { chrome?: { testID?: string } }).chrome?.testID === 'session-share-modal')).toHaveLength(1);
+        await link.unmount();
         await screen.unmount();
+        publicationModal.show.mockClear();
         publishSessionCollaborationIntent({ serverId: active.id, sessionId: 'same-id' }, 'access');
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        expect(nativeFocus.setAccessibilityFocus).not.toHaveBeenCalled();
+        expect(readPresentedSessionShare()).toBeUndefined();
     });
 
     it('opens the Following page for "Edit what it follows" and leaves ordinary People navigation closed', async () => {
@@ -1000,112 +1016,59 @@ describe('SessionCollaborationSurface', () => {
         await vi.waitFor(() => expect(route.push).toHaveBeenCalledTimes(2));
     });
 
-    it.each(['deep link', 'People'] as const)('returns from Team sign-in to Share opened from %s and lets the same Team be added', async (entry) => {
-        const releaseLoader = await installRealActionExecutorModuleLoader();
+    it('restores the Team directory in Share after hosted Team sign-in and returns to People', async () => {
+        const home = await upsertServerProfile({ name: 'Team sign-in Home', serverUrl: 'https://collaboration-team-signin.example.test' });
+        credentials.serverId = home.id;
+        await publishCollaboration(home.id);
+        storage.setState({ profileScope: { serverId: home.id, accountId: credentials.accountId } });
+        serveSession(home.id, { manageAccess: true, managePublicLink: false });
+
+        // Begin at the successful OAuth return. The released sharing route
+        // must carry the directory intent into the hosted Session's own params.
+        const returnTo = `/session/same-id/sharing?${new URLSearchParams({ serverId: home.id, shareDirectory: 'team' })}`;
+        const signInResult = resolveTeamSignInDestination({ teamId: 'team-willow', serverId: home.id, returnTo });
+        const url = new URL(signInResult, 'https://app.test');
+        route.pathname = url.pathname;
+        route.resetParams();
+        route.params = { id: 'same-id', ...Object.fromEntries(url.searchParams) };
+        const compatibility = await renderScreen(<SessionSharingCompatibilityRoute />);
         try {
-            const home = await upsertServerProfile({ name: 'Team sign-in Home', serverUrl: 'https://collaboration-team-signin.example.test' });
-            credentials.serverId = home.id;
-            await publishCollaboration(home.id);
-            storage.setState({ profileScope: { serverId: home.id, accountId: credentials.accountId } });
-            const session = serveSession(home.id, { manageAccess: true, managePublicLink: false });
-            const team = teamSummaryFixture({ id: 'team-willow', name: 'Willow Design Studio' });
-            const subject = { kind: 'team', teamId: team.id };
-            const grant = { subject, accessLevel: 'view', canApprovePermissions: false, requiredByTeamPolicy: false };
-            let signedIn = false;
-            let grants: unknown[] = [];
-            const writeGrant = vi.fn((body: unknown) => {
-                grants = [{ grant, principal: { ...subject, name: team.name },
-                    allowedTransitions: { accessLevels: ['view', 'edit', 'admin'], canChangePermissionDelegation: false, canRemove: true } }];
-                return Response.json({ changed: true, grant });
-            });
-            transport.teamShare = (path, body) => {
-                if (path === '/v1/teams/list') return Response.json({ items: [team], nextCursor: null });
-                if (path === '/v1/teams/groups/list') return signedIn
-                    ? Response.json({ items: [], nextCursor: null })
-                    : Response.json({ error: 'team_authentication_required' }, { status: 403 });
-                if (path === '/v2/sessions/access-grants/set' && signedIn) return writeGrant(body);
-                return undefined;
-            };
-            homeFor(home.id).accessResponse = () => Response.json({ visibility: 'complete',
-                owner: { kind: 'account', accountId: credentials.accountId, firstName: null, lastName: null, username: null, avatarUrl: null },
-                effectiveAccess: session.effectiveAccess, primaryTeamId: null, grants });
-
-            const target = { serverId: home.id, sessionId: 'same-id' };
-            const shareHref = `/session/same-id/sharing?serverId=${home.id}`;
-            let visiblePath: string | null = null;
-            const mountPeople = () => renderScreen(<AppPaneProvider><SessionCollaborationSurface target={target} /></AppPaneProvider>);
-            const followShareLink = async (href: string) => {
-                const url = new URL(href, 'https://app.test');
-                expect(url.pathname).toBe('/session/same-id/sharing');
-                route.pathname = url.pathname;
-                route.resetParams();
-                route.params = { id: 'same-id', ...Object.fromEntries(url.searchParams) };
-                route.replace.mockClear();
-                const redirect = await renderScreen(<SessionSharingCompatibilityRoute />);
-                await vi.waitFor(() => expect(route.replace).toHaveBeenCalled());
-                await redirect.unmount();
-                const sessionUrl = new URL(String(route.replace.mock.lastCall?.[0]), url);
-                route.pathname = sessionUrl.pathname;
-                route.params = { id: 'same-id', ...Object.fromEntries(sessionUrl.searchParams) };
-                expect(route.params.collaborationFocus).toBe('access');
-                expect(route.params.shareDirectory ?? null).toBe(url.searchParams.get('shareDirectory'));
-                const screen = await mountPeople();
-                await vi.waitFor(() => expect(route.readParams().collaborationFocus).toBeUndefined());
-                return screen;
-            };
-            vi.stubGlobal('window', { location: {
-                get pathname() { return visiblePath ?? route.pathname; },
-                get search() {
-                    const query = new URLSearchParams({ serverId: home.id, right: 'collaboration' });
-                    const focus = route.readParams().collaborationFocus;
-                    if (typeof focus === 'string') query.set('collaborationFocus', focus);
-                    return `?${query}`;
-                },
-            } });
-            const before = entry === 'deep link' ? await followShareLink(shareHref) : await mountPeople();
-            if (entry === 'People') await before.pressByTestIdAsync('session-collaboration-access-card');
-            const row = 'session-access-editor:collaboration:session-access-candidate-team:team-willow';
-            const browseTeams = 'session-access-editor:collaboration:session-access-browse:team';
-            await vi.waitFor(() => expect(before.findByTestId('session-access-editor:collaboration:session-access-invite')).not.toBeNull());
-            await before.pressByTestIdAsync('session-access-editor:collaboration:session-access-invite');
-            await vi.waitFor(() => expect(before.findByTestId(browseTeams)).not.toBeNull());
-            await before.pressByTestIdAsync(browseTeams);
-            const signIn = 'session-access-editor:collaboration:session-access-candidate-action:team:team-willow';
-            await vi.waitFor(() => expect(before.findByTestId(signIn)).not.toBeNull());
-            await before.pressByTestIdAsync(signIn);
-            const signInUrl = new URL(String(route.push.mock.lastCall?.[0]), 'https://app.test');
-            expect(signInUrl.pathname).toBe('/teams/team-willow/sign-in');
-            if (entry === 'deep link') {
-                // The browser has moved to Team sign-in while Expo can still mount
-                // its stale Share scene during the workspace handoff.
-                visiblePath = signInUrl.pathname;
-                route.params = { id: 'same-id', serverId: home.id };
-                route.replace.mockClear();
-                const staleShareScene = await renderScreen(<SessionSharingCompatibilityRoute />);
-                try {
-                    expect(route.replace).not.toHaveBeenCalled();
-                } finally {
-                    await staleShareScene.unmount();
-                    visiblePath = null;
-                }
-            }
-            await before.unmount();
-
-            // The Home now accepts this credential. Follow the same successful destination the sign-in page uses.
-            signedIn = true;
-            const destination = resolveTeamSignInDestination({ teamId: team.id, serverId: home.id,
-                returnTo: signInUrl.searchParams.get('returnTo') });
-            expect(new URL(destination, 'https://app.test').searchParams.get('serverId')).toBe(home.id);
-            const after = await followShareLink(destination);
-            await vi.waitFor(() => expect(after.findByTestId(row)).not.toBeNull());
-            expect(route.readParams().shareDirectory).toBeUndefined();
-            await after.pressByTestIdAsync(row);
-            await vi.waitFor(() => expect(writeGrant).toHaveBeenCalledWith(expect.objectContaining({ sessionId: target.sessionId, subject })));
-            await after.pressByTestIdAsync('session-access-editor:collaboration:list:header:leading:back-chip');
-            await vi.waitFor(() => expect(after.findByTestId('session-access-editor:collaboration:session-access-grant-team:team-willow')).not.toBeNull());
+            await vi.waitFor(() => expect(route.replace).toHaveBeenCalledTimes(1), { timeout: 5000 });
         } finally {
-            vi.unstubAllGlobals();
-            releaseLoader();
+            await compatibility.unmount();
+        }
+        const destination = new URL(String(route.replace.mock.lastCall?.[0]), url);
+        const params = { id: 'same-id', ...Object.fromEntries(destination.searchParams) };
+        expect(destination.searchParams.get('serverId')).toBe(home.id);
+        expect(destination.searchParams.get('shareDirectory')).toBe('team');
+        route.pathname = destination.pathname;
+        // Root modal and the Session are siblings, as in AppPaneModalProvider.
+        route.params = { id: 'same-id', serverId: home.id };
+        const setParams = vi.fn();
+        const pane = await renderScreen(<AppPaneProvider>
+            <DestinationInstanceContext.Provider value={{
+                tabId: 'session-share-return', ref: { kind: 'session', params }, pathname: destination.pathname,
+                focused: true, visible: true, isFocused: () => true,
+                navigation: { push: route.push, replace: route.replace, back: () => {}, setParams },
+            }}>
+                <SessionCollaborationSurface target={{ serverId: home.id, sessionId: 'same-id' }} />
+            </DestinationInstanceContext.Provider>
+        </AppPaneProvider>);
+        try {
+            const sheet = await renderPresentedSessionShare();
+            try {
+                await vi.waitFor(() => expect(sheet.findByTestId('session-access-editor:collaboration')).not.toBeNull(), { timeout: 5000 });
+                const back = 'session-access-editor:collaboration:list:header:leading:back-chip';
+                expect(sheet.findByTestId(back), 'successful Team sign-in reopens the Team directory').not.toBeNull();
+                expect(setParams).toHaveBeenCalledWith({ collaborationFocus: undefined, shareDirectory: undefined });
+                await sheet.pressByTestIdAsync(back);
+                expect(sheet.findByTestId(back)).toBeNull();
+                expect(sheet.findByTestId('session-access-editor:collaboration:session-access-invite')).not.toBeNull();
+            } finally {
+                await sheet.unmount();
+            }
+        } finally {
+            await pane.unmount();
         }
     });
 
@@ -1134,7 +1097,7 @@ describe('SessionCollaborationSurface', () => {
                 <SessionCollaborationSurface target={target} />
             </AppPaneProvider>,
         );
-        await vi.waitFor(() => expect(screen.findByTestId('session-collaboration-share-panel')?.props.pointerEvents).toBe('auto'));
+        const sheet = await renderPresentedSessionShare();
 
         // Applied once, then consumed at the navigation owner: only this key is
         // rewritten, the Session's own route scope survives, and nothing navigates.
@@ -1144,8 +1107,9 @@ describe('SessionCollaborationSurface', () => {
         expect(route.replace).not.toHaveBeenCalled();
         expect(route.push).not.toHaveBeenCalled();
 
-        await screen.pressByTestIdAsync('session-collaboration-share-collapse');
-        await vi.waitFor(() => expect(screen.findByTestId('session-collaboration-main-column')?.props.pointerEvents).toBe('auto'));
+        await sheet.pressByTestIdAsync('session-access-editor:collaboration:session-access-done');
+        await sheet.unmount();
+        publicationModal.show.mockClear();
 
         // Leaving and returning to the same Session must not force Share open again.
         await screen.unmount();
@@ -1156,7 +1120,7 @@ describe('SessionCollaborationSurface', () => {
         );
         await vi.waitFor(() => expect(revisited.findByTestId('session-collaboration-access-card')).not.toBeNull());
         expect(revisited.findByTestId('session-collaboration-share-panel')).toBeNull();
-        expect(revisited.findByTestId('session-collaboration-main-column')?.props.pointerEvents).toBe('auto');
+        expect(readPresentedSessionShare()).toBeUndefined();
     });
 
     it('handles the same route focus again after the canonical intent was absent without remounting', async () => {
@@ -1193,11 +1157,13 @@ describe('SessionCollaborationSurface', () => {
                 return { focus: () => focused(testID) };
             },
         });
-        await vi.waitFor(() => expect(screen.findByTestId('session-collaboration-share-panel')?.props.pointerEvents).toBe('auto'));
+        expect(readPresentedSessionShare()).toBeDefined();
         await vi.waitFor(() => expect(route.readParams().collaborationFocus).toBeUndefined());
 
-        await screen.pressByTestIdAsync('session-collaboration-share-collapse');
-        await vi.waitFor(() => expect(screen.findByTestId('session-collaboration-share-panel')?.props.pointerEvents).toBe('none'));
+        const first = await renderPresentedSessionShare();
+        await first.pressByTestIdAsync('session-access-editor:collaboration:session-access-done');
+        await first.unmount();
+        publicationModal.show.mockClear();
 
         // The route mailbox observed the consumed/absent state before a later
         // caller issued the same exact request again on this retained surface.
@@ -1206,8 +1172,10 @@ describe('SessionCollaborationSurface', () => {
         await act(async () => { route.applyParams({ collaborationFocus: 'access' }); });
         await screen.update(element());
 
-        await vi.waitFor(() => expect(screen.findByTestId('session-collaboration-share-panel')?.props.pointerEvents).toBe('auto'));
-        await vi.waitFor(() => expect(focused).toHaveBeenCalledWith('session-collaboration-access-body'));
+        expect(readPresentedSessionShare()).toBeDefined();
+        const reopened = await renderPresentedSessionShare();
+        await vi.waitFor(() => expect(reopened.findByTestId('session-access-editor:collaboration:session-access-search')).not.toBeNull());
+        await reopened.unmount();
         await vi.waitFor(() => expect(route.readParams().collaborationFocus).toBeUndefined());
     });
 
@@ -1225,11 +1193,12 @@ describe('SessionCollaborationSurface', () => {
         }));
         publishSessionCollaborationIntent({ serverId: profile.id, sessionId: 'same-id' }, 'access');
 
-        const screen = await renderScreen(
+        const pane = await renderScreen(
             <AppPaneProvider>
                 <SessionCollaborationSurface target={{ serverId: profile.id, sessionId: 'same-id' }} />
             </AppPaneProvider>,
         );
+        const screen = await renderPresentedSessionShare();
         await vi.waitFor(() => expect(screen.findByTestId('session-access-editor:collaboration')).not.toBeNull());
         await vi.waitFor(() => expect(snapshotRequests(profile.id).length).toBeGreaterThan(0));
         const afterMount = snapshotRequests(profile.id).length;
@@ -1266,13 +1235,14 @@ describe('SessionCollaborationSurface', () => {
         publishSessionCollaborationIntent({ serverId: profile.id, sessionId: 'same-id' }, 'access');
 
         let commits = 0;
-        const screen = await renderScreen(
-            <React.Profiler id="collaboration" onRender={() => { commits += 1; }}>
-                <AppPaneProvider>
-                    <SessionCollaborationSurface target={{ serverId: profile.id, sessionId: 'same-id' }} />
-                </AppPaneProvider>
+        const pane = await renderScreen(<AppPaneProvider>
+            <SessionCollaborationSurface target={{ serverId: profile.id, sessionId: 'same-id' }} />
+        </AppPaneProvider>);
+        const screen = await renderPresentedSessionShare({
+            wrapper: ({ children }) => <React.Profiler id="session-share" onRender={() => { commits += 1; }}>
+                {children}
             </React.Profiler>,
-        );
+        });
         await vi.waitFor(() => expect(screen.findByTestId('session-access-editor:collaboration')).not.toBeNull());
         await vi.waitFor(() => expect(snapshotRequests(profile.id).length).toBeGreaterThan(0));
         await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
@@ -1312,11 +1282,12 @@ describe('SessionCollaborationSurface', () => {
         // The anchored composer editor closes and hands its one-shot intent over.
         publishSessionCollaborationIntent({ serverId: active.id, sessionId: 'same-id' }, 'access', 'ada');
 
-        const screen = await renderScreen(
+        const pane = await renderScreen(
             <AppPaneProvider>
                 <SessionCollaborationSurface target={{ serverId: active.id, sessionId: 'same-id' }} />
             </AppPaneProvider>,
         );
+        const screen = await renderPresentedSessionShare();
         await vi.waitFor(() => expect(screen.findByTestId('session-access-editor:collaboration')).not.toBeNull());
         // Without the carried query the destination opens on an empty field and
         // the person retypes what they had already typed.
@@ -1329,8 +1300,10 @@ describe('SessionCollaborationSurface', () => {
         await act(async () => {
             publishSessionCollaborationIntent({ serverId: active.id, sessionId: 'same-id' }, 'access', '');
         });
+        await screen.unmount();
+        const reopened = await renderPresentedSessionShare();
         await vi.waitFor(() => expect(
-            screen.findByTestId('session-access-editor:collaboration:session-access-search')?.props.value,
+            reopened.findByTestId('session-access-editor:collaboration:session-access-search')?.props.value,
         ).toBe(''));
     });
 
@@ -1354,14 +1327,15 @@ describe('SessionCollaborationSurface', () => {
         serveSession(active.id, { managePublicLink: false });
         publishSessionCollaborationIntent({ serverId: active.id, sessionId: 'same-id' }, 'access');
 
-        const screen = await renderScreen(
+        const pane = await renderScreen(
             <AppPaneProvider>
                 <SessionCollaborationSurface target={{ serverId: active.id, sessionId: 'same-id' }} />
             </AppPaneProvider>,
         );
+        const screen = await renderPresentedSessionShare();
         const field = 'session-access-editor:collaboration:session-access-search';
         await vi.waitFor(() => expect(screen.findByTestId(field)).not.toBeNull());
-        await vi.waitFor(() => expect(screen.findByTestId('session-presence-section')).not.toBeNull());
+        await vi.waitFor(() => expect(pane.findByTestId('session-presence-section')).not.toBeNull());
         await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
         sectionRenders.counts.clear();
 

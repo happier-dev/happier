@@ -18,6 +18,8 @@ export async function setSessionArchivedState(params: Readonly<{
   externalAction?: Parameters<typeof requestSessionStop>[0]['externalAction'];
   resolveAuthorizationHeaders?: Parameters<typeof requestSessionStop>[0]['resolveAuthorizationHeaders'];
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
+  /** The admitted Action host already owns native control for this exact target. */
+  stopActiveSession?: (sessionId: string, signal?: AbortSignal) => ReturnType<typeof requestSessionStop>;
 } & (
   | { sessionId: string; idOrPrefix?: never }
   | { idOrPrefix: string; sessionId?: never }
@@ -63,7 +65,7 @@ export async function setSessionArchivedState(params: Readonly<{
       throw error;
     }
 
-    const stopResult = await requestSessionStop({
+    const stopResult = await (params.stopActiveSession?.(resolved.sessionId, signal) ?? requestSessionStop({
       credentials: params.credentials,
       idOrPrefix: resolved.sessionId,
       stopIntent: 'lifecycle_control',
@@ -74,7 +76,7 @@ export async function setSessionArchivedState(params: Readonly<{
           ...(params.externalAction.context.externalActionExecutionAuthorization?.binding.actionId === 'session.folders.archive'
             ? { externalActionTarget: { kind: 'session' as const, sessionId: resolved.sessionId } } : {}) } } } : {}),
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-    });
+    }));
     if (!stopResult.ok) {
       return stopResult;
     }

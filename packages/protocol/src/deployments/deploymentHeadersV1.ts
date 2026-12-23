@@ -9,7 +9,7 @@ import { DatabaseAgentLevelV1Schema, DeploymentEnvironmentDataEditorModeV1Schema
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from './deploymentIdentifiersV1.js';
 import { DeploymentPreviewPullRequestIdV1Schema } from './deploymentPreviewReferenceV1.js';
 import { DeploymentReceiptOperationV1Schema, DeploymentStateV1Schema } from './deploymentStateV1.js';
-import { DeploymentIngressV1Schema } from './storedAppInputV1.js';
+import { DeploymentIngressV1Schema } from './deploymentIngressV1.js';
 
 export const DeploymentEnvironmentOwnerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('account'), accountId: DeploymentIdentifierV1Schema }),
@@ -52,6 +52,8 @@ export const DeploymentEnvironmentHeaderV1Schema = lazyZodSchema(() => z.strictO
   previewTargetLinkId: z.optional(DeploymentIdentifierV1Schema),
   previewCompanionOfEnvironmentId: z.optional(DeploymentIdentifierV1Schema),
   ...DeploymentArtifactContentReferenceV1Schema.shape,
+  /** Sealed collector pins admitted through the owning Source. */
+  telemetryCollectorGrant: z.optional(DeploymentArtifactContentReferenceV1Schema),
   /** True when admitted solely via a Link grant (M1): private Environment content is withheld. */
   contentRedacted: z.optional(z.literal(true)),
   capabilities: DeploymentEnvironmentCapabilitiesV1Schema,

@@ -504,4 +504,40 @@ describe('owner Economics period read on SQLite', () => {
             expect((await request('overview', period)).json().fixedCosts).toHaveLength(1);
         } finally { await app.close(); }
     });
+
+    it('authorizes and reads each Economics read route inside a single read snapshot (2 -> 1)', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });
+        const app = createAuthenticatedTestApp();
+        registerHomeEconomicsRoutes(app, { HAPPIER_PLANS__CONFIG: 'cloud' });
+        const period = { fromDay: '2027-07-01', toDay: '2027-08-01' };
+        const countTransactions = async (operation: string, payload: object) => {
+            const seenTx = new Set<string>();
+            const stop = observeSqliteRequests({
+                before(request) {
+                    if (request.transactionId) seenTx.add(request.transactionId);
+                },
+            });
+            try {
+                const res = await app.inject({
+                    method: 'POST',
+                    url: `/v1/home/economics/${operation}`,
+                    headers: { 'x-test-user-id': owner.id },
+                    payload,
+                });
+                expect(res.statusCode, res.body).toBe(200);
+                return seenTx.size;
+            } finally {
+                stop();
+            }
+        };
+        try {
+            expect(await countTransactions('overview', period)).toBe(1);
+            expect(await countTransactions('period', period)).toBe(1);
+            expect(await countTransactions('analysis', { ...period, view: 'alerts' })).toBe(1);
+            expect(await countTransactions('rates/read', {})).toBe(1);
+            expect(await countTransactions('fixed-costs/read', { monthKey: '2027-07' })).toBe(1);
+        } finally {
+            await app.close();
+        }
+    });
 });

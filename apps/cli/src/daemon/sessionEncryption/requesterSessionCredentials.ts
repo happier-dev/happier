@@ -7,20 +7,20 @@ import type { ReadonlyTrackedSessionMap } from '@/daemon/sessions/sessionTrackin
 export { REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV, type RequesterSessionCredentialBinding, requesterSessionCredentialPath, readRequesterSessionCredentialsForChild } from './requesterSessionCustody';
 import { readRequesterHomeWithinActionLifetime, recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure,
   type RequesterSessionCustodyRefusalCode } from './requesterCurrentness';
-import { restoreLocalRequesterAccountContentRoot } from './restoreLocalRequesterAccountContentRoot';
+import { restoreCustodianRequesterContentRoot } from './restoreLocalRequesterAccountContentRoot';
 
 import { basename, dirname, join } from 'node:path';
 import { readdir, rm } from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
-import { openSessionRequesterBootstrapRpcRequestV1, type SessionRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openSessionRequesterBootstrapRpcRequestV1, type ExternalActionRequesterInvocationV1, type SessionRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import type { ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { configuration } from '@/configuration';
-import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, hasStoredSessionCredentialProvenance, preserveStoredCredentialsHostContext, sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, preserveStoredCredentialsHostContext, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { acquireRequesterAccountEncryptionCurrentness, readRequesterAccountEncryptionCurrentness, waitForObservation,
@@ -431,6 +431,8 @@ export type AdmittedRequesterSessionBootstrap = Readonly<{
   isCurrent(signal?: AbortSignal): Promise<boolean>;
   /** Retires this bootstrap's observation when its ordinary runtime lifetime ends. */
   dispose(): Promise<void>;
+  /** Present when a finite call lent this bootstrap: work that outlives the call holds it until it ends. */
+  retain?(): () => Promise<void>;
   /** A dispatched hosted launch owns cleanup even if its cancelled caller returns first. */
   transferLaunchCleanup(): void;
   getBoundSessionId(): string | null;
@@ -440,10 +442,11 @@ export type AdmittedRequesterSessionBootstrap = Readonly<{
   /** The Home's current answer through the bound runtime verifier; false while none is bound. */
   verifyRuntimeMachineAdmissionCurrent?(signal?: AbortSignal): Promise<boolean>;
   projectExternalActionAuthorization(authorization: ExternalActionExecutionAuthorizationV1,
-    observedServerIdentityId: string, signal?: AbortSignal): Promise<ExternalActionExecutionAuthorizationV1 | null>;
-  /** Host-local capture facet; reuses this bootstrap's admitted Account facts. */
-  projectHandoffCaptureAccountContext(authorization: ExternalActionExecutionAuthorizationV1,
-    observedServerIdentityId: string, signal?: AbortSignal): Promise<import('./requesterAccountActionContext').RequesterAccountActionContext | null>;
+    observedServerIdentityId: string, signal?: AbortSignal,
+    invocation?: ExternalActionRequesterInvocationV1): Promise<ExternalActionExecutionAuthorizationV1 | null>;
+  /** Host-local Action facet using the Session's admitted Account facts. */
+  projectRetainedActionAccountContext(authorization: ExternalActionExecutionAuthorizationV1,
+    observedServerIdentityId: string, signal?: AbortSignal, release?: () => Promise<void>): Promise<import('./requesterAccountActionContext').RequesterAccountActionContext | null>;
   /** `materializationKey` names the Session's Agent home, removed when the Session is deleted. */
   bindSession(sessionId: string, sessionCreationTag: string, materializationKey?: string,
     birth?: RequesterSessionBirth): Promise<Readonly<{ path: string; cleanup(): Promise<void> }> | null>;
@@ -622,8 +625,9 @@ async function prepareRequesterSessionBootstrapForAccount(
     if (accountSettingsContext.source !== 'network' || !await readPreparationCurrentness()) return null;
     const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials,
       machineAdmission,
-      snapshot: accountSettingsContext, serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, isCurrent,
-      captureLaunchCatalogRead: accountObservation.captureLaunchCatalogRead });
+      snapshot: accountSettingsContext, settingsWithheld, serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, isCurrent,
+      captureLaunchCatalogRead: accountObservation.captureLaunchCatalogRead,
+      retainLaunchCatalogObservation: accountObservation.retainLaunchCatalogObservation });
     const readLaunchCatalogRevisions = (): RequesterLaunchCatalogRevisions => {
       if (!live || currentnessSignal().aborted || !accountObservation.isCurrent(currentness)) return {};
       const snapshot = savedSecretOperationContext.readSnapshot();
@@ -704,8 +708,9 @@ async function prepareRequesterSessionBootstrapForAccount(
       } } : {}),
     } satisfies RequesterAccountActionAuthorizationInput['bootstrap'];
     const projectExternalActionAuthorization: AdmittedRequesterSessionBootstrap['projectExternalActionAuthorization'] =
-      async (authorization, observedServerIdentityId, signal) => await projectRequesterAccountActionAuthorization({
+      async (authorization, observedServerIdentityId, signal, invocation) => await projectRequesterAccountActionAuthorization({
         authorization, serverIdentityId: observedServerIdentityId, bootstrap: projectionBootstrap,
+        ...(invocation ? { invocation } : {}),
         ...(signal ? { signal } : {}),
       });
     admitted = true;
@@ -737,11 +742,11 @@ async function prepareRequesterSessionBootstrapForAccount(
       },
       verifyRuntimeMachineAdmissionCurrent: async (signal?: AbortSignal) => verifyRuntime ? await verifyRuntime(signal) : false,
       projectExternalActionAuthorization,
-      projectHandoffCaptureAccountContext: async (authorization, serverIdentityId, signal) => {
-        const { projectRequesterSessionCaptureAccountContext } = await import('./requesterAccountActionProjection');
-        return await projectRequesterSessionCaptureAccountContext({ authorization, serverIdentityId,
+      projectRetainedActionAccountContext: async (authorization, serverIdentityId, signal, release) => {
+        const { projectRetainedRequesterSessionActionAccountContext } = await import('./requesterAccountActionProjection');
+        return await projectRetainedRequesterSessionActionAccountContext({ authorization, serverIdentityId, release,
           bootstrap: projectionBootstrap, ...(signal ? { signal } : {}), currentness: initializationSettingsWitness,
-          accountSettingsContext, savedSecretOperationContext, settingsPublication, observation: accountObservation });
+          accountSettingsContext, savedSecretOperationContext, settingsPublication, settingsWithheld, observation: accountObservation });
       },
     }),
       cleanupOnFailure: async () => {
@@ -975,15 +980,12 @@ export async function resolveRequesterSessionBootstrap(input: RequesterSessionCr
         && !signal?.aborted && boundary.isHomeCurrent()
         && boundary.readInstallation()?.installationId === input.attribution.installationId;
       if (!await isCurrent()) return null;
-      credentials = await restoreLocalRequesterAccountContentRoot({
+      credentials = await restoreCustodianRequesterContentRoot({
         requester: credentials,
         requesterAccountId: machineAdmission.actorAccountId,
-        readInstalledCredentials: async () => {
-          const installed = await readInstalled();
-          return hasStoredSessionCredentialProvenance(installed) ? installed : null;
-        },
-        resolveInstalledAccountId: async installed => (await runWithServerHttpBaseUrl(input.serverHttpBaseUrl,
-          () => fetchAccountProfile({ token: installed.token, projection: 'self', signal }))).id,
+        readInstalledCredentials: readInstalled,
+        serverHttpBaseUrl: input.serverHttpBaseUrl,
+        ...(signal ? { signal } : {}),
       });
       if (!await isCurrent()) return null;
     }
@@ -1463,7 +1465,7 @@ export async function createRequesterSessionCredentialCustody(input: RequesterSe
     ...(input.automationId ? { automationId: input.automationId } : {}),
     ...(input.automationScopePending ? { automationScopePending: true } : {}),
     attribution: input.attribution,
-    credentials: encodeRequesterCredentials(input.credentials, { requesterAccountId: input.attribution.accountId,
+    credentials: await encodeRequesterCredentials(input.credentials, { requesterAccountId: input.attribution.accountId,
       targetOwnerAccountId: input.machineAdmission?.custodianAccountId }),
     ...(input.homeServerIdentityId ? { homeServerIdentityId: input.homeServerIdentityId } : {}),
     ...(input.machineAdmission ? { machineAdmission: { custodianAccountId: input.machineAdmission.custodianAccountId,
@@ -1673,7 +1675,7 @@ export async function createWorkspaceSyncManagedTargetCredentialCustody(input: W
     scope: 'workspace_sync_relationship', endpointRole: 'managed_target' };
   const contents = JSON.stringify(WorkspaceSyncManagedTargetCustodySchema.parse({ v: 2,
     sessionId: binding.sessionId, attribution: binding.attribution, workspace: binding.workspace,
-    scope: binding.scope, endpointRole: binding.endpointRole, credentials: encodeRequesterCredentials(input.credentials),
+    scope: binding.scope, endpointRole: binding.endpointRole, credentials: await encodeRequesterCredentials(input.credentials),
     ...(input.homeServerIdentityId ? { homeServerIdentityId: input.homeServerIdentityId } : {}),
     ...(input.sourceExecutionIdentity ? { sourceExecutionIdentity: input.sourceExecutionIdentity } : {}) }));
   return await writeRequesterCredentialCustody({ ...binding,

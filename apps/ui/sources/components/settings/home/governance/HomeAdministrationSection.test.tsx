@@ -248,6 +248,8 @@ describe('HomeAdministrationSection', () => {
             expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-admin-unavailable');
         });
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('home-admin-unavailable-action');
+        // A refusal about this Account is the shared denied state (lock), not a Home that cannot be reached.
+        expect(screen.findAll((node) => node.props?.name === 'lock').length).toBeGreaterThan(0);
     });
 
     it('offers the code claim for the typed ownerless-Home response without rendering administration data', async () => {

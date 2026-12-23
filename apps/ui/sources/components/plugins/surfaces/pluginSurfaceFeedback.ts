@@ -1,5 +1,6 @@
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { projectTargetActionApprovalInput, projectTargetActionApprovalOperandRows, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type {
     InteractionTransientRequesterV1} from '@happier-dev/protocol/plugins/interactions/transientV1';
 import type {
@@ -17,10 +18,14 @@ import type {
 import { PluginUiMountedActionReferenceV1Schema, type PluginUiMountedActionReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { createAppShellTransientInteractions } from '@/components/appShell/plugins/appShellQuestionInteractions';
-import { resolvePluginActionConfirmationDecision } from '@/sync/domains/plugins/ui/actionPresentation';
+import { presentPluginActionApprovalDescription, resolvePluginActionConfirmationDecision } from '@/sync/domains/plugins/ui/actionPresentation';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { readCurrentAppShellPluginUiTranslationRuntime } from '@/components/appShell/plugins/committedPluginUiProjection';
-import { getPreferredLanguage } from '@/text';
+import { readArtifactTitleProjection } from '@/components/artifacts/useArtifactTitleProjections';
+import { storage } from '@/sync/domains/state/storageStore';
+import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
+import { getPreferredLanguage, t } from '@/text';
+import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import {
     publishPresentationNotice,
@@ -119,6 +124,29 @@ export type PluginSurfaceFeedbackHandlers = Readonly<{
     dispose: () => void;
 }>;
 
+type ConfirmationOperandRow = ReturnType<typeof projectTargetActionApprovalOperandRows>[number];
+
+/** Saved content reads by its title and a Session by its name; every other member by its own value. */
+function readConfirmationMember({ value, reference }: Pick<ConfirmationOperandRow, 'value' | 'reference'>): string {
+    const state = storage.getState();
+    if (reference?.kind === 'session') {
+        const address = { sessionId: reference.id, serverId: reference.serverId ?? state.profileScope?.serverId ?? null };
+        return (readSessionRecordingVisibility()(address) && readSessionDisplayTitle(address)?.trim()) || t('approvals.referenceNameUnavailable');
+    }
+    if (reference?.kind !== 'artifact') return value;
+    return readArtifactTitleProjection(state, state.profileScope, reference.id)?.trim() || t('approvals.referenceNameUnavailable');
+}
+
+/**
+ * One declared operand in a plain dialog: a structured value reads by its members. Every declared operand stays in the
+ * dialog; one with nothing readable in it keeps its exact value.
+ */
+function readConfirmationOperand(row: ConfirmationOperandRow): string {
+    const members = row.entries?.flatMap(({ label, value, technical, reference }) => technical || value === null ? []
+        : [`${/^\d+$/.test(label) ? '' : `${label} `}${readConfirmationMember({ value, ...(reference ? { reference } : {}) })}`]);
+    return members?.length ? members.join(', ') : readConfirmationMember(row);
+}
+
 /** One localized disclosure for tap and spoken read-back, from the prepared operands. */
 export async function preparePluginActionConfirmation(input: Readonly<{
     pluginUiProjection?: PluginUiProjectionModel | null;
@@ -146,19 +174,19 @@ export async function preparePluginActionConfirmation(input: Readonly<{
     const declaredConfirmation = request.action.confirmation;
     const reviewedInput = declaredConfirmation?.inputFields?.length || declaredConfirmation?.variant
         ? projectTargetActionApprovalInput(request.input,
-            request.action.inputHints?.fields.filter(field => field.widget === 'secret').map(field => field.path) ?? [])
+            readActionSecretInputPaths(request.action, request.input, { includeInactive: true }))
         : null;
     const declaredPresentation = resolveTargetActionConfirmationPresentation(declaredConfirmation, reviewedInput);
-    const confirmation = declaredPresentation ?? {
-        title: request.action.title,
-        ...(request.action.description ? { body: request.action.description } : {}),
-    };
+    const confirmation = declaredPresentation ?? { title: request.action.title };
     const title = readConfirmationText(confirmation.title);
-    const body = confirmation.body ? readConfirmationText(confirmation.body) : null;
+    // The description is all that says what an undeclared confirmation does: shown as the plugin's own words, whoever
+    // they were written for.
+    const body = declaredPresentation ? declaredPresentation.body ? readConfirmationText(declaredPresentation.body) : null
+        : presentPluginActionApprovalDescription(request.action.description ? readConfirmationText(request.action.description) : null);
     const fields = 'inputFields' in confirmation ? confirmation.inputFields ?? [] : [];
     const operands = reviewedInput
         ? projectTargetActionApprovalOperandRows(reviewedInput, fields, readConfirmationText)
-            .map(row => `${row.title}: ${row.value}`)
+            .map(row => `${row.title}: ${readConfirmationOperand(row)}`)
         : [];
     // A title-only confirmation is not repeated above its reviewed fields; with neither, the
     // app-shell confirmation drops a body equal to its title.

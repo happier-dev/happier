@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -50,6 +51,15 @@ describe('SessionAuthoringChipDescriptorTrigger', () => {
         expect(screen.getTextContent()).toContain('ChatGPT · Work');
         expect(screen.getTextContent()).not.toContain('Runs through ChatGPT');
         expect(screen.findByTestId('auth-select')?.props.accessibilityLabel).toBe('Runs through: ChatGPT · Work');
+    });
+
+    // The Tools list reads the Machine only on demand; without this signal its select opened on loading rows forever.
+    it('asks an on-demand picker for its choices when the field is about to open', async () => {
+        const onIntent = vi.fn();
+        const screen = await renderTrigger({ ...descriptor(), onIntent });
+        expect(onIntent).not.toHaveBeenCalled();
+        await act(async () => { screen.findByTestId('auth-select')?.props.onPressIn?.({}); });
+        expect(onIntent).toHaveBeenCalled();
     });
 
     it('keeps the whole label when the descriptor has no separate value', async () => {

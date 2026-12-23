@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { CREW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessGrantsListResponseV1Schema, type ArtifactAccessGrantRowV1, type ArtifactAccessGrantsListResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { flattenWidgetLayoutWidgetsV1, getWidgetSharedInputIssuesV1, readWidgetConnectedAccountPurposeV1, readWidgetSurfaceArtifactV1, WidgetInstanceActionOutputSchemasV1,
@@ -13,6 +14,7 @@ import { useSessionAccessDirectory } from '@/components/sessions/access/useSessi
 import { useResourceGrantGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useCrewReferencedDocuments } from '@/components/settings/crews/useCrewReferencedDocuments';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { presentSharePrincipal } from '../sharePrincipalPresentation';
@@ -47,6 +49,14 @@ export type DocumentAudienceShareResult =
     | Readonly<{ ok: true; shared: readonly PrincipalRefV1[] }>
     | Readonly<{ ok: false; shared: readonly PrincipalRefV1[]; error: DocumentShareIssue }>;
 
+/** A document that belongs with the shared one, which its new recipients may not be able to use yet. */
+export type LinkedDocument = Readonly<{
+    ref: string;
+    kind: DocumentShareKind;
+    /** Absent when the row's owner names it elsewhere (a Workflow). */
+    title?: string;
+}> & (Readonly<{ artifactId: string }> | Readonly<{ presetId: string }>);
+
 type State = Readonly<{
     phase: 'initial' | 'ready' | 'error';
     response: ArtifactAccessGrantsListResponseV1 | null;
@@ -60,6 +70,7 @@ const IDLE: ShareOperationModel = { kind: 'idle' };
 const NO_TEAM_CONTEXTS: readonly [] = [];
 const NO_GRANTS: readonly ArtifactAccessGrantRowV1[] = [];
 const NO_AUDIENCE: readonly PrincipalRefV1[] = [];
+const noMore = () => {};
 type PrivateChoice = DocumentPrivateChoice & Readonly<{ ref: WidgetInstanceRefV1;
     inputPath?: string; binding?: unknown; purpose?: string }>;
 type DashboardReview = Readonly<{ phase: 'initial' | 'ready' | 'error'; choices: readonly PrivateChoice[]; issue?: ShareUiError }>;
@@ -125,8 +136,8 @@ function removalConsequences(removed: PrincipalRefV1, name: string, grants: read
 
 export function useDocumentShareController(input: Readonly<{ artifactId: string; kind?: DocumentShareKind; scope: ServerAccountScope;
     requestedAudience?: readonly PrincipalRefV1[];
-    /** The opened profile sheet consumes the selected-subject query, never the whole catalog. */
-    reviewLinkedWorkflows?: boolean;
+    /** The opened sheet offers what belongs with an approval profile (its Workflows) or a Crew (what it uses). */
+    reviewLinked?: boolean;
 }> | null): Readonly<{
     model: ShareSheetModel<DocumentShareRow>;
     actions: ShareSheetActions<DocumentShareLevel>;
@@ -143,10 +154,10 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
     missingAudience: readonly PrincipalRefV1[] | undefined;
     /** Apply only the owner's reviewed missing audience, returning acknowledged partial progress. */
     shareMissingAudience(): Promise<DocumentAudienceShareResult>;
-    linkedWorkflows?: Readonly<{
+    linked?: Readonly<{
         status: 'loading' | 'ready' | 'failed';
-        rows: readonly Readonly<{ ref: string }>[];
-        /** Newly acknowledged profile recipients; Workflow grants require their own explicit choice. */
+        rows: readonly LinkedDocument[];
+        /** Newly acknowledged recipients; a linked document's grant requires its own explicit choice. */
         audience: readonly PrincipalRefV1[];
         dismiss(): void;
         retry(): void;
@@ -164,21 +175,31 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
     if (!sameStrictJsonValue(audienceRef.current ?? null, input?.requestedAudience ?? null)) audienceRef.current = input?.requestedAudience;
     const requestedAudience = audienceRef.current;
     const identity = scope ? JSON.stringify([scope.serverId, scope.accountId, artifactId, requestedAudience]) : null;
-    const reviewLinkedWorkflows = input?.kind === 'approval-profile.v1' && input.reviewLinkedWorkflows === true;
+    const reviewLinkedWorkflows = input?.kind === 'approval-profile.v1' && input.reviewLinked === true;
+    const reviewCrew = input?.kind === CREW_ARTIFACT_KIND_V1 && input.reviewLinked === true;
+    const reviewLinked = reviewLinkedWorkflows || reviewCrew;
     const { binding } = useServerCredentialAccountScopeBinding(reviewLinkedWorkflows ? scope?.serverId : '');
     const linkedRead = useWorkflowTriggerSets(reviewLinkedWorkflows && scope && artifactId
         ? { subject: { kind: 'approvalProfile', serverId: scope.serverId, profileId: artifactId } } : null,
     binding?.scope.accountId === scope?.accountId ? binding : null);
-    const linkedRows = React.useMemo(() => {
-        const refs = new Set<string>();
+    const linkedWorkflows = React.useMemo((): readonly LinkedDocument[] => {
+        const workflows = new Map<string, LinkedDocument>();
         for (const row of linkedRead.attachedPage?.attached ?? []) {
-            if (row.relation === 'direct' && row.setUpBy.accountId === scope?.accountId
-                && parseWorkflowDefinitionRefV1(row.workflowDefinitionId)?.kind === 'artifact'
-                && readArtifactAccessCapabilities(row.workflowAccess?.access).canShare) refs.add(row.workflowDefinitionId);
+            if (row.workflowDefinitionId && row.relation === 'direct' && row.setUpBy.accountId === scope?.accountId
+                && readArtifactAccessCapabilities({ access: row.workflowAccess?.access }).canShare) {
+                const workflow = parseWorkflowDefinitionRefV1(row.workflowDefinitionId);
+                if (workflow?.kind === 'artifact') workflows.set(row.workflowDefinitionId,
+                    { ref: row.workflowDefinitionId, kind: 'workflow-definition.v1', artifactId: workflow.artifactId });
+            }
         }
-        return [...refs].map(ref => ({ ref }));
+        return [...workflows.values()];
     }, [linkedRead.attachedPage, scope?.accountId]);
     const [linkedAudience, setLinkedAudience] = React.useState<Readonly<{ identity: string; audience: readonly PrincipalRefV1[] }> | null>(null);
+    const newAudience = linkedAudience?.identity === identity ? linkedAudience.audience : NO_AUDIENCE;
+    // What a Crew uses matters once someone new can open it; until then nothing is read.
+    const crewRead = useCrewReferencedDocuments(scope, reviewCrew && newAudience.length > 0 ? artifactId : null);
+    const crewDocuments = React.useMemo((): readonly LinkedDocument[] => crewRead.documents.map(document => ({
+        ...document, ref: 'artifactId' in document ? document.artifactId : document.presetId })), [crewRead.documents]);
     const [execute] = React.useState(() => createFrontDoorActionExecute());
     const [state, setState] = React.useState<State>({ phase: 'initial', response: null, operations: {}, confirmingRemoval: null });
     const [query, setQuery] = React.useState('');
@@ -315,8 +336,10 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
             return { ...previous,
                 operations: { ...operations, [key]: { kind: 'error', error: issue! } } };
         });
-        if (parsed?.success && requestedAudience !== undefined && refreshReviewedAudience) await load();
-        if (!issue && reviewLinkedWorkflows && identity !== null && mutation.actionId === 'artifact.access.grants.set') {
+        // The receipt was written before this app passed on the key, so a waiting recipient may be ready by now.
+        const receiptPredatesKeys = parsed?.success && parsed.data.grants.some(row => (row.readiness?.pendingCount ?? 0) > 0);
+        if (parsed?.success && refreshReviewedAudience && (requestedAudience !== undefined || receiptPredatesKeys)) await load();
+        if (!issue && reviewLinked && identity !== null && mutation.actionId === 'artifact.access.grants.set') {
             setLinkedAudience(previous => {
                 const audience = previous?.identity === identity ? previous.audience : NO_AUDIENCE;
                 return audience.some(row => sessionAccessSubjectKey(row) === sessionAccessSubjectKey(mutation.principal)) ? previous
@@ -325,15 +348,18 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
         }
         setRevision((value) => value + 1);
         return issue ? { ok: false, error: issue } : { ok: true };
-    }, [artifactId, execute, identity, scope?.serverId, scope?.accountId, requestedAudience, load, reviewLinkedWorkflows]);
+    }, [artifactId, execute, identity, scope?.serverId, scope?.accountId, requestedAudience, load, reviewLinked]);
 
     const response = input === null ? null : state.response;
     const isOwner = response?.access === 'owner';
-    const editable = isOwner || response?.access === 'admin';
+    const editable = readArtifactAccessCapabilities(response).canShare;
+    const mayGrantAdmin = isOwner || response?.owner?.kind === 'team' && editable;
     const grants = response?.grants ?? NO_GRANTS;
     const audience = React.useMemo<readonly PrincipalRefV1[] | undefined>(() =>
         state.phase === 'ready' && state.reviewedIdentity === identity && response
-            ? [{ kind: 'account', accountId: response.ownerAccountId }, ...response.grants.map(row => row.principal)]
+            ? [...(response.owner?.kind === 'team' ? [response.owner]
+                : response.ownerAccountId === undefined ? [] : [{ kind: 'account' as const, accountId: response.ownerAccountId }]),
+                ...response.grants.map(row => row.principal)]
             : undefined, [state.phase, state.reviewedIdentity, identity, response]);
     const missingAudience = requestedAudience === undefined || state.phase !== 'ready' || state.reviewedIdentity !== identity
         ? undefined : response?.missingAudience;
@@ -395,7 +421,7 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
             username: row.display.username, viewerAccountId: scope?.accountId,
             profile: row.principal.kind === 'account' && row.principal.accountId === scope?.accountId ? viewerProfile : null });
         const operation = state.operations[principal.key] ?? IDLE;
-        const options = isOwner ? ['view', 'edit', 'admin'] as const : ['view', 'edit'] as const;
+        const options = mayGrantAdmin ? ['view', 'edit', 'admin'] as const : ['view', 'edit'] as const;
         return {
             grant: row.principal,
             principal,
@@ -408,8 +434,8 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
                 ? { kind: 'confirming', consequences: removalConsequences(row.principal, principal.displayName, grants, dashboard) } : { kind: 'allowed' },
             operation,
         };
-    }), [grants, groupDisplayNames, isOwner, viewOnly, state.operations, state.confirmingRemoval, scope?.accountId, viewerProfile, dashboard]);
-    const owner = response && response.ownerAccountId === scope?.accountId ? { principal: presentSharePrincipal({
+    }), [grants, groupDisplayNames, mayGrantAdmin, viewOnly, state.operations, state.confirmingRemoval, scope?.accountId, viewerProfile, dashboard]);
+    const owner = response?.ownerAccountId !== undefined && response.ownerAccountId === scope?.accountId ? { principal: presentSharePrincipal({
         ref: { kind: 'account', accountId: response.ownerAccountId },
         profile: viewerProfile, viewerAccountId: scope?.accountId,
     }) } : null;
@@ -472,14 +498,12 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
         audience,
         missingAudience,
         shareMissingAudience,
-        ...(reviewLinkedWorkflows ? { linkedWorkflows: {
-            status: linkedRead.status,
-            rows: linkedRows,
-            audience: linkedAudience?.identity === identity ? linkedAudience.audience : NO_AUDIENCE,
+        ...(reviewLinked ? { linked: {
+            audience: newAudience,
             dismiss: () => setLinkedAudience(null),
-            retry: linkedRead.retry,
-            loadMore: linkedRead.loadMore,
-            nextCursor: linkedRead.attachedPage?.nextCursor ?? null,
+            ...(reviewCrew ? { status: crewRead.status, rows: crewDocuments, retry: crewRead.retry, loadMore: noMore, nextCursor: null }
+                : { status: linkedRead.status, rows: linkedWorkflows, retry: linkedRead.retry, loadMore: linkedRead.loadMore,
+                    nextCursor: linkedRead.attachedPage?.nextCursor ?? null }),
         } } : {}),
         privateChoices,
     };

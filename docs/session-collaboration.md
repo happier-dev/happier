@@ -144,6 +144,12 @@ For Account input, current read access without **Can steer** yields `403` with
 writes and their duplicate reconciliation, use the same decision. A caller without
 access receives the endpoint's missing-Session `404`.
 
+A plaintext Home Cloud Session uses the Session owner's consent for its exact
+Connected Account. A shared editor can Open or Send with that account while the
+Session access owner grants **Can steer**. Each new Start uses the requester's own
+account and consent. The next credential acquisition checks the owner's consent,
+and the audit retains both the requester and the credential owner.
+
 Home records the permission ceiling for shared editors without permission-approval
 delegation in the Pending admission receipt. In 0.3 source, the Session runner opens
 the input and compares its requested or inherited permission mode to that ceiling.
@@ -1041,7 +1047,23 @@ a rekey or draft migration. Plain rows convert; encrypted legacy rows without re
 envelopes remain unavailable through the existing `keyReadiness: false` state. Old
 Session-addressed drafts remain stored and are not read at the new Discussion address.
 
+In 0.3 development, a person's Canvas Comment carries its existing reply ancestry into
+Follow. A Session reached through the parent or its Every message policy can receive the
+note as context under its Follow settings. An explicit Session mention carries an answer
+obligation. The Home records which recipients received the contextual addressing in its
+private stored snapshot. The public message still exposes the same watcher and participant
+lists. Ordinary watches still honor the participant's current watch preference. Older
+stored snapshots without the contextual classification retain their original watch handling.
+The schema-tolerant Home reader and writer move together in development. An earlier 0.3
+build with a strict snapshot reader cannot read a newly written contextual address.
+
 ### Discussion client data and controls
+
+In 0.3 development, the Discussion list can select the Run that published a
+canvas thread's first message. The `producerRunId` query requires the canvas
+Artifact. The Home applies the existing Discussion access rules before returning
+the matching page. The filter leaves ordinary Discussion lists and stored
+messages unchanged.
 
 In unreleased 0.3 source, Get a second opinion and Discuss open the shared
 [Start pane or sheet](app-shell-panes.md), including in transcript hosts without

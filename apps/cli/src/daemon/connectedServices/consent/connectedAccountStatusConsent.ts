@@ -1,5 +1,5 @@
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { hasConnectedAccountUsageReadsSwitch, resolveConnectedAccountUsageReadsEnabled, usesQualifiedAccountUsageReads } from '@happier-dev/protocol/connect/connectedAccountUsageReads';
+import { hasConnectedAccountUsageReadsSwitch, isConnectedAccountUsageReadConsented, usesQualifiedAccountUsageReads } from '@happier-dev/protocol/connect/connectedAccountUsageReads';
 import type { ConnectedAccountStatusConsent } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import {
   buildQualifiedPluginContributionKey,
@@ -59,11 +59,9 @@ export function isConnectedAccountStatusConsented(input: Readonly<{
   accountSettings: unknown;
 }>): boolean {
   if (!input.context) return true;
-  if (input.context.accountScoped && input.accountId === undefined) return false;
-  if (!input.context.accountScoped && input.context.consent && input.poolMember) return true;
-  return resolveConnectedAccountUsageReadsEnabled({
+  return isConnectedAccountUsageReadConsented({
     service: input.context.service,
-    accountId: input.context.accountScoped ? input.accountId : undefined,
+    accountScoped: input.context.accountScoped === true, accountId: input.accountId, poolMember: input.poolMember,
     consentRequired: input.context.consent !== null,
     consentAgentTargets: input.context.agents.map((identity) => buildBackendTargetKeyV2({ kind: 'agent', identity })),
     accountSettings: input.accountSettings,

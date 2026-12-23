@@ -98,11 +98,14 @@ export function useExecutionRunLauncherDraft(input: Readonly<{
     const createState = (): LauncherSelection => {
         const document = lifetime && address ? getSessionDraftSnapshot(lifetime.scope, address)?.document : null;
         const saved = SelectionSchema.safeParse(getSessionDraftDocumentField(document ?? null, selectionPath)?.value);
-        const actionInput = saved.success ? saved.data.actionInput : input.createDefaultInput();
+        const actionInput = saved.success
+            ? input.actionId === 'review.start'
+                ? decodeLegacyReviewStartInput(saved.data.actionInput) as Record<string, unknown>
+                : saved.data.actionInput
+            : input.createDefaultInput();
         return { key, selectionSnapshot, identity: saved.success ? saved.data.identity : {
             correlationId: input.correlationId ?? randomUUID(), inputLocalId: randomUUID(),
-        }, actionInput: input.actionId === 'review.start'
-            ? decodeLegacyReviewStartInput(actionInput) as Record<string, unknown> : actionInput,
+        }, actionInput,
             ...(input.comparisonReview ? { comparisonReview: input.comparisonReview } : {}) };
     };
     const [stored, setStored] = React.useState(createState);

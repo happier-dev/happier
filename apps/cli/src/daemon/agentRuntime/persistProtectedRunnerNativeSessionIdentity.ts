@@ -108,10 +108,13 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
             providerBinding: model ? { model } : null,
           }, agentId, activeModel.activeSelectionV1) : metadata;
           const withIntent = modelIntent ? modelIntent.update(withModel) : withModel;
-          // The work state is labelled with the Session's Agent, which matched the retained runner above.
-          const facts = publication.facts.workState
-            ? { ...publication.facts, workState: { ...publication.facts.workState, agentId } } : publication.facts;
-          return applySessionOwnerRuntimeFacts(withIntent, facts);
+          // Label the observations with the Session Agent matched to this runner.
+          const { workState, nativeModes } = publication.facts;
+          return applySessionOwnerRuntimeFacts(withIntent, {
+            ...publication.facts,
+            ...(workState ? { workState: { ...workState, agentId } } : {}),
+            ...(nativeModes ? { nativeModes: { ...nativeModes, agentId } } : {}),
+          });
         }
 
         const withStart = isOwner && publication.start ? applySessionRunnerStart(metadata, publication.start) : metadata;

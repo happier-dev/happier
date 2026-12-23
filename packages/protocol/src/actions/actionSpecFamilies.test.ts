@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { ACTION_SPEC_FAMILY_IDS, ACTION_SPEC_FAMILY_READERS, ACTION_SPEC_UI_PLACEMENT_IDS } from './actionSpecFamilies.generated.js';
-import { getActionSpec, listActionSpecBindingDeclarations, listActionSpecMcpToolBindings, listActionSpecs } from './actionSpecs.js';
+import { ACTION_SPEC_FAMILY_IDS, ACTION_SPEC_FAMILY_READERS, ACTION_SPEC_OPTIONS_SOURCE_IDS, ACTION_SPEC_UI_PLACEMENT_IDS } from './actionSpecFamilies.generated.js';
+import { getActionSpec, listActionSpecBindingDeclarations, listActionSpecMcpToolBindings, listActionSpecs, listDefaultDirectMcpToolActionIds } from './actionSpecs.js';
+import { getDefaultActionToolExposureMode } from './actionSurfaceAvailability.js';
 
 const REGENERATE = 'stale: run node packages/protocol/scripts/generateActionSpecFamilies.mjs';
 
@@ -48,12 +49,19 @@ describe('Action spec family routing', () => {
     }
   });
 
-  it('lists named MCP tool bindings exactly as the catalog declares them', () => {
+  it('projects exactly one named MCP binding per alias from the catalog declarations', () => {
     const expected = listActionSpecBindingDeclarations().flatMap(({ id, bindings }) => {
       const name = bindings?.mcpToolName?.trim();
       return name ? [[name, id]] : [];
     });
     expect(listActionSpecMcpToolBindings(), REGENERATE).toEqual(expected);
+    const names = listActionSpecMcpToolBindings().map(([name]) => name);
+    expect(new Set(names).size).toBe(names.length);
+    for (const surface of ['agent', 'mcp'] as const) {
+      expect(listDefaultDirectMcpToolActionIds(surface), REGENERATE).toEqual(listActionSpecs()
+        .filter(spec => spec.bindings?.mcpToolName?.trim() && getDefaultActionToolExposureMode(spec, surface) === 'direct')
+        .map(spec => spec.id));
+    }
   });
 
   it('lists UI placement ids exactly as the normalized catalog declares them', () => {
@@ -63,5 +71,15 @@ describe('Action spec family routing', () => {
       for (const placement of spec.placements ?? []) (expected[placement] ??= []).push(spec.id);
     }
     expect(ACTION_SPEC_UI_PLACEMENT_IDS, REGENERATE).toEqual(expected);
+  });
+
+  it('lists registered Action optionsSourceId values exactly as the normalized catalog declares them', () => {
+    const expected = new Set<string>();
+    for (const spec of listActionSpecs()) {
+      for (const field of spec.inputHints?.fields ?? []) {
+        if (field.optionsSourceId) expected.add(field.optionsSourceId);
+      }
+    }
+    expect(ACTION_SPEC_OPTIONS_SOURCE_IDS, REGENERATE).toEqual([...expected].sort((a, b) => a.localeCompare(b)));
   });
 });

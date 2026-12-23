@@ -5,6 +5,8 @@ import { SessionRuntimeIssueV1Schema } from '../sessions/control/runtimeIssueV1.
 
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
 import { projectActionExecuteFailure } from '../actions/actionExecutionResult.js';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { validateExecutionRunProfileResult } from '../execution/runs/resultContract.js';
 
 import {
@@ -22,6 +24,7 @@ import {
   WorkflowInvocationLifecycleV1Schema,
   WorkflowControlV1Schema,
   WorkflowProgressEnvelopeV1Schema,
+  readWorkflowInvocationActionApprovalV1,
   WorkflowInvocationPathV1Schema,
   WorkflowRecoveryChoiceV1Schema,
   WorkflowResultRefV1Schema,
@@ -36,6 +39,21 @@ import {
 } from './workflowProgressV1.js';
 
 describe('workflow progress v1', () => {
+  it('reads the retained approval receipt for an admitted contributed Workflow Action', () => {
+    const actionId = formatQualifiedPluginActionId({ pluginId: 'external.check', localId: 'check' });
+    const output = { kind: 'approval_request_created', artifactId: 'open-check', actionId: ACTION_INVOKE_ACTION_ID_V1 };
+    const read = (retainedActionId: string, receipt = output) => {
+      const restored = WorkflowProgressEnvelopeV1Schema.parse({
+        kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: '0', logicalInvocationRecordId: 'check-invocation',
+        invocationPath: { blockId: 'check', scope: [] }, execution: {
+          kind: 'action', actionId: retainedActionId, actionRequestId: 'check-request', localInputId: 'check-input', input: {}, output: receipt,
+        },
+      });
+      return readWorkflowInvocationActionApprovalV1(restored.execution);
+    };
+    expect(read(actionId)).toEqual(output);
+    expect(read('discussion.invite')).toBeNull();
+  });
   it('persists canonical result validation diagnostics and still reads earlier pointer/message issues', () => {
     const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
       invocationPath: { blockId: 'input', scope: [] }, attempt: '0', logicalInvocationRecordId: 'input-row',
@@ -604,6 +622,7 @@ describe('workflow progress v1', () => {
         },
       },
       projectContext,
+      codingPromptBehaviorOverrides: { responseOptions: 'disabled' },
       conversation: { kind: 'shared_run' },
       workspace: { kind: 'reuse_original' },
     });
@@ -642,6 +661,7 @@ describe('workflow progress v1', () => {
         },
       },
       projectContext,
+      codingPromptBehaviorOverrides: { responseOptions: 'disabled' },
     });
 
     const progress = WorkflowProgressEnvelopeV1Schema.parse({

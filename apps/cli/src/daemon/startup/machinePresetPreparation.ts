@@ -1,6 +1,6 @@
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveRetainedMachineProvisioner } from '@happier-dev/cli-common/machines/managed/provisioners';
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
@@ -23,6 +23,7 @@ import { createManagedOpaquePresetReviewedChildPortV1, bindManagedMachineRoleCre
 import { captureManagedMachineRoleCredentialConfigurationsV1 } from '@happier-dev/cli-common/machines/managed/reconcile';
 import { prepareManagedGuestCliBuildInput, resolveManagedGuestCliBuildIdentity } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { prepareManagedGuestCliLocalBuildPayload, readManagedGuestCliLocalBuildPayloadMetadata } from '@happier-dev/cli-common/systemTasks/kinds/remoteFirstPartyPayloadInstaller';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { createExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createManagedPresetHydrator } from '@/machines/managed/presetHydration';
@@ -183,6 +184,7 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
         const recoveryGuest = content.prepared?.status === 'building' ? await readGuest(content.launch) : undefined;
         const cliIdentity = recoveryGuest ? (await resolveManagedGuestCliBuildIdentity({ homeUrl: host.serverBaseUrl,
             ...recoveryGuest, readLocalPayloadMetadata: readManagedGuestCliLocalBuildPayloadMetadata,
+            homeFetchImpl: fetchWithConfiguredHomeTransport,
             ...(signal ? { signal } : {}) })).identity : undefined;
         // An incumbent image belongs to the connected configuration it was built with, as Archive cleans it.
         const ownedConfigurations = (root: ManagedMachinePresetPreparationRootV1) => content.prepared?.operationId === root.operationId
@@ -209,6 +211,7 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
                 const guest = recoveryGuest ?? await readGuest(launch);
                 const cli = await prepareManagedGuestCliBuildInput({ homeUrl: host.serverBaseUrl,
                     ...guest, prepareLocalPayload: prepareManagedGuestCliLocalBuildPayload,
+                    homeFetchImpl: fetchWithConfiguredHomeTransport,
                     ...(signal ? { signal } : {}) });
                 const setup = capturedContent.setup ? prepareMachineSetupPreparationV1({ operationId: acceptance.operationId,
                     setup: capturedContent.setup, recipes: (host.registry.contributes.machineRecipes ?? []).flatMap(entry =>

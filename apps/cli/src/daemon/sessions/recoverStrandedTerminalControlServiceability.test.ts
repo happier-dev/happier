@@ -207,7 +207,7 @@ describe('recoverStrandedTerminalControlServiceability', () => {
       });
       // First Stop: the host's per-Session end report retires this hosted Session.
       await expect(retireExactTerminalControlServiceability({ ...input, stoppedAt: 50, terminalMode: 'plain',
-        expectedRunner: { pid: hostPid, startTimeMs: 1, sessionEndObserved: Promise.resolve() } })).resolves.toBe('retired');
+        expectedRunner: { pid: hostPid, startTimeMs: 1, hostedSessionEndReported: Promise.resolve(true) } })).resolves.toBe('retired');
       raw.active = false;
       expect(tryDecryptSessionOwnerMetadataView({ credentials: input.credentials, accountEncryptionMode: 'plain',
         rawSession: raw })).toMatchObject({ hostPid, lifecycleState: 'stopped' });

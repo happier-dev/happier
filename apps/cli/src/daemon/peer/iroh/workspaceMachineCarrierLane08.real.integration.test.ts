@@ -386,11 +386,10 @@ it('moves a cross-Account Agent bundle and managed seed over native machine/1 wi
       resolveVerifiedHomeId: async () => 'home-1',
       nowMs: () => nowMs,
     });
-    const sendEnvelope = vi.fn();
     transport = await acquireHandoffPayloadTransport({
       request: { handoffId, sessionId: 'session', sourceMachineId, targetMachineId, negotiatedTransportStrategy: 'direct_peer',
         sourceSessionStorageMode: 'persisted', targetPath: '/repo', endpointCandidates: [] },
-      openCarrier, machineTransferChannel: { onEnvelope: () => () => undefined, sendEnvelope },
+      openCarrier,
       // Home signs the receiver-generated proof key and supplies the source's exact prepared export.
       prepare: async publicKey => {
         const grant = await createGrantMint(signing.secretKey)({ v: 2, kind: 'ephemeral_ed25519',
@@ -417,7 +416,6 @@ it('moves a cross-Account Agent bundle and managed seed over native machine/1 wi
         expectedManifestHash: await resolveTransferPayloadManifestHash(payload) });
       expect(await readFile(file)).toEqual(payload.payload);
     }
-    expect(sendEnvelope).not.toHaveBeenCalled();
   } finally {
     await transport?.release();
     await Promise.all([exporter?.shutdown(), receiver?.shutdown()]);

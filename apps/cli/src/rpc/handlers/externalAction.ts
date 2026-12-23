@@ -16,9 +16,10 @@ import type {
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { traceExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import type { ExternalActionTargetRefusalCode, ExternalActionTargetRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
-import { isOriginalSessionInputAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { isRetainedSessionAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { LOCAL_HISTORY_READ_ACTION_IDS } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
 
@@ -160,8 +161,17 @@ export function registerExternalActionRpcHandler(
       options.resolveRestrictedMachineScope?.(), request.executionAuthorization,
     );
     const requiresInstalledSpawn = binding.restrictedSessionSpawnCodec === true
-      || (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.restrictedTarget === true
-        && binding.accountId !== binding.custodianAccountId);
+      || ((binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || binding.actionId === REVIEW_START_ACTION_ID_V1)
+        && binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId);
+    // A Home-admitted Local History PAT read uses the executor's requester
+    // metadata projection. It does not open the requester's Account Settings.
+    const machineAdmission = context?.machineAdmission;
+    const tokenLocalHistoryRead = 'credentialId' in binding && machineAdmission
+      && machineAdmission.actorAccountId === binding.accountId
+      && machineAdmission.custodianAccountId === binding.custodianAccountId
+      && machineAdmission.machineId === binding.machineId
+      && machineAdmission.installationId === binding.installationId
+      && LOCAL_HISTORY_READ_ACTION_IDS.some(actionId => actionId === binding.actionId);
     const refusedTargetPhase = signal?.aborted ? 'target_cancelled'
       : accountId !== binding.custodianAccountId ? 'target_custodian'
       : installationId !== binding.installationId ? 'target_installation'
@@ -171,9 +181,11 @@ export function registerExternalActionRpcHandler(
       // the execution owner below; they must not require requester Account keys.
       : (accountId !== request.principal.accountId
         && !installedRestrictedSpawn
+        && !tokenLocalHistoryRead
         && !isManagedControllerCodecActionV1(request.executionAuthorization.binding)
+        && request.executionAuthorization.binding.restrictedReviewStartCodec !== true
         && (!options.prepareRequesterAccountContext || !request.executionAuthorization.requesterAccountContext
-          && !isOriginalSessionInputAccountActionCustody(request.executionAuthorization.binding))) ? 'target_requester_context' : null;
+          && !isRetainedSessionAccountActionCustody(request.executionAuthorization.binding))) ? 'target_requester_context' : null;
     if (refusedTargetPhase) {
       return refuseTarget(request, refusedTargetPhase);
     }

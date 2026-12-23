@@ -230,7 +230,6 @@ describe('Codex app-server canonical interaction bridge', () => {
     expect(askQuestions.mock.calls[0]?.[1]).toEqual({ signal: undefined, lifetime: 'occurrence' });
     expect(askQuestions.mock.calls[0]?.[0]).toEqual({
       kind: 'questions',
-      title: 'Codex has questions',
       questions: [
         {
           id: 'async-question-0',
@@ -579,7 +578,6 @@ describe('Codex app-server canonical interaction bridge', () => {
     expect(askQuestions).toHaveBeenCalledTimes(1);
     expect(askQuestions.mock.calls[0]?.[0]).toEqual({
       kind: 'questions',
-      title: 'Codex question',
       questions: [{
         id: 'environment',
         prompt: 'Where should this deploy?',

@@ -64,6 +64,18 @@ export function useObservedMachineAgents(target: Pick<MachineAgentsTarget, 'serv
         ? readMachineAgentsForScope(lifetime, machineId) : EMPTY_MACHINE_AGENTS, [key, lifetime, machineId]);
     return React.useSyncExternalStore(subscribe, read, read);
 }
+/** Inventories with a check on its way, per mounted surface that asked for it. */
+const acquiringInventories = new Map<string, number>();
+function holdInventoryAcquisition(key: string): () => void {
+    acquiringInventories.set(key, (acquiringInventories.get(key) ?? 0) + 1);
+    let held = true;
+    return () => {
+        if (!held) return;
+        held = false;
+        const remaining = acquiringInventories.get(key)! - 1;
+        if (remaining) acquiringInventories.set(key, remaining); else acquiringInventories.delete(key);
+    };
+}
 const capabilitySalt = (lifetime: ServerAccountScopeLifetime, revision: number) => serverAccountScopedResourceKey(lifetime.scope, 'machine-agents-capabilities', String(revision));
 
 function useInventoryProjectionReaders(serverId: string, machineIds: readonly string[]) {
@@ -138,7 +150,8 @@ function observe(input: Readonly<{ lifetime: ServerAccountScopeLifetime; machine
             ? { status: 'ready' as const, items: [], descriptors, lastCheckedAt: machineAgentInventoryStore.read(key).lastCheckedAt ?? Date.now() }
             : projectMachineAgentCapabilityObservation(descriptors,
             getMachineCapabilitiesCacheState(input.machineId, input.lifetime.scope.serverId, capabilitySalt(input.lifetime, input.revision), input.lifetime.scope.accountId),
-            machineAgentInventoryStore.read(key).agents, definitionInventory)
+            machineAgentInventoryStore.read(key).agents, catalog?.stale
+                ? { ...definitionInventory, loginSupportByDefinitionId: undefined } : definitionInventory)
         : { status: !online ? 'offline' as const : failed ? 'error' as const : input.projection.phase === 'idle' ? 'idle' as const : 'loading' as const, items: [], lastCheckedAt: null, ...(descriptors ? { descriptors } : {}),
             ...(online && failed ? { failure: { reason: 'probe_failed' as const,
                 errorCode: input.projection.failureReason ?? (input.projection.phase === 'unsupported' ? 'not-supported' : 'error') } } : {}) };
@@ -147,7 +160,9 @@ function observe(input: Readonly<{ lifetime: ServerAccountScopeLifetime; machine
         agentId: descriptor.agentId, definitionId: descriptor.definitionId, reason: 'probe_failed' as const,
         errorCode: definitionInventory.definitionCatalog?.reason,
     })) : [];
-    machineAgentInventoryStore.publish(key, { ...observation,
+    // Between two checks (a registry change renews one) nothing has answered yet: that is still loading, not idle.
+    const status = observation.status === 'idle' && acquiringInventories.has(key) ? 'loading' as const : observation.status;
+    machineAgentInventoryStore.publish(key, { ...observation, status,
         installedAgentIds: machine?.metadata?.agentInventory?.installedAgentIds,
         installedAgentsCheckedAt: machine?.metadata?.agentInventory?.checkedAt,
         ...(unavailableDefinitions.length ? { unavailable: [...('unavailable' in observation ? observation.unavailable ?? [] : []), ...unavailableDefinitions] } : {}),
@@ -324,15 +339,17 @@ function useInventoryDriver(target: MachineAgentsTarget) {
         ? observeAcpCatalog(lifetime.scope) : undefined, [agentId, definitionId, enabled, lifetime, target.load]);
     const authentication = useMachineAgentAuthentication({ lifetime, serverId, sourceMachineId: machineId,
         enabled: enabled && Object.values(projection.inputs?.pluginProjectionV2?.agentsById ?? {}).some(agent => agent.connectedAccounts?.length) });
+    const publishObservation = React.useRef(() => {});
     React.useEffect(() => {
         if (!lifetime || !key) return;
         const publish = () => observe({ lifetime, machineId, revision, projection, authentication });
+        publishObservation.current = publish;
         publish();
         const unsubscribe = subscribeMachineCapabilitiesCacheState(machineId, serverId, capabilitySalt(lifetime, revision), publish, lifetime.scope.accountId);
         return unsubscribe;
     }, [acpCatalog, authentication, installedAgentIds, key, lifetime, online, reachabilityRevision, revision, machineId, projection.inputs, projection.phase, projection.failureReason, serverId]);
     React.useEffect(() => {
-        if (!lifetime || !enabled || !online || target.load === false) return;
+        if (!lifetime || !key || !online || target.load === false) return;
         return followSignal(presentation, (presented) => {
             if (!presented) return;
             const abort = new AbortController();
@@ -340,11 +357,31 @@ function useInventoryDriver(target: MachineAgentsTarget) {
             // its existing effect lifetime, unlike a finite Action, owns recovery.
             // Registry invalidation renews demand; publishing the projection this
             // acquisition loaded must not cancel and restart that same demand.
-            void refreshMachineAgents({ serverId, machineId, accountLifetime: lifetime, agentId, definitionId,
-                signal: abort.signal, retryWhileObserved: abort.signal });
-            return () => abort.abort();
+            let release = () => {};
+            const acquire = async () => {
+                const releaseThis = release = holdInventoryAcquisition(key);
+                if (machineAgentInventoryStore.read(key).status === 'idle') publishObservation.current();
+                try {
+                    await refreshMachineAgents({ serverId, machineId, accountLifetime: lifetime, agentId, definitionId,
+                        signal: abort.signal, retryWhileObserved: abort.signal });
+                } finally {
+                    releaseThis();
+                    // A check that asked nothing (an Agent this Machine doesn't know) leaves the inventory idle again.
+                    if (!abort.signal.aborted && machineAgentInventoryStore.read(key).status === 'loading') publishObservation.current();
+                }
+            };
+            let acquired = acquire();
+            // Changed definitions follow the check in flight: cancelling it would drop its answer and start it over.
+            let definitions = getAcpCatalogSnapshot(lifetime.scope)?.data;
+            const unsubscribe = agentId && !definitionId ? undefined : subscribeAcpCatalogSnapshots(() => {
+                const next = getAcpCatalogSnapshot(lifetime.scope)?.data;
+                if (next === definitions) return;
+                definitions = next;
+                acquired = acquired.then(acquire, acquire);
+            });
+            return () => { unsubscribe?.(); release(); abort.abort(); };
         });
-    }, [acpCatalog?.data, agentId, definitionId, enabled, lifetime, online, presentation, projectionRevisions, machineId, serverId, target.load]);
+    }, [agentId, definitionId, key, lifetime, online, presentation, projectionRevisions, machineId, serverId, target.load]);
     const refreshAbort = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => refreshAbort.current?.abort(), [agentId, definitionId, enabled, lifetime, machineId, serverId, target.load]);
     const refresh = React.useCallback(async () => {
@@ -374,14 +411,14 @@ export function useMachineAgent(target: MachineAgentsTarget & Readonly<{ agentId
 }
 
 /** Explicit per-machine retry for multi-machine surfaces; mounting this hook never probes inventory. */
-export function useRefreshMachineAgents(serverId: string): (machineId: string) => Promise<void> {
+export function useRefreshMachineAgents(serverId: string): (machineId: string, onSettled?: () => void) => Promise<void> {
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const [requests] = React.useState(() => ({ current: new Map<string, AbortController>() }));
     React.useEffect(() => () => {
         for (const abort of requests.current.values()) abort.abort();
         requests.current.clear();
     }, [binding]);
-    return React.useCallback(async (machineId: string) => {
+    return React.useCallback(async (machineId: string, onSettled?: () => void) => {
         const id = machineId.trim();
         if (!id || !binding?.isCurrent()) return;
         requests.current.get(id)?.abort();
@@ -389,6 +426,7 @@ export function useRefreshMachineAgents(serverId: string): (machineId: string) =
         requests.current.set(id, abort);
         try {
             await refreshMachineAgents({ serverId: binding.scope.serverId, machineId: id, accountLifetime: binding, force: true, signal: abort.signal });
+            if (!abort.signal.aborted && binding.isCurrent()) onSettled?.();
         } finally {
             if (requests.current.get(id) === abort) requests.current.delete(id);
         }

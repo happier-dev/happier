@@ -113,9 +113,6 @@ describe('useFilePreviewSource', () => {
                 }
                 return transfer.request(url, init);
             } });
-        fixture.storage.getState().applySettingsLocal({
-            filesImagePreviewCacheMaxEntries: 10, filesImagePreviewCacheMaxTotalBytes: 1_000_000, filesImagePreviewMaxBytes: 1_000_000,
-        });
     });
     afterEach(async () => { await fixture.dispose(); });
 
@@ -262,7 +259,6 @@ describe('useFilePreviewSource', () => {
     ] as const)('retries a failed $kind byte read with key $cacheKey and saves the shown picture', async ({ kind, cacheKey }) => {
         const { MediaStage } = await import('./stage/MediaStage');
         transfer.failNextChunk();
-        fixture.storage.getState().applySettingsLocal({ filesImagePreviewCacheMaxEntries: 0 });
         const source = kind === 'workspace'
             ? { kind, scope: fixture.scope, filePath: 'stage-retry.png' }
             : { kind, sessionId: fixture.session.id, filePath: '.happier/uploads/messages/m1/stage-retry.png' };
@@ -287,7 +283,7 @@ describe('useFilePreviewSource', () => {
             // One current picture owner, not a second unkeyed read for flight/Save.
             expect(transfer.prepares).toHaveLength(2);
         } finally { await screen.unmount(); }
-        if (shownUri) expect(files.get(shownUri)?.exists).toBe(false);
+        if (shownUri) expect(files.get(shownUri)?.exists).toBe(cacheKey !== null);
     });
 
     it.each([true, false])('retains the size-limit reason when size is known before transfer: %s', async (knownSize) => {
@@ -329,7 +325,9 @@ describe('useFilePreviewSource', () => {
             source: { kind: 'workspace', scope: fixture.scope, filePath: 'failed.png' }, cacheKey: 'failed-revision',
         }), { initialProps: { enabled: true } });
         try {
-            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'error', errorCode: code ?? null }));
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('error'));
+            // The Action boundary supplies its generic code for an untyped filesystem receipt.
+            expect(hook.getCurrent()).toMatchObject({ errorCode: code ?? 'action_failed' });
             expect(buildImageCompareModel({ changeKind: 'added', before: { status: 'disabled' },
                 after: projectImageComparePreview(hook.getCurrent()) }).after).toEqual({ kind: 'unavailable', reason });
             const state = hook.getCurrent();
@@ -424,7 +422,6 @@ describe('useFilePreviewSource', () => {
     ])('shares the comparison After with its well and stage, recovered=$recovered signature=$signature', async ({ recovered, signature }) => {
         const { ImageCompare } = await import('@/components/workspaces/scm/review/imageCompare/ImageCompare');
         const { MediaStage } = await import('./stage/MediaStage');
-        fixture.storage.getState().applySettingsLocal({ filesImagePreviewCacheMaxEntries: 0 });
         if (recovered) transfer.failNextChunk();
         const input = { enabled: true, scope: fixture.scope, filePath: 'shared-after.png',
             source: { kind: 'workingTree' as const, changeKind: 'added', area: 'both' as const, signature } };
@@ -450,7 +447,7 @@ describe('useFilePreviewSource', () => {
             await well.unmount();
             expect(files.get(shownUri)?.exists).toBe(true);
         } finally { await compare.unmount(); await well.unmount(); await stage.unmount(); }
-        expect(files.get(shownUri)?.exists).toBe(false);
+        expect(files.get(shownUri)?.exists).toBe(true);
     });
 
     it('reports the shared transfer progress while a workspace preview downloads', async () => {
@@ -491,15 +488,13 @@ describe('useFilePreviewSource', () => {
         await vi.waitFor(() => expect(picture.getCurrent().status).toBe('loaded'));
         await vi.waitFor(() => expect(thumbnail.getCurrent().uri).toBe(picture.getCurrent().uri));
         const uri = picture.getCurrent().uri!;
-        fixture.storage.getState().applySettingsLocal({ filesImagePreviewCacheMaxEntries: 0 });
         await picture.unmount();
         expect(files.get(uri)?.exists).toBe(true);
         await thumbnail.unmount();
-        expect(files.get(uri)?.exists).toBe(false);
+        expect(files.get(uri)?.exists).toBe(true);
     });
 
     it('never exposes a released URI when the same source is enabled again', async () => {
-        fixture.storage.getState().applySettingsLocal({ filesImagePreviewCacheMaxEntries: 0 });
         const bytes = new Uint8Array([1, 2, 3]);
         const loaded: Array<{ uri: string; exists: boolean }> = [];
         const hook = await renderHook(({ enabled }: { enabled: boolean }) => {

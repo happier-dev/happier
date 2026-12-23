@@ -207,6 +207,12 @@ function readSourceTokenSessionListCursor(
   return token;
 }
 
+export class OpenCodeExternalSessionResponseBudgetError extends Error {
+  constructor(maxResponseBytes: number, readonly isSuccessfulResponse: boolean) {
+    super(`OpenCode response body exceeds its ${maxResponseBytes}-byte operation budget`);
+  }
+}
+
 async function readResponseText(
   response: Response,
   maxResponseBytes: number | undefined,
@@ -231,9 +237,7 @@ async function readResponseText(
         && value.byteLength > maxResponseBytes - totalBytes
       ) {
         await reader.cancel().catch(() => undefined);
-        throw new Error(
-          `OpenCode response body exceeds its ${maxResponseBytes}-byte operation budget`,
-        );
+        throw new OpenCodeExternalSessionResponseBudgetError(maxResponseBytes, response.ok);
       }
       chunks.push(value);
       totalBytes += value.byteLength;

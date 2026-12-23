@@ -18,6 +18,7 @@ import {
 } from '@/sync/runtime/orchestration/serverScopedRpc/resolveScopedSessionDataKey';
 import { resolveServerAccountRequestContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
 import { isMachineReplaced } from '@/sync/domains/machines/identity/machineIdentityTypes';
+import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 
 export type SessionFollowSourceKeyPreparationResult = SessionFollowSourceKeyPreparationResultV1;
 
@@ -68,6 +69,7 @@ const defaultDeps: PrepareSessionFollowSourceKeyDeps = {
     resolveContext: async (serverId, options) => {
         const context = await resolveServerAccountRequestContext({ serverId, preferScoped: true, signal: options?.signal });
         if (context.scope !== 'scoped') throw new Error('Expected scoped Follow preparation context');
+        const { encryption } = context;
         return {
             scope: 'scoped',
             serverId: context.targetServerId,
@@ -75,16 +77,19 @@ const defaultDeps: PrepareSessionFollowSourceKeyDeps = {
             resolveSourceCrypto: async (sessionId) => await resolveScopedSessionCryptoContext({
                 serverId: context.targetServerId,
                 serverUrl: context.targetServerUrl,
-                ...(context.runtimeOrigin ? { runtimeOrigin: context.runtimeOrigin } : {}),
-                ...(context.homeCarrier ? { homeCarrier: context.homeCarrier } : {}),
+                ...homeTransportFields(context),
                 token: context.token,
                 sessionId,
                 timeoutMs: context.timeoutMs,
                 readTransport: context.readTransport,
                 ...(options?.signal ? { signal: options.signal } : {}),
                 ...(options?.intent === 'retry' ? { explicitRetry: true } : {}),
-                ...(context.encryption ? {
-                    decryptEncryptionKey: (value: string) => context.encryption!.decryptEncryptionKey(value),
+                ...(encryption ? {
+                    // Follow can transfer the key to a Runner. Keep historical openings local.
+                    decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value, {
+                        ...scope, serverId: context.targetServerId, accountId: context.targetAccountId,
+                        signal: options?.signal, currentDataKeyOnly: true,
+                    }),
                 } : {}),
             }),
             release: async () => { await context.release?.(); },

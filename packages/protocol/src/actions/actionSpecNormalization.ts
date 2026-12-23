@@ -31,6 +31,7 @@ import type {
 } from './metadata.js';
 import {
   INTERNAL_ACTION_REASONS,
+  isAppInvocationOnlyActionId,
   isHumanSecretApiExcludedActionId,
   isInternalActionId,
   isPluginSurfaceExcludedActionId,
@@ -125,7 +126,9 @@ const PRESENT_USER_REQUIRED_ACTION_ID_VALUES = [
   'sessions.runner.activation.create',
   'sessions.runner.activation.cancel',
   ...ACTION_ID_FAMILIES_V1.account_security.filter(
-    (actionId) => actionId !== 'account.security.get',
+    (actionId) => actionId !== 'account.security.get'
+      && actionId !== 'account.identity.connect'
+      && actionId !== 'account.identity.disconnect',
   ),
   'account.apiTokens.create',
   'account.apiTokens.update',
@@ -231,6 +234,7 @@ export function isSignedRootActionSpec<TSpec extends Pick<NormalizedActionSpec, 
 ): spec is TSpec & Readonly<{ id: SignedRootActionId; outputSchema: z.ZodMiniType }> {
   return !isInternalActionId(spec.id)
     && !isHumanSecretApiExcludedActionId(spec.id)
+    && !isAppInvocationOnlyActionId(spec.id)
     && spec.outputSchema !== undefined;
 }
 
@@ -314,6 +318,7 @@ export function completeActionSpec(spec: NormalizedActionSpec): ActionSpec {
   const argsExample = spec.examples?.voice?.argsExample ?? ACTION_VOICE_ARGS_EXAMPLES[spec.id];
   const completed = completeActionInputHints({
     ...spec,
+    titleKey: spec.titleKey ?? `actionPresentation.titles.${spec.id.replaceAll('.', '_')}`,
     ...(argsExample ? { examples: { ...spec.examples, voice: { ...spec.examples?.voice, argsExample } } } : {}),
     ...(pluginCallerPolicy ? { pluginCallerPolicy } : {}),
     placements: [...spec.placements],

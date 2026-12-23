@@ -4,6 +4,8 @@ import { MachineInstallationProofV1Schema } from '../../machines/identity/instal
 import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
+import { CodingPromptBehaviorOverridesV1Schema } from '../../prompts/codingPromptBehaviorV1.js';
+import { ProjectSessionDefaultsContextSelectionV1Schema } from '../../projects/projectSessionDefaultsSelectionV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
@@ -18,7 +20,7 @@ import { AgentSessionStartupInstructionsMarkerV1Schema } from '../../runtime/age
 import { SessionAuthoringTerminalV1Schema, SessionAuthoringCheckoutCreationDraftV1Schema } from '../authoring/creationFieldsV1.js';
 import { SessionCreationTagV1Schema, deriveSessionCreationTagV1, type SessionCreationTagV1 } from './sessionCreationIdentityV1.js';
 import { SessionOrganizationPlacementV1Schema } from './sessionSpawnNewResultV1.js';
-import { SecretReferenceOverlayV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
+import { AdmittedPresetSecretBindingsV1Schema, SecretReferenceOverlayV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
 import { SessionDirectoryIntentV1Schema, refineSessionDirectoryIntentCheckoutV1 } from './sessionDirectoryIntentV1.js';
 import { SessionIdentityAdditionsV1Schema } from '../identity/sessionBotV1.js';
 import { TranscriptToolCallsSchema } from '../metadata/transcriptToolCalls.js';
@@ -150,6 +152,7 @@ const createSessionCreationImmutableRecipeSchema = () => z.strictObject({
   checkoutCreationDraft: z.optional(SessionAuthoringCheckoutCreationDraftV1Schema),
   discussionParticipant: z.optional(SessionDiscussionParticipantV1Schema),
   secretReferenceOverlay: z.optional(SecretReferenceOverlayV1Schema),
+  admittedPresetSecretBindingsV1: z.optional(AdmittedPresetSecretBindingsV1Schema),
   requestedPermissionMode: z.nullable(z.string().check(z.trim(), z.minLength(1))),
   agentModeId: z.nullable(z.string().check(z.trim(), z.minLength(1))),
   configuration: z.nullable(AgentSessionConfigurationSnapshotV1Schema),
@@ -159,6 +162,8 @@ const createSessionCreationImmutableRecipeSchema = () => z.strictObject({
   terminal: z.nullable(SessionAuthoringTerminalV1Schema),
   initialVoiceConversation: z.optional(VoiceConversationBirthV1Schema),
   initialToolCalls: z.optional(TranscriptToolCallsSchema),
+  codingPromptBehaviorOverrides: z.optional(CodingPromptBehaviorOverridesV1Schema),
+  projectContext: z.optional(ProjectSessionDefaultsContextSelectionV1Schema),
   sideChatUiRouteV1: z.optional(SideChatCurrentUiRouteV1Schema),
   agentSessionStartupInstructionsMarkerV1:
     z.nullable(AgentSessionStartupInstructionsMarkerV1Schema),
@@ -251,6 +256,8 @@ function semanticCorrespondence(value: SessionCreationCorrespondenceV1) {
   const {
     projectFilesOrigin: _materializedOrigin,
     managedGitCheckout: _materializedCheckout,
+    // Re-added below in one position, so presence alone cannot change the comparison.
+    codingPromptBehaviorOverrides: _promptOverrides,
     inPlaceWorkspace,
     ...recipe
   } = birthRecipe;
@@ -261,8 +268,22 @@ function semanticCorrespondence(value: SessionCreationCorrespondenceV1) {
       ...recipe,
       ...(inPlaceWorkspace ? { inPlaceWorkspace: { ...workspace, agent: agent ?? 'workspace' } } : {}),
       checkout: birthRecipe.checkout ? checkout : null,
-      ...normalizeSessionCreationSelectionIdentityV1(birthRecipe),
+      ...normalizeSessionCreationLaunchIdentityV1(birthRecipe),
     },
+  };
+}
+
+/**
+ * Launch meaning shared by every birth comparison. An omitted coding prompt
+ * override and `{}` both inherit every setting: ordinary Start supplies `{}`,
+ * while older and reserved recipes omit the field.
+ */
+export function normalizeSessionCreationLaunchIdentityV1(
+  input: SessionCreationSelections & Readonly<Pick<SessionCreationImmutableRecipeV1, 'codingPromptBehaviorOverrides'>>,
+) {
+  return {
+    ...normalizeSessionCreationSelectionIdentityV1(input),
+    codingPromptBehaviorOverrides: input.codingPromptBehaviorOverrides ?? {},
   };
 }
 

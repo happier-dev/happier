@@ -8,7 +8,7 @@ import { openMachineInstallationDataKeyEnvelopeV1 } from '../../machines/identit
 import { encodeCanonicalBase64Url } from '../../machines/peer/mediation/strictBase64Url.js';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { openMachineSessionSecretGrantV1 } from '../../deployments/machineSessionSecretGrantV1.js';
-import { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, sealRestrictedSpawnSelectedGrantsV1,
+import { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1, sealRestrictedSpawnSelectedGrantsV1,
   sealRestrictedSpawnSessionDataKeyV1 } from './sessionCreationAuthorizationV1.js';
 
 const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
@@ -71,6 +71,30 @@ describe('credentials a person picks for a start on another person\'s Machine', 
     // A Pool names several accounts, not the one picked for this start.
     expect(readRestrictedSpawnConnectedServiceSelectionV1({ binding: { sessionCredentialGrants: true }, connectedServices: { v: 2,
       bindingsByServiceId: { 'happier.agent.claude/claude': { source: 'connected', selection: 'group', groupId: 'pool' } } } })).toBeNull();
+  });
+
+  it('hands over a member\'s direct Team pick for a purpose with the shared account its service selection discloses', () => {
+    const purpose = { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'inference' };
+    const member = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'shared-a' };
+    const pick = { v: 1 as const, slot: { kind: 'connected_service_purpose' as const, purpose }, resourceId: 'resource-a',
+      expectedResourceRevision: 3, deliveryMode: 'direct' as const, teamId: 'team-a' };
+    const direct = (disclosedMember = member) => ({ source: 'team_resource' as const, resourceId: 'resource-a',
+      deliveryMode: 'direct' as const, disclosedMember });
+    const connectedServices = { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': direct() } };
+    const read = (binding: { sessionCredentialGrants?: true }, picks: unknown[], services: unknown = connectedServices) =>
+      readRestrictedSpawnTeamDirectSelectionV1({ binding, connectedServices: services as never, teamCredentialBindings: picks as never });
+    expect(read({ sessionCredentialGrants: true }, [pick])).toEqual([{ pick, disclosedMember: member,
+      credential: { kind: 'teamCredential', teamId: 'team-a', resourceId: 'resource-a', resourceRevision: 3 } }]);
+    // Restricted on either side: no Team material goes to the other Machine.
+    expect(read({}, [pick])).toEqual([]);
+    // Brokered and Provider-model picks stay with their own routes.
+    expect(read({ sessionCredentialGrants: true }, [{ ...pick, deliveryMode: 'brokered' },
+      { ...pick, slot: { kind: 'provider_model' } }, { v: 1, slot: pick.slot, resourceId: null }])).toEqual([]);
+    // A direct pick must name its Team and exactly one disclosed account.
+    expect(read({ sessionCredentialGrants: true }, [{ ...pick, teamId: undefined }])).toBeNull();
+    expect(read({ sessionCredentialGrants: true }, [pick], { v: 2, bindingsByServiceId: {} })).toBeNull();
+    expect(read({ sessionCredentialGrants: true }, [pick], { v: 2, bindingsByServiceId: {
+      'happier.agent.codex/openai-codex': direct(), 'happier.agent.codex/other': direct({ ...member, accountId: 'shared-b' }) } })).toBeNull();
   });
 
   it('seals each picked credential to the installation for this one Session, or nothing when one is unavailable', async () => {

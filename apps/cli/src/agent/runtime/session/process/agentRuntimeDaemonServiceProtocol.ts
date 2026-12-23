@@ -16,6 +16,7 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ManagedExecutableRefSchema } from '@happier-dev/protocol/plugins/contributions/agentAcpTransport';
 import { AgentSessionTeamProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1';
+import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { SessionEnvOverlayV1Schema } from '@happier-dev/protocol/spawn/envOverlay';
 import { SessionInputEnqueueResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
@@ -201,6 +202,7 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   }).check(z.refine(demand => demand.skills || demand.executionRunOccurrenceId !== undefined,
     { message: 'Attached Run demand requires MCP or Skills' })),
   SelectedSkillReadDemandSchema,
+  z.strictObject({ kind: z.literal('record_skill_use'), skillIds: z.array(OpaqueIdSchema) }),
   z.strictObject({ kind: z.literal('selected_skills'),
     lifecycle: z.enum(['start', 'reapply', 'observe']),
     accountChangesCursor: z.optional(z.int().check(z.gte(0))),
@@ -249,6 +251,7 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
     mcp: z.optional(SelectedMcpFactsSchema), skills: z.optional(SelectedSkillsFactsSchema),
   }),
   z.strictObject({ kind: z.literal('selected_skill_body'), outcome: ActionExecuteResultSchema }),
+  z.strictObject({ kind: z.literal('record_skill_use') }),
   z.strictObject({ kind: z.literal('session_home'), homeServerIdentityId: OpaqueIdSchema, serverHttpBaseUrl: CanonicalOriginSchema }),
   z.strictObject({ kind: z.literal('session_project_prompt'), ...SessionProjectPromptShape }),
   z.strictObject({ kind: z.literal('session_prompt_sources'),
@@ -745,6 +748,7 @@ function createFailureResponseSchema() {
       cause: z.optional(RunnerDaemonPluginServicesPreparationCauseV1Schema),
       retryable: z.optional(z.boolean()),
       failureCause: z.optional(asHostProtocolZod(ActionFailureCauseV1Schema)),
+      providerError: z.optional(asHostProtocolZod(ProviderErrorV1Schema)),
     }),
   });
 }

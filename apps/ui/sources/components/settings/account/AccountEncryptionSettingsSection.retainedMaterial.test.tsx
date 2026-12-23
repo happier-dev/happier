@@ -466,7 +466,7 @@ describe('Account encryption historical material custody', () => {
                 expect(replacement.content.t).toBe('encrypted');
                 expect(JSON.stringify(replacement)).not.toContain('retained-private-setup');
                 const envelope = replacement.recipients.find(row => row.accountId === 'account-a')?.envelope;
-                const sourceDataKey = envelope ? await encryption.decryptEncryptionKey(envelope.encryptedDataKey) : null;
+                const sourceDataKey = envelope ? await encryption.decryptEncryptionKey(envelope.encryptedDataKey, { dataKeyPurpose: undefined }) : null;
                 if (!sourceDataKey || !envelope) throw new Error('Expected the converted owner envelope');
                 expect(await transitionManagedMachinePresetContentEncryptionModeV1({
                     presetId: 'personal-preset', fromMode: 'e2ee', toMode: 'plain',
@@ -1004,7 +1004,7 @@ describe('Account encryption historical material custody', () => {
             await recovery;
             await h.expectCredentialsUnchanged();
             const reopened = await createEncryptionFromAuthCredentials(auth.credentials!);
-            const reopenedKey = await reopened.decryptEncryptionKey(envelope);
+            const reopenedKey = await reopened.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined });
             expect(reopenedKey).toEqual(dataKey);
             expect(await (await reopened.openEncryption(reopenedKey)).decrypt([encryptedHistory!])).toEqual([{ text: 'Retained session history' }]);
             vi.mocked(Modal.confirm).mockResolvedValueOnce(true);

@@ -1,10 +1,20 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import {
+    buildProviderAccountUsageRecordId,
+    ProviderAccountUsageSnapshotV1Schema,
+} from '@happier-dev/protocol/connect/account-usage-primitives';
+import { ProviderUsageSourceV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { formatUsageCost } from '@happier-dev/protocol/usage/usageFormatting';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
-import type { ProviderConnectionUsagePresentation, ProviderUsageMeterPresentation } from '@/sync/domains/connectedServices/accountUsage/presentProviderConnectionUsage';
+import {
+    presentProviderConnectionUsage,
+    type ProviderConnectionUsagePresentation,
+    type ProviderUsageMeterPresentation,
+} from '@/sync/domains/connectedServices/accountUsage/presentProviderConnectionUsage';
+import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 
 import { SessionModelSourceUsage } from './SessionModelSourceUsage';
 
@@ -65,6 +75,40 @@ describe('SessionModelSourceUsage', () => {
         expect(screen.findByTestId('model-picker-source-usage:refresh')).toBeNull();
         await screen.pressByTestIdAsync('model-picker-source-usage:details');
         expect(onOpenConnection).toHaveBeenCalledOnce();
+    });
+
+    it('shows the reported reset for the tightest allowance on the source row', async () => {
+        const observedAtMs = Date.now();
+        const resetAtMs = observedAtMs + 4 * 60 * 60 * 1000;
+        const weeklyResetAtMs = observedAtMs + 48 * 60 * 60 * 1000;
+        const source = ProviderUsageSourceV1Schema.parse({
+            id: 'key-usage', endpointTemplateId: 'chat', path: '/api/v1/key', parser: 'key',
+        });
+        const recordKey = {
+            providerId: 'provider', accountSubjectId: 'subject', subjectKind: 'unknown', quotaScope: 'provider',
+        } as const;
+        const meter = { unit: 'usd', limit: 10, utilizationPct: null, status: 'ok' } as const;
+        const snapshot = ProviderAccountUsageSnapshotV1Schema.parse({
+            v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: 'provider',
+            accountSubject: { kind: 'provisionalLocalSubject', id: 'subject' },
+            observedAtMs, fetchedAtMs: observedAtMs, staleAfterMs: 60_000,
+            source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+            meters: [
+                { ...meter, meterId: 'weekly', label: 'Weekly', used: 2, remaining: 8, resetsAt: weeklyResetAtMs },
+                { ...meter, meterId: 'five-hour', label: 'Five hours', used: 9, remaining: 1,
+                    resetAtMs, resetsAt: weeklyResetAtMs },
+            ],
+        });
+        const { screen } = await renderFact({ presentation: presentProviderConnectionUsage({
+            sources: [source], isBillingSlotBound: () => true,
+            view: {
+                result: { status: 'success', sources: [{ sourceId: source.id, status: 'ok', snapshot }] },
+                snapshotsBySourceId: { [source.id]: snapshot }, stateBySourceId: {},
+            },
+        }) });
+        expect(screen.getTextContent()).toContain(formatUsageCost(1, 'USD'));
+        expect(screen.getTextContent()).toContain(formatResetAtTime(resetAtMs, observedAtMs));
+        expect(screen.getTextContent()).not.toContain(formatResetAtTime(weeklyResetAtMs, observedAtMs));
     });
 
     it('keeps one line whatever the figure: the bars live on the connection page', async () => {

@@ -29,7 +29,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { useActivePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 
-import { catalogReviewStatusLabel, formatCatalogEntryVersion, indexInstalledPluginIdsByCatalogEntry } from '../model/pluginMarketplaceModel';
+import { catalogReviewStatusLabel, formatCatalogEntryVersion, indexInstalledPluginIdsByCatalogEntry, pluginPageShowsMachineChip, resolvePluginChipPageNotice } from '../model/pluginMarketplaceModel';
 import { usePluginSettingsScreenState, type PluginListingPaneState, type PluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
 import { buildPluginDetailRoute, buildPluginsHomeRoute, readStoreProjectRoute } from '../model/pluginsSurfaceRoutes';
 import { usePluginsSurfaceHost } from '../model/usePluginsSurfaceHost';
@@ -111,12 +111,12 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     // columns all stand on that one column, so the title block starts on the crumbs' and the sheets' edge.
     const pageMaxWidth = useLayoutMaxWidth('wide');
     const maxWidthStyle = React.useMemo(() => ({ maxWidth: pageMaxWidth }), [pageMaxWidth]);
-    const noTarget = state.administrationTargetSelection.state.kind === 'unselected';
     // A machine that is chosen but cannot answer (offline, projection failed) is explained, with
-    // its recovery, instead of an endless loading row. "Refreshing" is transient and stays loading.
-    const notice = !noTarget && state.readOnlySnapshotNotice?.reason !== 'refreshing'
-        ? state.readOnlySnapshotNotice
-        : null;
+    // its recovery, instead of an endless loading row, and a Home with no Machine leads to adding one.
+    // "Refreshing" is transient and stays loading; a choice to make is the install row's own chooser.
+    const notice = resolvePluginChipPageNotice(state.readOnlySnapshotNotice);
+    // With no Machine in the Home there is nothing to choose: the notice and the consent line lead instead.
+    const showsMachineTarget = pluginPageShowsMachineChip(state.readOnlySnapshotNotice);
     const listingRequested = pane || props.listingRequested === true;
 
     const entry = state.discoverEntries.find((candidate) => (
@@ -173,19 +173,21 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
                 || state.isPluginActionInFlight(entry.id)}
             pending={state.isPluginActionInFlight(entry.id, entry.sourceId)}
             targetMachine={state.administrationTargetLabel?.machine ?? null}
+            // The page's notice already asks for a Machine; the pane has none, so its consent says it.
+            targetPrompt={pane || showsMachineTarget ? state.installTargetPrompt : undefined}
             outcome={installOutcome ? { message: installOutcome.detail ?? installOutcome.message } : null}
             onInstall={() => state.runCatalogAction({ method: 'install', pluginId: entry.id, sourceId: entry.sourceId })}
             onInstallOnMachines={installOnMachines.available ? installOnMachines.open : undefined}
             // The target is a row in the install block (lab scene 2, pane and page alike): the same Machine
-            // selection the page chip owns.
-            target={(
+            // selection the page chip owns, and left out with it when the Home has no Machine to choose.
+            target={showsMachineTarget ? (
                 <MachineAdministrationTargetSelector
                     presentation="value"
                     selection={state.administrationTargetSelection}
                     testIDPrefix="settings.plugins.listing.installOn"
                     groupTitle={t('settingsPlugins.surfaces.installOnTitle')}
                 />
-            )}
+            ) : undefined}
         />
     ) : null;
     // A recipe added to a preset's Setup opens the one preset editor here, where it was chosen; its Save writes.
@@ -233,7 +235,6 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
             />}
             <PageHeader
                 testID="settings.plugins.listing.header"
-                alwaysShowTitle
                 title={title}
                 // The name sits beside the mark on its title line; the purpose and facts start at the mark's edge
                 // (lab detail-pane and detail-page alike).
@@ -251,7 +252,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
                     <>
                         {installedStatus}
                         {/* Before install the target is the Install on row; once installed the header names it. */}
-                        {installed ? <MachineAdministrationTargetSelector
+                        {installed && showsMachineTarget ? <MachineAdministrationTargetSelector
                             presentation="chip"
                             selection={state.administrationTargetSelection}
                             testIDPrefix="settings.plugins.listing.target"
@@ -263,7 +264,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
             {notice && !pane ? (
                 <PluginReadOnlySnapshotNotice
                     testID="settings.plugins.listing.readOnlySnapshot"
-                    reason={notice.reason}
+                    notice={notice}
                     onRetry={state.refreshPluginTruth}
                 />
             ) : null}
@@ -396,6 +397,8 @@ function ListingInstall(props: Readonly<{
     /** The press is in flight: the button says what is happening, not only that it is unavailable. */
     pending: boolean;
     targetMachine: string | null;
+    /** What Install still needs while no Machine is chosen, when no notice on the page says it. */
+    targetPrompt?: string;
     /** The last install's failure or unconfirmed outcome: it takes the install note's line, so nothing moves. */
     outcome?: Readonly<{ message: string }> | null;
     onInstall: () => void;
@@ -427,7 +430,7 @@ function ListingInstall(props: Readonly<{
                 <Text testID="settings.plugins.listing.consent" style={styles.installNote}>
                     {[describePluginListingConsent(entry), props.targetMachine
                         ? t('settingsPlugins.surfaces.listingInstallsOn', { machine: props.targetMachine })
-                        : t('settingsPlugins.surfaces.listingChooseMachine')].join(' ')}
+                        : props.targetPrompt].filter(Boolean).join(' ')}
                 </Text>
             )}
             {entry.registrySelectionOrigin !== null ? (

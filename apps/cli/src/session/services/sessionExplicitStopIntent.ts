@@ -4,7 +4,6 @@ import {
   clearSessionExplicitStopV1FromMetadata,
   readSessionExplicitStopV1FromMetadata,
   recordSessionStopHoldV1,
-  resolveSessionExplicitControlIntent,
   type SessionStopIntent,
 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
@@ -12,31 +11,8 @@ import type { StoredCredentials } from '@/persistence';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 
-export { resolveSessionExplicitControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
-
-/** One admission for source Resume and the native launch recheck. */
-export function resolveSessionResumeControlIntent(input: Parameters<typeof resolveSessionExplicitControlIntent>[0] & Readonly<{
-  rawSession: RawSessionRecord;
-  metadata: unknown;
-}>): 'person' | 'manager' | 'automatic' | 'session_archived' | 'held_by_person' | 'authority_unavailable' {
-  if (input.rawSession.archivedAt !== null && input.rawSession.archivedAt !== undefined) return 'session_archived';
-  const stop = readSessionExplicitStopV1FromMetadata(input.metadata);
-  if (stop && 'status' in stop) return 'authority_unavailable';
-  // Resume retains its direct-manager/person-hold policy; this is not the
-  // three-Action led-subtree lifecycle scope owned by dispatch and Home.
-  const caller = input.actionContext?.actionCaller;
-  if (caller?.kind === 'session' && readSessionManagerSessionIdV1(input.rawSession) !== caller.sessionId) return 'authority_unavailable';
-  const intent = resolveSessionExplicitControlIntent(input);
-  if (intent === 'unauthorized' || intent === 'self_stop_forbidden') return 'authority_unavailable';
-  // Only a named present user authors a Resume. Stop keeps its own default,
-  // where an unnamed author errs toward recording the hold.
-  const resumeIntent = intent === 'person' && (input.actionContext?.authority ?? input.executionAuthority) !== 'present_user'
-    ? 'automatic' : intent;
-  if (stop && (resumeIntent === 'automatic' || resumeIntent === 'manager' && !stop.managerSessionId)) return 'held_by_person';
-  return resumeIntent;
-}
+export { resolveSessionExplicitControlIntent, resolveSessionResumeControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
 export async function recordSessionStopIntent(input: Readonly<{
   credentials: StoredCredentials;

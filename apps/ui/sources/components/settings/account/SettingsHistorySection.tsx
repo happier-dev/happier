@@ -1,14 +1,14 @@
 import React from 'react';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { fetchAccountSettingsHistory } from '@/sync/api/account/apiAccountSettingsHistory';
-import {
-    AccountSettingsHistoryRestoreResultSchema,
-} from '@/sync/engine/settings/accountSettingsHistoryRestore';
+import { AccountSettingsHistoryRestoreResultSchema } from '@/sync/engine/settings/accountSettingsHistoryRestoreResult';
+import { SETTINGS_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/sync-client';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ACCOUNT_SETTINGS } from './accountSettings';
+import { formatAccountSettingsHistoryRestoreConflict } from './accountSettingsHistoryRestorePresentation';
 import { storage } from '@/sync/domains/state/storageStore';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -128,20 +128,24 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
             // Read at press time: the version being replaced is the current one.
             const expectedSettingsVersion = storage.getState().settingsVersion ?? 0;
             setRestoringVersion(historyVersion);
+            let refreshHistory = true;
             try {
-                const invocation = await action.execute('settings.invoke', {
+                const invocation = await action.execute(SETTINGS_INVOKE_ACTION_ID_V1, {
                     anchor: ACCOUNT_SETTINGS.settings.settingsHistory.anchor,
                     input: { kind: 'account_settings_history_restore', historyVersion, expectedSettingsVersion },
                 });
                 if (!isCurrent(credentials, expectedSettingsScope)) return;
                 if (!invocation.ok) {
-                    if (isActionApprovalDeclinedErrorCode(invocation.errorCode)) return;
+                    if (isActionApprovalDeclinedErrorCode(invocation.errorCode)) {
+                        refreshHistory = false;
+                        return;
+                    }
                     await Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(
                         invocation, t('settingsAccount.history.unavailableBody'),
                     ));
                     return;
                 }
-                const outcome = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].parse(invocation.result);
+                const outcome = SettingsDeclarationActionOutputSchemasV1[SETTINGS_INVOKE_ACTION_ID_V1].parse(invocation.result);
                 if (outcome.status === 'cancelled') return;
                 if (outcome.status === 'unavailable') {
                     const messageKey = outcome.reason === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED
@@ -152,10 +156,11 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
                     return;
                 }
                 const result = AccountSettingsHistoryRestoreResultSchema.parse(outcome.value);
+                refreshHistory = result.status !== 'unchanged';
                 if (result.status === 'conflict') {
                     await Modal.alert(
                         t('settingsAccount.history.conflictTitle'),
-                        t('settingsAccount.history.conflictBody', { currentVersion: String(result.currentSettingsVersion) }),
+                        formatAccountSettingsHistoryRestoreConflict(result.currentSettingsVersion),
                     );
                     return;
                 }
@@ -179,7 +184,7 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
                 if (isCurrent(credentials, expectedSettingsScope)) {
                     setRestoringVersion(null);
                     const controller = listRequest.current;
-                    if (controller) void refresh(credentials, expectedSettingsScope, controller.signal);
+                    if (refreshHistory && controller) void refresh(credentials, expectedSettingsScope, controller.signal);
                 }
             }
         })();

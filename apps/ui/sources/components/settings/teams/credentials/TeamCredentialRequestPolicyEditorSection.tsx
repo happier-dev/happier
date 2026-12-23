@@ -50,8 +50,8 @@ export type TeamCredentialRequestPolicyEditorSupportProjection = Readonly<{
 
 /**
  * Collapses exact application rows into the fields one model-id policy can
- * safely constrain. A field is offered only when every currently allowed
- * model/protocol path can enforce it; unions would overstate enforcement.
+ * safely constrain. Every selected model needs an application for each
+ * offered protocol. Effort must be supported by all rows of those models.
  */
 export function projectTeamCredentialRequestPolicyEditorSupport(input: Readonly<{
     models: readonly TeamCredentialRequestPolicyModelSupportV1[];
@@ -70,18 +70,12 @@ export function projectTeamCredentialRequestPolicyEditorSupport(input: Readonly<
     const protocolKinds = missingModel || selectedModelIds.length === 0
         ? []
         : candidateProtocols.filter((protocol) => selectedModelIds.every((modelId) => (
-            byModelId.get(modelId)?.every((row) => row.allowedProtocolKinds.includes(protocol)) === true
+            byModelId.get(modelId)?.some((row) => row.allowedProtocolKinds.includes(protocol)) === true
         )));
     const selectedProtocols = input.draft.protocols ?? protocolKinds;
     const missingProtocol = selectedProtocols.some((protocol) => !protocolKinds.includes(protocol));
     const relevantRows = selectedModelIds.flatMap((modelId) => byModelId.get(modelId) ?? []);
-    const everyModelProtocolPairCovered = selectedModelIds.every((modelId) => selectedProtocols.every((protocol) => (
-        byModelId.get(modelId)?.every((row) => row.allowedProtocolKinds.includes(protocol)) === true
-    )));
-    const constraintsComplete = !missingModel
-        && !missingProtocol
-        && relevantRows.length > 0
-        && everyModelProtocolPairCovered;
+    const constraintsComplete = !missingModel && !missingProtocol && relevantRows.length > 0;
     const reasoningEffortValues = constraintsComplete
         && relevantRows.every((row) => row.reasoningEffort !== null)
         ? intersect(relevantRows.map((row) => row.reasoningEffort!.allowedValues))

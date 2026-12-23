@@ -170,4 +170,4 @@ it('shares a forked Design Work block and its archived package with the granted 
   for (const path of [artifactPath, historyListPath, archivePath, blobPath(head.blobId), blobPath(archive.blobId)]) {
     expect((await read(outsider, path)).status).toBe(404);
   }
-}, 0);
+});

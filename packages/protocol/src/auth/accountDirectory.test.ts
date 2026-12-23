@@ -418,7 +418,7 @@ describe('Account Directory protocol DTOs', () => {
     }
   });
 
-  it('parses the optional accountDirectory capability as one closed family', () => {
+  it('parses the accountDirectory capability, ignores later additions and keeps its signing key closed', () => {
     const capability = {
       version: 1 as const,
       homeDirectory: true,
@@ -430,7 +430,9 @@ describe('Account Directory protocol DTOs', () => {
       },
     };
     expect(AccountDirectoryCapabilitiesSchema.parse(capability)).toEqual(capability);
-    expect(AccountDirectoryCapabilitiesSchema.safeParse({ ...capability, extra: true }).success).toBe(false);
+    expect(AccountDirectoryCapabilitiesSchema.parse({ ...capability, extra: true })).toEqual(capability);
+    expect(AccountDirectoryCapabilitiesSchema.safeParse({ ...capability,
+      homeLoginAssertion: { ...capability.homeLoginAssertion, extra: true } }).success).toBe(false);
     expect(AccountDirectoryCapabilitiesSchema.safeParse({ ...capability, version: 2 }).success).toBe(false);
     expect(AccountDirectoryCapabilitiesSchema.safeParse({
       ...capability,

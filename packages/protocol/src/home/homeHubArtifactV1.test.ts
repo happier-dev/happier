@@ -213,12 +213,14 @@ describe('Home Account Artifact semantic edits', () => {
         const triage: HomeHubWidgetInput = { key: 'happier.triage/latest', surface: { pluginId: 'happier.triage', localId: 'latest' }, homeDefault: 'shown' };
         const port = createHomeHubArtifactPortV1(b.transport, { accountId, readWidgets: () => [shown, triage] });
         const projected = await port.describe(await port.read());
-        // The first-run showcase (owner 10-31): Capacity beside New in PRs & Issues, then the smalls row
-        // (Machines, Local services, then Latest runs last); another shown plugin default joins after the preset's own slots.
-        expect(projected.sections.map(section => section.id)).toEqual(['start', 'attention', 'setup',
-            'default:builtin:usage_capacity', homeHubDefaultWidgetInstanceId(triage.key), 'default:builtin:machine_fleet',
-            'default:builtin:local_services_app', homeHubDefaultWidgetInstanceId(shown.key), 'automations']);
-        expect(projected.sections.filter(section => section.kind === 'widget').map(section => section.size)).toEqual(['medium', 'medium', 'small', 'small', 'medium']);
+        // The preset starts with the composer, attention, and Today. Reviews and Get set up follow the widgets.
+        expect(projected.sections.map(section => section.id)).toEqual(['start', 'attention',
+            'default:builtin:usage_parallel', 'default:builtin:usage_capacity', homeHubDefaultWidgetInstanceId(triage.key),
+            homeHubDefaultWidgetInstanceId(shown.key), 'automations', 'default:builtin:your_home', 'default:builtin:local_services_app',
+            'default:builtin:usage_daily', 'reviews', 'setup']);
+        expect(projected.sections.filter(section => section.kind === 'widget').map(section => section.size)).toEqual(['full', 'medium', 'medium', 'medium', 'small', 'small', 'wide']);
+        expect(instances(await port.read()).find(instance => instance.id === 'default:builtin:usage_parallel')?.bindings.style)
+            .toEqual({ kind: 'value', value: 'timeline' });
         expect(b.rows.size).toBe(0);
         const first = (await port.apply({ kind: 'setup_visibility', stepId: 'addPhone', hidden: true })).layout;
         expect(configuredCopies(first).map(instance => instance.id)).toEqual([homeHubDefaultWidgetInstanceId(triage.key), homeHubDefaultWidgetInstanceId(shown.key)]);
@@ -228,6 +230,27 @@ describe('Home Account Artifact semantic edits', () => {
         expect(b.rows.size).toBe(1);
         const reload = createHomeHubArtifactPortV1(b.transport, { accountId, readWidgets: () => [shown, triage] });
         expect(await reload.read()).toEqual(second);
+    });
+
+    it('uses the Usage threshold for absent read, first edit and reset while saved reads need no Usage fact', async () => {
+        const b = boundary();
+        let showResets = false;
+        const readDefaultUsageBasis = () => ({ showResets });
+        const port = createHomeHubArtifactPortV1(b.transport, { accountId, readDefaultUsageBasis });
+        const resets = homeHubDefaultWidgetInstanceId('builtin:usage_resets');
+        expect((await port.read()).order).not.toContain(resets);
+        showResets = true;
+        expect((await port.read()).order).toContain(resets);
+        expect(b.rows.size).toBe(0);
+        const first = await port.apply({ kind: 'widget_rename', instanceId: resets, displayName: 'Plan resets' });
+        expect(instances(first.layout).find(instance => instance.id === resets)?.displayName).toBe('Plan resets');
+        const saved = createHomeHubArtifactPortV1(b.transport, {
+            accountId, readDefaultUsageBasis: () => { throw new Error('Saved read acquired Usage'); },
+        });
+        expect(await saved.read()).toEqual(first.layout);
+        const reset = (await port.apply({ kind: 'reset' })).layout;
+        expect(instances(reset).find(instance => instance.id === resets)?.displayName).toBeUndefined();
+        expect(reset.order).toContain(resets);
     });
 
     it('replays setup and independently configured copies across competing create and CAS winners', async () => {

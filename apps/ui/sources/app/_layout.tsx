@@ -98,6 +98,7 @@ import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliary
 import { readBrowserAppWindowRecord, resolveDesktopAppWindowBootCredentials, runDesktopAppWindowBootSequence } from '@/desktop/window/appWindowBoot';
 import { ThemePreferenceTransitionHost } from '@/components/settings/appearance/ThemePreferenceTransitionHost';
 import { DesktopMainContentDragSurface } from '@/components/navigation/desktopWindowChrome/DesktopMainContentDragSurface';
+import { FirstOpenContentLayout } from '@/components/onboarding/firstOpen/FirstOpenWelcomeModelContext';
 import { resolveFirstOpen } from '@/components/onboarding/firstOpen/resolveFirstOpen';
 import { useFirstOpenBoot } from '@/components/onboarding/firstOpen/useFirstOpenBoot';
 import { readWebRuntimeFirstOpenCandidate } from '@/sync/runtime/webRuntimeConfig';
@@ -910,7 +911,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     }, [bootReady, primaryRealm]);
 
     const firstOpenSegments = React.useRef<readonly string[]>(EMPTY_SEGMENTS);
-    const { opening, Host: OpeningHost, admitOpening, onShellLayout } = useFirstOpenBoot(false);
+    const { opening, Host: OpeningHost, admitOpening, finishPreparingHost, onShellLayout } = useFirstOpenBoot();
     // The main web window shows one Loading planet from the HTML shell to the first destination drawn.
     const launchCurtain = primaryRealm && Platform.OS === 'web' && !isFirstOpenPresenter;
     React.useLayoutEffect(() => {
@@ -923,10 +924,10 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
             {launchCurtain ? <AppBootLaunchCurtainHold enabled={launchCurtain} /> : null}
             {!bootReady ? <AppBootFirstOpenSegmentsSync segmentsRef={firstOpenSegments} /> : null}
             {launch}
-            {/* The host must wrap the first navigator mount. Inserting it after boot
-                discards Expo's hydrated child state, including the initial link. */}
-            {opening ? (
+            {opening && OpeningHost ? (
                 <OpeningHost opening={opening} bootPending={launch !== undefined}>{content}</OpeningHost>
+            ) : opening ? (
+                <FirstOpenContentLayout.Provider value={opening.recordLayout}>{content}</FirstOpenContentLayout.Provider>
             ) : content}
             {launchCurtain ? <LaunchCurtain /> : null}
         </>
@@ -977,7 +978,10 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
                 releaseOpening = admitOpening(decision, candidate);
             },
             onReady: (state) => {
-                if (!cancelled) setInitState(state);
+                if (cancelled) return;
+                // Keep the first navigator mount stable even if the opening module arrives late.
+                finishPreparingHost();
+                setInitState(state);
             },
         }).catch((error: unknown) => {
             if (cancelled) return;
@@ -988,7 +992,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
             cancelled = true;
             releaseOpening?.();
         };
-    }, [admitOpening, isDesktopOverlayWindow, isFirstOpenPresenter, primaryRealm]);
+    }, [admitOpening, finishPreparingHost, isDesktopOverlayWindow, isFirstOpenPresenter, primaryRealm]);
 
     // The Loading mark releases the native splash on its first frame (AppLaunchState); a ready boot releases it too.
     React.useEffect(() => {
@@ -1042,7 +1046,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     const rootShellBody = primaryRealm && isPersonalHomeBootstrapRuntimeHost()
         ? <DeferredPersonalHomeBootstrapRuntimeMount>{routeContent}</DeferredPersonalHomeBootstrapRuntimeMount>
         : routeContent;
-    const appShellWithRootDesktopDragSurface = opening?.decision === 'overlay-eligible' ? (
+    const appShellWithRootDesktopDragSurface = OpeningHost && opening?.decision === 'overlay-eligible' ? (
         <AppBootWelcomeShellLayoutBridge onAcknowledgeLayout={onShellLayout}>
             {(effectiveOnLayout) => (
                 <RootShellChromeFrame

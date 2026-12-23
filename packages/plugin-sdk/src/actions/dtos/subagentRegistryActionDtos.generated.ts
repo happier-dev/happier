@@ -21,11 +21,6 @@ export type SubagentRegistryActionInputById = {
         };
         sessionId: string;
     };
-    readonly "sessions.subagents.watch": {
-        [x: string]: unknown;
-        parentSessionId?: string | undefined;
-        id?: string | undefined;
-    };
 };
 export type SubagentRegistryActionResultById = {
     readonly "sessions.subagents.list": {
@@ -63,67 +58,5 @@ export type SubagentRegistryActionResultById = {
     };
     readonly "sessions.subagents.control": {
         status: 'not_running' | 'rejected' | 'requested' | 'unavailable' | 'unsupported';
-    };
-    readonly "sessions.subagents.watch": {
-        [x: string]: unknown;
-        kind: 'snapshot';
-        subagents: {
-            [x: string]: unknown;
-            id: string;
-            parentSessionId: string;
-            origin: 'agent' | 'happier' | 'plugin';
-            kind: 'custom' | 'execution-run' | 'native';
-            status: 'aborted' | 'completed' | 'failed' | 'pending' | 'running';
-            createdAt: number;
-            agentRef?: undefined | {
-                [x: string]: unknown;
-                agentId: string;
-                agentKind?: string | undefined;
-            };
-            lifecycleDetail?: undefined | {
-                [x: string]: unknown;
-                agentState?: string | undefined;
-                reason?: string | undefined;
-            };
-            completedAt?: number | undefined;
-            transcript?: undefined | {
-                [x: string]: unknown;
-                parentSessionId: string;
-                sidechainId: string;
-            };
-            spawnRef?: undefined | {
-                [x: string]: unknown;
-                toolCallId?: string | undefined;
-            };
-            runRef?: undefined | {
-                [x: string]: unknown;
-                runId: string;
-            };
-            groupRef?: undefined | {
-                [x: string]: unknown;
-                groupId: string;
-                groupKind: 'custom' | 'pool' | 'team' | 'workflow';
-                memberId: string;
-                providerGroupKind?: string | undefined;
-                groupLabel?: string | undefined;
-                memberLabel?: string | undefined;
-                memberRole?: string | undefined;
-                supportsBroadcast?: boolean | undefined;
-            };
-            vendorRef?: undefined | {
-                [x: string]: unknown;
-                agentSessionId: string;
-                vendorSource?: string | undefined;
-                resumeMetadata?: Record<string, unknown> | undefined;
-            };
-            label?: string | undefined;
-            display?: undefined | {
-                [x: string]: unknown;
-                label?: string | undefined;
-                iconRef?: string | undefined;
-                colorToken?: string | undefined;
-            };
-            agentMetadata?: Record<string, unknown> | undefined;
-        }[];
     };
 };

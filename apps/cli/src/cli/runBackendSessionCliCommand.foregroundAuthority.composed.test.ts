@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -71,13 +72,14 @@ type ForegroundAuthorityCase = Readonly<{
   providerConnectionId?: string;
   policyHandoff?: boolean | 'approval' | 'attach' | 'missing-cli' | 'fresh-directory' | 'member-terminal' | 'member-attach';
   admittedPermission?: boolean;
+  presetModel?: boolean;
   nativeForkPolicy?: 'directly' | 'sandbox';
   modelSelection?: 'native' | 'provider';
   diagnosticDebug?: Readonly<{ host: string | undefined; session: string | undefined }>;
 }>;
 
 describe('foreground CLI runner authority scope', () => {
-  it.each<ForegroundAuthorityCase>([
+  const cases: ForegroundAuthorityCase[] = [
     { prior: undefined, definitionId: undefined, missingCli: false, nativeForkPolicy: 'directly' },
     { prior: undefined, definitionId: undefined, missingCli: false, nativeForkPolicy: 'sandbox' },
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: true },
@@ -88,6 +90,7 @@ describe('foreground CLI runner authority scope', () => {
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'fresh-directory' },
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'member-terminal' },
     { prior: undefined, definitionId: undefined, missingCli: false, admittedPermission: true },
+    { prior: undefined, definitionId: undefined, missingCli: false, profileRouting: true, presetModel: true },
     { prior: undefined, definitionId: undefined, missingCli: false, profileRouting: false },
     { prior: '', definitionId: undefined, missingCli: false },
     { prior: 'previous-invocation', definitionId: undefined, missingCli: false },
@@ -107,7 +110,9 @@ describe('foreground CLI runner authority scope', () => {
     ...(['pi', 'ohmypi'] as const).flatMap(fileStoreAgent => ['first', 'second'].map(hostedScope => ({
       prior: undefined, definitionId: undefined, missingCli: false, fileStoreAgent, hostedScope,
     }))),
-  ])('exposes foreground admission through the CLI sink and restores prior paths (%o)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy, admittedPermission }) => {
+  ];
+  it.each(cases.map(testCase => ({ ...testCase, scenario: testCase.presetModel ? 'Preset supplies model'
+    : testCase.modelSelection ? 'CLI supplies model' : JSON.stringify(testCase) })))('exposes foreground admission through the CLI sink ($scenario)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy, admittedPermission, presetModel }) => {
     const home = await mkdtemp(join(tmpdir(), 'happier-foreground-cli-authority-'));
     const fileStorePlugin = fileStoreAgent === 'pi' ? PI_PLUGIN : OH_MY_PI_PLUGIN;
     const fileStoreTestkit = fileStoreAgent ? await createPluginTestkit({
@@ -163,9 +168,11 @@ describe('foreground CLI runner authority scope', () => {
     );
     // This is the daemon/Home HTTP boundary. CLI parsing, credentials, engine
     // resolution, physical Agent admission and Session construction stay real.
-    const profile = { v: 2, id: 'profile-default', name: 'Profile Default',
+    const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'profile-default', name: 'Profile Default',
       preferredAgentTargetKey: explicitProfile ? 'agent:happier.agent.codex/codex' : agentTarget ? buildBackendTargetKeyV2(agentTarget) : 'agent:acme.foreground/fixture',
       ...(explicitProfile ? { preferredModelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'different-agent-model' } } } : {}),
+      ...(presetModel ? { preferredModelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:acme.foreground/fixture',
+        providerConnectionId: null, modelId: 'foreground-preset-model' } } } : {}),
       extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: 'profile' }],
       defaultPermissionModeByTargetKey: { [agentTarget ? buildBackendTargetKeyV2(agentTarget) : 'agent:acme.foreground/fixture']: 'read-only' },
       createdAt: 1, updatedAt: 1 };
@@ -564,6 +571,7 @@ describe('foreground CLI runner authority scope', () => {
       if (profileRouting) {
         expect(admittedProfileId).toBe(profile.id);
       }
+      if (presetModel) expect(admittedModelSelection).toBeUndefined();
       if (modelSelection) {
         const expectedRef = { agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: agentId, sourceKind: 'built_in' }),
           providerConnectionId: providerConnectionId ?? null, modelId: 'fixture-native-model' };

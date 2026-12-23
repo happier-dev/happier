@@ -1,4 +1,4 @@
-import { isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
+import { PluginError, isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { readTriageResponseHeaderV1, MAX_TRIAGE_FAILURE_DETAIL_UTF8_BYTES_V1, projectTriageDisplayTextV1,
   type TriageSourceFailureClassV1 } from '@happier-dev/triage-protocol/v1';
 import { isBoundedInvocationDeadline, TriageSourceAuthorizationErrorV1 } from '@happier-dev/triage-sources/runtime';
@@ -195,8 +195,28 @@ export function describeGithubRateLimitFailure(retryNotBeforeMs: number | undefi
     : `GitHub rate limited this request. Retry after ${new Date(retryNotBeforeMs).toISOString()}.`;
 }
 
+class GithubCorrelatedTransportError extends PluginError {
+  constructor(readonly failure: GithubResponseFailureV1, requestId: string, cause: unknown) {
+    const source = isPluginError(cause) ? cause.data : undefined;
+    const details = source?.details;
+    super({
+      ...source,
+      code: failure.code,
+      retryable: source?.retryable ?? (failure.class === 'transient' || failure.class === 'rateLimit'),
+      details: { ...(details && typeof details === 'object' && !Array.isArray(details) ? details : {}), requestId },
+    }, { cause });
+  }
+}
+
+/** Attach invocation correlation after shared transport work settles for this caller. */
+export function correlateGithubTransportError(error: unknown, requestId: string | undefined): unknown {
+  if (requestId === undefined || (isPluginError(error) && readPluginErrorRequestIdV1(error) !== undefined)) return error;
+  return new GithubCorrelatedTransportError(classifyGithubTransportFailure(error, requestId), requestId, error);
+}
+
 /** A thrown transport/cancellation outcome, classified without inspecting a credential. */
 export function classifyGithubTransportFailure(error: unknown, requestId?: string): GithubResponseFailureV1 {
+  if (error instanceof GithubCorrelatedTransportError) return error.failure;
   requestId ??= isPluginError(error) ? readPluginErrorRequestIdV1(error) : undefined;
   const failure = classifyGithubTransportOutcome(error);
   return requestId === undefined || failure.requestId !== undefined

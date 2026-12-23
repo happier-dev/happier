@@ -122,8 +122,8 @@ describe('LocalModelsSettingsView', () => {
     beforeEach(() => { requests.length = 0; installSignals.length = 0; reply([]); });
     afterEach(async () => { clearMachineRequestReachabilityForTest(); await account.reset(); vi.restoreAllMocks(); });
 
-    it('shows the Available catalog before a Machine is chosen, asks once through the target chip, and reads nothing', async () => {
-        await restore();
+    it.each([true, false])('browses without a daemon read before an explicit choice (second Machine online: %s)', async online => {
+        await restore({ online });
         const tree = await mount();
         // The header's target chip is the one way to choose; no second "Choose a machine" row repeats it.
         expect(byTestId(tree, 'local-models-choose-machine')).toHaveLength(0);
@@ -141,6 +141,10 @@ describe('LocalModelsSettingsView', () => {
 
         expect(catalogReads().map(request => request.method)).toEqual(['machine-b:daemon.inference.models.status']);
         expect(byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}-more`).length).toBeGreaterThan(0);
+        // The overflow trigger names its model once ("More actions for BiRefNet Lite"), not through the menu's own title.
+        const overflowLabels = byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}-more`)
+            .map(node => node.props.accessibilityLabel).filter((label): label is string => typeof label === 'string');
+        expect(overflowLabels).toContain(t('common.moreActionsFor', { title: 'BiRefNet Lite' }));
         expect(byTestId(tree, `local-model-${BIREFNET_GENERAL_MODEL_PACK_ID}-download`).length).toBeGreaterThan(0);
         expect(storage.getState().settings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'machine-a' });
     });
@@ -313,6 +317,20 @@ describe('LocalModelsSettingsView', () => {
         expect(screen.getTextContent()).toContain(storageTotal);
     });
 
+    it.each([390, 1440])('shows the download size once at %i px after choosing a Machine', async width => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 2, fontScale: 1 });
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        reply([status(BIREFNET_GENERAL_MODEL_PACK_ID)]);
+        const screen = await renderScreen(<LocalModelsSettingsView />);
+        await settle();
+
+        const pack = getModelPackCatalogEntry(BIREFNET_GENERAL_MODEL_PACK_ID)!;
+        const size = formatHappierDataBytes(pack.sizeBytes!, { kind: 'storage' });
+        expect(screen.findHostByTestId(`local-model-${pack.packId}-download`)).not.toBeNull();
+        expect(screen.getTextContent().split(size)).toHaveLength(2);
+    });
+
     it('explains device and Machine ownership when the phone target picker opens', async () => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
         const { serverId } = await restore();
@@ -384,9 +402,8 @@ describe('LocalModelsSettingsView', () => {
         const { Modal } = await import('@/modal');
         const confirm = vi.spyOn(Modal, 'confirm');
         try {
-            expect(download.props.title).toBe(t('settingsVoice.local.models.downloadSize', {
-                size: formatHappierDataBytes(pack.sizeBytes!, { kind: 'storage' }),
-            }));
+            expect(download.props.title).toBe(t('localModels.download'));
+            expect(download.props.accessibilityLabel).toContain(formatHappierDataBytes(pack.sizeBytes!, { kind: 'storage' }));
             await act(async () => {
                 download.props.onPress();
                 await vi.waitFor(() => expect(installSignals).toHaveLength(1));

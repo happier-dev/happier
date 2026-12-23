@@ -96,8 +96,8 @@ export type WorkflowRunStartPreparationV1 = Readonly<{
   definition: WorkflowDefinitionV1;
   inputs?: Readonly<Record<string, JsonValue>>;
   source: Extract<WorkflowRunStartRequestV1['source'], { kind: 'inline' }>;
-  project?: WorkflowRunAcceptedContextV1['workspaceTarget']['project'];
-  executionTarget?: WorkflowRunAcceptedContextV1['executionTarget'];
+  project?: NonNullable<WorkflowRunAcceptedContextV1['workspaceTarget']>['project'];
+  executionTarget?: NonNullable<WorkflowRunAcceptedContextV1['executionTarget']>;
   roleOverrides?: WorkflowRunAcceptedContextV1['roleOverrides'];
   metadata?: WorkflowRunStartRequestV1['metadata'];
   originSessionId?: string;
@@ -342,8 +342,8 @@ export function prepareWorkflowRunStartV1(params: Readonly<{
     },
     ...(reviewReviewers === undefined ? {} : { reviewReviewers }),
     ...(accepted === undefined ? {} : {
-      project: accepted.workspaceTarget.project,
-      executionTarget: accepted.executionTarget,
+      ...(accepted.workspaceTarget ? { project: accepted.workspaceTarget.project } : {}),
+      ...(accepted.executionTarget ? { executionTarget: accepted.executionTarget } : {}),
       ...(accepted.roleOverrides === undefined ? {} : { roleOverrides: accepted.roleOverrides }),
       ...(accepted.metadata == null ? {} : { metadata: accepted.metadata }),
       ...(originSessionId ? { originSessionId } : {}),

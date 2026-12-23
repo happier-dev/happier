@@ -6,7 +6,7 @@ import { act } from 'react-test-renderer';
 // Catalog owners import the Socket SDK before the runtime setup hook.
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
-import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema,
     ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -132,7 +132,7 @@ describe('SecretRequirementPickerScreen replace fallback', () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         await applyPickerFixtureSettings(settingsParse(settingsState.current));
         const profile = LaunchProfileV2Schema.parse({
-            v: 2, id: 'deepseek', name: 'DeepSeek', extraEnvironmentVariables: [],
+            v: SESSION_PRESET_BODY_VERSION, id: 'deepseek', name: 'DeepSeek', extraEnvironmentVariables: [],
             envVarRequirements: [{ name: 'DEPLOY_TOKEN', kind: 'secret', required: true }],
             defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
             compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1,

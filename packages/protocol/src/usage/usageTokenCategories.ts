@@ -1,6 +1,6 @@
-import type { UsageAccountingMetadata, UsageAnalyticsTokens, UsageObservationTokens } from './usageAnalyticsContracts.js';
+import type { UsageAccountingMetadata, UsageAnalyticsTokens, UsageObservationTokens, UsageTokenCategories } from './usageAnalyticsContracts.js';
 
-export type MeasuredUsageTokenCategories = UsageObservationTokens & Record<Exclude<keyof UsageObservationTokens, 'total'>, number>;
+export type MeasuredUsageTokenCategories = UsageTokenCategories & Record<Exclude<keyof UsageObservationTokens, 'total'>, number>;
 type MeasuredUsageInputTokenCategories = Record<'input' | 'cacheRead' | 'cacheWrite', number>;
 
 export function hasMeasuredUsageInputTokenCategories<T extends UsageObservationTokens>(
@@ -16,13 +16,22 @@ export function hasMeasuredUsageTokenCategories<T extends UsageObservationTokens
   return hasMeasuredUsageInputTokenCategories(tokens) && tokens.output !== null && tokens.reasoning !== null;
 }
 
+/** Every token is in one known category. A null reasoning part is inside `output`: its producer declared so, only the split is unknown. */
+export type WholeUsageTokenCategories = UsageTokenCategories & Record<'input' | 'output' | 'cacheRead' | 'cacheWrite', number>;
+
+export function hasWholeUsageTokenCategories<T extends UsageObservationTokens>(
+  tokens: T | null | undefined,
+): tokens is T & WholeUsageTokenCategories {
+  return hasMeasuredUsageInputTokenCategories(tokens) && tokens.output !== null;
+}
+
 /** Use witnessed disjoint categories or raw counters that need no overlap evidence. */
 export function readUsagePricingTokenCategories(contribution: Readonly<{
   tokens: UsageAnalyticsTokens;
-  tokenCategories?: UsageObservationTokens | null;
-}>): MeasuredUsageTokenCategories | null {
+  tokenCategories?: UsageTokenCategories | null;
+}>): WholeUsageTokenCategories | null {
   const { tokenCategories } = contribution;
-  return hasMeasuredUsageTokenCategories(tokenCategories)
+  return hasWholeUsageTokenCategories(tokenCategories)
     ? tokenCategories : resolveUsageTokenCategories(contribution.tokens, null);
 }
 
@@ -42,19 +51,23 @@ export function resolveUsageTokenCategories(tokens: UsageAnalyticsTokens, accoun
 
 /** Preserve measured disjoint request inputs even when the vendor's output split is incomplete. */
 export function resolveObservedUsageTokenCategories(tokens: UsageAnalyticsTokens,
-  accounting: UsageAccountingMetadata | null | undefined): UsageObservationTokens | null {
+  accounting: UsageAccountingMetadata | null | undefined): UsageTokenCategories | null {
   if (!hasMeasuredUsageInputTokenCategories(tokens)) return null;
   const { input, output, reasoning, cacheRead, cacheWrite, total } = tokens;
   if ((cacheRead > 0 || cacheWrite > 0) && accounting?.inputIncludesCache === undefined) return null;
   if (reasoning !== null && reasoning > 0 && accounting?.outputIncludesReasoning === undefined) return null;
   if (accounting?.inputIncludesCache === true && cacheRead + cacheWrite > input
     || accounting?.outputIncludesReasoning === true && reasoning !== null && output !== null && reasoning > output) return null;
-  const disjointOutput = accounting?.outputIncludesReasoning === false ? output
-    : output === null || reasoning === null ? null
+  const longCacheWrite = accounting?.longCacheWriteTokens ?? 0;
+  if (longCacheWrite > cacheWrite) return null;
+  // Without the split an output is whole only when it is declared to include reasoning. Otherwise some may be missing.
+  const disjointOutput = output === null ? null
+    : reasoning === null ? accounting?.outputIncludesReasoning === true ? output : null
       : accounting?.outputIncludesReasoning === true ? Math.max(0, output - reasoning) : output;
   return {
     input: accounting?.inputIncludesCache === true ? Math.max(0, input - cacheRead - cacheWrite) : input,
     output: disjointOutput,
     reasoning, cacheRead, cacheWrite, total,
+    ...(longCacheWrite > 0 ? { longCacheWrite } : {}),
   };
 }

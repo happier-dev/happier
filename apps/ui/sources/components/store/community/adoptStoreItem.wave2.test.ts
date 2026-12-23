@@ -1,5 +1,12 @@
+import { randomUUID } from 'node:crypto';
+import { freezeWave2StoreArtifactContentV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { createActionExecutor } from '@happier-dev/protocol';
+import { STORE_ADOPT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { StoreAdoptResultV1Schema, type RegistryItemPointerV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { buildWorkBoardArtifactHeaderV1, readWorkBoardArtifactV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { buildWorkBoardWidgetKeyV1, WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BOT_TEMPLATE_ARTIFACT_KIND_V1,
@@ -18,36 +25,55 @@ import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets/widgetDe
 
 const mockExecute = vi.fn();
 const mockCreateArtifactDocument = vi.fn();
-const mockDispose = vi.fn();
 
-vi.mock('@/sync/ops/actions/scopedHomeActionExecutor', () => ({
-  scopedHomeActionExecutor: () => mockExecute,
-}));
+type TestRecipient = Readonly<{ scope: Readonly<{ serverId: string; accountId: string }>; isCurrent: () => boolean }>;
 
-vi.mock('@/sync/ops/actions/actionAccountContext', () => ({
-  captureLazyActionAccountContext: vi.fn(async () => ({
-    createArtifactDocument: mockCreateArtifactDocument,
-    dispose: mockDispose,
-  })),
-}));
+const executor = createActionExecutor({
+  randomUUID,
+  registryActionExecute: async ({ actionId, input }) => (await mockExecute(actionId, input)).result,
+  artifactAction: async ({ input }) => {
+    const { artifactId } = await mockCreateArtifactDocument(input);
+    return { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
+  },
+});
 
-const { adoptStoreWave2Artifact } = await import('./adoptStoreItem');
+async function copy(kind: 'asset' | Wave2CommunityArtifactKindV1, source: RegistryItemPointerV1,
+  recipient: TestRecipient): Promise<string> {
+  const result = await executor.execute(STORE_ADOPT_ACTION_ID_V1, { kind, source }, {
+    surface: 'ui', authority: 'present_user', bypassApprovals: true,
+    serverId: recipient.scope.serverId, runtimeAccountId: recipient.scope.accountId,
+  });
+  if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+  return StoreAdoptResultV1Schema.parse(result.result).artifactId;
+}
+
+async function adoptStoreWave2Artifact(kind: Wave2CommunityArtifactKindV1, source: RegistryItemPointerV1,
+  recipient: TestRecipient): Promise<string> {
+  return copy(kind, source, recipient);
+}
 
 describe('adoptStoreWave2Artifact (R9)', () => {
   const scope = { serverId: 'home-1', accountId: 'acct-1' };
   const recipient = {
     scope,
     isCurrent: () => true,
-  } as unknown as Parameters<typeof adoptStoreWave2Artifact>[2];
+  } satisfies TestRecipient;
 
   beforeEach(() => {
     mockExecute.mockReset();
     mockCreateArtifactDocument.mockReset();
-    mockDispose.mockReset();
   });
 
-  it('accepts the real createArtifactDocument return shape without an ok field', async () => {
+  it('copies a pinned Prompt and returns its Artifact identity', async () => {
     const source = { sourceId: 'community', itemId: 'review-prompt', version: '1' };
+    const header = { v: 1, kind: 'prompt_doc.v2', title: 'Review prompt' };
+    const published = freezeWave2StoreArtifactContentV1('prompt', {
+      artifactId: 'publisher-prompt',
+      header,
+      body: JSON.stringify({ v: 1, markdown: 'Review carefully.', createdAtMs: 1, updatedAtMs: 1 }),
+    });
+    if (!published) throw new Error('Expected the Prompt publication producer to accept the source');
+
     mockExecute.mockResolvedValueOnce({
       ok: true,
       result: {
@@ -57,8 +83,8 @@ describe('adoptStoreWave2Artifact (R9)', () => {
             kind: 'prompt',
             version: '1',
             artifactKind: 'prompt_doc.v2',
-            header: { v: 1, kind: 'prompt_doc.v2', title: 'Review prompt' },
-            body: JSON.stringify({ v: 1, markdown: 'Review carefully.' }),
+            header: published.header,
+            body: published.body,
           },
           fetchedAt: 1,
         },
@@ -75,7 +101,6 @@ describe('adoptStoreWave2Artifact (R9)', () => {
     expect(createdId).toEqual(expect.any(String));
     expect(createdId.length).toBeGreaterThan(0);
     expect(mockCreateArtifactDocument).toHaveBeenCalledTimes(1);
-    expect(mockDispose).toHaveBeenCalledTimes(1);
   });
 
   it('creates a Board that the canonical Board reader can reopen by the allocated ID', async () => {
@@ -183,9 +208,25 @@ describe('adoptStoreWave2Artifact (R9)', () => {
         content: BotTemplateContentV1Schema.parse({
           v: 1,
           identity: { name: 'Garden Bot', description: 'Helpful gardening advisor' },
-          instructions: { markdown: 'Give practical native-plant advice.' },
+          startsAs: {
+            preset: LaunchProfileV2Schema.parse({
+              v: SESSION_PRESET_BODY_VERSION,
+              id: 'template-preset',
+              name: 'Garden Bot',
+              createdAt: 1,
+              updatedAt: 1,
+            }),
+            role: {
+              name: 'Garden Bot',
+              instructions: roleInstructionsFromTextV1('Give practical native-plant advice.'),
+              runsAs: { kind: 'session' },
+              workspaceWrites: 'deny',
+              secondOpinion: 'off',
+              enabled: true,
+            },
+            skills: [],
+          },
           memoryRules: [],
-          skills: [],
           needs: { software: [], connectedAccounts: [], mcpServers: [] },
         }),
       },

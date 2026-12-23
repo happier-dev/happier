@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Design</title>
+  <!-- RNW inserts its shared component rules into this CSP-permitted stylesheet. -->
+  <link id="react-native-stylesheet" rel="stylesheet" href="data:text/css,">
   <!-- The first paint before Design mounts: system type, the viewer's theme, a quiet centered loading line. A data:
        stylesheet satisfies the hosted frame's `style-src data:` CSP (no inline style element); only % and # are escaped, and
        the URL parser drops the line breaks. -->
@@ -12,6 +14,9 @@
     @media (prefers-color-scheme: dark) { :root { --shell-bg: var(--happier-plugin-color-surface, rgb(24 24 26)); --shell-text: var(--happier-plugin-color-text, rgb(242 242 247)); --shell-text2: var(--happier-plugin-color-secondary-text, rgb(154 154 160)); --shell-float: var(--happier-plugin-color-elevated-surface, rgb(44 44 46)); --shell-edge: var(--happier-plugin-color-border, rgb(255 255 255 / .1)); } }
     html.dark { --shell-bg: var(--happier-plugin-color-surface, rgb(24 24 26)); --shell-text: var(--happier-plugin-color-text, rgb(242 242 247)); --shell-text2: var(--happier-plugin-color-secondary-text, rgb(154 154 160)); --shell-float: var(--happier-plugin-color-elevated-surface, rgb(44 44 46)); --shell-edge: var(--happier-plugin-color-border, rgb(255 255 255 / .1)); }
     html, body { margin: 0; min-height: 100vh; }
+    html:has([data-design-panel]:not([hidden])), html:has([data-design-panel]:not([hidden])) body { min-height: 0; }
+    [data-design-panel][hidden] + section { display: flex; flex-direction: column; height: 100vh; }
+    [data-design-panel][hidden] + section > div { flex: 1; min-height: 0; }
     body { background: var(--shell-bg); color: var(--shell-text); font: 13px/18px var(--happier-plugin-text-body-family, -apple-system), -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
     button { font: inherit; color: inherit; }
     %23status:empty, %23works:empty { display: none; }

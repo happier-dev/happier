@@ -7,6 +7,9 @@
 //! adapters over that single owner. Status/metadata only: no tunnel payload
 //! byte ever crosses this boundary.
 
+#[cfg(all(feature = "home-https-forwarder", any(target_os = "ios", target_os = "macos", target_os = "windows", target_os = "linux")))]
+pub mod home_https;
+
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use happier_iroh_core::{
     validate_endpoint_id, validate_loopback_target, EndpointConfig, EndpointIdentity,

@@ -26,8 +26,10 @@ import {
     useServerFeaturesSnapshotForServerId,
 } from '@/sync/domains/features/featureDecisionRuntime';
 import {
+    expireFailedServerFeaturesSnapshotForConnect,
     expireServerFeaturesSnapshotForReconnect,
     getCachedServerFeaturesSnapshot,
+    readKnownServerFeaturesSnapshot,
     getServerFeaturesSnapshot,
     resetServerFeaturesClientForTests,
     refreshAuthenticatedServerFeaturesSnapshot,
@@ -146,7 +148,7 @@ it.each([
     { home: 'Iroh', read: 'undecided', endpoint: { kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] } },
     { home: 'Iroh', read: 'authenticated', endpoint: { kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] } },
     { home: 'HTTPS-only', read: 'undecided', endpoint: { kind: 'https', url: 'https://saved-address.example.test' } },
-] as const)('holds the $read read of a signed-in $home Home until its transport is selected, then reads once through it', async ({ read, endpoint }) => {
+] as const)('holds the $read read of a signed-in $home Home until its transport is selected, then reads once through it', async ({ home: homeKind, read, endpoint }) => {
     const serverUrl = 'https://saved-address.example.test';
     const runtimeOrigin = 'http://127.0.0.1:43117';
     const profile = await upsertAndActivateServer({ serverUrl });
@@ -177,13 +179,16 @@ it.each([
             scopedTransport: { canonicalServerUrl: serverUrl, runtimeOrigin, carrier: 'iroh', release: async () => {} },
         })).toMatchObject({ status: 'ready', serverIdentityId: 'srv_selected_transport' });
         expect(await getServerFeaturesSnapshot()).toMatchObject({ status: 'ready' });
-        expect(requests).toEqual([[`${runtimeOrigin}/v1/features/authenticated`, `Bearer ${credentials.token}`]]);
+        // The selected address is plain HTTP. Without an Iroh endpoint the App first asks, unsigned, which Home answers there (a5d18f00ec3).
+        const asked = homeKind === 'HTTPS-only' ? [[`${runtimeOrigin}/v1/features`, null]] : [];
+        const expected = [...asked, [`${runtimeOrigin}/v1/features/authenticated`, `Bearer ${credentials.token}`]];
+        expect(requests).toEqual(expected);
 
         // A reconnect that lost the transport keeps the known features and signs nothing until one is selected again.
         expect(releaseActiveServerRuntimeOrigin(lease)).toBe(true);
         expireServerFeaturesSnapshotForReconnect({ serverId: home.id });
         expect(await getServerFeaturesSnapshot({ force: true })).toMatchObject({ status: 'ready' });
-        expect(requests).toHaveLength(1);
+        expect(requests).toEqual(expected);
     } finally {
         await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: profile.id });
     }
@@ -495,6 +500,29 @@ it('keeps the main-selection snapshot and render count stable across an identica
     } finally {
         await hook.unmount();
     }
+});
+
+it('reads the Home again when a Retry only joined a read that another Home answered', async () => {
+    const home = await upsertAndActivateServer({ serverUrl: 'https://retry-joins-refusal.example.test' });
+    await setServerProfileIdentityForUrl(home.serverUrl, 'srv_retry_saved');
+    const features = (serverIdentityId: string) => Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }));
+    const received = createDeferred<void>();
+    const refusedAnswer = createDeferred<Response>();
+    let reads = 0;
+    boundary.fetch.mockImplementation(async url => {
+        if (!String(url).endsWith('/v1/features')) return Response.json({ ok: true });
+        if (++reads > 1) return features('srv_retry_saved');
+        received.resolve();
+        return await refusedAnswer.promise;
+    });
+    const refused = getServerFeaturesSnapshot({ serverId: home.id, force: true });
+    await received.promise;
+    const retried = retryServerFeaturesSnapshot({ serverId: home.id });
+    refusedAnswer.resolve(features('srv_retry_other'));
+    // The identity is still compared strictly; only the Retry asks once more.
+    await expect(refused).resolves.toEqual({ status: 'error', reason: 'identity_conflict' });
+    await expect(retried).resolves.toMatchObject({ status: 'ready', serverIdentityId: 'srv_retry_saved' });
+    expect(reads).toBe(2);
 });
 
 it.each(['focused', 'endpoint'] as const)('keeps accepted stored-content requirements during a %s refresh or a refused sign-in, then applies conclusive incompatibility', async (projection) => {
@@ -909,4 +937,23 @@ it('projects the exact canonical Services cache on the first reopen and Home-swi
     } finally {
         await hook.unmount();
     }
+});
+
+it('lets a Home connect end a features answer that failed while it was unreachable, and keeps a ready one (J07)', async () => {
+    const failed = await upsertAndActivateServer({ serverUrl: 'https://feature-connect-failed.example.test' });
+    // The cold open read failed: that answer stays fresh by its TTL, so a read woken by the connect would reuse it.
+    primeServerFeaturesSnapshot({ serverId: failed.id, snapshot: { status: 'error', reason: 'home_unreachable' } });
+    expect(readKnownServerFeaturesSnapshot({ serverId: failed.id })).toMatchObject({ status: 'error' });
+    expireFailedServerFeaturesSnapshotForConnect({ serverId: failed.id });
+    expect(readKnownServerFeaturesSnapshot({ serverId: failed.id })).toBeNull();
+
+    const ready = await upsertAndActivateServer({ serverUrl: 'https://feature-connect-ready.example.test' });
+    boundary.fetch.mockImplementation(async (input) => Response.json(new URL(String(input)).pathname.startsWith('/v1/features')
+        ? createRootLayoutFeaturesResponse() : { ok: true }));
+    const answer = await getServerFeaturesSnapshot({ serverId: ready.id });
+    expect(answer).toMatchObject({ status: 'ready' });
+    const reads = boundary.fetch.mock.calls.length;
+    expireFailedServerFeaturesSnapshotForConnect({ serverId: ready.id });
+    expect(readKnownServerFeaturesSnapshot({ serverId: ready.id })).toBe(answer);
+    expect(boundary.fetch.mock.calls.length).toBe(reads);
 });

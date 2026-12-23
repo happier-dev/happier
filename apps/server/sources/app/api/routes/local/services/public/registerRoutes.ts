@@ -77,6 +77,7 @@ export type RegisterLocalServicePublicRoutesOptions = Readonly<{
         use: (request: object) => Promise<boolean>;
         /** The runtime's decision for a relayed share, made before its tunnel starts. */
         admit: LocalServicePublicRuntime["admitExposure"];
+        release: LocalServicePublicRuntime["releaseExposureAdmission"];
         open: OpenLocalServicePublicRelayOrigin;
     }>;
     /** Share eligibility for a `people` audience, decided by the canonical resource-grant owner. */
@@ -472,6 +473,7 @@ async function handleCreateExposure(
     const mintAccess = preview.serviceTarget && actorId ? options.retainMachineAccess({
         machineId: preview.machineId, accountIds: [actorId, preview.owner.id],
     }) : undefined;
+    let admission: LocalServicePublicExposureAdmission | undefined;
     try {
         if (!await isPreviewAuthorized(request, options, preview, 'public_exposure')) {
             sendError(reply, 403, "public_preview_denied", "session_not_authorized");
@@ -522,13 +524,19 @@ async function handleCreateExposure(
                 sendError(reply, failure.statusCode, failure.error, failure.reasonCode);
                 return;
             }
-            const opened = await options.quickTunnel.open(createDownstreamAbortSignal(reply));
+            admission = admitted.admission;
+            const downstream = createDownstreamAbortSignal(reply);
+            const opened = await options.quickTunnel.open(downstream);
             if (!opened.ok) {
                 const failure = resolveLocalServicePublicPreviewCreateFailureV1(opened.reasonCode);
                 sendError(reply, failure.statusCode, failure.error, failure.reasonCode);
                 return;
             }
-            relayed = { relay: opened.relay, admission: admitted.admission };
+            if (downstream?.aborted) {
+                opened.relay.close();
+                return;
+            }
+            relayed = { relay: opened.relay, admission };
         }
 
         const currentPreview = options.resolvePreview(createRequest.previewId);
@@ -553,7 +561,10 @@ async function handleCreateExposure(
                 ...(createRequest.serviceTarget ? { serviceTarget: createRequest.serviceTarget } : {}),
             }) } : {}),
         });
-    } finally { mintAccess?.release(); }
+    } finally {
+        if (admission) options.quickTunnel?.release(admission);
+        mintAccess?.release();
+    }
 }
 
 async function handleRevokeExposure(

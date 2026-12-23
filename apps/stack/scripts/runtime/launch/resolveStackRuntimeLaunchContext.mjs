@@ -10,6 +10,9 @@ import { inspectLatestPublishedRuntimeSnapshot, selectActiveProducerRuntimeSnaps
 import { inspectActiveRuntimeSnapshot, inspectDaemonDistClosure } from './inspectActiveRuntimeSnapshot.mjs';
 import { resolveRuntimeBuildTargetGroups } from '../../build/build_targets.mjs';
 import { resolveControlledRuntimePlacement } from '../../utils/dev_targets/service_placement.mjs';
+import { loadDevTargetsConfig, resolveDevTargetExecutionPolicy } from '../../utils/dev_targets/config.mjs';
+import { isDevServerRequested } from '../../utils/dev/resolveDevServerConnection.mjs';
+import { parseArgs } from '../../utils/cli/args.mjs';
 import { resolveStackDaemonStartRequested } from '../../utils/auth/daemon_gate.mjs';
 import { validateRuntimeTarget } from '../shared/runtime_manifest.mjs';
 import { readSelectedSourceRuntimeRecord } from '../shared/source_bundle_record.mjs';
@@ -19,13 +22,13 @@ export async function resolveStackRuntimeComponentSnapshots({ stackName, stackBa
   placement, hostTarget = { platform: process.platform, arch: process.arch },
   components = [...(env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK ? ['server'] : ['web', 'server']),
     ...(resolveStackDaemonStartRequested({ env }) ? ['daemon'] : [])],
-  snapshotId = '', select = false,
+  snapshotId = '', select = false, serverRequested,
 }) {
   const authority = resolveRuntimeBuildAuthority({
     rootDir: getRootDir(new URL('../../runtime_select.mjs', import.meta.url)),
     consumerStackName: stackName, env, createRepoIdentityIfMissing: false,
   });
-  placement ??= await resolveControlledRuntimePlacement({ stackName, stackBaseDir, sourceDir: authority.repoDir, env });
+  placement ??= await resolveControlledRuntimePlacement({ stackName, stackBaseDir, sourceDir: authority.repoDir, env, serverRequested });
   const config = { ...placement.config, runtimePlacement: { ...placement.config.runtimePlacement,
     server: placement.policy.server, daemon: placement.policy.daemons,
   } };
@@ -193,13 +196,24 @@ export async function resolveStackRuntimeLaunchContext({ argv = [], env = proces
       return { ...sourceContext, sourceRuntimeError: error };
     }
   }
+  const serverRequested = purpose === 'deployment' && isDevServerRequested(parseArgs(argv));
+  const noDevTargets = argv.includes('--no-dev-targets');
+  if (serverRequested && env.HAPPIER_DEV_TARGET_EXECUTION !== '1' && (noDevTargets || runtimeMode.mode === 'source')) {
+    const { config } = await loadDevTargetsConfig({ stackName, env });
+    resolveDevTargetExecutionPolicy(config, { targetsEnabled: false, serverRequested,
+      targetsDisabledBy: noDevTargets ? '--no-dev-targets' : 'local source runtime' });
+  }
   if (purpose === 'stop' || runtimeMode.mode === 'source-snapshot') return context;
-  if (purpose === 'deployment' && runtimeMode.mode !== 'source' && !argv.includes('--no-dev-targets')) {
+  if (purpose === 'deployment' && runtimeMode.mode !== 'source' && !noDevTargets) {
     const components = env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK ? ['server'] : requiredComponents ?? ['web', 'server'];
-    const inspection = await resolveStackRuntimeComponentSnapshots({ stackName, stackBaseDir, env, placement, hostTarget,
+    const inspection = await resolveStackRuntimeComponentSnapshots({ stackName, stackBaseDir, env, placement, hostTarget, serverRequested,
       components: [...components, ...(resolveStackDaemonStartRequested({ env, noDaemon: argv.includes('--no-daemon') }) ? ['daemon'] : [])],
     });
-    if (!inspection.valid && runtimeMode.mode !== 'prefer') throw new Error(inspection.errors[0]);
+    if (!inspection.valid) {
+      if (runtimeMode.mode !== 'prefer') throw new Error(inspection.errors[0]);
+      resolveDevTargetExecutionPolicy(inspection.placement.config, { targetsEnabled: false, serverRequested,
+        targetsDisabledBy: 'unavailable built runtime' });
+    }
     return { stackName, stackBaseDir, runtimeMode, snapshot: inspection.snapshot,
       componentSnapshots: inspection.componentSnapshots, componentTargets: inspection.componentTargets,
       daemonSnapshots: inspection.daemonSnapshots, placement: inspection.placement };

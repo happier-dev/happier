@@ -24,7 +24,16 @@ export type PluginTargetActivationCatalogPlugin = Readonly<{
   source: PluginDiagnosticRecordV1['plugin']['source'];
 }>;
 
-function mapActivationHostToRegistrationHost(host: PluginTargetActivationFact['host']): 'daemon' | 'client' {
+/**
+ * The lifecycle families a client reads from the describe projection: composer
+ * reference discovery needs per-contribution binding and activation evidence
+ * that no catalog in the projection carries. Every other row is diagnostic
+ * evidence with no client reader (the Agent and Action catalogs already record
+ * what is projected). The complete table is the CLI inspector's.
+ */
+export const CLIENT_READ_INTROSPECTION_FAMILIES: ReadonlySet<string> = new Set(['composerReferences']);
+
+export function mapActivationHostToRegistrationHost(host: PluginTargetActivationFact['host']): 'daemon' | 'client' {
   return host === 'web' || host === 'ios' || host === 'android' ? 'client' : 'daemon';
 }
 

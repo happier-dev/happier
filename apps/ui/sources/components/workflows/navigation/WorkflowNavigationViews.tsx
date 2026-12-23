@@ -1,13 +1,16 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { resolveDetailNavigationProjection, resolveDetailPhoneNavigationItem } from '@/components/appShell/rightSidebar/detailNavigationItems';
 import { useUnistyles } from 'react-native-unistyles';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { RightSidebarActionRail } from '@/components/appShell/rightSidebar/RightSidebarActionRail';
+import { PageBarFoldedChrome, useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 import { PhonePageStripView } from '@/components/navigation/mobile/chrome/bars/PhonePageStrip';
 import { CockpitTabBar } from '@/components/navigation/mobile/chrome/bars/CockpitTabBar';
 import { detailNavigationTab, useDetailPhoneBarPresentation, useDetailPhonePlacement } from '@/components/navigation/mobile/chrome/bars/detailPhoneNavigation';
 import type { DetailNavigationCustomizerProps } from '@/components/ui/navigation/NavigationPlacementCustomizer';
+import { resolveNavigationVisitor } from '@/sync/domains/settings/navigationPlacement';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -62,18 +65,35 @@ export const WorkflowPageNavigation = React.memo(function WorkflowPageNavigation
     const { model, placements } = props.navigation;
     const content = useWorkflowPageNavigationContent(props.navigation, props.phone);
     if (content === null) return null;
-    if (content.kind === 'strip') return <PhonePageStripView tabs={content.topPages.map(detailNavigationTab)}
-        activeId={model.activeId} onSelect={props.onSelect} testID={props.testIDPrefix} />;
+    if (content.kind === 'strip') {
+        const strip = <PhonePageStripView tabs={content.topPages.map(detailNavigationTab)}
+            activeId={model.activeId} onSelect={props.onSelect} testID={props.testIDPrefix} />;
+        return model.pageKind === 'workflowEditor' ? <WorkflowEditorPhoneViewStrip>{strip}</WorkflowEditorPhoneViewStrip> : strip;
+    }
     const tab = (item: WorkflowNavigationModel['items'][number]) => ({ id: item.id, label: item.title,
         icon: <Icon name={item.icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
         disabled: Boolean(item.disabledReason), unavailableReason: item.disabledReason ?? undefined });
-    return <SegmentedTabBar {...(props.presentation === 'band' ? { presentation: 'segmented' as const, compact: true, trackAlign: 'end' as const } : { presentation: 'plain' as const })}
+    const band = props.presentation === 'band';
+    const visitor = band ? resolveNavigationVisitor(content.pages, placements.overflow, item => item.id === model.activeId) : null;
+    const pages = visitor === null ? content.pages : [...content.pages, visitor];
+    return <SegmentedTabBar {...(band ? { presentation: 'segmented' as const, compact: true, trackAlign: 'end' as const } : { presentation: 'plain' as const })}
         segmentSizing="content" iconPlacement="leading"
         testIDPrefix={props.testIDPrefix} accessibilityLabel={t('navigationPlacement.pageTabsTitle')}
-        tabs={content.pages.map(tab)} activeTabId={model.activeId} onSelectTab={props.onSelect}
-        {...(props.phone ? {} : { overflow: { label: t('common.more'), items: placements.overflow.map(tab), orderedIds: placements.ordered.map(item => item.id),
+        tabs={pages.map(tab)} activeTabId={model.activeId} onSelectTab={props.onSelect}
+        {...(props.phone || band ? {} : { overflow: { label: t('common.more'), items: placements.overflow.map(tab), orderedIds: placements.ordered.map(item => item.id),
             actions: [{ id: 'customize', label: t('navigationPlacement.customizeTabs'), onPress: () => { void openWorkflowNavigationCustomizer(model); } }] } })} />;
 });
+
+function WorkflowEditorPhoneViewStrip({ children }: Readonly<{ children: React.ReactNode }>) {
+    useClaimPhoneBottomForPageBar();
+    return <View style={PHONE_VIEW_STRIP_STYLE}>
+        <View style={PHONE_VIEW_STRIP_TABS_STYLE}>{children}</View>
+        <PageBarFoldedChrome />
+    </View>;
+}
+
+const PHONE_VIEW_STRIP_STYLE = { flexDirection: 'row', alignItems: 'center' } as const;
+const PHONE_VIEW_STRIP_TABS_STYLE = { flex: 1, minWidth: 0 } as const;
 
 export function WorkflowCompanionNavigation(props: Readonly<{ model: WorkflowNavigationModel; onSelect: (id: string) => void }>) {
     const { model } = props;

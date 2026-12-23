@@ -204,6 +204,7 @@ export type AppShellPluginUiProjectionPublication = Readonly<{
     publishMachineCurrentness(machineId: string, lifetime: ActiveServerAccountScopeLifetime | null, currentness: PluginUiProjectionCurrentness): void;
     publishExecutionOrigin(pluginId: string, lifetime: ActiveServerAccountScopeLifetime | null, origin: PluginMachineExecutionOriginV1 | null,
         selectableOrigins: readonly PluginMachineExecutionOriginV1[], hasStoredTarget?: boolean, loading?: boolean): void;
+    withdrawExecutionOriginReport(pluginId: string, lifetime: ActiveServerAccountScopeLifetime | null, serverId: string | null): void;
     acquireExecutionOriginDemand(pluginId: string): () => void;
     prepareExecutionOriginSelection(pluginId: string, lifetime: ActiveServerAccountScopeLifetime): Promise<Readonly<{
         snapshot: AppShellPluginUiProjectionSnapshot;
@@ -427,12 +428,8 @@ export function createAppShellPluginUiProjectionPublication(): AppShellPluginUiP
             }
         }
         if (demanded.size !== descriptorOriginDemand.size || [...demanded].some(id => !descriptorOriginDemand.has(id))) {
-            let dropped = false;
-            for (const id of descriptorOriginDemand) {
-                if (!demanded.has(id) && !originDemand.has(id)) dropped = dropOriginReport(id) || dropped;
-            }
             descriptorOriginDemand = demanded;
-            if (!duringDerivation || dropped) scheduleOriginDerivation();
+            if (!duringDerivation) scheduleOriginDerivation();
         }
         const resolution = connectedAccounts.publish(descriptorInputs);
         const unavailableReasonCode = sources?.availabilityInputs?.unavailableReasonCode;
@@ -902,6 +899,10 @@ export function createAppShellPluginUiProjectionPublication(): AppShellPluginUiP
             }
             scheduleOriginDerivation();
         },
+        withdrawExecutionOriginReport(pluginId, lifetime, serverId) {
+            if (!sources || sources.accountLifetime !== lifetime || sources.activeServerId !== serverId) return;
+            if (dropOriginReport(pluginId)) scheduleOriginDerivation();
+        },
         acquireExecutionOriginDemand(pluginId) {
             const count = originDemand.get(pluginId) ?? 0;
             originDemand.set(pluginId, count + 1);
@@ -912,7 +913,8 @@ export function createAppShellPluginUiProjectionPublication(): AppShellPluginUiP
                 if (remaining > 1) originDemand.set(pluginId, remaining - 1);
                 else {
                     originDemand.delete(pluginId);
-                    if (!descriptorOriginDemand.has(pluginId)) dropOriginReport(pluginId);
+                    // Keep the report until its producer actually unmounts. React can retain the
+                    // producer while a surface and a launcher hand off demand in one render.
                     scheduleOriginDerivation();
                 }
             };

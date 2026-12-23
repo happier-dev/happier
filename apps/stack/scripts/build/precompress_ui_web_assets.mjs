@@ -66,7 +66,7 @@ function normalizeEncodings(encodings) {
   return [...new Set(values)];
 }
 
-export async function precompressUiWebAssets({ dir, encodings } = {}) {
+export async function precompressUiWebAssets({ dir, encodings, sourceBuild = false } = {}) {
   const root = String(dir ?? '').trim();
   if (!root) throw new Error('[release] UI web precompression requires --dir');
   const rootInfo = await stat(root).catch(() => null);
@@ -91,7 +91,9 @@ export async function precompressUiWebAssets({ dir, encodings } = {}) {
       enableBrotli
         ? brotliCompressAsync(bytes, {
             params: {
-              [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
+              // A 14.8 MB Metro chunk took 29 s at 11 versus 0.42 s at 6.
+              // Keep release artifacts at maximum compression.
+              [zlibConstants.BROTLI_PARAM_QUALITY]: sourceBuild ? 6 : 11,
             },
           }).then((brotliBytes) => writeBeneficialSidecar({
             sidecarPath: `${file.absolutePath}.br`,
@@ -100,7 +102,7 @@ export async function precompressUiWebAssets({ dir, encodings } = {}) {
           }))
         : rm(`${file.absolutePath}.br`, { force: true }).catch(() => {}).then(() => false),
       enableGzip
-        ? gzipAsync(bytes, { level: 9 }).then((gzipBytes) => writeBeneficialSidecar({
+        ? gzipAsync(bytes, { level: sourceBuild ? 6 : 9 }).then((gzipBytes) => writeBeneficialSidecar({
             sidecarPath: `${file.absolutePath}.gz`,
             bytes,
             compressedBytes: gzipBytes,

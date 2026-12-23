@@ -204,6 +204,7 @@
   "plugins.sentry.ui.lastObservation": "Pokaż ostatni obserwacja",
   "plugins.sentry.ui.sentryNow": "Sentry teraz",
   "plugins.sentry.ui.spread.users": "Dotknięci użytkownicy",
+  "plugins.sentry.ui.spread.issueLifetime": "Od pierwszego wystąpienia",
   "plugins.sentry.ui.spread.trend": "Zdarzenia na godzinę",
   "plugins.sentry.ui.spread.window": "Ostatnie 24 godziny",
   "plugins.sentry.ui.noTagValues.description": "Sentry nie wprowadził żadnych wartości dla tej etykiety tej kwestii.",

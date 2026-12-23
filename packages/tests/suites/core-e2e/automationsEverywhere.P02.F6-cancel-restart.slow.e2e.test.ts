@@ -41,7 +41,7 @@ describe('AE.P02.F6-cancel-restart', () => {
       runs: [expect.objectContaining({ runId })],
     } });
     expect(await fixture.runs()).toHaveLength(1);
-  }, 0);
+  });
   it('preserves canceled pending custody and its Run ids over daemon restart and a late check result', async () => {
     fixture = await startAutomaticCheckFixture('wait');
     // This request waits for the automatic check without an ordinary Inbox Ask.
@@ -73,5 +73,5 @@ describe('AE.P02.F6-cancel-restart', () => {
     } });
     expect(await fixture.runs()).toEqual([expect.objectContaining({ id: runId, state: 'cancelled' })]);
     await expect(access(fixture.effectPath)).rejects.toMatchObject({ code: 'ENOENT' });
-  }, 0);
+  });
 });

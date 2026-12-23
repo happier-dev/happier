@@ -1,8 +1,9 @@
+import { russianPlural } from '../findTranslations.shared';
 import type { ProjectWorkersTranslations } from '../projectWorkersTranslations.shared';
 
 export const projectWorkers: ProjectWorkersTranslations = {
   projectWorkers: {
-    offlineMachines: ({ count }: { count: number }) => `${count} машин не в сети`,
+    offlineMachines: ({ count }: { count: number }) => `${count} ${russianPlural(count, 'машина', 'машины', 'машин')} не в сети`,
     draftKept: 'Ваше изменение ещё не сохранено.',
     draftRetry: 'Сохранить ещё раз',
     draftDiscard: 'Отменить изменение',

@@ -37,8 +37,10 @@ import {
   useServerScopedMachineLabel,
   useSetting,
 } from '@/sync/domains/state/storage';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { resolveActionTitle } from '@/text/actionTitles';
 
 /** Session overrides are offered for agents, like the Account's per-Machine preferences. */
@@ -108,11 +110,15 @@ export const SessionAllowedActionsSection = React.memo(
       enabled: props.machineId !== null && (pluginRow || addDemand),
       sections: ACTION_SETTINGS_PROJECTION_SECTIONS,
     });
+    const localize = usePluginLocalizedTextResolver({
+      projection: projection.inputs?.pluginUiProjection,
+      enabled: props.machineId !== null && (pluginRow || addDemand),
+    });
     const byId = projection.inputs?.pluginProjectionById;
     const catalog = React.useMemo((): SessionAllowedActionsCatalog | null => byId ? {
-      actions: buildActionSettingsContributedActions(byId).filter((action) => !action.resource),
+      actions: buildActionSettingsContributedActions(byId, localize).filter((action) => !action.resource),
       pluginTitles: new Map(Object.values(byId).map((plugin) => [plugin.pluginId, plugin.title] as const)),
-    } : null, [byId]);
+    } : null, [byId, localize]);
     return (
       <SessionAllowedActionsGroup
         serverId={props.address.serverId}
@@ -138,6 +144,7 @@ export function SessionAllowedActionsGroup(
   }>,
 ) {
   const { state, setRow, catalog, onCatalogDemand } = props;
+  const language = usePreferredLanguage();
   // Rows touched in this visit stay listed (at Default after a removal), as on the Settings Machine rows.
   const [kept, setKept] = React.useState<readonly RowTarget[]>(NO_ITEMS);
   const [pending, setPending] = React.useState<string | null>(null);
@@ -172,7 +179,7 @@ export function SessionAllowedActionsGroup(
           left.title.localeCompare(right.title) ||
           left.key.localeCompare(right.key),
       );
-  }, [catalog, kept, stored]);
+  }, [catalog, kept, language, stored]);
 
   const change = React.useCallback(
     (target: RowTarget, mode: ActionScopedApprovalMode) => {
@@ -351,6 +358,7 @@ function SessionAllowedAddAction(
   const raw = useSetting('actionsSettingsV1');
   const availability = useActionSettingsAvailability();
   const { open, listed, contributed, pluginTitles } = props;
+  const language = usePreferredLanguage(open);
   const items = React.useMemo(() => {
     if (!open) return NO_ITEMS;
     const eligible = buildActionSettingsEntries({
@@ -371,11 +379,13 @@ function SessionAllowedAddAction(
         id: entry.actionId,
         title: entry.title,
         ...(entry.description ? { subtitle: entry.description } : {}),
+        // Found by its id too, as in every Action list.
+        searchText: entry.actionId,
         category,
         testID: `session-allowed-actions:add:${entry.actionId}`,
       }));
     });
-  }, [availability, contributed, listed, open, pluginTitles, raw]);
+  }, [availability, contributed, language, listed, open, pluginTitles, raw]);
   return (
     <DropdownMenu
       testID="session-allowed-actions:add"

@@ -546,7 +546,15 @@ function webMaterialLayerShape(style: StyleProp<ViewStyle>, frosted = false, rea
     const reach = reachPastSoftwareShortfall ? SOFTWARE_BACKDROP_SHORTFALL_PX : 0;
     return {
         pointerEvents: 'none',
-        ...(reach > 0 ? { right: -reach, bottom: -reach } : null),
+        // Chromium can frost the clip's bounding box and drop its rounding (QA-0104: the Home composer's frost drew
+        // square corners at 1440, round once the layer carried its own radius), so a layer whose box is the surface's
+        // also takes its clip's corners as its own radius; a reaching layer's far corners are not the surface's.
+        ...(reach > 0 ? { right: -reach, bottom: -reach } : {
+            borderTopLeftRadius: corner('borderTopLeftRadius'),
+            borderTopRightRadius: corner('borderTopRightRadius'),
+            borderBottomRightRadius: corner('borderBottomRightRadius'),
+            borderBottomLeftRadius: corner('borderBottomLeftRadius'),
+        }),
         clipPath: `inset(0px ${reach}px ${reach}px 0px round ${corner('borderTopLeftRadius')}px ${corner('borderTopRightRadius')}px ${corner('borderBottomRightRadius')}px ${corner('borderBottomLeftRadius')}px)`,
     } as unknown as ViewStyle;
 }

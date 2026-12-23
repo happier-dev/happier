@@ -4,15 +4,15 @@ import { shallow } from 'zustand/shallow';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 
 import type { LocalSettings } from '../domains/settings/localSettings';
-import { settingsDefaults, settingsParse, type Settings } from '../domains/settings/settings';
-import type { AccountSettingsScope } from '../domains/settings/scope/accountSettingsScope';
-import { loadAccountSettings, readAccountSettingsPersistenceMutationToken } from '../domains/state/accountSettingsPersistence';
+import { settingsDefaults, type Settings } from '../domains/settings/settings';
+import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '../domains/settings/scope/accountSettingsScope';
+import { readAccountSettingsPersistenceMutationToken, readPersistedAccountSettingsForScope } from '../domains/state/accountSettingsPersistence';
 import { subscribeAccountSettingsPersistenceMutations } from '../domains/state/accountSettingsPersistenceSubscriptions';
 import { retainDeep } from '../domains/state/structuralSharing';
 import { getStorage, useStorage } from '../domains/state/storageStore';
 import type { StorageSubscriptionScope } from '../domains/state/storageSubscriptions';
 import type { StorageState } from './types';
-import { settingsPreviewScopeMatches, useLocalSettingPreviewValue, useSettingsPreviewStore } from './settingsPreview';
+import { readSettingWithPreview, settingsPreviewScopeMatches, useLocalSettingPreviewValue, useSettingsPreviewStore } from './settingsPreview';
 
 // Shared presentation reads the existing store without importing command hooks.
 export function useSettings(): Settings {
@@ -110,6 +110,35 @@ export function useSettingsValues<K extends string>(keys: readonly K[]): Readonl
   return useSettingsSelector(select, stableKeys);
 }
 
+function createPersistedAccountSettingsSource<K extends keyof Settings>(
+  scope: AccountSettingsScope | null,
+  keys: readonly K[],
+  requireAccepted: boolean,
+) {
+  let token: string | null | undefined;
+  let selected: Readonly<Pick<Settings, K>> | null | undefined;
+  return {
+    subscribe(listener: () => void) {
+      return scope ? subscribeAccountSettingsPersistenceMutations(listener, { scope, keys }) : () => {};
+    },
+    read() {
+      if (!scope) return null;
+      const nextToken = readAccountSettingsPersistenceMutationToken(scope);
+      if (nextToken !== token || selected === undefined) {
+        const settings = readPersistedAccountSettingsForScope(scope, requireAccepted);
+        if (settings === null) {
+          selected = null;
+        } else {
+          const next = Object.fromEntries(keys.map(key => [key, settings[key]])) as Pick<Settings, K>;
+          selected = retainDeep(selected ?? undefined, next);
+        }
+        token = nextToken;
+      }
+      return selected;
+    },
+  };
+}
+
 /** Exact-Home preference reads from the persisted copy when that Home is in the background. */
 export function usePersistedAccountSettingsValues<K extends keyof Settings>(
   scope: AccountSettingsScope | null,
@@ -119,31 +148,72 @@ export function usePersistedAccountSettingsValues<K extends keyof Settings>(
   const requireAccepted = options?.requireAccepted === true;
   const stableScope = useShallow((value: AccountSettingsScope | null) => value)(scope);
   const stableKeys = useShallow((value: readonly K[]) => value)(keys);
-  const source = React.useMemo(() => {
-    let token: string | null | undefined;
-    let selected: Readonly<Pick<Settings, K>> | null | undefined;
-    return {
-      subscribe(listener: () => void) {
-        return stableScope ? subscribeAccountSettingsPersistenceMutations(listener, { scope: stableScope, keys: stableKeys }) : () => {};
-      },
-      read() {
-        if (!stableScope) return null;
-        const nextToken = readAccountSettingsPersistenceMutationToken(stableScope);
-        if (nextToken !== token || selected === undefined) {
-          const envelope = loadAccountSettings(stableScope);
-          if (requireAccepted && envelope.version === null) {
-            selected = null;
-          } else {
-            const settings = settingsParse(envelope.settings);
-            const next = Object.fromEntries(stableKeys.map(key => [key, settings[key]])) as Pick<Settings, K>;
-            selected = retainDeep(selected ?? undefined, next);
-          }
-          token = nextToken;
-        }
-        return selected;
-      },
-    };
-  }, [requireAccepted, stableScope, stableKeys]);
+  const source = React.useMemo(() => createPersistedAccountSettingsSource(stableScope, stableKeys, requireAccepted),
+    [stableScope, stableKeys, requireAccepted]);
+  return React.useSyncExternalStore(source.subscribe, source.read, source.read);
+}
+
+function usesFocusedAccountSettings(
+  scope: AccountSettingsScope | null | undefined,
+  focusedScope: AccountSettingsScope | null,
+): boolean {
+  return scope === undefined || areAccountSettingsScopesEqual(focusedScope, scope);
+}
+
+/** A bound reader consumes only its Account. Omit the scope to follow the focused Account. */
+export function useScopedAccountSettingsValues<K extends keyof Settings>(
+  scope: AccountSettingsScope | null | undefined,
+  keys: readonly K[],
+  options?: Readonly<{ requireAccepted?: boolean }>,
+) {
+  const focusedScope = useAccountSettingsScope(scope != null);
+  const usesFocusedSettings = usesFocusedAccountSettings(scope, focusedScope);
+  const focused = useSettingsValues(usesFocusedSettings ? keys : []);
+  const retained = usePersistedAccountSettingsValues(usesFocusedSettings ? null : scope ?? null, keys, options);
+  return { usesFocusedSettings, settings: usesFocusedSettings ? focused : retained };
+}
+
+/** One addressed key for consumers that read through either React or the host resource bridge. */
+export function createScopedAccountSettingSource<K extends keyof Settings>(
+  scope: AccountSettingsScope | null | undefined,
+  name: K,
+): Readonly<{ read(): Settings[K]; subscribe(listener: () => void): () => void }> {
+  const storage = getStorage();
+  const keys = [name];
+  const persisted = createPersistedAccountSettingsSource(scope ?? null, keys, false);
+  const read = () => {
+    if (scope === null) return settingsDefaults[name];
+    if (usesFocusedAccountSettings(scope, storage.getState().settingsScope)) return readSettingWithPreview(name);
+    const settings = persisted.read();
+    return settings ? settings[name] : settingsDefaults[name];
+  };
+  return {
+    read,
+    subscribe(listener) {
+      if (scope === null) return () => {};
+      let previous = read();
+      const onChange = () => {
+        const value = read();
+        if (Object.is(previous, value)) return;
+        previous = value;
+        listener();
+      };
+      const stopStorage = storage.subscribe(onChange, { settings: keys, settingsScope: true });
+      const stopPreview = useSettingsPreviewStore.subscribe((next, prev) => {
+        if (next.account[name] !== prev.account[name] || next.scope !== prev.scope) onChange();
+      });
+      const stopPersisted = persisted.subscribe(onChange);
+      return () => { stopStorage(); stopPreview(); stopPersisted(); };
+    },
+  };
+}
+
+export function useScopedAccountSetting<K extends keyof Settings>(
+  scope: AccountSettingsScope | null | undefined,
+  name: K,
+): Settings[K] {
+  const stableScope = useShallow((value: typeof scope) => value)(scope);
+  const source = React.useMemo(() => createScopedAccountSettingSource(stableScope, name), [stableScope, name]);
   return React.useSyncExternalStore(source.subscribe, source.read, source.read);
 }
 
@@ -157,6 +227,11 @@ export function useSettingsReady(): boolean {
 }
 
 const selectSettingsScope = (state: StorageState) => state.settingsScope;
+const selectNullSettingsScope = () => null;
+
+export function useAccountSettingsScope(enabled = true): AccountSettingsScope | null {
+  return useStorage(enabled ? selectSettingsScope : selectNullSettingsScope);
+}
 
 type SettingRead = Readonly<{
   select: (state: StorageState) => unknown;

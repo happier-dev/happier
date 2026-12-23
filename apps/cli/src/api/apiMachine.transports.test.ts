@@ -96,9 +96,10 @@ vi.mock('@/persistence', () => ({
   writeAccountChangesCursor: vi.fn(),
   readStoredCredentials: vi.fn(async () => null),
   readStoredCredentialsForServerId: vi.fn(async () => null),
+  readSavedHttpHomeIdentityId: vi.fn(() => null),
+  readSettingsSync: vi.fn(() => ({})),
 }));
 vi.mock('./client/loopbackUrl', () => ({ resolveLoopbackHttpUrl: (value: string) => value }));
-vi.mock('@/utils/proxy/socketIoProxy', () => ({ getSocketIoProxyOptions: () => ({}) }));
 vi.mock('@/api/connection/createLoopbackReadinessProbe', () => ({
   createLoopbackReadinessProbe: () => async () => ({ status: 'ready' as const }),
 }));

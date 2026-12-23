@@ -13,6 +13,8 @@ const roles = {
   inspect: projectPrepareAction,
   deploy: lifecycleActions.deploy,
   observe: lifecycleActions.observe,
+  findPreview: lifecycleActions['find-preview'],
+  cancel: lifecycleActions.cancel,
   rollback: lifecycleActions.rollback,
   'variables.read': variableActions['variables-read'],
   'variables.sync': variableActions['variables-sync'],

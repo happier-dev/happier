@@ -50,7 +50,8 @@ let recoveryRequiredListener: ((event: Readonly<{
 }>) => void) | null = null;
 
 function mockActiveSnapshot(snapshot: Record<string, unknown>): void {
-    vi.doMock('@/sync/domains/server/serverRuntime', () => ({
+    vi.doMock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
+        ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
         getActiveServerSnapshot: () => snapshot,
         subscribeActiveServer: () => () => {},
         captureActiveServerRuntimeTarget: () => ({
@@ -126,7 +127,7 @@ function mockSyncInfra(): {
     ) => {});
     const retryNow = vi.fn();
     const abortServerFetches = vi.fn();
-    vi.doMock('@/sync/sync', () => ({ syncSwitchServer, sync: { retryNow } }));
+    vi.doMock('@/sync/sync', () => ({ subscribeFocusedConnection: () => () => {}, syncSwitchServer, sync: { retryNow, getAccountEncryptionObservationBinding: () => null } }));
     vi.doMock('@/sync/http/client', async (importOriginal) => ({
         ...(await importOriginal<typeof import('@/sync/http/client')>()),
         abortServerFetches,
@@ -161,6 +162,9 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
         expect(readStored()?.token).toBe(renewed);
     });
     afterEach(async () => {
+        // A failed cold restore can still own a reachability watch. Drain it before
+        // the next case replaces the saved Home and credential fixtures.
+        await (await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool')).resetServerReachabilitySupervisors();
         (await import('@/utils/system/runtimeFetch')).resetRuntimeFetch();
         vi.resetModules();
         vi.clearAllMocks();
@@ -283,7 +287,7 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
         const { syncSwitchServer } = mockSyncInfra();
         const syncRestore = vi.fn(async () => undefined);
         const syncHydrateLocalState = vi.fn();
-        vi.doMock('@/sync/sync', () => ({ syncSwitchServer, syncRestore, syncHydrateLocalState }));
+        vi.doMock('@/sync/sync', () => ({ subscribeFocusedConnection: () => () => {}, syncSwitchServer, syncRestore, syncHydrateLocalState }));
         vi.doMock('@/sync/runtime/nativeIrohTunnels/runtime', () => ({
             getIrohHomeTunnelRuntime: () => irohRuntimeMock,
         }));
@@ -341,7 +345,7 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
         const { syncSwitchServer } = mockSyncInfra();
         const syncRestore = vi.fn(async () => undefined);
         const syncHydrateLocalState = vi.fn();
-        vi.doMock('@/sync/sync', () => ({ syncSwitchServer, syncRestore, syncHydrateLocalState }));
+        vi.doMock('@/sync/sync', () => ({ subscribeFocusedConnection: () => () => {}, syncSwitchServer, syncRestore, syncHydrateLocalState }));
         vi.doMock('@/sync/runtime/nativeIrohTunnels/runtime', () => ({
             getIrohHomeTunnelRuntime: () => irohRuntimeMock,
         }));
@@ -392,7 +396,7 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
         const { syncSwitchServer } = mockSyncInfra();
         const syncRestore = vi.fn(async () => undefined);
         const syncHydrateLocalState = vi.fn();
-        vi.doMock('@/sync/sync', () => ({ syncSwitchServer, syncRestore, syncHydrateLocalState }));
+        vi.doMock('@/sync/sync', () => ({ subscribeFocusedConnection: () => () => {}, syncSwitchServer, syncRestore, syncHydrateLocalState }));
         vi.doMock('@/sync/runtime/nativeIrohTunnels/runtime', () => ({
             getIrohHomeTunnelRuntime: () => irohRuntimeMock,
         }));
@@ -463,10 +467,14 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
         name: string;
         failure: unknown;
         transportUnavailable?: true;
+        openFailure?: Readonly<{ kind: 'auth_failed' | 'failed' | 'unavailable'; code: string }>;
     }>> = [
-        { name: 'authenticated ping denial', failure: new Error('iroh_home_tunnel_probe_failed:auth-failed') },
-        { name: 'probe identity mismatch', failure: new Error('iroh_home_tunnel_probe_failed:identity-mismatch') },
-        { name: 'features probe unavailable', failure: new Error('iroh_home_tunnel_probe_failed:features-unavailable'), transportUnavailable: true },
+        { name: 'authenticated ping denial', failure: new Error('iroh_home_tunnel_probe_failed:auth-failed'),
+            openFailure: { kind: 'auth_failed', code: 'auth-failed' } },
+        { name: 'probe identity mismatch', failure: new Error('iroh_home_tunnel_probe_failed:identity-mismatch'),
+            openFailure: { kind: 'failed', code: 'restore_failed' } },
+        { name: 'features probe unavailable', failure: new Error('iroh_home_tunnel_probe_failed:features-unavailable'), transportUnavailable: true,
+            openFailure: { kind: 'unavailable', code: 'transport_unavailable' } },
         { name: 'native identity mismatch', failure: new IrohError('identity_mismatch', 'native lease does not match the requested Home identity') },
         { name: 'invalid descriptor', failure: new IrohError('invalid_descriptor', 'descriptor rejected') },
         { name: 'invalid preamble', failure: new IrohError('invalid_preamble', 'bad preamble byte'), transportUnavailable: true },
@@ -481,7 +489,7 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
         { name: 'unknown native failure (not a typed auth refusal)', failure: new Error('iroh relay admission rejected'), transportUnavailable: true },
     ];
 
-    it.each(failClosedFailures)('fails closed on $name and never switches to the unsafe target', async ({ failure, transportUnavailable }) => {
+    it.each(failClosedFailures)('fails closed on $name and never switches to the unsafe target', async ({ failure, transportUnavailable, openFailure }) => {
         mockActiveSnapshot({
             serverId: 'srv_home_a',
             serverUrl: 'https://iroh-fail.example.test',
@@ -511,11 +519,19 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
         }));
 
         const { switchConnectionToActiveServer } = await import('./connectionManager');
+        const { ServerScopedTransportUnavailableError } = await import('@/sync/runtime/homeCarrier');
+        const switched = switchConnectionToActiveServer();
         if (transportUnavailable) {
-            const { ServerScopedTransportUnavailableError } = await import('@/sync/runtime/homeCarrier');
-            await expect(switchConnectionToActiveServer()).rejects.toBeInstanceOf(ServerScopedTransportUnavailableError);
+            await expect(switched).rejects.toBeInstanceOf(ServerScopedTransportUnavailableError);
+        } else if (openFailure?.kind === 'auth_failed') {
+            await expect(switched).rejects.toMatchObject({ code: openFailure.code, cause: failure });
         } else {
-            await expect(switchConnectionToActiveServer()).rejects.toBe(failure);
+            await expect(switched).rejects.toBe(failure);
+        }
+        if (openFailure) {
+            const { readHomeOpenFailure } = await import('../connectivity/homeAdmissionReadiness');
+            const error = await switched.catch((error: unknown) => error);
+            expect(readHomeOpenFailure(error)).toMatchObject(openFailure);
         }
 
         expect(ensureHomeTunnel).toHaveBeenCalledTimes(1);
@@ -818,7 +834,8 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
     it('never switches to a stale target while a later explicitly requested current generation switches normally', async () => {
         let generation = 9;
         let ensureOutcome: 'stale' | 'verified' = 'stale';
-        vi.doMock('@/sync/domains/server/serverRuntime', () => ({
+        vi.doMock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
+            ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
             getActiveServerSnapshot: () => ({
                 serverId: 'srv_home_a',
                 serverUrl: 'https://iroh-stale.example.test',
@@ -899,7 +916,8 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
             kind: 'custom',
             generation: 11,
         };
-        vi.doMock('@/sync/domains/server/serverRuntime', () => ({
+        vi.doMock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
+            ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
             getActiveServerSnapshot: () => activeSnapshot,
             subscribeActiveServer: () => () => {},
             captureActiveServerRuntimeTarget: () => ({

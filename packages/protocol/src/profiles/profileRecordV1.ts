@@ -7,7 +7,6 @@ import {
   ProfileRecordV1Schema, StoredProfileRecordV1Schema,
   parseStoredProfileRecordContentV1, assertProfileRecordContentForModeV1,
   hasUnrepresentedProfileSavedSecretReferencesV1, hasUnsupportedLegacyProfileDefinitionVersionV1, PROFILE_RECORD_ACCOUNT_SCOPED_BLOB_KIND_V1,
-  resolveEffectiveProfileSecretBindingsV1,
   type ProfileRecordV1, type ProfileRecordContentV1,
 } from './profileRecordSchemaV1.js';
 
@@ -29,8 +28,7 @@ export function assertProfileRecordSecretMaterialPromotedV1(record: ProfileRecor
   const environmentVariables = record.definition.kind === 'inline'
     ? record.definition.profile.extraEnvironmentVariables : record.definition.profile.environmentVariables;
   if (listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1({ environmentVariables,
-    envVarRequirements: profile.envVarRequirements ?? [] }, providerContributions,
-    resolveEffectiveProfileSecretBindingsV1({}, record.secretBindings)).length > 0) {
+    envVarRequirements: profile.envVarRequirements ?? [] }, providerContributions).length > 0) {
     throw new ProfileSecretPromotionRequiredError();
   }
 }

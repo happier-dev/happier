@@ -35,7 +35,7 @@ import { useDesktopMainWindowContentReady } from '@/desktop/window/useDesktopMai
 import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { admitOpaqueInternalReturnPath, tryAdmitInternalRouteHref, withInternalRouteQueryParams } from '@/utils/path/routeUtils';
 import { parseToken } from '@/utils/auth/parseToken';
-import { SignedOutRecoveryWorkflow } from '@/components/onboarding/preAuth/SignedOutRecoveryWorkflow';
+import { PASSWORD_RECOVERY_ROUTE, SignedOutRecoveryWorkflow } from '@/components/onboarding/preAuth/SignedOutRecoveryWorkflow';
 import { firstRouteParam } from '@/components/settings/teams/teamRouteParams';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { holdWorkflowImportLink, WORKFLOW_IMPORT_LINK_PARAM } from '@/components/workflows/preview/workflowImportLink';
@@ -181,7 +181,10 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
         && !isPublicRouteForUnauthenticated([...segments])
         && !shouldHoldProtectedRouteForAuthRecovery;
 
-    const pending = pathname === '/' ? readProtectedSignInDestinationParam(globalSearchParams) : '';
+    const atSignInEntry = pathname === '/';
+    const pending = atSignInEntry || pathname === PASSWORD_RECOVERY_ROUTE
+        ? readProtectedSignInDestinationParam(globalSearchParams)
+        : '';
     const destination = React.useMemo(() => pending ? readProtectedDestination(pending) : null, [pending]);
     const signInEntry = React.useMemo(() => {
         if (!destination) return null;
@@ -191,7 +194,7 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
             abandon: () => router.replace(entry),
         };
     }, [destination, pending]);
-    const finishSignIn = isAuthenticated && Boolean(pending) && !suppliedHomeNavigation?.draftHref;
+    const finishSignIn = atSignInEntry && isAuthenticated && Boolean(pending) && !suppliedHomeNavigation?.draftHref;
     React.useLayoutEffect(() => {
         if (!finishSignIn) return;
         const activeHomeId = activeServerSnapshot.serverId;

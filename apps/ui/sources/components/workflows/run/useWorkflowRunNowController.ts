@@ -11,6 +11,7 @@ import {
     type WorkflowProblemPresentation,
 } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { Modal } from '@/modal';
+import { t } from '@/text';
 import { randomUUID } from '@/platform/randomUUID';
 import {
     useTransientCommandAcknowledgement,
@@ -78,6 +79,8 @@ export type WorkflowRunNowRequest = Readonly<{
      * reviewed, not a newer revision read since.
      */
     reviewedDefinition?: WorkflowDefinitionV1;
+    /** Keep a full Test run in the editor even when its admission is resumed after navigation. */
+    editorTestRun?: true;
     /**
      * The invoking session, stamped as host context `defaultSessionId`: FIN's one origin producer
      * records it as the Run's `origin.originSessionId` (`origin_session` steps, result delivery).
@@ -171,7 +174,9 @@ function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Readonly<
             project: projectAcceptedWorkflowRunTarget(request.project),
         } }),
     };
-    return { input, context, ...(request.reviewedDefinition === undefined ? {} : { reviewedDefinition: request.reviewedDefinition }) };
+    return { input, context,
+        ...(request.reviewedDefinition === undefined ? {} : { reviewedDefinition: request.reviewedDefinition }),
+        ...(request.editorTestRun === true ? { editorTestRun: true as const } : {}) };
 }
 
 type PreparedWorkflowRunNowRequest = ReturnType<typeof prepareWorkflowRunNowRequest>;
@@ -184,13 +189,16 @@ export type WorkflowRunNowRetainedRequest = Readonly<{
     unresolved: boolean;
     /** The reviewed definition of a by-reference source, when its sender supplied it. */
     reviewedDefinition?: WorkflowDefinitionV1;
+    /** The presentation selected when this admission first started. */
+    editorTestRun?: true;
 }>;
 
 function projectRetainedRequest(request: PreparedWorkflowRunNowRequest | null | undefined, unresolved: boolean): WorkflowRunNowRetainedRequest | null {
     if (request == null) return null;
     const project = request.context?.externalActionTarget?.project;
     return { input: request.input, ...(project === undefined ? {} : { project }), unresolved,
-        ...(request.reviewedDefinition === undefined ? {} : { reviewedDefinition: request.reviewedDefinition }) };
+        ...(request.reviewedDefinition === undefined ? {} : { reviewedDefinition: request.reviewedDefinition }),
+        ...(request.editorTestRun === true ? { editorTestRun: true } : {}) };
 }
 
 type PendingAdmission = {
@@ -508,13 +516,21 @@ export function useWorkflowRunNowController(
             let didSubmit = false;
             let accepted = false;
             let submitted: PreparedWorkflowRunNowRequest | null = null;
+            let discussionQuestionPosted = false;
             const result = await command.run({
                 commandId: runId,
                 submit: async () => {
                     didSubmit = true;
-                    submitted = admission.request ?? prepareWorkflowRunNowRequest(await resolveWorkflowRunNowPlacement({
-                        ...('prepareRequest' in request ? await request.prepareRequest(runId) : request), runId,
-                    }, requestLifetime));
+                    if (admission.request) {
+                        submitted = admission.request;
+                        discussionQuestionPosted = 'prepareRequest' in request && submitted.input.origin?.kind === 'discussion';
+                    } else {
+                        const prepared = 'prepareRequest' in request ? await request.prepareRequest(runId) : request;
+                        discussionQuestionPosted = 'prepareRequest' in request && prepared.origin?.kind === 'discussion';
+                        submitted = prepareWorkflowRunNowRequest(await resolveWorkflowRunNowPlacement({
+                            ...prepared, runId,
+                        }, requestLifetime));
+                    }
                     if (admission.request !== submitted) {
                         admission.request = submitted;
                         requestState.publish(key);
@@ -567,7 +583,10 @@ export function useWorkflowRunNowController(
                     const problem = resolveWorkflowProblemPresentation(admission.unresolved ? unresolvedAdmission() : error,
                         undefined, { machineName: machine ? getMachineDisplayName(machine) : null });
                     if (request.refusal === 'inline') {
-                        requestState.refusals.set(key, problem);
+                        requestState.refusals.set(key, discussionQuestionPosted && !admission.unresolved ? {
+                            ...problem,
+                            message: t('session.collaboration.discussion.controls.questionPostedStartFailed', { reason: problem.message }),
+                        } : problem);
                         requestState.publish(key);
                     }
                     else await Modal.alert(problem.title, problem.message);

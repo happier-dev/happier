@@ -1,4 +1,6 @@
 import type { ProviderErrorV1 } from '@happier-dev/protocol';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 
 import type { ForegroundAgentRuntimeAdmissionResponseV1 } from '@/daemon/agentRuntime/foregroundAdmissionContract';
 
@@ -13,6 +15,16 @@ export class DirectProviderLaunchError extends Error {
     this.name = 'DirectProviderLaunchError';
     this.providerError = providerError;
   }
+}
+
+/** Carry a Session start's typed refusal unchanged; Home's Machine diagnostic names its reason. */
+export function createForegroundActionExecutionError(
+  failure: Pick<ActionExecuteFailure, 'error' | 'errorCode' | 'details'>,
+): Error {
+  const diagnostic = MachineAvailabilityDiagnosticV1Schema.safeParse(failure.details);
+  return Object.assign(new Error(diagnostic.success ? diagnostic.data.reason : failure.error), {
+    code: failure.errorCode, ...(failure.details === undefined ? {} : { details: failure.details }),
+  });
 }
 
 /** Adapt the admitted refusal vocabulary without reclassifying its cause. */

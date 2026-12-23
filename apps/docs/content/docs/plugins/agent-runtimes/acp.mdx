@@ -98,6 +98,28 @@ tool-name shaping, function-valued extensions, and other executable behavior
 belong in custom ACP composition. Happier still owns session and turn lifecycle,
 input custody, transcript persistence, activity, and terminal process facts.
 
+### File-backed Session hooks
+
+In unreleased 0.3, a custom ACP runtime can contribute `definition.managedHookFiles`
+to show its native hook settings in Session Info under **Setup › Hooks**.
+Resolve locations from the supplied working directory and launch environment.
+When `workspaceRoot` requests a Git root, `cwd` is that resolved root and
+`launchCwd` is the directory where the Agent runs. For a vendor whose settings
+cascade, declare its switch with `booleanState` and return locations in
+highest-to-lowest precedence. A file location can declare `legacyPath` when
+the vendor uses that file only if the current path is absent. Happier presents
+the legacy file as read-only.
+Use `restartRequired: false` only when the vendor reloads that setting in a
+running Session.
+
+Use `readDocument` to project settings from vendor JSON. A toggle updates the
+file that controls the effective value, which can affect several hook rows.
+The host checks that file for intervening edits before writing. Use
+`readTextDocument` for a read-only inventory of formats such as TOML. Return
+an empty list for a supported document with no hook settings, or `null` when the
+hook shape is unreadable. Keep credentials and unrelated configuration out of
+inventory labels. Managed and plugin scopes are read-only.
+
 ### In-flight steering
 
 In 0.3 development source, contribute `definition.delivery.steer` to adapt a
@@ -140,6 +162,11 @@ sets display priority. A Provider selector remains a separate setting that can
 change the model catalog. The observed model's controls appear with that model.
 The optional catalog-root `modelConfigOptionId` carries the resolved selector id
 to clients; absence means unresolved and does not authorize client inference.
+
+If your ACP Agent advertises different model IDs for a parameterized picker, use
+the same `parameterizedModelPicker` value in the runtime definition and the ACP
+preflight catalog declaration. This makes the draft picker offer the same model
+IDs the Agent accepts when opening a Session.
 
 The composer preserves the full config catalog, including native ids, category,
 labels, descriptions, flat choices and groups. Initial snapshots, successful
@@ -253,6 +280,14 @@ Agent or host owner, and do not filter ordinary assistant chunks using text
 heuristics. This optional executable contract requires the matching development
 host; it is separate from the ACP wire epoch and a declarative manifest's
 data-only definition.
+
+In 0.3 development source, use `sessionUpdates.projectOutputFailureNotice`
+for an exact account failure your Agent sends as a standalone assistant
+chunk. Return a typed diagnostic for the fixed notice. The host holds the
+chunk until native `end_turn` confirms the failure. If the Agent continues
+with assistant output or foreground tool activity, the host displays the
+original chunk. Carry a supported account repair action in the diagnostic
+so the Session transcript can offer it.
 
 An Agent that identifies a replayable child in its completed delegation
 result can provide `sessionUpdates.readCompletedChildReplay(result)`. Return

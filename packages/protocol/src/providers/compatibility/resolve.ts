@@ -139,11 +139,13 @@ function matchesTransport(
   agent: AgentProviderRequirementsV1,
   protocol: ProviderEndpointTemplateV1['protocol'],
 ): boolean {
-  const destinations = [transport.destination, ...(transport.additionalCredentials ?? []).map(credential => credential.destination)];
+  const companions = transport.additionalCredentials ?? [];
+  const capacity = agent.credentialSupport.supportsAdditionalCredentials ?? 0;
+  const destinations = [transport.destination, ...companions.map(credential => credential.destination)];
   const required = agent.credentialSupport.requiredApiKeyTransports?.filter(support => support.protocol === protocol) ?? [];
   return transport.uses.includes('runtime')
     && transport.protocols.includes(protocol)
-    && (!(transport.additionalCredentials?.length) || agent.credentialSupport.supportsAdditionalCredentials === true)
+    && (capacity === true || companions.length <= capacity)
     && destinations.every(destination => agent.credentialSupport.apiKeyTransports.some(support => matchesCredentialDestination(destination, support, protocol)))
     && (required.length === 0 || destinations.some(destination => required.some(support => matchesCredentialDestination(destination, support, protocol))));
 }

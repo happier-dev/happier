@@ -11,7 +11,7 @@ import { resolveAppRailBand, SESSIONS_LIBRARY_DESTINATION_ID, useActivateAppDest
 import { SessionsLibraryMenuCount } from '@/components/sessions/library/SessionsLibraryMenuCount';
 import { useLaunchCurtainState } from '@/boot/launchCurtain';
 import { useWorkspaceFocusedPathnameSelector } from '@/components/appShell/workspace/WorkspaceNavigationContext';
-import { usePathname as useExpoPathname } from 'expo-router';
+import { readCurrentRouteAddress } from '@/components/appShell/workspace/currentRouteLocation';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -102,7 +102,10 @@ const LazySidebarUsagePopoverContent = retryableLazy(async () => ({
 const LazyInboxPopoverContent = retryableLazy(async () => ({
     default: (await import('@/components/inbox/InboxPopover')).InboxPopoverContent,
 }));
-const SELECT_NOT_WAITING_SESSION_PATH = () => false;
+const SELECT_NOT_WAITING_SESSION_PATH = (): boolean | null => false;
+const SELECT_WORKSPACE_WAITING_SESSION_PATH = (focusedPathname: string | null): boolean | null => (
+    focusedPathname === null ? null : focusedPathname.startsWith('/session/')
+);
 
 const renderUsage = (content: SidebarFooterPopoverContentProps) => (
     <React.Suspense fallback={null}>
@@ -145,18 +148,15 @@ export function useAppRailModel() {
 
     // Deployments, Monitoring and Machines join the rail the first time the person has something there (owner 11-28).
     const scope = useActiveServerAccountScope();
-    const expoPathname = useExpoPathname();
     const launching = useLaunchCurtainState() !== 'gone';
     const checkWaitingSessionPath = Platform.OS === 'web' && launching && scope === null;
-    const expoPathnameForLaunchWait = checkWaitingSessionPath ? expoPathname : null;
-    const selectWaitingSessionPath = React.useMemo(
-        () => (expoPathnameForLaunchWait !== null
-            ? (focusedPathname: string | null) => (focusedPathname ?? expoPathnameForLaunchWait).startsWith('/session/')
-            : SELECT_NOT_WAITING_SESSION_PATH),
-        [expoPathnameForLaunchWait],
-    );
     // Reserve the rail frame while the returning Account's device-local arrivals are still unaddressable.
-    const waitingForPlacement = useWorkspaceFocusedPathnameSelector(selectWaitingSessionPath);
+    const workspaceWaiting = useWorkspaceFocusedPathnameSelector(
+        checkWaitingSessionPath ? SELECT_WORKSPACE_WAITING_SESSION_PATH : SELECT_NOT_WAITING_SESSION_PATH,
+    );
+    const waitingForPlacement = workspaceWaiting ?? (
+        checkWaitingSessionPath && (readCurrentRouteAddress()?.pathname.startsWith('/session/') ?? false)
+    );
     const arrived = useAppRailArrivals(scope);
     const items = React.useMemo(() => buildAppRailPlacementItems(entries, updatesVisible, arrived), [arrived, entries, updatesVisible]);
     const arrivalTitles = React.useMemo(() => {

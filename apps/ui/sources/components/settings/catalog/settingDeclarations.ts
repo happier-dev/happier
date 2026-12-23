@@ -470,8 +470,11 @@ function projectPortableDeclaration(anchor: string, adapter: SettingDeclaration,
     const usesCommandTitle = typeof commandId === 'string'
         && (!portableLabelsByAnchor.has(anchor) || readCatalogActionKeyboardCommandMetadata(commandId) !== null);
     const titleKey = usesCommandTitle ? adapter.titleKey ?? labels.titleKey : labels.titleKey;
+    // An adapter built from the portable row carries its English text; the translated key owns the label.
+    const ownText = (value: string | undefined, portableValue: string | undefined) => value === portableValue ? undefined : value;
     return {
-        ...adapter, titleKey, descriptionKey: labels.descriptionKey, keywordKeys: labels.keywordKeys,
+        ...adapter, title: ownText(adapter.title, portable.title), description: ownText(adapter.description, portable.description),
+        titleKey, descriptionKey: labels.descriptionKey, keywordKeys: labels.keywordKeys,
         sensitive: portable.sensitive, numberDisplay: portable.numberDisplay, storage, operation,
     };
 }

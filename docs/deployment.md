@@ -850,6 +850,16 @@ Create, the Action, approval and retained operation keep the typed refusal.
 The retained operation also holds the exact project. **Finish linking** uses
 that project and the current Environment revision.
 
+In 0.3 development, linking an existing Environment through a Vercel connection
+keeps the selected Preview scope before the project's first deployment. Vercel
+requires a specific Git branch to manage Preview Domains. On the first Publish
+review, Happier shows Production when Vercel will make that deployment
+Production. A later Preview deploy from a saved link stops before sending
+source if the project has no prior Production deployment. The person can
+review and approve a separate Production deploy.
+[Vercel environments](https://vercel.com/docs/deployments/environments) ·
+[Vercel branch Domains](https://vercel.com/docs/domains/working-with-domains/assign-domain-to-a-git-branch)
+
 In the unreleased 0.3 private Vercel pilot on a Broker Home, a Machine-free Environment uses
 the Account's Broker enrollment for Check, Link and Deploy. Open **Check Vercel
 project** in the Happier app on a phone or tablet. A signed Check supplies the
@@ -1164,6 +1174,14 @@ the reviewed input. UI, CLI and agent paths share the catalog default-binding ow
 
 ## Domain and binding observations (0.3 development)
 
+A configured check’s alert preserves a degraded result when the observer opens
+the condition. Older events retain the generic failure label. Recovery updates
+the same notice. Keep the 0.3 Machine Services observer and C1 reader on
+matching revisions for the optional `failureStatus` event field.
+
+The Environment health notice identifies the selected edge Machine when its
+failure makes the routed app unreachable. Recovery updates the same notice.
+
 Configured Domain check transitions publish independent C1 conditions for probes
 and certificate renewal. Each condition recovers only from its own successful
 check; contributed monitor kinds use the same admitted Domain binding.
@@ -1227,6 +1245,12 @@ Custom certificates become due for replacement at two thirds of their observed
 lifetime. Known validity dates can advance the projected state when read, without
 a new timer. Automatic certificates expose observed expiry without inventing a
 Caddy renewal window. The underlying observation time remains visible.
+For a managed public Caddy Domain, the saved certificate check keeps its served
+TLS observation and reads the native renewal attempt from the captured
+listener’s Machine. A failed renewal can open the existing certificate notice
+while the served certificate is valid. An unavailable native observation leaves
+the renewal condition open. A later successful attempt closes it when the
+observed outside and listener leaves match and replace the recorded incumbent.
 
 Saved subject health checks keep their investigation choice in the existing
 source configuration. Omitting that choice leaves failures in Inbox. Explicit
@@ -1299,6 +1323,13 @@ the Project's repository through Settings → Previews → Connect GitHub. The
 editor uses the same eligible Connected Account inventory as Deploy on push.
 It uses a sole connection automatically and lets you choose among several.
 The reviewed update binds the exact chosen account to the watcher setup Action.
+The Home attaches the PR admission listener and the receipt watcher to the
+template Environment. Settings reads the attachment for the selected Environment.
+Turning previews off keeps the listeners for existing previews. Removing the
+template withdraws both through the Environment's Automation lifecycle. Retained
+inline enrollments acquire the same attachment when the Account opens their
+existing definitions. Their trigger identities, source checkpoints and private
+Workflow content remain intact.
 Account labels and references are available during setup. Credential material
 stays with the Connected Account owner. The review explains that a reachable Home
 also receives pull request events for the selected repository. The next reviewed
@@ -1340,17 +1371,20 @@ runtime Machines against their complete Environment inventories and refuses
 Production workloads or incomplete placement facts.
 
 The selected wildcard Domain supplies one expanded hostname and planned URL.
-Explicit `domainUrl` and `primaryUrl` deployment facts may use that URL before the
-child route exists. For fork Create and ordinary Deploy, the owning controller
-captures the selected template Domain fact once when a dynamic preview binding
-needs it, before initial remote preparation. Signed native preparation carries
-the selected Domain id and URL before the candidate exists; the existing
-candidate and receipt then carry that fact through review, build and member
-execution. Retained snapshots reuse their captured fact, or the owning
-operation's captured fact when absent; later roles do not reacquire the parent.
-Route creation follows successful deployment through the
-ordinary Domains Action; a planned URL alone does not establish serving, DNS or
-TLS readiness.
+Explicit `domainUrl` and `primaryUrl` deployment facts may use that URL before
+the child route exists. For fork Create and ordinary Deploy using a preview
+template, the controller captures the selected template Domain fact before
+native preparation. Route creation follows successful deployment through the
+ordinary Domains Action. The planned URL alone gives no serving, DNS or TLS
+readiness.
+
+For an ordinary Environment, the controller reads the saved Domain for
+`domainUrl` and the sole Domain serving the primary service for `primaryUrl`.
+Only Domains on the selected runtime target are eligible. Native preparation
+captures the URL and Domain revision before review. The build, runtime members
+and approved retries use that captured URL. Editing or detaching the Domain
+after deployment leaves the reviewed value in place until the next Deploy.
+Rollback uses the selected deployment's retained facts.
 
 In 0.3 development, saving a GitHub preview template also enrolls an ordinary
 sibling Workflow for `deployment-receipt-changed`, alongside the PR lifecycle
@@ -1466,11 +1500,13 @@ transaction commit and rollback for direct connections.
 For a managed PostgreSQL or MySQL target that supplies a direct SQL endpoint to
 the Workbench, a missing limited login returns `read_role_setup_required`.
 In 0.3 development, Supabase keeps its restricted Management API reads until
-either data role is bound. A writer-only link prompts for read setup. Attach a
-limited login at the direct PostgreSQL address for typed Structure and Rows.
-The controller must trust the Supabase database CA for that address. The
-[Supabase SSL guide](https://supabase.com/docs/guides/platform/ssl-enforcement)
-shows where to download it.
+the selected database has a read-only role binding. For typed Structure and
+Rows, attach a limited login for the selected branch's session pooler.
+If an existing read-only binding matches the previous direct address for that
+branch and database, Workbench offers **Set up read-only login** to rebind it.
+The controller verifies the current endpoint and the login's read privileges.
+The [Supabase SSL guide](https://supabase.com/docs/guides/platform/ssl-enforcement)
+describes the database CA.
 The Workbench offers two Actions. **Attach read-only database login** selects the
 exact revision of a Saved Secret containing the login's connection URL. The
 controller checks the URL against the linked database and verifies the account's
@@ -1753,6 +1789,15 @@ with a typed result. Requester-chosen workspace roots remain physical-owner-only
 at the shared native/upload source acquisition owner. Missing signed role never
 grants Use deployment authority; existing owner/Manage behavior is retained.
 
+In 0.3 development, stored Compose from a catalog, paste or definition edit
+keeps file references and relative bind sources within the captured source
+folder. A source that depends on a path outside that folder needs a repository.
+Adopting a watched native Compose project preserves its resolved absolute bind
+sources. The captured target link associates the definition with the original
+installation, Docker engine and project. The native renderer checks the exact
+service, source, destination and mount mode on that project before reusing a
+bind outside the captured folder.
+
 In 0.3 development, native Compose resolves relative build contexts from the
 first selected Compose file's directory. Dockerfiles resolve from their build
 context, following [Docker Compose's path rules](https://docs.docker.com/reference/compose-file/build/).
@@ -1838,6 +1883,14 @@ pruning and restore-source reads do not initialize repositories. Restore
 preparation retains the recorded repository's S3 region and addressing options.
 This follows restic's [exit-code contract](https://restic.readthedocs.io/en/stable/075_scripting.html#exit-codes)
 and pinned [S3 absence classifier](https://github.com/restic/restic/blob/v0.19.1/internal/backend/s3/s3.go).
+
+For a linked Supabase database, the admitted provider adapter reads the selected
+database's schema and object ownership. It combines Supabase CLI dump exclusions
+with the observed provider owners, and counts project-owned objects in excluded
+schemas. The managed PostgreSQL host selects the project schemas and extensions
+in one native archive and records its scope on the retained manifest. Verification
+checks that archive. Restore uses its retained bytes and applies the same capture
+path to the current database for the safety backup.
 
 No incomplete path may substitute recreate for a reviewed startFirst. Connection
 overrides use P42's protected runtime carrier, not host environment variables.
@@ -2300,11 +2353,13 @@ preparation authority; a fresh root checks current requester authority again. Pu
 uses the existing custody and Artifact audience readers, without a second
 requester permission decision.
 
-The admitted `deployments.receipts.get` read also supplies optional
-`cancellable`, forwarded unchanged to the opened receipt/controller. The server
-uses the existing Source deploy permission and receipt transition rule; an
-already requested cancellation or settled receipt is not offered again. An
-older response without this field is unknown, not a client-derived permission.
+Home supplies optional `cancellable` based on Source deploy permission and the
+receipt transition rule. Already requested cancellations and settled receipts
+are excluded. For a native Deploy, the opened receipt and the controller's
+Cancel admission use the same signed activation step. Once activation starts,
+the opened receipt reports `cancellable: false` and an online Cancel is refused
+with `deployment_cancel_too_late`. An older response without the field leaves
+cancellability unknown. The preview-only projections omit `cancellable`.
 The existing `deployments.cancel` Action takes the exact receipt revision and
 retains mutation admission. It stops future deploy stages; a Machine Service's
 desired-stop control is a different operation and is not a deploy-cancel alias.
@@ -3939,6 +3994,11 @@ ownership is separate from that read authority. The Environment's R16 access
 list authorizes telemetry reads once; database agent access settings govern
 database operations and add no telemetry read gate.
 
+Triage in the App and a paired Terminal use this admission for both a page of
+Environment issues and an exact issue. Home binds the selected collector to
+the requesting Account's Environment access. An unrelated Account receives
+the typed refusal before the collector is called.
+
 OTLP header values follow the [exporter configuration specification](https://opentelemetry.io/docs/specs/otel/protocol/exporter/);
 resource attribute separators follow the [Resource SDK encoding specification](https://opentelemetry.io/docs/specs/otel/resource/sdk/).
 
@@ -4284,6 +4344,25 @@ or widening its grant. Child renewal accepts no configuration edits, and parent
 renewal does not copy consent to existing children. Update acknowledgements read
 only the exact Account/token row. These development-source token operations do
 not establish complete Move, saved-trigger consent or unattended CI execution.
+
+### Withdrawing an Environment attachment (0.3 development)
+
+The Home's V3 trigger mutation accepts the Automation ID, exact trigger ID and
+trigger revision. An admitted Environment manager can pause another Account's
+attached schedule or remove one of its attached triggers. The mutation runs
+through the same trigger owner and publishes against the author Account. A
+successful manager request returns `{ withdrawn: true }`. Author requests
+continue to receive the Automation detail.
+
+In the Environment’s Automations list, the exact peer schedule has **Turn off**
+and **Remove trigger** in its menu for a manager. The list refreshes from Home
+after the withdrawal and keeps the author’s Workflow private.
+
+Re-enabling a trigger and changing its authored definition require the author's
+ordinary edit access. Pausing an Event that binds its private definition to the
+trigger revision requires that same author access. A manager can remove that
+Event without opening its definition. Other triggers in the set and saved
+Environment opt-ins keep their own revisions and owners.
 
 ### Repository-trigger deployment filters and saved consent (0.3 development)
 
@@ -4937,9 +5016,12 @@ link and its current controller. Configure captures the repository password seal
 for that installation. It includes the selected link ID when projecting that
 database's Saved Secret references. Home spends the signed requester admission
 to deliver the controller's repository and link-specific grants. The controller
-opens those grants against its private bindings. It uses a client image matching
-the link's PostgreSQL major version and passes the database password through stdin
-to a private file on the helper's tmpfs.
+opens those grants against its private bindings. Direct Backup and Restore use
+the same endpoint and TLS policy as Workbench when the selected target declares
+one, including Railway's `encrypted_unverified` declaration (D44). The
+controller reads the server version reported on that connection when selecting
+the PostgreSQL client image for a dump or restore. It passes the database password
+through stdin to a private file on the helper's tmpfs.
 
 Prepare records the verified repository source and names the destination.
 Confirm checks the retained operands and the current Environment revision,
@@ -4947,6 +5029,10 @@ takes a verified safety backup, and runs transactional replacement on that same
 database. If the safety backup fails, Confirm reports the typed failure before
 replacement. Pause applications that write to the database before confirming.
 The managed provider's writers are outside the controller's lifecycle.
+The native import replaces objects listed in the archive. After a successful
+import, Confirm returns `recoveryRequired` with `restore_snapshot_incomplete`
+because objects created after the snapshot can still be present. Inspect the
+linked database and use the retained safety backup if recovery is needed.
 
 Preparation selects `source: {kind: 'repository', snapshotId, backupOperationId?,
 origin?}` or an opaque `source: {kind: 'upload', transferId}`, observes the
@@ -5026,8 +5112,9 @@ PostgreSQL integrity uses the engine's `pg_amcheck` default corruption checks
 when the amcheck extension is already installed. An own-server custom archive
 restore into a destination that already uses amcheck installs amcheck on the fresh
 staging database using the native administration connection before importing.
-PostgreSQL imports the archive under the restricted staging role and skips archive
-comments to preserve the admin-owned extension. Its supported object scope
+PostgreSQL imports the archive under the restricted staging role and skips only
+the comment on the administrator-owned amcheck extension. Comments on application
+objects restore from the archive. The integrity check's supported object scope
 is documented by [PostgreSQL](https://www.postgresql.org/docs/15/app-pgamcheck.html).
 An absent extension returns `kind: restored`, `verified: false`, and
 `integrity: { kind: unavailable, reason: amcheck_extension_missing,
@@ -5549,8 +5636,12 @@ In 0.3 development, presented Environment collections, Overview and full
 receipt pages share one current health observation for each admitted Environment
 and runtime target. The observation uses the existing Machine Services Resources
 and fetches current edge evidence for edge-backed Environments. Pending edge
-reads leave the previous aggregate in place when one exists. Settled evidence
-continues through the same Production health policy.
+reads leave the previous aggregate in place when one exists. A saved Domain
+check publishes the public result and each private member result as they arrive.
+If a private request is still open when that check runs again, the observer
+cancels it and reports unknown coverage. An unfinished request leaves the
+Production failure count unchanged. Settled evidence continues through the same
+Production health policy.
 
 Collection rows and `detail.healthAggregate` receive the observation's same
 aggregate. The detail `healthFeed` also exposes Service state, nullable
@@ -6217,6 +6308,11 @@ PGlite and local files keep the single process self-contained. For a split
 topology, Redis carries room fanout and cross-node discovery. API processes
 commit current presence updates synchronously. A worker with the
 `connection` role consumes released observations and deadline wakes.
+
+Home-run Cloud sessions for plaintext Accounts require a single API process
+in 0.3 development. Run the publisher and Session presence expiry in that
+same process, without a separate `connection` worker for this Home. The API
+process records publisher exit in Session presence.
 
 Happier's PostgreSQL runtime uses Prisma 7 with `@prisma/adapter-pg` and
 `pg`. `prismaDriverAdapters.ts` strips the Rust-engine `pgbouncer` and
@@ -7017,11 +7113,13 @@ without combining conflicting record families at the same name. A Domain is
 active only when ownership is verified and routing is configured. These are
 unreleased 0.3 source contracts.
 
-Check again asks Vercel to re-check ownership with its verification POST. This
-remains a safe, read-only role because it changes no user configuration. An
-unverified Domain retains its TXT instructions and private native failure cause
-when Vercel reports pending verification; a token denied Domain access remains
-a typed refusal. The existing private provider observation carries the cause.
+Check again reads the selected Vercel Project Domain and its DNS configuration.
+An unverified Domain retains its TXT instructions. A token denied Domain access
+returns a typed refusal with the provider's cause. If Vercel requires ownership
+verification after you publish the challenge, complete it in Vercel, then
+check again in Happier.
+[Vercel Project Domain API](https://vercel.com/docs/rest-api/projects/get-a-project-domain) ·
+[Vercel Domain configuration API](https://vercel.com/docs/rest-api/domains/get-a-domain-s-configuration)
 
 Cloudflare's Pages add and Workers attach responses return the Domain object,
 and a successful Cloudflare or Vercel delete acknowledges removal. The adapter consumes those
@@ -7291,6 +7389,17 @@ the projection retains growth and unavailable outcomes. PostgreSQL uses
 `pg_database_size` for the connected database; MySQL sums the engine-reported
 table data and index lengths.
 The available size carries `measurement: database_bytes | table_bytes_estimate`.
+A Saved Connection created through `happier.database/actions/targets/connect`
+can name the exact linked database in `target`. The existing deployment reader
+admits that link and selects its credential-free endpoint. The Saved Connection
+stores that endpoint with its Saved Secret reference. Reopening binds the login
+only to the captured address, using the same provider TLS decision as the link
+and its managed Backup. Its descriptor carries the captured `endpointTrust`, so
+Workbench shows the same encrypted-but-not-verified notice. A connection created
+without a link uses the normal engine connection options. MySQL reports an
+unauthenticated TLS handshake as `database_connection_unavailable` with native
+code `HANDSHAKE_SSL_ERROR`.
+
 MySQL table statistics are [approximate for InnoDB](https://dev.mysql.com/doc/refman/8.0/en/information-schema-tables-table.html).
 These are engine measurements, not backup archive sizes. Unsupported engines,
 missing role setup and failed/incomplete reads carry explicit unavailable reasons.

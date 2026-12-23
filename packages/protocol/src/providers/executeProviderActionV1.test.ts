@@ -57,6 +57,35 @@ it('refreshes an exact connection source through the existing refresh Action wit
     sourceCatalogs: [{ purpose: 'upstream', catalogObserved: true, models: [] }] } });
 });
 
+it.each([
+  ['providers.models.refresh', { scope: 'account', connectionId: 'gateway-a', forceRefresh: true }, {
+    status: 'success', connectionId: 'gateway-a', connectionRevision: 1,
+    manualModelPolicy: 'catalog-only', modelLoadAction: 'descriptor_absent', models: [],
+    sourceCatalogs: [{ purpose: 'upstream', catalogObserved: true, models: [] }],
+  }],
+  ['providers.probe', { scope: 'account', connectionId: 'gateway-a' }, {
+    status: 'success', models: [], requestFingerprint: `probe-request:v1:${'a'.repeat(43)}`,
+  }],
+  ['providers.binding.status', { scope: 'account', connectionId: 'gateway-a',
+    agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gateway-model' }, {
+    status: 'account_compatibility', compatibility: { status: 'experimental', selectedProtocol: 'openai-chat',
+      reasons: ['compatibility_evidence_missing'], confirmationScope: { kind: 'connection' } },
+  }],
+] as const)('dispatches %s for the saved Account connection without Machine transport', async (actionId, input, reply) => {
+  const execute = createProviderActionExecuteV1({
+    assertCurrent() {},
+    rpc: async () => { throw new Error('Account-scoped action must not call Machine transport'); },
+    setDefault: async () => ({ status: 'unchanged' }),
+    account: async request => {
+      expect(request).toEqual({ actionId, input });
+      return { ok: true, result: reply };
+    },
+  });
+  const action = createActionExecutor({ providerActionExecute: execute });
+  expect(await action.execute(actionId, input, { surface: 'ui', authority: 'present_user' }))
+    .toMatchObject({ ok: true, result: reply });
+});
+
 describe('Session-addressed Provider binding status', () => {
   const launchBinding = {
     v: 1, connectionId: 'pc_work', contributionKey: null, connectionRevision: 3,
@@ -163,6 +192,22 @@ describe('shared Provider Action recipient catalog admission', () => {
       connectionId: 'pc_1', machineId: 'machine-a',
     }), {})).toEqual({ ok: true, result: reply });
   });
+  it('refreshes Account-scoped usage through the Account host even when no Machine exists', async () => {
+    const reply = { status: 'success', sources: [{ sourceId: 'credits', status: 'not_configured' }] };
+    const execute = createProviderActionExecuteV1({
+      assertCurrent() {},
+      rpc: async () => { throw new Error('Account-scoped refresh must not call Machine transport'); },
+      setDefault: async () => ({ status: 'unchanged' }),
+      account: async request => {
+        expect(request).toEqual({ actionId: 'providers.usage.refresh', input: { scope: 'account', connectionId: 'pc_work' } });
+        return { ok: true, result: reply };
+      },
+    });
+    const action = createActionExecutor({ providerActionExecute: execute });
+    expect(await action.execute('providers.usage.refresh', {
+      scope: 'account', connectionId: 'pc_work',
+    }, { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true, result: reply });
+  });
   it('admits each Team presentation batch once', async () => {
     // Observe both real entry points; neither validator implementation is replaced.
     const admissions = vi.spyOn(DaemonProviderModelProjectionResponseV1Schema, 'safeParse');
@@ -213,4 +258,18 @@ describe('shared Provider Action recipient catalog admission', () => {
     }), { signal: controller.signal })).rejects.toMatchObject(scenario === 'cancelled'
       ? { name: 'AbortError' } : { code: 'scope-retired' });
   });
+});
+
+it('settles a daemon handler failure through the Provider failure owner instead of an invalid response', async () => {
+  // The daemon RPC manager answers an unknown handler throw with its redacted message and typed
+  // failure cause, without a transport code (seen live: describe threw a ReferenceError).
+  const failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: null };
+  const execute = createProviderActionExecuteV1({ assertCurrent() {},
+    rpc: async () => ({ error: 'registry is not defined', failureCause }),
+    setDefault: async () => ({ status: 'unchanged' }),
+  });
+  const result = await execute(parseProviderActionRequestV1('providers.connections.describe', {
+    machineId: 'machine-a', connectionId: 'pc_1',
+  }), {});
+  expect(result).toMatchObject({ ok: false, errorCode: 'agent_error', details: { failureCause, machineId: 'machine-a' } });
 });

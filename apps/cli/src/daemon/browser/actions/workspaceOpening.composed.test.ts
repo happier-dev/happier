@@ -44,7 +44,6 @@ describe('Browser opening through Action approval and daemon dispatch', () => {
       approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'browser-approval' }; },
       approvalsGet: async () => stored,
       approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
-      approvalsWaitForDecision: async ({ request }) => ({ decision: 'approve', decisionAuthority: 'present_user', request }),
       isApprovalExecutionOriginCurrent: async () => true,
     } satisfies ActionExecutorDeps;
     const executor = createActionExecutor(deps);
@@ -54,17 +53,29 @@ describe('Browser opening through Action approval and daemon dispatch', () => {
       externalActionTarget: { kind: 'machine', machineId: 'machine' } } as const;
     const command = { kind: 'openView', commandId: 'preview-open', browserSessionId: 'session', viewId: 'view', platform: 'web',
       target: { kind: 'localServicePreview', targetId: 'preview', sessionId: 'session', machineId: 'machine' } } as const;
+    const proposeAndApprove = async (input: unknown, requestId: string) => {
+      expect(await executor.execute('browser.view.open', input, { ...context, actionRequestId: requestId }))
+        .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'browser-approval' } });
+      expect(stored).toMatchObject({ status: 'open', executionOriginV1: {
+        accountId: 'account', requestId, target: context.externalActionTarget,
+      } });
+      return executor.execute('approval.request.decide', { artifactId: 'browser-approval', decision: 'approve' },
+        { ...context, surface: 'cli', authority: 'present_user', actionRequestId: `approve-${requestId}` });
+    };
     try {
-      expect(await executor.execute('browser.view.open', command, context)).toMatchObject({ ok: false,
-        errorCode: 'adapter_unavailable', error: expect.stringContaining('browser.workspace.open'),
-        details: { commandId: command.commandId, status: 'failed', completion: 'known' } });
+      expect(await proposeAndApprove(command, 'preview-request')).toMatchObject({ ok: true,
+        result: { status: 'failed', execution: { ok: false,
+          errorCode: 'adapter_unavailable', error: expect.stringContaining('browser.workspace.open'),
+        } } });
       expect(stored).toMatchObject({ status: 'failed', execution: { ok: false, errorCode: 'adapter_unavailable' } });
       expect(broker.listViews?.('session')).toEqual([]);
       expect(opened).toEqual([]);
       const external = { ...command, commandId: 'external-open', target: { kind: 'externalUrl', targetId: 'external',
         url: 'https://browser.example.test/' } } as const;
-      expect(await executor.execute('browser.view.open', external, context)).toMatchObject({ ok: true,
-        result: { commandId: external.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar' } });
+      expect(await proposeAndApprove(external, 'external-request')).toMatchObject({ ok: true,
+        result: { status: 'executed', execution: { ok: true, result: {
+          commandId: external.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar',
+        } } } });
       expect(stored).toMatchObject({ status: 'executed', execution: { ok: true } });
       expect(opened).toEqual([external.target.url]);
       expect(broker.listViews?.('session')).toMatchObject([{ browserSessionId: 'session', viewId: 'view' }]);

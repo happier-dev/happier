@@ -1,21 +1,22 @@
 import * as React from 'react';
 import type { StackScreenOptions } from '@/components/navigation/root/rootStackRouteOptions';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 
 import { DefaultBackButton } from '@/components/navigation/Header';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 
 type ScreenNavigation = Parameters<typeof safeRouterBack>[0]['navigation'];
 
-export function SessionsFallbackBackButton(props: Readonly<{
+export function RouteFallbackBackButton(props: Readonly<{
   testID: string;
+  fallbackHref: Href;
   tintColor?: React.ComponentProps<typeof DefaultBackButton>['tintColor'];
   navigation?: ScreenNavigation;
 }>) {
   const router = useRouter();
   return (
     <DefaultBackButton testID={props.testID} tintColor={props.tintColor}
-      onPress={() => safeRouterBack({ router, navigation: props.navigation, fallbackHref: '/' })} />
+      onPress={() => safeRouterBack({ router, navigation: props.navigation, fallbackHref: props.fallbackHref })} />
   );
 }
 
@@ -34,7 +35,7 @@ export function withSessionsFallbackBack(
   }): StackScreenOptions => ({
     ...base,
     headerLeft: ({ tintColor }) => (
-      <SessionsFallbackBackButton testID={testID} tintColor={tintColor} navigation={navigation} />
+      <RouteFallbackBackButton testID={testID} fallbackHref="/" tintColor={tintColor} navigation={navigation} />
     ),
   });
 }

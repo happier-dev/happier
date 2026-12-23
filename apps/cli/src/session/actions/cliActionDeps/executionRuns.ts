@@ -5,11 +5,13 @@ import { resolveLocalSessionRpcRoute, type LocalSessionRpcActionContext } from '
 import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isReviewRunStartActionIdV1, SIDE_QUESTION_PROMOTE_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
-import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema, ExecutionRunWaitResultSchema, type ExecutionRunStartTargetUnavailableReason } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { isCrewRowRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
+import { isOriginalAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readCliActionBoundSessionId } from '../resolveCliActionCallerSession';
 import type { SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { cancelExecutionRunStream, ensureExecutionRun, ensureOrStartExecutionRun, executeExecutionRunAction, getExecutionRun, listExecutionRuns, readExecutionRunStream, startExecutionRun, startExecutionRunStream, stopExecutionRun, waitForExecutionRun } from '@/session/services/executionRuns';
@@ -130,10 +132,11 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
   };
 
   const requiresDirectExecutionRunTransport = (opts?: ExecutionRunActionTransportOptions) =>
-    opts?.workDepth !== undefined || opts?.workspaceWrites !== undefined || opts?.permissionRequestStore !== undefined
+    opts?.workDepth !== undefined || opts?.startedCrewRow !== undefined
+      || opts?.workspaceWrites !== undefined || opts?.permissionRequestStore !== undefined
       || opts?.workflowObservationSink !== undefined || opts?.workflowRunId !== undefined
       || opts?.requesterWorkAttributionV1 !== undefined || opts?.causalPermissionAuthority !== undefined
-      || opts?.effectiveCallerPermissionMode !== undefined;
+      || opts?.effectiveCallerPermissionMode !== undefined || opts?.reviewVerification !== undefined;
 
   const projectExecutionRunContext = (opts?: ExecutionRunActionTransportOptions): LocalSessionRpcActionContext => ({
       ...(opts?.admittedHostWorkflowRequester ? { admittedHostWorkflowRequester: opts.admittedHostWorkflowRequester } : {}),
@@ -156,6 +159,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       ...(opts?.effectiveCallerPermissionMode !== undefined
         ? { callerPermissionMode: opts.effectiveCallerPermissionMode } : {}),
       ...(opts?.workspaceWrites === undefined ? {} : { agentStartWorkspaceWrites: opts.workspaceWrites }),
+      ...(opts?.startedCrewRow ? { startedCrewRunRow: opts.startedCrewRow, startedCrewRunRole: opts.startedCrewRole } : {}),
       ...(opts?.workflowRunId ? { executionRunWorkflowRunId: opts.workflowRunId } : {}),
       ...(opts?.workflowScope ? { executionRunWorkflowScope: opts.workflowScope } : {}),
       ...(opts?.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: opts.requesterWorkAttributionV1 } : {}),
@@ -165,8 +169,19 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ? { authenticatedLocalRootCustody: opts.runtimeAccountContext.authenticatedLocalRootCustody } : {}),
   });
 
-  const admitExecutionRunContext = async (opts?: ExecutionRunActionTransportOptions): Promise<LocalSessionRpcActionContext | null> => {
-    const permitted = await canUseLocalRuntimeAccount(opts?.runtimeAccountContext
+  const admitExecutionRunContext = async (
+    opts?: ExecutionRunActionTransportOptions,
+    sessionId?: string,
+  ): Promise<LocalSessionRpcActionContext | null> => {
+    const authorization = opts?.externalActionExecutionAuthorization;
+    const binding = authorization?.binding;
+    const addressedCrewRun = sessionId && opts?.startedCrewRow && opts.authority === 'present_user'
+      && binding && isCrewRowRunActionV1(binding.actionId) && isOriginalAccountActionCustody(binding)
+      && binding.target.kind === 'session' && binding.target.sessionId === sessionId
+      && binding.machineId === params.machineActionDirectTargetTransport?.machineId
+      && binding.installationId === params.externalActionMachineInstallationId
+      && readRequesterAccountActionTransportContext(authorization)?.credentials.token === params.token;
+    const permitted = addressedCrewRun || await canUseLocalRuntimeAccount(opts?.runtimeAccountContext
       ?? { ...opts, serverId: opts?.serverId ?? params.serverId }, readAccountIdFromToken(params.token), params.serverId);
     return permitted ? projectExecutionRunContext(opts) : null;
   };
@@ -228,6 +243,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           localActionContext: {
             ...localActionContext,
             // Private requester ports stay on this in-process dispatch only.
+            ...(opts?.reviewVerification ? { reviewVerification: opts.reviewVerification } : {}),
             ...(opts?.reviewedChildActionContext ? { reviewedChildActionContext: opts.reviewedChildActionContext } : {}),
             ...(actionAutomationPort ? { actionAutomationPort } : {}),
             ...(opts?.externalActionExecutionAuthorization
@@ -403,15 +419,21 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           opts,
         );
       }
-      const localActionContext = requiresDirectExecutionRunTransport(opts) ? await admitExecutionRunContext(opts) : undefined;
-      const unavailable = () => ({ ok: false as const, code: 'execution_run_target_unavailable',
-        details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') });
-      // Only the exact local daemon can carry an already-admitted start. Check its
-      // receiver capability before Resume; public Session RPC cannot retain these facts.
-      if (localActionContext === null || localActionContext && (!params.machineActionDirectTargetTransport
-        || opts?.permissionRequestStore !== undefined || opts?.workflowObservationSink !== undefined
-        || !resolveLocalSessionRpcRoute({ sessionId, method: SESSION_RPC_METHODS.EXECUTION_RUN_START,
-          token: params.token, ...executionRunAuthorityCeiling(opts), localActionContext }))) return unavailable();
+      const localActionContext = requiresDirectExecutionRunTransport(opts) ? await admitExecutionRunContext(opts, sessionId) : undefined;
+      const unavailable = (reason: ExecutionRunStartTargetUnavailableReason) => ({
+        ok: false as const,
+        code: 'execution_run_target_unavailable',
+        details: withExecutionRunStartFailureDetails({ reason }, 'noRunCreated'),
+      });
+      if (localActionContext === null) return unavailable('local_account_admission_unavailable');
+      // Only the exact local daemon can carry an already-admitted start; public Session RPC cannot
+      // retain these facts. Refuse what no Resume can fix before it, and check the Session's own
+      // local route after it: a stopped Session has no host to route to until Resume spawns one.
+      if (localActionContext) {
+        if (!params.machineActionDirectTargetTransport) return unavailable('direct_machine_transport_unavailable');
+        if (opts?.permissionRequestStore !== undefined) return unavailable('permission_request_store_unsupported');
+        if (opts?.workflowObservationSink !== undefined) return unavailable('workflow_observation_sink_unsupported');
+      }
       const rpcAuthority = localActionContext ? executionRunAuthorityCeiling(opts) : sessionRpcAuthority('execution.run.start', opts);
       let transport: Awaited<ReturnType<typeof resolveTransportForSession>>;
       try {
@@ -419,9 +441,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       } catch (error) {
         // Fresh transport preparation has not attempted resume or Start. Its
         // failure is positive evidence that this invocation created no Run.
-        return { ok: false,
-          code: isExecutionRunActionAbort(error, opts?.signal) ? 'cancelled' : 'execution_run_target_unavailable',
-          details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+        if (isExecutionRunActionAbort(error, opts?.signal)) {
+          return { ok: false, code: 'cancelled', details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+        }
+        return unavailable('session_transport_resolution_failed');
       }
       if (!transport.ok) {
         return {
@@ -432,18 +455,14 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         };
       }
       if (localActionContext && readExecutionRunTransportMachineId(transport) !== params.machineActionDirectTargetTransport?.machineId) {
-        return unavailable();
+        return unavailable('direct_machine_mismatch');
       }
       const admittedMachineId = normalizeStringValue(opts?.exactMachineId);
       if (
         admittedMachineId
         && readExecutionRunTransportMachineId(transport) !== admittedMachineId
       ) {
-        return {
-          ok: false,
-          code: 'execution_run_target_unavailable',
-          details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
-        };
+        return unavailable('admitted_machine_mismatch');
       }
       const resumed = await resumeInactiveSessionTransport({
         transport,
@@ -455,14 +474,17 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       });
       if (!resumed.ok) {
         return {
-          ok: false,
-          code: 'execution_run_target_unavailable',
+          ...unavailable('session_resume_failed'),
           message: resumed.message,
-          details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
+          ...(resumed.failureCause ? { failureCause: resumed.failureCause } : {}),
         };
       }
+      if (localActionContext && !resolveLocalSessionRpcRoute({ sessionId, method: SESSION_RPC_METHODS.EXECUTION_RUN_START,
+        token: params.token, ...executionRunAuthorityCeiling(opts), localActionContext })) {
+        return unavailable('local_session_rpc_unavailable');
+      }
       const { startExecutionRun } = await import("@/session/services/executionRuns");
-      return await startExecutionRun({
+      const started = await startExecutionRun({
         ...transport,
         token: params.token,
         sessionId: transport.sessionId,
@@ -471,6 +493,11 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
+      if (started.ok && opts?.onStartMachine) {
+        const machineId = readExecutionRunTransportMachineId(transport);
+        if (machineId) opts.onStartMachine(machineId);
+      }
+      return started;
     },
     executionRunList: async (sessionId, request, opts) => {
       if (sessionId === null) {

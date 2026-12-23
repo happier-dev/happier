@@ -2,6 +2,8 @@ import type { ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactBodyEnvelopeV1, Artif
 import type { ArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
 import type { ArtifactPublicAudienceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ArtifactCallerAccessV1, ArtifactHttpLockedListItemV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import type { ArtifactRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -23,8 +25,11 @@ export interface Artifact {
     /** Omitted means legacy; explicit null is classified with no exact discriminator. */
     kindHint?: string | null;
     id: string;
-    /** Authenticated sharing and owner Account-mode projection from HTTP. */
-    ownerAccountId: string;
+    /** Authenticated sharing and ownership projection from HTTP. A Team-owned row names its Team in `owner` and has no owner Account. */
+    ownerAccountId?: string;
+    owner?: ArtifactOwnerV1;
+    canManageGrants?: boolean;
+    canDelete?: boolean;
     ownerDisplayName?: string | null;
     access: ArtifactCallerAccessV1;
     encryptionMode: 'plain' | 'e2ee';
@@ -35,6 +40,7 @@ export interface Artifact {
     headerVersion: number;
     body?: string;  // Base64 encoded encrypted JSON { "body": string | null } - only in full fetch
     bodyVersion?: number;  // Current head revision, also projected by header-only HTTP lists
+    hasBinaryBody?: true;
     storedSizeBytes?: number;
     dataEncryptionKey: string;  // Base64 encoded encryption key (encrypted with user key)
     provenance?: string | null;
@@ -83,6 +89,8 @@ export type ArtifactBody = ArtifactBodyEnvelopeV1;
 
 export type ArtifactLockedReason =
     | 'encryption_material_unavailable'
+    /** Home admits this Account to the row but holds no key for it, so the row's kind is still known. */
+    | 'key_not_held'
     | 'decryption_failed'
     | 'invalid_stored_content';
 
@@ -95,6 +103,9 @@ export interface DecryptedArtifactBase {
     /** HTTP grant projection; content-only socket events do not carry authority. */
     access?: ArtifactCallerAccessV1;
     ownerAccountId?: string;
+    owner?: ArtifactOwnerV1;
+    canManageGrants?: boolean;
+    canDelete?: boolean;
     ownerDisplayName?: string | null;
     sharedTeamIds?: readonly string[];
     /** Authenticated exact-read exposure; missing/socket/list facts never establish privacy. */
@@ -121,6 +132,8 @@ export interface DecryptedArtifactBase {
      * It is derived from the persisted data-key marker, never from the current account mode.
      */
     storageMode?: 'plain' | 'e2ee';
+    /** In-memory validator for the exact opened Review revision. Home re-admits it on every use. */
+    reviewContentValidator?: Readonly<{ tag: string; headerVersion: number; bodyVersion: number }>;
     /** Exact HTTP key envelopes used to open this row; never persisted or inferred from a cached key. */
     storageIdentity?: Readonly<{
         contentKeyEnvelope: string;
@@ -161,6 +174,8 @@ export type DecryptedArtifact =
  * Request to create a new artifact
  */
 export interface ArtifactCreateRequest {
+    owner?: ArtifactOwnerV1;
+    recipientKeyEnvelopes?: ArtifactRecipientKeyEnvelopeInputV1[];
     reviewMetadata?: ReviewMetadataWriteV1;
     idScope?: ArtifactIdScopeV1;
     approvalState?: ApprovalArtifactStateV1 | null;
@@ -198,6 +213,8 @@ export interface ArtifactUpdateRequest {
     header?: string;  // Base64 encoded encrypted header
     expectedHeaderVersion?: number;
     updateOperationId?: string;
+    /** Full header-only CAS basis. Legacy per-field versions are omitted for this operation. */
+    expectedMetadataRevision?: import('@happier-dev/protocol/artifacts/artifactRevisionV1').ArtifactRevisionV1;
     body?: string;  // Base64 encoded encrypted body
     expectedBodyVersion?: number;
 }
@@ -210,6 +227,7 @@ export type ArtifactUpdateResponse =
         success: true;
         headerVersion?: number;
         bodyVersion?: number;
+        approvalProfileConnectionsNeedUpdate?: boolean;
     }
     | {
         success: false;

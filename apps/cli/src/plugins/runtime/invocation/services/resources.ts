@@ -234,6 +234,7 @@ function createDynamicContextState(
                     mountInstanceKey: context.mountInstanceKey,
                     launchInput: deepFreezeJson(normalizeStrictJsonValue(context.launchInput)),
                     ...(context.target ? { target: deepFreezeJson(context.target) } : {}),
+                    ...(context.review ? { review: deepFreezeJson(context.review) } : {}),
                 })
                 : Object.freeze({ kind: 'global' as const }),
         sessionAccessAccountId: sessionAccess?.accountId ?? null,
@@ -2026,7 +2027,8 @@ async function createStablePluginResourcesOwnerFromNormalized(
     ): boolean {
         if (left.mountInstanceKey !== right.mountInstanceKey) return false;
         return pluginJsonValuesEqual(left.launchInput, right.launchInput)
-            && pluginJsonValuesEqual(left.target ?? null, right.target ?? null);
+            && pluginJsonValuesEqual(left.target ?? null, right.target ?? null)
+            && pluginJsonValuesEqual(left.review ?? null, right.review ?? null);
     }
 
     function requireContextForDynamicResource(

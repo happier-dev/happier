@@ -1,4 +1,12 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 // Register the native process boundary before the daemon imports its launcher.
+import { PROFILE_RECORDS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowMutationV1Schema,
+  ProfileRowMutationResponseV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { buildRoleArtifactHeaderV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { registerProfileRowsRoutes } from '../../../../server/sources/app/api/routes/account/registerProfileRowsRoutes';
+import { registerProfileTransferRoutes } from '../../../../server/sources/app/api/routes/account/registerProfileTransferRoutes';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import '@/testkit/machines/nativeSoftwareOs';
 import { getActionSpec, isActionEffectHookableV1, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -201,9 +209,8 @@ import { removeMachineAccessGrantInTx, resolveMachineAdmission, setMachineAccess
 import { inTx } from '../../../../server/sources/storage/inTx';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import type { TrackedSession } from '@/daemon/types';
@@ -747,6 +754,7 @@ describe('managed catalog original Account transport', () => {
     machinesRoutes(app); artifactsRoutes(app); sessionRoutes(app); accessKeysRoutes(app);
     sessionPendingRoutes(app);
     registerAuthPingRoute(app); registerAccountProfileRoute(app); registerPluginAvailabilityRoutes(app);
+    registerProfileRowsRoutes(app); registerProfileTransferRoutes(app);
     const featurePayload = FeaturesResponseSchema.parse(createRootLayoutFeaturesResponse({
       features: { bots: { enabled: true }, automations: { enabled: true }, workflows: { enabled: true },
         machines: { enabled: true, accessClassRead: { enabled: true } },
@@ -1148,8 +1156,10 @@ describe('managed catalog original Account transport', () => {
         encryption: mode === 'plain' ? null : { type: 'dataKey', machineKey: authorMachineKey, publicKey: authorPublicKey, contentRoot: authorContentRoot } });
       recipientStore = createCredentialedAccountArtifactStore({ token: userToken, encryption });
       const base = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.1.9', changelog: '', releasedAtMs: 1,
-        content: { v: 1, identity: { name: 'Received helper', description: '' }, instructions: { markdown: 'Helper' },
-          memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
+        content: { v: 1, identity: { name: 'Received helper', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Received helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Received helper', instructions: roleInstructionsFromTextV1('Helper'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+          memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
       const recipe = { pluginId: 'com.example.public-package', recipeId: 'hello', revision: '1' };
       const upstream = BotTemplateReleaseV1Schema.parse({ ...base, version: '1.1.11', content: { ...base.content,
         identity: { ...base.content.identity, name: kind === 'identity' || realRunner ? 'Updated helper' : base.content.identity.name,
@@ -1162,6 +1172,23 @@ describe('managed catalog original Account transport', () => {
       };
       const source = await createRelease(authorStore, upstream);
       const accepted = await createRelease(recipientStore, base);
+      const installedRoleBody = base.content.startsAs.role;
+      const installedRole = await runWithServerHttpBaseUrl(serverUrl, () => recipientStore.create({
+        header: buildRoleArtifactHeaderV1(installedRoleBody), body: JSON.stringify(installedRoleBody),
+      }));
+      const presetId = crypto.randomUUID();
+      const preset = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [], secretBindings: {},
+        definition: { kind: 'inline', profile: { ...base.content.startsAs.preset, id: presetId } } });
+      const storedProfile = await resolveCliAccountContentStorageContext({ credentials: software.credentials, serverBaseUrl: serverUrl });
+      const written = await app.inject({ method: 'POST', url: PROFILE_RECORDS_ROUTE_V1,
+        headers: { authorization: `Bearer ${userToken}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
+        payload: ProfileRowMutationV1Schema.parse({ id: presetId, operation: 'create', expectedRevision: 'absent',
+          content: sealProfileRecordContentV1({ ...storedProfile, writePolicy: storedProfile.admittedWritePolicy, record: preset }),
+          artifactRevision: null }),
+      });
+      expect(written.statusCode, written.payload).toBe(200);
+      const installedPreset = ProfileRowMutationResponseV1Schema.parse(written.json());
+      if (installedPreset.status !== 'updated') throw new Error(`Fixture Preset unavailable: ${installedPreset.status}`);
       const foreignCopySource = realRunner ? await createRelease(authorStore, base) : null;
       const ownedCopySource = useHomeRpc ? await createRelease(recipientStore, upstream) : null;
       if (foreignCopySource) {
@@ -1191,7 +1218,9 @@ describe('managed catalog original Account transport', () => {
         ...(surface === 'agent' && kind === 'copy-software' ? { bot: { kind: 'bot' }, createdAsBot: true } : {}),
         work: { templateInstance: { v: 1,
         source: { kind: 'artifact', serverId: homeId, artifactId: source.artifactId }, acceptedVersion: '1.1.9',
-        acceptedBase: { serverId: homeId, artifactId: accepted.artifactId }, skillIds: {}, mcpServerIds: {}, follow: true } } }),
+        acceptedBase: { serverId: homeId, artifactId: accepted.artifactId }, skillIds: {}, mcpServerIds: {}, follow: true,
+        installedRole: { id: installedRole.artifactId, revision: installedRole.revision },
+        installedPreset: { id: presetId, revision: installedPreset.revision } } } }),
       { v: 1, permissionMode: parentPermissionMode, updatedAt: Date.now() });
       const api = await ApiClient.create(software.credentials);
       api.setLocalMachineId(machineId);

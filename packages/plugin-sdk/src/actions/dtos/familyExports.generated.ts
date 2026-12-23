@@ -39,6 +39,8 @@ export type { CompanionControlsActionInputById, CompanionControlsActionResultByI
 export type { ComposerIngressActionInputById, ComposerIngressActionResultById } from './composerIngressActionDtos.generated.js';
 export type { ComputerControlActionInputById, ComputerControlActionResultById } from './computerControlActionDtos.generated.js';
 export type { ConnectedServicesConfigurationActionInputById, ConnectedServicesConfigurationActionResultById } from './connectedServicesConfigurationActionDtos.generated.js';
+export type { CopiedStockMediaActionInputById, CopiedStockMediaActionResultById } from './copiedStockMediaActionDtos.generated.js';
+export type { CrewsActionInputById, CrewsActionResultById } from './crewsActionDtos.generated.js';
 export type { DaemonAdminActionInputById, DaemonAdminActionResultById } from './daemonAdminActionDtos.generated.js';
 export type { DeploymentsActionInputById, DeploymentsActionResultById } from './deploymentsActionDtos.generated.js';
 export type { DeploymentSuggestionsActionInputById, DeploymentSuggestionsActionResultById } from './deploymentSuggestionsActionDtos.generated.js';
@@ -161,6 +163,7 @@ export type { SubagentRegistryActionInputById, SubagentRegistryActionResultById 
 export type { TeamsActionInputById, TeamsActionResultById } from './teamsActionDtos.generated.js';
 export type { ThemesActionInputById, ThemesActionResultById } from './themesActionDtos.generated.js';
 export type { TodoSessionLinkActionInputById, TodoSessionLinkActionResultById } from './todoSessionLinkActionDtos.generated.js';
+export type { UnsplashMediaActionInputById, UnsplashMediaActionResultById } from './unsplashMediaActionDtos.generated.js';
 export type { UpdatesActionInputById, UpdatesActionResultById } from './updatesActionDtos.generated.js';
 export type { UsageActionInputById, UsageActionResultById } from './usageActionDtos.generated.js';
 export type { UsageSourcesActionInputById, UsageSourcesActionResultById } from './usageSourcesActionDtos.generated.js';

@@ -1219,8 +1219,10 @@ function AddDetail<Item>(
         {error}
       </host.ErrorText>
     );
+  const secondary = footer?.secondary === undefined || afterAdd !== undefined ? null : footer.secondary;
   // Under the identity: the primary, then what it does beside it while the row holds the note on its own measure; a
-  // note that would squeeze wraps beneath the actions, and on a phone it always does. A phone page stacks everything.
+  // note that would squeeze wraps beneath the actions, and on a phone it always does. A phone page stacks the actions
+  // row above the note.
   const headAction =
     footer === undefined ? null : (
       <View
@@ -1232,9 +1234,17 @@ function AddDetail<Item>(
         }
         testID={`${props.testID}:detail-action`}
       >
-        <View style={narrow ? styles.stretch : null}>{primary}</View>
-        {footer.secondary === undefined || afterAdd !== undefined ? null : (
-          <View style={narrow ? styles.stretch : null}>{footer.secondary}</View>
+        {narrow && secondary !== null ? (
+          // A phone keeps the primary and its quieter second way in on one row (lab ssc store-detail phone: Use │ Like).
+          <View style={[styles.row, { gap: space.s8 }]} testID={`${props.testID}:detail-action-row`}>
+            <View style={styles.slot}>{primary}</View>
+            {secondary}
+          </View>
+        ) : (
+          <>
+            <View style={narrow ? styles.stretch : null}>{primary}</View>
+            {secondary}
+          </>
         )}
         {note === null ? null : (
           <View style={narrow ? styles.noteBeneath : styles.noteBeside}>{note}</View>

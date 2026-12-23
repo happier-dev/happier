@@ -13,10 +13,13 @@ import {
   waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
 import { buildMachineAgentInventoryDescriptors, type MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '../../../../../../packages/plugins/codex/src/manifest';
 
@@ -39,6 +42,7 @@ vi.mock(
 );
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
+await loadSyncSingletonForTests();
 const { Modal } = await import('@/modal');
 const { useServerCredentialAccountScopeBinding } =
   await import('@/sync/domains/scope/useServerCredentialAccountScopes');
@@ -46,6 +50,7 @@ const { serverAccountScopedResourceKey } =
   await import('@/sync/domains/scope/serverAccountScope');
 const { machineAgentInventoryStore } =
   await import('@/agents/machineAgents/machineAgentInventoryStore');
+const { getAcpCatalogSnapshot } = await import('@/sync/store/settings/acpCatalogSnapshot');
 const { AgentSetupForm } = await import('./AgentSetupForm');
 
 const installed: MachineAgentInventoryItem = {
@@ -75,7 +80,12 @@ const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familie
 afterEach(() => standardCleanup());
 
 /** Agent Setup on one Machine whose daemon Prepare places the Codex login in `signInScope`. */
-async function renderAgentSetup(signInScope: 'sharedAgent' | 'member', machineId = `${signInScope}-devbox`) {
+async function renderAgentSetup(signInScope: 'sharedAgent' | 'member', machineId = `${signInScope}-devbox`, definitionId?: string) {
+  const agentId = definitionId ? buildConfiguredAcpAgentSelectionV1(definitionId).agentId : 'codex';
+  const item: MachineAgentInventoryItem = definitionId ? {
+    ...installed, agentId, definitionId, title: 'Private ACP',
+    signIn: { status: 'unknown', loginSupport: 'login_terminal' },
+  } : installed;
   await home.reset();
   boundary.rpc.mockReset();
   boundary.confirm.mockReset();
@@ -91,6 +101,22 @@ async function renderAgentSetup(signInScope: 'sharedAgent' | 'member', machineId
     accountId: 'fixture-account',
     machine,
   });
+  if (definitionId) {
+    home.answer(serverId, ACP_CATALOG_ROWS_ROUTE_V1, { body: AcpCatalogRowReadResponseV1Schema.parse({
+      status: 'present',
+      revision: 1,
+      content: { t: 'plain', v: { v: 1, definitions: [{
+        id: definitionId,
+        name: definitionId,
+        title: item.title,
+        launch: { kind: 'command', command: 'custom-acp', args: ['serve'] },
+        auth: { support: 'login_terminal', loginCommand: { command: 'custom-acp', args: ['login'] } },
+        env: {},
+        createdAt: 1,
+        updatedAt: 1,
+      }] } },
+    }) });
+  }
   home.answer(serverId, '/v1/machines', { body: [fixture] });
   home.answer(serverId, `GET /v1/machines/${machineId}`, {
     body: { machine: fixture },
@@ -105,18 +131,22 @@ async function renderAgentSetup(signInScope: 'sharedAgent' | 'member', machineId
     accountId: 'fixture-account',
     machineId,
   });
-  boundary.rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: { launchId?: string } }) => {
-    if (method === 'daemon.agents.signIn.prepare')
+  boundary.rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: { launchId?: string; definitionId?: string } }) => {
+    if (method === 'daemon.agents.signIn.prepare') {
+      if (payload?.definitionId !== definitionId)
+        return { ok: false, errorCode: 'agent_login_unsupported', error: 'agent_login_unsupported' };
       return {
         method: 'native',
-        launch: { kind: 'agent_login', agentId: 'codex', ...(payload?.launchId ? { launchId: payload.launchId } : {}) },
+        launch: { kind: 'agent_login', agentId, ...(definitionId ? { definitionId } : {}),
+          ...(payload?.launchId ? { launchId: payload.launchId } : {}) },
         signInScope,
       };
+    }
     if (method === 'daemon.terminal.ensure')
       return { ok: true, terminalId: 'codex-login', reused: false };
     if (method === 'daemon.agents.signIn.status')
       return {
-        status: 'signedOut',
+        status: item.signIn.status,
         checkedAt: Date.now(),
         nativeLogin: 'login_terminal',
         connectedServices: [],
@@ -136,29 +166,31 @@ async function renderAgentSetup(signInScope: 'sharedAgent' | 'member', machineId
       serverId={serverId}
       machineId={machineId}
       machineName="Devbox"
-      agentId="codex"
+      agentId={agentId}
+      {...(definitionId ? { definitionId } : {})}
       layout="full"
       testID="agent-setup"
     />,
   );
+  if (definitionId) {
+    await waitForHomeGovernance(() => expect(getAcpCatalogSnapshot(scope)?.data?.definitions)
+      .toEqual([expect.objectContaining({ id: definitionId })]));
+  }
   await act(async () => {
     machineAgentInventoryStore.publish(
       serverAccountScopedResourceKey(scope, 'machine-agents', machineId),
       {
         status: 'ready',
-        items: [installed],
-        descriptors: buildMachineAgentInventoryDescriptors(projection),
+        items: [item],
+        descriptors: definitionId ? [item] : buildMachineAgentInventoryDescriptors(projection),
         lastCheckedAt: 1,
-        connectedServicesByAgentId: { codex: [] },
+        connectedServicesByAgentId: { [agentId]: [] },
       },
     );
   });
-  await vi.waitFor(() =>
-    expect(
-      screen.findByTestId('agent-setup.openTerminal'),
-      screen.getTextContent(),
-    ).not.toBeNull(),
-  );
+  if (!definitionId) {
+    await waitForHomeGovernance(() => expect(screen.findByTestId('agent-setup.openTerminal'), screen.getTextContent()).not.toBeNull());
+  }
   vi.mocked(Modal.show).mockClear();
   const methods = () =>
     boundary.rpc.mock.calls.map(
@@ -211,6 +243,21 @@ describe('Agent Setup native sign-in into a shared OS user', () => {
       );
       expect(boundary.confirm).not.toHaveBeenCalled();
       expect(terminalSheets()).toHaveLength(1);
+    } finally {
+      await screen.unmount();
+      await binding.unmount();
+    }
+  });
+
+  it('opens the selected Custom ACP sign-in terminal when its credential status is unknown', async () => {
+    const definitionId = 'private-acp-login';
+    const { screen, binding, terminalSheets } = await renderAgentSetup('member', 'custom-acp-devbox', definitionId);
+    try {
+      expect(screen.findByTestId('agent-setup.openTerminal'), screen.getTextContent()).not.toBeNull();
+      await screen.pressByTestIdAsync('agent-setup.openTerminal');
+      await waitForHomeGovernance(() => expect(terminalSheets().map(([modal]) => modal.props)).toEqual([
+        expect.objectContaining({ target: expect.objectContaining({ definitionId }) }),
+      ]));
     } finally {
       await screen.unmount();
       await binding.unmount();

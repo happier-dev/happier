@@ -36,6 +36,40 @@ export async function readDailyHostedVoiceUsage(tx: Tx, now: Date, accountId?: s
     return Number(row?.used ?? 0);
 }
 
+export async function readDailyHostedVoiceUsagePair(
+    tx: Tx, now: Date, accountId: string,
+): Promise<Readonly<{ accountUsed: number; globalUsed: number }>> {
+    const { dayStart } = resolveVoiceQuotaWindow(now);
+    const { sql, identifier: id } = storageSql();
+    const sqlite = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite';
+    const since = sqlite ? dayStart.getTime() : dayStart;
+    const unsettled = unsettledVoiceDurationSql(now);
+    const [row] = await tx.$queryRaw<Array<{ accountUsed: number | bigint; globalUsed: number | bigint }>>(sql.sql`
+        SELECT
+            conv.${id('accountUsed')} + lease.${id('accountUsed')} AS ${id('accountUsed')},
+            conv.${id('globalUsed')} + lease.${id('globalUsed')} AS ${id('globalUsed')}
+        FROM (
+            SELECT
+                COALESCE(SUM(CASE WHEN ${id('accountId')} = ${accountId} THEN ${id('durationSeconds')} ELSE 0 END), 0) AS ${id('accountUsed')},
+                COALESCE(SUM(${id('durationSeconds')}), 0) AS ${id('globalUsed')}
+            FROM ${id('VoiceConversation')}
+            WHERE ${id('createdAt')} >= ${since}
+        ) conv,
+        (
+            SELECT
+                COALESCE(SUM(CASE WHEN lease.${id('accountId')} = ${accountId} THEN ${unsettled} ELSE 0 END), 0) AS ${id('accountUsed')},
+                COALESCE(SUM(${unsettled}), 0) AS ${id('globalUsed')}
+            FROM ${id('VoiceSessionLease')} lease
+            WHERE lease.${id('createdAt')} >= ${since}
+              AND NOT EXISTS (SELECT 1 FROM ${id('VoiceConversation')} completed
+                  WHERE completed.${id('leaseId')} = lease.${id('id')})
+        ) lease`);
+    return {
+        accountUsed: Number(row?.accountUsed ?? 0),
+        globalUsed: Number(row?.globalUsed ?? 0),
+    };
+}
+
 type VoiceEntitlement = Extract<HostedAccountLimitsResult, { ok: true }>;
 
 function isDefaultSelfHostedVoice(env: NodeJS.ProcessEnv, entitlement: VoiceEntitlement): boolean {
@@ -55,7 +89,8 @@ export function resolveHostedVoicePackOffers(env: NodeJS.ProcessEnv, entitlement
 }
 
 export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now: Date,
-    admittedEntitlement?: HostedAccountLimitsResult) {
+    admittedEntitlement?: HostedAccountLimitsResult,
+    preloaded?: Readonly<{ monthlyGrantSeconds?: number }>) {
     const entitlement = admittedEntitlement ?? await readHostedAccountLimitsInTx(tx, accountId, env, now);
     if (!entitlement.ok) return entitlement;
 
@@ -67,12 +102,13 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
     // allowances on self-hosted Homes use the same meter as plan allowances.
     const selfHostedDefault = isDefaultSelfHostedVoice(env, entitlement);
     const { periodKey, resetsAt } = resolveVoiceQuotaWindow(now);
-    const reset = selfHostedDefault || entitlement.voiceBillingBlocked ? null : await tx.usageGrant.aggregate({
-        where: { ownerKind: 'account', ownerId: accountId, meter: 'voice_seconds', period: periodKey,
-            status: { in: ['applied', 'redeemed'] }, expiresAt: { gt: now } },
-        _sum: { amount: true },
-    });
-    const monthlyGrantSeconds = reset?._sum.amount ?? 0;
+    const monthlyGrantSeconds = selfHostedDefault || entitlement.voiceBillingBlocked ? 0
+        : preloaded?.monthlyGrantSeconds !== undefined ? preloaded.monthlyGrantSeconds
+        : (await tx.usageGrant.aggregate({
+            where: { ownerKind: 'account', ownerId: accountId, meter: 'voice_seconds', period: periodKey,
+                status: { in: ['applied', 'redeemed'] }, expiresAt: { gt: now } },
+            _sum: { amount: true },
+        }))._sum.amount ?? 0;
     const monthlyIncludedSeconds = selfHostedDefault ? 0
         : Number.isSafeInteger(included) && included >= 0
             ? included + monthlyGrantSeconds : 0;
@@ -80,13 +116,11 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
         : entitlement.plan && !entitlement.inGrace && !entitlement.voiceBillingBlocked ? "subscription" : "free";
     const freeSessionsPerMonth = grantedBy === "subscription" ? 0 : Math.max(0, parseIntEnv(env.VOICE_FREE_SESSIONS_PER_MONTH, 0));
     const countedGrants: readonly string[] = entitlement.selfHosted ? ["free", unmeteredVoiceGrant] : ["free"];
-    const [conversation, unsettled] = await Promise.all([
-        monthlyIncludedSeconds > 0 || freeSessionsPerMonth > 0
-            ? readVoiceMonthlyConversationTotalsInTx(tx, accountId, periodKey, countedGrants)
-            : { used: 0, free: 0, legacyUnknown: 0, linkedFree: 0 },
-        // Include pack exposure from prior months and active leases straddling a UTC boundary.
-        readVoiceUnsettledRowsInTx(tx, accountId, periodKey, now),
-    ]);
+    const conversation = monthlyIncludedSeconds > 0 || freeSessionsPerMonth > 0
+        ? await readVoiceMonthlyConversationTotalsInTx(tx, accountId, periodKey, countedGrants)
+        : { used: 0, free: 0, legacyUnknown: 0, linkedFree: 0 };
+    // Include pack exposure from prior months and active leases straddling a UTC boundary.
+    const unsettled = await readVoiceUnsettledRowsInTx(tx, accountId, periodKey, now);
     let activeSessions = 0;
     let monthlyUsedSeconds = conversation.used;
     let freeSessions = conversation.free;
@@ -127,6 +161,10 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
         planId: entitlement.plan?.id ?? null,
         canPurchaseTopUp: packOffers.length > 0,
         ...(packOffers.length > 0 && { packOffers }),
+        ...(entitlement.selfHosted && !entitlement.voiceBillingBlocked
+            && monthlySessionLimitReached && admissionSeconds === 0
+            ? { depletionCause: "monthly_session_limit" as const }
+            : {}),
         status: selfHostedDefault ? (admissionSeconds > 0 ? "ready" : "depleted")
             : monthlyIncludedSeconds === 0 && !hasPackCreditHistory ? "no_minutes_on_plan"
             : remainingSeconds === 0 ? "depleted"

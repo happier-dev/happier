@@ -3,10 +3,11 @@ import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1 } from 
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
-import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 
 // Only authenticated Home HTTP, daemon transport and device credential IO are replaced.
 const homes = createHomeGovernanceHarness();
@@ -32,9 +33,19 @@ function requireAccount() {
 }
 
 describe('plugin composer Environment reads', () => {
-    it('sends one Home GET for an immediately dispatched plain Environment read', async () => {
+    it('opens the requested funnel through the captured Account and leaves the plain Environment read metadata-only', async () => {
         const detail = createDeploymentEnvironmentDetailV1();
-        const result = { ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink) };
+        const telemetryFunnel = { revision: 1, steps: [{ event: 'view' }, { event: 'checkout' }] };
+        const artifact = await requireAccount().createArtifactDocument({
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Private Environment' },
+            body: JSON.stringify({ ...detail.content, telemetryFunnel }),
+        });
+        const result = {
+            ok: true,
+            environment: { ...detail.environment, contentArtifactId: artifact.artifactId,
+                contentHeaderVersion: artifact.revision.headerVersion, contentBodyVersion: artifact.revision.bodyVersion },
+            targetLinks: detail.targetLinks.map(item => item.targetLink),
+        };
         const path = `/v1/deployments/environments/${detail.environment.id}`;
         const requests: (string | null)[] = [];
         homes.answer(serverId, `GET ${path}`, { select: (_body, request) => {
@@ -46,12 +57,16 @@ describe('plugin composer Environment reads', () => {
         const context = { surface: 'plugin', serverId, actionCaller: {
             kind: 'plugin', pluginId: 'happier.triage', contributionLocalId: 'surface',
         } } as const;
+        const before = homes.requests.length;
         await expect(executor.execute('deployments.environments.get', address, context))
             .resolves.toEqual({ ok: true, result });
         expect(requests).toEqual([null]);
+        expect(homes.requests.slice(before).filter(request => request.path.startsWith('/v1/artifacts/'))).toEqual([]);
         await expect(executor.execute('deployments.environments.get', { ...address, includeTelemetryFunnel: true }, context))
-            .resolves.toEqual({ ok: true, result });
-        expect(requests).toEqual([null, null, 'true']);
+            .resolves.toEqual({ ok: true, result: { ...result, telemetryFunnel } });
+        expect(requests.length).toBeGreaterThan(1);
+        expect(requests.every(projection => projection === null)).toBe(true);
+        expect(homes.requests.slice(before).some(request => request.path.startsWith('/v1/artifacts/'))).toBe(true);
     });
 });
 
@@ -60,13 +75,10 @@ describe('deployment receipt observation routing', () => {
         if (mode === 'e2ee') {
             account?.dispose();
             const secret = new Uint8Array(32).fill(37);
-            serverId = await homes.addHome({ name: 'Encrypted receipt', serverUrl: 'https://encrypted-receipt.test',
+            ({ serverId } = await addSealingAccountHomeForTests(homes, { name: 'Encrypted receipt', serverUrl: 'https://encrypted-receipt.test',
                 serverIdentityId: 'srv_encrypted_receipt', accountId: 'owner', currentAccount: true, active: false,
-                accountEncryptionMode: 'e2ee', credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }),
-                    secret: encodeBase64(secret, 'base64url') } });
-            homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
-                body: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
-            });
+                credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }),
+                    secret: encodeBase64(secret, 'base64url') } }));
             account = await captureLazyActionAccountContext(serverId);
         }
         const writer = requireAccount();
@@ -129,7 +141,8 @@ describe('deployment receipt observation routing', () => {
             machineId: detail.environment.controllerMachineId, actionId: 'deployments.receipts.observe', tokenEpoch: 0,
             execute: (received, context) => {
                 expect(context.target).toEqual({ kind: 'machine', machineId: detail.environment.controllerMachineId });
-                expect(received).toEqual(input);
+                // The Machine knows the Home by its identity, not by this device's saved entry for it.
+                expect(received).toEqual({ ...input, serverId: 'srv_deployment_observation' });
                 return result;
             },
         });
@@ -156,7 +169,8 @@ describe('deployment receipt observation routing', () => {
             machineId: detail.environment.controllerMachineId, actionId: 'deployments.observation.get', tokenEpoch: 0,
             execute: (received, context) => {
                 expect(context.target).toEqual({ kind: 'machine', machineId: detail.environment.controllerMachineId });
-                expect(received).toEqual(input);
+                // The Machine knows the Home by its identity, not by this device's saved entry for it.
+                expect(received).toEqual({ ...input, serverId: 'srv_deployment_observation' });
                 return result;
             },
         });

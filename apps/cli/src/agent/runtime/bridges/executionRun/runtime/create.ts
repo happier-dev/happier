@@ -27,8 +27,17 @@ import type { ExecutionRunRetainedInteractionScope } from '@/agent/runtime/bridg
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import { resolveBackendEngineAdapterResolution } from '@/agent/runtime/registry/engineRegistry';
 import { throwIfPluginRuntimeStartBlocked } from '@/agent/runtime/registry/throwIfPluginRuntimeStartBlocked';
+import { logger } from '@/ui/logger';
+import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { configuration } from '@/configuration';
 import { resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from '../backendTargets';
+import { readWithheldHostEnvironmentNames } from '@/daemon/spawn/withheldHostEnvironment';
+import { stripSessionControlEnvOverrides } from '@/session/runtime/control/sessionControlEnvironment';
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
+import { readProviderOwnedEnvironmentKeys } from '@/plugins/runtime/providerBindings/invocationAccess';
+import type { ResolvedAgentContribution } from '@/plugins/projection/registry/types';
 import { resolveBackendIsolationBundle } from '@/packagedRuntime/isolation/resolveBackendIsolationBundle';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { assertBackendEnabledByAccountSettings } from '@/settings/backendEnabled';
@@ -55,6 +64,7 @@ import {
     ExecutionRunConnectedServicesError,
     hasConnectedExecutionRunBinding,
     resolveExecutionRunConnectedServicesEnv,
+    resolveExecutionRunRequesterHome,
     resolveExecutionRunConnectedServicesSelection,
     type ResolvedExecutionRunConnectedServicesSelection,
 } from './connectedServicesEnv';
@@ -69,6 +79,9 @@ import {
 import { assertExecutionRunProviderLaunchPlacement, prepareExecutionRunRuntimeProviderLaunch } from './providerPreparation';
 import { assertExecutionRunStructuredAnalysisModelAllowed, readExecutionRunSelectedModelStructuredOutputSupport, usesExecutionRunProviderModel } from '../structuredOutputAdmission';
 import { createBackgroundTaskRuntime } from './backgroundTaskRuntime';
+import { resolveNestedRunnerExecutable } from '@/packagedRuntime/managedTools/nestedRunnerExecutable';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { createAgentCliHostResolutionEnvironment, createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
 /**
@@ -109,6 +122,11 @@ function resolveExecutionRunCompatBackendTarget(
     };
 }
 
+function readAgentProviderEnvironmentKeys(agent: ResolvedAgentContribution): readonly string[] {
+    const requirements = agent.definition?.providerRequirements;
+    return requirements ? readProviderOwnedEnvironmentKeys(AgentProviderRequirementsV1Schema.parse(requirements).authIsolation) : [];
+}
+
 function resolveExecutionRunPluginIsolationBundle(opts: Readonly<{
     cwd: string;
     runId?: string;
@@ -118,6 +136,7 @@ function resolveExecutionRunPluginIsolationBundle(opts: Readonly<{
     getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
     backendId: string;
     start?: ExecutionRunBackendStartContext | null;
+    providerEnvironmentKeys?: readonly string[];
 }>): Readonly<{
     env: Readonly<Record<string, string>>;
     cleanup?: (() => Promise<void>) | undefined;
@@ -138,6 +157,7 @@ function resolveExecutionRunPluginIsolationBundle(opts: Readonly<{
         scope: 'execution_run',
         ...(intent.length > 0 ? { intent } : {}),
         cwd: opts.cwd,
+        providerEnvironmentKeys: opts.providerEnvironmentKeys,
     });
     const cleanup = bundle.cleanup
         ? async () => {
@@ -164,6 +184,10 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     functionTools?: CreateCliExecutionRunBackendParams['functionTools'];
     workflowActionContext?: CreateCliExecutionRunBackendParams['workflowActionContext'];
     readApprovalProfileSelection?: CreateCliExecutionRunBackendParams['readApprovalProfileSelection'];
+    /** Resolve the launch environment through the Session's name filter. */
+    filterHostEnvironment?: boolean;
+    /** Start the Agent in the requester's own native home. */
+    requesterHome?: boolean;
     cwd: string;
     runId?: string;
     controllerOccurrenceId?: string;
@@ -194,6 +218,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     /** Already materialized first-launch values; never persisted or used on resume. */
     secretReferenceEnvironment?: Readonly<Record<string, string>>;
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+    reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
     workspaceWrites?: 'allow' | 'deny';
     /** Normalized Protocol settings; the outer input normalizes raw settings exactly once. */
@@ -419,6 +444,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             let connectedServicesEnv: Awaited<
                 ReturnType<typeof resolveExecutionRunConnectedServicesEnv>
             > = null;
+            let requesterHome: Awaited<ReturnType<typeof resolveExecutionRunRequesterHome>> | undefined;
             try {
                 const providerSource = providerLaunch?.providerBinding?.source;
                 if (providerSource?.kind === 'connected_account' && providerLaunch?.connectedServices) {
@@ -472,13 +498,22 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 if (connectedServicesEnv && opts.onConnectedServicesRegistration) {
                     await opts.onConnectedServicesRegistration(connectedServicesEnv.registration);
                 }
+                // An account selected for this person already comes with their own home.
+                if (opts.requesterHome && !connectedServicesEnv) {
+                    requesterHome = await trace('requester_home', () => resolveExecutionRunRequesterHome({ signal,
+                        runId: connectedServicesRunKey, agentId: credentialResolution.agentId, cwd: opts.cwd,
+                        ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}) }));
+                }
             } catch (error) {
                 await connectedServicesEnv?.cleanup().catch(() => {});
                 await providerLaunch?.cleanupOnExit?.();
                 throw error;
             }
             const pluginIsolationBundle = engineResolution.runtimeOwner?.selected?.kind === 'plugin_engine'
-                ? resolveExecutionRunPluginIsolationBundle(opts)
+                ? resolveExecutionRunPluginIsolationBundle({ ...opts,
+                    // Attached Runs follow their Session's launch values.
+                    ...(opts.scope === 'session_owned' ? { providerEnvironmentKeys:
+                        [engineResolution.agent, credentialResolution.agent].flatMap(readAgentProviderEnvironmentKeys) } : {}) })
                 : null;
             let secretReferenceEnvironment: Readonly<Record<string, string>> =
                 opts.secretReferenceEnvironment ?? {};
@@ -503,6 +538,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     });
                 } catch (error) {
                     await connectedServicesEnv?.cleanup();
+                    await requesterHome?.cleanup();
                     await providerLaunch?.cleanupOnExit?.();
                     if (
                         error instanceof LaunchSecretReferenceOverlayError
@@ -528,16 +564,23 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 for (const release of releaseSecretReferenceTranscript) release();
                 secretReferenceRedaction?.close();
             };
-            let isolationUnsetEnvKeys = normalizeUnsetEnvKeys([
-                ...(connectedServicesEnv?.unsetEnvKeys ?? []),
-                ...(providerLaunch?.unsetEnvKeys ?? []),
-            ]);
-            let isolationEnv = stripUnsetEnvironmentVariables({
-                ...(pluginIsolationBundle?.env ?? {}),
-                ...(connectedServicesEnv?.env ?? {}),
-                ...(providerLaunch?.environment ?? {}),
-                ...secretReferenceEnvironment,
-            }, isolationUnsetEnvKeys);
+            const composeIsolationEnvironment = (connected: typeof connectedServicesEnv) => {
+                const prepared = { ...requesterHome?.env, ...connected?.env, ...providerLaunch?.environment, ...secretReferenceEnvironment };
+                const unset = normalizeUnsetEnvKeys([
+                    ...(connected?.unsetEnvKeys ?? []),
+                    ...(providerLaunch?.unsetEnvKeys ?? []),
+                    // The Session launch owner decides these names.
+                    ...(opts.filterHostEnvironment ? readWithheldHostEnvironmentNames({
+                        processEnv: sessionProcessEnvironment(), launchEnvironment: prepared,
+                        agentCliPathKey: resolveAgentCliOverrideEnvKey(credentialResolution.agent.runtimeSpec?.id ?? credentialResolution.agentId),
+                    }) : []),
+                ]);
+                const host = pluginIsolationBundle?.env ?? {};
+                return { unset, env: stripUnsetEnvironmentVariables({
+                    ...(opts.filterHostEnvironment ? stripSessionControlEnvOverrides(host) : host), ...prepared,
+                }, unset) };
+            };
+            let { env: isolationEnv, unset: isolationUnsetEnvKeys } = composeIsolationEnvironment(connectedServicesEnv);
             const prepareRunnerAccount = credentialResolution.agent.catalogEntry?.prepareConnectedAccountLaunchEnvironment;
             const prepareRunnerLaunch = () => {
                 if (!opts.runnerAgentTarget) return undefined;
@@ -556,8 +599,10 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             let runnerAccount: ReturnType<typeof prepareRunnerLaunch>;
             try { runnerAccount = prepareRunnerLaunch(); }
             catch (error) {
-                await connectedServicesEnv?.cleanup();
-                await providerLaunch?.cleanupOnExit?.();
+                // A failed release must not replace the preparation error.
+                await cleanupExecutionRunIsolationBundle(connectedServicesEnv);
+                await cleanupExecutionRunIsolationBundle(requesterHome);
+                await cleanupExecutionRunIsolationBundle({ cleanup: providerLaunch?.cleanupOnExit ?? undefined });
                 closeSecretReference();
                 throw error;
             }
@@ -567,7 +612,25 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 const result = await incumbent.recoverRuntimeFailure(input);
                 input.signal.throwIfAborted();
                 if (result.status !== 'continue') return { status: 'failed' };
+                const quota = readConnectedServiceRuntimeFailureFromDiagnostic(input.diagnostic);
+                const previous = quota?.kind === 'usage_limit' && quota.quotaScope === 'account' && quota.groupId
+                    ? readConnectedServiceChildMemberLogContextFromEnv(incumbent.env)
+                        .find(member => member.serviceId === quota.serviceId && member.groupId === quota.groupId)
+                    : undefined;
                 return {
+                    ...(previous ? {
+                        onResumed() {
+                            if (!connectedServicesEnv) return;
+                            const next = readConnectedServiceChildMemberLogContextFromEnv(connectedServicesEnv.env)
+                                .find(member => member.serviceId === previous.serviceId && member.groupId === previous.groupId);
+                            if (next && next.profileId !== previous.profileId) {
+                                logger.infoFile('[Execution Run] Reopened after account quota', {
+                                    runId: opts.runId, reason: 'usage_limit', groupId: previous.groupId,
+                                    fromProfileId: previous.profileId, toProfileId: next.profileId,
+                                });
+                            }
+                        },
+                    } : {}),
                     status: 'continue',
                     input: result.input,
                     async prepareResume() {
@@ -577,13 +640,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                             const next = await incumbent.rematerializeForRecovery(input.providerSessionId);
                             connectedServicesEnv = next;
                             activeConnectedServicesEnv = next;
-                            isolationUnsetEnvKeys = normalizeUnsetEnvKeys([
-                                ...(next.unsetEnvKeys ?? []), ...(providerLaunch?.unsetEnvKeys ?? []),
-                            ]);
-                            isolationEnv = stripUnsetEnvironmentVariables({
-                                ...(pluginIsolationBundle?.env ?? {}), ...next.env,
-                                ...(providerLaunch?.environment ?? {}), ...secretReferenceEnvironment,
-                            }, isolationUnsetEnvKeys);
+                            ({ env: isolationEnv, unset: isolationUnsetEnvKeys } = composeIsolationEnvironment(next));
                             runnerAccount = prepareRunnerLaunch();
                             input.signal.throwIfAborted();
                             await opts.onConnectedServicesRegistration?.(next.registration);
@@ -612,6 +669,29 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 backendId: engineResolution.backendId,
                 backendTarget: opts.backendTarget,
                 runnerAgentTarget: opts.runnerAgentTarget,
+                ...(opts.runnerAgentTarget ? {
+                    resolveRunnerExecutable: async (pathCommand?: string) => {
+                        const native = opts.runId
+                            ? await opts.projectLaunchContext?.prepareNativeOperation?.(opts.cwd, signal, opts.runId)
+                            : undefined;
+                        const member = native?.memberIdentity ? createMemberAgentCliLaunchContext({
+                            material: { memberIdentity: native.memberIdentity, runtimeHome: native.materialTarget.runtimeHome },
+                            managedHappierBinaryPath: native.agentIsolation.managedHappierBinaryPath,
+                            signal,
+                        }) : undefined;
+                        return await resolveNestedRunnerExecutable({
+                            runtimeSpec: credentialResolution.agent.runtimeSpec,
+                            cwd: native?.workingDirectory ?? opts.cwd,
+                            hostEnvironment: createAgentCliHostResolutionEnvironment({
+                                processEnv: sessionProcessEnvironment(), happyHomeDir: opts.happyHomeDir ?? configuration.happyHomeDir,
+                            }),
+                            childEnvironment: isolationEnv,
+                            unsetEnvKeys: isolationUnsetEnvKeys,
+                            pathCommand,
+                            member,
+                        });
+                    },
+                } : {}),
                 modelId: opts.modelId,
                 ...(boundedOpenInputs?.modelSelection
                     ? { modelSelection: boundedOpenInputs.modelSelection }
@@ -622,6 +702,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ...(opts.causalPermissionAuthority
                     ? { causalPermissionAuthority: opts.causalPermissionAuthority }
                     : {}),
+                ...(opts.reviewVerification ? { reviewVerification: opts.reviewVerification } : {}),
                 ...(boundedOpenInputs
                     ? { configuration: boundedOpenInputs.configuration }
                     : {}),
@@ -694,6 +775,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     await cleanupExecutionRunIsolationBundle(pluginIsolationBundle);
                 }
                 await connectedServicesEnv?.cleanup();
+                await requesterHome?.cleanup();
                 await providerLaunch?.cleanupOnExit?.();
                 if (providerLaunch || secretReferenceRedaction) {
                     const sanitized = sanitizeExecutionRunError(error, value => secretReferenceRedaction?.redact(
@@ -741,8 +823,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     async () => { closeSecretReference(); },
                 )
                 : withProviderCleanup;
-            return connectedServicesEnv
-                ? withExecutionRunHostRuntimeCleanup(withSecretReferenceCleanup, async () => await connectedServicesEnv?.cleanup())
+            return connectedServicesEnv || requesterHome
+                ? withExecutionRunHostRuntimeCleanup(withSecretReferenceCleanup, async () => await (connectedServicesEnv ?? requesterHome)?.cleanup())
                 : withSecretReferenceCleanup;
         })();
         return await resolvedBackendPromise;
@@ -777,6 +859,10 @@ export function createExecutionRunRuntime(opts: Readonly<{
     projectContext?: CreateCliExecutionRunBackendParams['projectContext'];
     projectSetupOperation?: CreateCliExecutionRunBackendParams['projectSetupOperation'];
     resolveProjectSetupOperation?: CreateCliExecutionRunBackendParams['resolveProjectSetupOperation'];
+    /** Resolve the launch environment through the Session's name filter. */
+    filterHostEnvironment?: boolean;
+    /** Start the Agent in the requester's own native home. */
+    requesterHome?: boolean;
     cwd: string;
     runId?: string;
     controllerOccurrenceId?: string;
@@ -800,6 +886,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
     secretReferenceOverlay?: SecretReferenceOverlayV1;
     secretReferenceEnvironment?: Readonly<Record<string, string>>;
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+    reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
     workspaceWrites?: 'allow' | 'deny';
     accountSettings?: Readonly<Record<string, unknown>> | null;
@@ -855,6 +942,8 @@ export function createExecutionRunRuntime(opts: Readonly<{
         }
         : resolvedBackendTarget?.canonical;
     const runtimeShellConfig = createEngineExecutionRunRuntimeShellConfig({
+            filterHostEnvironment: opts.filterHostEnvironment,
+            requesterHome: opts.requesterHome,
             ...(opts.backgroundTaskDirect ? { backgroundTaskDirect: opts.backgroundTaskDirect } : {}),
             nativeSandbox: opts.nativeSandbox,
             nativeProcessOwner: opts.nativeProcessOwner,
@@ -906,6 +995,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
             ...(opts.causalPermissionAuthority
                 ? { causalPermissionAuthority: opts.causalPermissionAuthority }
                 : {}),
+            ...(opts.reviewVerification ? { reviewVerification: opts.reviewVerification } : {}),
             permissionMode: opts.permissionMode,
             workspaceWrites: opts.workspaceWrites,
             accountSettings,

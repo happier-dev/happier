@@ -124,6 +124,34 @@ describe('Home approval composed push', () => {
         expect(carrier.socket.connected).toBe(true);
     });
 
+    it('stops loading a Home after its last detail consumer leaves it', async () => {
+        await h.start();
+        const rail = (target: 'device' | 'home') => <AuthProvider initialCredentials={null}>
+            <HomesCollectionProvider>
+                <RailApprovalDetail key={target} target={target} />
+            </HomesCollectionProvider>
+        </AuthProvider>;
+        screen = await renderScreen(rail('device'));
+        await vi.waitFor(() => expect(approvalReads()).toHaveLength(homes.length));
+
+        await screen.update(rail('home'));
+        pending.set(h.homeC.serverUrl, [request('current-after-retarget')]);
+        await wake(h.homeC);
+        await vi.waitFor(() => expect(card('current-after-retarget')).not.toBeNull());
+
+        const readsBeforeDepartedHomeWake = approvalReads().length;
+        pending.set(h.homeB.serverUrl, [request('departed-after-retarget')]);
+        await wake(h.homeB);
+        await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+
+        expect(approvalReads()).toHaveLength(readsBeforeDepartedHomeWake);
+        expect(card('departed-after-retarget')).toBeNull();
+
+        await screen.update(rail('device'));
+        await vi.waitFor(() => expect(card('departed-after-retarget')).not.toBeNull());
+        expect(approvalReads().slice(readsBeforeDepartedHomeWake).map(({ url }) => url.origin)).toEqual([h.homeB.serverUrl]);
+    });
+
     it('clears a departed Account’s approvals while an old response is still pending', async () => {
         pending.set(h.homeC.serverUrl, [request('departed-account')]);
         await start();

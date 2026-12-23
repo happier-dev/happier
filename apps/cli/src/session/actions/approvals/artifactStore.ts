@@ -71,9 +71,12 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
   approvalAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders;
   /** This store belongs to one deciding invocation and will consume its own preview basis. */
   retainTargetDecisionBasis?: true;
+  /** The deciding requester's App carried this one Ask's key; the store opens nothing else with it. */
+  openedAsk?: NonNullable<Parameters<typeof createAccountArtifactStore>[0]['reviewKey']>;
 }>): Readonly<{
   approvalsList: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsList']>;
   approvalsCreate: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsCreate']>;
+  approvalsReadContinuation: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsReadContinuation']>;
   approvalsGet: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsGet']>;
   approvalsUpdate: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsUpdate']>;
   findWorkflowDiscussionReplyApproval(subject: WorkflowDiscussionReplyApprovalSubject,
@@ -84,8 +87,8 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
     onReady?: (created: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>) => void;
   }>): Promise<Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>>;
   targetActionApprovalsGet(args: Readonly<{ artifactId: string }>): Promise<TargetActionApprovalRequestV1 | null>;
-  targetActionApprovalsUpdate(args: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1;
-    initialRead?: Readonly<{ request: unknown }> }>): Promise<Readonly<{ ok: true } | { ok: false; errorCode: string; error: string }>>;
+  targetActionApprovalsUpdate(args: Parameters<ReturnType<typeof createTargetActionApprovalLifecycle>['targetActionApprovalsUpdate']>[0]
+    & Readonly<{ initialRead?: Readonly<{ request: unknown }> }>): Promise<Readonly<{ ok: true } | { ok: false; errorCode: string; error: string }>>;
   createTargetActionExecutionUpdater: ReturnType<typeof createTargetActionApprovalLifecycle>['createTargetActionExecutionUpdater'];
   approvalsRecoverExecuting(args: Readonly<{ machineId: string }>): ReturnType<typeof recoverExecutingApprovals>;
   promptLibraryStore: PromptLibraryArtifactStore;
@@ -112,6 +115,7 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
   });
   const rawAccountArtifactStore = createAccountArtifactStore({
     credentials: params.credentials,
+    ...(params.openedAsk ? { reviewKey: params.openedAsk } : {}),
     serverIdentityId: params.serverIdentityId,
     readOnlyAccountEncryptionMode,
     resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot
@@ -160,8 +164,12 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
     ...(params.approvalAuthorizationHeaders ? { authorizationHeaders: params.approvalAuthorizationHeaders } : {}) });
   const prepareRequesterRecipient = async (artifactId: string,
     subject: import('@happier-dev/protocol/approvals/approvalRequestV1').ApprovalRequesterConfirmationV1 | undefined): Promise<void> => {
-    if (subject) await accountArtifactStore.prepareApprovalRequesterRecipient({ artifactId,
+    if (!subject) return;
+    const { preparation } = await accountArtifactStore.prepareApprovalRequesterRecipient({ artifactId,
       requesterAccountId: subject.requesterAccountId, sessionId: subject.personaSessionRef.sessionId });
+    if (preparation) void import('@/ui/logger').then(({ logger }) => {
+      logger.warnLocalFile('[Approval requester key pending]', { artifactId });
+    }).catch(() => undefined);
   };
   const creation = createCliApprovalCreation({ accountArtifactStore: {
     read: (artifactId, options) => accountArtifactStore.read(artifactId, { ...options,
@@ -303,12 +311,12 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
     skillRules: createSkillRules(),
     skillRulesForAuthorization: createSkillRules,
     ...targetLifecycle,
-    targetActionApprovalsUpdate: ({ artifactId, request, initialRead }) => {
+    targetActionApprovalsUpdate: ({ initialRead, ...update }) => {
       const preview = initialRead?.request;
       const basis = preview && typeof preview === 'object' ? decisionBasis?.get(preview) : undefined;
-      const matches = basis?.artifact.artifactId === artifactId;
+      const matches = basis?.artifact.artifactId === update.artifactId;
       if (matches && preview && typeof preview === 'object') decisionBasis?.delete(preview);
-      return targetLifecycle.targetActionApprovalsUpdate({ artifactId, request }, matches ? basis : undefined);
+      return targetLifecycle.targetActionApprovalsUpdate(update, matches ? basis : undefined);
     },
     approvalsRecoverExecuting: ({ machineId }) => recoverExecutingApprovals({ machineId, accountArtifactStore,
       approvalsUpdate: store.approvalsUpdate, targetActionApprovalsUpdate: store.targetActionApprovalsUpdate }),

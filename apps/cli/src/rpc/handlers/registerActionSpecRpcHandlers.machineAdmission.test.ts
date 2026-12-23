@@ -111,6 +111,66 @@ describe('registered finite Action Machine admission', () => {
     } finally { network.mockRestore(); terminalSessions.dispose(); }
   });
 
+  it('refuses a guest\'s unsigned managed Machine calls before the owner\'s sign-in is used on any of the owner\'s Machines', async () => {
+    const calls = [
+      ['machines.managed.list', { homeId: 'home' }],
+      ['machines.managed.power.set', { homeId: 'home', managedId: 'machine-b', expectedRevision: 1, power: 'stopped' }],
+      ['machines.managed.delete', { homeId: 'home', managedId: 'machine-b', expectedRevision: 1, intent: 'delete', when: 'now', reviewedDependencies: true }],
+      ['machines.managed.acquire', { selection: { homeId: 'home' } }],
+    ] as const;
+    const keys = tweetnacl.sign.keyPair();
+    // Home HTTP is the boundary: it confirms the admission of whoever it stamped, as it does for a guest with Manage.
+    const network = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { v: 1, ok: true },
+      statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } });
+    const boundary: MachineRpcAdmissionBoundary = { machineId: 'machine-a',
+      resolveInstallationId: () => 'installation-a', resolveCustodianAccountId: async () => 'owner',
+      resolveHomeServerIdentityId: async () => 'home',
+      verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({ ...input, privateKey: keys.secretKey,
+        daemonToken: 'receiver', serverHttpBaseUrl: 'https://home.invalid' }) };
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine-a', localMachineId: 'machine-a', encryptionMode: 'plain', logger: () => {},
+      authorizeRequest: request => authorizeMachineRpcRequest(request, boundary) });
+    const executed: Array<{ as: string; actionId: string }> = [];
+    // Whoever's sign-in runs the Action reaches that Account's managed Machines; the owner's include Machine B.
+    const runsAs = (as: string) => async (actionId: string) => {
+      executed.push({ as, actionId });
+      return { ok: true as const, result: { machines: as === 'owner' ? ['machine-a', 'machine-b'] : [] } };
+    };
+    const handlers = new Map<string, (params: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
+    const registrar = {
+      registerHandler: (method: string, handler: (params: unknown, context?: RpcHandlerContext) => Promise<unknown>) => {
+        handlers.set(method, handler);
+        rpc.registerHandler(method, handler);
+      },
+      invokeLocal: vi.fn(),
+    } as unknown as RpcHandlerManager;
+    const registration = registerMachineRpcHandlers({ rpcHandlerManager: registrar,
+      handlers: { spawnSession: async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'unused' }),
+        stopSession: async () => false, requestShutdown: () => {} },
+      deps: { currentMachineId: 'machine-a', currentServerId: 'home', externalAction: { executor: { execute: runsAs('owner') },
+        machineId: 'machine-a', installationId: 'installation-a', accountId: 'owner', serverIdentityId: 'home',
+        privateKey: keys.secretKey, credentials: { token: 'receiver', encryption: null }, serverHttpBaseUrl: 'https://home.invalid' } as never } });
+    const admission = (actorAccountId: string): NonNullable<RpcHandlerContext['machineAdmission']> => ({ actorAccountId,
+      custodianAccountId: 'owner', machineId: 'machine-a', installationId: 'installation-a', role: 'manage', encryptionMode: 'plain' });
+    try {
+      for (const [actionId, params] of calls) {
+        const raw = (actorAccountId: string) => rpc.handleRequest({ method: `machine-a:${actionId}`, params,
+          callerAuthority: 'present_user', machineAdmission: admission(actorAccountId) });
+        await expect(raw('guest'), actionId).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+        expect(executed, actionId).toEqual([]);
+
+        await expect(raw('owner'), actionId).resolves.toEqual({ machines: ['machine-a', 'machine-b'] });
+        // The guest's signed request carries their own admitted sign-in, and runs as them.
+        const signed = Object.defineProperties({ v: 1, token: 'signed-guest', binding: { actionId, accountId: 'guest', custodianAccountId: 'owner' } }, {
+          requesterAccountExecutor: { value: { execute: runsAs('guest') }, enumerable: false },
+          requesterAccountProjection: { value: { isCurrent: async () => true }, enumerable: false },
+        });
+        await expect(handlers.get(actionId)!(params, { signal: new AbortController().signal, machineAdmission: admission('guest'),
+          verifyMachineAdmissionCurrent: async () => true, callerInputAuthorization: signed as never }), actionId).resolves.toEqual({ machines: [] });
+        expect(executed.splice(0), actionId).toEqual([{ as: 'owner', actionId }, { as: 'guest', actionId }]);
+      }
+    } finally { await registration.dispose(); network.mockRestore(); }
+  });
+
   it('forwards same-account signed callerInputAuthorization for action.options.resolve only when every binding guard holds, and fails closed in createCliActionExecutor (QA-CUT74-1202 Cut 82)', async () => {
     const observed: Array<Record<string, unknown> | undefined> = [];
     const handlers = new Map<string, (params: unknown, context?: RpcHandlerContext) => Promise<unknown>>();

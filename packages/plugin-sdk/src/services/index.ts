@@ -2,9 +2,12 @@ import type { LocalInferenceService } from './localInference.js';
 export type { LocalInferenceModel, LocalInferenceProgress, LocalInferenceRequest, LocalInferenceResult, LocalInferenceService, LocalInferenceStatus } from './localInference.js';
 import type { DatabaseTargetsListResultV1, DatabaseWorktreeTargetV1 } from '../database/index.js';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import type { PluginMediaSourceSearchInputV1, PluginMediaSourceSearchResultV1,
+    PluginMediaSourceAcquireInputV1, PluginMediaSourceAcquireResultV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult,
     GrowthPlacementTransfer, GrowthPlacementWriteResult, GrowthRow,
-    GrowthIndexNowResult, GrowthIndexNowRetryInput, GrowthSeoCrawlResponse, GrowthSiteEraseResult } from '@happier-dev/protocol/growth/growthPlacementV1';
+    GrowthIndexNowResult, GrowthIndexNowRetryInput, GrowthSeoCrawlResponse, GrowthSiteEraseResult,
+    GrowthSiteRowsSelection, GrowthSpeedInput, GrowthSpeedResult } from '@happier-dev/protocol/growth/growthPlacementV1';
 import type { DatabaseEnginesServiceV1 } from '../databaseEngines.js';
 /** @moduleRealm daemon */
 export type { DeploymentSourceMaterializationRequestV1, DeploymentSourceMaterializationV1, DeploymentSourceMaterializationPortV1, DeploymentTelemetryAssignmentV1, DeploymentTelemetryServiceV1 } from './deployments.js';
@@ -378,7 +381,8 @@ export type PluginServiceId =
     | 'targetedContributions'
     | 'interactions'
     | 'composerContent'
-    | 'growthPlacement';
+    | 'growthPlacement'
+    | 'homeMedia';
 
 /** Private, requester-bound Project input on the executing daemon. Values must stay in-process. */
 export type WorktreeEnvironmentServiceV1 = Readonly<{
@@ -389,6 +393,8 @@ export type WorktreeEnvironmentServiceV1 = Readonly<{
             candidates: readonly Readonly<{ path: string; variable: string; value: string }>[];
             /** Relative filenames read by the same preparation, including files with no matching binding. */
             filesRead: readonly string[];
+            /** Missing files observed by that preparation, or the reason it skipped file checks. */
+            discovery?: Readonly<NonNullable<DatabaseTargetsListResultV1['dotenvDiscovery']>>;
             unavailable?: Readonly<NonNullable<DatabaseTargetsListResultV1['dotenvUnavailable']>>;
         }> | undefined>;
     /** Reads files inside one requester-admitted checkout. Unavailable files retain their input position. */
@@ -397,6 +403,11 @@ export type WorktreeEnvironmentServiceV1 = Readonly<{
     /** A private local filesystem path for the admitted existing file in this exact checkout. */
     resolveExistingFile?(input: Pick<DatabaseWorktreeTargetV1, 'workspace' | 'projectKey'> &
         Readonly<{ path: string }>): Promise<string | undefined>;
+    /** Read a range from an active finite transfer issued by an admitted checkout. No new checkout admission. */
+    readTransfer?(input: Readonly<{ id: string; path: string; offset: number; length: number }>): Promise<
+        Readonly<{ bytes: Uint8Array; sizeBytes: number }> | undefined>;
+    /** Release the finite transfer, including its native checkout descriptor. Safe to repeat. */
+    closeTransfer?(input: Readonly<{ id: string }>): Promise<void>;
     /** Admit the exact requester-owned checkout on this daemon for this invocation. */
     admitCheckout?(input: Readonly<{ workspaceId: string; machineId: string; access: 'read' | 'write' }>): Promise<Readonly<{
         /** Batch of checkout-relative files; missing files retain their input position. */
@@ -404,6 +415,8 @@ export type WorktreeEnvironmentServiceV1 = Readonly<{
         /** Read a bounded byte range inside the same admitted checkout. */
         readFileRange?(input: Readonly<{ path: string; offset: number; length: number }>): Promise<
             Readonly<{ bytes: Uint8Array; sizeBytes: number }> | undefined>;
+        /** Retain this admitted checkout for one finite read of the selected relative files. The caller closes it. */
+        openReadTransfer?(input: Readonly<{ paths: readonly string[] }>): Promise<Readonly<{ id: string }>>;
         /** Metadata for the immediate entries of one checkout-relative directory. Use `.` for the root. */
         listDirectory(path: string): Promise<readonly Readonly<{ name: string; kind: 'file' | 'directory' }>[] | undefined>;
         /** Only available for write admission. Related hashes are checked at the same publication boundary. */
@@ -438,15 +451,26 @@ export type GrowthPlacementService = Readonly<{
         options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthPlacementWriteResult>;
     runSeoCrawl?(siteId: string, input: Readonly<{ baseUrl: string; maxPages: number; displayName: string }>,
         options: Readonly<{ idempotencyKey: string; signal?: AbortSignal }>): Promise<GrowthSeoCrawlResponse>;
+    measureSpeed?(siteId: string, input: GrowthSpeedInput,
+        options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthSpeedResult>;
     retryIndexNow?(siteId: string, input: GrowthIndexNowRetryInput,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthIndexNowResult>;
-    listSiteRows(siteId: string, kind: GrowthRow['kind'], page: Readonly<{ take: number; afterId?: string; idPrefix?: string }>,
+    listSiteRows(siteId: string, kind: GrowthRow['kind'], page: GrowthSiteRowsSelection,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly GrowthRow[]>;
     countSiteRows(siteId: string, kind: GrowthRow['kind'], idPrefix: string,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<number>;
 }>;
 
+export type HomeMediaService = Readonly<{
+    searchKlipy(input: PluginMediaSourceSearchInputV1,
+        personal: () => Promise<PluginMediaSourceSearchResultV1>): Promise<PluginMediaSourceSearchResultV1>;
+    acquireKlipy(input: PluginMediaSourceAcquireInputV1,
+        personal: () => Promise<PluginMediaSourceAcquireResultV1>): Promise<PluginMediaSourceAcquireResultV1>;
+}>;
+
 export interface PluginServices {
+    /** Requester-bound built-in media admission and Home credential fallback. */
+    readonly homeMedia?: HomeMediaService;
     availability(serviceId: PluginServiceId): PluginOperationAvailability;
     /** Present only for a controller invocation with its captured connector sink. @realm cli */
     readonly machineConnectorSecrets?: MachineConnectorSecretsService;

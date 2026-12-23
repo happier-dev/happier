@@ -25,6 +25,7 @@ import {
 
 import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 
+import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import {
@@ -52,14 +53,15 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Typography } from '@/constants/Typography';
 import { workTextStyle } from '@/components/work/workTextStyle';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { workflowBlockCardSubtitle, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { workflowBlockCardName, workflowBlockCardSubtitle } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
+import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
 import { WorkflowAddBlockMenu } from '../editor/WorkflowAddBlockMenu';
 import { WorkflowAgentChangeTint } from '../editor/WorkflowAgentChangeTint';
 import { addWorkflowEditorBlock } from '../editor/WorkflowBlockListEditor';
-import { useWorkflowStepEngineSummary, WorkflowRetryPill } from '../editor/WorkflowBlockSummary';
+import { resolveWorkflowStepAgentId, useWorkflowStepEngineSummary, WorkflowRetryPill } from '../editor/WorkflowBlockSummary';
 import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from '../editor/WorkflowBlockActionsMenu';
 import type { WorkflowSettingsPart } from '../editor/workflowSettingsReveal';
 import {
@@ -136,6 +138,10 @@ type Props = Readonly<{
   editable?: boolean;
   /** The Agents and models a step's engine line names, as the List's step cards read them. */
   authoringFacts?: SessionAuthoringControlFacts;
+  /** Each block's first issue in the List's words, once the page reveals issues. */
+  issueTexts?: Readonly<Record<string, string>>;
+  /** The page's Defaults repair owns the Agent prompt for these steps. */
+  stepsMissingDefaultAgent?: Readonly<Record<string, true>>;
   testIDPrefix: string;
 }>;
 
@@ -374,10 +380,19 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   );
   // Under an Agent step's name, what runs it (lab `canvas-authoring` "Claude Code · Opus 5.5"), on a read-only map too.
   const authoringFacts = props.authoringFacts;
+  const defaults = props.definition.defaults;
+  const agentMarkForNode = React.useCallback((node: WorkflowFlowNode, size: number) => {
+    const block = node.nodeId === node.blockId ? blocksById.get(node.blockId) : undefined;
+    if (block?.kind !== 'step') return null;
+    const agentId = resolveWorkflowStepAgentId(defaults, block, authoringFacts);
+    return <ExecutionRunAgentMark agentId={agentId} iconName={WORKFLOW_BLOCK_KIND_GLYPH.step} size={size} />;
+  }, [authoringFacts, blocksById, defaults]);
+  const stepsMissingDefaultAgent = props.stepsMissingDefaultAgent;
   const renderSubtitle = React.useCallback(
     (node: WorkflowFlowNode) => {
       const block = node.nodeId === node.blockId ? blocksById.get(node.blockId) : undefined;
       if (block?.kind === 'step') {
+        if (stepsMissingDefaultAgent?.[block.id] === true) return null;
         return (
           <WorkflowCanvasStepEngine step={block} definition={props.definition} authoringFacts={authoringFacts}
             testID={`${testIDPrefix}-node-${node.nodeId}-engine`} />
@@ -390,7 +405,17 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         <Text testID={`${testIDPrefix}-node-${node.nodeId}-kind`} numberOfLines={1} style={styles.stepEngine}>{line}</Text>
       );
     },
-    [authoringFacts, blocksById, props.definition, testIDPrefix],
+    [authoringFacts, blocksById, props.definition, stepsMissingDefaultAgent, testIDPrefix],
+  );
+  const issueTexts = props.issueTexts;
+  const renderIssue = React.useCallback(
+    (node: WorkflowFlowNode) => {
+      const issue = node.nodeId === node.blockId ? issueTexts?.[node.blockId] : undefined;
+      return issue === undefined ? null : (
+        <Text testID={`${testIDPrefix}-node-${node.nodeId}-issue`} accessibilityRole="alert" style={styles.issue}>{issue}</Text>
+      );
+    },
+    [issueTexts, testIDPrefix],
   );
   const bindLeading = React.useCallback(
     (node: WorkflowFlowNode, leading: React.ReactNode) => {
@@ -445,6 +470,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       renderSlot,
       renderFact,
       renderSubtitle,
+      renderIssue,
       renderMenu,
       bindLeading,
       header: canvasHeader,
@@ -458,6 +484,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       props.result,
       onNodeKeyDown,
       renderFact,
+      renderIssue,
       renderLabel,
       renderMenu,
       renderRowDecoration,
@@ -476,11 +503,13 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         onSelectNode={handleSelectNode}
         onEditStep={props.onEditStep}
         {...(runStates === undefined ? {} : { runStates })}
+        agentMarkForNode={agentMarkForNode}
         canvasEdit={canvasEdit}
         testIDPrefix={testIDPrefix}
       />
     ),
     [
+      agentMarkForNode,
       canvasEdit,
       handleSelectNode,
       projection,
@@ -819,7 +848,7 @@ const WorkflowCanvasDropTarget = React.memo(function WorkflowCanvasDropTarget(
           input: { draftId: carry.draftId, blockId: item.blockId },
           preview: {
             verb: t('workflows.editor.history.moveStep'),
-            target: workflowBlockReferenceLabel(block),
+            target: workflowBlockCardName(block),
             glyph: 'move',
           },
         },
@@ -859,7 +888,7 @@ const WorkflowCanvasGrip = React.memo(function WorkflowCanvasGrip(
 ): React.ReactElement {
   const { carry, block } = props;
   const sourceId = `${props.testIDPrefix}-grip-${block.id}:${carry.instance}`;
-  const label = workflowBlockReferenceLabel(block);
+  const label = workflowBlockCardName(block);
   const host = React.useRef<unknown>(null);
   useEntityDragSource(carry.runtime, {
     id: sourceId,
@@ -921,7 +950,7 @@ const WorkflowCanvasCardMenu = React.memo(function WorkflowCanvasCardMenu(props:
     ...(edit.copyYaml ? [{ ...copyWorkflowBlockYamlAction(edit.copyYaml, block), icon: 'file-text' as const }] : []),
     { ...removeWorkflowBlockAction(edit.context, block), icon: 'trash' },
   ];
-  return <WorkflowBlockActionsMenu blockLabel={workflowBlockReferenceLabel(block)} actions={actions} testID={props.testID} />;
+  return <WorkflowBlockActionsMenu blockLabel={workflowBlockCardName(block)} actions={actions} testID={props.testID} />;
 });
 
 /** What runs a step, read from the engine owner the List's step card reads, in the card's one subtitle line. */
@@ -953,7 +982,7 @@ function WorkflowCanvasRename(props: Readonly<{
     field?.focus();
     field?.select?.();
   }, []);
-  const label = workflowBlockReferenceLabel(props.block);
+  const label = workflowBlockCardName(props.block);
   return <InlineTextField style={styles.renameField} placeholderTone="ink" editor={{
     value: props.block.name ?? '', placeholder: label, controlRef,
     accessibilityLabel: `${t('workflows.editor.rename')} · ${label}`,
@@ -1015,6 +1044,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.border.default,
     marginHorizontal: theme.space.s4,
   },
+  issue: { ...Typography.variant('meta'), color: theme.colors.text.destructive, marginTop: theme.space.s4 },
   stepEngine: {
     ...Typography.variant('meta'),
     color: theme.colors.text.secondary,

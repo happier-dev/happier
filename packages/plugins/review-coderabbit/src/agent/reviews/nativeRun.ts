@@ -37,8 +37,8 @@ function createRuntime(
         throw new Error('CodeRabbit execution requires the host process service');
       }
       const reviewInput = request.input.structuredInput as ReviewStartInput;
-      const preflight = await preflightCodeRabbitReviewScope({
-        cwd: request.cwd, reviewInput, scope: reviewInput?.scmReviewScope, actions: context.services.actions, signal,
+      const preflight = preflightCodeRabbitReviewScope({
+        cwd: request.cwd, reviewInput, scope: reviewInput?.scmReviewScope, signal,
       });
       if (!preflight.ok) {
         return { status: 'failed', diagnostic: { code: 'coderabbit_scope_unsupported', severity: 'error', message: preflight.error } };
@@ -70,17 +70,14 @@ function createRuntime(
         const result = await child.wait();
         if (signal.aborted) return { status: 'cancelled' };
         const observed = result.termination.observed;
-        const folded = output.finish(observed.kind === 'exit' ? observed.exitCode : null);
+        const folded = output.finish(observed.kind === 'exit' ? observed.exitCode : null,
+          observed.kind === 'failed' ? observed.diagnostic : undefined);
         emit({ kind: 'output-delta', channel: 'assistant', text: folded.output });
         // A valid review document carries its own complete/partial/failed outcome.
         // Let the host normalize and materialize it even when the vendor exited unsuccessfully.
         if (folded.hasReviewResult) return { status: 'complete' };
-        if (observed.kind === 'failed') return { status: 'failed', diagnostic: {
-          code: observed.diagnostic.code, severity: 'error', message: 'The CodeRabbit process could not finish.',
-        } };
-        return {
-          status: 'failed', diagnostic: { code: folded.code, severity: 'error', message: folded.message },
-        };
+        if (observed.kind === 'failed') return { status: 'failed', diagnostic: observed.diagnostic };
+        return { status: 'failed', diagnostic: folded.diagnostic };
       } finally {
         subscription.dispose();
         try { await child.dispose(); }

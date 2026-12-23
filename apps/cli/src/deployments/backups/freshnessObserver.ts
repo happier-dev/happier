@@ -1,7 +1,7 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentBackupHistoryResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
+import { DeploymentBackupHistoryResultSchema } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import type { BackupNoticeHost } from '../deploymentSettlementNotices';
@@ -30,7 +30,7 @@ export function createBackupFreshnessObserver(
         }, async readBackupHistory(target) {
             const history = await executor.execute(DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1, target, context);
             if (!history.ok) throw createActionExecuteFailureError({ ok: false, errorCode: history.errorCode, error: history.errorCode });
-            return DeploymentBackupHistoryResultV1Schema.parse(history.result);
+            return DeploymentBackupHistoryResultSchema.parse(history.result);
         } }, observation);
     };
 }

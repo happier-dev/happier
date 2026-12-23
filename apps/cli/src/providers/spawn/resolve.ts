@@ -4,8 +4,13 @@ import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/pr
 import { createProviderBindingSecurityFingerprintV1, createProviderObservationAuthorizationFingerprintV1, createProviderManagedProbeRequestFingerprintV1, createProviderProbeRequestFingerprintV1, createProviderUsageRequestFingerprintV1, createProviderEndpointSetFingerprintV1, resolveProviderUsageRequestTargetV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { isProviderDestinationGrantFingerprintV2 } from '@happier-dev/protocol/providers/fingerprints';
 import { createProviderErrorV1, providerBindingIncompatibilityCodeV1 } from '@happier-dev/protocol/providers/errors';
+import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { ProviderModelLoadAuthorization } from '../modelManagement/load';
+import type { admitRuntimeProviderSavedSecret } from './runtimeCredential';
+import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { mergeProviderCatalogV1, resolveProviderCatalogReferenceV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { assessProviderEndpoint, normalizeProviderEndpointUrlSyntax } from '@happier-dev/protocol/providers/safety/url';
+import { readConfiguredProviderRequestRoutingV1, resolveProviderRequestRoutingFormatV1 } from '@happier-dev/protocol/providers/requestRoutingV1';
 import { resolveProviderGrantV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import type { AssessedProviderEndpoint } from '@happier-dev/protocol';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -302,18 +307,7 @@ export type ProviderModelLoadHostAuthorizationResult =
   | Readonly<{ status: 'error'; error: ProviderErrorV1 }>
   | Readonly<{
       status: 'authorized';
-      authorization: Readonly<{
-        ticket: ProviderModelLoadHostAuthorizationTicket;
-        source: 'trusted_local_contribution';
-        descriptor: ProviderModelLoadDescriptorV1;
-        endpoint: Readonly<{
-          endpointTemplateId: string;
-          endpointUrl: string;
-          endpointFingerprint: string;
-          publicHeaders: Readonly<Record<string, string>>;
-        }>;
-        credentialRef: ProviderProbeHostCredentialReference | null;
-      }>;
+      authorization: ProviderModelLoadAuthorization<ProviderModelLoadHostAuthorizationTicket, ProviderProbeHostCredentialReference>;
     }>;
 
 export type ResolveProviderSpawnAuthorizationInput = Readonly<{
@@ -693,16 +687,17 @@ export function resolveProviderProbeAuthorization(input: Readonly<{
  * custom descriptor or treats an ordinary cloud contribution as trusted
  * local management authority.
  */
-export function resolveProviderModelLoadAuthorization(input: Readonly<{
+export async function resolveProviderModelLoadAuthorization(input: Readonly<{
   request: ProviderModelLoadHostRequest;
-  accountSettings: unknown;
-  savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
-  savedSecretMaterializer: SavedSecretMaterializerV1;
+  snapshot: ActiveAccountSettingsSnapshot;
+  admitCredential: (record: ResolvedProviderConnectionRecord,
+    additionalCredentials: ProviderCredentialTransportV1['additionalCredentials']) => ReturnType<typeof admitRuntimeProviderSavedSecret>;
+  signal?: AbortSignal;
   providerSettings: ProviderSettingsV1;
   registry: ProviderContributionRegistryView;
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
   localCandidateUrlsByConnectionId?: ResolveProviderSpawnAuthorizationInput['localCandidateUrlsByConnectionId'];
-}>): ProviderModelLoadHostAuthorizationResult {
+}>): Promise<ProviderModelLoadHostAuthorizationResult> {
   const providerSettings = input.providerSettings;
   const resolution = resolveProviderConnectionForMachine({
     connectionId: input.request.connectionId,
@@ -731,12 +726,15 @@ export function resolveProviderModelLoadAuthorization(input: Readonly<{
   }
 
   const { descriptor, endpoint, credential, selectedTransport } = target;
+  const admission = credential ? await input.admitCredential(record, selectedTransport?.additionalCredentials) : undefined;
+  if (admission?.ok === false) return { status: 'error', error: admission.error };
+  const snapshot = admission?.snapshot ?? input.snapshot;
   const credentialReferenceResult = credential
     ? resolveProviderCredentialReference({
         providerSettings,
-        accountSettings: input.accountSettings,
-        savedSecretResources: input.savedSecretResources,
-        savedSecretMaterializer: input.savedSecretMaterializer,
+        accountSettings: snapshot.settings,
+        savedSecretResources: snapshot.savedSecretResources,
+        savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot, { isCurrent: () => !input.signal?.aborted }),
         connectionId: record.connectionId,
         machineId: input.request.machineId,
         credentialSlotId: credential.slotId,
@@ -770,6 +768,10 @@ export function resolveProviderModelLoadAuthorization(input: Readonly<{
     authorization: {
       ticket,
       source: 'trusted_local_contribution',
+      operationScope: {
+        registry: input.registry,
+        ...(reference.kind === 'apiKey' && admission ? { admittedPrimaryCredential: admission } : {}),
+      },
       descriptor,
       endpoint: {
         endpointTemplateId: endpoint.endpointTemplateId,
@@ -785,6 +787,7 @@ export function resolveProviderModelLoadAuthorization(input: Readonly<{
             connectionId: record.connectionId,
             machineId: input.request.machineId,
             reference,
+            admittedSnapshot: snapshot,
             transport: selectedTransport,
             protocol: endpoint.protocol,
           }
@@ -1015,6 +1018,7 @@ type ProviderSpawnSelectionResult = Readonly<
       modelNameCatalog: ReturnType<typeof readProviderModelNameCatalog>;
       model: ProviderModelDescriptorV1;
       modelSettings: AgentProviderBindingResolvedFacts['modelSettings'];
+      requestRoutingFormat: AgentProviderBindingResolvedFacts['requestRoutingFormat'];
       compatibility: ReturnType<typeof resolveProviderModelCompatibility>;
       compatibilityResult: Exclude<ReturnType<typeof resolveProviderModelCompatibility>['result'], { status: 'incompatible' }>;
       selectedCredentialTransport: ProviderCredentialTransportV1 | null;
@@ -1079,21 +1083,10 @@ export function resolveProviderSpawnSelection(
       : {}),
   });
   if (!model) return { ok: false, error: createProviderErrorV1('provider_model_not_found', errorContext) };
-  const requestedEffort = input.sessionConfigOptionOverrides?.overrides.reasoning_effort?.value;
-  const effortOption = readProviderReasoningEffortOption(model);
-  // Missing model facts are unknown, not a declaration that effort is unsupported.
-  // Preserve the requested override for the Agent when the source has no exact list.
-  if (requestedEffort != null && (
-    !canAgentApplyProviderReasoningEffort(adapter.support, requestedEffort)
-    || model.capabilities?.reasoningControls === 'unsupported'
-    || effortOption !== null && !effortOption.options?.some(option => option.value === requestedEffort)
-  )) {
-    return { ok: false, error: createProviderErrorV1('provider_model_config_option_unsupported', errorContext) };
-  }
   const configuredModelSettings = record.connection.modelSettings?.[model.id];
-  const modelSettings = configuredModelSettings?.temperature != null || configuredModelSettings?.maxTokens != null
-    ? configuredModelSettings : undefined;
-  if (modelSettings && adapter.adapter.supportsModelSettings !== true) {
+  const { requestRouting, ...generationSettings } = configuredModelSettings ?? {};
+  const hasGenerationSettings = generationSettings.temperature != null || generationSettings.maxTokens != null;
+  if (hasGenerationSettings && adapter.adapter.supportsModelSettings !== true) {
     return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent', errorContext) };
   }
   const compatibility = resolveProviderModelCompatibility({
@@ -1106,19 +1099,50 @@ export function resolveProviderSpawnSelection(
     adapterVersion: adapter.adapter.adapterVersion,
   });
   const compatibilityResult = compatibility.result;
+  const requestedEffort = input.sessionConfigOptionOverrides?.overrides.reasoning_effort?.value;
+  const effortOption = readProviderReasoningEffortOption(model);
+  // Missing model facts are unknown, not a declaration that effort is unsupported.
+  // Preserve the requested override for the Agent when the source has no exact list.
+  if (requestedEffort != null && (
+    !canAgentApplyProviderReasoningEffort(adapter.support, requestedEffort, model,
+      compatibilityResult.status === 'incompatible' ? undefined : compatibilityResult.selectedProtocol)
+    || model.capabilities?.reasoningControls === 'unsupported'
+    || effortOption !== null && !effortOption.options?.some(option => option.value === requestedEffort)
+  )) {
+    return { ok: false, error: createProviderErrorV1('provider_model_config_option_unsupported', errorContext) };
+  }
   if (compatibilityResult.status === 'incompatible') {
     return { ok: false, error: createProviderErrorV1(providerBindingIncompatibilityCodeV1(compatibilityResult), errorContext) };
   }
   if (compatibilityResult.status === 'experimental' && !compatibility.confirmed) {
     return { ok: false, error: createProviderErrorV1('provider_compatibility_unverified', errorContext) };
   }
+  const personalRequestRouting = input.teamCredentialResource ? undefined : readConfiguredProviderRequestRoutingV1(requestRouting);
+  let requestRoutingFormat: AgentProviderBindingResolvedFacts['requestRoutingFormat'];
+  if (personalRequestRouting !== undefined) {
+    const protocol = compatibilityResult.selectedProtocol;
+    const endpoint = record.endpoints.find(candidate => candidate.protocol === protocol);
+    const template = record.source.kind === 'contribution'
+      ? record.source.definition.endpointTemplates.find(candidate => candidate.id === endpoint?.endpointTemplateId)
+      : undefined;
+    const declaredRouting = endpoint && template?.protocol === protocol
+      ? resolveProviderRequestRoutingFormatV1(template.requestRouting, endpoint.normalizedUrl, personalRequestRouting)
+      : undefined;
+    if (record.deployment.kind !== 'external' || declaredRouting === undefined || !adapter.adapter.requestRoutingProtocols?.includes(protocol)) {
+      return { ok: false, error: createProviderErrorV1('provider_model_config_option_unsupported', errorContext) };
+    }
+    requestRoutingFormat = declaredRouting;
+  }
+  const modelSettings = personalRequestRouting !== undefined
+    ? { ...generationSettings, requestRouting: personalRequestRouting }
+    : hasGenerationSettings ? generationSettings : undefined;
   const selectedCredentialTransport = facts.credential ? selectProviderRuntimeCredentialTransportV1({
     transports: facts.credential.transports, protocol: compatibilityResult.selectedProtocol, agent: adapter.support,
   }) : null;
   if (facts.credential && !selectedCredentialTransport) return { ok: false,
     error: createProviderErrorV1('provider_credential_transport_unavailable', errorContext) };
   return { ok: true, selection: { connectionId, providerSettings, record, authorization, errorContext, adapter, facts,
-    modelNameCatalog, model, modelSettings, compatibility, compatibilityResult, selectedCredentialTransport } };
+    modelNameCatalog, model, modelSettings, requestRoutingFormat, compatibility, compatibilityResult, selectedCredentialTransport } };
 }
 
 type ProviderSpawnCredentialInput = Pick<ResolveProviderSpawnAuthorizationInput,
@@ -1163,7 +1187,7 @@ function completeProviderSpawnAuthorization(
   selection: Extract<ProviderSpawnSelectionResult, { ok: true }>['selection'],
 ): ProviderSpawnAuthorizationResult {
   const { connectionId, providerSettings, record, authorization: connectionAuthorization, errorContext, adapter, facts, modelNameCatalog, model,
-    modelSettings, compatibility, compatibilityResult, selectedCredentialTransport } = selection;
+    modelSettings, requestRoutingFormat, compatibility, compatibilityResult, selectedCredentialTransport } = selection;
   if (record.deployment.kind === 'managedLocal') {
     const managedPurposeBindingSnapshot = input.managedPurposeBindingSnapshot;
     const contributionSource = record.source.kind === 'contribution'
@@ -1283,7 +1307,7 @@ function completeProviderSpawnAuthorization(
     const binding: ManagedProviderBindingAuthorizationFacts = {
       v: 1,
       agentTargetKey: input.agentTargetKey,
-      selection: { connectionId, model: projectProviderModelReasoningForAgent(model, adapter.support) },
+      selection: { connectionId, model: projectProviderModelReasoningForAgent(model, adapter.support, compatibilityResult.selectedProtocol) },
       ...(modelSettings ? { modelSettings } : {}),
       ...(roleModels !== undefined ? { roleModels } : {}),
       contributionKey: contributionSource.contributionKey,
@@ -1436,10 +1460,11 @@ function completeProviderSpawnAuthorization(
     agentTargetKey: input.agentTargetKey,
     selection: {
       connectionId,
-      model: projectProviderModelReasoningForAgent(model, adapter.support),
+      model: projectProviderModelReasoningForAgent(model, adapter.support, compatibilityResult.selectedProtocol),
     },
     contributionKey: facts.contributionKey,
     ...(modelSettings ? { modelSettings } : {}),
+    ...(requestRoutingFormat !== undefined ? { requestRoutingFormat } : {}),
     endpoint: {
       endpointTemplateId: endpoint.endpointTemplateId,
       normalizedUrl: endpoint.normalizedUrl,

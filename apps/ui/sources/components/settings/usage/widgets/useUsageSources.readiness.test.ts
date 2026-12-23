@@ -51,13 +51,13 @@ it('starts each Sources revisit only after mounted Account binding, without a fa
                 if (!controller || !result.ready) return;
                 const unsubscribe = controller.subscribe(() => {
                     const snapshot = controller.getSnapshot();
-                    if (snapshot.machineReadFailed) failures.push(snapshot.error?.errorCode ?? 'missing_code');
+                    if (snapshot.machineReadError) failures.push(snapshot.machineReadError.errorCode);
                 });
                 attempts++;
                 void controller.discover();
                 return unsubscribe;
             }, [result.controller, result.ready]);
-            if (result.snapshot.machineReadFailed) failures.push(result.snapshot.error?.errorCode ?? 'missing_code');
+            if (result.snapshot.machineReadError) failures.push(result.snapshot.machineReadError.errorCode);
             return result;
         });
         await act(async () => {

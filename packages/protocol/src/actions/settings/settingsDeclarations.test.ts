@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, ACCOUNT_SETTING_ARTIFACTS, isAccountSettingsReadOnlySourceKeyV1 } from '../../account/settings/accountSettings.js';
-import { isApprovalRequiredByActionsSettings } from '../actionApprovalPolicy.js';
+import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from '../decisionAuthority.js';
 import { listUiFeatureToggleDefinitions } from './featurePreferenceMutations.js';
@@ -41,6 +41,18 @@ it('refuses shortcuts for catalog Actions without a UI execution surface and unk
   }
 });
 
+it('writes the paid automatic work Account preference through the Settings Action declaration', () => {
+  const declaration = readBuiltInSettingDeclarationV1('account.paidAutomaticWork');
+  expect(declaration).not.toBeNull();
+  if (!declaration) return;
+  const settings = accountSettingsParse({});
+  const bounded = { mode: 'bounded', perRunUsd: 2.5, perMonthUsd: 25 };
+  expect(readBuiltInAccountSettingValueV1(declaration, settings)).toEqual({ mode: 'unlimited' });
+  expect(buildBuiltInAccountSettingMutationV1(declaration, settings, bounded)).toEqual({ paidAutomaticWorkV1: bounded });
+  expect(buildBuiltInAccountSettingMutationV1(declaration, settings, { mode: 'manual' })).toEqual({ paidAutomaticWorkV1: { mode: 'manual' } });
+  expect(parseBuiltInAccountSettingValueV1(declaration, { ...bounded, perRunUsd: -2 })).toEqual({ success: false });
+});
+
 it('lets Settings Actions configure the existing Connected Account quota summaries', () => {
   const declaration = readBuiltInSettingDeclarationV1('connectedServices.quotaSummaryStrategy');
   expect(declaration).toBeTruthy();
@@ -63,6 +75,21 @@ it('stores a saved Workflow binding as an exact recipe reference through command
   }
 });
 
+it('sets and clears the Account default Subagents list through the declared Settings Action', () => {
+  const declaration = readBuiltInSettingDeclarationV1('subAgent.defaultSubagentsCrewId');
+  if (!declaration) throw new Error('Default Subagents preference is not declared');
+  const defaults = accountSettingsParse({});
+  expect(readBuiltInAccountSettingValueV1(declaration, defaults)).toBeNull();
+  const delta = buildBuiltInAccountSettingMutationV1(declaration, defaults, 'review-list');
+  expect(delta).toEqual({ defaultSubagentsCrewId: 'review-list' });
+  const saved = accountSettingsParse({ ...defaults, ...delta });
+  expect(readBuiltInAccountSettingValueV1(declaration, saved)).toBe('review-list');
+  expect(buildBuiltInAccountSettingMutationV1(declaration, saved, '')).toBeNull();
+  expect(buildBuiltInAccountSettingMutationV1(declaration, saved, { crewId: 'review-list' })).toBeNull();
+  expect(buildBuiltInAccountSettingMutationV1(declaration, saved, null)).toEqual({ defaultSubagentsCrewId: null });
+  expect(resolveBuiltInAccountSettingResetValueV1(declaration)).toEqual({ success: true, value: null });
+});
+
 it('lets Settings Actions enable and clear external GIF consent', () => {
   const declaration = readBuiltInSettingDeclarationV1('transcript.askBeforeLoadingExternalGifs');
   if (!declaration) throw new Error('External GIF consent preference is not declared');
@@ -71,6 +98,17 @@ it('lets Settings Actions enable and clear external GIF consent', () => {
   const changes = buildBuiltInAccountSettingMutationV1(declaration, settings, true);
   expect(readBuiltInAccountSettingValueV1(declaration, accountSettingsParse({ ...settings, ...changes }))).toBe(true);
   expect(resolveBuiltInAccountSettingResetValueV1(declaration)).toEqual({ success: true, value: false });
+});
+
+it('lets the expression picker save and reset its skin tone through Settings Actions', () => {
+  const declaration = BUILT_IN_SETTINGS_DECLARATIONS_V1.find(row => row.storage?.key === 'expressionSkinTone');
+  if (!declaration) throw new Error('Expression skin tone preference is not declared');
+  const settings = accountSettingsParse({});
+  expect(readBuiltInAccountSettingValueV1(declaration, settings)).toBe('default');
+  const changes = buildBuiltInAccountSettingMutationV1(declaration, settings, 'mediumDark');
+  expect(readBuiltInAccountSettingValueV1(declaration, accountSettingsParse({ ...settings, ...changes }))).toBe('mediumDark');
+  expect(parseBuiltInAccountSettingValueV1(declaration, 'unknown')).toEqual({ success: false });
+  expect(resolveBuiltInAccountSettingResetValueV1(declaration)).toEqual({ success: true, value: 'default' });
 });
 
 it('exposes deletion reminder lead time to the existing Settings Actions with one shared default', () => {
@@ -203,12 +241,14 @@ describe('Collection deletion approval presentation', () => {
     const spec = getActionSpec('settings.invoke');
     const input = { anchor, input: { kind: 'collection_space', entityKind, mutation: { op: 'delete', spaceId: 'saved' } } };
     expect(spec.safetyForInput?.(input)).toBe('danger');
-    expect(isApprovalRequiredByActionsSettings('settings.invoke', accountSettingsParse({}).actionsSettingsV1,
-      { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } }, undefined, undefined, input)).toBe(true);
+    const ownPress = { actionId: spec.id, spec, settings: accountSettingsParse({}).actionsSettingsV1,
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } } as const;
+    expect(resolveActionApprovalRouting({ ...ownPress, input })).toMatchObject({ required: false, uiConfirmationRequired: true });
     const reset = { anchor, input: { kind: 'collection_space', entityKind, mutation: { op: 'resetDefault' } } };
     expect(spec.safetyForInput?.(reset)).toBe('safe');
-    expect(isApprovalRequiredByActionsSettings('settings.invoke', accountSettingsParse({}).actionsSettingsV1,
-      { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } }, undefined, undefined, reset)).toBe(false);
+    const resetPress = resolveActionApprovalRouting({ ...ownPress, input: reset });
+    expect(resetPress.required).toBe(false);
+    expect(resetPress.uiConfirmationRequired).toBeUndefined();
   });
 });
 

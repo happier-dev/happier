@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { HAPPIER_COMMUNITY_CATALOG_URL, communityIndexListingUrlV1 } from '@happier-dev/protocol/registries';
+import { communityIndexListingUrlV1 } from '@happier-dev/protocol/registries';
 
 import { createStoreData } from './storeData.js';
 
-const CATALOG_URL = 'https://community.happier.dev/v1/community-index/catalog.json';
+const CATALOG_URL = 'https://api.happier.dev/v1/community-index/catalog.json';
 
 describe('Store listing navigation', () => {
   it('revalidates each Community visit and retains static catalog reads', async () => {
     const calls = [];
-    const listing = new URL(communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, 'starlight'));
+    const listing = new URL(communityIndexListingUrlV1(CATALOG_URL, 'starlight'));
     listing.searchParams.set('creatorProfile', '1');
     let status = 'live';
     const store = createStoreData(async (url, init) => {
@@ -43,7 +43,7 @@ describe('Store listing navigation', () => {
 
   it('opts into a disclosed creator profile while accepting older detail responses and refusing another listing', async () => {
     const itemId = 'profiled-listing';
-    const listingUrl = new URL(communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, itemId));
+    const listingUrl = new URL(communityIndexListingUrlV1(CATALOG_URL, itemId));
     listingUrl.searchParams.set('creatorProfile', '1');
     let responseKind = 'disclosed';
     const detail = (summaryItemId, creatorProfile) => ({
@@ -154,7 +154,7 @@ describe('Store listing navigation', () => {
   });
 
   it('fetches exact live Community version payload and surfaces restricted refusals', async () => {
-    const versionUrl = 'https://community.happier.dev/v1/community-index/listings/fresh-flow/versions/2';
+    const versionUrl = 'https://api.happier.dev/v1/community-index/listings/fresh-flow/versions/2';
     let restricted = false;
     const store = createStoreData(async (url) => {
       if (url === versionUrl) {

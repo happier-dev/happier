@@ -1,5 +1,5 @@
 // Happier Store: one presentation for every kind, a listing sheet, and an honest "Add to Happier".
-import { HAPPIER_COMMUNITY_SOURCE_ID, communityStoreListingPageUrlV1, readCommunityStoreListingPageSlugV1 } from '@happier-dev/protocol/registries';
+import { COMMUNITY_INDEX_PRESENT_USER_REPORT_KINDS_V1, HAPPIER_COMMUNITY_SOURCE_ID, communityStoreListingPageUrlV1, readCommunityStoreListingPageSlugV1 } from '@happier-dev/protocol/registries';
 import { mountNav, mountFooter, armReveals, armCopy, isDark, reduced, onTheme } from '../engines/lab-shim.js';
 import { createField } from '../engines/field.js';
 import { fieldOptions, skyOptions } from '../engines/calm.js';
@@ -526,6 +526,40 @@ document.addEventListener('click', (e) => {
   else if (t.matches('[data-add-close]')) closeAdd();
 });
 
+const reportKindLabels = { abuse: 'Abuse', malware: 'Malware', impersonation: 'Impersonation', copyright_dmca: 'Copyright' };
+
+document.addEventListener('change', event => {
+  const target = event.target;
+  if (!(target instanceof HTMLSelectElement) || !target.matches('[data-store-report] select[name="kind"]')) return;
+  const consent = target.form.querySelector('[data-copyright-consent]');
+  consent.hidden = target.value !== 'copyright_dmca';
+  consent.querySelector('input').required = !consent.hidden;
+});
+document.addEventListener('submit', async event => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement) || !form.matches('[data-store-report]')) return;
+  event.preventDefault();
+  if (!form.reportValidity()) return;
+  const data = new FormData(form);
+  const button = form.querySelector('button[type="submit"]');
+  if (button.disabled) return;
+  const status = form.querySelector('[role="status"]');
+  button.disabled = true;
+  status.textContent = '';
+  try {
+    const result = await storeData.report(form.dataset.itemId, { kind: data.get('kind'), details: data.get('details') });
+    if (result.ok) {
+      status.dataset.sent = 'true';
+      status.textContent = 'Report sent to this Store’s moderators.';
+      return;
+    }
+    status.textContent = `Report refused (${result.cause?.error ?? result.cause?.code ?? result.status}).`;
+  } catch {
+    status.textContent = 'The report could not be sent. Try again.';
+  }
+  button.disabled = false;
+});
+
 /* Spotlight follows the pointer over rows and job cards (one listener, one frame) */
 let spotRaf = 0, spotEvt = null;
 document.addEventListener('pointermove', (e) => {
@@ -552,7 +586,7 @@ let previewDispose = null;
 const clearCommunityPreview = () => { previewDispose?.(); previewDispose = null; };
 function mountLiveCommunityPreview(container, it, page) {
   clearCommunityPreview();
-  if (!container || !it?.slug?.startsWith('item-community-') || (it.kind !== 'workflow' && it.kind !== 'designTemplate')) return;
+  if (!container || !it?.slug?.startsWith('item-community-') || !['workflow', 'designTemplate', 'designSystem', 'asset'].includes(it.kind)) return;
   let cancelled = false;
   let innerDispose = null;
   previewDispose = () => { cancelled = true; innerDispose?.(); innerDispose = null; };
@@ -607,9 +641,23 @@ function listingStrip(it) {
   if (it.covers?.length) out.push(['Covers', nOf(it.covers.length, 'topic')]);
   return out.slice(0, 4);
 }
+function listingReport(it) {
+  return it.reportItemId ? `<details data-listing-report>
+          <summary>Report listing</summary>
+          <form data-store-report data-item-id="${esc(it.reportItemId)}">
+            <label>Reason <select name="kind" required>${COMMUNITY_INDEX_PRESENT_USER_REPORT_KINDS_V1.map(kind =>
+              `<option value="${esc(kind)}">${esc(reportKindLabels[kind] ?? kind)}</option>`).join('')}</select></label>
+            <label>What is wrong? <textarea name="details" required></textarea></label>
+            <label data-copyright-consent hidden><input type="checkbox" name="consent">I have a good-faith belief that this use is unauthorized by the copyright owner, its agent, or the law.</label>
+            <button type="submit" class="btn btn--ghost">Send report</button>
+            <p role="status" aria-live="polite"></p>
+          </form>
+        </details>` : '';
+}
+
 function listingBody(it, { related = '#page-', lede = null } = {}) {
   const page = related !== '#item-';
-  const k = KIND[it.kind], verified = verifiedLabel(it), src = DATA.sources[it.sourceId];
+  const k = KIND[it.kind], verified = verifiedLabel(it), src = DATA?.sources[it.sourceId];
   const needs = it.kind === 'app' ? ['A Machine that can run Docker Compose; Happier can set one up'] : it.needs || [];
   const rel = relatedOf(it);
   const meta = [
@@ -632,8 +680,12 @@ function listingBody(it, { related = '#page-', lede = null } = {}) {
   const aboutHtml = isCommunity
     ? [desc ? `<p>${esc(desc)}</p>` : '', more ? renderCommunityListingMarkdown(more) : ''].filter(Boolean).join('')
     : [desc, more].filter(Boolean).map((p) => `<p>${esc(p)}</p>`).join('');
+  const gallery = it.galleryImageUrls?.length ? `<section><h2>Gallery</h2><ul class="ls__gallery" role="list">${
+    it.galleryImageUrls.map((url, index) => `<li><img data-listing-media src="${esc(url)}" alt="Gallery image ${index + 1}" loading="lazy" decoding="async"></li>`).join('')
+  }</ul></section>` : '';
   return `<div class="lp__body">
       <div class="lp__main-col">
+        ${gallery}
         ${aboutHtml ? `<section><h2>About</h2>${aboutHtml}</section>` : ''}
         ${it.covers?.length ? `<section><h2>What it covers</h2><ul class="ls__tags">${it.covers.map((c) => `<li>${esc(c)}</li>`).join('')}</ul></section>` : ''}
         ${runs}
@@ -654,7 +706,7 @@ function listingBody(it, { related = '#page-', lede = null } = {}) {
 }
 function itemHTML(it) {
   const k = KIND[it.kind], verified = verifiedLabel(it);
-  const headline = DATA.discoveryCopy[it.slug] || firstSentence(it.description) || it.title;
+  const headline = DATA?.discoveryCopy[it.slug] || firstSentence(it.description) || it.title;
   const meta = [
     `<span>${publisherByline(it, 'Unknown publisher')}</span>`,
     verified ? `<span class="v">${ICON.check}${esc(verified)}</span>` : '',
@@ -666,7 +718,7 @@ function itemHTML(it) {
   const step = (x, dir) => x ? `<a class="icon-btn" href="#${x.slug}" aria-label="${dir === 'prev' ? 'Previous' : 'Next'}: ${esc(x.title)}" title="${esc(x.title)}">${ICON[dir === 'prev' ? 'left' : 'right']}</a>` : `<span class="icon-btn" aria-disabled="true" style="opacity:.3">${ICON[dir === 'prev' ? 'left' : 'right']}</span>`;
   sheetSteps.innerHTML = step(prev, 'prev') + step(next, 'next');
   return `<div class="ls">
-    <div class="ls__stage" aria-hidden="true" data-sheet-stage><div class="lp__float">${markHTML(it, 'mark--xl').replace(' loading="lazy"', '')}</div></div>
+    <div class="ls__stage" data-sheet-stage><div class="lp__float">${markHTML(it, 'mark--xl').replace(' loading="lazy"', '')}</div></div>
     <div class="id ls__id">
       <span class="id__kicker">${esc(k.one)} · ${esc(it.category)}</span>
       <h2 class="id__name" id="sheet-title" tabindex="-1">${esc(it.title)}</h2>
@@ -679,6 +731,7 @@ function itemHTML(it) {
     </div>
     ${strip.length ? `<dl class="ls__strip" style="--n:${strip.length}">${strip.map(([a, b]) => `<div><dt>${esc(a)}</dt><dd>${esc(b)}</dd></div>`).join('')}</dl>` : ''}
     ${listingBody(it, { related: '#item-', lede: headline })}
+    ${listingReport(it)}
   </div>`;
 }
 
@@ -745,13 +798,13 @@ sheetBody?.addEventListener('click', (e) => {
 });
 scrim?.addEventListener('click', closeSheetViaHistory);
 
-function showListingRefusal(refusal, slug, page) {
+function showListingRefusal(refusal, slug, page, signal) {
   const title = refusal.status === 'restricted' ? 'This listing is restricted' : 'Listing not found';
   const description = refusal.status === 'restricted' ? refusal.reason : 'This listing is no longer available.';
   if (page) {
     closeSheet();
-    showPage({ title, slug }, `<div class="empty"><h1 id="lp-title" tabindex="-1">${title}</h1>
-      <p>${esc(description)}</p><a class="btn btn--ghost" href="#store">Back to Store</a></div>`);
+    showPage({ title, slug }, () => `<div class="empty"><h1 id="lp-title" tabindex="-1">${title}</h1>
+      <p>${esc(description)}</p><a class="btn btn--ghost" href="#store">Back to Store</a></div>`, signal);
   } else {
     showStore();
     sheetSteps.replaceChildren();
@@ -759,14 +812,42 @@ function showListingRefusal(refusal, slug, page) {
   }
 }
 
-let detailNavigation;
+function reconcileListingIndex(surface, stageSelector, renderListing) {
+  const stage = surface.querySelector(stageSelector);
+  if (!stage) return;
+  const active = document.activeElement;
+  const focused = surface.contains(active);
+  const template = document.createElement('template');
+  template.innerHTML = renderListing();
+  const replacementStage = template.content.querySelector(stageSelector);
+  const isReport = node => node instanceof HTMLElement && node.hasAttribute('data-listing-report');
+  const report = [...stage.parentNode.children].find(isReport);
+  const children = [...replacementStage.parentNode.childNodes].filter(child => !report || !isReport(child));
+  const stageIndex = children.indexOf(replacementStage);
+  // Keep the live viewer and the visitor's report connected while listing facts change.
+  for (const child of [...stage.parentNode.childNodes]) {
+    if (child !== stage && child !== report) child.remove();
+  }
+  stage.before(...children.slice(0, stageIndex));
+  stage.after(...children.slice(stageIndex + 1));
+  armCopy(surface);
+  if (focused && !active.isConnected) surface.querySelector('h1, h2')?.focus({ preventScroll: true });
+  quietField();
+}
+
+let detailNavigation, reconcileColdListing;
 async function route() {
-  if (!DATA) return;
   detailNavigation?.abort();
+  reconcileColdListing = undefined;
   const hash = location.hash;
   const h = hash.slice(1);
   const kind = KINDS.find((item) => storeKindAnchor(item.id) === h);
-  if (kind) { closeSheet(); showStore(); setKind(kind.id, { scroll: true }); return; }
+  if (kind) {
+    closeSheet();
+    showStore();
+    if (DATA) setKind(kind.id, { scroll: true });
+    return;
+  }
   const page = h.startsWith('page-');
   if (page || h.startsWith('item-')) {
     const communityItemId = readCommunityStoreListingPageSlugV1(hash);
@@ -776,18 +857,24 @@ async function route() {
     detailNavigation = navigation;
     const it = await storeData.detail(slug, navigation.signal).catch(() => null);
     if (navigation.signal.aborted || location.hash !== hash) return;
-    if (it?.status) { showListingRefusal(it, slug, page); return; }
+    if (it?.status) { showListingRefusal(it, slug, page, navigation.signal); return; }
     if (!it || !KIND[it.kind]) { closeSheet(); showStore(); return; }
     BY_SLUG.set(it.slug, it);
+    const renderListing = () => page ? pageHTML(it) : itemHTML(it);
+    if (!DATA) reconcileColdListing = () => {
+      if (navigation.signal.aborted || location.hash !== hash) return;
+      BY_SLUG.set(it.slug, it);
+      reconcileListingIndex(page ? pageEl : sheetBody, page ? '[data-stage]' : '[data-sheet-stage]', renderListing);
+    };
     if (page) {
       closeSheet();
-      showPage(it, pageHTML(it));
-      mountLiveCommunityPreview(pageEl.querySelector('[data-stage]'), it, true);
+      showPage(it, renderListing, navigation.signal);
       return;
     }
-    showStore(); openSheet(itemHTML(it), KIND[it.kind].label, pageHref(it));
+    showStore(); openSheet(renderListing(), KIND[it.kind].label, pageHref(it));
     mountLiveCommunityPreview(sheetBody.querySelector('[data-sheet-stage]'), it, false);
   } else if (h.startsWith('job-')) {
+    if (!DATA) return;
     const j = DATA.jobs.find((x) => 'job-' + x.id === h);
     showStore(); if (j) openSheet(jobHTML(j), 'Browse by job'); else closeSheet();
   } else { closeSheet(); showStore(); }
@@ -843,22 +930,26 @@ const baseTitle = document.title;
 
 function showStore() {
   if (mode === 'store') return Promise.resolve();
+  clearCommunityPreview();
   mode = 'store';
   const swap = () => { storeEl.removeAttribute('data-mode'); pageEl.hidden = true; pageEl.innerHTML = ''; document.title = baseTitle; scrollTo(0, storeScroll); stageArt?.destroy(); stageArt = null; quietField(); };
   return transition(swap);
 }
-function showPage({ title, slug }, html) {
+function showPage(item, renderListing, signal) {
+  const { title, slug } = item;
   if (mode === 'store') storeScroll = scrollY;
   mode = 'page';
   const swap = () => {
+    if (signal?.aborted) return;
     storeEl.setAttribute('data-mode', 'page');
     pageEl.hidden = false;
-    pageEl.innerHTML = html;
+    pageEl.innerHTML = renderListing();
     document.title = `${title} · Happier Store`;
     scrollTo(0, 0);
     stageArt?.destroy();
     const stage = pageEl.querySelector('[data-stage]');
     stageArt = stage ? attachDots(stage, { scene: 'listing', seed: seedOf(slug), theme: theme(), pitch: 5 }) : null;
+    mountLiveCommunityPreview(stage, item, true);
     quietField();
     pageEl.querySelector('#lp-title')?.focus({ preventScroll: true });
   };
@@ -899,13 +990,14 @@ function doesList(it) {
 
 // Steps follow the list the listing was opened from; its position counts against that list's full size.
 function stepOf(it) {
+  if (!DATA) return { prev: null, next: null, i: 0, n: null };
   const v = viewOf(it.kind, state.kind === it.kind ? state.source : null);
   const list = v.rows.length ? v.rows : previewOf(it.kind); const i = list.findIndex(item => item.slug === it.slug);
   if (i < 0) return { prev: null, next: null, i: 0, n: null };
   return { prev: list[i - 1] || null, next: list[i + 1] || null, i, n: v.rows.length ? v.total : null };
 }
 function relatedOf(it) {
-  const neighbors = ofKind(it.kind).filter(x => x.slug !== it.slug);
+  const neighbors = DATA ? ofKind(it.kind).filter(x => x.slug !== it.slug) : [];
   const same = neighbors.filter(x => x.category === it.category);
   const kin = neighbors.filter(x => x.category !== it.category);
   return { list: [...same, ...kin].slice(0, 3), byCategory: same.length > 0 };
@@ -915,9 +1007,9 @@ function pageHTML(it) {
   const k = KIND[it.kind];
   const v = it.publisher?.verification;
   const verified = v === 'github-account' ? 'Verified GitHub account' : v === 'domain' ? 'Verified domain' : v === 'happier-reviewed' ? 'Made by Happier' : null;
-  const headline = DATA.discoveryCopy[it.slug] || firstSentence(it.description) || it.title;
+  const headline = DATA?.discoveryCopy[it.slug] || firstSentence(it.description) || it.title;
   const { prev, next, i, n } = stepOf(it);
-  const src = DATA.sources[it.sourceId];
+  const src = DATA?.sources[it.sourceId];
   const needs = it.kind === 'app' ? ['A Machine that can run Docker Compose; Happier can set one up'] : it.needs || [];
   const rel = relatedOf(it);
   const site = safeUrl(it.links?.website) || safeUrl(it.links?.docs) || safeUrl(it.links?.repository);
@@ -950,8 +1042,9 @@ function pageHTML(it) {
       </div>
       ${step(next, 'next')}
     </header>
-    <div class="lp__stage card-surface" aria-hidden="true" data-stage><div class="lp__float">${markHTML(it, 'mark--xl').replace(' loading="lazy"', '')}</div></div>
-    ${listingBody(it, { lede: headline })}`;
+    <div class="lp__stage card-surface" data-stage><div class="lp__float">${markHTML(it, 'mark--xl').replace(' loading="lazy"', '')}</div></div>
+    ${listingBody(it, { lede: headline })}
+    ${listingReport(it)}`;
 }
 
 addEventListener('keydown', (e) => {
@@ -1050,6 +1143,7 @@ let artTimer = 0;
 addEventListener('resize', () => { clearTimeout(artTimer); artTimer = setTimeout(() => { featureArt?.set({ scene: innerWidth < 760 ? 'horizon' : 'rise' }); quietField(); }, 120); });
 
 /* ── Boot ──────────────────────────────────────────────────────────────── */
+route();
 load().then(() => {
   paintKinds();
   input.placeholder = innerWidth < 560 ? `Search ${fmtN(DATA.total)} listings` : `Search ${fmtN(DATA.total)} apps, MCP servers, skills, agents…`;
@@ -1057,7 +1151,9 @@ load().then(() => {
   refreshRows();
   const d = fmtDate(DATA.snapshotAt);
   $('[data-snapshot]').textContent = `Listings from the public catalogue${d ? `, captured ${d}` : ''}.`;
-  route();
+  if (isBrowseRoute(location.hash) || location.hash.startsWith('#job-')) route();
+  else reconcileColdListing?.();
+  reconcileColdListing = undefined;
 }).catch(() => {
   view.setAttribute('aria-busy', 'false');
   view.innerHTML = `<div class="empty"><h2>The Store couldn’t load</h2><p>The listing snapshot didn’t arrive. Reload to try again.</p><button class="btn btn--ghost" type="button" onclick="location.reload()">Reload</button></div>`;

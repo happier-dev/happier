@@ -1,7 +1,7 @@
 export { DatabaseAccessReadResultV1Schema, type DatabaseAccessReadResultV1 } from './accessRead.js';
 export { readDatabaseValueDraft, toDatabaseValueDraft, type DatabaseValueDraft } from './valueDraft.js';
 export {
-    DatabaseStatementReadSavedQueryInputV1Schema, SavedDatabaseQueryReadResultV1Schema,
+    DatabaseMaximumBytesBilledV1Schema, DatabaseStatementReadSavedQueryInputV1Schema, SavedDatabaseQueryReadResultV1Schema,
     SavedDatabaseQueryRefV1Schema, SavedDatabaseQueryRevisionContentV1Schema, SavedDatabaseQueryStatementOperandV1Schema,
     SavedDatabaseQueryTrustStatusV1Schema, SavedDatabaseQueryV1Schema,
     type DatabaseStatementReadSavedQueryInputV1, type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1,
@@ -139,7 +139,8 @@ export { DatabaseReadAccessAttachInputV1Schema, DatabaseReadAccessCreateInputV1S
 export { DatabaseConnectionRefV1Schema, DatabaseConnectionTargetV1Schema, type DatabaseConnectionTargetV1 } from './projections.js';
 export { DatabaseManualTargetV1Schema } from './projections.js';
 export { DatabaseOperationInputV1Schema } from './projections.js';
-export { DatabaseOperationResultV1Schema } from './projections.js';
+export { DatabaseOperationResultV1Schema, DatabaseStatementAdmissionPricingV1ProtocolSchema, DatabaseStatementSourcePricingV1ProtocolSchema,
+    DatabaseStatementCostV1ProtocolSchema, type DatabaseStatementCostV1 } from './projections.js';
 export { DatabaseReadStatementInputV1Schema } from './projections.js';
 export { DatabaseRelationStructureInputV1Schema } from './projections.js';
 export { DatabaseRelationV1Schema } from './projections.js';
@@ -331,9 +332,11 @@ export {
     TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
     TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
     TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
+    TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1,
     TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1,
     TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_LOCAL_ID_V1,
     TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1,
+    TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1,
     TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1,
     TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1,
     DATABASE_ACTION_IDS_V1,

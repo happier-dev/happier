@@ -31,7 +31,7 @@ import { consumeDeferredCliApprovalResult } from '@/session/actions/approvals/de
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -334,6 +334,40 @@ describe('Machine access headless Action transport', () => {
       });
       expect(stdout.json()).toMatchObject({ ok: false, error: { code: 'present_user_required' } });
     } finally { stdout.restore(); process.exitCode = previousExitCode; }
+  });
+  it('keeps a removal request open when the Home refuses the terminal that approved it', async () => {
+    let requests = 0;
+    app = fastify();
+    app.delete('/v1/machines/machine/access', async (_, reply) => { requests++; return reply.code(403).send({ error: 'present_user_required' }); });
+    await app.ready();
+    restore = installAxiosFastifyAdapter({ app, origin: 'http://access.test' });
+    let stored: ReturnType<typeof ApprovalRequestV2Schema.parse> | undefined;
+    const save = (request: unknown) => { stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request))); };
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createAccountServerActionDeps({ token: 'test-token', serverId: 'home', serverHttpBaseUrl: 'http://access.test' }),
+      actionAutomations: createEmptyActionAutomationPort('alice'),
+      isApprovalExecutionOriginCurrent: async () => true,
+      admitOpenApprovalDecision: () => ({ kind: 'local' }),
+      approvalsCreate: async ({ request }) => { save(request); return { artifactId: 'approval' }; },
+      approvalsGet: async () => stored ?? null,
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        const transition = decideApprovalRequestTransition(stored!, request, { expectedStatus });
+        if (!transition.ok) return transition;
+        save(request);
+        return { ok: true };
+      },
+    });
+    const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home',
+      serverIdentityId: 'srv_home', runtimeAccountId: 'alice', actionRequestId: 'remove-share' } as const;
+    expect(await executor.execute('machines.access.grant.remove',
+      { serverId: 'home', machineId: 'machine', principal: { kind: 'account', accountId: 'bob' } }, context))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    const asked = stored;
+    expect(await executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'approve' }, context))
+      .toMatchObject({ ok: false, errorCode: 'present_user_required', effectAttempted: false });
+    expect(requests).toBe(1);
+    expect({ ...stored, updatedAtMs: asked?.updatedAtMs }).toEqual(asked);
   });
   it('returns a pending Machine grant from CLI --yes without sending a decision', async () => {
     const actionId = 'machines.access.grant.set';

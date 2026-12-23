@@ -11,6 +11,8 @@ import { readGithubPositiveDecimal } from '../observations/githubProviderContrac
 import { classifyGithubResponseFailure, classifyGithubTransportFailure, isGithubSuccessStatus, isGithubWriteResponseAmbiguous } from '../triage/errors.js';
 import { githubCiRepositoryUrl, readExactGithubRun, requestGithubCiJson, GithubCiReadError } from './reads.js';
 import { githubRecord as record } from './mapping.js';
+import { GITHUB_CI_ACTION_IDS_V1 } from './actionIds.js';
+import { defineGithubAccountHttpActions } from './accountHttpActions.js';
 import { binding } from './contribution.js';
 import { GITHUB_DEPLOYMENT_REVIEW_TARGET_ACTIONS_V1 } from './deploymentReviewTarget.js';
 
@@ -139,18 +141,23 @@ export async function executeGithubDeploymentActionV1<K extends DeploymentOperat
   return result as ForgeCiActionResultByOperationV1[K];
 }
 
-export const GITHUB_DEPLOYMENT_ACTIONS_V1 = {
+const deploymentActions = {
   ...GITHUB_DEPLOYMENT_REVIEW_TARGET_ACTIONS_V1,
-  'github/actions/deployments-list': binding('listDeployments', 'Read pending deployments', 'Reads the selected run pending deployment environments and current eligibility.'),
-  'github/actions/deployment-history-read': binding('readDeploymentHistory', 'Read deployment review history', 'Reads deployment review history only when requested.'),
-  'github/actions/deployment-approve': {
+  [GITHUB_CI_ACTION_IDS_V1.listDeployments]: binding('listDeployments', 'Read pending deployments', 'Reads the selected run pending deployment environments and current eligibility.'),
+  [GITHUB_CI_ACTION_IDS_V1.readDeploymentHistory]: binding('readDeploymentHistory', 'Read deployment review history', 'Reads deployment review history only when requested.'),
+  [GITHUB_CI_ACTION_IDS_V1.approveDeployment]: {
     ...binding('approveDeployment', 'Approve deployment', 'Approves exactly the selected pending environments with the supplied comment after fresh eligibility checks.', 'writesRemote', {
       title: 'Approve this deployment?', body: 'Approve only the selected pending environments with the supplied review comment.', confirmLabel: 'Approve',
     }), confirmationWhen: { presentUserUi: false as const },
   },
-  'github/actions/deployment-reject': {
+  [GITHUB_CI_ACTION_IDS_V1.rejectDeployment]: {
     ...binding('rejectDeployment', 'Reject deployment', 'Rejects exactly the selected pending environments with the supplied comment after fresh eligibility checks.', 'writesRemote', {
       title: 'Reject this deployment?', body: 'Reject only the selected pending environments with the supplied review comment.', confirmLabel: 'Reject',
     }), confirmationWhen: { presentUserUi: false as const },
   },
 };
+
+const deploymentRoles = defineGithubAccountHttpActions(deploymentActions, 'inheritPurpose');
+export const GITHUB_ACCOUNT_DEPLOYMENT_ACTIONS_V1 = deploymentRoles.account;
+export const GITHUB_NATIVE_DEPLOYMENT_ACTIONS_V1 = deploymentRoles.native;
+export const GITHUB_DEPLOYMENT_ACTIONS_V1 = { ...deploymentRoles.account, ...deploymentRoles.native };

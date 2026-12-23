@@ -43,7 +43,7 @@ import { readNativeComposeProjectVolumeNames, selectNativeComposePreviewVolumeNa
 import { removeUnusedNativeComposeNetworks } from './nativeComposeNetworks';
 import { assertNativeComposeSharedDataPaths, createNativeComposeIncumbentBindReader, projectNativeComposeSharedData, seedNativeComposeSharedData,
     type NativeComposeSharedDataInput, type NativeComposeSharedDataPlan } from './nativeComposeSharedData';
-import { isDeploymentSourceUnchangedManifestInput } from '@/deployments/targets/ownServer/exactCommitRelease';
+import { isDeploymentSourceUnchangedManifestInput, readDeploymentSourceNativeOriginForHost } from '@/deployments/targets/ownServer/exactCommitRelease';
 import { readNativeComposeEngine, readNativeComposeProjectContainers, assertNativeComposeAvailable, retainNativeDockerContainerRemoval, type NativeComposeEngineFacts } from './nativeComposeEngine';
 import { createNativeComposeGenerationProof, nativeComposeCompletedServices } from './nativeComposeGeneration';
 import { observeDockerEngine, openDockerEngineEvents, type DockerEngineEventSource } from './dockerEngineObservation';
@@ -931,7 +931,7 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
     };
 }
 
-function nativeRefusal(reason: string, step = 'deployment.native', errorCode: string | null = null,
+function nativeRefusal(reason: string, step = 'deployment.native', errorCode: string | null = reason,
     effectAttempted?: true, nativeCompose?: DeploymentNativeComposeFailureV1, registryCause?: ActionFailureCauseV1): never {
     const failureCause: ActionFailureCauseV1 = registryCause ?? { phase: `${step}.${reason}`, errorClass: 'Error', errorCode, httpStatus: null };
     let details: { requiredFact: string; remedy: string; nativeCompose: DeploymentNativeComposeFailureV1 } | undefined;
@@ -967,8 +967,11 @@ export function resolveNativeComposeCandidateProjectName(admissionProjectName: s
 function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInput, 'envPort'>
     & Readonly<{ envPort?: DeploymentExecEnvPortV1 }>,
     candidate?: Readonly<{ admissionProjectName: string; startFirst?: true }>): NativeComposeEnvironmentProject {
+    const nativeOrigin = readDeploymentSourceNativeOriginForHost(input.source);
     const projectName = resolveEnvironmentComposeProjectName({ environmentInstanceId: input.source.environmentInstanceId,
         services: input.services, ...(input.physicalProjectName ? { physicalProjectName: input.physicalProjectName } : {}) });
+    const adoptedOrigin = nativeOrigin && nativeOrigin.projectName === projectName && nativeOrigin.dockerEndpoint === input.expectedEngineId
+        ? nativeOrigin : undefined;
     const admissionProjectName = candidate?.admissionProjectName ?? projectName;
     const files = [...input.files];
     const profiles = [...(input.profiles ?? [])];
@@ -1143,8 +1146,9 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         isUnchangedManifestSource: path => isDeploymentSourceUnchangedManifestInput(input.source, path),
     });
     const generation = createNativeComposeGenerationProof({ projectName, run: (args, signal) => run(args, signal), pin });
-    const nativeGeneration = async (signal?: AbortSignal) => (await generation.snapshot(signal)).rows
-        .map(row => ({ id: row.Id, restartCount: row.RestartCount })).sort((a, b) => a.id.localeCompare(b.id));
+    const nativeGeneration = async (signal?: AbortSignal, snapshot?: Awaited<ReturnType<typeof generation.snapshot>>) =>
+        (snapshot ?? await generation.snapshot(signal)).rows.map(row => ({ id: row.Id, restartCount: row.RestartCount }))
+            .sort((a, b) => a.id.localeCompare(b.id));
     const inspectGeneration = (current: NativeComposeProjectRender, identity: ReturnType<typeof createNativeComposeImageIdentity>, signal?: AbortSignal,
         observation?: Partial<Pick<Parameters<typeof generation.inspect>[0],
             'snapshot' | 'purpose' | 'stoppedServices' | 'healthServices' | 'reboundVolume'>>) =>
@@ -1351,11 +1355,20 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             if (!actualLaunch.secretRedactionLease) return nativeRefusal('secret_redaction_unavailable');
             if (!record(model.services)) return nativeRefusal('native_compose_configuration_invalid');
             let storedReleaseRoot: string | undefined;
-            for (const service of input.sourceKind === 'stored' ? Object.values(model.services) : []) {
+            let adoptedGeneration: Awaited<ReturnType<typeof generation.snapshot>> | undefined;
+            for (const [serviceName, service] of input.sourceKind === 'stored' ? Object.entries(model.services) : []) {
                 if (!record(service) || !Array.isArray(service.volumes)) continue;
                 for (const mount of service.volumes) {
                     const hostSource = readNativeMountHostSource(mount, model.volumes);
                     if (hostSource === undefined) continue;
+                    // The existing native generation proves this bind at its exact service and destination.
+                    if (adoptedOrigin && record(mount) && mount.type === 'bind') {
+                        adoptedGeneration ??= await generation.snapshot(signal);
+                        if (adoptedGeneration.rows.some(row => record(row.Config) && record(row.Config.Labels)
+                            && row.Config.Labels['com.docker.compose.service'] === serviceName && Array.isArray(row.Mounts)
+                            && row.Mounts.some(native => record(native) && native.Type === 'bind' && native.Source === hostSource
+                                && native.Destination === mount.target && native.RW === (mount.read_only !== true)))) continue;
+                    }
                     storedReleaseRoot ??= await realpath(input.source.rootPath);
                     let source = resolve(storedReleaseRoot, hostSource);
                     try { source = await realpath(source); } catch (error) { if (!record(error) || error.code !== 'ENOENT') throw error; }
@@ -1441,7 +1454,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                     service: actualLaunch.secretRedactionLease!.redact(warning.service),
                     target: actualLaunch.secretRedactionLease!.redact(warning.target) })) } } : {}),
                 basis: { manifestFingerprint: input.source.manifestFingerprint, configInputDigests, toolVersion, physicalProjectName: projectName,
-                    ...(input.expectedEngineId === undefined ? {} : { nativeGeneration: await nativeGeneration(signal) }) } };
+                    ...(input.expectedEngineId === undefined ? {} : { nativeGeneration: await nativeGeneration(signal, adoptedGeneration) }) } };
             if (options?.purpose === 'serviceCommand') assertCandidateServiceSupported(model, result, options.service);
             renderedCaptures.set(result, { model, unresolvedModel: structuredClone(normalized), composeArgs, identity, localImages, telemetryProjection,
                 ...(options?.purpose === 'serviceCommand' ? { commandService: options.service } : {}) });

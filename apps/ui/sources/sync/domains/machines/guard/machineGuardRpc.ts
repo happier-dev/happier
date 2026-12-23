@@ -1,6 +1,8 @@
 import {
     MachineGuardViewV1Schema, MachineGuardWatchInputV1Schema, MachineGuardWatchResultV1Schema,
     MachineGuardActivityWatchInputV1Schema, MachineGuardActivityWatchResultV1Schema,
+    MachineGuardWarningsWatchInputV1Schema, MachineGuardWarningsWatchResultV1Schema,
+    type MachineGuardWarningsWatchResultV1,
     type MachineGuardActivityWatchResultV1,
     type MachineGuardViewV1, type MachineGuardWatchResultV1,
 } from '@happier-dev/protocol/machines/guard/guardRpcV1';
@@ -72,6 +74,15 @@ export function watchMachineGuardViaMachineRpc(input: MachineGuardReadInput & Re
         ...(input.expectedAccountId ? { accountId: input.expectedAccountId } : {}), method: RPC_METHODS.DAEMON_GUARD_WATCH,
         payload, ...(input.signal ? { signal: input.signal } : {}) }),
     raw => MachineGuardWatchResultV1Schema.safeParse(raw));
+}
+
+export function watchMachineGuardWarningsViaMachineRpc(input: MachineGuardReadInput & Readonly<{ cursor?: string }>): Promise<MachineGuardResult<MachineGuardWarningsWatchResultV1>> {
+    const payload = MachineGuardWarningsWatchInputV1Schema.parse({ machineId: input.machineId,
+        ...(input.serverId ? { serverId: input.serverId } : {}), ...(input.cursor === undefined ? {} : { cursor: input.cursor }) });
+    return result(input, () => machineRpcWithServerScope({ machineId: input.machineId, serverId: input.serverId,
+        ...(input.expectedAccountId ? { accountId: input.expectedAccountId } : {}), method: RPC_METHODS.DAEMON_GUARD_WARNINGS_WATCH,
+        payload, ...(input.signal ? { signal: input.signal } : {}) }),
+    raw => MachineGuardWarningsWatchResultV1Schema.safeParse(raw));
 }
 
 export function fetchMachineGuardActivityViaAction(input: MachineGuardReadInput & MachineGuardActivityQuery): Promise<MachineGuardResult<MachineGuardActivityListV1>> {

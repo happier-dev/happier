@@ -81,27 +81,25 @@ export async function listTeamCredentialSourceCandidatesInTx(
     // condition that would invalidate that is a Pool source that some automation
     // creates in bulk; a chooser cursor belongs with that producer, not ahead of
     // it.
-    const [accounts, pools, existing] = await Promise.all([
-        listQualifiedConnectedAccountSourceOffersInTx(tx, {
-            accountId: input.actorAccountId,
-        }),
-        tx.connectedServiceAuthGroup.findMany({
-            where: { accountId: input.actorAccountId },
-            select: {
-                id: true,
-                servicePluginId: true,
-                serviceLocalId: true,
-                groupId: true,
-                displayName: true,
-                members: { select: { enabled: true } },
-            },
-            orderBy: [{ servicePluginId: "asc" }, { serviceLocalId: "asc" }, { groupId: "asc" }],
-        }),
-        tx.teamCredentialResource.findMany({
-            where: { teamId: input.teamId },
-            select: { id: true, sourceBindingJson: true },
-        }),
-    ]);
+    const accounts = await listQualifiedConnectedAccountSourceOffersInTx(tx, {
+        accountId: input.actorAccountId,
+    });
+    const pools = await tx.connectedServiceAuthGroup.findMany({
+        where: { accountId: input.actorAccountId },
+        select: {
+            id: true,
+            servicePluginId: true,
+            serviceLocalId: true,
+            groupId: true,
+            displayName: true,
+            members: { select: { enabled: true } },
+        },
+        orderBy: [{ servicePluginId: "asc" }, { serviceLocalId: "asc" }, { groupId: "asc" }],
+    });
+    const existing = await tx.teamCredentialResource.findMany({
+        where: { teamId: input.teamId },
+        select: { id: true, sourceBindingJson: true },
+    });
 
     // Which candidate each existing resource already occupies, keyed by the same
     // pinned identity the chooser uses. Offering one source twice would give the

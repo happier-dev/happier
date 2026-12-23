@@ -6,6 +6,7 @@ import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
 import { configureStackQaCliCompileCache } from './utils/stack/cli_identities.mjs';
 import { getComponentDir, getRootDir, getStackName } from './utils/paths/paths.mjs';
 import { readPrefixServerSelection, resolveStackHappierCliHome, splitHstackHappierWrapperArgs } from './stack/stack_happier_passthrough_entrypoint.mjs';
+import { omitServerOnlyEnv } from '@happier-dev/cli-common/daemonEnvironment';
 import { getPublicServerUrlEnvOverride, resolveStackCanonicalServerUrl, resolveStackServerEndpoint } from './utils/server/urls.mjs';
 import { resolveStackEnvPath } from './utils/paths/paths.mjs';
 import {
@@ -47,7 +48,7 @@ function runCliProfileReconciliation({ resolvedCli, env, cliHomeDir, internalSer
   } catch (error) {
     if (error?.code !== 'ESTACKCLIPROFILERECONCILIATION') throw error;
   }
-  const options = { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', env };
+  const options = { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', env: omitServerOnlyEnv(env) };
   const result =
     resolvedCli.kind === 'runtime'
       ? spawnSync(resolvedCli.command, [...resolvedCli.args, ...args], options)
@@ -284,15 +285,16 @@ async function main() {
       activeRuntimeState,
     });
   }
+  const cliEnv = omitServerOnlyEnv(env);
   const res =
     resolvedCli.kind === 'runtime'
       ? spawnSync(resolvedCli.command, [...resolvedCli.args, ...forwardedArgv], {
           stdio: 'inherit',
-          env,
+          env: cliEnv,
         })
       : spawnSync(process.execPath, ['--no-warnings', '--no-deprecation', ...resolvedCli.nodeArgs, ...forwardedArgv], {
           stdio: 'inherit',
-          env,
+          env: cliEnv,
         });
 
   if (res.error) {

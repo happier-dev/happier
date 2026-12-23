@@ -606,6 +606,50 @@ describe('native Codex attachment preparation', () => {
     } });
   });
 
+  it('carries a native sign-in refusal as a failed turn without an assistant reply', async () => {
+    await withFixture(async ({ runtime, emitNotification }) => {
+      const session = createCodexNativeAppServerSessionRuntime(runtime, 'actual-happier-session');
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch((event) => events.push(event));
+      try {
+        await expect(session.send({
+          inputIds: ['sign-in-input'],
+          input: { text: 'hello' },
+          delivery: { kind: 'newTurn', turnId: 'sign-in-turn' },
+        })).resolves.toMatchObject({ status: 'admitted' });
+
+        // Captured from Codex 0.162.1 with a disposable login and loopback endpoint.
+        emitNotification('turn/completed', { threadId: 'fresh-thread', turn: {
+          id: 'provider-turn-1',
+          status: 'failed',
+          items: [],
+          error: {
+            message: 'Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.',
+            codexErrorInfo: 'unauthorized',
+            additionalDetails: null,
+            misalignment: null,
+          },
+        } });
+
+        await vi.waitFor(() => expect(events.find((event) => event.kind === 'turn-failed')).toMatchObject({
+          turnId: 'sign-in-turn',
+          diagnostic: {
+            code: 'provider_endpoint_auth_required',
+            details: { source: 'auth_error', failureCause: {
+              phase: 'turn',
+              failureReason: 'authentication_required',
+              providerErrorCode: 'Unauthorized',
+            } },
+          },
+        }));
+        expect(events.some((event) => event.kind === 'turn-complete'
+          || (event.kind === 'transcript-message-committed' && event.role === 'assistant'))).toBe(false);
+      } finally {
+        await session.dispose();
+      }
+    });
+  });
+
   it('publishes one safe cause for repeated terminal evidence and still reaches a second failed turn', async () => {
     const logger = { debug: vi.fn(), warn: vi.fn() };
     await withFixture(
@@ -1705,6 +1749,50 @@ describe('native Codex attachment preparation', () => {
           }),
         ),
       );
+    });
+  });
+
+  it.each([
+    { code: 'token_revoked', withdrawal: true },
+    { code: 'token_invalidated', withdrawal: undefined },
+  ] as const)('carries signed-out provider evidence to the native Session for $code', async ({ code, withdrawal }) => {
+    await withFixture(async ({ openConfiguredSession, emitNotification }) => {
+      const session = await openConfiguredSession();
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch((event) => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+      await expect(session.send({
+        inputIds: ['auth-failure'],
+        input: { text: 'Reply OK.' },
+        delivery: { kind: 'newTurn', turnId: 'auth-failure-turn' },
+      })).resolves.toMatchObject({ status: 'admitted' });
+
+      emitNotification('turn/completed', {
+        threadId: 'fresh-thread',
+        turn: {
+          id: 'provider-turn-1',
+          status: 'failed',
+          error: {
+            // codex-cli 0.177.3 puts OpenAI's code at the end of the message, not in a field.
+            codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } },
+            message: `unexpected status 401 Unauthorized: PRIVATE_AUTH_DETAIL, request id: req-1, auth error code: ${code}`,
+          },
+        },
+      });
+
+      await vi.waitFor(() => {
+        const failed = events.find((event) => event.kind === 'turn-failed' && event.turnId === 'auth-failure-turn');
+        expect(failed?.diagnostic?.details?.runtimeAuthClassification).toMatchObject({
+          kind: 'auth_expired',
+          source: 'structured_provider_error',
+        });
+        const classification = failed?.diagnostic?.details?.runtimeAuthClassification;
+        if (withdrawal) {
+          expect(classification).toHaveProperty('providerAccessWithdrawn', true);
+        } else {
+          expect(classification).not.toHaveProperty('providerAccessWithdrawn');
+        }
+      });
+      expect(JSON.stringify(events)).not.toContain('PRIVATE_AUTH_DETAIL');
     });
   });
 

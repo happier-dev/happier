@@ -1,12 +1,12 @@
 import { realpath } from 'node:fs/promises';
-import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
+import { projectMachineRequesterDisplayIdentities } from '../api/machine/machineRequesterDisplayIdentities';
 import type { SizedStorageCategoryItem } from './categories/types';
 import type { StorageOperationActor, StorageServiceDeps } from './storageService';
 
 export type FormerAccessSources = Readonly<{
     readMemberWorkspaces(): Promise<ReadonlyArray<Readonly<{ workspaceRoot: string; agentUid: number; accountId: string }>>>;
-    readMachineAccess(signal?: AbortSignal): Promise<unknown>;
+    readMachineAccess(signal: AbortSignal | undefined, requesterAccountIds: readonly string[]): Promise<unknown>;
 }>;
 
 export function createFormerAccessProjection({ formerAccess, machineId, custodianAccountId }: StorageServiceDeps) {
@@ -33,16 +33,13 @@ export function createFormerAccessProjection({ formerAccess, machineId, custodia
         signal?.throwIfAborted();
         if (!attributed.size) return retained;
 
-        // Home has already resolved the effective audience (including roles
-        // with pending key setup). An unavailable roster means unknown access.
-        const raw = await formerAccess.readMachineAccess(signal).catch(() => undefined);
+        // Home includes effective roles with pending key setup. An unavailable
+        // projection leaves the status of these allocations unknown.
+        const requesterAccountIds = [...new Set(attributed.values())];
+        const raw = await formerAccess.readMachineAccess(signal, requesterAccountIds).catch(() => undefined);
         signal?.throwIfAborted();
-        const response = MachineAccessGrantsListResponseV1Schema.safeParse(raw);
-        if (!response.success) return retained;
-        const access = response.data;
-        if (access.machineId !== machineId || access.custodian.accountId !== custodianAccountId
-            || !access.canManage || access.access.accessState !== 'ready' || !access.currentRequesterDisplayIdentities) return retained;
-        const current = new Set(access.currentRequesterDisplayIdentities.map(identity => identity.accountId));
+        const current = projectMachineRequesterDisplayIdentities(raw, { machineId, custodianAccountId }, requesterAccountIds)?.identities;
+        if (!current) return retained;
         for (const [itemId, accountId] of attributed) if (!current.has(accountId)) retained.add(itemId);
         return retained;
     };

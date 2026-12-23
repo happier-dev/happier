@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Collection, useHappierCollection } from '@happier-dev/plugin-ui';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
+import { PROCESSES_TABLE_MIN_WIDTH_PX } from '@/components/machines/processes/ProcessesCollection';
 import { useProcessesCollectionAnatomy } from '@/components/machines/processes/processesCollectionAnatomy';
 import { useProcessOwnerTitles } from '@/components/machines/processes/processOwnerIdentity';
 import {
@@ -23,8 +24,6 @@ import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
 
 const BY_MEMORY: ProcessesSort = { key: 'memory', direction: 'descending' };
 const keyOf = (item: ProcessesItem) => item.key;
-/** The Processes tab's own table minimum (same rows, same columns). */
-const TABLE_MIN_WIDTH_PX = 520;
 /** Analysing reserves the rows the card will have; the frame never changes width (lab `ra` A7·1). */
 const RESERVED_ROWS = 2;
 
@@ -100,8 +99,8 @@ function ProcessesTree(
             presentation={compact ? 'list' : 'table'}
             detail="none"
             scroll="page"
-            minListWidth={TABLE_MIN_WIDTH_PX}
-            minDetailWidth={TABLE_MIN_WIDTH_PX}
+            minListWidth={PROCESSES_TABLE_MIN_WIDTH_PX}
+            minDetailWidth={PROCESSES_TABLE_MIN_WIDTH_PX}
             preferredListRatio={1}
           />
         </CoreCollectionScope>

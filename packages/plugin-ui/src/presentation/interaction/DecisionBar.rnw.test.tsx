@@ -11,7 +11,7 @@ function Button(props: HappierDecisionButtonProps) {
 }
 
 describe('HappierDecisionBar', () => {
-  it('reads the answers first (primary approval, secondary rejection) and the optional non-answer last and quiet', () => {
+  it('places the quiet actions before the primary in reading and keyboard order', () => {
     const approve = vi.fn(); const reject = vi.fn(); const dismiss = vi.fn();
     const mounted = mountThroughReactNativeWeb(<HappierDecisionBar Button={Button}
       approve={{ label: 'Approve', testID: 'approve', onPress: approve }}
@@ -19,10 +19,20 @@ describe('HappierDecisionBar', () => {
       dismiss={{ label: 'Dismiss', testID: 'dismiss', onPress: dismiss }} />);
     try {
       const buttons = Array.from(mounted.container.querySelectorAll('button'));
-      expect(buttons.map(button => button.dataset.testid)).toEqual(['approve', 'reject', 'dismiss']);
-      expect(buttons.map(button => button.dataset.emphasis)).toEqual(['primary', 'secondary', 'plain']);
+      expect(buttons.map(button => button.dataset.testid)).toEqual(['dismiss', 'reject', 'approve']);
+      expect(buttons.map(button => button.dataset.emphasis)).toEqual(['plain', 'secondary', 'primary']);
       act(() => { buttons.forEach(button => button.click()); });
       expect(approve).toHaveBeenCalledOnce(); expect(reject).toHaveBeenCalledOnce(); expect(dismiss).toHaveBeenCalledOnce();
+    } finally { mounted.unmount(); }
+  });
+
+  it('puts the primary above the secondary when the footer is stacked', () => {
+    const mounted = mountThroughReactNativeWeb(<HappierDecisionBar Button={Button} layout="stacked"
+      approve={{ label: 'Approve', onPress: vi.fn() }}
+      reject={{ label: 'Decline', onPress: vi.fn() }} />);
+    try {
+      expect(Array.from(mounted.container.querySelectorAll('button'), button => button.textContent))
+        .toEqual(['Approve', 'Decline']);
     } finally { mounted.unmount(); }
   });
 
@@ -33,7 +43,7 @@ describe('HappierDecisionBar', () => {
       reject={{ label: 'Reject', onPress: reject }} dismiss={{ label: 'Dismiss', onPress: dismiss }} />);
     try {
       const buttons = Array.from(mounted.container.querySelectorAll('button'));
-      expect(buttons.map(button => button.disabled)).toEqual([true, false, false]);
+      expect(buttons.map(button => button.disabled)).toEqual([false, false, true]);
       act(() => { buttons.forEach(button => button.click()); });
       expect(approve).not.toHaveBeenCalled(); expect(reject).toHaveBeenCalledOnce(); expect(dismiss).toHaveBeenCalledOnce();
     } finally { mounted.unmount(); }
@@ -61,7 +71,7 @@ describe('HappierDecisionBar', () => {
       const buttons = Array.from(mounted.container.querySelectorAll('button'));
       expect(buttons).toHaveLength(2);
       expect(buttons.map(button => button.disabled)).toEqual([true, true]);
-      expect(buttons[0]!.getAttribute('aria-busy')).toBe('true');
+      expect(buttons.find(button => button.textContent === 'Approve')?.getAttribute('aria-busy')).toBe('true');
       act(() => { buttons.forEach(button => button.click()); });
       expect(decide).not.toHaveBeenCalled();
     } finally { mounted.unmount(); }

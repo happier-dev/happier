@@ -91,6 +91,7 @@
     "bin",
     "assets/android/scrcpy-server",
     "assets/android/scrcpy-server/**",
+    "assets/ios/producer",
     "assets/ios/producer/**",
     "native/simulator/accessibility/**",
     "assets/ios/accessibility/**",
@@ -105,6 +106,7 @@
     "package.json"
   ],
   "bundledDependencies": [
+    "@happier-dev/agent-session-host",
     "@happier-dev/agents",
     "@happier-dev/analytics",
     "@happier-dev/brand",
@@ -309,6 +311,7 @@
     "@agentclientprotocol/sdk": "2.13.2",
     "@fastify/swagger": "9.9.6",
     "@fastify/websocket": "^11.3.8",
+    "@happier-dev/agent-session-host": "0.0.0",
     "@happier-dev/agents": "0.0.0",
     "@happier-dev/analytics": "0.1.0",
     "@happier-dev/brand": "0.0.0",
@@ -394,7 +397,10 @@
     "@happier-dev/vercel-api": "0.0.0",
     "@happier-dev/model-packs": "0.0.0",
     "@homebridge/node-pty-prebuilt-multiarch": "^0.15.0",
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/client": "2.5.0",
+    "@modelcontextprotocol/core": "2.5.0",
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.5.0",
     "@stablelib/hex": "^2.0.1",
     "@types/cross-spawn": "^6.0.6",
     "@types/http-proxy": "^1.17.17",
@@ -492,6 +498,8 @@
     "@happier-dev/plugins-klipy": "0.0.0"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/server-legacy": "2.5.0",
     "@huggingface/transformers": "4.3.2",
     "@anthropic-ai/sdk": "1.18.0",
     "@types/archiver": "^8.0.0",

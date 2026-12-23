@@ -20,8 +20,14 @@ import {
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 import { PrivateBrokerCredentialBindingV1Schema } from './deploymentBrokerScopeV1.js';
 
+const grantResourceIdPrefix = 'broker:grant:';
+
+export function createDeploymentBrokerGrantResourceIdV1(id: string): string {
+    return DeploymentIdentifierV1Schema.parse(`${grantResourceIdPrefix}${id}`);
+}
+
 export function isDeploymentBrokerGrantResourceIdV1(resourceId: string): boolean {
-    return resourceId.startsWith('broker:grant:');
+    return resourceId.startsWith(grantResourceIdPrefix);
 }
 
 const id = DeploymentIdentifierV1Schema;
@@ -41,6 +47,10 @@ export const DeploymentBrokerGrantV1Schema = lazyZodSchema(() => z.strictObject(
     gitSource: DeploymentTargetPreparedNativeV1Schema.shape.gitSource,
     branch: ScmBranchSourceRefSchema, operations: z.array(DeploymentBrokerGrantRoleV1Schema).check(z.minLength(1)),
 }));
+/** Reviewed scope before Home assigns the stable Environment and Link IDs. */
+export const DeploymentBrokerGrantPreparedScopeV1Schema = lazyZodSchema(() =>
+    z.omit(DeploymentBrokerGrantV1Schema, { environmentId: true, targetLinkId: true }));
+
 export type DeploymentBrokerGrantV1 = z.output<typeof DeploymentBrokerGrantV1Schema>;
 
 const bindingFields = () => ({ ...PrivateBrokerCredentialBindingV1Schema.shape, resourceId: grantResourceId });
@@ -55,9 +65,17 @@ const signedMutation = lazyZodSchema(() => z.discriminatedUnion('operation', [
 export const SignedDeploymentBrokerGrantMutationV1Schema = lazyZodSchema(() => z.strictObject({
     request: signedMutation, signature: z.string().check(base64url),
 }));
+/** Home or any signed-in device of the Account closes a grant by its reference; the Broker matches its stored scope. */
 export const DeploymentBrokerGrantCloseV1Schema = lazyZodSchema(() => z.strictObject({
-    ...bindingFields(), ...address, operation: z.literal('grant.close'),
+    homeId: id, accountId: id, resourceId: grantResourceId, ...address, operation: z.literal('grant.close'),
 }));
+/** Account erasure: Home asks its Broker to withdraw every credential, grant and Data View arm it holds for the Account. */
+export const DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1 = '/v1/private/deployments/account/close';
+export const DeploymentBrokerAccountCloseV1Schema = lazyZodSchema(() => z.strictObject({
+    operation: z.literal('account.close'), homeId: id, accountId: id,
+}));
+export const DeploymentBrokerAccountCloseResultV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true) }));
+export type DeploymentBrokerAccountCloseV1 = z.output<typeof DeploymentBrokerAccountCloseV1Schema>;
 export type DeploymentBrokerGrantMutationV1 = z.output<typeof SignedDeploymentBrokerGrantMutationV1Schema>;
 export type DeploymentBrokerGrantCloseV1 = z.output<typeof DeploymentBrokerGrantCloseV1Schema>;
 

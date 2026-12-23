@@ -20,7 +20,7 @@ export type RuntimeActionSpecFamily = Readonly<{
   approvalTechnicalInputPaths?: Readonly<Partial<Record<RuntimeActionIdV1, readonly string[]>>>;
   /** Domain-written request summaries, for Actions whose spec description is agent-facing (see ActionSpec `approvalPresentation`). */
   approvalSummaries?: Readonly<Partial<Record<RuntimeActionIdV1, (input: unknown) => string | null>>>;
-  titles: RuntimeActionSpecTextMap;
+  titles: Readonly<Partial<Record<RuntimeActionIdV1, string | Readonly<{ title: string; titleKey: string }>>>>;
   descriptions?: RuntimeActionSpecTextMap;
   /** Agent-only call instructions (ActionSpec `prompting.agentGuidance`); descriptions stay readable by people. */
   agentGuidance?: RuntimeActionSpecTextMap;

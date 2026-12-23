@@ -679,7 +679,7 @@ function ResetLink(
       disabled={props.disabled}
       onPress={props.onPress}
     >
-      <Text style={[styles.reset, props.underline ? styles.underline : null]}>
+      <Text style={[styles.reset, props.underline ? styles.underline : null, props.disabled ? styles.resetDisabled : null]}>
         {t('managedRetention.resetToDefault')}
       </Text>
     </HappierPressable>
@@ -716,6 +716,7 @@ const styles = StyleSheet.create((theme) => ({
     ...happierPageTextMetrics('meta'),
     color: theme.colors.text.primary,
   },
+  resetDisabled: { color: theme.colors.text.disabled },
   underline: {
     textDecorationLine: 'underline',
     textDecorationColor: theme.colors.border.default,

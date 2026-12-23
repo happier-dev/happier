@@ -1,4 +1,4 @@
-import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
+import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { ExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
 
 import { buildBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -103,7 +103,7 @@ export function resolveRunAnsweringEngine(params: Readonly<{
 export function resolveRunNativeModelLabel(
   backendTarget: BackendTargetRefV2Input | null | undefined,
   catalogProfiles?: RunNativeModelCatalog,
-  selection?: Pick<ExecutionRunResolvedSelection, 'modelSelection' | 'teamCredentialModel'>,
+  selection?: Pick<ExecutionRunResolvedSelection, 'teamCredentialModel'> & Readonly<{ modelSelection?: SessionModelRef }>,
   sessionModels?: RunSessionModels,
 ) {
   let agentId: string | null = null;

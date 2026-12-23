@@ -10,6 +10,8 @@ import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions
 export function createProfileActionChip(params: Readonly<{
     anchorRef: React.RefObject<View | null>;
     profileIcon: string;
+    profileIconColor?: string;
+    accessibilityLabel?: string;
     profileLabel: string | null;
     tint: string;
     showLabel: boolean;
@@ -23,10 +25,11 @@ export function createProfileActionChip(params: Readonly<{
             ref={params.anchorRef}
             testID={testID}
             key="profile"
+            accessibilityLabel={params.accessibilityLabel}
             onPress={params.onPress}
             style={params.chipStyle}
         >
-            <Icon name={params.profileIcon as never} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={params.tint} style={AGENT_INPUT_CHIP_ICON_STYLE} />
+            <Icon name={params.profileIcon as never} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={params.profileIconColor ?? params.tint} style={AGENT_INPUT_CHIP_ICON_STYLE} />
             {params.showLabel ? (
                 <Text style={params.textStyle}>
                     {params.profileLabel ?? t('profiles.noProfile')}

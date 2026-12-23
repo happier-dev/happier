@@ -25,6 +25,7 @@ import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributi
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 const homes = createHomeGovernanceHarness();
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -143,6 +144,32 @@ it('keeps the joined Project in capability approval context and refuses conflict
   await vi.waitFor(() => expect(hook.getCurrent().detail.context).toMatchObject({ projectKey: 'joined-project', directory: '/repo' }));
   await hook.rerender({ projectId: 'unrelated-project' });
   expect(hook.getCurrent().detail.context).toBeUndefined();
+});
+
+it('keeps the MCP baseline for a running Session when the Home only knows the configured loading mode', async () => {
+  const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+  const features = createRootLayoutFeaturesResponse({ features: { sessions: { codeMode: { enabled: true } } } });
+  homes.answer(serverId, '/v1/features', { body: features });
+  homes.answer(serverId, '/v1/features/authenticated', { body: features });
+  primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+  const scope = { serverId, accountId: 'owner' };
+  getStorage().setState({ settingsScope: scope, profileScope: scope });
+  const sessionId = 'c123456789012345678901288';
+  const catalog = McpServerCatalogV1Schema.parse({ v: 1, bindings: [], servers: [{
+    id: 'linear', name: 'linear', transport: 'stdio', stdio: { command: 'linear', args: [] }, env: {}, createdAt: 1, updatedAt: 1,
+    tools: { default: 'ask', overrides: {}, loading: 'on_demand' },
+    toolsSnapshot: { checkedAt: 1, machineId: 'machine', tools: [{ name: 'search', tokens: 1400 }] },
+  }] });
+  applyMcpServerCatalogSnapshot(scope, { status: 'ready', revision: 1, catalog, authority: 'active', diagnostics: [] }, true);
+  const hook = await renderHook(() => useSessionCapabilitiesDetail(serverId, true, () => {},
+    { sessionId, metadata: { path: '/repo', host: 'MacBook', machineId: 'machine', flavor: 'codex' } },
+    { view: null, selection: {}, state: 'ready', readOnly: false }, 'MacBook'));
+  try {
+    const cost = () => hook.getCurrent().detail.cost?.('mcp_server', 'linear');
+    await vi.waitFor(() => expect(cost()?.toolCount).toBe(1));
+    expect(cost()?.tokensPerTurn).toBe(1400);
+    expect(cost()?.onDemand).toBeUndefined();
+  } finally { await hook.unmount(); }
 });
 
 it('composes the real rules lookup and sheet model without showing Off before the rules load', async () => {

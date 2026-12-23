@@ -808,6 +808,34 @@ it('prepares one full-target review then submits one public Apply without execut
     });
     expect(homes.artifacts(homeId).list()).toHaveLength(approvalsBeforeChangedInput);
     expect(applied).toHaveLength(1);
+
+    // The Manage grant can be withdrawn after Plan. Home refuses the next, independent admission.
+    const refusalCode = 'machine_manage_required';
+    let refusedInput: unknown;
+    homes.answer(homeId, `POST ${bindExternalActionExecutionAuthorizationHttpPathV1('machines.setup.apply')}`, {
+        select: value => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
+            refusedInput = envelope.input;
+            return { status: 403, body: { error: 'credential_scope_denied', requestId: envelope.requestId,
+                failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: refusalCode, httpStatus: 403 } } };
+        },
+    });
+    const preparedReview = prepared;
+    if (!preparedReview?.ok) throw new Error('Expected the still-open, reviewed Plan');
+    const { ModalProvider } = await import('@/modal');
+    const { showStoreSoftwareReview } = await import('./StoreSoftwareReview');
+    const review = await renderScreen(<ModalProvider />);
+    await act(async () => { showStoreSoftwareReview({
+        name: 'Exact package', scope: target.scope, machines: { targets: [] }, prepared: preparedReview, apply: reviewedApply,
+    }); });
+    await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.install')).not.toBeNull());
+    await review.pressByTestIdAsync('store.software.review.install');
+    await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.error')).not.toBeNull());
+    expect(refusedInput).toMatchObject({ targets: [{ machineId: 'machine-1' }] });
+    expect(applied).toHaveLength(1);
+    expect(review.findByTestId('store.software.review')).not.toBeNull();
+    await review.pressByTestIdAsync('store.software.review.error-details-toggle');
+    expect(review.findByTestId('store.software.review.error-details-code')?.props.children).toContain(refusalCode);
 });
 
 it('asks a package recipe for its declared fields and enables Install only for a valid draft', async () => {

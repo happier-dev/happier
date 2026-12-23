@@ -4,10 +4,10 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { pressTestInstance, renderScreen } from '@/dev/testkit';
+import { pressTestInstance, renderHook, renderScreen } from '@/dev/testkit';
 import type { UsageWidgetBodyModel } from './useUsageWidgetResource';
 import type { UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
-import { UsageDrillProvider, usageDrillFromPageFilters } from './usageDrill';
+import { UsageDrillProvider, useUsagePageDrill, type UsageDrill } from './usageDrill';
 import { UsageBreakdownsWidget } from './widgets/UsageBreakdownsWidget';
 import { ChartInteractionProvider } from '@happier-dev/plugin-ui/presentation';
 import { storage } from '@/sync/domains/state/storage';
@@ -36,13 +36,16 @@ function pageFilters(selected: readonly string[] = [], field: 'agents' | 'machin
       return true;
     },
   };
-  return { filters: [agents], chosen };
+  const selectFilter: UsageDrill['toggle'] = (offeredField, id, callerContext, invocation) =>
+    offeredField === agents.field ? agents.select(id, callerContext, invocation) : false;
+  return { filters: [agents], chosen, selectFilter };
 }
 
 describe('drill-to-filter', () => {
-  it('is the page filter row itself: one writer, its own selection and its own refusals', () => {
-    const { filters, chosen } = pageFilters(['codex']);
-    const drill = usageDrillFromPageFilters(filters);
+  it('uses the page filter row for selection and refusals', async () => {
+    const { filters, chosen, selectFilter } = pageFilters(['codex']);
+    const hook = await renderHook(() => useUsagePageDrill(filters, selectFilter));
+    const drill = hook.getCurrent();
     expect(drill.available('agents')).toBe(true);
     // A Session-scoped page offers no scope filters, so nothing there can be narrowed.
     expect(drill.available('projects')).toBe(false);
@@ -52,6 +55,7 @@ describe('drill-to-filter', () => {
     expect(drill.toggle('agents', 'not-listed')).toBe(false);
     expect(drill.toggle('projects', 'happier')).toBe(false);
     expect(chosen).toEqual(['claude']);
+    await hook.unmount();
   });
 
   it.each(['agent', 'machine'] as const)('keeps %s drill and exact value controls as independent sibling buttons', async dimension => {
@@ -106,7 +110,10 @@ describe('drill-to-filter', () => {
       refreshing: false,
       refresh: async () => {},
     };
-    const { filters, chosen } = pageFilters([], dimension === 'machine' ? 'machines' : 'agents');
+    const { filters, chosen, selectFilter } = pageFilters([], dimension === 'machine' ? 'machines' : 'agents');
+    function PageDrill(props: Readonly<{ children: React.ReactNode }>) {
+      return <UsageDrillProvider value={useUsagePageDrill(filters, selectFilter)}>{props.children}</UsageDrillProvider>;
+    }
     const revealed: string[] = [];
     const original = storage.getState();
     const named = createMachineFixture({ id: 'codex' });
@@ -117,7 +124,7 @@ describe('drill-to-filter', () => {
     let commits = 0;
     const screen = await renderScreen(
       <React.Profiler id="breakdowns" onRender={() => { commits++; }}>
-      <UsageDrillProvider value={usageDrillFromPageFilters(filters)}>
+      <PageDrill>
         <ChartInteractionProvider renderDatum={(datum, visual, testID) => <button data-testid={testID} onClick={() => revealed.push(datum.value)}>{visual}</button>}>
         <UsageBreakdownsWidget
           id="usage_breakdowns"
@@ -128,7 +135,7 @@ describe('drill-to-filter', () => {
           testID="breakdowns"
         />
         </ChartInteractionProvider>
-      </UsageDrillProvider>
+      </PageDrill>
       </React.Profiler>,
     );
     try {

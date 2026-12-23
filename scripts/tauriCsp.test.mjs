@@ -2,17 +2,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
-// Configuration contract only: a packaged WebView response still needs live QA.
-test('desktop config enforces the step-one CSP without restricting guest scripts', async () => {
-  const config = JSON.parse(await readFile(new URL('../apps/ui/src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
-  const csp = config.app.security.csp;
-  assert.equal(typeof csp, 'string');
-  for (const directive of ["object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"]) {
-    assert.ok(csp.split(';').map(value => value.trim()).includes(directive), directive);
-  }
-  assert.ok(!csp.includes('script-src'));
-  assert.ok(!csp.includes('connect-src'));
-  // P03 2026-12-07 15:30: step 1 only. Delete this override when step 2
-  // enforces strict script-src on desktop after moving guests to URL frames.
-  assert.deepEqual(config.app.security.dangerousDisableAssetCspModification, ['script-src', 'style-src']);
+// Tauri hashes the packaged HTML at build time. This checks the configured
+// script sources before the WebView adds the hashes for the loaded document.
+test('desktop shell enforces the shared script sources and allows Tauri to hash trusted scripts', async () => {
+    const { buildWebAppContentSecurityPolicy } = await import('../packages/protocol/src/webAppCsp.ts');
+    const config = JSON.parse(await readFile(new URL('../apps/ui/src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
+    const directives = policy => policy.split(';').map(directive => directive.trim());
+    const desktop = directives(config.app.security.csp);
+    const web = buildWebAppContentSecurityPolicy({ html: '', pathname: '/' });
+    const script = directives(web.enforced).find(value => value.startsWith('script-src '));
+    assert.ok(script);
+    for (const directive of ["object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'", script]) {
+        assert.ok(desktop.includes(directive), directive);
+    }
+    assert.ok(!desktop.some(directive => directive.startsWith('connect-src ')));
+    assert.deepEqual(config.app.security.dangerousDisableAssetCspModification, ['style-src']);
 });

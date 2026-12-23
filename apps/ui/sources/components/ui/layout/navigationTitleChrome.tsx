@@ -69,12 +69,17 @@ export function NavigationPageTopTaken(props: Readonly<{ taken: boolean; childre
 
 /**
  * A state that stands in for a page (loading, not found, couldn't open) names the navigation chrome as the page header
- * would: `null` names nothing, a string names it. It withdraws its title when the state ends.
+ * would: `null` names nothing, a string names it. `pageTitle` names the page's tab, as a page header's title does, when
+ * the phone chrome deliberately names only its kind. Each withdraws its title when the state ends.
  */
-export function NavigationChromeTitle(props: Readonly<{ title: string | null }>): null {
-    const setTitle = useNavigationTitleChromePublisher()?.setTitle;
+export function NavigationChromeTitle(props: Readonly<{ title: string | null; pageTitle?: string | null }>): null {
+    const publisher = useNavigationTitleChromePublisher();
+    const setTitle = publisher?.setTitle;
+    const setPageTitle = props.pageTitle === undefined ? undefined : publisher?.setPageTitle;
     React.useEffect(() => { setTitle?.(props.title); }, [props.title, setTitle]);
     React.useEffect(() => () => setTitle?.(undefined), [setTitle]);
+    React.useEffect(() => { setPageTitle?.(props.pageTitle); }, [props.pageTitle, setPageTitle]);
+    React.useEffect(() => () => setPageTitle?.(undefined), [setPageTitle]);
     return null;
 }
 

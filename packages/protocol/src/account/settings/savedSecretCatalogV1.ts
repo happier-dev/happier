@@ -19,6 +19,15 @@ import { TeamGroupNameProjectionV1Schema } from '../../teams/groupLabel.js';
 import { PrincipalRefV1Schema } from '../../teams/principal.js';
 import { ResourceCurrentAccountRecipientV1Schema, ResourceTeamShareScopeV1Schema } from '../../teams/resourceGrantAccessV1.js';
 
+/**
+ * Optional preference on the Saved Secret materials GET: also return the reader's own envelope for a key they have
+ * since replaced, on Saved Secrets they own. Older Homes ignore it and answer current-only.
+ */
+export const savedSecretMaterialsPredecessorReadV1 = {
+  headerName: 'x-happier-saved-secret-predecessor',
+  headerValue: 'read',
+} as const;
+
 export const SavedSecretResourceEncryptionModeV1Schema = lazyZodSchema(() => z.enum(['plain', 'e2ee']));
 export type SavedSecretResourceEncryptionModeV1 = z.infer<typeof SavedSecretResourceEncryptionModeV1Schema>;
 

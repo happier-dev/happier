@@ -1,3 +1,13 @@
+import { buildBackendTargetKeyV2 } from "@happier-dev/protocol/backends/targets/backendTargetRefV2";
+import { registerSessionTurnMutationRoute } from "@/app/api/routes/session/registerSessionTurnMutationRoute";
+import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actions/executor/workflowTriggerAccountHost";
+import { getWorkflowStarterExamplesV1 } from "@happier-dev/protocol/workflows/builtins/examples";
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from "@happier-dev/protocol/profiles/v2/schema";
+import { resolveRoleDefinitionV1 } from "@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1";
+import { RoleInstructionsOverrideV1Schema } from "@happier-dev/protocol/prompts/roles/rolesV1";
+import { projectSessionSpawnStartV1 } from "@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1";
+import { SessionSpawnNewActionInputV2Schema } from "@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2";
+import { SessionInitialTriggerV1Schema } from "@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { encodeBase64 } from "privacy-kit";
@@ -71,6 +81,7 @@ import { createDiscussion } from "@/app/discussions/mutations";
 import { inviteDiscussionParticipant } from "@/app/discussions/accessService";
 import { buildDiscussionMutationRequestBodyV1 } from "@happier-dev/protocol/discussions/api";
 import { resolveEffectiveSessionAccess } from "@/app/session/access/sessionAccess";
+import { readRetainedCommittedSessionInputMachineTarget } from "@/app/session/messages/sessionInputAdmission";
 import { readSessionDataKeyEnvelopePage, applySessionDataKeyEnvelopes } from "@/app/session/encryption/sessionDataKeyEnvelopeService";
 import {
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
@@ -490,6 +501,81 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         };
     }
 
+    it("attaches a shared Role and Preset Automation once at birth and runs it after a turn", async () => {
+        const owner = await createPlainAccount("pk-role-preset-start");
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: "{}" } });
+        const preparedFinalSessionId = randomUUID();
+        const placement = { serverId: await getOrCreateServerIdentityId(), machineId: machine.id };
+        const target = { kind: "agent", identity: { pluginId: "happier.agent.codex", localId: "codex" } } as const;
+        const routing = { target, key: buildBackendTargetKeyV2(target) };
+        const definition = getWorkflowStarterExamplesV1().find(example => example.key === "memory-upkeep-in-session")!.definition;
+        const automation = SessionInitialTriggerV1Schema.parse({
+            target: { kind: "inline", definition },
+            executionTarget: { kind: "session" },
+            trigger: { kind: "sessionLifecycle", enabled: true, events: ["parentTurnCompleted"], policy: { kind: "everyMatch" } },
+        });
+        const override = RoleInstructionsOverrideV1Schema.parse({ roleId: "assistant", automations: [automation] });
+        const resolvedRole = resolveRoleDefinitionV1({ roleId: "assistant", settingsOverrides: { assistant: override } });
+        if (!resolvedRole.ok) throw new Error(resolvedRole.refusal.code);
+        const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: "review", name: "Review",
+            automations: [automation], createdAt: 1, updatedAt: 1 });
+        const input = SessionSpawnNewActionInputV2Schema.parse({ agentTarget: target, executionTarget: placement,
+            directory: { kind: "managed" }, profileId: preset.id });
+        const projected = projectSessionSpawnStartV1(input, { documents: { role: resolvedRole.selection, preset },
+            managed: {}, routingFor: () => routing });
+        if (!projected.ok) throw new Error(projected.refusal.code);
+        const rejectEarlyWrite = async (): Promise<never> => { throw new Error("Initial Automations must be committed with Session birth"); };
+        const workflows = createAccountWorkflowTriggerActions({
+            resolveEncryption: async () => ({ kind: "available", witness: { mode: "plain", version: 1, contentKeyFingerprint: null } }),
+            randomBytes: length => new Uint8Array(length).fill(3), newId: randomUUID,
+            resolveWorkflow: rejectEarlyWrite,
+            automations: { list: rejectEarlyWrite, listDetails: rejectEarlyWrite, get: rejectEarlyWrite, create: rejectEarlyWrite,
+                reconcile: rejectEarlyWrite, delete: rejectEarlyWrite },
+        });
+        const initialTriggers = await workflows.prepareSessionInitialTriggers({
+            preparedFinalSessionId, project: { machineId: machine.id, directory: "/repo" },
+            initialTriggers: projected.input.initialTriggers ?? [],
+            caller: { surface: "cli", authority: "present_user", actionCaller: { kind: "host" },
+                serverId: placement.serverId, serverIdentityId: placement.serverId },
+        });
+        await withAuthenticatedTestApp(app => {
+            registerSessionCreateOrLoadRoute(app);
+            registerSessionTurnMutationRoute(app);
+        }, async app => {
+            const response = await app.inject({
+                method: "POST",
+                url: "/v1/sessions",
+                headers: { "x-test-user-id": owner.id, "x-happier-account-stored-content-protocol": "4" },
+                payload: { tag: "preset-role-trigger", metadataLayoutVersion: 1, encryptionMode: "plain",
+                    sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) }, ownerMetadata: PLAIN_OWNER_METADATA, initialTriggers,
+                    preparedFinalSessionId, dataEncryptionKey: null },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ created: true, session: { id: preparedFinalSessionId } });
+            const rows = await db.automation.findMany({ where: { accountId: owner.id, scopeSessionId: preparedFinalSessionId } });
+            expect(rows).toHaveLength(1);
+            const automationId = rows[0]!.id;
+            const runs = () => db.automationRun.findMany({ where: { automationId } });
+            expect(await runs()).toEqual([]);
+
+            const turnId = randomUUID();
+            const observedAt = Date.now();
+            const writeTurn = async (action: "begin" | "complete") => {
+                const result = await app.inject({ method: "POST", url: `/v1/sessions/${preparedFinalSessionId}/turns/mutations`,
+                    headers: { "x-test-user-id": owner.id },
+                    payload: { v: 1, sessionId: preparedFinalSessionId, turnId, mutationId: randomUUID(), action,
+                        observedAt: observedAt + (action === "complete" ? 1 : 0) } });
+                expect(result.statusCode, result.body).toBe(200);
+                expect(result.json()).toMatchObject({ success: true, applied: true });
+            };
+            await writeTurn("begin");
+            expect(await runs()).toEqual([]);
+            await writeTurn("complete");
+            expect(await runs()).toEqual([expect.objectContaining({ state: "queued", causeSourceTurnId: turnId,
+                causeSessionLifecycleEvent: "parentTurnCompleted", causeSourceSessionId: preparedFinalSessionId })]);
+        });
+    });
+
     it("admits initial Session-start triggers and their occurrence atomically, without refiring on rejoin", async () => {
         const owner = await createPlainAccount("pk-initial-triggers");
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: "{}" } });
@@ -520,6 +606,42 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         expect(rejoined.session.id).toBe(preparedFinalSessionId);
         expect(await db.automation.count({ where: { accountId: owner.id } })).toBe(1);
         expect(await db.automationRun.count({ where: { accountId: owner.id } })).toBe(1);
+    });
+
+    it("commits an admitted Home placement at ordinary birth and retains it on a same-Home retry", async () => {
+        const owner = await createPlainAccount(`pk-home-cloud-birth-${randomUUID()}`);
+        const homeId = randomUUID();
+        const birth = { ...prepared({ accountId: owner.id, tag: "home-cloud-birth" }), hostedCloudHomeId: homeId };
+
+        const created = await createOrRejoinLayout1SessionByTag(birth, TEST_AUTHENTICATION);
+        if (created.kind !== "created") throw new Error("Session was not created");
+        const placement = { kind: "home", homeId, accountId: owner.id, sessionId: created.session.id };
+        const readRetainedPlacement = async () => readRetainedCommittedSessionInputMachineTarget(
+            await db.session.findUniqueOrThrow({ where: { id: created.session.id } }),
+        );
+        expect(await readRetainedPlacement()).toEqual(placement);
+
+        const retry = await createOrRejoinLayout1SessionByTag(birth, TEST_AUTHENTICATION);
+        expect(retry).toMatchObject({ kind: "rejoined", session: { id: created.session.id } });
+        const differentHome = await createOrRejoinLayout1SessionByTag(
+            { ...birth, hostedCloudHomeId: randomUUID() }, TEST_AUTHENTICATION,
+        );
+        expect(differentHome).toMatchObject({ kind: "rejected" });
+        expect(await readRetainedPlacement()).toEqual(placement);
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(1);
+    });
+
+    it("refuses Home birth if the Account becomes E2EE before the row can be written", async () => {
+        const owner = await createPlainAccount(`pk-home-cloud-birth-mode-${randomUUID()}`);
+        const birth = {
+            ...prepared({ accountId: owner.id, tag: "home-cloud-birth" }),
+            hostedCloudHomeId: randomUUID(),
+        };
+        await db.account.update({ where: { id: owner.id }, data: { encryptionMode: "e2ee" } });
+
+        const result = await createOrRejoinLayout1SessionByTag(birth, TEST_AUTHENTICATION);
+        expect(result).toEqual({ kind: "rejected", rejection: { reason: "encryption_material_unavailable" } });
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
     });
 
     it("refuses a prepared final identity held by another tag or Account without rejoining or rewriting it", async () => {
@@ -655,7 +777,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         const now = new Date();
         const automation = await db.automation.create({ data: { accountId: owner.id, name: "Ordinary automation", templateCiphertext: "{}" } });
         const ordinary = await db.automationRun.create({ data: {
-            accountId: owner.id, automationId: automation.id, state: "succeeded",
+            accountId: owner.id, linkedAccountId: owner.id, automationId: automation.id, state: "succeeded",
             causeKind: "manual", causeOccurredAt: now, scheduledAt: now, dueAt: now,
         } });
         for (const runId of [ordinary.id, "missing-workflow-run"]) {

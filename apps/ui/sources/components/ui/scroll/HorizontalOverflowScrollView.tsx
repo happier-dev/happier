@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Platform, ScrollView, type ScrollViewProps, type StyleProp, type ViewStyle } from 'react-native';
 import { ScrollView as GestureHandlerScrollView } from 'react-native-gesture-handler';
 import { HappierTextSelectabilityScope } from '@happier-dev/plugin-ui/presentation';
+import { useScreenReaderEnabled } from '@/hooks/ui/useScreenReaderEnabled';
 
 type HorizontalOverflowScrollViewProps = Readonly<{
     children: React.ReactNode;
@@ -14,6 +15,19 @@ type HorizontalOverflowScrollViewProps = Readonly<{
     keepNativeTextSelection?: boolean;
     onScroll?: ScrollViewProps['onScroll'];
 }>;
+
+function IosHorizontalOverflowScrollView(props: ScrollViewProps) {
+    const screenReaderEnabled = useScreenReaderEnabled();
+    return (
+        <GestureHandlerScrollView
+            {...props}
+            // UIKit includes the indicators as separate VoiceOver elements.
+            showsHorizontalScrollIndicator={screenReaderEnabled ? false : props.showsHorizontalScrollIndicator}
+            showsVerticalScrollIndicator={false}
+            disallowInterruption={true}
+        />
+    );
+}
 
 export const HorizontalOverflowScrollView = React.memo<HorizontalOverflowScrollViewProps>((props) => {
     const sharedProps: ScrollViewProps = {
@@ -36,10 +50,5 @@ export const HorizontalOverflowScrollView = React.memo<HorizontalOverflowScrollV
         return <ScrollView {...sharedProps} />;
     }
 
-    return (
-        <GestureHandlerScrollView
-            {...sharedProps}
-            disallowInterruption={true}
-        />
-    );
+    return <IosHorizontalOverflowScrollView {...sharedProps} />;
 });

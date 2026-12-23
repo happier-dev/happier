@@ -8,6 +8,7 @@ import type {
   VoiceRuntimePlatform,
 } from '@happier-dev/plugin-sdk/voice/client';
 import { HAPPIER_HOSTED_VOICE_IDENTITY, OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/plugin-sdk/voice';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 
 import { OpenAiRealtimeSettingsV1Schema } from '../../protocol/voice/settings.js';
 import { OPENAI_VOICE_PROVIDER_CONTRIBUTION_ID } from '../../constants.js';
@@ -53,9 +54,14 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
     model: string;
     availableForConnection: boolean;
     greetOnOpen: boolean;
+    replayEarlierTurns: boolean;
     inputCommitRequired: boolean;
+    // Each provider socket starts with an empty conversation. These are the
+    // completed turns of this attempt, carried into its reconnected sockets.
+    completedTurns: CompletedTurn[] | null;
   }>>();
   let activePcmAttemptId: number | null = null;
+  let hostedImageInputAvailable: (() => boolean) | null = null;
   let nextPreparationId = 0;
   const credentialOperations = createOpenAiRealtimeCredentialOperations();
   const hasExpired = (admission: Admission) => admission.kind !== 'custom'
@@ -108,6 +114,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
       if (signal.aborted) return { kind: 'aborted' };
       const admitted = preparedAuthByAttemptId.get(attemptId);
       if (reason !== 'initial') {
+        if (admitted?.completedTurns === null) return { kind: 'declined', code: 'voice_auth_expired' };
         // Reconnect reuses this attempt's admitted authority, including its endpoint.
         // A new Start is the boundary for changes to a selected connection or credential.
         if (
@@ -127,6 +134,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           preparationId: ++nextPreparationId,
           availableForConnection: true,
           greetOnOpen: false,
+          replayEarlierTurns: reason === 'reconnect',
         });
         preparedAuthByAttemptId.set(attemptId, reconnectPreparation);
         return {
@@ -209,6 +217,8 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           greetOnOpen: preparedAdmission.kind !== 'hosted'
             && attemptPolicy?.welcome.enabled === true && attemptPolicy.welcome.mode === 'immediate',
           inputCommitRequired: settings.turnDetection === 'manual',
+          replayEarlierTurns: false,
+          completedTurns: [],
         }),
       );
       return {
@@ -224,8 +234,14 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
     refreshAuth: async () => false,
     async releasePrepared({ attemptId }) {
       const prepared = preparedAuthByAttemptId.get(attemptId);
+      // Retire dialogue before remote cleanup. A cleanup retry still owns the lease.
+      const retired = prepared && { ...prepared, availableForConnection: false, completedTurns: null };
+      if (retired) preparedAuthByAttemptId.set(attemptId, retired);
       const admission = prepared?.admission;
-      if (activePcmAttemptId === attemptId) activePcmAttemptId = null;
+      if (activePcmAttemptId === attemptId) {
+        activePcmAttemptId = null;
+        hostedImageInputAvailable = null;
+      }
       if (admission?.kind === 'hosted') {
         if (admission.identity.providerSessionId) {
           await admission.hostedConversation.complete({ providerConversationId: admission.identity.providerSessionId });
@@ -233,7 +249,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           await admission.hostedConversation.abort();
         }
       }
-      if (preparedAuthByAttemptId.get(attemptId) === prepared) preparedAuthByAttemptId.delete(attemptId);
+      if (preparedAuthByAttemptId.get(attemptId) === retired) preparedAuthByAttemptId.delete(attemptId);
     },
   });
 
@@ -270,7 +286,11 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
       }));
       if (admission.kind !== 'official') {
         const { pcm } = admission;
+        const { completedTurns } = activePreparedAuth;
+        if (!completedTurns) throw new Error('voice_webrtc_preparation_invalid');
+        const earlierTurns = activePreparedAuth.replayEarlierTurns ? completedTurns.slice() : [];
         let output: PcmMedia | null = null;
+        let admittedImageInput = false;
         const driver = createOpenAiPcmDriver({
           endpoint: pcm.endpoint,
           platform: pcm.platform,
@@ -286,20 +306,44 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         output = media.createPcmConnection({
           driver: {
             ...driver,
-            open: handlers => driver.open({
-              ...handlers,
-              onTransport(event) {
-                if (event.type === 'session_identity' && admission.kind === 'hosted') admission.identity.providerSessionId = event.sessionId;
-                handlers.onTransport(event);
-              },
-            }),
+            async open(handlers) {
+              await driver.open({
+                ...handlers,
+                onControl(event) {
+                  const frame = record(event);
+                  if (admission.kind === 'hosted' && frame?.type === 'session.created') {
+                    admittedImageInput = record(frame.session)?.happier_image_tool_results === true;
+                  }
+                  const turn = readCompletedTurn(event);
+                  if (turn) completedTurns.push(turn);
+                  handlers.onControl(event);
+                },
+                onTransport(event) {
+                  if (event.type === 'session_identity' && admission.kind === 'hosted') admission.identity.providerSessionId = event.sessionId;
+                  handlers.onTransport(event);
+                },
+              });
+              // Each turn keeps its original role. Only text is carried: earlier
+              // Actions, their results and images are not replayed.
+              for (const turn of earlierTurns) await driver.sendControl(encodeTurnItem(turn));
+            },
+            async sendControl(event) {
+              await driver.sendControl(event);
+              // Only a typed turn the transport accepted becomes earlier dialogue.
+              const typed = readTypedUserTurn(event);
+              if (typed) completedTurns.push({ role: 'user', text: typed });
+            },
           },
           input: { sampleRate: 24_000, chunkMs: 100 },
           output: { sampleRate: 24_000 },
           onInputChunk: driver.sendAudioChunk,
         });
         activePcmAttemptId = attemptId;
-        return output.connection;
+        const connection = output.connection;
+        hostedImageInputAvailable = admission.kind === 'hosted'
+          ? () => admittedImageInput && connection.state() === 'open'
+          : null;
+        return connection;
       }
       const sessionUpdate = createOpenAiToolSessionUpdate(toOpenAiToolDefinitions(tools));
       return media.createWebRtcConnection({
@@ -344,18 +388,56 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         content: [{ type: 'input_text', text: `[Context update]\n${text}` }],
       },
     })]),
-    encodeTextTurn: (text) => Object.freeze([
-      encodeOpenAiRealtimeClientEvent({
+    ...(mode === 'hosted' ? {
+      readImageTurnDestination: () => hostedImageInputAvailable?.() ? 'Happier Voice · Gemini' : null,
+    } : {}),
+    encodeTextTurn: (text, images) => {
+      if (images?.length && !hostedImageInputAvailable?.()) return [];
+      const content: ({ type: 'input_text'; text: string } | { type: 'input_image'; image_url: string })[] = [];
+      if (text || !images?.length) content.push({ type: 'input_text', text });
+      for (const image of images ?? []) {
+        if (image.bytes.length === 0 || !/^image\/(?:png|jpeg|webp)$/.test(image.mimeType)) return [];
+        content.push({ type: 'input_image', image_url: `data:${image.mimeType};base64,${encodeBase64(image.bytes)}` });
+        if (image.marks) content.push({ type: 'input_text', text: `[Marks on preceding image]\n${JSON.stringify(image.marks)}` });
+      }
+      return Object.freeze([encodeOpenAiRealtimeClientEvent({
         type: 'conversation.item.create',
         item: {
           type: 'message',
           role: 'user',
-          content: [{ type: 'input_text', text }],
+          content,
         },
-      }),
-      encodeOpenAiRealtimeClientEvent({ type: 'response.create' }),
-    ]),
+      }), encodeOpenAiRealtimeClientEvent({ type: 'response.create' })]);
+    },
   });
+}
+
+type CompletedTurn = Readonly<{ role: 'user' | 'assistant'; text: string }>;
+
+function encodeTurnItem({ role, text }: CompletedTurn): VoiceRealtimeJsonValue {
+  return encodeOpenAiRealtimeClientEvent({
+    type: 'conversation.item.create',
+    item: { type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] },
+  });
+}
+
+function readCompletedTurn(event: unknown): CompletedTurn | null {
+  const value = record(event);
+  const text = typeof value?.transcript === 'string' ? value.transcript.trim() : '';
+  if (!text) return null;
+  if (value?.type === 'conversation.item.input_audio_transcription.completed') return { role: 'user', text };
+  if (value?.type === 'response.output_audio_transcript.done') return { role: 'assistant', text };
+  return null;
+}
+
+function readTypedUserTurn(event: unknown): string | null {
+  const value = record(event);
+  const item = record(value?.item);
+  if (value?.type !== 'conversation.item.create' || item?.type !== 'message' || item.role !== 'user'
+    || !Array.isArray(item.content)) return null;
+  const text = item.content.map(part => record(part)?.text).filter((part): part is string => typeof part === 'string')
+    .join(' ').trim();
+  return text || null;
 }
 
 function toOpenAiToolDefinitions(

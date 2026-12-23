@@ -650,12 +650,11 @@ describe('resident streamed disk index', () => {
             await runner.initialize(); const first = await runner.start({ target: { volumeId: 'comparison' } }); await runner.wait(first.scanId);
             await writeFile(join(selected, 'file-0'), Buffer.alloc(32768));
             const second = await runner.start({ target: { volumeId: 'comparison' } }); await runner.wait(second.scanId);
-            const currentFile = (await readdir(join(activeServerDir, 'storage', 'scans'))).find(name => name.endsWith('.sqlite') && !name.includes('.previous'))!;
-            const database = openProtectedSqliteDatabaseSync(join(activeServerDir, 'storage', 'scans', currentFile));
-            const prototype: typeof database = Object.getPrototypeOf(database);
+            const { DatabaseSync } = await import('node:sqlite');
+            const prototype = DatabaseSync.prototype;
             const exec = prototype.exec; const comparisons: number[] = [];
             // Instrument the actual SQLite boundary; every query still executes against both real scans.
-            const boundary = vi.spyOn(prototype, 'exec').mockImplementation(function(this: typeof database, sql) {
+            const boundary = vi.spyOn(prototype, 'exec').mockImplementation(function(this: InstanceType<typeof DatabaseSync>, sql) {
                 exec.call(this, sql);
                 if (sql.includes('CREATE INDEX comparison_parent')) comparisons.push(Number(Object.values(this.prepare('SELECT COUNT(*) FROM comparison_rows').get()!)[0]));
             });
@@ -670,9 +669,10 @@ describe('resident streamed disk index', () => {
                     expect(large.nodes[0]).toMatchObject({ name: 'file-0', deltaSincePrevious: 28672 });
                 }
                 console.log(JSON.stringify({ qa: 'comparison-page-work', ordinaryFiles: perFolder * 2, reads: 10, comparisonRows: comparisons, elapsedPairMs: elapsed }));
+                expect(comparisons).toHaveLength(10);
                 expect(comparisons.every(rows => rows <= 6)).toBe(true);
                 expect((await index.stats('comparison')).fileRows).toBe(perFolder * 2);
-            } finally { boundary.mockRestore(); database.close(); }
+            } finally { boundary.mockRestore(); }
         } finally { await runner.dispose(); }
     }, 120_000);
     it('retains every ordinary file under a verified atomic summary and materializes its drill once', async () => {

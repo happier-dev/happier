@@ -1,6 +1,5 @@
 import * as React from 'react';
 import type { AgentSessionModeDescriptor } from '@happier-dev/agents';
-import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import type { OrganizationPolicyLimitsV3, OrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
 import { type AgentId } from '@/agents/catalog/catalog';
@@ -12,7 +11,8 @@ import {
     resolveNewSessionDefaultPermissionModeDecision,
     type NewSessionNativeSandboxInput,
 } from '@/sync/domains/permissions/permissionDefaults';
-import { isPermissionMode, PERMISSION_MODE_OPTIONS, type PermissionMode } from '@/sync/domains/permissions/permissionTypes';
+import { getPermissionModesWithinCeiling } from '@/sync/domains/permissions/permissionModeOptions';
+import { isPermissionMode, type PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
@@ -54,11 +54,10 @@ export function useNewSessionPermissionModeState(params: Readonly<{
     handlePermissionModeChange: (mode: PermissionMode) => void;
     resolveDefaultPermissionMode: (profile: AIBackendProfile | null) => PermissionMode;
 }> {
-    const allowedPermissionModes = React.useMemo(() => {
-        if (params.machinePermissionCeiling === undefined) return undefined;
-        return PERMISSION_MODE_OPTIONS.filter(requestedMode =>
-            assertNonEscalatingPermissionMode({ requestedMode, callerMode: params.machinePermissionCeiling }).ok);
-    }, [params.machinePermissionCeiling]);
+    const allowedPermissionModes = React.useMemo(
+        () => getPermissionModesWithinCeiling(params.machinePermissionCeiling),
+        [params.machinePermissionCeiling],
+    );
     const accountDefaults = React.useMemo(() => {
         return readAccountPermissionDefaults(
             params.sessionDefaultPermissionModeByTargetKey,

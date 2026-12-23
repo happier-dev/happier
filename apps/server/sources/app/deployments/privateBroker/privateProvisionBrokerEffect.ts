@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto';
 
-import { runManagedBootstrapRegistration } from '@happier-dev/cli-common/systemTasks';
 import { serializeArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -29,12 +28,12 @@ import {
     type PrivateProvisionBrokerOperationReceiptV1,
     type PrivateProvisionBrokerOperationRequestV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
-import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { AcquireResultV1Schema, MANAGED_NATIVE_NO_MATCH_V1, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { MachineProvisionerDestroyResultV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { isJsonObject, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy, readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
-import { openManagedMachineProviderEffectHost, runManagedMachineProviderSandboxProvision } from '@/app/workers/hostedMachineProviderEffectHost';
+import { openManagedMachineProviderEffectHost, runHostedGuestBootstrap, runManagedMachineProviderSandboxProvision } from '@/app/workers/hostedMachineProviderEffectHost';
 
 import { openPrivateProvisionBrokerE2bPoolCredential } from './privateProvisionBrokerPoolCredential';
 import type { PrivateProvisionFundingGrant, PrivateProvisionPersistedOperation } from './privateProvisionBrokerStore';
@@ -226,6 +225,7 @@ export async function provisionPrivateProvisionBrokerOperation(input: Readonly<{
         bindMaterializer: host.bindMaterializer,
         choices: { templateId: input.fundingGrant.e2bTemplateId, timeoutSeconds, onTimeout: 'kill' },
         managedId: input.arm.managedId,
+        retention: { kind: 'deadline', at: input.expiresAt, effect: 'delete' },
         signal: input.signal,
         fetch: input.fetchProvider,
         requireRestrictedInstallation: true,
@@ -321,6 +321,7 @@ export async function completePrivateProvisionBrokerOperation(input: Readonly<{
         bindMaterializer: host.bindMaterializer,
         choices: { templateId: input.operation.fundingGrant.e2bTemplateId, timeoutSeconds, onTimeout: 'kill' },
         managedId: verified.arm.managedId,
+        retention: { kind: 'deadline', at: verified.receipt.expiresAt, effect: 'delete' },
         signal: input.signal,
         fetch: input.fetchProvider,
         requireRestrictedInstallation: true,
@@ -332,7 +333,7 @@ export async function completePrivateProvisionBrokerOperation(input: Readonly<{
         || createCanonicalJsonSigningInput(provisioned.installation) !== createCanonicalJsonSigningInput(verified.receipt.installation)) {
         return null;
     }
-    await runManagedBootstrapRegistration({
+    await runHostedGuestBootstrap({
         executor: provisioned.nativeExecutor,
         homeTargetInput: { kind: 'descriptor', descriptor: home.descriptor, authority: 'trusted_enrollment' },
         managedEnrollment: {
@@ -385,16 +386,20 @@ export async function runPrivateProvisionBrokerLifecycle(input: Readonly<{
         fetch: input.fetchProvider,
     });
     if (!cleanup && verified) {
+        const stopping = input.request.intent === 'stop';
         const timeoutSeconds = remainingSeconds(verified.receipt.expiresAt, Date.now());
-        const boundedResource = timeoutSeconds === undefined ? null : resourceWithRemainingTimeout(verified.receipt, timeoutSeconds);
+        const boundedResource = stopping ? receiptResource(verified.receipt)
+            : timeoutSeconds === undefined ? null : resourceWithRemainingTimeout(verified.receipt, timeoutSeconds);
         if (!boundedResource) return null;
         const power = provisioner.actions?.power;
         if (!power) return null;
         const result = MachineProvisionerPowerResultV1Schema.parse(await invoke(power, {
             resource: boundedResource,
-            intent: 'resume',
+            intent: stopping ? 'suspend' : 'resume',
         }));
-        if (result.kind === 'confirmed') return PrivateProvisionBrokerLifecycleResultV1Schema.parse({ state: 'started' });
+        if (result.kind === 'confirmed') {
+            return PrivateProvisionBrokerLifecycleResultV1Schema.parse({ state: stopping ? 'stopped' : 'started' });
+        }
         if (result.kind === 'refused') return null;
         throw new Error('Private broker wake is not confirmed');
     }
@@ -410,21 +415,26 @@ export async function runPrivateProvisionBrokerLifecycle(input: Readonly<{
             } } }));
         if (native.kind === 'bound') await input.store.recordNativeProvisionResult(input.arm.operationId, native);
     }
-    if (native.kind === 'rejected') return PrivateProvisionBrokerLifecycleResultV1Schema.parse({ state: 'cleaned' });
+    // This is the Broker's finite kill-on-timeout allocation. An empty, successful
+    // exact lookup only closes an unbound occurrence after its admitted expiry.
+    if (native.kind === 'rejected' || (cleanup && native.kind === 'unknown'
+        && native.recovery.reason === MANAGED_NATIVE_NO_MATCH_V1 && Date.now() >= input.operation.expiresAt)) {
+        return PrivateProvisionBrokerLifecycleResultV1Schema.parse({ state: 'cleaned' });
+    }
     if (native.kind !== 'bound' || !isJsonObject(native.resource.value)) throw new Error('Private broker native availability is unknown');
     const resource = native.resource.value;
+    const cleaned = { state: 'cleaned', providerResource: resource } as const;
     const inspect = provisioner.actions?.inspect;
     if (!inspect) return null;
     const observation = MachineProvisionerObservationV1Schema.parse(await invoke(inspect, { resource }));
-    if (observation.availability === 'absent') return PrivateProvisionBrokerLifecycleResultV1Schema.parse({ state: 'cleaned' });
+    if (observation.availability === 'absent') return PrivateProvisionBrokerLifecycleResultV1Schema.parse(cleaned);
     if (observation.availability !== 'present') throw new Error('Private broker native availability is unknown');
-    if (Date.now() < input.operation.expiresAt) {
-        return PrivateProvisionBrokerLifecycleResultV1Schema.parse({ state: 'cleanup_pending', reason: 'private_allocation_active' });
-    }
+    // Home asks for cleanup only once it will not use this allocation again
+    // (its Run ended, its owner deleted the Machine, or Account erasure).
     const destroy = provisioner.actions?.destroy;
     if (!destroy) return null;
     const result = MachineProvisionerDestroyResultV1Schema.parse(await invoke(destroy, { resource }));
-    if (result.kind === 'confirmed') return PrivateProvisionBrokerLifecycleResultV1Schema.parse({ state: 'cleaned' });
+    if (result.kind === 'confirmed') return PrivateProvisionBrokerLifecycleResultV1Schema.parse(cleaned);
     if (result.kind === 'refused') return null;
     throw new Error('Private broker cleanup is not confirmed');
 }

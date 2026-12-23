@@ -19,13 +19,14 @@ import type {
   SessionUsageLimitRecoveryControlAdapterParams,
 } from './sessionUsageLimitRecoveryControlTypes';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import { readLatestUsageLimitFailureIssue } from './readLatestUsageLimitFailureIssue';
-import { buildRecoveryIntentFromLatestUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
+import { admitNativeUsageLimitResetCreditIssue, readLatestUsageLimitFailureIssue } from './readLatestUsageLimitFailureIssue';
+import { buildRecoveryIntentFromLatestUsageLimitIssue, buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
 export { buildRecoveryIntentFromLatestUsageLimitIssue, buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
 import {
   buildUsageLimitRecoveryOperationError,
   buildUsageLimitRecoveryOperationSuccess,
   normalizeUsageLimitRecoveryOperationResult,
+  reportResetLifecycleChange,
 } from './sessionUsageLimitRecoveryOperationResult';
 import {
   persistUsageLimitRecoveryFieldDurably,
@@ -234,6 +235,7 @@ async function applyAdapterMetadataResult(
 async function resolveSupersededUsageLimitRecoveryEffect(
   params: RouteSessionUsageLimitRecoveryControlParams,
   intended: SessionUsageLimitRecoveryV1 | null,
+  operation?: 'manual_reset_credit',
 ): Promise<ReturnType<typeof buildUsageLimitRecoveryOperationError> | null> {
   if (!intended || !params.readCurrentUsageLimitRecovery) return null;
   const current = await params.readCurrentUsageLimitRecovery({ sessionId: params.sessionId });
@@ -245,7 +247,8 @@ async function resolveSupersededUsageLimitRecoveryEffect(
       sessionId: params.sessionId,
     });
   }
-  if (current.status !== 'cancelled' && current.status !== 'exhausted') return null;
+  if (current.status !== 'cancelled'
+    && !(current.status === 'exhausted' && operation !== 'manual_reset_credit')) return null;
   return buildUsageLimitRecoveryOperationError({
     errorCode: 'session_usage_limit_recovery_control_inactive',
     status: current.status,
@@ -253,10 +256,10 @@ async function resolveSupersededUsageLimitRecoveryEffect(
   });
 }
 
-function parseRecoveryIntent(metadata: Record<string, unknown>, rawSession?: RawSessionRecord): SessionUsageLimitRecoveryV1 | null {
+function parseRecoveryIntent(metadata: Record<string, unknown>, issue: ReturnType<typeof readLatestUsageLimitFailureIssue> = null): SessionUsageLimitRecoveryV1 | null {
   return readSessionUsageLimitRecoveryForIssue(
     metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY],
-    rawSession ? readLatestUsageLimitFailureIssue(rawSession) : null,
+    issue,
   );
 }
 
@@ -271,7 +274,7 @@ async function buildEnabledRecoveryIntent(
   params: RouteSessionUsageLimitRecoveryWaitResumeEnableParams,
   metadata: Record<string, unknown>,
 ): Promise<SessionUsageLimitRecoveryV1 | null> {
-  const existing = parseRecoveryIntent(metadata, params.rawSession);
+  const existing = parseRecoveryIntent(metadata, readLatestUsageLimitFailureIssue(params.rawSession));
   const issueFingerprint =
     typeof params.request.issueFingerprint === 'string' && params.request.issueFingerprint.trim().length > 0
       ? params.request.issueFingerprint.trim()
@@ -376,7 +379,7 @@ async function ensureLocalInactiveControlContext(
 export async function routeSessionUsageLimitRecoveryWaitResumeEnable(
   params: RouteSessionUsageLimitRecoveryWaitResumeEnableParams,
 ): Promise<unknown> {
-  if (isRetryableTemporaryThrottleIssue(params.rawSession) || parseRecoveryIntent(params.metadata ?? {}, params.rawSession)?.issueFingerprint.startsWith('temporary-throttle:')) {
+  if (isRetryableTemporaryThrottleIssue(params.rawSession) || parseRecoveryIntent(params.metadata ?? {}, readLatestUsageLimitFailureIssue(params.rawSession))?.issueFingerprint.startsWith('temporary-throttle:')) {
     return await routeSessionUsageLimitRecoveryCheckNow({ ...params, request: { sessionId: params.sessionId } });
   }
   if (params.rawSession.active === true) {
@@ -502,7 +505,7 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
     });
   }
 
-  if (isRetryableTemporaryThrottleIssue(params.rawSession) || parseRecoveryIntent(params.metadata ?? {}, params.rawSession)?.issueFingerprint.startsWith('temporary-throttle:')) {
+  if (isRetryableTemporaryThrottleIssue(params.rawSession) || parseRecoveryIntent(params.metadata ?? {}, currentIssue)?.issueFingerprint.startsWith('temporary-throttle:')) {
     const context = await ensureLocalInactiveControlContext(params);
     if (!context.ok) return context.result;
     if (operation !== 'check_now' || !params.retryTemporaryThrottleNow) {
@@ -531,7 +534,12 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
 
   const context = await ensureLocalInactiveControlContext(params);
   if (!context.ok) return context.result;
-  const existingPromptIntent = parseRecoveryIntent(context.metadata, params.rawSession);
+  const requestIssueFingerprint = readString(params.request?.issueFingerprint);
+  const resetAdmission = operation === 'consume_reset_credit' ? admitNativeUsageLimitResetCreditIssue({
+    issue: currentIssue, issueFingerprint: requestIssueFingerprint ?? undefined, metadata: context.metadata,
+  }) : null;
+  if (resetAdmission?.ok === false) return stableError(resetAdmission.errorCode, params.sessionId);
+  const existingPromptIntent = parseRecoveryIntent(context.metadata, currentIssue);
   const resumePromptMode = await resolveRoutedUsageLimitRecoveryResumePromptMode({
     explicit: params.request?.resumePromptMode,
     existingIntent: existingPromptIntent,
@@ -540,15 +548,12 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
       ? () => params.resumePromptTierSources!.loadGroupPolicy!(existingPromptIntent?.selectedAuth ?? null)
       : undefined,
   });
-  const requestIssueFingerprint = readString(params.request?.issueFingerprint);
-  const existingIntent = parseRecoveryIntent(context.metadata, params.rawSession);
-  const requestedIntent = operation === 'consume_reset_credit' && requestIssueFingerprint
-    ? existingIntent?.issueFingerprint === requestIssueFingerprint
-      ? existingIntent
-      : buildRecoveryIntentFromLatestUsageLimitIssue({
-        rawSession: params.rawSession,
+  const requestedIntent = currentIssue && resetAdmission?.ok
+    ? existingPromptIntent?.issueFingerprint === resetAdmission.issueFingerprint
+      ? existingPromptIntent
+      : buildRecoveryIntentFromUsageLimitIssue({
+        issue: currentIssue,
         connectedServices: context.metadata.connectedServices ?? null,
-        issueFingerprint: requestIssueFingerprint,
       })
     : null;
   const adapterMetadata = requestedIntent
@@ -556,18 +561,17 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
       ...context.metadata,
       [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: {
         ...requestedIntent,
-        issueFingerprint: requestIssueFingerprint,
         resumePromptMode,
       },
     }
     : context.metadata;
 
-  const adapterAgentId = resolveAgentIdFromFlavor(params.request?.agentId)
+  const adapterAgentId = (operation === 'consume_reset_credit' ? null : resolveAgentIdFromFlavor(params.request?.agentId))
     ?? resolveAgentIdFromSessionMetadata(adapterMetadata);
   const adapter = liveProbeResult ? null : await (params.resolveAdapter ?? resolveInactiveSessionUsageLimitRecoveryControls)(adapterAgentId);
   const timedAdapter = operation === 'check_now' && !adapter?.checkNow
     ? createBackoffSessionUsageLimitRecoveryControlAdapter({
-      providerId: adapterAgentId ?? readLatestUsageLimitFailureIssue(params.rawSession)?.agentId ?? 'unknown',
+      providerId: adapterAgentId ?? currentIssue?.agentId ?? 'unknown',
     }) : null;
   const control = operation === 'consume_reset_credit'
     ? adapter?.consumeResetCredit
@@ -575,72 +579,95 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
   if (!liveProbeResult && !control) {
     return stableError('session_usage_limit_recovery_control_provider_unsupported', params.sessionId);
   }
-  const intendedIntent = parseRecoveryIntent(adapterMetadata, params.rawSession);
+  const intendedIntent = parseRecoveryIntent(adapterMetadata, currentIssue);
+  if (operation === 'consume_reset_credit') {
+    const supersededBeforeConsume = await resolveSupersededUsageLimitRecoveryEffect(params, intendedIntent, 'manual_reset_credit');
+    if (supersededBeforeConsume) return supersededBeforeConsume;
+  }
   const probeResult = liveProbeResult ?? await control!(buildAdapterParams(
-    params, adapterMetadata, context.sessionMachineId, resumePromptMode, requestIssueFingerprint ?? undefined,
+    params, adapterMetadata, context.sessionMachineId, resumePromptMode,
+    resetAdmission?.issueFingerprint ?? requestIssueFingerprint ?? undefined,
   ));
-  const supersededBeforePersist = await resolveSupersededUsageLimitRecoveryEffect(params, intendedIntent);
-  if (supersededBeforePersist) return supersededBeforePersist;
-
   // Normalize the plugin boundary before inspecting status or applying effects.
   const normalizedProbe = normalizeUsageLimitRecoveryOperationResult(probeResult, { sessionId: params.sessionId });
-  const resultMetadataFromProbe = readMetadataResult(probeResult);
-  const probeMetadata = resultMetadataFromProbe ?? adapterMetadata;
-  const probeRecovery = parseRecoveryIntent(probeMetadata, params.rawSession) ?? intendedIntent
-    ?? buildRecoveryIntentFromLatestUsageLimitIssue({ rawSession: params.rawSession,
-      connectedServices: probeMetadata.connectedServices, resumePromptMode });
-  const retryAfterMs = normalizedProbe.ok && 'retryAfterMs' in normalizedProbe
-    && typeof normalizedProbe.retryAfterMs === 'number' && Number.isFinite(normalizedProbe.retryAfterMs)
-    && normalizedProbe.retryAfterMs >= 0 ? normalizedProbe.retryAfterMs : null;
-  // Native probes return fresh evidence without metadata. An omitted delay
-  // supersedes the previous schedule, just as a new explicit delay does.
-  const waitingForProvider = operation === 'check_now' && normalizedProbe.ok && normalizedProbe.status === 'waiting'
-    && resultMetadataFromProbe === null;
-  const nowMs = Date.now();
-  const retryAtMs = retryAfterMs === null ? null : nowMs + retryAfterMs;
-  const preparedResult = normalizedProbe.ok && probeRecovery
-    && (normalizedProbe.status === 'ready' || normalizedProbe.status === 'waiting')
-    ? { ...normalizedProbe, metadata: { ...probeMetadata,
-      [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...probeRecovery, resumePromptMode,
-        status: normalizedProbe.status === 'ready' && resumePromptMode === 'off' ? 'paused' : 'waiting',
-        resetAtMs: waitingForProvider ? retryAtMs
-          : normalizedProbe.status === 'waiting' && probeRecovery.resetAtMs === null ? retryAtMs
-          : probeRecovery.resetAtMs,
-        nextCheckAtMs: normalizedProbe.status === 'ready'
-          ? resumePromptMode === 'off' ? null : nowMs
-          : waitingForProvider ? retryAtMs : retryAtMs ?? probeRecovery.nextCheckAtMs,
-      } } }
-    : { ...normalizedProbe, ...(resultMetadataFromProbe ? { metadata: resultMetadataFromProbe } : {}) };
-  const result = await applyAdapterMetadataResult(params, preparedResult);
-  const resultMetadata = readMetadataResult(result);
-  const normalizedResult = normalizeUsageLimitRecoveryOperationResult(result, { sessionId: params.sessionId });
-  if (normalizedResult.ok && normalizedResult.status === 'ready' && resumePromptMode !== 'off'
-    && params.resumeInactiveSessionWhenReady) {
-    const supersededBeforeResume = await resolveSupersededUsageLimitRecoveryEffect(params, intendedIntent);
-    if (supersededBeforeResume) return supersededBeforeResume;
-    const resumed = await params.resumeInactiveSessionWhenReady({ sessionId: params.sessionId,
-      rawSession: params.rawSession, metadata: resultMetadata ?? context.metadata,
-      ...(!timedAdapter || liveProbeResult ? { readiness: 'provider_ready' as const } : {}) });
-    const continuationStatus = typeof resumed === 'boolean'
-      ? resumed ? 'continued' : 'runtime_unavailable' : resumed.status;
-    if (continuationStatus === 'continued' || continuationStatus === 'suppressed' || continuationStatus === 'superseded') {
-      const settledMetadata = await applyUsageLimitRecoveryMetadata(params, currentMetadata => {
-        const currentRecovery = parseRecoveryIntent(currentMetadata) ?? (resultMetadata ? parseRecoveryIntent(resultMetadata) : null);
-        return !currentRecovery ? currentMetadata : { ...currentMetadata,
-          [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...currentRecovery, status: 'cancelled', nextCheckAtMs: null } };
-      });
-      return { ...normalizedResult, status: continuationStatus === 'continued' ? 'resumed' : 'cancelled',
-        metadata: settledMetadata ?? resultMetadata };
+  try {
+    const supersededBeforePersist = await resolveSupersededUsageLimitRecoveryEffect(params, intendedIntent);
+    if (supersededBeforePersist?.ok === false) {
+      return operation === 'consume_reset_credit'
+        ? reportResetLifecycleChange(normalizedProbe, supersededBeforePersist.errorCode)
+        : supersededBeforePersist;
     }
-    if (continuationStatus === 'disabled') return result;
-    const retryMetadata = await applyUsageLimitRecoveryMetadata(params, currentMetadata => {
-      const current = parseRecoveryIntent(currentMetadata);
-      return !current || current.status === 'cancelled' || current.status === 'exhausted' ? currentMetadata : {
-        ...currentMetadata, [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...current, status: 'waiting',
-          nextCheckAtMs: null,
-          lastProbeError: 'session_usage_limit_recovery_resume_failed' } };
-    });
-    return { ...stableError('session_usage_limit_recovery_resume_failed', params.sessionId), metadata: retryMetadata };
+    const resultMetadataFromProbe = readMetadataResult(probeResult);
+    const probeMetadata = resultMetadataFromProbe ?? adapterMetadata;
+    const probeRecovery = parseRecoveryIntent(probeMetadata, currentIssue) ?? intendedIntent
+      ?? (currentIssue ? buildRecoveryIntentFromUsageLimitIssue({ issue: currentIssue,
+        connectedServices: probeMetadata.connectedServices, resumePromptMode }) : null);
+    const retryAfterMs = normalizedProbe.ok && 'retryAfterMs' in normalizedProbe
+      && typeof normalizedProbe.retryAfterMs === 'number' && Number.isFinite(normalizedProbe.retryAfterMs)
+      && normalizedProbe.retryAfterMs >= 0 ? normalizedProbe.retryAfterMs : null;
+    // Native probes return fresh evidence without metadata. An omitted delay
+    // supersedes the previous schedule, just as a new explicit delay does.
+    const waitingForProvider = operation === 'check_now' && normalizedProbe.ok && normalizedProbe.status === 'waiting'
+      && resultMetadataFromProbe === null;
+    const nowMs = Date.now();
+    const retryAtMs = retryAfterMs === null ? null : nowMs + retryAfterMs;
+    const preparedResult = normalizedProbe.ok && probeRecovery
+      && (normalizedProbe.status === 'ready' || normalizedProbe.status === 'waiting')
+      ? { ...normalizedProbe, metadata: { ...probeMetadata,
+        [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...probeRecovery, resumePromptMode,
+          status: normalizedProbe.status === 'ready' && resumePromptMode === 'off' ? 'paused' : 'waiting',
+          resetAtMs: waitingForProvider ? retryAtMs
+            : normalizedProbe.status === 'waiting' && probeRecovery.resetAtMs === null ? retryAtMs
+            : probeRecovery.resetAtMs,
+          nextCheckAtMs: normalizedProbe.status === 'ready'
+            ? resumePromptMode === 'off' ? null : nowMs
+            : waitingForProvider ? retryAtMs : retryAtMs ?? probeRecovery.nextCheckAtMs,
+        } } }
+      : { ...normalizedProbe, ...(resultMetadataFromProbe ? { metadata: resultMetadataFromProbe } : {}) };
+    const result = await applyAdapterMetadataResult(params, preparedResult);
+    const resultMetadata = readMetadataResult(result);
+    const normalizedResult = normalizeUsageLimitRecoveryOperationResult(result, { sessionId: params.sessionId });
+    if (normalizedResult.ok && normalizedResult.status === 'ready' && resumePromptMode !== 'off'
+      && params.resumeInactiveSessionWhenReady) {
+      const supersededBeforeResume = await resolveSupersededUsageLimitRecoveryEffect(params, intendedIntent);
+      if (supersededBeforeResume?.ok === false) {
+        return operation === 'consume_reset_credit'
+          ? reportResetLifecycleChange(normalizedResult, supersededBeforeResume.errorCode)
+          : supersededBeforeResume;
+      }
+      const resumed = await params.resumeInactiveSessionWhenReady({ sessionId: params.sessionId,
+        rawSession: params.rawSession, metadata: resultMetadata ?? context.metadata,
+        ...(!timedAdapter || liveProbeResult ? { readiness: 'provider_ready' as const } : {}) });
+      const continuationStatus = typeof resumed === 'boolean'
+        ? resumed ? 'continued' : 'runtime_unavailable' : resumed.status;
+      if (continuationStatus === 'superseded' && operation === 'consume_reset_credit') {
+        return reportResetLifecycleChange(normalizedResult, 'session_usage_limit_recovery_control_issue_mismatch');
+      }
+      if (continuationStatus === 'continued' || continuationStatus === 'suppressed' || continuationStatus === 'superseded') {
+        const settledMetadata = await applyUsageLimitRecoveryMetadata(params, currentMetadata => {
+          const currentRecovery = parseRecoveryIntent(currentMetadata) ?? (resultMetadata ? parseRecoveryIntent(resultMetadata) : null);
+          return !currentRecovery ? currentMetadata : { ...currentMetadata,
+            [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...currentRecovery, status: 'cancelled', nextCheckAtMs: null } };
+        });
+        return { ...normalizedResult, status: continuationStatus === 'continued' ? 'resumed' : 'cancelled',
+          metadata: settledMetadata ?? resultMetadata };
+      }
+      if (continuationStatus === 'disabled') return result;
+      const retryMetadata = await applyUsageLimitRecoveryMetadata(params, currentMetadata => {
+        const current = parseRecoveryIntent(currentMetadata);
+        return !current || current.status === 'cancelled' || current.status === 'exhausted' ? currentMetadata : {
+          ...currentMetadata, [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...current, status: 'waiting',
+            nextCheckAtMs: null,
+            lastProbeError: 'session_usage_limit_recovery_resume_failed' } };
+      });
+      if (operation === 'consume_reset_credit') {
+        return reportResetLifecycleChange(normalizedResult, 'session_usage_limit_recovery_resume_failed');
+      }
+      return { ...stableError('session_usage_limit_recovery_resume_failed', params.sessionId), metadata: retryMetadata };
+    }
+    return result;
+  } catch (error) {
+    if (operation !== 'consume_reset_credit') throw error;
+    return reportResetLifecycleChange(normalizedProbe, 'session_usage_limit_recovery_lifecycle_update_failed', error);
   }
-  return result;
 }

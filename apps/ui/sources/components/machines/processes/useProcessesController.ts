@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
   MachineProcessesActionResultV1Schema,
   MachineProcessesCheckResultV1Schema,
@@ -8,12 +9,14 @@ import {
   MachineProcessesStartAgainResultV1Schema,
   type MachineProcessesAnswerV1,
   type MachineProcessTargetV1,
+  type MachineProcessesActionResultV1,
 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
 import { useLocalServiceEffectReview } from '@/components/sessions/localServices/LocalServiceEffectReviewCard';
+import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
-import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { publishPresentationNotice, type PresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -32,6 +35,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { showLeftBehindReview } from './LeftBehindReview';
 import { describeEndedOwner } from './processOwnerIdentity';
+import { resolveProcessesOwnerStopTarget } from './resolveProcessesOwnerStopTarget';
 import {
   showProcessConfirmDialog,
   type ProcessConfirmContent,
@@ -61,6 +65,7 @@ export type ProcessesMeterNote =
     }>;
 
 export type ProcessesController = Readonly<{
+  presentedSessionId?: string;
   /** The tab cannot act (offline, stale, a recipient): menus say why instead. */
   unavailableReason: string | null;
   leaving: ReadonlySet<string>;
@@ -72,6 +77,7 @@ export type ProcessesController = Readonly<{
   meterNote: ProcessesMeterNote | null;
   startAgainReview: React.ReactElement | null;
   previewStop(bytes: number | null): void;
+  canStop(item: ProcessesOwnerItem): boolean;
   stop(item: ProcessesOwnerItem, confirmation?: MachineProcessesActionScope['confirmation']): void;
   killProcess(
     item: Extract<
@@ -96,11 +102,19 @@ type ControllerInput = Readonly<{
   machineName: string;
   answer: MachineProcessesAnswerV1 | null;
   titles: ReadonlyMap<string, string>;
+  /** The Session this list belongs to: its rows don't offer to open it. */
+  presentedSessionId?: string;
+  /** The rows are named by their list identity; a confirmation names the same process the same way. */
+  listIdentity?: boolean;
   binding: ServerCredentialAccountScopeBinding | null | undefined;
   unavailableReason: string | null;
   /** Move keyboard focus to the row after the one that left (never to the page body). */
   focusAfter(key: string): void;
 }>;
+
+function canStop(item: ProcessesOwnerItem): boolean {
+  return resolveProcessesOwnerStopTarget(item) !== null;
+}
 
 const PLATFORM_NAMES = {
   darwin: 'macOS',
@@ -129,10 +143,48 @@ function readActionResult<T>(
     : { kind: 'failed' };
 }
 
+function describeProcessTargetReason(code: string, name: string): string {
+  switch (code) {
+    case 'missing_topology_proof':
+      return t('machineProcesses.results.missingTopologyProof', { name });
+    case 'termination_unverified':
+      return t('machineProcesses.results.survived', { name });
+    case 'terminal_control_serviceability_retirement_failed':
+      return t('machineProcesses.results.terminalControlsRemain');
+    case 'terminal_attachment_descriptor_retirement_failed':
+      return t('machineProcesses.results.terminalAttachmentRemains');
+    case 'other_principal':
+      return t('machineProcesses.detail.reasons.other_principal');
+    default:
+      return resolveActionExecutionErrorMessage({ code }, '', { closedCodesOnly: true });
+  }
+}
+
+function presentProcessTargetOutcome(
+  target: MachineProcessesActionResultV1['outcomes'][number],
+  name: string,
+  endedMessage: string,
+  refusedMessage: string,
+): Readonly<{ ended: boolean; notice: Omit<PresentationNotice, 'key'> }> {
+  const ended = target.outcome === 'ended' || target.outcome === 'gone_before';
+  const code = target.reasonCode;
+  const reason = code ? describeProcessTargetReason(code, name) : '';
+  return {
+    ended,
+    notice: {
+      severity: ended && !code ? 'info' : 'warning',
+      message: ended
+        ? reason ? `${endedMessage}. ${reason}` : endedMessage
+        : reason || (target.outcome === 'survived' ? t('machineProcesses.results.survived', { name }) : refusedMessage),
+      ...(code ? { code } : {}),
+    },
+  };
+}
+
 /**
  * The tab's one controller for what a person does to rows (plan 30 PROC-18, R16): Stop is gentle and
  * immediate with Start again; Kill asks; anything not proven is re-checked when confirmed. Every effect is
- * the canonical `machines.processes.*` Action — approval is that Action's own policy (R41), never this UI's.
+ * a canonical Process or Session lifecycle Action. Approval belongs to that Action's policy.
  */
 export function useProcessesController(
   input: ControllerInput,
@@ -161,6 +213,8 @@ export function useProcessesController(
   });
   const latest = React.useRef(input);
   latest.current = input;
+  const titleOf = React.useCallback((item: ProcessesItem) =>
+    describeProcessesItemTitle(item, latest.current.titles, latest.current.listIdentity), []);
 
   // A newer answer measures what was freed: the meter stops borrowing the optimistic amount.
   const capturedAt = input.answer?.capturedAtMs ?? null;
@@ -273,11 +327,11 @@ export function useProcessesController(
   );
 
   const runStop = React.useCallback(
-    (item: ProcessesOwnerItem, confirmation?: MachineProcessesActionScope['confirmation']) => {
+    (item: ProcessesOwnerItem, target: MachineProcessTargetV1, confirmation?: MachineProcessesActionScope['confirmation']) => {
       const captured = captureTarget();
-      if (!item.rootRef || !captured || latest.current.unavailableReason) return;
+      if (!captured || latest.current.unavailableReason) return;
       const { machineId, actionScope, isCurrent } = captured;
-      const name = describeProcessesItemTitle(item, latest.current.titles);
+      const name = titleOf(item);
       const optimistic = item.memoryBytes ?? 0;
       setMeterNote(null);
       setNotes((current) => {
@@ -285,10 +339,6 @@ export function useProcessesController(
         next.delete(item.key);
         return next;
       });
-      const target: MachineProcessTargetV1 = {
-        ref: item.rootRef,
-        expect: { level: item.rootLevel, owner: item.owner.owner },
-      };
       fireAndForget(
         (async () => {
           const outcome = await executeMachineProcessesActionV1(
@@ -300,39 +350,43 @@ export function useProcessesController(
           const result = readActionResult(outcome, (value) =>
             MachineProcessesActionResultV1Schema.safeParse(value),
           );
-          const first =
-            result.kind === 'ok' ? result.value.outcomes[0] : undefined;
-          if (first?.outcome === 'ended' || first?.outcome === 'gone_before') {
-            const freed = first.freedBytes ?? null;
+          if (result.kind === 'declined') return;
+          const targetOutcome = result.kind === 'ok'
+            ? result.value.outcomes.find((entry) => entry.ref === target.ref)
+            : undefined;
+          const refusedMessage = t('machineProcesses.results.failedReason');
+          if (!targetOutcome) {
+            comeBack(item.key, result.kind === 'approval'
+              ? t('machineProcesses.results.approvalPending')
+              : resolveActionExecutionErrorMessage(outcome, refusedMessage));
+            return;
+          }
+          const { ended, notice } = presentProcessTargetOutcome(
+            targetOutcome, name, t('machineProcesses.results.ended', { name }), refusedMessage,
+          );
+          if (ended) {
+            const freed = targetOutcome.freedBytes ?? null;
             leave(item.key);
             // The freed amount is the measured drop, never the row's last number.
-            setPendingFreed(
-              (current) => current + (freed ?? optimistic),
-            );
+            setPendingFreed((current) => current + (freed ?? optimistic));
             settledAt.current = Date.now();
             setMeterNote({
               kind: 'freed',
               bytes: freed,
               name,
               startAgain: item.owner.canStartAgain === true
-                ? () => startAgain(item.rootRef!, name)
+                ? () => startAgain(target.ref, name)
                 : null,
             });
-            return;
+          } else {
+            comeBack(item.key, notice.message);
           }
-          if (result.kind === 'declined') return;
-          const note =
-            result.kind === 'approval'
-              ? t('machineProcesses.results.approvalPending')
-              : first?.outcome === 'survived'
-                ? t('machineProcesses.results.survived', { name })
-                : resolveActionExecutionErrorMessage(outcome, t('machineProcesses.results.failedReason'));
-          comeBack(item.key, note);
+          if (notice.code) publishPresentationNotice({ key: `machine-processes:stop:${item.key}`, ...notice });
         })(),
         { tag: 'MachineProcesses.stop' },
       );
     },
-    [captureTarget, comeBack, leave, startAgain],
+    [captureTarget, comeBack, leave, startAgain, titleOf],
   );
 
   /**
@@ -340,14 +394,43 @@ export function useProcessesController(
    */
   const stop = React.useCallback(
     (item: ProcessesOwnerItem, confirmation?: MachineProcessesActionScope['confirmation']) => {
-      if (!item.rootRef || latest.current.unavailableReason) return;
-      const requester = item.owner.requester;
-      if (!requester) {
-        runStop(item, confirmation);
+      if (latest.current.unavailableReason) return;
+      const target = resolveProcessesOwnerStopTarget(item);
+      if (!target) return;
+      if (target.actionId === SESSION_STOP_ACTION_ID_V1) {
+        const captured = captureTarget();
+        if (!captured?.isCurrent()) return;
+        const { binding, actionScope } = captured;
+        // Stop is a clicked effect. Back releases its observer while the same Home Account owns the request.
+        const accountLifetime = readServerAccountScopeOwnerLifetime(binding);
+        fireAndForget(withActionAccountRequestSignal({ accountLifetime }, undefined, async signal => {
+          const [{ executeSessionLifecycleAction }, { isAcceptedPendingSessionStop, resolveSessionStopFailureMessage }] =
+            await Promise.all([
+              import('@/components/sessions/actions/sessionActionExecution'),
+              import('@/components/sessions/sessionStopArchiveFlow'),
+            ]);
+          if (signal?.aborted) return;
+          const result = await executeSessionLifecycleAction(target.actionId, target.sessionId, { ...actionScope, signal });
+          if (signal?.aborted || result.success || isAcceptedPendingSessionStop(result)
+            || result.code === 'cancelled' || isActionApprovalDeclinedErrorCode(result.code)) return;
+          const awaitingApproval = result.code === 'approval_request_created';
+          publishPresentationNotice({
+            key: `machine-processes:stop:${actionScope.serverId}:${target.sessionId}`,
+            severity: awaitingApproval ? 'info' : 'error',
+            message: awaitingApproval
+              ? t('machineProcesses.results.approvalPending')
+              : resolveSessionStopFailureMessage(result, t('machineProcesses.results.failedReason')),
+          });
+        }), { tag: 'MachineProcesses.stopHostedSession' });
         return;
       }
-      const name = describeProcessesItemTitle(item, latest.current.titles);
-      runStop(item, async () => (await showProcessConfirmDialog({
+      const requester = item.owner.requester;
+      if (!requester) {
+        runStop(item, target.target, confirmation);
+        return;
+      }
+      const name = titleOf(item);
+      runStop(item, target.target, async () => (await showProcessConfirmDialog({
           testID: 'machine-processes-stop-guest',
           title: t('machineProcesses.stopGuest.title', { name }),
           paragraphs: [t('machineProcesses.kill.guest', { name: requester.displayName })],
@@ -355,7 +438,7 @@ export function useProcessesController(
           confirmLabel: t('machineProcesses.stopGuest.confirm'),
         })) === 'confirm');
     },
-    [runStop],
+    [captureTarget, runStop, titleOf],
   );
 
   const recheck = React.useCallback(
@@ -453,32 +536,32 @@ export function useProcessesController(
           const result = readActionResult(outcome, (value) =>
             MachineProcessesActionResultV1Schema.safeParse(value),
           );
-          const first =
-            result.kind === 'ok' ? result.value.outcomes[0] : undefined;
           if (result.kind === 'declined') return;
-          if (first?.outcome === 'ended' || first?.outcome === 'gone_before') {
-            leave(key);
-            setPendingFreed((current) => current + (first.freedBytes ?? 0));
-            settledAt.current = Date.now();
+          const noticeKey = `machine-processes:kill:${key}`;
+          const targetOutcome = result.kind === 'ok'
+            ? result.value.outcomes.find((entry) => entry.ref === target.ref)
+            : undefined;
+          const refusedMessage = t('machineProcesses.results.refused', { name });
+          if (!targetOutcome) {
             publishPresentationNotice({
-              key: `machine-processes:kill:${key}`,
-              severity: 'info',
-              message: tree
-                ? t('machineProcesses.results.endedTree', { name, count })
-                : t('machineProcesses.results.ended', { name }),
+              key: noticeKey,
+              severity: result.kind === 'approval' ? 'info' : 'warning',
+              message: result.kind === 'approval'
+                ? t('machineProcesses.results.approvalPending')
+                : resolveActionExecutionErrorMessage(outcome, refusedMessage),
             });
             return;
           }
-          publishPresentationNotice({
-            key: `machine-processes:kill:${key}`,
-            severity: result.kind === 'approval' ? 'info' : 'warning',
-            message:
-              result.kind === 'approval'
-                ? t('machineProcesses.results.approvalPending')
-                : first?.outcome === 'survived'
-                  ? t('machineProcesses.results.survived', { name })
-                  : resolveActionExecutionErrorMessage(outcome, t('machineProcesses.results.refused', { name })),
-          });
+          const endedMessage = tree
+            ? t('machineProcesses.results.endedTree', { name, count })
+            : t('machineProcesses.results.ended', { name });
+          const { ended, notice } = presentProcessTargetOutcome(targetOutcome, name, endedMessage, refusedMessage);
+          if (ended) {
+            leave(key);
+            setPendingFreed((current) => current + (targetOutcome.freedBytes ?? 0));
+            settledAt.current = Date.now();
+          }
+          publishPresentationNotice({ key: noticeKey, ...notice });
         })(),
         { tag: 'MachineProcesses.kill' },
       );
@@ -495,7 +578,7 @@ export function useProcessesController(
     ) => {
       if (latest.current.unavailableReason) return;
       const { titles, answer } = latest.current;
-      const name = describeProcessesItemTitle(item, titles);
+      const name = titleOf(item);
       const using: ProcessConfirmFact = {
         label: t('machineProcesses.kill.facts.using'),
         value: t('machineProcesses.kill.usingValue', {
@@ -568,7 +651,8 @@ export function useProcessesController(
       const met = row.evidence?.find((entry) => entry.state === 'met');
       const paragraphs = [
         proven
-          ? t('machineProcesses.kill.processBody', { owner: ownerTitle })
+          // Only a Session keeps working and can start it again.
+          ? t(ownerRef?.kind === 'session' ? 'machineProcesses.kill.processBody' : 'machineProcesses.kill.workProcessBody', { owner: ownerTitle })
           : row.level === 'left_behind'
             ? t('machineProcesses.kill.leftBehindBody')
             : t('machineProcesses.kill.likelyBody', {
@@ -600,13 +684,13 @@ export function useProcessesController(
           confirmLabel: t('machineProcesses.kill.confirmProcess'),
       });
     },
-    [recheck, runKill],
+    [recheck, runKill, titleOf],
   );
 
   const killTree = React.useCallback(
     (item: ProcessesOwnerItem) => {
       if (!item.rootRef || latest.current.unavailableReason) return;
-      const name = describeProcessesItemTitle(item, latest.current.titles);
+      const name = titleOf(item);
       const session = item.owner.owner.kind === 'session';
       runKill(item.key, name, { ref: item.rootRef, expect: { level: item.rootLevel, owner: item.owner.owner } }, true, item.processCount, {
           testID: 'machine-processes-kill-tree',
@@ -615,7 +699,8 @@ export function useProcessesController(
             count: item.processCount,
           }),
           paragraphs: [
-            t('machineProcesses.kill.treeBody'),
+            // Only a Session has a conversation to keep; a terminal, service or sync tree just ends.
+            t(session ? 'machineProcesses.kill.treeBody' : 'machineProcesses.kill.workTreeBody'),
             ...(item.owner.requester
               ? [
                   t('machineProcesses.kill.guest', {
@@ -650,7 +735,7 @@ export function useProcessesController(
           }),
       }, () => stop(item));
     },
-    [recheck, runKill, stop],
+    [recheck, runKill, stop, titleOf],
   );
 
   const cleanUp = React.useCallback(
@@ -761,10 +846,10 @@ export function useProcessesController(
     );
   }, [writeClipboard]);
 
-  const titleOf = React.useCallback((item: ProcessesItem) => describeProcessesItemTitle(item, latest.current.titles), []);
 
   return React.useMemo(
     () => ({
+      presentedSessionId: input.presentedSessionId,
       unavailableReason: input.unavailableReason,
       leaving,
       hidden,
@@ -773,6 +858,7 @@ export function useProcessesController(
       meterNote,
       startAgainReview,
       previewStop,
+      canStop,
       stop,
       killProcess,
       killTree,
@@ -786,6 +872,7 @@ export function useProcessesController(
       titleOf,
       copy,
       hidden,
+      input.presentedSessionId,
       input.unavailableReason,
       killProcess,
       killTree,

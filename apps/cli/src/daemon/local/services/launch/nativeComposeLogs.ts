@@ -48,17 +48,29 @@ function readLogSource(input: NativeComposeLogSource, options: Pick<ManagedServi
 
 /** Warm and cold readers share the same generation page and masking owner. */
 export async function readNativeComposeLogsForHost(input: NativeComposeLogSource,
-    options: ManagedServiceNativeLogReadForHost): Promise<ManagedServiceNativeLogResultV1> {
+    options: ManagedServiceNativeLogReadForHost & Readonly<{ window?: 'latest' }>): Promise<ManagedServiceNativeLogResultV1> {
     options.signal?.throwIfAborted();
     assertRedaction(input, options.allowIncompleteSecretMasking);
     const source = readLogSource(input, options);
     if (source.kind) return source;
     const { sourceRevision } = source;
     const bytes = Buffer.alloc(options.maxBytes);
+    const keepLatest = options.window === 'latest';
     let used = 0;
     let truncated = false;
     let inspection: { start: number; end: number } | undefined;
     const append = (chunk: Uint8Array) => {
+        if (keepLatest) {
+            // Docker emits its selected tail from oldest to newest. Keep its newest bytes
+            // inside the same diagnostic budget when the line-based selection overflows.
+            const overflow = Math.max(0, used + chunk.byteLength - bytes.byteLength);
+            if (overflow) {
+                truncated = true;
+                bytes.copyWithin(0, Math.min(overflow, used), used);
+                chunk = chunk.subarray(Math.max(0, overflow - used));
+                used = Math.max(0, used - overflow);
+            }
+        }
         const length = Math.min(chunk.byteLength, bytes.byteLength - used);
         bytes.set(chunk.subarray(0, length), used);
         used += length;
@@ -70,13 +82,13 @@ export async function readNativeComposeLogsForHost(input: NativeComposeLogSource
     const redaction = temporaryRedaction ?? input.redactionLease!;
     try {
         for (const [index, id] of input.containerIds.entries()) {
-            if (used >= bytes.byteLength) {
+            if (!keepLatest && used >= bytes.byteLength) {
                 truncated = true;
                 break;
             }
             if (index) {
                 append(Buffer.from('\n'));
-                if (used >= bytes.byteLength) {
+                if (!keepLatest && used >= bytes.byteLength) {
                     truncated = true;
                     break;
                 }
@@ -85,7 +97,7 @@ export async function readNativeComposeLogsForHost(input: NativeComposeLogSource
             // by the remaining byte budget; the byte projection retains output
             // and the process result buffers none.
             const start = used;
-            const tailLines = Math.max(1, bytes.byteLength - used);
+            const tailLines = Math.max(1, keepLatest ? bytes.byteLength : bytes.byteLength - used);
             const result = await input.run(['logs', '--tail', String(tailLines), id], options.signal, {
                 maxStdoutBytes: 0, maxStderrBytes: 0, allowTruncatedStdout: true,
                 output: { redaction, onChunk(_stream, chunk) { append(chunk); } },

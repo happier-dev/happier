@@ -27,5 +27,19 @@
   "machineFly.presentation.description": "ВМ с постоянными томами",
   "machineFly.presentation.ready": "Аккаунт подключён",
   "machineFly.presentation.unavailable": "Аккаунт недоступен",
-  "machineFly.presentation.customSize": "Свой размер"
+  "machineFly.presentation.customSize": "Свой размер",
+  "plugins.machine.fly.actions.prepare-build": "Собрать образ Fly",
+  "plugins.machine.fly.actions.prepare-inspect": "Проверить подготовленный образ Fly",
+  "plugins.machine.fly.actions.prepare-destroy": "Удалить подготовленный образ Fly",
+  "plugins.machine.fly.actions.check": "Проверить доступ к API Fly",
+  "plugins.machine.fly.actions.options": "Найти доступные варианты Fly",
+  "plugins.machine.fly.actions.acquire": "Выделить машину Fly",
+  "plugins.machine.fly.actions.reconcile": "Восстановить указанное выделение ресурсов Fly",
+  "plugins.machine.fly.actions.bootstrap": "Определить параметры закрытой настройки Fly",
+  "plugins.machine.fly.actions.inspect": "Посмотреть сведения об указанной машине Fly",
+  "plugins.machine.fly.actions.power": "Изменить состояние питания машины Fly",
+  "plugins.machine.fly.actions.destroy": "Удалить указанную машину Fly и её ресурсы",
+  "plugins.machine.fly.actions.observe-cleanup": "Отслеживать указанную очистку ресурсов Fly",
+  "plugins.machine.fly.actions.exec": "Выполнить операции ввода-вывода для закрытой настройки Fly",
+  "plugins.machine.fly.actions.put-file": "Записать файл закрытой настройки Fly"
 }

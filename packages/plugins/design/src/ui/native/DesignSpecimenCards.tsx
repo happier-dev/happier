@@ -109,7 +109,6 @@ async function readCover(
   };
   try {
     if (row.kind === 'work') {
-      // A live cover draws the frames' pictures and faces from the package this read already carries.
       const { artifact, work, media } = await readDesignWorkDocument(
         read,
         undefined,
@@ -136,10 +135,9 @@ async function readCover(
 }
 
 /**
- * A record whose cover is not read yet asks for it here, once its card comes into view: the read carries the Work's whole
- * package, so a long page reads only the cards a person reaches. Whether the card is in view is the Collection's own
- * row-visibility decision (the clipped web viewport, or the page's tracked viewport on a phone); this fills its card's
- * nearest positioned box and draws nothing.
+ * Ask for the cover's stored document when its card comes into view. The Collection owns that decision (the clipped
+ * web viewport, or the page's tracked viewport on a phone). This fills the card's nearest positioned box and draws
+ * nothing.
  */
 export function DesignCoverInView(props: Readonly<{ row: DesignCatalogRow; covers: DesignCovers }>) {
   return (
@@ -152,37 +150,14 @@ export function DesignCoverInView(props: Readonly<{ row: DesignCatalogRow; cover
 /** Mounted only while its card is in view. */
 function CoverDemand(props: Readonly<{ row: DesignCatalogRow; covers: DesignCovers }>) {
   const { row, covers } = props;
-  useEffect(() => covers.request(row), [covers, row]);
+  useEffect(() => { covers.request(row); }, [covers, row]);
   return null;
 }
-
-// A read can open a whole Work package. Keep one slot available for progress alongside a slow read.
-const CONCURRENT_COVER_READS = 2;
 
 function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boolean) {
   const read = new Map<string, DesignCover>();
   const inFlight = new Map<string, AbortController>();
-  const waiting = new Map<string, DesignCatalogRow>();
   const listeners = new Map<string, Set<() => void>>();
-
-  function startNext() {
-    if (inFlight.size >= CONCURRENT_COVER_READS) return;
-    for (const [key, row] of waiting) {
-      if (inFlight.has(key)) continue;
-      waiting.delete(key);
-      const controller = new AbortController();
-      inFlight.set(key, controller);
-      void readCover(execute, row, live, controller.signal).then(cover => {
-        if (controller.signal.aborted || !cover) return;
-        read.set(key, cover);
-        for (const changed of listeners.get(key) ?? []) changed();
-      }).finally(() => {
-        inFlight.delete(key);
-        startNext();
-      });
-      return;
-    }
-  }
 
   return {
     get: (coverKey: string) => read.get(coverKey),
@@ -195,17 +170,27 @@ function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boo
       };
     },
     request(row: DesignCatalogRow) {
+      if (row.hasBinaryBody) return;
       const key = designCoverKey(row);
-      if (read.has(key) || inFlight.get(key)?.signal.aborted === false) return;
-      waiting.set(key, row);
-      startNext();
-      return () => { if (waiting.get(key) === row) waiting.delete(key); };
+      if (read.has(key) || inFlight.has(key)) return;
+      const controller = new AbortController();
+      inFlight.set(key, controller);
+      void readCover(execute, row, live, controller.signal).then(cover => {
+        if (controller.signal.aborted) return;
+        inFlight.delete(key);
+        if (!cover) return;
+        read.set(key, cover);
+        for (const changed of listeners.get(key) ?? []) changed();
+      });
     },
     /** Retire reads and covers of records the catalog no longer lists at this version. */
     keep(listed: ReadonlySet<string>) {
       for (const key of read.keys()) if (!listed.has(key)) read.delete(key);
-      for (const key of waiting.keys()) if (!listed.has(key)) waiting.delete(key);
-      for (const [key, controller] of inFlight) if (!listed.has(key)) controller.abort();
+      for (const [key, controller] of inFlight) {
+        if (listed.has(key)) continue;
+        inFlight.delete(key);
+        controller.abort();
+      }
     },
   };
 }

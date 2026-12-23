@@ -76,8 +76,7 @@ export type BrowserControlCommandDispatchOptions = Readonly<{
     desktopWebViewAvailability?: DesktopWebViewNativeAvailability | null;
     nativeViewCaptureHandlerRegistered?: boolean;
     /**
-     * The Session's own Browser session on a Machine that can run the managed Browser. A managed open
-     * lives there, where the Session's discovery adopts it; absent, nothing opens managed.
+     * The Browser session on the target Machine, whether standalone or owned by a coding Session.
      */
     managedBrowserSessionId?: string;
 }>;
@@ -206,7 +205,7 @@ function dispatchOpenViewCommand(
         return { state, effects: [{ kind: 'openExternalTab', selection: selectedAdapter, command }] };
     }
     if (selectedAdapter.outcome === 'managedBrowser') {
-        // The selector picks the managed Browser only when this Session's Machine can run it.
+        // The selector picks the managed Browser only when a Machine route is available.
         return options.managedBrowserSessionId
             ? { state, effects: [{ kind: 'managedBrowserOpen',
                 command: { ...command, browserSessionId: options.managedBrowserSessionId } }] }

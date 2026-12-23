@@ -15,6 +15,38 @@ import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { spawnTestProcess } from '../../testkit/core/spawn_test_process.mjs';
 import { createWorkspaceBuildWaitNotifier } from './workspaceBuildWaitNotifier.mjs';
 
+test('a head awaiting a seat yields when the admission lock is absent', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-json-owner-seat-' });
+  const lockPath = fixture.path('admission.lock');
+  let seatAvailable = false;
+  let waiting = false;
+  let checked = false;
+
+  const grant = await withJsonOwnerFileLock(() => {
+    assert.ok(waiting && seatAvailable, 'grant requires an available seat');
+    return 'admitted';
+  }, {
+    lockPath,
+    canGrant() {
+      // A repeated synchronous probe here would spin before the observer can
+      // deliver a seat release. Fail promptly instead of stranding the runner.
+      assert.ok(!checked || waiting, 'head retried before yielding to the wait observer');
+      checked = true;
+      return seatAvailable;
+    },
+    isReadinessChange: name => name === 'seat-open',
+    onWait() {
+      if (waiting) return;
+      waiting = true;
+      setImmediate(() => {
+        seatAvailable = true;
+        writeFileSync(fixture.path('seat-open'), '');
+      });
+    },
+  });
+  assert.equal(grant, 'admitted');
+});
+
 test('completed lock cycles leave no waiter directory and preserve an active queue', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-json-owner-retirement-' });
   const before = await readdir(fixture.root);

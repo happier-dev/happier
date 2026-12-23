@@ -10,7 +10,7 @@ import {
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import { TriagePullRequestReviewTargetV1Schema } from '@happier-dev/triage-protocol/v1';
 
-import { AZURE_DEVOPS_PLUGIN_ID } from './azureDevopsContracts.js';
+import { AZURE_DEVOPS_PLUGIN_ID, AZURE_DEVOPS_PULL_REQUEST_EVENT_ID } from './azureDevopsContracts.js';
 import { azureDevopsHostingProviderAdapter } from './detection/adapter.js';
 import { stripAzureBranchRef } from './parsing/azureDevopsCoordinates.js';
 import { decodeAzurePullRequestRow, decodeAzureRepositoryRow, readRecord, readString } from './triage/decode.js';
@@ -21,7 +21,7 @@ import { buildAzureRepositoryKey, normalizeAzureDevOpsBaseUrl } from './triage/o
 import type { AzureDevOpsOrigin } from './triage/types.js';
 
 export const AZURE_DEVOPS_WEBHOOK_CONTRIBUTION_ID = 'azure-devops-pull-request-events';
-export const AZURE_DEVOPS_PULL_REQUEST_EVENT_ID = 'automation/pull-request-lifecycle-v1';
+export { AZURE_DEVOPS_PULL_REQUEST_EVENT_ID } from './azureDevopsContracts.js';
 export const AZURE_DEVOPS_EVENT_SOURCE_CONTRACT_VERSION = 1;
 
 const NonEmptyString = defineProtocolString({ minLength: 1 });

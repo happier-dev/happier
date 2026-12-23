@@ -125,6 +125,14 @@ export function waitForSessionWebhook(
     };
     let requestAwaiter!: (session: TrackedSession) => void;
     let successFinalization: Promise<void> | null = null;
+    params.takeoverAdmission?.provisionalTargetMarker?.bind((sessionId) => {
+      // Canonical startup reports reach this waiter after the launch marker is accepted.
+      const tracked = findRequestTrackedSession(params, requestTrackedSession);
+      if (tracked && tracked === webhookSession && tracked.happySessionId === sessionId) {
+        return tracked.trackingKey;
+      }
+      return undefined;
+    });
     isPending = () => !settled;
     settleFailure = requestResolver;
     waitForFinalization = () => successFinalization ?? Promise.resolve();

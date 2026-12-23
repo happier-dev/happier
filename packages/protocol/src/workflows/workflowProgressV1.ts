@@ -1,7 +1,9 @@
+import { DiscussionWorkflowProducerV1Schema } from '../discussions/content.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { WorkflowTargetUnavailableReasonV1Schema } from './workflowTargetUnavailableReasonV1.js';
+import { WorkflowPaidWorkObservationV1Schema } from './workflowRunStorageV1.js';
 import { WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
 export { WorkflowTargetUnavailableReasonV1Schema, type WorkflowTargetUnavailableReasonV1,
   WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from './workflowTargetUnavailableReasonV1.js';
@@ -9,7 +11,11 @@ import { WorkflowDiscussionOriginV1Schema } from './workflowDestinationsV1.js';
 import { SessionMessageReplyOutcomeV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ActionCompletionStateV1Schema } from '../actions/actionCompletion.js';
-import { ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
+import { ActionOperationSnapshotV1Schema } from '../actions/operations/v1.js';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { AgentStartRefusalV1Schema } from '../account/settings/admitAgentStartV1.js';
 import { PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/agentStartRefusalCodesV1.js';
@@ -25,7 +31,7 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { AutomationEventSourceDisplayLabelV1Schema, MAX_AUTOMATION_SOURCE_DISPLAY_LABEL_CODE_POINTS } from '../automations/automationEventJsonBoundsV1.js';
 import { ExecutionRunResumeHandleProviderSessionV1Schema } from '../execution/runs/startRequest.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
-import { normalizeExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
+import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import {
   WorkflowArtifactRevisionV1Schema,
   WorkflowDefinitionIdV1Schema,
@@ -34,6 +40,7 @@ import {
   WorkflowRunIdV1Schema,
 } from './workflowIdsV1.js';
 import {
+  WorkflowArtifactImageInputV1Schema,
   WorkflowAuthoredResultReferenceSchema,
   WorkflowBlockIdSchema,
   WorkflowInputNameSchema,
@@ -45,12 +52,12 @@ import { WorkflowStepComposerDocumentSchema } from './workflowComposerDocumentV1
 import {
   WorkflowSessionAuthoringSelectionSchema,
   WorkflowStepExecutionSelectionSchema,
+  WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS,
   WorkflowValidationIssueV1Schema,
   WorkflowWaitMetadataV1Schema,
-  type WorkflowSessionAuthoringSelection,
   type WorkflowStepExecutionSelection,
 } from './workflowV1.js';
-import { WorkflowProjectTargetV1Schema, WorkflowWorkspaceProgressV1Schema } from './workflowWorkspaceV1.js';
+import { WorkflowProjectTargetV1Schema, WorkflowWorkspaceProgressV1Schema, type WorkflowWorkspaceDescriptorV1 } from './workflowWorkspaceV1.js';
 import { WorkflowDefinitionContentUnavailableReasonV1Schema } from './workflowDefinitionRefV1.js';
 import { ArtifactSavedByV1Schema } from '../artifacts/artifactBinaryV1.js';
 import { WorkflowDestinationsV1Schema } from './workflowDestinationsV1.js';
@@ -65,6 +72,25 @@ export {
 } from './workflowIdsV1.js';
 export const WorkflowDecimalV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^(0|[1-9][0-9]*)$/, 'Expected a canonical nonnegative decimal string')));
 export type WorkflowDecimalV1 = z.infer<typeof WorkflowDecimalV1Schema>;
+
+/** Lookup addresses only: the publication owner reopens these under the admitted requester. */
+export const WorkflowAcceptedInvocationAddressV1Schema = z.strictObject({
+  runId: WorkflowRunIdV1Schema,
+  invocationRecordId: WorkflowInvocationRecordIdSchema,
+  invocationAttempt: WorkflowDecimalV1Schema,
+});
+export const WorkflowCanvasDiscussionSourceV1Schema = z.strictObject({
+  result: WorkflowAcceptedInvocationAddressV1Schema,
+  ordinal: z.array(z.number().check(z.int(), z.nonnegative())).check(z.minLength(1)),
+});
+export type WorkflowCanvasDiscussionSourceV1 = z.infer<typeof WorkflowCanvasDiscussionSourceV1Schema>;
+
+/** The sealed Action correspondence retains the admitted result for later consent. */
+export const WorkflowCanvasDiscussionCreationV1Schema = lazyZodSchema(() => z.strictObject({
+  source: WorkflowCanvasDiscussionSourceV1Schema,
+  producer: DiscussionWorkflowProducerV1Schema,
+}));
+export type WorkflowCanvasDiscussionCreationV1 = z.infer<typeof WorkflowCanvasDiscussionCreationV1Schema>;
 
 export function projectWorkflowBigIntV1(value: bigint): WorkflowDecimalV1 {
   if (value < 0n) throw new TypeError('Workflow counters must be nonnegative');
@@ -244,6 +270,8 @@ export type WorkflowRunStepProgressCurrentnessV1 = z.infer<typeof WorkflowRunSte
 export const WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 = 'machine_start_capacity';
 export const WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1 = 'workflow_cleanup_machine_offline';
 export const WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 = 'stopped_by_machine_owner';
+/** The Run's Machine was removed or stopped for good, so nothing can finish the Run. */
+export const WORKFLOW_RUN_MACHINE_ENDED_V1 = 'workflow_machine_ended';
 
 export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   /** Display-only attribution from this occurrence's opened, frozen accepted source. */
@@ -296,10 +324,11 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   skippedReason: z.optional(z.nullable(WorkflowSkippedReasonV1Schema)),
   /** Optional concise human-readable summary recorded alongside a quiet `skipped` settlement. */
   skippedSummary: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+  observedAgentTurns: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** Content-free refusal recorded by the existing Run terminal writer. */
   errorCode: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   revision: z.number().check(z.int(), z.nonnegative(), z.int()),
-  machineId: WorkflowMachineIdV1Schema,
+  machineId: z.nullable(WorkflowMachineIdV1Schema),
   workflowCustodyState: z.nullable(WorkflowRunCustodyStateV1Schema),
   originDeliveryAckRevision: z.nullable(z.number().check(z.int(), z.nonnegative(), z.int())),
   availability: WorkflowRunAvailabilityV1Schema,
@@ -368,21 +397,16 @@ const WorkflowExecutionCorrespondenceBaseV1Schema = lazyZodSchema(() => z.object
 }));
 
 /**
- * Secret-free immutable runtime selection retained with a Workflow conversation.
- *
- * This deliberately reuses the portable Session-authoring selection owner. Its
- * schema excludes workspace/conversation identity and raw environment or
- * credential material, while preserving exact Agent/model/profile/permission,
- * config, MCP and Connected Service intent. The workflow execution adapter
- * supplies the effective selection that it actually admitted.
+ * The admitted detached selection, minus workspace and conversation identities
+ * that have their own fields in the saved Progress row.
  */
-/** The retained Project address and saved-secret bindings are launch selections. */
-export const WorkflowRetainedRuntimeSelectionV1Schema = lazyZodSchema(() => z.extend(
-  WorkflowSessionAuthoringSelectionSchema,
-  z.pick(WorkflowStepExecutionSelectionSchema, { projectContext: true, secretReferenceOverlay: true }).shape,
-));
-export type WorkflowRetainedRuntimeSelectionV1 = WorkflowSessionAuthoringSelection
-  & Pick<WorkflowStepExecutionSelection, 'projectContext' | 'secretReferenceOverlay'>;
+export const WorkflowRetainedRuntimeSelectionV1Schema = lazyZodSchema(() => {
+  const unsupported = Object.fromEntries(
+    WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS.map(field => [field, true]),
+  ) as Record<(typeof WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS)[number], true>;
+  return z.omit(WorkflowStepExecutionSelectionSchema, { ...unsupported, conversation: true, workspace: true });
+});
+export type WorkflowRetainedRuntimeSelectionV1 = z.infer<typeof WorkflowRetainedRuntimeSelectionV1Schema>;
 
 export function projectWorkflowRetainedRuntimeSelectionV1(
   selection: WorkflowStepExecutionSelection,
@@ -414,6 +438,23 @@ export function areWorkflowRetainedRuntimeSelectionsEqualV1(
   }
 }
 
+const WorkflowPaidWorkSourceV1Schema = lazyZodSchema(() => zMini.union([
+  WorkflowPaidWorkObservationV1Schema,
+  zMini.strictObject({
+    id: zMini.string().check(zMini.minLength(1)),
+    observedAt: zMini.number().check(zMini.int(), zMini.nonnegative()),
+    cursor: zMini.string().check(zMini.minLength(1)),
+    statementInput: zMini.optional(zMini.record(zMini.string(), StrictJsonValueSchema)),
+  }),
+]));
+export type WorkflowPaidWorkSourceV1 = zMini.infer<typeof WorkflowPaidWorkSourceV1Schema>;
+
+// The private Action output survives a predecessor's progress rewrite. The
+// independently validated public result has no provider operand.
+export const WorkflowPaidWorkSourceOutputV1Schema = lazyZodSchema(() => zMini.strictObject({
+  paidWorkSourceUsage: zMini.array(WorkflowPaidWorkSourceV1Schema).check(zMini.minLength(1)),
+}));
+
 export const WorkflowExecutionCorrespondenceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('session_ready'),
@@ -424,6 +465,7 @@ export const WorkflowExecutionCorrespondenceV1Schema = lazyZodSchema(() => z.dis
     actionId: z.string().check(z.minLength(1)),
     actionRequestId: preservedBoundedNfcString(191, 'Action request ids'),
     input: z.record(z.string(), StrictJsonValueSchema),
+    canvasDiscussionCreation: zMini.optional(WorkflowCanvasDiscussionCreationV1Schema),
     output: zMini.optional(ActionCompletionStateV1Schema.shape.output),
     awaitedRuns: zMini.optional(ActionCompletionStateV1Schema.shape.awaitedRuns),
     awaitedOperations: zMini.optional(ActionCompletionStateV1Schema.shape.awaitedOperations),
@@ -464,9 +506,11 @@ export function projectWorkflowLoopItemDisplayLabelV1(value: unknown): string | 
   const fields = value as Record<string, unknown>;
   // Participant identity is not a name. The Run reader resolves Sessions through
   // its Home-qualified title owner; a model may already carry an authored title.
-  const participant = fields.kind === 'session' || fields.kind === 'bot' || fields.kind === 'model'
-    ? normalizeExecutableParticipantSelectionV1(value) : null;
-  if (participant !== null) return participant.kind === 'model' ? scalar(participant.launch.title) : undefined;
+  const participant = fields.kind === 'session' || fields.kind === 'bot' || fields.kind === 'model' || fields.kind === 'agent'
+    ? normalizeAuthoredExecutableParticipantSelectionV1(value) : null;
+  if (participant?.kind === 'model') return scalar(participant.launch.title);
+  if (participant?.kind === 'agent') return participant.choice.kind === 'preset' ? scalar(participant.choice.presetName) : undefined;
+  if (participant !== null) return undefined;
   for (const key of ['title', 'displayName', 'name']) {
     const label = Object.prototype.hasOwnProperty.call(fields, key) ? scalar(fields[key]) : undefined;
     if (label !== undefined) return label;
@@ -570,6 +614,7 @@ export type WorkflowContainerResultSelectorV1 = z.infer<typeof WorkflowContainer
 export const WorkflowAuthoredInputV1Schema = lazyZodSchema(() => z.strictObject({
   document: WorkflowStepComposerDocumentSchema,
   input: z._default(z.array(StrictJsonValueSchema), []),
+  imageInputs: z.optional(z.array(WorkflowArtifactImageInputV1Schema)),
   /** Producer-rendered origin input, frozen atomically with its admitting correspondence. */
   renderedText: z.optional(z.string()),
 }));
@@ -724,6 +769,8 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   execution: z.optional(WorkflowExecutionCorrespondenceV1Schema),
   /** Content-free observation from the admitted Session input. */
   sessionPermissionPending: z.optional(z.boolean()),
+  /** Exact count carried by the Workflow executor. Omission means incomplete observation. */
+  observedAgentTurns: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** Exact admitted leaf rows; conversation targets and workspace stay leaf-owned. */
   sharedConversationInvocationRecordId: z.optional(z.strictObject({
     session: zMini.optional(WorkflowInvocationRecordIdSchema),
@@ -744,6 +791,9 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   const isRoot = value.blockKind === 'root';
   if (value.loopProgress !== undefined && (value.blockKind !== 'loop' || value.frame?.ownerBlockId === value.invocationPath.blockId)) {
     context.addIssue({ code: "custom", path: ['loopProgress'], message: 'Loop progress belongs only to the loop container' });
+  }
+  if (value.observedAgentTurns !== undefined && !isRoot) {
+    context.addIssue({ code: 'custom', path: ['observedAgentTurns'], message: 'Agent turn count belongs to the root frame' });
   }
   if (value.resultProvenance !== undefined && !isRoot) {
     context.addIssue({ code: "custom", path: ['resultProvenance'],
@@ -788,6 +838,16 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   }
 })));
 export type WorkflowProgressEnvelopeV1 = z.infer<typeof WorkflowProgressEnvelopeV1Schema>;
+
+/** Workspace exposed by an authored reference to an exact producer invocation. */
+export function readWorkflowWorkspaceReferenceDescriptorV1(
+  producer: Readonly<Partial<Pick<WorkflowProgressEnvelopeV1, 'blockKind' | 'container' | 'workspace'>>> | undefined,
+): WorkflowWorkspaceDescriptorV1 | undefined {
+  if (producer?.blockKind === 'workflow' && producer.container?.kind === 'body') {
+    return producer.container.frameProjectWorkspace?.descriptor;
+  }
+  return producer?.workspace?.descriptor;
+}
 
 /** One Run's aggregate across opened progress pages, preserving completeness per metric. */
 export function createWorkflowRunUsageAccumulatorV1() {
@@ -850,6 +910,24 @@ export function classifyWorkflowHoldV1(row: Readonly<{
   return row.progress.review?.decision?.kind === 'generate' ? 'generate' : 'awaiting_person';
 }
 
+/** The Action result or the retained startup operation identifies the Ask it is waiting on. */
+export function readWorkflowInvocationActionApprovalV1(execution: WorkflowProgressEnvelopeV1['execution']) {
+  if (execution?.kind !== 'action') return null;
+  const published = ActionApprovalRequestCreatedResultSchema.safeParse(execution.output);
+  if (published.success && (published.data.actionId === execution.actionId
+    || (published.data.actionId === ACTION_INVOKE_ACTION_ID_V1
+      && parseQualifiedPluginActionId(execution.actionId) !== null))) return published.data;
+  if (execution.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) return null;
+  const address = execution.awaitedOperations?.find(operation => operation.key === 'startup');
+  const snapshot = ActionOperationSnapshotV1Schema.safeParse(readRecord(execution.output).operation);
+  if (!address || !snapshot.success || snapshot.data.operationId !== address.operationId
+    || snapshot.data.scope.machineId !== address.machineId || snapshot.data.actionId !== execution.actionId
+    || snapshot.data.state !== 'running') return null;
+  const progress = snapshot.data.progress;
+  return progress?.kind === 'phase' && progress.phase === 'waiting_for_approval'
+    && progress.approval?.actionId === execution.actionId ? progress.approval : null;
+}
+
 /** Live execution and recovery use the same settled-input review boundary. */
 export function classifyWorkflowReviewEntryV1(params: Readonly<{
   mayEnterReview: boolean;
@@ -886,6 +964,7 @@ export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject
   interaction: zMini.optional(StrictJsonValueSchema),
   reason: z.optional(z.string().check(z.minLength(1))),
   reasonMessage: z.optional(z.string()),
+  observedAgentTurns: z.optional(z.number().check(z.int(), z.nonnegative())),
   failureCause: z.optional(ActionFailureCauseV1Schema),
   reasonDetails: z.optional(WorkflowConversationUnavailableDetailsV1Schema),
   runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
@@ -1022,11 +1101,13 @@ export type WorkflowInvocationRetryInputV1 = z.infer<typeof WorkflowInvocationRe
 export const AUTOMATION_EVENT_WATCHER_NOT_CURRENT = 'event_watcher_not_current';
 export const AUTOMATION_EVENT_WATCHER_NOT_OWNED = 'event_watcher_not_owned';
 export const WORKFLOW_STEP_PREPARATION_FAILED = 'workflow_step_preparation_failed';
+export const WORKFLOW_PR_HEAD_UNAVAILABLE_V1 = 'pull_request_head_unavailable';
 
 const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   AUTOMATION_EVENT_WATCHER_NOT_CURRENT,
   AUTOMATION_EVENT_WATCHER_NOT_OWNED,
   WORKFLOW_STEP_PREPARATION_FAILED,
+  WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
   'not_authenticated',
   'admission_unavailable', 'invalid_token',
   'run_not_found', 'visible_team_not_granted',
@@ -1062,6 +1143,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_V1 = [
   'invalid_input', 'currentness_conflict', 'workflow_http_error',
   'workflow_conversation_unavailable', 'workflow_wait_self_dependency',
   'content_unavailable', 'legacy_conversion_unsupported', 'placement_requires_session_machine',
+  'placement_cannot_read_private_session_preset',
 ] as const;
 export const WorkflowOperationErrorCodeV1Schema = lazyZodSchema(() => z.enum(WORKFLOW_OPERATION_ERROR_CODES_V1));
 export type WorkflowOperationErrorCodeV1 = z.infer<typeof WorkflowOperationErrorCodeV1Schema>;
@@ -1110,6 +1192,10 @@ const workflowProblemCopy = {
   keysBody: { key: 'workflows.readState.keysBody', text: "This device is waiting for the keys to open this Workflow." },
   storageBody: { key: 'workflows.readState.storageBody', text: "Happier could not reach Workflow storage." },
   placementRequiresSessionMachine: { key: 'workflows.problem.placementRequiresSessionMachine', text: "Choose the Session’s Machine for steps that read its content." },
+  pullRequestHeadUnavailable: { key: 'workflows.problem.pullRequestHeadUnavailable',
+    text: 'This event has no recorded pull request head commit. Trigger the workflow again from a pull request lifecycle event.' },
+  placementCannotReadPrivateSessionPreset: { key: 'workflows.problem.placementCannotReadPrivateSessionPreset',
+    text: 'Choose a Machine that can open the private Session preset used in this Workflow.' },
   sourceUnavailable: { key: 'workflows.problem.sourceUnavailable', text: "This workflow is unavailable, so its triggers cannot run." },
   changeUnavailable: { key: 'workflows.triggers.legacy.changeUnavailable', text: "This saved Workflow must be converted before it can be changed." },
   nativeGoalOwner: { key: 'workflows.problem.nativeGoalOwner', text: "The agent already keeps going toward goals on its own in this session." },
@@ -1168,6 +1254,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   workflow_interaction_capacity_exceeded: workflowProblemCopy.interactionCapacity,
   workflow_conversation_unavailable: workflowProblemCopy.conversationUnavailable,
   continuation_unavailable: workflowProblemCopy.conversationUnavailable,
+  [WORKFLOW_PR_HEAD_UNAVAILABLE_V1]: workflowProblemCopy.pullRequestHeadUnavailable,
   review_reviewer_retry_unavailable: workflowProblemCopy.ineligible,
   workflow_workspace_restore_unavailable: workflowProblemCopy.workspaceRestore,
   workflow_workspace_restore_failed: workflowProblemCopy.workspaceRestore,
@@ -1185,6 +1272,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   storage_unavailable: workflowProblemCopy.storageBody,
   source_unavailable: workflowProblemCopy.sourceUnavailable,
   placement_requires_session_machine: workflowProblemCopy.placementRequiresSessionMachine,
+  placement_cannot_read_private_session_preset: workflowProblemCopy.placementCannotReadPrivateSessionPreset,
   legacy_conversion_unsupported: workflowProblemCopy.changeUnavailable,
   native_goal_owner: workflowProblemCopy.nativeGoalOwner,
   session_already_started: workflowProblemCopy.sessionAlreadyStarted,
@@ -1234,10 +1322,14 @@ export const WorkflowTargetUnavailableDetailsV1Schema = lazyZodSchema(() => z.st
 }));
 export type WorkflowTargetUnavailableDetailsV1 = z.infer<typeof WorkflowTargetUnavailableDetailsV1Schema>;
 
-const WorkflowSessionContentPlacementRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+const WorkflowContentNeedsSessionMachineV1Schema = lazyZodSchema(() => z.strictObject({
   code: z.literal('placement_requires_session_machine'), blockId: WorkflowBlockIdSchema,
 }));
-export type WorkflowSessionContentPlacementRefusalV1 = z.infer<typeof WorkflowSessionContentPlacementRefusalV1Schema>;
+const WorkflowPrivatePresetUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
+  code: z.literal('placement_cannot_read_private_session_preset'), blockId: WorkflowBlockIdSchema,
+}));
+export type WorkflowSessionContentPlacementRefusalV1 = z.infer<typeof WorkflowContentNeedsSessionMachineV1Schema>
+  | z.infer<typeof WorkflowPrivatePresetUnavailableV1Schema>;
 
 /** Closed semantic failure returned by the Workflow Action family dependency. */
 export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
@@ -1285,12 +1377,18 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     details: z.optional(z.union([WorkflowTargetUnavailableDetailsV1Schema, AgentStartRefusalV1Schema])),
   }),
   z.extend(envelope, {
-    errorCode: z.literal('placement_requires_session_machine'),
-    details: z.optional(WorkflowSessionContentPlacementRefusalV1Schema),
+    errorCode: WorkflowContentNeedsSessionMachineV1Schema.shape.code,
+    details: z.optional(WorkflowContentNeedsSessionMachineV1Schema),
+  }),
+  z.extend(envelope, {
+    errorCode: WorkflowPrivatePresetUnavailableV1Schema.shape.code,
+    details: z.optional(WorkflowPrivatePresetUnavailableV1Schema),
   }),
   z.extend(envelope, {
     errorCode: z.literal('invalid_input'),
     details: z.optional(z.strictObject({
+      yamlLocation: WorkflowDocumentParseFailureV1Schema.shape.yamlLocation,
+      yaml: z.optional(z.string()),
       code: z.optional(z.union([WorkflowDocumentParseFailureV1Schema.shape.code, z.enum(['invalid_input', 'invalid_trigger_target',
         'session_trigger_scope_required', 'session_trigger_kind_unsupported', 'session_trigger_source_mismatch', 'session_trigger_project_mismatch', 'session_trigger_current_turn_requires_session',
         'trigger_definition_envelope_not_allowed', 'legacy_conversion_review_invalid',

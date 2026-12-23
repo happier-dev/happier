@@ -11,7 +11,7 @@ import {
     SESSION_DATA_KEY_SEAL_CHUNK_SIZE,
 } from './directShareEncryption';
 import { mapAsyncCryptoBatchWithYield, mapCryptoBatchWithYield } from './cryptoBatchYield';
-import { isSessionKeyBoundToServedMetadata } from './readTransferableSessionDataKey';
+import { openSessionKeyBoundSharedMetadata } from './readTransferableSessionDataKey';
 import type { EncryptionGenerationScopeAuthority, EncryptionScopeInput } from './encryption';
 import { isDataKeyOpeningCancelled } from './dataKeyOpenings';
 import type { ScopedRpcSessionEncryptionContext } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
@@ -235,7 +235,7 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
             }
             const boundResults = await mapAsyncCryptoBatchWithYield(
                 metadataCandidates,
-                ({ item, dataKey }) => isSessionKeyBoundToServedMetadata({
+                ({ item, dataKey }) => openSessionKeyBoundSharedMetadata({
                     key: dataKey, metadata: item.metadata, metadataLayoutVersion: item.metadataLayoutVersion,
                 }),
                 { ...batchOptions, isCurrent: isScopeCurrent },
@@ -250,7 +250,7 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
                     continue;
                 }
                 // The Home names each key as a Session's; only that Session's own metadata proves it.
-                const isBound = boundResults[candidatePos++] === true;
+                const isBound = boundResults[candidatePos++] != null;
                 if (!isBound) {
                     skip(item.sessionId, sessionKeyUnprovenSessions);
                     continue;

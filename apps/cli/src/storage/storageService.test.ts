@@ -10,6 +10,7 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createProcessCustodyFixture } from '@/testkit/processCustodyFixture';
+import { resolveCliHomeStoragePaths } from '@/configuration/homeStoragePaths';
 import { managedAcpInstallId } from '@happier-dev/cli-common/agents';
 import { createStorageService, type StorageOperationActor, type StorageService, type StorageServiceDeps } from './storageService';
 import { createDaemonStorageRoutes, registerDaemonStorageRpcHandlers } from '@/rpc/handlers/storage';
@@ -32,6 +33,7 @@ import { STORAGE_CHART_MAX_DRAWABLE_NODES,
     MachineStorageTrashMoveInputV1Schema, MachineStorageDeleteNowInputV1Schema, PileReviewV1Schema, PileApplyResultV1Schema,
     MachineStorageCategoryListResultV1Schema, TrashEntryV1Schema, TrashRestoreResultV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { createStorageScanIndex } from './scan/scanIndex';
+import { readPrivateCapturePaths } from './storageOperations';
 import { createGitScmBackendRuntimeRegistration } from '../../../../packages/plugins/scm-git/src/backend';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
 import { createScmBackendRegistry } from '@/scm/registry';
@@ -93,6 +95,129 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
     afterAll(async () => {
         await disposeNative?.();
         if (scratch) await rm(scratch, { recursive: true, force: true });
+    });
+
+    it('keeps a standalone capture out of retained native disk pages after discard', async () => {
+        const home = join(scratch, 'capture-disclosure');
+        const recordRoot = join(home, '.happier', 'tmp', 'browser-recordings');
+        const privateRoot = join(recordRoot, 'standalone');
+        const recordingPath = join(privateRoot, 'requester-clip.mp4');
+        const neighbor = join(recordRoot, 'ordinary.mp4');
+        await mkdir(privateRoot, { recursive: true });
+        await writeFile(neighbor, Buffer.alloc(65536));
+        const oldRecording = new Date('2020-01-01T00:00:00Z');
+        const writeClip = async () => {
+            await writeFile(recordingPath, Buffer.alloc(131072));
+            await utimes(recordingPath, oldRecording, oldRecording);
+        };
+        // Seed an index written before the scanner excluded the private subtree.
+        await writeClip();
+        const legacy = createStorageScanIndex({ activeServerDir: home });
+        let legacyScanId: string;
+        try {
+            await legacy.initialize([{ id: 'volume', mountPath: recordRoot, usedBytes: 500_000 }], true);
+            const state = await legacy.begin({ volumeId: 'volume', root: recordRoot, target: { folderPath: recordRoot },
+                fullDiskAccess: { state: 'not_applicable', binary: { name: 'fixture', path: process.execPath } } });
+            legacyScanId = state.scanId;
+            const scan = startNativeDiskScan({ root: recordRoot, keepMinBytes: 0 }, { onRecord: record => legacy.ingest('volume', record) });
+            legacy.finish('volume', await scan.done);
+            expect(legacy.readNode(recordingPath)).toBeDefined();
+        } finally { legacy.close(); }
+        await rm(recordingPath);
+        let retained = false;
+        const requester: StorageOperationActor = { accountId: 'requester', kind: 'person', custodianAccountId: 'installed',
+            assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
+        const custodian = { ...requester, accountId: 'installed' };
+        const service = createStorageService({ resourcesPolicy: await createStoragePolicyFixture({ wholeDiskEnabled: true }),
+            machineId: 'machine', homeDir: scratch, readVolumes: () => [{ id: 'volume', label: 'Fixture', mount: recordRoot,
+                totalBytes: 1_000_000, availableBytes: retained ? 368928 : 500_000 }],
+            catalog: { happyHomeDir: home, activeServerDir: home, tempRoot: join(home, 'system-tmp'),
+                readProjects: () => ({ status: 'ready', projects: [] }), readInUsePaths: () => ({ reliable: true, paths: [] }),
+                readRecordings: async () => retained ? [{ path: recordingPath, recordingId: 'clip', active: false,
+                    requesterAccountId: requester.accountId }] : [] },
+        });
+        try {
+            const legacyView = await service.scanGet({ machineId: 'machine', scanId: legacyScanId }, { actor: custodian });
+            expect(legacyView).toMatchObject({ state: null, nodes: [], coverage: [] });
+            await expect(service.scanStart({ machineId: 'machine', target: { folderPath: privateRoot } }, { actor: custodian }))
+                .rejects.toMatchObject({ code: 'storage_scan_unavailable' });
+            const startScan = async () => {
+                const { scanId } = await service.scanStart({ machineId: 'machine', target: { volumeId: 'volume' } }, { actor: custodian });
+                await waitForStorageScan(service, scanId, custodian);
+                return { machineId: 'machine', scanId };
+            };
+            const insights = (scan: { machineId: string; scanId: string }) =>
+                service.scanGet({ ...scan, view: { tab: 'insights', depth: 1 } }, { actor: custodian });
+            const baseline = await insights(await startScan());
+            await writeClip();
+            retained = true;
+            service.invalidate();
+            expect((await service.categoryList('recordings', { actor: requester })).items).toMatchObject([{ path: recordingPath }]);
+            expect.soft((await service.categoryList('recordings', { actor: custodian })).items).toEqual([]);
+            const scan = await startScan();
+            const page = () => service.scanGet({ ...scan, view: { tab: 'folders', depth: 2, pageSize: 1 } }, { actor: custodian });
+            const find = () => service.scanGet({ ...scan, view: { tab: 'find', depth: 1, query: { name: 'requester-clip.mp4' } } },
+                { actor: custodian });
+            const sharedSummary = await service.refresh({ actor: custodian });
+            expect.soft(sharedSummary.categories.find(category => category.categoryId === 'recordings'))
+                .toMatchObject({ count: 0, canGoBytes: 0, size: { allocatedBytes: 0 } });
+            expect.soft(sharedSummary.volumes.find(volume => volume.volume.volumeId === 'volume')?.happierBytes).toBe(0);
+            const beforeDiscard = await page();
+            expect(beforeDiscard.nodes).toContainEqual(expect.objectContaining({ nodeId: neighbor }));
+            expect.soft(beforeDiscard.nextCursor).toBeUndefined();
+            expect.soft(JSON.stringify(beforeDiscard)).not.toContain('requester-clip.mp4');
+            expect.soft(JSON.stringify(await find())).not.toContain('requester-clip.mp4');
+
+            await rm(recordingPath);
+            retained = false;
+            service.invalidate();
+            expect((await service.categoryList('recordings', { actor: requester })).items).toEqual([]);
+            const afterDiscard = await page();
+            expect.soft(afterDiscard.coverage.map(entry => entry.path)).toEqual([recordRoot]);
+            expect.soft(afterDiscard.state?.progress).toEqual(baseline.state?.progress);
+            expect.soft(afterDiscard.state?.progress.usedBytes).toBeUndefined();
+            expect.soft(afterDiscard.root?.size.allocatedBytes).toBe(baseline.root?.size.allocatedBytes);
+            expect.soft(JSON.stringify(afterDiscard)).not.toContain('requester-clip.mp4');
+            const afterFind = await find();
+            expect.soft(afterFind.coverage.map(entry => entry.path)).not.toContain(privateRoot);
+            expect.soft(JSON.stringify(afterFind)).not.toContain('requester-clip.mp4');
+            const retainedInsights = (await insights(scan)).insights;
+            expect(baseline.insights).toBeDefined();
+            expect.soft(retainedInsights).toMatchObject({ growthBytes: 0, reclaimedBytes: 0, ageGroupBytes: baseline.insights?.ageGroupBytes });
+        } finally { service.dispose(); }
+    });
+
+    it('excludes a private capture from recursive Happier Home totals before the recorder lists it', async () => {
+        const home = join(scratch, 'private-summary');
+        const privateRoot = resolveCliHomeStoragePaths(home).privateCaptureRecordingsDir;
+        const recordingPath = join(privateRoot, 'guest.mp4');
+        await mkdir(privateRoot, { recursive: true });
+        await writeFile(join(home, 'ordinary'), Buffer.alloc(65536));
+        const requester: StorageOperationActor = { accountId: 'guest', kind: 'person', custodianAccountId: 'installed',
+            assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
+        const custodian = { ...requester, accountId: 'installed' };
+        let listed = false;
+        const service = createStorageService({ resourcesPolicy: await createStoragePolicyFixture(), machineId: 'machine', homeDir: scratch,
+            readVolumes: () => [{ id: 'home', label: 'Home', mount: home, totalBytes: 1_000_000, availableBytes: 500_000 }],
+            catalog: { happyHomeDir: home, activeServerDir: join(scratch, 'private-summary-server'), tempRoot: join(scratch, 'system-tmp'),
+                readProjects: () => ({ status: 'ready', projects: [] }), readInUsePaths: () => ({ reliable: true, paths: [] }),
+                readRecordings: async () => listed ? [{ path: recordingPath, recordingId: 'guest', active: false, requesterAccountId: requester.accountId }] : [] },
+        });
+        const measureSummary = async () => {
+            const summary = await service.refresh({ actor: custodian });
+            return { ownDataBytes: summary.categories.find(category => category.categoryId === 'ownData')?.size.allocatedBytes,
+                happierBytes: summary.volumes.find(volume => volume.volume.volumeId === 'home')?.happierBytes };
+        };
+        try {
+            const baseline = await measureSummary();
+            expect(baseline.ownDataBytes).toBeGreaterThanOrEqual(65536);
+            await writeFile(recordingPath, Buffer.alloc(131072));
+            expect.soft(await measureSummary()).toEqual(baseline);
+            listed = true;
+            expect(await measureSummary()).toEqual(baseline);
+            expect((await service.categoryList('recordings', { actor: requester })).items)
+                .toMatchObject([{ path: recordingPath, size: { allocatedBytes: 131072 } }]);
+        } finally { service.dispose(); }
     });
 
     it('keeps live and apparently idle Agent logs out of the Storage pile and hides linkage', async () => {
@@ -916,7 +1041,10 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             service.invalidate();
             expect(await handlers.get(RPC_METHODS.DAEMON_STORAGE_WATCH)!({ machineId: 'machine', sinceRevision: 0 }, context))
                 .toMatchObject({ changed: true, summary: { suggestionsTop: [] } });
-            expect(enumerations() - beforeOwnerEvent, 'a real holder/sizing event observes the now-held item once').toBe(1);
+            // Watch can return the retained view while the new measurement is still starting.
+            await vi.waitFor(() => {
+                expect(enumerations() - beforeOwnerEvent, 'a real holder/sizing event observes the now-held item once').toBe(1);
+            });
             const beforeApprovedApply = enumerations();
             const approvedKeep = PileApplyResultV1Schema.parse(await handlers.get(RPC_METHODS.DAEMON_STORAGE_DELETE_NOW)!(
                 { machineId: 'machine', items: heldReview.items.map(item => ({ ref: item.ref, expect: item.expect })) }, context));
@@ -1227,7 +1355,8 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         let availability: 'ready' | 'unavailable' | 'locked' = 'ready';
         let observedAt = 1_000;
         const volumes = [{ id: 'restart-volume', label: 'Restart', mount: scratch, totalBytes: 1_000_000, availableBytes: 500_000 }];
-        const seed = createStorageScanIndex({ activeServerDir: server, nowMs: () => observedAt });
+        const excludedPaths = await readPrivateCapturePaths(home);
+        const seed = createStorageScanIndex({ activeServerDir: server, nowMs: () => observedAt, excludedPaths });
         const retainedDates = new Map<string, number>();
         let cut = false;
         let state: DiskScanStateV1;
@@ -1293,7 +1422,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             const complete = await restarted.service.scanGet({ machineId: 'machine', scanId: state.scanId }, { actor });
             expect(complete.state?.status).toBe('complete');
             expect(complete.root?.size.allocatedBytes).toBe((await measureNativeDisk({ paths: [root] })).totalAllocatedBytes);
-            const persisted = createStorageScanIndex({ activeServerDir: server, nowMs: () => observedAt });
+            const persisted = createStorageScanIndex({ activeServerDir: server, nowMs: () => observedAt, excludedPaths });
             try {
                 await persisted.initialize([{ id: volumes[0].id, mountPath: scratch, usedBytes: 500_000 }], true);
                 for (const [path, scannedAt] of retainedDates) expect(persisted.readNode(path)?.scannedAt).toBe(scannedAt);
@@ -1368,7 +1497,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect(large.nodes.find(node => node.name === 'large.bin')).toMatchObject({ verdict: 'caution', collectable: true });
             // Reopen the daemon's real database independently of the resident service.
             // A wrong service→index path binding must lose both admission and file facts.
-            const persisted = createStorageScanIndex({ activeServerDir: home });
+            const persisted = createStorageScanIndex({ activeServerDir: home, excludedPaths: await readPrivateCapturePaths(home) });
             try {
                 await persisted.initialize([
                     { id: 'scan-volume', mountPath: scratch, usedBytes: 500_000 },

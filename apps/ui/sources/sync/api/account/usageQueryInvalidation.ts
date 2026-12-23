@@ -3,7 +3,7 @@ import type { Profile } from '@/sync/domains/profiles/profile';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { readRegisteredStorageState, subscribeRegisteredStorageState, subscribeRegisteredStorageMachineUpdates } from '@/sync/domains/state/storageStateReaderBridge';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { readConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
@@ -15,8 +15,8 @@ import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime
 import { resolveMachineReachability, readMachineRequestReachabilityRevision, subscribeMachineRequestReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { readConnectedServiceDeclaredCapabilities, subscribeConnectedServiceRegistry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
-import { projectUsageQuotaAccountSources } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { getConnectedServiceRegistrySnapshot, readConnectedServiceDeclaredCapabilities, subscribeConnectedServiceRegistry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { countConfirmedUsagePlans, projectUsageQuotaAccountSources } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { resolveUsageQueryPeriod, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { MACHINE_RPC_UNREACHABLE_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
@@ -119,18 +119,24 @@ export function observeUsageProjection(input: Readonly<{
     /** Aging a retained observation updates presentation without another GET. */
     presentationDeadlineMs?(): number | undefined;
     publish?(): void;
-}>): Readonly<{ reconcile(): void; invalidate(): void; dispose(): void }> {
+}>): Readonly<{
+    reconcile(): void;
+    invalidate(): void;
+    captureAddressedWake(): ((recordId: ProviderAccountUsageRecordId) => void) | undefined;
+    dispose(): void;
+}> {
     let disposed = false;
     let pending = input.initialReadCompleted !== true;
-    let addressedRecordId: ProviderAccountUsageRecordId | undefined;
+    let addressedWake: Readonly<{ recordId: ProviderAccountUsageRecordId }> | undefined;
     let active = isRuntimeActive();
     let timer: ReturnType<typeof setTimeout> | null = null;
     function reconcile(): void {
         if (timer !== null) { clearTimeout(timer); timer = null; }
         if (disposed || !isRuntimeActive() || input.busy()) return;
+        const addressedRecordId = addressedWake?.recordId;
         const recordId = !pending && addressedRecordId === input.readRecordId?.() ? addressedRecordId : undefined;
-        const needsRead = pending || addressedRecordId !== undefined;
-        addressedRecordId = undefined;
+        const needsRead = pending || addressedWake !== undefined;
+        addressedWake = undefined;
         if (needsRead) {
             pending = false;
             void input.read(recordId).then(reconcile, reconcile);
@@ -150,12 +156,21 @@ export function observeUsageProjection(input: Readonly<{
         }, Math.min(2_147_483_647, Math.max(0, deadline - Date.now())));
     }
     function invalidate(): void { pending = true; reconcile(); }
+    // A caller about to start a fresh read can cover the wake it already observed.
+    // A later wake, even for the same record, must still reconcile on settlement.
+    function captureAddressedWake() {
+        const captured = addressedWake;
+        if (!captured) return undefined;
+        return (recordId: ProviderAccountUsageRecordId) => {
+            if (addressedWake === captured && captured.recordId === recordId) addressedWake = undefined;
+        };
+    }
     const detachHome = subscribeHomeAccountChange(event => {
         if (!areServerProfileIdentifiersEquivalent(event.serverId, input.serverId)) return;
         const id = input.readRecordId?.();
         if (!isUsageProjectionHomeAccountChange(event, false, input.readRecordId ? [id] : undefined)) return;
         if (id && readUsageQuotaChangedRecordIds(event)?.includes(id)) {
-            addressedRecordId = id;
+            addressedWake = { recordId: id };
             reconcile();
         } else invalidate();
     }, { reconnect: 'refresh' });
@@ -167,7 +182,7 @@ export function observeUsageProjection(input: Readonly<{
     });
     // Defer the initial read until the caller has assigned the observer to its retained entry.
     queueMicrotask(reconcile);
-    return { reconcile, invalidate, dispose() {
+    return { reconcile, invalidate, captureAddressedWake, dispose() {
         disposed = true;
         if (timer !== null) clearTimeout(timer);
         detachHome();
@@ -252,6 +267,20 @@ type QuotaAccount = Profile['connectedAccountsV4'][number];
 
 export function readUsageQuotaAccountProjection(accounts: readonly QuotaAccount[]) {
     return projectUsageQuotaAccountSources(accounts, readConnectedServiceDeclaredCapabilities);
+}
+
+/** Scoped configured plan membership. It requires no Usage ledger, quota or pool read. */
+export function readConfirmedUsagePlanCount(scope: ServerAccountScope) {
+    const state = readRegisteredStorageState();
+    if (!state || !areServerAccountScopesEqual(state.profileScope, scope)) return 0;
+    const registry = getConnectedServiceRegistrySnapshot(scope);
+    return countConfirmedUsagePlans(state.profile.connectedAccountsV4, service => readConnectedServiceDeclaredCapabilities(service, registry));
+}
+
+export function subscribeUsagePlanCount(listener: () => void): () => void {
+    const detachProfile = subscribeRegisteredStorageState(listener, { profileScope: true, profile: ['connectedAccountsV4'] });
+    const detachServices = subscribeConnectedServiceRegistry(listener);
+    return () => { detachProfile(); detachServices(); };
 }
 
 function quotaAccountInput({ lastUsedAt: _lastUsedAt, ...account }: QuotaAccount) {

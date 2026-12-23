@@ -773,6 +773,37 @@ describe('buildSessionListRenderableFromSession', () => {
         expect(renderable.metadataUnavailable).not.toBe(true);
     });
 
+    it('distinguishes a retained legacy display from an unavailable legacy row after a failed open', () => {
+        const session = createSessionFixture({
+            id: 'legacy-failed-open',
+            metadataLayoutVersion: 0,
+            metadataVersion: 2,
+            metadata: { name: 'Visible legacy session', path: '/legacy', host: 'host' },
+        });
+        const previous = buildSessionListRenderableFromSession(session);
+        const failedOpen = {
+            ...session,
+            metadataVersion: 3,
+            metadata: null,
+            metadataUnavailable: true,
+            encryptedContentAvailability: 'encrypted_content_unavailable' as const,
+        };
+
+        expect(buildSessionListRenderableFromSession(failedOpen)).toMatchObject({
+            metadata: null,
+            metadataVersion: 3,
+            metadataUnavailable: true,
+            encryptedContentAvailability: 'encrypted_content_unavailable',
+        });
+        const retained = buildSessionListRenderableFromSession(failedOpen, previous);
+        expect(retained).toMatchObject({
+            metadata: { name: 'Visible legacy session', path: '/legacy' },
+            metadataVersion: 2,
+            encryptedContentAvailability: 'encrypted_content_unavailable',
+        });
+        expect(retained.metadataUnavailable).not.toBe(true);
+    });
+
     it('marks a layout-v1 owner row unavailable when its owner view is absent', () => {
         const renderable = buildSessionListRenderableFromSession({
             id: 'layout1-owner-list-shell',

@@ -1,0 +1,17 @@
+{
+  "plugins.machine.daytona.actions.check": "Daytona-Zugriff prüfen",
+  "plugins.machine.daytona.actions.options": "Daytona-Snapshot auswählen",
+  "plugins.machine.daytona.actions.acquire": "Daytona-Sandbox erstellen",
+  "plugins.machine.daytona.actions.reconcile": "Daytona-Sandbox wiederherstellen",
+  "plugins.machine.daytona.actions.bootstrap": "Daytona-Gast vorbereiten",
+  "plugins.machine.daytona.actions.inspect": "Daytona-Sandbox prüfen",
+  "plugins.machine.daytona.actions.power": "Betriebszustand der Daytona-Sandbox ändern",
+  "plugins.machine.daytona.actions.renew": "Aktive Daytona-Sandbox verfügbar halten",
+  "plugins.machine.daytona.actions.destroy": "Daytona-Sandbox löschen",
+  "plugins.machine.daytona.actions.observe-cleanup": "Daytona-Löschung beobachten",
+  "plugins.machine.daytona.actions.prepare-build": "Vorbereiteten Daytona-Snapshot erstellen",
+  "plugins.machine.daytona.actions.prepare-inspect": "Vorbereiteten Daytona-Snapshot prüfen",
+  "plugins.machine.daytona.actions.prepare-destroy": "Vorbereiteten Daytona-Snapshot löschen",
+  "plugins.machine.daytona.actions.exec": "Im Daytona-Gast ausführen",
+  "plugins.machine.daytona.actions.put-file": "Datei im Daytona-Gast schreiben"
+}

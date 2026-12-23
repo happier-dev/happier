@@ -27,5 +27,19 @@
   "machineFly.presentation.description": "VM z trwałymi woluminami",
   "machineFly.presentation.ready": "Konto połączone",
   "machineFly.presentation.unavailable": "Konto niedostępne",
-  "machineFly.presentation.customSize": "Własny rozmiar"
+  "machineFly.presentation.customSize": "Własny rozmiar",
+  "plugins.machine.fly.actions.prepare-build": "Zbuduj obraz Fly",
+  "plugins.machine.fly.actions.prepare-inspect": "Sprawdź przygotowany obraz Fly",
+  "plugins.machine.fly.actions.prepare-destroy": "Usuń przygotowany obraz Fly",
+  "plugins.machine.fly.actions.check": "Sprawdź dostęp do API Fly",
+  "plugins.machine.fly.actions.options": "Znajdź dostępne opcje Fly",
+  "plugins.machine.fly.actions.acquire": "Przydziel maszynę Fly",
+  "plugins.machine.fly.actions.reconcile": "Odzyskaj wskazany przydział zasobów Fly",
+  "plugins.machine.fly.actions.bootstrap": "Ustal parametry prywatnej inicjalizacji Fly",
+  "plugins.machine.fly.actions.inspect": "Sprawdź wskazaną maszynę Fly",
+  "plugins.machine.fly.actions.power": "Zmień stan zasilania maszyny Fly",
+  "plugins.machine.fly.actions.destroy": "Usuń wskazaną maszynę Fly i należące do niej zasoby",
+  "plugins.machine.fly.actions.observe-cleanup": "Monitoruj wskazane oczekujące czyszczenie zasobów Fly",
+  "plugins.machine.fly.actions.exec": "Wykonaj operacje wejścia i wyjścia prywatnej inicjalizacji Fly",
+  "plugins.machine.fly.actions.put-file": "Zapisz plik prywatnej inicjalizacji Fly"
 }

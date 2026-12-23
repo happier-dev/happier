@@ -1,0 +1,137 @@
+appId: ${HAPPIER_E2E_MOBILE_APP_ID}
+---
+# Start in Settings → Homes on the claimed iPhone simulator or Android emulator.
+# Use the disposable protected and ordinary Homes, both signed in with observed
+# application traffic. The protected Home already has fixture certificate A.
+# Supply each Home's verified identity ID from its features response. Use an
+# English test device and stage A, B and the expired identity at the OS picker.
+# Keep the ordinary Home active and ensure this computer does not serve the
+# disposable protected Home. Follow the F2 gateway recipe during each pause.
+- assertVisible:
+    id: settings.homes.row.${HAPPIER_E2E_MTLS_ORDINARY_HOME_ID}
+- tapOn:
+    id: settings.homes.row.${HAPPIER_E2E_MTLS_PROTECTED_HOME_ID}
+- assertVisible:
+    id: settings.homes.home.header
+- scrollUntilVisible:
+    element:
+      id: settings.homes.home.certificate.card.options
+    direction: DOWN
+
+# Cancel the real OS picker. The gateway witness checks for no verification
+# request and verifies that A and the original ordinary connection still work.
+- tapOn:
+    id: settings.homes.home.certificate.card.options
+- tapOn:
+    id: replace
+- tapOn:
+    text: '(?i)^cancel$'
+- assertVisible:
+    id: settings.homes.home.certificate.card
+- assertVisible:
+    text: '(?s)^(CN=)?A(\s.*)?$'
+
+# Select the expired test identity in the OS picker. On iOS enter the bundle
+# password on device if prompted. The original card stays visible on refusal.
+- tapOn:
+    id: settings.homes.home.certificate.card.options
+- tapOn:
+    id: replace
+- extendedWaitUntil:
+    visible:
+      id: settings.homes.home.certificate.failure
+    timeout: 240000
+- assertVisible:
+    text: '(?s)^(CN=)?A(\s.*)?$'
+
+# Select B in the OS picker. The options return when the trial has settled.
+# Verify B on a new protected socket carrying an application event and keep
+# testing new ordinary events on its original socket.
+- tapOn:
+    id: settings.homes.home.certificate.card.options
+- tapOn:
+    id: replace
+- extendedWaitUntil:
+    visible:
+      text: '(?s)^(CN=)?B(\s.*)?$'
+    timeout: 240000
+- extendedWaitUntil:
+    visible:
+      id: settings.homes.home.certificate.card.options
+    timeout: 240000
+- assertVisible:
+    text: '(?s)^(CN=)?B(\s.*)?$'
+
+# Select B again. The gateway witness checks that the same identity causes no
+# new verification or protected socket upgrade.
+- tapOn:
+    id: settings.homes.home.certificate.card.options
+- tapOn:
+    id: replace
+- extendedWaitUntil:
+    visible:
+      id: settings.homes.home.certificate.card.options
+    timeout: 240000
+- assertVisible:
+    text: '(?s)^(CN=)?B(\s.*)?$'
+
+# Cancel the app's certificate-removal confirmation once, then confirm it.
+- tapOn:
+    id: settings.homes.home.certificate.card.options
+- tapOn:
+    id: remove
+- assertVisible:
+    text: '^Remove this certificate\?$'
+- tapOn:
+    text: '(?i)^cancel$'
+- assertVisible:
+    text: '(?s)^(CN=)?B(\s.*)?$'
+- tapOn:
+    id: settings.homes.home.certificate.card.options
+- tapOn:
+    id: remove
+- assertVisible:
+    text: '^Remove this certificate\?$'
+- tapOn:
+    text: '(?i)^remove certificate$'
+- extendedWaitUntil:
+    notVisible:
+      id: settings.homes.home.certificate.card
+    timeout: 240000
+
+# On device, retry once without a certificate, capture the gateway refusal,
+# and restore A through the Home address repair. Return to this saved Home
+# and scroll to its certificate card. Keep observing the ordinary connection.
+- extendedWaitUntil:
+    visible:
+      text: '(?s)^(CN=)?A(\s.*)?$'
+    timeout: 240000
+- extendedWaitUntil:
+    visible:
+      id: settings.homes.home.certificate.card.options
+    timeout: 240000
+
+# Forget the saved profile while it has a binding. Verify the ordinary Home
+# remains in the collection and observe protected teardown at the gateway.
+- scrollUntilVisible:
+    element:
+      id: settings.homes.home.menu.trigger
+    direction: UP
+- tapOn:
+    id: settings.homes.home.menu.trigger
+- tapOn:
+    id: settings.homes.home.menu.remove
+- assertVisible:
+    text: '^Remove Home$'
+- tapOn:
+    text: '(?i)^remove$'
+- extendedWaitUntil:
+    visible:
+      id: settings.homes.home.missing
+    timeout: 240000
+- tapOn:
+    text: '^Homes$'
+- assertVisible:
+    id: settings.homes.row.${HAPPIER_E2E_MTLS_ORDINARY_HOME_ID}
+- assertNotVisible:
+    id: settings.homes.row.${HAPPIER_E2E_MTLS_PROTECTED_HOME_ID}

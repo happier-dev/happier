@@ -62,22 +62,33 @@ describe('serverReachabilitySupervisorPool (abort semantics)', () => {
 
     it('retires an abandoned lease startup and ignores its late refusal after recovery', async () => {
         let answer!: (response: Response) => void;
-        setRuntimeFetch(() => new Promise<Response>(resolve => { answer = resolve; }));
+        let probeSignal: AbortSignal | null | undefined;
+        setRuntimeFetch((_input, init) => new Promise<Response>(resolve => {
+            answer = resolve;
+            probeSignal = init?.signal;
+        }));
         const cancellation = new AbortController();
         const first = acquireServerReachabilitySupervisor({
             serverUrl: 'https://example.test', token: 'account-token', signal: cancellation.signal,
         }).catch((error: unknown) => error);
         await vi.advanceTimersByTimeAsync(0);
-        cancellation.abort();
-        await expect(first).resolves.toMatchObject({ name: 'AbortError' });
-        expect(peekServerReachabilityState('https://example.test', 'account-token')).toBeNull();
+        try {
+            expect(probeSignal?.aborted).toBe(false);
+            cancellation.abort();
+            await expect(first).resolves.toMatchObject({ name: 'AbortError' });
+            expect(peekServerReachabilityState('https://example.test', 'account-token')).toBeNull();
+            expect(probeSignal?.aborted).toBe(true);
 
-        setRuntimeFetch(async () => new Response(null, { status: 200 }));
-        const recovered = await acquireServerReachabilitySupervisor({ serverUrl: 'https://example.test', token: 'account-token' });
-        answer(new Response(null, { status: 401 }));
-        await vi.advanceTimersByTimeAsync(0);
-        expect(peekServerReachabilityState('https://example.test', 'account-token')?.phase).toBe('online');
-        await recovered.release();
+            setRuntimeFetch(async () => new Response(null, { status: 200 }));
+            const recovered = await acquireServerReachabilitySupervisor({ serverUrl: 'https://example.test', token: 'account-token' });
+            answer(new Response(null, { status: 401 }));
+            await vi.advanceTimersByTimeAsync(0);
+            expect(peekServerReachabilityState('https://example.test', 'account-token')?.phase).toBe('online');
+            await recovered.release();
+        } finally {
+            cancellation.abort();
+            answer?.(new Response(null, { status: 401 }));
+        }
     });
 
     it('releases startup when the existing wait budget expires without a caller signal', async () => {

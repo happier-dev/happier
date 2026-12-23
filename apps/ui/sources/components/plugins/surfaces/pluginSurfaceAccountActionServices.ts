@@ -3,6 +3,9 @@ import type { PluginAccountActionContext, AdmittedTargetedOperationExecutionHand
 import type { TargetedContributionManifestDeclaration } from '@happier-dev/cli-common/plugins/registration';
 import { createTargetedContributionsService, projectAdmittedTargetedContributionSnapshot, requireAdmittedTargetedOperationExecutionBinding, resolveAdmittedTargetedOperationInput, validateTargetedOperationInput, validateTargetedOperationResult } from '@happier-dev/cli-common/plugins/registration';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
+import { createHomeMediaService } from '@happier-dev/cli-common/plugins/registration';
+import { readHeldAccountSettings } from '@/sync/domains/settings/actionsSettings';
+import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { createPluginUiAccountStorageScope } from '@/sync/api/plugins/data/pluginUiDataClient';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -23,7 +26,7 @@ import { observeHostedAnalyticsChanges } from '@/sync/api/deployments/observeHos
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HostedAnalyticsSourceAddressV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { growthPlacementAdmissionRefusalSchema, growthPlacementRecordSchema, growthPlacementResultSchema, growthPlacementWriteResultSchema,
-    growthSiteEraseResultSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
+    growthSiteEraseResultSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema, growthSpeedRefusalSchema, growthSpeedResultSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 const declarationRowsByKeyCache = new WeakMap<
     readonly TargetedContributionManifestDeclaration[],
@@ -49,6 +52,7 @@ function readDeclarationRowsByKey(
 /** Physical UI services over the existing Account Data, Action and admission owners. */
 export function createPluginSurfaceAccountActionServices(input: Readonly<{
     pluginId: string;
+    surface: NonNullable<DispatchPluginSurfaceActionInput['invocationSurface']>;
     actionId?: string;
     actionInput?: unknown;
     connectedAccountPurposeBinding?: ConnectedAccountInvocationPurposeBinding;
@@ -281,18 +285,18 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         },
     });
     const waitForNativeObservation = createManagedNativeObservationWait(invocation.signal);
-    async function postGrowthPlacement(siteId: string, suffix: string, body: unknown, signal: AbortSignal): Promise<unknown> {
+    async function postGrowthSite(siteId: string, path: string, body: unknown, signal: AbortSignal): Promise<unknown> {
         assertCurrent();
         const transport = await captureActionAccountTransport(input.accountLifetime.scope, signal);
         try {
-            const response = await transport.request(`/v1/growth/sites/${encodeURIComponent(siteId)}/placement${suffix}`,
+            const response = await transport.request(`/v1/growth/sites/${encodeURIComponent(siteId)}${path}`,
                 { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, signal }, { includeAuth: true });
-            if (response.status === 403 && suffix === '') {
+            if (response.status === 403 && path === '/placement') {
                 const refusal = growthPlacementAdmissionRefusalSchema.safeParse(await response.json());
                 assertCurrent();
                 if (refusal.success) throw new PluginError({ code: refusal.data.error });
             }
-            if (response.status === 404) throw new PluginError({ code: 'machine_not_found' });
+            if (response.status === 404 && path.startsWith('/placement')) throw new PluginError({ code: 'machine_not_found' });
             if (response.status !== 200 && response.status !== 409) throw new PluginError({ code: 'growth_placement_unavailable' });
             const result: unknown = await response.json();
             assertCurrent();
@@ -342,38 +346,52 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
             } finally { transport.dispose(); }
         },
         async create(siteId, destination, options) {
-            const parsed = growthPlacementResultSchema.safeParse(await postGrowthPlacement(siteId, '/create',
+            const parsed = growthPlacementResultSchema.safeParse(await postGrowthSite(siteId, '/placement/create',
                 { destination }, options?.signal ?? invocation.signal));
             if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
             return parsed.data;
         },
         async move(siteId, revision, destination, transfer, options) {
-            const parsed = growthPlacementResultSchema.safeParse(await postGrowthPlacement(siteId, '',
+            const parsed = growthPlacementResultSchema.safeParse(await postGrowthSite(siteId, '/placement',
                 { revision, destination, transfer, termsAcceptance: options?.termsAcceptance }, options?.signal ?? invocation.signal));
             if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
             return parsed.data;
         },
         async importCloudPage(siteId, revision, rows, options) {
-            const parsed = growthPlacementWriteResultSchema.safeParse(await postGrowthPlacement(siteId, '/cloud-import-page',
+            const parsed = growthPlacementWriteResultSchema.safeParse(await postGrowthSite(siteId, '/placement/cloud-import-page',
                 { revision, rows }, options?.signal ?? invocation.signal));
             if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
             return parsed.data;
         },
         async finishCloudImport(siteId, revision, options) {
-            const parsed = growthPlacementWriteResultSchema.safeParse(await postGrowthPlacement(siteId, '/cloud-import-finish',
+            const parsed = growthPlacementWriteResultSchema.safeParse(await postGrowthSite(siteId, '/placement/cloud-import-finish',
                 { revision }, options?.signal ?? invocation.signal));
             if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
             return parsed.data;
         },
+        async measureSpeed(siteId, input, options) {
+            const body = await postGrowthSite(siteId, '/speed', input, options?.signal ?? invocation.signal);
+            const refused = growthSpeedRefusalSchema.safeParse(body);
+            if (refused.success) throw new PluginError({ code: refused.data.error });
+            const parsed = growthSpeedResultSchema.safeParse(body);
+            if (!parsed.success) throw new PluginError({ code: 'growth_placement_unavailable' });
+            return parsed.data;
+        },
         async listSiteRows(siteId, kind, page, options) {
             assertCurrent();
-            const transport = await captureActionAccountTransport(input.accountLifetime.scope, options?.signal ?? invocation.signal);
+            const signal = options?.signal ?? invocation.signal;
+            const transport = await captureActionAccountTransport(input.accountLifetime.scope, signal);
             try {
-                const query = new URLSearchParams({ kind, take: String(page.take),
-                    ...(page.afterId === undefined ? {} : { afterId: page.afterId }),
-                    ...(page.idPrefix === undefined ? {} : { idPrefix: page.idPrefix }) });
-                const response = await transport.request(`/v1/growth/sites/${encodeURIComponent(siteId)}/rows?${query}`,
-                    { signal: options?.signal ?? invocation.signal }, { includeAuth: true });
+                const path = `/v1/growth/sites/${encodeURIComponent(siteId)}/rows`;
+                const response = 'ids' in page
+                    ? await transport.request(path, {
+                        method: 'POST', headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({ kind, ids: page.ids }), signal,
+                    }, { includeAuth: true })
+                    : await transport.request(`${path}?${new URLSearchParams({ kind, take: String(page.take),
+                        ...(page.afterId === undefined ? {} : { afterId: page.afterId }),
+                        ...(page.idPrefix === undefined ? {} : { idPrefix: page.idPrefix }),
+                    })}`, { signal }, { includeAuth: true });
                 if (response.status === 409) throw new PluginError({ code: 'placement_conflict' });
                 const parsed = growthSiteRowsPageSchema.safeParse(await response.json());
                 if (!response.ok || !parsed.success || parsed.data.rows.some(row => row.kind !== kind)) {
@@ -405,6 +423,26 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         },
     };
     const services: PluginAccountActionContext['services'] = {
+        homeMedia: createHomeMediaService({
+            surface: input.surface,
+            readAskBeforeLoadingExternalGifs: () => readHeldAccountSettings(input.accountLifetime.scope)?.askBeforeLoadingExternalGifs,
+            isBundled: input.sourceCustody?.kind === 'bundled_first_party',
+            readFeatures() {
+                const snapshot = getCachedServerFeaturesSnapshot({ serverId: input.accountLifetime.scope.serverId });
+                return snapshot?.status === 'ready' ? snapshot.features : undefined;
+            },
+            async request({ path, method, body }) {
+                const transport = await captureActionAccountTransport(input.accountLifetime.scope, invocation.signal);
+                try {
+                    const response = await transport.request(path, { method, signal: invocation.signal,
+                        ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+                    }, { includeAuth: true });
+                    const raw: unknown = await response.json();
+                    return raw;
+                } finally { transport.dispose(); }
+            },
+            fail(code): never { throw new PluginError({ code }); },
+        }),
         http: network.http, secrets: network.secrets,
         growthPlacement,
         connectedAccounts,

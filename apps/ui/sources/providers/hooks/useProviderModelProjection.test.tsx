@@ -119,6 +119,107 @@ describe('useProviderModelProjection', () => {
         await vi.waitFor(() => expect(projectionRequests).toHaveLength(initialReadCount + 1));
     });
 
+    it('leaves broad picker discovery disabled on a shared Machine with selected managed bindings', async () => {
+        await account.reset();
+        const machine = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,
+            access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready' } });
+        rpc.state.machines.splice(0, rpc.state.machines.length, machine);
+        const guest = await account.restore({ accountId: 'projection-guest', currentAccount: true,
+            serverIdentityId: 'srv_provider_combined_guest', machines: [machine] });
+        describeProviderModels.mockResolvedValue(projection(['connected-source:muse']));
+        const result = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: machine.id,
+            serverId: guest.serverId, agentTargetKey: 'agent:happier.agent.codex/codex', includeSavedConnections: true,
+            connectedServices: { v: 2, bindingsByServiceId: {
+                'happier.agent.muse/muse-account': { source: 'connected', selection: 'profile', profileId: 'journey' },
+            } } }));
+
+        await flushHookEffects();
+        expect(result.getCurrent()).toMatchObject({ status: 'disabled', combinedProjectionRequested: false, data: null });
+        expect(projectionRequests).toHaveLength(0);
+    });
+
+    it('rejects a source-only response to a combined picker request', async () => {
+        describeProviderModels.mockResolvedValue(projection(['connected-source:muse']));
+        const hook = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: 'machine-a', serverId,
+            agentTargetKey: 'agent:happier.agent.codex/codex', includeSavedConnections: true,
+            connectedServices: { v: 2, bindingsByServiceId: {
+                'happier.agent.muse/muse-account': { source: 'connected', selection: 'profile', profileId: 'journey' },
+            } } }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().error?.code).toBe('provider_rpc_response_invalid'));
+        expect(hook.getCurrent().data).toBeNull();
+        expect(projectionRequests[0]?.payload).toMatchObject({ includeSavedConnections: true });
+    });
+
+    it('keeps managed-only and combined picker responses separate for the same binding', async () => {
+        const input = {
+            enabled: true, machineId: 'machine-a', serverId,
+            agentTargetKey: 'agent:happier.agent.codex/codex', mode: 'picker',
+            connectedServices: { v: 2, bindingsByServiceId: {} },
+        } as const;
+        describeProviderModels.mockImplementation(request => {
+            if (request.includeSavedConnections !== true) return projection(['connected-source:muse']);
+            return { ...projection(['pc_saved', 'connected-source:muse']), combinedProjection: {
+                savedConnections: { status: 'success', groupCount: 1 },
+                managedSources: { status: 'success' },
+            } };
+        });
+        const source = await renderHook(() => useProviderModelProjection(input));
+        await waitForHomeGovernance(() => {
+            expect(source.getCurrent().data?.groups.map(group => group.connectionId)).toEqual(['connected-source:muse']);
+        });
+        const combined = await renderHook(() => useProviderModelProjection({ ...input, includeSavedConnections: true }));
+        await waitForHomeGovernance(() => {
+            expect(combined.getCurrent().data?.groups.map(group => group.connectionId)).toEqual(['pc_saved', 'connected-source:muse']);
+        });
+        expect(source.getCurrent().data?.groups.map(group => group.connectionId)).toEqual(['connected-source:muse']);
+    });
+
+    it.each([5, 6])('reconciles an initial Home catalog against the Machine receipt for revision %i', async catalogRevision => {
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const connectionId = ProviderConnectionIdSchema.parse('pc_a');
+        const releaseCatalog = createDeferred<void>();
+        const releaseFirstProjection = createDeferred<void>();
+        const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'), name: 'Acme',
+            baseUrl: 'https://models.example/v1', requiresApiKey: false });
+        const catalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{
+            v: 1 as const, id: connectionId, source: { kind: 'custom' as const, template }, role: 'named' as const,
+            displayName: 'Acme', displayNameMode: 'custom' as const, revision: 1, createdAt: 1, updatedAt: 1,
+        }] };
+        const scope = await account.restore({ waivedActions: ['providers.models.refresh'], httpAnswers: {
+            [PROVIDER_CONNECTIONS_ROWS_ROUTE_V1]: { select: async () => {
+                await releaseCatalog.promise;
+                return { body: { status: 'present', revision: 6, content: { t: 'plain', v: catalog } } };
+            } },
+        } });
+        const result = (revision: number) => ({
+            ...projection(revision === 6 ? [connectionId] : []),
+            combinedProjection: {
+                savedConnections: { status: 'success', groupCount: revision === 6 ? 1 : 0, catalogRevision: revision },
+                managedSources: { status: 'success' },
+            },
+        });
+        describeProviderModels.mockImplementationOnce(async () => {
+            await releaseFirstProjection.promise;
+            return result(catalogRevision);
+        }).mockImplementation(async () => result(6));
+        try {
+            const hook = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: 'machine-a',
+                serverId: scope.serverId, agentTargetKey, connectedServices: { v: 2, bindingsByServiceId: {} },
+                includeSavedConnections: true }));
+            await waitForHomeGovernance(() => expect(projectionRequests).toHaveLength(1));
+            await act(async () => releaseCatalog.resolve());
+            await waitForHomeGovernance(() => expect(getProviderCatalogSnapshot(scope)?.revision).toBe(6));
+            await act(async () => releaseFirstProjection.resolve());
+            await waitForHomeGovernance(() => expect(hook.getCurrent().data?.groups[0]?.connectionId).toBe(connectionId));
+            await flushHookEffects();
+            expect(projectionRequests).toHaveLength(catalogRevision === 6 ? 1 : 2);
+        } finally {
+            releaseCatalog.resolve();
+            releaseFirstProjection.resolve();
+        }
+    });
+
     it('withdraws a manual-only model after the bound Home publishes the catalog removal', async () => {
         const agentTargetKey = 'agent:happier.agent.codex/codex';
         const connectionId = ProviderConnectionIdSchema.parse('pc_a');

@@ -1,7 +1,7 @@
 import type { DeploymentBackupRestoreInputV1, DeploymentBackupRestoreResultV1,
     DeploymentReceiptListInputV1, DeploymentRestoreActivationReferenceV1, DeploymentTransitionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentRestoreDestinationV1, DeploymentRestoreResultV1 } from '@happier-dev/deployments';
-import type { DeploymentBackupManifestV1 as BackupManifestV1, DeploymentPreMigrationBackupV1, DeploymentBackupRestoreCaptureV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentBackupManifest, DeploymentPreMigrationBackupV1, DeploymentBackupRestoreCapture } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentBackupActionInputV1, DeploymentBackupActionResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { OwnServerRestorePreparationForHost } from './restorePreparation';
@@ -280,8 +280,8 @@ export type OwnServerRestoreRequestForHost = Readonly<{
     /** Exact preserved volume identities from the scoped failed restore operation. */
     recovery?: Parameters<typeof import('@happier-dev/deployments').recoverDeploymentRestoreV1>[0]['recovery'];
     /** Selected once from the exact scoped, successful backup Action operation. */
-    backup?: Readonly<{ manifest: BackupManifestV1;
-        capture?: import('@happier-dev/deployments/contracts/v1').DeploymentBackupRestoreCaptureV1;
+    backup?: Readonly<{ manifest: DeploymentBackupManifest;
+        capture?: import('@happier-dev/deployments/contracts/v1').DeploymentBackupRestoreCapture;
         /** Carried by the copy's Run rather than read from this daemon's operation store: a pointer, not truth. */
         carried?: true }>;
     upload?: import('@/transfers/targets/deploymentRestoreUpload').AdmittedDeploymentRestoreUpload;
@@ -300,13 +300,13 @@ export type OwnServerBackupRequestForHost = {
     [TId in OwnServerNativeBackupActionId]: Readonly<{
         actionId: TId; input: DeploymentBackupActionInputV1<TId>; context: ActionExecutorContext;
     }> & (TId extends 'deployments.backups.inventory' ? Readonly<{
-        verificationEvidence?: readonly Readonly<{ backupOperationId: string; manifest: BackupManifestV1;
-            capture?: DeploymentBackupRestoreCaptureV1 }>[];
+        verificationEvidence?: readonly Readonly<{ backupOperationId: string; manifest: DeploymentBackupManifest;
+            capture?: DeploymentBackupRestoreCapture }>[];
     }> : TId extends 'deployments.backups.verify' ? Readonly<{
-        manifest: BackupManifestV1; capture?: DeploymentBackupRestoreCaptureV1;
+        manifest: DeploymentBackupManifest; capture?: DeploymentBackupRestoreCapture;
     }>
         : TId extends 'deployments.backups.prune' ? Readonly<{
-            verification: Readonly<{ kind: 'verified'; level: 'manifestReadBack' | 'repositoryCheck'; manifest: BackupManifestV1 }>;
+            verification: Readonly<{ kind: 'verified'; level: 'manifestReadBack' | 'repositoryCheck'; manifest: DeploymentBackupManifest }>;
             protectedSnapshotIds: readonly string[];
         }> : Readonly<Record<never, never>>)
 }[OwnServerNativeBackupActionId];

@@ -36,8 +36,9 @@ export type RpcLocalActionContext = Readonly<Partial<Pick<
     | 'externalActionExecutionAuthorization' | 'approvalOrigin' | 'approvedActionReplay' | 'presentUserConfirmation' | 'mountedSelectedActionInput'
     | 'presentUserApproval' | 'actionRequestAttributionV1' | 'handoffTargetReplacementApproval'
     | 'originalActionEnvelope' | 'signExternalActionApprovalInput' | 'externalActionTarget' | 'runtimeAccountId' | 'serverId'
-    | 'agentStartContext' | 'agentStartWorkDepth' | 'agentStartWorkspaceWrites' | 'sessionAgentSpawnPolicyV1' | 'actionAutomationPort'
-    | 'authenticatedLocalRootCustody' | 'admittedHostWorkflowRequester' | 'hostReviewedChild'
+    | 'agentStartContext' | 'startedCrewRunRow' | 'startedCrewRunRole' | 'agentStartWorkDepth' | 'agentStartWorkspaceWrites' | 'sessionAgentSpawnPolicyV1' | 'actionAutomationPort'
+    | 'authenticatedLocalRootCustody' | 'admittedHostWorkflowRequester' | 'hostReviewedChild' | 'admittedPresetSecretBindingsV1'
+    | 'reviewVerification'
 >> & {
     /** Admitted headless Resume invocation, retained only through the in-process native launcher. */
     resumeActionContext?: ActionExecutorContext;
@@ -62,6 +63,8 @@ export type RpcLocalActionContext = Readonly<Partial<Pick<
     /** The controller owns graph retirement. The target reaches this port after cleanup. */
     retirePreparedWorkspaceCopy?: () => Promise<void>;
     requesterWorkAttributionV1?: RequesterWorkAttributionV1;
+    /** Exact startup Action retained by its in-process issuer; never an RPC field. */
+    setupAutostart?: import('@/workspaces/projectSetup/projectSetupAutostart').ProjectSetupAutostartContext;
     /** Captured Account Environment read; never serialized or accepted from a Process DTO. */
     processEnvironmentRead?: (target: Readonly<{ serverId: string; environmentId: string }>) => Promise<boolean>;
     /** Home-resolved access to the exact Session supplying this SCM workspace. */
@@ -103,6 +106,9 @@ export type RpcHandlerContext = Readonly<{
     /** Exact present-person decision admitted by the installed Session transport owner. */
     requesterApprovalDecision?: ActionExecutorContext['requesterApprovalDecision'];
     signal: AbortSignal;
+    /** The issuing App's live Handoff request: it commits the captured endpoint pair and returns the settled selection. */
+    settleHandoffWorkspaceEndpoints?: (handback: import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').SessionHandoffWorkspaceEndpointsHandbackV1)
+        => Promise<import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').SessionHandoffWorkspaceEndpointsSettledV1>;
     /** Host receipt time, so a domain budget includes request admission/decryption. */
     requestStartedAtMs?: number;
     /** Full receipt-anchored work deadline; operation owners govern terminal reply waiting. */

@@ -56,7 +56,7 @@ it('keeps shell paint and a retained pane on the resolved system or explicit the
         const { StyleSheet, UnistylesRuntime, useUnistyles } = await import('react-native-unistyles');
         const { lightTheme, darkTheme } = await import('@/theme');
         StyleSheet.configure({ themes: { light: lightTheme, dark: darkTheme }, settings: { initialTheme: 'light', CSSVars: true } });
-        const { applyThemeRuntimeSelection, initializeThemeRuntimeAppearance } = await import('@/theme/profiles/themeProfileRuntime');
+        const { applyThemeRuntimeSelection, initializeThemeRuntimeAppearance, transitionThemeRuntimeSelection } = await import('@/theme/profiles/themeProfileRuntime');
         const { DEFAULT_THEME_PROFILES_LOCAL_STATE } = await import('@/theme/profiles/themeProfilePersistence');
         const selection = { themeProfiles: DEFAULT_THEME_PROFILES_LOCAL_STATE, style: null };
         initializeThemeRuntimeAppearance({ ...selection, themePreference: 'adaptive' }, { light: lightTheme, dark: darkTheme });
@@ -121,6 +121,35 @@ it('keeps shell paint and a retained pane on the resolved system or explicit the
             }
             expect(host.querySelector('[data-testid="shell"]')).toBe(shell);
             expect(host.querySelector('[data-testid="pane"]')).toBe(pane);
+        }
+
+        const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        await nextFrame();
+        await nextFrame();
+
+        vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+        const hoverDuration = () => document.documentElement.style.getPropertyValue('--happier-hover-fade-duration');
+        try {
+            await act(async () => {
+                appearance.mode = 'light';
+                for (const listener of appearance.listeners) listener({ colorScheme: 'light' });
+            });
+            expect(UnistylesRuntime.themeName).toBe('light');
+            vi.advanceTimersToNextFrame();
+            expect(hoverDuration()).toBe('0ms');
+            vi.advanceTimersToNextFrame();
+            expect(hoverDuration()).toBe('');
+
+            await act(async () => {
+                await transitionThemeRuntimeSelection({ ...selection, themePreference: 'dark', systemTheme: 'light' }, true);
+            });
+            expect(UnistylesRuntime.themeName).toBe('dark');
+            vi.advanceTimersToNextFrame();
+            expect(hoverDuration()).toBe('0ms');
+            vi.advanceTimersToNextFrame();
+            expect(hoverDuration()).toBe('');
+        } finally {
+            vi.useRealTimers();
         }
     } finally {
         await act(async () => root.unmount());

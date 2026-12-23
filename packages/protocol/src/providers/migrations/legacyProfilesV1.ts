@@ -3,8 +3,9 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { buildBackendTargetKeyV2, readBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { AIBackendProfileSchema, type AIBackendProfile } from '../../profiles/backendProfileSchema.js';
-import { LEGACY_AI_LAUNCH_RESERVED_ENV_NAMES_V1, StoredLaunchProfileV2Schema, type LaunchProfileV2 } from '../../profiles/v2/schema.js';
+import { LEGACY_AI_LAUNCH_RESERVED_ENV_NAMES_V1, SESSION_PRESET_BODY_VERSION, StoredLaunchProfileV2Schema, type LaunchProfileV2 } from '../../profiles/v2/schema.js';
 import { SessionModelSelectionV1Schema, type SessionModelSelectionV1 } from '../selection/v1.js';
 import { createProviderFingerprintV1 } from '../fingerprints.js';
 import { ProviderConnectionV1Schema } from '../connections/v1.js';
@@ -53,28 +54,30 @@ export function listLegacyAiLaunchProfileCredentialEnvironmentVariableNamesV1(
   return [...names];
 }
 
-/** Only an exact template backed by an admitted SavedSecret reference contains no inline material. */
+/** A bare `${NAME}` names a variable resolved elsewhere (0.2's daemon environment); it carries no secret text. */
+const BARE_ENVIRONMENT_REFERENCE_RE = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/u;
+
+/**
+ * Inline material is any non-empty credential value other than a bare reference. A bare
+ * reference is either bound to a SavedSecret or an unbound requirement for launch to
+ * resolve; neither is secret text, so neither blocks a Profile's transfer.
+ */
 export function listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1(
   profile: Pick<AIBackendProfile, 'environmentVariables' | 'envVarRequirements'>,
   contributions: readonly Pick<ProviderContributionV1, 'legacyProfileMigrations'>[],
-  bindings: Readonly<Record<string, string | null>>,
 ): readonly string[] {
   const credentialNames = new Set(listLegacyAiLaunchProfileCredentialEnvironmentVariableNamesV1(profile, contributions));
-  const boundTemplates = new Set(Object.entries(bindings)
-    .filter(([, secretId]) => isCanonicalProviderSavedSecretIdV1(secretId))
-    .map(([name]) => '${' + name + '}'));
   return profile.environmentVariables.filter((entry) => credentialNames.has(entry.name)
-    && entry.value.length > 0 && !boundTemplates.has(entry.value)).map((entry) => entry.name);
+    && entry.value.length > 0 && !BARE_ENVIRONMENT_REFERENCE_RE.test(entry.value)).map((entry) => entry.name);
 }
 
 /** Public environment rows do not need Machine-only Provider descriptors. */
 export function requiresLegacyAiLaunchProfileProviderSourcePreparationV1(
   profile: Pick<AIBackendProfile, 'environmentVariables' | 'envVarRequirements'>,
-  bindings: Readonly<Record<string, string | null>>,
 ): boolean {
   return profile.environmentVariables.some((entry) => LEGACY_AI_LAUNCH_RESERVED_ENV_NAMES_V1.has(entry.name))
     || profile.envVarRequirements.some((entry) => LEGACY_AI_LAUNCH_RESERVED_ENV_NAMES_V1.has(entry.name))
-    || listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1(profile, [], bindings).length > 0;
+    || listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1(profile, []).length > 0;
 }
 
 function candidateContributionKey(candidate: ProviderAccountSettingsMigrationCandidateV1): string | null {
@@ -183,7 +186,7 @@ function legacySourceDisposition(
   return 'repair_provider_outputs_only';
 }
 
-function slimLegacyProfile(
+export function slimLegacyProfile(
   profile: AIBackendProfile,
   preferredModelSelection: SessionModelSelectionV1 | null,
   additionallyRemovedEnvironmentVariableNames: readonly string[] = [],
@@ -212,10 +215,11 @@ function slimLegacyProfile(
     || Object.keys(profile.defaultPersistenceModeByTargetKey).length > 0
     || Object.keys(profile.compatibilityByTargetKey).length > 0
     || codingPromptBehaviorOverrides !== undefined
+    || profile.placement !== undefined || profile.checkout !== undefined
     || Boolean(profile.description);
   if (!hasPreferences && !preserveIdentity) return null;
   return StoredLaunchProfileV2Schema.parse({
-    v: 2,
+    v: SESSION_PRESET_BODY_VERSION,
     id: profile.id,
     name: profile.name,
     ...(profile.description ? { description: profile.description } : {}),
@@ -225,6 +229,8 @@ function slimLegacyProfile(
     defaultPersistenceModeByTargetKey: profile.defaultPersistenceModeByTargetKey,
     compatibilityByTargetKey: profile.compatibilityByTargetKey,
     ...(preferredTarget ? { preferredAgentTargetKey: buildBackendTargetKeyV2(preferredTarget) } : {}),
+    ...(profile.placement === undefined ? {} : { placement: profile.placement }),
+    ...(profile.checkout === undefined ? {} : { checkout: profile.checkout }),
     ...(codingPromptBehaviorOverrides ? { codingPromptBehaviorOverrides } : {}),
     ...(preferredModelSelection ? { preferredModelSelection } : {}),
     createdAt: profile.createdAt,
@@ -312,7 +318,7 @@ export function migrateLegacyAiLaunchProfilesV1(
       if (id) retainedProfileIds.add(id);
       continue;
     }
-    const parsedSlim = StoredLaunchProfileV2Schema.safeParse(entry);
+    const parsedSlim = createStoredReadSchema(StoredLaunchProfileV2Schema).safeParse(entry);
     if (parsedSlim.success) {
       const canonical = selectionsBySource.get(id) ?? null;
       const repairedSelection = canonical
@@ -455,10 +461,7 @@ export function migrateLegacyAiLaunchProfilesV1(
     const legacy = AIBackendProfileSchema.safeParse(profile);
     // An opaque retained source is not evidence that its migration input disappeared.
     if (!legacy.success) return isRecord(profile) && typeof profile.id === 'string' ? [profile.id] : [];
-    const retainedBindings = nextBindings[legacy.data.id];
-    const bindings = isRecord(retainedBindings) ? retainedBindings : {};
-    const canonicalBindings = Object.fromEntries(Object.entries(bindings).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
-    return requiresLegacyAiLaunchProfileProviderSourcePreparationV1(legacy.data, canonicalBindings)
+    return requiresLegacyAiLaunchProfileProviderSourcePreparationV1(legacy.data)
       || outcomeBySource.get(legacy.data.id)?.kind === 'skipped_disabled' ? [legacy.data.id] : [];
   });
   const remembered = authoringMemory.lastUsedProfile;
@@ -474,7 +477,7 @@ export function migrateLegacyAiLaunchProfilesV1(
   // A private converted row shadows its builtin; only an actually selectable routing source can recreate entities.
   for (const profile of selectableBuiltins) {
     if (!retainedProfileIds.has(profile.id)
-      && requiresLegacyAiLaunchProfileProviderSourcePreparationV1(profile, sourceBindings[profile.id] ?? {})) retainedSources.push(profile.id);
+      && requiresLegacyAiLaunchProfileProviderSourcePreparationV1(profile)) retainedSources.push(profile.id);
   }
   if (remembered !== null && !retainedProfileIds.has(remembered)
     && migrated.outcomes.some(outcome => outcome.sourceProfileId === remembered && outcome.kind === 'connection')) {

@@ -13,7 +13,7 @@ export const deploymentDefaultsTranslations = {
         useAccount: 'Use Account default', useBuiltin: 'Use Happier’s default', sectionDeploys: 'Deploys', resetBuiltin: 'Reset to Happier’s defaults', resetAccount: 'Reset to your Account defaults', retention: 'Releases kept for rollback',
         clearToInherit: 'Clear to use the inherited default', projectTitle: 'Deployment settings', alertChannels: 'Notification channels', accountLink: 'Your deployment defaults',
         triggersTitle: "Triggers", triggersDescription: "Each environment runs its own triggers. Open one to see or add them.",
-        askedAtSetup: 'Chosen when you set up each environment',
+        askedAtSetup: 'Ask each time',
         linkConnectedAccounts: 'Connected Accounts',
         linkSavedSecrets: 'Saved Secrets',
         linkCatalogSources: 'App catalogs',

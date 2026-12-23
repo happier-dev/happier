@@ -173,7 +173,9 @@ export function hydrateManagedOpaquePresetMachineV1(params: Readonly<{
     // snapshot. They are restored only in this local keyholding projection;
     // callers must re-project the structural row before any Home response.
     const nativeProjection = readLatestOpaquePresetNativeProjection(params.opened);
-    const full = ManagedMachineFullV1Schema.safeParse({ ...params.machine, ...nativeProjection, launch: execution?.launch ?? params.opened.launch,
+    // `homeStop` is a structural Home fact read from the Home row, not part of the opened Machine.
+    const { homeStop: _homeStop, ...structural } = params.machine;
+    const full = ManagedMachineFullV1Schema.safeParse({ ...structural, ...nativeProjection, launch: execution?.launch ?? params.opened.launch,
         ...(params.opened.enrollmentIdentity === undefined ? {} : { enrollmentIdentity: params.opened.enrollmentIdentity }),
         ...(params.opened.reviewedFacts === undefined ? {} : { reviewedFacts: params.opened.reviewedFacts }),
         ...(params.opened.observation === undefined ? {} : { observation: params.opened.observation }),

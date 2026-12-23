@@ -279,6 +279,36 @@ describe('createCodexAppServerTurnFailure', () => {
     expect(JSON.stringify(failure)).not.toContain('PRIVATE_');
   });
 
+  it.each([null, { profileId: 'connected-profile', groupId: 'connected-group' }])(
+    'retains native unauthorized turn evidence without an HTTP status for %j',
+    (authContext) => {
+      // Codex rust-v0.162.1 projects core Unauthorized as this app-server enum.
+      const failure = createCodexAppServerTurnFailure({
+        authContext,
+        value: { turn: { status: 'failed', error: {
+          message: 'Your access token could not be refreshed. Please sign in again.',
+          codexErrorInfo: 'unauthorized',
+          additionalDetails: null,
+          misalignment: null,
+        } } },
+      });
+
+      expect(readCodexAppServerTurnFailureDiagnostic(failure)).toMatchObject({
+        failureReason: authContext ? 'auth_expired' : 'authentication_required',
+        providerErrorCode: 'Unauthorized',
+      });
+      if (authContext) {
+        expect(failure).toMatchObject({ runtimeAuthClassification: {
+          kind: 'auth_expired',
+          limitCategory: 'auth_invalid',
+          ...authContext,
+        } });
+      } else {
+        expect(failure).toMatchObject({ code: 'provider_endpoint_auth_required' });
+      }
+    },
+  );
+
   it.each([null, { profileId: 'connected-profile', groupId: null }])(
     'classifies a structured 401 with auth context %j without exposing credentials',
     (authContext) => {

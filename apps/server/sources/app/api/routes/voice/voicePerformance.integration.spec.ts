@@ -5,6 +5,8 @@ import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationH
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { pruneExpiredVoiceSessionLeases } from "@/app/voice/pruneExpiredVoiceSessionLeases";
+import { sweepHostedVoiceLeasesWithNextDeadline } from "@/app/voice/hostedVoiceLeaseSweeper";
+import { voiceReconnectWindowMs } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { registerVoiceMintRoute } from "./registerVoiceMintRoute";
 import { registerVoiceBridgeLeaseRoutes } from "./registerVoiceBridgeLeaseRoutes";
 import { registerVoiceSessionReleaseRoute } from "./registerVoiceSessionReleaseRoute";
@@ -163,6 +165,40 @@ describe("Voice database cost contracts", () => {
         } finally { observed.restore(); await app.close(); }
     });
 
+    it("reads account and global daily voice spend in one raw SQL query during mint admission", async () => {
+        harness.resetEnv({
+            VOICE_FREE_MINUTES_PER_MONTH: "10",
+            VOICE_MAX_MINUTES_PER_DAY: "2",
+            VOICE_GLOBAL_MAX_MINUTES_PER_DAY: "60",
+            VOICE_MAX_SESSION_SECONDS: "300",
+        });
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        const periodKey = new Date().toISOString().slice(0, 7);
+        await db.voiceConversation.create({ data: {
+            accountId: account.id, grantPeriodKey: periodKey, grantedBy: "free",
+            providerId: hostedRealtimeBridgeProviderId, providerConversationId: "daily-pair-acct", durationSeconds: 50,
+        } });
+        await db.voiceConversation.create({ data: {
+            accountId: other.id, grantPeriodKey: periodKey, grantedBy: "free",
+            providerId: hostedRealtimeBridgeProviderId, providerConversationId: "daily-pair-other", durationSeconds: 80,
+        } });
+        const app = createAuthenticatedTestApp();
+        registerVoiceMintRoute(app, () => true);
+        const observed = observeTransactions();
+        try {
+            const response = await app.inject({ method: "POST", url: "/v1/voice/token", headers: { "x-test-user-id": account.id }, payload: {} });
+            expect(response.statusCode, response.body).toBe(200);
+            // Account daily remaining = 120 - 50 = 70s (< global daily remaining and session cap).
+            expect(response.json()).toMatchObject({ allowed: true, reservedSeconds: 70, deadlineCause: "voice_daily_cap_reached" });
+            const dailyRawReads = observed.calls.filter(({ model, method, args }) =>
+                model === "raw" && method === "$queryRaw" && args !== null && typeof args === "object"
+                && "sql" in args && typeof args.sql === "string" && /["`]createdAt["`]\s*>=/.test(args.sql),
+            );
+            expect(dailyRawReads).toHaveLength(1);
+        } finally { observed.restore(); await app.close(); }
+    });
+
     it("releases a bound lease with one precheck and no separate conversation-by-lease lookup", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const lease = await db.voiceSessionLease.create({ data: { accountId: account.id, periodKey: "2026-11", grantedBy: "free",
@@ -183,5 +219,49 @@ describe("Voice database cost contracts", () => {
             expect(leaseRead).toHaveBeenCalledTimes(1);
             expect(conversationRead.mock.calls.filter(([args]) => args.where.leaseId)).toHaveLength(0);
         } finally { await app.close(); }
+    });
+
+    it("computes the earliest unsettled voice lease recovery deadline in one SQL query (5 -> 1)", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const now = new Date();
+        const endedAt = new Date(now.getTime() - 5_000);
+        const expectedDeadlineMs = endedAt.getTime() + voiceReconnectWindowMs;
+        await db.voiceSessionLease.createMany({ data: [
+            {
+                accountId: account.id, periodKey: "2026-12", grantedBy: "free",
+                providerId: hostedRealtimeBridgeProviderId, reservedSeconds: 120,
+                expiresAt: new Date(now.getTime() + 120_000),
+            },
+            {
+                accountId: account.id, periodKey: "2026-12", grantedBy: "free",
+                providerId: hostedRealtimeBridgeProviderId, providerConversationId: "sweep-live-1",
+                claimedAt: new Date(now.getTime() - 10_000), lastHeartbeatAt: new Date(now.getTime() - 2_000),
+                reservedSeconds: 120, expiresAt: new Date(now.getTime() + 110_000),
+            },
+            {
+                accountId: account.id, periodKey: "2026-12", grantedBy: "free",
+                providerId: hostedRealtimeBridgeProviderId, providerConversationId: "sweep-ended-1",
+                claimedAt: new Date(now.getTime() - 15_000), endedAt,
+                reservedSeconds: 120, expiresAt: new Date(now.getTime() + 100_000),
+            },
+        ] });
+        let deadlineQueries = 0;
+        const stop = observePrismaRequests(db, {
+            before(request) {
+                if (request.model === "VoiceSessionLease" && request.action === "findFirst") {
+                    deadlineQueries += 1;
+                } else if (request.action === "queryRaw" && request.rawSql && /MIN\s*\(/i.test(request.rawSql) && /VoiceSessionLease/.test(request.rawSql)) {
+                    deadlineQueries += 1;
+                }
+            },
+        });
+        try {
+            const result = await sweepHostedVoiceLeasesWithNextDeadline(now);
+            expect(result.hasRemaining).toBe(true);
+            expect(result.nextSweepAt?.getTime()).toBe(expectedDeadlineMs);
+            expect(deadlineQueries).toBe(1);
+        } finally {
+            stop();
+        }
     });
 });

@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DiscussionInviteInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
@@ -10,6 +11,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { readWorkflowActionApprovalSettlement } from './actionApproval';
+import { createWorkflowApprovedOperationReader } from './workflowApprovedOperation';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows';
@@ -21,6 +23,144 @@ import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalPro
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 
 describe('workflow built-in Action approval holds', () => {
+  it.each(['reject', 'approve'] as const)('links the native approval while a Workflow source change waits, then settles its %s decision', async choice => {
+    const actionId = ActionIdSchema.parse('usage.sources.root.set');
+    const artifactId = 'source-root-approval';
+    const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const blockingApprovals = createBlockingApprovalCoordinator();
+    const abort = new AbortController();
+    const waiting = Promise.withResolvers<void>();
+    let storedApproval: ApprovalRequestV2 | null = null;
+    let effects = 0;
+    const readApprovedOperation = createWorkflowApprovedOperationReader({
+      storage: { execute: async () => { throw new Error('No approved operation was accepted for this Run'); } },
+      resolveEncryption: async () => null,
+    });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      readApprovedOperation: async request => request.runId
+        ? readApprovedOperation({ ...request, runId: request.runId }) : null,
+      approvalsCreate: async ({ request }) => {
+        storedApproval = ApprovalRequestV2Schema.parse(request);
+        return { artifactId };
+      },
+      approvalsGet: async () => storedApproval,
+      approvalsUpdate: async ({ request }) => {
+        storedApproval = ApprovalRequestV2Schema.parse(request);
+        return { ok: true };
+      },
+      approvalsResolveBlockingDecision: args => blockingApprovals.resolveBlockingDecision(args),
+      // The process that runs the Workflow holds its waiter and answers `local`, as the App does for its own.
+      admitOpenApprovalDecision: ({ artifactId: waiting }) => blockingApprovals.getLiveWaiterCount(waiting) > 0 ? { kind: 'local' } : null,
+      approvalsWaitForDecision: async args => {
+        const pending = blockingApprovals.waitForDecision({ ...args, signal: abort.signal });
+        waiting.resolve();
+        const decision = await pending;
+        return { ...decision, request: ApprovalRequestV2Schema.parse(decision.request) };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+      usageSourceAction: async () => {
+        effects++;
+        return { source: { serverId: 'home', machineId: 'machine', sourceId: 'new-root',
+          agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, root: { kind: 'override', path: '/private/new-root' },
+          consent: 'disabled', status: 'found', coverage: 'unknown', pendingCount: 0, asOfMs: null } };
+      },
+    });
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async () => { throw new Error('Workflow Action has no Agent step'); },
+      action: {
+        executor,
+        buildContext: async input => ({
+          ...buildWorkflowActionContext(input),
+          serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account', expectedAccountId: 'account',
+          actionsSettings: ActionsSettingsV1Schema.parse({
+            v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
+          }),
+        }),
+        observeRun: async () => { throw new Error('Source change has no child Run'); },
+      },
+    });
+    const runId = 'source-root-run';
+    const running = coordinator.run({
+      runId,
+      definition: {
+        version: 1, inputs: [], defaults: {},
+        blocks: [{
+          kind: 'action', id: 'source-effect', actionId,
+          input: {
+            serverId: { kind: 'literal', value: 'home' },
+            machineId: { kind: 'literal', value: 'machine' },
+            sourceId: { kind: 'literal', value: 'old-root' },
+            root: { kind: 'literal', value: '/private/new-root' },
+          },
+        }],
+      },
+      inputs: {},
+      executionTarget: { kind: 'session' },
+      hasApprovedOperation: false,
+      origin: { kind: 'direct', authenticatedStarterV1: {
+        requestRef: 'source-root-start', requester: { serverId: 'home', accountId: 'account' },
+      } },
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+    });
+    const readInvocation = () => store.list().find(row => row.blockId === 'source-effect');
+    try {
+      const opened = await Promise.race([
+        waiting.promise.then(() => ({ state: 'approval_wait_open' })),
+        running,
+      ]);
+      expect(opened).toMatchObject({ state: 'approval_wait_open' });
+      expect(storedApproval).toMatchObject({
+        actionId, status: 'open', approval: { flow: 'blocking' },
+        executionOriginV1: { caller: { kind: 'workflowRun', runId } },
+      });
+      await vi.waitFor(() => expect(readInvocation()).toMatchObject({
+        lifecycle: 'waiting_for_approval', reason: 'approval_required',
+        execution: { kind: 'action', actionId, output: { kind: 'approval_request_created', actionId, artifactId } },
+      }));
+      const invocation = readInvocation();
+      const approval = ApprovalRequestV2Schema.parse(storedApproval);
+      expect(approval.executionOriginV1?.requestId).toBe(
+        invocation?.execution?.kind === 'action' ? invocation.execution.actionRequestId : undefined,
+      );
+      expect(effects).toBe(0);
+
+      const decision = await executor.execute('approval.request.decide', { artifactId, decision: choice }, {
+        surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
+      });
+      expect(decision).toMatchObject({ ok: true });
+      if (choice === 'reject') {
+        expect(await running).toMatchObject({ state: 'interrupted', reason: 'approval_rejected' });
+        expect(readInvocation()).toMatchObject({ lifecycle: 'failed', reason: 'approval_rejected' });
+        expect(storedApproval).toMatchObject({ status: 'rejected' });
+        expect(effects).toBe(0);
+      } else {
+        // The approved change ran. Its private result stays with the person, so the step completes without one.
+        const settled = await running;
+        expect(readInvocation()).toMatchObject({ lifecycle: 'completed', result: {} });
+        expect(settled).toMatchObject({ state: 'succeeded' });
+        expect(storedApproval).toMatchObject({ status: 'executed' });
+        expect(effects).toBe(1);
+        expect(JSON.stringify([readInvocation()?.result, storedApproval])).not.toContain('/private/new-root');
+        // A restarted Run reads the same answer from the recorded approval.
+        const recorded = readInvocation()?.execution;
+        if (recorded?.kind !== 'action') throw new Error('The settled step lost its Action');
+        expect(await readWorkflowActionApprovalSettlement({ runId, execution: recorded, read: async id => {
+          const read = await executor.execute('approval.request.get', { artifactId: id }, { surface: 'ui', authority: 'present_user',
+            serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account' });
+          return read.ok ? read.result : null;
+        } })).toEqual({ kind: 'completed', result: {}, resultHeld: true });
+      }
+    } finally {
+      abort.abort();
+      blockingApprovals.dispose();
+      await running.catch(() => undefined);
+    }
+  });
+
   it('lets an explicit Account choice on a Code step override its Workflow profile before launch', async () => {
     const workspace = { machineId: 'machine', directory: process.cwd(), checkoutRootPath: process.cwd() };
     const profile = ApprovalProfileV1Schema.parse({ id: 'ask-command', name: 'Ask before commands',

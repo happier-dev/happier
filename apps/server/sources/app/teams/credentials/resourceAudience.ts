@@ -105,28 +105,20 @@ export async function revokeTeamCredentialAudienceForMembershipsInTx(
     if (input.memberships.length === 0) return;
     const membershipIds = [...new Set(input.memberships.map(member => member.teamMembershipId))];
     const accountIds = [...new Set(input.memberships.map(member => member.accountId))];
-    const [memberGrants, recipientMaterials] = await Promise.all([
-        (async () => {
-            const rows: Array<{ teamMembershipId: string; resource: { id: string; displayName: string } }> = [];
-            for (const ids of portableQueryChunks({ values: membershipIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-                rows.push(...await tx.teamCredentialMemberGrant.findMany({
-                    where: { teamMembershipId: { in: [...ids] }, resource: { teamId: input.teamId } },
-                    select: { teamMembershipId: true, resource: { select: { id: true, displayName: true } } },
-                }));
-            }
-            return rows;
-        })(),
-        (async () => {
-            const rows: Array<{ recipientAccountId: string; resource: { id: string; displayName: string } }> = [];
-            for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-                rows.push(...await tx.teamCredentialRecipientMaterial.findMany({
-                    where: { recipientAccountId: { in: [...ids] }, resource: { teamId: input.teamId } },
-                    select: { recipientAccountId: true, resource: { select: { id: true, displayName: true } } },
-                }));
-            }
-            return rows;
-        })(),
-    ]);
+    const memberGrants: Array<{ teamMembershipId: string; resource: { id: string; displayName: string } }> = [];
+    for (const ids of portableQueryChunks({ values: membershipIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        memberGrants.push(...await tx.teamCredentialMemberGrant.findMany({
+            where: { teamMembershipId: { in: [...ids] }, resource: { teamId: input.teamId } },
+            select: { teamMembershipId: true, resource: { select: { id: true, displayName: true } } },
+        }));
+    }
+    const recipientMaterials: Array<{ recipientAccountId: string; resource: { id: string; displayName: string } }> = [];
+    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        recipientMaterials.push(...await tx.teamCredentialRecipientMaterial.findMany({
+            where: { recipientAccountId: { in: [...ids] }, resource: { teamId: input.teamId } },
+            select: { recipientAccountId: true, resource: { select: { id: true, displayName: true } } },
+        }));
+    }
 
     await advanceBrokerJobRevisionsForMembershipsInTx(tx, {
         teamId: input.teamId,
@@ -134,26 +126,22 @@ export async function revokeTeamCredentialAudienceForMembershipsInTx(
     });
     if (memberGrants.length === 0 && recipientMaterials.length === 0) return;
 
-    await Promise.all([
-        (async () => {
-            if (memberGrants.length === 0) return;
-            const grantedMembershipIds = [...new Set(memberGrants.map(row => row.teamMembershipId))];
-            for (const ids of portableQueryChunks({ values: grantedMembershipIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-                await tx.teamCredentialMemberGrant.deleteMany({
-                    where: { teamMembershipId: { in: [...ids] }, resource: { teamId: input.teamId } },
-                });
-            }
-        })(),
-        (async () => {
-            if (recipientMaterials.length === 0) return;
-            const materialAccountIds = [...new Set(recipientMaterials.map(row => row.recipientAccountId))];
-            for (const ids of portableQueryChunks({ values: materialAccountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-                await tx.teamCredentialRecipientMaterial.deleteMany({
-                    where: { recipientAccountId: { in: [...ids] }, resource: { teamId: input.teamId } },
-                });
-            }
-        })(),
-    ]);
+    if (memberGrants.length > 0) {
+        const grantedMembershipIds = [...new Set(memberGrants.map(row => row.teamMembershipId))];
+        for (const ids of portableQueryChunks({ values: grantedMembershipIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            await tx.teamCredentialMemberGrant.deleteMany({
+                where: { teamMembershipId: { in: [...ids] }, resource: { teamId: input.teamId } },
+            });
+        }
+    }
+    if (recipientMaterials.length > 0) {
+        const materialAccountIds = [...new Set(recipientMaterials.map(row => row.recipientAccountId))];
+        for (const ids of portableQueryChunks({ values: materialAccountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            await tx.teamCredentialRecipientMaterial.deleteMany({
+                where: { recipientAccountId: { in: [...ids] }, resource: { teamId: input.teamId } },
+            });
+        }
+    }
 
     const grantsByMembershipId = new Map<string, Array<{ id: string; displayName: string }>>();
     for (const row of memberGrants) {
@@ -364,16 +352,14 @@ export async function setTeamCredentialAudienceInTx(
             return { ok: false, error: currentSource.directExportFailure.code, message: currentSource.directExportFailure.message };
         }
     }
-    const [currentGroupGrants, currentMemberGrants] = await Promise.all([
-        tx.teamCredentialGroupGrant.findMany({
-            where: { resourceId: resource.id },
-            select: { teamGroupId: true, deliveryMode: true, allowTeamAutomations: true },
-        }),
-        tx.teamCredentialMemberGrant.findMany({
-            where: { resourceId: resource.id },
-            select: { teamMembershipId: true, deliveryMode: true, allowTeamAutomations: true },
-        }),
-    ]);
+    const currentGroupGrants = await tx.teamCredentialGroupGrant.findMany({
+        where: { resourceId: resource.id },
+        select: { teamGroupId: true, deliveryMode: true, allowTeamAutomations: true },
+    });
+    const currentMemberGrants = await tx.teamCredentialMemberGrant.findMany({
+        where: { resourceId: resource.id },
+        select: { teamMembershipId: true, deliveryMode: true, allowTeamAutomations: true },
+    });
     if (!canManage) {
         const current = readTeamCredentialAudience({ allMembersDeliveryMode: resource.allMembersDeliveryMode,
             groupGrants: currentGroupGrants, memberGrants: currentMemberGrants });

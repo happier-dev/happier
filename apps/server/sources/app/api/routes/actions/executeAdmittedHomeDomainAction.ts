@@ -1,12 +1,14 @@
 import { API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accountApiTokenCredentialV1";
 import type { FastifyRequest } from "fastify";
-import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from "@happier-dev/protocol/actions/actionIdsReviewHumanV1";
 import type { SessionArchiveActionResultV1 } from "@happier-dev/protocol/sessions/control/contract";
 import { isSessionSectionActionIdV1 } from "@happier-dev/protocol/actions/sessionFolders";
 import { getActionSpec } from "@happier-dev/protocol/actions/actionSpecs";
 import { ReviewHumanErrorCodeV1Schema, ReviewHumanStateV1Schema } from "@happier-dev/protocol/reviews/reviewHumanV1";
 import { openReviewHumanStateV1, reviewVerdictKeyUnavailableError } from "@happier-dev/protocol/reviews/reviewHumanTransportV1";
+import { WorkflowRunCancelRequestV1Schema } from "@happier-dev/protocol/workflows/actionsV1";
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
 import {
     bindHomeDomainActionHttpRequestV1,
     isHomeDomainActionIdV1,
@@ -17,6 +19,7 @@ import type { Fastify } from "@/app/api/types";
 import { archiveAdmittedSession, resolveSessionArchiveAccessRefusal } from "@/app/session/archive/archiveAdmittedSession";
 import { isApiTokenSessionRouteGranted } from "@/app/api/utils/apiTokenRouteAdmission";
 import { runWithAdmittedInternalMcpDispatch } from "@/app/api/utils/enableAuthentication";
+import { testSavedMtlsConfiguration } from "@/app/auth/providers/mtls/testSavedMtlsConfiguration";
 import { executeAdmittedSessionSectionAction } from "./executeAdmittedSessionSectionAction";
 
 type HomeDomainActionResult =
@@ -31,7 +34,7 @@ function tryParseJson(raw: string): unknown {
     }
 }
 
-/** Reaches the bound Home route with the caller identity already admitted by its Action surface. */
+/** Executes a Home-domain Action after its surface admits the caller. */
 export async function executeAdmittedHomeDomainAction(
     app: Fastify,
     request: FastifyRequest,
@@ -94,6 +97,17 @@ export async function executeAdmittedHomeDomainAction(
     } catch (error) {
         return { ok: false, errorCode: "invalid_parameters", error: "invalid_parameters", message: error instanceof Error ? error.message : "Invalid action input" };
     }
+    if (actionId === "home.mtls.test") {
+        // The diagnostic reads the admitted request's connection evidence, which an injected request cannot carry.
+        const result = await testSavedMtlsConfiguration({
+            actorAccountId: request.userId, raw: request.raw, headers: request.headers, requestIp: request.ip,
+        });
+        if (result === null) {
+            const error = "home_governance_forbidden";
+            return { ok: false, errorCode: error, error, details: { error } };
+        }
+        return { ok: true, result };
+    }
     const effect = await executeBoundHomeDomainAction(app, request, actionId, bound);
     if (!effect?.ok || (actionId !== REVIEW_HUMAN_ACTION_IDS_V1.get && actionId !== REVIEW_HUMAN_ACTION_IDS_V1.setReviewers)) {
         return effect;
@@ -118,11 +132,30 @@ export async function executeAdmittedHomeDomainAction(
     }
 }
 
+/** Reaches the canonical Run storage owner after the public Cancel Action has admitted the caller. */
+export async function executeAdmittedWorkflowRunCancelAction(
+    app: Fastify,
+    request: FastifyRequest,
+    input: unknown,
+): Promise<HomeDomainActionResult> {
+    const parsed = WorkflowRunCancelRequestV1Schema.safeParse(input);
+    if (!parsed.success) {
+        return { ok: false, errorCode: "invalid_parameters", error: "invalid_parameters" };
+    }
+    const effect = await executeBoundHomeDomainAction(app, request, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, {
+        method: "POST",
+        path: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+        body: { operation: "cancel", ...parsed.data },
+    });
+    if (!effect) throw new Error("Workflow Run storage route is not mounted");
+    return effect;
+}
+
 async function executeBoundHomeDomainAction(
     app: Fastify,
     request: FastifyRequest,
     actionId: ActionId,
-    bound: ReturnType<typeof bindHomeDomainActionHttpRequestV1>,
+    bound: Readonly<{ method: string; path: string; body: unknown | undefined }>,
 ): Promise<HomeDomainActionResult | null> {
     const injected = await runWithAdmittedInternalMcpDispatch(
         {

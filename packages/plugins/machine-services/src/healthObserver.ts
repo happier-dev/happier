@@ -14,7 +14,8 @@ import { fitHealthResultCheckpoint } from './healthResultCheckpoint.js';
 import { isMonitorCheck, monitorDefinitions, monitorKinds, monitorObserved, type MonitorKind } from './monitorDefinitions.js';
 export { HEALTH_STATUS_EVENT, HEALTH_CHECK_FAILED_EVENT, HEALTH_CHECK_RECOVERED_EVENT } from './healthSetup.js';
 import { healthTransitionCursorSchema as cursorSchema, healthTransitionCursorStoredSchema as cursorStoredSchema,
-    createSavedHealthTransitionReader, projectCommittedHealthTransition, savedHealthTransitionSourceSchema, type SavedHealthTransitionSource,
+    committedHealthStatus, createSavedHealthTransitionReader, projectCommittedHealthTransition, savedHealthTransitionSourceSchema,
+    type SavedHealthTransitionSource,
     type SavedHealthTransitionCheckpoint } from './healthSavedTransitions.js';
 export const healthTransition = HealthCheckTransitionV1ProtocolSchema;
 type Cursor = ReturnType<typeof cursorSchema.parse>;
@@ -107,10 +108,12 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
                     || createCanonicalJsonSigningInput(parsed.source) !== createCanonicalJsonSigningInput(savedSource);
                 const offeredChecks = new Map(previous.checks.map(value => [value.checkId, value]));
                 const transitions = new Map((previous.transitions ?? []).map(value => [value.checkId, value]));
+                const renewalFailures = new Map(previous.renewalFailures?.map(value => [value.checkId, value]));
                 const pending = [...(previous.pending ?? [])];
                 const replaying = pending.length > 0;
                 let baselineChanged = false;
                 let transitionsChanged = false;
+                let renewalFailuresChanged = false;
                 // Current results settle independently of transition admission and alert thresholds.
                 const currentChecks = new Map((previous.current?.checks ?? []).map(value => [value.checkId, value]));
                 const resultsByCheckId = new Map<string, (typeof results)[number]>();
@@ -161,24 +164,56 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
                     }
                     const offered = offeredChecks.get(identity);
                     const latest = transitions.get(identity);
-                    const priorStatus = latest?.result.status ?? offered?.status;
+                    const priorStatus = latest ? committedHealthStatus(latest) : offered?.status;
+                    const renewal = check.binding.kind === 'domain'
+                        && check.binding.condition === 'certificate_renewal_failed'
+                        && check.kind.pluginId === MACHINE_SERVICES_PLUGIN_ID && check.kind.localId === 'certificate'
+                        && result.certificateRenewal?.kind === 'observed' ? result.certificateRenewal : undefined;
+                    const renewalFailureAt = renewal?.failureCode ? renewal.lastAttemptAt : null;
+                    const openRenewal = renewalFailures.get(identity);
+                    const outsideFingerprint = result.cause?.vantage === 'outside' ? result.cause.fingerprint256 : undefined;
+                    const matchedReplacement = openRenewal?.incumbentOutsideFingerprint && result.status === 'up'
+                        && renewal?.failureCode === null && renewal.lastAttemptAt !== null && renewal.lastAttemptAt > openRenewal.attemptAt
+                        && outsideFingerprint && outsideFingerprint !== openRenewal.incumbentOutsideFingerprint
+                        && outsideFingerprint === renewal.currentLeaf?.fingerprint256;
+                    const effectiveStatus = renewalFailureAt !== null ? 'down'
+                        : openRenewal && !matchedReplacement && result.status === 'up' ? 'unknown' : result.status;
                     const change = readHealthCheckTransitionV1({
-                        status: result.status, previousStatus: priorStatus,
+                        status: effectiveStatus, previousStatus: priorStatus,
                         consecutiveFailures: nextFailures.get(identity) ?? 0,
                         threshold: check.consecutiveFailuresBeforeAlerting,
                     });
                     if (change.consecutiveFailures) nextFailures.set(identity, change.consecutiveFailures);
                     else nextFailures.delete(identity);
+                    // A certificate can already be open for invalid TLS when a native failure arrives.
+                    // Preserve the first outside leaf while advancing to a newer proved failure.
+                    if (renewalFailureAt !== null && (change.settled || priorStatus === 'down' || priorStatus === 'degraded')
+                        && (!openRenewal || renewalFailureAt > openRenewal.attemptAt)) {
+                        if (openRenewal) {
+                            renewalFailures.set(identity, { ...openRenewal, attemptAt: renewalFailureAt });
+                        } else {
+                            const precedingCause = previous.current?.checks.find(value => value.checkId === identity)?.result.cause;
+                            const incumbent = outsideFingerprint ?? (precedingCause?.vantage === 'outside' ? precedingCause.fingerprint256 : undefined);
+                            renewalFailures.set(identity, { checkId: identity, attemptAt: renewalFailureAt,
+                                ...(incumbent ? { incumbentOutsideFingerprint: incumbent } : {}) });
+                        }
+                        renewalFailuresChanged = true;
+                    }
+                    if (matchedReplacement) {
+                        renewalFailures.delete(identity);
+                        renewalFailuresChanged = true;
+                    }
                     if (!change.settled) continue;
-                    if (!replaying && result.status !== 'up' && check.kind.localId === 'heartbeat') nextDue.set(identity, null);
+                    if (!replaying && effectiveStatus !== 'up' && check.kind.localId === 'heartbeat') nextDue.set(identity, null);
                     const ordinal = (latest?.ordinal ?? offered?.ordinal ?? 0) + 1;
-                    if (!priorStatus && result.status === 'up') {
-                        offeredChecks.set(identity, { checkId: identity, status: result.status, ordinal });
+                    if (!priorStatus && effectiveStatus === 'up') {
+                        offeredChecks.set(identity, { checkId: identity, status: effectiveStatus, ordinal });
                         baselineChanged = true;
                         continue;
                     }
                     if (!change.transition) continue;
-                    transitions.set(identity, { checkId: identity, ordinal, result, receivedAt: time });
+                    transitions.set(identity, { checkId: identity, ordinal, result, receivedAt: time,
+                        ...(renewalFailureAt === null ? {} : { renewalFailureAt }) });
                     transitionsChanged = true;
                 }
                 // Saved listeners read the latest transition even while the native
@@ -186,15 +221,17 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
                 // offer any newer retained transition to the native listener.
                 if (!replaying) {
                     for (const value of transitions.values()) {
-                        const status = value.result.status;
+                        const status = committedHealthStatus(value);
                         if (status === 'unknown' || (offeredChecks.get(value.checkId)?.ordinal ?? 0) >= value.ordinal) continue;
                         offeredChecks.set(value.checkId, { checkId: value.checkId, status, ordinal: value.ordinal });
                         pending.push(value);
                     }
                 }
                 let cursor: Cursor = { ...previous, checks: [...offeredChecks.values()], transitions: [...transitions.values()],
+                    ...(renewalFailuresChanged ? { renewalFailures: [...renewalFailures.values()] } : {}),
                     ...(pending.length ? { pending } : {}), ...(retainedCurrent ? { current: retainedCurrent } : {}) };
-                const shouldPersistTransitions = transitionsChanged || (!replaying && pending.length) || (replaying && baselineChanged);
+                const shouldPersistTransitions = transitionsChanged || renewalFailuresChanged
+                    || (!replaying && pending.length) || (replaying && baselineChanged);
                 if (shouldPersistCurrent || shouldPersistTransitions) {
                     cursor = fitHealthResultCheckpoint(cursor);
                     state!.stored = undefined;
@@ -236,13 +273,15 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
             const observations = pending.flatMap(value => {
                 // The incumbent health-status enrollment remains readable. All
                 // subscriptions share this producer, probe and occurrence cursor.
-                const subscribedRefs = value.result.status === 'up' ? recoveredRefs : failedRefs;
+                const committedStatus = committedHealthStatus(value);
+                const subscribedRefs = committedStatus === 'up' ? recoveredRefs : failedRefs;
+                const payload = projectCommittedHealthTransition(definition.sourceInstanceId, source.subject, value);
                 return subscribedRefs.map(eventRef => ({ eventRef,
                     sourceInstanceId: definition.sourceInstanceId, sourceContractVersion: definition.sourceContractVersion,
                     occurrenceId: computeCanonicalDomainSeparatedDigest('happier.health.transition.v1',
-                        [definition.sourceInstanceId, basis, value.checkId, String(value.ordinal), value.result.status]),
-                    occurredAt: value.result.observedAt, observationReceivedAt: value.receivedAt, observedDelta: replaying ? 0 as const : 1 as const,
-                    payload: projectCommittedHealthTransition(definition.sourceInstanceId, source.subject, value),
+                        [definition.sourceInstanceId, basis, value.checkId, String(value.ordinal), committedStatus]),
+                    occurredAt: payload.observedAt, observationReceivedAt: value.receivedAt, observedDelta: replaying ? 0 as const : 1 as const,
+                    payload,
                 }));
             });
             let minDeadline: number | null = null;
@@ -392,7 +431,12 @@ export function createHealthCheckSourceAdapter(now: () => number = Date.now,
         async checkNow({ sourceInstanceId, checkId }, context, observerSignal) {
             const signal = AbortSignal.any([context.signal, observerSignal]);
             signal.throwIfAborted();
-            const { promise, resolve, reject } = Promise.withResolvers<HealthCheckResultV1>();
+            let resolve!: CheckNowRequest['resolve'];
+            let reject!: CheckNowRequest['reject'];
+            const promise = new Promise<HealthCheckResultV1>((resolveCheck, rejectCheck) => {
+                resolve = resolveCheck;
+                reject = rejectCheck;
+            });
             const request: CheckNowRequest = { checkId, resolve, reject,
                 read: () => context.services.healthChecks.read({ sourceInstanceId, checkIds: [checkId] }, { signal }) };
             const checks = queued.get(sourceInstanceId) ?? new Set<CheckNowRequest>();
@@ -472,7 +516,7 @@ export async function runHealthCheckObserver(context: BackgroundServiceContext):
 
 export const checkNowHealthActions = {
     [HEALTH_CHECK_NOW_ACTION_ID]: {
-        title: 'Run saved health check now',
+        title: { key: 'plugins.machine.services.actions.saved-check.run', fallback: 'Run saved health check now' },
         scopes: ['machine', 'global'] as const, surfaces: ['ui', 'plugin'] as const,
         dangerLevel: 'safe' as const, readOnly: false, execution: { target: 'daemon' as const },
         inputSchema: SavedHealthCheckSelectorV1ProtocolSchema, resultSchema: HealthCheckResultV1ProtocolSchema,
@@ -485,7 +529,7 @@ export const checkNowHealthActions = {
 };
 
 export const savedHealthActions = Object.fromEntries(HEALTH_CHECK_KINDS_V1.map(kind => [savedBuiltinHealthCheckActionId(kind), {
-    title: `Check saved ${kind === 'http' ? 'HTTP' : kind === 'dns' ? 'DNS' : kind === 'tcp' ? 'TCP' : kind}`,
+    title: { key: `plugins.machine.services.actions.health.${kind}`, fallback: `Check saved ${kind === 'http' ? 'HTTP' : kind === 'dns' ? 'DNS' : kind === 'tcp' ? 'TCP' : kind}` },
     scopes: ['machine', 'global'] as const, surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'] as const,
     dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const, execution: { target: 'daemon' as const },
     inputSchema: SavedHealthCheckSelectorV1ProtocolSchema, resultSchema: HealthCheckResultV1ProtocolSchema,

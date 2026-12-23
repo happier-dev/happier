@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PluginProjectionV2Schema, projectPluginSettingsContributionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { MachineSetupObservationV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupObservationV1';
 import { mcpPluginServerProjectionKeyV1 } from '@happier-dev/protocol/mcp/servers/pluginItemsV1';
 import { mcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
@@ -8,10 +9,36 @@ import { PluginSettingsContributionV2Schema } from '@happier-dev/protocol/plugin
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { mapV2EditableSettingsGroup } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 
-import { projectInstalledPluginSetup } from './installedPluginSetup';
+import { projectInstalledPluginSetup, readInstalledPluginSetupDeclarations } from './installedPluginSetup';
 import { installedPluginSetupDismissals, skipInstalledPluginSetupStep } from './installedPluginSetupDismissals';
 
 describe('installed plugin setup', () => {
+    it('labels repository access using the qualified credential declaration', () => {
+        const pluginId = 'example.forge';
+        const service = { pluginId, localId: 'repository-credential' };
+        const title = 'Repository sign-in';
+        const entry = projectConnectedAccountDescriptorV1({
+            descriptor: { id: service.localId, title, authentication: { defaultModeId: 'api-key', modes: [
+                { id: 'api-key', apiKey: true, kind: 'manual', credentialKind: 'token', outcomeReconciliation: 'none',
+                    fields: [{ id: 'token', title: 'API key', schema: { type: 'string' }, secret: true }] },
+            ] } },
+            pluginId, serviceId: 'hosting-provider', sourceKind: 'bundled', provenance: 'first_party',
+            availability: { state: 'available', reason: 'ready' }, diagnostics: [],
+        });
+        const projection = PluginProjectionV2Schema.parse({
+            v: 2, generation: 1,
+            agentsById: { agent: {
+                id: 'agent', identity: { pluginId, localId: 'agent' },
+                connectedAccounts: [{ purpose: 'repository', service, required: true }],
+            } },
+            familiesById: { connectedAccounts: { family: 'connectedAccounts',
+                entriesById: { [`${pluginId}/${service.localId}`]: entry } } },
+        });
+        expect(readInstalledPluginSetupDeclarations(pluginId, projection).connections).toEqual([
+            { kind: 'connectedAccount', key: `${pluginId}/${service.localId}`, service, title },
+        ]);
+    });
+
     it('counts configured and saved skipped steps without dismissing another Account or Machine’s setup', () => {
         const pluginId = 'example.setup';
         const service = { pluginId, localId: 'account' };

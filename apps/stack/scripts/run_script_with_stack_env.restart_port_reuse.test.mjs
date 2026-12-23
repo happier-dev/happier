@@ -21,7 +21,7 @@ import { resolveDevTargetMutagenRuntime } from './utils/dev_targets/mutagen_runt
 import { observeTcpPortAvailability, pickNextFreeTcpPort } from './utils/net/ports.mjs';
 import { withJsonOwnerFileLock } from './utils/proc/jsonOwnerFileLock.mjs';
 import { markDependencyMutation, withDependencyRefreshLock } from './utils/proc/dependency_refresh.mjs';
-import { resolveStackCleanupExecutorLockTimeoutMs } from './utils/stack/stop.mjs';
+import { resolveStackCleanupExecutorLockTimeoutMs, retireStackQaBrowsersAfterStop } from './utils/stack/stop.mjs';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../packages/cli-common/fileChangeObserver.mjs';
 
 import * as stackEnvRunner from './stack/run_script_with_stack_env.mjs';
@@ -780,6 +780,52 @@ test('a pinned restart releases the controller socket held by its recorded sourc
   assert.ok(owner.exitCode !== null || owner.signalCode !== null);
 });
 
+test('a foreground restart retires its incumbent browsers and leaves browsers opened by its successor running', {
+  skip: process.platform === 'win32', timeout: 15_000,
+}, async t => {
+  const input = await createRestartPreflightFixture(t, 'dev.mjs');
+  const { rootDir, stackName, runtimeStatePath, markerPath } = input;
+  const { port } = await runServingRestartIncumbent(t, input);
+  const envPath = join(dirname(runtimeStatePath), 'env');
+  await writeFile(envPath, `${await readFile(envPath, 'utf8')}
+HAPPIER_STACK_SERVER_PORT=${port}
+`);
+  const { startedAt } = JSON.parse(await readFile(runtimeStatePath, 'utf8'));
+  const browserEnv = { HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_ENV_FILE: envPath,
+    HAPPIER_STACK_PROCESS_KIND: 'browser', HAPPIER_STACK_QA_BROWSER_OWNER_STARTED_AT: startedAt };
+  const browserSource = 'setInterval(() => {}, 60000); process.send("ready");';
+  const retired = spawn(process.execPath, ['-e', browserSource], {
+    env: { ...sanitizeStackTestRunnerEnv(process.env), ...browserEnv },
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  t.after(() => { if (isPidAlive(retired.pid)) retired.kill(); });
+  await once(retired, 'message');
+  await writeFile(join(rootDir, 'scripts', 'dev.mjs'), `
+    import {spawn} from 'node:child_process';
+    import {once} from 'node:events';
+    import {writeFile} from 'node:fs/promises';
+    const browser = spawn(process.execPath, ['-e', ${JSON.stringify(browserSource)}], {
+      env: { ...process.env, ...${JSON.stringify(browserEnv)},
+        HAPPIER_STACK_QA_BROWSER_OWNER_STARTED_AT: ${JSON.stringify(new Date(Date.parse(startedAt) + 1).toISOString())} },
+      detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+    await once(browser, 'message');
+    browser.disconnect();
+    browser.unref();
+    await writeFile(${JSON.stringify(markerPath)}, String(browser.pid));
+  `);
+  t.after(async () => {
+    const pid = Number(await readFile(markerPath, 'utf8').catch(() => ''));
+    if (pid > 1 && isPidAlive(pid)) process.kill(pid, 'SIGTERM');
+  });
+  await stackEnvRunner.runStackScriptWithStackEnv({ rootDir, stackName, scriptPath: 'dev.mjs',
+    args: ['--restart', '--no-dev-targets', '--no-daemon', '--no-ui', '--no-browser'],
+    extraEnv: { HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1' } });
+  assert.equal(isPidAlive(retired.pid), false, 'the retiring generation was cleaned up');
+  const successorBrowserPid = Number(await readFile(markerPath, 'utf8'));
+  assert.equal(isPidAlive(successorBrowserPid), true, 'the successor browser survives foreground runner exit');
+});
+
 test('a pinned restart leaves a recorded source restart runner for a different stack serving', {
   skip: process.platform === 'win32', timeout: 15_000,
 }, async t => {
@@ -1180,14 +1226,18 @@ test('a source reload waits for an active dependency refresh before any retireme
 
 for (const [outcome, title] of [
   ['failed', 'failed source activation restores the incumbent HTTP service and export'],
+  ['rollback-pending', 'failed source activation reports unconfirmed recovery while the incumbent runner has no listener'],
   ['unit-failed', 'rollback keeps serving after the transient reload unit exits'],
   ['retired', 'explicit stop during prepared source activation retires it without restoration'],
   ['ready', 'two prepared source activations overlap on one host and both serve the shared export'],
 ]) {
   const managedUnit = outcome === 'unit-failed';
-  const activationFails = outcome === 'failed' || managedUnit;
+  const rollbackPending = outcome === 'rollback-pending';
+  const activationFails = outcome === 'failed' || managedUnit || rollbackPending;
   test(title, { skip: managedUnit && (process.platform !== 'linux'
     || process.env.HAPPIER_STACK_RUN_REAL_INTEGRATION_TESTS !== '1') }, async t => {
+    // This fixture owns the controller restart even when validation runs on a worker.
+    withPatchedProcessEnv(t, { HAPPIER_DEV_TARGET_EXECUTION: undefined });
     const { rootDir, stackName, runtimeStatePath, incumbent } = await createRestartPreflightFixture(t, 'run.mjs');
     const stacksRoot = dirname(dirname(runtimeStatePath));
     const { recordSourceSelectionRollback } = await import('./runtime/shared/source_selection_rollback.mjs');
@@ -1236,6 +1286,10 @@ for (const [outcome, title] of [
       const index = await readFile(join(selected.uiDir, selected.entrypoint), 'utf8');
       const pidFile = join(baseDir, 'fixture-runner.pid');
       await writeFile(pidFile, String(process.pid));
+      if (${rollbackPending} && process.env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK === '1') {
+        setInterval(() => {}, 60_000);
+        await new Promise(() => {});
+      }
       if (selected.uiDir === ${JSON.stringify(sharedExport)}) {
         // Each replacement must enter activation before either exposes health.
         await writeFile(join(baseDir, 'activation-entered'), '');
@@ -1300,6 +1354,16 @@ for (const [outcome, title] of [
         await assert.rejects(fetch(`http://127.0.0.1:${first.port}/health`));
         return;
       }
+      if (rollbackPending) {
+        withPatchedProcessEnv(t, { HAPPIER_STACK_STACK_BACKGROUND_READY_TIMEOUT_MS: '1500' });
+        await assert.rejects(launch(first, true), {
+          code: 'ESOURCERELOADROLLBACKFAILED', reason: 'ESTACKREADINESSPENDING',
+        });
+        const pid = Number(await readFile(join(first.baseDir, 'fixture-runner.pid'), 'utf8'));
+        assert.equal(isPidAlive(pid), true);
+        await assert.rejects(fetch(`http://127.0.0.1:${first.port}/health`));
+        return;
+      }
       if (managedUnit) await launch(first, true);
       else if (activationFails) await assert.rejects(launch(first, true), { code: 'ESOURCERELOADROLLEDBACK' });
       else assert.deepEqual(await Promise.all(stacks.map(stack => launch(stack, true))), [{ readiness: 'ready' }, { readiness: 'ready' }]);
@@ -1315,6 +1379,26 @@ for (const [outcome, title] of [
     }
   });
 }
+
+test('restart identifies the remote browser workers it retired so callers can attribute pre-ready exits', async t => {
+  const { fixture, rootDir, stackName, runtimeStatePath } = await createRestartPreflightFixture(t, 'run.mjs');
+  const baseDir = dirname(runtimeStatePath);
+  const lines = [];
+  t.mock.method(console, 'error', line => lines.push(line));
+  const ownerStartedAt = '2026-10-21T10:00:00.000Z';
+  const actions = await retireStackQaBrowsersAfterStop({ rootDir, stackName, baseDir, ownerStartedAt,
+    env: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir: rootDir }),
+      HAPPIER_STACK_STORAGE_DIR: dirname(baseDir), HAPPIER_STACK_ENV_FILE: join(baseDir, 'env'),
+      HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer', HAPPIER_STACK_NO_DEV_TARGETS: '' },
+  }, { runCaptureResultImpl: async (command, args) => {
+    assert.equal(command, 'ssh');
+    assert.match(args.at(-1), /--stop-owner/);
+    assert.ok(args.at(-1).includes(ownerStartedAt));
+    return { ok: true, exitCode: 0, out: JSON.stringify({ stackName, pids: [1800881, 1848216] }) };
+  } });
+  assert.deepEqual(actions.browsers.remote, [{ target: 'remote', stackName, pids: [1800881, 1848216] }]);
+  assert.ok(lines.some(line => [stackName, 'remote', '1800881', '1848216'].every(value => line.includes(value))));
+});
 
 test('a restart retires browsers only after it launched the replacement, never on the stop critical path', async t => {
   // P03 ORCH 2026-11-18: browser cleanup across every QA host (including an
@@ -1655,6 +1739,31 @@ test('a selection refusal leaves the incumbent serving without a recorded stop',
     beforeRetirement: async () => { await probe(); throw refusal; },
   }), { code: refusal.code });
   assert.deepEqual(JSON.parse(await readFile(runtimeStatePath, 'utf8')), incumbentRuntimeState);
+  await probe();
+});
+
+test('committed restart can check selection while another Stack holds the compiled producer', {
+  timeout: 15_000,
+}, async t => {
+  const input = await createRestartPreflightFixture(t, 'dev.mjs');
+  const { fixture, rootDir, stackName, runtimeStatePath } = input;
+  const baseDir = dirname(runtimeStatePath);
+  const { probe } = await runServingRestartIncumbent(t, input);
+  const incumbentRuntimeState = JSON.parse(await readFile(runtimeStatePath, 'utf8'));
+  const { sourceRuntimeProducerBuildLockPath } = await import('./build/build_source_runtime.mjs');
+  const { withWorkspaceBundleLock } = await import('../../../packages/cli-common/workspaceBundleLock.mjs');
+  const refusal = Object.assign(new Error('fixture selection refused'), { code: 'source_bundle_unavailable' });
+  await withWorkspaceBundleLock(async () => {
+    await assert.rejects(stackEnvRunner.stopObservedStackForRestart({
+      rootDir, stackName, baseDir, scriptPath: 'dev.mjs', incumbentRuntimeState, preparationSignal: t.signal,
+      env: {
+        ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir: rootDir }),
+        HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_ENV_FILE: join(baseDir, 'env'),
+        HAPPIER_STACK_RUNTIME_MODE: 'committed', HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: stackName,
+      },
+      beforeRetirement: async () => { await probe(); throw refusal; },
+    }), { code: refusal.code });
+  }, { lockPath: sourceRuntimeProducerBuildLockPath(baseDir), signal: t.signal });
   await probe();
 });
 

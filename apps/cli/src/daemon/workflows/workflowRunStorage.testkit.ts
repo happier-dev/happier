@@ -1,3 +1,8 @@
+import { AxiosError } from 'axios';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { isTerminalWorkflowInvocationLifecycleV1, WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WorkflowRunInvocationIndexV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { canObserveLostWorkflowActionOperationV1 } from '@happier-dev/protocol/workflows';
@@ -62,7 +67,7 @@ function storageError(code: string): Error {
 }
 
 function notFound(): Error {
-  return Object.assign(new Error('not_found'), { response: { status: 404, data: { error: 'run_not_found' } } });
+  return Object.assign(new AxiosError('not_found'), { response: { status: 404, data: { error: 'run_not_found' } } });
 }
 
 function encodeCursor(after: string): string {
@@ -85,6 +90,26 @@ export function createPlainWorkflowRunKeyCensusFixture(params: Readonly<{
     ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
     encryptionMode: 'plain', access: 'owner', visibleTeamId: null,
     dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+  };
+}
+
+/** The Home transport fixture exposes the current recipient from the same signed first-key proof as Account setup. */
+export async function createEncryptedWorkflowRunKeyCensusFixture(params: Readonly<{
+  accountId: string;
+  runId: string;
+  witness: WorkflowRunRecipientCensusResponseV1['ownerAccountCurrentness'];
+  recoverySecret: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+}>): Promise<WorkflowRunRecipientCensusResponseV1> {
+  const { binding } = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+    homeId: 'srv_00000000-0000-4000-8000-000000000001',
+    accountId: params.accountId, recoverySecret: params.recoverySecret, randomBytes: params.randomBytes,
+  });
+  const recipient = projectVerifiedOtherResourceRecipientV1(binding);
+  return {
+    ...createPlainWorkflowRunKeyCensusFixture(params), encryptionMode: 'e2ee', ownerAccountCurrentness: params.witness,
+    ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(recipient.publicKey),
+      bindingFingerprint: recipient.bindingFingerprint },
   };
 }
 
@@ -346,7 +371,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
               && row.index.memberOrdinal === item.previous.index.memberOrdinal
               && BigInt(row.index.attempt) > BigInt(item.previous.index.attempt))) throw storageError('ineligible_state');
         }
-        const last = ordered().at(-1);
+        const last = ordered().filter(row => row.index.sequence !== WORKFLOW_ADMISSION_REVIEW_SLOT_V1.sequence).at(-1);
         const firstSequence = last ? BigInt(last.index.sequence) + 1n : 0n;
         revision += 1;
         state = 'queued';
@@ -366,10 +391,22 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         });
         return { disposition: 'accepted', run: summary(), invocations };
       }
+      case 'invocations.record_admission': {
+        expectRevision();
+        if (acceptedEnvelope !== null || checkpointEnvelope !== null || rows.size) throw storageError('currentness_conflict');
+        retainAdmissionKeys(operation);
+        admitRow({ ...WORKFLOW_ADMISSION_REVIEW_SLOT_V1, id: workflowAdmissionReviewIdV1(params.runId),
+          lifecycle: operation.decision === 'waiting_for_review' ? 'waiting_for_review' : 'completed',
+          contentEnvelope: String(operation.contentEnvelope) });
+        if (operation.decision === 'waiting_for_review') state = 'waiting_for_review';
+        revision += 1;
+        publishChange();
+        return { revision };
+      }
       case 'invocations.get': {
         const row = rows.get(String(operation.invocationId));
         if (!row) throw notFound();
-        return { invocation: { ...row, parentRevision: revision } };
+        return { invocation: { ...row, parentRevision: revision }, keyCensus };
       }
       case 'invocations.current': {
         if (operation.runId !== params.runId) throw notFound();

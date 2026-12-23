@@ -7,6 +7,7 @@ import { View } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AutomationRunCause, AutomationV3RunDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readHomeMonitorRemediationV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
 import { Modal } from '@/modal';
@@ -516,14 +517,15 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     target: Extract<WorkflowRunRouteTarget, { kind: 'occurrence' }>;
     serverId: string | null;
     active: boolean;
-    renderManagedRun: (input: Readonly<{ runId: string; occurrenceDetails: React.ReactNode }>) => React.ReactElement;
+    renderManagedRun: (input: Readonly<{ runId: string; occurrenceDetails: (state: WorkflowRunSummaryV1['state']) => React.ReactNode;
+        conversationTrigger: OccurrenceDetail['conversationTrigger'] }>) => React.ReactElement;
 }>): React.ReactElement | null {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const router = useRouter();
     const { automationId, runId } = props.target;
     const detail = useWorkflowOccurrenceRunDetail(props);
-    const { accountLifetime, scopeUnavailable, run, runProblem, privateContent, currentDetail, loading, loadFailed, loadFailureCode, cancelling, refresh, handleCancel } = detail;
+    const { accountLifetime, scopeUnavailable, run, runProblem, privateContent, currentDetail, readinessHold, loading, loadFailed, loadFailureCode, cancelling, refresh, handleCancel } = detail;
     const preExecutionFailure = privateContent?.failureDetail.kind === 'available'
         ? formatWorkflowPreExecutionFailure(privateContent.failureDetail.failureCause) : null;
     const problemMessage = preExecutionFailure ?? runProblem?.message;
@@ -548,13 +550,21 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
             runCreatedAt: run.createdAt, reason: hostedRenewalReason } : undefined;
     const claimedByMachine = useServerScopedMachine(accountLifetime?.scope.serverId ?? '', run?.claimedByMachineId ?? '');
     const claimedByLabel = claimedByMachine ? getMachineDisplayName(claimedByMachine) : null;
+    const heldMachineId = readinessHold?.reason === 'machine_delivery_pending' ? readinessHold.machineId : null;
+    const heldMachine = useServerScopedMachine(accountLifetime?.scope.serverId ?? '', heldMachineId ?? '');
+    const readinessMessage = readinessHold?.reason === 'machine_delivery_pending'
+        ? t('automations.detail.runDetail.waitForMachineEncryption')
+        : readinessHold?.recipientReason === 'encryption_setup_required'
+            ? t('automations.detail.runDetail.waitForAccountEncryptionSetup')
+            : readinessHold ? t('automations.detail.runDetail.waitForAccountEncryptionRepair') : null;
 
     if (scopeUnavailable) return <SurfaceStateCard testID="workflow-run-unavailable" kind="unavailable"
         title={t('workflows.destination.history.loadFailedTitle')} reason={t('workflows.destination.history.loadFailedBody')} />;
     const managedRunId = currentDetail?.detail.workflowRun?.workflowRunId
         ?? (run?.workflowRunState === undefined ? undefined : run.id);
     if (managedRunId !== undefined) return props.renderManagedRun({
-        runId: managedRunId, occurrenceDetails: <WorkflowOccurrenceRunFacts detail={detail} active={props.active} />,
+        runId: managedRunId, occurrenceDetails: state => <WorkflowOccurrenceRunFacts detail={detail} active={props.active} managedRunState={state} />,
+        conversationTrigger: detail.conversationTrigger,
     });
 
     return (
@@ -569,7 +579,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                 description={t('automationPages.run.description')}
                 meta={run ? [
                     { key: 'state', text: formatAutomationRunStateLabel(run) },
-                    { key: 'cause', text: formatAutomationRunCauseLabel(run.cause) },
+                    { key: 'cause', text: formatAutomationRunCauseLabel(run.cause, { conversationTrigger: detail.conversationTrigger }) },
                     { key: 'admitted', text: formatOccurrenceTime(run.createdAt, unknownDate) },
                 ] : []}
             />
@@ -626,6 +636,11 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                             description={t('automationPages.run.statusDescription')}
                         >
                             <Item title={formatAutomationRunStateLabel(run)} showChevron={false} mode="info" />
+                            {readinessMessage ? (
+                                <Item testID="automation-run-detail-readiness-hold" title={readinessMessage}
+                                    detail={heldMachine ? getMachineDisplayName(heldMachine) : heldMachineId ?? undefined}
+                                    showChevron={false} mode="info" />
+                            ) : null}
                             {problemMessage ? (
                                 <Item title={problemMessage} subtitleLines={0} showChevron={false} mode="info" />
                             ) : null}
@@ -763,7 +778,8 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                                 />
                             ) : null}
                         </ItemGroup>
-                        <WorkflowOccurrenceCauseAndHistory run={run} events={runHistory} accountLifetime={accountLifetime} active={props.active} />
+                        <WorkflowOccurrenceCauseAndHistory run={run} events={runHistory} accountLifetime={accountLifetime} active={props.active}
+                            conversationTrigger={detail.conversationTrigger} />
                         {privateContent ? (
                             <AutomationRunDetailPrivateContent content={privateContent} accountLifetime={accountLifetime} />
                         ) : null}
@@ -849,8 +865,9 @@ function WorkflowOccurrenceDeliveryItems({ detail }: Readonly<{ detail: Occurren
     </>;
 }
 
-function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts, accountLifetime, active }: Readonly<{
+function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts, accountLifetime, active, conversationTrigger }: Readonly<{
     run: NonNullable<OccurrenceDetail['run']>;
+    conversationTrigger: OccurrenceDetail['conversationTrigger'];
     events: AutomationV3RunDetail['events'];
     includeAdmissionFacts?: boolean;
     accountLifetime: ServerAccountScopeLifetime | null;
@@ -901,7 +918,7 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
                             {/* Every cause kind reads here; the managed header names only some of them. */}
                             <Item
                                 title={t('automations.detail.runMeta.causeTitle')}
-                                detail={formatAutomationRunCauseLabel(run.cause)}
+                                detail={formatAutomationRunCauseLabel(run.cause, { conversationTrigger })}
                                 showChevron={false}
                                 mode="info"
                             />
@@ -966,8 +983,19 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
 }
 
 /** Delivery recovery and immutable provenance supplement the canonical managed Run body. */
-function WorkflowOccurrenceRunFacts({ detail, active }: Readonly<{ detail: OccurrenceDetail; active: boolean }>): React.ReactElement {
-    const { run, currentDetail, loading, loadFailed, refresh } = detail;
+function WorkflowOccurrenceRunFacts({ detail, active, managedRunState }: Readonly<{
+    detail: OccurrenceDetail;
+    active: boolean;
+    managedRunState?: WorkflowRunSummaryV1['state'];
+}>): React.ReactElement {
+    const { run, currentDetail, loading, loadFailed, refresh, accountLifetime } = detail;
+    const router = useRouter();
+    // The managed Run owns its outcome. The immutable cause identifies the source request,
+    // but cannot establish whether a person has answered it since this Run started.
+    const attentionSourceSessionId = (managedRunState === 'failed' || managedRunState === 'interrupted')
+        && run?.cause.kind === 'trigger' && run.cause.triggerKind === 'sessionLifecycle'
+        && run.cause.evidence.event === 'userActionRequired'
+        ? run.cause.evidence.sourceSessionId : null;
     return <>
         {loadFailed ? <AttentionBanner testID="automation-run-detail-stale-refresh-error"
             title={t('runs.runDetails.failedToLoad')} announce="alert" accessibilityLiveRegion="assertive"
@@ -975,10 +1003,21 @@ function WorkflowOccurrenceRunFacts({ detail, active }: Readonly<{ detail: Occur
         {/* Sections of the Run's page: title and description above their rows, as every page section reads. The Run
             body hosts them in its page column and decides their insets there (WorkflowRunContent). */}
         {run === null ? loading ? <ActivitySpinner size="small" /> : null : <>
+            {attentionSourceSessionId !== null && accountLifetime ? <Item
+                testID="workflow-run-attention-source-recovery"
+                icon={<Icon name="chat-circle-dots" />}
+                title={t('runs.openSession')}
+                subtitle={t('workflows.run.attentionSourceRecovery')}
+                subtitleLines={0}
+                onPress={() => navigateWithBlurOnWeb(() => router.push(buildScopedSessionRouteHref({
+                    sessionId: attentionSourceSessionId, serverId: accountLifetime.scope.serverId,
+                }) as never))}
+            /> : null}
             {run.replyHandoffState === 'none' ? null : <ItemGroup title={t('automations.detail.runMeta.replyHandoffTitle')}>
                 <WorkflowOccurrenceDeliveryItems detail={detail} />
             </ItemGroup>}
-            <WorkflowOccurrenceCauseAndHistory run={run} events={currentDetail?.detail.events ?? []} includeAdmissionFacts accountLifetime={detail.accountLifetime} active={active} />
+            <WorkflowOccurrenceCauseAndHistory run={run} events={currentDetail?.detail.events ?? []} includeAdmissionFacts accountLifetime={detail.accountLifetime} active={active}
+                conversationTrigger={detail.conversationTrigger} />
             {detail.privateContent?.event ? (
                 <ItemGroup title={t('automations.detail.runDetail.event')}>
                     <WorkflowOccurrenceEventPayload event={detail.privateContent.event} />
@@ -993,7 +1032,8 @@ export function WorkflowOccurrenceRunDetails(props: Readonly<{
     target: Extract<WorkflowRunRouteTarget, { kind: 'occurrence' }>;
     serverId: string | null;
     active: boolean;
+    managedRunState?: WorkflowRunSummaryV1['state'];
 }>): React.ReactElement {
     const detail = useWorkflowOccurrenceRunDetail(props);
-    return <WorkflowOccurrenceRunFacts detail={detail} active={props.active} />;
+    return <WorkflowOccurrenceRunFacts detail={detail} active={props.active} managedRunState={props.managedRunState} />;
 }

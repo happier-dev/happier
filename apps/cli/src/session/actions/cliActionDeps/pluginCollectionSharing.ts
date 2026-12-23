@@ -12,7 +12,7 @@ import axios from '@/api/client/credentialAxios';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { getRandomBytes } from '@/api/encryption';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { openResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { openResourceDataKey, ResourceDataKeyUnavailableError } from '@/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -85,11 +85,15 @@ export function createCliPluginCollectionSharingActionDeps(
           readPredecessorHistory: storage.readPredecessorHistory,
           readWritePolicy: async () => storage.admittedWritePolicy,
           randomBytes: getRandomBytes,
-          openKey: async encryptedDataKey => {
+          openKey: async (encryptedDataKey, history) => {
             try {
-              const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedDataKey, purpose: 'collection' });
-              return opened.mode === 'e2ee' ? opened.dataKey : null;
-            } catch { return null; }
+              const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedDataKey,
+                purpose: 'collection', history });
+              return opened.mode === 'e2ee' ? opened : null;
+            } catch (error) {
+              if (!(error instanceof ResourceDataKeyUnavailableError)) throw error;
+              throw createActionExecuteFailureError({ ok: false, errorCode: error.code, error: error.code });
+            }
           } },
       });
     } })(args);

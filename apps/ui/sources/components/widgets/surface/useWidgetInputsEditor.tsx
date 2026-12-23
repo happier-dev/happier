@@ -1,8 +1,13 @@
 import * as React from 'react';
 import type { View } from 'react-native';
-import type { WidgetInputBindingsV1, WidgetInstanceV1, WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { proposeWidgetInputDefaultBindingsV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { readPluginWidgetHeaderInputV2 } from '@happier-dev/protocol/plugins/contributions/ui/v2';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { Dropdown } from '@happier-dev/plugin-ui/components';
 
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { WidgetSetupPopover } from '@/components/widgets/add/WidgetSetupPopover';
 import type { WidgetSetupDraft, WidgetSetupSubmitResult } from '@/components/widgets/add/widgetSetupModel';
 import { WidgetGroupChildInputRepairContext } from '@/components/widgets/group/WidgetGroupChildInputRepairContext';
@@ -72,7 +77,9 @@ export function useWidgetInputsEditor(input: Readonly<{
     /** Shared surfaces bind connections per viewer; personal ones keep what the person chose. */
     audience: 'personal' | 'shared';
     /** The surface's canonical inputs write for this copy; absent when it cannot be changed here. */
-    setInputs?: (bindings: WidgetInputBindingsV1) => Promise<WidgetSetupSubmitResult>;
+    setInputs?: (bindings: WidgetInputBindingsV1, paths?: string[]) => Promise<WidgetSetupSubmitResult>;
+    /** This surface supports editing only the paths changed in its setup step. */
+    patchInputs?: true;
     testID: string;
 }>): Readonly<{
     anchorRef: React.RefObject<View | null>;
@@ -80,6 +87,7 @@ export function useWidgetInputsEditor(input: Readonly<{
     /** The card's repair opens the same step, at the input it names. */
     onRepairInputs: ((outcome?: WidgetInputRepairOutcome) => void) | undefined;
     popover: React.ReactElement | null;
+    headerChoice: React.ReactElement | null;
 }> {
     const anchorRef = React.useRef<View | null>(null);
     const [open, setOpen] = React.useState<Readonly<{ callerContext?: ActionExecutorContext }> | null>(null);
@@ -104,20 +112,22 @@ export function useWidgetInputsEditor(input: Readonly<{
     }, [commands]);
     const editInputs = React.useMemo(() => (editable ? { onPress: show, binding } : undefined), [binding, editable, show]);
 
-    const { instance, scope, context, audience, setInputs, testID } = input;
+    const { instance, scope, context, audience, setInputs, testID, patchInputs } = input;
     const groupRepair = React.useContext(WidgetGroupChildInputRepairContext);
     React.useEffect(() => {
         if (!editable || !groupRepair || groupRepair.childId !== instance?.id) return;
         groupRepair.consume();
         void commands.invoke('open', groupRepair.fieldPath);
     }, [commands, editable, groupRepair, instance?.id]);
-    const buildSetup = React.useCallback(() => buildWidgetCandidateSetup({
+    const buildSetup = React.useCallback(() => ({ ...buildWidgetCandidateSetup({
         candidate: candidate!,
         context,
         audience,
         mode: { kind: 'edit', instance: instance! },
         scope,
-        submit: (draft) => setInputs!(draft.bindings),
+        submit: (draft) => patchInputs && draft.changedPaths?.length === 0
+            ? Promise.resolve({ ok: true })
+            : setInputs!(draft.bindings, patchInputs ? draft.changedPaths : undefined),
         ...(scope ? {
             renderPreview: ({ draft }: Readonly<{ draft: WidgetSetupDraft }>) => (
                 <WidgetSetupPreview
@@ -130,7 +140,7 @@ export function useWidgetInputsEditor(input: Readonly<{
                 />
             ),
         } : {}),
-    }), [audience, candidate, context, instance, scope, setInputs, testID]);
+    }), includeChangedPaths: patchInputs }), [audience, candidate, context, instance, patchInputs, scope, setInputs, testID]);
 
     const sessionId = scope && (scope.owner.kind === 'sessionBoard' || scope.owner.kind === 'companion') ? scope.owner.sessionId : null;
     const popover = editable && open ? (
@@ -146,5 +156,42 @@ export function useWidgetInputsEditor(input: Readonly<{
             testID={`${testID}.editInputs`}
         />
     ) : null;
-    return { anchorRef, editInputs, onRepairInputs: editable ? repair : undefined, popover };
+    const headerPath = editable && patchInputs ? candidate.headerInputPath : undefined;
+    const headerChoice = React.useMemo(() => headerPath && candidate && instance && setInputs
+        ? <CorePluginUiPresentationScope inherit>
+            <WidgetHeaderInputChoice candidate={candidate} instance={instance} path={headerPath} save={setInputs} testID={`${testID}.headerInput`} />
+        </CorePluginUiPresentationScope>
+        : null, [candidate, headerPath, instance, setInputs, testID]);
+    return { anchorRef, editInputs, onRepairInputs: editable ? repair : undefined, popover, headerChoice };
+}
+
+function WidgetHeaderInputChoice(props: Readonly<{
+    candidate: WidgetCandidate;
+    instance: WidgetInstanceV1;
+    path: string;
+    save(bindings: WidgetInputBindingsV1, paths: string[]): Promise<WidgetSetupSubmitResult>;
+    testID: string;
+}>) {
+    const [open, setOpen] = React.useState(false);
+    const [refusal, setRefusal] = React.useState<Extract<WidgetSetupSubmitResult, { ok: false }> | null>(null);
+    const field = readPluginWidgetHeaderInputV2(props.candidate.inputs, props.path);
+    if (!field?.options?.length) return null;
+    const binding = proposeWidgetInputDefaultBindingsV1(props.candidate, props.instance.bindings)[props.path];
+    const options = field.options;
+    const selected = binding?.kind === 'value' ? options.findIndex(option => sameStrictJsonValue(option.value, binding.value)) : -1;
+    const chosen = options[selected];
+    return <>
+        <Dropdown open={open} onOpenChange={setOpen} trigger={chosen?.label ?? field.title} triggerDisclosure
+            triggerAccessibilityLabel={chosen ? `${field.title}: ${chosen.label}` : field.title} testID={props.testID}
+            items={options.map((option, index) => ({ id: String(index), label: option.label, disabled: option.disabled, kind: 'radio', radioGroupId: field.path }))}
+            radioGroups={[{ id: field.path, accessibilityLabel: field.title, selectedId: chosen ? String(selected) : null }]}
+            onSelect={id => {
+                const option = options[Number(id)];
+                if (!option || option.disabled || Number(id) === selected) return;
+                void props.save({ [props.path]: { kind: 'value', value: option.value } }, [props.path])
+                    .then(result => setRefusal(result.ok ? null : result));
+            }} />
+        {refusal && <SurfaceStateCard kind="error" size="line" title={refusal.message}
+            testID={`${props.testID}.error`} accessibilitySemantics="alert" />}
+    </>;
 }

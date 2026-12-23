@@ -12,6 +12,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { afterEach, expect, it, vi } from 'vitest';
 import { MACHINE_SERVICES_PLUGIN_ID, createHealthCheckSourceInstanceIdV1 } from '../healthSetup.js';
 import { renderSurface } from './healthSetup.js';
+import german from '../../assets/i18n/de.json';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -151,6 +152,35 @@ it('does not offer to turn alerts off while Add check waits for its read-only pr
   expect(settled).toEqual([]);
 });
 
+it('mounts the Heartbeat check and its Save action in German', async () => {
+  await act(async () => {
+    mounted = await createPluginUiTestkit({
+      identity: { instanceId: 'health-setup', mountNonce: 'health-setup-german' },
+      authorPlugin: { id: MACHINE_SERVICES_PLUGIN_ID, version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createSurfaceContextFixture({ locale: 'de', translations: german }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      launchInput: { initialInput: { v: 1, subject, alerts: { channels: [], phases: ['open', 'recovered'] } } },
+      handlers: { executeAction: async () => ({ mode: 'preview', destinationSelectionContext,
+        sourceConfig: { v: 1, subject, alerts: { channels: [], phases: ['open', 'recovered'] } } }) },
+    });
+  });
+  const page = mounted!;
+  await act(async () => {
+    const trigger = (await page.getAllByRole('button')).find(target => target.name?.startsWith('Art'));
+    expect(trigger, 'Art field').toBeDefined();
+    await page.press(trigger!);
+  });
+  await act(async () => {
+    const option = (await page.getAllByRole('radio')).find(target => target.name?.startsWith('Heartbeat'));
+    expect(option, 'Heartbeat kind').toBeDefined();
+    await page.press(option!);
+  });
+  await expect(page.getByText('Weitere Prüfungen')).resolves.toBeDefined();
+  await expect(page.getByText('Beim ersten Fehler')).resolves.toBeDefined();
+  expect((await page.getByRole('button', { name: 'Prüfung hinzufügen' })).state?.disabled).not.toBe(true);
+});
+
 it('states why Add check is disabled when a required field is missing', async () => {
   const { page } = await mount({ initialInput: { v: 1, subject } });
   await expect(page.getByText('Fill in the required fields to add this check.')).resolves.toBeDefined();
@@ -158,6 +188,38 @@ it('states why Add check is disabled when a required field is missing', async ()
   await type('Endpoint', 'https://app.example.test');
   expect((await addButton(page)).state?.disabled).not.toBe(true);
   expect(await page.queryByText('Fill in the required fields to add this check.')).toBeUndefined();
+});
+
+it('keeps the German required-field hint when the alert defaults time out and lets the person retry', async () => {
+  let attempts = 0;
+  await act(async () => {
+    mounted = await createPluginUiTestkit({
+      identity: { instanceId: 'health-setup', mountNonce: 'health-setup-german-preview' },
+      authorPlugin: { id: MACHINE_SERVICES_PLUGIN_ID, version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createSurfaceContextFixture({ locale: 'de', translations: german }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      launchInput: { initialInput: { v: 1, subject } },
+      handlers: { executeAction: async () => {
+        if (++attempts === 1) throw new PluginError({
+          code: 'timeout', retryable: true,
+          message: 'Es kam nicht rechtzeitig eine Antwort, der Vorgang läuft möglicherweise noch.',
+        });
+        return { mode: 'preview', destinationSelectionContext,
+          sourceConfig: { v: 1, subject, alerts: { channels: [], phases: ['open', 'recovered'] } } };
+      } },
+    });
+  });
+  const page = mounted!;
+  await expect(page.getByText('Fülle die Pflichtfelder aus, um diese Prüfung hinzuzufügen.')).resolves.toBeDefined();
+  await expect(page.getByText('Die Standardeinstellungen für Warnmeldungen konnten nicht geladen werden.')).resolves.toBeDefined();
+  expect((await page.getByRole('button', { name: 'Prüfung hinzufügen' })).state?.disabled).toBe(true);
+  await act(async () => {
+    await page.press(await page.getByRole('button', { name: 'Standardeinstellungen für Warnmeldungen erneut laden' }));
+  });
+  await expect(page.getByText('Aus')).resolves.toBeDefined();
+  await expect(page.getByText('Fülle die Pflichtfelder aus, um diese Prüfung hinzuzufügen.')).resolves.toBeDefined();
+  expect((await page.getByRole('button', { name: 'Prüfung hinzufügen' })).state?.disabled).toBe(true);
 });
 
 it('explains why Environment alert defaults failed and retries without losing the check', async () => {

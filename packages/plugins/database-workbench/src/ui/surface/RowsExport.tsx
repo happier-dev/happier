@@ -2,7 +2,6 @@ import * as React from 'react';
 import {
   Action,
   List,
-  Row,
   Popover,
   Select,
   Stack,
@@ -10,6 +9,7 @@ import {
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
+  ModalCardFooterActions,
   useListMultiSelectionStoreSnapshot,
   type ListMultiSelectionStore,
 } from '@happier-dev/plugin-ui/components';
@@ -100,14 +100,18 @@ export function RowsExportTrigger(
   );
   if (page.rows.length === 0 || !page.exportInput) return null;
   const label =
-    selectedKeys.length > 0
+    selectedKeys.length === 1
+      ? translate('plugins.database.export.titleSelectedOne', 'Export 1 selected…')
+      : selectedKeys.length > 0
       ? translate('plugins.database.export.titleSelected', 'Export {count} selected…', { count: String(selectedKeys.length) })
       : translate('plugins.database.export.title', 'Export…');
   const total = page.page.approxTotal;
   const count = String(exported?.rowCount ?? (exportsSelected ? selectedKeys.length : page.rows.length));
   // Completeness is said once: chosen rows are never "the whole table", loaded rows are unless more match.
   const completeness = exportsSelected
-    ? translate('plugins.database.export.selectedLine', '{count} selected rows · every column', { count })
+    ? count === '1'
+      ? translate('plugins.database.export.selectedLineOne', '1 selected row · every column')
+      : translate('plugins.database.export.selectedLine', '{count} selected rows · every column', { count })
     : exported?.completeness.complete
       ? translate('plugins.database.export.complete', '{count} rows · the whole result', { count })
       : total
@@ -116,9 +120,10 @@ export function RowsExportTrigger(
           : translate('plugins.database.export.partialOfTable', '{count} loaded rows · not the whole table of ~{total}', { count, total: countLabel(total) })
         : translate('plugins.database.export.partial', '{count} loaded rows · not the whole table', { count });
   // The file is the outcome, so Save file leads; Copy puts the same text on the clipboard (lab p7AddNow/export).
-  // They are the sheet's footer: the phone sheet pins them under the choices, and the anchored surface ends with them.
+  // They are the sheet's footer, in the shared footer's order: the phone sheet stacks them full width under the
+  // choices with Save file on top, and the anchored surface ends with them in a row.
   const footer = exported && (
-    <Row gap="small" justify="flex-end" align="center">
+    <ModalCardFooterActions>
       <Action.Copy
         value={exported.content}
         variant="plain"
@@ -142,7 +147,7 @@ export function RowsExportTrigger(
         }}
         onUnavailable={error => controller.setExecution(projectPluginActionRejectionV1(error, translate))}
       />
-    </Row>
+    </ModalCardFooterActions>
   );
   return (
     <Popover open={ui.open} onOpenChange={controller.setOpen} trigger={label}

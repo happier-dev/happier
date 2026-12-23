@@ -8,6 +8,7 @@ import { projectHappierUiEnvironment } from '../../environment/projectEnvironmen
 import { Animated, View } from 'react-native';
 import { Path, Svg } from 'react-native-svg';
 import { BurnUpChart, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
+import { HappierDataValuesMenuContext } from './ValuesToggle.js';
 import { formatUsageCost } from '@happier-dev/protocol/usage/usageFormatting';
 import { HappierDataChart } from './Chart.js';
 import type { HappierLayoutChangeEvent } from '../portableTypes.js';
@@ -178,6 +179,24 @@ describe('neutral series dataset', () => {
       expect(find(mount.container, 'controlled-details-values')).toBeNull();
       await mount.render(render(true));
       expect(find(mount.container, 'controlled-details-values')?.textContent).toContain('0.00004');
+    } finally { mount.unmount(); }
+  });
+  it("opens the exact values in the chart's place, scrolling inside the room its card holds", async () => {
+    const render = (valuesExpanded: boolean) => <StackedSeriesChart theme={theme} label="Tokens" width={320} fitHeight={88}
+      series={series} variant="bar" size="tile" testID="card" valuesLabel="Show all" valuesExpanded={valuesExpanded} />;
+    const lend = vi.fn();
+    const mount = mountThroughReactNativeWeb(<HappierDataValuesMenuContext.Provider value={lend}>{render(false)}</HappierDataValuesMenuContext.Provider>);
+    try {
+      expect(find(mount.container, 'card-values')).toBeNull();
+      expect(mount.container.querySelector('[data-testid^="card-bar-"]')).toBeTruthy();
+      await mount.render(<HappierDataValuesMenuContext.Provider value={lend}>{render(true)}</HappierDataValuesMenuContext.Provider>);
+      const room = find(mount.container, 'card-values-scroll');
+      expect(getComputedStyle(room).height).toBe('88px');
+      expect(room.contains(find(mount.container, 'card-values'))).toBe(true);
+      expect(find(mount.container, 'card-values').textContent).toContain('0.00004');
+      expect(mount.container.querySelector('[data-testid^="card-bar-"]')).toBeNull();
+      // The card's menu still holds the way back.
+      expect(lend).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ expanded: true }));
     } finally { mount.unmount(); }
   });
   it.each(['inline', 'tile'] as const)('keeps a dense %s history exact without requiring a Details toggle', size => {
@@ -1296,6 +1315,19 @@ describe('few-bucket bar columns', () => {
       // The slots share the plot's width, which stops short of the scale gutter.
       const slots = axis(0).parentElement!;
       expect(Number.parseFloat(getComputedStyle(slots).paddingRight)).toBe(40);
+    } finally { mount.unmount(); }
+  });
+  it('keeps a framed plot short of the scale gutter, so each bar stands over its own tick', () => {
+    const input = [{ id: 'days', label: 'Days', points: Array.from({ length: 7 }, (_, day) => ({ id: `d${day}`, x: day, y: 0 })) }];
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Daily" series={input}
+      width={280} scaleGutter={40} viewportHeight={60} variant="bar" size="tile" testID="days" axisTicks={['Oct 12', 'Oct 15', 'Oct 18']}
+      renderFrame={(visual) => <View>{visual}</View>} />);
+    try {
+      const axisRow = find(mount.container, 'days-axis');
+      const axis = getComputedStyle(axisRow);
+      const plot = getComputedStyle(axisRow.previousElementSibling!);
+      expect(Number.parseFloat(axis.paddingRight)).toBe(40);
+      expect(Number.parseFloat(plot.marginRight)).toBe(Number.parseFloat(axis.paddingRight));
     } finally { mount.unmount(); }
   });
   it('sets a bucket tick at that bucket on a line, and the default ends on the first and last bucket', () => {

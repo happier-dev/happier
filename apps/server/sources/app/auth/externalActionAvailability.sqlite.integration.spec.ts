@@ -114,14 +114,19 @@ describe('external Action mint availability classification', () => {
     it.each([
         'machines.storage.summary.get', 'machines.storage.category.list',
         'machines.storage.path.capacity.get', 'machines.storage.size.refresh',
-    ] as const)('selects a signed cross-Machine Storage carrier without bypassing access (%s)', async actionId => {
-        const { account: custodian, machine, envelope } = await fixture();
+        'machines.vitals.history.get',
+    ] as const)('selects a signed cross-Machine resource carrier without bypassing access (%s)', async actionId => {
+        const { account: custodian, machine, envelope: baseEnvelope } = await fixture();
         const { account: requester, machine: source } = await fixture();
+        const envelope = actionId === 'machines.vitals.history.get' ? {
+            ...baseEnvelope,
+            input: { machineId: machine.id, range: '1h' },
+        } : baseEnvelope;
         const session = await db.session.create({ data: { accountId: requester.id,
             tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId: envelope.requestId,
             caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
-            sourceTurnId: 'storage-turn', callerPermissionMode: 'default' });
+            sourceTurnId: 'resource-turn', callerPermissionMode: 'default' });
         const request = { actorAccountId: requester.id, machineId: machine.id, actionId, envelope,
             carrier: 'select' as const, sessionActionOrigin: origin,
             sessionActionSource: { machineId: source.id, installationId: source.installationId! } };

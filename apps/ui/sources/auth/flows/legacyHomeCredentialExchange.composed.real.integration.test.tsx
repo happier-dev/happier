@@ -11,6 +11,8 @@ import {
 } from 'vitest';
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, AccountSignInsListOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
@@ -49,6 +51,7 @@ const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { disconnectActiveServerConnection, restoreConnectionToActiveServer, switchConnectionToActiveServer } =
   await import('@/sync/runtime/orchestration/connectionManager');
 const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
+const { ensureRecoveryAccountPqRecipientAtHome } = await import('./enrollCreatedAccountPq');
 const { exchangeLegacyHomeCredentialOnce } =
   await import('./legacyHomeCredentialExchange');
 const { captureLazyActionAccountContext } =
@@ -78,6 +81,9 @@ const requests: Array<{ path: string; status: number }> = [];
 let intercept:
   | ((path: string, url: URL, init: RequestInit | undefined) => Promise<Response | null> | Response | null)
   | null = null;
+/** Sync enrolls the Account's post-quantum proof key once it applies a sign-in. Null: this Home can't enroll now. */
+let enrollment: (() => Promise<void>) | null = null;
+let otherDeviceToken: string | null = null;
 
 beforeAll(async () => {
   database = await createLightSqliteHarness({
@@ -110,11 +116,18 @@ beforeEach(() => {
   storage = installLocalStorageMock();
   requests.length = 0;
   intercept = null;
+  enrollment = null;
+  otherDeviceToken = null;
   setRuntimeFetch(async (input, init) => {
     const url = new URL(String(input));
     if (url.origin !== homeUrl && url.origin !== movedUrl) {
       requests.push({ path: `${url.origin}${url.pathname}`, status: 503 });
       return Response.json({ error: 'unavailable' }, { status: 503 });
+    }
+    if (url.pathname === '/v1/account/encryption' && init?.method === 'PATCH'
+      && new Headers(init.headers).get('authorization') !== `Bearer ${otherDeviceToken}`) {
+      if (!enrollment) return Response.json({ error: 'unavailable' }, { status: 503 });
+      await enrollment();
     }
     const intercepted = await intercept?.(url.pathname, url, init);
     if (intercepted) {
@@ -196,6 +209,49 @@ async function seedReleasedAccount(homeId: string) {
   return { accountId, secret, credentials, currentToken: current.token };
 }
 
+/** The same person's second device: its own sign-in, the same recovery key. */
+async function enrollFromAnotherDevice(homeId: string, released: Awaited<ReturnType<typeof seedReleasedAccount>>) {
+  otherDeviceToken = released.currentToken;
+  const request = createServerFetchAtEndpoint({
+    endpointUrl: homeUrl, serverId: homeId,
+    credentials: { token: released.currentToken, secret: released.credentials.secret },
+  });
+  await ensureRecoveryAccountPqRecipientAtHome(
+    (path, init, consume) => request(path, init, { retry: 'none' }, consume),
+    { homeId: homeIdentity, accountId: released.accountId, recoverySecret: released.secret, credentialIsCurrent: async () => true },
+  );
+}
+
+async function isEnrolled(accountId: string) {
+  const { pqSigningPublicKey } = await homeDb.account.findUniqueOrThrow({
+    where: { id: accountId }, select: { pqSigningPublicKey: true },
+  });
+  return pqSigningPublicKey !== null;
+}
+
+async function readAccountIssuance(accountId: string) {
+  const [signIns, notices] = await Promise.all([
+    homeDb.accountSignIn.findMany({
+      where: { accountId }, select: { id: true, kind: true, method: true }, orderBy: { id: 'asc' },
+    }),
+    homeDb.artifact.findMany({
+      where: { accountId, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) },
+      select: { id: true }, orderBy: { id: 'asc' },
+    }),
+  ]);
+  return { signIns, notices };
+}
+
+async function waitForFixtureSignupIssuance(accountId: string) {
+  // The fixture uses an ordinary current signup before seeding its unrecorded predecessor bearer.
+  return await vi.waitFor(async () => {
+    const issuance = await readAccountIssuance(accountId);
+    expect(issuance.signIns).toEqual([expect.objectContaining({ kind: 'account', method: 'key_challenge' })]);
+    expect(issuance.notices).toHaveLength(1);
+    return issuance;
+  }, { timeout: integrationTimeout });
+}
+
 function readLegacy(token: string) {
   return readAuthTokenProvenance(parseTokenPayload(token), {
     allowLegacyHome: true,
@@ -272,6 +328,23 @@ const classicalExchange = [
   { path: '/v1/auth', status: 200 },
 ];
 
+async function captureMachineRead(homeId: string, accountId: string, credentials: NonNullable<StoredCredentials>) {
+  const { resolveScopedMachineTransport } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
+  const transport = await resolveScopedMachineTransport({
+    serverId: homeId, serverUrl: homeUrl, credentials, accountId,
+    expectedAccountMode: 'e2ee', machineId: 'renewal-machine',
+    // The test Home owns issuance and renewal. The selected Machine row is the remote fixture.
+    observedMachine: {
+      id: 'renewal-machine', managedMachineRef: null, metadata: null, metadataVersion: 1,
+      daemonState: null, daemonStateVersion: 1, dataEncryptionKey: null, storageMode: 'e2ee',
+    },
+  });
+  const context = transport?.context;
+  if (!context) throw new Error('Expected to admit the current Machine transport');
+  expect(context.isCurrent()).toBe(true);
+  return context;
+}
+
 it('renews an unenrolled Account without replacing its sign-in', async () => {
   const home = await focusHome();
   const secret = new Uint8Array(32).fill(44);
@@ -281,6 +354,7 @@ it('renews an unenrolled Account without replacing its sign-in', async () => {
   });
   const credentials = { token: current.token, secret: encodeBase64(secret, 'base64url') };
   expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: home.id }, credentials)).toBe(true);
+  const held = await captureMachineRead(home.id, parseToken(current.token), credentials);
   requests.length = 0;
   const renewed = await refreshStoredCredentialsForServer({ ...target, serverUrl: homeUrl, credentials, force: true });
   expect(authPaths()).toEqual(classicalExchange);
@@ -293,6 +367,9 @@ it('renews an unenrolled Account without replacing its sign-in', async () => {
   if (!reopened) throw new Error('Expected the renewed sign-in in storage');
   expect(reopened.token === renewed.token).toBe(true);
   expect(await ordinaryHomeStatus(home.id, reopened)).toBe(200);
+  expect(held.isCurrent(), 'the real renewal should preserve the admitted Machine read').toBe(true);
+  await TokenStorage.removeCredentialsForServerUrl(homeUrl, { serverId: home.id });
+  expect(held.isCurrent(), 'sign-out must retire the admitted Machine read').toBe(false);
 }, integrationTimeout);
 
 describe('one-time exchange of a released 0.2 Home credential (real Home routes)', () => {
@@ -313,6 +390,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         status: 403,
         error: 'team_forbidden',
       });
+      const before = await waitForFixtureSignupIssuance(released.accountId);
       requests.length = 0;
 
       expect(
@@ -350,6 +428,12 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       expect(list.status).toBe(200);
       expect(AccountSignInsListOutputSchema.parse(await list.json()).signIns.filter(signIn => signIn.current))
         .toEqual([expect.objectContaining({ method: 'upgraded', kind: 'account' })]);
+      const after = await readAccountIssuance(released.accountId);
+      expect(after.signIns).toHaveLength(before.signIns.length + 1);
+      expect(after.signIns).toEqual(expect.arrayContaining([...before.signIns, {
+        id: parseTokenPayload(stored!.token).sid, kind: 'account', method: 'upgraded',
+      }]));
+      expect(after.notices).toEqual(before.notices);
 
       // The applied authority has moved to the successor. Neither credential can exchange again.
       requests.length = 0;
@@ -366,6 +450,51 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         ),
       ).toBe(false);
       expect(requests).toEqual([]);
+      expect(await readAccountIssuance(released.accountId)).toEqual(after);
+    },
+    integrationTimeout,
+  );
+
+  it.each(['this device', 'another device'] as const)(
+    'upgrades the 0.2 credential when %s enrolls its Account between the two proofs',
+    async (enroller) => {
+      const home = await focusHome();
+      const released = await seedReleasedAccount(home.id);
+      const refused = () => requests.filter((row) => row.path === '/v1/auth' && row.status === 401).length;
+      if (enroller === 'this device') enrollment = async () => {
+        await vi.waitFor(() => expect(refused()).toBeGreaterThan(0), { timeout: integrationTimeout });
+      };
+      await admitStoredCredential();
+      intercept = async (path) => {
+        if (path === '/v1/auth/challenge' && refused() === 1) {
+          if (enroller === 'another device') await enrollFromAnotherDevice(home.id, released);
+          await vi.waitFor(async () => expect(await isEnrolled(released.accountId)).toBe(true), { timeout: integrationTimeout });
+        }
+        return null;
+      };
+      expect(await exchangeLegacyHomeCredentialOnce({ serverUrl: homeUrl, serverId: home.id },
+        released.credentials)).toBe(true);
+      expect(authPaths().filter((row) => row.path === '/v1/auth').map((row) => row.status)).toEqual([401, 401, 200]);
+      const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
+      expect(readLegacy(stored!.token)?.legacy).toBe(false);
+      expect(await teamsListStatus(home.id, stored!)).toEqual({ status: 200, error: null });
+    },
+    integrationTimeout,
+  );
+
+  it(
+    'upgrades a still released credential with its first proof once its Account is enrolled',
+    async () => {
+      const home = await focusHome();
+      const released = await seedReleasedAccount(home.id);
+      await enrollFromAnotherDevice(home.id, released);
+      expect(await isEnrolled(released.accountId)).toBe(true);
+      await admitStoredCredential();
+      expect(await exchangeLegacyHomeCredentialOnce({ serverUrl: homeUrl, serverId: home.id },
+        released.credentials)).toBe(true);
+      expect(authPaths()).toEqual([{ path: '/v1/auth/challenge', status: 200 }, { path: '/v1/auth', status: 200 }]);
+      const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
+      expect(await teamsListStatus(home.id, stored!)).toEqual({ status: 200, error: null });
     },
     integrationTimeout,
   );
@@ -772,6 +901,11 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     async () => {
       const home = await focusHome();
       const released = await seedReleasedAccount(home.id);
+      const before = await waitForFixtureSignupIssuance(released.accountId);
+      expect(parseTokenPayload(released.credentials.token).sid).toBeUndefined();
+      const held = await captureMachineRead(home.id, released.accountId, released.credentials);
+      // As in the App: enrollment and the upgrade run side by side, in whichever order they land.
+      enrollment = async () => {};
       screen = await renderScreen(
         <AuthProvider initialCredentials={released.credentials}>
           <></>
@@ -787,7 +921,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         },
         { timeout: integrationTimeout },
       );
-      expect(authPaths()).toEqual(classicalExchange);
+      expect(authPaths().at(-1)).toEqual({ path: '/v1/auth', status: 200 });
       const exchanged = await TokenStorage.getCredentialsForServerUrl(homeUrl, {
         serverId: home.id,
       });
@@ -809,15 +943,18 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         { retry: 'none' },
       );
       expect(teams.status).toBe(200);
+      expect(held.isCurrent(), 'the first 0.2 exchange should preserve the admitted Machine read').toBe(true);
 
       await screen.unmount();
       screen = undefined;
       await disconnectActiveServerConnection();
-      const readSignInIds = async () => (await homeDb.accountSignIn.findMany({
-        where: { accountId: released.accountId }, select: { id: true }, orderBy: { id: 'asc' },
-      })).map(row => row.id);
+      const after = await readAccountIssuance(released.accountId);
+      expect(after.signIns).toHaveLength(before.signIns.length + 1);
+      expect(after.signIns).toEqual(expect.arrayContaining([...before.signIns, {
+        id: parseTokenPayload(exchanged!.token).sid, kind: 'account', method: 'upgraded',
+      }]));
+      expect(after.notices).toEqual(before.notices);
       const readFeedCount = () => homeDb.userFeedItem.count({ where: { userId: released.accountId } });
-      const signInIds = await readSignInIds();
       const feedCount = await readFeedCount();
       requests.length = 0;
       const current = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
@@ -832,7 +969,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       expect(requests.length).toBeGreaterThan(0);
       expect(authPaths()).toEqual([]);
       expect(getCurrentAuth()?.credentials).toEqual(exchanged);
-      expect(await readSignInIds()).toEqual(signInIds);
+      expect(await readAccountIssuance(released.accountId)).toEqual(after);
       expect(await readFeedCount()).toBe(feedCount);
     },
     integrationTimeout,

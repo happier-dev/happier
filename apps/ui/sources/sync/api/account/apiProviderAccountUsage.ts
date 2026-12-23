@@ -1,3 +1,5 @@
+import { QualifiedProviderAccountUsageWriteSuccessV4Schema, QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { throwConnectedServiceApiError } from './connectedServiceApiError';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { consumeProviderAccountUsageHistoryStream, consumeProviderAccountUsageNdjson } from './providerAccountUsageHistoryStream';
 import {
@@ -52,6 +54,24 @@ import { PROVIDER_ACCOUNT_USAGE_DAY_MS,
     buildProviderAccountUsageDaySummaryV1, openProviderAccountUsageDaySummaryV1, type ProviderAccountUsageDaySummaryV1,
     type StoredProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import type { ProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
+
+/** Write an observation against the exact credential and configuration admitted for its acquisition. */
+export async function publishQualifiedAccountQuotaObservation(
+    account: LazyActionAccountContext,
+    write: z.infer<typeof QualifiedProviderAccountUsageWriteV4Schema>,
+    options: Readonly<{ signal?: AbortSignal; onTransportIssued?: () => void }>,
+): Promise<z.infer<typeof QualifiedProviderAccountUsageWriteSuccessV4Schema>> {
+    options.signal?.throwIfAborted();
+    account.assertCurrent();
+    const body = QualifiedProviderAccountUsageWriteV4Schema.parse(write);
+    options.onTransportIssued?.();
+    const response = await account.request('/v4/connect/qualified/provider-account-usage', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body), signal: options.signal,
+    });
+    if (!response.ok) await throwConnectedServiceApiError(response);
+    return QualifiedProviderAccountUsageWriteSuccessV4Schema.parse(await response.json());
+}
 
 type UsageHttpObservation = Readonly<{
     status: number; ok: boolean; json: unknown; jsonFailure?: Readonly<{ error: unknown }>;
@@ -636,27 +656,13 @@ async function readProviderAccountUsageProjectedQuota(credentials: AuthCredentia
                             && !affected.some(range => contains(range, entry.observedAtMs))
                             && (!deltaRange || !contains(deltaRange, entry.observedAtMs))) ?? [];
                         for (const entry of deltaEntries) if (ranges.some(range => contains(range, entry.observedAtMs))) entries.push(entry);
-                        if (uncovered.length === 1) {
-                            for (const entry of await readDailyRange(uncovered[0]!)) entries.push(entry);
-                        } else if (uncovered.length > 1) {
-                            const uncoveredEntries = new Array<Awaited<ReturnType<typeof readDailyRange>>>(uncovered.length);
-                            let nextIndex = 0;
-                            const workerCount = Math.min(4, uncovered.length);
-                            await Promise.all(Array.from({ length: workerCount }, async () => {
-                                while (active) {
-                                    const index = nextIndex;
-                                    if (index >= uncovered.length) break;
-                                    nextIndex += 1;
-                                    uncoveredEntries[index] = await readDailyRange(uncovered[index]!);
-                                }
-                            }));
+                        if (uncovered.length > 0) {
+                            const uncoveredEntries = await Promise.all(uncovered.map(readDailyRange));
                             if (!active) return;
                             for (const chunk of uncoveredEntries) {
-                                if (!chunk) continue;
                                 for (const entry of chunk) entries.push(entry);
                             }
                         }
-                        if (!active) return;
                         recentHistory = { entries: entries.sort((left, right) => left.observedAtMs - right.observedAtMs || left.id.localeCompare(right.id)), nextCursor: null };
                     }
                     settledRecent = { throughCursor, ranges, history: recentHistory, coverage: historyCoverage };

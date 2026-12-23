@@ -5,6 +5,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 
 import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
+import type { CommittedTranscriptMessageOptions } from '@/api/session/transcriptPort';
 
 import { createExternalSessionTerminalFollowProjector } from './terminalFollowProjection';
 
@@ -89,7 +90,8 @@ describe('createExternalSessionTerminalFollowProjector', () => {
     const publish = createExternalSessionTerminalFollowProjector({
       sessionId: 'session-1',
       agentId: 'claude',
-      observeSourceTranscript: async (input) => {
+      observeSourceTranscript: async ({ publishHistorical, ...input }) => {
+        expect(publishHistorical).toBeTypeOf('function');
         observed.push(input);
         order.push(input.sourceId);
       },
@@ -126,39 +128,64 @@ describe('createExternalSessionTerminalFollowProjector', () => {
     })]);
   });
 
-  it('threads terminal admission through the canonical durable projector', async () => {
-    const projectRuntimeEvent = vi.fn(async () => ({ projected: true as const }));
+  it('admits initial replay with its original timestamp without waiting for Home, while fresh catch-up requires delivery', async () => {
+    const enqueueAgentMessageCommitted = vi.fn(async (_provider: unknown, _body: unknown, options: CommittedTranscriptMessageOptions) => ({
+      persisted: true,
+      delivered: options.localId === 'fresh-agent',
+    }));
+    const session = { sessionId: 'session-1', enqueueAgentMessageCommitted };
+    const sourceLifetime = new AbortController();
+    const admissionLifetime = new AbortController();
+    let publishDerived: import('@happier-dev/plugin-sdk/agents/runtime').AgentSourceTranscriptObservation['publishHistorical'];
     const publish = createExternalSessionTerminalFollowProjector({
-      sessionId: 'session-1',
+      sessionId: session.sessionId,
       agentId: 'claude',
-      projectRuntimeEvent,
+      observeSourceTranscript: async input => { publishDerived = input.publishHistorical; },
+      projectRuntimeEvent: (event, admission, source) => projectRuntimeTranscriptEvent({
+        session, provider: 'claude', event, admission, ...source,
+      }),
     });
-    const admission = {
-      signal: new AbortController().signal,
-      deadlineAtMs: 25_000,
-    };
+    const admission = { signal: admissionLifetime.signal, sourceLifetime: sourceLifetime.signal };
 
-    await publish({
+    await expect(publish({
       kind: 'data',
       phase: 'initial_replay',
+      providerSessionId: 'native-1',
       fromCursor: null,
       nextCursor: 'cursor-1',
       items: [{
-        id: 'agent-1',
+        id: 'historical-agent',
         timestampMs: 10,
         kind: 'agent',
         data: { role: 'agent', content: { type: 'text', text: 'durable output' } },
+      }, {
+        id: 'historical-source', timestampMs: 12, kind: 'source_observation', data: { type: 'system' },
       }],
-    }, admission);
+    }, admission)).resolves.toBeUndefined();
+    admissionLifetime.abort();
+    if (!publishDerived) throw new Error('Expected the historical source publisher');
+    const oldResult = { kind: 'tool-result', emittedAtMs: 12, toolCallId: 'old-child', output: 'finished' } as const;
+    await publishDerived(oldResult);
+    await publish({
+      kind: 'data',
+      fromCursor: 'cursor-1',
+      nextCursor: 'cursor-2',
+      items: [{
+        id: 'fresh-agent', timestampMs: 20, kind: 'agent',
+        data: { role: 'agent', content: { type: 'text', text: 'fresh output' } },
+      }],
+    }, { signal: sourceLifetime.signal, replay: true });
 
-    expect(projectRuntimeEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: 'transcript-message-committed',
-        messageId: 'agent-1',
-      }),
-      { ...admission, requireDelivery: true },
-      'agent-1',
-    );
+    expect(enqueueAgentMessageCommitted.mock.calls.map(([, , options]) => options)).toMatchObject([
+      { localId: 'historical-agent', createdAt: 10, updatedAt: 10,
+        provenance: { kind: 'non_dependent', source: 'history' } },
+      { createdAt: 12, updatedAt: 12, provenance: { kind: 'non_dependent', source: 'history' },
+        admission: { signal: sourceLifetime.signal, requireDelivery: false } },
+      { localId: 'fresh-agent', createdAt: 20,
+        provenance: { kind: 'non_dependent', source: 'external' }, admission: { requireDelivery: true } },
+    ]);
+    sourceLifetime.abort();
+    await expect(publishDerived(oldResult)).rejects.toMatchObject({ name: 'AbortError' });
   });
 
   it('projects canonical agent envelopes and suppresses explicitly classified host prompt echoes', async () => {
@@ -741,10 +768,12 @@ describe('createExternalSessionTerminalFollowProjector', () => {
     const publish = createExternalSessionTerminalFollowProjector({
       sessionId: session.sessionId,
       agentId: 'antigravity',
-      projectRuntimeEvent: async (event) => await projectRuntimeTranscriptEvent({
+      projectRuntimeEvent: (event, admission, source) => projectRuntimeTranscriptEvent({
         session,
         provider: 'antigravity',
         event,
+        admission,
+        ...source,
       }),
     });
 
@@ -780,7 +809,7 @@ describe('createExternalSessionTerminalFollowProjector', () => {
         localId: 'provider-fact-agent-1',
         createdAt: 11,
         updatedAt: 11,
-        provenance: { kind: 'non_dependent', source: 'external' },
+        provenance: { kind: 'non_dependent', source: 'history' },
         meta: { source: 'runtime', runtimeEventKind: 'transcript-message-committed' },
       },
     );

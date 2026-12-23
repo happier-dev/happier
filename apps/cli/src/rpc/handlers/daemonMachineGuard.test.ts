@@ -77,7 +77,8 @@ function entry(id: string, patch: Partial<MachineGuardActivityEntryV1> = {}): Ma
       { label: 'resume', actionId: 'session.open', input: { sessionId: id } }], ...patch };
 }
 async function setup(useDefaultApiOwner = false, withCeilingOwner = false,
-  machineTerminalAction?: ActionExecutorDeps['machineTerminalAction'], initialTarget = identity, ceilingAccountId = 'owner') {
+  machineTerminalAction?: ActionExecutorDeps['machineTerminalAction'], initialTarget = identity, ceilingAccountId = 'owner',
+  terminalState?: Parameters<typeof createGuardWatch>[0]['terminalState']) {
   const directory = await mkdtemp(join(tmpdir(), 'happier-guard-rpc-'));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   // Native reader and Account metadata transport are system boundaries; all owners beneath them are real.
@@ -104,7 +105,7 @@ async function setup(useDefaultApiOwner = false, withCeilingOwner = false,
     readFacts: () => readFacts(), activity, stop: async () => ({ status: 'failed', reason: 'no_process' }), notice: async () => false,
     notifyEpisode: async () => {}, nowMs: () => now, onError: error => { throw error; } });
   let currentTarget = initialTarget;
-  const guard = createGuardWatch({ policy, sampler, ownership, readFacts, readTarget: () => currentTarget, activityLog: activity, sessionState: runtime,
+  const guard = createGuardWatch({ policy, sampler, ownership, readFacts, readTarget: () => currentTarget, activityLog: activity, sessionState: runtime, terminalState,
     readState: () => ({ v: 1, capabilities: { memoryPressure: { status: 'available' }, ceiling: { status: 'unavailable', reason: 'no_user_manager' },
       keepAwake: { modes: ['off', 'on', 'on_power'] } }, keepAwakeHolding: false }),
     readLeftBehind: () => ({ count: 0, footprintBytes: 0 }), subscribe: runtime.subscribe, nowMs: () => now });
@@ -447,6 +448,34 @@ describe('Machine guard current admission and original Action restoration', () =
       });
     } finally { env.restore(); reloadConfiguration(); }
   });
+  it('catches up and withdraws a real PTY warning through admitted Machine RPC without ladder demand', async () => {
+    const terminal = await createIdleTerminalPolicyFixture(cleanup);
+    terminal.enable(); terminal.foreground(102);
+    const target = { ...identity, installationId: 'installation' };
+    await terminal.terminals.ensure({ terminalKey: 'warning-feed-command', cwd: '/project',
+      custody: { ...target, requesterAccountId: 'alice', kind: 'machine', rootPath: '/project' } });
+    terminal.now(90_000); await (await terminal.readPlan()).run?.();
+    const terminalId = terminal.terminals.list()[0]!.terminalId;
+    const f = await setup(false, false, undefined, target, 'owner', terminal.owner.terminalState);
+    let censuses = 0;
+    f.beforeNativeRead(() => { censuses++; });
+    const producerCensuses = terminal.nativeReads();
+    const watch = f.handlers.get('daemon.guard.warnings.watch');
+    expect(watch, 'The daemon should register a warning-only Machine watch').toBeDefined();
+    const machine = { machineId: target.machineId };
+    const alice = context('alice', 'use', target);
+    const baseline = await watch!(machine, alice) as { changed: boolean; cursor: string };
+    expect(baseline).toEqual({ changed: true, cursor: expect.any(String), warnings: [{ rule: 'idle_terminals',
+      terminalId, terminalKey: 'warning-feed-command', label: 'warning-feed-command', stopAt: terminal.nowMs() + 30_000 }] });
+    expect(await watch!(machine, context('bob', 'use', target))).toEqual({ changed: true, cursor: expect.any(String), warnings: [] });
+    expect(await watch!(machine, context('owner', 'manage', target))).toMatchObject({ warnings: [{ terminalId }] });
+    const withdrawal = watch!({ ...machine, cursor: baseline.cursor }, alice);
+    terminal.processes[0]!.output('command output renewed the idle timer');
+    expect(await withdrawal).toEqual({ changed: true, cursor: expect.any(String), warnings: [] });
+    expect(censuses).toBe(0);
+    expect(terminal.nativeReads()).toBe(producerCensuses);
+  });
+
   it.each(['owner', 'alice'])('cancels and reanchors %s own PTY warning through admitted Machine RPC without cancelling another recipient warning', async accountId => {
     const f = await setup();
     const terminal = await createIdleTerminalPolicyFixture(cleanup);

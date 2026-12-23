@@ -71,6 +71,12 @@ export function presentApprovalFailure(
     code: string | null;
 }> {
     if (isApprovalDecisionStale(error)) {
+        // The daemon reports Home's refusal of lowered or removed access as a stale approval; its typed cause says so.
+        const staleCause = typeof error === 'object' && error !== null && 'failureCause' in error ? error.failureCause : undefined;
+        const staleCauseCode = typeof staleCause === 'object' && staleCause !== null && 'errorCode' in staleCause ? staleCause.errorCode : null;
+        if (staleCauseCode === 'credential_scope_denied' || staleCauseCode === 'access_denied') {
+            return { reason: t('approvals.accessChanged'), code: null };
+        }
         // The stale fact the executor named: the asking Session stopped or changed reads as that, not a moved target.
         const stale = ApprovalStaleFailureDetailsSchema.safeParse(typeof error === 'object' && error !== null && 'details' in error
             ? error.details : undefined);
@@ -87,6 +93,8 @@ export function presentApprovalFailure(
     const code = typeof error === 'object' && error !== null
         ? 'errorCode' in error ? error.errorCode : 'code' in error ? error.code : null
         : error;
+    // The owner changed this person's access to the Machine after the Ask was made: say what changed and what to do.
+    if (code === 'access_denied' || code === 'credential_scope_denied') return { reason: t('approvals.accessChanged'), code };
     const refusal = readActionFailurePresentationV1(code,
         typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined);
     if (refusal) return { reason: refusal.message ?? t('common.requestFailed'), code: typeof code === 'string' ? code : null };
@@ -122,6 +130,12 @@ export function presentApprovalFailure(
     if (code === 'approval_origin_unavailable' && cause.phase === LIVE_CLI_APPROVAL_DECIDE_METHOD
         && 'nativeErrorReason' in cause && cause.nativeErrorReason === 'unregistered') {
         return { reason: t('approvals.liveOriginUnavailable'), code };
+    }
+    // Only the window that is waiting on this Ask can finish it; the Ask stays open there.
+    const refusalReason = typeof error === 'object' && error !== null && 'details' in error
+        && typeof error.details === 'object' && error.details !== null && 'reason' in error.details ? error.details.reason : null;
+    if (code === 'approval_origin_unavailable' && refusalReason === 'live_invocation_unavailable') {
+        return { reason: t('approvals.approveWhereAsked'), code };
     }
     if (!(error instanceof ApprovalExecutionError)) {
         if (availability.uncertain) return { reason: t('errors.scmOutcomeUnknown'), code: diagnosticCode ?? availability.transient?.code ?? null };
@@ -162,13 +176,18 @@ export function readApprovalDecisionFailure(error: unknown) {
  * The one alert for a decision that failed: the readable reason, and its typed code only behind a
  * deliberate Technical details, including when the approved effect has a recorded failure.
  */
-export function alertApprovalFailure(error: unknown, fallbackMessage = t('approvals.decisionError')): void {
+export function alertApprovalFailure(error: unknown, fallbackMessage = t('approvals.decisionError'),
+    /** Offered only when nothing ran and the same answer can be given again. */ retry?: () => void): void {
     // A confirmed cancellation is already visible in the approval or execution receipt.
     if (error instanceof HappyError && (error.code === 'approval_canceled'
         || error instanceof ApprovalExecutionError && error.code === 'cancelled')) return;
     const { reason, code } = presentApprovalFailure(error, fallbackMessage);
     const diagnostic = readApprovalDecisionFailure(error) ?? (error instanceof HappyError ? error : null);
+    const { transient, uncertain } = readApprovalDecisionAvailability(code, diagnostic?.failureCause);
     alertActionFailure({ reason, code, requestId: diagnostic?.requestId,
+        ...(code === 'access_denied' || code === 'credential_scope_denied' ? { title: t('approvals.couldntRun') } : {}),
+        ...(retry && diagnostic?.effectAttempted !== true && transient && !uncertain
+            ? { recovery: { label: t('common.retry'), onPress: retry } } : {}),
         context: {
             ...readSafeFailureDetails(diagnostic?.details),
             ...diagnostic?.failureCause,
@@ -332,6 +351,18 @@ export function useApprovalDecisionHandler(
     return React.useCallback(async (decision: 'approve' | 'reject' | 'cancel', options?: ApprovalDecisionOptions) => {
         if (!approval) return false;
         const builtInApproval = 'kind' in approval ? null : approval;
+        // Deciding a finished request again only sends its recorded answer: its inputs are cleared, nothing
+        // runs, and no live result, link or declined item belongs to this press.
+        if (builtInApproval?.v === 2 && isApprovalRequestV2TerminalStatus(builtInApproval.status)) {
+            const result = await executor.execute('approval.request.decide', { artifactId: artifact.id, decision },
+                { surface: 'ui', ...(serverId ? { serverId } : {}) });
+            requireActionSuccess(result);
+            if (serverId) publishHomeAccountChange(serverId, [artifact.id], { changeKinds: ['artifact'] });
+            const delivery = result.ok && typeof result.result === 'object' && result.result !== null && 'delivery' in result.result
+                ? SessionInputAdmissionResultV1Schema.safeParse(result.result.delivery) : null;
+            options?.onExecution?.(builtInApproval.execution ?? null, delivery?.success ? delivery.data : undefined);
+            return true;
+        }
         // Missing execution custody cannot record consent. Keep the request open
         // even when its portable Home route is also unavailable.
         if (

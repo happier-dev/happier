@@ -1,3 +1,5 @@
+import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
+import type { ConnectedAccountPortableRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 
 export const MODAL_ACCOUNT_ID = 'modal-account';
@@ -52,3 +54,11 @@ export const MODAL_CONNECTED_ACCOUNT_RUNTIME: ConnectedAccountRuntime = {
     return { kind: 'environment', env };
   },
 };
+
+export const modalAccountAuthentication: ConnectedAccountPortableRuntime = {
+  authentication: MODAL_CONNECTED_ACCOUNT_RUNTIME.authentication,
+};
+
+export function activate(api: PluginAccountApi): void {
+  api.connectedAccounts.register(MODAL_ACCOUNT_ID, modalAccountAuthentication);
+}

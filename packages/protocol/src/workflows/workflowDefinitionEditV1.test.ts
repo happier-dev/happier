@@ -10,6 +10,7 @@ import {
   WorkflowDefinitionEditOpV1Schema, WorkflowInsertBlockV1Schema,
   type WorkflowDefinitionDraftV1, type WorkflowDefinitionEditOpV1,
 } from './workflowDefinitionEditV1.js';
+import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import { WorkflowBlockSchema, type WorkflowBlock } from './workflowV1.js';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from './builtins/examples.js';
 
@@ -110,7 +111,7 @@ describe('typed workflow definition edits', () => {
   });
   it('upserts and removes workflow-local roles through the shared edit schema without changing defaults or blocks', () => {
     const original = fixture();
-    const role = { roleId: 'workflow_reviewer', name: 'Reviewer', instructions: 'Review changes', runsAs: { kind: 'session' } };
+    const role = { roleId: 'workflow_reviewer', name: 'Reviewer', instructions: roleInstructionsFromTextV1('Review changes'), runsAs: { kind: 'session' } };
     const apply = (draft: WorkflowDefinitionDraftV1, ops: unknown[]) => {
       const result = applyWorkflowDefinitionEditsV1(draft, ops.map(op => WorkflowDefinitionEditOpV1Schema.parse(op)));
       if (!result.ok) throw new Error('Expected role edit');

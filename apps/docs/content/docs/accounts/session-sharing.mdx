@@ -30,6 +30,8 @@ To withdraw a grant, open the recipient's row and review its removal. A person w
 
 Share a Machine only with people you trust, such as friends or coworkers. Machine sharing is not a sandbox and does not protect against a malicious guest: guests can reach localhost services on that Machine, including the owner's and other guests' development servers. Use a separate sandbox when you need protection from an untrusted person.
 
+While agent isolation is off, people who can use a Machine work as you on it. If that Machine also runs your Home, they can reach the Home's files and data too. The sharing sheet says so in the desktop app on the computer where you set up the Home. On a Linux Machine it also offers separate users, which you turn on in **Security**.
+
 - **Can use:** lets the recipient start their own sessions, workflows, and schedules on the Machine using their own Account sign-in and Connected Accounts. They can enable their own Machine-scoped Provider connections, list their models, test saved connections, and check the Provider binding for their own Sessions. Happier refuses requests to use the Machine owner's profile or native login. Neither person can read the other's private Runs through the server.
 - **Can manage:** gives full Machine administration, including using the Machine, managing its access, and viewing the content-free work summary (people and active-work counts, never session links, prompts, or terminal output). **Can manage** includes trusted administration that can defeat host isolation. Only the enrolled Machine owner (custodian) may use custodian terminal recovery.
 
@@ -41,9 +43,16 @@ Open a person, Team, or Group grant and choose **Account access**. Starting work
 
 If your Account uses post-quantum encryption, starting a Session on another person's **Full** Machine doesn't send your Account-wide sign-in credential. Choose one connected account for the Agent, not a pool, and Happier sends that account to this Session only. For an API key, the Machine receives the key. The Machine's owner may be able to read what the Machine receives, and an API key keeps working after the Session until you revoke it with its provider. For a subscription sign-in, the Machine receives a temporary token without the part that renews it. Happier can't renew that token there, so if it expires during the Session, reconnect the account and start a new Session. A few sign-ins can't be used this way; Happier tells you before the Session starts, and you can choose an API key or start on your own Machine.
 
+If Happier says the Machine doesn't have your Account's key yet, your Account may still use its original encryption key. Open Happier where you signed in with your recovery key, or sign in with that key again, so your Account upgrades. The Machine owner's Happier sends your key the next time it's online; then start the Session again.
+
 While a Session created without your Account sign-in is running, you can send it
 messages through Home. If you stop the Session, **Send** explains when Happier
-can't reopen it on that Machine and keeps your draft.
+can't reopen it on that Machine and keeps your draft. An API token can't reopen
+it either: its Send is refused with that reason. Start a new Session to continue.
+
+The Agent in such a Session can't act for you outside it. It can't stop or clean
+up your other work on that Machine, start other Agents or use other Machines,
+and it tells you so. You can stop your own work there yourself in the app.
 
 On a shared Machine, open **Your access** and turn on **Restricted for me** to narrow your own access. Turning it off returns to the grant defaults. A Restricted Machine or any applicable Restricted grant takes precedence, including when a separate Full grant gives you a stronger Machine role. In the app, the first Full Session launch asks whether to continue with Full access and offers **Restrict for me** when the Home supports that choice for your grants.
 
@@ -105,6 +114,8 @@ update that copy, and removing a grant cannot withdraw a copy already sent.
 
 For a Design Work saved on your Home, open **Share → Link**. For a Work saved in a checkout, choose **Publish frozen preview** in Studio to open the link settings. **Create link** saves a frozen preview for visitors without an account. They can explore that saved version and its visual assets. When the Work is ready for another review, return to its link settings, choose **Update**, and confirm **Update link**. The address and access settings stay the same.
 
+In unreleased 0.3 development builds, the Link tab shows the published revision. Choose **What guests see** to open that read-only preview without using a guest visit. If a Cloud refresh fails, guests keep seeing the last published revision at the same address.
+
 In unreleased 0.3 development builds, **This Home** is the default place to host that preview. If your Home enables Cloud link hosting and your Happier Cloud Account is connected through a separate Account Service, choose **Happier Cloud** to create a separate link. Its address, access settings, and guest review belong to that link. **Update** publishes the latest saved version at the same address. **Turn off** withdraws the selected link. The editable Work stays in its original location, and the Cloud preview and guest comments are encrypted even when your Home uses plaintext storage. See [server feature flags](/extras/feature-flags#features-the-server-decides).
 
 ### Export a Design image (0.3 development)
@@ -115,7 +126,7 @@ Under **Frames**, **This size** downloads one image of the current frame, **All 
 
 **Run checks** checks the frame for contrast, safe zone, image resolution at the chosen scale and alternative text. Select a finding to jump to its layer. Edit missing alternative text in the report and use **Undo edit** to revert the change.
 
-Choose **Save as image** to keep a PNG as an Artifact on your Home. In **Send to Social**, select the frames to post from their previews. **Download PNGs** saves them, and **Open in Social Composer** checks them and attaches their PNGs in Work order to one Social draft. Nothing posts until you press Post. Composer lists each image's Design warnings under it and marks which images have alt text. If Social can't attach an image, Composer names it with the reason so you can send it again from Design. Review or edit each description and use **Preview images** to check how the attachments appear for the selected network. Remove an image you don't want; **Undo** puts it back in its place. After a post goes out, **View posts** opens Published.
+Choose **Save as image** to keep a PNG as an Artifact on your Home. In **Send to Social**, select the frames to post from their previews. **Download PNGs** saves them, and **Open in Social Composer** checks them and attaches their PNGs in Work order to one Social draft. Nothing posts until you press Post. Composer summarizes the Design report and lists each image’s findings under it. Add a description to every Design image before posting. If Social can't attach an image, Composer names it with the reason so you can send it again from Design. Review or edit each description and use **Preview images** to check how the attachments appear for the selected network. Remove an image you don't want; **Undo** puts it back in its place. After a post goes out, **View posts** opens Published.
 
 Instagram fetches each image from a public HTTPS link. To post now, give each image a **Public link**; until you do, Composer holds Post for Instagram and you can deselect it to post to the other accounts. A link that isn't public HTTPS is refused before anything is published. If your Home offers delivery from Home, a scheduled post needs no link: you allow Home to read that post, its media and the publishing credential when it sends.
 
@@ -134,6 +145,13 @@ repository address, default revision and folder are readable by the Home and
 its admitted audience, including for E2EE Accounts. Each person opens the
 repository with their own Git credential and separately admitted Machine access.
 Source audience grants only **Can use**; it does not make a viewer a Source editor.
+
+In 0.3 development, a Source can belong to a Team. Creating it requires
+permission to manage that Team's settings. To place an Environment from that
+Source, share the target Machine with the Team. Your personal access to the
+Machine is a separate grant. The Team keeps its Source and history if the
+Account that created it is erased. For the setup flow, see
+[Set up for a Team](/accounts/teams#set-up-for-a-team-in-03-development).
 
 A protected setup publication is separate from those readable Source fields.
 The Source stores its selected document and revision; executable declarations
@@ -461,6 +479,10 @@ turning it back on restores access under the existing expiry, revocation and
 use-limit checks. The option does not change existing legacy token links or make
 local-service and private Artifact previews available on this hostname.
 
+### Open a public link
+
+You can open a public link without signing in. If the sender requires consent, Happier shows who shared the session and lets you choose **Accept and view** or **Cancel**. If Happier can't reach the Home, choose **Try again**. If the link no longer works, ask the person who shared it for a new one.
+
 ### Public-link options
 
 When you create or regenerate a public link, Happier can configure:
@@ -637,6 +659,10 @@ authority. See [Account security](/accounts/account-security).
 For encrypted content, permission and key readiness are separate: access may
 still be preparing or locked. Use the displayed preparation/recovery action;
 the app does not reinterpret unavailable encrypted content as plaintext.
+
+In 0.3 development, sharing an encrypted session saves access for people who
+still need to finish encryption setup. They can open the session once Happier
+delivers their key. Other people who are ready can open it immediately.
 
 Sharing with an existing Team is distinct from inviting somebody into it.
 [Team invitations](/accounts/team-invitations) need a published authenticated

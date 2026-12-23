@@ -891,6 +891,79 @@ describe('Bitbucket canonical review publication', () => {
     expect(requests.filter((candidate) => candidate.method === 'POST')).toHaveLength(1);
   });
 
+  it.each([
+    { mode: 'standalone', side: 'after', line: 12, capturedHead: HEAD, status: 200, code: null, reads: 1 },
+    { mode: 'batch', side: 'after', line: 12, capturedHead: HEAD, status: 200, code: null, reads: 1 },
+    { mode: 'standalone', side: 'after', line: 13, capturedHead: HEAD, status: 200, code: 'anchor_unresolvable', reads: 1 },
+    { mode: 'standalone', side: 'before', line: 11, capturedHead: HEAD, status: 200, code: 'anchor_unresolvable', reads: 0 },
+    { mode: 'standalone', side: 'after', line: 12, capturedHead: '4'.repeat(40), status: 200, code: 'anchor_unresolvable', reads: 0 },
+    { mode: 'standalone', side: 'after', line: 12, capturedHead: HEAD, status: 403, code: 'insufficient-scope', reads: 1 },
+    { mode: 'batch', side: 'after', line: 12, capturedHead: HEAD, status: 404, code: 'route-not-found', reads: 1 },
+    { mode: 'standalone', side: 'after', line: 1, capturedHead: HEAD, status: 200, code: 'anchor_unresolvable', reads: 1, hunk: '@@ -1,1 +0,2 @@' },
+  ] as const)(
+    'settles a $mode $side anchor at $line from the exact repository diff ($status, $code, captured head $capturedHead)',
+    async scenario => {
+      const { mode, side, line, capturedHead, status, code, reads } = scenario;
+      const first = entry('comment-1', line);
+      const captured = {
+        ...first,
+        anchor: { ...first.anchor, side },
+        snapshot: {
+          ...first.snapshot,
+          diffContext: { ...first.snapshot.diffContext, baseSha: '3'.repeat(40), headSha: capturedHead, side },
+        },
+      };
+      const publicationPlan = plan({
+        entries: mode === 'batch'
+          ? [captured, { ...captured, happierCommentId: 'comment-2', anchor: { ...captured.anchor, line: 11 } }]
+          : [captured],
+        verdict: null,
+      });
+      const commentsUrl = `${PULL_REQUEST_URL}/comments`;
+      const repositoryUrl = PULL_REQUEST_URL.split('/pullrequests/')[0];
+      const diffUrl = `${repositoryUrl}/diff/${HEAD}..${BASE}?topic=true`;
+      let nextCommentId = 701;
+      const { http, requests } = createHttpStub((url, info) => {
+        if (url.endsWith('/2.0/user')) return { body: { uuid: VIEWER_UUID } };
+        if (url === PULL_REQUEST_URL) return { body: pullRequest() };
+        if (url === diffUrl) return {
+          status,
+          bodyBytes: [
+            'diff --git a/src/index.ts b/src/index.ts',
+            '--- a/src/index.ts',
+            '+++ b/src/index.ts',
+            'hunk' in scenario ? scenario.hunk : '@@ -11,1 +11,2 @@',
+            ' const ready = true;',
+            '+const value = true;',
+            '',
+          ].join('\n'),
+        };
+        if (url.startsWith(commentsUrl) && info?.method === 'GET') return { body: { values: [] } };
+        if (url === commentsUrl && info?.method === 'POST') return { status: 201, body: { id: nextCommentId++ } };
+        return undefined;
+      });
+      const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+      const context = withClaim(createInvocationContext(connectedAccounts, http), publicationPlan);
+      const publish = mode === 'batch' ? publishBitbucketPullRequestReviewAction : createBitbucketPullRequestReviewCommentAction;
+
+      const expected = code === null
+        ? publicationPlan.entries.map((_, index) => ({ kind: 'published', externalRef: String(701 + index) }))
+        : [{ kind: 'failed', code }, ...(mode === 'batch' ? [{ kind: 'skippedPriorFailure' }] : [])];
+      const result = await publish(request(publicationPlan), context);
+      expect(result).toMatchObject({ kind: 'settled', publication: { entries: expected.map(outcome => ({ outcome })) } });
+      if (status !== 200) expect(result).toMatchObject({ failure: { code } });
+      expect(requests.filter(candidate => new URL(candidate.url).pathname.includes('/diff')))
+        .toEqual(reads === 0 ? [] : [expect.objectContaining({ url: diffUrl, method: 'GET', redirect: 'error' })]);
+      const writes = requests.filter(candidate => candidate.method === 'POST');
+      expect(writes).toEqual(code === null
+        ? publicationPlan.entries.map(candidate => expect.objectContaining({
+          url: commentsUrl,
+          body: expect.objectContaining({ inline: { path: 'src/index.ts', to: candidate.anchor.kind === 'line' ? candidate.anchor.line : 0 } }),
+        }))
+        : []);
+    },
+  );
+
   it('preserves the exact account admission failure for standalone publication', async () => {
     const publicationPlan = plan({ entries: [entry('comment-1', 12)], verdict: null });
     const { http } = createHttpStub(() => undefined);

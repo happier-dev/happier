@@ -256,12 +256,7 @@ describe('sync AccountChange catch-up projection · Session list hydration', () 
         'rechecks exact Session list projection publication after %s', async change => {
         const started = createDeferred<void>();
         const response = createDeferred<Response>();
-        let holdCurrentness = false;
-        await restoreTestAccount({ physicalRequest: (url) => {
-            if (!holdCurrentness || new URL(url).pathname !== '/v1/account/encryption/currentness') return undefined;
-            started.resolve();
-            return response.promise;
-        } });
+        await restoreTestAccount();
         const runtime = syncRuntime as unknown as SyncAccountChangeWakeSchedulingHarness & {
             refreshSessionListRowProjection(serverId: string, sessionId: string): Promise<void>;
         };
@@ -270,35 +265,30 @@ describe('sync AccountChange catch-up projection · Session list hydration', () 
         const scope = getActiveServerAccountScope();
         if (!scope) throw new Error('Expected restored Account scope');
         const id = `projection-publication-${change}`;
-        domainHttp.mockImplementation(async ({ url }) => new URL(url).pathname === `/v2/sessions/${id}`
-            ? jsonResponse({ session: createPlainSessionCurrentProjectionRecordFixture({ id }) })
-            : Response.json({}, { status: 404 }));
+        const session = createPlainSessionCurrentProjectionRecordFixture({ id });
+        // A plain row needs no Account read, so hold the row itself. Retirement must still fence it when it arrives.
+        domainHttp.mockImplementation(async ({ url }) => {
+            if (new URL(url).pathname !== `/v2/sessions/${id}`) return Response.json({}, { status: 404 });
+            started.resolve();
+            return response.promise;
+        });
         const { invalidateAccountEncryptionModeCache } = await import('./api/account/apiAccountEncryptionMode');
-        invalidateAccountEncryptionModeCache({ serverId: scope.serverId, reason: 'scope-reset' });
-        holdCurrentness = true;
         const read = runtime.refreshSessionListRowProjection(scope.serverId, id).then(() => 'completed', () => 'refused');
         try {
-            // Hold the real fresh-witness HTTP boundary. Scope/access retirement
-            // must still fence the materialized row when that admission resumes.
             await started.promise;
             if (change === 'scope') runtime.disconnectServer();
             else if (change === 'account') {
                 invalidateAccountEncryptionModeCache({ serverId: scope.serverId, reason: 'scope-reset' });
             }
             else storage.getState().deleteSession(id, change === 'same-home-retirement' ? scope.serverId : 'another-home');
-            response.resolve(jsonResponse({ mode: 'plain', version: 1, updatedAt: 1,
-                signingKeyFingerprint: null, contentKeyFingerprint: null,
-                recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
-            }));
+            response.resolve(jsonResponse({ session }));
             // A retired caller yields to its replacement without applying a row.
             // Account identity and same-Home access retirement still reject.
             expect(await read).toBe(change === 'other-home-retirement' || change === 'scope' ? 'completed' : 'refused');
             expect(Boolean(storage.getState().sessionListRowsByServerId[scope.serverId]?.[id]))
                 .toBe(change === 'other-home-retirement');
         } finally {
-            response.resolve(jsonResponse({ mode: 'plain', version: 1, updatedAt: 1,
-                signingKeyFingerprint: null, contentKeyFingerprint: null,
-            }));
+            response.resolve(jsonResponse({ session }));
             await read;
         }
     });

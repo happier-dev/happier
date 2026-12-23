@@ -1,7 +1,9 @@
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { describe, expect, it } from 'vitest';
 import { ExecutionRunStartCliInputSchema, bindExecutionRunStartCliInput, readExecutionRunCliBackendTarget } from './executionRunCli.js';
+import { ExecutionRunStartRequestSchema } from '../../execution/runs/startRequest.js';
 import { readActionCliDerivedDefault } from '../actionCliProjection.js';
+import { actionInputValidationFailure } from '../executor/actionInputValidation.js';
 
 describe('friendly execution Run target', () => {
   it('keeps npm first-party Agents qualified instead of inferring bundled routing from their namespace', () => {
@@ -22,6 +24,27 @@ describe('friendly execution Run target', () => {
     const explicit = ExecutionRunStartCliInputSchema.parse({ sessionId: null, cwd: '/repo', intent: 'delegate', agent: 'codex' });
     expect(bindExecutionRunStartCliInput(explicit)).toMatchObject({ sessionId: null, cwd: '/repo' });
     expect(bindExecutionRunStartCliInput({})).toEqual({});
+  });
+
+  it('says what to correct for several Agents or an unknown permission mode, without echoing the value', () => {
+    const parsed = ExecutionRunStartCliInputSchema.safeParse({ intent: 'review', agent: 'claude,codex', permissionMode: 'secret-mode' });
+    if (parsed.success) throw new Error('Expected a refusal');
+    const failure = actionInputValidationFailure(parsed.error);
+    expect(failure.details.issues).toEqual([
+      expect.objectContaining({ path: ['agent'], message: 'Agent must identify one concrete execution target' }),
+      expect.objectContaining({ path: ['permissionMode'], message: 'Invalid execution run permission mode' }),
+    ]);
+    expect(JSON.stringify(failure)).not.toMatch(/claude,codex|secret-mode/);
+  });
+
+  it('says a delegate Run needs instructions', () => {
+    const parsed = ExecutionRunStartRequestSchema.safeParse({ intent: 'delegate', permissionMode: 'read_only',
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } });
+    if (parsed.success) throw new Error('Expected a refusal');
+    expect(actionInputValidationFailure(parsed.error).details.issues).toEqual([
+      expect.objectContaining({ path: ['instructions'], message: 'Delegate and plan runs require non-empty instructions' }),
+    ]);
   });
 
   it('rejects invalid cwd and unknown friendly fields', () => {

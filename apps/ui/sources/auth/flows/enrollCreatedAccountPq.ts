@@ -6,7 +6,6 @@ import {
     type AccountPqEnrollmentMutationRequestV1,
     type AccountPqEnrollmentMutationResponseV1,
 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
-import { AccountPqModuleLoadError } from '@happier-dev/protocol/crypto/accountPqModuleLoadError';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AccountRecipientKeyUnavailableResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
@@ -14,7 +13,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { AccountRecipientKeyUnavailableError, requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
-import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { isSameAuthBearerSignIn, resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
@@ -28,7 +27,7 @@ export class AccountPqEnrollmentConflictError extends Error {
 }
 
 export type CreatedAccountHome = Pick<Parameters<typeof createServerFetchAtEndpoint>[0],
-    'endpointUrl' | 'homeCarrier'> & Readonly<{
+    'endpointUrl' | 'homeCarrier' | 'certificateEndpoint'> & Readonly<{
         runtimeOrigin?: string | null;
         canonicalServerUrl: string;
         serverId: string;
@@ -98,15 +97,16 @@ export async function ensureRecoveryAccountPqRecipientAtHome(
 export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: string): Promise<boolean> {
     const readCredential = () => TokenStorage.getCredentialsForServerUrl(home.canonicalServerUrl, { serverId: home.serverId });
     const credentials = await readCredential();
-    if (home.isCurrent?.() === false || credentials?.token !== token || !('secret' in credentials)
+    if (home.isCurrent?.() === false || !credentials || !isSameAuthBearerSignIn(credentials.token, token) || !('secret' in credentials)
         || credentials.custody === 'historical' || credentials.recoveryLocator) return false;
 
-    const accountId = parseToken(token);
+    const accountId = parseToken(credentials.token);
     const credentialScopeKey = resolveAuthCredentialsScopeKey(credentials);
     const requestFor = (current: AuthCredentials) => createServerFetchAtEndpoint({
         endpointUrl: home.endpointUrl, serverId: home.serverId, credentials: current,
         ...(home.runtimeOrigin ? { runtimeOrigin: home.runtimeOrigin } : {}),
         ...(home.homeCarrier ? { homeCarrier: home.homeCarrier } : {}),
+        ...(home.certificateEndpoint ? { certificateEndpoint: home.certificateEndpoint } : {}),
     });
     let mutationCredentials: AuthCredentials = credentials;
     const credentialIsCurrent = async () => {
@@ -133,7 +133,7 @@ export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: st
             recoverySecret.fill(0);
         }
     } catch (error) {
-        if (error instanceof AccountPqModuleLoadError && !await credentialIsCurrent()) return false;
+        if (!await credentialIsCurrent()) return false;
         throw error;
     }
     return await credentialIsCurrent();

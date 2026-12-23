@@ -13,7 +13,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { openSessionMessageContent } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionMessageContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 
 const textEncoder = new TextEncoder();
 const DEFAULT_MESSAGE_ACTION_REFERENCE_RESOLVE_TIMEOUT_MS = 10_000;
@@ -264,8 +264,8 @@ export async function resolveMessageActionReferenceSnapshotV1(params: Readonly<{
 
 /**
  * Reads one exact current row through the established Session transport and
- * crypto owner. The caller supplies current Account credentials only; machine
- * encryption material is never accepted here. A changed page reference is
+ * crypto owner. A caller that just authorized the same Session may carry that
+ * read's opened content context. A changed page reference is
  * returned for the pure resolver to classify as stale.
  */
 export async function readCurrentMessageActionReferenceRowV1(params: Readonly<{
@@ -273,6 +273,7 @@ export async function readCurrentMessageActionReferenceRowV1(params: Readonly<{
   token: string;
   reference: MessageActionReferenceV1;
   durableMessage: Extract<MessageActionDurableResolutionV1, { status: 'available' }>['message'];
+  openedSession?: Readonly<{ sessionId: string; crypto: SessionStoredContentCryptoContext }>;
   signal?: AbortSignal;
 }>): Promise<CurrentMessageActionReferenceRowV1 | null> {
   const reference = MessageActionReferenceV1Schema.safeParse(params.reference);
@@ -280,13 +281,20 @@ export async function readCurrentMessageActionReferenceRowV1(params: Readonly<{
 
   try {
     throwIfAborted(params.signal);
-    const sessionTransport = await resolveSessionTransportContext({
-      reason: 'session-action',
-      credentials: params.credentials,
-      idOrPrefix: reference.data.sessionId,
-    });
-    throwIfAborted(params.signal);
-    if (!sessionTransport.ok || sessionTransport.sessionId !== reference.data.sessionId) return null;
+    let crypto: SessionStoredContentCryptoContext;
+    if (params.openedSession) {
+      if (params.openedSession.sessionId !== reference.data.sessionId) return null;
+      crypto = params.openedSession.crypto;
+    } else {
+      const sessionTransport = await resolveSessionTransportContext({
+        reason: 'session-action',
+        credentials: params.credentials,
+        idOrPrefix: reference.data.sessionId,
+      });
+      throwIfAborted(params.signal);
+      if (!sessionTransport.ok || sessionTransport.sessionId !== reference.data.sessionId) return null;
+      crypto = sessionTransport;
+    }
 
     const page = await fetchEncryptedTranscriptMessagesPage({
       token: params.credentials.token,
@@ -317,7 +325,7 @@ export async function readCurrentMessageActionReferenceRowV1(params: Readonly<{
       return null;
     }
 
-    const decryptedContent = openSessionMessageContent({ ...sessionTransport, content: content.data });
+    const decryptedContent = openSessionMessageContent({ ...crypto, content: content.data });
     if (decryptedContent === null) return null;
 
     return {

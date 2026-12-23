@@ -1,0 +1,59 @@
+import { z } from 'zod/v4';
+import type { $ZodType } from 'zod/v4/core';
+import { ArtifactRevisionV1Schema, CanvasArtifactRefV1Schema } from '@happier-dev/plugin-sdk/resources';
+
+import { DesignExplorationModeSchema, DesignPanelPreviousSchema, designPanelVariantRevisionKey } from '../workflows/designPanelResults.js';
+import { designId } from './designMarkup.js';
+
+// Keep declaration emit on public Zod types while reusing the SDK validator.
+const artifactRef: $ZodType<z.output<typeof CanvasArtifactRefV1Schema>> = CanvasArtifactRefV1Schema;
+
+export const DesignPinnedFrameSchema = z.strictObject({
+    ref: artifactRef,
+    revision: ArtifactRevisionV1Schema,
+    frameId: designId,
+    frameRevision: z.number().int().positive(),
+});
+type PinnedFrame = z.infer<typeof DesignPinnedFrameSchema>;
+
+export const DesignPanelKeepSchema = DesignPinnedFrameSchema.extend({ nodeIds: z.array(designId).min(1) });
+export const DesignExplorePartSchema = DesignPinnedFrameSchema.extend({ nodeId: designId, name: z.string().min(1), designName: z.string().min(1) });
+export const DesignExploreAttachmentValueSchema = z.strictObject({
+    intent: z.literal('explore'),
+    mode: DesignExplorationModeSchema,
+    previous: DesignPanelPreviousSchema,
+    parts: z.array(DesignExplorePartSchema),
+});
+export type DesignExplorePart = z.infer<typeof DesignExplorePartSchema>;
+export type DesignExploreAttachmentValue = z.infer<typeof DesignExploreAttachmentValueSchema>;
+
+export function designExploreBadge(value: DesignExploreAttachmentValue) {
+    const modeLabel = value.mode === 'styles' ? 'Styles' : 'Approaches';
+    const count = value.parts.length;
+    return {
+        ...value,
+        label: count ? `Explore · ${modeLabel} · ${count} ${count === 1 ? 'part' : 'parts'}` : `Explore · ${modeLabel}`,
+        parts: value.parts.map(part => ({ ...part, key: designExplorePartKey(part) })),
+    };
+}
+
+function pinnedFrameKey({ ref, revision, frameId, frameRevision }: PinnedFrame) {
+    return JSON.stringify([designPanelVariantRevisionKey({ ...ref, revision }), frameId, frameRevision]);
+}
+
+export function designExploreDispatchContext(value: DesignExploreAttachmentValue) {
+    if (value.parts.length === 0) return value;
+    const keepByFrame = new Map<string, z.infer<typeof DesignPanelKeepSchema>>();
+    for (const part of value.parts) {
+        const { ref, revision, frameId, frameRevision, nodeId } = part;
+        const key = pinnedFrameKey(part);
+        const frame = keepByFrame.get(key);
+        if (frame) frame.nodeIds.push(nodeId);
+        else keepByFrame.set(key, { ref, revision, frameId, frameRevision, nodeIds: [nodeId] });
+    }
+    return { ...value, keep: [...keepByFrame.values()] };
+}
+
+export function designExplorePartKey(part: DesignExplorePart) {
+    return JSON.stringify([pinnedFrameKey(part), part.nodeId]);
+}

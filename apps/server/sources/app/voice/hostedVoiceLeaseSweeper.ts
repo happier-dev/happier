@@ -5,7 +5,7 @@ import { getDbProviderFromEnv } from "@/storage/prisma";
 import { storageSql } from "@/storage/storageSql";
 import { log } from "@/utils/logging/log";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
-import { getHostedVoiceLeaseRecoveryDeadlineMs, hostedVoiceLeaseHeartbeatWhere, voiceReconnectWindowMs } from "./hostedVoiceLeaseLifecycle";
+import { hostedVoiceLeaseHeartbeatWhere, voiceReconnectWindowMs } from "./hostedVoiceLeaseLifecycle";
 import { inHostedVoiceWrite } from "./inHostedVoiceWrite";
 
 /** Bounded sweep batch size so stale/expired lease storms never hold Serializable locks across unbounded sets. */
@@ -88,44 +88,57 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
         };
     }
     // Unclaimed reservations can still be claimed before expiry (and /claim calls wake());
-    // arm directly for the exact earliest deadline across remaining leases instead of polling every 15s.
-    const earliestByExpiry = await db.voiceSessionLease.findFirst({
-        where: { ...unsettled, OR: [claimed, { expiresAt: { gt: now } }] },
-        orderBy: [{ expiresAt: "asc" }, { id: "asc" }],
-        select: { id: true, expiresAt: true, claimedAt: true, lastHeartbeatAt: true, endedAt: true },
-    });
-    if (earliestByExpiry === null) {
+    // compute the exact earliest recovery deadline across all remaining leases in one SQL aggregate.
+    const { sql, identifier: id } = storageSql();
+    const provider = getDbProviderFromEnv(process.env, 'postgres');
+    const nowValue = provider === 'sqlite' ? now.getTime() : now;
+    const parseTimestamp = (value: Date | number | bigint | string | null | undefined): number | null => {
+        if (value === null || value === undefined) return null;
+        if (value instanceof Date) return value.getTime();
+        if (typeof value === 'bigint') return Number(value);
+        if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+        const parsed = Date.parse(value);
+        return Number.isFinite(parsed) ? parsed : null;
+    };
+    const [remaining] = await db.$queryRaw<Array<{
+        remainingCount: number | bigint;
+        minEndedAt: Date | number | bigint | string | null;
+        minLastHeartbeatAt: Date | number | bigint | string | null;
+        minClaimedOnlyAt: Date | number | bigint | string | null;
+        minRelevantExpiresAt: Date | number | bigint | string | null;
+    }>>(sql.sql`
+        SELECT
+            COUNT(*) AS ${id('remainingCount')},
+            MIN(CASE WHEN ${id('claimedAt')} IS NOT NULL AND ${id('providerConversationId')} IS NOT NULL
+                AND ${id('endedAt')} IS NOT NULL THEN ${id('endedAt')} END) AS ${id('minEndedAt')},
+            MIN(CASE WHEN ${id('claimedAt')} IS NOT NULL AND ${id('providerConversationId')} IS NOT NULL
+                AND ${id('endedAt')} IS NULL AND ${id('lastHeartbeatAt')} IS NOT NULL THEN ${id('lastHeartbeatAt')} END) AS ${id('minLastHeartbeatAt')},
+            MIN(CASE WHEN ${id('claimedAt')} IS NOT NULL AND ${id('providerConversationId')} IS NOT NULL
+                AND ${id('endedAt')} IS NULL AND ${id('lastHeartbeatAt')} IS NULL THEN ${id('claimedAt')} END) AS ${id('minClaimedOnlyAt')},
+            MIN(CASE WHEN (${id('claimedAt')} IS NULL OR ${id('providerConversationId')} IS NULL)
+                AND ${id('expiresAt')} > ${nowValue} THEN ${id('expiresAt')}
+                WHEN ${id('claimedAt')} IS NOT NULL AND ${id('providerConversationId')} IS NOT NULL
+                AND ${id('endedAt')} IS NOT NULL THEN ${id('expiresAt')} END) AS ${id('minRelevantExpiresAt')}
+        FROM ${id('VoiceSessionLease')} lease
+        WHERE lease.${id('providerId')} = ${hostedRealtimeBridgeProviderId}
+          AND NOT EXISTS (SELECT 1 FROM ${id('VoiceConversation')} completed
+              WHERE completed.${id('leaseId')} = lease.${id('id')})
+          AND ((lease.${id('claimedAt')} IS NOT NULL AND lease.${id('providerConversationId')} IS NOT NULL)
+              OR lease.${id('expiresAt')} > ${nowValue})`);
+    const remainingCount = Number(remaining?.remainingCount ?? 0);
+    if (remainingCount === 0) {
         return { hasRemaining: false, nextSweepAt: null };
     }
-    let nextDeadlineMs = getHostedVoiceLeaseRecoveryDeadlineMs(earliestByExpiry, retryAtMs);
-    const [earliestEnded, earliestHeartbeated, earliestClaimedOnly, earliestRelevantExpiry] = await Promise.all([
-        db.voiceSessionLease.findFirst({
-            where: { ...unsettled, ...claimed, endedAt: { not: null } },
-            orderBy: [{ endedAt: "asc" }, { id: "asc" }],
-            select: { endedAt: true, expiresAt: true },
-        }),
-        db.voiceSessionLease.findFirst({
-            where: { ...unsettled, ...claimed, endedAt: null, lastHeartbeatAt: { not: null } },
-            orderBy: [{ lastHeartbeatAt: "asc" }, { id: "asc" }],
-            select: { lastHeartbeatAt: true, claimedAt: true, expiresAt: true },
-        }),
-        db.voiceSessionLease.findFirst({
-            where: { ...unsettled, ...claimed, endedAt: null, lastHeartbeatAt: null },
-            orderBy: [{ claimedAt: "asc" }, { id: "asc" }],
-            select: { claimedAt: true, expiresAt: true },
-        }),
-        earliestByExpiry.claimedAt && !earliestByExpiry.endedAt
-            ? db.voiceSessionLease.findFirst({
-                where: { ...unsettled, expiresAt: { gt: now }, OR: [{ claimedAt: null }, { ...claimed, endedAt: { not: null } }] },
-                orderBy: [{ expiresAt: "asc" }, { id: "asc" }],
-                select: { expiresAt: true },
-            }) : null,
-    ]);
-    for (const candidate of [earliestEnded, earliestHeartbeated, earliestClaimedOnly, earliestRelevantExpiry]) {
-        if (candidate) {
-            nextDeadlineMs = Math.min(nextDeadlineMs, getHostedVoiceLeaseRecoveryDeadlineMs(candidate, retryAtMs));
-        }
-    }
+    let nextDeadlineMs = Number.POSITIVE_INFINITY;
+    const minEndedAtMs = parseTimestamp(remaining?.minEndedAt);
+    if (minEndedAtMs !== null) nextDeadlineMs = Math.min(nextDeadlineMs, minEndedAtMs + voiceReconnectWindowMs);
+    const minLastHeartbeatAtMs = parseTimestamp(remaining?.minLastHeartbeatAt);
+    if (minLastHeartbeatAtMs !== null) nextDeadlineMs = Math.min(nextDeadlineMs, minLastHeartbeatAtMs + voiceHeartbeatGraceMs);
+    const minClaimedOnlyAtMs = parseTimestamp(remaining?.minClaimedOnlyAt);
+    if (minClaimedOnlyAtMs !== null) nextDeadlineMs = Math.min(nextDeadlineMs, minClaimedOnlyAtMs + voiceHeartbeatGraceMs);
+    const minRelevantExpiresAtMs = parseTimestamp(remaining?.minRelevantExpiresAt);
+    if (minRelevantExpiresAtMs !== null) nextDeadlineMs = Math.min(nextDeadlineMs, minRelevantExpiresAtMs);
+    if (!Number.isFinite(nextDeadlineMs)) nextDeadlineMs = retryAtMs;
     if (hadSettlementRefusal && nextDeadlineMs <= now.getTime()) {
         nextDeadlineMs = retryAtMs;
     }

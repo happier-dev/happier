@@ -5,7 +5,7 @@ import {
     projectSessionSharedMetadataV1,
 } from '@happier-dev/protocol';
 import { ACCOUNT_PLAN_GET_ACTION_ID, SESSION_ORGANIZATION_PIN_SET_ACTION_ID_V1, SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1, SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { getActionSpec } from '@happier-dev/protocol/actions';
+import { getActionSpec, READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SESSION_RETENTION_SUMMARY_PATH_V1, SessionRetentionSummaryV1Schema } from '@happier-dev/protocol/retention/sessionRetentionSummaryV1';
 import { makeExternalSessionHistoricalImportBatchIdV1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
@@ -357,6 +357,57 @@ describe('session retention routes', () => {
         }
     });
 
+    it('refuses Keep with a Read-only key and allows status reads only for its named Session', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const archivedAt = new Date();
+        const [inScope, outOfScope] = await Promise.all([0, 1].map(() => db.session.create({ data: {
+            accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}',
+            active: false, currentStorageState: 'hosted', archivedAt,
+        } })));
+        const { token } = await auth.createApiToken({
+            accountId: owner.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(owner.id, 'Read-only for one Session'),
+            grant: {
+                ...API_TOKEN_FULL_GRANT_V1,
+                approve: false,
+                approvalProfile: { profileId: READ_ONLY_APPROVAL_PROFILE_ID },
+                targets: { sessions: [inScope.id], machines: [] },
+            },
+        });
+        const headers = {
+            ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+            authorization: `Bearer ${token}`,
+        };
+
+        await withAuthenticatedTestApp(app => {
+            registerSessionLeavingRoutes(app);
+            registerSessionListingRoutes(app);
+            registerExternalActionRoutes(app);
+        }, async app => {
+            const keep = await app.inject({
+                method: 'POST', url: `/v1/actions/${SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1}`, headers,
+                payload: { v: 1, requestId: crypto.randomUUID(), input: { sessionId: inScope.id } },
+            });
+            expect(keep.statusCode, keep.body).toBe(403);
+            expect(keep.json()).toMatchObject({ error: 'credential_scope_denied' });
+            await expect(db.session.findUniqueOrThrow({
+                where: { id: inScope.id }, select: { archivedAt: true },
+            })).resolves.toEqual({ archivedAt });
+
+            const readStatus = (sessionId: string) => app.inject({
+                method: 'GET', url: `/v2/sessions/${sessionId}?projection=status`, headers,
+            });
+            const allowed = await readStatus(inScope.id);
+            expect(allowed.statusCode, allowed.body).toBe(200);
+            expect(allowed.json()).toMatchObject({ session: { id: inScope.id, archivedAt: archivedAt.getTime() } });
+
+            const denied = await readStatus(outOfScope.id);
+            expect(denied.statusCode, denied.body).toBe(403);
+            expect(denied.json()).toMatchObject({ error: 'credential_scope_denied' });
+        }, { authentication: 'real' });
+    });
+
     it('keeps an archived leaving Session atomically and leaves a quota-refused Session archived and due', async () => {
         const now = new Date();
         vi.stubEnv('HAPPIER_SERVER_RETENTION__ENABLED', 'true');
@@ -467,18 +518,6 @@ describe('session retention routes', () => {
             expect(invoked.json()).toMatchObject({ pin: { sessionId: first.id, listPinned: true } });
             expect((await detail(first.id)).session.archivedAt ?? null).toBeNull();
 
-            await archive(first.id);
-            const tool = await app.inject(remoteMcpTestRequest({
-                method: 'POST', url: '/mcp', headers: bearer(keepOnly.token),
-                payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
-                    name: getActionSpec(SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1).bindings?.mcpToolName,
-                    arguments: { sessionId: first.id },
-                } },
-            }));
-            expect(tool.statusCode, tool.body).toBe(200);
-            expect(tool.json().result.isError, tool.body).toBeUndefined();
-            expect((await detail(first.id)).session.archivedAt ?? null).toBeNull();
-
             // The SDK sends Keep as an untargeted clear envelope: the Session has no Machine, and Home executes it.
             const keepAction = (token: string, sessionId: string) => app.inject({
                 method: 'POST', url: `/v1/actions/${SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1}`, headers: bearer(token),
@@ -490,6 +529,18 @@ describe('session retention routes', () => {
             expect(executed.json(), executed.body).toMatchObject({
                 execution: { ok: true, result: { pin: { sessionId: first.id, listPinned: true } } },
             });
+            expect((await detail(first.id)).session.archivedAt ?? null).toBeNull();
+
+            await archive(first.id);
+            const tool = await app.inject(remoteMcpTestRequest({
+                method: 'POST', url: '/mcp', headers: bearer(keepOnly.token),
+                payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
+                    name: getActionSpec(SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1).bindings?.mcpToolName,
+                    arguments: { sessionId: first.id },
+                } },
+            }));
+            expect(tool.statusCode, tool.body).toBe(200);
+            expect(tool.json().result.isError, tool.body).toBeUndefined();
             expect((await detail(first.id)).session.archivedAt ?? null).toBeNull();
 
             // A token limited to one Session keeps no other, though its Account owns both.

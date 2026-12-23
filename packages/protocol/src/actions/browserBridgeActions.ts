@@ -14,6 +14,7 @@ export type BrowserBridgeTabReferenceV1 = z.infer<typeof BrowserBridgeTabReferen
 
 export const BrowserBridgeStatusInputV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.optional(Id),
+  browserSessionId: z.optional(Id),
 }));
 
 /** Chrome's own tab group colours. */
@@ -51,8 +52,18 @@ export type BrowserBridgeTabGroupSummaryV1 = z.infer<typeof BrowserBridgeTabGrou
 export const BrowserBridgeStatusResultV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.enum(['connected', 'disconnected', 'not_installed', 'policy_disabled']),
   browserName: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  // Effective for the admitted scope. The native connection retains its physical capability.
+  supportsCdpAutomation: z.optional(z.boolean()),
   attachedTabCount: z.number().check(z.int(), z.nonnegative()),
   groups: z.optional(z.array(BrowserBridgeTabGroupSummaryV1Schema)),
+}));
+export type BrowserBridgeStatusResultV1 = z.infer<typeof BrowserBridgeStatusResultV1Schema>;
+
+/** Park a Machine-scoped status read until the bridge reports different facts. */
+export const BrowserBridgeStatusWatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  machineId: Id,
+  browserSessionId: BrowserBridgeStatusInputV1Schema.shape.browserSessionId,
+  known: BrowserBridgeStatusResultV1Schema,
 }));
 
 export const BrowserBridgeInstallHostInputV1Schema = lazyZodSchema(() => z.strictObject({

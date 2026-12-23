@@ -83,6 +83,24 @@ describe('Machine Security grade summary', () => {
     expect(screen.getTextContent()).toContain(title);
     expect(screen.getTextContent()).not.toContain(t('machineDetailPage.security.securityWaiting', { count: 3 }));
   });
+  it('says a passed updates check has no security updates and counts the others, never "N updates waiting" under Passed', async () => {
+    const observation = { status: 'satisfied', pendingSecurity: 0, pendingAll: 58, rebootNeeded: false } as const;
+    const screen = await renderScreen(<MachineSecurityGradeSummary
+      view={{ kind: 'ready', result: {
+        grade: { kind: 'graded', band: 'A' }, updates: observation,
+        rows: [{ check: 'osUpdates', state: 'pass' }, { check: 'rebootRequired', state: 'pass' }],
+      } }}
+      machineName="shop-prod" updates={observation}
+      fix={{ onFix: vi.fn(), onRecover: vi.fn(), onRecheck: vi.fn(), busy: false, canFix: true, canRecheck: true }}
+    />);
+    expect(screen.findByTestId('machine-security-grade-pass')
+      ?.findAll((node) => node.props?.testID === 'machine-security-grade-row-osUpdates').length).toBeGreaterThan(0);
+    const words = screen.getTextContent();
+    expect(words).toContain(t('machineDetailPage.security.noSecurityWaiting'));
+    expect(words).toContain(t('machineDetailPage.security.othersWaiting', { count: 58 }));
+    expect(words).not.toContain(t('machineDetailPage.security.updatesWaiting', { count: 58 }));
+  });
+
   it('uses the projected risk for each failing dot and segment, with amber for older results', async () => {
     const { screen } = await render({
       kind: 'ready',

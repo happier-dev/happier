@@ -194,4 +194,4 @@ it('adds, edits, removes and restores a source without provider reads or losing 
     { v: 1, entryRef, sourceInstanceId }));
   expect(detail).toMatchObject({ kind: 'read', linkedSessions: [{ sessionId }] });
   expect(github!.entries().length, 'Source metadata lifecycle must not read GitHub').toBe(providerReadsBefore);
-}, 0);
+});

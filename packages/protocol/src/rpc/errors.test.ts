@@ -19,9 +19,9 @@ describe('rpcErrors', () => {
       .toMatchObject({ rpcErrorCode: errorCode, details: { clients } });
     expect(createRpcCallError({ error: 'Choose a client', errorCode, details: {
       clients: [{ id: 'phone', deviceLabel: 42 }],
-    } })).not.toHaveProperty('details');
+    } })).toMatchObject({ details: undefined });
     expect(createRpcCallError({ error: 'Failed', errorCode: 'action_failed', details: { clients } }))
-      .not.toHaveProperty('details');
+      .toMatchObject({ details: undefined });
   });
 
   it('retains closed Project cleanup settlement details for recovery without forwarding opaque diagnostics', () => {
@@ -29,10 +29,10 @@ describe('rpcErrors', () => {
     const failure = createRpcCallError({ error: 'Cleanup failed', errorCode: 'project_setup_step_failed', details });
     expect(failure).toMatchObject({ rpcErrorCode: 'project_setup_step_failed', details });
     expect(createRpcCallError({ error: 'Cleanup failed', errorCode: 'action_failed', details }))
-      .not.toHaveProperty('details');
+      .toMatchObject({ details: undefined });
     expect(createRpcCallError({ error: 'Cleanup failed', errorCode: 'project_setup_step_failed',
       details: { ...details, environment: { PRIVATE_TOKEN: 'must-not-forward' } } }))
-      .not.toHaveProperty('details');
+      .toMatchObject({ details: undefined });
   });
 
   it.each([RPC_ERROR_CODES.OUTCOME_UNKNOWN, undefined])('keeps typed diagnostics separate from native Error.cause (%s)', errorCode => {

@@ -43,11 +43,13 @@ import {
 import {
   createStubGithubTransport,
   githubChecksBatchResponse,
+  githubChecksRollupCounts,
   readRecordedJsonBody,
   type StubHttpResponse,
 } from '../../triage/testkit/githubTriage.test-support.js';
 import { renderSurface } from '../renderSurface.js';
-import { TriagePostMutationCompletionProvider } from '@happier-dev/triage-sources/ui';
+import { TriageEvidenceDisclosureProvider, TriagePostMutationCompletionProvider, useTriageEvidenceDisclosure,
+  type TriageDetailStatusOfferV1 } from '@happier-dev/triage-sources/ui';
 import { useTriagePostMutationRow } from '../../../../triage/src/ui/detail/useTriagePostMutationRow.js';
 import { readTriageSelectedObservationV1 } from '../../../../triage/src/ui/window/selectedObservation.js';
 import { reobserveTriageEntry } from '../../../../triage/src/actions/reobserveEntry.js';
@@ -285,13 +287,15 @@ describe('mounted GitHub Checks refresh', () => {
 
   async function mountChecks(pollInterval?: string) {
     const scope = createTriageEphemeralSharedScopeFixture();
-    let head = openingHead;
+    let head: string = openingHead;
     let inProgress = true;
     let rateLimited = false;
+    let failContinuation = false;
+    let overviewRequestId: string | undefined;
     let refuseNextHead = false;
     let body = 'Initial pull request description.';
     let foreground = true;
-    const transport = createStubGithubTransport({ respond: request => {
+    const transport = createStubGithubTransport({ respond: (request): StubHttpResponse | undefined => {
       const path = new URL(request.url).pathname;
       if (path.endsWith('/pulls/1284')) {
         if (head === nextHead && refuseNextHead) {
@@ -310,7 +314,7 @@ describe('mounted GitHub Checks refresh', () => {
       } };
       if (path.endsWith('/actions/runs/81/attempts/2/jobs')) return { status: 200, body: { total_count: 0, jobs: [] } };
       if (path !== '/graphql') return undefined;
-      const { query } = readRecordedJsonBody(request) as { query: string };
+      const { query, variables } = readRecordedJsonBody(request) as { query: string; variables: { cursor: string | null } };
       if (!query.includes('query Checks')) {
         const empty = { nodes: [], pageInfo: { hasPreviousPage: false, hasNextPage: false } };
         return { status: 200, body: { data: { repository: {
@@ -318,6 +322,7 @@ describe('mounted GitHub Checks refresh', () => {
           pullRequest: { comments: empty, reviewThreads: empty, reviews: empty, reviewRequests: empty },
         } } } };
       }
+      if (failContinuation && variables.cursor === 'next-checks') throw new Error('Checks transport disconnected');
       if (rateLimited) return { status: 429, headers: {
         'retry-after': '90', 'x-github-request-id': 'checks-429',
       }, body: { message: 'Rate limited' } };
@@ -334,7 +339,7 @@ describe('mounted GitHub Checks refresh', () => {
         databaseId: Number(GITHUB_FIXTURE_REPOSITORY_ID),
         pullRequest: { id: GITHUB_PULL_REQUEST_RESPONSE.node_id, headRefOid: head,
           commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: {
-            nodes: [node], pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [node], pageInfo: { hasNextPage: failContinuation, endCursor: failContinuation ? 'next-checks' : null },
           } } } }] },
         },
       } } } };
@@ -370,13 +375,14 @@ describe('mounted GitHub Checks refresh', () => {
         launchInput: launch('checks'),
         surfaceContext: createSurfaceContextFixture(),
         adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope }),
-        handlers: { watchResource: async () => ({}), executeAction: async ({ action, input, signal }) => {
+        handlers: { watchResource: async () => ({}), executeAction: async ({ action, input, requestId, signal }) => {
           if (typeof action === 'string') return invokeSourcePanelFixtureAction(scope, action, input, detail.context, signal);
           if (action.pluginId !== GITHUB_PLUGIN_ID || input === undefined) throw new Error('Expected a registered GitHub read');
           try {
-            return await plugin.invokeAction(action.localId, input, { surface: 'ui', signal });
+            return await plugin.invokeAction(action.localId, input, { surface: 'ui', requestId, signal });
           } finally {
             if (action.localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview) {
+              overviewRequestId = requestId;
               const complete = overviewSettled;
               overviewSettled = undefined;
               complete?.();
@@ -409,6 +415,8 @@ describe('mounted GitHub Checks refresh', () => {
         await act(async () => { await detail.updateLaunchInput(launch('checks')); });
         await act(async () => { await openedNewHead; });
       },
+      failNextChecksPage: () => { failContinuation = true; },
+      overviewRequestId: () => overviewRequestId,
       rateLimit: (limited: boolean) => { rateLimited = limited; },
       show: async (panel: 'checks' | 'activity' | 'overview') => act(async () => { await detail.updateLaunchInput(launch(panel)); }),
       setForeground: async (visible: boolean) => {
@@ -522,6 +530,26 @@ describe('mounted GitHub Checks refresh', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('shows the request ID when a later Checks page loses transport after metadata succeeds', async () => {
+    vi.useFakeTimers();
+    try {
+      const checks = await mountChecks();
+      const openingRequestId = checks.overviewRequestId();
+      checks.failNextChecksPage();
+      await advance(60_000);
+
+      expect(checks.readCounts()).toEqual({ overview: 2, checks: 3 });
+      await expect(checks.detail.getByText('First build')).resolves.toBeDefined();
+      const details = await checks.detail.getByRole('button', { name: 'Details' });
+      await act(async () => { await checks.detail.press(details); });
+      await expect(checks.detail.getByText('github_request_failed')).resolves.toBeDefined();
+      const failedRequestId = checks.overviewRequestId();
+      expect(failedRequestId).toEqual(expect.any(String));
+      expect(failedRequestId).not.toBe(openingRequestId);
+      await expect(checks.detail.getByText(failedRequestId!)).resolves.toBeDefined();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('keeps fresh PR content when only the same-head rollup is rate limited', async () => {
     vi.useFakeTimers();
     try {
@@ -594,15 +622,14 @@ describe('registered GitHub detail read dispatch', () => {
         }
         const pageInfo = { hasPreviousPage: false, hasNextPage: false };
         const empty = { nodes: [], pageInfo };
-        const pullRequest = query.includes('GithubFeedbackThreads') ? {
-          reviewThreads: { nodes: [{ id: 'PRRT_retained', isResolved: false, path: 'src/pump.ts', line: 42,
-            firstComment: { totalCount: 4, nodes: [{ id: 'PRRC_first', body: 'Keep the parent Feedback readable.', author: { login: 'reviewer' }, createdAt: '2026-08-09T13:00:00Z' }] },
-            comments: { nodes: [{ id: 'PRRC_latest', body: 'The latest reply remains readable.', author: { login: 'reviewer' }, createdAt: '2026-08-12T13:00:00Z' }],
-              pageInfo: { hasPreviousPage: true, startCursor: 'earlier-replies' } },
-          }], pageInfo },
-        } : query.includes('GithubFeedbackComments') ? { comments: empty }
-          : query.includes('GithubFeedbackReviews') ? { reviews: empty }
-            : query.includes('GithubFeedbackRequests') ? { reviewRequests: empty } : null;
+        const reviewThreads = { nodes: [{ id: 'PRRT_retained', isResolved: false, path: 'src/pump.ts', line: 42,
+          firstComment: { totalCount: 4, nodes: [{ id: 'PRRC_first', body: 'Keep the parent Feedback readable.', author: { login: 'reviewer' }, createdAt: '2026-08-09T13:00:00Z' }] },
+          comments: { nodes: [{ id: 'PRRC_latest', body: 'The latest reply remains readable.', author: { login: 'reviewer' }, createdAt: '2026-08-12T13:00:00Z' }],
+            pageInfo: { hasPreviousPage: true, startCursor: 'earlier-replies' } },
+        }], pageInfo };
+        const pullRequest = query.includes('GithubFeedbackAll') ? {
+          comments: empty, reviewThreads, reviews: empty, reviewRequests: empty, reviewDecision: null,
+        } : null;
         return pullRequest === null ? githubChecksBatchResponse(request)
           : { status: 200, body: { data: { repository: { databaseId: Number(GITHUB_FIXTURE_REPOSITORY_ID), pullRequest } } } };
       }
@@ -740,14 +767,37 @@ describe('registered GitHub detail read dispatch', () => {
     expect(document.body.textContent).toContain('The client reconnects in a loop after resume.');
   });
 
-  it('reuses opening PR detailData from get-github-entry without dispatching redundant read-github-overview or read-github-capabilities', async () => {
+  it('fills Status, Checks and Reviewers at the exact head after opening a GitHub pull request', async () => {
     const prBody = 'Initial PR body carried from get-github-entry.';
+    const head = GITHUB_PULL_REQUEST_RESPONSE.head.sha;
+    const check = { __typename: 'CheckRun', id: 'shell7-check', name: 'Shell 7 check',
+      status: 'COMPLETED', conclusion: 'SUCCESS', isRequired: false,
+      startedAt: '2026-12-21T19:48:37Z', completedAt: '2026-12-21T19:49:56Z' };
+    const countCommit = { oid: head, statusCheckRollup: { contexts: githubChecksRollupCounts([check]) } };
+    const detailCommit = { oid: head, statusCheckRollup: { contexts: {
+      nodes: [check], pageInfo: { hasNextPage: false, endCursor: null },
+    } } };
+    const reviewRequests = { nodes: [{ requestedReviewer: { __typename: 'User', login: 'qa-reviewer' } }],
+      pageInfo: { hasNextPage: false } };
     const transport = createStubGithubTransport({ respond: request => {
       const path = new URL(request.url).pathname;
       if (path.endsWith('/pulls/1284')) {
         return { status: 200, body: { ...GITHUB_PULL_REQUEST_RESPONSE, body: prBody } };
       }
-      if (path === '/graphql') return githubChecksBatchResponse(request);
+      if (path === '/graphql') {
+        const { query } = readRecordedJsonBody(request) as { query: string };
+        if (query.includes('checkRunCountsByState')) return githubChecksBatchResponse(request, {
+          pullRequest: { headRefOid: head, reviewDecision: 'REVIEW_REQUIRED', commits: { nodes: [{ commit: countCommit }] } },
+        });
+        if (query.includes('query Checks')) return { status: 200, body: { data: { repository: {
+          databaseId: Number(GITHUB_FIXTURE_REPOSITORY_ID),
+          pullRequest: {
+            id: GITHUB_PULL_REQUEST_RESPONSE.node_id, headRefOid: head, mergeStateStatus: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED',
+            reviews: { nodes: [], pageInfo: { hasPreviousPage: false } }, reviewRequests,
+            commits: { nodes: [{ commit: detailCommit }] },
+          },
+        } } } };
+      }
       return undefined;
     } });
     const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
@@ -765,6 +815,13 @@ describe('registered GitHub detail read dispatch', () => {
     expect(native.overview).toMatchObject({ kind: 'overview', kindId: 'pull-request', body: prBody });
 
     const dispatchedActions: string[] = [];
+    const primaryWrite = { offer: () => {}, offerStatus: vi.fn<(status: TriageDetailStatusOfferV1 | null) => void>() };
+    function HeaderHost({ children }: Readonly<{ children: React.ReactNode }>) {
+      const disclosure = useTriageEvidenceDisclosure();
+      return <TriageEvidenceDisclosureProvider disclosure={{ ...disclosure, primaryWrite }}>
+        {children}
+      </TriageEvidenceDisclosureProvider>;
+    }
     const input = TriageDetailSurfaceInputV1Schema.parse({ ...opening, panel: 'overview', detailData: result.detailData,
       observation: { entryRef: { source: opening.observation.entryRef.source, ...result.localRef },
         observedAtMs: opening.observation.observedAtMs, locator: result.locator, snapshot: result.snapshot, viewer: result.viewer } });
@@ -774,7 +831,7 @@ describe('registered GitHub detail read dispatch', () => {
       detail = await createPluginUiTestkit({ identity: { instanceId: 'cold-pr-opening', mountNonce: 'cold-pr-opening' },
         authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' }, launchInput: input,
         surface: defineUiSurface(context => <SourcePanelActionsFixture scope={scope}>
-          {renderSurface({ ...context, launchInput: input }) as React.ReactNode}
+          <HeaderHost>{renderSurface({ ...context, launchInput: input }) as React.ReactNode}</HeaderHost>
         </SourcePanelActionsFixture>), surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
         handlers: { executeAction: async ({ action, input: actionInput, signal }) => {
           const localId = typeof action === 'string' ? action : action.localId;
@@ -786,7 +843,15 @@ describe('registered GitHub detail read dispatch', () => {
     });
     mounted.push(detail);
     expect(document.body.textContent).toContain(prBody);
-    expect(dispatchedActions.filter(id => id === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview)).toHaveLength(0);
+    await vi.waitFor(() => expect(primaryWrite.offerStatus).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: 'current', value: expect.objectContaining({
+        branch: expect.objectContaining({ headRevision: head }),
+        merge: expect.objectContaining({ state: 'blocked' }),
+        checks: expect.objectContaining({ passed: 1, total: 1 }),
+        review: expect.objectContaining({ decision: 'reviewRequired', reviewers: [expect.objectContaining({ name: 'qa-reviewer', verb: 'pending' })] }),
+      }),
+    })));
+    expect(dispatchedActions.filter(id => id === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview)).toHaveLength(1);
     expect(dispatchedActions.filter(id => id === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readCapabilities)).toHaveLength(0);
   });
   it('settles current after the second Unassign through the native completion owner', async () => {
@@ -1626,7 +1691,7 @@ describe('registered GitHub detail read dispatch', () => {
     expect(producerResults).toHaveLength(1);
   });
 
-  it('hands every changed file to the shared review and reads one diff only when the review asks for it', async () => {
+  it('hands every changed file to the shared review and opens a carried diff without another provider read', async () => {
     const { detail, transport, release } = await mountRegisteredFiles({ review: true });
     await act(async () => {
       release({
@@ -1657,7 +1722,8 @@ describe('registered GitHub detail read dispatch', () => {
       await act(async () => {});
       expect(document.body.textContent).toContain('open-line');
     });
-    expect(filesReads(), 'one file asked for is one read').toBe(listed + 1);
+    expect(listed).toBe(1);
+    expect(filesReads()).toBe(listed);
   });
 
   it('refuses a mis-bound registered producer rather than presenting its result as files', async () => {

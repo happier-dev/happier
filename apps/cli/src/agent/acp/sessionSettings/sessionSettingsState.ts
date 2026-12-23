@@ -1,6 +1,6 @@
 import { RequestError } from '@agentclientprotocol/sdk/unstable';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpRuntimeOptions, AgentSessionModelsSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 
@@ -44,6 +44,7 @@ export type SessionModel = {
 
 export type SessionModelState = {
   currentModelId: string;
+  currentModelEvidence?: NonNullable<AgentSessionModelsSnapshot['currentModelEvidence']>;
   availableModels: SessionModel[];
 };
 

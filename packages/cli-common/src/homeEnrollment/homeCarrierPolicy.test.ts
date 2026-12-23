@@ -220,14 +220,15 @@ describe('acquireHomeCarrierByPolicy', () => {
     expect(result).toEqual({ kind: 'https', runtimeOrigin: 'https://ingress.example.test/path' });
   });
 
-  it.each(['identity', 'config', 'protocol'])('does not fall back for %s failures', async () => {
+  it.each(['identity', 'config', 'protocol'])('preserves %s refusal without falling back', async cause => {
     const error = new Error('fail closed');
+    const classification = { fallbackAllowed: false, cause };
     await expect(acquireHomeCarrierByPolicy({
       descriptor,
       preferredTransport: 'iroh',
       acquireIroh: async () => { throw error; },
-      classifyFailure: () => ({ fallbackAllowed: false }),
-    })).resolves.toEqual({ kind: 'fail_closed', error, fallbackAllowed: false });
+      classifyFailure: () => classification,
+    })).resolves.toEqual({ kind: 'fail_closed', error, fallbackAllowed: false, classification });
   });
 
   it('recovers over declared HTTPS when Iroh acquisition is safely unavailable', async () => {
@@ -278,13 +279,14 @@ describe('acquireHomeCarrierByPolicy', () => {
   it.each([true, false])('tries Iroh after an application probe only when fallback is permitted (%s)', async fallbackAllowed => {
     const failure = new Error('Application probe failed');
     const probed: string[] = [];
+    const classification = { fallbackAllowed, cause: 'application-probe' };
     const acquireIroh = vi.fn(async () => ({
       homeServerIdentityId: descriptor.homeServerIdentityId, endpointId, status: 'ready' as const,
       value: null, release: async () => undefined,
     }));
     const result = await acquireHomeCarrierByPolicy({
       descriptor, preferredTransport: 'iroh', acquireIroh,
-      classifyFailure: () => ({ fallbackAllowed }),
+      classifyFailure: () => classification,
       probeApplicationOrigin: async origin => { probed.push(origin); throw failure; },
     });
     expect(probed).toEqual(['https://ingress.example.test/path']);
@@ -293,7 +295,7 @@ describe('acquireHomeCarrierByPolicy', () => {
       expect(acquireIroh).toHaveBeenCalledOnce();
       if (result.kind === 'iroh') await result.release();
     } else {
-      expect(result).toEqual({ kind: 'fail_closed', error: failure, fallbackAllowed: false });
+      expect(result).toEqual({ kind: 'fail_closed', error: failure, fallbackAllowed: false, classification });
       expect(acquireIroh).not.toHaveBeenCalled();
     }
   });

@@ -192,6 +192,26 @@ describe('SessionPaneHeader', () => {
         expect(screen.getTextContent()).toContain('2 need you');
     });
 
+    it('keeps the storage badge and folds the Agent badge when the header compacts', async () => {
+        const screen = await renderScreen(<SessionPaneHeader title="ALPHA project handoff"
+            subtitle="worktrees/alpha-handoff-2026" badges={['External', 'Codex']}
+            rightElement={React.createElement('Text', null, 'Session actions')} />);
+        const metadata = () => screen.findHostByTestId('session-header-metadata')!;
+        const layout = async (testID: string, width: number) => {
+            await act(async () => {
+                screen.findHostByTestId(testID)!.props.onLayout({ nativeEvent: { layout: { width, height: 20, x: 0, y: 0 } } });
+            });
+        };
+        await layout('session-header.actions', 180);
+        await layout('session-header.root', 320);
+        expect(metadata().findAll(node => node.props.accessibilityLabel === 'External').length).toBeGreaterThan(0);
+        expect(metadata().findAll(node => node.props.accessibilityLabel === 'Codex')).toHaveLength(0);
+        expect(screen.findHostByTestId('session-header-subtitle')).toBeTruthy();
+
+        await layout('session-header.root', 900);
+        expect(metadata().findAll(node => node.props.accessibilityLabel === 'Codex').length).toBeGreaterThan(0);
+    });
+
     it('keeps a phone navigation band: Back below the status bar, with session metadata', async () => {
         safeAreaState.initial.insets.top = 22;
         const onBack = vi.fn();

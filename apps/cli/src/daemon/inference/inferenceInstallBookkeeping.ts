@@ -2,6 +2,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
+import { DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR } from '@happier-dev/protocol/daemon/voiceInference';
+
 export type InferenceInstallProgress = Readonly<{
   phase: 'queued' | 'downloading' | 'verifying' | 'installing' | 'complete' | 'error';
   progress: number;
@@ -32,6 +34,7 @@ const INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC = 'inference_install_interrupted'
 function sanitizeInferenceInstallDiagnostic(value: string): string {
   return value === 'model_pack_sha256_mismatch'
     || value === INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC
+    || value === DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR
     ? value
     : INFERENCE_INSTALL_FAILED_DIAGNOSTIC;
 }
@@ -66,6 +69,8 @@ export type InferenceInstallBookkeeping = Readonly<{
     kind?: string | null;
     model?: string | null;
     onProgress?: (progress: InferenceInstallProgress) => Promise<void> | void;
+    /** The requester's cancel signal; an install it aborted is recorded as cancelled, not failed. */
+    cancelSignal?: AbortSignal | null;
     performInstall: (reportProgress: (progress: InferenceInstallProgress) => Promise<void>) => Promise<void>;
   }>) => Promise<void>;
   remove: (modelId: string) => Promise<void>;
@@ -234,7 +239,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
       await ensureLoaded();
       return Object.values(state.modelsById);
     },
-    install: async ({ modelId, version, manifestHash, kind = null, model = null, onProgress, performInstall }) => {
+    install: async ({ modelId, version, manifestHash, kind = null, model = null, onProgress, cancelSignal, performInstall }) => {
       await recover();
       const previousModel = readModel(modelId);
       const preserveInstalledIdentity =
@@ -353,7 +358,9 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
           // Installer/runtime failures can contain provider prose, local paths, or
           // credential material. Keep the original error for internal control flow,
           // but persist and project only the bounded host-owned public taxonomy.
-          message: error instanceof Error ? error.message : INFERENCE_INSTALL_FAILED_DIAGNOSTIC,
+          message: cancelSignal?.aborted
+            ? DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR
+            : error instanceof Error ? error.message : INFERENCE_INSTALL_FAILED_DIAGNOSTIC,
         });
         if (progressWriteError !== progressWriteErrorBeforeTerminal) {
           throw progressWriteError;

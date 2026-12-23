@@ -13,7 +13,7 @@ import { useWidgetFrameResourceActivity } from '@/components/widgets/frame/widge
 import { t } from '@/text';
 import { UsageBodyReadFailed, type UsageBodyProps, type UsageSuppliedBreakdown, type UsageWidgetPresentationInputs } from './usageBodyKit';
 import { UsageExactHistoryDemandContext } from './usageMountedControls';
-import { useUsageWidgetModel, useUsageWidgetDemandModel } from './usageWidgetBatch';
+import { UsageCoachGlanceDemand, useUsageWidgetModel, useUsageWidgetDemandModel } from './usageWidgetBatch';
 import type { UsageQueryWidgetId, UsageWidgetDemand } from './usageWidgetQueryDemandHost';
 import { useUsageQueryActions } from './useUsageQueryActions';
 import { UsageDailyWidget } from './UsageDailyWidget';
@@ -152,7 +152,7 @@ export const UsageWidgetBody = React.memo(function UsageWidgetBody(
           ? <UsageSourcesWidget input={props.input} serverId={props.serverId} testID={props.testID} />
           : props.facts ? <UsageSuppliedWidgetBody {...props} id={props.id} facts={props.facts} />
           : props.queryDemand ? <UsageAdmittedQueryWidgetBody {...props} id={props.id} demand={props.queryDemand} />
-          : <UsageQueryWidgetBody {...props} id={props.id} />}
+          : <UsageStandaloneQueryWidgetBody {...props} id={props.id} />}
       </View>
     </UsageBodySettledReportContext.Provider>
     </UsageBodyReadingPlaceholderContext.Provider>
@@ -162,10 +162,19 @@ export const UsageWidgetBody = React.memo(function UsageWidgetBody(
 
 type UsageQueryWidgetBodyInput = UsageWidgetBodyInput & Readonly<{ id: UsageQueryWidgetId }>;
 
-// The outer body reports settled geometry. Its local layout update need not rerun
-// the query subscriber when the body's inputs and selected facts are unchanged.
-const UsageQueryWidgetBody = React.memo(function UsageQueryWidgetBody(props: UsageQueryWidgetBodyInput) {
-  const read = useUsageWidgetModel(props.input, props.id);
+const UsageStandaloneQueryWidgetBody = React.memo(function UsageStandaloneQueryWidgetBody(props: UsageQueryWidgetBodyInput) {
+  if (props.id === 'usage_coach') return (
+    <UsageCoachGlanceDemand>
+      {coachGlance => <UsageQueryWidgetBody {...props} coachGlance={coachGlance} />}
+    </UsageCoachGlanceDemand>
+  );
+  return <UsageQueryWidgetBody {...props} />;
+});
+
+// Reporting settled geometry does not rerun the query subscriber when its inputs and selected facts are unchanged.
+const UsageQueryWidgetBody = React.memo(function UsageQueryWidgetBody({ coachGlance, ...props }:
+  UsageQueryWidgetBodyInput & Readonly<{ coachGlance?: boolean }>) {
+  const read = useUsageWidgetModel(props.input, props.id, coachGlance);
   return <UsageQueryWidgetPresentation {...props} {...read} />;
 });
 
@@ -201,7 +210,7 @@ function UsageSuppliedWidgetBody(
   const { authority, query, slice, pending, error, refresh } = props.facts;
   const model = React.useMemo((): UsageWidgetBodyModel => {
     const identity = { query, authority };
-    return { requestedQuery: identity, shownQuery: identity, slice, pending, error, freshness: 'fresh',
+    return { requestedQuery: identity, shownQuery: identity, slice, pending, error,
       updatingPreviousPeriod: false, refreshing: false, refresh: async () => { await refresh(); } };
   }, [authority, query, slice, pending, error, refresh]);
   return <UsageExactHistoryDemandContext.Provider value={NO_EXACT_HISTORY}>

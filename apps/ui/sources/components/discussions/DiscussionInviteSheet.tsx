@@ -5,7 +5,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import type { AuthoredExecutableParticipantSelectionV1, ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { classifyAccountActorLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 
@@ -706,6 +706,7 @@ const inviteStyles = StyleSheet.create((theme) => ({
   sheetTitle: { ...Typography.variant('heading', 'semiBold'), color: theme.colors.text.primary },
   sheetSubtitle: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
   header: { paddingTop: theme.space.s8 },
+  draftList: { paddingHorizontal: theme.space.s12, paddingBottom: theme.space.s12 },
 }));
 
 /** Who a New Discussion invites, kept in its creation draft until the create is observed. */
@@ -757,7 +758,7 @@ function DiscussionDraftInviteList(props: Readonly<{
       ? current.filter(entry => participantKey(entry) !== key)
       : [...current, participant]);
   }, []);
-  const onChoose = React.useCallback((selection: ExecutableParticipantSelectionV1, facts?: Readonly<{ bot: boolean }>) => {
+  const onChoose = React.useCallback((selection: AuthoredExecutableParticipantSelectionV1, facts?: Readonly<{ bot: boolean }>) => {
     if (selection.kind !== 'session') return;
     const roomBot = latest.current.participants.find(participant => participant.kind === 'session' && participant.answerPolicy);
     const answerPolicy = roomBot?.kind === 'session' ? roomBot.answerPolicy : 'when_mentioned';
@@ -777,7 +778,8 @@ function DiscussionDraftInviteList(props: Readonly<{
     sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'), onChoose, people,
     selected, onReplace: noDraftChange, question: '', onQuestionChange: noDraftChange, showWhere: false, onProject: noDraftChange });
   const model = useContextualStartComposer({ ...source, question: undefined }, DRAFT_INVITE_ADMISSIBLE);
-  return <View testID="discussion-new-invite-list"><ContextualStartComposerBody model={model} /></View>;
+  // The picker stands on the sheet's own content edge, as in the Agents tab (`agentsPicker`).
+  return <View testID="discussion-new-invite-list" style={inviteStyles.draftList}><ContextualStartComposerBody model={model} /></View>;
 }
 
 /**

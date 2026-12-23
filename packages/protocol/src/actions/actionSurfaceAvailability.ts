@@ -52,6 +52,8 @@ export type ActionEnablementDecision = Readonly<{
   enabled: boolean;
   featureDecision?: FeatureDecision;
   authenticatedRuntime?: false;
+  /** The reader refused a Memory write because Memory is off for the Session. */
+  sessionMemoryOff?: true;
 }>;
 export type ActionEnablementReader = ((id: ActionId) => boolean) & Readonly<{
   readDecision?: (id: ActionId) => ActionEnablementDecision;
@@ -253,7 +255,7 @@ export function resolveActionSurfaceAvailability(params: Readonly<{
   ) {
     return {
       available: false,
-      reason: memoryAllowed ? 'disabled_by_policy' : 'session_memory_off',
+      reason: memoryAllowed && enablement?.sessionMemoryOff !== true ? 'disabled_by_policy' : 'session_memory_off',
       ...(enablement?.featureDecision ? { featureDecision: enablement.featureDecision } : {}),
       ...(enablement?.authenticatedRuntime === false ? { authenticatedRuntime: false as const } : {}),
       actionId,

@@ -22,11 +22,14 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { MachineOfflineNotice } from '@/components/machines/page/MachineOfflineNotice';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import type { MachineStorageKey } from '@/sync/domains/machines/storage/machineRpc';
+import { useMachineStorageCapacity, useMachineStorageVolume } from '@/sync/domains/machines/storage/useMachineStorageCapacity';
 import { useMachineStorageCleanup } from '@/sync/domains/machines/storage/useMachineStorageCleanup';
 import { useMachineStorageItems } from '@/sync/domains/machines/storage/useMachineStorageItems';
 import { useMachineStorageScan } from '@/sync/domains/machines/storage/useMachineStorageScan';
@@ -81,6 +84,7 @@ import {
   storageVolumeName,
   type StorageSentenceFacts,
   type StorageSummary,
+  type StorageVolume,
 } from './storageViewModel';
 
 type StorageParams = Extract<MachinePageTabParams, { id: 'storage' }>;
@@ -402,6 +406,7 @@ function StorageMainView(
         <StorageLoading serverId={props.serverId} machineId={props.machineId} machineName={props.machineName} setParams={props.setParams} />
       ) : disk ? (
         <StorageWholeDiskView
+          capacityKey={storage.key}
           serverId={props.serverId}
           machineId={props.machineId}
           machineName={props.machineName}
@@ -412,6 +417,7 @@ function StorageMainView(
           onOpenAdminAccess={props.onOpenAdminAccess}
           sentence={
             <StorageSentence
+              capacityKey={storage.key}
               facts={describeStorageSentence(view.summary, {
                 recipient: false,
                 policyUnavailable: view.policyUnavailable,
@@ -423,6 +429,7 @@ function StorageMainView(
         />
       ) : (
         <StorageHappierView
+          capacityKey={storage.key}
           serverId={props.serverId}
           machineId={props.machineId}
           machineName={props.machineName}
@@ -448,6 +455,7 @@ function StorageMainView(
 /** The Happier view (lab `rs` H / Hp / HR / RD / LD): what Happier keeps, what can go, and the pile. */
 function StorageHappierView(
   props: Readonly<{
+    capacityKey: MachineStorageKey;
     serverId: string;
     machineId: string;
     machineName: string;
@@ -474,6 +482,7 @@ function StorageHappierView(
     <>
       {lowDisk && custodian ? null : (
         <StorageSentence
+          capacityKey={props.capacityKey}
           facts={sentence}
           machineName={props.machineName}
         />
@@ -481,6 +490,9 @@ function StorageHappierView(
       {props.policyUnavailable ? <StoragePolicyNotice onRetry={props.onRetry} /> : null}
       {custodian && !lowDisk ? (
         <StorageDiskAttention
+          capacityKey={props.capacityKey}
+          serverId={props.serverId}
+          machineId={props.machineId}
           reason={sentence.diskAttention}
           machineName={props.machineName}
           summary={props.summary}
@@ -490,17 +502,18 @@ function StorageHappierView(
       ) : null}
       {lowDisk && custodian ? (
         <StorageLowDisk
+          capacityKey={props.capacityKey}
           serverId={props.serverId}
           machineId={props.machineId}
           machineName={props.machineName}
           volumeId={lowDisk.volume.volumeId}
           volumeName={storageVolumeName(lowDisk)}
-          summary={props.summary}
+          volume={lowDisk}
           compact={props.compact}
           offline={props.offline}
         />
       ) : null}
-      <StorageVolumes summary={props.summary} compact={props.compact} />
+      <StorageVolumes summary={props.summary} capacityKey={props.capacityKey} compact={props.compact} />
       {/* What just happened reads under the disk it changed (lab `rs` RD): the disk stays the view's first block. */}
       <StorageResultSection
         serverId={props.serverId}
@@ -570,12 +583,14 @@ function StorageHappierView(
           !props.policyUnavailable &&
           !nothingToClear ? (
             <StorageInvite
+              capacityKey={props.capacityKey}
               summary={props.summary}
               machineName={props.machineName}
               onScan={() => props.setParams({ id: 'storage', view: 'disk' })}
             />
           ) : null}
           <StorageTidySettings
+            capacityKey={props.capacityKey}
             serverId={props.serverId}
             machineId={props.machineId}
             machineName={props.machineName}
@@ -586,6 +601,7 @@ function StorageHappierView(
           />
           {props.policyUnavailable ? null : (
             <StoragePileDock
+              capacityKey={props.capacityKey}
               serverId={props.serverId}
               machineId={props.machineId}
               machineName={props.machineName}
@@ -614,6 +630,9 @@ function StorageHappierView(
  */
 function StorageDiskAttention(
   props: Readonly<{
+    capacityKey: MachineStorageKey;
+    serverId: string;
+    machineId: string;
     reason: StorageSentenceFacts['diskAttention'];
     machineName: string;
     summary: StorageSummary;
@@ -622,8 +641,10 @@ function StorageDiskAttention(
   }>,
 ) {
   const { reason } = props;
+  const measured = props.summary.volumes.find((entry) => entry.volume.volumeId === reason?.volumeId) ?? null;
+  const capacity = useMachineStorageVolume(props.capacityKey, reason?.kind === 'disk_nearly_full' ? measured : null);
   if (!reason) return null;
-  const volume = props.summary.volumes.find((entry) => entry.volume.volumeId === reason.volumeId);
+  const volume = capacity ?? measured;
   // A disk the owner says Happier cannot clean says why, and offers no clean action.
   const refusal = volume ? describeStorageVolumeCleanupRefusal(volume) : null;
   const action = props.offline || refusal ? null : resolveMachineReasonAction(reason);
@@ -735,12 +756,13 @@ function StorageTopSuggestions(
  */
 function StorageLowDisk(
   props: Readonly<{
+    capacityKey: MachineStorageKey;
     serverId: string;
     machineId: string;
     machineName: string;
     volumeId: string;
     volumeName: string;
-    summary: StorageSummary;
+    volume: StorageVolume;
     compact: boolean;
     offline: boolean;
   }>,
@@ -761,30 +783,14 @@ function StorageLowDisk(
       (quickest.page?.items ?? []).filter((item) => item.verdict === 'safe'),
     [quickest.page],
   );
-  const volume = props.summary.volumes.find(
-    (entry) => entry.volume.volumeId === props.volumeId,
-  );
   const frees = items.reduce((sum, item) => sum + item.size.freesBytes, 0);
-  const pct = (free: number) =>
-    volume && volume.totalBytes > 0
-      ? Math.round(((volume.totalBytes - free) / volume.totalBytes) * 100)
-      : 0;
   const largest = items.reduce(
     (max, item) => Math.max(max, item.size.allocatedBytes),
     0,
   );
   return (
     <>
-      <StorageSaySection
-        testID="machine-storage-lowdisk-sentence"
-        lead={t('machineStorage.lowDisk.lead', { amount: formatMachineBytes(frees, 'storage'), volume: props.volumeName })}
-        text={volume
-          ? t('machineStorage.lowDisk.about', {
-              from: pct(volume.freeBytes),
-              to: pct(volume.freeBytes + frees),
-            })
-          : ''}
-      />
+      <StorageLowDiskSentence capacityKey={props.capacityKey} volume={props.volume} volumeName={props.volumeName} frees={frees} />
       {quickest.page && items.length === 0 ? (
         <ItemGroup>
           <SurfaceStateCard
@@ -824,6 +830,25 @@ function StorageLowDisk(
         </ItemGroup>
       )}
     </>
+  );
+}
+
+function StorageLowDiskSentence(props: Readonly<{
+  capacityKey: MachineStorageKey;
+  volume: StorageVolume;
+  volumeName: string;
+  frees: number;
+}>) {
+  const volume = useMachineStorageVolume(props.capacityKey, props.volume);
+  const pct = (free: number) => volume.totalBytes > 0
+    ? Math.round(((volume.totalBytes - free) / volume.totalBytes) * 100)
+    : 0;
+  return (
+    <StorageSaySection
+      testID="machine-storage-lowdisk-sentence"
+      lead={t('machineStorage.lowDisk.lead', { amount: formatMachineBytes(props.frees, 'storage'), volume: props.volumeName })}
+      text={t('machineStorage.lowDisk.about', { from: pct(volume.freeBytes), to: pct(volume.freeBytes + props.frees) })}
+    />
   );
 }
 
@@ -928,18 +953,19 @@ function StorageResultSection(
 /** "Everything else on leeroy-mbp": the invitation to the whole disk (lab `rs` H, Hp). */
 function StorageInvite(
   props: Readonly<{
+    capacityKey: MachineStorageKey;
     summary: StorageSummary;
     machineName: string;
     onScan: () => void;
   }>,
 ) {
   const { theme } = useUnistyles();
-  const elsewhere = props.summary.volumes.reduce(
-    (sum, volume) =>
-      sum +
-      Math.max(0, volume.totalBytes - volume.freeBytes - volume.happierBytes),
-    0,
-  );
+  const selectElsewhere = React.useCallback((read: (volume: StorageVolume) => StorageVolume) =>
+    props.summary.volumes.reduce((sum, measured) => {
+      const { totalBytes, freeBytes, happierBytes } = read(measured);
+      return sum + Math.max(0, totalBytes - freeBytes - happierBytes);
+    }, 0), [props.summary.volumes]);
+  const elsewhere = useMachineStorageCapacity(props.capacityKey, selectElsewhere);
   return (
     <ItemGroup>
       <Item
@@ -1010,11 +1036,13 @@ function StorageFreshnessLine(
 /** "412 GB free. Happier uses 96 GB of Macintosh HD. About 49 GB of that can go." — or "All tidy." when nothing can. */
 function StorageSentence(
   props: Readonly<{
+    capacityKey: MachineStorageKey;
     facts: StorageSentenceFacts;
     machineName: string;
   }>,
 ) {
   const { facts } = props;
+  const volume = useMachineStorageVolume(props.capacityKey, facts.tidy ? null : facts.headline);
   const happier = formatMachineBytes(facts.happierBytes, 'storage');
   if (facts.tidy) {
     return (
@@ -1051,7 +1079,7 @@ function StorageSentence(
   return (
     <StorageSaySection
       testID="machine-storage-sentence"
-      lead={facts.freeBytes !== null ? t('machineStorage.sentence.free', { free: formatMachineBytes(facts.freeBytes, 'storage') }) : null}
+      lead={volume ? t('machineStorage.sentence.free', { free: formatMachineBytes(volume.freeBytes, 'storage') }) : null}
       text={
         // After a move to Trash the space is not back yet: say what returns and when, not what can go (lab RD).
         facts.trashBytes > 0
@@ -1115,7 +1143,8 @@ function StorageLoading(props: Readonly<{
           <HappierSkeletonBlock color={color} width="45%" height={12} />
         </View>
       </ItemGroup>
-      <ItemGroup title={t('machineStorage.states.loading')}>
+      {/* The section's own title arrives with its sizes; the notice above already says what is happening. */}
+      <ItemGroup title={<SkeletonTitle lineHeight={happierPageTextMetrics('sectionTitle').lineHeight} />}>
         {Array.from({ length: 6 }, (_, index) => (
           <View key={index} style={styles.skeletonRow}>
             <HappierSkeletonBlock color={color} width="36%" height={14} />

@@ -89,15 +89,19 @@ describe('Artifact HTTP authority projection', () => {
     });
 
     it.each([{}, { ownerAccountId: 'account-a', access: 'owner' }, { ...authority, access: 'invalid' }])(
-        'refuses incomplete or invalid current Artifact authority before returning read/list content', async (projection) => {
+        'refuses incomplete or invalid current Artifact authority on a read and leaves only that row out of a list', async (projection) => {
             const row = { id: 'private', header: 'private-header', ...projection };
             httpRequest.mockResolvedValueOnce(new Response(JSON.stringify(row), { status: 200 }));
             await expect(fetchArtifact({ token: 'token' }, 'private', { retry: 'none' }))
                 .rejects.toMatchObject({ code: 'artifact_content_unavailable' });
-            httpRequest.mockResolvedValueOnce(new Response(JSON.stringify([row]), { status: 200 }));
-            await expect(fetchArtifacts({ token: 'token' }, { retry: 'none' }))
-                .rejects.toMatchObject({ code: 'artifact_content_unavailable' });
+            httpRequest.mockResolvedValueOnce(new Response(JSON.stringify([row, { id: 'owned', ...authority }]), { status: 200 }));
+            expect((await fetchArtifacts({ token: 'token' }, { retry: 'none' })).map(item => item.id)).toEqual(['owned']);
         });
+
+    it('refuses a list from a Home that states no caller access at all', async () => {
+        httpRequest.mockResolvedValueOnce(new Response(JSON.stringify([{ id: 'private', header: 'private-header' }]), { status: 200 }));
+        await expect(fetchArtifacts({ token: 'token' }, { retry: 'none' })).rejects.toMatchObject({ code: 'artifact_content_unavailable' });
+    });
 
     it('deletes by id without reading stored content or requiring current protocol support', async () => {
         httpRequest.mockResolvedValueOnce(new Response(null, { status: 204 }));

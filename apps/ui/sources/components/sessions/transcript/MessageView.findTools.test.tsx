@@ -153,7 +153,8 @@ describe('MessageView tool Find identity', () => {
         }) } }));
         store.getState().applyPendingMessages(sessionId, [{
             id: 'pending-row', localId: 'queued-input', source: 'server_pending',
-            pendingDeliveryStatus: 'server_delivering', createdAt: 1, updatedAt: 1, text: 'riverglass queued', rawRecord: {},
+            // Still queued: a message in delivery already gave its place to the sent one.
+            pendingDeliveryStatus: 'server_queued', createdAt: 1, updatedAt: 1, text: 'riverglass queued', rawRecord: {},
         }]);
         let corpus: TranscriptFindCorpus = { messages: [], history: { isLoaded: true, hasOlder: false, isLoadingOlder: false } };
         let items: readonly ChatTranscriptListItem[] = [];

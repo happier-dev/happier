@@ -1,7 +1,5 @@
 import { readFile } from 'node:fs/promises';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { createServer, type Socket } from 'node:net';
-import { once } from 'node:events';
 import { Agent as UndiciAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from 'undici';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { installPasswordKdfWorkerBoundary } from '../../../../apps/ui/sources/dev/testkit/mocks/passwordKdfWorker';
@@ -9,6 +7,7 @@ import { installPasswordKdfWorkerBoundary } from '../../../../apps/ui/sources/de
 import { createPqEnrolledTestAccount, createTestAuth } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
 import { startHttpRequestRecordingProxy, type HttpRequestRecordingProxy } from '../../src/testkit/httpRequestRecordingProxy';
+import { startLoopbackAuthEmailSmtp } from '../../src/testkit/network/loopbackAuthEmailSmtp';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -27,52 +26,6 @@ const storedContentHeaders = buildAccountStoredContentCompatibilityHttpHeadersV1
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
 );
 
-async function startLoopbackMailServer() {
-    const messages: string[] = [];
-    const sockets = new Set<Socket>();
-    const listener = createServer((socket) => {
-        sockets.add(socket);
-        socket.on('close', () => sockets.delete(socket));
-        socket.setEncoding('utf8');
-        socket.write('220 localhost ESMTP test\r\n');
-        let pending = '';
-        let data: string[] | null = null;
-        socket.on('data', (chunk: string) => {
-            pending += chunk;
-            while (pending.includes('\r\n')) {
-                const end = pending.indexOf('\r\n');
-                const line = pending.slice(0, end);
-                pending = pending.slice(end + 2);
-                if (data !== null) {
-                    if (line === '.') {
-                        messages.push(data.join('\r\n'));
-                        data = null;
-                        socket.write('250 message accepted\r\n');
-                    } else data.push(line.replace(/^\.\./, '.'));
-                } else if (/^(EHLO|HELO) /i.test(line)) socket.write('250-localhost\r\n250 8BITMIME\r\n');
-                else if (/^MAIL FROM:|^RCPT TO:/i.test(line)) socket.write('250 accepted\r\n');
-                else if (line === 'DATA') {
-                    data = [];
-                    socket.write('354 end with dot\r\n');
-                } else if (line === 'QUIT') socket.end('221 bye\r\n');
-                else socket.write('250 OK\r\n');
-            }
-        });
-    });
-    listener.listen(0, '127.0.0.1');
-    await once(listener, 'listening');
-    const address = listener.address();
-    if (!address || typeof address === 'string') throw new Error('Loopback SMTP listener has no port');
-    return {
-        messages,
-        port: address.port,
-        async stop() {
-            for (const socket of sockets) socket.destroy();
-            await new Promise<void>((resolve, reject) => listener.close((error) => error ? reject(error) : resolve()));
-        },
-    };
-}
-
 describe('core e2e: existing Account signs in to its Account Service and reaches the same Home', () => {
     let server: StartedServer | null = null;
     let ingress: HttpRequestRecordingProxy | null = null;
@@ -81,7 +34,7 @@ describe('core e2e: existing Account signs in to its Account Service and reaches
     let previousDispatcher: Dispatcher | null = null;
     let previousStorageScope: string | undefined;
     let stopOAuth: StopFn | null = null;
-    let mail: Awaited<ReturnType<typeof startLoopbackMailServer>> | null = null;
+    let mail: Awaited<ReturnType<typeof startLoopbackAuthEmailSmtp>> | null = null;
     let baseUrl = '';
 
     async function authenticateWithOAuth(purpose: 'account' | 'account_directory'): Promise<string> {
@@ -148,9 +101,15 @@ describe('core e2e: existing Account signs in to its Account Service and reaches
     }
 
     async function readVerificationMailToken(email: string): Promise<string> {
-        await vi.waitFor(() => expect(mail!.messages.some(value => value.includes(email))).toBe(true));
-        const message = mail!.messages.findLast(value => value.includes(email))!;
-        const token = message.replace(/=\r\n/g, '').match(/\/auth\/email\/verify\/([A-Za-z0-9_-]+)/)?.[1];
+        const link = await vi.waitFor(() => {
+            const received = mail?.findVerificationUrl(email);
+            if (!received) throw new Error('Verification mail missing its link');
+            return received;
+        });
+        const verification = new URL(link);
+        expect(verification.origin).toBe(new URL(baseUrl).origin);
+        expect(verification.searchParams.get('purpose')).toBe('account_service');
+        const token = mail?.findVerificationToken(email);
         if (!token) throw new Error('Verification mail missing its link');
         return token;
     }
@@ -278,7 +237,7 @@ describe('core e2e: existing Account signs in to its Account Service and reaches
         baseUrl = ingress.baseUrl;
         const oauth = await startFakeGitHubOAuthServer();
         stopOAuth = oauth.stop;
-        mail = await startLoopbackMailServer();
+        mail = await startLoopbackAuthEmailSmtp();
         server = await startServerLight({
             testDir: `${testDir}/dual-role-home`,
             dbProvider: 'sqlite',

@@ -204,6 +204,7 @@
   "plugins.sentry.ui.lastObservation": "最後の観察を表示しています。",
   "plugins.sentry.ui.sentryNow": "Sentry現在",
   "plugins.sentry.ui.spread.users": "影響を受けたユーザー",
+  "plugins.sentry.ui.spread.issueLifetime": "問題の初回発生から",
   "plugins.sentry.ui.spread.trend": "1 時間あたりのイベント",
   "plugins.sentry.ui.spread.window": "過去 24 時間",
   "plugins.sentry.ui.noTagValues.description": "Sentryはこのタグにこの問題で値を記録していません。",

@@ -83,7 +83,9 @@ describe('native copied Project files retained by the existing Session recipe ow
     }));
     recipient.secretKey.fill(0);
     const readRaw = createHome({ credentials: ownerCredentials, dataKey, dataEncryptionKey });
-    expect(await openServedSessionDataEncryptionKey({ credential: ownerCredentials, session: readRaw() })).toEqual(dataKey);
+    expect(await openServedSessionDataEncryptionKey({ credential: ownerCredentials, session: readRaw() })).toEqual({
+      key: dataKey, custody: 'current',
+    });
 
     const retained = await persistSessionProjectFilesOrigin({ credentials: ownerCredentials, sessionId: 'same-session', origin: origin() });
     expect(retained.origin).toEqual(origin());

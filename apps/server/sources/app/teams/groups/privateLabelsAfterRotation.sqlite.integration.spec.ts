@@ -6,6 +6,7 @@ import { openPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1'
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 import { db } from '@/storage/db';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
@@ -26,6 +27,52 @@ describe('directory-written Team Group labels after rotation', () => {
     }, 120_000);
 
     afterAll(async () => { await harness?.close(); });
+
+    it('delivers Directory Group labels to ready Team members while another member is waiting', async () => {
+        const author = await createRotatedE2eeAccount({ seed: 58 });
+        const member = await createRotatedE2eeAccount({ seed: 59 });
+        const waiting = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
+        const team = await db.team.create({ data: { name: 'Mixed Directory' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: author.accountId, role: 'owner' },
+            { teamId: team.id, accountId: member.accountId, role: 'member' },
+            { teamId: team.id, accountId: waiting.id, role: 'member' },
+        ] });
+        const groupId = 'mixed-directory-group';
+        const initial = await inTx(tx => prepareTeamGroupNameForDirectoryInitialWriteInTx({
+            tx, authorAccountId: author.accountId, teamId: team.id, groupId, value: 'Initial label',
+        }));
+        expect(initial.kind).toBe('ready');
+        if (initial.kind !== 'ready') throw new Error('Expected the authorized Directory Group label');
+        const renamed = await inTx(tx => prepareTeamGroupNameForAutomatedWriteInTx({
+            tx, teamId: team.id, groupId, currentSerialized: initial.serialized, nextValue: 'Renamed label',
+        }));
+        expect(renamed.kind).toBe('ready');
+        if (renamed.kind !== 'ready') throw new Error('Expected the renamed Directory Group label');
+
+        const kem = await loadXWingDraft11();
+        for (const [result, value] of [[initial, 'Initial label'], [renamed, 'Renamed label']] as const) {
+            for (const recipient of [author, member]) {
+                const projection = projectTeamGroupNameForRecipient({
+                    serialized: result.serialized, recipientAccountId: recipient.accountId,
+                });
+                if (projection.kind !== 'available' || !projection.label.recipientEnvelope) {
+                    throw new Error('Expected the author and ready member to receive the label');
+                }
+                const dataKey = openEncryptedDataKeyEnvelopeV1({
+                    envelope: decodeBase64(projection.label.recipientEnvelope.encryptedDataKey),
+                    recipient: recipient.currentRecipient, purpose: 'private-label', kem,
+                });
+                if (!dataKey) throw new Error('Expected the author and ready member to open the label key');
+                expect(openPrivateLabelV1({
+                    binding: { entity: 'team_group', field: 'name', id: groupId },
+                    label: projection.label, dataKey, readPolicy: { kind: 'team-resource' },
+                })).toBe(value);
+            }
+            expect(projectTeamGroupNameForRecipient({ serialized: result.serialized, recipientAccountId: waiting.id }))
+                .toMatchObject({ kind: 'available', label: { recipientEnvelope: null } });
+        }
+    });
 
     it('opens initial and renamed labels with current custody and removes a departed recipient', async () => {
         const author = await createRotatedE2eeAccount({ seed: 56 });

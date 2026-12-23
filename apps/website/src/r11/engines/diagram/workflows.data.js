@@ -54,7 +54,7 @@ export default {
           { link: 'lgh', dir: 1, kind: 'job', at: 1.2, dur: 1.3, label: 'PR merged' },
         ],
         states: [{ at: 2.6, actor: 'wf', set: { chip: 'Run started', chipN: 'Started' } }],
-        shot: { lab: 'workflows/sent-step1', size: [2880, 1880], crop: '1040,190,1490,930', alt: 'A Workflow in the Sentence view: when a pull request opens in northstar/happier if base is main, on MacBook Pro in ~/code/happier, find the cause, then check the fix, then tell me.' },
+        shot: { lab: 'workflows/sent-step1', size: [2880, 1880], crop: '600,188,1680,1180', alt: 'Workflow Sentence view showing a GitHub pull request trigger, a first review step and two parallel checks.' },
         cap: 'A Workflow read as one sentence: when, where, and each step.' },
       { id: 'steps', label: 'Agent steps', icon: 'agent', title: 'Agents take their steps',
         say: 'Check the build runs the release checks with Claude and returns what it found: whether they passed, each failure by name, and the version. Every step hands its result to the next.',

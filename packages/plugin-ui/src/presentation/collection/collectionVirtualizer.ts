@@ -31,7 +31,7 @@ type CollectionVirtualizerBase<Item> = Readonly<{
   accessibilityLabel?: string;
   rowCount?: number;
   multiSelectable?: boolean;
-  nativeCollection?: Readonly<{ rowCount: number; columnCount: number; hierarchical: boolean }>;
+  nativeCollection?: Readonly<{ rowCount: number; itemCount: number; columnCount: number; hierarchical: boolean }>;
   style?: HappierStyleProp;
   contentContainerStyle?: HappierStyleProp;
   testID?: string;

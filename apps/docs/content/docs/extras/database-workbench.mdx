@@ -17,10 +17,11 @@ operations. Check the operations shown for your selected database and login.
 - In a Project's development services, open **Databases**. You can also open
   **Database** from the Project or Session side rail. Select the checkout
   and database, or [add a connection](/organize/projects-and-worktrees#databases-and-telemetry).
-  If discovery is empty, **Where Happier looked** lists the dotenv files read
-  for the checkout's declared configuration.
-- Open **Database** in the app rail for saved connections. Databases discovered
-  from checkout services stay in **Dev servers**.
+  If discovery is empty, expand **Where Happier looked** to see which dotenv
+  files were read, which were missing, or why Happier skipped the file checks.
+- Open **Database** in the app rail for saved connections and linked Neon,
+  Supabase, and Railway databases you can open. Databases discovered from
+  checkout services stay in **Dev servers**.
 - In a deployed Environment, open **Data** and choose the database. If
   Workbench asks for a read login, an Environment manager can set it up where
   supported. See [deployment database setup](/extras/deploy-an-app#4-add-postgresql-and-configure-backups)
@@ -33,7 +34,9 @@ choose another viewer from the file’s viewer menu.
 An Agent can open the same read-only preview with the
 `happier.database/actions/ui/open` Action. Its `target` input takes a worktree
 database address with a `sqlite_file` source and a path relative to that worktree.
-With no input, the same Action, also found as **Open database** in the command palette, opens the Database catalogue.
+With no input, **Open database** opens the Database catalogue. You can also
+search the command palette by database name from anywhere in Happier. Linked
+results show their Project and Environment and open that exact database.
 
 ## Private connections and saved query revisions
 
@@ -46,14 +49,54 @@ For MariaDB, paste a `mysql://` or `mariadb://` connection string for an existin
 database login. The same addresses work with **A database server, once**.
 Workbench uses the MySQL connection type and detects MariaDB when it connects.
 
+### Read from ClickHouse
+
+In 0.3 development, enable the optional ClickHouse engine plugin on the Machine
+that will run the query. Enter a read login using
+`clickhouse://USERNAME:PASSWORD@HOST:PORT/DATABASE`. Workbench uses HTTPS with
+port 8443 by default. For a server using plain HTTP, add `?transport=http`
+and use its HTTP port, which defaults to 8123.
+
+Open **Console**, choose **Read**, and run the statement. **Next page** reads
+more rows from the same statement. You can reopen a saved query using its saved
+connection.
+
+### Run a BigQuery read
+
+In 0.3 development, enable the optional BigQuery engine plugin on the Machine
+that will run the query. Use a confidential connection address in the form
+`bigquery://ACCESS_TOKEN@PROJECT_ID?location=LOCATION`. Run GoogleSQL reads in
+**Console**. Use **Estimate** to preview query cost. Google can return an
+upper-bound estimate for clustered tables. A successful run shows billed bytes
+and billed USD when those values are available. When you select a schedule for
+a Workflow with a saved query, use **Estimate query cost** to see its cost
+before saving the schedule.
+
+In Account settings, **Paid work that runs automatically** starts on **Run it,
+no limit**. Choose **Run it up to a limit** to set a USD limit per Run and an
+optional monthly limit, or **Never automatically** to run paid work yourself.
+Under a limit, Happier asks BigQuery for a dry run and sends the admitted byte
+cap to the provider. If Happier cannot establish the estimate or the monthly
+spend needed for that decision, run the query yourself. Interactive reads still
+use their usual access controls and Team credential limits.
+[BigQuery cost controls](https://docs.cloud.google.com/bigquery/docs/best-practices-costs#restrict_the_number_of_bytes_billed_per_query)
+
+For a Data View series, use GoogleSQL positional `?` parameters with saved
+`from` and `to` definitions in the same order as the placeholders.
+
+### Read a DuckDB file
+
+In 0.3 development, enable the optional DuckDB engine plugin on the Machine
+that holds the file. Enter an absolute file address such as `duckdb:///data/report.duckdb`
+or `duckdb:///C:/data/report.duckdb` on Windows. Run and page read-only queries in **Console**.
+
 ### Connect once
 
 Choose **A database server, once** and paste a connection string to use a
-database without saving anything. Happier tests the address, then opens the
-database. The address stays only in this app's memory while that database page
-is open. It's never written to Saved Secrets, your Account, the Machine, history
-or logs. Close or reload the page and the address is gone; connect again to
-reopen it.
+database without saving anything. Happier opens the database page and checks the
+connection before running queries. The Machine that opens the database keeps
+the address in memory while the page is open. Close or reload the page to
+forget the address. Choose **Connect once** again to reopen it.
 
 One-time connect is a person flow. Agents use saved connections, and a
 one-time connection refuses agent requests. Saved queries, staged row edits and
@@ -83,6 +126,11 @@ Choose **Preview**, then **Save Data View** and add the View to a Board. The cha
 labels the current partial period **(to date)**. The viewer still needs access to
 run the saved query and use its connection.
 
+To change a saved chart, choose **Open saved view** on its Board widget. If you
+own the View or have edit access, select **Edit chart**, then **Read columns**.
+Adjust the mapping, choose **Preview**, then **Save changes**. The View keeps its
+saved query revision and parameter values.
+
 ## Read data and stage edits
 
 Check the database name and Machine before opening a table or running SQL.
@@ -92,6 +140,11 @@ measured by the statement executor. SQL history is kept on the current device
 for that target.
 Use **History → Clear history** to review and clear that target's history. The
 SQL in the editor stays in place.
+
+In Console results, open a row with a shortened value and choose **Show full
+value for…** to read it. Use **Copy value** to copy the complete returned
+value. If the shortened value is partial, **Show returned preview for…**
+reveals the portion returned by the query.
 
 From the SDK, external MCP, or HTTP API, call `action.operations.cancel` with
 the active operation’s Home, Machine, and operation ID to stop your own query.
@@ -157,6 +210,19 @@ the numbers you were viewing alongside the latest available detail. The draft
 uses your saved Investigate action. If the finding has expired, select a current
 finding in Insights.
 
+On PostgreSQL, **Statements** can show the rows your login can read. **Last look**
+needs full statement statistics visibility to compare observations. If the
+comparison reports restricted visibility, ask your database administrator about
+a login with `pg_read_all_stats`.
+
+For PostgreSQL on your own server with Compose stored in Happier, a manager of
+the database Machine can choose **Enable statistics** in **Insights** even
+when database editing is off. If PostgreSQL needs to load `pg_stat_statements`
+at startup, Workbench opens the Environment review with the change for the
+selected service. Review the change and choose **Deploy**. After the redeploy,
+return to **Insights** and choose **Enable statistics** to add the extension
+to the selected database.
+
 On PostgreSQL, **Activity** shows sessions waiting on locks and the sessions
 blocking them, even when another Workbench read is stuck behind the lock.
 MySQL **Activity** shows InnoDB row-lock and table metadata-lock waits, including
@@ -164,8 +230,10 @@ queries queued behind DDL. If the login cannot read the metadata lock instrument
 or it is off, Activity reports that coverage and still shows available row-lock waits.
 On MariaDB, **Activity** shows the sessions visible to the login and InnoDB row-lock
 blockers when the login has `PROCESS`. Activity reports partial coverage for
-table metadata locks. **Tables** and **Indexes** still show catalog data when
-Performance Schema is off. Statement statistics and I/O counters require it.
+table metadata locks. Statement statistics and I/O counters require
+Performance Schema. If Performance Schema is off on MariaDB, or the MySQL or
+MariaDB login cannot read the I/O counters, **Tables** and **Indexes** still
+show the catalog data the login can read and report partial coverage.
 For a worktree with capture enabled, **Queries** groups captured executions by
 statement for the selected database. Use **Calls**, **p95**, and **Per request**
 to see how often a statement ran, its 95th-percentile duration, and how many
@@ -174,11 +242,13 @@ times it ran within a request when Capture can associate it with one. Open a
 see its executions, then open an execution to inspect masked parameters and
 errors when available. Choose **Inspect request** to see evidence from that
 execution's request. Choose **Send brief** on a finding to review its evidence
-in the composer for an existing Session. On matching 0.3 development builds,
-the **Prepare database brief** Action can also take a retained Worktree trace
-and the exact finding selected from that trace. The brief includes how to read
-the original evidence and find a later observation to compare. Queries shows a worktree-wide gap
-count when Capture misses observations. PostgreSQL
+in the composer for an existing Session, or **Ask for investigation** to
+open an editable draft for a new Session with the configured agent. Both use
+the retained finding and report when it has expired. On matching 0.3
+development builds, the **Prepare database brief** Action can take a retained
+Worktree trace and the exact finding selected from that trace. The brief includes
+how to read the original evidence and find a later observation to compare.
+Queries shows a worktree-wide gap count when Capture misses observations. PostgreSQL
 keeps serving queries while Capture saves a batch. New observations fill a
 bounded follow-up buffer.
 Capture reports gaps when the buffer fills or a save fails, then attempts to save

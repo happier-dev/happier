@@ -1,6 +1,6 @@
 import { getSessionListFilterUnsupportedFieldsV1, normalizeSessionListFilterHomeIds, normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { ScopeActionInputSchemas, type ScopeActionId, type ScopeActionInputById, type ScopeActionOutputById, type SessionsLibraryTab, type ShellColumn, type FileViewMode, type SettingsColumnFilterColumn, type SettingsColumnFilterV1 } from '@happier-dev/protocol/actions/scopeActionFamily';
-import { WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS, isWorkflowLibraryViewActionId, isWorkflowRunViewActionId } from '@happier-dev/protocol/actions/scopeActionIdsV1';
+import { FILE_VIEW_GET_ACTION_ID_V1, FILE_VIEW_SET_ACTION_ID_V1, WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS, isWorkflowLibraryViewActionId, isWorkflowRunViewActionId } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import type { SettingsCollectionFilter } from '@/components/settings/shell/settingsCollectionAdapter';
 import type { FileChangesScope } from '@happier-dev/protocol/scm';
@@ -268,7 +268,7 @@ function readSessionListOwner(input: ScopeActionInputById['session.list.view.get
 }
 
 export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unknown,
-  context?: Pick<ActionExecutorContext, 'serverId' | 'runtimeAccountId'>,
+  context?: Pick<ActionExecutorContext, 'surface' | 'serverId' | 'runtimeAccountId'>,
   mountedOwner?: MountedScopeActionOwner): Promise<unknown> {
   // Persisted viewer intent belongs to the captured Account adapter, never a mounted view owner.
   if (actionId === 'file.view.preference.set') return unavailable('client_control_unavailable');
@@ -310,14 +310,16 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
     return actionId === 'file.editor.save' ? owner.save()
       : owner.resolve(ScopeActionInputSchemas['file.editor.resolve'].parse(rawInput).resolution);
   }
-  if (actionId === 'file.view.get' || actionId === 'file.view.set') {
+  if (actionId === FILE_VIEW_GET_ACTION_ID_V1 || actionId === FILE_VIEW_SET_ACTION_ID_V1) {
     const input = ScopeActionInputSchemas[actionId].parse(rawInput);
-    const owner = mountedOwner?.kind === 'file.view' ? mountedOwner.read() : selectFileViewActionOwner(input.tabId, context);
+    const currentVoiceFile = actionId === FILE_VIEW_GET_ACTION_ID_V1 && context?.surface === 'voice';
+    const owner = currentVoiceFile ? selectFileViewActionOwner(undefined, context)
+      : mountedOwner?.kind === 'file.view' ? mountedOwner.read() : selectFileViewActionOwner(input.tabId, context);
     if (!owner) return unavailable('client_surface_unavailable');
-    if ((input.tabId && owner.tabId !== input.tabId)
+    if ((!currentVoiceFile && input.tabId && owner.tabId !== input.tabId)
       || (context?.serverId && owner.serverId !== context.serverId)
       || (context?.runtimeAccountId && owner.accountId !== context.runtimeAccountId)) return unavailable('client_surface_unavailable');
-    if (actionId === 'file.view.get') return { tabId: owner.tabId, mode: owner.mode, blame: owner.blame,
+    if (actionId === FILE_VIEW_GET_ACTION_ID_V1) return { tabId: owner.tabId, mode: owner.mode, blame: owner.blame,
       ...(owner.changesScope ? { changesScope: owner.changesScope } : {}) };
     const { tabId: _tabId, ...patch } = ScopeActionInputSchemas['file.view.set'].parse(rawInput);
     if ((patch.mode !== undefined && !owner.availableModes.includes(patch.mode))

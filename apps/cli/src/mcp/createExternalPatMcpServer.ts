@@ -1,5 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-
+import { McpServer } from "@/mcp/sdk/server";
 import { getActionSpec, PublicActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionExecutableFromStandaloneMcp } from '@happier-dev/protocol/actions/actionToolExposure';
 import { FilesystemLocalCopyInputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
@@ -18,7 +17,6 @@ import type { ReviewCommentAgentActorResolver } from '@/agent/runtime/bridges/ex
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { createChangeTitleToolHandler } from '@/agent/tools/happierTools/createChangeTitleToolHandler';
 import { listHappierMcpToolNames, registerHappierMcpResources } from '@/mcp/resources/registerHappierMcpResources';
-import { attachDualMcpProtocolBoundary } from '@/mcp/sdk/protocolBoundary';
 import { cacheMcpToolList } from '@/mcp/server/cacheMcpToolList';
 import {
   createMcpActionEnablementCoreWithServerFeatureAvailability,
@@ -86,9 +84,6 @@ export function assembleExternalMcpServer(params: Readonly<{
     name: 'Happier MCP',
     version: '1.0.0',
   }, { capabilities: { resources: { subscribe: true } } });
-  attachDualMcpProtocolBoundary(mcp, {
-    serverInfo: { name: 'Happier MCP', version: '1.0.0' },
-  });
   cacheMcpToolList(mcp);
 
   const actionToolBridge = createActionToolExecutorBridge({

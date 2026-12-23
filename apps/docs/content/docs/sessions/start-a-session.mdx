@@ -9,6 +9,20 @@ Large pickers and browsers open **inside the current new-session flow** rather t
 
 The new-session composer follows the same input rules as a running session: if **Enter to Send** is enabled in [Session settings](/sessions/session-settings), Enter starts the session when the first message is ready, while Shift+Enter inserts a new line on web and on iOS/iPadOS with a physical keyboard.
 
+## Start from a saved setup
+
+In 0.3 development builds, enable **Launch profiles** in **Settings → Features**.
+In the new-session composer, select the button showing your current setup, such as
+**Default environment** or **Code**, to open the **Start as** picker. Choose a
+saved setup under **Presets**, then review the Agent, folder and permissions
+before sending your first message. Your changes apply to this session. See
+[Profiles](/agents/profiles) to save a setup and [Roles](/agents/roles) for
+reusable instructions.
+
+Choose **Code** for your usual setup or **Work** for a session that starts as
+Assistant in a managed folder. Work hides ordinary tool steps by default. To
+inspect them later, open a completed message's actions and choose **Show steps**.
+
 ## Choosing the machine and folder
 
 The normal start flow takes four steps:
@@ -265,6 +279,11 @@ New Bot drafts default to the selected machine's home folder (labeled **No folde
 Instructions remain local while you edit. Saving creates a reusable Prompt Library document; Send saves any unsaved Instructions before requesting the session, and a failed start keeps that document attached to the draft. An untouched blank draft creates no document.
 
 The development **Ask Happier** command opens an ordinary Bot draft named **Happier** with an editable built-in guide as Instructions. Opening it from a release note also prefills an editable message with that note's context. Starting creates the guide in your Prompt Library. Viewing an offer or release note leaves the library as it is. Starting before sign-in keeps your authoring choice for normal sign-in continuation without creating an anonymous session.
+
+A published Bot template can bring its Role instructions and a portable Session
+preset. The recipient chooses where it runs and connects their own services
+as needed. A publisher's fixed path and private environment values stay with
+that publisher.
 
 ### Share a Bot template
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 import {
   IMAP_SMTP_ENVIRONMENT_KEY,
   imapSmtpConnectedAccountRuntime,
@@ -39,7 +39,7 @@ describe('channel-email imapSmtpConnectedAccountRuntime W78 cost contracts', () 
       { kind: 'environment', keys: [IMAP_SMTP_ENVIRONMENT_KEY, RESEND_API_KEY_ENVIRONMENT_KEY] },
       context,
     );
-    expect(result.kind).toBe('environment');
+    assert(result.kind === 'environment');
     expect(Object.keys(result.env).sort()).toEqual([IMAP_SMTP_ENVIRONMENT_KEY, RESEND_API_KEY_ENVIRONMENT_KEY].sort());
     expect(maxInFlight).toBeGreaterThanOrEqual(2);
   });

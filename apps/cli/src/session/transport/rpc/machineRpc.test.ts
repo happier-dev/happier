@@ -1,4 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createActionAutomationHttpPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -643,17 +645,20 @@ describe('callMachineRpc', () => {
     ].sort());
   });
 
-  it('keeps exact Machine projection requests on the captured Home', async () => {
-    axiosGet.mockResolvedValue({ data: { machine: { storageMode: 'plain', id: 'machine-session',
-      dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))),
-    } } });
+  it.each([true, false])('keeps exact Machine projection requests on the captured Home (compact supported: %s)', async compact => {
+    axiosGet.mockResolvedValue({ data: { machine: MachinePublishedRowWireV1Schema.parse({
+      storageMode: 'plain', id: 'machine-session', managedMachineRef: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+      metadata: compact ? null : 'metadata', daemonState: compact ? null : 'state', metadataVersion: 1, daemonStateVersion: 2,
+    }) } });
     socket.emit.mockImplementation((_event, _payload, ack) => ack({ ok: true, result: { generation: 1 } }));
     await expect(callExactMachineRpc({ credentials: { token: 'account-token', encryption: null }, machineId: 'machine-session',
       serverUrl: 'https://captured.example.test', method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
       request: { machineId: 'machine-session' },
     })).resolves.toEqual({ generation: 1 });
-    expect(axiosGet).toHaveBeenCalledWith('https://captured.example.test/v1/machines/machine-session', expect.any(Object));
-    expect(io).toHaveBeenCalledWith('https://captured.example.test', expect.objectContaining({
+    expect(axiosGet).toHaveBeenCalledWith('https://captured.example.test/v1/machines/machine-session', expect.objectContaining({
+      headers: expect.objectContaining({ Accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 }),
+    }));
+    expect(io).toHaveBeenCalledWith(new URL('https://captured.example.test').href, expect.objectContaining({
       auth: expect.objectContaining({ token: 'account-token', clientType: 'user-scoped' }),
     }));
   });
@@ -1805,6 +1810,42 @@ describe('callMachineRpc', () => {
       expect(readMachineRpcRequestDisposition(error)).toBe('notSent');
       expect(socket.connect).not.toHaveBeenCalled();
       expect(socket.emit).not.toHaveBeenCalled();
+    });
+
+    it('carries an exact Machine refusal through the model inventory and records only its reason', async () => {
+      const { AgentModelsProbeObservationSchema } = await import('@happier-dev/protocol/capabilities');
+      const { createMachineInventoryProbe } = await import('@/session/actions/cliActionDeps/probeMachineInventory');
+      const { normalizeActionExecuteResult, projectCliActionFailure } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
+      const machine = { id: 'inventory-machine', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER };
+      const probe = createMachineInventoryProbe({
+        callMachineAction: ({ machineId, method, request }) => callExactMachineRpc({
+          credentials: { token: 'inventory-token', encryption: null },
+          machineId, method, request, requireCurrentMachine: true,
+        }),
+      });
+      const invoke = () => probe({ args: { machineId: machine.id, agentId: 'opencode' },
+        agentId: 'opencode', backendTarget: null, method: 'probeModels', schema: AgentModelsProbeObservationSchema });
+      const observation = { agentId: 'opencode', availableModels: [], supportsFreeform: false };
+      axiosGet.mockResolvedValueOnce({ data: { machine } });
+      socket.emit.mockImplementationOnce((_event, _payload, ack) => ack({
+        ok: true, result: { ok: true, result: observation },
+      }));
+      await expect(invoke()).resolves.toMatchObject(observation);
+
+      axiosGet.mockResolvedValueOnce({ data: { machine: { ...machine, revokedAt: 1234 } } });
+      const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+      try {
+        const refusal = await invoke();
+        if (!refusal || !('ok' in refusal)) throw new Error('Expected the inventory refusal');
+        const normalized = normalizeActionExecuteResult(refusal);
+        if (normalized.ok) throw new Error('Expected a CLI Action refusal');
+        expect(projectCliActionFailure(normalized)).toMatchObject({
+          code: 'machine_target_not_current', details: { reason: 'machine_revoked_or_replaced' },
+        });
+        expect(log.mock.calls.filter(([message]) => message === '[MachineRPC] exact target refused')).toEqual([
+          ['[MachineRPC] exact target refused', { reason: 'machine_revoked_or_replaced' }],
+        ]);
+      } finally { log.mockRestore(); }
     });
 
     it('rejects a substituted exact Machine projection before private RPC emission', async () => {

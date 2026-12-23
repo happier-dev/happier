@@ -9,7 +9,7 @@ import { DeploymentIdentifierV1Schema } from '../artifacts/deploymentIdentity.js
 import { DeploymentEnvironmentHealthAggregateV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { DeploymentReviewRevisionV1Schema, projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { DeploymentCancellationConsequenceV1Schema, DeploymentNativeCancellationV1Schema, type DeploymentCancellationConsequenceV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
-import { DeploymentControllerAvailabilityV1Schema, hasDeploymentReceiptContentV1, type DeploymentReceiptGetInputV1, type DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentControllerAvailabilityV1Schema, DeploymentEnvironmentInsightsV1Schema, DeploymentNativePreviewLinkResultV1Schema, hasDeploymentReceiptContentV1, type DeploymentReceiptGetInputV1, type DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentReceiptHistoryItemV1Schema } from '@happier-dev/protocol/deployments/deploymentActivityPageV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -25,6 +25,7 @@ const collectionCoverage = z.optional(z.enum(['complete', 'partial']));
 export const DeploymentEnvironmentCollectionV1Schema = z.strictObject({
     items: z.array(z.strictObject({ environment: DeploymentEnvironmentHeaderV1Schema, title: z.string(),
         projectSourceName: z.optional(z.nullable(z.string())),
+        insights: z.optional(DeploymentEnvironmentInsightsV1Schema),
         intendedPlatform: DeploymentEnvironmentContentStoredReadV1Schema.shape.intendedPlatform,
         /** Saved configuration, independent of backup runs; omitted by older readers or unreadable content. */
         backupConfigured: z.optional(z.boolean()),
@@ -55,6 +56,9 @@ export const DeploymentEnvironmentCollectionV1Schema = z.strictObject({
     nextCursor: z.nullable(DeploymentIdentifierV1Schema),
     /** Canonical collection total when explicitly requested and available. */
     totalCount: z.optional(z.number().check(z.int(), z.nonnegative())),
+    /** Home admitted a native preview-capable link for the selected repository. */
+    nativePreviewAvailable: z.optional(z.literal(true)),
+    nativePreviews: z.optional(z.array(DeploymentNativePreviewLinkResultV1Schema)),
     coverage: collectionCoverage,
 });
 export type DeploymentEnvironmentCollectionV1 = z.infer<typeof DeploymentEnvironmentCollectionV1Schema>;
@@ -177,9 +181,9 @@ export function readProviderDeploymentCancellationIdV1(content: DeploymentReceip
 
 export function projectDeploymentReceiptCancellableV1(receipt: Pick<DeploymentReceiptDetailV1, 'deployment' | 'content'>,
     admittedCancellable: boolean | undefined): boolean | undefined {
-    return admittedCancellable && receipt.deployment.operation === 'deploy' && receipt.content.platform !== undefined
-        ? readProviderDeploymentCancellationIdV1(receipt.content) !== undefined
-        : admittedCancellable;
+    if (!admittedCancellable || receipt.deployment.operation !== 'deploy') return admittedCancellable;
+    if (receipt.content.platform !== undefined) return readProviderDeploymentCancellationIdV1(receipt.content) !== undefined;
+    return !hasNativeDeploymentCommitStartedV1(receipt.content);
 }
 
 /** One private-content projection for UI and agent reads; it grants no cancellation authority. */

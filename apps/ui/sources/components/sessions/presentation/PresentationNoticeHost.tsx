@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
-import { Animated, Platform, View, type ViewStyle } from 'react-native';
+import { Animated, Platform, View, useWindowDimensions, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 
@@ -23,19 +23,27 @@ import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOve
 import { useAppShellContentPane } from '@/components/navigation/shell/appShellContentPane';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
-import { useHeaderHeight } from '@/utils/platform/responsive';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { FLOATING_OVERLAY_METRICS } from '@/components/ui/overlays/floatingOverlayMetrics';
 import { tryRenderWebPortal } from '@/components/ui/popover/portal';
 import { NOTICE_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
-import { useVisibleModalKind } from '@/modal/ModalProvider';
+import { useOpenMenuRects, type OpenMenuRect } from '@/components/ui/overlays/openMenuRects';
 import { useBottomFooterExtent } from '@/modal/components/card/bottomFooterExtent';
+import {
+    useSessionCockpitBottomChromeHeight,
+    useSessionCockpitComposerChromeHeight,
+    useSessionCockpitComposerChromeTop,
+    useSessionCockpitComposerRects,
+} from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { resolveVoicePresenceContentBottom } from '@/components/voice/presence/voicePresenceGeometry';
+import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 
 import {
+    publishPresentationNoticeDockExtent,
     readPresentationNotices,
     type PresentationNotice,
     retirePresentationNotice,
@@ -43,8 +51,8 @@ import {
     subscribePresentationNotices,
 } from './presentationNotices';
 
-// Keep entry and exit travel on the content side of the chrome boundary.
-const NOTICE_MOTION = resolveOverlayMotionPreset({ kind: 'popover', direction: 'top' });
+// Docked at the bottom, it travels in from the content side, above the edge it stands on.
+const NOTICE_MOTION = resolveOverlayMotionPreset({ kind: 'popover', direction: 'bottom' });
 
 /** A notice is a floating surface (toast): the floating hairline and its rim, at the toast's radius. */
 // A floating surface: the `lg` step of the one radius base (the floating-overlay radius).
@@ -96,9 +104,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     undoControlActive: {
         backgroundColor: theme.colors.surface.pressed,
     },
+    // An ink, weighted label: colour means state, and the notice's action is not a state.
     undoLabel: {
         ...Typography.variant('label', 'semiBold'),
-        color: theme.colors.text.link,
+        color: theme.colors.text.primary,
     },
     // A sticky notice stays until it is dismissed (RU-22): the × sits after Undo, quieter than it.
     dismissControl: {
@@ -152,15 +161,25 @@ function PositionedNoticeStack(props: StackProps) {
     const column = useAppShellColumn();
     const pane = useAppShellContentPane();
     const safeArea = useChromeSafeAreaInsets();
-    const headerHeight = useHeaderHeight();
     const web = Platform.OS === 'web';
     const desktopPane = web && column.present ? pane : null;
-    // A dialog or sheet keeps its title and Close at its top edge, and the notice floats above it so an Undo or an
-    // error stays reachable: while one is in front the notice docks at the bottom of the window instead.
-    const dialogInFront = useVisibleModalKind() !== null;
-    // A phone sheet or fullscreen page owns that edge and its footer carries the primary, so the dock stands above it.
+    // A notice docks at the bottom of the window in every case, so it never covers a page's identity or a dialog's title
+    // and Close, and it floats above every dialog so an Undo or an error stays reachable. It stands above whatever already
+    // owns that edge and carries actions: a phone sheet's or fullscreen page's footer, the session composer, the tab bar.
     const footerExtent = useBottomFooterExtent();
+    const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
+    const composerChromeHeight = useSessionCockpitComposerChromeHeight();
+    const composerTopFromBottom = useSessionCockpitComposerChromeTop();
+    const composerRects = useSessionCockpitComposerRects();
+    const menuRects = useOpenMenuRects();
+    const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+    const keyboardHeight = useKeyboardHeight();
     const [sheetBounds, setSheetBounds] = React.useState<SheetBounds | null>(null);
+    const [stackHeight, setStackHeight] = React.useState(0);
+    const onStackLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const { height } = event.nativeEvent.layout;
+        setStackHeight((previous) => previous === height ? previous : height);
+    }, []);
 
     React.useLayoutEffect(() => {
         if (!desktopPane) {
@@ -181,13 +200,25 @@ function PositionedNoticeStack(props: StackProps) {
 
     if (desktopPane && !sheetBounds) return null;
     const horizontalGutter = theme.space.s16;
-    // At rest it stands under the band every column opens with (`useHeaderHeight`, which page headers, the session
-    // header and the stack header all take), below the shell chrome: the content sheet's top on desktop, the safe area on
-    // a phone. One rule for both, so the band's controls (the editor's view switcher, Run now) stay uncovered.
-    const restingTop = (sheetBounds && desktopPane ? sheetBounds.top : safeArea.top) + headerHeight;
-    const vertical: ViewStyle = dialogInFront
-        ? { bottom: Math.max(safeArea.bottom, footerExtent) + theme.space.s12 }
-        : { top: restingTop + theme.space.s12 };
+    // The shell's one answer for where content above the bottom chrome ends (tab bar or keyboard, composer band).
+    const chromeBottom = resolveVoicePresenceContentBottom({ safeAreaBottom: safeArea.bottom, bottomChromeHeight,
+        composerChromeHeight, composerTopFromBottom, keyboardHeight, petOffset: 0 });
+    // Off the bare window edge it keeps the toast's own margin; above chrome that carries actions, the gap a footer keeps.
+    const chromeDockBottom = Math.max(safeArea.bottom + theme.space.s24, Math.max(footerExtent, chromeBottom) + theme.space.s12);
+    const stackLeft = (sheetBounds && desktopPane ? sheetBounds.left : safeArea.left) + horizontalGutter;
+    const stackRight = sheetBounds && desktopPane ? sheetBounds.left + sheetBounds.width - horizontalGutter
+        : windowWidth - safeArea.right - horizontalGutter;
+    // A docked New session card and an open menu report where they stand, not a band: from the bottom up, the stack
+    // moves above each one that reaches into its place.
+    const clear = (rects: readonly OpenMenuRect[]) => [...rects].sort((a, b) => (b.y + b.height) - (a.y + a.height))
+        .reduce((bottom, rect) => windowHeight - rect.y - rect.height < bottom + stackHeight && windowHeight - rect.y + theme.space.s12 > bottom
+            ? windowHeight - rect.y + theme.space.s12 : bottom, chromeDockBottom);
+    const menusHere = menuRects.filter((rect) => rect.x < stackRight && rect.x + rect.width > stackLeft);
+    const fits = (bottom: number) => bottom + stackHeight + safeArea.top <= windowHeight;
+    // On a phone a card's menu can reach the top of the window: the notice then stands under the menu, over the card
+    // nobody can use while the menu is open. A menu as tall as the window leaves no room at all, and is covered.
+    const dockBottom = [clear([...composerRects, ...menusHere]), clear(menusHere)].find(fits) ?? clear(composerRects);
+    const vertical: ViewStyle = { bottom: dockBottom };
     const position: ViewStyle = sheetBounds && desktopPane
         ? {
             ...vertical,
@@ -200,10 +231,21 @@ function PositionedNoticeStack(props: StackProps) {
             right: safeArea.right + horizontalGutter,
         };
 
-    const content = <NoticeStack {...props} position={position} web={web} />;
+    // The dock's reach from the window's bottom edge, with the gap a page keeps above it: pages reserve it (pageScroller).
+    const dockExtent = props.visible && stackHeight > 0 ? dockBottom + stackHeight + theme.space.s12 : 0;
+    return <DockedNoticeStack {...props} position={position} web={web} dockExtent={dockExtent} onStackLayout={onStackLayout} />;
+}
+
+function DockedNoticeStack(props: StackProps & Readonly<{ position: ViewStyle; web: boolean; dockExtent: number;
+    onStackLayout: (event: LayoutChangeEvent) => void }>) {
+    const { dockExtent } = props;
+    React.useLayoutEffect(() => { publishPresentationNoticeDockExtent(dockExtent); }, [dockExtent]);
+    React.useLayoutEffect(() => () => publishPresentationNoticeDockExtent(0), []);
+    const content = <NoticeStack notices={props.notices} visible={props.visible} position={props.position} web={props.web}
+        onLayout={props.onStackLayout} />;
     // Keep the shell's overlay reachable above dialogs and outside its hidden retained navigator.
     return tryRenderWebPortal({
-        shouldPortalWeb: web,
+        shouldPortalWeb: props.web,
         portalTargetOnWeb: 'body',
         modalPortalTarget: null,
         getBoundaryDomElement: () => null,
@@ -211,7 +253,8 @@ function PositionedNoticeStack(props: StackProps) {
     }) ?? content;
 }
 
-function NoticeStack({ notices, visible, position, web }: StackProps & Readonly<{ position: ViewStyle; web: boolean }>) {
+function NoticeStack({ notices, visible, position, web, onLayout }: StackProps & Readonly<{ position: ViewStyle; web: boolean;
+    onLayout: (event: LayoutChangeEvent) => void }>) {
     const frameRef = React.useRef<React.ComponentRef<typeof Animated.View>>(null);
     const motion = useOverlayMotionAnimation({ visible, preset: NOTICE_MOTION, elementRef: frameRef });
     const pointer = resolveOverlayPointerEvents('box-none');
@@ -226,8 +269,9 @@ function NoticeStack({ notices, visible, position, web }: StackProps & Readonly<
                 pointer.webStyle,
             ]}
             pointerEvents={pointer.nativePointerEvents}
+            onLayout={onLayout}
             testID="presentation-notice-stack"
-            {...{ dataSet: themeSurfaceDataSet('toast', 'stack', 'default') }}
+            {...{ dataSet: { ...themeSurfaceDataSet('toast', 'stack', 'default'), happyNoticeLayer: '' } }}
         >
             {notices.map((notice) => <NoticeCard key={notice.key} notice={notice} leaving={!visible} />)}
         </Animated.View>

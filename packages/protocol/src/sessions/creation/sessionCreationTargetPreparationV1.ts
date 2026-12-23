@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '../../rpc/errors.js';
 import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
@@ -50,6 +51,7 @@ export const SessionCreationPreparedCheckoutV1Schema = lazyZodSchema(() => z.str
   branchMode: z.enum(['new', 'existing']),
   /** Last observed actual branch; null proves detached, omission is unavailable. */
   branchName: z.optional(z.nullable(z.string())),
+  worktreeInclude: z.optional(ScmWorktreeIncludeSummarySchema),
   /**
    * Target-owned materialization receipt. Only an explicit `true` proves this
    * preparation created the checkout and may authorize a compensating remove.

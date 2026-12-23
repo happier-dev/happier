@@ -33,6 +33,6 @@ export const llmTaskRunnerTranslations = {
         chooseMachine: 'Choose a machine to see what Auto picks.',
         permissionTitle: 'Permission level',
         permission: { no_tools: 'No tools', read_only: 'Read-only', workspace_write: 'Can edit files', full: 'Full access' },
-        permissionDescription: { no_tools: 'Works only from the text it is given.', read_only: 'Can also use tools that change nothing.', workspace_write: 'Can change files in the project.', full: 'Can use every tool the agent has.' },
+        permissionDescription: { no_tools: 'Works only from the text it is given.', read_only: 'Can read files and search the project. Some agents can still make edits.', workspace_write: 'Can change files in the project.', full: 'Can use every tool the agent has.' },
     },
 } as const satisfies Pick<Record<SupportedLanguage, LlmTaskRunnerCopy>, 'en'>;

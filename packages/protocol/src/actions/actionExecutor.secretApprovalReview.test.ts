@@ -63,6 +63,7 @@ describe('confidential Action review declarations', () => {
     const liveInput = actionId === 'identity.providers.create' || actionId === 'identity.providers.secret.replace'
       || actionId === 'home.settings.set';
     let stored: ApprovalRequestV2 | undefined;
+    let reviewed: ApprovalRequestV2 | undefined;
     const effects: unknown[] = [];
     const observations: unknown[] = [];
     const executor: ReturnType<typeof createActionExecutor> = createActionExecutor({
@@ -80,6 +81,9 @@ describe('confidential Action review declarations', () => {
       // retains the supplied credential while this person answers its request.
       approvalsWaitForDecision: async ({ request }) => {
         expect(JSON.stringify(stored)).not.toContain(secret);
+        expect(effects).toEqual([]);
+        // The person reads this pending request; settlement later drops its preview.
+        reviewed = structuredClone(stored);
         expect(await executor.execute('approval.request.decide', { artifactId: 'confidential-review', decision: 'approve' }, context))
           .toMatchObject({ ok: true, result: { status: 'approved' } });
         return { decision: 'approve', decisionAuthority: 'present_user', request: stored ?? request };
@@ -112,7 +116,8 @@ describe('confidential Action review declarations', () => {
       defaultSessionMachineId: 'controller' } as const;
     const initial = await executor.execute(actionId, input, invokingContext);
     expect(initial, initial.ok ? undefined : initial.errorCode).toMatchObject(liveInput ? { ok: true } : { ok: true, result: { kind: 'approval_request_created' } });
-    const request = ApprovalRequestV2Schema.parse(stored);
+    const request = ApprovalRequestV2Schema.parse(reviewed ?? stored);
+    expect(request.status).toBe('open');
     if (liveInput) expect(JSON.stringify(request)).not.toContain(secret);
     else expect(request.actionArgs).toEqual(input);
     const admission = resolveApprovalRequestApproveAdmission(request);

@@ -1,4 +1,5 @@
 import React from 'react';
+import { JSDOM } from 'jsdom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
 import { createOnShouldStartLoadWithRequest } from 'react-native-webview/src/WebViewShared';
@@ -21,6 +22,7 @@ const clipboardMocks = vi.hoisted(() => ({
 }));
 const modalMocks = vi.hoisted(() => ({
   alert: vi.fn(),
+  show: vi.fn((_config: unknown) => 'mermaid-viewer'),
 }));
 const linkingMocks = vi.hoisted(() => ({
   canOpenURL: vi.fn(async () => true),
@@ -102,22 +104,84 @@ async function renderMountedMermaid(content: string) {
   return screen;
 }
 
+function parseCapturedMermaidPage() {
+  const messages = vi.fn();
+  const dom = new JSDOM(lastWebViewHtml ?? '', {
+    runScripts: 'dangerously',
+    beforeParse(window: Pick<typeof globalThis, 'HTMLElement' | 'SVGElement'>) {
+      Object.defineProperty(window, 'ReactNativeWebView', { value: { postMessage: messages } });
+      // jsdom provides the SVG DOM but does not calculate layout.
+      Object.defineProperty(window.SVGElement.prototype, 'getBBox', {
+        value: () => ({ x: 0, y: 0, width: 100, height: 20 }),
+      });
+      Object.defineProperty(window.HTMLElement.prototype, 'scrollHeight', { get: () => 240 });
+    },
+  });
+  return { dom, messages };
+}
+
 describe('MermaidRenderer', () => {
-  it('reads the packaged runtime when a diagram mounts, shares it with later diagrams and retries a failed read', async () => {
+  it('reports a failed asset read, then renders at document end and shares the loaded runtime', async () => {
     // First in this file, so no diagram has read the runtime yet.
     runtimeAsset.reads = 0;
     runtimeAsset.failNext = true;
-    const first = await renderMountedMermaid('graph TD\\nA-->B');
-    // A failed read mounts without the runtime, so the page's own error path reports the diagram.
-    expect(getCapturedWebViewProps()?.injectedJavaScriptBeforeContentLoaded).toBeUndefined();
-    act(() => { first.tree.unmount(); });
+    const diagram = 'flowchart TD\n  A[开始] --> B[处理中] --> C[结束]';
+    const first = await renderMountedMermaid(diagram);
+    const failedPage = parseCapturedMermaidPage();
+    try {
+      expect(failedPage.messages).not.toHaveBeenCalled();
+      const { injectedJavaScript } = getCapturedWebViewProps() ?? {};
+      if (typeof injectedJavaScript !== 'string') throw new Error('Missing document-end script');
+      failedPage.dom.window.eval(injectedJavaScript);
+      expect(failedPage.messages.mock.calls).toEqual([[JSON.stringify({ type: 'error' })]]);
+    } finally {
+      failedPage.dom.window.close();
+      await first.unmount();
+    }
 
-    const second = await renderMountedMermaid('graph TD\\nB-->C');
-    expect(getCapturedWebViewProps()?.injectedJavaScriptBeforeContentLoaded).toContain('HAPPIER_MERMAID_REMOVE_NAVIGATION=');
+    const second = await renderMountedMermaid(diagram);
+    const page = parseCapturedMermaidPage();
+    try {
+      expect(page.messages).not.toHaveBeenCalled();
+      const { injectedJavaScript } = getCapturedWebViewProps() ?? {};
+      if (typeof injectedJavaScript !== 'string') throw new Error('Missing document-end script');
+      page.dom.window.eval(injectedJavaScript);
+      await vi.waitFor(() => {
+        expect(page.dom.window.document.querySelectorAll('#mermaid-container svg .node')).toHaveLength(3);
+        expect(page.dom.window.document.querySelectorAll('#mermaid-container svg .flowchart-link')).toHaveLength(2);
+        const viewBox = page.dom.window.document.querySelector('#mermaid-container svg')?.getAttribute('viewBox');
+        expect(viewBox).toBeTruthy();
+        expect(page.messages.mock.calls).toEqual([[JSON.stringify({ type: 'dimensions', height: 240, viewBox })]]);
+      });
+    } finally {
+      page.dom.window.close();
+      await second.unmount();
+    }
     const third = await renderMountedMermaid('graph TD\\nC-->D');
-    expect(getCapturedWebViewProps()?.injectedJavaScriptBeforeContentLoaded).toContain('HAPPIER_MERMAID_REMOVE_NAVIGATION=');
-    expect(runtimeAsset.reads).toBe(2);
-    act(() => { second.tree.unmount(); third.tree.unmount(); });
+    try {
+      expect(runtimeAsset.reads).toBe(2);
+    } finally {
+      await third.unmount();
+    }
+  });
+
+  it('opens the fullscreen viewer after the native diagram reports its dimensions', async () => {
+    const screen = await renderMountedMermaid('graph LR; A-->B');
+    try {
+      expect(screen.findByTestId('mermaid-expand-button')).toBeNull();
+      const { onMessage } = getCapturedWebViewProps() ?? {};
+      if (typeof onMessage !== 'function') throw new Error('Missing Mermaid WebView bridge');
+      await act(async () => {
+        onMessage({ nativeEvent: { data: JSON.stringify({ type: 'dimensions', height: 240, viewBox: '0 0 640 120' }) } });
+      });
+      await screen.pressByTestIdAsync('mermaid-expand-button');
+      expect(modalMocks.show).toHaveBeenCalledWith(expect.objectContaining({
+        chrome: expect.objectContaining({ kind: 'stage' }),
+        props: { diagram: expect.objectContaining({ size: { width: 640, height: 120 } }) },
+      }));
+    } finally {
+      await screen.unmount();
+    }
   });
 
   it('copies raw Mermaid source to clipboard', async () => {
@@ -180,7 +244,7 @@ describe('MermaidRenderer', () => {
     expect(lastWebViewHtml).toContain('Content-Security-Policy');
     expect(lastWebViewHtml).not.toMatch(/https?:\/\//);
     const capturedProps = getCapturedWebViewProps();
-    expect(capturedProps?.injectedJavaScriptBeforeContentLoaded).toContain('HAPPIER_MERMAID');
+    expect(capturedProps?.injectedJavaScript).toContain('HAPPIER_MERMAID');
     expect(lastWebViewHtml).toContain('HAPPIER_MERMAID_REMOVE_NAVIGATION');
     expect(capturedProps?.allowFileAccess).toBe(false);
     expect(capturedProps?.mixedContentMode).toBe('never');

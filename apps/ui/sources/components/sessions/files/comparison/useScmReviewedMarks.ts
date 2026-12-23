@@ -6,13 +6,15 @@ import { buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccur
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerSnapshot, readActiveServerTransportFields } from '@/sync/domains/server/serverRuntime';
+import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { createScmReviewedMarksOperations } from '@/sync/ops/scmDiffSummary/reviewedMarks';
 import { createScmDiffSummaryResultOperations, type ScmDiffSummaryHost } from '@/sync/ops/scmDiffSummary/results';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { LayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { ScmReviewedMarksRecordSource } from '@/sync/domains/scm/diffSummary/reviewedMarks';
 
 type ReviewedMarksView = Readonly<{
@@ -49,7 +51,9 @@ export function useScmReviewedMarks(params: Readonly<{
     comparisonSessionId?: string;
     writeUnavailableReason?: string | null;
     observation?: 'keyed';
+    readDemand?: LayoutPresentationSignal;
 }>): ScmReviewedMarks {
+    const { readDemand } = params;
     const credentials = useOptionalAuth()?.credentials ?? null;
     const server = useActiveServerSnapshot(credentials !== null);
     const execution = useMountedActionExecution(params.serverId ?? server.serverId, { retainInvocation: true });
@@ -71,7 +75,8 @@ export function useScmReviewedMarks(params: Readonly<{
 
     React.useEffect(() => {
         const selected = selectionRef.current;
-        if (!selected || !scopeId || !credentials || !sameHome || !server.serverUrl || !server.serverId) {
+        if (!selected || !scopeId || !credentials || !sameHome || !server.serverUrl || !server.serverId
+            || !isServerRuntimeTransportPublished(server)) {
             setPublished(null);
             return;
         }
@@ -80,13 +85,14 @@ export function useScmReviewedMarks(params: Readonly<{
             setPublished(null);
             return;
         }
-        const carrier = getActiveServerHomeCarrier();
+        const transport = readActiveServerTransportFields();
         let stopped = false;
         const shouldContinue = () => {
             const current = getActiveServerSnapshot();
             return !stopped && lifetime.isCurrent() && current.serverId === server.serverId
                 && current.serverUrl === server.serverUrl && current.generation === server.generation
-                && getActiveServerHomeCarrier() === carrier;
+                && readActiveServerTransportFields().homeCarrier === transport.homeCarrier
+                && readActiveServerTransportFields().certificateEndpoint === transport.certificateEndpoint;
         };
         const accountEncryptionObservation = captureAccountEncryptionObservationForHome({
             serverId: server.serverId,
@@ -97,8 +103,7 @@ export function useScmReviewedMarks(params: Readonly<{
         const request = createServerFetchAtEndpoint({
             endpointUrl: server.serverUrl,
             serverId: server.serverId,
-            ...(server.runtimeOrigin ? { runtimeOrigin: server.runtimeOrigin } : {}),
-            ...(carrier ? { homeCarrier: carrier } : {}),
+            ...transport,
             credentials,
             isCurrent: shouldContinue,
             ...(accountEncryptionObservation ? { accountEncryptionObservation } : {}),
@@ -122,7 +127,7 @@ export function useScmReviewedMarks(params: Readonly<{
                 accountId: lifetime.scope.accountId, shouldContinue: isCurrent,
             }).setReviewed({ ...input, ...(comparisonSessionId ? { sessionId: comparisonSessionId } : {}) }, reviewed);
         };
-        const operations = createScmReviewedMarksOperations({ ...selected, credentials, request, shouldContinue,
+        const operations = createScmReviewedMarksOperations({ ...selected, credentials, request, shouldContinue, readDemand,
             setReviewedAction: dispatch,
             getSelection: () => {
                 const current = selectionRef.current;
@@ -155,14 +160,14 @@ export function useScmReviewedMarks(params: Readonly<{
         };
         const unsubscribe = params.observation === 'keyed' ? operations.subscribeStatus(publish) : operations.subscribe(publish);
         publish();
-        void operations.read().catch(() => { /* the snapshot carries the typed failure */ });
+        operations.readWhenPresented();
         return () => {
             stopped = true;
             unsubscribe();
             operations.retire();
         };
         // Evidence changes update the intent ref; only scope or Account/Home changes retire observation.
-    }, [scopeId, credentials, sameHome, server.generation, server.runtimeOrigin, server.serverId, server.serverUrl, params.observation]);
+    }, [scopeId, credentials, sameHome, server.carrier, server.generation, server.runtimeOrigin, server.serverId, server.serverUrl, params.observation, readDemand]);
 
     const observed = published && sameHome && published.scopeId === scopeId && published.credentials === credentials
         && published.serverId === server.serverId && published.serverUrl === server.serverUrl

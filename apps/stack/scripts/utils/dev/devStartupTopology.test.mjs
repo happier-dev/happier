@@ -4,16 +4,48 @@ import test from 'node:test';
 import {
   decideDevStartupTopology,
   observeDevServerStartupTopology,
-  resolveDevWatchEnabled,
+  resolveDevRefreshPolicy,
   shouldResolveAdoptedServerRuntimePid,
   shouldExitAdoptedDevRuntime,
 } from './devStartupTopology.mjs';
+import { parseSourceReloadRefusalLine, readSourceReloadRefusal, sourceReloadRefusalPrefix } from '../../runtime/shared/source_reload_refusal.mjs';
+
+test('occupied server ownership failure retains its port, probe and cause after worker transport', async () => {
+  const topology = await observeDevServerStartupTopology({ serverRequested: true, stackMode: true, serverPort: 3050 }, {
+    observeTcpPortAvailabilityImpl: async () => ({ status: 'occupied' }),
+    observeRuntimePortOwnedByStackDevProxyImpl: async () => {
+      throw Object.assign(new Error('listener discovery failed'), {
+        code: 'ELISTENERDISCOVERYINCONCLUSIVE', observation: { reason: 'process-identity-unreadable' },
+      });
+    },
+  });
+  assert.throws(() => decideDevStartupTopology({
+    serverRequested: true, serverTopology: topology.topology, serverTopologyReason: topology.reason,
+    serverTopologyFailure: topology.failure,
+  }), error => {
+    const transported = parseSourceReloadRefusalLine(sourceReloadRefusalPrefix + JSON.stringify(readSourceReloadRefusal(error)));
+    assert.deepEqual(transported, {
+      code: 'ESERVERTOPOLOGYINCONCLUSIVE', reason: 'ownership-observation-failed',
+      serverTopologyFailure: { port: 3050, probe: 'runtime-proxy-ownership',
+        code: 'ELISTENERDISCOVERYINCONCLUSIVE', reason: 'process-identity-unreadable' },
+    });
+    return true;
+  });
+});
+
 
 test('dev watch admission honors an explicit flag and otherwise follows interactive mode', () => {
-  assert.equal(resolveDevWatchEnabled({ watchRequested: true, noWatchRequested: true, interactive: false }), true);
-  assert.equal(resolveDevWatchEnabled({ watchRequested: false, noWatchRequested: false, interactive: true }), true);
-  assert.equal(resolveDevWatchEnabled({ watchRequested: false, noWatchRequested: true, interactive: true }), false);
-  assert.equal(resolveDevWatchEnabled({ watchRequested: false, noWatchRequested: false, interactive: false }), false);
+  assert.equal(resolveDevRefreshPolicy({ watchRequested: true, noWatchRequested: true, interactive: false }).watchEnabled, true);
+  assert.equal(resolveDevRefreshPolicy({ watchRequested: false, noWatchRequested: false, interactive: true }).watchEnabled, true);
+  assert.equal(resolveDevRefreshPolicy({ watchRequested: false, noWatchRequested: true, interactive: true }).watchEnabled, false);
+  assert.equal(resolveDevRefreshPolicy({ watchRequested: false, noWatchRequested: false, interactive: false }).watchEnabled, false);
+});
+
+test('a rollback starts the restored runtime without automatic local replacement', () => {
+  const policy = resolveDevRefreshPolicy({ watchRequested: true, interactive: true,
+    committed: true, restoringSourceSelection: true });
+  assert.deepEqual(policy, { watchEnabled: false, followCommittedRuntime: false, refreshLocalRuntime: false });
+  assert.equal(resolveDevRefreshPolicy({ committed: true }).followCommittedRuntime, true);
 });
 
 test('an explicit watch keeps the dev lifecycle owner alive after adopting healthy components', () => {
@@ -224,7 +256,7 @@ test('an inconclusive startup topology names the observation that was inconclusi
   });
   const ownershipProbe = await observeDevServerStartupTopology({ serverRequested: true, stackMode: true, serverPort: 45678 }, {
     observeTcpPortAvailabilityImpl: async () => ({ status: 'occupied' }),
-    observeRuntimePortOwnedByStackDevProxyImpl: async () => { throw new Error('lsof exited 1'); },
+    observeRuntimePortOwnedByStackDevProxyImpl: async () => { throw Object.assign(new Error('fixture permission failure'), { code: 'EACCES' }); },
   });
   const ambiguousListener = await observeDevServerStartupTopology({ serverRequested: true, stackMode: true, serverPort: 45678 }, {
     observeTcpPortAvailabilityImpl: async () => ({ status: 'occupied' }),
@@ -233,6 +265,13 @@ test('an inconclusive startup topology names the observation that was inconclusi
   });
   assert.deepEqual([portProbe.reason, ownershipProbe.reason, ambiguousListener.reason],
     ['port-availability-deadline-exceeded', 'ownership-observation-failed', 'listener-matches-no-single-role']);
+  assert.deepEqual(ownershipProbe.failure, { port: 45678, probe: 'runtime-proxy-ownership', code: 'EACCES' });
+  assert.throws(
+    () => decideDevStartupTopology({ serverRequested: true, serverTopology: ownershipProbe.topology,
+      serverTopologyReason: ownershipProbe.reason, serverTopologyFailure: ownershipProbe.failure }),
+    error => error.code === 'ESERVERTOPOLOGYINCONCLUSIVE' && error.cause === ownershipProbe.failure
+      && error.message.includes('45678') && error.message.includes('EACCES'),
+  );
   assert.throws(
     () => decideDevStartupTopology({ serverRequested: true, serverTopology: portProbe.topology, serverTopologyReason: portProbe.reason }),
     (error) => error?.code === 'ESERVERTOPOLOGYINCONCLUSIVE' && error.reason === 'port-availability-deadline-exceeded'

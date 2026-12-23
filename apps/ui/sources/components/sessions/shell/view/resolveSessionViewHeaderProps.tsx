@@ -143,7 +143,7 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
     /** The Work projection's closed summary (ORC R-09): the in-row strip reads nothing else. */
     workSummary?: WorkSummary;
     navigateWithBlurOnWeb: (action: () => void) => void;
-    handleHeaderExtraItemSelect: (actionId: string) => boolean;
+    handleHeaderExtraItemSelect: NonNullable<React.ComponentProps<typeof SessionHeaderActionMenu>['onSelectExtraItem']>;
     headerMenuExtraItems?: ReadonlyArray<DropdownMenuItem>;
     collaborationHeader?: Readonly<{
         target: SessionAddress;
@@ -343,7 +343,7 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         providerBadge: resolvedProviderBadge,
     });
     // The rail carries Work, Terminal, Browser, People and Computer; while it is not on screen they are
-    // reached from ⋯ (calm-shell R2-1). Activity lives in the title strip, Automations in ⋯ and Habits.
+    // reached from ⋯ (calm-shell R2-1). Activity lives in the title strip. Automations are in ⋯ and Session Info.
     const destinationsInMenu = input.actionRailVisible !== true;
     const resolvedFoldedHeaderItems = resolveSessionViewHeaderActionItems({
         destinationsInMenu,

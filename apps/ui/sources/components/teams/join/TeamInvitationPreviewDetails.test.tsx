@@ -41,7 +41,8 @@ describe('TeamInvitationPreviewDetails', () => {
         );
         const facts = rendered.findByTestId('team-join-preview-facts');
         expect(facts).not.toBeNull();
-        expect(rendered.getTextContent()).toContain('Acme Home');
+        // Each fact stays whole on the line (non-breaking spaces inside it); read it as words.
+        expect(rendered.getTextContent().replace(/\u00A0/g, ' ')).toContain('Acme Home');
         expect(rendered.getTextContent()).toContain(t('teams.roleHelp.member'));
     });
 
@@ -94,6 +95,6 @@ describe('TeamInvitationPreviewDetails', () => {
         // The Invitations page's calendar-date style: day and short month, with the year outside the current one.
         const expected = new Intl.DateTimeFormat('de', { day: 'numeric', month: 'short', year: 'numeric' })
             .format(new Date(Date.UTC(2030, 0, 1)));
-        expect(rendered.getTextContent()).toContain(expected);
+        expect(rendered.getTextContent().replace(/\u00A0/g, ' ')).toContain(expected.replace(/\u00A0/g, ' '));
     });
 });

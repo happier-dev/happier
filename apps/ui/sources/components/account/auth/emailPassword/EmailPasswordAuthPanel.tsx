@@ -13,6 +13,8 @@ import { loginEmailPassword, type EmailPasswordLoginTarget } from '@/auth/passwo
 import {
     provisionEmailPasswordAccount,
 } from '@/auth/password/provisionEmailPasswordAccount';
+import { PROTECTED_DESTINATION_PARAM, readProtectedSignInDestinationParam } from '@/auth/routing/authRouting';
+import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { HostedTermsConsent } from '@/components/account/auth/HostedTermsConsent';
@@ -44,6 +46,7 @@ import type { IconName } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/ui/text/Text';
+import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import {
     rememberNativeEmailVerificationContinuation,
@@ -163,6 +166,7 @@ export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel
 
 const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBody(props: EmailPasswordAuthPanelProps) {
     const router = useRouter();
+    const signInEntry = React.useContext(WizardAuthReturnRouteContext);
     const { theme } = useUnistyles();
     const [draft, setDraft] = React.useState<EmailPasswordDraft>(() => createEmailPasswordDraft(props.initialEmail ?? ''));
     const entryView = props.initialView ?? props.action;
@@ -277,11 +281,29 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
         },
     }), [pendingActionId]);
 
-    const publicRequest = React.useCallback(() => createServerFetchAtEndpoint({
-        ...props.target,
+    /** Holds the Home's certificate, when it needs one, for exactly one submission. */
+    const withHomeTransport = React.useCallback(async <T,>(use: (target: EmailPasswordLoginTarget) => Promise<T>): Promise<T> => {
+        const acquired = await acquireHomeAuthenticationTransport({
+            serverIdentityId: props.target.serverIdentityId,
+            canonicalServerUrl: props.target.canonicalServerUrl,
+            certificateScope: props.credentialTarget === 'account_directory' ? 'accountService' : 'home',
+            ...(props.signal ? { signal: props.signal } : {}),
+        }, { ...props.target, runtimeOrigin: props.target.runtimeOrigin ?? props.target.endpointUrl });
+        try {
+            return await use({ ...props.target, ...(acquired.transport.certificateEndpoint ? {
+                runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
+                certificateEndpoint: acquired.transport.certificateEndpoint,
+            } : {}) });
+        } finally {
+            await acquired.close();
+        }
+    }, [props.credentialTarget, props.signal, props.target]);
+
+    const createPublicRequest = React.useCallback((target: EmailPasswordLoginTarget) => createServerFetchAtEndpoint({
+        ...target,
         credentials: null,
         ...(props.signal ? { signal: props.signal } : {}),
-    }), [props.signal, props.target]);
+    }), [props.signal]);
 
     const submitLogin = React.useCallback(() => run(async () => {
         const isCurrent = captureCurrentTarget();
@@ -290,18 +312,18 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             focusProblem(validated.problem);
             return;
         }
-        const credentials = await loginEmailPassword({
-            target: props.target,
+        const credentials = await withHomeTransport((target) => loginEmailPassword({
+            target,
             email: validated.email,
             password: validated.password,
             ...(props.signal ? { signal: props.signal } : {}),
             isCurrent,
-        });
+        }));
         if (!isCurrent()) return;
         // Only the password is cleared: a recoverable failure keeps the address.
         setDraft((current) => ({ ...current, password: '' }));
         await props.onAuthenticated({ credentials });
-    }), [captureCurrentTarget, draft, focusProblem, props, run]);
+    }), [captureCurrentTarget, draft, focusProblem, props, run, withHomeTransport]);
 
     const submitProvision = React.useCallback(() => run(async () => {
         const isCurrent = captureCurrentTarget();
@@ -318,10 +340,10 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             // link and say so plainly instead of hiding the journey. Nothing
             // secret is collected on this step: the password would be discarded
             // here and asked for again on the verification landing.
-            await requestNativeEmailVerification(publicRequest(), {
+            await withHomeTransport((target) => requestNativeEmailVerification(createPublicRequest(target), {
                 email: validated.normalizedEmail,
                 ...(transferableInvitation ? { admission: transferableInvitation } : {}),
-            });
+            }));
             if (!isCurrent()) return;
             setResent(view.kind === 'verification_sent');
             // Self-service creation proves the same mailbox as an invitation does, so the
@@ -338,17 +360,19 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             setTermsProblem(true);
             return;
         }
-        const created = await provisionEmailPasswordAccount({
-            target: props.target,
+        const { admission } = props;
+        if (!admission) return;
+        const created = await withHomeTransport((target) => provisionEmailPasswordAccount({
+            target,
             email: validated.email,
             password: validated.password,
             accountMode,
-            admission: props.admission,
+            admission,
             ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
             ...(props.credentialTarget ? { credentialTarget: props.credentialTarget } : {}),
             ...(props.signal ? { signal: props.signal } : {}),
             isCurrent,
-        });
+        }));
         if (!isCurrent()) {
             // The Account exists, but this controller no longer owns the journey that
             // would disclose its recovery key. Nothing may hold those bytes after the
@@ -369,10 +393,11 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
         hostedTermsRequired,
         mailboxProofFirst,
         props,
-        publicRequest,
+        createPublicRequest,
         run,
         transferableInvitation,
         view.kind,
+        withHomeTransport,
     ]);
 
     const submitResetRequest = React.useCallback(() => run(async () => {
@@ -384,11 +409,11 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             focusProblem(validated.problem);
             return;
         }
-        await requestNativePasswordReset(publicRequest(), validated.email);
+        await withHomeTransport((target) => requestNativePasswordReset(createPublicRequest(target), validated.email));
         if (!isCurrent()) return;
         setResent(view.kind === 'reset_requested');
         setView({ kind: 'reset_requested', email: validated.email });
-    }), [captureCurrentTarget, draft, focusProblem, publicRequest, run, view.kind]);
+    }), [captureCurrentTarget, createPublicRequest, draft, focusProblem, run, view.kind, withHomeTransport]);
 
     const emailErrorId = 'email-password-email-error';
     const emailInvalid = problem?.field === 'email' && problemMessage !== null;
@@ -580,11 +605,17 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
     // Outside the signed-out shell (no shell Back to route through), the step draws its own Back.
     const stepBack = subViewBack ?? props.onBack;
     const openRecoveryKey = () => {
+        const pending = signInEntry
+            ? readProtectedSignInDestinationParam(new URL(signInEntry.returnTo, 'https://internal.invalid').searchParams)
+            : '';
         // Leave the current auth surface so a modal cannot cover recovery.
         props.onBack?.();
         router.push({
             pathname: '/auth/password/recover',
-            params: { target: props.recoveryTarget },
+            params: {
+                target: props.recoveryTarget,
+                ...(pending ? { [PROTECTED_DESTINATION_PARAM]: pending } : {}),
+            },
         });
     };
     const stepPrimary = (testID: string, title: string, onPress: () => Promise<void> | void, iconName?: IconName | null) => (
@@ -731,7 +762,7 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
                 <StepForm>{credentialFields(provisioningStep, collectsStepCredentials)}</StepForm>
                 {formProblem}
                 {progressNotice}
-                <View style={styles.stepActions}>
+                <View style={styles.stepSubmit}>
                     <StepActions onBack={stepBack}>
                         {stepPrimary(
                             provisioningStep ? 'email-password-create' : 'email-password-submit',
@@ -742,21 +773,22 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
                                 : t('settingsAccount.nativePassword.signIn'),
                             provisioningStep ? submitProvision : submitLogin,
                         )}
-                        {!provisioningStep ? (
-                            <StepQuietActions actions={[
-                                {
-                                    testID: 'email-password-forgot',
-                                    label: t('settingsAccount.nativePassword.forgotPassword'),
-                                    onPress: () => setView({ kind: 'forgot' }),
-                                },
-                                ...(props.onOpenEmailProvision ? [{
-                                    testID: 'email-password-open-provision',
-                                    label: t('settingsAccount.nativePassword.signUpWithEmail'),
-                                    onPress: () => { void props.onOpenEmailProvision?.(); },
-                                }] : []),
-                            ]} />
-                        ) : null}
                     </StepActions>
+                    {/* Under the row, not in it: a line wider than Sign in would push Back away from it. */}
+                    {!provisioningStep ? (
+                        <StepQuietActions actions={[
+                            {
+                                testID: 'email-password-forgot',
+                                label: t('settingsAccount.nativePassword.forgotPassword'),
+                                onPress: () => setView({ kind: 'forgot' }),
+                            },
+                            ...(props.onOpenEmailProvision ? [{
+                                testID: 'email-password-open-provision',
+                                label: t('settingsAccount.nativePassword.signUpWithEmail'),
+                                onPress: () => { void props.onOpenEmailProvision?.(); },
+                            }] : []),
+                        ]} />
+                    ) : null}
                 </View>
             </>;
         }
@@ -854,14 +886,7 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
                     testID="email-password-use-recovery-key"
                     presentation="button"
                     title={t('settingsAccount.nativePassword.useRecoveryKey')}
-                    onPress={() => {
-                        // Leave the current auth surface so a modal cannot cover recovery.
-                        props.onBack?.();
-                        router.push({
-                            pathname: '/auth/password/recover',
-                            params: { target: props.recoveryTarget },
-                        });
-                    }}
+                    onPress={openRecoveryKey}
                 />
                 {stepBack ? <WelcomeActionCard
                     testID="email-password-forgot-back"
@@ -931,6 +956,8 @@ const styles = StyleSheet.create((theme) => ({
     // Direction A rhythm: heading, fields and actions a section apart; fields a group apart.
     stepRoot: { width: '100%', gap: theme.space.s24 },
     stepActions: { width: '100%', alignItems: 'center', gap: theme.space.s16 },
+    // The quiet line sits as close under Sign in as every step's (StepActions' own rhythm).
+    stepSubmit: { width: '100%', alignItems: 'center', gap: theme.space.s12 },
     // In a host's row: the fields and the quiet links on one left edge, a group apart.
     hosted: { width: '100%', gap: theme.space.s12 },
     hostedLinks: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s16 },

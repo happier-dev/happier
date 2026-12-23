@@ -1,6 +1,8 @@
 import { createServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import type { SpawnOptions } from 'child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ServerSetEnvelopeSchema } from '@happier-dev/protocol';
@@ -14,6 +16,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
 import { createFileHomeConnectionDescriptorContinuityStore, createHomeConnectionDescriptorContentKey } from '../../../../server/sources/app/features/homeConnectionDescriptorContinuity';
 import { readHomeConnectionDescriptor, resetHomeConnectionDescriptorRevisionOwnerForTests } from '../../../../server/sources/app/features/homeConnectionDescriptorPublication';
+import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { handleServerCommand } from './server';
 
 const launches = vi.hoisted(() => [] as Array<Readonly<{ args: readonly string[]; env: NodeJS.ProcessEnv | undefined }>>);
@@ -38,6 +41,93 @@ describe('Home endpoint publication → server set → daemon launch', () => {
     launches.length = 0;
     resetHomeConnectionDescriptorRevisionOwnerForTests();
   });
+
+  it('reports a missing client certificate before discovery can save a protected Home', async () => {
+    await withTempDir('happier-home-client-certificate-', async homeDir => {
+      const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+        'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+      const previousExitCode = process.exitCode;
+      const output = captureConsoleLogAndMuteStdout();
+      const certificatePath = join(homeDir, 'machine.crt');
+      const keyPath = join(homeDir, 'machine.key');
+      try {
+        scope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+          HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+        reloadConfiguration();
+
+        await handleServerCommand(['add', '--name', 'CertificateHome', '--server-url', 'https://127.0.0.1:1',
+          '--client-certificate', certificatePath, '--client-key', keyPath, '--no-use', '--json']);
+        const envelope = JSON.parse(output.logs.join('\n'));
+        expect(envelope).toMatchObject({
+          ok: false, kind: 'server_add', error: { code: 'client_certificate_unavailable' },
+        });
+        expect(envelope.error.message).not.toContain(certificatePath);
+        expect(envelope.error.message).not.toContain(keyPath);
+        await expect(getServerProfile('CertificateHome')).rejects.toThrow();
+      } finally {
+        output.restore();
+        process.exitCode = previousExitCode;
+        scope.restore();
+        reloadConfiguration();
+      }
+    });
+  });
+
+  it.each(['ready', 'missing', 'invalid'] as const)(
+    'counts certificate trial requests when Home features are %s', async features => {
+      await withTempDir('happier-home-certificate-trial-', async homeDir => {
+        const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+          'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'NO_PROXY']);
+        const previousExitCode = process.exitCode;
+        const output = captureConsoleLogAndMuteStdout();
+        const fixture = await createEphemeralTlsServerFixture();
+        const defaultCAs = getCACertificates('default');
+        const requests: string[] = [];
+        const server = createHttpsServer({ key: await readFile(fixture.privateKeyPath),
+          cert: await readFile(fixture.leafCertificatePath) }, (request, response) => {
+          requests.push(request.url ?? '');
+          if (request.url === '/v1/features' && features === 'missing') {
+            response.writeHead(404).end();
+            return;
+          }
+          if (request.url === '/v1/features') {
+            response.writeHead(200, { 'Content-Type': 'application/json' }).end(
+              JSON.stringify(features === 'ready' ? { features: {}, capabilities: {} } : { features: 0 }),
+            );
+            return;
+          }
+          response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ version: '0.3.0' }));
+        });
+        try {
+          scope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+            HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
+            NO_PROXY: 'localhost' });
+          reloadConfiguration();
+          setDefaultCACertificates([...defaultCAs, await readFile(fixture.caCertificatePath, 'utf8')]);
+          await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
+          const address = server.address();
+          if (!address || typeof address === 'string') throw new Error('Missing HTTPS test address');
+          const origin = `https://localhost:${address.port}`;
+          await handleServerCommand(['add', '--name', 'Certificate Trial', '--server-url', origin,
+            '--client-certificate', fixture.leafCertificatePath, '--client-key', fixture.privateKeyPath,
+            '--no-use', '--yes', '--json']);
+          expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: true, kind: 'server_add' });
+          expect(requests).toEqual(features === 'ready' ? ['/v1/features'] : ['/v1/features', '/health']);
+        } finally {
+          if (server.listening) {
+            server.closeAllConnections();
+            await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+          }
+          setDefaultCACertificates(defaultCAs);
+          output.restore();
+          process.exitCode = previousExitCode;
+          scope.restore();
+          reloadConfiguration();
+          await fixture.cleanup();
+        }
+      });
+    },
+  );
 
   it('saves the first desktop setup Home without requiring or selecting a terminal profile', async () => {
     await withTempDir('happier-first-desktop-home-', async homeDir => {
@@ -187,7 +277,7 @@ describe('Home endpoint publication → server set → daemon launch', () => {
   // still names the shared identity it established earlier. The Stack's profile reconciliation
   // re-establishes only onto the identity its own server recorded; a record naming any other
   // Home leaves the established descriptor in place.
-  it.each(['own-record', 'foreign-record', 'malformed-record'] as const)('re-establishes a Stack profile only on its own server identity record (%s)', async scenario => {
+  it.each(['own-record', 'expiring-sign-in', 'foreign-record', 'malformed-record'] as const)('re-establishes a Stack profile only on its own server identity record (%s)', async scenario => {
     await withTempDir('happier-home-identity-record-', async homeDir => {
       const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
         'HAPPIER_WEBAPP_URL', 'HAPPIER_CLI_SUBPROCESS_PREFER_TSX', 'DBUS_SESSION_BUS_ADDRESS']);
@@ -208,7 +298,11 @@ describe('Home endpoint publication → server set → daemon launch', () => {
           revision: 66, endpoints: [{ kind: 'https' as const, url: origin }] };
         await setServerProfileEndpointsById({ id, serverUrl: origin, webappUrl: origin, use: true });
         await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: id, descriptor: sharedDescriptor, observation: 'exact' });
-        await writeCredentialsTokenOnlyForServerId(id, { token: 'fixture-endpoint-token' });
+        const signIn = scenario === 'expiring-sign-in' ? { refreshCredential: 'hpr1.signin.fixture',
+          token: `e30.${Buffer.from(JSON.stringify({ sub: 'account', sid: 'sign-in', exp: Math.floor(Date.now() / 1000) + 30,
+            provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.fixture` }
+          : { token: 'fixture-endpoint-token' };
+        await writeCredentialsTokenOnlyForServerId(id, signIn);
         reloadConfiguration();
         const minted = 'srv_stack_own_minted';
         const published = await readHomeConnectionDescriptor({
@@ -220,7 +314,16 @@ describe('Home endpoint publication → server set → daemon launch', () => {
         expect(published?.homeServerIdentityId).toBe(minted);
         let requests = 0;
         server.on('request', (request, response) => {
+          response.setHeader('content-type', 'application/json');
+          if (request.url === '/v1/features') {
+            response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: minted } } }));
+            return;
+          }
           requests += 1;
+          if (scenario === 'expiring-sign-in' && request.url === '/v1/auth/refresh-credential') {
+            response.end(JSON.stringify({ token: 'fixture-endpoint-token', refreshCredential: 'hpr1.signin.rotated' }));
+            return;
+          }
           if (request.url !== '/v1/features/authenticated' || request.headers.authorization !== 'Bearer fixture-endpoint-token') {
             response.writeHead(401).end();
             return;
@@ -231,17 +334,19 @@ describe('Home endpoint publication → server set → daemon launch', () => {
         });
         const recordPath = join(homeDir, 'server-light', 'runtime', 'server.identity');
         await mkdir(dirname(recordPath), { recursive: true });
-        await writeFile(recordPath, `${{ 'own-record': minted, 'foreign-record': 'srv_some_other_home',
+        await writeFile(recordPath, `${{ 'own-record': minted, 'expiring-sign-in': minted, 'foreign-record': 'srv_some_other_home',
           'malformed-record': 'not-a-home-identity' }[scenario]}\n`);
 
         await handleServerCommand(['set', '--server-id', id, '--server-url', origin, '--local-server-url', origin,
           '--webapp-url', origin, '--home-identity-record', recordPath, '--json']);
         const result = JSON.parse(output.logs.join('\n'));
-        if (scenario === 'own-record') {
+        if (scenario === 'own-record' || scenario === 'expiring-sign-in') {
           expect(result).toMatchObject({ ok: true, kind: 'server_set' });
           expect((await getServerProfile(id)).homeConnectionDescriptor).toEqual(published);
-          await spawnDetachedDaemonStartSync();
-          expect(launches).toMatchObject([{ args: expect.arrayContaining(['daemon', 'start-sync']) }]);
+          if (scenario === 'own-record') {
+            await spawnDetachedDaemonStartSync();
+            expect(launches).toMatchObject([{ args: expect.arrayContaining(['daemon', 'start-sync']) }]);
+          }
         } else {
           expect(result).toMatchObject({ ok: false, kind: 'server_set' });
           expect(process.exitCode).toBe(1);

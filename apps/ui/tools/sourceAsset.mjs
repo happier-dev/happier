@@ -4,8 +4,9 @@ import { dirname, resolve } from 'node:path';
 
 /** Absolute source files an esbuild result consumed (its metafile inputs). */
 export function readBuildInputPaths(...results) {
-    return [...new Set(results.flatMap(result => Object.keys(result.metafile?.inputs ?? {})))]
-        .filter(path => !path.startsWith('<') && !/^[a-z-]+:/.test(path)).map(path => resolve(path)).sort();
+    return [...new Set(results.flatMap(result => Object.keys(result.metafile?.inputs ?? {})
+        .filter(path => !path.startsWith('<') && !/^[a-z-]+:/.test(path))
+        .map(path => resolve(result.absWorkingDir ?? process.cwd(), path))))].sort();
 }
 
 /** Source compilation owns its last-green files, independently of installation. */

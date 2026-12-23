@@ -158,6 +158,7 @@ const isOwnedSavedWorkflow = (row: LibraryRow) => 'definition' in row && row.def
  */
 export function WorkflowsLibraryHome(): React.ReactElement {
     const { theme } = useUnistyles();
+    const libraryFrame = React.useRef<View>(null);
     const router = useRouter();
     const openAgent = useWorkflowAgentAuthoring();
     const columnOwnsCreation = useWorkflowsColumnOwnsCreation();
@@ -311,6 +312,8 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     // A Hunt is a saved whole-repository Review: New hunt opens the editor on the built-in repository review's draft.
     const newHunt = () => router.push({ pathname: WORKFLOWS_NEW_ROUTE, params: { definitionDraftSeedId:
         storeWorkflowDefinitionDraftSeed({ name: '', definition: REPOSITORY_REVIEW_WORKFLOW_V1 }) } } as never);
+    const inHunts = libraryView.filters.view === 'hunts';
+    const newHuntAction = { label: t('workflows.destination.newHunt'), onPress: newHunt };
     // A phone's main-screen head lends this page and publishes the bar's "+" itself (its Add menu), so the home adds no second one.
     usePublishPageCreateAction(lent === null ? { label: t('workflows.newWorkflow'), testID: 'workflows-home:new', onPress: newWorkflow } : null);
     const importWorkflow = () => router.pushRetainingCurrent(WORKFLOWS_IMPORT_ROUTE as never);
@@ -343,6 +346,12 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         leading={<Icon name="plus" size={14} color={theme.colors.button.primary.tint} />}
         onPress={newWorkflow}
     />;
+    const newHuntButton = inHunts && visibleKeys.length > 0 ? <RoundButton
+        testID="workflows-home:new-hunt"
+        title={newHuntAction.label}
+        leading={<Icon name="plus" size={14} color={theme.colors.button.primary.tint} />}
+        onPress={newHuntAction.onPress}
+    /> : null;
     const header = (<>
         {/* A wide page form's column heads the page with these same actions; only a phone lends its landing button. */}
         {columnHeadsPage ? (landingNeedsNew && phone ? <View style={styles.headerActions}>{newWorkflowButton}</View> : null) : <PageHeader
@@ -351,7 +360,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
             description={t('workflows.destination.description')}
             actionsPlacement={landingNeedsNew ? 'page' : undefined}
             // The column normally owns phone creation; a wide page's New workflow ends its one toolbar (scene 8).
-            actions={phone && (!columnOwnsCreation || landingNeedsNew) ? (
+            actions={phone && !newHuntButton && (!columnOwnsCreation || landingNeedsNew) ? (
                 <WorkflowsLibraryHeaderActions secondary={!columnOwnsCreation} controlRef={setCreationRef} />
             ) : undefined}
         />}
@@ -375,8 +384,10 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                 columnHeadsPage={columnHeadsPage}
                 columnListsBuiltins={columnListsBuiltins}
                 setCreationRef={setCreationRef}
+                newHuntButton={!phone ? newHuntButton : null}
             />
         )}
+        {(lent || phone) && newHuntButton ? <View style={[styles.controlLine, styles.huntActions]}>{newHuntButton}</View> : null}
     </>);
 
     const empty = libraryFailed ? (
@@ -399,7 +410,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
             iconName="magnifying-glass"
             title={t('workflows.destination.noMatch', { query: query.trim() })}
         />
-    ) : libraryLoading ? null : libraryView.filters.view === 'hunts' ? (
+    ) : libraryLoading ? null : inHunts ? (
         // The Hunts view with no saved Hunt yet: what a Hunt is, and New hunt (lab hunts-empty).
         <EmptyState
             testID="workflows-home:huntsEmpty"
@@ -407,7 +418,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
             iconName="target"
             title={t('workflows.destination.huntsEmptyTitle')}
             subtitle={t('workflows.destination.huntsEmptyBody')}
-            primaryAction={{ label: t('workflows.destination.newHunt'), onPress: newHunt, testID: 'workflows-home:huntsEmpty:new' }}
+            primaryAction={{ ...newHuntAction, testID: 'workflows-home:huntsEmpty:new' }}
         />
     ) : (
         // Nothing saved yet, but runs exist (else this is the first visit): say what goes here.
@@ -426,7 +437,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     return (
         <LibraryRowCommandsContext.Provider value={commands}>
             <AccountWorkflowRowsContext.Provider value={accountRows}>
-                <View style={styles.frame}>
+                <View ref={libraryFrame} collapsable={false} style={styles.frame}>
                 <ItemList pageColumn="wide">
                     {/* The content column sits inside the Collection scope, so its sections and the rows take one inset. */}
                     <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
@@ -458,7 +469,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                                 empty={empty}
                             />
                         <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} />
-                        <AddressedAccountTriggersSlot />
+                        <AddressedAccountTriggersSlot anchor={libraryFrame} />
                         {repository}
                         <WorkflowBuiltinsSection isVisible={libraryView.isVisible}
                             cards={display.presentation === 'grid' ? BUILTIN_CARDS : null} />
@@ -495,6 +506,7 @@ type WorkflowsHomeSpaceHeaderBandProps = Readonly<{
     columnHeadsPage: boolean;
     columnListsBuiltins: boolean;
     setCreationRef: NonNullable<React.ComponentProps<typeof RoundButton>['controlRef']>;
+    newHuntButton: React.ReactNode;
 }>;
 
 function WorkflowsHomeSpaceHeaderBand(props: WorkflowsHomeSpaceHeaderBandProps) {
@@ -542,7 +554,8 @@ function WorkflowsHomeToolbar(props: WorkflowsHomeSpaceHeaderBandProps & Readonl
                 {phone ? null : <CollectionViewSwitch presentation={display.preferredPresentation}
                     onChange={display.setPresentation} testIDPrefix="workflows-home:presentation" />}
                 {/* Beside the Workflows column its "+" carries Import and Create with an agent; the page keeps the one primary. */}
-                {phone || props.columnHeadsPage ? null : <WorkflowsLibraryHeaderActions secondary={!props.columnListsBuiltins} controlRef={props.setCreationRef} />}
+                {props.newHuntButton ?? (phone || props.columnHeadsPage ? null
+                    : <WorkflowsLibraryHeaderActions secondary={!props.columnListsBuiltins} controlRef={props.setCreationRef} />)}
             </View>
             {spaceHeader ? phone ? <View style={styles.controlLine}>{props.search}</View> : <View style={styles.spaceStrip}>{spaceHeader.strip}</View> : null}
             {spaceHeader?.conditionRow ? <View style={styles.spaceStrip}>{spaceHeader.conditionRow}</View> : null}
@@ -552,11 +565,11 @@ function WorkflowsHomeToolbar(props: WorkflowsHomeSpaceHeaderBandProps & Readonl
 }
 
 /** A retained link to another Home's trigger keeps that Home's own list and editor. */
-function AddressedAccountTriggersSlot() {
+function AddressedAccountTriggersSlot({ anchor }: Readonly<{ anchor: React.RefObject<View | null> }>) {
     const params = useGlobalSearchParams<{ serverId?: string | string[] }>();
     return readSessionRouteServerId(params) ? (
         <React.Suspense fallback={null}>
-            <LazyAccountTriggersSection />
+            <LazyAccountTriggersSection triggerLinkAnchor={anchor} />
         </React.Suspense>
     ) : null;
 }
@@ -946,6 +959,9 @@ const styles = StyleSheet.create((theme) => ({
     // A phone gives the search its own full line under the views, on the sheets' edge (lab `phone-P*` search rows).
     searchPhone: {
         flexBasis: '100%',
+    },
+    huntActions: {
+        justifyContent: 'flex-end',
     },
     headerActions: {
         flexDirection: 'row',

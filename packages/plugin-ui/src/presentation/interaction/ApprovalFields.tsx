@@ -32,6 +32,8 @@ export type HappierApprovalFieldRow<TSource = never> =
       key: string;
       label: string;
       value: string;
+      /** A quieter line that finishes the value's thought (what a permission does not promise). */
+      note?: string;
       source?: TSource;
       /**
        * `code`: an exact literal people compare character by character (an unknown key, an id with no name), drawn
@@ -412,6 +414,9 @@ export function HappierApprovalFields<TSource = never>(
   const valueText = (value: string, code = false) =>
     page ? text('value', value, code ? styles.pageCodeValue : styles.pageEntryValue)
       : text('value', value, code ? styles.codeValue : undefined);
+  /** A value with its quieter line beneath it, in a page row's description step. */
+  const withNote = (row: HappierApprovalFieldRow<TSource>, value: ReactNode) => row.kind === 'value' && row.note
+    ? <View style={{ gap: space.s2 }}>{value}{text('value', row.note, styles.pageEntryValue)}</View> : value;
   const isCode = (row: HappierApprovalFieldRow<TSource>, resolved: Readonly<{ named?: boolean }>) =>
     row.kind === 'value' && row.format === 'code' && resolved.named !== true;
   const look: HappierApprovalFieldsLook<TSource> = {
@@ -423,13 +428,14 @@ export function HappierApprovalFields<TSource = never>(
   };
 
   const content = (row: HappierApprovalFieldRow<TSource>) => {
+    // Beneath its label (always, in the table too) a grouped fact takes the stacked indent, never a narrow column.
     if (row.kind === 'entries')
       return (
         <HappierApprovalFieldEntries<TSource>
           {...look}
           entries={row.entries}
           density={page ? 'page' : 'card'}
-          stacked={props.anatomy === 'stack'}
+          stacked
         />
       );
     if (row.kind === 'answers') {
@@ -482,7 +488,7 @@ export function HappierApprovalFields<TSource = never>(
                   {(resolved) => (
                     <>
                       {text('label', resolved.label)}
-                      {text('value', resolved.value, isCode(row, resolved) ? styles.codeValue : undefined)}
+                      {withNote(row, text('value', resolved.value, isCode(row, resolved) ? styles.codeValue : undefined))}
                     </>
                   )}
                 </ResolvedText>
@@ -524,7 +530,7 @@ export function HappierApprovalFields<TSource = never>(
       }
     >
       {props.rows.map((row, rowIndex) =>
-        row.kind === 'value' || row.kind === 'entries' ? (
+        row.kind === 'value' ? (
           <View
             key={row.key}
             testID={rowTestID(row)}
@@ -538,33 +544,30 @@ export function HappierApprovalFields<TSource = never>(
               gap: space.s12,
             }}
           >
-            {row.kind === 'value' ? (
-              <ResolvedText
-                Resolve={props.Resolve}
-                source={row.source}
-                label={row.label}
-                value={row.value}
-              >
-                {(resolved) => (
-                  <>
-                    <View style={labelColumn}>{keyText(resolved.label)}</View>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      {valueText(resolved.value, isCode(row, resolved))}
-                    </View>
-                  </>
-                )}
-              </ResolvedText>
-            ) : (
-              <>
-                <View style={labelColumn}>{keyText(row.label)}</View>
-                <View style={{ flex: 1, minWidth: 0 }}>{content(row)}</View>
-              </>
-            )}
+            <ResolvedText
+              Resolve={props.Resolve}
+              source={row.source}
+              label={row.label}
+              value={row.value}
+            >
+              {(resolved) => (
+                <>
+                  <View style={labelColumn}>{keyText(resolved.label)}</View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    {withNote(row, valueText(resolved.value, isCode(row, resolved)))}
+                  </View>
+                </>
+              )}
+            </ResolvedText>
           </View>
         ) : (
-          // Questions and answers, or the notice that a value cannot be shown, are content rather than one
-          // value: they sit beneath the argument's name.
-          <View key={row.key} testID={rowTestID(row)} style={{ gap: space.s4 }}>
+          // A grouped fact, questions and answers, or the notice that a value cannot be shown, are content rather
+          // than one value: they sit beneath the argument's name, so their own labels never squeeze a narrow column.
+          <View key={row.key} testID={rowTestID(row)} style={{ gap: space.s4 }}
+            onLayout={reportFirstFact && rowIndex === 0 ? (event) => {
+              const { y, height } = event.nativeEvent.layout;
+              setFirstRowBottom(y + height);
+            } : undefined}>
             {text('label', row.label)}
             {content(row)}
           </View>

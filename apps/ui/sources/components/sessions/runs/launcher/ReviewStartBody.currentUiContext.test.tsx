@@ -11,17 +11,30 @@ import { readCurrentUiContextActionReader } from '@/components/appShell/currentU
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Item } from '@/components/ui/lists/Item';
 import { Switch } from '@/components/ui/forms/Switch';
+import { ReviewStartBranchBase } from '@/components/reviews/start/ReviewStartBranchBase';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { ReviewStartBody } from './ReviewStartBody';
+import { readReviewLauncherCostConsents } from './reviewLauncherSelection';
+import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import { useExecutionRunLauncherDraft } from './useExecutionRunLauncherDraft';
 import { ReviewEngineListItemSchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { resolveReviewWalkthroughPlan } from '@/sync/domains/reviews/reviewWalkthroughPlan';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+
+// The branch directory is supplied by the Machine RPC boundary.
+vi.mock('@/sync/ops/scm/machineScm', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops/scm/machineScm')>(),
+    machineScmBranchList: async () => ({ success: true, branches: [
+        { name: 'feature', type: 'local', isCurrent: true },
+        { name: 'main', type: 'local', isCurrent: false },
+        { name: 'release', type: 'local', isCurrent: false },
+    ] }),
+}));
 
 let home: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
 afterEach(async () => {
@@ -46,28 +59,33 @@ it('edits the mounted Review controls through semantic commands and the existing
     function Draft({ disabled = false }: Readonly<{ disabled?: boolean }>) {
         const lifetime = useActiveServerAccountScopeLifetime();
         const draft = useExecutionRunLauncherDraft({ lifetime, sessionId: null, draftKey: 'review', actionId: 'review.start',
-            createDefaultInput: () => ({ reviewers: [{ kind: 'engine', engineId: 'claude' }], then: 'report', outputs: [] }) });
+            createDefaultInput: () => ({ changeType: 'all', reviewers: [{ kind: 'engine', engineId: 'claude' }], then: 'report', outputs: [] }) });
         draftInput = draft.actionInput;
         const walkthrough = Array.isArray(draft.actionInput.outputs) && draft.actionInput.outputs.includes('walkthrough');
         const plan = resolveReviewWalkthroughPlan({ engines, reviewers: [{ kind: 'engine', engineId: 'claude' }],
             walkthrough, narratorEngineId: typeof draft.actionInput.narrator === 'object' && draft.actionInput.narrator !== null
                 && 'engineId' in draft.actionInput.narrator && typeof draft.actionInput.narrator.engineId === 'string'
                 ? draft.actionInput.narrator.engineId : null });
+        const choices = [{
+            backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            targetKey: 'agent:happier.agent.claude/claude', backendId: 'claude', agentId: 'claude', title: 'Claude', disabled: false,
+            reviewInventoryItem: ReviewEngineListItemSchema.parse({ engineId: 'claude', label: 'Claude', enabled: true,
+                capabilities: { structuredNarration: true, sessionTranscript: true }, costConsent: { optionKey: 'confirmedCostWarning', title: 'Accept this run cost' } }),
+        }, {
+            backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            targetKey: codexKey, backendId: 'codex', agentId: 'codex', title: 'Codex', disabled: false,
+        }] satisfies readonly ExecutionRunLauncherBackendChoice[];
         return <ReviewStartBody input={draft.actionInput} onChange={draft.setUserActionInput}
             source={{ enabled: true, busy: disabled, where: null, selectedIds: new Set(), sections: [{
                 category: 'engine', section: { kind: 'static', id: 'engines', options: [
                     { id: 'agent:happier.agent.claude/claude', label: 'Claude', onSelect: () => {} },
                     { id: codexKey, label: 'Codex', onSelect: () => {} },
                 ] },
-            }] }} choices={[{
-                backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-                targetKey: 'agent:happier.agent.claude/claude', backendId: 'claude', agentId: 'claude', title: 'Claude', disabled: false,
-                reviewInventoryItem: ReviewEngineListItemSchema.parse({ engineId: 'claude', label: 'Claude', enabled: true,
-                    capabilities: { structuredNarration: true }, costConsent: { optionKey: 'confirmedCostWarning', title: 'Accept this run cost' } }),
-            }, {
-                backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-                targetKey: codexKey, backendId: 'codex', agentId: 'codex', title: 'Codex', disabled: false,
-            }]}
+            }] }} choices={choices} costConsents={readReviewLauncherCostConsents(draft.actionInput, choices)}
+            subject={{ options: ['all', 'uncommitted'], branch: { head: 'feature', defaultBase: 'main',
+                renderBase: (value, onChange) => <ReviewStartBranchBase head="feature" value={value}
+                    onChange={onChange} sessionId={null} serverId={server.id} workspace={{ machineId: 'machine-a', cwd: '/repo' }}
+                    disabled={disabled} /> } }}
             transcriptAvailable walkthrough={walkthrough}
             narrator={{ plan, onSelect: engineId => draft.setUserActionInput(previous => ({ ...previous, narrator: { engineId } })) }}
             disabled={disabled} />;
@@ -94,19 +112,36 @@ it('edits the mounted Review controls through semantic commands and the existing
         return result;
     };
 
-    expect(screen.findByTestId('review-start-step:0:focus')).not.toBeNull();
+    expect(await invoke('review.start.comparison.subject', { value: 'captured' })).toMatchObject({ ok: false });
+    expect(await invoke('review.start.comparison.subject', { value: 'branch' })).toMatchObject({ ok: true });
+    expect(draftInput).toMatchObject({ changeType: 'committed', base: { kind: 'branch', baseBranch: 'main' } });
+    await vi.waitFor(() => {
+        const base = screen.tree.findAllByType(DropdownMenu).find(menu => menu.props.testID === 'review-start-branch-base-select');
+        expect(base?.props.items).toContainEqual(expect.objectContaining({ id: 'release' }));
+    });
+    expect(await invoke('review.start.comparison.base_branch', { value: 'feature' })).toMatchObject({ ok: false });
+    expect(await invoke('review.start.comparison.base_branch', { value: 'release' })).toMatchObject({ ok: true });
+    expect(draftInput.base).toEqual({ kind: 'branch', baseBranch: 'release' });
+
+    const stepHeader = () => screen.findByTestId('review-start-step:0:header');
+    expect(await invoke('review.start.step.0.expanded', { value: false })).toMatchObject({ ok: true });
+    expect(stepHeader()?.props.accessibilityState).toEqual({ expanded: false });
+    expect(await invoke('review.start.step.0.expanded', { value: true })).toMatchObject({ ok: true });
+    expect(stepHeader()?.props.accessibilityState).toEqual({ expanded: true });
+    const focus = () => screen.findByTestId('review-start-step:0:focus')!;
+    act(() => { focus().props.onChangeText('F'); });
+    expect(focus().props.value).toBe('F');
+    act(() => { focus().props.onChangeText(focus().props.value + 'ocus QA 04'); });
+    expect(await invoke('review.start.step.0.expanded', { value: false })).toMatchObject({ ok: true });
+    expect(await invoke('review.start.step.0.expanded', { value: true })).toMatchObject({ ok: true });
+    expect(focus().props.value).toBe('Focus QA 04');
     expect(await invoke('review.start.step.0.focus', { value: 'Check account isolation' })).toMatchObject({ ok: true });
     expect(screen.findByTestId('review-start-step:0:focus')?.props.value).toBe('Check account isolation');
-    expect(await invoke('review.start.step.0.transcript', { value: true })).toMatchObject({ ok: true });
-    expect(screen.tree.findAllByType(Item).find(row => row.props.testID === 'review-start-step:0:transcript')!
+    expect(await invoke('review.start.step.0.reviewer.0.transcript', { value: true })).toMatchObject({ ok: true });
+    expect(screen.tree.findAllByType(Item).find(row => row.props.testID === 'review-start-step:0:transcript:0')!
         .findByType(Switch).props.value).toBe(true);
     await screen.update(<Surface overlay />);
     await vi.waitFor(() => expect(commands().some(row => row.description === 'launcher-test.menu')).toBe(true));
-    expect(commands().some(row => row.description?.startsWith('review.start.step.0.who.edit'))).toBe(false);
-    await screen.pressByTestIdAsync('contextual-start-change-who');
-    expect(screen.findByTestId('contextual-start-done-who')).not.toBeNull();
-    await screen.pressByTestIdAsync('contextual-start-done-who');
-    expect(screen.findByTestId('contextual-start-change-who')).not.toBeNull();
     await screen.update(<Surface />);
     expect(await invoke('review.start.steps.add')).toMatchObject({ ok: true });
     expect(await invoke('review.start.step.1.kind', { value: 'review' })).toMatchObject({ ok: true });
@@ -114,9 +149,11 @@ it('edits the mounted Review controls through semantic commands and the existing
         .props.items.find((item: { id: string }) => item.id === 'review').checked).toBe(true);
     expect(await invoke('review.start.step.1.who.activate', { id: codexKey })).toMatchObject({ ok: true });
     expect(screen.getTextContent()).toContain('Codex');
-    expect(await invoke('review.start.step.0.who.edit')).toMatchObject({ ok: true });
     expect(await invoke('review.start.step.0.who.activate', { id: codexKey })).toMatchObject({ ok: true });
+    expect(commands().some(row => row.description?.startsWith('review.start.step.0.reviewer.1.transcript'))).toBe(false);
     expect(await invoke('review.start.step.0.who.activate', { id: codexKey })).toMatchObject({ ok: true });
+    // The Who list is part of the sheet, which owns its own dismissal: the list offers no Close of its own.
+    expect(commands().some(row => row.description?.startsWith('review.start.step.0.who.close'))).toBe(false);
     expect(await invoke('review.start.then', { value: 'fix' })).toMatchObject({ ok: true });
     expect(screen.tree.findByType(SegmentedChoiceItem).props.value).toBe('fix');
     expect(await invoke('review.start.walkthrough', { value: true })).toMatchObject({ ok: true });

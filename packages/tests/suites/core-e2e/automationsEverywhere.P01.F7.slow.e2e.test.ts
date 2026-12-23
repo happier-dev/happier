@@ -338,5 +338,5 @@ describe('Automations everywhere: qualified plugin subjects', () => {
     }, otherContext, { action: { pluginId: pluginIds[0], localId: 'observe-ticket' },
       machineId: otherMachine.target.machineId })).toMatchObject({ ok: true });
     expect(await runs()).toHaveLength(3);
-  }, 0);
+  });
 });

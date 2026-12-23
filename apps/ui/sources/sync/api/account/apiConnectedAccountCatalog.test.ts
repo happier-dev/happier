@@ -269,6 +269,47 @@ describe('Connected configuration Account transport', () => {
             .toHaveLength(version === 0 ? 0 : 1);
     });
 
+    it('moves the default account of each Agent without a selected Machine', async () => {
+        const accountId = 'purpose-0-2-defaults';
+        const serverId = await home.addHome({ name: 'Purpose 0.2 defaults', serverUrl: `https://${accountId}.test`,
+            accountId, currentAccount: true, accountEncryptionMode: 'plain', active: false });
+        const scope = { serverId, accountId };
+        let version = 8;
+        let raw: Record<string, unknown> = { connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {
+            codex: { v: 1, bindingsByServiceId: { 'openai-codex': { source: 'connected', selection: 'group', groupId: 'work-pool' } } },
+            claude: { v: 1, bindingsByServiceId: { 'claude-subscription': { source: 'connected', profileId: 'home' } } },
+        } } };
+        const { retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
+        retainAccountSettingsRawSnapshot(scope, version, raw);
+        home.answer(serverId, 'GET /v1/account/encryption/currentness', { select: () => ({
+            body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: version }) }) });
+        home.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { version, content: { t: 'plain', v: raw } } }) });
+        home.answer(serverId, 'POST /v2/account/settings', { select: input => {
+            const mutation = AccountSettingsV2UpdateRequestSchema.parse(input);
+            if (mutation.content?.t !== 'plain') throw new Error('Expected Plain source cleanup');
+            raw = mutation.content.v;
+            return { body: { success: true, version: ++version } };
+        } });
+        home.answer(serverId, 'GET /v2/account/settings/history', { body: { snapshots: [] } });
+        const path = '/v1/account/entity-rows/connected-accounts/purposes';
+        let row = ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'absent' });
+        home.answer(serverId, `GET ${path}`, { select: () => ({ body: row }) });
+        home.answer(serverId, `POST ${path}`, { select: input => {
+            const mutation = ConnectedAccountCatalogRowMutationV1Schema.parse(input);
+            row = ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1, content: mutation.content });
+            return { body: { status: 'updated', revision: 1, cursor: 1 } };
+        } });
+
+        const catalog = await readConnectedAccountCatalog(scope, 'purposes', undefined, undefined, {});
+        expect(catalog).toMatchObject({ status: 'ready', revision: 1, record: { key: 'purposes' } });
+        if (catalog.status !== 'ready' || catalog.record.key !== 'purposes') throw new Error('Expected default accounts');
+        expect(catalog.record.value.bindings.map(binding => binding.target)).toEqual(expect.arrayContaining([
+            { kind: 'group', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'work-pool' },
+            { kind: 'account', account: { service: expect.objectContaining({ localId: 'claude-subscription' }), accountId: 'home' } },
+        ]));
+        expect(raw).toEqual({});
+    });
+
     it.each(['current-settings', 'history-only'] as const)('publishes an existing purpose catalog and transfers obsolete Agent maps from %s', async source => {
         const accountId = 'purpose-cutover-owner';
         const agentMaps = {

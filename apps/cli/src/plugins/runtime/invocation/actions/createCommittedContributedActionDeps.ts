@@ -40,6 +40,9 @@ import type { ManagedProviderOperationAuthority, ManagedProviderOperationAuthori
 import type { AdmittedManagedProviderOperationExecutionRequest } from './managedProviderCustody';
 import { projectContributedActionFailure } from './contributedActionFailure';
 import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectAutomationInvocationCaller } from '@/daemon/workflows/workflowActionAdmission';
+
+const admittedProjectedActionDefinitions = new WeakSet<ActionDefinitionV1>();
 
 function projectDefinition(definition: ResolvedActionDefinition, identity: NonNullable<ResolvedActionContribution['identity']>,
   subjectKinds: readonly PluginAutomationSubjectKindDeclarationV1[]): ActionDefinitionV1 {
@@ -73,7 +76,9 @@ function projectDefinition(definition: ResolvedActionDefinition, identity: NonNu
     ...(definition.returnsContent === undefined ? {} : { returnsContent: definition.returnsContent }),
     ...(definition.operation === undefined ? {} : { operation: definition.operation }),
   } satisfies ActionDefinitionV1;
-  return Object.freeze({ ...projected, automation: projectActionAutomationChoices(projected) });
+  const result = Object.freeze({ ...projected, automation: projectActionAutomationChoices(projected) });
+  admittedProjectedActionDefinitions.add(result);
+  return result;
 }
 
 /** Projects an exact daemon declaration from the effective Account catalog without mounting a handler. */
@@ -86,7 +91,7 @@ export function projectDaemonContributedActionDefinition(
     manifest.contributes.subjectKinds.map(definition => ({ pluginId: manifest.id, definition })));
 }
 
-function readSurface(surface: string | null | undefined): PluginActionSurface | null {
+export function readContributedActionInvocationSurface(surface: string | null | undefined): PluginActionSurface | null {
   switch (surface) {
     // RPC is the host transport for native Actions (including Files reads),
     // not a plugin invocation surface. Preserve its API origin at this boundary.
@@ -162,13 +167,8 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
   return async ({ action, input: actionInput, clientId, messageActionReference, context, approvalExecutionOrigin, requiredDangerLevel, resolveEnvironmentApprovalScope, signal }) => {
     const { mountedSelectedActionInput, ...approvalContext } = context;
     const initiatingCaller = context.actionCaller;
-    const automationCaller = initiatingCaller?.kind === 'workflowRun' ? initiatingCaller.automation : undefined;
     // Keep Workflow authorization on the host. The plugin receives the Automation occurrence in its existing SDK shape.
-    const caller = input.inheritedInvocation?.caller
-      ?? (initiatingCaller?.kind === 'automationRun' ? initiatingCaller
-        : initiatingCaller?.kind === 'workflowRun' && automationCaller
-          ? { kind: 'automationRun' as const, runId: initiatingCaller.runId, ...automationCaller }
-          : undefined);
+    const caller = input.inheritedInvocation?.caller ?? projectAutomationInvocationCaller(initiatingCaller);
     const expectedContributorOccurrenceId = context.expectedContributedActionOccurrenceId;
     // Default-only markers select native confirmation policy; only a bound
     // digest carries Account relay consent for this exact invocation.
@@ -178,7 +178,7 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
     const observation = context.machineServiceLogsResource?.observation;
     const invocationSignal = observation ? AbortSignal.any([requestedSignal, observation.signal]) : requestedSignal;
     invocationSignal.throwIfAborted();
-    const surface = readSurface(context.surface) ?? input.defaultInvocationSurface;
+    const surface = readContributedActionInvocationSurface(context.surface) ?? input.defaultInvocationSurface;
     if (!surface) return { ok: false, errorCode: 'contributed_action_unavailable', error: 'contributed_action_unavailable' };
     const externalActionContext = projectExternalActionContext(
       context,
@@ -276,7 +276,8 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
         ...(clientId === undefined ? {} : { clientId }),
         ...(messageActionReference ? { messageActionReference } : {}),
         ...(requiredDangerLevel ? { requiredDangerLevel } : {}),
-        ...(input.executeAdmittedSessionCollectorRead ? { requiredReadOnly: true as const } : {}),
+        ...(input.executeAdmittedSessionCollectorRead || context.admittedReadOnlyContributedAction
+          ? { requiredReadOnly: true as const } : {}),
         ...(resolveEnvironmentApprovalScope ? { resolveEnvironmentApprovalScope } : {}),
         approvalContext,
         ...(context.contributedActionExecutionOrigin ? {
@@ -408,8 +409,17 @@ export function createCommittedContributedActionSchemaReader(
     signal?.throwIfAborted();
     const identity = parseQualifiedPluginActionId(actionId);
     if (!identity) return null;
-    const selected = listDefinitions({ id: formatQualifiedPluginActionId(identity) })
-      .find(candidate => candidate.id === actionId);
+    const qualifiedId = formatQualifiedPluginActionId(identity);
+    const resolved = listDefinitions.resolveExact?.(qualifiedId);
+    const selected = resolved
+      ? (resolved.status === 'available' && resolved.definition.id === actionId ? resolved.definition : undefined)
+      : listDefinitions({ id: qualifiedId }).find(candidate => candidate.id === actionId);
+    if (!selected) return null;
+    if (admittedProjectedActionDefinitions.has(selected as ActionDefinitionV1)) {
+      const admitted = selected as ActionDefinitionV1;
+      return { inputSchema: admitted.inputSchema,
+        ...(admitted.outputSchema === undefined ? {} : { outputSchema: admitted.outputSchema }) };
+    }
     const definition = ActionDefinitionV1Schema.safeParse(selected);
     if (!definition.success) return null;
     return { inputSchema: definition.data.inputSchema,

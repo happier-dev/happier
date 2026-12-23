@@ -132,7 +132,7 @@ describe('default Account Security Action transport', () => {
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/health' || path === '/v1/auth/ping') return Response.json({ ok: true });
-            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
                 capabilities: { serverIdentity: { serverIdentityId: 'srv_security_actions' } },
                 features: { encryption: { accountOptOut: { enabled: true }, plaintextStorage: { enabled: true } } },
             }));
@@ -337,7 +337,12 @@ describe('default Account Security Action transport', () => {
         policy = ActionsSettingsV1Schema.parse({ v: 1 });
         getStorage().getState().applySettingsLocal({ actionsSettingsV1: policy });
         const beforeConversion = requests.length;
+        // Turning encryption off is reviewed in the requester's own App. An agent with no App to ask changes nothing.
         expect(await executor.execute('settings.invoke', input, { ...context, bypassApprovals: true }))
+            .toMatchObject({ ok: false, errorCode: 'unavailable', details: { reason: 'client_unavailable' } });
+        const confirmed = createDefaultActionExecutor({ presentUserActionConfirmation: async () => true });
+        expect(await confirmed.execute('settings.invoke', input, { serverId: mounted.serverId, surface: 'ui',
+            authority: 'present_user', actionCaller: { kind: 'host' } }))
             .toEqual({ ok: true, result: { anchor: 'account.encryptionMode', status: 'completed', value: { mode: 'plain' } } });
         expect(requests.slice(beforeConversion).some(row => row.path === '/v1/account/encryption/currentness')).toBe(true);
         expect(requests.some(row => row.path.includes('/migrate'))).toBe(false);

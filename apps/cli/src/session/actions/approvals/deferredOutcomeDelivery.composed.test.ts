@@ -468,3 +468,118 @@ it.each(['same', 'cross', 'offline', 'legacy', 'approve'] as const)('delivers a 
   }
   expect(inputs).toMatchObject([{ sessionId, localId: 'approval-result:approval-fixture', outcome: { status: outcomeStatus } }]);
 });
+
+it('sends an answer refused on the way again only for a person, through the real Home', async () => {
+  const { randomUUID } = await import('node:crypto');
+  const { io } = await import('socket.io-client');
+  const { createDeploymentSocketHome } = await import('../../../../../server/sources/testkit/deploymentSocketHome.testkit.mjs');
+  const { buildApprovalExecutionOriginV1 } = await import('@happier-dev/protocol/actions/executor/approvalOrigins');
+  const { decideApprovalRequestTransition } = await import('@happier-dev/protocol/approvals/approvalRequestTransition');
+  const { signMachineInstallationProof } = await import('@happier-dev/protocol/machines/identity/installationIdentity');
+  const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
+  const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
+  const { buildCurrentCliClientCompatibilitySocketAuth } = await import('@/api/clientCompatibility/cliClientCompatibility');
+  const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+  const { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } = await import('@/api/machine/machineRpcAuthorization');
+  const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
+  const { registerApprovalRpcHandlers } = await import('@/rpc/handlers/approvals');
+  const { createOriginDaemonApprovalOutcomePublisher } = await import('./publishOutcome');
+
+  const home = await createDeploymentSocketHome();
+  onTestFinished(() => home.close());
+  const { accountId, serverId, machineId, installationId, baseUrl, daemonToken } = home;
+  if (!daemonToken) throw new Error('Missing the CLI login');
+  const actionId = 'projects.sources.update';
+  const actionArgs = { sourceId: 'source', expectedRevision: 1, patch: { name: 'Edited' } };
+  const savedRefusal = { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false,
+    failureCause: { phase: 'session.message.input_schema', errorClass: 'Error', errorCode: null, httpStatus: null } } as const;
+
+  // The decider and the computer share one record here. Storing it at the Home is covered by the app's real-Home suite.
+  const requests = new Map<string, ReturnType<typeof ApprovalRequestV2Schema.parse>>();
+  const store = { approvalsGet: async ({ artifactId }: { artifactId: string }) => requests.get(artifactId),
+    approvalsUpdate: async ({ artifactId, request, expectedStatus }: {
+      artifactId: string; request: unknown; expectedStatus?: ReturnType<typeof ApprovalRequestV2Schema.parse>['status'];
+    }) => {
+      const next = ApprovalRequestV2Schema.parse(request);
+      const transition = decideApprovalRequestTransition(requests.get(artifactId)!, next, { expectedStatus });
+      if (!transition.ok) return transition;
+      requests.set(artifactId, next);
+      return { ok: true } as const;
+    } };
+
+  const sent: string[] = [];
+  const stamped = new Map<string, string | undefined>();
+  const refusedOnTheWay = new Set<string>();
+  const receiver = createActionExecutor({ ...store, sessionSendMessage: async ({ localId }) => {
+    sent.push(localId!);
+    return { status: 'accepted', localId };
+  } });
+  const computer = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger: () => {},
+    authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId,
+      resolveCustodianAccountId: async () => accountId, resolveInstallationId: () => installationId,
+      verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({ ...input,
+        privateKey: home.keys.secretKey, daemonToken, serverHttpBaseUrl: baseUrl }) }) });
+  registerApprovalRpcHandlers({ actionExecutor: { ...receiver, replayApprovedApprovalRequest: (args, ingress) =>
+    receiver.replayApprovedApprovalRequest({ ...args, currentAccount: { accountId, serverId, serverIdentityId: serverId } }, ingress) },
+    rpcHandlerManager: { registerHandler: (method, handler) => computer.registerHandler(method, async (input, context) => {
+      if (method === RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED) {
+        const { artifactId } = input as { artifactId: string };
+        stamped.set(artifactId, context?.callerAuthority);
+        // Another reviewer's attempt was refused after this decider's read and before this one.
+        if (refusedOnTheWay.has(artifactId)) requests.set(artifactId,
+          ApprovalRequestV2Schema.parse({ ...requests.get(artifactId), delivery: savedRefusal }));
+      }
+      return await handler(input, context);
+    }) } });
+  const socket = io(baseUrl, { path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false,
+    auth: { token: daemonToken, clientType: 'machine-scoped', machineId, installationId,
+      installationPublicKey: encodeBase64(home.keys.publicKey, 'base64url'),
+      installationProof: signMachineInstallationProof({ payload: { version: 1, installationId, machineId, accountId },
+        privateKey: home.keys.secretKey }),
+      ...buildCurrentCliClientCompatibilitySocketAuth('daemon') } });
+  onTestFinished(() => { socket.close(); });
+  socket.on(SOCKET_RPC_EVENTS.REQUEST, (request, acknowledge) => {
+    void runWithServerHttpBaseUrl(baseUrl, () => computer.handleRequest(request, undefined, 'authenticated_home_socket')).then(acknowledge);
+  });
+  socket.on('connect', () => computer.onSocketConnect(socket));
+  socket.on('disconnect', () => computer.onSocketDisconnect());
+  await new Promise<void>((resolve, reject) => {
+    socket.once('connect', resolve);
+    socket.once('connect_error', reject);
+    socket.connect();
+  });
+  expect(await computer.waitForRegisteredHandlers([RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED], { timeoutMs: 10_000 }))
+    .toEqual({ status: 'ready' });
+
+  const decider = createActionExecutor({ ...store, approvalRequestOutcomePublication: createOriginDaemonApprovalOutcomePublisher({
+    credentials: { token: daemonToken, encryption: null, credentialProvenance: 'stored_session' }, serverUrl: baseUrl }) });
+  const decide = async (authority: 'present_user' | 'account_automation' | undefined, refused: boolean) => {
+    const artifactId = randomUUID(), requestId = randomUUID(), sessionId = 'asking-session';
+    requests.set(artifactId, ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'agent', sessionId }, requestedSurface: 'agent', approval: { flow: 'deferred', result: 'required' },
+      actionId, actionArgs, summary: 'Rename the source',
+      executionOriginV1: buildApprovalExecutionOriginV1({ actionId, input: actionArgs, targetSessionId: null,
+        context: { surface: 'agent', authority: 'account_automation', serverId, serverIdentityId: serverId, runtimeAccountId: accountId,
+          defaultSessionId: sessionId, defaultSessionMachineId: machineId, actionRequestId: requestId,
+          actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } } }) }));
+    if (refused) refusedOnTheWay.add(artifactId);
+    const result = await decider.execute('approval.request.decide', { artifactId, decision: 'reject' }, {
+      surface: 'cli', ...(authority ? { authority } : {}), runtimeAccountId: accountId, serverId, serverIdentityId: serverId,
+      // This Account lets its agents and scripts decide.
+      actionsSettings: { v: 1, actions: {}, approvalWaivedSurfaces: { 'approval.request.decide': ['cli'] } } });
+    return { computerSaw: stamped.get(artifactId), sends: sent.filter(localId => localId === `approval-result:${artifactId}`).length,
+      answer: result.ok ? (result.result as { delivery?: { status?: string } }).delivery?.status : result.errorCode };
+  };
+
+  expect({
+    'script, first send': await decide('account_automation', false),
+    'script, refused on the way': await decide('account_automation', true),
+    'no authority, refused on the way': await decide(undefined, true),
+    'person, refused on the way': await decide('present_user', true),
+  }).toEqual({
+    'script, first send': { computerSaw: 'account_automation', sends: 1, answer: 'accepted' },
+    'script, refused on the way': { computerSaw: 'account_automation', sends: 0, answer: 'rejected' },
+    'no authority, refused on the way': { computerSaw: 'account_automation', sends: 0, answer: 'rejected' },
+    'person, refused on the way': { computerSaw: 'present_user', sends: 1, answer: 'accepted' },
+  });
+}, 120_000);

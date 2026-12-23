@@ -206,6 +206,7 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
         const id = databaseAbi.DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1;
         actions[databaseActionLocalIdV1(id)] = {
             ...common, ...databaseActionMetadata[id],
+            title: { key: 'plugins.database.actions.read-access.attach', fallback: databaseActionMetadata[id].title },
             inputSchema: databaseAbi.DatabaseReadAccessAttachInputV1Schema,
             resultSchema: databaseAbi.DatabaseReadAccessSetupResultV1Schema,
             run: async (input: JsonValue, context: PluginInvocationContext) => projectNativeJsonValueForTransport(
@@ -217,6 +218,7 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
         const id = databaseAbi.DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1;
         actions[databaseActionLocalIdV1(id)] = {
             ...common, ...databaseActionMetadata[id],
+            title: { key: 'plugins.database.actions.read-access.create', fallback: databaseActionMetadata[id].title },
             inputSchema: databaseAbi.DatabaseReadAccessCreateInputV1Schema,
             resultSchema: databaseAbi.DatabaseReadAccessSetupResultV1Schema,
             run: async (input: JsonValue, context: PluginInvocationContext) => projectNativeJsonValueForTransport(

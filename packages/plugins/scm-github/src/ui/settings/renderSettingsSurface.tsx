@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { Form, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { resolveScmHostingConnectedAccountPurposeV1 } from '@happier-dev/plugin-sdk/scm/hosting';
 import { GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/plugin-sdk/protocol';
 import { projectTriageDisplayTextV1 } from '@happier-dev/triage-protocol/v1';
 import { createTriageSourceSettingsSurface, type TriageSourceSettingsDraftFieldsPropsV1 } from '@happier-dev/triage-sources/ui';
-import { GITHUB_CONNECTED_ACCOUNT_ID, GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_PLUGIN_ID } from '../../observations/githubProviderContracts.js';
+import { GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID } from '../../adapter.js';
+import { GITHUB_CONNECTED_ACCOUNT_ID, GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_CONNECTED_ACCOUNT_SERVICE, GITHUB_PLUGIN_ID } from '../../observations/githubProviderContracts.js';
 import { GITHUB_TRIAGE_ACTION_IDS_V1, GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1, GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from '../../triage/contribution.js';
 import {
   buildGithubTriageAccountDraft,
@@ -53,6 +55,10 @@ export const renderSurface = createTriageSourceSettingsSurface({
   listInstancesLocalActionId: GITHUB_TRIAGE_ACTION_IDS_V1.listInstances,
   connectedAccountServiceLocalId: GITHUB_CONNECTED_ACCOUNT_ID,
   connectedAccountPurpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE,
+  repositoryHostingSignIn: resolveScmHostingConnectedAccountPurposeV1(
+    { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID },
+    GITHUB_CONNECTED_ACCOUNT_SERVICE,
+  ).purpose,
   sourceDisplayName: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1.displayName,
   createSavedAccountDraft: (account) => {
     // Installation credentials belong to the Channel owner. PRs & Issues uses a person's GitHub identity.

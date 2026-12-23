@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { loadDocumentOutlineBaseline } from './loadDocumentOutlineBaseline';
 import { selectDocumentOutline, type DocumentOutlineBaselineResult, type DocumentOutlineServerAnswer } from './documentOutline';
+
+// Grammars ship as packaged assets, which Node can't load; everything after that read stays real.
+vi.mock('@/components/ui/code/highlighting/shiki/loadShikiLanguages', async () =>
+    (await import('@/dev/testkit/mocks/shikiPackagedGrammars')).createShikiPackagedGrammarsModuleMock());
 
 const baseline: DocumentOutlineBaselineResult = { status: 'ok', symbols: [
     { name: 'Approximate', kind: 'class', line: 1, column: 0, depth: 0 },

@@ -30,6 +30,8 @@ import { listSessionListLookupServerSessions } from '@/sync/domains/session/list
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
 import { collectRecordIds, forEachRecordValue } from './recordIteration';
 import {
+    buildTranscriptSignature,
+    createActivitySignatureTable,
     createActivityStoreSigner,
     observeActivityStore,
     readActivityStoreChangeScope,
@@ -329,7 +331,7 @@ function buildHiddenSessionSignature(session: Readonly<{
     ]);
 }
 
-function buildSessionActivitySignature(session: Session): string {
+export function buildSessionActivitySignature(session: Session): string {
     const ownerMetadata = readSessionOwnerMetadataView(session);
     const visibilitySession = {
         id: session.id,
@@ -498,7 +500,7 @@ export function readActivityAttentionStoreSource(
 
 export function createActivityAttentionStoreSourceSelector(
     personalMembershipByServerId: Readonly<Record<string, readonly string[]>> = {},
-    options: Readonly<{ includeSessionMessages?: boolean; detailAddresses?: readonly SessionAddress[]; includeFollowRuleFacts?: boolean;
+    options: Readonly<{ includeSessionMessages?: boolean; includeFollowRuleFacts?: boolean;
         ruleMembershipByServerId?: Readonly<Record<string, readonly string[]>> }> = {},
 ): (state: StorageState) => StoreActivityAttentionSource {
     const includeSessionMessages = options.includeSessionMessages !== false;
@@ -516,7 +518,7 @@ export function createActivityAttentionStoreSourceSelector(
             buildRenderableActivitySignature(row), includeFollowRuleFacts ? readFollowRuleFactsSignature(row, serverId) : '',
         ]),
         fixedRowMemberships: [personalMembershipByServerId, ruleMembershipByServerId],
-        transcripts: includeSessionMessages ? { fixedMemberships: [], detailAddresses: options.detailAddresses } : null,
+        transcripts: includeSessionMessages ? { fixedMemberships: [] } : null,
     });
     const signatures = { index: '', cache: '', workspace: '', organization: '' };
     let observation: ActivityStoreObservation | null = null;
@@ -626,12 +628,44 @@ export function createActivityAttentionStoreSourceSelector(
             return previousSource;
         }
 
-        previousSource = options.detailAddresses && includeSessionMessages
-            ? { ...inputs, sessionMessagesById: Object.fromEntries(signer.potentialSessionIds().flatMap(id => {
-                const messages = state.sessionMessages[id];
-                return messages ? [[id, messages]] : [];
-            })) }
-            : inputs;
+        previousSource = inputs;
         return previousSource;
+    };
+}
+
+/**
+ * A source with the transcripts of the Sessions whose details are shown. Which details are shown changes with
+ * single Sessions, so it is kept apart from the source: a new demand never re-reads the source's Sessions.
+ */
+export function createActivityDetailSourceSelector<Source extends Pick<StoreActivityAttentionSource, 'sessionsById' | 'sessionMessagesById'>>(
+    selectSource: (state: StorageState) => Source,
+    detailAddresses: readonly SessionAddress[],
+): (state: StorageState) => Source {
+    const transcripts = createActivitySignatureTable<StorageState['sessionMessages'][string] | null>();
+    let source: Source | undefined;
+    let sessionMessages: StorageState['sessionMessages'] | undefined;
+    let sessionMessagesById: StorageState['sessionMessages'] = {};
+    let selected: Source | undefined;
+    return (state) => {
+        const next = selectSource(state);
+        if (selected && next === source && state.sessionMessages === sessionMessages) return selected;
+        sessionMessages = state.sessionMessages;
+        const shown = new Set<string>();
+        let transcriptsMoved = false;
+        for (const { serverId, sessionId } of detailAddresses) {
+            if (next.sessionsById[sessionId]?.serverId !== serverId) continue;
+            shown.add(sessionId);
+            const messages = state.sessionMessages[sessionId] ?? null;
+            if (transcripts.write(sessionId, messages, () => buildTranscriptSignature(messages))) transcriptsMoved = true;
+        }
+        if (transcripts.retain(shown)) transcriptsMoved = true;
+        if (selected && next === source && !transcriptsMoved) return selected;
+        source = next;
+        if (transcriptsMoved) sessionMessagesById = Object.fromEntries([...shown].flatMap(id => {
+            const messages = state.sessionMessages[id];
+            return messages ? [[id, messages]] : [];
+        }));
+        selected = { ...next, sessionMessagesById };
+        return selected;
     };
 }

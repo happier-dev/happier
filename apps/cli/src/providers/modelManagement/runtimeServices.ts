@@ -63,6 +63,7 @@ import { prepareProviderModelCompatibility } from '@/providers/catalog/compatibi
 import { readCurrentManagedSourceModelCatalogs } from './catalog';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readProviderProjectionSnapshot, readProviderSettingsForCli } from '@/providers/settings/read';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { prepareProviderConnectionsCatalogForCli, refreshProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import { configuration } from '@/configuration';
 import type { ProviderModelSettingsMutationIntent } from '@/providers/connections';
@@ -120,7 +121,11 @@ import { readProviderConnectionSourceCatalog, projectProviderConnectionSourceCat
 import type { ProviderSourceModelCatalogRequest, ProviderSourceModelCatalogResult } from './sourceCatalog';
 import { createProviderSourceCatalogRevision, projectCurrentProviderSourceModelCatalogs } from './sourceCatalog';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import { createAccountScopedProviderModelProjectionReader, type AccountScopedProviderReadInput } from './remoteProjection';
+import {
+  createAccountScopedProviderModelProjectionReader,
+  withLocalAdmittedProviderModelProjection,
+  type AccountScopedProviderReadInput,
+} from './remoteProjection';
 import { createConnectedAccountModelObserver, projectManagedConnectedAccountModelCatalogs, readManagedObservedCatalogPurposes, type InvokeConnectedAccountNativeModels, type ObserveConnectedAccountSourceModels } from './connectedAccountModelObservation';
 import { createTeamCredentialNativeSourceServices, type TeamCredentialNativeSourceContext } from './nativeProviderSource';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
@@ -200,6 +205,7 @@ function resolveAgentRoutingIdForTarget(
 
 /** Host-private projection authority issued to one admitted Account consumer. */
 export type RuntimeProviderAccountModelProjectionContext = Readonly<{
+  admittedAccount?: Readonly<{ accountId: string; homeId: string }>;
   getAccountSettingsSnapshot(): ActiveAccountSettingsSnapshot | null;
   resolveManagedPurposeBindingIntent: ResolveManagedProviderPurposeBindingIntent;
   resolveManagedPurposeBindingIntentSelection?: ResolveManagedProviderPurposeBindingIntentSelection;
@@ -301,6 +307,10 @@ export type RuntimeProviderModelManagementServices = Readonly<{
   loadModel(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
   cancelModelLoad(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
   unloadModel(input: ProviderModelUnloadRequest): Promise<ProviderModelLoadResult>;
+  modelLoadForAccount(
+    request: Extract<import('@happier-dev/protocol/rpc/providers').DaemonProviderModelLoadRequestV1, { action: 'load' | 'cancel' }>,
+    context: RuntimeProviderAccountModelProjectionContext,
+  ): Promise<ProviderModelLoadResult>;
   rpcHandler: ReturnType<typeof createProviderModelLoadRpcHandler>;
 }>;
 
@@ -580,6 +590,10 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     // Source visibility is discovery policy, never Team/broker/route authorization.
     const routeConsumer = Boolean(request.connectedServices || request.providerConnection || request.connectedAccountTarget
       || request.application || request.includeTeamCredentialRequestPolicySupport);
+    // A combined picker reads selected managed sources without changing the saved
+    // connection catalog's ordinary picker visibility.
+    const savedConnectionsRouteConsumer = Boolean(request.providerConnection || request.connectedAccountTarget
+      || request.application || request.includeTeamCredentialRequestPolicySupport);
     const operationLifetime = createProviderOperationLifetime({
       signal: accountContext?.signal ?? signal,
     });
@@ -592,10 +606,10 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     // Purpose/catalog admission can update another private catalog or its
     // cleanup report. Only the captured settings and Provider authority can
     // invalidate this projection's snapshot basis.
-    const isAccountSnapshotCurrent = () => {
+    const isAccountSnapshotCurrent = (admitted = snapshot) => {
       if (!accountContext) return true;
       const current = accountContext.getAccountSettingsSnapshot();
-      return current !== null && snapshot !== null && current.scopeKey === snapshot.scopeKey;
+      return current !== null && admitted !== null && current.scopeKey === admitted.scopeKey;
     };
     try {
       if (!await isAccountCurrent()) {
@@ -616,7 +630,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       }
       throw error;
     }
-    if (!snapshot && !foreignRequester && !sourceProjection && !request.teamCredentialResources) {
+    if (!request.includeSavedConnections && !snapshot && !foreignRequester && !sourceProjection && !request.teamCredentialResources) {
       return { status: 'error', error: createProviderErrorV1('provider_settings_invalid', { machineId: request.machineId }) };
     }
     const pendingLease = input.acquireRuntimeLease
@@ -639,6 +653,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       }
       throw error;
     }
+    let managedSourceProjectionPromise: Promise<DaemonProviderModelProjectionResponseV1> | null = null;
+    let savedSectionStarted = false;
     try {
       if (typeof lease.registry.generation !== 'number') {
         return {
@@ -726,153 +742,211 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         return DaemonProviderModelProjectionResponseV1Schema.parse({ status: 'success', agentTargetKey: request.agentTargetKey,
           groups: [], teamCredentialResources: resources });
       }
-      if (!adapter && !sourceProjection) return { status: 'success', agentTargetKey: request.agentTargetKey, groups: [] };
+      if (!adapter && !sourceProjection && !request.includeSavedConnections) {
+        return { status: 'success', agentTargetKey: request.agentTargetKey, groups: [] };
+      }
       const registry = resolveProviderContributionRegistryView(
         lease.registry.contributes,
         lease.registry.generation,
         lease.registry.readPluginOccurrenceId,
       );
-      // A Connected Account/Pool catalog belongs to its declared upstream
-      // purpose, independently of any saved Gateway configuration. Taking this
-      // branch before connection resolution prevents a second competing
-      // catalog, DNS work, or a managed-process probe for the same source.
-      // Source-only reads use purpose selection/currentness and declarations;
-      // an unrelated personal Provider catalog cannot admit or withhold them.
-      if (request.connectedAccountTarget || request.connectedServices) {
-        const resolveSelection = accountContext
-          ? accountContext.resolveManagedPurposeBindingIntentSelection
-          : input.resolveManagedPurposeBindingIntentSelection;
-        const unavailable = () => ({ status: 'error' as const,
-          error: createProviderErrorV1('provider_catalog_unavailable', { machineId: request.machineId }) });
-        if (!resolveSelection || request.providerConnection || request.sourceConnectionId) return unavailable();
-        const invokeNative = accountContext ? accountContext.invokeConnectedAccountNativeModels : input.invokeConnectedAccountNativeModels;
-        const observe = accountContext ? accountContext.observeConnectedAccountSourceModels : input.observeConnectedAccountSourceModels;
-        const sources: {
-          target: NonNullable<typeof request.connectedAccountTarget>;
-          agentPurpose?: Parameters<typeof projectConnectedAccountCatalog>[0]['agentPurpose'];
-          provider?: Parameters<typeof projectConnectedAccountCatalog>[0]['provider'];
-          sessionPurpose?: Parameters<typeof projectConnectedAccountCatalog>[0]['sessionPurpose'];
-          catalogPurpose?: string;
-        }[] = [];
-        if (request.connectedServices) {
-          const purpose = request.connectedAccountSourcePurpose;
-          const declared = !purpose && agentId ? resolveAgentSpawnPurposeDeclarations({
-            contributions: lease.registry.contributes, agentId,
-          }) : null;
-          if (declared) {
-            const selected = projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot({
-              consumer: declared.consumer, declarations: declared.declarations, bindings: request.connectedServices,
-            });
-            for (const binding of selected.bindings) {
-              const agentPurpose = declared.declarations.find(declaration => declaration.purpose === binding.purpose.purpose);
-              if (agentPurpose && (binding.target.kind === 'account' || binding.target.kind === 'group')) {
-                sources.push({ target: binding.target, agentPurpose });
-              }
-            }
-          }
-          if (request.mode !== 'native_inventory') {
-            for (const { provider, binding } of readProviderConnectedAccountSessionBindings({
-              registry, connectedServices: request.connectedServices, purpose,
-            })) {
-              if (binding.target.kind === 'account' || binding.target.kind === 'group') {
-                sources.push({ target: binding.target, provider, sessionPurpose: binding.purpose });
-              }
-            }
-            const listProfiles = accountContext
-              ? accountContext.listProviderConnectedAccountProfiles
-              : input.listProviderConnectedAccountProfiles;
-            if (!purpose && adapter && listProfiles) {
-              const inventories = new Map<string, ReturnType<typeof listProfiles>>();
-              const discoveries: Array<Promise<(typeof sources)[number] | null>> = [];
-              let serviceEntries: ReturnType<typeof connectedAccountProjectionFamily.project>['entriesById'] | undefined;
-              const now = Date.now();
-              for (const provider of registry.providersByContributionKey.values()) {
-                for (const declaration of provider.connectedAccountDeclarations?.connectedAccounts ?? []) {
-                  if (sources.some(source => source.provider === provider && source.sessionPurpose?.purpose === declaration.purpose)
-                    || !provider.definition.endpointTemplates.some(endpoint =>
-                      declaration.endpointTemplateIds?.includes(endpoint.id) && adapter.support.acceptsProtocols.includes(endpoint.protocol))) continue;
-                  const serviceKey = buildQualifiedPluginContributionKey(declaration.service);
-                  if (Object.hasOwn(request.connectedServices.bindingsByServiceId, serviceKey)) continue;
-                  let inventory = inventories.get(serviceKey);
-                  if (!inventory) {
-                    serviceEntries ??= connectedAccountProjectionFamily.project({ generation: 0, registry: lease.registry.contributes }).entriesById;
-                    const service = readLeasedConnectedAccountService(lease, declaration.service, serviceEntries);
-                    if (service?.availability !== 'available') continue;
-                    inventory = listProfiles(operationLifetime.signal, service.service).then(rows => rows.filter(profile =>
-                      isQualifiedConnectedAccountProfileUsableV4({ profile, authentication: service.authentication, now })));
-                    inventories.set(serviceKey, inventory);
-                  }
-                  discoveries.push(inventory.then((rows): (typeof sources)[number] | null => {
-                    const profiles = rows.filter(profile =>
-                      !readConnectedServiceCredentialKindRefusal(profile.kind, declaration.credentialKinds, 'provider'));
-                    return profiles.length === 1
-                      ? { provider, sessionPurpose: { consumer: provider.identity, purpose: declaration.purpose },
-                          target: { kind: 'account', account: profiles[0]!.ref } }
-                      : null;
-                  }));
+      const managedSnapshot = snapshot;
+      const projectManagedSources = async (): Promise<DaemonProviderModelProjectionResponseV1> => {
+        // A Connected Account/Pool catalog belongs to its declared upstream
+        // purpose, independently of any saved Gateway configuration. Taking this
+        // branch before connection resolution prevents a second competing
+        // catalog, DNS work, or a managed-process probe for the same source.
+        // Source-only reads use purpose selection/currentness and declarations;
+        // an unrelated personal Provider catalog cannot admit or withhold them.
+        try {
+          if (!adapter && !sourceProjection) return { status: 'success', agentTargetKey: request.agentTargetKey, groups: [] };
+          const resolveSelection = accountContext
+            ? accountContext.resolveManagedPurposeBindingIntentSelection
+            : input.resolveManagedPurposeBindingIntentSelection;
+          const unavailable = () => ({ status: 'error' as const,
+            error: createProviderErrorV1('provider_catalog_unavailable', { machineId: request.machineId }) });
+          if (!resolveSelection || request.providerConnection || request.sourceConnectionId) return unavailable();
+          const invokeNative = accountContext ? accountContext.invokeConnectedAccountNativeModels : input.invokeConnectedAccountNativeModels;
+          const observe = accountContext ? accountContext.observeConnectedAccountSourceModels : input.observeConnectedAccountSourceModels;
+          const sources: {
+            target: NonNullable<typeof request.connectedAccountTarget>;
+            agentPurpose?: Parameters<typeof projectConnectedAccountCatalog>[0]['agentPurpose'];
+            provider?: Parameters<typeof projectConnectedAccountCatalog>[0]['provider'];
+            sessionPurpose?: Parameters<typeof projectConnectedAccountCatalog>[0]['sessionPurpose'];
+            catalogPurpose?: string;
+          }[] = [];
+          if (request.connectedServices) {
+            const purpose = request.connectedAccountSourcePurpose;
+            const declared = !purpose && agentId ? resolveAgentSpawnPurposeDeclarations({
+              contributions: lease.registry.contributes, agentId, sessionSource: 'local',
+            }) : null;
+            if (declared) {
+              const selected = projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot({
+                consumer: declared.consumer, declarations: declared.declarations, bindings: request.connectedServices,
+              });
+              for (const binding of selected.bindings) {
+                const agentPurpose = declared.declarations.find(declaration => declaration.purpose === binding.purpose.purpose);
+                if (agentPurpose && (binding.target.kind === 'account' || binding.target.kind === 'group')) {
+                  sources.push({ target: binding.target, agentPurpose });
                 }
               }
-              for (const discovered of await awaitWithinProviderOperation(Promise.all(discoveries), operationLifetime)) {
-                if (discovered) sources.push(discovered);
+            }
+            if (request.mode !== 'native_inventory') {
+              for (const { provider, binding } of readProviderConnectedAccountSessionBindings({
+                registry, connectedServices: request.connectedServices, purpose,
+              })) {
+                if (binding.target.kind === 'account' || binding.target.kind === 'group') {
+                  sources.push({ target: binding.target, provider, sessionPurpose: binding.purpose });
+                }
+              }
+              const listProfiles = accountContext
+                ? accountContext.listProviderConnectedAccountProfiles
+                : input.listProviderConnectedAccountProfiles;
+              if (!purpose && adapter && listProfiles) {
+                const inventories = new Map<string, ReturnType<typeof listProfiles>>();
+                const discoveries: Array<Promise<(typeof sources)[number] | null>> = [];
+                let serviceEntries: ReturnType<typeof connectedAccountProjectionFamily.project>['entriesById'] | undefined;
+                const now = Date.now();
+                for (const provider of registry.providersByContributionKey.values()) {
+                  for (const declaration of provider.connectedAccountDeclarations?.connectedAccounts ?? []) {
+                    if (sources.some(source => source.provider === provider && source.sessionPurpose?.purpose === declaration.purpose)
+                      || !provider.definition.endpointTemplates.some(endpoint =>
+                        declaration.endpointTemplateIds?.includes(endpoint.id) && adapter.support.acceptsProtocols.includes(endpoint.protocol))) continue;
+                    const serviceKey = buildQualifiedPluginContributionKey(declaration.service);
+                    if (Object.hasOwn(request.connectedServices.bindingsByServiceId, serviceKey)) continue;
+                    let inventory = inventories.get(serviceKey);
+                    if (!inventory) {
+                      serviceEntries ??= connectedAccountProjectionFamily.project({ generation: 0, registry: lease.registry.contributes }).entriesById;
+                      const service = readLeasedConnectedAccountService(lease, declaration.service, serviceEntries);
+                      if (service?.availability !== 'available') continue;
+                      inventory = listProfiles(operationLifetime.signal, service.service).then(rows => rows.filter(profile =>
+                        isQualifiedConnectedAccountProfileUsableV4({ profile, authentication: service.authentication, now })));
+                      inventories.set(serviceKey, inventory);
+                    }
+                    discoveries.push(inventory.then((rows): (typeof sources)[number] | null => {
+                      const profiles = rows.filter(profile =>
+                        !readConnectedServiceCredentialKindRefusal(profile.kind, declaration.credentialKinds, 'provider'));
+                      return profiles.length === 1
+                        ? { provider, sessionPurpose: { consumer: provider.identity, purpose: declaration.purpose },
+                            target: { kind: 'account', account: profiles[0]!.ref } }
+                        : null;
+                    }));
+                  }
+                }
+                for (const discovered of await awaitWithinProviderOperation(Promise.all(discoveries), operationLifetime)) {
+                  if (discovered) sources.push(discovered);
+                }
               }
             }
+          } else if (request.connectedAccountTarget) {
+            const purpose = request.connectedAccountSourcePurpose;
+            const provider = purpose ? resolveTeamCredentialPurposeProvider({ registry, purpose, application: request.application }) : undefined;
+            if (purpose && !provider) return { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') };
+            sources.push({ target: request.connectedAccountTarget, provider: provider ?? undefined, catalogPurpose: purpose?.purpose });
           }
-        } else if (request.connectedAccountTarget) {
-          const purpose = request.connectedAccountSourcePurpose;
-          const provider = purpose ? resolveTeamCredentialPurposeProvider({ registry, purpose, application: request.application }) : undefined;
-          if (purpose && !provider) return { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') };
-          sources.push({ target: request.connectedAccountTarget, provider: provider ?? undefined, catalogPurpose: purpose?.purpose });
-        }
-        const catalogCustodianMachineId = !accountContext && sources.length > 0 && input.readConnectedAccountCatalogCustodianMachineId
-          ? await awaitWithinProviderOperation(
-              Promise.resolve(input.readConnectedAccountCatalogCustodianMachineId(operationLifetime.signal)), operationLifetime)
-          : undefined;
-        const groups: DaemonProviderModelProjectionGroupV1[] = [];
-        const { connectedServices: _selectedServices, ...sourceRequest } = request;
-        const providerSettings = snapshot?.providerConnectionsCatalog?.status === 'ready'
-          ? readProviderSettingsForCli(snapshot).settings
-          : snapshot ? composeProviderSettingsV1(DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
-            snapshot.settings.providerDefaultModelSelectionsByAgentTargetKeyV1) : DEFAULT_PROVIDER_SETTINGS_V1;
-        const observeModels = invokeNative || observe ? createConnectedAccountModelObserver({ registry,
-          invoke: invokeNative, observe, resolveContributedCatalogParsers: leasedCatalogParserResolver(lease) }) : undefined;
-        const projections = await awaitWithinProviderOperation(Promise.allSettled(sources.map(async source => {
-          const projection = await projectConnectedAccountCatalog({
-            request: { ...sourceRequest, connectedAccountTarget: source.target }, registry,
-            agentPurpose: source.agentPurpose, provider: source.provider,
-            sessionPurpose: source.sessionPurpose, purpose: source.catalogPurpose ?? source.sessionPurpose?.purpose,
-            ...(adapter ? { support: adapter.support, adapterVersion: adapter.adapter.adapterVersion } : {}),
-            providerSettings, resolveSelection, signal: operationLifetime.signal, observeModels,
-            ...(!accountContext && sourceProjection && !request.includeDirectMaterialization
-              ? { readBrokerSelection: input.readConnectedPoolBrokerSelection } : {}),
-            ...(catalogCustodianMachineId ? { catalogCustodianMachineId, readModelProjection: input.readModelProjection } : {}),
+          const catalogCustodianMachineId = !accountContext && sources.length > 0 && input.readConnectedAccountCatalogCustodianMachineId
+            ? await awaitWithinProviderOperation(
+                Promise.resolve(input.readConnectedAccountCatalogCustodianMachineId(operationLifetime.signal)), operationLifetime)
+            : undefined;
+          const groups: DaemonProviderModelProjectionGroupV1[] = [];
+          const { connectedServices: _selectedServices, ...sourceRequest } = request;
+          const providerSettings = managedSnapshot?.providerConnectionsCatalog?.status === 'ready'
+            ? readProviderSettingsForCli(managedSnapshot).settings
+            : managedSnapshot ? composeProviderSettingsV1(DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+              managedSnapshot.settings.providerDefaultModelSelectionsByAgentTargetKeyV1) : DEFAULT_PROVIDER_SETTINGS_V1;
+          const observeModels = invokeNative || observe ? createConnectedAccountModelObserver({ registry,
+            invoke: invokeNative, observe, resolveContributedCatalogParsers: leasedCatalogParserResolver(lease) }) : undefined;
+          const projections = await awaitWithinProviderOperation(Promise.allSettled(sources.map(async source => {
+            const projection = await projectConnectedAccountCatalog({
+              request: { ...sourceRequest, connectedAccountTarget: source.target }, registry,
+              agentPurpose: source.agentPurpose, provider: source.provider,
+              sessionPurpose: source.sessionPurpose, purpose: source.catalogPurpose ?? source.sessionPurpose?.purpose,
+              ...(adapter ? { support: adapter.support, adapterVersion: adapter.adapter.adapterVersion } : {}),
+              providerSettings, resolveSelection, signal: operationLifetime.signal, observeModels,
+              ...(!accountContext && sourceProjection && !request.includeDirectMaterialization
+                ? { readBrokerSelection: input.readConnectedPoolBrokerSelection } : {}),
+              ...(catalogCustodianMachineId ? { catalogCustodianMachineId, readModelProjection: input.readModelProjection } : {}),
+            });
+            return { projection, current: !projection.error && projection.groups.length > 0 && await projection.isCurrent() };
+          })), operationLifetime);
+          for (const result of projections) {
+            if (result.status === 'rejected') throw result.reason;
+            const { projection, current } = result.value;
+            if (projection.error) return { status: 'error', error: projection.error };
+            if (!current) return unavailable();
+            groups.push(...projection.groups);
+          }
+          if (sources.length > 0 && (!await isAccountCurrent()
+            || (accountContext && !sourceProjection && !isAccountSnapshotCurrent(managedSnapshot)))) {
+            return unavailable();
+          }
+          return DaemonProviderModelProjectionResponseV1Schema.parse({
+            status: 'success', agentTargetKey: request.agentTargetKey,
+            groups: groups.map(group => ({ ...group, rows: group.rows.map(row => {
+              const requestPolicySupport = request.includeTeamCredentialRequestPolicySupport && row.application
+                ? projectDaemonProviderTeamCredentialRequestPolicySupportV1({
+                    application: row.application, sourceRevision: group.sourceRevision!, descriptor: row.descriptor,
+                  }) : null;
+              return { ...row, ...(requestPolicySupport ? { requestPolicySupport } : {}) };
+            }) })),
+            currentSelectionRecovery: null,
           });
-          return { projection, current: !projection.error && projection.groups.length > 0 && await projection.isCurrent() };
-        })), operationLifetime);
-        for (const result of projections) {
-          if (result.status === 'rejected') throw result.reason;
-          const { projection, current } = result.value;
-          if (projection.error) return { status: 'error', error: projection.error };
-          if (!current) return unavailable();
-          groups.push(...projection.groups);
+        } catch (error) {
+          if (error instanceof ProviderOperationAbandonedError) {
+            if (error.reason === 'cancelled') throw error;
+            return { status: 'error', error: createProviderErrorV1('provider_endpoint_unavailable', { machineId: request.machineId }) };
+          }
+          if (isConnectedAccountSourceReconnectRequiredError(error)) {
+            return { status: 'error', error: providerErrorFromRpcFailure(error, { machineId: request.machineId }) };
+          } else {
+            const typed = ProviderErrorV1Schema.safeParse(error);
+            if (typed.success) return { status: 'error', error: typed.data };
+            logProviderUnexpectedFailure('model_projection', error);
+            return { status: 'error', error: createProviderErrorV1('agent_error', { machineId: request.machineId }, error) };
+          }
         }
-        if (sources.length > 0 && (!await isAccountCurrent() || (accountContext && !sourceProjection && !isAccountSnapshotCurrent()))) {
-          return unavailable();
+      };
+      if (!request.includeSavedConnections && (request.connectedAccountTarget || request.connectedServices)) {
+        return await projectManagedSources();
+      }
+      if (request.includeSavedConnections) {
+        managedSourceProjectionPromise = projectManagedSources();
+        // Keep cancellation on the original promise, even if saved catalog admission is still pending.
+        void managedSourceProjectionPromise.catch(() => undefined);
+        savedSectionStarted = true;
+        try {
+          snapshot = await awaitWithinProviderOperation(observeSnapshot
+            ? observeSnapshot(operationLifetime.signal)
+            : readAdmittedSnapshot(accountContext, operationLifetime.signal, savedConnectionsRouteConsumer), operationLifetime);
+        } catch (error) {
+          if (!(error instanceof ProviderOperationAbandonedError) || error.reason === 'cancelled') throw error;
+          throw createProviderErrorV1('provider_catalog_unavailable', { machineId: request.machineId });
         }
-        return DaemonProviderModelProjectionResponseV1Schema.parse({
-          status: 'success', agentTargetKey: request.agentTargetKey,
-          groups: groups.map(group => ({ ...group, rows: group.rows.map(row => {
-            const requestPolicySupport = request.includeTeamCredentialRequestPolicySupport && row.application
-              ? projectDaemonProviderTeamCredentialRequestPolicySupportV1({
-                  application: row.application, sourceRevision: group.sourceRevision!, descriptor: row.descriptor,
-                }) : null;
-            return { ...row, ...(requestPolicySupport ? { requestPolicySupport } : {}) };
-          }) })),
-          currentSelectionRecovery: null,
-        });
+        if (!snapshot) throw createProviderErrorV1('provider_settings_invalid', { machineId: request.machineId });
       }
       if (!snapshot) return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }) };
       const settingsRead = readProviderSettingsForCli(snapshot);
-      if (!adapter) return { status: 'success', agentTargetKey: request.agentTargetKey, groups: [] };
+      const catalog = snapshot.providerConnectionsCatalog;
+      // A retained projection without a persisted Home row has no comparable revision.
+      const savedCatalogReceipt = catalog?.status === 'ready' && typeof catalog.revision === 'number'
+        ? { catalogRevision: catalog.revision } : {};
+      if (!adapter) {
+        const managedSourceProjection = managedSourceProjectionPromise
+          ? await managedSourceProjectionPromise
+          : null;
+        if (!managedSourceProjection) return { status: 'success', agentTargetKey: request.agentTargetKey, groups: [] };
+        const managedSources = managedSourceProjection.status === 'success'
+          ? { status: 'success' as const }
+          : { status: 'error' as const, error: managedSourceProjection.error };
+        return DaemonProviderModelProjectionResponseV1Schema.parse({
+          status: 'success', agentTargetKey: request.agentTargetKey,
+          groups: managedSourceProjection.status === 'success' ? managedSourceProjection.groups : [],
+          combinedProjection: {
+            savedConnections: { status: 'success', groupCount: 0, ...savedCatalogReceipt },
+            managedSources,
+          },
+        });
+      }
       const modelNameCatalog = readProviderModelNameCatalog(registry);
       // Exact-source browse and launch admission must not resolve DNS, purpose
       // bindings or catalogs belonging to an unrelated connection.
@@ -883,7 +957,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       const hasPickerDemand = (connectionId: string, kind: Parameters<typeof resolveProviderModelPickerVisibility>[0]['kind']) => (
         resolveProviderModelPickerVisibility({ connectionId, kind,
           modelPickerVisibilityByConnectionId: settingsRead.settings.modelPickerVisibilityByConnectionId }).shown
-        || request.mode === 'management' || Boolean(request.sourceConnectionId) || routeConsumer
+        || request.mode === 'management' || Boolean(request.sourceConnectionId) || savedConnectionsRouteConsumer
         || request.currentSelection?.providerConnectionId === connectionId
         || settingsRead.settings.defaultsByAgentTargetKey[request.agentTargetKey]?.ref.providerConnectionId === connectionId
         || request.favoriteSelections?.some(ref => ref.providerConnectionId === connectionId) === true
@@ -984,6 +1058,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             initialRuntimeStateForConnection(connection.id), operationScope, presentationSettingsBasis,
           ), operationLifetime);
           if (context.status === 'error' && context.error.code !== 'provider_connection_changed') resolutionFailures.set(connection.id, context.error);
+          if (context.status === 'success' && context.observationError) resolutionFailures.set(connection.id, context.observationError);
           return { connection, context };
         } catch (error) {
           if (!(error instanceof ProviderOperationAbandonedError) || error.reason === 'cancelled') throw error;
@@ -1191,7 +1266,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         ...(request.favoriteSelections ? { favoriteSelections: request.favoriteSelections } : {}),
         ...(settingsRead.settings.defaultsByAgentTargetKey[request.agentTargetKey]?.ref
           ? { defaultSelection: settingsRead.settings.defaultsByAgentTargetKey[request.agentTargetKey]!.ref } : {}),
-        mode: routeConsumer || request.mode === 'management' ? 'management' : 'picker',
+        mode: savedConnectionsRouteConsumer || request.mode === 'management' ? 'management' : 'picker',
         ...(request.currentSelection ? { currentSelection: request.currentSelection } : {}),
       });
       const catalogByConnectionId = new Map(
@@ -1323,7 +1398,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                 : null;
               return ({
               ref: row.ref,
-              descriptor: projectProviderModelReasoningForAgent(row.descriptor, adapter.support),
+              descriptor: projectProviderModelReasoningForAgent(row.descriptor, adapter.support, selectedProtocol ?? undefined),
               ...(row.gatewaySlots ? { gatewaySlots: row.gatewaySlots } : {}),
               ...(exactApplication ? { application: exactApplication } : {}),
               ...(requestPolicySupport ? { requestPolicySupport } : {}),
@@ -1384,17 +1459,61 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       });
       if (accountContext && (!await isAccountCurrent()
         || !isAccountSnapshotCurrent())) {
-        return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }) };
+        const error = createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId });
+        if (managedSourceProjectionPromise) throw error;
+        return { status: 'error', error };
       }
-      return DaemonProviderModelProjectionResponseV1Schema.parse({
+      const savedProjection = {
         status: 'success',
-        agentTargetKey: request.agentTargetKey,
         groups,
         ...(hiddenSources.length > 0 ? { hiddenSources } : {}),
         currentSelectionRecovery,
         ...(refreshFailures.length > 0 ? { refreshFailures } : {}),
+      } as const;
+      const savedConnections = { ...savedProjection, agentTargetKey: request.agentTargetKey };
+      savedSectionStarted = false;
+      const managedSourceProjection = managedSourceProjectionPromise
+        ? await managedSourceProjectionPromise
+        : null;
+      if (!managedSourceProjection) return DaemonProviderModelProjectionResponseV1Schema.parse(savedConnections);
+      const managedSources = managedSourceProjection.status === 'success'
+        ? { status: 'success' as const }
+        : { status: 'error' as const, error: managedSourceProjection.error };
+      return DaemonProviderModelProjectionResponseV1Schema.parse({
+        ...savedConnections,
+        groups: [...savedConnections.groups, ...(managedSources.status === 'success' ? managedSourceProjection.groups : [])],
+        combinedProjection: {
+          savedConnections: {
+            status: 'success',
+            groupCount: savedConnections.groups.length,
+            ...savedCatalogReceipt,
+          },
+          managedSources,
+        },
       });
     } catch (error) {
+      if (savedSectionStarted && managedSourceProjectionPromise) {
+        if (error instanceof ProviderOperationAbandonedError && error.reason === 'cancelled') throw error;
+        const savedConnections = error instanceof ProviderOperationAbandonedError
+          ? { status: 'error' as const, error: createProviderErrorV1('provider_endpoint_unavailable', { machineId: request.machineId }) }
+          : isConnectedAccountSourceReconnectRequiredError(error)
+            ? { status: 'error' as const, error: providerErrorFromRpcFailure(error, { machineId: request.machineId }) }
+            : (() => {
+                const typed = ProviderErrorV1Schema.safeParse(error);
+                if (typed.success) return { status: 'error' as const, error: typed.data };
+                logProviderUnexpectedFailure('model_projection', error);
+                return { status: 'error' as const, error: createProviderErrorV1('agent_error', { machineId: request.machineId }, error) };
+              })();
+        const managedSourceProjection = await managedSourceProjectionPromise;
+        const managedSources = managedSourceProjection.status === 'success'
+          ? { status: 'success' as const }
+          : { status: 'error' as const, error: managedSourceProjection.error };
+        return DaemonProviderModelProjectionResponseV1Schema.parse({
+          status: 'success', agentTargetKey: request.agentTargetKey,
+          groups: managedSourceProjection.status === 'success' ? managedSourceProjection.groups : [],
+          combinedProjection: { savedConnections, managedSources },
+        });
+      }
       if (error instanceof ProviderOperationAbandonedError && error.reason !== 'cancelled') {
         return { status: 'error', error: createProviderErrorV1('provider_endpoint_unavailable', { machineId: request.machineId }) };
       }
@@ -1428,6 +1547,13 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     }
     return projectAdmittedModels(request, ...args);
   };
+
+  const readBindingModelProjection = input.readModelProjection
+    ? withLocalAdmittedProviderModelProjection(input.readModelProjection, {
+        machineId: input.machineId,
+        read: (request, signal) => projectAdmittedModels(request, undefined, signal),
+      })
+    : undefined;
 
   const resolveTeamCredentialRequestPolicySupport: RuntimeProviderModelManagementServices['resolveTeamCredentialRequestPolicySupport'] = async (request, signal) => {
     try {
@@ -1868,7 +1994,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                       localAdmittedProjection: { machineId: input.machineId, read: (projection, signal) =>
                         projectModelsForAccount(projection, { ...accountContext, signal }) },
                     }) }
-                  : !accountContext && input.readModelProjection ? { readModelProjection: input.readModelProjection } : {}),
+                  : !accountContext && readBindingModelProjection ? { readModelProjection: readBindingModelProjection } : {}),
                 signal,
                 ...(resolveBindingIntent
                   ? { resolveManagedPurposeBindingIntent: resolveBindingIntent }
@@ -2025,6 +2151,31 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     loadModel: service.loadNow,
     cancelModelLoad: service.cancelNow,
     unloadModel: service.unloadNow,
+    modelLoadForAccount: async (request, context) => {
+      const root = context.savedSecretOperationContext;
+      const accountScopeKey = context.admittedAccount
+        ? JSON.stringify([context.admittedAccount.homeId, context.admittedAccount.accountId]) : undefined;
+      const scope = {
+        accountScopeKey,
+        getAccountSettingsSnapshot: context.getAccountSettingsSnapshot,
+        isAccountCurrent: context.isCurrent,
+        savedSecretOperationContext: root,
+      };
+      if (request.action === 'cancel' || !root?.selectedProviderConnection) {
+        return rpcHandler(request, { signal: context.signal, accountScope: scope });
+      }
+      const operation = createInvocationSavedSecretOperationContextV1({
+        credentials: root.credentials, machineAdmission: root.machineAdmission, secretSources: root.secretSources,
+        serverHttpBaseUrl: root.serverHttpBaseUrl, snapshot: readProviderProjectionSnapshot(root), isCurrent: root.isCurrent,
+      });
+      try {
+        return await rpcHandler(request, { signal: context.signal, accountScope: {
+          ...scope, getAccountSettingsSnapshot: operation.readSnapshot, savedSecretOperationContext: operation,
+        } });
+      } finally {
+        operation.withdrawCatalog();
+      }
+    },
     rpcHandler,
   });
 }

@@ -220,6 +220,8 @@ export const AccountProfileSchema = lazyZodSchema(() => z.pipe(z.looseObject({
   id: z.string(),
   deploymentArrival: z.optional(z.boolean()),
   repairCandidates: z.optional(AccountEnvelopeRepairCandidatesV1Schema),
+  /** Own Machines waiting for the Account's current content root when this start-up read ran. */
+  pendingMachineContentRootIds: z.optional(z.array(z.string())),
   timestamp: z._default(z.optional(z.number().check(z.int(), z.minimum(0))), 0),
   name: z.optional(z.nullable(z.string())),
   firstName: z._default(z.optional(z.nullable(z.string())), null),

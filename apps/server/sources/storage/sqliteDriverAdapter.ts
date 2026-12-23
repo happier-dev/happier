@@ -64,7 +64,13 @@ interface BunSqliteStatement {
     values(...args: SqliteBindValue[]): unknown[][];
     run(...args: SqliteBindValue[]): { changes: number; lastInsertRowid: bigint | number };
 }
+type SqliteScalarFunction = (value: SqliteBindValue) => string | null;
+
+export const SQLITE_UNICODE_LOWER_FUNCTION = "happier_unicode_lower";
+const unicodeLower: SqliteScalarFunction = value => typeof value === "string" ? value.toLowerCase() : null;
+
 interface BunSqliteDatabase {
+    function(name: string, options: { deterministic: boolean }, callback: SqliteScalarFunction): void;
     exec(sql: string): void;
     prepare(sql: string): BunSqliteStatement;
     close(): void;
@@ -76,6 +82,7 @@ interface NodeSqliteStatement {
     run(...args: SqliteBindValue[]): { changes: number | bigint; lastInsertRowid: bigint | number };
 }
 interface NodeSqliteDatabase {
+    function(name: string, options: { deterministic: boolean }, callback: SqliteScalarFunction): void;
     exec(sql: string): void;
     prepare(sql: string): NodeSqliteStatement;
     close(): void;
@@ -86,6 +93,7 @@ async function openSqliteBinding(path: string): Promise<SqliteBindingDatabase> {
         const sqlite = await import("bun:sqlite");
         const Database = sqlite.Database as new (path: string, options: { safeIntegers: boolean }) => BunSqliteDatabase;
         const db = new Database(path, { safeIntegers: true });
+        db.function(SQLITE_UNICODE_LOWER_FUNCTION, { deterministic: true }, unicodeLower);
         return {
             exec: (sql) => db.exec(sql),
             execScript: (script) => db.exec(script),
@@ -104,6 +112,7 @@ async function openSqliteBinding(path: string): Promise<SqliteBindingDatabase> {
     const sqlite = await import("node:sqlite");
     const DatabaseSync = sqlite.DatabaseSync as unknown as new (path: string, options: { readBigInts: boolean }) => NodeSqliteDatabase;
     const db = new DatabaseSync(path, { readBigInts: true });
+    db.function(SQLITE_UNICODE_LOWER_FUNCTION, { deterministic: true }, unicodeLower);
     return {
         exec: (sql) => db.exec(sql),
         execScript: (script) => db.exec(script),

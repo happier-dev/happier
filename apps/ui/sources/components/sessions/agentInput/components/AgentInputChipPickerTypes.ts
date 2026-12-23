@@ -48,6 +48,11 @@ export type AgentInputChipPickerOption = Readonly<{
      * composer chip keeps the chosen Agent's mark.
      */
     view?: true;
+    /**
+     * Its place is not known yet (the Machine's first install check is still running): the rail and the phone strip
+     * hold it as a skeleton at its own size, after the placed rows, outside keyboard focus.
+     */
+    placementPending?: true;
     sectionId?: string;
     sectionLabel?: string;
     detailTitle?: string;

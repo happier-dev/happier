@@ -17,6 +17,10 @@ const repoRoot = resolve(packageRoot, '../../..');
 
 const workspacePackages: readonly WorkspacePackageSpec[] = [
   {
+    packageName: '@happier-dev/deployment-protocol',
+    packageSourceRoot: resolve(repoRoot, 'packages/deployment-protocol/src'),
+  },
+  {
     packageName: '@happier-dev/cli-common',
     packageSourceRoot: resolve(repoRoot, 'packages/cli-common/src'),
   },

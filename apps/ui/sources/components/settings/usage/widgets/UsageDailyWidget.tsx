@@ -8,11 +8,13 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
 import {
+  HAPPIER_FRESHNESS_LINE_METRICS,
   UsageDailyChart,
   type HappierSeries,
 } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { useWidgetFrameBodySpareRoom } from '@/components/widgets/frame/widgetFrameBody';
+import { WidgetSummary, useWidgetSummaryHeightPx } from '@/components/widgets/frame/WidgetSummary';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 import { agentIdFromEngineKey, USAGE_MODEL_MIX_OTHER_KEY } from '@/sync/api/account/usageAnalytics';
@@ -20,6 +22,7 @@ import { useUsageAgentColor, usageOtherColor, usageSignatureAccent } from '../us
 import { formatUsageCalendarDate, formatUsageWeeklyBucketLabel, resolveUsageShownCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
 import { usageHasRecordedUnpricedCost, usagePageCostCaption, usagePageCostTrend } from '../usageCostPresentation';
 import { useUsageDrill } from '../usageDrill';
+import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetPageContext';
 import { useUsageChartDetails } from './usageMountedControls';
 import { usageSeriesTitle } from './usageChartLabels';
 import {
@@ -44,9 +47,14 @@ import {
   useUsageAnalyticsView,
   useUsagePluginTheme,
   type UsageBodyProps,
+  isUsageCoverageFailure,
+  readUsageCoverageGaps,
+  usageCoverageLineMode,
+  usageCoverageSummary,
   UsageBodyNoUsage,
   UsageBodyNoUsageLine,
   joinUsageCaption, useUsageCardCaptionFacts,
+  useUsagePageLayoutId,
 } from './usageBodyKit';
 
 
@@ -60,6 +68,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const chartTheme = useUsagePluginTheme();
   const view = useUsageAnalyticsView(props.slice, props.query);
   const presentation = useWidgetPresentation();
+  const layoutId = useUsagePageLayoutId();
   const phone = useDeviceType() === 'phone';
   const metric = UsageAccountingMetricSchema.parse(props.query.metric);
   const currency = view?.pageCost.selection?.currency ?? 'USD';
@@ -157,8 +166,8 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const gapLabel = usageSeriesGapLabel(metric);
   // The lab's typical-day box compares today's observed total with the mean of known,
   // completed active days. It is neither a forecast nor a distribution/confidence band.
-  const { partialIds, hatchIds, ...dailyContext } = React.useMemo(() => {
-    const empty = { reference: undefined, barRanges: [], bucketShading: [] };
+  const { partialIds, hatchIds, currentBucketId, ...dailyContext } = React.useMemo(() => {
+    const empty = { reference: undefined, barRanges: [], bucketShading: [], currentBucketId: null };
     const incompleteTrend = metric === 'cost'
       ? costTrend?.filter(point => point.partialCost)
       : view?.trend.filter(point => point.tokensFromParts);
@@ -192,13 +201,14 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     const completed = days.filter(bucket => bucket.bucketEndMs <= now
       && (!range || ((range.startMs ?? bucket.bucketStartMs) <= bucket.bucketStartMs && range.endMs >= bucket.bucketEndMs))
       && bucket.total !== null && Number.isFinite(bucket.total) && bucket.total > 0);
-    if (completed.length === 0) return { ...empty, ...peak, bucketShading };
+    const current = days.find(bucket => bucket.bucketStartMs <= now && now < bucket.bucketEndMs);
+    const currentBucketId = current?.id ?? null;
+    if (completed.length === 0) return { ...empty, ...peak, bucketShading, currentBucketId };
     const value = completed.reduce((sum, bucket) => sum + bucket.total! / completed.length, 0);
     const reference = { value, label: t('usage.board.page.average') };
-    const current = days.find(bucket => bucket.bucketStartMs <= now && now < bucket.bucketEndMs);
     const barRanges = current?.total !== null && current?.total !== undefined && current.total < value
       ? [{ bucketId: current.id, lower: current.total, upper: value, label: reference.label }] : [];
-    return { reference, barRanges, bucketShading, ...peak };
+    return { reference, barRanges, bucketShading, currentBucketId, ...peak };
   }, [series, byAgent, range, props.query.granularity, props.query.timeZoneOffsetMinutes, metric, bucketFacts, costTrend, view?.trend]);
   const weekly = range?.granularity === 'week';
   const axisTicks = React.useMemo(() => {
@@ -218,12 +228,11 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   // The card is named for the bars it draws ("Weekly usage" for a year, "Hourly usage" for Today, "Daily usage" for
   // days), never a bucket it does not draw (USAGE-ACCEPT 1121 #16, N1, J-B78); before the read the catalog's
   // bucket-neutral name stands. A name the person gave the widget still wins at the frame.
-  const seriesTitle = usageSeriesTitle(range?.granularity ?? props.query.granularity);
+  const seriesTitle = usageSeriesTitle(range?.granularity ?? props.query.granularity, metric);
   useUsageReadingIdentity(seriesTitle);
   // The frame's subtitle is the same from the first paint: whether the bars split by agent is only known once the
   // read answers, and the legend says it then. The chart's own label (for assistive technology) names the split.
   const shown = useUsageCardCaptionFacts(props.query);
-  useWidgetFrameBodyCaption(joinUsageCaption(shown.metric, shown.period));
   const caption = byAgent ? `${metric === 'cost' ? t('usage.cost') : t('usage.tokens')} ${t('usage.board.page.byAgent')} · ${usagePeriodPhrase(props.query)}` : measure;
   const details = useUsageChartDetails(t(`usage.widgets.${props.id}`), Boolean(view && count > 0));
   const compact = presentation?.size === 'small' || presentation?.size === 'wide';
@@ -235,6 +244,8 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const nothingRecorded = accounting?.totals.eventCount === 0;
   const measuredZeroWeek = nothingRecorded && !phone && !compact && count > 0 && accounting?.totals.tokens.total === 0
     && (accounting.coverage?.reasons.length ?? 0) === 0;
+  // Its days are flat zeros, so none is marked "not recorded".
+  const gapBucketIds = measuredZeroWeek ? NO_GAP_BUCKETS : dailyContext.gapBucketIds;
   // The one verdict on whether this body draws its chart or a state in the chart's place.
   const drawsChart = Boolean(view) && count > 0 && (!nothingRecorded || measuredZeroWeek);
   // Beside a taller card the bars grow to the row instead of leaving a void under the legend (78 N8). The room is
@@ -244,7 +255,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const height = shape.plotPx + fill;
   const lens = useUsageSeriesLens({
     gapLabel,
-    gapBucketIds: dailyContext.gapBucketIds,
+    gapBucketIds,
     series,
     format,
     accentColor: theme.colors.text.primary,
@@ -264,18 +275,45 @@ export function UsageDailyWidget(props: UsageBodyProps) {
       ...(index === 0 && partialIds.has(point.id) ? { annotation: t('usage.board.charts.coveragePartialShort') } : {}),
     })),
   })), [series, bucketLabel, byAgent, measuredZeroWeek, partialIds]);
+  // Home's Wide 30-day card is the lab's skyline: the running day's total leads beside it, like every Home card's figure.
+  const skyline = layoutId !== 'overview' && layoutId !== 'coach'
+    && presentation?.size === 'wide' && props.query.granularity === 'day' && count === 30;
+  const todayIndex = skyline && currentBucketId !== null ? (series[0]?.points.findIndex(point => point.id === currentBucketId) ?? -1) : -1;
+  const today = todayIndex < 0 ? null : series.reduce<number | null>((sum, entry) => {
+    const value = entry.points[todayIndex]?.y;
+    return typeof value === 'number' && Number.isFinite(value) ? (sum ?? 0) + value : sum;
+  }, null);
+  // A compact card is a fixed room: its chart, with the lines under its plot, takes what the figure over it (a phone
+  // has no room for the two side by side) and the coverage note leave. A phone's card has no line for that note under
+  // the figure, so its caption says it; a failed read keeps its own line, with its Retry.
+  const figureOverChart = skyline && phone && today !== null;
+  // Open there, the exact values take the figure's room too: under it they would show one day at a time.
+  const valuesOverFigure = figureOverChart && details.valuesExpanded;
+  const figurePx = useWidgetSummaryHeightPx(figureOverChart ? { unit: true, sentence: false, hairline: false } : null);
+  const pageHasCoverageDetail = useUsageWidgetPageHasCoverageDetail();
+  const coverageGaps = props.coveragePresentation === 'elsewhere' ? [] : readUsageCoverageGaps(props.slice, COVERAGE_SOURCES);
+  const saysCoverage = usageCoverageLineMode(coverageGaps, pageHasCoverageDetail) !== 'hidden';
+  const coverageInCaption = saysCoverage && figureOverChart && !coverageGaps.some(isUsageCoverageFailure);
+  const showsCoverage = saysCoverage && !coverageInCaption;
+  useWidgetFrameBodyCaption(joinUsageCaption(shown.metric, shown.period,
+    coverageInCaption && usageCoverageSummary(props.slice, COVERAGE_SOURCES)));
+  const compactRoomPx = compact ? presentation?.geometry?.height : undefined;
+  const fitHeight = compactRoomPx === undefined ? undefined
+    : Math.max(1, compactRoomPx - (showsCoverage ? theme.space.s10 + HAPPIER_FRESHNESS_LINE_METRICS.minHeightPx : 0) - (figureOverChart && !valuesOverFigure ? figurePx + theme.space.s8 : 0));
   if (!drawsChart)
     // Until the first read answers, the body holds the settled chart's shape (its plot, axis and legend room).
-    return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={shape} onRetry={props.model.refresh} />;
-  return (
-    <View testID={`${props.testID}.drawn`} style={fill > 0 ? { marginBottom: -fill } : undefined}>
+    return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={shape} onRetry={props.model.refresh}
+      {...(presentation && presentation.size !== 'small' ? { scene: 'noNotes' as const } : {})} />;
+  const chart = (
     <UsageDailyChart theme={chartTheme} gap={theme.space.s10} testID={props.testID} chart={{
         ...details,
         label: `${seriesTitle} · ${caption}`,
         series: drawnSeries,
         size: compact ? 'tile' : 'full',
         viewportHeight: height,
+        ...(fitHeight === undefined ? {} : { fitHeight }),
         ...usageDailyBarGeometry(count),
+        ...(skyline ? { barDotColumns: { currentBucketId } } : {}),
         axisTicks,
         ...(leads ? { leads } : {}),
         // Money scales to the data: a small-data week's $0.002 days stand as bars, never flattened under a cent floor
@@ -296,6 +334,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
           </View>
         </View> } : {}),
         ...dailyContext,
+        gapBucketIds,
         ...motion,
         unknownLabel: '—',
         showReadout: false,
@@ -317,15 +356,31 @@ export function UsageDailyWidget(props: UsageBodyProps) {
                 .map((entry) => entry.id),
             }
           : {}),
-      }} footer={props.coveragePresentation === 'elsewhere' ? undefined : <UsageCoverageLine
+      }} footer={!showsCoverage ? undefined : <UsageCoverageLine
         slice={props.slice}
-        sources={['accounting']}
+        sources={COVERAGE_SOURCES}
         onRetry={props.model.refresh}
         testID={`${props.testID}.coverage`}
       />} />
+  );
+  return (
+    <View testID={`${props.testID}.drawn`} style={fill > 0 ? { marginBottom: -fill } : undefined}>
+      {skyline && today !== null ? (
+        // A phone has no room for the skyline beside its figure: the figure stands over it.
+        <View style={phone ? { gap: theme.space.s8 } : { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s24 }}>
+          {valuesOverFigure ? null : <View style={phone ? null : { flex: 1, minWidth: 0 }}>
+            <WidgetSummary testID={`${props.testID}.summary`} hairline={false} figure={format(today)}
+              unit={metric === 'cost' ? t('usage.board.page.spentToday') : t('usage.board.page.tokensToday')} />
+          </View>}
+          <View style={phone ? null : { flex: 2, minWidth: 0 }}>{chart}</View>
+        </View>
+      ) : chart}
     </View>
   );
 }
+
+const NO_GAP_BUCKETS: readonly string[] = [];
+const COVERAGE_SOURCES: readonly string[] = ['accounting'];
 
 /** The empty period's line stands at the top of its flat plot, so the held room does not move. */
 const zeroWeekLineStyle = { position: 'absolute', top: 0, left: 0, right: 0 } as const;

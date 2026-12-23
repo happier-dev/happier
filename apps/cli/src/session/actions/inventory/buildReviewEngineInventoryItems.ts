@@ -14,6 +14,7 @@ import { isNativeAutomaticModelSelectionInputV1, type ProviderBoundModelRef } fr
 import { resolveModelStructuredOutputSupport, type AgentModelDescriptor } from '@happier-dev/protocol/models/descriptor';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import {
+  ExecutionRunProfileSelectionError,
   resolveExecutionRunProfileSelectionForAgent,
   resolveExecutionRunProfileContributionDescriptor,
   type ExecutionRunProfileContributionCatalog,
@@ -72,13 +73,14 @@ function selectReviewEngineAgents(
   registry: ReviewAgentCatalog,
   scope?: ReviewEngineScope,
   profileCatalog?: ExecutionRunProfileContributionCatalog,
+  defaultScope = scope,
 ) {
   const agents = new Map<string, ReturnType<typeof resolveReviewProfileFacts>>();
   for (const agent of registry.agentDefinitionsById.values()) {
     if (agent.identity && listAgentExecutionTargetsV1(agent.identity).length === 0) continue;
     const definition = agent.richDefinition?.definition;
     if (!readAgentExecutionRunCapabilities(definition)?.open.includes('create')) continue;
-    const facts = resolveReviewProfileFacts(agent.id, profileCatalog);
+    const facts = resolveReviewProfileFacts(agent.id, profileCatalog, undefined, defaultScope);
     if (scope && !facts.reviewScopes.includes(scope)) continue;
     agents.set(agent.id, facts);
   }
@@ -89,11 +91,12 @@ function resolveReviewProfileFacts(
   agentId: string,
   catalog?: ExecutionRunProfileContributionCatalog,
   selection?: ReviewEngineProfileSelection,
+  reviewScope?: ReviewEngineScope,
 ): Pick<ReviewEngineListItem, 'retentionPolicy' | 'profileId' | 'profileSourceCustody' | 'costConsent'> & {
   reviewScopes: ReviewEngineScope[];
   capabilities: Pick<ReviewEngineListItem['capabilities'], 'sessionTranscript' | 'savedReviewImport'>;
 } {
-  const selected = catalog ? resolveExecutionRunProfileSelectionForAgent(catalog, { intent: 'review', agentId, ...selection }) : null;
+  const selected = catalog ? resolveExecutionRunProfileSelectionForAgent(catalog, { intent: 'review', agentId, reviewScope, ...selection }) : null;
   const profile = selected && catalog ? resolveExecutionRunProfileContributionDescriptor(catalog, selected.profileId) : null;
   const costConsent = readReviewProfileCostConsent(profile);
   const declaredScopes = profile?.metadata?.reviewScopes;
@@ -133,15 +136,18 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
   cwd?: string;
   signal?: AbortSignal;
   readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
-  readProviderOfferedModel?: (ref: ProviderBoundModelRef) => Promise<AgentModelDescriptor | undefined>;
+  readProviderOfferedModel?: (ref: ProviderBoundModelRef) => Promise<Readonly<{
+    model: AgentModelDescriptor;
+    endpointProtocol: string;
+  }> | undefined>;
   /** One batched observation from the existing Machine inventory readiness owner. */
   readReadiness?: (targetKeys: readonly string[]) => Promise<readonly (MachineAgentExecutionStateV1 | undefined)[] | null>;
-}>): Promise<readonly ActionReviewEngineInventoryItem[]> {
+}>, defaultScope = params.scope): Promise<readonly ActionReviewEngineInventoryItem[]> {
   const accountSettings = params.accountSettings ?? null;
   const includeDisabled = params.includeDisabled === true;
   const limit = normalizeLimit(params.limit);
   const registry = params.registrySnapshot ?? readAgentCatalogSnapshot();
-  const reviewAgents = selectReviewEngineAgents(registry, includeDisabled ? undefined : params.scope, params.profileCatalog);
+  const reviewAgents = selectReviewEngineAgents(registry, includeDisabled ? undefined : params.scope, params.profileCatalog, defaultScope);
   // Match the shared Agent catalog's display/default order; installed Agents retain their registry order.
   const orderedReviewAgentIds = [
     ...AGENT_IDS.filter((agentId) => reviewAgents.has(agentId)),
@@ -185,9 +191,12 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
   const roster = [...agentItems, ...configuredItems]
     .filter(item => !allowedEngineIds || allowedEngineIds.has(item.engineId) || allowedEngineIds.has(item.value));
   const readiness = params.requireNativeStartReadiness !== false && roster.length > 0
-    ? await params.readReadiness?.(roster.map(item => item.value)) : null;
+    ? await params.readReadiness?.(roster.map(item => item.value)) : undefined;
+  // A null reply records an unavailable observation. An omitted read leaves
+  // launch readiness outside this request, for example when listing decoders.
+  const readinessUnreadable = readiness === null;
   const visible = roster
-    .map((item, index) => ({ item, state: readiness?.[index] }))
+    .map((item, index) => ({ item, state: readinessUnreadable ? 'unknown' as const : readiness?.[index] }))
     .filter(({ item }) => includeDisabled || item.enabled);
   const items = limit ? visible.slice(0, limit) : visible;
   let offeredModelReaderPromise: Promise<typeof import('@/agent/runtime/bridges/executionRun/structuredOutputAdmission')> | undefined;
@@ -197,12 +206,15 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
     const selection = resolveExecutionRunAgentDefaultSelection({ backendTarget, accountSettings });
     const launchModelId = selection && !isNativeAutomaticModelSelectionInputV1(selection) ? selection.modelId : undefined;
     const unavailableCode = params.scope && !item.reviewScopes?.includes(params.scope) ? REVIEW_ENGINE_SCOPE_UNSUPPORTED
-      : !item.enabled ? 'account_disabled' : isAgentStartReadinessBlockingV1(state) ? state : undefined;
+      : !item.enabled ? 'account_disabled' : readinessUnreadable || isAgentStartReadinessBlockingV1(state) ? state : undefined;
     let model: AgentModelDescriptor | undefined;
+    let endpointProtocol: string | null = null;
     if (!unavailableCode && params.includeNarrationCapabilities !== false) {
       try {
         if (selection?.providerConnectionId) {
-          model = await params.readProviderOfferedModel?.(selection);
+          const offer = await params.readProviderOfferedModel?.(selection);
+          model = offer?.model;
+          endpointProtocol = offer?.endpointProtocol ?? null;
         } else if (params.readNativeOfferedModel) {
           const { readExecutionRunOfferedModel } = await readStructuredOutputAdmission();
           model = await readExecutionRunOfferedModel({
@@ -215,7 +227,7 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
         params.signal?.throwIfAborted();
       }
     }
-    const structuredNarration = resolveModelStructuredOutputSupport({ model, catalogModel: Boolean(model) }) === 'supported';
+    const structuredNarration = resolveModelStructuredOutputSupport({ model, catalogModel: Boolean(model), endpointProtocol }) === 'supported';
     return { ...ReviewEngineListItemSchema.parse({ ...item, enabled: !unavailableCode, available: !unavailableCode,
       capabilities: { ...item.capabilities, structuredNarration },
       ...(state ? { readiness: state } : {}), ...(unavailableCode ? { unavailableCode } : {}),
@@ -232,7 +244,7 @@ export async function buildReviewEngineInventory(
   if (!params.profileSelections?.length) return { items: await buildReviewEngineInventoryItems(params) };
   // An authored profile can support a scope that this Agent's default profile does not.
   // Read Machine facts once for the roster, then project each selection's own scope.
-  const roster = await buildReviewEngineInventoryItems({ ...params, scope: undefined });
+  const roster = await buildReviewEngineInventoryItems({ ...params, scope: undefined }, params.scope);
   const forScope = (item: ActionReviewEngineInventoryItem): ActionReviewEngineInventoryItem[] => {
     if (!params.scope || item.reviewScopes?.includes(params.scope)) return [item];
     return params.includeDisabled ? [{ ...item, enabled: false, available: false, unavailableCode: REVIEW_ENGINE_SCOPE_UNSUPPORTED }] : [];
@@ -246,9 +258,25 @@ export async function buildReviewEngineInventory(
   const selectionItems = params.profileSelections.flatMap(selection => {
     const item = rosterByEngineId.get(selection.engineId);
     if (!item) return [];
-    const { capabilities, ...facts } = resolveReviewProfileFacts(item.backendId, params.profileCatalog, selection);
     const { costConsent: _defaultCostConsent, ...selectionItem } = item;
-    return forScope({ ...selectionItem, ...facts, capabilities: { ...capabilities, structuredNarration: item.capabilities.structuredNarration } });
+    try {
+      const { capabilities, ...facts } = resolveReviewProfileFacts(item.backendId, params.profileCatalog, selection);
+      return forScope({ ...selectionItem, ...facts, capabilities: { ...capabilities, structuredNarration: item.capabilities.structuredNarration } });
+    } catch (error) {
+      if (!(error instanceof ExecutionRunProfileSelectionError)) throw error;
+      return [{
+        engineId: item.engineId,
+        value: item.value,
+        backendId: item.backendId,
+        label: item.label,
+        enabled: false,
+        available: false,
+        capabilities: { structuredNarration: false },
+        unavailableCode: error.code,
+        profileId: selection.profileId,
+        ...(selection.profileSourceCustody ? { profileSourceCustody: selection.profileSourceCustody } : {}),
+      }];
+    }
   });
   return { items, selectionItems };
 }

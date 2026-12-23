@@ -17,6 +17,14 @@ export const sessionHooks: SessionHooksCopy = {
     confirmOn: ({ hook }) => `${hook} をオンにしますか？`,
     confirmOff: ({ hook }) => `${hook} をオフにしますか？`,
     confirmBody: "エージェント自体のフック設定が変わるため、同じ設定を使うほかのセッションにも影響することがあります。",
+    allHooksSetting: "すべてのフック",
+    readOnlyReason: {
+        policy: "管理者によってロックされています",
+        unreadable: "このファイルを読み取れませんでした",
+        allHooksSetting: "すべてのフックの設定で上書きされています",
+        editInFile: "ファイルで直接変更してください",
+        legacyFile: "旧形式のファイル。直接編集してください",
+    },
     scope: {
         session: "このセッション",
         workspace: "このプロジェクト",

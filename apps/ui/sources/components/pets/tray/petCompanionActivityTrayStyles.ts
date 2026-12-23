@@ -18,7 +18,7 @@ export const styles = StyleSheet.create({
         position: 'relative',
     } satisfies ViewStyle,
     scroll: {
-        width: PET_COMPANION_ACTIVITY_TRAY_WIDTH,
+        width: '100%',
         maxHeight: PET_COMPANION_ACTIVITY_TRAY_MAX_HEIGHT,
     } satisfies ViewStyle,
     scrollContent: {
@@ -39,17 +39,19 @@ export const styles = StyleSheet.create({
             { scale: 0.96 },
         ],
     },
-    item: {
-        width: PET_COMPANION_ACTIVITY_TRAY_WIDTH,
+    card: {
+        width: '100%',
         borderRadius: 14,
-        borderWidth: 0,
-        paddingHorizontal: 14,
-        paddingVertical: 8,
-        gap: 0,
         position: 'relative',
         overflow: 'hidden',
         elevation: 0,
         shadowOpacity: 0,
+    } satisfies ViewStyle,
+    item: {
+        borderWidth: 0,
+        paddingHorizontal: 14,
+        paddingVertical: 8,
+        position: 'relative',
     } satisfies ViewStyle,
     itemSurface: {
         position: 'absolute',
@@ -61,7 +63,6 @@ export const styles = StyleSheet.create({
         borderWidth: 0,
         zIndex: 0,
     } satisfies ViewStyle,
-    itemReplyOpen: {} satisfies ViewStyle,
     rowReverse: {
         flexDirection: 'row-reverse',
     },
@@ -131,6 +132,7 @@ export const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         overflow: 'hidden',
+        marginHorizontal: 14,
     },
     replyRowCollapsed: {
         opacity: 0,
@@ -138,7 +140,7 @@ export const styles = StyleSheet.create({
     },
     replyRowExpanded: {
         opacity: 1,
-        marginTop: 8,
+        marginBottom: 8,
         maxHeight: 40,
     },
     replyInputShell: {

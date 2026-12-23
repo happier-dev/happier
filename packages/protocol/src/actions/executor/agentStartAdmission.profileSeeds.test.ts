@@ -1,15 +1,21 @@
+import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { ActionsSettingsV1Schema } from '../actionSettings.js';
 import { decideApprovalRequestTransition } from '../../approvals/approvalRequestTransition.js';
 import { ApprovalRequestSchema, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
-import { describeApprovalActionFields } from '../actionApprovalPresentation.js';
+import { ApprovalRequestGetResultV1Schema, ApprovalRequestPublicReadSchema } from '../../approvals/approvalRequestPublicRead.js';
+import { describeApprovalActionFields, projectApprovalRequestForPublicRead } from '../actionApprovalPresentation.js';
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '../actionExecutor.js';
-import { ExternalActionExecutionAuthorizationV1Schema } from '../externalActionApi.js';
 import { createProfileActionExecuteV1 } from '../../profiles/profileActionsV1.js';
 import { createProfileOperations } from '../../profiles/profileOperations.js';
 import { ProfileRecordV1Schema } from '../../profiles/profileRecordSchemaV1.js';
+import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
+import { SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
+import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
 import { buildSessionSpawnNewArgs } from './sessionSpawn.js';
+import { DiscussionInviteInputV1Schema } from '../../discussions/actions.js';
+import { DiscussionModelParticipantLaunchV1Schema, modelParticipantLaunchesEqual } from '../../discussions/modelParticipantLaunch.js';
 
 it.each([
   { admitted: 'builtin:external_restricted', requested: undefined, expected: 'builtin:external_restricted' },
@@ -23,10 +29,13 @@ it.each([
     newSessionApprovalProfileId: admitted,
   };
   expect(buildSessionSpawnNewArgs({ creationKey: 'session-lifetime', approvalProfileId: requested }, context))
-    .toMatchObject({ approvalProfileId: expected });
+    .toMatchObject({ ok: true, args: { approvalProfileId: expected } });
 });
 
-describe('Profile seeds at new Session admission', () => {
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actionIds.js';
+import { buildCrewArtifactHeaderV1, type CrewArtifactV1 } from '../../sessions/crews/crewArtifactV1.js';
+
+describe('Preset capabilities at new Session admission', () => {
   it.each([false, true])('refuses an unknown explicit Profile without Session birth or approval (inherited target=%s)', async inherited => {
     let catalogReads = 0;
     let births = 0;
@@ -80,43 +89,29 @@ describe('Profile seeds at new Session admission', () => {
     expect(diagnostics).toContainEqual({ phase: 'agent_start_context', refusalReason: 'profile_unavailable' });
   });
 
-  it("takes another person's signed start as admitted, without reading the installed Account's Profiles", async () => {
-    let spawned: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0] | undefined;
-    const executor = createActionExecutor({
-      profileActionExecute: async () => { throw new Error('The installed Account must not answer for another person'); },
-      sessionSpawnNew: async input => {
-        spawned = input;
-        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
-      },
-    });
-    const target = { kind: 'machine', machineId: 'machine' } as const;
-    const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-start',
-      binding: { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
-        accountId: 'requester', custodianAccountId: 'machine-owner', serverIdentityId: 'home', machineId: target.machineId,
-        installationId: 'installation', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target, restrictedTarget: true } });
-    const result = await executor.execute('session.spawn_new', { creationKey: 'scoped-start', profileId: 'requester-profile',
-      initialToolCalls: 'hidden', executionTarget: { serverId: 'home', machineId: target.machineId }, directory: { kind: 'path', path: '/repo' },
-      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
-    { surface: 'ui', authority: 'present_user', serverId: 'home', actionCaller: { kind: 'host' }, externalActionExecutionAuthorization,
-      // The receiving daemon continues the start its verified ingress admitted.
-      externalActionContinuation: true });
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-    expect(spawned?.admittedInput).toMatchObject({ profileId: 'requester-profile', initialToolCalls: 'hidden' });
-  });
-
-  it.each(['user', 'inherited', 'role', 'fresh'] as const)('adds the final Profile seeds once and keeps explicit exclusions (%s)', async caller => {
-    const profile = { v: 2, id: 'seed-profile', name: 'Seed Profile', createdAt: 1, updatedAt: 1, toolCalls: 'hidden' };
+  it.each(['user', 'inherited', 'role', 'fresh'] as const)('keeps the admitted Preset capabilities and the composer exclusions (%s)', async caller => {
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const presetTarget = caller === 'inherited'
+      ? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const
+      : target;
+    const targetKey = buildBackendTargetKeyV2(presetTarget);
+    const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'seed-profile', name: 'Seed Preset',
+      createdAt: 1, updatedAt: 1, toolCalls: 'hidden', preferredAgentTargetKey: targetKey,
+      capabilitySelection: { skills: { forceIncludeSkillIds: ['lint', 'review'] } } };
+    let revision = 1;
     let record = ProfileRecordV1Schema.parse({ v: 1, id: profile.id, definition: { kind: 'inline', profile },
-      enabled: true, promptStack: [], secretBindings: {}, skillSeeds: ['lint', 'review'] });
+      enabled: true, promptStack: [], secretBindings: {}, skillSeeds: [] });
     let catalogReads = 0;
     const profileActionExecute = createProfileActionExecuteV1({ operations: createProfileOperations({
       readCatalog: () => { catalogReads += 1; return { status: 'ready', source: 'destination', authority: 'inactive', control: null,
-        controlRevision: 'absent', records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 1 }; },
+        controlRevision: 'absent', records: [{ record, revision }], diagnostics: [], referenceGuardRevision: 1 }; },
       writeRecord: async () => { throw new Error('Admission must not change the Profile'); },
       deleteRecord: async () => { throw new Error('Admission must not delete the Profile'); },
     }) });
     let spawned: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0] | undefined;
-    const executor = createActionExecutor({ profileActionExecute, sessionSpawnNew: async input => {
+    const executor = createActionExecutor({ profileActionExecute,
+      readSessionStartAgentRouting: key => key === targetKey ? { target: presetTarget, key: targetKey } : undefined,
+      sessionSpawnNew: async input => {
       spawned = input;
       return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
     } });
@@ -128,7 +123,7 @@ describe('Profile seeds at new Session admission', () => {
     const agentCaller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
     const { executionTarget, agentTarget, ...withoutTarget } = input;
     const prepared = await executor.prepare('session.spawn_new', caller === 'inherited' ? withoutTarget
-      : caller === 'role' ? { ...input, profileId: 'superseded-unknown-profile', roleId: 'reviewer' } : input,
+      : caller === 'role' ? { ...input, roleId: 'reviewer' } : input,
       caller === 'user' ? { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home' }
       : { surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account', defaultSessionId: 'parent',
         actionCaller: agentCaller, callerPermissionMode: 'default',
@@ -137,67 +132,241 @@ describe('Profile seeds at new Session admission', () => {
         agentStartContext: { caller: agentCaller, callerPermissionCeiling: 'default',
           baseline: { machineId: 'machine', directory: '/repo', configuration: { agentTarget } },
           ledSubtreeSessionIds: [], workDepthLimit: 4, roles: caller === 'role' ? {
-            reviewer: { roleId: 'reviewer', name: 'Reviewer', instructions: 'Review the work.', profileId: profile.id,
+            reviewer: { roleId: 'reviewer', name: 'Reviewer', instructions: roleInstructionsFromTextV1('Review the work.'),
               engine: { agentTargetKey: 'agent:happier.agent.codex/codex' }, runsAs: { kind: 'session' },
               workspaceWrites: 'allow', secondOpinion: 'off', enabled: true },
           } : {} },
       });
     if (prepared.kind !== 'ready') throw new Error(`Expected admitted preparation: ${JSON.stringify(prepared.result)}`);
-    // Preparation admitted the Profile; changing it before the run doesn't change the admitted start.
-    if (caller === 'fresh') record = ProfileRecordV1Schema.parse({ ...record, skillSeeds: ['lint', 'format'] });
+    // The user may change the Account Profile while approval/preparation is pending.
+    if (caller === 'fresh') record = ProfileRecordV1Schema.parse({ ...record, definition: {
+      kind: 'inline', profile: { ...profile, capabilitySelection: { skills: { forceIncludeSkillIds: ['lint', 'format'] } } },
+    } });
+    if (caller === 'fresh') revision += 1;
     const admitted = await prepared.invocation.run();
     expect(admitted, JSON.stringify(admitted)).toMatchObject({ ok: true });
     expect(spawned).toMatchObject({ capabilitySelection: { skills: {
       forceIncludeSkillIds: ['custom', 'review'], forceExcludeSkillIds: ['lint'], excludeNativeSkillNames: ['native'],
     }, mcp: input.capabilitySelection.mcp } });
+    expect(spawned?.admittedInput?.agentTarget).toEqual(presetTarget);
+    if (caller === 'fresh') expect(spawned?.admittedInput?.profileRevision).toEqual({ record: 1 });
     expect(spawned?.admittedInput?.initialToolCalls).toBe(caller === 'fresh' ? 'shown' : 'hidden');
     if (!admitted.ok) throw new Error('Expected admission');
     expect(SessionCapabilitySelectionAuthoringV1Schema.safeParse(spawned?.capabilitySelection).success).toBe(true);
-    // One actual Account catalog read supplies the final seeds; an early probe
-    // must not add a second read to the same new-Session invocation.
+    // Admission opens the Preset once and dispatch consumes its captured choices.
     expect(catalogReads).toBe(1);
   });
 
+  it.each([
+    { hasLead: true, surface: 'ui' }, { hasLead: false, surface: 'ui' },
+    { hasLead: true, surface: 'agent' }, { hasLead: false, surface: 'agent' },
+  ] as const)('starts a Crew through its Preset only when it has a lead (lead=$hasLead, surface=$surface)', async ({ hasLead, surface }) => {
+    const crewId = 'delivery-crew';
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const targetKey = buildBackendTargetKeyV2(target);
+    const crew: CrewArtifactV1 = {
+      name: 'Delivery',
+      ...(hasLead ? { lead: {
+        rowId: 'lead-stable', label: 'Delivery lead', as: 'session' as const, job: 'Lead delivery',
+        setup: { kind: 'custom' as const, setup: { preferredAgentTargetKey: targetKey } },
+      } } : {}),
+      members: [
+        { rowId: 'review-stable', label: 'Reviewer', as: 'session', job: 'Review' },
+        { rowId: 'tests-stable', parentRowId: 'review-stable', label: 'Tester', as: 'subagent', job: 'Test' },
+      ],
+    };
+    const revision = { headerVersion: 4, bodyVersion: 7 };
+    const profile = {
+      v: SESSION_PRESET_BODY_VERSION, id: 'delivery-preset', name: 'Delivery preset',
+      createdAt: 1, updatedAt: 1, toolCalls: 'hidden',
+      startsAs: { kind: 'crew', crewId },
+    };
+    const record = ProfileRecordV1Schema.parse({ v: 1, id: profile.id, definition: { kind: 'inline', profile },
+      enabled: true, promptStack: [], secretBindings: {}, skillSeeds: [] });
+    const profileActionExecute = createProfileActionExecuteV1({ operations: createProfileOperations({
+      readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'inactive', control: null,
+        controlRevision: 'absent', records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 1 }),
+      writeRecord: async () => { throw new Error('Admission must not change the Preset'); },
+      deleteRecord: async () => { throw new Error('Admission must not delete the Preset'); },
+    }) });
+    const births: Array<Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0]> = [];
+    const executor = createActionExecutor({
+      profileActionExecute,
+      artifactAction: async ({ actionId, input }) => {
+        expect({ actionId, input }).toEqual({ actionId: 'artifact.get', input: { artifactId: crewId } });
+        return { artifact: { artifactId: crewId, ownerAccountId: 'account', access: 'view', publicAudience: 'none',
+          header: buildCrewArtifactHeaderV1(crew), body: JSON.stringify(crew), revision, seq: 1, createdAt: 1, updatedAt: 1 } };
+      },
+      readSessionStartAgentRouting: key => key === targetKey ? { target, key: targetKey } : undefined,
+      sessionSpawnNew: async input => {
+        births.push(input);
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      },
+    });
+    const caller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
+    const context: ActionExecutorContext = surface === 'ui'
+      ? { surface, authority: 'present_user', serverId: 'home', actionCaller: { kind: 'host' } }
+      : { surface, authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account', defaultSessionId: 'parent',
+        actionCaller: caller, callerPermissionMode: 'default',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+        sessionInputSource: { sourceSessionId: 'parent', sourceTurnId: 'turn', via: 'action' },
+        agentStartContext: { caller, callerPermissionCeiling: 'default', ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {},
+          baseline: { machineId: 'machine', directory: '/repo', configuration: { agentTarget: target,
+            modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: targetKey, providerConnectionId: null, modelId: 'parent-only' } },
+            connectedServices: { v: 2, bindingsByServiceId: {
+              'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'parent-only' },
+            } },
+          } },
+        },
+      };
+    const outcome = await executor.execute(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+      creationKey: 'preset-crew-start', profileId: profile.id,
+      executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/repo' },
+    }, context);
+    if (!hasLead) {
+      expect(outcome).toMatchObject({ ok: false, errorCode: 'crew_lead_unavailable', effectAttempted: false, details: { crewId } });
+      expect(births).toEqual([]);
+      return;
+    }
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
+    expect(births).toHaveLength(1);
+    expect(births[0]?.admittedInput?.modelSelection).toBeUndefined();
+    expect(births[0]?.admittedInput?.connectedServices).toBeUndefined();
+    expect(births[0]).toMatchObject({
+      admittedInput: { agentTarget: target, initialToolCalls: 'hidden' },
+      initialSessionRolesV1: {
+        crew: { source: { kind: 'crew', crewId, crewName: crew.name, revision }, rows: crew.members },
+        startedCrewRow: { rowId: 'lead-stable', job: 'Lead delivery' },
+      },
+    });
+  });
+
+  it.each([
+    ['the parent Machine', 'machine', { kind: 'path', path: '/repo' }],
+    ['another Machine', 'other-machine', undefined],
+  ] as const)('starts a Crew row in its lead’s folder only on %s', async (_where, machineId, directory) => {
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const targetKey = buildBackendTargetKeyV2(target);
+    const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+    const executor = createActionExecutor({
+      readSessionStartAgentRouting: key => key === targetKey ? { target, key: targetKey } : undefined,
+      sessionSpawnNew: async input => {
+        births.push(input);
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      },
+    } as unknown as ActionExecutorDeps);
+    const caller = { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 } as const;
+    // The lead's own instructions name only the row.
+    const outcome = await executor.execute(SESSION_SPAWN_NEW_ACTION_ID_V1, { creationKey: `row-${machineId}`, crewRowId: 'builder',
+      ...(machineId === 'machine' ? {} : { executionTarget: { serverId: 'home', machineId } }),
+    }, { surface: 'mcp', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account', defaultSessionId: 'lead',
+      actionCaller: caller, callerPermissionMode: 'default',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      sessionInputSource: { sourceSessionId: 'lead', sourceTurnId: 'turn', via: 'action' },
+      agentStartContext: { caller, callerPermissionCeiling: 'default', ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {},
+        crew: { source: { kind: 'crew', crewId: 'release', crewName: 'Release', revision: { headerVersion: 1, bodyVersion: 1 } },
+          rows: [{ rowId: 'builder', as: 'session', label: 'Builder', job: 'Prepare the release' }] },
+        baseline: { machineId: 'machine', directory: '/repo', configuration: { agentTarget: target } } },
+    });
+    if (!directory) {
+      expect(outcome).toMatchObject({ ok: false, errorCode: expect.not.stringMatching(/^internal_error$/) });
+      expect(births).toEqual([]);
+      return;
+    }
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
+    expect(births).toHaveLength(1);
+    expect(births[0]?.admittedInput).toMatchObject({ directory, executionTarget: { machineId } });
+  });
+
   /** One waiting approval for an Agent's start; the Profile row can change before the person decides. */
-  function pendingStartFixture(actionId: 'session.spawn_new' | 'discussion.invite') {
-    const profile = { v: 2, id: 'seed-profile', name: 'Seed Profile', createdAt: 1, updatedAt: 1, toolCalls: 'hidden',
-      extraEnvironmentVariables: [{ name: 'DEPLOY_TARGET', value: 'staging-env-value' }] };
+  function pendingStartFixture(actionId: 'session.spawn_new' | 'discussion.invite', options?: Readonly<{ secretRef?: string; initialCrew?: CrewArtifactV1 }>) {
+    const { initialCrew, secretRef } = options ?? {};
+    const crewId = 'delivery-crew';
+    let crew = initialCrew;
+    let crewBodyVersion = 1;
+    let crewReads = 0;
+    const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'seed-profile', name: 'Seed Profile', createdAt: 1, updatedAt: 1, toolCalls: 'hidden',
+      capabilitySelection: { skills: { forceIncludeSkillIds: ['review'] } },
+      ...(secretRef ? { envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }] } : {}),
+      extraEnvironmentVariables: [{ name: 'DEPLOY_TARGET', value: 'staging-env-value' }],
+      ...(crew ? { startsAs: { kind: 'crew', crewId } } : {}) };
     const row = { revision: 1, record: ProfileRecordV1Schema.parse({ v: 1, id: profile.id, definition: { kind: 'inline', profile },
-      enabled: true, promptStack: [], secretBindings: {}, skillSeeds: ['review'] }) };
+      enabled: true, secretBindings: secretRef ? { TOKEN: secretRef } : {} }) };
+    let catalogReads = 0;
     const profileActionExecute = createProfileActionExecuteV1({ operations: createProfileOperations({
       // Account catalog persistence is the boundary; Profile read/admission stays real.
-      readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'inactive', control: null,
-        controlRevision: 'absent', records: [{ ...row }], diagnostics: [], referenceGuardRevision: 1 }),
+      readCatalog: () => {
+        catalogReads += 1;
+        return { status: 'ready', source: 'destination', authority: 'inactive', control: null,
+          controlRevision: 'absent', records: [{ ...row }], diagnostics: [], referenceGuardRevision: 1 };
+      },
       writeRecord: async () => { throw new Error('Admission must not change the Profile'); },
       deleteRecord: async () => { throw new Error('Admission must not delete the Profile'); },
     }) });
     const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
     const launch = { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/repo' },
       agentTarget, profileId: profile.id } as const;
+    const targetKey = buildBackendTargetKeyV2(agentTarget);
     const caller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
     const startContext: NonNullable<ActionExecutorContext['agentStartContext']> = { caller,
       baseline: { machineId: 'machine', directory: '/repo', configuration: { agentTarget } },
       roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' };
     const approval: { stored: ApprovalRequest | null } = { stored: null };
+    // The Account Artifact store persists JSON, so absent optional fields never survive a read.
+    const storeApproval = (request: unknown) => ApprovalRequestSchema.parse(JSON.parse(JSON.stringify(request)));
     const starts: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+    // The slot already exists with the original authored launch and no bound Session.
+    const retainedLaunch = DiscussionModelParticipantLaunchV1Schema.parse(launch);
+    let homeReservations = 0;
     const executor = createActionExecutor({ profileActionExecute,
-      sessionSpawnNew: async input => { starts.push(input);
-        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' }; },
+      // Session input transport returns the delivery receipt after replay.
+      sessionSendMessage: async ({ localId }) => {
+        if (!localId) throw new Error('Expected the replay delivery id');
+        return { status: 'accepted', localId };
+      },
+      ...(initialCrew ? { artifactAction: async ({ actionId, input }) => {
+        expect({ actionId, input }).toEqual({ actionId: 'artifact.get', input: { artifactId: crewId } });
+        if (!crew) throw new Error('Expected the Crew in the Account artifact store');
+        crewReads += 1;
+        return { artifact: { artifactId: crewId, ownerAccountId: 'account', access: 'view', publicAudience: 'none',
+          header: buildCrewArtifactHeaderV1(crew), body: JSON.stringify(crew), revision: { headerVersion: 1, bodyVersion: crewBodyVersion },
+          seq: 1, createdAt: 1, updatedAt: 1 } };
+      } } : {}),
+      readSessionStartAgentRouting: key => key === targetKey ? { target: agentTarget, key: targetKey } : undefined,
+      sessionSpawnNew: async input => {
+        if (actionId === 'discussion.invite') {
+          expect(input.discussionParticipantLaunch).toEqual(retainedLaunch);
+        }
+        starts.push(input);
+        return actionId === 'discussion.invite'
+          ? { type: 'success', disposition: 'created', sessionId: 'cm00000000000000000000001',
+              executionTarget: launch.executionTarget, organizationPlacement: { sectionId: null, tagIds: [] },
+              initialInput: { status: 'notRequested' } }
+          : { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      },
       // Home's reservation of the participant slot is an HTTP boundary.
-      discussionAction: async () => ({ discussionId: 'discussion', ownerAccountId: 'account', access: 'owner', grants: [], changed: true,
-        modelParticipant: { participant: { kind: 'model', participantSlotId: 'reviewer-slot' }, launch, sessionId: null,
-          answerPolicy: 'when_addressed', createdAt: 1 } }),
+      discussionAction: async ({ input }) => {
+        const { discussionId, participant } = DiscussionInviteInputV1Schema.parse(input);
+        if (participant.kind !== 'model') throw new Error('Expected model reservation');
+        homeReservations += 1;
+        if (!modelParticipantLaunchesEqual(retainedLaunch, participant.launch)) {
+          return { ok: false, errorCode: 'discussion_idempotency_conflict', error: 'discussion_idempotency_conflict' };
+        }
+        return { discussionId, ownerAccountId: 'account', access: 'owner', grants: [], changed: false,
+          modelParticipant: { participant: { kind: 'model', participantSlotId: participant.participantSlotId },
+            launch: retainedLaunch, sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 } };
+      },
       // Approval storage, Home's origin currentness and the caller's start context are boundaries;
       // the request, the decision and the replay stay real.
       approvalsCreate: async ({ request }) => {
-        approval.stored = ApprovalRequestSchema.parse(request);
+        approval.stored = storeApproval(request);
         return { artifactId: 'profile-approval' };
       },
       approvalsGet: async () => approval.stored,
       approvalsUpdate: async ({ request, expectedStatus }) => {
         const transition = decideApprovalRequestTransition(approval.stored!, request, { expectedStatus });
         if (!transition.ok) return transition;
-        approval.stored = ApprovalRequestSchema.parse(request);
+        approval.stored = storeApproval(request);
         return { ok: true };
       },
       isApprovalExecutionOriginCurrent: async ({ origin }) => origin.serverId === 'home',
@@ -206,25 +375,109 @@ describe('Profile seeds at new Session admission', () => {
         actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
         ...(actionId === 'discussion.invite' ? { approvalWaivedSurfaces: { 'session.spawn_new': ['agent', 'ui'] } } : {}) }),
     });
-    const ask = () => executor.execute(actionId, actionId === 'session.spawn_new'
-      ? { ...launch, creationKey: 'profile-approval-session' }
-      : { discussionId: 'discussion', participant: { kind: 'model', participantSlotId: 'reviewer-slot', launch } },
-    { surface: 'agent', authority: 'account_automation', serverId: 'home',
-      serverIdentityId: 'home', runtimeAccountId: 'account', defaultSessionId: 'parent', actionCaller: caller,
-      callerPermissionMode: 'default',
-      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
-      sessionInputSource: { sourceSessionId: 'parent', sourceTurnId: 'turn', via: 'action' },
-      agentStartContext: startContext });
+    const ask = (explicit = false) => {
+      const actionArgs = actionId === 'session.spawn_new'
+        ? { ...launch, creationKey: 'profile-approval-session' }
+        : { discussionId: 'discussion', participant: { kind: 'model', participantSlotId: 'reviewer-slot', launch } };
+      return executor.execute(explicit ? 'approval.request.create' : actionId,
+        explicit ? { actionId, actionArgs, createdBy: { surface: 'agent' }, summary: 'Start with the selected Profile' } : actionArgs,
+        { surface: 'agent', authority: 'account_automation', serverId: 'home',
+          serverIdentityId: 'home', runtimeAccountId: 'account', defaultSessionId: 'parent', actionCaller: caller,
+          // Session MCP stamps the request id before crossing into the Action executor.
+          actionRequestId: 'profile-approval-action',
+          callerPermissionMode: 'default',
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+          sessionInputSource: { sourceSessionId: 'parent', sourceTurnId: 'turn', via: 'action' },
+          agentStartContext: startContext });
+    };
     // Delivering the outcome back to the requesting Session is outside these checks.
-    const approve = () => executor.execute('approval.request.decide', { artifactId: 'profile-approval', decision: 'approve' },
-      { surface: 'ui', authority: 'present_user', runtimeAccountId: 'account', serverId: 'home', serverIdentityId: 'home' });
+    const person = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'account', serverId: 'home', serverIdentityId: 'home' } as const;
+    const approve = () => executor.execute('approval.request.decide', { artifactId: 'profile-approval', decision: 'approve' }, person);
+    const observe = async () => {
+      const result = await executor.execute('approval.request.get', { artifactId: 'profile-approval' }, person);
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      return ApprovalRequestGetResultV1Schema.parse(result.result);
+    };
+    const replaceCrew = (replacement: CrewArtifactV1) => {
+      crew = replacement;
+      crewBodyVersion += 1;
+    };
     const editProfile = () => {
       row.revision += 1;
-      row.record = ProfileRecordV1Schema.parse({ ...row.record, skillSeeds: ['review', 'deploy'], definition: { kind: 'inline',
-        profile: { ...profile, toolCalls: 'shown', extraEnvironmentVariables: [{ name: 'DEPLOY_TARGET', value: 'production' }] } } });
+      row.record = ProfileRecordV1Schema.parse({ ...row.record, definition: { kind: 'inline',
+        profile: { ...profile, toolCalls: 'shown', capabilitySelection: { skills: { forceIncludeSkillIds: ['review', 'deploy'] } },
+          extraEnvironmentVariables: [{ name: 'DEPLOY_TARGET', value: 'production' }] } } });
     };
-    return { approval, starts, ask, approve, editProfile };
+    return { approval, starts, ask, approve, editProfile, observe, replaceCrew, crewReads: () => crewReads,
+      readCount: () => catalogReads, reservationCount: () => homeReservations };
   }
+
+  it.each(['session.spawn_new', 'discussion.invite'] as const)('executes an explicit Profile Ask through the person’s decision (%s)', async actionId => {
+    const f = pendingStartFixture(actionId);
+    const proposed = await f.ask(true);
+    expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { artifactId: 'profile-approval' } });
+    expect(f.starts).toHaveLength(0);
+    const opened = f.approval.stored;
+    f.editProfile();
+
+    const decision = await f.approve();
+
+    expect(f.approval.stored, JSON.stringify(decision)).toMatchObject({ status: 'executed', execution: { ok: true } });
+    expect(opened).toMatchObject({ launchProfile: { profileId: 'seed-profile', revision: { record: 1 } } });
+    expect(f.starts).toHaveLength(1);
+    expect(f.starts[0]?.admittedInput).toMatchObject({
+      profileId: 'seed-profile', profileRevision: { record: 1 }, initialToolCalls: 'hidden',
+      capabilitySelection: { skills: { forceIncludeSkillIds: ['review'] } },
+    });
+    expect(f.readCount()).toBe(1);
+    expect(f.reservationCount()).toBe(actionId === 'discussion.invite' ? 1 : 0);
+  });
+
+  it.each([
+    { actionId: 'session.spawn_new', explicit: false },
+    { actionId: 'session.spawn_new', explicit: true },
+    { actionId: 'discussion.invite', explicit: false },
+  ] as const)('uses the admitted Crew on $actionId approval (explicit=$explicit) and releases private replay data', async ({ actionId, explicit }) => {
+    const targetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } });
+    const crew: CrewArtifactV1 = {
+      name: 'Delivery',
+      lead: { rowId: 'lead-stable', label: 'Lead', as: 'session', job: 'Private lead instruction',
+        setup: { kind: 'custom', setup: { preferredAgentTargetKey: targetKey } } },
+      members: [{ rowId: 'review-stable', label: 'Reviewer', as: 'session', job: 'Private review instruction' }],
+    };
+    const fixture = pendingStartFixture(actionId, { initialCrew: crew });
+    const proposed = await fixture.ask(explicit);
+    expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true,
+      result: explicit ? { artifactId: 'profile-approval' } : { kind: 'approval_request_created' } });
+    expect(fixture.starts).toHaveLength(0);
+    expect(fixture.crewReads()).toBe(1);
+
+    const stored = fixture.approval.stored;
+    if (stored?.v !== 2) throw new Error('Expected the pending approval to be stored');
+    const { admittedSessionRolesV1 } = stored;
+    expect(admittedSessionRolesV1).toMatchObject({ crew: { rows: crew.members } });
+    const waiting = await fixture.observe();
+    expect(waiting.request).toMatchObject({ status: 'open', actionId });
+    expect(JSON.stringify(waiting.request)).not.toContain('Private lead instruction');
+    expect(JSON.stringify(waiting.request)).not.toContain('Private review instruction');
+    expect(ApprovalRequestGetResultV1Schema.safeParse({
+      ...waiting,
+      request: { ...waiting.request, admittedSessionRolesV1 },
+    }).success).toBe(false);
+
+    fixture.replaceCrew({ ...crew, members: [{ rowId: 'replacement', label: 'Replacement', as: 'session', job: 'Save changed later' }] });
+    const decision = await fixture.approve();
+    expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
+    expect(fixture.starts).toHaveLength(1);
+    expect(fixture.starts[0]?.initialSessionRolesV1).toMatchObject({
+      crew: { source: { crewId: 'delivery-crew', revision: { headerVersion: 1, bodyVersion: 1 } }, rows: crew.members },
+      startedCrewRow: { rowId: 'lead-stable', job: 'Private lead instruction' },
+    });
+    expect(fixture.crewReads()).toBe(1);
+    expect((await fixture.observe()).request).toMatchObject({ status: 'executed', actionId });
+    expect(JSON.stringify(fixture.approval.stored)).not.toContain('Private lead instruction');
+    expect(JSON.stringify(fixture.approval.stored)).not.toContain('Private review instruction');
+  });
 
   it.each(['recorded', 'before recording'] as const)('starts only the Profile version a person approved when the Profile changes while the request is pending (%s)', async written => {
     const f = pendingStartFixture('session.spawn_new');
@@ -248,6 +501,7 @@ describe('Profile seeds at new Session admission', () => {
 
     f.editProfile();
     await f.approve();
+    expect(f.readCount()).toBe(1);
     if (written === 'before recording') {
       // Nothing runs with settings nobody saw; the typed reason tells the person to ask again.
       expect(f.starts).toEqual([]);
@@ -263,15 +517,84 @@ describe('Profile seeds at new Session admission', () => {
     expect(start?.admittedInput).toMatchObject({ profileId: 'seed-profile', profileRevision: { record: 1 } });
   });
 
+  it('refuses a saved nested approval that recorded only its Profile revision', async () => {
+    const f = pendingStartFixture('discussion.invite');
+    expect(await f.ask()).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    // The predecessor wrote the revision, with the raw authored Discussion launch in actionArgs.
+    f.approval.stored = ApprovalRequestSchema.parse({ ...f.approval.stored,
+      launchProfile: { profileId: 'seed-profile', revision: { record: 1 } } });
+    await f.approve();
+    expect(f.approval.stored).toMatchObject({ status: 'failed',
+      execution: { ok: false, effectAttempted: false, errorCode: 'approval_stale', details: { reason: 'launch_profile_unrecorded' } } });
+    expect(f.reservationCount()).toBe(0);
+    expect(f.starts).toHaveLength(0);
+  });
+
+  it('refuses a stored Discussion selection that can replace unrelated launch fields', async () => {
+    const f = pendingStartFixture('discussion.invite');
+    expect(await f.ask()).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    const request = f.approval.stored;
+    if (request?.v !== 2 || !request.launchProfile) throw new Error('Expected the stored Discussion approval');
+    expect(ApprovalRequestSchema.safeParse({ ...request, launchProfile: { ...request.launchProfile,
+      nested: { kind: 'discussion', selection: { fields: { title: 'Unadmitted title' }, omitted: ['profileId'] } },
+    } }).success).toBe(false);
+    expect(ApprovalRequestSchema.safeParse({ ...request, launchProfile: { ...request.launchProfile,
+      nested: { kind: 'discussion', selection: { initialToolCalls: 'hidden' } },
+    } }).success).toBe(false);
+  });
+
+  it('keeps the authored Discussion launch out of the private selection for replay', async () => {
+    const f = pendingStartFixture('discussion.invite');
+    expect(await f.ask()).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(f.approval.stored).toMatchObject({ launchProfile: { nested: { kind: 'discussion' } } });
+    const nested = f.approval.stored?.v === 2 ? f.approval.stored.launchProfile?.nested : undefined;
+    expect(JSON.stringify(nested)).not.toContain('"/repo"');
+  });
+
+  it.each(['open', 'executed'] as const)('publishes only the Discussion Profile receipt (%s)', async status => {
+    const f = pendingStartFixture('discussion.invite');
+    expect(await f.ask()).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    if (status === 'executed') expect(await f.approve()).toMatchObject({ ok: true });
+    const request = f.approval.stored!;
+    expect(request.status).toBe(status);
+    const receipt = { profileId: 'seed-profile', revision: { record: 1 } };
+    const published = ApprovalRequestPublicReadSchema.parse(projectApprovalRequestForPublicRead(request));
+    if (status === 'executed') {
+      expect(request).toHaveProperty('actionArgs', null);
+      expect(request).toHaveProperty('launchProfile', receipt);
+    }
+    expect(published).toHaveProperty('launchProfile', receipt);
+    if (status === 'open' && request.v === 2) {
+      expect(ApprovalRequestPublicReadSchema.safeParse({ ...published, launchProfile: request.launchProfile }).success).toBe(false);
+    }
+  });
+
+  it('retires the admitted Saved Secret binding from the approved Discussion', async () => {
+    const ref = formatSharedSavedSecretRefV1('private-review-preset-secret');
+    const f = pendingStartFixture('discussion.invite', { secretRef: ref });
+    expect(await f.ask()).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(f.approval.stored).toMatchObject({ admittedPresetSecretBindingsV1: { bindings: { TOKEN: { ref } } } });
+    expect(projectApprovalRequestForPublicRead(f.approval.stored!)).not.toHaveProperty('admittedPresetSecretBindingsV1');
+    expect(await f.approve()).toMatchObject({ ok: true });
+    expect(f.starts[0]?.context).toMatchObject({ admittedPresetSecretBindingsV1: { bindings: { TOKEN: { ref } } } });
+    expect(f.approval.stored).toMatchObject({ status: 'executed' });
+    expect(f.approval.stored).not.toHaveProperty('admittedPresetSecretBindingsV1');
+  });
+
   it('holds an approved Discussion invitation to the Profile version its request showed', async () => {
     const f = pendingStartFixture('discussion.invite');
     const proposed = await f.ask();
     expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect(f.approval.stored).toMatchObject({ launchProfile: { profileId: 'seed-profile', revision: { record: 1 } } });
     f.editProfile();
-    await f.approve();
-    expect(f.starts, JSON.stringify(f.approval.stored)).toHaveLength(1);
-    expect(f.starts[0]?.admittedInput).toMatchObject({ profileId: 'seed-profile', profileRevision: { record: 1 } });
+    const decision = await f.approve();
+    expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
+    expect(f.starts, JSON.stringify({ decision, request: f.approval.stored })).toHaveLength(1);
+    expect(f.approval.stored).toMatchObject({ status: 'executed', actionArgs: null, execution: { ok: true },
+      launchProfile: { profileId: 'seed-profile', revision: { record: 1 } } });
+    expect(f.starts[0]?.admittedInput).toMatchObject({ profileId: 'seed-profile', profileRevision: { record: 1 },
+      initialToolCalls: 'hidden', capabilitySelection: { skills: { forceIncludeSkillIds: ['review'] } } });
+    expect(f.readCount()).toBe(1);
     // Home stores and later compares the participant's launch; the version stays out of it.
     expect(f.starts[0]?.discussionParticipantLaunch).not.toHaveProperty('profileRevision');
   });

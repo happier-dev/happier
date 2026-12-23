@@ -1,6 +1,8 @@
 import type { ProviderSettingsMigrationStateV1 } from '../providers/settings/v1.js';
 import { isCanonicalProviderSavedSecretIdV1 } from '../providers/settings/v1.js';
 import type { AIBackendProfile } from './backendProfileSchema.js';
+import { SESSION_PRESET_BODY_VERSION, type LaunchProfileV2 } from './v2/schema.js';
+import { lazyDefinition } from '../lazyZodSchema.js';
 import {
   DEFAULT_BUILT_IN_BACKEND_PROFILES,
   PROVIDER_MIGRATION_SOURCE_PROFILE_IDS,
@@ -8,6 +10,33 @@ import {
 import { projectHistoricalBuiltInAiLaunchProfileV1 } from './historicalCompatibilityV1.js';
 
 export { projectHistoricalBuiltInAiLaunchProfileV1 } from './historicalCompatibilityV1.js';
+
+export const DEFAULT_SESSION_PRESET_ID = 'builtin:code';
+const WORK_SESSION_PRESET_ID = 'builtin:work';
+
+type BuiltInPreset = LaunchProfileV2 & Readonly<{ isBuiltIn: true; enabled: true }>;
+function builtInPreset(id: string, name: string, choices: Partial<LaunchProfileV2> = {}): BuiltInPreset {
+  return {
+    ...choices, id, name, v: SESSION_PRESET_BODY_VERSION, isBuiltIn: true, enabled: true,
+    createdAt: 0, updatedAt: 0, extraEnvironmentVariables: [], compatibilityByTargetKey: {},
+    defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
+  };
+}
+export const BUILT_IN_SESSION_PRESETS = lazyDefinition(() => Object.freeze({
+  [DEFAULT_SESSION_PRESET_ID]: builtInPreset(DEFAULT_SESSION_PRESET_ID, 'Code'),
+  [WORK_SESSION_PRESET_ID]: builtInPreset(WORK_SESSION_PRESET_ID, 'Work', {
+    startsAs: { kind: 'role', roleId: 'assistant' },
+    placement: { kind: 'managed' }, toolCalls: 'hidden', codingPromptBehaviorOverrides: { planStepsGuidance: false },
+  }),
+}));
+
+export function listBuiltInSessionPresets(): readonly BuiltInPreset[] {
+  return Object.values(BUILT_IN_SESSION_PRESETS);
+}
+
+export function readBuiltInSessionPreset(id: string): BuiltInPreset | undefined {
+  return Object.hasOwn(BUILT_IN_SESSION_PRESETS, id) ? BUILT_IN_SESSION_PRESETS[id as keyof typeof BUILT_IN_SESSION_PRESETS] : undefined;
+}
 
 export type BuiltInAiLaunchProfileEvidenceV1 = Readonly<{
   lastUsedProfile: string | null;

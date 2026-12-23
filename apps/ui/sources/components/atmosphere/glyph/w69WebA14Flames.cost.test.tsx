@@ -51,6 +51,35 @@ describe('W69-WEB-A14-FLAMES UI cost contracts', () => {
         expect(webglContextCalls).toBe(2);
     });
 
+    it('uses the still painter when Chromium grants a SwiftShader context despite the performance caveat request', () => {
+        const ownerDocument = document.implementation.createHTMLDocument();
+        const debugRenderer = { UNMASKED_RENDERER_WEBGL: 0x9246 };
+        const releaseContext = vi.fn();
+        const allocateProgram = vi.fn(() => null);
+        const requestContext = vi.fn(() => ({
+            isContextLost: () => false,
+            getExtension: (name: string) => {
+                if (name === 'WEBGL_debug_renderer_info') return debugRenderer;
+                if (name === 'WEBGL_lose_context') return { loseContext: releaseContext };
+                return null;
+            },
+            getParameter: () => 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)',
+            createProgram: allocateProgram,
+            deleteProgram() {},
+        }));
+
+        for (let i = 0; i < 2; i++) {
+            const canvas = ownerDocument.createElement('canvas');
+            Object.defineProperty(canvas, 'getContext', { value: requestContext });
+            const painter = createWebGlyphPainter(canvas, () => {}, () => {});
+            expect(painter.ready).toBe(false);
+            expect(allocateProgram).not.toHaveBeenCalled();
+            painter.dispose(() => true);
+        }
+        expect(requestContext).toHaveBeenCalledOnce();
+        expect(releaseContext).toHaveBeenCalledOnce();
+    });
+
     it('T2: resolveWebTranscriptScrollMetrics skips checkVisibility forced style recalc when cachedElement has non-zero scroll box', () => {
         vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
         const root = document.createElement('div');

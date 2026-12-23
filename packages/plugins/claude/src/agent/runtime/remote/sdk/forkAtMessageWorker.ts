@@ -9,15 +9,16 @@ async function fork(): Promise<ClaudeForkAtMessageWorkerOutcome> {
     try {
         const result = await forkSession(input.providerSessionId, {
             dir: input.directory,
-            upToMessageId: input.upToMessageId,
+            ...(input.upToMessageId ? { upToMessageId: input.upToMessageId } : {}),
         });
         return { kind: 'forked', providerSessionId: result.sessionId };
     } catch (error) {
         // SDK 0.3.337 exposes no error codes for local forks. Translate only the
-        // known absent session/cutoff cases, keeping vendor IDs and paths private.
+        // known absent session/conversation/cutoff cases, keeping vendor IDs and paths private.
         if (error instanceof Error && (
             ('telemetryMessage' in error && error.telemetryMessage === 'forkSession: upToMessageId not found in session')
             || error.message === `Session ${input.providerSessionId} not found in project directory for ${input.directory}`
+            || error.message === `Session ${input.providerSessionId} has no messages to fork`
         )) return { kind: 'unavailable' };
         return { kind: 'failed' };
     }

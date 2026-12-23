@@ -21,6 +21,7 @@ import { SheetDragHandlersProvider, SheetDragZone, SheetGrabber, useIsBottomShee
 import { resolveHappierFlowSheetGeometry } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { ModalCardShownHeightContext, type ModalCardShownHeight } from './modalCardShownHeight';
 import { useBottomFooterReport } from './bottomFooterExtent';
+import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { useModalCardDimensions, type ModalCardDimensionOptions, type ModalCardSizePreset } from './useModalCardDimensions';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -29,6 +30,8 @@ import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
+
+const MENU_FOOTER_EDGE = Object.freeze({ paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx });
 
 /** A flow sheet's one gutter, footer padding and phone body room: the geometry a hosted guest's sheet reads too. */
 function resolveFlowSheetGeometry(theme: Readonly<{ space: Readonly<{ s12: number; s16: number; s20: number; s24: number }> }>, bottomSheet: boolean) {
@@ -41,7 +44,25 @@ function resolveFlowSheetGeometry(theme: Readonly<{ space: Readonly<{ s12: numbe
  */
 export function useFlowSheetGutterPx(): number {
     const { theme } = useUnistyles();
-    return resolveFlowSheetGeometry(theme, useIsBottomSheet()).gutterPx;
+    const bottomSheet = useIsBottomSheet();
+    const pageGutter = React.useContext(FlowSheetPageGutterContext);
+    return pageGutter ?? resolveFlowSheetGeometry(theme, bottomSheet).gutterPx;
+}
+
+/**
+ * A flow's body placed on a page (`ModalCardPageFlow`) stands on the page section's own edge, not a sheet's gutter:
+ * inside this scope `useFlowSheetGutterPx` answers 0 and the page's section owns the inset.
+ */
+const FlowSheetPageGutterContext = React.createContext<number | null>(null);
+
+export function FlowSheetPageGutterScope(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
+    return <FlowSheetPageGutterContext.Provider value={0}>{props.children}</FlowSheetPageGutterContext.Provider>;
+}
+
+/** The flow sheet's wide footer room above its actions, which a page placement keeps between its body and footer. */
+export function useFlowSheetFooterTopPx(): number {
+    const { theme } = useUnistyles();
+    return resolveFlowSheetGeometry(theme, false).footerPadding.paddingTop;
 }
 
 /** The rail an `aside` takes beside the card's own width (plans-system r2: 300 beside the 560 sheet). */
@@ -68,7 +89,7 @@ type ModalCardFrameProps = Readonly<{
     headerTop?: React.ReactNode;
     /**
      * `wide`: the band's text and close stand on the content's 24 edge (a phone keeps the page gutter).
-     * `menu`: the band stands on the menu text edge, with the menu's group titles and rows below it (a popover's sheet).
+     * `menu`: the band and the footer stand on the menu text edge, with the menu's group titles and rows (a popover's sheet).
      */
     headerInset?: 'wide' | 'menu';
     leading?: React.ReactNode;
@@ -96,7 +117,8 @@ type ModalCardFrameProps = Readonly<{
     /**
      * `bounded` only: names the screen the card shows. The card keeps its tallest height within one screen (a
      * narrowed list never shrinks under the person); a new key, such as a wizard's next step or a settled run,
-     * lets it fit the new content.
+     * lets it fit the new content. A card that names no screens takes each new title as a new screen (a scanner's
+     * paste view under its own question fits that view).
      */
     screenKey?: string;
     bodyScroll?: 'none' | 'auto';
@@ -119,6 +141,10 @@ type ModalCardFrameProps = Readonly<{
     topPlacementDepth?: number;
     /** `sheet`: a phone bottom sheet — full width, top corners only, the safe area inside its body. */
     presentation?: 'card' | 'sheet' | 'fullscreen';
+    /** A card standing in a column narrower than its own width: its question head reads as a phone sheet's. */
+    compact?: boolean;
+    /** A card whose question head scrolls with its body, as a phone sheet's does (the words come from outside Happier). */
+    scrollsHead?: boolean;
     /** Full-page chrome paints to the edge and keeps its controls inside the safe area. */
     safeAreaInsets?: Readonly<{ top: number; right: number; bottom: number; left: number }>;
     /** The bottom safe area a sheet pads inside itself (its host reached the edge). */
@@ -264,10 +290,11 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     // A phone flow sheet whose body the frame scrolls carries its question head in that scroll: a tall head (a connect
     // picture over long names) leaves with the content instead of holding the short screen, and the footer stays pinned.
     // Its back and close stay pinned beside the grabber (mcp-connect r5 a-phone-summary), so the frame tracks the top
-    // edge on every platform to set them on the sheet's paint once rows pass beneath. A wide card keeps its head in place;
+    // edge on every platform to set them on the sheet's paint once rows pass beneath. A wide card keeps its head in place
+    // unless it asks to scroll it (`scrollsHead`);
     // content that owns its own scrolling (`bodyScroll: 'none'`) needs the exact viewport under a fixed head, and a
     // form's completion keeps the title's row. The grabber stays the drag handle.
-    const headScrolls = sheet && props.header === 'question' && bodyScroll === 'auto' && props.completion == null;
+    const headScrolls = (sheet || props.scrollsHead === true) && props.header === 'question' && bodyScroll === 'auto' && props.completion == null;
     const tracksBodyEdges = bodyFaded || headScrolls;
     const bodyFades = useScrollEdgeFades({ enabledEdges: { top: tracksBodyEdges, bottom: bodyFaded } });
     const bodyMaskStyle = React.useMemo(() => bodyFaded
@@ -358,16 +385,16 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
             element.removeEventListener('keydown', keepActedHeight, true);
         };
     }, [bounded, fitsPerStep, keepActedHeight]);
-    const [shownScreen, setShownScreen] = React.useState(props.screenKey);
-    if (shownScreen !== props.screenKey) {
-        setShownScreen(props.screenKey);
+    const screenKey = props.screenKey ?? (typeof props.title === 'string' ? `title:${props.title}` : undefined);
+    const [shownScreen, setShownScreen] = React.useState(screenKey);
+    if (shownScreen !== screenKey) {
+        setShownScreen(screenKey);
         setShownHeight(0);
     }
     // A placeholder keeps its height for its own screen only: one that leaves because the step changed keeps nothing,
     // so the new step fits its own content.
-    const presentedScreen = React.useRef(props.screenKey);
-    presentedScreen.current = props.screenKey;
-    const screenKey = props.screenKey;
+    const presentedScreen = React.useRef(screenKey);
+    presentedScreen.current = screenKey;
     const shownHeightIntents = React.useMemo<ModalCardShownHeight>(() => ({
         keep: () => {
             if (presentedScreen.current === screenKey) keepActedHeight();
@@ -377,12 +404,12 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     // A new screen opens at the top of its body: the previous step's scroll would hide the new step's summary, which
     // sits first (PAGE-ACCEPT-176 R7-D2: Vercel's details opened past its Source / Runs on rows).
     // Only a change of screen resets it: a body that has just mounted is already at its top, so nothing scrolls then.
-    const scrolledScreen = React.useRef(props.screenKey);
+    const scrolledScreen = React.useRef(screenKey);
     React.useLayoutEffect(() => {
-        if (scrolledScreen.current === props.screenKey) return;
-        scrolledScreen.current = props.screenKey;
+        if (scrolledScreen.current === screenKey) return;
+        scrolledScreen.current = screenKey;
         bodyScrollRef.current?.scrollTo({ y: 0, animated: false });
-    }, [props.screenKey]);
+    }, [screenKey]);
     const [frameHeight, setFrameHeight] = React.useState(0);
     // A bottom-anchored card (a phone sheet, a fullscreen page) owns the window's bottom edge and its footer carries the
     // primary: the frame reports how far its footer reaches up, so what floats at the bottom stands above it.
@@ -425,6 +452,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
         <ModalCardHeader
             {...(part ? { part } : {})}
             {...(part === 'controls' ? { scrolled: bodyFades.visibility.top } : {})}
+            compact={props.compact}
             presentation={props.header === 'question' ? 'question' : 'band'}
             top={props.header === 'question' ? props.headerTop : undefined}
             leading={props.leading}
@@ -572,7 +600,9 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                     // the home-indicator strip added under it by `SheetSafeAreaFoot`.
                     // Any phone sheet's footer keeps the flow footer's room under its actions (header or not).
                     <View testID="modal-card-footer" onLayout={onFooterLayout} style={[styles.footer, props.header === 'question' ? flowSheetGeometry.footerPadding
-                        : sheet ? { paddingBottom: flowSheetGeometry.footerPadding.paddingBottom } : null, props.footerStyle]}>
+                        : sheet ? { paddingBottom: flowSheetGeometry.footerPadding.paddingBottom } : null,
+                        // A menu sheet's footer stands on the menu text edge with its band and rows (Visual Check p323).
+                        props.headerInset === 'menu' ? MENU_FOOTER_EDGE : null, props.footerStyle]}>
                         {/* Dialog actions are one `normal`-tier family: primary, secondary and destructive all take
                             the same `label` words and geometry a WebAlert action uses. */}
                         <ModalCardFlowBackContext.Provider value={headBack === null ? props.back ?? null : null}>

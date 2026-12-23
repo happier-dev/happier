@@ -14,6 +14,7 @@ import { ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT, CREDENTIAL_QUALIFIED_SESSION_DELIVE
 import { readAccountChangeRowsDemandV1 } from '@happier-dev/protocol/changes';
 import { registerMachineAccessLossHandler } from '@/app/events/machineAccessLoss';
 import { registerAccountSignInRevokedHandler, registerSignInPolicyChangeHandler } from '@/app/events/signInPolicyChange';
+import { registerSessionInputReplyChangedHandler } from '@/app/session/messages/sessionInputReplyWake';
 import { registerClusterPushReconcile } from '@/app/events/clusterPushReconcile';
 import { createHostedAnalyticsWatch } from './socket/hostedAnalyticsWatch';
 import { evictSignInIneligibleSockets, recheckSocketAdmittedUnderOlderSignInPolicy, registerAccountSignInRevocation,
@@ -124,6 +125,7 @@ import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, type PeerTcpTunnelRelayEnvelope } f
 import { EXTERNAL_SESSION_OPERATION_SOCKET_MAX_BATCH_ITEMS_V1, resolveExternalSessionOperationSocketBatchLimitsV1, type ExternalSessionOperationSocketBatchLimitResolutionV1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
 import { resolvePeerRouteFeatureId } from '@happier-dev/protocol/machines/peer/mediation/routeFeature';
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
+import { startHomeCloudPublisherHost } from '@/app/session/cloud/startHomeCloudPublisherHost';
 import { createExecutionRunBrokerCurrentnessResolver } from "@/app/teams/credentials/executionRunBrokerAuthorityResolver";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
@@ -411,6 +413,7 @@ export function startSocket(app: Fastify, options: Readonly<{
     });
     app.forwardAutomationReplyHandoffToMachine =
         createAutomationReplyHandoffDaemonDispatcher({ io });
+    const homeCloudPublisherHost = startHomeCloudPublisherHost(app, sessionPublisherPresence);
     app.forwardExternalActionToMachine = createExternalActionDaemonDispatcher({
         io,
         sessionPublisherPresence,
@@ -447,11 +450,13 @@ export function startSocket(app: Fastify, options: Readonly<{
         onSignInPolicyChange: listener => eventRouter.onSignInPolicyChange(listener) });
     const releaseAccountSignInRevokedNotice = registerAccountSignInRevokedHandler(io, accountId => eventRouter.receiveAccountSignInRevoked(accountId));
     const releaseAccountSignInRevocation = registerAccountSignInRevocation(listener => eventRouter.onAccountSignInRevoked(listener));
+    const releaseSessionInputReplyChanged = registerSessionInputReplyChangedHandler(io, change => eventRouter.receiveSessionInputReplyChange(change));
     // Access-loss and sign-in policy pushes between nodes are at-most-once Pub/Sub; re-check this
     // node's live sockets once when its adapter subscriber is ready again, or a peer lost its publish.
     const releaseClusterPushReconcile = shouldEnableRedisAdapter
         ? registerClusterPushReconcile({ io, redis: { onSocketClusterAdapterResubscribed, onSocketClusterAdapterPublishLost }, reconcile: () => {
             humanPresence.reconcileArtifactRooms();
+            eventRouter.receiveSessionInputReplyChange(null);
             hostedAnalyticsWatch.reconcile();
             void reconfirmSessionScopedMachineAccess(io.of('/').sockets.values());
             void reconfirmMachineScopedSocketAdmissions(io.of('/').sockets.values());
@@ -1024,6 +1029,10 @@ export function startSocket(app: Fastify, options: Readonly<{
             if (socket.data.signInId) {
                 revocationRooms.push(getSignInRevocationSocketRoom(credentialAccountId, socket.data.signInId));
             }
+            if (handshakeEphemeralRunnerAdmission?.kind === "restricted-session" && handshakeEphemeralRunnerAdmission.requesterSignInId) {
+                revocationRooms.push(getSignInRevocationSocketRoom(handshakeEphemeralRunnerAdmission.binding.accountId,
+                    handshakeEphemeralRunnerAdmission.requesterSignInId));
+            }
             if (socket.data.signedCredential?.legacySignIn) {
                 revocationRooms.push(getLegacySignInRevocationSocketRoom(userId));
             }
@@ -1262,6 +1271,7 @@ export function startSocket(app: Fastify, options: Readonly<{
             io,
             forwardExternalActionToMachine: app.forwardExternalActionToMachine,
             sessionPublisherPresence,
+            observeHomeCloudTranscript: homeCloudPublisherHost.observeAdmittedTranscript,
             ephemeralRunnerAdmission,
         });
 
@@ -1424,6 +1434,7 @@ export function startSocket(app: Fastify, options: Readonly<{
         releaseSignInPolicyChange();
         releaseSignInPolicyEviction();
         releaseAccountSignInRevokedNotice();
+        releaseSessionInputReplyChanged();
         releaseAccountSignInRevocation();
         releaseClusterPushReconcile();
         try {
@@ -1435,6 +1446,7 @@ export function startSocket(app: Fastify, options: Readonly<{
             );
         }
         humanPresence.close();
+        await homeCloudPublisherHost.close();
         await io.close();
         // Socket closure starts asynchronous presence writes. Finish them
         // before the later database shutdown disconnects their transaction.

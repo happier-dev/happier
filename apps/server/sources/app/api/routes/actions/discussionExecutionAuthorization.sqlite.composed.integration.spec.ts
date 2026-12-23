@@ -73,7 +73,7 @@ import { DeploymentPrepareInputV1Schema, buildDeploymentPreparationBriefV1, deri
 import { deriveDeploymentPrepareSessionCreationIdentityV1, buildSessionActionChildCreationProofPayloadV1,
     type SessionActionChildCreationProofV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { inTx } from '@/storage/inTx';
@@ -709,15 +709,15 @@ describe('signed Account Discussion HTTP admission', () => {
                     }
                 }
             }
-            const spawn = SessionSpawnNewActionInputV2Schema.parse(materializeSessionCreationActionInput('session.spawn_new',
+            const spawn = SessionSpawnNewMachineActionInputV2Schema.parse(materializeSessionCreationActionInput('session.spawn_new',
                 deriveDeploymentPrepareSessionSpawnInputV1(input), { actionRequestId: identity.requestId }));
-            const args = buildSessionSpawnNewArgs(admitSessionSpawnNewActionInputV2(spawn), { serverId, runtimeAccountId: f.account.id,
+            const prepared = buildSessionSpawnNewArgs(admitSessionSpawnNewActionInputV2(spawn), { serverId, runtimeAccountId: f.account.id,
                 authority: host ? 'present_user' : 'account_automation', surface: host ? 'ui' : 'agent',
                 defaultSessionId: !host && callerKind !== 'Workflow' ? caller.id : null,
                 actionRequestId: identity.requestId, ...(!host ? { agentStartWorkDepth: 1 } : {}),
                 actionCaller, externalActionExecutionAuthorization: authorization });
-            expect(args).not.toBeNull();
-            if (!args) throw new Error('missing_real_spawn_arguments');
+            if (!prepared.ok) throw new Error('missing_real_spawn_arguments');
+            const { args } = prepared;
             const sessionContent = contentKey ? sealSessionStoredContent({ mode: 'e2ee',
                 ctx: { encryptionKey: contentKey.encryptionKey, encryptionVariant: 'dataKey' }, payload: { v: 1 } })
                 : { t: 'plain' as const, v: { v: 1 } };

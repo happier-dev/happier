@@ -2,7 +2,8 @@ import { z } from "zod/mini";
 import { Fastify } from "../../types";
 import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import { db, getDbProviderFromEnv } from "@/storage/db";
-import { RelationshipStatus, type RelationshipStatus as RelationshipStatusType } from "@/storage/prisma";
+import { AccountStatus, RelationshipStatus, type RelationshipStatus as RelationshipStatusType } from "@/storage/prisma";
+import { inReadSnapshot } from "@/storage/inTx";
 import { friendAdd } from "@/app/social/friendAdd";
 import { Context } from "@/context";
 import { friendRemove } from "@/app/social/friendRemove";
@@ -23,7 +24,7 @@ import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readK
 import { NotFoundSchema } from "../../schemas/notFoundSchema";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { buildAccountTextPrefixFilter } from "@/app/account/accountTextPrefixFilter";
-import { buildShareEligibleAccountWhere } from "@/app/teams/shareEligibility";
+import { readShareEligibleAccountIdsInTx } from "@/app/teams/shareEligibility";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
@@ -184,36 +185,55 @@ export async function userRoutes(app: Fastify) {
 
         // Keep the released ten-row page while making the rest of the
         // directory reachable through the same query-bound keyset owner.
-        const rows = await db.account.findMany({
-            where: {
-                // Account.name is the current display identity; legacy first/last fields can be stale.
-                ...(collaboration
-                    ? { OR: [{ name: textPrefix }, { username: textPrefix }] }
-                    : { username: textPrefix }),
-                AND: [
-                    ...(purpose === "collaboration"
-                        ? [buildShareEligibleAccountWhere(request.userId)]
-                        : []),
-                    ...(after
-                        ? after.kind === "id" ? [{ id: { gt: after.id } }] : [{ OR: [
-                            { username: { gt: after.username } },
-                            { username: after.username, id: { gt: after.id } },
-                        ] }]
-                        : []),
-                ],
-                ...(searchIdentityProviderId
-                    ? {
-                          AccountIdentity: {
-                              some: { provider: searchIdentityProviderId },
-                          },
-                      }
-                    : {}),
-            },
-            select: USER_PROFILE_ACCOUNT_SELECT,
-            take: 11,
-            // Username-less colleagues must remain pageable, including equal display names.
-            orderBy: collaboration ? [{ id: 'asc' }] : [{ username: 'asc' }, { id: 'asc' }],
-        });
+        const rows = collaboration
+            ? await inReadSnapshot(async (tx) => {
+                const eligibleIds = await readShareEligibleAccountIdsInTx(tx, request.userId);
+                if (eligibleIds.length === 0) return [];
+                const afterId = after?.kind === "id" ? after.id : null;
+                const readChunk = (chunk: readonly string[]) => tx.account.findMany({
+                    where: {
+                        // Account.name is the current display identity; legacy first/last fields can be stale.
+                        id: { in: [...chunk], ...(afterId !== null ? { gt: afterId } : {}) },
+                        status: AccountStatus.active,
+                        OR: [{ name: textPrefix }, { username: textPrefix }],
+                    },
+                    select: USER_PROFILE_ACCOUNT_SELECT,
+                    take: 11,
+                    // Username-less colleagues must remain pageable, including equal display names.
+                    orderBy: [{ id: 'asc' }],
+                });
+                const chunks = portableQueryChunks({ values: eligibleIds, bindingsPerValue: 1, fixedBindings: 6 });
+                if (chunks.length === 1) return readChunk(chunks[0]!);
+                const matched: Awaited<ReturnType<typeof readChunk>> = [];
+                for (const chunk of chunks) {
+                    matched.push(...await readChunk(chunk));
+                }
+                matched.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+                return matched.slice(0, 11);
+            })
+            : await db.account.findMany({
+                where: {
+                    username: textPrefix,
+                    AND: [
+                        ...(after && after.kind === "username"
+                            ? [{ OR: [
+                                { username: { gt: after.username } },
+                                { username: after.username, id: { gt: after.id } },
+                            ] }]
+                            : []),
+                    ],
+                    ...(searchIdentityProviderId
+                        ? {
+                              AccountIdentity: {
+                                  some: { provider: searchIdentityProviderId },
+                              },
+                          }
+                        : {}),
+                },
+                select: USER_PROFILE_ACCOUNT_SELECT,
+                take: 11,
+                orderBy: [{ username: 'asc' }, { id: 'asc' }],
+            });
         const users = rows.slice(0, 10);
         const last = rows.length > 10 ? users[users.length - 1] : undefined;
 

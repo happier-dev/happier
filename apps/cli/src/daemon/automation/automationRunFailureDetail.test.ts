@@ -14,10 +14,12 @@ import { openAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/pro
 
 describe('Automation Run failure detail sealing', () => {
   it.each([
-    ['plain', true, false, false, false], ['e2ee', true, false, false, false], ['plain', false, false, false, false], ['e2ee', false, false, false, false],
-    ['plain', true, true, false, false], ['e2ee', true, true, false, false], ['e2ee', true, true, true, false],
-    ['plain', true, true, false, true], ['e2ee', true, true, false, true],
-  ] as const)('settles a %s Workflow admission refusal with matching content identity (%s), materialize Workflow (%s), missing recipient (%s), invalid input (%s)', async (mode, contentIdentityMatches, materializeWorkflow, recipientUnavailable, invalidInput) => {
+    ['plain', true, false, null, false], ['e2ee', true, false, null, false], ['plain', false, false, null, false], ['e2ee', false, false, null, false],
+    ['plain', true, true, null, false], ['e2ee', true, true, null, false],
+    ['e2ee', true, true, 'encryption_setup_required', false],
+    ['e2ee', true, true, 'encryption_inconsistent', false],
+    ['plain', true, true, null, true], ['e2ee', true, true, null, true],
+  ] as const)('settles a %s Workflow admission refusal with matching content identity (%s), materialize Workflow (%s), unavailable recipient reason (%s), invalid input (%s)', async (mode, contentIdentityMatches, materializeWorkflow, recipientReason, invalidInput) => {
     const witness = { mode, version: 41, contentKeyFingerprint: mode === 'plain' ? null : 'content-key-41' };
     const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
       accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(19) },
@@ -37,9 +39,12 @@ describe('Automation Run failure detail sealing', () => {
     // Run persistence and machine transport are external boundaries. Admission
     // and the private refusal settlement execute through their actual owners.
     const storage = vi.fn(async (request: Readonly<{ operation: string }>) => {
-      if (recipientUnavailable && request.operation === 'run-key.census') return {
+      if (recipientReason !== null && request.operation === 'run-key.census') return {
         runId: 'run-private-failure', ownerAccountId: 'account-1', encryptionMode: 'e2ee', ownerAccountCurrentness: witness,
-        access: 'owner', visibleTeamId: null, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+        access: 'owner', visibleTeamId: null, dataEncryptionKey: null, callerDataEncryptionKey: null,
+        ownerWriteRecipient: { kind: 'unavailable' },
+        recipients: [{ recipientAccountId: 'account-1', contentKey: { status: 'unavailable', reason: recipientReason },
+          contentPublicKeyFingerprint: null, recipientContentPublicKeyFingerprint: null, encryptedDataKey: null }],
       };
       throw new Error('unadmitted_run_must_not_write');
     });
@@ -56,7 +61,7 @@ describe('Automation Run failure detail sealing', () => {
             capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
           } } } }
           : { protocolVersion: 1, results: { 'cli.muse': { ok: true, data: {
-            installed: recipientUnavailable, version: null, latestVersion: null, update: { supported: false, command: null },
+            installed: recipientReason !== null, version: null, latestVersion: null, update: { supported: false, command: null },
             signIn: { status: 'unknown', loginSupport: 'unsupported' }, platform: { supported: true },
             install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
           } } } },
@@ -111,10 +116,20 @@ describe('Automation Run failure detail sealing', () => {
           executionInputEnvelope: JSON.stringify(definitionEnvelope), resultDelivery: { kind: 'none' } } },
     });
     expect(machineAdmissionTransport).not.toHaveBeenCalled();
-    if (recipientUnavailable) {
+    if (recipientReason !== null) {
       expect(storage.mock.calls.map(([request]) => request.operation)).toEqual(['run-key.census']);
       expect(failRun).toHaveBeenCalledExactlyOnceWith({ protocol: 'v3', runId: 'run-private-failure', machineId: 'machine-1',
-        attempt: 1, accountCurrentness: witness, errorCode: 'recipient_key_unavailable', errorDetailEnvelope: null });
+        attempt: 1, accountCurrentness: expect.objectContaining({ mode: witness.mode, contentKeyFingerprint: witness.contentKeyFingerprint }),
+        errorCode: 'recipient_key_unavailable', errorDetailEnvelope: expect.any(String) });
+      const { protocol: _protocol, runId: _runId, ...body } = failRun.mock.calls[0]![0];
+      expect(AutomationV3WorkerFailRequestSchema.safeParse(body).success).toBe(true);
+      expect(body.errorDetailEnvelope).not.toContain(recipientReason);
+      const envelope = JSON.parse(String(body.errorDetailEnvelope));
+      expect(envelope).toMatchObject({ t: 'encrypted' });
+      expect(openAutomationRunFailureDetailStoredEnvelopeV1({ mode, envelope,
+        ...(material ? { material: material.material } : {}) })).toMatchObject({
+        kind: 'available', failureCause: { errorCode: 'recipient_key_unavailable', nativeErrorReason: recipientReason },
+      });
       expect(result).toEqual({ custodySettled: true });
       return;
     }

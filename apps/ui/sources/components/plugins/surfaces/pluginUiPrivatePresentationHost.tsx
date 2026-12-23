@@ -34,6 +34,7 @@ import { PlanChecklistCard } from '@/components/systemTasks/planChecklist/PlanCh
 import { useScmFileViewed } from '@/components/sessions/files/comparison/useScmFileViewed';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import { usePluginUiPeopleDirectory } from './usePluginUiPeopleDirectory';
+import { useResourceGrantGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import { createDatabaseActivityController } from '@/hooks/databases/activityController';
 import { useWorktreeDatabaseTargetChanges } from '@/hooks/databases/useWorktreeDatabaseTargetChanges';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -44,7 +45,7 @@ import { showTaskShareSheet } from '@/components/sharing/tasks/showTaskShareShee
 import { PluginUiMenuPresentation } from './pluginUiMenuPresentation';
 import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
-import { SelectionCheckGlyph, type SelectionCheckSize, type SelectionCheckState } from '@/components/ui/selection/SelectionCheckGlyph';
+import { ListSelectionMark, SelectionCheckGlyph, type SelectionCheckSize, type SelectionCheckState } from '@/components/ui/selection/SelectionCheckGlyph';
 import { HeaderLogo } from '@/components/ui/navigation/HeaderLogo';
 import type { VoicePresenceProps, VoiceMarkProps, VoiceStatusLineProps, VoiceTransportProps, VoiceCompactTranscriptProps } from '@happier-dev/plugin-ui';
 import { PaneHeaderScrollScope, PaneHeaderShade, usePaneHeaderScrollSink } from '@/components/appShell/panes/paneHeaderScroll';
@@ -101,6 +102,7 @@ import type {
 } from '@happier-dev/plugin-ui/presentation';
 import { reanimatedAgentCursorMotion } from '@/components/ui/motion/reanimatedAgentCursorMotion';
 import { CORE_CAPSULE_HOST } from '@/components/ui/status/capsuleHost';
+import { useSidePaneTextEdgePx } from '@/components/ui/lists/listPresentation';
 import { reanimatedDisclosureMotion } from '@/components/ui/lists/ExpandableItem';
 import { reanimatedCollectionMotion } from '@/components/ui/motion/reanimatedCollectionMotion';
 import { Popover } from '@/components/ui/popover/Popover';
@@ -179,6 +181,9 @@ const LazyWorkflowSubjectRuns = retryableLazy(async () => ({
 const LazyDeploymentWorkbenchProductionBackup = retryableLazy(async () => ({
     default: (await import('@/components/projects/deployments/DeploymentWorkbenchReview')).DeploymentWorkbenchProductionBackup,
 }));
+const LazyDeploymentWorkbenchProviderReadSetup = retryableLazy(async () => ({
+    default: (await import('@/components/projects/deployments/DeploymentWorkbenchReview')).DeploymentWorkbenchProviderReadSetup,
+}));
 const LazyDeploymentWorkbenchWriteSetup = retryableLazy(async () => ({
     default: (await import('@/components/projects/deployments/DeploymentWorkbenchReview')).DeploymentWorkbenchWriteSetup,
 }));
@@ -191,6 +196,9 @@ const LazyReviewFindingPluginContent = retryableLazy(async () => ({
     default: (await import('@/components/reviews/plugins/ReviewPluginContent')).ReviewFindingPluginContent,
 }));
 
+const LazyReviewRoundChanges = retryableLazy(async () => ({
+    default: (await import('@/components/reviews/ReviewRoundChanges')).ReviewRoundChanges,
+}));
 const LazyReviewDetailHost = retryableLazy(async () => ({
     default: (await import('@/components/reviews/detail/ReviewDetailHost')).ReviewDetailHost,
 }));
@@ -219,6 +227,7 @@ type PluginPageLentMenu = import('./pluginPageHeaderActions').PluginPageLentMenu
 
 type PluginUiPrivatePageChrome = HappierPageChrome & Readonly<{
     renderNavigationActions?: (actions: React.ReactNode, placement?: 'navigation' | 'page', more?: PluginPageLentMenu) => React.ReactNode;
+    renderListScope?: (list: React.ReactNode, state: Readonly<{ answered: boolean }>) => React.ReactNode;
 }>;
 
 const MATCHING_PLUGIN_POPOVER_PORTAL_OPTIONS = Object.freeze({
@@ -315,7 +324,9 @@ export type PluginUiAutomationPresentationScope = Readonly<{
 }>;
 
 export type PluginUiPrivatePresentationHostOptions = Readonly<{
+    supporterRingsEnabled?: boolean;
     readMachineResourceRecovery?: PluginUiPresentationHost['readMachineResourceRecovery'];
+    renderActionFailureRecovery?: PluginUiPresentationHost['renderActionFailureRecovery'];
     /** Borrow the physical mount's identity; an empty selection cannot capture the focused Account. */
     automations?: PluginUiAutomationPresentationScope;
     typography?: ReturnType<typeof readPluginUiHostTypography>;
@@ -324,6 +335,7 @@ export type PluginUiPrivatePresentationHostOptions = Readonly<{
     /** Canonical mounted plugin identity, supplied by the physical host. */
     pluginId?: string;
     openableSqliteTarget?: HostDatabaseWorkbench['openableSqliteTarget'];
+    readWorkbenchBackLocation?: HostDatabaseWorkbench['readBackLocation'];
     /** Workspace image bytes stay bound to the physical mount's already admitted target. */
     markdownWorkspace?: PluginMarkdownWorkspace;
     renderDragSource?: (input: DragSourceProps) => React.ReactNode;
@@ -527,6 +539,7 @@ function useWorkbenchActivityRefreshInterval(
         fields,
         perActiveServerIdentityId: null,
         enabled: presented,
+        observe: 'values',
         adapter: scopedPluginSettingsAdapter,
     });
     if (!presented || !field) return 0;
@@ -757,6 +770,10 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     renderCheckboxMark(input: Readonly<{ state: SelectionCheckState; size: SelectionCheckSize }>) {
         return <SelectionCheckGlyph state={input.state} size={input.size} />;
     },
+    /** The mark core's own lists lead each row with in selection mode, so a plugin collection's chosen rows read the same. */
+    renderListSelectionMark(input: Readonly<{ selected: boolean }>) {
+        return <ListSelectionMark selected={input.selected} />;
+    },
     /** Happier's own mark (the app's logo, light and dark), for content Happier holds itself, such as a personal task. */
     renderHostMark(input: Readonly<{ pixelSize: number; testID?: string }>) {
         return <View testID={input.testID}><HeaderLogo size={input.pixelSize} inset={0} /></View>;
@@ -765,8 +782,8 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
         return <PluginUiPrivateQRCode data={input.data} size={input.size} testID={input.testID} />;
     },
     /** A person's mark through the one avatar owner: the generated mark with its monogram, by name. */
-    renderAvatar(input: Readonly<{ name: string; size: number; testID?: string }>) {
-        return <Avatar id={input.name} title size={input.size} accessibilityLabel={input.name} testID={input.testID} />;
+    renderAvatar(input: Readonly<{ name: string; size: number; supporter?: boolean; testID?: string }>) {
+        return <Avatar id={input.name} title size={input.size} accessibilityLabel={input.name} supporter={input.supporter} testID={input.testID} />;
     },
     });
 }
@@ -785,8 +802,11 @@ const PLUGIN_UI_PANE_HEADER_SCROLL = Object.freeze({
 
 export type PluginUiPrivatePresentationHost = Readonly<
     typeof PLUGIN_UI_PRIVATE_PRESENTATION_RENDERERS & {
+        supporterRingsEnabled: boolean;
         readMachineResourceRecovery?: PluginUiPresentationHost['readMachineResourceRecovery'];
+        renderActionFailureRecovery?: PluginUiPresentationHost['renderActionFailureRecovery'];
         subscribeProjectRepositoryCatalog?: PluginUiPresentationHost['subscribeProjectRepositoryCatalog'];
+        useProjectFolderAudienceGroupNames: NonNullable<PluginUiPresentationHost['useProjectFolderAudienceGroupNames']>;
         renderActionPropertyList?: PluginUiPresentationHost['renderActionPropertyList'];
         renderActionIconButton?: PluginUiPresentationHost['renderActionIconButton'];
         renderActionForm?: PluginUiPresentationHost['renderActionForm'];
@@ -814,6 +834,7 @@ export type PluginUiPrivatePresentationHost = Readonly<
         /** The Collection transition and peek motion, from the app's motion tokens. */
         collectionMotion: typeof reanimatedCollectionMotion;
         disclosureMotion: HappierDisclosureMotionDriver;
+        usePlainListTextEdgePx: () => number | undefined;
         /** The floating capsules' leaves and the agent cursor's motion: a plugin's capsule is the app's. */
         capsuleHost: HappierCapsuleHost;
         agentCursorMotion: HappierAgentCursorMotionDriver;
@@ -962,11 +983,25 @@ export function createPluginUiPrivatePresentationHost(
     const automations = options?.automations;
     const checkout = automations?.target.kind === 'project' ? automations.target.checkout : undefined;
     const lifetime = automations?.accountLifetime;
+    const projectAudienceLifetime = automations?.target.kind === 'project' ? lifetime : undefined;
+    const subscribeProjectAudienceScope = (notify: () => void) => {
+        const retirement = projectAudienceLifetime?.onRetire(notify);
+        return () => retirement?.dispose();
+    };
+    const readProjectAudienceScope = () => projectAudienceLifetime?.isCurrent() && automations?.isCurrent()
+        ? projectAudienceLifetime.scope : null;
     const markdownWorkspace = options?.markdownWorkspace;
     const openableSqliteTarget = options?.openableSqliteTarget;
+    const readWorkbenchBackLocation = options?.readWorkbenchBackLocation;
     return Object.freeze({
         ...presentationRenderers,
+        supporterRingsEnabled: options?.supporterRingsEnabled === true,
+        useProjectFolderAudienceGroupNames(grants) {
+            const scope = React.useSyncExternalStore(subscribeProjectAudienceScope, readProjectAudienceScope, readProjectAudienceScope);
+            return useResourceGrantGroupDisplayNames({ scope, grants });
+        },
         ...(options?.readMachineResourceRecovery ? { readMachineResourceRecovery: options.readMachineResourceRecovery } : {}),
+        ...(options?.renderActionFailureRecovery ? { renderActionFailureRecovery: options.renderActionFailureRecovery } : {}),
         ...(automations && checkout && lifetime && areServerProfileIdentifiersEquivalent(checkout.serverId, lifetime.scope.serverId) ? {
             subscribeProjectRepositoryCatalog({ directory, manifest }, onChange) {
                 const isCurrent = () => lifetime.isCurrent() && automations.isCurrent();
@@ -997,6 +1032,7 @@ export function createPluginUiPrivatePresentationHost(
             </React.Suspense>,
             databaseWorkbench: {
                 ...DATABASE_WORKBENCH_HOST,
+                ...(readWorkbenchBackLocation ? { readBackLocation: readWorkbenchBackLocation } : {}),
                 ...(openableSqliteTarget ? { openableSqliteTarget } : {}),
                 ...(pluginId ? {
                     useActivityRefreshIntervalMs: function useActivityRefreshIntervalMs(presented: boolean) {
@@ -1008,6 +1044,9 @@ export function createPluginUiPrivatePresentationHost(
                 renderProductionBackup: target => <React.Suspense fallback={null}>
                     <LazyDeploymentWorkbenchProductionBackup target={target} scope={automations} />
                 </React.Suspense>,
+                renderProviderReadSetup: input => <React.Suspense fallback={null}>
+                    <LazyDeploymentWorkbenchProviderReadSetup {...input} scope={automations} />
+                </React.Suspense>,
                 renderWriteSetup: input => <React.Suspense fallback={null}>
                     <LazyDeploymentWorkbenchWriteSetup {...input} scope={automations} />
                 </React.Suspense>,
@@ -1016,7 +1055,7 @@ export function createPluginUiPrivatePresentationHost(
                 const target = automations.context?.externalActionTarget;
                 return <PluginPageHostSection><React.Suspense fallback={null}>
                     <LazySubjectTriggersSection machineId={target?.kind === 'machine' ? target.machineId : undefined} subject={input.subject} subjectName={input.subjectName ?? ''} testID={input.testID}
-                        accountLifetime={automations.isCurrent() ? automations.accountLifetime : null} />
+                        accountLifetime={automations.isCurrent() ? automations.accountLifetime : null} pullRequestScope={input.pullRequestScope} />
                 </React.Suspense></PluginPageHostSection>;
             },
             renderWorkflowRunsForSubject(input: import('@happier-dev/plugin-ui/components').WorkflowRunsForSubjectProps) {
@@ -1056,6 +1095,11 @@ export function createPluginUiPrivatePresentationHost(
             renderReviewFindingExtensions(input: Parameters<NonNullable<PluginUiPresentationHost['renderReviewFindingExtensions']>>[0]) {
                 return <React.Suspense fallback={null}>
                     <LazyReviewFindingPluginContent {...input} serverId={markdownWorkspace.serverId} />
+                </React.Suspense>;
+            },
+            renderReviewRoundChanges(input: Parameters<NonNullable<PluginUiPresentationHost['renderReviewRoundChanges']>>[0]) {
+                return <React.Suspense fallback={<SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />}>
+                    <LazyReviewRoundChanges {...input} serverId={markdownWorkspace.serverId} />
                 </React.Suspense>;
             },
             // The Review page's own findings (decisions, questions, paging), embedded in the plugin's page (FINALISE B3).
@@ -1107,6 +1151,7 @@ export function createPluginUiPrivatePresentationHost(
         // Widened to the contract's driver type: the Disclosure hands `Body` only the motion its own
         // `useMotion` created, so the Reanimated pair stays consistent.
         disclosureMotion: reanimatedDisclosureMotion as unknown as HappierDisclosureMotionDriver,
+        usePlainListTextEdgePx: useSidePaneTextEdgePx,
         capsuleHost: CORE_CAPSULE_HOST,
         // A public FloatingFrame drags through the same web pointer boundary as Happier's companions.
         ...(Platform.OS === 'web' ? { companionPointer: COMPANION_WEB_POINTER_BINDING } : {}),

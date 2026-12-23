@@ -33,6 +33,39 @@ test('plans Actions publish DTOs when a fixture spec declares no output', async 
   assert.equal(results.members[0].type.kind, ts.SyntaxKind.VoidKeyword);
 });
 
+test('Action DTOs derive concrete schema rows when a family maps exported id constants', () => {
+  const repoRoot = process.cwd();
+  const actions = resolve(repoRoot, 'packages/protocol/src/actions');
+  const inputSnapshot = captureActionSchemaInputs(repoRoot);
+  inputSnapshot.set(resolve(actions, 'specs/fixtureIds.ts'), `
+    export const FIXTURE_OPEN_ID = 'fixture.open';
+    export const FIXTURE_ACTION_IDS = [FIXTURE_OPEN_ID] as const;
+  `);
+  inputSnapshot.set(resolve(actions, 'specs/fixture.ts'), `
+    import { z } from 'zod/mini';
+    import { FIXTURE_ACTION_IDS } from './fixtureIds.js';
+    const inputs = { 'fixture.open': z.object({ target: z.string() }) };
+    const outputs = { 'fixture.open': z.object({ opened: z.boolean() }) };
+    export const FIXTURE_ACTION_SPECS = FIXTURE_ACTION_IDS.map(id => ({
+      id, inputSchema: inputs[id], outputSchema: outputs[id],
+    }));
+  `);
+  inputSnapshot.set(resolve(actions, 'actionSpecs.ts'), `
+    import { FIXTURE_ACTION_SPECS } from './specs/fixture.js';
+    export const ACTION_SPECS = [...FIXTURE_ACTION_SPECS];
+  `);
+  const { declarations } = deriveActionDtoBindings({
+    repoRoot, inputSnapshot, keys: ['fixture.open'],
+    bindings: [
+      ['actions/actionSpecs.ts', 'PluginActionInputById', 'FixtureInputs', true],
+      ['actions/actionSpecs.ts', 'PluginActionResultById', 'FixtureResults', false],
+    ],
+  });
+  const result = new Map(declarations);
+  assert.match(result.get('FixtureInputs'), /target: string/u);
+  assert.match(result.get('FixtureResults'), /opened: boolean/u);
+});
+
 test('Action DTO support retains every authored public support export and aliased source name', async () => {
   const repoRoot = process.cwd();
   const sdkRoot = resolve(repoRoot, 'packages/plugin-sdk/src');
@@ -92,6 +125,21 @@ test('managed machine Action DTO maps retain every complete readonly result with
   visit(retire.type);
   assert.ok(retainedRoots.length > 0, 'the complete retained Workflow result must survive projection');
   assert.ok(retainedRoots.every(field => field.questionToken), 'retained transport remains optional');
+});
+
+test('Workflow Store adoption derives concrete input and receipt DTOs from the canonical Action schemas', () => {
+  const derived = deriveActionDtoBindings({
+    repoRoot: process.cwd(),
+    keys: ['workflow.store.adopt'],
+    bindings: [
+      ['actions/actionSpecs.ts', 'PluginActionInputById', 'WorkflowStoreInputs', true],
+      ['actions/actionSpecs.ts', 'PluginActionResultById', 'WorkflowStoreResults', false],
+    ],
+  });
+  const input = derived.declarations.find(([name]) => name === 'WorkflowStoreInputs')?.[1];
+  const result = derived.declarations.find(([name]) => name === 'WorkflowStoreResults')?.[1];
+  assert.match(input, /\bsource: /u);
+  assert.match(result, /\bdefinitionId: string\b/u);
 });
 
 test('Action DTO derivation retains native SCM refusal and per-file results', () => {
@@ -705,6 +753,36 @@ test('family derivation preserves concrete fields from a typed shared schema fac
     function spec(id: typeof SECOND_ID) { return { id, inputSchema: SECOND_INPUTS[id], outputSchema: SECOND_OUTPUTS[id] }; }
     export const ACTION_SPECS = [spec(SECOND_ID)];
     type CanonicalActionSchemaDefinition<Id, Input, Output> = { id: Id; inputSchema: Input; outputSchema: Output };
+    type Definition = { [Id in keyof typeof INPUTS]: CanonicalActionSchemaDefinition<Id, (typeof INPUTS)[Id], (typeof OUTPUTS)[Id]> };`);
+  const derived = await deriveActionDtoSchemas({ repoRoot: root, onlyFamilies: ['first', 'second'] });
+  const text = derived.outputs.get(resolve(actions, 'firstActionDtos.ts'));
+  assert.match(text, /target: string/u);
+  assert.match(text, /count: number/u);
+  assert.doesNotMatch(text, /unknown|Zod/u);
+  const second = derived.outputs.get(resolve(actions, 'secondActionDtos.ts'));
+  assert.match(second, /other: boolean/u);
+  assert.match(second, /result: 'second'/u);
+});
+
+test('family derivation skips missing keys in an earlier literal schema map', async t => {
+  const cache = resolve('packages/plugin-sdk/node_modules/.cache');
+  mkdirSync(cache, { recursive: true });
+  const root = mkdtempSync(resolve(cache, 'schema-action-factory-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const actions = resolve(root, 'packages/protocol/src/actions');
+  mkdirSync(actions, { recursive: true });
+  writeFileSync(resolve(actions, 'actionIds.ts'), "export const ACTION_ID_FAMILIES_V1 = { first: ['first.read'], second: ['second.read'] } as const;");
+  writeFileSync(resolve(actions, 'pluginActionSurface.ts'), 'export const PLUGIN_SURFACE_EXCLUSION_REASONS = {} as const;');
+  writeFileSync(resolve(actions, 'actionSpecs.ts'), `import { z } from 'zod';
+    function family<const K extends string, S extends z.ZodType>(id: K, schema: S) {
+      return Object.fromEntries([[id, schema]]) as { readonly [Id in K]: S };
+    }
+    const INPUTS = family('first.read', z.object({ target: z.string() }).strict());
+    const OUTPUTS = family('first.read', z.object({ count: z.number() }).strict());
+    const SECOND_INPUTS = { 'second.read': z.object({ other: z.boolean() }).strict() } as const;
+    const SECOND_OUTPUTS = { 'second.read': z.object({ result: z.literal('second') }).strict() } as const;
+    type CanonicalActionSchemaDefinition<Id, Input, Output> = { id: Id; inputSchema: Input; outputSchema: Output };
+    type LiteralDefinition = { [Id in keyof typeof SECOND_INPUTS]: CanonicalActionSchemaDefinition<Id, (typeof SECOND_INPUTS)[Id], (typeof SECOND_OUTPUTS)[Id]> };
     type Definition = { [Id in keyof typeof INPUTS]: CanonicalActionSchemaDefinition<Id, (typeof INPUTS)[Id], (typeof OUTPUTS)[Id]> };`);
   const derived = await deriveActionDtoSchemas({ repoRoot: root, onlyFamilies: ['first', 'second'] });
   const text = derived.outputs.get(resolve(actions, 'firstActionDtos.ts'));

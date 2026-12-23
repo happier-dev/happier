@@ -1244,6 +1244,7 @@ it('skips full key census in getWorkflowRunControl for control and revision whil
         workflowRunDataKeyEnvelope: {
             findMany: async () => { counts.keyEnvelopeScans++; return []; },
         },
+        artifact: { findMany: async () => [] },
         artifactGrant: {
             findMany: async () => { counts.artifactGrantScans++; return []; },
         },

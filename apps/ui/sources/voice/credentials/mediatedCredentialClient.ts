@@ -109,11 +109,7 @@ export function createVoiceClientAccountOperationExecutor(input: Readonly<{
     if (!response.data.ok) {
       throw failure(
         'daemon_rejected',
-        response.data.errorCode === 'plugin_voice_provider_result_invalid'
-          ? 'voice_account_operation_unauthorized'
-          : response.data.errorCode === 'plugin_voice_provider_operation_failed'
-            ? 'provider_response_invalid'
-            : 'credential_unavailable',
+        response.data.errorCode,
         response.data.errorCode,
       );
     }

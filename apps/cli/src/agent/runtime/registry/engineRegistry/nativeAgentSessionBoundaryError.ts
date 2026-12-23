@@ -1,5 +1,5 @@
 import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
-import { RunnerDaemonPluginServicesPreparationCauseV1Schema, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectNativeStartupFailureMessage, readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
@@ -7,130 +7,29 @@ import { AgentRuntimeDiagnosticDataV1Schema } from '@happier-dev/protocol/runtim
 import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import {
+    classifyNativeAgentSessionEffectBoundaryError,
     inspectOwnErrorCodeDataProperty,
-} from '@/agent/runtime/session/process/agentRuntimeBridgeError';
-import {
-    RuntimeTranscriptRequiredAdmissionError,
-} from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
+    readOwnDataProperty,
+} from '@happier-dev/agent-session-host/nativeSessionBoundaryError';
 import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
 import { TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { SessionStartupInputRefusalError } from '@/agent/runtime/session/input/sessionStartupInputRefusal';
 
-export const NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE =
-    'native_agent_privileged_effect_authority_unavailable';
-export const NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE =
-    'native_agent_privileged_effect_outcome_unknown';
-
-export type NativeAgentSessionEffectBoundaryKind =
-    | 'authority_unavailable_before_effect'
-    | 'outcome_unknown_after_dispatch';
-
-export class NativeAgentSessionEffectBoundaryError extends Error {
-    readonly code:
-        | typeof NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE
-        | typeof NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE;
-    readonly kind: NativeAgentSessionEffectBoundaryKind;
-    readonly retryable: boolean;
-
-    constructor(kind: NativeAgentSessionEffectBoundaryKind) {
-        const outcomeUnknown = kind === 'outcome_unknown_after_dispatch';
-        super(
-            outcomeUnknown
-                ? 'The privileged Agent operation may have taken effect; its outcome is unknown'
-                : 'Current daemon authority is unavailable before the privileged Agent operation',
-        );
-        this.name = 'NativeAgentSessionEffectBoundaryError';
-        this.kind = kind;
-        this.code = outcomeUnknown
-            ? NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE
-            : NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE;
-        this.retryable = !outcomeUnknown;
-    }
-}
-
-export function createNativeAgentSessionEffectBoundaryError(
-    kind: NativeAgentSessionEffectBoundaryKind,
-): NativeAgentSessionEffectBoundaryError {
-    return new NativeAgentSessionEffectBoundaryError(kind);
-}
-
-export function classifyNativeAgentSessionEffectBoundaryError(
-    error: unknown,
-): NativeAgentSessionEffectBoundaryKind | null {
-    const code = inspectOwnErrorCodeDataProperty(error);
-    if (code.kind !== 'string') return null;
-    if (
-        code.value
-        === NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE
-    ) return 'authority_unavailable_before_effect';
-    if (
-        code.value
-        === NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE
-    ) return 'outcome_unknown_after_dispatch';
-    return null;
-}
+export {
+    classifyNativeAgentSessionEffectBoundaryError,
+    createNativeAgentSessionEffectBoundaryError,
+    NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE,
+    NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE,
+    NativeAgentSessionEffectBoundaryError,
+    projectNativeAgentSessionHostServiceError,
+    type NativeAgentSessionEffectBoundaryKind,
+} from '@happier-dev/agent-session-host/nativeSessionBoundaryError';
 
 export function isStaleTeamEndpointAdmissionRefusal(error: unknown): boolean {
     const cause = readSessionRuntimeFailureCause(error);
     return classifyNativeAgentSessionEffectBoundaryError(error) === 'authority_unavailable_before_effect'
         && cause?.phase === 'turn_start'
         && cause.code === TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT;
-}
-
-/**
- * The exact-session host-services adapter is the public Plugin SDK boundary.
- * Keep only code-addressable expected failures in the PluginError ABI; ordinary
- * invariants remain ordinary errors for their owning caller to diagnose.
- */
-export function projectNativeAgentSessionHostServiceError(error: unknown): unknown {
-    // Plugin-corridor error owners (exec, sessionHooks, terminal host, context
-    // services) construct canonical PluginErrors themselves, so only foreign host
-    // domain errors are projected here.
-    if (isPluginError(error)) return error;
-    const nativeKind = classifyNativeAgentSessionEffectBoundaryError(error);
-    if (nativeKind && error && typeof error === 'object') {
-        const refusal = createNativeAgentSessionEffectBoundaryError(nativeKind);
-        const retainedSessionCause = readSessionRuntimeFailureCause(error);
-        // Vendor text and unbounded vendor codes stay at their native producer.
-        const sessionCause = retainedSessionCause
-            ? (({ providerErrorMessage: _message, providerErrorCode: _code, ...typed }) => typed)(retainedSessionCause)
-            : undefined;
-        const rawCause = readOwnDataProperty(error, 'failureCause');
-        const actionCause = sessionCause?.actionCause
-            ?? (!sessionCause && rawCause !== undefined ? readActionFailureCauseV1(rawCause) : undefined);
-        const preparationCause = RunnerDaemonPluginServicesPreparationCauseV1Schema.safeParse(
-            readOwnDataProperty(error, 'preparationCause'),
-        );
-        return new PluginError({
-            code: refusal.code, message: refusal.message, retryable: refusal.retryable,
-            ...(sessionCause || preparationCause.success ? { details: {
-                ...(sessionCause ? { failureCause: sessionCause } : {}),
-                ...(preparationCause.success ? { cause: preparationCause.data } : {}),
-            } } : {}),
-            ...(actionCause ? { failureCause: actionCause } : {}),
-        });
-    }
-    if (error instanceof RuntimeTranscriptRequiredAdmissionError) {
-        return new PluginError({
-            code: error.code,
-            message: error.message,
-            retryable: false,
-            details: {
-                reason: error.reason,
-                eventKind: error.eventKind,
-            },
-        });
-    }
-    return error;
-}
-
-function readOwnDataProperty(value: object, property: string): unknown {
-    try {
-        const descriptor = Object.getOwnPropertyDescriptor(value, property);
-        return descriptor && 'value' in descriptor ? descriptor.value : undefined;
-    } catch {
-        return undefined;
-    }
 }
 
 function readCanonicalPluginError(error: Error, code: string | undefined): PluginError | null {

@@ -532,7 +532,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
             await db.automationRun.create({
                 data: {
                     id: directRunId,
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     originKind: 'direct',
                     causeKind: null,
                     state: 'queued',

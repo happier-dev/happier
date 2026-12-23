@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -86,7 +88,9 @@ it.each(['success', 'failure'] as const)('reopens the native Copy with its durab
       origin: { kind: 'transcript_tool_call', sessionId, toolCallId: 'copy-call' },
       preview: { hostReviewedContent: { source, release: { v: 1, version: '1.0.0', releasedAtMs: 1,
         changelog: 'Initial', content: { v: 1, identity: { name: 'Approval companion', description: '' },
-          instructions: { markdown: 'Wait for a task.' }, firstTask: 'Review an approval', memoryRules: [], skills: [],
+          startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Approval companion', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Approval companion', instructions: roleInstructionsFromTextV1('Wait for a task.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, firstTask: 'Review an approval', memoryRules: [],
           needs: { software: [], connectedAccounts: [], mcpServers: [] } } } } },
       decision: { kind: 'approve', decidedAtMs: 2 },
       execution: settlement === 'success'

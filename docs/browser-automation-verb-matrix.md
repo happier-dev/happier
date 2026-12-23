@@ -20,6 +20,11 @@ cd apps/ui
 
 ## Controller and cancellation (development source)
 
+Mounted Voice can invoke selected Browser discovery, inspection and supervised automation
+Actions by ID through the canonical Action executor. Browser policy still decides target
+access. Edits and submit-capable inputs keep their Action approval rules. Secret entry,
+arbitrary scripts and ambient clipboard or file access have separate admission paths.
+
 Managed Browser profile custody is decided by the product-side profile owner.
 Requesters without Manage access cannot command an existing persistent-profile
 browser, including navigation, close, target changes, Take control and Hand back;
@@ -84,6 +89,11 @@ the engine's ordinary identity and touch behavior and follows the controlling vi
 The shared preset catalog is exported by `browser/control/v1`; native views return the existing
 typed `unsupported_command` result. These are development-source contracts, not physical-device
 or Safari certification.
+
+A plugin capture that opens a view in its own Session with `retireOnAbort: true`
+keeps the original call pending through Ask First. Approval in the Inbox returns
+the opened view to that capture. If the capture ends before dispatch, the view
+does not open.
 
 An approved first `browser.view.open` on a Machine retains the original command while managed
 Chromium is installed. Concurrent requests share the existing provisioner. Installation is

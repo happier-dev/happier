@@ -11,6 +11,7 @@ import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/acc
 import type { PasswordEnvelopeKdfV1, PasswordWrappedRecoverySecretV1 } from '@happier-dev/protocol';
 
 import { openAes256GcmBytes, sealAes256GcmBytes } from '@happier-dev/transfers/node';
+import { encodeBase64 } from '@/api/encryption';
 import { deriveKey } from '@/utils/deriveKey';
 
 type PasswordSodium = Readonly<{
@@ -266,8 +267,9 @@ function prepareInitialNativePasswordCredential(input: NativePasswordInput & Rea
     return {
       authKey: input.authKey,
       envelope,
-      contentPublicKey: encodePasswordCredentialFieldV1(contentPublicKey),
-      contentPublicKeySig: encodePasswordCredentialFieldV1(contentPublicKeySig),
+      // The Home reads both keys of the binding as standard base64, not as password credential fields.
+      contentPublicKey: encodeBase64(contentPublicKey),
+      contentPublicKeySig: encodeBase64(contentPublicKeySig),
     };
   } finally {
     signingKeyPair.secretKey.fill(0);

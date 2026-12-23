@@ -41,6 +41,8 @@ export type AgentSetupFormProps = Readonly<{
     onConnectService?: (serviceId: string) => void;
     /** A surface floating over the page closes before the form routes away from it. */
     onLeave?: () => void;
+    /** A companion surface can reload its own inventory after an explicit installation check. */
+    onInstallationChecked?: () => void;
     testID: string;
 }>;
 
@@ -71,11 +73,12 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
             machineId: props.machineId,
             machineName: props.machineName,
             agentId: props.agentId,
+            definitionId: props.definitionId,
             agentTitle: current.title,
         };
         if (terminalHost) terminalHost.open(terminalTarget);
         else showAgentSignInTerminalSheet(terminalTarget);
-    }, [props.agentId, props.machineId, props.machineName, props.serverId, terminalHost]);
+    }, [props.agentId, props.definitionId, props.machineId, props.machineName, props.serverId, terminalHost]);
     // A login into an OS user other people use is confirmed before it launches; the terminal opens once it may.
     const agentTitle = agent?.title ?? props.agentId;
     const reviewNativeSignInLaunch = React.useMemo(() => reviewMachineSignInLaunch({ tool: agentTitle, account: agentTitle,
@@ -110,9 +113,10 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
         },
         onCancelInstall: () => { if (!agentRef.current || !canPerformMachineAgentAction(agentRef.current, 'cancel', canManage)) return; fireAndForget(installJob.cancel(), { tag: 'AgentSetupForm.cancel' }); },
         onCheckAgain: () => {
-            // A failed job asks about the installation; every other state asks about the sign-in.
-            const installation = agentRef.current && resolveAgentSetupPhase(agentRef.current) === 'installFailed';
-            fireAndForget(installation ? refreshMachine(props.machineId) : signIn.checkAgain(), { tag: 'AgentSetupForm.checkAgain' });
+            const phase = agentRef.current && resolveAgentSetupPhase(agentRef.current);
+            const check = phase === 'manualInstall' || phase === 'installFailed'
+                ? refreshMachine(props.machineId, props.onInstallationChecked) : signIn.checkAgain();
+            fireAndForget(check, { tag: 'AgentSetupForm.checkAgain' });
         },
         onOpenGuide: (url) => { fireAndForget(openExternalUrl(url), { tag: 'AgentSetupForm.guide' }); },
         onUseService: (serviceId, selection) => {
@@ -150,7 +154,7 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
         onCancelSignIn: () => { fireAndForget(signIn.cancel(), { tag: 'AgentSetupForm.cancelSignIn' }); },
         ...(props.onStartSession ? { onStartSession: () => { if (agentRef.current) props.onStartSession?.(agentRef.current); } } : {}),
         ...(props.onSetUpAnother ? { onSetUpAnother: props.onSetUpAnother } : {}),
-    }), [canManage, credentialFailure, execution.binding, install, installJob, openTerminal, props.machineId, props.onConnectService, props.onLeave, props.onSetUpAnother, props.onStartSession, props.serverId, refreshMachine, router, selectCredential, signIn]);
+    }), [canManage, credentialFailure, execution.binding, install, installJob, openTerminal, props.machineId, props.onConnectService, props.onInstallationChecked, props.onLeave, props.onSetUpAnother, props.onStartSession, props.serverId, refreshMachine, router, selectCredential, signIn]);
 
     if (!agent) return null;
     return (

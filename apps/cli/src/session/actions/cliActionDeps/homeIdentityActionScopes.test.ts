@@ -25,6 +25,7 @@ import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSess
 import { V2SessionByIdResponseSchema, createActionExecutor, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { MachineAdminAccessInspectResultV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
+import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 const portableHomeId = 'srv_action_home';
 const foreignHomeId = 'srv_other_home';
@@ -87,6 +88,26 @@ function sessionDeps() {
 }
 
 describe('Account Action Home identity admission', () => {
+  it.each(['session.transcript.get', 'session.messages.recent.get', 'session.events.get', 'session.history.get'] as const)(
+    'reads %s on its portable Home and refuses another Home before any request', async actionId => {
+      const get = installSession({ machineId: 'worker' });
+      const readHome = get.getMockImplementation();
+      if (!readHome) throw new Error('Fixture Home adapter is unavailable');
+      get.mockImplementation(async (url, config) => new URL(String(url)).pathname === `/v1/sessions/${sessionId}/messages`
+        ? { status: 200, data: SessionMessagesPageV1Schema.parse({ messages: [], hasMore: false }) }
+        : readHome(url, config));
+      const executor = createActionExecutor(sessionDeps());
+      const invoke = (serverId: string) => executor.execute(actionId, { sessionId },
+        { ...context(serverId), authority: 'present_user' });
+      const refused = await runWithServerHttpBaseUrl(base, () => invoke(foreignHomeId));
+      expect.soft(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'server_scope_mismatch' });
+      expect.soft(get).not.toHaveBeenCalled();
+      get.mockClear();
+      const read = await invoke(portableHomeId);
+      expect(read, JSON.stringify(read)).toMatchObject({ ok: true, result: { items: [] } });
+      for (const [url] of get.mock.calls) expect(String(url).startsWith(`${base}/`), String(url)).toBe(true);
+    });
+
   it.each(['Profile', 'Provider', 'Remote Host'] as const)('preserves typed Account retirement through the public %s Action terminal', async family => {
     let current = true;
     const captured = params(() => current);

@@ -7,9 +7,12 @@ import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { MessageActionReferenceV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
+import { ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { isPinnedCurrentUiContributedChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import type { ActionDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { AccountHomeContinuationInputV1 } from '@happier-dev/protocol/actions';
 import { voiceDictationOperation, type VoiceDictationActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { PluginJsonValueV2Schema, type PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -40,7 +43,7 @@ import {
     type PluginUiProjectionModel,
     type PluginUiActionProjection,
 } from '@/sync/domains/plugins/ui/projection';
-import { readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection, type AppShellPluginUiProjectionRead } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { prepareCurrentAppShellMachineAction, readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection, type AppShellPluginUiProjectionRead } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { projectedActionToDefinition } from './contributedActionDefinition';
 import { machinePluginActionSchemasRead } from '@/sync/ops/machineContributionRegistryProjection';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -52,7 +55,8 @@ import { withSpokenActionAuthority } from '@/voice/tools/executeSpokenAction';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { PluginActionSurfaceV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { unavailable } from './currentUiContextVoiceToolBinding';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resolveCurrentContributedAction as resolveCurrentAction, isResolvedContributedActionCurrent as isResolvedActionCurrent,
     acquireCurrentContributedAction,
@@ -79,7 +83,9 @@ export type CurrentUiContextVoiceInvocationOutcome = Pick<ActionExecuteResult, '
         details?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['details'];
         requestId?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['requestId'];
         effectAttempted?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['effectAttempted'];
-        failureCause?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['failureCause'] }>);
+        failureCause?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['failureCause'];
+        /** Host-local Actions already settled in the public failure contract. */
+        actionFailure?: ActionExecuteFailure }>);
 
 export type CurrentUiContextVoiceCommandInvocationInput = Readonly<{
     commandId: string;
@@ -137,6 +143,7 @@ export type CurrentUiContextVoiceToolPort = CurrentUiContextReader & Readonly<{
     invokeAction?: (
         input: CurrentUiContextVoiceActionInvocationInput,
     ) => Promise<CurrentUiContextVoiceInvocationOutcome>;
+    bindActionNavigation?: (isCurrent: () => boolean, scope?: ServerAccountScope) => PluginSurfaceOpenHandler;
     /** Ordinary host dependency observation, not a Voice-attempt capability. */
     observeAction?: (input: CurrentUiContextVoiceActionInvocationInput & Readonly<{
         invalidate(): void;
@@ -272,6 +279,23 @@ export function createCurrentUiContextVoiceToolPort(
     const input = scope ? { ...providedInput,
         readProjection: () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }),
     } : providedInput;
+    const bindActionNavigation = (isCurrent: () => boolean, sourceAccount?: ServerAccountScope): PluginSurfaceOpenHandler =>
+        async surfaceRequest => {
+            const retired = { ok: false, code: 'stale_surface', reason: 'current_ui_action_retired' } as const;
+            if (!isCurrent()) return retired;
+            const navigation = input.readNavigationBinding();
+            if (!navigation) {
+                return { ok: false, code: 'unavailable', reason: 'current_ui_navigation_unavailable' };
+            }
+            if (!isCurrent()) return retired;
+            try {
+                return await navigation.openSurface(surfaceRequest, sourceAccount);
+            } catch {
+                return isCurrent()
+                    ? { ok: false, code: 'internal_error', reason: 'current_ui_navigation_failed' }
+                    : retired;
+            }
+        };
     const invokeProjectedAction = async (
         request: CurrentUiContextVoiceActionInvocationInput,
         isCallerCurrent: () => boolean,
@@ -290,6 +314,7 @@ export function createCurrentUiContextVoiceToolPort(
             return { ok: false, code: 'stale_surface', errorCode: 'plugin_action_generation_retired', actionHandlerInvocation: 'notStarted' };
         }
         const resource = input.hostAction?.context?.resourceActionInvocation;
+        const executePinnedChild = context?.executeOrdinaryChildAction;
         const retainedInvocation = input.hostAction?.context?.contributedActionInvocation;
         const occurrenceBinding = {
             ...retainedInvocation?.caller,
@@ -339,26 +364,6 @@ export function createCurrentUiContextVoiceToolPort(
             mergedSignal.dispose();
             return stale();
         }
-        const openSurface = async (surfaceRequest: Parameters<PluginSurfaceDestinationNavigationBinding['openSurface']>[0]) => {
-            if (!isCurrent()) {
-                return { ok: false as const, code: 'stale_surface' as const, reason: 'current_ui_action_retired' };
-            }
-            const navigation = input.readNavigationBinding();
-            if (!navigation) {
-                return { ok: false as const, code: 'unavailable' as const, reason: 'current_ui_navigation_unavailable' };
-            }
-            if (!isCurrent()) {
-                return { ok: false as const, code: 'stale_surface' as const, reason: 'current_ui_action_retired' };
-            }
-            try {
-                const outcome = await navigation.openSurface(surfaceRequest);
-                return outcome;
-            } catch {
-                return isCurrent()
-                    ? { ok: false as const, code: 'internal_error' as const, reason: 'current_ui_navigation_failed' }
-                    : { ok: false as const, code: 'stale_surface' as const, reason: 'current_ui_action_retired' };
-            }
-        };
         try {
             const origin = PluginActionSurfaceV2Schema.safeParse(input.hostAction?.context?.actionCaller?.kind === 'plugin'
                 ? input.hostAction.context.actionCaller.originSurface : undefined);
@@ -382,6 +387,14 @@ export function createCurrentUiContextVoiceToolPort(
                     };
                 } : undefined,
                 ...(onInvocationAdmitted ? { onInvocationAdmitted } : {}),
+                ...(onInvocationAdmitted && scope && context?.actionCaller?.kind === 'session'
+                    && isPinnedCurrentUiContributedChildActionV1(CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID,
+                        ACTION_INVOKE_ACTION_ID_V1, context.sideChatUiRouteV1)
+                    ? { admittedDaemonChild: { source: 'pinnedCommand', execute: executePinnedChild
+                        ? (actionId, childInput, options) => executePinnedChild(actionId, childInput, {
+                            ...options, serverId: context.serverId, expectedAccountId: scope.accountId,
+                        }) : null } }
+                    : {}),
                 ...(resource ? { resourceCaller: resource.resourceCaller,
                     callerPluginId: resource.resourceCaller?.pluginId,
                     requiredReadOnly: resource.requiredReadOnly, readObservation: resource.readObservation } : {}),
@@ -404,7 +417,7 @@ export function createCurrentUiContextVoiceToolPort(
                 clientAction: retainedInvocation?.clientAction ?? {
                     ...(sessionId ? { sessionId } : {}),
                     ...(request.messageActionReference ? { messageActionReference: request.messageActionReference } : {}),
-                    openSurface,
+                    openSurface: bindActionNavigation(isCurrent),
                     ...(includeCurrentUiContext
                         ? {
                             currentUiContext: () => isCurrent()
@@ -562,12 +575,41 @@ export function createCurrentUiContextVoiceToolPort(
                 }, isCurrent, true, undefined, releaseRetirement);
                 const deliver = resolved.onActionResult;
                 if (deliver && outcome.ok && admittedInput !== undefined && outcome.result !== undefined) {
-                    const event = { action: action.localId, input: admittedInput, result: outcome.result };
                     const caller = (request.context ?? input.hostAction?.context)?.actionCaller;
                     const sessionId = caller?.kind === 'session' ? caller.sessionId : null;
-                    fireAndForget(Promise.resolve().then(() => deliver(event, sessionId)), {
-                        tag: 'current-ui-action-result-delivery', logError: false,
-                    });
+                    const pending = ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result);
+                    if (!(pending.success && scope && sessionId && isPinnedCurrentUiContributedChildActionV1(
+                        CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, ACTION_INVOKE_ACTION_ID_V1, context?.sideChatUiRouteV1))) {
+                        const event = { action: action.localId, input: admittedInput, result: outcome.result };
+                        fireAndForget(Promise.resolve().then(() => deliver(event, sessionId)), {
+                            tag: 'current-ui-action-result-delivery', logError: false,
+                        });
+                    } else {
+                        // The Session receives its pending receipt now. The mounted surface receives
+                        // the terminal result through the existing exact-Home approval observer.
+                        fireAndForget((async () => {
+                            const [{ captureLazyActionAccountContext }, { waitForDeferredActionResult }] = await Promise.all([
+                                import('@/sync/ops/actions/actionAccountContext'),
+                                import('@/components/approvals/observeActionApprovalContinuation'),
+                            ]);
+                            const signal = resolved.retirementSignal;
+                            const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+                            try {
+                                const settled = await waitForDeferredActionResult({
+                                    result: { ok: true, result: pending.data }, actionId: ACTION_INVOKE_ACTION_ID_V1,
+                                    targetAction: { qualifiedActionId: formatQualifiedPluginActionId(action), callerSessionId: sessionId },
+                                    lifetime: account.accountLifetime, signal,
+                                    fetchArtifact: (artifactId, readSignal) => account.fetchArtifact(artifactId,
+                                        { signal: readSignal, prepareRecipientKeys: false }),
+                                });
+                                if (!settled.ok || signal.aborted) return;
+                                const result = PluginJsonValueV2Schema.safeParse(settled.result);
+                                if (result.success) deliver({ action: action.localId, input: admittedInput, result: result.data }, sessionId);
+                            } finally {
+                                account.dispose();
+                            }
+                        })(), { tag: 'current-ui-approved-action-result-delivery', logError: false });
+                    }
                 }
                 return outcome;
             } finally {
@@ -667,6 +709,7 @@ export function createCurrentUiContextVoiceToolPort(
         ),
         invokeCurrentUiCommand,
         invokeAction,
+        bindActionNavigation,
         observeAction,
     });
 }
@@ -724,7 +767,7 @@ export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
     canExecute?: () => boolean;
     execute: PluginSurfaceHostActionExecute;
 }>) {
-    return async (params: unknown, context?: Readonly<{ signal: AbortSignal }>) => {
+    const receive = async (params: unknown, context: Readonly<{ signal: AbortSignal }> | undefined, holdUntilSettled: (release: () => void) => void) => {
         const {
             UiContributedActionExecuteRequestV1Schema,
             UiContributedActionExecuteResponseV1Schema,
@@ -751,10 +794,36 @@ export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
             const scope = input.accountId ? { serverId: input.serverId, accountId: input.accountId } : undefined;
             const readProjection = scope
                 ? () => input.readProjection({ scope, declarationsOnly: true }) : input.readProjection;
-            const resolved = await acquireCurrentContributedAction({
+            // Resolving starts nothing: a read that fails here is a refusal with that read's own reason, never "outcome unknown".
+            let lookupFailure: Readonly<{ error: unknown }> | undefined;
+            const lookUp = async <T,>(read: Promise<T> | undefined): Promise<T | null> => {
+                try { return await read ?? null; } catch (error) { lookupFailure = { error }; return null; }
+            };
+            const acquire = () => lookUp(acquireCurrentContributedAction({
                 readProjection, identity: request.action, admission: readCommittedAppShellClientActionAdmission(),
                 scope, signal: context?.signal, isCurrent,
-            });
+            }));
+            let resolved = await acquire();
+            if (!resolved && scope && isCurrent()) {
+                // Nothing on screen presents this plugin, so AppShell never read it. The calling Machine declares it.
+                const prepared = await lookUp(prepareCurrentAppShellMachineAction({ scope, machineId: input.machineId,
+                    pluginId: request.action.pluginId, ...(context?.signal ? { signal: context.signal } : {}) }));
+                if (prepared && 'reasonCode' in prepared) return { ok: false, errorCode: prepared.reasonCode,
+                    error: prepared.reasonCode, actionHandlerInvocation: 'notStarted' };
+                if (prepared) {
+                    holdUntilSettled(prepared.release);
+                    resolved = await acquire();
+                }
+            }
+            if (!resolved && isCurrent()) {
+                if (lookupFailure) {
+                    const { errorCode, error } = normalizeActionExecutorThrownError(lookupFailure.error, undefined, 'contributed_action_unavailable');
+                    return { ok: false, errorCode, error, actionHandlerInvocation: 'notStarted' };
+                }
+                // The Home refused or failed the Account's plugin list: that owner's reason, not "no such Action".
+                const reason = scope && readPluginAccountAvailability(scope).readUiProjectionInputs()?.unavailableReasonCode;
+                if (reason) return { ok: false, errorCode: reason, error: reason, actionHandlerInvocation: 'notStarted' };
+            }
             if (!isCurrent() || !resolved || resolved.action.execution.target !== 'client'
                 || resolved.action.occurrenceId !== request.expectedContributorOccurrenceId) return unavailable();
             if (resolved.kind === 'account') {
@@ -809,6 +878,11 @@ export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
             // Once admitted, a lost or malformed settlement never proves the effect did not run.
         }
         return { ok: false, errorCode: PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE, error: PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE };
+    };
+    return async (params: unknown, context?: Readonly<{ signal: AbortSignal }>) => {
+        let release: (() => void) | undefined;
+        try { return await receive(params, context, held => { release = held; }); }
+        finally { release?.(); }
     };
 }
 

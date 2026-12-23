@@ -5,6 +5,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { PrivateLabelStoredV1Schema, projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import tweetnacl from 'tweetnacl';
 import { createHomeCredentialDestinationDigestV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -195,7 +196,7 @@ describe('account directory client', () => {
         endpointFetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
             if (path === '/v1/account-directory/me') return json({ v: 1, accountId, encryptionMode: 'e2ee',
                 displayName: null, avatar: null, linkedAuthenticationMethods: [], recoveryKey: 'key_only' });
-            if (path === '/v1/account-directory/private-labels/recipient-census') return json({
+            if (path === ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH) return json({
                 contentEncryptionMode: 'e2ee', recipients: [{ account: { kind: 'account', accountId,
                     firstName: null, lastName: null, username: null, avatarUrl: null },
                     readiness: { status: 'unavailable', reason: 'encryption_setup_required' }, envelopeStatus: 'missing',
@@ -535,7 +536,7 @@ describe('account directory client', () => {
                 v: 1, accountId: 'directory-e2ee-owner', encryptionMode: 'e2ee', displayName: null,
                 avatar: null, linkedAuthenticationMethods: [], recoveryKey: 'key_only',
             });
-            if (path === '/v1/account-directory/private-labels/recipient-census') return plainLabelCensus();
+            if (path === ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH) return plainLabelCensus();
             if (path === '/v1/account-directory/homes/srv_private_home') return json({
                 v: 1, homeServerIdentityId: 'srv_private_home', canonicalServerUrl: 'https://private-home.test',
                 connectionDescriptor, label: { content: { t: 'plain', v: privateName }, recipientEnvelope: null },
@@ -548,7 +549,7 @@ describe('account directory client', () => {
             homeServerIdentityId: 'srv_private_home', connectionDescriptor, label: privateName,
         })).rejects.toMatchObject({ operation: 'home_label_sealing_unavailable' });
         expect(endpointFetchMock.mock.calls.map(call => call[0])).toEqual(expect.arrayContaining([
-            '/v1/account-directory/me', '/v1/account-directory/private-labels/recipient-census',
+            '/v1/account-directory/me', ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
         ]));
         expect(endpointFetchMock.mock.calls.some(call => (call[1] as RequestInit | undefined)?.method === 'PUT')).toBe(false);
         expect(endpointFetchMock.mock.calls.every(call => !String((call[1] as RequestInit | undefined)?.body).includes(privateName))).toBe(true);

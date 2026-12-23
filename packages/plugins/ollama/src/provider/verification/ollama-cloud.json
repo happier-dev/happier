@@ -1,13 +1,14 @@
 {
   "v": 1,
   "contributionKey": "happier.provider.ollama/ollama-cloud",
-  "reviewedAt": "2026-12-09",
+  "reviewedAt": "2026-12-20",
   "sources": [
     {"id": "authentication", "kind": "official-doc", "url": "https://docs.ollama.com/api/authentication", "accessedAt": "2026-12-09", "revision": "current-2026-12-09"},
     {"id": "models", "kind": "official-doc", "url": "https://docs.ollama.com/cloud/models", "accessedAt": "2026-12-09", "revision": "current-2026-12-09"},
     {"id": "native-chat", "kind": "official-doc", "url": "https://docs.ollama.com/api/chat", "accessedAt": "2026-12-09", "revision": "current-2026-12-09"},
     {"id": "openai-compat", "kind": "official-doc", "url": "https://docs.ollama.com/api/openai-compatibility", "accessedAt": "2026-12-09", "revision": "current-2026-12-09"},
-    {"id": "anthropic-compat", "kind": "official-doc", "url": "https://docs.ollama.com/api/anthropic-compatibility", "accessedAt": "2026-12-09", "revision": "current-2026-12-09"}
+    {"id": "anthropic-compat", "kind": "official-doc", "url": "https://docs.ollama.com/api/anthropic-compatibility", "accessedAt": "2026-12-09", "revision": "current-2026-12-09"},
+    {"id": "balance", "kind": "official-doc", "url": "https://docs.ollama.com/api/balance", "accessedAt": "2026-12-20", "revision": "current-2026-12-20"}
   ],
   "facts": [
     {"path": "catalog.probes.ollama-native.ollama-tags", "sourceIds": ["models"], "status": "verified"},
@@ -39,6 +40,7 @@
     {"path": "endpointTemplates.ollama-openai-responses.capabilities.toolRoundTrips", "sourceIds": ["openai-compat"], "status": "verified"},
     {"path": "endpointTemplates.ollama-openai-responses.protocol", "sourceIds": ["openai-compat"], "status": "verified"},
     {"path": "kind", "sourceIds": ["authentication"], "status": "verified"},
+    {"path": "usageSources.balance", "sourceIds": ["balance"], "status": "verified"},
     {"path": "websiteUrl", "sourceIds": ["authentication"], "status": "verified"}
   ]
 }

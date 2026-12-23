@@ -148,7 +148,7 @@ and use the account token with Workers AI Read permission. These routes
 offer the same optional model, provider, and affinity controls in their
 connection headers. [Cloudflare account REST API](https://developers.cloudflare.com/ai-gateway/usage/rest-api/)
 
-## Connect Kilo through OpenRouter
+## Connect Kilo or OpenCode through OpenRouter
 
 1. In **Settings → Providers**, choose **Cloudflare AI Gateway (OpenRouter)** and add a connection.
 2. Set its Chat endpoint to `https://gateway.ai.cloudflare.com/v1/ACCOUNT_ID/GATEWAY_ID/openrouter`.
@@ -163,7 +163,7 @@ Addresses stay within their selected endpoint family. Changing an address cannot
 switch its authentication method or model spelling. Development source declares
 Messages for Claude Code, Responses for Codex and account Chat characterized
 with OpenCode, plus Auto Router Chat for OpenCode and native OpenRouter Chat
-for Kilo. Auto Router has one declared model. The other connections retain
+for Kilo and OpenCode. Auto Router has one declared model. The other connections retain
 manual model entry. These pairings require experimental capability consent.
 OpenCode's Responses driver cannot preserve gateway-only authentication for
 that endpoint. Copilot cannot preserve the required custom request policy; its

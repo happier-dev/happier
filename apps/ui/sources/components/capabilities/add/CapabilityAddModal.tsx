@@ -30,6 +30,7 @@ import { Text } from '@/components/ui/text/Text';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
+import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Modal } from '@/modal';
 import { CATALOG_SURFACE_CARD_DIMENSIONS } from '@/modal/components/card/commandSurfaceCard';
@@ -123,7 +124,12 @@ export function capabilityAddChrome(frame: Readonly<{ title: string; subtitle?: 
 }
 
 type BodyProps<Item> = CustomModalInjectedProps &
-  Readonly<{ config: CapabilityAddModalConfig<Item> }>;
+  Readonly<{
+    config: CapabilityAddModalConfig<Item>;
+    onRequestModeChange?: (select: () => void) => void;
+  }>;
+
+const ModeChangeRequestContext = React.createContext<BodyProps<unknown>['onRequestModeChange']>(undefined);
 
 /** Esc closes the open details before the dialog, wherever focus is (the dialog's layer encloses this one). */
 function useDismissDetail(enabled: boolean, onDismiss: () => void): void {
@@ -138,23 +144,26 @@ function useDismissDetail(enabled: boolean, onDismiss: () => void): void {
 /** Happier's primitives for the shared Add body; stable components, so tabs, lists and details keep their state. */
 const HOST_SLOTS: HappierCapabilityAddHost<IconName> = {
   Collection,
-  ModeTabs: ({ modes, activeKey, onSelect, accessibilityLabel, testID }) => (
-    <SegmentedTabBar
+  ModeTabs: function ModeTabs({ modes, activeKey, onSelect, accessibilityLabel, testID }) {
+    const requestModeChange = React.useContext(ModeChangeRequestContext);
+    return <SegmentedTabBar
       tabs={modes.map((mode) => ({
         id: mode.key,
         label: mode.label,
         testID: `${testID}:mode:${mode.key}`,
       }))}
       activeTabId={activeKey}
-      onSelectTab={onSelect}
+      onSelectTab={requestModeChange ? key => {
+        if (key !== activeKey) requestModeChange(() => onSelect(key));
+      } : onSelect}
       segmentSizing="content"
       // The modes sit on the dialog's title line (lab `m:mcp`): the compact segmented step, beside the title.
       compact
       iconPlacement="leading"
       role="tablist"
       accessibilityLabel={accessibilityLabel}
-    />
-  ),
+    />;
+  },
   Button: ({ title, display, loading, disabled, accessibilityHint, onPress, testID }) => (
     <RoundButton
       title={title}
@@ -226,7 +235,7 @@ export function CapabilityAddModalBody<Item>(
   const onPhone = useDeviceType() === 'phone';
   const labels = React.useMemo(addLabels, []);
   const { title, subtitle, testID } = config;
-  return (
+  return <ModeChangeRequestContext.Provider value={props.onRequestModeChange}>
     <HappierCapabilityAddBody<Item, IconName>
       config={config}
       onClose={onClose}
@@ -253,7 +262,7 @@ export function CapabilityAddModalBody<Item>(
       space={theme.space}
       hairlineColor={theme.colors.border.subtle}
     />
-  );
+  </ModeChangeRequestContext.Provider>;
 }
 
 /**
@@ -277,22 +286,24 @@ export function CapabilityListingDetail<Item>(props: Readonly<{
   const labels = React.useMemo(addLabels, []);
   const { config, item } = props;
   return (
-    <HappierCapabilityListingDetail<Item>
-      item={item}
-      itemKey={config.catalog.itemKey(item)}
-      renderDetail={config.renderDetail}
-      detailFooter={config.detailFooter}
-      detailScrollOffset={config.detailScrollOffset}
-      {...(config.onAdded === undefined ? {} : { onAdded: config.onAdded })}
-      onClose={props.onClose}
-      pushed={props.pushed}
-      phone={onPhone}
-      labels={labels}
-      host={HOST_SLOTS}
-      space={theme.space}
-      hairlineColor={theme.colors.border.subtle}
-      testID={config.testID}
-    />
+    <FloatingChromeClearedFrame style={{ flex: 1, minHeight: 0 }}>
+      <HappierCapabilityListingDetail<Item>
+        item={item}
+        itemKey={config.catalog.itemKey(item)}
+        renderDetail={config.renderDetail}
+        detailFooter={config.detailFooter}
+        detailScrollOffset={config.detailScrollOffset}
+        {...(config.onAdded === undefined ? {} : { onAdded: config.onAdded })}
+        onClose={props.onClose}
+        pushed={props.pushed}
+        phone={onPhone}
+        labels={labels}
+        host={HOST_SLOTS}
+        space={theme.space}
+        hairlineColor={theme.colors.border.subtle}
+        testID={config.testID}
+      />
+    </FloatingChromeClearedFrame>
   );
 }
 

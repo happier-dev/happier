@@ -4,7 +4,9 @@ import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1
 import { migrateRetainedSessionMetadataContextV1 } from '../context/sessionContextV1.js';
 import {
   createAccountScopedBlobOpener,
+  openAccountScopedPredecessorCiphertext,
   sealAccountScopedBlobCiphertext,
+  type AccountScopedOpenResult,
   type AccountScopedContentCryptoMaterial,
   type AdmittedAccountWritePolicy,
 } from '../../crypto/accountScopedCipher.js';
@@ -16,6 +18,7 @@ import {
   type SessionOwnerMetadataV1,
   type SessionOwnerMetadataEnvelopeV1,
   type OpenSessionOwnerMetadataEnvelopeV1Result,
+  type OpenSessionOwnerMetadataCiphertextV1Result,
 } from './sessionMetadataSchemasV1.js';
 
 // Crypto operations retain the incumbent entry point; portable schema consumers use the leaf.
@@ -76,7 +79,10 @@ export function openAdmittedSessionOwnerMetadataEnvelopeV1(params: Readonly<{
   material?: AccountScopedContentCryptoMaterial | null;
   /** A read's recovery history, for an envelope sealed under a predecessor root; opened with current material. */
   predecessorHistory?: RecoverySelectedResealHistory | null;
-}>): OpenSessionOwnerMetadataEnvelopeV1Result {
+}> & (
+  | Readonly<{ currentAlreadyTried?: false }>
+  | Readonly<{ currentAlreadyTried: true; predecessorHistory: RecoverySelectedResealHistory }>
+)): OpenSessionOwnerMetadataEnvelopeV1Result {
   const validated = validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1(params);
   if (!validated.ok) return validated;
   if (validated.envelope.t === 'plain') {
@@ -85,36 +91,52 @@ export function openAdmittedSessionOwnerMetadataEnvelopeV1(params: Readonly<{
   if (!params.material) {
     return { ok: false, reason: 'material_unavailable' };
   }
-  const ownerMetadata = createSessionOwnerMetadataOpenerV1(params.material, params.predecessorHistory ?? undefined)(
-    validated.envelope.c);
-  return ownerMetadata
-    ? { ok: true, ownerMetadata }
-    : { ok: false, reason: 'invalid_ciphertext' };
+  const ciphertext = validated.envelope.c;
+  return params.currentAlreadyTried
+    ? readOpenedOwnerMetadata(openAccountScopedPredecessorCiphertext({
+      kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND, ciphertext,
+    }, params.predecessorHistory))
+    : createSessionOwnerMetadataResultOpenerV1(params.material, params.predecessorHistory ?? undefined)(ciphertext);
 }
 
 export function openSessionOwnerMetadataV1(params: Readonly<{
   material: AccountScopedContentCryptoMaterial;
   ciphertext: string;
 }>): SessionOwnerMetadataV1 | null {
-  return createSessionOwnerMetadataOpenerV1(params.material)(params.ciphertext);
+  const opened = createSessionOwnerMetadataResultOpenerV1(params.material)(params.ciphertext);
+  return opened.ok ? opened.ownerMetadata : null;
 }
 
-/** Opens owner metadata using one key derivation for this reader's finite batch. */
+/** Nullable compatibility reader for callers that only consume successfully opened metadata. */
 export function createSessionOwnerMetadataOpenerV1(
   material: AccountScopedContentCryptoMaterial,
   predecessorHistory?: RecoverySelectedResealHistory,
 ): (ciphertext: string) => SessionOwnerMetadataV1 | null {
-  const open = createAccountScopedBlobOpener({ kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND, material, predecessorHistory });
-  return (ciphertext) => {
+  const open = createSessionOwnerMetadataResultOpenerV1(material, predecessorHistory);
+  return ciphertext => {
     const opened = open(ciphertext);
-    if (!opened || opened.kindTag !== 'canonical') return null;
-    try {
-      const parsed = createStoredReadSchema(SessionOwnerMetadataV1Schema).safeParse(migrateRetainedSessionMetadataContextV1(opened.value));
-      return parsed.success ? parsed.data : null;
-    } catch {
-      return null;
-    }
+    return opened.ok ? opened.ownerMetadata : null;
   };
+}
+
+/** Opens owner metadata using one key derivation for this reader's finite batch. */
+export function createSessionOwnerMetadataResultOpenerV1(
+  material: AccountScopedContentCryptoMaterial,
+  predecessorHistory?: RecoverySelectedResealHistory,
+): (ciphertext: string) => OpenSessionOwnerMetadataCiphertextV1Result {
+  const open = createAccountScopedBlobOpener({ kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND, material, predecessorHistory });
+  return ciphertext => readOpenedOwnerMetadata(open(ciphertext));
+}
+
+function readOpenedOwnerMetadata(opened: AccountScopedOpenResult): OpenSessionOwnerMetadataCiphertextV1Result {
+  if (!opened || opened.kindTag !== 'canonical') return { ok: false, reason: 'invalid_ciphertext' };
+  try {
+    const parsed = createStoredReadSchema(SessionOwnerMetadataV1Schema).safeParse(migrateRetainedSessionMetadataContextV1(opened.value));
+    if (parsed.success) return { ok: true, ownerMetadata: parsed.data };
+  } catch {
+    // Retained-context migration can also reject the opened shape.
+  }
+  return { ok: false, reason: 'update_required' };
 }
 
 export function rewrapSessionOwnerMetadataV1(params: Readonly<{

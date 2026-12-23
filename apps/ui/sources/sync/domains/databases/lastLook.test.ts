@@ -45,7 +45,7 @@ describe('device-local database last look', () => {
         createDatabaseStatsLastLook(scope, target).observe(observation('10', 1000), ['shown']);
         const partial = observation('20', 2000);
         partial.coverage = { status: 'partial', reasons: ['visibility_restricted'] };
-        expect(createDatabaseStatsLastLook(scope, target).observe(partial, ['shown']).comparison).toEqual({ status: 'unavailable', reason: 'partial_observation' });
+        expect(createDatabaseStatsLastLook(scope, target).observe(partial, ['shown']).comparison).toEqual({ status: 'unavailable', reason: 'visibility_restricted' });
         expect(createDatabaseStatsLastLook(scope, target).observe(observation('30', 3000), ['shown']).comparison).toMatchObject({ status: 'available', fromMs: 1000 });
         const reset = observation('2', 4000);
         reset.intervalBasis.statsResetAt = 'new-reset';

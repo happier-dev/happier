@@ -91,7 +91,7 @@ export function createLocalVoiceTtsController(options?: Readonly<{
     throw Object.assign(new Error('voice_tts_provider_unavailable'), { code: 'provider_unavailable' });
   };
   const controller: LocalVoiceTtsController = {
-    prepare: (ctx) => {
+    prepare: (ctx, onPlaybackReady) => {
       const preparedPlayback = createVoicePlaybackController();
       const register = preparedPlayback.registerStopper.captureAttempt!();
       let release!: () => void;
@@ -103,6 +103,8 @@ export function createLocalVoiceTtsController(options?: Readonly<{
       const outcome = dispatchSpeech({ ...ctx, registerPlaybackStopper: register, waitForPlayback,
         playback: async params => {
           if (!await waitForPlayback()) return;
+          onPlaybackReady?.();
+          onPlaybackReady = undefined;
           await playAudioBytesWithStopper(params);
         },
       }).then(() => null, (error: unknown) => ({ error }));
@@ -180,7 +182,7 @@ function ensureSharedController(): LocalVoiceTtsController {
 
 // Provider declarations are read on first use, after the storage/runtime import graph has loaded.
 export const localVoiceTtsController: LocalVoiceTtsController = {
-  prepare: (ctx) => ensureSharedController().prepare(ctx),
+  prepare: (ctx, onPlaybackReady) => ensureSharedController().prepare(ctx, onPlaybackReady),
   speak: (ctx) => ensureSharedController().speak(ctx),
   say: (ctx) => ensureSharedController().say(ctx),
   stopSay: () => sharedController?.stopSay() ?? false,

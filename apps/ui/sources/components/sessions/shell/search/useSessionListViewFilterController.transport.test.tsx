@@ -36,6 +36,8 @@ import { clearSessionListViewFilterRetentionForTests } from './useSessionListVie
 import { SessionListFilterControl, SessionListMissingHomesNotice } from './SessionListFilterControl';
 import { SessionListSearchChrome } from './SessionListSearchChrome';
 import { resolveSessionListViewEmptyState } from '../sessionListViewEmptyStateModel';
+import { SessionListViewEmptyState } from '../SessionListViewEmptyState';
+import { useSessionListPaneProjection } from '../useSessionListPaneProjection';
 import { useSessionListRowsByServerId, useSessionOrganizationProjections } from '@/sync/domains/state/storage';
 import { useSessionListSpaceChrome } from './useSessionListSpaceChrome';
 import type { SessionSpaceDrop } from './SessionSpaceTabDropZone';
@@ -77,6 +79,113 @@ vi.mock('socket.io-client', async importOriginal =>
 afterEach(() => { standardCleanup(); clearSessionListViewFilterRetentionForTests(); });
 
 describe('saved Session spaces through the mounted query transport', () => {
+    it.each(['inactive member', 'empty saved Space'] as const)('uses scoped evidence for an empty active-only query (%s)', async (scenario) => {
+        const boundary = await createSessionListQuerySourceHarness();
+        const home = boundary.serverIds[0]!;
+        const accountId = boundary.accountId(home);
+        const isEmptySpace = scenario === 'empty saved Space';
+        const spaceFilter = normalizeSessionListFilterV1({
+            homeServerIds: [home], scope: 'my_work', show: ['sessions'],
+            tagIds: { include: [{ serverId: home, tagId: 'space-tag' }], exclude: [] },
+        });
+        try {
+            await boundary.http.selectHomes([home]);
+            const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true,
+                filteredListing: { enabled: true, membershipSelectorVersion: 1 } } } });
+            for (const path of ['/v1/features', '/v1/features/authenticated']) boundary.http.answer(home, path, { body: features });
+            await getServerFeaturesSnapshot({ serverId: home, force: true });
+            const settings = settingsParse({ ...storage.getState().settings, hideInactiveSessions: true,
+                collectionSpacesV1: { v: 1, spaces: [{ entityKind: 'sessionWork', id: 'empty-space', name: 'Empty Space',
+                    icon: { kind: 'icon', name: 'list' }, filter: spaceFilter, includeNeedsYouEverywhere: false,
+                    membership: { mode: 'filter_or_manual', tags: [] } }] } });
+            boundary.http.answer(home, '/v2/account/settings', { body: AccountSettingsV2GetResponseSchema.parse({
+                content: { t: 'plain', v: settings }, version: 2,
+            }) });
+            storage.setState({ settings, settingsVersion: 2, settingsScope: { serverId: home, accountId } });
+            const session = createSessionFixture({ id: 'ordinary-session', serverId: home, ownerAccountId: accountId, active: false });
+            const viewer = createSessionOwnerViewerFixture(session);
+            storage.getState().applyServerScopedSessionListRows(home, [createSessionListRenderableSessionFixture({
+                id: session.id, active: session.active, ownerAccountId: accountId, viewer,
+            })], { source: 'ordinary', mode: 'replace' });
+            boundary.http.answer(home, '/v2/sessions/query', { select(input) {
+                const query = SessionListQueryV1Schema.parse(input);
+                const includesOrdinarySession = query.membership === undefined && (query.includeInactive || session.active);
+                const sessions = includesOrdinarySession ? [{
+                    ...createPlainSessionCurrentProjectionRecordFixture({ id: session.id, active: session.active, metadata: session.metadata }), viewer,
+                }] : [];
+                return { body: createSessionListSourceFixture({ sessions, nextCursor: null, hasNext: false,
+                    attentionNextCursor: null, attentionHasNext: false }) };
+            } });
+            const beforeMount = boundary.http.requests.length;
+            let current!: {
+                controller: ReturnType<typeof useSessionListViewFilterController>;
+                navigation: ReturnType<typeof useSessionListSpaceNavigation>;
+                state: ReturnType<typeof useSessionListPaneProjection>;
+            };
+            function MountedQuery() {
+                const controller = useSessionListViewFilterController('active', undefined, 'sessions');
+                const navigation = useSessionListSpaceNavigation(controller);
+                const state = useSessionListPaneProjection('all', controller);
+                current = { controller, navigation, state };
+                return state.queryPresentation ? <SessionListViewEmptyState
+                    presentation={state.queryPresentation}
+                    visibleSessionCount={state.summary.sessionCount}
+                    filters={controller.filters}
+                    defaults={controller.defaultFilters}
+                    viewContext={controller.viewContext}
+                    includeInactive={controller.includeInactive}
+                    hasHiddenInactiveSessions={state.hasHiddenInactiveSessions}
+                    emptySpaceName={controller.activeSpace?.name}
+                    onRetry={() => {}}
+                    onLoadMore={() => {}}
+                    onClearFilters={controller.resetFilters}
+                    onBrowseAllAccessible={controller.resetFilters}
+                    onShowInactive={() => controller.setIncludeInactive(true)}
+                /> : null;
+            }
+            const pane = await renderScreen(<MountedQuery />);
+            try {
+                if (isEmptySpace) {
+                    await waitForSessionListQueryState(() => expect(current.controller.spacesReady).toBe(true));
+                    await act(async () => { expect(await current.navigation.selectSpace('empty-space')).toBe(true); });
+                }
+                await waitForSessionListQueryState(() => {
+                    expect(current.state.queryPresentation).toMatchObject({ kind: 'ready', complete: true });
+                    expect(current.state.summary.sessionCount).toBe(0);
+                });
+                const { controller, state } = current;
+                const requested = boundary.http.requests.filter(request => request.path === '/v2/sessions/query').at(-1);
+                expect(requested?.input).toMatchObject({ includeInactive: false });
+                if (isEmptySpace) expect(requested?.input).toMatchObject({ membership: { filter: { tagIds: { include: ['space-tag'] } } } });
+                expect(state.hasHiddenInactiveSessions).toBe(!isEmptySpace);
+                expect(state.showEmptyState).toBe(false);
+                expect(resolveSessionListViewEmptyState({
+                    presentation: state.queryPresentation!, visibleSessionCount: 0, filters: controller.filters,
+                    defaults: controller.defaultFilters, viewContext: controller.viewContext, includeInactive: controller.includeInactive,
+                    hasHiddenInactiveSessions: state.hasHiddenInactiveSessions, emptySpaceName: controller.activeSpace?.name,
+                })).toMatchObject(isEmptySpace
+                    ? { titleKey: 'sessionsList.querySpaceEmptyTitle', action: null }
+                    : { titleKey: 'settingsFeatures.hiddenInactiveSessionsEmptyStateTitle', action: 'show_inactive' });
+                const clearFilter = 'session-list-query-action:show_inactive';
+                if (isEmptySpace) {
+                    expect(pane.findByTestId(clearFilter)).toBeNull();
+                } else {
+                    const beforeClear = boundary.http.requests.length;
+                    await pane.pressByTestIdAsync(clearFilter);
+                    await waitForSessionListQueryState(() => {
+                        expect(current.state.queryPresentation).toMatchObject({ kind: 'ready', complete: true });
+                        expect(current.state.summary.sessionCount).toBe(1);
+                    });
+                    expect(boundary.http.requests.slice(beforeClear).filter(request => request.path === '/v2/sessions/query'))
+                        .toContainEqual(expect.objectContaining({ input: expect.objectContaining({ includeInactive: true }) }));
+                    expect(storage.getState().settings.hideInactiveSessions).toBe(true);
+                }
+                expect(boundary.http.requests.slice(beforeMount)
+                    .filter(request => request.path === '/v2/account/settings' && request.method !== 'GET')).toEqual([]);
+            } finally { await pane.unmount(); }
+        } finally { await boundary.dispose(); }
+    });
+
     it.each(['matching', 'empty'] as const)('keeps the My work clauses when its only saved Home is gone (%s)', async outcome => {
         const boundary = await createSessionListQuerySourceHarness();
         const home = boundary.serverIds[0]!;

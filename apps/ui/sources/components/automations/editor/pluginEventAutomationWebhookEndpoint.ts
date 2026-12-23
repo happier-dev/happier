@@ -194,8 +194,8 @@ export async function ensurePluginEventAutomationWebhookEndpoint(params: Readonl
  * Re-reads an already-ensured endpoint through its canonical owner so an Event
  * edit can name the exact endpoint materialization again and re-disclose the
  * public URL. It never re-ensures, never mints a credential, and never accepts
- * an endpoint whose routing, plugin, or routing source instance disagrees with
- * the definition being edited.
+ * an endpoint whose plugin or source instance disagrees with the definition being
+ * edited. An endpoint may belong to the Account or to a provider installation.
  */
 export async function readPluginEventAutomationWebhookEndpoint(params: Readonly<{
     webhookEndpointId: string;

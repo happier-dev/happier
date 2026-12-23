@@ -17,6 +17,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -29,8 +30,12 @@ import { deriveReadOnlyTranscriptInteraction } from '@/components/sessions/trans
 import { COMPOSER_SETTLED_APPROVAL_PRESENTATIONS, TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from './transcriptSettledApprovalPresentations';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { buildDiscussionRequesterApprovalArtifact } from '@/dev/testkit/fixtures/discussionRequesterApprovalArtifact';
+import { buildSettledSignedSessionApprovalOrigin } from '@/dev/testkit/fixtures/signedSessionApprovalOrigin';
 import { createSessionSurfaceNoteDocumentV1 } from '@happier-dev/protocol/sessions/board';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { t } from '@/text';
 import { UserProfileSchema } from '@happier-dev/protocol/social/friends';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -82,7 +87,11 @@ vi.mock('expo-router', async () => {
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    const actualText = await vi.importActual<typeof import('@/text')>('@/text');
     return createTextModuleMock({ translate: (key, params) => {
+        if (key === 'actionPresentation.title' && params?.actionId === SECRET_REQUEST_ACTION_ID_V1) {
+            return actualText.t(key, params as Parameters<typeof actualText.t<'actionPresentation.title'>>[1]);
+        }
         if (key === 'workflows.triggers.checks.consentFacts' && params && 'name' in params) return `Set up by ${params.name}`;
         if (key === 'workflows.triggers.checks.consentTitle' && params && 'workflow' in params) return String(params.workflow);
         if (key === 'approvals.failureNotRun' && params && 'action' in params) return `approvals.failureNotRun:${String(params.action)}`;
@@ -334,6 +343,26 @@ describe('ApprovalPromptCard', () => {
         />, createApprovalTestSource());
     }
 
+    it('uses the Action title in the Session private-entry tray', async () => {
+        const action = getActionSpec(SECRET_REQUEST_ACTION_ID_V1);
+        const actionArgs = { purpose: 'Read an authorized test value', delivery: { kind: 'session_commands', variable: 'TEST_VALUE' } };
+        const summary = buildApprovalPreviewSummary(action, actionArgs);
+        const request = ApprovalRequestSchema.parse({
+            ...approvalRequest(),
+            actionId: action.id,
+            actionArgs,
+            summary,
+            preview: { summary },
+        });
+        await seedApproval(request);
+        const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+            artifact={approvalArtifact(homeId)}
+            approval={request} sessionId="session-1" canApprove confidentialTray={{ serverId: homeId }}
+        />, createApprovalTestSource());
+        expect(screen.getTextContent()).toContain(action.title);
+        expect(screen.getTextContent()).not.toContain(summary);
+    });
+
     it('shows the admitted approval profile on an ordinary held send', async () => {
         const { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } = await import('@happier-dev/protocol/actions/approvalProfiles');
         const request = ApprovalRequestSchema.parse({
@@ -346,9 +375,9 @@ describe('ApprovalPromptCard', () => {
             } },
         });
         const screen = await renderCard(request);
-        expect(screen.getTextContent()).toContain('External / Restricted');
+        expect(screen.getTextContent()).toContain('approvalProfilePage.externalRestrictedTitle');
         const ordinary = await renderCard({ ...request, approval: { result: 'required' } }, { serverId: headerHomeId });
-        expect(ordinary.getTextContent()).not.toContain('External / Restricted');
+        expect(ordinary.getTextContent()).not.toContain('approvalProfilePage.externalRestrictedTitle');
     });
 
     const WORKFLOW_RUN_ID = '00000000-0000-4000-8000-000000000001';
@@ -522,9 +551,53 @@ describe('ApprovalPromptCard', () => {
         expect(daemonRpc).not.toHaveBeenCalled();
     });
 
+    describe('the permission a Run start asks for', () => {
+        /** The real executor parses the Agent's call and stores the request; only storage is a boundary. */
+        async function storedRunStart(actionId: 'subagents.delegate.start' | 'subagents.plan.start', permissionMode?: string): Promise<ApprovalRequestV2> {
+            const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+            let stored: ApprovalRequestV2 | null = null;
+            const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+                approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'approval-1' }; },
+                // What the calling Machine reads about its own Session before any start it asks for.
+                resolveAgentStartContext: async () => ({ caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+                  baseline: { machineId: 'machine-exact', directory: '/repo', configuration: { permissionMode: 'yolo',
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } },
+                  ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'yolo' }),
+            }));
+            expect(await executor.execute(actionId, { backendTargetKeys: ['agent:claude'], instructions: 'Summarise the release notes',
+                ...(permissionMode === undefined ? {} : { permissionMode }) }, {
+                serverId: homeId, runtimeAccountId: 'account-1', surface: 'agent', authority: 'account_automation',
+                actionRequestId: 'run-start-permission', defaultSessionId: 'session-1', defaultSessionMachineId: 'machine-exact',
+                callerPermissionMode: 'yolo', actionCaller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+                actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }),
+            })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+            return stored!;
+        }
+
+        it.each([
+            ['subagents.delegate.start', 'read_only', 'agentInput.permissionMode.readOnly', 'agentInput.permissionMode.readOnlyDescription'],
+            ['subagents.delegate.start', 'auto', 'agentInput.permissionMode.safeYolo', 'agentInput.permissionMode.safeYoloDescription'],
+            ['subagents.delegate.start', 'safe-yolo', 'agentInput.permissionMode.safeYolo', 'agentInput.permissionMode.safeYoloDescription'],
+            ['subagents.delegate.start', 'no_tools', 'llmTaskRunner.permission.no_tools', null],
+            // Left out: the start itself records the one it always runs with.
+            ['subagents.plan.start', undefined, 'agentInput.permissionMode.readOnly', 'agentInput.permissionMode.readOnlyDescription'],
+        ] as const)('%s with %s: the card says the permission and its limit before Details', async (actionId, asked, label, note) => {
+            const approval = await storedRunStart(actionId, asked);
+            const screen = await renderCard(approval, { chrome: 'inline' });
+            const shut = screen.getTextContent();
+            expect(shut).toContain(t(label));
+            if (note) expect(shut.indexOf(t(note))).toBeGreaterThan(-1);
+            else expect(shut).not.toContain(t('agentInput.permissionMode.readOnlyDescription'));
+            expect(shut.indexOf(t(note ?? label))).toBeLessThan(shut.indexOf(t('approvals.details')));
+            expect(shut).not.toContain('Summarise the release notes');
+            expect(screen.findByTestId('approval-prompt-approve')).not.toBeNull();
+            await screen.unmount();
+        });
+    });
+
     describe('the settled receipt of where an approved call\'s result went', () => {
         /** The real executor creates, decides, executes and stores the delivery receipt; only storage and Session IO are boundaries. */
-        async function producerSettledApproval(status: 'held' | 'rejected' | 'outcomeUnknown' | 'accepted'): Promise<ApprovalRequestV2> {
+        async function producerSettledApproval(status: 'held' | 'rejected' | 'outcomeUnknown' | 'accepted', refusedByHome = false): Promise<ApprovalRequestV2> {
             const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
             const { materializeActionRequestAttributionV1 } = await import('@happier-dev/protocol/actions/actionRequestAttributionV1');
             const { isApprovalExecutionOriginCurrentForAccountContext } = await import('@/sync/ops/actions/defaultActionExecutor');
@@ -536,6 +609,10 @@ describe('ApprovalPromptCard', () => {
                 isApprovalExecutionOriginCurrent: async ({ origin, reportStale }) => isApprovalExecutionOriginCurrentForAccountContext({
                     origin, accountServerId: homeId, accountId: 'account-1', reportStale }),
                 sessionStateFieldSet: async () => ({ ok: true }),
+                // The Home answers this before it forwards a call to a computer that just went offline.
+                ...(refusedByHome ? { approvalRequestOutcomePublication: async () => { throw createRpcCallError({ error: 'Forbidden',
+                    errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false, failureCause: { phase: 'rpc.admission.machine',
+                        errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 } }); } } : {}),
                 sessionSendMessage: async ({ localId }) => status === 'held'
                     ? { status, localId: localId!, code: 'session_input_target_unavailable', failureCause: {
                         phase: 'session.input.admission', errorClass: 'Error', errorCode: 'held_by_person', httpStatus: null } }
@@ -543,14 +620,15 @@ describe('ApprovalPromptCard', () => {
                         : status === 'outcomeUnknown' ? { status, localId: localId!, code: 'session_input_settlement_outcome_unknown' }
                             : { status, localId: localId! },
             });
-            const context = { serverId: homeId, runtimeAccountId: 'account-1' };
+            // A running Session knows its Home's identity, and the deciding app compares it before sending anything.
+            const context = { serverId: homeId, serverIdentityId: 'srv_stable-home-a', runtimeAccountId: 'account-1' };
             expect(await executor.execute('session.title.set', { title: 'Review the API' }, {
                 ...context, surface: 'agent', authority: 'account_automation', actionRequestId: `card-delivery-${status}`,
                 defaultSessionId: 'session-1', defaultSessionMachineId: 'machine-exact',
                 actionCaller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
                 actionRequestAttributionV1: materializeActionRequestAttributionV1({ requestRef: 'person-input',
-                    requester: { serverId: homeId, accountId: 'account-1' },
-                    persona: { serverId: homeId, sessionId: 'session-1' }, origin: null }),
+                    requester: { serverId: 'srv_stable-home-a', accountId: 'account-1' },
+                    persona: { serverId: 'srv_stable-home-a', sessionId: 'session-1' }, origin: null }),
                 actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
                     'session.title.set': { approvalRequiredSurfaces: ['agent'] } } }),
             })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
@@ -574,6 +652,108 @@ describe('ApprovalPromptCard', () => {
             if (reason) expect(screen.getTextContent()).toContain(t(reason));
             else expect(screen.findByTestId('approval-prompt-delivery-reason')).not.toBeNull();
             expect(screen.findByTestId('approval-prompt-approve')).toBeNull();
+            await screen.unmount();
+        });
+
+        it.each(['rejected', 'outcomeUnknown'] as const)('sends only the answer again after %s: two quick presses are one, then the line says Sent', async status => {
+            const approval = await producerSettledApproval(status);
+            const answers: unknown[] = [];
+            let settle!: () => void;
+            const arrived = new Promise<void>(resolve => { settle = resolve; });
+            daemonRpc.mockImplementation(async request => {
+                answers.push(request);
+                await arrived;
+                return { ok: true, result: { ok: true, status: 'executed', execution: approval.execution,
+                    delivery: { status: 'accepted', localId: 'approval-result:approval-1' } } };
+            });
+            const screen = await renderCard(approval, { chrome: 'inline' });
+            const button = screen.findByTestId('approval-prompt-send-again')!;
+            expect(button.props.accessibilityLabel).toBe(t('session.pendingMessages.actions.sendAgain'));
+            await act(async () => { button.props.onPress(); button.props.onPress(); });
+            settle();
+            await vi.waitFor(() => expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel)
+                .toBe(t('session.askRecord.sent')));
+            expect(answers).toHaveLength(1);
+            expect(answers).toEqual([expect.objectContaining({ method: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED })]);
+            expect(screen.findByTestId('approval-prompt-send-again')).toBeNull();
+            expect(readApproval()).toMatchObject({ status: 'executed', execution: approval.execution });
+            await screen.unmount();
+        });
+
+        it('says it is still not sent and can be pressed again', async () => {
+            const approval = await producerSettledApproval('rejected');
+            daemonRpc.mockResolvedValue({ ok: true, result: { ok: true, status: 'executed', execution: approval.execution,
+                delivery: { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false, failureCause: {
+                    phase: 'approval.result.delivery', errorClass: 'Error', errorCode: 'machine_offline', httpStatus: null } } } });
+            const screen = await renderCard(approval, { chrome: 'inline' });
+            await screen.pressByTestIdAsync('approval-prompt-send-again');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.machineOfflineNoticeTitle')));
+            expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([expect.objectContaining({ method: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED })]);
+            expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel).toBe(t('session.askRecord.notSent'));
+            expect(screen.findByTestId('approval-prompt-send-again')?.props.disabled).not.toBe(true);
+            await screen.unmount();
+        });
+
+        it.each(['held', 'accepted'] as const)('offers no second send for a %s answer', async status => {
+            const screen = await renderCard(await producerSettledApproval(status), { chrome: 'inline' });
+            expect(screen.findByTestId('approval-prompt-send-again')).toBeNull();
+            await screen.unmount();
+        });
+
+        it('offers no second send to a viewer who may not decide here', async () => {
+            const approval = await producerSettledApproval('rejected');
+            await seedApproval(approval);
+            const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard artifact={approvalArtifact(homeId)}
+                approval={approval} sessionId="session-1" canApprove={false} canApprovePermissions={false} chrome="inline" />, createApprovalTestSource());
+            expect(screen.findByTestId('approval-prompt-delivery')).not.toBeNull();
+            expect(screen.findByTestId('approval-prompt-send-again')).toBeNull();
+            await screen.unmount();
+        });
+
+        it('says Not sent, not unsure, when the Home refused an offline computer', async () => {
+            const screen = await renderCard(await producerSettledApproval('rejected', true), { chrome: 'inline' });
+            expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel).toBe(t('session.askRecord.notSent'));
+            expect(screen.findByTestId('approval-prompt-send-again')).not.toBeNull();
+            await screen.unmount();
+        });
+
+        /** The app's own row for the computer that asked; the Home's inventory is the only thing a test supplies. */
+        function listAskingComputer(computer: 'removed' | 'replaced' | 'offline' | 'unknown') {
+            const machine = createMachineFixture({ id: computer === 'unknown' ? 'another-machine' : 'machine-exact', active: false,
+                activeAt: 1, presenceProtocolVersion: 1, ...(computer === 'removed' ? { revokedAt: 2 } : {}),
+                ...(computer === 'replaced' ? { replacedByMachineId: 'machine-next', replacedAt: 2 } : {}) });
+            storage.getState().applyMachines([machine], true, { sourceServerId: homeId });
+        }
+
+        it.each([
+            ['removed', 'rejected', 'machine.removedMachine'], ['replaced', 'rejected', 'machine.replacedMachine'],
+            ['removed', 'outcomeUnknown', 'machine.removedMachine'],
+            ['offline', 'rejected', null], ['unknown', 'rejected', null],
+        ] as const)('offers Send again only while the asking computer could still get it: %s after %s', async (computer, status, gone) => {
+            listAskingComputer(computer);
+            const screen = await renderCard(await producerSettledApproval(status), { chrome: 'inline' });
+            expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel)
+                .toBe(t(status === 'rejected' ? 'session.askRecord.notSent' : 'session.askRecord.unsure'));
+            expect(screen.findByTestId('approval-prompt-send-again') === null).toBe(gone !== null);
+            const reason = screen.findByTestId('approval-prompt-delivery-reason')?.props.children;
+            if (gone) expect(reason).toBe(t(gone));
+            else expect([t('machine.removedMachine'), t('machine.replacedMachine')]).not.toContain(reason);
+            await screen.unmount();
+        });
+
+        it('keeps Send again for a signed request, whose answer follows its Session to another computer', async () => {
+            listAskingComputer('removed');
+            // It names the same asking computer as the rows above, so only the signature tells the two apart.
+            const origin = buildSettledSignedSessionApprovalOrigin({ serverId: homeId, serverIdentityId: 'srv_stable-home-a',
+                accountId: 'account-1', sessionId: 'session-1', machineId: 'machine-exact', installationId: 'installation-exact', reason: 'Investigating' });
+            expect(origin.requesterSessionMachineId).toBe('machine-exact');
+            const screen = await renderCard(ApprovalRequestV2Schema.parse({ v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3,
+                createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent', approval: { flow: 'deferred', result: 'required' },
+                executionOriginV1: origin, actionId: 'session.status.set_reason', actionArgs: null, summary: 'Set status',
+                decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' },
+                execution: { executedAtMs: 3, ok: true, result: { ok: true, sessionId: 'session-1', reason: 'Investigating', version: 2 } },
+                delivery: { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false } }), { chrome: 'inline' });
+            expect(screen.findByTestId('approval-prompt-send-again')).not.toBeNull();
             await screen.unmount();
         });
 
@@ -805,7 +985,7 @@ describe('ApprovalPromptCard', () => {
             executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
                 caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
                 serverId: homeId, sessionId: 'session-1', actionId: 'action.invoke', requestId: 'request-1' },
-            summary: 'Update this lead’s stage?',
+            summary: 'Update this lead’s stage?', detail: 'The lead moves in your pipeline.',
             ...(scenario === 'detached UI' ? {
                 requestedSurface: 'ui',
                 replayPlacement: { serverId: homeId, machineId: 'machine-1' },
@@ -824,6 +1004,9 @@ describe('ApprovalPromptCard', () => {
         />, createApprovalTestSource());
         expect(screen.findByTestId('approval-prompt-card')).toBeTruthy();
         expect(screen.getTextContent()).toContain('Update this lead’s stage?');
+        // The card says what the press does, in the author's words, never the Action's id.
+        expect(screen.getTextContent()).toContain('The lead moves in your pipeline.');
+        expect(screen.getTextContent()).not.toContain('dev.leads-fixture/actions/update-stage');
         if (scenario === 'detached UI') {
             expect(screen.findByTestId('approval-prompt-approve')).toBeNull();
             expect(screen.getTextContent()).toContain('approvals.cannotRun');
@@ -835,6 +1018,50 @@ describe('ApprovalPromptCard', () => {
             expect(screen.findByTestId('approval-prompt-execution-failure')).toBeTruthy();
             expect(screen.getTextContent()).not.toContain('approval_execution_failed');
         }
+    });
+
+    it.each([
+        { dangerLevel: 'safe', question: false, readable: true },
+        // The daemon ignores a safe Action's own question.
+        { dangerLevel: 'safe', question: true, readable: true },
+        { dangerLevel: 'writesRemote', question: true, readable: true },
+        { dangerLevel: 'safe', question: false, readable: false },
+    ])('names a contributed Action, says what it does and shows every value (%o)', async ({ dangerLevel, question, readable }) => {
+        const declared = question && dangerLevel !== 'safe';
+        const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const { PluginProjectedActionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const action = PluginProjectedActionV2Schema.parse({ id: 'tasks/create', pluginId: 'acme.tasks', occurrenceId: 'acme-tasks-1',
+            title: 'Create a task', description: 'Creates a task in the selected place.', dangerLevel, scopes: ['global'],
+            surfaces: ['agent'], execution: { target: 'daemon' }, placementBindings: [],
+            inputHints: { fields: [{ path: 'title', title: 'Title', widget: 'text' }] },
+            ...(question ? { confirmation: { title: 'Create this task?' } } : {}) });
+        // An older daemon wrote this fixed sentence when it asked no declared question.
+        const summary = declared ? 'Create this task?' : 'Action approval required';
+        const approval = TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent' }, requestedSurface: 'agent', secretInputPaths: [],
+            qualifiedActionId: 'acme.tasks/actions/tasks/create', input: { v: 1, title: 'task', env: 'production' },
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary });
+        const screen = await renderWithSessionTranscriptSource(<AppShellPluginUiProjectionValueProvider value={{
+            pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, actionsById: readable ? { 'acme.tasks/tasks/create': action } : {} }, pluginBrowserProjection: null,
+            phase: 'current', interactionEnabled: true, machineId: null, serverId: null,
+            platform: 'web', accountLifetime: null, reloadConnectedAccountProjection() {},
+            clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
+        }}><ApprovalPromptCard artifact={{ id: 'target-approval', header: { title: summary, kind: 'target_action_approval.v1',
+            approvalStatus: 'open', sessionId: 'session-1', serverId: homeId } }} approval={approval} sessionId="session-1" canApprove chrome="inline" />
+        </AppShellPluginUiProjectionValueProvider>, createApprovalTestSource());
+        const text = screen.getTextContent();
+        expect(text).toContain(!readable ? 'Action approval required' : declared ? 'Create this task?' : 'Create a task');
+        expect(text.includes('approvals.fromPluginText')).toBe(readable && !declared);
+        // The value stands on the card although the description holds the same word.
+        expect(text).toContain('Title');
+        expect(text).toContain('task');
+        for (const id of ['approvals.details-disclosure', 'approvals.technical-details']) await expandDisclosureAsync(screen.findAllByTestId(id));
+        // A value without a label stays in view, and the exact Action can always be told.
+        expect(screen.getTextContent()).toContain('production');
+        expect(screen.getTextContent()).toContain('acme.tasks/actions/tasks/create');
     });
 
     it('says why a Workflow asks on a plugin Action request too', async () => {
@@ -1137,8 +1364,11 @@ describe('ApprovalPromptCard', () => {
         expect(text).toContain('session.collaboration.discussion.draftReview.onlyYou');
         expect(text).toContain('session.collaboration.discussion.draftReview.post');
         expect(text).toContain('session.collaboration.discussion.draftReview.decline');
-        // The Action's operands wait behind Details instead of leading the card.
+        // The Action's operands wait behind Details instead of leading the card, and never repeat the answer.
         expect(text).not.toContain('Durable message identity');
+        const answer = String(screen.findByTestId('approval-prompt-discussion-draft')?.props.children);
+        expect(answer.length).toBeGreaterThan(0);
+        expect(text.split(answer)).toHaveLength(2);
     });
 
     it('reads a summary that only repeats the Action title once', async () => {
@@ -1275,12 +1505,12 @@ describe('ApprovalPromptCard', () => {
         expect(routerPushSpy).toHaveBeenCalledWith('/session/session-1?jumpSeq=10');
     });
 
-    it('places the primary approve action before the reject action', async () => {
+    it('places the primary approve action last, after the reject action', async () => {
         const screen = await renderCard(approvalRequest());
         const order = collectRenderedTestIds(screen.tree.toJSON());
         expect(order.indexOf('approval-prompt-approve')).toBeGreaterThanOrEqual(0);
         expect(order.indexOf('approval-prompt-reject')).toBeGreaterThanOrEqual(0);
-        expect(order.indexOf('approval-prompt-approve')).toBeLessThan(order.indexOf('approval-prompt-reject'));
+        expect(order.indexOf('approval-prompt-approve')).toBeGreaterThan(order.indexOf('approval-prompt-reject'));
     });
 
     it('approves through the real Action front door and Artifact decision owner', async () => {
@@ -1297,6 +1527,33 @@ describe('ApprovalPromptCard', () => {
         await expectDecision('reject');
         expect(readApproval().status).toBe('rejected');
         expect(runtimePermissionDecisionSpy).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { asker: 'the viewer', accountId: 'account-1', createdBy: { surface: 'cli' as const, sessionId: 'session-1' },
+            label: 'approvals.cancelRequest', status: 'canceled' },
+        { asker: 'another person', accountId: 'account-2', createdBy: { surface: 'cli' as const, sessionId: 'session-1' },
+            label: 'common.decline', status: 'rejected' },
+        { asker: 'an agent signed in as the viewer', accountId: 'account-1',
+            createdBy: { surface: 'agent' as const, sessionId: 'session-1', agentId: 'codex' }, label: 'common.decline', status: 'rejected' },
+    ])('answers a request from $asker as the Inbox does', async ({ accountId, createdBy, label, status }) => {
+        const request = localUiApprovalRequest();
+        const surface = createdBy.surface;
+        const approval = ApprovalRequestV2Schema.parse({ ...request, createdBy, requestedSurface: surface,
+            executionOriginV1: { ...request.executionOriginV1, surface, accountId } });
+        storage.setState({ profileScope: { serverId: homeId, accountId: 'account-1' } });
+        const previous = getAppliedActiveServerSnapshot();
+        const available = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        try {
+            const screen = await renderCard(approval);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(label), { timeout: 5_000 });
+            await screen.pressByTestIdAsync('approval-prompt-reject');
+            await vi.waitFor(() => expect(readApproval().status).toBe(status), { timeout: 5_000 });
+            await screen.unmount();
+        } finally {
+            publishAppliedActiveServerSnapshot(previous, available);
+        }
     });
 
     it('routes a V2 durable approval through this device profile for the same stable Home', async () => {
@@ -1324,7 +1581,8 @@ describe('ApprovalPromptCard', () => {
             expect(envelope.input).toEqual({ artifactId: 'approval-1', decision: 'approve',
                 serverIdentityId: 'srv_stable-home-a', originServerId: 'local-A' });
             return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.decide',
-                requestId: envelope.requestId, execution: { ok: false, errorCode: 'approval_stale', error: 'approval_stale' } }) };
+                requestId: envelope.requestId, execution: { ok: false, errorCode: 'approval_stale', error: 'approval_stale',
+                    effectAttempted: false, details: { reason: 'home_changed' } } }) };
         } });
         const screen = await renderCard(daemonApprovalRequest());
         await screen.pressByTestIdAsync('approval-prompt-approve');
@@ -1332,8 +1590,9 @@ describe('ApprovalPromptCard', () => {
         expect(home.requestsFor('/v1/actions/approval.request.decide')[0]?.serverId).toBe(homeId);
         expect(daemonRpc).not.toHaveBeenCalled();
         expect(home.requests.filter(request => request.path.includes('/sessions/'))).toEqual([]);
-        const { Modal } = await import('@/modal');
-        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'approvals.staleFailure'));
+        // The refusal is recorded, so the card settles on it (owner ruling C3) and nothing is sent again.
+        await vi.waitFor(() => expect(screen.findByTestId('approval-prompt-approve')).toBeFalsy());
+        expect(home.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(1);
     });
 
     it('settles a recorded stale decision on the card itself, with no modal repeating it', async () => {

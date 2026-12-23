@@ -3,6 +3,7 @@ import { Animated, Platform, StyleSheet, View } from 'react-native';
 
 import { useAuth } from '@/auth/context/AuthContext';
 import { useCurrentRoutePathname } from '@/components/appShell/workspace/currentRouteLocation';
+import { isHomePathname } from '@/components/appShell/workspace/workspaceRoutes';
 import {
     beginHomeArrival,
     cancelHomeArrival,
@@ -17,6 +18,7 @@ import {
 import { HorizontalSafeAreaRoot } from '@/components/navigation/safeArea/HorizontalSafeArea';
 import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { useArrivalFade, WelcomeArrivalFadeContext } from '@/components/onboarding/unauthShell/useArrivalFade';
+import { PersonalHomeBootstrapRequestContext } from '@/components/personalHome/bootstrap/personalHomeBootstrapRequest';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { UpdatesSummaryProvider } from '@/updates/updatesSummaryContext';
 import { useRouteContextBridge, type RouteContextBridge } from '@/utils/navigation/routeContextBridge';
@@ -31,7 +33,6 @@ const PAGE_DISSOLVE = {
     ...HOME_ARRIVAL_PAGE_DISSOLVE,
     holdMs: HOME_ARRIVAL_MOVE_MS - HOME_ARRIVAL_PAGE_DISSOLVE.delayMs - HOME_ARRIVAL_PAGE_DISSOLVE.durationMs,
 };
-const HOME_PATHNAMES: ReadonlySet<string> = new Set(['/', '/home']);
 
 type Welcome = Readonly<{
     /** Its route is the one on screen. A route opened over it hides Welcome and keeps what was typed. */
@@ -39,6 +40,7 @@ type Welcome = Readonly<{
     recovery?: React.ReactNode;
     onRecoveryBack?: () => void;
     authReturn: React.ContextType<typeof WizardAuthReturnRouteContext>;
+    personalHomeRequest: React.ContextType<typeof PersonalHomeBootstrapRequestContext>;
     bridge: RouteContextBridge;
 }>;
 
@@ -62,12 +64,13 @@ export function WelcomeRoute({ shown = true, recovery, onRecoveryBack }: Readonl
     onRecoveryBack?: () => void;
 }>): null {
     const authReturn = React.useContext(WizardAuthReturnRouteContext);
+    const personalHomeRequest = React.useContext(PersonalHomeBootstrapRequestContext);
     const bridge = useRouteContextBridge();
     const mine = React.useRef<Welcome | null>(null);
     React.useLayoutEffect(() => {
-        mine.current = { shown, recovery, onRecoveryBack, authReturn, bridge };
+        mine.current = { shown, recovery, onRecoveryBack, authReturn, personalHomeRequest, bridge };
         publish(mine.current);
-    }, [authReturn, bridge, onRecoveryBack, recovery, shown]);
+    }, [authReturn, bridge, onRecoveryBack, personalHomeRequest, recovery, shown]);
     React.useLayoutEffect(() => () => { if (welcome === mine.current) publish(null); }, []);
     return null;
 }
@@ -94,7 +97,7 @@ export function WelcomeHost({ children }: React.PropsWithChildren) {
     const moving = arrival.phase === 'moving' ? arrival : null;
 
     // An address that is not Home owns its own page: Welcome dissolves into it.
-    const elsewhere = isAuthenticated && !HOME_PATHNAMES.has(pathname);
+    const elsewhere = isAuthenticated && !isHomePathname(pathname);
     useArrivalWithoutHome(elsewhere);
     const visible = arriving || page?.shown === true;
     // A phone slides the next screen in beneath: Welcome cross-fades into it instead of leaving a bare page there.
@@ -124,15 +127,17 @@ export function WelcomeHost({ children }: React.PropsWithChildren) {
                     style={[StyleSheet.absoluteFill, styles.welcome, visible || leavesUnderPush ? null : styles.hidden, { opacity }]}>
                     {page.bridge(
                         <WizardAuthReturnRouteContext.Provider value={page.authReturn}>
-                            <UpdatesSummaryProvider enabled={false}>
-                                <WelcomeArrivalFadeContext.Provider value>
-                                    <HorizontalSafeAreaRoot>
-                                        <React.Suspense fallback={null}>
-                                            <LazyPreAuthOnboardingWizardEntry recovery={page.recovery} onRecoveryBack={page.onRecoveryBack} />
-                                        </React.Suspense>
-                                    </HorizontalSafeAreaRoot>
-                                </WelcomeArrivalFadeContext.Provider>
-                            </UpdatesSummaryProvider>
+                            <PersonalHomeBootstrapRequestContext.Provider value={page.personalHomeRequest}>
+                                <UpdatesSummaryProvider enabled={false}>
+                                    <WelcomeArrivalFadeContext.Provider value>
+                                        <HorizontalSafeAreaRoot>
+                                            <React.Suspense fallback={null}>
+                                                <LazyPreAuthOnboardingWizardEntry presented={!inert} recovery={page.recovery} onRecoveryBack={page.onRecoveryBack} />
+                                            </React.Suspense>
+                                        </HorizontalSafeAreaRoot>
+                                    </WelcomeArrivalFadeContext.Provider>
+                                </UpdatesSummaryProvider>
+                            </PersonalHomeBootstrapRequestContext.Provider>
                         </WizardAuthReturnRouteContext.Provider>,
                     )}
                 </Animated.View>

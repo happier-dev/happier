@@ -41,6 +41,22 @@ describe('Action completion contract', () => {
       materialization: { kind: 'complete' } } }]);
     expect(declaration.terminalOutputSchema.parse(value)).toMatchObject({ reviewRound, commentIds: [] });
   });
+  it('settles a native Review with materialized comments and a question summary without optional extensions', async () => {
+    const declaration = reviewStartExecutionRunCompletion;
+    const reviewRound = { reviewId: 'review-existing', roundOrdinal: 1 };
+    const prepared = prepareActionCompletionV1(declaration, { ok: true, result: { intent: 'review', sessionId: null,
+      reviewRound, results: [{ key: 'reviewer-1', ok: true, result: { runId: 'run-native' } }] } });
+    if (prepared.kind !== 'awaiting') throw new Error('Review must await its admitted Run');
+    const runRef = { runId: 'run-native', callId: 'call-native', backendId: 'claude', retentionPolicy: 'resumable' };
+    const result = await resumeActionCompletionV1({ actionId: 'review.start',
+      completion: freezeActionCompletionContractV1(declaration), state: prepared.state, resolveDeclaration: () => declaration,
+      observeRun: async () => readActionCompletionRunObservationV1({ run: { status: 'succeeded' }, latestToolResult: {
+        runRef, overviewMarkdown: 'Reviewed the selected changes.', questions: [], assumptions: [],
+        reviewOutcome: 'complete', commentIds: ['blocker'], materialization: { kind: 'complete' },
+      } }) });
+    expect(result).toMatchObject({ kind: 'completed', value: { reviewRound, commentIds: ['blocker'],
+      perEngineOutcome: [{ outcome: 'completed', questionSummary: { runRef } }] } });
+  });
   it('preserves native partial review coverage independently of complete comment publication', () => {
     const outcome = readActionCompletionRunObservationV1({ run: { status: 'succeeded' }, latestToolResult: {
       reviewOutcome: 'partial', commentIds: [], materialization: { kind: 'complete' },

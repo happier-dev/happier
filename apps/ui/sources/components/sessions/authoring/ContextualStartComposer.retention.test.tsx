@@ -68,7 +68,6 @@ describe('Contextual start Who filter lifetime', () => {
         const content = (phone: boolean, tab = 'independent-check', step = 0, closed = false) =>
             <AppPaneProvider><Draft phone={phone} tab={tab} step={step} closed={closed} /></AppPaneProvider>;
         const screen = await renderScreen(content(false));
-        await screen.pressByTestIdAsync('contextual-start-change-who');
         await screen.pressByTestIdAsync('contextual-start-who-filter:engine');
         const selectedFilter = () => screen.findByTestId('contextual-start-who-filter:engine')!.props.accessibilityState.checked;
         const chosenReviewer = () => screen.findAllByType(SelectionList)
@@ -77,27 +76,21 @@ describe('Contextual start Who filter lifetime', () => {
         expect(chosenReviewer().has('claude')).toBe(true);
 
         await screen.update(content(true));
-        await screen.pressByTestIdAsync('contextual-start-change-who');
         expect(selectedFilter()).toBe(true);
         expect(chosenReviewer().has('claude')).toBe(true);
 
         await screen.update(content(false, 'independent-check', 1));
-        await screen.pressByTestIdAsync('contextual-start-change-who');
         expect(selectedFilter()).toBe(false);
         await screen.update(content(true));
-        await screen.pressByTestIdAsync('contextual-start-change-who');
         expect(selectedFilter()).toBe(true);
 
         await screen.update(content(false, 'another-review'));
-        await screen.pressByTestIdAsync('contextual-start-change-who');
         expect(selectedFilter()).toBe(false);
         await screen.update(content(true));
-        await screen.pressByTestIdAsync('contextual-start-change-who');
         expect(selectedFilter()).toBe(true);
 
         await screen.update(content(true, 'independent-check', 0, true));
         await screen.update(content(false));
-        await screen.pressByTestIdAsync('contextual-start-change-who');
         expect(selectedFilter()).toBe(false);
         await screen.unmount();
     });

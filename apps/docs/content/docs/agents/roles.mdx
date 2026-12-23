@@ -17,9 +17,12 @@ any selected profile; a role supplies preferences, not access or credentials.
 
 Open **Settings → Roles** and select a role, or add your own. Edit its
 instructions, choose an **Engine**, and choose whether it runs as a session or
-a background run. A background run also has an intent. The optional launch
-profile supplies startup configuration; see [Profiles](/agents/profiles).
-Save explicitly. The prompt preview shows the host's rendered role instructions.
+a background run. A background run also has an intent. Save explicitly. The
+prompt preview shows the host's rendered role instructions.
+
+To pair a role with saved startup configuration, set the role under **Starts as**
+in a [launch profile](/agents/profiles#what-a-profile-contains). Then select that
+profile when you start a session.
 
 Built-in roles give you starting points such as Orchestrator, Builder and
 Reviewer. Editing their defaults saves your own override; **Reset to default** removes
@@ -45,11 +48,14 @@ removal retains its individual reason so you can resolve it before retrying.
 
 ## Use a role in a session
 
-Open the composer's Agent picker and choose **Roles**, or open the **Role**
-row in [Work](/sessions/work). Selecting a role changes this session's role
-instructions. An engine choice on another Agent is described as **Engine
-applies when starting this role**; choosing the role does not replace the
-Agent already running this conversation.
+To start a new session with a role, open the [Start as picker](/sessions/start-a-session#start-from-a-saved-setup)
+from the current setup button in the composer and choose the **Role** tab.
+Select a role, then review the Agent and other choices before you send.
+
+In a running session, open the **Role** row in [Work](/sessions/work) to change
+its role instructions. For an engine choice on another Agent, the row shows
+**Engine applies when starting this role**. The conversation keeps running on
+its current Agent.
 
 Work's **Roles** section lists this session's changes and added roles. Use
 **All roles** to see the effective set. Add or change a role for this session
@@ -60,6 +66,14 @@ Workers receive a complete copy of the lead's effective roles and notes when
 they start. Later edits do not rewrite that copy. **Apply roles to sessions under
 it** pushes the current set to reporting sessions owned by your Account;
 workers owned by another Account retain their birth copy.
+
+## Automations on a Role
+
+In 0.3 development, open **Automations** in the Role editor and add repeatable
+work, such as a review after each turn. The Session receives its own copy when
+it starts. Open **Session Info** and choose **Automations** to see what it
+received. See [Automations on Roles and presets](/extras/automations#automations-on-roles-and-presets)
+for supported starts.
 
 ## Hands-off and second opinions
 
@@ -97,6 +111,9 @@ a saved workflow with a different model; the rehearsal executes real work.
 Each role field resolves in this order: run override, workflow pin, session
 copy or override, then your Account's role and personal override. An unset
 field falls through; choosing only an engine does not erase instructions.
+When none of them names an Agent, the step starts with the Agent a new session
+would use on that machine. If there is none either, scheduling the workflow is
+refused with `target_unavailable`, and its details name the role and the step.
 The accepted run freezes its choices. Repeating it shows those accepted role
 facts; a new invocation can seed choices from the workflow's prior accepted
 run. These choices do not create another role library. See

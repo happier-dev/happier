@@ -93,9 +93,10 @@ export type WidgetAddPanelProps = Readonly<{
     sections: readonly WidgetAddSection[];
     /**
      * Sections still being read (Your widgets): only they say so; what is already here is searched and shown at once.
-     * A section whose read was refused carries `retry` and says so instead of reading "Loading…".
+     * A section whose read was refused carries `retry` and says so instead of reading "Loading…". One the person
+     * cannot retry here carries its `reason`.
      */
-    pendingSections?: readonly Readonly<{ id: string; title: string; retry?: () => void }>[];
+    pendingSections?: readonly Readonly<{ id: string; title: string; retry?: () => void; reason?: string }>[];
     ask?: WidgetAddAsk;
     /** Where an entry without its own setup goes ("Add to Home"). */
     addLabel: string;
@@ -120,7 +121,9 @@ export type WidgetAddPanelProps = Readonly<{
  */
 type AddFeedback = Readonly<{ entryId: string; kind: 'added' | 'pending' | 'failed'; message: string }>;
 
-function widgetAddEntryAccessibilityLabel(entry: WidgetAddEntry): string {
+type WidgetAddRowFields = Pick<WidgetAddEntry, 'id' | 'title' | 'subtitle' | 'icon' | 'added' | 'count' | 'actions'>;
+
+function widgetAddEntryAccessibilityLabel(entry: Pick<WidgetAddRowFields, 'title' | 'subtitle' | 'added' | 'count'>): string {
     return [entry.title, entry.subtitle ?? null, entry.added ? t('widgetAdd.added') : entry.count ?? null].filter(Boolean).join(', ');
 }
 
@@ -452,7 +455,8 @@ function WidgetAddList(props: WidgetAddPanelProps & Readonly<{
     const fades = useScrollEdgeFades({ enabledEdges: LIST_FADE_EDGES });
     const fadeMask = Platform.OS === 'web' && !props.phone ? resolveVerticalScrollEdgeMaskStyle(fades.visibility) : null;
     const row = (entry: WidgetAddEntry) => (
-        <WidgetAddRow key={entry.id} entry={entry} selected={props.selectedId === entry.id}
+        <WidgetAddRow key={entry.id} id={entry.id} title={entry.title} subtitle={entry.subtitle} icon={entry.icon}
+            added={entry.added} count={entry.count} actions={entry.actions} selected={props.selectedId === entry.id}
             controlRef={props.selectedId === entry.id ? setSelectedRef : undefined}
             nativeID={widgetAddOptionId(props.listboxId, entry.id)}
             feedback={props.feedback?.entryId === entry.id ? props.feedback : null}
@@ -521,12 +525,14 @@ function WidgetAddList(props: WidgetAddPanelProps & Readonly<{
                     <View key={section.id} style={styles.section} accessibilityLabel={section.title} testID={`${props.testID}.pending.${section.id}`}>
                         <View style={styles.sectionHeader}>
                             <Text style={styles.sectionTitle} accessibilityRole="header" numberOfLines={1}>{section.title}</Text>
-                            {section.retry ? null : <Text style={styles.sectionHint} numberOfLines={1}>{t('common.loading')}</Text>}
+                            {section.retry || section.reason ? null : <Text style={styles.sectionHint} numberOfLines={1}>{t('common.loading')}</Text>}
                         </View>
-                        {section.retry ? (
+                        {section.retry || section.reason ? <View style={styles.pendingLine}>{section.retry ? (
                             <SurfaceStateCard kind="error" size="line" title={t('widgetAdd.yoursFailed')} testID={`${props.testID}.pending.${section.id}.failed`}
                                 action={{ testID: `${props.testID}.pending.${section.id}.retry`, label: t('common.retry'), onPress: section.retry }} />
-                        ) : null}
+                        ) : (
+                            <SurfaceStateCard kind="unavailable" size="line" title={section.reason!} testID={`${props.testID}.pending.${section.id}.reason`} />
+                        )}</View> : null}
                     </View>
                 ))}
                 {props.askEntry ? <View style={styles.section}>{row(props.askEntry)}</View> : null}
@@ -536,8 +542,7 @@ function WidgetAddList(props: WidgetAddPanelProps & Readonly<{
 }
 
 /** One row: the widget's mark, its name and one line of purpose, and a trailing fact or outcome. */
-const WidgetAddRow = React.memo(function WidgetAddRow(props: Readonly<{
-    entry: WidgetAddEntry;
+const WidgetAddRow = React.memo(function WidgetAddRow(props: WidgetAddRowFields & Readonly<{
     selected: boolean;
     controlRef?: React.ComponentProps<typeof HappierPressable>['controlRef'];
     feedback: AddFeedback | null;
@@ -547,7 +552,7 @@ const WidgetAddRow = React.memo(function WidgetAddRow(props: Readonly<{
 }>): React.ReactElement {
     const styles = stylesheet;
     const { theme } = useUnistyles();
-    const { entry, feedback } = props;
+    const { id, title, subtitle, icon, added, count, actions, feedback } = props;
     const row = (
         <HappierPressable
             testID={props.testID}
@@ -555,31 +560,31 @@ const WidgetAddRow = React.memo(function WidgetAddRow(props: Readonly<{
             controlRef={props.controlRef}
             accessibilityRole="option"
             selected={props.selected}
-            accessibilityLabel={widgetAddEntryAccessibilityLabel(entry)}
-            onPress={() => props.onSelect(entry.id)}
+            accessibilityLabel={widgetAddEntryAccessibilityLabel(props)}
+            onPress={() => props.onSelect(id)}
             style={(state) => [
                 styles.row,
-                entry.actions?.length ? styles.rowPick : null,
+                actions?.length ? styles.rowPick : null,
                 props.selected ? styles.rowSelected : state.hovered || state.pressed ? styles.rowHover : null,
                 focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
             ]}
         >
             <View style={styles.rowMark}>
-                <Icon name={entry.icon} size={ICON_SIZE.sm} color={props.selected ? theme.colors.text.primary : theme.colors.text.secondary} />
+                <Icon name={icon} size={ICON_SIZE.sm} color={props.selected ? theme.colors.text.primary : theme.colors.text.secondary} />
             </View>
             <View style={styles.rowText}>
                 <View style={styles.rowTop}>
-                    <Text style={[styles.rowTitle, props.selected ? styles.rowTitleSelected : null, entry.added ? styles.rowTitleAdded : null]} numberOfLines={1}>{entry.title}</Text>
-                    <RowTrailing entry={entry} feedback={feedback} testID={props.testID} />
+                    <Text style={[styles.rowTitle, props.selected ? styles.rowTitleSelected : null, added ? styles.rowTitleAdded : null]} numberOfLines={1}>{title}</Text>
+                    <RowTrailing count={count} added={added} feedback={feedback} testID={props.testID} />
                 </View>
-                {entry.subtitle ? <Text style={styles.rowSubtitle} numberOfLines={2}>{entry.subtitle}</Text> : null}
+                {subtitle ? <Text style={styles.rowSubtitle} numberOfLines={2}>{subtitle}</Text> : null}
             </View>
         </HappierPressable>
     );
-    return entry.actions?.length ? (
+    return actions?.length ? (
         <View style={styles.rowWithActions}>
             {row}
-            <ItemRowActions title={entry.title} actions={entry.actions} overflowOnly currentUiContext overflowTriggerTestID={`${props.testID}.actions`} />
+            <ItemRowActions title={title} actions={actions} overflowOnly currentUiContext overflowTriggerTestID={`${props.testID}.actions`} />
         </View>
     ) : row;
 });
@@ -601,21 +606,21 @@ function OutcomeGlyph(props: Readonly<{ name: IconName; color: string; testID: s
  * A row's trailing slot: "2 on Home" (a new count arrives in place after an Add), "Added" for a
  * widget a second copy of which would be the same, and the last Add's outcome glyph.
  */
-function RowTrailing(props: Readonly<{ entry: WidgetAddEntry; feedback: AddFeedback | null; testID: string }>): React.ReactElement | null {
+function RowTrailing(props: Pick<WidgetAddRowFields, 'count' | 'added'> & Readonly<{ feedback: AddFeedback | null; testID: string }>): React.ReactElement | null {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const reducedMotion = useReducedMotionPreference();
-    const { entry, feedback } = props;
-    if (!entry.count && !entry.added && !feedback) return null;
+    const { count, added, feedback } = props;
+    if (!count && !added && !feedback) return null;
     return (
         <View style={styles.trailing}>
-            {entry.count ? (
-                <Animated.View key={entry.count} {...(feedback?.kind === 'added' ? { entering: FadeIn.duration(reducedMotion
+            {count ? (
+                <Animated.View key={count} {...(feedback?.kind === 'added' ? { entering: FadeIn.duration(reducedMotion
                     ? motionTokens.successMoment.reducedCrossFadeMs : motionTokens.durationMs.fast) } : {})}>
-                    <Text style={styles.count} numberOfLines={1}>{entry.count}</Text>
+                    <Text style={styles.count} numberOfLines={1}>{count}</Text>
                 </Animated.View>
             ) : null}
-            {entry.added && feedback?.kind !== 'added' ? (
+            {added && feedback?.kind !== 'added' ? (
                 <>
                     <Icon name="check" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
                     <Text style={styles.addedText}>{t('widgetAdd.added')}</Text>
@@ -823,6 +828,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingBottom: HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingBottom,
     },
     sectionTitle: { ...listText('groupTitle'), color: theme.colors.text.secondary, flexShrink: 0 },
+    /** A state line brings the page's full text inset; the rows here stand one row inset further left. */
+    pendingLine: { marginLeft: -HAPPIER_COLLECTION_LIST_METRICS.rowInset },
     sectionHint: { ...listText('groupCount'), color: theme.colors.text.tertiary, flexShrink: 1 },
     row: {
         flexDirection: 'row',

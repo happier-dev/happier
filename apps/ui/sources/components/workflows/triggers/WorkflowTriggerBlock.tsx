@@ -66,7 +66,6 @@ import {
   formatTriggerSummary,
   readActionTriggerSummaryFacts,
   readNextScheduledRunRefreshAtMs,
-  weekdayName,
 } from './formatTriggerSummary';
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
 import {
@@ -83,16 +82,17 @@ import {
   readOnceDateTimeBound,
   resolveOnceSchedule,
   type SpentOnceSchedulePresentation,
-    SIMPLE_SCHEDULE_WEEKDAYS,
 } from './triggerSchedule';
 import { useProposedScheduleOccurrence } from './useProposedScheduleOccurrence';
 import { useTriggerScheduleCommands } from './useTriggerScheduleCommands';
 import { EventSourceApprovalProfile } from '@/components/automations/editor/EventSourceApprovalProfile';
+import { ScheduleTimeZoneField } from './ScheduleTimeZoneField';
 import {
   isDeployFinishedTrigger,
   readWorkflowTriggerStartId,
   type WorkflowTriggerStartOption,
   type WorkflowTriggerStartContext,
+  readWorkflowTriggerStartDetailGlyph,
 } from './workflowTriggerStarts';
 
 const styles = StyleSheet.create((theme) => ({
@@ -172,6 +172,8 @@ export function WorkflowTriggerBlock(
     title: string;
     when: TriggerWhenValue | null;
     enabled: boolean;
+    /** The trigger draft has changes that Save has not applied. */
+    unsaved?: boolean;
     /** The When is not complete yet, so Save does not include it. */
     incomplete: boolean;
     /** Every start the When select offers (Time, Sessions, the Machine's plugin Events). */
@@ -184,6 +186,7 @@ export function WorkflowTriggerBlock(
     /** Absent while the trigger is not set up: there is nothing to turn on or off yet. */
     onToggleEnabled?: () => void;
     onToggleHistory?: () => void;
+    onOpenInspector?: (anchorRef: React.RefObject<View | null>) => void;
     history?: React.ReactNode;
     /** A saved, unedited schedule's next occurrence, as its owner computed it. */
     savedNextRunAt?: number | null;
@@ -210,29 +213,33 @@ export function WorkflowTriggerBlock(
     initialEventEditSeed?: React.ComponentProps<typeof TriggerPluginEventRows>['initialEventEditSeed'];
     /** An exact native occurrence already owns its source. Save completes its enrollment. */
     nativeSourceName?: string;
+    /** A new Folder Watch starts with the shared source controls visible in its draft. */
+    folderSetup?: boolean;
     onEditSeedApplied?: React.ComponentProps<
       typeof TriggerPluginEventRows
     >['onEditSeedApplied'];
   }>,
 ): React.ReactElement {
   const { theme } = useUnistyles();
-  const { when } = props;
+  const { when, onOpenInspector } = props;
+  const blockRef = React.useRef<View | null>(null);
   // The Event's setup is its own step and replaces this block: in a popover that offers it (the sentence's chip), the
   // popover holds the step; otherwise (the Steps card) the block holds it and the setup stands in flow.
   const hostedStep = React.useContext(TriggerEventStepContext);
-  const [stepping, setStepping] = React.useState(false);
-  const eventStep: TriggerEventStep = hostedStep ?? { editing: stepping, onEditingChange: setStepping };
+  const [stepping, setStepping] = React.useState<boolean | null>(null);
+  const eventStep: TriggerEventStep = hostedStep ?? { editing: stepping ?? (props.folderSetup === true), onEditingChange: setStepping };
   const [namedSubject, setNamedSubject] = React.useState<Readonly<{ key: string; label: string }> | null>(null);
   const title = when?.kind === 'action' && isDeployFinishedTrigger(when)
     ? formatTriggerSummary(when, { subjectTitle: subject => namedSubject?.key === automationSubjectKeyV1(subject) ? namedSubject.label : undefined })
     : props.title;
   const startId = when === null ? null : readWorkflowTriggerStartId(when);
   const selected =
-    props.startOptions.find((option) => option.id === startId) ?? null;
+    props.startOptions.find((option) => option.id === startId);
   const glyph =
-    selected?.glyph ??
+    readWorkflowTriggerStartDetailGlyph(selected) ??
     (when?.kind === 'prComment' ? 'git-pull-request' : 'lightning');
   const actions: WorkflowBlockAction[] = [
+    ...(onOpenInspector && !hostedStep ? [{ id: 'open' as const, label: t('common.open'), onSelect: () => onOpenInspector(blockRef) }] : []),
     ...(props.onToggleHistory
       ? [
           {
@@ -257,13 +264,13 @@ export function WorkflowTriggerBlock(
         title: option.title,
         subtitle: option.description,
         category: option.group,
-        icon: (
+        icon: option.glyph ? (
           <Icon
             name={option.glyph}
             size={ICON_SIZE.xs}
             color={theme.colors.text.secondary}
           />
-        ),
+        ) : undefined,
       })),
     [props.startOptions, theme.colors.text.secondary],
   );
@@ -283,7 +290,8 @@ export function WorkflowTriggerBlock(
       editing={eventStep.editing}
       onEditingChange={eventStep.onEditingChange}
       editorMaxHeight={eventStep.maxHeight}
-      editorPresentation={hostedStep ? 'floating' : 'inFlow'}
+      editorPresentation={hostedStep && !props.folderSetup ? 'floating' : 'inFlow'}
+      folderSetup={props.folderSetup}
       renderEntry={(entry) => (
         <TrackRow
           label={t('workflows.triggers.card.source')}
@@ -293,7 +301,7 @@ export function WorkflowTriggerBlock(
             <FieldButton
               testID={`${props.testID}-configure-event`}
               label={t('workflows.triggers.card.source')}
-              value={entry.detail ?? t('workflows.triggers.card.setUp')}
+              value={entry.detail ?? t(props.folderSetup ? 'session.composerBanners.promptLink.chooseFolder' : 'workflows.triggers.card.setUp')}
               onPress={entry.onPress}
             />
           </View>
@@ -310,6 +318,9 @@ export function WorkflowTriggerBlock(
         onValueChange={() => props.onToggleEnabled?.()}
         accessibilityLabel={title}
       />}
+      {props.unsaved && !props.incomplete ? <Text
+        testID={`${props.testID}-unsaved`} style={styles.note} accessibilityLiveRegion="polite"
+      >{t('workflows.page.saveStatus.unsaved')}</Text> : null}
       <WorkflowBlockActionsMenu
         blockLabel={title}
         actions={actions}
@@ -318,9 +329,11 @@ export function WorkflowTriggerBlock(
     </View>
   );
   // The setup step stands alone: the When select above it would repeat the Event it sets up.
-  if (eventStep.editing && eventRows) return hostedStep ? eventRows : <View testID={props.testID} style={styles.block}>{eventRows}</View>;
+  if (eventStep.editing && eventRows) {
+    return hostedStep ? eventRows : <View testID={props.testID} style={styles.block}>{eventRows}</View>;
+  }
   return (
-    <View testID={props.testID} style={styles.block}>
+    <View ref={blockRef} testID={props.testID} style={styles.block}>
       {/* The Step I/O surface already names the trigger in its head: its switch and actions are one more row there. */}
       {hostedStep ? null : (
         <View style={styles.header}>
@@ -810,11 +823,6 @@ function ScheduleTrackRows(
       : proposed?.status === 'invalid_schedule'
         ? t('workflows.triggers.popover.invalidSchedule')
         : null;
-  const note = [when.timezone, next]
-    .filter(
-      (part): part is string => typeof part === 'string' && part.length > 0,
-    )
-    .join(' · ');
   return (
     <>
       <TrackRow
@@ -843,7 +851,7 @@ function ScheduleTrackRows(
           />
         )}
       </TrackRow>
-      {schedule?.repeat === 'weekly' ? (
+      {commands.weekday !== null ? (
         <TrackRow
           label={t('workflows.triggers.popover.day')}
           trackKey={`${props.testID}-day`}
@@ -852,17 +860,9 @@ function ScheduleTrackRows(
             <ValueFieldSelect
               testID={`${props.testID}-day`}
               label={t('workflows.triggers.popover.day')}
-              items={SIMPLE_SCHEDULE_WEEKDAYS.map((day) => ({
-                id: String(day),
-                title: weekdayName(day),
-              }))}
-              selectedId={String(schedule.day)}
-              onSelect={(id) =>
-                props.onChange({
-                  ...when,
-                  schedule: { ...schedule, day: Number(id) },
-                })
-              }
+              items={commands.weekday.options}
+              selectedId={commands.weekday.value}
+              onSelect={commands.weekday.change}
             />
           </View>
         </TrackRow>
@@ -964,10 +964,24 @@ function ScheduleTrackRows(
               clock
               onCommit={commands.commitTime}
             />
-            {note.length > 0 ? <Text style={styles.note}>{note}</Text> : null}
+            {next !== null ? <Text style={styles.note}>{next}</Text> : null}
           </View>
         </TrackRow>
       )}
+      {commands.canChangeTimezone ? (
+        <TrackRow
+          label={t('workflows.triggers.popover.timezone')}
+          trackKey={`${props.testID}-timezone`}
+        >
+          <View style={styles.selectBox}>
+            <ScheduleTimeZoneField
+              testID={`${props.testID}-timezone`}
+              value={commands.timezone}
+              onChange={commands.changeTimezone}
+            />
+          </View>
+        </TrackRow>
+      ) : null}
     </>
   );
 }

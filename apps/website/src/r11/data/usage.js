@@ -341,7 +341,7 @@ const POOL_PROVIDERS = [
 ];
 
 const POOL_NOTES = [
-  'Claude Code and Codex move to the next account mid-turn, without restarting the session. Antigravity moves when the current turn ends and carry on the same conversation.',
+  'In 0.3 development, Claude Code subscription pools and Codex ChatGPT pools can switch mid-turn. Pi can switch its Claude subscription and ChatGPT pools between turns.',
   'Quota gauges sit in the composer and the sidebar Usage popover. A red badge only ever means an account needs you to sign in again, never that a limit is low.',
   'A pool is failover, not load balancing: Happier stays on one account until it runs low, so your usage never spreads thinly across every plan.',
 ];
@@ -1205,7 +1205,7 @@ export default {
         ],
         [
           'Will my session stop when an account hits its usage limit?',
-          'New pools switch accounts automatically before the active account hits its limit, at 15% remaining by default. In Claude Code and Codex, the request in flight finishes and the next request continues the same turn on a fresh account without a restart. Antigravity switches when the current turn ends and continue the same conversation. If a limit is hit anyway, the pool moves the session to another eligible account. Expiring first, the default, uses the account whose allowance resets or expires sooner, and provider credits are used only after included quota runs out.',
+          'In 0.3 development, new pools can switch accounts at 15% quota remaining. Claude Code subscription pools and Codex ChatGPT pools can switch during the same turn. Pi can switch its Claude subscription and ChatGPT pools between turns. A switch requires another eligible account. Expiring first, the default, uses the account whose allowance resets or expires sooner, and provider credits are used only after included quota runs out.',
         ],
         [
           'Can a Team admin see my personal Claude or Codex usage?',

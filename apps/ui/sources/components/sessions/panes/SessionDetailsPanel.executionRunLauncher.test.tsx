@@ -1,17 +1,21 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { installSessionDetailsPanelCommonModuleMocks } from './sessionDetailsPanelTestHelpers';
 import { installSessionPaneRuntimeTestHarness } from './sessionPaneRuntimeTestHarness';
 
 installSessionDetailsPanelCommonModuleMocks();
 const runtime = installSessionPaneRuntimeTestHarness();
+const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+await loadSyncSingletonForTests();
+const { SessionDetailsPanel } = await import('./SessionDetailsPanel');
+const { SessionScmReviewDetailsViewForPanel } = await import('./SessionDetailsPanelDetailViews');
+const { SessionInteractiveExecutionRunDraftView } = await import('@/components/sessions/runs/launcher/SessionInteractiveExecutionRunDraftView');
+
 
 describe('SessionDetailsPanel (execution run launcher resource)', () => {
     it('commits a Review composer immediately, without a launcher form or loading fallback', async () => {
-        const { SessionDetailsPanel } = await import('./SessionDetailsPanel');
-        const { SessionInteractiveExecutionRunDraftView } = await import('@/components/sessions/runs/launcher/SessionInteractiveExecutionRunDraftView');
         const { SessionParticipantComposer } = await import('@/components/sessions/participants/composer/SessionParticipantComposer');
         const { createExecutionRunLauncherDetailsTab } = await import('@/components/sessions/runs/launcher/executionRunLauncherModel');
         const { ActivitySpinner } = await import('@/components/ui/feedback/ActivitySpinner');
@@ -30,4 +34,39 @@ describe('SessionDetailsPanel (execution run launcher resource)', () => {
         expect(screen.tree.findAllByType(ActivitySpinner)).toHaveLength(0);
         expect(screen.findHostByTestId('execution-run-start-lead')).not.toBeNull();
     });
+
+    it('opens the comparison Review draft from a hosted Details destination', async () => {
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { createSessionPaneScopeId } = await import('./sessionPaneScopeId');
+        const { createSessionPaneDetailsTab } = await import('./url/sessionPaneUrlState');
+        const { createComparisonReviewExecutionRunDraftDetailsTab } = await import('@/components/sessions/runs/launcher/executionRunLauncherModel');
+        const scopeId = createSessionPaneScopeId('s1', runtime.serverId, 'hosted-comparison');
+        const comparison = { kind: 'session' as const, comparisonId: 'b'.repeat(64) };
+        const destinationTab = createSessionPaneDetailsTab({ kind: 'scmReview', comparison, view: 'files' });
+        if (!destinationTab) throw new Error('Test comparison destination was unavailable');
+        const route = vi.fn();
+        let scope: ReturnType<typeof useAppPaneScope> | undefined;
+        function ObserveHostedPane() {
+            scope = useAppPaneScope(scopeId);
+            return null;
+        }
+        const screen = await renderScreen(<runtime.Wrapper />);
+        act(() => screen.tree.update(<runtime.Wrapper>
+            <ObserveHostedPane />
+            <SessionDetailsPanel sessionId="s1" routeServerId={runtime.serverId} scopeId={scopeId} presentation="screen"
+                destinationTab={destinationTab} onOpenDestinationTab={route} />
+        </runtime.Wrapper>));
+        const source = screen.tree.findByType(SessionScmReviewDetailsViewForPanel);
+        expect(source.props.target?.comparison).toMatchObject(comparison);
+        const open = source.props.onOpenDetailsTab;
+        if (!open) throw new Error('Hosted comparison opener was unavailable');
+        const draft = createComparisonReviewExecutionRunDraftDetailsTab({
+            cwd: '/Users/tester/project', comparison, scopeLabel: 'This session', defaultWalkthrough: true,
+            origin: { scopeId, tab: destinationTab },
+        });
+        act(() => open(draft, { intent: 'preview', start: true }));
+        expect(scope?.scopeState?.details.tabs.find(tab => tab.key === draft.key)).toMatchObject(draft);
+        expect(route).not.toHaveBeenCalled();
+    });
+
 });

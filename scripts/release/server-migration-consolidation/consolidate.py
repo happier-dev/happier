@@ -23,6 +23,7 @@ Proofs:
       migration-authored update timestamps.
 """
 import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, time
+from pathlib import Path
 
 from inventory import sql_tokens, statement_spans
 
@@ -33,6 +34,8 @@ REF_DIR = os.path.join(CFG["ref"], SUB); TAG_DIR = os.path.join(CFG["tag"], SUB)
 SSR_EXPAND = "20260731170000_expand_session_system_record_addresses"
 SSR_CONTRACT = "20260810120000_contract_session_system_record_addresses"
 V4 = "20260725100000_activate_qualified_connected_accounts_v4"
+ACCOUNT_SIGN_OUT = "20261214100000_add_account_sign_out"
+ACCOUNT_REBUILD = "20261210110200_cloud_machine_default_access_full"
 MYSQL_ACCOUNT_CHANGE_SESSION_INDEX = "20261211081000_index_account_change_session"
 POSTGRES_AUTOMATION_STAGING = "20260815110000_add_account_encryption_transition_automation_staging"
 MYSQL_PREDECESSOR_GUARDS = (
@@ -560,6 +563,26 @@ def kept_migration_names(only):
     return kept
 
 
+def upgrade_sources(released, only):
+    sources = {n: os.path.join(REF_DIR, "migrations", n) for n in only}
+    if PROVIDER != "sqlite" or ACCOUNT_SIGN_OUT not in released or ACCOUNT_REBUILD not in sources:
+        return sources
+
+    # 0.2.29 already added this column before the earlier-dated 0.3 rebuild.
+    # Correct the private upgrade input only. Fresh interleaved installs add it later.
+    sql = (Path(sources[ACCOUNT_REBUILD]) / "migration.sql").read_text()
+    end = '\n);\nINSERT INTO "new_Account"'
+    if sql.count(end) != 1 or sql.count('"tokenEpoch",') != 2 or '"signInEpoch"' in sql:
+        raise RuntimeError("Recheck SQLite Account copy against the released sign-out migration")
+    sql = sql.replace(end, ',\n    "signInEpoch" INTEGER NOT NULL DEFAULT 0' + end)
+    sql = sql.replace('"tokenEpoch",', '"tokenEpoch", "signInEpoch",')
+    target = Path(JOB) / ACCOUNT_REBUILD
+    target.mkdir(exist_ok=True)
+    (target / "migration.sql").write_text(sql)
+    sources[ACCOUNT_REBUILD] = str(target)
+    return sources
+
+
 def generate():
     released = migration_names(os.path.join(TAG_DIR, "migrations"))
     current = migration_names(os.path.join(REF_DIR, "migrations"))
@@ -568,8 +591,8 @@ def generate():
     cps = sorted(set(kept) | {SSR_EXPAND, SSR_CONTRACT}, key=only.index)
     log(f"released={len(released)} 0.3-only={len(only)} kept={len(kept)} checkpoints={len(cps)}")
     rel = [(n, os.path.join(TAG_DIR, "migrations", n)) for n in released]
-    src = lambda n: os.path.join(REF_DIR, "migrations", n)
-    pfx = lambda k: variant(f"pfx-{k:04d}", rel + [(n, src(n)) for n in only[:k]])
+    sources = upgrade_sources(released, only)
+    pfx = lambda k: variant(f"pfx-{k:04d}", rel + [(n, sources[n]) for n in only[:k]])
     dep = Deployer(CFG["tree"])
     for d in ("A", "B"): DB.create(d); dep.deploy(d, pfx(0), True)
     pos_a = pos_b = 0
@@ -579,7 +602,7 @@ def generate():
         for name, guard in MYSQL_PREDECESSOR_GUARDS:
             if name not in cps:
                 raise RuntimeError(f"Missing MySQL predecessor guard checkpoint: {name}")
-            with open(os.path.join(src(name), "migration.sql")) as migration:
+            with open(os.path.join(sources[name], "migration.sql")) as migration:
                 preflight = mysql_preflight_prefix(migration.read(), guard)
             segs[0]["parts"].append(f"-- ==== predecessor preflight: {name}/migration.sql\n{preflight}\n")
 
@@ -623,7 +646,7 @@ def generate():
         # EXPAND folder: steps between EXPAND and CONTRACT ran after the TS backfill in the old chain too.
         if k in start_before and segs[-1]["parts"]: segs.append({"parts": [], "starts_with": None})
         if k == SSR_CONTRACT: segs[-1]["starts_with"] = SSR_CONTRACT
-        body = open(os.path.join(src(k), "migration.sql")).read()
+        body = open(os.path.join(sources[k], "migration.sql")).read()
         if segs[-1]["parts"] and body.lstrip().startswith("SELECT happier_prepare_"):
             raise RuntimeError(f"{k} carries a preparation directive and must start its folder")
         kept_body = postgres_joined_step(body) if PROVIDER == "postgres" else body
@@ -673,7 +696,7 @@ def generate():
     snap_b = snapshot("B")
     json.dump(snap_b, open(os.path.join(JOB, "schema-old-chain-upgrade-order.json"), "w"), indent=1, sort_keys=True)
     dep.p.stdin.close(); dep.p.wait()
-    return released, only, rel, named
+    return released, sources, rel, named
 
 
 # ---------------------------------------------------------------- sample data on a 0.2.28 database
@@ -880,17 +903,18 @@ def migration_ledger(db):
 def main():
     os.makedirs(JOB, exist_ok=True)
     report = {"provider": PROVIDER, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
-    released, only, rel, named = generate()
+    released, sources, rel, named = generate()
     report["consolidated"] = [{"name": n, "bytes": os.path.getsize(os.path.join(p, "migration.sql")),
                                "sha256": hashlib.sha256(open(os.path.join(p, "migration.sql"), "rb").read()).hexdigest()} for n, p in named]
-    src = lambda n: os.path.join(REF_DIR, "migrations", n)
-    v_full = variant("full", rel + [(n, src(n)) for n in only])
+    v_full = variant("full", rel + list(sources.items()))
+    authored = [(n, os.path.join(REF_DIR, "migrations", n)) for n in sources]
+    interleaved = v_full if authored == list(sources.items()) else variant("interleaved", rel + authored)
     v_tag = variant("pfx-0000", rel)
     v_cons = variant("cons", rel + named)
     old, new = Deployer(CFG["tree"]), Deployer(CFG["overlay"])
     # (a) fresh install: released + consolidated vs. old chain (upgrade order) and old chain (interleaved).
     DB.create("FRESH_CONS"); new.deploy("FRESH_CONS", v_cons, False)
-    DB.create("FRESH_OLD_INTERLEAVED"); old.deploy("FRESH_OLD_INTERLEAVED", v_full, False)
+    DB.create("FRESH_OLD_INTERLEAVED"); old.deploy("FRESH_OLD_INTERLEAVED", interleaved, False)
     DB.create("UP_OLD_SCHEMA"); old.deploy("UP_OLD_SCHEMA", v_tag, False); old.deploy("UP_OLD_SCHEMA", v_full, False)
     s_cons, s_up, s_int = snapshot("FRESH_CONS"), snapshot("UP_OLD_SCHEMA"), snapshot("FRESH_OLD_INTERLEAVED")
     a = compare(s_cons, s_up); report["a_fresh_consolidated_vs_old_upgrade_order"] = compare_summary(a)
@@ -916,13 +940,22 @@ def main():
         order, inserts = seed_sample(db)
         failed.update({f"{db}.{row}": error for row, error in inserts.items()})
     report["b_sample_tables"] = len(order); report["b_sample_insert_failures"] = failed
-    predecessor_diff = data_compare(dump("UP_OLD"), dump("UP_CONS"))
+    predecessor = dump("UP_OLD")
+    predecessor_diff = data_compare(predecessor, dump("UP_CONS"))
     if failed or predecessor_diff:
         json.dump({"failed_inserts": failed, "different_rows": predecessor_diff},
                   open(os.path.join(JOB, "b-predecessor-compare.json"), "w"), indent=1)
         raise RuntimeError("could not seed identical populated predecessor databases")
     old.deploy("UP_OLD", v_full, False); new.deploy("UP_CONS", v_cons, False)
     d_old, d_new = dump("UP_OLD"), dump("UP_CONS")
+    if PROVIDER == "sqlite" and ACCOUNT_SIGN_OUT in released:
+        # Equivalence alone misses both chains resetting a released sign-out.
+        epochs = {r["id"]: r["signInEpoch"] for r in map(json.loads, predecessor["Account"])}
+        if not any(epochs.values()):
+            raise RuntimeError("SQLite predecessor needs a nonzero sign-out epoch")
+        for rows in (d_old, d_new):
+            if {r["id"]: r["tokenEpoch"] for r in map(json.loads, rows["Account"])} != epochs:
+                raise RuntimeError("SQLite upgrade did not carry forward the released sign-out epoch")
     report["b_tables_compared"] = len(d_old)
     report["b_rows_old_chain"] = sum(len(v) for v in d_old.values())
     report["b_data_differences"] = data_compare(d_old, d_new)

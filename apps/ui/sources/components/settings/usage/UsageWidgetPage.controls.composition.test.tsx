@@ -66,6 +66,7 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { Modal, ModalProvider } from '@/modal';
 import { BaseModal } from '@/modal/components/BaseModal';
 import { dispatchEscapeToLayerStack } from '@/keyboard/escape';
+import { formatUsageHourLabel } from '@/sync/api/account/formatUsageRhythmLabel';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 // These controls are exercised after disclosure motion settles, including Cancel discarding its mounted draft.
@@ -498,7 +499,7 @@ it('changes the night-hour draft through the same mounted option as its visible 
         return <UsageNightShiftWidget {...props} serverId={scope!.serverId} id="usage_night_shift" testID="night-controls" />;
     }
     const { screen } = await mount(<NightControls />);
-    const command = reader!.readCurrentUiContext()!.commands.find(command => command.title.endsWith(`${t('usage.board.howYouWork.nightStart')}: 22:00`));
+    const command = reader!.readCurrentUiContext()!.commands.find(command => command.title.endsWith(`${t('usage.board.howYouWork.nightStart')}: ${formatUsageHourLabel(22)}`));
     expect(command).toBeDefined();
     await invoke(command!.id);
     // Unknown hours are one line; the pickers open from it (77B V14).

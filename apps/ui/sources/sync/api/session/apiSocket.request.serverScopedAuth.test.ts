@@ -29,7 +29,8 @@ vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => ({
     TokenStorage: tokenStorageMock,
     isLegacyAuthCredentials: (credentials: unknown) => Boolean(credentials),
 }));
-vi.mock('@/sync/domains/server/serverRuntime', () => ({
+vi.mock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
     subscribeActiveServer: () => () => {},
     getActiveServerSnapshot: () => serverRuntimeMock.getActiveServerSnapshot(),
     getActiveServerHomeCarrier: () => null,

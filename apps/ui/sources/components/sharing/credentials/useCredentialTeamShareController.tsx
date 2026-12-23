@@ -21,10 +21,12 @@ import { submitTeamCredentialOffer } from '@/components/settings/teams/credentia
 import {
     findTeamCredentialResourceOfferingHint,
     findTeamCredentialSourceCandidateForHint,
+    teamCredentialSourceLocatorForHint,
 } from '@/components/settings/teams/credentials/teamCredentialSourceHint';
+import { resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 import type { TeamCredentialSourceHint } from '@/components/settings/teams/teamsRoutes';
 import type { TeamCredentialSourceCandidatePresentationV1 } from '@/hooks/teams/composeTeamCredentialProviderSourceOffer';
-import { useTeamCredentialResources, useTeamCredentialSourceCandidates } from '@/hooks/teams/useTeamCredentialResources';
+import { useTeamCredentialResource, useTeamCredentialResources, useTeamCredentialSourceCandidates } from '@/hooks/teams/useTeamCredentialResources';
 import { useTeamCredentialProviderSourceOffers } from '@/hooks/teams/useTeamCredentialProviderSourceOffers';
 import { randomUUID } from '@/platform/randomUUID';
 import { useProviderSettingsTarget, type ProviderSettingsMachineRowV1 } from '@/providers/hooks/targetMachine';
@@ -32,9 +34,11 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
-import { deleteTeamCredentialResource, updateTeamCredentialResource } from '@/sync/ops/teams/teamCredentialOperations';
+import { deleteTeamCredentialResource, listTeamCredentialSourceResources, updateTeamCredentialResource } from '@/sync/ops/teams/teamCredentialOperations';
 import { t } from '@/text';
 
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { presentSharePrincipal } from '../sharePrincipalPresentation';
 import type {
     ShareGrantRowModel,
     SharePrincipalPresentation,
@@ -52,7 +56,8 @@ export type CredentialTeamOffer = Readonly<{
 }>;
 
 type Resolution =
-    | Readonly<{ kind: 'offer'; offer: CredentialTeamOffer }>
+    /** `held` is the offer's own administration record when the Team already holds it. */
+    | Readonly<{ kind: 'offer'; offer: CredentialTeamOffer; held?: TeamCredentialResourceSummaryV1 }>
     | Readonly<{ kind: 'refused'; reason: ShareUiReason }>;
 
 type SharedState = Readonly<{
@@ -68,12 +73,17 @@ type Phase =
     | Readonly<{ kind: 'resolving' }>
     | Readonly<{ kind: 'placement'; offer: CredentialTeamOffer }>
     | Readonly<{ kind: 'creating'; offer: CredentialTeamOffer; placement: TeamCredentialBrokerPlacementV1 | null; approval: boolean }>
-    | Readonly<{ kind: 'shared'; shared: SharedState; saving: 'level' | 'remove' | null; error: string | null }>
+    | Readonly<{ kind: 'shared'; shared: SharedState; saving: 'level' | 'placement' | 'remove' | null; error: string | null }>
     | Readonly<{ kind: 'refused'; reason: ShareUiReason }>
     | Readonly<{ kind: 'failed'; offer: CredentialTeamOffer; placement: TeamCredentialBrokerPlacementV1 | null; message: string }>;
 
+/** An offer this Team already holds: its row opens on the offer's own administration read. */
+type HeldOffer = Readonly<{ resourceId: string }>;
+
 type TeamShareRow = Readonly<{
     teamId: string;
+    /** Set for a Team that held the credential when the sheet opened; null for one added here. */
+    held: HeldOffer | null;
     principal: SharePrincipalPresentation;
     /** The create's retry identity: retrying the same offer never offers this credential twice. */
     requestId: string;
@@ -109,10 +119,16 @@ function lockedUse(reason: ShareUiReason): ShareGrantRowModel['level'] {
 function rowModel(row: TeamShareRow): ShareGrantRowModel {
     const { phase } = row;
     const base = { grant: row.principal.ref, principal: row.principal };
-    const removal: ShareGrantRowModel['removal'] = row.confirmingRemove ? { kind: 'confirming', consequences: [] } : { kind: 'allowed' };
+    const loading: ShareUiReason = { code: 'resolving', message: t('common.loading') };
+    // A held offer is withdrawn only once its row has opened on it; forgetting the row would not withdraw it.
+    // Its reason is the level's own, so the row says it once, with its way out on the same line.
+    const removal: ShareGrantRowModel['removal'] = row.confirmingRemove ? { kind: 'confirming', consequences: [] }
+        : row.held !== null && phase.kind !== 'shared'
+            ? { kind: 'blocked', reason: phase.kind === 'refused' ? phase.reason : loading }
+            : { kind: 'allowed' };
     switch (phase.kind) {
         case 'resolving':
-            return { ...base, level: lockedUse({ code: 'resolving', message: t('common.loading') }), removal, operation: { kind: 'saving' } };
+            return { ...base, level: lockedUse(loading), removal, operation: { kind: 'saving' } };
         case 'placement':
             return { ...base, level: lockedUse({ code: 'credential_placement_required', message: t('shareSheet.credentials.reasons.choosePlacement') }), removal, operation: { kind: 'idle' } };
         case 'creating':
@@ -137,7 +153,7 @@ function rowModel(row: TeamShareRow): ShareGrantRowModel {
                     ? { kind: 'editable', value: shared.routes.includes('direct') ? 'edit' : 'view', options: ['view', 'edit'] }
                     : lockedUse(directRefusal(shared.offer));
             const operation: ShareGrantRowModel['operation'] = phase.saving === 'remove' ? { kind: 'removing' }
-                : phase.saving === 'level' ? { kind: 'saving' }
+                : phase.saving === 'level' || phase.saving === 'placement' ? { kind: 'saving' }
                     : phase.error ? { kind: 'error', error: { code: 'credential_share_failed', message: phase.error, retryable: false } }
                         : { kind: 'idle' };
             return { ...base, level, removal, operation };
@@ -154,8 +170,16 @@ function rowModel(row: TeamShareRow): ShareGrantRowModel {
  */
 export function useCredentialTeamShareController(input: Readonly<{
     scope: ServerAccountScope;
+    source: TeamCredentialSourceHint;
+    /** Opens the Team's page for an offer, where its owner can turn it on or withdraw it. */
+    openResource: (teamId: string, resourceId: string) => void;
 }>) {
-    const { scope } = input;
+    const { scope, source } = input;
+    const openResource = useEventCallback(input.openResource);
+    const heldRefusal = React.useCallback((teamId: string, held: HeldOffer, reason: ShareUiReason): Phase => ({
+        kind: 'refused',
+        reason: { ...reason, action: { label: t('shareSheet.credentials.reasons.openShared'), onPress: () => openResource(teamId, held.resourceId) } },
+    }), [openResource]);
     const [openRowRequest, setOpenRowRequest] = React.useState<Readonly<{ key: string }> | undefined>(undefined);
     const [rows, setRows] = React.useState<ReadonlyMap<string, TeamShareRow>>(() => new Map());
     const rowsRef = React.useRef(rows);
@@ -185,6 +209,45 @@ export function useCredentialTeamShareController(input: Readonly<{
     const setPhase = React.useCallback((teamId: string, phase: Phase) => {
         update(teamId, (row) => ({ ...row, phase, confirmingRemove: false }));
     }, [update]);
+
+    // The Teams that already hold this credential open as their own rows, from the source owner's administration read.
+    React.useEffect(() => {
+        const abort = new AbortController();
+        const read = async () => {
+            let cursor: string | null = null;
+            do {
+                const outcome = await listTeamCredentialSourceResources({
+                    scope, source: teamCredentialSourceLocatorForHint(source), signal: abort.signal, cursor,
+                });
+                if (abort.signal.aborted || outcome.kind !== 'succeeded') return;
+                const offers = outcome.value.resources.flatMap((resource) => resource.team === null ? [] : [{ team: resource.team, resource }]);
+                setRows((current) => {
+                    const added = offers.filter(({ team }) => !current.has(team.id));
+                    if (added.length === 0) return current;
+                    const next = new Map(current);
+                    for (const { team, resource } of added) {
+                        const held: HeldOffer = { resourceId: resource.id };
+                        next.set(team.id, {
+                            teamId: team.id,
+                            held,
+                            principal: presentSharePrincipal({ ref: { kind: 'team', teamId: team.id }, name: team.name }),
+                            requestId: randomUUID(),
+                            // A turned-off offer isn't in use; its own page turns it on or withdraws it.
+                            phase: resource.enabled ? { kind: 'resolving' } : heldRefusal(team.id, held, {
+                                code: 'credential_turned_off', message: resourceStateLabel('resource_unavailable'),
+                            }),
+                            confirmingRemove: false,
+                        });
+                    }
+                    return next;
+                });
+                cursor = outcome.value.nextCursor;
+            } while (cursor !== null);
+        };
+        // When the read fails the sheet opens as for a new offer; adding a Team still finds what it holds.
+        void read().catch(() => {});
+        return () => abort.abort();
+    }, [heldRefusal, scope, source]);
 
     const address = React.useCallback((teamId: string): TeamAddress => ({ serverId: scope.serverId, teamId }), [scope.serverId]);
 
@@ -235,7 +298,23 @@ export function useCredentialTeamShareController(input: Readonly<{
     const resolve = React.useCallback((teamId: string, resolution: Resolution) => {
         const row = rowsRef.current.get(teamId);
         if (!row || row.phase.kind !== 'resolving') return;
-        if (resolution.kind === 'refused') { setPhase(teamId, { kind: 'refused', reason: resolution.reason }); return; }
+        if (resolution.kind === 'refused') {
+            setPhase(teamId, row.held === null ? { kind: 'refused', reason: resolution.reason } : heldRefusal(teamId, row.held, resolution.reason));
+            return;
+        }
+        if (row.held !== null) {
+            const summary = resolution.held;
+            if (!summary) return;
+            setPhase(teamId, { kind: 'shared', shared: {
+                offer: resolution.offer,
+                resourceId: summary.id,
+                revision: summary.revision,
+                // The offer's own Team-wide grant, never inferred from its delivery ceiling.
+                routes: resolution.offer.managesAudience ? summary.allMembersAllowedRoutes : null,
+                placement: summary.brokerPlacement,
+            }, saving: null, error: null });
+            return;
+        }
         if (resolution.offer.managesAudience) {
             setPhase(teamId, { kind: 'placement', offer: resolution.offer });
             // Where its use runs is the one choice left, so its row opens on it.
@@ -243,13 +322,73 @@ export function useCredentialTeamShareController(input: Readonly<{
             return;
         }
         void create(teamId, resolution.offer, null);
-    }, [create, setPhase]);
+    }, [create, heldRefusal, setPhase]);
+
+    /**
+     * The one write that changes a shared Team's terms: who may use which routes (its level) and where its use
+     * runs (its broker location). A widening to direct delivery is confirmed by the caller before it gets here.
+     */
+    const replace = React.useCallback(async (teamId: string, change: Readonly<{
+        routes: readonly TeamCredentialRouteV1[];
+        placement: TeamCredentialBrokerPlacementV1 | null;
+        saving: 'level' | 'placement';
+        widening: boolean;
+    }>) => {
+        const row = rowsRef.current.get(teamId);
+        if (!row || row.phase.kind !== 'shared' || row.phase.saving !== null) return;
+        const { shared } = row.phase;
+        const { routes, placement } = change;
+        update(teamId, (current) => current.phase.kind === 'shared'
+            ? { ...current, phase: { ...current.phase, saving: change.saving, error: null } } : current);
+        const failed = (message: string) => update(teamId, (current) => current.phase.kind === 'shared'
+            ? { ...current, phase: { ...current.phase, saving: null, error: message } } : current);
+        const saved = (revision: number) => update(teamId, (current) => current.phase.kind === 'shared' ? {
+            ...current,
+            phase: { kind: 'shared', shared: { ...current.phase.shared, revision, routes, placement }, saving: null, error: null },
+        } : current);
+        try {
+            const outcome = await updateTeamCredentialResource({
+                scope,
+                address: address(teamId),
+                resourceId: shared.resourceId,
+                expectedRevision: shared.revision,
+                ...(change.widening ? { confirmedByPresentUser: true as const } : {}),
+                // Moving where its use runs changes nothing else, so the Home keeps the offer's grant and delivery as they are.
+                ...(change.saving === 'placement' ? { brokerPlacement: placement } : { replacement: {
+                    allMembersAllowedRoutes: [...routes],
+                    custodian: {
+                        source: shared.offer.candidate.candidate.source,
+                        deliveryPolicy: { preferredAllowedModes: [...routes] },
+                        brokerPlacement: placement,
+                    },
+                } }),
+                handlers: {
+                    onApprovalSucceeded: (result) => saved(result.revision),
+                    onApprovalFailed: (code) => failed((credentialApprovalFailureMessage(code) ?? t('teams.errors.generic'))),
+                },
+            });
+            if (outcome.kind === 'failed') { failed((credentialFailureMessage(outcome.failure) ?? t('teams.errors.generic'))); return; }
+            saved(outcome.value.revision);
+        } catch (cause) {
+            // The row stays saving until its approval settles through the handlers above.
+            if (isTeamActionApprovalPendingError(cause)) { requestApproval(cause.registration); return; }
+            failed(t('teams.errors.generic'));
+        }
+    }, [address, requestApproval, scope, update]);
 
     const choosePlacement = React.useCallback((teamId: string, placement: TeamCredentialBrokerPlacementV1 | null) => {
         const row = rowsRef.current.get(teamId);
-        if (!row || row.phase.kind !== 'placement' || placement === null) return;
-        void create(teamId, row.phase.offer, placement);
-    }, [create]);
+        if (!row || placement === null) return;
+        if (row.phase.kind === 'placement') { void create(teamId, row.phase.offer, placement); return; }
+        // A shared Team moves where its use runs through the same write as its level.
+        if (row.phase.kind !== 'shared' || row.phase.shared.routes === null) return;
+        const current = row.phase.shared.placement;
+        const unchanged = placement.kind === 'machine'
+            ? current?.kind === 'machine' && current.machineId === placement.machineId
+            : current?.kind === 'machine_pool' && current.poolId === placement.poolId;
+        if (unchanged) return;
+        void replace(teamId, { routes: row.phase.shared.routes, placement, saving: 'placement', widening: false });
+    }, [create, replace]);
 
     const setLevel = React.useCallback(async (teamId: string, level: 'view' | 'edit') => {
         const row = rowsRef.current.get(teamId);
@@ -266,42 +405,8 @@ export function useCredentialTeamShareController(input: Readonly<{
             brokerPlacement: shared.placement,
             audience: { allMembers: routes, groups: new Map(), members: new Map() },
         })) return;
-        update(teamId, (current) => current.phase.kind === 'shared'
-            ? { ...current, phase: { ...current.phase, saving: 'level', error: null } } : current);
-        const failed = (message: string) => update(teamId, (current) => current.phase.kind === 'shared'
-            ? { ...current, phase: { ...current.phase, saving: null, error: message } } : current);
-        const saved = (revision: number) => update(teamId, (current) => current.phase.kind === 'shared' ? {
-            ...current,
-            phase: { kind: 'shared', shared: { ...current.phase.shared, revision, routes }, saving: null, error: null },
-        } : current);
-        try {
-            const outcome = await updateTeamCredentialResource({
-                scope,
-                address: address(teamId),
-                resourceId: shared.resourceId,
-                expectedRevision: shared.revision,
-                ...(widening ? { confirmedByPresentUser: true as const } : {}),
-                replacement: {
-                    allMembersAllowedRoutes: [...routes],
-                    custodian: {
-                        source: shared.offer.candidate.candidate.source,
-                        deliveryPolicy: { preferredAllowedModes: [...routes] },
-                        brokerPlacement: shared.placement,
-                    },
-                },
-                handlers: {
-                    onApprovalSucceeded: (result) => saved(result.revision),
-                    onApprovalFailed: (code) => failed((credentialApprovalFailureMessage(code) ?? t('teams.errors.generic'))),
-                },
-            });
-            if (outcome.kind === 'failed') { failed((credentialFailureMessage(outcome.failure) ?? t('teams.errors.generic'))); return; }
-            saved(outcome.value.revision);
-        } catch (cause) {
-            // The row stays saving until its approval settles through the handlers above.
-            if (isTeamActionApprovalPendingError(cause)) { requestApproval(cause.registration); return; }
-            failed(t('teams.errors.generic'));
-        }
-    }, [address, requestApproval, scope, update]);
+        await replace(teamId, { routes, placement: shared.placement, saving: 'level', widening });
+    }, [replace]);
 
     const remove = React.useCallback(async (teamId: string) => {
         const row = rowsRef.current.get(teamId);
@@ -339,7 +444,7 @@ export function useCredentialTeamShareController(input: Readonly<{
         const teamId = principal.ref.teamId;
         if (rowsRef.current.has(teamId)) return;
         setRows((current) => new Map(current).set(teamId, {
-            teamId, principal, requestId: randomUUID(), phase: { kind: 'resolving' }, confirmingRemove: false,
+            teamId, held: null, principal, requestId: randomUUID(), phase: { kind: 'resolving' }, confirmingRemove: false,
         }));
     }, []);
 
@@ -353,12 +458,24 @@ export function useCredentialTeamShareController(input: Readonly<{
     }, [update]);
 
     const grants = React.useMemo(() => [...rows.values()].map(rowModel), [rows]);
-    const resolvingTeamIds = React.useMemo(
-        () => [...rows.values()].filter((row) => row.phase.kind === 'resolving').map((row) => row.teamId),
+    const resolving = React.useMemo(
+        () => [...rows.values()].filter((row) => row.phase.kind === 'resolving')
+            .map((row) => ({ teamId: row.teamId, heldResourceId: row.held?.resourceId ?? null })),
         [rows],
     );
-    const placementRows = React.useMemo(() => new Map([...rows.values()].flatMap((row) => row.phase.kind === 'placement'
-        ? [[row.teamId, row.phase.offer.brokerPresentation] as const] : [])), [rows]);
+    const placementRows = React.useMemo(() => new Map([...rows.values()].flatMap((row) => {
+        const { phase } = row;
+        if (phase.kind === 'placement') return [[row.teamId, { brokerPresentation: phase.offer.brokerPresentation, placement: null, editable: true }] as const];
+        // Once chosen, the row keeps saying where its use runs, and a shared Team can move it.
+        if ((phase.kind === 'creating' || phase.kind === 'failed') && phase.placement !== null) {
+            return [[row.teamId, { brokerPresentation: phase.offer.brokerPresentation, placement: phase.placement, editable: false }] as const];
+        }
+        if (phase.kind === 'shared' && phase.shared.placement !== null) {
+            return [[row.teamId, { brokerPresentation: phase.shared.offer.brokerPresentation, placement: phase.shared.placement,
+                editable: phase.saving === null }] as const];
+        }
+        return [];
+    })), [rows]);
 
     const requestRemove = React.useCallback((teamId: string) => {
         const row = rowsRef.current.get(teamId);
@@ -370,7 +487,7 @@ export function useCredentialTeamShareController(input: Readonly<{
 
     return React.useMemo(() => ({
         grants,
-        resolvingTeamIds,
+        resolving,
         placementRows,
         openRowRequest,
         add,
@@ -381,25 +498,29 @@ export function useCredentialTeamShareController(input: Readonly<{
         remove,
         retry,
         setConfirmingRemove,
-    }), [add, choosePlacement, grants, openRowRequest, placementRows, remove, requestRemove, resolve, resolvingTeamIds, retry, setConfirmingRemove, setLevel]);
+    }), [add, choosePlacement, grants, openRowRequest, placementRows, remove, requestRemove, resolve, resolving, retry, setConfirmingRemove, setLevel]);
 }
 
 const NO_PROVIDER_MACHINES: readonly ProviderSettingsMachineRowV1[] = Object.freeze([]);
 
 /**
- * Reads, for one Team just added, whether this viewer may offer the credential there and the Home's
- * exact pinned candidate for it. It renders nothing; it reports one answer and is unmounted.
+ * Reads, for one Team just added or already holding the credential, whether this viewer may offer it
+ * there and the Home's exact pinned candidate for it. It renders nothing; it reports one answer and is unmounted.
  */
 export const CredentialTeamOfferResolver = React.memo(function CredentialTeamOfferResolver(props: Readonly<{
     scope: ServerAccountScope;
     teamId: string;
     source: TeamCredentialSourceHint;
+    /** The offer this Team already holds, or null when the Team was added here. */
+    heldResourceId: string | null;
     onResolved: (teamId: string, resolution: Resolution) => void;
     onOpenResource: (teamId: string, resourceId: string) => void;
 }>) {
-    const { scope, teamId, source, onResolved, onOpenResource } = props;
+    const { scope, teamId, source, heldResourceId, onResolved, onOpenResource } = props;
     const address = React.useMemo<TeamAddress>(() => ({ serverId: scope.serverId, teamId }), [scope.serverId, teamId]);
     const projection = useTeamCredentialResources({ scope, address, enabled: true });
+    // A held offer's row starts from its own administration record: its grant, delivery and location as the Home holds them.
+    const held = useTeamCredentialResource({ scope, address, resourceId: heldResourceId ?? '', enabled: heldResourceId !== null });
     const mayOffer = projection.viewer?.offerOwnCredential === true;
     const providerSource = source.kind === 'provider_connection';
     const providerTarget = useProviderSettingsTarget({ rows: 'choices' });
@@ -428,6 +549,22 @@ export const CredentialTeamOfferResolver = React.memo(function CredentialTeamOff
             return;
         }
         if (sources.status !== 'ready' || (providerSource && providerOffers.loading && providerOffers.offers.length === 0)) return;
+        if (heldResourceId !== null) {
+            if (!held.resolved) return;
+            if (held.resource === null) {
+                answer({ kind: 'refused', reason: { code: 'credential_offer_unreadable', message: credentialFailureMessage(held.error) ?? t('teams.errors.generic') } });
+                return;
+            }
+            const candidate = sources.candidates.find((row) => row.candidate.offeredByResourceId === heldResourceId);
+            answer(candidate === undefined
+                ? { kind: 'refused', reason: { code: 'credential_source_unavailable', message: t('shareSheet.credentials.reasons.sourceUnavailable') } }
+                : { kind: 'offer', held: held.resource, offer: {
+                    candidate,
+                    managesAudience: projection.viewer.manageCredentials === true,
+                    brokerPresentation: sources.brokerPresentation,
+                } });
+            return;
+        }
         const offeredBy = findTeamCredentialResourceOfferingHint(sources.candidates, source);
         if (offeredBy !== null) {
             answer({ kind: 'refused', reason: {
@@ -445,7 +582,7 @@ export const CredentialTeamOfferResolver = React.memo(function CredentialTeamOff
                 managesAudience: projection.viewer.manageCredentials === true,
                 brokerPresentation: sources.brokerPresentation,
             } });
-    }, [mayOffer, onOpenResource, onResolved, projection.error, projection.viewer, providerOffers.loading, providerOffers.offers.length,
+    }, [held.error, held.resolved, held.resource, heldResourceId, mayOffer, onOpenResource, onResolved, projection.error, projection.viewer, providerOffers.loading, providerOffers.offers.length,
         providerSource, source, sources.brokerPresentation, sources.candidates, sources.error, sources.hasObservation, sources.status, teamId]);
     return null;
 });

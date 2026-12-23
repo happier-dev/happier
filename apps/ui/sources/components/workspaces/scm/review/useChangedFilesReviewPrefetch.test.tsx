@@ -33,10 +33,7 @@ afterEach(() => {
     vi.clearAllMocks();
 });
 
-it('loads captured diffs with the configured concurrency without Session background reads', async () => {
-    storage.setState({ settings: { ...original.settings, scmReviewPrefetchConcurrency: 3,
-        scmReviewPrefetchAheadCountWeb: 4, scmReviewPrefetchAheadCountNative: 4,
-        scmReviewPrefetchDebounceMs: 0 } });
+it('loads captured diffs with the review concurrency without Session background reads', async () => {
     const files: ScmFileStatus[] = Array.from({ length: 4 }, (_, index) => ({
         fullPath: `captured-${index}.ts`, filePath: '', fileName: `captured-${index}.ts`,
         status: 'modified', isIncluded: false, linesAdded: 1, linesRemoved: 1,
@@ -74,16 +71,13 @@ it('loads captured diffs with the configured concurrency without Session backgro
 it('prefetches on viewport demand, without rereading its unmounted buffer on a snapshot-only return', async () => {
     const session = createSessionFixture();
     storage.setState({
-        settings: { ...original.settings, scmReviewPrefetchAheadCountWeb: 4, scmReviewPrefetchAheadCountNative: 4,
-            scmReviewPrefetchBehindCountWeb: 0, scmReviewPrefetchBehindCountNative: 0,
-            scmReviewPrefetchDebounceMs: 0, scmReviewPrefetchConcurrency: 1 },
         sessions: { [sessionId]: { ...session, id: sessionId, metadata: { ...session.metadata!, machineId: 'm1', path: '/repo' } } },
         machines: { m1: createMachineFixture({ id: 'm1' }) },
     });
     const hook = await renderHook(({ signature }) => {
         // A new snapshot also publishes new row/status objects. Their identity
         // must not turn an unchanged viewport into fresh prefetch demand.
-        const reviewFiles: ScmFileStatus[] = Array.from({ length: 10 }, (_, index) => ({
+        const reviewFiles: ScmFileStatus[] = Array.from({ length: 24 }, (_, index) => ({
             fullPath: `row${index}.txt`, filePath: '', fileName: `row${index}.txt`,
             status: 'modified', isIncluded: false, linesAdded: 1, linesRemoved: 1,
         }));
@@ -97,13 +91,16 @@ it('prefetches on viewport demand, without rereading its unmounted buffer on a s
         const view = async (indices: number[]) => act(() => hook.getCurrent().onViewableItemsChanged({
             viewableItems: indices.map(index => ({ index })),
         }));
+        const requestedDiffs = () => vi.mocked(machineRpcWithServerScope).mock.calls.map(([request]) =>
+            (request.payload as { path: string }).path);
         await view([0, 1]);
-        await vi.waitFor(() => expect(machineRpcWithServerScope).toHaveBeenCalledTimes(4));
+        await vi.waitFor(() => expect(hook.getCurrent().prefetchWindowPaths).toContain('row2.txt'));
+        const firstWindow = hook.getCurrent().prefetchWindowPaths!.slice(2);
+        await vi.waitFor(() => expect(requestedDiffs()).toEqual(firstWindow));
         await hook.rerender({ signature: 'returned' });
-        expect(machineRpcWithServerScope).toHaveBeenCalledTimes(4);
-        await view([1, 2]);
-        await vi.waitFor(() => expect(machineRpcWithServerScope).toHaveBeenCalledTimes(8));
-        expect(vi.mocked(machineRpcWithServerScope).mock.calls.slice(4).map(([request]) =>
-            (request.payload as { path: string }).path)).toEqual(['row3.txt', 'row4.txt', 'row5.txt', 'row6.txt']);
+        expect(requestedDiffs()).toEqual(firstWindow);
+
+        await view([20, 21]);
+        await vi.waitFor(() => expect(requestedDiffs().slice(firstWindow.length)).toEqual(['row22.txt', 'row23.txt']));
     } finally { await hook.unmount(); }
 });

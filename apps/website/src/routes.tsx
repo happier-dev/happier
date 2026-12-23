@@ -491,10 +491,10 @@ const ENTERPRISE: Route = {
     path: '/enterprise',
     title: 'Happier for companies: your team and its agents together',
     description:
-        'Your team and its agents in one workspace for code, design, marketing and deploys. SSO, directory sync, post-quantum encryption, cloud or self-hosted.',
+        'Use SSO and directory sync with Happier Cloud or your own Home. Encrypted Accounts protect supported Session content end to end.',
     ogTitle: 'One workspace for your team and its agents',
     ogDescription:
-        'Share live sessions and machines, sign in with your identity provider and broker model keys. End-to-end encrypted, post-quantum by default, hosted by us or by you.',
+        'Share live Sessions and Machines and sign in with your identity provider. Encrypted Accounts protect supported Session content end to end.',
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [
@@ -543,10 +543,10 @@ const SECURITY: Route = {
     path: '/security',
     title: 'End-to-end encryption in Happier — what the relay sees',
     description:
-        'End-to-end encrypted and post-quantum by default, with keys made on your devices. What a relay can still read, and what a plaintext policy changes.',
-    ogTitle: 'End-to-end encrypted, post-quantum by default',
+        'See how encrypted Accounts protect Session content end to end, what the relay can read, and what changes when your Home stores content in plaintext.',
+    ogTitle: 'End-to-end encryption in Happier',
     ogDescription:
-        'Your session is encrypted under a per-session key on the device that made it, and the relay is handed a sealed copy it has nothing to open. Here is what it can still see — named, not glossed.',
+        'Happier encrypts supported Session content end to end on encrypted Accounts. Learn how keys are shared and which data the relay can read.',
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [
@@ -569,7 +569,7 @@ const SECURITY: Route = {
             '@context': 'https://schema.org',
             '@type': 'ItemList',
             '@id': `${SITE}/security#relay-visibility`,
-            name: 'What a Happier relay holds, and what it does not',
+            name: 'Examples of what a Happier relay can read during encrypted Session sync',
             numberOfItems: SECURITY_VISIBLE.length + SECURITY_INVISIBLE.length,
             itemListElement: [
                 ...SECURITY_VISIBLE.map((item) => ({ item, holds: true })),
@@ -577,7 +577,7 @@ const SECURITY: Route = {
             ].map((entry, index) => ({
                 '@type': 'ListItem',
                 position: index + 1,
-                name: `${entry.holds ? 'Holds' : 'Does not hold'}: ${entry.item.title}`,
+                name: `${entry.holds ? 'Visible to the relay' : 'Protected in encrypted sync'}: ${entry.item.title}`,
                 description: entry.item.body,
             })),
         },
@@ -649,7 +649,7 @@ const FEATURES_HUB: Route = {
     locales: ['en'],
     title: `All ${FEATURE_COUNT} features: the open-source coding agent workspace`,
     description:
-        `Browse every capability in Happier 0.3: ${NAMED_AGENTS.length} coding agents, Bots, Boards & widgets, Software Factory, sandboxes, remote workspaces, and MIT self-hosting.`,
+        `Browse every capability in Happier 0.3: ${NAMED_AGENTS.length} coding agents, Bots, Boards & widgets, Software Factory, sandboxes, remote workspaces, and free self-hosting.`,
     ogTitle: 'Every capability in Happier 0.3, on machines you control',
     ogDescription:
         `Explore all ${FEATURE_COUNT} feature pages covering agents, bots, boards & widgets, workflows, collaboration, compute, models, secrets, deployments, and self-hosting.`,
@@ -659,7 +659,7 @@ const FEATURES_HUB: Route = {
     render: () => <FeaturesHubPage />,
 };
 
-// /plans, /open, /supporters and /thanks: titles and descriptions are the 0.2 site's (owner, 2026-11-27).
+// /plans, /supporters and /thanks: titles and descriptions are the 0.2 site's (owner, 2026-11-27).
 const PLANS: Route = {
     path: '/plans',
     title: 'Plans & Supporter',
@@ -682,7 +682,7 @@ const STORE: Route = {
         'Discover plugins, MCP servers, Bot templates, and workspace skills for Claude Code, Codex, Slack, GitHub, 1Password, Postgres, and Cloudflare.',
     ogTitle: 'Happier Store — Plugins, MCP servers, Bots and skills',
     ogDescription:
-        'Extend every coding agent in one click with audited, workspace-scoped plugins and MCP integrations.',
+        'Browse plugins, Actions and MCP integrations for supported coding agents.',
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [webPage('/store', 'webpage', 'Happier plugin and Bot store')],
@@ -697,7 +697,7 @@ const CHANGELOG: Route = {
         'Follow every Happier release: 0.3 preview Bots, Software Factory, bundled plugins, remote worker pools, and 0.2 multi-agent E2EE milestones.',
     ogTitle: 'Happier Changelog — What shipped and what is in 0.3 preview',
     ogDescription:
-        'Release notes and milestones for Happier desktop, mobile, CLI, and MIT self-hosted server.',
+        'Release notes and milestones for the Happier apps, CLI, and self-hosted server.',
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [webPage('/changelog', 'webpage', 'Happier changelog')],
@@ -708,10 +708,10 @@ const OPEN: Route = {
     path: '/open',
     title: 'How Happier stays free',
     description:
-        'Read what Happier promises, what it charges for and how it funds development, with monthly costs and income.',
+        'Read what Happier promises about open-source software, how it funds development and how you can help keep it free.',
     ogTitle: 'How Happier stays free',
     ogDescription:
-        'Read what Happier promises, what it charges for and how it funds development, with monthly costs and income.',
+        'Read what Happier promises about open-source software, how it funds development and how you can help keep it free.',
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [webPage('/open', 'webpage', 'How Happier stays free')],

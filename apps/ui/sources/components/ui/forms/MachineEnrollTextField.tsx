@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View, type StyleProp, type ViewStyle, type TextInputProps as RNTextInputProps } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { FieldErrorText, FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
@@ -20,9 +20,6 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
         ...Typography.variant('body'),
 
-    },
-    error: {
-        color: theme.colors.state.danger.textForeground,
     },
 }));
 
@@ -74,11 +71,11 @@ export const MachineEnrollTextField = React.memo(React.forwardRef<React.ElementR
                 placeholder={props.placeholder}
                 onChangeText={props.onChangeText}
             />
-            {supportText ? (
-                <Text accessibilityLiveRegion="polite" nativeID={supportId} style={[styles.support, props.errorText ? styles.error : null]}>
-                    {supportText}
-                </Text>
+            {/* The help line keeps its place; a refusal is the shared field error beneath it, so it is announced like every other field's. */}
+            {props.supportText ? (
+                <Text accessibilityLiveRegion="polite" nativeID={props.errorText ? undefined : supportId} style={styles.support}>{props.supportText}</Text>
             ) : null}
+            {props.errorText ? <FieldErrorText nativeID={supportId} testID={props.testID ? `${props.testID}.error` : undefined}>{props.errorText}</FieldErrorText> : null}
         </View>
     );
 }));

@@ -18,7 +18,7 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 
 // Match app startup: install transport boundaries, initialize Sync, then load runtime consumers.
 await loadSyncSingletonForTests();
-const { ExecutableParticipantSelectionV1Schema } = await import('@happier-dev/protocol/discussions/executableParticipants');
+const { AuthoredExecutableParticipantSelectionV1Schema, ExecutableParticipantSelectionV1Schema } = await import('@happier-dev/protocol/discussions/executableParticipants');
 const { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionOwnerViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
 const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
 const { storage } = await import('@/sync/domains/state/storageStore');
@@ -103,7 +103,7 @@ describe('inline executable participant selection', () => {
       ownerMetadataView: { name: 'REPLAY3-ASK-1107', machineId: 'run-host', path: '/work', host: 'run-host' },
       access: createSessionAccessFixture('owner'),
     })]));
-    await screen.changeTextByTestId('executable-participant-picker-search', 'REPLAY3');
+    await screen.changeTextByTestId('contextual-start-who:header:input', 'REPLAY3');
     await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:renamed-reviewer')).not.toBeNull());
     await screen.pressByTestIdAsync('second-opinion.reviewer:renamed-reviewer');
     await expect(result).resolves.toEqual({ kind: 'session', session: { serverId: home, sessionId: 'renamed-reviewer' } });
@@ -480,6 +480,29 @@ describe('inline executable participant selection', () => {
     await screen.unmount();
   });
 
+  it('returns a saved Preset with the invoking run\'s Machine and reopens with it chosen', async () => {
+    const accountLifetime = await captureHome();
+    const serverId = accountLifetime.scope.serverId;
+    boundary.setRows(serverId, []);
+    storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ id: 'other-host', active: true, activeAt: Date.now() }),
+      createMachineFixture({ id: 'run-host', active: true, activeAt: Date.now() })] } });
+    const screen = await renderScreen(<InlinePickerHost />);
+    let result!: ReturnType<typeof openParticipantPicker>;
+    await act(async () => { result = openParticipantPicker({ accountLifetime, machineId: 'run-host', multiple: false, signal: new AbortController().signal }); });
+    await vi.waitFor(() => expect(screen.findByTestId('start-as-row:preset:builtin:work')).not.toBeNull());
+    await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
+    const chosen = await result;
+    expect(AuthoredExecutableParticipantSelectionV1Schema.parse(chosen)).toEqual({ kind: 'agent',
+      choice: { kind: 'preset', presetId: 'builtin:work', presetName: expect.any(String) },
+      placement: { executionTarget: { serverId, machineId: 'run-host' }, directory: { kind: 'managed' } } });
+    await act(async () => { result = openParticipantPicker({ accountLifetime, machineId: 'run-host', multiple: true, selected: [chosen as never], signal: new AbortController().signal }); });
+    const saved = () => screen.findAllByType(ListOptionPressable).find(node => node.props.testID === 'start-as-row:preset:builtin:work');
+    await vi.waitFor(() => expect(saved()?.props.accessibilityState?.checked).toBe(true));
+    await screen.pressByTestIdAsync('executable-participant-picker-back');
+    await expect(result).resolves.toBeNull();
+    await screen.unmount();
+  });
+
   it('chooses who a new Discussion starts with from the shared agent tiles', async () => {
     const accountLifetime = await captureHome();
     boundary.setRows(accountLifetime.scope.serverId, ['draft-peer']);
@@ -509,19 +532,60 @@ describe('inline executable participant selection', () => {
     const roster = DiscussionParticipantsListResponseV1Schema.parse({ discussionId: 'discussion',
       ownerAccountId: accountLifetime.scope.accountId, access: 'owner', grants: [], participants: [] });
     const noEffect = async () => undefined;
-    const inviteExecutable = vi.fn(noEffect);
+    const inviteExecutable = vi.fn<DiscussionParticipantManagement['inviteExecutable']>(noEffect);
     // Only the invitation boundary is observed; the roster's other management inputs are inert here.
     const management: DiscussionParticipantManagement = { roster, status: 'ready', errorCode: null, operation: { kind: 'idle' },
       modelParticipants: [], ownerLeave: { kind: 'closed' }, refresh: noEffect, inviteExecutable,
       setPolicy: noEffect, remove: noEffect, sessionAddress: () => null, requestLeave: noEffect,
       transferAndLeave: noEffect, archiveInsteadOfLeave: noEffect, cancelLeave: () => true, retry: noEffect };
+    storage.setState({ machineListByServerId: { [home]: [createMachineFixture({ id: 'tab-host', active: true, activeAt: Date.now() })] } });
     const screen = await renderScreen(<DiscussionAgentsPanel accountLifetime={accountLifetime} serverId={home}
       roster={roster} management={management} canManage />);
     await vi.waitFor(() => expect(screen.findByTestId('contextual-start-who')).not.toBeNull());
+    // The tab's own title already says Agents, and Add an agent is offered once, as the list's last row.
+    const { t } = await import('@/text');
+    const agentsHeading = t('session.collaboration.discussion.participants.agentsGroup');
+    expect(screen.findAll(node => typeof node.type === 'string' && node.props.children === agentsHeading)).toHaveLength(0);
+    // The note the group's heading carried still says how each agent works.
+    const agentsNote = t('session.collaboration.discussion.participants.agentsNote');
+    expect(screen.findAll(node => typeof node.type === 'string' && node.props.children === agentsNote)).toHaveLength(1);
+    await vi.waitFor(() => expect(screen.findByTestId('contextual-start-add-agent')).not.toBeNull());
+    expect(screen.findByTestId('contextual-start-add-agent-button')).toBeNull();
     const peer = () => screen.findAllByType(ListOptionPressable).find(node => node.props.testID === 'second-opinion.reviewer:tab-peer');
     await vi.waitFor(() => expect(peer()).toBeDefined());
     await act(async () => peer()!.props.onPress());
     expect(inviteExecutable.mock.calls[0]?.[0]).toEqual({ kind: 'session', session: { serverId: home, sessionId: 'tab-peer' } });
+    // A saved Preset joins as a new agent on the Machine an added agent would use.
+    await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
+    expect(inviteExecutable.mock.calls[1]?.[0]).toMatchObject({ kind: 'agent', choice: { kind: 'preset', presetId: 'builtin:work' },
+      placement: { executionTarget: { serverId: home, machineId: 'tab-host' } } });
+    await screen.unmount();
+  });
+
+  it('leads the Agents tab with the roster note only when the roster has an Agents group', async () => {
+    const accountLifetime = await captureHome();
+    const home = accountLifetime.scope.serverId;
+    boundary.setRows(home, []);
+    // Only a model started here: the roster projects a Started here group and no Agents group to carry the note.
+    const roster = DiscussionParticipantsListResponseV1Schema.parse({ discussionId: 'discussion',
+      ownerAccountId: accountLifetime.scope.accountId, access: 'owner', grants: [], participants: [{
+        participant: { kind: 'model', participantSlotId: 'slot-started' },
+        launch: { executionTarget: { serverId: home, machineId: 'tab-host' }, directory: { kind: 'path', path: '/work' },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+        sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 }] });
+    const noEffect = async () => undefined;
+    const management: DiscussionParticipantManagement = { roster, status: 'ready', errorCode: null, operation: { kind: 'idle' },
+      modelParticipants: [], ownerLeave: { kind: 'closed' }, refresh: noEffect, inviteExecutable: vi.fn(noEffect),
+      setPolicy: noEffect, remove: noEffect, sessionAddress: () => null, requestLeave: noEffect,
+      transferAndLeave: noEffect, archiveInsteadOfLeave: noEffect, cancelLeave: () => true, retry: noEffect };
+    storage.setState({ machineListByServerId: { [home]: [createMachineFixture({ id: 'tab-host', active: true, activeAt: Date.now() })] } });
+    // A reader's view: the roster alone decides which groups (and so which note) the tab draws.
+    const screen = await renderScreen(<DiscussionAgentsPanel accountLifetime={accountLifetime} serverId={home}
+      roster={roster} management={management} canManage={false} />);
+    await vi.waitFor(() => expect(screen.findByTestId('discussion-agents-list')).not.toBeNull());
+    const { t } = await import('@/text');
+    const agentsNote = t('session.collaboration.discussion.participants.agentsNote');
+    expect(screen.findAll(node => typeof node.type === 'string' && node.props.children === agentsNote)).toHaveLength(0);
     await screen.unmount();
   });
 });

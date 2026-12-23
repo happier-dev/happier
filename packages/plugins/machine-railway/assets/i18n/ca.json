@@ -1,0 +1,16 @@
+{
+  "plugins.machine.railway.actions.check": "Comprova l'accés a Railway",
+  "plugins.machine.railway.actions.options": "Tria un entorn de Railway",
+  "plugins.machine.railway.actions.acquire": "Crea un entorn aïllat de Railway",
+  "plugins.machine.railway.actions.reconcile": "Recupera l'entorn aïllat de Railway",
+  "plugins.machine.railway.actions.bootstrap": "Prepara la instància convidada de Railway",
+  "plugins.machine.railway.actions.inspect": "Inspecciona l'entorn aïllat de Railway",
+  "plugins.machine.railway.actions.power": "Canvia l'estat d'engegada a Railway",
+  "plugins.machine.railway.actions.destroy": "Suprimeix l'entorn aïllat de Railway",
+  "plugins.machine.railway.actions.observe-cleanup": "Segueix la supressió a Railway",
+  "plugins.machine.railway.actions.prepare-build": "Genera un punt de restauració preparat de Railway",
+  "plugins.machine.railway.actions.prepare-inspect": "Inspecciona el punt de restauració preparat de Railway",
+  "plugins.machine.railway.actions.prepare-destroy": "Suprimeix el punt de restauració preparat de Railway",
+  "plugins.machine.railway.actions.exec": "Executa a la instància convidada de Railway",
+  "plugins.machine.railway.actions.put-file": "Escriu un fitxer a la instància convidada de Railway"
+}

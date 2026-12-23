@@ -1,3 +1,5 @@
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createEncryptedWorkflowRunKeyCensusFixture } from '@/daemon/workflows/workflowRunStorage.testkit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -163,13 +165,15 @@ describe('Conversation Automation participation for a non-Channels plugin', () =
 
   it('delivers a Workflow result through its fresh owner Run-key census instead of the Account content key', async () => {
     const runId = '11111111-1111-4111-8111-111111111111';
+    const secret = new Uint8Array(32).fill(7);
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-      material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
+      material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } });
     const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', version: 8, updatedAt: 8,
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) });
     const witness = { mode: 'e2ee' as const, version: currentness.version, contentKeyFingerprint: currentness.contentKeyFingerprint! };
     const randomBytes = (length: number) => new Uint8Array(length).fill(19);
-    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption: { kind: 'available', witness, material }, randomBytes });
+    const census = await createEncryptedWorkflowRunKeyCensusFixture({ accountId, runId, witness, recoverySecret: secret, randomBytes });
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption: { kind: 'available', witness, material }, census, randomBytes });
     const runCrypto = prepared.runCrypto;
     if (runCrypto.mode !== 'e2ee') throw new Error('E2EE fixture requires an encrypted Run data key');
     const ownerKey = prepared.recipientKeyEnvelopes[0].encryptedDataKey;

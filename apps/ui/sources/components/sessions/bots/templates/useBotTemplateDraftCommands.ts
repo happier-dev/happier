@@ -15,6 +15,7 @@ export const BotTemplateReviewDraftPatchSchema = z.strictObject({
     instructions: z.optional(z.record(z.string(), ThreeWayTextChoiceV1Schema)),
     skills: BotTemplateUpdateApplyInputV1Schema.shape.skills,
     takeIdentity: BotTemplateUpdateApplyInputV1Schema.shape.takeIdentity,
+    takePreset: z.optional(z.boolean()),
     editedInstructions: z.optional(z.nullable(z.string())),
     selections: z.optional(BotTemplateSetupSelectionsV1Schema),
 });

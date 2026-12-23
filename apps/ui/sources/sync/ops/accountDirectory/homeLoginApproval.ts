@@ -1,3 +1,4 @@
+import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 import {
     AccountDirectoryRequestError,
     AccountDirectoryResponseError,
@@ -33,7 +34,7 @@ import {
     reconcileServerProfileHomeConnectionDescriptor,
 } from '@/sync/domains/server/serverProfiles';
 import { adoptDirectoryHome } from './adoptDirectoryHome';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { moveCredentialMaterialToSignIn, TokenStorage } from '@/auth/storage/tokenStorage';
 import { parseToken } from '@/utils/auth/parseToken';
 import { openContextualXWingBox } from '@/sync/encryption/nativeCryptoWorker/openContextualXWingBox';
 import { NativeCryptoWorkerUnavailableError } from '@/sync/encryption/nativeCryptoWorker/types';
@@ -289,8 +290,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
                 observeHomeBeforeRedemption: async ({ transport }) => {
                     const observation = await probeServerFeaturesAtUrl({
                         endpointUrl: transport.endpointUrl,
-                        ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
-                        ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+                        ...homeTransportFields(transport),
                         serverId: targetIdentity,
                         force: true,
                         // Enrollment is not a latency-sensitive diagnostic. Wait for the shared
@@ -391,7 +391,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
                             preserveUserLabel: true,
                             suggestedName: input.home.label,
                             descriptorAuthority: 'current_connection_observation',
-                            credentials: { ...existing, token: credential.token },
+                            credentials: existing ? moveCredentialMaterialToSignIn(existing, credential) : { token: credential.token },
                             shouldCancel: () => isCancelled(cancellationState),
                         };
                         await adoptHomeProfileWithCredentials(adoption);

@@ -115,7 +115,7 @@ describe('home governance mutations', () => {
     it('forwards the exact explicitly reviewed manual responsibility without replacing the Home or account operand', async () => {
         const home = await addHome();
         harness.answer(home, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture() });
-        harness.answer(home, '/v1/home/accounts/delete', { body: { status: 'deleted' } });
+        harness.answer(home, '/v1/home/accounts/delete', { body: { status: 'deleted', unconfirmedExternalSteps: [] } });
         const resource = createManagedResourceDependencyFixture();
         const managedResourceDispositions = [{ managedId: resource.managedId, expectedIntentRevision: resource.intentRevision,
             expectedAllocation: resource.allocation, expectedResource: resource.resource, expectedNativeOperationRef: resource.nativeOperationRef,
@@ -275,7 +275,7 @@ describe('home governance mutations', () => {
 
     it('reports a finished erasure as succeeded', async () => {
         const home = await addHome();
-        harness.answer(home, '/v1/home/accounts/delete', { body: { status: 'deleted' } });
+        harness.answer(home, '/v1/home/accounts/delete', { body: { status: 'deleted', unconfirmedExternalSteps: [] } });
 
         const { deleteHomeAccount } = await operations();
         const outcome = await deleteHomeAccount({

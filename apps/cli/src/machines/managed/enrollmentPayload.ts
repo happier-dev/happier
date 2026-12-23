@@ -5,23 +5,28 @@ import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { SystemTaskExecutionError, type ManagedNativePayloadInstallation } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { installRemoteFirstPartyComponentPayload } from '@happier-dev/cli-common/systemTasks';
 import { logger } from '@/ui/logger';
+import { fetchWithConfiguredHomeTransport, hasConfiguredHomeCertificateForUrl, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { writeManagedChannelFile } from './channelFileDelivery';
 import { deliverManagedNativeFile } from './nativeFileDelivery';
 
 /** Node/filesystem strategy only; shared enrollment owns placement and identity. */
-export async function installManagedNativePayload(input: ManagedNativePayloadInstallation & Readonly<{
-  openChannel?: (argv: readonly string[], signal: AbortSignal) => Duplex;
-}>): Promise<Readonly<{ binaryPath: string }>> {
-  const { channel, signal, dedicatedIdentity, home, os, arch, remoteHomeDir, resource, exec, putFile, bootstrapExec, cleanupExec } = input;
-  const openChannel = input.openChannel;
+export async function installManagedNativePayload(input: ManagedNativePayloadInstallation & Readonly<
+  | { openChannel?: undefined }
+  | { signal: AbortSignal; openChannel: (argv: readonly string[], signal: AbortSignal) => Duplex }
+>): Promise<Readonly<{ binaryPath: string }>> {
+  const { channel, signal, dedicatedIdentity, home, os, arch, remoteHomeDir, resource, exec, putFile, bootstrapExec, cleanupExec, openChannel } = input;
+  if (input.guestCli?.source === 'home-payload' && input.guestCli.payloads) {
+    await prepareConfiguredManagedCertificateForUrl(input.homeUrl, 'home', { signal });
+  }
   return await installRemoteFirstPartyComponentPayload({
     requireHomePayload: true,
-    preferGuestHomeArchiveDownload: !openChannel,
+    preferGuestHomeArchiveDownload: !openChannel && !hasConfiguredHomeCertificateForUrl(input.homeUrl),
     homeUrl: input.homeUrl,
     guestCli: input.guestCli,
     componentId: 'happier-cli', channel, signal, onPhase: input.onPhase, onPromotionBranch: input.onPromotionBranch,
     ...(remoteHomeDir ? { remoteHomeDir } : {}),
   }, {
+    homeFetchImpl: fetchWithConfiguredHomeTransport,
     resolveRemoteReleaseTarget: async () => ({ os, arch }),
     // Enrollment starts its daemon explicitly; payload promotion must never
     // repair or restart a guest service through an incumbent CLI migration.

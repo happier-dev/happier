@@ -2,7 +2,7 @@ import type { UsageAccountingCoverageReason, UsageAnalyticsCoverage, UsageAnalyt
 import { nativeUsageCoverageKey } from '../nativeUsageSourceCoverage';
 import type { CapturedUsageAccountingRow } from './loadUsageAccountingRowsForQuery';
 import type { ScopedUsageEventRow } from './resolveScopedUsageContributions';
-import { readScopedUsageAccountingEvidence, type ScopedUsageEvidenceRow } from './scopedUsageEventRow';
+import { readScopedUsageAccountingEvidence } from './scopedUsageEventRow';
 import { overlapsUsageRetentionLoss, usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 
 export interface UsageCoverageEvidence {
@@ -40,29 +40,28 @@ function publishCoverageSource(identity: UsageCoverageIdentity, facts: UsageCove
 }
 
 type CoverageWitness = Pick<ScopedUsageEventRow, 'source' | 'machineId' | 'metadata' | 'accountingEvidence'>
-    & Partial<Pick<ScopedUsageEventRow, 'scope' | 'observedAt'>>
-    & Pick<ScopedUsageEvidenceRow, 'historicalEventCount'>
-    & ({ captureKind?: undefined } | Pick<Exclude<CapturedUsageAccountingRow, { captureKind: 'report' | 'native_coverage' }>,
-        'captureKind' | 'observedAt' | 'createdAt' | 'id'>);
+    & Partial<Pick<ScopedUsageEventRow, 'scope' | 'observedAt' | 'createdAt' | 'id'>>
+    & Partial<Pick<Extract<CapturedUsageAccountingRow, { captureKind: 'body' }>, 'captureKind'>>;
 
 /** After reconciliation, coverage needs producer groups rather than historical row bodies. */
 export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[], dateRange?: UsageAnalyticsQueryRequest['dateRange'],
     native?: { accountId: string; completeKeys: ReadonlySet<string> }): UsageCoverageEvidence {
     const completeBySource = new Map<string, boolean>();
+    const bounded = dateRange?.startMs !== undefined;
+    const boundedEnd = bounded ? dateRange.endMs : undefined;
+    const hasOrder = (row: CoverageWitness): row is CoverageWitness & Pick<ScopedUsageEventRow, 'observedAt' | 'createdAt' | 'id'> =>
+        (bounded || row.captureKind !== undefined) && row.observedAt !== undefined && row.createdAt !== undefined && row.id !== undefined;
     const compareWitnesses = (leftIndex: number, rightIndex: number): number => {
         const left = rows[leftIndex]!;
         const right = rows[rightIndex]!;
-        // Portable reads and appended legacy reports already supply evidence in their own order.
-        if (left.captureKind === undefined) return right.captureKind === undefined ? leftIndex - rightIndex : 1;
-        if (right.captureKind === undefined) return -1;
-        if (left.captureKind !== right.captureKind) return left.captureKind === 'body' ? -1 : 1;
+        // Use the first actual observation across bounded capture arms and providers.
+        // Unbounded portable reads and legacy reports retain their existing order.
+        if (!hasOrder(left)) return hasOrder(right) ? 1 : leftIndex - rightIndex;
+        if (!hasOrder(right)) return -1;
         const observed = left.observedAt.getTime() - right.observedAt.getTime();
         if (observed !== 0) return observed;
-        // The grouped history dates are independent minima. Keep its existing date/ID order.
-        if (left.captureKind === 'body') {
-            const created = left.createdAt.getTime() - right.createdAt.getTime();
-            if (created !== 0) return created;
-        }
+        const created = left.createdAt.getTime() - right.createdAt.getTime();
+        if (created !== 0) return created;
         return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
     };
     const sources = new Map<string, { identity: UsageCoverageIdentity; facts: UsageCoverageFacts; first: number }>();
@@ -98,7 +97,9 @@ export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[], d
         const machineId = row.machineId;
         const key = usageCoverageSourceKey(source, path, status, machineId);
         const previous = sources.get(key);
-        const facts = accumulateCoverageFacts(previous?.facts, row.historicalEventCount ?? 1, accounting?.asOfMs, historyComplete);
+        const asOfMs = accounting?.asOfMs;
+        const witnessTime = boundedEnd === undefined || asOfMs === undefined || asOfMs <= boundedEnd ? asOfMs : undefined;
+        const facts = accumulateCoverageFacts(previous?.facts, 1, witnessTime, historyComplete);
         if (previous) {
             if (compareWitnesses(index, previous.first) < 0) previous.first = index;
         } else {

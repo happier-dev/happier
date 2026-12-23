@@ -51,11 +51,11 @@ describe('structured model capability', () => {
     expect(ProviderModelDescriptorV1Schema.safeParse(model)).toMatchObject({ success: true, data: model });
   });
   it('never grants manual models support or overrides negative model evidence', () => {
-    expect(resolveModelStructuredOutputSupport({ catalogModel: false, agentFormats: ['json'] })).toBe('unknown');
-    expect(resolveModelStructuredOutputSupport({ catalogModel: true, agentFormats: ['json'], model: { capabilities: { structuredOutput: 'unsupported' } } })).toBe('unsupported');
-    expect(resolveModelStructuredOutputSupport({ catalogModel: true, agentFormats: ['json'], model: { capabilities: { structuredOutput: 'unknown' } } })).toBe('unknown');
-    expect(resolveModelStructuredOutputSupport({ catalogModel: true, agentFormats: ['json'] })).toBe('supported');
-    expect(resolveModelStructuredOutputSupport({ catalogModel: true })).toBe('unknown');
+    expect(resolveModelStructuredOutputSupport({ endpointProtocol: null, catalogModel: false, agentFormats: ['json'] })).toBe('unknown');
+    expect(resolveModelStructuredOutputSupport({ endpointProtocol: null, catalogModel: true, agentFormats: ['json'], model: { capabilities: { structuredOutput: 'unsupported' } } })).toBe('unsupported');
+    expect(resolveModelStructuredOutputSupport({ endpointProtocol: null, catalogModel: true, agentFormats: ['json'], model: { capabilities: { structuredOutput: 'unknown' } } })).toBe('unknown');
+    expect(resolveModelStructuredOutputSupport({ endpointProtocol: null, catalogModel: true, agentFormats: ['json'] })).toBe('supported');
+    expect(resolveModelStructuredOutputSupport({ endpointProtocol: null, catalogModel: true })).toBe('unknown');
   });
 });
 

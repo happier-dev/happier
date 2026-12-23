@@ -1,20 +1,19 @@
 import { auth } from "@/app/auth/auth";
 import { deleteMachineSessionSecretGrantsInTx } from "@/app/session/secretGrants/sessionSecretGrants";
+import { removeMachinePluginDeclarationsInTx } from "@/app/plugins/availability/machineDeclarationRemoval";
 import { linkLegacyPairingToMachineInTx, revokeLegacyMachinePairingsInTx, revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { decodeMachineStoredContent, encodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { removeAutomationMachineAssignmentsTx } from "@/app/automations/automationMachineAssignmentRemoval";
 import { type MachineKind, isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
-import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
-import { canWriteClassicalRecipientEnvelopeSetInTx, readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
-import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { accountSealRecipientFingerprint } from '@/app/encryption/sealToAccountRecipient';
+import { AccountRecipientKeyUnavailableError, resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode } from "@happier-dev/protocol/machines/machineStoredContent";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
-import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { deriveAccountEncryptionCurrentnessFromRow, projectResourceBirthRecipientState, readAccountResourceRecipientAdmissionsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
 import {
     buildNewMachineUpdate,
@@ -39,8 +38,8 @@ import {
     MachineRegistrationReplacementError,
     type MachineRegistrationReplacementResult,
 } from "./applyVerifiedMachineRegistrationReplacement";
-import { MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
-import { computeContentPublicKeyFingerprint, matchesMachineInstallationIdentity, verifyMachineInstallationBindingForRegistration, type VerifiedMachineInstallationIdentity } from "./installationProof";
+import { MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { computeContentPublicKeyFingerprint, matchesMachineInstallationIdentity, type VerifiedMachineInstallationIdentity } from "./installationProof";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { machineRecoveryNoticeRequestKey } from "@/app/activity/remoteAlerts/submitMachineRemoteAlerts";
 import { consumedMaintenanceOccurrenceKey } from "./machineMaintenancePolicy";
@@ -197,7 +196,7 @@ export async function assertMachineInstallationSignInBoundInTx(
     if (!signInId) return;
     const bound = await tx.machine.findUnique({ where: { signInId }, select: { id: true } });
     if (bound?.id !== machineId) {
-        throw new MachineRegistrationReplacementError(409, "machine_registration_sign_in_conflict");
+        throw new MachineRegistrationReplacementError(409, MACHINE_REGISTRATION_SIGN_IN_CONFLICT);
     }
 }
 
@@ -315,7 +314,7 @@ export async function createMachineWithInstallationIdentityInTx(
     if (isPersistentMachine(params)) {
         const account = await tx.account.findUnique({
             where: { id: params.accountId },
-            select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true, pqRecoveryRotationProofV1: true },
+            select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
         });
         const currentness = account ? deriveAccountEncryptionCurrentnessFromRow(account) : null;
         if (currentness?.status !== "ready" || !machineStoredContentMatchesAccountMode({
@@ -330,33 +329,33 @@ export async function createMachineWithInstallationIdentityInTx(
         if (currentness.currentness.encryptionMode === "e2ee") {
             const envelope = typeof params.dataEncryptionKey === "string"
                 ? decodeEncryptedDataKeyEnvelopeV1Base64(params.dataEncryptionKey) : null;
-            if (restricted) {
-                if (!installationEnvelope || !envelope
-                    || readEncryptedDataKeyEnvelopeV1Tag(installationEnvelope) !== ENCRYPTED_DATA_KEY_OTHER_TAG
-                    || readEncryptedDataKeyEnvelopeV1Tag(envelope) !== ENCRYPTED_DATA_KEY_OTHER_TAG) {
+            const admission = (await readAccountResourceRecipientAdmissionsInTx(tx, [params.accountId])).get(params.accountId);
+            const format = resolveResourceBirthEnvelopeV1({
+                mode: "e2ee", accountRecipient: projectResourceBirthRecipientState(admission),
+                custody: restricted ? "public-recipient" : "local-root",
+            });
+            if (admission?.status === "available") {
+                const { recipient, signedXWingRecipient } = admission.value;
+                const tag = envelope && readEncryptedDataKeyEnvelopeV1Tag(envelope);
+                // Initial Deployment App enrollment binds its exact terminal pairing below in this transaction.
+                const usesInitialDeploymentAppPairing = signedXWingRecipient.binding.v === 1 && params.signInId
+                    && params.managedEnrollment && isDeploymentAppEnrollmentCorrelationV1(params.managedEnrollment);
+                if ((!requiredSignInId && !usesInitialDeploymentAppPairing) || params.installationIdentity?.contentPublicKeyFingerprint !==
+                    computeContentPublicKeyFingerprint(recipient.publicKey)) {
                     throw new MachineStorageModeMismatchError();
                 }
-                const recipient = await readAccountSealRecipientInTx(tx, params.accountId);
-                const current = await readCurrentAccountPqBindingInTx(tx, params.accountId);
-                if (recipient.kind !== 'other' || !current || params.installationIdentity?.contentPublicKeyFingerprint !== accountSealRecipientFingerprint(recipient)
-                    || !await verifyMachineInstallationBindingForRegistration({ binding: params.installationIdentity?.installationBinding,
-                        identity: params.installationIdentity, homeId: restricted.homeId, accountId: params.accountId,
-                        machineId: params.machineId, accountSigningPublicKey: decodeBase64(current.binding.mlDsa65Pk, 'base64url') })) {
-                    throw new MachineStorageModeMismatchError();
-                }
-            } else if (account?.pqRecoveryRotationProofV1 !== null) {
-                if (!requiredSignInId || !params.installationIdentity?.contentPublicKeyFingerprint
-                    || !envelope || readEncryptedDataKeyEnvelopeV1Tag(envelope) !== ENCRYPTED_DATA_KEY_SELF_TAG) {
-                    throw new MachineStorageModeMismatchError();
-                }
-                const current = await readCurrentAccountPqBindingInTx(tx, params.accountId);
-                if (current?.binding.v !== 2 || params.installationIdentity.contentPublicKeyFingerprint !==
-                    computeContentPublicKeyFingerprint(decodeBase64(current.binding.xWingDraft11Pk, 'base64url'))) {
-                    throw new MachineStorageModeMismatchError();
+                if (!("tag" in format) || tag !== format.tag) throw new MachineStorageModeMismatchError();
+                if (restricted) {
+                    // The registration route verifies the delegated installation binding.
+                    if (!params.installationIdentity?.installationBinding
+                        || !installationEnvelope || readEncryptedDataKeyEnvelopeV1Tag(installationEnvelope) !== ENCRYPTED_DATA_KEY_OTHER_TAG) {
+                        throw new MachineStorageModeMismatchError();
+                    }
                 }
             } else {
-                if (!await canWriteClassicalRecipientEnvelopeSetInTx(tx, [params.accountId])) {
-                    throw new AccountRecipientKeyUnavailableError("encryption_inconsistent");
+                const reason = admission?.reason ?? "encryption_inconsistent";
+                if (restricted || format.kind !== "legacy") {
+                    throw new AccountRecipientKeyUnavailableError(reason);
                 }
                 if (typeof params.dataEncryptionKey === "string" && (!envelope || !isLegacyEncryptedDataKeyEnvelopeV1(envelope))) {
                     throw new MachineStorageModeMismatchError();
@@ -423,7 +422,6 @@ export async function createMachineWithInstallationIdentityInTx(
             tx,
             accountId: params.accountId,
             replacementMachineId: machine.id,
-            replacementMachine: machine,
             replacesMachineId: params.installationIdentity.replacesMachineId,
             reason: params.replacementReason,
             signInId: readMachineRegistrationCredentialToBind(machine, params),
@@ -479,9 +477,7 @@ export type RevokeMachineInTxResult =
     | Readonly<{ ok: false; reason: "machine_not_found" }>
     | Readonly<{
         ok: true;
-        machine: Awaited<ReturnType<Tx["machine"]["update"]>> & Readonly<{
-            managedResource: Awaited<ReturnType<Tx["managedMachine"]["findUnique"]>>;
-        }>;
+        machine: Awaited<ReturnType<Tx["machine"]["update"]>>;
         deletedAccessKeys: number;
     }>;
 
@@ -491,14 +487,21 @@ export async function revokeMachineInTx(
 ): Promise<RevokeMachineInTxResult> {
     const machine = await tx.machine.findFirst({
         where: { accountId: params.accountId, id: params.machineId },
-        include: { managedResource: true },
-    }).then(decodeMachineStoredContent);
+        select: {
+            kind: true,
+            revokedAt: true,
+            replacedByMachineId: true,
+            deploymentAppDeploymentId: true,
+            dataEncryptionKey: true,
+            managedResource: { select: { id: true } },
+        },
+    });
     if (!machine) return { ok: false, reason: "machine_not_found" };
 
     const withdrawsContentReader = isPersistentMachine(machine) && !machine.revokedAt && !machine.replacedByMachineId
         && !machine.deploymentAppDeploymentId && !machine.managedResource && !isPlainMachineDataKeyMarker(machine.dataEncryptionKey);
     const revokedAt = machine.revokedAt ?? new Date();
-    let updated = machine;
+    let updated: Awaited<ReturnType<Tx["machine"]["update"]>> | undefined;
     let invalidatedSessionBindings: Readonly<{ accountId: string; sessionId: string }>[] = [];
     let deletedAccessKeys = 0;
 
@@ -522,7 +525,6 @@ export async function revokeMachineInTx(
                     },
                 },
                 data: { active: false, revokedAt, contentRootUpgradeV1: getActivePrismaRuntime().DbNull },
-                include: { managedResource: true },
             }).then(decodeMachineStoredContent);
             const deleted = await fencedTx.accessKey.deleteMany({
                 where: {
@@ -545,38 +547,42 @@ export async function revokeMachineInTx(
         },
     });
 
-    await revokeLegacyMachinePairingsInTx(tx, params.accountId, updated);
-    if (updated.signInId) await revokeAccountSignInInTx(tx, params.accountId, updated.signInId);
+    if (!updated) throw new Error("Revoked machine update did not execute");
+    const revokedMachine = updated;
+
+    await revokeLegacyMachinePairingsInTx(tx, params.accountId, revokedMachine);
+    if (revokedMachine.signInId) await revokeAccountSignInInTx(tx, params.accountId, revokedMachine.signInId);
     if (withdrawsContentReader) await completeAccountContentRootUpgradeInTx(tx, params.accountId);
-    await invalidateManagedWakeControllerInTx(tx, updated.id);
+    await removeMachinePluginDeclarationsInTx(tx, params);
+    await invalidateManagedWakeControllerInTx(tx, revokedMachine.id);
     const cursor = await markAccountChanged(tx, {
         accountId: params.accountId,
         kind: "machine",
-        entityId: updated.id,
+        entityId: revokedMachine.id,
     });
 
     afterTx(tx, () => {
         eventRouter.disconnectMachineAndSessionSockets({
             accountId: params.accountId,
             machineId: params.machineId,
-            signInId: updated.signInId,
+            signInId: revokedMachine.signInId,
             sessionBindings: invalidatedSessionBindings,
         });
         eventRouter.emitUpdate({
             userId: params.accountId,
             payload: buildUpdateMachineUpdate(
-                updated.id,
+                revokedMachine.id,
                 cursor.resolveCursor(),
                 randomKeyNaked(12),
                 undefined,
                 undefined,
                 { active: false, revokedAt: revokedAt.getTime(), devcontainerChild: null },
             ),
-            recipientFilter: isPersistentMachine(updated)
+            recipientFilter: isPersistentMachine(revokedMachine)
                 ? { type: "user-scoped-only" }
-                : { type: "machine-scoped-only", machineId: updated.id },
+                : { type: "machine-scoped-only", machineId: revokedMachine.id },
         });
     });
 
-    return { ok: true, machine: updated, deletedAccessKeys };
+    return { ok: true, machine: revokedMachine, deletedAccessKeys };
 }

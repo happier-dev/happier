@@ -552,6 +552,26 @@ describe("migrations (released set and provider parity)", () => {
                     }
                     return false;
                 }
+                if (name === "20261208144501_automation_session_lifecycle_u2_cause_check") {
+                    // PostgreSQL can't use new enum values in the transaction that adds them, so it
+                    // rebuilds the CHECK in this second migration. MySQL and SQLite rebuild the same
+                    // CHECK in 20261208144500, together with the values.
+                    const statements = readText(join(root, ...MIGRATION_PROVIDER_DIRS.postgres, name, "migration.sql"))
+                        .split(/^ALTER TABLE /mu).slice(1);
+                    expect(statements).toHaveLength(2);
+                    expect(statements[0]).toMatch(/^"AutomationRun" DROP CONSTRAINT "AutomationRun_cause_arm_check";\s*$/u);
+                    expect(statements[1]).toMatch(/^"AutomationRun" ADD CONSTRAINT "AutomationRun_cause_arm_check" CHECK /u);
+                    const quote = provider === "mysql" ? "`" : '"';
+                    const check = readText(join(root, ...MIGRATION_PROVIDER_DIRS[provider], "20261208144500_automation_session_lifecycle_u2_events", "migration.sql"))
+                        .split(`CONSTRAINT ${quote}AutomationRun_cause_arm_check${quote} CHECK `)[1] ?? "";
+                    const eventRules = (sql: string) => [...sql.replaceAll("`", '"').matchAll(/"causeSessionLifecycleEvent" IN \([^)]*\)\s+AND "causeSourceTurnId" IS (?:NOT )?NULL/gu)]
+                        .map(match => match[0].replace(/\s+/gu, " "));
+                    expect(eventRules(statements[1]!)).toHaveLength(2);
+                    expect(eventRules(check)).toEqual(eventRules(statements[1]!));
+                    for (const signal of ["contextNearLimit", "usageLimitOrAuthFailed", "sessionIdle", "costThresholdReached",
+                        "sessionPrUpdated", "turnTestsFailed", "planProposed"]) expect(check).toContain(`'${signal}'`);
+                    return false;
+                }
                 if (name === "20261117111000_action_trigger_membership_lookup") {
                     // PostgreSQL-only partial GIN indexes over actionIdsJson (jsonb_path_ops). They are
                     // not in schema.prisma and MySQL/SQLite have no equivalent index type; those

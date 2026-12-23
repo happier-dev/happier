@@ -70,6 +70,7 @@ import { privateServiceExportReachLabel, privateServiceExportUnavailableReason }
 import { type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { DeploymentManagedDataSheet, type DeploymentManagedDataInput } from './DeploymentManagedData';
+import { showManagedDatabaseWriteRebind } from './DeploymentWorkbenchReview';
 import { useDeploymentChangePress, useDeploymentPress } from './deploymentActionOutcome';
 import { createDeploymentActions } from './deploymentActions';
 import {
@@ -164,6 +165,13 @@ export function DeploymentDatabasePage(
     ? [{ kind: 'backup' as const, serverId: backupServerId, environmentId: backupEnvironmentId }] : undefined,
   [backupEnvironmentId, backupServerId]);
   const lifetime = props.lifetime;
+  const rebindLifetime = React.useRef<AbortController | null>(null);
+  React.useEffect(() => {
+    if (!selectedManagedLink || !lifetime || !presented) return;
+    const operation = new AbortController();
+    rebindLifetime.current = operation;
+    return () => { operation.abort(); rebindLifetime.current = null; };
+  }, [lifetime, presented, props.environmentId, selectedManagedLink]);
   const projectSourceId = detail?.environment.projectSourceId ?? null;
   const actions = React.useMemo(
     () =>
@@ -194,6 +202,15 @@ export function DeploymentDatabasePage(
   const backupOperations = useDeploymentBackupOperations({ detail: canBackup ? detail : null,
     configuration: backupConfiguration, ...(selectedManagedLink ? { backupInput: factsInput } : {}),
     actions, review: props.review, onSettled: backup.reload });
+  const rebindManagedDatabase = selectedManagedLink && lifetime && detail?.environment.capabilities.manage ? () => {
+    const signal = rebindLifetime.current?.signal;
+    if (!signal) return;
+    const environment = detail.environment;
+    void showManagedDatabaseWriteRebind({
+      kind: 'managed_deployment', targetLinkId: selectedManagedLink,
+      environment: { serverId: environment.serverId, environmentId: environment.id, projectSourceId: environment.projectSourceId },
+    }, { accountLifetime: lifetime, isCurrent: () => !signal.aborted }, signal);
+  } : undefined;
   const restoreDrill = useDeploymentRestoreDrill(lifetime && activeSelfHosted ? detail?.environment.serverId ?? null : null);
   // Use the section's existing outcome banner for target and navigation refusals.
   const consoleOpen = useDeploymentChangePress(props.review, noop);
@@ -210,9 +227,6 @@ export function DeploymentDatabasePage(
   // Unlink or delete a managed project through the same removal review and action owner as a runtime target.
   const disposition = useDeploymentEnvironmentDeletion({ environmentId: props.environmentId, lifetime,
     snapshot: { ...dataRead, value: detail }, actions, controller: props.controller, demand: props.demand });
-  const catalog = useSavedSecretCatalogEntries({
-    scope: activeSelfHosted ? lifetime?.scope ?? null : null,
-  });
   const backControl = usePageBackControl(
     'project-deployments.database.back',
     props.onBack,
@@ -247,7 +261,7 @@ export function DeploymentDatabasePage(
         ) : (
           <SurfaceStateCard
             kind="loading"
-            title={t('projects.deployments.loading')}
+            title={t('common.loading')}
           />
         )}
       </ItemList>
@@ -328,6 +342,7 @@ export function DeploymentDatabasePage(
         { providerRemoval: choice === 'remove' ? 'delete' : 'unlink', removeEnvironment: false }),
       onApproval: props.review.request,
       onRemovalReceipt: props.onOpenReceipt,
+      closeBrokerGrants: disposition.closeBrokerGrants,
       onDone: () => {},
     });
   } : null;
@@ -650,8 +665,7 @@ export function DeploymentDatabasePage(
               testID={`${id}.connection`}
               detail={detail}
               data={database.data}
-              catalog={catalog}
-              scope={lifetime?.scope ?? null}
+              scope={activeSelfHosted ? lifetime?.scope ?? null : null}
               {...(openSharing ? { onShare: openSharing } : {})}
               {...(sharingBlocked ? { sharingBlocked } : {})}
             />
@@ -711,7 +725,7 @@ export function DeploymentDatabasePage(
               }
             >
               <DeploymentBackupControls operations={backupOperations} facts={facts}
-                machineName={machineName} testID={id} />
+                machineName={machineName} testID={id} onRebindManagedDatabase={rebindManagedDatabase} />
             </ItemGroup>
           ) : null}
 
@@ -921,7 +935,6 @@ function ConnectionSection(
     testID: string;
     detail: Detail;
     data: TemplateData;
-    catalog: ReturnType<typeof useSavedSecretCatalogEntries>;
     scope: ServerAccountScopeLifetime['scope'] | null;
     /** Opens Private sharing, where this Environment shares a service; absent where this viewer cannot manage it. */
     onShare?: () => void;
@@ -947,6 +960,10 @@ function ConnectionSection(
       ? [{ name: binding.name, ref: binding.source.ref }]
       : [],
   );
+  const catalog = useSavedSecretCatalogEntries({
+    scope: secrets.length > 0 ? props.scope : null,
+    refs: secrets.map((secret) => secret.ref),
+  });
   return (
     <ItemGroup
       testID={props.testID}
@@ -1001,7 +1018,7 @@ function ConnectionSection(
       />
       {props.scope
         ? secrets.map((secret) => {
-            const entry = props.catalog.find(
+            const entry = catalog.find(
               (candidate) => candidate.ref === secret.ref,
             );
             return entry ? (

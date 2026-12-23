@@ -20,6 +20,7 @@ import {
     AccountDirectoryLinkDeleteResponseV1Schema,
     AccountDirectoryLinkPutRequestV1Schema,
     AccountDirectoryLinkPutResponseV1Schema,
+    AccountDirectoryLinkReadResponseV1Schema,
     AccountDirectoryRouteErrorResponseV1Schema,
     ACCOUNT_DIRECTORY_ERROR_CODES_V1,
     HomeConnectionDescriptorV1Schema,
@@ -48,8 +49,10 @@ import {
     ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
     PrivateLabelRecipientCensusResponseV1Schema,
 } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 import { createPrivateLabelClientForAccountContext } from '@/sync/ops/privateLabels/privateLabelClient';
 import { parseToken } from '@/utils/auth/parseToken';
+import type { ServerFetch } from '@/sync/http/client';
 
 export type AccountDirectoryHomeEntryV1 = OpenedAccountDirectoryHomeEntryV1;
 export type AccountDirectoryHomesResponseV1 = Omit<WireAccountDirectoryHomesResponseV1, 'homes'> & Readonly<{
@@ -124,6 +127,20 @@ async function readErrorCode(response: Response): Promise<AccountDirectoryErrorC
     }
 }
 
+async function readDirectoryResponse<T>(response: Response, path: string, schema: z.ZodMiniType<T>): Promise<T> {
+    if (!response.ok) throw new AccountDirectoryRequestError(response.status, await readErrorCode(response));
+    const parsed = schema.safeParse(await response.json());
+    if (!parsed.success) throw new Error(`Invalid Account Service response for ${path}`);
+    return parsed.data;
+}
+
+/** Reads the Account projected for a newly redeemed credential before its local custody is committed. */
+export async function readDirectoryAccountForSignIn(request: ServerFetch, signal?: AbortSignal): Promise<AccountDirectoryMeResponseV1> {
+    const path = ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1;
+    const response = await request(path, { signal }, { includeAuth: true, retry: 'none' });
+    return await readDirectoryResponse(response, path, AccountDirectoryMeResponseV1Schema);
+}
+
 export type AccountDirectoryClient = ReturnType<typeof createAccountDirectoryClient>;
 
 export function createAccountDirectoryClient(
@@ -142,8 +159,7 @@ export function createAccountDirectoryClient(
         headers.set('Accept', 'application/json');
         const fetchAtEndpoint = createServerFetchAtEndpoint({
             endpointUrl: baseUrl,
-            ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
-            ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+            ...homeTransportFields(transport),
             serverId: serverIdentityId,
             credentials,
         });
@@ -153,14 +169,8 @@ export function createAccountDirectoryClient(
             { includeAuth: Boolean(credentials), retry: 'none', ...(onIssued ? { onIssued } : {}) },
         ));
     };
-    const request = async <T>(path: string, init: RequestInit | undefined, schema: z.ZodMiniType<T>): Promise<T> => {
-        const response = await requestResponse(path, init);
-        if (!response.ok) throw new AccountDirectoryRequestError(response.status, await readErrorCode(response));
-        const payload: unknown = await response.json();
-        const parsed = schema.safeParse(payload);
-        if (!parsed.success) throw new Error(`Invalid Account Service response for ${path}`);
-        return parsed.data;
-    };
+    const request = async <T>(path: string, init: RequestInit | undefined, schema: z.ZodMiniType<T>): Promise<T> =>
+        await readDirectoryResponse(await requestResponse(path, init), path, schema);
 
     async function privateLabels() {
         const credentials = await custody.read();
@@ -315,6 +325,22 @@ export async function redeemHomeLoginAssertion(
     const parsed = HomeLoginRedemptionResultV1Schema.safeParse(await response.json());
     if (!parsed.success) throw new AccountDirectoryResponseError('home_login_redemption');
     return parsed.data;
+}
+
+/** Read the matching issuer subject through the requester's captured Home transport. */
+export async function readHomeDirectoryLinkSubject(
+    request: ServerFetch,
+    issuerServerIdentityId: string,
+    signal?: AbortSignal,
+): Promise<string | null> {
+    const response = await request(buildAccountDirectoryLinkHttpPathV1(issuerServerIdentityId), {
+        method: 'GET', headers: { Accept: 'application/json' }, signal,
+    }, { includeAuth: true, retry: 'none' });
+    if (response.status === 404) return null;
+    if (!response.ok) throw new AccountDirectoryRequestError(response.status, await readErrorCode(response));
+    const parsed = AccountDirectoryLinkReadResponseV1Schema.safeParse(await response.json());
+    if (!parsed.success) throw new AccountDirectoryResponseError('home_directory_link_read');
+    return parsed.data.issuerSubjectId;
 }
 
 /**

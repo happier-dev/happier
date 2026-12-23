@@ -1,6 +1,7 @@
 import {
     ProjectAccountRowPayloadV1Schema, ProjectAccountOrganizationV1Schema, ProjectAccountWorkspaceRefV1Schema,
-    buildProjectAccountRowPhysicalKeyV1, parseProjectAccountRowPhysicalKeyV1,
+    buildProjectAccountRowPhysicalKeyV1, parseProjectAccountRowPhysicalKeyV1, isProjectAccountDemandOnlyRowKindV1,
+    type ProjectAccountRowListRequestV1,
     type ProjectAccountRowListResponseV1, type ProjectAccountRowReadResponseV1,
     type ProjectAccountRowMutationRequestV1, type ProjectAccountRowMutationResponseV1,
     type ProjectAccountRowPayloadV1, type ProjectAccountRowV1, type ProjectAccountRowKeyV1,
@@ -13,6 +14,8 @@ import type { ProjectRepositoryObservationV1 } from '@happier-dev/protocol/works
 import { resolveWorkspaceRefByAddress, resolveWorkspaceRefById, resolveWorkspaceRefByScope, resolveWorkspaceRefRemoval, upsertWorkspaceRefByScope,
     workspaceRefResolutionContextV1, type WorkspaceRefAccountMutation, type WorkspaceRefAccountMutationResult } from '@/sync/domains/workspaces/workspaceRefs';
 import { projectWorkspaceRefV1, resolveWorkspaceGroupingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { materializeWorkspaceSyncEndpointsV1, type WorkspaceSyncEndpointSelectionV1 } from '@happier-dev/protocol/workspaces/workspaceRefMaterializationV1';
+import { randomUUID } from '@/platform/randomUUID';
 import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
 import type { ProjectAccountRowsSnapshot, ProjectAccountRowsMaterialization } from '@/sync/store/domains/projectAccountRows';
 import { NO_PINNED_ENVIRONMENTS } from '@/sync/domains/workspaces/projectAccountRows';
@@ -20,15 +23,18 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { projectKeywordListRowsV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import { ProjectSessionDefaultsV1Schema, type ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
 
 export type ProjectAccountRowsTransport = Readonly<{
     read(key: ProjectAccountRowKeyV1, options?: Readonly<{ signal?: AbortSignal }>): Promise<ProjectAccountRowReadResponseV1>;
-    list(options?: Readonly<{ signal?: AbortSignal; validator?: string }>): Promise<
+    list(options?: Readonly<{ signal?: AbortSignal; validator?: string; selection?: Pick<ProjectAccountRowListRequestV1, 'kinds' | 'serverId'> }>): Promise<
         (ProjectAccountRowListResponseV1 & { validator?: string }) | { status: 'not-modified' }
     >;
     mutate(input: ProjectAccountRowMutationRequestV1, options?: Readonly<{ signal?: AbortSignal }>): Promise<ProjectAccountRowMutationResponseV1>;
 }>;
+type HandoffWorkspaceEndpointSelection = Required<Pick<WorkspaceSyncEndpointSelectionV1,
+    'serverId' | 'sourceMachineId' | 'sourceRootPath' | 'sourceWorkspaceRefId' | 'targetMachineId' | 'targetRootPath' | 'targetWorkspaceRefId'>>;
 type OpenedRow = Readonly<{ row: ProjectAccountRowV1; payload: ProjectAccountRowPayloadV1 | null }>;
 function failure(code: string): Error & { code: string } { return Object.assign(new Error(code), { code }); }
 function isOrganizationPayload(payload: ProjectAccountRowPayloadV1): payload is Extract<ProjectAccountRowPayloadV1, { key: { kind: 'project-organization' } }> {
@@ -243,7 +249,7 @@ export function createProjectAccountRowsSync(options: (Readonly<{
                 const key = parseProjectAccountRowPhysicalKeyV1(physicalKey);
                 if (!key) throw failure('project_account_row_invalid');
                 // Demanded defaults readers consume the same hint independently; the census never opens their bodies.
-                if (key.kind === 'project-session-defaults') return { physicalKey, demandOnly: true as const };
+                if (isProjectAccountDemandOnlyRowKindV1(key.kind)) return { physicalKey, demandOnly: true as const };
                 const result = await options.transport.read(key, { signal });
                 if (result.status === 'present') return { physicalKey, row: result.row };
                 if (result.status === 'deleted') return { physicalKey, row: { key, revision: result.revision, content: null } };
@@ -347,6 +353,18 @@ export function createProjectAccountRowsSync(options: (Readonly<{
         const resolved = resolveWorkspaceRefByAddress([payload.value], address);
         return resolved.kind === 'resolved' ? resolved.ref : null;
     }
+    async function readKeywordLists(signal?: AbortSignal) {
+        assertCurrent(); signal?.throwIfAborted();
+        const result = await options.transport.list({ signal, selection: { kinds: ['project-keyword-lists'] } });
+        assertCurrent(); signal?.throwIfAborted();
+        if (result.status !== 'listed') throw failure(`project_account_rows_${result.status}`);
+        const rows = result.rows.flatMap(row => row.content === null ? [] : [{ ...row, content: row.content }]);
+        const openedRows = options.cipher.openStoredRows
+            ? await options.cipher.openStoredRows(rows)
+            : rows.map(row => openContent(row.key, row.content, rowFor(row.key)));
+        assertCurrent(); signal?.throwIfAborted();
+        return projectKeywordListRowsV1(rows.map((row, index) => ({ revision: row.revision, payload: openedRows[index]! })));
+    }
     async function readSessionDefaults(project: Readonly<{ serverId: string; projectKey: string }>, signal?: AbortSignal) {
         const row = await readSelectedRow({ kind: 'project-session-defaults', ...project }, signal);
         if (!row) return null;
@@ -370,6 +388,21 @@ export function createProjectAccountRowsSync(options: (Readonly<{
         assertAcknowledgement(request, result);
         // The verified ACK is the captured write's receipt even if navigation retired this owner.
         return { status: 'updated' as const, revision: result.rows[0]!.revision, value };
+    }
+    async function mutateKeywordLists(input: Readonly<{
+        serverId: string; projectKey: string; expectedRevision: number | 'absent'; keywordListIds: string[]; signal?: AbortSignal;
+    }>) {
+        if (!areServerProfileIdentifiersEquivalent(input.serverId, options.scope.serverId)) throw failure('project_account_scope_mismatch');
+        const key = { kind: 'project-keyword-lists' as const, serverId: input.serverId, projectKey: input.projectKey };
+        const { request } = await sealRequest({
+            mutations: [mutation({ key, value: { keywordListIds: input.keywordListIds } }, key, input.expectedRevision)],
+            expectedRefs: [], topologyChange: false,
+        }, input.signal);
+        const result = await options.transport.mutate(request, { signal: input.signal });
+        if (result.status === 'conflict') return { status: 'conflict' as const, revision: result.revision };
+        if (result.status !== 'updated') throw failure(`project_account_rows_${result.status}`);
+        assertAcknowledgement(request, result);
+        return { status: 'updated' as const, revision: result.rows[0]!.revision };
     }
     /** Functional intents use the fresh row; explicit caller revisions never retry a stale decision. */
     async function mutateOrganizationAtRevision(input: Readonly<{
@@ -524,6 +557,39 @@ export function createProjectAccountRowsSync(options: (Readonly<{
             isManagedWorkspaceRefV2(ref) && ref.managedId === input.managedId
             && areServerProfileIdentifiersEquivalent(ref.serverId, input.serverId)) }), signal);
     }
+    async function commitHandoffWorkspaceEndpoints(selection: HandoffWorkspaceEndpointSelection, signal?: AbortSignal) {
+        if (!areServerProfileIdentifiersEquivalent(selection.serverId, options.scope.serverId)) throw failure('project_account_scope_mismatch');
+        while (true) {
+            signal?.throwIfAborted();
+            const before = await refresh(signal);
+            const pair = materializeWorkspaceSyncEndpointsV1(before.workspaceRefs, selection, { nowMs: Date.now, createId: randomUUID });
+            assertProjectAccountSnapshotTransition(before, { workspaceRefs: pair.workspaceRefs, relationships: before.relationships });
+            const priorById = new Map(before.workspaceRefs.filter(ref => ref.serverId === selection.serverId).map(ref => [ref.id, ref]));
+            const selectedById = new Map([pair.source, pair.target].map(ref => [ref.id, ref]));
+            const request: OpenedRequest = { mutations: [], expectedRefs: [], topologyChange: false };
+            const structural = ({ lastOpenedAtMs: _recency, ...ref }: WorkspaceRefV1) => ProjectAccountWorkspaceRefV1Schema.parse(ref);
+            for (const ref of selectedById.values()) {
+                const key = { kind: 'workspace-ref' as const, serverId: ref.serverId, id: ref.id };
+                const prior = priorById.get(ref.id);
+                const value = structural(ref);
+                const intent = mutation({ key, value }, key);
+                if (prior && areAccountSettingsJsonValuesEqual(structural(prior), value)) {
+                    request.expectedRefs.push({ key, expectedRevision: intent.expectedRevision });
+                    continue;
+                }
+                request.mutations.push(intent);
+                if (!prior) request.topologyChange = true;
+            }
+            if (request.topologyChange) {
+                const key = { kind: 'relationship-graph' as const };
+                request.mutations.push(mutation({ key, value: { relationships: [...before.relationships] } }, key));
+            }
+            if (request.mutations.length === 0 || await commit(request, signal) === 'updated') {
+                return { source: pair.source, target: pair.target };
+            }
+        }
+    }
+
     async function mutateRef(intent: WorkspaceRefAccountMutation, signal?: AbortSignal): Promise<WorkspaceRefAccountMutationResult> {
         const home = intent.kind === 'upsert' || intent.kind === 'migrate_label' ? intent.scope.serverId : intent.serverId;
         if (!areServerProfileIdentifiersEquivalent(home, options.scope.serverId)) throw failure('project_account_scope_mismatch');
@@ -577,7 +643,7 @@ export function createProjectAccountRowsSync(options: (Readonly<{
             return { ok: true, workspaceRefId: ref.id };
         }
     }
-    return { read, refresh, refreshKeys, readWorkspaceRef, readSessionDefaults, mutateSessionDefaults, waitForWorkspaceRef, mutateRef, mutateWorkspaceMetadata, forgetManagedAttachment,
+    return { read, refresh, refreshKeys, readWorkspaceRef, readSessionDefaults, mutateSessionDefaults, readKeywordLists, mutateKeywordLists, waitForWorkspaceRef, mutateRef, commitHandoffWorkspaceEndpoints, mutateWorkspaceMetadata, forgetManagedAttachment,
         recordWorkspaceSource: (address: WorkspaceAddressV2, source: NonNullable<WorkspaceRefV1['source']>, signal?: AbortSignal) =>
             recordWorkspaceFacts(address, { source }, signal),
         recordWorkspaceRepositoryIdentity: (address: WorkspaceAddressV2, repositoryIdentity: NonNullable<WorkspaceRefV1['repositoryIdentity']>, signal?: AbortSignal) =>

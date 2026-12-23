@@ -2,7 +2,7 @@ import { readAiLaunchProfileCollection, readAiLaunchProfileRecords, readAiLaunch
   type AiLaunchProfileCollectionReadResult, type AiLaunchProfileCollectionEntry } from '@happier-dev/protocol/profiles/read';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { isCanonicalProviderSavedSecretIdV1 } from '@happier-dev/protocol/providers/settings/v1';
-import { resolveVisibleBuiltInAiLaunchProfilesV1 } from '@happier-dev/protocol/profiles/visibilityV1';
+import { listBuiltInSessionPresets, resolveVisibleBuiltInAiLaunchProfilesV1 } from '@happier-dev/protocol/profiles/visibilityV1';
 import { projectHistoricalBuiltInAiLaunchProfileV1 } from '@happier-dev/protocol/profiles/historicalCompatibilityV1';
 import { getBuiltInBackendProfile } from '@happier-dev/protocol/profiles/builtInBackendProfiles';
 import type { AIBackendProfile, AiLaunchProfile, AiLaunchProfileReadDiagnostic, ArtifactSharingResourceV1, ProviderSettingsV1 } from '@happier-dev/protocol';
@@ -151,7 +151,7 @@ export function readProfilesFromAccountSettings(settings: unknown, artifactsById
   const terminalMigratedProfileIds = providerSettings === undefined ? undefined : new Set(
     providerSettings.migration?.completedSources.map(outcome => outcome.sourceProfileId) ?? [],
   );
-  const visibleById = new Map<string, CliAiLaunchProfile>();
+  const visibleById = new Map<string, CliAiLaunchProfile>(listBuiltInSessionPresets().map(preset => [preset.id, preset]));
   for (const builtIn of resolveVisibleBuiltInAiLaunchProfilesV1({
     evidence: {
       lastUsedProfile: authoringMemory.lastUsedProfile,

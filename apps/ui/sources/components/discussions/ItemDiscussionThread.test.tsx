@@ -342,6 +342,26 @@ describe('ItemDiscussionThread', () => {
     expect(screen.findByTestId(`${ID}.first`)).toBeNull();
   });
 
+  it('ends its read quietly when the item is left, and says when the read breaks', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      discussionApi.list.mockImplementation((_input: unknown, signal: AbortSignal) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason));
+      }));
+      const left = await mount();
+      await left.screen.unmount();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).not.toHaveBeenCalled();
+      discussionApi.list.mockImplementation(() => Promise.reject(new Error('read broke')));
+      const broken = await mount();
+      expect(broken.screen.root.findAll((node) => node.props.kind === 'warning' && node.props.size === 'line').length).toBeGreaterThan(0);
+      await broken.screen.unmount();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
   it('offers a first comment when the item has no thread, and only says so when the item is View only', async () => {
     discussionApi.list.mockImplementation(() => listed([]));
     const writable = await mount();

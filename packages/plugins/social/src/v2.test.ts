@@ -148,9 +148,9 @@ describe('Social provider publication', () => {
 
 describe('Creator setup', () => {
     it('tags only the tracked site and preserves user values and fragments', () => {
-        expect(tagGrowthLinks('Read https://growth.example/a?utm_source=mine#x or https://growth.example.evil/a.', {
+        expect(tagGrowthLinks('Read https://growth.example/a?utm_source=mine&utm_campaign=spring#x or https://growth.example.evil/a.', {
             site: 'https://growth.example', network: 'test-network', publicToken: 'public-post-key',
-        })).toBe('Read https://growth.example/a?utm_source=mine&utm_medium=social&utm_campaign=public-post-key#x or https://growth.example.evil/a.');
+        })).toBe('Read https://growth.example/a?utm_source=mine&utm_campaign=spring&utm_medium=social&happier_post=public-post-key#x or https://growth.example.evil/a.');
     });
 
     it('exposes opt-in creator templates through the existing Workflow catalog', () => {

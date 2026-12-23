@@ -1,4 +1,6 @@
 import { ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
@@ -10,7 +12,7 @@ import { join, relative } from 'node:path';
 import { bindHostedSessionId, bindHostedSessionWorkspaceSource, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
-import { createActionExecutor, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER, ArtifactBlobWriteV1Schema, ApprovalRequestSchema, ApprovalRequestV2Schema, FeaturesResponseSchema, readLegacyRolesV1, type ApprovalRequest, type ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
+import { createActionExecutor, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER, ArtifactBlobWriteV1Schema, ApprovalRequestV2Schema, FeaturesResponseSchema, readLegacyRolesV1, type ApprovalRequest, type ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
 import { buildHomeHubArtifactIdV1, HOME_HUB_ARTIFACT_KIND_V1, HomeHubLayoutV1Schema } from '@happier-dev/protocol/home';
 import { BUILTIN_WIDGET_DESCRIPTORS_V1, buildWidgetDefinitionArtifactHeaderV1, WidgetInstanceActionOutputSchemasV1, type WidgetDefinitionV1 } from '@happier-dev/protocol/widgets';
 import { ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -27,6 +29,7 @@ import { createCliActionDeps } from './createCliActionDeps';
 import { createCliActionExecutor } from './createCliActionExecutor';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createSessionRecordFixture, createCompactSessionListRowFixture, createCompactSessionListQueryResponseFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
+import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { cmdSessionActionsExecute } from '@/cli/commands/session/actions/execute';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
@@ -55,7 +58,6 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
-import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey,
   libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
@@ -242,50 +244,64 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       readActionsSettings: () => settings,
     });
   }
-  it('renders an admitted PAT requester’s private Board on another Account’s Machine', async () => {
+  /** An Artifact sealed before Account seal recipients existed: a V1 PAT's content key still opens it. */
+  async function sealRetainedArtifact(input: Readonly<{ accountId: string; machineKey: Uint8Array;
+    header: Readonly<Record<string, unknown>>; body: string }>) {
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', mode: 'e2ee', credentials: { encryption: {
+      type: 'dataKey', machineKey: input.machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(input.machineKey).publicKey } } });
+    if (key.mode !== 'e2ee') throw new Error('Expected an encrypted fixture key');
+    return { id: artifactId, ownerAccountId: input.accountId, access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
+      header: encodeBase64(encryptWithDataKey(input.header, key.dataKey)),
+      body: encodeBase64(encryptWithDataKey({ body: input.body }, key.dataKey)), dataEncryptionKey: key.dataEncryptionKey,
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  }
+  it('renders a requester agent Session’s private Board on another Account’s Machine and refuses another person', async () => {
     const accountId = 'board-requester';
     const existing = 'daemon-owner';
     const serverIdentityId = 'srv_digest-home';
     const serverHttpBaseUrl = 'https://digest-home.test';
-    const target = { kind: 'machine' as const, machineId: 'local-machine' };
-    const tokenId = '33333333-3333-4333-8333-333333333333';
-    const contentKey = new Uint8Array(32).fill(17);
-    const wrappingSecret = new Uint8Array(32).fill(23);
-    const contentPublicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(contentKey).publicKey);
+    const machineId = 'local-machine';
+    const installationId = 'installation';
+    const target = { kind: 'machine' as const, machineId };
+    const keyPair = tweetnacl.sign.keyPair();
     const actionId = REPORTS_BOARD_DIGEST_ACTION_ID_V1;
+    const tokenFor = (id: string) => `header.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.signature`;
+    const credentials = { token: tokenFor(accountId), encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(41) } };
+    const recipient = await createArtifactOwnerRecipientFixture({ homeId: serverIdentityId, accountId,
+      accountSecret: credentials.encryption.secret });
     const rootFor = (actor: string): ExternalActionExecutionAuthorizationV1 => ({ v: 1, token: `${actor}-digest-root`, binding: {
-      accountId: actor, principalId: actor, credentialId: tokenId, grant: API_TOKEN_FULL_GRANT_V1,
-      accountEncryptionMode: 'e2ee', serverIdentityId, machineId: target.machineId,
-      custodianAccountId: existing, installationId: 'installation', actionId,
-      requestId: 'digest-request', requestEnvelopeDigest: 'd'.repeat(43), target,
-    }, requesterHttpProjection: { accountId: actor, serverId: 'home', serverIdentityId, serverHttpBaseUrl,
-      accountEncryptionMode: 'e2ee', isCurrent: async () => true,
-      createRequestHeaders: async request => {
-        expect(request.effectActionId).toBe(actionId);
-        return { 'x-test-root': actor };
-      } } });
-    const authorization = rootFor(accountId);
+      accountId: actor, authentication: { kind: 'account', tokenEpoch: 1 }, custodianAccountId: existing,
+      serverIdentityId, machineId, installationId, actionId, requestId: `${actor}-digest`,
+      requestEnvelopeDigest: 'd'.repeat(43), accountEncryptionMode: 'e2ee', target,
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'turn', callerPermissionMode: 'default', causalPermissionAuthority: null, requestId: `${actor}-digest` },
+      sessionActionSource: { machineId, installationId },
+    } });
     const board = WorkBoardV1Schema.parse({ id: artifactId, name: 'Private Board',
       source: { picked: [] }, positionsByItemRef: {}, pinnedInSessions: false, widgets: [] });
-    const wrapped = wrapApiTokenEncryptionAccessV1({ context: { serverIdentityId, accountId, tokenId, contentPublicKey },
-      wrappingSecret, contentPrivateKey: contentKey, randomBytes: length => new Uint8Array(length).fill(1) });
-    http.request.mockResolvedValue({ status: 200, data: { v: 1, accountId, tokenId, encryptionAccess: wrapped } });
-    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
-      features: { artifacts: { queryHints: { enabled: true } } }, capabilities: {},
-    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
+      features: { artifacts: { queryHints: { enabled: true } } }, capabilities: {} })));
     const rows = new Map<string, ReturnType<typeof readCarrierMutation>>();
     const assertRequester = (headers?: Record<string, string>) => {
-      expect(headers?.['x-test-root']).toBe(accountId);
-      expect(headers?.Authorization).toBeUndefined();
+      if (headers?.Authorization !== undefined) expect(headers.Authorization).toBe(`Bearer ${credentials.token}`);
+      else expect(headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(rootFor(accountId).token);
     };
     http.get.mockImplementation(async (url: string, config) => {
       assertRequester(config?.headers);
       const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200,
+        data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', ...recipient }) };
       const id = path.split('/')[3] ?? '';
       const row = rows.get(id);
       if (row && path === `/v1/artifacts/${id}`) return { status: 200, data: {
         ...row, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
+      if (row && path === `/v1/artifacts/${id}/access/recipients`) return { status: 200, data: {
+        artifactId: id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee',
+        dataEncryptionKey: row.dataEncryptionKey, callerDataEncryptionKey: row.dataEncryptionKey,
+        provenanceDataEncryptionKey: row.provenanceDataEncryptionKey ?? null,
+        callerProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey ?? null, recipients: [] } };
       throw new Error(`Unexpected digest read ${path}`);
     });
     http.post.mockImplementation(async (url: string, body, config) => {
@@ -302,33 +318,96 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       rows.set(String(row.id), row);
       return { status: 200, data: { id: row.id, headerVersion: 1, bodyVersion: 1 } };
     });
+    const custody = await projectRequesterAccountActionAuthorization({ authorization: rootFor(accountId), serverIdentityId,
+      bootstrap: { credentials, serverHttpBaseUrl, isCurrent: async () => true, getBoundSessionId: () => 'requester-session',
+        attribution: { serverId: 'home', accountId, machineId, installationId } } });
+    // The Machine's Action ingress adds the signed HTTP ports to the custody it admitted.
+    const authorization = custody && await projectExternalActionRequesterHttpAuthorization({ authorization: custody,
+      serverId: 'home', serverIdentityId, serverHttpBaseUrl, target, installationId, privateKey: keyPair.secretKey,
+      rootAdmitted: true, resolvedTargetAdmitted: true });
+    if (!authorization) throw new Error('Expected the requester’s admitted custody');
+    await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readRequesterDeploymentArtifactStore(authorization)!.create({
+      artifactId, header: buildWorkBoardArtifactHeaderV1(board), body: JSON.stringify(board),
+      authorizationHeaders: async () => ({ Authorization: `Bearer ${credentials.token}` }) }));
+    const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+    try {
+      const token = tokenFor(existing);
+      const host = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', mode: 'plain',
+        ctx: null, serverId: 'home', serverIdentityId, serverHttpBaseUrl,
+        externalActionMachineRequestPrivateKey: keyPair.secretKey, externalActionMachineInstallationId: installationId });
+      const context = { surface: 'agent' as const, authority: 'account_automation' as const, approvedActionReplay: {},
+        externalActionExecutionAuthorization: authorization, externalActionTarget: target };
+      const input = { boardId: artifactId, channels: [], discloseSnapshotToHomeForRender: true };
+      const rendered = await createActionExecutor(host).execute(actionId, input, context);
+      expect(rendered, JSON.stringify(rendered)).toEqual({
+        ok: true, result: { artifactId: expect.any(String), attemptedChannels: 0, deliveredChannels: 0 },
+      });
+      expect(rows.size).toBe(2);
+      const effects = http.post.mock.calls.length;
+      const boardReads = () => http.get.mock.calls.filter(([url]) => new URL(url).pathname === `/v1/artifacts/${artifactId}`).length;
+      const reads = boardReads();
+      expect(reads).toBeGreaterThan(0);
+      await expect(host.reportsBoardDigest!({ boardId: artifactId, channels: [] }, context))
+        .resolves.toMatchObject({ ok: false, errorCode: 'report_render_disclosure_required' });
+      await expect(host.reportsBoardDigest!(input, { ...context, externalActionExecutionAuthorization: rootFor('other-account') }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'requester_account_context_unavailable' });
+      expect(boardReads()).toBe(reads);
+      expect(http.post.mock.calls).toHaveLength(effects);
+    } finally { await runtime.dispose(); }
+  });
+
+  it('refuses a PAT requester’s Board digest before any Board read when its key cannot seal the snapshot', async () => {
+    const accountId = 'board-requester';
+    const serverIdentityId = 'srv_digest-home';
+    const serverHttpBaseUrl = 'https://digest-home.test';
+    const target = { kind: 'machine' as const, machineId: 'local-machine' };
+    const tokenId = '33333333-3333-4333-8333-333333333333';
+    const machineKey = new Uint8Array(32).fill(17);
+    const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const contentPublicKey = encodeBase64(publicKey);
+    const wrappingSecret = new Uint8Array(32).fill(23);
+    const actionId = REPORTS_BOARD_DIGEST_ACTION_ID_V1;
+    const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'digest-root', binding: {
+      accountId, principalId: accountId, credentialId: tokenId, grant: API_TOKEN_FULL_GRANT_V1,
+      accountEncryptionMode: 'e2ee', serverIdentityId, machineId: target.machineId,
+      custodianAccountId: 'daemon-owner', installationId: 'installation', actionId,
+      requestId: 'digest-request', requestEnvelopeDigest: 'd'.repeat(43), target,
+    }, requesterHttpProjection: { accountId, serverId: 'home', serverIdentityId, serverHttpBaseUrl,
+      accountEncryptionMode: 'e2ee', isCurrent: async () => true, createRequestHeaders: async () => ({ 'x-test-root': accountId }) } };
+    const encryptionAccess = wrapApiTokenEncryptionAccessV1({ context: { serverIdentityId, accountId, tokenId, contentPublicKey },
+      wrappingSecret, contentPrivateKey: machineKey, randomBytes: length => new Uint8Array(length).fill(1) });
+    http.request.mockResolvedValue({ status: 200, data: { v: 1, accountId, tokenId, encryptionAccess } });
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({ features: {}, capabilities: {} })));
+    const recipient = await createArtifactOwnerRecipientFixture({ homeId: serverIdentityId, accountId,
+      accountSecret: new Uint8Array(32).fill(41) });
+    const board = WorkBoardV1Schema.parse({ id: artifactId, name: 'Private Board',
+      source: { picked: [] }, positionsByItemRef: {}, pinnedInSessions: false, widgets: [] });
+    const stored = await sealRetainedArtifact({ accountId, machineKey, header: buildWorkBoardArtifactHeaderV1(board), body: JSON.stringify(board) });
+    http.get.mockImplementation(async (url: string, config) => {
+      expect(config?.headers?.Authorization).toBeUndefined();
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200,
+        data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', ...recipient }) };
+      if (path === `/v1/artifacts/${artifactId}`) return { status: 200, data: stored };
+      throw new Error(`Unexpected digest read ${path}`);
+    });
     const retire = retainApiTokenDeploymentContentAccess(authorization, { contentPublicKey,
       wrappingSecret: encodeBase64(wrappingSecret, 'base64url') });
     const custody = await prepareApiTokenDeploymentAccountProjection(authorization);
+    const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
     try {
       expect(custody).not.toBeNull();
-      await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readRequesterDeploymentArtifactStore(authorization)!.create({
-        artifactId, header: buildWorkBoardArtifactHeaderV1(board), body: JSON.stringify(board),
-        authorizationHeaders: async () => ({ 'x-test-root': accountId }) }));
-      const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
-      try {
-        const token = `header.${Buffer.from(JSON.stringify({ sub: existing })).toString('base64url')}.signature`;
-        const host = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', mode: 'plain',
-          ctx: null, serverId: 'home', serverIdentityId, serverHttpBaseUrl });
-        const context = { surface: 'agent' as const, authority: 'account_automation' as const, approvedActionReplay: {},
-          externalActionExecutionAuthorization: authorization, externalActionTarget: target };
-        const input = { boardId: artifactId, channels: [], discloseSnapshotToHomeForRender: true };
-        await expect(createActionExecutor(host).execute(actionId, input, context)).resolves.toEqual({
-          ok: true, result: { artifactId: expect.any(String), attemptedChannels: 0, deliveredChannels: 0 },
-        });
-        expect(rows.size).toBe(2);
-        expect(http.get.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([`/v1/artifacts/${artifactId}`]);
-        const effects = http.post.mock.calls.length;
-        await expect(host.reportsBoardDigest!(input, { ...context, externalActionExecutionAuthorization: rootFor('other-account') }))
-          .resolves.toMatchObject({ ok: false, errorCode: 'requester_account_context_unavailable' });
-        expect(http.post.mock.calls).toHaveLength(effects);
-      } finally { await runtime.dispose(); }
-    } finally { custody?.dispose(); retire(); }
+      const token = `header.${Buffer.from(JSON.stringify({ sub: 'daemon-owner' })).toString('base64url')}.signature`;
+      const host = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', mode: 'plain',
+        ctx: null, serverId: 'home', serverIdentityId, serverHttpBaseUrl });
+      await expect(host.reportsBoardDigest!({ boardId: artifactId, channels: [], discloseSnapshotToHomeForRender: true }, {
+        surface: 'agent', authority: 'account_automation', approvedActionReplay: {},
+        externalActionExecutionAuthorization: authorization, externalActionTarget: target,
+      })).resolves.toMatchObject({ ok: false, errorCode: 'recipient_key_unavailable' });
+      // A Board read leads to its Widget reads, which can bill the person's database.
+      expect(http.get.mock.calls.map(([url]) => new URL(url).pathname)).not.toContain(`/v1/artifacts/${artifactId}`);
+      expect(http.post).not.toHaveBeenCalled();
+    } finally { await runtime.dispose(); custody?.dispose(); retire(); }
   });
 
   it('opens retained Setup detail for a foreign V1 PAT and refuses to seal new content', async () => {
@@ -456,23 +535,18 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
       features: { artifacts: { queryHints: { enabled: true } } }, capabilities: {},
     }), { status: 200, headers: { 'content-type': 'application/json' } })));
-    let stored: ReturnType<typeof readCarrierMutation> | undefined;
+    const body = JSON.stringify({ kind: 'analytics_view.v1', marker: 'VIEWER_MARKER' });
+    // The viewer's own E2EE View, sealed with the viewer's Account material.
+    const stored = await sealRetainedArtifact({ accountId, machineKey, header: { kind: 'analytics_view.v1' }, body });
     const daemonBearerReads: string[] = [];
     const unexpectedReads: string[] = [];
-    http.post.mockImplementation(async (url: string, body) => {
-      expect(new URL(url).pathname).toBe('/v1/artifacts');
-      stored = readCarrierMutation(body);
-      return { status: 200, data: { id: stored.id, headerVersion: 1, bodyVersion: 1 } };
-    });
     http.get.mockImplementation(async (url: string, config: { headers?: Record<string, string> } | undefined) => {
       const path = new URL(url).pathname;
       if (config?.headers?.Authorization) daemonBearerReads.push(path);
       if (path === '/v1/account/encryption/currentness') return { status: 200,
         data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) };
-      if (stored && path === `/v1/artifacts/${stored.id}`) return { status: 200, data: {
-        ...stored, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
-        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
-      if (stored && path === `/v1/artifacts/${stored.id}/access/recipients`) return { status: 200, data: {
+      if (path === `/v1/artifacts/${stored.id}`) return { status: 200, data: stored };
+      if (path === `/v1/artifacts/${stored.id}/access/recipients`) return { status: 200, data: {
         artifactId: stored.id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee',
         dataEncryptionKey: stored.dataEncryptionKey, callerDataEncryptionKey: stored.dataEncryptionKey,
         provenanceDataEncryptionKey: null, callerProvenanceDataEncryptionKey: null, recipients: [] } };
@@ -484,10 +558,6 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const custody = await prepareApiTokenDeploymentAccountProjection(authorization);
     try {
       expect(custody).not.toBeNull();
-      const body = JSON.stringify({ kind: 'analytics_view.v1', marker: 'VIEWER_MARKER' });
-      // The viewer's own E2EE View, sealed with the viewer's Account material.
-      await readRequesterDeploymentArtifactStore(authorization)!.create({ header: { kind: 'analytics_view.v1' }, body,
-        authorizationHeaders: async () => ({ 'x-test-root': 'viewer-create' }) });
       const daemonToken = `header.${Buffer.from(JSON.stringify({ sub: 'daemon-owner' })).toString('base64url')}.signature`;
       const host = createCliActionDeps({ token: daemonToken, credentials: { token: daemonToken, encryption: null },
         sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverIdentityId,
@@ -495,12 +565,12 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
         externalActionMachineInstallationId: 'installation' });
       const context = { surface: 'plugin' as const, authority: 'account_automation' as const,
         externalActionExecutionAuthorization: authorization, externalActionTarget: target };
-      const viewed = await host.artifactAction!({ actionId: 'artifact.get', input: { artifactId: stored!.id }, context });
-      expect(viewed, JSON.stringify({ unexpectedReads, daemonBearerReads })).toMatchObject({ artifact: { artifactId: stored!.id, body } });
+      const viewed = await host.artifactAction!({ actionId: 'artifact.get', input: { artifactId: stored.id }, context });
+      expect(viewed, JSON.stringify({ unexpectedReads, daemonBearerReads })).toMatchObject({ artifact: { artifactId: stored.id, body } });
       // A requester without admitted custody is refused with the typed cause and
       // never served through the installed Account's credential or material.
       const foreign = rootFor('foreign-actor');
-      await expect(host.artifactAction!({ actionId: 'artifact.get', input: { artifactId: stored!.id },
+      await expect(host.artifactAction!({ actionId: 'artifact.get', input: { artifactId: stored.id },
         context: { ...context, externalActionExecutionAuthorization: foreign } }))
         .resolves.toMatchObject({ ok: false, errorCode: 'artifact_encryption_material_unavailable' });
       expect(daemonBearerReads).toEqual([]);
@@ -518,6 +588,8 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const home = 'https://view-home.test';
     const keyPair = tweetnacl.sign.keyPair();
     const viewerCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(41) } };
+    const recipient = await createArtifactOwnerRecipientFixture({ homeId: serverIdentityId, accountId,
+      accountSecret: viewerCredentials.encryption.secret });
     const daemonToken = `header.${Buffer.from(JSON.stringify({ sub: 'daemon-owner' })).toString('base64url')}.signature`;
     const rootFor = (requester: string): ExternalActionExecutionAuthorizationV1 => ({ v: 1, token: `${requester}-agent-root`, binding: {
       accountId: requester, authentication: { kind: 'account', tokenEpoch: 1 }, custodianAccountId: 'daemon-owner',
@@ -543,7 +615,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       if (config?.headers?.Authorization === `Bearer ${daemonToken}`) daemonBearerReads.push(path);
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
       if (path === '/v1/account/encryption/currentness') return { status: 200,
-        data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) };
+        data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', ...recipient }) };
       if (stored && path === `/v1/artifacts/${stored.id}`) return { status: 200, data: {
         ...stored, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
@@ -778,6 +850,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       serverIdentityId: 'physical-home', accountId, authentication: { kind: 'account', tokenEpoch: 0 },
       machineId: target.machineId, custodianAccountId: accountId, installationId: 'installation',
       actionId: 'doc.edit.accept', requestId: 'accept-request', requestEnvelopeDigest: 'd'.repeat(43), target,
+      accountEncryptionMode: 'plain',
     } } satisfies ExternalActionExecutionAuthorizationV1;
     const proposalRef = DiscussionMessageRefV1Schema.parse({ kind: 'discussion', discussion: { serverId: 'home', discussionId: 'thread' }, messageId: 'proposal' });
     const expectedRevision = { headerVersion: 1, bodyVersion: 1 };
@@ -842,21 +915,22 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const actionContext = (actionId: 'artifact.get' | 'artifact.update', input: Extract<Parameters<typeof computeExternalActionRequestEnvelopeDigestV1>[0], { v: 1 }>['input']) => {
       const caller = { kind: 'session' as const, sessionId: 'bot-session', starterDepth: 0, turnDepth: 0 };
       const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const };
+      const actionRequestAttributionV1 = { requestRef: 'bob-input', requester: { serverId: 'home', accountId: 'bob' },
+        persona: { serverId: 'home', sessionId: 'bot-session' }, origin: null };
       const authorization = { v: 1, token: `captured-${actionId}-proof`, binding: {
         serverIdentityId: 'physical-home', accountId: 'alice', authentication: { kind: 'account' as const, tokenEpoch: 0 },
         machineId: target.machineId, custodianAccountId: 'alice', installationId: 'installation', actionId,
         requestId: `request-${actionId}`, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({
           v: 1, requestId: `request-${actionId}`, target, input }), target,
         sessionActionOrigin: { v: 1 as const, caller, sourceTurnId: 'bob-turn', callerPermissionMode: 'yolo' as const,
-          causalPermissionAuthority, requestId: `request-${actionId}` },
+          causalPermissionAuthority, actionRequestAttributionV1, requestId: `request-${actionId}` },
         sessionActionSource: { machineId: target.machineId, installationId: 'installation' },
       } } satisfies ExternalActionExecutionAuthorizationV1;
       return { surface: 'agent' as const, authority: 'account_automation' as const, runtimeAccountId: 'alice',
         defaultSessionId: 'bot-session', serverId: 'home', serverIdentityId: 'physical-home',
         actionRequestId: `request-${actionId}`, actionCaller: caller, callerPermissionMode: 'yolo' as const,
         causalPermissionAuthority, sessionInputSource: { sourceSessionId: 'bot-session', sourceTurnId: 'bob-turn', via: 'action' as const },
-        actionRequestAttributionV1: { requestRef: 'bob-input', requester: { serverId: 'home', accountId: 'bob' },
-          persona: { serverId: 'home', sessionId: 'bot-session' }, origin: null },
+        actionRequestAttributionV1,
         externalActionExecutionAuthorization: authorization, externalActionTarget: target,
         signExternalActionApprovalInput: (args: Parameters<NonNullable<import('@happier-dev/protocol').ActionExecutorContext['signExternalActionApprovalInput']>>[0]) =>
           signExternalActionApprovalInputV1({ authorizationToken: args.authorization.token, actionId: args.actionId,
@@ -904,12 +978,10 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
     });
     const host = createCliActionDeps({ token: aliceToken, credentials: aliceCredentials, sessionId: 'bot-session', mode: 'e2ee',
+      getCurrentSessionMetadata: () => ({ machineId: target.machineId, path: '/repo' }),
       ctx: { encryptionKey: aliceContentKey, encryptionVariant: 'dataKey' },
       serverId: 'home', serverIdentityId: 'physical-home', serverHttpBaseUrl: 'https://doc-home.test',
       externalActionMachineRequestPrivateKey: keyPair.secretKey, externalActionMachineInstallationId: 'installation' });
-    const coordinator = createBlockingApprovalCoordinator();
-    let waiterReady: (() => void) | undefined;
-    const ready = new Promise<void>(resolve => { waiterReady = resolve; });
     let approval: ApprovalRequest | null = null;
     const executor = createActionExecutor({ ...host,
       approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'doc-update-approval' }; },
@@ -919,26 +991,18 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
         const transition = decideApprovalRequestTransition(approval, request);
         if (!transition.ok) return transition;
         approval = ApprovalRequestV2Schema.parse(request);
-        coordinator.notifyApprovalUpdated({ artifactId: 'doc-update-approval', request: approval });
         return { ok: true };
-      },
-      approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
-      approvalsWaitForDecision: async args => {
-        const pending = coordinator.waitForDecision(args);
-        waiterReady?.();
-        const result = await pending;
-        return { ...result, request: ApprovalRequestSchema.parse(result.request) };
       },
       isApprovalExecutionOriginCurrent: async () => true,
       prepareApprovalExecutionAuthorization: async ({ authorization }) => ({ authorization }),
     });
     const readContext = actionContext('artifact.get', { artifactId });
-    await expect(executor.execute('artifact.get', { artifactId }, readContext))
-      .resolves.toMatchObject({ ok: true, result: { artifact: { body: 'v1', access: 'edit' } } });
+    const botRead = await executor.execute('artifact.get', { artifactId }, readContext);
+    expect(botRead, JSON.stringify(botRead)).toMatchObject({ ok: true, result: { artifact: { body: 'v1', access: 'edit' } } });
     const updateContext = actionContext('artifact.update', updateInput);
-    const pendingUpdate = executor.execute('artifact.update', updateInput, updateContext);
-    await expect(Promise.race([pendingUpdate.then(result => ({ kind: 'completed', result })),
-      ready.then(() => ({ kind: 'waiting' }))])).resolves.toEqual({ kind: 'waiting' });
+    // The Ask is durable: the Bot's call returns it, and the requester's decision runs the update.
+    await expect(executor.execute('artifact.update', updateInput, updateContext)).resolves.toMatchObject({ ok: true,
+      result: { kind: 'approval_request_created', artifactId: 'doc-update-approval', actionId: 'artifact.update' } });
     expect(approval).toMatchObject({ status: 'open', requesterConfirmation: {
       requesterAccountId: 'bob', executionAccountId: 'alice' } });
     expect(updateWrites).toBe(0);
@@ -951,9 +1015,9 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
         relationship: accountId === 'alice' ? 'owner' : 'sharedApprover' }, isCurrent: async () => true } });
     await expect(decide('alice')).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
     expect(updateWrites).toBe(0);
-    await expect(decide('bob')).resolves.toMatchObject({ ok: true });
-    await expect(pendingUpdate).resolves.toMatchObject({ ok: true, result: { artifactId,
-      revision: { headerVersion: 2, bodyVersion: 2 } } });
+    const decided = await decide('bob');
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true,
+      result: { artifactId, revision: { headerVersion: 2, bodyVersion: 2 } } } } });
     expect(updateWrites).toBe(1);
     expect(approval).toMatchObject({ status: 'executed', decision: { kind: 'approve', decidingAccountId: 'bob' },
       execution: { ok: true } });
@@ -971,7 +1035,6 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       target, installationId: 'installation', requestId: 'request-artifact.update', method: 'POST',
       path: `/v1/artifacts/${artifactId}`, body: write?.[1], publicKey: keyPair.publicKey,
       signature: write?.[2].headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] })).toBe(true);
-    coordinator.dispose();
   });
   it('keeps source grants and their reads under the original signed second-opinion invocation', async () => {
     const keyPair = tweetnacl.sign.keyPair();
@@ -1242,8 +1305,10 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const template = BotTemplateArtifactV1Schema.parse({ v: 1, state: 'released', release: {
       v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '', content: { v: 1,
-        identity: { name: 'Helper', description: 'Reusable helper' }, instructions: { markdown: 'Help with work.' },
-        memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
+        identity: { name: 'Helper', description: 'Reusable helper' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Helper', instructions: roleInstructionsFromTextV1('Help with work.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+        memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
     } });
     let deleted = false;
     http.get.mockImplementation(async (url: string) => {
@@ -1413,6 +1478,10 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       ]) } });
     // Describing Home reads the definitions it places by id; the Account's whole artifact inventory is not paged for it.
     expect(inventoryReads).toBe(0);
+    http.post.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v3/automations/query')) return { status: 200, data: { automations: [], nextCursor: null } };
+      throw new Error(`unexpected_post:${url}`);
+    });
     const catalog = await executor.execute('widgets.catalog.list', { surface: { serverId: 'authored-home', accountId, owner: { kind: 'home' } } },
       { surface: 'cli', bypassApprovals: true });
     expect(catalog.ok).toBe(true);
@@ -1420,7 +1489,49 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const entries = WidgetInstanceActionOutputSchemasV1['widgets.catalog.list'].parse(catalog.result).entries;
     expect(entries.find(entry => entry.definition.kind === 'artifact' && entry.definition.artifactId === artifactId))
       .toMatchObject({ definition: { kind: 'artifact', artifactId }, availability: 'available', instanceCount: 1 });
-    expect(http.post.mock.calls.filter(([url]) => !String(url).endsWith('/v2/sessions/lookup-by-tags'))).toEqual([]);
+    expect(http.post.mock.calls.filter(([url]) => !['/v2/sessions/lookup-by-tags', '/v3/automations/query']
+      .some(path => String(url).endsWith(path)))).toEqual([]);
+    expect(entries.some(entry => entry.definition.kind === 'builtin' && entry.definition.id === 'deployment_status')).toBe(false);
+    if (bodyKind === 'builtin') {
+      const { HOME_MONITOR_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/healthCheckV1');
+      const { AutomationDefinitionDetailSchema, HomeMonitorStoredAutomationDefinitionV1Schema } =
+        await import('@happier-dev/protocol/automations/automationApiV3');
+      const neverRun = AutomationDefinitionDetailSchema.parse({
+        id: 'release-monitor', name: 'Release monitor', description: null, enabled: true, targetType: null,
+        existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+        assignments: [], managedTarget: null, observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+        triggers: [{
+          id: '33333333-3333-4333-8333-333333333333', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+          kind: 'pluginEvent', eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor, sourceSelectorId: '22222222-2222-4222-8222-222222222222',
+          sourceContractVersion: 1, observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null,
+          triggerDefinitionEnvelope: JSON.stringify(HomeMonitorStoredAutomationDefinitionV1Schema.parse({ v: 1,
+            definition: { kind: 'http', target: { endpoint: 'https://release.example/health', expectStatus: 200 },
+              intervalSeconds: 300, timeoutMs: 1000, consecutiveFailuresBeforeAlerting: 1 } })),
+        }],
+      });
+      http.post.mockImplementation(async (url: string) => {
+        if (url.endsWith('/v3/automations/query')) return { status: 200, data: { automations: [neverRun], nextCursor: null } };
+        throw new Error(`unexpected_post:${url}`);
+      });
+      expect(await executor.execute('widgets.catalog.list', { surface: { serverId: 'authored-home', accountId, owner: { kind: 'home' } } },
+        { surface: 'cli', bypassApprovals: true })).toMatchObject({ ok: true, result: { entries: expect.arrayContaining([
+        expect.objectContaining({ definition: { kind: 'builtin', id: 'deployment_status' }, availability: 'available' }),
+      ]) } });
+      for (const definitions of [
+        { status: 503, data: { error: 'database_connection_unavailable' } },
+        { status: 200, data: { automations: [], nextCursor: null } },
+      ]) {
+        http.post.mockImplementation(async (url: string) => {
+          if (url.endsWith('/v3/automations/query')) return definitions;
+          throw new Error(`unexpected_post:${url}`);
+        });
+        const afterFirstSave = await executor.execute('widgets.catalog.list', { surface: { serverId: 'authored-home', accountId, owner: { kind: 'home' } } },
+          { surface: 'cli', bypassApprovals: true });
+        if (!afterFirstSave.ok) throw new Error(afterFirstSave.errorCode);
+        const entries = WidgetInstanceActionOutputSchemasV1['widgets.catalog.list'].parse(afterFirstSave.result).entries;
+        expect(entries.some(entry => entry.definition.kind === 'builtin' && entry.definition.id === 'deployment_status')).toBe(false);
+      }
+    }
   });
   it.each(['widget-area-layout.v1', 'home-hub-layout.v1'])('refuses approved agent public publication of %s before transport', async kind => {
     http.get.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/v1/account/encryption')
@@ -1666,11 +1777,17 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
   it('lists and revokes owner public links while creation requires private delivery', async () => {
     const publicShare = { id: 'share-1', subject: { kind: 'artifact', id: artifactId }, expiresAt: null, maxUses: null,
       useCount: 0, isConsentRequired: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+    const row = { id: artifactId, header: encodePlainArtifactStoredContent({ title: 'Note' }),
+      body: encodePlainArtifactStoredContent({ body: 'note' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    const exact = `/v1/artifacts/${artifactId}`;
     http.get.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/v1/account/encryption') ? { mode: 'plain', updatedAt: 1 }
-      : url.includes('/v1/public-shares') ? { publicShares: [publicShare] }
-      : { id: artifactId, header: encodePlainArtifactStoredContent({ title: 'Note' }),
-        body: encodePlainArtifactStoredContent({ body: 'note' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
-        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } }));
+      : url.includes('/v1/public-shares') ? { publicShares: [publicShare] } : row }));
+    http.post.mockImplementation(async (url: string, wire: unknown) => {
+      if (new URL(url).pathname !== '/v1/artifacts/read') throw new Error('Unexpected public link write');
+      return artifactReadResponse(wire, id => id === artifactId ? row : null);
+    });
     http.delete.mockResolvedValue({ status: 200, data: { success: true } });
     const executor = createActionExecutor(deps());
     const context = { surface: 'cli' as const, authority: 'present_user' as const };
@@ -1678,11 +1795,15 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       { ...context, presentUserConfirmation: { actionId: 'artifact.public_link.list' } })).resolves.toEqual({ ok: true, result: { publicShares: [{ ...publicShare, networkOff: false }] } });
     await expect(executor.execute('artifact.public_link.revoke', { artifactId, shareId: 'share-1' },
       { ...context, presentUserConfirmation: { actionId: 'artifact.public_link.revoke' } })).resolves.toMatchObject({ ok: true, result: { revoked: true } });
+    const fullReads = http.get.mock.calls.filter(([url]) => new URL(String(url)).pathname === exact).length;
+    const fullBatches = http.post.mock.calls.filter(([url, wire]) => new URL(String(url)).pathname === '/v1/artifacts/read'
+      && (!wire || typeof wire !== 'object' || Reflect.get(wire, 'projection') !== 'headers')).length;
+    expect(fullReads + fullBatches).toBe(0);
     await expect(executor.execute('artifact.public_link.create', { artifactId },
       { ...context, presentUserConfirmation: { actionId: 'artifact.public_link.create' } })).resolves.toMatchObject({
       ok: false, errorCode: 'public_link_delivery_unavailable', effectAttempted: false,
     });
-    expect(http.post).not.toHaveBeenCalled();
+    expect(http.post.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/public-shares')).toBe(false);
   });
   it.each([
     { actionId: ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1, entry: 'host', decision: 'approve' },
@@ -1886,6 +2007,22 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       result: { artifact: { artifactId, header: { title: 'Note' }, body: 'note', access: 'owner' } } });
     await expect(executor.execute('artifact.list', { search: 'Note', kind: 'published.v1', sort: 'title_asc' }, { surface: 'cli' }))
       .resolves.toMatchObject({ ok: true, result: { items: [{ artifactId, header: { title: 'Note' } }] } });
+  });
+
+  it('creates a Plain item for the Team the Action names, or passes on why the Home refused', async () => {
+    const owner = { kind: 'team', teamId: 'team-1' } as const;
+    http.get.mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+    const executor = createActionExecutor({
+      readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings,
+        approvalWaivedSurfaces: { 'artifact.create': Object.keys(ActionSurfaceSchema.shape) } }), ...deps() });
+    const create = () => executor.execute('artifact.create', { artifactId, owner, header: { title: 'Note' }, body: 'note' },
+      { surface: 'cli', presentUserConfirmation: { actionId: 'artifact.create' } });
+    http.post.mockImplementationOnce(async (_url: string, value: { id: string }) => ({ status: 200, data: { id: value.id, headerVersion: 1, bodyVersion: 1,
+      owner, access: 'admin', canManageGrants: true, canDelete: true } }));
+    await expect(create()).resolves.toMatchObject({ ok: true, result: { artifactId } });
+    expect(http.post.mock.calls[0]?.[1]).toMatchObject({ id: artifactId, owner });
+    http.post.mockResolvedValueOnce({ status: 403, data: { error: 'artifact_access_forbidden' } });
+    await expect(create()).resolves.toMatchObject({ ok: false, errorCode: 'artifact_access_forbidden' });
   });
 
   it('preserves quota details through the public Action failure envelope', async () => {

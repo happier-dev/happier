@@ -6,11 +6,12 @@ import { AutomationEventSourceDefinitionV1Schema, type AutomationEventSourceDefi
 import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { createAutomationEventAdoptedDefinitionSetV1 } from '@/plugins/runtime/automations/automationEventAdoptedDefinitionSet';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createDeploymentTargetRoleAdmissionFixture } from '../targets/deploymentTargetRoleAdmission.testkit';
-import { projectCollectorDatabaseFindingDemand, readCollectorDatabaseBindings } from './readCollectorDatabaseBindings';
+import { createCollectorDatabaseFindingDemand, projectCollectorDatabaseFindingDemand, readCollectorDatabaseBindings } from './readCollectorDatabaseBindings';
 
 describe('Environment Capture binding demand', () => {
     it('resolves an exact endpoint in one admitted Environment and one credential batch only when its binding is unique', async () => {
@@ -148,7 +149,7 @@ describe('Environment Capture binding demand', () => {
             new AbortController().signal, true)).resolves.toEqual([]);
     });
 
-    it('uses only adopted Workbench sources addressed to the collector Home and Machine', () => {
+    it('uses only adopted Workbench sources addressed to the collector Home and Machine', async () => {
         const sourceScope = { serverId: 'home', machineId: 'collector' };
         const subject = projectAutomationDatabaseFindingSubjectV1(sourceScope.serverId, {
             kind: 'environment_binding', environmentId: 'production', address: { service: 'orders' },
@@ -173,5 +174,57 @@ describe('Environment Capture binding demand', () => {
         expect(read([elsewhere, wrongHome, unrelated, wrongVersion])).toEqual(new Set());
         expect(read([definition, elsewhere, wrongHome, unrelated])).toEqual(new Set([subject.target.bindingId]));
         expect(read([{ ...definition, sourceConfig: { v: 1, sourceScope } }])).toBe(true);
+
+        const materialization = definition.observationTransport.kind === 'checkpointedPull'
+            ? definition.observationTransport.watcherMaterializationRef : undefined;
+        if (!materialization) throw new Error('Expected a checkpointed Capture source');
+        let current = true;
+        const signal = new AbortController().signal;
+        const demand = createCollectorDatabaseFindingDemand(pluginId =>
+            current && pluginId === materialization.pluginId ? owner : null);
+        const owner = createAutomationEventAdoptedDefinitionSetV1({
+            caller: materialization,
+            transport: { kind: 'checkpointedPull' },
+            occurrenceSignal: signal,
+            isOccurrenceCurrent: () => current,
+            revalidateCallerMaterialization: async () => current,
+            resolveAccountEncryption: async () => ({
+                kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+            }),
+            onAdopted: () => demand.notifyChanged([materialization.pluginId]),
+            readStoredDefinitions: async () => ({
+                kind: 'page', revision: '1', nextCursor: null,
+                eventDeclarationRelease: {
+                    release: { pluginId: materialization.pluginId, version: '1.0.0' },
+                    archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+                },
+                definitions: [{
+                    automationId: definition.automationId, triggerId: definition.triggerId,
+                    triggerRevision: definition.triggerRevision, eventRef: definition.eventRef,
+                    sourceSelectorId: definition.sourceSelectorId, sourceContractVersion: definition.sourceContractVersion,
+                    observationTransport: definition.observationTransport,
+                    storedDefinitionEnvelope: { t: 'plain', v: {
+                        v: 1, sourceInstanceId: definition.sourceInstanceId, sourceConfig: definition.sourceConfig,
+                        filter: null, maximumObservationAgeMs: null,
+                    } }, payloadSchema: { type: 'object' },
+                }],
+            }),
+            projectStoredDefinition: async () => definition,
+        });
+        const reset = vi.fn();
+        const unsubscribe = demand.subscribeChanged(reset);
+        try {
+            await expect(demand.read(sourceScope.serverId, sourceScope.machineId, signal))
+                .resolves.toEqual(new Set([subject.target.bindingId]));
+            expect(reset).not.toHaveBeenCalled(); // The first collector read initiated this adoption.
+            demand.notifyChanged([unrelated.eventRef.pluginId]);
+            expect(reset).not.toHaveBeenCalled();
+            current = false;
+            demand.notifyChanged([materialization.pluginId]);
+            expect(reset).toHaveBeenCalledOnce();
+            await expect(demand.read(sourceScope.serverId, sourceScope.machineId, signal)).resolves.toEqual(new Set());
+        } finally {
+            unsubscribe();
+        }
     });
 });

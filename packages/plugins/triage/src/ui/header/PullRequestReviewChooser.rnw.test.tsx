@@ -288,7 +288,7 @@ describe('the mounted selected-PR review chooser', () => {
     const { controls } = await mountChooser(async (action, input) => {
       if (action === TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1) {
         starts.push(input);
-        return { v: 1, status: 'started', startedEngineIds: ['codex'], failedEngineIds: [] };
+        return { v: 1, status: 'accepted', reviewResult: { intent: 'review', results: [] } };
       }
       if (action === 'session.open') return null;
       throw new Error(`Unexpected action ${action}`);
@@ -313,9 +313,9 @@ describe('the mounted selected-PR review chooser', () => {
           ...(admission === 'workflowWithWarning' ? { failure: { codes: ['unavailable'], requestId: 'relation-write-17' } } : {}) };
         return {
           v: 1,
-          status: 'started',
-          startedEngineIds: ['codex', 'claude'],
-          failedEngineIds: [],
+          status: 'accepted',
+          reviewResult: { intent: 'review', results: [{ key: 'step-1-reviewer-1', ok: true,
+            result: { runId: 'run-a', callId: 'call-a', sidechainId: 'side-a' } }] },
         };
       }
       if (action === 'session.open') return null;
@@ -553,7 +553,7 @@ describe('the mounted selected-PR review chooser', () => {
     const { fixture, controls } = await mountChooser(async (action) => {
       calls.push(action);
       if (action === TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1) {
-        return { v: 1, status: 'started', startedEngineIds: ['codex'], failedEngineIds: [] };
+        return { v: 1, status: 'accepted', reviewResult: { intent: 'review', results: [] } };
       }
       if (action === 'session.open') {
         opens += 1;

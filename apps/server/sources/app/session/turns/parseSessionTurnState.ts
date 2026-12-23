@@ -1,6 +1,6 @@
 import { PrimaryTurnStatusV1Schema, sanitizeSessionRuntimeIssueV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SessionTurnFactsV1Schema, type SessionTurnFactsV1, SessionTurnMutationActionV1Schema, SessionTurnMutationDecisionV1Schema, SessionTurnRollbackStateV1Schema, SessionTurnTranscriptAnchorsV1Schema, type SessionTurnMutationReceiptV1, type SessionTurnTranscriptAnchorsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
-import { type SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { SessionTurnAuthorityInputV1Schema, type SessionTurnAuthorityInputV1, type SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { AutomationSessionLifecycleFactsSchema } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 
 type StoredBigInt = bigint | number | null | undefined;
@@ -82,6 +82,13 @@ export function parseStoredSessionTurnFacts(row: Readonly<{
     });
 }
 
+export function readStoredSessionTurnAuthorityInput(value: string | null | undefined): SessionTurnAuthorityInputV1 | undefined {
+    const authorityInput = SessionTurnAuthorityInputV1Schema.safeParse(
+        parseStoredSessionTurnTranscriptAnchors(value)?.admittedAuthorityInput,
+    );
+    return authorityInput.success ? authorityInput.data : undefined;
+}
+
 export function parseStoredSessionTurn(row: SessionTurnStoredRow): SessionTurnV1 | null {
     const status = PrimaryTurnStatusV1Schema.safeParse(row.status);
     const startedAt = readStoredNumber(row.startedAt);
@@ -91,7 +98,9 @@ export function parseStoredSessionTurn(row: SessionTurnStoredRow): SessionTurnV1
     const terminalAt = readStoredNumber(row.terminalAt);
     const rollbackUpdatedAt = readStoredNumber(row.rollbackUpdatedAt);
     const rollbackState = SessionTurnRollbackStateV1Schema.safeParse(row.rollbackState);
-    const transcriptAnchors = parseStoredSessionTurnTranscriptAnchors(row.transcriptAnchorsJson);
+    const storedAnchors = parseStoredSessionTurnTranscriptAnchors(row.transcriptAnchorsJson);
+    const anchorFields: SessionTurnTranscriptAnchorsV1 = storedAnchors ?? {};
+    const { admittedAuthorityInput: _authorityInput, ...transcriptAnchors } = anchorFields;
     const lastRuntimeIssue = parseStoredSessionRuntimeIssue(row.lastRuntimeIssueJson);
     const automationLifecycleFacts = AutomationSessionLifecycleFactsSchema.safeParse(parseJsonObject(row.automationLifecycleFactsJson));
 
@@ -109,7 +118,7 @@ export function parseStoredSessionTurn(row: SessionTurnStoredRow): SessionTurnV1
         updatedAt,
         ...(terminalAt !== null ? { terminalAt } : {}),
         ...(row.lastRuntimeIssueJson !== undefined ? { lastRuntimeIssue } : {}),
-        ...(transcriptAnchors ? { transcriptAnchors } : {}),
+        ...(storedAnchors ? { transcriptAnchors } : {}),
         ...(rollbackState.success && rollbackUpdatedAt !== null
             ? {
                 rollback: {

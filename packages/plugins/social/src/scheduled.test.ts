@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { definePlugin, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
@@ -32,7 +33,8 @@ it('treats a project file import as an effect while exact Artifact attachment re
     }, sha256: photo.sha256, mimeType: 'image/png', size: 3 })).toBe(true);
 });
 
-function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { id: '1' } }), status = () => 201) {
+function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { id: '1' } }),
+    status: (request: HttpRequest) => number = () => 201) {
     const { collection: store } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
     const put = vi.fn(store.put);
     let exists = true;
@@ -181,7 +183,7 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
         http: { async request(request: HttpRequest) {
             calls.push(request);
             const body = Buffer.from(JSON.stringify(await respond(request)));
-            return { status: status(), finalUrl: request.url, headers: {}, body };
+            return { status: status(request), finalUrl: request.url, headers: {}, body };
         } },
     };
     function context(at: number, automated = false, triggerRevision: number = scheduledCause.triggerRevision,
@@ -209,25 +211,128 @@ async function schedulePost(fixture: ReturnType<typeof harness>, parts = [{ text
     return social.actions['post-schedule'].run({ account, project, parts, scheduledAt: 2000 }, fixture.context(1000));
 }
 
-it('admits two qualified targets into one scheduled occurrence and settles both targets when it fires', async () => {
-    let requests = 0;
+it.each(['current', 'legacy', 'grouped', 'retained attachment without alt text'] as const)(
+    'reschedules %s Machine rows through strict Account Collection storage',
+    async shape => {
+        const fixture = harness();
+        const validate = compilePluginJsonSchema(scheduledPosts.schema.jsonSchema);
+        fixture.collection.put.mockImplementation((value, options) => {
+            if (!isValidPluginJsonSchemaValue(validate, value)) {
+                return Promise.reject(new PluginError({ code: 'plugin_collection_invalid_value' }));
+            }
+            return fixture.store.put(value, options);
+        });
+        const parts = [{ text: 'Ready to ship',
+            ...(shape === 'retained attachment without alt text' ? { media: [{ ...photo, altText: 'Previous alt text' }] } : {}),
+        }];
+        const scheduled = shape === 'grouped' ? await social.actions[SOCIAL_ACTIONS.schedule].run({
+            project, scheduledAt: 2000, targets: [
+                { account, parts: [{ text: 'Ready to ship' }] },
+                { account: { ...account, accountId: 'bob' }, parts: [{ text: 'Peer copy' }] },
+            ],
+        }, fixture.context(1000)) : await schedulePost(fixture, parts);
+        const [selected, ...peers] = 'targets' in scheduled ? scheduled.targets.map(target => target.outcome) : [scheduled];
+        const { scheduledPostId, automationId } = selected!;
+        if (shape === 'legacy') {
+            const saved = (await fixture.store.get(scheduledPostId))!;
+            const { contentHash, ...legacy } = saved.value;
+            expect(contentHash).toBeDefined();
+            await fixture.store.put(legacy, { expectedRevision: saved.revision });
+        }
+
+        await expect(social.actions[SOCIAL_ACTIONS.scheduledUpdate].run({
+            account, scheduledPostId, scheduledAt: 3000,
+            ...(shape === 'retained attachment without alt text'
+                ? { parts: [{ text: 'Ready to ship', media: [{ path: photo.path }] }] } : {}),
+        }, fixture.context(1500))).resolves.toMatchObject({ scheduledPostId, scheduledAt: 3000 });
+
+        const row = (await fixture.store.get(scheduledPostId))!.value;
+        const trigger = fixture.automations.get(automationId)?.triggers[0];
+        expect(trigger).toMatchObject({ revision: 1, schedule: { kind: 'once', scheduledAt: 3000 } });
+        expect(row).toMatchObject({
+            scheduledAt: 3000, activeDraftRevision: trigger?.revision,
+            approvedDrafts: [
+                { triggerRevision: 0, scheduledAt: 2000, parts: [{ text: 'Ready to ship' }] },
+                { triggerRevision: 1, scheduledAt: 3000, parts: [{ text: 'Ready to ship' }] },
+            ],
+        });
+        if (shape === 'retained attachment without alt text') {
+            expect(row.approvedDrafts?.[0]?.parts[0]?.media?.[0]).toMatchObject({
+                ...photo, altText: 'Previous alt text',
+            });
+            expect(row.parts[0]?.media?.[0]).toMatchObject(photo);
+            expect(row.parts[0]?.media?.[0]).not.toHaveProperty('altText');
+        }
+        if (shape === 'grouped') {
+            expect(peers).toHaveLength(1);
+            const peer = (await fixture.store.get(peers[0]!.scheduledPostId))!.value;
+            expect(peer).toMatchObject({
+                scheduledAt: 3000, activeDraftRevision: trigger?.revision,
+                approvedDrafts: [
+                    { triggerRevision: 0, scheduledAt: 2000, parts: [{ text: 'Peer copy' }] },
+                    { triggerRevision: 1, scheduledAt: 3000, parts: [{ text: 'Peer copy' }] },
+                ],
+            });
+        }
+        expect(fixture.calls).toHaveLength(0);
+    },
+);
+
+it('keeps the approved publication key when somebody edits a scheduled post', async () => {
+    const fixture = harness();
+    const host = await fixture.actionHost();
+    const publicToken = 'launch.approved.post';
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+        const { scheduledPostId } = await host.invokeAction(SOCIAL_ACTIONS.schedule, {
+            account, project, publicToken, parts: [{ text: 'Approved copy' }], scheduledAt: 2000,
+        }, fixture.context(1000)) as { scheduledPostId: string };
+        const before = await fixture.store.get(scheduledPostId);
+        expect(before?.value).toMatchObject({ publicToken });
+        const triggerWrites = () => fixture.trigger.mock.calls.filter(([id]) => id === 'workflow.trigger.update').length;
+
+        const update = { scheduledPostId, account, scheduledAt: 3000, parts: [{ text: 'Revised copy' }] };
+        await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledUpdate, { ...update, publicToken: 'replacement.post.key' },
+            fixture.context(1500))).rejects.toMatchObject({ code: 'invalid_input' });
+        expect(await fixture.store.get(scheduledPostId)).toEqual(before);
+        expect(triggerWrites()).toBe(0);
+        expect(fixture.calls).toHaveLength(0);
+
+        await host.invokeAction(SOCIAL_ACTIONS.scheduledUpdate, { ...update, publicToken }, fixture.context(1500));
+        expect((await fixture.store.get(scheduledPostId))?.value).toMatchObject({ publicToken });
+        expect(triggerWrites()).toBe(1);
+        expect(fixture.calls).toHaveLength(0);
+    } finally {
+        clock.mockRestore();
+        await host.dispose();
+    }
+});
+
+it('admits one Automation, retaining the exact approved Site and key per destination through a scheduled edit', async () => {
+    const approvedKeys = ['launch.first.post', 'launch.second.post'];
+    const isAlicePublication = (request: HttpRequest) =>
+        Buffer.from(request.body!).toString().includes(approvedKeys[0]!);
     const fixture = harness(
-        () => ++requests === 1 ? { data: { id: 'published-1' } } : { title: 'Bad Request' },
-        () => requests === 1 ? 201 : 400,
+        request => isAlicePublication(request) ? { data: { id: 'published-1' } } : { title: 'Bad Request' },
+        request => isAlicePublication(request) ? 201 : 400,
     );
     const host = await fixture.actionHost();
     const other = { service: { ...account.service }, accountId: 'bob' };
+    const attributionSiteId = 'lumen-site';
+    const approvedLink = (index: number, path: string) =>
+        `https://lumen.example/${path}?utm_campaign=launch&happier_post=${approvedKeys[index]}`;
     const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
     try {
-        const result = await host.invokeAction(SOCIAL_ACTIONS.schedule, {
+        const scheduled = host.invokeAction(SOCIAL_ACTIONS.schedule, {
             project,
             scheduledAt: 2000,
+            attributionSiteId,
             targets: [
-                { account, parts: [{ text: 'Copy for Alice' }] },
-                { account: other, parts: [{ text: 'Copy for Bob' }] },
+                { account, parts: [{ text: approvedLink(0, 'alice') }], publicToken: approvedKeys[0] },
+                { account: other, parts: [{ text: approvedLink(1, 'bob') }], publicToken: approvedKeys[1] },
             ],
         }, fixture.context(1000));
-        expect(result).toMatchObject({ targets: [
+        await expect(scheduled).resolves.toMatchObject({ targets: [
             { account, outcome: { status: 'scheduled', scheduledPostId: expect.any(String) } },
             { account: other, outcome: { status: 'scheduled' } },
         ] });
@@ -248,7 +353,7 @@ it('admits two qualified targets into one scheduled occurrence and settles both 
         const input = automation?.inputs as { targets: { scheduledPostId: string }[] };
         await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledUpdate, {
             scheduledPostId: input.targets[0]!.scheduledPostId, account, scheduledAt: 3000,
-            parts: [{ text: 'Updated copy for Alice' }],
+            parts: [{ text: approvedLink(0, 'updated-alice') }],
         }, fixture.context(1900))).resolves.toMatchObject({ scheduledAt: 3000 });
         expect([...fixture.automations.values()]).toMatchObject([
             { triggers: [{ revision: 1, schedule: { kind: 'once', scheduledAt: 3000 } }] },
@@ -263,8 +368,12 @@ it('admits two qualified targets into one scheduled occurrence and settles both 
             { account: other, outcome: { status: 'failed', cause: { code: 'provider_rejected' } } },
         ] });
         await fire(3000, 1, 3000);
-        expect(fixture.calls.map(request => JSON.parse(Buffer.from(request.body!).toString()))).toEqual([
-            { text: 'Updated copy for Alice' }, { text: 'Copy for Bob' },
+        expect(fixture.calls.map(request => JSON.parse(Buffer.from(request.body!).toString()).text).sort())
+            .toEqual([approvedLink(0, 'updated-alice'), approvedLink(1, 'bob')].sort());
+        const retained = await Promise.all(input.targets.map(({ scheduledPostId }) => fixture.store.get(scheduledPostId)));
+        expect(retained.map(row => row?.value)).toMatchObject([
+            { account, attributionSiteId, publicToken: approvedKeys[0], outcome: { status: 'published' } },
+            { account: other, attributionSiteId, publicToken: approvedKeys[1], outcome: { status: 'failed' } },
         ]);
     } finally {
         clock.mockRestore();
@@ -744,7 +853,7 @@ describe('Social scheduled publication', () => {
             occurrenceKey: scheduledCause.occurrenceKey, teamId: null, triggerRevision: 0 }, execution)).rejects.toMatchObject({ code: 'already_settled' });
         expect(fixture.calls).toHaveLength(1);
     });
-    it('keeps an older hosted draft independent of a newer published receipt', async () => {
+    it('keeps an older hosted draft and its missing credential independent of a newer published receipt', async () => {
         const fixture = harness();
         const { scheduledPostId, automationId } = await social.actions['post-schedule'].run({ account, project,
             siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
@@ -773,7 +882,10 @@ describe('Social scheduled publication', () => {
                 },
             }, signal: new AbortController().signal, invokedAtMs: 2000,
             prepareParts: async (parts: readonly { text: string }[]) => parts.map(part => ({ text: part.text })),
-            acquireProvider: (selected: typeof account) => provider(fixture.context(2000, true), selected),
+            acquireProvider: (selected: typeof account, _signal: AbortSignal, row: Parameters<typeof fixture.store.put>[0]) => {
+                expect(row.cloudCredential).toBeUndefined();
+                return provider(fixture.context(2000, true), selected);
+            },
         };
         await expect(executeHostedScheduledPost({ scheduledPostId, automationId, siteId: 'site-1',
             scheduledFor: 2000, occurrenceKey: scheduledCause.occurrenceKey, teamId: null, triggerRevision: 0 }, execution))
@@ -1008,7 +1120,7 @@ describe('Social scheduled publication', () => {
         } finally { await host.dispose(); }
     });
 
-    it('reads campaign pageviews and lists replies scoped to recorded publications', async () => {
+    it('keeps replies available for an older publication without tracked Site attribution', async () => {
         const fixture = harness(() => ({ data: [{ id: '2', author_id: 'reader', text: 'Nice post' }] }));
         const host = await fixture.actionHost();
         const clock = vi.spyOn(Date, 'now').mockReturnValue(3000);
@@ -1017,15 +1129,10 @@ describe('Social scheduled publication', () => {
                 automationId: null, publicToken: 'post-token',
                 outcome: { status: 'published', publishedAt: 2000, posts: [{ id: '1', url: 'https://social.example/1' }] },
             }, { expectedRevision: 'absent' });
-            const metricInput = { account, postId: '1', scheduledPostId: 'release', telemetry: { serverId: 'home', environmentId: 'production' } };
+            const metricInput = { account, postId: '1', scheduledPostId: 'release' };
             await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, metricInput, fixture.context(3000)))
                 .resolves.toMatchObject({ siteVisits: { status: 'unavailable' } });
-            fixture.trigger.mockResolvedValueOnce({ totalEvents: 7, uniqueActors: null, buckets: [] });
-            await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, metricInput, fixture.context(3000)))
-                .resolves.toMatchObject({ siteVisits: { status: 'available', count: 7 } });
-            expect(fixture.trigger.mock.calls.at(-1)?.[1]).toMatchObject({
-                event: '$pageview', filters: [{ kind: 'utm_campaign', operator: 'is', value: 'post-token' }],
-            });
+            expect(fixture.trigger).not.toHaveBeenCalled();
             await expect(host.invokeAction('replies/inbox', { account }, fixture.context(3000)))
                 .resolves.toMatchObject({ items: [{ scheduledPostId: 'release', postId: '1', replies: [{ id: '2', text: 'Nice post' }] }] });
             const execute = fixture.trigger.getMockImplementation()!;
@@ -1033,6 +1140,110 @@ describe('Social scheduled publication', () => {
                 ? host.invokeAction(id.localId, raw, fixture.context(3000)) : execute(id, raw, options));
             await expect(host.invokeAction('replies/inbox', {}, fixture.context(3000)))
                 .resolves.toMatchObject({ items: [{ scheduledPostId: 'release', account, postId: '1', status: 'available' }] });
+        } finally { clock.mockRestore(); await host.dispose(); }
+    });
+
+    it('returns the exact thread publication context with the Replies inbox page', async () => {
+        const fixture = harness(() => ({ data: [{ id: '2', author_id: 'reader', text: 'Nice post' }] }));
+        const host = await fixture.actionHost();
+        try {
+            await fixture.store.put({ id: 'release', account, scheduledAt: 1500, parts: [{ text: 'Release' }, { text: 'Follow-up' }],
+                automationId: null,
+                outcome: { status: 'published', publishedAt: 2000, posts: [
+                    { id: '1', url: 'https://social.example/1' }, { id: '3', url: 'https://social.example/3' },
+                ] },
+            }, { expectedRevision: 'absent' });
+            await expect(host.invokeAction('replies/inbox', { account }, fixture.context(3000)))
+                .resolves.toMatchObject({ items: [
+                    { scheduledPostId: 'release', postId: '1', replies: [{ id: '2', text: 'Nice post' }] },
+                    { scheduledPostId: 'release', postId: '3', replies: [{ id: '2', text: 'Nice post' }] },
+                ], publications: [{ id: 'release', account, parts: [{ text: 'Release' }, { text: 'Follow-up' }],
+                    outcome: { publishedAt: 2000, posts: [{ id: '1' }, { id: '3' }] } }] });
+            const execute = fixture.trigger.getMockImplementation()!;
+            fixture.trigger.mockImplementation((id, raw, options) => typeof id !== 'string' && id.localId === SOCIAL_ACTIONS.repliesList
+                ? host.invokeAction(id.localId, raw, fixture.context(3000)) : execute(id, raw, options));
+            await expect(host.invokeAction('replies/inbox', {}, fixture.context(3000)))
+                .resolves.toMatchObject({ items: [
+                    { scheduledPostId: 'release', account, postId: '1', status: 'available' },
+                    { scheduledPostId: 'release', account, postId: '3', status: 'available' },
+                ] });
+        } finally { await host.dispose(); }
+    });
+
+    it.each(['immediate', 'scheduled'] as const)('measures the %s publication from its bound Site and chosen goal', async mode => {
+        const fixture = harness(request => request.method === 'POST'
+            ? { data: { id: 'public-1' } }
+            : { data: { id: 'public-1', public_metrics: { like_count: 7 } } });
+        const host = await fixture.actionHost();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+        const postKey = 'post.6a450e21.0cc7.4d32.90d7.5bb06292239c';
+        const chosen = { id: 'chosen-site', baseUrl: 'https://site.example/launch', serverId: 'approved-home',
+            environmentId: 'approved-environment', conversionGoalEvent: 'signup' };
+        const other = { ...chosen, id: 'other-site', environmentId: 'other-environment', conversionGoalEvent: 'purchase' };
+        const unset = { ...chosen, id: 'without-goal-site', environmentId: 'no-goal-environment', conversionGoalEvent: undefined };
+        const sites = [other, chosen, unset];
+        const publishedAt = mode === 'immediate' ? 1000 : 2000;
+        const measurements = {
+            since: publishedAt, until: 3001, observedEntries: 3,
+            posts: [{ postKey, siteClicks: 0, cohortLandings: 0, goals: [{ event: 'signup', count: 0 }] }],
+        };
+        const grouped = vi.fn(async (_input: unknown) => ({ ok: true, result: { rows: [], attribution: measurements } }));
+        const execute = fixture.trigger.getMockImplementation()!;
+        fixture.trigger.mockImplementation((id, raw, options) => {
+            if (id === 'deployments.environments.analytics.query') return grouped(raw);
+            if (typeof id !== 'string' && id.pluginId === 'happier.seo' && id.localId === 'sites/list') {
+                const { siteId } = raw as { siteId: string };
+                return Promise.resolve({ items: sites.filter(site => site.id === siteId) });
+            }
+            return execute(id, raw, options);
+        });
+        try {
+            const parts = [{ text: chosen.baseUrl }];
+            const target = { account, parts, publicToken: postKey };
+            const previewRequest = host.invokeAction(SOCIAL_ACTIONS.preview,
+                { siteId: chosen.id, campaign: 'attribution-regression', targets: [target] }, fixture.context(1000));
+            await expect(previewRequest).resolves.toMatchObject({ attributionSiteId: chosen.id });
+            const preview = await previewRequest;
+            if (mode === 'immediate') {
+                await expect(host.invokeAction(SOCIAL_ACTIONS.publish, preview, fixture.context(1000)))
+                    .resolves.toMatchObject({ targets: [{ outcome: { status: 'published' } }] });
+            } else {
+                await expect(host.invokeAction(SOCIAL_ACTIONS.schedule,
+                    { ...preview as object, scheduledAt: 2000, project }, fixture.context(1000)))
+                    .resolves.toMatchObject({ targets: [{ outcome: { status: 'scheduled' } }] });
+                const [automation] = [...fixture.automations.values()];
+                clock.mockReturnValue(2000);
+                await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledPublish,
+                    automation?.inputs, fixture.context(2000, true, 0, 2000)))
+                    .resolves.toMatchObject({ targets: [{ outcome: { status: 'published' } }] });
+            }
+            clock.mockReturnValue(3000);
+            const result = await host.invokeAction(SOCIAL_ACTIONS.scheduledList,
+                { campaign: 'attribution-regression' }, fixture.context(3000)) as { items: { id: string }[] };
+            expect(result.items).toMatchObject([{ attributionSiteId: chosen.id, publicToken: postKey,
+                outcome: { status: 'published', posts: [{ id: 'public-1' }] } }]);
+
+            const input = { account, postId: 'public-1', scheduledPostId: result.items[0]!.id,
+                telemetry: { serverId: other.serverId, environmentId: other.environmentId } };
+            await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, input, fixture.context(3000))).resolves.toMatchObject({
+                siteVisits: { status: 'available', count: 0, asOf: 3000, observedEntries: 3, goals: [{ event: 'signup', count: 0 }] },
+            });
+            expect(grouped).toHaveBeenCalledOnce();
+            expect(grouped).toHaveBeenCalledWith({ operation: 'referralChannels', input: {
+                serverId: chosen.serverId, environmentId: chosen.environmentId, since: publishedAt, until: 3001,
+                attribution: { postKeys: [postKey], goalEvents: ['signup'] },
+            } });
+            grouped.mockResolvedValueOnce({ ok: true, result: { rows: [], attribution: { ...measurements, observedEntries: 0 } } });
+            await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, input, fixture.context(3000)))
+                .resolves.toMatchObject({ siteVisits: { status: 'unavailable' } });
+
+            await fixture.store.put({ id: 'without-goal', account, scheduledAt: 2000, parts, automationId: null,
+                publicToken: postKey, attributionSiteId: unset.id,
+                outcome: { status: 'published', publishedAt: 2000, posts: [{ id: 'public-1', url: 'https://social.example/1' }] },
+            }, { expectedRevision: 'absent' });
+            await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, { ...input, scheduledPostId: 'without-goal' }, fixture.context(3000)))
+                .resolves.toMatchObject({ siteVisits: { status: 'goal_required' } });
+            expect(grouped).toHaveBeenCalledTimes(2);
         } finally { clock.mockRestore(); await host.dispose(); }
     });
 
@@ -1184,9 +1395,13 @@ describe('Social scheduled publication', () => {
         } finally { await host.dispose(); }
     });
 
-    it('publishes the draft selected by an admitted schedule after a later copy edit', async () => {
-        const fixture = harness();
+    it('publishes the admitted hashless legacy copy and the edited copy from their own revisions', async () => {
+        const fixture = harness(() => ({ data: { id: String(fixture.calls.length) } }));
         const { scheduledPostId, automationId } = await schedulePost(fixture);
+        const saved = (await fixture.store.get(scheduledPostId))!;
+        const { contentHash, ...legacy } = saved.value;
+        expect(contentHash).toBeDefined();
+        await fixture.store.put(legacy, { expectedRevision: saved.revision });
         const admittedRun = fixture.context(2000, true);
         await social.actions[SOCIAL_ACTIONS.scheduledUpdate].run({ account, scheduledPostId,
             parts: [{ text: 'Edited after admission' }],
@@ -1195,9 +1410,11 @@ describe('Social scheduled publication', () => {
         expect(activeRevision).toBe(fixture.automations.get(automationId)?.triggers[0]?.revision);
         expect(activeRevision).toBe(1);
         await social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, admittedRun);
-        const sent = fixture.calls.find(request => request.url.endsWith('/tweets'));
-        expect(sent).toBeDefined();
-        expect(JSON.parse(Buffer.from(sent!.body!).toString())).toMatchObject({ text: 'Ready to ship' });
+        await social.actions['post-scheduled-publish'].run({ scheduledPostId, account },
+            fixture.context(2001, true, activeRevision));
+        const sent = fixture.calls.filter(request => request.url.endsWith('/tweets'));
+        expect(sent.map(request => JSON.parse(Buffer.from(request.body!).toString()).text))
+            .toEqual(['Ready to ship', 'Edited after admission']);
     });
 
     it('keeps an older admitted draft independent when the newer draft publishes first', async () => {
@@ -1324,6 +1541,51 @@ describe('Social scheduled publication', () => {
         } finally { await host.dispose(); }
     });
 
+    it('refuses changed workspace media before creating an Artifact when the caller has no workspace root', async () => {
+        const fixture = harness();
+        const context = fixture.context(1000);
+        const stat = vi.spyOn(context.services.fs, 'stat').mockRejectedValue(new PluginError({ code: 'plugin_fs_root_unavailable' }));
+        const artifactId = 'project-photo';
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        let source = Uint8Array.of(3, 2, 1);
+        let sourceDigest = 'b11546c0ad0e7659284b3e575dcaf1bca271a87afe8a5a6fbdf9e398a8af1edf';
+        const creations: string[] = [];
+        const execute = fixture.trigger.getMockImplementation()!;
+        fixture.trigger.mockImplementation(async (id, raw, options) => {
+            if (id === 'artifact.publish_from_file') {
+                const input = getActionSpec(id).inputSchema.parse(raw);
+                expect(input).toMatchObject({ path: photo.path, mime: 'image/png',
+                    workspace: { machineId: project.machineId, rootPath: project.directory } });
+                if (input.expectedSha256 !== undefined && input.expectedSha256 !== sourceDigest) {
+                    throw new PluginError({ code: 'artifact_source_digest_mismatch' });
+                }
+                creations.push(sourceDigest);
+                return { artifactId, revision };
+            }
+            if (id === 'artifact.get') {
+                expect(raw).toEqual({ artifactId, revision });
+                options?.artifactBinaryTransfer?.opened?.(artifactId, source);
+                return { artifact: { revision, body: { sha256: sourceDigest } } };
+            }
+            return execute(id, raw, options);
+        });
+        const schedule = () => social.actions['post-schedule'].run({ account, project,
+            parts: [{ text: 'Photo', media: [photo] }], scheduledAt: 2000,
+        }, context);
+        try {
+            await expect(schedule()).rejects.toMatchObject({ code: 'media_changed', details: { path: photo.path } });
+            expect(creations).toEqual([]);
+            expect(fixture.automations.size).toBe(0);
+            source = Uint8Array.of(1, 2, 3);
+            sourceDigest = photo.sha256;
+            const { scheduledPostId } = await schedule();
+            expect(creations).toEqual([photo.sha256]);
+            expect((await fixture.store.get(scheduledPostId))?.value.parts).toMatchObject([
+                { media: [{ artifactId, artifactRevision: revision, sha256: photo.sha256 }] },
+            ]);
+        } finally { stat.mockRestore(); }
+    });
+
     it('sends the snapshotted Artifact bytes when the workspace file is gone', async () => {
         const fixture = harness();
         const original = Uint8Array.of(1, 2, 3);
@@ -1337,7 +1599,7 @@ describe('Social scheduled publication', () => {
             return { artifactId: 'learning-artifact' };
         }
         if (id === 'artifact.publish_from_file') {
-                expect(raw).toMatchObject({ path: 'media/photo.png', mime: 'image/png',
+                expect(raw).toMatchObject({ path: 'media/photo.png', mime: 'image/png', expectedSha256: artifact.body.sha256,
                     workspace: { machineId: project.machineId, rootPath: project.directory } });
                 return { artifactId, revision };
             }
@@ -1351,6 +1613,8 @@ describe('Social scheduled publication', () => {
         const parts = [{ text: 'Photo', media: [photo] }];
         const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project, parts, scheduledAt: 2000 }, fixture.context(1000));
         expect((await fixture.store.get(scheduledPostId))?.value.parts).toMatchObject([{ media: [{ artifactId, sha256: artifact.body.sha256 }] }]);
+        expect(fixture.trigger.mock.calls.filter(([id]) => id === 'artifact.publish_from_file')).toHaveLength(1);
+        expect(fixture.trigger.mock.calls.filter(([id]) => id === 'artifact.get')).toHaveLength(0);
         fixture.removeFile();
         await expect(social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, fixture.context(2000, true)))
             .resolves.toMatchObject({ status: 'published' });
@@ -1559,10 +1823,10 @@ describe('Social scheduled publication', () => {
 
     it('settles both accounts from one compose Action when the second provider request is refused', async () => {
         const secondAccount = { ...account, accountId: 'bob' };
-        let requests = 0;
+        const requestPost = (request: HttpRequest): { text: string } => JSON.parse(Buffer.from(request.body!).toString());
         const fixture = harness(
-            () => ++requests === 1 ? { data: { id: 'published-1' } } : { title: 'Bad Request' },
-            () => requests === 1 ? 201 : 400,
+            request => requestPost(request).text === 'First account' ? { data: { id: 'published-1' } } : { title: 'Bad Request' },
+            request => requestPost(request).text === 'First account' ? 201 : 400,
         );
         const host = await fixture.actionHost();
         try {
@@ -1577,9 +1841,62 @@ describe('Social scheduled publication', () => {
                 items: [{ account, outcome: { status: 'published', posts: [{ id: 'published-1' }] } }],
             });
         } finally { await host.dispose(); }
-        expect(fixture.calls.map(request => JSON.parse(Buffer.from(request.body!).toString()))).toEqual([
+        expect(fixture.calls.map(requestPost).sort((a, b) => a.text.localeCompare(b.text))).toEqual([
             { text: 'First account' }, { text: 'Second account' },
         ]);
+    });
+
+    it('sends and retains the distinct approved target keys without replacing user campaign values', async () => {
+        const secondAccount = { ...account, accountId: 'bob' };
+        let sends = 0;
+        const fixture = harness(() => ({ data: { id: String(++sends) } }));
+        const host = await fixture.actionHost();
+        const context = fixture.context(1000);
+        const site = { id: 'launch-site', baseUrl: 'https://example.com/launch', serverId: 'server',
+            environmentId: 'site-production', conversionGoalEvent: 'signup' };
+        const execute = fixture.trigger.getMockImplementation()!;
+        fixture.trigger.mockImplementation((id, input, options) => {
+            if (typeof id !== 'string' && id.pluginId === 'happier.seo' && id.localId === 'sites/list') {
+                return Promise.resolve({ items: [site] });
+            }
+            return execute(id, input, options);
+        });
+        try {
+            const parts = [{ text: 'https://example.com/launch?utm_campaign=launch&keep=1#guide' }];
+            const keys = ['launch.first.post', 'launch.second.post'] as const;
+            const authorized = { campaign: 'launch', siteId: site.id,
+                targets: [{ account, parts, publicToken: keys[0] }, { account: secondAccount, parts, publicToken: keys[1] }] };
+            await expect(host.invokeAction(SOCIAL_ACTIONS.preview, { ...authorized, siteId: 'unavailable-site' }, context))
+                .rejects.toMatchObject({ code: 'site_unavailable' });
+            type Preview = { attributionSiteId: string; targets: typeof authorized.targets };
+            const supplied = await host.invokeAction(SOCIAL_ACTIONS.preview, authorized, context) as Preview;
+            expect(supplied.attributionSiteId).toBe(site.id);
+            expect(supplied.targets.map(target => target.publicToken)).toEqual(keys);
+            const newDraft = { ...authorized, targets: [{ account, parts }, { account: secondAccount, parts }] };
+            const preview = await host.invokeAction(SOCIAL_ACTIONS.preview, newDraft, context) as Preview;
+            const issued = preview.targets.map(target => target.publicToken);
+            expect(issued.every(key => typeof key === 'string' && key.length > 0)).toBe(true);
+            expect(new Set(issued).size).toBe(2);
+            const again = await host.invokeAction(SOCIAL_ACTIONS.preview, { ...newDraft,
+                targets: newDraft.targets.map((target, index) => ({ ...target, publicToken: issued[index] })),
+            }, context);
+            expect(again).toEqual(preview);
+            expect(fixture.calls).toHaveLength(0);
+            expect(fixture.collection.put).not.toHaveBeenCalled();
+            expect(preview.targets.map(target => new URL(target.parts[0]!.text).searchParams.get('happier_post'))).toEqual(issued);
+            await expect(host.invokeAction(SOCIAL_ACTIONS.publish, preview, context))
+                .resolves.toMatchObject({ targets: [{ outcome: { status: 'published' } }, { outcome: { status: 'published' } }] });
+            expect(fixture.calls).toHaveLength(2);
+            const sentLinks = fixture.calls.map(request => new URL(JSON.parse(Buffer.from(request.body!).toString()).text));
+            expect(sentLinks.map(url => url.searchParams.get('happier_post'))).toEqual(issued);
+            expect(sentLinks.map(url => [url.searchParams.get('utm_campaign'), url.searchParams.get('keep'), url.hash]))
+                .toEqual([['launch', '1', '#guide'], ['launch', '1', '#guide']]);
+            await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledList, { campaign: 'launch' }, context))
+                .resolves.toMatchObject({ items: expect.arrayContaining([0, 1].map(index => ({
+                    account: authorized.targets[index]!.account,
+                    publicToken: issued[index], attributionSiteId: site.id,
+                })).map(item => expect.objectContaining(item))) });
+        } finally { await host.dispose(); }
     });
 
     it('returns the provider receipt if saving immediate history fails', async () => {
@@ -1887,20 +2204,44 @@ describe('Social v2 Actions', () => {
         } finally { await host.dispose(); }
     });
 
-    it('sends revised evergreen copy through the normal publish approval', async () => {
+    it.each([false, true])('sends revised evergreen copy through the normal publish approval with tracking %s', async tracked => {
         const fixture = harness();
         const host = await fixture.actionHost();
+        const site = { id: 'release-site', baseUrl: 'https://lumen.example', serverId: 'home' };
+        const priorKey = 'post.exact.previous';
+        const execute = fixture.trigger.getMockImplementation()!;
+        fixture.trigger.mockImplementation((id, input, options) => {
+            if (typeof id !== 'string' && id.pluginId === 'happier.seo' && id.localId === 'sites/list') {
+                expect(input).toEqual({ siteId: site.id });
+                return Promise.resolve({ items: [site] });
+            }
+            return execute(id, input, options);
+        });
         try {
             await fixture.store.put({ id: 'evergreen', account, scheduledAt: 2000, parts: [{ text: 'Original' }],
-                automationId: null, campaign: 'launch', outcome: { status: 'published', publishedAt: 2000 } },
+                automationId: null, campaign: 'launch', outcome: { status: 'published', publishedAt: 2000 },
+                ...(tracked ? { attributionSiteId: site.id, publicToken: priorKey } : {}) },
             { expectedRevision: 'absent' });
-            const revisedParts = [{ text: 'Approved again?' }];
+            const revisedParts = [{ text: tracked ? `https://lumen.example/launch?utm_campaign=launch&happier_post=${priorKey}` : 'Approved again?' }];
             await expect(host.invokeAction(SOCIAL_ACTIONS.evergreen, {
                 scheduledPostId: 'evergreen', revisedParts,
             }, fixture.context(3000))).resolves.toMatchObject({ kind: 'approval_request_created', artifactId: 'approved-draft' });
-            expect(fixture.trigger).toHaveBeenLastCalledWith({ pluginId: 'happier.social', localId: SOCIAL_ACTIONS.publish }, {
-                account, campaign: 'launch', parts: revisedParts,
-            }, expect.anything());
+            const [action, proposed] = fixture.trigger.mock.calls.at(-1)!;
+            expect(action).toEqual({ pluginId: 'happier.social', localId: SOCIAL_ACTIONS.publish });
+            if (tracked) {
+                expect(proposed).toMatchObject({ attributionSiteId: site.id, campaign: 'launch', targets: [
+                    { account, publicToken: expect.any(String), parts: [{ text: expect.any(String) }] },
+                ] });
+                const { targets: [target] } = proposed as { targets: { publicToken: string; parts: { text: string }[] }[] };
+                const link = new URL(target!.parts[0]!.text);
+                expect(target!.publicToken).not.toBe(priorKey);
+                expect(link.searchParams.get('happier_post')).toBe(target!.publicToken);
+                expect(link.searchParams.get('utm_campaign')).toBe('launch');
+                expect(fixture.trigger.mock.calls).toHaveLength(2);
+            } else {
+                expect(proposed).toEqual({ account, campaign: 'launch', parts: revisedParts });
+                expect(fixture.trigger.mock.calls).toHaveLength(1);
+            }
             expect(fixture.calls).toHaveLength(0);
         } finally { await host.dispose(); }
     });

@@ -17,10 +17,8 @@ const en = {
   useMine: 'Use mine',
   useAgents: ({ agent }: Agent) => `Use ${agent}’s`,
   useTheirs: 'Use theirs',
-  offline: ({ machine }: Machine) =>
-    `${machine} isn’t answering. Your edits are kept on this device; save when it’s back.`,
-  offlineSaving: ({ machine }: Machine) =>
-    `${machine} isn’t answering. Your edits are kept on this device and save when it’s back.`,
+  offline: 'Your edits are kept on this device; save when it’s back.',
+  offlineSaving: 'Your edits are kept on this device and save when it’s back.',
   backOnline: ({ machine }: Machine) =>
     `${machine} is back. Your edits are ready to save.`,
   awaitingApproval: 'Waiting for approval to save. Your edits are kept.',

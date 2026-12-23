@@ -1078,6 +1078,7 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
                     insetLeft={props.contentPaddingHorizontal ?? 0}
                     paddingVertical={contentPaddingVertical}
                     showLineNumbers={props.showLineNumbers ?? true}
+                    wrapLines={wrapLines}
                     lineNumberDigits={props.lineNumberDigits ?? 1}
                     reviewLaneWidth={props.reviewLaneWidth ?? 0}
                     bare={bareCanvasRef.current}

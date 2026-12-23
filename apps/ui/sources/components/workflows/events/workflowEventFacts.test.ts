@@ -27,9 +27,9 @@ const {
   readWorkflowPrivateEventFacts,
   readWorkflowEventAddsLine,
   readWorkflowEventLinkWhen,
-  prepareWorkflowEventEditorEntry,
   readWorkflowEventStartsLine,
 } = await import('./workflowEventFacts');
+const { prepareWorkflowSentenceEditorEntry } = await import('../authoring/workflowSentenceAuthoring');
 const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
 const { readWorkflowTriggerStartId } =
   await import('../triggers/workflowTriggerStarts');
@@ -179,18 +179,19 @@ describe('workflowEventFacts', () => {
   it('makes a workflow from a fact as a new editor draft that already starts on it', () => {
     const scope = { serverId: 'home', accountId: 'account' };
     const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
-    const route = prepareWorkflowEventEditorEntry(turn, 'A turn started', lifetime);
+    const intent = { name: 'A turn started', ...readWorkflowEventDraftIntent(turn) };
+    const route = prepareWorkflowSentenceEditorEntry(intent, lifetime);
     expect(route).toMatchObject({ pathname: '/workflows/[id]', params: { id: 'new', serverId: 'home' } });
     expect(readWorkflowDefinitionDraftSeed(route!.params.definitionDraftSeedId, scope))
       .toMatchObject({ name: 'A turn started', trigger: readWorkflowEventTrigger(turn) });
     // A Machine fact keeps its native seed and the place it was read from.
-    const placed = prepareWorkflowEventEditorEntry(machine, 'nl-build-3 went offline', lifetime,
+    const placed = prepareWorkflowSentenceEditorEntry({ name: 'nl-build-3 went offline', ...readWorkflowEventDraftIntent(machine,
       { machines: [{ id: 'm1', active: false, activeAt: 1, seq: 1, metadata: { host: 'm1', homeDir: '/home/m1' } } as never],
-        recentMachinePaths: [] });
+        recentMachinePaths: [] }) }, lifetime);
     expect(readWorkflowDefinitionDraftSeed(placed!.params.definitionDraftSeedId, scope))
       .toMatchObject({ nativeEvent: machine, project: { machineId: 'm1', directory: '~' } });
     // Another Account took over: nothing is opened for the old one.
-    expect(prepareWorkflowEventEditorEntry(turn, 'A turn started', { scope, isCurrent: () => false, onRetire: () => ({ dispose() {} }) })).toBeNull();
+    expect(prepareWorkflowSentenceEditorEntry(intent, { ...lifetime, isCurrent: () => false })).toBeNull();
   });
 
   it('says which start an added event brings, and links a saved workflow only from a Session start', () => {
@@ -212,7 +213,8 @@ describe('workflowEventFacts', () => {
     expect(readWorkflowEventDraftIntent(turn, undefined, match)).toEqual({ trigger: readWorkflowEventTrigger(turn, match) });
     expect(readWorkflowEventLinkWhen(turn, match)).toMatchObject({ subject });
     const scope = { serverId: 'home', accountId: 'account' };
-    const route = prepareWorkflowEventEditorEntry(turn, 'A turn started', { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }, undefined, match);
+    const route = prepareWorkflowSentenceEditorEntry({ name: 'A turn started', ...readWorkflowEventDraftIntent(turn, undefined, match) },
+      { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) });
     expect(readWorkflowDefinitionDraftSeed(route!.params.definitionDraftSeedId, scope)).toMatchObject({ trigger: { subject } });
     // A Run already starts from its exact source and a Machine needs its setup: nothing to narrow.
     expect(readWorkflowEventTrigger(run, match)).toEqual(readWorkflowEventTrigger(run));

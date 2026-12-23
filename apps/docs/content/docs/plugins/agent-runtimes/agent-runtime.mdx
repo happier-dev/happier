@@ -168,6 +168,19 @@ the app-server limit for native, Provider-bound and Team routes, and returns
 
 ## Cloud model catalog (unreleased 0.3)
 
+When a Cloud Agent accepts model IDs but its vendor has no catalog to read,
+declare the unpublished catalog arm. Happier offers **Default** and accepts a
+manual model ID. The Cloud launch still uses the Agent's declared credential
+requirements.
+
+```ts
+preflightSessionControls: {
+  cloudModels: { kind: 'unpublished' },
+},
+```
+
+Factory Cloud (Droid) uses this declaration.
+
 An Agent that offers a vendor-hosted model list can add
 `agents.<id>.preflightSessionControls.cloudModels` beside its factory. Set
 `purpose` to the qualified Connected Account purpose owned by this Agent and

@@ -1,6 +1,7 @@
+import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
-import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { accountSettingsParse, readCrewRecipientChoicesForIdV1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecuteFailureError, isActionExecuteFailure, readActionFailureCauseV1, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isResolvedSessionProjectFilesV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { sameStrictJsonValue, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -49,7 +50,7 @@ import { isAuthenticationError } from '@/api/client/httpStatusError';
 import type { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import type { readMachineOperationProtocolCapabilitiesV1 } from '@/api/machine/machineOperationProtocolCapabilities';
 import { SessionInitialAccessUpdateRequiredError } from '@/api/session/sessionCreationInitialAccess';
-import type { createCliWorkflowTriggerActions } from '../actions/workflowTriggers';
+import type { PrepareSessionInitialAutomations } from '../actions/workflowFamily';
 import { applyBotMemoryUpkeepDefaultV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { type RoleSourceReader } from '@/session/roles/roleSources';
 import { readAccountIdFromToken, sameAccountSignIn } from '@/cloud/decodeJwtPayload';
@@ -59,7 +60,7 @@ import type { buildReplaySeededSpawnRecipe } from '@/session/replay/buildReplayS
 import type { resolveReplaySourceContextAuthority } from '@/session/replay/resolveReplaySourceContextAuthority';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { measureSessionLaunchPhase } from './sessionLaunchTiming';
-import { readRequesterAccountActionContext, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { buildPluginSessionInputAttachmentDraftsV1 } from '@/session/composer/admitPluginSessionInputAttachmentsV1';
 import type { buildSessionSpawnInitialInputAdmissionForLocalIdV1, requiresMachineAdmissionForSessionInput } from '@/session/services/sessionInputAdmissionIdentity';
@@ -89,7 +90,7 @@ import type { MultiProviderPoolLaunchAccountAdmission } from './admitMultiProvid
 import type { SessionSpawnIsolationDecision } from './resolveSessionSpawnManagedDefaults';
 
 type SpawnActionDeps = Pick<ActionExecutorDeps, 'sessionSpawnNewDirectoryApprovalPreflight' | 'prepareSessionSpawnNewInput'>
-  & Required<Pick<ActionExecutorDeps, 'sessionSpawnNew' | 'prepareSessionSpawnProjectFilesReview'>>;
+  & Required<Pick<ActionExecutorDeps, 'sessionSpawnNew' | 'prepareSessionSpawnProjectFilesReview' | 'readCrewRunSetupConnectedServiceFacts' | 'readCrewRecipientChoices'>>;
 
 function captureSpawnIsolation(resolve: () => SessionSpawnIsolationDecision | null) {
   try { return { ok: true as const, value: resolve() }; }
@@ -105,7 +106,7 @@ type SpawnIsolationContext = ActionExecutorContext & Readonly<{
 
 export function createCliSpawnActionDeps(
   params: CliActionDepsParams,
-  { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readMachineAgentProjection, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, spawnConnectedServicesList, workflowTriggers }: Readonly<{
+  { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readMachineAgentProjection, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, spawnConnectedServicesList, prepareSessionInitialAutomations }: Readonly<{
     callMachineAction: CliMachineActionCall;
     isSameActionHomeId: (serverId: string) => boolean;
     machineReferenceServerUrl: string;
@@ -126,7 +127,7 @@ export function createCliSpawnActionDeps(
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     roleSettingsProvider: RuntimeActionSettingsProvider;
     spawnConnectedServicesList: NonNullable<ActionExecutorDeps['spawnConnectedServicesList']>;
-    workflowTriggers: ReturnType<typeof createCliWorkflowTriggerActions> | null;
+    prepareSessionInitialAutomations: PrepareSessionInitialAutomations;
   }>,
 ): SpawnActionDeps {
 
@@ -351,6 +352,35 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       return { ...placementReview, prepareExecutionContext: async (execution): Promise<SpawnIsolationContext> => ({
         ...execution, [admittedSpawnIsolation]: { metadata, decision },
       }) };
+    },
+    readCrewRecipientChoices: async (crewId, context) => {
+      if (!params.credentials || !canReadPrivateSessionDefaults(params.credentials, context)) return undefined;
+      const { credentials, operation } = resolveRequesterSavedSecretActionCustody({ credentials: params.credentials,
+        authorization: context.externalActionExecutionAuthorization, operationContext: params.savedSecretOperationContext });
+      const snapshot = operation ? operation.readSnapshot()
+        : await runWithServerHttpBaseUrl(machineReferenceServerUrl, () => bootstrapAccountSettingsContext({
+          credentials, mode: 'blocking', publication: 'invocation', deps: { applySideEffects: () => undefined }, signal: context.signal,
+        }));
+      return snapshot ? readCrewRecipientChoicesForIdV1(snapshot.settings.crewRecipientChoicesV1, crewId) : undefined;
+    },
+    readCrewRunSetupConnectedServiceFacts: async ({ choices, agentTarget, machineId, context }) => {
+      if (!params.credentials || !canReadPrivateSessionDefaults(params.credentials, context)) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+          details: { reason: 'requester_account_unavailable' }, effectAttempted: false });
+      }
+      const { credentials, operation } = resolveRequesterSavedSecretActionCustody({ credentials: params.credentials,
+        authorization: context.externalActionExecutionAuthorization, operationContext: params.savedSecretOperationContext });
+      const [{ readSessionCreationAgentTarget }, { readSessionStartConnectedServiceFacts }] = await Promise.all([
+        import('./resolveSessionCreationAgentTarget'), import('./readSessionStartConnectedServiceFacts'),
+      ]);
+      const agent = await readSessionCreationAgentTarget({ agentTarget, executionTarget: { serverId: projectHomeId, machineId },
+        context, readMachineAgentProjection, localMachineId: params.machineActionDirectTargetTransport?.machineId });
+      if (!agent) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+        details: { reason: 'agent_contribution_unavailable' }, effectAttempted: false });
+      return await readSessionStartConnectedServiceFacts({ choices, agentId: agent.agentId, credentials, operationContext: operation,
+        context, executionMachineId: machineId, serverId: projectHomeId, serverHttpBaseUrl: operation?.serverHttpBaseUrl ?? machineReferenceServerUrl,
+        serverIdentityId: params.serverIdentityId, externalActionMachineInstallationId: params.externalActionMachineInstallationId,
+        externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey });
     },
     prepareSessionSpawnNewInput: async (...args) => {
       const { createPrepareSessionSpawnInput } = await import('./prepareSessionSpawnInput');
@@ -997,6 +1027,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             failureCause: readActionFailureCauseV1({ phase: 'session.agent_target', errorClass: 'Error', errorCode: 'agent_contribution_unavailable', httpStatus: null }) } };
         }
         let selectedRuntimeSource;
+        let hasNativeCloudCustody = false;
         if (cloudSelection) {
           const { resolveBackendEngineAdapterResolution } = await import('@/agent/runtime/registry/engineRegistry');
           const resolution = await resolveBackendEngineAdapterResolution(undefined, { agentTarget });
@@ -1004,10 +1035,11 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           if (!selectedRuntimeSource) {
             return { ok: false as const, result: { type: 'error' as const, code: 'invalid_input' as const, retryable: false } };
           }
-          // Retained Sessions require custodian continuity. A fresh Cloud launch
-          // without a requester credential purpose uses the installed subscription.
-          if ((retainedProviderId !== undefined || !selectedRuntimeSource.cloudCredentialPurpose)
-            && !hasInstalledRuntimeAccountCustody(context?.machineAdmission, context?.externalActionExecutionAuthorization)) {
+          hasNativeCloudCustody = hasInstalledRuntimeAccountCustody(context?.machineAdmission, context?.externalActionExecutionAuthorization);
+          // Retained Sessions require continuity with the custodian.
+          const needsNativeCustody = retainedProviderId !== undefined
+            || (!selectedRuntimeSource.cloudCredentialPurpose && !selectedRuntimeSource.cloudCliCredentialPurpose);
+          if (needsNativeCustody && !hasNativeCloudCustody) {
             return { ok: false as const, result: { type: 'error' as const, code: 'permission_denied' as const, retryable: false } };
           }
         }
@@ -1044,6 +1076,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           identity, attestedContext, isolationOverride, sourceContext,
           ...(input.sessionPlacement ? { sessionPlacement: input.sessionPlacement } : {}) }, {
           agentId: resolvedAgentTarget.agentId,
+          sessionSource: selectedRuntimeSource?.descriptor.agent.source === 'cloud'
+            || birthContext?.runtimeDescriptorV1?.agent.source === 'cloud' ? 'cloud' : 'local',
           get accountSettings() { return defaultsCustody?.settingsWithheld ? null : defaultsSettings; },
           openedMachineMetadata, startContext: context, admittedInput: input.admittedInput,
           ...(context?.sessionCreationDefaults ? { capturedContext: context.sessionCreationDefaults.context,
@@ -1078,6 +1112,13 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           return { ok: false as const, result: { type: 'error' as const, code: 'permission_denied' as const, retryable: false } };
         }
         const { modelSelection, connectedServices } = defaults;
+        const cloudCliCredentialPurpose = selectedRuntimeSource?.cloudCliCredentialPurpose;
+        if (cloudCliCredentialPurpose
+          && !hasNativeCloudCustody
+          && !defaults.selectedPurposes.some(selection => selection.target?.kind === 'account'
+            && qualifiedPurposeKey(selection.purpose) === qualifiedPurposeKey(cloudCliCredentialPurpose))) {
+          return { ok: false as const, result: { type: 'error' as const, code: 'permission_denied' as const, retryable: false } };
+        }
         if (pool && poolModelSelection) {
           const binding = connectedServices?.bindingsByServiceId[pool.serviceId];
           if (!sameStrictJsonValue(modelSelection?.ref ?? null, poolModelSelection.ref)
@@ -1274,8 +1315,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
               preparedDrafts = applyBotMemoryUpkeepDefaultV1(preparedDrafts, settings.memoryUpkeepInNewBots);
             }
             if (preparedDrafts.length === 0) return [];
-            if (!workflowTriggers) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
-            const prepared = await workflowTriggers.prepareSessionInitialTriggers({
+            const prepared = await prepareSessionInitialAutomations({
               preparedFinalSessionId,
               project: { machineId: executionTarget.machineId, directory: normalizedDirectory },
               initialTriggers: preparedDrafts,
@@ -1287,9 +1327,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
                 ...(signal ? { signal } : {}),
               },
             });
-            const retained = await params.workflowRequesterCustody?.retainInitialTriggers?.(prepared);
-            cleanupInitialTriggerCustody = retained?.cleanupOnFailure;
-            return prepared;
+            cleanupInitialTriggerCustody = prepared.releaseUnusedCustody;
+            return prepared.initialTriggers;
           } catch (error) {
             initialTriggerPreparationState.failure = error;
             throw error;
@@ -1330,6 +1369,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(projectFilesSource ? { projectFilesSource } : {}),
           ...(discussionParticipant ? { discussionParticipant } : {}),
           ...(secretReferenceOverlay ? { secretReferenceOverlay } : {}),
+          ...(context?.admittedPresetSecretBindingsV1 ? {
+            admittedPresetSecretBindingsV1: context.admittedPresetSecretBindingsV1,
+          } : {}),
           ...(onboardingInput && checkoutCreationDraft ? { checkoutCreationDraft } : {}),
           requestedPermissionMode: resolvedPermissionMode ?? null,
           ...(sessionAllowedTools !== undefined ? { allowedTools: sessionAllowedTools } : {}),
@@ -1343,6 +1385,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           agentSessionStartupInstructionsMarkerV1: startupInstructionsMarker,
           ...(input.initialVoiceConversation ? { initialVoiceConversation: input.initialVoiceConversation } : {}),
           ...(input.admittedInput?.initialToolCalls ? { initialToolCalls: input.admittedInput.initialToolCalls } : {}),
+          ...(input.admittedInput?.codingPromptBehaviorOverrides ? {
+            codingPromptBehaviorOverrides: input.admittedInput.codingPromptBehaviorOverrides,
+          } : {}),
+          ...(input.admittedInput?.projectContext ? { projectContext: input.admittedInput.projectContext } : {}),
           ...(input.admittedInput?.sideChatUiRouteV1 ? { sideChatUiRouteV1: input.admittedInput.sideChatUiRouteV1 } : {}),
           checkout: immutableCheckout,
         },
@@ -1713,6 +1759,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           executionTarget,
           organizationPlacement: created.organizationPlacement,
           initialInput: created.initialInput,
+          ...(preparedTarget.checkout?.worktreeInclude ? { worktreeInclude: preparedTarget.checkout.worktreeInclude } : {}),
           ...(agentReadiness ? { agentUpdate: agentReadiness.agentUpdate } : {}),
           ...(created.attestedContext ? { attestedContext: created.attestedContext } : {}),
           ...(created.filesNotCopied ? { filesNotCopied: created.filesNotCopied } : {}),
@@ -1763,12 +1810,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         const spawnErrorDetails = [readSessionCreationTerminalSpawnErrorDetail(error), details, details.errorDetail, spawnResponse.errorDetail]
           .map(normalizeSpawnSessionErrorDetail);
         if (spawnErrorDetails.some(detail => SessionCreationTerminalSpawnErrorDetailSchema.safeParse(detail).success)) {
-          try {
-            await cleanupInitialTriggerCustody?.();
-          } catch (cleanupError) {
-            logger.warnLocalFile('[Session creation] Initial-trigger custody cleanup failed',
-              projectActionFailureCauseV1(cleanupError, 'session.initial_trigger_custody_cleanup'));
-          }
+          await cleanupInitialTriggerCustody?.();
         }
         const initialTriggerRefusal = spawnErrorDetails.find(
           (detail) => detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_INITIAL_TRIGGER_REFUSED,
@@ -1776,7 +1818,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         // This typed witness proves no Session was born, even when caller
         // cancellation arrives with the response. Unknown outcomes retain checkout custody.
         if (initialTriggerRefusal?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_INITIAL_TRIGGER_REFUSED) {
-          return { type: 'error', code: initialTriggerRefusal.code === 'feature_disabled' ? 'target_unavailable' : initialTriggerRefusal.code, retryable: false };
+          const restrictedAutomations = initialTriggerRefusal.code === SPAWN_SESSION_ERROR_CODES.AUTOMATIONS_UNSUPPORTED_ON_RESTRICTED_MACHINE;
+          return { type: 'error', code: initialTriggerRefusal.code === 'feature_disabled' ? 'target_unavailable' : initialTriggerRefusal.code,
+            retryable: false, ...(restrictedAutomations ? { effectAttempted: false } : {}) };
         }
         const busy = spawnErrorDetails.find(detail => detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY);
         if (busy) {
@@ -1859,6 +1903,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           agentId: details.agentId ?? spawnResponse.agentId,
           sessionId,
           errorDetail: spawnErrorDetails.find(detail => detail?.kind === 'launch_error'
+            || detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SPAWN_FAILURE
             || detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED
             || detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_CURRENTNESS_UNAVAILABLE
             || detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.CONNECTED_SERVICE_UX_DIAGNOSTIC),

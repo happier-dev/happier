@@ -6,6 +6,7 @@ export type AgentSignInTerminalTarget = Readonly<{
     machineId: string;
     machineName: string;
     agentId: string;
+    definitionId?: string;
     agentTitle: string;
 }>;
 

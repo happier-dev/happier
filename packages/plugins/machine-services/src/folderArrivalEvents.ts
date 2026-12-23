@@ -201,6 +201,11 @@ function snapshotFile(info: BigIntStats): FileSnapshot {
     };
 }
 
+function isNewFolderFile(previous: FileSnapshot | undefined, current: FileSnapshot): boolean {
+    // Older checkpoints and filesystems without a file ID retain name-based baselining.
+    return previous === undefined || Boolean(previous.fileIdentity && current.fileIdentity && previous.fileIdentity !== current.fileIdentity);
+}
+
 async function scanDirectorySnapshot(directoryPath: string): Promise<Record<string, FileSnapshot>> {
     const entries = await readdir(directoryPath, { withFileTypes: true });
     const fileEntries = entries.filter((entry) => entry.isFile());
@@ -485,9 +490,6 @@ export function createFolderArrivalEventSourceAdapter(
             // Reconcile unknown entries on a gap while preserving pending named arrivals on the live watcher.
             const reconcile = newlyAttached || state.observationGap;
             state.observationGap = false;
-            const status = watcherDegraded
-                ? { state: 'attention' as const, code: 'watcher_error' }
-                : reconcile ? { state: 'attention' as const, code: 'observation_gap' } : undefined;
             let nextFiles: Map<string, FileSnapshot> | null = null;
             try {
                 if (reconcile) {
@@ -513,7 +515,13 @@ export function createFolderArrivalEventSourceAdapter(
                     else nextFiles.delete(name);
                 }
             }
+            const missedFiles = nextFiles !== null && [...nextFiles].some(([name, file]) =>
+                isNewFolderFile(Object.hasOwn(stored.files, name) ? stored.files[name] : undefined, file));
+            const status = watcherDegraded
+                ? { state: 'attention' as const, code: 'watcher_error' }
+                : missedFiles ? { state: 'attention' as const, code: 'observation_gap' } : undefined;
             const observations: PluginEventObservationV1[] = [];
+            let subjectContexts: PluginEventObservationV1['subjectContexts'];
             const committedSettled = newlyAttached ? [] : Array.from(state.settledQueue.entries());
             for (const [relativePath, settled] of committedSettled) {
                 const previous = Object.hasOwn(stored.files, relativePath) ? stored.files[relativePath] : undefined;
@@ -529,8 +537,16 @@ export function createFolderArrivalEventSourceAdapter(
                     (nextFiles ??= new Map(Object.entries(stored.files))).set(relativePath, file);
                 }
                 // Older checkpoints and filesystems without a file ID retain the existing name-based baseline.
-                if (previous && (!previous.fileIdentity || !file.fileIdentity || previous.fileIdentity === file.fileIdentity)) {
+                if (!isNewFolderFile(previous, file)) {
                     continue;
+                }
+                if (subjectContexts === undefined) {
+                    const routing = await context.services.actions.getCurrentExecutionRouting?.({ signal: context.signal });
+                    context.signal.throwIfAborted();
+                    if (!routing) throw new PluginError({ code: 'target_unavailable', message: 'The Folder Watch Machine is unavailable.' });
+                    subjectContexts = [{ role: 'context', subject: {
+                        kind: 'machine', serverId: routing.serverIdentityId, machineId: routing.machineId,
+                    } }];
                 }
                 const occurrenceId = computeCanonicalDomainSeparatedDigest('happier.machine.folder.file_arrived.v1', [
                     definition.sourceInstanceId,
@@ -550,6 +566,7 @@ export function createFolderArrivalEventSourceAdapter(
                     occurredAt: settled.arrivedAt,
                     observationReceivedAt: settled.arrivedAt,
                     observedDelta,
+                    subjectContexts,
                     payload: {
                         relativePath,
                         sizeBytes: file.sizeBytes,
@@ -692,7 +709,7 @@ export const folderArrivalEvents = {
             title: { key: 'machineServices.events.folderFileArrived.title', fallback: 'File arrived in folder' },
             description: {
                 key: 'machineServices.events.folderFileArrived.description',
-                fallback: 'A newly written file settled in a watched folder on this Machine.',
+                fallback: 'A watched folder received a file that finished writing.',
             },
             payloadSchema: FolderFileArrivedPayloadV1Schema.jsonSchema,
             automation: {

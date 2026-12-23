@@ -1,5 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { DeploymentBackupManifestV1Schema, DeploymentBackupSnapshotV1Schema, type DeploymentBackupManifestV1, type DeploymentBackupSnapshotV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentBackupManifestV1Schema, DeploymentBackupSnapshotV1Schema, type DeploymentBackupManifest, type DeploymentBackupManifestV1, type DeploymentBackupSnapshotV1 } from '@happier-dev/deployments/contracts/v1';
 
 export type ResticSnapshotV1 = DeploymentBackupSnapshotV1;
 export type BackupManifestV1 = DeploymentBackupManifestV1;
@@ -83,7 +83,7 @@ export function isResticSnapshotOwnedV1(snapshot: ResticSnapshotV1, environmentI
 }
 
 /** The immutable native snapshot must be the one bound by the existing operation receipt. */
-export function isResticSnapshotBoundToManifestV1(snapshot: ResticSnapshotV1, manifest: BackupManifestV1): boolean {
+export function isResticSnapshotBoundToManifestV1(snapshot: ResticSnapshotV1, manifest: DeploymentBackupManifest): boolean {
     const expected = manifest.snapshot;
     const expectedTags = new Set(expected.tags), actualTags = new Set(snapshot.tags);
     return isResticSnapshotOwnedV1(snapshot, manifest.environmentId)

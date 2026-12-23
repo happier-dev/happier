@@ -572,7 +572,7 @@ export default {
         { icon: 'sessions', href: '#room-tools', title: 'Turn messages into work', text: 'Select messages to Send to Session draft, Ask Agent, or Save as decision.' },
         { icon: 'channels', href: '#sync', title: 'Bridge Slack, Discord, Email & GitHub', text: 'Import outside threads into your Discussion and reply back with optional publication approval.' },
         { icon: 'bell', href: '#follow-levels', title: 'Follow levels & Mute', text: 'People and agents each hear the room at Everything, Important or Quiet; mute a chatty agent anytime.' },
-        { icon: 'file', href: '#room-tools', title: 'Encrypted files & Storage view', text: 'Attach files up to 512 MiB, inspect Storage largest-first, and remove files without losing messages.' },
+        { icon: 'file', href: '#room-tools', title: 'Encrypted files & Storage view', text: 'Attach files up to 512 MiB, see the largest files first, and download or remove a file from Storage.' },
         { icon: 'terminal', href: '#under-the-hood', title: `CLI & ${FEATURE_ACTION_COUNTS.discussions} typed Actions`, text: 'Script invites, policies, grants, second opinions, and live list views from terminal, MCP, or Voice.' },
       ],
     },

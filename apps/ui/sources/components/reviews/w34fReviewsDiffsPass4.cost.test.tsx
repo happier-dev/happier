@@ -58,9 +58,6 @@ vi.mock('@/components/reviews/detail/ReviewDetailHost', () => ({
 vi.mock('@/components/appShell/workspace/WorkspaceDestinationRow', () => ({
     WorkspaceDestinationRow: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
 }));
-vi.mock('@/components/artifacts/artifactBrowserModel', () => ({
-    artifactViewRoute: (id: string) => `/artifacts/${id}`,
-}));
 vi.mock('@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft', () => ({
     detachedReviewStartSeed: () => ({}),
 }));

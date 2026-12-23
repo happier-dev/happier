@@ -9,6 +9,9 @@ import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plug
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { runTracedExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
 import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { readWorkflowPaidWorkSourceUsage, retainAutomaticPaidActionResultAfterStop } from '@/daemon/workflows/paidWorkAction';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { projectWorkflowTriggerEventInvocationBinding } from '@/daemon/workflows/workflowActionAdmission';
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
@@ -151,6 +154,8 @@ export type TargetActionInvocationRegistration = Readonly<{
     /** Durable source custody stamped by the runtime owner. */
     sourceCustody?: PluginSourceCustodyV1;
     localId: string;
+    /** The declared name a review shows; not part of the fingerprinted policy. */
+    title?: ResolvedTargetAction['title'];
     definition: TargetActionDefinition;
     inputParser?: PluginActionInputParser;
     resultParser?: PluginActionInputParser;
@@ -213,6 +218,8 @@ export type InvokeTargetActionParams = Readonly<{
     invocationSurface?: PluginInvocationSurface;
     /** Captured at the host ingress independently of its presentation surface. */
     invocationAuthority?: ActionRequiredAuthority;
+    /** Authority for the declaration's confirmation default, separate from effect admission. */
+    confirmationAuthority?: ActionRequiredAuthority;
     /** Host-stamped provenance for a plugin-to-plugin edge. */
     caller?: PluginInvocationCaller;
     initiatingActionCaller?: import('@happier-dev/protocol/actions').ActionCaller;
@@ -228,6 +235,8 @@ export type InvokeTargetActionParams = Readonly<{
     approvalReplayMachine?: PluginInvocationContext['chosenMachine'];
     /** Account custody retained by the admitted containing Session. */
     requesterAccount?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
+    /** Another person's request without their own Saved Secret custody; Account Secret reads refuse. */
+    requesterSavedSecretCustodyWithheld?: true;
     /**
      * Exact target-occurrence fact from an admitted targeted operation. It is
      * private Action-dispatch evidence, not a caller assertion or SDK input.
@@ -632,7 +641,13 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         let managedWorkloads: PluginInvocationServicesSeed['managedWorkloads'];
         let readDataRole: PluginInvocationServicesSeed['readDataRole'];
         const redactDiagnosticText = params.redactDiagnosticText;
-        const result = await invokePrepared({
+        const qualifiedActionId = indexed.invocation.qualifiedId;
+        const automaticPaidEffect = !invocation.readObservation && retainAutomaticPaidActionResultAfterStop(
+            qualifiedActionId, preparedInput.input, admittedContext, invocation.caller,
+        );
+        const retainAfterStop = invocation.signal && automaticPaidEffect;
+        const pending = invokePrepared({
+            ...(retainAfterStop ? { retainResultAfterCallerCancellation: true as const } : {}),
             recordDiagnostic: diagnostic => logger.warnLocalFile('[Deployment] Unavailable', {
                 ...diagnostic, requestId: invocation.requestId ?? correlationId,
             }),
@@ -742,6 +757,11 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     lifetime.settleContext();
                 };
                 const context = invocation.approvalContext;
+                const rootBinding = context?.externalActionExecutionAuthorization?.binding;
+                const admittedReadRoot = isReadOnly && rootBinding && 'grant' in rootBinding
+                    && rootBinding.contributedActionId === formatQualifiedPluginActionId({
+                        pluginId: registration.pluginId, localId: registration.localId,
+                    });
                 // The policy gate has admitted this exact handler input. The
                 // person's own app press supplies intent for its nested effects;
                 // relaying to the Account host must not create another Ask.
@@ -800,8 +820,10 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(invocation.externalActionContext
                         ? { externalActionContext: invocation.externalActionContext }
                         : {}),
-                    ...(invocation.approvalContext ? { approvalContext: invocation.approvalContext } : {}),
+                    ...(context ? { approvalContext: admittedReadRoot
+                        ? { ...context, admittedReadOnlyContributedAction: true as const } : context } : {}),
                     ...(invocation.requesterAccount ? { requesterAccount: invocation.requesterAccount } : {}),
+                    ...(invocation.requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
                     actionInput: input,
                     ...(invocation.selectedActionInputCarrier
                         ? { selectedActionInputCarrier: invocation.selectedActionInputCarrier }
@@ -969,6 +991,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         invocationId: seed.correlationId,
                         ...(seed.requestId === undefined ? {} : { requestId: seed.requestId }),
                         ...(seed.caller ? { caller: seed.caller } : {}),
+                        ...projectWorkflowTriggerEventInvocationBinding(admittedContext, seed.caller),
                         ...(seed.admittedRequesterAccountId ? { requesterAccount: Object.freeze({ accountId: seed.admittedRequesterAccountId }) } : {}),
                         ...(chosenMachine ? { chosenMachine: Object.freeze({ machineId: chosenMachine.machineId,
                             installationId: chosenMachine.installationId }) } : {}),
@@ -1080,6 +1103,15 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 }
             },
         });
+        if (automaticPaidEffect && qualifiedActionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1
+            && admittedContext?.retainBoardDigestSourceUsage) {
+            // The Resource can refuse its document before this accepted provider effect returns.
+            admittedContext.retainBoardDigestSourceUsage(pending.then(result =>
+                result.status === 'executed' && isJsonObject(result.value)
+                    ? readWorkflowPaidWorkSourceUsage(result.value.cost, preparedInput.input) : undefined,
+            () => undefined));
+        }
+        const result = await pending;
         operationSettled = true;
         if (result.status === 'executed' || actionHandlerInvocation === undefined) {
             return result;
@@ -1406,7 +1438,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             registration.definition,
                             invocation.invocationSurface ?? invocation.surface,
                             preparedInput.input,
-                            invocation.invocationAuthority,
+                            invocation.confirmationAuthority ?? invocation.invocationAuthority,
                         ), preparedInput.input, environmentAdmission);
                 } catch {
                     // A missing settings decision cannot let automation decide the approval.
@@ -1415,6 +1447,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 return Object.freeze({
                     qualifiedId: `${registration.pluginId}/actions/${registration.localId}`,
                     pluginId: registration.pluginId, localId: registration.localId,
+                    ...(registration.title === undefined ? {} : { title: registration.title }),
                     occurrenceId: registration.occurrenceId, dangerLevel: registration.definition.dangerLevel,
                     ...(registration.definition.personOnly ? { personOnly: registration.definition.personOnly } : {}),
                     ...(registration.definition.confirmationWhen === undefined ? {} : { confirmationWhen: registration.definition.confirmationWhen }),
@@ -1460,6 +1493,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             ...(fact.causeCode ? { causeCode: fact.causeCode } : {}),
                             ...(fact.projectionCollapsed ? { projectionCollapsed: true } : {}),
                             ...(fact.failureCause ? { failureCause: fact.failureCause } : {}),
+                            ...(fact.refusalReason ? { refusalReason: fact.refusalReason } : {}),
                         });
                     }
                 },

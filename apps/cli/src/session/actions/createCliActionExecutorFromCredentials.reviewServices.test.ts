@@ -1,11 +1,15 @@
 import axios from 'axios';
+import nacl from 'tweetnacl';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { AccountSettingsSchema, ActionsSettingsV1Schema, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { createCliActionExecutor } from './createCliActionExecutor';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
+import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { PLUGIN_MANIFEST as TRIAGE_MANIFEST, TRIAGE_PLUGIN } from '@happier-dev/plugins-triage/manifest';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../../../packages/plugins/triage/src/internalTasks/configuration';
@@ -407,6 +411,92 @@ it('keeps host Review services on their captured Home with refreshed Account cre
     await expect(resolve(context)).resolves.toEqual({});
     expect(reads).toHaveLength(6);
 });
+
+it('opens Review records with admitted requester custody on an installed custodian executor', () =>
+  withConfiguredDaemonTestHome({ prefix: 'review-service-requester-', machineId: 'review-worker' }, async () => {
+    const serverApiUrl = 'https://admitted-review-home.example.test';
+    const serverIdentityId = 'srv_niq7wbpMyJviL4EtO5YlTEd0Us0Ou0nN', serverId = 'admitted-review-home';
+    const machineId = 'review-worker', installationId = 'review-installation', actionId = 'review.start';
+    const sessionId = 'c123456789012345678901234';
+    const requesterId = 'review-requester', custodianId = 'review-custodian';
+    const credential = (accountId: string) => ({
+        token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+        encryption: null, credentialProvenance: 'stored_session' as const,
+    });
+    const requester = credential(requesterId), installed = credential(custodianId);
+    const target = { kind: 'session' as const, sessionId };
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-review', binding: {
+        accountId: requesterId, custodianAccountId: custodianId, authentication: { kind: 'account', tokenEpoch: 1 },
+        serverIdentityId, machineId, installationId, actionId, requestId: 'requester-review-call', target,
+        accountEncryptionMode: 'plain', admittedMachineRole: 'manage', requestEnvelopeDigest: 'a'.repeat(43),
+    } });
+    const featureAccounts = new Set<string>();
+    vi.stubGlobal('fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        expect(String(input)).toBe(`${serverApiUrl}/v1/features/authenticated`);
+        const bearer = new Headers(init?.headers).get('authorization');
+        featureAccounts.add(bearer === `Bearer ${requester.token}` ? requesterId
+            : bearer === `Bearer ${installed.token}` ? custodianId : 'unknown');
+        return Response.json(FeaturesResponseSchema.parse({ features: {},
+            capabilities: { serverIdentity: { serverIdentityId } } }));
+    });
+    bindApiSessionSocketMock(socket.io, createApiSessionSocketStub());
+    const reviewReads: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        const address = new URL(String(url));
+        expect(address.origin).toBe(serverApiUrl);
+        switch (address.pathname) {
+            case '/v1/account/profile':
+                expect(config?.headers?.Authorization === `Bearer ${requester.token}`).toBe(true);
+                return { status: 200, data: { id: requesterId } };
+            case '/v1/account/encryption/currentness':
+                return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 1,
+                    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+            case '/v1/account/encryption':
+                return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            case '/v2/account/settings':
+                return { status: 200, data: { content: { t: 'plain', v: AccountSettingsSchema.parse({}) }, version: 1 } };
+            case '/v2/changes':
+                return { status: 200, data: { changes: [], nextCursor: 0 } };
+            case '/v1/artifacts/requester-review':
+                expect(config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === root.token).toBe(true);
+                expect(config?.headers?.[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe(actionId);
+                expect(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]).toBeTypeOf('string');
+                expect(config?.headers?.Authorization === undefined).toBe(true);
+                reviewReads.push(address.pathname);
+                return { status: 404, data: { error: 'not_found' } };
+            default:
+                throw new Error(`Unexpected Home GET ${address.pathname}`);
+        }
+    });
+    const admitted = await admitRequesterAccountActionContext({ authorization: root, credentials: requester,
+        serverId, serverIdentityId, serverHttpBaseUrl: serverApiUrl, isCurrent: async () => true });
+    if (!admitted) throw new Error('Requester Account admission failed');
+    try {
+        const projected = await projectExternalActionRequesterHttpAuthorization({
+            authorization: admitted.authorization, serverId, serverIdentityId, serverHttpBaseUrl: serverApiUrl,
+            target, installationId, privateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13)).secretKey,
+            rootAdmitted: true,
+        });
+        if (!projected) throw new Error('Admitted requester HTTP custody unavailable');
+        const executor = createCliActionExecutorFromCredentials({ credentials: installed,
+            serverId, serverApiUrl, machineId, pluginActionExecutionOwner: 'current_process',
+            actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
+        const context = { surface: 'cli' as const, authority: 'account_automation' as const };
+        const ownerContext: ActionExecutorContext = { ...context, surface: 'rpc', externalActionTarget: target,
+            rpcSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } };
+        expect((await executor.resolveReviewServices!(context)).records).toBeDefined();
+        await expect(executor.resolveReviewServices!({ ...ownerContext, externalActionExecutionAuthorization: root })).resolves.toEqual({});
+        expect(reviewReads).toEqual([]);
+        featureAccounts.clear();
+        await runWithServerHttpBaseUrl('https://other-home.example.test', async () => {
+            const services = await executor.resolveReviewServices!({ ...ownerContext, externalActionExecutionAuthorization: projected });
+            expect(services.records).toBeDefined();
+            await expect(services.records!.read('requester-review')).resolves.toBeNull();
+        });
+        expect([...featureAccounts]).toEqual([requesterId]);
+        expect(reviewReads).toEqual(['/v1/artifacts/requester-review']);
+    } finally { await admitted.dispose(); }
+  }));
 
 it('allows a guest-owned Workflow step to run review.prepare_round and review.settle_round under guest custody on a shared Machine while refusing cross-person and custodian borrowing', () =>
   withConfiguredDaemonTestHome({ prefix: 'guest-workflow-review-custody-', machineId: 'machine' }, async ({ homeDir }) => {

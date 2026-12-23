@@ -7,7 +7,7 @@ import type { ExecutionRunPublicState, SessionTranscriptObservationProvenanceV1,
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ExecutionRunFollowFrontierRequestSchema, ExecutionRunFollowFrontierResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { readRetainedExecutionRunFollowState } from '@/daemon/executionRunRegistry';
 import { ScmDiffSummaryGenerateOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
@@ -62,6 +62,7 @@ import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncrypti
 import type { ExecutionRunNativeOfferedModelReader } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 
 export type ExecutionRunRpcHandlerContext = Readonly<{
+  readMachineMetadataSnapshot?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['readMachineMetadataSnapshot'];
   attachActionOperationOwner?: import('@/daemon/actionOperations/createHostActionOperationRuntime').HostActionOperationRuntime['attachOwner'];
   /** Fixed handler scope: a concrete Session or the daemon-owned detached scope. */
   sessionId: string | null;
@@ -225,6 +226,7 @@ export function registerExecutionRunRpcHandlers(
     : undefined;
   const budgetRegistry = ctx.budgetRegistry ?? createExecutionBudgetRegistry();
   const host = new ExecutionRunHostBridge({
+    readMachineMetadataSnapshot: ctx.readMachineMetadataSnapshot,
     resolveProtectedVoicePromptPreparation: ctx.resolveProtectedVoicePromptPreparation,
     resolveVoicePromptPreparation: async ({ sessionId, signal, workingDirectory }) => {
       const credentials = await ctx.readPromptCredentials?.();
@@ -324,8 +326,7 @@ export function registerExecutionRunRpcHandlers(
       if (!isExecutionRunsEnabled()) return { ok: false, error: 'Execution runs disabled', errorCode: 'execution_run_not_allowed' };
       const parsed = ExecutionRunFollowFrontierRequestSchema.safeParse(request);
       if (!parsed.success) return invalidParams();
-      const retained = await readRetainedExecutionRunRecord(parsed.data.runId);
-      const run = retained?.state;
+      const run = await readRetainedExecutionRunFollowState(parsed.data.runId);
       if (!run || ('sessionId' in parsed.data ? run.sessionId !== parsed.data.sessionId
         : ctx.machineId !== parsed.data.machineId || run.sessionId !== null)
         || run.status !== 'running' && !run.terminalOccurrenceId)

@@ -32,7 +32,9 @@ import { presentArtifactActionFailure } from '@/components/artifacts/artifactAct
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { confirmTrimOldVersions } from '@/components/storage/storageConfirmations';
-import { useRemoveDiscussionFile } from '@/components/storage/useRemoveDiscussionFile';
+import { discussionFileRemovalKey, useRemoveDiscussionFile } from '@/components/storage/useRemoveDiscussionFile';
+import { useArtifactRowActivity, useArtifactRowBusy, usePendingRows } from '@/components/artifacts/useArtifactRowActivity';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useStorageExactDemand, type StorageExactBatch } from '@/components/storage/useStorageExactDemand';
 import {
   useDiscussionStorageAuthorLabel,
@@ -78,6 +80,8 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useArtifactRows } from '@/sync/store/hooks';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
@@ -157,8 +161,8 @@ async function readArtifactHeaders(
 export function AccountStorageView(props: Readonly<{ initialFilter: AccountStorageItemFilter }>): React.ReactElement {
   const [filter, setFilter] = React.useState<AccountStorageItemFilter>(props.initialFilter);
   // The kind filter is the read's own selection: the owner pages that kind, largest first.
-  // It refreshes after its own deletions (`onChanged`), not on the header reads its page triggers.
-  const selection = React.useMemo(() => ({ followStorageRevision: false, ...(filter === 'all' ? {} : { kinds: [filter] }) }), [filter]);
+  // The inventory follows committed Home changes independently of the header reads for this page.
+  const selection = React.useMemo(() => (filter === 'all' ? undefined : { kinds: [filter] }), [filter]);
   const read = useStorageInventoryRead(selection);
   const availableFilter = filter !== 'all' && read.inventory !== null
     && !listAccountStorageItemKinds(read.inventory).some(kind => kind.id === filter) ? 'all' : filter;
@@ -173,6 +177,12 @@ export function AccountStorageView(props: Readonly<{ initialFilter: AccountStora
   // `refreshArtifactsByIds`); rows already in the store are not read again.
   const missing = React.useMemo(() => artifactIds.filter((_, index) => rows[index] === null), [artifactIds, rows]);
   const scope = useActiveServerAccountScope();
+  const presented = useLayoutPresentationActive();
+  const hasPluginCollections = read.items.some(item => item.location.kind === 'pluginCollection');
+  const availability = usePluginAccountAvailabilityReader(presented && hasPluginCollections ? scope : null);
+  const pluginCatalog = availability?.readInstalledPlugins();
+  const installedPlugins = pluginCatalog?.kind === 'available' ? pluginCatalog.plugins : undefined;
+  const pluginCatalogComplete = pluginCatalog?.kind === 'available' && pluginCatalog.completeness === 'complete';
   const { answers: settledHeaders, failed: failedHeaders, failure: headerFailure, retry: retryHeaders } =
     useStorageExactDemand(scope, missing, readArtifactHeaders);
   // A Discussion file's name and where it lives are in its message: one exact read for the page's messages, never one
@@ -201,8 +211,8 @@ export function AccountStorageView(props: Readonly<{ initialFilter: AccountStora
       else if (settledHeaders.has(id)) headers.set(id, null);
       else if (failedHeaders.has(id)) headers.set(id, 'failed');
     }
-    return projectAccountStorageItems(read.items, headers, folders, files);
-  }, [artifactIds, failedHeaders, files, folders, read.items, rows, settledHeaders]);
+    return projectAccountStorageItems(read.items, headers, folders, files, { plugins: installedPlugins, complete: pluginCatalogComplete });
+  }, [artifactIds, failedHeaders, files, folders, installedPlugins, pluginCatalogComplete, read.items, rows, settledHeaders]);
   return (
     <AccountStorageBody inventory={read.inventory} status={read.status} failure={read.failure} onRetry={read.retry} items={items}
       filter={availableFilter} onFilter={setFilter} onMore={read.more} loadingMore={read.loadingMore}
@@ -698,9 +708,11 @@ function kindFacts(kind: AccountStorageKind): string {
 
 const ItemCommandsContext = React.createContext<Readonly<{
   open: (item: AccountStorageItem) => void;
-  artifactOperations: ReturnType<typeof useArtifactOperations>;
-  removeFile: ReturnType<typeof useRemoveDiscussionFile>;
-  trim: ReturnType<typeof useTrimOldVersions>;
+  openHistory: ReturnType<typeof useArtifactOperations>['openHistory'];
+  deleteArtifact: ReturnType<typeof useArtifactOperations>['removeArtifact'];
+  removeFile: ReturnType<typeof useRemoveDiscussionFile>['run'];
+  trim: ReturnType<typeof useTrimOldVersions>['run'];
+  activity: ReturnType<typeof useArtifactRowActivity>;
 }> | null>(null);
 
 /** The collection rows and the page-framed selection bar share one set of mounted operations. */
@@ -711,15 +723,25 @@ function StorageItemCommandsProvider({ children, limit, onChanged }: React.Props
   const router = useRouter();
   const scope = useActiveServerAccountScope();
   const serverId = scope?.serverId ?? null;
-  const artifactOperations = useArtifactOperations(null, () => { onChanged?.(); });
+  const artifactOperations = useArtifactOperations(null);
   const removeFile = useRemoveDiscussionFile(scope, onChanged);
-  const trim = useTrimOldVersions(limit, onChanged);
+  const trim = useTrimOldVersions(limit);
   const open = React.useCallback((item: AccountStorageItem) => {
     const route = itemRoute(item, serverId);
     if (route) router.push(route as never);
   }, [router, serverId]);
-  const commands = React.useMemo(() => ({ open, artifactOperations, removeFile, trim }),
-    [artifactOperations, open, removeFile, trim]);
+  const pending = React.useMemo(() => new Set([
+    ...[...artifactOperations.deletingArtifactIds].map(id => 'delete:' + id),
+    ...[...trim.pendingRows].map(key => 'trim:' + key),
+    ...[...removeFile.pendingFiles].map(key => 'remove:' + key),
+  ]), [artifactOperations.deletingArtifactIds, trim.pendingRows, removeFile.pendingFiles]);
+  const activity = useArtifactRowActivity(pending);
+  const openHistory = useEventCallback(artifactOperations.openHistory);
+  const deleteArtifact = useEventCallback(artifactOperations.removeArtifact);
+  const remove = useEventCallback(removeFile.run);
+  const trimVersions = useEventCallback(trim.run);
+  const commands = React.useMemo(() => ({ open, openHistory, deleteArtifact, removeFile: remove, trim: trimVersions, activity }),
+    [open, openHistory, deleteArtifact, remove, trimVersions, activity]);
   return <ItemCommandsContext.Provider value={commands}>{children}</ItemCommandsContext.Provider>;
 }
 
@@ -778,8 +800,9 @@ function AccountStorageItems(
   // Kind tells rows apart only where they can differ: All, and Artifacts (a document, a board, a video). A filter to one
   // single-item kind (Old versions, Attachments) would say the same word on every row.
   const kindVaries = props.filter === 'all' || props.filter === 'artifacts';
-  const tableTitle = React.useCallback((item: AccountStorageItem) =>
-    kindVaries && item.artifactFallbackSettled ? t('artifacts.untitled') : itemTitle(item),
+  // One name per row, on the table and the phone list alike.
+  const rowTitle = React.useCallback((item: AccountStorageItem) =>
+    kindVaries && item.artifactFallback ? artifactFallbackTitle(item.artifactFallback) : itemTitle(item, false),
   [kindVaries]);
   const fields = React.useMemo(
     (): CollectionField<AccountStorageItem>[] => [
@@ -790,7 +813,7 @@ function AccountStorageItems(
         priority: 1,
         render: (item: AccountStorageItem) => (
           <Text style={stylesheet.cell} numberOfLines={1}>
-            {itemKindSaid(item, tableTitle(item)) ? null : itemKindLabel(item)}
+            {itemKindSaid(item, rowTitle(item)) ? null : itemKindLabel(item)}
           </Text>
         ),
       }] : []),
@@ -814,15 +837,14 @@ function AccountStorageItems(
         render: (item) => <ItemSize item={item} bar largest={largest} mark={marks[item.kind]} />,
       },
     ],
-    [kindVaries, largest, marks, tableTitle],
+    [kindVaries, largest, marks, rowTitle],
   );
   const anatomy = React.useMemo(
     (): CollectionAnatomy<AccountStorageItem> => ({
       glyph: (item) => (
         <Icon name={itemIcon(item)} size={16} color={theme.colors.text.secondary} />
       ),
-      title: tableTitle,
-      listTitle: itemTitle,
+      title: rowTitle,
       // An Artifact's header is still being read for this page: its name shimmers in place.
       titlePending: (item) => item.pending,
       titleTruncates: !props.compact,
@@ -831,12 +853,12 @@ function AccountStorageItems(
         <View style={stylesheet.phoneLine}>
           <View style={stylesheet.phoneFacts}>
             <Text testID={`storage:item:${item.key}:line`} style={[stylesheet.where, stylesheet.grow]} numberOfLines={1}>
-              {[itemKindSaid(item) ? null : itemKindLabel(item), itemLocation(item)].filter(Boolean).join(' · ')}
+              {[itemKindSaid(item, rowTitle(item)) ? null : itemKindLabel(item), itemLocation(item)].filter(Boolean).join(' · ')}
             </Text>
             <ItemSize item={item} />
           </View>
           {item.listedBytes === undefined ? null : (
-            <StorageSizeMeter label={itemTitle(item)} bytes={item.listedBytes} largest={largest}
+            <StorageSizeMeter label={rowTitle(item)} bytes={item.listedBytes} largest={largest}
               hatched={marks[item.kind].hatched} color={marks[item.kind].color} />
           )}
         </View>
@@ -846,7 +868,7 @@ function AccountStorageItems(
       fields,
       accessibilityLabel: (item) =>
         t('artifacts.browser.storageView.items.rowLabel', {
-          name: itemTitle(item),
+          name: item.pluginCollectionName ? itemTitle(item) : rowTitle(item),
           kind: itemKindLabel(item),
           size:
             item.listedBytes === undefined
@@ -856,7 +878,7 @@ function AccountStorageItems(
       testID: (item) => `storage:item:${item.key}`,
       columnTitles: { title: t('artifacts.browser.storageView.items.name') },
     }),
-    [fields, largest, marks, props.compact, tableTitle, theme.colors.text.secondary],
+    [fields, largest, marks, props.compact, rowTitle, theme.colors.text.secondary],
   );
   const kinds = props.kinds;
   return (
@@ -952,7 +974,7 @@ function AccountStorageItems(
         ) : null}
         {props.shape === 'map' && page.length > 0 ? (
           <React.Suspense fallback={<View style={{ height: MAP_HEIGHT }} />}>
-            <LazyAccountStorageTreemap items={page} onOpen={open} itemTitle={itemTitle} kindSegment={kindSegment} />
+            <LazyAccountStorageTreemap items={page} onOpen={open} itemTitle={mapItemTitle} kindSegment={kindSegment} />
           </React.Suspense>
         ) : null}
           <CoreCollectionScope>
@@ -1012,6 +1034,10 @@ function useStorageItemRowActions(item: AccountStorageItem): CollectionRowAction
   const canRead = artifact !== null && artifact.isDecrypted !== false;
   const canManage = isManageableArtifact(artifact);
   const location = item.location;
+  const activityKey = location.kind === 'discussion' ? 'remove:' + discussionFileRemovalKey({
+    discussionId: location.discussionId, messageId: location.messageId, blobId: location.attachmentId ?? item.id,
+  }) : location.kind === 'artifact' ? item.kind === 'artifactOldVersions' ? 'trim:' + item.key : 'delete:' + location.artifactId : null;
+  const busy = useArtifactRowBusy(commands?.activity, activityKey);
   const show = location.kind === 'discussion' && commands ? {
     key: 'storage.item.show_in_message',
     title: t('artifacts.browser.storageView.discussion.showInMessage'),
@@ -1022,12 +1048,11 @@ function useStorageItemRowActions(item: AccountStorageItem): CollectionRowAction
     key: 'storage.item.show_old_versions',
     title: t('artifacts.browser.storageView.items.showOldVersions'),
     description: itemTitle(item).trim() || undefined,
-    invoke: () => commands.artifactOperations.openHistory(artifact),
+    invoke: () => commands.openHistory(artifact),
   } : null;
   const command = show ?? history;
   useCurrentUiContextLocalCommands(command ? [command] : NO_ITEM_ROW_COMMANDS, { contextKey: item.key });
   if (location.kind === 'discussion') {
-    const busy = commands?.removeFile.busy ?? false;
     // Show in the message opens the file where it lives, for anyone who can see it; Remove only where the server admits it.
     return {
       busy,
@@ -1037,7 +1062,7 @@ function useStorageItemRowActions(item: AccountStorageItem): CollectionRowAction
       ],
       onSecondaryAction: (id) => {
         if (id === 'show') show?.invoke();
-        else if (id === 'remove') return commands?.removeFile.run({ discussionId: location.discussionId, messageId: location.messageId,
+        else if (id === 'remove') return commands?.removeFile({ discussionId: location.discussionId, messageId: location.messageId,
           blobId: location.attachmentId ?? item.id, name: itemTitle(item), bytes: item.bytes ?? 0,
           discussionTitle: item.discussionFile?.discussionTitle ?? null, own: item.discussionFile?.own === true });
       },
@@ -1045,7 +1070,6 @@ function useStorageItemRowActions(item: AccountStorageItem): CollectionRowAction
   }
   if (item.kind === 'artifactOldVersions') {
     if (!history && !item.viewerMayTrim) return {};
-    const busy = commands?.trim.busy ?? false;
     return {
       busy,
       secondaryActions: [
@@ -1054,23 +1078,22 @@ function useStorageItemRowActions(item: AccountStorageItem): CollectionRowAction
       ],
       onSecondaryAction: (id) => {
         if (id === 'history') history?.invoke();
-        else if (id === 'trim') return commands?.trim.run(item);
+        else if (id === 'trim') return commands?.trim(item);
       },
     };
   }
   if (!history || !artifact) return {};
-  const deleting = commands?.artifactOperations.deleting ?? false;
   return {
-    busy: deleting,
+    busy,
     secondaryActions: [
       { id: 'open', label: t('common.open') },
       { id: 'history', label: history.title },
-      ...(canManage ? [{ id: 'delete', label: t('artifacts.browser.storageView.items.deleteEllipsis'), destructive: true, disabled: deleting }] : []),
+      ...(canManage ? [{ id: 'delete', label: t('artifacts.browser.storageView.items.deleteEllipsis'), destructive: true, disabled: busy }] : []),
     ],
     onSecondaryAction: (id) => {
       if (id === 'open') commands?.open(item);
       else if (id === 'history') history.invoke();
-      else if (id === 'delete') return commands?.artifactOperations.removeArtifact(artifact);
+      else if (id === 'delete') return commands?.deleteArtifact(artifact, true, false);
     },
   };
 }
@@ -1110,9 +1133,9 @@ function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; 
       },
     });
     const targets = verb === 'delete'
-      ? artifacts.map(({ item, artifact }) => target(item, () => commands.artifactOperations.removeArtifact(artifact, false, false, 'bulk')))
-      : verb === 'trim' ? versions.map(item => target(item, () => commands.trim.run(item, false, false, 'bulk')))
-        : files.map(({ item, location }) => target(item, () => commands.removeFile.run({
+      ? artifacts.map(({ item, artifact }) => target(item, () => commands.deleteArtifact(artifact, false, false, 'bulk')))
+      : verb === 'trim' ? versions.map(item => target(item, () => commands.trim(item, false, 'bulk')))
+        : files.map(({ item, location }) => target(item, () => commands.removeFile({
           discussionId: location.discussionId, messageId: location.messageId, blobId: location.attachmentId ?? item.id,
           name: itemTitle(item), bytes: item.bytes ?? 0, discussionTitle: item.discussionFile?.discussionTitle ?? null,
           own: item.discussionFile?.own === true,
@@ -1131,7 +1154,7 @@ function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; 
       })) return;
       const { executeCatalogActionTargets } = await import('@/components/sessions/actions/openCatalogAction');
       await executeCatalogActionTargets(targets);
-      if (changedCount > 0) props.onChanged?.();
+      if (verb === 'remove' && changedCount > 0) props.onChanged?.();
     } catch (error) {
       alertActionFailure(presentArtifactActionFailure(readArtifactActionFailure(error), t('artifacts.deleteError')));
     } finally { setRunning(false); }
@@ -1152,23 +1175,22 @@ function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; 
 }
 
 /** Clear an Artifact's retained versions through the mounted `artifact.revisions.trim`, after its confirmation. */
-function useTrimOldVersions(limit: ArtifactLimitStanding | null, onChanged?: () => void) {
+function useTrimOldVersions(limit: ArtifactLimitStanding | null) {
   const scope = useActiveServerAccountScope();
   const mounted = useMountedActionExecution(scope, { retainInvocation: true });
   const client = React.useMemo(() => scope ? createArtifactActionsClient(scope, createMountedArtifactActionExecute(mounted.execute)) : null,
     [scope, mounted.execute]);
-  const [busy, setBusy] = React.useState(false);
-  const run = React.useCallback(async (target: AccountStorageItem, presentFailure = true, notifyChanged = true,
+  const trims = usePendingRows();
+  const run = React.useCallback(async (target: AccountStorageItem, presentFailure = true,
     confirmation?: 'bulk'): Promise<ActionExecuteResult | null> => {
     const location = target?.location;
-    if (!client || !target || location?.kind !== 'artifact' || target.kind !== 'artifactOldVersions' || busy) return null;
+    if (!client || !target || location?.kind !== 'artifact' || target.kind !== 'artifactOldVersions' || trims.has(target.key)) return null;
     const freesBytes = target.trimPreviewBytes;
     const limitAfter = limit && freesBytes !== undefined
       ? { limitBytes: limit.limitBytes, leftBytes: Math.max(0, limit.limitBytes - Math.max(0, limit.usedBytes - freesBytes)) }
       : null;
     const confirmed = confirmation === 'bulk' || await confirmTrimOldVersions({ title: itemTitle(target), freesBytes, limitAfter });
-    if (!confirmed) return null;
-    setBusy(true);
+    if (!confirmed || !trims.begin(target.key)) return null;
     try {
       const outcome = await client.trimRevisions({ artifactId: location.artifactId }, { confirmed: true });
       if ('approvalId' in outcome) return null;
@@ -1176,11 +1198,10 @@ function useTrimOldVersions(limit: ArtifactLimitStanding | null, onChanged?: () 
         if (presentFailure) alertActionFailure(presentArtifactActionFailure(outcome.failure, t('artifacts.deleteError')));
         return { ...outcome.failure, ok: false, error: outcome.failure.error ?? outcome.failure.code, errorCode: outcome.failure.code };
       }
-      if (notifyChanged) onChanged?.();
       return { ok: true, result: outcome.value };
-    } finally { setBusy(false); }
-  }, [busy, client, limit, onChanged]);
-  return { busy, run };
+    } finally { trims.end(target.key); }
+  }, [trims, client, limit]);
+  return { pendingRows: trims.pending, run };
 }
 
 /** The item's listed size through the size cell shared with the Artifacts table. */
@@ -1197,7 +1218,9 @@ function readItemKey(item: AccountStorageItem): string {
 }
 
 /** A name this device cannot decrypt says so; size, kind and date still come from the server (lab scene 2). */
-function itemTitle(item: AccountStorageItem): string {
+function itemTitle(item: AccountStorageItem, includeCollectionQualifier = true): string {
+  const collection = item.pluginCollectionName;
+  if (collection) return includeCollectionQualifier && collection.qualifier ? `${collection.title} · ${collection.qualifier}` : collection.title;
   const artifact = item.row?.artifact;
   if (artifact) return artifact.isDecrypted === false ? t('artifacts.browser.storageView.items.nameNotReadable') : artifact.title || t('artifacts.untitled');
   if (item.location.kind === 'artifact' && !item.pending) return itemKindLabel(item);
@@ -1212,6 +1235,11 @@ function itemTitle(item: AccountStorageItem): string {
   }
 }
 
+function artifactFallbackTitle(fallback: NonNullable<AccountStorageItem['artifactFallback']>): string {
+  if (!fallback.readable) return t('artifacts.browser.storageView.items.nameNotReadable');
+  return fallback.title || t('artifacts.untitled');
+}
+
 function itemKindLabel(item: AccountStorageItem): string {
   const row = item.row;
   if (item.kind === 'artifacts' && row && row.artifact.isDecrypted !== false) return artifactKindFact(row.kind, readArtifactCodeLanguage(row.artifact)).label;
@@ -1220,6 +1248,10 @@ function itemKindLabel(item: AccountStorageItem): string {
 }
 
 /** A row whose displayed title is already its kind says that kind once. */
+function mapItemTitle(item: AccountStorageItem): string {
+  return itemTitle(item, false);
+}
+
 function itemKindSaid(item: AccountStorageItem, title = itemTitle(item)): boolean {
   return !item.pending && title === itemKindLabel(item);
 }
@@ -1236,6 +1268,7 @@ function itemIcon(item: AccountStorageItem): IconName {
  * message the Home left out says only that it is not available to the viewer, never why.
  */
 function itemLocation(item: AccountStorageItem): string | null {
+  if (item.pluginCollectionName?.qualifier) return item.pluginCollectionName.qualifier;
   if (item.messageUnavailable) return t('artifacts.browser.storageView.items.messageUnavailable');
   if (item.discussionFile) return [item.discussionFile.discussionTitle, item.discussionFile.from].filter(Boolean).join(' · ');
   if (item.location.kind === 'artifact' && item.folderName) {

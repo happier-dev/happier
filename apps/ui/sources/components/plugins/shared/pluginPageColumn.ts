@@ -15,6 +15,13 @@ export const pluginPageContentFrameStyle = {
   paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.toolsInset,
 } as const;
 
+/** A canvas page draws the whole page itself, its header included, so it runs to the pane's edges. */
+export const pluginCanvasPageFrameStyle = {
+  flex: 1,
+  width: '100%',
+  paddingHorizontal: 0,
+} as const;
+
 /**
  * Whether a Collection page in this column folds its toolbar: its stage is the main region less the column gutter on
  * both sides, against the shared fold width. A page whose Collection has not mounted yet (the cold entry skeleton)

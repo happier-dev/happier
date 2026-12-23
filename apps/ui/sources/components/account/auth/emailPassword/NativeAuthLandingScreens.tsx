@@ -29,6 +29,7 @@ import {
     readNativeEmailVerificationContinuation,
 } from '@/sync/api/auth/nativeAuthEmail';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
+import { assertSameHomeAnswers } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
 import { WelcomeActionList } from '@/components/onboarding/preAuth/WelcomeActionList';
 import { AuthRouteStepFrame, type AuthRouteStepAction } from '@/components/onboarding/ui/AuthRouteStepFrame';
@@ -106,6 +107,7 @@ function useNativeAuthLandingTarget(carrier: string | null): NativeAuthLandingTa
         if (resolution.kind !== 'resolved') return LANDING_TARGET_UNAVAILABLE;
         const target = resolveHomeAuthenticationTarget(resolution.target);
         if (!target) return LANDING_TARGET_UNAVAILABLE;
+        const requestAtHome = createServerFetchAtEndpoint({ ...target, credentials: null });
         return {
             kind: 'ready',
             target: resolution.target,
@@ -114,7 +116,12 @@ function useNativeAuthLandingTarget(carrier: string | null): NativeAuthLandingTa
             serverId: target.serverId,
             homeServerIdentityId: target.serverIdentityId,
             homeLabel: resolveHomeDisplayLabel(getServerProfileById(target.serverIdentityId), target.serverIdentityId),
-            publicRequest: createServerFetchAtEndpoint({ ...target, credentials: null }),
+            // These requests carry the link's one-time code or a new password. Another machine may have this
+            // address by now, so it is asked first; a code that was not sent stays usable.
+            publicRequest: async (path, init, options) => {
+                await assertSameHomeAnswers({ serverUrl: target.canonicalServerUrl, runtimeOrigin: target.endpointUrl, serverIdentityId: target.serverIdentityId });
+                return await requestAtHome(path, init, options);
+            },
             authenticatedRequest: createServerFetchAtEndpoint(target),
             createAuthenticatedRequest: (credentials) => createServerFetchAtEndpoint({ ...target, credentials }),
         };
@@ -277,6 +284,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
             return;
         }
         setState({ kind: 'loading' });
+        setProblem(null);
         void (async () => {
             try {
                 const preview = await previewNativeEmailVerification(landingTarget.publicRequest, token);
@@ -390,6 +398,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                 <EmailPasswordAuthPanel
                     target={resolved}
                     recoveryTarget={props.homeTarget ?? ''}
+                    homeLabel={landingTarget.homeLabel}
                     action="provision"
                     mode={provision.mode}
                     {...(provision.recommendedProvisionMode ? { recommendedProvisionMode: provision.recommendedProvisionMode } : {})}
@@ -717,6 +726,7 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
             return;
         }
         setState({ kind: 'loading' });
+        setProblem(null);
         void (async () => {
             try {
                 const preview = await previewNativePasswordReset(landingTarget.publicRequest, token);

@@ -207,6 +207,9 @@ export const GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1: TriageSourceDescriptorV1 =
         Object.freeze({ kind: 'shared', id: 'files', scrollOwner: 'scrollArea', summaryFact: 'github/changed-files' }),
         // The row's own checks rollup ("2 failing") is the Checks tab's summary.
         Object.freeze({ kind: 'shared', id: 'checks', scrollOwner: githubDetailTabDeclaration('checks').scrollOwner, summaryFact: 'github/checks' }),
+        // The saved Review's walkthrough; the body offers it only while the entry binds an admitted Review.
+        Object.freeze({ kind: 'source', id: 'review', scrollOwner: githubDetailTabDeclaration('review').scrollOwner,
+          title: githubDetailTabDeclaration('review').title, titleKey: githubDetailTabDeclaration('review').titleKey }),
       ]),
       detailActions: true,
     }),

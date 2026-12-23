@@ -6,6 +6,7 @@ import { readCurrentAccountPluginExecutionDeclarations } from '@/plugins/runtime
 import { ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isManagedControlAdmissionActionIdV1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedHomeOwnedControlV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { openManagedMachineRead } from './readManagedMachine';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MachinePresetActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
@@ -68,6 +69,7 @@ export async function prepareCliManagedProvisionerAdmission(
         if (structural.id !== input.managedId || structural.homeId !== input.homeId) {
             return { ok: false as const, errorCode: 'managed_response_invalid', error: 'managed_response_invalid' };
         }
+        if (isManagedHomeOwnedControlV1(structural, request.actionId, input)) return null;
         if (structural.controller)
             return prepareManagedPowerProvisionerAdmissionV1(structural, readSelected, request.actionId, options);
         if (!account.credentials) return { ok: false as const, errorCode: 'credential_unavailable', error: 'credential_unavailable' };

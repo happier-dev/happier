@@ -284,6 +284,8 @@ A controlled stack is an ordinary named stack with an explicit reload boundary. 
 
 A development stack can also run in **committed mode** (`HAPPIER_STACK_RUNTIME_MODE=committed`, with `HAPPIER_STACK_REPO_DIR` pointing at a `git worktree add --detach` worktree of your checkout): it is the same hot-reloading `stack dev`, but it loads only committed code, moving to the newest commit after each commit. `hstack stack info <stack> --json` shows `runtime.sourceMode` (`live` or `committed`) and `runtime.committedHead`. It is a 0.3 development mode for shared stacks.
 
+In committed mode, startup uses the newest compatible published server and daemon pair. A subsequent refresh launches the pair already published for its revision. While a refresh is active, `hstack stack info <stack>` shows its generation, revision, component, phase, and start time. The JSON output exposes the same fields under `runtime.activeRefresh`.
+
 Run these commands from the checkout under test with its existing checkout-local launcher, not a bare `hstack` found on `PATH`. The launcher is part of the stack toolchain: it binds the command to this checkout and prevents re-exec into another installed checkout.
 
 Keep controlled stacks in that launcher's canonical managed stack storage. Do not redirect `HAPPIER_STACK_STORAGE_DIR` to `.project/tmp` or another workspace-local directory just because an agent sandbox cannot write the managed root. A different storage root is a separate stack universe: repository build-authority discovery, shared artifact reuse, and approved auth-source discovery no longer refer to the same owners. Grant the agent narrowly scoped access to the canonical stack root, or treat stack creation as blocked instead of manufacturing a parallel root or copying credentials by hand.
@@ -332,6 +334,30 @@ node ./apps/stack/scripts/repo_local.mjs stack info agent-qa-17 --json
 Require each requested role's nonempty `runtime.sourceRuntimeIdentities.<role>.selected` to equal `.loaded`, and verify that role is actually running on its configured host. Reload after editing an overlay file so the stack picks up the new bytes. `stack happier agent-qa-17 --runtime=source -- <args>` uses the selected source CLI runtime.
 
 For source-built guest QA in 0.3 development, source preparation selects a native guest payload from the daemon's captured sources. Revision-tree reloads on the same host reuse a completed native payload when the revision and build inputs match and the stack has no local overlay. Older revisions that cannot identify guest build inputs build a fresh payload for the selected tree. Reload READY includes both identities in `identities.daemon`, with the payload under `guestPayload`. The original payload directory is preserved. A failed guest build leaves the incumbent running. Custom interpreter-script roots without canonical target metadata remain manual overrides without a source-build identity.
+
+### Reclaim generated output from a stopped Stack
+
+In 0.3 development, run retirement on the Linux or macOS host that owns the
+Stack storage. Stop the Stack and let any Sessions using its runtime exit
+first. Preview the paths and allocated bytes, then run the same command
+without `--dry-run` to release them.
+
+```bash
+hstack stack retire example --dry-run
+hstack stack retire example
+hstack stack retire example --date=2026-11-23 --dry-run --json
+```
+
+Use `--date` to select the copy under `.archived/<date>/<name>`. Retirement
+keeps the Stack directory, configuration, credentials, data, Session history,
+and logs. It removes the Stack's source runtime trees and bundles, including
+their dependencies and caches, as well as local runtime snapshots, artifacts,
+the default UI build, and Stack-local Expo temporary caches. Shared outputs
+follow publication retention. The byte total excludes files with hard links
+outside the removed paths.
+Retirement refuses while a process still uses the Stack, another Stack still
+selects its output, or host process observation is unavailable. A subsequent
+start prepares the runtime again.
 
 ### Serve a development Home's CLI to new guests
 
@@ -432,9 +458,9 @@ In 0.3 development, source QA starts each role from its runnable retained bundle
 
 The server and daemon use their respective host mirrors; controller CLI login uses its own source bundle. Healthy synchronization and installed host dependencies are prerequisites, not native snapshot publication. Create a new QA Account in the browser and approve `stack auth agent-qa-shared login --no-open` there, or sign into an explicitly authorized existing Account.
 
-For browser QA in 0.3 development, provision eligible hosts with `dev-targets qa setup <target> --stack=<qa>`, then retain the foreground `dev-targets browser start <lane-session> --stack=<qa>` command. Browser start selects the current UI URL from Stack info, including the current Home port for borrowed Expo; `--url=<qa-ui-url>` preserves an explicit diagnostic override. Chromium runs on the selected QA pool host; use its returned loopback CDP endpoint from controller-local agent-browser or Playwright and open the returned browser-facing `url`. The existing origin-preserving reverse SOCKS route keeps the QA Home and borrowed Expo addresses reachable after Account restore. Do not rewrite the Home origin or add lane-specific proxy flags. Interrupt that exact handle after QA and verify cleanup before stopping the stack. An unusable pool or unavailable selected host fails closed without a controller-local browser. The paired daemon materializes connected-service credentials; never copy user Agent credentials during provisioning.
+For browser QA in 0.3 development, provision eligible hosts with `dev-targets qa setup <target> --stack=<qa>`, then retain the foreground `dev-targets browser start <lane-session> --stack=<qa>` command. Browser start selects the current UI URL from Stack info, including the current Home port for borrowed Expo; `--url=<qa-ui-url>` preserves an explicit diagnostic override. Chromium runs on the selected QA pool host; use its returned loopback CDP endpoint from controller-local agent-browser or Playwright and open the returned browser-facing `url`. When the controller and worker share a verified Linux loopback, CDP and the browser's Home and Expo connections use direct networking. Other workers use SSH for CDP and reverse SOCKS to preserve the Home and Expo addresses after Account restore. Do not rewrite the Home origin or add lane-specific proxy flags. Interrupt that exact handle after QA and verify cleanup before stopping the stack. An unusable pool or unavailable selected host fails closed without a controller-local browser. The paired daemon materializes connected-service credentials; never copy user Agent credentials during provisioning.
 
-In 0.3 development, when the browser and QA daemon run on the same host, a daemon peer endpoint such as `http://127.0.0.1:<observed-port>/peer-mediation/v2/rpc` belongs to that worker. Pass its observed URL as `--worker-loopback-url=<endpoint>` to `dev-targets browser start --target=<daemon-host>`. The browser reaches only that exact loopback origin directly; Home and Expo still use the controller's SOCKS route. The option rejects a controller Home or Expo origin and URLs with credentials or a non-loopback host. Read the current endpoint again after a daemon restart; its port can change. This option does not make a daemon on another host reachable.
+In 0.3 development, when the browser and QA daemon run on the same host, a daemon peer endpoint such as `http://127.0.0.1:<observed-port>/peer-mediation/v2/rpc` belongs to that worker. Pass its observed URL as `--worker-loopback-url=<endpoint>` to `dev-targets browser start --target=<daemon-host>`. When the browser uses reverse SOCKS, this option bypasses it for the exact peer origin. The option rejects a controller Home or Expo origin and URLs with credentials or a non-loopback host. Read the current endpoint again after a daemon restart; its port can change. This option does not make a daemon on another host reachable.
 
 In 0.3 development, set `HAPPIER_STACK_QA_BROWSER_TARGETS` to choose a browser pool independently of the fixed daemon host:
 

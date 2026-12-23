@@ -26,9 +26,6 @@ export function createAdmittedWorkflowSessionHost(
   return {
     action: deps.action ?? { executor, buildContext: async (execution: Parameters<WorkflowActionExecutor['buildContext']>[0]) => ({ ...buildWorkflowActionContext(execution),
       defaultSessionId: execution.originSessionId ?? null,
-      approvalProfileId: execution.approvalProfileId !== undefined ? execution.approvalProfileId
-        : execution.origin?.actionPolicy?.approvalProfileId !== undefined
-          ? execution.origin.actionPolicy.approvalProfileId : 'builtin:full-trust',
       sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
       agentStartContext: { caller: { kind: 'originless', runId: execution.runId, runDepth: execution.workDepth ?? deps.workDepth },
         baseline: { machineId: deps.machineId, directory: execution.workspace?.directory ?? '/' },
@@ -61,7 +58,7 @@ export function createAdmittedFreshWorkflowSessionConversation(
     startupAuthorization: input.startupAuthorization ?? { principal: { kind: 'host' }, admittedPermissionCeiling: 'yolo' },
     origin: { kind: 'direct', ...input.origin,
       actionPolicy: input.origin?.actionPolicy ?? { surface: 'agent', authority: 'account_automation',
-        approvalProfileId: 'builtin:full-trust' } },
+        approvalProfileId: null } },
   });
 }
 
@@ -81,7 +78,7 @@ export function runAdmittedObservedWorkflowSessionStartup(
         executionTarget: { serverId: host.serverId, machineId: host.machineId },
         directory: { kind: 'path', path: directory },
       })),
-      context: { surface: 'agent', authority: 'account_automation', approvalProfileId: 'builtin:full-trust',
+      context: { surface: 'agent', authority: 'account_automation', approvalProfileId: null,
         callerPermissionMode: 'yolo',
         sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
         agentStartContext: { caller: { kind: 'originless', runId: 'workflow-test', runDepth: 0 },

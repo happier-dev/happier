@@ -81,13 +81,13 @@ export type DeploymentCollectionQueryV1 = Readonly<Omit<DeploymentEnvironmentLis
     /** Only the open database Move chooser needs candidate facts. */
     includeDatabaseMoveCandidates?: true;
     /** A title-only surface opens exact Artifact headers and borrows no private Environment body. */
-    namesOnly?: true;
+    namesOnly?: true | 'insights';
     /** Exact visible owner-header demand. Internally [] means no demand. */
     environmentIds?: readonly string[];
     previewPullRequestIds?: readonly string[];
 }>;
 export type DeploymentHistoryQueryV1 = Readonly<Pick<DeploymentReceiptListInputV1,
-    'cursor' | 'state' | 'actorAccountId' | 'operation' | 'attemptsOnly' | 'requestedAtFromMs' | 'requestedAtToMs'>>;
+    'cursor' | 'limit' | 'state' | 'actorAccountId' | 'operation' | 'attemptsOnly' | 'requestedAtFromMs' | 'requestedAtToMs'>>;
 export type DeploymentDomainReadItemV1 = Readonly<{
     domain: DeploymentDomainHeaderV1; title: string; content: DeploymentDomainContentV1;
     health?: DeploymentDomainHealthFactsV1;

@@ -1,4 +1,5 @@
 import type { MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
+import { markChangedStorageKeys } from '@/sync/domains/state/storageSubscriptions';
 import type { StoreGet, StoreSet } from './_shared';
 
 /**
@@ -55,7 +56,11 @@ export function createMachinePoolsDomain<S extends MachinePoolsDomain>({ set }: 
             if (!serverId || !accountId) return state;
             const currentAccountId = state.machinePoolAccountIdByServerId[serverId];
             if (currentAccountId === accountId) return state;
-            const nextAccounts = { ...state.machinePoolAccountIdByServerId, [serverId]: accountId };
+            const nextAccounts = markChangedStorageKeys(
+                { ...state.machinePoolAccountIdByServerId, [serverId]: accountId },
+                state.machinePoolAccountIdByServerId,
+                [serverId],
+            );
             const hasUnscopedProjection = serverId in state.machinePoolListByServerId
                 || serverId in state.machinePoolListStatusByServerId;
             if (!currentAccountId && !hasUnscopedProjection) {
@@ -66,8 +71,8 @@ export function createMachinePoolsDomain<S extends MachinePoolsDomain>({ set }: 
             delete nextPools[serverId];
             delete nextStatuses[serverId];
             return {
-                machinePoolListByServerId: nextPools,
-                machinePoolListStatusByServerId: nextStatuses,
+                machinePoolListByServerId: markChangedStorageKeys(nextPools, state.machinePoolListByServerId, [serverId]),
+                machinePoolListStatusByServerId: markChangedStorageKeys(nextStatuses, state.machinePoolListStatusByServerId, [serverId]),
                 machinePoolAccountIdByServerId: nextAccounts,
             } as Partial<S>;
         }),
@@ -104,10 +109,18 @@ export function createMachinePoolsDomain<S extends MachinePoolsDomain>({ set }: 
             const stable = Array.isArray(current) && current.length === next.length && current.every((item, index) => item === next[index]);
             const machinePoolListByServerId = stable
                 ? state.machinePoolListByServerId
-                : { ...state.machinePoolListByServerId, [serverId]: next };
+                : markChangedStorageKeys(
+                    { ...state.machinePoolListByServerId, [serverId]: next },
+                    state.machinePoolListByServerId,
+                    [serverId],
+                );
             const machinePoolListStatusByServerId = state.machinePoolListStatusByServerId[serverId] === 'idle'
                 ? state.machinePoolListStatusByServerId
-                : { ...state.machinePoolListStatusByServerId, [serverId]: 'idle' as const };
+                : markChangedStorageKeys(
+                    { ...state.machinePoolListStatusByServerId, [serverId]: 'idle' as const },
+                    state.machinePoolListStatusByServerId,
+                    [serverId],
+                );
             if (machinePoolListByServerId === state.machinePoolListByServerId
                 && machinePoolListStatusByServerId === state.machinePoolListStatusByServerId) return state;
             return { machinePoolListByServerId, machinePoolListStatusByServerId } as Partial<S>;
@@ -120,7 +133,13 @@ export function createMachinePoolsDomain<S extends MachinePoolsDomain>({ set }: 
             if (index >= 0 && current[index]!.pool.revision > incoming.pool.revision) return state;
             if (index >= 0 && samePoolView(current[index]!, incoming)) return state;
             const next = current.slice(); if (index >= 0) next[index] = incoming; else next.push(incoming);
-            return { machinePoolListByServerId: { ...state.machinePoolListByServerId, [serverId]: next } } as Partial<S>;
+            return {
+                machinePoolListByServerId: markChangedStorageKeys(
+                    { ...state.machinePoolListByServerId, [serverId]: next },
+                    state.machinePoolListByServerId,
+                    [serverId],
+                ),
+            } as Partial<S>;
         }),
         removeMachinePool: (poolId, scope) => set((state) => {
             const serverId = normalizeServerId(scope.sourceServerId);
@@ -128,11 +147,23 @@ export function createMachinePoolsDomain<S extends MachinePoolsDomain>({ set }: 
             if (!serverId || !accountId || state.machinePoolAccountIdByServerId[serverId] !== accountId) return state;
             const current = state.machinePoolListByServerId[serverId];
             if (!serverId || !current?.some((item) => item.pool.id === poolId)) return state;
-            return { machinePoolListByServerId: { ...state.machinePoolListByServerId, [serverId]: current.filter((item) => item.pool.id !== poolId) } } as Partial<S>;
+            return {
+                machinePoolListByServerId: markChangedStorageKeys(
+                    { ...state.machinePoolListByServerId, [serverId]: current.filter((item) => item.pool.id !== poolId) },
+                    state.machinePoolListByServerId,
+                    [serverId],
+                ),
+            } as Partial<S>;
         }),
         setMachinePoolListStatus: (serverIdRaw, status) => set((state) => {
             const serverId = normalizeServerId(serverIdRaw); if (!serverId || state.machinePoolListStatusByServerId[serverId] === status) return state;
-            return { machinePoolListStatusByServerId: { ...state.machinePoolListStatusByServerId, [serverId]: status } } as Partial<S>;
+            return {
+                machinePoolListStatusByServerId: markChangedStorageKeys(
+                    { ...state.machinePoolListStatusByServerId, [serverId]: status },
+                    state.machinePoolListStatusByServerId,
+                    [serverId],
+                ),
+            } as Partial<S>;
         }),
         clearMachinePoolsForServer: (serverIdRaw) => set((state) => {
             const serverId = normalizeServerId(serverIdRaw);
@@ -143,7 +174,11 @@ export function createMachinePoolsDomain<S extends MachinePoolsDomain>({ set }: 
             delete nextPools[serverId];
             delete nextStatuses[serverId];
             delete nextAccounts[serverId];
-            return { machinePoolListByServerId: nextPools, machinePoolListStatusByServerId: nextStatuses, machinePoolAccountIdByServerId: nextAccounts } as Partial<S>;
+            return {
+                machinePoolListByServerId: markChangedStorageKeys(nextPools, state.machinePoolListByServerId, [serverId]),
+                machinePoolListStatusByServerId: markChangedStorageKeys(nextStatuses, state.machinePoolListStatusByServerId, [serverId]),
+                machinePoolAccountIdByServerId: markChangedStorageKeys(nextAccounts, state.machinePoolAccountIdByServerId, [serverId]),
+            } as Partial<S>;
         }),
     };
 }

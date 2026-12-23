@@ -14,6 +14,9 @@ installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { ApprovalReviewFacts } = await import('./ApprovalReviewFacts');
+const { ActionConfirmationReviewFacts } = await import('./ActionConfirmationReview');
+const { ActionApprovalFieldsCard } = await import('./ActionApprovalFieldsCard');
+const { describeApprovalActionFields } = await import('./approvalFieldValues');
 
 const team = { kind: 'team', teamId: '3d703df7-5a51-4be7-91ec-dc877ae861ab', name: 'Design studio' };
 const person = { kind: 'account', accountId: 'f20c797b-449f-4aa6-8b89-01fcfcaed022', name: 'Ada Lovelace',
@@ -22,6 +25,7 @@ const sessionId = '67cffe92-bd4e-4b28-8512-706b1cc4ab77';
 const contextAction = 'session.access.context.set';
 const ownerInput = { v: 1, name: 'Research team', initialOwnerAccountId: person.accountId, requestKey: 'create-research' };
 const homeAccount = homeAccountDetailFixture(person.accountId, { profile: accountDisplayProfileFixture(person.name, { username: 'ada' }) });
+const unnamedAccount = homeAccountDetailFixture(person.accountId, { profile: { ...accountDisplayProfileFixture('x'), name: null, firstName: null } });
 
 beforeEach(async () => { standardCleanup(); await harness.reset(); });
 afterEach(() => {
@@ -101,6 +105,55 @@ it.each([
     try {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(person.name));
         expect(screen.getTextContent()).not.toContain(person.accountId);
+    } finally { await screen.unmount(); }
+});
+
+it.each([
+    { actionId: 'home.accounts.delete', scenario: 'an Account without a name', answer: { body: unnamedAccount }, unread: false },
+    { actionId: 'home.accounts.signOutEverywhere', scenario: 'an Account without a name', answer: { body: unnamedAccount }, unread: false },
+    { actionId: 'home.accounts.delete', scenario: 'an Account that is gone',
+        answer: { status: 404, body: { error: 'home_account_not_found' } }, unread: true },
+] as const)('says which person an irreversible $actionId acts on for $scenario', async ({ actionId, answer, unread }) => {
+    const home = await harness.addHome({ name: 'Managed Home', serverUrl: 'https://governance-review.test', accountId: 'reviewer' });
+    harness.answer(home, 'POST /v1/home/accounts/get', answer);
+    const request = { actionId, actionArgs: getActionSpec(actionId).inputSchema.parse({ accountId: person.accountId }), preview: null };
+    // The person's own confirmation, the retained approval and the prompt card in a transcript.
+    for (const review of [
+        <ActionConfirmationReviewFacts key="confirmation" {...request} serverId={home} testID="governance-review" />,
+        <ApprovalReviewFacts key="approval" {...request} serverId={home} testID="governance-review" />,
+        <ActionApprovalFieldsCard key="card" presentation={describeApprovalActionFields(request)} request={request} serverId={home}
+            collapsed />,
+    ]) {
+        const screen = await renderScreen(review);
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(person.accountId), { timeout: 5_000 });
+            const text = screen.getTextContent();
+            expect(text.split(person.accountId)).toHaveLength(2);
+            if (review.key !== 'card') expect(text.includes(t('approvals.referenceNameUnavailable'))).toBe(unread);
+        } finally { await screen.unmount(); }
+    }
+});
+
+it('names an Account without a name by its whole ID when its role changes', async () => {
+    const home = await harness.addHome({ name: 'Managed Home', serverUrl: 'https://governance-review.test', accountId: 'reviewer' });
+    harness.answer(home, 'POST /v1/home/accounts/get', { body: unnamedAccount });
+    const screen = await renderScreen(<ApprovalReviewFacts actionId="home.accounts.role.set"
+        actionArgs={{ accountId: person.accountId, homeRole: 'admin' }} preview={null} serverId={home} testID="governance-review" />);
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(person.accountId), { timeout: 5_000 });
+        expect(screen.getTextContent()).not.toContain(t('approvals.referenceNameUnavailable'));
+    } finally { await screen.unmount(); }
+});
+
+it('labels the person of a deletion in the App language', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    const home = await harness.addHome({ name: 'Managed Home', serverUrl: 'https://governance-review.test', accountId: 'reviewer' });
+    harness.answer(home, 'POST /v1/home/accounts/get', { body: homeAccount });
+    const screen = await renderScreen(<ActionConfirmationReviewFacts actionId="home.accounts.delete"
+        actionArgs={{ accountId: person.accountId }} preview={null} serverId={home} testID="governance-review" />);
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`Konto ${person.name}`), { timeout: 5_000 });
     } finally { await screen.unmount(); }
 });
 

@@ -94,6 +94,8 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
   /** Send inference through the provider config supplied to the native thread. */
   answerFromConfiguredResponses?: boolean;
   distinctThreadStarts?: boolean;
+  /** Persist the native rollout on thread/start for tests that restart Codex. */
+  persistThreadRollouts?: boolean;
   /** Optional provider-boundary fixture, reread on each model/list request. */
   modelListStatePath?: string;
   /**
@@ -123,7 +125,8 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     'import { createServer } from "node:http";',
     'import { connect } from "node:net";',
     'import { mkdir } from "node:fs/promises";',
-    'import { dirname } from "node:path";',
+    'import { dirname, join } from "node:path";',
+    'import { randomUUID } from "node:crypto";',
     `import WebSocketPackage from ${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve('ws')).href)};`,
     'const { WebSocketServer } = WebSocketPackage;',
     `const nativeVersion = ${JSON.stringify(FAKE_CODEX_APP_SERVER_VERSION)};`,
@@ -138,6 +141,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '}',
     `const requestLogPath = ${JSON.stringify(params.requestLogPath)};`,
     `const distinctThreadStarts = ${JSON.stringify(params.distinctThreadStarts === true)};`,
+    `const persistThreadRollouts = ${JSON.stringify(params.persistThreadRollouts === true)};`,
     'let threadStarts = 0;',
     `const captureTerminalEnvironment = ${params.captureTerminalEnvironment === true};`,
     `const assistantReply = ${JSON.stringify(params.assistantReply ?? null)};`,
@@ -253,6 +257,12 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    return;',
     '  }',
     '  if (msg.method === "initialized") return;',
+    '  if (msg.method === "account/login/start" && msg.params?.type === "chatgptAuthTokens") {',
+    '    const valid = typeof msg.params.accessToken === "string" && msg.params.accessToken.length > 0 && typeof msg.params.chatgptAccountId === "string" && msg.params.chatgptAccountId.length > 0;',
+    '    const response = valid ? { result: { type: "chatgptAuthTokens" } } : { error: { code: -32602, message: "Invalid connected Account credentials" } };',
+    '    write(JSON.stringify({ id: msg.id, ...response }) + "\\n");',
+    '    return;',
+    '  }',
 
     '  if (msg.method === "config/read") {',
     '    const override = process.argv.find(arg => arg.startsWith("features.code_mode.excluded_tool_namespaces="));',
@@ -267,7 +277,16 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '  if (msg.method === "thread/start") {',
     '    selectedProvider = msg.params?.config?.["model_providers." + msg.params?.modelProvider];',
     '    selectedModel = msg.params?.model;',
-    '    const threadId = distinctThreadStarts ? `thread-${process.pid}-${++threadStarts}` : "thread-started";',
+    '    const threadId = persistThreadRollouts ? randomUUID() : distinctThreadStarts ? `thread-${process.pid}-${++threadStarts}` : "thread-started";',
+    '    if (persistThreadRollouts) {',
+    '      const codexHome = process.env.CODEX_HOME;',
+    '      if (!codexHome) throw new Error("Missing CODEX_HOME for the fake Codex rollout");',
+    '      const timestamp = new Date().toISOString();',
+    '      const sessions = join(codexHome, "sessions", ...timestamp.slice(0, 10).split("-"));',
+    '      const rollout = join(sessions, `rollout-${timestamp.slice(0, 19).replaceAll(":", "-")}-${threadId}.jsonl`);',
+    '      await mkdir(sessions, { recursive: true });',
+    '      await writeFile(rollout, JSON.stringify({ timestamp, type: "session_meta", payload: { id: threadId, timestamp, cwd: msg.params?.cwd ?? process.cwd() } }) + "\\n");',
+    '    }',
     '    write(JSON.stringify({ id: msg.id, result: { threadId, model: answerFromConfiguredResponses ? selectedModel : "gpt-5.4", serviceTier: null } }) + "\\n");',
     '    return;',
     '  }',
@@ -282,6 +301,12 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      return;',
     '    }',
     '    write(JSON.stringify({ id: msg.id, result: { threadId: msg.params?.threadId ?? null, model: "gpt-5.4", serviceTier: null } }) + "\\n");',
+    '    return;',
+    '  }',
+    '  if (msg.method === "thread/inject_items") {',
+    '    const valid = typeof msg.params?.threadId === "string" && Array.isArray(msg.params.items);',
+    '    const response = valid ? { result: {} } : { error: { code: -32602, message: "Invalid native thread injection" } };',
+    '    write(JSON.stringify({ id: msg.id, ...response }) + "\\n");',
     '    return;',
     '  }',
     '  if (msg.method === "thread/read") {',

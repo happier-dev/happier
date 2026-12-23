@@ -23,6 +23,7 @@ import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/ac
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { allowsApiTokenContentDelegation } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import {
   ExternalActionRequestEnvelopeV2Schema,
   openExternalActionRequestV2,
@@ -35,6 +36,7 @@ import {
 // the public SDK export reaches the privacy-preserving client implementation.
 import { connect } from './index.public.js';
 import { HappierClientClosedError, HappierTransportError } from './errors.js';
+import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -292,7 +294,7 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
         .toBe(`Bearer ${bearer}`);
     } finally { recipient.secretKey.fill(0); await client.close(); await server.close(); }
   });
-  it('preserves the scoped PAT currentness refusal without sending an encrypted Action', async () => {
+  it('tells a limited token without the current root that it cannot read encrypted content, before sending the Action', async () => {
     // The scoped PAT holds the predecessor key wrapper for this encrypted Account.
     // Home serves currentness but refuses to disclose it to the scoped credential.
     const server = await serve({ currentnessFailureStatus: 403, invoke: (_, response) => {
@@ -302,8 +304,26 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
     try {
       await expect(client.machine('machine-1').actions.execute('action.invoke', {
         action: { pluginId: 'happier.database', localId: 'rows/read' }, input: { operation: 'rows.read' },
-      })).rejects.toMatchObject({ name: 'HappierTransportError', status: 403, code: 'present_user_required' });
+      })).rejects.toMatchObject({ name: 'HappierTransportError', code: 're_link_required', message: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL });
       expect(server.captured.some(call => call.path.startsWith('/v1/actions/'))).toBe(false);
+    } finally { await client.close(); await server.close(); }
+  });
+
+  it('keeps the present-person refusal for a token that holds the current root', async () => {
+    const contentRoot = new Uint8Array(32).fill(28);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+    const accountXWingPublicKey = encodeBase64(recipient.publicKey, 'base64url');
+    recipient.secretKey.fill(0);
+    const access = await wrapApiTokenEncryptionAccessV2({ context: { ...pins, accountXWingPublicKey }, wrappingSecret,
+      contentPrivateKey: material.machineKey, contentRoot, randomBytes: length => new Uint8Array(length).fill(4) });
+    const server = await serve({ currentnessFailureStatus: 403,
+      bootstrap: response => server.send(response, { ...accessResponse, encryptionAccess: access }) });
+    const client = connect({ endpoint: server.endpoint, token: formatAccountApiTokenCredentialV1({ bearer, accountXWingPublicKey,
+      serverIdentityId: pins.serverIdentityId, accountId: pins.accountId, contentPublicKey: pins.contentPublicKey,
+      wrappingSecret: encodeBase64(wrappingSecret, 'base64url') }) });
+    try {
+      await expect(client.machine('machine-1').actions.execute('approval.request.get', { artifactId: 'approval-1' }))
+        .rejects.toMatchObject({ status: 403, code: 'present_user_required' });
     } finally { await client.close(); await server.close(); }
   });
 
@@ -394,40 +414,42 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       await expect(machine.sessions.get('session-1').waitForIdle()).rejects.toMatchObject({ code: 'approval_required' });
       expect(server.failures).toEqual([]);
       expect(delegated).toEqual(expected);
+      delegated = null;
+      const review = {
+        sessionId: 'session-1', cwd: '/repo', comparisonId: '7732da92d029280e39cbed9e3afbe5696760c7f05325d35a458b1b967e80f976',
+        scope: 'changes' as const, selectedPaths: ['j6_line_total.py'], instructions: 'Review the arithmetic.',
+        reviewers: [{ kind: 'engine' as const, engineId: 'opencode', childSelection: 'agentDefault' as const }],
+      };
+      const reviewStart = custody === 'own'
+        ? client.actions.execute('review.start', review, { target: { kind: 'session', sessionId: review.sessionId } })
+        : machine.actions.execute('review.start', review);
+      await expect(reviewStart).rejects.toMatchObject({ code: 'approval_required' });
+      expect(server.failures).toEqual([]);
+      expect(delegated).toEqual(expected);
+      const sessionId = 'session-1';
+      const runId = 'run_review';
+      const input = { sessionId, runId };
+      const scope = 'all_changes' as const;
+      const stop = () => machine.actions.execute('execution.run.stop', input);
+      const roundThroughRun = () => machine.actions.execute('execution.run.action', {
+        ...input, actionId: 'review.new_round', input: { scope },
+      });
+      const directRound = () => custody === 'own'
+        ? client.actions.execute('review.new_round', { ...input, scope }, { target: { kind: 'session', sessionId } })
+        : machine.actions.execute('review.new_round', { ...input, scope });
+      for (const invoke of [stop, roundThroughRun, directRound]) {
+        delegated = null;
+        await expect(invoke()).rejects.toMatchObject({ code: 'approval_required' });
+        expect(server.failures).toEqual([]);
+        expect(delegated).toEqual(expected);
+      }
       expect(JSON.stringify(server.captured)).not.toContain(secret);
     } finally { await client.close(); await server.close(); }
   });
-  it.each(['own', 'foreign'] as const)('keeps predecessor Provider PAT access within its Account (%s Machine)', async custody => {
-    const sharedMaterial = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(29) };
-    const requestMaterial = custody === 'own' ? material : sharedMaterial;
-    const machine = { id: 'machine-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-      installationId: 'installation-1', dataEncryptionKey: custody === 'own' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-        purpose: 'machine', suite: 'legacy', dataKey: sharedMaterial.machineKey,
-        recipientPublicKey: decodeBase64(pins.contentPublicKey), randomBytes: length => new Uint8Array(length).fill(6),
-      })), access: { custodian: { accountId: custody === 'own' ? pins.accountId : 'foreign-account', displayName: custody },
-        role: 'use', resourceMode: 'e2ee', accessState: 'ready' } };
-    let delegated: boolean | undefined;
-    const server = await serve({ machines: [machine], requestMaterial,
-      invoke: ({ binding, request }, response) => {
-        expect(binding.actionId).toBe('providers.models.list');
-        const opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-          envelope: request, binding, material: requestMaterial });
-        expect(opened?.input).toEqual({ machineId: 'machine-1', connectionId: 'saved-connection' });
-        delegated = opened?.apiTokenContentAccess !== undefined;
-        server.send(response, prepareExternalActionResponseV2({ binding, request, material: requestMaterial,
-          executedMachineId: 'machine-1', randomBytes: length => new Uint8Array(length).fill(4),
-          execution: { ok: false, errorCode: 'not_found', error: 'not_found' },
-        }).response);
-      },
-    });
-    const client = connect({ endpoint: server.endpoint, token });
-    try {
-      await expect(client.machine('machine-1').actions.execute('providers.models.list', {
-        machineId: 'machine-1', connectionId: 'saved-connection',
-      })).rejects.toMatchObject({ code: 'not_found' });
-      expect(server.failures).toEqual([]);
-      expect(delegated).toBe(custody === 'own');
-    } finally { await client.close(); await server.close(); }
+  it('allows token content delegation only to the token’s own Account, for every demand', () => {
+    const decide = (own: boolean) => ([true, 'own-account', false] as const).map(demand => allowsApiTokenContentDelegation(demand, own));
+    expect(decide(true)).toEqual([true, true, false]);
+    expect(decide(false)).toEqual([false, false, false]);
   });
   it.each([
     { source: { kind: 'cursorCloud', accountId: 'private-cloud-account' }, projectsContent: true },
@@ -456,7 +478,28 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       expect(observed).toEqual([{ hasContentAccess: projectsContent, cloud: projectsContent }]);
     } finally { await client.close(); await server.close(); }
   });
-  it.each([
+  it.each(([
+    {
+      caseName: 'a protected Discussion attachment read',
+      actionId: 'discussion.attachment.read',
+      input: { discussionId: 'discussion-1', messageId: 'message-1', blobId: '33333333-3333-4333-8333-333333333333' },
+      options: undefined,
+      expectsContentAccess: true,
+    },
+    {
+      caseName: 'a stored Approval request',
+      actionId: 'approval.request.get',
+      input: { artifactId: 'approval-1' },
+      options: undefined,
+      expectsContentAccess: true,
+    },
+    {
+      caseName: 'a Discussion attachment removal',
+      actionId: 'discussion.attachment.remove',
+      input: { discussionId: 'discussion-1', messageId: 'message-1', blobId: '33333333-3333-4333-8333-333333333333' },
+      options: undefined,
+      expectsContentAccess: false,
+    },
     {
       caseName: 'workflow.run.start',
       actionId: 'workflow.run.start',
@@ -528,6 +571,13 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       actionId: 'workflow.run.pause',
       input: { runId: '33333333-3333-4333-8333-333333333333', expectedRevision: 1 },
       options: { project: { machineId: 'machine-1', directory: '/repo' } },
+      expectsContentAccess: true,
+    },
+    {
+      caseName: 'the body-authoritative Approval queue',
+      actionId: 'approval.request.list',
+      input: { status: 'open', actionId: 'plugins.install' },
+      options: undefined,
       expectsContentAccess: true,
     },
     {
@@ -882,19 +932,34 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       options: undefined,
       expectsContentAccess: false,
     },
-  ] as const)('projects requester Account content access for $caseName only when its owner consumes content', async ({
-    actionId, input, options, expectsContentAccess,
+    {
+      caseName: 'saved Home customization on the requester’s own Machine',
+      actionId: 'home.hub.layout.get',
+      input: {},
+      options: undefined,
+      expectsContentAccess: true,
+    },
+  ] as const).flatMap(action => (['own', 'foreign'] as const).map(custody => ({ ...action, custody }))))
+  ('projects requester Account content access for $caseName ($custody Machine)', async ({
+    actionId, input, options, expectsContentAccess, custody,
   }) => {
+    const sharedMaterial = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(29) };
+    const requestMaterial = custody === 'own' ? material : sharedMaterial;
+    const machine = { id: 'machine-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+      installationId: 'installation-1', dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'machine', suite: 'legacy', dataKey: sharedMaterial.machineKey,
+        recipientPublicKey: decodeBase64(pins.contentPublicKey), randomBytes: length => new Uint8Array(length).fill(6),
+      })), access: { custodian: { accountId: custody === 'own' ? pins.accountId : 'foreign-account', displayName: custody },
+        role: 'use', resourceMode: 'e2ee', accessState: 'ready' } };
     let disclosedContentAccess: boolean | undefined;
-    const server = await serve({ invoke: ({ binding, request }, response) => {
+    const server = await serve({ machines: [machine], requestMaterial, invoke: ({ binding, request }, response) => {
       expect(binding.actionId).toBe(actionId);
-      disclosedContentAccess = openExternalActionRequestV2({
-        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-        envelope: request,
-        binding,
-        material,
-      })?.apiTokenContentAccess !== undefined;
-      server.send(response, prepareExternalActionResponseV2({ binding, request, material,
+      const opened = openExternalActionRequestV2({
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding, material: requestMaterial,
+      });
+      expect(opened).not.toBeNull();
+      disclosedContentAccess = opened?.apiTokenContentAccess !== undefined;
+      server.send(response, prepareExternalActionResponseV2({ binding, request, material: requestMaterial,
         executedMachineId: 'machine-1', randomBytes: length => new Uint8Array(length).fill(4),
         execution: { ok: false, errorCode: 'approval_required', error: 'approval_required' },
       }).response);
@@ -904,9 +969,39 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       await expect(client.machine('machine-1').actions.execute(actionId, input, options))
         .rejects.toMatchObject({ code: 'approval_required' });
       expect(server.failures).toEqual([]);
-      expect(disclosedContentAccess).toBe(expectsContentAccess);
+      expect(disclosedContentAccess).toBe(custody === 'own' && expectsContentAccess);
     } finally { await client.close(); await server.close(); }
   });
+  it('carries a one-start account choice only to the Session start resolver', async () => {
+    const consumer = { pluginId: 'happier.agent.codex', localId: 'codex' } as const;
+    const purpose = { consumer, purpose: 'personal-account-purpose-sentinel' } as const;
+    const server = await serve({ invoke: ({ binding, input, request }, response) => {
+      expect(binding.actionId).toBe('session.spawn_new');
+      expect(input).toMatchObject({ useOwnAccountForPurpose: purpose });
+      expect(request.sessionSpawnAdmission).toMatchObject({
+        executionTarget: { serverId: pins.serverIdentityId, machineId: 'machine-1' },
+      });
+      expect(request.sessionSpawnAdmission).not.toHaveProperty('useOwnAccountForPurpose');
+      expect(openExternalActionRequestV2({
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding, material,
+      })?.apiTokenContentAccess).toBeDefined();
+      server.send(response, prepareExternalActionResponseV2({ binding, request, material,
+        executedMachineId: 'machine-1', randomBytes: length => new Uint8Array(length).fill(4),
+        execution: { ok: false, errorCode: 'approval_required', error: 'approval_required' },
+      }).response);
+    } });
+    const client = connect({ endpoint: server.endpoint, token });
+    try {
+      await expect(client.machine('machine-1').actions.execute('session.spawn_new', {
+        directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: consumer },
+        useOwnAccountForPurpose: purpose,
+      })).rejects.toMatchObject({ code: 'approval_required' });
+      expect(server.failures).toEqual([]);
+      expect(server.captured.find(call => call.path === '/v1/actions/session.spawn_new')?.body)
+        .not.toContain(purpose.purpose);
+    } finally { await client.close(); await server.close(); }
+  });
+
   it('does not project requester Account content access for a malformed conditional request', async () => {
     let disclosedContentAccess = false;
     const server = await serve({ invoke: ({ binding, request }, response) => {

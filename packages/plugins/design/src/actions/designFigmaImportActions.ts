@@ -12,11 +12,11 @@ const input = z.strictObject({
 });
 
 export const designFigmaImportActions = {
-    [DESIGN_ACTION_IDS.importFigma]: defineDesignAccountAction(DESIGN_ACTION_IDS.importFigma, 'Import from Figma', input, true,
+    [DESIGN_ACTION_IDS.importFigma]: defineDesignAccountAction(DESIGN_ACTION_IDS.importFigma, { key: 'plugins.design.actions.import.figma', fallback: 'Import from Figma' }, input, true,
         async ({ source, title, projectKey, projectSourceId }, context) => {
             const imported = await convertFigmaImport(source, context.signal);
             context.signal.throwIfAborted();
             const saved = await createDesignWork(context, { title: title ?? imported.title, projectKey, projectSourceId, work: imported.work });
             return { ...saved, designSystem: imported.designSystem, diagnostics: imported.diagnostics };
-        }),
+        }, { invokingUi: true }),
 };

@@ -32,7 +32,8 @@ export const GROK_ACP_MANAGED_HOOKS: NonNullable<AgentAcpRuntimeDefinition['mana
     methods: ['_x.ai/hooks/list'],
     buildParams: ({ providerSessionId }) => ({ sessionId: providerSessionId }),
     readResult(response) {
-      const { hooks, loadErrors } = vendorRecord(response);
+      const body = vendorRecord(response);
+      const { hooks, loadErrors } = isRecord(body.result) ? body.result : body;
       if (!Array.isArray(hooks) || (loadErrors !== undefined && (!Array.isArray(loadErrors) || loadErrors.length > 0))) {
         return { ok: false, diagnostic: { code: 'operation_failed', retryable: false } };
       }

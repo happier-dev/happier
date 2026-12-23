@@ -13,6 +13,8 @@ export async function openDaemonActionReadWatch(input: Readonly<{
     callerPluginId: string;
     expectedCallerOccurrenceId: string;
     subscriptionId: string;
+    /** Home-admitted actor; next and close find the watch under this same Account. */
+    requesterAccountId?: string;
     actionRead: DaemonPluginStructuredMessageActionExecuteRequest;
     signal?: AbortSignal;
     execute(request: DaemonPluginStructuredMessageActionExecuteRequest, signal: AbortSignal,
@@ -27,11 +29,12 @@ export async function openDaemonActionReadWatch(input: Readonly<{
     }
     const owner = input.registry.uiResourceWatches;
     if (!owner) throw new PluginError({ code: 'plugin_action_read_observation_unavailable' });
-    const closeOnAbort = () => { void owner.close({ callerPluginId: input.callerPluginId, subscriptionId: input.subscriptionId }); };
+    const requester = input.requesterAccountId ? { requesterAccountId: input.requesterAccountId } : {};
+    const closeOnAbort = () => { void owner.close({ callerPluginId: input.callerPluginId, ...requester, subscriptionId: input.subscriptionId }); };
     input.signal?.addEventListener('abort', closeOnAbort, { once: true });
     try {
         input.signal?.throwIfAborted();
-        const opened = await owner.open({ callerPluginId: input.callerPluginId, subscriptionId: input.subscriptionId,
+        const opened = await owner.open({ callerPluginId: input.callerPluginId, ...requester, subscriptionId: input.subscriptionId,
             resourceId: action.definition.id,
             bindRead: (signal, invalidate, retire) => observeContributedActionRead({ signal, invalidate, retire,
                 isCurrent: () => !signal.aborted,

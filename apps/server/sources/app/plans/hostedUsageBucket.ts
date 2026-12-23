@@ -1,4 +1,5 @@
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 
 export const MAX_HOSTED_USAGE_BUCKET_UNITS = 2_147_483_647;
@@ -9,6 +10,8 @@ export type HostedUsageBucketMetric =
     | 'growth_crawl_pages'
     | 'growth_gsc_syncs'
     | 'growth_social_jobs'
+    | 'growth_speed_crux_requests'
+    | 'growth_speed_psi_requests'
     | 'analytics_events';
 
 export const RESETTABLE_HOSTED_USAGE_BUCKET_METRICS = [
@@ -19,15 +22,49 @@ export function utcUsagePeriodExpiresAt(now: Date): Date {
     return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
 }
 
+/** Current-period grant amounts for a set of owners under one meter and period. */
+export async function readHostedUsageGrantAmountsInTx(
+    tx: Tx,
+    input: Readonly<{ ownerKind: 'account' | 'team'; ownerIds: readonly string[]; period: string; metric: HostedUsageBucketMetric }>,
+    now: Date,
+): Promise<Map<string, number>> {
+    const amounts = new Map<string, number>();
+    const uniqueOwnerIds = [...new Set(input.ownerIds)];
+    if (uniqueOwnerIds.length === 0
+        || input.metric === 'server_monitor_probes'
+        || input.metric === 'growth_speed_crux_requests'
+        || input.metric === 'growth_speed_psi_requests') {
+        return amounts;
+    }
+    for (const chunk of portableQueryChunks({ values: uniqueOwnerIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+        const grouped = await tx.usageGrant.groupBy({
+            by: ['ownerId'],
+            where: {
+                ownerKind: input.ownerKind,
+                ownerId: { in: [...chunk] },
+                meter: input.metric,
+                period: input.period,
+                status: { in: ['applied', 'redeemed'] },
+                expiresAt: { gt: now },
+            },
+            _sum: { amount: true },
+        });
+        for (const row of grouped) {
+            amounts.set(row.ownerId, row._sum.amount ?? 0);
+        }
+    }
+    return amounts;
+}
+
 /** Current-period grant amount for the bucket and entitlement preflight. */
 export async function readHostedUsageGrantAmountInTx(tx: Tx, key: HostedUsageBucketKey, now: Date): Promise<number> {
-    if (key.metric === 'server_monitor_probes') return 0;
-    const grant = await tx.usageGrant.aggregate({
-        where: { ownerKind: key.ownerKind, ownerId: key.ownerId, meter: key.metric, period: key.period,
-            status: { in: ['applied', 'redeemed'] }, expiresAt: { gt: now } },
-        _sum: { amount: true },
-    });
-    return grant._sum.amount ?? 0;
+    const amounts = await readHostedUsageGrantAmountsInTx(tx, {
+        ownerKind: key.ownerKind,
+        ownerIds: [key.ownerId],
+        period: key.period,
+        metric: key.metric,
+    }, now);
+    return amounts.get(key.ownerId) ?? 0;
 }
 
 export async function readHostedUsageEffectiveLimitInTx(tx: Tx, key: HostedUsageBucketKey,
@@ -39,7 +76,7 @@ export async function readHostedUsageEffectiveLimitInTx(tx: Tx, key: HostedUsage
 export type HostedUsageBucketKey = Readonly<{
     ownerKind: 'account' | 'team';
     ownerId: string;
-    /** UTC billing period `YYYY-MM`. */
+    /** UTC billing month or the start of a fixed UTC provider-request window. */
     period: string;
     metric: HostedUsageBucketMetric;
 }>;
@@ -53,6 +90,11 @@ export function formatUtcUsagePeriod(now: Date): string {
     const year = now.getUTCFullYear();
     const month = String(now.getUTCMonth() + 1).padStart(2, '0');
     return `${year}-${month}`;
+}
+
+export function formatUtcUsageWindow(now: Date, windowSeconds: number): string {
+    const windowMs = windowSeconds * 1_000;
+    return new Date(Math.floor(now.getTime() / windowMs) * windowMs).toISOString();
 }
 
 export type HostedUsageBucketReserveResult =

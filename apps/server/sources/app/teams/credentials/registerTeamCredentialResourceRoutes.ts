@@ -1,5 +1,6 @@
 import { TeamCredentialErrorCodeV1Schema, teamCredentialErrorHttpStatusV1, TeamCredentialResourceAudienceGrantV1Schema, TeamCredentialResourceAudienceInputV1Schema, TeamCredentialResourceCreateInputV1Schema, TeamCredentialResourceDeleteInputV1Schema, TeamCredentialResourceErrorV1Schema, TeamCredentialResourceMemberGrantV1Schema, TeamCredentialResourcePageV1Schema, TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceGetInputV1Schema, TeamCredentialResourceReadInputV1Schema, TeamCredentialResourceListInputV1Schema, TeamCredentialResourceSummaryV1Schema, TeamCredentialResourceMutationResultV1Schema, TeamCredentialResourceUpdateInputV1Schema, TeamCredentialResourceActivityReadInputV1Schema, TeamCredentialResourceActivityPageV1Schema, TeamCredentialRequestPolicySupportInputV1Schema, TeamCredentialRequestPolicySupportOutputV1Schema, TeamCredentialSessionUsePolicyV1Schema, type TeamCredentialErrorCodeV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamCredentialTestActionInputV1Schema, TeamCredentialTestActionOutputV1Schema, TeamCredentialPreparationOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
+import { TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamCredentialSourceCandidateListInputV1Schema, TeamCredentialSourceCandidateListOutputV1Schema, TeamCredentialSourceResourceListInputV1Schema, TeamCredentialSourceResourceListOutputV1Schema, TeamCredentialSourceResourceAdministrationV1Schema, TeamCredentialUsageLimitDeleteInputV1Schema, TeamCredentialUsageLimitListInputV1Schema, TeamCredentialUsageLimitListOutputV1Schema, TeamCredentialUsageLimitUpsertInputV1Schema, TeamCredentialUsageLimitUpsertOutputV1Schema, TeamCredentialUsageQueryInputV1Schema, TeamCredentialUsageQueryResultV1Schema, TeamCredentialExternalApiKeyCreateInputV1Schema, TeamCredentialExternalApiKeyAuthorizeInputV1Schema, TeamCredentialExternalApiKeyAuthorizeOutputV1Schema, TeamCredentialExternalApiKeyCreateOutputV1Schema, TeamCredentialExternalApiKeyListInputV1Schema, TeamCredentialExternalApiKeyListOutputV1Schema, TeamCredentialExternalApiKeyRevokeInputV1Schema, TeamCredentialExternalApiKeyRevokeOutputV1Schema, TeamCredentialExternalApiKeyRevokeAllInputV1Schema, TeamCredentialExternalApiKeyRevokeAllOutputV1Schema } from '@happier-dev/protocol/teams';
 import { readTeamCredentialActionDeclaration } from './actionDeclarationAdmission';
@@ -259,68 +260,54 @@ async function projectMissingTeamCredentialReadinessSourcesInTx(
     const foundResourceIds = rows.map(row => row.id);
     const custodianAccountIds = [...new Set(rows.map(row => row.custodianAccountId))];
 
-    const [groupGrantsRows, memberGrantsRows, machines, pools] = await Promise.all([
-        (async () => {
-            const out: Array<{ resourceId: string; teamGroupId: string; deliveryMode: string }> = [];
-            for (const chunk of portableQueryChunks({ values: foundResourceIds, bindingsPerValue: 1 })) {
-                out.push(...await tx.teamCredentialGroupGrant.findMany({
-                    where: { resourceId: { in: [...chunk] } },
-                    select: { resourceId: true, teamGroupId: true, deliveryMode: true },
-                    orderBy: { teamGroupId: "asc" },
-                }));
-            }
-            return out;
-        })(),
-        (async () => {
-            const out: Array<{ resourceId: string; teamMembershipId: string; deliveryMode: string }> = [];
-            for (const chunk of portableQueryChunks({ values: foundResourceIds, bindingsPerValue: 1 })) {
-                out.push(...await tx.teamCredentialMemberGrant.findMany({
-                    where: { resourceId: { in: [...chunk] } },
-                    select: { resourceId: true, teamMembershipId: true, deliveryMode: true },
-                    orderBy: { teamMembershipId: "asc" },
-                }));
-            }
-            return out;
-        })(),
-        (async () => {
-            const out: Array<{
-                id: string;
-                accountId: string;
-                kind: "personal" | "managed";
-                revokedAt: Date | null;
-                replacedByMachineId: string | null;
-                operationProtocolCapabilities: unknown;
-                operationProtocolCapabilitiesRevision: number | null;
-            }> = [];
-            for (const chunk of portableQueryChunks({ values: custodianAccountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-                out.push(...await tx.machine.findMany({
-                    where: { accountId: { in: [...chunk] }, revokedAt: null, replacedByMachineId: null },
-                    select: {
-                        id: true,
-                        accountId: true,
-                        kind: true,
-                        revokedAt: true,
-                        replacedByMachineId: true,
-                        operationProtocolCapabilities: true,
-                        operationProtocolCapabilitiesRevision: true,
-                    },
-                    orderBy: [{ accountId: "asc" }, { id: "asc" }],
-                }));
-            }
-            return out;
-        })(),
-        (async () => {
-            const out: Array<{ id: string; accountId: string; name: string }> = [];
-            for (const chunk of portableQueryChunks({ values: custodianAccountIds, bindingsPerValue: 1 })) {
-                out.push(...await tx.machinePool.findMany({
-                    where: { accountId: { in: [...chunk] } },
-                    select: { id: true, accountId: true, name: true },
-                    orderBy: [{ accountId: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-                }));
-            }
-            return out;
-        })(),
-    ]);
+    const groupGrantsRows: Array<{ resourceId: string; teamGroupId: string; deliveryMode: string }> = [];
+    for (const chunk of portableQueryChunks({ values: foundResourceIds, bindingsPerValue: 1 })) {
+        groupGrantsRows.push(...await tx.teamCredentialGroupGrant.findMany({
+            where: { resourceId: { in: [...chunk] } },
+            select: { resourceId: true, teamGroupId: true, deliveryMode: true },
+            orderBy: { teamGroupId: "asc" },
+        }));
+    }
+    const memberGrantsRows: Array<{ resourceId: string; teamMembershipId: string; deliveryMode: string }> = [];
+    for (const chunk of portableQueryChunks({ values: foundResourceIds, bindingsPerValue: 1 })) {
+        memberGrantsRows.push(...await tx.teamCredentialMemberGrant.findMany({
+            where: { resourceId: { in: [...chunk] } },
+            select: { resourceId: true, teamMembershipId: true, deliveryMode: true },
+            orderBy: { teamMembershipId: "asc" },
+        }));
+    }
+    const machines: Array<{
+        id: string;
+        accountId: string;
+        kind: "personal" | "managed";
+        revokedAt: Date | null;
+        replacedByMachineId: string | null;
+        operationProtocolCapabilities: unknown;
+        operationProtocolCapabilitiesRevision: number | null;
+    }> = [];
+    for (const chunk of portableQueryChunks({ values: custodianAccountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        machines.push(...await tx.machine.findMany({
+            where: { accountId: { in: [...chunk] }, revokedAt: null, replacedByMachineId: null },
+            select: {
+                id: true,
+                accountId: true,
+                kind: true,
+                revokedAt: true,
+                replacedByMachineId: true,
+                operationProtocolCapabilities: true,
+                operationProtocolCapabilitiesRevision: true,
+            },
+            orderBy: [{ accountId: "asc" }, { id: "asc" }],
+        }));
+    }
+    const pools: Array<{ id: string; accountId: string; name: string }> = [];
+    for (const chunk of portableQueryChunks({ values: custodianAccountIds, bindingsPerValue: 1 })) {
+        pools.push(...await tx.machinePool.findMany({
+            where: { accountId: { in: [...chunk] } },
+            select: { id: true, accountId: true, name: true },
+            orderBy: [{ accountId: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+        }));
+    }
 
     const groupGrantsByResourceId = new Map<string, Array<{ teamGroupId: string; deliveryMode: string }>>();
     for (const grant of groupGrantsRows) {
@@ -862,7 +849,7 @@ export function registerTeamCredentialResourceRoutes(
             });
             if (withdrawn.ok && withdrawn.changed) await publishTeamCredentialMaterialChangedInTx(tx, { teamId: params.data.teamId });
             return withdrawn;
-        }, { isolationLevel: "ReadCommitted" /* Exclusive complete Account admission precedes withdrawal's Team/resource and source-version checks. */ });
+        }, { transactionClass: "teams.credentials.direct-material.withdraw", isolationLevel: "ReadCommitted" /* Exclusive complete Account admission precedes withdrawal's Team/resource and source-version checks. */ });
         if (!result.ok) return fail(reply, result.reason === 'source_changed' || result.reason === 'resource_changed'
             ? 'source_replaced_or_missing' : result.reason);
         return reply.send(TeamCredentialDirectMaterialWithdrawResponseV1Schema.parse({ status: 'withdrawn' }));
@@ -897,7 +884,7 @@ export function registerTeamCredentialResourceRoutes(
                 ...params.data,
                 cursor: queryData.cursor ?? null,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
-            }));
+            }), { transactionClass: "teams.credentials.direct-material.census" });
             if (!result.ok) {
                 if (result.reason === "team_authentication_required"
                     || result.reason === "team_authentication_policy_unavailable") return fail(reply, result.reason);
@@ -918,7 +905,7 @@ export function registerTeamCredentialResourceRoutes(
             sourceMemberKey: queryData.sourceMemberKey,
             cursor: queryData.cursor ?? null,
             authentication: readTeamOperationAuthenticationFromRequest(request),
-        }), { isolationLevel: "Serializable" /* Recipient material preparation composes resource, audience and recipient epoch currentness. */ });
+        }), { transactionClass: "teams.credentials.direct-material.prepare", isolationLevel: "Serializable" /* Recipient material preparation composes resource, audience and recipient epoch currentness. */ });
         if (!result.ok) {
             if (result.reason === "team_authentication_required"
                 || result.reason === "team_authentication_policy_unavailable") return fail(reply, result.reason);
@@ -960,7 +947,7 @@ export function registerTeamCredentialResourceRoutes(
             const result = await inTx(tx => readManagedNativeCredentialBindingForGuestInTx(tx, {
                 actorAccountId: request.userId, homeId, request: native.data,
                 authentication: readSessionAccessAuthenticationFromRequest(request),
-            }), { isolationLevel: 'Serializable' });
+            }), { transactionClass: "teams.credentials.native-binding.read", isolationLevel: 'Serializable' });
             return reply.send(TeamCredentialNativeBindingReadResponseV1Schema.parse(result));
         }
         const body = TeamCredentialDirectMaterialOpenRequestV1Schema.safeParse(request.body);
@@ -1018,7 +1005,7 @@ export function registerTeamCredentialResourceRoutes(
                 },
             sessionAuthentication: readSessionAccessAuthenticationFromRequest(request),
             authentication: readTeamOperationAuthenticationFromRequest(request),
-        }), { isolationLevel: "Serializable" /* Material disclosure composes access, source version and recipient encryption epoch. */ });
+        }), { transactionClass: "teams.credentials.direct-material.open", isolationLevel: "Serializable" /* Material disclosure composes access, source version and recipient encryption epoch. */ });
         if (!result.ok) {
             if (result.outcome === "operation_error") return fail(reply, result.error);
             if (result.reason === 'team_seat_required') return reply.code(403).send({ error: result.reason });
@@ -1089,7 +1076,7 @@ export function registerTeamCredentialResourceRoutes(
                 await publishTeamCredentialMaterialChangedInTx(tx, { teamId: params.data.teamId });
             }
             return { ok: true as const, results: itemResults };
-        }, { isolationLevel: "ReadCommitted" /* Complete batch Account admission precedes the Team guard and fresh tuple currentness checks. */ });
+        }, { transactionClass: "teams.credentials.direct-material.upsert", isolationLevel: "ReadCommitted" /* Complete batch Account admission precedes the Team guard and fresh tuple currentness checks. */ });
         if (!results.ok) return fail(reply, results.error);
         return reply.send(TeamCredentialDirectMaterialUpsertResponseV1Schema.parse({ results: results.results }));
     });
@@ -1252,12 +1239,11 @@ export function registerTeamCredentialResourceRoutes(
             sourceRows.readinessResources,
             new Map(sourceRows.readinessResources.map(resource => [resource.id, resource])),
         );
-        const capabilitiesByResourceId = new Map(
-            sourceRows.page.resources.map(row => [row.id, row.capabilities] as const),
-        );
+        const rowsById = new Map(sourceRows.page.resources.map(row => [row.id, row] as const));
         return reply.send(TeamCredentialSourceResourceListOutputV1Schema.parse({
             resources: enriched.map(resource => ({
                 id: resource.id,
+                team: rowsById.get(resource.id)?.team ?? null,
                 displayName: resource.displayName,
                 enabled: resource.enabled,
                 revision: resource.revision,
@@ -1267,7 +1253,7 @@ export function registerTeamCredentialResourceRoutes(
                 brokerPresentation: resource.brokerPresentation,
                 readiness: resource.readiness,
                 recoveryAction: resource.recoveryAction,
-                capabilities: capabilitiesByResourceId.get(resource.id) ?? resource.capabilities,
+                capabilities: rowsById.get(resource.id)?.capabilities ?? resource.capabilities,
                 createdAt: resource.createdAt,
                 updatedAt: resource.updatedAt,
             })),
@@ -1591,7 +1577,8 @@ export function registerTeamCredentialResourceRoutes(
         return reply.send({ resourceId: result.resourceId, revision: result.revision });
     });
 
-    routes.post(homeDomainActionPathForMethod("teams.credentials.usage.query", "POST"), {
+    routes.post(homeDomainActionPathForMethod(TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1, "POST"), {
+        config: { allowAdmittedRemoteMcpAction: TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1 },
         preHandler: app.authenticate, attachValidation: true,
         schema: { body: TeamCredentialUsageQueryInputV1Schema, response: { 200: TeamCredentialUsageQueryResultV1Schema, ...errors } },
     }, async (request, reply) => {

@@ -15,8 +15,9 @@ import {
 } from '../crypto/accountScopedCipherEnvelope.js';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
-import { StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { projectNativeJsonValueForTransport, StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { measurePluginJsonUtf8Bytes, measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '../plugins/contributions/strictJsonValue.js';
+import type { savedProviderDescribeTargetV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import type { ActionExecuteResult } from './actionExecutionResult.js';
 import { projectDeploymentReadAdmissionV1 } from '../deployments/deploymentReadAdmissionV1.js';
 import { projectDeploymentPreparationAdmissionV1 } from '../deployments/deploymentPreparationAdmissionV1.js';
@@ -51,6 +52,7 @@ import {
   projectExternalActionDeploymentMetadataReceiptIdV1, projectExternalActionDeploymentStopReceiptV1,
   projectExternalActionProjectSessionDefaultsAdmissionV1,
   projectExternalActionProjectSourceCheckoutIdV1,
+  projectExternalActionProjectSourceSetupReadV1,
   projectExternalActionInPlaceWorkspaceIdV1,
   projectExternalActionGitHubAppCloneSelectionV1,
   projectExternalActionTerminalSessionEnvelopeIdV1,
@@ -107,12 +109,13 @@ type Material = ExternalActionEncryptionMaterialV2;
 
 export type ExternalActionInvocationMaterialV2 = Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>;
 
-/** Switched foreign Actions use the existing invocation frame and an installation-sealed key. */
+/** Foreign saved Describe uses an installation-sealed invocation even before the Account write switch. */
 export function usesRecipientSealedExternalActionTransportV2(input: Readonly<{
   foreignCustodian: boolean;
   writePolicy: AdmittedAccountWritePolicy;
+  savedProviderDescribe?: ReturnType<typeof savedProviderDescribeTargetV1>;
 }>): boolean {
-  return input.foreignCustodian && input.writePolicy.writeRule === 'current';
+  return input.foreignCustodian && (input.writePolicy.writeRule === 'current' || input.savedProviderDescribe !== undefined);
 }
 
 export function prepareRecipientSealedExternalActionTransportV2(
@@ -154,8 +157,10 @@ function frameOf(ciphertext: string): AccountScopedWriteRule {
   return ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX) ? 'current' : 'predecessor';
 }
 
-export function isExternalActionInvocationTransportFrameV2(ciphertext: string): boolean {
-  return frameOf(ciphertext) === 'predecessor'
+export function isExternalActionInvocationTransportFrameV2(
+  ciphertext: string, writeRule: AccountScopedWriteRule = 'predecessor',
+): boolean {
+  return frameOf(ciphertext) === writeRule
     && readAccountScopedCiphertextKindByte(ciphertext, 'canonical') === getAccountScopedBlobKindByte(kind);
 }
 
@@ -194,7 +199,8 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(params.machineServiceLogsGeneration ? { machineServiceLogsGeneration: params.machineServiceLogsGeneration } : {}),
     ...(params.registryThemeContent ? { registryThemeContent: params.registryThemeContent } : {}),
     ...(params.selectedActionInputDigest ? { selectedActionInputDigest: params.selectedActionInputDigest } : {}) };
-  const payload = RequestSchema.parse({ ...params.binding, v: 2, direction: 'request', input: params.input, ...operands,
+  const payload = RequestSchema.parse({ ...params.binding, v: 2, direction: 'request',
+    input: projectNativeJsonValueForTransport(params.input), ...operands,
     ...(params.apiTokenContentAccess ? { apiTokenContentAccess: params.apiTokenContentAccess } : {}) });
   // Independently keyed invocations use their existing transport frame.
   const writeRule = params.writePolicy === 'invocation' ? 'predecessor' : params.writePolicy.writeRule;
@@ -221,6 +227,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   const deploymentNativeAdmission = projectDeploymentNativeAdmissionV1(payload.actionId, payload.input);
   const registryAppUpdateAdmission = projectRegistryAppUpdateAdmissionV1(payload.actionId, payload.input);
   const projectSessionDefaultsAdmission = projectExternalActionProjectSessionDefaultsAdmissionV1(payload.actionId, payload.input);
+  const projectSourceSetupRead = projectExternalActionProjectSourceSetupReadV1(payload.actionId, payload.input);
   const projectSourceCheckoutId = projectExternalActionProjectSourceCheckoutIdV1(payload.actionId, payload.input);
   const inPlaceWorkspaceId = 'credentialId' in params.binding && payload.target.kind === 'machine'
     ? projectExternalActionInPlaceWorkspaceIdV1(payload.actionId, payload.input) : undefined;
@@ -267,6 +274,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(registryAppUpdateAdmission ? { registryAppUpdateAdmission } : {}),
     ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),
     ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
+    ...(projectSourceSetupRead === undefined ? {} : { projectSourceSetupRead }),
     ...(inPlaceWorkspaceId === undefined ? {} : { inPlaceWorkspaceId }),
     ...(gitHubAppCloneSelection === undefined ? {} : { gitHubAppCloneSelection }),
     ...(payload.actionId === 'approval.request.decide'
@@ -396,6 +404,8 @@ export function openExternalActionRequestV2(params: Readonly<{
     if (!sameStrictJsonValue(sessionDefaults, envelope.projectSessionDefaultsAdmission)) return refused();
     if (projectExternalActionProjectSourceCheckoutIdV1(decoded.data.actionId, decoded.data.input)
       !== envelope.projectSourceCheckoutId) return refused();
+    if (!sameStrictJsonValue(projectExternalActionProjectSourceSetupReadV1(decoded.data.actionId, decoded.data.input),
+      envelope.projectSourceSetupRead)) return refused();
     phase = 'in_place_workspace_admission';
     if (envelope.inPlaceWorkspaceId !== undefined && (!('credentialId' in params.binding) || decoded.data.target.kind !== 'machine'
       || projectExternalActionInPlaceWorkspaceIdV1(decoded.data.actionId, decoded.data.input) !== envelope.inPlaceWorkspaceId)) return refused();

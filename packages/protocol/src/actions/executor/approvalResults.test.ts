@@ -58,6 +58,25 @@ describe('approval origin currentness diagnostics', () => {
 
 
 describe('settled approval effect evidence', () => {
+  it('retains a pixel-free Computer capture receipt while returning the live frame', () => {
+    const actionId = 'computer.capture';
+    const target = { kind: 'display', displayId: 'display-1' };
+    const actionArgs = { machineId: 'machine', target, sourceId: 'source' };
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2,
+      createdBy: { surface: 'system' }, requestedSurface: 'voice', actionId, actionArgs, summary: 'Capture',
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'voice', caller: { kind: 'host' },
+        serverId: 'home', accountId: 'requester', actionId, requestId: 'capture' },
+      decision: { kind: 'approve', decidedAtMs: 2 } });
+    const receipt = { status: 'captured', target, sourceId: 'source', captureId: 'capture',
+      geometry: { captureWidth: 40, captureHeight: 30, nativeWidth: 80, nativeHeight: 60,
+        originX: 0, originY: 0, scaleX: 2, scaleY: 2, crop: { x: 0, y: 0, width: 80, height: 60 } } };
+    const exec = { ok: true as const, result: { ...receipt, frame: { mimeType: 'image/png', base64: 'cG5n' } } };
+    const settled = projectSettledApprovalExecution({ request, actionId, exec, dispatchEffectAttempted: true, executedAtMs: 3 });
+    expect(settled.exec).toEqual(exec);
+    expect(settled.request.execution).toEqual({ ok: true, executedAtMs: 3, result: receipt });
+    expect(buildActionExecuteResultFromRecordedApprovalExecution(settled.request)).toEqual({ ok: true, result: receipt });
+  });
+
   it('retains the native resize outcome through approval settlement and recorded replay', () => {
     const actionId = 'machines.managed.resize';
     const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2,

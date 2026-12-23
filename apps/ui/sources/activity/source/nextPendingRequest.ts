@@ -26,6 +26,8 @@ export async function nextPendingRequest(params: Readonly<{
     inbox: Pick<InboxModel, 'items' | 'actionOperationEntries'>;
     nowMs: number;
     excluding?: SessionAddress | null;
+    /** The open approvals the excluded Session already shows. */
+    onScreenApprovalIds?: ReadonlySet<string>;
     /** The Inbox item just decided, which may still read as waiting until its owner's projection catches up. */
     excludingItem?: InboxItemFocus | null;
     signal?: AbortSignal;
@@ -33,7 +35,7 @@ export async function nextPendingRequest(params: Readonly<{
     if (params.signal?.aborted) return { kind: 'unavailable', reason: 'cancelled' };
     if (!params.source.isDataReady) return { kind: 'unavailable', reason: 'not_ready' };
     const decided = findInboxItemForFocus(params.inbox.items, params.excludingItem ?? null);
-    const items = selectInboxItemsForView(params.inbox.items, 'needs_you', params.excluding).filter(item => item !== decided);
+    const items = selectInboxItemsForView(params.inbox.items, 'needs_you', params.excluding, params.onScreenApprovalIds).filter(item => item !== decided);
     const candidates = buildPendingNavigationFromSource(params);
     let unavailableCount = 0;
     for (const item of items) {

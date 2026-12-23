@@ -23,6 +23,35 @@ const configs = [
   'apps/server/vitest.ui.integration.config.ts',
 ];
 
+test('test Home keeps only the routed checkout’s borrowed dependency root', () => {
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { realpathSync } from 'node:fs';
+    import { dirname, join } from 'node:path';
+    import { resolveRuntimeDependencyRoots } from './packages/cli-common/workspaceRuntimeDependencies.mjs';
+    import { installTestHomeEnvironment } from './scripts/testing/testHomeEnvironment.mjs';
+    const root = realpathSync(process.cwd());
+    const lender = join(dirname(root), 'worker-install');
+    for (const [borrowed, checkout] of [['1', root], ['0', root], ['1', dirname(root)]]) {
+      Object.assign(process.env, {
+        HAPPIER_ROUTED_VALIDATION_BORROWED: borrowed, HAPPIER_STACK_REPO_DIR: checkout,
+        HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: lender, HAPPIER_STACK_NAME: 'ambient',
+        HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR: dirname(root),
+      });
+      const home = installTestHomeEnvironment();
+      try {
+        const admitted = borrowed === '1' && checkout === root;
+        assert.equal(resolveRuntimeDependencyRoots({ physicalApprovedRoot: root }).dependencyRootDir, admitted ? lender : undefined);
+        assert.deepEqual(resolveRuntimeDependencyRoots({ physicalApprovedRoot: dirname(root) }), {});
+        assert.equal(process.env.HAPPIER_STACK_NAME, undefined);
+        assert.equal(process.env.HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR, undefined);
+      } finally { home.cleanup(); }
+    }
+  `], { cwd: repoRoot, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test('an isolated user Home can be the native process working directory', () => {
   const home = createTestHomeEnvironment();
   try {
@@ -129,14 +158,14 @@ test('package harnesses isolate even a configuration import before worker setup'
         // Vitest installs config.env before loading setup-file dependencies.
         // Deliberately capture configuration before any worker setup/reload.
         Object.assign(process.env, ctx.config.env);
-        const { configuration } = await ctx.vite.ssrLoadModule(resolve(repoRoot, 'apps/cli/src/configuration.ts'));
+        const { configuration } = await ctx.import(resolve(repoRoot, 'apps/cli/src/configuration.ts'));
         assertTestHomePath(configuration.happyHomeDir);
         writeFileSync(join(configuration.happyHomeDir, 'fixture-write'), 'disposable fixture', { flag: 'wx' });
         assert.deepEqual(readdirSync(sentinel.root).filter(name => name !== '.happier-test-temp-owner'), [], config);
         assert.notEqual(configuration.happyHomeDir, sentinel.root, config);
         if (config === 'apps/cli/vitest.config.ts') {
           process.env.HAPPIER_TEST_HOME_ROOT = join(configuration.happyHomeDir, 'different-root');
-          await assert.rejects(ctx.vite.ssrLoadModule(resolve(repoRoot, 'apps/cli/src/vitestHomeGuard.ts')), /escaped its disposable/);
+          await assert.rejects(ctx.import(resolve(repoRoot, 'apps/cli/src/vitestHomeGuard.ts')), /escaped its disposable/);
         }
       } finally {
         await ctx.close();

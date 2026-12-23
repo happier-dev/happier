@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { View } from 'react-native';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { useRouter } from 'expo-router';
 import { PluginUiSurfaceNoticeContext } from '@happier-dev/plugin-ui/advanced';
 
@@ -29,7 +29,14 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 /** The surrounding surface already presents the Machines card's add recovery. */
 export const WidgetMachineAddRecoveryContext = React.createContext(false);
 
-export function WidgetMachineNoticeBoundary(props: Readonly<{ testID: string; children: React.ReactNode; missingMachineReason?: string }>): React.ReactElement {
+export function WidgetMachineNoticeBoundary(props: Readonly<{
+    testID: string;
+    /** A body that reports its own height does so through the function it is given. */
+    children: React.ReactNode | ((reportBodyHeight: ((height: number) => void) | undefined) => React.ReactNode);
+    missingMachineReason?: string;
+    /** The room the body asks for, with this boundary's line above it included. */
+    onIntrinsicHeightChange?: (height: number) => void;
+}>): React.ReactElement {
     const surroundingAddRecovery = React.useContext(WidgetMachineAddRecoveryContext);
     const [source, setSource] = React.useState<WidgetFrameBodyNoticeSource | null>(null);
     const [attempt, setAttempt] = React.useState(0);
@@ -64,6 +71,7 @@ export function WidgetMachineNoticeBoundary(props: Readonly<{ testID: string; ch
         <SurfaceStateCard
             kind="unavailable"
             replacesContent
+            ownsWidgetAction
             scene="noMachines"
             testID={`${props.testID}-machine-required`}
             title={needsMachineTitle}
@@ -82,9 +90,26 @@ export function WidgetMachineNoticeBoundary(props: Readonly<{ testID: string; ch
     const commands = useCurrentUiContextLocalCommands(sentence !== null && !claimed && !suppressedAdd
         ? [{ key: 'recovery', title: recovery.label, invoke: recovery.onPress }] : [],
     { contextKey: props.testID, unbound: 'local' });
+    // The line stands above the body, so a frame sized to the body's own height would cut the body's foot by the line's.
+    const { onIntrinsicHeightChange } = props;
+    const bodyHeight = React.useRef<number | null>(null);
+    const lineHeight = React.useRef(0);
+    const reportBodyHeight = React.useCallback((height: number) => {
+        bodyHeight.current = height;
+        onIntrinsicHeightChange?.(height + lineHeight.current);
+    }, [onIntrinsicHeightChange]);
+    const setLineHeight = React.useCallback((height: number) => {
+        if (lineHeight.current === height) return;
+        lineHeight.current = height;
+        if (bodyHeight.current !== null) onIntrinsicHeightChange?.(bodyHeight.current + height);
+    }, [onIntrinsicHeightChange]);
+    const showsLine = sentence !== null && !claimed && !replacement;
+    React.useEffect(() => { if (!showsLine) setLineHeight(0); }, [showsLine, setLineHeight]);
     return (
         <WidgetFrameBodyNoticeContext.Provider value={lend}>
             {sentence === null || claimed ? null : replacement ?? (
+                <View testID={`${props.testID}-machine-notice-room`}
+                    onLayout={(event: LayoutChangeEvent) => setLineHeight(event.nativeEvent.layout.height)}>
                 <SurfaceStateCard
                     testID={`${props.testID}-machine-notice`}
                     kind="unavailable"
@@ -93,10 +118,12 @@ export function WidgetMachineNoticeBoundary(props: Readonly<{ testID: string; ch
                     action={suppressedAdd ? undefined : { ...recovery, onPress: () => { void commands.invoke('recovery'); } }}
                     accessibilitySemantics="status"
                 />
+                </View>
             )}
             <PluginUiSurfaceNoticeContext.Provider value={surfaceNotice}>
                 <View testID={`${props.testID}-body`} style={bodyStyle}>
-                    <React.Fragment key={attempt}>{props.children}</React.Fragment>
+                    <React.Fragment key={attempt}>{typeof props.children === 'function'
+                        ? props.children(onIntrinsicHeightChange ? reportBodyHeight : undefined) : props.children}</React.Fragment>
                 </View>
             </PluginUiSurfaceNoticeContext.Provider>
         </WidgetFrameBodyNoticeContext.Provider>

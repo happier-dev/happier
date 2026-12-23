@@ -449,16 +449,16 @@ it('reads bodyless setup notices and preserves the attached copy until candidate
   const { readMachinePresetRevisionsSnapshot } = await import('@/sync/engine/machines/machinePresetsResource');
   const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
   expect(getServerProfileById(serverId)?.serverIdentityId).toBe('srv_preset_headers');
-  await waitForHomeGovernance(() => expect(readMachinePresetRevisionsSnapshot(serverId, 'srv_preset_headers'))
+  await waitForHomeGovernance(() => expect(readMachinePresetRevisionsSnapshot(serverId, 'srv_preset_headers', undefined, { presetIds: ['archived', 'changed', 'missing', 'renamed'] }))
     .toMatchObject({ loading: false, error: null }));
-  await waitForHomeGovernance(() => expect(readMachinePresetRevisionsSnapshot(serverId, 'srv_preset_headers', 'owner'))
+  await waitForHomeGovernance(() => expect(readMachinePresetRevisionsSnapshot(serverId, 'srv_preset_headers', 'owner', { presetIds: ['archived', 'changed', 'missing', 'renamed'] }))
     .toMatchObject({ loading: false, error: null }));
   await waitForHomeGovernance(() => expect(hook.getCurrent().presetUpdates).toEqual([
     { kind: 'changed', presetId: 'changed', presetRevision: 5, setupRevision: 2 },
     { kind: 'unavailable', presetId: 'archived', reason: 'preset_archived' },
     { kind: 'unavailable', presetId: 'missing', reason: 'preset_not_found' },
   ]));
-  expect(reads).toEqual([{ homeId: 'srv_preset_headers', projection: 'revisions', includeArchived: true }]);
+  expect(reads).toEqual([{ homeId: 'srv_preset_headers', projection: 'revisions', includeArchived: true, ids: ['archived', 'changed', 'missing', 'renamed'] }]);
   const notices = hook.getCurrent().presetUpdates;
   const { invalidateMachinePresets } = await import('@/sync/engine/machines/machinePresetsResource');
   await act(async () => { invalidateMachinePresets(serverId); });
@@ -498,7 +498,7 @@ it('reads bodyless setup notices and preserves the attached copy until candidate
   const headerReadsBeforeInvalidation = reads.length;
   await act(async () => { invalidateMachinePresets(serverId); });
   await waitForHomeGovernance(() => expect(reads).toHaveLength(headerReadsBeforeInvalidation + 1));
-  await waitForHomeGovernance(() => expect(readMachinePresetRevisionsSnapshot(serverId, 'srv_preset_headers', 'owner'))
+  await waitForHomeGovernance(() => expect(readMachinePresetRevisionsSnapshot(serverId, 'srv_preset_headers', 'owner', { presetIds: ['archived', 'changed', 'missing', 'renamed'] }))
     .toMatchObject({ loading: false, error: null }));
   expect(reads.every(input => input && typeof input === 'object' && 'projection' in input && input.projection === 'revisions')).toBe(true);
   const mountedPlansBeforeReview = harness.requests.filter(request => request.path === '/v1/actions/machines.setup.plan').length;
@@ -895,7 +895,7 @@ async function answerSetupApplyAuthorization(home: string, token: string) {
 }
 
 describe('Machine → Setup tab (P-M1)', () => {
-  it.each(['running', 'succeeded', 'absent', 'different request'] as const)(
+  it.each(['running', 'succeeded', 'absent', 'different request', 'refused'] as const)(
     'reconciles an unacknowledged Apply against the exact admitted operation (%s)', async retained => {
       const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
       actionOperationStore.reset();
@@ -922,11 +922,21 @@ describe('Machine → Setup tab (P-M1)', () => {
       const account = await captureLazyActionAccountContext(home);
       onTestFinished(() => account.dispose());
       await answerSetupApplyAuthorization(home, account.credentials.token);
+      const refusal = {
+        ok: false as const,
+        errorCode: 'template_domain_required',
+        error: 'template_domain_required',
+        details: { key: 'SERVICE_URL_ADMIN' },
+        effectAttempted: false,
+      };
       harness.answer(home, '/v1/actions/machines.setup.apply', { select: input => {
         const authorization = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(input);
         const request = ExternalActionRequestEnvelopeV1Schema.parse(authorization.success ? authorization.data.envelope : input);
         expect(request.target).toEqual({ kind: 'machine', machineId: 'devbox' });
         requestId = request.requestId;
+        if (retained === 'refused') return { body: ExternalActionResponseEnvelopeV1Schema.parse({
+          v: 1, actionId, requestId, execution: { ...refusal, requestId },
+        }) };
         return { dispatchThenFail: true };
       } });
       const reads: unknown[] = [];
@@ -966,6 +976,13 @@ describe('Machine → Setup tab (P-M1)', () => {
       await act(async () => { await hook.getCurrent().apply(); });
       expect(requestId).toEqual(expect.any(String));
       expect(harness.requests.filter(request => request.path === '/v1/actions/machines.setup.apply')).toHaveLength(1);
+      if (retained === 'refused') {
+        expect(hook.getCurrent().failure).toMatchObject({
+          during: 'apply', code: refusal.errorCode, failure: { ...refusal, requestId },
+        });
+        expect(reads).toEqual([]);
+        return;
+      }
       if (retained === 'running' || retained === 'succeeded') {
         expect(hook.getCurrent().failure).toBeNull();
         await waitForHomeGovernance(() => expect(hook.getCurrent().operation?.snapshot).toMatchObject({

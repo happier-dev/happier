@@ -10,5 +10,10 @@
   "channels.discord.setup.description": "Wähle den Connected Account des Discord-Bots aus, der verifiziert werden soll.",
   "channels.discord.setup.submit": "Bot verifizieren",
   "channels.discord.setup.credential": "Discord-Bot-Account",
-  "channels.discord.setup.credential.description": "Wähle den vorhandenen Connected Account des Discord-Bots aus; Bot-Token werden hier niemals eingegeben."
+  "channels.discord.setup.credential.description": "Wähle den vorhandenen Connected Account des Discord-Bots aus; Bot-Token werden hier niemals eingegeben.",
+  "plugins.channel.discord.actions.notifications.setup": "Ziel für Discord-Benachrichtigungen auswählen",
+  "plugins.channel.discord.actions.discord.prepare-bot": "Discord-Kanäle einrichten",
+  "plugins.channel.discord.actions.discord.inspect-connection": "Discord-Verbindung testen",
+  "plugins.channel.discord.actions.discord.choose-channel": "Discord-Ziel ermitteln",
+  "plugins.channel.discord.actions.discord.resolve-user": "Discord-Mitglied ermitteln"
 }

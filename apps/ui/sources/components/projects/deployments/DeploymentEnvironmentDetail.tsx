@@ -8,6 +8,7 @@ import { useDeploymentReferenceFacts } from './useDeploymentReferenceFacts';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { useResourceAutomationsSectionDeferred } from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { isSameDeploymentName } from './DeploymentEnvironmentCollection';
+import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { REVEAL_DELAY_MS, useSettingReveal } from '@/components/settings/shell/SettingRow';
@@ -20,7 +21,8 @@ import type {
   DeploymentReadControllerV1,
   DeploymentReadDemandV1,
 } from '@happier-dev/deployments';
-import type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentReceiptHeaderV1, DeploymentSecretRecipientV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { describeSecretsSent } from './deploymentSecretRecipients';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
@@ -110,12 +112,14 @@ import {
   deploymentEnvironmentHealthPresentation,
   deploymentHealthFact,
   deploymentEnvironmentAttention,
+  deploymentEnvironmentHealthKind,
   deploymentMissingHealthCheckDetail,
   deploymentAttentionLeaves,
   deploymentPreviewAvailability,
   deploymentReadIssue,
   keptForRollbackValue,
   readDeploymentRefusalRecovery,
+  readManagedDatabaseBackupRebind,
   deploymentCardRunWords,
 } from './deploymentPresentation';
 import {
@@ -197,6 +201,8 @@ import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollec
 import { type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { MachineServiceRowV1 } from '@happier-dev/protocol';
 import { DeploymentAdminLogin } from './DeploymentAdminLogin';
+import type { DeploymentEnvironmentProposedServiceEditV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentPatchV1';
+import { DeploymentProposedServiceEditReview } from './DeploymentProposedServiceEditReview';
 import type { EnvironmentCompanionId } from '@/components/appShell/rightSidebar/detailNavigationItems';
 import { DeploymentReceiptLogBand } from './DeploymentStepLogs';
 import type { DeploymentReadLogs } from './useDeploymentStepLog';
@@ -215,6 +221,7 @@ const DeploymentSecretRequests = React.lazy(() => import('./DeploymentSecretRequ
 const DeploymentVariablesPanel = React.lazy(() => import('./DeploymentVariablesPanel').then(module => ({ default: module.DeploymentVariablesPanel })));
 const DeploymentDomainsPanel = React.lazy(() => import('./DeploymentDomainsPanel').then(module => ({ default: module.DeploymentDomainsPanel })));
 const DeploymentEnvironmentTelemetry = React.lazy(() => import('./DeploymentEnvironmentTelemetry').then(module => ({ default: module.DeploymentEnvironmentTelemetry })));
+const DeploymentEnvironmentSourceCapture = React.lazy(() => import('./DeploymentEnvironmentTelemetry').then(module => ({ default: module.DeploymentEnvironmentSourceCapture })));
 const DeploymentPermissionsPanel = React.lazy(() => import('./DeploymentPermissionsPanel').then(module => ({ default: module.DeploymentPermissionsPanel })));
 const DeploymentEnvironmentSettingsPanel = React.lazy(() => import('./DeploymentEnvironmentSettingsPanel').then(module => ({ default: module.DeploymentEnvironmentSettingsPanel })));
 const EnvironmentLogsCompanion = React.lazy(() => import('./EnvironmentLogsCompanion').then(module => ({ default: module.EnvironmentLogsCompanion })));
@@ -222,6 +229,7 @@ const EnvironmentLogsCompanion = React.lazy(() => import('./EnvironmentLogsCompa
 type EnvironmentTab = DeploymentEnvironmentTabV1;
 const noEnvironmentName = () => null;
 const RECENT_COUNT = 5;
+const OVERVIEW_HISTORY_LIMIT = 25;
 /** The newest log lines the deploy card's band holds (lab siaR3 Q8). */
 const RUN_LOG_LINES = 6;
 const NO_RUN_STEPS: readonly DeploymentStepV1[] = [];
@@ -279,6 +287,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       /** The Action owner's target-membership Actions (Delete environment, Link and Unlink target); absent where the page cannot write. */
       disposition?: Pick<ReturnType<typeof createDeploymentActions>, 'deleteEnvironment' | 'unlink' | 'teardown' | 'link' | 'setBindings'> | null;
       detachReview?: Readonly<{ targetLinkId: string; onOpened: () => void }>;
+      proposedServiceEdit?: DeploymentEnvironmentProposedServiceEditV1 | null;
+      onDismissProposedServiceEdit?: () => void;
       /** The Environment was deleted: the page leaves it. */
       onDeleted?: () => void;
       /** Opens where a refused press's typed recovery leads (the Source, Variables, Machines…), as the receipt does. */
@@ -377,9 +387,9 @@ export const DeploymentEnvironmentDetail = React.memo(
     // The header still uses recent attempts for Roll back, Build logs, removal review and first-deploy placement.
     const needsHistory = overview || settings || activeId !== null || detail?.environment.deletedAtMs !== undefined
       || !!props.readLogs || !!props.disposition || !!props.deploy;
-    // History's unfiltered page also serves the header. Other tabs read only actual attempts.
+    // History's unfiltered page also serves the header. Other tabs read only a bounded prefix of actual attempts.
     const history = useDeploymentHistory(needsHistory ? props.controller : null, props.environmentId, props.demand,
-      tab === 'history' ? undefined : { attemptsOnly: true });
+      tab === 'history' ? undefined : { attemptsOnly: true, limit: OVERVIEW_HISTORY_LIMIT });
     // The running release's addresses are read only for Variables that point at another service.
     const referencesOpen = tab === 'variables' && runtime?.targetKind === 'ownServer' && isDeploymentReadDemandActiveV1(props.demand)
       && (detail?.content?.bindings.some(binding => binding.purpose === 'variable' && binding.source.kind === 'reference') ?? false);
@@ -601,6 +611,20 @@ export const DeploymentEnvironmentDetail = React.memo(
       void refreshEnvironment();
     }, [refreshEnvironment]);
 
+    if (tab === 'telemetry' && props.lifetime && !detail?.content && detail?.environment.deletedAtMs === undefined) {
+      const loading = <SurfaceStateCard kind="loading" title={t('common.loading')} />;
+      return <ItemList testID="project-deployments.environment.state">
+        <EnvironmentPageNavigation navigation={navigation} phone={props.phone} onSelect={selectPage} />
+        <React.Suspense fallback={loading}>
+          <DeploymentEnvironmentSourceCapture lifetime={props.lifetime} environmentId={props.environmentId}
+            projectSourceId={props.controller?.scope.projectSourceId}
+            active={props.demand.mounted && props.demand.visible}
+            fallback={environment.snapshot.status === 'loading' ? loading : <SurfaceStateCard kind="unavailable"
+              title={t('deploymentTelemetry.unavailable.title')} diagnosticCode={environment.snapshot.failure?.code} />} />
+        </React.Suspense>
+      </ItemList>;
+    }
+
     if (!detail) {
       // Shaped like the page while the Environment read settles (R5); a failed read is one card with Retry.
       if (environment.snapshot.status !== 'unavailable') {
@@ -626,7 +650,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           ) : (
             <SurfaceStateCard
               kind="loading"
-              title={t('projects.deployments.loading')}
+              title={t('common.loading')}
             />
           )}
         </ItemList>
@@ -861,6 +885,8 @@ export const DeploymentEnvironmentDetail = React.memo(
     };
     const deployBlocked =
       deploying ||
+      // A deploy that still runs holds the next one, whoever started it and wherever this page was opened from.
+      runningAttemptId !== null ||
       offline ||
       reviewPending ||
       (outcome?.kind === 'refused' && outcome.reason === 'unsupported');
@@ -884,12 +910,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           />
         }
         loading={deploying}
-        disabled={
-          deploying ||
-          offline ||
-          reviewPending ||
-          (outcome?.kind === 'refused' && outcome.reason === 'unsupported')
-        }
+        disabled={deployBlocked}
         onPress={() => {
           void pressDeploy();
         }}
@@ -1000,6 +1021,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             cancel: props.cancel ?? null, review, onOpenReceipt: props.onOpenReceipt,
             onHistory: () => onNavigate({ tab: 'history', section: null }) },
           onApproval: review.request,
+          closeBrokerGrants: disposition.closeBrokerGrants,
           onDone: (outcome) => {
             if (outcome.kind !== 'deleted') return;
             if (outcome.nativeCleanupWarnings?.length) {
@@ -1098,6 +1120,10 @@ export const DeploymentEnvironmentDetail = React.memo(
         ...(props.onOpenRecoveryDestination ? { onOpenRecoveryDestination: props.onOpenRecoveryDestination } : {}),
       });
     } : null;
+    const previewRepository = readProjectSourceRepositoryIdentityV1(projectSource.source?.source.repository)
+      ?? props.workspaceRef?.repositoryIdentity;
+    const checkPreviewRepositoryAccess = openPlatform && platform && runtimeContent?.repositoryAccess?.status === 'needsGitAccess'
+      ? () => openPlatform(platform.key) : undefined;
     // Restore a backup: the pre-migration dump the serving deploy kept, read from the active receipt the page
     // already holds. The restore Action decides admission at each press.
     const servingReceipt = activeReceipt;
@@ -1485,7 +1511,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         case 'catalogUpdate': {
           if (catalogUpdatePending) return (
             <SurfaceStateCard testID="project-deployments.environment.attention.catalogUpdate.loading"
-              size="line" kind="loading" title={t('projects.deployments.loading')} />
+              size="line" kind="loading" title={t('common.loading')} />
           );
           const upstream = catalogUpdate.upstream;
           const updateAvailable = upstream?.state === 'update_available';
@@ -1563,6 +1589,17 @@ export const DeploymentEnvironmentDetail = React.memo(
           {/* One attention slot under the tabs (R3): only the highest-precedence notice; lower ones stay in their rows. */}
           {attentionNotice}
           {maintenanceChange.outcome ? <DeployOutcomeBanner controller={maintenanceChange.banner} machine={machineLabel} copy="setting" /> : null}
+          {props.proposedServiceEdit ? (
+            <DeploymentProposedServiceEditReview
+              detail={detail}
+              proposedEdit={props.proposedServiceEdit}
+              updateEnvironment={props.environmentActions?.updateEnvironment ?? null}
+              onDeploy={deploy && availability.kind === 'ready' ? () => pressDeploy() : null}
+              review={review}
+              machine={machineLabel}
+              onDismiss={props.onDismissProposedServiceEdit ?? (() => {})}
+            />
+          ) : null}
           {tab === 'overview' ? (
             <>
               {settingsSection === 'databaseRecovery' && lifetime && previewActions && detail.environment.capabilities.manage ? (
@@ -1610,6 +1647,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                       // Serving on its Machine with no address: the same line and Add address the deploy result shows.
                       noAddress={!liveUrl && activeReceipt && !platformRef && !cardRun ? {
                         machine: machineLabel,
+                        healthy: deploymentEnvironmentHealthKind(detail.healthAggregate) === 'up',
                         onAddAddress: () => openTab('domains'),
                         testIDPrefix: 'project-deployments.environment.serving',
                       } : null}
@@ -1783,8 +1821,12 @@ export const DeploymentEnvironmentDetail = React.memo(
               ) : null}
               <DeploymentPendingRequest pending={detail.pendingDeployment} serverId={props.serverId} />
               {detail.content.definition.kind === 'repository' ? <DeploymentPullRequestDeploy
-                key={`${props.serverId}:${props.accountId}:${detail.environment.projectSourceId}:${projectSource.source?.source.revision ?? props.workspaceRef?.source?.revision}:${props.workspaceRef?.id}`}
+                key={`${props.serverId}:${props.accountId}:${environmentId}:${detail.environment.projectSourceId}:${projectSource.source?.source.revision ?? props.workspaceRef?.source?.revision}:${props.workspaceRef?.id}`}
                 workspaceRef={props.workspaceRef} projectSourceId={detail.environment.projectSourceId}
+                hostedPreview={platform?.findPreview && runtime && previewRepository && detail.environment.purpose === 'standard'
+                  ? { environmentId, targetLinkId: runtime.id, platformName: platform.title,
+                    repository: previewRepository, controller: props.controller, demand: props.demand,
+                    ...(openPlatform ? { onCheckGitAccess: () => openPlatform(platform.key) } : {}) } : undefined}
                 checkoutLedByVersion={active.snapshot.value?.content?.sourceIntent?.kind === 'repository'}
                 sourceRevision={projectSource.source?.source.revision ?? props.workspaceRef?.source?.revision ?? null}
                 compose={detail.content.definition.compose} serverId={props.serverId} accountId={props.accountId}
@@ -1927,6 +1969,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             <React.Suspense fallback={<PageLoadingRows testID="project-deployments.environment.domains.loading" />}>
             <DeploymentDomainsPanel
               environment={detail.environment}
+              onChooseController={detail.environment.capabilities.manage ? () => openTab('settings', 'controller') : undefined}
               builtInUrls={detail.builtInUrls ?? undefined}
               runtimeProjections={active.snapshot.value?.content?.ownServer?.approvedInputBasis.runtimeProjections}
               controller={props.controller}
@@ -1959,6 +2002,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           ) : tab === 'telemetry' ? (
             <React.Suspense fallback={<PageLoadingRows testID="project-deployments.environment.telemetry.loading" />}>
             <DeploymentEnvironmentTelemetry detail={detail} lifetime={props.lifetime ?? null} servingReceipt={activeReceipt}
+              announcedOfflineMachineId={attention?.kind === 'machineOffline' ? machineIds[0] : undefined}
               controller={props.controller} demand={props.demand}
               active={props.demand.mounted && props.demand.visible && props.demand.focused}
               environmentName={detail.content.name} onApproval={review.request} onChanged={onEnvironmentChanged} />
@@ -1993,6 +2037,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               onChangeMachine={runtime?.source.kind === 'host' && runtime.state === 'configured'
                 && !activeId && hasNoDeploymentHistory(runtime.id) ? openLink : null}
               onAddPlatform={openPlatform}
+              onCheckPreviewRepositoryAccess={checkPreviewRepositoryAccess}
               retainedBackup={openRestore ? retainedBackup : null}
               onRestore={openRestore}
               review={review}
@@ -2088,6 +2133,8 @@ function RailpackOverrideRecovery(props: Readonly<{
   </>;
 }
 
+const NO_SECRET_RECIPIENTS: readonly DeploymentSecretRecipientV1[] = Object.freeze([]);
+
 /**
  * What the last Deploy, Roll back or Cancel press led to, in one banner: a review still open, accepted work, or a
  * refusal. `placement="inline"` draws it inside the pinned bar a phone pressed from.
@@ -2101,10 +2148,15 @@ export function DeployOutcomeBanner(
     machineId?: string | null;
     copy?: 'deploy' | 'rollback' | 'promote' | 'cancel' | 'domain' | 'domainAdd' | 'setting';
     placement?: 'inline';
+    onRebindManagedDatabase?: () => void;
   }>,
 ) {
   const { placement, controller } = props;
   const { outcome } = controller;
+  const recipients = outcome?.kind === 'saved' ? outcome.secretRecipients : NO_SECRET_RECIPIENTS;
+  const recipientNames = useMachineDisplayNamesById(recipients.map(recipient => recipient.machineId));
+  const secretsSent = describeSecretsSent(recipients, recipientNames);
+  if (secretsSent) return <SurfaceStateCard testID="project-deployments.outcome.secrets-sent" size="line" kind="empty" iconName="lock" title={secretsSent} />;
   if (!outcome || !hasDeploymentPressAttention(controller, props.copy)) return null;
   const rollback = props.copy === 'rollback';
   const cancel = props.copy === 'cancel';
@@ -2147,6 +2199,8 @@ export function DeployOutcomeBanner(
     );
   }
   if (outcome.kind !== 'refused') return null;
+  const rebind = props.onRebindManagedDatabase
+    ? readManagedDatabaseBackupRebind(outcome.code, outcome.failure?.failureCause) : null;
   // Only Deploy has an image-build unsupported state; rollback, promote, cancel, settings and domain keep their own copy.
   const unsupported = outcome.reason === 'unsupported' && (props.copy ?? 'deploy') === 'deploy';
   const failure = outcome.failure ? presentActionFailureOutcome(outcome.failure, 'deployment') : null;
@@ -2187,7 +2241,7 @@ export function DeployOutcomeBanner(
           : 'danger'
       }
       title={
-        rollbackResponseUnavailable
+        rebind ? rebind.title : rollbackResponseUnavailable
           ? t('projects.deployments.receipt.rollbackResponseUnavailable')
           : needsReview
           ? t('projects.deployments.reviewWaitingTitle')
@@ -2208,7 +2262,7 @@ export function DeployOutcomeBanner(
                 : t('projects.deployments.deployFailedTitle')
       }
       description={
-        rollbackResponseUnavailable ? t('projects.deployments.receipt.rollbackResponseUnavailableBody')
+        rebind ? rebind.remedy : rollbackResponseUnavailable ? t('projects.deployments.receipt.rollbackResponseUnavailableBody')
           : unconfirmedSetting ? t('projects.deployments.settingChangeUnconfirmed')
           : canonicalReason ?? (ownDeploy ? typedRecovery?.remedy : recovery?.remedy) ?? (outcome.reason === 'permission'
           ? t('projects.deployments.managersOnly')
@@ -2223,8 +2277,9 @@ export function DeployOutcomeBanner(
               : leadsNowhere ? (failedReceipt ? undefined : t('projects.deployments.refusedBeforeLogs'))
               : failure?.reason ?? refusalConsequence(outcome.code))
       }
-      {...(rollbackResponseUnavailable
-        ? { action: { label: t('common.retry'), onPress: controller.retry } }
+      {...(rebind && props.onRebindManagedDatabase
+        ? { action: { label: rebind.label, onPress: props.onRebindManagedDatabase } }
+        : rollbackResponseUnavailable ? { action: { label: t('common.retry'), onPress: controller.retry } }
         : recovery?.nextAction.destination === 'review'
         ? { action: { label: recovery.nextAction.label, onPress: controller.retry } }
         : recovery && openRecovery ? { action: { label: recovery.nextAction.label,
@@ -2236,7 +2291,7 @@ export function DeployOutcomeBanner(
       // The typed code is for support; the sentence says what it left. When the typed remedy is the sentence, the
       // stored recovery line would only repeat or contradict it.
       details={failure ? failure.technicalDetails.filter(line => !(line.key === 'failure-remedy'
-        && (unconfirmedSetting || leadsNowhere || ((recovery || ownDeploy) && !canonicalReason))))
+        && (rebind || unconfirmedSetting || leadsNowhere || ((recovery || ownDeploy) && !canonicalReason))))
         .map(line => `${line.label}: ${line.value}`) : unconfirmedSetting ? undefined : [outcome.code]}
     />
   );

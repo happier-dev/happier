@@ -1,9 +1,10 @@
+import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import type { HomeAuthEntryRefusal } from '@/auth/entry/authEntryClient';
 import type { OrganizationPolicyField } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { getAuthProvider } from '@/auth/providers/registry';
-import { describeHomeAuthenticationAction, describeHomeAuthEntryRefusal } from '@/components/account/auth/homeAuthenticationActionPresentation';
+import { describeHomeAuthenticationAction, describeHomeAuthEntryRefusal, type HomeAuthenticationCertificate } from '@/components/account/auth/homeAuthenticationActionPresentation';
 import { describeUnreachableHome } from '@/components/homes/add/homeConnectPresentation';
 import type { RelayRetentionDisclosureModel } from '@/components/onboarding/unauthShell/RelayRetentionDisclosure';
 import type { OrganizationPolicyManagedDisplay } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
@@ -17,6 +18,8 @@ type Action = Readonly<{
     title: string;
     pendingTitle?: string;
     subtitle?: string;
+    browserChoice?: string;
+    certificateSource?: 'device';
     primary?: boolean;
     presentation?: 'pill' | 'link';
     iconName?: IconName;
@@ -25,6 +28,7 @@ type Action = Readonly<{
 
 /** One way in on a Home's single list (lab home-signin-1204): its row, and what the step's footer says when it is chosen. */
 type Way = Readonly<{
+    id: string;
     index: number;
     display: Action & Readonly<{ tag?: string }>;
     /** The step's one primary while this way is chosen ("Sign in with key", "Create account"). */
@@ -46,7 +50,7 @@ type Notice = Readonly<{
 /** Display-only payload shared by live Welcome and the opening window. */
 /** The facts about the Home a welcome is for: the focused Home's entry options, or one exact Home's catalog. */
 export type WelcomeHomeFacts = Pick<AuthEntryOptions, 'homeLabel' | 'homeName' | 'serverAvailability' | 'showAuthActions'
-    | 'authenticationActions' | 'isPersonalHome' | 'retentionDisclosure' | 'authEntryUnavailable' | 'authEntryRefusal'>;
+    | 'authenticationActions' | 'isPersonalHome' | 'retentionDisclosure' | 'authEntryUnavailable' | 'authEntryRefusal' | 'certificateFailure'>;
 
 export type WelcomeEntryViewModel = Readonly<{
     /** The one quiet line naming the Home this welcome belongs to, above its heading (a Home reached by address). */
@@ -104,6 +108,7 @@ function describeAction(
     model: WelcomeEntryModel,
     home: string,
     service: string,
+    homeCertificate?: HomeAuthenticationCertificate | null,
 ): Action | null {
     const action = row.action;
     const frame: Pick<Action, 'primary' | 'presentation'> = {
@@ -135,13 +140,20 @@ function describeAction(
         case 'authenticate': {
             const request = action.request;
             const provider = request.method.presentation?.displayName ?? getAuthProvider(request.method.id)?.displayName ?? request.method.id;
-            const presentation = describeHomeAuthenticationAction({ execution: request.execution, providerName: provider });
             const kind = request.execution.kind;
             const serviceMethod = request.authority.purpose === 'account_service';
+            const certificate = serviceMethod ? null : homeCertificate;
+            const presentation = describeHomeAuthenticationAction({ execution: request.execution, providerName: provider, certificate });
+            const browserChoice = presentation.browserChoice;
+            const certificateSource = kind === 'mtls' && certificate ? 'device' as const : undefined;
             const newHere = action.labelRole === 'new_here';
             const newAccount = action.labelRole === 'new_account';
             const login = action.labelRole === 'login';
             const returning = model.heading === 'returning';
+            if (request.execution.kind === 'mtls' && request.execution.action === 'provision' && request.execution.mode === 'keyed') {
+                return { ...frame, testID: `welcome-${presentation.slug}`, title: presentation.title,
+                    subtitle: presentation.description, browserChoice, certificateSource, iconName: presentation.iconName };
+            }
             const fallbackId = index === 0 ? 'welcome-provider-primary' : 'welcome-login-provider';
             const testID = newAccount ? 'restore-new-account' : serviceMethod
                 ? kind === 'key_entry' || kind === 'generated_key' ? 'welcome-account-service-key' : `welcome-account-service-provider-${request.method.id}`
@@ -156,7 +168,8 @@ function describeAction(
             } else if (newAccount) {
                 title = t('welcome.newAccount');
                 // The last way on Approve (owner 2026-11-19): a plus, not the key the account would be made with.
-                return { ...frame, testID, title, subtitle, iconName: 'plus' };
+                return { ...frame, testID, title, subtitle, iconName: 'plus',
+                    ...(certificateSource ? { subtitle: presentation.description, browserChoice, certificateSource } : {}) };
             } else if (newHere) {
                 title = t(returning ? 'welcome.welcomeReturningStartFreshButton' : 'welcome.welcomePrimaryButton');
                 subtitle = kind === 'generated_key'
@@ -165,7 +178,7 @@ function describeAction(
                         ? t('welcome.newHereServiceSubtitle', { service })
                         : t('welcome.newHereHomeSubtitle', { home });
             }
-            return { ...frame, testID, title, subtitle, iconName: presentation.iconName,
+            return { ...frame, testID, title, subtitle: certificateSource ? presentation.description : subtitle, browserChoice, certificateSource, iconName: presentation.iconName,
                 pendingTitle: newHere && kind === 'generated_key' ? t('welcome.welcomeMakingKeyTitle') : undefined,
                 accentColor: request.method.presentation?.connectButtonColor };
         }
@@ -173,16 +186,22 @@ function describeAction(
 }
 
 /** A way in named by what it is (Recovery key, GitHub, New account), not by the door it would be on a welcome. */
-function describeWay(row: WelcomeEntryModel['actions'][number], index: number): Way | null {
+function describeWay(row: WelcomeEntryModel['actions'][number], index: number, homeCertificate?: HomeAuthenticationCertificate | null): Way | null {
     const action = row.action;
     if (action.kind !== 'authenticate') return null;
     const { execution, method } = action.request;
     const provider = method.presentation?.displayName ?? getAuthProvider(method.id)?.displayName ?? method.id;
-    const presentation = describeHomeAuthenticationAction({ execution, providerName: provider });
+    const presentation = describeHomeAuthenticationAction({
+        execution, providerName: provider, certificate: action.request.authority.purpose === 'home' ? homeCertificate : null,
+    });
     const tag = action.labelRole === 'login' && action.lastUsed ? t('addFlows.signInLastUsed') : undefined;
     const way = (display: Omit<Way['display'], 'testID'>, submit: string, note: string, slug = presentation.slug): Way => ({
-        index, submit, note, display: { testID: `welcome-way-${slug}`, ...(tag ? { tag } : {}), ...display },
+        id: row.id, index, submit, note, display: { testID: `welcome-way-${slug}`, ...(tag ? { tag } : {}), ...display },
     });
+    if (execution.kind === 'mtls' && execution.action === 'provision' && execution.mode === 'keyed') {
+        return way({ title: presentation.title, subtitle: presentation.description, iconName: presentation.iconName },
+            t('addFlows.signInNewAccountSubmit'), t('addFlows.signInNewAccountNote'));
+    }
     if (action.labelRole === 'new_account' || execution.kind === 'generated_key') {
         return way({ title: t('addFlows.signInNewAccountTitle'), iconName: 'plus',
             subtitle: execution.kind === 'generated_key' ? t('addFlows.signInNewAccountSubtitle') : presentation.description },
@@ -228,6 +247,7 @@ export function projectWelcomeEntryViewModel(
         homeAddress?: string;
         /** The Home's owner is checking again a Home it last could not use; `options` still carry that verdict. */
         retrying?: boolean;
+        homeCertificate?: HomeAuthenticationCertificate | null;
     }>,
 ): WelcomeEntryViewModel {
     const { options } = input;
@@ -239,9 +259,9 @@ export function projectWelcomeEntryViewModel(
     const retry = (testID: string) => ({ testID, label: t('common.retry'), glyph: 'retry' as const });
     const doors: WelcomeEntryViewModel['doors'][number][] = [];
     const quietWays: WelcomeEntryViewModel['quietWays'][number][] = [];
-    const ways = model.waysList ? model.actions.flatMap((row, index) => describeWay(row, index) ?? []) : undefined;
+    const ways = model.waysList ? model.actions.flatMap((row, index) => describeWay(row, index, input.homeCertificate) ?? []) : undefined;
     if (!model.waysList) model.actions.forEach((row, index) => {
-        const display = describeAction(row, index, model, home, service);
+        const display = describeAction(row, index, model, home, service, input.homeCertificate);
         if (display) (row.emphasis === 'tertiary' ? quietWays : doors).push({ index, display });
     });
     const notices: Notice[] = [];
@@ -267,13 +287,15 @@ export function projectWelcomeEntryViewModel(
     } else if (status === 'unavailable' || status === 'incompatible') {
         const incompatible = status === 'incompatible';
         const refusal = options.authEntryRefusal ? describeHomeAuthEntryRefusal(options.authEntryRefusal) : undefined;
+        const certificate = options.certificateFailure;
+        const certificateProblem = certificate ? describeHomeCertificateFailure(certificate.failure.code, certificate.locked) : null;
         const homeName = options.homeName ?? input.homeAddress ?? home;
         const unreachable = describeUnreachableHome(homeName);
         // One Home's own welcome (reached by address) keeps its notice: choosing another Home is the step before it.
         if (!input.place) {
             homeBlocked = {
-                title: refusal?.title ?? (incompatible ? t('welcome.homeIncompatibleTitle', { home: homeName }) : unreachable.title),
-                reason: refusal ? refusal.reason : incompatible ? t('welcome.homeIncompatibleReason') : undefined,
+                title: refusal?.title ?? certificateProblem?.title ?? (incompatible ? t('welcome.homeIncompatibleTitle', { home: homeName }) : unreachable.title),
+                reason: refusal?.reason ?? certificateProblem?.body ?? (incompatible ? t('welcome.homeIncompatibleReason') : undefined),
                 retry: refusal ? undefined : { label: unreachable.retryLabel, busy: input.retrying === true },
                 chooseHome: model.homeCorner ? { label: t('welcome.chooseAnotherHome') } : undefined,
                 othersLead: t('welcome.startDifferently'),
@@ -285,8 +307,8 @@ export function projectWelcomeEntryViewModel(
         } else notices.push({
             slot: 'home',
             testID: 'welcome-auth-blocked', kind: 'unavailable',
-            title: refusal?.title ?? t(incompatible ? 'welcome.serverIncompatibleTitle' : 'welcome.serverUnavailableTitle'),
-            reason: refusal ? refusal.reason : t(incompatible ? 'welcome.serverIncompatibleBody' : 'welcome.serverUnavailableBody', { serverUrl: home }),
+            title: refusal?.title ?? certificateProblem?.title ?? t(incompatible ? 'welcome.serverIncompatibleTitle' : 'welcome.serverUnavailableTitle'),
+            reason: refusal?.reason ?? certificateProblem?.body ?? t(incompatible ? 'welcome.serverIncompatibleBody' : 'welcome.serverUnavailableBody', { serverUrl: home }),
             action: refusal ? undefined : retry('welcome-auth-blocked-retry'),
         });
     } else if (status && options.authEntryUnavailable) {

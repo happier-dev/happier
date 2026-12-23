@@ -1,3 +1,6 @@
+import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
+import { createUsageMoneyAccumulator, usageMoneyFromNumber, type ExactUsageMoney } from '@happier-dev/protocol/usage/usageMoney';
+import { PAID_AUTOMATIC_WORK_USAGE_SOURCE } from './usageSourceClassifier';
 import { getUsageAnalyticsRankedDimensions, type UsageAnalyticsPricingPartitions } from '@happier-dev/protocol/usage/usageLeaderProjection';
 import { getUsageAnalyticsQueryRequestKey, hasUsageEngineTimelineDemand, hasUsageTimelineDemand, type UsageAnalyticsBreakdowns, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse, type UsageAnalyticsSeriesBucket, type UsageAnalyticsTotals, type UsageObservationContext } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { Tx } from "@/storage/inTx";
@@ -10,7 +13,7 @@ import {
 import { resolveUsageContributionDimensionKey } from '@happier-dev/protocol/usage/usageCostFacts';
 import { hasCompleteUsageCostEvidence, projectUsageAnalyticsSummarySteps, readUsagePageCostProjectionBasis, repriceUsageAnalyticsCoverage, repriceUsageAnalyticsResponseSteps } from '@happier-dev/protocol/usage/usageCost';
 import { resolveCapturedUsageModelPriceCatalog, type CapturedUsageModelPriceCatalog } from './usageModelPriceCatalog';
-import type { ScopedUsageContribution, ScopedUsageReplayContext } from "./query/resolveScopedUsageContributions";
+import { usageContributionEventCount, type ScopedUsageContribution, type ScopedUsageReplayContext } from "./query/resolveScopedUsageContributions";
 import { createEmptyUsageCost, createEmptyUsageTokens } from "./usageMetrics";
 import type { UsageQueryEvent } from "./query/loadUsageEventsForQuery";
 import { projectUsageCoverageEvidence } from './query/projectUsageCoverageEvidence';
@@ -35,7 +38,7 @@ function readContributionContext(row: ScopedUsageContribution): UsageObservation
 
 function toUsageTotals(rows: ScopedUsageContribution[]): UsageAnalyticsTotals {
     return projectUsageContributionTotals(rows.map(row => ({ tokens: row.tokens,
-        eventCount: row.contributingEventIds.length, context: readContributionContext(row) })), createEmptyUsageCost());
+        eventCount: usageContributionEventCount(row), context: readContributionContext(row) })), createEmptyUsageCost());
 }
 
 function buildSeriesFromGrouped(
@@ -46,7 +49,7 @@ function buildSeriesFromGrouped(
         let tokens = createEmptyUsageTokens();
         let context: UsageObservationContext | undefined;
         for (const row of rows) {
-            eventCount += row.contributingEventIds.length;
+            eventCount += usageContributionEventCount(row);
             tokens = addUsageMeasuredTokens(tokens, row.tokens);
             context = readContributionContext(row) ?? context;
         }
@@ -59,6 +62,30 @@ function buildSeriesFromGrouped(
             ...(context !== undefined ? { context } : {}),
         };
     });
+}
+
+/** The automatic-work budget measures settled USD in the same UTC month as Team limits. */
+export async function readSettledPaidAutomaticWorkMonthInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    now: Date;
+}>): Promise<Readonly<{ settledUsd: ExactUsageMoney; resetsAt: Date }>> {
+    const { bucketStartMs, bucketEndMs } = resolveUsageBucketBounds('month', input.now.getTime(), 0);
+    const resetsAt = new Date(bucketEndMs);
+    const costs = await tx.usageEvent.findMany({
+        where: {
+            accountId: input.accountId,
+            source: PAID_AUTOMATIC_WORK_USAGE_SOURCE,
+            observedAt: { gte: new Date(bucketStartMs), lt: resetsAt },
+            currency: 'USD',
+            reportedCostUsd: { not: null },
+        },
+        select: { reportedCostUsd: true },
+    });
+    const total = createUsageMoneyAccumulator(usageMoneyFromNumber(0));
+    for (const { reportedCostUsd } of costs) {
+        if (reportedCostUsd !== null) total.add(usageMoneyFromNumber(reportedCostUsd));
+    }
+    return { settledUsd: total.value(), resetsAt };
 }
 
 export async function queryUsageAnalytics(

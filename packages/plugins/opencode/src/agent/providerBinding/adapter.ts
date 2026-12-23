@@ -7,7 +7,14 @@ import type {
   AgentProviderBindingPrepareInput,
   AgentProviderBindingPrepared,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { isOpenAIResponsesBearerDestinationV1, readProviderReasoningEffortOption } from '@happier-dev/plugin-sdk/providers';
+import {
+  buildProviderThinkingControlBody,
+  formatProviderRequestRoutingV1,
+  isLiteralInlineConfigCredential,
+  isOpenAIResponsesBearerDestinationV1,
+  isProviderThinkingSwitchValue,
+  readProviderReasoningEffortOption,
+} from '@happier-dev/plugin-sdk/providers';
 
 type ProviderBindingMaterialization = Awaited<ReturnType<AgentProviderBindingAdapter['materialize']>>;
 type ProviderBindingEnvOverlay = Extract<ProviderBindingMaterialization, { kind: 'spawnEnv' }>['env'];
@@ -16,11 +23,14 @@ type ProviderCredentialTransport = NonNullable<
 >;
 
 const OPENCODE_PROVIDER_SECRET_ENV_KEY = 'HAPPIER_OPENCODE_PROVIDER_API_KEY';
+const OPENCODE_PROVIDER_COMPANION_SECRET_ENV_KEY = 'HAPPIER_OPENCODE_PROVIDER_COMPANION_API_KEY';
+export const OPENCODE_PROVIDER_COMPANION_CAPACITY = 1;
 export const OPENCODE_PROVIDER_BINDING_ADAPTER_VERSION_V1 = 1;
 export const OPENCODE_CONFIG_CONTENT_ENV_KEY = 'OPENCODE_CONFIG_CONTENT';
 
 export const OPENCODE_PROVIDER_OWNED_ENV_KEYS = Object.freeze([
   OPENCODE_PROVIDER_SECRET_ENV_KEY,
+  OPENCODE_PROVIDER_COMPANION_SECRET_ENV_KEY,
   OPENCODE_CONFIG_CONTENT_ENV_KEY,
   ...OPEN_CODE_NATIVE_AUTH_ENV_KEYS,
 ] as const);
@@ -98,8 +108,9 @@ function sortHeaders(headers: Readonly<Record<string, string>>): Record<string, 
 
 function resolveCredentialOptions(input: AgentProviderBindingMaterializeInput): Readonly<{
   secretValue: string | null;
+  companionSecretValue?: string;
   apiKey?: string;
-  header?: Readonly<{ name: string; value: string }>;
+  headers?: Readonly<Record<string, string>>;
   additionalRedactionValues?: string[];
 }> {
   if (input.credential.kind === 'none') {
@@ -118,7 +129,10 @@ function resolveCredentialOptions(input: AgentProviderBindingMaterializeInput): 
   }
 
   const { transport, value } = input.credential;
-  if (!value || !transportsEqual(input.binding.runtimeCredentialTransport, transport)) {
+  if (!isLiteralInlineConfigCredential(value)) {
+    throw new Error('OpenCode provider binding credential cannot be passed literally through native config');
+  }
+  if (!transportsEqual(input.binding.runtimeCredentialTransport, transport)) {
     throw new Error('OpenCode provider binding credential does not match its selected transport');
   }
   if (!isSupportedProtocol(input.binding.endpoint.protocol)
@@ -129,30 +143,55 @@ function resolveCredentialOptions(input: AgentProviderBindingMaterializeInput): 
     throw new Error('OpenCode provider binding does not support this credential transport');
   }
 
-  const envReference = `{env:${OPENCODE_PROVIDER_SECRET_ENV_KEY}}`;
   const bearer = isOpenAIResponsesBearerDestinationV1(transport.destination);
   if (input.binding.endpoint.protocol === 'openai-responses' && !bearer) {
     throw new Error('OpenCode Responses requires Authorization bearer authentication');
   }
-  if (bearer) {
-    return { secretValue: value, apiKey: envReference };
+  const declared = transport.additionalCredentials ?? [];
+  const supplied = input.credential.additionalCredentials ?? [];
+  if (declared.length > OPENCODE_PROVIDER_COMPANION_CAPACITY || declared.length !== supplied.length) {
+    throw new Error('OpenCode provider binding companion credentials do not match the selected transport');
   }
-  const renderedReference = transport.destination.format === 'bearer'
-    ? `Bearer ${envReference}`
-    : envReference;
+  const headers: Record<string, string> = {};
+  const additionalRedactionValues: string[] = [];
+  const envReference = `{env:${OPENCODE_PROVIDER_SECRET_ENV_KEY}}`;
+  if (!bearer) {
+    const headerName = transport.destination.name.toLowerCase();
+    headers[headerName] = transport.destination.format === 'bearer' ? `Bearer ${envReference}` : envReference;
+    if (transport.destination.format === 'bearer') additionalRedactionValues.push(`Bearer ${value}`);
+  }
+  const companion = declared[0];
+  const material = supplied[0];
+  let companionSecretValue: string | undefined;
+  if (companion) {
+    const { destination } = companion;
+    if (input.binding.endpoint.protocol !== 'openai-chat'
+      || material?.slotId !== companion.slotId || !isLiteralInlineConfigCredential(material.value)
+      || destination.kind !== 'httpHeader'
+      || (destination.format !== 'raw' && destination.format !== 'bearer')
+      || destination.name.toLowerCase() === transport.destination.name.toLowerCase()) {
+      throw new Error('OpenCode provider binding companion credential is invalid');
+    }
+    companionSecretValue = material.value;
+    const reference = `{env:${OPENCODE_PROVIDER_COMPANION_SECRET_ENV_KEY}}`;
+    headers[destination.name.toLowerCase()] = destination.format === 'bearer' ? `Bearer ${reference}` : reference;
+    additionalRedactionValues.push(material.value);
+    if (destination.format === 'bearer') additionalRedactionValues.push(`Bearer ${material.value}`);
+  }
   return {
     secretValue: value,
-    header: { name: transport.destination.name, value: renderedReference },
-    ...(transport.destination.format === 'bearer'
-      ? { additionalRedactionValues: [`Bearer ${value}`] }
-      : {}),
+    ...(companionSecretValue ? { companionSecretValue } : {}),
+    ...(bearer ? { apiKey: envReference } : {}),
+    headers,
+    ...(additionalRedactionValues.length > 0 ? { additionalRedactionValues } : {}),
   };
 }
 
-function buildOwnedEnvironment(configContent: string, secretValue: string | null): ProviderBindingEnvOverlay {
+function buildOwnedEnvironment(configContent: string, credential: ReturnType<typeof resolveCredentialOptions>): ProviderBindingEnvOverlay {
   const values: Readonly<Record<string, string | null>> = {
     [OPENCODE_CONFIG_CONTENT_ENV_KEY]: configContent,
-    [OPENCODE_PROVIDER_SECRET_ENV_KEY]: secretValue,
+    [OPENCODE_PROVIDER_SECRET_ENV_KEY]: credential.secretValue,
+    [OPENCODE_PROVIDER_COMPANION_SECRET_ENV_KEY]: credential.companionSecretValue ?? null,
   };
   return OPENCODE_PROVIDER_OWNED_ENV_KEYS.map((name) => ({
     name,
@@ -171,6 +210,11 @@ async function materializeOpenCodeProviderBindingV1(
   }
   const model = input.binding.selection.model;
   const effortValues = readProviderReasoningEffortOption(model)?.options?.map(({ value }) => value) ?? [];
+  const variants = effortValues.flatMap<readonly [string, Readonly<Record<string, unknown>>]>(value => {
+    if (!isProviderThinkingSwitchValue(value)) return [[value, { reasoningEffort: value }]];
+    const body = buildProviderThinkingControlBody(model.thinkingControl, protocol, value);
+    return body ? [[value, protocol === 'openai-responses' ? { extraBody: body } : body]] : [];
+  });
   // Native config expands environment/file references before consuming model
   // and header strings. Provider catalog data is literal, not native config.
   // Only this adapter may author the credential reference below.
@@ -180,19 +224,20 @@ async function materializeOpenCodeProviderBindingV1(
     effortValues,
     input.binding.endpoint.normalizedUrl,
     input.binding.endpoint.publicHeaders,
+    input.binding.modelSettings?.requestRouting,
   ]);
   if (/\{(?:env|file):[^}]*\}/u.test(literalData)) {
     throw new Error('OpenCode Provider data cannot contain native config substitutions');
   }
   const credential = resolveCredentialOptions(input);
-  const headers = sortHeaders(input.binding.endpoint.publicHeaders);
-  if (credential.header) {
-    const credentialName = credential.header.name.toLowerCase();
-    if (Object.keys(headers).some((name) => name.toLowerCase() === credentialName)) {
-      throw new Error('An OpenCode provider public header competes with the credential destination');
-    }
-    headers[credential.header.name] = credential.header.value;
+  const credentialHeaders = credential.headers ?? {};
+  if (Object.keys(input.binding.endpoint.publicHeaders).some((name) => {
+    const normalized = name.toLowerCase();
+    return Object.hasOwn(credentialHeaders, normalized) || Boolean(credential.apiKey && normalized === 'authorization');
+  })) {
+    throw new Error('An OpenCode provider public header competes with the credential destination');
   }
+  const headers = sortHeaders({ ...input.binding.endpoint.publicHeaders, ...credentialHeaders });
 
   const options = {
     baseURL: input.binding.endpoint.normalizedUrl,
@@ -200,6 +245,11 @@ async function materializeOpenCodeProviderBindingV1(
     ...(Object.keys(headers).length > 0 ? { headers } : {}),
   };
   const modelSettings = input.binding.modelSettings;
+  const requestRouting = modelSettings?.requestRouting;
+  const routingFormat = input.binding.requestRoutingFormat;
+  const extraBody = requestRouting != null && routingFormat !== undefined
+    ? formatProviderRequestRoutingV1(routingFormat, requestRouting)
+    : undefined;
   const temperature = modelSettings?.temperature;
   const maxTokens = modelSettings?.maxTokens;
   // Native maxOutputTokens uses zero as "use the default" and negative values
@@ -223,9 +273,9 @@ async function materializeOpenCodeProviderBindingV1(
         models: {
           [model.id]: {
             name: model.name,
-            ...(effortValues.length > 0 ? {
-              variants: Object.fromEntries(effortValues.map(effort => [effort, { reasoningEffort: effort }])),
-            } : {}),
+            // OpenCode V2 migrates Responses model options.extraBody to its native request body.
+            ...(extraBody ? { options: { extraBody } } : {}),
+            ...(variants.length > 0 ? { variants: Object.fromEntries(variants) } : {}),
             ...(temperature != null ? { temperature: true } : {}),
             // Older OpenCode versions require context alongside output and use
             // zero when the model's context window is unknown.
@@ -239,7 +289,7 @@ async function materializeOpenCodeProviderBindingV1(
   return {
     v: 1,
     kind: 'spawnEnv',
-    env: buildOwnedEnvironment(JSON.stringify(config), credential.secretValue),
+    env: buildOwnedEnvironment(JSON.stringify(config), credential),
     ...(credential.additionalRedactionValues
       ? { additionalRedactionValues: credential.additionalRedactionValues }
       : {}),
@@ -250,6 +300,7 @@ export const OPENCODE_PROVIDER_BINDING_ADAPTER_V1 = Object.freeze({
   v: 1,
   adapterVersion: OPENCODE_PROVIDER_BINDING_ADAPTER_VERSION_V1,
   supportsModelSettings: true,
+  requestRoutingProtocols: ['openai-responses'],
   prepare: prepareOpenCodeProviderBindingV1,
   materialize: materializeOpenCodeProviderBindingV1,
 } satisfies AgentProviderBindingAdapter);

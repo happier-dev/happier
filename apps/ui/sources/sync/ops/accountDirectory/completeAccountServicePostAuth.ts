@@ -8,6 +8,7 @@ import {
     type AccountServiceDirectoryClassification,
 } from '@happier-dev/cli-common/accountService';
 import type { VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 import { createAccountDirectoryServiceKey, type AccountDirectorySession } from '@/sync/domains/accountDirectory/accountDirectorySession';
 import { AccountDirectoryRequestError } from '@/sync/api/accountDirectory/accountDirectoryClient';
 import { TokenStorage, isTokenOnlyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -258,8 +259,7 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
                             endpointUrl: transport.endpointUrl,
                             canonicalServerUrl: descriptor.canonicalServerUrl,
                             serverIdentityId: homeServerIdentityId, serverId: homeServerIdentityId,
-                            ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
-                            ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+                            ...homeTransportFields(transport),
                             expectedAccountId: parseToken(credentials.token),
                             secret, ...(locator ? { locator } : {}), requireKeyChallengeV2: true, signal: input.signal,
                         });

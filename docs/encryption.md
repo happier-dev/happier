@@ -82,6 +82,8 @@ It consumes the existing Link preparation scope; it grants no sibling content,
 Artifact mutation, or generic reviewed-child authority. The ordinary Artifact
 route still decides requester access and persisted Account-mode disclosure.
 
+Review birth and settlement use a per-Review data key, wrapped for requester Account reading and sealed to the Machine installation's X-Wing key; the daemon receives no Account content root.
+
 ## Material entrusted to a shared Machine (unreleased 0.3)
 
 Browser login import uses private Machine RPC for selected native cookie values;
@@ -148,8 +150,8 @@ that needs Account content is refused with `pq_account_foreign_machine`. The sea
 missing or mismatched installation key pin. For rotated custody, the CLI
 authenticates the key through SELF-wrapped Machine content or, when the Machine
 DEK is OTHER-wrapped, through the Machine's `installationKeySelfBindingV1`.
-The Machine's daemon writes this optional binding during registration and on
-restart. It contains a SELF-sealed, versioned digest of the Home, Account,
+The Machine's daemon writes this optional binding during registration, on
+restart and when it saves a content root it received while running. It contains a SELF-sealed, versioned digest of the Home, Account,
 Machine, installation and Ed25519 public key, under a dedicated wrapping purpose.
 The requester verifies it with its own content root and the exact seal recipient.
 Home clears the binding on installation key replacement or a switch to Plain.
@@ -267,6 +269,16 @@ envelope can then read the substituted installation key.
   pin. An E2EE reader opens each admitted Environment's content with its own
   Artifact opener. A missing pin refuses with recovery `telemetry_setup`: run
   telemetry setup again, which writes the pin.
+- **Environment saved health reads.** When a manager saves a check in the app,
+  the app pins the check's watcher Machine, installation and installation-key
+  fingerprint in the Environment's private content. An encrypted reader opens
+  that content and checks the pin before sealing the invocation. A missing or
+  mismatched pin leaves the result unavailable. The manager can save the check
+  again or retry a failed pin write. The watcher returns the admitted checks'
+  status and retained measurements without the check configuration or
+  credentials. The watcher trusts Home's Environment admission, as the
+  telemetry collector does. A dishonest Home could admit its own reader and
+  receive that limited projection.
 - **Every installation seal (executor pin).** The daemon publishes its own
   installation public key in its E2EE Machine metadata on every metadata
   refresh. The one installation sealer (`sealInstallationContext`) checks the
@@ -409,8 +421,33 @@ removals and all settled inputs remain unchanged. Prepared callers retain the
 strict Artifact-reference and complete-capture shape. Installation envelopes
 remain private storage input.
 
-Grant envelopes do not authenticate the sender: the Home can substitute a value
-but cannot decrypt one. Secret-launch proofs carry no freshness nonce or
+Grant envelopes do not authenticate the sender: the Home can substitute a value.
+Only the holder of the recipient's installation key can open a grant, so the
+sealer checks that key first. In current development source,
+`proveSecretRecipient.ts` decides that for Environment bindings, the copy-restore
+backup password and the Cloudflare tunnel token of an E2EE Account:
+
+- **The person's own computer.** The sealer verifies the exact X-Wing key with
+  that Machine's `installationKeySelfBindingV1` under the person's content root.
+  A missing or different binding refuses with `installation_key_unbound`, names
+  the computer and seals nothing. Updating or restarting Happier there publishes
+  the binding. A daemon that receives its content root while running publishes
+  the binding as soon as the root is saved.
+- **Another person's computer.** This binding exists only for own computers. The
+  Home vouches for the key and for whose computer it is (accepted 2026-11-23). The
+  `deployments.bindings.set` and `deployments.environments.update` results
+  therefore list every computer that received a new seal and its owner in
+  `secretRecipients`. The tunnel setup result does not.
+- **Known limits for another person's computer.** The approval is made before the
+  Home names the computers and does not list them. A Workflow step has nobody
+  present, so it refuses a new seal to such a computer with
+  `secret_recipient_review_required`: "This would send secrets to a computer of
+  Grace. Nothing was sent. Save the variables yourself to allow it." An E2EE
+  Team preview that delivers secrets to a teammate's computer therefore waits for
+  a person. An Agent call nobody approved gets the same refusal when the person
+  can't see the computer at all.
+
+Secret-launch proofs carry no freshness nonce or
 timestamp. Deployment requests remain bounded by the current queued/running
 receipt and operation; review and binding preparation admit current authority
 once per request, and binding preparation pins the Environment revision. CLI
@@ -653,6 +690,10 @@ their end-to-end readiness or expose a token through an Action result.
 
 ## Saved Secret recipient envelopes (0.3 development source)
 
+The recipient census reports when a Team peer needs to finish encryption
+setup. A Saved Secret grant can already deliver to ready peers. The existing
+repair flow delivers the pending envelope after enrollment.
+
 With the current-recipient writers enabled, the shared census sealer checks a
 client's own Account row against the X-Wing public key derived from its local
 content root. Saved Secret repairs, private labels and managed Machine preset
@@ -804,6 +845,13 @@ resource and Team label repairs. A failed label read retries independently of
 the Saved Secret, Task, Artifact and Machine Preset censuses. Until a custodian
 client is online, the member sees "Preparing encrypted access".
 
+After the owner replaces their recovery key, their own envelope is owed too. The ordinary
+materials read withholds it, because it is sealed for the replaced key. When the census names the
+app's own Account, the app's repair sends the optional `x-happier-saved-secret-predecessor: read`
+request header. The Home then returns the retained envelope only on Saved Secrets the caller owns.
+The app opens it through recovery history and reseals the same data key. If that read is refused,
+the app repeats it without the header, so other people's envelopes are still repaired.
+
 `Account.encryptionMode` governs Saved Secret writes too (0.3 development
 source). `savedSecretResourceService.ts` is the one writer. On an E2EE Account
 it accepts a Plain write only when the update carries the owner's confirmed
@@ -900,6 +948,14 @@ When an installed Automation cannot seal a new Run key to the Account's current
 recipient, the exact claim settles the unstarted Run as failed. The Run owner
 reads `recipient_key_unavailable` and the next step to restore Account encryption
 on the executing Machine, then start a new Run. The failed Run is terminal.
+
+A retained encrypted scheduled or manual Run stays queued and cancellable when
+its first writer is still waiting for the Account recipient or its admitted
+Machine’s key delivery. The exact Run detail carries Home’s current reason.
+Account enrollment wakes the workers on the admitted routes to check the
+waiting Runs. A selected Machine’s verified acknowledgement refreshes the
+open detail and wakes that Machine’s worker. A ready writer can publish the current Run snapshot
+while another installation still delays the Account-wide write switch.
 
 With the protected writer profile active, the Run’s authorized Team census
 carries each Account’s signed current recipient. The writer verifies it against
@@ -1111,6 +1167,20 @@ one for a key it chose. A writer that seals to its own Account therefore goes
 through `requireOwnAccountSealRecipientV1`: it seals only when the proof names the
 X-Wing key derived from the device's local content root, and refuses otherwise.
 The Home-supplied locator plays no part in that decision.
+
+A Machine acting for another person's Account holds that requester's predecessor
+content key but never its content root. So the requester's own device derives its
+Account X-Wing public key and puts it in the installation-sealed requester credentials
+as `accountXWingPublicKey` (`encodeRequesterCredentials` in the CLI,
+`serializeRequesterAccountCredentials` in the App). On the receiving Machine,
+`readOwnAccountXWingPublicKey` returns that carried key, and the same
+`requireOwnAccountSealRecipientV1` check applies: an Ask the Machine creates in the
+requester's Account is sealed only when the Home's signed proof names that exact key.
+An older admission carrying a predecessor key without the public key gets
+`requester_account_material_unavailable` with reason `requester_readmission_required`.
+That requester can ask again from their own device. A token-only E2EE requester
+still gets `approvals_not_supported`. Both refusals occur before any Artifact is written. The carried key is public. Trusting it adds no trust
+beyond the predecessor key the same sealed credentials already carry.
 
 Session birth in 0.3 development preserves a failed currentness observation as
 `currentness_unavailable`, with a bounded timeout, network, HTTP-status or invalid-response
@@ -1651,6 +1721,11 @@ their existing Task recipient envelope, then use the Task key to unwrap the
 Discussion key. New Team members receive the Task envelope through the existing
 owed-key delivery. The thread adds no startup owed-key read.
 
+After recovery-key replacement, ordinary Task and Discussion reads return the
+stored recipient envelope for the Account that still has access. The client
+uses its authenticated Account recovery history to open retained content.
+Edits, grants and recipient repair still require current recipient custody.
+
 Account-mode conversion inventories a Task-linked Discussion against its owning
 Task, including unshared Plain Tasks with comments. The client uses the Task
 conversion's keys to open the source Discussion key or wrap a new one under the
@@ -1675,17 +1750,21 @@ content, owner and recipient key envelopes, and grant commit together. The serve
 receives neither the data key nor private logical fields.
 
 The shared Collection codec requires the opened row key for marked content; it
-never falls back to Account material. Ordinary owner reads and writes, UI query
-materialization and candidate migration retain that layout and key. The existing
+never falls back to Account material. Authorized reads can open an older wrap
+with the admitted Account's recovery history. That key is available to decode
+the row for the read. Edits to shared rows, additional grants, and recipient-key
+repair require the current recipient wrap. The existing
 Account encryption transition carries recipient wraps when converting shared rows
 to E2EE and removes them when converting to Plain. Recipient key readiness uses
 the same signed Account content-key binding as other shared resources. An E2EE
 item remains unavailable to a keyless Plain recipient. A member who becomes
 eligible later, for example by joining a granted Team, gets an envelope the next
 time an owner or editor who holds the row key reads it through the sharing
-client (`get` or `sharedWithMe`). That read runs the existing census and
-`commit-keys`, sealing only what the census owes, so outsiders and removed
-members get nothing new. View-only readers cannot commit keys and skip this step.
+client (`get` or `sharedWithMe`). An addressed `get` reads the row's census.
+`sharedWithMe` includes only the censuses with work owed for that page in a
+separate best-effort snapshot. The client uses `commit-keys` to seal only what
+the census owes, so outsiders and removed members get nothing new. View-only
+readers cannot commit keys and skip this step.
 
 Grantees receive the complete logical item, including its declared server-readable
 projection. Those declared fields were already plaintext and indexable to the
@@ -1700,6 +1779,46 @@ recipient key wraps in the same transaction; recreating its row id starts with
 no audience and cannot re-expose new content to former recipients. Physical
 forget retains its existing cascade. This is unreleased integration work pending
 Coordination's encryption review and loaded-runtime replay.
+
+### Team-owned Artifacts (0.3 development)
+
+A Team can own an Artifact. The row then has a Team and no owner Account.
+Creating one requires the Team's settings-management capability. The item takes
+the creating admin's persisted `Account.encryptionMode` and keeps it in
+`Artifact.teamEncryptionMode`. Later changes to that person's Account mode never
+rewrite Team content.
+
+**Who holds keys.** An encrypted item has one content key, sealed separately for
+each Account that may read it. Active Team members read through membership; other
+people need a grant. A new encrypted item can start with only its creator's key.
+Private revision metadata has a second key that only people who manage the item's
+sharing receive. A member with an edit grant can save content but cannot write
+that metadata; Home refuses it, and the App and CLI leave it out
+(`canWriteArtifactRevisionProvenanceV1`).
+
+**Late joiners and repair.** Home cannot create a missing key. Someone who
+manages the item and already holds its key prepares one for each reader who is
+owed it, using the same recipient census and envelope commit as other shared
+resources. Home gives the full recipient list only to people who manage sharing.
+Until a key arrives, Home lists the item for that reader with `availability`
+`locked` and reason `encryption_material_unavailable`, without its title or
+content. Opening it answers 409 `artifact_content_unavailable`. Someone without
+access gets 404 and no list row.
+
+**Last managing keyholder.** `readTeamArtifactCustodyLossInTx` decides whether a
+change would leave an encrypted item with no active Team manager who holds a
+usable key. Leaving, removal, suspension within the Team, demotion, Account
+erasure, Account replacement, and an Account key or mode change are refused with
+`artifact_key_handoff_required` in that case. The person first opens the item
+while another manager is in the Team, so that manager receives a key, or deletes
+the item, and then tries again. The refusal names the affected items.
+Suspending an Account from Home administration and removing a directory source
+are not refused. The App, the CLI and an agent's approval request first show the
+items that will have no managing keyholder (`readTeamArtifactCustodyReview`).
+Those items stay locked for anyone without a key until that person returns.
+
+Keys already received cannot be taken back. Removing someone ends their access on
+Home; it does not re-encrypt content they could already read.
 
 ### Native exception issues (0.3 development)
 
@@ -1775,6 +1894,14 @@ references may supply their accepted Project identity, but capture does not
 create a Workspace reference merely to label native usage, because that row
 would also carry a root path. The collector retains its local project witness
 in sealed pending custody while Account Project admission is unavailable.
+
+Measured finite Run receipts are credited to the admitted requester's Account.
+They use the Run's Session when that Account owns it. Detached Runs and guest
+Runs on another Account's Session appear in the requester's Account Usage.
+The Home deduplicates Account receipts by observation identity. Account-only
+receipts carry measured deltas, since cumulative snapshots need a counter stream
+identity. If the Agent omits measurements or an older Home rejects the receipt,
+that Run contributes no total.
 
 The compact Usage filter inventory includes opaque Project-to-Machine
 associations from the same authorized accounting read. The page filter and
@@ -2214,8 +2341,10 @@ shared private-label content owner and Saved Secret Account recipient envelopes.
 Existing String/JSON carriers contain tagged Plain content or ciphertext.
 Encrypted labels include one wrapped data key per eligible E2EE Account. Plain
 Team members keep their Team and credential grants and receive no private-label
-key. An E2EE member with unavailable key material still blocks a new encrypted
-label revision. Account-owned reads and writes use
+key. An E2EE Team peer awaiting enrollment can receive the encrypted label after
+enrollment through the existing repair flow. A fresh label still requires an
+envelope for the author and every ready E2EE recipient. Inconsistent recipient
+key material refuses the write. Account-owned reads and writes use
 the captured persisted Account mode; Team resource reads retain the resource's
 privacy arm rather than comparing it with the viewing Account's mode. Plain
 Accounts do not fabricate Account encryption material.
@@ -2411,7 +2540,10 @@ against the host's Account mode. The UI collection writer uses the same decision
 If the modes differ, Save refuses `account_mode_mismatch` before sealing. For an
 E2EE Account, the host seals the draft before Save review with a fresh key for a
 new or formerly Plain row, or the incumbent-authenticating replacement for an
-E2EE row. The Save request then carries only the sealed carrier.
+E2EE row. The Save request then carries only the sealed carrier. Team preset
+saves can omit an unenrolled peer. Home still requires each ready recipient
+and the required author, Account owner and controller custodian for the
+applicable preset audience.
 
 In the 0.3 alpha, Happier Cloud requires a Plain preset to launch a Machine.
 Hosted admission returns `hosted_launch_requires_plain_preset` for an E2EE
@@ -3626,6 +3758,15 @@ current Settings. Otherwise it uses the admitted decision and verifies its own
 execution requirements. A detached Run can keep that admitted authority for its
 own lifetime. Actions that need the requester's C2 Settings or saved secrets
 return a typed refusal when that material is unavailable.
+Replaying a stored Ask after the person's Allow is the exception: the Allow is itself the newer decision, so that replay
+skips the version comparison for that Ask's own root (matched by Action and request identity), and the
+requester's Settings stay withheld.
+An Agent Session's Machine RPC to that custodian's Machine already carries the
+decision its requester's own host made with their Settings. The custodian's
+Machine withholds the switched requester's Settings for that call, reads none
+from the Home. A handler that needs those Settings returns
+`requester_account_material_unavailable` with
+`failureCause.nativeErrorReason: requester_settings_withheld`.
 Starting a Session needs no readable Settings. The requester's client captures
 its own defaults, including the approval profile it chose for that Machine, and
 sends them with the request. The Session's birth and recovery then decide once
@@ -3674,8 +3815,11 @@ keys. A contradictory key or an incompatible retained binding returns
 history rules out returning to the initial recipient even if its proof survives.
 When the cohort changes during the first enrollment, a still-current client
 can prepare and sign the new cohort.
-Plain Accounts keep enrollment unavailable. These writes are held during 0.3
-development until the composed activation gate passes.
+`enroll_pq` stays refused for Plain Accounts. For an unenrolled Plain Account,
+`prepare_pq_enrollment` replies `ready` with the enrollment facts, and the
+Account's first conversion to E2EE admits the enrollment inside the conversion.
+That admission requires a Plain Account with no PQ enrollment, no recovery
+history and no predecessor reader, and it refuses a candidate that names one.
 
 Issued 0.3 Account proofs explicitly name Ed25519 for bootstrap or ML-DSA-65
 for an enrolled Account. The signed input includes the Home audience, locator,
@@ -3686,12 +3830,30 @@ challenges are redeemed with the suite admitted at unlock. Keyed OAuth reset
 uses the fresh Account proof and schedules enrollment after credential commit.
 
 The 0.3 development upgrade uses one slot per own persistent Machine. The
-automatic path admits a current predecessor sign-in and the exact installation
-from the immutable signed Account enrollment cohort. The recovery holder seals
+automatic path starts from a current predecessor sign-in and the exact installation
+in the immutable signed Account enrollment cohort. Being in that cohort doesn't show
+that a computer already holds the Account's key. The
+request therefore carries `accountKeyProof`: a MAC over the exact request, made with the
+Account's 0.2 content key. Every computer paired under 0.2 stores that key, a trusted
+device derives it from the recovery key, and it isn't sent to the Home. The MAC covers the
+Home, Account, Machine, installation and X-Wing key, so a copied proof is refused.
+`sealMachineContentRootDeliveryV1` is the only place that checks it, before it seals
+anything; a missing or wrong proof gets no delivery. The Home stores the proof but
+can't check it. A computer replaces its own waiting request when that has no proof. A
+computer without the 0.2 content key has to be paired again. The recovery holder seals
 the current content root to the installation's X-Wing key. The daemon fetches
 the capsule from its exact Machine upgrade route with the installation HTTP
-proof, verifies the enrolled Account and its local legacy key binding, and
-persists the root before signing its acknowledgement. The server keeps the
+proof. The delivery carries its own `accountKeyProof`, under the same 0.2 content
+key and a separate domain, over the request ID, the Account's X-Wing key and the
+capsule digest. `openMachineContentRootDeliveryV1` requires this proof before the
+daemon saves anything, because a computer that holds only that key can't verify the
+enrollment itself. The daemon then persists the root before signing its
+acknowledgement.
+
+Both proofs are only as strong as the custody of the 0.2 content key, so don't add a
+path that hands it out. A computer paired under 0.2 and later sold or lost keeps that key
+and can still read everything sealed under 0.2; the person removes that computer and
+replaces their recovery key, which also ends automatic delivery. The server keeps the
 acknowledged installation binding and removes the capsule and delivery proof.
 The hardened terminal claim or a current local recovery proof can establish
 the same ready fact without a capsule. A released Machine that holds the
@@ -3988,9 +4150,16 @@ plain is a Home-reported Account mode. `admitMachineRowPlainMode` applies the sa
 decision where a row resolves plain: UI Machine sync (which locks the row for every
 store-derived Machine writer), owner content-key preparation, the UI server-scoped
 Machine RPC row path (`resolveScopedMachineTransport`, shared by scoped RPC and live
-streams; custody comes from the scoped credential), and the CLI published-Machine codec
-(Machine RPC, inventory, requester projection). A foreign custodian's row keeps that
+streams; custody comes from the scoped credential), the CLI published-Machine codec
+(Machine RPC, inventory, requester projection), and the SDK's Action target
+(`resolveMachineProtectedActionMaterial`). A foreign custodian's row keeps that
 custodian's resource mode.
+
+The SDK applies the same owner to what an API token sends. A token that carries Account
+content keys counts as active custody, so it refuses a child-token label for an Account
+reported plain (`admitReportedAccountMode`), and a live Session reported plain whose row
+still carries an encrypted data key (`admitReportedSessionMode`). A token cannot
+reclassify its keys: after a real move to plain, create a new one.
 
 Custody becomes historical only through this device:
 
@@ -4447,8 +4616,10 @@ The fixed DEK suite table allocates tag `00` and 105 bytes for predecessor NaCl
 boxes, tag `01` and 73 bytes for purpose-bound SELF secretboxes, and tag `02`
 and 1169 bytes for recipient OTHER X-Wing draft-11 envelopes. Tag `00` is
 reserved for predecessor reads in the new profile. The existing box format
-below describes the predecessor profile. Sealers require an explicit suite and purpose. The predecessor encoding keeps
-its historical bytes. The current suites use the purpose to bind the key to its
+below describes the predecessor profile. Sealers require an explicit purpose.
+The shared Session and Machine owner sealer uses the caller's admitted content
+root for SELF or the admitted predecessor public key for BOX. The predecessor
+encoding keeps its historical bytes. The current suites use the purpose to bind the key to its
 intended use.
 
 Protocol wire schemas use the same fixed tag and byte-length checks as the
@@ -4656,6 +4827,7 @@ The same boundary applies to another Account's rotated PQ recipient. Its `v: 2`
 proof is signed only by the key it names, so a Home can substitute it. Sealing to
 the caller's own Account is the exception, because it is pinned to the locally
 derived X-Wing key.
+The granter's client seals the Telemetry collector's `installationKeyFingerprint` into the Source grant, and Source-only readers trust the opened pin under this Account boundary.
 
 That distinction is why a Runner Machine envelope is never authenticated by an
 unpinned Home lookup alone. Protected SDK delivery to a restricted Runner is
@@ -4679,16 +4851,13 @@ Account status and Session access must be checked separately before disclosing t
 projection. These owners alone do not establish completion of the Session-envelope
 persistence or sharing-flow cutover.
 
-The authenticated exact-user response used by trusted direct-grant hosts carries this
-same readiness decision alongside the already-published binding. The current UI and
-CLI hosts branch on that projection before sealing: authoritative unavailable recipients
-receive key-free logical grants and remain locked with their original setup or repair
-reason. Only `available` recipients have their binding verified and used; a malformed
-projection, invalid available binding, or failed lookup is not setup-pending readiness.
-Broad friend/search projections do not acquire a
-second readiness decision. The physical grant transaction still re-reads the Account
-row and applies the same server owner, so the projection is preparation input rather
-than authorization or a client-owned currentness claim.
+For new direct Session key delivery, the 0.3 Home returns the admitted signed
+current recipient binding or a typed unavailable reason. The App and CLI can
+save the grant without a wrap when a recipient is unavailable. An eligible
+recipient without enrollment reports `encryption_setup_required`, including
+when they have a signed classical content key. The grant transaction checks
+the same current recipient before writing any new wrap. Existing stored
+classical envelopes still use the Session read path.
 
 Access revocation cannot recall a disclosed content key. Retained keys can open any
 ciphertext subsequently obtained under those keys, including content the former member
@@ -4749,6 +4918,18 @@ still requires a verified Account-signed installation binding.
 
 Restricted Machines require this binding. Signing becomes reachable only once the
 Account has enrolled its post-quantum keys.
+
+An ordinary own-Account E2EE Machine also publishes an Account-root SELF binding on
+registration. The current binding authenticates a length-delimited digest of the
+version, Home, Account, Machine, installation, Ed25519 public key and canonical
+X-Wing public key. An identity-only reader accepts the earlier Ed25519-only digest
+or the current digest with its matching published X-Wing key. To seal to the
+recipient, a reader needs the current binding for the exact published key or a
+verified Account-signed pairing binding.
+
+Home includes the stored recipient in the exact own-Machine detail and the own
+Action bootstrap projection. If the recipient or proof is unavailable, update and
+restart the Machine's daemon. Its normal registration refreshes the binding.
 
 ### Installation-sealed data keys (unreleased 0.3)
 
@@ -4932,6 +5113,23 @@ app can say who keeps a saved set's access. It holds only the arm's kind
 (`hosted` or `device`) and scope (own or Team). A private broker's arm reads
 back as `hosted`. The arming owner derives it from ids; the read returns no
 grant or sealed bytes.
+
+For a funded private provision Run, Home reads the exact armed occurrence's tier
+and maximum duration from the authenticated Broker operation endpoint. Home
+reserves Sandbox credits before allocating. The Broker caps the allocation at
+the earlier of Home's lease expiry and the operator grant's deadline. Customer
+metering begins after the Broker confirms guest setup. Managed Machines Stop
+and plan lapse suspend the sandbox through the Broker. After confirmed cleanup,
+the ledger records measured provider spend even if setup failed. A failed setup
+releases the hold without debiting customer credits.
+
+Account erasure sends the retained exact cleanup request from Home with the
+retired Account identity. After the Broker confirms cleanup, it records the
+acknowledgement in the existing operation and clears the sealed arm once all its
+admitted operations are cleaned. Retries read that acknowledgement without
+opening the arm or calling the provider. A Broker that does not recognize this
+request leaves the existing Home erasure step pending until a compatible Broker
+can acknowledge it.
 
 Scheduled hosted Data View delivery (`hostedDelivery`) is exempt from the
 Account's hosted escrow setting and uses the View's delivery consent. Opting
@@ -5256,6 +5454,13 @@ Account keys unless the call's admission proved same-token content custody
 (`projectInstalledCredentialsForCall`). That fact is recorded once at admission, so
 work the call admitted keeps it after the call returns. Readers and writers then
 return `client_required`, and calls that open no encrypted content still answer.
+When the Action spec's input alone already declares content demand, the executor
+refuses with that `client_required` before it files an approval card, at the same
+owner that refuses keyless Saved Secret and external link effects
+(`readRequesterActionCredentialRefusal`). Demand derived only from a Machine target
+delegates custody, so it does not refuse there. On a Machine another person owns, the
+daemon's packet handler refuses an ordinary token call before it opens the request,
+with `requester_account_context_unavailable` (`rpc/handlers/externalAction.ts`).
 Home still accepts a plain v1 envelope from a token on an encrypted Account, so
 its metadata calls keep working. Session- and Workflow-origin token roots, and the
 steps of an accepted Workflow Run (`acceptedWorkflowRunAuthorization.ts`, registered
@@ -5281,18 +5486,23 @@ A full PAT credential supplies its own wrapped Account encryption access in the
 existing protected V2 request only when the operation consumes requester Account
 content. For v2 token access, the SDK includes the wrapping secret only in a
 current Account frame sealed with the token Account's root. Opening that frame
-requires the receiving Machine to already hold that root. Requests protected
-by independent Machine or Runner keys carry no v2 token content delegation.
-Limited grants retain predecessor v1 access. Each reading Action declares the host-private
+requires the receiving Machine to already hold that root.
+Limited grants retain predecessor v1 access. For both versions, token content access goes
+only to the token's own Account (`allowsApiTokenContentDelegation`). The SDK sends it only
+in a request sealed with that Account's own material, which another Account's Machine
+cannot open even if Home misreports who owns the Machine. Requests protected by
+independent Machine or Runner keys carry none. The daemon also drops access received from
+an older client when the signed root names another custodian, at ingress and again when an
+approval replays the stored request.
+Each reading Action declares the host-private
 `requesterAccountContentDemandForInput(input, ctx)` on its spec. The protocol's
 public-schema-checked predicate derives demand only from that declaration,
 including input and target conditions; omission delegates no content access.
 SDK sealing, receiver ingress and approval replay use the same declaration.
 Provider connection descriptions, model lists and picker reads on the selected
-Machine use the requesting Account's encrypted catalog. Their sealed PAT access
-uses the owning Account's frame, including for predecessor v1 credentials. An
-independent shared Machine frame receives no such access. This declaration is
-specific to sealed PAT transport. Local CLI admission and approval replay keep
+Machine use the requesting Account's encrypted catalog. Such Actions declare
+`own-account` instead of `true`: they use the content when it arrives and are not
+refused up front without it. Local CLI admission and approval replay keep
 their existing content-proof requirements.
 Plain selected transport carries no token content access and skips the Account
 encryption-access round trip. Deploy, template Copy/Update and reviewed setup Apply consume content, as
@@ -5575,6 +5785,9 @@ server persistence layer.
   layout-0 metadata and Agent state without changing their values, then applies
   an ordinary edit through a layout-1 CAS at the next revision. The server's
   plain-migration validator verifies the original private/shared projection.
+  The released CLI's `nativeAgentEnvironmentV1` directory overrides remain
+  inside the Account-owner runtime projection. The three released directory
+  keys are never projected into recipient metadata or shared display.
   Interruption between the writes leaves the Session migrated with its original
   values; a later edit uses the ordinary layout-1 path.
 - In 0.3 development, the shared tuple owner reapplies semantic mutations to
@@ -6079,6 +6292,11 @@ binding owners. The Events Activity projection can carry display content for
 the admitted Runs that appear in the feed. It uses the same Account-mode,
 recipient-key and envelope owners while keeping the other rows access-only.
 The host opens the display sidecars, and the server does not decrypt them.
+When an Automation settles as Skipped or Failed before execution and stores no
+accepted snapshot or display summary, Home omits both content slots for the Run.
+The host still projects the Run's outcome and caller access. When stored
+content yields neither usable envelope, Home keeps the snapshot slot with a
+null value so the private projection can report the read refusal.
 Membership includes failed Runs, even when they have no Session or invocation,
 and non-cancelled Runs with an indexed approval, review, needs-attention or
 uncertain-outcome invocation. An interrupted state or pending
@@ -6231,6 +6449,11 @@ encryption material. Inner title/message schemas remain under
 `packages/protocol/src/discussions/**`, and codec adapters reuse the shared envelope
 logic. Resource grants and recipient envelopes consume the same policy owner as
 Artifacts, with Discussion-specific persistence.
+
+The sealing host marks Canvas comments with write-only routing metadata alongside
+the encrypted envelope. Discussion can deliver the comment to an admitted
+answering agent as information while retaining its reply parent. An explicit
+Session mention still requests an answer.
 
 Discussion access is decided before recipient-envelope projection. Revocation
 retains the opaque `(Discussion, recipient Account)` tuple but makes it inert: it
@@ -6785,6 +7008,23 @@ and current recipient fingerprint before writing the X-Wing envelope.
 Authorized reads continue to accept retained classical envelopes and check an
 X-Wing envelope against the Account's current signed binding.
 
+An Account's first post-quantum enrollment makes the Machine keys owed to it
+deliverable. After that write commits, `publishMachineRecipientReadinessWake` publishes
+the existing recipient-access change to the people who manage each Machine another
+person shares with that Account. Their daemons then prepare the key as they do after an
+access change. Until then, a Session start there is refused with
+`recipient_key_pending`.
+
+An encrypted Account's Full Machine works only under the key on its own record.
+`installedMachineKey.ts` keeps a fingerprint of that key per Account and Machine in the
+Home profile's folder (`installed-machine-keys.json`). A new Machine records its key before
+it registers. When the published row carries another key, for example after another of the
+owner's devices changed it, the daemon makes one new key through the existing content-key
+transition and records it. Until that succeeds, or when the row changes again in the same
+run, remote calls are refused with `machine_key_unconfirmed`. A row that names another
+owner than the stored sign-in's Account is refused the same way. Restarting Happier on that
+computer allows one more replacement. Restricted Machines take their key from enrollment.
+
 With the protected writer profile active, the Home refuses classical recipient
 key writes after Account recovery rotation. Machine grants, signed-in Artifact
 links and Workflow Runs use the same Account check. Task and Collection
@@ -6793,8 +7033,8 @@ Task, Collection and Discussion mode conversion validate the complete recipient
 set before replacing content or key envelopes. Retained envelopes remain
 readable under the released custody rules.
 
-Content the Home seals itself follows one owner read,
-`readAccountSealRecipientInTx`: plain, LEGACY to the classical binding before
+Account notices and plugin webhook deliveries use
+`readAccountSealRecipientInTx` to select plain content, LEGACY to the classical binding before
 the Account write switch (refused if a recovery rotation proof exists without
 the switch), or OTHER to the current signed X-Wing binding once
 `accountScopedWriteV2At` is set. Account notices wrap their key with purpose
@@ -6805,11 +7045,21 @@ deliveries store `{ t: 'encrypted-other', c }`, an X-Wing box with purpose
 `webhook-delivery` bounded at 36,701,297 bytes; `{ t: 'encrypted' }` stays the
 BOX bundle to the classical key. Admission re-reads the recipient under the
 Account content fence and refuses an envelope whose kind or key fingerprint no
-longer matches. Hosted Machine keys are server-sealed to the same recipient, and
-a supplied LEGACY wrap is refused for a rotated requester. A pending webhook
-sealed to the classical binding can reach `content_unavailable` after the
-worker re-pairs with the rotated Account and loses access to that binding.
-The sender can submit a new delivery after the worker re-pairs.
+longer matches. A pending webhook sealed to the classical binding can reach
+`content_unavailable` after the worker re-pairs with the rotated Account and
+loses access to that binding. The sender can submit a new delivery after the
+worker re-pairs.
+
+In 0.3 development source, new E2EE Machines use the verified Account resource
+recipient as soon as the Account enrolls. Ordinary Full Machines with the
+admitted local Account root seal their new key with Machine-purpose SELF.
+A new Full Machine with only a classical key after enrollment must re-link
+from a trusted device that holds the current Account content key.
+The Home seals new hosted Machine keys with Machine-purpose OTHER to the
+same Account recipient. Restricted Machine enrollment uses OTHER for both the
+Account and the explicitly bound installation. The existing classical Machine
+registration is available for genuinely unenrolled E2EE Accounts. A pending
+Account settings and KV write switch still allows enrolled Machine registration.
 
 At the unreleased 0.3 cutover, a legacy Home bearer can reconnect an existing
 Machine with its stored installation identity. It cannot register a Machine,
@@ -6827,7 +7077,11 @@ without an installation key requires re-pairing.
   installation signature may rebind that Account's existing Machine id to a
   different installation id or public key. Registration preserves the incumbent
   metadata, daemon state and content-key envelope; content-key compatibility
-  checks still apply. Another Account cannot claim the Machine id. Controller-bound
+  checks still apply. Reconnect uses the exact stored recipient fingerprint,
+  including an absent fingerprint. A deliberate re-pair after recovery-key
+  rotation uses the current fingerprint. Replacement between different Machine
+  IDs can follow the same Account's verified initial classical-to-X-Wing
+  enrollment. A different Account cannot claim the Machine id. Controller-bound
   managed resources retain their Machine id and follow its new installation in
   the same transaction, so the owner can admit Stop or Delete again.
   Existing Machine sockets close after commit. A displaced installation receives
@@ -7132,7 +7386,10 @@ without an installation key requires re-pairing.
   After recovery-key rotation, an owner using current Account custody can open
   an envelope-less E2EE Machine with the authenticated recovery history for that
   Home and Account. The conversion releases the borrowed history before returning
-  the independently wrapped Machine key.
+  the independently wrapped Machine key. Account mode conversion uses the
+  same scoped reader for exact owned Machine rows before transforming the
+  retained metadata and daemon state. It preserves the observed wrapper
+  and revisions for the conversion’s compare-and-swap.
   Foreign Manage holders cannot convert custodian content; they use their current
   delivered key tuple. Preparation refetches the
   current worklist after conversion, and checks the exact owner fingerprint, caller
@@ -8408,18 +8665,23 @@ context can carry an already admitted Workflow tuple without serializing it.
   plain/encrypted envelope; KV must not guess by attempting decryption. Raw Account
   JSON consumers share the [Account-KV cipher owner](#raw-account-kv-cipher-03-development).
 
-The development `todo.*` and `workspace:*` namespaces share one Account-json KV
-mode admission and Account-transition fence. Ordinary reads and CAS writes must
-match the persisted Account mode; a transition reuses the same KV mutation owner
-after checking the complete active namespace inventory and exact per-key versions.
-The strict `todos` directive is unchanged. The optional `workspace` directive
-carries Account JSON records such as shared open tabs, per-device/window handoffs,
-SCM reviewed marks and Coach suppressions; omission
-asserts that the Workspace namespace is empty. Versioned tombstones are untouched.
-Exact lost-response replay checks the committed versions and bytes without writing.
-The client pages the existing KV list with `afterKey` under the captured Home and
-Account lifetime and rejects repeated keys before submitting the transition.
-The existing list page boundary is not a workspace inventory ceiling.
+The development `todo.*` and `workspace:*` namespaces share the Account JSON KV
+write policy and transition fence with the Task label palette, Voice transcript
+epoch, external Session backfill markers and legacy Session checkpoint and candidate
+pages. Protocol defines the same key sets for raw Account ciphertext write admission
+and conversion. Ordinary writes to every participating key match the incoming
+value to the persisted Account mode under the transition fence. The transition
+validates the complete active census and exact per-key versions.
+
+The `todos` directive includes the palette alongside the private index and Task
+rows. The optional `workspace` directive includes the remaining controls alongside
+shared open tabs, per-device/window handoffs, SCM reviewed marks and Coach
+suppressions. Omitting that directive asserts the entire set is empty. The App
+reads exact controls in one KV bulk request and pages the existing KV list under
+the captured Home and Account lifetime. It rejects repeated keys before submission.
+A bare prefix remains opaque and advances the page cursor without joining the
+conversion inventory. Versioned tombstones stay intact. Exact lost-response replay checks the committed
+versions and bytes without writing.
 
 Development Follow rule definitions use the existing reserved Account KV owner,
 not generic KV access: `@happier/account/session-follow-rules/v1/` contains
@@ -8881,25 +9143,42 @@ the normal handoff.
 Plain Sessions carry no key material. Missing or invalid E2EE material fails
 closed and never becomes plaintext or an Account-key fallback.
 
-Support depends on a standalone Session-key envelope being present, not on when
-the Session was created. The `legacy` branch of
-`apps/cli/src/api/client/encryptionKey.ts` still creates Sessions using the Account
-secret with no standalone DEK envelope. Both older and newly created Sessions of
-that kind are outside the embed transfer contract: `createCredential` must return
-`session_key_not_transferable`. An E2EE backend without content access must return
-`encryption_credential_required`.
+The SDK verifies the opened Session key against its layout-1 shared metadata
+before resealing it to the frame. Account-secret-keyed Sessions and layout-0
+Sessions return `session_key_not_transferable`. An E2EE backend without content
+access returns `encryption_credential_required`.
+
+The signed-in key holder seals current Session keys within the parent grant’s
+scope. Home stores an opaque envelope for the exact Session and Embed parent and
+serves it to that parent on an admitted detail read. An in-scope Session
+awaiting delivery returns `session_key_pending`. Older Embed keys can still open
+supported retained Session envelopes.
+
+Delivery requires the owner's proof. When the owner creates an Embed key or changes
+its targets, the App or a computer holding the Account content root seals `embedSessionRecipientBinding`
+(`embedSessionRecipientBindingV1.ts`): a digest of the Home, Account, Embed ID,
+public key and targets, in a `self` envelope with its own purpose. The Home stores
+it beside the key, returns it unchanged and refuses new targets without a new one
+(`embed_session_binding_required`). Before the App's pass seals a key it checks the
+binding and that the Session is in the proven targets. For a Machine target it reads
+the Session's Machine ID from the owner metadata, which only the Account can seal.
+
+An Embed without a binding is not listed and doesn't answer `session_key_pending`.
+A binding from before a recovery-key replacement no longer counts, because the
+replacement retires the root it was sealed with. Such an Embed keeps what it already received
+and needs a new key for anything else; its settings page says so.
 
 Both the credential-serving backend and active host-page code are trusted. The
-backend holding the embed's encryption-capable parent credential (`hapc`) can read
-every Session the Account can read. The opaque handoff avoids ordinary pass-through
+backend holding the Embed’s encryption-capable parent credential (`hapc`) can open
+compatible Session content within its grant. The opaque handoff avoids ordinary pass-through
 disclosure, but the host supplies the recipient public key to the credential
 endpoint. An authorized hostile host script can substitute its own key and open
 the returned Session key and options. The handoff does not authenticate that key
 as belonging to a Happier frame. Use a dedicated Account whose content the
 dashboard backend and page code are trusted to access.
 Revocation stops future credential access; it cannot erase keys or plaintext
-already disclosed. In-frame new-chat creation sends no message content until the Session key
-handoff completes, then uses the normal encrypted Session send path.
+already disclosed. An in-frame E2EE new-chat request returns
+`session_key_not_transferable` before the SDK issues a child credential.
 
 ## Server-side at-rest sealing
 
@@ -8946,8 +9225,11 @@ from their secret manager before enabling new writes; when unset, the server con
 to write the legacy format for compatibility. Set `HAPPIER_SERVER_AUTH_KEYRING`
 separately for new signed tokens. Its active key ID signs new tokens and listed previous
 keys verify them during rotation. Light Homes retain both independent keyrings in
-server-state backups. Keep `HANDY_MASTER_SECRET` for legacy rows and tokens and
-for two stable derivations that remain in use after the keyring cutover:
+server-state backups. The Account-token verifier accepts kid-less signatures by
+default. Once clients have migrated to keyed tokens, an operator can retire that
+verification path with `HAPPIER_SERVER_AUTH_RETIRE_LEGACY_TOKENS=1` and an auth
+keyring. Keep `HANDY_MASTER_SECRET` for legacy rows and tokens that still need it
+and for two stable derivations that remain in use after the keyring cutover:
 
 - Account Directory issuer keys remain stable because linked Homes pin the
   issuer's public key and use it to verify subsequent logins.
@@ -9062,6 +9344,22 @@ analytics Data Views.
    installed client's private enrollment. Keep old Home backups subject to
    the handling required for their historical credential access.
 
+#### Move GitHub webhook verification to the private broker
+
+Use the installed Account client to enroll a replacement GitHub signing
+secret. The operator pins the Account signing key, route, endpoint and
+endpoint revision. Select the private Broker credential on the webhook and
+use the operator package from the trusted channel. Replace the old secret at
+GitHub. The installed client seals the replacement before Home relays it.
+
+Home forwards the signed request body for verification. The broker binds
+verification to the enrolled endpoint revision and computes the delivery
+identity from the signed body. Moving delivery to a different target keeps the
+same credential binding. Rotate or withdraw it through the installed client.
+After withdrawal, a live endpoint accepts a fresh operator package for its
+current revision. If the endpoint is retired, withdraw the original binding so
+the broker erases its remaining secret.
+
 #### Enroll a Linux guest for repair
 
 The 0.3 development pilot uses a dedicated Linux repair account. Pin the
@@ -9078,6 +9376,15 @@ An uncertain reply after dispatch leaves the occurrence consumed. The Linux
 SSH path requires a trusted stopped-state proof for the guest's pinned system
 service. SSH stays unavailable for user-mode daemon installations.
 
+Account deletion from the installed app withdraws each repair binding with
+the app's own signature before it submits erasure, while the guests can still
+answer. Its deletion preview asks the Home (`includeRepairCleanup=true`) which
+of the Account's servers the broker still holds a binding or pending key
+removal for. When a guest does not confirm removal, or the app cannot sign, the
+app names that server before the person confirms deletion and explains how to
+delete the repair key line from its `authorized_keys`. Erasure then proceeds
+and still withdraws every remaining binding at the broker.
+
 Reboot and cleanup retry in Always-On ask for approval. Withdrawing repair
 access disables new broker authorizations immediately. On a reachable guest,
 the installed daemon accepts the broker-signed removal for the enrolled key
@@ -9091,6 +9398,22 @@ After withdrawing the binding, delete the operator pin input file and any
 other operator-held copies of the Repair SSH private key. The pin command
 reads the file and keeps the public enrollment in the Broker database. The
 operator owns disposal of the input file.
+
+#### Move a Cloud Search Console schedule to the private broker
+
+Configure `HAPPIER_GSC_OAUTH_WEB_CLIENT` on the isolated worker. Set
+`HAPPIER_PRIVATE_GSC_OAUTH_CALLBACK_URI` to the registered HTTPS callback and
+`HAPPIER_PRIVATE_GSC_OAUTH_CALLBACK_PORT` to a separate loopback listener.
+Route the public callback to that listener on the isolation host. Keep the
+private broker submission origin behind its existing private ingress.
+
+The operator pins the Account signing key, Site and Search Console property
+and starts the `gsc-oauth` enrollment. Complete the provider authorization
+through that enrollment link. In the installed Workflow trigger editor,
+review the private Search Console enrollment for the existing schedule.
+The broker authorizes the signed schedule and its due occurrences. OAuth
+exchange and refresh run on the isolated worker. Home receives the scoped
+Search Console result for the existing Site.
 
 #### Re-arm a scheduled Data View
 
@@ -9191,10 +9514,9 @@ primary Team in that transaction. For a direct Account grant, the creator reads
 that eligible recipient's signed current binding before birth and seals the
 Session DEK as OTHER. Home rechecks eligibility and the binding fingerprint in
 the birth transaction. A changed binding refuses the whole birth with
-`recipient_changed`, so the creator can prepare again. While an Account's
-recovery key has not been rotated, seeded and replay births, other foreign-Machine
-creators, and non-rotated CLI requester births still use the predecessor
-envelope where they previously used it.
+`recipient_changed`, so the creator can prepare again. A new owner envelope for
+an enrolled Account uses the current format even while the Account blob write
+stamp is unset.
 
 A managed Session with a PQ-enrolled owner seals its fresh DEK to the
 owner's verified current Account recipient as OTHER before Home allocates
@@ -9209,35 +9531,29 @@ the local content root, so resume, attach, memory, Fork, replay and Session
 lists read a managed Session like any other. Bootstrap credentials remain
 subject to the existing shared admission gates. Plain and unenrolled births use their existing formats.
 
-After Account recovery rotation, a signed-in CLI requester uses the current
-Account content root from its own persisted credential to seal an own-Machine
-Session DEK as SELF. The requester verifies the current Account write rule and
-credential binding before sealing. Home uses the same Machine installation
-admission to decide readiness for both the app and CLI requester.
+For an enrolled Account, a signed-in CLI requester seals an own-Machine Session
+DEK as SELF with its current local content root. Home supplies the signed
+Account binding, which the requester verifies against that root before sealing.
+Home uses the same installation admission to decide Machine readiness for both
+the app and CLI requester.
 
-After that rotation every CLI birth uses this path: an ordinary start, a replay
-Fork, Continue with replay, a start with another Session's context, and an
-external Session link. `resolveRotatedSessionBirthCredentials` selects the
-credential and proves its content root against the binding Home publishes, so a
-CLI without the current root refuses instead of writing a Session the person's
-other devices cannot open. Home enforces the same rule for every client in
-`assertSessionOwnerKeyNotRetired`: a new encrypted Session on a rotated Account
-with a missing or predecessor owner envelope is refused with
-`metadata_privacy_upgrade_required`, and no Session is written. Sessions created
-before the rotation keep their envelope and can still be rejoined and read.
+This covers an ordinary CLI start, a replay Fork, Continue with replay, a start
+with another Session's context, and an external Session link. Home checks the
+Account recipient admission inside the birth transaction. It refuses a missing or
+predecessor owner envelope with `metadata_privacy_upgrade_required` on new
+encrypted Sessions for enrolled Accounts. Existing Session tags keep their
+committed envelopes when clients rejoin them, including when a CLI reopens an
+archived external link with a predecessor credential before recovery rotation.
 
-A Session that names no computer, such as Voice history or another hosted system
-Session, is opened only by the owner's own devices. After the rotation the app
-seals its DEK as SELF under the current Account content root. The app reads the
-rotation from `rotatedContentKeyFingerprint` in `resolveSessionOwnerContentForWrite`,
-the same owner that selects the current root. Home admits that SELF envelope
-without a launch Machine only when the request names no computer at all: no
-launch header, no signed, restricted, managed or Cloud Machine birth, and no
-discussion launch. The Account row read behind the birth transaction's owner
-fence must also carry the rotation proof. A request that names a computer keeps
-the launch-Machine rules above, so an unadmitted Machine is refused and an
-unready one returns `session-content-root-upgrade-pending`. Before a rotation,
-these Sessions keep the predecessor envelope.
+A Session that names no computer, such as Voice history or another hosted
+system Session, is opened only by the owner's own devices. Once the Account
+enrolls, the app verifies the current local content root and seals the DEK as
+SELF. Home requires the enrolled Account recipient admission and confirms that
+the request names no computer, including through a launch header, a signed,
+restricted, managed or Cloud Machine birth, or a Discussion launch. Requests
+that name a computer still require the launch-Machine admission. An unready
+installation returns `session-content-root-upgrade-pending`. Before Account
+enrollment these hosted Sessions use the predecessor envelope.
 
 For browser-prepared onboarding, the existing private Pending admission has an
 `own_content_root_v1` descriptor carrying only the installation id. The admitted
@@ -9360,8 +9676,11 @@ The owner leaf's optional `systemSessionKind: 'voice_custody'` is derived only
 from a hidden `systemSessionV1` with the current, legacy or retired Voice key.
 It keeps hidden actionable Voice sessions in Activity custody without carrying
 the private system key or making the display a reusable Voice-session authority.
-Display opening never establishes full-document readiness or authorizes a
-mutation, role, request or Agent target. Missing or invalid display falls back
+The App can show an opened compact owner display while full owner metadata is
+locked if the Home, Account, audience, key and source metadata revision match.
+The in-memory evidence cannot establish a current display for a newer observed
+revision. Display opening never establishes full-document readiness or
+authorizes a mutation, role, request or Agent target. Missing or invalid display falls back
 to the existing scoped full reader when a visible row, open Session or explicit
 query/inventory needs it. A missing sidecar alone never starts a body read during
 ordinary list bootstrap; the first demanded full read persists its repair.
@@ -9439,6 +9758,36 @@ environment values (including values not marked secret), publishes the value-fre
 definition, then updates the private profile record with the Artifact reference.
 Private secret bindings remain on that record. Send a copy is an explicit client
 file-export effect, not an access grant or a separately synchronized document.
+
+#### Crews (0.3 development)
+
+A Crew is a `crew.v1` Artifact and uses the Artifact envelope of its owner's
+mode. An E2EE Account's header and body are sealed; the server doesn't see
+names, rows or instructions. A Plain Account's Crew is readable by its Home.
+
+Sharing a Crew with a person, group or Team gives them the whole document:
+
+- its name, description, icon, row labels, jobs and row instructions
+- each row's custom setup, including the Agent, model, permission modes, tool
+  permissions and a fixed folder; a scoped tool permission can contain a path or
+  part of a command
+- ids of the Roles, Presets and Crews its rows use, with the saved Preset and
+  Crew names
+- ids of Team credentials and personal connected accounts chosen in a setup
+
+It doesn't give them the referenced Roles, Presets or Crews. A recipient opens
+those with their own access, and a start uses the recipient's own sign-ins. A
+setup has no field for a secret value.
+
+A portable copy (Store, plugin or a copy to another place) is a separate
+document made by `projectPortableCrewV1`. It includes the Roles and Presets the
+author could open. It leaves out account choices, configured Agents,
+Provider connections and their models, fixed folders, Approval Profiles, scoped
+tool permissions, environment values and references to Saved Secrets. A document
+that still carries one of these is refused on publication and on opening.
+
+A Session started from a Crew keeps its roster in owner-only Session metadata,
+so sharing the Session doesn't show the roster to its readers.
 
 Development Project authoring drafts retain their admitted original page,
 selected dashboard (including its qualified Home when attached), Code location, file or commit, and built-in or qualified plugin companion in the
@@ -9818,6 +10167,32 @@ key. This applies to previews from Plain Homes too. The guest form omits email
 and the Discussion owner rejects email submissions when the source Home has no
 Account content key at publication. Studio review operations address the exact Cloud
 publication through that Account's Directory sign-in.
+
+Refreshing a Cloud preview goes through Design's `previewPublish` Action. After
+freezing Home content, it invokes `artifact.public_link.update` with the captured
+Artifact, share ID and Cloud destination, even when Home content is unchanged.
+The Directory owner read includes encrypted body content only when explicitly
+requested. The keyholding host compares the decrypted header and body, excluding
+destination-local blob IDs, before sealing or uploading; an unchanged public copy
+causes no write. A changed copy keeps its existing URL, recipient key and review
+Discussion. A replaced share is refused instead of refreshing another link.
+
+The App and fixed Account execution host retain the admitted requester across
+Account Action children, including agent Session calls. For a linked Home, the
+host reads only the requester's row for the Directory issuer with the requester's
+Home credential. For the same service, it compares subjects directly. A
+mismatch refuses before a Directory request. Directory authorizes the
+publication with its existing Account and share checks.
+
+The owner’s What guests see preview opens the already-published revision from
+Home or Cloud. The explicit Cloud read selects the current blob through the
+admitted Artifact and body version. It supplies ciphertext and opens it with
+the owner’s existing Account content key. Opening this preview leaves guest
+visits unchanged. A Cloud refresh refusal leaves the last published revision
+on the card and at the guest link.
+
+If the Cloud step fails, the typed failure includes the saved Home reference and
+revision. The owner can retry once the requester's Directory sign-in is available.
 
 The Home indexes the review Discussion by its owning Artifact independently of
 the active publication. The owner can find past Discussion IDs through
@@ -10215,8 +10590,11 @@ the key, the app or CLI asks `/v2/sessions/access-grants/list` for the
 recipient's wrapping material. Session birth uses
 `/v2/sessions/access-grants/prepare-initial-recipient`. The Home checks actor
 authority and share eligibility before returning the signed current binding
-for OTHER, a verified classical binding for an unenrolled Account, or a typed
-unavailable reason. An inconsistent signed binding results in unavailable.
+for OTHER or a typed unavailable reason. An Account that hasn't enrolled gets
+`encryption_setup_required`, including when it has a signed classical content
+key. The host saves that grant without a wrap, and the recipient stays pending.
+Session reads still open predecessor envelopes stored before enrollment.
+An inconsistent signed binding results in unavailable.
 The clients verify the returned binding before sealing. OTHER verification
 uses the pinned Home, exact Account, and projected locator. Ordinary grant
 inspection and Session reads omit the preparation proof. A dishonest Home can
@@ -10310,12 +10688,24 @@ Session fence. Delivery is
 best effort and never holds the daemon cursor. A refused or failed pass leaves the
 recipient `key_pending`, which a manager can resolve from the access editor or member sheet.
 
-The daemon delivers only for a Session a key holder chose to share. Before a Team or Group
-share reaches the Home, or at creation for a collective E2EE Session, the key-holding device
-adds `teamShareStatementV1` to the Session's shared metadata, sealed with the Session key.
-The daemon delivers when the key the Home served carries such a statement. It does not
-compare the statement with the Home's current Team audience: the census already excludes
-removed Teams, and an active Home could answer that read however it liked.
+A client seals a Session key to someone else only when a key holder chose them. Before a
+share reaches the Home, or at creation, the key-holding device names the Team or person in
+`teamShareStatementV1` in the Session's shared metadata. Removing a person's direct access
+withdraws their name. The statement is sealed with the same Session key it lets out, so the
+two always belong together.
+
+`teams/shareStatementV1.ts` owns the statement's shape and its one check. It knows nothing
+about Sessions; a Session is its first user. What each path asks:
+
+- The daemon delivers only when the statement names a Team. It does not compare that Team
+  with the Home's current audience: the census already excludes removed Teams.
+- The access editor's pass and the creation-time pass deliver to a person the statement names,
+  or to the Home's audience once it names a Team. Someone it doesn't name shows as
+  waiting for a share. Choosing that person names them first, then seals. People who got
+  access before statements existed, including in 0.2, use the same action.
+- The App's own pass at start, on reconnect and after an Embed changes delivers to Embeds with
+  a valid binding. It delivers to no person: unattended delivery to people is off
+  (`DELIVERS_TO_PEOPLE_UNATTENDED`).
 
 Every path that seals a Session key the Home served to someone else first proves the key is
 that Session's. The Protocol predicate `readSessionKeyBoundSharedMetadataV1` accepts only
@@ -10323,8 +10713,8 @@ bytes that decrypt into this Session's strict layout-1 shared metadata. The CLI 
 keys only through `openSessionDataEncryptionKeyForReseal`: the daemon's Team delivery, a
 direct grant, the creation-time recipient pass and the statement writer. The app applies the
 same predicate through `readTransferableSessionDataKey` and
-`isSessionKeyBoundToServedMetadata` on each of its reseal paths: a direct grant, a public
-link, the Team statement writer, the manager's current-Session pass over the recipient
+`openSessionKeyBoundSharedMetadata` on each of its reseal paths: a direct grant, a public
+link, the share statement writer, the manager's current-Session pass over the recipient
 collection, and membership-history preparation. The current-Session pass opens the key from
 the served Session row, not from the hydrated key map. Each membership-history item carries
 its Session's stored `metadata` and `metadataLayoutVersion`. An item without them, sent by an
@@ -10338,9 +10728,7 @@ falls back to the recipient's retained envelope, and the CLI error names
 `session.access.layout.update` as the repair. The app moves a layout-0 Session to layout 1
 once, through the same tuple owner as `session.access.layout.update`, before a direct grant
 or its first current-Session pass seals the key. Membership history skips a layout-0 Session
-until its owner's ordinary sync upgrades it. Sessions with no statement also keep the manager
-path, including shares from a device without the key and Sessions shared before this check
-existed.
+until its owner's ordinary sync upgrades it.
 
 Two residuals are accepted for 0.3 (`.project/OWNER-RULINGS.md`, 2026-10-31):
 
@@ -10353,6 +10741,11 @@ Two residuals are accepted for 0.3 (`.project/OWNER-RULINGS.md`, 2026-10-31):
   This needs an active Home and that person's share action, reaches one Session per share,
   and is not reachable from a database dump. The full fix seals each Session's identity into
   its metadata, with a backfill for existing Sessions; it is planned after 0.3.
+  The same change will also bind owner metadata, which names a Session's Machine, to its
+  Session.
+
+Withdrawing access does not invalidate an earlier statement or binding for a recipient the
+owner had chosen before.
 
 A direct grant wakes every Manage holder through `sessionAccessGrantService.ts`, not only
 the owner.
@@ -10419,8 +10812,10 @@ data) reads the content fact through one UI reader,
 `encryptedContentAvailability.ts#readSessionContentAvailability`: a plain Session defaults
 to readable, while an explicit settled owner-metadata-unavailable shell stays locked even
 when its Session content is plain. An absent E2EE fact is *unsettled* — never readable and
-never a settled block. The list and exact-Session readers apply the same shell when the
-owner envelope cannot open; a later successful open replaces it with readable metadata.
+never a settled block. The list, exact-Session and socket readers keep the same blocked
+shell while owner metadata is unavailable. In 0.3 development, an authenticated owner
+payload the App cannot interpret sets `update_required`. A failed open still reports
+`encrypted_content_unavailable`. A later successful read restores the Session view.
 The device-local warm cache keeps the row's `encryptionMode` and last settled availability
 (enums only, beside the decrypted row metadata it already holds), so a cold reload shows an
 own readable Session as readable; an unsettled row persists nothing, and hydration
@@ -10594,9 +10989,11 @@ Home-administration and self-erasure routes return HTTP 409 with
 `account_erasure_transition_cleanup_pending`; this step leaves the
 Account's status and credentials unchanged, and the caller retries the same authenticated
 request. Once cleanup is ready, erasure uses the existing disable/revoke, idempotent object
-deletion, and final row-deletion sequence. The [deployment erasure owner](deployment.md#account-erasure-03-development)
+deletion, and then row deletion in committed steps. The first step ends every other
+person's access, including Session, Artifact, Discussion, Machine and saved-secret grants
+and public links; no content row is deleted before it commits. The [deployment erasure owner](deployment.md#account-erasure-03-development)
 also checks retirement and dependency closure before retirement, then purges its
-private graph after blob deletion and before Artifacts and Machines.
+private graph in that first step, after blob deletion and before Artifacts and Machines.
 Public-profile withdrawal commits with terminal disable before external object deletion.
 Pending physical cleanup retains object locators while the public edition is already
 withdrawn. An earlier transition-cleanup refusal leaves that edition unchanged alongside
@@ -10698,6 +11095,12 @@ owner before the first E2EE key may be attached. A stored Happier bearer, a prop
 key signature, or a client/server nonce alone is insufficient. The proof is
 short-lived, single-use, and bound to the Account, external identity, and canonical
 migration request.
+
+On 0.3 development builds, the App requests mTLS first-key evidence from the
+saved Home’s approved HTTPS gateway. It verifies the Home identity at that address
+before sending Account credentials. The migration and any code redemption use the
+initiating Home’s ordinary authorized connection. For loopback Home addresses,
+resume checks the saved credential scope and keeps the captured transport address.
 
 Exact lost-response replay canonicalizes the request once for signatures and fresh
 reauthentication. The raw digest is not placed in the client-visible change stream;
@@ -10808,6 +11211,8 @@ target-bound request and reports the unavailable path instead of opening sign-in
 First-time authentication to a different Iroh-only Home is not completed by this continuation fix:
 it still requires descriptor-aware authentication-entry transport integration. Post-auth descriptor
 approval does not establish that pre-auth capability.
+The optional `machineName` in a V4 link is display text from the link's author, used to title the approval
+screen. It identifies no Machine and takes no part in authorization.
 
 Native-app QR pairing provides relay-independent authentication
 because the secret travels camera-to-app. Web pairing cannot make the same guarantee against a
@@ -10958,3 +11363,5 @@ it does not use a table-specific variant of the storage codec. The 0.2 upgrade
 converter remains separately owned and consumes the same storage encoder for
 the domains it converts. Old server binaries reading new byte-backed rows are
 not a supported rollback direction.
+
+Accepted Workflow authorization preserves the sealed `requesterAccountContext` through persistence and settlement. Review settlement reopens that requester-scoped custody; it never substitutes the installed Account. This unreleased 0.3 shape requires matching Workflow producers and readers.

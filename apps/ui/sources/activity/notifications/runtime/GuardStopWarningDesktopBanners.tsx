@@ -17,7 +17,7 @@ import { desktopHostKind } from '@/utils/platform/desktopHost';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import type { SessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
 
-import { machineGuardStore } from '@/sync/domains/machines/guard/machineGuardStore';
+import { machineGuardWarningStore } from '@/sync/domains/machines/guard/machineGuardStore';
 import { useMachineDaemonReadIdentities, type MachineDaemonReadTargetInput } from '@/sync/domains/machines/useMachineDaemonReadTarget';
 import { formatMachineCountdown } from '@/components/machines/durationWords';
 
@@ -80,17 +80,17 @@ export function GuardStopWarningDesktopBanners(): null {
         .flatMap(([serverId, machines]) => (machines ?? []).map(machine => ({ serverId, machineId: machine.id }))), [machinesByServerId]);
     const targets = useMachineDaemonReadIdentities(inputs);
     const subscribe = React.useCallback((listener: () => void) => {
-        const releases = targets.filter(target => target.enabled).flatMap(({ key }) => [
-            machineGuardStore.observeView(key, listener), machineGuardStore.demandView(key),
-        ]);
+        const releases = targets.filter(target => target.enabled).map(({ key }) => machineGuardWarningStore.subscribe(key, listener));
         return () => { for (const release of releases) release(); };
     }, [targets]);
     const getSnapshot = React.useCallback(() => {
         const warnings: Warning[] = [];
         for (const { key, enabled } of targets) {
             if (!enabled || !key.serverId || !key.expectedAccountId) continue;
-            for (const terminal of machineGuardStore.getView(key).view?.idleTerminals ?? []) {
-                if (terminal.status !== 'stops_at' || terminal.commandRunning !== true || terminal.stopAt === undefined) continue;
+            const current = machineGuardWarningStore.getState(key);
+            if (current.status !== 'ready' || current.pending) continue;
+            for (const terminal of current.warnings) {
+                if (terminal.rule !== 'idle_terminals') continue;
                 warnings.push({ key: JSON.stringify([key.serverId, key.expectedAccountId, key.machineId, 'terminal', terminal.terminalId, terminal.stopAt]),
                     serverId: key.serverId, accountId: key.expectedAccountId, machineId: key.machineId,
                     rule: 'idle_terminals', terminalId: terminal.terminalId, terminalKey: terminal.terminalKey,

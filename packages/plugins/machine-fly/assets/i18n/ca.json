@@ -27,5 +27,19 @@
   "machineFly.presentation.description": "Màquines virtuals amb volums persistents",
   "machineFly.presentation.ready": "Compte connectat",
   "machineFly.presentation.unavailable": "Compte no disponible",
-  "machineFly.presentation.customSize": "Mida personalitzada"
+  "machineFly.presentation.customSize": "Mida personalitzada",
+  "plugins.machine.fly.actions.prepare-build": "Genera una imatge preparada de Fly",
+  "plugins.machine.fly.actions.prepare-inspect": "Inspecciona la imatge preparada de Fly",
+  "plugins.machine.fly.actions.prepare-destroy": "Suprimeix la imatge preparada de Fly",
+  "plugins.machine.fly.actions.check": "Comprova l'accés a l'API de Fly",
+  "plugins.machine.fly.actions.options": "Cerca opcions de Fly",
+  "plugins.machine.fly.actions.acquire": "Aprovisiona una Fly Machine",
+  "plugins.machine.fly.actions.reconcile": "Recupera l'aprovisionament concret de Fly",
+  "plugins.machine.fly.actions.bootstrap": "Resol l'arrencada privada de Fly",
+  "plugins.machine.fly.actions.inspect": "Inspecciona la Fly Machine concreta",
+  "plugins.machine.fly.actions.power": "Canvia l'estat d'engegada de la Fly Machine",
+  "plugins.machine.fly.actions.destroy": "Suprimeix la Fly Machine concreta i els seus adjunts propis",
+  "plugins.machine.fly.actions.observe-cleanup": "Segueix la neteja pendent concreta de Fly",
+  "plugins.machine.fly.actions.exec": "Executa l'E/S privada d'arrencada de Fly",
+  "plugins.machine.fly.actions.put-file": "Escriu el fitxer privat d'arrencada de Fly"
 }

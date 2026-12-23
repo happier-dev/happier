@@ -10,6 +10,9 @@ import * as privacyKit from "privacy-kit";
 import { decodeProtectedHeader } from 'jose';
 import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret, readServerKeyrings } from '@/modules/serverKeyring';
 import { createHash, randomBytes } from "node:crypto";
+import { readApprovalProfileBindingRefusalInTx, type ApprovalProfileBindingRefusal } from './apiTokenApprovalProfile';
+import { updatingApprovalProfileGrant } from './apiTokenProfileBindings';
+import type { AccountApiTokensListHttpInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { PredecessorMachineCredentialScopeV1Schema, type PredecessorMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from "@prisma/client";
@@ -18,17 +21,19 @@ import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDispl
 import { RestrictedMachineCredentialScopeV1Schema, type RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenProvenanceSchema, AuthTokenProvenanceV2Schema, readAuthTokenProvenance, AuthTokenAuthenticationEvidenceSnapshotV1Schema, CommunityIndexPublisherCredentialClaimsV1Schema, type AuthTokenAuthority, type AuthTokenKind, type AuthTokenProvenanceAny, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
-import { parseAccountApiTokenBearerV1, AccountApiTokenCreateEncryptionV1Schema, AccountApiTokenEncryptionAccessSchema, type AccountApiTokenCreateEncryptionV1, type AccountApiTokenEncryptionAccess, type AccountApiTokenEncryptionAccessResponseV1, type ParsedAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { accountApiTokenLabelBindingV1, type AccountApiTokenLabelSourceV1, parseAccountApiTokenBearerV1, AccountApiTokenCreateEncryptionV1Schema, AccountApiTokenEncryptionAccessSchema, type AccountApiTokenCreateEncryptionV1, type AccountApiTokenEncryptionAccess, type AccountApiTokenEncryptionAccessResponseV1, type ParsedAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { projectPrivateLabelForRecipientV1, serializePrivateLabelStoredV1, type PrivateLabelReadV1, type PrivateLabelStoredV1 } from '@happier-dev/protocol';
-import { ApiTokenGrantV1Schema, StoredApiTokenGrantV1Schema, API_TOKEN_FULL_GRANT_V1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, evaluateApiTokenGrantV1, hasApiTokenEncryptedContentConsentV1, isApiTokenGrantRestrictedV1, isApiTokenGrantWithinV1, type ApiTokenGrantDenialReasonV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ApiTokenGrantV1Schema, StoredApiTokenGrantV1Schema, API_TOKEN_FULL_GRANT_V1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, evaluateApiTokenGrantV1, hasApiTokenEncryptedContentConsentV1, isApiTokenGrantRestrictedV1, isApiTokenGrantWithinV1, readApiTokenGrantAvailabilityV1, type ApiTokenGrantDenialReasonV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { projectDeploymentNativeAdmissionV1,
     isDeploymentDomainNativeAdmissionV1, isDeploymentDomainDnsNativeAdmissionV1, isDeploymentEnvironmentUpdateNativeAdmissionV1, isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1,
     createDeploymentCandidatePublicationV1, projectExternalActionDeploymentMetadataEnvironmentIdV1,
     projectExternalActionDeploymentMetadataReceiptIdV1, projectExternalActionDeploymentStopReceiptV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isDeploymentDomainChildActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentBackupActionIdV1 } from '@happier-dev/protocol';
+import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { projectPresentSessionSpawnFirstInputCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDeploymentBackupReadActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, isDeploymentControllerSetActionIdV1,
+    isDeploymentBackupEvidenceActionIdV1,
     DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1,
     isDeploymentReceiptObservationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -38,16 +43,19 @@ import { type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 import { ExternalActionExecutionAuthorizationBindingV1Schema, ExternalActionExecutionAuthorizationV1Schema,
     requiresWorkflowRequesterConfirmationV1,
     type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
+import { ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import {
     VerifiedEphemeralSessionRunnerPrincipalSchema,
     type VerifiedEphemeralSessionRunnerPrincipal,
 } from "@happier-dev/protocol/ephemeralRunner/principal";
-import { db, getActivePrismaRuntime, isPrismaErrorCode } from "@/storage/db";
+import { resolveDbSqlDialect } from "@/config/databaseProvider";
+import { db, getActivePrismaRuntime, getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/db";
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
-import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
+import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { assertAccountActive } from "./accountStatus";
@@ -76,24 +84,25 @@ import { decodeMachineStoredContent, withMachineContentSelect } from "@/storage/
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { DECISION_ACTION_IDS } from '@happier-dev/protocol/actions/decisionAuthority';
-import type { AccountApiTokenDeploymentInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { EMBED_SESSION_BINDING_REQUIRED_ERROR, type AccountApiTokenApprovalProfileUpdateV1, type AccountApiTokenDeploymentInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import type { EmbedSessionRecipientStateV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
 import { resolveApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { projectExternalActionProjectSessionDefaultsAdmissionV1, projectExternalActionProjectSourceCheckoutIdV1, projectExternalActionGitHubAppCloneSelectionV1, projectExternalActionInPlaceWorkspaceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionSessionPluginChildV1, projectExternalActionProjectSessionDefaultsAdmissionV1, projectExternalActionProjectSourceCheckoutIdV1, projectExternalActionProjectSourceSetupReadV1, projectExternalActionGitHubAppCloneSelectionV1, projectExternalActionInPlaceWorkspaceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readExternalActionBindingAuthority, verifyExternalActionMachineRequestV1, type HandoffFiniteCarrierClaimV1Schema, type OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS as HANDOFF_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
-import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, type ExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareSessionHandoffFiniteCarrier } from '@/app/machines/peer/mediation/prepareSessionHandoffFiniteCarrier';
-import { hasAdmittedExternalActionHandoffScope, readAdmittedExternalActionHandoffMachineInTx } from './externalActionHandoffAdmission';
+import { hasAdmittedExternalActionHandoffScope, projectExternalActionHandoffWorkspaceTargetAdmission, readAdmittedExternalActionHandoffMachineInTx, readAdmittedExternalActionHandoffPeerInTx } from './externalActionHandoffAdmission';
 import { projectWorkspaceSyncAdmissionInputV1, type WorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readWorkspaceSyncAdmissionInTx } from './workspaceSyncAdmission';
 import type { WorkflowExternalActionAdmission } from './externalActionExecutionAuthorization';
 // After the Protocol barrels: this diagnostic module must not initialize Protocol schemas first.
 import { withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { core } from 'zod/mini';
-import { admitAccountPrivateLabelWriteInTx, projectAccountPrivateLabelForRecipientV1 } from '@/app/encryption/accountPrivateLabelContent';
+import { admitAccountPrivateLabelWriteInTx, projectAccountPrivateLabelForRecipientV1, sealGeneratedAccountPrivateLabelInTx } from '@/app/encryption/accountPrivateLabelContent';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { readCurrentDeploymentAppTerminalCredentialInTx, type CurrentTerminalCredential } from '@/app/deployments/deploymentAppEnrollment';
 import { withdrawHostedEscrowArmsInTx } from '@/app/automations/automationArmingGrant';
@@ -209,9 +218,13 @@ export type VerifiedApiTokenPrincipal = Readonly<{
     authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
 }>;
 
+function isApiTokenChildMintRoot(token: Pick<VerifiedApiTokenPrincipal, "parentTokenId">): boolean {
+    return token.parentTokenId === null;
+}
+
 export type ExternalActionExecutionAuthorizationMintInput =
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'sessionCredentialGrants' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'sessionCredentialGrants' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>;
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'sessionPluginChild' | 'restrictedTarget' | 'sessionCredentialGrants' | 'fullRequesterStart' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'sessionPluginChild' | 'restrictedTarget' | 'sessionCredentialGrants' | 'fullRequesterStart' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>;
 
 type SignedCredentialCurrentness = Readonly<{
     signIn?: { id: string; label: string | null; lastSeenAt: Date | null; machineId: string | null; machineDriveReach?: MachineDrivePolicy };
@@ -220,6 +233,7 @@ type SignedCredentialCurrentness = Readonly<{
     }>;
     predecessorMachine?: PredecessorMachineCredentialScopeV1;
     legacySignIn?: true;
+    settingsVersion?: number;
 }>;
 
 type SignedCredentialIdentity = Readonly<{
@@ -230,6 +244,7 @@ type SignedCredentialIdentity = Readonly<{
     predecessorMachine?: PredecessorMachineCredentialScopeV1;
     legacySignIn?: boolean;
     expectedAccountMode?: 'plain' | 'e2ee';
+    includeAccountSettingsVersion?: true;
 }>;
 
 export class AccountSignInMissingError extends Error {}
@@ -305,6 +320,7 @@ export type CreatedApiToken = Readonly<{
     /** Plaintext is returned only from this mint result and is never persisted. */
     token: string;
     label: PrivateLabelReadV1;
+    labelSource?: AccountApiTokenLabelSourceV1;
     displayPrefix: string;
     createdAt: Date;
     expiresAt: Date | null;
@@ -319,6 +335,7 @@ export type CreatedApiToken = Readonly<{
 export type ApiTokenSummary = Readonly<{
     tokenId: string;
     label: PrivateLabelReadV1;
+    labelSource?: AccountApiTokenLabelSourceV1;
     displayPrefix: string;
     createdAt: Date;
     lastUsedAt: Date | null;
@@ -329,16 +346,23 @@ export type ApiTokenSummary = Readonly<{
     parentTokenId: string | null;
     activeChildCount: number;
     embedConfig: EmbedConfigV1 | null;
+    embedSessionRecipient?: EmbedSessionRecipientStateV1;
 }>;
 
-function withoutEncryptedContentConsent(grant: ApiTokenGrantV1): ApiTokenGrantV1 {
+/** Only PostgreSQL shares the Account lock between a child mint and an Artifact write. The other providers order them already. */
+async function holdApiTokenRootInTx(tx: Tx, tokenId: string): Promise<void> {
+    if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) !== "postgres") return;
+    await tx.$queryRawUnsafe('SELECT "id" FROM "AccountApiToken" WHERE "id" = $1 FOR SHARE', tokenId);
+}
+
+function projectChildApiTokenAuthority(grant: ApiTokenGrantV1): ApiTokenGrantV1 {
     if (!grant.oauth) return grant;
-    const { encryptedContent: _consent, encryptedContentProof: _proof, ...oauth } = grant.oauth;
+    const { encryptedContent: _consent, encryptedContentProof: _proof, labelSource: _labelSource, ...oauth } = grant.oauth;
     return { ...grant, oauth };
 }
 
 export class ApiTokenOperationError extends Error {
-    constructor(readonly code: "account-disabled" | "invalid_token" | "api_token_id_conflict" | "api_token_encryption_not_ready" | "api_token_encryption_stale" | "api_token_encryption_unavailable" | "api_token_label_invalid" | "api_token_label_mode_mismatch" | "api_token_label_recipient_envelope_rejected" | "credential_authentication_evidence_limit" | "credential_authentication_evidence_unavailable" | "api_token_child_forbidden" | "api_token_child_invalid" | "credential_scope_denied" | "source_access_denied" | "source_changed" | "target_unavailable" | "invalid_envelope" | "present_user_required" | "workflow_requester_confirmation_required" | "approval_stale",
+    constructor(readonly code: ApprovalProfileBindingRefusal | typeof EMBED_SESSION_BINDING_REQUIRED_ERROR | "account-disabled" | "invalid_token" | "api_token_id_conflict" | "api_token_encryption_not_ready" | "api_token_encryption_stale" | "api_token_encryption_unavailable" | "api_token_label_invalid" | "api_token_label_mode_mismatch" | "api_token_label_recipient_envelope_rejected" | "credential_authentication_evidence_limit" | "credential_authentication_evidence_unavailable" | "api_token_child_forbidden" | "api_token_child_invalid" | "credential_scope_denied" | "source_access_denied" | "source_changed" | "target_unavailable" | "invalid_envelope" | "present_user_required" | "workflow_requester_confirmation_required" | "approval_stale",
         readonly grantReason?: ApiTokenGrantDenialReasonV1,
         readonly details?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure['details'],
         readonly failureCause?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure['failureCause']) {
@@ -376,6 +400,23 @@ function refuseExecutionAuthorizationMint(phase: string, actionId: string,
     }, 'External Action execution authorization refused'));
 }
 
+function readApiTokenAccountContentBinding(
+    account: Parameters<typeof deriveAccountEncryptionCurrentnessFromRow>[0],
+): string | null {
+    const result = deriveAccountEncryptionCurrentnessFromRow(account);
+    if (result.status !== "ready" || result.currentness.encryptionMode !== "e2ee"
+        || result.currentness.contentPublicKey === null) return null;
+    return privacyKit.encodeBase64(result.currentness.contentPublicKey);
+}
+
+function matchesApiTokenClassicalEncryptionBinding(
+    contentPublicKey: string | null,
+    access: AccountApiTokenEncryptionAccess,
+    serverIdentityId: string,
+): boolean {
+    return contentPublicKey === access.contentPublicKey && access.serverIdentityId === serverIdentityId;
+}
+
 async function matchesApiTokenEncryptionBinding(
     tx: Tx,
     accountId: string,
@@ -383,12 +424,7 @@ async function matchesApiTokenEncryptionBinding(
     access: AccountApiTokenEncryptionAccess,
     serverIdentityId: string,
 ): Promise<boolean> {
-    const result = deriveAccountEncryptionCurrentnessFromRow(account);
-    if (result.status !== "ready"
-        || result.currentness.encryptionMode !== "e2ee"
-        || result.currentness.contentPublicKey === null
-        || privacyKit.encodeBase64(result.currentness.contentPublicKey) !== access.contentPublicKey
-        || access.serverIdentityId !== serverIdentityId) return false;
+    if (!matchesApiTokenClassicalEncryptionBinding(readApiTokenAccountContentBinding(account), access, serverIdentityId)) return false;
     if (access.v === 1) return true;
     const enrolled = await readAccountPqRecipientEnrollmentInTx(tx, accountId);
     return enrolled?.binding.xWingDraft11Pk === access.accountXWingPublicKey;
@@ -576,13 +612,25 @@ function selectApiTokenSummary(now: Date) {
     } satisfies Prisma.AccountApiTokenSelect;
 }
 
+/** An Embed's own key for current Sessions and its owner's proof; null for every other credential. */
+function readStoredEmbedSessionRecipient(encryptionAccess: unknown): EmbedSessionRecipientStateV1 | null {
+    const access = AccountApiTokenEncryptionAccessSchema.safeParse(encryptionAccess);
+    if (!access.success || access.data.v !== 1 || !access.data.embedSessionRecipientPublicKey) return null;
+    const { embedSessionRecipientPublicKey: publicKey, embedSessionRecipientBinding: binding } = access.data;
+    return { publicKey, ...(binding ? { binding } : {}) };
+}
+
 function projectApiTokenSummary(
     row: Prisma.AccountApiTokenGetPayload<{ select: ReturnType<typeof selectApiTokenSummary> }>,
     accountId: string,
     mode: "plain" | "e2ee",
 ): ApiTokenSummary {
+    const grant = readApiTokenGrant(row.accessGrant);
+    const labelSource = grant.oauth?.labelSource;
+    const embedSessionRecipient = readStoredEmbedSessionRecipient(row.encryptionAccess);
     return {
         tokenId: row.id,
+        ...(labelSource === undefined ? {} : { labelSource }),
         label: projectApiTokenLabelForAccount({ serialized: row.label, mode, accountId }),
         displayPrefix: createApiTokenDisplayPrefix(row.id),
         createdAt: row.createdAt,
@@ -590,10 +638,11 @@ function projectApiTokenSummary(
         expiresAt: row.expiresAt,
         hasEncryptionAccess: row.encryptionAccess != null,
         hasUnattendedTeamAccess: parseAuthenticationEvidenceSnapshot(row.authenticationEvidence) !== null,
-        grant: readApiTokenGrant(row.accessGrant),
+        grant,
         parentTokenId: row.parentTokenId,
         activeChildCount: row._count.children,
         embedConfig: readApiTokenEmbedConfig(row.embedConfig),
+        ...(embedSessionRecipient ? { embedSessionRecipient } : {}),
     };
 }
 
@@ -612,10 +661,18 @@ type CreateApiTokenParams = Readonly<{
     oauthEncryptedContentProof?: string;
     parentTokenId?: string;
     deployment?: AccountApiTokenDeploymentInputV1;
-}>;
+}> & (
+    | Readonly<{ label: PrivateLabelStoredV1; oauthDefaultLabel?: never }>
+    | Readonly<{ label?: never; oauthDefaultLabel: string }>
+);
+
+type ApiTokenEmbedParentRecipient = Readonly<{ grant: ApiTokenGrantV1; recipientPublicKey: string; binding: string }>;
 
 export type ApiTokenRevocation = Readonly<{ revoked: boolean; revokedTokenIds: readonly string[] }>;
 export type ApiTokenRevokeAllResult = Readonly<{ revokedCount: number; revokedTokenIds: readonly string[] }>;
+export type AdmittedHttpSessionSource = NonNullable<ExternalActionExecutionAuthorizationBindingV1['sessionActionSource']>
+    & Readonly<{ accountId: string; sourceSessionId: string; requestId: string }>;
+
 export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
     requestEnvelope?: ExternalActionRequestEnvelope;
     workflowRequesterConfirmation?: ExternalActionExecutionAuthorizationBindingV1['workflowRequesterConfirmation'];
@@ -627,7 +684,8 @@ export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
         & import('./externalActionExecutionAuthorization').ExternalActionExecutionMachineAdmissionFacts;
     /** The exact installed carrier and requester mode selected by the Home route. */
     httpMintSelection?: Readonly<{ actorAccountId: string; machineId: string; custodianAccountId: string;
-        installationId: string; accountMode?: 'plain' | 'e2ee';
+        installationId: string; accountMode?: 'plain' | 'e2ee'; requesterSignInId?: string; fullRequesterStart?: true;
+        admittedSource?: AdmittedHttpSessionSource;
         accessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
         effectiveAccessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1 | null }>;
     browserSessionId?: string;
@@ -727,7 +785,7 @@ class AuthModule {
     }
 
     private async createPersistentAuthTokens(masterSecret: string): Promise<AuthTokens> {
-        const { signing: signingKeys } = readServerKeyrings(process.env, masterSecret);
+        const { signing: signingKeys, acceptLegacyAccountTokens } = readServerKeyrings(process.env, masterSecret);
         const generator = await privacyKit.createPersistentTokenGenerator({
             service: "handy",
             seed: signingKeys?.active.secret ?? masterSecret,
@@ -743,12 +801,16 @@ class AuthModule {
                 service: 'handy', publicKey: Uint8Array.from(previousGenerator.publicKey),
             })] as const;
         })));
-        const legacyGenerator = signingKeys
-            ? await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: masterSecret })
-            : generator;
-        const legacyPrimaryVerifier = signingKeys
-            ? await privacyKit.createPersistentTokenVerifier({ service: 'handy', publicKey: Uint8Array.from(legacyGenerator.publicKey) })
-            : primaryVerifier;
+        let legacyPrimaryVerifier: TokenVerifierLike | null = null;
+        if (acceptLegacyAccountTokens) {
+            legacyPrimaryVerifier = primaryVerifier;
+            if (signingKeys) {
+                const legacyGenerator = await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: masterSecret });
+                legacyPrimaryVerifier = await privacyKit.createPersistentTokenVerifier({
+                    service: 'handy', publicKey: Uint8Array.from(legacyGenerator.publicKey),
+                });
+            }
+        }
 
         let legacyVerifierPromise: Promise<TokenVerifierLike | null> | null = null;
         const getLegacyVerifier = (): Promise<TokenVerifierLike | null> => {
@@ -798,6 +860,7 @@ class AuthModule {
                         const verifier = keyId === signingKeys.active.id ? primaryVerifier : previousVerifiers.get(keyId);
                         return verifier ? verifier.verify(token, options) : null;
                     }
+                    if (!legacyPrimaryVerifier) return null;
                     const verified = await legacyPrimaryVerifier.verify(token, options);
                     if (verified !== null) return verified;
                     const legacyVerifier = await getLegacyVerifier();
@@ -957,15 +1020,18 @@ class AuthModule {
             ? resolveAccountDisplayLabelV1(await db.account.findUnique({ where: { id: machine.accountId }, select: { name: true, username: true } }) ?? {})
             : null;
         // A Session start sealed to the installation never carries the requester's Account credentials.
-        const restrictedTarget = input.restrictedSessionSpawnCodec
+        const restrictedTarget = input.restrictedSessionSpawnCodec ?? input.restrictedReviewStartCodec
             ?? readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
+        const requesterSignInId = restrictedTarget && input.accountId !== machine.accountId
+            ? selection?.requesterSignInId : undefined;
         // The same decision, kept for a sealed start: only Full on both sides takes the person's picked credentials.
         const sessionCredentialGrants = input.restrictedSessionSpawnCodec
             && !readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
         const bindingIdentity = { custodianAccountId: machine.accountId, installationId: machine.installationId, accountEncryptionMode,
             ...(custodianDisplayName ? { custodianDisplayName } : {}),
             ...(restrictedTarget ? { restrictedTarget } : {}),
-            ...(sessionCredentialGrants ? { sessionCredentialGrants: true as const } : {}) };
+            ...(sessionCredentialGrants ? { sessionCredentialGrants: true as const } : {}),
+            ...(selection?.fullRequesterStart ? { fullRequesterStart: true as const } : {}) };
         const workflowRequesterConfirmation = context.workflowRequesterConfirmation;
         if (requiresWorkflowRequesterConfirmationV1({ ...input, ...bindingIdentity })) {
             if (!workflowRequesterConfirmation || !('authentication' in input) || input.authentication.kind !== 'account'
@@ -1027,6 +1093,7 @@ class AuthModule {
             ? inputRecord.scheduledSocialPostId : undefined;
         const nativeAdmission = context.deploymentNativeAdmission ?? projectDeploymentNativeAdmissionV1(input.actionId, context.input);
         if (input.deploymentCandidatePublication !== undefined) throw refuse('deployment_candidate_publication_supplied');
+        if (input.deploymentEnvironmentOwnerAccountId !== undefined) throw refuse('deployment_environment_owner_supplied');
         const domainRoot = isDeploymentDomainChildActionIdV1(input.actionId);
         const ingressUpdateRoot = input.actionId === 'deployments.environments.update'
             && isDeploymentEnvironmentUpdateNativeAdmissionV1(nativeAdmission);
@@ -1051,6 +1118,7 @@ class AuthModule {
         if ((nativeAdmission || input.actionId === 'deployments.targets.link' || approvalMetadataRoot || moveDefinitionRoot) && !('authentication' in input)
             && !mintApiTokenPrincipal) throw refuse('api_principal', 'invalid_token');
         let nativeSource: Readonly<{ id: string; revision: number }> | undefined;
+        let deploymentEnvironmentOwnerAccountId: string | undefined;
         if (nativeAdmission) {
             const { admitDeploymentNativeRootEnvironmentInTx } = await import('@/app/deployments/deploymentRootEnvironmentAdmission');
             const environment = await admitDeploymentNativeRootEnvironmentInTx(db, { ...input, installationId: machine.installationId }, nativeAdmission, 'authentication' in input
@@ -1060,6 +1128,9 @@ class AuthModule {
                     failureCause: environment.placement?.failureCause });
             }
             nativeSource = environment.source;
+            if (isDeploymentBackupEvidenceActionIdV1(input.actionId)) {
+                deploymentEnvironmentOwnerAccountId = environment.environmentOwnerAccountId;
+            }
         }
         const reviewedCandidate = context.deploymentReview;
         let reviewedPublication;
@@ -1135,7 +1206,9 @@ class AuthModule {
                 throw refuse('stop_receipt_controller', 'target_unavailable');
             }
         }
-        const environmentId = metadataEnvironmentId
+        const comparison = input.deploymentReadAdmission && 'telemetryComparison' in input.deploymentReadAdmission
+            ? input.deploymentReadAdmission.telemetryComparison : undefined;
+        const environmentId = metadataEnvironmentId ?? comparison?.environmentId
             ?? (input.actionId === 'deployments.deploy' || input.actionId === 'action.operations.get'
                 || domainRoot || nativeMemberRoot || ingressUpdateRoot || configureRoot || telemetryRoot
                 || 'authentication' in input && (input.actionId === 'deployments.rollback' || input.actionId === 'deployments.promote'
@@ -1215,6 +1288,12 @@ class AuthModule {
         if (input.projectSourceCheckoutId !== undefined && projectSourceCheckoutId !== input.projectSourceCheckoutId) {
             throw refuse('project_source_checkout');
         }
+        const projectSourceSetupRead = context.input === undefined
+            ? input.projectSourceSetupRead
+            : projectExternalActionProjectSourceSetupReadV1(input.actionId, context.input);
+        if (input.projectSourceSetupRead && !sameStrictJsonValue(input.projectSourceSetupRead, projectSourceSetupRead)) {
+            throw refuse('project_source_setup_read');
+        }
         const envelope = context.requestEnvelope;
         const inPlaceWorkspaceId = 'credentialId' in input && input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
             && input.target.kind === 'machine' && envelope
@@ -1252,6 +1331,12 @@ class AuthModule {
                 contributedActionId = qualified;
             }
         }
+        if (contributedActionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 && !comparison) {
+            throw refuse('read_admission_missing', 'invalid_envelope');
+        }
+        if ('sessionPluginChild' in input) throw refuse('session_plugin_child_supplied');
+        const sessionPluginChild = contributedActionId && 'authentication' in input ? projectExternalActionSessionPluginChildV1({
+            actionId: input.actionId, envelope, sessionActionOrigin: input.sessionActionOrigin }) : undefined;
         if ('verifiedPresentSessionInput' in input) throw refuse('verified_present_session_input_supplied');
         const verifiedPresentSessionInput = context.verifiedPresentAccountCredential === true && envelope !== undefined
             && !envelope.pluginInvocation && 'authentication' in input
@@ -1269,9 +1354,11 @@ class AuthModule {
             ...(verifiedPresentSessionSpawnCreationTag ? { verifiedPresentSessionSpawnCreationTag } : {}),
             ...(workflowRequesterConfirmation ? { workflowRequesterConfirmation } : {}),
             ...(contributedActionId ? { contributedActionId } : {}),
+            ...(sessionPluginChild ? { sessionPluginChild } : {}),
             ...(presetPreparationAdmission ? { presetPreparationAdmission } : {}),
             ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),
             ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
+            ...(projectSourceSetupRead === undefined ? {} : { projectSourceSetupRead }),
             ...(inPlaceWorkspaceId === undefined ? {} : { inPlaceWorkspaceId }),
             ...(gitHubAppCloneSelection === undefined ? {} : { gitHubAppCloneSelection }),
             ...(deploymentChildRoot ? { deploymentChildRoot: true } : {}),
@@ -1288,6 +1375,7 @@ class AuthModule {
                 || nativeMemberRoot && nativeAdmission && 'kind' in nativeAdmission
                     && (nativeAdmission.kind === 'restart' || nativeAdmission.kind === 'restore' || nativeAdmission.kind === 'backup'))
                 ? { deploymentNativeAdmission: nativeAdmission } : {}),
+            ...(deploymentEnvironmentOwnerAccountId ? { deploymentEnvironmentOwnerAccountId } : {}),
             ...(reviewedPublication ? { deploymentCandidatePublication: reviewedPublication }
                 : nativeAdmission && nativeSource && !domainRoot && !nativeMemberRoot && !ingressUpdateRoot && !configureRoot && !telemetryRoot ? { deploymentCandidatePublication: createDeploymentCandidatePublicationV1({
                 ...input, environmentId: nativeAdmission.environmentId, source: nativeSource,
@@ -1376,7 +1464,7 @@ class AuthModule {
                 throw refuse('terminal_action');
             }
             if (!context.workflowAdmission && !await this.isSignedCredentialCurrent(db, { accountId: supplied.accountId,
-                tokenEpoch: supplied.authentication.tokenEpoch, expectedAccountMode })) {
+                tokenEpoch: supplied.authentication.tokenEpoch, expectedAccountMode, signInId: requesterSignInId })) {
                 throw refuse('signed_credential_epoch', 'invalid_token');
             }
             if (!await hasCurrentOriginalSessionActionTargetInTx(db, supplied)) throw refuse('original_session_target', 'target_unavailable');
@@ -1392,12 +1480,18 @@ class AuthModule {
                 const nativeRelease = supplied.actionId === 'machines.managed.credentials.install'
                     && supplied.managedAdmission?.actionId === supplied.actionId
                     && supplied.managedAdmission.input.operation === 'release';
+                const admittedSource = selection?.admittedSource;
+                const sameSource = admittedSource?.accountId === supplied.accountId
+                    && admittedSource.requestId === supplied.requestId
+                    && admittedSource.sourceSessionId === supplied.sessionActionOrigin.caller.sessionId
+                    && admittedSource.machineId === source.machineId
+                    && admittedSource.installationId === source.installationId;
                 const current = nativeRelease
                     ? await hasCurrentExternalActionSessionSource(supplied, context.resolveCurrentSessionMachine)
                     : supplied.handoffContinuation
                     ? await hasCurrentSessionScopedMachineAccessInTx({ tx: db, accountId: supplied.accountId,
                         machineId: source.machineId, sessionId: supplied.sessionActionOrigin.caller.sessionId })
-                    : await hasCurrentSessionActionRpcSourceBinding({ accountId: supplied.accountId, ...source,
+                    : sameSource || await hasCurrentSessionActionRpcSourceBinding({ accountId: supplied.accountId, ...source,
                         sourceSessionId: supplied.sessionActionOrigin.caller.sessionId,
                         resolveCurrentSessionMachine: context.resolveCurrentSessionMachine });
                 if (!current) throw refuse('session_action_source_current', 'target_unavailable');
@@ -1434,7 +1528,8 @@ class AuthModule {
                     accountId: supplied.accountId, actionId: supplied.actionId, selection,
                 }))) throw refuse('restricted_before_action_currentness', 'source_changed');
             }
-            return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission }, bindingAdmission.deploymentReadArtifactIds);
+            return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission },
+                bindingAdmission.deploymentReadArtifactIds, requesterSignInId);
         }
         // A verified assigned Run spends its signed admission; revocation is
         // considered when admitting the next job, not again for each finite leaf.
@@ -1498,13 +1593,15 @@ class AuthModule {
     private async issueExternalActionExecutionAuthorization(
         binding: ExternalActionExecutionAuthorizationBindingV1,
         deploymentReadArtifactIds?: readonly string[],
+        requesterSignInId?: string,
     ): Promise<ExternalActionExecutionAuthorizationV1> {
         if (!this.externalActionExecutionAuthorizationTokens) throw new Error('Auth module not initialized');
         const token = await this.externalActionExecutionAuthorizationTokens.generator.new({
             user: binding.accountId,
             // Only Home uses the admitted content scope. Older clients still parse the same public binding.
             extras: { externalActionExecutionAuthorizationV1: binding,
-                ...(deploymentReadArtifactIds ? { deploymentReadArtifactIds } : {}) },
+                ...(deploymentReadArtifactIds ? { deploymentReadArtifactIds } : {}),
+                ...(requesterSignInId ? { sid: requesterSignInId } : {}) },
         });
         return { v: 1, token: ExternalActionExecutionAuthorizationV1Schema.shape.token.parse(token), binding };
     }
@@ -1513,7 +1610,10 @@ class AuthModule {
     async deriveExternalActionHandoffAuthorization(
         original: ExternalActionExecutionAuthorizationV1,
         phase: Readonly<{ machineId: string; actionId: string; requestEnvelopeDigest: string }>
-            & (Readonly<{ kind: 'continuation'; handoffId: string; holdTarget?: true | undefined }> | Readonly<{ kind: 'preflight' }>),
+            & (Readonly<{ kind: 'continuation'; handoffId: string; holdTarget?: true | undefined;
+                /** The presented TARGET capture preflight's verified admission, copied unchanged. */
+                workspaceTargetAdmission?: ExternalActionHandoffWorkspaceTargetAdmissionV1 | undefined }>
+                | Readonly<{ kind: 'preflight' }>),
     ): Promise<ExternalActionExecutionAuthorizationV1> {
         const refuse = (step: string, code?: ApiTokenOperationError['code']) =>
             refuseExecutionAuthorizationMint(`external_action.handoff.${phase.kind}.${step}`, phase.actionId, code);
@@ -1526,16 +1626,20 @@ class AuthModule {
             throw refuse('root', 'invalid_token');
         }
         const admittedPeer = await inReadSnapshot(async tx => {
-            const machine = await readAdmittedExternalActionHandoffMachineInTx(tx, root, phase.machineId);
-            if (!machine) return null;
+            const peer = await readAdmittedExternalActionHandoffPeerInTx(tx, root, phase.machineId);
+            if (!peer) return null;
             const effectiveAccessClass = await resolveEffectiveMachineAccessClassInTx(tx,
-                { machineId: machine.machineId, actorAccountId: root.accountId });
-            return { machine, effectiveAccessClass };
+                { machineId: peer.machine.machineId, actorAccountId: root.accountId });
+            return { ...peer, effectiveAccessClass };
         });
         if (!admittedPeer) throw refuse('machine', 'target_unavailable');
-        const { machine, effectiveAccessClass } = admittedPeer;
+        const { machine, installation, effectiveAccessClass } = admittedPeer;
         const { restrictedTarget: _originalAccessClass, sessionCredentialGrants: _originalCredentialGrants, ...originalBinding } = root;
         const restrictedTarget = readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
+        // The TARGET preflight admits the workspace capture; it carries the admission this issuance just decided.
+        const workspaceTargetAdmission = phase.kind === 'preflight' && machine.machineId === root.handoffAdmission.targetMachineId
+            ? projectExternalActionHandoffWorkspaceTargetAdmission(machine, installation, restrictedTarget ? 'restricted' : 'full')
+            : undefined;
         const binding = ExternalActionExecutionAuthorizationBindingV1Schema.parse({ ...originalBinding,
             machineId: machine.machineId, installationId: machine.installationId, custodianAccountId: machine.custodianAccountId,
             ...(restrictedTarget ? { restrictedTarget } : {}),
@@ -1543,9 +1647,11 @@ class AuthModule {
             actionId: phase.actionId, target: { kind: 'machine', machineId: machine.machineId },
             requestEnvelopeDigest: phase.requestEnvelopeDigest,
             ...(phase.kind === 'preflight'
-                ? { handoffPreflight: { rootRequestId: root.requestId, rootRequestEnvelopeDigest: root.requestEnvelopeDigest } }
+                ? { handoffPreflight: { rootRequestId: root.requestId, rootRequestEnvelopeDigest: root.requestEnvelopeDigest,
+                    ...(workspaceTargetAdmission ? { workspaceTargetAdmission } : {}) } }
                 : { handoffContinuation: { rootRequestId: root.requestId, rootRequestEnvelopeDigest: root.requestEnvelopeDigest,
-                    handoffId: phase.handoffId, ...(phase.holdTarget ? { holdTarget: true as const } : {}) } }) });
+                    handoffId: phase.handoffId, ...(phase.holdTarget ? { holdTarget: true as const } : {}),
+                    ...(phase.workspaceTargetAdmission ? { workspaceTargetAdmission: phase.workspaceTargetAdmission } : {}) } }) });
         if (!hasAdmittedExternalActionHandoffScope(binding)) throw refuse('scope');
         return this.issueExternalActionExecutionAuthorization(binding);
     }
@@ -1578,7 +1684,8 @@ class AuthModule {
 
         const exporter = await readAdmittedExternalActionHandoffMachineInTx(db, binding, binding.handoffAdmission.sourceMachineId);
         if (!exporter) return { kind: 'unavailable' as const, allowServerRelay: false };
-        const { kind: _kind, disconnectedDiagnostic: _diagnostic, ...admission } = exporter;
+        // The forwarded Socket RPC context is strict: the reader's installation class is not part of it.
+        const { kind: _kind, disconnectedDiagnostic: _diagnostic, accessClass: _accessClass, ...admission } = exporter;
         return prepareSessionHandoffFiniteCarrier({ exporter: admission,
             receiver: { machineId: binding.machineId, installationId: binding.installationId, custodianAccountId: accountId },
             sessionId: binding.handoffAdmission.sessionId, handoffId: binding.handoffContinuation.handoffId,
@@ -1624,6 +1731,7 @@ class AuthModule {
     async verifyExternalActionExecutionAuthorizationClaims(token: string): Promise<Readonly<{
         binding: ExternalActionExecutionAuthorizationBindingV1;
         deploymentReadArtifactIds?: readonly string[];
+        requesterSignInId?: string;
     }> | null> {
         if (!this.externalActionExecutionAuthorizationTokens) {
             throw new Error("Auth module not initialized");
@@ -1641,7 +1749,10 @@ class AuthModule {
             const artifactIds = extras?.deploymentReadArtifactIds;
             if (artifactIds !== undefined && (!Array.isArray(artifactIds)
                 || !artifactIds.every((id: unknown): id is string => typeof id === 'string'))) return null;
-            return { binding: binding.data, ...(artifactIds ? { deploymentReadArtifactIds: artifactIds } : {}) };
+            const sid = extras?.sid;
+            if (sid !== undefined && (typeof sid !== "string" || !sid)) return null;
+            return { binding: binding.data, ...(artifactIds ? { deploymentReadArtifactIds: artifactIds } : {}),
+                ...(sid ? { requesterSignInId: sid } : {}) };
         } catch {
             return null;
         }
@@ -1711,15 +1822,17 @@ class AuthModule {
             && !options.signIn.replaces.signInId ? readLegacyPairingId(extras) : undefined;
         if (pairingId && !await isLegacyPairingCurrent(tx, userId, pairingId)) throw new RefreshCredentialBootstrapRefusedError();
         const issued = await this.createTokenInternalInTx(tx, userId, extras, options, 24 * 60 * 60);
-        if (!issued.signInId) throw new AccountSignInMissingError();
+        const signInId = issued.signInId;
+        if (!signInId) throw new AccountSignInMissingError();
         if (pairingId) {
             const links = await tx.terminalSignInMachine.findMany({ where: { accountId: userId, terminalSignInId: pairingId, endedAt: null }, select: { machineId: true } });
-            for (const { machineId } of links) {
-                const key = { accountId: userId, terminalSignInId: issued.signInId, machineId };
-                await tx.terminalSignInMachine.upsert({ where: { accountId_terminalSignInId_machineId: key }, create: key, update: {} });
-            }
+            // Legacy bootstrap issued a fresh sign-in. The source pairing key already
+            // makes each Machine unique, so copying these links needs one insert.
+            if (links.length > 0) await tx.terminalSignInMachine.createMany({
+                data: links.map(({ machineId }) => ({ accountId: userId, terminalSignInId: signInId, machineId })),
+            });
         }
-        return { token: issued.token, refreshCredential: await issueRefreshCredentialInTx(tx, issued.signInId, issued.refreshContext) };
+        return { token: issued.token, refreshCredential: await issueRefreshCredentialInTx(tx, signInId, issued.refreshContext) };
     }
 
     /** Preserve legacy revocation and custody while proving exactly one retained installation. */
@@ -1748,9 +1861,10 @@ class AuthModule {
         });
     }
 
-    async createRefreshAccessTokenInTx(tx: Tx, userId: string, signInId: string, context: RefreshCredentialMintContext): Promise<string> {
+    async createRefreshAccessTokenInTx(tx: Tx, userId: string, signInId: string, context: RefreshCredentialMintContext,
+        rotatedSignIn?: Readonly<{ id: string; accountId: string; kind: string }>): Promise<string> {
         return (await this.createTokenInternalInTx(tx, userId, context.extras, {
-            signIn: { existing: signInId }, kind: context.provenance.kind, authority: context.provenance.authority,
+            signIn: { existing: signInId, record: rotatedSignIn }, kind: context.provenance.kind, authority: context.provenance.authority,
             ...(context.provenance.v === 2 ? { authenticationEvidence: context.provenance.evidence } : {}),
         }, 24 * 60 * 60)).token;
     }
@@ -1876,13 +1990,23 @@ class AuthModule {
         return this.mintApiToken(params, nowInput, params.parentTokenId ? { parentTokenId: params.parentTokenId } : undefined);
     }
 
+    async projectEmbedChildLabelRecipientInTx(tx: Tx, principal: VerifiedApiTokenPrincipal) {
+        if (!isApiTokenChildMintRoot(principal) || !principal.embedConfig) {
+            throw new ApiTokenOperationError("credential_scope_denied");
+        }
+        const recipients = await readCurrentAccountResourceRecipientsInTx(tx, [principal.accountId]);
+        const recipient = recipients.get(principal.accountId)?.recipient;
+        if (!recipient) throw new ApiTokenOperationError("api_token_encryption_not_ready");
+        return { publicKey: privacyKit.encodeBase64(recipient.publicKey), bindingFingerprint: recipient.bindingFingerprint };
+    }
+
     async createChildApiToken(params: Readonly<{
         principal: VerifiedApiTokenPrincipal;
         tokenId: string; label: PrivateLabelStoredV1; expiresAt: Date; grant: ApiTokenGrantV1;
         requireCreatedByChildTokenId?: string;
         resolveSessionMachines?: (sessionIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
     }>): Promise<CreatedApiToken> {
-        if (params.principal.parentTokenId !== null) throw new ApiTokenOperationError("api_token_child_forbidden");
+        if (!isApiTokenChildMintRoot(params.principal)) throw new ApiTokenOperationError("api_token_child_forbidden");
         return this.mintApiToken({ accountId: params.principal.accountId, tokenId: params.tokenId,
             label: params.label, expiresAt: params.expiresAt, grant: params.grant }, new Date(), {
             parentTokenId: params.principal.credentialId,
@@ -1918,6 +2042,7 @@ class AuthModule {
         let grant = ApiTokenGrantV1Schema.parse(params.grant ?? API_TOKEN_FULL_GRANT_V1);
         // No caller-supplied grant carries the consent: it is the separate operand, for a root OAuth credential only.
         if (hasApiTokenEncryptedContentConsentV1(grant)
+            || params.oauthDefaultLabel !== undefined && (!grant.oauth || child || !params.signedCredential)
             || params.oauthEncryptedContent !== undefined && (!grant.oauth || child || !params.oauthEncryptedContentProof)
             || params.oauthEncryptedContentProof !== undefined && params.oauthEncryptedContent === undefined) {
             throw new ApiTokenOperationError("credential_scope_denied");
@@ -1926,6 +2051,7 @@ class AuthModule {
             grant = { ...grant, oauth: { ...grant.oauth, encryptedContent: params.oauthEncryptedContent,
                 encryptedContentProof: params.oauthEncryptedContentProof } };
         }
+        if (readApiTokenGrantAvailabilityV1(grant)) throw new ApiTokenOperationError("credential_scope_denied");
         let embedConfig = params.embedConfig === undefined ? null : EmbedConfigV1Schema.parse(params.embedConfig);
         const serverIdentityId = encryption || params.deployment !== undefined ? await getOrCreateServerIdentityId() : null;
         try {
@@ -1954,6 +2080,8 @@ class AuthModule {
             // authority changes must still exclude it, while ordinary Session
             // metadata publication must not serialize every frame credential mint.
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, child ? "content" : "exclusive");
+            const bindingRefusal = child ? undefined : await readApprovalProfileBindingRefusalInTx(tx, accountId, grant);
+            if (bindingRefusal) throw new ApiTokenOperationError(bindingRefusal);
             const admission = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, encryptionMode: true } });
             assertAccountActive(admission.status);
             // The consent relays encrypted content; an Account without it has nothing to allow.
@@ -1964,6 +2092,7 @@ class AuthModule {
                 const credential = await this.isSignedCredentialCurrent(tx, { accountId, ...params.signedCredential });
                 if (!credential) throw new ApiTokenOperationError("credential_scope_denied");
                 // Consume current Machine custody under the mint fence. OAuth exchange also reaches this owner.
+                // A direct terminal is admitted unbound (its CLI Action approval ran first, r976) or on Full custody.
                 const { signIn } = credential;
                 const machineBound = hasVerifiedMachineBinding(signIn?.machineId);
                 const directTerminal = params.signedCredential.directTerminalSignIn === true;
@@ -1971,18 +2100,32 @@ class AuthModule {
                     throw new ApiTokenOperationError("present_user_required");
                 }
             }
-            const label = requireAdmittedApiTokenLabel(await admitAccountPrivateLabelWriteInTx(tx, {
-                accountId,
-                mode: requireApiTokenLabelMode(admission),
-                stored: params.label,
-            }));
+            let label: PrivateLabelStoredV1;
+            if (params.oauthDefaultLabel !== undefined) {
+                const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(admission);
+                if (mode.status !== "ready") throw new ApiTokenOperationError("api_token_encryption_not_ready");
+                const generated = await sealGeneratedAccountPrivateLabelInTx(tx, {
+                    accountId, mode: mode.mode, binding: accountApiTokenLabelBindingV1(tokenId), value: params.oauthDefaultLabel,
+                });
+                if (!generated) throw new ApiTokenOperationError("api_token_encryption_not_ready");
+                label = generated;
+            } else {
+                label = requireAdmittedApiTokenLabel(await admitAccountPrivateLabelWriteInTx(tx, {
+                    accountId,
+                    mode: requireApiTokenLabelMode(admission),
+                    stored: params.label,
+                }));
+            }
             if (child) {
+                // A profile write narrows this root under the same shared Account fence, then withdraws its children.
+                // Holding the root makes one of the two wait, so no child outlives the rules it was cut from.
+                await holdApiTokenRootInTx(tx, child.parentTokenId);
                 const parent = await tx.accountApiToken.findFirst({
                     where: { id: child.parentTokenId, accountId },
                     select: { parentTokenId: true, expiresAt: true, accessGrant: true, embedConfig: true },
                 });
                 if (!parent || (parent.expiresAt && parent.expiresAt <= now)) throw new ApiTokenOperationError("invalid_token");
-                if (parent.parentTokenId !== null) throw new ApiTokenOperationError("api_token_child_forbidden");
+                if (!isApiTokenChildMintRoot(parent)) throw new ApiTokenOperationError("api_token_child_forbidden");
                 if (!expiresAt || (parent.expiresAt && expiresAt > parent.expiresAt)) throw new ApiTokenOperationError("api_token_child_invalid");
                 const parentGrant = readApiTokenGrant(parent.accessGrant);
                 let attenuationParent = parentGrant;
@@ -2069,6 +2212,14 @@ class AuthModule {
             }
             if (encryption) {
                 if (child) throw new ApiTokenOperationError("api_token_child_invalid");
+                if (encryption.access.v === 1 && encryption.access.embedSessionRecipientPublicKey !== undefined
+                    && (embedConfig === null || !isApiTokenGrantRestrictedV1(grant) || grant.oauth !== undefined)) {
+                    throw new ApiTokenOperationError("credential_scope_denied");
+                }
+                if (encryption.access.v === 1 && (encryption.access.embedSessionRecipientPublicKey === undefined)
+                    !== (encryption.access.embedSessionRecipientBinding === undefined)) {
+                    throw new ApiTokenOperationError(EMBED_SESSION_BINDING_REQUIRED_ERROR);
+                }
                 if (encryption.access.v === 2 && isApiTokenGrantRestrictedV1(grant)) {
                     throw new ApiTokenOperationError("credential_scope_denied");
                 }
@@ -2123,10 +2274,12 @@ class AuthModule {
             throw error;
         });
 
+        const embedSessionRecipient = readStoredEmbedSessionRecipient(encryption?.access);
         return {
             tokenId: created.row.id,
             token: createApiTokenBearer(tokenId, secret),
             label: created.label,
+            ...(grant.oauth?.labelSource === undefined ? {} : { labelSource: grant.oauth.labelSource }),
             displayPrefix: created.row.displayPrefix,
             createdAt: created.row.createdAt,
             expiresAt: created.row.expiresAt,
@@ -2136,20 +2289,34 @@ class AuthModule {
             parentTokenId: child?.parentTokenId ?? null,
             activeChildCount: 0,
             embedConfig,
+            ...(embedSessionRecipient ? { embedSessionRecipient } : {}),
         };
     }
 
     /** Summaries deliberately omit the bearer secret and its stored digest. */
-    async listApiTokens(accountId: string, options: Readonly<{ includeChildren?: boolean; tokenId?: string }> = {}): Promise<readonly ApiTokenSummary[]> {
+    async listApiTokens(accountId: string, options: AccountApiTokensListHttpInputV1 = {}): Promise<readonly ApiTokenSummary[]> {
         const ownerAccountId = accountId.trim();
+        const select = selectApiTokenSummary(new Date());
+        const list = (where: Prisma.AccountApiTokenWhereInput) => db.accountApiToken.findMany({
+            where: { ...where, accountId: ownerAccountId }, orderBy: { createdAt: 'desc' }, select,
+        });
+        const listRows = async () => {
+            if ('updatingApprovalProfileId' in options) {
+                return list({ parentTokenId: null, ...updatingApprovalProfileGrant(options.updatingApprovalProfileId) });
+            }
+            if ('tokenIds' in options) {
+                const rows: Awaited<ReturnType<typeof list>> = [];
+                for (const batch of portableQueryChunks({ values: [...new Set(options.tokenIds)], bindingsPerValue: 1, fixedBindings: 3 })) {
+                    rows.push(...await list({ parentTokenId: null, id: { in: [...batch] } }));
+                }
+                return rows;
+            }
+            return list({ ...(options.includeChildren ? {} : { parentTokenId: null }),
+                ...(options.tokenId === undefined ? {} : { id: options.tokenId }) });
+        };
         const [owner, rows] = await Promise.all([
             db.account.findUnique({ where: { id: ownerAccountId }, select: { encryptionMode: true } }),
-            db.accountApiToken.findMany({
-                where: { accountId: ownerAccountId, ...(options.includeChildren === true ? {} : { parentTokenId: null }),
-                    ...(options.tokenId === undefined ? {} : { id: options.tokenId }) },
-                orderBy: { createdAt: "desc" },
-                select: selectApiTokenSummary(new Date()),
-            }),
+            listRows(),
         ]);
         if (!owner) return [];
         const mode = requireApiTokenLabelMode(owner);
@@ -2158,10 +2325,12 @@ class AuthModule {
 
     async updateApiToken(params: Readonly<{
         accountId: string; tokenId: string; label?: PrivateLabelStoredV1; grant?: ApiTokenGrantV1; embedConfig?: EmbedConfigV1 | null;
+        profileUpdate?: AccountApiTokenApprovalProfileUpdateV1;
         /** The person's Manage choice for an OAuth connection: give or withdraw the encrypted-content consent. */
         oauthEncryptedContent?: 'via_home' | null;
         /** Required with `'via_home'`: the person's proof for this token. */
         oauthEncryptedContentProof?: string;
+        embedSessionRecipientBinding?: string | null;
         authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
         deployment?: AccountApiTokenDeploymentInputV1 | null;
     }>): Promise<Readonly<{ apiToken: ApiTokenSummary; revokedTokenIds: readonly string[]; grantChanged: boolean; embedConfigChanged: boolean;
@@ -2174,11 +2343,11 @@ class AuthModule {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, params.accountId, "exclusive");
             // A person may renew a child's own evidence without editing its attenuated grant or configuration.
             const evidenceOnly = params.authenticationEvidence !== undefined && params.label === undefined
-                && params.grant === undefined && params.embedConfig === undefined && params.deployment === undefined
+                && params.grant === undefined && params.profileUpdate === undefined && params.embedConfig === undefined && params.deployment === undefined
                 && params.oauthEncryptedContent === undefined && params.oauthEncryptedContentProof === undefined;
             const row = await tx.accountApiToken.findFirst({ where: { id: params.tokenId, accountId: params.accountId,
                 ...(evidenceOnly ? {} : { parentTokenId: null }) },
-                select: { accessGrant: true, embedConfig: true, authenticationEvidence: true,
+                select: { accessGrant: true, embedConfig: true, authenticationEvidence: true, encryptionAccess: true,
                     Account: { select: { encryptionMode: true } } } });
             if (!row) throw new ApiTokenOperationError("invalid_token");
             const mode = requireApiTokenLabelMode(row.Account);
@@ -2204,20 +2373,48 @@ class AuthModule {
             const authenticationEvidenceChanged = authenticationEvidenceSnapshot !== undefined
                 && !isDeepStrictEqual(authenticationEvidenceSnapshot, parseAuthenticationEvidenceSnapshot(row.authenticationEvidence));
             const storedGrant = readApiTokenGrant(row.accessGrant);
-            let grant = params.grant === undefined ? undefined : ApiTokenGrantV1Schema.parse(params.grant);
-            if (grant) {
-                // Connect owns the OAuth binding: an edited grant keeps the stored one and can only repeat it.
-                if (grant.oauth && !isDeepStrictEqual(grant.oauth, storedGrant.oauth)) {
+            let grant: ApiTokenGrantV1 | undefined;
+            const { profileUpdate } = params;
+            let requestedGrant = params.grant;
+            if (profileUpdate !== undefined) {
+                if (profileUpdate.kind === 'retry' && storedGrant.approvalProfile?.profileId !== profileUpdate.binding.profileId) {
+                    throw new ApiTokenOperationError('approval_profile_changed');
+                }
+                const { approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, actionPolicy: _oldPolicy,
+                    ...profileBase } = storedGrant;
+                requestedGrant = {
+                    ...profileBase, approvalProfile: profileUpdate.binding, actions: profileUpdate.actions,
+                    ...(profileUpdate.actionPolicy === undefined ? {} : { actionPolicy: profileUpdate.actionPolicy }),
+                };
+            }
+            if (requestedGrant !== undefined) {
+                const parsed = ApiTokenGrantV1Schema.safeParse(requestedGrant);
+                if (!parsed.success) throw new ApiTokenOperationError('credential_scope_denied');
+                const { oauth: incomingOAuth, approvalProfileUpdating: incomingUpdating, approvalProfileUnavailable: incomingUnavailable,
+                    ...choice } = parsed.data;
+                if (incomingOAuth && !isDeepStrictEqual(incomingOAuth, storedGrant.oauth)) {
                     throw new ApiTokenOperationError('credential_scope_denied');
                 }
-                grant = ApiTokenGrantV1Schema.parse({ ...grant, ...(storedGrant.oauth ? { oauth: storedGrant.oauth } : {}) });
+                grant = { ...choice, ...(storedGrant.oauth ? { oauth: storedGrant.oauth } : {}) };
+                const bindingRefusal = await readApprovalProfileBindingRefusalInTx(tx, params.accountId, grant);
+                if (bindingRefusal) {
+                    // Editing other access repeats the profile rules this key already applied and whatever stopped it, and keeps both.
+                    // Without the stop it asks to use the profile again, which the Home refuses with the reason.
+                    const { approvalProfile, actions, actionPolicy, approvalProfileUpdating, approvalProfileUnavailable } = storedGrant;
+                    if (!isDeepStrictEqual([choice.approvalProfile, choice.actions, choice.actionPolicy, incomingUpdating, incomingUnavailable],
+                        [approvalProfile, actions, actionPolicy, approvalProfileUpdating, approvalProfileUnavailable])) {
+                        throw new ApiTokenOperationError(bindingRefusal);
+                    }
+                    grant = { ...grant, ...(approvalProfileUpdating ? { approvalProfileUpdating } : {}),
+                        ...(approvalProfileUnavailable ? { approvalProfileUnavailable } : {}) };
+                }
             }
             if (params.oauthEncryptedContent !== undefined || params.oauthEncryptedContentProof !== undefined) {
                 if (!storedGrant.oauth || (params.oauthEncryptedContent === 'via_home') !== (params.oauthEncryptedContentProof !== undefined)) {
                     throw new ApiTokenOperationError('credential_scope_denied');
                 }
-                const { resource, scope } = storedGrant.oauth;
-                grant = ApiTokenGrantV1Schema.parse({ ...(grant ?? storedGrant), oauth: { resource, scope,
+                const { encryptedContent: _consent, encryptedContentProof: _proof, ...oauth } = storedGrant.oauth;
+                grant = ApiTokenGrantV1Schema.parse({ ...(grant ?? storedGrant), oauth: { ...oauth,
                     ...(params.oauthEncryptedContent === 'via_home' ? { encryptedContent: params.oauthEncryptedContent,
                         encryptedContentProof: params.oauthEncryptedContentProof } : {}) } });
             }
@@ -2227,13 +2424,25 @@ class AuthModule {
                     grant = resolveApiTokenDeploymentGrantV1(grant ?? storedGrant, params.deployment);
                 }
             } catch { throw new ApiTokenOperationError('credential_scope_denied'); }
-            const grantChanged = grant !== undefined && JSON.stringify(grant) !== JSON.stringify(storedGrant);
+            const grantChanged = grant !== undefined && !isDeepStrictEqual(grant, storedGrant);
+            // The owner's proof names the targets, so new targets need a new one. This Home can't check it.
+            const embedRecipient = readStoredEmbedSessionRecipient(row.encryptionAccess);
+            if (params.embedSessionRecipientBinding === undefined
+                ? embedRecipient?.binding !== undefined && grant !== undefined && !isDeepStrictEqual(grant.targets, storedGrant.targets)
+                : embedRecipient === null) {
+                throw new ApiTokenOperationError(EMBED_SESSION_BINDING_REQUIRED_ERROR);
+            }
+            // Renaming an OAuth connection updates provenance without changing authority.
+            const oauth = (grant ?? storedGrant).oauth;
+            if (label !== undefined && oauth && oauth.labelSource !== 'person') {
+                grant = { ...(grant ?? storedGrant), oauth: { ...oauth, labelSource: 'person' } };
+            }
             const embedConfig = params.embedConfig === undefined ? undefined
                 : params.embedConfig === null ? null : EmbedConfigV1Schema.parse(params.embedConfig);
             const embedConfigChanged = embedConfig !== undefined && !isDeepStrictEqual(embedConfig, readApiTokenEmbedConfig(row.embedConfig));
-            // Children never carry the consent, so giving or withdrawing it leaves them as they are.
+            // Changes to the parent consent or label leave child authority intact.
             const childGrantChanged = grant !== undefined
-                && !isDeepStrictEqual(withoutEncryptedContentConsent(grant), withoutEncryptedContentConsent(storedGrant));
+                && !isDeepStrictEqual(projectChildApiTokenAuthority(grant), projectChildApiTokenAuthority(storedGrant));
             const children = childGrantChanged ? await tx.accountApiToken.findMany({ where: { parentTokenId: params.tokenId }, select: { id: true } }) : [];
             if (childGrantChanged) await tx.accountApiToken.deleteMany({ where: { parentTokenId: params.tokenId } });
             const updated = await tx.accountApiToken.update({ where: { id: params.tokenId }, data: {
@@ -2242,12 +2451,59 @@ class AuthModule {
                 }),
                 ...(label !== undefined ? { label: serializePrivateLabelStoredV1(label) } : {}),
                 ...(grant !== undefined ? { accessGrant: grant } : {}),
+                ...(params.embedSessionRecipientBinding !== undefined ? { encryptionAccess: {
+                    ...AccountApiTokenEncryptionAccessSchema.parse(row.encryptionAccess),
+                    embedSessionRecipientBinding: params.embedSessionRecipientBinding ?? undefined,
+                } } : {}),
                 ...(embedConfig !== undefined ? { embedConfig: embedConfig === null
                     ? getActivePrismaRuntime().DbNull : embedConfig } : {}),
             }, select: selectApiTokenSummary(new Date()) });
             return { grantChanged, embedConfigChanged, authenticationEvidenceChanged, revokedTokenIds: children.map((child) => child.id),
                 apiToken: projectApiTokenSummary(updated, params.accountId, mode) };
         });
+    }
+
+    /** Return the live bindings and authoritative grants for the Account's Embed parents. */
+    async readApiTokenEmbedParentRecipientsInTx(tx: Tx, input: Readonly<{
+        accountId: string;
+        serverIdentityId: string;
+        tokenId?: string;
+        fromTokenId?: string;
+    }>): Promise<ReadonlyMap<string, ApiTokenEmbedParentRecipient>> {
+        const rows = await tx.accountApiToken.findMany({
+            where: { accountId: input.accountId, parentTokenId: null,
+                embedConfig: { not: getActivePrismaRuntime().DbNull },
+                ...(input.tokenId ? { id: input.tokenId } : input.fromTokenId ? { id: { gte: input.fromTokenId } } : {}),
+                OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+            orderBy: { id: 'asc' },
+            select: { id: true, encryptionAccess: true, embedConfig: true, accessGrant: true, Account: { select: {
+                status: true, encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true,
+            } } },
+        });
+        const parents = new Map<string, ApiTokenEmbedParentRecipient>();
+        const account = rows[0]?.Account;
+        if (!account || !isActiveHomeAccountStatus(account.status)) return parents;
+        const contentPublicKey = readApiTokenAccountContentBinding(account);
+        if (!contentPublicKey) return parents;
+        for (const row of rows) {
+            if (!StoredEmbedConfigV1Schema.safeParse(row.embedConfig).success) continue;
+            const grant = StoredApiTokenGrantV1Schema.safeParse(row.accessGrant);
+            if (!grant.success || !isApiTokenGrantRestrictedV1(grant.data) || grant.data.oauth) continue;
+            const access = AccountApiTokenEncryptionAccessSchema.safeParse(row.encryptionAccess);
+            const recipient = readStoredEmbedSessionRecipient(row.encryptionAccess);
+            // An Embed without the owner's proof isn't waiting for a key.
+            if (!access.success || access.data.v !== 1 || !recipient?.binding
+                || !matchesApiTokenClassicalEncryptionBinding(contentPublicKey, access.data, input.serverIdentityId)) continue;
+            parents.set(row.id, { grant: grant.data, recipientPublicKey: recipient.publicKey, binding: recipient.binding });
+        }
+        return parents;
+    }
+
+    /** The parent binding can only receive Session keys within its admitted grant. */
+    async readApiTokenEmbedParentRecipientInTx(tx: Tx, input: Readonly<{
+        accountId: string; tokenId: string; serverIdentityId: string;
+    }>): Promise<ApiTokenEmbedParentRecipient | null> {
+        return (await this.readApiTokenEmbedParentRecipientsInTx(tx, input)).get(input.tokenId) ?? null;
     }
 
     /** Selects only the credential authenticated by the request; never admits or repairs keys. */
@@ -2508,17 +2764,19 @@ class AuthModule {
         };
     }
 
-    /** One currentness owner for signed bearers and admitted epoch-only work. */
+    /** One currentness owner for signed bearers and admitted work. */
     async isSignedCredentialCurrent(
         reader: Pick<Tx, "account" | "$queryRaw" | "machine" | "deployment">,
-        { accountId, tokenEpoch, signInId, terminal, predecessorMachine, expectedAccountMode, legacySignIn }: SignedCredentialIdentity,
+        { accountId, tokenEpoch, signInId, terminal, predecessorMachine, expectedAccountMode,
+            legacySignIn, includeAccountSettingsVersion }: SignedCredentialIdentity,
     ): Promise<SignedCredentialCurrentness | null> {
-        if (tokenEpoch === undefined || (signInId !== undefined && expectedAccountMode !== undefined)) return null;
+        if (tokenEpoch === undefined) return null;
         const joined = signInId === undefined ? null : await readSignedAccountSignIn(reader, accountId, signInId);
         if (signInId !== undefined && !joined) return null;
         const account = joined ? joined.account : await reader.account.findUnique({
-            where: { id: accountId, ...(expectedAccountMode ? { encryptionMode: expectedAccountMode } : {}) },
-            select: { tokenEpoch: true, status: true, legacySignInsRevoked: true },
+            where: { id: accountId },
+            select: { tokenEpoch: true, status: true, legacySignInsRevoked: true, encryptionMode: true,
+                ...(includeAccountSettingsVersion ? { settingsVersion: true } : {}) },
         });
         if (!isSignedCredentialRecordCurrent({ tokenEpoch, signInId, expectedAccountMode, legacySignIn }, account)) return null;
         const pairingId = legacySignIn && terminal ? readLegacyPairingId(terminal.extras) : undefined;
@@ -2536,7 +2794,10 @@ class AuthModule {
             const terminalCredential = await readCurrentDeploymentAppTerminalCredentialInTx(reader, terminal.extras, accountId);
             return terminalCredential && { terminalCredential, ...(signIn ? { signIn } : {}), ...legacyScope };
         }
-        return signIn ? { signIn } : legacyScope;
+        const settingsVersion = includeAccountSettingsVersion && account && 'settingsVersion' in account
+            ? account.settingsVersion : undefined;
+        return { ...legacyScope, ...(signIn ? { signIn } : {}),
+            ...(typeof settingsVersion === 'number' ? { settingsVersion } : {}) };
     }
 
     /** Consumes the same Account projection when a caller joins its job read. */
@@ -2626,6 +2887,7 @@ class AuthModule {
             if (retired.count) {
                 await retireSignInBoundStateInTx(tx, accountId, "legacy");
                 await completeAccountContentRootUpgradeInTx(tx, accountId);
+                await markAccountChanged(tx, { accountId, kind: "account", entityId: ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
             }
         });
         return true;

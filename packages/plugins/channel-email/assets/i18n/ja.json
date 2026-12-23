@@ -25,5 +25,10 @@
   "channels.email.setup.authResultsDescription": "受信サーバーが付加する SPF、DKIM、DMARC の結果を信頼します。",
   "channels.email.setup.domainsDescription": "これらのドメインのアドレスだけが会話に参加できます。カンマで区切り、空欄ならすべてのドメインを許可します。",
   "channels.email.setup.historyDescription": "返信内で引用された以前のメッセージから何を残すか。",
-  "channels.email.setup.bodyFormatDescription": "返信の書式です。プレーンテキストを選ばない限り Markdown です。"
+  "channels.email.setup.bodyFormatDescription": "返信の書式です。プレーンテキストを選ばない限り Markdown です。",
+  "plugins.channel.email.actions.notifications.setup": "メールの通知先を選択",
+  "plugins.channel.email.actions.channel.setup-v1": "メールのチャンネルを設定",
+  "plugins.channel.email.actions.channel.connection-test-v1": "メールの接続をテスト",
+  "plugins.channel.email.actions.channel.endpoint-resolve-v1": "メールボックスの送信先を特定",
+  "plugins.channel.email.actions.channel.principal-resolve-v1": "メールの認証主体を特定"
 }

@@ -1,8 +1,8 @@
+import { FILE_PREVIEW_MAX_BYTES } from '@/components/ui/media/imagePreviewCache';
 import * as React from 'react';
 import { Platform } from 'react-native';
 import type { ScmFileAtRevisionRequest, ScmOperationErrorCode } from '@happier-dev/protocol/scm';
 import { fetchWorkspaceFileAtRevision, type WorkspaceFileAtRevisionResult } from '@/scm/files/fetchWorkspaceFileAtRevision';
-import { useSetting } from '@/sync/domains/state/storage';
 import { buildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { resolveWebFileBufferMaxBytes } from '@/sync/runtime/files/webFileBufferBudget';
 import { useFilePreviewSource, type UseFilePreviewSourceInput } from './useFilePreviewSource';
@@ -20,7 +20,7 @@ export function useFileAtRevisionPreview(input: Readonly<{
     /** A retry after a failed read: each new value reads the revision again. */
     attempt?: number;
 }>) {
-    const previewBudget = useSetting('filesImagePreviewMaxBytes');
+    const previewBudget = FILE_PREVIEW_MAX_BYTES;
     const maxBytes = Platform.OS === 'web' ? Math.min(previewBudget, resolveWebFileBufferMaxBytes()) : previewBudget;
     // A read that threw (the RPC or its transfer did not finish) has no SCM verdict about the revision.
     const [settled, setSettled] = React.useState<Readonly<{ key: string;

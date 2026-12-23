@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { readPullRequestComparison } from './readPullRequestComparisonPage';
+import { createPullRequestComparisonPageReader, readPullRequestComparison, readPullRequestComparisonHead } from './readPullRequestComparisonPage';
 
 describe('hosted comparison unified evidence', () => {
   it('uses a fork PR source inventory and exact endpoints instead of a stale local base', async () => {
@@ -34,6 +34,30 @@ describe('hosted comparison unified evidence', () => {
       expect(refused.files).toEqual([]);
     }
   });
+  it('captures the routed occurrence and still reads the live head for publication', async () => {
+    const pinned = { baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40) };
+    const liveHead = 'd'.repeat(40);
+    const locator = { providerId: 'github', repository: 'owner/repo', number: 17 };
+    const source = { kind: 'pullRequest' as const, locator: { ...locator, ...pinned, sourceAction: {
+      action: { pluginId: 'happier.scm.forge.github', localId: 'triage/list-github-changed-files' },
+      input: { comparison: pinned },
+    } } };
+    const readPage = createPullRequestComparisonPageReader(async (_action, input) => {
+      if (input.comparison === 'head') return { kind: 'pullRequestHead', locator, headOid: liveHead };
+      const headOid = typeof input.comparison === 'object' ? pinned.headOid : liveHead;
+      return { kind: 'changedFiles', omittedRowCount: 0, projectionTruncated: false,
+        rows: [{ path: 'admitted.ts', status: 'modified', diffAvailable: true,
+          evidence: { state: 'available', patch: '@@ -1 +1 @@\n-old\n+new\n' } }],
+        comparison: { beforeOid: 'c'.repeat(40), baseOid: pinned.baseOid, headOid, locator, totalFileCount: 1,
+          enumeratedFileCount: 1, freshness: 'current', inventory: 'complete', content: 'complete', reasons: [] },
+      };
+    });
+    expect(await readPullRequestComparison({ source, readPage })).toMatchObject({
+      after: pinned.headOid, state: 'complete', files: [{ path: 'admitted.ts' }],
+    });
+    expect(await readPullRequestComparisonHead({ source, readPage })).toMatchObject({ headOid: liveHead });
+  });
+
   it('frames renamed provider fragments with lossless Git paths', async () => {
     const path = 'new\tname\n"quoted"\\file.ts';
     const previousPath = 'old\tname\n"quoted"\\file.ts';
@@ -58,6 +82,23 @@ describe('hosted comparison unified evidence', () => {
       const stats = execFileSync('git', ['apply', '--numstat', '-z', '-'], { cwd, input: unifiedDiff, encoding: 'utf8' });
       expect(stats).toBe(`1\t1\t${path}\0`);
     } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+
+  it.each(['first', 'later'] as const)('returns a forge refusal on the %s page without losing usable evidence', async (position) => {
+    const refusal = { kind: 'unavailable', failure: { class: 'permission', code: 'forge_repository_forbidden' } };
+    let pages = 0;
+    const read = readPullRequestComparison({
+      source: { kind: 'pullRequest', locator: { providerId: 'gitlab', repository: 'owner/repo', number: 17,
+        sourceAction: { action: { pluginId: 'happier.scm.forge.gitlab', localId: 'triage/list-gitlab-changes' }, input: {} } } },
+      readPage: async () => position === 'first' || pages++ > 0 ? refusal : { kind: 'changedFiles', omittedRowCount: 0, projectionTruncated: false,
+        rows: [{ path: 'prefix.ts', status: 'modified', diffAvailable: true, evidence: { state: 'available', patch: '@@ -1 +1 @@\n-old\n+new\n' } }],
+        continuation: 'second', comparison: { beforeOid: 'c'.repeat(40), baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40),
+          locator: { providerId: 'gitlab', repository: 'owner/repo', number: 17 }, totalFileCount: 2, enumeratedFileCount: 1,
+          freshness: 'current', inventory: 'incomplete', content: 'complete', reasons: ['pages_pending'] } },
+    });
+    if (position === 'first') await expect(read).rejects.toMatchObject({ code: 'forge_repository_forbidden' });
+    else await expect(read).resolves.toMatchObject({ state: 'incomplete', files: [{ path: 'prefix.ts' }],
+      reasons: expect.arrayContaining(['forge_repository_forbidden']) });
   });
 
   it.each(['beforeOid', 'baseOid', 'headOid'] as const)('retains the usable prefix but refuses a changed %s on the next page', async (endpoint) => {

@@ -172,6 +172,32 @@ const candidate: WidgetCandidate = { key: 'acme.options/checks', title: 'Checks'
     ] } };
 
 describe('WidgetSetupStep discovery', () => {
+    it('explains why public profiles cannot add private widgets', async () => {
+        const { selectBuiltinWidgetCandidates } = await import('@/components/widgets/widgetCatalog');
+        const entries = buildAccountWidgetAddSections({
+            candidates: selectBuiltinWidgetCandidates({}),
+            instances: [],
+            scope: { ...scope, owner: { kind: 'corePage', pageId: 'public-profile', area: 'main' } },
+            labels: { count: value => `${value} here`, submit: 'Add' },
+            addInstance: async () => {},
+            renderSetupPreview: () => <View />,
+        }).flatMap(section => section.entries);
+        const setup = (id: string) => entries.find(entry => entry.id === `plugin-builtin:${id}`)!.setup!();
+        const screen = await renderScreen(<>
+            <WidgetSetupStep setup={setup('usage_score')} onDone={() => {}} testID="public-score" />
+            <WidgetSetupStep setup={setup('usage_human_loop')} onDone={() => {}} testID="public-steering" />
+            <WidgetSetupStep setup={setup('usage_run_length')} onDone={() => {}} testID="public-run-length" />
+        </>);
+
+        expect(screen.findByTestId('public-score.submit')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('public-steering.submit')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('public-run-length.submit')?.props.disabled).toBe(false);
+        expect(screen.getTextContent()).toContain('widgetAdd.refusals.publicPresentationUnavailable');
+        expect(screen.getTextContent()).not.toContain('widgetAdd.stillNeeded');
+        expect(screen.findByTestId('public-score.previewWaiting')).toBeNull();
+        expect(screen.findByTestId('public-steering.previewWaiting')).toBeNull();
+    });
+
     it.each([false, true, 'session'] as const)('offers each contributed picker from its own producer in a mixed-plugin group (inherited port: %s)', async inherited => {
         const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
         const { loadDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
@@ -529,14 +555,15 @@ describe('WidgetSetupStep discovery', () => {
         expect(submit).toHaveBeenCalledWith({ size: 'large', bindings: { filter: { kind: 'value', value: 'open' } } });
     });
 
-    it('says a required input with nothing to choose once, on its row: the preview and footer do not repeat it', async () => {
+    it('adds the all-Checks widget without selecting a saved Check', async () => {
         const { selectBuiltinWidgetCandidates } = await import('@/components/widgets/widgetCatalog');
         const check = selectBuiltinWidgetCandidates().find(entry => entry.definition?.kind === 'builtin' && entry.definition.id === 'service_check')!;
         // The Account has no saved Checks: the Check list's own private Automation read answers empty.
         homes.answer(scope.serverId, 'POST /v3/automations/query', { body: { automations: [], nextCursor: null } });
         homes.answer(scope.serverId, 'GET /v3/automations', { body: { automations: [], nextCursor: null } });
+        const submit = vi.fn(async () => ({ ok: true as const }));
         const setup = buildWidgetCandidateSetup({ candidate: check, scope: { ...scope, owner: { kind: 'home' } }, audience: 'personal', context: {},
-            mode: { kind: 'add', submitLabel: 'Add' }, submit: async () => ({ ok: true }), renderPreview: () => null });
+            mode: { kind: 'add', submitLabel: 'Add' }, submit, renderPreview: () => <></> });
         const screen = await renderScreen(<WidgetSetupStep setup={setup} phone={false} presentation="pane" serverId={scope.serverId}
             onDone={() => {}} testID="no-checks" />);
         const row = () => screen.findAllByType(WidgetSetupFieldRow)[0]!;
@@ -544,7 +571,9 @@ describe('WidgetSetupStep discovery', () => {
         expect(screen.getTextContent()).toContain('projects.deployments.monitoring.widgetNoChecks');
         expect(screen.findByTestId('no-checks.previewWaiting')).toBeNull();
         expect(screen.getTextContent()).not.toContain('widgetAdd.stillNeeded');
-        expect(screen.findByTestId('no-checks.submit')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('no-checks.submit')?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('no-checks.submit');
+        expect(submit).toHaveBeenCalledWith({ size: 'medium', bindings: {} });
         await screen.unmount();
     });
 

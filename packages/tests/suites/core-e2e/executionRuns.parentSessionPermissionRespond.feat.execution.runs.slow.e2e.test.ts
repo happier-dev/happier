@@ -264,5 +264,5 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
       daemon = null;
       server = null;
     }
-  }, 0);
+  });
 });

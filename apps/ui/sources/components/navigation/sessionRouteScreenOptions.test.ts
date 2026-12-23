@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildSessionRouteScreenOptions } from './sessionRouteScreenOptions';
+import { buildSessionRouteScreenOptions, createSessionPageScreenOptions } from './sessionRouteScreenOptions';
 import { t } from '@/text';
 
 /**
@@ -29,6 +29,11 @@ describe('Session route screen options', () => {
 
     it('leaves a Session sub-page that declares its own stack header alone', () => {
         expect(buildSessionRouteScreenOptions({ childRouteName: 'follow' })).toEqual({});
+    });
+
+    it('leaves the Resources page in charge of the Back control that returns from Process Detail', () => {
+        expect(buildSessionRouteScreenOptions({ childRouteName: 'resources' })).toMatchObject({ headerShown: false });
+        expect(createSessionPageScreenOptions().resources).toMatchObject({ headerShown: false });
     });
 
     it('titles the Session Info bar "Session Info" (owner 2026-11-17) and never the route pattern', () => {

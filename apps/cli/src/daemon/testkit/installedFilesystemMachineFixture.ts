@@ -24,6 +24,9 @@ export async function createInstalledFilesystemMachineFixture(options: Readonly<
     managedActivity?: ApiMachineClientLifecycleDependencies['managedActivity'];
     readWorkspaceSync?: () => ApiMachineClientLifecycleDependencies['workspaceSync'];
     createProjectFiniteRuntime?: ApiMachineClientLifecycleDependencies['createProjectFiniteRuntime'];
+    /** Connect through another owner than the bare client, for example the daemon's own Machine client factory. */
+    connectMachine?: (...args: [ConstructorParameters<typeof ApiMachineClient>[1], undefined, ApiMachineClientLifecycleDependencies]) => Promise<ApiMachineClient>;
+    machineRow?: Partial<ConstructorParameters<typeof ApiMachineClient>[1]>;
 }> = {}) {
     const accountId = options.accountId ?? 'requester';
     const homeServerIdentityId = 'srv_filesystem_held_owner';
@@ -49,9 +52,11 @@ export async function createInstalledFilesystemMachineFixture(options: Readonly<
         return { status: ok && f.isHomeCurrent() ? 200 : 403,
             data: ok && f.isHomeCurrent() ? { v: 1, ok: true } : { error: 'access_denied' } };
     });
-    const machine = new ApiMachineClient(f.bootstrap.credentials.token, { id: 'machine',
+    const connect = options.connectMachine ?? (async (...args: Parameters<NonNullable<typeof options.connectMachine>>) =>
+        new ApiMachineClient(f.bootstrap.credentials.token, ...args));
+    const machine = await connect({ id: 'machine',
         ...(options.machineEncryption ? { encryptionMode: 'e2ee' as const, ...options.machineEncryption } : { encryptionMode: 'plain' as const }),
-        metadata: options.metadata ?? null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, undefined,
+        metadata: options.metadata ?? null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, ...options.machineRow } as ConstructorParameters<typeof ApiMachineClient>[1], undefined,
         { resolveCurrentServerIdentityId: () => heldHome,
             get workspaceSync() { return options.readWorkspaceSync?.(); },
             ...(options.createProjectFiniteRuntime ? { createProjectFiniteRuntime: options.createProjectFiniteRuntime } : {}),

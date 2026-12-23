@@ -2,6 +2,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type {
     AutomationDefinition,
     AutomationDefinitionRun,
+    AutomationDefinitionUnavailableRow,
 } from '@/sync/domains/automations/automationTypes';
 import { createAutomationDefinitionSummary, createAutomationDefinitionFromDetail } from '@/sync/domains/automations/automationDefinitionProjection';
 import {
@@ -31,6 +32,7 @@ import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountSto
 import { createAccountScopedCryptoMaterialSnapshotV1, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 
 async function openAutomationListDisplays<T extends AutomationDefinitionListResponse['automations'][number]>(params: Readonly<{
     credentials: AuthCredentials;
@@ -93,7 +95,10 @@ async function openAutomationListDisplays<T extends AutomationDefinitionListResp
     }
 }
 
-/** Exact demanded definition names, opened by the same private-display owner as Automation lists. */
+/**
+ * Exact demanded definition names, opened by the same private-display owner as Automation lists.
+ * The trigger-set storage label is not a name anyone chose, so the shared name rule leaves it out.
+ */
 export async function readAutomationDefinitionDisplaysByIds(
     automationIds: readonly string[],
     options: Readonly<{ accountLifetime: ServerAccountScopeLifetime; signal?: AbortSignal }>,
@@ -128,8 +133,10 @@ export async function readAutomationDefinitionDisplaysByIds(
         const opened = await openAutomationListDisplays({ credentials: context.credentials, requestContext: context,
             serverId: context.serverId, serverUrl: context.endpointUrl, automations: rows, shouldContinue, signal: options.signal,
             readCurrentness: context.readBorrowedAccountEncryptionCurrentness });
-        return shouldContinue() ? opened.flatMap(row =>
-            row.name ? [{ automationId: row.id, displayName: row.name }] : []) : [];
+        return shouldContinue() ? opened.flatMap(row => {
+            const displayName = workflowTriggerDisplayNameV1({ name: row.name });
+            return displayName ? [{ automationId: row.id, displayName }] : [];
+        }) : [];
     } finally { context.dispose(); }
 }
 
@@ -250,7 +257,9 @@ export async function fetchAndApplyAutomations(params: {
     shouldContinue?: () => boolean;
     /** A first-read continuation can consume the feature-admitted response. */
     onDefinitionsRead?: (page: AutomationDefinitionListResponse) => void;
-}): Promise<{ nextCursor: string | null; traversalToken: number | null }> {
+}): Promise<{ nextCursor: string | null; traversalToken: number | null;
+    /** Stored rows on the applied page this client could not read; the read owner keeps them visible. */
+    unavailableAutomations?: readonly AutomationDefinitionUnavailableRow[] }> {
     const shouldContinue = params.shouldContinue ?? (() => true);
     if (!params.credentials) {
         return { nextCursor: null, traversalToken: null };
@@ -268,17 +277,18 @@ export async function fetchAndApplyAutomations(params: {
     if (!shouldContinue()) return { nextCursor: null, traversalToken: null };
 
     const projectPage = async <T extends AutomationDefinitionListResponse['automations'][number]>(
-        page: Readonly<{ automations: T[]; nextCursor: string | null }>, project: (value: T) => AutomationDefinition,
+        page: Readonly<{ automations: T[]; nextCursor: string | null;
+            unavailableAutomations?: readonly AutomationDefinitionUnavailableRow[] }>, project: (value: T) => AutomationDefinition,
     ) => {
-        if (!shouldContinue()) return { automations: [], nextCursor: null };
+        if (!shouldContinue()) return { automations: [], nextCursor: null, unavailableAutomations: undefined };
         params.onDefinitionsRead?.(page);
         const opened = await openAutomationListDisplays({ credentials: params.credentials!, requestContext: params.requestContext,
             serverId, automations: page.automations, shouldContinue });
-        return { automations: opened.map(project), nextCursor: page.nextCursor };
+        return { automations: opened.map(project), nextCursor: page.nextCursor, unavailableAutomations: page.unavailableAutomations };
     };
     const query = { ...(params.cursor ? { cursor: params.cursor } : {}) };
     const result = params.includePrivateDefinitions
-        ? await projectPage(await listAutomationDefinitionDetails(params.credentials, query, params.requestContext), createAutomationDefinitionFromDetail)
+        ? await projectPage(await listAutomationDefinitionDetails(params.credentials, query, params.requestContext, { hostedWorkflowSite: true }), createAutomationDefinitionFromDetail)
         : await projectPage(await listAutomationDefinitions(params.credentials, query, params.requestContext), createAutomationDefinitionSummary);
     if (!shouldContinue()) return { nextCursor: null, traversalToken: null };
     const automations = result.automations;
@@ -309,8 +319,9 @@ export async function fetchAndApplyAutomations(params: {
             : params.applyAutomations(automations, result.nextCursor);
     }
 
+    const unavailable = result.unavailableAutomations ? { unavailableAutomations: result.unavailableAutomations } : {};
     if (params.cursor || !params.refreshAutomationRunsWindow || !params.getDemandedAutomationRunIds) {
-        return { nextCursor: result.nextCursor, traversalToken };
+        return { nextCursor: result.nextCursor, traversalToken, ...unavailable };
     }
 
     await refreshDemandedAutomationRunWindows({
@@ -323,7 +334,7 @@ export async function fetchAndApplyAutomations(params: {
         shouldContinue,
         skipFeatureDecisionCheck: true,
     });
-    return { nextCursor: result.nextCursor, traversalToken };
+    return { nextCursor: result.nextCursor, traversalToken, ...unavailable };
 }
 
 export async function fetchAndApplyAutomationRuns(params: {

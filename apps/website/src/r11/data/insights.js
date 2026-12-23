@@ -941,7 +941,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'Product analytics tied to every deploy, on your own Home',
-    lede: 'Track pageviews, sources, trends, breakdowns, and named funnels beside your errors and traces, compare equal windows before and after a release, and let an agent investigate when a metric moves. Create a Data View from a Product trend or breakdown to reuse it on a Board.',
+    lede: 'Track pageviews, sources, trends, breakdowns, and named funnels beside your errors and traces, open the live release marker to compare equal windows before and after it, and let an agent investigate when a metric moves. Create a Data View from a Product trend or breakdown to reuse it on a Board.',
     stage: HERO_HTML,
     mount: mountHero,
     cap: 'The Product tab of an Environment: a week of visitors with every deploy on the chart. Pick a number to chart it.',
@@ -998,7 +998,7 @@ export default {
       type: 'custom',
       id: 'deploy-impact',
       eyebrow: 'Deploy impact',
-      title: 'Automatic before-and-after deploy comparison',
+      title: 'Compare before and after the live release',
       lede: 'Happier draws release markers from your deployment receipts. Tap the live release marker to compare equal windows and see the measured conversion rates. Open the commit diff when both releases came from the same repository and you have a checkout.',
       html: DEPLOY_HTML,
       mount: mountDeploy,
@@ -1086,7 +1086,7 @@ export default {
     },
   ],
   close: {
-    title: 'See what each release did to your signups.',
+    title: 'Compare signup conversion around the live release.',
     text: 'Join the Happier 0.3 Alpha to keep visits, funnels and deploy impact next to your traces, on your own Home.',
   },
 };

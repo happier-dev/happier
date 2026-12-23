@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import type { Metadata } from '@/api/types';
 import { readSessionModesMetadata } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionOwnerModeCatalogV2 } from '@happier-dev/protocol';
@@ -14,14 +16,15 @@ export function projectSessionRuntimeModes(params: Readonly<{
 }>): SessionModesState | null {
   const previous = params.previous?.agentId === params.agentId ? params.previous : null;
   if (params.snapshot.modes === null && !params.snapshot.currentModeId) return previous;
-  const currentModeId = params.snapshot.currentModeId || previous?.currentModeId;
+  const currentModeId = (params.snapshot.currentModeId || previous?.currentModeId) ?? null;
   const modes = params.snapshot.modes ?? previous?.availableModes;
   if (!modes) return null;
+  if (previous?.currentModeId === currentModeId && isDeepStrictEqual(previous.availableModes, modes)) return previous;
   return {
     v: 2,
     agentId: params.agentId,
     updatedAt: params.snapshot.observedAt ?? previous?.updatedAt ?? 0,
-    currentModeId: currentModeId ?? null,
+    currentModeId,
     availableModes: [...modes],
   };
 }
@@ -36,11 +39,13 @@ export function applySessionRuntimeModes(metadata: Metadata, agentId: string, sn
 export function createSessionRuntimeModesPublisher(params: Readonly<{
   agentId: string;
   source: AgentSessionModesSource;
+  publishToDaemon?: (snapshot: AgentSessionModesSnapshot) => Promise<void>;
   session: Readonly<{
     getMetadataSnapshot(): Metadata | null;
     updateMetadataAsCurrentPublisher(updater: (current: Metadata) => Metadata): Promise<void> | void;
   }>;
 }>): Readonly<{ flush(): Promise<void>; stopAndDrain(): Promise<void>; dispose(): void }> {
+  let lastDaemonObservation: string | undefined;
   let stopped = false;
   let pending = Promise.resolve();
   let terminalError: unknown = null;
@@ -55,6 +60,14 @@ export function createSessionRuntimeModesPublisher(params: Readonly<{
     if (stopped) return;
     pending = pending.then(async () => {
       if (stopped || terminalError !== null) return;
+      if (params.publishToDaemon) {
+        if (snapshot.modes === null && !snapshot.currentModeId) return;
+        const observation = JSON.stringify(snapshot);
+        if (lastDaemonObservation === observation) return;
+        await params.publishToDaemon(snapshot);
+        lastDaemonObservation = observation;
+        return;
+      }
       const metadata = params.session.getMetadataSnapshot();
       if (metadata
         ? applySessionRuntimeModes(metadata, params.agentId, snapshot) === metadata

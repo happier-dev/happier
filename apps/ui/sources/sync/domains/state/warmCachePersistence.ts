@@ -4,6 +4,7 @@ import { HomeHubLayoutV1Schema } from '@happier-dev/protocol/home';
 import { MMKV } from 'react-native-mmkv';
 import { ArtifactCoarseKindV1Schema } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactCallerAccessV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { utf8ByteLength } from '@happier-dev/protocol/bugs/reports/utf8';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { usesVolatileBrowserStorage } from '@/sync/domains/state/persistenceStorage';
@@ -289,10 +290,13 @@ const ArtifactInventoryWarmCacheSchema = z.object({
         kindHint: z.optional(z.nullable(z.string())),
         rawHeader: z.nullable(z.record(z.string(), z.unknown())),
         isDecrypted: z.boolean(),
-        lockedReason: z.optional(z.enum(['encryption_material_unavailable', 'decryption_failed', 'invalid_stored_content'])),
+        lockedReason: z.optional(z.enum(['encryption_material_unavailable', 'key_not_held', 'decryption_failed', 'invalid_stored_content'])),
         storageMode: z.enum(['plain', 'e2ee']),
         access: z.optional(ArtifactCallerAccessV1Schema),
         ownerAccountId: z.optional(z.string()),
+        owner: z.optional(ArtifactOwnerV1Schema),
+        canManageGrants: z.optional(z.boolean()),
+        canDelete: z.optional(z.boolean()),
         headerVersion: z.number().check(z.int(), z.nonnegative()),
         bodyVersion: z.optional(z.number().check(z.int(), z.nonnegative())),
         seq: z.number(), createdAt: z.number(), updatedAt: z.number(),
@@ -316,22 +320,38 @@ export function saveArtifactInventoryWarmCache(serverId: string, accountId: stri
     saveScopedRecord(key, entry === admitted ? entry : ArtifactInventoryWarmCacheSchema.parse(entry));
 }
 
+function forgetSessionListQueryWarmCache(serverId: string, accountId: string): void {
+    const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, serverId, accountId);
+    if (!key) return;
+    forgetScopedRecord(key);
+    if (isWebRuntime() && !usesVolatileBrowserStorage()) {
+        void updateBrowserRecords([], () => ({
+            deletePrefix: browserFollowCoverageAccountPrefix(key),
+            values: new Map([[key, undefined]]), result: undefined,
+        })).catch(() => warnBrowserFollowCoverageFailure('delete'));
+    }
+}
+
+/** Its Home refused this Account's sign-in: nothing it showed may paint before the Home answers again. All of it is refetched. */
+export function forgetAccountWarmCache(serverId: string, accountId: string): void {
+    retireHomeHubLayoutWarmCache(serverId, accountId);
+    forgetSessionListQueryWarmCache(serverId, accountId);
+    pendingMachineDisplayWarmCacheSaves.delete(`${normalizeScopePart(serverId)}\u0000${normalizeScopePart(accountId)}`);
+    for (const prefix of [SESSION_LIST_WARM_CACHE_PREFIX, MACHINE_DISPLAY_WARM_CACHE_PREFIX, PLUGIN_UI_PROJECTION_WARM_CACHE_PREFIX,
+        ARTIFACT_INVENTORY_WARM_CACHE_PREFIX, USAGE_SUMMARY_WARM_CACHE_PREFIX, HOME_GOVERNANCE_VIEWER_WARM_CACHE_PREFIX,
+        WORK_BOARD_SUMMARIES_WARM_CACHE_PREFIX]) {
+        const key = buildScopedKey(prefix, serverId, accountId);
+        if (key) forgetScopedRecord(key);
+    }
+}
+
 subscribeHomeCredentialMutations(event => {
     if (event.kind === 'credentials_set') {
         const previous = homeAccountCredentialScope(event.serverId, event.previousCredentials?.token);
         const next = homeAccountCredentialScope(event.serverId, event.credentials?.token);
         if (previous && next && previous.accountId !== next.accountId) {
             retireHomeHubLayoutWarmCache(previous.serverId, previous.accountId);
-            const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, previous.serverId, previous.accountId);
-            if (key) {
-                forgetScopedRecord(key);
-                if (isWebRuntime() && !usesVolatileBrowserStorage()) {
-                    void updateBrowserRecords([], () => ({
-                        deletePrefix: browserFollowCoverageAccountPrefix(key),
-                        values: new Map([[key, undefined]]), result: undefined,
-                    })).catch(() => warnBrowserFollowCoverageFailure('delete'));
-                }
-            }
+            forgetSessionListQueryWarmCache(previous.serverId, previous.accountId);
         }
         return;
     }

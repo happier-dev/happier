@@ -11,6 +11,11 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./action-ids": {
+      "happier-source": "./src/actions/designActionIds.ts",
+      "types": "./dist/actions/designActionIds.d.ts",
+      "default": "./dist/actions/designActionIds.js"
+    },
     "./render-actions": {
       "happier-source": "./src/actions/designRenderActions.ts",
       "types": "./dist/actions/designRenderActions.d.ts",
@@ -36,7 +41,8 @@
     "./happier-plugin-ui/hosted-web/design-page/index.html": "./src/ui/hosted-web/design-page/index.html",
     "./happier-plugin-ui/design-home-native": "./src/ui/native/DesignHomeSurface.tsx",
     "./happier-plugin-ui/project-design-native": "./src/ui/native/ProjectDesignSurface.tsx",
-    "./happier-plugin-ui/design-settings-native": "./src/ui/native/DesignSettingsSurface.tsx"
+    "./happier-plugin-ui/design-settings-native": "./src/ui/native/DesignSettingsSurface.tsx",
+    "./happier-plugin-ui/design-explore-native": "./src/ui/native/DesignExploreSurface.tsx"
   },
   "files": [
     "dist",

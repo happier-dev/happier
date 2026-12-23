@@ -5,34 +5,34 @@ import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '@happie
 import { createCliTaskResourceClient } from '@/api/client/taskResourceTransport';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { decodeBase64, decryptWithDataKeyResult } from '@/api/encryption';
-import { openResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { openResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import type { StoredCredentials } from '@/persistence';
 
 export async function openCliDiscussionTaskKey(credentials: StoredCredentials, wrappedDiscussionKey: string,
-  encryptedTaskKey: string): Promise<ResourceDataKey> {
-  const task = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedTaskKey, purpose: 'task' });
+  encryptedTaskKey: string, history?: ResourceDataKeyHistory): Promise<ResourceDataKey> {
+  const task = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedTaskKey, purpose: 'task', history });
   if (task.mode !== 'e2ee') throw new ResourceDataKeyUnavailableError();
-  return openUsingTaskKey(wrappedDiscussionKey, task.dataKey);
+  return openUsingTaskKey(wrappedDiscussionKey, task.dataKey, task.historical);
 }
 
-async function openUsingTaskKey(wrappedDiscussionKey: string, taskDataKey: Uint8Array): Promise<ResourceDataKey> {
+async function openUsingTaskKey(wrappedDiscussionKey: string, taskDataKey: Uint8Array, historical?: true): Promise<ResourceDataKey> {
   try {
     const dataKey = await openDiscussionTaskWrappedKeyV1(wrappedDiscussionKey, taskDataKey, async (ciphertext, key) => {
       const result = decryptWithDataKeyResult(decodeBase64(ciphertext), key);
       return result.status === 'authenticated' ? result.value : null;
     });
     if (!dataKey) throw new ResourceDataKeyUnavailableError();
-    return { mode: 'e2ee', dataKey, dataEncryptionKey: wrappedDiscussionKey };
+    return { mode: 'e2ee', dataKey, dataEncryptionKey: wrappedDiscussionKey, ...(historical ? { historical } : {}) };
   } finally { taskDataKey.fill(0); }
 }
 
 export async function openCliDiscussionKey(credentials: StoredCredentials,
-  row: Pick<DiscussionSummaryV1, 'encryptionMode' | 'dataEncryptionKey' | 'taskKey'>): Promise<ResourceDataKey> {
+  row: Pick<DiscussionSummaryV1, 'encryptionMode' | 'dataEncryptionKey' | 'taskKey'>, history?: ResourceDataKeyHistory): Promise<ResourceDataKey> {
   if (row.taskKey) {
     if (row.encryptionMode !== 'e2ee' || row.dataEncryptionKey !== null) throw new ResourceDataKeyUnavailableError();
-    return openCliDiscussionTaskKey(credentials, row.taskKey.wrappedDiscussionKey, row.taskKey.encryptedTaskKey);
+    return openCliDiscussionTaskKey(credentials, row.taskKey.wrappedDiscussionKey, row.taskKey.encryptedTaskKey, history);
   }
-  return openResourceDataKey({ credentials, mode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey, purpose: 'discussion' });
+  return openResourceDataKey({ credentials, mode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey, purpose: 'discussion', history });
 }
 
 /** The admitted Session publisher verifies the supplied ciphertext before relaying it. */

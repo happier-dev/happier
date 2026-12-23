@@ -34,7 +34,7 @@ import { serializeConnectedServiceChildSelections } from './connectedServiceChil
 import { resolveConnectedServiceTargetMaterializedRoot } from './materialize/resolveConnectedServiceTargetMaterializedRoot';
 import { observeConnectedServiceMaterializationPhase, observeCurrentConnectedServiceMaterializationPhase } from './materialize/materializationPhase';
 import { verifySpawnResumeReachability } from './verifySpawnResumeReachability';
-import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
+import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { getConnectedServiceStateSharingDescriptor } from './catalogHooks';
 import type {
   ConnectedServiceResolvedSelection,
@@ -1378,7 +1378,11 @@ async function materializeAndVerifyConnectedServiceAuthForSpawn(params: Readonly
   try {
     await assertSpawnResumeReachable({
       agentId: params.agentId,
-      materializedEnv: buildScopedProcessEnv({ baseEnv: params.processEnv, explicitEnv: materialized.env, unsetEnvKeys: materialized.unsetEnvKeys }),
+      materializedEnv: resolveNativeAgentLaunchEnvironment({
+        processEnv: params.processEnv,
+        environmentVariables: materialized.env,
+        unsetEnvironmentVariables: materialized.unsetEnvKeys,
+      }).values,
       vendorResumeId: params.vendorResumeId,
       cwd: params.sessionDirectory,
       signal: params.signal,

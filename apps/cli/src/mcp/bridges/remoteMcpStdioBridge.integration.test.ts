@@ -6,17 +6,13 @@ import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs
 import { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
+import { SSEServerTransport } from "@modelcontextprotocol/server-legacy/sse";
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import { McpServer, Server } from "@modelcontextprotocol/server";
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
-import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-
 import { resolveNodeBackedMcpServerCommand } from '@/mcp/runtime/resolveNodeBackedMcpServerCommand';
 import { parseHttpHeadersRequestAuthMaterial } from '@/daemon/connectedServices/requestAuth/parseHttpHeadersRequestAuthMaterial';
 import { createEphemeralTlsServerFixture, type EphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
@@ -418,14 +414,14 @@ describe('remoteMcpStdioBridge', () => {
       const server = new Server({ name: 'upstream-pagination-fixture', version: '7.2.1' }, {
         capabilities: { tools: {} }, instructions: 'Use the upstream instructions.',
       });
-      server.setRequestHandler(ListToolsRequestSchema, async message => {
+      server.setRequestHandler('tools/list', async message => {
         if (!initialized) throw new Error('Tool discovery must follow the downstream initialize response');
         cursors.push(message.params?.cursor);
         return message.params?.cursor === undefined
           ? { tools: [{ name: 'first', inputSchema: { type: 'object' as const } }], nextCursor: 'page-two' }
           : { tools: [{ name: 'second', inputSchema: { type: 'object' as const } }] };
       });
-      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+      const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       response.once('close', () => { void transport.close(); void server.close(); });
       await server.connect(transport);
       await transport.handleRequest(request, response);
@@ -443,8 +439,8 @@ describe('remoteMcpStdioBridge', () => {
         env: { ...resolveEnvRecord(), ...invocation.env, HAPPIER_MCP_REMOTE_BRIDGE_CONFIG_FILE: configPath } }));
       initialized = true;
       expect(cursors).toEqual([]);
-      const first = await client.listTools();
-      const second = await client.listTools({ cursor: first.nextCursor });
+      const first = await client.request({ method: 'tools/list' });
+      const second = await client.request({ method: 'tools/list', params: { cursor: first.nextCursor } });
       expect.soft([...first.tools, ...second.tools].map(tool => tool.name)).toEqual(['first', 'second']);
       expect.soft(cursors).toEqual([undefined, 'page-two']);
       expect.soft(client.getServerVersion()).toEqual({ name: 'upstream-pagination-fixture', version: '7.2.1' });
@@ -841,7 +837,6 @@ describe('remoteMcpStdioBridge', () => {
 
       const res = await client.callTool(
         { name: 'echo', arguments: { text: 'hi' } },
-        undefined,
         { timeout: 180_000 },
       );
       const text = String((res as any)?.content?.[0]?.text ?? '');
@@ -924,7 +919,6 @@ describe('remoteMcpStdioBridge', () => {
 
       const res = await client.callTool(
         { name: 'echo', arguments: { text: 'hi' } },
-        undefined,
         { timeout: 180_000 },
       );
       const text = String((res as any)?.content?.[0]?.text ?? '');

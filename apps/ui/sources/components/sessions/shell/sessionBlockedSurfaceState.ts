@@ -1,5 +1,6 @@
 import type { SurfaceStateKind } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { IconName } from '@/components/ui/icons/Icon';
+import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import {
     readBlockedSessionContentAvailability,
     type BlockedSessionContentAvailability,
@@ -7,6 +8,8 @@ import {
 } from '@/sync/domains/session/encryptedContentAvailability';
 import type { SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
 import { t } from '@/text';
+
+import type { AccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
 
 import type { SessionAuthSurfaceState } from './sessionAuthSurfaceState';
 
@@ -21,6 +24,8 @@ import type { SessionAuthSurfaceState } from './sessionAuthSurfaceState';
 export type SessionBlockedSurfaceState =
     | Readonly<{ kind: 'account_recovery'; auth: SessionAuthSurfaceState }>
     | Readonly<{ kind: 'access_denied' }>
+    /** The by-ID owner settled that this Session's stored details cannot be read; not a deletion. */
+    | Readonly<{ kind: 'details_unreadable' }>
     | Readonly<{ kind: 'content_blocked'; availability: BlockedSessionContentAvailability }>;
 
 export function resolveSessionBlockedSurfaceState(params: Readonly<{
@@ -45,6 +50,10 @@ export function resolveSessionBlockedSurfaceState(params: Readonly<{
     // store; the cached row must never keep content reachable after access was removed.
     if (routeMissing?.cause === 'forbidden') {
         return { kind: 'access_denied' };
+    }
+
+    if (routeMissing?.cause === 'metadata_unavailable') {
+        return { kind: 'details_unreadable' };
     }
 
     const availability = readBlockedSessionContentAvailability(params.contentAvailability ?? null);
@@ -89,7 +98,11 @@ function resolveOpenAccessAction(collaborationAvailable: boolean): SessionBlocke
  */
 export function projectSessionBlockedSurfacePresentation(
     state: Exclude<SessionBlockedSurfaceState, { kind: 'account_recovery' }>,
-    options: Readonly<{ collaborationAvailable: boolean }>,
+    options: Readonly<{
+        collaborationAvailable: boolean;
+        /** This device's own Account setup run, from the enrollment scheduler. */
+        selfEnrollment?: AccountPqSelfEnrollment | null;
+    }>,
 ): SessionBlockedSurfacePresentation {
     if (state.kind === 'access_denied') {
         return {
@@ -104,13 +117,30 @@ export function projectSessionBlockedSurfacePresentation(
         };
     }
 
+    if (state.kind === 'details_unreadable') {
+        return {
+            testID: 'session-details-unreadable',
+            kind: 'unavailable',
+            // The neutral unavailable glyph: an unreadable plain Session is not an encryption state.
+            iconName: resolvePluginUiIconName('unavailable'),
+            title: t('session.access.detailsUnreadableTitle'),
+            reason: t('session.access.detailsUnreadableBody'),
+            diagnosticCode: 'session_metadata_unavailable',
+            action: { intent: 'retry_session_hydration', label: t('session.access.retryAction') },
+            secondaryAction: null,
+        };
+    }
+
     const openAccess = resolveOpenAccessAction(options.collaborationAvailable);
     const base = {
         testID: 'session-content-unavailable',
         diagnosticCode: state.availability,
     } as const;
 
-    switch (state.availability) {
+    // Setup this device already finished leaves only key delivery, which is the pending state.
+    const availability = state.availability === 'recipient_encryption_setup_required'
+        && options.selfEnrollment?.status === 'enrolled' ? 'encrypted_access_pending' : state.availability;
+    switch (availability) {
         case 'encrypted_access_pending':
             return {
                 ...base,
@@ -122,12 +152,25 @@ export function projectSessionBlockedSurfacePresentation(
                 secondaryAction: null,
             };
         case 'recipient_encryption_setup_required':
+            if (options.selfEnrollment?.status === 'enrolling') {
+                return {
+                    ...base,
+                    kind: 'unavailable',
+                    iconName: 'key',
+                    title: t('session.access.pending'),
+                    reason: t('session.access.setupFinishingBody'),
+                    action: null,
+                    secondaryAction: null,
+                };
+            }
             return {
                 ...base,
                 kind: 'warning',
                 iconName: 'key',
                 title: t('session.access.setup'),
-                reason: t('session.access.setupBody'),
+                reason: options.selfEnrollment?.status === 'failed'
+                    ? t('settingsAccount.accountEncryptionSetupModuleLoadFailed')
+                    : t('session.access.setupBody'),
                 action: {
                     intent: 'account_encryption_setup',
                     label: t('session.access.setupAction'),
@@ -146,6 +189,16 @@ export function projectSessionBlockedSurfacePresentation(
                     label: t('session.access.retryAction'),
                 },
                 secondaryAction: openAccess,
+            };
+        case 'update_required':
+            return {
+                ...base,
+                kind: 'warning',
+                iconName: 'arrow-up',
+                title: t('connect.updateRequiredTitle'),
+                reason: t('session.access.contentUpdateRequiredBody'),
+                action: null,
+                secondaryAction: null,
             };
         case 'encrypted_content_unavailable':
             return {

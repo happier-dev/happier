@@ -10,6 +10,7 @@ export type ClaudeTokenUsage = Readonly<{
     output_tokens?: number;
     cache_creation_input_tokens?: number;
     cache_read_input_tokens?: number;
+    output_tokens_details?: Readonly<{ thinking_tokens?: number }>;
     cache_creation?: Readonly<{
         ephemeral_1h_input_tokens?: number;
         ephemeral_5m_input_tokens?: number;
@@ -32,6 +33,8 @@ export type ClaudeUsageObservation = {
     promptCache?: Extract<AgentSessionRuntimeEvent, { kind: 'usage-observed' }>['promptCache'];
     modelId: string | null;
     tokens: UsageObservationTokens;
+    /** The part of `tokens.cacheWrite` kept for an hour. */
+    longCacheWriteTokens?: number;
     cost: UsageObservationCost | null;
     contextUsedTokens: number | null;
     contextWindowTokens: number | null;

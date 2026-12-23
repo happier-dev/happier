@@ -1,9 +1,11 @@
 import { areServerProfileIdentifiersEquivalent } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import type { ActionHomeEquivalence } from '../actions/executor/coreInvocation.js';
 import type { ActionExecutorDeps, ActionExecutorContext } from '../actions/executor/types.js';
-import { resolveReviewEngineInventoryTarget } from '../actions/executor/reviewEngineInventoryTarget.js';
+import { resolveReviewEngineInventoryTarget, reviewActionEngineInventoryInput } from '../actions/executor/reviewEngineInventoryTarget.js';
+import { projectActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { actionInputIssueFailure } from '../actions/executor/actionInputValidation.js';
+import { normalizeActionExecutorThrownError } from '../actions/executor/normalizeActionExecutorThrownError.js';
 import { isSessionSpawnNewActionIdV1, REVIEW_IMPORT_ACTION_ID_V1, type ActionId } from '../actions/actionIds.js';
 import type { PublicActionResultById } from '../actions/actionSpecs.js';
 import { AgentInventoryProbeInputSchema, findActionSpec } from '../actions/actionSpecs.js';
@@ -33,7 +35,7 @@ import { ArtifactFolderListResultV1Schema } from '../prompts/library/promptFolde
 import { ArtifactActionOutputSchemasV1, projectAnalyticsViewOptionsV1 } from '../artifacts/artifactActionsV1.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { projectInputOptionsDependencies } from './inputOptionsDependencies.js';
-import { EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID, inputTypeOptionsSourceId, parseInputTypeOptionsSourceId, SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from './inputTypes.js';
+import { EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID, EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, inputTypeOptionsSourceId, parseInputTypeOptionsSourceId, SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from './inputTypes.js';
 import { resolveInputTypeOptions, narrowInputFieldOptions, type InputTypeOptionsQueryV1 } from './inputTypeRuntime.js';
 import type { InputOption, InputFieldHint, InputOptionsEmptyAction } from './inputFields.js';
 import type { InputOptionsConsumerV1 } from './inputOptionsConsumer.js';
@@ -51,7 +53,9 @@ import { createProjectAnchorOfKeyV1, readWorkspacePathSpellingV1 } from '../work
 import { MachineVitalsSnapshotV1Schema } from '../machines/vitals/machineVitalsRpcV1.js';
 import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchOptionsResultSchema } from '../connect/sessionConnectedServiceAuthSwitch.js';
 import { SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, SessionConfigOptionChoicesSchema } from '../sessions/control/sessionConfigOptionV1.js';
-import { resolveSessionControlTarget } from '../actions/executor/sessionScope.js';
+import { resolveExecutionRunScope, resolveSessionControlTarget } from '../actions/executor/sessionScope.js';
+import type { DaemonExecutionRunEntry } from '../daemon/executionRuns.js';
+import type { ExecutionRunOptionDetailV1 } from './executionRunOptionDetailsV1.js';
 import { buildUsageScopeInventoryQuery, readUsageGroupByOptions, readUsagePeriodOptions } from './usageQuery.js';
 import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, DEPLOYMENT_TELEMETRY_ROUTES_OPTIONS_SOURCE_ID_V1,
   resolveDeploymentTelemetryEnvironmentOptionsV1, resolveDeploymentTelemetryRouteOptionsV1 } from './deploymentTelemetryEnvironmentOptions.js';
@@ -138,15 +142,24 @@ function readMachineChoices(
 ): InputOption[] | null {
   const online: InputOption[] = [];
   const offline: InputOption[] = [];
-  for (const machine of readRecordListProperty(result, 'items')) {
-    if (typeof machine.revokedAt === 'number' && machine.revokedAt > 0 || readNonEmptyString(machine.replacedByMachineId)) continue;
+  for (const machine of readCurrentMachines(result)) {
     const choice = toChoice(machine);
     if (choice === 'invalid') return null;
     if (!choice) continue;
-    const answers = machine.presence === 'online' || (machine.presence === undefined && machine.active === true);
+    const answers = isMachineAnswering(machine);
     (answers ? online : offline).push({ ...choice, description: answers ? 'Online' : 'Offline' });
   }
   return [...online, ...offline];
+}
+
+/** A Machine inventory read's current Machines: retired and replaced ones are gone. */
+function readCurrentMachines(result: unknown): readonly Readonly<Record<string, unknown>>[] {
+  return readRecordListProperty(result, 'items').filter(machine =>
+    !(typeof machine.revokedAt === 'number' && machine.revokedAt > 0 || readNonEmptyString(machine.replacedByMachineId)));
+}
+
+function isMachineAnswering(machine: Readonly<Record<string, unknown>>): boolean {
+  return machine.presence === 'online' || (machine.presence === undefined && machine.active === true);
 }
 
 export function tryNormalizeExecutionBackendOptionValue(value: string): string | null {
@@ -288,6 +301,14 @@ function readDynamicOptionDirectory(
   return readNonEmptyString(input.directory) ?? readNonEmptyString(input.path);
 }
 
+/** One Run's facts for its choice; its option label is only a plain fallback for hosts that do not word them. */
+function readExecutionRunOptionDetail(run: DaemonExecutionRunEntry, machineLabel: string | undefined): ExecutionRunOptionDetailV1 {
+  const display = readRecord((run as Record<string, unknown>).display);
+  const title = readNonEmptyString(display.title)?.trim() || readNonEmptyString(display.participantLabel)?.trim();
+  return { runId: run.runId, intent: run.intent, status: run.status, startedAtMs: run.startedAtMs,
+    ...(title ? { title } : {}), ...(machineLabel ? { machineLabel } : {}) };
+}
+
 const SESSION_GROUP_LABELS = { needsYou: 'Needs you', working: 'Working', recent: 'Recent' } as const;
 
 /**
@@ -327,13 +348,11 @@ async function readSessionOptionsForValues(params: Readonly<{
     if (!address.success || !params.sameHome(address.data.serverId, params.serverId)) continue;
     params.ctx.signal?.throwIfAborted();
     const result = await params.executor.execute('session.status.get', { sessionId: address.data.sessionId }, params.ctx);
-    if (!result.ok) return result;
-    const status = readRecord(result.result);
-    if (status.ok === false) {
-      const code = typeof status.code === 'string' && status.code ? status.code : 'unavailable';
-      if (code === 'session_not_found') continue;
-      return { ok: false, errorCode: code, error: code };
+    if (!result.ok) {
+      if (result.errorCode === 'session_not_found') continue;
+      return result;
     }
+    const status = readRecord(result.result);
     const awareness = SessionAwarenessProjectionV1Schema.safeParse(status.awareness);
     if (!awareness.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
     // A host that resolves ids by prefix answers another Session when this exact id does not exist.
@@ -404,7 +423,9 @@ export async function resolveInputOptions(params: Readonly<{
   nextCursor?: string;
   emptyAction?: InputOptionsEmptyAction;
   modelCatalog?: NonNullable<PublicActionResultById['action.options.resolve']['modelCatalog']>;
+  teamCatalogFailureCause?: NonNullable<PublicActionResultById['action.options.resolve']['teamCatalogFailureCause']>;
   machineRecipeDetails?: NonNullable<PublicActionResultById['action.options.resolve']['machineRecipeDetails']>;
+  executionRunDetails?: readonly ExecutionRunOptionDetailV1[];
 }>> {
   const { deps, ctx, actionId, optionsSourceId } = params;
   const sameHome = params.sameHome ?? areServerProfileIdentifiersEquivalent;
@@ -695,6 +716,54 @@ export async function resolveInputOptions(params: Readonly<{
       value: VoiceTrackedSessionAddressV1Schema.parse(option.value).sessionId })) };
   }
 
+  if (optionsSourceId === EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID) {
+    // The App's Runs screen reads each answering Machine's own Run list (machines.runs.list, a read with no
+    // approval); a person opening a picker is only reading, so it reads the same list through the same owner.
+    if (!deps.machinesList) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:machines.list' };
+    const inventory = await deps.machinesList({ purpose: 'input' }, ctx);
+    const inventoryFailure = params.readFailure(inventory);
+    if (inventoryFailure) return inventoryFailure;
+    const machines = readCurrentMachines(inventory).flatMap(machine => {
+      const id = readNonEmptyString(machine.machineId) ?? readNonEmptyString(machine.id);
+      return id ? [{ id, label: readNonEmptyString(machine.label) ?? id, answers: isMachineAnswering(machine) }] : [];
+    });
+    // A form without a Session field answers a detached Run (permission.respond). A form with one offers the
+    // Session it names or opened from, or detached Runs for an explicit null, by the Run Actions' own scope rule.
+    const formHasSession = actionId === null
+      || (findActionSpec(actionId)?.inputHints?.fields ?? []).some(field => field.path === 'sessionId');
+    const requestedSession = input.sessionId;
+    const sessionScope = !formHasSession ? null
+      : requestedSession === null || readNonEmptyString(requestedSession) !== undefined || readNonEmptyString(ctx.defaultSessionId) !== undefined
+        ? resolveExecutionRunScope(input, ctx) : undefined;
+    let readFrom = machines.filter(machine => machine.answers);
+    if (typeof sessionScope === 'string') {
+      // A named Session's Runs live on its own Machine: read that one and let its own cause speak.
+      const target = await resolveSessionControlTarget(deps, sessionScope === ctx.defaultSessionId && ctx.defaultSessionMachineId
+        ? { ...ctx, expectedSessionMachineId: ctx.defaultSessionMachineId } : ctx, sessionScope);
+      if (!target.ok) return target;
+      const machine = machines.find(candidate => candidate.id === target.machineId);
+      if (machine && !machine.answers) return { ok: false, errorCode: 'machine_offline', error: 'machine_offline' };
+      readFrom = [machine ?? { id: target.machineId, label: target.machineId, answers: true }];
+    } else if (readFrom.length === 0 && machines.length > 0) {
+      return { ok: false, errorCode: 'machine_offline', error: 'machine_offline' };
+    }
+    const { createActionExecutor } = await import('../actions/actionExecutor.js');
+    const executor = createActionExecutor(deps);
+    const reads = await Promise.all(readFrom.map(async machine => ({ machine,
+      read: await executor.execute('machines.runs.list', { machineId: machine.id }, ctx) })));
+    ctx.signal?.throwIfAborted();
+    const answered = reads.flatMap(({ machine, read }) => read.ok ? [{ machine, runs: readRecordListProperty(read.result, 'runs') as unknown as DaemonExecutionRunEntry[] }] : []);
+    if (answered.length === 0 && reads[0] && !reads[0].read.ok) return reads[0].read;
+    const nameMachines = answered.length > 1;
+    const details = answered
+      .flatMap(({ machine, runs }) => runs
+        .filter(run => sessionScope === undefined || run.happySessionId === sessionScope)
+        .map(run => readExecutionRunOptionDetail(run, nameMachines ? machine.label : undefined)))
+      .sort((left, right) => right.startedAtMs - left.startedAtMs);
+    return { ok: true, executionRunDetails: details,
+      result: details.map(detail => ({ value: detail.runId, label: detail.title ?? detail.intent, description: detail.status })) };
+  }
+
   const inputTypeIdentity = parseInputTypeOptionsSourceId(optionsSourceId);
   if (inputTypeIdentity) {
     const sessionId = params.resolveSessionId(input, ctx);
@@ -860,7 +929,8 @@ export async function resolveInputOptions(params: Readonly<{
     const importing = actionId === REVIEW_IMPORT_ACTION_ID_V1;
     const importMachineId = importing ? readNonEmptyString(readRecord(input.machine).machineId) : undefined;
     const target = resolveReviewEngineInventoryTarget(importing
-      ? { ...input, sessionId: null, ...(importMachineId ? { machineId: importMachineId } : {}) } : input, ctx, params.resolveSessionId);
+      ? { ...input, sessionId: null, ...(importMachineId ? { machineId: importMachineId } : {}) }
+      : reviewActionEngineInventoryInput(input, ctx), ctx, params.resolveSessionId);
     if (!target.ok) {
       return importing && target.errorCode === 'machine_not_selected'
         ? { ok: false, errorCode: 'missing_option_dependency', error: 'missing_option_dependency', details: { requiredDraftPath: 'machine' } }
@@ -993,16 +1063,26 @@ export async function resolveInputOptions(params: Readonly<{
       const providerOptions = providerProjection?.groups.flatMap(group => group.rows
         .filter(row => row.visibility === 'visible')
         .map(row => ({ value: row.ref, label: row.descriptor.name, description: group.connectionName }))) ?? [];
+      const ordinaryOptions = [...options, ...providerOptions];
       // The Team catalog belongs to the admitted Home. Never query it for a
       // Machine with the same local id on another Home.
-      const teamOptions = machineId && selectionArgs.backendTargetKey && deps.machinePluginProjectionRead
-        && deps.homeDomainAction && (!serverId || !ctx.serverId || sameHome(serverId, ctx.serverId))
-        ? await resolveTeamCredentialModelOptionsV1({ deps, ctx, actionId,
-          machineId, agentTargetKey: selectionArgs.backendTargetKey,
-          executeOwnerAction: params.executeOwnerAction, readFailure: params.readFailure })
-        : null;
-      if (teamOptions?.ok === false) return teamOptions;
-      return { ok: true, result: [...options, ...providerOptions, ...(teamOptions?.result ?? [])] };
+      if (!machineId || !selectionArgs.backendTargetKey || !deps.machinePluginProjectionRead || !deps.homeDomainAction
+        || (serverId && ctx.serverId && !sameHome(serverId, ctx.serverId))) {
+        return { ok: true, result: ordinaryOptions };
+      }
+      const teamOptions = await resolveTeamCredentialModelOptionsV1({ deps, ctx, actionId,
+        machineId, agentTargetKey: selectionArgs.backendTargetKey,
+        executeOwnerAction: params.executeOwnerAction, readFailure: params.readFailure })
+        .catch((error: unknown): ActionExecuteFailure => ({ ok: false, ...normalizeActionExecutorThrownError(error, 'action.options.resolve') }));
+      if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+      if (teamOptions.ok) return {
+        ok: true, result: [...ordinaryOptions, ...teamOptions.result],
+        ...(teamOptions.teamCatalogFailureCause ? { teamCatalogFailureCause: teamOptions.teamCatalogFailureCause } : {}),
+      };
+      if (teamOptions.errorCode === 'cancelled' || (providerOptions.length === 0 && !options.some(option => !option.disabled))) {
+        return teamOptions;
+      }
+      return { ok: true, result: ordinaryOptions, teamCatalogFailureCause: projectActionFailureCauseV1(teamOptions) };
     }
     return {
       ok: true,

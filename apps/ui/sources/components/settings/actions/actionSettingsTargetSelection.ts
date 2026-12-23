@@ -1,5 +1,5 @@
 import { DEFAULT_ACTIONS_SETTINGS_V1 } from '@happier-dev/protocol/account/settings/accountSettings';
-import { projectPluginActionReadOnlySideEffectClass } from '@happier-dev/protocol/plugins/actions/readOnly';
+import { projectPluginActionSideEffectClass } from '@happier-dev/protocol/plugins/actions/readOnly';
 import { applyActionPolicyMutation } from '@happier-dev/protocol/actions/actionAudiencePolicy';
 import { isActionEnabledOnContextV1, isActionGloballyEnabledByActionsSettingsV1, isActionSettingsOptInPlacement,
     type ActionSettingsActionId, type ActionSettingsOverride, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -18,7 +18,7 @@ export function readActionSettingsEnablementDefinition(
     return {
         id,
         safety: action.dangerLevel === 'safe' ? 'safe' : 'danger',
-        sideEffectClass: projectPluginActionReadOnlySideEffectClass(action.readOnly),
+        sideEffectClass: projectPluginActionSideEffectClass(action),
         returnsContent: action.returnsContent,
     };
 }

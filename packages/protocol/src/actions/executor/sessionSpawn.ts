@@ -1,7 +1,8 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
+import type { ActionExecuteFailure } from '../actionExecutionResult.js';
 import { deriveSessionCreationTagV1, deriveWorkflowSessionCreationTag, PRESENT_USER_SESSION_CREATION_NAMESPACE, resolveSessionSpawnCreationKeyV1 } from '../../sessions/creation/sessionCreationIdentityV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionInputV2BaseSchema, SessionSpawnNewActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionInputV2BaseSchema, SessionSpawnNewMachineActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
@@ -28,9 +29,9 @@ import type { AgentStartContextV1 } from '../../account/settings/admitAgentStart
 import { resolveWorkflowAgentBirthApprovalProfileIdV1 } from '../../workflows/workflowDefinitionV1.js';
 
 type SpawnConfigurationInput = Pick<SessionSpawnNewActionInputV2,
-  'sourceContext' | 'configuration' | 'projectContext' | 'roleId' | 'discussionParticipant'>;
+  'sourceContext' | 'configuration' | 'projectContext' | 'roleId' | 'crewId' | 'crewRowId' | 'discussionParticipant'>;
 
-function selectsNewSessionProject(input: SpawnConfigurationInput): boolean {
+export function selectsNewSessionProject(input: Pick<SpawnConfigurationInput, 'projectContext' | 'sourceContext' | 'configuration'>): boolean {
   return (input.projectContext?.projectRef !== undefined || input.projectContext?.sourceRef !== undefined)
     && input.sourceContext === undefined && readRetainedProviderSessionIdV1(input.configuration?.providerSessionResume) === undefined;
 }
@@ -45,7 +46,7 @@ export function readSessionSpawnConfigurationSource(
   input: Pick<SpawnConfigurationInput, 'sourceContext' | 'configuration'> & Partial<SpawnConfigurationInput>, parentSessionId?: string | null,
 ): 'retained' | 'parent' | 'defaults' {
   if (input.sourceContext !== undefined || readRetainedProviderSessionIdV1(input.configuration?.providerSessionResume) !== undefined) return 'retained';
-  return parentSessionId && !selectsNewSessionProject(input) && !input.roleId && !input.discussionParticipant ? 'parent' : 'defaults';
+  return parentSessionId && !selectsNewSessionProject(input) && !input.roleId && !input.crewId && !input.crewRowId && !input.discussionParticipant ? 'parent' : 'defaults';
 }
 
 /** An omitted choice can inherit. Automatic and an authored model slot both occupy the model facet. */
@@ -65,7 +66,7 @@ export function readSessionSpawnModelChoice(
 
 const capturedModelOperand = lazyZodSchema(() => z.object(z.pick(SessionSpawnNewActionInputV2BaseSchema, {
   agentTarget: true, sourceContext: true, configuration: true, projectContext: true, roleId: true,
-  discussionParticipant: true, modelSelection: true, teamCredentialBindings: true,
+  discussionParticipant: true, crewId: true, crewRowId: true, modelSelection: true, teamCredentialBindings: true,
 }).shape));
 
 /** Freeze the current applied parent model into the admitted operand, including Machine RPC replay. */
@@ -93,7 +94,7 @@ function materializeSessionSpawnApprovalInput(
   input: unknown,
   ctx: ActionExecutorContext,
 ): unknown {
-  const canonical = SessionSpawnNewActionInputV2Schema.safeParse(input);
+  const canonical = SessionSpawnNewMachineActionInputV2Schema.safeParse(input);
   if (!canonical.success) return input;
   const creationKey = resolveSessionSpawnCreationKeyV1(canonical.data.creationKey, ctx.actionRequestId);
   return creationKey
@@ -120,23 +121,22 @@ function resolveSessionSpawnSourceKind(ctx: ActionExecutorContext): SessionOrigi
   return resolveAutomationRunSourceKindV1(cause);
 }
 
-export function buildSessionSpawnNewArgs(
-  data: Readonly<Record<string, unknown>> & Pick<SessionSpawnNewActionInputV2,
-    'approvalProfileId' | 'configuration' | 'projectContext' | 'sourceContext'>,
+const invalidSpawnParameters = { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' } as const;
+
+/** Decide one creation identity for the admitted caller before either host begins Session birth. */
+function prepareSessionSpawnCreationIdentity(
+  data: Readonly<Record<string, unknown>>,
   ctx: ActionExecutorContext,
-  legacyMetadataLabel?: string,
-  discussionParticipantLaunch?: DiscussionModelParticipantLaunchV1,
-): Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0] | null {
-  const participant = SessionDiscussionParticipantV1Schema.safeParse(data.discussionParticipant);
-  const discussionParticipant = participant.success ? participant.data : null;
+  discussionParticipant?: z.infer<typeof SessionDiscussionParticipantV1Schema> | null,
+): Readonly<{ ok: true; creationKey: string; sessionCreationTag: string }> | ActionExecuteFailure {
   const creationKey = discussionParticipant?.participantSlotId ?? resolveSessionSpawnCreationKeyV1(data.creationKey, ctx.actionRequestId);
-  if (!creationKey) return null;
+  if (!creationKey) return invalidSpawnParameters;
 
   if (
     !discussionParticipant && ctx.actionCaller?.kind === 'automationRun'
     && creationKey !== `automation-run:${ctx.actionCaller.runId}`
   ) {
-    return null;
+    return invalidSpawnParameters;
   }
 
   // The actual Home's Account/tag index already supplies Home scope. A local
@@ -174,11 +174,49 @@ export function buildSessionSpawnNewArgs(
     : null;
   const workflowCreationTag = !discussionParticipant && ctx.actionCaller?.kind === 'workflowRun' && normalizeId(ctx.serverId)
     ? deriveWorkflowSessionCreationTag(normalizeId(ctx.serverId), ctx.actionCaller.runId, creationKey) : null;
-  const prepareIdentity = ctx.externalActionExecutionAuthorization
-    ? deriveDeploymentPrepareSessionCreationIdentityV1(ctx.externalActionExecutionAuthorization.binding) : null;
-  const sessionCreationTag = ctx.managedContinuationSessionCreationTag ?? prepareIdentity?.sessionCreationTag ?? workflowCreationTag ?? (callerCreationNamespace
-    ? deriveSessionCreationTagV1({ callerCreationNamespace, creationKey }) : null);
-  if (!sessionCreationTag) return null;
+  const binding = ctx.externalActionExecutionAuthorization?.binding;
+  const prepareIdentity = binding ? deriveDeploymentPrepareSessionCreationIdentityV1(binding) : null;
+  // The receiving host verified the signed Start against the opened input. Its
+  // first Pending message and Session birth share the identity Home admitted.
+  const verifiedStartTag = binding && binding.requestId === ctx.actionRequestId
+    ? binding.verifiedPresentSessionSpawnCreationTag : undefined;
+  const sessionCreationTag = ctx.managedContinuationSessionCreationTag ?? prepareIdentity?.sessionCreationTag ?? workflowCreationTag
+    ?? verifiedStartTag ?? (callerCreationNamespace ? deriveSessionCreationTagV1({ callerCreationNamespace, creationKey }) : null);
+  if (sessionCreationTag) return { ok: true, creationKey, sessionCreationTag };
+  if (ctx.surface !== 'mcp') return invalidSpawnParameters;
+  return {
+    ...invalidSpawnParameters,
+    error: 'Standalone MCP could not establish a Session creation identity.',
+    details: {
+      reason: 'session_creation_identity_unavailable',
+      remedy: 'Use an API token authorized to start Sessions.',
+    },
+  };
+}
+
+export function resolveSessionSpawnCreationIdentity(
+  data: Readonly<Record<string, unknown>>,
+  ctx: ActionExecutorContext,
+  discussionParticipant?: z.infer<typeof SessionDiscussionParticipantV1Schema> | null,
+) {
+  const identity = prepareSessionSpawnCreationIdentity(data, ctx, discussionParticipant);
+  return identity.ok ? { creationKey: identity.creationKey, sessionCreationTag: identity.sessionCreationTag } : null;
+}
+
+type SessionSpawnNewArgs = Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0];
+
+export function buildSessionSpawnNewArgs(
+  data: Readonly<Record<string, unknown>> & Pick<SessionSpawnNewActionInputV2,
+    'approvalProfileId' | 'configuration' | 'projectContext' | 'sourceContext'>,
+  ctx: ActionExecutorContext,
+  legacyMetadataLabel?: string,
+  discussionParticipantLaunch?: DiscussionModelParticipantLaunchV1,
+): Readonly<{ ok: true; args: SessionSpawnNewArgs }> | ActionExecuteFailure {
+  const participant = SessionDiscussionParticipantV1Schema.safeParse(data.discussionParticipant);
+  const discussionParticipant = participant.success ? participant.data : null;
+  const identity = prepareSessionSpawnCreationIdentity(data, ctx, discussionParticipant);
+  if (!identity.ok) return identity;
+  const { creationKey, sessionCreationTag } = identity;
   const selectsNewProject = selectsNewSessionProject(data);
   const birthDefault = ctx.actionCaller?.kind === 'workflowRun'
     ? ctx.newSessionApprovalProfileId
@@ -200,15 +238,15 @@ export function buildSessionSpawnNewArgs(
     context: ctx,
   };
   const leadSessionId = normalizeId(ctx.defaultSessionId);
-  if (leadSessionId && ctx.agentStartContext) {
-    args.initialSessionRolesV1 = {
-      ...snapshotSessionRolesAtSpawnV1({
-        leadSessionId,
-        roles: ctx.agentStartContext.roles,
-        notes: ctx.sessionRoleConfiguration?.notes,
-      }),
-      ...(typeof data.roleId === 'string' ? { roleId: data.roleId } : {}),
-    };
+  const roleId = typeof data.roleId === 'string' ? data.roleId : undefined;
+  if (ctx.admittedSessionRolesV1) {
+    args.initialSessionRolesV1 = ctx.admittedSessionRolesV1;
+  } else if (ctx.agentStartContext && (leadSessionId || roleId)) {
+    args.initialSessionRolesV1 = snapshotSessionRolesAtSpawnV1({
+      leadSessionId, roleId,
+      roles: ctx.agentStartContext.roles,
+      notes: ctx.sessionRoleConfiguration?.notes,
+    });
   }
   assignIfDefined(args, 'legacyMetadataLabel', legacyMetadataLabel);
   assignIfDefined(args, 'actionRequestId', ctx.actionRequestId ?? undefined);
@@ -244,7 +282,7 @@ export function buildSessionSpawnNewArgs(
   if (ctx.surface === 'agent') {
     assignIfDefined(args, 'sessionAgentSpawnPolicyV1', ctx.sessionAgentSpawnPolicyV1);
   }
-  return args as Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0];
+  return { ok: true, args: args as SessionSpawnNewArgs };
 }
 
 export function sameSessionCreationDirectoryApproval(

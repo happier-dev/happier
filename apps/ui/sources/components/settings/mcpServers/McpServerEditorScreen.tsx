@@ -417,7 +417,7 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
                     <ItemGroup>
                         <ActionApprovalPendingNotice testID="mcp.server.editor.approval"
                             message={t('secrets.catalog.approvalPending')}
-                            onOpenApproval={() => router.pushRetainingCurrent(`/inbox/approvals/${encodeURIComponent(approval.approvalId!)}?serverId=${encodeURIComponent(approvalScope.serverId)}`)} />
+                            onOpenApproval={approval.openApproval} />
                     </ItemGroup>
                 ) : null}
                 onChangeServer={changeDraftServer}

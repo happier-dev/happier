@@ -4,7 +4,8 @@ import { encodeTerminalConnectLinkV4Payload, parseTerminalConnectLinkV4Parameter
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { resolveEffectiveServerUrlOverride } from '@/sync/domains/server/url/serverUrlOverridePolicy';
-import type { HomeEnrollmentTransport, HomeEnrollmentTransportFailureReason } from '@/auth/enrollment/homeEnrollmentTransport';
+import type { HomeEnrollmentTransport, HomeEnrollmentTransportFailureReason, resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import type { HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
 
 export type ParsedTerminalConnectUrl = Readonly<{
     wireVersion?: 4;
@@ -31,6 +32,7 @@ export type TerminalConnectPreAuthTargetDecision = Readonly<{
     pendingServerUrl: string;
     canNavigateToAuth: boolean;
     transportFailure?: HomeEnrollmentTransportFailureReason;
+    certificateRepair?: HomeClientCertificateRepair;
 }>;
 
 export async function resolveTerminalConnectPreAuthTarget(params: Readonly<{
@@ -38,6 +40,7 @@ export async function resolveTerminalConnectPreAuthTarget(params: Readonly<{
     activeServerUrl: string | null | undefined;
     homeConnectionDescriptor?: HomeConnectionDescriptorV1;
     allowLegacyLoopbackOverride?: boolean;
+    transportOptions?: Parameters<typeof resolveHomeEnrollmentTransport>[1];
     onTransport?: (transport: HomeEnrollmentTransport) => Promise<void>;
 }>): Promise<TerminalConnectPreAuthTargetDecision | null> {
     const activeServerUrl = canonicalizeServerUrl(String(params.activeServerUrl ?? ''));
@@ -47,7 +50,7 @@ export async function resolveTerminalConnectPreAuthTarget(params: Readonly<{
     if (params.homeConnectionDescriptor) {
         // Canonical Home identity is custody, not the carrier this device uses.
         const { resolveHomeEnrollmentTransport } = await import('@/auth/enrollment/homeEnrollmentTransport');
-        const resolution = await resolveHomeEnrollmentTransport(params.homeConnectionDescriptor);
+        const resolution = await resolveHomeEnrollmentTransport(params.homeConnectionDescriptor, params.transportOptions);
         if (resolution.ok) {
             try {
                 await params.onTransport?.(resolution.transport);
@@ -57,7 +60,10 @@ export async function resolveTerminalConnectPreAuthTarget(params: Readonly<{
         }
         return descriptorServerUrl
             ? { pendingServerUrl: descriptorServerUrl, canNavigateToAuth: resolution.ok,
-                ...(!resolution.ok ? { transportFailure: resolution.reason } : {}) }
+                ...(!resolution.ok ? {
+                    transportFailure: resolution.reason,
+                    ...(resolution.certificateRepair ? { certificateRepair: resolution.certificateRepair } : {}),
+                } : {}) }
             : null;
     }
     const requestedServerUrl = descriptorServerUrl

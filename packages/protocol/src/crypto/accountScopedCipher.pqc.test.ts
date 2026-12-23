@@ -16,7 +16,7 @@ import { encodeBase64 } from './base64.js';
 import { ACCOUNT_SCOPED_KIND_BYTE, type AccountScopedBlobKind } from './accountScopedCipherEnvelope.js';
 import { openAccountRecoveryHistoryV1, sealAccountRecoveryHistoryV1 } from '../auth/recoveryHistoryV1.js';
 import { deriveAccountContentRootV2 } from './keyDerivation.js';
-import { prepareAccountSettingsReseal } from '../account/settings/accountSettingsStoredContentEnvelope.js';
+import { prepareAccountSettingsReseal } from '../account/settings/accountSettingsReseal.js';
 import { decryptSecretValueForAccount, encryptSecretStringForAccount } from './settingsSecretStringsV1.js';
 
 const secret = Uint8Array.from({ length: 32 }, (_, index) => index + 1);

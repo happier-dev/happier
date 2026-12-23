@@ -2,11 +2,12 @@ import { MACHINE_REQUEST_REACHABILITY_FAILURE_CODES_V1 } from '../../machines/ma
 import * as zMini from '../../zodRuntimePolicy.js';
 import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema, ManagedSep3415WebhookSaveResultV1Schema } from '../../automations/automationEventSetupResultV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { PrivateGscOAuthEnrollmentSchema } from '../../growth/privateGscOAuth.js';
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
 import { ActionRefusalDiagnosticV1Schema } from '../../actions/actionRefusalDiagnostic.js';
 import { DeploymentBackupRunInputV1Schema } from '../../deployments/deploymentBackupActionsV1.js';
-import { DeploymentEnvironmentRefV1Schema } from '../../deployments/deploymentEnvironmentRefV1.js';
-import { isCloudDeploymentReceiptTriggerV1 } from '../../deployments/deploymentReceiptEventsV1.js';
+import { DeploymentEnvironmentRefV1Schema, DeploymentPreviewTemplateRefV1Schema } from '../../deployments/deploymentEnvironmentRefV1.js';
+import { isCloudDeploymentReceiptTriggerV1, isDeploymentReceiptChangedEventV1, readDeploymentPreviewReceiptTemplateV1 } from '../../deployments/deploymentReceiptEventsV1.js';
 import { WorkflowDefinitionSavedByV1Schema } from '../workflowDefinitionV1.js';
 import { ArtifactSavedByPersonV1Schema } from '../../artifacts/artifactBinaryV1.js';
 import { ArtifactCallerAccessV1Schema } from '../../artifacts/artifactAccessV1.js';
@@ -33,7 +34,7 @@ import { AutomationTriggerDetailSchema, AutomationScheduleTriggerProjectionSchem
   AutomationCheckpointedPullObservationSchema } from '../../automations/automationTriggerProjectionV1.js';
 import { AutomationRunLifecycleTriggerSchema } from '../../automations/automationRunLifecycle.js';
 import { asProtocolZod, type ProtocolZodSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
-import { AutomationDeploymentTriggerFilterV1Schema, AutomationManagedTargetV1Schema, AutomationObservationOnlyDefinitionV1Schema, AutomationObservationOnlyDraftV1Schema, AutomationStoredWorkflowDefinitionV2Schema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
+import { AutomationDeploymentTriggerFilterV1Schema, AutomationManagedTargetV1Schema, AutomationObservationOnlyDefinitionV1Schema, AutomationObservationOnlyDraftV1Schema, AutomationStoredWorkflowDefinitionV2Schema, AutomationWorkflowTriggerContextV1Schema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from '../workflowWorkspaceV1.js';
 import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
 import { TriggerTargetV1Schema } from './triggerTargetV1.js';
@@ -102,6 +103,8 @@ export const WorkflowAttachedTriggerV1Schema = lazyZodSchema(() => z.strictObjec
     access: ArtifactCallerAccessV1Schema,
   })),
   relation: z.enum(['direct', 'context']),
+  /** The peer schedule is saved on the selected Environment itself. */
+  environmentScheduleAttachment: z.optional(z.literal(true)),
   enabled: z.boolean(),
   revision: AutomationTriggerRevisionSchema,
   summary: WorkflowTriggerSummaryInputV1Schema,
@@ -235,7 +238,7 @@ export function summarizeWorkflowTriggerRowsV1(rows: readonly Parameters<typeof 
   }
   return result;
 }
-const ContextFields = lazyZodSchema(() => zMini.omit(AutomationStoredWorkflowDefinitionV2Schema, { workspace: true, inlineDefinition: true, onComplete: true, deploymentTriggers: true, actionApprovals: true, actorConsent: true, approvalProfileChosen: true }));
+const ContextFields = lazyZodSchema(() => zMini.omit(AutomationWorkflowTriggerContextV1Schema, { onComplete: true }));
 // Older editors may echo this stored field. The trigger owner ignores it.
 const echoedApprovalProfileChoice = () => z.optional(z.unknown());
 /** A policy-independent capture identity; Environment edits do not rewrite a saved Workflow's target. */
@@ -255,6 +258,7 @@ export const WorkflowTriggerListRequestV1Schema = lazyZodSchema(() => z.union([
   }),
   z.strictObject({ workflow: WorkflowAutomationDefinitionRefV1StringSchema }),
   z.strictObject({ managedTarget: AutomationManagedTargetV1Schema }),
+  z.strictObject({ deploymentPreviewEnrollment: DeploymentPreviewTemplateRefV1Schema }),
   z.strictObject({ deploymentBackup: WorkflowDeploymentBackupTargetV1Schema }),
   z.strictObject({ backupFreshness: z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema) }) }),
   z.strictObject({ deploymentBackupEnvironment: z.strictObject({
@@ -311,7 +315,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
     trigger: typeof SessionTriggerDefinitionInputV1Schema;
     managedGithubRepositoryId: z.ZodMiniOptional<typeof ManagedGithubRepositoryIdV1Schema>;
     deployment: z.ZodMiniOptional<typeof AutomationDeploymentTriggerFilterV1Schema>;
-    deploymentEnvironment: z.ZodMiniOptional<z.ZodMiniObject<Omit<(typeof DeploymentEnvironmentRefV1Schema)['shape'], 'previewRole'>, z.core.$strict>>;
+    deploymentEnvironment: z.ZodMiniOptional<typeof DeploymentEnvironmentRefV1Schema>;
     actionApproval: z.ZodMiniOptional<z.ZodMiniEnum<{ automatic: 'automatic'; ask: 'ask' }>>;
   } & ReturnType<typeof zMini.partial<typeof ContextFields>>['shape'] & {
     workflow: zMini.ZodMiniOptional<typeof WorkflowAutomationDefinitionRefV1StringSchema>;
@@ -341,8 +345,8 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   trigger: SessionTriggerDefinitionInputV1Schema,
   managedGithubRepositoryId: z.optional(ManagedGithubRepositoryIdV1Schema),
   deployment: z.optional(AutomationDeploymentTriggerFilterV1Schema),
-  /** Scope of the Environment schedule or deployment receipt trigger. */
-  deploymentEnvironment: z.optional(z.omit(DeploymentEnvironmentRefV1Schema, { previewRole: true })),
+  /** Scope of an Environment schedule, deployment receipt or preview registration. */
+  deploymentEnvironment: z.optional(DeploymentEnvironmentRefV1Schema),
   actionApproval: z.optional(z.enum(['automatic', 'ask'])),
 }).check(z.superRefine((value, ctx) => {
   if (value.armingIssuer !== undefined && value.armingCustody !== 'hosted') {
@@ -353,17 +357,31 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
     && value.deployment === undefined && environment !== undefined && isCloudDeploymentReceiptTriggerV1(value.trigger, environment);
   const cloudSchedule = value.trigger.kind === 'schedule'
     && (value.cloudGrowth?.jobKind !== 'social_publish' || value.trigger.schedule.kind === 'once');
-  if (value.cloudGrowth && ((!cloudSchedule && !hostedDeployment)
+  const learningTarget = value.cloudGrowth?.jobKind === 'workflow_template' ? value.cloudGrowth : undefined;
+  if (learningTarget) {
+    const learningReference = value.target?.kind === 'workflow' ? value.target.ref : value.workflow;
+    if (!cloudSchedule || learningTarget.workflow !== learningReference) {
+      ctx.addIssue({ code: 'custom', path: ['cloudGrowth'], message: 'Choose the Growth Learning Workflow used by this schedule' });
+    }
+  } else if (value.cloudGrowth && ((!cloudSchedule && !hostedDeployment)
     || value.target?.kind !== 'inline' || !value.project)) {
     ctx.addIssue({ code: 'custom', path: ['cloudGrowth'], message: 'Cloud Growth requires an inline schedule or eligible deployment receipt and an authoring project' });
   }
   if (environment) {
-    const environmentSchedule = value.trigger.kind === 'schedule' && value.deployment === undefined;
+    const environmentSchedule = value.trigger.kind === 'schedule' && value.deployment === undefined && environment.previewRole === undefined;
+    const inlinePreview = value.trigger.kind === 'pluginEvent' && value.target?.kind === 'inline'
+      && value.executionTarget?.kind === 'detached_run' && value.deployment === undefined;
+    const previewReceipt = value.trigger.kind === 'pluginEvent' && isDeploymentReceiptChangedEventV1(value.trigger);
+    const previewReceiptAddress = inlinePreview && previewReceipt && 'sourceConfig' in value.trigger
+      ? readDeploymentPreviewReceiptTemplateV1(value.trigger.sourceConfig) : null;
+    const previewEnrollment = inlinePreview && (environment.previewRole === 'preview_admission' && !previewReceipt
+      || environment.previewRole === undefined && previewReceiptAddress?.serverId === environment.serverId
+        && previewReceiptAddress.environmentId === environment.environmentId);
     const environmentReceipt = value.trigger.kind === 'pluginEvent' && value.target?.kind === 'inline'
-      && (hostedDeployment || value.deployment !== undefined)
+      && environment.previewRole === undefined && (hostedDeployment || value.deployment !== undefined)
       && value.inputs?.serverId === environment.serverId
       && value.inputs?.environmentId === environment.environmentId;
-    if ((!environmentSchedule && !environmentReceipt) || value.deploymentPreview !== undefined || value.lifetimeSession !== undefined) {
+    if ((!environmentSchedule && !environmentReceipt && !previewEnrollment) || value.deploymentPreview !== undefined || value.lifetimeSession !== undefined) {
       ctx.addIssue({ code: 'custom', path: ['deploymentEnvironment'],
         message: 'Choose the Environment used by this trigger' });
     }
@@ -371,7 +389,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   const usesInvocationPlacement = (value.workflow !== undefined || value.target?.kind === 'workflow')
     && value.trigger.kind === 'action' && !('consentFor' in value.trigger)
     && value.actionApproval !== 'automatic' && value.deployment === undefined && value.deploymentPreview === undefined;
-  if (value.project === undefined && value.lifetimeSession === undefined && !usesInvocationPlacement
+  if (value.project === undefined && value.lifetimeSession === undefined && !usesInvocationPlacement && !learningTarget
     && readWorkflowTriggerSubjectProjectV1(value.trigger) === undefined) {
     ctx.addIssue({ code: 'custom', path: ['project'], message: 'Choose an execution project or Session lifetime' });
   }
@@ -423,6 +441,7 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
   triggerId: zMini.optional(AutomationTriggerIdSchema),
   expectedRevision: Revision,
   confirmLegacyConversion: z.optional(z.literal(true)),
+  privateGscEnrollment: z.optional(PrivateGscOAuthEnrollmentSchema),
   ...triggerArmingFields(),
   armingIssuer: z.optional(privateProvisionIssuerSchema),
   patch: z.strictObject({
@@ -446,6 +465,10 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
 }).check(z.superRefine((value, ctx) => {
   if (value.armingIssuer !== undefined && value.armingCustody !== 'hosted') {
     ctx.addIssue({ code: 'custom', path: ['armingIssuer'], message: 'A private provision issuer requires hosted custody' });
+  }
+  if (value.privateGscEnrollment !== undefined && (value.patch.cloudGrowth?.jobKind !== 'gsc_sync'
+    || value.patch.cloudGrowth.secret.issuer !== 'private_broker' || value.triggerId === undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['privateGscEnrollment'], message: 'A private Search Console enrollment needs its exact trigger' });
   }
   if (value.armingCustody === undefined && Object.keys(value.patch).length === 0) {
     ctx.addIssue({ code: 'custom', path: ['patch'], message: 'A trigger update needs a change' });
@@ -510,8 +533,11 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   health: z.ZodMiniEnum<{ available: 'available'; source_unavailable: 'source_unavailable' }>;
   sourceUnavailableCode: z.ZodMiniOptional<ReturnType<typeof sourceUnavailableCodeSchema>>;
   observationOnly: z.ZodMiniOptional<typeof AutomationObservationOnlyDefinitionV1Schema>;
+  hostedWorkflow: typeof AutomationDefinitionDetailSchema.shape.hostedWorkflow;
+  executionPlacement: typeof AutomationDefinitionDetailSchema.shape.executionPlacement;
   hostedDataViewArtifactId: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId;
   hostedDataViewDeliveryReview: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview;
+  cloudGscSchedule: typeof AutomationDefinitionDetailSchema.shape.cloudGscSchedule;
   arming: typeof AutomationDefinitionDetailSchema.shape.arming;
   deploymentEnvironment: typeof AutomationDefinitionDetailSchema.shape.deploymentEnvironment;
   legacy: z.ZodMiniOptional<z.ZodMiniObject<{
@@ -560,8 +586,11 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   health: z.enum(['available', 'source_unavailable']),
   sourceUnavailableCode: z.optional(sourceUnavailableCodeSchema()),
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
+  hostedWorkflow: AutomationDefinitionDetailSchema.shape.hostedWorkflow,
+  executionPlacement: AutomationDefinitionDetailSchema.shape.executionPlacement,
   hostedDataViewArtifactId: AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId,
   hostedDataViewDeliveryReview: AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview,
+  cloudGscSchedule: AutomationDefinitionDetailSchema.shape.cloudGscSchedule,
   arming: AutomationDefinitionDetailSchema.shape.arming,
   deploymentEnvironment: AutomationDefinitionDetailSchema.shape.deploymentEnvironment,
   legacy: z.optional(z.strictObject({ editable: z.literal(false), reason: z.literal('created_in_0_2'),
@@ -704,7 +733,7 @@ export function isWorkflowTriggerSourceGoneV1(set: Pick<WorkflowTriggerSetV1, 'h
 }
 
 const SessionId = asProtocolZod(SessionIdSchema);
-const SessionContextFields = lazyZodSchema(() => zMini.omit(AutomationStoredWorkflowDefinitionV2Schema, { workspace: true, inlineDefinition: true, deploymentTriggers: true, actionApprovals: true, actorConsent: true, approvalProfileChosen: true }));
+const SessionContextFields = lazyZodSchema(() => zMini.partial(AutomationWorkflowTriggerContextV1Schema));
 const SessionPullRequestTriggerSchema = lazyZodSchema(() => (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(AutomationAuthoredPullRequestTriggerSchema, {
   pullRequest: zMini.optional(AutomationPullRequestTriggerSchema.shape.pullRequest),
 })));
@@ -733,7 +762,7 @@ export const SessionInitialTriggerDefinitionV1Schema = lazyZodSchema(() => z.uni
 export type SessionInitialTriggerDefinitionV1 = z.infer<typeof SessionInitialTriggerDefinitionV1Schema>;
 export const SessionInitialTriggerV1Schema = lazyZodSchema(() => z.strictObject({
   target: TriggerTargetV1Schema,
-  ...zMini.partial(SessionContextFields).shape,
+  ...SessionContextFields.shape,
   trigger: SessionInitialTriggerDefinitionV1Schema,
 }).check(z.superRefine((value, ctx) => {
   if (value.target.kind === 'inline' && value.visibleTeamId !== undefined) {
@@ -747,7 +776,7 @@ export const SessionTriggerAddRequestV1Schema = lazyZodSchema(() => z.strictObje
   sessionId: SessionId, target: TriggerTargetV1Schema,
   /** Ordinary triggers may repeat the authorized Session project; managed scope-end rules use their controller. */
   project: zMini.optional(WorkflowProjectTargetV1Schema),
-  ...zMini.partial(SessionContextFields).shape, trigger: SessionTriggerDefinitionInputV1Schema,
+  ...SessionContextFields.shape, trigger: SessionTriggerDefinitionInputV1Schema,
 }).check(z.superRefine((value, ctx) => {
   if (value.target.kind === 'inline' && value.visibleTeamId !== undefined) {
     ctx.addIssue({ code: 'custom', path: ['visibleTeamId'], message: 'Inline triggers are private' });
@@ -755,7 +784,7 @@ export const SessionTriggerAddRequestV1Schema = lazyZodSchema(() => z.strictObje
 })));
 export const SessionTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: SessionId, triggerId: AutomationTriggerIdSchema, expectedRevision: Revision,
-  patch: z.strictObject({ ...zMini.partial(SessionContextFields).shape, approvalProfileChosen: echoedApprovalProfileChoice(), target: zMini.optional(TriggerTargetV1Schema),
+  patch: z.strictObject({ ...SessionContextFields.shape, approvalProfileChosen: echoedApprovalProfileChoice(), target: zMini.optional(TriggerTargetV1Schema),
     project: zMini.optional(WorkflowProjectTargetV1Schema),
     enabled: z.optional(z.boolean()), trigger: z.optional(SessionTriggerDefinitionV1Schema) }).check(z.refine((patch) => Object.keys(patch).length > 0, 'A trigger update needs a change')),
 }));

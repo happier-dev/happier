@@ -4,12 +4,11 @@ import { MachineResourcesPolicyMutationResultV1Schema, type MachineResourcesPoli
 import { storage } from '@/sync/domains/state/storageStore';
 import { resolveServerScopedMachine, subscribeServerScopedMachineTargets } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { readSyncedMachineResourcesPolicy, readMachineResourcesPolicyReadOnlyReason, readMachineResourcesPolicySnapshot, selectMachineResourcesPolicyEditInputs, selectMachineResourcesPolicySnapshotInputs, type MachineResourcesPolicyReadOnlyReason } from './machineResourcesPolicy';
+import { createMachineResourcesPolicyReadOnlySelector, readSyncedMachineResourcesPolicy, readMachineResourcesPolicySnapshot, selectMachineResourcesPolicySnapshotInputs, type MachineResourcesPolicyReadOnlyReason } from './machineResourcesPolicy';
 import type { MachineResourceKey } from './machineRpc';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 export type MachineResourcesPolicySetResult = Readonly<{
     saved: boolean;
@@ -30,11 +29,6 @@ export type MachineResourcesPolicyState = Readonly<{
     set: (patch: MachineResourcesPolicyPatchV1) => Promise<MachineResourcesPolicySetResult>;
 }>;
 
-function readView(state: ReturnType<typeof storage.getState>, serverId: string, machineId: string, scope: ServerAccountScope | null, key: string): PolicyView {
-    const machine = resolveServerScopedMachine(state, serverId, machineId);
-    return { snapshot: readSyncedMachineResourcesPolicy(machine), readOnlyReason: readMachineResourcesPolicyReadOnlyReason(...selectMachineResourcesPolicyEditInputs(machine, scope)), key };
-}
-
 function withReceipt(view: PolicyView, receipt: PolicyReceipt | null) {
     if (view.snapshot.status !== 'ready') return { policy: null, revision: null };
     if (receipt?.key === view.key && receipt.revision > view.snapshot.revision) return { policy: receipt.policy, revision: receipt.revision };
@@ -52,31 +46,30 @@ export function useMachineResourcesPolicy(input: MachineResourceKey): MachineRes
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const scope = binding?.isCurrent() ? binding.scope : null;
     const { reachability } = useMachinePresenceSummary(serverId, machineId, binding, sameReachability);
+    const [selectReadOnlyReason] = React.useState(createMachineResourcesPolicyReadOnlySelector);
     const subscribePolicyInputs = React.useCallback((listener: () => void) => (
         subscribeServerScopedMachineTargets(storage.getState, [{ serverId, machineId }], listener)
     ), [serverId, machineId]);
     const readPolicyInputs = React.useMemo(() => {
         let lastTuple: readonly [
             ...ReturnType<typeof selectMachineResourcesPolicySnapshotInputs>,
-            ...ReturnType<typeof selectMachineResourcesPolicyEditInputs>,
+            MachineResourcesPolicyReadOnlyReason,
         ] | undefined;
         return () => {
             const machine = resolveServerScopedMachine(storage.getState(), serverId, machineId);
-            const next = [...selectMachineResourcesPolicySnapshotInputs(machine), ...selectMachineResourcesPolicyEditInputs(machine, scope, reachability)] as const;
+            const next = [...selectMachineResourcesPolicySnapshotInputs(machine), selectReadOnlyReason(machine, scope, reachability)] as const;
             if (lastTuple && shallow(lastTuple, next)) return lastTuple;
             lastTuple = next;
             return next;
         };
-    }, [serverId, machineId, scope, reachability]);
-    const [metadata, metadataVersion, locked, presence, supportsResourcesPolicy, canManage] = React.useSyncExternalStore(
+    }, [serverId, machineId, scope, reachability, selectReadOnlyReason]);
+    const [metadata, metadataVersion, locked, readOnlyReason] = React.useSyncExternalStore(
         subscribePolicyInputs,
         readPolicyInputs,
         readPolicyInputs,
     );
     const snapshot = React.useMemo(() => readMachineResourcesPolicySnapshot(metadata, metadataVersion, locked),
         [metadata, metadataVersion, locked]);
-    const readOnlyReason = React.useMemo(() => readMachineResourcesPolicyReadOnlyReason(presence, supportsResourcesPolicy, canManage),
-        [presence, supportsResourcesPolicy, canManage]);
     const accountId = scope?.accountId ?? null;
     const key = React.useMemo(() => JSON.stringify([serverId, machineId, accountId]), [serverId, machineId, accountId]);
     const view = React.useMemo(() => ({ snapshot, readOnlyReason, key }), [snapshot, readOnlyReason, key]);
@@ -88,10 +81,14 @@ export function useMachineResourcesPolicy(input: MachineResourceKey): MachineRes
     const truth = withReceipt(view, receipt);
     const set = React.useCallback((patch: MachineResourcesPolicyPatchV1): Promise<MachineResourcesPolicySetResult> => {
         const account = captureActiveServerAccountScopeCurrentness();
+        const readView = (): PolicyView => {
+            const machine = resolveServerScopedMachine(storage.getState(), serverId, machineId);
+            return { snapshot: readSyncedMachineResourcesPolicy(machine), readOnlyReason: selectReadOnlyReason(machine, scope), key };
+        };
         // Serialize this machine's local intents, not CAS conflicts. Each dispatch reads the latest
         // accepted receipt/synced revision; a refused patch is returned to its row without retrying it.
         const mutation = mutationTail.current.then(async (): Promise<MachineResourcesPolicySetResult> => {
-            const before = readView(storage.getState(), serverId, machineId, scope, key);
+            const before = readView();
             const initial = withReceipt(before, receiptRef.current);
             if (!account.isCurrent() || (binding && !binding.isCurrent()) || currentKey.current !== key) {
                 return { saved: false, status: 'failed', policy: null, revision: null, reason: 'account_scope_changed' };
@@ -100,7 +97,7 @@ export function useMachineResourcesPolicy(input: MachineResourceKey): MachineRes
                 return { saved: false, status: 'read_only', ...initial, reason: before.readOnlyReason ?? before.snapshot.status };
             }
             const failed = (reason: string): MachineResourcesPolicySetResult => {
-                const after = readView(storage.getState(), serverId, machineId, scope, key);
+                const after = readView();
                 if (!account.isCurrent() || (binding && !binding.isCurrent()) || currentKey.current !== key) {
                     return { saved: false, status: 'failed', policy: null, revision: null, reason: 'account_scope_changed' };
                 }
@@ -116,7 +113,7 @@ export function useMachineResourcesPolicy(input: MachineResourceKey): MachineRes
                 const parsed = MachineResourcesPolicyMutationResultV1Schema.safeParse(result.result);
                 if (!parsed.success) return failed('invalid_policy_result');
                 const mutation = parsed.data;
-                const after = readView(storage.getState(), serverId, machineId, scope, key);
+                const after = readView();
                 if (!account.isCurrent() || !binding?.isCurrent() || currentKey.current !== key) {
                     return { saved: false, status: 'failed', policy: null, revision: null, reason: 'account_scope_changed' };
                 }
@@ -137,7 +134,7 @@ export function useMachineResourcesPolicy(input: MachineResourceKey): MachineRes
         });
         mutationTail.current = mutation.then(() => {}, () => {});
         return mutation;
-    }, [serverId, machineId, binding, scope, key]);
+    }, [serverId, machineId, binding, scope, key, selectReadOnlyReason]);
     return React.useMemo(() => ({ status: view.snapshot.status, ...truth, editable: view.snapshot.status === 'ready' && !view.readOnlyReason,
         readOnlyReason: view.readOnlyReason, set }), [view, truth.policy, truth.revision, set]);
 }

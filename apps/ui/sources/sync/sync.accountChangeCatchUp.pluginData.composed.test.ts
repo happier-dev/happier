@@ -470,7 +470,8 @@ describe('sync AccountChange catch-up projection · Plugin data and Availability
     it.each(['disable', 'release'] as const)('refreshes an open external plugin after an Account intent change supersedes an in-flight Availability read (%s)', async (change) => {
         const harness = await prepareAccountChangeWakeSchedulingHarness();
         const { getActiveServerAccountScope } = await import('./domains/scope/activeServerAccountScope');
-        const { readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } = await import('./domains/plugins/availability/projection');
+        const { ensureBundledPluginUiDeclarationsLoaded, readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } = await import('./domains/plugins/availability/projection');
+        await ensureBundledPluginUiDeclarationsLoaded();
         const scope = getActiveServerAccountScope()!;
         const slot = { pluginId: AVAILABILITY_PLUGIN_ID, contributionId: 'page', tier: 'hostedWeb' as const, platform: 'web' as const };
         const intentResponse = (version: string, enabled: boolean, cursor: number) => PluginAvailabilityIntentReadActionOutputV1Schema.parse({

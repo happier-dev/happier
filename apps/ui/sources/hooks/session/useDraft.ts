@@ -215,6 +215,15 @@ export function useDraft(
         flushDraftForSession(resolvedSessionId);
     }, [flushDraftForSession, resolvedSessionId, saveDraft]);
 
+    const armDraftFlush = useCallback(() => {
+        if (!resolvedSessionId) return;
+        if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+        saveTimeoutRef.current = setTimeout(() => {
+            saveTimeoutRef.current = null;
+            flushDraftForSession(resolvedSessionId);
+        }, autoSaveInterval);
+    }, [autoSaveInterval, flushDraftForSession, resolvedSessionId]);
+
     const scheduleDraftFlush = useCallback((previousDraft: string, draft: string) => {
         if (!resolvedSessionId) return;
         if (saveTimeoutRef.current) {
@@ -229,11 +238,8 @@ export function useDraft(
             flushDraftForSession(resolvedSessionId);
             return;
         }
-        saveTimeoutRef.current = setTimeout(() => {
-            saveTimeoutRef.current = null;
-            flushDraftForSession(resolvedSessionId);
-        }, autoSaveInterval);
-    }, [autoSaveInterval, flushDraftForSession, resolvedSessionId]);
+        armDraftFlush();
+    }, [armDraftFlush, flushDraftForSession, resolvedSessionId]);
 
     const setDraftValue = useCallback((nextValueOrUpdater: string | ((currentValue: string) => string)) => {
         const nextValue = typeof nextValueOrUpdater === 'function'
@@ -447,14 +453,17 @@ export function useDraft(
             const next = nextSnapshot?.composer.text.value ?? '';
             if (next === latestValue.current) {
                 lastSavedValue.current = next;
-                return;
+            } else {
+                // Pending/conflicted edits stay materialized in the repository. This guard only
+                // protects a caller-owned edit that has not yet reached that canonical replica.
+                if (repositoryDraftWasRemoved && latestValue.current !== lastSavedValue.current) return;
+                adoptPersistedDraftText(next);
             }
-            // Pending/conflicted edits stay materialized in the repository. This guard only
-            // protects a caller-owned edit that has not yet reached that canonical replica.
-            if (repositoryDraftWasRemoved && latestValue.current !== lastSavedValue.current) return;
-            adoptPersistedDraftText(next);
+            // An attached file, a picked reference or an edit made during a save reaches the replica
+            // without this owner's own text write: it is sent by the same autosave.
+            if (nextSnapshot?.status === 'pending' && saveTimeoutRef.current === null) armDraftFlush();
         });
-    }, [adoptPersistedDraftText, draftScope, isDraftOwnerCurrent, resolvedSessionId]);
+    }, [adoptPersistedDraftText, armDraftFlush, draftScope, isDraftOwnerCurrent, resolvedSessionId]);
 
     // Auto-save with smart debouncing
     const autosaveValue = useCallback((value: string) => {

@@ -292,7 +292,7 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
     const base: ScopedUsageContribution[] = [];
     let previousSnapshot: ScopedUsageEventRow | undefined;
     let previousTokenSnapshot: (ScopedUsageEventRow & { tokens: UsageAnalyticsTokens }) | undefined;
-    let pendingTokenDeltas = createEmptyUsageTokens();
+    let pendingTokenDeltas: UsageAnalyticsTokens = createEmptyUsageTokens();
     let checkpointCost: ReturnType<typeof createScopedUsageCheckpointCost> | undefined;
     let pending: ScopedUsageEventRow[] = [];
     let intervalStartIndex = 0;
@@ -324,11 +324,11 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
             continue;
         }
         if (latestFinal && compare(row, latestFinal) > 0) continue;
-        const intervalTokens = pending.reduce((sum, delta) => addUsageTokens(sum, delta.tokens), createEmptyUsageTokens());
+        const intervalTokens = pending.reduce<UsageAnalyticsTokens>((sum, delta) => addUsageMeasuredTokens(sum, delta.tokens), createEmptyUsageTokens());
         const hasTokenSnapshot = hasMeasuredTokens
             && ((row.contextUsedTokens == null && row.contextWindowTokens == null)
                 || usageHasAnyValue(row.tokens, createEmptyUsageCost(row.cost.currency)));
-        pendingTokenDeltas = addUsageTokens(pendingTokenDeltas, intervalTokens);
+        pendingTokenDeltas = addUsageMeasuredTokens(pendingTokenDeltas, intervalTokens);
         const epoch = row.accountingEvidence?.accounting?.counterEpoch;
         const previousEpoch = previousSnapshot?.accountingEvidence?.accounting?.counterEpoch;
         const witnessedReset = previousSnapshot && epoch !== undefined && previousEpoch !== undefined && epoch !== previousEpoch;
@@ -353,7 +353,11 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
             && increaseTokens.total < pendingTokenDeltas.total) snapshotReasons.add('ambiguous_overlap');
         let nextTokenSnapshot: (ScopedUsageEventRow & { tokens: UsageAnalyticsTokens }) | undefined =
             hasTokenSnapshot ? retainSnapshotMeasurements(row, reset ? undefined : previousTokenSnapshot) : undefined;
+        // A turn can report parts without a total. Its measured whole is covered here too, or it would count twice.
         let tokens: UsageAnalyticsTokens = hasTokenSnapshot ? subtractUsageTokens(increaseTokens, pendingTokenDeltas) : row.tokens;
+        if (hasTokenSnapshot && resolveUsageMeasuredTokens(pendingTokenDeltas).total) {
+            tokens = withThreadTokenIncrease(tokens, increaseTokens, pendingTokenDeltas);
+        }
         const accounting = row.accountingEvidence?.accounting;
         if (nextTokenSnapshot && (accounting?.inputIncludesCache === true || accounting?.outputIncludesReasoning === true)) {
             // A sparse checkpoint can expose new detail about tokens already present in its whole.
@@ -370,8 +374,10 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
             }
             if (level.measured) nextTokenSnapshot = { ...nextTokenSnapshot, tokens: { ...nextTokenSnapshot.tokens, measured: level.measured } };
         }
+        const followsMessages = pending.length > 0;
         const { cost, newlyMeasured } = (checkpointCost ??= createScopedUsageCheckpointCost())(row.cost, pending, Boolean(reset));
         pending = [];
+        const repeats = repeatsCountedUsage(hasMeasuredTokens, tokens, increaseTokens, reset ? undefined : previousTokenSnapshot?.tokens, pendingTokenDeltas, followsMessages);
         const hasReportedTotal = resolveUsageCostFacts(row.cost).some(fact => fact.kind === scopedReportedUsageCostKind(row.cost));
         const coveredIds: string[] = [];
         const hasMeasuredIncrease = (tokens.measured?.total ?? 0) > 0;
@@ -399,12 +405,12 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
                 const residual = contribution({ ...row, modelId: residualModelId, turnId: null }, tokens,
                     { ...cost, reportedUsd: 0, invoiceUsd: 0,
                         costSource: cost.estimatedUsd !== null && cost.estimatedUsd > 0 ? 'pricing_estimate' : 'none', reportedTotalId: totalId });
-                const item = { ...residual, coverageReasons };
+                const item = { ...residual, ...repeats, coverageReasons };
                 base.push(item);
             }
             const total = contribution({ ...row, id: totalId, modelId: null, turnId: null }, createEmptyUsageTokens(),
                 { ...cost, estimatedUsd: 0, reportedTotalContributionIds: coveredIds }, hasResidual ? [] : [row.id]);
-            const item = { ...total, coverageReasons };
+            const item = { ...total, ...repeats, coverageReasons };
             base.push(item);
         } else if (hasMeasuredIncrease || usageHasAnyValue(tokens, cost)
             || tokens.input !== null && previousTokenSnapshot?.tokens.input == null
@@ -415,7 +421,7 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
             || tokens.total !== null && previousTokenSnapshot?.tokens.total == null
             || newlyMeasured) {
             const residual = contribution({ ...row, modelId: residualModelId, turnId: null }, tokens, cost);
-            const item = { ...residual, coverageReasons };
+            const item = { ...residual, ...repeats, coverageReasons };
             base.push(item);
         }
         if (hasReportedTotal) reportedCoverageStartIndex = base.length;
@@ -423,7 +429,11 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
             previousTokenSnapshot = nextTokenSnapshot;
             // Only a measured counter settles its pending deltas. Sparse
             // snapshots leave the other category baselines unchanged.
+            const pendingMeasurement = resolveUsageMeasuredTokens(pendingTokenDeltas);
+            const settled = resolveUsageMeasuredTokens(row.tokens).total !== null;
             pendingTokenDeltas = reset ? createEmptyUsageTokens() : {
+                ...(pendingMeasurement.total !== null && (pendingMeasurement.fromParts || row.tokens.total === null)
+                    ? { measured: { total: settled ? 0 : pendingMeasurement.total, fromParts: true as const } } : {}),
                 input: row.tokens.input === null ? pendingTokenDeltas.input : null,
                 output: row.tokens.output === null ? pendingTokenDeltas.output : null,
                 reasoning: row.tokens.reasoning === null ? pendingTokenDeltas.reasoning : null,
@@ -514,6 +524,19 @@ function withThreadTokenIncrease(raw: UsageAnalyticsTokens, current: UsageAnalyt
     if (!level.fromParts && !covered.fromParts) return raw;
     const total = subtractMeasuredUsageLevel(level.total, null, covered.total);
     return { ...raw, measured: { total, fromParts: true } };
+}
+
+/**
+ * A running total repeats counted usage when messages or an earlier total already cover all of its tokens. Cost
+ * that arrives without tokens belongs to the messages before it. An unknown amount never shows a repeat.
+ */
+function repeatsCountedUsage(hasTokens: boolean, remaining: UsageAnalyticsTokens, level: UsageAnalyticsTokens,
+    earlierTotal: UsageAnalyticsTokens | undefined, messages: UsageAnalyticsTokens, followsMessages: boolean): { repeatsCountedUsage: true } | undefined {
+    const known = (tokens: UsageAnalyticsTokens | undefined) => tokens !== undefined && resolveUsageMeasuredTokens(tokens).total !== null;
+    const repeats = hasTokens
+        ? known(level) && (known(messages) || known(earlierTotal)) && (resolveUsageMeasuredTokens(remaining).total ?? 0) === 0
+        : followsMessages;
+    return repeats ? { repeatsCountedUsage: true } : undefined;
 }
 
 function admitThreadUsageIncrement(row: UsageMeasurements, covered: UsageMeasurements): UsageMeasurements {
@@ -806,12 +829,14 @@ function foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<strin
     const sourceIncrements = createSameSourceUsageIncrements();
     const result: ScopedUsageContribution[] = [];
     let trackMeasured = false;
+    let seenMessage = false;
     for (const [index, observed] of ordered.entries()) {
         const scoped = reportedTotals.get(observed.id);
         const cost = scoped
             ? { ...createEmptyUsageCost(observed.cost.currency), billingContext: observed.cost.billingContext }
             : usageMeasurementCost(observed.cost);
         const isExact = isScopedUsageTurnDelta(observed);
+        seenMessage ||= isExact;
         const tokens: UsageAnalyticsTokens = isExact
             ? projectDeclaredUsageMeasuredTokens(observed.tokens, observed.accountingEvidence?.accounting) : observed.tokens;
         const row = { ...observed, tokens, cost };
@@ -878,6 +903,7 @@ function foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<strin
                 ? row.modelId : null,
         };
         let admittedMeasurement = false;
+        let repeats: ReturnType<typeof repeatsCountedUsage>;
         const firstOutput = result.length;
         const costKind = scopedReportedUsageCostKind(row.cost);
         for (const outputCurrency of new Set([currency, ...maximum.currencies()])) {
@@ -896,6 +922,8 @@ function foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<strin
                 const tokens = trackMeasured ? increase.tokens : rawUsageTokens(increase.tokens);
                 const hasIncrease = retainsUncoveredMeasurement(increase, covered)
                     || trackMeasured && (increase.tokens.measured?.total ?? 0) > 0;
+                if (primary && !isExact) repeats = repeatsCountedUsage(tokenFacets.some(facet => row.tokens[facet] !== null),
+                    increase.tokens, row.tokens, undefined, covered.tokens, seenMessage);
                 admitted.add(increase);
                 admittedMeasurement ||= hasIncrease;
                 if (!(hasIncrease || primary && (keepDetail || row.contextUsedTokens != null || row.contextWindowTokens != null))) continue;
@@ -903,7 +931,7 @@ function foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<strin
                 if (!primary) ranks.set(id, ranks.get(row.id)!);
                 const cost = { ...increase.cost, billingContext: row.cost.billingContext,
                     costSource: increase.cost.costSource === 'none' && kind === costKind ? row.cost.costSource : increase.cost.costSource };
-                result.push(contribution({ ...details, id, requestCount: primary && (keepDetail || !isExact) ? row.requestCount : 0 },
+                result.push(contribution({ ...details, ...(primary ? repeats : undefined), id, requestCount: primary && (keepDetail || !isExact) ? row.requestCount : 0 },
                     tokens, primary ? withAdmittedUsageEstimate(observed, ownIncrement, tokens, cost, keepDetail) : cost,
                     primary && (keepDetail || hasIncrease && !isExact) ? [row.id] : []));
             }
@@ -912,7 +940,7 @@ function foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<strin
             const hasIncrement = result[firstOutput]?.id === row.id;
             const totalId = hasIncrement ? `${row.id}:reported` : row.id;
             ranks.set(totalId, ranks.get(row.id)!);
-            const total = { ...scoped, id: totalId, coverageReasons: undefined,
+            const total = { ...scoped, ...repeats, id: totalId, coverageReasons: undefined,
                 contributingEventIds: hasIncrement ? [] : [row.id] };
             reportedTotals.set(row.id, total);
             result.push(total);

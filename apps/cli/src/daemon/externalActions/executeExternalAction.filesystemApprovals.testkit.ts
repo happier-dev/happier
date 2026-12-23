@@ -57,9 +57,8 @@ import { createCliActionExecutorHarness } from '@/session/actions/createCliActio
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { requestDaemonSignedRootActionExecution } from '@/daemon/controlClient';
 import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { handleActionsCommand } from '@/cli/commands/actions';

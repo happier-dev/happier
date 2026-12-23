@@ -119,7 +119,7 @@ export async function createIdleTerminalPolicyFixture(releases: Array<() => void
       heldNative = { entered, waiting, completed }; releases.push(release);
       return { entered: started, release, completed: finished };
     },
-    enable: (warnBeforeMs = 30_000) => { policy = { ...policy, idleTerminals: { enabled: true, afterMs: 120_000, warnBeforeMs } }; },
+    enable: (warnBeforeMs = 30_000, afterMs = 120_000) => { policy = { ...policy, idleTerminals: { enabled: true, afterMs, warnBeforeMs } }; },
     now: (value: number) => { now = epoch + value; }, foreground: (value: number | undefined) => { foreground = value; },
   };
 }

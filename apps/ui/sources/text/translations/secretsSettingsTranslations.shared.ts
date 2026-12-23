@@ -83,6 +83,8 @@ export const en = {
     vaultLinkCount: ({ count }: { count: number }) => (count === 1 ? "Link 1 item" : `Link ${count} items`),
     vaultSaveTo: ({ vault }: { vault: string }) => `Save to ${vault}`,
     vaultLinkFailed: "Couldn't link those items. Nothing was added.",
+    olderImporting: "Bringing over your saved secrets…",
+    olderImportFailed: "Couldn't bring over your older secrets. They're still saved in your account.",
     exportAction: ({ provider }: { provider: string }) => `Move to ${provider}`,
     exportTitle: ({ provider }: { provider: string }) => `Move to ${provider}`,
     exportPurpose: ({ provider }: { provider: string }) => `Each value moves into ${provider} and leaves Happier. Agents and services that use it keep working: the Machine reads it from ${provider} each time.`,

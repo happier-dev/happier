@@ -61,7 +61,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow audien
             accessLevel: 'view', createdByAccountId: owner.id } });
         const createRuns = async (count: number, automationId?: string, starterAccountId = owner.id) => {
             const ids = Array.from({ length: count }, () => randomUUID());
-            await db.automationRun.createMany({ data: ids.map(id => ({ id, accountId: starterAccountId,
+            await db.automationRun.createMany({ data: ids.map(id => ({ id, accountId: starterAccountId, linkedAccountId: starterAccountId,
                 automationId, originKind: automationId ? 'automation' : 'direct',
                 ...(automationId ? encodeAutomationRunCause({ kind: 'manual', invokedAt: Date.now() }) : { causeKind: null }),
                 sourceArtifactId, visibleTeamId: team.id,

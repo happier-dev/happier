@@ -47,11 +47,24 @@ export const SessionOrganizationBatchSessionIdsV1Schema = lazyZodSchema(() => z.
   z.string().check(z.trim(), z.minLength(1), z.maxLength(SESSION_ORGANIZATION_MAX_ID_LENGTH)),
 ).check(z.minLength(1), z.refine(ids => new Set(ids).size === ids.length, { message: 'Session ids must be unique' })));
 
+const sectionAssignmentId = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
+export const SessionSectionSetInputV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ sessionIds: SessionOrganizationBatchSessionIdsV1Schema, folderId: z.nullable(sectionAssignmentId) }),
+  z.strictObject({ entityKind: z.literal('workflow'), entityId: sectionAssignmentId, folderId: z.nullable(sectionAssignmentId) }),
+]));
+
 export const SessionOrganizationBatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
   sessionIds: SessionOrganizationBatchSessionIdsV1Schema,
   op: SessionOrganizationBatchOpV1Schema,
 }));
 export type SessionOrganizationBatchRequestV1 = z.infer<typeof SessionOrganizationBatchRequestV1Schema>;
+
+/** Recover the real operand of the legacy batch DTO, whose list field is named `sessionIds`. */
+export function readSessionOrganizationWorkflowFilingV1(body: unknown): SessionOrganizationBatchRequestV1 | null {
+  const parsed = SessionOrganizationBatchRequestV1Schema.safeParse(body);
+  return parsed.success && parsed.data.op.kind === 'folder' && parsed.data.op.request.entityKind === 'workflow'
+    ? parsed.data : null;
+}
 
 /** A refused pin entry: the Account's pin limit is reached (the entry carries `limit`). */
 export const SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1 = 'session-pin-limit-exceeded';

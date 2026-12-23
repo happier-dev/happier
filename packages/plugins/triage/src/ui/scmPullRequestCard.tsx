@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { isPluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
+import { isPluginError, readPluginErrorRequestIdV1, type JsonValue, type PluginError } from '@happier-dev/plugin-sdk';
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type {
@@ -27,7 +27,7 @@ import { acceptTriagePullRequestWatchOfferV1, projectTriagePullRequestWatchOffer
 import { useTriageSessionPullRequestWatchDefaultsV1 } from '../sessions/useSessionPullRequestControls.js';
 import type { TriageSessionPullRequestBindingV1, TriageSessionPullRequestCardV1 } from '../sessions/sessionPullRequestStatus.js';
 import { PullRequestGlance } from '../sessions/pullRequestGlance/PullRequestGlance.js';
-import { PullRequestFailureDetails, PullRequestReadFailure } from '../sessions/pullRequestGlance/PullRequestReadFailure.js';
+import { PullRequestFailureDetails, PullRequestReadFailure, PullRequestWatchFailure } from '../sessions/pullRequestGlance/PullRequestReadFailure.js';
 import { LinkedPullRequestSelector, useLinkedPullRequestSelection } from '../sessions/pullRequestGlance/LinkedPullRequestSelector.js';
 import { PullRequestWatchOffer } from '../sessions/pullRequestGlance/PullRequestWatchOffer.js';
 import { usePullRequestWatchConfigureV1 } from '../sessions/pullRequestGlance/useWatchConfigure.js';
@@ -265,7 +265,7 @@ function ScmPullRequestCardBody(props: Readonly<{
         <PendingApprovalLine />
       ) : null}
       {watch.state.kind === 'failed' ? (
-        <Text variant="meta" tone="danger" value={text('plugins.triage.prGlance.configureFailed', 'That didn’t go through. The pull request and its watch are unchanged.')} />
+        <PullRequestWatchFailure refusal={watch.state.refusal} />
       ) : null}
       <BoundBody
         signal={props.signal}
@@ -368,7 +368,9 @@ function OfferForLink(props: Readonly<{
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
-  const [state, setState] = React.useState<'idle' | 'busy' | 'approval' | 'failed'>('idle');
+  const [state, setState] = React.useState<
+    Readonly<{ kind: 'idle' | 'busy' | 'approval' }> | Readonly<{ kind: 'failed'; refusal?: PluginError }>
+  >({ kind: 'idle' });
   // The Account's own default decides what is offered (Off offers nothing), read once for this link only.
   // Unreadable settings offer nothing rather than a guessed Notify; the glance's mode menu still sets the watch.
   const readDefaults = useTriageSessionPullRequestWatchDefaultsV1(true);
@@ -381,7 +383,7 @@ function OfferForLink(props: Readonly<{
     }).catch(() => { if (!request.signal.aborted) setDefaults({ kind: 'unavailable' }); });
     return () => { controller.abort(); request.dispose(); };
   }, [props.signal, readDefaults]);
-  if (state === 'approval') return <PendingApprovalLine />;
+  if (state.kind === 'approval') return <PendingApprovalLine />;
   // Keep loading, unavailable and explicit Off distinct at this presentation
   // boundary; none may be reinterpreted as a default or configure a binding.
   if (defaults === null) return null;
@@ -394,22 +396,23 @@ function OfferForLink(props: Readonly<{
   const offer = projectTriagePullRequestWatchOfferV1(props.session, props.binding, defaultPolicy);
   if (offer === null) return null;
   return <Stack gap="xsmall">
-    <PullRequestWatchOffer defaultPolicy={defaultPolicy} agent={props.agent} busy={state === 'busy'}
+    <PullRequestWatchOffer defaultPolicy={defaultPolicy} agent={props.agent} busy={state.kind === 'busy'}
       onWatch={async (policy) => {
         const chosen = projectTriagePullRequestWatchOfferV1(props.session, props.binding, policy);
         if (chosen === null) return;
-        setState('busy');
+        setState({ kind: 'busy' });
         try {
           const result = await acceptTriagePullRequestWatchOfferV1(host, chosen, { signal: props.signal });
           if (props.signal.aborted) return;
           if ('kind' in result && result.kind === 'updated') props.onDismiss();
-          else setState('kind' in result && result.kind === 'unavailable' ? 'failed' : 'approval');
-        } catch {
-          if (!props.signal.aborted) setState('failed');
+          else setState({ kind: 'kind' in result && result.kind === 'unavailable' ? 'failed' : 'approval' });
+        } catch (error) {
+          if (!props.signal.aborted) setState({ kind: 'failed', ...(isPluginError(error) ? { refusal: error } : {}) });
         }
       }}
       onDismiss={props.onDismiss} />
-    {state === 'failed' ? <Text variant="meta" tone="danger" value={text('plugins.triage.prWatch.offer.failed', 'Watching didn’t start. The PR stays linked; try again from its mode.')} /> : null}
+    {state.kind === 'failed' ? <PullRequestWatchFailure refusal={state.refusal}
+      fallback={text('plugins.triage.prWatch.offer.failed', 'Watching didn’t start. The PR stays linked; try again from its mode.')} /> : null}
   </Stack>;
 }
 

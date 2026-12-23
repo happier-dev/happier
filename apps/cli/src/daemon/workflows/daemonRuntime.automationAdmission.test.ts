@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -96,7 +97,7 @@ describe('scoped Automation daemon admission', () => {
         runtimeDescriptorV1: { v: 1, agentId, agent: {} },
         ...(r41d ? { connectedServices, profileId: profile.id } : {}),
         ...('definitionId' in target ? { acpConfiguredBackendV1: { v: 1, backendId: target.definitionId, title: 'Review Bot', updatedAt: 1 } } : {}),
-        ...(!r41d ? { work: { sessionRolesV1: { overrides: { judge: { roleId: 'judge', instructionsOverride: 'Use the scoped Session judge instructions.' } },
+        ...(!r41d ? { work: { sessionRolesV1: { overrides: { judge: { roleId: 'judge', instructionsOverride: roleInstructionsFromTextV1('Use the scoped Session judge instructions.') } },
           sessionRoles: {}, notes: '' } } } : {}),
         modelSelectionIntentV1: { v: 1, updatedAt: 1, selection: {
           agentTargetKey: targetKey, providerConnectionId: null, modelId,

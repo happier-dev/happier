@@ -1,4 +1,5 @@
 import { decodeStoredText } from '@/storage/storedContent';
+import { approvedWorkflowTriggerAdmissionWhere } from '@/app/workflows/workflowTriggerAdmission';
 import { persistentMachineWhere } from "@/app/machines/machineSelection";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
@@ -9,7 +10,6 @@ import type { AutomationV3WorkerAssignmentsResponse, AutomationV3WorkerClaimRequ
 import { markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGuards";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
-import { readAccountScopedWritePolicyRejectionInTx } from "@/app/encryption/accountScopedWritePolicy";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow, type EffectiveAccountEncryptionMode } from "@/app/encryption/accountEncryptionMode";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { projectWorkflowRunKeysFromOwnerInTx } from "@/app/workflows/workflowRunAccess";
@@ -17,7 +17,7 @@ import { projectWorkflowRunSummary } from "@/app/workflows/workflowRunService";
 import type { WorkflowRunSummaryV1 } from "@happier-dev/protocol/workflows/workflowProgressV1";
 import type { WorkflowRunRecipientCensusResponseV1 } from "@happier-dev/protocol/workflows/workflowRunKeyV1";
 import { AutomationV3WorkerClaimReceiptRunSchema, AutomationV3WorkerClaimedAutomationSchema, AutomationV3WorkerClaimedRunSchema, type AutomationV3WorkerClaimResponse, type AutomationV3WorkerClaimedAutomation, type AutomationV3WorkerClaimReceiptRun, type AutomationV3WorkerClaimedRun } from '@happier-dev/protocol/automations/automationApiV3';
-import { parseWorkflowStoredContentEnvelopeV1, validateWorkflowStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { validateWorkflowStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { parseAutomationRunExecutionRecipeV1, validateAutomationRunExecutionRecipeOuterV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { MachineAccessRoleV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -39,7 +39,8 @@ import {
     fetchAutomationAccountCurrentnessWitnessTx,
     projectAutomationAccountCurrentnessWitnessFromFence,
 } from "./automationAccountCurrentness";
-import { freezeAutomationRunInput } from "./automationRunAdmissionService";
+import { isUnstartedRetainedAutomationRun, readRetainedAutomationRunHoldInTx, readRetainedAutomationRunInput } from './automationRetainedRunReadiness';
+import { prepareUnstartedPredecessorInputTx } from "./automationRunAdmissionService";
 import { readAdmittedTriggerDefinition } from './automationRunPresetPlacement';
 import {
     automationRunCauseSelect,
@@ -50,7 +51,6 @@ import {
 import {
     validateAutomationStoredContentEnvelopeOuterForMode,
     validateRetainedAutomationRunExecutionInputV2OuterForMode,
-    readRetainedAutomationRunExecutionInputForWorkflowAdmission,
 } from "./automationStoredContentRead";
 import {
     decodeAutomationRunCause,
@@ -368,9 +368,8 @@ function hasClaimableFrozenRecipe(params: {
     parsedRecipe?: ReturnType<typeof parseAutomationRunExecutionRecipeV1>;
 }): boolean {
     if (params.originKind === "direct") {
-        if (params.workflowAcceptedSnapshotEnvelope === null) return false;
-        const envelope = parseWorkflowStoredContentEnvelopeV1(params.workflowAcceptedSnapshotEnvelope);
-        return envelope !== null && validateWorkflowStoredEnvelopeOuterForModeV1({
+        if (typeof params.workflowAcceptedSnapshotEnvelope !== "string") return false;
+        return validateWorkflowStoredEnvelopeOuterForModeV1({
             mode: params.accountCurrentness.mode,
             binding: {
                 v: 1,
@@ -378,7 +377,7 @@ function hasClaimableFrozenRecipe(params: {
                 accountId: params.accountId,
                 runId: params.runId,
             },
-            envelope,
+            serializedEnvelope: params.workflowAcceptedSnapshotEnvelope,
         }).kind === "available";
     }
 
@@ -553,10 +552,11 @@ async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<
         : await readAutomationRunClaimEligibilityWhereInTx(params.tx, params);
     if (eligibility === null) return [];
     const where: Prisma.AutomationRunWhereInput = {
-        ...eligibility,
         ...(params.runIds ? { id: { in: [...params.runIds] } } : {}),
         ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),
-        ...(params.restrictedRunId ? { id: params.restrictedRunId, state: "queued", attempt: 0 } : {}),
+        AND: [eligibility, ...(params.restrictedRunId ? [{ id: params.restrictedRunId,
+            OR: [{ state: "queued" as const, attempt: 0 }, { ...approvedWorkflowTriggerAdmissionWhere,
+                workflowAcceptedSnapshotEnvelope: null, state: { in: ["queued" as const, "claimed" as const] } }] }] : [])],
     };
     const orderBy: Prisma.AutomationRunOrderByWithRelationInput[] = [
         { automation: { priority: { sort: "desc", nulls: "last" } } },
@@ -582,42 +582,6 @@ async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<
     });
 }
 
-/** Prepares first-freeze bytes; only the existing claim CAS may commit them. */
-async function prepareUnstartedPredecessorInputTx(tx: Tx, params: Readonly<{
-    accountId: string;
-    candidate: Prisma.AutomationRunGetPayload<{ select: typeof automationClaimCandidateSelect }>;
-    accountCurrentness: AutomationAccountCurrentnessWitnessV1;
-    recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
-}>) {
-    const candidate = params.candidate;
-    if (!isAutomationCauseRow(candidate)) return null;
-    const cause = decodeAutomationRunCause(candidate);
-    if (!cause) return null;
-    const definition = await tx.automation.findFirst({
-        where: { id: candidate.automationId, accountId: params.accountId },
-        select: { targetType: true, templateVersion: true, templateCiphertext: true },
-    });
-    if (!definition) return null;
-    const frozen = freezeAutomationRunInput({
-        definition,
-        cause,
-        assignmentMachineIds: candidate.assignments.map(assignment => assignment.machineId),
-        triggerEvidenceEnvelope: null,
-        recipeFeaturePolicy: params.recipeFeaturePolicy,
-    });
-    if (frozen.kind !== "available") return null;
-    const available = frozen.workflowDefinitionEnvelope !== null
-        ? validateAutomationStoredContentEnvelopeOuterForMode({
-            raw: frozen.workflowDefinitionEnvelope, mode: params.accountCurrentness.mode,
-        }).kind === "available"
-        : readRetainedAutomationRunExecutionInputForWorkflowAdmission({
-            raw: frozen.executionInputEnvelope, mode: params.accountCurrentness.mode,
-            retainedV2OriginKind: retainedV2OriginKindForRun(candidate),
-        }) !== null;
-    if (!available) return null;
-    return frozen;
-}
-
 async function projectClaimedRunWithTriggerCurrentness(
     tx: Tx,
     run: AutomationClaimRun & Pick<Prisma.AutomationRunGetPayload<{ select: typeof automationClaimCandidateSelect }>, 'admittedPresetPlacement'>,
@@ -625,19 +589,17 @@ async function projectClaimedRunWithTriggerCurrentness(
 ): Promise<AutomationClaimRun> {
     if (run.originKind === "direct") return { ...run, triggerRetired: false };
     assertAutomationClaimRun(run);
-    const [currentTrigger, lastSucceeded] = await Promise.all([
-        run.triggerId === null
-            ? Promise.resolve(null)
-            : tx.automationTrigger.findFirst({
-                where: {
-                    id: run.triggerId,
-                    automationId: run.automationId,
-                    deletedAt: null,
-                },
-                select: { id: true },
-            }),
-        readLastSucceededTriggerRunTx(tx, run, accountCurrentness),
-    ]);
+    const currentTrigger = run.triggerId === null
+        ? null
+        : await tx.automationTrigger.findFirst({
+            where: {
+                id: run.triggerId,
+                automationId: run.automationId,
+                deletedAt: null,
+            },
+            select: { id: true },
+        });
+    const lastSucceeded = await readLastSucceededTriggerRunTx(tx, run, accountCurrentness);
     return {
         ...run,
         triggerRetired: run.triggerId !== null && currentTrigger === null,
@@ -665,11 +627,10 @@ async function projectSucceededCheckpointTx(
     const witness = params.accountCurrentness !== undefined
         ? params.accountCurrentness
         : await fetchAutomationAccountCurrentnessWitnessTx(tx, params.accountId);
-    const parsed = parseWorkflowStoredContentEnvelopeV1(checkpointEnvelope);
-    if (!witness || parsed === null
+    if (!witness
         || validateWorkflowStoredEnvelopeOuterForModeV1({ mode: witness.mode,
             binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: params.previous.id },
-            envelope: parsed,
+            serializedEnvelope: checkpointEnvelope,
         }).kind !== "available") return undefined;
     return { runId: params.previous.id, checkpointEnvelope };
 }
@@ -793,7 +754,7 @@ async function resolveClaimReceiptTx(params: Readonly<{
     const automation = committedResult.result.automation;
     if (
         !run
-        || (params.restrictedRunId !== undefined && (run.id !== params.restrictedRunId || run.attempt !== 1))
+        || (params.restrictedRunId !== undefined && run.id !== params.restrictedRunId)
         || (run.automationId !== null && !automation)
         || (run.automationId === null && automation !== null)
         || (params.expectedTriggerKind !== undefined && (
@@ -1171,6 +1132,7 @@ export async function claimAutomationRun(params: {
             }
         };
 
+        let retainedReadinessHold: Awaited<ReturnType<typeof readRetainedAutomationRunHoldInTx>> | undefined;
         while (candidates.length > 0) {
         for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex += 1) {
             let candidate = candidates[candidateIndex]!;
@@ -1315,12 +1277,10 @@ export async function claimAutomationRun(params: {
             let firstFreeze: Awaited<ReturnType<typeof prepareUnstartedPredecessorInputTx>> = null;
             if ((params.scope === "workflow" || params.scope === "execution") && candidate.workflowCustodyState === null && candidate.executionInputEnvelope === null) {
                 firstFreeze = await prepareUnstartedPredecessorInputTx(tx, {
-                    accountId: params.accountId, candidate, accountCurrentness: preclaimCurrentness, recipeFeaturePolicy,
+                    accountId: params.accountId, candidate, accountMode: preclaimCurrentness.mode, recipeFeaturePolicy,
+                    assignmentMachineIds: candidate.assignments.map(assignment => assignment.machineId),
                 });
                 if (!firstFreeze) continue;
-                if (firstFreeze.frozenTemplateCiphertext !== null && await readAccountScopedWritePolicyRejectionInTx(
-                    tx, params.accountId, accountFence, { kind: "automation_template_payload", ciphertext: firstFreeze.frozenTemplateCiphertext },
-                )) continue;
                 candidate = { ...candidate, executionInputEnvelope: firstFreeze.executionInputEnvelope,
                     workflowCustodyState: firstFreeze.workflowDefinitionEnvelope !== null ? "pending" : null };
             }
@@ -1334,12 +1294,19 @@ export async function claimAutomationRun(params: {
                     ? "action-v1"
                     : "legacy";
             const actionRecipe = candidateRecipeKind === "action-v1";
-            const predecessorInput = !actionRecipe && candidate.workflowCustodyState === null && candidate.executionInputEnvelope !== null
+            const predecessorInput = !actionRecipe && candidate.workflowCustodyState === null
                 && (params.scope === "workflow" || params.scope === "execution")
-                ? readRetainedAutomationRunExecutionInputForWorkflowAdmission({ raw: candidate.executionInputEnvelope,
-                    mode: preclaimCurrentness.mode, retainedV2OriginKind: retainedV2OriginKindForRun(candidate) }) : null;
+                ? firstFreeze?.predecessorInput ?? readRetainedAutomationRunInput(candidate, preclaimCurrentness.mode) : null;
             if (!actionRecipe && candidate.workflowCustodyState === null
                 && (params.scope === "workflow" || params.scope === "execution") && !predecessorInput) continue;
+            if (predecessorInput && isUnstartedRetainedAutomationRun(candidate, preclaimCurrentness.mode)) {
+                if (retainedReadinessHold === undefined) {
+                    const machine = machineCustodianAccountId === params.accountId && machineInstallationId
+                        ? { machineId: params.machineId, installationId: machineInstallationId } : undefined;
+                    retainedReadinessHold = await readRetainedAutomationRunHoldInTx(tx, { accountId: params.accountId, machine });
+                }
+                if (retainedReadinessHold) continue;
+            }
             // Causal depth is first-admission input. Once accepted, the Run's
             // immutable snapshot owns it; reclaim must survive source deletion.
             // The worker still revalidates accepted authorization before effects.
@@ -1434,7 +1401,8 @@ export async function claimAutomationRun(params: {
                 continue;
             }
 
-            if (!exactRunId && candidateState === "queued" && candidate.attempt === 0
+            if (!exactRunId && candidateState === "queued" && (candidate.attempt === 0
+                || (candidate.causeTriggerKind === "pluginEvent" && candidate.workflowAcceptedSnapshotEnvelope === null))
                 && candidate.workflowCustodyState === "pending" && candidate.automationId !== null) {
                 const arm = await readArmedWorkflowStartForRunInTx(tx, { accountId: params.accountId, runId: candidate.id });
                 if (arm.status === "automation_rearm_required") {

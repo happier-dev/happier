@@ -74,6 +74,10 @@ import type {
     ConversationActionDeclarationV1,
     ConversationManagementActionDeclarationsV1,
 } from '../actionDeclarations.js';
+import {
+    AutomationConversationTargetsListInputV1Schema,
+    AutomationConversationTargetsListResultV1Schema,
+} from '@happier-dev/plugin-sdk/automations';
 
 export {
     CHANNELS_PLUGIN_ID,
@@ -393,6 +397,12 @@ export const ConversationBindingResolveManagementActionDeclarationV1: Conversati
     resultSchema: ConversationBindingResolveResultV1Schema.jsonSchema,
 });
 
+/** Workflow target selection consumes the canonical Automation read contract. */
+export const ConversationBindingAutomationTargetsListManagementActionDeclarationV1: ConversationActionDeclarationV1 = Object.freeze({
+    inputSchema: AutomationConversationTargetsListInputV1Schema.jsonSchema,
+    resultSchema: AutomationConversationTargetsListResultV1Schema.jsonSchema,
+});
+
 /** The exact manifest-facing declaration for one private binding row read. */
 export const ConversationBindingReadManagementActionDeclarationV1: ConversationActionDeclarationV1 = Object.freeze({
     inputSchema: ConversationBindingReadInputV1Schema.jsonSchema,
@@ -458,6 +468,7 @@ export const CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1: ConversationManagem
     connectionPairingCancel: ConversationPairingCancelManagementActionDeclarationV1,
     bindingRead: ConversationBindingReadManagementActionDeclarationV1,
     bindingResolve: ConversationBindingResolveManagementActionDeclarationV1,
+    bindingAutomationTargetsList: ConversationBindingAutomationTargetsListManagementActionDeclarationV1,
     bindingCreate: ConversationBindingCreateManagementActionDeclarationV1,
     bindingUpdate: ConversationBindingUpdateManagementActionDeclarationV1,
     bindingSetEnabled: ConversationBindingSetEnabledManagementActionDeclarationV1,

@@ -15,6 +15,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { useProviderConnectionUsageForSource } from '@/providers/hooks/useProviderConnectionUsageForSource';
 import { selectProviderConnectionUsageSummaryMeter } from '@/sync/domains/connectedServices/accountUsage/presentProviderConnectionUsage';
 import { t } from '@/text';
+import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 
 type SourceUsage = ReturnType<typeof useProviderConnectionUsageForSource>;
 
@@ -72,6 +73,11 @@ export const SessionModelSourceUsage = React.memo(function SessionModelSourceUsa
                     <Icon name="caret-right" size={12} color={theme.colors.text.secondary} />
                 </HappierPressable>
             </View>
+            {meter?.resetAtMs != null ? (
+                <Text testID={`${testID}:reset`} style={styles.fact}>
+                    {t('settingsOverview.usageResets', { time: formatResetAtTime(meter.resetAtMs) })}
+                </Text>
+            ) : null}
             {usage.refreshing && props.onOpenApproval ? (
                 <ActionApprovalPendingNotice
                     testID={`${testID}:approval`}

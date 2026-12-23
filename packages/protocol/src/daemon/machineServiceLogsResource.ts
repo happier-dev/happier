@@ -8,10 +8,11 @@ import { ActionInvokeInputSchema, type ActionInvokeInput } from '../actions/acti
 import { PluginUiDeclaredResourceBindingV1Schema } from '../plugins/ui/resourceBinding.js';
 import { DatabaseWorktreeTargetV1Schema } from '../databases/databaseTargetIdentityV1.js';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '../databases/databaseResourceIdentityV1.js';
-import { DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
+import { DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1, TELEMETRY_EVENTS_TREND_ACTION_ID_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { PluginServiceListFieldResourceInputV1Schema, type PluginServiceListFieldResourceInputV1 } from '../collections/filter/pluginListFilterFieldV1.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '../deployments/telemetryAnalyticsV1.js';
 
 /** Protected operands of the original semantic describe invocation and mounted Resource. */
 export type PluginUiDatabaseConnectionReadReferenceV1 = {
@@ -40,16 +41,22 @@ export function projectDatabaseConnectionResourceReadV1(binding: z.infer<typeof 
   return { hostRead: 'database.connection', input: { action, input: binding.context.launchInput }, binding };
 }
 
+function unwindowedCaptureView(action: string): 'status' | 'analytics-live' | null {
+  if (action === DATABASE_CAPTURE_STATUS_ACTION_ID_V1) return 'status';
+  if (action === TELEMETRY_EVENTS_LIVE_ACTION_ID_V1) return 'analytics-live';
+  return null;
+}
+
 export const PluginUiTelemetryCaptureReadReferenceV1Schema = lazyZodSchema(() => z.strictObject({
   hostRead: z.literal('telemetry.capture'), input: ActionInvokeInputSchema,
   windowMs: z.optional(z.number().check(z.int(), z.positive())),
   worktreeStatus: z.optional(z.literal(true)),
 }).check(z.refine(value => {
   if (value.worktreeStatus) return readAllRetainedWorkbenchQueriesTarget(value) !== null;
-  const action = formatQualifiedPluginActionId(value.input.action);
+  const view = unwindowedCaptureView(formatQualifiedPluginActionId(value.input.action));
   return value.windowMs === undefined
-    ? action === DATABASE_CAPTURE_STATUS_ACTION_ID_V1 || readAllRetainedWorkbenchQueriesTarget(value) !== null
-    : action !== DATABASE_CAPTURE_STATUS_ACTION_ID_V1;
+    ? view !== null || readAllRetainedWorkbenchQueriesTarget(value) !== null
+    : view === null;
 })));
 export type PluginUiTelemetryCaptureReadReferenceV1 = z.output<typeof PluginUiTelemetryCaptureReadReferenceV1Schema>;
 
@@ -74,6 +81,14 @@ type TelemetryCaptureResourceDemandV1 = PluginServiceListFieldResourceInputV1 | 
   windowMs?: number;
 }>;
 
+export function projectTelemetryCaptureTrendDemandV1(reference: PluginUiTelemetryCaptureReadReferenceV1) {
+  if (formatQualifiedPluginActionId(reference.input.action) !== TELEMETRY_EVENTS_TREND_ACTION_ID_V1) return null;
+  const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.resourceInput.safeParse({
+    view: 'analytics-trend', input: reference.input.input, windowMs: reference.windowMs,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
 /** Carry only the semantic Actions the selected capture Resource can serve. */
 export function projectTelemetryCaptureResourceDemandV1(
   reference: PluginUiTelemetryCaptureReadReferenceV1,
@@ -82,13 +97,15 @@ export function projectTelemetryCaptureResourceDemandV1(
   const input = reference.input.input;
   if (input === undefined) return null;
   if (reference.windowMs === undefined) {
-    if (action === DATABASE_CAPTURE_STATUS_ACTION_ID_V1) return { view: 'status', input };
+    const view = unwindowedCaptureView(action);
+    if (view) return { view, input };
     return readAllRetainedWorkbenchQueriesTarget(reference) ? { view: 'queries', input } : null;
   }
   if (action === TELEMETRY_METRICS_READ_ACTION_ID_V1) {
     const mountedServices = PluginServiceListFieldResourceInputV1Schema.safeParse(input);
     if (mountedServices.success) return mountedServices.data;
   }
+  if (action === TELEMETRY_EVENTS_TREND_ACTION_ID_V1) return projectTelemetryCaptureTrendDemandV1(reference);
   const entry = Object.entries(DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1).find(([, id]) => id === action);
   return entry ? { view: entry[0], input, windowMs: reference.windowMs } : null;
 }

@@ -1,8 +1,11 @@
+import { readRequesterReviewKey, retainRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { createSessionFollowActionDeps } from '@/api/sessionFollowActionDeps';
 import type { CliReceivingMachineSetupPlan } from './cliActionDeps/types';
 import { createSessionReadStateActionDeps } from '@/api/sessionReadStateActionDeps';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
+import { retainAutomaticPaidActionResultAfterStop } from '@/daemon/workflows/paidWorkAction';
 import { awaitCliActionResult } from './awaitCliActionResult';
 import {
   DEFAULT_SESSION_TRANSCRIPT_FOLLOW_LEASE_IDLE_TTL_MS,
@@ -43,21 +46,21 @@ import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttp
 import { readExternalActionBindingAuthority, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readHostAdmittedBackupReceiverSetupApplyV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { executeOriginalAccountRequesterOperation, prepareOriginalAccountPresetAcquire, projectExternalActionRequesterHttpAuthorization, readExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
+import { executeOriginalAccountRequesterOperation, prepareOriginalAccountPresetAcquire, projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { answerAdmittedManagedAcquireSignIn } from '@/machines/managed/installationResponse';
 import { ManagedMachineActionIdV1Schema, isManagedRetainedControlInvocation } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveManagedControlControllerTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_LIST_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
-import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1, measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1, measureActionStartPhaseV1, openPersonSessionStartV1, prepareSessionStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readRestrictedSessionBirthCarrier, retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
-import { isManagedControllerCodecRootV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isManagedControllerCodecRootV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { ACTION_ID_FAMILIES_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { canUseLocalRuntimeReviewAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
 
 type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>[0]
@@ -100,6 +103,7 @@ type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>
     hostExternalSessionAction?: ActionExecutorDeps['hostExternalSessionAction'];
     /** Thin adapters to the canonical Account-server-owned auth routes. */
     accountServerActionDeps?: AccountServerActionDeps;
+    presentUserActionConfirmation?: ActionExecutorDeps['presentUserActionConfirmation'];
     /** Origin-neutral workflow family handler; absent until its server/session owners are bound. */
     workflowAction?: ActionExecutorDeps['workflowAction'];
     /** Reuses the root placement owner for Machine children of Account composites. */
@@ -143,10 +147,19 @@ export type CliReviewServices = Readonly<{
   comments?: ActionExecutorDeps['reviewCommentAction'];
 }>;
 
+type PrepareSessionSpawn = NonNullable<ActionExecutorDeps['prepareSessionSpawnNewInput']>;
+
 type CliActionExecutor = ReturnType<typeof createCliActionExecutorHarness>['executor']
   & Pick<ReturnType<typeof createCliActionExecutorHarness>, 'observeRecordedApprovalExecution'>
-  & Pick<ActionExecutorDeps, 'prepareSessionSpawnNewInput'>
-  & Readonly<{ resolveReviewServices?(context?: ActionExecutorContext): Promise<CliReviewServices> }>;
+  & Readonly<{
+    prepareSessionSpawnNewInput?(input: Parameters<PrepareSessionSpawn>[0],
+      context: ActionExecutorContext): Promise<Awaited<ReturnType<PrepareSessionSpawn>>
+        & Readonly<{ context: ActionExecutorContext }>>;
+  }>
+  & Readonly<{
+    resolveReviewServices?(context?: ActionExecutorContext): Promise<CliReviewServices>;
+    quoteBoardDigest?: NonNullable<NonNullable<ActionExecutorDeps['reportsBoardDigest']>['quote']>;
+  }>;
 
 export function createCliActionExecutor(params: CliActionExecutorParams): CliActionExecutor {
   return createCliActionHost(params).executor;
@@ -200,7 +213,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
           serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
           ...((params.serverIdentityId ?? context.serverIdentityId) ? { serverIdentityId: params.serverIdentityId ?? context.serverIdentityId } : {}),
           ...(context.authority ? { authority: context.authority } : {}),
-          invocation: readExternalActionRequesterInvocation(context),
+          // The member's local Session-agent admission and approval already ran on this host;
+          // omit the Session caller so the foreign controller executes this Account's own acquire.
           delegatedFromMachineId: sessionMachineId,
           ...(request.signal ? { signal: request.signal } : {}) });
         if (deliver) {
@@ -280,7 +294,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       // authorization; with one, the transport signs for the requester's own Account.
       || (isReviewRecordWriteActionIdV1(actionId) || isReviewNewRoundRunActionV1(actionId, runActionId))
         && !context?.externalActionExecutionAuthorization)
-      && !await canUseLocalRuntimeReviewAccount(context, runtimeAccountId ?? null, params.serverId)) {
+      && !await canUseLocalRuntimeReviewAccount(context, runtimeAccountId ?? null, params.serverId, { id: actionId, input })) {
       // The raw comment port spends this executor's Account credentials. Machine
       // placement or requester attribution cannot lend that Account to a guest.
       return { ok: false as const, errorCode: 'review_comment_account_custody_denied',
@@ -301,6 +315,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
     const effect = getActionSpec(actionId).sideEffectClass;
     if (effect === 'none' || effect === 'read') return null;
     if (context?.externalRequesterPolicy?.admittedSessionCollector && actionId === context.externalRequesterPolicy.actionId) return null;
+    if (actionId === REVIEW_START_ACTION_ID_V1 && binding.actionId === actionId
+      && readRequesterReviewKey(authorization) && readExternalActionRequesterPolicy(actionId, context)?.approvalRequired === false) return null;
     // Home admitted this exact compute acquire. Agent work needs the source
     // requester's private policy, which controller custody cannot read: only the
     // source host's signed admission stamp carries that decision here.
@@ -418,6 +434,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
         ? { hostExternalSessionAction: params.hostExternalSessionAction }
         : {}),
       ...accountServerActionPorts,
+      ...(params.presentUserActionConfirmation ? { presentUserActionConfirmation: params.presentUserActionConfirmation } : {}),
       ...(personalSavedSecretActionExecute ? { personalSavedSecretActionExecute } : {}),
       ...(params.projectWorkerAction ? { projectWorkerAction: params.projectWorkerAction } : {}),
       ...(params.workflowAction ? { workflowAction: params.workflowAction } : {}),
@@ -550,6 +567,21 @@ export function createCliActionHost(params: CliActionExecutorParams):
         : { matched: true as const, result: await base.execute(actionId as ActionId, input, context) } })
     : createDaemonPluginActionExecutor({ base, executeInCurrentProcess,
       ...(params.requestPluginActionExecution ? { requestPluginActionExecution: params.requestPluginActionExecution } : {}) });
+  // A replay opens the same admitted Review key; it never creates another key or borrows Account custody.
+  const resolveReviewKey = async (authorization: ActionExecutorContext['externalActionExecutionAuthorization']) => {
+    const retained = readRequesterReviewKey(authorization);
+    if (retained) return retained;
+    const privateKey = params.externalActionMachineRequestPrivateKey;
+    if (!authorization?.binding.restrictedReviewStartCodec || !privateKey
+      || params.serverIdentityId !== authorization.binding.serverIdentityId
+      || params.externalActionMachineInstallationId !== authorization.binding.installationId) return undefined;
+    const opened = await openInstalledControllerCodec({ authorization,
+      machineId: authorization.binding.machineId, installationId: authorization.binding.installationId,
+      serverIdentityId: authorization.binding.serverIdentityId,
+      installationPrivateKey: typeof privateKey === 'string' ? decodeBase64(privateKey, 'base64url') : privateKey });
+    const birth = opened?.restrictedReviewBirth;
+    return birth ? { dataKey: decodeBase64(birth.reviewDataKey), dataEncryptionKey: birth.dataEncryptionKey } : undefined;
+  };
   const resolveContext = async (context: RpcActionExecutorContext | undefined, invocation?: Readonly<{ actionId: ActionId; input: unknown }>) => {
     const currentWorkspaceWrites = harness.deps.getCurrentWorkspaceWrites?.();
     const credential = params.credentials && hasStoredSessionCredentialProvenance(params.credentials) ? 'terminal' : 'api_token';
@@ -561,6 +593,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
         credential, surface,
       });
     let authorization = context?.externalActionExecutionAuthorization;
+    const reviewKey = await resolveReviewKey(authorization);
     const sessionBinding = authorization && 'authentication' in authorization.binding
       && authorization.binding.sessionActionOrigin ? authorization.binding : null;
     const privateKey = params.externalActionMachineRequestPrivateKey;
@@ -628,7 +661,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
         === normalizeServerHttpBaseUrl(params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl())
       && !context.signal?.aborted && await requesterHttp.isCurrent().catch(() => false) && !context.signal?.aborted) {
       try {
-        const codec = readRestrictedSessionBirthCarrier(authorization) ?? openManagedControllerActionCodecV1({ authorization, includeInvocation: true,
+        const codec = readRestrictedSessionBirthCarrier(authorization) ?? await openInstalledControllerCodec({ authorization,
           machineId: authorization.binding.machineId, installationId: authorization.binding.installationId,
           serverIdentityId: authorization.binding.serverIdentityId,
           installationPrivateKey: typeof privateKey === 'string' ? decodeBase64(privateKey, 'base64url') : privateKey });
@@ -672,7 +705,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       context?.recordActionStartDiagnostic?.({ phase: 'requester_projection', refusalReason: 'requester_projection_unavailable' });
       return null;
     }
-    if ((admittedReceiver || ordinaryAccountHostBinding || managedControllerUiBinding || sameAccountSignedRpcOptions) && authorization && privateKey && params.externalActionMachineInstallationId
+    if ((admittedReceiver || ordinaryAccountHostBinding || managedControllerUiBinding || sameAccountSignedRpcOptions || reviewKey) && authorization && privateKey && params.externalActionMachineInstallationId
       && params.serverId && params.serverIdentityId && context?.externalActionTarget) {
       const originalAuthorization = authorization;
       const projectionRequest = { authorization: originalAuthorization,
@@ -774,6 +807,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
           actionId, input, target, privateKey, ...(requesterConfirmation ? { requesterConfirmation } : {}),
           ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) });
       } : undefined);
+    if (authorization && reviewKey && !readRequesterReviewKey(authorization)) retainRequesterReviewKey(authorization, reviewKey);
     const requesterPolicy = readExternalActionRequesterPolicy(invocation?.actionId, context);
     return ({
     ...(context ?? {}),
@@ -794,15 +828,33 @@ export function createCliActionHost(params: CliActionExecutorParams):
       ?? (!requesterPolicy ? actionSettingsProvider.getAccountSettings?.()?.sessionAgentSpawnPolicyV1 : undefined),
     });
   };
+  const prepareSessionSpawn = harness.deps.prepareSessionSpawnNewInput;
   return { ...harness, executor: {
+    requestApprovalForAdmittedInvocation: async args => {
+      const context = await resolveContext(args.context, { actionId: args.actionId, input: args.input });
+      if (!context) return actionStartTargetUnavailableV1(args.context, 'cli_context', 'requester_projection_unavailable');
+      return await base.requestApprovalForAdmittedInvocation({ ...args, context });
+    },
     admitContributedSessionReadSet: base.admitContributedSessionReadSet,
     observeRecordedApprovalExecution: harness.observeRecordedApprovalExecution,
-    prepareSessionSpawnNewInput: harness.deps.prepareSessionSpawnNewInput,
+    prepareSessionSpawnNewInput: prepareSessionSpawn && (async (input, context) => {
+      const opened = context.sessionCreationDefaults ? undefined : await openPersonSessionStartV1(input, harness.deps, context);
+      if (opened && !opened.ok) throw createActionExecuteFailureError(opened);
+      return prepareSessionStartActionInvocationV1(prepareSessionSpawn, input, opened?.context ?? context, harness.deps, opened?.documents);
+    }),
+    quoteBoardDigest: async (input, context, budget) => {
+      const quote = harness.deps.reportsBoardDigest?.quote;
+      if (!quote) return { ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' };
+      const resolved = await resolveContext(context);
+      if (!resolved) return { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable' };
+      return await quote(input, resolved, budget);
+    },
     resolveReviewServices: async context => {
-      if (!await canUseLocalRuntimeReviewAccount(context, runtimeAccountId ?? null, params.serverId)) return {};
+      const reviewKey = await resolveReviewKey(context?.externalActionExecutionAuthorization);
+      if (!reviewKey && !await canUseLocalRuntimeReviewAccount(context, runtimeAccountId ?? null, params.serverId)) return {};
       const resolvedContext = await resolveContext(context);
       if (!resolvedContext) return {};
-      const comments = harness.deps.reviewCommentAction;
+      const comments = reviewKey ? undefined : harness.deps.reviewCommentAction;
       const invoke = <T>(operation: () => T): T => params.serverHttpBaseUrl
         ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, operation) : operation();
       const boundComments: ActionExecutorDeps['reviewCommentAction'] = comments ? Object.assign(
@@ -826,15 +878,18 @@ export function createCliActionHost(params: CliActionExecutorParams):
       // Account route is selected here for other qualified Workflow calls.
       const workflowAction = params.pluginActionExecutionOwner === 'current_process' && params.accountPluginActions
         && resolvedContext.actionCaller?.kind === 'workflowRun' ? readPluginActionExecutionReference(actionId, input) : null;
-      if (isPluginActionExecutionDispatchId(actionId) && usesPluginPlacement(actionId, input, resolvedContext)
-        && !(workflowAction && hasBoundMachineAction(workflowAction))) {
+      const localWorkflowAction = workflowAction !== null && hasBoundMachineAction(workflowAction);
+      if (isPluginActionExecutionDispatchId(actionId) && usesPluginPlacement(actionId, input, resolvedContext) && !localWorkflowAction) {
         // Preparation must not bypass the placement owner or run an effect.
         // The same admitted invocation settles once when its caller runs it.
         let result: Promise<ActionExecuteResult> | undefined;
         return { kind: 'ready' as const, invocation: { run: () =>
-          result ??= awaitCliActionResult(() => pluginExecutor.execute(actionId, input, resolvedContext), context?.signal) } };
+          result ??= awaitCliActionResult(() => pluginExecutor.execute(actionId, input, resolvedContext), context?.signal,
+            retainAutomaticPaidActionResultAfterStop(actionId, input, resolvedContext)) } };
       }
       const prepared = await base.prepare(actionId, input, resolvedContext, options);
+      // The committed Action owner handles Stop for the Workflow and can return an accepted effect after cancellation.
+      if (localWorkflowAction && actionId === ACTION_INVOKE_ACTION_ID_V1) return prepared;
       if (prepared.kind !== 'ready') return prepared;
       return { ...prepared, invocation: { ...prepared.invocation,
         run: () => awaitCliActionResult(() => prepared.invocation.run(), context?.signal),
@@ -846,7 +901,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
       if (denied) return denied;
       const resolvedContext = await measureActionStartPhaseV1(context, 'cli_context', () => resolveContext(context, { actionId, input }));
       if (!resolvedContext) return actionStartTargetUnavailableV1(context, 'cli_context', 'requester_projection_unavailable');
-      return await awaitCliActionResult(() => pluginExecutor.execute(actionId, input, resolvedContext), context?.signal);
+      return await awaitCliActionResult(() => pluginExecutor.execute(actionId, input, resolvedContext),
+        context?.signal, retainAutomaticPaidActionResultAfterStop(actionId, input, resolvedContext));
     },
     continueConfidentialApprovalRequest: async (input, context) => {
       const resolvedContext = await measureActionStartPhaseV1(context, 'cli_context', () => resolveContext(context));

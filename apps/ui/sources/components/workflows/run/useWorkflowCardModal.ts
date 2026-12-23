@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { Modal, type CustomModalComponentType, type CustomModalCallerProps } from '@/modal';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
-import type { CustomModalChromeCardConfig } from '@/modal/types';
+import type { CustomModalChromeCardConfig, CustomModalDismissGuard, CustomModalDismissReason } from '@/modal/types';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 /**
@@ -36,6 +36,10 @@ export function useWorkflowCardModal<C extends CustomModalComponentType<any>>(pa
     scrollHost?: 'overlay' | 'bounded';
     material?: 'glass' | 'solid';
     chrome?: CustomModalChromeCardConfig;
+    /** Decides whether a person's close may proceed (an unsaved draft asks first); read when they close, not when shown. */
+    onDismissRequest?: CustomModalDismissGuard;
+    /** `top`: a flow sheet stands at the top of a wide window, as every flow sheet does. */
+    webPlacement?: 'auto' | 'top';
 }>): void {
     const { open, component, props, identity, title, subtitle, testID, onRequestClose, focusReturnRef, phonePresentation, scrollHost, material } = params;
     const modalRef = React.useRef<Readonly<{ id: string; identity: string | null | undefined }> | null>(null);
@@ -44,6 +48,10 @@ export function useWorkflowCardModal<C extends CustomModalComponentType<any>>(pa
     // without reopening the sheet every time the callback identity changes.
     const onRequestCloseRef = React.useRef(onRequestClose);
     onRequestCloseRef.current = onRequestClose;
+    const onDismissRequestRef = React.useRef(params.onDismissRequest);
+    onDismissRequestRef.current = params.onDismissRequest;
+    const guarded = params.onDismissRequest !== undefined;
+    const webPlacement = params.webPlacement;
 
     React.useEffect(() => {
         const current = modalRef.current;
@@ -63,6 +71,8 @@ export function useWorkflowCardModal<C extends CustomModalComponentType<any>>(pa
             component,
             props,
             onRequestClose: () => onRequestCloseRef.current?.(),
+            ...(guarded ? { onDismissRequest: (reason: CustomModalDismissReason) => onDismissRequestRef.current?.(reason) } : {}),
+            ...(webPlacement === undefined ? {} : { webPlacement }),
             closeOnBackdrop: true,
             ...(focusReturnRef === undefined ? {} : { focusReturnRef }),
             chrome: params.chrome ?? {
@@ -78,7 +88,7 @@ export function useWorkflowCardModal<C extends CustomModalComponentType<any>>(pa
             },
         });
         modalRef.current = { id, identity };
-    }, [component, focusReturnRef, identity, material, open, phonePresentation, props, scrollHost, subtitle, testID, title]);
+    }, [component, focusReturnRef, guarded, identity, material, open, phonePresentation, props, scrollHost, subtitle, testID, title, webPlacement]);
 
     // A route change while the sheet is up must not leave it mounted.
     React.useEffect(() => () => {

@@ -98,7 +98,7 @@ it.each([
   });
 });
 
-it('lists and toggles only the hooks of the opened Grok Session over vendor ACP', async () => {
+it.each(['direct', 'wrapped-empty'] as const)('manages the opened Grok Session hooks over vendor ACP (%s response)', async (shape) => {
   await withTempDir('grok-session-hooks-', async directory => {
     const script = writeAcpTestAgentScript({ dir: directory, fileName: 'grok-hooks.mjs', source: `
       import { createInterface } from 'node:readline';
@@ -110,7 +110,7 @@ it('lists and toggles only the hooks of the opened Grok Session over vendor ACP'
         if (method === 'initialize') result = {protocolVersion:1, agentCapabilities:{}, authMethods:[{id:'cached_token',name:'Subscription'}]};
         if (method === 'session/new') result = {sessionId:'native-hook-session'};
         if (method.startsWith('_x.ai/hooks/') && params.sessionId !== 'native-hook-session') throw new Error('Wrong native Session');
-        if (method === '_x.ai/hooks/list') result = {projectTrusted:true, hooks:[{
+        if (method === '_x.ai/hooks/list') result = ${shape === 'wrapped-empty'} ? {result:{projectTrusted:true, hooks:[]}} : {projectTrusted:true, hooks:[{
           name:'global/check:pre_tool_use[0].hooks[0]', sourceDir:'/fixture/hooks', event:'pre_tool_use', disabled,
           command:'/fixture/private-command', pinned:false,
         }]};
@@ -147,6 +147,10 @@ it('lists and toggles only the hooks of the opened Grok Session over vendor ACP'
         const control = createManagedSessionHookControl({ sessionId, operations: session.managedSessionHooks! });
         const hookId = 'global/check:pre_tool_use[0].hooks[0]';
         const initial = await control({ operation: 'list' });
+        if (shape === 'wrapped-empty') {
+          expect(initial).toMatchObject({ ok: true, sessionId, hooks: [] });
+          return;
+        }
         expect(initial).toMatchObject({ ok: true, sessionId, hooks: [{ id: hookId, enabled: true, scope: 'user' }] });
         expect(JSON.stringify(initial)).not.toContain('/fixture/private-command');
         await expect(control({ operation: 'set_enabled', hookId, enabled: false }))

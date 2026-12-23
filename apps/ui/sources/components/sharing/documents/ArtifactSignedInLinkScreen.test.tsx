@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { createHash } from 'node:crypto';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -120,7 +122,9 @@ describe('authenticated template link opening', () => {
         const releasedArtifact = () => ({ v: 1 as const, state: 'released' as const,
             release: BotTemplateReleaseV1Schema.parse({ v: 1, version, releasedAtMs: 1, changelog: '',
                 content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' },
-                    instructions: { markdown: `Grow herbs ${version}` }, skills: [], memoryRules: [],
+                    startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1(`Grow herbs ${version}`), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
                     needs: { software: [], connectedAccounts: [], mcpServers: [] } } }) });
         home = await createPlainArtifactHomeFixture('https://signed-template-reread.test', { currentAccount: true,
             handleRequest: async (path, init) => {
@@ -202,8 +206,10 @@ describe('authenticated template link opening', () => {
     it.each([false, true])('shows the encrypted-Account reason to a Plain opener without offering a copy (effect replay: %s)', async replay => {
         const joinBodies: unknown[] = [];
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
-            content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, instructions: { markdown: 'Grow herbs' },
-                skills: [], memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
+            content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
         const artifact = { v: 1 as const, state: 'released' as const, release };
         const secret = 'c'.repeat(43);
         const dataKey = new Uint8Array(32).fill(9);

@@ -407,7 +407,7 @@ export async function applySqliteMigrations(params: Readonly<{
 export async function applySqliteMigrationsFromEnvironment(params: Readonly<{
   env: NodeJS.ProcessEnv;
   dataDir: string;
-}>): Promise<{ applied: string[] }> {
+}>): Promise<{ applied: string[]; usesSampleMasterSecret: boolean }> {
   if (typeof (globalThis as { Bun?: unknown }).Bun === 'undefined') {
     throw new Error('[sqlite-migrations] explicit SQLite migration requires the Bun runtime');
   }
@@ -427,27 +427,30 @@ export async function applySqliteMigrationsFromEnvironment(params: Readonly<{
     busyTimeoutMs: resolveSqliteMigrationBusyTimeoutMs(databaseUrl),
   });
   try {
-    if (RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS.some(({ name }) => existsSync(join(migrationsDir, name)))) {
+    const irreversibleMigrations = RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS.filter(({ name }) => existsSync(join(migrationsDir, name)));
+    if (irreversibleMigrations.length > 0) {
       // Admission describes the database before the entire staged deployment.
       // Bootstrap has no prior runtime/data to restore; legacy schemas without
       // a ledger are still existing databases and must remain protected.
       const tables = await executor.queryTableNames();
-      const hasAppliedMigrations = tables.has('_prisma_migrations')
-        && (await executor.queryAppliedMigrations()).length > 0;
+      const appliedMigrations = mapAppliedMigrations(tables.has('_prisma_migrations')
+        ? await executor.queryAppliedMigrations()
+        : []);
+      const hasPendingIrreversibleMigration = irreversibleMigrations.some(({ name }) => !appliedMigrations.has(name));
       const hasExistingSchema = [...tables].some((name) => name !== '_prisma_migrations' && !name.startsWith('sqlite_'));
-      if (hasAppliedMigrations || hasExistingSchema) {
+      if (hasPendingIrreversibleMigration && (appliedMigrations.size > 0 || hasExistingSchema)) {
         assertForwardRecoveryCapableUpdater(params.env);
       }
     }
     const { deployServerMigrations } = await import("@/migrations/deployServerMigrations");
-    const results = await deployServerMigrations({
+    const { results, usesSampleMasterSecret } = await deployServerMigrations({
       migrationsDir,
       provider: "sqlite",
       databaseUrl,
       env: params.env,
       deploy: stage => applySqliteMigrations({ executor, migrationsDir: stage.migrationsDir }),
     });
-    return { applied: results.flatMap(result => result.applied) };
+    return { applied: results.flatMap(result => result.applied), usesSampleMasterSecret };
   } finally {
     executor.close();
   }
@@ -456,7 +459,7 @@ export async function applySqliteMigrationsFromEnvironment(params: Readonly<{
 export async function applySqliteMigrationsIfNeeded(params: Readonly<{
   env: NodeJS.ProcessEnv;
   dataDir: string;
-}>): Promise<{ applied: string[] }> {
+}>): Promise<{ applied: string[]; usesSampleMasterSecret?: boolean }> {
   if (typeof (globalThis as { Bun?: unknown }).Bun === 'undefined') {
     return { applied: [] };
   }

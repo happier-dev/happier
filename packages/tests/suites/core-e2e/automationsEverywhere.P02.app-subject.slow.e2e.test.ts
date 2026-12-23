@@ -100,5 +100,5 @@ describe('Automations everywhere: App Action subjects', () => {
       expect(runs.length).toBeLessThanOrEqual(3);
       return runs.length === 3 && runs.every(run => run.state === 'succeeded');
     }, { failFast: true, context: 'Another App starts only the any-App check' });
-  }, 0);
+  });
 });

@@ -242,7 +242,9 @@ describe("W86 Server SQL, Wire & Concurrency Pass #4 (SQLite integration)", () =
             const obs = instrumentTx(tx);
             await acquireSavedSecretCreationAccountsInTx(obs.tx, {
                 accountId: account.id,
-                resources: resourceIds.map(() => ({ accountGrants: [account.id], teamGrants: [], groupGrants: [] })),
+                resources: resourceIds.map(() => ({ accountGrants: [account.id], teamGrants: [], groupGrants: [],
+                    storedContent: { t: 'plain', v: { v: 1, name: 'Fixture', kind: 'token', value: 'test' } },
+                })),
             });
             return { peak: obs.getPeakInFlight() };
         });

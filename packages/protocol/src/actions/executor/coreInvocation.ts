@@ -100,6 +100,8 @@ export type CoreOptions = Readonly<{
       admittedInputSchema?: ActionSpec['inputSchema'];
       discussionPublicationPolicy?: DiscussionPublicationPolicy;
       hostInternal?: boolean;
+      /** The public Review Action entered through its Session Run RPC carrier. */
+      reviewRunRpcCarrier?: true;
       approvalReplay?: boolean;
       /** This private dispatch already holds a concrete address, even if its ID resembles shorthand. */
       sessionTargetLeaf?: boolean;

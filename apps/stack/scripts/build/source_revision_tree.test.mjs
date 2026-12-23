@@ -7,13 +7,14 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import { resolvePnpmCommandInvocation } from '../../../../scripts/workspaces/execPnpmCommand.mjs';
 import { SOURCE_REVISION_TREE_MARKER } from '../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
+import { createHappierTempDir, getHappierTempDirOwnerPath, getHappierTempRoot, removeHappierTempDirAsync } from '../../../../packages/cli-common/tempDirOwnership.mjs';
 import { installNativeAdmissionFixture, buildNativeAdmissionFixtureEnv } from '../testkit/core/native_admission_fixture.mjs';
 import { createAdmissionBroker } from '../utils/proc/admission_broker.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
@@ -23,6 +24,8 @@ import { generateServerClients, installServerGeneratorFixture, readGeneratedClie
 import { deriveOverlayServerClients, resolveSourceRevision, resolveSourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
 import { resolveCliRuntimeLaunchSpec } from '../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
 import { prepareSourceRuntimeReload } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
+import { prepareDevDaemonSourceRuntime } from '../utils/dev/daemon.mjs';
+import { preflightDevServerRestart } from '../utils/dev/server.mjs';
 import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.mjs';
 import { emitSourceRuntimeSourceTimes, parseSourceRuntimeSourceCapturesLine, readSelectedSourceRuntimeRecord } from '../runtime/shared/source_bundle_record.mjs';
 import { prepareSourceTreeRuntimeComponents, prepareStackSourceRevisionTree, releaseStackSourceRevisionTree, releaseStackSourceTrees,
@@ -131,7 +134,7 @@ test('daemon revision trees publish voice graphs at their declared plugin roots 
     `import ${JSON.stringify(ownerUrl('../../../../packages/cli-common/registerSourceRuntime.mjs'))};`);
   await mkdir(join(repoDir, 'apps/cli/scripts'), { recursive: true });
   await writeFile(join(repoDir, 'apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs'),
-    `export { prepareSourceCliPluginUiArtifacts } from ${JSON.stringify(ownerUrl('../../../cli/scripts/prepareSourcePluginUiArtifacts.mjs'))};`);
+    `export * from ${JSON.stringify(ownerUrl('../../../cli/scripts/prepareSourcePluginUiArtifacts.mjs'))};`);
   await mkdir(join(repoDir, 'apps/cli/node_modules'), { recursive: true });
   await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')),
     join(repoDir, 'apps/cli/node_modules/esbuild'), process.platform === 'win32' ? 'junction' : 'dir');
@@ -152,7 +155,7 @@ test('daemon revision trees publish voice graphs at their declared plugin roots 
     await mkdir(join(root, 'src'), { recursive: true });
     const declarationPath = join(repoDir, 'apps/cli/assets/bundled-plugin-manifests', `${directory}.json`);
     await mkdir(dirname(declarationPath), { recursive: true });
-    await writeFile(declarationPath, renderIndexedBundledDeclaration({
+    await writeFile(declarationPath, directory === 'voice-broken' ? '{invalid declaration' : renderIndexedBundledDeclaration({
       summary: { v: 1, declarationDigest: manifest.id, canonicalDeclarationDigest: manifest.id,
         manifest, inputHintsByActionId: {} },
       inputSchema: { valuesByActionId: {} },
@@ -160,8 +163,7 @@ test('daemon revision trees publish voice graphs at their declared plugin roots 
     }));
     await writeFile(join(root, 'package.json'), JSON.stringify({ name, version: '0.0.0', type: 'module', exports }));
     await writeFile(join(root, 'src/index.ts'), 'export {};');
-    await writeFile(join(root, 'src/voice.ts'), directory === 'voice-broken' ? 'export function activate( {'
-      : `import { marker } from '@happier-dev/shared'; export function activate() { return ${JSON.stringify(directory)} + marker; }`);
+    await writeFile(join(root, 'src/voice.ts'), `import { marker } from '@happier-dev/shared'; export function activate() { return ${JSON.stringify(directory)} + marker; }`);
     locators.push({ sourceSpec: { locator: name }, daemonEntryPath: null, manifest });
   }
   const locatorPath = 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts';
@@ -205,12 +207,25 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES = ${JSON.stringify(locator
     diagnostics += String(chunk);
     return stderr(chunk, ...args);
   });
+  const originalFork = childProcess.fork;
+  let heavyweightAdmissions = 0;
+  const observeAdmission = t.mock.method(childProcess, 'fork', (entry, args, options) => {
+    if (entry.endsWith('/utils/proc/proc.mjs') && options?.cwd?.startsWith(fixture.root)) {
+      const invocation = JSON.parse(args[1]);
+      if (invocation.args[1] === '--heavyweight-admission') heavyweightAdmissions++;
+    }
+    return originalFork(entry, args, options);
+  });
+  syncBuiltinESMExports();
   let otherDaemon;
   try {
     ({ daemon: otherDaemon } = await prepare('daemon', otherRevision, 'other-qa'));
   } finally {
+    observeAdmission.mock.restore();
+    syncBuiltinESMExports();
     capture.mock.restore();
   }
+  assert.equal(heavyweightAdmissions, 0, 'retained Plugin UI graphs require zero heavyweight admissions');
   assert.equal(otherDaemon.sourceCapture.revision, otherRevision.revision);
   assert.equal(fs.existsSync(manifestAt(join(sourceRevisionTreesRoot(fixture.path('stacks/other-qa')), otherRevision.base))), false,
     'a cold overlaid daemon publishes UI only in its selected tree');
@@ -240,7 +255,7 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES = ${JSON.stringify(locator
     } });
     if (directory === 'voice-broken') {
       assert.equal(admitted.failure, 'generated_react_native_artifact_missing',
-        'an optional plugin compiler failure stays typed unavailable without refusing the daemon or its healthy siblings');
+        'an invalid optional plugin declaration stays typed unavailable without refusing the daemon or its healthy siblings');
       continue;
     }
     assert.ok(generated, `${directory}: the declaration reader must find its generated manifest`);
@@ -303,7 +318,7 @@ import { resolveInstalledRuntimePackage } from ${JSON.stringify(new URL('../../.
 import { existsSync } from 'node:fs';
 import { appendFile, chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-export async function ensureDaemonSupportArtifact({ stackBaseDir, repoDir, dependencyRootDir }) {
+export async function ensureDaemonSupportArtifact({ stackBaseDir, repoDir, dependencyRootDir, env }) {
   if (existsSync(join(repoDir, 'node_modules/fixture-dep/package.json'))) {
     resolveInstalledRuntimePackage({ packageName: 'fixture-dep', resolveFromPackageJsonPath: join(repoDir, 'apps/cli/package.json'), dereferenceRootDir: dependencyRootDir });
   }
@@ -313,6 +328,10 @@ export async function ensureDaemonSupportArtifact({ stackBaseDir, repoDir, depen
     await mkdir(join(payloadDir, 'tools/unpacked'), { recursive: true });
     await writeFile(join(payloadDir, 'tools/unpacked/happier-cliproxyapi-managed'), '#!/bin/sh\\n# ' + fingerprint + '\\n');
     await chmod(join(payloadDir, 'tools/unpacked/happier-cliproxyapi-managed'), 0o755);
+    if (env.FIXTURE_MISSING_PROCESS_CUSTODY !== '1') {
+      const custody = join(payloadDir, 'tools/unpacked/happier-process-custody');
+      await writeFile(custody, '#!/bin/sh\\nexit 0\\n', { mode: 0o755 });
+    }
     await mkdir(join(payloadDir, 'node_modules/@happier-dev/iroh-native/native'), { recursive: true });
     await writeFile(join(payloadDir, 'node_modules/@happier-dev/iroh-native/native/happier-session-holder'), fingerprint);
     await appendFile(join(stackBaseDir, 'builds.log'), fingerprint + '\\n');
@@ -569,6 +588,65 @@ test('a queued daemon reload leaves its revision available to a second Stack',
     }
   });
 
+test('committed dev prepares both role launchers from the requested source with no bundle publication', async t => {
+  const { fixture, repoDir } = await createRevisionFixture(t, { dirty: false });
+  const gitIn = async (...args) => (await promisify(execFile)('git', ['-C', repoDir, ...args])).stdout.trim();
+  const serverDir = join(repoDir, 'apps/server');
+  const main = join(serverDir, 'sources/main.light.ts');
+  const cli = join(repoDir, 'apps/cli/src/index.ts');
+  const smoke = join(repoDir, 'apps/stack/scripts/runtime/launch/smokeSourceRuntimeReload.mjs');
+  await mkdir(dirname(smoke), { recursive: true });
+  await writeFile(smoke, `import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+const { components: { server } } = JSON.parse(process.argv[2]);
+if (!server.env.HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR) throw new Error('trial has no private transform cache');
+await writeFile(join(server.env.HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR, 'fixture-booted'), server.entrypoint);
+`);
+  await gitIn('add', '--', smoke);
+  await writeFile(cli, 'export const marker = "first";');
+  await writeFile(main, 'export const marker = "first";');
+  await gitIn('commit', '-qam', 'first role source');
+  const first = await gitIn('rev-parse', 'HEAD');
+  await writeFile(cli, 'export const marker = "second";');
+  await writeFile(main, 'export const marker = "second";');
+  await gitIn('commit', '-qam', 'second role source');
+  const second = await gitIn('rev-parse', 'HEAD');
+  await writeFile(cli, 'export const marker = "draft";');
+  await writeFile(main, 'export const marker = "draft";');
+
+  const env = { ...process.env, HAPPIER_STACK_RUNTIME_MODE: 'committed', HAPPIER_DB_PROVIDER: 'pglite',
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: join(repoDir, 'manual-payload') };
+  const logger = { log() {}, error() {} };
+  const prepare = async (label, rev) => {
+    const stackBaseDir = fixture.path(`stacks/${label}`);
+    const sourceRuntimeOptions = { repoDir, stackBaseDir, committed: true,
+      sourceRevision: { rev }, signal: t.signal, logger };
+    const daemon = await prepareDevDaemonSourceRuntime({ sourceRuntimeOptions, env }, { logger });
+    const { sourceRuntimeLaunchSpec: server } = await preflightDevServerRestart({ sourceRuntimeOptions,
+      serverComponentName: 'happier-server-light', serverDir, serverEnv: { ...env } });
+    assert.equal(server.sourceCapture.revision, rev);
+    const serverRecord = JSON.parse(await readFile(join(server.serverDir, '../../source-bundle.json'), 'utf8'));
+    const daemonRecord = JSON.parse(await readFile(join(daemon.launch.cliDir, '../../source-bundle.json'), 'utf8'));
+    assert.equal(daemonRecord.sourceCapture.revision, rev);
+    const cache = serverRecord.env.HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR;
+    assert.equal(cache, join(serverRecord.sourceTree.dir, '.happier-tsx-cache'));
+    assert.equal(await readFile(join(cache, 'fixture-booted'), 'utf8'), serverRecord.entrypoint);
+    assert.equal(server.env.HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR, cache);
+    for (const record of [serverRecord, daemonRecord]) {
+      assert.equal(dirname(record.sourceTree.dir), join(stackBaseDir, 'source-runtime'));
+      const sourceFile = record === serverRecord ? 'apps/server/sources/main.light.ts' : 'apps/cli/src/index.ts';
+      assert.equal(await readFile(join(record.sourceTree.dir, sourceFile), 'utf8'), `export const marker = "${label}";`);
+    }
+  };
+  await prepare('first', first);
+  await prepare('second', second);
+  const bundles = await readdir(fixture.path('stacks/source-bundles')).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return [];
+  });
+  assert.equal(bundles.some(name => /^(?:bundle|runtime)-/.test(name)), false);
+});
+
 test('a cold source reload prepares one shared base for the server and daemon', async t => {
   const { fixture, repoDir } = await createRevisionFixture(t);
   const descriptor = await resolveSourceTreeRevision({ repoDir, treesRoot: fixture.path('trees'),
@@ -686,6 +764,39 @@ test('an overlay changed during description refuses before its bytes are shipped
   await writeFile(join(repoDir, path), 'export const marker = "changed-during-description";');
   await assert.rejects(writeSourceRevisionDescriptor({ repoDir, identity, fullTree: true,
     outputDir: fixture.path('descriptors') }), { code: 'BUILD_INPUTS_CHANGED' });
+});
+
+test('describing a revision retires interrupted input staging and retains a live producer', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const { fixture, repoDir } = await createRevisionFixture(t, { dirty: false });
+  const scratch = fixture.path('scratch');
+  await mkdir(scratch);
+  withPatchedProcessEnv(t, { TMPDIR: scratch });
+  const purpose = 'hstack-revision-inputs';
+  const live = createHappierTempDir({ root: scratch, purpose, lifetime: 'process' });
+  t.after(() => removeHappierTempDirAsync(live));
+  const tempOwner = new URL('../../../../packages/cli-common/tempDirOwnership.mjs', import.meta.url);
+  const interrupted = childProcess.spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { createHappierTempDir } from ${JSON.stringify(tempOwner.href)};
+    const directory = createHappierTempDir({ root: process.argv[1], purpose: process.argv[2], lifetime: 'process' });
+    writeFileSync(join(directory, 'package.json'), '{}');
+    writeFileSync(1, directory);
+    process.kill(process.pid, 'SIGKILL');
+  `, scratch, purpose], { encoding: 'utf8' });
+  assert.equal(interrupted.signal, 'SIGKILL', interrupted.stderr);
+  const abandoned = interrupted.stdout;
+  assert.equal(await readFile(join(abandoned, 'package.json'), 'utf8'), '{}');
+
+  const identity = await resolveSourceRevisionIdentity({ repoDir });
+  const descriptor = await writeSourceRevisionDescriptor({ repoDir, identity, outputDir: fixture.path('descriptors') });
+  assert.ok((await lstat(descriptor)).isFile());
+  await assert.rejects(lstat(abandoned), { code: 'ENOENT' });
+  await assert.rejects(lstat(getHappierTempDirOwnerPath(abandoned)), { code: 'ENOENT' });
+  assert.deepEqual((await readdir(getHappierTempRoot(scratch))).sort(),
+    [basename(live), basename(getHappierTempDirOwnerPath(live))].sort());
 });
 
 // HEAD moves every few minutes on the shared checkout. A reload at a newer commit
@@ -1250,6 +1361,21 @@ test('managed QA reloads share authored bases and the producer keeps its compile
   assert.equal(select('agent-qa-sample', { HAPPIER_STACK_QA_DAEMON_TARGETS: 'worker', HAPPIER_STACK_SOURCE_TREES: '0' }), false);
   assert.equal(select('agent-qa-sample', { HAPPIER_STACK_SOURCE_TREES: '1' }), true);
   assert.equal(select('repo-producer', { HAPPIER_STACK_SOURCE_TREES: '1' }), true);
+});
+
+test('a source daemon tree without its process custody executable cannot be published', { skip: process.platform !== 'linux' }, async t => {
+  const { fixture, repoDir } = await createRevisionFixture(t);
+  const stackBaseDir = fixture.path('stacks/qa');
+  const revision = await resolveSourceTreeRevision({ repoDir, treesRoot: sourceRevisionTreesRoot(stackBaseDir),
+    outputDir: fixture.path('descriptors') });
+  await assert.rejects(prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir, descriptorPath: revision.descriptorPath,
+    components: [{ component: 'daemon' }], logger: { error() {} },
+    env: { ...process.env, FIXTURE_MISSING_PROCESS_CUSTODY: '1' },
+  }), { code: 'source_tree_native_support_incomplete' });
+  const stackSourceDir = join(stackBaseDir, 'source-runtime');
+  for (const name of (await readdir(stackSourceDir)).filter(name => name.startsWith('tree-daemon-'))) {
+    assert.equal(fs.existsSync(join(stackSourceDir, name, 'source-bundle.json')), false);
+  }
 });
 
 // r1116b: the source daemon's canonical Voice loader found no packaged runtime

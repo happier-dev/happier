@@ -87,7 +87,7 @@ function AddressedProjectSourceEntry({ serverId, sourceId }: Readonly<{ serverId
   return <ItemList>
     {state.resolution.kind === 'resolving'
       ? <SurfaceStateCard kind="loading" title={t('projects.sources.loading')} />
-      : <SurfaceStateCard kind="unavailable" title={t('projects.sources.unavailable')} reason={t('projects.sources.unavailableBody')} />}
+      : <SurfaceStateCard replacesContent kind="unavailable" title={t('projects.sources.unavailable')} reason={t('projects.sources.unavailableBody')} />}
   </ItemList>;
 }
 

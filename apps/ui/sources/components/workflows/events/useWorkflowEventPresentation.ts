@@ -23,7 +23,7 @@ import type { ExecutionRunHeaderReference } from '@/sync/runtime/executionRuns/e
 import type { WorkflowActivityFact } from '@/sync/domains/workflows/workflowActivityTypes';
 import type { WorkflowActivityProjection } from '@/sync/engine/workflows/workflowActivityProjection';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { formatWorkflowMachineEventTitle, readWorkflowEventSessionId, readWorkflowEventStartedRuns } from './workflowEventFacts';
+import { formatWorkflowMachineEventTitle, readWorkflowEventSessionId, readWorkflowEventStartedRuns, readWorkflowEventWorkflowRunId } from './workflowEventFacts';
 import { createMachineExecutionRunRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -108,6 +108,7 @@ export function useWorkflowEventPresentation(
   active = false,
   showDetails = false,
   eventName: string | null = null,
+  sourceTitle?: string | null,
 ): WorkflowEventPresentation | null {
   const lifetime = useActiveServerAccountScopeLifetime();
   const serverId = scope?.serverId ?? null;
@@ -173,17 +174,13 @@ export function useWorkflowEventPresentation(
     areServerAccountScopesEqual(scope, lifetime?.scope) ? lifetime : null,
     active && showDetails,
   );
-  const needsRun = fact?.kind === 'run' && executionSource === null;
-  const run = useWorkflowRun(needsRun ? fact.runId : null, {
+  const runId = readWorkflowEventWorkflowRunId(fact);
+  const run = useWorkflowRun(runId, {
     scope,
-    enabled: needsRun,
   });
-  const workflowName =
-    run === null
-      ? null
-      : formatWorkflowRunDisplayName(
-          resolveWorkflowRunDisplayName(run.metadata),
-        );
+  const runState = fact?.kind === 'run' && fact.coverage !== 'retained_cause' ? fact.state : run?.summary?.state;
+  const workflowName = run === null && !sourceTitle ? null
+    : formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(run?.metadata, undefined, sourceTitle), runState);
   return React.useMemo((): WorkflowEventPresentation | null => {
     if (fact === undefined) return null;
     const runsStarted = retainedRuns === undefined ? NO_RUNS : readWorkflowEventStartedRuns(fact, retainedRuns);

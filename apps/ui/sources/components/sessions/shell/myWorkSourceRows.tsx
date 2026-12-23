@@ -7,7 +7,7 @@ import {
     compileSessionListFilterV1, type SessionListFilterFactsV1, type SessionListFilterV1,
 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 
-import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { readArtifactTitleProjection } from '@/components/artifacts/useArtifactTitleProjections';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -21,7 +21,7 @@ import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDispla
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
-import { useCompactRowMarkPx } from '@/components/ui/lists/collection/CollectionRowContent';
+import { useCompactRowIdentityMetrics } from '@/components/ui/lists/collection/CollectionRowContent';
 import { Typography } from '@/constants/Typography';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -77,13 +77,13 @@ const ReviewWorkRow = React.memo(function ReviewWorkRow({ review, run, showKindM
         ? createWorkflowRunListRowRoute(runRow, run.serverId) : createWorkflowRunRoute(run.runId, run.serverId);
     const title = review.openedTitle || t('detailsSurface.review.title');
     const age = useSessionRowActivityAge(item.updatedAt);
-    const href = artifactViewRoute(item.reviewId, { serverId: scope.serverId });
-    // The Discussion and Session rows beside it draw theirs at this size; a page Item would grow a bare glyph to its own.
-    const markPx = useCompactRowMarkPx();
+    const href = reviewViewRoute(item.reviewId, { serverId: scope.serverId });
+    const { markSize, slotSize } = useCompactRowIdentityMetrics();
     return <WorkspaceDestinationRow href={href} entityTitle={title} entityItem={{ kind: 'artifact', scope, artifactId: item.reviewId }}>
         <Item {...SESSION_LIST_GROUP_ROW_PROPS} testID={`my-work-review:${item.reviewId}`} title={title} density="compact" showDivider={false} showChevron={false}
+            iconBoxSize={slotSize}
             icon={showKindMark ? <View testID={`my-work-review:${item.reviewId}:kind-mark`}>
-                <Icon name="check-square" size={markPx} />
+                <Icon name="check-square" size={markSize} />
             </View> : undefined}
             subtitle={reviewRowFact(item) ? <ReviewRowFactText item={item} suffix={reviewSubjectLabel(item.subjectKind)} /> : reviewSubjectLabel(item.subjectKind)}
             detail={age} detailStyle={styles.age} detailTestID={`my-work-review:${item.reviewId}:age`}
@@ -94,6 +94,11 @@ const ReviewWorkRow = React.memo(function ReviewWorkRow({ review, run, showKindM
         />
     </WorkspaceDestinationRow>;
 });
+
+/** Whether a mixed source has not yet given its first answer: the list then shows its one loading scene. */
+export function isMyWorkFirstAnswerPending(sources: readonly MyWorkSourceState[]): boolean {
+    return sources.some(state => sourcePresentation(state).kind === 'initial_loading');
+}
 
 function sourcePresentation(state: MyWorkSourceState): SessionListQueryPresentation {
     const snapshot = state.snapshot;
@@ -214,7 +219,6 @@ export function projectMyWorkSourceStatuses(input: Readonly<{
     controller: Pick<SessionListViewFilterController,
         'filters' | 'defaultFilters' | 'viewContext' | 'includeInactive' | 'resetFilters' | 'setIncludeInactive'>;
     isDataActive: () => boolean;
-    showEmpty: boolean;
 }>): MixedWorkVirtualizedRows['statuses'] {
     const statuses: SessionListVirtualizedNode[] = [];
     for (const [serverId, resolution] of input.unboundHomes) {
@@ -228,7 +232,12 @@ export function projectMyWorkSourceStatuses(input: Readonly<{
     for (const state of input.sources) {
         const presentation = sourcePresentation(state);
         const count = state.snapshot.items?.length ?? 0;
-        if (presentation.kind === 'ready' && presentation.complete && (count > 0 || !input.showEmpty)) continue;
+        // A kind with nothing to show and nothing to do draws no line: the list's one loading scene, then its one
+        // empty scene, speak for it (a first answer still pending is that loading scene, never a skeleton per kind).
+        // A line stays only where it names a next step or a change over retained rows.
+        if (presentation.kind === 'initial_loading') continue;
+        if (presentation.kind === 'ready' && presentation.complete) continue;
+        if (presentation.kind === 'refreshing' && count === 0) continue;
         const { binding, retry, loadMore } = state.source;
         const { controller, isDataActive } = input;
         const id = `my-work-source:${state.kind}:${binding.serverId}`;

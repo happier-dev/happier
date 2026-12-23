@@ -367,7 +367,8 @@ const WorkflowsColumnList = React.memo(function WorkflowsColumnList(props: Reado
     return <CollectionList
         testID="workflows-column:list"
         surface={props.surface}
-        title={t('workflows.title')}
+        // Events has no saved spaces to name, so the column says what it lists (bxw Scene 2 `events-event`).
+        title={eventsShown ? t('workflows.tabs.events') : t('workflows.title')}
         {...(activeChrome?.titleControl ? { titleControl: activeChrome.titleControl } : {})}
         search={activeChrome?.search ?? null}
         titleAccessory={<View testID="workflows-column:view-band" style={styles.viewBand}>{viewSwitch}</View>}
@@ -548,7 +549,7 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
         {/* A retained link to another Home's trigger keeps that Home's own list and editor. */}
         {readSessionRouteServerId(params) ? (
             <React.Suspense fallback={null}>
-                <LazyAccountTriggersSection answersLink={false} />
+                <LazyAccountTriggersSection />
             </React.Suspense>
         ) : null}
         {split.sharedWithYou.length > 0 ? <>
@@ -661,7 +662,9 @@ function ColumnBuiltins(props: Readonly<{ selectedDefinitionId: string | null; i
                 const href = createWorkflowDefinitionRoute(entry.id);
                 return <CollectionNavigationRow key={entry.id} href={href} testID={`workflows-column:builtin:${entry.id}`}
                     rowRole="item"
-                    title={tLoose(entry.titleKey)} icon={<WorkflowBuiltinMark icon={entry.icon} />} selected={props.selectedDefinitionId === entry.id}
+                    title={tLoose(entry.titleKey)}
+                    icon={<WorkflowBuiltinMark icon={entry.icon} size={HAPPIER_COLLECTION_LIST_METRICS.rowGlyph} />}
+                    selected={props.selectedDefinitionId === entry.id}
                     onPress={() => router.push(href as never)} />;
             })}
         </CollectionRows>

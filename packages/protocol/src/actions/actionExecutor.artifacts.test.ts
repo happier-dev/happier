@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ActionIdSchema, type ActionId } from './actionIds.js';
@@ -244,8 +246,10 @@ describe('ordinary Artifact Actions', () => {
         actionCaller: { kind: 'session', sessionId: 'requesting-session', starterDepth: 0, turnDepth: 0 } } }).required).toBe(true);
   });
   it.each(['draft', 'released'] as const)('deletes an owned template %s through the existing Action on every caller surface', async state => {
-    const content = { v: 1, identity: { name: 'Helper', description: 'Reusable helper' }, instructions: { markdown: 'Help with work.' },
-      memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } };
+    const content = { v: 1, identity: { name: 'Helper', description: 'Reusable helper' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Helper', instructions: roleInstructionsFromTextV1('Help with work.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+      memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } };
     const template = BotTemplateArtifactV1Schema.parse(state === 'draft'
       ? { v: 1, state, sourceSessionRef: { serverId: 'home', sessionId: 'source' },
         releaseArtifactId: '22222222-2222-4222-8222-222222222222', content, candidates: { memoryRules: [], skills: [] } }
@@ -269,6 +273,14 @@ describe('ordinary Artifact Actions', () => {
         expect(await recipientExecutor.execute('artifact.delete', { artifactId: initial.artifactId, expectedRevision: initial.revision }, context))
           .toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
         expect(recipient.read()).toEqual(shared);
+      }
+      const { ownerAccountId: _owner, ...unowned } = initial;
+      for (const canDelete of [true, false]) {
+        const team = openedArtifactBoundary({ ...unowned, access: 'admin', owner: { kind: 'team', teamId: 'team' }, canManageGrants: canDelete, canDelete });
+        const deleted = await createActionExecutor({ artifactAction: team.action })
+          .execute('artifact.delete', { artifactId: initial.artifactId, expectedRevision: initial.revision }, context);
+        expect(deleted).toMatchObject(canDelete ? { ok: true } : { ok: false, errorCode: 'artifact_kind_internal' });
+        expect(team.read() === null).toBe(canDelete);
       }
     }
   });
@@ -732,5 +744,138 @@ describe('ordinary Artifact Actions', () => {
       expectedRevision: { headerVersion: 2, bodyVersion: 2 }, nextRevision: { headerVersion: 3, bodyVersion: 3 } });
     expect(header.previewSteps).toEqual(['Historical step']);
     expect(header.revision).toEqual({ headerVersion: 3, bodyVersion: 3 });
+  });
+});
+
+describe('documents that can start work, saved by an Agent or an external MCP client', () => {
+  const artifactId = '11111111-1111-4111-8111-111111111111';
+  const waived = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: Object.fromEntries(
+    ['artifact.create', 'artifact.update', 'artifact.publish_from_file', 'artifact.revisions.restore']
+      .map(id => [id, ['agent', 'mcp', 'plugin', 'ui']]).concat([['approval.request.decide', ['agent']]])) });
+  const callers = {
+    agent: { surface: 'agent', authority: 'account_automation', defaultSessionId: 'session-1', defaultSessionMachineId: 'machine-1',
+      actionCaller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 }, callerPermissionMode: 'default',
+      actionRequestId: 'request-1', sessionInputSource: { sourceSessionId: 'session-1', sourceTurnId: 'turn-1', via: 'action' } },
+    // A step of a Workflow, whoever wrote and started it.
+    workflow: { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId: 'run-1' } },
+    mcp: { surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' } },
+    plugin: { surface: 'plugin', authority: 'account_automation', actionCaller: { kind: 'plugin', pluginId: 'acme.notes' } },
+    person: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
+  } as const satisfies Record<string, ActionExecutorContext>;
+  const kinds = [
+    ['workflow-definition.v1', 'workflow.definition.create', 'workflow.definition.update'],
+    ['role.v1', 'roles.create', 'roles.update'],
+    ['launch-profile.v1', 'launch_profiles.create', 'launch_profiles.save'],
+    ['crew.v1', 'crews.create', 'crews.update'],
+  ] as const;
+
+  /** The keyholding Artifact store is the boundary: it opens the stored document and records each write. */
+  function setup(kind: string) {
+    const writes: string[] = [];
+    const requests = new Map<string, unknown>();
+    const revision = { headerVersion: 2, bodyVersion: 2 };
+    const executor = createActionExecutor({ randomUUID: () => '44444444-4444-4444-8444-444444444444',
+      artifactAction: async ({ actionId }) => {
+        if (actionId === 'artifact.get') return { artifact: { ...usageNoticeArtifact(), artifactId, revision,
+          header: ArtifactHeaderMetadataV1Schema.parse({ kind, title: 'Release' }), body: '{}' } };
+        writes.push(actionId);
+        return { artifactId, revision: { headerVersion: 3, bodyVersion: 3 } };
+      },
+      approvalsCreate: async ({ request, prepareNewRequest }) => {
+        const saved = await prepareNewRequest?.('ask-1') ?? request;
+        requests.set('ask-1', saved);
+        return { artifactId: 'ask-1', request: saved };
+      },
+      approvalsGet: async ({ artifactId: id }) => requests.get(id) ?? null,
+      approvalsUpdate: async ({ artifactId: id, request }) => { requests.set(id, request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      readActionsSettings: () => waived });
+    const run = (caller: keyof typeof callers, actionId: ActionId, input: unknown) => executor.execute(actionId, input, {
+      ...callers[caller], runtimeAccountId: 'owner', expectedAccountId: 'owner', serverId: 'home', actionsSettings: waived });
+    return { writes, requests, revision, run };
+  }
+  const workflowBody = (change: Record<string, unknown>) => JSON.stringify({ kind: 'workflow-definition.v1',
+    definition: { version: 1, ...change, blocks: [] } });
+
+  it.each([
+    ['agent', 'a looser approval profile', { approvalProfileId: 'builtin:allow-everything' }],
+    ['agent', 'a wider permission', { permissionMode: 'yolo' }],
+    ['mcp', 'a looser approval profile', { approvalProfileId: 'builtin:allow-everything' }],
+  ] as const)('refuses an update by %s that saves a Workflow with %s after the Ask was waived', async (caller, _what, change) => {
+    const { run, writes, revision } = setup('workflow-definition.v1');
+    expect(await run(caller, 'artifact.update', { artifactId, expectedRevision: revision,
+      header: { kind: 'workflow-definition.v1', title: 'Release' }, body: workflowBody(change) }))
+      .toMatchObject({ ok: false, errorCode: 'artifact_typed_action_required', details: { actionId: 'workflow.definition.update' } });
+    expect(writes).toEqual([]);
+  });
+
+  it.each(kinds)('sends an Agent and an MCP client to the own Actions of %s for each generic write', async (kind, create, update) => {
+    for (const caller of ['agent', 'mcp'] as const) {
+      const { run, writes, revision } = setup(kind);
+      const header = { kind, title: 'Release' };
+      expect(await run(caller, 'artifact.create', { header, body: '{}' })).toMatchObject({ ok: false, details: { kind, actionId: create } });
+      expect(await run(caller, 'artifact.create', { header, body: '{}', owner: { kind: 'team', teamId: 'team-1' } }))
+        .toMatchObject({ ok: false, details: { actionId: create }, error: `Use ${create} to save this kind of document.` });
+      expect(await run(caller, 'artifact.publish_from_file', { path: 'release.json', kind })).toMatchObject({ ok: false, details: { actionId: create } });
+      expect(await run(caller, 'artifact.update', { artifactId, expectedRevision: revision, header, body: '{}' }))
+        .toMatchObject({ ok: false, details: { actionId: update } });
+      // The stored document decides, not only the kind the write names.
+      expect(await run(caller, 'artifact.update', { artifactId, expectedRevision: revision, header: { kind: 'markdown', title: 'Release' }, body: '{}' }))
+        .toMatchObject({ ok: false, details: { actionId: update } });
+      expect(writes).toEqual([]);
+    }
+  });
+
+  it('keeps the person when an Agent files the request itself and may decide requests', async () => {
+    const { run, writes, requests, revision } = setup('workflow-definition.v1');
+    const header = { kind: 'workflow-definition.v1', title: 'Release' };
+    const request = { summary: 'Save the release Workflow', createdBy: { surface: 'agent', sessionId: 'session-1' } };
+    expect(await run('agent', 'approval.request.create', { ...request, actionId: 'artifact.update',
+      actionArgs: { artifactId, expectedRevision: revision, header, body: '{}' } }))
+      .toMatchObject({ ok: false, errorCode: 'artifact_typed_action_required' });
+    expect(requests.size).toBe(0);
+    const asked = await run('agent', 'approval.request.create', { ...request, actionId: 'artifact.revisions.restore',
+      actionArgs: { artifactId, bodyVersion: 1, expectedRevision: revision } });
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { artifactId: 'ask-1' } });
+    expect(requests.get('ask-1')).toMatchObject({ deciderRequirement: 'person' });
+    expect(await run('agent', 'approval.request.decide', { artifactId: 'ask-1', decision: 'approve' }))
+      .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(writes).toEqual([]);
+  });
+
+  it('treats a Workflow step like an Agent', async () => {
+    const { run, writes, revision } = setup('role.v1');
+    expect(await run('workflow', 'artifact.update', { artifactId, expectedRevision: revision, header: { kind: 'role.v1', title: 'Release' }, body: '{}' }))
+      .toMatchObject({ ok: false, details: { actionId: 'roles.update' } });
+    expect(writes).toEqual([]);
+  });
+
+  it.each(['agent', 'mcp'] as const)('asks a person before %s restores an earlier Workflow, although the Ask was waived', async caller => {
+    const { run, writes, requests, revision } = setup('workflow-definition.v1');
+    const asked = await run(caller, 'artifact.revisions.restore', { artifactId, bodyVersion: 1, expectedRevision: revision });
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'ask-1' } });
+    expect(writes).toEqual([]);
+    expect(requests.get('ask-1')).toMatchObject({ actionId: 'artifact.revisions.restore', deciderRequirement: 'person' });
+  });
+
+  it('keeps a person’s and a plugin’s saves, a person’s restore, and an Agent’s ordinary documents', async () => {
+    for (const caller of ['person', 'plugin'] as const) for (const [kind] of kinds) {
+      const { run, writes, revision } = setup(kind);
+      const header = { kind, title: 'Release' };
+      const created = await run(caller, 'artifact.create', { header, body: '{}' });
+      expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { artifactId } });
+      expect(await run(caller, 'artifact.update', { artifactId, expectedRevision: revision, header, body: '{}' })).toMatchObject({ ok: true, result: { artifactId } });
+      if (caller === 'person') expect(await run(caller, 'artifact.revisions.restore', { artifactId, bodyVersion: 1, expectedRevision: revision }))
+        .toMatchObject({ ok: true, result: { artifactId } });
+      expect(writes).toEqual(['artifact.create', 'artifact.update', ...(caller === 'person' ? ['artifact.revisions.restore'] : [])]);
+    }
+    const { run, writes, revision } = setup('markdown');
+    const header = { kind: 'markdown', title: 'Notes' };
+    for (const [id, input] of [['artifact.create', { header, body: 'Notes' }],
+      ['artifact.update', { artifactId, expectedRevision: revision, header, body: 'Notes' }],
+      ['artifact.revisions.restore', { artifactId, bodyVersion: 1, expectedRevision: revision }]] as const) {
+      expect(await run('agent', id, input)).toMatchObject({ ok: true, result: { artifactId } });
+    }
+    expect(writes).toEqual(['artifact.create', 'artifact.update', 'artifact.revisions.restore']);
   });
 });

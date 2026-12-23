@@ -92,6 +92,28 @@ Notes:
   - Serve UI under `/ui`: set `HAPPIER_SERVER_UI_PREFIX=/ui`.
 - It does not install a managed host service. Upgrades happen when the container is restarted after pulling a new image tag.
 
+### Master secret
+
+For a new deployment using one of the explicit master-secret examples below,
+generate a value once and put it in your deployment's private `.env` file or
+secret manager. To create a new `.env` file in the current directory:
+
+```bash
+(umask 077; set -C; secret=$(openssl rand -hex 32) && printf 'HANDY_MASTER_SECRET=%s\n' "$secret" > .env)
+```
+
+This command preserves any existing `.env` file. For the `docker run` examples, read
+the generated value into your shell:
+
+```bash
+HANDY_MASTER_SECRET="$(sed -n 's/^HANDY_MASTER_SECRET=//p' .env)"
+export HANDY_MASTER_SECRET
+```
+
+Reuse the stored value on every restart and replica. For an existing Home,
+keep its configured value and follow the [rotation guidance](/self-hosting/env#server-key-rotation)
+if it was installed with the old documented sample.
+
 ### Prebuilt image: use Postgres (full flavor)
 
 The `relay-server` image is built from the same server runtime and can run full flavor too — you just override the defaults. Postgres is the external database supported by the prebuilt image.
@@ -118,7 +140,7 @@ services:
       HAPPIER_SERVER_FLAVOR: full
       HAPPIER_DB_PROVIDER: postgres
       DATABASE_URL: postgresql://happier:change-me@db:5432/happier
-      HANDY_MASTER_SECRET: change-me-to-a-long-random-string
+      HANDY_MASTER_SECRET: "${HANDY_MASTER_SECRET:?Set HANDY_MASTER_SECRET in .env to a generated value}"
       HAPPIER_FILES_BACKEND: local
       HAPPIER_SERVER_LIGHT_DATA_DIR: /data/happier
     volumes:
@@ -415,10 +437,11 @@ configuration or S3 access, and restart the container.
 ### Full flavor (Postgres)
 
 ```bash
+: "${HANDY_MASTER_SECRET:?Load your generated HANDY_MASTER_SECRET first}" &&
 docker run --rm -p 53288:53288 \
   -e PORT=53288 \
   -e DATABASE_URL='postgresql://user:pass@db:5432/happier?sslmode=require' \
-  -e HANDY_MASTER_SECRET='change-me-to-a-long-random-string' \
+  -e HANDY_MASTER_SECRET \
   -e HAPPIER_FILES_BACKEND=s3 \
   -e S3_HOST='s3.example.com' \
   -e S3_BUCKET='happier-public' \
@@ -438,11 +461,12 @@ if the target has not yet applied
 `20260729102000_add_voice_conversation_grant_provenance`.
 
 ```bash
+: "${HANDY_MASTER_SECRET:?Load your generated HANDY_MASTER_SECRET first}" &&
 docker run --rm -p 53288:53288 \
   -e PORT=53288 \
   -e HAPPIER_DB_PROVIDER=mysql \
   -e DATABASE_URL='mysql://user:pass@db:3306/happier' \
-  -e HANDY_MASTER_SECRET='change-me-to-a-long-random-string' \
+  -e HANDY_MASTER_SECRET \
   -e HAPPIER_FILES_BACKEND=s3 \
   -e S3_HOST='s3.example.com' \
   -e S3_BUCKET='happier-public' \
@@ -455,10 +479,20 @@ docker run --rm -p 53288:53288 \
 
 Production note: remove `--rm` and add `--restart unless-stopped` (or your platform’s equivalent), and prefer `--env-file` over long `-e ...` lists.
 
-Example:
+For a new Home, create a private `.env` with a generated master secret and the
+server template. Run this from the repository root:
 
 ```bash
-cp apps/server/.env.example .env
+(umask 077; set -C; secret=$(openssl rand -hex 32) &&
+  { printf 'HANDY_MASTER_SECRET=%s\n' "$secret" && cat apps/server/.env.example; } > .env)
+```
+
+If you already created `.env` in [Master secret](#master-secret), add the remaining
+template settings to that file. Fill in the database, storage, and authentication
+settings for your deployment. For an existing Home, use its existing private
+environment file.
+
+```bash
 docker run --env-file .env -p 3005:3005 happier-server
 ```
 
@@ -467,10 +501,11 @@ docker run --env-file .env -p 3005:3005 happier-server
 If you don’t want S3/Minio, you can store public files on local disk:
 
 ```bash
+: "${HANDY_MASTER_SECRET:?Load your generated HANDY_MASTER_SECRET first}" &&
 docker run --rm -p 53288:53288 \
   -e PORT=53288 \
   -e DATABASE_URL='postgresql://user:pass@db:5432/happier?sslmode=require' \
-  -e HANDY_MASTER_SECRET='change-me-to-a-long-random-string' \
+  -e HANDY_MASTER_SECRET \
   -e HAPPIER_FILES_BACKEND=local \
   -e HAPPIER_SERVER_LIGHT_DATA_DIR=/data/happier \
   -v happier-server-data:/data/happier \
@@ -542,7 +577,7 @@ services:
     environment:
       PORT: "53288"
       DATABASE_URL: postgresql://happier:change-me@db:5432/happier
-      HANDY_MASTER_SECRET: change-me-to-a-long-random-string
+      HANDY_MASTER_SECRET: "${HANDY_MASTER_SECRET:?Set HANDY_MASTER_SECRET in .env to a generated value}"
       HAPPIER_FILES_BACKEND: local
       HAPPIER_SERVER_LIGHT_DATA_DIR: /data
       # Single-container mode: leave SERVER_ROLE unset (defaults to "all")
@@ -580,7 +615,7 @@ services:
       PORT: "53288"
       HAPPIER_DB_PROVIDER: mysql
       DATABASE_URL: mysql://root:change-me@db:3306/happier
-      HANDY_MASTER_SECRET: change-me-to-a-long-random-string
+      HANDY_MASTER_SECRET: "${HANDY_MASTER_SECRET:?Set HANDY_MASTER_SECRET in .env to a generated value}"
       HAPPIER_FILES_BACKEND: local
       HAPPIER_SERVER_LIGHT_DATA_DIR: /data
     volumes:
@@ -857,11 +892,16 @@ The image declares a named non-root user. Set numeric `runAsUser: 1000` and `run
 docker run --rm --entrypoint id YOUR_PINNED_IMAGE
 ```
 
-Copy the examples locally and edit `config.yaml` for your public server and web-app URLs. Configure your namespace in your current `kubectl` context, then create `happier-server-env` from a private env file containing:
+Copy the examples locally and edit `config.yaml` for your public server and web-app URLs. For a new Home, create a private `server.env` with a generated master secret:
+
+```bash
+(umask 077; set -C; secret=$(openssl rand -hex 32) && printf 'HANDY_MASTER_SECRET=%s\n' "$secret" > server.env)
+```
+
+Add the following settings alongside the generated `HANDY_MASTER_SECRET` and fill in the values for your deployment. For an existing Home, use its current `server.env` or retained secret configuration.
 
 ```dotenv
 DATABASE_URL=postgresql://happier:YOUR_PASSWORD@postgres.example.com:5432/happier?sslmode=require
-HANDY_MASTER_SECRET=YOUR_LONG_RANDOM_SECRET
 S3_HOST=s3.example.com
 S3_PORT=443
 S3_USE_SSL=true
@@ -874,6 +914,8 @@ S3_SECRET_KEY=YOUR_SECRET_KEY
 Keep the master secret stable and backed up. Add your authentication policy from [Server Auth](/self-hosting/auth), including OIDC settings if you use an IdP. Keep this env file out of Git. Use your platform's secret manager to populate the same Kubernetes Secret if preferred. Do not put conflicting topology keys in the Secret: `envFrom` loads it after the ConfigMap, so it takes precedence.
 
 For development 0.3 binary Artifacts, also provision a separate private bucket and set `S3_PRIVATE_BUCKET`; it must have no anonymous-access policy and must differ from `S3_BUCKET`. Public uploads can still work without it, but private Artifact storage remains unavailable. See [file storage configuration](/self-hosting/env#storage-backends).
+
+Configure your namespace in your current `kubectl` context, then create `happier-server-env` from the completed env file:
 
 ```bash
 kubectl create secret generic happier-server-env --from-env-file=server.env

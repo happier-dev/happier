@@ -12,7 +12,9 @@ import {
 } from '@/sync/domains/plugins/ui/reactNativeRuntime';
 import {
     areServerAccountScopesEqual,
+    readServerAccountScopeOwnerLifetime,
     type ServerAccountScope,
+    type ServerAccountScopeLifetime,
 } from '@/sync/domains/scope/serverAccountScope';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import {
@@ -147,11 +149,7 @@ export type PluginReactNativeBundleCache = Readonly<{
         isCurrent?: () => boolean,
     ) => Promise<void>;
     removePersistentArtifactsForAccount: (scope: ServerAccountScope) => Promise<void>;
-    bindAccountLifetime: (lifetime: Readonly<{
-        scope: ServerAccountScope;
-        isCurrent: () => boolean;
-        onRetire: (cancel: () => void) => Readonly<{ dispose: () => void }>;
-    }>) => void;
+    bindAccountLifetime: (lifetime: ServerAccountScopeLifetime) => void;
     isAccountCurrent: (scope: ServerAccountScope) => boolean;
     /** Captures one Account generation and keeps cleanup fenced until it drains. */
     capturePersistentAccountOperation: (input: Readonly<{
@@ -762,10 +760,11 @@ export function createPluginReactNativeBundleCache(
             await persistentCustody.removePersistentArtifactsForAccount(scope);
         },
         bindAccountLifetime: (lifetime) => {
+            const accountLifetime = readServerAccountScopeOwnerLifetime(lifetime);
             persistentCustody.bindAccountLifetime({
-                ...lifetime,
-                onRetire: (retire) => lifetime.onRetire(() => {
-                    evictAccountHotArtifacts(lifetime.scope);
+                ...accountLifetime,
+                onRetire: (retire) => accountLifetime.onRetire(() => {
+                    evictAccountHotArtifacts(accountLifetime.scope);
                     retire();
                 }),
             });

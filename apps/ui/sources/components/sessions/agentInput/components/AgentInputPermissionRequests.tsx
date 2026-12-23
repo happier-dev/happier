@@ -7,7 +7,7 @@ import { ScrollEdgeIndicators } from '@/components/ui/scroll/ScrollEdgeIndicator
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, resolveHappierFactsRevealOffset } from '@happier-dev/plugin-ui/presentation';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
@@ -19,7 +19,7 @@ const LazyApprovalPromptCard = React.lazy(() =>
         default: module.ApprovalPromptCard,
     })),
 );
-import { ApprovalPromptRoomContext, resolveApprovalPromptTrayMaxHeight, shareApprovalPromptRoom, type ApprovalPromptCardHeights, type ApprovalPromptRoom } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
+import { ApprovalPromptRoomContext, resolveApprovalPromptTrayMaxHeight, shareApprovalPromptRoom, type ApprovalPromptCardHeights, type ApprovalPromptFactsWindow, type ApprovalPromptRoom } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
 import { Typography } from '@/constants/Typography';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permissions/permissionToolCallLocationTypes';
@@ -31,9 +31,8 @@ import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 
 type AttentionRequest =
     | Readonly<{ kind: 'permission'; request: PendingPermissionRequest }>
-    | Readonly<{ kind: 'question'; request: PendingPermissionRequest }>
-    // Several waiting questions are one set the person answers and sends with one Send.
-    | Readonly<{ kind: 'questions'; requests: readonly PendingPermissionRequest[] }>
+    // Waiting questions share one fixed decision whether the tray has a single Submit or a grouped Send.
+    | Readonly<{ kind: 'questions'; requests: readonly PendingPermissionRequest[]; single: boolean }>
     | Readonly<{ kind: 'approval'; request: OpenApprovalAttentionArtifactForSession }>;
 
 const NO_ATTENTION_REQUESTS: readonly AttentionRequest[] = Object.freeze([]);
@@ -51,8 +50,6 @@ function getAttentionRequestKey(request: AttentionRequest): string {
     switch (request.kind) {
         case 'permission':
             return request.request.id;
-        case 'question':
-            return `question:${request.request.id}`;
         case 'questions':
             return 'questions';
         case 'approval':
@@ -186,9 +183,9 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
     const showsQuestionSet = questionRequests.length > 1 || (questionSetShown && questionRequests.length > 0);
     if (showsQuestionSet !== questionSetShown) setQuestionSetShown(showsQuestionSet);
     const attentionRequests = React.useMemo<AttentionRequest[]>(() => [
-        ...(showsQuestionSet
-            ? [{ kind: 'questions' as const, requests: questionRequests }]
-            : questionRequests.map((request) => ({ kind: 'question' as const, request }))),
+        ...(questionRequests.length > 0
+            ? [{ kind: 'questions' as const, requests: questionRequests, single: !showsQuestionSet }]
+            : []),
         ...permissionRequests.map((request) => ({ kind: 'permission' as const, request })),
         ...approvalRequests.map((request) => ({ kind: 'approval' as const, request })),
     ], [approvalRequests, permissionRequests, questionRequests, showsQuestionSet]);
@@ -262,12 +259,13 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
     // The requests share the tray: each card reports the height it wants, and the room is divided so every
     // card's decision is in view at once (the shortest keep their height; the rest split what is left).
     const [cardHeights, setCardHeights] = React.useState<ReadonlyMap<string, ApprovalPromptCardHeights>>(() => new Map());
-    // The tray grows to hold every shown card's head and decision whole, within what the composer leaves.
+    // The tray grows to hold every shown card's head and decision whole, with the field a request asks for and the
+    // consent it needs, within what the composer leaves.
     const trayMaxHeightPx = React.useMemo(() => {
         let decisionsPx: number | null = null;
         if (cardHeights.size === shownRequests.length && shownRequests.length > 0) {
             decisionsPx = TRAY_BOTTOM_INSET_PX + (shownRequests.length - 1) * TRAY_DIVIDER_PX;
-            for (const [, card] of cardHeights) decisionsPx += card.minimum;
+            for (const [, card] of cardHeights) decisionsPx += card.comfortable ?? card.minimum;
         }
         const ceilingPx = props.maxHeightCeilingPx ?? null;
         return resolveApprovalPromptTrayMaxHeight({
@@ -278,11 +276,30 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
     const scrollStyle = React.useMemo(() => ({ maxHeight: trayMaxHeightPx }), [trayMaxHeightPx]);
     const reportCardHeights = React.useCallback((cardId: string, heights: ApprovalPromptCardHeights | null) => setCardHeights((current) => {
         const previous = current.get(cardId);
-        if (heights === null ? !previous : previous?.natural === heights.natural && previous.minimum === heights.minimum) return current;
+        if (heights === null ? !previous : previous?.natural === heights.natural && previous.minimum === heights.minimum && previous.comfortable === heights.comfortable
+            && previous.floor === heights.floor) return current;
         const next = new Map(current);
         if (heights === null) next.delete(cardId); else next.set(cardId, heights);
         return next;
     }), []);
+    // With the on-screen keyboard open the tray can be shorter than one card: it keeps the facts window whose input has
+    // the focus in view, on focus and again whenever its own room or content changes size.
+    const trayWindow = React.useRef({ viewport: 0, offset: 0 });
+    const focusedFacts = React.useRef<Readonly<{ cardId: string; window: ApprovalPromptFactsWindow }> | null>(null);
+    const revealFocusedFacts = React.useCallback(() => {
+        const scroll = trayScrollRef.current;
+        const content = scroll?.getInnerViewRef?.() ?? scroll?.getInnerViewNode?.();
+        if (!content) return;
+        focusedFacts.current?.window.measureLayout?.(content, (_x, top, _width, height) => {
+            const next = resolveHappierFactsRevealOffset({ top, height, ...trayWindow.current });
+            if (next !== null) scroll?.scrollTo({ y: next, animated: false });
+        });
+    }, []);
+    const focusFacts = React.useCallback((cardId: string, window: ApprovalPromptFactsWindow | null) => {
+        if (window) focusedFacts.current = { cardId, window };
+        else if (focusedFacts.current?.cardId === cardId) focusedFacts.current = null;
+        revealFocusedFacts();
+    }, [revealFocusedFacts]);
     const room = React.useMemo<ApprovalPromptRoom>(() => {
         const available = trayMaxHeightPx - TRAY_BOTTOM_INSET_PX - (shownRequests.length - 1) * TRAY_DIVIDER_PX;
         // Until every card has reported, each gets an even part, so no decision starts out of view.
@@ -290,8 +307,9 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
         return {
             boundFor: (cardId) => bounds.get(cardId) ?? Math.floor(available / Math.max(1, shownRequests.length)),
             report: reportCardHeights,
+            focusFacts,
         };
-    }, [shownRequests.length, cardHeights, trayMaxHeightPx, reportCardHeights]);
+    }, [shownRequests.length, cardHeights, trayMaxHeightPx, reportCardHeights, focusFacts]);
 
     // A question's header says who asks and that its turn waits on the answer (lab R6 A1).
     const askerAddresses = React.useMemo(() => [{ sessionId: props.sessionId, serverId: props.serverId ?? null }],
@@ -301,6 +319,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
 
     const onTrayContentSizeChange = (width: number, height: number) => {
         props.onContentSizeChange(width, height);
+        revealFocusedFacts();
         // Each card reports its height after it mounts and the tray re-lays out; scroll once that has settled.
         if (!revealPendingOnLayout.current || cardHeights.size !== shownRequests.length) return;
         revealPendingOnLayout.current = false;
@@ -336,9 +355,9 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                     style={styles.divider}
                 />
             ) : null}
-            {item.kind === 'question' ? renderQuestion(item.request) : item.kind === 'questions' ? questionSendGroup && (
+            {item.kind === 'questions' ? questionSendGroup && (
                 // One Send for the set, in the tray's foot (lab bots-next-1126 Questions Q1); each answer still goes to its own request.
-                <InlineQuestionSet group={questionSendGroup} onResults={revealQuestionResults}>
+                <InlineQuestionSet group={questionSendGroup} single={item.single} onResults={revealQuestionResults}>
                     {item.requests.map((request, index) => (
                         <React.Fragment key={request.id}>
                             {index > 0 ? <View style={styles.divider} /> : null}
@@ -396,11 +415,19 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                         style={scrollStyle}
                         contentContainerStyle={{ paddingBottom: TRAY_BOTTOM_INSET_PX }}
                         nestedScrollEnabled={true}
+                        keyboardShouldPersistTaps="handled"
                         scrollEventThrottle={16}
                         showsVerticalScrollIndicator={false}
                         onContentSizeChange={onTrayContentSizeChange}
-                        onLayout={props.onLayout}
-                        onScroll={props.onScroll}
+                        onLayout={(event) => {
+                            trayWindow.current.viewport = event.nativeEvent.layout.height;
+                            props.onLayout(event);
+                            revealFocusedFacts();
+                        }}
+                        onScroll={(event) => {
+                            trayWindow.current.offset = event.nativeEvent.contentOffset.y;
+                            props.onScroll(event);
+                        }}
                     >
                         {/* The requests share the tray: each card's facts scroll and its decision stays in view. */}
                         <ApprovalPromptRoomContext.Provider value={room}>
@@ -452,7 +479,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                 {/* The set's Send and the pager sit at the tray foot, which stays put while the requests scroll and page above it. */}
                 {questionSendGroup ? (
                     <View testID="agentInput.permissionRequests.questionSend" onLayout={onQuestionSendLayout}>
-                        <QuestionSendBar group={questionSendGroup} chrome="inline" questionCount={questionSet?.requests.length} />
+                        <QuestionSendBar group={questionSendGroup} chrome="inline" questionCount={questionSet?.requests.length} single={questionSet?.single} />
                     </View>
                 ) : null}
                 {oneAtATime ? (

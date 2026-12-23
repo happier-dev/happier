@@ -164,7 +164,7 @@ export type MachinePresetCollectionOptions<T> = Readonly<{
 }>;
 
 type MachinePresetListPageOptions = MachinePresetCollectionFilter
-    & Pick<MachinePresetActionInputV1<'machines.presets.list'>, 'cursor' | 'limit' | 'projection'>
+    & Pick<MachinePresetActionInputV1<'machines.presets.list'>, 'cursor' | 'limit' | 'projection' | 'ids'>
     & Pick<MachinePresetCollectionOptions<never>, 'signal' | 'onApprovalPending' | 'onApprovalSettled'>;
 
 export type MachinePresetHistoryData = Readonly<{ preset: OpenedMachinePreset; machines: readonly ManagedMachineReadSnapshotV1[] }>;
@@ -948,11 +948,12 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
     }
 
     async function listPage(options?: MachinePresetListPageOptions) {
-        const { sharedWithTeamId, projection, limit, cursor, signal, onApprovalPending, onApprovalSettled } = options ?? {};
+        const { sharedWithTeamId, projection, ids, limit, cursor, signal, onApprovalPending, onApprovalSettled } = options ?? {};
         const result = await read('machines.presets.list', { homeId,
             ...(projection === 'count' ? {} : { includeArchived: true }),
             ...(sharedWithTeamId === undefined ? {} : { sharedWithTeamId }),
             ...(projection === undefined ? {} : { projection }),
+            ...(ids === undefined ? {} : { ids }),
             ...(limit === undefined ? {} : { limit }),
             ...(cursor === undefined ? {} : { cursor }),
         }, { signal, onApprovalPending, onApprovalSettled });

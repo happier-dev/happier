@@ -1,10 +1,13 @@
 import { Platform } from 'react-native';
 import type { ArtifactHttpReadV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { DeploymentEnvironmentListWithArtifactsInputV1Schema,
-    DeploymentEnvironmentListWithArtifactsResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+    DeploymentEnvironmentListWithArtifactsResultV1Schema,
+    DeploymentInvalidV1Schema,
+    DeploymentEnvironmentGetWithArtifactsInputV1Schema,
+    DeploymentEnvironmentGetWithArtifactsResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
-import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentTargetLinksListResultV1Schema, readDeploymentActionOperationRequestIdV1, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1, resolveDeploymentPreviewExecutionMachineIdV1, isDeploymentCatalogCreateApplyV1, isDeploymentPreviewActionOperationBypassV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema, DeploymentHostedRollbackAdmissionInputV1Schema, canRecordDeploymentStopWithoutControllerV1, DeploymentEnvironmentCreatePreviewV1Schema, DeploymentTargetLinkStorageInputV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentTargetLinksListResultV1Schema, readDeploymentActionOperationRequestIdV1, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionPlacementV1, resolveDeploymentPreviewExecutionMachineIdV1, isDeploymentCatalogCreateApplyV1, isDeploymentPreviewActionOperationBypassV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema, DeploymentHostedRollbackAdmissionInputV1Schema, canRecordDeploymentStopWithoutControllerV1, DeploymentEnvironmentCreatePreviewV1Schema, DeploymentTargetLinkStorageInputV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentReadActionIdV1, isDeploymentTargetLinkActionIdV1, type DeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { DeploymentEnvironmentUpdateStorageInputV1Schema, type DeploymentEnvironmentUpdateStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
@@ -48,11 +51,11 @@ import { DeploySuggestionCatalogV1Schema } from '@happier-dev/protocol/deploymen
 import { createUiAccountAction } from '@/sync/ops/actions/accountActionDeps';
 import { createProjectSourceActionDeps } from '@/sync/api/projects/projectSourceActions';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { preparePrivateBrokerDeploymentEffect, preparePrivateBrokerOperation, type PrivateBrokerOperationIntent, type ReviewedPrivateBrokerSource } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { privateDeploymentEnrollmentKey, privateDeploymentEnrollments } from './privateDeploymentEnrollment';
-import { isDeploymentBrokerGrantResourceIdV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
+import { isDeploymentBrokerGrantResourceIdV1, type DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema,
     DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1Schema, type DeploymentBrokerEnrollmentPackageV1,
@@ -189,6 +192,44 @@ export function resolveKnownDeploymentDataSizeMachineId(
         : undefined;
 }
 
+/** The Home's Broker credential route: signed credential Actions and unsigned grant closes share this one request. */
+function postDeploymentBrokerCredential(scope: ServerAccountScope, body: SignedPrivateBrokerOperationV1 | DeploymentBrokerGrantCloseV1,
+    signal?: AbortSignal, requestAuthority?: LazyActionAccountContext) {
+    return requestHomeDomain({ scope, ...(requestAuthority ? { requestAuthority } : {}),
+        path: DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, method: 'POST', effect: 'write', signal,
+        schema: DeploymentBrokerCredentialResultV1Schema, errorSchema: ActionExecuteFailureSchema.shape.errorCode, input: body });
+}
+
+export type DeploymentBrokerGrantClosesOutcome = Readonly<{
+    /** The closes the Home did not get acknowledged; the person retries exactly these. */
+    pending: readonly DeploymentBrokerGrantCloseV1[];
+    /** The first typed refusal among them, for the person's result. */
+    failure: ActionExecuteFailure | null;
+}>;
+
+/**
+ * Settle a disposition's admitted Broker grant closes by their reference on the Home credential route. The explicit
+ * withdrawal goes through the credential-withdrawal Action instead, which owns present-user approval.
+ */
+export async function closeDeploymentBrokerGrants(scope: ServerAccountScope, closes: readonly DeploymentBrokerGrantCloseV1[],
+    signal?: AbortSignal): Promise<DeploymentBrokerGrantClosesOutcome> {
+    // The same captured Account authority the credential Actions borrow, so the Home sees this person.
+    const account = await captureLazyActionAccountContext(scope.serverId, signal);
+    try {
+        if (account.accountId !== scope.accountId) return { pending: closes, failure: {
+            ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' } };
+        const pending: DeploymentBrokerGrantCloseV1[] = [];
+        let refusal: ActionExecuteFailure | null = null;
+        for (const close of closes) {
+            const answer = await postDeploymentBrokerCredential(account.accountLifetime.scope, close, signal, account);
+            if (answer.ok) continue;
+            pending.push(close);
+            refusal ??= homeDomainActionFailureFromDomainFailure(DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1, answer.failure);
+        }
+        return { pending, failure: refusal };
+    } finally { account.dispose(); }
+}
+
 export type DeploymentInventoryArtifactDelivery = (artifacts: readonly ArtifactHttpReadV1[]) => void;
 
 /** Account-bound storage and the existing Machine Action transport; no UI native effects. */
@@ -234,16 +275,20 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         account.assertCurrent();
         if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return failure('action_account_scope_changed');
         const spec = getActionSpec(actionId);
-        if (!spec.serverTransport) return failure('unsupported_action');
+        const serverTransport = spec.serverTransport;
+        if (!serverTransport) return failure('unsupported_action');
         const hostedIntent = !('contentArtifactId' in input) && 'hostedCredential' in input
             && (actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1) ? input : null;
         const hostedCredential = hostedIntent?.hostedCredential;
-        const deliverArtifacts = actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 ? deliverInventoryArtifacts : undefined;
+        const deliverListArtifacts = actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 ? deliverInventoryArtifacts : undefined;
+        const deliverGetArtifacts = actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 ? deliverInventoryArtifacts : undefined;
+        const deliverArtifacts = deliverListArtifacts ?? deliverGetArtifacts;
         const transportInput = { ...input, serverId: account.serverIdentityId ?? account.serverId,
             ...(deliverArtifacts ? { includeArtifacts: true as const } : {}),
             ...(hostedIntent ? { requestKey: hostedIntent.requestKey ?? context.actionRequestId } : {}) };
-        const bound = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport,
-            inputSchema: deliverArtifacts ? DeploymentEnvironmentListWithArtifactsInputV1Schema
+        const bound = bindHomeDomainHttpRequestV1({ transport: serverTransport,
+            inputSchema: deliverListArtifacts ? DeploymentEnvironmentListWithArtifactsInputV1Schema
+                : deliverGetArtifacts ? DeploymentEnvironmentGetWithArtifactsInputV1Schema
                 : 'hostedTelemetryFunnel' in input ? DeploymentEnvironmentUpdateStorageInputV1Schema
                 : isDeploymentTargetLinkActionIdV1(actionId) ? DeploymentTargetLinkStorageInputV1Schema
                 : DeploymentActionInputSchemasV1[actionId], input: transportInput });
@@ -293,14 +338,54 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             requestAuthority: { request: account.request,
                 assertCurrent: () => account.assertResultCurrent(spec.sideEffectClass) },
         };
-        const response = deliverArtifacts
-            ? await requestHomeDomain({ ...request, schema: DeploymentEnvironmentListWithArtifactsResultV1Schema }).then(result => {
+        const readInventory = async () => {
+            const availability = 'includeNativePreviewAvailability' in transportInput && transportInput.includeNativePreviewAvailability === true;
+            const nativePreview = 'findPreview' in transportInput && transportInput.projection === 'findPreview';
+            const nativeSelector = availability || nativePreview;
+            const options = { ...request, schema: DeploymentEnvironmentListWithArtifactsResultV1Schema,
+                ...(nativeSelector ? { errorSchema: DeploymentInvalidV1Schema.shape.error } : {}) };
+            const result = await requestHomeDomain(options);
+            // Strict older Homes reject the optional capability selector before opening the inventory.
+            if (!nativeSelector || result.ok || result.failure.httpStatus !== 400 || result.failure.code !== 'deployment_invalid') return result;
+            const { includeNativePreviewAvailability: _availability, findPreview: _preview, projection, ...ordinaryInput } =
+                DeploymentEnvironmentListWithArtifactsInputV1Schema.parse(transportInput);
+            const ordinary = bindHomeDomainHttpRequestV1({ transport: serverTransport,
+                inputSchema: DeploymentEnvironmentListWithArtifactsInputV1Schema,
+                input: { ...ordinaryInput, ...(projection === 'findPreview' ? {} : { projection }) } });
+            return requestHomeDomain({ ...options, path: ordinary.path });
+        };
+        const response = deliverListArtifacts
+            ? await readInventory().then(result => {
                 if (!result.ok || !result.value.ok) return result;
                 const { artifacts, ...page } = result.value;
-                deliverArtifacts(artifacts);
+                deliverListArtifacts(artifacts);
                 return { ...result, value: page };
             })
-            : await requestHomeDomain<DeploymentActionOutputV1, string>({ ...request, schema: DeploymentActionOutputSchemasV1[actionId] });
+            : deliverGetArtifacts
+                ? await requestHomeDomain({ ...request, schema: DeploymentEnvironmentGetWithArtifactsResultV1Schema }).then(async result => {
+                    if (!result.ok) {
+                        if (result.failure.httpStatus === 400 && result.failure.code === 'deployment_invalid') {
+                            const fallbackBound = bindHomeDomainHttpRequestV1({
+                                transport: spec.serverTransport!,
+                                inputSchema: DeploymentActionInputSchemasV1[actionId],
+                                input: { ...input, serverId: account.serverIdentityId ?? account.serverId },
+                            });
+                            return requestHomeDomain<DeploymentActionOutputV1, string>({
+                                ...request,
+                                path: fallbackBound.path,
+                                method: fallbackBound.method,
+                                input: fallbackBound.body,
+                                schema: DeploymentActionOutputSchemasV1[actionId],
+                            });
+                        }
+                        return result;
+                    }
+                    if (!result.value.ok) return result;
+                    const { artifacts, ...detail } = result.value;
+                    if (artifacts !== undefined) deliverGetArtifacts(artifacts);
+                    return { ...result, value: detail };
+                })
+                : await requestHomeDomain<DeploymentActionOutputV1, string>({ ...request, schema: DeploymentActionOutputSchemasV1[actionId] });
         if (!response.ok) return { ...failure(homeDomainFailureCode(response.failure)),
             ...(response.failure.requestId === undefined ? {} : { requestId: response.failure.requestId }),
             ...(response.failure.failureCause === undefined ? {} : { failureCause: response.failure.failureCause }),
@@ -422,6 +507,17 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(storage, undefined,
             context => account.assertResultCurrent('read', context.signal)),
         deploymentBrokerCredential: async (actionId, input, context) => {
+            if ('grantClose' in input) {
+                // By reference: the Broker matches its stored scope, so any signed-in device of the grant's Account may withdraw.
+                const close = input.grantClose;
+                if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)
+                    || close.homeId !== account.serverIdentityId || close.accountId !== account.accountId) {
+                    return failure('action_account_scope_changed');
+                }
+                const answer = await postDeploymentBrokerCredential(account.accountLifetime.scope, close, context.signal, account);
+                return answer.ok ? { status: 'withdrawn', resourceRevision: answer.value.resourceRevision, localEnrollment: 'unchanged' }
+                    : homeDomainActionFailureFromDomainFailure(actionId, answer.failure);
+            }
             const { brokerCredential } = input;
             const { request } = brokerCredential;
             if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)
@@ -429,9 +525,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                 || request.homeId !== account.serverIdentityId || request.accountId !== account.accountId) {
                 return failure('broker_signer_unavailable');
             }
-            const answer = await requestHomeDomain({ scope: account.accountLifetime.scope, requestAuthority: account,
-                path: DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, method: 'POST', effect: 'write', signal: context.signal,
-                schema: DeploymentBrokerCredentialResultV1Schema, errorSchema: ActionExecuteFailureSchema.shape.errorCode, input: brokerCredential });
+            const answer = await postDeploymentBrokerCredential(account.accountLifetime.scope, brokerCredential, context.signal, account);
             if (!answer.ok) return homeDomainActionFailureFromDomainFailure(actionId, answer.failure);
             const { resourceRevision } = answer.value;
             if (actionId !== DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1) return { status: 'enrolled', resourceRevision };
@@ -544,6 +638,18 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return failure('action_account_scope_changed');
         if (actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 && 'hostedEvents' in input
             && input.hostedEvents !== undefined) return saveHostedTelemetry({ ...input, hostedEvents: input.hostedEvents }, context);
+        if (actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 && 'includeTelemetryFunnel' in input && input.includeTelemetryFunnel) {
+            const { includeTelemetryFunnel: _includeTelemetryFunnel, ...address } = DeploymentActionInputSchemasV1[actionId].parse(input);
+            const read = await storage(actionId, address, context);
+            if (isDeploymentActionFailure(read)) return read;
+            const detail = DeploymentEnvironmentGetResultV1Schema.parse(read);
+            if (!detail.ok) return detail;
+            const opened = readDeploymentEnvironmentArtifactV1(detail.environment,
+                await account.readArtifactContent(detail.environment.contentArtifactId, { signal: context.signal }));
+            account.assertCurrent();
+            if (!opened.ok) return { ...failure(opened.error), failureCause: opened.failureCause };
+            return { ...detail, telemetryFunnel: opened.content.telemetryFunnel ?? null };
+        }
         if (actionId === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 && 'projection' in input && input.projection === 'investigation') {
             const { projection, ...address } = DeploymentActionInputSchemasV1[actionId].parse(input);
             const read = await storage(actionId, address, context);
@@ -575,13 +681,6 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             if (!selected.ok) return selected;
             machineId = selected.machineId;
         }
-        else if (actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1) {
-            const cancel = DeploymentActionInputSchemasV1[actionId].parse(input);
-            const selected = await readEnvironmentController(cancel, context);
-            if (!selected.ok) return selected;
-            if (selected.machineId === null) return storage(actionId, cancel, context);
-            machineId = selected.machineId;
-        }
         else {
             const authoredDataSizeMachineId = resolveKnownDeploymentDataSizeMachineId(actionId, effectInput, context);
             let controller: string | undefined;
@@ -598,11 +697,12 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                     controller = selected.machineId;
                 }
             }
-            const selected = await resolveDeploymentEnvironmentExecutionMachineIdV1(actionId, effectInput, {
+            const selected = await resolveDeploymentEnvironmentExecutionPlacementV1(actionId, effectInput, {
                 readEnvironmentController: address => readEnvironmentController(address, context),
                 knownControllerMachineId: controller ?? authoredDataSizeMachineId,
             });
             if (!selected.ok) return selected;
+            if (selected.machineId === null) return storage(actionId, effectInput, context);
             machineId = selected.machineId;
         }
         // The controller owns preparation and approval. Preserve the sealed person/agent origin so its

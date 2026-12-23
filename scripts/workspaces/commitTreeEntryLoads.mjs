@@ -6,6 +6,9 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+import { bundledPluginPackageName } from '../../apps/cli/scripts/build-owned/bundledPluginMembership.ts';
+import { isPluginTestSupportPath } from '../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import { isPublicRuntimeImportDiagnostic, isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
@@ -14,7 +17,10 @@ import { readBundledPluginPublicationFailures } from './bundledPluginPublication
 import { BUNDLED_MANIFEST_ASSET, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { projectionInspectionConcurrency } from './commitWriterLock.mjs';
-import { COMMIT_SOURCE_PATH, commitChangedPaths, createRevisionViewReader, rootsDependingOnSources } from './commitProducerClosure.mjs';
+import { watchBundledRenderer } from './workerRowsProgress.mjs';
+import { DEPENDENCY_INPUT } from './commitLockfile.mjs';
+import { COMMIT_RESOLUTION_CONFIG, COMMIT_SOURCE_PATH, commitChangedPaths, createRevisionViewReader,
+  observedRevisionInputChanged, rootsDependingOnSources } from './commitProducerClosure.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { SERVER_GENERATED_CLIENT_INPUTS, SERVER_SCHEMA_SYNC, serverGeneratedClientPaths } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
 import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
@@ -67,9 +73,18 @@ function gitAt(repo) {
   return (args, input) => execFileSync('git', args, { cwd: repo, input, maxBuffer: 2 ** 31, stdio: ['pipe', 'pipe', 'pipe'] });
 }
 
+// Include explicitly requested directory entries even when another input is
+// nested inside one. The archive consumes roots, not a recursive file list.
+function trackedCapturePaths(git, tree, inputs) {
+  if (!inputs.length) return [];
+  const names = git(['ls-tree', '-t', '--name-only', '-z', tree, '--', ...inputs]);
+  const tracked = new Set(names.toString().split('\0').filter(Boolean));
+  return inputs.filter(path => tracked.has(path));
+}
+
 /** Workspace packages of a tree, from its Git objects: `{ name -> { root, manifest } }`. */
-function treeWorkspacePackages(git, tree) {
-  const treeFiles = git(['ls-tree', '-r', '--name-only', '-z', tree]).toString().split('\0');
+function treeWorkspacePackages(git, tree, files) {
+  const treeFiles = files ? [...files] : git(['ls-tree', '-r', '--name-only', '-z', tree]).toString().split('\0');
   const patterns = treeFiles.includes('pnpm-workspace.yaml')
     ? parsePnpmWorkspacePackages(git(['show', `${tree}:pnpm-workspace.yaml`]).toString())
     : ['apps/*', 'packages/*', 'packages/plugins/*'];
@@ -93,8 +108,8 @@ function treeWorkspacePackages(git, tree) {
   return packages;
 }
 
-export function readCommitTreeWorkspacePackages(repo, tree) {
-  return treeWorkspacePackages(gitAt(repo), tree);
+export function readCommitTreeWorkspacePackages(repo, tree, files) {
+  return treeWorkspacePackages(gitAt(repo), tree, files);
 }
 
 const BUNDLED_PLUGIN_COMPILER_INPUT = /^packages\/(?:plugin-sdk|protocol)\//u;
@@ -108,11 +123,15 @@ export function touchesBundledPluginCompilerInputs(paths) {
   return paths.some(({ path }) => BUNDLED_PLUGIN_COMPILER_INPUT.test(path) && isPluginCompilerInput(path));
 }
 
+function bundledWorkspaceEntries(workspaces) {
+  return new Map([...workspaces].filter(([, { root, manifest }]) => {
+    const id = /^packages\/plugins\/([a-z0-9-]+)$/u.exec(root)?.[1];
+    return id && bundledPluginPackageName(id, manifest);
+  }));
+}
+
 function bundledPluginWorkspaceNames(packages) {
-  const cli = [...packages.values()].find(({ root }) => root === 'apps/cli');
-  const bundled = new Set(cli?.manifest.bundledDependencies ?? cli?.manifest.bundleDependencies ?? []);
-  return [...packages].filter(([name, { root }]) => bundled.has(name) && root.startsWith('packages/plugins/'))
-    .map(([name]) => name);
+  return [...bundledWorkspaceEntries(packages).keys()];
 }
 
 export function bundledPluginCompilerRoots(repo, tree) {
@@ -480,7 +499,11 @@ async function withEntryLoadScratch(env, cacheRoot, run) {
   try {
     return await run({ ...env, P03_COMMIT_TREE_WORK_DIR: scratch });
   } finally {
-    await removeHappierTempDirAsync(scratch);
+    try {
+      await removeHappierTempDirAsync(scratch);
+    } catch (error) {
+      console.error(`WARNING HSTACK_COMMIT_SCRATCH_CLEANUP_FAILED: ${error.message}`);
+    }
   }
 }
 
@@ -615,22 +638,29 @@ export function sameBundledManifestDrift(left, right) {
     && (!left.digest || !right.digest || left.digest === right.digest);
 }
 
-// The manifest inspector consumes the SDK's protocol facades as ESM. A type
-// edit can reach the generator through a barrel without changing that runtime.
-// Match the loader's ordinary import elision so side-effect changes stay visible.
-async function sameSdkFacadeRuntime(git, base, tree, path) {
-  if (!base || base === tree || !path.startsWith(SDK_ROOT + '/src/protocol/')
-    || !path.endsWith('.ts') || path.endsWith('.d.ts')) return false;
+// A shared type edit can reach a plugin through a barrel without changing
+// its runtime. Match the loader's import elision to retain side-effect changes.
+async function sameSharedSourceRuntime(git, base, tree, path, mixedPacket) {
+  const pluginUi = path.startsWith('packages/plugin-ui/src/');
+  if (!base || base === tree || !(path.startsWith('packages/protocol/src/')
+    || pluginUi
+    || (mixedPacket && path.startsWith(SDK_ROOT + '/src/protocol/')))
+    || !(path.endsWith('.ts') || (pluginUi && path.endsWith('.tsx'))) || path.endsWith('.d.ts')) return false;
   const blobs = [base, tree].map(rev => git(['--literal-pathspecs', 'ls-tree', rev, '--', path])
     .toString().match(/^100644 blob ([0-9a-f]+)\t/u)?.[1]);
   if (!blobs.every(Boolean) || blobs[0] === blobs[1]) return false;
   try {
     const { transform } = createRequire(import.meta.resolve('tsx/esm/api'))('esbuild');
-    const emit = async oid => (await transform(git(['cat-file', 'blob', oid]), {
-      loader: 'ts', format: 'esm', sourcefile: path, keepNames: true, target: 'node' + process.versions.node,
-    })).code;
-    const [before, after] = await Promise.all(blobs.map(emit));
-    return before === after;
+    const sources = blobs.map(oid => git(['cat-file', 'blob', oid]));
+    const loader = path.endsWith('.tsx') ? 'tsx' : 'ts';
+    const matches = async jsx => {
+      const [before, after] = await Promise.all(sources.map(source => transform(source, {
+        loader, jsx, format: 'esm', sourcefile: path, keepNames: true, target: 'node' + process.versions.node,
+      })));
+      return !before.warnings.length && !after.warnings.length && before.code === after.code;
+    };
+    // The CLI inspector and Plugin UI compile JSX with different runtimes.
+    return await matches('transform') && (loader === 'ts' || await matches('automatic'));
   } catch {
     return false;
   }
@@ -649,93 +679,148 @@ function generatorReadsPath(generator, path) {
   return generator.includes(JSON.stringify(path)) || generator.includes("'" + path + "'");
 }
 
-async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths, bundled, mixedPacket, observe }) {
-  const readView = createRevisionViewReader(repo, { trackedOnly: true, observe });
+const workspacePackageArtifactBuilder = 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
+
+function bundledGeneratorSourceRoots(view, generator) {
+  const entry = BUNDLED_MANIFEST_GRAPH.entry;
+  // The canonical workspace loader adds roots beside ordinary static imports.
+  return [entry, ...[...generator.matchAll(
+    /importCanonicalWorkspaceModule\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]/gu,
+  )].flatMap(([, name, subpath]) => {
+    const resolved = view.resolveImport(entry, name + '/' + subpath);
+    return resolved.kind === 'file' ? [resolved.path] : [];
+  })];
+}
+
+function walkBundledGeneratorSources(view, roots, changed) {
+  return rootsDependingOnSources({ roots, changed, view, runtimeOnly: true,
+    // The source writer never requests --package-artifacts. An eager
+    // import, even from this same module, remains a writer input.
+    ignoreEdge: (path, importer, callback) => path === workspacePackageArtifactBuilder
+      && importer === 'apps/cli/scripts/build-owned/bundledPlugins/runtimeWorkspaces.mjs'
+      && callback === 'prepareCanonicalRuntimeWorkspacePackages',
+    follow: (path, importer, callback) => !path.startsWith('packages/plugins/') && !isPluginProductOutput(path)
+      && followBundledCommandImport(path, importer, callback),
+  });
+}
+
+function bundledPluginSourceRoots(git, tree, bundled) {
+  const pluginRoots = [...bundled.values()].map(({ root }) => root);
+  if (!pluginRoots.length) return [];
+  // A production import still follows test data even when it is not a root.
+  return git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...pluginRoots])
+    .toString().split('\0').filter(path => COMMIT_SOURCE_PATH.test(path) && !TEST_OR_DOC.test(path)
+      && !/(?:\/src\/(?:.*\/)?fixtures\/|\.testSupport\.tsx?$)/u.test(path)
+      && !isPluginTestSupportPath(path.replace(/^packages\/plugins\/[^/]+\//u, '')));
+}
+
+// Selecting a writer can return at the first affected root. A reservation
+// needs the sibling inputs as well. Observe the same edges on the actual
+// candidate before taking the ref lock.
+function bundledPublicationInputs({ repo, git, tree, selected, inputs, walk }) {
+  const observed = walk ?? { files: new Set(), missingDirectories: new Set() };
+  const view = createRevisionViewReader(repo, { trackedOnly: true, observe: observed })(tree);
+  const entry = BUNDLED_MANIFEST_GRAPH.entry;
+  const generator = view.read(entry);
+  if (!generator) return;
+  if (!walk) {
+    walkBundledGeneratorSources(view, bundledGeneratorSourceRoots(view, generator), [entry]);
+    const bundled = bundledWorkspaceEntries(treeWorkspacePackages(git, tree, view.blobs.keys()));
+    for (const name of bundled.keys()) {
+      if (selected && !selected.has(name.replace(/^@happier-dev\//u, ''))) bundled.delete(name);
+    }
+    rootsDependingOnSources({ roots: bundledPluginSourceRoots(git, tree, bundled), changed: [entry],
+      view, runtimeOnly: true, follow: followBundledCommandImport });
+  }
+  const direct = [...inputs.filter(path => view.blobs.has(path)), ...[...view.blobs.keys()].filter(path =>
+    generatorReadsPath(generator, path))];
+  return new Set([...direct, ...observed.files, ...observed.missingDirectories]);
+}
+
+async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths, bundled, mixedPacket, observe,
+  readView = createRevisionViewReader(repo, { trackedOnly: true, observe }) }) {
   const result = new Set();
   const entry = BUNDLED_MANIFEST_GRAPH.entry;
-  const pluginRoots = [...bundled.values()].map(({ root }) => root);
   const candidate = readView(tree);
   // A deleted target can only be resolved in the parent. For a live target,
   // the candidate contains the changed import edges and all their inputs.
   const views = base && base !== tree && paths.some(path => !candidate.blobs.has(path))
     ? [candidate, readView(base)] : [candidate];
+  let observedGenerator;
   for (const view of views) {
     const rev = view.tree;
     const generator = view.read(entry) ?? '';
-    // These imports use the source runtime's canonical workspace loader, so
-    // they are roots alongside the static imports of the generator itself.
-    const generatorRoots = [entry, ...[...generator.matchAll(
-      /importCanonicalWorkspaceModule\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]/gu,
-    )].flatMap(([, name, subpath]) => {
-      const resolved = view.resolveImport(entry, name + '/' + subpath);
-      return resolved.kind === 'file' ? [resolved.path] : [];
-    })];
+    const generatorRoots = bundledGeneratorSourceRoots(view, generator);
     if (paths.some(path => generatorReadsPath(generator, path))) return new Set(bundled.keys());
     const runtimePaths = [];
     for (const path of paths) {
-      if (!mixedPacket || !await sameSdkFacadeRuntime(git, base, tree, path)) runtimePaths.push(path);
+      if (!await sameSharedSourceRuntime(git, base, tree, path, mixedPacket)) runtimePaths.push(path);
     }
-    if (!runtimePaths.length) continue;
-    if (rootsDependingOnSources({ roots: generatorRoots, changed: runtimePaths, view, runtimeOnly: true,
-      follow: (path, importer, callback) => {
-        // The source writer never requests --package-artifacts.
-        if (importer === 'apps/cli/scripts/build-owned/bundledPlugins/runtimeWorkspaces.mjs'
-          && path === 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs') return false;
-        return !path.startsWith('packages/plugins/') && !isPluginProductOutput(path)
-          && followBundledCommandImport(path, importer, callback);
-      },
-    }).length) return new Set(bundled.keys());
+    if (!runtimePaths.length) {
+      observedGenerator = undefined;
+      continue;
+    }
+    if (walkBundledGeneratorSources(view, generatorRoots, runtimePaths).length) return new Set(bundled.keys());
 
-    // Include all plugin authoring sources. The generator chooses additional
-    // entrypoints using the evaluated declaration (Agent, UI, daemon, voice).
-    const candidates = git(['ls-tree', '-r', '--name-only', '-z', rev, '--', ...pluginRoots])
-      .toString().split('\0').filter(path => COMMIT_SOURCE_PATH.test(path) && !TEST_OR_DOC.test(path));
     const affected = rootsDependingOnSources({
-      roots: candidates, changed: runtimePaths, view, runtimeOnly: true, follow: followBundledCommandImport,
+      roots: bundledPluginSourceRoots(git, rev, bundled), changed: runtimePaths, view,
+      runtimeOnly: true, follow: followBundledCommandImport,
     });
     for (const file of affected) {
       const root = /^packages\/plugins\/[^/]+/u.exec(file)?.[0];
       if (root) result.add(root);
     }
-    // Only a completed candidate traversal describes the next retry. A literal
-    // or generator hit exits early, and deletions also walk the old tree.
-    if (observe && views.length === 1) observe.generator = generator;
+    // Keep an observation only when every required traversal completes
+    // with the same generator. A literal or generator hit exits early.
+    observedGenerator = view === candidate || observedGenerator === generator ? generator : undefined;
+  }
+  if (observe && observedGenerator !== undefined) {
+    observe.generator = observedGenerator;
+    if (views.length > 1) observe.parent = base;
   }
   return new Set([...bundled].filter(([, { root }]) => result.has(root)).map(([name]) => name));
 }
 
-async function bundledWorkspaceEntries(workspaces) {
-  const { bundledPluginPackageName } = await import(new URL('apps/cli/scripts/build-owned/bundledPluginMembership.ts', tooling).href);
-  return new Map([...workspaces].filter(([, { root, manifest }]) => {
-    const id = /^packages\/plugins\/([a-z0-9-]+)$/u.exec(root)?.[1];
-    return id && bundledPluginPackageName(id, manifest);
-  }));
+// Scripts do not redirect workspace imports. Compare the remaining fields in
+// order because the first matching condition in an exports map wins.
+function onlyWorkspaceScriptsChanged(git, base, path, workspaces) {
+  if (!base) return false;
+  try {
+    const { scripts: before, ...previous } = JSON.parse(git(['cat-file', 'blob', `${base}:${path}`]));
+    const current = workspaces.get(previous.name);
+    if (!current || current.root !== posix.dirname(path)) return false;
+    const { scripts: after, ...next } = current.manifest;
+    return JSON.stringify(before) !== JSON.stringify(after) && JSON.stringify(previous) === JSON.stringify(next);
+  } catch {
+    return false;
+  }
 }
 
-export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, tree, paths, includeOutputChanges }) {
-  const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths, { includeOutputChanges });
+export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, tree, paths, includeOutputChanges, observe, readView }) {
+  const { selected, sharedRoots, generatorChanged, changedPaths } = selectBundledManifestChecks(paths, { includeOutputChanges });
   if (!selected.size && !sharedRoots.size && !generatorChanged) return;
   const graph = BUNDLED_MANIFEST_GRAPH;
   const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
   const workspaces = treeWorkspacePackages(git, tree);
   if (generatorChanged || sharedRoots.size) {
-    const bundled = await bundledWorkspaceEntries(workspaces);
+    const bundled = bundledWorkspaceEntries(workspaces);
     if (bundled.size) {
       // A package export map can redirect an import without touching either
       // resolved source file, so keep the workspace dependency check for it.
-      const packageManifests = new Set(paths.filter(path => path.endsWith('/package.json')).map(posix.dirname));
+      // Keep these manifests in sharedSources for direct imports and generator reads.
+      const packageManifests = new Set(paths.filter(path => path.endsWith('/package.json')
+        && !(sharedRoots.has(posix.dirname(path)) && onlyWorkspaceScriptsChanged(git, base, path, workspaces))).map(posix.dirname));
       const generatorPackages = [...workspaces].filter(([, { root }]) =>
         !root.startsWith('packages/plugins/') && graph.commitInputs.workspaceRoots.test(root)).map(([name]) => name);
       const manifestAffects = names => packageManifests.size && [...workspaceSourcePackageClosure(workspaces, names)]
         .some(name => packageManifests.has(workspaces.get(name)?.root));
-      const sharedSources = paths.filter(path => !TEST_OR_DOC.test(path)
-        && sharedRoots.has(path.split('/').slice(0, 2).join('/')));
+      const sharedSources = changedPaths.filter(path => sharedRoots.has(path.split('/').slice(0, 2).join('/')));
       let affected = [];
       if (generatorChanged || manifestAffects(generatorPackages)) {
         affected = bundled.keys();
       } else if (sharedSources.length) {
         affected = await bundledPluginsReadingSharedSource({
-          repo, git, base, tree, paths: sharedSources, bundled, mixedPacket: selected.size > 0,
+          repo, git, base, tree, paths: sharedSources, bundled, mixedPacket: selected.size > 0, observe, readView,
         });
       }
       for (const name of affected) selected.add(name.replace(/^@happier-dev\//u, ''));
@@ -756,13 +841,17 @@ export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, 
   const capturePaths = [...workspaceSourcePackageClosure(packages, roots)].map(name => packages.get(name).root);
   const harnessPaths = ['apps/stack/scripts', 'scripts', '.github/feature-policy',
     'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', '.npmrc', 'tsconfig.json', 'patches'];
-  const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...harnessPaths]).toString().split('\0').filter(Boolean);
-  for (const path of harnessPaths) {
-    if (tracked.some(file => file === path || file.startsWith(`${path}/`))) capturePaths.push(path);
-  }
+  capturePaths.push(...trackedCapturePaths(git, tree, harnessPaths));
 
   return { capturePaths, selected, inputs: [...capturePaths, ...harnessPaths,
     ...(generatorChanged || sharedRoots.size ? ['packages/plugins'] : [])] };
+}
+
+function bundledManifestBaselineEnvironment(repo, base) {
+  return base ? {
+    HAPPIER_PUBLISHED_MANIFEST_REPOSITORY: repo,
+    HAPPIER_PUBLISHED_MANIFEST_BASE: base,
+  } : {};
 }
 
 async function prepareBundledManifestCheck({ repo, git = gitAt(repo), base, tree, paths, env = process.env, recordInputs,
@@ -776,10 +865,11 @@ async function prepareBundledManifestCheck({ repo, git = gitAt(repo), base, tree
   const args = [...graph.args, ...[...selected].sort().flatMap(name => ['--workspace', name])];
   const run = async dir => {
     const result = await probeRuntimeImport({ entrypoint: join(dir, graph.entry),
+      watchChild: watchBundledRenderer,
       nodeArgs: ['--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs'),
         ...graph.conditions.map(condition => `--conditions=${condition}`)],
       args,
-      cwd: dir, env: treeEnvironment(dir, env),
+      cwd: dir, env: { ...treeEnvironment(dir, env), ...bundledManifestBaselineEnvironment(repo, base) },
     });
     if (result.status === 'passed') return [];
     const detail = result.loadError.message.replaceAll(`${dir}/`, '');
@@ -812,7 +902,6 @@ export async function planBundledManifestPublication({ repo, base, tree, paths, 
   if (!git(['ls-tree', '--name-only', tree, '--', graph.entry]).length) return;
   const candidate = selection ?? await planBundledManifestCheck({ repo, git, base, tree, paths, includeOutputChanges });
   if (!candidate) return;
-  const { bundledPluginPackageName } = await import(new URL('apps/cli/scripts/build-owned/bundledPluginMembership.ts', tooling).href);
   const manifestPath = id => `apps/cli/assets/bundled-plugin-manifests/${id}.json`;
   const outputs = [...treeWorkspacePackages(git, tree)].flatMap(([name, { root, manifest }]) => {
     const id = /^packages\/plugins\/([a-z0-9-]+)$/u.exec(root)?.[1];
@@ -837,7 +926,7 @@ export async function renderBundledManifestPublication({ repo, base, tree, paths
   recordInputs?.(inputs);
   try {
     const entries = outputs.length ? await regenerateCommitOutputs({
-      repo, tree, outputs, env, installDir, capturePaths, recordInputs() {},
+      repo, base, tree, outputs, env, installDir, capturePaths, recordInputs() {},
     }) : [];
     const files = entries.map(([path, entry]) => {
       if (!entry) throw new Error(`Bundled manifest generator did not produce ${path}`);
@@ -845,7 +934,7 @@ export async function renderBundledManifestPublication({ repo, base, tree, paths
     });
     return { inputs, files: [...files, ...retired.map(path => [path, null])] };
   } catch (error) {
-    if (error instanceof BundledManifestPublicationValidationError) return { findings: error.findings };
+    if (error instanceof BundledManifestPublicationValidationError) return { findings: error.findings, inputs };
     throw error;
   }
 }
@@ -1005,14 +1094,29 @@ const bundledProductEntries = new Set([
 ]));
 const BUNDLED_REMOVED_PRODUCT = /^(?:apps\/cli\/src\/prompts\/assets\/generated\/pluginDescriptors|packages\/agents\/src\/(?:agentSettings\/generated\/bundledAgentSettings|generated\/sessionControlAdapters)|packages\/protocol\/src\/agents\/generated\/runtime\/(?:descriptorContributionsV1|descriptors\/[^/]+))\.ts$/u;
 const isBundledProductEntry = path => bundledProductEntries.has(path) || BUNDLED_REMOVED_PRODUCT.test(path);
-const isPluginTranslationOutput = path => path === PLUGIN_TRANSLATION_KEYS || path.startsWith(PLUGIN_TRANSLATION_DIR + '/');
+const isPluginTranslationOutput = path => path === PLUGIN_TRANSLATION_KEYS
+  || (path.startsWith(PLUGIN_TRANSLATION_DIR + '/') && /^[a-zA-Z0-9-]+\.generated\.ts$/u.test(path.slice(PLUGIN_TRANSLATION_DIR.length + 1)));
 const isPluginProductOutput = path => BUNDLED_MANIFEST_ASSET.test(path)
   || isBundledProductEntry(path) || isPluginTranslationOutput(path);
+export const PROTOCOL_EXPORTS_MANIFEST = 'packages/protocol/package.json';
 const isHostModuleProjection = path => /^packages\/protocol\/src\/plugins\/ui\/hostProvidedProtocol(?:ModuleLoaders|Modules|Subpaths)\.generated\.ts$/u.test(path);
+const isStandaloneProductOutput = path => standaloneProductProjections.some(({ outputs }) => outputs.includes(path));
+
+/** Paths whose whole contents belong to one of the registered writers. */
+export function isRegisteredGeneratedOutput(path) {
+  return isRollingGeneratedOutput(path) || isRuntimeGeneratedOutput(path) || isActionDtoOutput(path)
+    || isPluginProductOutput(path) || isHostModuleProjection(path) || isStandaloneProductOutput(path)
+    || isWebsiteSliceOutput(path);
+}
+
+/** Installs refuse a stale provider schema, so these copies land with the schema change that needs them. */
+export function isServerSchemaOutput(path) {
+  return SERVER_SCHEMA_SYNC.outputs.includes(path);
+}
 
 export function isProductGeneratedOutput(path) {
   return !isRollingGeneratedOutput(path) && (isRuntimeGeneratedOutput(path) || isActionDtoOutput(path)
-    || isPluginProductOutput(path) || standaloneProductProjections.some(({ outputs }) => outputs.includes(path))
+    || isPluginProductOutput(path) || isStandaloneProductOutput(path)
     || (!TEST_OR_DOC.test(path) && /(?:\.generated\.(?:(?:d\.)?[cm]?[jt]sx?|json)$|\/generated(?:\/|\.ts$))/u.test(path)));
 }
 
@@ -1024,7 +1128,7 @@ function generatedOutputProducer(path) {
 }
 
 export function isCommitRegenerableOutput(path) {
-  return generatedOutputProducer(path) !== undefined;
+  return generatedOutputProducer(path) !== undefined || isStandaloneProductOutput(path);
 }
 
 function sourceSnapshot(root) {
@@ -1058,7 +1162,7 @@ function verifyRendererWrites(before, after, owns) {
 
 /** Render only the families the frozen packet carries. The caller publishes
  * only the named, producer-owned files from this disposable source capture. */
-export async function regenerateCommitOutputs({ repo, tree, outputs = [], env, recordInputs = () => {}, installDir = repo, capturePaths }) {
+export async function regenerateCommitOutputs({ repo, base, tree, outputs = [], env, recordInputs = () => {}, installDir = repo, capturePaths }) {
   const git = gitAt(repo);
   // The Action writer can project outside the SDK. It claims remaining
   // requested paths only if its exact output inventory includes them.
@@ -1084,13 +1188,13 @@ export async function regenerateCommitOutputs({ repo, tree, outputs = [], env, r
     ...(dto ? ['scripts/workspaces', 'apps/stack/scripts/utils/proc/runtimeImportProbe.mjs'] : []),
     ...(cli ? ['apps/stack/scripts', 'scripts', 'packages/plugins'] : [])])];
   recordInputs(inputs);
-  const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...inputs]).toString().split('\0').filter(Boolean);
-  const paths = inputs.filter(path => tracked.some(file => file === path || file.startsWith(`${path}/`)));
+  const paths = trackedCapturePaths(git, tree, inputs);
   return await withMountedCommitTree({ repo, tree, installDir, root: defaultRoot(), env, timings: {},
     waitForDependencies: false, paths: cli ? bundledProjectionCapturePaths(git, tree, paths) : paths,
   }, async ({ dir }) => {
     const run = async (entry, args, { cwd = dir, runnerEnv = treeEnvironment(dir, env) } = {}) => {
       const result = await probeRuntimeImport({ entrypoint: join(dir, entry),
+        watchChild: entry === BUNDLED_MANIFEST_GRAPH.entry ? watchBundledRenderer : undefined,
         nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
         args, cwd, env: runnerEnv });
       if (result.status !== 'passed') {
@@ -1137,7 +1241,8 @@ export async function regenerateCommitOutputs({ repo, tree, outputs = [], env, r
       try {
         before = sourceSnapshot(dir);
         const graph = BUNDLED_MANIFEST_GRAPH;
-        await run(graph.entry, ['--root', dir, '--mode', 'write', '--daemon-projections', '--daemon-output-root', staging]);
+        await run(graph.entry, ['--root', dir, '--mode', 'write', '--daemon-projections', '--daemon-output-root', staging],
+          { runnerEnv: { ...treeEnvironment(dir, env), ...bundledManifestBaselineEnvironment(repo, base) } });
         verifyRendererWrites(before, sourceSnapshot(dir), () => false);
         const { parseBundledPluginPublicationFailures } =
           await import(new URL('packages/cli-common/bundledPluginPublicationPolicy.mjs', tooling).href);
@@ -1279,15 +1384,36 @@ const websiteI18n = 'apps/website/src/i18n';
 const websiteSliceRoot = `${websiteI18n}/generated/slices/`;
 const websiteOverlayRoot = `${websiteI18n}/messages/overlays/`;
 const overlayLocale = /^([a-z]{2,3}(?:-[A-Za-z0-9]+)*)\.json$/u;
+export const isWebsiteSliceOutput = path => path.startsWith(websiteSliceRoot)
+  && /^[a-z]{2,3}(?:-[A-Za-z0-9]+)*\/(?!_routes\.json$)[\w-]+\.json$/u.test(path.slice(websiteSliceRoot.length));
 
 const standaloneProductProjections = [
+  { entry: 'apps/website/scripts/generate-plugin-manifest-schema.mjs', args: [],
+    outputs: ['apps/website/public/schemas/plugin-manifest-v2.json'], requiresFeaturePolicies: true, scoped: true,
+    inputs: ['packages/protocol/src/plugins/manifest', 'packages/protocol/src/plugins/contributions/agentCliMetadata.ts',
+      websiteWriteChangedFile], capture: ['apps/website/package.json'] },
   { ...SERVER_SCHEMA_SYNC, args: ['--quiet'] },
+  { entry: 'packages/plugins/pi/scripts/generateNativeProviderAuthEnv.mjs', args: [],
+    outputs: ['packages/plugins/pi/src/agent/auth/nativeProviderAuthEnv.generated.ts'],
+    inputs: ['packages/plugins/pi/package.json'], capture: ['pnpm-lock.yaml'] },
+  { entry: 'apps/ui/tools/pdfjs/buildPdfjsWebViewBundle.mjs', args: [],
+    outputs: ['apps/ui/sources/components/ui/media/pdf/pdfjsWebViewBundle.generated.ts'],
+    inputs: ['apps/ui/package.json', 'apps/ui/tsconfig.json', 'pnpm-lock.yaml',
+      'apps/ui/tools/pdfjs/pluginUiPresentationPure.ts', 'apps/ui/sources/encryption/base64.ts',
+      'apps/ui/sources/scm/utils/filePresentation.ts', 'apps/ui/sources/components/ui/motion/gestureTokens.ts',
+      'apps/ui/sources/components/ui/media/pdf', 'apps/ui/sources/components/ui/media/zoom',
+      'packages/plugin-ui/src/presentation/find', 'packages/plugin-ui/src/presentation/media',
+      'packages/plugin-ui/tsconfig.json', 'packages/protocol/src/crypto/base64.ts',
+      'packages/protocol/package.json', 'packages/protocol/tsconfig.json'],
+    capture: ['packages/plugin-ui/package.json'] },
   { entry: sdkActionsEntry, args: ['--write'], outputs: [sdkActionsOutput], requiresFeaturePolicies: true,
     inputs: ['packages/protocol/src/actions'], capture: ['packages/sdk', 'scripts/workspaces/workspaceBundleLock.mjs'] },
   { entry: artifactViewersEntry, args: [], outputs: artifactViewersOutputs,
-    inputs: ['apps/cli/assets/bundled-plugin-manifests', 'packages/protocol/src/plugins/openableContentViewerV1.ts',
+    inputs: ['apps/ui/scripts/sourceUiAssetPaths.mjs', 'apps/cli/assets/bundled-plugin-manifests',
+      'packages/protocol/src/plugins/openableContentViewerV1.ts',
       'packages/protocol/src/plugins/contributionKey.ts', 'scripts/workspaces/collectBundledArtifactViewers.mjs'],
-    capture: ['apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs'] },
+    capture: ['apps/ui/scripts/localeAssetPaths.cjs',
+      'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs'] },
   { entry: settingsEnglishEntry, args: ['--write'], outputs: [settingsEnglishOutput], scoped: true, requiresFeaturePolicies: true,
     inputs: ['packages/protocol/src/actions/settings', 'apps/ui/sources/text/translations'],
     workspaceInputs: ['@happier-dev/brand', '@happier-dev/deployment-protocol', '@happier-dev/plugins-telemetry'],
@@ -1295,26 +1421,57 @@ const standaloneProductProjections = [
   { entry: publicProfileFontsEntry, args: [], outputs: [publicProfileFontsOutput],
     inputs: ['apps/server/assets/public-profile', 'apps/ui/sources/assets/fonts/Inter-Regular.ttf',
       'apps/ui/sources/assets/fonts/Inter-Medium.ttf', 'apps/ui/sources/assets/fonts/Inter-SemiBold.ttf'] },
+  { entry: 'packages/protocol/scripts/generate-artifact-html-guest.mjs', args: [],
+    outputs: ['packages/protocol/src/artifacts/artifactHtmlGuest.generated.json'],
+    inputs: ['packages/protocol/src/artifacts/artifactHtmlFrameAdmissionV1.ts', 'packages/protocol/package.json', 'pnpm-lock.yaml'] },
   { entry: embedTokenIdsEntry, args: ['--write'], outputs: [embedTokenIdsOutput],
     inputs: ['packages/protocol/src/account/settings/themeProfileTokens.ts'] },
   { entry: embedPlaceholderEntry, args: ['--write'], outputs: [embedPlaceholderOutput], scoped: true,
     inputs: [embedPlaceholderInputs], inputDeclaration: embedPlaceholderInputs, capture: ['apps/ui/package.json'] },
+  { entry: 'apps/website/scripts/i18n-dump-route-meta.mjs', args: ['--write-locales'],
+    // i18n-apply-route-meta reads only routeMeta.<locale>.json in .parts.
+    // The full website source capture below still supplies every locale.
+    inputPrefix: `${websiteOverlayRoot}.parts/routeMeta.`,
+    outputs: [`${websiteI18n}/generated/routeMeta.en.json`, 'apps/website/src/data/routeMetaI18n.ts'],
+    inputs: ['apps/website/src/routes.tsx', 'apps/website/src/data', 'apps/website/src/r11/agentRoster.ts',
+      'apps/website/scripts/i18n-apply-route-meta.mjs', 'apps/website/scripts/siteDeployment.mjs'],
+    capture: ['apps/website/package.json', 'apps/website/src', 'apps/website/tsconfig.json',
+      'apps/website/worker/email/links.ts', 'apps/website/worker/email/encoding.ts'],
+    workspaceInputs: ['@happier-dev/brand', '@happier-dev/plugin-ui'] },
   { entry: websiteCatalogueEntry, args: [], outputs: [`${websiteI18n}/generated/en.json`, `${websiteI18n}/generated/dnt.json`],
     inputs: ['apps/website/src/data', `${websiteI18n}/overlay.ts`, websiteWriteChangedFile],
     capture: ['apps/website/package.json', 'apps/website/src', 'apps/website/tsconfig.json'],
     workspaceInputs: ['@happier-dev/brand', '@happier-dev/plugin-ui'] },
 ];
 
-function selectWebsiteSliceContent(git, base, tree, paths) {
+// Use the publication registries to recognize a packet's generated companions.
+export function registeredPackageCoherenceOutputs(repo, tree, root, inputs, paths) {
+  const git = gitAt(repo);
+  const outputs = new Set(paths.filter(path => BUNDLED_MANIFEST_ASSET.test(path)
+    && selectBundledManifestChecks([root + '/src/manifest.ts', path]).selected.size === 1
+    && root.startsWith('packages/plugins/')));
+  const projections = selectStandaloneProductProjections(git, tree, inputs);
+  for (const projection of projections) for (const path of projection.outputs) outputs.add(path);
+  if (outputs.size && registeredGeneratedOutputChecks(git, tree, [...outputs]).website) {
+    for (const path of WEBSITE_REPLAY_OUTPUTS) outputs.add(path);
+  }
+  return outputs;
+}
+
+function selectWebsiteSliceContent(git, tree, paths) {
   const locales = new Set(paths.map(path => {
     if (path.startsWith(websiteOverlayRoot)) return overlayLocale.exec(path.slice(websiteOverlayRoot.length))?.[1];
     if (path.startsWith(websiteSliceRoot)) return path.slice(websiteSliceRoot.length).split('/')[0];
   }).filter(Boolean));
-  if (!locales.size || !git(['ls-tree', '--name-only', tree, '--', websiteSliceEntry]).length) return;
-  const outputs = git(['ls-tree', '-r', '--name-only', '-z', base, '--',
-    ...[...locales].map(locale => websiteSliceRoot + locale + '/')]).toString().split('\0')
-    .filter(path => path.endsWith('.json') && !path.endsWith('/_routes.json'));
+  const writerChanged = paths.includes(websiteSliceEntry) || paths.includes(websiteWriteChangedFile);
+  if (!(locales.size || writerChanged) || !git(['ls-tree', '--name-only', tree, '--', websiteSliceEntry]).length) return;
+  // The SSR writer owns slice membership. This copy writer refreshes the
+  // tracked bodies from the rendered tree, including newly authored topology.
+  const roots = writerChanged ? [websiteSliceRoot] : [...locales].map(locale => websiteSliceRoot + locale + '/');
+  const outputs = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...roots]).toString().split('\0')
+    .filter(isWebsiteSliceOutput);
   if (!outputs.length) return;
+  for (const path of outputs) locales.add(path.slice(websiteSliceRoot.length).split('/')[0]);
   return {
     entry: websiteSliceEntry,
     args: ['--refresh-content', ...outputs.map(path => path.slice(websiteSliceRoot.length))],
@@ -1325,7 +1482,7 @@ function selectWebsiteSliceContent(git, base, tree, paths) {
   };
 }
 
-function selectStandaloneProductProjections(git, base, tree, paths, inlinePaths) {
+function selectStandaloneProductProjections(git, tree, paths, inlinePaths) {
   const sources = paths.filter(path => !TEST_OR_DOC.test(path));
   if (!sources.length) return [];
   const selected = standaloneProductProjections.flatMap(projection => {
@@ -1335,7 +1492,8 @@ function selectStandaloneProductProjections(git, base, tree, paths, inlinePaths)
       ? JSON.parse(git(['show', `${tree}:${inputDeclaration}`]).toString()) : [];
     const projectionInputs = [...inputs, ...declaredInputs];
     const triggers = [entry, ...projectionInputs, ...outputs];
-    const matches = path => triggers.some(input => path === input || path.startsWith(input + '/'));
+    const matches = path => (projection.inputPrefix && path.startsWith(projection.inputPrefix))
+      || triggers.some(input => path === input || path.startsWith(input + '/'));
     // On retry the previous render's recorded inputs were already checked.
     // A parent can select a new writer only if this packet also selects it.
     if (!sources.some(matches) || (inlinePaths && !inlinePaths.some(path => !TEST_OR_DOC.test(path) && matches(path)))) {
@@ -1343,7 +1501,7 @@ function selectStandaloneProductProjections(git, base, tree, paths, inlinePaths)
     }
     return [{ ...projection, inputs: projectionInputs }];
   });
-  const sliceContent = selectWebsiteSliceContent(git, base, tree, paths);
+  const sliceContent = selectWebsiteSliceContent(git, tree, paths);
   if (sliceContent) selected.push(sliceContent);
   return selected;
 }
@@ -1364,14 +1522,29 @@ function runtimeGeneratedSelection(repo, git, base, tree, paths, conservative) {
   };
 }
 
+const isAppSource = path => path.startsWith('apps/ui/sources/') || path.startsWith('apps/server/sources/')
+  || path.startsWith('apps/cli/src/');
+
+// A consumer can land with its Protocol producer. The writer selection still
+// covers the whole packet, including App paths that select their own outputs.
+const isProtocolSourcePacket = paths => paths.some(path => path.startsWith('packages/protocol/src/'))
+  && paths.every(path => TEST_OR_DOC.test(path) || path.startsWith('packages/protocol/src/') || isAppSource(path));
+
 function runtimeGenerationScope(selected, standalone, paths) {
+  // The router, approval metadata and SDK methods read the Action catalog
+  // without running the SDK declaration compiler.
+  if (standalone.every(({ entry }) => entry === sdkActionsEntry)
+    && selected.metadata && !selected.translations && !selected.api && !selected.toolchain
+    && isProtocolSourcePacket(paths)) return 'scoped';
   if (Object.values(selected).some(Boolean)) return 'full';
   if (!standalone.length) return 'none';
-  // UI and server source can travel with their docs and the regenerated copy. A second producer
+  if (standalone.length === 1 && standalone[0].entry === websiteSliceEntry
+    && paths.every(path => path.startsWith(websiteOverlayRoot) || standalone[0].outputs.includes(path))) return 'scoped';
+  // App sources can travel with their docs and the regenerated copy. A second producer
   // (including schema sync or font coverage) still needs full preparation.
   return standalone.length === 1 && standalone[0].scoped
     && paths.every(path => standalone[0].outputs.includes(path)
-      || path.startsWith('apps/ui/sources/') || path.startsWith('apps/server/sources/') || path.startsWith('apps/docs/content/docs/')) ? 'scoped' : 'full';
+      || isAppSource(path) || path.startsWith('apps/docs/content/docs/')) ? 'scoped' : 'full';
 }
 
 const isPluginSource = path => /^packages\/plugins\/[a-z0-9-]+\/src\//u.test(path);
@@ -1387,18 +1560,18 @@ function runtimeInputScope({ repo, base, tree, paths, inputs = [], git = gitAt(r
   if (inlinePaths && selected.translations) {
     selected.translations = runtimeGeneratedSelection(repo, git, base, tree, inlinePaths, true).translations;
   }
-  return runtimeGenerationScope(selected, selectStandaloneProductProjections(git, base, tree, paths, inlinePaths), paths);
+  return runtimeGenerationScope(selected, selectStandaloneProductProjections(git, tree, paths, inlinePaths), paths);
 }
 
 export function runtimeGeneratedInputsChanged(options) {
   return runtimeInputScope(options) !== 'none';
 }
 
-export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, env, translations = true, scopedOnly }) {
+export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, env, translations = true, scopedOnly, recordRefusedInputs }) {
   const git = gitAt(repo);
   const selected = runtimeGeneratedSelection(repo, git, base, tree, paths);
   if (!translations) selected.translations = false;
-  const standalone = selectStandaloneProductProjections(git, base, tree, paths);
+  const standalone = selectStandaloneProductProjections(git, tree, paths);
   const scope = runtimeGenerationScope(selected, standalone, paths);
   if (scope === 'none') return { files: [], inputs: [], verified: () => false };
   if (scopedOnly && scope === 'full') return { requiresFullPreparation: true };
@@ -1406,25 +1579,31 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
   const workspaces = standalone.flatMap(({ workspaceInputs = [] }) => workspaceInputs);
   const inputs = [...new Set([...generatedOutputInputs(git, tree, { ...selected, workspaces }),
     ...standalone.flatMap(({ entry, inputs, outputs, capture = [] }) => [entry, ...inputs, ...outputs, ...capture])])];
-  const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...inputs]).toString().split('\0').filter(Boolean);
-  const archivePaths = inputs.filter(path => tracked.some(file => file === path || file.startsWith(path + '/')));
+  const archivePaths = trackedCapturePaths(git, tree, inputs);
   const timings = {};
   const files = await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(), env,
     timings, waitForDependencies: false,
     paths: selected.translations ? bundledProjectionCapturePaths(git, tree, archivePaths) : archivePaths,
   }, async ({ dir }) => {
     const generated = [];
+    const recordProcessRefusal = (result, observed) => {
+      if (result.exitCode === 1 && !result.signal) recordRefusedInputs?.(observed());
+    };
     if (selected.routes || selected.metadata || selected.translations || standalone.some(({ requiresFeaturePolicies }) => requiresFeaturePolicies)) {
       await prepareGeneratedOutputInputs(dir, env);
     }
     if (selected.translations) {
       const result = await probeRuntimeImport({
         entrypoint: join(dir, BUNDLED_MANIFEST_GRAPH.entry),
+        watchChild: watchBundledRenderer,
         nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
         args: ['--write-commit-translations'], cwd: dir, env: treeEnvironment(dir, env),
       });
-      if (result.status !== 'passed') throw new Error('Bundled plugin translation projection failed: '
-        + (result.loadError?.message.replaceAll(dir + '/', '') ?? result.signal ?? result.exitCode));
+      if (result.status !== 'passed') {
+        recordProcessRefusal(result, () => generatedOutputInputs(git, tree, { translations: true }));
+        throw new Error('Bundled plugin translation projection failed: '
+          + (result.loadError?.message.replaceAll(dir + '/', '') ?? result.signal ?? result.exitCode));
+      }
       const localeDir = join(dir, PLUGIN_TRANSLATION_DIR);
       const locales = existsSync(localeDir) ? readdirSync(localeDir) : [];
       for (const path of [PLUGIN_TRANSLATION_KEYS, ...locales
@@ -1435,7 +1614,13 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
     if (selected.routes) {
       const { renderCatalogOutputs } = await import(pathToFileURL(join(dir, ACTION_ROUTING_ENTRY)).href);
       const start = performance.now();
-      const outputs = renderCatalogOutputs({ oneShot: true });
+      let outputs;
+      try {
+        outputs = renderCatalogOutputs();
+      } catch (error) {
+        if (!error?.code) recordRefusedInputs?.(generatedOutputInputs(git, tree, {}));
+        throw error;
+      }
       timings.actionRoutingMs = Math.round(performance.now() - start);
       for (const path of ACTION_ROUTING_OUTPUTS) {
         const file = join(dir, path);
@@ -1447,29 +1632,45 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
     }
     if (selected.metadata) {
       const { projectCatalogMetadata } = await import(pathToFileURL(join(dir, CATALOG_METADATA_ENTRY)).href);
-      const { outputs } = await projectCatalogMetadata({ repoRoot: dir });
-      generated.push([AUTO_APPROVAL_OUTPUT, outputs.get(join(dir, AUTO_APPROVAL_OUTPUT))]);
+      try {
+        const { outputs } = await projectCatalogMetadata({ repoRoot: dir });
+        generated.push([AUTO_APPROVAL_OUTPUT, outputs.get(join(dir, AUTO_APPROVAL_OUTPUT))]);
+      } catch (error) {
+        if (!error?.code) recordRefusedInputs?.(generatedOutputInputs(git, tree, { metadata: true }));
+        throw error;
+      }
     }
     if (selected.api) {
       const { projectTrackedBrowserSource } = await import(pathToFileURL(join(dir, SDK_API_SURFACE_ENTRY)).href);
-      generated.push([SDK_BROWSER_OUTPUT, await projectTrackedBrowserSource({ packageRoot: join(dir, SDK_ROOT) })]);
+      try {
+        generated.push([SDK_BROWSER_OUTPUT, await projectTrackedBrowserSource({ packageRoot: join(dir, SDK_ROOT) })]);
+      } catch (error) {
+        // Browser publication reads package-local specs. Unrelated plugin
+        // inspection inputs must not keep an invalid spec in preparation.
+        if (error instanceof SyntaxError) recordRefusedInputs?.(generatedOutputInputs(git, tree, { api: true }));
+        throw error;
+      }
     }
     if (selected.toolchain) {
       const result = await probeRuntimeImport({ entrypoint: join(dir, SDK_TOOLCHAIN_ENTRY),
         nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
         args: ['--write-source-output'], cwd: dir, env: treeEnvironment(dir, env),
       });
-      if (result.status !== 'passed') throw new Error('SDK public toolchain projection failed: '
-        + (result.loadError?.message ?? result.signal ?? result.exitCode));
+      if (result.status !== 'passed') {
+        recordProcessRefusal(result, () => generatedOutputInputs(git, tree, { toolchain: true }));
+        throw new Error('SDK public toolchain projection failed: ' + (result.loadError?.message ?? result.signal ?? result.exitCode));
+      }
       generated.push([SDK_TOOLCHAIN_OUTPUT, readFileSync(join(dir, SDK_TOOLCHAIN_OUTPUT), 'utf8')]);
     }
-    for (const { entry, args, outputs } of standalone) {
+    for (const { entry, args, inputs, outputs, capture = [] } of standalone) {
       const result = await probeRuntimeImport({ entrypoint: join(dir, entry),
         nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
         args, cwd: dir, env: treeEnvironment(dir, env),
       });
-      if (result.status !== 'passed') throw new Error(`${outputs.join(', ')}: `
-        + (result.loadError?.message ?? result.signal ?? result.exitCode));
+      if (result.status !== 'passed') {
+        recordProcessRefusal(result, () => [entry, ...inputs, ...outputs, ...capture]);
+        throw new Error(`${outputs.join(', ')}: ` + (result.loadError?.message ?? result.signal ?? result.exitCode));
+      }
       for (const path of outputs) generated.push([path, readFileSync(join(dir, path), 'utf8')]);
     }
     for (const [path, content] of generated) {
@@ -1494,10 +1695,17 @@ export function recordedGeneratedInputsChanged(inputs, paths) {
       && (input !== 'scripts/workspaces' || !workspaceToolTest(path)))));
 }
 
-export async function rollingGeneratedInputsChanged({ repo, tree, paths, inputs, git = gitAt(repo) }) {
-  if (recordedGeneratedInputsChanged(inputs, paths) || paths.some(isRollingGeneratedOutput)) return true;
-  const { website, workflowStarters, api, dto } = registeredGeneratedOutputChecks(git, tree, paths);
-  return website || workflowStarters || api || dto;
+export async function rollingGeneratedInputsChanged({ repo, base, tree, paths, inputs, publishFirst, conservative, git = gitAt(repo) }) {
+  if (recordedGeneratedInputsChanged(inputs, paths) || paths.some(publishFirst ? isRegisteredGeneratedOutput : isRollingGeneratedOutput)) return true;
+  const { website, workflowStarters, api, dto, protocolExports } = registeredGeneratedOutputChecks(git, tree, paths, base);
+  if (website || workflowStarters || api || dto) return true;
+  if (!publishFirst) return false;
+  if (!base || protocolExports || runtimeGeneratedInputsChanged({ repo, git, base, tree, paths, conservative })) return true;
+  if (conservative) {
+    const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths);
+    return selected.size > 0 || sharedRoots.size > 0 || generatorChanged;
+  }
+  return Boolean(await planBundledManifestCheck({ repo, base, tree, paths, includeOutputChanges: true }));
 }
 
 // Other writers share the capture but do not contribute to the SDK census.
@@ -1510,57 +1718,137 @@ export function rollingApiInputsChanged(repo, tree, paths) {
 
 export const isRollingDeferredProductOutput = path => isActionDtoOutput(path) && !isRuntimeGeneratedOutput(path);
 
+function needsInlineDto(git, tree, paths, rollingOwnsOutputs) {
+  return !(rollingOwnsOutputs && canDeferSdkDeclarations(paths)
+    && git(['ls-tree', '--name-only', tree, '--', CATALOG_METADATA_ENTRY]).length);
+}
+
 export async function publicationRenderScope({ repo, base, tree, paths }) {
   const git = gitAt(repo);
-  const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths);
-  if (selected.size === 1 && paths.every(isPluginSource)) {
+  const { selected, sharedRoots, generatorChanged, changedPaths: sources } = selectBundledManifestChecks(paths);
+  if (selected.size === 1 && sources.some(isPluginSource)) {
     // Ask the renderer's own membership resolver. A retired or unbundled
     // workspace can fall back to a full projection even with one source edit.
     const publication = await planBundledManifestPublication({ repo, base, tree, paths, selection: { selected } });
-    if (publication?.outputs.length === selected.size) return 'scoped';
+    if (publication?.outputs.length === selected.size) {
+      // The selected writer already verifies its supplied manifest. Only the
+      // remaining companions can select a second writer.
+      const companions = sources.filter(path => !isPluginSource(path) && !publication.outputs.includes(path));
+      if (!companions.length || await publicationRenderScope({ repo, base, tree, paths: companions }) === 'none') return 'scoped';
+    }
   }
   if (selected.size || generatorChanged || paths.some(isPluginProductOutput)) return 'full';
   const { dto, protocolExports } = registeredGeneratedOutputChecks(git, tree, paths, base);
-  if (dto || protocolExports) return 'full';
+  if (dto && (!protocolExports || needsInlineDto(git, tree, paths, true))) return 'full';
   const scope = runtimeInputScope({ repo, base, tree, paths, git });
+  if (protocolExports) {
+    if (scope === 'full') return 'full';
+    // Let the bundled renderer select the actual readers on the replayed tree,
+    // just as for other shared sources. It escalates before a multi-plugin run.
+    if (isProtocolSourcePacket(sources)) return 'scoped';
+    return sources.length === 1 && await sameSharedSourceRuntime(git, base, tree, sources[0]) ? 'scoped' : 'full';
+  }
   // A shared edit can reach a plugin through an import. Use scoped admission
   // for selection, and return to full preparation if multiple plugins read it.
   return scope === 'none' && sharedRoots.size && git(['ls-tree', '--name-only', tree, '--', BUNDLED_MANIFEST_GRAPH.entry]).length
     ? 'scoped' : scope;
 }
 
-// A retry may have captured entire apps just to resolve imports. Compare the
-// actual merged trees so imports added by the packet participate in replay.
-async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
-  if (!previous?.sourceTree || previous.sourcePaths.symmetricDifference(new Set(paths)).size) return;
-  const changes = commitChangedPaths({ repo, base: previous.sourceTree, tree });
+// An empty selection can retain a deletion's two walks by comparing both revisions.
+function completedBundledWalk(observe, { allowParent = false } = {}) {
+  if (observe?.generator === undefined || (observe.parent && !allowParent)) return;
+  const { files, missingDirectories, generator, parent } = observe;
+  return { files, missingDirectories, generator, parent };
+}
+
+function compareBundledReplayInputs(previous, changes) {
   const moved = changes.map(({ path }) => path).filter(path => recordedGeneratedInputsChanged(previous.inputs, [path]));
   if (!moved.length) return { reuse: true };
   const direct = previous.inputs.filter(input => !['apps/cli', 'apps/ui', 'apps/stack/scripts', 'scripts'].includes(input));
-  if (selectBundledManifestChecks(moved).generatorChanged
-    || moved.some(path => !COMMIT_SOURCE_PATH.test(path) || isPluginProductOutput(path))) return;
-  // The SDK capture includes rolling type declarations. Keep them in the
+  // The CLI's dev dependencies include live QA fixture data. Follow imports
+  // and generator reads for these leaves too, without relaxing config inputs.
+  const fixtureData = path => /^packages\/tests\/src\/testkit\/liveQa\/fixtures\/.*\.(?:json|txt)$/u.test(path)
+    && !COMMIT_RESOLUTION_CONFIG.test(path);
+  const { generatorChanged, sharedRoots, changedPaths } = selectBundledManifestChecks(moved);
+  if (generatorChanged
+    || moved.some(path => (!COMMIT_SOURCE_PATH.test(path) && path !== SDK_API_CENSUS && !fixtureData(path)) || isPluginProductOutput(path))) return;
+  // Follow the same shared source roots as initial selection. The fresh
+  // walk below resolves additions and deletions against the relevant tree.
+  const walkedEdits = new Set(changes.filter(({ status, path }) => status === 'M'
+    && (path.startsWith('scripts/workspaces/') || path === 'scripts/git/commitFromPrivateIndex.mjs'))
+    .map(({ path }) => path));
+  // SDK and Protocol captures include rolling type declarations. Keep them in the
   // runtime import walk below, but the manifest writer does not read them directly.
-  // Workspace devDependencies also capture the E2E suites. Like SDK declarations,
-  // they still participate in the import walk and literal input check below.
-  const other = moved.filter(path => !isPluginSource(path) && !isSdkActionDtoOutput(path)
-    && !(path.startsWith('packages/tests/suites/') && TEST_OR_DOC.test(path)));
+  // Workspace devDependencies also capture test launchers, helpers and E2E suites.
+  // Check their source through the same import walk and literal inputs below.
+  // Only standalone inputs invalidate directly. Keep all moved files in the
+  // graph below so a test imported by production still reaches its readers.
+  const other = changedPaths.filter(path => !isPluginSource(path) && !isRollingDeferredProductOutput(path) && path !== SDK_API_CENSUS
+    && !(/^packages\/[^/]+\/src\//u.test(path) && sharedRoots.has(path.split('/').slice(0, 2).join('/')))
+    && !walkedEdits.has(path)
+    && !/^packages\/tests\/(?:scripts|src\/testkit|suites)\//u.test(path));
   if (recordedGeneratedInputsChanged(direct, other)
     || other.some(path => !/^(?:apps\/(?:cli\/src|ui\/sources|stack\/scripts)\/|scripts\/(?:(?:board|release|pipeline|testing)\/|workspaces\/commit))/u.test(path))) return;
   // Reuse a completed full dependency walk only for edits to existing
   // shared sources it never read. Added or removed paths can change resolution.
   if (previous.walk && changes.every(({ status }) => status === 'M')
-    && moved.every(path => !isPluginSource(path) && !previous.walk.files.has(path)
+    && moved.every(path => COMMIT_SOURCE_PATH.test(path) && !isPluginSource(path) && !previous.walk.files.has(path)
       && !generatorReadsPath(previous.walk.generator, path))) return { reuse: true };
-  let bundled = await bundledWorkspaceEntries(treeWorkspacePackages(git, tree));
+  return { moved, changedPaths };
+}
+
+// Only use a complete source observation from this exact parent under the ref lock.
+export function canReuseObservedBundledOutputs(previous, head, changes) {
+  return previous?.publicationBase === head && previous.walk && previous.selected?.size !== 0
+    && !changes.some(({ path }) => BUNDLED_MANIFEST_ASSET.test(path))
+    && compareBundledReplayInputs(previous, changes)?.reuse === true;
+}
+
+// A retry may have captured entire apps just to resolve imports. Compare the
+// actual merged trees so imports added by the packet participate in replay.
+async function planBundledReplay({ repo, git, base, tree, paths, previous, toolingReloaded }) {
+  if (!previous?.sourceTree || previous.sourcePaths.symmetricDifference(new Set(paths)).size) return;
+  const changes = commitChangedPaths({ repo, base: previous.sourceTree, tree });
+  // A reloaded planner cannot inherit observations produced by changed
+  // planning code. An edit to the artifact builder is still checked against
+  // the source writer's reachable imports below.
+  if (toolingReloaded && changes.some(({ path, status }) => path.startsWith('scripts/workspaces/')
+    && path !== 'scripts/workspaces/commitGate.mjs' && !TEST_OR_DOC.test(path)
+    && !(status === 'M' && path === workspacePackageArtifactBuilder))) return;
+  // An empty selection has no outputs to replay. It stays empty only while
+  // the complete reverse walk still describes the same import graph.
+  if (previous.selected?.size === 0) {
+    const walk = previous.walk;
+    if (!walk?.missingDirectories) return;
+    const compared = walk.parent
+      ? [...changes, ...commitChangedPaths({ repo, base: walk.parent, tree: base })] : changes;
+    if (compared.every(change => {
+      const { path, status } = change;
+      // An added plugin source may be a root even if no prior import probed it.
+      if (status !== 'M' && (status !== 'A' || path.startsWith('packages/plugins/') || isPluginProductOutput(path))) return false;
+      return COMMIT_SOURCE_PATH.test(path) && !observedRevisionInputChanged(walk, change)
+        && !generatorReadsPath(walk.generator, path);
+    })) return { reuse: true };
+    return;
+  }
+  if (previous.publicationBase !== base && (!previous.publicationBase || !base
+    || commitChangedPaths({ repo, base: previous.publicationBase, tree: base }).some(({ path }) => BUNDLED_MANIFEST_ASSET.test(path)))) return;
+  const compared = compareBundledReplayInputs(previous, changes);
+  if (!compared || compared.reuse) return compared;
+  const { moved, changedPaths } = compared;
+  let bundled = bundledWorkspaceEntries(treeWorkspacePackages(git, tree));
   // The writer reads published manifests outside its selected workspaces.
   // A new importer of this packet's shared source can change that selection.
-  const pluginChanges = moved.filter(isPluginSource);
+  const pluginChanges = changedPaths.filter(isPluginSource);
   if (pluginChanges.length && !previous.selected) return;
+  // Selection and invalidation read the same candidate. Share parsed edges
+  // within this retry, but only retain observations from a full traversal.
+  const observe = previous.selected ? { files: new Set(), missingDirectories: new Set() } : undefined;
+  const readView = createRevisionViewReader(repo, { trackedOnly: true, observe });
   let plan;
   if (previous.selected && (pluginChanges.length || previous.selected.size !== bundled.size)) {
-    plan = await planBundledManifestCheck({ repo, git, base, tree, paths, includeOutputChanges: true });
-    if (!plan || plan.selected.symmetricDifference(previous.selected).size) return { plan };
+    plan = await planBundledManifestCheck({ repo, git, base, tree, paths, includeOutputChanges: true, observe, readView });
+    if (!plan || plan.selected.symmetricDifference(previous.selected).size) return { plan, walk: completedBundledWalk(observe) };
     // A strict subset selects a different writer that omits native and Agent
     // projections. Even a clean prior render proves only the old inputs.
     if (recordedGeneratedInputsChanged(plan.capturePaths, pluginChanges)) return { plan };
@@ -1568,25 +1856,38 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
     if (bundled.size !== plan.selected.size) return { plan };
   }
   if (!bundled.size) return { plan };
-  const observe = !plan && previous.selected ? { files: new Set(), missingDirectories: new Set() } : undefined;
   const affected = await bundledPluginsReadingSharedSource({
-    repo, git, base: previous.sourceTree, tree, paths: moved, bundled, observe,
+    repo, git, base: previous.sourceTree, tree, paths: moved, bundled, readView, observe: plan ? undefined : observe,
   });
-  return { plan, reuse: !affected.size, walk: observe?.generator === undefined ? undefined : { files: observe.files, generator: observe.generator } };
+  return { plan, reuse: !affected.size, walk: completedBundledWalk(observe) };
 }
 
-export async function renderBundledProductOutputs({ repo, base, tree, paths, env, scopedOnly, previous }) {
+export async function renderBundledProductOutputs({ repo, base, tree, paths, env, scopedOnly, previous,
+  toolingReloaded, recordRefusedInputs, beforeBundledRender }) {
   const git = gitAt(repo);
-  const replay = await planBundledReplay({ repo, git, base, tree, paths, previous });
+  const replay = await planBundledReplay({ repo, git, base, tree, paths, previous, toolingReloaded });
   if (replay?.reuse) return replay.walk ? { ...previous, sourceTree: tree, walk: replay.walk } : previous;
   const has = path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
   if (!has(BUNDLED_MANIFEST_GRAPH.entry)) return;
   const entryPacket = paths.some(isBundledProductEntry);
-  const plan = replay?.plan ?? await planBundledManifestCheck({ repo, base, tree, paths, includeOutputChanges: true });
+  const observe = { files: new Set(), missingDirectories: new Set() };
+  const plan = replay?.plan ?? await planBundledManifestCheck({ repo, base, tree, paths, includeOutputChanges: true, observe });
   if (!plan && !entryPacket) {
     // Movement in an importer can change an initially empty selection.
     const { sharedRoots } = selectBundledManifestChecks(paths);
-    if (sharedRoots.size) return { files: [], inputs: ['packages', 'apps/cli/scripts/build-owned'], verified: () => false };
+    if (sharedRoots.size) {
+      // Both outer gate shortcuts must account for newly included workspaces
+      // and importers outside packages, even when a deletion required both trees.
+      const inputs = new Set(['packages', 'apps', 'pnpm-workspace.yaml']);
+      for (const observed of [observe.files, observe.missingDirectories]) {
+        for (const path of observed) inputs.add(path.split('/', 1)[0]);
+      }
+      const empty = { files: [], inputs: [...inputs], verified: () => false };
+      const walk = completedBundledWalk(observe, { allowParent: true });
+      if (!walk) return empty;
+      return { ...empty, sourceTree: tree, sourcePaths: new Set(paths),
+        selected: new Set(), walk };
+    }
     return;
   }
   const uiEntry = 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts';
@@ -1610,18 +1911,30 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
   const inputs = [...new Set([...generatedOutputInputs(git, tree, { translations: true }), ...(plan?.capturePaths ?? []),
     'packages/plugins', 'apps/ui/sources/agents/registry', 'apps/ui/sources/voice/registry',
     PLUGIN_TRANSLATION_KEYS, PLUGIN_TRANSLATION_DIR, 'apps/ui/package.json', uiEntry])];
-  const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...inputs]).toString().split('\0').filter(Boolean);
-  const capturePaths = inputs.filter(path => tracked.some(file => file === path || file.startsWith(`${path}/`)));
+  const capturePaths = trackedCapturePaths(git, tree, inputs);
+  const walk = replay?.walk ?? completedBundledWalk(observe);
+  const selected = scoped ? publication.selected : undefined;
+  if (beforeBundledRender) {
+    if (selected?.size === 1) await beforeBundledRender({ selected });
+    else {
+      // Only the current selection's complete observation can describe this writer.
+      const observed = bundledPublicationInputs({ repo, git, tree, selected, inputs,
+        walk: selected ? completedBundledWalk(observe) : undefined });
+      if (observed && await beforeBundledRender({ inputs: observed, selected })) return { retryOrigin: true };
+    }
+  }
   return await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(), env,
     timings: {}, waitForDependencies: false, paths: bundledProjectionCapturePaths(git, tree, capturePaths),
   }, async ({ dir }) => {
     await prepareGeneratedOutputInputs(dir, env);
     const before = sourceSnapshot(dir);
     const render = env => probeRuntimeImport({
+      watchChild: watchBundledRenderer,
       entrypoint: join(dir, BUNDLED_MANIFEST_GRAPH.entry),
       nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
       args: ['--root', dir, '--mode', 'write', ...workspaceArgs], cwd: dir,
-      env: { ...treeEnvironment(dir, env), HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE: 'artifact',
+      env: { ...treeEnvironment(dir, env), ...bundledManifestBaselineEnvironment(repo, base),
+        HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE: 'artifact',
         // Only a regular publication seat can expand. Rolling and borrowed renders keep their normal width.
         HAPPIER_BUNDLED_PLUGIN_INSPECTORS: scopedOnly === false && (!scoped || publication.selected.size > 1)
           ? String(projectionInspectionConcurrency()) : '2' },
@@ -1629,6 +1942,8 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
     const result = scoped && publication.selected.size === 1
       ? await render({ ...env, HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: '' })
       : await withEntryLoadScratch(env, defaultRoot(), scratch => render({ ...env,
+        // Isolated inspectors load the same modules. Share bytecode only within this render.
+        NODE_COMPILE_CACHE: join(scratch.P03_COMMIT_TREE_WORK_DIR, 'bytecode'),
         HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: scratch.P03_COMMIT_TREE_WORK_DIR }));
     if (result.status !== 'passed') {
       let diagnostic = result.loadError?.message ?? 'No producer diagnostic';
@@ -1641,6 +1956,9 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
       } catch {
         diagnostic += '\nCould not read the bundled publication failure report';
       }
+      // Only a generator verdict can settle across an unrelated parent move.
+      // A signal or failed spawn says nothing about the plugin source.
+      if (result.exitCode === 1 && !result.signal) recordRefusedInputs?.([...inputs, ...(plan?.inputs ?? [])]);
       throw new Error(`Bundled plugin projections failed (${result.signal ?? result.exitCode}): ${diagnostic}`);
     }
     const after = sourceSnapshot(dir);
@@ -1649,45 +1967,78 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
       if (before.get(path)?.stamp === after.get(path)?.stamp) return [];
       return [[path, after.has(path) ? readFileSync(join(dir, path)).toString('base64') : null]];
     });
-    return { files, sourceTree: tree, sourcePaths: new Set(paths), walk: replay?.walk,
-      selected: scoped ? publication.selected : undefined,
+    return { files, sourceTree: tree, publicationBase: base, sourcePaths: new Set(paths), walk, selected,
       inputs: [...new Set([...inputs, ...(plan?.inputs ?? []), ...productPaths])],
       translations: productPaths.has(PLUGIN_TRANSLATION_KEYS),
       verified: path => productPaths.has(path) };
   });
 }
 
-export async function renderRegisteredProductOutputs(options, previousDto) {
+export async function protocolProjectionChanged({ repo, installDir = repo, env }, previous, moved) {
+  if (!previous?.protocolOnly) return false;
+  return !previous.installed || moved.some(path => DEPENDENCY_INPUT.test(path) || isRootResolutionFile(path))
+    || recordedGeneratedInputsChanged(previous.inputs, moved)
+    || previous.installed !== await generatedInstalledInputs({ installDir, env });
+}
+
+export async function renderRegisteredProductOutputs(options, previous) {
   const { repo, tree, paths, env } = options;
   const git = gitAt(repo);
   const selected = registeredGeneratedOutputChecks(git, tree, paths, options.base);
   const { protocolExports } = selected;
-  const dto = selected.dto && !(options.rollingOwnsOutputs && canDeferSdkDeclarations(paths)
-    && git(['ls-tree', '--name-only', tree, '--', CATALOG_METADATA_ENTRY]).length);
-  const entries = dto || protocolExports ? await renderSelectedGeneratedOutputs({
-    ...options, productFamilies: { dto, protocolExports, previousDto },
-  }) : [];
-  const verified = path => (dto && isActionDtoOutput(path)) || (protocolExports && isHostModuleProjection(path));
-  // Retain a DTO delta only when it was produced from the unmodified Protocol tree.
-  const retainedDto = dto && protocolExports && entries.every(([path]) => isActionDtoOutput(path))
-    ? { tree, entries } : undefined;
-  return { entries: entries ?? [], verified, dto: retainedDto, inputs: dto || protocolExports
-    ? generatedOutputInputs(git, tree, { dto, protocolExports }) : [] };
+  const dto = selected.dto && needsInlineDto(git, tree, paths, options.rollingOwnsOutputs);
+  if (options.scopedOnly && dto) return { requiresFullPreparation: true };
+  // Compare the actual post-routing trees. Changes outside the mounted capture
+  // cannot affect Protocol exports unless they change resolution or membership.
+  const protocolOnly = protocolExports && !dto;
+  if (protocolOnly && previous?.protocolOnly) {
+    const moved = commitChangedPaths({ repo, base: previous.tree, tree }).map(({ path }) => path);
+    if (!await protocolProjectionChanged(options, previous, moved)) return previous;
+  }
+  const inputs = dto || protocolExports ? generatedOutputInputs(git, tree, { dto, protocolExports }) : [];
+  const productFamilies = { dto, protocolExports, previousDto: previous?.dto, inputs };
+  const entries = dto || protocolExports ? await renderSelectedGeneratedOutputs({ ...options, productFamilies }) ?? [] : [];
+  // These tables forward whole modules. Only the renderer can identify the
+  // verified set, including both supplied tables and newly rendered ones.
+  const generatedModuleTables = new Set(protocolExports
+    ? [...paths, ...entries.map(([path]) => path)].filter(isHostModuleProjection) : []);
+  const verified = path => (dto && isActionDtoOutput(path)) || generatedModuleTables.has(path);
+  const retainedDto = dto && protocolExports ? { tree, entries, host: productFamilies.host } : undefined;
+  return { entries, verified, generatedModuleTables, dto: retainedDto, inputs, tree, protocolOnly, installed: productFamilies.installed };
 }
 
-export async function renderRollingGeneratedOutputs({ catalogOnly, onFailure, onIsolation, ...options }) {
-  const pending = registeredGeneratedOutputChecks(gitAt(options.repo), options.tree, options.paths);
-  const { api, website, workflowStarters, dto } = pending;
-  const informational = { dto, api, website, workflowStarters };
+export async function renderRollingRuntimeGeneratedOutputs({ applyOutputs, recordInputs, ...options }) {
+  const { tree, paths } = options;
+  const bundled = await renderBundledProductOutputs(options);
+  if (bundled?.findings?.length) {
+    options.recordRefusedInputs?.(bundled.inputs ?? []);
+    throw new Error(bundled.findings.join('\n'));
+  }
+  recordInputs(bundled?.inputs ?? []);
+  const bundledEntries = (bundled?.files ?? []).map(([path, content]) => [path, content === null ? null : { mode: '100644', content }]);
+  const bundledTree = applyOutputs(tree, bundledEntries);
+  const inline = await renderRuntimeGeneratedOutputs({ ...options, tree: bundledTree, translations: !bundled?.translations,
+    paths: [...new Set([...paths, ...bundledEntries.map(([path]) => path)])] });
+  recordInputs(inline.inputs);
+  return applyOutputs(bundledTree, inline.files.map(([path, content]) => [path,
+    { mode: '100644', content: Buffer.from(content).toString('base64') }]));
+}
+
+export async function renderRollingGeneratedOutputs({ catalogOnly, publishFirst, skipApi, onFailure, onIsolation, onWriterRefusal, ...options }) {
+  const pending = registeredGeneratedOutputChecks(gitAt(options.repo), options.tree, options.paths, publishFirst ? options.base : undefined);
+  const { api, website, workflowStarters, dto, protocolExports } = pending;
+  const informational = { dto, api: api && !skipApi, website, workflowStarters, protocolExports: publishFirst && protocolExports };
   const families = Object.keys(informational).filter(family => informational[family]
     && (catalogOnly === undefined || (family === 'website') === catalogOnly));
   if (!families.length) return null;
   try {
-    return await renderSelectedGeneratedOutputs({ ...options, rollingFamilies: families });
+    return await renderSelectedGeneratedOutputs({
+      ...options, publishFirst, rollingFamilies: families, onWriterRefusal,
+    });
   } catch (error) {
     if (!onFailure || error?.code === COMMIT_GATE_DISK_LOW) throw error;
     if (families.length === 1) {
-      onFailure(error);
+      await onFailure(error);
       return [];
     }
     // A failed writer may have left partial bytes in its capture. Retry each
@@ -1696,9 +2047,9 @@ export async function renderRollingGeneratedOutputs({ catalogOnly, onFailure, on
     const outputs = [];
     for (const family of families) {
       try {
-        outputs.push(...await renderSelectedGeneratedOutputs({ ...options, rollingFamilies: [family] }));
+        outputs.push(...await renderSelectedGeneratedOutputs({ ...options, publishFirst, rollingFamilies: [family], onWriterRefusal }));
       } catch (failure) {
-        onFailure(failure);
+        await onFailure(failure);
       }
     }
     return outputs;
@@ -1709,13 +2060,18 @@ async function renderSelectedGeneratedOutputs(options) {
   const prepared = await prepareGeneratedOutputCheck({ ...options, render: true });
   if (!prepared) return null;
   return await withMountedCommitTree(prepared.context, async ({ dir }) => {
+    const { productFamilies } = options;
+    if (productFamilies?.protocolExports && !productFamilies.dto) {
+      // Read the generation inside the same dependency lease as the writer.
+      productFamilies.installed = await generatedInstalledInputs(prepared.context);
+    }
     await prepareGeneratedOutputInputs(dir, options.env);
     return await prepared.run(dir);
   });
 }
 
-async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir = repo, recordInputs, recordGeneratorVerdict,
-  protocolParity, protocolOnly = false, skipProtocolExports = false, render = false, rollingFamilies, productFamilies }) {
+async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir = repo, recordInputs, recordGeneratorVerdict, recordRefusedInputs,
+  protocolParity, protocolOnly = false, skipProtocolExports = false, render = false, rollingFamilies, productFamilies, publishFirst, onWriterRefusal }) {
   const git = gitAt(repo);
   const selected = selectGeneratedOutputChecks(paths, path => {
     if (skipProtocolExports && path === PROTOCOL_EXPORTS_ENTRY) return false;
@@ -1726,13 +2082,12 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
     ? { protocolExports: selected.protocolExports }
     : productFamilies ?? (rollingFamilies ? Object.fromEntries(rollingFamilies.map(family => [family, selected[family]])) : selected);
   if (!website && !api && !toolchain && !dto && !protocolExports && !workflowStarters) return;
-  const capturePaths = generatedOutputInputs(git, tree, { website, api, toolchain, dto, protocolExports, workflowStarters });
+  const capturePaths = productFamilies?.inputs ?? generatedOutputInputs(git, tree, { website, api, toolchain, dto, protocolExports, workflowStarters });
   recordInputs?.(capturePaths);
   // Some candidate fixture trees lack optional root config. An absent checked output
   // is different: its producer must see the absence and return a drift finding.
-  const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...capturePaths]).toString().split('\0').filter(Boolean);
   const context = { repo, tree, installDir, root: defaultRoot(), env, timings: {}, waitForDependencies: false,
-    paths: capturePaths.filter(path => tracked.some(file => file === path || file.startsWith(`${path}/`))),
+    paths: trackedCapturePaths(git, tree, capturePaths),
   };
   const run = async dir => {
     const run = (entry, args, options = {}) => probeRuntimeImport({ entrypoint: join(dir, entry),
@@ -1746,11 +2101,19 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       recordGeneratorVerdict?.({ check, paths });
       findings.push(...paths);
     };
-    const write = async (entry, args, owns, options) => {
+    const write = async (family, entry, args, owns, options) => {
       const before = sourceSnapshot(dir);
       const result = await run(entry, args, options);
       if (result.status !== 'passed') {
-        throw new Error(`generator ${entry} failed (${result.signal ?? result.exitCode}): ${result.loadError?.message ?? result.status}`);
+        const detail = (result.loadError?.message ?? result.status).replaceAll(dir + '/', '');
+        const error = new Error(`generator ${entry} failed (${result.signal ?? result.exitCode}): ${detail}`);
+        // Only a writer refusal identifies source inputs. Report the failed
+        // family before isolating and retrying the other writers.
+        if (result.exitCode === 1 && !result.signal) {
+          recordRefusedInputs?.(rollingFamilies ? generatedOutputInputs(git, tree, { [family]: true }) : capturePaths);
+          await onWriterRefusal?.(error);
+        }
+        throw error;
       }
       const after = sourceSnapshot(dir);
       const ownsOutput = await owns(after);
@@ -1761,8 +2124,8 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
         rendered.set(path, mode ? { mode, content: readFileSync(join(dir, path)).toString('base64') } : null);
       }
     };
-    const generated = async ({ name, entry, checkArgs = ['--check'], writeArgs, owns, parseDrift }) => {
-      if (render) return await write(entry, writeArgs, owns);
+    const generated = async ({ family, name, entry, checkArgs = ['--check'], writeArgs, owns, parseDrift }) => {
+      if (render) return await write(family, entry, writeArgs, owns);
       const result = await run(entry, checkArgs);
       if (result.status === 'passed') { drift(name, []); return; }
       const detail = (result.loadError?.message ?? 'No producer diagnostic').replaceAll(`${dir}/`, '');
@@ -1779,7 +2142,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
         owner.HOST_PROVIDED_MODULE_LOADERS_FILE].map(path => 'packages/protocol/' + path);
     };
     if (protocolExports) {
-      await generated({ name: 'Protocol check:exports', entry: PROTOCOL_EXPORTS_ENTRY, writeArgs: ['--write'],
+      await generated({ family: 'protocolExports', name: 'Protocol check:exports', entry: PROTOCOL_EXPORTS_ENTRY, writeArgs: ['--write'],
         owns: async () => {
           const paths = await protocolOutputPaths();
           return path => paths.includes(path);
@@ -1792,7 +2155,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       });
     }
     if (workflowStarters) {
-      await generated({ name: 'Website workflow starters', entry: WORKFLOW_STARTERS_ENTRY, writeArgs: [],
+      await generated({ family: 'workflowStarters', name: 'Website workflow starters', entry: WORKFLOW_STARTERS_ENTRY, writeArgs: [],
         owns: () => path => WORKFLOW_STARTERS_OUTPUTS.includes(path),
         parseDrift(detail) {
           const stale = /^Stale generated workflow starter files: (.+)\. Re-run the generator\.$/u.exec(detail)?.[1];
@@ -1802,7 +2165,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       });
     }
     if (website) {
-      await generated({ name: 'Website actions catalog', entry: WEBSITE_ACTION_CATALOG_ENTRY, writeArgs: [],
+      await generated({ family: 'website', name: 'Website actions catalog', entry: WEBSITE_ACTION_CATALOG_ENTRY, writeArgs: [],
         owns: () => path => WEBSITE_REPLAY_OUTPUTS.has(path),
         parseDrift(detail) {
           const stale = /^Stale generated website data: (.+)\. Run `pnpm run generate:actions`\.$/mu.exec(detail)?.[1];
@@ -1814,16 +2177,32 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       // Protocol owns a wider workspace capture than the DTO writer. Always run it
       // first, then compare the actual post-routing trees, including new inputs.
       const previous = productFamilies?.previousDto;
-      if (previous && protocolExports && !rendered.size) {
+      // The tree comparison below covers the pre-write inputs. Include the
+      // Protocol writer's actual delta (paths, modes and bytes) seen by the SDK.
+      if (productFamilies && protocolExports) productFamilies.host = new Map(rendered);
+      if (previous && protocolExports && isDeepStrictEqual(previous.host, productFamilies.host)) {
         const changed = git(['diff-tree', '-r', '-z', '--name-only', '--no-renames', previous.tree, tree, '--',
-          ...actionDtoInputRoots(git, tree), ...ROOT_RESOLUTION_PATHS, 'scripts/workspaces',
+          ...actionDtoInputRoots(git, tree), ...ROOT_RESOLUTION_PATHS,
           ':(glob)**/.gitattributes', ':(glob)**/package.json']);
-        if (!changed.length) return previous.entries;
+        if (!changed.length) {
+          // Other workspace scripts share the capture, not the DTO writer's imports.
+          // Additions and deletions can change resolution even without an import edit.
+          const helpers = commitChangedPaths({ repo, base: previous.tree, tree })
+            .filter(({ path }) => path.startsWith('scripts/workspaces/'));
+          if (!helpers.length) return previous.entries;
+          if (helpers.every(({ status, path }) => status === 'M' && COMMIT_SOURCE_PATH.test(path))) {
+            const view = createRevisionViewReader(repo, { trackedOnly: true })(tree);
+            const paths = helpers.map(({ path }) => path);
+            const writer = view.read(ACTION_TYPE_MAP_ENTRY);
+            if (writer && !paths.some(path => generatorReadsPath(writer, path))
+              && !rootsDependingOnSources({ roots: [ACTION_TYPE_MAP_ENTRY], changed: paths, view }).length) return previous.entries;
+          }
+        }
       }
       const graph = ENTRY_GRAPHS.find(graph => graph.id === ACTION_DTO_GRAPH);
       const dtoOptions = { cwd: join(dir, graph.cwd), env: pluginSdkPreparedScriptEnv(treeEnvironment(dir, env)) };
       if (render) {
-        await write(graph.entry, ['--write'], after => {
+        await write('dto', graph.entry, ['--write'], after => {
           const declared = readActionDtoOutputInventory(dir);
           return path => declared.has(path) || (!after.has(path) && isActionDtoOutput(path));
         }, dtoOptions);
@@ -1840,7 +2219,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       }
     }
     if (api) {
-      await generated({ name: 'Plugin SDK API projections', entry: `${SDK_ROOT}/scripts/apiSurfaceCli.mjs`,
+      await generated({ family: 'api', name: 'Plugin SDK API projections', entry: `${SDK_ROOT}/scripts/apiSurfaceCli.mjs`,
         checkArgs: ['--check-source-projections'],
         writeArgs: ['--write-source-api'],
         owns: () => path => path === SDK_API_CENSUS,
@@ -1848,7 +2227,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       });
     }
     if (toolchain) {
-      await generated({ name: 'Plugin SDK toolchain projection', entry: SDK_TOOLCHAIN_ENTRY,
+      await generated({ family: 'toolchain', name: 'Plugin SDK toolchain projection', entry: SDK_TOOLCHAIN_ENTRY,
         checkArgs: ['--check-source-output'],
         parseDrift: (_, result) => sdkGeneratedOutputFindings(result, dir),
       });
@@ -1868,8 +2247,12 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
         drift(pendingProtocolDrift.check, pendingProtocolDrift.paths);
       }
     }
-    return render ? [...rendered].filter(([path]) => !rollingFamilies || isRollingGeneratedOutput(path)
-      || (dto && isRollingDeferredProductOutput(path))) : findings;
+    if (!render) return findings;
+    if (!rollingFamilies) return [...rendered];
+    const owns = publishFirst
+      ? path => path === PROTOCOL_EXPORTS_MANIFEST || isRegisteredGeneratedOutput(path)
+      : path => isRollingGeneratedOutput(path) || (dto && isRollingDeferredProductOutput(path));
+    return [...rendered].filter(([path]) => owns(path));
   };
   return { context, run };
 }
@@ -1887,7 +2270,8 @@ function generatedOutputInputs(git, tree, { website, api, toolchain, dto, metada
     // The inline auto-approval writer reads Protocol, not the SDK type map.
     ...(metadata ? [CATALOG_METADATA_ENTRY, SDK_ROOT + '/package.json'] : []),
     ...(website ? [...WEBSITE_ACTION_CATALOG_PATHS, 'apps/website/package.json', 'apps/cli/package.json'] : []),
-    ...(api || dto || protocolExports ? ['apps/stack/scripts/utils/proc'] : []),
+    // Protocol export checks and writes never enter the authoring watch command.
+    ...(api || dto ? ['apps/stack/scripts/utils/proc'] : []),
     // The Protocol writer imports just the two build locks. Capturing the
     // whole directory made changing the typecheck runner invalidate exports.
     ...(api || dto ? ['scripts/workspaces'] : protocolExports
@@ -2001,7 +2385,7 @@ async function withMountedCommitTree({ repo, tree, installDir, root, env, signal
 }
 
 /** One tree: derive its generated inputs, then load the graphs. */
-async function actionDtoInstalledInputs({ installDir, env }) {
+async function generatedInstalledInputs({ installDir, env }) {
   const { readDependencyPublicationState } = await import(new URL('apps/stack/scripts/utils/proc/dependency_refresh.mjs', tooling).href);
   const state = await readDependencyPublicationState({ installDir, env });
   if (!state.identity || state.writerActive || state.generation !== state.completedGeneration) return null;
@@ -2021,6 +2405,7 @@ function actionDtoInputRoots(git, tree) {
     'scripts/workspaces/commitProducerClosure.mjs', 'scripts/workspaces/commitSharedIndex.mjs'];
 }
 
+const isRootResolutionFile = path => /^[^/]*\.(?:json|d\.[cm]?ts)$/u.test(path);
 const ROOT_RESOLUTION_PATHS = [':(top,glob)*.json', ':(top,glob)*.d.ts', ':(top,glob)*.d.cts', ':(top,glob)*.d.mts'];
 
 function firstGeneratorInputChange(git, base, head, inputs) {
@@ -2033,9 +2418,7 @@ function firstGeneratorInputChange(git, base, head, inputs) {
 
 export function generatedOutputDriftRepair({ repo, base, head, failure }) {
   const { check, path } = failure ?? {};
-  const dtoOutput = path && (isActionDtoOutput(path)
-    || path === 'packages/protocol/src/actions/clientRoutedActionIds.generated.ts'
-    || path === 'packages/protocol/src/tools/autoApprovedNames.generated.ts');
+  const dtoOutput = path && isActionDtoOutput(path);
   const git = gitAt(repo);
   if (check === `Entry load (${ACTION_DTO_GRAPH})` || (check === 'generated output freshness' && dtoOutput)) {
     return { first: firstGeneratorInputChange(git, base, head, actionDtoInputRoots),
@@ -2067,7 +2450,7 @@ async function actionDtoVerdictFile({ repo, tree, root, env }, installed) {
   const records = git(['ls-tree', '-z', tree, '--', ...actionDtoInputRoots(git, tree)]);
   const rootResolution = git(['ls-tree', '-z', tree]).toString().split('\0').filter(line => {
     const [header, path] = line.split('\t');
-    return header.includes(' blob ') && /(?:\.json$|\.d\.[cm]?ts$)/u.test(path);
+    return header.includes(' blob ') && isRootResolutionFile(path);
   });
   const key = createHash('sha256').update(records).update(JSON.stringify([
     rootResolution, installed, process.versions, process.platform, process.arch,
@@ -2120,16 +2503,16 @@ async function loadTreeGraphs({ repo, tree, ids, installDir, root, env, signal, 
 }
 
 async function loadWithActionDtoVerdict(context, ids, load) {
-  const installed = await actionDtoInstalledInputs(context);
+  const installed = await generatedInstalledInputs(context);
   const file = installed ? await actionDtoVerdictFile(context, installed) : null;
-  const cached = file && await actionDtoInstalledInputs(context) === installed ? readActionDtoVerdict(file) : null;
+  const cached = file && await generatedInstalledInputs(context) === installed ? readActionDtoVerdict(file) : null;
   const missing = cached ? ids.filter(id => id !== ACTION_DTO_GRAPH) : ids;
   const loaded = missing.length ? await load(missing) : { failures: [], results: [] };
   if (cached) {
     context.timings.actionDtoCacheHit = true;
     loaded.results.push({ ...cached.result, elapsedMs: 0 });
     if (cached.failure) loaded.failures.push(cached.failure);
-  } else if (file && installed === await actionDtoInstalledInputs(context)) {
+  } else if (file && installed === await generatedInstalledInputs(context)) {
     const result = loaded.results.find(row => row.graph === ACTION_DTO_GRAPH);
     const failure = loaded.failures.find(row => row.graph === ACTION_DTO_GRAPH);
     const temporary = `${file}.${process.pid}.tmp`;

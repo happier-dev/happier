@@ -384,6 +384,8 @@ const HappierStructuredInputV1ObjectSchema = lazyZodSchema(() => z.looseObject({
   vendorPluginMentions: z.optional(z.array(VendorPluginMentionV1Schema)),
   skillMentions: z.optional(z.array(SkillMentionV1Schema)),
   imageInputs: z.optional(z.array(StructuredImageInputV1Schema)),
+  /** A detached Workflow input must reopen this many admitted Artifact images before dispatch. */
+  workflowImageInputCount: z.optional(z.number().check(z.int(), z.positive())),
   browserContext: z.optional(BrowserContextMessagePayloadV1Schema),
   composerAttachments: z.optional(z.array(ComposerAttachmentInputV1Schema).check(z.maxLength(MAX_COMPOSER_ATTACHMENT_INSTANCES_V1))),
   executionRunCompletion: z.optional(ExecutionRunCompletionV1Schema),

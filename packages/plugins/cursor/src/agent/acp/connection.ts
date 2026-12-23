@@ -12,15 +12,17 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { CURSOR_API_KEY_ENV } from '../auth/status.js';
-import { selectCursorAcpAuthentication } from '../connectedAccount.js';
+import { projectCursorAccountOutputFailure, selectCursorAcpAuthentication } from '../connectedAccount.js';
+import { prepareOpenedCursorTranscriptSource } from '../externalSessions/source.js';
 import { buildCursorEndpointArgs, readCursorRuntimeSettings } from '../settings.js';
 import { createCursorAcpRuntimeExtensions } from './extensions/index.js';
 import { resolveCursorGeneratedMediaRoot } from './mediaRoot.js';
 import { resolveCursorAcpToolName, sanitizeCursorDiffContent } from './transport.js';
+import { cursorWorkspaceTrustRequiredError, isCursorWorkspaceTrustRefusal, projectCursorWorkspaceTrustEvidence } from './workspaceTrust.js';
 
 const SKILLS_PLUGIN_DIRECTORY_FLAG = '--plugin-dir';
 
-const CURSOR_ACP_RUNTIME_DEFINITION = Object.freeze({
+export const CURSOR_ACP_RUNTIME_DEFINITION = Object.freeze({
   parameterizedModelPicker: true,
   modelConfigOptionId: 'model',
   toolNameResolver: resolveCursorAcpToolName,
@@ -28,6 +30,8 @@ const CURSOR_ACP_RUNTIME_DEFINITION = Object.freeze({
   mcp: Object.freeze({ policy: 'pass_through' }),
   sessionUpdates: Object.freeze({
     project: () => null,
+    projectOutputFailureNotice: projectCursorAccountOutputFailure,
+    projectTerminalEvidence: projectCursorWorkspaceTrustEvidence,
     projectOutputDiagnostic: (_text, turn) => {
       if (turn?.turnText !== '') return null;
       switch (turn.stopReason) {
@@ -103,19 +107,28 @@ async function resolveCursorAcpOptions(
   };
 }
 
+async function withCursorWorkspaceTrustRefusal<T>(open: () => Promise<T>): Promise<T> {
+  try {
+    return await open();
+  } catch (error) {
+    throw isCursorWorkspaceTrustRefusal(error) ? cursorWorkspaceTrustRequiredError() : error;
+  }
+}
+
 export async function openCursorAcpSession(
   request: AgentSessionOpenRequest,
   context: AgentSessionRuntimeContext,
 ): Promise<AgentSessionRuntime> {
   const { options } = await resolveCursorAcpOptions(request, context);
   const mediaSourceRoot = resolveCursorGeneratedMediaRoot({ directory: request.cwd, env: request.launchEnvironment?.values ?? {} });
-  return await context.protocols.acp.open(request, {
+  return await withCursorWorkspaceTrustRefusal(() => context.protocols.acp.open(request, {
     ...options,
+    prepareExternalTranscriptSource: ({ environment }) => prepareOpenedCursorTranscriptSource(environment),
     extensions: createCursorAcpRuntimeExtensions({
       context,
       ...(mediaSourceRoot ? { mediaSourceRoot } : {}),
     }),
-  });
+  }));
 }
 
 export async function openCursorAcpExecutionRunConversation(
@@ -124,5 +137,5 @@ export async function openCursorAcpExecutionRunConversation(
 ): Promise<AgentExecutionRunConversationRuntimeV1> {
   const open = requireAcpExecutionRunConversation(context.protocols.acp);
   const { options } = await resolveCursorAcpOptions(request, context);
-  return await open(request, options);
+  return await withCursorWorkspaceTrustRefusal(() => open(request, options));
 }

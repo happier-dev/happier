@@ -1,0 +1,10 @@
+{
+  "plugins.analytics-views.actions.create": "Criar visualização de análise",
+  "plugins.analytics-views.actions.list": "Listar visualizações de análise",
+  "plugins.analytics-views.actions.read": "Consultar visualização de análise",
+  "plugins.analytics-views.actions.read-series": "Consultar séries da visualização de análise",
+  "plugins.analytics-views.actions.update": "Atualizar visualização de análise",
+  "plugins.analytics-views.actions.hosted-consent": "Autorizar hospedagem da visualização de análise",
+  "plugins.analytics-views.actions.board-place": "Adicionar visualização de análise ao quadro de trabalho",
+  "plugins.analytics-views.actions.open-view": "Abrir visualização salva"
+}

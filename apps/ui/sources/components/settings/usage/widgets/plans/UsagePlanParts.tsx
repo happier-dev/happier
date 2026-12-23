@@ -30,6 +30,7 @@ import { connectedServicePoolExclusionText } from '@/components/sessions/connect
 import type { UsageQueryResultSlice, UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import {
   UsageBodyInsufficient,
+  UsageBodyPageLine,
   UsageCoverageLine,
   canRetryUsageCoverageFailure,
   isUsageCoverageFailure,
@@ -212,7 +213,8 @@ export function UsagePlanAccountStates(props: Readonly<{
   const mode = kind === statement?.kind ? candidateMode
     : kind ? planAccountStatesMode(kind, pageHasDetail, replacesContent, states) : 'hidden';
   const showsLine = mode === 'line' || (mode === 'reason' && props.leadsAccountStates === true);
-  const canRetry = showsLine && (visibleHeld.some(account => account.canRetry)
+  const showPageNotRead = mode === 'reason' && pageHasDetail && visibleHeld.length === 0;
+  const canRetry = showsLine && !showPageNotRead && (visibleHeld.some(account => account.canRetry)
     || other?.retryableFailure === true || kind === 'partial');
   const retry = useUsageRetryCommand(props.onRetry, canRetry);
   if (kind === 'pending' && props.pendingInHeadline) {
@@ -246,6 +248,10 @@ export function UsagePlanAccountStates(props: Readonly<{
   const lineReason = unread && kind === 'partial' && statement.unreadCount === statement.accounts
     ? unread : [reason, unread].filter(Boolean).join(' · ');
   const pending = kind === 'pending';
+  // On the Usage page a body whose read failed says it as its siblings do: one "Not read" line, the header keeping the
+  // cause and its one Retry (USAGE 346 D15). A held-back ownership reason stays its own words.
+  if (showPageNotRead)
+    return <UsageBodyPageLine testID={`${props.testID}.notRead`} title={t('usage.board.page.notReadTitle')} />;
   // A denial or failed read keeps its text and glyph (DESIGN "failures and denials keep their text and glyph"), with the
   // Retry the statement exposes; never the empty state's scene (USAGE-DESIGN-PASS-57 #3).
   const line = mode === 'reason' ? <SurfaceStateCard testID={`${props.testID}.reason`} kind="unavailable" layout="inline"

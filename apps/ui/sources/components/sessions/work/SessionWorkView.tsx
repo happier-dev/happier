@@ -3,12 +3,15 @@ import { ScrollView, View } from 'react-native';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { usePageColumn } from '@/components/ui/lists/listPresentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useShallow } from 'zustand/react/shallow';
+import { readSessionCrewRowTitleV1, readSessionRolesV1, type SessionCrewSourceV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 import { usePaneHeaderSlotContent } from '@/components/appShell/panes/paneHeaderSlot';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { Item } from '@/components/ui/lists/Item';
-import { SessionAgentsLaunchMenu } from '@/components/sessions/agents/launch/SessionAgentsLaunchMenu';
+import { SessionAgentsLaunchMenu, type SessionCrewLaunchRows } from '@/components/sessions/agents/launch/SessionAgentsLaunchMenu';
+import { useStartCrewMember } from '@/components/sessions/agents/launch/useStartCrewMember';
 import { useSessionGoalControlEntry } from '@/components/sessions/workState/openSessionGoalControl';
 import { SessionGoalValueRow } from '@/components/sessions/workState/SessionGoalControlContent';
 import { SessionAgentStartDraftRows } from '@/components/sessions/agents/launch/SessionAgentStartDraftRows';
@@ -17,6 +20,7 @@ import { createComparisonReviewExecutionRunDraftDetailsTab } from '@/components/
 import { projectAgentStartDrafts, type AgentStartDraft } from '@/components/sessions/agents/launch/agentStartDrafts';
 import { useSessionAgentLauncher, type SessionAgentLauncher } from '@/components/sessions/agents/launch/useSessionAgentLauncher';
 import { groupSessionSubagents } from '@/components/sessions/agents/list/groupSessionSubagents';
+import { SessionSubagentRow } from '@/components/sessions/agents/list/SessionSubagentRow';
 import { SessionSubagentGroup } from '@/components/sessions/agents/list/SessionSubagentGroup';
 import {
     readSessionAgentActivityRows,
@@ -34,8 +38,9 @@ import { useSessionMachineName } from '@/components/sessions/agents/presentation
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { retryMachineReachability } from '@/components/workspaces/reachability/checkoutReachability';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
+import { selectSessionViewShellSessionForRouteState, useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
+import { SessionListQueryHomeIdentityRefusal } from '../shell/SessionListQueryHomeIdentityRefusal';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -44,6 +49,11 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
+import { Modal, type CustomModalInjectedProps } from '@/modal';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { useStorage } from '@/sync/domains/state/storage';
+import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { useSessionTranscriptLoaded } from '@/sync/store/hooks';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
@@ -58,9 +68,15 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { CurrentSessionPresentationIntentResultV1 } from '@happier-dev/protocol/sessions';
 
+import { projectSessionCrewTree, type SessionCrewTreeStart } from './projectSessionCrewTree';
+import { SessionCrewTree } from './SessionCrewTree';
+import { SessionCrewLine } from './SessionCrewLine';
+import { useSessionCrewOffer } from './useSessionCrewOffer';
+import { SessionApprovalReviewerRow } from './roles/SessionApprovalReviewerRow';
 import { useSessionWorkSources } from './sessionWorkSources';
 import { useSessionWorkMap } from './useSessionWorkMap';
 import { showPutUnderSessionModal } from './PutUnderSessionModal';
+import { SessionCrewAddRowSheet } from './SessionCrewAddRowSheet';
 import { SessionWorkMapView } from './SessionWorkMapView';
 import { useSessionWorkMenuActions } from './sessionWorkMenuActions';
 import { useSessionLineage } from './sessionLineage';
@@ -77,6 +93,7 @@ import { readSessionWorkflowStepRunId } from './readSessionWorkflowStepRunId';
 import { SessionStepWork } from './SessionStepWork';
 import { describeWorkPaneLine } from './workPaneLine';
 import { SessionWorkPlanRow } from './SessionWorkPlanRow';
+import { SessionWorkStepsRow } from './SessionWorkStepsRow';
 import { SessionWorkDigest } from './SessionWorkDigest';
 import { deriveSessionCoordinatorV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorV1';
 import { WorkFlatSheet, WorkSection } from './WorkSection';
@@ -207,6 +224,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
     const presentationRef = React.useContext(SessionWorkPresentationContext);
     const presented = useLayoutPresentationActive();
     const projection = sources?.projection ?? null;
+    const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
+    const roles = React.useMemo(() => readSessionRolesV1(ownerMetadata), [ownerMetadata]);
     const agentActivity = sources?.agentActivity ?? null;
     const subagents = agentActivity?.subagents ?? EMPTY_SUBAGENTS;
 
@@ -328,7 +347,10 @@ export const SessionWorkView = React.memo((props: Readonly<{
             }
             // Nothing shows it: start the same ask again, whose launcher reads the retained text back.
             if (draft.intent === null) openLauncherConversation();
-            else openLauncherRun(draft.intent, draft.roleId
+            else if (draft.crewRowId) {
+                const row = roles?.crew?.rows.find(candidate => candidate.rowId === draft.crewRowId);
+                openLauncherRun('delegate', { crewRowId: draft.crewRowId, title: row ? readSessionCrewRowTitleV1(row) : t('agentStart.startRow.delegate') });
+            } else openLauncherRun(draft.intent, draft.roleId
                 ? { roleId: draft.roleId, title: t(`agentStart.startRow.${draft.intent}` as const) }
                 : undefined);
             return;
@@ -336,7 +358,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
         const tabs = details?.groups?.flatMap(group => group.tabs) ?? details?.tabs;
         const tab = tabs?.find(candidate => candidate.key === draft.tabKey);
         if (tab) openLauncherStartDraft(tab);
-    }, [details, openLauncherConversation, openLauncherRun, openLauncherStartDraft, readComparisonReview]);
+    }, [details, openLauncherConversation, openLauncherRun, openLauncherStartDraft, readComparisonReview, roles]);
     const hasReports = (projection?.summary.sessions ?? 0) > 0;
     // A workflow step's checks are the workflow's (lab `session-F`): no List | Map, ⤢ or "+".
     const stepRunId = readSessionWorkflowStepRunId(session);
@@ -364,7 +386,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
         archivedLoading: archivedReports.loading,
     });
     // The invitation is for a Session that never started anything: an archived child is something it did.
-    const nothingStarted = nothingYet && archivedCount === 0;
+    const hasCrew = roles?.crew !== undefined && stepRunId === null;
+    const nothingStarted = nothingYet && archivedCount === 0 && archivedReports.identityConflictServerId === null && !hasCrew;
     const controlsAvailable = presented && stepRunId === null && !nothingYet;
     const closeDetailsTab = pane.closeDetailsTab;
     const openDetailsTab = pane.openDetailsTab;
@@ -399,6 +422,123 @@ export const SessionWorkView = React.memo((props: Readonly<{
             onSelectTab={selectWorkView}
         />
     );
+    const crewOffer = useSessionCrewOffer({
+        sessionId: props.sessionId, serverId: sessionServerId, roles: hasCrew ? roles : null, presented,
+        title: session ? roles?.startedCrewRow?.title ?? sessionDisplayTitle(session, sessionServerId) : '',
+    });
+    const roleMenuActions = useSessionWorkMenuActions({
+        sessionId: props.sessionId, serverId: sessionServerId, hasReports, crewOffer,
+    });
+    const canConfigureReviewer = ownerMetadata !== null && !stepRunId;
+    const menuActions = React.useMemo(() => canConfigureReviewer && sessionServerId
+        ? [...roleMenuActions, {
+            id: 'roles.approvalReviewer',
+            icon: 'shield-check' as const,
+            title: t('roles.delegation.approvalReviewer'),
+            inlineTestID: 'session-work-more.roles.approvalReviewer',
+            onPress: () => { Modal.show({ component: ApprovalReviewerSheet, props: { sessionId: props.sessionId, serverId: sessionServerId } }); },
+        }]
+        : roleMenuActions, [canConfigureReviewer, props.sessionId, roleMenuActions, sessionServerId]);
+    // The lead this Session reports to is the pane's first fact, its "Managed by" row (lab P1w); the
+    // header line says what is going on under it.
+    const lineage = useSessionLineage(props.sessionId, sessionServerId);
+    const manager = lineage.length > 0 ? lineage[lineage.length - 1]! : null;
+    const openManager = React.useCallback(() => {
+        if (manager) router.push(buildScopedSessionRouteHref({ sessionId: manager.sessionId, serverId: sessionServerId }) as never);
+    }, [manager, router, sessionServerId]);
+    const openPutUnder = React.useCallback(() => {
+        showPutUnderSessionModal({ sessionId: props.sessionId, serverId: sessionServerId });
+    }, [props.sessionId, sessionServerId]);
+    const headerLine = React.useMemo(
+        () => ({ segments: stepRunId ? [t('sessionWork.step.drivenBy')] : liveLine.length > 0 ? liveLine : [] }),
+        // Nothing started says so once, in the pane's own empty state, not again in the header line.
+        [liveLine, stepRunId],
+    );
+
+    const unavailableText = resolveUnavailableText(launcher, machineName);
+    // The offline line's one Retry asks again for everything the pane reads: the machine's presence and the runs.
+    const retryManagedRuns = sources?.managedRuns.retry;
+    const retryOfflineWork = React.useCallback(() => {
+        fireAndForget(retryMachineReachability(), { tag: 'SessionWorkView.retryMachineReachability' });
+        retryManagedRuns?.();
+    }, [retryManagedRuns]);
+    const managedStale = sources?.managedRuns.phase === 'loaded' && sources.managedRuns.refreshFailed;
+    const machineNotices = resolveWorkMachineNotices({ machineReachability, nothingYet, unavailableReason: launcher.unavailableReason, managedUnavailable, managedStale });
+    // One list by state on every surface (INT r0.4 §6 I4, lab `convo-W1/W8full`, `phone-P5`).
+    const previousStateGroups = React.useRef<Readonly<{ sessionId: string; serverId: string | null;
+        groups: ReturnType<typeof groupWorkByState> }> | null>(null);
+    const fullStateGroups = React.useMemo(() => {
+        if (!projection) { previousStateGroups.current = null; return null; }
+        const previous = previousStateGroups.current;
+        const groups = groupWorkByState(projection, previous?.sessionId === props.sessionId && previous.serverId === sessionServerId ? previous.groups : null);
+        previousStateGroups.current = { sessionId: props.sessionId, serverId: sessionServerId, groups };
+        return groups;
+    }, [projection, props.sessionId, sessionServerId]);
+    // Use the report bodies the Work pane already demands. Never match a row by its title or Role.
+    const crewReportItems = React.useMemo(() => !hasCrew || !projection ? EMPTY_ITEMS
+        : [...projection.sessions, ...projection.archivedSessions], [hasCrew, projection?.sessions, projection?.archivedSessions]);
+    const crewReportIds = React.useMemo(() => crewReportItems.flatMap(item =>
+        item.open.kind === 'session' ? [item.open.sessionId] : []), [crewReportItems]);
+    const crewReportMetadata = useStorage(useShallow(state => crewReportIds.map(id => {
+        if (!sessionServerId) return null;
+        const report = selectSessionViewShellSessionForRouteState(state, id, sessionServerId);
+        return report ? readSessionOwnerMetadataView(report) : null;
+    })), { sessions: crewReportIds });
+    const rowIdByItemKey = React.useMemo(() => {
+        const ids = new Map<string, string>();
+        if (!hasCrew) return ids;
+        const rolesByItemKey = new Map(crewReportItems.map((item, index) => [item.key, readSessionRolesV1(crewReportMetadata[index])]));
+        for (const item of crewReportItems) {
+            const rowId = rolesByItemKey.get(item.key)?.startedCrewRow?.rowId;
+            if (!rowId) continue;
+            const parent = item.parentKey === null ? roles : rolesByItemKey.get(item.parentKey);
+            const parentSource = parent?.crew?.source;
+            const source = roles?.crew?.source;
+            // A referenced Crew replaces the outer list. Its rows belong to that Session's branch.
+            if (item.parentKey !== null && (!parentSource || !source || !sameCrewTreeSource(parentSource, source))) continue;
+            ids.set(item.key, rowId);
+        }
+        for (const item of projection?.backgroundRuns ?? EMPTY_ITEMS) {
+            if (item.open.kind !== 'agent_activity') continue;
+            const entry = entryById.get(item.open.entryId);
+            if (entry?.crewRowId) ids.set(item.key, entry.crewRowId);
+        }
+        return ids;
+    }, [crewReportItems, crewReportMetadata, entryById, hasCrew, projection?.backgroundRuns, roles]);
+    const crewRoster = React.useMemo(() => !hasCrew || !roles?.crew || !fullStateGroups
+        ? null
+        : projectSessionCrewTree({ rows: roles.crew.rows, branchRowId: roles.crew.branchRowId, groups: fullStateGroups, rowIdByItemKey }),
+    [fullStateGroups, hasCrew, roles, rowIdByItemKey]);
+    const crewTree = view === 'map' && workMap ? null : crewRoster;
+    const startCrewMember = useStartCrewMember(props.sessionId, sessionServerId);
+    // Only the Session's owner can start its crew. A Session row is offered until someone starts it; a Subagent row
+    // takes work again each time. The key keeps the header still while other work in the pane moves.
+    const startableRowsKey = crewRoster === null || ownerMetadata === null ? '[]'
+        : JSON.stringify(crewRoster.roots.filter(branch => branch.row.as === 'subagent' || branch.starts.length === 0).map(branch => branch.row.rowId));
+    const crewLaunch = React.useMemo((): SessionCrewLaunchRows | null => {
+        const startableRowIds: readonly string[] = JSON.parse(startableRowsKey);
+        const rows = roles?.crew?.rows.filter(row => startableRowIds.includes(row.rowId) && (row.as === 'subagent' || startCrewMember !== null)) ?? [];
+        if (!roles?.crew || rows.length === 0) return null;
+        const name = readSourceCrew(roles.crew.source)?.crewName;
+        return {
+            rows, serverId: sessionServerId,
+            onStart: rowId => {
+                const row = rows.find(candidate => candidate.rowId === rowId);
+                if (row?.as === 'subagent') openLauncherRun('delegate', { crewRowId: rowId, title: readSessionCrewRowTitleV1(row) });
+                else startCrewMember?.(rowId);
+            },
+            title: name ? t('sessionWork.crewSetup.fromNamed', { name })
+                : t(rows.every(row => row.as === 'subagent') ? 'sessionWork.crewSetup.subagents' : 'sessionWork.crewSetup.crew'),
+        };
+    }, [openLauncherRun, roles, sessionServerId, startCrewMember, startableRowsKey]);
+    // The person's own list for this Session (plan F11): the row is offered to this Session, never saved to a Crew.
+    const crewScope = lifetime?.scope ?? null;
+    const usedRoleIdsKey = JSON.stringify(roles?.crew?.rows.flatMap(row => row.roleId ? [row.roleId] : []) ?? []);
+    const addCrewRow = React.useMemo(() => ownerMetadata === null || crewScope === null ? null : (as: 'session' | 'subagent') => {
+        Modal.show({ component: SessionCrewAddRowSheet, props: {
+            sessionId: props.sessionId, scope: crewScope, as, usedRoleIds: JSON.parse(usedRoleIdsKey) as string[],
+        } });
+    }, [crewScope, ownerMetadata === null, props.sessionId, usedRoleIdsKey]);
     const headerAction = React.useMemo(() => stepRunId ? null : (
         <View style={styles.headerActions}>
             {phone || nothingYet ? null : viewTabs}
@@ -416,66 +556,31 @@ export const SessionWorkView = React.memo((props: Readonly<{
             <View collapsable={false}>
                 <SessionAgentsLaunchMenu
                     launcher={launcher}
+                    crew={crewLaunch}
+                    onAddRow={addCrewRow}
                     onAddTrigger={openTriggers}
                     onKeepGoing={goalControlEntry.available ? goalControlEntry.open : null}
                     unavailableText={resolveUnavailableText(launcher, machineName)}
                 />
             </View>
         </View>
-    ), [canExpandMap, goalControlEntry, launcher, machineName, nothingYet, openMapInDetails, openTriggers, phone, selectWorkView, stepRunId, styles.headerActions, view]);
-    const menuActions = useSessionWorkMenuActions({
-        sessionId: props.sessionId, serverId: sessionServerId, hasReports,
-    });
-    // The lead this Session reports to is the pane's first fact, its "Managed by" row (lab P1w); the
-    // header line says what is going on under it.
-    const lineage = useSessionLineage(props.sessionId, sessionServerId);
-    const manager = lineage.length > 0 ? lineage[lineage.length - 1]! : null;
-    const openManager = React.useCallback(() => {
-        if (manager) router.push(buildScopedSessionRouteHref({ sessionId: manager.sessionId, serverId: sessionServerId }) as never);
-    }, [manager, router, sessionServerId]);
-    const openPutUnder = React.useCallback(() => {
-        showPutUnderSessionModal({ sessionId: props.sessionId, serverId: sessionServerId });
-    }, [props.sessionId, sessionServerId]);
-    const headerLine = React.useMemo(
-        () => ({ segments: stepRunId ? [t('sessionWork.step.drivenBy')] : liveLine.length > 0 ? liveLine : [] }),
-        // Nothing started says so once, in the pane's own empty state, not again in the header line.
-        [liveLine, stepRunId],
-    );
+    ), [addCrewRow, canExpandMap, crewLaunch, goalControlEntry, launcher, machineName, nothingYet, openMapInDetails, openTriggers, phone, selectWorkView, stepRunId, styles.headerActions, view]);
     usePaneHeaderSlotContent(React.useMemo(
         () => ({ line: headerLine, action: headerAction, menuActions }),
         [headerAction, headerLine, menuActions],
     ));
-
-    const unavailableText = resolveUnavailableText(launcher, machineName);
-    // The offline line's one Retry asks again for everything the pane reads: the machine's presence and the runs.
-    const retryManagedRuns = sources?.managedRuns.retry;
-    const retryOfflineWork = React.useCallback(() => {
-        fireAndForget(retryMachineReachability(), { tag: 'SessionWorkView.retryMachineReachability' });
-        retryManagedRuns?.();
-    }, [retryManagedRuns]);
-    const managedStale = sources?.managedRuns.phase === 'loaded' && sources.managedRuns.refreshFailed;
-    const machineNotices = resolveWorkMachineNotices({ machineReachability, nothingYet, unavailableReason: launcher.unavailableReason, managedUnavailable, managedStale });
-    // One list by state on every surface (INT r0.4 §6 I4, lab `convo-W1/W8full`, `phone-P5`).
-    const previousStateGroups = React.useRef<Readonly<{ sessionId: string; serverId: string | null;
-        groups: ReturnType<typeof groupWorkByState> }> | null>(null);
-    const stateGroups = React.useMemo(() => {
-        if (!projection) { previousStateGroups.current = null; return null; }
-        const previous = previousStateGroups.current;
-        const groups = groupWorkByState(projection, previous?.sessionId === props.sessionId && previous.serverId === sessionServerId ? previous.groups : null);
-        previousStateGroups.current = { sessionId: props.sessionId, serverId: sessionServerId, groups };
-        return groups;
-    }, [projection, props.sessionId, sessionServerId]);
+    const stateGroups = crewTree?.groups ?? fullStateGroups;
     const recentCount = stateGroups?.recent.length ?? 0;
     // The digest repeats a Session row only where the lab does: one that needs you. A Working or Recent
     // row the list above already shows is not drawn twice (the Map shows no rows, so there it is).
     const listedQuietSessionIds = React.useMemo(() => {
         const ids = new Set<string>();
         if (!stateGroups || (view === 'map' && workMap)) return ids;
-        for (const item of [...stateGroups.working, ...stateGroups.recent]) {
+        for (const item of [...(fullStateGroups?.working ?? []), ...(fullStateGroups?.recent ?? [])]) {
             if (item.open.kind === 'session') ids.add(item.open.sessionId);
         }
         return ids;
-    }, [stateGroups, view, workMap]);
+    }, [fullStateGroups, stateGroups, view, workMap]);
     const showAllRecent = React.useCallback((): CurrentSessionPresentationIntentResultV1 => {
         if (!presented || view !== 'list' || recentCount === 0) return { status: 'unavailable' };
         if (recentExpanded || recentCount <= RECENT_COLLAPSED_ROWS) return { status: 'unchanged' };
@@ -546,6 +651,29 @@ export const SessionWorkView = React.memo((props: Readonly<{
         openSubagentPreview, originLabelById, session, sessionAgentId, stableRoster,
     ]);
 
+    const renderCrewRun = React.useCallback((start: SessionCrewTreeStart, job: string) => {
+        const target = start.item.open;
+        const row = target.kind === 'agent_activity' ? agentRowByEntryId.get(target.entryId) : undefined;
+        if (!row) return null;
+        return (
+            <SessionSubagentRow
+                sessionId={props.sessionId}
+                serverId={sessionServerId}
+                row={row}
+                sessionAgentId={sessionAgentId}
+                activityPreview={activityPreviewById.get(row.subagent.id) ?? job}
+                originLabel={originLabelById.get(row.subagent.id)}
+                onPress={() => openSubagentPreview(row.subagent)}
+                onOpenFull={() => openSubagentFull(row.subagent)}
+                onOpenAdvanced={row.subagent.capabilities.canOpenAdvancedRun ? () => openSubagentAdvanced(row.subagent) : null}
+            />
+        );
+    }, [activityPreviewById, agentRowByEntryId, openSubagentAdvanced, openSubagentFull, openSubagentPreview,
+        originLabelById, props.sessionId, sessionAgentId, sessionServerId]);
+    const renderCrewArchivedAction = React.useCallback((item: WorkItem) => item.open.kind === 'session' ? (
+        <WorkRowUnarchive sessionId={item.open.sessionId} serverId={sessionServerId} title={item.title} />
+    ) : null, [sessionServerId]);
+
     return (
         <View style={styles.container}>
             {machineNotices.offline ? (
@@ -573,6 +701,9 @@ export const SessionWorkView = React.memo((props: Readonly<{
                     reason={t('sessionWork.runsStale')}
                     action={{ label: t('common.retry'), onPress: sources.managedRuns.retry }}
                 />
+            ) : null}
+            {archivedReports.identityConflictServerId ? (
+                <SessionListQueryHomeIdentityRefusal serverId={archivedReports.identityConflictServerId} testID="session-work-archive-home-identity" />
             ) : null}
             <WorkViewportContext.Provider value={workViewport.viewport}>
                 <ScrollView
@@ -605,6 +736,15 @@ export const SessionWorkView = React.memo((props: Readonly<{
                         </>
                     ) : (<>
                     {phone && !nothingYet ? <View style={styles.phoneTabs}>{viewTabs}</View> : null}
+                    {stateGroups && stateGroups.needsYou.length > 0 ? (
+                        <WorkStateSection
+                            section={NEEDS_YOU_SECTION}
+                            items={stateGroups.needsYou}
+                            loading={false}
+                            titleTailStartByKey={titleTailStartByKey}
+                            roster={sectionHasRosterSegment(stateGroups.needsYou, agentRowByEntryId, sessionServerId !== null) ? liveRoster : stableRoster}
+                        />
+                    ) : null}
                     {presented && session && sessionServerId ? <BotTemplateFinishSetup session={session} serverId={sessionServerId}
                         onOpenConnections={props.onOpenConnections} onRevealComposer={props.onRevealComposer}
                         onOpenAutomations={props.onOpenAutomations} /> : null}
@@ -622,7 +762,25 @@ export const SessionWorkView = React.memo((props: Readonly<{
                         {/* FIN 04's slot: the Goal row opens the one Goal control, the composer's. */}
                         <SessionGoalValueRow sessionId={props.sessionId} serverId={sessionServerId} entry={goalControlEntry} testID="session-work-goal" />
                         <SessionWorkPlanRow sessionId={props.sessionId} serverId={sessionServerId} />
+                        <SessionWorkStepsRow sessionId={props.sessionId} serverId={sessionServerId} />
                     </WorkFlatSheet>
+                    {crewTree && roles && session && sessionServerId ? (
+                        <SessionCrewTree
+                            key={sessionServerId + ':' + props.sessionId}
+                            inner={crewTree.roots}
+                            roles={roles}
+                            title={roles.startedCrewRow?.title ?? sessionDisplayTitle(session, sessionServerId)}
+                            sessionId={props.sessionId}
+                            serverId={sessionServerId}
+                            presented={presented}
+                            onOpenItem={openItem}
+                            renderRun={renderCrewRun}
+                            renderArchivedAction={renderCrewArchivedAction}
+                            leadAgentId={sessionAgentId}
+                            leadStatus={sources?.leadStatus}
+                            footer={crewOffer ? <SessionCrewLine offer={crewOffer} /> : undefined}
+                        />
+                    ) : null}
                     <SessionAgentStartDraftRows sessionId={props.sessionId} serverId={sessionServerId} drafts={startDrafts} onOpen={openStartDraft} />
                     {machineNotices.runsUnavailable ? (
                         <SurfaceStateCard testID="session-work-runs-unavailable" size="line" kind="error"
@@ -670,7 +828,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                     ) : view === 'map' && workMap && projection ? (
                         <SessionWorkMapView map={workMap} projection={projection} showFacts={false} testIDPrefix="session-work-map" onOpenItem={openItem} />
                     ) : stateGroups ? (
-                        WORK_STATE_SECTIONS.map((section) => (
+                        WORK_STATE_SECTIONS.slice(1).map((section) => (
                             <WorkStateSection
                                 key={section.key}
                                 section={section}
@@ -771,8 +929,9 @@ type WorkStateSectionSpec = Readonly<{
 }>;
 
 const RECENT_COLLAPSED_ROWS = 4;
+const NEEDS_YOU_SECTION = { key: 'needsYou', title: () => describeWorkStatusBucket('needs_you'), countMode: 'attention', collapsedRows: null } satisfies WorkStateSectionSpec;
 export const WORK_STATE_SECTIONS: readonly WorkStateSectionSpec[] = [
-    { key: 'needsYou', title: () => describeWorkStatusBucket('needs_you'), countMode: 'attention', collapsedRows: null },
+    NEEDS_YOU_SECTION,
     { key: 'working', title: () => describeWorkStatusBucket('working'), countMode: 'quiet', collapsedRows: null },
     { key: 'recent', title: () => t('sessionWork.states.recent'), countMode: 'none', collapsedRows: RECENT_COLLAPSED_ROWS },
     // Sessions this one led and archived: after everything live, short, each with its Unarchive.
@@ -930,6 +1089,27 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
     return groupedQuestions ? <QuestionSendGroup>{body}</QuestionSendGroup> : body;
 });
 
+function ApprovalReviewerSheet(props: CustomModalInjectedProps & Readonly<{ sessionId: string; serverId: string }>) {
+    const chrome = React.useMemo(() => ({ kind: 'card' as const, title: t('roles.delegation.approvalReviewer'), phonePresentation: 'sheet' as const }), []);
+    useModalCardChrome(props.setChrome, chrome);
+    return <SessionApprovalReviewerRow sessionId={props.sessionId} serverId={props.serverId} />;
+}
+
+/** The saved Crew behind a list, whether it is still that Crew or was edited in a Session. */
+function readSourceCrew(source: SessionCrewSourceV1) {
+    return source.kind === 'crew' ? source : source.kind === 'session_edit' ? source.crew : undefined;
+}
+
+function sameCrewTreeSource(left: SessionCrewSourceV1, right: SessionCrewSourceV1): boolean {
+    const leftCrew = readSourceCrew(left);
+    const rightCrew = readSourceCrew(right);
+    if (leftCrew || rightCrew) return leftCrew?.crewId === rightCrew?.crewId;
+    if (left.kind === 'session_edit') return right.kind === 'session_edit' && left.sessionId === right.sessionId;
+    if (left.kind === 'crew') return false;
+    return right.kind === left.kind && right.name === left.name;
+}
+
+const EMPTY_ITEMS: readonly WorkItem[] = Object.freeze([]);
 const EMPTY_SUBAGENTS: readonly SessionSubagent[] = Object.freeze([]);
 const EMPTY_LINE: ReturnType<typeof describeWorkPaneLine> = [];
 const EMPTY_ROWS: ReturnType<typeof readSessionAgentActivityRows> = Object.freeze([]);

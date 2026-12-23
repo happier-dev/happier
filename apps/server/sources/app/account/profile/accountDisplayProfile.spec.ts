@@ -20,7 +20,7 @@ const BASE = {
 
 describe("accountDisplayProfile", () => {
     it("projects the neutral display profile with a public avatar URL and no Account id", () => {
-        const projected = projectAccountDisplayProfileV1(BASE);
+        const projected = projectAccountDisplayProfileV1(BASE, true);
         expect(projected).toEqual({
             name: "Captain",
             firstName: "Captain",
@@ -33,7 +33,7 @@ describe("accountDisplayProfile", () => {
 
     it("degrades malformed or absent avatar data to a null URL instead of leaking raw storage state", () => {
         for (const avatar of [null, undefined, {}, { path: 42 }, "avatars/alice.png", []]) {
-            expect(projectAccountDisplayProfileV1({ ...BASE, avatar }).avatarUrl).toBeNull();
+            expect(projectAccountDisplayProfileV1({ ...BASE, avatar }, true).avatarUrl).toBeNull();
         }
     });
 
@@ -45,7 +45,7 @@ describe("accountDisplayProfile", () => {
             lastName: null,
             username: null,
             avatar: null,
-        })).toEqual({ name: null, firstName: null, lastName: null, username: null, avatarUrl: null });
+        }, true)).toEqual({ name: null, firstName: null, lastName: null, username: null, avatarUrl: null });
     });
 
     it("keeps the released direct-share wire shape, including its Account id field", () => {

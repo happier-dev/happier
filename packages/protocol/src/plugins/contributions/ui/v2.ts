@@ -461,9 +461,12 @@ export type PluginUiAppPageColumnV1 = z.infer<typeof PluginUiAppPageColumnV1Sche
 /**
  * How an app page draws its own header once loaded: `page` (the default) is a page header (mark, title,
  * purpose); `toolbar` is a Collection toolbar that leads with the page's name. The host says the page's identity
- * the same way while the page loads, so the title does not jump when the surface arrives.
+ * the same way while the page loads, so the title does not jump when the surface arrives. `canvas` is a full-screen
+ * editor that draws its whole header row itself, Back and the host's Machine chip included (`context().page.machine`,
+ * `openPageMachinePicker`): the host draws no header above it and, on a phone, no tab bar while it is focused.
+ * A host that does not know a style presents the page as `page`.
  */
-export const PluginUiAppPageHeaderStyleV1Schema = lazyZodSchema(() => z.enum(['page', 'toolbar']));
+export const PluginUiAppPageHeaderStyleV1Schema = lazyZodSchema(() => z.enum(['page', 'toolbar', 'canvas']));
 export type PluginUiAppPageHeaderStyleV1 = z.infer<typeof PluginUiAppPageHeaderStyleV1Schema>;
 
 export const PluginUiDestinationRankHintV1Schema = lazyZodSchema(() => z.optional(z.number().check(z.int(), z.minimum(MIN_PLUGIN_UI_DESTINATION_RANK_HINT_V1), z.maximum(MAX_PLUGIN_UI_DESTINATION_RANK_HINT_V1))));
@@ -586,6 +589,7 @@ function createPluginUiViewBindingSchemaV2() {
       });
       const session = z.strictObject({
         ...widgetShape('session'), inputs: InputHintsSchema, inputSchema: PluginJsonSchemaV2Schema, sessionInputPath: InputPathSchema,
+        headerInputPath: z.optional(InputPathSchema),
       });
       const app = widgetShape('app');
       const project = widgetShape('project');
@@ -595,11 +599,11 @@ function createPluginUiViewBindingSchemaV2() {
         session,
         app: z.union([
           z.strictObject({ ...app, inputs: z.optional(z.never()), inputSchema: zMini.optional(PluginJsonSchemaV2Schema) }),
-          z.strictObject({ ...app, inputs: InputHintsSchema, inputSchema: PluginJsonSchemaV2Schema }),
+          z.strictObject({ ...app, inputs: InputHintsSchema, inputSchema: PluginJsonSchemaV2Schema, headerInputPath: z.optional(InputPathSchema) }),
         ]),
         project: z.union([
           z.strictObject({ ...project, inputs: z.optional(z.never()), inputSchema: zMini.optional(PluginJsonSchemaV2Schema) }),
-          z.strictObject({ ...project, inputs: InputHintsSchema, inputSchema: PluginJsonSchemaV2Schema }),
+          z.strictObject({ ...project, inputs: InputHintsSchema, inputSchema: PluginJsonSchemaV2Schema, headerInputPath: z.optional(InputPathSchema) }),
         ]),
       } satisfies Record<keyof typeof slot.targets, z.core.$ZodType>;
       return Object.values(byTarget);
@@ -610,6 +614,11 @@ function createPluginUiViewBindingSchemaV2() {
     throw new Error('Plugin UI surface Registry must declare at least two ui.views binding slots.');
   }
   return z.union([first, second, ...remaining]);
+}
+
+export function readPluginWidgetHeaderInputV2(inputs: InputHints | undefined, path: string) {
+  return inputs?.fields.find(field => field.path === path && field.widget === 'select'
+    && field.contextMode === 'own' && field.options?.length);
 }
 
 // Public Widget snapshots reuse the declarative grammar in this module. Wait
@@ -635,6 +644,13 @@ const PluginUiViewV2SchemaRaw = lazyZodSchema(() => {
       && !inputs?.fields.some((field) => field.path === view.sessionInputPath)) {
       ctx.addIssue({ code: "custom", path: ['sessionInputPath'], message: 'The exact Session path must name a declared widget input.' });
     }
+    if ('headerInputPath' in view && view.headerInputPath !== undefined
+      && !readPluginWidgetHeaderInputV2(inputs, view.headerInputPath)) {
+      ctx.addIssue({ code: "custom", path: ['headerInputPath'], message: 'The header path must name a declared own select input with authored options.' });
+    }
+  }
+  if ('headerStyle' in view && view.headerStyle === 'canvas' && 'headerActions' in view && view.headerActions.length > 0) {
+    ctx.addIssue({ code: "custom", path: ['headerActions'], message: 'A canvas page draws its own header, its actions included.' });
   }
   const rendererChain = validatePluginUiRendererChainFieldsV1({
     renderer: view.renderer,
@@ -713,8 +729,8 @@ export type PluginUiViewInlineBindingInputV2 = {
       publicPresentation?: TSlot['role'] extends 'widget' ? WidgetPublicSnapshotPresentationV1 : never;
     }> & (TSlot['role'] extends 'widget' ? Readonly<{ sizeDeclaration: WidgetSizeDeclarationV1 }> : Readonly<{ sizeDeclaration?: never }>) & (TSlot['role'] extends 'widget'
       ? TTarget extends 'session'
-        ? Readonly<{ inputs: InputHints; inputSchema: PluginJsonSchemaV2; sessionInputPath: string; connectedAccountPurposeBindings?: WidgetConnectedAccountPurposeBindingV1[] }>
-        : (Readonly<{ inputs?: never; inputSchema?: PluginJsonSchemaV2 }> | Readonly<{ inputs: InputHints; inputSchema: PluginJsonSchemaV2 }>)
+        ? Readonly<{ inputs: InputHints; inputSchema: PluginJsonSchemaV2; sessionInputPath: string; headerInputPath?: string; connectedAccountPurposeBindings?: WidgetConnectedAccountPurposeBindingV1[] }>
+        : (Readonly<{ inputs?: never; inputSchema?: PluginJsonSchemaV2; headerInputPath?: never }> | Readonly<{ inputs: InputHints; inputSchema: PluginJsonSchemaV2; headerInputPath?: string }>)
           & Readonly<{ sessionInputPath?: never; connectedAccountPurposeBindings?: WidgetConnectedAccountPurposeBindingV1[] }>
       : Readonly<{ inputs?: never; inputSchema?: never; sessionInputPath?: never; connectedAccountPurposeBindings?: never }>);
   }[keyof TSlot['targets'] & keyof typeof PluginUiViewTargetSchemaByKindV1];
@@ -771,8 +787,8 @@ export type PluginUiViewInlineBindingV2 = {
       publicPresentation?: TSlot['role'] extends 'widget' ? WidgetPublicSnapshotPresentationV1 : never;
     }> & (TSlot['role'] extends 'widget' ? Readonly<{ sizeDeclaration: WidgetSizeDeclarationV1 }> : Readonly<{ sizeDeclaration?: never }>) & (TSlot['role'] extends 'widget'
       ? TTarget extends 'session'
-        ? Readonly<{ inputs: InputHints; inputSchema: PluginJsonSchemaV2; sessionInputPath: string; connectedAccountPurposeBindings?: WidgetConnectedAccountPurposeBindingV1[] }>
-        : (Readonly<{ inputs?: never; inputSchema?: PluginJsonSchemaV2 }> | Readonly<{ inputs: InputHints; inputSchema: PluginJsonSchemaV2 }>)
+        ? Readonly<{ inputs: InputHints; inputSchema: PluginJsonSchemaV2; sessionInputPath: string; headerInputPath?: string; connectedAccountPurposeBindings?: WidgetConnectedAccountPurposeBindingV1[] }>
+        : (Readonly<{ inputs?: never; inputSchema?: PluginJsonSchemaV2; headerInputPath?: never }> | Readonly<{ inputs: InputHints; inputSchema: PluginJsonSchemaV2; headerInputPath?: string }>)
           & Readonly<{ sessionInputPath?: never; connectedAccountPurposeBindings?: WidgetConnectedAccountPurposeBindingV1[] }>
       : Readonly<{ inputs?: never; inputSchema?: never; sessionInputPath?: never; connectedAccountPurposeBindings?: never }>);
   }[keyof TSlot['targets'] & keyof typeof PluginUiViewTargetSchemaByKindV1];

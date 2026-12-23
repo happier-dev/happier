@@ -1,4 +1,5 @@
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { renderProviderCredentialDestinationV1 } from '@happier-dev/protocol/providers/credentials/v1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveProviderSecretBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -19,7 +20,7 @@ import {
   resolveProviderCredentialPlaintextAsync,
   type ProviderProbeHostCredentialReference,
 } from './credentials';
-import { TeamCredentialDirectMaterialOperationError } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient';
+import { TeamCredentialDirectMaterialOperationError } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
 import { createProviderRedactionLease } from './redaction';
 import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 import type { SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
@@ -34,7 +35,7 @@ export function providerSavedSecretAdmissionError(
   context: Readonly<{ connectionId: string; machineId: string }>,
 ): ProviderErrorV1 {
   if (error instanceof SavedSecretOperationAdmissionError) {
-    return createLaunchSecretReferenceOverlayProviderErrorV1(error.reason, context);
+    return createLaunchSecretReferenceOverlayProviderErrorV1(error, context);
   }
   const failureCause = projectActionFailureCauseV1(error);
   const hasTransportDiagnostic = failureCause.phase !== 'dispatch'
@@ -107,6 +108,11 @@ export async function admitRuntimeProviderSavedSecret(input: Readonly<{
   if (!snapshot.scopeKey || input.getAccountSettingsSnapshot()?.scopeKey !== snapshot.scopeKey) {
     return { ok: false, error: createProviderErrorV1('provider_authorization_changed', context) };
   }
+  // The selected foreign catalog carries references only. It cannot authorize
+  // a probe or read the requester's withheld Account Settings.
+  if (input.operationContext?.selectedProviderConnection) {
+    return { ok: false, error: createLaunchSecretReferenceOverlayProviderErrorV1('reference_unavailable', context) };
+  }
   if (input.operationContext === null) {
     return { ok: false, error: createProviderErrorV1('provider_authorization_changed', context) };
   }
@@ -124,8 +130,7 @@ export async function admitRuntimeProviderSavedSecret(input: Readonly<{
     if (admitted.scopeKey !== snapshot.scopeKey || current?.scopeKey !== snapshot.scopeKey) {
       return { ok: false, error: createProviderErrorV1('provider_authorization_changed', context) };
     }
-    return { ok: true, snapshot: { ...snapshot, savedSecretResources: admitted.savedSecretResources,
-      savedSecretCatalogState: admitted.savedSecretCatalogState,
+    return { ok: true, snapshot: { ...snapshot, ...admission.material,
       settingsSecretsReadKeys: admitted.settingsSecretsReadKeys }, catalogRead: admission.catalogRead, primaryReference };
   } catch (error) {
     if (error instanceof ProviderOperationAbandonedError || error instanceof Error && error.name === 'AbortError') throw error;
@@ -137,13 +142,7 @@ export function renderProviderProbeCredential(
   value: string,
   transport: ProviderCredentialTransportV1,
 ): ProviderProbeCredential {
-  const format = transport.destination.format;
-  const rendered = format === 'raw'
-    ? value
-    : format === 'bearer'
-      ? `Bearer ${value}`
-      : format.template.replace('{secret}', value);
-  return { kind: transport.destination.kind, name: transport.destination.name, value: rendered };
+  return renderProviderCredentialDestinationV1(value, transport.destination);
 }
 
 export function readProviderLaunchCredentialRedactionValues(

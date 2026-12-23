@@ -8,7 +8,7 @@ import { areProviderContributionKeysEqualV1 } from '@happier-dev/protocol/provid
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { parseProviderIpAddress } from '@happier-dev/protocol/providers/safety/locality';
 import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/manualModelInput';
-import type { DaemonProviderContributionAuthoringPreviewV1 } from '@happier-dev/protocol/rpc';
+import type { DaemonProviderConnectionsDescribeResponseV1, DaemonProviderContributionAuthoringPreviewV1 } from '@happier-dev/protocol/rpc';
 import { chooseProviderGatewayContributionV1, readProviderGatewayContributionPurposesV1 } from '@happier-dev/protocol/providers/gatewayContributionsV1';
 import { isProviderContributionAuthoringMachineRequiredV1 } from '@happier-dev/protocol/providers/connections/creationV1';
 import { resolveManagedPurposeBindingIntentsV1, resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
@@ -42,7 +42,8 @@ import { useProviderConnectionMutation } from '@/providers/hooks/useProviderConn
 import { useProviderActionClient } from '@/providers/actions/useProviderActionClient';
 import { useProviderConnections, type ProviderConnectionRefreshScope } from '@/providers/hooks/useProviderConnections';
 import { providerErrorFromRpcFailure } from '@/providers/actions/client';
-import { useAllMachines } from '@/sync/domains/state/storage';
+import { useServerScopedMachine } from '@/sync/domains/state/storage';
+import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
 import { t } from '@/text';
@@ -67,6 +68,12 @@ import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountS
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 
 const EMPTY_ENDPOINT_TEMPLATES = [] as const;
+
+type AuthoringDescription = Readonly<{
+    serverId: string | null;
+    machineId: string | null;
+    result: Extract<DaemonProviderConnectionsDescribeResponseV1, { status: 'success' }>;
+}>;
 
 /** Form values; placement/helper settings become top-level fields of the existing Create Action. */
 export type ProviderManagedGatewayDraft = ProviderGatewayDraftConfiguration;
@@ -168,6 +175,7 @@ export type ProviderConnectionAuthoringScreenProps = Readonly<{
     /** Collection callers settle the same acknowledged create without a Providers jump. */
     onCreated?: (connectionId: string) => void;
     onDiscard?: () => void;
+    registerDismissGuard?: (requestExit: ReturnType<typeof useUnsavedChangesBeforeRemoveGuard> | null) => void;
     /** The existing authoring owner holds this buffer; collection composition supplies its fields. */
     renderManagedDeployment?: (input: Readonly<{
         scope: AccountSettingsScope | null;
@@ -192,6 +200,10 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
     return <ProviderConnectionDraft key={props.candidateId} {...props} />;
 });
 
+function selectVisibleMachineSentenceName(machine: Machine | null): string | null {
+    return machine && isMachineVisibleForSelection(machine) ? getMachineSentenceName(machine) : null;
+}
+
 function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) {
     const router = useRouter();
     const navigation = useNavigation();
@@ -210,18 +222,17 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         accountServerId: serverId,
         accountAddressAvailable,
     } = providerTarget;
-    // The page names the target machine only; select its name so live resource publications cannot re-render the form.
-    const targetMachineName = useAllMachines(React.useCallback((machines: readonly Machine[]) => {
-        const targetMachine = machines.find((machine) => machine.id === machineId);
-        return targetMachine ? getMachineSentenceName(targetMachine) : null;
-    }, [machineId]));
+    // The page names the target machine only; key-scope to that exact Home and machine so unrelated updates do zero work.
+    const targetMachineName = useServerScopedMachine(serverId, machineId, selectVisibleMachineSentenceName);
     // Route seeds belong to the selected target, whose identity exists before
     // its credential/presence resolution can admit machine execution.
     const candidateMachineId = props.managedDeployment ? null : providerTarget.selection.selectedTarget?.machineId ?? null;
     const { describeProviderConnections, probeProviderDraft, accountScope: { resolution } } = useProviderActionClient(serverId, accountAddressAvailable ? undefined : null);
     const addressedScope = accountAddressAvailable && resolution.kind === 'bound' ? resolution.scope : null;
     const focused = useIsFocused();
-    const query = useProviderConnections({ enabled: enabled && accountAddressAvailable, active: focused, machineId, serverId });
+    // Built-in drafts already receive the Machine facts in their exact preview response.
+    const query = useProviderConnections({ enabled: enabled && accountAddressAvailable, active: focused, machineId, serverId,
+        machineConnectionChecks: !props.contributionKey || Boolean(props.managedDeployment) });
     const refreshConnections = React.useCallback(async (scope?: ProviderConnectionRefreshScope): Promise<void> => {
         await query.refresh(scope);
     }, [query.refresh]);
@@ -256,6 +267,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
     const initialManagedDeployment = React.useRef<ProviderManagedGatewayDraft | null>(props.managedDeployment ?? null);
     const [managedDeployment, setManagedDeployment] = React.useState(initialManagedDeployment.current);
     const managed = managedDeployment !== null;
+    const [authoringDescription, setAuthoringDescription] = React.useState<AuthoringDescription | null>(null);
     const [authoringPreview, setAuthoringPreview] = React.useState<DaemonProviderContributionAuthoringPreviewV1 | null>(null);
     const [authoringPreviewLoading, setAuthoringPreviewLoading] = React.useState(false);
     const [authoringPreviewError, setAuthoringPreviewError] = React.useState<ProviderErrorV1 | null>(null);
@@ -277,8 +289,11 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         displayName: props.displayName ?? null,
     });
     const requestedContributionKey = props.contributionKey;
+    const currentDescription = authoringDescription && authoringDescription.serverId === serverId
+        && (authoringDescription.machineId === null || authoringDescription.machineId === machineId)
+        ? authoringDescription.result : null;
     const contribution = requestedContributionKey
-        ? query.data?.available.find((item) =>
+        ? (currentDescription?.available ?? query.data?.available)?.find((item) =>
             areProviderContributionKeysEqualV1(item.contributionKey, requestedContributionKey))
         : undefined;
     const configuredContribution = requestedContributionKey && managed
@@ -415,6 +430,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         setContributionDisplayName(resetCandidateContext.displayName);
         setManagedDeployment(initialManagedDeployment.current);
         endpointDraft.reset();
+        setAuthoringDescription(null);
         setAuthoringPreview(null);
         setAuthoringPreviewLoading(false);
         setAuthoringPreviewError(null);
@@ -502,6 +518,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
             return;
         }
         if (!accountStillCurrent() || !enabled || !props.contributionKey || managed) {
+            setAuthoringDescription(null);
             setAuthoringPreview(null);
             setAuthoringPreviewError(null);
             setAuthoringPreviewLoading(false);
@@ -529,6 +546,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                 setAuthoringPreviewError(result.error);
                 return;
             }
+            setAuthoringDescription({ serverId, machineId: previewMachineId, result });
             if (!result.authoringPreview) {
                 setAuthoringPreviewError(createProviderErrorV1('provider_endpoint_unavailable', {
                     connectionId, ...previewTarget,
@@ -710,7 +728,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
     }, [accountStillCurrent, executeSave]);
 
     const chooseAuthoringCandidate = React.useCallback((candidateId: string) => {
-        const candidate = query.data?.discoveryCandidates.find((entry) => entry.candidateId === candidateId);
+        const candidate = currentDescription?.discoveryCandidates.find((entry) => entry.candidateId === candidateId);
         if (!accountStillCurrent()) return;
         let displayName = contributionDisplayName;
         if (candidate?.connection.status === 'requires_named_connection' && !displayName?.trim()) {
@@ -720,7 +738,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         }
         setContributionDisplayName(displayName);
         setSelectedCandidateId(candidateId);
-    }, [accountStillCurrent, contributionDisplayName, query.data?.discoveryCandidates]);
+    }, [accountStillCurrent, contributionDisplayName, currentDescription?.discoveryCandidates]);
 
     const testDraft = React.useCallback(async () => {
         // Re-resolve immediately before the probe so a draft is never tested
@@ -791,7 +809,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         if (action) (navigation as { dispatch?: (value: unknown) => void } | null)?.dispatch?.(action);
     }, [accountStillCurrent, navigation]);
 
-    useUnsavedChangesBeforeRemoveGuard({
+    const requestExit = useUnsavedChangesBeforeRemoveGuard({
         ignoreRef: ignoreUnsavedGuardRef,
         isDirty: isDirtyRef.current,
         isDirtyRef,
@@ -802,6 +820,11 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         onContinue: continueNavigation,
         tag: 'ProviderConnectionAuthoringScreen.beforeRemove',
     });
+    const { registerDismissGuard } = props;
+    React.useEffect(() => {
+        registerDismissGuard?.(requestExit);
+        return () => registerDismissGuard?.(null);
+    }, [registerDismissGuard, requestExit]);
 
     const presets = React.useMemo<readonly DropdownMenuItem[]>(() => CUSTOM_PROTOCOLS.map((id) => ({
         id,

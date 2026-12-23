@@ -1,4 +1,5 @@
 import { readPlacedStackControl } from '../../runtime/shared/source_selection_rollback.mjs';
+import { resolveStackSourceRuntimeDir } from '../../runtime/shared/runtime_paths.mjs';
 import { RETAINED_QA_CUTS_ENV } from '../../stack/qa_green.mjs';
 import { projectRemoteGuestCliPayloadEnvironment } from '../../runtime/shared/source_bundle_record.mjs';
 export { projectRemoteGuestCliPayloadEnvironment };
@@ -15,8 +16,9 @@ import { REQUIRED_MANAGED_LIMA_GUEST_TOOLCHAIN } from '../managed_lima/guest_too
 import { DEFAULT_LOAD_PROBE_TTL_MS } from './config.mjs';
 import { resolveRemoteStackStorageDir } from './stack_paths.mjs';
 import { collectWorkspacePackageJsonPaths, isYarnWorkspace } from '../proc/workspace_package_manifests.mjs';
+import { HOST_MEMORY_EMERGENCY_KIB } from '../proc/admission_memory.mjs';
 import { resolveDependencyRefreshLockPath } from '../proc/dependency_refresh.mjs';
-import { readNativeTestPreparationDemand } from '../fs/nativeTestInputs.mjs';
+import { nativeTestPreparationDeclaration, nativeTestRequiredToolsDeclaration, readNativeTestPreparationDemand } from '../fs/nativeTestInputs.mjs';
 import { resolveWorkspaceTypeScriptCompilerArgs } from '../../../../../packages/cli-common/workspaceChildBuildEnv.mjs';
 import { resolveCliPublicationBuildSteps } from '../../../../cli/scripts/buildPublication.mjs';
 import { isCliTestBuildSkipped } from '../../../../cli/scripts/vitestPreparation.mjs';
@@ -31,8 +33,8 @@ export { resolveRemoteServerRuntimeConfig } from './server_environment.mjs';
 import { resolveRemoteValidationPlacementClass } from './validation_preparation_policy.mjs';
 import { readShellCommandLines, readShellCommandPrefix, workspaceBuildCommands, workspaceBuildSequence } from './shell_command_sequence.mjs';
 import { HOST_ADMISSION_OBSERVATION, HOST_OBSERVATION_PROGRAMS } from './host_observation.mjs';
-import { COMPILER_NATIVE_TEST_FILES, COMPILER_TEST_SUITES, refineCompilerSuiteSelection } from './compiler_test_suites.mjs';
-import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY as EXPORT_MEMORY, SOURCE_WEB_EXPORT_MEMORY_SEGMENTS as EXPORT_MEMORY_SEGMENTS, isTypeScriptCompilationClass, resolveHeavyweightMemoryFloorKiB, resolvePlaywrightUiAdmissionClass, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers } from './command_resources.mjs';
+import { COMPILER_NATIVE_TEST_FILES, COMPILER_TEST_SUITES, refineCompilerSuiteSelection, sourceTestNativeScope } from './compiler_test_suites.mjs';
+import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY as EXPORT_MEMORY, SOURCE_WEB_EXPORT_MEMORY_SEGMENTS as EXPORT_MEMORY_SEGMENTS, VITEST_HEARTBEAT_RUNNER, isTypeScriptCompilationClass, resolveHeavyweightMemoryFloorKiB, resolvePlaywrightUiAdmissionClass, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers } from './command_resources.mjs';
 export { HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS } from './command_resources.mjs';
 
 // Both dispatchers evaluate this policy. The native artifact is generated once,
@@ -102,6 +104,7 @@ const DEFAULT_COMMAND_POLICY = Object.freeze({
   generator: '0', generatorCheck: '0', componentFromNative: '0',
   localCompile: '0', requiredTools: '', selfPublisher: '0', compilerLeaf: '0', controllerDispatcher: '0', workspaceLock: '',
   preparationBuildMode: 'strict', preparationScope: '',
+  payloadDiskWrites: '0',
   workspaceSync: '1',
   compilerSuite: '0',
   testRunner: '0', browserRunner: '0', sourceUpdate: '0',
@@ -174,7 +177,9 @@ const COMMAND_RULES = [
   { when: { executableVerb: ['playwright:test', 'playwright:open', 'playwright:codegen', 'playwright:show-trace'] }, set: { ...validation, testRunner: '1', browserRunner: '1' } },
   { when: { family: ['tsc', 'typecheck'] }, set: { kind: 'typecheck', workerTool: 'typescript-native' } },
   { when: { command: ['node', 'nodejs'], entry: ['runTypeScriptCli.mjs'] }, set: { ...validation, kind: 'typecheck', workerTool: 'typescript-native' } },
-  { when: { command: ['node', 'nodejs'], entryRepositoryPath: ['packages/tests/scripts/run-extended-db-docker.mjs'] }, set: { ...validation, requiredTools: 'docker' } },
+  // The coordinator still migrates databases and its test workers clone them.
+  { when: { command: ['node', 'nodejs'], entryRepositoryPath: ['packages/tests/scripts/run-extended-db-docker.mjs'] },
+    set: { ...validation, requiredTools: 'docker', payloadDiskWrites: '1' } },
   { when: { command: ['node', 'nodejs'], entry: ['buildTypeScriptPackageDist.mjs', 'build.mjs'] }, set: { ...validation, heavyClass: 'compilation' } },
   { when: { command: ['node', 'nodejs'], entryPath: ['packages/cli-common/scripts/build.mjs'] }, set: { componentOverride: 'packages/cli-common' } },
   // These finite owners acquire their declared dist leases jointly with native
@@ -758,6 +763,18 @@ function staticDirectoryCommand(sequence, options) {
   return { args, cwd, repoRoot };
 }
 
+function exactShellPlan(args, options) {
+  if (!['sh', 'bash'].includes(commandBasename(args[0])) || !['-c', '-lc'].includes(args[1])) return;
+  // The Today contract passes its file as a final positional argument. Only
+  // inspect the literal command prefix, without expanding the shell.
+  const script = args[2]?.replace(/\s+"\$[1-9]"\s*$/u, '') ?? '';
+  const sequence = workspaceBuildSequence(script);
+  const payload = sequence?.commands.length === 1
+    ? { args: sequence.commands[0], ...options }
+    : staticDirectoryCommand(sequence, options);
+  return { script, sequence, payload };
+}
+
 function initialCommandPolicy(facts) {
   return applyCommandRules(facts, COMMAND_RULES, { ...DEFAULT_COMMAND_POLICY });
 }
@@ -791,8 +808,17 @@ function playwrightUiClass(facts, repoRoot) {
     ? resolvePlaywrightUiAdmissionClass(config) : undefined;
 }
 
-/** Shared demand for the host helpers used by daemon Sessions in composed tests. */
-export function resolveSessionTestPreparation(facts, policy, { repoRoot, toolsRepoRoot = repoRoot, env, launchesCliFromSource }) {
+function cliSessionTestPreparation(toolsRepoRoot, requiredTools, preparationScope = 'host-native') {
+  return {
+    preparationScope,
+    requiredTools: resolveSourceTestRequiredTools(toolsRepoRoot, 'apps/cli', requiredTools),
+  };
+}
+
+/** Shared demand for native custody used by daemon Sessions in composed tests. */
+export function resolveSessionTestPreparation(facts, policy, {
+  repoRoot, toolsRepoRoot = repoRoot, env, launchesCliFromSource, readTestSources,
+}) {
   const root = 'packages/tests';
   const packageDir = resolve(repoRoot, facts.component);
   const inTestPackage = packageDir === resolve(repoRoot, root);
@@ -816,22 +842,27 @@ export function resolveSessionTestPreparation(facts, policy, { repoRoot, toolsRe
   if (!browserClass && facts.component !== root) return {};
   const config = win32.isAbsolute(facts.config)
     ? posix.relative(normalizeCommandPath(repoRoot), facts.config) : posix.join(root, facts.config);
-  const hostPreparation = () => ({
-    preparationScope: 'host-native',
-    requiredTools: resolveSourceTestRequiredTools(toolsRepoRoot, 'apps/cli', policy.requiredTools),
-  });
   if (browserClass) {
     // The Yarn predecessor uses this config without registering source runtime.
-    return { ...hostPreparation(), sourceTest: !isYarnWorkspace(readCommandPackageJson(repoRoot)),
+    return { ...cliSessionTestPreparation(toolsRepoRoot, policy.requiredTools), sourceTest: !isYarnWorkspace(readCommandPackageJson(repoRoot)),
       resourceClass: browserClass };
   }
   if (policy.workerTool !== 'vitest' || policy.generatorCheck !== '0') return {};
   const sourceEnv = { ...env, ...facts.commandEnvironment };
   const coreSlow = config === `${root}/vitest.core.slow.config.ts`;
-  if (!coreSlow && policy.kind !== 'source-test') return {};
+  const heartbeat = facts.entryRepositoryPath === VITEST_HEARTBEAT_RUNNER;
+  if (!coreSlow && !heartbeat && policy.kind !== 'source-test') return {};
+  const selected = readSelectedVitestHostRequirements(facts.vitestArguments, packageDir, readTestSources);
+  const requiredTools = [...new Set([...policy.requiredTools.split(/\s+/u).filter(Boolean), ...selected.requiredTools])].join(' ');
+  // The composed runner still runs its shared setup and fixture processes, even for one spec.
+  const demand = { requiredTools, ...(heartbeat && { resourceClass: policy.heavyClass }) };
   if (coreSlow) Object.assign(sourceEnv, resolveCoreSlowSourceModeDefaults(sourceEnv));
   const sourceVitest = launchesCliFromSource ?? shouldUseCliSourceEntrypoint(sourceEnv);
-  return sourceVitest ? hostPreparation() : {};
+  if (coreSlow && sourceVitest && !sourceTestNativeScope(root,
+    namedTestPositionals(facts.vitestArguments), normalizeCommandPath(packageDir))) {
+    return { ...demand, ...cliSessionTestPreparation(toolsRepoRoot, requiredTools, 'session-targets') };
+  }
+  return sourceVitest || selected.hostNative ? { ...demand, ...cliSessionTestPreparation(toolsRepoRoot, requiredTools) } : demand;
 }
 
 function isDirectShellCommand(args) {
@@ -846,8 +877,27 @@ function exactCommandPolicy(args, options) {
   // runAdmittedPhase prepares Vitest as a source test even when the sparse
   // submitter lacks the config that ordinary placement would inspect.
   if (policy.workerTool === 'vitest') policy.kind = 'source-test';
-  const compilerClass = policy.kind === 'typecheck' || policy.heavyClass === 'package-dist' ? policy.heavyClass : undefined;
+  // A shard of an unfiltered compiler suite can still execute the compiler.
+  // The shard environment controls distribution, not file selection.
+  const fullCompilerSuite = policy.compilerSuite === '1' && facts.vitestArguments.every(arg => arg === 'run');
+  const compilerClass = policy.kind === 'typecheck' || policy.heavyClass === 'package-dist' || fullCompilerSuite
+    ? policy.heavyClass : undefined;
   return { facts, policy, compilerClass };
+}
+
+// A prepared checkout can still launch a compiler or install during the
+// payload. The placement already accounts for compilers inside shell chains.
+export function exactPayloadWrites(args, { repoRoot, cwd, resourceClass, validationKind }) {
+  if (validationKind === 'typecheck' || isTypeScriptCompilationClass(resourceClass)
+    || resourceClass === 'package-dist' || resourceClass === 'runtime-build') return true;
+  const options = { repoRoot, cwd };
+  const payload = exactShellPlan(args, options)?.payload ?? { args, ...options };
+  const { facts, policy } = exactCommandPolicy(payload.args, payload);
+  if (policy.payloadDiskWrites === '1' || policy.commandClass === 'dependency-install' || policy.commandClass === 'dependency-input-writer'
+    || isTypeScriptCompilationClass(policy.heavyClass) || policy.heavyClass === 'package-dist') return true;
+  // The external authoring fixture runs a package install inside its test.
+  return facts.entryRepositoryPath === 'packages/plugin-ui/scripts/validateExternalAuthoringFixture.mjs'
+    || (facts.component === 'packages/plugin-ui' && facts.script.startsWith('test:external-authoring:'));
 }
 
 function exactCompilerPreparation(steps) {
@@ -869,51 +919,70 @@ export function isDirectVitestCommand(args, cwd) {
   return Boolean(directVitestFacts(args, cwd));
 }
 
-// Only a direct run rooted in the prepared package has an unambiguous config.
-export function resolveDirectVitestConfig(args, component, cwd = component) {
-  if (cwd !== component) return;
+function packageVitestFacts(args, component) {
   const facts = directVitestFacts(args, component);
   if (!facts || facts.resolverOverride !== '0' || facts.component !== component
     || facts.managerCwd || facts.workspace || facts.binaryContext?.workspace) return;
-  return facts.config;
+  return facts;
+}
+
+// Replica writes never return to the checkout that supplied the test.
+function writesTestSources(facts) {
+  return facts.vitestArguments.some(arg => arg === '-u' || arg === '--update' || arg.startsWith('--update='))
+    || Object.keys(facts.commandEnvironment ?? {}).some(name => name.startsWith('UPDATE_'));
+}
+
+// Keep option values (notably -t and --config) out of file selection. The
+// caller may need the original positions to omit new files on a baseline.
+export function directVitestSelection(args, component, { readOnly = false } = {}) {
+  const facts = packageVitestFacts(args, component);
+  if (!facts || (readOnly && writesTestSources(facts))) return;
+  const tokens = facts.vitestArguments;
+  const offset = args.length - tokens.length;
+  const indices = [];
+  const filters = ['related', 'watch', 'dev'].includes(tokens[0]) ? []
+    : namedTestPositionals(tokens, index => indices.push(offset + index));
+  const config = tokens.some(arg => arg === '--config' || arg.startsWith('--config=') || arg.startsWith('-c'))
+    ? facts.config : undefined;
+  return { config, filters, indices };
+}
+
+// Only a direct run rooted in the prepared package has an unambiguous config.
+export function resolveDirectVitestConfig(args, component, cwd = component) {
+  if (cwd !== component) return;
+  return packageVitestFacts(args, component)?.config;
 }
 
 export function resolveExactTreeRunnerPlacement(commandArgs, options) {
-  const { resourceClass: declaredClass } = options;
+  const { resourceClass: declaredClass, readTestSources } = options;
   const component = options.cwd?.split('/').slice(0, 2).join('/');
   const validationClass = declaredClass ?? ({ 'apps/ui': 'focused-validation-ui', 'apps/cli': 'focused-validation-cli' }[component]
     ?? 'focused-validation');
   if (!commandArgs.length) return { resourceClass: validationClass };
   let args = commandArgs;
-  if (['sh', 'bash'].includes(commandBasename(args[0])) && args[1] === '-c') {
-    // The Today contract passes its file as a final positional argument. Only
-    // inspect the literal command prefix for placement, never expand the shell.
-    const script = args[2]?.replace(/\s+"\$[1-9]"\s*$/u, '') ?? '';
-    const sequence = workspaceBuildSequence(script);
-    if (sequence?.commands.length === 1) args = sequence.commands[0];
-    else {
-      const payload = staticDirectoryCommand(sequence, options);
-      if (!payload) {
-        // A redirected build can run before an opaque failure handler. Only
-        // inspect the literal first command when the full chain is unknown.
-        let commands = script.includes('#') ? undefined : sequence?.commands;
-        if (!commands) {
-          const redirect = script.indexOf('>');
-          if (redirect < 0) return { resourceClass: validationClass };
-          const prefix = script.slice(0, redirect).replace(/\s+\d+$/u, '');
-          commands = workspaceBuildSequence(prefix)?.commands;
-          if (commands?.length !== 1) return { resourceClass: validationClass };
-        }
-        if (!commands.every(isDirectShellCommand)) return { resourceClass: validationClass };
-        const steps = commands.map(step => exactCommandPolicy(step, options));
-        return {
-          resourceClass: declaredClass ?? (largestHeavyweightClass(...steps.map(step => step.compilerClass)) || validationClass),
-          ...(sequence ? exactCompilerPreparation(steps) : {}),
-        };
+  const shell = exactShellPlan(commandArgs, options);
+  if (shell) {
+    const { script, sequence, payload } = shell;
+    if (!payload) {
+      // A redirected build can run before an opaque failure handler. Only
+      // inspect the literal first command when the full chain is unknown.
+      let commands = script.includes('#') ? undefined : sequence?.commands;
+      if (!commands) {
+        const redirect = script.indexOf('>');
+        if (redirect < 0) return { resourceClass: validationClass };
+        const prefix = script.slice(0, redirect).replace(/\s+\d+$/u, '');
+        commands = workspaceBuildSequence(prefix)?.commands;
+        if (commands?.length !== 1) return { resourceClass: validationClass };
       }
-      args = payload.args;
-      options = payload;
+      if (!commands.every(isDirectShellCommand)) return { resourceClass: validationClass };
+      const steps = commands.map(step => exactCommandPolicy(step, options));
+      return {
+        resourceClass: declaredClass ?? (largestHeavyweightClass(...steps.map(step => step.compilerClass)) || validationClass),
+        ...(sequence ? exactCompilerPreparation(steps) : {}),
+      };
     }
+    args = payload.args;
+    options = payload;
   }
   // Exact placement precedes dependency preparation. Compiler and Vitest
   // refinements belong to the judged tree, not the controller checkout.
@@ -921,7 +990,7 @@ export function resolveExactTreeRunnerPlacement(commandArgs, options) {
   // Sparse callers can omit apps/cli. The coordinating launcher supplies
   // the tool declaration used for placement before the judged tree is installed.
   const { preparationScope, resourceClass, requiredTools = policy.requiredTools } = resolveSessionTestPreparation(facts, policy, {
-    repoRoot: options.repoRoot, toolsRepoRoot: COMMAND_REPO_ROOT, env: options.env,
+    repoRoot: options.repoRoot, toolsRepoRoot: COMMAND_REPO_ROOT, env: options.env, readTestSources,
   });
   return { resourceClass: resourceClass ? largestHeavyweightClass(resourceClass, declaredClass)
     : declaredClass ?? compilerClass ?? validationClass, requiredTools,
@@ -944,7 +1013,9 @@ export function resolveRemoteCommandPolicy(commandArgs, { cwd = '.', repoRoot = 
 
 // The synchronous classifier uses authored source only. Complete launcher
 // policy resolution refines test selections after dependency publication.
-function resolveCommandPolicyContext(commandArgs, { cwd = '.', repoRoot = COMMAND_REPO_ROOT, env = process.env, packageDir } = {}) {
+function resolveCommandPolicyContext(commandArgs, {
+  cwd = '.', repoRoot = COMMAND_REPO_ROOT, env = process.env, packageDir, capturedVitestPreparation,
+} = {}) {
   cwd = packageDir ?? cwd;
   let facts = normalizeCommandArguments(commandArgs, cwd, repoRoot);
   if (['node', 'nodejs'].includes(facts.command) && facts.entryRepositoryPath === 'scripts/workspaces/buildTypeScriptPackageDist.mjs') {
@@ -994,15 +1065,19 @@ function resolveCommandPolicyContext(commandArgs, { cwd = '.', repoRoot = COMMAN
   }
   policy.requiredTools = [...new Set([...policy.requiredTools.split(/\s+/u).filter(Boolean),
     ...(facts.declaredRequiredTools ?? [])])].join(' ');
-  if ((policy.kind === 'source-test' || facts.component === 'apps/cli') && policy.workerTool === 'vitest' && policy.generatorCheck === '0') {
+  // Only the original argv can reuse its captured facts, even if this resolver
+  // forwards the same options into nested commands.
+  const capturedPreparation = capturedVitestPreparation?.command === commandArgs ? capturedVitestPreparation : undefined;
+  if (!capturedPreparation && (policy.kind === 'source-test' || facts.component === 'apps/cli')
+    && policy.workerTool === 'vitest' && policy.generatorCheck === '0') {
     policy.requiredTools = resolveSourceTestRequiredTools(repoRoot, facts.component, policy.requiredTools);
   }
-  const sessionPreparation = resolveSessionTestPreparation(facts, policy, {
+  const sessionPreparation = capturedPreparation ?? resolveSessionTestPreparation(facts, policy, {
     repoRoot, env, launchesCliFromSource: preparation?.launchesCliFromSource,
   });
+  if (sessionPreparation.requiredTools !== undefined) policy.requiredTools = sessionPreparation.requiredTools;
   if (sessionPreparation.preparationScope) {
     policy.preparationScope = sessionPreparation.preparationScope;
-    policy.requiredTools = sessionPreparation.requiredTools;
     if (sessionPreparation.sourceTest !== undefined) Object.assign(policy, {
       kind: sessionPreparation.sourceTest ? 'source-test' : 'runtime', runnerKnown: '1',
       testRunner: '1', browserRunner: '1', preparationBuildMode: 'qa-runtime',
@@ -1018,10 +1093,7 @@ function resolveCommandPolicyContext(commandArgs, { cwd = '.', repoRoot = COMMAN
         ? demand.requiresDependencyBootstrap || demand.hasProcessBoundary ? 'validation' : 'native-source-test'
         : policy.heavyClass });
   }
-  // A test run that regenerates tracked files (`vitest -u`, an `env UPDATE_*=1`
-  // fixture regeneration) writes the checkout itself: a replica's writes never return.
-  if (policy.testRunner === '1' && (facts.vitestArguments.some(arg => arg === '-u' || arg === '--update' || arg.startsWith('--update='))
-    || Object.keys(facts.commandEnvironment ?? {}).some(name => name.startsWith('UPDATE_')))) policy.sourceUpdate = '1';
+  if (policy.testRunner === '1' && writesTestSources(facts)) policy.sourceUpdate = '1';
   if (facts.entryRepositoryPath === 'apps/cli/scripts/buildPublication.mjs' && policy.selfPublisher === '1') {
     // The publication owner defines its ordered strict producers. Metadata
     // consumes those actual steps rather than maintaining a second sequence.
@@ -1036,7 +1108,13 @@ function resolveCommandPolicyContext(commandArgs, { cwd = '.', repoRoot = COMMAN
       && facts.nativeTestPaths.length > 0;
     const directNodeVitest = directVitestFacts(commandArgs, cwd) && facts.resolverOverride === '0'
       && facts.config === 'vitest.config.ts';
-    if (directNode || directNodeVitest) policy.uiAssetPreparation = 'source-modules';
+    if (directNode || directNodeVitest) {
+      // The default Vitest resolver loads authored locale modules. Its native
+      // and Expo Router overrides select platform siblings with compiled maps.
+      const testEnv = { ...env, ...facts.commandEnvironment };
+      policy.uiAssetPreparation = directNodeVitest && !testEnv.HAPPIER_UI_TEST_NATIVE_PLATFORM && !testEnv.HAPPIER_UI_TEST_REAL_EXPO_ROUTER
+        ? 'source-modules-authored' : 'source-modules';
+    }
   }
   return { policy: { ...policy, component: normalizeCommandPath(facts.component) }, facts, skipCompilerSetup };
 }
@@ -1063,6 +1141,48 @@ const LOCAL_TEST_VALUE_OPTIONS = new Set(['-t', '--testNamePattern', '-c', '--co
 const LOCAL_TEST_SUBCOMMANDS = new Set(['run', 'watch', 'dev', 'related', 'test']);
 const LOCAL_TEST_RUNNER_ENTRIES = new Set(['vitest.mjs', 'run-vitest-with-heartbeat.mjs', 'run-playwright-with-heartbeat.mjs']);
 
+function namedTestPositionals(tokens, onPosition) {
+  const positional = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (token === '--') continue;
+    if (token.startsWith('-')) {
+      if (!token.includes('=') && LOCAL_TEST_VALUE_OPTIONS.has(token)) index++;
+      continue;
+    }
+    if (LOCAL_TEST_RUNNER_ENTRIES.has(commandBasename(token))) continue;
+    if (!positional.length && LOCAL_TEST_SUBCOMMANDS.has(token)) continue;
+    onPosition?.(index);
+    positional.push(token);
+  }
+  return positional;
+}
+
+function readTestFileSource(path) {
+  try { return [readFileSync(path, 'utf8')]; }
+  catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error.code)) return [];
+    throw error;
+  }
+}
+
+function readSelectedVitestHostRequirements(args, packageDir, readTestSources = readTestFileSource) {
+  const requiredTools = new Set();
+  let hostNative = false;
+  for (const filter of namedTestPositionals(args)) {
+    const path = resolve(packageDir, filter.replace(/:\d+(?::\d+)?$/u, ''));
+    const fromPackage = relative(packageDir, path);
+    if (fromPackage === '..' || fromPackage.startsWith(`..${sep}`) || isAbsolute(fromPackage)
+      || !/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(fromPackage)) continue;
+    for (const source of readTestSources(path)) {
+      hostNative ||= nativeTestPreparationDeclaration(path, source) === 'host-native';
+      const tools = nativeTestRequiredToolsDeclaration(source);
+      if (tools) for (const tool of parseRequiredToolsDeclaration(tools)) requiredTools.add(tool);
+    }
+  }
+  return { hostNative, requiredTools };
+}
+
 /** @returns {Promise<{ files: string[] } | { refusal: string }>} repo-relative files, or why the selection is not one. */
 export async function resolveLocalTestSelection(commandArgs, { repoRoot = COMMAND_REPO_ROOT, cwd = process.cwd() } = {}) {
   let args = commandArgs.map(String);
@@ -1087,18 +1207,7 @@ export async function resolveLocalTestSelection(commandArgs, { repoRoot = COMMAN
     if (manifest?.packageDir) base = resolve(repoRoot, manifest.packageDir);
     tokens = facts.scriptArguments;
   }
-  const positional = [];
-  for (let index = 0; index < tokens.length; index++) {
-    const token = tokens[index];
-    if (token === '--') continue;
-    if (token.startsWith('-')) {
-      if (!token.includes('=') && LOCAL_TEST_VALUE_OPTIONS.has(token)) index++;
-      continue;
-    }
-    if (LOCAL_TEST_RUNNER_ENTRIES.has(commandBasename(token))) continue;
-    if (!positional.length && LOCAL_TEST_SUBCOMMANDS.has(token)) continue;
-    positional.push(token);
-  }
+  const positional = namedTestPositionals(tokens);
   if (!positional.length) return { refusal: 'a run without named test files is a suite' };
   if (positional.length > LOCAL_TEST_FILE_LIMIT) return { refusal: `at most ${LOCAL_TEST_FILE_LIMIT} named test files` };
   const root = resolve(repoRoot);
@@ -1319,12 +1428,12 @@ async function resolveComposedCommandPolicy(commandArgs, options) {
   }
   refuseRawProjectCompiler(facts, options.repoRoot ?? COMMAND_REPO_ROOT);
   const { policy, facts: policyFacts, skipCompilerSetup } = resolveCommandPolicyContext(commandArgs, options);
-  await refineCompilerSuiteSelection(policy, policyFacts, options.repoRoot ?? COMMAND_REPO_ROOT, skipCompilerSetup, options.env);
+  await refineCompilerSuiteSelection(policy, policyFacts, options.repoRoot ?? COMMAND_REPO_ROOT, skipCompilerSetup);
   if (policy.kind === 'typecheck' && policy.compilerLeaf === '1' && policy.heavyClass === 'compilation-ui') {
     // The compiler owner selects tsrs/Microsoft, including inherited config and
     // overrides. Both outer command admission and the leaf consume its result.
-    const { resolveTypeScriptCliInvocation } = await import('../../../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs');
-    policy.heavyClass = resolveTypeScriptCliInvocation({ args: facts.entryArguments,
+    const { selectTypeScriptCompiler } = await import('../../../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs');
+    policy.heavyClass = selectTypeScriptCompiler({ args: facts.entryArguments,
       workspaceDir: resolve(options.repoRoot ?? COMMAND_REPO_ROOT, options.packageDir ?? options.cwd ?? '.'),
       repoRoot: options.repoRoot ?? COMMAND_REPO_ROOT, env: options.env, admissionClass: policy.heavyClass,
     }).admissionClass;
@@ -1405,7 +1514,9 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
     }
     if (!steps) return { ...policy, validation: '0', bootstrap: '0', heavyClass: '' };
     const repoRoot = options.repoRoot ?? COMMAND_REPO_ROOT;
-    const requiredTools = new Set(policy.requiredTools.split(/\s+/u).filter(Boolean));
+    const sessionPreparation = steps.some(step => step.kind === 'e2e' || step.kind === 'ui')
+      ? cliSessionTestPreparation(repoRoot, policy.requiredTools) : {};
+    const requiredTools = new Set((sessionPreparation.requiredTools ?? policy.requiredTools).split(/\s+/u).filter(Boolean));
     let nestedWorkspaceCustody = false;
     // Reserve the coordinator's existing graph once and carry the contract
     // command's publication lock for the public command it launches.
@@ -1427,7 +1538,9 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
         policy.commandClass = child.commandClass;
       }
     }
-    return { ...policy, kind: 'source-test', selfPublisher: '0',
+    // Every runnable plan loads Server sources, through migrations, fixtures,
+    // or the Session harness, even when submitted from the repository root.
+    return { ...policy, ...sessionPreparation, kind: 'source-test', serverSource: true, selfPublisher: '0',
       localCompile: HEAVYWEIGHT_COMPILE_CLASSES.includes(policy.heavyClass) ? '1' : '0',
       ...(nestedWorkspaceCustody ? { nestedWorkspaceCustody: true } : {}),
       requiredTools: [...requiredTools].join(' ') };
@@ -1609,21 +1722,6 @@ function renderNativeCpuPolicy() {
   ];
 }
 
-const HOST_MEMORY_FLOOR_CLASSES = Object.entries(HEAVYWEIGHT_COMMAND_RESOURCES)
-  .filter(([className, resource]) => className === 'package-dist' || className === SOURCE_RELOAD_ADMISSION_CLASS
-    || ['compilation', 'runtime-build', 'source-bundle', 'source-web-export'].includes(resource.diskClass))
-  .map(([className]) => className);
-
-export function commandUsesHostMemoryFloor(policy, commandArgs) {
-  if (FOCUSED_TEST_ADMISSION_CLASSES.includes(policy.heavyClass) || policy.heavyClass === 'native-source-test') return false;
-  const placementClass = policy.placementHeavyClass || policy.heavyClass;
-  if (policy.heavyClass === 'validation' && policy.testRunner === '1') {
-    const facts = normalizeCommandArguments(commandArgs);
-    if (facts.nativeTest === '1' && facts.nativeTestPath) return false;
-  }
-  return HOST_MEMORY_FLOOR_CLASSES.includes(placementClass) || (placementClass === 'validation' && policy.testRunner === '1');
-}
-
 export function renderNativeCommandPolicy() {
   const [serialSegment, parallelSegment] = EXPORT_MEMORY_SEGMENTS.map(segment =>
     `b=${segment.baseNumerator}; n=${segment.numerator}; d=${segment.denominator}`);
@@ -1639,9 +1737,9 @@ export function renderNativeCommandPolicy() {
     // attempts, using OpenSSH's integral-second unit. This is independent of
     // configured cache reuse; it must not shorten exact or payload connections.
     `placement_probe_connect_timeout_seconds() { printf '%s' '${Math.max(1, Math.floor(DEFAULT_LOAD_PROBE_TTL_MS / 2 / 1000))}'; }`,
+    `host_memory_emergency_kib=${HOST_MEMORY_EMERGENCY_KIB}`,
     ...renderNativeCpuPolicy(),
     `heavyweight_focused_test_class() { case "$1" in ${FOCUSED_TEST_ADMISSION_CLASSES.join('|')}) return 0 ;; *) return 1 ;; esac; }`,
-    `heavyweight_host_memory_floor_class() { case "$1" in ${HOST_MEMORY_FLOOR_CLASSES.join('|')}) return 0 ;; *) return 1 ;; esac; }`,
     'heavyweight_memory_floor_kib() {',
     '  case "$1" in',
     ...Object.keys(HEAVYWEIGHT_COMMAND_RESOURCES).map(name => `    ${name}) heavyweight_policy_floor=${posixQuote(String(resolveHeavyweightMemoryFloorKiB(name)))} ;;`),
@@ -1849,6 +1947,9 @@ native_resolve_command_policy_arguments() {
     # An unsupported payload retains the original wrapper's policy.
     native_command_basename "\${1-}"; policy_command=$native_basename
   fi
+  # Shell command policy inspects the script separately. Keep its body and
+  # positional arguments out of native runner option and path classification.
+  case "$policy_command" in sh|bash) set -- "$1" "\${2-}" ;; esac
   native_command_basename "\${2-}"; policy_entry=$native_basename
   policy_script=; policy_hasScript=0; policy_managerNode=0; policy_stripTypes=0; policy_sourceCondition=0; policy_workspace=
   native_manager_cwd=; native_project=; policy_mode=write
@@ -2274,7 +2375,7 @@ export function buildRemoteExecCommand(
   return wrapRemoteScript(target, `exec env ${lifetimeStdin ? 'HAPPIER_REMOTE_EXEC_LIFELINE=1 ' : ''}${controlStdin ? 'HAPPIER_REMOTE_EXEC_CONTROL_STDIN=1 ' : ''}${browserKind}bash ${posixQuote(custody)} run ${posixQuote(pidFile)} ${posixQuote(normalizedExecutionId)} bash -c ${posixQuote(body)}`);
 }
 
-export function buildRemoteQaBrowserStopCommand(target, { stackName }) {
+export function buildRemoteQaBrowserStopCommand(target, { stackName, ownerStartedAt }) {
   if (target.platform !== 'posix') throw new Error('[dev-targets] QA browser retirement requires a POSIX host');
   const paths = resolveRemoteStackStatePaths(target, { stackName, runtimeMode: 'controlled' });
   const helper = `${String(target.repoDir).replace(/[\\/]+$/, '')}/apps/stack/scripts/utils/dev_targets/qa_browser_retirement.mjs`;
@@ -2282,7 +2383,10 @@ export function buildRemoteQaBrowserStopCommand(target, { stackName }) {
   // nor an inherited source-runtime preload may acquire dependency custody here.
   // Replace the login shell on both paths so its EXIT/logout hooks cannot
   // overwrite the unavailable-helper status before SSH returns it.
-  return wrapRemoteScript(target, `set -e; if ! test -f ${posixQuote(helper)}; then echo 'browser cleanup helper unavailable' >&2; exec /bin/sh -c 'exit 127'; fi; exec env -u NODE_OPTIONS node --experimental-strip-types ${posixQuote(helper)} --stop-stack ${posixQuote(stackName)} ${posixQuote(paths.stackEnvPath)}`);
+  // An older helper must never interpret scoped retirement as a full Stack sweep.
+  const scope = ownerStartedAt === undefined ? '--stop-stack' : '--stop-owner';
+  const ownerArg = ownerStartedAt === undefined ? '' : ` ${posixQuote(ownerStartedAt)}`;
+  return wrapRemoteScript(target, `set -e; if ! test -f ${posixQuote(helper)}; then echo 'browser cleanup helper unavailable' >&2; exec /bin/sh -c 'exit 127'; fi; exec env -u NODE_OPTIONS node --experimental-strip-types ${posixQuote(helper)} ${scope} ${posixQuote(stackName)} ${posixQuote(paths.stackEnvPath)}${ownerArg}`);
 }
 
 export function buildRemoteCancelCommand(target, { executionId, toolingRepoDir } = {}) {
@@ -2781,6 +2885,7 @@ const REMOTE_STACK_ENV_FILE_KEYS = {
 
 // The placed source selection supplies its tooling pin in the worker launcher.
 const REMOTE_STACK_TOOLING_PIN = 'HAPPIER_STACK_COMMITTED_TOOLING_REPO';
+const REMOTE_STACK_SOURCE_NODE_ARGS = ['--conditions=happier-source', '--import=./packages/cli-common/registerSourceRuntime.mjs'];
 
 const REMOTE_STACK_PLACEMENT_ENV_KEYS = new Set([
   REMOTE_STACK_TOOLING_PIN,
@@ -2927,28 +3032,29 @@ async function readWorkerStackEnvironmentFiles(files, parseDotenv) {
 
 function buildRemoteStackEnvironmentCommands(target, {
   operatorPaths, stackEnvPath, projectOperatorEnvironment, stackEnvLines, workerFiles,
+  stackName, stackServerComponent, stackDbProvider, runtimeMode,
 }) {
   const windows = target.platform === 'windows';
   // The frame is ASCII so Windows PowerShell can pipe it to Node using its default encoding.
   const readFrame = 'set +x; unset stackEnvironment; IFS= read -r stackEnvironment';
   const checkExit = 'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }';
   const pipeFrame = windows ? '$stackEnvironment | ' : `printf '%s' "$stackEnvironment" | `;
-  // Both programs come from the controller, like the surrounding SSH command.
-  // Streaming the programs too keeps the Windows process invocation short and
+  // The program comes from the controller, like the surrounding SSH command.
+  // Streaming the program too keeps the Windows process invocation short and
   // lets a new controller use an already-selected worker Stack checkout.
-  const nodeWithFrame = program => {
-    const source = [
-      'try {',
-      "  const { frame, programs } = JSON.parse(Buffer.from(require('node:fs').readFileSync(0, 'utf8').trim(), 'base64').toString('utf8'));",
-      `  eval(programs.${program});`,
-      '} catch { process.stderr.write("[dev-targets] Stack environment projection failed.\\n"); process.exitCode = 1; }',
-    ].join(' ');
-    return pipeFrame + 'node -e ' + (windows ? powershellNativeArgument(source) : posixQuote(source));
-  };
-  const refusal = refuseRemoteStackEnvironmentPath.toString();
+  const source = [
+    'try {',
+    "  const { frame, programs } = JSON.parse(Buffer.from(require('node:fs').readFileSync(0, 'utf8').trim(), 'base64').toString('utf8'));",
+    '  eval(programs.project);',
+    '} catch { process.stderr.write("[dev-targets] Stack environment projection failed.\\n"); process.exitCode = 1; }',
+  ].join(' ');
+  const nodeWithFrame = pipeFrame + 'node -e ' + (windows ? powershellNativeArgument(source) : posixQuote(source));
+  const stackNewArgs = [
+    ...(runtimeMode === 'source-snapshot' ? REMOTE_STACK_SOURCE_NODE_ARGS : []),
+    './apps/stack/bin/hstack.mjs', 'stack', 'new', stackName,
+    `--server=${stackServerComponent}`, `--db-provider=${stackDbProvider}`, `--repo=${target.repoDir}`,
+    '--no-copy-auth', '--non-interactive', '--if-missing'];
   const pathCheck = [
-    refusal,
-    "const fs = require('node:fs');",
     'for (const entry of frame.paths) {',
     '  try {',
     '    fs.accessSync(entry.path, fs.constants.R_OK);',
@@ -2963,13 +3069,17 @@ function buildRemoteStackEnvironmentCommands(target, {
     '}',
   ].join('\n');
   const project = [
-    refusal,
+    refuseRemoteStackEnvironmentPath.toString(),
+    "const fs = require('node:fs');",
+    pathCheck,
     selectRemoteOperatorStackEnvironment.toString(),
     readWorkerStackEnvironmentFiles.toString(),
     "import('./apps/stack/scripts/utils/env/env_file.mjs').then(async ({ ensureEnvFileMutated }) => {",
     '  const updates = frame.lines.map(entry => {',
     "    const equals = entry.indexOf('='); return { key: entry.slice(0, equals), value: entry.slice(equals + 1) };",
     '  });',
+    // Only the operator's stdin projection authorizes the database at creation.
+    '  const operatorDatabaseUrl = updates.findLast(({ key }) => key === "DATABASE_URL")?.value;',
     '  const files = frame.workerFiles;',
     '  if (files.length) {',
     "    const { parseDotenv } = await import('./apps/stack/scripts/utils/env/dotenv.mjs');",
@@ -2977,18 +3087,33 @@ function buildRemoteStackEnvironmentCommands(target, {
     '    if (workerEntries === null) { process.exitCode = 1; return; }',
     `    const excluded = new Set([...${JSON.stringify([...REMOTE_STACK_PLACEMENT_ENV_KEYS])}, ...updates.map(({ key }) => key)]);`,
     '    for (const [key, value] of selectRemoteOperatorStackEnvironment(workerEntries, excluded)) updates.push({ key, value });',
-    `    if (process.platform !== "win32") await require('node:fs/promises').chmod(${JSON.stringify(stackEnvPath)}, 0o600);`,
     '  }',
-    `  await ensureEnvFileMutated({ envPath: ${JSON.stringify(stackEnvPath)}, updates, removeKeys: [${JSON.stringify(REMOTE_STACK_TOOLING_PIN)}], retainKeys: ${JSON.stringify(projectOperatorEnvironment ? REMOTE_STACK_RETAINED_ENV_KEYS : null)} });`,
+    `  const envPath = ${JSON.stringify(stackEnvPath)};`,
+    '  if (!fs.existsSync(envPath)) {',
+    "    const { spawnSync } = require('node:child_process');",
+    `    const args = ${JSON.stringify(stackNewArgs)};`,
+    '    if (operatorDatabaseUrl) args.push("--database-url-stdin");',
+    '    const result = spawnSync(process.execPath, args, { input: operatorDatabaseUrl ?? "", stdio: ["pipe", "inherit", "inherit"] });',
+    '    if (result.error) throw result.error;',
+    '    if (result.status !== 0) { process.exitCode = result.status ?? 1; return; }',
+    '  }',
+    '  if ((files.length || operatorDatabaseUrl) && process.platform !== "win32") await fs.promises.chmod(envPath, 0o600);',
+    `  await ensureEnvFileMutated({ envPath, updates, removeKeys: [${JSON.stringify(REMOTE_STACK_TOOLING_PIN)}], retainKeys: ${JSON.stringify(projectOperatorEnvironment ? REMOTE_STACK_RETAINED_ENV_KEYS : null)} });`,
     '}).catch(() => { process.stderr.write("[dev-targets] Stack environment projection failed.\\n"); process.exitCode = 1; });',
   ].join('\n');
   return {
     payload: {
       frame: { lines: stackEnvLines, paths: operatorPaths, workerFiles },
-      programs: { ...(operatorPaths.length ? { pathCheck } : {}), project },
+      programs: { project },
     },
-    beforeInit: [...(windows ? [] : [readFrame]), ...(operatorPaths.length ? [nodeWithFrame('pathCheck'), ...(windows ? [checkExit] : [])] : [])],
-    afterInit: [nodeWithFrame('project'), ...(windows ? [checkExit, 'Remove-Variable stackEnvironment'] : ['unset stackEnvironment'])],
+    startup: [
+      ...(windows ? [] : [readFrame]),
+      nodeWithFrame,
+      ...(windows ? [checkExit, 'Remove-Variable stackEnvironment'] : ['unset stackEnvironment']),
+      ...(runtimeMode === 'source-snapshot' ? [windows
+        ? `$env:HAPPIER_STACK_REPO_DIR = ${powershellQuote(target.repoDir)}`
+        : `export HAPPIER_STACK_REPO_DIR=${posixQuote(target.repoDir)}`] : []),
+    ],
   };
 }
 
@@ -3157,7 +3282,8 @@ function resolveRemoteStackStartInvocation(target, {
 function remoteStackControlDirectory(target, { stackBaseDir, runtimeMode, controlComponent, sourceSelectionRollback }) {
   const mirror = JSON.stringify(target.repoDir);
   if (runtimeMode !== 'source-snapshot') return mirror;
-  return `((${readPlacedStackControl.toString()})(${JSON.stringify({ stackBaseDir, component: controlComponent,
+  return `((${readPlacedStackControl.toString()})(${JSON.stringify({ sourceRoot: resolveStackSourceRuntimeDir(stackBaseDir),
+    component: controlComponent,
     rollback: sourceSelectionRollback })}, { readFileSync: require('node:fs').readFileSync,
     existsSync: require('node:fs').existsSync, join: require('node:path').join })?.root ?? ${mirror})`;
 }
@@ -3245,36 +3371,13 @@ function buildPosixRemoteStackPrelude(target, invocation) {
   ];
 }
 
-function buildWindowsRemoteStackInitializationCommands(target, invocation, projection) {
-  const launcher = remoteStackLauncher(invocation);
-  return [
-    ...projection.beforeInit,
-    `${launcher} stack new ${powershellQuote(invocation.stackName)} --server=${powershellQuote(invocation.stackServerComponent)} --db-provider=${powershellQuote(invocation.stackDbProvider)} --repo=${powershellQuote(target.repoDir)} --no-copy-auth --non-interactive --if-missing`,
-    'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
-    ...projection.afterInit,
-    ...(invocation.runtimeMode === 'source-snapshot' ? [`$env:HAPPIER_STACK_REPO_DIR = ${powershellQuote(target.repoDir)}`] : []),
-  ];
-}
-
-function buildPosixRemoteStackInitializationCommands(target, invocation, projection) {
-  const launcher = remoteStackLauncher(invocation);
-  return [
-    ...projection.beforeInit,
-    // `stack new --if-missing` only checks this env file; skip its process when
-    // it exists (a whole Stack CLI start on the host, after a reload's retirement).
-    `test -f ${posixQuote(invocation.stackEnvPath)} || ${launcher} stack new ${posixQuote(invocation.stackName)} --server=${posixQuote(invocation.stackServerComponent)} --db-provider=${posixQuote(invocation.stackDbProvider)} --repo=${posixQuote(target.repoDir)} --no-copy-auth --non-interactive --if-missing`,
-    ...projection.afterInit,
-    ...(invocation.runtimeMode === 'source-snapshot' ? [`export HAPPIER_STACK_REPO_DIR=${posixQuote(target.repoDir)}`] : []),
-  ];
-}
-
-function remoteStackLauncher(invocation, quiet = false) {
-  // Source QA executes the existing repository entry using the target toolchain
-  // PATH selected at provisioning. Runtime children still use the managed JS
-  // launch owner; no package-manager wrapper or publication belongs here.
-  return invocation.runtimeMode === 'source-snapshot'
-    ? 'node ./apps/stack/bin/hstack.mjs'
-    : `pnpm ${quiet ? '--silent ' : ''}--filter @happier-dev/stack run`;
+function remoteStackLauncher(invocation, { quiet = false, scriptPath } = {}) {
+  // Resolve tooling imports against the selected root before Node links the
+  // entry. Stack entry points retain their existing dependency admission.
+  if (invocation.runtimeMode === 'source-snapshot') {
+    return `node ${REMOTE_STACK_SOURCE_NODE_ARGS.join(' ')} ${scriptPath ?? './apps/stack/bin/hstack.mjs'}`;
+  }
+  return scriptPath ? `node ${scriptPath}` : `pnpm ${quiet ? '--silent ' : ''}--filter @happier-dev/stack run`;
 }
 
 export function buildRemoteStackStopCommand(target, options) {
@@ -3296,7 +3399,7 @@ export function buildRemoteStackStopCommand(target, options) {
         ...(retainedCuts === null ? [] : [`$env:${RETAINED_QA_CUTS_ENV} = ${powershellQuote(retainedCuts)}`]),
         "$env:HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES = '0'",
         "$env:HAPPIER_STACK_UPDATE_CHECK = '0'",
-        `${remoteStackLauncher(invocation, true)} stack stop ${powershellQuote(invocation.stackName)} --yes --no-docker${preserveDaemonArg} --json`,
+        `${remoteStackLauncher(invocation, { quiet: true })} stack stop ${powershellQuote(invocation.stackName)} --yes --no-docker${preserveDaemonArg} --json`,
         'exit $LASTEXITCODE',
       ].join('; '),
     );
@@ -3308,7 +3411,7 @@ export function buildRemoteStackStopCommand(target, options) {
       ...(retainedCuts === null ? [] : [`export ${RETAINED_QA_CUTS_ENV}=${posixQuote(retainedCuts)}`]),
       'export HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES=0',
       'export HAPPIER_STACK_UPDATE_CHECK=0',
-      `exec ${remoteStackLauncher(invocation, true)} stack stop ${posixQuote(invocation.stackName)} --yes --no-docker${preserveDaemonArg} --json`,
+      `exec ${remoteStackLauncher(invocation, { quiet: true })} stack stop ${posixQuote(invocation.stackName)} --yes --no-docker${preserveDaemonArg} --json`,
     ].join('; '),
   );
 }
@@ -3322,7 +3425,7 @@ export function buildRemoteStackCommand(target, options) {
     // even when the Stack launch options or paths make the script long.
     const startupScript = prependRemotePath(target, [
       ...buildWindowsRemoteStackPrelude(target, invocation),
-      ...buildWindowsRemoteStackInitializationCommands(target, invocation, projection),
+      ...projection.startup,
       `${remoteStackLauncher(invocation)} stack ${usesRetainedRemoteStackState(invocation.runtimeMode) ? 'start' : 'dev'} ${powershellQuote(invocation.stackName)} --background ${invocation.devArgs.map(formatPowerShellDevArg).join(' ')}`,
       'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
       remoteStackObserverInvocation(target, invocation, true),
@@ -3339,16 +3442,17 @@ export function buildRemoteStackCommand(target, options) {
   }
   const command = wrapRemoteScript(target, [
     ...buildPosixRemoteStackPrelude(target, invocation),
-    ...buildPosixRemoteStackInitializationCommands(target, invocation, projection),
+    ...projection.startup,
     `${remoteStackLauncher(invocation)} stack ${usesRetainedRemoteStackState(invocation.runtimeMode) ? 'start' : 'dev'} ${posixQuote(invocation.stackName)} --background ${invocation.devArgs.map(formatPosixDevArg).join(' ')}`,
     `exec ${remoteStackObserverInvocation(target, invocation, true)}`,
   ].join('; '));
   return { command, input: encode(projection.payload) };
 }
 
-function remoteStackObserverInvocation(target, paths, observeStdin = false) {
+function remoteStackObserverInvocation(target, invocation, observeStdin = false) {
   const quote = target.platform === 'windows' ? powershellQuote : posixQuote;
-  return `node ./apps/stack/scripts/utils/dev_targets/runtime_observer.mjs ${quote(paths.stackBaseDir + '/stack.runtime.json')}${observeStdin ? ' --stdin-lifetime' : ''}`;
+  const launcher = remoteStackLauncher(invocation, { scriptPath: './apps/stack/scripts/utils/dev_targets/runtime_observer.mjs' });
+  return `${launcher} ${quote(invocation.stackBaseDir + '/stack.runtime.json')}${observeStdin ? ' --stdin-lifetime' : ''}`;
 }
 
 export function buildRemoteStackAttachCommand(target, { stackName, runtimeMode = 'source' }) {
@@ -3368,10 +3472,10 @@ export function buildRemoteStackOperationCommand(target, { stackName, runtimeMod
     controlComponent: ['happier', 'daemon', 'auth'].includes(operation) ? 'daemon' : 'server' };
   const quote = target.platform === 'windows' ? powershellQuote : posixQuote;
   const command = operation === 'server-readiness'
-    ? 'node ./apps/stack/scripts/utils/server/readiness_probe.mjs'
+    ? remoteStackLauncher(invocation, { scriptPath: './apps/stack/scripts/utils/server/readiness_probe.mjs' })
     : operation === 'server-data-check'
-      ? 'node --conditions=happier-source --import ./apps/stack/bin/localSourceRuntimeBootstrap.mjs ./apps/stack/scripts/utils/dev_targets/retained_server_data.mjs'
-      : `${remoteStackLauncher(invocation, quiet)} stack ${operation} ${quote(invocation.stackName)}`;
+      ? remoteStackLauncher(invocation, { scriptPath: './apps/stack/scripts/utils/dev_targets/retained_server_data.mjs' })
+      : `${remoteStackLauncher(invocation, { quiet })} stack ${operation} ${quote(invocation.stackName)}`;
   if (target.platform === 'windows') {
     return wrapRemoteScript(target, [
       ...buildWindowsRemoteStackPrelude(target, invocation),
@@ -3540,17 +3644,16 @@ export function parseExecutionWorkerConnections(output, { resourceFloors, endpoi
   const fieldCount = endpoints ? 8 : resourceFloors ? 7 : 6;
   const connections = new Map();
   for (let i = 0; i + fieldCount <= fields.length - 1; i += fieldCount) {
-    const [name, alias, config, cliHomeDir, remotePath, floor, diskFloor, executorRepoDir] = fields.slice(i, i + fieldCount);
-    const hostMemoryFloorKiB = endpoints && floor === '' ? undefined : Number(floor);
+    const [name, alias, config, cliHomeDir, remotePath, role, diskFloor, executorRepoDir] = fields.slice(i, i + fieldCount);
     const hostDiskFloorBytes = endpoints && diskFloor === '' ? undefined : Number(diskFloor);
     if (!name || !alias || !config || !cliHomeDir) continue;
-    if (hostMemoryFloorKiB !== undefined && (!Number.isSafeInteger(hostMemoryFloorKiB) || hostMemoryFloorKiB < 0)) continue;
     if ((resourceFloors || endpoints) && hostDiskFloorBytes !== undefined
       && (!/^\d+$/u.test(diskFloor ?? '') || !Number.isSafeInteger(hostDiskFloorBytes))) continue;
     if (endpoints && !posix.isAbsolute(executorRepoDir)) continue;
     connections.set(name, { alias, config, cliHomeDir,
-      ...(hostMemoryFloorKiB !== undefined ? { hostMemoryFloorKiB } : {}),
       ...((resourceFloors || endpoints) && hostDiskFloorBytes !== undefined ? { hostDiskFloorBytes } : {}),
+      ...(endpoints && role === 'focused-primary' ? { focusedPrimary: true } : {}),
+      ...(endpoints && role.startsWith('focused-slots:') ? { focusedSlots: Number(role.slice('focused-slots:'.length)) } : {}),
       ...(endpoints ? { executorRepoDir } : {}), remotePath: remotePath.split(':').filter(Boolean) });
   }
   return connections;

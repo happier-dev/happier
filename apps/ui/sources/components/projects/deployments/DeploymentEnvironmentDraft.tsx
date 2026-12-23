@@ -49,8 +49,7 @@ import { rememberDeployTargetLastUsed, useDeployTargetLastUsed } from '@/sync/do
 import { DeployMachineGlyph, DeployPlatformAccountValue, DeployWherePlatformFooter, useDeployWhereAccountLines } from './DeployWherePlaceFooter';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
-import { readProjectRepositoryIdentityV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
-import { DeploymentFirstDeployCard, type DeploymentFirstDeployFramedHead, type DeploymentFirstDeployPhase } from './DeploymentFirstDeployCard';
+import { DeploymentFirstDeployCard, deploymentFirstDeployFooter, type DeploymentFirstDeployFramedHead, type DeploymentFirstDeployPhase } from './DeploymentFirstDeployCard';
 import { readDeployReviewNews, type DeployReviewFact } from './deploymentSetupDeployReview';
 import { useEnvironmentRecord } from './useEnvironmentName';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
@@ -59,8 +58,8 @@ import { projectSourceRepositoryFacts } from '@/components/projects/sources/proj
 import { persistPastedRepositorySource } from '@/components/projects/sources/persistPastedRepositorySource';
 import { readProjectSourcesCatalog } from '@/components/projects/sources/projectSourcesCatalog';
 import { useProjectSource, useProjectSourceActionExecute } from '@/components/projects/sources/useProjectSources';
-import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { readScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { readProjectSourceRepositoryIdentityV1, type ProjectSourceRepositorySelectorV1, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import { SelectionTiles, type SelectionTile } from '@/components/ui/forms/SelectionTiles';
 import { PluginMark } from '@/components/settings/plugins/PluginMark';
@@ -115,7 +114,6 @@ import { openDeploymentFolderWorkspace, openDeploymentSourceCheckoutAfterRefusal
 import { DeploymentCheckoutLocation, useDeploymentCheckoutLocation } from './DeploymentCheckoutLocation';
 import { findWizardEnvironment, readWizardEnvironmentDeploy, type WizardEnvironmentMatch } from './findWizardEnvironment';
 import { readLoadedProjectEnvironmentCollection } from './useDeploymentProject';
-import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
@@ -180,8 +178,9 @@ type DraftOutcome = DeploymentActionOutcome & Readonly<{ retryLink?: PlatformLin
 
 function refusedPlatformLink(outcome: Extract<DeploymentActionOutcome, { kind: 'refused' }>, saved: SavedEnvironment,
   recovery?: DeploymentTargetLinkProvisionedResultV1['recovery'], attemptedLink?: PlatformLinkInput): DraftOutcome {
-  // This read failed before Railway attempted the Create. Preserve the exact Link intent for an explicit retry.
-  const retryLink = !recovery && attemptedLink && outcome.code === 'railway_options_unavailable' && outcome.failure?.effectAttempted === false
+  // These refusals can occur before Create. Keep the saved Environment and exact Link intent for a deliberate retry.
+  const retryableRead = outcome.code === 'railway_options_unavailable' || outcome.code === 'needsGitAccess';
+  const retryLink = !recovery && attemptedLink && retryableRead && outcome.failure?.effectAttempted === false
     ? { saved, input: attemptedLink } : undefined;
   return { ...outcome, progress: {
     kind: 'partial', ...saved,
@@ -366,15 +365,18 @@ export type DeploymentDraftFrame = Readonly<{
    * the title that names the app (UI-FIDELITY-R4 R4-3).
    */
   route?: string | null;
-  /** Once handed off, the deploy card's run heading, which the host says as its title and subtitle (lab f-e1, f-e9). */
+  /**
+   * Once handed off, what the host says as its title and subtitle: the deploy card's run heading (lab f-e1, f-e9), or the
+   * stop by its name when the deploy never reached that card (R6-LIVE N2).
+   */
   runHead?: DeploymentFirstDeployFramedHead | null;
   primary: Readonly<{ title: string; disabled: boolean; loading: boolean; testID: string }>;
   /** After the press (`deploying`): the Environment's deploy card is the step; live, it names the address it went live at. */
   handoff: Readonly<{ phase: DeploymentFirstDeployPhase; address: string | null }> | null;
   /** Brings Deploy's ask into view while it asks; the host calls it once the footer that answers the ask is drawn. */
   revealAsk?: (() => void) | null;
-  /** A quieter action beside the primary (the live card's Open environment). */
-  secondary: Readonly<{ title: string; testID: string; press: () => void }> | null;
+  /** A quieter action beside the primary (the running deploy's Cancel, the live card's Open environment). */
+  secondary: Readonly<{ title: string; testID: string; press: () => void; loading?: boolean; disabled?: boolean }> | null;
   press: () => void;
   back: () => void;
   /** Change on the summary's Runs on: back to Where, dropping a prepared review. */
@@ -447,17 +449,24 @@ export const DeploymentEnvironmentDraft = React.memo(
       pendingAttachProjectRef.current = null;
       setSavedPastedSource(null);
     }, [props.pastedRepository?.selector]);
+    const pastedSelector = props.pastedRepository?.selector;
     const attachProjectSourceId = props.pastedRepository?.attachProjectSourceId ?? null;
     const attachProjectRead = useProjectSource(attachProjectSourceId ? props.lifetime : null, attachProjectSourceId);
+    const openingProject = attachProjectRead.source?.source ?? null;
+    const pastedRepositoryIdentity = React.useMemo(() => readProjectSourceRepositoryIdentityV1(pastedSelector), [pastedSelector]);
+    const matchingPastedSource = React.useMemo(() => openingProject && sameScmHostingRepositoryIdentity(
+      readProjectSourceRepositoryIdentityV1(openingProject.repository), pastedRepositoryIdentity,
+    ) ? openingProject : null, [openingProject, pastedRepositoryIdentity]);
+    const providedSource = props.source ?? savedPastedSource ?? matchingPastedSource;
     const projectSelection = props.projectChoice?.selection;
     const sourceId = props.projectChoice ? (projectSelection && 'projectSourceId' in projectSelection ? projectSelection.projectSourceId : null)
-      : (savedPastedSource?.id ?? props.sourceId);
+      : (savedPastedSource?.id ?? matchingPastedSource?.id ?? props.sourceId);
     const { theme } = useUnistyles();
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     const inheritedSetupGutter = useContainedPageGutterPx();
-    const projectSourceRead = useProjectSource(props.source || savedPastedSource ? null : props.lifetime, props.source || savedPastedSource ? null : sourceId);
-    const source = props.source ?? savedPastedSource ?? projectSourceRead.source?.source ?? null;
-    const effectiveRepository = source?.repository ?? props.pastedRepository?.selector ?? null;
+    const projectSourceRead = useProjectSource(providedSource ? null : props.lifetime, providedSource ? null : sourceId);
+    const source = providedSource ?? projectSourceRead.source?.source ?? null;
+    const effectiveRepository = source?.repository ?? pastedSelector ?? null;
     const pastedRepositoryName = props.pastedRepository
       ? props.pastedRepository.selector.repository.nameWithOwner.split('/').at(-1) ?? props.pastedRepository.selector.repository.nameWithOwner
       : null;
@@ -472,7 +481,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       return { ...input, requestKey: pastedEnvironmentKey.current.requestKey };
     };
     const [pastedProjectGeneration, setPastedProjectGeneration] = React.useState(0);
-    const pastedNewProject = React.useMemo((): DeploymentNewProjectV1 | null => {
+    const pastedNewProject = React.useMemo(() => {
       if (!props.pastedRepository || !props.lifetime || !pastedRepositoryName) return null;
       const owner = { kind: 'account' as const, accountId: props.lifetime.scope.accountId };
       const identity = JSON.stringify([pastedRepositoryName, owner, props.pastedRepository.selector]);
@@ -484,10 +493,10 @@ export const DeploymentEnvironmentDraft = React.memo(
         owner,
         requestKey: pastedProjectKey.current.requestKey,
         repository: props.pastedRepository.selector,
-      };
+      } satisfies DeploymentNewProjectV1;
     }, [pastedProjectGeneration, pastedRepositoryName, props.lifetime, props.pastedRepository]);
     const executeProjectSourceAction = useProjectSourceActionExecute();
-    const resolveSource = projectSourceRead.resolveSource;
+    const resolveSource = matchingPastedSource ? attachProjectRead.resolveSource : projectSourceRead.resolveSource;
     const allMachines = useMachineListForServer(
       props.lifetime?.scope.serverId ?? '', props.lifetime?.isCurrent() === true,
     );
@@ -734,7 +743,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       machines.find((machine) => machine.id === preferredId && deploysHere(machine)) ?? machines.find(deploysHere) ?? null;
     const chosenPresence = chosen ? presence.get(chosen.id) : undefined;
     const folderPath = folderSelection && folderSelection.machineId === chosen?.id ? folderSelection.path : null;
-    const defaultBranch = source?.defaultRef ?? effectiveRepository?.repository.defaultBranch ?? null;
+    const defaultBranch = pastedSelector?.repository.defaultBranch ?? source?.defaultRef ?? effectiveRepository?.repository.defaultBranch ?? null;
     const branch = ref ?? defaultBranch;
     // A repository-free Project has only stored definitions; a door may also ask for one in any Project.
     const definitionKind = props.definitionKind ?? (source !== null && source.repository === undefined ? 'compose' : null);
@@ -783,7 +792,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const targetKey = pickedTargetKey ?? lastUsedOffered ?? (stepped ? soleOfferedTarget : OWN_SERVER_TARGET);
     const connectServerSelected = targetKey === CONNECT_SERVER_TARGET;
     const platformTarget = props.platformAvailable === true ? platformTargets.find((target) => target.key === targetKey) ?? null : null;
-    React.useEffect(() => setPlatformProvider(null), [platformTarget?.key, source?.revision]);
+    const hostedNewProject = !sourceId && (!attachProjectSourceId || openingProject?.repository) ? pastedNewProject : null;
+    React.useEffect(() => setPlatformProvider(null), [platformTarget?.key, source?.revision, hostedNewProject?.requestKey]);
     const offeredPlatformTargets = platformTargets.filter(target => offeredTargetIds.includes(target.key));
     // Each offered platform's row says who it would deploy as (lab f-c7–c9); a page draft has no such rows.
     const whereAccountLines = useDeployWhereAccountLines(props.lifetime ?? null, stepped ? offeredPlatformTargets : NO_PLATFORM_TARGETS,
@@ -794,9 +804,10 @@ export const DeploymentEnvironmentDraft = React.memo(
       : [];
     // The Home can also send a platform's deploys itself, with a token the person lets it read: offered on the active
     // Home for the requester's own repository Project (what the Home admits), for the platform's Git integration.
-    const platformHomeDeployEligible = onPlatform && sourceId !== null && !props.copyFrom
+    const platformHomeDeployEligible = onPlatform && !props.copyFrom
       && Boolean(props.actions?.createHosted)
-      && source?.repository != null && source.owner?.kind === 'account' && source.owner.accountId === props.lifetime?.scope.accountId
+      && (hostedNewProject !== null || (source?.repository != null && source.owner?.kind === 'account'
+        && source.owner.accountId === props.lifetime?.scope.accountId))
       && platformTarget?.sourceMethods.includes('gitIntegration') === true;
     const lookedAfterMachineId = !onPlatform && chosen ? chosen.id : null;
     const machineLookAfterDemanded = lookedAfterMachineId !== null && (!stepped || configureVisited);
@@ -807,8 +818,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     // With no Machine that deploys, the Home is the place; otherwise a Machine deploys, as before, until the person picks the Home.
     const homeDeploys = homeDeployOffered && (deployFromHome || !machines.some(deploysHere));
     const platformEnvironment = React.useMemo(() => sourceId ? { projectSourceId: sourceId, definition, repositoryBranch: branch,
-      ...(homeDeploys ? { controllerMachineId: null } : chosen ? { controllerMachineId: chosen.id } : {}) } : null,
-    [sourceId, definition, branch, chosen?.id, homeDeploys]);
+      ...(homeDeploys ? { controllerMachineId: null } : chosen ? { controllerMachineId: chosen.id } : {}) }
+      : homeDeploys && hostedNewProject ? { newProject: hostedNewProject, definition, repositoryBranch: branch, controllerMachineId: null } : null,
+    [sourceId, definition, branch, chosen?.id, homeDeploys, hostedNewProject]);
     // "Looked after by" (lab f-d3/f-d5): the chosen Machine, or the Home's Always-On, with what that costs; its press
     // runs before Create so a refused or pending purchase creates nothing.
     const lookedAfterMachineName = lookedAfterMachineId !== null && chosen ? getMachineDisplayName(chosen, allMachines ?? []) : null;
@@ -988,22 +1000,22 @@ export const DeploymentEnvironmentDraft = React.memo(
         if (!retryLink && !run) {
           let pastedCreateTarget: Readonly<{ projectSourceId: string }> | Readonly<{ newProject: DeploymentNewProjectV1 }> | null = null;
           pendingAttachProjectRef.current = null;
-          if (props.pastedRepository) {
+          if (props.pastedRepository && place.kind === 'machine') {
             if (attachProjectSourceId) {
-              const openingProject = attachProjectRead.source?.source ?? await attachProjectRead.resolveSource();
-              if (!openingProject) {
+              const project = openingProject ?? await attachProjectRead.resolveSource();
+              if (!project) {
                 setRefusal({ kind: 'refused', reason: 'other', code: 'source_unavailable' });
                 return;
               }
-              if (!openingProject.repository) {
-                pastedCreateTarget = { projectSourceId: openingProject.id };
-                pendingAttachProjectRef.current = { id: openingProject.id, revision: openingProject.revision };
-              } else if (sameScmHostingRepositoryIdentity(
-                readScmHostingRepositoryIdentity({ ...openingProject.repository.provider, nameWithOwner: openingProject.repository.repository.nameWithOwner }),
-                readScmHostingRepositoryIdentity({ ...props.pastedRepository.selector.provider, nameWithOwner: props.pastedRepository.selector.repository.nameWithOwner }),
-              )) {
-                pastedCreateTarget = { projectSourceId: openingProject.id };
-                resolvedPastedSource = openingProject;
+              const matches = openingProject ? matchingPastedSource !== null : sameScmHostingRepositoryIdentity(
+                readProjectSourceRepositoryIdentityV1(project.repository), pastedRepositoryIdentity,
+              );
+              if (!project.repository) {
+                pastedCreateTarget = { projectSourceId: project.id };
+                pendingAttachProjectRef.current = { id: project.id, revision: project.revision };
+              } else if (matches) {
+                pastedCreateTarget = { projectSourceId: project.id };
+                resolvedPastedSource = project;
               } else if (pastedNewProject) {
                 pastedCreateTarget = { newProject: pastedNewProject };
               }
@@ -1027,9 +1039,12 @@ export const DeploymentEnvironmentDraft = React.memo(
             }
           }
           const hostedCreate = actions.createHosted;
-          if (place.kind === 'home' && resolvedSourceId && branch && hostedCreate) {
+          if (place.kind === 'home' && platformEnvironment && branch && hostedCreate) {
+            const hostedProject = 'newProject' in platformEnvironment ? { newProject: platformEnvironment.newProject }
+              : { projectSourceId: platformEnvironment.projectSourceId };
+            createdNewProject = 'newProject' in hostedProject;
             // The Home places the repository Environment with no Machine; that shape carries no Review to prepare.
-            const input = { projectSourceId: resolvedSourceId, controllerMachineId: null, purpose: 'standard' as const, name: name.trim(),
+            const input = { ...hostedProject, controllerMachineId: null, purpose: 'standard' as const, name: name.trim(),
               protection: production ? 'production' as const : 'nonProduction' as const, deployerMode, deployerPrincipals: [...deployerPrincipals],
               definition: { from: 'repository' as const, ref: branch },
               ...(platformTarget ? { intendedPlatform: { pluginId: platformTarget.pluginId, localId: platformTarget.targetId } } : {}) };
@@ -1147,7 +1162,10 @@ export const DeploymentEnvironmentDraft = React.memo(
             return;
           }
           attemptedLink = linkInput;
-          const linked = await actions.link(linkInput, { confirmed: true });
+          const linked = platformProvider.kind === 'existing' && platformProvider.grant
+            ? await platformProvider.grant.link((requestKey, signal) => actions.link({ ...linkInput, requestKey }, { confirmed: true, signal }),
+              platformProvider.provider, wizardAbort.signal)
+            : await actions.link(linkInput, { confirmed: true });
           if (!linked.ok) {
             const incomplete = linked.error === 'deployment_link_incomplete' ? linked : null;
             const outcome = readDeploymentActionResult(incomplete?.failure
@@ -1444,7 +1462,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         : checkoutLocation.destination.trim() ? t('errors.invalidFormat') : null
       : setupWaitsForMachine && !partialEnvironment && !createOutcomeUnknown ? t('newApp.deploy.waitMachine')
       : definitionWaitingFor ?? projectWaiting ?? platformWaiting;
-    const deployFailed = handoffPhase?.phase === 'failed';
+    const handoffFooter = handoffPhase ? deploymentFirstDeployFooter(handoffPhase.phase) : null;
     // A greyed Save says why (UI-FIDELITY-R2 F5b): the first thing still missing, in the order the page asks for it.
     const saveDisabledReason = !saveAction.disabled || saving || stepReview || partialEnvironment || createOutcomeUnknown ? null
       : configure.name.status !== 'valid' ? t('newApp.deploy.configureNeeds.name')
@@ -1474,9 +1492,9 @@ export const DeploymentEnvironmentDraft = React.memo(
       });
     });
     const pressStep = useEventCallback(() => {
-      // The deploy card is the step now: Done leaves it running (it keeps going), as closing the dialog does. A failed deploy's
-      // primary is its recovery: the Environment, where its log, its fix and Deploy again are (R6 D13).
-      if (draftStep === 'deploying') { if (deployFailed) openHandoffEnvironment(); else props.onDiscard(); return; }
+      // The deploy card is the step now: Close leaves it running (it keeps going), as closing the dialog does. A failed or
+      // unconfirmed deploy's primary is the Environment, where its log, its fix and Deploy again are (R6 D13).
+      if (draftStep === 'deploying') { if (handoffFooter?.primary === 'openEnvironment') openHandoffEnvironment(); else props.onDiscard(); return; }
       if (draftStep !== 'where') { void save(); return; }
       if (!whereReady) return;
       if (connectServerSelected) {
@@ -1580,9 +1598,10 @@ export const DeploymentEnvironmentDraft = React.memo(
               // The Home needs a purchase this app cannot make here: Deploy waits rather than fail on press.
               || (alwaysOn.waitsForPurchase && !partialEnvironment && !createOutcomeUnknown),
           loading: !checkoutLocation.request && saveAction.loading, testID: 'project-deployments.draft.deploy' }
-        : draftStep === 'deploying' ? deployFailed ? { title: t('projects.deployments.openEnvironment'), disabled: false, loading: false,
-          testID: 'project-deployments.draft.openEnvironment' }
-          : { title: t('common.done'), disabled: false, loading: false, testID: 'project-deployments.draft.done' }
+        : draftStep === 'deploying' ? handoffFooter?.primary === 'openEnvironment' ? { title: t('projects.deployments.openEnvironment'),
+          disabled: false, loading: false, testID: 'project-deployments.draft.openEnvironment' }
+          : { title: t(handoffFooter?.primary === 'close' ? 'common.close' : 'common.done'), disabled: false, loading: false,
+            testID: 'project-deployments.draft.done' }
         : { title: saveAction.title, disabled: saveAction.disabled, loading: saveAction.loading, testID: saveAction.testID };
     const runsOnKind = onPlatform && platformTarget ? 'platform' : chosen ? 'machine' : null;
     const runsOnTitle = onPlatform && platformTarget ? platformTarget.title : chosen ? machineName(chosen.id) : null;
@@ -1657,6 +1676,16 @@ export const DeploymentEnvironmentDraft = React.memo(
     // by its platform alone, never "Vercel on Vercel" (R10 D4).
     const routeResource = namedResource ?? (deployAsk?.existing ? askResource : null) ?? (onPlatform ? null : name.trim() || null);
     const handoffCard = handoff !== null;
+    // The press created the Environment (or more) and then something refused: the hand-off replaces Setup, and its title
+    // names the stop over what went where (R6-LIVE N2); the line under it says why.
+    const handedOffRefused = stepped && draftStep === 'configure' && partialEnvironment && refusal?.kind === 'refused';
+    const stopTitle = !handedOffRefused || refusal?.kind !== 'refused' ? null
+      : createOutcomeUnknown ? t('projects.deployments.stateUnknown')
+      : refusedDiscard ? t('newApp.deploy.discardFailed')
+      : partial?.phase === 'deploy' && isActionApprovalDeclinedErrorCode(refusal.code) ? t('projects.deployments.deployCanceledTitle')
+      : appName ? t('projects.deployments.receipt.couldntDeployApp', { app: appName }) : t('projects.deployments.deployFailedTitle');
+    const deployCancel = handoffFooter?.secondary === 'cancelDeploy' ? runHead?.cancel ?? null : null;
+    const leaveHandoff = useEventCallback(() => props.onDiscard());
     const handoffRoute = runsOnTitle ? routeResource ? t('newApp.deploy.setupTitle', { name: routeResource, target: runsOnTitle })
       : runsOnTitle : null;
     const frame = React.useMemo((): DeploymentDraftFrame => ({
@@ -1672,22 +1701,25 @@ export const DeploymentEnvironmentDraft = React.memo(
       // After Create, choosing a checkout folder or answering Deploy's review: the Environment exists, so the footer never
       // says nothing changes, and the screen fits what it asks instead of keeping Setup's height (R5 E4).
       created: copyRestore !== null || partialEnvironment || createOutcomeUnknown || checkoutLocation.request !== null || reviewingDeploy,
-      handedOff: draftStep === 'deploying' || (draftStep === 'configure' && partialEnvironment && refusal?.kind === 'refused'),
+      handedOff: draftStep === 'deploying' || handedOffRefused,
       route: handoffRoute,
-      runHead: handoffCard ? runHead : null,
+      runHead: handoffCard ? runHead : stopTitle ? { title: stopTitle, lead: null, cancel: null } : null,
       primary: { title: primary.title, disabled: copyRestore !== null || primary.disabled, loading: primary.loading, testID: primary.testID },
       handoff: handoffPhase,
-      // The Environment page is the quieter way on (Done is the primary), in the footer in every phase so it never moves
-      // between the card and the footer; the deploying card's own action is Cancel (lab dt10, R5 E3). Failed, it is the
-      // primary itself (R6 D13), so it is not said twice.
+      // Beside Close, a running deploy offers its Cancel, in place and busy until the deploy settles; with the result the
+      // Environment page is the quieter way on, or the primary itself when it needs a look (lab f-e1, f-e3, f-e9).
       // While Deploy's review asks in place, the ask is the step: its press and Back answer it, nothing beside them.
-      secondary: handoffPhase && !deployFailed && !stepReview ? { title: t('projects.deployments.openEnvironment'),
-        testID: 'project-deployments.draft.openEnvironment', press: openHandoffEnvironment }
+      secondary: handoffFooter && !stepReview ? handoffFooter.secondary === 'cancelDeploy'
+        ? { title: t('projects.deployments.receipt.cancelAnyway'), testID: 'newApp.deploy.live.cancel',
+          press: deployCancel?.press ?? NO_PRESS, loading: deployCancel?.busy ?? false, disabled: deployCancel === null || deployCancel.busy || deployCancel.disabled }
+        : handoffFooter.secondary === 'close'
+          ? { title: t('common.close'), testID: 'project-deployments.draft.close', press: leaveHandoff }
+          : { title: t('projects.deployments.openEnvironment'), testID: 'project-deployments.draft.openEnvironment', press: openHandoffEnvironment }
         : discardTitle ? { title: discardTitle,
           testID: 'project-deployments.draft.deployAsk.discard', press: pressDiscard } : null,
       revealAsk: askShown ? revealAsk : null,
       press: pressStep, back: backStep, toWhere,
-    }), [handoffPhase, deployFailed, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, setupHeading, setupLead, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partialEnvironment, createOutcomeUnknown, refusal, primary.title, primary.disabled,
+    }), [handoffPhase, handoffFooter?.primary, handoffFooter?.secondary, deployCancel, leaveHandoff, stopTitle, handedOffRefused, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, setupHeading, setupLead, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partialEnvironment, createOutcomeUnknown, refusal, primary.title, primary.disabled,
       primary.loading, primary.testID, pressStep, backStep, toWhere, checkoutLocation.request, reviewingDeploy, footerStatus, stepReview, copyRestore,
       discardTitle, pressDiscard, askShown, revealAsk, handoffRoute, handoffCard, runHead]);
     const stepsHost = React.useRef(props.steps);
@@ -1757,7 +1789,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // The shared deployment failure presenter gives the reason (any refusal but a taken name) and the technical details.
     const platformOutcome = platformRefusal?.failure ? presentActionFailureOutcome(platformRefusal.failure, 'deployment') : null;
     const partialProgress = !createOutcomeUnknown && partial && refusal?.kind === 'refused' && refusal.failure && !platformRefusal && !refusedDiscard
-      ? <DeploymentPartialProgress testID="project-deployments.draft.progress" progress={partial} failure={refusal.failure}
+      ? <DeploymentPartialProgress testID="project-deployments.draft.progress" progress={partial} failure={refusal.failure} framedInModal={stepped}
         environmentTitle={name.trim() || t('projects.deployments.newEnvironment')} /> : null;
     // One notice per cause: a chosen Machine that stopped answering is said once, by its own notice, in place of the
     // target refusal and the setup failure that both come from it (journey-deploy revFail).
@@ -1778,10 +1810,13 @@ export const DeploymentEnvironmentDraft = React.memo(
       draftRefusal.failure?.details, draftRefusal.request, draftRefusal.failure?.failureCause?.errorCode,
       { failureCause: draftRefusal.failure?.failureCause }) : null;
     const connectionRecovery = refusalRecovery?.nextAction.destination === 'connectedAccounts' ? refusalRecovery : null;
-    const retryLink = refusalRecovery?.nextAction.destination === 'review' ? platformRefusal?.retryLink : undefined;
+    const retryLink = platformRefusal?.retryLink;
     const platformRefusalReason = platformRefusalCopy && (linkRecovery ? platformOutcome?.reason ?? t('projects.deployments.platformLink.provisioned')
       : platformRefusalCopy.specific ? platformRefusalCopy.description
       : connectionRecovery?.remedy ?? platformOutcome?.reason ?? platformRefusalCopy.description);
+    const stepRefusalReason = draftRefusal ? withSaved(refusedVariableKey
+      ? t('session.actionsDraft.validation.requiredField', { field: refusedVariableKey })
+      : refusalRecovery?.remedy ?? deploymentActionRefusalRemedy(draftRefusal.code, definition)) : undefined;
     // The recovery owner names where a refusal is fixed: a Machine cause, or the unavailable target, is that Machine.
     const machineCausedRefusal = awayMachine !== null && draftRefusal !== null && (draftRefusal.code === 'target_unavailable'
       || refusalRecovery?.nextAction.destination === 'machines');
@@ -1820,7 +1855,9 @@ export const DeploymentEnvironmentDraft = React.memo(
             )
           ) : platformRefusal?.code === 'needsGitAccess' ? (
             <DeploymentPlatformInspectState platform={platformTarget?.title ?? ''} outcome={null} refusal={{ code: platformRefusal.code, details: platformRefusal.failure?.details }}
-              saved={savedEnvironment} />
+              saved={savedEnvironment}
+              checkAgain={retryLink ? { label: t('projects.deployments.platformLink.checkAgain'),
+                testID: 'project-deployments.platform.checkAgain', onPress: () => { void save(retryLink); }, disabled: saving } : undefined} />
           ) : platformRefusal && platformRefusalCopy ? (
             // The hand-off's one anatomy (R3 D4): the shared state line, as the Git-access and deploy stops use.
             <SurfaceStateCard
@@ -1844,8 +1881,8 @@ export const DeploymentEnvironmentDraft = React.memo(
             // card doesn't either. After a conflict someone else changed it, perhaps by deploying: only opening it shows
             // what Discard would delete (SEC-BATCH-AK K6).
             <SurfaceStateCard testID="project-deployments.draft.refused" size="line" kind="error"
-              title={t('newApp.deploy.discardFailed')}
-              reason={isActionOutcomeUnknownErrorCodeV1(refusal.code)
+              // The sheet's title says the Discard failed; the line says why and what is left (R6-LIVE N2).
+              title={isActionOutcomeUnknownErrorCodeV1(refusal.code)
                 ? t('newApp.deploy.discardUnconfirmed', { name: discardName })
                 : [discardConflict ? t('newApp.deploy.discardChanged')
                   : refusal.reason === 'other' ? null : refusalRecovery?.remedy ?? deploymentActionRefusalRemedy(refusal.code, definition),
@@ -1857,10 +1894,9 @@ export const DeploymentEnvironmentDraft = React.memo(
             // Setup's one stop anatomy (R4 N5): the shared state line, its remedy, the code behind Details. The choices
             // it names are the ones on Setup beneath it.
             <SurfaceStateCard testID="project-deployments.draft.refused" size="line" kind="error"
-              title={t('projects.deployments.createFailedTitle')}
-              reason={withSaved(refusedVariableKey
-                ? t('session.actionsDraft.validation.requiredField', { field: refusedVariableKey })
-                : refusalRecovery?.remedy ?? deploymentActionRefusalRemedy(refusal.code, definition))}
+              // Once the Environment exists the sheet's title names the stop, so the line gives its reason only.
+              title={(handedOffRefused ? stepRefusalReason : null) ?? t('projects.deployments.createFailedTitle')}
+              {...(handedOffRefused ? {} : { reason: stepRefusalReason })}
               diagnosticCode={refusal.code} />
           ) : refusal && refusal.kind === 'refused' ? (
             <AttentionBanner
@@ -2117,14 +2153,12 @@ export const DeploymentEnvironmentDraft = React.memo(
     // The Home deploys only through the platform's Git integration (nothing is uploaded from a Machine).
     const deliveryMethods = homeDeploys ? HOME_SOURCE_METHODS : onPlatform && platformTarget ? platformTarget.sourceMethods : NO_SOURCE_METHODS;
     const defaultDelivery: DeploymentSourceMethodV1 = resolveDeploymentCreateSourceMethod({
-      repository: (source ? readProjectRepositoryIdentityV1({ source }) : effectiveRepository
-        ? readScmHostingRepositoryIdentity({ ...effectiveRepository.provider, nameWithOwner: effectiveRepository.repository.nameWithOwner })
-        : null) ?? undefined });
+      repository: (source ? readProjectSourceRepositoryIdentityV1(source.repository) : pastedRepositoryIdentity) ?? undefined });
     const delivery = deliveryMethods.length === 0 ? undefined
       : [pickedDelivery, defaultDelivery].find((method): method is DeploymentSourceMethodV1 => method != null && deliveryMethods.includes(method))
         ?? deliveryMethods[0];
     const renderPlatformEditor = (renderSetup?: React.ComponentProps<typeof DeploymentPlatformTargetEditor>['renderSetup']) => platformEditorMounted && platformTarget && platformEnvironment && props.lifetime && actions ? (
-            <DeploymentPlatformTargetEditor key={`${platformTarget.key}:${source?.revision ?? ''}`}
+            <DeploymentPlatformTargetEditor key={`${platformTarget.key}:${source?.revision ?? ''}:${hostedNewProject?.requestKey ?? ''}`}
               name={name} environment={platformEnvironment} ownerAccountId={props.lifetime.scope.accountId}
               lifetime={props.lifetime} actions={actions} platforms={platforms}
               {...(stepped ? { presentation: 'card' as const, ...(delivery ? { sourceMethod: delivery } : {}) } : {})}
@@ -2208,16 +2242,34 @@ export const DeploymentEnvironmentDraft = React.memo(
                     setDomainHostnames(current => ({ ...current, [key]: hostname }));
                     if (key === refusedDomainKey) setRefusal(null);
                   }} />
-              ) : definitionKind === 'image' ? <>
+              ) : definitionKind === 'image' && stepped ? (
+              /* Stepped Setup: the image and its port are one pair of flow fields on the sheet's left edge, as Start
+                 command | Port are (deploy-flow-final f-d1); each says what it takes under its box. */
+              <HappierFieldRow testID="project-deployments.draft.pair.image">
+                {[
+                  <HappierField key="image" testID="project-deployments.draft.imageName.row" label={t('managedMachines.config.image')}
+                    hint={t('newApp.builtImageSubtitle')} readOnly={setupReadOnly} theme={pluginTheme}>
+                    <FieldTextInput testID="project-deployments.draft.imageName" accessibilityLabel={t('managedMachines.config.image')}
+                      value={imageName} onChangeText={setImageName} editable={!setupReadOnly} monospace autoCapitalize="none" autoComplete="off" />
+                  </HappierField>,
+                  <HappierField key="port" testID="project-deployments.draft.imagePort.row" label={t('projects.deployments.domainFieldPort')}
+                    hint={t('newApp.deploy.imagePortDescription')} readOnly={setupReadOnly} theme={pluginTheme}>
+                    <FieldTextInput testID="project-deployments.draft.imagePort" accessibilityLabel={t('projects.deployments.domainFieldPort')}
+                      value={imagePort} onChangeText={setImagePort} editable={!setupReadOnly} monospace autoCapitalize="none" autoComplete="off"
+                      keyboardType="number-pad" />
+                  </HappierField>,
+                ]}
+              </HappierFieldRow>
+            ) : definitionKind === 'image' ? <>
               {/* Each field says what it takes, as the source tile and journey-deploy imgCfg do (DESIGN-ACCEPT-3). */}
               <Item title={t('managedMachines.config.image')} subtitle={t('newApp.builtImageSubtitle')}
-                accessoryLayout={stepped ? 'adaptive' : 'stacked'} showChevron={false}
+                accessoryLayout="stacked" showChevron={false}
                 rightElement={<FieldTextInput testID="project-deployments.draft.imageName"
                   accessibilityLabel={t('managedMachines.config.image')} value={imageName}
                   onChangeText={setImageName} editable={!setupReadOnly} monospace autoCapitalize="none" autoComplete="off" />}
               />
               <Item title={t('projects.deployments.domainFieldPort')} subtitle={t('newApp.deploy.imagePortDescription')}
-                accessoryLayout={stepped ? 'adaptive' : 'stacked'} showChevron={false}
+                accessoryLayout="stacked" showChevron={false}
                 rightElement={<FieldTextInput testID="project-deployments.draft.imagePort"
                   accessibilityLabel={t('projects.deployments.domainFieldPort')} value={imagePort}
                   onChangeText={setImagePort} editable={!setupReadOnly} monospace autoCapitalize="none" autoComplete="off" />}
@@ -2577,7 +2629,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const handoffBuilder = chosen && (!onPlatform || uploadBuiltOnMachine) ? { name: machineName(chosen.id), machine: !onPlatform }
       : onPlatform && runsOnTitle ? { name: runsOnTitle, machine: false } : null;
     const handoffSubject = { appName, builder: handoffBuilder, what: sourceIsRepository ? branch : null,
-      environmentTitle: name.trim() || t('projects.deployments.newEnvironment') };
+      // Use <Environment> deploys that Environment, not the one Setup was naming.
+      environmentTitle: (handoff?.redeploy ? askEnvironment.name : null) ?? (name.trim() || t('projects.deployments.newEnvironment')) };
     const stepResult = stepped && resultLine ? (
       <ItemGroup surface="none" header="none" testID="project-deployments.draft.result">
         <BareSectionContent>
@@ -2745,8 +2798,6 @@ export const DeploymentEnvironmentDraft = React.memo(
       );
     };
 
-    // The press created the Environment (or more) and then something refused: Setup hands off like a deploy does.
-    const handedOffRefused = stepped && draftStep === 'configure' && partialEnvironment && refusal?.kind === 'refused';
     const renderConfigure = (platformEditor: React.ReactNode, moreSettings: React.ReactNode) => (
       <View style={draftStep === 'configure' ? null : styles.hiddenStep}>
         {(checkoutLocation.request || reviewingCheckout) && checkoutProviderNotice && platformTarget
@@ -2760,7 +2811,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         {/* What the press ran into says itself once, at the top of Setup: what already exists and its way on, or
             the refusal; a Machine that stopped answering is said by its own notice. */}
         {/* Its stop lines stand on the dialog's text edge, as a section's lines do (R6 D10). */}
-        {partialProgress ?? (machineAwayNotice || refusalBanner ? <ItemGroup surface="none" header="none">
+        {partialProgress ? <ItemGroup surface="none" header="none">{partialProgress}</ItemGroup> : (machineAwayNotice || refusalBanner ? <ItemGroup surface="none" header="none">
           {machineCausedRefusal ? machineAwayNotice : <>{machineAwayNotice}{refusalBanner}</>}
         </ItemGroup> : null)}
         {/* Once the press made something and then was refused, the hand-off replaces Setup (lab dt10): the route line
@@ -2771,6 +2822,11 @@ export const DeploymentEnvironmentDraft = React.memo(
         {placeMachine ? null : hostNeedsSetupLine}
         {hostBlocks}
         {extraGroups}
+        {catalogTemplate?.firstRunSetup ? (
+          <AttentionBanner testID="project-deployments.draft.firstRunWarning"
+            title={t('capabilities.store.appPage.firstRunWarningTitle')}
+            description={t('capabilities.store.appPage.firstRunWarningBody')} />
+        ) : null}
         {stepResult}
         {platformNotice}
         {/* The controller's own facts, when it carries any, open under the result; the next press answers them. */}
@@ -2832,7 +2888,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                 <DeploymentFirstDeployCard serverId={props.lifetime.scope.serverId} projectSourceId={handoff.projectSourceId}
                   environmentId={handoff.environmentId} accountId={props.lifetime.scope.accountId} phone={props.phone}
                   platformTitle={onPlatform ? runsOnTitle : null} subject={handoffSubject} onOpenEnvironment={openHandoffEnvironment}
-                  onPhase={onHandoffPhase} onApprovalRequested={onApprovalRequested} framedInModal onFramedHead={setRunHead}
+                  onPhase={onHandoffPhase} onApprovalRequested={onApprovalRequested} framedInModal onFramedHead={setRunHead} answering={saving}
                   footerLogOutlet={props.steps?.footerLogOutlet}
                   {...(handoff.redeploy ? { earlier: redeployEarlier } : {})} />
               </ItemGroup>
@@ -2851,7 +2907,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         <ItemList testID="project-deployments.draft">
           {header}
           {partialProgress ?? <>
-          {refusalBanner}
+          {refusalBanner ? <DraftRefusalInView refusal={refusal}>{refusalBanner}</DraftRefusalInView> : null}
           {reviewBody}
           {/* The Review replaces the form (PAGE-ACCEPT-176 R12-D6); the form stays mounted, so Back returns to what was typed. */}
           <View testID="project-deployments.draft.form" style={reviewBody ? styles.hiddenStep : null}>
@@ -2880,6 +2936,16 @@ export const DeploymentEnvironmentDraft = React.memo(
     );
   },
 );
+
+/** The press can sit far below the page's top (a phone's pinned Save): each refused press brings its answer into view. */
+function DraftRefusalInView({ refusal, children }: Readonly<{ refusal: DeploymentActionOutcome | null; children: React.ReactNode }>) {
+  const hostRef = React.useRef<React.ComponentRef<typeof View>>(null);
+  const scrollSource = usePopoverScrollSourceRef();
+  const reducedMotion = useReducedMotionPreference();
+  const reveal = useEventCallback(() => revealInScrollSource(hostRef.current, scrollSource, { reducedMotion }));
+  React.useEffect(() => { if (refusal !== null) reveal(); }, [refusal, reveal]);
+  return <View ref={hostRef} testID="project-deployments.draft.refusal.host">{children}</View>;
+}
 
 const MORE_RAILPACK_FIELDS: readonly DeploymentRailpackFieldKey[] = ['root', 'framework'];
 
@@ -3023,6 +3089,7 @@ function targetTileColumns(count: number): number {
 }
 
 const HOST_APPLY_IDLE = Object.freeze({ pending: false, error: null });
+const NO_PRESS = () => {};
 const HANDOFF_DEPLOYING = Object.freeze({ phase: 'deploying' as const, address: null });
 const NO_SOURCE_METHODS: readonly DeploymentSourceMethodV1[] = [];
 const HOME_SOURCE_METHODS: readonly DeploymentSourceMethodV1[] = ['gitIntegration'];

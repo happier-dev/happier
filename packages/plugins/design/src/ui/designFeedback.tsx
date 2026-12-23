@@ -1,0 +1,144 @@
+import { useRef, useState } from 'react';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { DiscussionCreateResultV1Schema, DiscussionPostResultV1Schema, isPluginActionApprovalRequestCreated,
+  prepareCanvasDiscussionMutationV1, SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import type { ArtifactRevisionV1, CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
+import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { FlowSheet } from '@happier-dev/plugin-ui';
+import { PluginUiProvider } from '@happier-dev/plugin-ui/advanced';
+
+import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { buildDesignCommentParts, DESIGN_COLLABORATION_CSS, DesignCommentPopover, designCommentInputText,
+  type DesignCommentInput, type DesignCommentSubmissionResult } from './editor/designCollaboration.js';
+import { DESIGN_EDITOR_CSS } from './editor/designEditorCss.js';
+import { DesignIcon } from './editor/designIcons.js';
+import { designLayerName } from './editor/designWorkProjection.js';
+import { DesignStylesheet } from './DesignStylesheet.js';
+import { failureText, readDesignHandoff, type PresentDesignFailure } from './designMessages.js';
+
+type ExecuteAction = (actionId: string, input: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>;
+type FeedbackTarget = Readonly<{ frameId: string; nodeId: string }>;
+
+/** A layer of a frame, pinned to the exact revision it was seen at (`CanvasNodeRefV1`). */
+export function designCanvasNodeRef(work: DesignWorkV1, basis: Readonly<{ ref: CanvasNodeRefV1['ref']; revision: ArtifactRevisionV1 }>,
+  target: FeedbackTarget): CanvasNodeRefV1 {
+  const frame = work.frames[target.frameId];
+  return {
+    v: 1, ref: basis.ref, baseRevision: basis.revision, frameId: target.frameId, frameRevision: frame?.frameRevision ?? 1, nodeId: target.nodeId,
+    ...(frame?.viewportId ? { viewportId: frame.viewportId } : {}), ...(frame?.modeId ? { modeId: frame.modeId } : {}),
+  };
+}
+
+/** Feedback for the agent through the Session's input handoff: sent to this Session, or opened as a draft in a new one. */
+export async function tellDesignAgent(executeAction: ExecuteAction, feedback: Readonly<{
+  serverId: string; sessionId?: string; title: string; work: DesignWorkV1; target: CanvasNodeRefV1; note: string;
+}>, options: { signal: AbortSignal }) {
+  const { serverId, sessionId, title, work, target, note } = feedback;
+  const frame = work.frames[target.frameId];
+  const location = frame ? designLayerName(frame, target.nodeId) : 'Canvas';
+  return readDesignHandoff(await executeAction(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
+    v: 1,
+    ...(sessionId
+      ? { sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [{ serverId, sessionId }] } }, delivery: 'send' }
+      : { sessionChoice: { kind: 'new' }, newSession: { kind: 'new', seed: {} }, delivery: 'compose' }),
+    input: { text: `Feedback on "${title}" (${location}, Design Work ${target.ref.artifactId}, revision ${target.baseRevision.bodyVersion}): ${note}` },
+    idempotencyKey: `design-feedback:${globalThis.crypto.randomUUID()}`,
+  }, options));
+}
+
+/** One comment, prepared once per draft so that posting it again is the same comment. */
+export function prepareDesignComment(target: CanvasNodeRefV1, draft: DesignCommentInput, parent: unknown,
+  serverId: string): ReturnType<typeof prepareCanvasDiscussionMutationV1> {
+  return prepareCanvasDiscussionMutationV1({
+    target, localId: globalThis.crypto.randomUUID(),
+    content: { v: 1, parts: buildDesignCommentParts(draft) },
+    ...(parent ? { parentMessageRef: parent } : {}),
+  }, serverId);
+}
+
+/** Posts a prepared comment: a new thread, a reply, or a request now waiting for approval. */
+export async function postDesignComment(executeAction: ExecuteAction, action: ReturnType<typeof prepareDesignComment>, parent: unknown,
+  options: { signal: AbortSignal }) {
+  const result = await executeAction(action.actionId, projectNativeJsonValueForTransport(action.input), options);
+  if (isPluginActionApprovalRequestCreated(result)) return { kind: 'approval' as const };
+  return parent ? { kind: 'reply' as const, post: DiscussionPostResultV1Schema.parse(result) }
+    : { kind: 'thread' as const, created: DiscussionCreateResultV1Schema.parse(result) };
+}
+
+/** The Work a card-wide note is about: the frame the card shows, at the revision it shows. */
+export type DesignFeedbackSubject = Readonly<{
+  ref: CanvasNodeRefV1['ref'];
+  revision: ArtifactRevisionV1;
+  frameId: string;
+  title: string;
+  work: DesignWorkV1;
+}>;
+
+/**
+ * Feedback without a new round, from a transcript card: the canvas's own composer (`DesignCommentPopover`, its sheet
+ * placement) in the host's flow sheet, about the whole frame. Tell the agent goes to this Session; Comment on design
+ * pins a comment on the frame for everyone who can open the Work.
+ */
+export function DesignFeedbackSheet(props: Readonly<{
+  presentation: Pick<RenderContext, 'hostApi' | 'surface'>;
+  subject: DesignFeedbackSubject | undefined;
+  sessionId: string;
+  executeAction: ExecuteAction;
+  presentFailure?: PresentDesignFailure;
+  signal: AbortSignal;
+  onClose(): void;
+}>) {
+  const { subject, signal } = props;
+  const prepared = useRef<{ key: string; action: ReturnType<typeof prepareDesignComment> }>(undefined);
+  const [posted, setPosted] = useState<{ tone: 'failed' | 'waiting'; text: string }>();
+  const frame = subject?.work.frames[subject.frameId];
+  const rootId = frame?.layerTree.roots[0];
+  if (!subject || !frame || !rootId) return null;
+  const target = designCanvasNodeRef(subject.work, subject, { frameId: subject.frameId, nodeId: rootId });
+  const where = subject.title.trim() || 'Design';
+  const close = () => { setPosted(undefined); props.onClose(); };
+  async function tell(draft: DesignCommentInput): Promise<DesignCommentSubmissionResult> {
+    const note = designCommentInputText(draft).trim();
+    if (!note || !subject) return { accepted: false };
+    try {
+      const handoff = await tellDesignAgent(props.executeAction, { serverId: subject.ref.serverId, sessionId: props.sessionId,
+        title: where, work: subject.work, target, note }, { signal });
+      return { accepted: handoff.delivered && handoff.sendResult !== undefined, handoff };
+    } catch (error) {
+      return { accepted: false, handoff: { delivered: false,
+        outcome: await failureText(error, 'The feedback was not sent.', props.presentFailure, signal) } };
+    }
+  }
+  async function comment(draft: DesignCommentInput): Promise<DesignCommentSubmissionResult> {
+    setPosted(undefined);
+    try {
+      const key = JSON.stringify([target, draft]);
+      if (prepared.current?.key !== key) prepared.current = { key, action: prepareDesignComment(target, draft, null, target.ref.serverId) };
+      const result = await postDesignComment(props.executeAction, prepared.current.action, null, { signal });
+      if (result.kind === 'approval') {
+        setPosted({ tone: 'waiting', text: 'Approve the request to post this comment.' });
+        return { accepted: false };
+      }
+      prepared.current = undefined;
+      close();
+      return { accepted: true, ...(result.kind === 'thread' ? { threadId: result.created.discussion.id } : {}) };
+    } catch (error) {
+      setPosted({ tone: 'failed', text: await failureText(error, 'The comment was not posted.', props.presentFailure, signal) });
+      return { accepted: false };
+    }
+  }
+  return (
+    <PluginUiProvider hostApi={props.presentation.hostApi} context={props.presentation.surface}>
+      <FlowSheet open onOpenChange={open => { if (!open) close(); }} title={`Feedback on ${where}`}>
+        <div className="dce">
+          <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_COLLABORATION_CSS} />
+          <DesignCommentPopover thread={null} where={where} placement="sheet" style={{}} tell={{ inSession: true }} canComment
+            onAskAgent={tell} onReply={comment} onClose={close} />
+          {posted ? <div className="dce-thread sheet"><p className={`tell ${posted.tone}`} role={posted.tone === 'failed' ? 'alert' : 'status'}>
+            <DesignIcon name="alert" size={13} /><span>{posted.text}</span></p></div> : null}
+        </div>
+      </FlowSheet>
+    </PluginUiProvider>
+  );
+}

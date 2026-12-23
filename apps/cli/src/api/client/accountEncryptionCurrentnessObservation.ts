@@ -68,10 +68,15 @@ const launchCatalogKeys = {
 export type RequesterLaunchCatalog = keyof typeof launchCatalogKeys;
 const launchCatalogKinds = Object.keys(launchCatalogKeys) as RequesterLaunchCatalog[];
 type CaptureLaunchCatalogRead = (catalog: RequesterLaunchCatalog) => (() => boolean) | undefined;
+export type RetainedLaunchCatalogObservation = Readonly<{
+    waitForPending(signal: AbortSignal): Promise<void>;
+    release(): void;
+}>;
 
 type Observation = Readonly<{
     readHomeSessionDefaults: ReadHomeSessionDefaults;
     captureLaunchCatalogRead: CaptureLaunchCatalogRead;
+    retainLaunchCatalogObservation(): RetainedLaunchCatalogObservation;
     syncLaunchCatalogChanges(cursor: number, signal: AbortSignal): Promise<void>;
     subscribeWitness(listener: (witness: AccountEncryptionCurrentnessResponse | null) => void, onRetired?: () => void): () => void;
     read(signal?: AbortSignal, options?: Readonly<{ requireLiveObservation?: true }>): Promise<AccountEncryptionIdentity>;
@@ -103,8 +108,9 @@ type FollowPageEffects = {
     recoveringReceivers: boolean; sessionIds: Set<string> | null; environmentIds: Set<string>;
     resetEnvironmentAccess: boolean; environmentAccessRetired: boolean; resetInventory: boolean; inventoryUnavailable: boolean;
 };
-type SharedObservation = Omit<Observation, 'readHomeSessionDefaults' | 'captureLaunchCatalogRead' | 'syncLaunchCatalogChanges'> & {
-    syncLaunchCatalogChanges(token: string, cursor: number, signal: AbortSignal): Promise<void>;
+type SharedObservation = Omit<Observation, 'readHomeSessionDefaults' | 'captureLaunchCatalogRead' | 'retainLaunchCatalogObservation' | 'syncLaunchCatalogChanges'> & {
+    retainLaunchCatalogDemand(): () => void;
+    syncLaunchCatalogChanges(token: string, cursor: number | undefined, signal: AbortSignal): Promise<void>;
     readHomeSessionDefaults(token: string, ...args: Parameters<ReadHomeSessionDefaults>): ReturnType<ReadHomeSessionDefaults>;
     captureLaunchCatalogRead(token: string, catalog: RequesterLaunchCatalog): ReturnType<CaptureLaunchCatalogRead>;
     scope: Readonly<{ accountId: string; serverBaseUrl: string }>;
@@ -405,6 +411,16 @@ export function acquireRequesterAccountEncryptionCurrentness(scope: Scope): Obse
             const captured = !released && owned.captureLaunchCatalogRead(scope.token, catalog);
             return captured ? () => !released && captured() : undefined;
         },
+        retainLaunchCatalogObservation() {
+            if (released) throw new AccountEncryptionCurrentnessUnavailableError();
+            const detach = owned.retainLaunchCatalogDemand();
+            subscriptions.add(detach);
+            return {
+                waitForPending: signal => owned.syncLaunchCatalogChanges(scope.token, undefined,
+                    AbortSignal.any([signal, retirement.signal])),
+                release: () => { if (subscriptions.delete(detach)) detach(); },
+            };
+        },
         syncLaunchCatalogChanges: (cursor, signal) =>
             owned.syncLaunchCatalogChanges(scope.token, cursor, AbortSignal.any([signal, retirement.signal])),
         read: (signal, options) => released ? Promise.reject(new AccountEncryptionCurrentnessUnavailableError())
@@ -595,7 +611,8 @@ function createObservation(scope: Scope): SharedObservation {
         for (const isDemanded of approvalProfileListeners.values()) if (isDemanded()) return true;
         return false;
     };
-    const hasFollowDemand = () => followListeners.size > 0 || sourceListeners.size > 0 || connectedAccountListeners.size > 0
+    let launchCatalogReaders = 0;
+    const hasFollowDemand = () => launchCatalogReaders > 0 || followListeners.size > 0 || sourceListeners.size > 0 || connectedAccountListeners.size > 0
         || inventoryListeners.size > 0 || environmentAccessListeners.size > 0 || runAvailabilityListeners.size > 0
         || hasApprovalProfileDemand();
     const publishSettings = (event: RequesterAccountSettingsObservation) => {
@@ -1062,6 +1079,12 @@ function createObservation(scope: Scope): SharedObservation {
             return unsupported ? projectAccountEncryptionIdentity(await readFallback(readerSignal))
                 : await currentness.read(readerSignal);
         },
+        retainLaunchCatalogDemand() {
+            const alreadyDemanded = hasFollowDemand();
+            launchCatalogReaders++;
+            if (!alreadyDemanded) syncFollowChanges();
+            return () => { launchCatalogReaders--; };
+        },
         captureLaunchCatalogRead(token, catalog) {
             const ready = () => !disposed && token === activeToken && references.has(token) && connected
                 && hasFollowDemand() && followCursorAcknowledged && !followSyncPending
@@ -1075,7 +1098,7 @@ function createObservation(scope: Scope): SharedObservation {
             if (disposed || token !== activeToken || !references.has(token) || !connected || !hasFollowDemand()) return;
             // A runner can receive the committed wake first. Reconcile through the existing
             // Account feed before opening a cached catalog. The cursor is only a wake hint.
-            if (!followCursorAcknowledged || cursor > followCursor) syncFollowChanges(cursor);
+            if (cursor !== undefined && (!followCursorAcknowledged || cursor > followCursor)) syncFollowChanges(cursor);
             if (followSyncPending) await waitForObservation(followSyncPending, signal);
         },
         async readHomeSessionDefaults(token, homeId, readSigned, signal) {

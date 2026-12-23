@@ -60,7 +60,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('L
             const evidence = { v: 1 as const, kind: 'sessionLifecycle' as const, event: 'parentTurnCompleted' as const,
                 sourceSessionId: projectionFor(index).id, sourceTurnId: randomUUID(), occurredAt: Date.now() };
             return {
-                id: randomUUID(), accountId: ownerFor(index).id, automationId, originKind: 'automation',
+                id: randomUUID(), accountId: ownerFor(index).id, linkedAccountId: ownerFor(index).id, automationId, originKind: 'automation',
                 state: 'succeeded', scheduledAt: new Date(), dueAt: new Date(),
                 ...encodeAutomationRunCause({ kind: 'trigger', triggerKind: 'sessionLifecycle',
                     triggerId, triggerRevision: 0, occurredAt: evidence.occurredAt,

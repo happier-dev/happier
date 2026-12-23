@@ -1,5 +1,6 @@
 import { lazyActionSpecArray , type ActionSpecArrayConcat } from '../lazyActionSpecValue.js';
 import { SETTINGS_DECLARATION_ACTION_IDS_V1, SettingsDeclarationActionInputSchemasV1, SettingsDeclarationActionOutputSchemasV1 } from '../settingsDeclarationActionFamily.js';
+import { SETTINGS_GET_ACTION_ID_V1, SETTINGS_LIST_ACTION_ID_V1 } from '../settingsDeclarationActionIdsV1.js';
 import { ACTION_POLICY_ACTION_IDS, ActionPolicyInputSchemas, ActionPolicyOutputSchemas } from '../actionPolicyActionFamily.js';
 import { BUILT_IN_SETTINGS_DECLARATIONS_V1, BUILT_IN_SETTINGS_WRITE_APPROVAL_POLICY_V1, describeSettingsDeclarationApprovalSummaryV1, isAccountEncryptionDowngradeSettingsInvocationV1, projectSettingsDeclarationApprovalInputV1, readBuiltInSettingDeclarationV1, readBuiltInSettingsOperationApprovalPolicyV1, readBuiltInSettingsWriteSafetyV1, readBuiltInSettingsPermissionChangingV1, settingsDeclarationRequiresClientV1 } from '../settings/settingsDeclarations.js';
 import type { PreNormalizedActionSpec } from './definition.js';
@@ -24,7 +25,7 @@ export const ACTION_POLICY_SPECS = lazyActionSpecArray(() => Object.freeze([
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: true },
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_') },
     inputSchema: ActionPolicyInputSchemas[id], outputSchema: ActionPolicyOutputSchemas[id],
-    inputHints: { fields: [
+    inputHints: { description: id === 'actions.policy.get' ? 'See the current approval rule for an Action.' : undefined, fields: [
       { path: 'actionId', title: 'Action id', widget: 'text', required: true, visibleWhen: policyTargetVisibleWhen },
       { path: 'audience', title: 'Audience', widget: 'text', required: id !== 'actions.policy.set', visibleWhen: policyTargetVisibleWhen },
       ...(id === 'actions.policy.get' ? [{ path: 'profiles', title: 'Approval profiles', widget: 'boolean' as const }] : []),
@@ -62,8 +63,9 @@ export const SETTINGS_ADMINISTRATION_ACTION_SPECS: ActionSpecArrayConcat<readonl
     ...(id === 'settings.get' ? { requesterAccountContentDemandForInput: (input: unknown) =>
       settingsExecutionPlacementForInput(id, input) === 'account' && typeof input === 'object' && input !== null && 'anchor' in input
         && readBuiltInSettingDeclarationV1(input.anchor)?.storage?.scope === 'account' } : {}),
-    // Settings remain reachable through Action discovery and generic execution.
-    prompting: { voiceHotPath: id !== 'settings.invoke' },
+    // Keep preference discovery and reads directly available. Writes use the
+    // existing Action discovery and invocation path with the same approval.
+    prompting: { voiceHotPath: id === SETTINGS_LIST_ACTION_ID_V1 || id === SETTINGS_GET_ACTION_ID_V1 },
     // Personal preferences carry their safety at the declaration; security and unknown anchors retain danger.
     ...(id === 'settings.set' || id === 'settings.reset' ? {
       approvalPolicy: BUILT_IN_SETTINGS_WRITE_APPROVAL_POLICY_V1, safetyForInput: readBuiltInSettingsWriteSafetyV1,
@@ -91,10 +93,18 @@ export const SETTINGS_ADMINISTRATION_ACTION_SPECS: ActionSpecArrayConcat<readonl
     inputSchema: SettingsDeclarationActionInputSchemasV1[id], outputSchema: SettingsDeclarationActionOutputSchemasV1[id],
     approvalPresentation: { summary: (input, context) => describeSettingsDeclarationApprovalSummaryV1(id, input, context?.readSettingDeclaration),
       projectInput: (input, context) => projectSettingsDeclarationApprovalInputV1(id, input, context?.readSettingDeclaration),
-      // The summary already says what turning encryption off does, so its raw values wait in Technical details.
+      // The conversion review explains the result; its operands stay in Technical details.
       ...(id === 'settings.invoke' ? { technicalInputPaths: ['input.kind', 'input.toMode'].map(path =>
-        ({ path, when: { path: 'input.toMode', equals: 'plain' } })) } : {}) },
-    inputHints: { fields: id === 'settings.list'
+        ({ path, when: { path: 'input.kind', equals: 'account_encryption_mode_convert' } })) } : {}) },
+    inputHints: {
+      description: {
+        'settings.list': 'Find app and Voice preferences by title, description or keyword.',
+        'settings.get': 'Read the current value of the chosen setting.',
+        'settings.set': 'Change the chosen app or Voice preference.',
+        'settings.reset': 'Restore the inherited or default value for the chosen preference.',
+        'settings.invoke': 'Run the chosen settings operation. The operation keeps its usual interaction and approval requirements.',
+      }[id],
+      fields: id === 'settings.list'
       ? [{ path: 'pageId', title: 'Settings page', widget: 'text',
         description: 'Optional exact page id from settings discovery, not a display name. Omit to list all settings and discover their page ids, displayed titles, anchors and allowed values. Built-in page ids: '
           + [...new Set(BUILT_IN_SETTINGS_DECLARATIONS_V1.map(setting => setting.pageId))].join(', '),

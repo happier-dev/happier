@@ -176,7 +176,7 @@ type FlowNodeInputs = Readonly<{
     hasRunStates: boolean;
     onSelectOccurrence: ((invocationId: string, event?: Parameters<React.ComponentProps<typeof HappierPressable>['onPress']>[0]) => void) | undefined;
     selectsOccurrence: boolean;
-    agentMarkForNode: ((node: WorkflowFlowNode) => React.ReactNode | null) | undefined;
+    agentMarkForNode: ((node: WorkflowFlowNode, markSize: number) => React.ReactNode | null) | undefined;
     compact: boolean;
     /** False when the enclosing card's header already states the Run's state: a step shows its mark alone. */
     stateWordShown: boolean;
@@ -184,6 +184,7 @@ type FlowNodeInputs = Readonly<{
     notStartedLabel: string | undefined;
     /** The Run did not take the If alternative this node is, or sits in (`listWorkflowFlowNotTakenNodeIds`). */
     notTaken: boolean;
+    reused: boolean;
     /** A loop's item selection; the node's occurrences are already scoped to the selected item. */
     loopView: WorkflowFlowLoopView | undefined;
     /** The selector names the item on show, so a step inside it doesn't repeat that name. */
@@ -199,6 +200,8 @@ type FlowNodeInputs = Readonly<{
     renderFact?: (node: WorkflowFlowNode) => React.ReactNode;
     /** The editable Canvas's own line under a node's name (what runs a step); `null` keeps the map's line. */
     renderSubtitle?: (node: WorkflowFlowNode) => React.ReactNode;
+    /** What stops this node's block from running, under its card on the editable Canvas. */
+    renderIssue?: (node: WorkflowFlowNode) => React.ReactNode;
     /** The card's own ⋯ on the editable Canvas, beside the card's press. */
     renderMenu?: (node: WorkflowFlowNode) => React.ReactNode;
 }>;
@@ -215,12 +218,15 @@ function createNodeSlots(props: FlowNodeInputs) {
         ? (node.observedStatus === undefined ? null : formatWorkflowAgentStatusLabel(node.observedStatus))
         : runState.statusPresentation?.label ?? describeWorkflowInvocationLifecycle(runState.lifecycle, { ...props.invocationStatusContext, blockKind: node.kind }).label;
 
+    const reusedLabel = runState === undefined && props.reused && !props.notTaken
+        ? t('workflows.map.reused')
+        : null;
+
     return {
         accessibilityLabelForNode: (() => {
             const structure = props.structure;
-            return stateLabel === null
-                ? structure
-                : t('workflows.a11y.flowNode', { node: structure, state: stateLabel });
+            const label = reusedLabel ?? stateLabel;
+            return label === null ? structure : t('workflows.a11y.flowNode', { node: structure, state: label });
         })(),
         renderLeading: (() => {
             let leading: React.ReactNode = null;
@@ -247,7 +253,7 @@ function createNodeSlots(props: FlowNodeInputs) {
                                 <Icon name={glyph} size={compact ? ICON_SIZE.xs : ICON_SIZE.sm} color={theme.colors.text.secondary} />
                             </View>
                             : node.kind === 'wait' ? null
-                                : props.agentMarkForNode?.(node) ?? <ExecutionRunAgentMark agentId={null} iconName={WORKFLOW_BLOCK_KIND_GLYPH.step} size={markSize} />}
+                                : props.agentMarkForNode?.(node, markSize) ?? <ExecutionRunAgentMark agentId={null} iconName={WORKFLOW_BLOCK_KIND_GLYPH.step} size={markSize} />}
                     </View>
                 );
             }
@@ -255,7 +261,7 @@ function createNodeSlots(props: FlowNodeInputs) {
             if (containerGlyph !== undefined) {
                 const failurePath = node.kind === 'stepFailure' || node.kind === 'onRunFailure';
                 leading = <Icon name={containerGlyph} size={ICON_SIZE.sm}
-                    color={failurePath ? theme.colors.state.danger.foreground : theme.colors.text.secondary} />;
+                    color={failurePath ? theme.colors.state.danger.textForeground : theme.colors.text.secondary} />;
             }
             return props.bindLeading === undefined ? leading : props.bindLeading(node, leading);
         })(),
@@ -334,6 +340,8 @@ function createNodeSlots(props: FlowNodeInputs) {
                                     || workflowLifecycleAwaitsDecision(runState.lifecycle))}
                             />}
                         </View>
+                    ) : reusedLabel !== null ? (
+                        <Text testID={`${testIDPrefix}-node-${node.nodeId}-reused`} style={styles.meta}>{reusedLabel}</Text>
                     ) : stateLabel === null ? (props.notStartedLabel !== undefined && props.hasRunStates && FLOW_MARKED_KINDS.has(node.kind) && !node.observed && occurrences.length === 0
                         ? <Text testID={`${testIDPrefix}-node-${node.nodeId}-not-started`} style={styles.meta}>{props.notStartedLabel}</Text> : null) : (
                         <Text testID={`${testIDPrefix}-node-${node.nodeId}-state`} style={styles.meta}>
@@ -347,6 +355,8 @@ function createNodeSlots(props: FlowNodeInputs) {
         })(),
         renderControls: props.renderMenu?.(node) ?? null,
         renderDetail: (() => {
+            const issue = props.renderIssue?.(node) ?? null;
+            if (issue !== null) return issue;
             if (props.loopView !== undefined && props.loopView.items.length > 1) {
                 return (
                     <WorkflowFlowLoopItemSelector
@@ -448,6 +458,7 @@ const FLOW_NODE_INPUT_KEYS: readonly (keyof FlowNodeInputs)[] = [
     'preview',
     'notStartedLabel',
     'notTaken',
+    'reused',
     'loopView',
     'itemNamedBySelector',
     'onSelectLoopItem',
@@ -458,6 +469,7 @@ const FLOW_NODE_INPUT_KEYS: readonly (keyof FlowNodeInputs)[] = [
     'bindLeading',
     'renderFact',
     'renderSubtitle',
+    'renderIssue',
     'renderMenu',
 ];
 

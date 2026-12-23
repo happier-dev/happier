@@ -4,7 +4,7 @@ import { presentMachineAuthorityV1 } from '@happier-dev/protocol/machines/machin
 import { normalizePluginGitRepositoryUrl, type PluginContentNotImportedV1, type PluginGitCatalogSourceV1 } from '@happier-dev/protocol/plugins/source-spec';
 import type { RegistryVendorPluginSummaryV1 } from '@happier-dev/protocol/registries';
 import type { DaemonMergedProjectionPhase } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
-import { readMachineAdministrationTargetNeed } from '@/sync/domains/machines/administration/targetSelection';
+import { readMachineAdministrationTargetNeed, type MachineAdministrationTargetNeedV1 } from '@/sync/domains/machines/administration/targetSelection';
 import type { useMachineCapabilitiesCache } from '@/hooks/server/useMachineCapabilitiesCache';
 import type { StatusPillVariant } from '@/components/ui/status/StatusPill';
 import { type CapabilityId } from '@/sync/api/capabilities/capabilitiesProtocol';
@@ -116,10 +116,21 @@ export function projectAccountInstalledPlugins(
     return observed.length === 0 ? administered : Object.freeze([...administered, ...observed]);
 }
 
+export function resolvePluginSettingsTitle(pluginId: string, declaredDisplayName?: unknown, fallback = pluginId): string {
+    const displayName = declaredDisplayName ?? BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION[pluginId]?.displayName;
+    return resolvePluginLocalizedText({ projection: null, pluginId, value: displayName }) || fallback;
+}
+
+export function readAccountInstalledPluginDeclaration(
+    plugin: Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'][number] | undefined,
+) {
+    return plugin?.installations.find(installation => installation.declaration)?.declaration ?? null;
+}
+
 /** The same recorded installation presentation for cross-kind inventory and Plugins management. */
 export function projectAccountInstalledPlugin(plugin: Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'][number]): InstalledPluginEntry {
         const first = plugin.installations[0]!;
-        const declaration = plugin.installations.find((installation) => installation.declaration)?.declaration;
+        const declaration = readAccountInstalledPluginDeclaration(plugin);
         const presentation = declaration ?? BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION[plugin.pluginId];
         const versions = [...new Set(plugin.installations.map((installation) => installation.materialization.version))];
         const trustStates = new Set(plugin.installations.map((installation) => installation.materialization.trustState));
@@ -128,8 +139,7 @@ export function projectAccountInstalledPlugin(plugin: Extract<PluginAccountInsta
             : undefined;
         return Object.freeze({
             pluginId: plugin.pluginId,
-            title: resolvePluginLocalizedText({ projection: null, pluginId: plugin.pluginId, value: presentation?.displayName })
-                || plugin.pluginId,
+            title: resolvePluginSettingsTitle(plugin.pluginId, declaration?.displayName),
             description: resolvePluginLocalizedText({ projection: null, pluginId: plugin.pluginId, value: presentation?.description }) || null,
             version: versions.length === 1 ? versions[0]! : '',
             enabled: plugin.installations.some((installation) => installation.materialization.enabled),
@@ -233,9 +243,21 @@ export type PluginMarketplaceActionRequest = Readonly<{
  */
 export type PluginReadOnlySnapshotReason = 'noTarget' | 'disconnected' | 'projectionUnavailable' | 'installationUnavailable' | 'refreshing' | 'accountRecovery';
 
-export type PluginReadOnlySnapshotNoticeState = Readonly<{
-    reason: PluginReadOnlySnapshotReason;
-}>;
+/**
+ * `noTarget` carries what the Machine selection still needs (its list loading, a first Machine, a choice, or the
+ * list's refusal), so every page and the shared notice present that one typed need instead of re-deriving it.
+ */
+export type PluginReadOnlySnapshotNoticeState =
+    | Readonly<{ reason: 'noTarget'; need: Exclude<MachineAdministrationTargetNeedV1, Readonly<{ kind: 'selected' }>> }>
+    | Readonly<{ reason: Exclude<PluginReadOnlySnapshotReason, 'noTarget'> }>;
+
+/** What a missing Machine target still needs, as the plugin model carries it. */
+export type PluginNoTargetNeed = Extract<PluginReadOnlySnapshotNoticeState, Readonly<{ reason: 'noTarget' }>>['need'];
+
+/** The typed need behind a missing target, or null while a Machine is chosen. */
+export function readPluginNoTargetNeed(notice: PluginReadOnlySnapshotNoticeState | null): PluginNoTargetNeed | null {
+    return notice?.reason === 'noTarget' ? notice.need : null;
+}
 
 export function resolvePluginReadOnlySnapshotNotice(params: Readonly<{
     /** The Machine selection: its owner decides whether a target is chosen, a sole Machine picked for the person included. */
@@ -254,7 +276,8 @@ export function resolvePluginReadOnlySnapshotNotice(params: Readonly<{
      */
     targetResolving?: boolean;
 }>): PluginReadOnlySnapshotNoticeState | null {
-    if (readMachineAdministrationTargetNeed(params.targetSelection).kind !== 'selected') return { reason: 'noTarget' };
+    const need = readMachineAdministrationTargetNeed(params.targetSelection);
+    if (need.kind !== 'selected') return { reason: 'noTarget', need };
     if (params.targetResolving && !params.daemonTransportOnline) {
         return params.hasCapabilitySnapshot || params.installedPluginCount > 0 || params.developmentPluginCount > 0
             ? { reason: 'refreshing' }
@@ -277,6 +300,32 @@ export function resolvePluginReadOnlySnapshotNotice(params: Readonly<{
             ? 'projectionUnavailable'
             : 'disconnected',
     };
+}
+
+/**
+ * The notice a page shows under its own Machine chip. The chip already asks for a choice while there is one to make
+ * (or while its list loads or is refused), so a missing target speaks only when the Home has no Machine at all.
+ */
+export function resolvePluginChipPageNotice(
+    notice: PluginReadOnlySnapshotNoticeState | null,
+): PluginReadOnlySnapshotNoticeState | null {
+    if (!notice || notice.reason === 'refreshing') return null;
+    return notice.reason === 'noTarget' && notice.need.kind !== 'noMachine' ? null : notice;
+}
+
+/**
+ * Whether a plugin page shows its Machine chip. With no Machine in the Home the chip has nothing to open and would ask
+ * for a choice that cannot be made, so it is left out and the page's notice leads to adding one.
+ */
+export function pluginPageShowsMachineChip(notice: PluginReadOnlySnapshotNoticeState | null): boolean {
+    return readPluginNoTargetNeed(notice)?.kind !== 'noMachine';
+}
+
+/** What Install says while it has no Machine: with none in the Home it leads to adding one, never to a choice. */
+export function resolvePluginInstallTargetPrompt(notice: PluginReadOnlySnapshotNoticeState | null): string {
+    return readPluginNoTargetNeed(notice)?.kind === 'noMachine'
+        ? t('settingsPlugins.targetSelection.noMachine')
+        : t('settingsPlugins.surfaces.listingChooseMachine');
 }
 
 /**
@@ -357,7 +406,7 @@ export type PendingPluginChangeDecision =
     | Readonly<{ kind: 'projectTrust'; projectTrustReview: PendingPluginDevelopmentProjectTrustReview }>
     | Readonly<{ kind: 'installation'; installationReview: PendingPluginChangeReview }>;
 
-function projectPendingInstallationReview(change: Extract<PluginChangePendingReviewResult, { reviewKind: 'installation' }>): PendingPluginChangeReview {
+export function projectPendingInstallationReview(change: Extract<PluginChangePendingReviewResult, { reviewKind: 'installation' }>): PendingPluginChangeReview {
     return {
         pendingChangeId: change.pendingChangeId,
         reason: change.reason,

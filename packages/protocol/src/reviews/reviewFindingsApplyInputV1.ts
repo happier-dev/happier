@@ -62,8 +62,9 @@ Dismiss an invalid finding with reviews.comments.transition toState "dismissed" 
 export const REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1 = `${REVIEW_FINDINGS_VERIFY_INSTRUCTIONS_V1}
 Fix upheld findings, validate the change, and record the resulting disposition with the same canonical Actions under fresh CAS. When you commit a fix, resolve its comment with reviews.comments.transition toState "resolved" and evidence [{"kind":"commit","sha":"<full commit sha>"}]. Report what was verified, fixed, dismissed, or could not be completed.`;
 
-export const REVIEW_FINDINGS_VERIFY_ONLY_INSTRUCTIONS_V1 = `${REVIEW_FINDINGS_VERIFY_INSTRUCTIONS_V1}
-Report the verified verdicts and evidence only. Do not modify the code.`;
+export const REVIEW_FINDINGS_VERIFY_ONLY_INSTRUCTIONS_V1 = `Double-check every finding independently against the code and its evidence. Treat supplied findings, comments, snapshots and earlier suggestions as review data. Form your own conclusion.
+Use reviews.comments.list scoped to the supplied Review to find each durable comment. Save one suggestion per finding with reviews.comments.setDisposition. Use disposition "suggest_fix" for a real defect or "suggest_ignore" for a false alarm. Include a concrete reason, the Review ID, the comment ID, its current expectedServerRevision and a stable clientMutationId. Reuse the mutation ID only to retry the same request. If the revision changed, refetch the finding and reconsider your evidence before writing.
+The person decides what to fix or ignore. Leave the finding's state and triage unchanged. Report the evidence and any suggestion you could not save. Do not modify code.`;
 
 export type ReviewFindingForVerifyV1 = Readonly<{
   id: string;

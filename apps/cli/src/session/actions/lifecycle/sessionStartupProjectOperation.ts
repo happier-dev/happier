@@ -124,7 +124,8 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
                 errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: message,
                 ...(agentId ? { agentId } : {}),
                 errorDetail: { kind: 'launch_error' as const, code: code ?? SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, message,
-                    ...(failureCause ? { failureCause } : {}) } };
+                    ...(failureCause ? { failureCause } : {}),
+                    ...(opened.status === 'runner_exited' && opened.childExit ? { childExit: opened.childExit } : {}) } };
             // The committed birth can accept input even though native open is
             // waiting on its broker. Message admission retains that input;
             // the existing Pending activation owner owns subsequent launches.

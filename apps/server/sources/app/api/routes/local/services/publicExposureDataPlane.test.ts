@@ -15,7 +15,7 @@ import * as inTxModule from '@/storage/inTx';
 
 import { installHomeIrohIngress } from "@/app/api/irohIngress";
 import { peerMediationGrantSigningEnv } from "@/testkit/env";
-import { registerLocalServiceRoutes } from "./registerRoutes";
+import { registerLocalServiceRoutes, type RegisterLocalServiceRoutesOptions } from "./registerRoutes";
 import type { LocalServicePreviewTunnelStream } from "@/app/local/services/preview/httpAdapter";
 
 const accessFixture = vi.hoisted(() => ({ sessionOwnerId: 'user_1' }));
@@ -464,13 +464,25 @@ describe.skipIf(process.platform === 'win32')('a share from a Home without a pub
         }
     });
 
-    it('refuses a share the policy forbids before any tunnel starts', async () => {
+    it('reserves capacity while the quick tunnel starts and releases it after a failed start', async () => {
         const scratch = await mkdtemp(join(tmpdir(), 'happier-relay-refused-'));
         const started = join(scratch, 'started');
         const cloudflared = join(scratch, 'cloudflared');
         await writeFile(cloudflared, `#!/bin/sh\ntouch '${started}'\n`
             + `echo '2026-12-14T00:00:00Z INF |  https://stand-in.trycloudflare.com  |' >&2\n`
             + `echo '2026-12-14T00:00:01Z INF Registered tunnel connection connIndex=0' >&2\nexec sleep 600\n`, { mode: 0o755 });
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        let entered!: () => void;
+        const starting = new Promise<void>(resolve => { entered = resolve; });
+        const resolveCloudflared = vi.fn<NonNullable<RegisterLocalServiceRoutesOptions['resolveCloudflared']>>(
+            async () => ({ ok: true, executablePath: cloudflared }),
+        )
+            .mockImplementationOnce(async () => {
+                entered();
+                await held;
+                return { ok: false as const, errorCode: 'cloudflared_setup_required' as const };
+            });
         const app = Fastify({ logger: false });
         installHomeIrohIngress(app as never);
         (app as unknown as { authenticate: unknown }).authenticate = async (request: { userId?: string; authAuthority?: "present_user" }) => {
@@ -478,19 +490,41 @@ describe.skipIf(process.platform === 'win32')('a share from a Home without a pub
             request.authAuthority = "present_user";
         };
         registerLocalServiceRoutes(app as never, {
-            env: { ...publicPreviewEnv(), HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: '' },
+            env: { ...publicPreviewEnv(), HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: '',
+                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_CONCURRENT_EXPOSURES: '1' },
             openTunnel: async () => createRecordingTunnel({ writes: [] }),
-            resolveCloudflared: async () => ({ ok: true, executablePath: cloudflared }),
+            resolveCloudflared,
         });
         await app.ready();
         try {
             expect((await app.inject({ method: 'POST', url: '/v1/local-services/preview', payload: preview })).statusCode).toBe(201);
-            const refused = await app.inject({ method: 'POST', url: '/v1/local-services/public', payload: {
-                machineId: preview.machineId, sessionId: preview.sessionId, previewId: preview.previewId, mode: 'secret_link',
-                ttlMs: 120_000, rateLimitProfileId: 'not-a-profile', confirmation: { acknowledged: true },
-            } });
+            const create = (rateLimitProfileId = 'default') => app.inject({
+                method: 'POST', url: '/v1/local-services/public', payload: {
+                    machineId: preview.machineId, sessionId: preview.sessionId, previewId: preview.previewId, mode: 'secret_link',
+                    ttlMs: 120_000, rateLimitProfileId, confirmation: { acknowledged: true },
+                },
+            });
+            const refused = await create('not-a-profile');
             expect(refused.json()).toMatchObject({ reasonCode: 'rate_limit_profile_not_allowed' });
             expect(existsSync(started)).toBe(false);
+
+            const first = create().then(response => response);
+            try {
+                await Promise.race([starting, first.then(() => { throw new Error('First share did not start a connector'); })]);
+                const overlapping = await create();
+                expect(overlapping.json()).toMatchObject({ reasonCode: 'too_many_public_exposures' });
+                LocalServicePublicPreviewCreateFailureV1Schema.parse(overlapping.json());
+                expect(resolveCloudflared).toHaveBeenCalledTimes(1);
+            } finally {
+                release();
+                await first;
+            }
+            expect((await first).json()).toMatchObject({ reasonCode: 'cloudflared_setup_required' });
+
+            expect((await create()).statusCode).toBe(201);
+            expect(existsSync(started)).toBe(true);
+            expect((await create()).json()).toMatchObject({ reasonCode: 'too_many_public_exposures' });
+            expect(resolveCloudflared).toHaveBeenCalledTimes(2);
         } finally {
             await app.close();
             await rm(scratch, { recursive: true, force: true });

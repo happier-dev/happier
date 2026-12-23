@@ -9,10 +9,11 @@ for (const first of ['sessionFollowPolicyV1', 'sessionFollowSourceOccurrenceV1']
   // As in the catalog harness, native transpiler/bootstrap work happens during
   // collection; the assertions do not impose Vitest's generic test deadline on it.
   const result = spawnSync(process.execPath, [
-      '--experimental-transform-types', '--conditions=happier-source', '--input-type=module', '--eval', `
+      '--import', 'tsx', '--conditions=happier-source', '--input-type=module', '--eval', `
       import assert from 'node:assert/strict';
-      import { existsSync } from 'node:fs';
+      import { existsSync, readFileSync } from 'node:fs';
       import { registerHooks } from 'node:module';
+      import { transformSync } from 'esbuild';
 
       // Reuse the native source-resolution pattern from profile-schema-memory.mjs.
       // The optional negative control restores the former source topology only
@@ -28,28 +29,32 @@ for (const first of ['sessionFollowPolicyV1', 'sessionFollowSourceOccurrenceV1']
           return nextResolve(specifier, context);
         },
         load(url, context, nextLoad) {
-          const loaded = nextLoad(url, context);
+          // tsx has already compiled what nextLoad returns, so the control edits the TypeScript itself.
+          const former = edit => ({ format: 'module', shortCircuit: true,
+            source: transformSync(edit(readFileSync(new URL(url), 'utf8')), { loader: 'ts', format: 'esm' }).code });
           if (process.env.HAPPIER_TEST_FOLLOW_EAGER_SELECTED_DELIVERY === '1'
             && url.endsWith('/sessions/follow/sessionFollowSourceOccurrenceV1.ts')) {
-            const source = typeof loaded.source === 'string' ? loaded.source : new TextDecoder().decode(loaded.source);
+            return former(source => {
             const current = "import { SessionFollowSelectedDeliveryV1Schema } from './sessionFollowSelectedDeliveryV1.js';";
             assert.ok(source.includes(current), 'Negative control requires the current leaf import');
             assert.ok(source.includes('selectedDelivery: SessionFollowSelectedDeliveryV1Schema'), 'Negative control requires the current selected delivery field');
-            return { ...loaded, source: source.replace(current,
-              "import { SessionFollowSelectedDeliveryV1Schema } from './sessionFollowPolicyV1.js';") };
+            return source.replace(current,
+              "import { SessionFollowSelectedDeliveryV1Schema } from './sessionFollowPolicyV1.js';");
+            });
           }
           if (process.env.HAPPIER_TEST_FOLLOW_EAGER_SELECTED_DELIVERY === '1'
             && url.endsWith('/sessions/follow/sessionFollowPolicyV1.ts')) {
-            const source = typeof loaded.source === 'string' ? loaded.source : new TextDecoder().decode(loaded.source);
+            return former(source => {
             const current = "export { SessionFollowSelectedDeliveryV1Schema, type SessionFollowSelectedDeliveryV1 } from './sessionFollowSelectedDeliveryV1.js';";
             assert.ok(source.includes(current), 'Negative control requires the current policy re-export');
             // Restore the actual former owner declaration as well as its eager
             // consumer: an indirect export of the new leaf is not the old cycle.
-            return { ...loaded, source: source
+            return source
               .replace("import type { SessionFollowSelectedDeliveryV1 } from './sessionFollowSelectedDeliveryV1.js';", '')
-              .replace(current, "export const SessionFollowSelectedDeliveryV1Schema = lazyZodSchema(() => z.enum(['wake', 'next_turn']));") };
+              .replace(current, "export const SessionFollowSelectedDeliveryV1Schema = lazyZodSchema(() => z.enum(['wake', 'next_turn']));");
+            });
           }
-          return loaded;
+          return nextLoad(url, context);
         },
       });
 

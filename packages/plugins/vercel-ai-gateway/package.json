@@ -17,6 +17,10 @@
     "typecheck:local": "node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json"
   },
   "exports": {
+    "./happier-plugin-ui/provider-parsers": {
+      "happier-source": "./src/accountProviderParsers.ts",
+      "default": "./dist/accountProviderParsers.js"
+    },
     ".": { "happier-source": "./src/index.ts", "types": "./dist/index.d.ts", "default": "./dist/index.js" },
     "./manifest": { "happier-source": "./src/manifest.ts", "types": "./dist/manifest.d.ts", "default": "./dist/manifest.js" }
   },

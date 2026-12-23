@@ -46,6 +46,54 @@ test('source reference plans publish only selected explicit or dist-only declara
   assert.deepEqual(projection.compilerOptions.paths['@fixture/source'], [join(root, 'packages/source/src/index.ts')]);
 });
 
+test('foreign source references prepare dist only for the project that reads it', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-foreign-declaration-demand-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cli = join(root, 'apps/cli');
+  const options = { strict: true, types: [], module: 'ESNext', moduleResolution: 'Bundler' };
+  const files = {
+    'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - packages/*\n',
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'apps/ui/package.json': '{"name":"@fixture/ui"}',
+    'apps/server/package.json': '{"name":"@fixture/server"}',
+    'apps/cli/tsconfig.json': JSON.stringify({ compilerOptions: { ...options, noEmit: true }, include: ['src/**/*.ts'] }),
+    'apps/cli/src/index.ts': 'export { source } from "@fixture/source-reader"; export type { Dist } from "@fixture/dist-reader";',
+    'packages/shared/src/index.ts': 'export const value = true;',
+    'packages/shared/dist/internal.d.ts': 'export type Dist = boolean;',
+    'packages/source-reader/src/index.ts': 'export { value as source } from "@fixture/shared";',
+    'packages/dist-reader/src/index.ts': 'export type { Dist } from "../../shared/dist/internal";',
+  };
+  for (const name of ['shared', 'source-reader', 'dist-reader']) {
+    files[`packages/${name}/package.json`] = JSON.stringify({ name: `@fixture/${name}`,
+      ...(name === 'shared' ? {} : { dependencies: { '@fixture/shared': 'workspace:*' } }),
+      exports: { '.': { 'happier-source': './src/index.ts', types: './dist/index.d.ts' } },
+    });
+    files[`packages/${name}/tsconfig.json`] = JSON.stringify({ compilerOptions: { ...options, declaration: true },
+      include: ['src/**/*.ts'] });
+  }
+  const names = ['foundation', 'services', 'core', 'source', 'test', 'test-ui'];
+  for (const name of names) files[`apps/cli/tsconfig.${name}.json`] = JSON.stringify({
+    extends: './tsconfig.json', files: [], include: [], references: [],
+    compilerOptions: { disableSourceOfProjectReferenceRedirect: true },
+  });
+  for (const [path, content] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+  const projects = names.map(name => ({ project: join(cli, `tsconfig.${name}.json`),
+    authoredProject: join(cli, `tsconfig.${name}.json`), args: ['--project', join(cli, `tsconfig.${name}.json`)] }));
+  const inventory = await prepareCliTypecheckProjects(projects, cli);
+  const producers = await prepareReferencedTypecheckDeclarations(projects, cli, inventory);
+  const sourceReader = join(root, 'packages/source-reader');
+  assert.ok(producers.find(project => project.authoredProject === join(sourceReader, 'tsconfig.json'))
+    ?.workspaceImports.has('@fixture/shared'));
+  const { planWorkspaceSourceTypecheckProjects } = await import('./workspaceSourceTypecheck.mjs');
+  const plan = await planWorkspaceSourceTypecheckProjects([...producers, ...projects], cli);
+  const readers = ['dist-reader', 'source-reader'].filter(name =>
+    plan.declarationImports.get(join(root, 'packages', name))?.workspaceImports.has('@fixture/shared'));
+  assert.deepEqual(readers, ['dist-reader']);
+});
+
 test('prepared consumers reference the producer with the same workspace source resolution', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-prepared-source-reference-'));
   t.after(() => rm(root, { recursive: true, force: true }));

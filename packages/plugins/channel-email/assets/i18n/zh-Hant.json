@@ -25,5 +25,10 @@
   "channels.email.setup.authResultsDescription": "信任你的收件伺服器加入的 SPF、DKIM 和 DMARC 結果。",
   "channels.email.setup.domainsDescription": "只有這些網域的地址可以加入對話。以逗號分隔；留空則允許任何網域。",
   "channels.email.setup.historyDescription": "回覆中引用的較早郵件要保留哪些內容。",
-  "channels.email.setup.bodyFormatDescription": "回覆的撰寫格式。除非選擇純文字，否則使用 Markdown。"
+  "channels.email.setup.bodyFormatDescription": "回覆的撰寫格式。除非選擇純文字，否則使用 Markdown。",
+  "plugins.channel.email.actions.notifications.setup": "選擇電子郵件通知目標",
+  "plugins.channel.email.actions.channel.setup-v1": "設定電子郵件通道",
+  "plugins.channel.email.actions.channel.connection-test-v1": "測試電子郵件連線",
+  "plugins.channel.email.actions.channel.endpoint-resolve-v1": "尋找信箱目標",
+  "plugins.channel.email.actions.channel.principal-resolve-v1": "查詢電子郵件帳號"
 }

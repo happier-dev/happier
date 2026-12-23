@@ -23,7 +23,7 @@ export function useResource<T>(resource: WorkbenchResource<T> | null, options: R
     useEffect(() => {
         if (!resource || !canDemand) return;
         if (readmissionRevision > 0 && resource.get().status === 'failed') resource.invalidate();
-        else void resource.demand();
+        else void resource.demand({ borrow: false });
     }, [resource, canDemand, readmissionRevision]);
     return snapshot;
 }

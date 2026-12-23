@@ -18,6 +18,7 @@ function createFakePage(params: Readonly<{
   testIdCounts?: Record<string, number[]>;
   testIdVisibility?: Record<string, boolean[]>;
   onEvaluate?: () => void;
+  onClick?: (testId: string) => Promise<void> | undefined;
   evaluateResults?: unknown[];
   localStorageSnapshots?: Array<Record<string, string>>;
 }>): CreateAccountAndReachConnectMachineStatePage {
@@ -49,6 +50,7 @@ function createFakePage(params: Readonly<{
     isVisible: async () => nextVisible(key),
     click: async () => {
       clickCounts.set(key, (clickCounts.get(key) ?? 0) + 1);
+      await params.onClick?.(key);
     },
     first: () => makeLocator(key),
     get countCalls() {
@@ -366,13 +368,65 @@ describe('createAccountAndReachConnectMachineState', () => {
     const page = createFakePage({
       testIdCounts: {
         'welcome-create-account': [1, 0],
-        'home-hub': [0, 1],
+        'home-hub': [1],
+        'tabbar-tab-sessions': [1],
       },
       evaluateResults: Array.from({ length: 128 }, () => false),
     });
 
     await expect(createAccountAndReachConnectMachineState({ page })).resolves.toBeUndefined();
     expect((page.getByTestId('welcome-create-account') as FakeLocator).clickCalls).toBe(1);
+    expect((page.getByTestId('tabbar-tab-sessions') as FakeLocator).clickCalls).toBe(0);
+  });
+
+  it('lets Terminal Connect proceed on signed Account readiness before the Home hub mounts', async () => {
+    const page = createFakePage({
+      testIdCounts: {
+        'welcome-create-account': [1, 0],
+        'home-hub': [0, 1],
+        'tabbar-tab-sessions': [1],
+      },
+    });
+    const waitForSignedAccount = vi.fn(async () => {
+      expect((page.getByTestId('welcome-create-account') as FakeLocator).clickCalls).toBe(1);
+    });
+
+    const params = { page, waitForSignedAccount, requirePersistedAuthCredentials: false };
+    await createAccountAndReachConnectMachineState(params);
+
+    expect(waitForSignedAccount).toHaveBeenCalledOnce();
+    expect((page.getByTestId('tabbar-tab-sessions') as FakeLocator).clickCalls).toBe(0);
+  });
+
+  it('lets Terminal Connect proceed when sign-up completes during a stale create click', async () => {
+    const click = Promise.withResolvers<void>();
+    const signed = Promise.withResolvers<void>();
+    const page = createFakePage({
+      testIdCounts: { 'welcome-create-account': [1, 0] },
+      onClick: (testId) => {
+        if (testId !== 'welcome-create-account') return;
+        signed.resolve();
+        return click.promise;
+      },
+    });
+
+    const ready = createAccountAndReachConnectMachineState({ page, waitForSignedAccount: () => signed.promise });
+    const result = expect(ready).resolves.toBeUndefined();
+    await signed.promise;
+    click.reject(new Error('Create account control detached as signed Home mounted'));
+    await result;
+  });
+
+  it('reports the create click failure if Home has not authenticated the Account', async () => {
+    const clickError = new Error('Create account control could not be activated');
+    const signed = Promise.withResolvers<void>();
+    const page = createFakePage({
+      testIdCounts: { 'welcome-create-account': [1] },
+      onClick: () => Promise.reject(clickError),
+    });
+
+    await expect(createAccountAndReachConnectMachineState({ page, waitForSignedAccount: () => signed.promise }))
+      .rejects.toBe(clickError);
   });
 
   it('accepts the start-daemon surface as an authenticated mobile home state', async () => {

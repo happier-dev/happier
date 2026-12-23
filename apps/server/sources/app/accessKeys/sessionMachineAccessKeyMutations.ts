@@ -77,7 +77,10 @@ export interface SessionMachineBindingFacts {
 type SessionMachineBindingAdmission = Readonly<{
     state: SessionMachineBindingState;
     receipt?: SocketRpcMachineAdmissionContextV1;
+    denial?: Extract<MachineAdmission, { kind: 'denied' }>;
 }>;
+
+type SessionMachineOperationBinding = SessionMachineAccessKeyBinding & Readonly<{ rpcMethod?: string }>;
 
 /** The Session must belong to the Account and the Machine must be available. */
 export async function readSessionMachineBindingStateInTx(
@@ -90,23 +93,22 @@ export async function readSessionMachineBindingStateInTx(
 
 export async function readSessionMachineBindingAdmissionInTx(
     tx: Tx,
-    binding: SessionMachineAccessKeyBinding,
+    binding: SessionMachineOperationBinding,
     retainedAccessKeyFacts?: SessionMachineBindingFacts,
 ): Promise<SessionMachineBindingAdmission> {
-    const facts = retainedAccessKeyFacts ?? await (async () => {
-        const [session, machine] = await Promise.all([
-            tx.session.findFirst({
-                where: { id: binding.sessionId, accountId: binding.accountId },
-                select: { accountId: true, originKind: true, originRunId: true },
-            }),
-            tx.machine.findUnique({
-                where: { id: binding.machineId },
-                select: withMachineContentSelect(buildMachineAdmissionFactsSelect(binding.accountId)),
-            }).then(decodeMachineStoredContent),
-        ]);
-        return { session, machine };
-    })();
-    return resolveSessionMachineBindingAdmissionFromFactsInTx(tx, binding, facts, retainedAccessKeyFacts);
+    if (retainedAccessKeyFacts !== undefined) {
+        return resolveSessionMachineBindingAdmissionFromFactsInTx(tx, binding, retainedAccessKeyFacts, retainedAccessKeyFacts);
+    }
+    const session = await tx.session.findFirst({
+        where: { id: binding.sessionId, accountId: binding.accountId },
+        select: { accountId: true, originKind: true, originRunId: true },
+    });
+    if (!session) return { state: "missing" };
+    const machine = await tx.machine.findUnique({
+        where: { id: binding.machineId },
+        select: withMachineContentSelect(buildMachineAdmissionFactsSelect(binding.accountId)),
+    }).then(decodeMachineStoredContent);
+    return resolveSessionMachineBindingAdmissionFromFactsInTx(tx, binding, { session, machine }, undefined);
 }
 
 async function resolveSessionMachineBindingAdmissionFromFactsInTx(
@@ -118,7 +120,7 @@ async function resolveSessionMachineBindingAdmissionFromFactsInTx(
     if (facts.session?.accountId !== binding.accountId) return { state: "missing" };
     // Finite Workflow work keeps its admitted assignment. The Run owner settles
     // that authority; ordinary Sessions still use current Machine admission.
-    if (facts.session.originKind === 'run_step' && facts.session.originRunId
+    if (!binding.rpcMethod && facts.session.originKind === 'run_step' && facts.session.originRunId
         && facts.machine?.installationId && classifyMachineAvailabilityState(facts.machine) === 'available') {
         const activeAssignment = await tx.automationRunAssignment.findFirst({ where: {
             runId: facts.session.originRunId, machineId: binding.machineId,
@@ -141,21 +143,22 @@ async function resolveSessionMachineBindingAdmissionFromFactsInTx(
 /** Only the uninstalled owned predecessor tuple predates C41 installation admission. */
 async function readRequesterMachineAvailabilityInTx(
     tx: Tx,
-    binding: SessionMachineAccessKeyBinding,
+    binding: SessionMachineOperationBinding,
     machine: MachineAdmissionFacts | null,
     hasRetainedAccessKey: boolean,
 ): Promise<SessionMachineBindingAdmission> {
-    if (machine?.accountId === binding.accountId && machine.installationId === null) {
+    if (!binding.rpcMethod && machine?.accountId === binding.accountId && machine.installationId === null) {
         return { state: classifyMachineAvailabilityState(machine) === "available" ? "available" : "missing" };
     }
     const admission = await resolveMachineAdmissionFromFactsInTx(tx, machine, {
-        actorAccountId: binding.accountId, machineId: binding.machineId,
+        actorAccountId: binding.accountId, machineId: binding.machineId, rpcMethod: binding.rpcMethod,
     });
     if (admission.kind === "admitted") {
         const { kind: _kind, disconnectedDiagnostic: _diagnostic, ...receipt } = admission;
         return { state: "available", receipt };
     }
-    return { state: projectSessionMachineAccessWithdrawal(admission, hasRetainedAccessKey && machine !== null) ?? "missing" };
+    return { state: projectSessionMachineAccessWithdrawal(admission, hasRetainedAccessKey && machine !== null) ?? "missing",
+        ...(binding.rpcMethod ? { denial: admission } : {}) };
 }
 
 export async function readSessionMachineEnvelopeInTx(
@@ -292,12 +295,20 @@ export async function createSessionMachineAccessKeyInTx(
     } else if (params.admittedMachineInstallationId === undefined) {
         available = await readSessionMachineBindingStateInTx(tx, binding) === 'available';
     } else {
-        const [session, machine] = await Promise.all([
-            tx.session.findFirst({ where: { id: binding.sessionId, accountId: binding.accountId }, select: { id: true } }),
-            tx.machine.findUnique({ where: { id: binding.machineId }, select: { installationId: true, revokedAt: true, replacedByMachineId: true } }),
-        ]);
-        available = session !== null && machine?.installationId === params.admittedMachineInstallationId
-            && classifyMachineAvailabilityState(machine) === 'available';
+        const session = await tx.session.findFirst({
+            where: { id: binding.sessionId, accountId: binding.accountId },
+            select: { id: true },
+        });
+        if (!session) {
+            available = false;
+        } else {
+            const machine = await tx.machine.findUnique({
+                where: { id: binding.machineId },
+                select: { installationId: true, revokedAt: true, replacedByMachineId: true },
+            });
+            available = machine?.installationId === params.admittedMachineInstallationId
+                && classifyMachineAvailabilityState(machine) === 'available';
+        }
     }
     if (!available) {
         return { ok: false, reason: "binding-not-found" };

@@ -293,5 +293,6 @@
   "plugins.bitbucket.ui.noFiles": "未有更動檔案",
   "plugins.bitbucket.ui.noFiles.description": "Bitbucket 報告這個 PR 無變更的檔案。",
   "plugins.bitbucket.ui.fileDiffNone": "Bitbucket 沒有此檔案的差異。",
-  "plugins.bitbucket.ui.fileDiffShortened": "此差異過長，無法在此顯示。其餘內容在 Bitbucket 上。"
+  "plugins.bitbucket.ui.fileDiffShortened": "此差異過長，無法在此顯示。其餘內容在 Bitbucket 上。",
+  "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace": "準備 Bitbucket Cloud 提取要求審查工作區"
 }

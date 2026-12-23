@@ -14,7 +14,8 @@ type ConsentNotice = Readonly<{ serviceKey: string; text: string; learnMoreUrl: 
 
 /**
  * The one ask before account-status reads turn on for a service whose declaration needs consent:
- * turning on an Agent's "Show quota and account status", creating a pool, or binding a purpose.
+ * turning on an Agent's "Show quota and account status" or creating a pool, the two inputs the
+ * daemon's consent check reads.
  * Each such service's notice is asked in its own words; the result is `true` only when every one
  * is continued, or when none needs consent. "Learn more" opens the service's page and asks again,
  * so reading the page never counts as an answer; dismissing means no.

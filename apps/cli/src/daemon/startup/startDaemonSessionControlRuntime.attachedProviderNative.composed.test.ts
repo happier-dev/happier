@@ -12,6 +12,10 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/ma
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { runAgentIsolationMemberReadinessBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
 import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
+import { prepareRunnerDaemonPluginServices } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
+import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
+import { authorizeResolvedAgentNativeExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createAttachedManagedRunFixture } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
 
 it.skipIf(process.platform !== 'linux')('launches attached Pi, Codex and Side Question with the admitted guest member', async () => {
@@ -208,5 +212,69 @@ it.skipIf(process.platform !== 'linux').each([
     await fixture.cleanup();
     await machine.shutdown();
     processSpy.mockRestore(); pathSpy.mockRestore();
+  }
+}, 120_000);
+
+it.skipIf(process.platform === 'win32').each([
+  { transport: 'process', person: 'the Session’s person', placed: true },
+  { transport: 'process', person: 'another Account', placed: false },
+  { transport: 'acp', person: 'the Session’s person', placed: true },
+  { transport: 'acp', person: 'another Account', placed: false },
+] as const)('launches a Run with the key its Session set only for the Session’s person ($transport, $person)', async ({ transport, placed }) => {
+  const key = 'RUN_PROVIDER_TOKEN';
+  const machine = new ApiMachineClient('custodian-token', { id: 'machine', encryptionMode: 'plain',
+    dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, metadata: null, metadataVersion: 0,
+    daemonState: null, daemonStateVersion: 0 }, undefined, { resolveCurrentServerIdentityId: () => 'home' });
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true,
+    requesterInstallationId: async () => (await readOrCreateInstallationIdentity()).installationId,
+    browserStartup: { getApiMachineForSessions: () => machine,
+      agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: 'machine' }) } });
+  // The connected Machine client answers which Project owns the folder; this one has none.
+  vi.spyOn(machine, 'resolveProjectFiniteRuntime').mockResolvedValue({ serverId: 'home', machineId: 'machine', accountId: 'account',
+    credentials: fixture.requester!.bootstrap.credentials, serverHttpBaseUrl: 'https://home.test', operationRuntime: {}, isCurrent: async () => true } as never);
+  // The Session's own process: its launch marked this name as the person's choice.
+  vi.stubEnv(HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR, JSON.stringify([key]));
+  fixture.tracked.runnerAgentSourceCustodyV1 = fixture.context.retainedAgent.sourceCustody;
+  fixture.tracked.runnerProcessIdentity = fixture.context.runner;
+  const lifetime = new AbortController();
+  let snapshotId: string | undefined;
+  try {
+    const { installationId } = await readOrCreateInstallationIdentity();
+    const acquired = await fixture.dispatch({ kind: 'execution_run.snapshot.acquire_v1', backendTarget: { kind: 'backend', backendId: fixture.fixture.agentId },
+      nativeRequester: { kind: 'isolated', separationRequired: !placed,
+        requester: { serverId: 'home', accountId: placed ? 'account' : 'run-requester', machineId: 'machine', installationId } } });
+    if (!acquired.ok || acquired.result.kind !== 'execution_run.snapshot') throw new Error(`Missing admitted Run snapshot: ${JSON.stringify(acquired)}`);
+    snapshotId = acquired.result.snapshotId;
+    const cwd = fixture.fixture.happyHomeDir;
+    const executable = join(fixture.directory, 'native-fixture');
+    await fs.writeFile(executable, `#!/bin/sh\n[ "$${key}" = selected ] && printf selected\n`, { mode: 0o755 });
+    const services = await prepareRunnerDaemonPluginServices({ invocationId: 'session-value-run', executionRunCwd: cwd,
+      signal: lifetime.signal, local: createUnavailablePluginServices(), dispatch: async (operation, options) => {
+        const response = await fixture.dispatchRequest({ v: 1, operation,
+          context: { token: 'a'.repeat(43), sessionId: 'parent-session', executionRunSnapshotId: snapshotId } }, options?.signal);
+        if (!response.ok) throw Object.assign(new Error(response.error.message), { code: response.error.code });
+        if (response.result.kind !== 'plugin_services.result_v1') throw new Error('Missing invocation service result');
+        return decodeRunnerDaemonPluginServiceWireValueV1(response.result.value);
+      } });
+    const env = { PATH: process.env.PATH ?? '', [key]: 'selected' };
+    const launch = async () => {
+      if (transport === 'acp') {
+        const authorized = await authorizeResolvedAgentNativeExecLaunchForHost(services.exec, { command: executable, args: [], cwd, env },
+          lifetime.signal, undefined, 'acp');
+        try { return authorized.env[key]; } finally { await authorized.release(); }
+      }
+      const tool = await services.exec.systemTools.resolve({ toolId: 'fixture-runtime', purpose: 'Open the Run native process', preferredPath: executable });
+      return new TextDecoder().decode((await services.exec.run({ executable: tool.executable, args: [], cwd, env })).stdout);
+    };
+    if (placed) await expect(launch()).resolves.toBe('selected');
+    else await expect(launch()).rejects.toMatchObject({ code: 'credential_scope_denied' });
+  } finally {
+    lifetime.abort();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    if (snapshotId) await fixture.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });
+    await fixture.cleanup();
+    await machine.shutdown();
   }
 }, 120_000);

@@ -7,11 +7,13 @@ import type { NewSessionPresentationModeV1 } from '@/sync/domains/settings/regis
 import { createFriendsStackScreenOptions, createInboxStackScreenOptions } from '@/utils/navigation/createSocialStackScreenOptions';
 import { resolveNewSessionPickerRoutePresentation, resolveNewSessionPickerWebModalStyle, resolveNewSessionSecretRequirementRoutePresentation } from '@/components/sessions/new/navigation/newSessionPresentation';
 import { createSessionPageScreenOptions } from '@/components/navigation/sessionRouteScreenOptions';
-import { SessionsFallbackBackButton } from './sessionsFallbackBack';
+import type { Href } from '@/components/appShell/workspace/destinationRoute';
+import type { DestinationScreenOptions } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { RouteFallbackBackButton } from './sessionsFallbackBack';
 import { PROJECT_PAGE_ROUTE_NAMES } from '@/components/workspaceCockpit/project/projectPages';
 
 export type StackScreenOptions = Exclude<NonNullable<ComponentProps<typeof Stack.Screen>['options']>, (...args: never[]) => unknown>
-    & Pick<WebRouteModalOptions, 'webModalStyle'>;
+    & Pick<WebRouteModalOptions, 'webModalStyle'> & Pick<DestinationScreenOptions, 'headerFallbackLeft'>;
 const MAIN_TAB_STACK_SCREEN_OPTIONS = { animation: 'none' } as const;
 
 /**
@@ -43,6 +45,14 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
             headerTitle: '',
             headerBackTitle: back,
         };
+        const pageWithBack = (testID: string, fallbackHref: Href): StackScreenOptions => ({
+            ...visibleBlankBack,
+            headerLeft: ({ tintColor }) => createElement(RouteFallbackBackButton, { testID, fallbackHref, tintColor }),
+        });
+        /** The way back while the page publishes none of its own (still loading, or its item is gone). */
+        const fallbackBack = (testID: string, fallbackHref: Href): StackScreenOptions => ({
+            headerFallbackLeft: ({ tintColor }) => createElement(RouteFallbackBackButton, { testID, fallbackHref, tintColor }),
+        });
         const visibleSessionHistory: StackScreenOptions = {
             headerShown: true,
             headerTitle: t('sessionHistory.title'),
@@ -145,6 +155,7 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
                 headerBackTitle: back,
             },
             visibleBlankBack,
+            sessionsLibrary: pageWithBack('sessions-library-back', '/'),
             sessionRecent: visibleSessionHistory,
             sessionArchived: visibleSessionHistory,
             teamSessions: {
@@ -159,7 +170,7 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
                 headerBackTitle: back,
             },
             // Entity pages (a listing and an installed plugin): their own header names the plugin, so the native title stays empty.
-            pluginsDetail: visibleBlankBack,
+            pluginsDetail: pageWithBack('plugin-detail-back', '/plugins'),
             changelog: {
                 headerShown: true,
                 headerTitle: t('navigation.whatsNew'),
@@ -181,7 +192,10 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
                 headerBackTitle: back,
             },
             // The Artifact publishes its own title once known. The route only provides the way back.
-            artifactsId: visibleBlankBack,
+            artifactsId: pageWithBack('artifact-detail-back', '/artifacts'),
+            reviewsId: pageWithBack('review-detail-back', '/reviews'),
+            // A Review's file on its captured changes: the file heads itself, the bar carries Back.
+            capturedFile: pageWithBack('captured-file-back', '/reviews'),
             artifactsNew: {
                 // The action/kind chrome is distinct from the editable entity name; the route writes a Doc,
                 // so it reads as the Docs browser's own create action does.
@@ -208,6 +222,10 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
                 headerBackTitle: back,
             },
             userId: visibleBlankBack,
+            // An open Environment publishes its own Back, to the Environment list.
+            deployment: { ...visibleBlankBack, ...fallbackBack('deployment-back', '/projects/deployments') },
+            teamSetup: pageWithBack('team-setup-back', '/settings/teams'),
+            botTemplate: pageWithBack('bot-template-back', '/'),
             blankBack,
             // Its page header titles it; the stack bar carries Back, like the other New pickers.
             newPickSecretRequirement: {
@@ -232,10 +250,7 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
     })();
     const routes: Record<string, StackScreenOptions> = {
         'index': options.index,
-        'sessions': {
-            ...options.visibleBlankBack,
-            headerLeft: ({ tintColor }) => createElement(SessionsFallbackBackButton, { testID: 'sessions-library-back', tintColor }),
-        },
+        'sessions': options.sessionsLibrary,
         'inbox/index': options.inboxIndex,
         'friends/index': options.friendsIndex,
         'discussions/index': options.hiddenHeader,
@@ -276,14 +291,14 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         'projects/[workspaceRefId]/index': options.hiddenHeader,
         ...Object.fromEntries(PROJECT_PAGE_ROUTE_NAMES.map(name => [name, options.hiddenHeader])),
         // A standalone Environment page: its Project header names it, so the native bar carries only Back.
-        'deployments/[projectSourceId]': options.visibleBlankBack,
+        'deployments/[projectSourceId]': options.deployment,
         'session/recent': options.sessionRecent,
         'session/archived': options.sessionArchived,
         ...Object.fromEntries(Object.entries(createSessionPageScreenOptions()).map(([name, options]) => [`session/[id]/${name}`, options])),
         'teams/[teamId]/sessions': options.teamSessions,
         'teams/[teamId]/sign-in': options.hiddenHeader,
         // The page heads itself with the Team's lockup; the header only carries Back.
-        'teams/[teamId]/setup': options.visibleBlankBack,
+        'teams/[teamId]/setup': options.teamSetup,
         'join/[token]': options.hiddenHeader,
         // An older account QR's answer is a signed-out step; it heads itself.
         account: options.hiddenHeader,
@@ -312,8 +327,11 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         'homes/index': options.accountHomes,
         'artifacts/index': options.artifactsIndex,
         'artifacts/[id]': options.artifactsId,
+        // A Review's page is the same reader under Reviews.
+        'reviews/[id]': options.reviewsId,
+        'files/captured': options.capturedFile,
         'artifacts/new': options.artifactsNew,
-        'bot-template': options.visibleBlankBack,
+        'bot-template': options.botTemplate,
         'artifacts/edit/[id]': options.artifactsEdit,
         'friends/manage': options.friendsManage,
         'friends/search': options.friendsSearch,
@@ -324,7 +342,6 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         'new/pick/server': options.newPickerContentSized,
         'new/pick/profile-edit': options.newPicker,
         'new/pick/preview-machine': options.newPicker,
-        'new/pick/secret': options.newPicker,
         'new/pick/secret-requirement': options.newPickSecretRequirement,
         'zen/index': options.zenIndex,
         'zen/new': options.zenNew,
@@ -337,6 +354,16 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         'monitoring/index': {},
         'projects/deployments': {},
     };
+    // A titled page opened by its link has nothing behind it, so its bar leads to the page's section (Home without one).
+    // A page's own Back, and the ordinary one once there is history, come first.
+    for (const [name, route] of Object.entries(routes)) {
+        if (TAB_DESTINATION_ROUTES.has(name) || route.headerShown === false || !route.headerTitle
+            || route.headerLeft || route.headerFallbackLeft) continue;
+        const section = name.split('/', 1)[0];
+        const fallbackHref = (TAB_DESTINATION_ROUTES.has(`${section}/index`) ? `/${section}` : '/') as Href;
+        routes[name] = { ...route, headerFallbackLeft: ({ tintColor, canGoBack }) => canGoBack ? null
+            : createElement(RouteFallbackBackButton, { testID: 'route-fallback-back', fallbackHref, tintColor }) };
+    }
     for (const name of TAB_DESTINATION_ROUTES) routes[name] = { ...routes[name], ...MAIN_TAB_STACK_SCREEN_OPTIONS };
     return routes;
 }

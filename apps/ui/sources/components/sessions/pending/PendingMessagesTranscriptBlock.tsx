@@ -1,3 +1,4 @@
+import { PENDING_MESSAGE_COLLAPSED_LINES, PENDING_QUEUE_MAX_HEIGHT_PX } from './pendingQueueContentClipping';
 import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
 import { isSessionReactionWakeLocalIdV1, readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { executeSessionMessageReactionAction } from '@/components/sessions/transcript/reactions/executeSessionMessageReactionAction';
@@ -15,13 +16,14 @@ import { Platform, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
-import { useSession, useSetting } from '@/sync/domains/state/storage';
+import { storage, useSession, useSetting } from '@/sync/domains/state/storage';
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { sync } from '@/sync/sync';
 import { canSteerUserMessageNow, supportsInFlightSteerUserMessage } from '@/sync/domains/session/control/submitMode';
 import { emitSessionResumeRequest } from '@/components/sessions/model/sessionResumeRequests';
 import { derivePendingMessagesRuntimePresentation, getPendingMaterializingKey, getPendingMessageSendPresentation, sendPendingMessageWithIntent } from './pendingMessageSendActions';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { resendNewSessionFirstTurn } from './resendNewSessionFirstTurn';
 import { Modal } from '@/modal';
 import { isPrimaryModifierWebMouseEvent } from '@/keyboard/runtime';
 import { confirmPrimaryModifierConfirmationBypass } from '@/components/ui/interaction/primaryModifierConfirmationBypass';
@@ -50,6 +52,9 @@ import {
     getSessionInputFailureLabelKey,
     isAcceptedLocalPendingProjection,
     isLaunchOwnedPendingMessage,
+    isAnotherAccountsUnsentMessage,
+    isReadablePendingMessage,
+    isRetryableNewSessionFirstTurn,
     canUseDirectPendingDeliveryActions,
     canDeliverHeldInputByResume,
     isNextTurnHostInput,
@@ -237,11 +242,16 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const accountActorViewerScope = authorship.viewerScope;
     const writeClipboard = useClipboardWrite(accountActorViewerScope);
     const pendingRecoveryExecutor = React.useMemo(() => createDefaultActionExecutor(), []);
-    const queueContext = React.useMemo(() => props.pendingQueueContexts?.get(props.recipient?.runId) ?? resolvePendingMessagesPresentation(
-        props.pendingMessages.filter((message) => isPendingMessageForRecipient(message, props.recipient)),
-    ), [props.pendingQueueContexts, props.pendingMessages, props.recipient]);
+    const queueContext = React.useMemo(() => {
+        const context = props.pendingQueueContexts?.get(props.recipient?.runId);
+        const messages = context?.messages ?? props.pendingMessages.filter((message) => isPendingMessageForRecipient(message, props.recipient));
+        const readable = messages.filter((message) => isReadablePendingMessage(message, messages, accountActorViewerScope));
+        return context && readable.length === messages.length ? context : resolvePendingMessagesPresentation(readable);
+    }, [accountActorViewerScope, props.pendingQueueContexts, props.pendingMessages, props.recipient]);
     const pendingMessages = queueContext.messages;
-    const visiblePendingMessageIds = React.useMemo(() => new Set(props.pendingMessages.map((message) => message.id)), [props.pendingMessages]);
+    const visiblePendingMessageIds = React.useMemo(() => new Set(props.pendingMessages
+        .filter((message) => isReadablePendingMessage(message, props.pendingMessages, accountActorViewerScope))
+        .map((message) => message.id)), [accountActorViewerScope, props.pendingMessages]);
     const discardedMessages = React.useMemo(() => props.discardedMessages.filter((message) =>
         isPendingMessageForRecipient(message, props.recipient)
     ), [props.discardedMessages, props.recipient]);
@@ -290,37 +300,11 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         )
     );
 
-    const maxHeightSetting = useSetting('transcriptPendingQueueMaxHeightPx');
-    const maxHeightPx =
-        typeof maxHeightSetting === 'number' && Number.isFinite(maxHeightSetting)
-            ? Math.max(1, Math.trunc(maxHeightSetting))
-            : settingsDefaults.transcriptPendingQueueMaxHeightPx;
-
-    const expandedMaxHeightSetting = useSetting('transcriptPendingQueueExpandedMaxHeightPx');
-    const expandedMaxHeightPx =
-        typeof expandedMaxHeightSetting === 'number' && Number.isFinite(expandedMaxHeightSetting)
-            ? Math.max(maxHeightPx, Math.trunc(expandedMaxHeightSetting))
-            : Math.max(maxHeightPx, settingsDefaults.transcriptPendingQueueExpandedMaxHeightPx);
-
-    const collapseThresholdCharsSetting = useSetting('transcriptPendingMessageCollapseThresholdChars');
-    const collapseThresholdChars =
-        typeof collapseThresholdCharsSetting === 'number' && Number.isFinite(collapseThresholdCharsSetting)
-            ? Math.max(0, Math.trunc(collapseThresholdCharsSetting))
-            : settingsDefaults.transcriptPendingMessageCollapseThresholdChars;
-
-    const collapsedLinesSetting = useSetting('transcriptPendingMessageCollapsedLines');
-    const collapsedLines =
-        typeof collapsedLinesSetting === 'number' && Number.isFinite(collapsedLinesSetting)
-            ? Math.max(1, Math.trunc(collapsedLinesSetting))
-            : settingsDefaults.transcriptPendingMessageCollapsedLines;
-
-    // The recycler measures mounted rows for drag geometry. This estimate seeds the initial
-    // scroll extent and the block's viewport height before that measurement arrives.
-    const reorderRowHeightSetting = useSetting('transcriptPendingQueueReorderRowHeightPx');
-    const reorderEstimatedRowHeightPx =
-        typeof reorderRowHeightSetting === 'number' && Number.isFinite(reorderRowHeightSetting)
-            ? Math.max(24, Math.trunc(reorderRowHeightSetting))
-            : settingsDefaults.transcriptPendingQueueReorderRowHeightPx;
+    const maxHeightPx = PENDING_QUEUE_MAX_HEIGHT_PX;
+    const expandedMaxHeightPx = 520;
+    const collapseThresholdChars = 160;
+    const collapsedLines = PENDING_MESSAGE_COLLAPSED_LINES;
+    const reorderEstimatedRowHeightPx = 72;
 
     const pendingQueueDeliveryTimingSetting = useSetting('sessionPendingQueueDeliveryTiming');
     const pendingQueueDeliveryTiming =
@@ -511,16 +495,27 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const handleRetrySend = React.useCallback(async (message: PendingMessage) => {
         await runPendingDeliveryAction(message, async () => {
             try {
+                if (isRetryableNewSessionFirstTurn(message)) {
+                    const scope = accountActorViewerScope;
+                    if (!scope || isAnotherAccountsUnsentMessage(message, scope)) return;
+                    await resendNewSessionFirstTurn({ sessionId: props.sessionId, scope, message, executor: pendingRecoveryExecutor });
+                    return;
+                }
                 await executePendingRecovery('session.pending.retry', message);
             } catch (e) {
                 Modal.alert(t('common.error'), e instanceof Error ? e.message : t('session.pendingMessages.errors.sendFailed'));
             }
         });
-    }, [executePendingRecovery, runPendingDeliveryAction]);
+    }, [accountActorViewerScope, executePendingRecovery, pendingRecoveryExecutor, props.sessionId, runPendingDeliveryAction]);
 
     const handleRemoveDelivery = React.useCallback(async (message: PendingMessage, primaryModifier = false) => {
+        // Only this notice goes away: nothing is queued at the Home, and the Session's draft keeps the text.
+        if (isRetryableNewSessionFirstTurn(message)) {
+            if (!isAnotherAccountsUnsentMessage(message, accountActorViewerScope)) storage.getState().removePendingMessage(props.sessionId, message.id);
+            return;
+        }
         await runPendingDeliveryAction(message, () => handleRemove(message, primaryModifier));
-    }, [handleRemove, runPendingDeliveryAction]);
+    }, [accountActorViewerScope, handleRemove, props.sessionId, runPendingDeliveryAction]);
 
     const handleMarkDeliveryHandled = React.useCallback(async (message: PendingMessage) => {
         await runPendingDeliveryAction(message, async () => {
@@ -650,6 +645,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             && !isLaunchOwnedPendingMessage(message)
             && !isAcceptedLocalPendingProjection(message);
         const deliveryBlockedPresentation = visualState.deliveryBlockedPresentation ?? null;
+        const retryableFirstTurn = isRetryableNewSessionFirstTurn(message);
         const providerDeliveryLabelKey = session && visualState.kind === 'delivering'
             ? resolvePendingDeliveryLabelKeyForSession({
                 session,
@@ -689,7 +685,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 : visualState.kind === 'blocked'
                     ? t('session.pendingMessages.deliveryStatus.blocked')
                     : visualState.kind === 'send_failed'
-                        ? t('session.pendingMessages.errors.sendFailed')
+                        ? t((retryableFirstTurn ? deliveryBlockedPresentation?.labelKey : null)
+                            ?? 'session.pendingMessages.errors.sendFailed')
                     : visualState.kind === 'cancelling'
                         ? t('common.remove')
                     : visualState.kind === 'cancel_failed'
@@ -736,6 +733,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         const blockedDeliveryLabel = presentation.statesBlockedReason && deliveryBlockedPresentation
             ? deliveryBlockedPresentation.message ?? t(deliveryBlockedPresentation.labelKey)
             : null;
+        // A message that wasn't sent needs the person, so its reason reads whole instead of on one line.
+        const statesWholeReason = visualState.kind === 'send_failed' && blockedDeliveryLabel !== null;
+        const blockedDeliveryTestID = deliveryBlockedPresentation?.isUnknown
+            ? `pendingMessages.unknownDeliveryStatus:${message.id}` : `pendingMessages.blockedDeliveryReason:${message.id}`;
         // A block the start-failure banner states keeps "Queued" on the line; assistive tech still hears that cause here.
         const startFailureCauseLabel = deliveryBlockedPresentation?.statedByStartFailure ? deliveryBlockedPresentation.message : null;
         const deliveryStateAccessibilityLabel = [deliveryStateLabel, blockedDeliveryLabel ?? startFailureCauseLabel, queuedReasonLabel]
@@ -782,7 +783,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 	            } else if (isCancellationState) {
 	                items.push({ id: 'remove', title: t('common.remove'), icon: 'trash', disabled: deliveryActionBusy });
 	            } else if (visualState.kind === 'send_failed') {
-	                items.push({ id: 'retrySend', title: t('session.pendingMessages.actions.retryDelivery'), icon: 'arrow-clockwise', disabled: deliveryActionBusy });
+	                items.push({ id: 'retrySend', title: t(retryableFirstTurn ? 'session.pendingMessages.actions.sendAgain'
+                        : 'session.pendingMessages.actions.retryDelivery'), icon: 'arrow-clockwise',
+                        disabled: deliveryActionBusy || (retryableFirstTurn && !accountActorViewerScope),
+                        ...(retryableFirstTurn ? { menuOnly: true } : {}) });
 	                items.push({ id: 'remove', title: t('common.remove'), icon: 'trash', disabled: deliveryActionBusy });
 	            } else if (hasDurableOutboxOperation) {
 	                items.push({ id: 'remove', title: t('common.remove'), icon: 'trash', disabled: deliveryActionBusy });
@@ -820,7 +824,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 	                });
 	            }
 	            items.splice(forwardAt, 0, ...forward);
-	            return items;
+	            // Only its delivery can change: the approval's own "Send again" is the way to repeat it.
+	            return presentation.approvalResult
+	                ? items.filter(item => item.id !== 'edit' && item.id !== 'remove' && item.id !== 'sendAsNew') : items;
 	        })();
 	        const menuItems = toPendingRowMenuItems(rowActions, theme.colors.text.secondary);
 	        const runRowAction = async (itemId: string, primaryModifier?: boolean) => {
@@ -839,7 +845,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             if (itemId === 'openDraft' && launchFailedDraftId) handleOpenLaunchDraft(launchFailedDraftId);
             if (itemId === 'edit') await handleEdit(message);
             if (itemId === 'remove') {
-                if (usesDeliveryResolutionActions) {
+                if (usesDeliveryResolutionActions || retryableFirstTurn) {
                     await handleRemoveDelivery(message, primaryModifier);
         } else {
                     await handleRemove(message, primaryModifier);
@@ -1001,7 +1007,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         </PendingUtteranceSurface>
 
                         <View style={[styles.pendingStatusRow, hostStatusInline ? styles.hostInlineStatusRow
-                            : isHostFollowInput ? styles.hostStatusRow : null]}>
+                            : isHostFollowInput ? styles.hostStatusRow : null,
+                            statesWholeReason ? styles.wholeReasonRow : null]}>
                             {followInput ? <TranscriptFollowSourceAction followInput={followInput} serverId={props.serverId}
                                 testID={`pendingMessages.followSourceOpen:${message.id}`} style={styles.hostSourceAction} /> : null}
                             {isWeb && presentation.canMutate ? (
@@ -1037,6 +1044,18 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                     })}
                                 </View>
                             ) : null}
+                            {retryableFirstTurn && presentation.canMutate && accountActorViewerScope ? (
+                                <HappierPressable
+                                    testID={`pendingMessages.retrySend:${message.id}`}
+                                    accessibilityRole="button"
+                                    disabled={deliveryActionBusy}
+                                    onPress={() => void runRowAction('retrySend')}
+                                >
+                                    <Text style={{ color: theme.colors.text.link, ...Typography.variant('meta', 'semiBold') }}>
+                                        {t('session.pendingMessages.actions.sendAgain')}
+                                    </Text>
+                                </HappierPressable>
+                            ) : null}
                             {/* The status reads at the row's edge; actions reveal to its left (owner 11-15). */}
                             {isHostOnboarding ? null : <View
                                 testID={`pendingMessages.pendingAffordance:${message.id}`}
@@ -1045,6 +1064,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 {...(!isWeb ? { pointerEvents: 'none' as const } : null)}
                                 style={[
                                     styles.pendingAffordanceChip,
+                                    statesWholeReason ? styles.wholeReason : null,
                                     isWeb ? { pointerEvents: 'none' as const } : null,
                                 ]}
                             >
@@ -1059,22 +1079,31 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 ) : (
                                     <Icon name={visualState.iconName} size={PENDING_AFFORDANCE_ICON_SIZE_PX} color={theme.colors.text.secondary} />
                                 )}
-                                <Text
-                                    testID={`pendingMessages.pendingAffordanceLabel:${message.id}`}
-                                    style={[styles.pendingAffordanceText, { color: theme.colors.text.secondary }]}
-                                >
-                                    {deliveryStateLabel}
-                                </Text>
-                                {blockedDeliveryLabel ? <>
-                                    <Text style={[styles.pendingAffordanceText, { color: theme.colors.text.secondary }]}>·</Text>
-                                    <Text
-                                        testID={deliveryBlockedPresentation?.isUnknown ? `pendingMessages.unknownDeliveryStatus:${message.id}` : `pendingMessages.blockedDeliveryReason:${message.id}`}
-                                        numberOfLines={1}
-                                        style={[styles.pendingAffordanceReasonText, { color: theme.colors.text.secondary }]}
-                                    >
-                                        {blockedDeliveryLabel}
+                                {statesWholeReason ? (
+                                    // One text, so the reason follows its state and wraps with it on a phone.
+                                    <Text style={[styles.wholeReasonText, { color: theme.colors.text.secondary }]}>
+                                        <Text testID={`pendingMessages.pendingAffordanceLabel:${message.id}`}>{deliveryStateLabel}</Text>
+                                        {' · '}
+                                        <Text testID={blockedDeliveryTestID}>{blockedDeliveryLabel}</Text>
                                     </Text>
-                                </> : null}
+                                ) : <>
+                                    <Text
+                                        testID={`pendingMessages.pendingAffordanceLabel:${message.id}`}
+                                        style={[styles.pendingAffordanceText, { color: theme.colors.text.secondary }]}
+                                    >
+                                        {deliveryStateLabel}
+                                    </Text>
+                                    {blockedDeliveryLabel ? <>
+                                        <Text style={[styles.pendingAffordanceText, { color: theme.colors.text.secondary }]}>·</Text>
+                                        <Text
+                                            testID={blockedDeliveryTestID}
+                                            numberOfLines={1}
+                                            style={[styles.pendingAffordanceReasonText, { color: theme.colors.text.secondary }]}
+                                        >
+                                            {blockedDeliveryLabel}
+                                        </Text>
+                                    </> : null}
+                                </>}
                             </View>}
                         </View>
                     </View>
@@ -1102,6 +1131,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         handleMarkDeliveryHandled,
         handleRemove,
         handleRemoveDelivery,
+        handleRetrySend,
         handleDismissDelivery,
         handleSendAsNew,
         handleSendNow,
@@ -1752,6 +1782,10 @@ const styles = StyleSheet.create((theme) => ({
         maxWidth: '100%',
         gap: theme.space.s8,
     },
+    // On a phone the reason wraps, and the action drops below it when both don't fit.
+    wholeReasonRow: { flexWrap: 'wrap-reverse', justifyContent: 'flex-end' },
+    wholeReason: { alignItems: 'flex-start', maxWidth: '100%' },
+    wholeReasonText: { ...Typography.variant('meta'), flexShrink: 1, minWidth: 0 },
     // A notice carries the transcript's row rhythm as space below it; its delivery mark reads as that row's
     // own caption, not as the heading of the next one.
     // It starts under the notice's own words (past its glyph column); its status reads at the queue's edge.

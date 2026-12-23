@@ -9,6 +9,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { WidgetAddSection } from '../add/widgetAddModel';
+import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import { requireLocalWidgetSetup } from '@/dev/testkit/fixtures/widgetSetupFixtures';
 
 /**
@@ -316,13 +317,26 @@ describe('widget definition flows', () => {
             freshness: 'fresh', reachability: 'reachable', loading: 'idle', incomplete: false });
         const actions = createSessionBoardActionsPort({ serverId, sessionId: session.id });
         const candidates = selectWidgetCandidates(projection);
-        function Gallery() {
+        function Gallery(props: Readonly<{ pluginRuntime?: SessionPluginRuntimeState }>) {
             const controller = useSessionBoardController({ serverId, sessionId: session.id, actions, binding: { status: 'ready', snapshot },
                 installedWidgetsAvailable: true });
             return React.createElement(BoardWidgetAddPopover, { open: true, anchorRef: React.createRef<import('react-native').View>(),
-                onRequestClose: () => {}, controller, sessionId: session.id, session, candidates, testID: 'previewBoard' });
+                onRequestClose: () => {}, controller, sessionId: session.id, session, candidates, testID: 'previewBoard', ...props });
         }
         try {
+            // A Session whose plugins are not read yet, or cannot be, says so beside the built-in widgets.
+            const runtime = (phase: SessionPluginRuntimeState['phase'], unavailableReasonCode?: string): SessionPluginRuntimeState => ({
+                pluginUiProjection: null, pluginBrowserProjection: null, phase, interactionEnabled: phase === 'current', machineId: 'session-machine',
+                serverId, platform: 'web', accountLifetime: null, unavailableReasonCode });
+            const waiting = await renderScreen(React.createElement(Gallery, { pluginRuntime: runtime('establishing') }));
+            try {
+                expect(waiting.findByTestId('previewBoard.pending.plugins')).not.toBeNull();
+                expect(waiting.findByTestId('previewBoard.pending.plugins.reason')).toBeNull();
+                await waiting.update(React.createElement(Gallery, { pluginRuntime: runtime('unavailable', 'plugin_daemon_unavailable') }));
+                expect(waiting.findByTestId('previewBoard.pending.plugins.reason')).not.toBeNull();
+                await waiting.update(React.createElement(Gallery, { pluginRuntime: runtime('current') }));
+                expect(waiting.findByTestId('previewBoard.pending.plugins')).toBeNull();
+            } finally { await waiting.unmount(); }
             const screen = await renderScreen(React.createElement(AppShellPluginUiProjectionValueProvider, { value: {
                 pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: false, machineId: 'app-machine',
                 serverId, platform: 'web', reloadConnectedAccountProjection: () => {}, accountLifetime: captureActiveServerAccountScopeLifetime(), clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
@@ -1191,17 +1205,15 @@ describe('widget definition flows', () => {
             const artifactId = harness.artifacts(serverId).list().at(-1)!.id;
             harness.answer(serverId, `GET /v1/public-shares?subjectKind=artifact&subjectId=${artifactId}`, { body: { publicShares: [] } });
             await screen.pressByTestIdAsync('copyHandoff.share:document-share-public-link');
-            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-create'), screen.getTextContent()).not.toBeNull());
-            await screen.pressByTestIdAsync('session-public-link-create');
-            await screen.pressByTestIdAsync('session-public-link-options-cancel');
+            // The Link tab opens on the link's setup; opening it publishes nothing.
+            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-options'), screen.getTextContent()).not.toBeNull());
             expect(harness.requestsFor('/v1/public-shares').filter(request => request.input)).toHaveLength(0);
             const createdArtifacts = 1;
             expect(harness.requestsFor('/v1/artifacts').filter(request => request.input)).toHaveLength(createdArtifacts);
             expect(harness.artifacts(serverId).list()).toHaveLength(createdArtifacts);
             const foreignHome = await harness.addHome({ name: 'Foreign Home', serverUrl: 'https://foreign-home.example', accountId: 'account-b' });
             storage.setState({ profileScope: { serverId: foreignHome, accountId: 'account-b' }, settingsScope: { serverId: foreignHome, accountId: 'account-b' } });
-            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-create')).not.toBeNull());
-            await screen.pressByTestIdAsync('session-public-link-create');
+            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-options-create')).not.toBeNull());
             await screen.pressByTestIdAsync('session-public-link-options-create');
             await vi.waitFor(() => expect(screen.findByTestId('session-public-link-mutation-error')).not.toBeNull());
             await screen.pressByTestIdAsync('session-public-link-options-create');

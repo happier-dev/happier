@@ -25,6 +25,8 @@ use tauri_plugin_http::reqwest::{
 };
 use tokio::sync::oneshot;
 
+use crate::home_certificate::{HomeCertificates, ADMISSION_HEADER};
+
 /// The largest declared body returned inside the fetch frame. Bigger or undeclared bodies stream,
 /// so a download keeps incremental delivery and progress, and its consumer keeps its own size
 /// bound, instead of the main process buffering the whole body first. API responses at boot are
@@ -63,6 +65,8 @@ struct RequestFrameHead {
     request_id: u64,
     #[serde(flatten)]
     config: ClientConfig,
+    #[serde(default)]
+    certificate_lease: Option<String>,
 }
 
 /// The request frame's bytes. The custom-protocol IPC delivers them raw; its postMessage fallback
@@ -77,15 +81,15 @@ fn request_frame_bytes(body: &InvokeBody) -> Result<std::borrow::Cow<'_, [u8]>, 
 }
 
 /// Decodes `[u32 LE head length][head JSON][body bytes]`; an empty body is no body.
-fn decode_request_frame(frame: &[u8]) -> Result<(u64, ClientConfig), String> {
+fn decode_request_frame(frame: &[u8]) -> Result<RequestFrameHead, String> {
     let malformed = || "desktop_http_fetch received a malformed request frame".to_owned();
     let head_length = frame.get(..4).and_then(|bytes| <[u8; 4]>::try_from(bytes).ok()).ok_or_else(malformed)?;
     let body_start = 4_usize.checked_add(u32::from_le_bytes(head_length) as usize).ok_or_else(malformed)?;
     let head = frame.get(4..body_start).ok_or_else(malformed)?;
-    let RequestFrameHead { request_id, mut config } = serde_json::from_slice(head).map_err(|error| error.to_string())?;
+    let mut head: RequestFrameHead = serde_json::from_slice(head).map_err(|error| error.to_string())?;
     let body = &frame[body_start..];
-    config.data = (!body.is_empty()).then(|| body.to_vec());
-    Ok((request_id, config))
+    head.config.data = (!body.is_empty()).then(|| body.to_vec());
+    Ok(head)
 }
 
 #[derive(Debug, Serialize)]
@@ -117,6 +121,7 @@ struct Clients {
 #[derive(Default)]
 pub struct DesktopHttp {
     clients: OnceLock<Result<Clients, String>>,
+    certificate_local: OnceLock<Result<reqwest::Client, String>>,
     requests: Mutex<HashMap<RequestKey, InFlight>>,
 }
 
@@ -170,7 +175,7 @@ fn is_forbidden_header(name: &HeaderName) -> bool {
     }
 }
 
-fn request_headers(
+pub(crate) fn request_headers(
     raw: Vec<(String, String)>,
     method: &Method,
     has_body: bool,
@@ -179,7 +184,7 @@ fn request_headers(
     let mut headers = HeaderMap::new();
     for (name, value) in raw {
         let name = HeaderName::from_str(&name).map_err(|error| error.to_string())?;
-        if is_forbidden_header(&name) {
+        if is_forbidden_header(&name) || name.as_str() == ADMISSION_HEADER {
             continue;
         }
         headers.append(name, HeaderValue::from_str(&value).map_err(|error| error.to_string())?);
@@ -248,6 +253,16 @@ impl DesktopHttp {
         self.clients.get_or_init(build_clients).as_ref().map_err(Clone::clone)
     }
 
+    fn certificate_local(&self) -> Result<&reqwest::Client, String> {
+        self.certificate_local.get_or_init(|| reqwest::Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .gzip(true)
+            .brotli(true)
+            .build().map_err(|error| format!("desktop certificate transport unavailable: {error}"))
+        ).as_ref().map_err(Clone::clone)
+    }
+
     fn requests(&self) -> std::sync::MutexGuard<'_, HashMap<RequestKey, InFlight>> {
         // A panic while holding the map cannot leave it inconsistent: every update is one insert
         // or remove.
@@ -259,27 +274,34 @@ impl DesktopHttp {
         key: RequestKey,
         origin: Option<&str>,
         config: ClientConfig,
+        certificate: Option<(&HomeCertificates, &str)>,
     ) -> Result<Vec<u8>, String> {
         let ClientConfig { method, url, headers, data, max_redirections } = config;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(format!("desktop HTTP supports http and https only, not {}", url.scheme()));
         }
         let method = Method::from_bytes(method.as_bytes()).map_err(|error| error.to_string())?;
-        let headers = request_headers(headers, &method, data.is_some(), origin)?;
-        let clients = self.clients()?;
-        let client = if max_redirections == Some(0) { &clients.manual } else { &clients.follow };
-        let mut request = client.request(method.clone(), url).headers(headers);
-        if let Some(data) = data {
-            request = request.body(data);
-        }
-
+        let mut headers = request_headers(headers, &method, data.is_some(), origin)?;
         let (cancel, mut cancelled) = oneshot::channel();
         self.requests().insert(key.clone(), InFlight { _cancel: cancel, pending_body: None });
 
         let exchange = async {
+            let (client, dial_url) = if let Some((certificates, handle)) = certificate {
+                let dial = certificates.dial(&key.0, handle, &url).await.map_err(str::to_owned)?;
+                let mut capability = HeaderValue::from_str(&dial.capability).map_err(|_| "client_certificate_unavailable")?;
+                capability.set_sensitive(true);
+                headers.insert(ADMISSION_HEADER, capability);
+                (self.certificate_local()?, dial.url)
+            } else {
+                let clients = self.clients()?;
+                (if max_redirections == Some(0) { &clients.manual } else { &clients.follow }, url.clone())
+            };
+            let mut request = client.request(method.clone(), dial_url).headers(headers);
+            if let Some(data) = data { request = request.body(data); }
             let response = request.send().await.map_err(report_request_error)?;
             let streamed = !body_is_inline(&method, response.status().as_u16(), response.content_length());
-            let head = response_head(&response, streamed)?;
+            let mut head = response_head(&response, streamed)?;
+            if certificate.is_some() { head.url = url.into(); }
             if streamed {
                 return Ok(Fetched::Streamed(encode_frame(&head, &[])?, response));
             }
@@ -368,12 +390,14 @@ fn resolve_request_origin(
 pub async fn desktop_http_fetch<R: Runtime>(
     webview: Webview<R>,
     http: State<'_, DesktopHttp>,
+    certificates: State<'_, HomeCertificates>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Response, String> {
-    let (request_id, client_config) = decode_request_frame(&request_frame_bytes(request.body())?)?;
+    let RequestFrameHead { request_id, config, certificate_lease } = decode_request_frame(&request_frame_bytes(request.body())?)?;
     // Same Origin the renderer's own document has, as a browser fetch would send.
     let origin = resolve_request_origin(request.headers(), || webview.url().ok());
-    let frame = http.fetch(request_key(&webview, request_id), origin.as_deref(), client_config).await?;
+    let certificate = certificate_lease.as_deref().map(|lease| (certificates.inner(), lease));
+    let frame = http.fetch(request_key(&webview, request_id), origin.as_deref(), config, certificate).await?;
     Ok(Response::new(frame))
 }
 
@@ -455,10 +479,10 @@ mod tests {
         let (url, server) = serve_once(b"HTTP/1.1 204 No Content\r\n\r\n".to_vec());
         let body = [0_u8, 255, 10, 13, 128];
         let frame = request_frame(serde_json::json!({ "requestId": 7, "method": "PUT", "url": url, "headers": [] }), &body);
-        let (request_id, config) = decode_request_frame(&request_frame_bytes(&InvokeBody::Raw(frame)).expect("raw")).expect("decode");
+        let RequestFrameHead { request_id, config, .. } = decode_request_frame(&request_frame_bytes(&InvokeBody::Raw(frame)).expect("raw")).expect("decode");
         assert_eq!(request_id, 7);
         let http = DesktopHttp::default();
-        tauri::async_runtime::block_on(http.fetch(("main".into(), request_id), None, config)).expect("fetch");
+        tauri::async_runtime::block_on(http.fetch(("main".into(), request_id), None, config, None)).expect("fetch");
         let request = server.join().expect("server");
         assert!(request.to_lowercase().contains("content-length: 5"));
         assert!(request.ends_with(&*String::from_utf8_lossy(&body)), "the body bytes reach the server unchanged");
@@ -468,7 +492,7 @@ mod tests {
     fn request_frames_decode_from_both_ipc_forms_and_refuse_truncation() {
         let frame = request_frame(serde_json::json!({ "requestId": 3, "method": "GET", "url": "https://example.test/", "maxRedirections": 0 }), b"");
         let json = InvokeBody::Json(serde_json::to_value(&frame).expect("json array"));
-        let (request_id, config) = decode_request_frame(&request_frame_bytes(&json).expect("json")).expect("decode");
+        let RequestFrameHead { request_id, config, .. } = decode_request_frame(&request_frame_bytes(&json).expect("json")).expect("decode");
         assert_eq!((request_id, config.data, config.max_redirections), (3, None, Some(0)));
         assert!(decode_request_frame(&frame[..frame.len() - 1]).is_err());
         assert!(decode_request_frame(&[1, 0]).is_err());
@@ -480,7 +504,7 @@ mod tests {
             b"HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n{\"ok\":true}".to_vec(),
         );
         let http = DesktopHttp::default();
-        let frame = tauri::async_runtime::block_on(http.fetch(("main".into(), 1), Some("tauri://localhost"), config(&url)))
+        let frame = tauri::async_runtime::block_on(http.fetch(("main".into(), 1), Some("tauri://localhost"), config(&url), None))
             .expect("fetch");
         let (head, body) = decode(&frame);
         assert_eq!(head["status"], 201);
@@ -502,7 +526,7 @@ mod tests {
         );
         let http = DesktopHttp::default();
         let key: RequestKey = ("main".into(), 7);
-        let frame = tauri::async_runtime::block_on(http.fetch(key.clone(), None, config(&url))).expect("fetch");
+        let frame = tauri::async_runtime::block_on(http.fetch(key.clone(), None, config(&url), None)).expect("fetch");
         let (head, body) = decode(&frame);
         assert_eq!(head["streamed"], true);
         assert!(body.is_empty());
@@ -532,7 +556,7 @@ mod tests {
         let (url, server) = serve_once(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\nabc\r\n".to_vec());
         let http = DesktopHttp::default();
         let key: RequestKey = ("main".into(), 9);
-        tauri::async_runtime::block_on(http.fetch(key.clone(), None, config(&url))).expect("fetch");
+        tauri::async_runtime::block_on(http.fetch(key.clone(), None, config(&url), None)).expect("fetch");
         http.cancel(&key);
         let outcome = tauri::async_runtime::block_on(http.read_body(key, |_| Ok(())));
         assert!(outcome.is_err());
@@ -687,7 +711,7 @@ mod tests {
         key: RequestKey,
         cfg: ClientConfig,
     ) -> (serde_json::Value, Vec<u8>) {
-        let frame = tauri::async_runtime::block_on(http.fetch(key.clone(), None, cfg)).expect("fetch");
+        let frame = tauri::async_runtime::block_on(http.fetch(key.clone(), None, cfg, None)).expect("fetch");
         let (head, body) = decode(&frame);
         if head["streamed"] == true {
             assert!(body.is_empty());
@@ -852,7 +876,7 @@ mod tests {
             data: None,
             max_redirections: None,
         };
-        let frame = tauri::async_runtime::block_on(http.fetch(("main".into(), 104), None, cfg))
+        let frame = tauri::async_runtime::block_on(http.fetch(("main".into(), 104), None, cfg, None))
             .expect("HEAD fetch");
         let (head, body) = decode(&frame);
         assert_eq!(head["status"], 200);

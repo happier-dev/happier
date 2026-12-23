@@ -136,6 +136,9 @@ function useBoardStore(bodyDemand = 'headers') {
             });
             let refresh: (() => void) | null = null;
             mounted = { ...domain, isCurrent: shouldContinue, retain(demand) {
+                // Another reader of a held demand shares its answer, a failure included: a page that swaps its
+                // loading and failed scenes would otherwise read again on every swap. Retry and reconnect re-read.
+                const held = domain.isDemanded(demand);
                 const release = domain.retainView(() => {
                     let inventoryRequired = false;
                     const invalidation = new InvalidateSync(async () => {
@@ -149,11 +152,11 @@ function useBoardStore(bodyDemand = 'headers') {
                         invalidation.invalidate();
                     };
                     refresh = () => invalidate(false);
-                    // Existing Artifact socket and catch-up materialization own publication; observe their projection.
+                    // Existing Artifact socket and catch-up materialization own publication; observe only the work-board projection.
                     const unsubscribeArtifacts = storage.subscribe((state, previous) => {
-                        if (!shouldContinue() || state.artifacts === previous.artifacts) return;
-                        const nextArtifacts = state.artifacts;
-                        const prevArtifacts = previous.artifacts;
+                        if (!shouldContinue() || state.artifactWorkBoardArtifacts === previous.artifactWorkBoardArtifacts) return;
+                        const nextArtifacts = state.artifactWorkBoardArtifacts;
+                        const prevArtifacts = previous.artifactWorkBoardArtifacts;
                         const changedBoards: string[] = [];
                         const changedHeaders: Parameters<typeof domain.applyArtifactHeaders>[0][number][] = [];
                         const observed = new Map<string, Readonly<{ headerVersion: number; bodyVersion: number }>>();
@@ -191,7 +194,7 @@ function useBoardStore(bodyDemand = 'headers') {
                             domain.invalidateBodies(changedBoards, observed);
                             invalidate(structural);
                         }
-                    }, { artifacts: true });
+                    }, { artifactWorkBoardArtifacts: true });
                     // Board changes made while the socket was down reach `storage.artifacts` through the changes
                     // catch-up above; a reconnect re-reads only a read that did not succeed.
                     const unsubscribeReconnect = apiSocket.onReconnected(() => {
@@ -200,7 +203,7 @@ function useBoardStore(bodyDemand = 'headers') {
                     });
                     return () => { invalidation.stop(); refresh = null; unsubscribeArtifacts(); unsubscribeReconnect(); };
                 }, demand);
-                refresh?.();
+                if (!held) refresh?.();
                 return release;
             } };
             byCredentials.set(credentials, mounted);

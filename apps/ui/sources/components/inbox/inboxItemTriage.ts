@@ -72,6 +72,7 @@ async function requestNoticeReminder(entry: InboxModel['accountNotices'][number]
     const spec = getActionSpec(INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1);
     return new Promise(resolve => {
         const form = createActionInputForm({
+            hostAction: true,
             presentation: { title: t('sessionsList.reminders.title'), description: null,
                 inputHints: { ...spec.inputHints, title: t('sessionsList.reminders.title'), description: undefined,
                     fields: spec.inputHints?.fields.filter(field => field.path === 'remindAt') ?? [] } },

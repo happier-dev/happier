@@ -121,8 +121,8 @@ describe('buildModelCatalogRows', () => {
     });
   });
 
-  it('advertises only published built-in packs during normal catalog discovery', () => {
-    const result = buildModelCatalogRows({ statuses: [], selectedSttPackId: null, selectedTtsPackId: null });
+  it.each([false, true])('advertises only published built-in packs while status is unavailable: %s', statusUnavailable => {
+    const result = buildModelCatalogRows({ statuses: [], statusUnavailable, selectedSttPackId: null, selectedTtsPackId: null });
     const catalogSttIds = listModelPackCatalogEntries('stt_sherpa')
       .filter((entry) => entry.publicationStatus === 'published')
       .map((entry) => entry.packId)
@@ -290,6 +290,16 @@ describe('buildModelCatalogRows', () => {
     expect(row.lastError).toBe('boom');
     expect(row.canInstall).toBe(true);
     expect(row.canRemove).toBe(true);
+  });
+
+  it('maps a requester-cancelled install to a stopped row that can be resumed or discarded', () => {
+    const sttPack = listModelPackCatalogEntries('stt_sherpa')[0]!.packId;
+    const row = buildModelCatalogRows({
+      statuses: [status(sttPack, { installState: 'error', lastError: 'inference_install_cancelled' })],
+      selectedSttPackId: null,
+      selectedTtsPackId: null,
+    }).stt.find((candidate) => candidate.packId === sttPack)!;
+    expect(row).toMatchObject({ state: 'stopped', canInstall: true, canRemove: true });
   });
 
   it('keeps retry and remove available after a failed reinstall retains live bytes', () => {

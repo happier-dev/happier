@@ -25,7 +25,9 @@ export type SessionCockpitChromeRegistration = Readonly<{
 
 type SessionCockpitChromeRegister = (registration: SessionCockpitChromeRegistration) => () => void;
 type SessionCockpitBottomChromeHeightSetter = (height: number) => void;
-type SessionCockpitComposerChromeMeasurement = Readonly<{ height: number; topFromBottom: number; rightInset: number }>;
+/** `centred`: the rectangle is a whole band whose composer stands centred in it, up to the reading width. */
+export type SessionCockpitComposerRect = FrameRect & Readonly<{ centred: boolean }>;
+type SessionCockpitComposerChromeMeasurement = Readonly<{ height: number; topFromBottom: number; rightInset: number; rect: SessionCockpitComposerRect | null }>;
 type SessionCockpitComposerChromeReporter = (id: string, measurement: SessionCockpitComposerChromeMeasurement | null) => void;
 
 /**
@@ -139,8 +141,11 @@ const SessionCockpitTranscriptBottomClearanceReporterContext = React.createConte
  * after their last row; a Session's transcript and composer keep their place under the dock, so it never joins
  * the floating band above the bar.
  */
-const SessionCockpitPageFloatingCoverContext = React.createContext(0);
-const SessionCockpitPageFloatingCoverReporterContext = React.createContext<SessionCockpitFloatingBottomChromeReporter>(() => {});
+type PageFloatingCover = Readonly<{ cover: number; reach: number }>;
+type PageFloatingCoverReporter = (producer: string, value: PageFloatingCover) => void;
+const NO_PAGE_COVER: PageFloatingCover = Object.freeze({ cover: 0, reach: 0 });
+const SessionCockpitPageFloatingCoverContext = React.createContext<PageFloatingCover>(NO_PAGE_COVER);
+const SessionCockpitPageFloatingCoverReporterContext = React.createContext<PageFloatingCoverReporter>(() => {});
 /**
  * The composer band that floats **above** the bottom chrome, published separately from it.
  *
@@ -155,6 +160,9 @@ const SessionCockpitComposerChromeHeightContext = React.createContext(0);
 const SessionCockpitComposerChromeTopContext = React.createContext(0);
 /** Where the session column ends: the composer band's right edge as a distance in from the window's right edge. */
 const SessionCockpitComposerChromeRightInsetContext = React.createContext(0);
+/** The window rectangle of every composer on screen, at rest (the keyboard lift is the keyboard owner's fact). */
+const NO_COMPOSER_RECTS: readonly SessionCockpitComposerRect[] = [];
+const SessionCockpitComposerRectsContext = React.createContext<readonly SessionCockpitComposerRect[]>(NO_COMPOSER_RECTS);
 const SessionCockpitComposerChromeReporterContext = React.createContext<SessionCockpitComposerChromeReporter>(NOOP_REPORT_COMPOSER_CHROME);
 const SessionCockpitDismissingSessionIdContext = React.createContext<string | null>(null);
 const SessionCockpitDismissControllerContext = React.createContext<SessionCockpitDismissController>(NOOP_DISMISS_CONTROLLER);
@@ -172,6 +180,10 @@ const SessionCockpitPetRectReporterContext = React.createContext(NOOP_MEASURED_R
 const SessionCockpitActionRailRectContext = React.createContext<FrameRect | null>(null);
 const SessionCockpitActionRailRectReporterContext = React.createContext(NOOP_MEASURED_RECT_REPORTER);
 
+function sameRect(a: FrameRect | null, b: FrameRect | null): boolean {
+    return a === b || (a !== null && b !== null && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height);
+}
+
 /** A named mounted shell fact; the in-app pet and the pane action rail each have one slot. */
 function useMountedMeasuredRect(): Readonly<{ rect: FrameRect | null; reporter: MeasuredRectReporter }> {
     const [mounted, setMounted] = React.useState<MountedMeasuredRect | null>(null);
@@ -185,8 +197,7 @@ function useMountedMeasuredRect(): Readonly<{ rect: FrameRect | null; reporter: 
         setMounted((current) => {
             if (current?.binding !== binding) return current;
             const previous = current.rect;
-            if (previous === rect || (previous !== null && rect !== null
-                && previous.x === rect.x && previous.y === rect.y && previous.width === rect.width && previous.height === rect.height)) return current;
+            if (sameRect(previous, rect)) return current;
             return { ...current, rect };
         });
     }, []);
@@ -222,6 +233,25 @@ function useProducerBand(): Readonly<{ height: number; report: SessionCockpitFlo
     return { height, report };
 }
 
+/** The page's cover: what floating cards hide of its bottom, and how far up the frost over them reaches. */
+function usePageFloatingCoverBand(): Readonly<{ value: PageFloatingCover; report: PageFloatingCoverReporter }> {
+    const [byProducer, setByProducer] = React.useState<Readonly<Record<string, PageFloatingCover>>>({});
+    const report = React.useCallback<PageFloatingCoverReporter>((producer, value) => {
+        setByProducer((current) => {
+            const held = current[producer] ?? NO_PAGE_COVER;
+            if (held.cover === value.cover && held.reach === value.reach) return current;
+            const next = { ...current };
+            if (value.reach > 0) next[producer] = value;
+            else delete next[producer];
+            return next;
+        });
+    }, []);
+    const value = React.useMemo(() => Object.values(byProducer).reduce<PageFloatingCover>((tallest, entry) => ({
+        cover: Math.max(tallest.cover, entry.cover), reach: Math.max(tallest.reach, entry.reach),
+    }), NO_PAGE_COVER), [byProducer]);
+    return { value, report };
+}
+
 /** One producer's report into a band, withdrawn on suppression or unmount. */
 function useProducerBandReporter(report: SessionCockpitFloatingBottomChromeReporter, enabled: boolean): (height: number) => void {
     const producer = React.useId();
@@ -244,7 +274,7 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
     const [bottomChromeHeight, setBottomChromeHeightState] = React.useState(0);
     const floatingBottomChrome = useProducerBand();
     const transcriptBottomClearance = useProducerBand();
-    const pageFloatingCover = useProducerBand();
+    const pageFloatingCover = usePageFloatingCoverBand();
     const [composerChromeById, setComposerChromeById] = React.useState<Readonly<Record<string, SessionCockpitComposerChromeMeasurement>>>({});
     const [registrationStore] = React.useState(() => {
         let current: SessionCockpitChromeRegistration | null = null;
@@ -346,8 +376,10 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
             const topFromBottom = roundedNonNegative(measurement.topFromBottom);
             const rightInset = roundedNonNegative(measurement.rightInset);
             const previous = current[id];
-            if (previous?.height === height && previous.topFromBottom === topFromBottom && previous.rightInset === rightInset) return current;
-            return { ...current, [id]: { height, topFromBottom, rightInset } };
+            const rect = measurement.rect;
+            if (previous?.height === height && previous.topFromBottom === topFromBottom && previous.rightInset === rightInset
+                && sameRect(previous.rect, rect)) return current;
+            return { ...current, [id]: { height, topFromBottom, rightInset, rect } };
         });
     }, []);
 
@@ -374,6 +406,10 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
         }
         return widest;
     }, [composerChromeById]);
+    const composerRects = React.useMemo(() => {
+        const rects = Object.values(composerChromeById).flatMap(({ rect }) => rect ? [rect] : []);
+        return rects.length > 0 ? rects : NO_COMPOSER_RECTS;
+    }, [composerChromeById]);
 
     const dismissController = React.useMemo<SessionCockpitDismissController>(() => ({
         markDismissing: (sessionId) => {
@@ -395,12 +431,13 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
                         <SessionCockpitTranscriptBottomClearanceReporterContext.Provider value={transcriptBottomClearance.report}>
                         <SessionCockpitTranscriptBottomClearanceContext.Provider value={transcriptBottomClearance.height}>
                         <SessionCockpitPageFloatingCoverReporterContext.Provider value={pageFloatingCover.report}>
-                        <SessionCockpitPageFloatingCoverContext.Provider value={pageFloatingCover.height}>
+                        <SessionCockpitPageFloatingCoverContext.Provider value={pageFloatingCover.value}>
                         <SessionCockpitShellBarHeightContext.Provider value={bottomChromeHeight}>
                             <SessionCockpitComposerChromeReporterContext.Provider value={reportComposerChromeHeight}>
                                 <SessionCockpitComposerChromeHeightContext.Provider value={composerChromeHeight}>
                                 <SessionCockpitComposerChromeTopContext.Provider value={composerChromeTop}>
                                 <SessionCockpitComposerChromeRightInsetContext.Provider value={composerChromeRightInset}>
+                                <SessionCockpitComposerRectsContext.Provider value={composerRects}>
                                     <SessionCockpitDismissControllerContext.Provider value={dismissController}>
                                         <SessionCockpitDismissingSessionIdContext.Provider value={dismissingSessionId}>
                                             <SessionCockpitChromeRegistrationContext.Provider value={registrationStore}>
@@ -416,6 +453,7 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
                                             </SessionCockpitChromeRegistrationContext.Provider>
                                         </SessionCockpitDismissingSessionIdContext.Provider>
                                     </SessionCockpitDismissControllerContext.Provider>
+                                </SessionCockpitComposerRectsContext.Provider>
                                 </SessionCockpitComposerChromeRightInsetContext.Provider>
                                 </SessionCockpitComposerChromeTopContext.Provider>
                                 </SessionCockpitComposerChromeHeightContext.Provider>
@@ -527,14 +565,32 @@ export function useReportSessionCockpitTranscriptBottomClearance(enabled: boolea
     return useProducerBandReporter(React.useContext(SessionCockpitTranscriptBottomClearanceReporterContext), enabled);
 }
 
-/** How far a floating card covers the bottom of a scrolling page; only page scrollers reserve it. */
+/** How far a floating card covers the bottom of the page, for the bars a page keeps above it. */
 export function useSessionCockpitPageFloatingCover(): number {
-    return React.useContext(SessionCockpitPageFloatingCoverContext);
+    return React.useContext(SessionCockpitPageFloatingCoverContext).cover;
 }
 
-/** A card floating over pages reports what it covers from the page's bottom edge; withdrawn on suppression or unmount. */
-export function useReportSessionCockpitPageFloatingCover(enabled: boolean): (height: number) => void {
-    return useProducerBandReporter(React.useContext(SessionCockpitPageFloatingCoverReporterContext), enabled);
+/** How far up a floating card and the frost over it reach: a scrolling page keeps this room after its last row. */
+export function useSessionCockpitPageFloatingReach(): number {
+    return React.useContext(SessionCockpitPageFloatingCoverContext).reach;
+}
+
+/**
+ * A card floating over pages reports what it covers from the page's bottom edge, and how far its frost rises above
+ * that; withdrawn on suppression or unmount.
+ */
+export function useReportSessionCockpitPageFloatingCover(enabled: boolean): (height: number, frost?: number) => void {
+    const report = React.useContext(SessionCockpitPageFloatingCoverReporterContext);
+    const producer = React.useId();
+    React.useEffect(() => {
+        if (!enabled) report(producer, NO_PAGE_COVER);
+        return () => report(producer, NO_PAGE_COVER);
+    }, [enabled, producer, report]);
+    return React.useCallback((height: number, frost = 0) => {
+        if (!enabled) return;
+        const cover = roundedNonNegative(height);
+        report(producer, { cover, reach: cover === 0 ? 0 : cover + roundedNonNegative(frost) });
+    }, [enabled, producer, report]);
 }
 
 /**
@@ -565,13 +621,24 @@ export function useSessionCockpitComposerChromeRightInset(): number {
 }
 
 /**
+ * Where the composers on screen stand in the window, a docked New session card included: a companion that floats
+ * anywhere over the app (the pet) rests clear of them.
+ */
+export function useSessionCockpitComposerRects(): readonly SessionCockpitComposerRect[] {
+    return React.useContext(SessionCockpitComposerRectsContext);
+}
+
+/**
  * Publishes one composer's measured band to the shell — its height and, when the composer can
  * measure it, its top edge up from the window's bottom — and withdraws it on unmount.
  *
  * `enabled` is the caller's own answer to "is this a bottom-anchored app-shell composer": a composer
  * inside a modal is covered by the modal itself and must not push shell overlays around.
+ *
+ * `rect` is where it stands in the window. A card that floats over the page reports only that, with
+ * no band of its own.
  */
-export function useReportSessionCockpitComposerChromeHeight(enabled: boolean): (height: number | null, topFromBottom?: number, rightInset?: number) => void {
+export function useReportSessionCockpitComposerChromeHeight(enabled: boolean): (height: number | null, topFromBottom?: number, rightInset?: number, rect?: SessionCockpitComposerRect) => void {
     const id = React.useId();
     const report = React.useContext(SessionCockpitComposerChromeReporterContext);
 
@@ -585,9 +652,9 @@ export function useReportSessionCockpitComposerChromeHeight(enabled: boolean): (
     }, [id, report]);
 
     // `null` withdraws a composer that is mounted but not rendered (a hidden workspace screen).
-    return React.useCallback((height: number | null, topFromBottom?: number, rightInset?: number) => {
+    return React.useCallback((height: number | null, topFromBottom?: number, rightInset?: number, rect?: SessionCockpitComposerRect) => {
         if (!enabled) return;
-        report(id, height === null ? null : { height, topFromBottom: topFromBottom ?? 0, rightInset: rightInset ?? 0 });
+        report(id, height === null ? null : { height, topFromBottom: topFromBottom ?? 0, rightInset: rightInset ?? 0, rect: rect ?? null });
     }, [enabled, id, report]);
 }
 

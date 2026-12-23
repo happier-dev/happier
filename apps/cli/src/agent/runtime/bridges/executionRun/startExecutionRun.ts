@@ -1,3 +1,4 @@
+import { createExecutionRunHeldChildJobs } from '@/agent/executionRuns/controllers/heldChildJobs';
 import type { NotifyExecutionRunPublicStateUpdate } from './publicState';
 import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { createHash, randomUUID } from 'node:crypto';
@@ -174,8 +175,9 @@ function admitExecutionRunMachinePolicy(params: StartExecutionRunArgs['params'])
     : `Machine policy refused this Run at ${decision.path}.`), { code: decision.code, policyPath: decision.path }), 'noRunCreated');
 }
 
-export function deriveExecutionRunIdFromActionRequestId(actionRequestId: string): string {
-  return `run_request_${createHash('sha256').update(actionRequestId, 'utf8').digest('hex')}`;
+export function deriveExecutionRunIdFromActionRequestId(actionRequestId: string, fanoutIndex?: number): string {
+  const place = fanoutIndex ? `${actionRequestId}:${fanoutIndex}` : actionRequestId;
+  return `run_request_${createHash('sha256').update(place, 'utf8').digest('hex')}`;
 }
 
 export function projectExistingExecutionRunStartResult(run: ExecutionRunState): ExecutionRunStartResult {
@@ -250,7 +252,7 @@ type ExecuteBoundedRun = (args: {
 export function omitExecutionRunRoleCompositionContext(
   params: ExecutionRunManagerStartParams,
 ): Omit<ExecutionRunManagerStartParams,
-  'signal' | 'resolvedRole' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'nativeRequester' | 'retainedProjectContext'> {
+  'signal' | 'resolvedRole' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount' | 'nativeRequester' | 'retainedProjectContext'> {
   const {
     signal: _signal,
     resolvedRole: _resolvedRole,
@@ -258,6 +260,8 @@ export function omitExecutionRunRoleCompositionContext(
     promptCredentials: _promptCredentials,
     reviewNarration: _reviewNarration,
     requesterWorkAttributionV1: _requesterWorkAttributionV1,
+    admittedAccountId: _admittedAccountId,
+    admittedWithoutAccount: _admittedWithoutAccount,
     nativeRequester: _nativeRequester,
     retainedProjectContext: _retainedProjectContext,
     ...startParams
@@ -409,7 +413,7 @@ async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Pro
     ? args.params.actionRequestId.trim()
     : '';
   const requestBoundRunId = actionRequestId
-    ? deriveExecutionRunIdFromActionRequestId(actionRequestId)
+    ? deriveExecutionRunIdFromActionRequestId(actionRequestId, args.params.fanoutIndex)
     : null;
   if (requestBoundRunId) {
     await args.recoverRetainedRun?.(requestBoundRunId);
@@ -544,7 +548,8 @@ async function startAdmittedExecutionRunInWorkspace(
       ? await prepareSessionMemoryInheritance({ metadata: readRecord(args.params.roleSessionMetadata),
         credentials: args.params.promptCredentials })
       : null;
-    if (args.params.launchProfileId || role || inheritedMemory?.promptStack.length) {
+    const startedCrewRow = args.params.startedCrewRow;
+    if (args.params.launchProfileId || role || startedCrewRow || inheritedMemory?.promptStack.length) {
       const agentId = resolveExecutionRunRuntimeBackendId(args.params.runnerAgentTarget ?? args.params.backendTarget);
       const agentCatalog = args.contributions?.agentDefinitionsById
         ?? readAgentCatalogSnapshot({ agentId }).agentDefinitionsById;
@@ -552,11 +557,15 @@ async function startAdmittedExecutionRunInWorkspace(
         toolDelivery: resolveAgentToolsDelivery(agentId, agentCatalog.get(agentId)?.catalogEntry ?? null),
         credentials: args.params.promptCredentials,
         settings: args.params.accountSettings,
-        profileId: args.params.launchProfileId ?? role?.profileId,
+        profileId: args.params.launchProfileId,
+        admittedPromptBehaviorOverrides: args.params.admittedRunPromptBehaviorOverrides,
         baseOverride: null,
         memoryRecallGuidanceEnabled: false,
         ...(inheritedMemory ? { memoryEnabled: inheritedMemory.memoryEnabled, sessionEntries: inheritedMemory.promptStack } : {}),
-        ...(role ? { roleContext: { role, notes: readSessionRolesV1(args.params.roleSessionMetadata)?.notes } } : {}),
+        ...(role || startedCrewRow ? { roleContext: {
+          ...(role ? { role } : {}), ...(startedCrewRow ? { startedCrewRow } : {}),
+          notes: readSessionRolesV1(args.params.roleSessionMetadata)?.notes,
+        } } : {}),
       });
       let secondOpinionInput: Readonly<Record<string, unknown>> | undefined;
       if (role?.roleId === 'second_opinion') {
@@ -641,8 +650,10 @@ async function startAdmittedExecutionRunInWorkspace(
       try {
         parent = await args.childSelectionContext?.readAppliedParentSelection?.({
           waitForReady: needsAppliedParent,
+          ...(originalParams.signal ? { signal: originalParams.signal } : {}),
         }) ?? { status: 'unavailable' };
       } catch {
+        originalParams.signal?.throwIfAborted();
         parent = { status: 'unavailable' };
       }
     }
@@ -703,7 +714,7 @@ async function startAdmittedExecutionRunInWorkspace(
   await assertStructuredAnalysisModelAllowed(args.params);
   let initialSecretReferenceEnvironment:
     Readonly<Record<string, string>> | undefined;
-  if (args.params.secretReferenceOverlay) {
+  if (args.params.secretReferenceOverlay || args.params.requiredMachineSecretNames?.length) {
     if (!args.admitSecretReferenceOverlay) {
       throw markExecutionRunStartFailure(
         Object.assign(new Error('Execution-run Saved Secret admission is unavailable'), {
@@ -783,6 +794,12 @@ async function startAdmittedExecutionRunInWorkspace(
       ? args.params.modelId.trim()
       : undefined;
   const projectContext = args.params.retainedProjectContext ?? args.params.projectContext;
+
+  const { launchOrigin, startedCrewRow, sessionId } = args.params;
+  const retainedLaunchOrigin = startedCrewRow && sessionId !== null
+    ? { ...(launchOrigin?.kind === 'session' ? launchOrigin : { kind: 'session' as const, sessionId }),
+      crewRowId: startedCrewRow.rowId }
+    : launchOrigin;
   const launch = {
     ...(projectContext?.projectRef ? { projectRef: projectContext.projectRef } : {}),
     ...(projectContext?.sourceRef ? { projectSourceRef: projectContext.sourceRef } : {}),
@@ -800,7 +817,9 @@ async function startAdmittedExecutionRunInWorkspace(
     ...(args.params.runtimeDescriptorV1
       ? { runtimeDescriptorV1: args.params.runtimeDescriptorV1 }
       : {}),
-    ...(args.params.launchOrigin ? { launchOrigin: args.params.launchOrigin } : {}),
+    ...(retainedLaunchOrigin ? { launchOrigin: retainedLaunchOrigin } : {}),
+    ...(args.params.admittedRunPromptBehaviorOverrides !== undefined
+      ? { codingPromptBehaviorOverrides: args.params.admittedRunPromptBehaviorOverrides } : {}),
     ...(launchModelId ? { modelId: launchModelId } : {}),
     ...(args.params.modelSelection
       ? { modelSelection: args.params.modelSelection }
@@ -873,9 +892,12 @@ async function startAdmittedExecutionRunInWorkspace(
       callId,
       sidechainId,
       sessionId: args.params.sessionId,
+      ...(args.params.workerUpdateParentRunId ? { parentRunId: args.params.workerUpdateParentRunId } : {}),
       ...(args.params.workflowRunId ? { originWorkflowRunId: args.params.workflowRunId } : {}),
       ...(args.params.workflowOriginSessionId ? { workflowOriginSessionId: args.params.workflowOriginSessionId } : {}),
       ...(args.params.personStarterAccountId ? { personStarterAccountId: args.params.personStarterAccountId } : {}),
+      ...(args.params.admittedAccountId !== undefined ? { admittedAccountId: args.params.admittedAccountId } : {}),
+      ...(args.params.admittedWithoutAccount ? { admittedWithoutAccount: args.params.admittedWithoutAccount } : {}),
       depth,
       intent: args.params.intent,
       ...(args.params.roleId ? { roleId: args.params.roleId } : {}),
@@ -920,6 +942,12 @@ async function startAdmittedExecutionRunInWorkspace(
       return startResult;
     }
 
+    const workflowObservation = args.params.workflowObservationSink && args.params.localInputId ? {
+      workflowRunId: args.params.workflowObservationSink.workflowRunId,
+      localInputId: args.params.localInputId,
+      sink: args.params.workflowObservationSink,
+      usage: createExactTurnUsageAccumulator(),
+    } : undefined;
     let preparedBackend: Readonly<{
       backend: ExecutionRunHostRuntime;
       controller: ExecutionRunBackendController;
@@ -929,6 +957,9 @@ async function startAdmittedExecutionRunInWorkspace(
       if (preparedBackend) return preparedBackend;
       let ctrl: ExecutionRunBackendController | null = null;
       let backendStartContext!: ExecutionRunBackendStartContext;
+      const heldChildJobs = args.params.runClass === 'bounded' && process.platform === 'linux'
+        ? createExecutionRunHeldChildJobs(controllerOccurrenceId)
+        : undefined;
       const backend = args.createRuntime({
         runId,
         ...(backgroundTaskDirect ? { backgroundTaskDirect: true } : {}),
@@ -973,6 +1004,17 @@ async function startAdmittedExecutionRunInWorkspace(
         ...(projectContext ? { projectContext } : {}),
         start: backendStartContext = {
           ...startParams,
+          ...(heldChildJobs ? { prepareHeldChildJobEnvironment: heldChildJobs.prepareEnvironment } : {}),
+          ...(args.params.workflowRunId ? { recordWorkflowImageConsumption: (localInputId: string, count: number) => {
+            const turn = ctrl?.currentInputTurn;
+            if (ctrl && turn?.inputIds.includes(localInputId)) {
+              ctrl.currentInputTurn = { ...turn, consumedWorkflowImageCount: count };
+            }
+          } } : {}),
+          ...(args.params.workflowRunId ? { readWorkflowInputImages: (localInputId: string) => {
+            const binding = ctrl?.workflowObservation;
+            return binding?.localInputId === localInputId ? binding.sink.openInputImages : undefined;
+          } } : {}),
           ...(sideQuestionNativeFork ? { sideQuestionNativeFork } : {}),
           ...(args.params.intent === 'review' ? {
             readSelectedModelStructuredOutputSupport: nativeReviewSupport === undefined
@@ -983,6 +1025,7 @@ async function startAdmittedExecutionRunInWorkspace(
           ...(startProfileSourceCustody
             ? { profileSourceCustody: startProfileSourceCustody }
             : {}),
+          ...(workflowObservation ? { workflowUsageBound: true as const } : {}),
           observeWorkflowUsage: ({ turnId, observation }) => {
             const current = ctrl;
             if (sideQuestion && observation.modelId && observation.source !== 'derived_estimate') {
@@ -1056,16 +1099,8 @@ async function startAdmittedExecutionRunInWorkspace(
         lastMarkerWriteAtMs: 0,
         failureSignal: failureSignal(),
         pendingHostBarrier: Promise.resolve(),
-        ...(args.params.workflowObservationSink && args.params.localInputId
-          ? {
-              workflowObservation: {
-                workflowRunId: args.params.workflowObservationSink.workflowRunId,
-                localInputId: args.params.localInputId,
-                sink: args.params.workflowObservationSink,
-                usage: createExactTurnUsageAccumulator(),
-              },
-            }
-          : {}),
+        ...(heldChildJobs ? { heldChildJobs } : {}),
+        ...(workflowObservation ? { workflowObservation } : {}),
         terminalPromise,
         resolveTerminal,
       };

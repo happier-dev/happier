@@ -39,7 +39,7 @@ export function createMachineShareAdapter(input: Readonly<{
     const own = controller.viewerRow;
     const recipient = own !== null || (controller.response === null && input.shared === true);
     const guest = controller.guestExecution;
-    const trust = describeMachineShareTrust(guest.placement, recipient, machine, guest.isolation);
+    const trust = describeMachineShareTrust(guest.placement, recipient, machine, guest.isolation, controller.hostsHome);
     const adapter: ShareSheetAdapter<MachineShareGrantRow> = {
         namespace: 'machine-share', title: t('machines.sharing.title'),
         showLeadingOnDirectorySteps: true,
@@ -86,7 +86,7 @@ export function createMachineShareAdapter(input: Readonly<{
                 <Text style={styles.detail}>{t('machines.sharing.incompatibleHelp', { person: member.displayName || t('shareSheet.person') })}</Text>
             </View>)}
             {row.operation.kind === 'error'
-                && ['recipient_encryption_incompatible', 'recipient_incompatible'].includes(row.operation.error.code)
+                && row.operation.error.code === 'recipient_encryption_incompatible'
                 && !row.audience.some(member => member.reason === 'recipient_encryption_incompatible') ? <Text style={styles.detail}>
                 {t('machines.sharing.incompatibleHelp', { person: row.principal.displayName })}
             </Text> : null}

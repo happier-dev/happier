@@ -14,7 +14,7 @@ import { openWorkspaceSyncConflictDetails } from '@/components/workspaces/sync/o
 import { sync } from '@/sync/sync';
 import { randomUUID } from '@/platform/randomUUID';
 import { getStorage } from '@/sync/domains/state/storageStore';
-import type { ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
+import type { ManagedMachineCreationProgress, ManagedMachineCreationRetryAction } from '@/components/settings/machines/managed/managedMachineCreation';
 import { readManagedMachineSelectionName, type ManagedMachineAcquisitionDraft, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
 import {
@@ -62,7 +62,11 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
         acquisition: ManagedMachineAcquisitionDraft;
         machineId?: string;
     } | undefined;
-    const runSelection = async (selection: SessionHandoffPickerResult): Promise<ExecuteSessionHandoffActionResult | null> => {
+    let selectRetryAction: ((progress: ManagedMachineCreationProgress | undefined) => ManagedMachineCreationRetryAction) | undefined;
+    const runSelection = async (
+        selection: SessionHandoffPickerResult,
+        retry?: ManagedMachineCreationRetryAction,
+    ): Promise<ExecuteSessionHandoffActionResult | null> => {
     if (submitting || !isPickerOpen()) return null;
     submitting = true;
     setAwaitingAdmission(true);
@@ -101,7 +105,7 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
         // Creation failed before the handoff began: the same selection retries with its retained acquisition.
         ...(selection.managedTarget ? { onRetry: () => {
             currentProgress()?.close();
-            void runSelection(selection);
+            void runSelection(selection, selectRetryAction?.(creationProgress));
         } } : {}),
         ...(selection.workspaceSyncReviewResource ? { onOpenConflicts: (blockedRelationshipId: string | null) => {
             const verifiedBlockedId = blockedRelationshipId && selection.workspaceSyncReviewRelationshipIds?.includes(blockedRelationshipId)
@@ -175,7 +179,8 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
             };
             if (!attempt.machineId && lifetime.isCurrent()) {
                 setCreation({ kind: 'idle' });
-                const { runManagedMachineCreation } = await import('@/components/settings/machines/managed/managedMachineCreation');
+                const { runManagedMachineCreation, selectManagedMachineCreationRetryAction } = await import('@/components/settings/machines/managed/managedMachineCreation');
+                selectRetryAction = selectManagedMachineCreationRetryAction;
                 const acquired = await runManagedMachineCreation({
                     draft,
                     acquisition: attempt.acquisition,
@@ -185,6 +190,8 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
                     onAcquisitionChange: value => { attempt.acquisition = value; },
                     onProgress: setCreation,
                     onApprovalPending,
+                    retryInstallation: retry === 'installation',
+                    setupRecovery: retry === 'setup' ? 'retry' : undefined,
                 });
                 if (acquired.kind === 'enrolled') attempt.machineId = acquired.machine.enrolledMachineId;
                 else {

@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createReviewRecordPortV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { artifactIdScopeMatchesAccountV1 } from '@happier-dev/protocol/artifacts/idScope';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { decodeStoredCredentials, encodeRequesterCredentials } from '@/persistence';
 import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport } from './accountArtifactStore';
-import { createArtifactOwnerRecipientFixture, readCarrierMutation } from './accountArtifactStore.testkit';
+import { createArtifactOwnerRecipientFixture, readArtifactMutationKind, readCarrierMutation } from './accountArtifactStore.testkit';
 
 const { mockGet, mockPost } = vi.hoisted(() => ({ mockGet: vi.fn(), mockPost: vi.fn() }));
 vi.mock('axios', async importOriginal => {
@@ -29,6 +32,49 @@ describe('acknowledged Account Artifact creation', () => {
       body: JSON.stringify({ v: 1, rounds: [] }), reviewMetadata,
       authorizationHeaders: async () => ({ Authorization: 'Bearer test' }) });
     expect(readCarrierMutation(mockPost.mock.calls[0]![1])).toMatchObject({ reviewMetadata });
+  });
+
+  it('creates an encrypted Review through admitted Account storage when optional query hints are unavailable', async () => {
+    const homeId = 'srv_acknowledged_artifact';
+    const accountId = 'owner';
+    const reviewId = '11111111-1111-4111-8111-111111111111';
+    const accountSecret = new Uint8Array(32).fill(5);
+    const recipient = await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret });
+    const store = createAccountArtifactStore({ accountContent: { accountId, encryption: { type: 'legacy', secret: accountSecret } },
+      serverIdentityId: homeId, getAccountEncryptionMode: async () => 'e2ee' });
+    mockGet.mockImplementation(async (url: string) => {
+      const target = new URL(url);
+      if (`${target.pathname}${target.search}` === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) {
+        return { status: 200, data: { ...createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }), ...recipient } };
+      }
+      expect(target.pathname).toBe(`/v1/artifacts/${reviewId}`);
+      return { status: 404, data: {} };
+    });
+    let persisted: Readonly<Record<string, unknown>> | undefined;
+    mockPost.mockImplementation(async (url: string, wire: unknown) => {
+      expect(new URL(url).pathname).toBe('/v1/artifacts');
+      const mutation = readCarrierMutation(wire);
+      const kind = readArtifactMutationKind(wire, mutation);
+      // Home needs the stored kind to admit Review metadata beside opaque content.
+      if (kind.kindHint !== REVIEW_ARTIFACT_KIND_V1) return { status: 400, data: { error: 'Invalid parameters' } };
+      expect(mutation).toMatchObject({ id: reviewId, reviewMetadata: { currentRoundOrdinal: 1, startedAt: 10 } });
+      persisted = { ...mutation, kindHint: kind.kindHint, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee',
+        publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+      return { status: 200, data: persisted };
+    });
+    const authorizationHeaders = async () => ({ Authorization: 'Bearer admitted-fixture' });
+    const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport({
+      read: (id, options) => store.read(id, { ...options, authorizationHeaders }),
+      create: input => store.create({ ...input, authorizationHeaders }),
+      update: input => store.update({ ...input, authorizationHeaders }),
+    }));
+
+    await expect(records.start({ reviewId, title: 'Private review', subjectKind: 'comparison', sourceKind: 'direct',
+      reviewerIds: ['person-owner'], startedAt: 10 })).resolves.toMatchObject({
+      reviewRound: { reviewId, roundOrdinal: 1 },
+      updateHandle: { artifactId: reviewId, ownerAccountId: accountId, header: { title: 'Private review' } },
+    });
+    expect(persisted).toMatchObject({ id: reviewId, encryptionMode: 'e2ee', kindHint: REVIEW_ARTIFACT_KIND_V1 });
   });
 
   it('returns acknowledged created content without reading its own write', async () => {
@@ -96,6 +142,36 @@ describe('acknowledged Account Artifact creation', () => {
     const other = await storeFor(actorAccountId).create(input);
     expect(other.artifactId).not.toBe(first.artifactId);
     expect(committed.size).toBe(2);
+  });
+
+  it('returns a projected requester\'s e2ee creation from the key it sealed, without the Account content root', async () => {
+    const homeId = 'srv_acknowledged_artifact';
+    const accountId = 'requester';
+    const accountSecret = new Uint8Array(32).fill(5);
+    const recipient = await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret });
+    // A foreign custodian Machine receives the requester's content key and X-Wing public key, never its content root.
+    const projected = decodeStoredCredentials(await encodeRequesterCredentials({ token: 'requester-token',
+      encryption: { type: 'legacy', secret: accountSecret } }));
+    if (!projected?.encryption) throw new Error('Missing projected requester credentials');
+    const store = createAccountArtifactStore({ accountContent: { accountId, encryption: projected.encryption },
+      serverIdentityId: homeId, getAccountEncryptionMode: async () => 'e2ee' });
+    mockGet.mockImplementation(async (url: string) => {
+      const target = new URL(url);
+      expect(`${target.pathname}${target.search}`).toBe(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1);
+      return { status: 200, data: { ...createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }), ...recipient } };
+    });
+    let committed: Readonly<Record<string, unknown>> | undefined;
+    mockPost.mockImplementation(async (_url: string, wire: unknown) => {
+      committed ??= { ...readCarrierMutation(wire), ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee',
+        publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+      return { status: 200, data: committed };
+    });
+    const input = { artifactId: '22222222-2222-4222-8222-222222222222', includeAcknowledgedContent: true,
+      header: { title: 'Ask' }, body: 'asked bytes', authorizationHeaders: async () => ({ Authorization: 'Bearer test' }) };
+
+    await expect(store.create(input)).resolves.toMatchObject({ acknowledged: { body: 'asked bytes' } });
+    // A same-id incumbent sealed under another key still opens only through Account custody.
+    await expect(store.create({ ...input, body: 'retried bytes' })).rejects.toBeInstanceOf(PairingContentRelinkRequiredError);
   });
 
   it('honors explicit absent attribution instead of falling back to the account actor', async () => {

@@ -1,15 +1,20 @@
+import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
+import { SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
+import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it } from 'vitest';
 import { BotTemplateArtifactV1Schema, BotTemplateContentV1Schema, BotTemplateContentV1AuthoringSchema, BotTemplateReleaseV1Schema,
   projectBotTemplateArtifactHeaderV1, projectBotTemplateReleaseV1, readBotTemplateArtifactV1, readBotTemplateReleaseV1 } from './botTemplateV1.js';
 import { withArtifactExcerptV1 } from '../../artifacts/artifactExcerptV1.js';
 import { botTemplateArtifactSharingAdapterV1 } from './botTemplateArtifactSharingV1.js';
-import { getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '../../artifacts/artifactSharingV1.js';
+import { freezeWave2StoreArtifactContentV1, getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '../../artifacts/artifactSharingV1.js';
 import { artifactActionListSelectionV1 } from '../../artifacts/artifactListSelectionV1.js';
 import { PluginPublicationBotTemplateSchema } from '../../actions/specs/pluginPublication.js';
 
 const content = () => BotTemplateContentV1Schema.parse({ v: 1,
   identity: { name: 'Garden', description: 'Reusable gardening advice', madeFromName: 'Garden Bot' },
-  instructions: { markdown: 'Explain the tradeoffs.' }, memoryRules: [], skills: [],
+  startsAs: { preset: { v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden setup', createdAt: 1, updatedAt: 1 },
+    role: { name: 'Gardener', instructions: roleInstructionsFromTextV1('Explain the tradeoffs.'),
+      runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true }, skills: [] }, memoryRules: [],
   needs: { software: [], connectedAccounts: [], mcpServers: [] } });
 const draft = () => BotTemplateArtifactV1Schema.parse({ v: 1, state: 'draft',
   sourceSessionRef: { serverId: 'home', sessionId: 'private-source' },
@@ -21,6 +26,94 @@ const draft = () => BotTemplateArtifactV1Schema.parse({ v: 1, state: 'draft',
 const metadata = { version: '1.0.0', releasedAtMs: 100, changelog: 'First release' };
 
 describe('Bot template release boundary', () => {
+  it('keeps recipient-safe Automations and reports those bound to the author', () => {
+    const source = draft();
+    if (source.state !== 'draft') throw new Error('fixture must be a draft');
+    const trigger = SessionInitialTriggerV1Schema.parse({
+      target: { kind: 'workflow', ref: 'builtin:review-and-converge' },
+      trigger: { kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } },
+      executionTarget: { kind: 'session' },
+      inputs: {},
+      onComplete: { kind: 'originating_session' },
+    });
+    const authorWorkflow = '2a5c5a16-f35d-44c9-94b6-d8fd20baa3de';
+    source.content.startsAs.preset.automations = [
+      { ...trigger, target: { kind: 'workflow', ref: authorWorkflow } },
+      { ...trigger, inputs: { targetSession: 'author-private-session' } },
+      trigger,
+    ];
+    source.content.startsAs.role.automations = [{ ...trigger, visibleTeamId: 'private-team' }, trigger];
+    const envelope = { v: 1 as const, state: 'released' as const, release: projectBotTemplateReleaseV1(source, metadata) };
+    const frozen = freezeWave2StoreArtifactContentV1('botTemplate', {
+      header: projectBotTemplateArtifactHeaderV1(envelope), body: JSON.stringify(envelope),
+    });
+    expect(frozen?.removed).toEqual(['automations']);
+    if (!frozen) throw new Error('portable publication was refused');
+    expect(frozen.body.includes(authorWorkflow) || frozen.body.includes('private-team')).toBe(false);
+    expect(frozen.body.includes('author-private-session')).toBe(false);
+    const released = readBotTemplateArtifactV1(frozen);
+    if (released?.state !== 'released') throw new Error('portable publication did not produce a release');
+    expect(released.release.content.startsAs.preset.automations).toEqual([trigger]);
+    expect(released.release.content.startsAs.role.automations).toEqual([trigger]);
+  });
+
+  it('reports the private setup omitted from an already released Bot when publishing to the Store', () => {
+    const source = draft();
+    if (source.state !== 'draft') throw new Error('fixture must be a draft');
+    source.content.startsAs.preset.id = 'private-author-preset';
+    source.content.startsAs.preset.startsAs = { kind: 'role', roleId: 'private-author-role' };
+    const purpose = { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'provider' };
+    source.content.startsAs.preset.connectedAccounts = [{ purpose, choice: {
+      account: 'personal', target: { kind: 'account', account: { service: { pluginId: 'happier.connected-services', localId: 'openai' }, accountId: 'private-provider-account' } },
+    } }];
+    source.content.startsAs.preset.approvalProfileId = 'private-approval-profile';
+    source.content.startsAs.preset.capabilitySelection = {
+      skills: { v: 1, forceIncludeSkillIds: ['private-skill'], forceExcludeSkillIds: [], excludeNativeSkillNames: ['workstation-skill'] },
+    };
+    const envelope = { v: 1 as const, state: 'released' as const, release: projectBotTemplateReleaseV1(source, metadata) };
+    const frozen = freezeWave2StoreArtifactContentV1('botTemplate', {
+      header: projectBotTemplateArtifactHeaderV1(envelope), body: JSON.stringify(envelope),
+    });
+    expect(frozen?.removed).toEqual(['accounts', 'approval', 'tools']);
+    if (!frozen) throw new Error('portable publication was refused');
+    expect(frozen.body.includes('private-')).toBe(false);
+    expect(JSON.parse(frozen.body)).toMatchObject({ release: { content: { startsAs: {
+      preset: {
+        connectedAccounts: [{ purpose, choice: { account: 'own' } }],
+        capabilitySelection: { skills: { excludeNativeSkillNames: ['workstation-skill'] } },
+      },
+      role: { instructions: roleInstructionsFromTextV1('Explain the tradeoffs.') },
+    } } } });
+  });
+
+  it('omits private provider setup while retaining portable options in a published Bot', () => {
+    const source = draft();
+    if (source.state !== 'draft') throw new Error('fixture must be a draft');
+    const preset = source.content.startsAs.preset;
+    preset.preferredModelSelection = {
+      v: 2, updatedAt: 1, ref: { source: 'account_provider_connection',
+        agentTargetKey: 'codex', providerConnectionId: 'private-provider', modelId: 'private-model' },
+    };
+    preset.configuration = {
+      mode: { value: 'code', updatedAtMs: 1 },
+      model: { value: 'private-model', updatedAtMs: 1, selectionSource: 'explicit' },
+      permissionIntent: { value: null, updatedAtMs: 1 },
+      options: { reasoning_effort: { value: 'high', updatedAtMs: 1 } },
+      providerEnvironment: { selection: { environmentId: 'private-environment' } },
+    };
+    const envelope = { v: 1 as const, state: 'released' as const, release: projectBotTemplateReleaseV1(source, metadata) };
+    const frozen = freezeWave2StoreArtifactContentV1('botTemplate', {
+      header: projectBotTemplateArtifactHeaderV1(envelope), body: JSON.stringify(envelope),
+    });
+    if (!frozen) throw new Error('portable publication was refused');
+    expect(frozen.body.includes('private-')).toBe(false);
+    expect(frozen.removed).toEqual(['model', 'environment']);
+    expect(JSON.parse(frozen.body)).toMatchObject({ release: { content: { startsAs: { preset: {
+      configuration: { model: { value: null }, mode: { value: 'code' },
+        options: { reasoning_effort: { value: 'high' } } },
+    } } } } });
+  });
+
   it('keeps built-ins and carries a custom pet separately from its private Account identity', () => {
     const source = draft();
     if (source.state !== 'draft') throw new Error('fixture must be a draft');
@@ -118,7 +211,7 @@ describe('Bot template release boundary', () => {
       { key: 'private', title: 'PRIVATE_SKILL', bundleSchemaId: 'skills.skill_md_v1', entries, selection: 'private' },
     ];
     const release = projectBotTemplateReleaseV1(input, metadata);
-    expect(release.content.skills).toEqual([{ key: 'shared', title: 'Garden', bundleSchemaId: 'skills.skill_md_v1', entries }]);
+    expect(release.content.startsAs.skills).toEqual([{ key: 'shared', title: 'Garden', bundleSchemaId: 'skills.skill_md_v1', entries }]);
     expect(JSON.stringify(release)).not.toContain('PRIVATE_SKILL');
   });
 
@@ -148,9 +241,9 @@ describe('Bot template release boundary', () => {
     expect(BotTemplateContentV1Schema.safeParse({ ...current, memoryRules: [
       { key: 'same', text: 'one' }, { key: 'same', text: 'two' },
     ] }).success).toBe(false);
-    expect(BotTemplateContentV1Schema.safeParse({ ...current, skills: [
+    expect(BotTemplateContentV1Schema.safeParse({ ...current, startsAs: { ...current.startsAs, skills: [
       { key: 'bad', title: 'Bad', bundleSchemaId: 'skills.skill_md_v1', entries: [] },
-    ] }).success).toBe(false);
+    ] } }).success).toBe(false);
     expect(() => readBotTemplateReleaseV1({ ...metadata, v: 2, content: current })).toThrowError('update_required');
     expect(() => readBotTemplateReleaseV1({ ...metadata, version: '1.0', v: 1, content: current })).toThrowError('invalid_request');
   });

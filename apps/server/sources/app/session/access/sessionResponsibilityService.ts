@@ -1,3 +1,4 @@
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import type { Prisma } from "@prisma/client";
 import { createHash } from "node:crypto";
 
@@ -99,7 +100,8 @@ async function resolveResponsibleAccountSummaryInTx(
         select: ACCOUNT_DISPLAY_PROFILE_SELECT,
     });
     if (!row) return null;
-    const profile = projectAccountDisplayProfileV1(row);
+    const profile = projectAccountDisplayProfileV1(row, row.supporterRing === true
+        && await isServerFeatureEnabledForHome("supporter", { tx }));
     return { kind: "account" as const, accountId: row.id, ...profile };
 }
 
@@ -447,6 +449,8 @@ export async function listSessionResponsibilityCandidates(params: Readonly<{
         });
 
         const page = rows.slice(0, limit);
+        const supporterEnabled = page.some((row) => row.supporterRing === true)
+            && await isServerFeatureEnabledForHome("supporter", { tx });
         const access = await resolveAccessInTx(tx, params.sessionId, page.map((row) => row.id));
 
         return {
@@ -455,7 +459,7 @@ export async function listSessionResponsibilityCandidates(params: Readonly<{
                 const level = access.get(row.id)?.level;
                 return {
                     accountId: row.id,
-                    profile: projectAccountDisplayProfileV1(row),
+                    profile: projectAccountDisplayProfileV1(row, supporterEnabled),
                     ...(params.purpose === "assignment" && level ? { accessHint: level } : {}),
                 };
             }),

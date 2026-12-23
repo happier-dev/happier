@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer as createNetServer, type Server as NetServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -513,34 +514,53 @@ describe('qualified External Session hook transport', () => {
         });
     });
 
-    it('waits boundedly for the predecessor to release the persisted listener port', async () => {
+    it('takes over the persisted listener after the real predecessor exits beyond the old retry window', async () => {
         const activeServerDir = join(
             tmpdir(),
             `happier-qualified-hook-takeover-${process.pid}-${Date.now()}`,
         );
         roots.push(activeServerDir);
-        const predecessor = await startQualifiedExternalSessionHookListener({
-            activeServerDir,
-            ingress: createIngressHarness().ingress,
-            nodeExecutable: process.execPath,
-            forwarderScript: '/runtime/session_hook_forwarder.cjs',
-        });
-        const persistedPort = predecessor.port;
+        const predecessor = spawn(process.execPath, ['-e', `
+            const { createServer } = require('node:net');
+            const server = createServer();
+            server.listen(0, '127.0.0.1', () => process.send(server.address().port));
+            process.on('message', () => process.exit(0));
+        `], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+        const exited = once(predecessor, 'exit');
+        try {
+            const [port] = await once(predecessor, 'message');
+            const endpointPath = join(activeServerDir, 'external-sessions', 'hook-ingress', 'v1', 'endpoint.json');
+            await mkdir(resolve(endpointPath, '..'), { recursive: true });
+            await writeFile(endpointPath, JSON.stringify({ v: 1, port }));
+            const listenerOptions = {
+                activeServerDir,
+                ingress: createIngressHarness().ingress,
+                nodeExecutable: process.execPath,
+                forwarderScript: '/runtime/session_hook_forwarder.cjs',
+            };
+            // Even with a live predecessor candidate, a socket held by a different
+            // process stays a positional bind failure instead of waiting for that PID.
+            await expect(startQualifiedExternalSessionHookListener({
+                ...listenerOptions,
+                predecessorPid: process.pid,
+            })).rejects.toMatchObject({ code: 'EADDRINUSE', port });
 
-        const successorPromise = startQualifiedExternalSessionHookListener({
-            activeServerDir,
-            ingress: createIngressHarness().ingress,
-            nodeExecutable: process.execPath,
-            forwarderScript: '/runtime/session_hook_forwarder.cjs',
-        });
-        await new Promise<void>((resolveDelay) => {
-            setTimeout(resolveDelay, 150);
-        });
-        await predecessor.stop();
+            const successor = startQualifiedExternalSessionHookListener({
+                ...listenerOptions,
+                predecessorPid: predecessor.pid,
+            });
+            void successor.catch(() => undefined);
 
-        const successor = await successorPromise;
-        listeners.push(successor);
-        expect(successor.port).toBe(persistedPort);
+            await new Promise<void>((resolveDelay) => setTimeout(resolveDelay, 2_500));
+            predecessor.send('exit');
+            await expect(exited).resolves.toEqual([0, null]);
+            const listener = await successor;
+            listeners.push(listener);
+            expect(listener.port).toBe(port);
+        } finally {
+            if (predecessor.exitCode === null && predecessor.signalCode === null) predecessor.kill();
+            await exited;
+        }
     });
 
     it('revokes exactly one durable credential while the listener is down', async () => {

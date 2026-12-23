@@ -188,26 +188,34 @@ function requireCliHomeDir(cliHomeDir) {
   return home;
 }
 
+function resolveStackCredentialScope({ serverUrl, env }) {
+  const urlHashServerId = serverUrl ? deriveServerIdFromUrl(serverUrl) : 'default';
+  const stableScopeServerId = resolveActiveServerIdOverride(env);
+  const daemonLifecycleScopeId = resolveDaemonLifecycleScopeIdOverride(env);
+  // Matching settings profiles are migration sources. The runtime keeps the
+  // credential scope selected by Stack, even when the CLI uses a public URL.
+  const activeServerId = stableScopeServerId || daemonLifecycleScopeId || urlHashServerId;
+  return { activeServerId, stableScopeServerId, daemonLifecycleScopeId, urlHashServerId };
+}
+
+export function applyStackCredentialScopeEnv({ serverUrl, env }) {
+  const { activeServerId } = resolveStackCredentialScope({ serverUrl: normalizeServerUrl(serverUrl), env });
+  return { ...env, HAPPIER_ACTIVE_SERVER_ID: activeServerId };
+}
+
 export function resolveStackCredentialPaths({ cliHomeDir, serverUrl = '', env = process.env }) {
   const home = requireCliHomeDir(cliHomeDir);
   const legacyPath = join(home, 'access.key');
   const normalizedServerUrl = normalizeServerUrl(serverUrl);
-  const urlHashServerId = sanitizeServerIdForFilesystem(
-    normalizedServerUrl ? deriveServerIdFromUrl(normalizedServerUrl) : 'default',
-    'default'
-  );
+  const { activeServerId, stableScopeServerId, daemonLifecycleScopeId, urlHashServerId } =
+    resolveStackCredentialScope({ serverUrl: normalizedServerUrl, env });
   const hostPortServerId = deriveLoopbackHostPortServerId(normalizedServerUrl);
-  const stableScopeServerId = resolveActiveServerIdOverride(env);
-  const daemonLifecycleScopeId = resolveDaemonLifecycleScopeIdOverride(env);
   const matchingSettingsServerIds = resolveMatchingStackServerIdsFromCliSettings({
     cliHomeDir: home,
     serverUrl: normalizedServerUrl,
     env,
   });
   const settingsServerId = matchingSettingsServerIds[0] || '';
-  // Runtime identity is stack-owned. A URL-matching settings profile is only a credential-migration
-  // source; letting it replace the stable scope splits daemon state, machine identity, and auth.
-  const activeServerId = stableScopeServerId || daemonLifecycleScopeId || urlHashServerId;
   const matchingSettingsCredentialSourceIds = String(env?.HAPPIER_STACK_STACK ?? '').trim()
     ? matchingSettingsServerIds.filter((id) => id !== activeServerId)
     : [];

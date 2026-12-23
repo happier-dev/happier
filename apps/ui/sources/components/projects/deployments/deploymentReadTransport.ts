@@ -13,7 +13,8 @@ import {
     type AutomationDatabaseSubjectReadV1,
 } from '@happier-dev/plugin-sdk/automations';
 import {
-    DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentDataSizeResultV1Schema,
+    DeploymentActionFailureV1Schema, DeploymentEnvironmentAccessResultV1Schema, DeploymentEnvironmentGetResultV1Schema,
+    DeploymentEnvironmentListResultV1Schema, DeploymentDataSizeResultV1Schema,
     DeploymentReceiptGetResultV1Schema, decodeDeploymentReceiptHistoryPageV1,
     DeploymentDomainListResultV1Schema, DeploymentDomainPageResultV1Schema, DeploymentDataPageResultV1Schema,
     type DeploymentDataPageSuccessV1, hasDeploymentReceiptContentV1,
@@ -31,7 +32,7 @@ import type {
 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentCollectionV1, DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { readDeploymentReceiptsBatch, type ReadDeploymentReceiptsBatchParams } from '@/sync/api/deployments/deploymentReceiptsBatchApi';
@@ -70,6 +71,39 @@ function failureFromError(error: unknown): Extract<DeploymentReadResultV1<never>
     } };
     if (error instanceof Error && 'code' in error && typeof error.code === 'string') return failure(error.code);
     return failure('deployment_read_failed', true);
+}
+
+export async function readDeploymentEnvironmentTelemetryRoute({ lifetime, environmentId, projectSourceId, signal }: Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    environmentId: string;
+    projectSourceId?: string;
+    signal: AbortSignal;
+}>): Promise<DeploymentReadResultV1<Readonly<{
+    serverId: string;
+    projectSourceId: string;
+    collectorMachineId: string;
+}> | null>> {
+    if (!lifetime.isCurrent()) return failure('action_account_scope_changed');
+    const serverId = getServerProfileById(lifetime.scope.serverId)?.serverIdentityId ?? lifetime.scope.serverId;
+    const result = await requestHomeDomain({ scope: lifetime.scope, path: '/v1/deployments/environments/access',
+        input: { serverId, environmentIds: [environmentId], includeTelemetryRoute: true },
+        schema: DeploymentEnvironmentAccessResultV1Schema, effect: 'read', signal,
+        errorSchema: { safeParse: error => {
+            const parsed = DeploymentActionFailureV1Schema.safeParse({ ok: false, error });
+            return parsed.success ? { success: true, data: parsed.data.error } : { success: false };
+        } },
+    });
+    if (!result.ok) {
+        const { retryable, failureCause, requestId, effectAttempted } = result.failure;
+        return { ok: false, failure: { code: homeDomainFailureCode(result.failure), retryable,
+            failureCause, requestId, effectAttempted } };
+    }
+    if (!result.value.ok) return failure(result.value.error);
+    const item = result.value.items.find(item => item.environmentId === environmentId);
+    const route = item?.telemetryRoute;
+    if (!route) return { ok: true, value: null };
+    if (projectSourceId !== undefined && route.projectSourceId !== projectSourceId) return failure('invalid_response');
+    return { ok: true, value: { serverId, ...route } };
 }
 
 function readEnvironmentPresentation(environment: DeploymentEnvironmentCollectionV1['items'][number]['environment'],
@@ -112,6 +146,33 @@ async function readAccountArtifactContents(
     return results.map(normalizeSettledArtifact);
 }
 
+async function openOrReadAccountArtifactContents(
+    account: LazyActionAccountContext,
+    ids: readonly string[],
+    inlineArtifacts: Parameters<DeploymentInventoryArtifactDelivery>[0] | undefined,
+    options: Parameters<LazyActionAccountContext['readArtifactContents']>[1],
+): Promise<ReadArtifactContentResult[]> {
+    if (!inlineArtifacts) return readAccountArtifactContents(account, ids, options);
+    const inlineById = new Map(inlineArtifacts.map(artifact => [artifact.id, artifact]));
+    const uniqueIds = [...new Set(ids)];
+    const inline = uniqueIds.flatMap(id => {
+        const artifact = inlineById.get(id);
+        return artifact ? [artifact] : [];
+    });
+    const missing = uniqueIds.filter(id => !inlineById.has(id));
+    const [openedInline, fetchedMissing] = await Promise.all([
+        inline.length ? account.openArtifactContents(inline, options) : Promise.resolve([]),
+        missing.length ? readAccountArtifactContents(account, missing, options) : Promise.resolve([]),
+    ]);
+    const byId = new Map<string, ReadArtifactContentResult>();
+    inline.forEach((artifact, index) => byId.set(artifact.id, normalizeSettledArtifact(openedInline[index])));
+    missing.forEach((id, index) => {
+        const result = fetchedMissing[index];
+        if (result) byId.set(id, result);
+    });
+    return ids.map(id => byId.get(id) ?? { status: 'fulfilled', value: null });
+}
+
 async function readArtifactsByRow<T>(artifactIds: readonly (string | null)[], read: (ids: string[]) => Promise<readonly T[]>): Promise<(T | undefined)[]> {
     const ids = [...new Set(artifactIds.filter((id): id is string => id !== null))];
     const results = ids.length ? await read(ids) : [];
@@ -126,10 +187,11 @@ export type DeploymentTargetLinkChoiceV1 = Readonly<{
 }>;
 
 async function openTargetLinks(account: LazyActionAccountContext,
-    targetLinks: readonly DeploymentTargetLinkChoiceV1['targetLink'][], signal: AbortSignal):
+    targetLinks: readonly DeploymentTargetLinkChoiceV1['targetLink'][], signal: AbortSignal,
+    inlineArtifacts?: Parameters<DeploymentInventoryArtifactDelivery>[0]):
     Promise<DeploymentReadResultV1<DeploymentTargetLinkChoiceV1[]>> {
     const artifacts = await readArtifactsByRow(targetLinks.map(link => link.contentArtifactId),
-        ids => readAccountArtifactContents(account, ids, { signal }));
+        ids => openOrReadAccountArtifactContents(account, ids, inlineArtifacts, { signal }));
     const rows: DeploymentTargetLinkChoiceV1[] = [];
     for (const [index, targetLink] of targetLinks.entries()) {
         const artifact = artifacts[index];
@@ -394,9 +456,10 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             return failure('invalid_response');
         return { ok: true as const, value: page };
     };
-    const readEnvironmentMetadata = async (scope: DeploymentReadScopeV1, environmentId: string, options: DeploymentReadOptionsV1) => {
+    const readEnvironmentMetadata = async (scope: DeploymentReadScopeV1, environmentId: string,
+        options: DeploymentReadOptionsV1, deliverDeploymentInventoryArtifacts?: DeploymentInventoryArtifactDelivery) => {
         const parsed = DeploymentEnvironmentGetResultV1Schema.safeParse(await execute('deployments.environments.get',
-            { ...home, environmentId }, { signal: options.signal }));
+            { ...home, environmentId }, { signal: options.signal, deliverDeploymentInventoryArtifacts }));
         if (!parsed.success) return failure('invalid_response');
         const detail = parsed.data;
         if (!detail.ok) return failure(detail.error);
@@ -408,10 +471,12 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
     };
     const readEnvironmentPageMetadata = async (scope: DeploymentReadScopeV1,
         query: Omit<Parameters<DeploymentReadTransportV1['listEnvironments']>[1], 'includeDatabaseMoveCandidates' | 'namesOnly'>
-            & Readonly<{ dataTargetLinks?: true }>,
+            & Readonly<{ dataTargetLinks?: true; projection?: 'insights' }>,
         options: DeploymentReadOptionsV1, deliverDeploymentInventoryArtifacts?: DeploymentInventoryArtifactDelivery) => {
         const parsed = DeploymentEnvironmentListResultV1Schema.safeParse(await execute(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1,
-            { ...home, projectSourceId: scope.projectSourceId, ...query }, { signal: options.signal, deliverDeploymentInventoryArtifacts }));
+            { ...home, projectSourceId: scope.projectSourceId, ...query,
+                ...(query.findPreview === undefined ? {} : { projection: 'findPreview' as const }) },
+            { signal: options.signal, deliverDeploymentInventoryArtifacts }));
         if (!parsed.success) return failure('invalid_response');
         const page = parsed.data;
         if (!page.ok) return failure(page.error);
@@ -1032,12 +1097,15 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             : scoped<DeploymentEnvironmentCollectionV1>(scope, options, async account => {
             const { includeDatabaseMoveCandidates, namesOnly, ...metadataQuery } = query;
             if (namesOnly) {
-                const windowKey = metadataQuery.environmentIds !== undefined && metadataQuery.cursor === undefined
-                    ? JSON.stringify([scope.projectSourceId, metadataQuery]) : undefined;
-                const page = await readEnvironmentNamePage(scope, metadataQuery, options, account, windowKey);
+                const nameQuery = namesOnly === 'insights' ? { ...metadataQuery, projection: 'insights' as const } : metadataQuery;
+                const windowKey = nameQuery.environmentIds !== undefined && nameQuery.cursor === undefined
+                    ? JSON.stringify([scope.projectSourceId, nameQuery]) : undefined;
+                const page = await readEnvironmentNamePage(scope, nameQuery, options, account, windowKey);
                 if (!page.ok) return page;
                 return { ok: true, value: { ...page.value,
-                    items: page.value.items.map(({ name: title, ...environment }) => ({ title, environment })) } };
+                    items: page.value.items.map(({ name: title, insights, ...environment }) => ({
+                        title, environment, ...(insights === undefined ? {} : { insights }),
+                    })) } };
             }
             let artifacts: Parameters<DeploymentInventoryArtifactDelivery>[0] | undefined;
             const metadata = await readEnvironmentPageMetadata(scope,
@@ -1205,14 +1273,17 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             }
             return { ok: true, value: { items, nextCursor: page.nextCursor,
                 ...(page.totalCount === undefined ? {} : { totalCount: page.totalCount }),
+                ...(page.nativePreviewAvailable === true ? { nativePreviewAvailable: true as const } : {}),
+                ...(page.nativePreviews === undefined ? {} : { nativePreviews: page.nativePreviews }),
                 ...(coverage === undefined ? {} : { coverage }) } };
         }),
         readEnvironment: (scope, environmentId, options) => scoped<DeploymentEnvironmentDetailV1>(scope, options, async account => {
-            const metadata = await readEnvironmentMetadata(scope, environmentId, options);
+            let inlineArtifacts: Parameters<DeploymentInventoryArtifactDelivery>[0] | undefined;
+            const metadata = await readEnvironmentMetadata(scope, environmentId, options, admitted => { inlineArtifacts = admitted; });
             if (!metadata.ok) return metadata;
             const detail = metadata.value;
             if (detail.environment.contentRedacted === true) {
-                const openedLinks = await openTargetLinks(account, detail.targetLinks, options.signal);
+                const openedLinks = await openTargetLinks(account, detail.targetLinks, options.signal, inlineArtifacts);
                 if (!openedLinks.ok) return openedLinks;
                 const openedById = new Map(openedLinks.value.map(row => [row.targetLink.id, row]));
                 const hydratedTargetLinks: DeploymentEnvironmentDetailV1['targetLinks'] = detail.targetLinks.map(targetLink => {
@@ -1227,8 +1298,8 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             const platformLink = runtime?.source.kind === 'plugin' ? runtime : undefined;
             // Send consumes its selected platform's authored method. Open that
             // link in the Environment batch, leaving retained link bodies closed.
-            const [artifact, linkArtifact] = await readAccountArtifactContents(account, [detail.environment.contentArtifactId,
-                ...(platformLink ? [platformLink.contentArtifactId] : [])], { signal: options.signal,
+            const [artifact, linkArtifact] = await openOrReadAccountArtifactContents(account, [detail.environment.contentArtifactId,
+                ...(platformLink ? [platformLink.contentArtifactId] : [])], inlineArtifacts, { signal: options.signal,
                 ...(detail.pendingDeploy ? { includeAssociatedContentOpener: true } : {}) });
             if (!artifact || artifact.status === 'rejected') return failure('deployment_content_unavailable');
             const environment = readDeploymentEnvironmentArtifactV1(detail.environment, artifact.value);
@@ -1344,21 +1415,28 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         readTargetLinks: (scope, targetLinks, options) => scoped(scope, options, account =>
             openTargetLinks(account, targetLinks, options.signal)),
         async listEnvironments(scope, query, options) {
-        const { allPages, ...pageQuery } = query;
-        if (!allPages) return transport.listEnvironments(scope, pageQuery, options);
+        const { allPages, findPreview, ...pageQuery } = query;
+        if (!allPages) return transport.listEnvironments(scope, { ...pageQuery, findPreview }, options);
         const items: DeploymentEnvironmentCollectionV1['items'][number][] = [];
-        let coverage: DeploymentEnvironmentCollectionV1['coverage'];
+        let coverage: DeploymentEnvironmentCollectionV1['coverage'] = 'complete';
         let totalCount: number | undefined;
+        let nativePreviewAvailable: true | undefined;
+        let nativePreviews: DeploymentEnvironmentCollectionV1['nativePreviews'];
+        let nativeLookup = findPreview;
         let cursor = pageQuery.cursor;
         do {
-            const page = await transport.listEnvironments(scope, { ...pageQuery, cursor }, options);
+            const page = await transport.listEnvironments(scope, { ...pageQuery, cursor, findPreview: nativeLookup }, options);
+            nativeLookup = undefined;
             if (!page.ok) return page;
             if (totalCount === undefined) totalCount = page.value.totalCount;
             items.push(...page.value.items);
-            if ('coverage' in page.value && page.value.coverage === 'partial') coverage = 'partial';
+            if (coverage !== 'partial' && page.value.coverage !== 'complete') coverage = page.value.coverage;
+            nativePreviewAvailable ??= page.value.nativePreviewAvailable;
+            nativePreviews ??= page.value.nativePreviews;
             cursor = page.value.nextCursor ?? undefined;
         } while (cursor !== undefined);
         return { ok: true, value: { items, nextCursor: null, ...(totalCount === undefined ? {} : { totalCount }),
-            ...(coverage === undefined ? {} : { coverage }) } };
+            ...(coverage === undefined ? {} : { coverage }), ...(nativePreviewAvailable ? { nativePreviewAvailable } : {}),
+            ...(nativePreviews === undefined ? {} : { nativePreviews }) } };
     } };
 }

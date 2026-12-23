@@ -1,6 +1,7 @@
 import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { ArtifactRevisionV1Schema } from './artifactRevisionV1.js';
 import { ArtifactCreateIdV1Schema } from './artifactIdV1.js';
 import { ApprovalArtifactQueryHintsV1Schema } from '../approvals/approvalArtifactKindV1.js';
 import { ArtifactBlobWriteV1Schema } from './artifactBinaryV1.js';
@@ -9,6 +10,8 @@ import { CoordinationMessageRefV1Schema } from '../discussions/messageRefs.js';
 import { ArtifactIdScopeV1Schema } from './idScope.js';
 import { ApprovalTranscriptVisualPublicationV1Schema } from '../sessions/messages/transcriptObservationV1.js';
 import { ReviewRoundStartMetadataV1Schema, ReviewMetadataWriteV1Schema, type ReviewWorkflowLinkV1, type ReviewWorkflowLinkResultV1 } from '../reviews/reviewArtifactV1.js';
+import { ArtifactOwnerV1Schema } from './artifactOwnerV1.js';
+import { ArtifactRecipientKeyEnvelopesV1Schema } from './artifactAccessV1.js';
 export { ArtifactIdScopeV1Schema, deriveAccountScopedArtifactIdV1, resolveAccountScopedArtifactIdV1, artifactIdScopeMatchesAccountV1, type ArtifactIdScopeV1 } from './idScope.js';
 
 type MemoryDecisionSourceSchema<Required extends boolean> = Required extends true
@@ -21,6 +24,9 @@ export function createArtifactCreateHttpInputV1Schema<const RequiresMemoryDecisi
 }>) {
     return lazyZodSchema(() => z.strictObject({
         id: ArtifactCreateIdV1Schema,
+        /** Omitted means the authenticated Account owns the new Artifact. */
+        owner: z.optional(ArtifactOwnerV1Schema),
+        recipientKeyEnvelopes: z.optional(ArtifactRecipientKeyEnvelopesV1Schema),
         idScope: z.optional(ArtifactIdScopeV1Schema),
         kind: z.optional(ArtifactStoredKindV1Schema),
         reviewMetadata: z.optional(ReviewRoundStartMetadataV1Schema),
@@ -58,6 +64,7 @@ export function createArtifactUpdateHttpInputV1Schema<const RequiresMemoryDecisi
         expectedHeaderVersion: z.optional(z.number().check(z.int(), z.minimum(0))),
         body: z.optional(z.string()),
         expectedBodyVersion: z.optional(z.number().check(z.int(), z.minimum(0))),
+        expectedMetadataRevision: z.optional(ArtifactRevisionV1Schema),
         provenance: z.optional(z.nullable(z.string())),
         provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),
         expectedOwnerContentPublicKeyFingerprint: z.optional(ContentPublicKeyFingerprintSchema),
@@ -65,13 +72,23 @@ export function createArtifactUpdateHttpInputV1Schema<const RequiresMemoryDecisi
         // TypeScript cannot correlate the runtime branch with a generic boolean.
         memoryDecisionSource: (input.requiresMemoryDecisionSource
             ? CoordinationMessageRefV1Schema : z.optional(z.never())) as MemoryDecisionSourceSchema<RequiresMemoryDecisionSource>,
-    }).check(z.refine(value => input.requiresBlob ? value.blob !== undefined : value.blob === undefined)));
+    }).check(z.refine(value => input.requiresBlob ? value.blob !== undefined : value.blob === undefined),
+        z.refine(value => value.expectedMetadataRevision === undefined || (
+            value.header !== undefined && value.expectedHeaderVersion === undefined
+            && value.body === undefined && value.expectedBodyVersion === undefined
+            && value.blob === undefined && !input.requiresMemoryDecisionSource
+        ))));
 }
 
 export const ArtifactJsonUpdateHttpInputV1Schema = createArtifactUpdateHttpInputV1Schema({
     requiresBlob: false,
     requiresMemoryDecisionSource: false,
 });
+export const ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1 = 'approvalProfileRulesUnchanged';
+export const ArtifactUpdateQueryV1Schema = z.object({
+    [ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1]: z.optional(z.literal('true')),
+});
+
 export type ArtifactJsonUpdateHttpInputV1 = z.infer<typeof ArtifactJsonUpdateHttpInputV1Schema>;
 
 /** The existing Artifact mutation can link the acknowledged Workflow without content or hints. */

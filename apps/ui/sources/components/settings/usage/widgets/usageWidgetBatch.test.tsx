@@ -20,7 +20,8 @@ import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/act
 import { invalidateUsageQueryResources } from '@/sync/api/account/usageQueryResource';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
-import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { getUsageQueryKey, normalizeUsageQuery, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
+import { getHomeHubDefaultLayoutV1 } from '@happier-dev/protocol/home';
 import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import {
   UsageWidgetBatchProvider,
@@ -58,6 +59,7 @@ import type { ProviderAccountUsageDaySummaryBatchFrameV1 } from '@happier-dev/pr
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { t } from '@/text';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { usageSourceTitle } from '@/sync/domains/usage/usageLabels';
 
 // Real Socket.IO serialization with the canonical cold external transport.
@@ -1963,13 +1965,43 @@ describe('Usage page batch', () => {
     const seen: boolean[] = [];
     function CoverageProbe() { seen.push(useUsageWidgetPageHasCoverageDetail()); return null; }
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
-      <UsageWidgetBatchProvider clauses={clauses}><CoverageProbe /></UsageWidgetBatchProvider>
+      <UsageWidgetBatchProvider clauses={clauses} page><CoverageProbe /></UsageWidgetBatchProvider>
     </InjectedAuthProvider>);
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every(Boolean)).toBe(true);
     await screen.update(<CoverageProbe />);
     expect(seen.at(-1)).toBe(false);
+    // Home and a public profile batch their reads too, but no page header says coverage there: the body does.
+    await screen.update(<InjectedAuthProvider credentials={null}>
+      <UsageWidgetBatchProvider clauses={clauses}><CoverageProbe /></UsageWidgetBatchProvider>
+    </InjectedAuthProvider>);
+    expect(seen.at(-1)).toBe(false);
   });
+  it.each([false, true])(
+    'says an empty period in the Daily body itself off the Usage page and quietly on it (page: %s)', async (page) => {
+      const nothing: UsageAnalyticsQueryResponse = { ...accounting,
+        totals: { ...accounting.totals, eventCount: 0, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } },
+        activity: { calendarDays: [], weekdayHourBuckets: [] } };
+      home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: `https://usage-empty-${page}.test`, accountId: 'account-a' }],
+        route: request => request.path === '/v2/usage/query' ? Response.json(nothing) : undefined });
+      publishAppliedActiveServerSnapshot({ serverId: home.homes.a!.id, serverUrl: home.homes.a!.serverUrl, generation: 0 });
+      const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+      const credentials = (await TokenStorage.getCredentialsForServerUrl(home.homes.a!.serverUrl))!;
+      storage.setState({ profileScope: { serverId: home.homes.a!.id, accountId: 'account-a' }, profile: AccountProfileSchema.parse({ id: 'account-a' }) });
+      const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><CoreCollectionScope>
+        <UsageWidgetBatchProvider clauses={clauses} page={page}>
+          <UsageWidgetBody id="usage_daily" input={{ ...scope, period: { startMs: 0, endMs: 172_800_000 } }} serverId={home.homes.a!.id} testID="usage_daily" />
+        </UsageWidgetBatchProvider></CoreCollectionScope></InjectedAuthProvider>);
+      try {
+        const states = () => screen.findAllByType(SurfaceStateCard).map(card => String(card.props.testID));
+        // Settled: the body says something other than that it is still reading.
+        await expect.poll(() => states().some(id => id.startsWith('usage_daily.') && !id.endsWith('.loading'))).toBe(true);
+        // On the Usage page the header says "nothing recorded" once; elsewhere (Home) the body says its own empty state.
+        if (page) expect(states()).toContain('usage_daily.nothingYet');
+        else expect(states()).not.toContain('usage_daily.nothingYet');
+      } finally { await screen.unmount(); }
+    });
   it.each(['usage_daily', 'usage_outcomes', 'usage_footprint', 'usage_source_coverage', 'usage_unpriced'] as const)('admits private evidence through the real %s body only when its projection consumes it', async narrowId => {
     home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-widget-demand.test', accountId: 'account-a' }],
       route: request => {
@@ -2146,6 +2178,26 @@ describe('Usage page batch', () => {
     expect(home.httpRequests.filter(request => request.path === '/v2/usage/query'
       || request.path === '/v2/sessions/read-batch' || request.path.endsWith('/messages'))).toHaveLength(0);
   });
+});
+it('reads the one local day the Today timeline draws, whatever period its card stores', () => {
+  const now = Date.UTC(2026, 11, 22, 14);
+  const stock = flattenWidgetLayoutWidgetsV1(getHomeHubDefaultLayoutV1().items).find(({ instance }) =>
+    instance.definition.kind === 'builtin' && instance.definition.id === 'usage_parallel')!;
+  const input = Object.fromEntries(Object.entries(stock.instance.bindings).flatMap(([key, binding]) =>
+    binding.kind === 'value' ? [[key, binding.value]] : []));
+  const range = (own: Parameters<typeof resolveUsageWidgetQuery>[1], timeZoneOffsetMinutes = -600) =>
+    usageQueryToAnalyticsRequest(resolveUsageWidgetQuery({ timeZoneOffsetMinutes }, own, 'usage_parallel', false)!.query, now).dateRange;
+  const honoluluToday = { startMs: Date.UTC(2026, 11, 22, 10), endMs: now };
+  expect(range(input)).toEqual(honoluluToday);
+  expect(range(input, 0)).toEqual({ startMs: Date.UTC(2026, 11, 22), endMs: now });
+  expect(range({ style: 'timeline' })).toEqual(honoluluToday);
+  // The card still draws today, so a quiet today is never judged by the week's or all time's usage.
+  for (const relative of ['7days', 'all']) expect(range({ ...input, period: { relative } })).toEqual(honoluluToday);
+  const past = { startMs: Date.UTC(2026, 11, 21, 10), endMs: Date.UTC(2026, 11, 22, 10) };
+  expect(range({ ...input, day: '2026-12-21' })).toEqual(past);
+  expect(range({ ...input, period: past })).toEqual(past);
+  // Only the timeline draws a single day: the other Today styles keep the period they were given.
+  expect(range({ style: 'lanes', period: { relative: 'all' } })).toEqual({ endMs: now });
 });
 it('requests calendar activity for Plan Fit and pending reset work only for Resets', () => {
     const planFit = resolveUsageWidgetQuery({}, {}, 'usage_plan_fit', false)?.query;

@@ -536,6 +536,8 @@
   "plugins.channels.surface.technicalDetails": "Технические детали",
   "plugins.channels.surface.providerPluginId": "Идентификатор плагина провайдера",
   "plugins.channels.surface.selectedMachineId": "Выбранный идентификатор машины",
+  "plugins.channels.surface.updateRequired": "Обновите Happier на этом компьютере, чтобы управлять его подключениями.",
+  "plugins.channels.surface.contractConflict": "Ваши данные Channels по-прежнему сохранены, но другая версия Happier сохранила их в формате, который эта версия не может прочитать. Нужен исправленный выпуск Happier; обновление только этой машины может не помочь.",
   "plugins.channels.surface.updateUnavailableTitle": "Редактирование недоступно во время удаления",
   "plugins.channels.surface.updateUnavailableDescription": "Это соединение согласовывает свое состояние остановки или удаления. Обновите его текущий статус.",
   "plugins.channels.surface.enabledPolicy": "Включено",
@@ -698,6 +700,8 @@
   "plugins.channels.settings.openChannels": "Открыть Каналы",
   "plugins.channels.surface.openInChannels": "Открыть в Каналах",
   "plugins.channels.widget.loading": "Загрузка разговоров",
+  "plugins.channels.widget.summaryOne": "связанный разговор",
+  "plugins.channels.widget.summaryMany": "связанных разговоров",
   "plugins.channels.widget.noBotsAnyProvider": "Подключите бота, чтобы общаться со своими сессиями из чата, почтового ящика, канала или задачи.",
   "plugins.channels.widget.noConversations": "Привяжите разговор к сессии.",
   "plugins.channels.widget.paused": "Приостановлен · {provider}",
@@ -915,5 +919,14 @@
   "plugins.channels.settings.conversationsDescription": "Чаты, связанные с вашими сессиями",
   "plugins.channels.settings.conversationsNoneYet": "Когда что-то будет подключено, свяжите его чаты и задачи с сессией в Каналах.",
   "plugins.channels.surface.connectionFix": "Исправить",
-  "plugins.channels.settings.conversationsMore": "Ещё {count} в Каналах"
+  "plugins.channels.settings.conversationsMore": "Ещё {count} в Каналах",
+  "plugins.channels.actions.connection.list-v1": "Показать подключения к беседам",
+  "plugins.channels.actions.binding.list-v1": "Показать привязки бесед",
+  "plugins.channels.actions.ingress.attention-v1": "Прочитать сведения о проблемах с приёмом сообщений",
+  "plugins.channels.actions.delivery.attention-v1": "Прочитать сведения о проблемах с доставкой сообщений",
+  "plugins.channels.actions.delivery.read-v1": "Прочитать сведения о доставке сообщений беседы",
+  "plugins.channels.actions.connection.pairing-read-v1": "Прочитать сведения о сопряжении беседы",
+  "plugins.channels.actions.session-pull-request-relations-v1": "Прочитать связи сеанса с пул-реквестами",
+  "plugins.channels.actions.session-pull-request-binding-v1": "Управлять привязкой пул-реквеста к сеансу",
+  "plugins.channels.actions.session-pull-request-watch-v1": "Управлять отслеживанием пул-реквеста"
 }

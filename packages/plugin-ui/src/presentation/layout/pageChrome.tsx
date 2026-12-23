@@ -1,5 +1,4 @@
-import { createContext, useContext, type ComponentRef, type ReactNode, type Ref, type RefObject } from 'react';
-import type { View } from 'react-native';
+import { createContext, useContext, useEffect, type ReactNode, type RefCallback, type RefObject } from 'react';
 
 import type { HappierPageHeaderBackRender } from './PageHeader.js';
 
@@ -53,7 +52,15 @@ export type HappierPageLentMenu = Readonly<{
 }>;
 
 /** The toolbar can give up a route action’s suffix, using its full rendering’s actual width. */
-type HappierPageRouteActionFit = Readonly<{ compact: boolean; suffixRef: Ref<ComponentRef<typeof View>> }>
+export type HappierPageRouteActionMeasuredSuffix = Readonly<{
+  getBoundingClientRect?(): Readonly<{ width: number; height: number }>;
+  measureInWindow(read: (x: number, y: number, width: number, height: number) => void): void;
+}>;
+
+type HappierPageRouteActionFit = Readonly<{
+  compact: boolean;
+  suffixRef: RefCallback<HappierPageRouteActionMeasuredSuffix>;
+}>
   | Readonly<{ rail: true; publishLeading: (action: HappierPageFoldedAction | undefined) => void }>;
 
 /** Same-realm host binding only; not part of the public page-chrome contract. */
@@ -62,8 +69,14 @@ export type HappierPageChromeInternal = HappierPageChrome & Readonly<{
    * The host's controls for this page's header row (its route controls, its pane's Hide) joined to the page's
    * own actions. `navigation` (the default) lets the host hoist them into navigation chrome that shows the title;
    * `page` keeps them in the page header row, as an entity header keeps its actions by its identity.
+   * `yieldsRouteActions`: a header inside a list leaves the route controls to that list's toolbar or title line.
    */
-  renderNavigationActions?: (actions: ReactNode, placement?: HappierPageActionsPlacement, more?: HappierPageLentMenu, routeActionFit?: HappierPageRouteActionFit) => ReactNode;
+  renderNavigationActions?: (actions: ReactNode, placement?: HappierPageActionsPlacement, more?: HappierPageLentMenu, routeActionFit?: HappierPageRouteActionFit, yieldsRouteActions?: boolean) => ReactNode;
+  /**
+   * Wraps the page's list. `answered` turns true with its first answer: until then its toolbar can still change shape,
+   * so the host can wait before it draws a control there.
+   */
+  renderListScope?: (list: ReactNode, state: Readonly<{ answered: boolean }>) => ReactNode;
   /**
    * The navigation's own Back is showing and would return the page to a step it declared rather than leave it,
    * so a pushed detail draws no Back of its own beside it.
@@ -81,6 +94,8 @@ export type HappierPageChromeInternal = HappierPageChrome & Readonly<{
   publishTitle?: (title: string | undefined) => void;
   /** The presented detail names its containing tab independently of navigation chrome. */
   publishPageTitle?: (title: string | undefined) => void;
+  /** The page itself names the tab that holds it (`useHappierPageName`), kept apart from an open detail's title. */
+  publishPageName?: (name: string | undefined) => void;
   /**
    * The navigation chrome leaves the page's name to the page, drawn as its large title under the navigation row:
    * a phone's top-level collection page, as core's Inbox tab (lab `phone-P4`). A `Collection` that is the page
@@ -121,6 +136,20 @@ export function HappierPageChromeProvider(props: Readonly<{ chrome: HappierPageC
 
 export function useHappierPageChrome(): HappierPageChrome | null {
   return useContext(HappierPageChromeContext);
+}
+
+/**
+ * Names the tab that holds this page after what the page shows: a database, an app, a record. Pass `undefined` while
+ * there is nothing to name yet, and the tab shows the page's own label. The name is withdrawn when the page unmounts.
+ * The host uses it only for the plugin's own app page or details tab; anywhere else the containing page keeps its title.
+ */
+export function useHappierPageName(name: string | undefined): void {
+  const publish = useContext(HappierPageChromeContext)?.publishPageName;
+  useEffect(() => {
+    if (publish === undefined || name === undefined) return undefined;
+    publish(name);
+    return () => publish(undefined);
+  }, [name, publish]);
 }
 
 /** @internal Public adapters delegate navigation placement to the incumbent host owner. */

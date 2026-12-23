@@ -18,3 +18,9 @@ export function readPlatformDeploymentProgress(output: unknown): ReturnType<type
 export function readPlatformDeploymentEffectFailure(output: unknown): ReturnType<typeof DeploymentTargetRoleFailureV1Schema.safeParse> {
     return DeploymentTargetRoleFailureV1Schema.safeParse(output);
 }
+
+export {
+    classifyAcceptedDeploymentObservationFailureV1,
+    type AcceptedDeploymentObservationFailureDispositionV1,
+    type AcceptedDeploymentObservationFailureInputV1,
+} from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';

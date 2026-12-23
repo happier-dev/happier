@@ -905,15 +905,17 @@ describe('preset collection and history through Actions', () => {
             }] } }) });
         }
         let stored: import('@happier-dev/protocol/machines/managed/managedMachinePresetV1').ManagedMachinePresetV1 | undefined;
+        // The Home's commit admits the newly joined, unenrolled peer after the App's census.
+        const waiting = scenario.accountEncryptionMode === 'e2ee' ? { skippedRecipientAccountIds: ['waiting-peer'] } : {};
         harness.answer(serverId, '/v1/machines/presets/create', { select: value => {
             stored = { ...ManagedMachinePresetCreateInputV1Schema.parse(value), revision: saved.revision };
-            return { body: { kind: 'saved', preset: stored } };
+            return { body: { kind: 'saved', preset: stored, ...waiting } };
         } });
         harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
         harness.answer(serverId, '/v1/machines/presets/update', { select: value => {
             if (!stored) throw new Error('Expected the created preset');
             stored = applyManagedMachinePresetUpdateFixture(stored, ManagedMachinePresetUpdateInputV1Schema.parse(value));
-            return { body: { kind: 'saved', preset: stored } };
+            return { body: { kind: 'saved', preset: stored, ...waiting } };
         } });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, preset.homeId);
         const captures = [
@@ -923,12 +925,25 @@ describe('preset collection and history through Actions', () => {
             await client.execute('machines.presets.update', { homeId: preset.homeId, id: preset.id,
                 expectedRevision: preset.revision, patch: { privateContent: { v: 1, name: 'Edited', launch: preset.launch, controllerDisplayName: 'Retained supplied label' } } },
             { preset: saved }),
-            await client.saveDraft({ preset: { ...saved, revision: saved.revision + 1 }, draft: { name: 'Draft save', creation: { launch: preset.launch, controller: preset.controller } } }),
         ];
+        const saveDraft = () => client.saveDraft({ preset: { ...saved, revision: saved.revision + 1 },
+            draft: { name: 'Draft save', creation: { launch: preset.launch, controller: preset.controller } } });
+        if (scenario.accountEncryptionMode === 'e2ee') {
+            await harness.requireUiApproval(serverId, 'machines.presets.update');
+            const modalHost = await renderScreen(React.createElement(ModalProvider));
+            try {
+                const approvedSave = saveDraft();
+                await waitForHomeGovernance(() => expect(modalHost.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
+                expect(harness.requestsFor('/v1/machines/presets/update')).toHaveLength(1);
+                await modalHost.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+                captures.push(await approvedSave);
+            } finally { await modalHost.unmount(); }
+        } else captures.push(await saveDraft());
         const publishes = scenario.accountEncryptionMode === 'plain' && scenario.team && scenario.delegated;
         for (const [index, captured] of captures.entries()) {
             expect(captured.kind === 'succeeded' ? 'succeeded' : captured).toBe('succeeded');
             if (captured.kind !== 'succeeded' || captured.value.kind !== 'saved') throw new Error('Expected opened saved preset');
+            expect(captured.value).toMatchObject(waiting);
             expect(captured.value.preset.controllerDisplayName).toBe(publishes
                 ? 'Private decrypted builder' : index < 2 ? 'Retained supplied label' : undefined);
         }

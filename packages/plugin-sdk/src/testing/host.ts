@@ -121,7 +121,8 @@ type TestkitRegisteredActionInvocation = Readonly<Pick<PluginTestkitInvokeAction
     input: unknown;
     surface: PluginInvocationSurface;
     signal?: AbortSignal;
-    caller?: PluginActionCaller;
+    caller?: PluginTestkitInvokeActionOptions['caller'];
+    retainResultAfterCallerCancellation?: true;
     sessionId?: string;
     messageAction?: PluginTestkitInvokeActionOptions['messageAction'];
     accountScope?: PluginTestkitInvokeActionOptions['accountScope'];
@@ -410,9 +411,11 @@ function createPluginServices(
     return Object.freeze({
         ...(fixture.machineConnectorSecrets ? { machineConnectorSecrets: fixture.machineConnectorSecrets } : {}),
         ...(fixture.deploymentDatabases ? { deploymentDatabases: fixture.deploymentDatabases } : {}),
+        ...(fixture.databaseEngines ? { databaseEngines: fixture.databaseEngines } : {}),
         ...(fixture.localInference ? { localInference: fixture.localInference } : {}),
         ...(fixture.worktreeEnvironment ? { worktreeEnvironment: fixture.worktreeEnvironment } : {}),
         ...(fixture.growthPlacement ? { growthPlacement: fixture.growthPlacement } : {}),
+        ...(fixture.homeMedia ? { homeMedia: fixture.homeMedia } : {}),
         availability(serviceId: PluginServiceId) {
             return (serviceId === 'actions' && actionService !== undefined)
                 || fixtureHasService(fixture, serviceId)
@@ -1335,6 +1338,7 @@ export async function createPluginTestkit(
                         services: Object.freeze({
                         http: invocationServices.http,
                         ...(invocationServices.growthPlacement ? { growthPlacement: invocationServices.growthPlacement } : {}),
+                        ...(invocationServices.homeMedia ? { homeMedia: invocationServices.homeMedia } : {}),
                         secrets: invocationServices.secrets,
                         connectedAccounts: invocationServices.connectedAccounts,
                         machineProvisioners: invocationServices.machineProvisioners,
@@ -1372,7 +1376,9 @@ export async function createPluginTestkit(
         const prepared = invocation.prepare(invocationOptions.input, {
             ...(invocationOptions.signal ? { signal: invocationOptions.signal } : {}),
         });
-        const dispatch = { handler: invokeHandler, ...(invocationOptions.signal ? { signal: invocationOptions.signal } : {}) };
+        const dispatch = { handler: invokeHandler, ...(invocationOptions.signal ? { signal: invocationOptions.signal } : {}),
+            ...(invocationOptions.retainResultAfterCallerCancellation ? { retainResultAfterCallerCancellation: true as const } : {}) };
+
         const result = prepared.kind === 'settled' ? prepared.result
             : invocationOptions.observation
                 ? await prepared.observe(dispatch)

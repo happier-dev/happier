@@ -50,7 +50,9 @@ import {
   designStudioProjectPath,
   designStudioRepoWorkPath,
   designStudioSystemPath,
+  type PublishedDesignSystemScope,
   designStudioWorkPath,
+  openDesignStudio,
   type DesignProjectSystemFlow,
   type DesignStudioLaunch,
   type DesignStudioProject,
@@ -82,12 +84,12 @@ import {
   createAndOpenDesignWork,
   designExecute,
   errorText,
-  openDesignStudio,
   type DesignCreateWorkOptions,
 } from './designNativeActions.js';
 import { DesignCreateWorkSheet } from './DesignCreateWorkSheet.js';
 import { ProjectDesignComponents } from './ProjectDesignComponents.js';
 import { ProjectRepositoryDesigns } from './ProjectRepositoryDesigns.js';
+import { ProjectSharedFoldersSection } from './ProjectSharedFoldersSection.js';
 
 type Preferences = Readonly<{
   breakpoints?: readonly number[];
@@ -95,6 +97,7 @@ type Preferences = Readonly<{
 }>;
 type SystemCard = Readonly<{
   artifactId: string;
+  scope: PublishedDesignSystemScope;
   title: string;
   provenance: string;
   face: DesignSystemFace;
@@ -122,6 +125,14 @@ type WorksState = Readonly<{
 }>;
 
 type ProjectTarget = Extract<SurfaceContext['target'], { kind: 'project' }>;
+
+function systemAttachmentChanged(previous: ProjectSourceV1, current: ProjectSourceV1) {
+  const before = readProjectDesignSystemAttachmentV1(previous);
+  const after = readProjectDesignSystemAttachmentV1(current);
+  return previous.id !== current.id || before?.ref.artifactId !== after?.ref.artifactId
+    || before?.ref.serverId !== after?.ref.serverId || before?.revision.kind !== after?.revision.kind
+    || before?.revision.bodyVersion !== after?.revision.bodyVersion;
+}
 
 /** This tab's Project as the Studio needs it; the name is the Project's short label, never a key or a path. */
 export function designStudioProjectOf(
@@ -186,7 +197,7 @@ function SystemSection({
   hasRepo: boolean;
   refresh: RefreshState;
   onFlow(flow: DesignProjectSystemFlow): void;
-  onPreview(artifactId: string): void;
+  onPreview(card: SystemCard): void;
   onRefresh(card: SystemCard): void;
   onRetry(): void;
 }>) {
@@ -282,7 +293,7 @@ function SystemSection({
                 title="Open preview"
                 variant="secondary"
                 size="small"
-                onPress={() => onPreview(card.artifactId)}
+                onPress={() => onPreview(card)}
                 testID="design.project.preview"
               />
               {refreshable ? (
@@ -618,6 +629,7 @@ export function ProjectDesignPage({
           DESIGN_WORK_ARTIFACT_KIND_V1,
           {
             projectKey: project.projectKey,
+            includeBinaryBodyPresence: true,
             ...(after ? { cursor: after } : {}),
           },
           { signal: new AbortController().signal },
@@ -644,7 +656,7 @@ export function ProjectDesignPage({
   );
 
   const loadSystem = useCallback(
-    async (current: ProjectSourceV1 | undefined) => {
+    async (current: ProjectSourceV1 | undefined, sourceReady?: Promise<void>) => {
       systemRead.current?.abort();
       const attachment = readProjectDesignSystemAttachmentV1(current);
       if (!current || !attachment) {
@@ -654,6 +666,10 @@ export function ProjectDesignPage({
       const request = new AbortController();
       systemRead.current = request;
       setSystem({ state: 'loading' });
+      const scope = {
+        projectSourceId: current.id,
+        revision: { bodyVersion: attachment.revision.bodyVersion },
+      };
       try {
         const { title, system: parsed } = await readDesignSystemDocument(
           execute,
@@ -662,11 +678,13 @@ export function ProjectDesignPage({
           { projectSourceId: current.id },
           { signal: request.signal },
         );
+        if (sourceReady) await sourceReady;
         if (request.signal.aborted) return;
         setSystem({
           state: 'ready',
           card: {
             artifactId: attachment.ref.artifactId,
+            scope,
             title,
             provenance: provenanceOf(parsed, project.name),
             face: designSystemFace(parsed),
@@ -675,6 +693,7 @@ export function ProjectDesignPage({
           },
         });
       } catch (error) {
+        if (sourceReady) await sourceReady;
         if (request.signal.aborted) return;
         setSystem({
           state: 'failed',
@@ -685,30 +704,26 @@ export function ProjectDesignPage({
     [execute, project.name, project.checkout],
   );
 
-  const loadSource = useCallback(async () => {
-    if (!source) {
-      await loadSystem(undefined);
-      return;
-    }
-    try {
+  useEffect(() => {
+    const lifetime = new AbortController();
+    const loadSource = async () => {
+      if (!source) return;
       const read = (await hostApi.executeAction(
         PROJECT_SOURCE_READ_ACTION_ID_V1,
         { serverId: serverId ?? '', sourceId: source.id },
+        { signal: lifetime.signal },
       )) as {
         ok?: boolean;
         source?: ProjectSourceV1;
         canManage?: boolean;
       } | null;
-      const current = read?.ok && read.source ? read.source : source;
-      setSource(current);
+      if (lifetime.signal.aborted) return;
       setCanManage(read?.ok === true && read.canManage === true);
-      await loadSystem(current);
-    } catch {
-      await loadSystem(source);
-    }
-  }, [hostApi, loadSystem, serverId, source]);
-
-  useEffect(() => {
+      if (read?.ok && read.source) {
+        setSource(read.source);
+        if (systemAttachmentChanged(source, read.source)) void loadSystem(read.source);
+      }
+    };
     void hostApi.executeAction(DESIGN_ACTION_IDS.settings, {}).then(
       (result) => {
         const parsed = DesignPreferencesSchema.safeParse(
@@ -719,8 +734,13 @@ export function ProjectDesignPage({
       () => undefined,
     );
     void loadWorks();
-    void loadSource();
-    return () => systemRead.current?.abort();
+    // Read the addressed System while the Project loads, then publish only its current attachment.
+    const sourceReady = loadSource().catch(() => undefined);
+    void loadSystem(source, sourceReady);
+    return () => {
+      lifetime.abort();
+      systemRead.current?.abort();
+    };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- one read per fact when the tab opens
 
   const updateProjectBreakpoints = async (next: readonly number[] | null, undo = false) => {
@@ -741,13 +761,8 @@ export function ProjectDesignPage({
         if (result.error === 'source_conflict') {
           setBreakpointUndo(undefined);
           if (result.current) {
-            const previousSystem = readProjectDesignSystemAttachmentV1(source);
-            const currentSystem = readProjectDesignSystemAttachmentV1(result.current);
             setSource(result.current);
-            if (previousSystem?.ref.artifactId !== currentSystem?.ref.artifactId
-              || previousSystem?.ref.serverId !== currentSystem?.ref.serverId
-              || previousSystem?.revision.kind !== currentSystem?.revision.kind
-              || previousSystem?.revision.bodyVersion !== currentSystem?.revision.bodyVersion) {
+            if (systemAttachmentChanged(source, result.current)) {
               void loadSystem(result.current);
             }
             setBreakpointMessage('This Project changed. Review its current breakpoints before editing again.');
@@ -872,7 +887,7 @@ export function ProjectDesignPage({
           hasRepo={project.checkout !== undefined}
           refresh={refresh}
           onFlow={(flow) => go(designStudioProjectPath(flow))}
-          onPreview={(id) => go(designStudioSystemPath(id))}
+          onPreview={(card) => go(designStudioSystemPath(card.artifactId, card.scope))}
           onRefresh={(card) => void refreshFromRepo(card)}
           onRetry={() => void loadSystem(source)}
         />
@@ -904,6 +919,12 @@ export function ProjectDesignPage({
             onOpen={openRepoWork}
           />
         ) : null}
+        <ProjectSharedFoldersSection
+          key={JSON.stringify([accountScope?.serverId, accountScope?.accountId, project.projectKey])}
+          hostApi={hostApi}
+          projectKey={project.projectKey}
+          onOpenWork={(id) => go(designStudioWorkPath(id))}
+        />
         <WorksSection
           works={works}
           covers={covers}

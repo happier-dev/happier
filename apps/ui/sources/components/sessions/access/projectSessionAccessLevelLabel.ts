@@ -4,5 +4,5 @@ import { t } from '@/text';
 
 /** One localized presentation owner for effective and editable access levels. */
 export function projectSessionAccessLevelLabel(level: EffectiveSessionAccessLevelV1): string {
-    return t(`session.access.${level}`);
+    return level === 'view' ? t('shareSheet.levels.canView') : t(`session.access.${level}`);
 }

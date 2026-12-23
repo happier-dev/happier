@@ -260,4 +260,4 @@ it('reads exact Session relations and selected native/manual/Session fix candida
   const misrouted = await fix(nativeAlert, machineId);
   expect(misrouted).toMatchObject({ candidates: [], primary: null, incomplete: true });
   expect(await durableReadState()).toEqual(beforeNative);
-}, 0);
+});

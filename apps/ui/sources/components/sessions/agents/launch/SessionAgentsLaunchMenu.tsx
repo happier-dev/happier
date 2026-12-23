@@ -10,9 +10,11 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { readSessionCrewRowTitleV1, type SessionCrewRowV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import type { ExecutionRunIntent } from '@/components/sessions/runs/launcher/executionRunLauncherModel';
 import { WorkflowStartPicker } from '@/components/workflows/run/WorkflowStartPicker';
 import { t } from '@/text';
+import { SessionCrewRowMark } from './SessionCrewRowMark';
 import type { SessionAgentLauncher } from './useSessionAgentLauncher';
 
 const INTENT_COPY = {
@@ -24,10 +26,24 @@ const INTENT_COPY = {
 const ALL_WORKFLOWS_ITEM_ID = 'workflow-all';
 /** Second opinion is ORC's role on a review start (INT §6 I4); no new run intent. */
 const SECOND_OPINION_ROLE_ID = 'second_opinion';
+const CREW_ROW_ITEM_PREFIX = 'crew-row:';
+const ADD_ROW_ITEM_IDS = { session: 'add-session', subagent: 'add-subagent' } as const;
+
+/**
+ * The rows of this Session's crew that can start: Sessions nobody started yet, and Subagents, which take work
+ * again and again. `onStart` routes each by its own kind.
+ */
+export type SessionCrewLaunchRows = Readonly<{
+    title: string;
+    rows: readonly SessionCrewRowV1[];
+    serverId: string | null;
+    onStart: (rowId: string) => void;
+}>;
 
 /**
  * The Work tab's "+" (lab `convo-W1`/`W4`, phone `P2`): everything that can start from here, in one
- * menu. A new agent conversation; the asks this Session's backends take (Review · Plan · Delegate,
+ * menu. The Session's own crew comes first, while it has rows to start.
+ * A new agent conversation; the asks this Session's backends take (Review · Plan · Delegate,
  * and Second opinion: a review run by ORC's `second_opinion` role), each opening the composer-first
  * start; the shared workflow chooser, opening the selected reference in Start; a trigger in this
  * Session's Triggers section; the Agent's own launcher (a Claude team) when it contributes one; and
@@ -36,6 +52,9 @@ const SECOND_OPINION_ROLE_ID = 'second_opinion';
  */
 export const SessionAgentsLaunchMenu = React.memo((props: Readonly<{
     launcher: SessionAgentLauncher;
+    crew?: SessionCrewLaunchRows | null;
+    /** Adds a row to this Session's own list; absent for a reader who can't change it. */
+    onAddRow?: ((as: SessionCrewRowV1['as']) => void) | null;
     /** Opens this Session's Triggers section; absent while that section is not mounted here. */
     onAddTrigger?: (() => void) | null;
     /** Opens this Session's Goal control (FIN 04's one entry); absent where the session can't hold a goal. */
@@ -52,12 +71,31 @@ export const SessionAgentsLaunchMenu = React.memo((props: Readonly<{
         setOpen(next);
         if (!next) setChoosingWorkflow(false);
     }, []);
-    const { launcher, onAddTrigger, onKeepGoing } = props;
+    const { launcher, crew, onAddRow, onAddTrigger, onKeepGoing } = props;
     const canRun = launcher.unavailableReason === null;
     const iconColor = theme.colors.text.secondary;
     const items = React.useMemo((): readonly DropdownMenuItem[] => {
         const result: DropdownMenuItem[] = [];
         const askSection = t('agentStart.menu.askSection');
+        if (crew) for (const row of crew.rows) {
+            // A Subagent is a delegated Run here, so it needs what Delegate needs.
+            if (row.as === 'subagent' && !(canRun && launcher.intents.includes('delegate'))) continue;
+            result.push({
+                id: `${CREW_ROW_ITEM_PREFIX}${row.rowId}`,
+                testID: `session-agents-launch:crew-row:${row.rowId}`,
+                category: crew.title,
+                title: readSessionCrewRowTitleV1(row),
+                subtitle: row.job || undefined,
+                icon: <SessionCrewRowMark row={row} serverId={crew.serverId} size={16} />,
+            });
+        }
+        if (onAddRow) for (const as of ['session', 'subagent'] as const) result.push({
+            id: ADD_ROW_ITEM_IDS[as],
+            testID: `session-agents-launch:${ADD_ROW_ITEM_IDS[as]}`,
+            category: crew?.title ?? t('sessionWork.crewSetup.crew'),
+            title: t(as === 'session' ? 'crews.addSession' : 'crews.addSubagent'),
+            icon: <Icon name="plus" size={16} color={iconColor} />,
+        });
         if (canRun) {
             result.push({
                 id: 'conversation',
@@ -135,7 +173,7 @@ export const SessionAgentsLaunchMenu = React.memo((props: Readonly<{
             });
         }
         return result;
-    }, [canRun, iconColor, launcher.intents, launcher.providerLaunch, onAddTrigger, onKeepGoing]);
+    }, [canRun, crew, iconColor, launcher.intents, launcher.providerLaunch, onAddRow, onAddTrigger, onKeepGoing]);
 
     const select = React.useCallback((itemId: string) => {
         if (itemId === 'run-workflow') {
@@ -143,7 +181,10 @@ export const SessionAgentsLaunchMenu = React.memo((props: Readonly<{
             return;
         }
         changeOpen(false);
-        if (itemId === 'conversation') launcher.openConversation();
+        if (itemId.startsWith(CREW_ROW_ITEM_PREFIX)) crew?.onStart(itemId.slice(CREW_ROW_ITEM_PREFIX.length));
+        else if (itemId === ADD_ROW_ITEM_IDS.session) onAddRow?.('session');
+        else if (itemId === ADD_ROW_ITEM_IDS.subagent) onAddRow?.('subagent');
+        else if (itemId === 'conversation') launcher.openConversation();
         else if (itemId === 'advanced') launcher.openRun();
         else if (itemId === 'provider') launcher.providerLaunch?.open();
         else if (itemId === 'add-trigger') onAddTrigger?.();
@@ -154,7 +195,7 @@ export const SessionAgentsLaunchMenu = React.memo((props: Readonly<{
         // The rest of the library lives in the Workflows destination.
         else if (itemId === ALL_WORKFLOWS_ITEM_ID) openSection('/workflows');
         else if (itemId === 'review' || itemId === 'plan' || itemId === 'delegate') launcher.openRun(itemId);
-    }, [changeOpen, launcher, onAddTrigger, onKeepGoing, openSection]);
+    }, [changeOpen, crew, launcher, onAddRow, onAddTrigger, onKeepGoing, openSection]);
 
     // The starts that cannot run are not drawn; one quiet note above what can still be done says why,
     // whole: it is a sentence, not a choice, so it never truncates like a row title.

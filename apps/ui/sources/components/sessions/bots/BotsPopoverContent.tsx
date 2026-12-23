@@ -19,8 +19,6 @@ import {
   resolveSessionListViewContextDefaults,
 } from '@/components/sessions/shell/search/sessionListViewFilters';
 import { SessionItem } from '@/components/sessions/shell/SessionItem';
-import { PagedSessionSelectionList } from '@/components/sessions/selection/PagedSessionSelectionList';
-import { createOpenSessionPageReader } from '@/components/sessions/selection/readSessionSelectionPage';
 import { filterCollapsedSessionListItems } from '@/components/sessions/shell/filterCollapsedSessionListItems';
 import { readSessionRelationRecord, selectSessionReportIds } from '@/components/sessions/work/reportSubtree';
 import { resolveSessionListHomeKey, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -52,13 +50,13 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
-import { useSessionListQueryHomeSupportByServerId, useSessionListQuerySourceState } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
+import { SessionListQueryHomeIdentityRefusal } from '../shell/SessionListQueryHomeIdentityRefusal';
+import { useSessionListQueryHomeStates } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { buildSessionOrganizationListViewStateForServers, projectAvailableSessionTagLabels } from '@/sync/domains/session/organization/viewState';
 import { useStorage, useSessionListRowRenderablesForItems, useSessionOrganizationProjections } from '@/sync/domains/state/storage';
 import { collapsedGroupsState, useCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
-import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { readSessionPresentationRecord, readSessionPresentationServerId, readSessionPresentationInputDisplay,
   readSessionPresentationInputRelations, type SessionRelationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { t } from '@/text';
@@ -176,22 +174,24 @@ function BotRosterReports(props: Readonly<{
   item: SessionIndexItem;
 }>) {
   const serverId = props.item.serverId ?? '';
-  const homeIds = React.useMemo(() => [serverId], [serverId]);
-  const support = useSessionListQueryHomeSupportByServerId(homeIds, true);
   const homes = React.useMemo(() => [{ serverId, queryMembership: 'rowOnly' as const, query: {
     v: 1 as const, storage: 'active' as const, includeInactive: true,
     scope: 'all_accessible' as const, attention: 'any' as const, audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
     underSessionId: props.lead.id,
   } }], [props.lead.id, serverId]);
-  const query = useSessionListQuerySourceState({ enabled: support[serverId] === true, homes });
+  const query = useSessionListQueryHomeStates({ enabled: serverId !== '', homes });
   const state = query.statesByServerId[serverId];
   const cursor = state?.phase === 'ready' && (state.hasNext || state.attentionHasNext)
     ? `${state.nextCursor}:${state.attentionNextCursor}` : '';
   React.useEffect(() => {
     if (cursor) fireAndForget(query.loadNext(), { tag: 'BotsRoster.managedSessions.loadNext' });
   }, [cursor, query]);
+  if (state?.failureReason === 'identity_conflict') {
+    return <SessionListQueryHomeIdentityRefusal serverId={serverId} testID={`bots-roster.managedSessions:${props.lead.id}.home-identity`} />;
+  }
   return <>
-    {support[serverId] === true && !query.coverageComplete ? <SurfaceFreshnessLine
+    {state && state.phase !== 'idle' && state.phase !== 'not_selected' && state.failureReason !== 'unsupported'
+      && !query.coverageComplete ? <SurfaceFreshnessLine
       testID={`bots-roster.managedSessions:${props.lead.id}.partial`}
       reason={t('bots.partial')}
       action={{ label: t('common.retry'), onPress: () => fireAndForget(query.retry(), { tag: 'BotsRoster.managedSessions.retry' }) }}
@@ -201,38 +201,16 @@ function BotRosterReports(props: Readonly<{
 
 export { BOTS_ROSTER_WIDTH_PX } from './botsPopoverGeometry';
 
-type BotSessionChoice = Readonly<{ serverId: string; onSelect: (address: SessionAddress) => void }>;
 type BotsPopoverContentProps = Readonly<{
   close: () => void;
   maxHeight: number;
   presentation?: 'popover' | 'sheet';
-}> & (
-  | Readonly<{ chooseSession: BotSessionChoice; wearPet?: never }>
-  | Readonly<{
-    chooseSession?: never;
-    /** A chosen Bot opens its own face chooser wearing this pet. */
-    wearPet?: Readonly<{ pet: PetAccountReferenceV1; name: string }>;
-  }>
-);
-
-function BotSessionPicker({ close, maxHeight, chooseSession }: Pick<BotsPopoverContentProps, 'close' | 'maxHeight'> &
-  Readonly<{ chooseSession: BotSessionChoice }>) {
-  const { serverId, onSelect } = chooseSession;
-  const serverIds = React.useMemo(() => [serverId], [serverId]);
-  const queries = React.useMemo(() => new Map(buildBotsRosterQueryHomes(serverIds).map(home => [home.serverId, home.query])),
-    [serverIds]);
-  const supported = useSessionListQueryHomeSupportByServerId(serverIds, true, queries)[serverId] === true;
-  const query = supported ? queries.get(serverId) ?? null : null;
-  const readPage = React.useMemo(() => createOpenSessionPageReader(serverId, { query }), [serverId, query]);
-  return <PagedSessionSelectionList readPage={readPage} title={t('sideChat.openBot')}
-    testID="side-chat-bot-picker" searchPlaceholder={t('sideChat.searchBots')} emptyStateLabel={t('sideChat.noBots')}
-    rowPresentation="inline" liveRowDetails layout="popover" maxHeight={maxHeight} onSelectSession={onSelect} onRequestClose={close} />;
-}
+  /** A chosen Bot opens its own face chooser wearing this pet. */
+  wearPet?: Readonly<{ pet: PetAccountReferenceV1; name: string }>;
+}>;
 
 export function BotsPopoverContent(props: BotsPopoverContentProps) {
-  return props.chooseSession
-    ? <BotSessionPicker close={props.close} maxHeight={props.maxHeight} chooseSession={props.chooseSession} />
-    : <BotsRosterContent {...props} />;
+  return <BotsRosterContent {...props} />;
 }
 
 /**
@@ -241,7 +219,7 @@ export function BotsPopoverContent(props: BotsPopoverContentProps) {
  * and Ask Happier. Mounted only while the popover or sheet is open; it never wakes a machine and
  * never subscribes to transcripts.
  */
-function BotsRosterContent(props: Extract<BotsPopoverContentProps, { chooseSession?: never }>) {
+function BotsRosterContent(props: BotsPopoverContentProps) {
   const { theme } = useUnistyles();
   const { lanes, mark, words } = useSessionRowDisplay();
   const styles = stylesheet;
@@ -388,6 +366,9 @@ function BotsRosterContent(props: Extract<BotsPopoverContentProps, { chooseSessi
   }, [pagingSignature, query]);
 
   const presentation = pane.queryPresentation;
+  const identityConflictHomeIds = Object.entries(query?.statesByServerId ?? {})
+    .filter(([, state]) => state?.failureReason === 'identity_conflict')
+    .map(([serverId]) => serverId);
   const offlineHome =
     presentation?.kind === 'partial'
       ? (presentation.unavailableHomes.find((home) => home.reason === 'offline')
@@ -407,7 +388,8 @@ function BotsRosterContent(props: Extract<BotsPopoverContentProps, { chooseSessi
   // A roster still arriving says so beneath the Bots it already has: on a cold load they come in over
   // several pages, and without the line the partial roster reads as the whole one.
   const loading = pane.showLoading || presentation?.kind === 'initial_loading' || paging;
-  const empty = rows.length === 0 && !loading && !offlineHome && presentation?.kind !== 'error';
+  const empty = rows.length === 0 && !loading && !offlineHome && presentation?.kind !== 'error'
+    && identityConflictHomeIds.length === 0;
 
   const offerVisible = useAskHappierOfferVisible();
   const offer = useAskHappierOfferChoices();
@@ -444,7 +426,12 @@ function BotsRosterContent(props: Extract<BotsPopoverContentProps, { chooseSessi
     if (query) fireAndForget(query.retry(), { tag: 'BotsRoster.retry' });
   }, [query]);
 
-  const freshnessLine = failed || incomplete ? (
+  const freshnessLine = identityConflictHomeIds.length > 0 ? (
+    <View style={styles.line}>
+      {identityConflictHomeIds.map(serverId => <SessionListQueryHomeIdentityRefusal key={serverId}
+        serverId={serverId} testID={`bots-roster.home-identity:${serverId}`} />)}
+    </View>
+  ) : failed || incomplete ? (
     <View style={styles.line}>
       <SurfaceFreshnessLine
         testID={failed ? 'bots-roster.partial' : 'bots-roster.unreadable'}

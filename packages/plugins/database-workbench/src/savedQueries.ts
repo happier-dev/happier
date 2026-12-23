@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
-    bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDigestV1, SAVED_DATABASE_QUERY_COLLECTION_ID_V1, SavedDatabaseQueryReadResultV1Schema, SavedDatabaseQueryRefV1Schema,
+    bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDigestV1,
+    SAVED_DATABASE_QUERY_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1,
+    SavedDatabaseQueryReadResultV1Schema, SavedDatabaseQueryRefV1Schema,
     type DatabaseStatementReadSavedQueryInputV1, type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1,
     type SavedDatabaseQueryTrustStatusV1, type SavedDatabaseQueryV1,
 } from '@happier-dev/database-protocol/v1';
@@ -42,19 +44,20 @@ const connectionIndex = 'by-connection';
 
 export const savedDatabaseQueries = defineAccountCollection({
     id: SAVED_DATABASE_QUERY_COLLECTION_ID_V1,
-    schemaVersion: 2,
-    readableSchemaVersions: [1],
+    schemaVersion: 3,
+    readableSchemaVersions: [1, 2],
     schema: defineProtocolObject({
         rowId: text,
-        // A shared revision may still be read from its owner’s v1 writer.
+        // A shared revision may still be read from its owner’s earlier writer.
         connectionOwnerAccountId: text.optional(),
         connectionId: text.optional(),
+        [SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional(),
         body: SavedDatabaseQueryRevisionContentV1Schema,
         events: defineProtocolArray(queryEventSchema),
     }, closed),
     rowIdField: 'rowId',
     identityFields: ['rowId'],
-    serverReadable: ['rowId', 'connectionOwnerAccountId', 'connectionId'],
+    serverReadable: ['rowId', 'connectionOwnerAccountId', 'connectionId', SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1],
     indexes: [
         { id: rowIndex, fields: [{ field: 'rowId', direction: 'asc' }] },
         { id: connectionIndex, fields: [
@@ -180,7 +183,7 @@ const queryAction = {
 
 export const readSavedDatabaseQueryAction = {
     ...queryAction,
-    title: 'Read saved database query',
+    title: { key: 'plugins.database.actions.queries.read', fallback: 'Read saved database query' },
     description: 'Read one revision of a saved query that you can access.',
     dangerLevel: 'safe',
     readOnly: true,
@@ -213,7 +216,7 @@ const listQueriesResult = defineProtocolObject({
 
 export const saveSavedDatabaseQueryAction = {
     ...queryAction,
-    title: 'Save a draft query revision',
+    title: { key: 'plugins.database.actions.queries.save', fallback: 'Save a draft query revision' },
     dangerLevel: 'writesRemote',
     confirmation: { title: 'Save this query revision?' },
     confirmationWhen: { presentUserUi: false },
@@ -223,13 +226,26 @@ export const saveSavedDatabaseQueryAction = {
     async run(input: JsonValue, context: PluginInvocationContext): Promise<SavedDatabaseQueryReadResultV1> {
         const { previous, ...editable } = input as ReturnType<typeof saveQueryInput.parse>;
         const { collection, accountId: ownerAccountId } = queryAccount(context);
-        const earlier = previous ? (await ownedRevision(collection, ownerAccountId, previous, context.signal)).revision.value : undefined;
-        const queryId = earlier?.queryId ?? randomUUID();
-        const revision = (earlier?.revision ?? 0) + 1;
+        const earlier = previous ? await ownedRevision(collection, ownerAccountId, previous, context.signal) : undefined;
+        const queryId = earlier?.revision.value.queryId ?? randomUUID();
+        const revision = (earlier?.revision.value.revision ?? 0) + 1;
         const rowId = `${queryId}:${revision}`;
         const value: AssembledRevision['value'] = { ...editable, parameters: [...editable.parameters], rowId, ownerAccountId, queryId, revision, visibility: 'private' };
-        await collection.put({ rowId, ...projectSavedDatabaseQueryConnection(value), body: value, events: [] }, { expectedRevision: 'absent', signal: context.signal });
-        return projectSavedDatabaseQuery({ value, contentDigest: computeSavedDatabaseQueryContentDigestV1(value), status: 'draft', access: 'owner' });
+        const contentDigest = computeSavedDatabaseQueryContentDigestV1(value);
+        const row = { rowId, ...projectSavedDatabaseQueryConnection(value), body: value, events: [] };
+        if (earlier && earlier.revision.contentDigest !== contentDigest) {
+            const result = await collection.batch([
+                { kind: 'put', expectedRevision: earlier.row.revision,
+                    value: { ...earlier.row.value, [SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]: true } },
+                { kind: 'put', expectedRevision: 'absent', value: row },
+            ], { signal: context.signal });
+            if (result.status === 'conflict') {
+                throw new PluginError({ code: 'plugin_collection_conflict', details: result });
+            }
+        } else {
+            await collection.put(row, { expectedRevision: 'absent', signal: context.signal });
+        }
+        return projectSavedDatabaseQuery({ value, contentDigest, status: 'draft', access: 'owner' });
     },
 } satisfies PluginActionDefinition;
 
@@ -238,7 +254,7 @@ export function createVerifySavedDatabaseQueryAction(
 ) {
     return {
         ...queryAction,
-        title: 'Verify saved query revision',
+        title: { key: 'plugins.database.actions.queries.verify', fallback: 'Verify saved query revision' },
         dangerLevel: 'writesRemote',
         confirmation: { title: 'Verify this query revision?' },
         inputSchema: SavedDatabaseQueryRefV1Schema,
@@ -254,7 +270,7 @@ export function createVerifySavedDatabaseQueryAction(
 
 export const deprecateSavedDatabaseQueryAction = {
     ...queryAction,
-    title: 'Deprecate a query revision',
+    title: { key: 'plugins.database.actions.queries.deprecate', fallback: 'Deprecate a query revision' },
     dangerLevel: 'writesRemote',
     confirmation: { title: 'Deprecate this query revision?' },
     inputSchema: SavedDatabaseQueryRefV1Schema,
@@ -276,7 +292,7 @@ const shareQueryInput = defineProtocolObject({
 
 export const shareSavedDatabaseQueryAction = {
     ...queryAction,
-    title: 'Share saved query for viewing', dangerLevel: 'writesRemote',
+    title: { key: 'plugins.database.actions.queries.share', fallback: 'Share saved query for viewing' }, dangerLevel: 'writesRemote',
     confirmation: { title: 'Share this saved query for viewing?', inputFields: [{ path: 'audience', title: 'Audience' }] },
     inputSchema: shareQueryInput,
     resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),
@@ -293,7 +309,7 @@ export const shareSavedDatabaseQueryAction = {
 
 export const listSavedDatabaseQueriesAction = {
     ...queryAction,
-    title: 'List saved database queries',
+    title: { key: 'plugins.database.actions.queries.list', fallback: 'List saved database queries' },
     dangerLevel: 'safe',
     readOnly: true,
     returnsContent: 'none',

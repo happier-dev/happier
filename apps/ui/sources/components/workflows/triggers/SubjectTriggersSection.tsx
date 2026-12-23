@@ -10,6 +10,8 @@ import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/auto
 
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { findAccountReviewHabit, findReviewHabitRow } from '@/components/reviews/habit/reviewHabit';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider, useListPresentation } from '@/components/ui/lists/listPresentation';
@@ -105,6 +107,7 @@ export type SubjectTriggersSectionProps = Readonly<{
   showFailedRunLinks?: boolean;
       /** A legacy page subject (Machine, Environment, service) keeps its starters; a canonical subject is read as itself. */
       subject: TriggerSubject | AutomationSubjectV1 | ActionAutomationsSubject;
+      pullRequestScope?: import('@happier-dev/plugin-ui/components').AutomationsSectionProps['pullRequestScope'];
       contextSubjects?: readonly AutomationSubjectV1[];
       /** The admitted host Machine for Action/event catalogs; does not imply an execution directory. */
       machineId?: string;
@@ -203,7 +206,7 @@ function WidgetFrameHeaderActions(props: Readonly<{ node: React.ReactNode }>) {
   return null;
 }
 
-function SectionActionBar(props: Readonly<{ anchor?: React.RefObject<View | null>; children: React.ReactNode }>) {
+function SectionActionBar(props: Readonly<{ anchor?: React.RefCallback<unknown>; children: React.ReactNode }>) {
   return <View {...(props.anchor ? { ref: props.anchor, collapsable: false } : {})} style={styles.actions}>{props.children}</View>;
 }
 
@@ -245,6 +248,7 @@ export const SubjectTriggersSectionContent = React.memo(
     const presented = useLayoutPresentationActive();
     const page = useListPresentation() === 'page';
     const linkAnchor = React.useRef<View>(null);
+    const attachLinkAnchor = React.useCallback((node: View | null) => { linkAnchor.current = node; }, []);
     const router = useRouter();
     const { status } = read;
     const legacy = 'serverId' in props.subject || props.subject.kind === 'action' ? null : props.subject;
@@ -252,6 +256,7 @@ export const SubjectTriggersSectionContent = React.memo(
     const starters = legacy ? SUBJECT_TRIGGER_STARTERS[legacy.kind] : NO_STARTERS;
     const persistentStarters = legacy ? SUBJECT_TRIGGER_PERSISTENT_STARTERS[legacy.kind] : NO_STARTERS;
     const addAnchor = React.useRef<View>(null);
+    const attachAddAnchor = React.useCallback((node: View | null) => { addAnchor.current = node; }, []);
     const [opening, setOpeningState] = React.useState<Opening | null>(null);
     const setLinkOpenRef = React.useRef(setLinkOpen);
     setLinkOpenRef.current = setLinkOpen;
@@ -266,6 +271,7 @@ export const SubjectTriggersSectionContent = React.memo(
     const empty = rows.length === 0;
     const serverId = accountLifetime?.scope.serverId;
     const subjectKind = props.subject.kind;
+    const scopedSession = subjectKind === 'session' && props.pullRequestScope !== undefined;
     const openRun = React.useCallback((runId: string) => {
       if (serverId) router.push(createWorkflowRunRoute(runId, serverId) as never);
     }, [router, serverId]);
@@ -345,9 +351,10 @@ export const SubjectTriggersSectionContent = React.memo(
     const unsettled = !held && status !== 'ready';
     const refusal = unsettled && status === 'failed' && isDemoUnavailable(read.failure);
     // Settled with nothing to show (no rows, no starter, nothing broader): say what belongs here in one line, never a blank sheet.
-    const nothingHere = !held && !unsettled && !starters.some(starterAvailable) && also.length === 0 && skippedNotSharedCount === 0;
+    const nothingHere = !held && !unsettled && !starters.some(starterAvailable) && also.length === 0 && skippedNotSharedCount === 0
+      && (!scopedSession || !read.attachedPage?.nextCursor);
     const widget = props.presentation === 'widget';
-    const description = describeAutomationsSection(props.subject.kind, empty && !unsettled);
+    const description = scopedSession ? '' : describeAutomationsSection(props.subject.kind, empty && !unsettled);
     const revealedRow = rows.find(row => !row.readOnly && row.automationId === props.revealAutomationId
       && (props.revealTriggerId === undefined || row.triggerId === props.revealTriggerId));
     const openFailedRun = props.showFailedRunLinks && serverId ? openRun : undefined;
@@ -358,7 +365,9 @@ export const SubjectTriggersSectionContent = React.memo(
           <StarterRow key={starter} starter={starter} onOpen={openStarter} />
         ))
       : rows.map((row) => row.readOnly ? (
-          <ReadOnlyAutomationRow key={`${row.automationId}:${row.triggerId ?? 'manual'}`} row={row} onOpen={openReadOnly} />
+          <ReadOnlyAutomationRow key={`${row.automationId}:${row.triggerId ?? 'manual'}`} row={row} onOpen={openReadOnly}
+            {...(props.canManageEnvironment && row.attachment?.environmentScheduleAttachment === true
+              ? { onWithdraw: editor.withdraw, pending: editor.pending.has(row.automationId) } : {})} />
         ) : (
           <SubjectTriggerRowView
             key={`${row.automationId}:${row.triggerId ?? 'manual'}`}
@@ -376,10 +385,10 @@ export const SubjectTriggersSectionContent = React.memo(
     return (
       <>
         <HappierAutomationsSection bindings={SUBJECT_TRIGGERS_SECTION_BINDINGS} testID={props.testID} page={page} widget={widget}
-          title={t('workflows.triggers.section.title')} description={description}
-          controls={{
+          title={scopedSession && props.subjectName ? props.subjectName : t('workflows.triggers.section.title')} description={description}
+          controls={scopedSession ? undefined : {
             automateLabel: t('workflows.triggers.section.automate'), linkLabel: t('workflows.triggers.section.link'),
-            addAnchor, linkAnchor, onAutomate: openAutomate,
+            addAnchor: attachAddAnchor, linkAnchor: attachLinkAnchor, onAutomate: openAutomate,
             link: canLink ? { kind: 'offered', expanded: linkExpanded, onPress: openLink } : null,
           }}
           leading={props.leading}
@@ -486,24 +495,41 @@ function useAttachmentOutcome(row: AccountTriggerRow): (TriggerRowOutcome & { fa
   }, [lastRun]);
 }
 
-/** Someone else's trigger, or a broader one that also runs here: who set it up and when it runs, no switch. */
+/** A peer or contextual trigger keeps its recipe private and shows who set it up. */
 const ReadOnlyAutomationRow = React.memo(function ReadOnlyAutomationRow(props: Readonly<{
   row: AccountTriggerRow;
   onOpen: (row: AccountTriggerRow, anchor: React.RefObject<View | null>) => void;
+  onWithdraw?: ResourceAutomationsSectionRead['editor']['withdraw'];
+  pending?: boolean;
 }>) {
   const { theme } = useUnistyles();
   const anchorRef = React.useRef<View>(null);
-  const { onOpen, row } = props;
+  const { onOpen, onWithdraw, pending, row } = props;
   const handlePress = React.useCallback(() => onOpen(row, anchorRef), [onOpen, row]);
   const canOpen = row.yours || Boolean(row.attachment?.workflowDefinitionId);
   const author = row.yours ? null : t('workflows.triggers.section.setUpBy', {
     name: row.setUpBy?.displayName ?? resolveUnknownAccountActorName('sentence') });
+  const attachment = row.attachment;
+  const menu = React.useMemo(() => {
+    if (!onWithdraw || !attachment) return undefined;
+    const actions: ItemAction[] = [];
+    if (!row.off) actions.push({
+      id: 'pause-attached-schedule', title: t('workflows.triggers.popover.turnOff'), icon: 'pause',
+      disabled: pending === true, onPress: () => { void onWithdraw(attachment, 'pause'); },
+    });
+    actions.push({
+      id: 'remove-attached-schedule', title: t('workflows.triggers.row.removeTrigger'), icon: 'trash',
+      disabled: pending === true, destructive: true, onPress: () => { void onWithdraw(attachment, 'remove'); },
+    });
+    return <ItemRowActions title={row.subtitle} actions={actions} overflowOnly
+      overflowTriggerTestID={`subject-triggers:${attachment.automationId}:${attachment.triggerId}-more`} />;
+  }, [attachment, onWithdraw, pending, row.off, row.subtitle]);
   return (
     <View ref={anchorRef} collapsable={false}>
       <Item testID={`subject-triggers-read-only:${row.automationId}:${row.triggerId ?? 'manual'}`}
         title={row.subtitlePending ? WORKFLOW_NAME_PENDING_TITLE : row.subtitle} subtitle={joinHappierFacts(row.off ? t('workflows.triggers.row.off') : null, row.title, author)} dimmed={row.off}
         icon={<Icon name={row.glyph} color={theme.colors.text.secondary} />}
-        onPress={canOpen ? handlePress : undefined} />
+        onPress={canOpen ? handlePress : undefined} rightElementOutsidePressable rightElement={menu} />
     </View>
   );
 });

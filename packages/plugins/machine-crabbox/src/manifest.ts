@@ -1,3 +1,4 @@
+import { crabboxAccountAuthentication } from './machine/connection.js';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { machinePresentationLabel } from './ui/translations.js';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
@@ -142,11 +143,12 @@ export const CRABBOX_PLUGIN = definePlugin({
       },
     }] } },
   systemTools: { 'ssh-keyscan': { title: 'OpenSSH host key scanner', executableNames: ['ssh-keyscan'] } },
-  connectedAccountDescriptors: { coordinator: {
+  connectedAccountDescriptors: { [CRABBOX_CONNECTION_SERVICE.localId]: {
     declaration: {
       title: 'Crabbox coordinator',
       ui: { category: 'cloud-machines' },
       authentication: {
+        account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
         defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual',
           setup: { url: 'https://crabbox.sh/commands/login.html', createKeyTitle: 'Read coordinator sign-in instructions',
             checklist: ['Ask your Crabbox coordinator operator for its URL, organization namespace and a coordinator bearer token.', 'Enter that coordinator URL and namespace, then paste the token here.'],
@@ -166,12 +168,9 @@ export const CRABBOX_PLUGIN = definePlugin({
       async revoke(context, options) { return (await import('./machine/connection.js')).CRABBOX_CONNECTED_ACCOUNT_RUNTIME.revoke(context, options); },
       async status(context, options) { return (await import('./machine/connection.js')).CRABBOX_CONNECTED_ACCOUNT_RUNTIME.status(context, options); },
       async materialize(request, context, options) { return (await import('./machine/connection.js')).CRABBOX_CONNECTED_ACCOUNT_RUNTIME.materialize(request, context, options); },
-      authentication: { modes: { token: { kind: 'manual', async complete(input, context, options) {
-        const runtime = (await import('./machine/connection.js')).CRABBOX_CONNECTED_ACCOUNT_RUNTIME.authentication.modes.token;
-        if (!runtime || runtime.kind !== 'manual') throw new Error('Crabbox authentication mode unavailable');
-        return runtime.complete(input, context, options);
-      } } } },
+      authentication: crabboxAccountAuthentication.authentication,
     },
+    accountRuntime: crabboxAccountAuthentication,
   } },
   machineProvisioners: { [CRABBOX_PROVISIONER_ID]: CRABBOX_MACHINE_PROVISIONER,
     [CRABBOX_COORDINATOR_PROVISIONER_ID]: CRABBOX_COORDINATOR_PROVISIONER },
@@ -210,7 +209,7 @@ export const CRABBOX_PLUGIN = definePlugin({
       confirmation: { title: 'Delete this prepared Crabbox cloud image?' },
       inputSchema: CRABBOX_CLOUD_PREPARATION.destroyInput, resultSchema: CRABBOX_CLOUD_PREPARATION.destroyResult,
       async run(input, context) { return (await cloudPreparation(context)).destroy((input.artifact ?? input.nativeOperation!).value); } },
-    install: { scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], execution: { target: 'daemon' }, title: 'Install Crabbox', dangerLevel: 'writesLocal',
+    install: { scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], execution: { target: 'daemon' }, title: { key: 'plugins.machine.crabbox.actions.install', fallback: 'Install Crabbox' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Install Crabbox on this computer?', body: 'Download the complete verified Crabbox distribution for this computer.', confirmLabel: 'Install' },
       inputSchema: CRABBOX_ROLE_SCHEMAS.checkInput, resultSchema: defineProtocolLiteral(null),
       async run(_input, context) {

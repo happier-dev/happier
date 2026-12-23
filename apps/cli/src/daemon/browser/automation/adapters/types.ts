@@ -4,6 +4,7 @@ import type {
   BrowserAutomationActionStatusV1,
   BrowserAutomationErrorCodeV1,
   BrowserAutomationFidelityV1,
+  BrowserAutomationMutatingActionKindV1,
   BrowserSemanticAdapterKindV1,
   BrowserActiveTargetV1,
   BrowserInteractionResultV1,
@@ -14,6 +15,14 @@ import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
 import type { BrowserCommandScope } from '../../control/types';
 
 export type BrowserConfidentialFillPreparation = ConfidentialSecretFillTarget | Extract<SecretFillSettlementV1, { status: 'refused' }>;
+
+/** CLI-local reads can follow the live view without a page generation binding. */
+export type BrowserAutomationExecutionRequest = BrowserAutomationActionRequestV1 | (
+  Omit<BrowserAutomationActionRequestV1, 'actionKind' | 'navigationGeneration'> & Readonly<{
+    actionKind: Exclude<BrowserAutomationActionKindV1, BrowserAutomationMutatingActionKindV1>;
+    navigationGeneration?: undefined;
+  }>
+);
 
 /**
  * The leaf result a browser automation adapter produces for a single action. The
@@ -55,5 +64,5 @@ export type BrowserAutomationAdapter = Readonly<{
   /** Read the engine-owned generation; automation never increments it from action success. */
   getNavigationGeneration?(view: Readonly<{ browserSessionId: string; viewId: string }>): number | null;
   prepareConfidentialFill?(request: BrowserAutomationSecretFillRequestV1): Promise<BrowserConfidentialFillPreparation>;
-  execute(request: BrowserAutomationActionRequestV1, context?: BrowserAutomationAdapterExecutionContext): Promise<BrowserAutomationAdapterExecuteResult>;
+  execute(request: BrowserAutomationExecutionRequest, context?: BrowserAutomationAdapterExecutionContext): Promise<BrowserAutomationAdapterExecuteResult>;
 }>;

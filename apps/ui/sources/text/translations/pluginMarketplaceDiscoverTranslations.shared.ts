@@ -15,6 +15,11 @@ export const updatePolicy = {
 
 
 export const installReviewSections = {
+    daemonRightsTitle: 'Machine permissions',
+    daemonRightsDisclosure: 'Plugins run with daemon rights on this Machine.',
+    daemonAdministratorLastObserved: 'The daemon last reported administrator power.',
+    daemonAdministratorUnknown: 'The daemon’s administrator power is unknown.',
+    daemonTailscaleLastObserved: 'The daemon last reported Tailscale operator access, including SSH and route advertisement.',
     archiveUrlRetention: 'Happier saves the full archive URL on the selected machine, including any credentials, for future updates. Expired or revoked URLs can make updates fail.',
     trustedCodeTitle: 'Trusted code',
     trustedCodeDisclosure: 'Plugins run as trusted code inside Happier, not in a sandbox. A plugin can use this app’s own authority directly — files, network, environment and processes — beyond the Happier-mediated services listed below. That list is what the plugin declared and what you can turn off later, not a limit on what its code can reach.',

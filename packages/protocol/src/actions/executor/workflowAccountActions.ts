@@ -3,14 +3,15 @@ import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDe
   WorkflowDefinitionUpdateRequestV1Schema, WorkflowRunWaitSnapshotV1Schema, type WorkflowRepositoryDefinitionGetResultV1,
   type WorkflowRepositoryDefinitionSummaryV1, type WorkflowRepositoryDefinitionUpdateRequestV1 } from '../../workflows/actionsV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
-import type { ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from './types.js';
+import type { ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from './types.js';
 import type { WorkflowActionIdV1, WorkflowIngressContextV1 } from '../../workflows/index.js';
 import type { WorkflowTriggerActions } from './workflowTriggerActions.js';
 import { readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
 import { AutomationSessionLifecycleRegistrationErrorCodeSchema } from '../../automations/automationTriggerDefinition.js';
-import { WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1 } from '../actionIds.js';
+import { WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1 } from '../actionIds.js';
+import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
 import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { resolveWorkflowActionContext } from './callerContext.js';
 import { readActionFailureCauseV1, projectActionFailureCauseV1 } from '../actionExecutionResult.js';
@@ -74,8 +75,9 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
   const sourceTurnReason = registrationRefusal?.success
     && (registrationRefusal.data === 'sourceSessionUnavailable' || registrationRefusal.data.startsWith('sourceTurn'))
     ? registrationRefusal.data : undefined;
+  const pluginPlacementUnavailable = rawCode === 'plugin_action_execution_placement_unavailable';
   const code = sourceTurnReason !== undefined ? 'ineligible_state'
-    : rawCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE' ? 'target_unavailable'
+    : rawCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE' || pluginPlacementUnavailable ? 'target_unavailable'
     : rawCode === 'invalid_parameters' ? 'invalid_input'
     : rawCode === 'automation_disabled' ? 'ineligible_state'
     : rawCode === 'automation_not_found' || rawCode === 'artifact_not_found' || rawCode === 'not_found'
@@ -97,6 +99,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     ? actionInputIssues?.success ? { issues: workflowInputIssues(actionInputIssues.data.issues) } : undefined
     : rawCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE'
     ? { code: 'target_unavailable', reason: 'requester_runtime_unavailable', errorCode: rawCode }
+    : pluginPlacementUnavailable ? { code: 'target_unavailable', reason: 'action_unavailable', errorCode: rawCode }
     : sessionSnapshotUnavailable ? { code: 'target_unavailable', reason: 'session_unavailable' }
     : rawCode === 'account_role_overrides_unavailable' ? { reason: rawCode }
     : rawCode === 'event_contribution_not_current' ? { reason: rawCode }
@@ -177,14 +180,15 @@ export function parseWorkflowActionInput<T>(schema: Readonly<{ parse: (input: un
 
 type DefinitionActions = Readonly<{
   list: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.list']['parse']>, signal?: AbortSignal) => Promise<WorkflowActionResult>;
-  get: (input: ReturnType<typeof WorkflowDefinitionGetRequestV1Schema.parse>) => Promise<WorkflowActionResult>;
+  get: (input: ReturnType<typeof WorkflowDefinitionGetRequestV1Schema.parse> & Readonly<{ signal?: AbortSignal }>, options?: Readonly<{ includeDestinations?: boolean }>) => Promise<WorkflowActionResult>;
   create: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.create']['parse']>, context?: WorkflowIngressContextV1,
     caller?: WorkflowActionExecuteArgs['context']) => Promise<WorkflowActionResult>;
   update: (input: ReturnType<typeof WorkflowDefinitionUpdateRequestV1Schema.parse>, context?: WorkflowIngressContextV1,
     caller?: WorkflowActionExecuteArgs['context']) => Promise<WorkflowActionResult>;
   edit: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.edit']['parse']>, context?: WorkflowIngressContextV1,
     caller?: WorkflowActionExecuteArgs['context']) => Promise<WorkflowActionResult>;
-  delete: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.delete']['parse']>,
+  delete: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.delete']['parse']> &
+    Readonly<{ expectedRevision?: WorkflowArtifactRevisionV1 }>,
     caller?: WorkflowActionExecuteArgs['context']) => Promise<WorkflowActionResult>;
   importDocument: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.import']['parse']>, context?: WorkflowIngressContextV1) => Promise<WorkflowActionResult>;
   exportDocument: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.export']['parse']>, context?: WorkflowIngressContextV1, signal?: AbortSignal) => Promise<WorkflowActionResult>;
@@ -255,7 +259,8 @@ export function createWorkflowActionExecutor(deps: Readonly<{
       rawArgs = { ...rawArgs, context: resolved.context };
       // A failed observation reaches the shared failure classifier. It grants
       // no availability, but is distinct from a settled disabled decision.
-      const featureEnabled = rawArgs.context.workflowTriggerMutationAdmission?.actionId === rawArgs.actionId
+      const featureEnabled = (rawArgs.actionId === WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1 && rawArgs.admittedArtifactDeleteRevision !== undefined)
+        || rawArgs.context.workflowTriggerMutationAdmission?.actionId === rawArgs.actionId
         || await deps.isWorkflowFeatureEnabled();
       if (!featureEnabled) {
         throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
@@ -345,8 +350,9 @@ export function createWorkflowActionExecutor(deps: Readonly<{
       if (actionId === 'workflow.definition.edit') {
         return await deps.definitions.edit(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input), context, rawArgs.context);
       }
-      if (actionId === 'workflow.definition.delete') {
-        return await deps.definitions.delete(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input), rawArgs.context);
+      if (actionId === WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1) {
+        const input = parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input);
+        return await deps.definitions.delete({ ...input, expectedRevision: rawArgs.admittedArtifactDeleteRevision }, rawArgs.context);
       }
       if (actionId === WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1) {
         return deps.triggers ? await deps.triggers.listSubjects(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input))
@@ -419,6 +425,25 @@ export function createWorkflowActionExecutor(deps: Readonly<{
     }
   };
   return Object.assign(execute, {
+    readStoredDefinition: async (args: Readonly<{ definitionId: string; context: ActionExecutorContext; signal?: AbortSignal }>) => {
+      const startedAtMs = Date.now();
+      try {
+        await resolvePreparation({
+          actionId: 'workflow.definition.get',
+          input: { definitionId: args.definitionId },
+          context: args.context,
+          ...(args.signal ? { signal: args.signal } : {}),
+        });
+        return await deps.definitions.get(
+          { definitionId: args.definitionId, ...(args.signal ? { signal: args.signal } : {}) },
+          { includeDestinations: false },
+        );
+      } catch (error) {
+        return normalizeWorkflowActionThrownError(error, deps.onFailureDiagnostic ? {
+          operation: 'workflow.definition.get', durationMs: Date.now() - startedAtMs, emit: deps.onFailureDiagnostic,
+        } : undefined, true, 'workflow.definition.get');
+      }
+    },
     checkRetryApproval: async (args: WorkflowActionExecuteArgs<'workflow.run.invocations.retry'>) => {
       try {
         const prepared = await resolvePreparation(args, false);

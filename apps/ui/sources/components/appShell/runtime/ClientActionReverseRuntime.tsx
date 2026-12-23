@@ -5,6 +5,7 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { storage, useStorage } from '@/sync/domains/state/storage';
+import { useAccountInventoryDemand } from '@/sync/store/hooks';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { StorageState } from '@/sync/store/types';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -22,9 +23,6 @@ function loadCurrentUiContextVoiceToolPortModule(): Promise<typeof import('@/com
     }));
 }
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
-import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionUnion';
-import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { getDesktopAppWindowMountedSurfaces, subscribeDesktopAppWindowMountedSurfaces } from '@/desktop/window/appWindowSurface';
 import { readSessionUiSocketMembership } from '@/sync/domains/session/sessionUiSocketMembership';
@@ -33,18 +31,16 @@ import { desktopHostKind, getDesktopHostWindowLabel } from '@/utils/platform/des
 import { useMountedClientActionMethods } from './mountedClientActionAddresses';
 
 function useMachineClientActionBindings({
-    serverId, generation, accountId, machineIds, methods, sessionId, readCurrentSessionId,
-    readBrowserCaptureSessionId, contributedMachineIds,
+    serverId, generation, accountId, machineIds, methods, readCurrentSessionId,
+    readBrowserCaptureSessionId,
 }: Readonly<{
     serverId: string | null;
     generation: number;
     accountId: string | null;
     machineIds: readonly string[];
     methods: readonly string[];
-    sessionId: string | null;
     readCurrentSessionId?: () => string | null;
     readBrowserCaptureSessionId: () => string | null;
-    contributedMachineIds: ReadonlySet<string>;
 }>): void {
     const [bindings] = React.useState(() => ({ current: new Map<string, Map<string, () => void>>() }));
     const sessionReader = React.useRef(readCurrentSessionId);
@@ -73,8 +69,7 @@ function useMachineClientActionBindings({
                 registered = new Map();
                 bindings.current.set(machineId, registered);
             }
-            const next = new Set([...methods, ...(sessionMethod ? [sessionMethod] : []),
-                ...(contributedMachineIds.has(machineId) ? [RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE] : [])]);
+            const next = new Set([...methods, ...(sessionMethod ? [sessionMethod] : [])]);
             for (const [method, dispose] of registered) {
                 if (!next.has(method)) { dispose(); registered.delete(method); }
             }
@@ -115,7 +110,7 @@ function useMachineClientActionBindings({
                 registered.set(method, () => { mounted = false; unregister(); });
             }
         }
-    }, [serverId, generation, accountId, machineIds, methods, readBrowserCaptureSessionId, contributedMachineIds]);
+    }, [serverId, generation, accountId, machineIds, methods, readBrowserCaptureSessionId]);
 }
 
 /**
@@ -131,33 +126,21 @@ const CLIENT_ACTION_REVERSE_PROFILE_ID_SCOPE: StorageSubscriptionScope = Object.
     profile: Object.freeze(['id']),
 });
 const selectClientActionReverseProfileId = (state: StorageState) => state.profile?.id ?? null;
+const EMPTY_WINDOW_SURFACES = Object.freeze([]);
+const readNoWindowSurfaces = () => EMPTY_WINDOW_SURFACES;
+const subscribeToNoWindowSurfaces = () => () => {};
 
 /** Currently reachable Machines share the existing reconnect-safe reverse-RPC channel. */
 export function ClientActionReverseRuntime({ sideChatOnly = false }: Readonly<{ sideChatOnly?: boolean }>): null {
     const { serverId, generation } = useActiveServerSnapshot();
     const accountId = useStorage(selectClientActionReverseProfileId, CLIENT_ACTION_REVERSE_PROFILE_ID_SCOPE);
+    useAccountInventoryDemand(['machines'], !sideChatOnly);
     const { selectableMachineIds } = useMachinePresenceMembership(serverId);
-    const pluginUiProjection = useAppShellPluginUiDeclarationProjection();
-    const actions = sideChatOnly ? [] : Object.values(pluginUiProjection?.actionsById ?? {});
-    const receivesAccountActions = actions.some(action => {
-        const { execution, surfaces } = action;
-        if (execution.target === 'account') return execution.invokingUi && execution.agentInvokingUi;
-        if (execution.target !== 'client'
-            || !surfaces.some(surface => surface === 'agent' || surface === 'mcp' || surface === 'cli')) return false;
-        const origin = readPluginUiAccountExecutableOrigin(action);
-        return origin !== null && origin.accountId === accountId
-            && areServerProfileIdentifiersEquivalent(origin.serverId, serverId);
-    });
-    const contributedMachineIds = new Set(receivesAccountActions ? selectableMachineIds : actions.flatMap(action => {
-        const origin = readPluginUiContributionOrigin(action);
-        return action.execution.target === 'client' && origin?.phase === 'current' && origin.interactionEnabled
-            && origin.serverId === serverId ? [origin.machineId] : [];
-    }));
-    const localMethods = useMountedClientActionMethods(serverId, accountId);
-    const windowSurfaces = React.useSyncExternalStore(subscribeDesktopAppWindowMountedSurfaces,
-        getDesktopAppWindowMountedSurfaces, getDesktopAppWindowMountedSurfaces);
+    const localMethods = useMountedClientActionMethods(serverId, accountId, sideChatOnly ? 'sideChat' : 'socket');
+    const readWindowSurfaces = sideChatOnly ? readNoWindowSurfaces : getDesktopAppWindowMountedSurfaces;
+    const windowSurfaces = React.useSyncExternalStore(sideChatOnly ? subscribeToNoWindowSurfaces : subscribeDesktopAppWindowMountedSurfaces,
+        readWindowSurfaces, readWindowSurfaces);
     const currentUiReader = useOptionalCurrentUiContextReader();
-    const currentSessionId = sideChatOnly ? null : currentUiReader?.readCurrentSessionId?.() ?? null;
     // A native capture starts on another browser tab. The App's committed route still owns the draft destination.
     const readBrowserCaptureSessionId = React.useCallback(() => {
         const address = getRouteAnchorSessionAddress();
@@ -176,14 +159,15 @@ export function ClientActionReverseRuntime({ sideChatOnly = false }: Readonly<{ 
     const methods = React.useMemo(() => {
         const exact = localMethods.includes(currentUiContextReadClientRpcMethod()) ? [SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD] : [];
         if (sideChatOnly) return exact;
-        return [...new Set([RPC_METHODS.UI_ACTION_EXECUTE, ...(desktopMethod ? [desktopMethod] : []), ...localMethods,
+        // A contributed Action is asked of its Machine when the call arrives, so listening never waits for one to be loaded.
+        return [...new Set([RPC_METHODS.UI_ACTION_EXECUTE, RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE, ...(desktopMethod ? [desktopMethod] : []), ...localMethods,
             ...windowSurfaces.flatMap(surface => surface.homeId === serverId && surface.accountId === accountId
                 ? surface.methods ?? [] : []),
         ])].filter(isSocketRoom).concat(exact, [BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD]);
     }, [serverId, accountId, desktopMethod, localMethods, windowSurfaces, sideChatOnly]);
     // Registration belongs to the runtime, without one React mount per Machine or method.
     useMachineClientActionBindings({ serverId, generation, accountId, machineIds: selectableMachineIds, methods,
-        sessionId: currentSessionId, readCurrentSessionId: currentUiReader?.readCurrentSessionId,
-        readBrowserCaptureSessionId, contributedMachineIds });
+        readCurrentSessionId: currentUiReader?.readCurrentSessionId,
+        readBrowserCaptureSessionId });
     return null;
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agents';
-import type { AgentRuntimeFactory, AgentSessionConfigurationSnapshot, AgentSessionModelsSource, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentRuntimeFactory, AgentSessionConfigurationSnapshot, AgentSessionModelsSource, AgentSessionRuntime, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginAgentContributionV2Schema, ProviderConnectionIdSchema } from '@happier-dev/protocol';
 
 import type { Metadata } from '@/api/types';
@@ -10,12 +10,64 @@ import { createMutableApiSessionClientFixture, type MutableApiSessionClientFixtu
 import { createSessionConfigOptionOverrideSynchronizer, resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot, resolveSessionConfigOptionOverridesFromMetadataSnapshot } from './sessionConfigOptionOverrideSync';
 import { createNativeAgentSessionInteractionOperations } from './registry/engineRegistry/nativeAgentSession';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
+import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
 import { createRuntimeOverrideTarget } from './createRuntimeOverrideSynchronizers';
 import { createSessionRuntimeModelsPublisher } from './controls/sessionRuntimeModelsPublisher';
 import { createSessionOwnerMetadataV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { mergeSessionMetadataForStartup } from './mergeSessionMetadataForStartup';
 
 describe('createSessionConfigOptionOverrideSynchronizer', () => {
+  it('keeps the selected Antigravity thinking level when the native Session reconciles its first turn', async () => {
+    const pluginId = 'happier.agent.antigravity';
+    const { loadedPlugins } = loadCurrentBundledPluginLocatorResult({ pluginIds: [pluginId] });
+    const installedManifest = loadedPlugins.find(plugin => plugin.pluginId === pluginId)?.manifest;
+    const capabilities = readAgentSessionCapabilities(PluginAgentContributionV2Schema.parse(installedManifest?.contributes.agents?.[0]));
+    if (!capabilities) throw new Error('Antigravity Session capability declaration is unavailable');
+
+    const configuration: AgentSessionConfigurationSnapshot = {
+      mode: { value: null, updatedAtMs: 0 }, model: { value: 'gemini-4-hydrogen', updatedAtMs: 0 },
+      permissionIntent: { value: 'default', updatedAtMs: 0 }, options: {},
+    };
+    // The native executable is the boundary. The host resolves capabilities
+    // from the bundled manifest and reconciles the actual stored override.
+    let nativeThinkingLevel = 'high';
+    const native: AgentSessionRuntime = {
+      send: async () => ({ status: 'admitted' }),
+      watch: () => ({ dispose() {} }),
+      cancel: async () => ({ status: 'notRunning' }),
+      dispose: async () => undefined,
+      updateConfiguration: async request => {
+        nativeThinkingLevel = String(request.options.thought_level?.value);
+        return { status: 'applied', changed: ['options.thought_level'] };
+      },
+    };
+    const metadataSession = createMutableApiSessionClientFixture({
+      sessionId: 'antigravity-thinking-level',
+      metadata: createTestMetadata({
+        flavor: 'antigravity',
+        sessionConfigOptionOverridesV1: { v: 1, updatedAt: 1, overrides: { thought_level: { updatedAt: 1, value: 'low' } } },
+      }),
+    });
+    try {
+      const operations = createNativeAgentSessionInteractionOperations({ session: native, sessionId: 'antigravity-thinking-level',
+        cwd: '/tmp/project', capabilities, initialConfiguration: configuration,
+        context: { agent: { id: 'antigravity' }, signal: new AbortController().signal } as AgentSessionRuntimeContext,
+      });
+      const sync = createSessionConfigOptionOverrideSynchronizer({ session: metadataSession, isStarted: () => true,
+        runtime: createRuntimeOverrideTarget({ runtime: operations,
+          transitionModelSelection: async () => { throw new Error('Thinking level does not transition models'); },
+        }),
+      });
+      sync.syncFromMetadata();
+      await sync.flushPendingAfterStart();
+      expect(metadataSession.getMetadataSnapshot()?.sessionConfigOptionOverridesV1?.overrides.thought_level?.value).toBe('low');
+      expect(nativeThinkingLevel).toBe('low');
+    } finally {
+      await metadataSession.close();
+      await native.dispose();
+    }
+  });
+
   it('omits another model’s controls while preserving session controls and unsupported values on a supported model', async () => {
     const catalogPath = '../../../../../packages/plugins/claude/src/agent/models.ts';
     const { CLAUDE_STATIC_MODELS } = await import(catalogPath);

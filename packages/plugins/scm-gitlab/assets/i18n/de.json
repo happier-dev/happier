@@ -1,4 +1,5 @@
 {
+  "plugins.gitlab.actions.readMergeRequestStatus": "Status des GitLab-Merge-Requests abrufen",
   "plugins.triage.sourceSettings.failure.authentication": "Das verbundene Konto ist nicht mehr autorisiert. Verbinde es unter „Verbundene Konten“ erneut.",
   "plugins.triage.sourceSettings.failure.permission": "Das verbundene Konto hat keinen Zugriff auf diesen Bereich. Gewähre ihm beim Anbieter Zugriff.",
   "plugins.triage.sourceSettings.failure.rateLimit": "Der Anbieter begrenzt Anfragen dieses Kontos. Versuche es gleich noch einmal.",
@@ -260,6 +261,7 @@
   "plugins.gitlab.ui.tabs.overview": "Übersicht",
   "plugins.gitlab.ui.tabs.pipelines": "Pipelines",
   "plugins.gitlab.ui.tabs.reviews": "Reviews",
+  "plugins.gitlab.ui.tabs.review": "Review",
   "plugins.gitlab.ui.tabs.workSessions": "Arbeits-Sessions",
   "plugins.gitlab.ui.publication.loading": "Vorgeschlagene Review-Kommentare werden gelesen…",
   "plugins.gitlab.ui.publication.proposalsFailed": "Vorgeschlagene Review-Kommentare sind nicht verfügbar",
@@ -399,5 +401,17 @@
   "plugins.triage.reviewSkip.authors.bot": "Bots",
   "plugins.triage.reviewSkip.authors.unsupported": "anderen Konten",
   "plugins.triage.reviewSkip.reviewAnyway": "Trotzdem prüfen",
-  "plugins.triage.reviewSkip.editAutomation": "Automatisierung bearbeiten"
+  "plugins.triage.reviewSkip.editAutomation": "Automatisierung bearbeiten",
+  "plugins.gitlab.actions.listProjects": "GitLab-Projekte auflisten",
+  "plugins.gitlab.actions.listDeployments": "GitLab-Installationen auflisten",
+  "plugins.gitlab.actions.readMergeRequestOrIssue": "GitLab-Merge-Request oder -Issue abrufen",
+  "plugins.gitlab.actions.listNotes": "Eine Seite GitLab-Notizen abrufen",
+  "plugins.gitlab.actions.refreshOverview": "GitLab-Übersicht aktualisieren",
+  "plugins.gitlab.actions.listActivityEvents": "Eine Seite GitLab-Aktivitätsereignisse abrufen",
+  "plugins.gitlab.actions.listDiscussions": "Eine Seite GitLab-Diskussionen abrufen",
+  "plugins.gitlab.actions.readApprovals": "Freigaben eines GitLab-Merge-Requests abrufen",
+  "plugins.gitlab.actions.listPipelines": "Eine Seite GitLab-Pipelines abrufen",
+  "plugins.gitlab.actions.listChangedFiles": "Eine Seite geänderter GitLab-Dateien abrufen",
+  "plugins.gitlab.actions.readRawDiff": "GitLab-Diff als Rohtext abrufen",
+  "plugins.gitlab.actions.prepareReviewWorkspace": "Workspace für das Review eines GitLab-Merge-Requests vorbereiten"
 }

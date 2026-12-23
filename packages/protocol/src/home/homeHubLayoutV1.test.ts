@@ -17,6 +17,7 @@ import {
     setHomeSetupStepHidden,
     resolveHomeHubLayout,
     setHomeHubSectionHidden,
+    HOME_HUB_BUILTIN_DEFINITIONS,
     type HomeHubBuiltinDefinition,
     type HomeHubLayoutValue,
     type HomeHubWidgetInput,
@@ -38,6 +39,14 @@ const SHOWN: HomeHubWidgetInput = { key: 'acme.review/latest', homeDefault: 'sho
 const AVAILABLE: HomeHubWidgetInput = { key: 'acme.ci/runs', homeDefault: 'available', surface: { pluginId: 'acme.ci', localId: 'runs' } };
 const SHOWN_ID = homeHubDefaultWidgetInstanceId(SHOWN.key);
 const AVAILABLE_ID = homeHubDefaultWidgetInstanceId(AVAILABLE.key);
+
+it('gives the default Home Daily widget a 30-day calendar', () => {
+    const daily = getHomeHubDefaultLayoutV1().items.find(item => item.kind === 'widget'
+        && item.instance.definition.kind === 'builtin' && item.instance.definition.id === 'usage_daily');
+    expect(daily).toMatchObject({ size: 'wide', instance: { bindings: {
+        period: { kind: 'value', value: { relative: '30days' } },
+    } } });
+});
 
 describe('configured Home placements', () => {
     it.each(['widget', 'group'] as const)('hides and restores the same configured %s without losing placement or bindings', kind => {
@@ -241,6 +250,20 @@ describe('Home customization intents shared with Actions', () => {
         expect(restored.hidden).not.toContain('setup:addPhone');
         expect(applyHomeHubLayoutIntent(restored, WITH_DEFAULT_HIDDEN, [SHOWN, AVAILABLE], { kind: 'reset' })).toEqual(getHomeHubDefaultLayoutV1());
     });
+    describe('places an added widget above Get set up while setup is the last entry', () => {
+        const instance = { v: 1 as const, id: 'period', definition: { kind: 'builtin' as const, id: 'session_summary' as const }, bindings: {} };
+        const add = (order: string[], position?: { nativeIndex: number }) => applyHomeHubLayoutIntent({ ...EMPTY_LAYOUT, order }, BUILTINS, [],
+            { kind: 'widget_add', instance, ...(position ? { position } : {}) }).order;
+        it('goes directly above setup when setup is last', () => {
+            expect(add(['start', 'attention', 'machines', 'usage', 'setup'])).toEqual(['start', 'attention', 'machines', 'usage', 'period', 'setup']);
+        });
+        it('appends at the end when the person moved setup elsewhere', () => {
+            expect(add(['start', 'setup', 'attention', 'machines', 'usage'])).toEqual(['start', 'setup', 'attention', 'machines', 'usage', 'period']);
+        });
+        it('honours an explicit position', () => {
+            expect(add(['start', 'attention', 'machines', 'usage', 'setup'], { nativeIndex: 1 })).toEqual(['start', 'period', 'attention', 'machines', 'usage', 'setup']);
+        });
+    });
 });
 
 function ids(layout: HomeHubLayoutValue, widgets: readonly HomeHubWidgetInput[] = []) {
@@ -408,5 +431,25 @@ describe('home hub layout', () => {
             .toEqual(['start', 'attention', 'setup', 'machines', SHOWN_ID, 'usage']);
         // An available widget the person never added is not written into the layout by a move.
         expect(moved.order).not.toContain(AVAILABLE_ID);
+    });
+});
+
+describe('the default Home order', () => {
+    // A new Account's first fold is the composer and its widgets (owner 12-19, `final-1212/home`): Get set up keeps its
+    // cards after the preset widgets.
+    it('puts the composer and widgets first and Get set up after them', () => {
+        const ids = resolveHomeHubLayout(getHomeHubDefaultLayoutV1(), HOME_HUB_BUILTIN_DEFINITIONS, []).sections.map(section => section.id);
+        const widgets = ids.filter(id => id.startsWith('default:'));
+        expect(widgets.length).toBeGreaterThan(0);
+        expect(ids.slice(0, 3)).toEqual(['start', 'attention', homeHubDefaultWidgetInstanceId('builtin:usage_parallel')]);
+        expect(ids.slice(-2)).toEqual(['reviews', 'setup']);
+        expect(ids.indexOf('setup')).toBeGreaterThan(Math.max(...widgets.map(id => ids.indexOf(id))));
+    });
+
+    it('keeps a saved order that places Get set up before the widgets', () => {
+        const saved: HomeHubLayoutValue = { ...getHomeHubDefaultLayoutV1(),
+            order: ['start', 'setup', 'attention', 'reviews', homeHubDefaultWidgetInstanceId('builtin:usage_capacity'), 'automations'] };
+        const ids = resolveHomeHubLayout(saved, HOME_HUB_BUILTIN_DEFINITIONS, []).sections.map(section => section.id);
+        expect(ids.slice(0, 2)).toEqual(['start', 'setup']);
     });
 });

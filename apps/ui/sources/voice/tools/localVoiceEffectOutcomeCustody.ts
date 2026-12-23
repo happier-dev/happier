@@ -6,7 +6,10 @@ export type LocalVoiceAgentToolResultEntry = Readonly<{
 
 export type RetainedLocalVoiceEffectOutcome = Readonly<{
   fingerprint: string;
-  outcome: Promise<LocalVoiceAgentToolResultEntry>;
+  outcome: Promise<Readonly<{
+    result: LocalVoiceAgentToolResultEntry;
+    permitsNextEffect: boolean;
+  }>>;
 }>;
 
 const retainedOutcomesBySessionId = new Map<

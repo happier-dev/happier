@@ -102,6 +102,12 @@ describe('workflowProblemPresentation', () => {
         });
     });
 
+    it('keeps the typed Agent reply timeout on an interrupted Run', () => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'interrupted', errorCode: 'session_reply_timeout' })).toMatchObject({
+            message: 'workflows.problem.sessionReplyTimedOut', repair: 'none', accessibilitySemantics: 'alert',
+        });
+    });
+
     it('names the selected Machine only for a target refusal', () => {
         const context = { machineName: 'Build computer' };
         expect(resolveWorkflowProblemPresentation(actionError('target_unavailable'), undefined, context).message)
@@ -138,7 +144,7 @@ describe('workflowProblemPresentation', () => {
             repair: 'none', repairLabel: null, accessibilitySemantics: 'alert',
         });
     });
-    it('explains why a Workflow cannot start on another person’s Machine', () => {
+    it('explains a refused Start on a foreign Machine and points to owned placement', () => {
         const projected = createPqAccountForeignMachineFailure();
         const failure = WorkflowActionFailureV1Schema.parse(projected);
         const error = new WorkflowActionError({
@@ -146,6 +152,7 @@ describe('workflowProblemPresentation', () => {
         });
         expect(resolveWorkflowProblemPresentation(error)).toMatchObject({
             message: 'errors.pqAccountForeignMachine', repair: 'none', accessibilitySemantics: 'alert',
+            startRecovery: 'choose_own_machine',
             technicalDetails: expect.arrayContaining([
                 expect.objectContaining({ key: 'code', value: projected.errorCode }),
                 expect.objectContaining({ key: 'causePhase', value: 'execution_authorization' }),
@@ -284,6 +291,11 @@ describe('workflowProblemPresentation', () => {
         const unread = resolveWorkflowRunDisplayName({ kind: 'unavailable', reason: 'history_not_readable' });
         expect(formatWorkflowRunDisplayName(unread, 'failed')).toBe('workflows.run.untitled');
         expect(formatWorkflowRunDisplayName(unread, 'succeeded')).toBe(formatWorkflowRunDisplayName(unread));
+        // A failed Run whose own history is unreadable still leads its list row with its source Workflow's name.
+        const fromSource = resolveWorkflowRunDisplayName({ kind: 'unavailable', reason: 'history_not_readable' }, undefined, 'Memory upkeep');
+        expect(fromSource).toMatchObject({ kind: 'unavailable', reason: 'history_not_readable' });
+        expect(formatWorkflowRunDisplayName(fromSource, 'failed')).toBe('Memory upkeep');
+        expect(formatWorkflowRunDisplayName(fromSource)).toBe(formatWorkflowRunDisplayName(unread));
         expect(formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName({ kind: 'available', value: { title: 'My known run' } }), 'failed'))
             .toBe('My known run');
     });

@@ -1,9 +1,10 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants, createWriteStream } from 'node:fs';
-import { lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
+import { createInterface } from 'node:readline';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -11,11 +12,14 @@ import { promisify } from 'node:util';
 import { observeWorkerFilesystem } from '../../apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs';
 import { readCurrentDependencyGeneration, resolveDependencyGenerationContainer } from '../../apps/stack/scripts/utils/proc/dependency_generations.mjs';
 import { inspectBorrowedNodeModulesLink } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
+import { parsePnpmWorkspacePackages, workspaceManifestCandidates } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { applyPackageManagerCachePaths, resolvePnpmStoreInvocation } from '../../apps/stack/scripts/utils/proc/package_manager_cache.mjs';
 import { run } from '../../apps/stack/scripts/utils/proc/proc.mjs';
-import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
+import { resolveRepoStackIdentity, resolveStacksStorageRoot } from '../../apps/stack/scripts/utils/stack/repo_stack_identity.mjs';
+import { PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
+import { assertControllerDiskFloor, CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
 import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
-import { withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
+import { readWorkspaceBundleLockPriorityState, withWorkspaceBundleLock, WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE } from './workspaceBundleLock.mjs';
 
 const exec = promisify(execFile);
 const advisoryBytes = 2 * CONTROLLER_DISK_FLOOR_BYTES;
@@ -44,6 +48,7 @@ const embeddedPoliciesOutput = 'packages/protocol/src/features/embeddedFeaturePo
 const sparseInstallDirectories = [
   'patches',
   'scripts/pipeline/expo',
+  'scripts/plugins',
   'scripts/postinstall',
   'scripts/workspaces',
   'packages/cli-common',
@@ -51,6 +56,7 @@ const sparseInstallDirectories = [
   // The replica must supply its real target at install and mount.
   'packages/privacy-kit',
 ];
+const defaultSparseDirectories = ['scripts/testing', 'apps/stack'];
 // The exact runner and its Git transport load tooling across these workspaces.
 const exactTestingDirectories = [
   'apps/cli/scripts',
@@ -148,13 +154,17 @@ async function loadRegistry(path, main) {
   return records;
 }
 
-async function publishRegistry(path, records) {
+async function publishRegistry(path, records, beforePublish) {
   const temp = `${path}.${randomUUID()}`;
   try {
     await writeFile(temp, JSON.stringify(records, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+    await beforePublish?.();
     await rename(temp, path);
-  } finally {
-    await rm(temp, { force: true });
+  } catch (error) {
+    await rm(temp, { force: true }).catch(cleanupError => {
+      error.message += ` (registry cleanup failed: ${cleanupError.message})`;
+    });
+    throw error;
   }
 }
 
@@ -312,6 +322,249 @@ const within = (ancestor, path) => path === ancestor || path.startsWith(ancestor
 const nullList = stdout => stdout.split('\0').filter(Boolean);
 const worktreeFields = listings => listings.split('\0\0').map(nullList).filter(fields => fields[0]?.startsWith('worktree '));
 const registeredPaths = listings => new Set(worktreeFields(listings).map(([field]) => field.slice('worktree '.length)));
+const refreshTargetRef = 'refs/remotes/origin/v0.3';
+const refreshScratchPrefix = 'refresh-';
+
+function detachedLaneHead(listings, path) {
+  const fields = worktreeFields(listings).find(fields => fields[0] === `worktree ${path}`);
+  if (!fields?.includes('detached') || fields.some(field => /^(?:locked|prunable)(?: |$)/u.test(field))) {
+    throw new Error('registered lane must have an unlocked detached Git worktree');
+  }
+  return fields.find(field => field.startsWith('HEAD '))?.slice(5);
+}
+
+async function registeredLaneAdmin(path, common, git) {
+  const admin = (await git(['rev-parse', '--absolute-git-dir'], path)).trim();
+  if (dirname(normalize(admin)) !== join(common, 'worktrees')
+    || resolve(admin, (await readFile(join(admin, 'gitdir'), 'utf8')).trimEnd()) !== join(path, '.git')) {
+    throw new Error('registered lane location does not match its Git worktree');
+  }
+  return admin;
+}
+
+async function treeChanges(git, before, after) {
+  if (before === after) return [];
+  const rows = nullList(await git(['diff-tree', '--no-abbrev', '--no-renames', '-r', '-z', before, after]));
+  const changes = [];
+  for (let i = 0; i < rows.length; i += 2) {
+    const [, mode, , oid, status] = rows[i].split(' ');
+    changes.push({ path: rows[i + 1], mode, oid, status });
+  }
+  return changes;
+}
+
+async function retainStagedObjects(changes, objects, temporaryObjects) {
+  for (const { mode, oid } of changes) {
+    if (mode === '160000' || mode === '000000') continue;
+    const directory = oid.slice(0, 2);
+    const file = oid.slice(2);
+    const source = join(temporaryObjects, directory, file);
+    if (!await observeDirectory(source)) continue;
+    await mkdir(join(objects, directory), { recursive: true });
+    await link(source, join(objects, directory, file)).catch(error => {
+      if (error.code !== 'EEXIST') throw error;
+    });
+  }
+}
+
+async function checkCheckoutConversions(changes, { work, path, nextWorking, scratchEnv, included }) {
+  const files = changes.filter(change => change.mode.startsWith('100'));
+  if (!files.length) return;
+  const paths = files.map(file => file.path).join('\0') + '\0';
+  const attributes = nullList(await work(['check-attr', `--source=${nextWorking}`, '-z', '--stdin', 'filter', 'working-tree-encoding'], paths));
+  const converted = new Set();
+  for (let i = 0; i < attributes.length; i += 3) {
+    const [file, , value] = attributes.slice(i, i + 3);
+    if (value !== 'unspecified' && value !== 'unset') converted.add(file);
+  }
+  const selected = [];
+  for (const file of files) {
+    if (converted.has(file.path) && (!included || included.has(file.path) || await observeDirectory(join(path, file.path)))) {
+      selected.push(file);
+    }
+  }
+  if (!selected.length) return;
+  // The target's attributes can introduce a required conversion that fails
+  // after Git unlinks the previous file. Exercise it before live checkout.
+  const filter = (args, input) => run('git', ['cat-file', '--filters', ...args], {
+    cwd: path, env: { ...scratchEnv, GIT_ATTR_SOURCE: nextWorking }, input, stdio: ['pipe', 'ignore', 'inherit'],
+  });
+  try {
+    const batch = [];
+    for (const file of selected) {
+      if (/^\s/u.test(file.path)) await filter([`--path=${file.path}`, file.oid]);
+      else batch.push(`${file.oid} ${file.path}`);
+    }
+    if (batch.length) {
+      await filter(['--batch=%(objectname) %(objecttype) %(objectsize) %(rest)', '-Z'], batch.join('\0') + '\0');
+    }
+  } catch (error) {
+    throw new Error('Lane refresh could not apply the target checkout conversions', { cause: error });
+  }
+}
+
+async function updateLaneHead({ path, env, base, target }, apply) {
+  const command = exec('git', ['update-ref', '--no-deref', '-m', 'lane refresh', '--stdin'], { cwd: path, env });
+  command.catch(() => {}); // The transaction's terminal result is awaited below.
+  const { stdin, stdout } = command.child;
+  stdin.on('error', () => {});
+  const output = createInterface({ input: stdout });
+  const prepared = new Promise(resolve => {
+    output.on('line', line => { if (line === 'prepare: ok') resolve(true); });
+    output.once('close', () => resolve(false));
+  });
+  stdin.write(`start\nupdate HEAD ${target} ${base}\nprepare\n`);
+  try {
+    if (!await prepared) {
+      await command;
+      throw new Error('Git ended the lane HEAD transaction before preparation');
+    }
+    await apply();
+    stdin.end('commit\n');
+    await command;
+  } finally {
+    stdin.end(); // EOF aborts a prepared transaction if worktree materialization failed.
+    await command.catch(() => {});
+  }
+}
+
+async function findUntrackedObstruction(path, addedPath, git) {
+  const segments = addedPath.split('/');
+  let prefix = '';
+  for (const [index, segment] of segments.entries()) {
+    prefix += prefix ? `/${segment}` : segment;
+    const entry = await observeDirectory(join(path, prefix));
+    if (!entry) return;
+    if (!entry.isDirectory() || index === segments.length - 1) {
+      // Include ignored files. Git's dry run can allow an upstream file to
+      // replace an ignored directory or symlink standing in its way.
+      return nullList(await git(['--literal-pathspecs', 'ls-files', '--others', '-z', '--', prefix]))[0];
+    }
+  }
+}
+
+async function refreshLaneWorktree({ record, listings, git, gitEnv, common, assertOwned, saveBase, write }) {
+  const { path, base } = record;
+  const laneGit = (args, options) => git(args, path, options);
+  if (record.releasedAt) throw new Error('released lane worktrees cannot be refreshed');
+  if (detachedLaneHead(listings, path) !== base) {
+    throw new Error('lane HEAD differs from its registered base; preserve and reconcile the lane before refreshing');
+  }
+  const admin = await registeredLaneAdmin(path, common, git);
+  const readTarget = async () => (await laneGit(['rev-parse', '--verify', `${refreshTargetRef}^{commit}`])).trim();
+  const target = await readTarget().catch(error => {
+    throw new Error(`Local ${refreshTargetRef} is unavailable; fetch origin before refreshing.`, { cause: error });
+  });
+  if (target === base) return record;
+  await laneGit(['merge-base', '--is-ancestor', base, target]).catch(error => {
+    if (error.code !== 1) throw error;
+    throw new Error(`${refreshTargetRef} does not descend from the lane base ${base}`);
+  });
+
+  const index = join(admin, 'index');
+  const lockPath = `${index}.lock`;
+  const lock = await open(lockPath, 'wx');
+  let published = false;
+  const cleanup = async (label, action) => {
+    await action().catch(error => write(`Lane refresh could not clean up ${label} (${error.message})`));
+  };
+  try {
+    const temporary = await mkdtemp(join(admin, refreshScratchPrefix));
+    let recoveryTree;
+    try {
+      const objects = (await laneGit(['rev-parse', '--path-format=absolute', '--git-path', 'objects'])).trim();
+      const temporaryObjects = join(temporary, 'objects');
+      await mkdir(temporaryObjects);
+      const scratchEnv = { ...gitEnv, GIT_OBJECT_DIRECTORY: temporaryObjects, GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects) };
+      const stagedPath = join(temporary, 'staged');
+      const workingPath = join(temporary, 'working');
+      await copyFile(index, stagedPath);
+      await copyFile(index, workingPath);
+      const inIndex = indexPath => (args, input) => laneGit(args, { env: { ...scratchEnv, GIT_INDEX_FILE: indexPath }, input });
+      const stage = inIndex(stagedPath);
+      const work = inIndex(workingPath);
+      const [oldTree, targetTree] = (await laneGit(['rev-parse', `${base}^{tree}`, `${target}^{tree}`])).trim().split('\n');
+      const staged = (await stage(['write-tree'])).trim();
+      // Capture tracked work in the private index and object directory. The
+      // real index still distinguishes authored staging from unstaged edits.
+      await work(['add', '-u', '--']);
+      const working = (await work(['write-tree'])).trim();
+      const merge = async (before, upstream, local) => {
+        if (before === local) return upstream;
+        if (before === upstream || upstream === local) return local;
+        try {
+          return (await stage(['merge-tree', '--write-tree', '--name-only', '--merge-base', before, upstream, local])).split('\n', 1)[0];
+        } catch (error) {
+          if (error.code !== 1) throw error;
+          const details = error.stdout.toString('utf8').split('\n').slice(1).join('\n').trim();
+          throw new Error(`Lane refresh conflict. Reconcile these files before retrying:\n${details}`, { cause: error });
+        }
+      };
+      const nextStaged = await merge(oldTree, targetTree, staged);
+      const nextWorking = await merge(staged, nextStaged, working);
+      const stagedChanges = await treeChanges(stage, staged, nextStaged);
+      const workingChanges = await treeChanges(work, working, nextWorking);
+      const materialize = ['-m', '-u', '--no-recurse-submodules', working, nextWorking];
+      await stage(['read-tree', '-i', '-m', staged, nextStaged]);
+      const addedStaged = stagedChanges.filter(change => change.status === 'A').map(change => change.path);
+      const selectedPaths = new Set([...addedStaged, ...workingChanges.map(change => change.path)]);
+      let included;
+      if (selectedPaths.size && (await laneGit(['config', '--bool', 'core.sparseCheckout']).catch(error => {
+        if (error.code !== 1) throw error;
+        return '';
+      })).trim() === 'true') {
+        included = new Set(nullList(await stage(['sparse-checkout', 'check-rules', '-z'], [...selectedPaths].join('\0') + '\0')));
+        const omitted = addedStaged.filter(file => !included.has(file));
+        if (omitted.length) await stage(['update-index', '--skip-worktree', '-z', '--stdin'], omitted.join('\0') + '\0');
+      }
+      await checkCheckoutConversions(workingChanges, { work, path, nextWorking, scratchEnv, included });
+      await lock.writeFile(await readFile(stagedPath));
+      await lock.close();
+      const refreshed = { ...record, base: target };
+      try {
+        // Prepare the registry write before updating the lane, and publish it
+        // once Git has installed the checked worktree and index.
+        await saveBase(refreshed, async () => {
+          // Retain the final staged blobs. Working-only blobs stay in scratch.
+          await retainStagedObjects(stagedChanges, objects, temporaryObjects);
+          await updateLaneHead({ path, env: gitEnv, base, target }, async () => {
+            if (await readTarget() !== target) throw new Error('origin/v0.3 changed during refresh; retry with the current base');
+            // The prepared ref hook can write files too. Check the actual
+            // sparse update and untracked obstructions after the hook returns.
+            try {
+              await work(['read-tree', '--dry-run', ...materialize]);
+            } catch (error) {
+              throw new Error(`Lane refresh checkout conflict or refusal:\n${error.stderr.toString('utf8').trim()}`, { cause: error });
+            }
+            for (const { path: addedPath } of workingChanges.filter(change => change.status === 'A')) {
+              const obstruction = await findUntrackedObstruction(path, addedPath, work);
+              if (obstruction) {
+                throw new Error(`Lane refresh conflict. Untracked ${JSON.stringify(obstruction)} obstructs ${JSON.stringify(addedPath)}.`);
+              }
+            }
+            assertOwned();
+            recoveryTree = working;
+            await work(['read-tree', ...materialize]);
+          });
+          await rename(lockPath, index);
+          published = true;
+        });
+      } catch (error) {
+        if (recoveryTree && !published) {
+          throw new Error(`Lane refresh stopped after checkout began. The previous tracked files are retained in ${temporary} (Git tree ${recoveryTree}): ${error.message}`, { cause: error });
+        }
+        if (!published) throw error;
+        throw new Error(`Lane files and index were refreshed to ${target}, but the registry could not record the base: ${error.message}`, { cause: error });
+      }
+      return refreshed;
+    } finally {
+      if (!recoveryTree || published) await cleanup(temporary, () => rm(temporary, { recursive: true, force: true }));
+    }
+  } finally {
+    await cleanup(lockPath, () => lock.close());
+    if (!published) await cleanup(lockPath, () => rm(lockPath, { force: true }));
+  }
+}
 
 async function verifyNoMounts(path) {
   if (process.platform !== 'linux') throw new Error('mount observation requires Linux');
@@ -354,7 +607,12 @@ async function* untrackedPaths(path, env, ignored) {
   }
 }
 
-async function closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, common, isInUse, measure, assertOwned }) {
+async function checkIdle(path, isInUse) {
+  await verifyNoMounts(path);
+  if (await isInUse(path)) throw new Error('registered lane worktree is in use');
+}
+
+async function closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, common, isInUse, measure, assertOwned, inspected }) {
   const { path } = record;
   const parent = dirname(path);
   const legacyParent = parent === legacyLaneRoot(main);
@@ -364,19 +622,19 @@ async function closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, comm
     throw new Error('registered lane worktree location is unavailable');
   }
   const listings = await git(['worktree', 'list', '--porcelain', '-z'], main);
-  const fields = worktreeFields(listings).find(fields => fields[0] === `worktree ${path}`);
-  if (!fields?.includes('detached') || fields.some(field => /^(?:locked|prunable)(?: |$)/u.test(field))) {
-    throw new Error('registered lane must have an unlocked detached Git worktree');
-  }
-  await verifyNoMounts(path);
-  if (await isInUse(path)) throw new Error('registered lane worktree is in use');
+  const head = detachedLaneHead(listings, path);
+  if (!inspected) await checkIdle(path, isInUse);
 
-  const head = fields.find(field => field.startsWith('HEAD '))?.slice(5);
-  if (!head || !(await git(['for-each-ref', '--count=1', `--contains=${head}`, 'refs/heads', 'refs/tags'], main)).trim()) {
-    throw new Error('worktree HEAD must be retained by a branch or tag');
+  if (!head || !(await git(['for-each-ref', '--count=1', `--contains=${head}`, `--exclude=${refreshTargetRef}/*`,
+    'refs/heads', 'refs/tags', refreshTargetRef], main)).trim()) {
+    throw new Error('worktree HEAD must be retained by a local branch, tag, or origin/v0.3');
   }
-  if ((await git(['rev-parse', '--path-format=absolute', '--git-common-dir'], path)).trim() !== common) {
-    throw new Error('registered lane belongs to a different Git repository');
+  const admin = await registeredLaneAdmin(path, common, git);
+  // The registry lock excludes an active refresh. Scratch still present can
+  // contain the only copy of edits interrupted during checkout.
+  const recovery = (await readdir(admin)).find(entry => entry.startsWith(refreshScratchPrefix));
+  if (recovery) {
+    throw new Error(`Recover the previous refresh from ${join(admin, recovery)} before removing the worktree`);
   }
   const readSnapshot = async () => {
     const stage = nullList(await git(['ls-files', '--stage', '-z'], path));
@@ -469,40 +727,45 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     throw new Error('invalid lane name');
   }
   if ((['list', 'sweep'].includes(operation) && lane !== undefined)
-    || (['release', 'remove'].includes(operation) && (!lane || options.length))
-    || !['create', 'list', 'release', 'remove', 'sweep'].includes(operation)) {
-    throw new Error('usage: laneWorktree.mjs list | create <lane> [--sparse=<repo-directory> | --allow-full-reason=<reason> [--with-install]] | release <path> | remove <path> | sweep');
+    || (['refresh', 'release', 'remove'].includes(operation) && (!lane || options.length))
+    || !['create', 'list', 'refresh', 'release', 'remove', 'sweep'].includes(operation)) {
+    throw new Error('usage: laneWorktree.mjs list | create <lane> [--sparse=<repo-directory> | --allow-full-reason=<reason> [--with-install]] | refresh <lane-or-path> | release <path> | remove <path> | sweep');
   }
   const withInstall = options.includes('--with-install');
+  const onWorker = env.HAPPIER_DEV_TARGET_EXECUTION === '1';
   const reasonOption = '--allow-full-reason=';
   const reasons = options.filter(option => option.startsWith(reasonOption)).map(option => option.slice(reasonOption.length).trim());
   if (reasons.length > 1 || reasons.some(reason => !reason || /[\r\n]/u.test(reason))) {
     throw new Error('--allow-full-reason must specify one nonempty, single-line reason');
   }
-  const sparse = options.filter(option => option !== '--with-install' && !option.startsWith(reasonOption)).map(option => {
+  const requestedSparse = options.filter(option => option !== '--with-install' && !option.startsWith(reasonOption)).map(option => {
     if (!option.startsWith('--sparse=')) throw new Error(`unsupported lane worktree option ${option}`);
     const value = option.slice('--sparse='.length);
     if (!value || isAbsolute(value) || value.split(/[\\/]/u).includes('..')) {
       throw new Error('invalid sparse worktree directory');
     }
     const directory = normalize(value).replace(/[/\\]+$/u, '');
-    if (env.HAPPIER_DEV_TARGET_EXECUTION !== '1'
-      && ['packages', join('apps', 'ui'), join('apps', 'cli'), join('apps', 'server')].includes(directory)) {
+    if (!onWorker && ['packages', 'apps', join('apps', 'ui'), join('apps', 'cli'), join('apps', 'server')].includes(directory)) {
       throw new Error(`Choose a leaf directory under ${value} on the controller and use the exact-tree runner for tests.`);
     }
     return value;
   });
-  if (withInstall && sparse.length) throw new Error('--with-install requires a full checkout');
-  if (operation === 'create' && !sparse.length && env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {
-    if (!reasons.length) throw new Error('controller worktrees require --sparse=<repo-directory> or --allow-full-reason=<reason>');
-    write(`Lane ${lane} requested a full controller worktree: ${reasons[0]}`);
+  if (withInstall && requestedSparse.length) throw new Error('--with-install requires a full checkout');
+  if (withInstall && !onWorker && !reasons.length) {
+    throw new Error('--with-install on the controller requires --allow-full-reason=<reason>');
   }
+  const sparse = requestedSparse.length || withInstall || reasons.length ? requestedSparse : defaultSparseDirectories;
   const gitEnv = { ...env };
   for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete gitEnv[name];
-  const gitBytes = async (argv, cwd = repo) => (await exec('git', argv, {
-    cwd, env: gitEnv, maxBuffer: 16 * 1024 * 1024, encoding: 'buffer',
-  })).stdout;
-  const git = async (argv, cwd) => (await gitBytes(argv, cwd)).toString('utf8');
+  const gitBytes = async (argv, cwd = repo, { env: commandEnv = gitEnv, input } = {}) => {
+    const execution = exec('git', argv, { cwd, env: commandEnv, maxBuffer: 16 * 1024 * 1024, encoding: 'buffer' });
+    if (input !== undefined) {
+      execution.child.stdin.on('error', () => {}); // The Git exit reports a rejected input.
+      execution.child.stdin.end(input);
+    }
+    return (await execution).stdout;
+  };
+  const git = async (argv, cwd, options) => (await gitBytes(argv, cwd, options)).toString('utf8');
   const listings = await git(['worktree', 'list', '--porcelain', '-z']);
   const first = listings.split('\0')[0];
   const main = first.slice('worktree '.length);
@@ -516,15 +779,18 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
   if (operation === 'list') return existing;
   const inventoryRequested = operation === 'sweep' && includeInventory;
   const inventory = inventoryRequested ? await reportInventory({ existing, measure, write, now }) : [];
-  if (operation === 'create' || inventoryRequested) {
-    const { availableBytes } = observe(root);
+  const observeSpace = count => {
+    const space = observe(root);
+    const { availableBytes } = space;
     if (operation === 'create') {
-      write(`${existing.length} registered lane worktree(s), ${availableBytes} bytes free`);
+      write(`${count} registered lane worktree(s), ${availableBytes} bytes free`);
     }
     if (availableBytes < advisoryBytes) {
       write(`WARNING: ${availableBytes} bytes are free for new lane worktrees, below the ${advisoryBytes} bytes advisory threshold.`);
     }
-  }
+    return space;
+  };
+  if (inventoryRequested) observeSpace(existing.length);
   const finish = async result => {
     if (operation !== 'sweep' || !postUnregistered) return result;
     const paths = registeredPaths(await git(['worktree', 'list', '--porcelain', '-z'], main));
@@ -537,48 +803,64 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     return await finish({ inventory, removed: [], held: [] });
   }
 
-  const result = await withWorkspaceBundleLock(async ({ assertOwned }) => {
+  const lockPath = `${registry}.lock`;
+  const held = [];
+  const retain = (record, error) => {
+    if (operation === 'sweep') held.push({ lane: record.lane, path: record.path, reason: error.message });
+    else write(`Released lane ${lane} retained (${error.message}); sweep will retry`);
+  };
+  const transact = candidate => withWorkspaceBundleLock(async ({ assertOwned }) => {
     const saved = await loadRegistry(registry, main);
-    const linked = registeredPaths(await git(['worktree', 'list', '--porcelain', '-z'], main));
+    const currentListings = await git(['worktree', 'list', '--porcelain', '-z'], main);
+    const linked = registeredPaths(currentListings);
     const current = saved.filter(record => linked.has(record.path));
+    if (operation === 'refresh') {
+      const selected = current.filter(record => record.path === normalize(lane) || record.lane === lane);
+      if (selected.length !== 1) throw new Error('not a registered lane worktree');
+      const [record] = selected;
+      return await refreshLaneWorktree({ record, listings: currentListings, git, gitEnv, common, assertOwned, write,
+        saveBase: (refreshed, apply) => publishRegistry(registry, saved.map(item => item === record ? refreshed : item), apply),
+      });
+    }
+    if (operation === 'create') {
+      const space = observeSpace(current.length);
+      if (!sparse.length && !onWorker) {
+        assertControllerDiskFloor(root, space);
+        write(`Lane ${lane} requested a full controller worktree: ${reasons[0]}`);
+      }
+    }
     if (current.length !== saved.length) {
       assertOwned();
       await publishRegistry(registry, current);
     }
     if (operation !== 'create') {
-      let selected = operation === 'sweep' ? current.filter(record => record.releasedAt)
+      // Another lane may have reused the same path during the unlocked scan.
+      const closingReleased = operation === 'sweep' || candidate !== undefined;
+      const selected = closingReleased
+        ? current.filter(item => candidate && item.path === candidate.path && item.createdAt === candidate.createdAt
+          && item.releasedAt === candidate.releasedAt && item.base === candidate.base)
         : current.filter(record => record.path === normalize(lane) || record.lane === lane);
-      if (operation !== 'sweep' && selected.length !== 1) throw new Error('not a registered lane worktree');
-      if (operation === 'release') {
-        const [record] = selected;
+      if (closingReleased && !selected.length) return;
+      if (selected.length !== 1) throw new Error('not a registered lane worktree');
+      const [record] = selected;
+      if (operation === 'release' && !closingReleased) {
         const released = { ...record, releasedAt: record.releasedAt ?? now().toISOString() };
         assertOwned();
         await publishRegistry(registry, current.map(item => item === record ? released : item));
-        selected = [released];
+        return released;
       }
-      const removed = [];
-      const held = [];
-      let remaining = current;
-      for (const record of selected) {
-        assertOwned();
-        let result;
-        try {
-          result = await closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, common, isInUse, measure, assertOwned });
-        } catch (error) {
-          if (operation === 'remove') throw error;
-          held.push({ lane: record.lane, path: record.path, reason: error.message });
-          continue;
-        }
-        assertOwned();
-        remaining = remaining.filter(item => item.path !== record.path);
-        await publishRegistry(registry, remaining);
-        removed.push(result);
+      assertOwned();
+      let removed;
+      try {
+        removed = await closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, common, isInUse, measure, assertOwned, inspected: closingReleased });
+      } catch (error) {
+        if (operation === 'remove') throw error;
+        retain(record, error);
+        return operation === 'release' ? record : undefined;
       }
-      if (operation === 'release') {
-        if (held.length) write(`Released lane ${lane} retained (${held[0].reason}); sweep will retry`);
-        return removed[0] ?? selected[0];
-      }
-      return operation === 'remove' ? removed[0] : { inventory, removed, held };
+      assertOwned();
+      await publishRegistry(registry, current.filter(item => item.path !== record.path));
+      return removed;
     }
     const path = siblingLanePath(main, lane);
     if (current.some(record => siblingLanePath(main, record.lane) === path) || await observeDirectory(path)) {
@@ -594,12 +876,31 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     await publishRegistry(registry, [...current, record]);
     try {
       await git(['worktree', 'add', '--detach', '--no-checkout', '--', path, record.base]);
-      const includesExactTesting = sparse.some(directory => {
-        const selected = normalize(directory).replace(/[/\\]+$/u, '');
-        return selected === 'scripts' || selected === join('scripts', 'testing');
-      });
+      const selected = sparse.map(directory => normalize(directory).replace(/[/\\]+$/u, ''));
+      const includesExactTesting = selected.includes('scripts') || selected.includes(join('scripts', 'testing'));
       const testingTools = includesExactTesting ? exactTestingDirectories : [];
       const directories = new Set([...sparse, ...sparseInstallDirectories, ...testingTools]);
+      // Git cones include files in every parent as well as the selected subtree.
+      // Sibling preparation needs the policies wherever the consumer or generator is visible.
+      const exposesFile = file => {
+        const dir = dirname(normalize(file));
+        return selected.some(cone => cone === dir || cone.startsWith(dir + sep) || dir.startsWith(cone + sep));
+      };
+      if (exposesFile(embeddedPoliciesOutput) || exposesFile(PROTOCOL_POLICY_INPUTS[0])) {
+        for (const input of PROTOCOL_POLICY_INPUTS) directories.add(input);
+      }
+      // The install owner keys on all workspace manifests. Select them as
+      // cone leaves from the lane base so disjoint source selections can
+      // borrow the same installation, including when primary has dirty inputs.
+      if (sparse.length && await git(['ls-tree', '--name-only', record.base, '--', 'pnpm-workspace.yaml'])) {
+        const workspace = await git(['show', record.base + ':pnpm-workspace.yaml']);
+        const manifests = await workspaceManifestCandidates('', parsePnpmWorkspacePackages(workspace), async dir => {
+          const names = await git(['--literal-pathspecs', 'ls-tree', '-d', '--name-only', '-z', record.base, '--',
+            ...(dir ? [dir.replaceAll('\\', '/') + '/'] : [])]);
+          return names.split('\0').filter(Boolean).map(name => name.split('/').at(-1));
+        });
+        for (const manifest of manifests) directories.add(manifest);
+      }
       // Exposing the Server manifest makes provider generation part of install
       // readiness. Use the schema files as cone leaves before checkout so Git
       // includes their siblings without expanding the migration directories.
@@ -613,6 +914,8 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
       if ([...directories].some(directory => normalize(directory).startsWith(join('apps', 'ui') + sep))) {
         directories.add('apps/ui/scripts');
         directories.add('apps/ui/tools');
+        // The artifact viewer loader reads bundled declarations through this CLI source.
+        directories.add('apps/cli/src/plugins/projection/registry/builtIn');
       }
       const checkoutSelection = sparse.length
         ? ['--cone', '--', ...directories]
@@ -625,7 +928,47 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
       throw error;
     }
     return record;
-  }, { lockPath: `${registry}.lock`, env, wait: operation !== 'sweep' });
+  }, { lockPath, env, wait: operation !== 'sweep' });
+  if (operation === 'sweep') {
+    const removed = [];
+    if (existing.length !== records.length) await transact();
+    for (const record of existing) {
+      if (!record.releasedAt) continue;
+      if (readWorkspaceBundleLockPriorityState(lockPath).firstScopeId) break;
+      try {
+        await checkIdle(record.path, isInUse);
+      } catch (error) {
+        retain(record, error);
+        continue;
+      }
+      try {
+        const closed = await transact(record);
+        if (closed) removed.push(closed);
+      } catch (error) {
+        if (error.code === WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) break;
+        throw error;
+      }
+    }
+    return await finish({ inventory, removed, held });
+  }
+  const result = await transact();
+  if (operation === 'release') {
+    const stackDir = env.HAPPIER_EXEC_CONFIG_PATH
+      ? dirname(resolve(env.HAPPIER_EXEC_CONFIG_PATH))
+      : resolveRepoStackIdentity({ repoRoot: main, stacksStorageRoot: resolveStacksStorageRoot(env) }).stackBaseDir;
+    try {
+      const { retireReleasedCommandReplicaSessions } = await import('../../apps/stack/scripts/utils/dev_targets/command_replica_retirement.mjs');
+      await retireReleasedCommandReplicaSessions({ stackDir, executorRepoRoot: main, sourceDir: result.path, env });
+    } catch (error) {
+      write(`Released lane ${lane} command replica session retirement failed (${error.message})`);
+    }
+    try { await checkIdle(result.path, isInUse); }
+    catch (error) {
+      retain(result, error);
+      return result;
+    }
+    return await transact(result) ?? result;
+  }
   if (withInstall) {
     try { await installLaneDependencies(result.path, gitEnv); }
     catch (error) {

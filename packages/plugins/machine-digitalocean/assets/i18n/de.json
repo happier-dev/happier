@@ -5,5 +5,17 @@
   "machineDigitalOcean.presentation.ready": "Konto verbunden",
   "machineDigitalOcean.presentation.unavailable": "Konto nicht verfügbar",
   "machineDigitalOcean.network.ipv4": "Nur IPv4",
-  "machineDigitalOcean.network.dual": "IPv4 und IPv6"
+  "machineDigitalOcean.network.dual": "IPv4 und IPv6",
+  "plugins.machine.digitalocean.actions.prepare-build": "Vorbereiteten DigitalOcean-Snapshot erstellen",
+  "plugins.machine.digitalocean.actions.prepare-inspect": "Vorbereiteten DigitalOcean-Snapshot prüfen",
+  "plugins.machine.digitalocean.actions.prepare-destroy": "Vorbereitete DigitalOcean-Ressourcen löschen",
+  "plugins.machine.digitalocean.actions.snapshot": "Snapshot eines bestimmten DigitalOcean-Droplets erstellen",
+  "plugins.machine.digitalocean.actions.reconcile": "Bestimmte DigitalOcean-Ressource wiederherstellen",
+  "plugins.machine.digitalocean.actions.check": "Zugriff auf die DigitalOcean-API prüfen",
+  "plugins.machine.digitalocean.actions.options": "DigitalOcean-Optionen ermitteln",
+  "plugins.machine.digitalocean.actions.acquire": "DigitalOcean-Ressource bereitstellen",
+  "plugins.machine.digitalocean.actions.bootstrap": "Geschützten DigitalOcean-Bootstrap ermitteln",
+  "plugins.machine.digitalocean.actions.inspect": "Bestimmte DigitalOcean-Ressource prüfen",
+  "plugins.machine.digitalocean.actions.power": "Betriebszustand der DigitalOcean-Ressource ändern",
+  "plugins.machine.digitalocean.actions.destroy": "Bestimmte DigitalOcean-Ressource löschen"
 }

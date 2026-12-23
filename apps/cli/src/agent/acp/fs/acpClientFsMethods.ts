@@ -10,6 +10,7 @@ import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 import type { AcpPermissionHandler } from '../permissions/acpPermissionHandler';
 import type { AcpClientConnectionHandlers } from '../connection/types';
+import { buildAcpModelPickerMetadata } from '../connection/acpModelPickerMetadata';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -40,7 +41,7 @@ export function buildInitializeRequest(params: {
   nativeChildCapabilities?: Readonly<Record<string, true>>;
 }): InitializeRequest {
   const fsEnabled = params.fsEnabled ?? isAcpFsEnabled();
-  const picker = params.parameterizedModelPicker;
+  const pickerMetadata = buildAcpModelPickerMetadata(params.parameterizedModelPicker);
   return {
     protocolVersion: 1,
     clientCapabilities: {
@@ -50,8 +51,8 @@ export function buildInitializeRequest(params: {
       },
       ...(params.terminalEnabled ? { terminal: true } : {}),
       ...(params.elicitationEnabled ? { elicitation: { form: {} } } : {}),
-      ...(params.nativeChildCapabilities || typeof picker === 'boolean'
-        ? { _meta: { ...params.nativeChildCapabilities, ...(typeof picker === 'boolean' ? { parameterizedModelPicker: picker } : {}) } }
+      ...(params.nativeChildCapabilities || pickerMetadata
+        ? { _meta: { ...params.nativeChildCapabilities, ...pickerMetadata } }
         : {}),
     },
     clientInfo: {

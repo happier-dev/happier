@@ -1,3 +1,4 @@
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { decodeSessionMessageContentFromStorage, decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Prisma } from "@prisma/client";
@@ -13,7 +14,7 @@ import { ensureSessionTurnTranscriptAnchorProjection } from "@/app/session/turns
 import { resolveSessionTurnProjectionSeqs, type SessionTurnProjectionSeqs } from "./resolveSessionTurnProjectionSeqs";
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
-import type { AccountDisplayProfileRow } from "@/app/account/profile/accountDisplayProfile";
+import { postgresAccountDisplayProfileJsonSql, type AccountDisplayProfileRow } from "@/app/account/profile/accountDisplayProfile";
 import { isSessionCollaborationEnabled, parsePostgresSessionAccessRawRow, POSTGRES_SESSION_ACCESS_PROJECTION_SQL, readSessionAccessProjectionRowInTx, resolveSessionAccessForOperation, type PostgresSessionAccessRawRow } from '@/app/session/access/sessionAccess';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { db } from "@/storage/db";
@@ -74,14 +75,7 @@ page_rows AS (
     LIMIT ${limitParam}
 ),
 author_profiles AS (
-    SELECT COALESCE(jsonb_agg(jsonb_build_object(
-        'id', a."id",
-        'name', a."name",
-        'firstName', a."firstName",
-        'lastName', a."lastName",
-        'username', a."username",
-        'avatar', a."avatar"
-    )), '[]'::jsonb) AS "profiles"
+    SELECT COALESCE(jsonb_agg(${postgresAccountDisplayProfileJsonSql("a")}), '[]'::jsonb) AS "profiles"
     FROM "Account" a
     WHERE a."id" IN (
         SELECT DISTINCT pr."msg_authorAccountId" FROM page_rows pr WHERE pr."msg_authorAccountId" IS NOT NULL
@@ -406,6 +400,7 @@ export async function readSessionMessagePage(input: Readonly<{
                         }
                     }
                     pageAccountActors = await projectSessionMessageAccountActors({
+                        readSupporterEnabled: () => isServerFeatureEnabledForHome("supporter"),
                         account: {
                             findMany: async (args) => {
                                 if (!profilesById) return [];

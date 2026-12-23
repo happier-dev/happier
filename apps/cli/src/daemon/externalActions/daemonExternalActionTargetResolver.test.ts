@@ -120,6 +120,7 @@ describe('createDaemonExternalActionTargetResolver', () => {
       currentMachineId: 'machine-ambient' })).resolves.toBeNull();
   });
 
+  // The native computer fill has no executor in 0.3 (4bf1812ec05); the browser fill is the same kind of private Ask.
   it('rechecks an Agent-produced private fill approval without requiring public signed-root admission', async () => {
     const currentSession = { ...session('machine-local'), metadata: JSON.stringify({ machineId: 'machine-local' }) };
     mocks.fetchSessionById.mockResolvedValue(currentSession);
@@ -138,29 +139,30 @@ describe('createDaemonExternalActionTargetResolver', () => {
     });
     let approval: ApprovalRequest | null = null;
     const readApproval = (): ApprovalRequest | null => approval;
-    await createActionExecutor({
-    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"computer.secret.fill": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
+    const filled = await createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"browser.automation.secret.fill": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...createUnavailableActionTransportDeps(),
       approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'approval' }; },
 
-    }).execute('computer.secret.fill', {
+    }).execute('browser.automation.secret.fill', {
       serverId: 'home', sessionId: currentSession.id, machineId: 'machine-local', purpose: 'Sign in',
-      sourceId: 'source', target: { kind: 'window', displayId: 'display', pid: 1, windowId: 2 },
-      captureId: 'capture', geometry: { captureWidth: 100, captureHeight: 100, nativeWidth: 100, nativeHeight: 100,
-        originX: 0, originY: 0, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 100, height: 100 } },
-      field: { fieldId: 'password', focusId: 'focus' },
+      browserSessionId: 'browser', viewId: 'view', tabId: 'tab', frameId: 'frame', documentId: 'document',
+      navigationGeneration: 1, origin: 'https://example.test',
+      field: { fieldId: 'password', focusId: 'focus', locator: '#password' },
     }, { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
       actionRequestId: 'private-fill', runtimeAccountId: 'owner', serverId: 'home', serverIdentityId: 'identity',
       defaultSessionId: currentSession.id, defaultSessionMachineId: 'machine-local' });
     const captured = readApproval();
-    if (!captured || captured.v !== 2) throw new Error('Expected a produced private approval');
-    expect(captured.executionOriginV1).toMatchObject({ actionId: 'computer.secret.fill', surface: 'agent' });
-    expect(await resolveTarget({ actionId: 'computer.secret.fill', target: captured.executionOriginV1.target,
+    if (!captured || captured.v !== 2) throw new Error(`Expected a produced private approval: ${JSON.stringify(filled)}`);
+    expect(captured.executionOriginV1).toMatchObject({ actionId: 'browser.automation.secret.fill', surface: 'agent' });
+    expect(await resolveTarget({ actionId: 'browser.automation.secret.fill', target: captured.executionOriginV1.target,
       currentMachineId: 'machine-local' })).not.toBeNull();
     expect(await isCurrent({ origin: ApprovalExecutionOriginV1Schema.parse(captured.executionOriginV1), request: captured }),
       JSON.stringify(captured.executionOriginV1)).toBe(true);
-    mocks.fetchSessionById.mockResolvedValue({ ...currentSession, metadata: JSON.stringify({ machineId: 'machine-elsewhere' }) });
-    expect(await isCurrent({ origin: ApprovalExecutionOriginV1Schema.parse(captured.executionOriginV1), request: captured })).toBe(false);
+    // The Ask names the Machine it was admitted on, not wherever its Session is now (aee85cd4133); another Machine refuses it.
+    expect(captured.executionOriginV1.target).toEqual({ kind: 'machine', machineId: 'machine-local' });
+    expect(await isCurrent({ origin: ApprovalExecutionOriginV1Schema.parse({ ...captured.executionOriginV1, machineId: 'machine-elsewhere',
+      target: { kind: 'machine', machineId: 'machine-elsewhere' } }), request: captured })).toBe(false);
   });
 
   it.each(['automatic', 'explicit', 'unchanged'] as const)('keeps the reviewed shared Session memory target and revision through %s approval replay', async mode => {
@@ -228,9 +230,10 @@ describe('createDaemonExternalActionTargetResolver', () => {
       // Artifact persistence is external; schema, transition, custody and replay remain canonical.
       approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'approval' }; },
       approvalsGet: async () => readApproval(),
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (!approval) throw new Error('Missing approval');
-        const transition = decideApprovalRequestTransition(approval, request);
+        // One write approves and claims an Ask that no check guards, from the status it expects (5f4c542b732).
+        const transition = decideApprovalRequestTransition(approval, request, expectedStatus ? { expectedStatus } : undefined);
         if (!transition.ok) return transition;
         approval = request;
         return { ok: true };
@@ -258,9 +261,10 @@ describe('createDaemonExternalActionTargetResolver', () => {
     expect(captured.executionOriginV1).toMatchObject({ surface: 'agent', caller: { kind: 'host' } });
     expect(await isCurrent({ origin: ApprovalExecutionOriginV1Schema.parse(captured.executionOriginV1), request: captured }),
       JSON.stringify(captured.executionOriginV1)).toBe(true);
-    expect(await executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'approve' }, {
+    const decided = await executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'approve' }, {
       surface: 'ui', authority: 'present_user', serverId: 'home', actionCaller: { kind: 'host' },
-    })).toMatchObject({ ok: true });
+    });
+    expect(decided, JSON.stringify({ decided, approval })).toMatchObject({ ok: true });
     if (mode === 'unchanged') {
       const settled = readApproval();
       expect({ status: settled?.status, execution: settled?.execution }).toEqual({
@@ -305,7 +309,7 @@ describe('createDaemonExternalActionTargetResolver', () => {
     const executionOrigin = { v: 1 as const, authority: 'account_automation' as const, surface: 'agent' as const,
       caller: { kind: 'session' as const, sessionId: 'local-caller', starterDepth: 0, turnDepth: 0 }, serverId: 'home-1', accountId: 'account-1',
       machineId: 'machine-local', sessionId: 'led-remote', target: { kind: 'session' as const, sessionId: 'led-remote' },
-      callerPermissionMode: 'default' as const, actionId: 'session.trigger.add' as const, requestId: 'approved-request' };
+      callerPermissionMode: 'default' as const, actionId: 'session.tags.set' as const, requestId: 'approved-request' };
     await expect(isCurrent({ origin: executionOrigin })).resolves.toBe(true);
     expect(mocks.fetchSessionById).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'led-remote' }));
     // Explicit Machine restrictions still constrain the execution host.
@@ -360,10 +364,11 @@ describe('createDaemonExternalActionTargetResolver', () => {
     expect(childOrigin('machines.guard.activity.undo', 'guard-undo-child')).toBeNull();
     homeCurrent = false;
     verify.mockClear();
-    await expect(isCurrent({ origin, actionInput: childInput })).rejects.toMatchObject({
-      errorCode: 'action_forbidden', error: 'action_forbidden (home_signed_authorization_rejected:effect_family)',
-      failureCause: { phase: 'home.authorization.effect_family', httpStatus: 403 },
-    });
+    const reportStale = vi.fn();
+    await expect(isCurrent({ origin, actionInput: childInput, reportStale })).resolves.toBe(false);
+    // A refused scope is a stale credential that keeps Home's cause (88e59469e85).
+    expect(reportStale).toHaveBeenCalledWith('credential_changed',
+      expect.objectContaining({ phase: 'home.authorization.effect_family', httpStatus: 403 }));
     expect(verify).toHaveBeenCalledTimes(1);
   });
 
@@ -438,13 +443,16 @@ describe('createDaemonExternalActionTargetResolver', () => {
     verify.mockClear();
     const reportStale = vi.fn();
     await expect(isCurrent({ origin, actionInput: spawnInput, reportStale })).resolves.toBe(false);
-    expect(reportStale).toHaveBeenCalledWith('session_changed');
+    // Home's typed cause travels with the stale reason (88e59469e85).
+    expect(reportStale).toHaveBeenCalledWith('session_changed',
+      expect.objectContaining({ phase: 'home.authorization.source_after_principal', httpStatus: 401 }));
     expect(verify).toHaveBeenCalledTimes(1);
     homeCurrent = true;
     permission = 'default';
     await expect(check()).resolves.toBe(false);
     permission = 'yolo';
-    currentPolicy = { ...spawnPolicy, machineReach: { kind: 'own_machine' } };
+    // Machine reach is Home's own rule (a406e279f0e); the daemon rechecks the rest of the policy.
+    currentPolicy = { ...spawnPolicy, allowEnvironmentVariables: false };
     await expect(check()).resolves.toBe(false);
     expect(staleReasons.at(-1)).toBe('spawn_policy_changed');
     currentPolicy = spawnPolicy;
@@ -494,6 +502,7 @@ describe('createDaemonExternalActionTargetResolver', () => {
     expect(admittedMachines).toEqual(['machine-local']);
 
     expect(mocks.fetchSessionById).toHaveBeenCalledWith({
+      reason: 'session-action',
       token: 'daemon-token',
       sessionId: 'c111111111111111111111111',
       signal,
@@ -522,6 +531,7 @@ describe('createDaemonExternalActionTargetResolver', () => {
 
     expect(resolveServerFeaturesSnapshot).toHaveBeenCalledOnce();
     expect(mocks.fetchSessionById).toHaveBeenCalledWith({
+      reason: 'session-action',
       token: 'daemon-token',
       sessionId: 'c111111111111111111111111',
       serverFeaturesSnapshot,

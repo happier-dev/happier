@@ -22,6 +22,7 @@ import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCop
 import { createPluginConnectionSettlement } from './connectionSettlement';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { log } from '@/log';
+import { isAbortError } from '@/sync/http/abortError';
 
 /**
  * The CALLER's cancellation for one in-flight request (§3.4).
@@ -205,13 +206,14 @@ export function createPluginSurfaceHostApiPluginErrorData(
     return {
         name: 'PluginError',
         ...(metadata?.failureCause === undefined ? {} : { failureCause: metadata.failureCause }),
+        ...(metadata?.effectAttempted === undefined ? {} : { effectAttempted: metadata.effectAttempted }),
         ...(metadata?.remediation === undefined ? {} : { remediation: metadata.remediation }),
         code,
         ...(message === undefined ? {} : { message }),
         // A coarse wrapper code says nothing about whether an effect entered.
         retryable: metadata?.retryable ?? false,
-        ...(metadata && (metadata.details !== undefined || metadata.effectAttempted !== undefined || metadata.layer !== undefined || metadata.phase !== undefined || metadata.requestId !== undefined) ? { details: {
-            ...(metadata.details && typeof metadata.details === 'object' && !Array.isArray(metadata.details) ? metadata.details : {}),
+        ...(metadata?.details !== undefined ? { details: metadata.details } :
+            metadata && (metadata.effectAttempted !== undefined || metadata.layer !== undefined || metadata.phase !== undefined || metadata.requestId !== undefined) ? { details: {
             ...(metadata.effectAttempted === undefined ? {} : { effectAttempted: metadata.effectAttempted }),
             ...(metadata.requestId === undefined ? {} : { requestId: metadata.requestId }),
             ...(metadata.layer === undefined ? {} : { layer: metadata.layer }),
@@ -281,18 +283,19 @@ export async function settlePluginSurfaceHostApiRequest(
             : PluginUiHostApiResponseEnvelopeV1Schema.parse({ ...base, kind: 'result', payload });
     } catch (error) {
         if (isPluginError(error)) {
+            const author = readPluginActionFailureAuthorPayload(error.data);
             return settleError({
-                ...readPluginActionFailureAuthorPayload(error.data),
+                ...author,
                 code: error.code, message: error.message, retryable: error.retryable,
                 requestId: readPluginErrorRequestIdV1(error) ?? request.requestId,
-                ...(isJsonObject(error.details)
-                    && typeof error.details.effectAttempted === 'boolean' ? { effectAttempted: error.details.effectAttempted } : {}),
+                ...(author.effectAttempted === undefined && request.method !== 'executeAction' && request.method !== 'admitAction'
+                    && isJsonObject(error.details) && typeof error.details.effectAttempted === 'boolean'
+                    ? { effectAttempted: error.details.effectAttempted } : {}),
                 ...readPluginSurfaceHostApiFailureMetadata(error.details),
                 diagnostics: error.diagnostics?.map(diagnostic => diagnostic.code) ?? [],
             });
         }
-        const aborted = error !== null && typeof error === 'object'
-            && 'name' in error && error.name === 'AbortError';
+        const aborted = isAbortError(error);
         return settleError(aborted ? {
             code: 'unavailable',
             diagnostics: ['plugin_ui_invocation_aborted'],
@@ -354,7 +357,7 @@ export function bindMountedPluginUiActivity(
     handleRequest: PluginSurfaceHostApiV1['handleRequest'],
     isActive: () => boolean,
 ): PluginSurfaceHostApiV1['handleRequest'] {
-    return (request, options) => handleRequest(request, request.method === 'executeAction' && isActive()
+    return (request, options) => handleRequest(request, (request.method === 'executeAction' || request.method === 'admitAction') && isActive()
         ? { ...options, activeMountedUi: true }
         : options);
 }
@@ -479,6 +482,12 @@ export function createPluginSurfaceHostApi(
         if (request.method === 'presentActionFailure') {
             const parsed = PluginUiPresentActionFailureRequestV1Schema.safeParse(request.payload);
             if (!parsed.success) return createPluginSurfaceHostApiError('invalid_payload');
+            // The caller says when it reads a finished step's failure instead of its own refused Action.
+            const { failureCause } = parsed.data;
+            if (failureCause && 'phase' in failureCause && failureCause.phase === 'workflow.step') {
+                return import('../../workflows/presentation/workflowProblemPresentation')
+                    .then(({ presentWorkflowStepFailure }) => presentWorkflowStepFailure(parsed.data));
+            }
             return import('../../../sync/ops/actions/resolveActionExecutionFailureMessage')
                 .then(({ presentActionExecutionFailure }) => presentActionExecutionFailure(parsed.data));
         }

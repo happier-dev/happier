@@ -1,14 +1,20 @@
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
-import { defineMachineProvisionerSchemas, defineMachineProvisionerReconciliationSchemas, prepareMachineProvisionerStoredSchemas } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { HOSTED_COMPUTE_SIZES, defineMachineProvisionerSchemas, defineMachineProvisionerReconciliationSchemas, prepareMachineProvisionerStoredSchemas } from '@happier-dev/plugin-sdk/machine-provisioners';
 
 const closed = { policy: 'closed' } as const;
 const text = defineProtocolString({ minLength: 1, pattern: '\\S' });
 // E2B API 0.1.0: seconds, minimum 1; the selected team's service limit is authoritative.
 const timeoutDisposition = defineProtocolUnion([defineProtocolLiteral('pause'), defineProtocolLiteral('kill')]);
+export type E2bTemplateSize = keyof typeof HOSTED_COMPUTE_SIZES;
+// A sandbox inherits its template's size, so only preparation builds at this
+// size; a prepared launch carries it so the size stays one fact.
+const [smallest, next, ...larger] = (Object.keys(HOSTED_COMPUTE_SIZES) as E2bTemplateSize[]).map(size => defineProtocolLiteral(size));
+const templateSize = defineProtocolUnion([smallest!, next!, ...larger]);
 // Ordinary interactive machines preserve the existing pause default. A broker
 // may explicitly select kill for a finite private allocation so a paused
 // sandbox cannot outlive its private reservation.
-export const E2bLaunchSchema = defineProtocolObject({ templateId: text, timeoutSeconds: defineProtocolNumber({ integer: true, minimum: 1 }), onTimeout: timeoutDisposition.optional() }, closed);
+export const E2bLaunchSchema = defineProtocolObject({ templateId: text, timeoutSeconds: defineProtocolNumber({ integer: true, minimum: 1 }),
+  onTimeout: timeoutDisposition.optional(), size: templateSize.optional() }, closed);
 export const E2bOptionsSchema = defineProtocolObject({ templateId: text.optional(), timeoutSeconds: defineProtocolNumber({ integer: true, minimum: 1 }).optional() }, closed);
 export const E2bResourceSchema = defineProtocolObject({ sandboxId: text, managedId: text, timeoutSeconds: defineProtocolNumber({ integer: true, minimum: 1 }) }, closed);
 export const E2bOperationSchema = defineProtocolObject({ kind: defineProtocolLiteral('acquire'), managedId: text, launch: E2bLaunchSchema }, closed);

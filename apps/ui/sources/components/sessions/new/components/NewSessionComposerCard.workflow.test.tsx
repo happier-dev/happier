@@ -26,6 +26,7 @@ import { AgentInputActionMenuPopoverContent } from '@/components/sessions/agentI
 import { SelectableRow } from '@/components/ui/lists/SelectableRow';
 import { NewSessionEmbeddedHostProvider, type NewSessionEmbeddedHost } from '../navigation/newSessionHost';
 import { AgentInput } from '@/components/sessions/agentInput';
+import { AgentInputScrollableChipRow } from '@/components/sessions/agentInput/layout/AgentInputScrollableChipRow';
 import { useSessionWorkflowRunChip } from '@/components/sessions/agents/launch/useSessionWorkflowRunChip';
 import { useDiscussionWorkflowRun } from '@/components/discussions/useDiscussionWorkflowRun';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -197,6 +198,11 @@ describe('New workflow entry', () => {
                 <OverlayPortalHost /></OverlayPortalProvider>, { createNodeMock: workflowPopoverOptions.createNodeMock });
             try {
                 await screen.pressByTestIdAsync('session-agents-launch-button');
+                // The menu opens on the frame after its press (`DropdownMenu` schedules it); wait for its expanded state.
+                await vi.waitFor(async () => {
+                    await act(async () => {});
+                    expect(screen.findByTestId('session-agents-launch-button')?.props.accessibilityState?.expanded).toBe(true);
+                });
                 await act(async () => { reportPopoverContentLayout(screen.tree, { width: 420, height: 400 }); });
                 await screen.pressByTestIdAsync('session-agents-launch:run-workflow');
                 await act(async () => { reportPopoverContentLayout(screen.tree, { width: 420, height: 400 }); });
@@ -261,6 +267,22 @@ describe('New workflow entry', () => {
             expect(maxPanelHeight).toBeLessThanOrEqual(360);
         } finally {
             await screen.unmount();
+        }
+    });
+    it('wraps whole chips in a Side Chat draft instead of clipping them on a scrolling rail', async () => {
+        const host = { kind: 'sideChat', params: {}, setParams: () => {}, openDraft: () => {}, onHandedOff: () => {},
+            demanded: true } satisfies NewSessionEmbeddedHost;
+        const card = <NewSessionComposerCard panelProps={{ ...panelProps(), machineName: 'Workstation' }} layout="embedded"
+            attachments={false} voiceAffordance="none" />;
+        const page = await renderScreen(card);
+        const sideChat = await renderScreen(<NewSessionEmbeddedHostProvider host={host}>{card}</NewSessionEmbeddedHostProvider>);
+        try {
+            // A wide page keeps the owner's scrolling rails; the narrow Side Chat card wraps its chips whole.
+            expect(page.findAllByType(AgentInputScrollableChipRow).length).toBeGreaterThan(0);
+            expect(sideChat.findAllByType(AgentInputScrollableChipRow)).toHaveLength(0);
+        } finally {
+            await page.unmount();
+            await sideChat.unmount();
         }
     });
     it('keeps ordinary Machine and Agent controls without a second prompt or Send in a creation form', async () => {

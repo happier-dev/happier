@@ -1,0 +1,10 @@
+{
+  "plugins.analytics-views.actions.create": "分析ビューを作成",
+  "plugins.analytics-views.actions.list": "分析ビューの一覧を表示",
+  "plugins.analytics-views.actions.read": "分析ビューを表示",
+  "plugins.analytics-views.actions.read-series": "分析ビューのデータ系列を表示",
+  "plugins.analytics-views.actions.update": "分析ビューを更新",
+  "plugins.analytics-views.actions.hosted-consent": "分析ビューのホスティングに同意",
+  "plugins.analytics-views.actions.board-place": "作業ボードに分析ビューを追加",
+  "plugins.analytics-views.actions.open-view": "保存済みビューを開く"
+}

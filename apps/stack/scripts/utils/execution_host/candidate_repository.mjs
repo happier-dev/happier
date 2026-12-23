@@ -11,7 +11,6 @@ import {
   flushDevTargetSync,
   pauseOwnedDevTargetSyncProject,
   resolveOwnedDevTargetSyncProjectSources,
-  resumeDevTargetSync,
 } from '../dev_targets/sync_project.mjs';
 import { inspectDevTargetSync, runDevTargetDependencyBootstrap } from '../dev_targets/executor.mjs';
 import { EXECUTION_HOST_CANDIDATE_SYNC_OWNER as CANDIDATE_SYNC_OWNER } from '../dev_targets/mutagen_project.mjs';
@@ -438,7 +437,6 @@ export async function syncExecutionHostCandidateMirror(
     getInstanceStatus = getManagedLimaStatus,
     publishSshConfig = publishManagedLimaLocalSshConfig,
     ensureSyncProject = ensureDevTargetSyncProject,
-    resumeSync = resumeDevTargetSync,
     flushSync = flushDevTargetSync,
     inspectSync = inspectDevTargetSync,
   } = {},
@@ -464,7 +462,6 @@ export async function syncExecutionHostCandidateMirror(
     allowIndependentBorrow: false,
     env,
   });
-  await resumeSync({ target, env: syncProject.env });
   await flushSync({ target, env: syncProject.env });
   return {
     ...state,
@@ -710,7 +707,6 @@ async function updateCandidateRepository({
   publishSshConfig,
   ensureSyncProject,
   pauseProject,
-  resumeSync,
   flushSync,
   bootstrapDependencies,
 }) {
@@ -775,7 +771,6 @@ async function updateCandidateRepository({
       allowIndependentBorrow: false,
       env,
     });
-    await resumeSync({ target, env: syncProject.env });
     // This is an explicit capture barrier. Steady-state synchronization remains continuous;
     // ordinary candidate commands never pause or flush Mutagen.
     await flushSync({ target, env: syncProject.env });
@@ -835,7 +830,6 @@ export async function prepareExecutionHostCandidateRepository(
     publishSshConfig = publishManagedLimaLocalSshConfig,
     ensureSyncProject = ensureDevTargetSyncProject,
     pauseProject = pauseOwnedDevTargetSyncProject,
-    resumeSync = resumeDevTargetSync,
     flushSync = flushDevTargetSync,
     bootstrapDependencies = runDevTargetDependencyBootstrap,
   } = {},
@@ -858,7 +852,6 @@ export async function prepareExecutionHostCandidateRepository(
     publishSshConfig,
     ensureSyncProject,
     pauseProject,
-    resumeSync,
     flushSync,
     bootstrapDependencies,
   });
@@ -875,7 +868,6 @@ export async function recoverExecutionHostCandidateRepository(
     publishSshConfig = publishManagedLimaLocalSshConfig,
     ensureSyncProject = ensureDevTargetSyncProject,
     pauseProject = pauseOwnedDevTargetSyncProject,
-    resumeSync = resumeDevTargetSync,
     flushSync = flushDevTargetSync,
     bootstrapDependencies = runDevTargetDependencyBootstrap,
   } = {},
@@ -901,7 +893,6 @@ export async function recoverExecutionHostCandidateRepository(
     publishSshConfig,
     ensureSyncProject,
     pauseProject,
-    resumeSync,
     flushSync,
     bootstrapDependencies,
   });
@@ -920,7 +911,6 @@ export async function refreshExecutionHostCandidateRepository(
     publishSshConfig = publishManagedLimaLocalSshConfig,
     ensureSyncProject = ensureDevTargetSyncProject,
     pauseProject = pauseOwnedDevTargetSyncProject,
-    resumeSync = resumeDevTargetSync,
     flushSync = flushDevTargetSync,
     bootstrapDependencies = runDevTargetDependencyBootstrap,
   } = {},
@@ -957,7 +947,6 @@ export async function refreshExecutionHostCandidateRepository(
     publishSshConfig,
     ensureSyncProject,
     pauseProject,
-    resumeSync,
     flushSync,
     bootstrapDependencies,
   });

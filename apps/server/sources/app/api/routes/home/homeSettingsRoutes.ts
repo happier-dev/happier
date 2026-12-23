@@ -1,4 +1,4 @@
-import { HomeAuditListInputV1Schema, HomeAuditListResultV1Schema, HomeGovernanceErrorV1Schema, HomeMailDeliveryGetInputV1Schema, HomeMailDeliveryReadinessV1Schema, HomeMailDeliveryTestInputV1Schema, HomeMailDeliveryTestResultV1Schema, HomeSettingsGetInputV1Schema, HomeSettingsInvalidErrorV1Schema, HomeSettingsProjectionV1Schema, HomeSettingsSetInputV1Schema, homeGovernanceErrorHttpStatusV1 } from '@happier-dev/protocol/home/governance';
+import { HomeAuditListInputV1Schema, HomeAuditListResultV1Schema, HomeGovernanceErrorV1Schema, HomeMailDeliveryGetInputV1Schema, HomeMailDeliveryReadinessV1Schema, HomeMailDeliveryTestInputV1Schema, HomeMailDeliveryTestResultV1Schema, HomeMtlsMappingReviewV1Schema, HomeMtlsTestInputV1Schema, HomeMtlsTestResultV1Schema, HomeSettingsGetInputV1Schema, HomeSettingsInvalidErrorV1Schema, HomeSettingsProjectionV1Schema, HomeSettingsSetInputV1Schema, homeGovernanceErrorHttpStatusV1 } from '@happier-dev/protocol/home/governance';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { z } from "zod/mini";
 
@@ -15,6 +15,8 @@ import {
 import { readRequestHomeMailConfig } from "@/app/home/settings/requestHomeEnv";
 import { resolveJoinScreenHomeDisplayName } from "@/app/teams/invitations/joinScreenHome";
 import { inReadSnapshot } from "@/storage/inTx";
+
+import { testSavedMtlsConfiguration } from "@/app/auth/providers/mtls/testSavedMtlsConfiguration";
 
 import type { Fastify } from "../../types";
 
@@ -58,7 +60,14 @@ export function registerHomeSettingsRoutes(app: Fastify, deps: Readonly<{ authEm
         {
             preHandler: [app.authenticate],
             attachValidation: true,
-            schema: { body: HomeSettingsSetInputV1Schema, response: { 200: HomeSettingsProjectionV1Schema, ...ERROR_RESPONSES } },
+            schema: {
+                body: HomeSettingsSetInputV1Schema,
+                response: {
+                    200: HomeSettingsProjectionV1Schema,
+                    ...ERROR_RESPONSES,
+                    409: z.union([HomeGovernanceErrorV1Schema, HomeMtlsMappingReviewV1Schema]),
+                },
+            },
             config: SETTINGS_RATE_LIMIT,
         },
         async (request, reply) => {
@@ -67,6 +76,8 @@ export function registerHomeSettingsRoutes(app: Fastify, deps: Readonly<{ authEm
             switch (outcome.status) {
                 case "forbidden":
                     return await reply.code(FORBIDDEN_STATUS).send({ error: "home_governance_forbidden" as const });
+                case "mtls_mapping_review":
+                    return await reply.code(409).send(outcome.review);
                 case "revision_conflict":
                     return await reply
                         .code(homeGovernanceErrorHttpStatusV1("home_settings_revision_conflict"))
@@ -130,6 +141,24 @@ export function registerHomeSettingsRoutes(app: Fastify, deps: Readonly<{ authEm
             });
             if (result.status === "sent") return await reply.send({ status: "sent" as const });
             return await reply.send({ status: "failed" as const, reason: result.reason });
+        },
+    );
+
+    app.post(
+        homeDomainActionPathForMethod("home.mtls.test", "POST"),
+        {
+            preHandler: [app.authenticate],
+            attachValidation: true,
+            schema: { body: HomeMtlsTestInputV1Schema, response: { 200: HomeMtlsTestResultV1Schema, ...ERROR_RESPONSES } },
+            config: SETTINGS_RATE_LIMIT,
+        },
+        async (request, reply) => {
+            if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
+            const result = await testSavedMtlsConfiguration({
+                actorAccountId: request.userId, raw: request.raw, headers: request.headers, requestIp: request.ip,
+            });
+            if (result === null) return await reply.code(FORBIDDEN_STATUS).send({ error: "home_governance_forbidden" as const });
+            return await reply.send(result);
         },
     );
 

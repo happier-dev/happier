@@ -4,6 +4,7 @@ import { appendFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } fro
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { basename, extname, dirname, relative as relativePath, resolve as resolvePath } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { applyExpoExportMaxWorkersArgs } from '../../../../../apps/stack/scripts/utils/expo/exportWorkers.mjs';
 import { repoRootDir } from '../paths';
 import { reserveAvailablePort } from '../network/reserveAvailablePort';
 import { runLoggedCommand } from './spawnProcess';
@@ -64,18 +65,12 @@ function hasExplicitUiWebExportNamespace(env: NodeJS.ProcessEnv): boolean {
   return String(env.HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE ?? '').trim().length > 0;
 }
 
-let sharedExportPromise: Promise<string> | null = null;
-let sharedExportDir: string | null = null;
-let sharedExportCacheKey: string | null = null;
-let sharedExportRootDir: string | null = null;
+let sharedExport: { root: string; cacheKey: string; promise: Promise<string> } | null = null;
 const UI_WEB_EXPORT_MANIFEST_VERSION = 1;
 
 export const __testables = {
   resetSharedUiWebExportState(): void {
-    sharedExportPromise = null;
-    sharedExportDir = null;
-    sharedExportCacheKey = null;
-    sharedExportRootDir = null;
+    sharedExport = null;
   },
   shouldReclaimUiWebExportLock,
   withUiWebExportLock,
@@ -367,11 +362,11 @@ function buildRuntimeConfig(env: NodeJS.ProcessEnv): UiWebRuntimeConfig {
   };
 }
 
-function buildExportEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+function buildExportEnv(env: NodeJS.ProcessEnv, cacheKey: string): NodeJS.ProcessEnv {
   const debug = String(env.EXPO_PUBLIC_DEBUG ?? '1').trim() || '1';
   const nodeEnv = resolveUiWebExportMode(env);
   const metroCacheVersionBust = createHash('sha256')
-    .update(buildUiWebExportCacheKey(env))
+    .update(cacheKey)
     .digest('hex')
     .slice(0, 16);
   return buildUiWebExpoProcessEnv({
@@ -604,9 +599,9 @@ async function assertCompleteUiWebExportDir(distDir: string): Promise<void> {
   }
 }
 
-function canReusePersistedUiWebExport(
-  params: { distDir: string; cacheKeyPath: string; cacheKey: string; manifestPath: string },
-): boolean {
+type PersistedUiWebExport = { distDir: string; cacheKeyPath: string; cacheKey: string; manifestPath: string };
+
+function canReusePersistedUiWebExport(params: PersistedUiWebExport): boolean {
   if (!existsSync(resolvePath(params.distDir, 'index.html'))) return false;
   if (!existsSync(resolvePath(params.distDir, 'metadata.json'))) return false;
   if (!hasPersistedUiWebExportManifest(params.manifestPath)) return false;
@@ -659,7 +654,7 @@ async function findReusableUiWebExportRoot(params: {
 async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.ProcessEnv }): Promise<string> {
   const cacheKey = buildUiWebExportCacheKey(params.env);
   const clearRaw = (params.env.HAPPIER_E2E_EXPO_CLEAR ?? '').toString().trim().toLowerCase();
-  let clearCache = clearRaw === '1' || clearRaw === 'true' || clearRaw === 'yes' || clearRaw === 'y';
+  const clearCache = clearRaw === '1' || clearRaw === 'true' || clearRaw === 'yes' || clearRaw === 'y';
   const explicitNamespace = hasExplicitUiWebExportNamespace(params.env);
   const sharedDefaultRoot = explicitNamespace ? null : resolveUiWebExportRootDir(params.env);
   const canonicalSharedRoot = resolveUiWebExportRootDir();
@@ -668,7 +663,6 @@ async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.Pro
     cacheKey,
   });
   const exportedDistDir = resolvePath(exportedDistParent, 'dist');
-  const exportedDistLockPath = resolvePath(exportedDistParent, 'build.lock');
   const exportedDistCacheKeyPath = resolvePath(exportedDistParent, 'cache-key.json');
   const exportedDistManifestPath = resolvePath(exportedDistParent, 'export-manifest.json');
 
@@ -678,11 +672,7 @@ async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.Pro
     cacheKey,
     manifestPath: resolvePath(canonicalSharedRoot, 'export-manifest.json'),
   })) {
-    const reusableDistDir = resolvePath(canonicalSharedRoot, 'dist');
-    sharedExportDir = reusableDistDir;
-    sharedExportCacheKey = cacheKey;
-    sharedExportRootDir = canonicalSharedRoot;
-    return reusableDistDir;
+    return resolvePath(canonicalSharedRoot, 'dist');
   }
 
   if (!clearCache && sharedDefaultRoot && sharedDefaultRoot !== exportedDistParent) {
@@ -692,35 +682,37 @@ async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.Pro
       excludeRootDirs: [exportedDistParent],
       excludeAutoDerivedNamespaces: true,
     });
-    if (reusableRootDir) {
-      const reusableDistDir = resolvePath(reusableRootDir, 'dist');
-      sharedExportDir = reusableDistDir;
-      sharedExportCacheKey = cacheKey;
-      sharedExportRootDir = reusableRootDir;
-      return reusableDistDir;
-    }
+    if (reusableRootDir) return resolvePath(reusableRootDir, 'dist');
   }
 
-  if (!clearCache) {
-    if (sharedExportDir && sharedExportCacheKey === cacheKey && sharedExportRootDir === exportedDistParent) {
-      return sharedExportDir;
-    }
-    if (sharedExportPromise && sharedExportCacheKey === cacheKey && sharedExportRootDir === exportedDistParent) {
-      return await sharedExportPromise;
-    }
+  if (!clearCache && sharedExport?.root === exportedDistParent && sharedExport.cacheKey === cacheKey) {
+    return sharedExport.promise;
   }
-  if (canReusePersistedUiWebExport({
+  const persisted = {
     distDir: exportedDistDir,
     cacheKeyPath: exportedDistCacheKeyPath,
     cacheKey,
     manifestPath: exportedDistManifestPath,
-  }) && !clearCache) {
-    sharedExportDir = exportedDistDir;
-    sharedExportCacheKey = cacheKey;
-    sharedExportRootDir = exportedDistParent;
-    return exportedDistDir;
-  }
+  };
+  if (!clearCache && canReusePersistedUiWebExport(persisted)) return exportedDistDir;
 
+  const promise = prepareUiWebExport(params, exportedDistParent, persisted, clearCache);
+  sharedExport = { root: exportedDistParent, cacheKey, promise };
+  try {
+    return await promise;
+  } finally {
+    if (sharedExport?.promise === promise) sharedExport = null;
+  }
+}
+
+async function prepareUiWebExport(
+  params: { testDir: string; env: NodeJS.ProcessEnv },
+  exportedDistParent: string,
+  persisted: PersistedUiWebExport,
+  clearCache: boolean,
+): Promise<string> {
+  const { distDir: exportedDistDir, cacheKeyPath: exportedDistCacheKeyPath, cacheKey, manifestPath: exportedDistManifestPath } = persisted;
+  const exportedDistLockPath = resolvePath(exportedDistParent, 'build.lock');
   const workspaceRootDir = resolvePath(repoRootDir(), 'apps', 'ui');
   let expoEnv: NodeJS.ProcessEnv;
   try {
@@ -750,6 +742,8 @@ async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.Pro
   }
 
   const buildPromise = withUiWebExportLock(exportedDistLockPath, async (lockLease) => {
+    // Another process may have published while we prepared the workspace or waited.
+    if (!clearCache && canReusePersistedUiWebExport(persisted)) return exportedDistDir;
     const stagingDir = resolvePath(exportedDistParent, `dist-staging-${process.pid}-${Date.now()}`);
     const stdoutPath = resolvePath(params.testDir, 'ui.web.export.stdout.log');
     const stderrPath = resolvePath(params.testDir, 'ui.web.export.stderr.log');
@@ -761,7 +755,7 @@ async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.Pro
 
     for (;;) {
       try {
-        const exportEnv = buildExportEnv(expoEnv);
+        const exportEnv = buildExportEnv(expoEnv, cacheKey);
         const shouldPinMetroPort = !exportEnv.RCT_METRO_PORT && !exportEnv.EXPO_METRO_PORT && !exportEnv.METRO_PORT;
         const metroPort = shouldPinMetroPort ? await reserveAvailablePort() : null;
         const pinnedExportEnv = shouldPinMetroPort && metroPort != null
@@ -811,8 +805,7 @@ async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.Pro
             // Avoid `yarn expo ...` resolution: some installs omit workspace `.bin` shims, causing
             // "Command \"expo\" not found" even though the Expo package is installed.
             command: process.execPath,
-            args: [
-              expoCliEntrypoint,
+            args: [expoCliEntrypoint, ...applyExpoExportMaxWorkersArgs([
               'export',
               '--non-interactive',
               '--platform',
@@ -826,7 +819,7 @@ async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.Pro
                 return mode ? ['--source-maps', mode] : [];
               })(),
               ...((clearCache || forceClear) ? ['--clear'] : []),
-            ],
+            ], pinnedExportEnv)],
             cwd: workspaceRootDir,
             env: pinnedExportEnv,
             stdoutPath,
@@ -918,38 +911,18 @@ async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.Pro
         timeoutMs: resolveUiWebExportLockTimeoutMs(params.env),
         staleAfterMs: resolveUiWebExportBuildTimeoutMs(params.env),
       });
-  sharedExportPromise = buildPromise;
-  sharedExportCacheKey = cacheKey;
-  sharedExportRootDir = exportedDistParent;
-
   try {
-    const builtDir = await buildPromise;
-    if (sharedExportPromise === buildPromise) {
-      sharedExportDir = builtDir;
-      sharedExportCacheKey = cacheKey;
-      sharedExportRootDir = exportedDistParent;
-    }
-    return builtDir;
+    return await buildPromise;
   } catch (error) {
-    if (!clearCache && !explicitNamespace) {
+    if (!clearCache && !hasExplicitUiWebExportNamespace(params.env)) {
       const fallbackRootDir = await findReusableUiWebExportRoot({
         rootDir: resolveUiWebExportRootDir(params.env),
         cacheKey,
         excludeRootDirs: [exportedDistParent],
       });
-      if (fallbackRootDir) {
-        const fallbackDistDir = resolvePath(fallbackRootDir, 'dist');
-        sharedExportDir = fallbackDistDir;
-        sharedExportCacheKey = cacheKey;
-        sharedExportRootDir = fallbackRootDir;
-        return fallbackDistDir;
-      }
+      if (fallbackRootDir) return resolvePath(fallbackRootDir, 'dist');
     }
     throw error;
-  } finally {
-    if (sharedExportPromise === buildPromise) {
-      sharedExportPromise = null;
-    }
   }
 }
 

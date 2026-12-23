@@ -1,5 +1,6 @@
 import { readMessageDisplayText, type Message } from '@happier-dev/session-core/messages';
 import type { OrderedTranscript } from '@happier-dev/session-core/transcript';
+import { markChangedStorageKeys } from '@/sync/domains/state/storageSubscriptions';
 import type { SessionMessageChange } from './sessionMessageChanges';
 
 /** Decrypted history facts only; retired with the owning transcript, never persisted. */
@@ -55,12 +56,12 @@ export function applySessionUserMessageHistory(
     if (Object.keys(rows).length === 0) rows = EMPTY_USER_MESSAGE_HISTORY;
     if (rows === before || (rebuild && before && Object.keys(rows).length === Object.keys(before).length
         && Object.keys(rows).every(id => rows[id] === before[id]))) return history;
-    return { ...history, [sessionId]: rows };
+    return markChangedStorageKeys({ ...history, [sessionId]: rows }, history, [sessionId]);
 }
 
 export function removeSessionUserMessageHistory(previous: SessionUserMessageHistory | undefined, sessionId: string): SessionUserMessageHistory {
     const history = previous ?? EMPTY_SESSION_USER_MESSAGE_HISTORY;
     if (!(sessionId in history)) return history;
     const { [sessionId]: _removed, ...remaining } = history;
-    return remaining;
+    return markChangedStorageKeys(remaining, history, [sessionId]);
 }

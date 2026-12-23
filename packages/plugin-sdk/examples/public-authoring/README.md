@@ -306,7 +306,9 @@ Session System Records handle. It does not claim that the custom Agent can
 execute the declared review tool: the host declares executable tool ids only for
 Agents with a real native delivery owner. A separate supported-Agent conformance
 case exercises that conditional tool selection. The hook receives neither a raw
-runtime nor an underlying store. If its own applicable declarations are
+runtime nor an underlying store. The hook selects its named Session read and
+write request so the installation review includes the access its record requires.
+If its own applicable declarations are
 unavailable, it conditionally clears that same record; record conflicts or
 temporary failure are local to the annotation and never create a daemon-local
 store, cache, or fallback persistence path.
@@ -353,7 +355,7 @@ registration. For example, a `definePlugin(...)` input can include:
 roles: {
   'security-reviewer': {
     name: 'Security reviewer',
-    instructions: 'Review the change for security risks.',
+    instructions: [{ kind: 'inline', id: 'inline', scope: 'session', text: 'Review the change for security risks.' }],
     runsAs: { kind: 'background_run', intent: 'review' },
     workspaceWrites: 'deny',
     secondOpinion: 'off',
@@ -362,10 +364,13 @@ roles: {
 },
 ```
 
+A plain string is also accepted as a Session-scoped instruction. Structured
+instructions retain their order.
+
 The host exposes this read-only source as
 `plugin:<pluginId>/security-reviewer`. Users can override its settings through
 `rolesV1.overrides`, just like built-in roles; the source stays owned by the
-plugin. Optional `engine` and `profileId` fields select execution preferences.
+plugin. The optional `engine` field selects execution preferences.
 Disabling or uninstalling the plugin makes its roles unavailable, and an
 override alone cannot restore the missing source.
 

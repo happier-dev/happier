@@ -5,7 +5,8 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { OpenProjectInputV1Schema, OpenProjectRefusalV1Schema, OpenProjectResultV1Schema, projectOpenProjectRefusalV1, type OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
-import { projectDeploymentCheckoutDestinationOccupiedV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { projectDeploymentCheckoutDestinationOccupiedV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { readDeploymentRefusalRecoveryText } from './deploymentRecoveryText';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
@@ -122,7 +123,7 @@ async function openRepositoryCheckout(lifetime: ServerAccountScopeLifetime, init
       return;
     } catch (error) {
       if (!interaction || !(error instanceof HappyError) || !error.code) throw error;
-      const recovery = readDeploymentRefusalRecoveryV1(error.code, error.details);
+      const recovery = readDeploymentRefusalRecoveryText(error.code, error.details);
       const checkout = recovery?.nextAction.openProject;
       if (!checkout) throw error;
       const replacement = await interaction.chooseLocation({ input: checkout, title: recovery.nextAction.label,

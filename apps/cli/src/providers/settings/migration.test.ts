@@ -1,6 +1,18 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import axios from 'axios';
 import { vi } from 'vitest';
+
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resetAccountEncryptionCurrentnessHttpCacheForTests } from '@/api/client/accountEncryptionCurrentness';
+import { resetAccountSettingsV2EtagCacheForTests } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 
 import type { StoredCredentials } from '@/persistence';
 import * as persistenceBoundary from '@/persistence';
@@ -16,8 +28,8 @@ import { PROFILE_PROVIDER_CONVERSION_ROUTE_V1, ProfileRecordV1Schema, ProfilePro
 import { LegacyProfileReviewedMappingV1Schema } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
-  ProviderConnectionsCatalogV1Schema, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { composeProviderSettingsV1, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+  ProviderConnectionsCatalogV1Schema, ProviderConnectionsRowMutationV1Schema, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { AuthoringMemoryMutationRequestV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -27,7 +39,7 @@ import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema } f
 import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { REMOTE_HOST_ROWS_ROUTE_V1, RemoteHostCatalogRecordV1Schema } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
-import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import {
   createLegacyProfileMigrationSourceFingerprintV1,
   type ProviderAccountSettingsMigrationContextV1,
@@ -681,5 +693,558 @@ describe('migrateProviderSettings', () => {
     expect(state.catalog.connections).toMatchObject([{ id: 'pc_outcome_unknown' }]);
     expect(state.events).toEqual(['conversion']);
     expect(released).toBe(1);
+  });
+});
+
+describe('migrateProviderSettings boot account settings cost contract (real HTTP boundary)', () => {
+  type LoopbackProviderRow =
+    | Readonly<{ status: 'absent' }>
+    | Readonly<{ status: 'present'; revision: number; content: unknown }>;
+
+  type LoopbackAccountState = {
+    credentials: StoredCredentials;
+    mode: 'plain' | 'e2ee';
+    secret: Uint8Array | null;
+    raw: Record<string, unknown>;
+    version: number;
+    providerRow: LoopbackProviderRow;
+    settingsGetCount: number;
+    settingsPostCount: number;
+    providerInitCount: number;
+    conversionWrites: Conversion[];
+    onAfterSettingsGet?: () => void;
+    onBeforeConversion?: () => Promise<void> | void;
+  };
+
+  function makeJwtToken(accountId: string): string {
+    return `header.${Buffer.from(JSON.stringify({ sub: `${accountId}-${randomUUID()}` })).toString('base64url')}.signature`;
+  }
+
+  function makePlainCredentials(accountId: string): StoredCredentials {
+    return { token: makeJwtToken(accountId), encryption: null };
+  }
+
+  function makeE2eeCredentials(accountId: string, secretByte: number): Readonly<{ credentials: StoredCredentials; secret: Uint8Array }> {
+    const secret = new Uint8Array(32).fill(secretByte);
+    return {
+      secret,
+      credentials: { token: makeJwtToken(accountId), encryption: { type: 'legacy', secret } },
+    };
+  }
+
+  function sealSettingsEnvelope(account: LoopbackAccountState, raw: Record<string, unknown>) {
+    if (account.mode === 'plain') {
+      return { t: 'plain' as const, v: raw };
+    }
+    if (!account.secret) throw new Error('E2EE loopback account requires a secret');
+    return {
+      t: 'encrypted' as const,
+      c: sealAccountScopedBlobCiphertext({
+        kind: 'account_settings',
+        material: { type: 'legacy', secret: account.secret },
+        payload: raw,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        randomBytes: n => new Uint8Array(randomBytes(n)),
+      }),
+    };
+  }
+
+  function openSettingsEnvelope(account: LoopbackAccountState, content: unknown): Record<string, unknown> {
+    const envelope = record(content);
+    if (!envelope) throw new Error('Expected settings content envelope');
+    if (account.mode === 'plain') {
+      if (envelope.t !== 'plain' || !record(envelope.v)) throw new Error('Expected plain settings envelope');
+      return { ...record(envelope.v)! };
+    }
+    if (!account.secret || envelope.t !== 'encrypted' || typeof envelope.c !== 'string') {
+      throw new Error('Expected encrypted settings envelope');
+    }
+    const opened = openAccountScopedBlobCiphertext({
+      kind: 'account_settings',
+      material: { type: 'legacy', secret: account.secret },
+      ciphertext: envelope.c,
+      source: 'trusted_stored_field',
+    });
+    const parsed = record(opened?.value);
+    if (!parsed) throw new Error('Failed to decrypt settings envelope');
+    return { ...parsed };
+  }
+
+  async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+    }
+    const text = Buffer.concat(chunks).toString('utf8');
+    return text.length > 0 ? JSON.parse(text) as unknown : undefined;
+  }
+
+  function sendJson(res: ServerResponse, status: number, body: unknown): void {
+    const payload = JSON.stringify(body);
+    res.writeHead(status, {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(payload),
+    });
+    res.end(payload);
+  }
+
+  async function startLoopbackHomeServer(accounts: ReadonlyArray<LoopbackAccountState>) {
+    const byAuthHeader = new Map<string, LoopbackAccountState>(
+      accounts.map(account => [`Bearer ${account.credentials.token}`, account]),
+    );
+    const currentnessBaseByAuth = new Map<string, Awaited<ReturnType<ReturnType<typeof createAccountEncryptionCurrentnessRequestFixture>>>>();
+    for (const account of accounts) {
+      if (account.mode === 'e2ee') {
+        const reader = createAccountEncryptionCurrentnessRequestFixture(account.credentials);
+        currentnessBaseByAuth.set(`Bearer ${account.credentials.token}`, await reader());
+      }
+    }
+
+    const server = createServer((req, res) => {
+      void (async () => {
+        const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+        const account = byAuthHeader.get(auth);
+        if (!account) {
+          sendJson(res, 401, { error: 'unauthorized' });
+          return;
+        }
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+        const path = url.pathname;
+        const method = req.method ?? 'GET';
+
+        if (method === 'GET' && path === '/v1/account/encryption') {
+          sendJson(res, 200, { mode: account.mode, updatedAt: 1 });
+          return;
+        }
+        if (method === 'GET' && path === '/v1/account/encryption/currentness') {
+          if (account.mode === 'e2ee') {
+            const fixture = currentnessBaseByAuth.get(auth);
+            sendJson(res, 200, {
+              ...(fixture?.data ?? {}),
+              mode: 'e2ee',
+              settingsVersion: account.version,
+              updatedAt: 1,
+            });
+            return;
+          }
+          sendJson(res, 200, {
+            mode: 'plain',
+            version: 1,
+            settingsVersion: account.version,
+            signingKeyFingerprint: null,
+            contentKeyFingerprint: null,
+            recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+            updatedAt: 1,
+          });
+          return;
+        }
+        if (method === 'GET' && path === '/v2/account/settings') {
+          account.settingsGetCount += 1;
+          const body = { version: account.version, content: sealSettingsEnvelope(account, account.raw) };
+          account.onAfterSettingsGet?.();
+          sendJson(res, 200, body);
+          return;
+        }
+        if (method === 'POST' && path === '/v2/account/settings') {
+          const parsed = AccountSettingsV2UpdateRequestSchema.parse(await readJsonBody(req));
+          account.settingsPostCount += 1;
+          if (parsed.expectedVersion !== account.version) {
+            sendJson(res, 200, { success: false, error: 'version-mismatch', currentVersion: account.version });
+            return;
+          }
+          account.raw = parsed.content ? openSettingsEnvelope(account, parsed.content) : {};
+          account.version += 1;
+          sendJson(res, 200, { success: true, version: account.version });
+          return;
+        }
+        if (method === 'GET' && path === '/v2/account/settings/history') {
+          sendJson(res, 200, { snapshots: [] });
+          return;
+        }
+        if (method === 'GET' && path.endsWith('/authoring-memory/lastUsedProfile')) {
+          sendJson(res, 200, { status: 'absent' });
+          return;
+        }
+        if (method === 'GET' && path === '/v1/account/entity-rows/profiles') {
+          sendJson(res, 200, {
+            status: 'listed',
+            rows: [],
+            complete: true,
+            nextCursor: null,
+            diagnostics: [],
+            referenceGuardRevision: 'absent',
+            transferControl: { status: 'absent' },
+          });
+          return;
+        }
+        if (method === 'GET' && path.endsWith('/reference-guard')) {
+          sendJson(res, 200, { status: 'ready', revision: 'absent' });
+          return;
+        }
+        if (method === 'GET' && path.endsWith('/profiles/transfer')) {
+          sendJson(res, 200, { status: 'absent' });
+          return;
+        }
+        if (method === 'GET' && path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
+          sendJson(res, 200, account.providerRow);
+          return;
+        }
+        if (method === 'POST' && path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
+          const mutation = ProviderConnectionsRowMutationV1Schema.parse(await readJsonBody(req));
+          account.providerInitCount += 1;
+          if (mutation.expectedRevision === 'absent') {
+            if (account.providerRow.status !== 'absent') {
+              sendJson(res, 200, { status: 'conflict', revision: account.providerRow.revision });
+              return;
+            }
+            if (mutation.sourceSettingsVersion !== undefined && mutation.sourceSettingsVersion !== account.version) {
+              sendJson(res, 200, { status: 'settings-conflict', revision: account.version });
+              return;
+            }
+            account.providerRow = { status: 'present', revision: 1, content: mutation.content };
+            sendJson(res, 200, { status: 'updated', revision: 1, cursor: 1 });
+            return;
+          }
+          if (account.providerRow.status !== 'present' || account.providerRow.revision !== mutation.expectedRevision) {
+            sendJson(res, 200, { status: 'conflict', revision: account.providerRow.status === 'present' ? account.providerRow.revision : 0 });
+            return;
+          }
+          const nextRevision = account.providerRow.revision + 1;
+          account.providerRow = { status: 'present', revision: nextRevision, content: mutation.content };
+          sendJson(res, 200, { status: 'updated', revision: nextRevision, cursor: nextRevision });
+          return;
+        }
+        if (method === 'POST' && path === PROFILE_PROVIDER_CONVERSION_ROUTE_V1) {
+          const mutation = ProfileProviderConversionMutationV1Schema.parse(await readJsonBody(req));
+          account.conversionWrites.push(mutation);
+          await account.onBeforeConversion?.();
+          if (mutation.expectedSettingsVersion !== account.version) {
+            sendJson(res, 200, { status: 'settings-conflict', revision: account.version });
+            return;
+          }
+          const currentProviderRevision = account.providerRow.status === 'present' ? account.providerRow.revision : 'absent';
+          if (mutation.providerMutation.expectedRevision !== currentProviderRevision) {
+            sendJson(res, 200, { status: 'provider-conflict', revision: currentProviderRevision === 'absent' ? 0 : currentProviderRevision });
+            return;
+          }
+          account.raw = mutation.nextSettings ? openSettingsEnvelope(account, mutation.nextSettings) : {};
+          account.version += 1;
+          const nextProviderRevision = currentProviderRevision === 'absent' ? 0 : currentProviderRevision + 1;
+          account.providerRow = { status: 'present', revision: nextProviderRevision, content: mutation.providerMutation.content };
+          sendJson(res, 200, {
+            status: 'updated',
+            settingsVersion: account.version,
+            providerRevision: nextProviderRevision,
+            rows: [],
+            referenceGuardRevision: 'absent',
+          });
+          return;
+        }
+
+        sendJson(res, 404, { error: `unexpected_route:${method}:${path}` });
+      })().catch(error => {
+        sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
+      });
+    });
+
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    return {
+      baseUrl,
+      close: () => new Promise<void>(resolve => server.close(() => resolve())),
+    };
+  }
+
+  function resetAllSettingsState(): void {
+    resetAccountEncryptionCurrentnessHttpCacheForTests();
+    resetAccountSettingsV2EtagCacheForTests();
+    resetInMemoryAccountSettingsContextForTests();
+    resetActiveAccountSettingsSnapshotForTests();
+  }
+
+  beforeEach(() => {
+    resetAllSettingsState();
+  });
+
+  afterEach(() => {
+    resetAllSettingsState();
+  });
+
+  it('reads /v2/account/settings once across boot migrateProviderSettings and satisfies the post-commit version hint with 0 GETs', async () => {
+    const accountCreds = makePlainCredentials('boot-plain-account');
+    const account: LoopbackAccountState = {
+      credentials: accountCreds,
+      mode: 'plain',
+      secret: null,
+      raw: {},
+      version: 0,
+      providerRow: { status: 'absent' },
+      settingsGetCount: 0,
+      settingsPostCount: 0,
+      providerInitCount: 0,
+      conversionWrites: [],
+    };
+    const home = await startLoopbackHomeServer([account]);
+    try {
+      await runWithServerHttpBaseUrl(home.baseUrl, async () => {
+        // Initial cold boot warm establishes active snapshot at version 0 (1 GET).
+        const warmed = await refreshAccountSettingsForMinimumVersion({
+          credentials: accountCreds,
+          minSettingsVersion: null,
+          mode: 'blocking',
+        });
+        expect(warmed.settingsVersion).toBe(0);
+        expect(account.settingsGetCount).toBe(1);
+
+        account.settingsGetCount = 0;
+
+        // Boot provider migration: profile catalog + absent provider-connections init + provider-conversion commit (0 -> 1).
+        const migrated = await migrateProviderSettings({
+          credentials: accountCreds,
+          acquireRegistryLease: async () => ({ registry: {}, release: async () => undefined }),
+          deriveContext: () => ({ migratedAt: 20, pendingCustomProfileIds: [], candidates: [] }),
+        });
+        expect(migrated.version).toBe(1);
+        expect(account.providerInitCount).toBe(1);
+        expect(account.conversionWrites).toHaveLength(1);
+        expect(account.conversionWrites[0]?.expectedSettingsVersion).toBe(0);
+        // Consolidated from 3 GETs (profile catalog + provider catalog + final source snapshot) to 1 GET.
+        expect(account.settingsGetCount).toBe(1);
+
+        // Live server account-settings-changed hint for version 1 is satisfied by the published active snapshot (0 GETs).
+        const afterHint = await refreshAccountSettingsForMinimumVersion({
+          credentials: accountCreds,
+          minSettingsVersion: 1,
+          mode: 'blocking',
+        });
+        expect(afterHint.settingsVersion).toBe(1);
+        expect(account.settingsGetCount).toBe(1);
+        expect(getActiveAccountSettingsSnapshot()?.settingsVersion).toBe(1);
+
+        // Freshness preserved: a later remote write to version 2 still fetches from Home.
+        account.version = 2;
+        account.raw = { ...account.raw, analyticsOptOut: true };
+        const afterRemoteWrite = await refreshAccountSettingsForMinimumVersion({
+          credentials: accountCreds,
+          minSettingsVersion: 2,
+          mode: 'blocking',
+        });
+        expect(afterRemoteWrite.settingsVersion).toBe(2);
+        expect(account.settingsGetCount).toBe(2);
+      });
+    } finally {
+      await home.close();
+    }
+  });
+
+  it('re-reads /v2/account/settings after provider catalog transfer mutates settings during migration', async () => {
+    const accountCreds = makePlainCredentials('boot-mutation-reread');
+    const account: LoopbackAccountState = {
+      credentials: accountCreds,
+      mode: 'plain',
+      secret: null,
+      raw: {
+        providerSettingsV1: composeProviderSettingsV1(DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, {}),
+        unrelated: 'keep',
+      },
+      version: 3,
+      providerRow: { status: 'absent' },
+      settingsGetCount: 0,
+      settingsPostCount: 0,
+      providerInitCount: 0,
+      conversionWrites: [],
+    };
+    const home = await startLoopbackHomeServer([account]);
+    try {
+      await runWithServerHttpBaseUrl(home.baseUrl, async () => {
+        await refreshAccountSettingsForMinimumVersion({
+          credentials: accountCreds,
+          minSettingsVersion: null,
+          mode: 'blocking',
+        });
+        account.settingsGetCount = 0;
+
+        const migrated = await migrateProviderSettings({
+          credentials: accountCreds,
+          acquireRegistryLease: async () => ({ registry: {}, release: async () => undefined }),
+          deriveContext: (raw) => {
+            // Post-cleanup re-read must observe the cleaned document without legacy providerSettingsV1.
+            expect(raw).not.toHaveProperty('providerSettingsV1');
+            expect(raw.unrelated).toBe('keep');
+            return { migratedAt: 20, pendingCustomProfileIds: [], candidates: [] };
+          },
+        });
+        expect(account.providerInitCount).toBe(1);
+        // Provider catalog cleanup wrote POST /v2/account/settings (version 3 -> 4).
+        expect(account.settingsPostCount).toBe(1);
+        // 1 initial GET (shared with providerStore initialization) + 1 mandatory post-mutation re-read GET = 2 (never 3).
+        expect(account.settingsGetCount).toBe(2);
+        // Cleanup already removed providerSettingsV1 and wrote providerDefaultModelSelectionsByAgentTargetKeyV1,
+        // so migrateProviderSettings takes its no-op fast path at the re-read version 4 with 0 conversion writes.
+        expect(account.conversionWrites).toHaveLength(0);
+        expect(migrated.version).toBe(4);
+        expect(getActiveAccountSettingsSnapshot()?.settingsVersion).toBe(4);
+
+        const afterCleanupHint = await refreshAccountSettingsForMinimumVersion({
+          credentials: accountCreds,
+          minSettingsVersion: 4,
+          mode: 'blocking',
+        });
+        expect(afterCleanupHint.settingsVersion).toBe(4);
+        expect(account.settingsGetCount).toBe(2);
+      });
+    } finally {
+      await home.close();
+    }
+  });
+
+  it('preserves E2EE decryption, sealing, version-change re-read, and fail-closed mode verification', async () => {
+    const { credentials: e2eeCreds, secret } = makeE2eeCredentials('boot-e2ee-account', 9);
+    const account: LoopbackAccountState = {
+      credentials: e2eeCreds,
+      mode: 'e2ee',
+      secret,
+      raw: {},
+      version: 0,
+      providerRow: { status: 'absent' },
+      settingsGetCount: 0,
+      settingsPostCount: 0,
+      providerInitCount: 0,
+      conversionWrites: [],
+    };
+    const home = await startLoopbackHomeServer([account]);
+    try {
+      await runWithServerHttpBaseUrl(home.baseUrl, async () => {
+        await refreshAccountSettingsForMinimumVersion({
+          credentials: e2eeCreds,
+          minSettingsVersion: null,
+          mode: 'blocking',
+        });
+        account.settingsGetCount = 0;
+
+        const migrated = await migrateProviderSettings({
+          credentials: e2eeCreds,
+          acquireRegistryLease: async () => ({ registry: {}, release: async () => undefined }),
+          deriveContext: () => ({ migratedAt: 20, pendingCustomProfileIds: [], candidates: [] }),
+        });
+        expect(migrated.version).toBe(1);
+        expect(account.settingsGetCount).toBe(1);
+        expect(account.conversionWrites[0]?.expectedAccountMode).toBe('e2ee');
+        expect(account.conversionWrites[0]?.nextSettings?.t).toBe('encrypted');
+
+        // Post-commit version hint satisfied locally without a second E2EE GET.
+        const afterHint = await refreshAccountSettingsForMinimumVersion({
+          credentials: e2eeCreds,
+          minSettingsVersion: 1,
+          mode: 'blocking',
+        });
+        expect(afterHint.settingsVersion).toBe(1);
+        expect(account.settingsGetCount).toBe(1);
+
+        // Concurrent remote settings version advance between profile read and fresh storage check forces a re-read.
+        account.settingsGetCount = 0;
+        let bumped = false;
+        account.onAfterSettingsGet = () => {
+          if (bumped) return;
+          bumped = true;
+          account.version = 2;
+          account.raw = { ...account.raw, analyticsOptOut: true };
+        };
+        const afterConcurrent = await migrateProviderSettings({
+          credentials: e2eeCreds,
+          acquireRegistryLease: async () => ({ registry: {}, release: async () => undefined }),
+          deriveContext: (raw) => {
+            expect(raw.analyticsOptOut).toBe(true);
+            return { migratedAt: 21, pendingCustomProfileIds: [], candidates: [] };
+          },
+        });
+        expect(afterConcurrent.version).toBe(2);
+        expect(account.settingsGetCount).toBe(2);
+
+        // Fail-closed mode verification: an unverified e2ee -> plain mode flip refuses conversion with zero writes.
+        account.onAfterSettingsGet = () => {
+          account.mode = 'plain';
+        };
+        const writesBeforeFlip = account.conversionWrites.length;
+        await expect(migrateProviderSettings({
+          credentials: e2eeCreds,
+          acquireRegistryLease: async () => ({ registry: {}, release: async () => undefined }),
+          deriveContext: () => ({ migratedAt: 22, pendingCustomProfileIds: [], candidates: [] }),
+        })).rejects.toThrow();
+        expect(account.conversionWrites).toHaveLength(writesBeforeFlip);
+      });
+    } finally {
+      await home.close();
+    }
+  });
+
+  it('preserves Account isolation when active snapshot switches to another Account during commit', async () => {
+    const alphaCreds = makePlainCredentials('boot-account-alpha');
+    const betaCreds = makePlainCredentials('boot-account-beta');
+    const alpha: LoopbackAccountState = {
+      credentials: alphaCreds,
+      mode: 'plain',
+      secret: null,
+      raw: {},
+      version: 0,
+      providerRow: { status: 'absent' },
+      settingsGetCount: 0,
+      settingsPostCount: 0,
+      providerInitCount: 0,
+      conversionWrites: [],
+      onBeforeConversion: () => {
+        // Active Account switches to beta while alpha's server commit is in flight.
+        setActiveAccountSettingsSnapshot({
+          source: 'network',
+          settings: accountSettingsParse({}),
+          rawSettings: { owner: 'beta' },
+          settingsVersion: 5,
+          loadedAtMs: Date.now(),
+          settingsSecretsReadKeys: [],
+          scopeKey: resolveAccountSettingsScopeKey(betaCreds),
+        });
+      },
+    };
+    const beta: LoopbackAccountState = {
+      credentials: betaCreds,
+      mode: 'plain',
+      secret: null,
+      raw: { owner: 'beta' },
+      version: 5,
+      providerRow: { status: 'absent' },
+      settingsGetCount: 0,
+      settingsPostCount: 0,
+      providerInitCount: 0,
+      conversionWrites: [],
+    };
+    const home = await startLoopbackHomeServer([alpha, beta]);
+    try {
+      await runWithServerHttpBaseUrl(home.baseUrl, async () => {
+        await refreshAccountSettingsForMinimumVersion({
+          credentials: alphaCreds,
+          minSettingsVersion: null,
+          mode: 'blocking',
+        });
+        alpha.settingsGetCount = 0;
+
+        const alphaResult = await migrateProviderSettings({
+          credentials: alphaCreds,
+          acquireRegistryLease: async () => ({ registry: {}, release: async () => undefined }),
+          deriveContext: () => ({ migratedAt: 20, pendingCustomProfileIds: [], candidates: [] }),
+        });
+        // Alpha's committed server transaction remains truthful.
+        expect(alphaResult.version).toBe(1);
+        expect(alpha.settingsGetCount).toBe(1);
+        // Beta's active snapshot must NOT be overwritten by alpha's commit.
+        const activeAfter = getActiveAccountSettingsSnapshot();
+        expect(activeAfter?.scopeKey).toBe(resolveAccountSettingsScopeKey(betaCreds));
+        expect(activeAfter?.settingsVersion).toBe(5);
+        expect(activeAfter?.rawSettings).toEqual({ owner: 'beta' });
+        expect(beta.settingsGetCount).toBe(0);
+      });
+    } finally {
+      await home.close();
+    }
   });
 });

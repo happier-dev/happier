@@ -8,7 +8,7 @@ import { t } from '@/text';
 import type { OwnerRowV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
 import { processRow } from './testkit/processesAnswerFixture';
-import { describeEndedOwner, describeOwnerFallbackTitle, useProcessOwnerTitles } from './processOwnerIdentity';
+import { describeEndedOwner, describeOwnerFallbackTitle, describeProcessListIdentity, useProcessOwnerTitles } from './processOwnerIdentity';
 
 function terminalOwner(members: OwnerRowV1['members']): OwnerRowV1 {
   return {
@@ -31,6 +31,28 @@ describe('describeOwnerFallbackTitle', () => {
       .toBe('Terminal · zsh');
     // No dangling separator ("Terminal · ") when the census carries no root process name.
     expect(describeOwnerFallbackTitle(terminalOwner([]))).toBe('Terminal');
+  });
+});
+
+describe('describeProcessListIdentity', () => {
+  // Session Resources' list has no command line of its own (lab r3 `tab-live`): the title is what a person recognises,
+  // and the line under it says what it is, never repeating a word of the title.
+  it('titles a runner by its command and says its role underneath', () => {
+    expect(describeProcessListIdentity(processRow('p:1', 'o', { name: 'vitest', role: 'test_runner',
+      command: 'vitest run payments --reporter=dot' }))).toEqual({ title: 'vitest run payments --reporter=dot', identity: 'Test runner' });
+    expect(describeProcessListIdentity(processRow('p:2', 'o', { name: 'node', command: 'node scripts/seed.js' })))
+      .toEqual({ title: 'node scripts/seed.js', identity: null });
+  });
+  it('keeps a catalog name as the title with only its role underneath', () => {
+    expect(describeProcessListIdentity(processRow('p:3', 'o', { name: 'vite', role: 'dev_server', displayName: 'Vite' })))
+      .toEqual({ title: 'Vite', identity: 'Dev server' });
+    expect(describeProcessListIdentity(processRow('p:4', 'o', { name: 'typescript-language-server', role: 'language_server',
+      command: 'typescript-language-server --stdio' }))).toEqual({ title: 'typescript-language-server', identity: 'Language server' });
+  });
+  it('tells two node processes apart by their titles', () => {
+    const seed = describeProcessListIdentity(processRow('p:5', 'o', { name: 'node', command: 'node scripts/seed.js' }));
+    const index = describeProcessListIdentity(processRow('p:6', 'o', { name: 'node', command: 'node scripts/build-index.js' }));
+    expect(seed.title).not.toBe(index.title);
   });
 });
 

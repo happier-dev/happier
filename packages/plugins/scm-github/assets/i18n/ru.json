@@ -134,6 +134,10 @@
   "plugins.triage.detailStory.runningSoFar.few": "Пока выполняется: {count}",
   "plugins.triage.detailStory.runningSoFar.many": "Пока выполняется: {count}",
   "plugins.triage.detailStory.runningSoFar.other": "Пока выполняется: {count}",
+  "plugins.github.hosting.repository.create.description": "Создаёт репозиторий на GitHub с выбранным владельцем, именем и уровнем видимости.",
+  "plugins.github.hosting.repository.create.title": "Создать репозиторий GitHub",
+  "plugins.github.hosting.repository.get.description": "Показывает сведения о репозитории GitHub по владельцу и имени.",
+  "plugins.github.hosting.repository.get.title": "Получить репозиторий GitHub",
   "plugins.github.ui.readFailed": "GitHub не удалось завершить чтение.",
   "plugins.github.ui.capabilities.archived": "Этот репозиторий архивирован.",
   "plugins.github.ui.capabilities.unsupported": "Этот репозиторий не поддерживает данное изменение.",
@@ -427,6 +431,7 @@
   "plugins.github.ui.field.changed_files": "Файлы",
   "plugins.github.ui.tab.checks": "Проверки",
   "plugins.github.ui.tab.feedback": "Отзывы",
+  "plugins.github.ui.tab.review": "Ревью",
   "plugins.github.ui.tab.comments": "Комментарии",
   "plugins.github.ui.tab.workSessions": "Рабочие сессии",
   "plugins.github.ui.detailTabs": "Подробности записи GitHub",
@@ -1212,5 +1217,12 @@
   "plugins.github.actions.bulk.enable": "Включить выбранные",
   "plugins.github.actions.bulk.disable": "Отключить выбранные",
   "plugins.github.actions.bulk.disableConfirm": "Отключить выбранные рабочие процессы ({count})?",
-  "plugins.github.releases.assets.downloadSelected": "Скачать выбранные"
+  "plugins.github.releases.assets.downloadSelected": "Скачать выбранные",
+  "plugins.scm.forge.github.actions.triage.list-github-scope-units": "Показать репозитории GitHub для пул-реквестов и задач",
+  "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace": "Подготовить рабочую область для проверки пул-реквеста на GitHub",
+  "plugins.scm.forge.github.actions.github.prepare-repository": "Настроить каналы GitHub",
+  "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "Дождаться проверок пул-реквеста на GitHub",
+  "plugins.scm.forge.github.actions.github.inspect-connection": "Проверить подключение канала GitHub",
+  "plugins.scm.forge.github.actions.github.choose-thread": "Найти задачу или пул-реквест на GitHub",
+  "plugins.scm.forge.github.actions.github.inspect-principal": "Определить учётную запись GitHub"
 }

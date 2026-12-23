@@ -1,6 +1,7 @@
 import { rm } from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
 import axios from 'axios';
+import nacl from 'tweetnacl';
 import {
   createActionExecutor,
   invokeHostReviewedChildV1,
@@ -17,6 +18,7 @@ import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diff
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
+import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import {
   readContextRetainedVerifiedExternalActionRequester,
   retainVerifiedExternalActionRequester,
@@ -46,6 +48,87 @@ const token = `e30.${Buffer.from(
 ).toString('base64url')}.fixture`;
 const sessionId = 'c222222222222222222222222';
 
+const mountedNativeReviewCases = [
+  'mounted-capture', 'mounted-status', 'mounted-foreign-requester', 'mounted-wrong-method',
+] as const;
+type MountedNativeReviewCase = typeof mountedNativeReviewCases[number];
+
+async function expectMountedNativeReviewScm(
+  source: MountedNativeReviewCase,
+  rpc: RpcHandlerManager,
+  repository: ReturnType<typeof createLocalScmRepositoryFixture>,
+) {
+  const { projectExternalActionRequesterHttpAuthorization } = await import('@/api/externalActionExecutionAuthorization');
+  const { default: nacl } = await import('tweetnacl');
+  const machineId = 'machine';
+  const installationId = 'installation';
+  const serverIdentityId = 'home';
+  const serverHttpBaseUrl = 'https://home.test';
+  const accountId = source === 'mounted-foreign-requester' ? 'non-member' : 'owner';
+  const requesterToken = `e30.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
+    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.fixture`;
+  // The hosted UI signs Start on the selected Machine. The daemon keeps the
+  // resolved Session when that Review prepares its comparison.
+  const target = { kind: 'machine', machineId } as const;
+  const sessionTarget = { kind: 'session', sessionId } as const;
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+    v: 1,
+    token: 'home-admitted-mounted-review',
+    binding: { accountId, custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+      accountEncryptionMode: 'plain', serverIdentityId, machineId, installationId, admittedMachineRole: 'use',
+      actionId: 'review.start', requestId: 'mounted-review', requestEnvelopeDigest: 'a'.repeat(43), target },
+  });
+  const isCurrent = async () => true;
+  const admitted = await projectRequesterAccountActionAuthorization({
+    authorization, serverIdentityId,
+    bootstrap: { credentials: { token: requesterToken, encryption: null },
+      attribution: { accountId, serverId: serverIdentityId, machineId, installationId }, serverHttpBaseUrl, isCurrent },
+  });
+  if (!admitted) throw new Error('Mounted Review requester custody was unavailable');
+  const privateKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17)).secretKey;
+  const projected = await projectExternalActionRequesterHttpAuthorization({
+    authorization: admitted, serverId: serverIdentityId, serverIdentityId, serverHttpBaseUrl,
+    target: sessionTarget, installationId, privateKey, isCurrent, rootAdmitted: true, resolvedTargetAdmitted: true,
+  });
+  if (!projected) throw new Error('Mounted Review requester HTTP custody was unavailable');
+
+  const context: ActionExecutorContext = {
+    surface: 'ui', authority: 'present_user', defaultSessionId: sessionId, defaultSessionMachineId: machineId,
+    externalActionTarget: sessionTarget, actionRequestId: 'mounted-review',
+    externalActionExecutionAuthorization: retainVerifiedExternalActionRequester({ authorization: projected, isCurrent }),
+  };
+  const transport = createCliMachineActionTransport({
+    credentials: { token, encryption: null }, externalActionMachineInstallationId: installationId,
+    externalActionMachineRequestPrivateKey: privateKey,
+    machineActionDirectTargetTransport: { machineId, invoke: rpc.invokeLocal.bind(rpc) },
+  });
+  const status = source === 'mounted-status' || source === 'mounted-wrong-method';
+  const method = status ? RPC_METHODS.SCM_STATUS_SNAPSHOT : RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE;
+  const request = createTargetedActionRpcRequestV1(status
+    ? { cwd: repository.rootPath, detail: 'facts', outcomeVersion: 1, operationStateVersion: 1 }
+    : { cwd: repository.rootPath, sessionId, source: { kind: 'workingTree' }, projection: { kind: 'index' } },
+  { kind: 'machine', machineId, project: { machineId, directory: repository.rootPath } }, context);
+  const call = transport.callMachineAction({
+    machineId, method, request, context, exactMachine: true,
+    effectActionId: source === 'mounted-wrong-method' ? RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE : method,
+    authorization: { kind: 'session.write', sessionId },
+    ...(accountId === 'owner' ? { scmSessionWorkspace: { sessionId, access: 'owner' } as const } : {}),
+  });
+  if (source === 'mounted-wrong-method') {
+    await expect(call).rejects.toMatchObject({ code: 'machine_target_not_current', reason: 'child_not_derived' });
+  } else if (source === 'mounted-foreign-requester') {
+    await expect(call).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
+  } else if (status) {
+    const received = await call.catch((error: unknown) => error);
+    expect(received).toMatchObject({ success: true, snapshot: { repo: { rootPath: repository.rootPath, isRepo: true } } });
+  } else {
+    const received = await call.catch((error: unknown) => error);
+    expect(received).toMatchObject({
+      success: true, comparison: { source: { kind: 'workingTree' }, repository: { rootPath: repository.rootPath } },
+    });
+  }
+}
+
 // Live cut 53 (REVIEW-START-DISPATCH-LIVE-1127, request 7be112b5): the browser's
 // mounted Triage Review Start reached the daemon as action.invoke with retained
 // requester custody. The Triage Action runs as that root's reviewed action_invoke
@@ -55,8 +138,11 @@ const sessionId = 'c222222222222222222222222';
 it.each([
   'owner-person', 'owner-automation', 'unretained', 'copied-authorization', 'other-machine', 'foreign-home', 'non-member',
   'owner-comparison', 'unretained-comparison', 'non-member-comparison',
+  'prepare-status', 'prepare-comparison', 'prepare-wrong-effect',
+  'approved-formal-comparison', 'foreign-approved-formal-comparison', 'unreviewed-formal-comparison',
+  ...mountedNativeReviewCases,
 ] as const)(
-  "spends a reviewed action.invoke child's %s requester custody for targetless Session-placed SCM",
+  'spends %s requester custody for Session-placed SCM',
   async (source) =>
     runWithRealGitScmRuntime(async () => {
       const repository = createLocalScmRepositoryFixture({
@@ -119,8 +205,16 @@ it.each([
           admitWorkspaceSource: filesystem.rpc,
           resolveRequester: filesystem.resolveRpcRequester,
         });
+        if (source === 'mounted-capture' || source === 'mounted-status' || source === 'mounted-foreign-requester'
+          || source === 'mounted-wrong-method') {
+          return await expectMountedNativeReviewScm(source, rpc, repository);
+        }
         const target = { kind: 'machine', machineId: 'machine' } as const;
-        const accountId = source === 'non-member' || source === 'non-member-comparison' ? 'non-member' : 'owner';
+        const formalComparison = source === 'approved-formal-comparison' || source === 'foreign-approved-formal-comparison'
+          || source === 'unreviewed-formal-comparison';
+        const foreignRequester = source === 'non-member' || source === 'non-member-comparison'
+          || source === 'foreign-approved-formal-comparison';
+        const accountId = foreignRequester ? 'non-member' : 'owner';
         const serverIdentityId = source === 'foreign-home' ? 'other-home' : 'home';
         const authority = source === 'owner-automation' ? 'account_automation' : 'present_user';
         const wireAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
@@ -149,11 +243,20 @@ it.each([
           },
         });
         if (!admitted) throw new Error('Fixture requester Account custody was unavailable');
+        const privateKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17)).secretKey;
+        // The Home boundary admits the root above. Use the same signed HTTP
+        // projection as the receiving daemon before issuing any reviewed children.
+        const projected = await projectExternalActionRequesterHttpAuthorization({
+          authorization: admitted, serverId: serverIdentityId, serverIdentityId,
+          serverHttpBaseUrl: 'https://home.test', target, installationId: 'installation',
+          privateKey, rootAdmitted: true,
+        });
+        if (!projected) throw new Error('Fixture requester HTTP custody was unavailable');
         const authorization: ExternalActionExecutionAuthorizationV1 =
           source === 'unretained' || source === 'unretained-comparison'
-            ? admitted
+            ? projected
             : retainVerifiedExternalActionRequester({
-                authorization: admitted,
+                authorization: projected,
                 isCurrent: async () => true,
               });
         const action = {
@@ -185,20 +288,21 @@ it.each([
         const transport = createCliMachineActionTransport({
           credentials: { token, encryption: null },
           externalActionMachineInstallationId: 'installation',
-          externalActionMachineRequestPrivateKey: new Uint8Array(32),
+          externalActionMachineRequestPrivateKey: privateKey,
           machineActionDirectTargetTransport: {
             machineId: 'machine',
             invoke: rpc.invokeLocal.bind(rpc),
           },
         });
         const machineId = source === 'other-machine' ? 'another-machine' : 'machine';
-        const comparison = source === 'owner-comparison' || source === 'unretained-comparison' || source === 'non-member-comparison';
+        const comparison = source === 'owner-comparison' || source === 'unretained-comparison'
+          || source === 'non-member-comparison' || source === 'prepare-comparison' || formalComparison;
         const callScm = (method: typeof RPC_METHODS.SCM_STATUS_SNAPSHOT | typeof RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE,
           input: unknown, context: ActionExecutorContext) => {
           return transport.callMachineAction({
             machineId,
             method,
-            effectActionId: method,
+            effectActionId: source === 'prepare-wrong-effect' ? RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE : method,
             exactMachine: true,
             authority,
             context,
@@ -217,8 +321,10 @@ it.each([
             ...createPluginActionCallerMaterializationFixture(action.pluginId, { machineId: 'machine' }),
             surface: 'plugin',
             occurrenceId: 'triage-occurrence',
-            approvalContext: reviewed.context,
-            reviewedParent: parent,
+            approvalContext: formalComparison ? root : reviewed.context,
+            ...(formalComparison
+              ? source === 'unreviewed-formal-comparison' ? {} : { currentIntentParent: parent }
+              : { reviewedParent: parent }),
             ...(source === 'copied-authorization' ? {
               externalActionContext: {
                 authority,
@@ -245,7 +351,7 @@ it.each([
               if (actionId !== RPC_METHODS.SCM_STATUS_SNAPSHOT && actionId !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) {
                 throw new Error('Fixture ends after the SCM read');
               }
-              if (comparison) {
+              if (comparison && source !== 'prepare-comparison') {
                 expect(actionId).toBe(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE);
                 expect(context.externalActionTarget).toBeUndefined();
                 expect(readContextRetainedVerifiedExternalActionRequester(context)?.authorization)
@@ -259,22 +365,26 @@ it.each([
           }),
           invokeContributedAction: async () => { throw new Error('Unexpected contributed Action'); },
         });
-        // This probe ends at SCM. Creating a Review Workflow is the loaded-runtime check.
-        const review = await service.execute('review.start', {
-          sessionId,
-          instructions: 'Review the selected changes.',
-          changeType: 'committed',
-          reviewers: [{ kind: 'engine', engineId: 'codex' }],
-          ...(comparison ? {
-            cwd: repository.rootPath,
-            source: { kind: 'pullRequest', locator: {
-              providerId: 'example-forge', repository: 'example/reviews-fixture', number: 1,
-              baseOid: repository.headCommit, headOid: repository.headCommit,
-            } },
-          } : {}),
-        }).catch((error: unknown) => error);
+        const comparisonSource = { kind: 'pullRequest', locator: {
+          providerId: 'example-forge', repository: 'example/reviews-fixture', number: 1,
+          baseOid: repository.headCommit, headOid: repository.headCommit,
+        } } as const;
+        // Triage Prepare uses the plugin Actions service before a native Review exists.
+        // Keep the native Review Start arms as controls for its nested host child.
+        const operation = source === 'prepare-comparison'
+          ? service.execute('scm.diffSummary.capture', { sessionId, cwd: repository.rootPath, source: comparisonSource })
+          : source === 'prepare-status' || source === 'prepare-wrong-effect'
+            ? service.execute('scm.status.snapshot', { sessionId, detail: 'facts' })
+            : service.execute('review.start', {
+              sessionId,
+              instructions: 'Review the selected changes.',
+              changeType: 'committed',
+              reviewers: [{ kind: 'engine', engineId: 'codex' }],
+              ...(comparison ? { cwd: repository.rootPath, source: comparisonSource } : {}),
+            });
+        const review = await operation.catch((error: unknown) => error);
         if (!call) throw new Error('Review Start did not reach its SCM read', { cause: review });
-        if (source === 'owner-comparison') {
+        if (source === 'owner-comparison' || source === 'prepare-comparison' || source === 'approved-formal-comparison') {
           const output = await call;
           const result = ScmComparisonCaptureOutputSchema.parse(output);
           expect(result, JSON.stringify(result)).toMatchObject({
@@ -287,13 +397,15 @@ it.each([
               repository: { rootPath: repository.rootPath },
             },
           });
-        } else if (source === 'owner-person' || source === 'owner-automation') {
+        } else if (source === 'owner-person' || source === 'owner-automation' || source === 'prepare-status') {
           const result = await call;
           expect(ScmStatusSnapshotResponseSchema.parse(result)).toMatchObject({
             success: true,
             snapshot: { repo: { isRepo: true } },
           });
-        } else if (source === 'foreign-home' || source === 'non-member' || source === 'non-member-comparison') {
+        } else if (source === 'prepare-wrong-effect' || source === 'unreviewed-formal-comparison') {
+          await expect(call).rejects.toMatchObject({ code: 'machine_target_not_current' });
+        } else if (source === 'foreign-home' || foreignRequester) {
           await expect(call).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
         } else {
           await expect(call).rejects.toMatchObject({

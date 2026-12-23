@@ -11,6 +11,7 @@ import {
   AccountApiTokensRevokeActionInputV1Schema,
   parseAccountApiTokenCredentialV1,
 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import type { AuthTokenProvenanceAny } from '@happier-dev/protocol/auth/authToken';
 import { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -56,15 +57,18 @@ describe('original CLI API-token approval', () => {
   afterEach(() => { resetActiveAccountSettingsSnapshotForTests(); vi.restoreAllMocks(); });
 
   it.each([
-    { command: 'create', mode: 'plain', profile: 'approve' },
-    { command: 'create', mode: 'plain', profile: 'reject' },
-    { command: 'create', mode: 'plain', profile: 'waived' },
-    { command: 'create', mode: 'e2ee', profile: 'approve' },
-    { command: 'revoke', mode: 'plain', profile: 'approve' },
-    { command: 'revoke', mode: 'plain', profile: 'waived' },
-  ] as const)('settles $command with $mode and $profile at the original CLI', async ({ command, mode, profile }) => {
+    { command: 'create', mode: 'plain', profile: 'direct', machineAccess: 'full' },
+    { command: 'create', mode: 'plain', profile: 'required', machineAccess: 'full' },
+    { command: 'create', mode: 'plain', profile: 'approve', machineAccess: undefined },
+    { command: 'create', mode: 'plain', profile: 'approve', machineAccess: 'restricted' },
+    { command: 'create', mode: 'plain', profile: 'reject', machineAccess: undefined },
+    { command: 'create', mode: 'plain', profile: 'waived', machineAccess: undefined },
+    { command: 'create', mode: 'e2ee', profile: 'approve', machineAccess: undefined },
+    { command: 'revoke', mode: 'plain', profile: 'approve', machineAccess: undefined },
+    { command: 'revoke', mode: 'plain', profile: 'waived', machineAccess: undefined },
+  ] as const)('settles $command with $mode, $profile and $machineAccess at the original CLI', async ({ command, mode, profile, machineAccess }) => {
     const home = await createTempDir('happier-token-approval-');
-    const homeId = `srv_token_approval_${command}_${mode}_${profile}`;
+    const homeId = `srv_token_approval_${command}_${mode}_${profile}_${machineAccess ?? "unbound"}`;
     const env = createEnvKeyScope([
       'HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL',
       'HAPPIER_WEBAPP_URL', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_TOKEN', 'HAPPIER_ACCOUNT_SETTINGS_MODE',
@@ -89,7 +93,8 @@ describe('original CLI API-token approval', () => {
     }) : null;
     const effects: Array<{ command: string; tokenId: string; access?: unknown }> = [];
     const responses: string[] = [];
-    const settings = { actionsSettingsV1: { v: 1, actions: {},
+    const settings = { actionsSettingsV1: { v: 1,
+      actions: profile === 'required' ? { [actionId]: { approvalRequiredSurfaces: ['cli'] } } : {},
       ...(profile === 'waived' ? { approvalWaivedSurfaces: { [actionId]: ['cli'] } } : {}) } };
     let pending: Promise<void> | undefined;
     let output: ReturnType<typeof captureStdout> | undefined;
@@ -137,6 +142,14 @@ describe('original CLI API-token approval', () => {
       app.get('/v1/features', async () => features);
       app.get('/v1/features/authenticated', async () => features);
       app.get('/v1/account/profile', async () => ({ id: ACCOUNT_ID }));
+      app.post<{ Querystring: { includeCurrentSignInMachineAccess?: string } }>(ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, async (request, reply) => {
+        if (request.headers.authorization !== `Bearer ${requester}`) return reply.code(403).send({ error: 'present_user_required' });
+        return {
+          signIns: [], legacySignIns: 'none',
+          ...(request.query.includeCurrentSignInMachineAccess === '1' && machineAccess
+            ? { currentSignInMachineAccess: machineAccess } : {}),
+        };
+      });
       app.get('/v2/cursor', async () => ({ cursor: '0' }));
       const fingerprints = {
         signingKeyFingerprint: enrollment ? computeAccountEncryptionMigrateKeyFingerprintV1(
@@ -204,7 +217,10 @@ describe('original CLI API-token approval', () => {
       restoreStderr = () => stderr.mockRestore();
       const operands = command === 'create' ? ['create', '--label', 'fixture-build', ...(encrypted ? ['--encryption'] : [])] : ['revoke', TOKEN_ID];
       pending = handleAuthCommand(['api-tokens', ...operands, '--json', ...(profile === 'waived' ? [] : ['--yes'])], cancellation.signal);
-      if (profile !== 'waived') {
+      if (profile === 'direct') {
+        const offered = await Promise.race([notice, pending.then(() => null)]);
+        expect(offered === null, 'own Full create must finish without App approval').toBe(true);
+      } else if (profile !== 'waived') {
         const offered = await Promise.race([notice, pending.then(() => null)]);
         expect(effects.length, responses.join('\n')).toBe(0);
         expect(offered === null ? JSON.parse(output.text()).error?.code ?? 'already settled' : null, responses.join('\n')).toBeNull();
@@ -237,7 +253,7 @@ describe('original CLI API-token approval', () => {
         const storage = getStorage().getState();
         storage.applySettingsForScope({ serverId: restoredApp.serverId, accountId: ACCOUNT_ID }, storage.settings, 0);
         const decision = createDefaultActionExecutor({ resolveServerIdForSessionId: () => null });
-        const result = await decision.execute('approval.request.decide', { artifactId, decision: profile },
+        const result = await decision.execute('approval.request.decide', { artifactId, decision: profile === 'reject' ? 'reject' : 'approve' },
           { surface: 'ui', serverId: restoredApp.serverId, signal: cancellation.signal });
         expect(result.ok, result.ok ? undefined : result.errorCode).toBe(true);
         expect(/hap_v1_[\da-f-]{36}_[\w-]{43}|hapc_[\w-]{40,}/u.test(JSON.stringify(result))).toBe(false);

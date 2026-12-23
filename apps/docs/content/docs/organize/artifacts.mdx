@@ -89,6 +89,9 @@ asks before discarding them.
 In a Session, ask an Agent with access to `artifact.create` to save a plan or
 report as a document. For a file in its workspace, it can use
 `artifact.publish_from_file`. Review any approval before the save proceeds.
+Agents and MCP clients save Workflows, Roles, Presets and Crews through their
+own Actions, such as `workflow.definition.update`, and always ask you before
+they restore an earlier version of one.
 If you want others to see the result, grant access from the saved Artifact's
 **Share** controls or review a separate sharing request.
 
@@ -182,6 +185,16 @@ does not control private HTML previews or change which Artifact kinds may be
 published. See the
 [public-link hosting prerequisites](/self-hosting/local-service-previews#stored-content-public-links-in-03-development).
 
+In the unreleased 0.3 development version, guests open a portable copy of a
+Workflow. Saving the Workflow keeps your edits private until you choose
+**Update** on its Link tab. Updating keeps the same link and guest discussion.
+Review any prompts and code in the Workflow before sharing the copy.
+
+Opening the Link tab converts an older link in place when Happier still has its
+original opening key. The URL and guest discussion stay the same. If that key
+is unavailable, the older link can still show edits to the Workflow. Choose
+**Create new link** to replace it with a portable copy or **Revoke** to turn it off.
+
 Before sharing network-enabled HTML, review the disclosure: it can send visible
 content elsewhere, reveal the viewer's IP address and load changing remote code
 or assets. The development sharing flow offers sharing with network off. For
@@ -217,6 +230,8 @@ data intact preserves their guest identity. Clearing that data means
 starting as a new visitor, subject to the link's remaining uses.
 The owner's access log includes each return visit. Returning in the same
 browser leaves the link's remaining uses unchanged.
+Stickers in the owner’s replies can show their image when published on the link’s
+Home or in Happier Community. Guests see the sticker’s label if the image is unavailable.
 
 In an encrypted review, the comment content opens with the link key. On a
 plaintext Home link the server stores comments as plaintext. For Design
@@ -237,10 +252,14 @@ loop, retry, outputs and approval question. Nothing runs from this page, and
 guests can't approve anything. **Open in Happier** opens the import review in
 Happier with a copy of the Workflow, including after the person signs in.
 
-A published Workflow shows its step settings to anyone with the link. If steps
-set environment values, the Share sheet lists their names before you create
-the link. Keep secrets in saved secrets or connected services rather than in
-step settings.
+Anyone with the public link can read the saved Workflow. Before you create the
+link, the Share sheet lists environment variable names and the steps that
+contain fixed values for resources such as Machines, Sessions, and folders.
+Keep secrets in saved secrets or connected services.
+
+When a guest opens a copy in Happier, or when you publish a Workflow to the
+Store, the copy leaves those fixed Action inputs for the recipient to fill in.
+Ordinary text and references to Workflow inputs stay in the copy.
 
 ## Download a copy
 

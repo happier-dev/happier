@@ -153,7 +153,10 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1 = {
     providerCreditId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     sourceSnapshotFetchedAtMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
   }),
-  'connectedServices.quota.refresh': z.strictObject({ account: asProtocolZod(QualifiedConnectedAccountRefSchema), machineId: z.string().check(z.trim(), z.minLength(1)) }),
+  'connectedServices.quota.refresh': z.union([
+    z.strictObject({ account: asProtocolZod(QualifiedConnectedAccountRefSchema), scope: z.literal('account') }),
+    z.strictObject({ account: asProtocolZod(QualifiedConnectedAccountRefSchema), machineId: z.string().check(z.trim(), z.minLength(1)) }),
+  ]),
   'connectedServices.quota.get': z.union([
     ConnectedServiceQuotaGetInputV1Schema,
     z.strictObject({ teamCredential: z.strictObject({ resourceId: z.string().check(z.minLength(1)) }) }),

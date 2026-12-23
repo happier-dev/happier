@@ -360,6 +360,35 @@ describe('PetAppShellCompanionMount', () => {
         expect(bubbleText.includes('project')).toBe(namesSession);
     });
 
+    it('offers opening, dismissing and replying as buttons beside each other, never one inside another', async () => {
+        enableAccountPetsForTest();
+        vi.spyOn(Date, 'now').mockReturnValue(3_000);
+        activityState.sessions = [
+            createSessionFixture({
+                id: 'session-buttons',
+                serverId: homeA,
+                active: true,
+                pendingPermissionRequestCount: 1,
+                pendingRequestObservedAt: 2_000,
+                updatedAt: 2_000,
+                activeAt: 2_000,
+            }),
+        ];
+        activitySourceState.source = createActivitySource(activityState.sessions);
+        const { PetAppShellCompanionMount } = await import('./PetAppShellCompanionMount');
+
+        const screen = await renderScreen(<PetAppShellCompanionMount />);
+        const isButton = (node: { props: Record<string, unknown> }) => node.props.accessibilityRole === 'button';
+        const open = screen.findByTestId('desktop-pet-overlay-tray-item-session-buttons')!;
+        expect(isButton(open)).toBe(true);
+        for (const name of ['dismiss', 'reply-action']) {
+            const button = screen.findByTestId(`desktop-pet-overlay-tray-${name}-session-buttons`)!;
+            for (let parent = button.parent; parent; parent = parent.parent) {
+                if (parent.props.testID !== button.props.testID) expect(isButton(parent)).toBe(false);
+            }
+        }
+    });
+
     it('persists dismissed web app-shell activity bubbles by dismiss key', async () => {
         enableAccountPetsForTest();
         vi.spyOn(Date, 'now').mockReturnValue(3_000);

@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
+import tweetnacl from "tweetnacl";
 
 import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actions";
 import {
     AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema,
-    AutomationV3RunDetailSchema, AutomationV3RunListResponseSchema,
+    AutomationV3RunDetailSchema, AutomationV3RunListResponseSchema, AutomationV3RunMutationResponseSchema,
 } from "@happier-dev/protocol/automations/automationApiV3";
 import { WorkflowTriggerListResultV1Schema } from "@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1";
 import { buildAutomationRunSummaryChangeEntityIdV1 } from "@happier-dev/protocol/changes";
@@ -16,13 +17,24 @@ import { sealWorkflowCheckpointStoredEnvelopeV1, serializeWorkflowStoredContentE
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { removeMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { admitDueAutomationScheduleTriggerTx } from "@/app/automations/automationRunQueueService";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
+import {
+    bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
+    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+} from "@happier-dev/protocol/actions/externalActionApi";
+import {
+    encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
+} from "@happier-dev/protocol/actions/externalActionExecutionAuthorization";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
+import { registerExternalActionRoutes } from "../actions/registerExternalActionRoutes";
 import { automationRoutes } from "./automationRoutes";
 import { AUTOMATION_TEMPLATE_V02_PLAIN } from "@happier-dev/protocol/testing/accountScopedCipherFixtures";
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
+
+import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 
 function workflowRecipe(kind: "session" | "detached_run") {
     return JSON.stringify(AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
@@ -37,11 +49,110 @@ describe("Automation current transport and retained 0.2 data", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-current-automation-transport-",
+            initAuth: true,
             env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: "1" },
         });
     }, 120_000);
 
     afterAll(async () => await harness.close());
+
+    it("admits and replays one bodyless Run now using a Home-issued signed Account request", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const installationId = randomUUID();
+        const installation = tweetnacl.sign.keyPair();
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: account.id, installationId, active: true,
+            installationPublicKey: new Uint8Array(installation.publicKey),
+            metadata: encodePlainMachineStoredContent({ host: "test-host", platform: "linux",
+                happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
+        } });
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: "Run saved Workflow", enabled: true,
+            templateVersion: 1, templateCiphertext: workflowRecipe("detached_run"),
+            assignments: { create: { machineId: machine.id, enabled: true } },
+        } });
+        const token = await createAccountTokenForTests(account.id, { kind: "account", authority: "present_user", signIn: "new" });
+        const actionId = "workflow.trigger.run_now";
+        const target = { kind: "machine" as const, machineId: machine.id };
+        const input = { automationId: automation.id, idempotencyKey: randomUUID() };
+        await withAuthenticatedTestApp(app => {
+            registerExternalActionRoutes(app);
+            automationRoutes(app);
+        }, async app => {
+            const minted = await app.inject({
+                method: "POST", url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, machineId: machine.id, envelope: {
+                    v: 1, requestId: randomUUID(), target, input, idempotencyKey: input.idempotencyKey,
+                } },
+            });
+            expect(minted.statusCode, minted.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            expect(authorization.binding).toMatchObject({ accountId: account.id,
+                automationId: automation.id, idempotencyKey: input.idempotencyKey });
+            const path = `/v3/automations/${automation.id}/run-now`;
+            const request = {
+                method: "POST" as const, url: path,
+                headers: {
+                    "idempotency-key": input.idempotencyKey,
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                        authorizationToken: authorization.token, effectActionId: actionId, target, installationId,
+                        requestId: authorization.binding.requestId, method: "POST", path,
+                        idempotencyKey: input.idempotencyKey, privateKey: installation.secretKey,
+                    }),
+                },
+            };
+            const first = await app.inject(request);
+            expect(first.statusCode, first.body).toBe(200);
+            const admitted = AutomationV3RunMutationResponseSchema.parse(first.json());
+            const replay = await app.inject(request);
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(AutomationV3RunMutationResponseSchema.parse(replay.json()).run.id).toBe(admitted.run.id);
+            expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
+        }, { authentication: "real" });
+    });
+
+    it("accepts PARITY's bodyless authenticated Run now and replays its admitted Run once", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: account.id, installationId: randomUUID(), active: true,
+            metadata: encodePlainMachineStoredContent({ host: "test-host", platform: "linux",
+                happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
+        } });
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: "PARITY bodyless", enabled: true,
+            templateVersion: 1, templateCiphertext: workflowRecipe("detached_run"),
+            assignments: { create: { machineId: machine.id, enabled: true } },
+            triggers: { create: { kind: "schedule", scheduleKind: "interval", enabled: false, everyMs: 60_000 } },
+        } });
+        const token = await createAccountTokenForTests(account.id, {
+            kind: "account", authority: "present_user", signIn: "new",
+        });
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const request = {
+                method: "POST" as const, url: `/v3/automations/${automation.id}/run-now`,
+                headers: { authorization: `Bearer ${token}`,
+                    "idempotency-key": "parity-1216-disabled-trigger-native-diagnosis",
+                    ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) },
+            };
+            const response = await app.inject(request);
+            expect(response.statusCode, response.body).toBe(200);
+            const first = AutomationV3RunMutationResponseSchema.parse(response.json());
+            expect(first.workflowRun?.workflowRunId).toBe(first.run.id);
+            const replay = await app.inject(request);
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(AutomationV3RunMutationResponseSchema.parse(replay.json()).run.id).toBe(first.run.id);
+            const invalid = await app.inject({ ...request, payload: { unrelated: true } });
+            expect(invalid.statusCode, invalid.body).toBe(400);
+            expect(invalid.json()).toEqual({ error: "invalid-params" });
+            expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
+        }, { authentication: "real" });
+    });
 
     it.each(["session", "detached_run"] as const)("preserves the revoked Machine refusal for Workflow Run now with a %s target", async kind => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });

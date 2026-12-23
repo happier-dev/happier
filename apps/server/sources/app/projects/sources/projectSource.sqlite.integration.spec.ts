@@ -15,8 +15,8 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { renderPrismaCompatibleSqliteDatabaseUrl } from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { applySqliteMigrations } from '../../../../scripts/prismaMigrations';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { PROJECT_SOURCE_ROW_CHANGE_ENTITY_PREFIX_V1, PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1, ProjectSharedSetupV1Schema } from '@happier-dev/protocol/projects/projectSetupV1';
 import { buildProjectSourceSetupUrlV1 } from '@happier-dev/protocol/projects/sources/projectSourceSetupLinkV1';
 import { createDbMaintenanceClient, db } from '@/storage/db';
@@ -239,7 +239,9 @@ describe('Source catalog real SQLite owner', () => {
         const client = await createDbMaintenanceClient('sqlite', renderPrismaCompatibleSqliteDatabaseUrl({ dbPath: databasePath, platform: process.platform }));
         try {
             await applySqliteMigrations({ databasePath, migrationsDir: previousMigrations });
-            const creator = await client.account.create({ data: { encryptionMode: 'plain' } });
+            // The current client writes every Account column, including ones added after this historical schema.
+            const creator = { id: 'retained-source-creator' };
+            await client.$executeRaw`INSERT INTO "Account" ("id", "encryptionMode", "updatedAt") VALUES (${creator.id}, 'plain', CURRENT_TIMESTAMP)`;
             const team = await client.team.create({ data: { name: 'Retained owner' } });
             // Read the historical Source columns before the additive tombstone migration exists.
             const retainedSourceSelect = { id: true, createdByAccountId: true, revision: true, name: true, repository: true,
@@ -392,8 +394,9 @@ describe('Source catalog real SQLite owner', () => {
             .toMatchObject({ ok: true, sources: [{ id: created.source.id }] });
         expect(await inTx(tx => readProjectSourceInTx(tx, owner.id, { serverId, sourceId: created.source.id }))).toEqual(created);
         expect(await inTx(tx => createProjectSourceInTx(tx, owner.id, input))).toEqual(created);
+        // Creation publishes the Source's catalog row address; a repository attach republishes the catalog id.
         const beforeReplay = await db.accountChange.findFirstOrThrow({ where: {
-            accountId: owner.id, entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1,
+            accountId: owner.id, entityId: { startsWith: PROJECT_SOURCE_ROW_CHANGE_ENTITY_PREFIX_V1 },
         } });
         const attached = await inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId, sourceId: created.source.id,
             expectedRevision: created.source.revision, patch: { repository } }));
@@ -731,7 +734,7 @@ describe('Source catalog real SQLite owner', () => {
         expect(await inTx(tx => readProjectSourceInTx(tx, administrator.id, { serverId, sourceId: grouped.id })))
             .toEqual({ ok: false, error: 'source_unavailable' });
         // Change notices follow the one reader census, like read admission (SEC-L12-1116-TS-F N1).
-        expect(await db.accountChange.count({ where: { accountId: administrator.id, entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } })).toBe(0);
+        expect(await db.accountChange.count({ where: { accountId: administrator.id, entityId: { startsWith: PROJECT_SOURCE_ROW_CHANGE_ENTITY_PREFIX_V1 } } })).toBe(0);
         await db.teamGroup.update({ where: { id: group.id }, data: { archivedAt: new Date() } });
         expect(await inTx(tx => readProjectSourceInTx(tx, member.id, { serverId, sourceId: grouped.id }))).toEqual({ ok: false, error: 'source_unavailable' });
     });
@@ -1161,6 +1164,42 @@ describe('Source catalog real SQLite owner', () => {
         expect(detached.ok).toBe(true);
         expect(await inTx(tx => readArtifactForCallerInTx(tx, selected))).toEqual({ ok: false, error: 'artifact_not_found' });
     });
+    it('opens the sealed collector grant only to the Source recipient after the grant commits', async () => {
+        const granter = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const [{ accountId: requester }, { accountId: outsider }] = await Promise.all([createRotatedE2eeAccount(), createRotatedE2eeAccount()]);
+        await makeShareEligibleForTest(granter.id, requester);
+        const row = await source(granter.id);
+        const dataKey = tweetnacl.randomBytes(32);
+        const ownerKey = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
+            recipientPublicKey: granter.contentPublicKey!, randomBytes: tweetnacl.randomBytes }));
+        const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: granter.id,
+            kind: encodeArtifactKindV1({ kind: 'other', kindHint: 'source-telemetry-collector-pins.v1' }),
+            header: new Uint8Array([1]), body: new Uint8Array([2]), dataEncryptionKey: ownerKey, headerVersion: 1, bodyVersion: 1 } });
+        const { readArtifactRecipientCensusInTx, commitArtifactRecipientKeyEnvelopesInTx, readArtifactForCallerInTx } =
+            await import('@/app/artifacts/artifactAccessService');
+        const target = { artifactId: artifact.id, projectSourceId: row.id };
+        const read = (actorAccountId: string) => inTx(tx => readArtifactForCallerInTx(tx, { ...target, actorAccountId }));
+        const projectSourcePatch = { audience: [{ principal: { kind: 'account' as const, accountId: requester }, level: 'view' as const }] };
+        const preparation = { ...target, actorAccountId: granter.id, projectSourcePatch };
+        const census = await inTx(tx => readArtifactRecipientCensusInTx(tx, preparation));
+        expect(census).toMatchObject({ ok: true, value: { recipients: expect.arrayContaining([expect.objectContaining({ recipientAccountId: requester })]) } });
+        if (!census.ok) throw new Error(census.error);
+        const reader = census.value.recipients.find(recipient => recipient.recipientAccountId === requester)!;
+        const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({
+            recipients: [reader], dataKey, purpose: 'artifact', homeId: await getOrCreateServerIdentityId(),
+            randomBytes: tweetnacl.randomBytes,
+        });
+        expect(await inTx(tx => commitArtifactRecipientKeyEnvelopesInTx(tx, { ...preparation,
+            expectedDataEncryptionKey: privacyKit.encodeBase64(ownerKey), recipientKeyEnvelopes })))
+            .toMatchObject({ ok: true, value: { appliedRecipientAccountIds: [requester] } });
+        await expect(read(requester)).resolves.toEqual({ ok: false, error: 'artifact_not_found' });
+        const saved = await inTx(tx => updateProjectSourceInTx(tx, granter.id, { serverId, sourceId: row.id, expectedRevision: row.revision,
+            patch: { ...projectSourcePatch, telemetryCollectorGrant: { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 } } }));
+        expect(saved.ok).toBe(true);
+        await expect(read(requester)).resolves.toMatchObject({ ok: true, artifact: { access: 'view', encryptionMode: 'e2ee' } });
+        await expect(read(outsider)).resolves.toEqual({ ok: false, error: 'artifact_not_found' });
+    });
+
     it('reads stored nested extras canonically and drops them on write; malformed required fields refuse', async () => {
         const owner = await account(); const row = await source(owner.id);
         await db.projectSource.update({ where: { id: row.id }, data: { repository: { ...repository, repository: { ...repository.repository, future: true } } } });

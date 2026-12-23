@@ -14,10 +14,15 @@
  * Note: the E2E harness gates step2 ("steer") on observing the RUNNING marker while the first
  * turn is still in flight. The CLI can optionally record these markers into tool-trace via
  * `HAPPIER_E2E_ACP_TRACE_MARKERS=1`, but the stub itself only emits plain agent message chunks.
+ *
+ * `--session-commands <log> <input tokens> <output tokens>` answers each prompt at once instead,
+ * with that usage. A prompt whose last line is `{ id, name, arguments }` first calls the tool through
+ * the Session's own Happier MCP server and logs its outcome in the fake Claude's format.
  */
 
 import { Readable, Writable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -71,6 +76,35 @@ function extractPromptText(blocks) {
   return parts.join('\n');
 }
 
+const sessionCommands = process.argv[2] === '--session-commands'
+  ? { logPath: process.argv[3], usage: { input_tokens: Number(process.argv[4]), output_tokens: Number(process.argv[5]),
+    total_tokens: Number(process.argv[4]) + Number(process.argv[5]) } } : null;
+
+async function runSessionCommand(text, mcpServers) {
+  let command;
+  try { command = JSON.parse(text.trimEnd().split('\n').at(-1)); } catch { return; }
+  if (typeof command?.id !== 'string' || typeof command.name !== 'string') return;
+  const outcome = { type: 'session_mcp_tool_outcome', commandId: command.id, ts: Date.now() };
+  const log = facts => appendFileSync(sessionCommands.logPath, `${JSON.stringify({ ...outcome, ...facts })}\n`);
+  let client;
+  let phase = 'relay_config';
+  try {
+    const relay = mcpServers.find(server => server.name === 'happier');
+    if (!relay?.command) throw new Error('Session MCP relay unavailable');
+    phase = 'initialize';
+    const requireCli = createRequire(resolve(__dirname, '../../../../apps/cli/package.json'));
+    const { Client } = requireCli('@modelcontextprotocol/sdk/client/index.js');
+    const { StdioClientTransport } = requireCli('@modelcontextprotocol/sdk/client/stdio.js');
+    client = new Client({ name: 'acp-stub', version: '1' });
+    await client.connect(new StdioClientTransport({ command: relay.command, args: relay.args ?? [],
+      env: Object.fromEntries((relay.env ?? []).map(({ name, value }) => [name, value])), stderr: 'ignore' }));
+    phase = 'tool_call';
+    log({ result: await client.callTool({ name: command.name, arguments: command.arguments }) });
+  } catch (error) {
+    log({ failure: { phase, ...(typeof error?.code === 'number' ? { code: error.code } : {}) } });
+  } finally { await client?.close(); }
+}
+
 function withTimeout(promise, timeoutMs, label) {
   let t = null;
   const timeout = new Promise((_, reject) => {
@@ -120,9 +154,10 @@ class AcpStubAgent {
     return {};
   }
 
-  async newSession(_params) {
+  async newSession(params) {
     const sessionId = randomUUID();
     this.sessions.set(sessionId, {
+      mcpServers: params?.mcpServers ?? [],
       inFlight: false,
       primary: null,
       steer: null,
@@ -136,6 +171,7 @@ class AcpStubAgent {
     const sessionId = typeof params?.sessionId === 'string' ? params.sessionId : '';
     if (!this.sessions.has(sessionId)) {
       this.sessions.set(sessionId, {
+        mcpServers: params?.mcpServers ?? [],
         inFlight: false,
         primary: null,
         steer: null,
@@ -172,6 +208,12 @@ class AcpStubAgent {
     }
 
     const rawText = extractPromptText(params.prompt);
+    if (sessionCommands) {
+      await runSessionCommand(rawText, state.mcpServers);
+      await this.connection.sessionUpdate({ sessionId, update: { sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'ACP_STUB_COMMAND_DONE' } } });
+      return { stopReason: 'end_turn', usage: sessionCommands.usage };
+    }
     const primaryTag = 'ACP_STUB_PRIMARY=';
     const steerTag = 'ACP_STUB_STEER=';
     const usageUpdateTag = 'ACP_STUB_USAGE_UPDATE=';

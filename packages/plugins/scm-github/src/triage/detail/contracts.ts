@@ -1,6 +1,6 @@
-import { ScmPullRequestHeadEvidenceV1ProtocolSchema } from '@happier-dev/protocol/scm/comparison';
+import { DeploymentTargetFindPreviewResultV1ProtocolSchema } from '@happier-dev/plugin-sdk';
 import { ForgeCiSelectionV1Schema } from '@happier-dev/triage-protocol/ci/v1';
-import { ScmSuggestionV1ProtocolSchema } from '@happier-dev/plugin-sdk/scm';
+import { ScmPullRequestHeadEvidenceV1ProtocolSchema, ScmSuggestionV1ProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 import {
   defineProtocolArray,
   defineProtocolLiteral,
@@ -161,11 +161,22 @@ export const GithubCapabilitiesInputV1Schema = defineProtocolObject(exactEntryIn
 export const GithubPreviewInputV1Schema = defineProtocolObject({ ...exactEntryInput,
   serverId: defineProtocolString({ minLength: 1 }),
   environmentIds: defineProtocolArray(defineProtocolString({ minLength: 1 })).optional(),
+  nativePreviewAvailable: defineProtocolLiteral(true).optional(),
 }, { policy: 'closed' });
 export const GithubPreviewResultV1Schema = defineProtocolUnion([
   GithubDetailUnavailableSchema,
   defineProtocolObject({ kind: defineProtocolLiteral('preview'),
     headSha: defineProtocolString({ minLength: 1 }),
+    pullRequestId: IdentifierSchema.optional(),
+    providerPreviews: defineProtocolArray(DeploymentTargetFindPreviewResultV1ProtocolSchema).optional(),
+    providerGitAccess: defineProtocolArray(defineProtocolObject({
+      environmentId: IdentifierSchema,
+      targetLinkId: IdentifierSchema,
+      result: defineProtocolObject({ v: defineProtocolLiteral(1), kind: defineProtocolLiteral('needs_git_access') }, { policy: 'closed' }),
+    }, { policy: 'closed' })).optional(),
+    providerFailures: defineProtocolArray(defineProtocolObject({
+      targetLinkId: defineProtocolString({ minLength: 1 }).optional(), failure: TriageSourceFailureV1Schema,
+    }, { policy: 'closed' })).optional(),
     previews: defineProtocolArray(defineProtocolUnion([
       defineProtocolObject({ kind: defineProtocolLiteral('preview'),
         environmentId: defineProtocolString({ minLength: 1 }),
@@ -386,7 +397,12 @@ export const GithubChangedFilesInputV1Schema = defineProtocolObject({
   limit: PageLimitSchema,
   continuation: ContinuationSchema.optional(),
   /** Opt in to comparison evidence through the existing source Action. */
-  comparison: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral('head')]).optional(),
+  comparison: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral('head'),
+    defineProtocolObject({
+      baseOid: defineProtocolString({ pattern: '^[a-f0-9]{40}$' }),
+      headOid: defineProtocolString({ pattern: '^[a-f0-9]{40}$' }),
+    }, { policy: 'closed' }),
+  ]).optional(),
   /** Read only this expanded file's evidence from its already-known page. */
   filePath: PathSchema.optional(),
 }, { policy: 'closed' });
@@ -778,6 +794,8 @@ export const GithubOverviewResultV1Schema = defineProtocolUnion([
     reviewDecision: ReviewDecisionSchema.nullable().optional(),
     headBranch: LabelSchema.optional(),
     baseBranch: LabelSchema.optional(),
+    /** GitHub's durable REST id used by the deployment preview collection. */
+    pullRequestId: IdentifierSchema.optional(),
     requestedReviewers: defineProtocolArray(GithubRequestedReviewerV1Schema).optional(),
     headRevision: IdentifierSchema.optional(),
     /** Base tip from the same exact PR read as headRevision. */

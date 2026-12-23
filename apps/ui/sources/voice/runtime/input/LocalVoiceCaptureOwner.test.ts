@@ -606,6 +606,48 @@ describe('createLocalVoiceCaptureOwner', () => {
         }
     });
 
+    it('keeps the recording adopted by a newer rearm when the superseded start settles later', async () => {
+        const originalPlatformOs = Platform.OS;
+        const supersededPrepare = createDeferred<void>();
+        const supersededPrepareEntered = createDeferred<void>();
+        const recorders = ['blob:superseded-recording', 'blob:current-recording'].map((uri, index) => ({
+            uri, record: vi.fn(), pause: vi.fn(), stop: vi.fn(async () => {}),
+            prepareToRecordAsync: vi.fn(async () => {
+                if (index > 0) return;
+                supersededPrepareEntered.resolve();
+                await supersededPrepare.promise;
+            }),
+        }));
+        let nextRecorder = 0;
+        const session = createExpoAudioRecordingMicSession({ createRecorder: () => recorders[nextRecorder++]! });
+        recordingSessions.push(session);
+        const owner = createLocalVoiceCaptureOwner(
+            { getSettings: () => ({}), onCaptureStarted: vi.fn(), onCaptureError: vi.fn() },
+            { createRecordingMicSession: () => session },
+        );
+        try {
+            (Platform as unknown as { OS: string }).OS = 'web';
+            // A turn's rearm is still preparing when a later readout rearms the
+            // same call and aborts it; both reuse the call's recording session.
+            const superseded = new AbortController();
+            const supersededStart = owner.startCapture({ handsFree: false, provider: 'recorded_audio',
+                sessionId: 'rearm-session', signal: superseded.signal });
+            await supersededPrepareEntered.promise;
+            superseded.abort();
+            await owner.startCapture({ handsFree: false, provider: 'recorded_audio',
+                sessionId: 'rearm-session', signal: new AbortController().signal });
+            supersededPrepare.resolve();
+            await supersededStart;
+
+            expect(owner.isCaptureActive('rearm-session')).toBe(true);
+            await expect(owner.stopCapture({ provider: 'recorded_audio', sessionId: 'rearm-session' }))
+                .resolves.toEqual({ provider: 'recorded_audio', uri: 'blob:current-recording' });
+        } finally {
+            await owner.stopSession('rearm-session');
+            (Platform as unknown as { OS: string }).OS = originalPlatformOs;
+        }
+    });
+
     it.each([
         ['HE BEGAN A CONFUSED COMPLAINT AGAINST THE WIZARD.', 'He began a confused complaint against the wizard.'],
         ['Open README.md for API', 'Open README.md for API'],

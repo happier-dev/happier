@@ -102,9 +102,9 @@ type MachineStorageActionSpec<Id extends MachineStorageActionId> =
   };
 
 function cleanupSpec<const Id extends typeof MACHINE_STORAGE_OPERATION_ACTION_IDS[number]>([id, title, description, rpcMethod, sideEffectClass, safety, voiceArgs]:
-  readonly [Id, string, string, string, 'read' | 'write' | 'danger', 'safe' | 'danger', z.input<(typeof MACHINE_STORAGE_ACTION_INPUT_SCHEMAS)[Id]>?]): MachineStorageActionSpec<Id> {
+  readonly [Id, string, string, string, 'read' | 'write' | 'danger', 'safe' | 'danger', z.input<(typeof MACHINE_STORAGE_ACTION_INPUT_SCHEMAS)[Id]>?], localization?: Readonly<{ titleKey: string }>): MachineStorageActionSpec<Id> {
   return {
-    ...base, id, approval: { result: 'required' }, title, description, safety, sideEffectClass, returnsContent: 'none',
+    ...base, id, approval: { result: 'required' }, title, ...localization, description, safety, sideEffectClass, returnsContent: 'none',
     ...(id === 'machines.storage.docker.prune' ? { contextualDefaults: { machineId: 'current_session_machine' } } : {}),
     ...(id === 'machines.storage.docker.prune' || isProjectCheckoutRemovalActionIdV1(id) ? { operation: {
       version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' },
@@ -132,7 +132,7 @@ function cleanupSpec<const Id extends typeof MACHINE_STORAGE_OPERATION_ACTION_ID
     inputSchema: MACHINE_STORAGE_ACTION_INPUT_SCHEMAS[id], outputSchema: MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS[id],
     invocationServerIdForInput: actionInputServerId<(typeof MACHINE_STORAGE_ACTION_INPUT_SCHEMAS)[MachineStorageActionId]>(MACHINE_STORAGE_ACTION_INPUT_SCHEMAS[id], input => input.serverId),
     cli: { acceptsServerId: true as const, commands: [{ path: id === 'machines.storage.deleteNow' ? ['machines', 'storage', 'delete-now'] : id.split('.'), visibility: 'canonical' as const }] },
-    inputHints: { fields: [...fields, ...STORAGE_OPERATION_INPUT_FIELDS[id]] },
+    inputHints: { description, fields: [...fields, ...STORAGE_OPERATION_INPUT_FIELDS[id]] },
     ...(voiceArgs ? { examples: { voice: { argsExample: JSON.stringify(voiceArgs) } } } : {}),
     ...(id === 'machines.storage.trash.move' ? { approvalNarrowing: subsetNarrowing({ path: 'items',
       key: item => storageRefKey(item.ref),
@@ -149,7 +149,7 @@ const cleanupSpecs = [
   cleanupSpec(['machines.storage.trash.move', 'Move storage items to Trash', 'Moves reviewed items to Happier’s Trash, where you can put them back. Forbidden paths are refused; Keep items require confirmation of what is lost or the agent Action’s approval.', RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE, 'danger', 'danger', { machineId: '{{machineId}}', items: [{ ref: exampleRef, expect: '{{expect}}', claimedVerdict: 'safe' }] }]),
   cleanupSpec(['machines.storage.deleteNow', 'Delete storage items now', 'Permanently delete reviewed items; this cannot be undone.', RPC_METHODS.DAEMON_STORAGE_DELETE_NOW, 'danger', 'danger']),
   cleanupSpec(['machines.storage.docker.prune', 'Clean up Docker images', 'Remove unused deployment images with proven expired receipt custody. Keeps retained, running and foreign images, volumes and data; unproven build cache is kept.', RPC_METHODS.DAEMON_STORAGE_DOCKER_PRUNE, 'danger', 'danger']),
-  cleanupSpec(['machines.storage.trash.empty', 'Empty Happier’s Trash', 'Deletes what is in Happier’s Trash for good and gives the space back. This can’t be undone.', RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY, 'danger', 'danger']),
+  cleanupSpec(['machines.storage.trash.empty', 'Empty Happier’s Trash', 'Deletes what is in Happier’s Trash for good and gives the space back. This can’t be undone.', RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY, 'danger', 'danger'], { titleKey: 'machineStorage.tidy.trash.title' }),
   cleanupSpec(['machines.storage.trash.restore', 'Put storage items back', 'Puts items back from Happier’s Trash without overwriting anything already there.', RPC_METHODS.DAEMON_STORAGE_TRASH_RESTORE, 'write', 'safe', { machineId: '{{machineId}}', entryIds: ['{{entryId}}'] }]),
   cleanupSpec(['machines.storage.worktrees.list', 'Read worktrees', 'Your worktrees with their sizes, and why each one is kept or can go.', RPC_METHODS.DAEMON_STORAGE_WORKTREES_LIST, 'read', 'safe', { machineId: '{{machineId}}' }]),
   cleanupSpec(['machines.storage.suggestions.list', 'Read cleanup suggestions', 'Things that look safe to remove, leaving out what you already declined.', RPC_METHODS.DAEMON_STORAGE_SUGGESTIONS_LIST, 'read', 'safe', { machineId: '{{machineId}}' }]),
@@ -158,7 +158,7 @@ const cleanupSpecs = [
   cleanupSpec(['machines.storage.scan.get', 'Read a storage scan', 'How far a folder or disk scan has got, and what it found.', RPC_METHODS.DAEMON_STORAGE_SCAN_GET, 'read', 'safe', { machineId: '{{machineId}}', scanId: '{{scanId}}' }]),
   cleanupSpec(['machines.storage.scan.cancel', 'Cancel a storage scan', 'Stops the scan and keeps what it measured so far.', RPC_METHODS.DAEMON_STORAGE_SCAN_CANCEL, 'write', 'safe', { machineId: '{{machineId}}', scanId: '{{scanId}}' }]),
   cleanupSpec(['machines.storage.scan.skip', 'Skip a folder in a scan', 'Skips the folder the scan is stuck on and carries on.', RPC_METHODS.DAEMON_STORAGE_SCAN_SKIP, 'write', 'safe', { machineId: '{{machineId}}', scanId: '{{scanId}}', path: '/tmp/cache' }]),
-  cleanupSpec(['machines.storage.protected.add', 'Protect a folder', 'Marks a folder as Keep, excluding it from suggestions and automatic cleanup. Removing it requires confirmation of what is lost or the agent Action’s approval; Forbidden paths remain refused.', RPC_METHODS.DAEMON_STORAGE_PROTECTED_ADD, 'write', 'safe', { machineId: '{{machineId}}', path: '/tmp/cache' }]),
+  cleanupSpec(['machines.storage.protected.add', 'Protect a folder', 'Marks a folder as Keep, excluding it from suggestions and automatic cleanup. Removing it requires confirmation of what is lost or the agent Action’s approval; Forbidden paths remain refused.', RPC_METHODS.DAEMON_STORAGE_PROTECTED_ADD, 'write', 'safe', { machineId: '{{machineId}}', path: '/tmp/cache' }], { titleKey: 'machineStorage.protectedFolders.addTitle' }),
   cleanupSpec(['machines.storage.protected.remove', 'Stop protecting a folder', 'Removes a folder you protected. Built-in protection stays.', RPC_METHODS.DAEMON_STORAGE_PROTECTED_REMOVE, 'write', 'safe', { machineId: '{{machineId}}', path: '/tmp/cache' }]),
 ] as const;
 function createMachineStorageActionSpecs() {
@@ -171,7 +171,7 @@ function createMachineStorageActionSpecs() {
     inputSchema: MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.summary.get'], outputSchema: MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS['machines.storage.summary.get'],
     invocationServerIdForInput: actionInputServerId(MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.summary.get'], input => input.serverId),
     cli: { acceptsServerId: true as const, commands: [{ path: ['machines', 'storage', 'summary', 'get'], visibility: 'canonical' }] },
-    inputHints: { fields: [...fields] },
+    inputHints: { description: 'How much space Happier uses on a machine, by kind, and how full the disk is.', fields: [...fields] },
   },
   {
     ...base, id: 'machines.storage.path.capacity.get', approval: { result: 'required' }, title: 'Read folder capacity',
@@ -183,7 +183,7 @@ function createMachineStorageActionSpecs() {
     outputSchema: MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS['machines.storage.path.capacity.get'],
     invocationServerIdForInput: actionInputServerId(MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.path.capacity.get'], input => input.serverId),
     cli: { acceptsServerId: true as const, commands: [{ path: ['machines', 'storage', 'path', 'capacity', 'get'], visibility: 'canonical' }] },
-    inputHints: { fields: [...fields, ...STORAGE_OPERATION_INPUT_FIELDS['machines.storage.path.capacity.get']] },
+    inputHints: { description: 'Check how much space is available on the disk that contains the selected folder.', fields: [...fields, ...STORAGE_OPERATION_INPUT_FIELDS['machines.storage.path.capacity.get']] },
   },
   ...cleanupSpecs,
   ...LOCAL_HISTORY_ACTION_SPECS,
@@ -196,7 +196,7 @@ function createMachineStorageActionSpecs() {
     inputSchema: MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.category.list'], outputSchema: MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS['machines.storage.category.list'],
     invocationServerIdForInput: actionInputServerId(MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.category.list'], input => input.serverId),
     cli: { acceptsServerId: true as const, commands: [{ path: ['machines', 'storage', 'category', 'list'], visibility: 'canonical' }] },
-    inputHints: { fields: [...fields, { path: 'categoryId', title: 'Category', widget: 'text', required: true }, { path: 'cursor', title: 'Next page', widget: 'text' }] },
+    inputHints: { description: 'The items in one kind of Happier storage, with their sizes.', fields: [...fields, { path: 'categoryId', title: 'Category', widget: 'text', required: true }, { path: 'cursor', title: 'Next page', widget: 'text' }] },
   },
   {
     ...base, id: 'machines.storage.size.refresh', approval: {result: 'required'}, title: 'Measure Happier storage again',
@@ -208,7 +208,7 @@ function createMachineStorageActionSpecs() {
     inputSchema: MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.size.refresh'], outputSchema: MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS['machines.storage.size.refresh'],
     invocationServerIdForInput: actionInputServerId(MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.size.refresh'], input => input.serverId),
     cli: { acceptsServerId: true as const, commands: [{ path: ['machines', 'storage', 'size', 'refresh'], visibility: 'canonical' }] },
-    inputHints: { fields: [...fields, { path: 'categoryId', title: 'Category', widget: 'text' }] },
+    inputHints: { description: 'Measures Happier’s storage again, for one kind or for all of them.', fields: [...fields, { path: 'categoryId', title: 'Category', widget: 'text' }] },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[];
 }

@@ -1,5 +1,6 @@
 import { seedInputByFieldHints } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
+import type { InstalledVercelGrant } from '@/sync/api/deployments/installedVercelGrant';
 import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import type { DeploymentRuntimeTargetV1, DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
@@ -63,6 +64,7 @@ export type DeploymentPlatformTarget = Readonly<{
   /** The plugin's dated plan facts, printed as declared (Protocol DeploymentTargetPlanV1). */
   plans?: DeploymentRuntimeTargetV1['plans'];
   runtimeLogs?: true;
+  findPreview?: true;
   logFollow?: false;
   generatedDomains?: true;
   gitSource?: DeploymentRuntimeTargetV1['gitSource'];
@@ -192,6 +194,7 @@ export function readDeploymentPlatformTargets(
               ...(normalized.generatedDomains ? { generatedDomains: true as const } : {}),
               ...(normalized.logFollow === false ? { logFollow: false as const } : {}),
               ...(normalized.actions.rollback ? { rollback: true as const } : {}),
+              ...(normalized.actions.findPreview ? { findPreview: true as const } : {}),
             } : {};
           })(),
           ...(record(target.actions) && text(target.actions.teardown) ? { teardown: true as const,
@@ -291,7 +294,7 @@ export function buildPlatformTargetDraft(
  * or a reviewed create intent with its own retry key. The draft links it once Create has made the Environment.
  */
 export type PreparedPlatformTargetLink =
-  | Readonly<{ kind: 'existing'; provider: DeploymentTargetLinkProviderContentV1; reviewNotice: string | null }>
+  | Readonly<{ kind: 'existing'; provider: DeploymentTargetLinkProviderContentV1; reviewNotice: string | null; grant?: InstalledVercelGrant }>
   | Readonly<{ kind: 'create'; requestKey: string; providerCreate: PlatformTargetProviderCreate; reviewNotice: string | null;
       reviewRuntime?: PlatformTargetReviewRuntime & Readonly<{ machineName: string }> }>;
 

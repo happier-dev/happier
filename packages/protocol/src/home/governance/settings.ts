@@ -71,6 +71,8 @@ export const HomeSettingEntryV1Schema = lazyZodSchema(() => z.strictObject({
   apply: HomeSettingApplyV1Schema,
   /** Present for secret entries only. */
   secretSet: z.optional(z.boolean()),
+  /** Home's recorded certificate source or format when the deployment sets the effective value. */
+  recordedMappingValue: z.optional(z.string()),
   /** Present for read-only (`bootstrap`) entries: why the console cannot change the key. */
   readOnlyReason: z.optional(z.string().check(z.minLength(1))),
   /** The entry's registry declaration (additive; always sent by current servers). */
@@ -107,6 +109,8 @@ export const HomeSettingsProjectionV1Schema = lazyZodSchema(() => z.strictObject
    * the Home has no public server URL to derive it from.
    */
   githubOAuthCallbackUrl: z.optional(z.string().check(z.minLength(1))),
+  /** Running configuration warning shown only to the Home owner. */
+  configurationWarning: z.optional(z.literal('server_sample_master_secret')),
 }));
 
 export type HomeSettingsProjectionV1 = z.infer<typeof HomeSettingsProjectionV1Schema>;
@@ -133,9 +137,32 @@ export const HomeSettingsSetInputV1Schema = lazyZodSchema(() => z.strictObject({
    * cannot be combined with `values` or `secrets`. Additive.
    */
   discardPendingRestart: z.optional(z.literal(true)),
+  mtlsMappingConfirmation: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
+  mtlsMappingCursor: z.optional(z.string().check(z.minLength(1))),
 }));
 
 export type HomeSettingsSetInputV1 = z.infer<typeof HomeSettingsSetInputV1Schema>;
+
+export const HomeMtlsMappingReviewV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('home_mtls_mapping_review'),
+  confirmation: z.nullable(z.string().check(z.regex(/^[0-9a-f]{64}$/))),
+  impact: z.strictObject({
+    counts: z.strictObject({
+      automatic: z.number().check(z.int(), z.minimum(0)),
+      needsAttention: z.number().check(z.int(), z.minimum(0)),
+      blocked: z.number().check(z.int(), z.minimum(0)),
+    }),
+    items: z.array(z.strictObject({
+      accountId: z.string().check(z.minLength(1)),
+      displayName: z.nullable(z.string()),
+      status: z.enum(['automatic', 'needs_attention', 'blocked']),
+      reason: z.nullable(z.enum(['relink_required', 'collision', 'last_login', 'team_required'])),
+    })),
+    teamRequiresCertificate: z.optional(z.literal(true)),
+    nextCursor: z.nullable(z.string()),
+  }),
+}));
+export type HomeMtlsMappingReviewV1 = z.infer<typeof HomeMtlsMappingReviewV1Schema>;
 
 export const HomeSettingsInvalidReasonV1Schema = lazyZodSchema(() => z.enum([
   'invalid_type',
@@ -195,3 +222,18 @@ export const HomeMailDeliveryTestResultV1Schema = lazyZodSchema(() => z.discrimi
 ]));
 
 export type HomeMailDeliveryTestResultV1 = z.infer<typeof HomeMailDeliveryTestResultV1Schema>;
+
+/** Test the saved setup on the request carrying the operator's certificate. */
+export const HomeMtlsTestInputV1Schema = lazyZodSchema(() => z.strictObject({}));
+export const HomeMtlsTestResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('recognized'),
+    identity: z.strictObject({ displayName: z.nullable(z.string()) }),
+    eligibility: z.enum(['existing', 'would_provision', 'invitation_required']),
+  }),
+  z.strictObject({
+    status: z.literal('unavailable'),
+    reason: z.enum(['setup_required', 'restart_required', 'connection_required', 'certificate_required', 'not_eligible']),
+  }),
+]));
+export type HomeMtlsTestResultV1 = z.infer<typeof HomeMtlsTestResultV1Schema>;

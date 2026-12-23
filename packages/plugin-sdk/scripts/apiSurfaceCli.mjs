@@ -7,7 +7,7 @@ import {
   unlink,
   writeFile,
 } from 'node:fs/promises';
-import { builtinModules } from 'node:module';
+import { builtinModules, findPackageJSON } from 'node:module';
 import {
   basename,
   dirname,
@@ -796,6 +796,7 @@ async function readResolvedSourceModule({
     contents: await readFile(absolutePath, 'utf8'),
     logicalRoot,
     physicalRoot,
+    displayPrefix,
   });
 }
 
@@ -830,26 +831,30 @@ async function findRuntimePackage({
   }
 }
 
-async function resolveBarePackageRuntimeSource({
+async function resolvePackageRuntimeSource({
   moduleSpecifier,
   realm,
   resolutionCondition,
   importer,
   workspaceContext,
 }) {
+  const packageImport = moduleSpecifier.startsWith('#');
   const dependencyName = packageNameFromBareSpecifier(moduleSpecifier);
-  if (!dependencyName) {
+  if (!packageImport && !dependencyName) {
     throw new Error(
       `API surface ${realm} value closure cannot classify runtime import ${moduleSpecifier} from ${importer.sourceModule}`,
     );
   }
-  const exportKey = packageExportKey(dependencyName, moduleSpecifier);
-  if (!exportKey) {
+  const exportKey = dependencyName && packageExportKey(dependencyName, moduleSpecifier);
+  if (!packageImport && !exportKey) {
     throw new Error(
       `API surface ${realm} value closure cannot classify runtime package import ${moduleSpecifier}`,
     );
   }
-  const runtimePackage = await findRuntimePackage({
+  const runtimePackage = packageImport ? {
+    physicalPackageRoot: importer.physicalRoot,
+    preferWorkspaceSource: false,
+  } : await findRuntimePackage({
     dependencyName,
     importer,
     workspaceContext,
@@ -859,26 +864,28 @@ async function resolveBarePackageRuntimeSource({
       `API surface ${realm} value closure cannot resolve runtime package ${moduleSpecifier} from ${importer.sourceModule}`,
     );
   }
-  const packageJsonPath = join(runtimePackage.physicalPackageRoot, 'package.json');
-  const packageJson = await readJson(packageJsonPath, `API surface runtime package ${dependencyName}`);
-  if (packageJson.name !== dependencyName) {
+  const packageJsonPath = packageImport
+    ? findPackageJSON(pathToFileURL(importer.physicalPath))
+    : join(runtimePackage.physicalPackageRoot, 'package.json');
+  if (!packageJsonPath || !isWithinPackageRoot(runtimePackage.physicalPackageRoot, packageJsonPath)) {
+    throw new Error(`API surface ${realm} value closure cannot resolve package scope for ${moduleSpecifier} from ${importer.sourceModule}`);
+  }
+  const packageJson = await readJson(packageJsonPath, `API surface runtime package ${dependencyName ?? importer.sourceModule}`);
+  if (!packageImport && packageJson.name !== dependencyName) {
     throw new Error(
       `API surface runtime package ${dependencyName} resolves to package ${String(packageJson.name)}`,
     );
   }
-  const runtimeTarget = packageRuntimeExportTarget(
-    packageJson,
-    exportKey,
-    realm,
-    resolutionCondition,
-  );
+  const runtimeTarget = packageImport
+    ? selectConditionalExportTarget(packageJson.imports?.[moduleSpecifier], realm, resolutionCondition)
+    : packageRuntimeExportTarget(packageJson, exportKey, realm, resolutionCondition);
   if (!runtimeTarget) {
     throw new Error(
-      `API surface ${realm} value closure cannot resolve runtime package export ${moduleSpecifier}`,
+      `API surface ${realm} value closure cannot resolve runtime package ${packageImport ? 'import' : 'export'} ${moduleSpecifier}`,
     );
   }
   for (const candidatePath of runtimeSourceCandidates(
-    runtimePackage.physicalPackageRoot,
+    dirname(packageJsonPath),
     runtimeTarget,
     { preferWorkspaceSource: runtimePackage.preferWorkspaceSource },
   )) {
@@ -886,7 +893,7 @@ async function resolveBarePackageRuntimeSource({
       absolutePath: candidatePath,
       logicalRoot: runtimePackage.physicalPackageRoot,
       physicalRoot: runtimePackage.physicalPackageRoot,
-      displayPrefix: dependencyName,
+      displayPrefix: dependencyName ?? importer.displayPrefix,
     });
     if (source) return source;
   }
@@ -943,9 +950,7 @@ async function resolveRealmRelativeEdge({
       absolutePath: candidatePath,
       logicalRoot: importer.logicalRoot,
       physicalRoot: importer.physicalRoot,
-      displayPrefix: importer.sourceModule.startsWith('@')
-        ? importer.sourceModule.split('/').slice(0, 2).join('/')
-        : '',
+      displayPrefix: importer.displayPrefix,
     });
     if (source) return Object.freeze({ source });
   }
@@ -1068,7 +1073,7 @@ async function assertInventoryValueRealmClosures({
               }
               edge = Object.freeze({ entrypoint: targetEntrypoint });
             } else {
-              const packageSource = await resolveBarePackageRuntimeSource({
+              const packageSource = await resolvePackageRuntimeSource({
                 moduleSpecifier,
                 realm: closureRealm,
                 resolutionCondition,

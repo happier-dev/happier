@@ -23,6 +23,7 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 import { HEADER_BAND_IDENTITY_MARK_PX, HEADER_BAND_SUBTITLE_TEXT, HEADER_BAND_TITLE_TEXT } from '@/components/ui/layout/headerBand';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { PaneMainBody } from '@/components/ui/panels/paneMainComposerAnchor';
+import { TitleText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Typography } from '@/constants/Typography';
@@ -187,9 +188,7 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
                     {props.lineage}
                     {props.taskSession ? <SessionHeaderTaskLinks folded={tasksFolded} onWidth={reportTaskChips} /> : null}
                     {props.titleAccessory ? <SessionHeaderRoleSlot>{props.titleAccessory}</SessionHeaderRoleSlot> : null}
-                    {props.badges?.map((badge, index) => (
-                        <SessionHeaderBadge key={`${badge}:${index}`} label={badge} index={index} />
-                    ))}
+                    {props.badges?.length ? <SessionHeaderBadges labels={props.badges} /> : null}
                 </SessionScreenTestIdView>
             ) : undefined}
             actions={editing.draft === null ? actions : undefined}
@@ -216,11 +215,19 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
     );
 });
 
+/** The storage fact keeps its full name. The lower-priority Agent fact folds with the band's controls. */
+function SessionHeaderBadges({ labels }: Readonly<{ labels: readonly string[] }>) {
+    const compact = useDetailsTabHeaderActionsCompact();
+    return (compact ? labels.slice(0, 1) : labels).map((label, index) => (
+        <SessionHeaderBadge key={`${label}:${index}`} label={label} index={index} />
+    ));
+}
+
 /** A header badge; its test ID follows screen focus here, so the header does not render for it. */
 function SessionHeaderBadge(props: Readonly<{ label: string; index: number }>) {
     const { theme } = useUnistyles();
     return <StatusPill variant="neutral" chrome="plain" hideDot foregroundColor={theme.colors.text.secondary}
-        label={props.label} labelVariant="phrase" labelNumberOfLines={1}
+        label={props.label} labelVariant="phrase" labelNumberOfLines={1} style={styles.wholeBadge}
         testID={useOptionalSessionScreenTestId(`session-header-badge:${props.index}`)} />;
 }
 
@@ -243,10 +250,10 @@ function SessionHeaderTitle(props: Readonly<{
     const { theme } = useUnistyles();
     const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const titleText = (hovered: boolean) => (
-        <Text dataSet={themeSurfaceDataSet('chat-header', 'title', 'default')}
+        <TitleText dataSet={themeSurfaceDataSet('chat-header', 'title', 'default')}
             numberOfLines={1} ellipsizeMode="tail"
             style={[styles.title, hovered ? styles.titleHovered : null,
-                themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'chat-header', part: 'title' } : undefined)]}>{props.title}</Text>
+                themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'chat-header', part: 'title' } : undefined)]}>{props.title}</TitleText>
     );
     return (
         <View style={styles.titleRow} testID="session-header-title-row" onLayout={props.onRowWidth ? (event: LayoutChangeEvent) => {
@@ -434,6 +441,9 @@ const styles = StyleSheet.create((theme) => ({
         gap: theme.space.s6,
         flexShrink: 1,
         minWidth: 0,
+    },
+    wholeBadge: {
+        flexShrink: 0,
     },
     subtitle: {
         ...HEADER_BAND_SUBTITLE_TEXT,

@@ -26,7 +26,7 @@ import { confirmLocallyConsumedPrompt, observeLocalSpecialCommandSettlement } fr
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { resolveAppendSystemPromptModeOverride } from '@/agent/runtime/permissions/appendSystemPrompt';
 import { resolveProviderPromptWithReplaySeed } from '@/agent/runtime/replaySeed/replaySeedV1';
-import type { DurableProviderInputAcceptanceV1 } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { DurableProviderInputAcceptanceV1 } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { isNextTurnContextQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
 import type {
   ReplaySeedSettlement,
@@ -42,7 +42,7 @@ import type {
   PermissionModeQueuedPromptMode,
 } from '@/agent/runtime/permissions/queuedPrompt';
 import { prepareSessionInputForProviderDispatch, renderSessionInputProviderPrompt, resolveSessionInputForProviderDispatch, readStructuredInputPreparationFailure, type SessionInputDispatchServices } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
-import type { RuntimeTurnPromptMeta } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { HostPreparedContext } from '@/agent/runtime/session/contextOnly/hostContextOnlyInput';
 import type { SessionProviderInputConsumer } from '@/api/session/sessionClientPort';
 import type { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
@@ -264,7 +264,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         reason,
       });
     };
-    const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(message.meta, 'stored');
+    const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(message.meta, 'stored',
+      receipt.success ? receipt.data : undefined);
     const resolvedMode = resolvePermissionModeForQueueingUserMessage({
       currentPermissionMode: opts.getCurrentPermissionMode(),
       messagePermissionModeRaw: message.meta?.permissionMode,

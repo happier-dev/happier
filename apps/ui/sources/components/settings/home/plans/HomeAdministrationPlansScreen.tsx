@@ -10,6 +10,8 @@ import {
   type PlanLimitMatrixColumn,
 } from '@/components/plans/PlanLimitMatrix';
 import { planFacts } from '@/components/plans/planSurfaceCopy';
+import { useNavigation } from '@/components/appShell/workspace/destinationRoute';
+import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { HomeAdministrationSection } from '@/components/settings/home/governance/HomeAdministrationSection';
 import type { HomeAdministrationContext } from '@/components/settings/home/governance/homeAdministrationContext';
 import { isHomeConsoleDestinationAvailable } from '@/components/settings/home/governance/homeConsoleDestinations';
@@ -203,6 +205,9 @@ function PlansEditor(
     setRejected(null);
     setDraft(EMPTY_HOME_PLANS_DRAFT);
   }, []);
+  const navigation = useNavigation();
+  const dirty = staged !== null && (staged.count > 0 || staged.invalid !== null);
+  useUnsavedDraftNavigationGuard({ navigation, isDirty: dirty, onDiscard: discard, tag: 'HomeAdministrationPlansScreen.beforeRemove' });
   const resetAll = React.useCallback(() => {
     setRejected(null);
     setDraft((current) => ({ ...current, resetAll: true }));
@@ -286,7 +291,7 @@ function PlansEditor(
         phone ? {} : { actions: resetAllButton(context) ?? undefined }
       }
       pinnedBar={(context) =>
-        staged && (staged.count > 0 || staged.invalid) ? (
+        staged && dirty ? (
           <PlansStagedBar
             phone={phone}
             title={

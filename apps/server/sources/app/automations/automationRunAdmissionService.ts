@@ -2,13 +2,13 @@ import type { Prisma } from "@prisma/client";
 import { prismaRuntime } from "@/storage/prisma";
 import { randomUUID } from "node:crypto";
 import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readRestrictedDriveTargetsInTx } from '../machines/machineDriveReach';
-import { AutomationRunCauseSchema, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
+import { AutomationRunAdmissionCauseSchema, type AutomationRunAdmissionCause, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { readCloudSocialScheduledPostIds } from './automationCloudSocialTarget';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { deriveAutomationManualOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
+import { normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
 import { StoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { automationRunExecutionTargetTypeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -35,10 +35,20 @@ import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWork
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
+import { preparePlainCloudWorkflowRun } from '@/app/workflows/settleCloudWorkflowTemplateOutput';
+import { freezeCloudGrowthLearningOccurrence } from '@/app/growth/verifiedCloudGrowthJobs';
 import { isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
 import { StoredCloudMediaHandoffsSchema } from './automationCloudMediaHandoffs';
-import { admitAutomationConcurrentRunInTx, admitHostedIngressEventInTx } from "@/app/plans/accountPlanEntitlement";
-import { validateAutomationStoredContentEnvelopeOuterForMode } from "./automationStoredContentRead";
+import {
+    admitAutomationConcurrentRunInTx,
+    admitHostedIngressEventInTx,
+    HostedGrowthPlacementPlanError,
+    requireHostedGrowthPlacementPlanInTx,
+} from "@/app/plans/accountPlanEntitlement";
+import {
+    readRetainedAutomationRunExecutionInputForWorkflowAdmission,
+    validateAutomationStoredContentEnvelopeOuterForMode,
+} from "./automationStoredContentRead";
 import {
     resolveAutomationRecipeFeaturePolicy,
     type AutomationRecipeFeaturePolicy,
@@ -50,6 +60,7 @@ import {
     type AutomationActionTriggerColumns,
 } from "./automationActionTriggerConfiguration";
 import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/portableQueryChunks";
+import { invalidateHostedSavedQueryEditsInTx } from "@/app/dataViews/hostedSavedQueryConsent";
 import { automationPullRequestWatchDeadlineId, isPullRequestWatchDeadlineId } from "./automationPullRequestWatch";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { matchScopedAutomationConversationTriggersBatchTx } from "./automationConversationTargetVerificationService";
@@ -58,8 +69,10 @@ import type { WorkflowOverlapAdmissionResultV1 } from "@/app/workflows/workflowP
 import {
     decodeAutomationRunCause,
     encodeAutomationRunCause,
+    isAutomationCauseRow,
     projectAutomationOriginRun,
     retainedV2OriginKindForRun,
+    type CauseRow,
 } from "./automationRunCauseCodec";
 import {
     type AutomationRunItem,
@@ -365,17 +378,18 @@ type QualifyNewAutomationRuns = (
 
 type PreparedAutomationRunAdmission = Readonly<{
     request: AutomationRunAdmissionRequest;
-    cause: AutomationRunCause;
+    cause: AutomationRunAdmissionCause;
     executionInputEnvelope: string | null;
     triggerDefinitionEnvelope: string | null;
     workflowDefinitionEnvelope: string | null;
-    frozenTemplateCiphertext: string | null;
+    cloudLearning?: NonNullable<Awaited<ReturnType<typeof freezeCloudGrowthLearningOccurrence>>>;
     automation: Omit<AutomationAdmissionDefinition, 'assignments'> & Readonly<{
         assignments: readonly Readonly<{ machineId: string; priority: number; admittedMachineRole?: MachineAccessRoleV1;
             machine: Readonly<{ accountId: string; installationId: string | null }> }>[];
     }>;
     presetTarget?: AdmittedManagedPresetTarget;
-    terminal: { state: "skipped"; errorCode: "bot_paused" | "no_work" | "overlap_coalesced" | "source_unavailable" }
+    terminal: { state: "skipped"; errorCode: "bot_paused" | "no_work" | "overlap_coalesced" | "source_unavailable"
+        | HostedGrowthPlacementPlanError['code'] }
         | { state: "missed"; errorCode: "machine_offline" | "machine_presence_at_due_unavailable" }
         | { state: "failed"; errorCode: "data_view_revision_invalidated" }
         | null;
@@ -464,7 +478,7 @@ export function freezeAutomationRunInput(params: Readonly<{
     triggerEvidenceEnvelope: string | null | undefined;
     recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
     parsedTemplate?: ParsedAutomationTemplate;
-}>): Readonly<{ kind: "available"; executionInputEnvelope: string; workflowDefinitionEnvelope: string | null; frozenTemplateCiphertext: string | null }>
+}>): Readonly<{ kind: "available"; executionInputEnvelope: string; workflowDefinitionEnvelope: string | null }>
     | Readonly<{ kind: "ineligible"; reason: "definitionInvalid" | "featureDisabled" }> {
     const automation = params.definition;
     const cause = params.cause;
@@ -489,8 +503,7 @@ export function freezeAutomationRunInput(params: Readonly<{
             assignmentMachineIds: [...params.assignmentMachineIds],
         });
         return frozen.kind === "available"
-            ? { kind: "available", executionInputEnvelope: frozen.serialized, workflowDefinitionEnvelope: null,
-                frozenTemplateCiphertext: executionRecipe.template.t === "encrypted" ? executionRecipe.template.c : null }
+            ? { kind: "available", executionInputEnvelope: frozen.serialized, workflowDefinitionEnvelope: null }
             : { kind: "ineligible", reason: "definitionInvalid" };
     }
     const workflowRecipe = params.parsedTemplate !== undefined
@@ -509,8 +522,7 @@ export function freezeAutomationRunInput(params: Readonly<{
             || !triggerEvidenceMatchesCause(cause, triggerEvidence)
         ) return { kind: "ineligible", reason: "definitionInvalid" };
         const workflowDefinitionEnvelope = createCanonicalJsonSigningInput(workflowRecipe.workflow);
-        return { kind: "available", executionInputEnvelope: workflowDefinitionEnvelope, workflowDefinitionEnvelope,
-            frozenTemplateCiphertext: workflowRecipe.workflow.t === "encrypted" ? workflowRecipe.workflow.c : null };
+        return { kind: "available", executionInputEnvelope: workflowDefinitionEnvelope, workflowDefinitionEnvelope };
     }
     const legacyCause = cause.kind === "manual" || (cause.kind === "trigger" && cause.triggerKind === "schedule");
     let legacyTemplate: unknown;
@@ -535,14 +547,50 @@ export function freezeAutomationRunInput(params: Readonly<{
             origin,
         })),
         workflowDefinitionEnvelope: null,
-        frozenTemplateCiphertext: retainedTemplate.envelope.kind === AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND
-            ? retainedTemplate.envelope.payloadCiphertext : null,
     };
+}
+
+/** Prepares first-freeze bytes; only the existing claim CAS may commit them. */
+export async function prepareUnstartedPredecessorInputTx(tx: Tx, params: Readonly<{
+    accountId: string;
+    candidate: CauseRow & Readonly<{ automationId: string | null }>;
+    accountMode: "plain" | "e2ee";
+    assignmentMachineIds: readonly string[];
+    recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
+}>) {
+    const candidate = params.candidate;
+    if (!isAutomationCauseRow(candidate)) return null;
+    const cause = decodeAutomationRunCause(candidate);
+    if (!cause) return null;
+    const definition = await tx.automation.findFirst({
+        where: { id: candidate.automationId, accountId: params.accountId },
+        select: { targetType: true, templateVersion: true, templateCiphertext: true },
+    });
+    if (!definition) return null;
+    const frozen = freezeAutomationRunInput({
+        definition,
+        cause,
+        assignmentMachineIds: params.assignmentMachineIds,
+        triggerEvidenceEnvelope: null,
+        recipeFeaturePolicy: params.recipeFeaturePolicy,
+    });
+    if (frozen.kind !== "available") return null;
+    if (frozen.workflowDefinitionEnvelope !== null) {
+        const definition = validateAutomationStoredContentEnvelopeOuterForMode({
+            raw: frozen.workflowDefinitionEnvelope, mode: params.accountMode,
+        });
+        return definition.kind === "available" ? { ...frozen, predecessorInput: null } : null;
+    }
+    const predecessorInput = readRetainedAutomationRunExecutionInputForWorkflowAdmission({
+        raw: frozen.executionInputEnvelope, mode: params.accountMode,
+        retainedV2OriginKind: retainedV2OriginKindForRun(candidate),
+    });
+    return predecessorInput ? { ...frozen, predecessorInput } : null;
 }
 
 function prepareAutomationRunAdmission(params: Readonly<{
     request: AutomationRunAdmissionRequest;
-    cause: AutomationRunCause;
+    cause: AutomationRunAdmissionCause;
     automationsById: ReadonlyMap<string, AutomationAdmissionDefinition>;
     triggersById: ReadonlyMap<string, AutomationAdmissionTrigger>;
     recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
@@ -554,6 +602,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     parsedTemplate?: ParsedAutomationTemplate;
     presetPlacement?: Readonly<{ kind: "admitted"; target: AdmittedManagedPresetTarget }
         | { kind: "unavailable"; reason: AutomationRunAdmissionIneligibleReason }>;
+    cloudLearning: NonNullable<Awaited<ReturnType<typeof freezeCloudGrowthLearningOccurrence>>> | undefined;
     cloudPlacementRefusal: 'target_unavailable' | 'data_view_revision_invalidated' | typeof HOSTED_SQL_CONCURRENCY_UNAVAILABLE | null;
 }>): PreparedAutomationRunAdmissionResult {
     const cause = params.cause;
@@ -592,6 +641,12 @@ function prepareAutomationRunAdmission(params: Readonly<{
         } else if ((cause.kind !== 'trigger' || cause.triggerKind !== 'schedule')
             && !(automation.cloudJobKind === 'social_publish' && cause.kind === 'manual')) {
             return { kind: 'ineligible', reason: 'definitionInvalid' };
+        } else if (automation.cloudJobKind === 'workflow_template') {
+            if (!params.cloudLearning || params.cloudLearning.target.siteId !== automation.cloudSiteId
+                || automation.cloudScheduledPostId !== null || automation.cloudTeamId !== null
+                || automation.cloudDataViewId !== null || automation.cloudDataViewRevision !== null) {
+                return { kind: 'ineligible', reason: 'definitionInvalid' };
+            }
         } else if (automation.cloudJobKind === 'gsc_sync') {
             const target = AutomationCloudGscTargetSchema.safeParse(automation.cloudGrowthTarget);
             if (!isVerifiedCloudGrowthJobKind(automation.cloudJobKind) || !target.success
@@ -728,7 +783,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
         }
     }
 
-    const frozen = cloud ? { kind: 'available' as const, executionInputEnvelope: null, workflowDefinitionEnvelope: null, frozenTemplateCiphertext: null }
+    const frozen = cloud ? { kind: 'available' as const, executionInputEnvelope: null, workflowDefinitionEnvelope: null }
         : freezeAutomationRunInput({
         definition: automation,
         cause,
@@ -753,9 +808,9 @@ function prepareAutomationRunAdmission(params: Readonly<{
                 ? params.triggersById.get(sourceTriggerId)?.definitionEnvelope ?? null
                 : null,
             workflowDefinitionEnvelope: frozen.workflowDefinitionEnvelope,
-            frozenTemplateCiphertext: frozen.frozenTemplateCiphertext,
             automation: { ...admissionAutomation, cloudScheduledPostId: socialPost,
                 cloudMediaHandoffs: cloudMedia, cloudGrowthTarget: socialTargets },
+            ...(params.cloudLearning ? { cloudLearning: params.cloudLearning } : {}),
             ...(usePresetTarget && admittedPreset ? { presetTarget: admittedPreset } : {}),
             terminal: botPaused ? { state: "skipped", errorCode: "bot_paused" }
                 : terminalSkippedReason ? { state: "skipped", errorCode: terminalSkippedReason }
@@ -770,6 +825,7 @@ type AutomationRunBatchAdmissionCache = {
     accountFence?: Awaited<ReturnType<typeof acquireAccountEncryptionTransitionFenceInTx>>;
     homeEffectiveEnv?: NodeJS.ProcessEnv;
     concurrentRunUnlimited?: boolean;
+    cloudLearningPlanRefusal?: HostedGrowthPlacementPlanError['code'] | null;
 };
 
 async function insertPreparedAutomationRunTx(params: Readonly<{
@@ -778,7 +834,24 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     admission: PreparedAutomationRunAdmission;
     batchCache?: AutomationRunBatchAdmissionCache;
 }>): Promise<AutomationRunAdmissionResult> {
-    const { request, cause, workflowDefinitionEnvelope, automation, presetTarget, terminal } = params.admission;
+    const { request, cause, workflowDefinitionEnvelope, automation, presetTarget } = params.admission;
+    let { terminal } = params.admission;
+    if (terminal === null && automation.cloudJobKind === 'workflow_template') {
+        // New Cloud Learning occurrences in this Account batch share the plan decision.
+        let refusal = params.batchCache?.cloudLearningPlanRefusal;
+        if (refusal === undefined) {
+            const env = params.batchCache?.homeEffectiveEnv ?? await readHomeEffectiveEnv({ tx: params.tx });
+            refusal = await requireHostedGrowthPlacementPlanInTx(params.tx, params.accountId, env).then(
+                () => null,
+                (error: unknown) => {
+                    if (error instanceof HostedGrowthPlacementPlanError) return error.code;
+                    throw error;
+                },
+            );
+            if (params.batchCache) params.batchCache.cloudLearningPlanRefusal = refusal;
+        }
+        if (refusal !== null) terminal = { state: 'skipped', errorCode: refusal };
+    }
     const botPaused = terminal?.state === 'skipped';
     const executionInputEnvelope = botPaused ? null : params.admission.executionInputEnvelope;
     const triggerId = cause.kind === "manual" ? undefined : cause.triggerId;
@@ -805,24 +878,32 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         && arm.accountId === params.accountId && arm.automationId === automation.id && arm.templateVersion === automation.templateVersion
         && arm.triggerId === cause.triggerId && arm.trigger.schedule.kind === 'once'
         && arm.trigger.schedule.scheduledAt === cause.evidence.scheduledFor ? arm.runId : null;
-    const runId = pinnedRunId ?? (!botPaused && request.replyHandoff ? randomUUID() : null);
+    const cloudLearning = !terminal ? params.admission.cloudLearning : undefined;
+    const runId = pinnedRunId ?? (cloudLearning || (!botPaused && request.replyHandoff) ? randomUUID() : null);
     const workflowSource = parseWorkflowDefinitionRefV1(automation.workflowDefinitionId);
-    const workflowCustodyState = !botPaused && workflowDefinitionEnvelope !== null
+    let workflowCustodyState = !botPaused && workflowDefinitionEnvelope !== null
         ? (terminal ? "settled" : "pending")
         : null;
-    if (workflowCustodyState !== null && workflowDefinitionEnvelope !== null) {
+    let cloudWorkflow: ReturnType<typeof preparePlainCloudWorkflowRun> | undefined;
+    if (workflowCustodyState !== null || cloudLearning) {
         const fence = params.batchCache?.accountFence
             ?? await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, "content");
         if (params.batchCache) params.batchCache.accountFence = fence;
         if (fence.status !== "ready") {
             throw new WorkflowRunServiceError("content_unavailable");
         }
-        const definitionOuter = validateAutomationStoredContentEnvelopeOuterForMode({
-            raw: workflowDefinitionEnvelope,
-            mode: fence.account.currentness.encryptionMode,
-        });
-        if (definitionOuter.kind !== "available") {
-            throw new WorkflowRunServiceError(definitionOuter.kind === "modeMismatch" ? "content_unavailable" : "invalid_input");
+        if (workflowDefinitionEnvelope !== null) {
+            const definitionOuter = validateAutomationStoredContentEnvelopeOuterForMode({
+                raw: workflowDefinitionEnvelope,
+                mode: fence.account.currentness.encryptionMode,
+            });
+            if (definitionOuter.kind !== "available") {
+                throw new WorkflowRunServiceError(definitionOuter.kind === "modeMismatch" ? "content_unavailable" : "invalid_input");
+            }
+        } else if (cloudLearning && runId && fence.account.currentness.encryptionMode === 'plain') {
+            cloudWorkflow = preparePlainCloudWorkflowRun({ accountId: params.accountId, runId,
+                acceptedSnapshot: cloudLearning.accepted });
+            workflowCustodyState = 'settled';
         }
     }
     if (!terminal) {
@@ -862,13 +943,15 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             cloudScheduledPostId: automation.cloudScheduledPostId,
             cloudTeamId: automation.cloudTeamId,
             cloudMediaHandoffs: automation.cloudMediaHandoffs ?? prismaRuntime.DbNull,
-            cloudGrowthTarget: automation.cloudGrowthTarget ?? prismaRuntime.DbNull,
+            cloudGrowthTarget: cloudLearning ?? automation.cloudGrowthTarget ?? prismaRuntime.DbNull,
+            ...cloudWorkflow,
             cloudDataViewId: automation.cloudDataViewId,
             cloudDataViewRevision: automation.cloudDataViewRevision,
             automationScopeCaptured: true,
             automationScopeSessionId: automation.scopeSessionId,
             accountId: params.accountId,
-            ...(workflowDefinitionEnvelope !== null ? {
+            linkedAccountId: params.accountId,
+            ...(workflowDefinitionEnvelope !== null || automation.cloudJobKind === 'workflow_template' ? {
                 originKind: "automation",
                 sourceArtifactId,
                 ...request.workflowSubject,
@@ -1052,7 +1135,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
     if (params.admissions.length === 0) return [];
     const parsedAdmissions = params.admissions.map((request) => ({
         request,
-        cause: AutomationRunCauseSchema.parse(request.cause),
+        cause: AutomationRunAdmissionCauseSchema.parse(request.cause),
     }));
     const supersededTriggerIds = parsedAdmissions.flatMap(({ request, cause }) => {
         if (cause.kind === 'manual' || !cause.triggerId || !replacesQueuedScopedOccurrences(request, cause)) {
@@ -1257,11 +1340,13 @@ export async function admitAutomationRunsTx(params: Readonly<{
     const dataViews = dataViewIds.length === 0 ? [] : await collectTxChunks(
         automationPortableQueryChunks({ values: dataViewIds, bindingsPerValue: 1, fixedBindings: 1 }),
         chunk => params.tx.dataView.findMany({ where: { id: { in: [...chunk] }, accountId: params.accountId },
-            select: { id: true, revision: true, sourceKind: true, invalidatedAt: true } }),
+            select: { id: true, revision: true, sourceKind: true, sourceRef: true, invalidatedAt: true } }),
     );
+    const editedDataViews = await invalidateHostedSavedQueryEditsInTx(params.tx, dataViews);
     const dataViewAdmissionsById = new Map(dataViews.map(view => [view.id, {
         revision: view.revision,
-        refusal: view.invalidatedAt !== null ? 'data_view_revision_invalidated' : readHostedDataViewAdmissionRefusal(view.sourceKind),
+        refusal: view.invalidatedAt !== null || editedDataViews.has(view.id)
+            ? 'data_view_revision_invalidated' : readHostedDataViewAdmissionRefusal(view.sourceKind),
     }] as const));
     const triggeredAutomationIds = new Set(eligibleAdmissions.flatMap(({ request, cause }) =>
         cause.kind === "manual" ? [] : [request.automationId]));
@@ -1395,6 +1480,10 @@ export async function admitAutomationRunsTx(params: Readonly<{
             presetPlacements.set(automationId, { kind: 'unavailable', reason: error.code });
         }
     }
+    const cloudLearningByAutomation = new Map(await Promise.all(automations
+        .filter(row => row.cloudJobKind === 'workflow_template')
+        .map(async row => [row.id, await freezeCloudGrowthLearningOccurrence({ automationId: row.id,
+            workflow: row.workflowDefinitionId, target: row.cloudGrowthTarget })] as const)));
     const prepared = placedAdmissions.map(({ request, cause, invocationPlacement }, index) => {
         const cloudAutomation = automationsById.get(request.automationId);
         const cloudSiteId = cloudAutomation?.cloudSiteId;
@@ -1416,8 +1505,10 @@ export async function admitAutomationRunsTx(params: Readonly<{
             pausedBotSessionIds,
             parsedTemplate: parsedTemplatesById.get(request.automationId),
             presetPlacement,
+            cloudLearning: cloudLearningByAutomation.get(request.automationId) ?? undefined,
             cloudPlacementRefusal: cloudSiteId
                 ? cloudPlacementReadyBySite.get(cloudSiteId) ? null : 'target_unavailable'
+                : cloudAutomation?.cloudJobKind === 'workflow_template' ? null
                 : dataViewAdmission && dataViewAdmission.revision === cloudAutomation?.cloudDataViewRevision
                     ? dataViewAdmission.refusal : 'target_unavailable',
         });
@@ -1434,11 +1525,9 @@ export async function admitAutomationRunsTx(params: Readonly<{
         if (params.shouldStop?.()) break;
         const { position } = placedAdmissions[index]!;
         if (result.kind === "prepared") {
-            const { request, cause, terminal, frozenTemplateCiphertext, workflowDefinitionEnvelope, executionInputEnvelope } = result.admission;
+            const { request, cause, terminal, workflowDefinitionEnvelope, executionInputEnvelope } = result.admission;
+            // A freeze copies the admitted definition. Only newly supplied content uses today's write rule.
             const writes: AccountScopedWrite[] = [];
-            if (terminal?.state !== "skipped" && frozenTemplateCiphertext !== null) {
-                writes.push({ kind: "automation_template_payload", ciphertext: frozenTemplateCiphertext });
-            }
             const occurrenceEvidence = readAdmissionCiphertext(request.triggerEvidenceEnvelope);
             if (occurrenceEvidence !== null) writes.push({ kind: "automation_trigger_evidence", ciphertext: occurrenceEvidence });
             if (terminal?.state !== "skipped") {

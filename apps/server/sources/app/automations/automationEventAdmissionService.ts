@@ -528,13 +528,16 @@ async function appendEvaluatedGroupDispositionsInTx(params: {
     observedAt: Date;
     evaluated: ReadonlyMap<number, EvaluatedTrigger>;
     results: readonly AutomationEventAdmitItemResultV1[];
+    sourceMachineId: string;
     entries?: AutomationTriggerDispositionWrite[];
 }): Promise<void> {
     const entries = params.entries ?? [];
     for (const [index, trigger] of params.evaluated) {
         collectTriggerDisposition(entries, trigger, params.results[index]!);
     }
-    await appendAutomationTriggerDispositionsInTx(params.tx, { accountId: params.accountId, observedAt: params.observedAt, entries });
+    await appendAutomationTriggerDispositionsInTx(params.tx, {
+        accountId: params.accountId, observedAt: params.observedAt, sourceMachineId: params.sourceMachineId, entries,
+    });
 }
 
 function assertAllResults(
@@ -1059,7 +1062,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             results,
         });
         await appendEvaluatedGroupDispositionsInTx({
-            tx, accountId: params.accountId, observedAt: now, evaluated, results: response.results,
+            tx, accountId: params.accountId, observedAt: now, evaluated, results: response.results, sourceMachineId: params.caller.machineId,
         });
         return response;
     }, { transactionClass: "automation-event-admit-encrypted" }));
@@ -1117,6 +1120,7 @@ async function admitVerifiedWebhookIngressEventInTx(params: Readonly<{
             verifierKind: true,
             deliveryIdentityDigest: true,
             targetPluginId: true,
+            targetMachineId: true,
             endpointWebhookContributionId: true,
             endpointHandlerActionId: true,
             endpointSourceInstanceId: true,
@@ -1310,7 +1314,9 @@ async function admitVerifiedWebhookIngressEventInTx(params: Readonly<{
             if (admitted.kind === "admitted") anyAdmitted = true;
             runIds.push(admitted.run.id);
         }
-        await appendAutomationTriggerDispositionsInTx(tx, { accountId, observedAt: now, entries });
+        await appendAutomationTriggerDispositionsInTx(tx, {
+            accountId, observedAt: now, entries, sourceMachineId: delivery.targetMachineId ?? undefined,
+        });
     }
 
     if (runIds.length === 0) {
@@ -1331,6 +1337,7 @@ async function admitVerifiedWebhookIngressEventInTx(params: Readonly<{
 
 export type VerifiedSep3415WebhookEventInputV1 = Readonly<{
     endpointId: string;
+    sourceMachineId?: string;
     sourceIdentity: string;
     routingSourceInstanceId: string;
     eventId: string;
@@ -1615,7 +1622,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
     }
 
     await appendAutomationTriggerDispositionsInTx(tx, {
-        accountId, observedAt: new Date(event.observationReceivedAt), entries,
+        accountId, observedAt: new Date(event.observationReceivedAt), entries, sourceMachineId: event.sourceMachineId,
     });
     if (runIds.length > 0 && firstOccurrenceKey !== null) {
         return {
@@ -2228,7 +2235,7 @@ export async function admitAutomationEventV1(
             results,
         });
         await appendEvaluatedGroupDispositionsInTx({
-            tx, accountId: params.accountId, observedAt: now, evaluated, results: response.results, entries,
+            tx, accountId: params.accountId, observedAt: now, evaluated, results: response.results, sourceMachineId: params.caller.machineId, entries,
         });
         return response;
     }, { transactionClass: "automation-event-admit" }));

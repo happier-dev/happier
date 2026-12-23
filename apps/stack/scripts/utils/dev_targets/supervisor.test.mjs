@@ -177,6 +177,52 @@ test(startsHome ? 'a split source reload waits for its Home before launching a s
 });
 }
 
+for (const existingServerUrl of ['https://external-home.example', undefined]) {
+test(existingServerUrl ? 'a placed daemon uses its external Home without a reverse tunnel'
+  : 'a placed daemon reaches the controller Server through a reverse tunnel', async t => {
+  const { root } = await createTempFixture(t, { prefix: 'hstack-placed-daemon-home-' });
+  const target = { name: 'daemon', platform: 'posix', ssh: 'daemon-ssh',
+    repoDir, cliHomeDir: join(root, 'daemon'), remoteServerPort: 4842 };
+  const spawned = [];
+  const commands = [];
+  const controller = await startStackDevTargets({
+    stackName: 'placed-daemon', stackBaseDir: root, sourceDir: repoDir, localServerPort: 4841,
+    existingServerUrl, canonicalServerUrl: existingServerUrl ?? 'http://127.0.0.1:4842',
+    sourceSnapshot: true, sourceUi: 'disabled',
+    targetPlans: [{ target, services: { daemon: true } }],
+    env: { HAPPIER_STACK_DAEMON_WAIT_FOR_AUTH: '1' },
+  }, {
+    runProcess: async ({ command, args }) => {
+      if (command === 'ssh') commands.push(args.at(-1));
+      return { code: 0 };
+    },
+    spawnProcess: input => {
+      spawned.push(input);
+      return { ...input, exitCode: null };
+    },
+    stopProcess: async child => { child.exitCode = 0; },
+    waitForProcess: async () => new Promise(() => {}),
+    waitForDaemonReady: async () => {},
+    logger: { error() {}, info() {} },
+  });
+  try {
+    assert.deepEqual(controller.targetFailures, []);
+    const worker = spawned.find(({ command, args }) => command === 'ssh' && !args.includes('-N'));
+    const workerServerUrl = worker?.args.at(-1).match(/--server-url=['"]*([^'"\s]+)/u)?.[1];
+    assert.equal(workerServerUrl, existingServerUrl ?? 'http://127.0.0.1:4842');
+
+    const reverse = spawned.find(({ command, args }) => command === 'ssh' && args.includes('-R'));
+    if (existingServerUrl) {
+      assert.equal(reverse, undefined);
+      assert.equal(commands.some(command => command.includes('/dev/tcp/127.0.0.1/4842')), false);
+    } else {
+      assert.ok(reverse?.args.includes('127.0.0.1:4842:127.0.0.1:4841'));
+      assert.ok(commands.some(command => command.includes('/dev/tcp/127.0.0.1/4842')));
+    }
+  } finally { await controller.close(); }
+});
+}
+
 test('signed-out source background startup returns before daemon preparation or readiness waits', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-signed-out-background-' });
   let daemonObservations = 0;
@@ -933,7 +979,7 @@ test(`source daemon tunnel failure waits for the local server and retries withou
 test('closing source daemon recovery cancels local server readiness without dispatching a worker', { timeout: 10_000 }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-source-tunnel-close-' });
   const target = { name: 'daemon', platform: 'posix', ssh: 'daemon-ssh', repoDir: '/remote/repo', cliHomeDir: '/remote/home' };
-  const tunnels = [];
+  const children = [];
   let observeServerWait;
   const waitingForServer = new Promise(resolve => { observeServerWait = resolve; });
   let readinessSignal;
@@ -945,11 +991,11 @@ test('closing source daemon recovery cancels local server readiness without disp
   }, {
     runProcess: async ({ command, args }) => {
       if (command === 'ssh' && String(args.at(-1)).includes('/dev/tcp/')) {
-        probes += 1; tunnels[0].exitCode = 1; return { code: 1 };
+        probes += 1; children.find(child => child.command === 'ssh').exitCode = 1; return { code: 1 };
       }
       return { code: 0 };
     },
-    spawnProcess: input => { const child = { ...input, exitCode: null }; if (input.command === 'ssh') tunnels.push(child); return child; },
+    spawnProcess: input => { const child = { ...input, exitCode: null }; children.push(child); return child; },
     stopProcess: async child => { child.exitCode = 0; },
     waitForProcess: async () => await new Promise(() => {}),
     waitForRetry: async () => { await new Promise(setImmediate); },
@@ -963,6 +1009,8 @@ test('closing source daemon recovery cancels local server readiness without disp
   assert.equal(readinessSignal.aborted, true);
   assert.equal(probes, 1);
   assert.equal(controller.workers.length, 0);
+  assert.equal(children.some(child => child.command === 'mutagen'), false, 'a source snapshot borrows sync without a competing monitor');
+  assert.ok(children.every(child => child.exitCode != null), 'shutdown must still release the tunnel');
 });
 
 test('source Expo retires its legacy remote Stack before dependency bootstrap and on close', async (t) => {
@@ -1328,17 +1376,19 @@ test('--no-daemon plans no daemon role for an inherited failed remote daemon', (
     [[target.name, false, false]]);
 });
 
-test('preserved remote daemon reconnects its original endpoint to a moved local server without replacing native custody', async t => {
+for (const daemonServerUrl of ['http://127.0.0.1:43001', 'https://external-home.example']) {
+test(daemonServerUrl.startsWith('https:') ? 'a preserved remote daemon keeps its external Home without a reverse tunnel'
+  : 'preserved remote daemon reconnects its original endpoint to a moved local server without replacing native custody', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-preserved-daemon-forward-' });
   const target = { name: 'linux3', platform: 'posix', ssh: 'linux3-ssh', repoDir: '/remote/repo', cliHomeDir: '/remote/home' };
   const children = [];
   const states = [];
   const commands = [];
   const statePath = join(root, 'stack.runtime.json');
-  await recordStackRuntimeStart(statePath, { stackName: 'agent-qa', ownerPid: null,
+  await writeFile(statePath, JSON.stringify({ stackName: 'agent-qa', ownerPid: null,
     placement: { daemon: target.name }, remoteTargets: { [target.name]: {
       services: { daemon: true }, status: 'running', serviceStatus: { daemon: 'running' },
-    } } });
+    } } }));
   const targetPlans = resolvePreservedDaemonTargetPlans({ targetPlans: [], targets: [target],
     runtimeState: await readStackRuntimeStateFile(statePath), daemonRequested: false });
   let running;
@@ -1354,7 +1404,7 @@ test('preserved remote daemon reconnects its original endpoint to a moved local 
         const remote = String(args.at(-1)); commands.push(remote);
         if (remote.includes('sourceRuntimeIdentities')) return { code: 0, out: JSON.stringify({
           sourceRuntimeIdentities: { daemon: { selected: 'preserved', loaded: 'preserved' } },
-          daemonServerUrl: 'http://127.0.0.1:43001',
+          daemonServerUrl,
         }) };
       }
       return { code: 0 };
@@ -1365,15 +1415,22 @@ test('preserved remote daemon reconnects its original endpoint to a moved local 
     waitForRetry: async () => new Promise(() => {}), logger: { error() {} },
   });
   try {
+    assert.deepEqual(controller.targetFailures, []);
     await ready;
     assert.equal(commands.some(command => command.includes('stack stop')), false, 'reconnect cannot retire the preserved daemon or its Sessions');
     assert.equal(controller.workers.length, 0, 'transport adoption must not launch a replacement native runner');
     const forward = children.find(child => child.command === 'ssh' && child.args.includes('-N'));
-    assert.ok(forward.args.includes('127.0.0.1:43001:127.0.0.1:41005'), 'the incumbent private URL must reach the new server port');
+    if (daemonServerUrl.startsWith('https:')) {
+      assert.equal(forward, undefined);
+      assert.equal(commands.some(command => command.includes('/dev/tcp/127.0.0.1/')), false);
+    } else {
+      assert.ok(forward?.args.includes('127.0.0.1:43001:127.0.0.1:41005'), 'the incumbent private URL must reach the new server port');
+    }
     assert.deepEqual(states.at(-1).sourceRuntimeIdentities.daemon, { selected: 'preserved', loaded: 'preserved' });
   } finally { await controller.close({ preserveDaemon: true }); }
   assert.equal(commands.some(command => command.includes('stack stop')), false, 'preserving a transport-only adoption releases only the local forward');
 });
+}
 
 for (const { daemonUsesCanonicalUrl, daemonReady, loseStopReceipt, name } of [
   { daemonUsesCanonicalUrl: true, name: 'canonical' },
@@ -2237,7 +2294,12 @@ test(`remote source preparation carries ${reportsTimes ? 'separate source times'
       return spawnProc(input.label, process.execPath, ['-e',
         `console.error('[source-bundle] phase=esbuild component=${component} elapsedMs=12');
         console.error('[source-author] phase=package package=fixture-author elapsedMs=4');
-        for (const line of ${JSON.stringify(lines)}) console.log(line); process.stdin.on('data', () => process.exit(0));`], input.env,
+        for (const line of ${JSON.stringify(lines)}) console.log(line);
+        process.stdin.on('data', () => {
+          console.log('[reload] PREPARED sourceTime server=2026-10-29T12:01:00Z rev server=${'a'.repeat(40)} overlay server=none');
+          process.exitCode = 0;
+          process.stdin.destroy();
+        });`], input.env,
         { onLine: input.onLine, stdio: ['pipe', 'pipe', 'pipe'], ownedProcessGroup: true, silent: true });
     },
   } });
@@ -2249,6 +2311,8 @@ test(`remote source preparation carries ${reportsTimes ? 'separate source times'
       assert.ok(diagnostics.includes(`[reload:${target.name}] [source-author] phase=package package=fixture-author elapsedMs=4`));
     }
     await prepared.activate();
+    assert.deepEqual(diagnostics.filter(line => line.includes('[reload] PREPARED')), [],
+      'only the controller renders the combined PREPARED receipt');
   } finally { await prepared.close(); }
   for (const upload of uploads) await assert.rejects(stat(upload.remotePath), { code: 'ENOENT' });
 });
@@ -2518,8 +2582,14 @@ test('controlled lifecycle fails closed before a worker starts when retained-dat
   }
 });
 
-for (const remoteServerPort of [undefined, 3005]) {
-test(`controlled co-located supervisor transfers admitted bytes and owns only needed forwards (server port ${remoteServerPort ?? 'default'})`, async (t) => {
+for (const { remoteServerPort, sharesLoopback = false } of [
+  {}, { remoteServerPort: 3005 },
+  ...(process.platform === 'linux' ? [
+    { remoteServerPort: 3005, sharesLoopback: true },
+    { remoteServerPort: 3006, sharesLoopback: true },
+  ] : []),
+]) {
+test(`controlled co-located supervisor transfers admitted bytes and owns only needed forwards (server port ${remoteServerPort ?? 'default'}, ${sharesLoopback ? 'shared loopback' : 'separate hosts'})`, async (t) => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-controlled-lifecycle-' });
   const snapshot = await writeManagedRuntimeSnapshotLayout({ stackDir: join(root, 'producer') });
   const target = { name: 'linux', platform: 'posix', ssh: 'boundary-ssh', repoDir, cliHomeDir: join(root, 'remote'), remoteServerPort };
@@ -2552,6 +2622,9 @@ test(`controlled co-located supervisor transfers admitted bytes and owns only ne
     runProcess: async input => {
       calls.push(input);
       const command = input.args.at(-1);
+      if (input.command === 'ssh' && command.includes('HSTACK_SHARED_LOOPBACK')) {
+        return { code: 0, out: sharesLoopback ? 'HSTACK_SHARED_LOOPBACK\n' : '' };
+      }
       if (input.command === 'ssh' && command.includes('selectStackServicePort')) return { code: 0, out: JSON.stringify({ port: 3006 }) };
       if (input.command === 'ssh' && !/stack (?:start|stop)/.test(command)
         && (/runtime_artifact_transfer\.mjs|mkdir -p|s\.runtimeSnapshotId/.test(command))) {
@@ -2577,17 +2650,22 @@ test(`controlled co-located supervisor transfers admitted bytes and owns only ne
   });
   try {
     await running;
-    assert.equal(states.find(state => state.status === 'running')?.forwardPid, process.pid);
+    const directHome = sharesLoopback && remoteServerPort === 3005;
+    assert.equal(states.find(state => state.status === 'running')?.forwardPid, directHome ? null : process.pid);
     assert.ok(states.some(state => state.status === 'running' && state.runtimeSnapshotId === snapshot.snapshotId));
     const pointer = JSON.parse(await readFile(join(paths.stackBaseDir, 'runtime/current.json'), 'utf8'));
     assert.equal(pointer.snapshotId, snapshot.snapshotId);
     assert.equal(await readFile(join(pointer.snapshotPath, 'cli/happier'), 'utf8'), 'daemon\n');
     const tunnel = spawned.find(child => child.command === 'ssh' && child.args.includes('-N'));
-    assert.ok(tunnel.args.includes('-L'), 'the controller still reaches the co-located server');
-    if (remoteServerPort === 3005) {
+    if (directHome) {
+      assert.equal(tunnel, undefined, 'the remote worker owns the shared loopback listener');
+    } else {
+      assert.ok(tunnel?.args.includes('-L'), 'the controller still reaches the worker server');
+    }
+    if (!directHome && (remoteServerPort === 3005 || sharesLoopback)) {
       assert.equal(tunnel.args.includes('-R'), false,
         'an already-canonical server listener must not collide with a reverse forward');
-    } else {
+    } else if (!directHome) {
       assert.ok(tunnel.args.includes('-R') && tunnel.args.includes('127.0.0.1:3005:127.0.0.1:3005'),
         'the co-located daemon also reaches its descriptor-declared Home origin');
     }
@@ -3175,7 +3253,7 @@ test('remote service startup retires the prior Stack in a visible finite phase b
     assert.doesNotMatch(workerCall.args.at(-1), /stack stop/);
     assert.match(
       calls[workerCallIndex].args.at(-1),
-      /stack new .*--if-missing[\s\S]*programs\.project[\s\S]*stack dev/,
+      /programs\.project[\s\S]*stack dev/,
       'the supervisor must launch the public remote command that initializes the target Stack before dev',
     );
     const tunnelCall = calls.find((call) => (
@@ -4462,23 +4540,19 @@ test('supervisor streams Mutagen status for the lifetime of the controller', asy
       },
     );
 
-    assert.ok(
-      calls.some(
-        (call) =>
-          call.kind === 'spawn'
-          && call.label === 'mutagen'
-          && call.command === 'mutagen'
-          && call.args.includes('--template')
-          && call.args[3].includes('(eq .Name "happier-linux")')
-          && typeof call.lineFilter === 'function',
-      ),
-    );
-    const monitorCall = calls.find((call) => call.kind === 'spawn' && call.label === 'mutagen');
+    const monitors = calls.filter(call => call.kind === 'spawn' && call.command === 'mutagen');
+    assert.equal(monitors.length, 1);
+    const [monitorCall] = monitors;
+    assert.equal(monitorCall.label, 'mutagen');
+    assert.ok(monitorCall.args.includes('--template'));
+    assert.ok(monitorCall.args[3].includes(`(eq .Name "${resolveMutagenSessionName('linux', repoDir)}")`));
+    assert.equal(monitorCall.worker.exitCode, null);
     assert.equal(monitorCall.lineFilter({ stream: 'stdout', line: 'happier-linux|Watching|1||false|0' }), true);
     assert.equal(monitorCall.lineFilter({ stream: 'stdout', line: 'happier-linux|Watching|1||false|0' }), false);
     assert.equal(monitorCall.lineFilter({ stream: 'stdout', line: 'happier-linux|Scanning|1||false|0' }), true);
     assert.equal(monitorCall.lineFilter({ stream: 'stderr', line: 'transport failed' }), true);
     await controller.close();
+    assert.equal(monitorCall.worker.exitCode, 0);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

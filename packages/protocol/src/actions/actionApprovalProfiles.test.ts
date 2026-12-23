@@ -507,5 +507,6 @@ it('W3B-02b: reads approvedOperation once per step across prepare and dispatch f
   consented = false;
   expect(await executor.execute('action.invoke', input, { ...baseContext, actionRequestId: `${runId}/leaf-3/0` }))
     .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
-  expect(reads).toEqual(['prepare']);
+  // Finding no consent while preparing decides nothing; dispatch looks once more before it asks.
+  expect(reads).toEqual(['prepare', 'dispatch']);
 });

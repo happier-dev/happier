@@ -14,6 +14,7 @@ import {
     normalizeSessionMediaMimeType,
     sniffSessionMediaMimeType,
 } from '@/session/media/mime';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 
 function readString(value: unknown): string | null {
     if (typeof value !== 'string') return null;
@@ -181,6 +182,8 @@ export async function verifySessionStructuredImageInput(params: Readonly<{
     });
 }
 
+const SESSION_ATTACHMENT_LOCAL_IMAGE_VERIFY_CONCURRENCY = 8;
+
 export async function resolveTrustedSessionAttachmentLocalImagePaths(params: Readonly<{
     cwd: string;
     metadata: unknown;
@@ -189,19 +192,45 @@ export async function resolveTrustedSessionAttachmentLocalImagePaths(params: Rea
     const candidatePaths = readAttachmentEnvelopeLocalImagePaths(params.metadata);
     if (candidatePaths.size === 0) return trusted;
 
+    const seenCandidates = new Set<string>();
+    const candidates: Array<Readonly<{
+        normalizedPath: string;
+        sha256: string;
+        sizeBytes: number | null;
+    }>> = [];
+
     for (const attachment of readSessionAttachmentEnvelopeRecordsV1(params.metadata)) {
         const normalizedPath = normalizeAttachmentPath(attachment.path);
         if (!normalizedPath || !candidatePaths.has(normalizedPath)) continue;
         const sha256 = readSha256(attachment.sha256);
         if (!sha256) continue;
         const sizeBytes = readSizeBytes(attachment.sizeBytes);
-        if (await readVerifiedSessionAttachmentLocalImage({
-            cwd: params.cwd,
-            uploadPath: normalizedPath,
-            sha256,
-            sizeBytes,
-        }) !== null) {
-            trusted.add(normalizedPath);
+        const dedupeKey = `${sha256}:${sizeBytes ?? ''}:${normalizedPath}`;
+        if (seenCandidates.has(dedupeKey)) continue;
+        seenCandidates.add(dedupeKey);
+        candidates.push({ normalizedPath, sha256, sizeBytes });
+    }
+
+    if (candidates.length === 0) return trusted;
+
+    const verifiedPaths = await mapWithConcurrency(
+        candidates,
+        SESSION_ATTACHMENT_LOCAL_IMAGE_VERIFY_CONCURRENCY,
+        async (candidate) => (
+            await readVerifiedSessionAttachmentLocalImage({
+                cwd: params.cwd,
+                uploadPath: candidate.normalizedPath,
+                sha256: candidate.sha256,
+                sizeBytes: candidate.sizeBytes,
+            }) !== null
+                ? candidate.normalizedPath
+                : null
+        ),
+    );
+
+    for (const verifiedPath of verifiedPaths) {
+        if (verifiedPath !== null) {
+            trusted.add(verifiedPath);
         }
     }
 

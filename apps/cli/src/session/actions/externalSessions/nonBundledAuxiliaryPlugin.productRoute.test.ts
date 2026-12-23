@@ -14,6 +14,7 @@ import {
 import type {
   ExternalSessionOperationReference,
 } from '@happier-dev/plugin-sdk/sessions/external';
+import { buildLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
 import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -26,9 +27,15 @@ import { createConfiguredPluginExternalSessionsAdapter } from '@/session/externa
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { loadLinkedExternalSession, type LoadedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
+import { executeExternalSessionOperationContinuation } from '@/api/machine/rpcHandlers.externalSessions';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { readProcessRunState } from '@/daemon/processRunState';
 import type { DaemonSessionMarker } from '@/daemon/sessionRegistry';
-import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createOnHappySessionWebhook } from '@/daemon/sessions/onHappySessionWebhook';
+import { legacyPidSessionTrackingKey, type SessionTrackingKey, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import { waitForSessionWebhook } from '@/daemon/spawn/waitForSessionWebhook';
+import type { TrackedSession } from '@/daemon/types';
 import {
   resolveExternalTakeoverSpawnOptionsFromRuntimeRegistry,
   spawnResolvedExternalTakeoverSession,
@@ -53,6 +60,7 @@ import {
   loadCurrentExternalSessionExternalLinkedTakeoverSource,
   loadCurrentExternalSessionPersistedTakeoverSource,
   loadCurrentExternalSessionPersistedTakeoverTarget,
+  loadCurrentExternalSessionTakeoverTarget,
 } from './takeoverPhaseRunner';
 import type {
   ExternalSessionPersistedTakeoverImportRecord,
@@ -65,8 +73,10 @@ import { deriveExternalSessionPluginOperationDurableKey } from '@/session/extern
 import { createPersistedTakeoverAdmissionWaiter } from '@/daemon/spawn/persistedTakeoverAdmission';
 import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
 import { createExternalSessionPersistedTakeoverAdmissionOwner } from './persistedTakeoverAdmission';
+import { ExternalSessionPersistedTakeoverPreflightError } from './persistedTakeoverPreflightError';
+import { createExternalSessionTakeoverAdmissionActionExecutor } from './takeoverAdmissionAction';
 import { createDefaultExternalSessionTakeoverStartActionExecutor } from './takeoverStartAction';
-import { readExternalSessionOperationRecord, resolveExternalSessionOperationAccountScope } from './operationRecordStore';
+import { readExternalSessionOperationRecord, resolveExternalSessionOperationAccountScope, writeExternalSessionOperationRecord } from './operationRecordStore';
 import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 
@@ -137,6 +147,7 @@ const OVERSIZED_SOURCE = Object.freeze({ kind: 'syntheticProductRoute', scope: '
 async function productionTakeoverRecord(input: Readonly<{
   sourceCustody: ExternalSessionPersistedTakeoverImportRecord['request']['source']['sourceCustody'];
   targetStorageMode: 'external-linked' | 'persisted';
+  targetDirectory?: string;
 }>): Promise<ExternalSessionPersistedTakeoverImportRecord> {
   const surface = await resolveExternalSessionSurfaceOps(AGENT_ID);
   const page = await surface.pageTranscript?.({
@@ -166,7 +177,7 @@ async function productionTakeoverRecord(input: Readonly<{
     },
     plan: 'takeover' as const,
     targetStorageMode: input.targetStorageMode,
-    targetDirectory: '/local/selected/workspace',
+    targetDirectory: input.targetDirectory ?? '/local/selected/workspace',
     targetRuntimeMode: 'terminal' as const,
   };
   return {
@@ -218,6 +229,7 @@ async function materializeAuxiliaryOnlyPlugin(
   pluginId = PLUGIN_ID,
   includeTakeover = false,
   includeDeclarativeAcp = false,
+  transcriptAlreadyCurrent = false,
 ): Promise<void> {
   await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });
   await writeFile(join(pluginRoot, '.happier-plugin', 'plugin.json'), JSON.stringify({
@@ -434,6 +446,7 @@ async function materializeAuxiliaryOnlyPlugin(
           };
         },
         async readAfterTranscript() {
+          if (${transcriptAlreadyCurrent}) return { ok: true, value: { outcome: 'already_current' } };
           return {
             ok: true,
             value: {
@@ -1063,6 +1076,244 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       await unownedRegistry?.dispose();
       await rm(happyHomeDir, { recursive: true, force: true });
       await rm(unavailableHappyHomeDir, { recursive: true, force: true });
+      await rm(pluginRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('returns a final competing-writer refusal to persisted Resume after the ordinary startup acknowledgement', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-takeover-live-writer-home-'));
+    const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-takeover-live-writer-plugin-'));
+    let unownedRegistry: ResolvedExecutablePluginRuntimeRegistry | null = null;
+    let app: ReturnType<typeof createDaemonControlApp> | undefined;
+    try {
+      const accountTokenPayload = Buffer.from(JSON.stringify({ sub: 'takeover-writer-account' })).toString('base64url');
+      const credentials = { token: `e30.${accountTokenPayload}.signature`, encryption: null };
+      const accountScope = resolveExternalSessionOperationAccountScope(happyHomeDir, credentials.token);
+      if (!accountScope) throw new Error('Expected the admitted Account scope');
+      // The registry belongs to the daemon Home. Resume independently carries its admitted requester.
+      readCredentialsMock.mockReset().mockResolvedValue({ token: 'token', encryption: null });
+      fetchAccountProfileMock.mockReset().mockResolvedValue({ connectedServicesV2: [] });
+      fetchAccountEncryptionCurrentnessMock.mockReset().mockResolvedValue({
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      });
+      await materializeAuxiliaryOnlyPlugin(pluginRoot, '1.0.0', PLUGIN_ID, true, true, true);
+      await seedCurrentLocalPathPluginFixture({ happyHomeDir, pluginRoot, pluginId: PLUGIN_ID, manifestVersion: '1.0.0' });
+      unownedRegistry = await resolveExecutablePluginRuntimeRegistry({
+        happyHomeDir,
+        externalSessionsActiveServerDir: happyHomeDir,
+        resolveExternalSessionCurrentMachineId: () => 'machine-product-route',
+      });
+      await pluginReloadController.adoptPreparedRuntimeRegistry({
+        registry: unownedRegistry,
+        changedPluginIds: [PLUGIN_ID],
+        durableRevision: pluginReloadController.readCurrentDurableRevision() + 1,
+        runningSessionDisposition: 'retainRunningSessions',
+      });
+      controllerOwnsRegistry = true;
+      const runtimeRegistry = unownedRegistry;
+      unownedRegistry = null;
+      const sourceCustody = runtimeRegistry.readPluginSourceCustody?.(PLUGIN_ID);
+      if (sourceCustody?.kind !== 'managed') throw new Error('Expected managed source custody');
+      await runtimeRegistry.currentGlobalExternalSessionsTarget?.activateConfiguredSources(AGENT_ID);
+
+      const record = await productionTakeoverRecord({
+        sourceCustody, targetStorageMode: 'persisted', targetDirectory: happyHomeDir,
+      });
+      const { sessionId, source } = record.request;
+      const rawSession = {
+        id: sessionId,
+        currentStorageState: 'snapshot_complete',
+        encryptionMode: 'plain',
+        seq: record.publication?.publishedThroughServerSeq,
+        acceptedThroughServerSeq: null,
+        dataEncryptionKey: null,
+        metadata: JSON.stringify(buildLinkedExternalSessionMetadataV1({ path: happyHomeDir }, {
+          v: 1, agentId: ExternalSessionsAgentIdSchema.parse(AGENT_ID), machineId: source.machineId,
+          remoteSessionId: source.remoteSessionId, linkedAtMs: Number(source.linkGeneration), source: SOURCE,
+          qualifiedIdentity: source.qualifiedIdentity,
+        })),
+        metadataVersion: record.canonicalOwnerEvidence.linkedSessionRevision,
+        agentState: null, agentStateVersion: 0, active: false, thinking: false,
+      };
+      fetchSessionByIdMock.mockReset().mockImplementation(async (input: { token: string; sessionId: string }) => {
+        if (input.token !== credentials.token || input.sessionId !== sessionId) return null;
+        return rawSession;
+      });
+      // Validate the actual fixtures before Resume can report their errors as progress.
+      const loaded = await loadLinkedExternalSession({ credentials, sessionId, machineId: source.machineId });
+      expect(loaded).toMatchObject({ ok: true, session: { remoteSessionId: source.remoteSessionId } });
+      const configured = await runtimeRegistry.currentGlobalExternalSessionsTarget?.resolveCurrent()?.admitPersistedTakeoverSource({
+        accountAdmission: { credentials }, agentId: AGENT_ID, machineId: source.machineId,
+        remoteSessionId: source.remoteSessionId, source: SOURCE,
+      });
+      expect(configured).toMatchObject({ source: SOURCE });
+      await expect(loadCurrentExternalSessionTakeoverTarget(record, credentials)).resolves.toMatchObject({
+        rawSession: { id: sessionId, currentStorageState: 'snapshot_complete' },
+        linkGeneration: source.linkGeneration,
+      });
+      await writeExternalSessionOperationRecord(happyHomeDir, record, { accountScope });
+
+      const stoppedPid = process.pid + 1;
+      const stoppedMarker: DaemonSessionMarker = {
+        trackingKey: legacyPidSessionTrackingKey(stoppedPid),
+        pid: stoppedPid,
+        happySessionId: sessionId,
+        happyHomeDir,
+        processStartTimeMs: 1717171717000,
+        createdAt: 1, updatedAt: 2,
+        metadata: {
+          runtimeDescriptorV1: { v: 1, agentId: AGENT_ID, agent: {} },
+          nativeResumeIdentityV1: { v: 1, vendorResumeId: source.remoteSessionId },
+        },
+      };
+      const competingProcess = await readProcessIdentityByPid(process.pid);
+      if (!competingProcess?.processStartTimeMs) throw new Error('Expected a real process birth identity');
+      listSessionMarkersMock.mockReset().mockResolvedValue([stoppedMarker]);
+      vi.mocked(readProcessRunState).mockReset().mockImplementation(async (pid) => pid === competingProcess.pid ? 'servable' : 'dead');
+
+      const waiter = createPersistedTakeoverAdmissionWaiter();
+      let preparationFailure: unknown;
+      let startupFailure: unknown;
+      let admissionRefusal: unknown;
+      let startupResult: { statusCode: number; body: unknown } | undefined;
+      let admitResult: { statusCode: number; body: unknown } | undefined;
+      const trackedSessionsByKey: TrackedSessionMap = new Map();
+      const spawnAwaiterByKey = new Map<SessionTrackingKey, (session: TrackedSession) => void>();
+      const sendHistoricalCommand = vi.fn(async () => { throw new Error('Publisher admission must not be sent'); });
+      const owner = createExternalSessionPersistedTakeoverAdmissionOwner({
+        activeServerDir: happyHomeDir,
+        admissionWaiter: waiter,
+        isFollowSuspended: () => true,
+        suspendFollow: async () => undefined,
+        sendHistoricalCommand,
+      });
+      const control = app = createDaemonControlApp({
+        getChildren: () => [...trackedSessionsByKey.values()],
+        machineId: source.machineId,
+        stopSession: async () => ({ status: 'not_found' }),
+        spawnSession: async () => { throw new Error('Unexpected spawn from control server'); },
+        requestShutdown: () => undefined,
+        onHappySessionWebhook: createOnHappySessionWebhook({
+          trackedSessionsByKey,
+          spawnAwaiterByKey,
+          writeSessionMarkerFn: async () => undefined,
+        }),
+        admitPersistedTakeover: async (input) => {
+          if (input.phase === 'admit') {
+            await owner.admit(input).catch((error: unknown) => {
+              admissionRefusal = error;
+              throw error;
+            });
+          } else {
+            await owner.runtimeBound(input);
+          }
+        },
+        controlToken: 'takeover-control-token',
+      });
+      const takeoverAdmission = createExternalSessionTakeoverAdmissionActionExecutor({
+        activeServerDir: happyHomeDir,
+        operationExclusion: createExternalSessionOperationExclusion({ activeServerDir: happyHomeDir, ownerId: 'takeover-writer-test' }),
+        admissionWaiter: waiter,
+        prepareSpawn: (...input) => owner.prepareSpawn(...input).catch((error: unknown) => {
+          preparationFailure = error;
+          throw error;
+        }),
+        spawnResolvedTakeoverSession: spawnResolvedExternalTakeoverSession,
+        reconcileRuntimeBindingFailure: owner.reconcileRuntimeBindingFailure,
+        isHostedAdmissionAvailable: () => true,
+        spawnSession: async (options) => {
+          const correlation = options.persistedTakeoverAdmission;
+          const admission = correlation && waiter.getRegistration(correlation);
+          if (!admission) {
+            startupFailure = Error('Expected the exact pending attempt');
+            throw startupFailure;
+          }
+          const pid = stoppedPid + 1;
+          const trackingKey = legacyPidSessionTrackingKey(pid);
+          trackedSessionsByKey.set(trackingKey, { pid, trackingKey, startedBy: 'daemon', spawnOptions: options });
+          const startup = waitForSessionWebhook({
+            pid, trackingKey, trackedSessionsByKey, spawnAwaiterByKey,
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
+            takeoverAdmission: admission,
+            timeoutErrorMessage: 'Takeover startup timed out',
+          });
+          const request = {
+            method: 'POST' as const,
+            url: '/session-started',
+            headers: { 'x-happier-daemon-token': 'takeover-control-token' },
+            payload: { sessionId, trackingKey, metadata: { path: happyHomeDir, hostPid: pid, startedBy: 'daemon' } },
+          };
+          try {
+            const acknowledged = await control.inject(request);
+            startupResult = { statusCode: acknowledged.statusCode, body: acknowledged.json() };
+            if (acknowledged.statusCode !== 200) throw new Error('Ordinary startup was refused');
+            if (trackedSessionsByKey.get(trackingKey)?.happySessionId !== sessionId) {
+              throw new Error('Ordinary startup did not bind the exact tracked Session');
+            }
+            listSessionMarkersMock.mockResolvedValue([{
+              ...stoppedMarker,
+              pid: competingProcess.pid,
+              trackingKey: legacyPidSessionTrackingKey(competingProcess.pid),
+              processStartTimeMs: competingProcess.processStartTimeMs,
+            }]);
+            const refused = await control.inject({
+              ...request,
+              payload: {
+                ...request.payload,
+                persistedTakeoverAdmission: {
+                  ...correlation, phase: 'admit',
+                  publisherPrecondition: { machineId: source.machineId, committedFenceMs: 1, publisherGeneration: '1' },
+                },
+              },
+            });
+            admitResult = { statusCode: refused.statusCode, body: refused.json() };
+            return await startup;
+          } catch (error) {
+            startupFailure = error;
+            throw error;
+          } finally {
+            if (startup.isPending()) admission.cancel();
+          }
+        },
+      });
+
+      const result = await executeExternalSessionOperationContinuation({
+        actionId: 'sessions.external.operation.resume',
+        raw: { sessionId, operationId: record.operationId, revision: record.revision },
+        record,
+        accountAdmission: { credentials, accountScope },
+        materialize: null,
+        takeoverPhaseRunner: null,
+        externalLinkedTakeoverPhaseRunner: null,
+        takeoverAdmission,
+      });
+      expect(startupResult, JSON.stringify({
+        result,
+        preparationFailure: preparationFailure instanceof Error ? preparationFailure.message : preparationFailure,
+        startupFailure: startupFailure instanceof Error ? startupFailure.message : startupFailure,
+      })).toEqual({ statusCode: 200, body: { status: 'ok' } });
+      expect(admitResult).toEqual({
+        statusCode: 503,
+        body: { status: 'error', errorCode: 'persisted_takeover_admission_failed' },
+      });
+      expect(admissionRefusal).toBeInstanceOf(ExternalSessionPersistedTakeoverPreflightError);
+      expect(admissionRefusal).toMatchObject({ actionCode: 'not_allowed', message: expect.stringContaining('external process to stop') });
+      expect(result, 'Resume must preserve the accepted attempt’s typed preflight refusal').toMatchObject({
+        ok: true,
+        result: { ok: false, error: { code: 'not_allowed', message: expect.stringContaining('external process to stop') } },
+      });
+      await expect(readExternalSessionOperationRecord(happyHomeDir, record.operationId, accountScope)).resolves.toMatchObject({
+        status: 'awaiting_user_resume', phase: 'admitting', currentStorageState: 'snapshot_complete',
+        publication: record.publication,
+      });
+      expect(sendHistoricalCommand).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(readProcessRunState).mockReset();
+      listSessionMarkersMock.mockResolvedValue([]);
+      await app?.close();
+      await unownedRegistry?.dispose();
+      await rm(happyHomeDir, { recursive: true, force: true });
       await rm(pluginRoot, { recursive: true, force: true });
     }
   });

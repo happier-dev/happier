@@ -3,6 +3,7 @@ import { readAgentSessionCloudLaunchV1 } from '../../runtime/agentSessionConfigu
 import { ResolvedSessionProjectFilesV1Schema } from '../../machines/machineIsolationV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionSpawnEnvironmentVariablesV2Schema, SessionSpawnNewSelectionV2BaseSchema } from './sessionSpawnNewSelectionV2.js';
 import {
@@ -24,11 +25,10 @@ import { SessionSpawnSourceContextV1Schema } from './sessionSpawnSourceContextV1
 import { SessionInitialAccessDraftV1Schema } from '../access/sessionInitialAccessDraftV1.js';
 import { SessionRecordAssociationKeyV1Schema } from '../listing/recordHistory.js';
 import { SessionManagerV1Schema } from '../follow/sessionManagerV1.js';
-import { refineSessionDirectoryIntentCheckoutV1 } from './sessionDirectoryIntentV1.js';
+import { refineSessionDirectoryIntentCheckoutV1, ManagedSessionDirectoryIntentV1Schema } from './sessionDirectoryIntentV1.js';
 import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { SessionIdentityAdditionsV1Schema } from '../identity/sessionBotV1.js';
 import { readFirstMessageTitle } from '../metadata/sessionTitle.js';
-import { TranscriptToolCallsSchema } from '../metadata/transcriptToolCalls.js';
 import { SessionPromptStackV1Schema } from '../context/sessionContextV1.js';
 import { SessionManagedCreationV1Schema } from './sessionCreationCorrespondenceV1.js';
 import { SessionDiscussionParticipantV1Schema } from './sessionDiscussionParticipantV1.js';
@@ -41,6 +41,7 @@ import { AgentInstallJobConsentSchema } from '../../daemon/agentInstallJobs.js';
 import { SessionPlacementSelectionV1Schema, SessionProjectFilesSourceV1Schema } from './sessionPlacementSelectionV1.js';
 import { WorkspaceAddressV1Schema } from '../../workspaces/workspaceRefV1.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
+import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposeIdentity.js';
 import { ConnectedServicesLaunchAuthIntentV1Schema } from '../../connect/connectedServicesLaunchAuthIntentV1.js';
 import { ProviderModelIdSchema } from '../../providers/ids.js';
 export { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from './sessionAttestedContextV1.js';
@@ -99,6 +100,9 @@ export const SessionSpawnMachineSetupInputV1Schema = lazyZodSchema(() => {
  */
 export const SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => z.strictObject({
   ...SessionSpawnNewSelectionV2BaseSchema.shape,
+  crewId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  crewRowId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  keepRunningAsBot: z.optional(z.boolean()),
   /** Opaque native Agent argv for this launch; the host never reparses these as control flags. */
   agentArgs: z.optional(z.array(z.string())),
   creationKey: zMini.optional(SessionCreationKeyV1Schema),
@@ -134,7 +138,6 @@ export const SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => z.strictObje
   promptStack: zMini.optional(SessionPromptStackV1Schema),
   initialInput: z.optional(SessionSpawnNewInitialInputV1Schema),
   initialTriggers: z.optional(z.array(z.lazy(() => SessionInitialTriggerV1Schema))),
-  initialToolCalls: z.optional(TranscriptToolCallsSchema),
   initialAccess: zMini.optional(SessionInitialAccessDraftV1Schema),
   manager: zMini.optional(SessionManagerV1Schema),
   agentSessionStartupInstructionsV1: zMini.optional(AgentSessionStartupInstructionsV1Schema),
@@ -189,7 +192,8 @@ function refineSessionPlacementSpawn(input: {
 }
 
 type CloudSessionPlacementInput = Pick<z.infer<typeof SessionSpawnNewInputV2BaseSchema>,
-  'configuration' | 'directory' | 'sessionPlacement' | 'managedTargetPlacement' | 'sourceContext' | 'checkoutCreationDraft'>;
+  'configuration' | 'sessionPlacement' | 'managedTargetPlacement' | 'sourceContext' | 'checkoutCreationDraft'>
+  & Partial<Pick<z.infer<typeof SessionSpawnNewInputV2BaseSchema>, 'directory'>>;
 
 function refineCloudSessionPlacement(
   input: CloudSessionPlacementInput,
@@ -197,7 +201,7 @@ function refineCloudSessionPlacement(
   selection = readAgentSessionCloudLaunchV1(input.configuration),
 ): void {
   if (!selection) return;
-  if (input.directory.kind !== 'managed' && (selection.kind !== 'environment' || selection.selection !== undefined)) {
+  if (input.directory && input.directory.kind !== 'managed' && (selection.kind !== 'environment' || selection.selection !== undefined)) {
     context.addIssue({ code: 'custom', path: ['directory'], message: 'Cloud Sessions require a managed directory' });
   }
   if (input.checkoutCreationDraft != null) {
@@ -224,7 +228,13 @@ export function refineCloudSessionSpawn(
   const selection = readAgentSessionCloudLaunchV1(input.configuration);
   if (!selection) return;
   refineCloudSessionPlacement(input, context, selection);
-  const first = input.initialInput;
+  refineCloudSessionFirstInput(input.initialInput, context);
+}
+
+function refineCloudSessionFirstInput(
+  first: SessionSpawnNewInitialInputV1 | undefined,
+  context: z.core.$RefinementCtx,
+): void {
   if (!first?.text?.trim() || first.attachments || first.structuredInput || first.reviewComments) {
     context.addIssue({ code: 'custom', path: ['initialInput'], message: 'Cloud Sessions require a first text message in the same Action' });
   }
@@ -236,9 +246,9 @@ export const SessionSpawnNewInputV2Schema: typeof SessionSpawnNewInputV2BaseSche
 
 export type SessionSpawnNewInputV2 = z.infer<typeof SessionSpawnNewInputV2Schema>;
 
-/** The destination is admitted; its ordinary creation owner still selects an omitted Agent. */
+/** The destination is addressed; creation admission selects any inherited Agent and directory. */
 export const SessionSpawnNewTargetedAuthoringInputV2Schema = lazyZodSchema(() => z.partial(SessionSpawnNewInputV2BaseSchema, {
-  agentTarget: true,
+  agentTarget: true, directory: true,
 }).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudSessionSpawn)));
 export type SessionSpawnNewTargetedAuthoringInputV2 = z.infer<typeof SessionSpawnNewTargetedAuthoringInputV2Schema>;
 
@@ -246,6 +256,7 @@ export type SessionSpawnNewTargetedAuthoringInputV2 = z.infer<typeof SessionSpaw
 export const SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => z.strictObject({
   ...SessionSpawnNewInputV2BaseSchema.shape,
   executionTarget: z.optional(SessionSpawnNewInputV2BaseSchema.shape.executionTarget),
+  directory: z.optional(SessionSpawnNewInputV2BaseSchema.shape.directory),
   agentTarget: z.optional(SessionSpawnNewInputV2BaseSchema.shape.agentTarget),
   /** Voice authoring resolves a spoken name before admitting an exact launch recipe. */
   spokenModelName: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -263,17 +274,56 @@ export const SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => z.stri
     }),
   ])),
   connectedServicesAuthIntent: z.optional(ConnectedServicesLaunchAuthIntentV1Schema),
+  useOwnAccountForPurpose: z.optional(QualifiedConnectedAccountPurposeV1Schema),
   organizationPlacement: z.optional(SessionSectionPlacementV1Schema),
 }));
-export const SessionSpawnNewActionInputV2Schema: typeof SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => SessionSpawnNewActionInputV2BaseSchema.check(
+export const SessionSpawnNewMachineActionInputV2Schema: typeof SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => SessionSpawnNewActionInputV2BaseSchema.check(
   z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn),
   z.superRefine((input, context) => refineCloudSessionSpawn(applyFirstMessageTitle(input), context)),
 ));
-export type SessionSpawnNewActionAuthoringInputV2 = z.infer<typeof SessionSpawnNewActionInputV2Schema>;
+export type SessionSpawnNewActionAuthoringInputV2 = z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>;
+
+/** The receiving Home supplies its own identity when it admits Cloud execution. */
+export const SessionSpawnNewHomePlacementV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('home') }));
+export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
+  const {
+    agentTarget, configuration, creationKey, connectedServices, title, initialInput,
+    permissionMode, allowedTools, unlistedTools,
+  } = SessionSpawnNewInputV2BaseSchema.shape;
+  return z.strictObject({
+    agentTarget,
+    configuration,
+    creationKey,
+    connectedServices,
+    title,
+    initialInput,
+    permissionMode,
+    allowedTools,
+    unlistedTools,
+    directory: ManagedSessionDirectoryIntentV1Schema,
+    sessionPlacement: SessionSpawnNewHomePlacementV1Schema,
+    organizationPlacement: z.optional(SessionSectionPlacementV1Schema),
+  }).check(z.superRefine((input, context) => {
+    if (!readAgentSessionCloudLaunchV1(input.configuration)) {
+      context.addIssue({ code: 'custom', path: ['configuration'], message: 'Home execution requires a Cloud Agent selection' });
+    }
+    refineCloudSessionFirstInput(applyFirstMessageTitle(input).initialInput, context);
+  }));
+});
+export type SessionSpawnNewHomeActionInputV2 = z.infer<typeof SessionSpawnNewHomeActionInputV2Schema>;
+
+export const SessionSpawnNewActionInputV2Schema = lazyZodSchema(() =>
+  z.union([SessionSpawnNewHomeActionInputV2Schema, SessionSpawnNewMachineActionInputV2Schema]));
+
+export function isSessionSpawnNewHomeActionInputV2(
+  input: Readonly<{ sessionPlacement?: { kind: string } }>,
+): input is SessionSpawnNewHomeActionInputV2 {
+  return input.sessionPlacement?.kind === 'home';
+}
 
 /** Whether this authoring can use a pool before the destination Account's preference is opened. */
 export function couldUseMultiProviderPoolOnSessionSpawnV2(input: SessionSpawnNewActionAuthoringInputV2): boolean {
-  if (input.sourceContext || input.configuration?.providerSessionResume || input.configuration?.providerEnvironment
+  if (input.useOwnAccountForPurpose || input.sourceContext || input.configuration?.providerSessionResume || input.configuration?.providerEnvironment
     || input.multiProviderPoolId === null) return false;
   if (input.multiProviderPoolId !== undefined) return true;
   const model = input.modelSelection?.ref;
@@ -301,7 +351,7 @@ export type SessionSpawnNewActionInputV2 = Omit<SessionSpawnNewInputV2, 'organiz
 };
 
 /** Voice preserves authoring omissions for the canonical creation preparation owner. */
-export const SessionSpawnNewActionVoiceInputV2Schema: typeof SessionSpawnNewActionInputV2Schema = SessionSpawnNewActionInputV2Schema;
+export const SessionSpawnNewActionVoiceInputV2Schema: typeof SessionSpawnNewMachineActionInputV2Schema = SessionSpawnNewMachineActionInputV2Schema;
 
 type FirstMessageTitleInput = Pick<SessionSpawnNewActionAuthoringInputV2, 'title' | 'initialInput'>;
 
@@ -339,29 +389,38 @@ function projectSessionSpawnNewActionSelectionV2(input: SessionSpawnNewActionAut
   } } : {}) };
 }
 
-export function admitSessionSpawnNewActionInputV2(input: SessionSpawnNewActionAuthoringInputV2): SessionSpawnNewInputV2 {
+export function admitSessionSpawnNewActionInputV2(input: SessionSpawnNewActionAuthoringInputV2): SessionSpawnNewInputV2;
+export function admitSessionSpawnNewActionInputV2(input: SessionSpawnNewHomeActionInputV2): SessionSpawnNewHomeActionInputV2;
+export function admitSessionSpawnNewActionInputV2(input: SessionSpawnNewActionAuthoringInputV2 | SessionSpawnNewHomeActionInputV2): SessionSpawnNewInputV2 | SessionSpawnNewHomeActionInputV2;
+export function admitSessionSpawnNewActionInputV2(input: SessionSpawnNewActionAuthoringInputV2 | SessionSpawnNewHomeActionInputV2): SessionSpawnNewInputV2 | SessionSpawnNewHomeActionInputV2 {
+  if (isSessionSpawnNewHomeActionInputV2(input)) return applyFirstMessageTitle(input);
   return SessionSpawnNewInputV2Schema.parse(projectSessionSpawnNewActionSelectionV2(input));
 }
 
 /** Preserve authoring omissions while opening the exact public request, before effective creation admission. */
 export function admitSessionSpawnNewTargetedAuthoringInputV2(input: SessionSpawnNewActionAuthoringInputV2): SessionSpawnNewTargetedAuthoringInputV2 {
-  return SessionSpawnNewTargetedAuthoringInputV2Schema.parse(projectSessionSpawnNewActionSelectionV2(input));
+  const { useOwnAccountForPurpose: _ownAccount, ...targeted } = input;
+  return SessionSpawnNewTargetedAuthoringInputV2Schema.parse(projectSessionSpawnNewActionSelectionV2(targeted));
 }
 
-export function projectSessionSpawnNewActionAuthoringInputV2(input: Omit<SessionSpawnNewInputV2, 'agentTarget' | 'executionTarget'> & {
-  agentTarget?: SessionSpawnNewInputV2['agentTarget']; executionTarget?: SessionSpawnNewInputV2['executionTarget'];
+export function projectSessionSpawnNewActionAuthoringInputV2(input: Omit<SessionSpawnNewTargetedAuthoringInputV2, 'executionTarget'>
+  & Pick<SessionSpawnNewActionAuthoringInputV2, 'useOwnAccountForPurpose'> & {
+  executionTarget?: SessionSpawnNewInputV2['executionTarget'];
 }): SessionSpawnNewActionAuthoringInputV2 {
   const { organizationPlacement, ...selection } = input;
-  return SessionSpawnNewActionInputV2Schema.parse({ ...selection, ...(organizationPlacement ? { organizationPlacement: {
+  return SessionSpawnNewMachineActionInputV2Schema.parse({ ...selection, ...(organizationPlacement ? { organizationPlacement: {
     sectionId: organizationPlacement.folderId, tagIds: organizationPlacement.tagIds,
   } } : {}) });
 }
 
 export function projectSessionSpawnNewActionInputV2(input: SessionSpawnNewInputV2): SessionSpawnNewActionInputV2 {
   const { organizationPlacement, ...selection } = input;
-  return { ...selection, ...(organizationPlacement ? { organizationPlacement: {
+  const action: SessionSpawnNewActionInputV2 = { ...selection, ...(organizationPlacement ? { organizationPlacement: {
     sectionId: organizationPlacement.folderId, tagIds: organizationPlacement.tagIds,
   } } : {}) };
+  // Effective Start preparation can leave undefined members for absent choices.
+  // Project them at the Action boundary while retaining explicit null choices.
+  return projectNativeJsonValueForTransport(action) as SessionSpawnNewActionInputV2;
 }
 
 const PresentSessionSpawnFirstInputV1Schema = lazyZodSchema(() => z.object(z.pick(SessionSpawnNewInputV2BaseSchema, {
@@ -377,12 +436,6 @@ export function projectPresentSessionSpawnFirstInputCreationTagV1(input: unknown
 }
 
 export const SessionSpawnNewActionAgentAuthoringInputV2Schema = lazyZodSchema(() => z.partial(z.omit(SessionSpawnNewActionInputV2BaseSchema, { observeSessionCommit: true, isolationOverride: true, sideChatUiRouteV1: true }), {
-  executionTarget: true,
-  agentTarget: true,
-}).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudSessionSpawn)));
-
-/** Session Agents may inherit these choices; the start owner resolves them before creation admission. */
-export const SessionSpawnNewAgentAuthoringInputV2Schema = lazyZodSchema(() => z.partial(z.omit(SessionSpawnNewInputV2BaseSchema, { observeSessionCommit: true, isolationOverride: true, sideChatUiRouteV1: true }), {
   executionTarget: true,
   agentTarget: true,
 }).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudSessionSpawn)));
@@ -411,6 +464,11 @@ export const SessionServerStartSpawnDraftV1Schema: z.ZodMiniObject<(ReturnType<t
     ? { ...input, directory: { ...input.directory, path: input.directory.path.trim() } }
     : input),
 ));
+
+export function projectSessionServerStartSpawnDraftV1(input: SessionSpawnNewInputV2): SessionServerStartSpawnDraftV1 {
+  return SessionServerStartSpawnDraftV1Schema.parse(Object.fromEntries(Object.entries(input)
+    .filter(([key]) => Object.hasOwn(SessionServerStartSpawnDraftV1Schema.shape, key))));
+}
 
 export type SessionServerStartSpawnDraftV1 = Omit<
   SessionSpawnNewInputV2,

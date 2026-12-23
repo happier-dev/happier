@@ -66,7 +66,7 @@ export type ScmDiffSummaryEntry = Readonly<{
     /** Display-only retained values; latestOutput remains the producer's wire facts. */
     displayOutputs: ScmDiffSummaryOutputs | null;
     /** `endedPartway`: the output kept what it wrote and stopped before the end (an unclassified cause stays diagnostic). */
-    error: Readonly<{ message: string; code?: string; endedPartway?: true; failure?: ActionExecuteFailure }> | null;
+    error: Readonly<{ message: string; code?: string; reasonCode?: string; endedPartway?: true; failure?: ActionExecuteFailure }> | null;
 }>;
 
 /** Captured reads follow the same Account/host owner as generated readings, across view lifetimes. */
@@ -194,6 +194,7 @@ export function selectScmDiffSummaryProducerModel(viewModel: Pick<ScmDiffSummary
 export type ScmDiffSummaryFailurePresentation =
     | Readonly<{ reason: 'invalidRequest'; messageKey: 'walkthrough.generationFailure.invalidRequest'; nextAction: 'reviewRequest'; nextActionKey: 'walkthrough.generationFailure.reviewRequest' }>
     | Readonly<{ reason: 'modelUnavailable'; messageKey: 'walkthrough.generationFailure.modelUnavailable'; nextAction: 'chooseModel'; nextActionKey: 'walkthrough.notice.chooseModel' }>
+    | Readonly<{ reason: 'agentUnavailable'; messageKey: 'newSession.agentUnavailable'; nextAction: 'chooseModel'; nextActionKey: 'walkthrough.notice.chooseModel' }>
     | Readonly<{ reason: 'modelCatalogUnavailable'; messageKey: 'walkthroughSettings.loadModelsFailed'; nextAction: 'chooseModel'; nextActionKey: 'walkthrough.notice.chooseModel' }>
     | Readonly<{ reason: 'machineUnavailable'; messageKey: 'walkthrough.generationFailure.machineUnavailable'; nextAction: 'reconnectMachine'; nextActionKey: 'walkthrough.generationFailure.reconnectMachine' }>
     | Readonly<{ reason: 'disabled'; messageKey: 'walkthrough.generationFailure.disabled'; nextAction: 'enableExplain'; nextActionKey: 'walkthrough.generationFailure.enableExplain' }>
@@ -248,6 +249,11 @@ function presentScmDiffSummaryFailure(error: NonNullable<ScmDiffSummaryEntry['er
             return { reason: 'invalidRequest', messageKey: 'walkthrough.generationFailure.invalidRequest',
                 nextAction: 'reviewRequest', nextActionKey: 'walkthrough.generationFailure.reviewRequest' };
         case 'MODEL_UNAVAILABLE':
+            if (error.reasonCode === 'execution_run_target_unavailable') {
+                return { reason: 'agentUnavailable', messageKey: 'newSession.agentUnavailable',
+                    nextAction: 'chooseModel', nextActionKey: 'walkthrough.notice.chooseModel' };
+            }
+            return SCM_DIFF_SUMMARY_MODEL_UNAVAILABLE_FAILURE;
         case 'SCM_DIFF_SUMMARY_MODEL_UNAVAILABLE':
         case 'SCM_DIFF_SUMMARY_MODEL_UNSUPPORTED':
         case 'model_structured_output_unsupported':
@@ -328,7 +334,16 @@ function statusFromOutput(output: ScmDiffSummaryGenerateOutput | null, input: Sc
 /** The one place that decides an output failed or ended partway, and why: a partial output keeps its value and reads as stopped early. */
 function errorFromOutput(output: ScmDiffSummaryGenerateOutput | null | undefined, input: ScmDiffSummaryGenerateInput): ScmDiffSummaryEntry['error'] {
     if (!output) return null;
-    if (!output.success) return { message: output.error, code: output.errorCode };
+    if (!output.success) {
+        const failed = (input.outputs ?? ['summary'])
+            .map((kind) => output.outputs?.[kind])
+            .find((progress) => progress?.state === 'failed' && progress.reasonCode);
+        return {
+            message: failed?.reason ?? output.error,
+            code: output.errorCode,
+            ...(failed?.reasonCode ? { reasonCode: failed.reasonCode } : {}),
+        };
+    }
     for (const kind of input.outputs ?? ['summary']) {
         const progress = output.outputs?.[kind];
         if (progress?.state === 'failed' || progress?.state === 'cancelled') {

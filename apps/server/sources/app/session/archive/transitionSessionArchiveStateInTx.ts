@@ -3,7 +3,8 @@ import { applyManagedCreationScopeEndInTx } from '@/app/machines/managed/managed
 import { applySessionArchiveTransitionToFollowsInTx } from "@/app/session/follow/lifecycle";
 import { applySessionArchiveTransitionToManagerInTx } from "@/app/session/follow/sessionManagerService";
 import { applySessionArchiveWaitingTurnsInTx } from '@/app/session/sessionWriteService';
-import type { Tx } from "@/storage/inTx";
+import { afterTx, type Tx } from "@/storage/inTx";
+import { eventRouter } from "@/app/events/eventRouter";
 import { admitSessionLifecycleAutomationRunsTx, type SessionLifecyclePoolSelections } from "@/app/automations/automationSessionLifecycleAdmission";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { publishSessionProviderBrokerConsumersChangedInTx } from '@/app/providers/brokerConsumerChanges';
@@ -50,6 +51,8 @@ export async function transitionSessionArchiveStateInTx(params: Readonly<{
         includeLifecyclePublications: !params.wasArchived && params.archivedAt !== null,
     });
     if (!params.wasArchived && params.archivedAt !== null) {
+        // A held reply wait on an archived Session settles as `session_archived`.
+        afterTx(params.tx, () => eventRouter.announceSessionInputReplyChange({ sessionId: params.sessionId }));
         const accountId = params.accountId ?? (await params.tx.session.findUniqueOrThrow({
             where: { id: params.sessionId }, select: { accountId: true },
         })).accountId;

@@ -115,13 +115,15 @@ import { redactObservationInputPaths } from './observationRedaction.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { teamCredentialMutationRequiresUiConfirmation, teamCredentialNativeDisclosureApprovalSummary } from './teamCredentialApproval.js';
 import { formatGovernanceApprovalSummary, type ApprovalPresentationContext } from './definition.js';
-import { readDefaultsPlacementApprovalReference } from './governanceDefaultsApproval.js';
+import { readDefaultsPlacementApprovalReference, readDefaultsProfileApprovalReference, readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
 import { TeamMembershipHistoryInputV1Schema, TeamMembershipHistoryReadinessV1Schema,
   TeamMembershipHistoryPreparationResultV1Schema } from '../../teams/membershipHistoryPreparationV1.js';
 
 const TEAM_MEMBER_ADD_TITLE = 'Add Team member';
 const TEAM_ID_FIELD = approvalField('teamId', 'Team ID', { required: true });
-const TEAM_POLICY_INPUT_HINTS = { fields: [
+const TEAM_POLICY_INPUT_HINTS = {
+  description: 'Change the Team’s policies for Sessions, sharing, history and access.',
+  fields: [
   TEAM_ID_FIELD,
   approvalField('sessionCreationPolicy', 'Session creation policy'),
   approvalField('reviewCreationPolicy', 'Review creation policy'),
@@ -133,6 +135,19 @@ const TEAM_POLICY_INPUT_HINTS = { fields: [
   approvalField('managedDefaults', 'Team member defaults', { widget: 'json' }),
   approvalField('managedGroupDefaults', 'Group member defaults', { widget: 'json' }),
 ] };
+/** The review reads the replaced defaults by the words the Team page uses. */
+const TEAM_POLICY_DEFAULTS_TITLES: Readonly<Record<string, string>> = {
+  managedDefaults: 'teams.settings.memberDefaults.title',
+  'managedDefaults.team': 'teams.settings.memberDefaults.teamDefault',
+  'managedDefaults.groups': 'teams.groups.title',
+  'managedDefaults.groups.[].defaults': 'teams.settings.memberDefaults.groupDefault',
+  managedGroupDefaults: 'teams.settings.memberDefaults.title',
+  'managedGroupDefaults.defaults': 'teams.settings.memberDefaults.groupDefault',
+};
+const TEAM_POLICY_REVIEW_FIELDS = [
+  ...TEAM_POLICY_INPUT_HINTS.fields.filter(field => !Object.hasOwn(TEAM_POLICY_DEFAULTS_TITLES, field.path)),
+  ...Object.entries(TEAM_POLICY_DEFAULTS_TITLES).map(([path, title]) => approvalField(path, title, { widget: 'json' })),
+];
 const TEAM_ARCHIVE_INPUT_HINTS = {
   description: 'Waiting invitations are permanently revoked. Restoring the Team does not restore them.',
   fields: [TEAM_ID_FIELD],
@@ -248,11 +263,13 @@ function teamProvisioningActionRow<const TInput extends TeamProvisioningActionRo
 function teamProvisioningActionRow<const TInput extends TeamProvisioningActionRowInput>(
   input: TInput,
 ): HomeDomainActionRow<TInput['id'], TInput['inputSchema'], TInput['outputSchema'], 'account_automation' | 'present_user'> {
+  const isIdentity = TEAM_IDENTITY_ACTION_IDS_V1.some(id => id === input.id);
   const approvalPresentation = input.approvalPresentation ?? (
-    TEAM_IDENTITY_ACTION_IDS_V1.some(id => id === input.id) ? identityApprovalPresentation
+    isIdentity ? identityApprovalPresentation
       : TEAM_DIRECTORY_ACTION_IDS_V1.some(id => id === input.id) ? directoryApprovalPresentation : undefined
   );
-  const row = homeDomainActionRow({ ...input, agent: true, mcp: true, approvalPresentation });
+  // Home identity owns the legacy named tools. Team identity remains callable by Action ID.
+  const row = homeDomainActionRow({ ...input, agent: true, mcp: true, mcpToolName: isIdentity ? null : undefined, approvalPresentation });
   const presentUser = input.presentUser ?? input.sideEffectClass !== 'read';
   if (!presentUser) return row;
   return {
@@ -280,6 +297,7 @@ function teamExternalGroupBindingActionRow<
   path: string;
   approvalPolicy?: PreNormalizedActionSpec['approvalPolicy'];
   approvalPresentation?: PreNormalizedActionSpec['approvalPresentation'];
+  inputHints?: PreNormalizedActionSpec['inputHints'];
 }>): HomeDomainActionRow<TActionId, TInputSchema, TOutputSchema> {
   return homeDomainActionRow(input);
 }
@@ -357,6 +375,30 @@ function approvalChoiceField(
 
 export const PRESENT_USER_TEAM_CREDENTIAL_ACTION_ID = 'teams.credentials.test';
 
+const credentialPersonDescriptions: Partial<Record<TeamCredentialHomeActionIdV1, string>> = {
+  'teams.credentials.activity.list': 'See administrative activity for the selected Team credential.',
+  'teams.credentials.audience.set': 'Replace who can access the Team credential and how they receive it.',
+  'teams.credentials.create': 'Offer one of your credentials for use by this Team.',
+  'teams.credentials.delete': 'Remove the selected Team credential.',
+  'teams.credentials.entitled.list': 'See Team credentials that you can use.',
+  'teams.credentials.externalKeys.authorize': 'Authorize your assigned external API key using your current Team sign-in.',
+  'teams.credentials.externalKeys.create': 'Create an external API key for the selected Team credential. The new key is shown once.',
+  'teams.credentials.externalKeys.list': 'See external API keys for the selected Team credential without revealing key values.',
+  'teams.credentials.externalKeys.revoke': 'Revoke the selected external API key for this Team credential.',
+  'teams.credentials.externalKeys.revokeAll': 'Revoke every external API key for the selected Team credential.',
+  'teams.credentials.get': 'See the selected Team credential’s settings.',
+  'teams.credentials.limits.delete': 'Remove the selected usage limit from the Team credential.',
+  'teams.credentials.limits.list': 'See usage limits for the selected Team credential.',
+  'teams.credentials.limits.upsert': 'Add or change a usage limit for the selected Team credential.',
+  'teams.credentials.list': 'See Team credentials available for you to manage.',
+  'teams.credentials.preparation.get': 'See whether the selected Team credential is ready for direct access.',
+  'teams.credentials.requestPolicySupport.get': 'See which access request options the selected credential supports.',
+  'teams.credentials.sourceResources.list': 'See Team credentials backed by the selected source you own.',
+  'teams.credentials.sources.list': 'See which credentials you can offer to a Team and how long they are available.',
+  'teams.credentials.update': 'Change the selected Team credential’s policy.',
+  'teams.credentials.usage.query': 'See usage for the selected Team credential.',
+};
+
 function teamCredentialActionRow<TActionId extends TeamCredentialHomeActionIdV1>(input: Readonly<{
   id: TActionId;
   approval: PreNormalizedActionSpec['approval'];
@@ -364,6 +406,7 @@ function teamCredentialActionRow<TActionId extends TeamCredentialHomeActionIdV1>
   mcpToolName?: string;
   title: string;
   description: string;
+  inputHints: PreNormalizedActionSpec['inputHints'];
   safety: 'safe' | 'danger';
   sideEffectClass: 'read' | 'write' | 'external' | 'danger';
   cliPath: readonly string[];
@@ -599,6 +642,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
   {
     id: TEAM_SETUP_RUN_ACTION_ID_V1, title: 'Set up Team projects',
     description: 'Ask the requester to review the selected Machine setup and checkouts on their App, then run them in order.',
+    inputHints: { description: 'Run the reviewed setup for this Team’s Projects.', fields: [], },
     executionPlacement: 'client', requiredAuthority: 'account_automation', safety: 'danger', sideEffectClass: 'write',
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false }, placements: [],
     cli: { commands: [], acceptsServerId: true, requiresServerId: true },
@@ -646,7 +690,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputSchema: TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1['teams.credentials.usage.export'],
     outputSchema: TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1['teams.credentials.usage.export'],
     approvalPresentation: teamCredentialApprovalReferences('teams.credentials.usage.export'),
-    inputHints: { fields: [approvalField('query', 'Usage query', { widget: 'json', required: true }),
+    inputHints: { description: 'Export usage records for the selected Team credential.', fields: [approvalField('query', 'Usage query', { widget: 'json', required: true }),
       approvalField('breakdownRowCount', 'Selected ranked rows', { widget: 'number' })] },
   } as const satisfies PreNormalizedActionSpec,
   {
@@ -657,7 +701,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputSchema: TeamMembershipHistoryInputV1Schema, outputSchema: TeamMembershipHistoryReadinessV1Schema,
     approvalPresentation: membershipHistoryApprovalPresentation,
     approval: { flow: 'blocking', result: 'required' },
-    inputHints: { fields: [TEAM_ID_FIELD, approvalField('target', 'Membership', { widget: 'json', required: true }),
+    inputHints: { description: 'See whether the selected app can prepare Team Session history and how many Sessions are involved.', fields: [TEAM_ID_FIELD, approvalField('target', 'Membership', { widget: 'json', required: true }),
       approvalField('recipientAccountId', 'Recipient Account', { required: true })] },
     bindings: { mcpToolName: 'teams_members_history_preparation_get' },
   },
@@ -679,6 +723,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     ...(id === TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 ? { mcpToolName: id.replaceAll('.', '_') } : {}),
     id, approval: isTeamCredentialDeferredApprovalActionIdV1(id) ? { result: 'required', flow: 'deferred' } : { result: 'required' },
     approvalFields: credentialApprovalFields[id],
+    inputHints: { description: credentialPersonDescriptions[id], fields: [] },
     title: {
       'teams.credentials.list': 'List Team credentials',
       'teams.credentials.sources.list': 'List offerable credential sources',
@@ -765,7 +810,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/list',
     inputSchema: TeamsListInputV1Schema,
     outputSchema: TeamsPageV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'See the Teams you can access on this Home.', fields: [
       approvalField('scope', 'Scope', { required: true }),
       approvalField('archived', 'Team state', { required: true }),
     ] },
@@ -781,7 +826,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/get',
     inputSchema: TeamRefInputV1Schema,
     outputSchema: TeamSummaryV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD] },
+    inputHints: { description: 'Read one Team as the authenticated Account sees it.', fields: [TEAM_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: TEAM_SEATS_GET_ACTION_ID_V1, approval: { result: 'required' },
@@ -795,7 +840,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/billing/seats',
     inputSchema: TeamRefInputV1Schema,
     outputSchema: TeamSeatsV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD] },
+    inputHints: { description: 'Read Team seats and billing as a Team owner.', fields: [TEAM_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: TEAM_BILLING_CANCEL_ACTION_ID_V1,
@@ -811,7 +856,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/billing/cancel',
     inputSchema: TeamRefInputV1Schema,
     outputSchema: TeamBillingCancellationV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD] },
+    inputHints: { description: 'Stop renewal of a Team subscription at the end of the paid period as a Team owner.', fields: [TEAM_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1,
@@ -827,7 +872,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/seats/requests/decide',
     inputSchema: TeamSeatRequestDecisionInputV1Schema,
     outputSchema: TeamSeatRequestDecisionResultV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Approve or reject one queued Team seat request as the Team billing owner.', fields: [
       TEAM_ID_FIELD,
       approvalField('requestId', 'Seat request ID', { required: true }),
       approvalField('decision', 'Decision', { required: true }),
@@ -845,7 +890,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/usage',
     inputSchema: TeamRefInputV1Schema,
     outputSchema: TeamUsageResponseV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD] },
+    inputHints: { description: 'Read the Team plan use this month, pooled and by member, as a Team admin.', fields: [TEAM_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, approval: { result: 'required' },
@@ -855,12 +900,13 @@ function createTeamActionSpecs(): TeamActionSpecs {
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['teams', 'shared-resources', 'summary'], path: '/v1/teams/shared-resources/summary',
     inputSchema: TeamSharedResourcesSummaryInputV1Schema, outputSchema: TeamSharedResourcesSummaryV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD] },
+    inputHints: { description: 'See a summary of resources shared with the selected Team.', fields: [TEAM_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: 'teams.create', approval: {result: 'required'},
     approvalPresentation: { referenceForField: homeAccountApprovalReferenceForField('initialOwnerAccountId') },
     mcp: true,
+    titleKey: "teams.create.submit",
     title: 'Create Team',
     description: 'Create a Team in this Home. initialOwnerAccountId is required when Team creation is managed-only. A repeated request key returns the same Team rather than a second one.',
     safety: 'safe',
@@ -869,7 +915,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/create',
     inputSchema: TeamCreateInputV1Schema,
     outputSchema: TeamSummaryV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Create a Team on this Home and choose its initial owner when required.', fields: [
       approvalField('name', 'Team name', { required: true }),
       approvalField('description', 'Description', { widget: 'textarea' }),
       approvalField('initialOwnerAccountId', 'Initial owner Account ID'),
@@ -886,7 +932,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/update',
     inputSchema: TeamUpdateInputV1Schema,
     outputSchema: TeamSummaryV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Change a Team\'s name or description.', fields: [
       TEAM_ID_FIELD,
       approvalField('name', 'Team name'),
       approvalField('description', 'Description', { widget: 'textarea' }),
@@ -902,7 +948,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/logo/set',
     inputSchema: TeamLogoSetInputV1Schema,
     outputSchema: TeamSummaryV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Replace the selected Team’s logo.', fields: [
       TEAM_ID_FIELD,
       approvalField('image.mimeType', 'Image type', { required: true }),
     ] },
@@ -917,7 +963,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/logo/remove',
     inputSchema: TeamRefInputV1Schema,
     outputSchema: TeamSummaryV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD] },
+    inputHints: { description: 'Drop a Team\'s logo and fall back to its monogram.', fields: [TEAM_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: TEAM_POLICY_SET_ACTION_ID_V1, approval: {result: 'required',flow: 'deferred'},
@@ -931,12 +977,25 @@ function createTeamActionSpecs(): TeamActionSpecs {
     voiceClientToolName: 'teams_policy_set',
     approvalPolicy: { uiConfirmation: 'direct' },
     approvalPresentation: {
-      inputHints: TEAM_POLICY_INPUT_HINTS,
+      inputHints: { ...TEAM_POLICY_INPUT_HINTS, fields: TEAM_POLICY_REVIEW_FIELDS },
+      clearInputPaths: ['managedDefaults', 'managedGroupDefaults.defaults'],
+      // These saves replace the stored defaults: what is left out goes, and so does a Group left out of the list.
+      // A Group's name is always there; declared, it stays ahead of the defaults it names.
+      absentInputPaths: [
+        'managedDefaults.team.approvalProfileId', 'managedDefaults.team.[]',
+        'managedDefaults.groups.[]', 'managedDefaults.groups.[].teamGroupId',
+        'managedDefaults.groups.[].defaults.approvalProfileId', 'managedDefaults.groups.[].defaults.[]',
+        'managedGroupDefaults.teamGroupId', 'managedGroupDefaults.defaults.approvalProfileId', 'managedGroupDefaults.defaults.[]',
+      ],
       referenceForField: (path, value, input, parent) => {
-        if (path === 'managedDefaults.team.approvalProfileId' || path === 'managedGroupDefaults.defaults.approvalProfileId'
-          || path === 'managedDefaults.groups.[].defaults.approvalProfileId') {
-          if (value === null || (typeof value === 'string' && value.trim())) return { kind: 'approvalProfile', id: value };
-          return undefined;
+        if (path === 'managedDefaults.team.approvalProfileId') return readDefaultsProfileApprovalReference(value, 'notSetForTeam');
+        if (path === 'managedGroupDefaults.defaults.approvalProfileId' || path === 'managedDefaults.groups.[].defaults.approvalProfileId') {
+          return readDefaultsProfileApprovalReference(value, 'notSetForGroup');
+        }
+        if (path === 'managedDefaults.groups.[]') return value === undefined
+          ? { kind: 'approvalProfile', id: null, unset: 'unlistedGroups' } : undefined;
+        if (path === 'managedDefaults.team.[]' || path === 'managedDefaults.groups.[].defaults.[]' || path === 'managedGroupDefaults.defaults.[]') {
+          return readReplacedDefaultsApprovalReference(value, parent);
         }
         if (typeof value !== 'string' || !value.trim()) return undefined;
         if (path === 'managedGroupDefaults.teamGroupId' || path === 'managedDefaults.groups.[].teamGroupId') {
@@ -1000,7 +1059,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/restore',
     inputSchema: TeamRefInputV1Schema,
     outputSchema: TeamSummaryV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD] },
+    inputHints: { description: 'Restore an archived Team and its members\' access.', fields: [TEAM_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: 'teams.members.list', approval: {result: 'required'},
@@ -1026,7 +1085,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
         approvalField('query', 'Search'), approvalField('limit', 'Limit'), approvalField('cursor', 'Cursor'),
       ] },
     },
-    inputHints: { fields: [
+    inputHints: { description: 'See the Team’s members and what membership changes you can make.', fields: [
       TEAM_ID_FIELD,
       approvalField('filter', 'Member filter', { required: true }),
     ] },
@@ -1041,7 +1100,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/members/get',
     inputSchema: TeamMemberRefInputV1Schema,
     outputSchema: TeamMembershipV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD] },
+    inputHints: { description: 'Read one Team member’s current access and membership details.', fields: [TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: TEAM_MEMBER_ADD_ACTION_ID_V1, approval: {result: 'required',flow: 'deferred'},
@@ -1060,7 +1119,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/members/add',
     inputSchema: TeamMemberAddInputV1Schema,
     outputSchema: TeamMemberMutationResultV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Add an existing Home Account to a Team with the chosen role and access to past work.', fields: [
       TEAM_ID_FIELD,
       ACCOUNT_ID_FIELD,
       approvalField('role', 'Team role', { required: true }),
@@ -1078,7 +1137,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/members/role/set',
     inputSchema: TeamMemberRoleSetInputV1Schema,
     outputSchema: TeamMemberMutationResultV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Change one member\'s Team role. The Team refuses to strand its final active owner.', fields: [
       TEAM_ID_FIELD,
       MEMBERSHIP_ID_FIELD,
       approvalField('role', 'Team role', { required: true }),
@@ -1095,7 +1154,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/members/suspend',
     inputSchema: TeamMemberRefInputV1Schema,
     outputSchema: TeamMembershipV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD] },
+    inputHints: { description: 'Suspend the member’s Team access while retaining the membership record.', fields: [TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: 'teams.members.reactivate', approval: {result: 'required',flow: 'deferred'},
@@ -1108,7 +1167,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/members/reactivate',
     inputSchema: TeamMemberRefInputV1Schema,
     outputSchema: TeamMemberMutationResultV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD] },
+    inputHints: { description: 'Lift a suspension and restore that membership\'s access.', fields: [TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: TEAM_MEMBER_REMOVE_ACTION_ID_V1, approval: {result: 'required',flow: 'deferred'},
@@ -1121,11 +1180,12 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/members/remove',
     inputSchema: TeamMemberRefInputV1Schema,
     outputSchema: TeamMemberRemoveResultV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD] },
+    inputHints: { description: 'End the selected person’s membership and Team access.', fields: [TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: 'teams.members.leave', approval: {result: 'required',flow: 'deferred'},
     irreversible: true,
+    titleKey: "teams.leave.action",
     title: 'Leave Team',
     description: 'End your own membership lifetime. Directory-managed members and the final active owner of a live Team cannot leave.',
     safety: 'danger',
@@ -1134,7 +1194,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/members/leave',
     inputSchema: TeamRefInputV1Schema,
     outputSchema: TeamMemberRemoveResultV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD] },
+    inputHints: { description: 'Leave the Team when your membership allows it.', fields: [TEAM_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: 'teams.members.management.set', approval: {result: 'required',flow: 'deferred'},
@@ -1180,7 +1240,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/members/groups/list',
     inputSchema: TeamMemberGroupsListInputV1Schema,
     outputSchema: TeamGroupsPageV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD] },
+    inputHints: { description: 'See which Groups the selected Team member belongs to.', fields: [TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: 'teams.groups.list', approval: {result: 'required'},
@@ -1192,7 +1252,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/groups/list',
     inputSchema: TeamGroupsListInputV1Schema,
     outputSchema: TeamGroupsPageV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Page through a Team\'s Groups.', fields: [
       TEAM_ID_FIELD,
       approvalField('archived', 'Group state', { required: true }),
     ] },
@@ -1207,7 +1267,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/groups/get',
     inputSchema: TeamGroupRefInputV1Schema,
     outputSchema: TeamGroupV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD, GROUP_ID_FIELD] },
+    inputHints: { description: 'See the selected Group’s details.', fields: [TEAM_ID_FIELD, GROUP_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: 'teams.groups.create', approval: {result: 'required'},
@@ -1230,7 +1290,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
         return stored.success ? { kind: 'privateLabel', id: groupId, field, stored: stored.data, owner: 'teamGroup' } : undefined;
       },
     },
-    inputHints: { fields: TEAM_GROUP_CREATE_FIELDS },
+    inputHints: { description: 'Create a Group within a Team and set its display name.', fields: TEAM_GROUP_CREATE_FIELDS },
   }),
   homeDomainActionRow({
     id: 'teams.groups.update', approval: {result: 'required'},
@@ -1243,7 +1303,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputSchema: TeamGroupUpdateActionInputV1Schema,
     wireInputSchema: TeamGroupUpdateInputV1Schema,
     outputSchema: TeamGroupV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Change the Group’s name or description.', fields: [
       TEAM_ID_FIELD,
       GROUP_ID_FIELD,
       approvalField('name', 'Group name'),
@@ -1261,7 +1321,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/groups/archive',
     inputSchema: TeamGroupRefInputV1Schema,
     outputSchema: TeamGroupV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD, GROUP_ID_FIELD] },
+    inputHints: { description: 'Archive a Group, ending the access its membership conferred.', fields: [TEAM_ID_FIELD, GROUP_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: 'teams.groups.restore', approval: {result: 'required',flow: 'deferred'},
@@ -1274,7 +1334,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/groups/restore',
     inputSchema: TeamGroupRefInputV1Schema,
     outputSchema: TeamGroupV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD, GROUP_ID_FIELD] },
+    inputHints: { description: 'Restore an archived Group and the access its membership confers.', fields: [TEAM_ID_FIELD, GROUP_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: 'teams.groups.members.list', approval: {result: 'required'},
@@ -1286,7 +1346,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/groups/members/list',
     inputSchema: TeamGroupMembersListInputV1Schema,
     outputSchema: TeamGroupMembersPageV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD, GROUP_ID_FIELD] },
+    inputHints: { description: 'Page through a Group\'s members and where each contribution comes from.', fields: [TEAM_ID_FIELD, GROUP_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: 'teams.groups.members.add', approval: {result: 'required',flow: 'deferred'},
@@ -1299,7 +1359,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/groups/members/add',
     inputSchema: TeamGroupMemberAddInputV1Schema,
     outputSchema: TeamGroupMemberMutationResultV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Add a Team member directly to the Group.', fields: [
       TEAM_ID_FIELD,
       GROUP_ID_FIELD,
       ACCOUNT_ID_FIELD,
@@ -1318,7 +1378,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/groups/members/remove',
     inputSchema: TeamGroupMemberRemoveInputV1Schema,
     outputSchema: TeamGroupMemberMutationResultV1Schema,
-    inputHints: { fields: [TEAM_ID_FIELD, GROUP_ID_FIELD, ACCOUNT_ID_FIELD] },
+    inputHints: { description: 'Remove the member’s direct Group access. Access through a directory membership can remain.', fields: [TEAM_ID_FIELD, GROUP_ID_FIELD, ACCOUNT_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: 'teams.invitations.list', approval: {result: 'required'},
@@ -1330,7 +1390,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/invitations/list',
     inputSchema: TeamInvitationListInputV1Schema,
     outputSchema: TeamInvitationsPageV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'See the Team’s outstanding and past invitations without exposing their private links.', fields: [
       TEAM_ID_FIELD,
       approvalField('state', 'Invitation state'),
     ] },
@@ -1369,7 +1429,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputSchema: TeamInvitationRevokeInputV1Schema,
     outputSchema: TeamInvitationRevokeResultV1Schema,
     approvalPresentation: invitationApprovalReference,
-    inputHints: { fields: [TEAM_ID_FIELD, INVITATION_ID_FIELD] },
+    inputHints: { description: 'Stop an outstanding invitation from admitting anyone. A repeated revocation reports the current row.', fields: [TEAM_ID_FIELD, INVITATION_ID_FIELD] },
   }),
   { ...homeDomainActionRow({
     id: 'teams.invitations.reissue', approval: {result: 'required'},
@@ -1402,7 +1462,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/team-invitations/preview',
     inputSchema: TeamInvitationPreviewInputV1Schema,
     outputSchema: TeamInvitationPreviewResultV1Schema,
-    inputHints: { fields: [{ ...INVITATION_TOKEN_FIELD, required: true }] },
+    inputHints: { description: 'Preview a Team invitation before deciding whether to join.', fields: [{ ...INVITATION_TOKEN_FIELD, required: true }] },
     projectObservationInput: redactObservationInputPaths('token'),
   }),
   {
@@ -1433,8 +1493,8 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/team-invitations/accept',
     inputSchema: TeamInvitationAcceptInputV1Schema,
     outputSchema: TeamInvitationAcceptResultV1Schema,
-    inputHints: { fields: [
-      INVITATION_TOKEN_FIELD,
+    inputHints: { description: 'Accept the invitation and join the Team with your current Account.', fields: [
+      { ...INVITATION_TOKEN_FIELD, requiredWhen: { op: 'not', predicate: { op: 'truthy', path: 'continuation' } } },
       approvalField('continuation.reference', 'Invitation continuation', { widget: 'secret' }),
       approvalField('homeServerId', 'Home ID'),
       approvalField('continuation.teamId', 'Team ID', { required: true }),
@@ -1454,6 +1514,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     outputSchema: TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.connections.list'],
     title: 'List Team identity connections',
     description: 'List the identity connections configured for one Team.',
+    inputHints: { description: 'List the identity connections configured for one Team.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['teams', 'identity', 'connections', 'list'],
@@ -1511,6 +1572,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     outputSchema: TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.connections.remove.preview'],
     title: 'Preview Team identity connection removal',
     description: 'Read current bounded blockers and impact before removing a Team identity connection.',
+    inputHints: { description: 'See who and what would be affected by disconnecting a Team identity provider.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['teams', 'identity', 'connections', 'remove', 'preview'],
@@ -1537,6 +1599,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     outputSchema: TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.connections.test.start'],
     title: 'Test Team identity connection',
     description: 'Start a non-mutating browser sign-in test for an exact Team identity connection.',
+    inputHints: { description: 'Open a sign-in test for the selected Team identity connection.', fields: [], },
     safety: 'danger',
     sideEffectClass: 'danger',
     cliPath: ['teams', 'identity', 'connections', 'test', 'start'],
@@ -1551,6 +1614,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     outputSchema: TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.connections.test.consume'],
     title: 'Finish Team identity connection test',
     description: 'Consume the initiating user\'s one-time test result and record the successful observation.',
+    inputHints: { description: 'Record the successful result of the identity connection test you started.', fields: [], },
     safety: 'danger',
     sideEffectClass: 'danger',
     cliPath: ['teams', 'identity', 'connections', 'test', 'consume'],
@@ -1585,6 +1649,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     outputSchema: TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.workos.adminPortalLink.create'],
     title: 'Open WorkOS Admin Portal',
     description: 'Create a short-lived WorkOS Admin Portal link for one Team connection.',
+    inputHints: { description: 'Create a short-lived WorkOS Admin Portal link for one Team connection.', fields: [], },
     safety: 'danger',
     sideEffectClass: 'danger',
     cliPath: ['teams', 'identity', 'workos', 'admin-portal-link', 'create'],
@@ -1624,6 +1689,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     outputSchema: TEAM_EXTERNAL_GROUP_BINDING_ACTION_OUTPUT_SCHEMAS_V1['teams.externalGroupBindings.list'],
     title: 'List external Group mappings',
     description: 'Page through the external Group mappings for one exact Team source.',
+    inputHints: { description: 'See how external groups map to Groups in this Team.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['teams', 'external-group-bindings', 'list'],
@@ -1658,6 +1724,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     outputSchema: TEAM_EXTERNAL_GROUP_BINDING_ACTION_OUTPUT_SCHEMAS_V1['teams.externalGroupBindings.set'],
     title: 'Set external Group mapping',
     description: 'Map one exact external Group into a directory-created or selected native Team Group.',
+    inputHints: { description: 'Save a mapping from an external group to a Team Group.', fields: [], },
     safety: 'danger',
     sideEffectClass: 'danger',
     cliPath: ['teams', 'external-group-bindings', 'set'],
@@ -1700,6 +1767,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     outputSchema: TEAM_EXTERNAL_GROUP_BINDING_ACTION_OUTPUT_SCHEMAS_V1['teams.externalGroupBindings.remove'],
     title: 'Remove external Group mapping',
     description: 'Remove one exact external Group contribution while preserving native and other-source facts.',
+    inputHints: { description: 'Remove the selected external Group mapping.', fields: [], },
     safety: 'danger',
     sideEffectClass: 'danger',
     cliPath: ['teams', 'external-group-bindings', 'remove'],
@@ -1721,6 +1789,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     outputSchema: TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.sourceSetup.list'],
     title: 'List Team directory source setup options',
     description: 'List exact verified WorkOS directories and GitHub organization installations eligible for one Team.',
+    inputHints: { description: 'See ways to connect a directory source for this Team.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['teams', 'directory', 'source-setup', 'list'],
@@ -1733,6 +1802,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     outputSchema: TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.sources.list'],
     title: 'List Team directory sources',
     description: 'Page through directory sources configured for one Team.',
+    inputHints: { description: 'Page through directory sources configured for one Team.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['teams', 'directory', 'sources', 'list'],
@@ -1745,6 +1815,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     outputSchema: TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.sources.get'],
     title: 'Get Team directory source',
     description: 'Read one directory source and its server-derived sync state.',
+    inputHints: { description: 'Read one directory source and its server-derived sync state.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['teams', 'directory', 'sources', 'get'],
@@ -1757,6 +1828,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     outputSchema: TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.people.list'],
     title: 'List Team directory people',
     description: 'Page through the safe people projection for one directory source.',
+    inputHints: { description: 'See people in the selected Team directory.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['teams', 'directory', 'people', 'list'],
@@ -1769,6 +1841,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     outputSchema: TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.groups.list'],
     title: 'List Team directory Groups',
     description: 'Search and page through external Groups for one directory source.',
+    inputHints: { description: 'Search and page through external Groups for one directory source.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['teams', 'directory', 'groups', 'list'],
@@ -1850,6 +1923,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     outputSchema: TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.sources.remove.preview'],
     title: 'Preview Team directory source removal',
     description: 'Read current bounded impact before removing a Team directory source.',
+    inputHints: { description: 'See what would change before removing a Team directory source.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['teams', 'directory', 'sources', 'remove', 'preview'],
@@ -1863,6 +1937,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     outputSchema: TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.sources.remove'],
     title: 'Remove Team directory source',
     description: 'Atomically revoke this source\'s native facts and remove its stored projection.',
+    inputHints: { description: 'Disconnect the selected source from the Team directory.', fields: [], },
     safety: 'danger',
     sideEffectClass: 'danger',
     cliPath: ['teams', 'directory', 'sources', 'remove'],

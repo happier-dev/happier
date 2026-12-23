@@ -65,7 +65,6 @@ export async function readSessionMessagePages(input: Readonly<{
                     actors: Awaited<ReturnType<typeof projectSessionMessageAccountActors>> | undefined;
                     availableToolOutputIds: ReadonlySet<string> | undefined;
                 }>();
-                let reactionFactsByTarget: Awaited<ReturnType<typeof readMessageReactionsForTargetsInTx>> | undefined;
                 const denials = new Map<string, SessionMessagePageResponse>();
                 const failures = new Map<string, PromiseRejectedResult>();
                 // SQL identifiers are static here; only values enter the parameterized query.
@@ -147,8 +146,6 @@ export async function readSessionMessagePages(input: Readonly<{
                             ? undefined
                             : collectAvailableSessionToolOutputsFromProjection(pageRows);
                         const actors = includeAccountActors ? await projectSessionMessageAccountActors(tx, pageRows) : undefined;
-                        // The scalar page's reaction projection, read once for the whole batch; list previews carry none.
-                        reactionFactsByTarget = latestMessageOnly ? undefined : await readMessageReactionsForTargetsInTx(tx, 'session_message', pageRows.map(row => row.id));
                         let actorIndex = 0;
                         for (const [sessionId, rows] of visible) {
                             const count = Math.min(rows.length, limit);
@@ -202,8 +199,6 @@ export async function readSessionMessagePages(input: Readonly<{
                     const pageRows = latestMessageOnly ? [] : [...visible.values()].flatMap(rows => rows.slice(0, limit));
                     const availableToolOutputIds = latestMessageOnly ? undefined : await findAvailableSessionToolOutputs(tx, pageRows);
                     const actors = includeAccountActors ? await projectSessionMessageAccountActors(tx, pageRows) : undefined;
-                    // The scalar page's reaction projection, read once for the whole batch; list previews carry none.
-                    reactionFactsByTarget = latestMessageOnly ? undefined : await readMessageReactionsForTargetsInTx(tx, 'session_message', pageRows.map(row => row.id));
                     let actorIndex = 0;
                     for (const [sessionId, rows] of visible) {
                         const count = Math.min(rows.length, limit);
@@ -211,6 +206,11 @@ export async function readSessionMessagePages(input: Readonly<{
                         actorIndex += count;
                     }
                 }
+                const reactionFactsByTarget = latestMessageOnly ? undefined : await readMessageReactionsForTargetsInTx(
+                    tx,
+                    'session_message',
+                    [...pages.values()].flatMap(({ rows }) => rows.slice(0, limit).map(row => row.id)),
+                );
                 return { pages, denials, failures, reactionFactsByTarget };
             });
             for (const sessionId of batch) {

@@ -98,7 +98,7 @@ async function openCodexSession(
   if (backendMode === 'acp') {
     if (requestHasStartupInstructions(request)) {
       throw new PluginError({
-        code: 'codex_startup_instructions_unsupported_in_acp',
+        code: 'agent_session_startup_instructions_unsupported',
         message: 'Codex ACP does not support Agent session startup instructions. Switch the Codex routing mode to App Server.',
         remediation: { kind: 'openSettings', path: '/settings/agents/codex' },
       });

@@ -191,7 +191,9 @@ describe('approval profile Account data', () => {
             await act(async () => screen.tree.root.findByType(DropdownMenu).props.onOpenChange(true));
             await vi.waitFor(() => expect(screen.tree.root.findAllByProps({ testID: 'profile-authoring-approvalProfileId-missing' }).length).toBeGreaterThan(0));
             const picker = screen.tree.root.findByType(DropdownMenu);
-            expect(picker.props.items.map((item: { id: string }) => item.id)).toEqual([APPROVAL_PROFILE_ACCOUNT_OPTION_ID, profile.id]);
+            expect(picker.props.items.map((item: { id: string }) => item.id)).toEqual([APPROVAL_PROFILE_ACCOUNT_OPTION_ID, profile.id,
+                // A person can make a profile from the same list (86a446cc777).
+                '__new_profile']);
             await act(async () => picker.props.onSelect(profile.id));
             expect(change).toHaveBeenLastCalledWith('approvalProfileId', profile.id);
             await act(async () => picker.props.onSelect(APPROVAL_PROFILE_ACCOUNT_OPTION_ID));

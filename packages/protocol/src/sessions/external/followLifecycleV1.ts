@@ -125,6 +125,14 @@ function autoLinkSourcePolicyScopeKey(
   ]);
 }
 
+export function readExternalSessionsAutoLinkSourcePolicyV1<T extends ExternalSessionsAutoLinkSourcePolicyIdentityV1>(
+  policies: readonly T[],
+  identity: ExternalSessionsAutoLinkSourcePolicyIdentityV1,
+): T | undefined {
+  const key = autoLinkSourcePolicyScopeKey(identity);
+  return policies.find(policy => autoLinkSourcePolicyScopeKey(policy) === key);
+}
+
 export const ExternalSessionsAutoLinkSourcePoliciesV1Schema = lazyZodSchema(() => z.array(
   ExternalSessionsAutoLinkSourcePolicyV1Schema,
 ).check(z.maxLength(EXTERNAL_SESSIONS_AUTO_LINK_SOURCE_POLICIES_MAX_V1), z.superRefine((policies, ctx) => {

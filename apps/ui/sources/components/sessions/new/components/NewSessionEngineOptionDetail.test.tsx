@@ -111,6 +111,7 @@ const providerProjectionSpy = vi.hoisted(() => vi.fn<(input: unknown) => Provide
     loading: false,
     status: 'pending',
     refreshFailures: [],
+    combinedProjectionRequested: false,
     refresh: vi.fn(async () => {}),
     refreshWithResult: vi.fn(async () => null),
 })));
@@ -256,7 +257,8 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: () => providersFeatureEnabledState.value,
 }));
 
-vi.mock('@/providers/hooks/useProviderModelProjection', () => ({
+vi.mock('@/providers/hooks/useProviderModelProjection', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/providers/hooks/useProviderModelProjection')>(),
     useProviderModelProjection: (input: unknown) => providerProjectionSpy(input),
 }));
 
@@ -345,6 +347,7 @@ describe('NewSessionEngineOptionDetail', () => {
             loading: false,
             status: 'pending',
             refreshFailures: [],
+            combinedProjectionRequested: false,
             refresh: vi.fn(async () => {}),
             refreshWithResult: vi.fn(async () => null),
         });
@@ -362,6 +365,7 @@ describe('NewSessionEngineOptionDetail', () => {
             loading: pendingApproval !== null,
             status: 'pending',
             refreshFailures: [],
+            combinedProjectionRequested: false,
             refresh: vi.fn(async () => {}),
             refreshWithResult: vi.fn(async () => null),
         });
@@ -425,12 +429,14 @@ describe('NewSessionEngineOptionDetail', () => {
                 status: 'success',
                 agentTargetKey: formatBackendTargetKeyV2(backendTarget),
                 groups: [],
+                currentSelectionRecovery: null,
             },
             error: null,
             pendingApproval: null,
             loading: false,
             status: 'success',
             refreshFailures: [],
+            combinedProjectionRequested: false,
             refresh: vi.fn(async () => {}),
             refreshWithResult: vi.fn(async () => null),
         });
@@ -466,6 +472,37 @@ describe('NewSessionEngineOptionDetail', () => {
         }));
     });
 
+    it('uses its host projection for saved and connected-account models when no bindings are selected', async () => {
+        providerProjectionSpy.mockImplementation((input) => ({
+            data: null,
+            error: null,
+            pendingApproval: null,
+            loading: false,
+            status: 'pending',
+            refreshFailures: [],
+            combinedProjectionRequested: (input as Readonly<{ includeSavedConnections?: true }>).includeSavedConnections === true,
+            refresh: vi.fn(async () => {}),
+            refreshWithResult: vi.fn(async () => null),
+        }));
+        await renderScreen(<NewSessionEngineOptionDetail
+            backendTarget={backendTarget}
+            selectedMachineId="machine-1"
+            capabilityServerId="server-1"
+            cwd="/repo"
+            selectedModelId="preset-fast"
+            selectedSessionModeId="default"
+            selectedConfigOverrides={{}}
+            includeProviderConnectedAccounts
+            onSelectionChange={() => {}}
+        />);
+
+        expect(providerProjectionSpy).toHaveBeenCalledTimes(1);
+        expect(providerProjectionSpy).toHaveBeenCalledWith(expect.objectContaining({
+            connectedServices: { v: 2, bindingsByServiceId: {} },
+            includeSavedConnections: true,
+        }));
+    });
+
     it.each([
         {
             state: 'loading',
@@ -476,6 +513,7 @@ describe('NewSessionEngineOptionDetail', () => {
                 loading: true,
                 status: 'pending',
                 refreshFailures: [],
+                combinedProjectionRequested: false,
                 refresh: vi.fn(async () => {}),
                 refreshWithResult: vi.fn(async () => null),
             } satisfies ProviderProjectionResult,
@@ -494,6 +532,7 @@ describe('NewSessionEngineOptionDetail', () => {
                 loading: false,
                 status: 'error',
                 refreshFailures: [],
+                combinedProjectionRequested: false,
                 refresh: vi.fn(async () => {}),
                 refreshWithResult: vi.fn(async () => null),
             } satisfies ProviderProjectionResult,
@@ -555,10 +594,12 @@ describe('NewSessionEngineOptionDetail', () => {
             const footer = await renderScreen(lastOptionPickerOverlayProps.footerContent);
             const errorItems = footer.findByType(ProviderErrorItems.type);
             expect(errorItems.props.error).toBe(projection.error);
-            // One refresh: the header's, which re-runs the projection the error line describes.
-            expect(errorItems.props.retry).toBeUndefined();
-            await act(async () => { lastOptionPickerOverlayProps?.probe?.onRefresh?.(); });
+            // The failure line and the header each retry the same scoped projection once.
+            expect(errorItems.props.retry).toBeTypeOf('function');
+            await act(async () => { await errorItems.props.retry(); });
             expect(projection.refresh).toHaveBeenCalledTimes(1);
+            await act(async () => { await lastOptionPickerOverlayProps?.probe?.onRefresh?.(); });
+            expect(projection.refresh).toHaveBeenCalledTimes(2);
         }
 
         act(() => {

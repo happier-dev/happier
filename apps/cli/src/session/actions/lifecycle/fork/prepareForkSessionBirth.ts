@@ -19,8 +19,9 @@ export function prepareForkSessionBirth(input: Readonly<{
 }>, nativeLaunch?: Readonly<{
   directory: string;
   profile: Pick<SpawnSessionOptions, 'profileId' | 'secretReferenceOverlay'> | undefined;
+  permissionMode?: SpawnSessionOptions['permissionMode'];
 }>): Readonly<{ directory: string; directoryKind: 'managed' | 'path'; sessionCreationTag: SessionCreationTagV1 } & Pick<
-  SpawnSessionOptions, 'sessionCreationCorrespondence' | 'managedTargetPlacement' | 'managedDirectorySeed'
+  SpawnSessionOptions, 'sessionCreationCorrespondence' | 'managedTargetPlacement' | 'managedDirectorySeed' | 'spawnActionContext'
 >> | null {
   const correspondence = readSessionCreationCorrespondence(input.parentMetadata);
   const parentRecipe = correspondence?.recipe;
@@ -34,6 +35,8 @@ export function prepareForkSessionBirth(input: Readonly<{
   const parentMachineId = typeof input.parentMetadata.machineId === 'string' && input.parentMetadata.machineId.trim()
     ? input.parentMetadata.machineId.trim() : parentRecipe?.execution.machineId;
   const machineId = inPlaceWorkspace?.controller.machineId ?? parentMachineId;
+  const admittedPreset = nativeLaunch?.profile?.profileId === parentRecipe?.profileId
+    ? parentRecipe?.admittedPresetSecretBindingsV1 : undefined;
   const sessionCreationCorrespondence = parentRecipe && machineId && agentTarget ? buildSessionCreationCorrespondence({
     identity: { sessionCreationTag },
     recipe: {
@@ -41,10 +44,20 @@ export function prepareForkSessionBirth(input: Readonly<{
       organization: { folderId: null, tagIds: [] },
       agentTarget,
       ...nativeLaunch?.profile,
+      requestedPermissionMode: nativeLaunch?.permissionMode ?? null,
+      ...(parentRecipe.codingPromptBehaviorOverrides !== undefined
+        ? { codingPromptBehaviorOverrides: parentRecipe.codingPromptBehaviorOverrides } : {}),
+      ...(admittedPreset ? { admittedPresetSecretBindingsV1: admittedPreset } : {}),
       ...(inPlaceWorkspace ? { inPlaceWorkspace } : {}),
     },
   }) : undefined;
-  const birth = { sessionCreationTag, ...(sessionCreationCorrespondence ? { sessionCreationCorrespondence } : {}) };
+  const birth = {
+    sessionCreationTag,
+    ...(sessionCreationCorrespondence ? { sessionCreationCorrespondence } : {}),
+    ...(nativeLaunch?.profile ? {
+      spawnActionContext: { surface: 'rpc' as const, ...(admittedPreset ? { admittedPresetSecretBindingsV1: admittedPreset } : {}) },
+    } : {}),
+  };
   if (!managed) return { ...birth, directory, directoryKind: 'path' };
 
   const prepared = createManagedSessionDirectories().prepareForCreation({ sessionCreationTag });

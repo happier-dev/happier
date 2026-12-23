@@ -27,7 +27,7 @@ import { AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS } from '@/agents/registry/agentSc
 import type { PluginProjectionEditableSettingField } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { matchesQuestionFormRequest, PresentedQuestionRequest, useQuestionForm } from './useQuestionForm';
-import { ReadyQuestionEntry, useGroupedQuestion, useSettleGroupedQuestion, type GroupedQuestionResult } from './QuestionSendGroup';
+import { ReadyQuestionEntry, useQuestionSendGroup, type GroupedQuestionResult } from './QuestionSendGroup';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/machineContributionRegistryProjection';
@@ -424,7 +424,9 @@ function isDismissedQuestion(tool: ToolViewProps['tool']): boolean {
 
 /** Why an answer did not go out, in words: the failure's own code belongs to Technical details. */
 function describeQuestionResponseFailure(error: unknown): string {
-    return resolveActionExecutionErrorMessage(error, t('errors.failedToSendMessage'));
+    return resolveActionExecutionErrorMessage(error, t('errors.failedToSendMessage'), {
+        retryIntent: 'send-question-answer',
+    });
 }
 
 function reportQuestionResponseFailure(error: unknown, requestKey: string): void {
@@ -857,8 +859,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         sessionId, request, eligible, presentation,
     );
     const { selections, freeformAnswers, notes, busy: isSubmitting, outcome: submissionOutcome } = form;
-    const grouped = useGroupedQuestion() && executionRun === undefined;
-    const settleGroupedQuestion = useSettleGroupedQuestion();
+    const sendFooter = useQuestionSendGroup();
+    const grouped = sendFooter !== null && executionRun === undefined;
+    const settleGroupedQuestion = sendFooter?.group.settle;
     const canInteract = eligible && canEdit && !submissionOutcome && !isSubmitting && !answerUnconfirmed;
     const primaryAnswerRef = usePendingPromptPrimaryFocus(toolCallId, executionRun === undefined && canInteract, messageId);
     const questionV1 = activeMatchingRequest?.questionV1 ?? completedRequest?.questionV1;
@@ -1335,8 +1338,13 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const recommendation = resolveAskUserQuestionRecommendation({ recommendation: questionV1?.recommendation, questions });
     // Enter on a chosen answer or in a one-line typed answer sends a complete form; in a group the group's one Send does.
     const submitFromKeyboard = () => {
-        if (grouped || !canInteract || !allQuestionsAnswered) return false;
-        void handleSubmit();
+        if (!canInteract || !allQuestionsAnswered) return false;
+        if (grouped && sendFooter) {
+            if (!sendFooter.single) return false;
+            void sendFooter.group.send();
+        } else {
+            void handleSubmit();
+        }
         return true;
     };
 
@@ -1500,7 +1508,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 {(canInteract || isSubmitting || answerUnconfirmed) && (
                     <View style={[styles.footer, inTray && styles.footerInTray]}>
                         {/* A grouped question goes out with the set's one Send, so its own line would describe a button it lacks. */}
-                        {!grouped || footerHint.kind === 'progress' ? (
+                        {!grouped || sendFooter?.single || footerHint.kind === 'progress' ? (
                             <Text testID="ask-user-question.hint" style={styles.footerHint}>{formatFooterHint(footerHint)}</Text>
                         ) : null}
                         <View style={styles.footerActions}>

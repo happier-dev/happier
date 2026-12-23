@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -26,8 +28,10 @@ describe('Bot publication seed from the original Account', () => {
         const draft: BotTemplateDraftV1 = { v: 1, state: 'draft',
             sourceSessionRef: { serverId: home.home.id, sessionId: 'source' },
             releaseArtifactId: '5bdb3f40-e1b4-4e6b-b079-3ae53c6f1db4', candidates: { memoryRules: [], skills: [] },
-            content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, instructions: { markdown: 'Grow herbs' },
-                memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
+            content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
         const release = { v: 1 as const, version: '1.0.0', changelog: '', releasedAtMs: 123, content: draft.content };
         const artifact = { v: 1 as const, state: 'released' as const, release };
         if (mode !== 'missing') home.boundary.replaceStoredRow({ id: draft.releaseArtifactId,

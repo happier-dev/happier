@@ -10,7 +10,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { t } from '@/text';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
-import { ItemList } from '@/components/ui/lists/ItemList';
+import { ProjectSharedFoldersInfoList } from './ProjectSharedFoldersInfoList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
 import { DetailsSplitWorkspace } from '@/components/appShell/panes/details/workspace/DetailsSplitWorkspace';
@@ -38,7 +38,7 @@ import type { LocalServiceLauncherState } from '@/sync/domains/local/services/la
 import type { PluginBrowserProjectionModel } from '@/sync/domains/plugins/browser/targets';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { resolveWorkspaceRefByAddress, resolveWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
-import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { projectWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { useWorkspaceDetailsMachineName } from './useWorkspaceDetailsMachineName';
 import { deferOnWeb } from '@/utils/platform/deferOnWeb';
 import { buildWorkspaceCacheKey, tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
@@ -242,7 +242,8 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
     ), [emptyEditorScope, openFileInDetailsPinned, openReviewAllChanges]);
 
     const renderWorkspaceInfo = React.useCallback(() => (
-        <ItemList testID="project-details-workspace-info" containerStyle={{ paddingTop: theme.space.s12 }}>
+        <ProjectSharedFoldersInfoList serverId={props.workspaceRef.serverId}
+            projectKey={projectWorkspaceRefV1(props.workspaceRef).projectKey}>
             <ItemGroup title={t('projects.detail.groupTitle')}>
                 <Item title={t('projects.detail.fields.name')} detail={displayName} mode="info" />
                 <Item title={t('projects.detail.fields.machine')} detail={machineName} mode="info" />
@@ -256,8 +257,8 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
                 onOpenDetails={openWorkspaceSyncDetails}
                 onOpenConflicts={openWorkspaceSyncConflicts}
             />
-        </ItemList>
-    ), [displayName, displayPath, machineName, openWorkspaceSyncAddMachineForProject, openWorkspaceSyncConflicts, openWorkspaceSyncDetails, selectedWorkspaceRef]);
+        </ProjectSharedFoldersInfoList>
+    ), [displayName, displayPath, machineName, openWorkspaceSyncAddMachineForProject, openWorkspaceSyncConflicts, openWorkspaceSyncDetails, props.workspaceRef, selectedWorkspaceRef]);
 
     const detailsSurfaceScope = React.useMemo<DetailsSurfaceScopeV1>(() => ({
         kind: 'project',

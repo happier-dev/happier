@@ -9,7 +9,8 @@ RUN npm init --yes && npm install --save-exact --omit=dev \
     @opentelemetry/sdk-trace-base@2.2.0 \
     @opentelemetry/exporter-logs-otlp-proto@0.208.0 \
     @opentelemetry/exporter-trace-otlp-proto@0.208.0 \
-    pg@8.16.3
+    pg@8.16.3 \
+    mysql2@3.26.1
 COPY app.cjs ./app.cjs
 EXPOSE 3000
 CMD ["node", "--expose-gc", "app.cjs"]

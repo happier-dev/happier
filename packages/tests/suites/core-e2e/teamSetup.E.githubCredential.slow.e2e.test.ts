@@ -105,7 +105,7 @@ it('TS.E.githubCredential characterizes installed real gh against the external H
     expect(await readdir(isolated.ghConfig)).toEqual([]);
     expect(await readFile(isolated.config, 'utf8')).toBe(isolated.configBaseline);
   } finally { await github.stop(); }
-}, 0);
+});
 
 describe('Team setup E: GitHub credential process admission', () => {
   const directory = run.testDir(`github-composed-${randomUUID()}`);
@@ -457,7 +457,7 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
       expect(await readFile(attestationPath, 'utf8')).not.toContain(token);
       expect(await readFile(isolated.config, 'utf8')).not.toContain(token);
     }
-  }, 0);
+  });
 
   it('TH.J6 keeps reviewed Task Action refusals typed', async () => {
     const connected = await importToken(`github_pat_TEST_ONLY_TASK_${randomUUID()}`);
@@ -494,7 +494,7 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
       input: { ...address, transitionId: 'not_planned', fieldValues: [] } }, taskContext);
     expect(taskRefusal, JSON.stringify(taskRefusal)).toMatchObject({ ok: true, result: { kind: 'refused', reason: 'state_changed' } });
     expect(github!.entries().slice(beforeRefusal).filter(request => request.method !== 'GET')).toEqual([]);
-  }, 0);
+  });
 
   async function prepareTeamGithubCredential() {
     const token = `github_pat_TEST_ONLY_TEAM_${randomUUID()}`;
@@ -584,7 +584,7 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
       });
     }
     expect(await readRunIds(), 'A custody refusal must create no child Run').toEqual(runsBeforeRefusal);
-  }, 0);
+  });
 
   it('TS.E.githubCredential uses a direct Team credential and refuses broker-only native launch', async () => {
     const { token, member, recipientMachine, recipientUi, direct, resourceId, sources, shared } =
@@ -612,5 +612,5 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
       ...(recipientMachine.daemon.state.daemonLogPath ? [recipientMachine.daemon.state.daemonLogPath] : [])]) {
       expect(await readFile(path, 'utf8')).not.toContain(token);
     }
-  }, 0);
+  });
 });

@@ -159,7 +159,7 @@ export async function projectProviderDiscoveryCandidates(input: Readonly<{
       const process = entry.provenance?.process;
       let evidence: ProviderDiscoveryCandidateV1['evidence'] | null = null;
       if (process) {
-        const command = commandTokens(process.command);
+        const command = entry.listenerCommand && commandTokens(entry.listenerCommand);
         if (!command || !executableBasenames.has(command.executableBasename)
           || !matchesArgv(command.argv, discovery.listener.argvMatch)) {
           continue;

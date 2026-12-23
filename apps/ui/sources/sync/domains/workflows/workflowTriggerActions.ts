@@ -1,6 +1,6 @@
 import type { z } from 'zod/mini';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
-import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerListRequestV1Schema, WorkflowTriggerListResultV1Schema, WorkflowTriggerRemoveRequestV1Schema, WorkflowTriggerRemoveResultV1Schema, WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerWriteResultV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerListRequestV1Schema, WorkflowTriggerListResultV1Schema, WorkflowTriggerRemoveRequestV1Schema, WorkflowTriggerRemoveResultV1Schema, WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerWriteResultV1Schema, type WorkflowAttachedTriggerV1, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -15,6 +15,9 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { workflowTriggerQueryKey } from './workflowTriggerQuery';
 import type { AutomationsDomain } from '@/sync/store/domains/automations';
 import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
+import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
+import { withdrawEnvironmentAutomationSchedule } from '@/sync/api/automations/apiAutomations';
+import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
 import { readWorkflowTriggerArmingPreset, type WorkflowTriggerArmingPreset } from './triggerArmingCustody';
 
 /**
@@ -27,6 +30,30 @@ import { readWorkflowTriggerArmingPreset, type WorkflowTriggerArmingPreset } fro
  */
 
 export type WorkflowTriggerWriteResult = Readonly<z.output<typeof WorkflowTriggerWriteResultV1Schema>>;
+
+export async function withdrawWorkflowEnvironmentSchedule(
+    attachment: Pick<WorkflowAttachedTriggerV1, 'automationId' | 'triggerId' | 'revision'>,
+    operation: Parameters<typeof withdrawEnvironmentAutomationSchedule>[2]['operation'],
+    lifetime: ServerAccountScopeLifetime,
+): Promise<void> {
+    try {
+        const account = await captureActionAccountTransport(lifetime.scope);
+        try {
+            if (!lifetime.isCurrent()) return;
+            await withdrawEnvironmentAutomationSchedule(account.credentials, { ...account, serverId: lifetime.scope.serverId }, {
+                automationId: attachment.automationId,
+                triggerId: attachment.triggerId,
+                expectedRevision: attachment.revision,
+                operation,
+            });
+        } finally {
+            account.dispose();
+        }
+    } catch (error) {
+        const failure = normalizeWorkflowActionThrownError(error);
+        throw new WorkflowActionError({ message: failure.error, rawCode: failure.errorCode, failure, actionFailure: failure });
+    }
+}
 
 type CallOptions = Readonly<{
     /** Routed details consume their addressed credential binding, independent of focused Home. */

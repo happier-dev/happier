@@ -11,6 +11,7 @@ import {
   describeReviewRoundQualityV1,
   REVIEW_ARTIFACT_KIND_V1,
   type ReviewArtifactV1,
+  type ReviewRunReferenceV1,
 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ReviewNewRoundRefusalV1, ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 
@@ -20,18 +21,20 @@ import { readReviewReviewerSlotV1 } from '@happier-dev/protocol/reviews/reviewSt
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
-import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
 import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
 import { Avatar } from '@/components/ui/avatar/Avatar';
-import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentActionExecutionFailure, presentActionExecutionResult, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatReviewCommentAnchor, resolveReviewCommentBodyPromptDefault } from '../content';
 import { formatCodeCommitShortOid } from '@/components/projects/files/code/codeEntryHistoryPresentation';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { useReviewDetail } from '../useReviewDetail';
+import { openedReviewDetailContent } from '@/sync/engine/reviews/detail';
 import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
 import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { ReviewReadFailure } from '../ReviewReadFailure';
@@ -44,7 +47,10 @@ import type { ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTri
 import { SelectionActionBar, SELECTION_ACTION_BAR_RESERVE_PX } from '@/components/ui/selection/SelectionActionBar';
 import { useReviewFindingsModel, type ReviewFindingDecisionTarget } from '../finding/useReviewFindingsModel';
 import { ReviewQuestions, ReviewFollowUpDock } from '../finding/ReviewQuestions';
+import { projectDirectReviewRoundFailure, readRunningDirectReviewRun } from './projectDirectReviewRoundFailure';
 import { useReviewQuestionRuns, type ReviewRoundRunRead } from './useReviewQuestionRuns';
+import { ReviewRunQuestionOffers } from './ReviewRunQuestionOffers';
+import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { resolveExecutionRunAgentMarkId } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
@@ -69,15 +75,16 @@ import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifac
 import { useArtifactOperations } from '@/components/artifacts/useArtifactOperations';
 import { useArtifactAudience } from '@/components/artifacts/useArtifactAudience';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { reviewFindingDecidedNote, reviewFindingFacts, reviewHistoryFacts } from './reviewFindingFacts';
+import { reviewFindingDecidedNote, reviewFindingFacts, reviewFindingSuggestions, reviewHistoryFacts } from './reviewFindingFacts';
 import { projectReviewActivity, type ReviewActivityEvent } from './reviewActivity';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useReviewNewRound } from './useReviewNewRound';
 import { projectReviewGlance } from './reviewGlance';
-import { reviewSubjectFact } from '../list/reviewSubjectLabel';
+import { reviewSubjectFact, reviewSubjectIcon } from '../list/reviewSubjectLabel';
 import { reviewStateLabel } from '../list/reviewStateLabel';
-import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
+import { useOpenExecutionRunDetails } from '@/components/sessions/runs/useOpenExecutionRunDetails';
 import { Item } from '@/components/ui/lists/Item';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageHeader, type PageHeaderPrimaryAction } from '@/components/ui/layout/PageHeader';
@@ -92,7 +99,7 @@ import { refreshWorkflowRunsByIds } from '@/sync/engine/workflows/refreshWorkflo
 import { useWorkflowInlineRunControls } from '@/components/workflows/run/useWorkflowInlineRunControls';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { formatReviewRequesterByline, reviewRequesterPrincipal } from '../reviewRequesterPresentation';
-import { useSetting } from '@/sync/store/settingsReadHooks';
+import { useScopedAccountSetting } from '@/sync/store/settingsReadHooks';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -158,15 +165,19 @@ export function projectRound(
   // Places alone ("Reviewer 1 · Reviewer 2") repeat the count above them; the row names reviewers only when the round
   // recorded a name or a reviewer has an outcome to say.
   const saysMore = reviewers.some(reviewer => reviewer.named || reviewer.outcome !== null);
-  const participantOf = (reviewer: ReviewRoundReviewer): ReviewDetailParticipant => ({
+  // The round's one cause is the glance's fact; a reviewer that ended for that same cause only says it didn't finish.
+  const roundCause = round.state === 'failed' ? reviewRoundFailureReason(reviewers) : null;
+  const participantOf = (reviewer: ReviewRoundReviewer, inStep = false): ReviewDetailParticipant => ({
     id: reviewer.reviewerId,
-    label: reviewer.name,
+    // Under its step's row a reviewer goes by its name alone; the row already names the step (J5 N5).
+    label: inStep ? reviewer.nameInStep ?? reviewer.name : reviewer.name,
     mark: reviewer.run || reviewer.agentId ? <ReviewerMark reviewer={reviewer} /> : null,
     // An older one-reviewer round that didn't finish says so on its card too, as its notice and Runs do (U8 R6 P11).
     state: reviewer.outcome === null ? unfinished.has(reviewer.reviewerId) ? reviewRoundReviewerOutcomeLabel('partial') : null
       : reviewer.outcome === 'completed' && reviewer.findingsCount !== null
         ? t('reviewWalkthrough.detail.findingsCount', { count: reviewer.findingsCount })
-        : reviewRoundReviewerStateLabel(reviewer),
+        : roundCause !== null && reviewer.outcome === 'failed' && reviewer.reason === roundCause
+          ? reviewRoundReviewerOutcomeLabel('failed') : reviewRoundReviewerStateLabel(reviewer),
     tone: reviewer.outcome === 'failed' ? 'failed'
       : reviewer.outcome === 'partial' || unfinished.has(reviewer.reviewerId) ? 'attention' : null,
   });
@@ -184,7 +195,7 @@ export function projectRound(
       status: members.some(reviewer => reviewer.outcome === 'running' || (reviewer.outcome === null && round.state === 'running')) ? 'running'
         : members.some(reviewer => reviewer.outcome === 'failed' || reviewer.outcome === 'partial' || unfinished.has(reviewer.reviewerId))
           ? 'failed' : 'done',
-      participants: members.map(participantOf),
+      participants: members.map(reviewer => participantOf(reviewer, true)),
     })) };
   return {
     ordinal: round.ordinal,
@@ -201,10 +212,16 @@ export function projectRound(
             : round.state === 'failed' || round.state === 'partial'
               ? 'failed'
               : 'done',
-        participants: !saysMore ? [] : reviewers.map(participantOf),
+        participants: !saysMore ? [] : reviewers.map(reviewer => participantOf(reviewer)),
       },
     ],
   };
+}
+
+/** How many of a running round's reviewers have ended (lab detail-running "1 of 2 reviewers done"). */
+function reviewersDoneOf(reviewers: readonly ReviewRoundReviewer[] | undefined) {
+  return reviewers ? { done: reviewers.filter(reviewer => reviewer.outcome !== null && reviewer.outcome !== 'running').length,
+    total: reviewers.length } : undefined;
 }
 
 /** A failed round's one cause, when its reviewers ended for one recorded reason ("Usage limit reached"); else none. */
@@ -264,6 +281,9 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   expansion: ReturnType<typeof createFindingExpansion>;
   /** Who decided it and when ("by you, 4m ago"), said once the finding is open (lab detail-finding-vB). */
   decidedNote: string | null;
+  dispositionNotes: NonNullable<Parameters<typeof reviewFindingSuggestions>[0]>['dispositionNotes'];
+  dispositions: NonNullable<Parameters<typeof reviewFindingSuggestions>[0]>['dispositions'] | undefined;
+  suggestionReviewers: Parameters<typeof reviewFindingSuggestions>[1];
   pendingQuestion: string | null;
   selection: ReviewFindingsRowSelection | undefined;
   onDecide: FindingRowProps['onDecide'];
@@ -286,6 +306,9 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
     reviewContext={context} seenBefore={seenBefore} attribution={row.attribution} reviewers={row.reviewers}
     original={row.original} density="page" divided={props.divided} decision={row.decision}
     decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable} decisionNote={expanded ? props.decidedNote : null}
+    suggestions={expanded && props.dispositions && props.dispositionNotes ? reviewFindingSuggestions({
+      dispositions: props.dispositions, dispositionNotes: props.dispositionNotes,
+    }, props.suggestionReviewers) : undefined}
     resolution={row.fixed ? reviewFindingFixedWords(row.fixCommit) : null} onDecide={props.onDecide}
     followUp={row.followUp} threadEntries={row.threadEntries} pendingQuestion={props.pendingQuestion}
     expanded={expanded} onToggleExpanded={props.onToggleExpanded} askContext={row.askContext}
@@ -417,9 +440,34 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
     ? props.addressedScope ?? (props.artifact ? artifactScope : undefined)
     : addressed?.scope ?? null;
   const needsRecord = typeof props.artifact?.body !== 'string';
+  const revalidatingRecord = Boolean(props.artifact?.reviewContentValidator && !props.openedContent);
   const detail = useReviewDetail(reviewId, { scope,
-    includeRecord: needsRecord, openedContent: props.openedContent });
-  const artifact = needsRecord ? detail.data?.artifact ?? props.artifact : props.artifact;
+    includeRecord: needsRecord || revalidatingRecord, openedContent: props.openedContent });
+  const artifact = detail.data?.artifact !== undefined && (needsRecord || revalidatingRecord)
+    ? detail.data.artifact : props.artifact;
+  const record = React.useMemo((): ReviewArtifactV1 | null => {
+    if (needsRecord || revalidatingRecord && detail.data?.record !== undefined) return detail.data?.record ?? null;
+    if (typeof artifact?.body !== 'string') return null;
+    try {
+      return openReviewArtifactV1({ artifactId: artifact.id, header: artifact.rawHeader ?? artifact.header ?? {}, body: artifact.body });
+    } catch {
+      return null;
+    }
+  }, [needsRecord, revalidatingRecord, detail.data?.record, artifact?.body, artifact?.header, artifact?.id, artifact?.rawHeader]);
+  const [tab, setTab] = React.useState<ReviewDetailTabId>('findings');
+  const presented = useLayoutPresentationActive();
+  const commentServerId = detail.scope?.serverId;
+  const commentAccountId = detail.scope?.accountId;
+  const pendingContent = React.useMemo(() => (needsRecord || revalidatingRecord) && commentServerId && commentAccountId && reviewId
+    ? openedReviewDetailContent({ serverId: commentServerId, accountId: commentAccountId }, reviewId)
+    : undefined, [needsRecord, revalidatingRecord, commentServerId, commentAccountId, reviewId]);
+  const openingRecord = needsRecord && (detail.status === 'idle' || detail.status === 'loading');
+  const comments = useReviewComments({
+    scope: detail.scope,
+    reviewId: record?.reviewId ?? (openingRecord ? reviewId : null),
+    openedContent: props.openedContent ?? pendingContent,
+    enabled: presented && tab !== 'runs',
+  });
   // A link can name a Home this device doesn't know, is signed out of or can't read: that Home settles, never loads.
   if (props.serverId !== undefined && resolution.kind !== 'bound' && resolution.kind !== 'resolving') {
     return <UnboundSessionHomeScopeCard resolution={resolution} serverId={props.serverId} testIDPrefix="review-detail" />;
@@ -436,6 +484,7 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
   }
   return <ServerCredentialAccountScopeBindingProvider serverId={detail.scope?.serverId ?? null} state={detail.bindingState}>
     <OpenedReviewDetailHost {...props} artifact={artifact} detail={detail}
+    record={record} tab={tab} setTab={setTab} presented={presented} comments={comments}
     bodyState={typeof artifact.body === 'string' ? 'ready' : detail.status === 'error' ? 'failed'
       : detail.data ? 'missing' : props.bodyState ?? 'loading'} onRetry={props.onRetry ?? detail.refresh} />
   </ServerCredentialAccountScopeBindingProvider>;
@@ -444,20 +493,16 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
 function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 'bodyState' | 'onRetry'> & Readonly<{
   artifact: DecryptedArtifact;
   detail: ReturnType<typeof useReviewDetail>;
+  record: ReviewArtifactV1 | null;
+  tab: ReviewDetailTabId;
+  setTab: (tab: ReviewDetailTabId) => void;
+  presented: boolean;
+  comments: ReturnType<typeof useReviewComments>;
   bodyState: 'ready' | 'loading' | 'missing' | 'failed';
   onRetry: () => void;
 }>): React.ReactElement {
-  const { artifact } = props;
+  const { artifact, record, detail, tab, setTab, presented, comments } = props;
   const router = useRouter();
-  const record = React.useMemo((): ReviewArtifactV1 | null => {
-    if (typeof artifact.body !== 'string') return null;
-    try {
-      return openReviewArtifactV1({ artifactId: artifact.id, header: artifact.rawHeader ?? artifact.header ?? {}, body: artifact.body });
-    } catch {
-      return null;
-    }
-  }, [artifact.body, artifact.header, artifact.id, artifact.rawHeader]);
-  const { detail } = props;
   const scope = detail.scope;
   const noticeServerIds = React.useMemo(() => {
     const id = artifact.sourceServerId ?? scope?.serverId;
@@ -476,17 +521,16 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const [selected, setSelected] = React.useState<number | null>(null);
   const selectedRound = selected ?? props.roundOrdinal ?? lastOrdinal;
   const embedded = props.presentation === 'embedded';
-  const [tab, setTab] = React.useState<ReviewDetailTabId>('findings');
   const [openFinding, setOpenFinding] = React.useState<string | null>(props.focusThreadId ?? null);
   const [changesView, setChangesView] = React.useState<'files' | 'walkthrough'>('files');
   const [submitOpen, setSubmitOpen] = React.useState(false);
   const [peopleOpen, setPeopleOpen] = React.useState(false);
   const selectionKey = JSON.stringify([scope?.serverId, scope?.accountId, artifact.id, selectedRound]);
-  const canEdit = readArtifactAccessCapabilities(artifact.access).canEdit;
+  const canEdit = readArtifactAccessCapabilities(artifact).canEdit;
   const [changesReviewer, setChangesReviewer] = React.useState<Readonly<{ key: string; engineId: string | null }>>({ key: selectionKey, engineId: null });
   const selectedChangesReviewer = changesReviewer.key === selectionKey ? changesReviewer.engineId : null;
-  const selectionStore = useListMultiSelectionController({ scopeKey: selectionKey, rows: 'collection', enabled: canEdit });
-  useListSelectionBarPresence(canEdit ? selectionStore : null);
+  const selectionStore = useListMultiSelectionController({ scopeKey: selectionKey, rows: 'collection', enabled: canEdit && !embedded });
+  useListSelectionBarPresence(canEdit && !embedded ? selectionStore : null);
   // Selection is a mode behind Select (lab `detail-bulk`): rows show only their status glyph until it starts.
   const selecting = React.useSyncExternalStore(selectionStore.subscribe, () => {
     const selection = selectionStore.getSnapshot();
@@ -495,10 +539,30 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const requester = reviewRequesterPrincipal(record?.requestedBy, scope?.serverId);
   const requesterAccountId = requester?.accountId ?? null;
   const principals = React.useMemo(() => humanPrincipals(human, requesterAccountId, scope?.accountId ?? null), [human, requesterAccountId, scope?.accountId]);
-  const { names } = useSharePrincipalNames(!personPending && principals.length > 0 ? principals : null, scope?.serverId ?? null);
+  const { names } = useSharePrincipalNames(!embedded && !personPending && principals.length > 0 ? principals : null, scope?.serverId ?? null);
   const humanActions = useReviewHumanActions(scope, human);
-  const round = record?.rounds.find((item) => item.ordinal === selectedRound) ?? record?.rounds.at(-1);
-  const qualityAggregation = useSetting('reviewQualityAggregation');
+  const storedRound = record?.rounds.find((item) => item.ordinal === selectedRound) ?? record?.rounds.at(-1);
+  const activeTab = tab;
+  const { binding } = useServerCredentialAccountScopeBinding(scope?.serverId);
+  const roster = React.useMemo(() => record ? reviewRosterOf(record.rounds) : undefined, [record]);
+  const runningWorkflowRunId = storedRound?.state === 'running'
+    ? reviewRoundWorkflowRunId(storedRound, detail.data?.review.workflowRunId) : null;
+  const directRun = canEdit && storedRound?.state === 'running' && !runningWorkflowRunId
+    ? storedRound.runs.find(run => run.kind === 'execution') : undefined;
+  const canRecoverFromDirectRun = !runningWorkflowRunId && readRunningDirectReviewRun(storedRound) !== undefined;
+  // The selected round's scoped read serves Stop, Findings and terminal failure recovery.
+  const questionRuns = useReviewQuestionRuns({ runs: storedRound?.runs, round: storedRound, roster, accountLifetime: binding,
+    canFollowUp: canEdit,
+    enabled: presented && (activeTab === 'findings' || canRecoverFromDirectRun
+      || (storedRound?.state === 'running' && (activeTab !== 'changes' || directRun !== undefined))),
+    includeStructured: activeTab !== 'changes' });
+  const round = React.useMemo(() => canRecoverFromDirectRun
+    ? projectDirectReviewRoundFailure(storedRound, questionRuns.runs) : storedRound,
+  [canRecoverFromDirectRun, storedRound, questionRuns.runs]);
+  const presentedRecord = React.useMemo(() => record && round && round !== storedRound
+    ? { ...record, rounds: record.rounds.map(item => item === storedRound ? round : item) }
+    : record, [record, round, storedRound]);
+  const qualityAggregation = useScopedAccountSetting(scope, 'reviewQualityAggregation');
   const roundQuality = React.useMemo(() => describeReviewRoundQualityV1(round, qualityAggregation), [round, qualityAggregation]);
   // Show all names each scored reviewer through the round section's name owner (`reviewRoundReviewerIdentity`): its
   // recorded name, else the name the score kept, else its place ("Reviewer 2").
@@ -514,14 +578,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     { id: 'runs', count: (round ? reviewRoundReviewerRowCount(round) : 0) || null },
     { id: 'activity' },
   ], [round]);
-  const activeTab = tabs.some(item => item.id === tab) ? tab : tabs[0]!.id;
-  const presented = useLayoutPresentationActive();
-  const comments = useReviewComments({ scope, reviewId: record?.reviewId ?? null,
-    openedContent: props.openedContent ?? detail.data?.openedContent,
-    enabled: presented && activeTab !== 'runs' });
-  const { binding } = useServerCredentialAccountScopeBinding(scope?.serverId);
-  // Share and Delete are the Artifact owner's operations, as on every other Artifact page (plan 04 D parity).
-  const operations = useArtifactOperations(artifact, props.onDeleted, props.addressedScope);
   const audienceResource = React.useMemo(() => ({ artifactId: artifact.id, header: {}, ownerAccountId: artifact.ownerAccountId,
     access: artifact.access, ...(artifact.publicAudience ? { publicAudience: artifact.publicAudience } : {}) }),
   [artifact.access, artifact.id, artifact.ownerAccountId, artifact.publicAudience]);
@@ -538,15 +594,25 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         continuity: 'asked_again' as const, required: request.required }] : [];
     }) ?? [];
   }, [canEdit, human, lastRoundPeople]);
-  const newRound = useReviewNewRound({ scope, record, canEdit, people: newRoundPeople });
-  // A running Review is stopped through the Workflow run that runs it, by the run's own Stop (U8 R6 RN1).
-  const runningWorkflowRunId = round?.state === 'running'
-    ? reviewRoundWorkflowRunId(round, detail.data?.review.workflowRunId) : null;
-  const [stopAction, setStopAction] = React.useState<PageHeaderPrimaryAction | null>(null);
+  const newRound = useReviewNewRound({ scope, record: presentedRecord, canEdit, people: newRoundPeople });
   const decide = React.useCallback((target: ReviewFindingDecisionTarget, decision: 'accept' | 'reject' | 'defer') =>
     comments.decide(target.comment.id, decision), [comments.decide]);
-  // Every reviewer the Review named across its rounds: one name per reviewer in every round, notice and Retry title.
-  const roster = React.useMemo(() => record ? reviewRosterOf(record.rounds) : undefined, [record]);
+  // The settled round already credits each engine reviewer to its Run. Index that roster once, without
+  // loading Runs on open or repeating a round lookup for each finding.
+  const suggestionReviewers = React.useMemo(() => {
+    const indexed = new Map<string, { name: string | null; order: number }>();
+    let order = 0;
+    for (const round of record?.rounds ?? []) {
+      const outcomes = new Map(round.reviewerOutcomes?.map(outcome => [outcome.reviewerId, outcome]));
+      for (const reviewerId of round.reviewerIds) {
+        const runId = outcomes.get(reviewerId)?.runId;
+        if (!runId) continue;
+        const reviewer = reviewRoundReviewerIdentity(round, reviewerId, roster);
+        indexed.set(runId, { name: reviewer.named ? reviewer.name : null, order: order++ });
+      }
+    }
+    return indexed;
+  }, [record, roster]);
   const findingRound = React.useMemo(() => round && record ? { round: { reviewId: record.reviewId,
     roundOrdinal: round.ordinal, reviewerIds: round.reviewerIds, state: round.state,
     comparisonCapture: round.comparisonCapture,
@@ -554,15 +620,22 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     reviewerEngineIds: round.reviewerEngineIds }, comments: comments.comments,
     roster } : undefined,
   [comments.comments, record, roster, round]);
-  // The round's reviewer runs: questions on Findings, who ran and how it ended on Runs and Activity, and which
-  // reviewer didn't finish on the page's notice line.
-  const questionRuns = useReviewQuestionRuns({ runs: round?.runs, round, roster, accountLifetime: binding,
-    enabled: presented && (activeTab === 'findings' || (round?.state === 'running' && (activeTab === 'runs' || activeTab === 'activity'))) });
-  // The reviewers' overview paragraphs lead the Findings tab; the findings open one section gap below them, or at the
-  // panel's own gap under the tabs when there is none (one decision for both the overviews and the gap).
+  const directRunState = directRun ? questionRuns.runs.get(directRun.runId)?.run : undefined;
+  const stoppableDirectRun = directRun && directRunState && isExecutionRunActive(directRunState) ? directRun : undefined;
+  const stopTargetKey = presented ? (
+    canEdit && runningWorkflowRunId ? JSON.stringify([selectionKey, runningWorkflowRunId])
+      : stoppableDirectRun && binding ? JSON.stringify([selectionKey, stoppableDirectRun]) : null
+  ) : null;
+  const [stopControl, setStopControl] = React.useState<Readonly<{ key: string; action: PageHeaderPrimaryAction }> | null>(null);
+  const setStopAction = React.useCallback((action: PageHeaderPrimaryAction | null) => {
+    if (stopTargetKey === null) return;
+    setStopControl(current => action ? { key: stopTargetKey, action } : current?.key === stopTargetKey ? null : current);
+  }, [stopTargetKey]);
+  const stopAction = stopTargetKey !== null && stopControl?.key === stopTargetKey ? stopControl.action : null;
+  // The reviewers' overview paragraphs close the Findings tab, below the findings and what the reviewers assumed.
   const overviewMembers = questionRuns.members.filter(member => member.overviewMarkdown.trim() !== '');
   // An embedded Review leaves the reviewers' prose to the Review page; its findings lead.
-  const findingsFollowOverview = !embedded && overviewMembers.length > 0;
+  const reviewOverview = !embedded && overviewMembers.length > 0;
   const selectedRoundProjection = React.useMemo(() => {
     if (!round) return undefined;
     const reviewers = projectReviewRoundReviewers(round, questionRuns.runs, roster);
@@ -574,12 +647,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     onPress={() => setPeopleOpen(true)} /> : null, [canEdit, humanActions.ready, humanActions.setReviewers]);
   // Only the selected round's runs are read; other rounds name their reviewers from their own record. The reviewers'
   // projection stays apart from the People row, so a People read or an editor control landing re-projects nothing.
-  const projectedRounds = React.useMemo(() => record?.rounds.map(item => projectRound(
+  const projectedRounds = React.useMemo(() => presentedRecord?.rounds.map(item => projectRound(
     item,
     item.ordinal === round?.ordinal ? questionRuns.runs : undefined,
     roster,
     item.ordinal === round?.ordinal ? selectedRoundProjection : undefined,
-  )) ?? [], [questionRuns.runs, record, roster, round?.ordinal, selectedRoundProjection]);
+  )) ?? [], [questionRuns.runs, presentedRecord, roster, round?.ordinal, selectedRoundProjection]);
   const rounds = React.useMemo(() => projectedRounds.map(item => {
     // The People row keeps its place (FINALISE B2): held while its read is on its way, and saying so when nobody was
     // asked, so the tabs under it never move when the read lands.
@@ -625,7 +698,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const findingHistory = React.useMemo<FindingHistory>(() => ({
     history: { status: seenBeforeStatus, error: seenBeforeError, data: seenBeforeData },
     onRetry: () => void refreshSeenBefore(),
-    href: match => artifactViewRoute(match.reviewId, { thread: match.commentId }),
+    href: match => reviewViewRoute(match.reviewId, { thread: match.commentId }),
   }), [refreshSeenBefore, seenBeforeData, seenBeforeError, seenBeforeStatus]);
   // The host still owns which finding is open. Only that row observes inline history.
   const [expansion] = React.useState(() => createFindingExpansion(openFinding, findingHistory));
@@ -635,10 +708,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     { scope, enabled: presented && activeTab === 'findings' && Boolean(review?.workflowId) });
   const historyFactsByIdentity = React.useMemo(() => new Map(history.data?.items.map(item =>
     [item.findingIdentity, reviewHistoryFacts(item)] as const) ?? []), [history.data]);
-  const activityEvents = React.useMemo(() => activeTab !== 'activity' || !record ? NO_ACTIVITY : projectReviewActivity({
-    rounds: record.rounds, comments: comments.comments, verdicts: human?.verdicts ?? [],
+  const activityEvents = React.useMemo(() => activeTab !== 'activity' || !presentedRecord ? NO_ACTIVITY : projectReviewActivity({
+    rounds: presentedRecord.rounds, comments: comments.comments, verdicts: human?.verdicts ?? [],
     runReads: questionRuns.runs,
-  }), [activeTab, comments.comments, human?.verdicts, questionRuns.runs, record]);
+  }), [activeTab, comments.comments, human?.verdicts, questionRuns.runs, presentedRecord]);
   const allRoundComments = React.useMemo(() => filterReviewChangesComments(comments.comments,
     { roundOrdinal: selectedRound, reviewerId: null }), [comments.comments, selectedRound]);
   const changesReviewers = React.useMemo(() => [...new Set(allRoundComments.flatMap(comment =>
@@ -646,7 +719,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const roundComments = React.useMemo(() => selectedChangesReviewer === null ? allRoundComments
     : filterReviewChangesComments(allRoundComments, { roundOrdinal: selectedRound, reviewerId: selectedChangesReviewer }),
   [allRoundComments, selectedChangesReviewer, selectedRound]);
-  const viewCommands = useCurrentUiContextLocalCommands([
+  const viewCommands = useCurrentUiContextLocalCommands(embedded ? [] : [
     { key: 'review.detail.tab', title: t('runPage.review.findings'), description: 'Open a Review tab with {tab: findings | changes | runs | activity}.', invoke: input => {
       if (!isJsonObject(input)) return false;
       const next = tabs.find(item => item.id === input.tab);
@@ -694,9 +767,15 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   React.useLayoutEffect(() => { openedFindingRef.current = openFinding; }, [openFinding]);
   const toggleFinding = React.useCallback((commentId: string) => {
     if (pushedFindingId === commentId) return;
-    if (phone && openedFindingRef.current !== commentId) { router.push(artifactViewRoute(artifact.id, { thread: commentId }) as never); return; }
-    void viewCommands.invoke('review.detail.open_finding', { commentId: openedFindingRef.current === commentId ? null : commentId });
-  }, [artifact.id, phone, pushedFindingId, router, viewCommands]);
+    if (phone && openedFindingRef.current !== commentId) { router.push(reviewViewRoute(artifact.id, { thread: commentId }) as never); return; }
+    const next = openedFindingRef.current === commentId ? null : commentId;
+    if (embedded) {
+      // The embedded row supplies its own mounted finding ID. This is local expansion.
+      setOpenFinding(next);
+      return;
+    }
+    void viewCommands.invoke('review.detail.open_finding', { commentId: next });
+  }, [artifact.id, embedded, phone, pushedFindingId, router, viewCommands]);
   React.useEffect(() => { setOpenFinding(props.focusThreadId ?? null); }, [artifact.id, props.focusThreadId]);
   const submitVerdict = humanActions.submitVerdict;
   const submit = React.useCallback(async (input: Readonly<{ verdict: ReviewVerdictKindV1; body: string | undefined }>) => {
@@ -713,16 +792,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     return { ok: false as const, message: resolveActionExecutionErrorMessage(result, t('common.error')) };
   }, [setReviewers]);
 
-  const awaitingDecision = React.useMemo(
-    () => findings.rows.some(row => row.decision === 'undecided' && !row.fixed),
-    [findings.rows],
-  );
   const requesterByline = formatReviewRequesterByline(requester, names, scope?.accountId);
   const meta = React.useMemo(() => {
     if (!record) return [];
+    const subjectFact = review ? reviewSubjectFact(review.subjectKind, record.rounds.at(-1)?.comparisonCapture?.input.source) : null;
     return [
-      // What it read: a branch Review by its refs ("04996b5 vs main", U8 R5 L1), others by their subject word.
-      ...(review ? [{ key: 'subject', ...reviewSubjectFact(review.subjectKind, record.rounds.at(-1)?.comparisonCapture?.input.source) }] : []),
+      // What it read: a branch Review by its refs ("04996b5 vs main", U8 R5 L1), a PR or repository by its subject word.
+      ...(subjectFact ? [{ key: 'subject', ...subjectFact }] : []),
       ...(record.rounds.length > 0 ? [{ key: 'round', text: t('reviewWalkthrough.detail.round', { round: lastOrdinal }) }] : []),
       ...(record.rounds[0] ? [{ key: 'started', text: t('reviewWalkthrough.detail.startedAt', {
         time: formatShortRelativeTime(record.rounds[0].startedAt) }) }] : []),
@@ -734,7 +810,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   }, [audience?.shared, audience?.team, lastOrdinal, record, requesterByline, review]);
   const glance = React.useMemo(
     () => (record ? projectReviewGlance(round, review, { countsOnChips: true, fixedCount, needsYou: human?.roundOrdinal === round?.ordinal ? human?.needsYou : undefined,
-      failureReason: round?.state === 'failed' ? reviewRoundFailureReason(selectedRoundProjection?.reviewers) : null }) : null),
+      failureReason: round?.state === 'failed' ? reviewRoundFailureReason(selectedRoundProjection?.reviewers) : null,
+      reviewersDone: round?.state === 'running' ? reviewersDoneOf(selectedRoundProjection?.reviewers) : undefined }) : null),
     [fixedCount, human?.needsYou, human?.roundOrdinal, record, review, round, selectedRoundProjection?.reviewers],
   );
 
@@ -754,10 +831,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       onToggleExpanded={toggleFinding} onAsk={onAsk} onCreateTask={canEdit ? onCreateTask : undefined}
       roundOrdinal={selectedRound} scopeAttribution={comment?.scopeAttribution}
       decidedNote={comment ? reviewFindingDecidedNote(comment, viewerAccountId) : null}
+      dispositionNotes={comment?.dispositionNotes} dispositions={comment?.dispositionNotes ? comment.dispositions : undefined}
+      suggestionReviewers={suggestionReviewers}
       historyFacts={comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? NO_FINDING_FACTS : NO_FINDING_FACTS}
       selection={selection} /> : null;
   }, [canEdit, commentById, expansion, findingById, historyFactsByIdentity, onAsk, onCreateTask, onDecide,
-    pendingQuestionByRowId, reviewId, selectedRound, serverIdForRow, toggleFinding, viewerAccountId]);
+    pendingQuestionByRowId, reviewId, selectedRound, serverIdForRow, suggestionReviewers, toggleFinding, viewerAccountId]);
 
   if (!record) {
     // The row is known, its body is not (yet): the chrome keeps the Artifact's own title through these states, never the
@@ -773,6 +852,23 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // glance and the People row hold their lines (FINALISE B2) and person actions wait for metadata.
   const canSubmit =Boolean(human?.needsYou.canSubmitVerdict && human.roundOrdinal === selectedRound && submitVerdict);
   const canEditPeople = canEdit && human?.roundOrdinal === selectedRound && setReviewers !== undefined;
+  const peopleEditor = canEditPeople && peopleOpen && scope && human
+    ? <React.Suspense fallback={<ReviewFindingsLoading />}><ReviewPeopleEditor key={selectionKey} scope={scope}
+        roundOrdinal={selectedRound} names={names} initialReviewers={human.requests
+          .filter(request => request.roundOrdinal === selectedRound)
+          .map(request => ({ principal: request.principal, required: request.required }))}
+        onCancel={() => setPeopleOpen(false)} onSubmit={savePeople} /></React.Suspense> : null;
+  const peopleApprovalNotice = humanActions.approval.approvalPending && humanActions.approval.approvalId && scope
+    ? <ActionApprovalPendingNotice testID="review-detail:people-approval" message={t('approvals.title')}
+        onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(humanActions.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null;
+  const requiredGroupNotice = human?.roundOrdinal === selectedRound
+    && human.requests.some(request => request.blockedReason === 'required_group_archived')
+    ? <SurfaceStateCard testID="review-detail:required-group-archived" kind="warning" size="line"
+        title={t('reviewWalkthrough.detail.requiredGroupArchived')}
+        action={canEditPeople && humanActions.ready ? {
+          testID: 'review-detail:required-group-archived:action', label: t('reviewWalkthrough.detail.editRequirements'),
+          onPress: () => setPeopleOpen(true),
+        } : undefined} /> : null;
   // One primary (lab `detail-findings`): Submit review when the Review asks it of you; otherwise "Implement N fixes"
   // once a finding is accepted and not yet fixed. While findings still wait for a decision and none is accepted there
   // is no primary (the glance names the next step); New round leads only once the round is settled.
@@ -780,13 +876,15 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     title: t('runPage.review.implementFixes', { count: findings.implement.count }), testID: 'review-detail:implement-primary',
     disabled: findings.implement.destinationDisabled, loading: findings.implement.busy, onPress: implementFindings } : null;
   const newRoundAction = newRound.available ? { title: t('reviewWalkthrough.detail.newRound'), onPress: () => { void newRound.open(); } } : null;
-  // Which primary follows from the findings, so while they load there is none: never New round first and then a swap,
-  // and no grey placeholder held for one either (U8 R5 B6). The Runs tab doesn't read findings; it decides from what it has.
+  // Only the admitted Review can settle decisions across finding pages.
+  const settledNewRoundAction = review?.counts.needsDecision === 0 ? newRoundAction : null;
+  // Wait for findings before choosing the primary, so Implement does not replace a premature New round (U8 R5 B6).
+  // Runs does not demand the findings page.
   const findingsKnown = !scope || activeTab === 'runs' || comments.status === 'loaded' || comments.status === 'failed';
   const primaryAction = canSubmit ? { title: t('reviewWalkthrough.detail.submitReview'), onPress: () => setSubmitOpen(true) }
-    : runningWorkflowRunId && stopAction ? stopAction
+    : stopAction ? stopAction
     : personPending || !findingsKnown ? null
-    : implementAction ?? (awaitingDecision ? null : newRoundAction);
+    : implementAction ?? settledNewRoundAction;
   // A finding's standing words: its round status and captured scope, then (a Hunt's) its standing across runs.
   const findingFacts = (row: (typeof findings.rows)[number]) => {
     const comment = commentById.get(row.rowId);
@@ -824,6 +922,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
               attribution={row.attribution} reviewers={row.reviewers} original={row.original} density="page" divided={false}
               decision={row.decision} decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable}
               decisionNote={commentById.get(row.rowId) ? reviewFindingDecidedNote(commentById.get(row.rowId)!, scope?.accountId ?? null) : null}
+              suggestions={reviewFindingSuggestions(commentById.get(row.rowId), suggestionReviewers)}
               onDecide={findings.onDecide} followUp={row.followUp} threadEntries={row.threadEntries}
               pendingQuestion={findings.pendingQuestionByRowId[row.rowId] ?? null} expanded onToggleExpanded={toggleFinding}
               askContext={row.askContext} onAsk={findings.onAsk} ask={message => findings.onAsk(row.rowId, message)} />
@@ -832,6 +931,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           {decisionBar ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
         </ItemList>
         {decisionBar ? <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.reviewDecision} testID="review-detail:decision-bar" visible
+          // Three equal answers: one that doesn't fit whole waits in ⋯, never cut.
+          overflowBehavior="more"
           accessibilityLabel={row.finding.title}
           actions={[...REVIEW_FINDING_DECISIONS.map(decision => ({ id: decision, label: reviewFindingDecisionLabel(decision),
             emphasis: 'secondary' as const, selected: row.decision === decision, testID: `review-detail:decision:${decision}`,
@@ -843,27 +944,26 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       </View>
     );
   }
+  const hasQuestions = questionRuns.offers.length > 0 || findings.questions.length > 0;
   // The findings, as the page's Findings tab and an embedded Review both draw them.
   const findingsBody = (
       <>
-        {findingsFollowOverview ? overviewMembers.map(member => <ItemGroup key={member.runId}
-          title={member.reviewerLabel} surface="none">
-          {/* Review prose, set like the finding page body: on the title's edge, at the review body size. */}
-          <MarkdownView markdown={member.overviewMarkdown} agentTexMath textStyle={styles.prose} />
-        </ItemGroup>) : null}
         {/* A reviewer's question leads (lab detail-findings): answering it can change every finding under it. */}
-        {findings.questions.length > 0 ? <ItemGroup testID="review-detail:questions" surface="none"
+        {hasQuestions ? <ItemGroup testID="review-detail:questions" surface="none"
           title={t('session.reviewFindings.questionsTitle')}>
+          {questionRuns.offers.length > 0 ? <ReviewRunQuestionOffers key={selectionKey}
+            offers={questionRuns.offers} binding={binding} canAnswer={canEdit} /> : null}
           <ReviewQuestions questions={findings.questions} multiReviewer={(round?.reviewerIds.length ?? 0) > 1}
             canAct={canEdit} onAnswer={findings.setReplyToQuestion} />
         </ItemGroup> : null}
-        {comments.status === 'idle' || comments.status === 'loading' ? <ReviewFindingsLoading followsSection={findingsFollowOverview || findings.questions.length > 0} />
-          : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} followsSection={findingsFollowOverview || findings.questions.length > 0} hasMore={comments.cursor != null}
+        {comments.status === 'idle' || comments.status === 'loading' ? <ReviewFindingsLoading followsSection={hasQuestions} />
+          : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} embedded={embedded} followsSection={hasQuestions} hasMore={comments.cursor != null}
               selection={listSelection}
               renderRow={renderFindingRow} />
             // A settled round that found nothing says so in one line (the glance already says "Nothing to fix").
-            // A running round that found nothing yet says so too (U8 R6 RN2).
-            : findings.unavailableFindings.length === 0 && comments.status === 'loaded' && !comments.cursor
+            // A running round that found nothing yet says so too (U8 R6 RN2). A failed round says nothing here: its
+            // verdict owns the outcome, and "no findings" beside it would read as a clean pass (J5 P3).
+            : findings.unavailableFindings.length === 0 && comments.status === 'loaded' && !comments.cursor && round?.state !== 'failed'
               ? <SurfaceStateCard testID="review-detail:findings-empty" kind="empty" size="line"
                   title={t(round?.state === 'running' ? 'reviewWalkthrough.detail.findingsNoneYet' : 'reviewWalkthrough.detail.findingsEmpty')} /> : null}
         {findings.unavailableFindings.map(comment => {
@@ -890,7 +990,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         {!embedded && canEdit && selecting ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
         {questionRuns.state.kind === 'loading' && questionRuns.members.length === 0
           ? <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> : null}
-        {questionRuns.state.kind === 'unavailable' ? <SurfaceStateCard testID="review-detail:questions-unavailable"
+        {questionRuns.state.kind === 'unavailable' && !(canRecoverFromDirectRun && questionRuns.state.reason === 'read_failed')
+          ? <SurfaceStateCard testID="review-detail:questions-unavailable"
           kind={questionRuns.state.reason === 'read_failed' ? 'error' : 'unavailable'} size="line"
           title={questionRuns.state.reason === 'temporarily_unavailable' ? t('session.reviewFindings.questionsMachineUnavailable')
             : questionRuns.state.reason === 'run_missing' ? t('session.reviewFindings.questionsRunMissing')
@@ -906,6 +1007,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
             {(round?.reviewerIds.length ?? 0) > 1 ? `${member.reviewerLabel} · ${assumption.text}` : assumption.text}
           </Text>)}
         </ItemGroup> : null}
+        {/* Each reviewer's overview, at the foot after the findings it explains (lab decision 5): it restates the verdict and
+            names what it covered or withheld, so it never stands between the person and the findings (J5 D2). */}
+        {reviewOverview ? overviewMembers.map(member => <ItemGroup key={member.runId}
+          testID={`review-detail:overview:${member.runId}`} title={member.reviewerLabel} surface="none">
+          {/* Review prose, set like the finding page body: on the title's edge, at the review body size. */}
+          <BareSectionContent><MarkdownView markdown={member.overviewMarkdown} agentTexMath textStyle={styles.prose} /></BareSectionContent>
+        </ItemGroup>) : null}
         {canEdit && findings.questions.length > 0 && openFinding === null ? <ReviewFollowUpDock
           sessionId={findings.dockMembers[0]?.sessionId ?? null} serverId={scope?.serverId ?? null} accountLifetime={binding}
           draftRunId={findings.dockMembers[0]?.runId ?? null} members={findings.dockMembers}
@@ -920,6 +1028,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     // A section of another page (FINALISE B3): that page owns the heading; the round's quality line and findings follow.
     return <View testID="review-detail:embedded">
       {homeNotice}
+      {requiredGroupNotice}
+      {peopleApprovalNotice}
+      {peopleEditor}
       {newRound.rangeWorkflowResult}
       {newRound.available && props.renderNewRoundOffer ? props.renderNewRoundOffer({
         reviewedHead: newRound.baselineHead, refusal: newRound.rangeRefusal, pending: newRound.rangePending,
@@ -940,8 +1051,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const bulkBar = canEdit ? <ReviewFindingBulkBar store={selectionStore} pending={comments.pending}
     scope={scope} onDecide={findings.onDecideMany} onCreateTask={findings.createTask} /> : null;
   return (
-    <ReviewPagePluginContent reviewId={artifact.id} serverId={artifact.sourceServerId ?? scope?.serverId ?? null}
-      accountLifetime={detail.lifetime} selection={props.pluginPageSelection}>{menu => {
+    <ReviewArtifactPageContent artifact={artifact} addressedScope={props.addressedScope} onDeleted={props.onDeleted}
+      reviewId={artifact.id} serverId={artifact.sourceServerId ?? scope?.serverId ?? null}
+      accountLifetime={detail.lifetime} selection={props.pluginPageSelection}>{(menu, operations) => {
     const headerMenu: readonly PageHeaderMenuAction[] = [...(canSubmit && implementAction ? [{ id: 'implement', testID: 'review-detail:implement-menu', title: implementAction.title,
         disabled: implementAction.disabled, onSelect: implementFindings }] : []),
         ...(newRoundAction && primaryAction !== newRoundAction ? [{ id: 'new-round', testID: 'review-detail:new-round',
@@ -962,6 +1074,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       ? <ReviewFindingTaskProjectionDemand scope={scope} /> : null}
     <ReviewDetailView
       title={record.title || t('detailsSurface.review.title')}
+      subjectIcon={review ? reviewSubjectIcon(review, record.rounds.at(-1)?.comparisonCapture?.input.source.kind) : undefined}
       meta={meta}
       primaryAction={primaryAction}
       headerSelection={{ store: selectionStore, present: keys => {
@@ -969,8 +1082,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         const count = findings.rows.filter(row => keys.has(row.rowId) && row.decision === 'accept' && !row.fixed).length;
         const selectedImplement = implementAction && count > 0 ? { ...implementAction,
           title: t('runPage.review.implementFixes', { count }) } : null;
-        const selectedPrimary = canSubmit || runningWorkflowRunId && stopAction || personPending || !findingsKnown
-          ? primaryAction : selectedImplement ?? (awaitingDecision ? null : newRoundAction);
+        const selectedPrimary = canSubmit || stopAction || personPending || !findingsKnown
+          ? primaryAction : selectedImplement ?? settledNewRoundAction;
         return { primaryAction: selectedPrimary, menu: headerMenu.flatMap(item => item.id === 'implement'
           ? selectedImplement ? [{ ...item, title: selectedImplement.title }] : []
           : item.id === 'copy-fix-prompt' ? [{ ...item, disabled: count === 0 || findings.implement.destinationDisabled }]
@@ -984,12 +1097,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         onPress={() => newRound.retry?.(unfinishedReviewers)} /> : null}
       notice={<>
         {homeNotice}
+        {requiredGroupNotice}
         {scope && newRound.approval.approvalPending && newRound.approval.approvalId ? <ActionApprovalPendingNotice
         testID="review-detail:new-round-approval" message={t('approvals.title')}
         onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(newRound.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
-        {humanActions.approval.approvalPending && humanActions.approval.approvalId && scope ? <ActionApprovalPendingNotice
-          testID="review-detail:people-approval" message={t('approvals.title')}
-          onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(humanActions.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}</>}
+        {peopleApprovalNotice}</>}
       menu={headerMenu}
       detailPending={personPending}
       glance={glance!}
@@ -1003,10 +1115,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       submit={canSubmit && submitOpen ? (
         <React.Suspense fallback={<ReviewFindingsLoading />}><ReviewSubmitPanel roundOrdinal={selectedRound} onCancel={() => setSubmitOpen(false)} onSubmit={submit} /></React.Suspense>
       ) : null}
-      editor={canEditPeople && peopleOpen && scope && human ? <React.Suspense fallback={<ReviewFindingsLoading />}><ReviewPeopleEditor key={selectionKey} scope={scope} roundOrdinal={selectedRound}
-        names={names} initialReviewers={human.requests.filter(request => request.roundOrdinal === selectedRound)
-          .map(request => ({ principal: request.principal, required: request.required }))}
-        onCancel={() => setPeopleOpen(false)} onSubmit={savePeople} /></React.Suspense> : null}
+      editor={peopleEditor}
       changes={<React.Suspense fallback={<SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />}>
       {scope ? (
         <>
@@ -1043,10 +1152,26 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       </React.Suspense> : null}
     </ReviewDetailView>
     {activeTab === 'findings' ? bulkBar : null}
-    {runningWorkflowRunId && canEdit ? <ReviewRunStop runId={runningWorkflowRunId} sourceServerId={artifact.sourceServerId} onAction={setStopAction} /> : null}
+    {stopTargetKey && runningWorkflowRunId
+      ? <ReviewRunStop key={stopTargetKey} runId={runningWorkflowRunId} sourceServerId={artifact.sourceServerId} onAction={setStopAction} />
+      : stopTargetKey && stoppableDirectRun && binding
+        ? <ReviewExecutionRunStop key={stopTargetKey} run={stoppableDirectRun} lifetime={binding} onAction={setStopAction} />
+        : null}
     </View>
-    ); }}</ReviewPagePluginContent>
+    ); }}</ReviewArtifactPageContent>
   );
+}
+
+// The full page alone owns Artifact sharing and deletion.
+function ReviewArtifactPageContent(props: Omit<React.ComponentProps<typeof ReviewPagePluginContent>, 'children'> & Readonly<{
+  artifact: DecryptedArtifact;
+  addressedScope?: ServerAccountScope;
+  onDeleted?: (artifactId: string) => void;
+  children: (menu: readonly PageHeaderMenuAction[], operations: ReturnType<typeof useArtifactOperations>) => React.ReactNode;
+}>) {
+  const { artifact, addressedScope, onDeleted, children, ...page } = props;
+  const operations = useArtifactOperations(artifact, onDeleted, addressedScope);
+  return <ReviewPagePluginContent {...page}>{menu => children(menu, operations)}</ReviewPagePluginContent>;
 }
 
 function ReviewFindingBulkBar(props: Readonly<{
@@ -1119,6 +1244,7 @@ export function ReviewRoundRuns(props: Readonly<{
   onRetry?: ((reviewers: readonly ReviewRetriedReviewer[]) => void) | null;
 }>) {
   const router = useRouter();
+  const openRunDetails = useOpenExecutionRunDetails();
   const { theme } = useUnistyles();
   const { scope } = props;
   const settled = props.round.state !== 'running';
@@ -1150,8 +1276,11 @@ export function ReviewRoundRuns(props: Readonly<{
       />
     );
   }
-  const executionHref = (reference: ReviewRecordRound['runs'][number] | undefined) => scope && reference?.kind === 'execution'
-    && reference.sessionId ? buildSessionExecutionRunRouteHref({ sessionId: reference.sessionId, runId: reference.runId, serverId: scope.serverId }) : null;
+  // A reviewer's own Run opens its details through the Runs owner: its Session's Run page, else the Run on its Machine
+  // (a detached reviewer has no Session), from the exact Home, Machine and Run the round recorded.
+  const openRun = (reference: ReviewRecordRound['runs'][number] | undefined) => scope && reference?.kind === 'execution'
+    ? () => { void openRunDetails({ sessionId: reference.sessionId ?? null, serverId: scope.serverId,
+      machineId: reference.machineId, runId: reference.runId }); } : null;
   return (
     // The short link stays on the title row on phones too (section-header action anatomy, U8 R5 P9).
     <ItemGroup testID="review-detail:runs" title={t('reviewWalkthrough.detail.reviewers')} actionLayout="trailing"
@@ -1160,7 +1289,7 @@ export function ReviewRoundRuns(props: Readonly<{
       action={workflowHref ? <TextLinkButton testID="review-detail:runs:workflow" label={t('runs.openRun')}
         onPress={() => router.push(workflowHref as never)} /> : undefined}>
       {settled ? reviewers.map(reviewer => {
-        const href = executionHref(reviewer.runId ? runsById.get(reviewer.runId) : undefined);
+        const open = openRun(reviewer.runId ? runsById.get(reviewer.runId) : undefined);
         const duration = reviewer.startedAt !== undefined && reviewer.finishedAt !== undefined
           ? formatElapsedDuration(reviewer.finishedAt - reviewer.startedAt) : null;
         const model = reviewer.run ? resolveExecutionRunSelectionLabel(reviewer.run.resolvedSelection, () => null, null,
@@ -1184,13 +1313,12 @@ export function ReviewRoundRuns(props: Readonly<{
             testID={`review-detail:run-retry:${reviewer.reviewerId}`} title={t('common.retry')}
             accessibilityLabel={t('reviewWalkthrough.detail.retryReviewer', { name: reviewer.name })}
             onPress={() => props.onRetry?.([reviewer])} /> } : {})}
-          {...(href ? { onPress: () => router.push(href as never) } : {})} />;
+          {...(open ? { onPress: open } : {})} />;
       }) : reviewers.map(reviewer => {
         // A running reviewer: its read run as the shared Run row, else its name, how long it has run, and the way to
         // its run (its own when referenced, else the Workflow that runs it), lab `detail-running` (U8 R6 RN1).
         const reference = reviewer.runId ? runsById.get(reviewer.runId) : undefined;
-        const href = executionHref(reference) ?? workflowHref;
-        const onPress = href ? () => router.push(href as never) : undefined;
+        const onPress = openRun(reference) ?? (workflowHref ? () => router.push(workflowHref as never) : undefined);
         const testID = `review-detail:run:${reviewer.runId ?? reviewer.reviewerId}`;
         if (reviewer.run && reference?.kind === 'execution') {
           const read = reviewer.run;
@@ -1251,6 +1379,33 @@ function ReviewRunStopControl(props: Readonly<{ run: WorkflowRunSummaryV1; lifet
       testID: 'review-detail:stop', loading: pending === 'cancel', disabled: pending !== null,
       onPress: () => { void submit('cancel'); } } : null);
   }, [onAction, pending, stoppable, submit]);
+  return null;
+}
+
+function ReviewExecutionRunStop(props: Readonly<{
+  run: Extract<ReviewRunReferenceV1, { kind: 'execution' }>;
+  lifetime: ServerAccountScopeLifetime;
+  onAction: (action: PageHeaderPrimaryAction | null) => void;
+}>) {
+  const { run, lifetime, onAction } = props;
+  const { executeForPresentation, ready } = useMountedActionExecution(lifetime.scope, { accountLifetime: lifetime });
+  const [pending, setPending] = React.useState(false);
+  const stop = React.useCallback(async () => {
+    setPending(true);
+    try {
+      const result = await executeForPresentation('execution.run.stop', { sessionId: run.sessionId ?? null, runId: run.runId },
+        { executionRunTargetMachineId: run.machineId });
+      if (result) presentActionExecutionResult(result);
+    } finally {
+      setPending(false);
+    }
+  }, [executeForPresentation, run.machineId, run.runId, run.sessionId]);
+  React.useEffect(() => {
+    onAction(ready ? { title: t('workflows.transcriptCard.stopReviewing'), icon: 'stop', presentation: 'secondary',
+      testID: 'review-detail:stop', loading: pending, disabled: pending,
+      onPress: () => { void stop(); } } : null);
+  }, [onAction, pending, ready, stop]);
+  React.useEffect(() => () => onAction(null), [onAction]);
   return null;
 }
 

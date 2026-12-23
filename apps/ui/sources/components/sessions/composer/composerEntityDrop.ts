@@ -65,7 +65,7 @@ function readMentionableDestination(href: string, scope: EntityDragScopeV1): Rea
     const route = matchWorkspaceDestinationRoute(href);
     const kind = route?.routeKey === 'boards/[boardId]' ? 'board' as const
         : route?.routeKey === 'discussions/[discussionId]' ? 'discussion' as const
-        : route?.routeKey === 'artifacts/[id]' ? 'artifact' as const : null;
+        : route?.routeKey === 'artifacts/[id]' || route?.routeKey === 'reviews/[id]' ? 'artifact' as const : null;
     const id = kind === 'board' ? route?.params.boardId
         : kind === 'discussion' ? route?.params.discussionId
         : kind === 'artifact' ? route?.params.id : undefined;

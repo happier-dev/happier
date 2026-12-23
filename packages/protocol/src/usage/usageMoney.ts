@@ -1,3 +1,6 @@
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
+
 /** Exact base-ten arithmetic over validated rates, tokens and observed money. */
 export type ExactUsageMoney = Readonly<{ units: bigint; scale: number }>;
 const exactZero: ExactUsageMoney = Object.freeze({ units: 0n, scale: 0 });
@@ -59,6 +62,27 @@ export function createUsageMoneyAccumulator(initial: ExactUsageMoney) {
 
 export function subtractUsageMoney(left: ExactUsageMoney, right: ExactUsageMoney): ExactUsageMoney {
   return addUsageMoney(left, { units: -right.units, scale: right.scale });
+}
+
+/** Remaining USD against a settled period total; zero or a negative amount means the limit is exhausted. */
+export function remainingUsageCostUsd(maximumUsd: number, settledUsd: ExactUsageMoney): ExactUsageMoney {
+  return subtractUsageMoney(usageMoneyFromNumber(maximumUsd), settledUsd);
+}
+
+/** Persisted totals sum finite, nonnegative Number observations. Their decimal scale
+ * cannot exceed that of Number.MIN_VALUE (5e-324). */
+export const SerializedUsageCostUsdSchema = lazyZodSchema(() => z.strictObject({
+  units: z.string().check(z.regex(/^(?:0|[1-9]\d*)$/u)),
+  scale: z.number().check(z.int(), z.nonnegative(), z.maximum(324)),
+}));
+export type SerializedUsageCostUsd = z.infer<typeof SerializedUsageCostUsdSchema>;
+
+export function serializeUsageCostUsd(cost: ExactUsageMoney): SerializedUsageCostUsd {
+  return { units: cost.units.toString(), scale: cost.scale };
+}
+
+export function deserializeUsageCostUsd(cost: SerializedUsageCostUsd): ExactUsageMoney {
+  return { units: BigInt(cost.units), scale: cost.scale };
 }
 
 export function multiplyUsageMoney(left: ExactUsageMoney, right: ExactUsageMoney): ExactUsageMoney {

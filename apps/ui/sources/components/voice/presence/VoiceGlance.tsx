@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { VoiceComposerPlanet } from '@/components/voice/composer/VoiceComposerPlanet';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
@@ -11,11 +12,21 @@ import { Typography } from '@/constants/Typography';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import type { VoiceSurfaceViewModel } from '@/components/voice/surface/useVoiceSurfaceModel';
 import type { VoiceSurfaceTranscriptEntry } from '@/components/voice/surface/mergeVoiceSurfaceTranscriptEntries';
-import { useSession, useSetting } from '@/sync/domains/state/storage';
+import { useSessionSelector } from '@/sync/domains/state/storage';
+import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
+import type { Settings } from '@/sync/domains/settings/settings';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import {
+  deriveLatestPendingRequestObservedAtFromSession,
+  derivePendingRequestFlagsFromSession,
+} from '@/sync/domains/session/pending/listPendingSessionRequests';
+import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
 import { getVoiceContextFormatterPrefs } from '@/voice/context/voiceContextPrefs';
 import {
   getSessionName,
+  getSessionStatus,
   useSessionStatus,
+  type SessionStatus,
 } from '@/utils/sessions/sessionUtils';
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
@@ -23,6 +34,8 @@ import { readSessionPresentationAgentId } from '@/sync/domains/session/presentat
 import { t } from '@/text';
 
 import { VoiceMark } from './VoiceMark';
+import { resolveVoiceMarkPose } from './resolveVoiceMarkPose';
+import { useVoiceGlanceHold } from './useVoiceGlanceHold';
 import { resolveVoicePresenceCaption } from './resolveVoicePresenceCaption';
 import { VoiceNeedsYouPrompts } from './VoiceNeedsYouPrompts';
 import { VoiceEndedPendingApproval } from './VoiceEndedPendingApproval';
@@ -44,6 +57,7 @@ import {
   useHappierVoiceMinutes,
 } from '@/voice/minutes/happierVoiceMinutes';
 import { VoiceQuotaActions } from './VoiceQuotaActions';
+import { VoiceVisualControls } from './VoiceBrowserControls';
 
 /** How many of the latest turns the glance reads back; the full history is the conversation itself. */
 const GLANCE_TURNS = 3;
@@ -172,6 +186,13 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
   const { model } = props;
   const voice = model.attemptControl;
   const sheet = props.presentation === 'sheet';
+  const hold = useVoiceGlanceHold(voice, model.onBargeIn);
+  const turn = React.useMemo(() => ({
+    canBargeIn: model.canBargeIn,
+    onBargeIn: hold.onBargeIn,
+    canCancelTurn: model.canCancelTurn,
+    onCancelTurn: model.onCancelTurn,
+  }), [hold.onBargeIn, model.canBargeIn, model.canCancelTurn, model.onCancelTurn]);
   const reading = resolveVoicePresenceReadAloud(voice, props.readAloud);
   const turns = React.useMemo(
     () =>
@@ -200,7 +221,19 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
   return (
     <View style={sheet ? styles.bodySheet : styles.body}>
       <View style={sheet ? styles.heroSheet : styles.hero}>
-        <VoiceMark voice={voice} size={sheet ? 64 : 44} />
+        {hold.beginHoldToTalk ? (
+          <VoiceComposerPlanet
+            testID={`${props.testID}-hold`}
+            markSize={sheet ? 64 : 44}
+            pose={resolveVoiceMarkPose(voice)}
+            markEvent={voice.markEvent}
+            muted={voice.live && voice.muted}
+            accessibilityLabel={voice.primaryActionLabel ?? t('voiceAssistant.endVoice')}
+            accessibilityHint={t('voicePresence.holdToTalkHint')}
+            onPress={voice.onToggle}
+            beginHoldToTalk={hold.beginHoldToTalk}
+          />
+        ) : <VoiceMark voice={voice} size={sheet ? 64 : 44} />}
         <View style={styles.heroText}>
           <VoiceGlanceStatusWord voice={voice} readAloud={reading?.readAloud ?? null} testID={props.testID} />
           {caption ? (
@@ -250,11 +283,16 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
       {model.delegatedWork ? (
         <VoiceGlanceHandoff model={model} testID={`${props.testID}-handoff`} />
       ) : null}
+      {voice.live && !voice.targetSessionAddress
+        ? <VoiceVisualControls
+            canUseBrowserTools={voice.canUseBrowserTools === true}
+            processor={voice.serviceTitle ?? t('voicePresence.title')}
+          /> : null}
       <VoiceTransport
         voice={voice}
         size={sheet ? 'sheet' : 'glance'}
         readAloud={reading?.readAloud}
-        turn={model}
+        turn={turn}
         dismissInHostMenu={props.presentation === 'companion'}
         narrow={props.presentation === 'companion'}
         testID={`${props.testID}-transport`}
@@ -268,12 +306,11 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
  * out; with spoken approval on the person may answer aloud, otherwise only a tap decides. The
  * preference is read through the same reader that tells the Voice agent whether it may approve.
  */
+const selectVoiceApprovalPreference = (settings: Settings) =>
+  getVoiceContextFormatterPrefs({ settings: { voice: settings.voice } }).voiceCanApproveRequests;
+
 function VoiceNeedsYouHint(props: Readonly<{ testID: string }>): React.ReactElement {
-  const voiceSettings = useSetting('voice');
-  const spoken = React.useMemo(
-    () => getVoiceContextFormatterPrefs({ settings: { voice: voiceSettings } }).voiceCanApproveRequests,
-    [voiceSettings],
-  );
+  const spoken = useSettingsSelector(selectVoiceApprovalPreference, ['voice']);
   return (
     <Text testID={props.testID} style={stylesheet.needsYouHint}>
       {spoken ? t('voicePresence.needsYouHint.spoken') : t('voicePresence.needsYouHint.tap')}
@@ -465,7 +502,7 @@ const VoiceGlanceQuotaLow = React.memo(function VoiceGlanceQuotaLow(
   const balance = useHappierVoiceMinutes(true);
   return (
     <View testID={`${props.testID}-quota-low`} style={props.sheet ? stylesheet.quotaLowSheet : stylesheet.quotaLow}>
-      <Text accessibilityLiveRegion="polite" style={[props.sheet ? stylesheet.captionSheet : stylesheet.caption, stylesheet.quotaLowText]}>
+      <Text style={[props.sheet ? stylesheet.captionSheet : stylesheet.caption, stylesheet.quotaLowText]}>
         {t('settingsVoice.pages.minutes.lowLeaseWarning', { minutes: props.minutes })}
       </Text>
       <VoiceQuotaActions
@@ -554,6 +591,104 @@ const VoiceGlanceTurns = React.memo(function VoiceGlanceTurns(
   );
 });
 
+type VoiceGlanceHandoffSessionKey = Readonly<{
+  id: string;
+  serverId: string | undefined;
+  agentId: string | null;
+  name: string;
+  state: SessionStatus['state'];
+  statusText: string;
+  thinkingAt: number;
+  optimisticThinkingAt: number | null | undefined;
+  resumingAt: number | null | undefined;
+  activeAtWhenOffline: number | null;
+  active: boolean;
+  archivedAt: number | null | undefined;
+  agentState: Session['agentState'];
+  pendingPermissionRequestCount: number | undefined;
+  pendingUserActionRequestCount: number | undefined;
+  pendingRequestObservedAt: number | null | undefined;
+  pendingCountPositive: boolean;
+}>;
+
+function readVoiceGlanceHandoffSessionKey(session: Session): VoiceGlanceHandoffSessionKey {
+  const resolved = readSessionRuntimeObservation(session);
+  const pendingFlags = derivePendingRequestFlagsFromSession(resolved, []);
+  const pendingRequests = {
+    hasPendingPermissionRequests: pendingFlags.hasPendingPermissionRequests,
+    hasPendingUserActionRequests: pendingFlags.hasPendingUserActionRequests,
+    pendingRequestObservedAt: pendingFlags.hasPendingPermissionRequests || pendingFlags.hasPendingUserActionRequests
+      ? deriveLatestPendingRequestObservedAtFromSession(resolved, [])
+      : null,
+  };
+  const status = getSessionStatus(resolved, Date.now(), { pendingRequests });
+  return {
+    id: resolved.id,
+    serverId: resolved.serverId,
+    agentId: readSessionPresentationAgentId(resolved),
+    name: getSessionName(resolved, undefined, { snapshotOnly: true }),
+    state: status.state,
+    statusText: status.statusText,
+    thinkingAt: resolved.thinkingAt,
+    optimisticThinkingAt: resolved.optimisticThinkingAt,
+    resumingAt: resolved.resumingAt,
+    activeAtWhenOffline: resolved.presence === 'online' ? null : resolved.activeAt,
+    active: resolved.active,
+    archivedAt: resolved.archivedAt,
+    agentState: resolved.agentState,
+    pendingPermissionRequestCount: resolved.pendingPermissionRequestCount,
+    pendingUserActionRequestCount: resolved.pendingUserActionRequestCount,
+    pendingRequestObservedAt: resolved.pendingRequestObservedAt,
+    pendingCountPositive: (resolved.pendingCount ?? 0) > 0,
+  };
+}
+
+function areVoiceGlanceHandoffSessionKeysEqual(
+  left: VoiceGlanceHandoffSessionKey,
+  right: VoiceGlanceHandoffSessionKey,
+): boolean {
+  return left.id === right.id
+    && left.serverId === right.serverId
+    && left.agentId === right.agentId
+    && left.name === right.name
+    && left.state === right.state
+    && left.statusText === right.statusText
+    && left.thinkingAt === right.thinkingAt
+    && left.optimisticThinkingAt === right.optimisticThinkingAt
+    && left.resumingAt === right.resumingAt
+    && left.activeAtWhenOffline === right.activeAtWhenOffline
+    && left.active === right.active
+    && left.archivedAt === right.archivedAt
+    && left.agentState === right.agentState
+    && left.pendingPermissionRequestCount === right.pendingPermissionRequestCount
+    && left.pendingUserActionRequestCount === right.pendingUserActionRequestCount
+    && left.pendingRequestObservedAt === right.pendingRequestObservedAt
+    && left.pendingCountPositive === right.pendingCountPositive;
+}
+
+function useVoiceGlanceHandoffSession(
+  sessionId: string,
+  serverId: string | null | undefined,
+): Session | null {
+  const retainedRef = React.useRef<Readonly<{
+    key: VoiceGlanceHandoffSessionKey;
+    session: Session;
+  }> | null>(null);
+  const selectSession = React.useCallback((session: Session | null): Session | null => {
+    if (!session) {
+      retainedRef.current = null;
+      return null;
+    }
+    const key = readVoiceGlanceHandoffSessionKey(session);
+    if (retainedRef.current && areVoiceGlanceHandoffSessionKeysEqual(retainedRef.current.key, key)) {
+      return retainedRef.current.session;
+    }
+    retainedRef.current = { key, session };
+    return session;
+  }, []);
+  return useSessionSelector(sessionId, serverId?.trim() || undefined, selectSession);
+}
+
 /** The work Voice handed to a session: where it runs and what it is doing now, with its live cell. */
 const VoiceGlanceHandoff = React.memo(function VoiceGlanceHandoff(
   props: Readonly<{ model: VoiceSurfaceViewModel; testID: string }>,
@@ -564,7 +699,7 @@ const VoiceGlanceHandoff = React.memo(function VoiceGlanceHandoff(
   // Where the work runs, named and marked the way the session list does it, and what it is doing
   // now in the shared session word (lab A: mark · title · cell · "Working"). Without a known session
   // the agent's own status line names the work instead.
-  const session = useSession(work.sessionId);
+  const session = useVoiceGlanceHandoffSession(work.sessionId, work.serverId);
   const isSessionVisible = useSessionRecordingVisibility();
   const identityVisible = isSessionVisible({ sessionId: work.sessionId, serverId: session?.serverId });
   const sessionStatus = useSessionStatus(session ?? null, {

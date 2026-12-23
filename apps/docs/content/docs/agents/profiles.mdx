@@ -48,7 +48,8 @@ In unreleased 0.3 development source:
 
 - **Preferred agent:** choose the Agent a profile supplies when a launch has no explicit Agent choice, or select **Choose when starting** to clear it (even when only one compatible Agent is available). A preference for an Agent hidden on the current client survives unrelated edits; making that Agent incompatible clears it. Imported 0.2 profile defaults carry into this model.
 - **Secret binding precedence:** a selected Profile's secret bindings override Project defaults, and an explicit launch binding overrides both. A declared secret uses your selected secret reference even if a local environment file defines the same variable name.
-- **Skill seeds:** a Profile can attach [skill seeds](/extending/skills#existing-library-and-profile-seeds) under **Skills this Profile adds** to add library skills at the Session level when a Session starts with that Profile. Legacy Profile skill attachments migrate once.
+- **Skills:** under **Skills this Profile adds**, choose [library skills](/extending/skills#existing-library-and-profile-skills) to include when a Session starts with this Profile.
+- **Starts as:** choose the Role whose instructions a new Session uses. Upgrading from 0.2 moves an existing Profile's prompt attachments to a Role and selects that Role on the Profile.
 
 ## Built-in vs custom profiles
 
@@ -77,6 +78,30 @@ Recommended pattern:
 - mark API keys and tokens as **required secrets**
 - use saved secrets for credentials you want to reuse across devices
 
+In unreleased 0.3 development builds, use **Automations** in a custom profile to run a task or Workflow when a session starts from that profile. Save the profile to apply the change to future starts.
+
+## What the profile editor sets (unreleased 0.3 development)
+
+| Part of the editor | What it changes |
+| --- | --- |
+| Starts as | The Role or Crew the session uses |
+| Agent and model | Which Agent runs, and on which model |
+| Rules | Permission mode and approval settings |
+| Tools | The MCP servers and skills the session gets |
+| Accounts | Whether an Agent that supports connected services uses each person’s own account or a selected Team account |
+| Place | The folder, and whether to use the same folder, a new worktree, or ask each time |
+| View | Whether the transcript shows, groups or hides tool calls |
+
+Anything you leave unset keeps your normal default. You can still change each of
+them in the composer for one session.
+
+## Save a setup from New Session (unreleased 0.3 development)
+
+When you change a preset’s setup in the composer, it shows **Edited from** and the
+preset’s name. Choose **Save as preset** to open the editor with the reusable setup
+filled in. After you save, the draft switches to the new preset and keeps your
+message in New Session.
+
 ## Delete saved profiles (unreleased 0.3 development)
 
 In unreleased 0.3 development source, the list in **Settings → Launch profiles** lets you select multiple custom profiles and choose **Delete** in the selection bar, confirming the count before deletion. Built-in profiles cannot be deleted, and failed deletions remain visible with their individual reasons.
@@ -87,10 +112,9 @@ Keyboard shortcuts in the list: **x** or **Space** toggles the focused row, **Sh
 
 When launch profiles are enabled:
 
-1. Start a new session from the app
-2. Choose the Agent you want to run
-3. Pick a profile
-4. Complete any missing requirements if Happier asks
+1. Start a new session from the app.
+2. Open **Start as** and choose a profile. **Code** starts with your normal defaults. **Work** starts as Assistant with no selected folder and hides ordinary tool steps.
+3. Adjust the agent or other setup for this session and complete any missing requirements if Happier asks.
 
 For UI-started or remote-started sessions, Happier satisfies required secrets from:
 

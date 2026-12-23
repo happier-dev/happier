@@ -4,7 +4,7 @@ import { SESSION_WORKSPACE_RETURN_ACTION_SPECS_V1 } from './projectFilesReturn.j
 import { sessionProjectFilesConsumeRequesterAccountContentV1 } from '../../../sessions/creation/sessionProjectFilesOpenV1.js';
 import { selectTeamCredentialSourcesForApproval } from '../teamCredentialApproval.js';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, hasSessionSpawnFirstInputV1, projectSessionSpawnNewActionInputV2 } from '../../../sessions/creation/sessionSpawnNewInputV2.js';
-import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '../../../sessions/creation/sessionSpawnNewResultV1.js';
+import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '../../../sessions/creation/sessionSpawnNewResultV1.js';
 import type { ActionSpecProjectionMetadata, ActionSpecSurfaceBindings, ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
 import { actionInputServerId } from '../definition.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
@@ -16,7 +16,16 @@ import { isHeadlessSessionOpenResumeInputV1, SessionOpenDestinationSchema } from
 import { type ActionInputHints } from '../../metadata.js';
 import type { ExternalActionTargetV1 } from '../../externalActionApi.js';
 import { type ActionInputOption } from '../../actionInputHints.js';
-import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionInputV2Schema, SessionSpawnNewActionInputV2BaseSchema, SessionSpawnNewActionVoiceInputV2Schema } from '../../../sessions/creation/sessionSpawnNewInputV2.js';
+import {
+  isSessionSpawnNewHomeActionInputV2,
+  SessionSpawnNewInputV2Schema,
+  SessionSpawnNewActionInputV2Schema,
+  SessionSpawnNewActionInputV2BaseSchema,
+  SessionSpawnNewActionVoiceInputV2Schema,
+  SessionSpawnNewHomeActionInputV2Schema,
+  SessionSpawnNewHomePlacementV1Schema,
+  SessionSpawnNewMachineActionInputV2Schema,
+} from '../../../sessions/creation/sessionSpawnNewInputV2.js';
 import { refineSessionDirectoryIntentCheckoutV1 } from '../../../sessions/creation/sessionDirectoryIntentV1.js';
 import { AGENT_PERMISSION_INTENTS_V1 } from '../../../runtime/permissionIntentV1.js';
 import { SessionCreationKeyV1Schema } from '../../../sessions/creation/sessionCreationIdentityV1.js';
@@ -42,6 +51,7 @@ import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { readRecord, readNonEmptyString } from '../../../inputs/inputRecords.js';
 import { resolveSessionDriveMachineRuntimeDemandV1, resolveSessionIdFromInput } from '../../executor/sessionScope.js';
 import { redactObservationInputPaths } from '../observationRedaction.js';
+import { readApprovalModelReference } from '../../actionApprovalValueReferences.js';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '../../../machines/managed/actionIdsV1.js';
 
 /** Raw launch environment and private account selections never enter shared Action history. */
@@ -164,13 +174,15 @@ export const SessionSpawnNewTerminalInputSchema = lazyZodSchema(() => z.omit(Ses
 export const SessionSpawnNewSignedTerminalInputSchema = lazyZodSchema(() => z.omit(SessionSpawnNewActionInputV2BaseSchema, {
   spokenModelName: true,
 }).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1)));
-export const SessionSpawnNewApiInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.partial(z.omit(SessionSpawnNewActionInputV2BaseSchema, {
+const SessionSpawnNewMachineApiInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.partial(z.omit(SessionSpawnNewActionInputV2BaseSchema, {
   observeSessionCommit: true,
   spokenModelName: true,
 }), { executionTarget: true })).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1)));
+export const SessionSpawnNewApiInputSchema = lazyZodSchema(() =>
+  z.union([SessionSpawnNewHomeActionInputV2Schema, SessionSpawnNewMachineApiInputSchema]));
 export const SessionSpawnNewInputHints = {
   title: 'Create a new session',
-  description: 'Start a session with an agent on one of your machines.',
+  description: 'Start a Session on a Machine, or start a Cloud Agent on the receiving Home.',
   fields: [
     { path: 'creationKey', title: 'Creation key', widget: 'text' },
     { path: 'executionTarget.serverId', title: 'Server id', widget: 'text', required: true, optionsSourceId: 'sessions.spawn.servers.available' },
@@ -182,7 +194,7 @@ export const SessionSpawnNewInputHints = {
     { path: 'agentTarget', title: 'Agent target', description: 'Copy the selected catalog row\'s complete agentTarget. A configured Agent uses {kind:"agent",identity:{pluginId,localId},definitionId}; definitionId belongs beside identity.', widget: 'json', required: true, optionsSourceId: 'agents.backends.enabled' },
     { path: 'modelSelection', title: 'Model selection', description: 'Native model options carry a model id in option.value. Use {v:1,ref:{agentTargetKey,providerConnectionId:null,modelId:option.value},updatedAt:<milliseconds>}, with the selected Agent target key. Provider catalog choices retain their structured ref. A Connected Account profile is not a providerConnectionId.', widget: 'json', optionsSourceId: 'agents.models.available' },
     { path: 'title', title: 'Title', widget: 'text' },
-    { path: 'permissionMode', title: 'Permission mode', description: `Canonical intent: ${AGENT_PERMISSION_INTENTS_V1.join(', ')}. Use "read-only" for read-only access.`, widget: 'text' },
+    { path: 'permissionMode', title: 'Permission mode', description: `Canonical intent: ${AGENT_PERMISSION_INTENTS_V1.join(', ')}. Use "read-only" for reading and planning; some agents can still make edits.`, widget: 'text' },
     { path: 'allowedTools', title: 'Allowed tool rules', widget: 'json' },
     { path: 'unlistedTools', title: 'Unlisted tools', widget: 'select',
       options: [{ value: 'ask', label: 'Ask for approval' }, { value: 'deny', label: 'Deny without asking' }] },
@@ -193,7 +205,10 @@ export const SessionSpawnNewInputHints = {
         + ' For Cloud, use no Project file transfer and supply a first text message. For a fresh Session set configuration.providerEnvironment and pass the selection declared by the Agent. For Agents that accept a saved environment ID, put it in configuration.providerEnvironment.selection.savedEnvironmentId. To continue a known conversation set configuration.providerSessionResume with kind "provider_session.v1", source "cloud" and the exact providerSessionId. Use a managed directory for explicit environments and continuation. Use an empty providerEnvironment only when the Agent declares a default and follow its checkout requirements.',
     },
     { path: 'profileId', title: 'Profile id', widget: 'text', optionsSourceId: 'sessions.spawn.profiles.available' },
+    { path: 'crewRowId', title: 'Crew row id', description: 'Start a row from the managed Session’s current Crew roster. A person also supplies manager.sessionId.', widget: 'text' },
     { path: 'connectedServices', title: 'Connected services', description: 'From an Agent Session, omission inherits the parent Connected selection when the child resolves to the same Agent. Root starts and other Agents use Account defaults. Pass an explicit binding object to override; {v:2,bindingsByServiceId:{}} requests native authentication. Read your Session selection through session.status.get. Pass the selected option.value through this schema; a Connected Account profile id is not a modelSelection.ref.providerConnectionId.', widget: 'json', optionsSourceId: 'sessions.spawn.connected_services.available' },
+    { path: 'useOwnAccountForPurpose', title: 'Use my own account for this start', widget: 'json',
+      description: 'Pass the qualified purpose from a saved Team account refusal. This start uses the requester’s personal Connected Account for that purpose without editing the saved choice.' },
     { path: 'multiProviderPoolId', title: 'Multi-provider pool', description: 'Pass a saved pool ID from settings.get with anchor connectedServices.multiProviderPools. Use null to skip the Account default for this Session.', widget: 'json' },
     { path: 'capabilitySelection', title: 'Capability selection', widget: 'json', optionsSourceId: 'sessions.spawn.capabilities.preview' },
     { path: 'transcriptStorage', title: 'Transcript storage', widget: 'text' },
@@ -223,7 +238,7 @@ export function projectSessionSpawnNewApiRequest(
   input: z.input<typeof SessionSpawnNewTerminalInputSchema>;
   target: Extract<ExternalActionTargetV1, { kind: 'machine' }>;
 }> {
-  const canonicalInput = SessionSpawnNewActionInputV2Schema.parse(value);
+  const canonicalInput = SessionSpawnNewMachineActionInputV2Schema.parse(value);
   const { executionTarget } = admitSessionSpawnNewTargetedAuthoringInputV2(canonicalInput);
   const { observeSessionCommit: _observer, ...input } = canonicalInput;
   return {
@@ -247,6 +262,12 @@ export function bindApiSessionSpawnNewInput(
   context: ActionSurfaceBindingContext,
 ): unknown {
   const input = SessionSpawnNewApiInputSchema.parse(value);
+  if (isSessionSpawnNewHomeActionInputV2(input)) {
+    if (context.caller.kind !== 'host' || context.externalActionTarget !== undefined) {
+      throw new Error('Home Session Start requires the authenticated receiving Home');
+    }
+    return input;
+  }
   const placement = input.sessionPlacement;
   // In-place placement addresses a retained Workspace on the verified Home.
   const usesVerifiedHome = placement?.kind === 'in_place'
@@ -297,7 +318,8 @@ function createSessionLifecycleActionSpecs() {
     // Navigation belongs to the answering client, including CLI requests.
     // Only a headless Resume runs on the Session; any other open is a client presentation.
     executionPlacementForInput: (input: unknown) => isHeadlessSessionOpenResumeInputV1(input) ? 'session' : 'client',
-    title: 'Open session',
+    titleKey: "runs.openSession",
+    title: 'Open Session',
     description: 'Open or resume a session, including Files, Walkthrough or pending-only Commits for an SCM comparison. Explicit fresh-folder consent lets the daemon recover a missing managed folder.',
     sideEffectClass: 'external',
     safety: 'safe',
@@ -341,7 +363,8 @@ function createSessionLifecycleActionSpecs() {
       progress: 'indeterminate',
       presentation: { onStart: 'current' },
     },
-    title: 'Fork session',
+    titleKey: "sessionInfo.forkSession",
+    title: 'Fork Session',
     sideEffectClass: 'write',
     description: 'Create a new session from the latest state or a selected message using Native or Replay.',
     safety: 'safe',
@@ -382,7 +405,7 @@ function createSessionLifecycleActionSpecs() {
   {
     id: 'session.continue_with_replay', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
     sideEffectClass: 'write',
-    title: 'Continue session with replay',
+    title: 'Continue Session with replay',
     description: 'Create a continuation session from a replay seed while preserving the existing RPC wire contract.',
     safety: 'safe',
     placements: [],
@@ -535,7 +558,7 @@ function createSessionLifecycleActionSpecs() {
     },
     operationReentry: snapshot => snapshot.state === 'running' ? 'reinvoke'
       : snapshot.state === 'succeeded' || snapshot.state === 'failed' || snapshot.state === 'cancelled' ? 'replay' : 'refuse',
-    title: 'Hand off session',
+    title: 'Hand off Session',
     description: 'Move the current session to another machine or another directory on the same machine while keeping the same session id. Select target storage and workspace transfer behavior explicitly when needed.',
     safety: 'safe',
     placements: ['session_action_menu', 'session_info', 'command_palette'],
@@ -583,7 +606,7 @@ function createSessionLifecycleActionSpecs() {
   {
     id: 'session.handoff.prepare_target', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     sideEffectClass: 'write',
-    title: 'Prepare session handoff target',
+    title: 'Prepare Session handoff target',
     description: 'Prepare a target machine to receive an in-progress session handoff.',
     safety: 'safe',
     placements: [],
@@ -614,7 +637,7 @@ function createSessionLifecycleActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.handoff.prepare_target_result.get', returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'required'},
-    title: 'Get session handoff target preparation result',
+    title: 'Get Session handoff target preparation result',
     description: 'Read the prepared-target result for an in-progress session handoff.',
     safety: 'safe',
     placements: [],
@@ -641,7 +664,7 @@ function createSessionLifecycleActionSpecs() {
   {
     id: 'session.handoff.prepare_target.resume', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     sideEffectClass: 'write',
-    title: 'Resume interrupted session handoff target preparation',
+    title: 'Resume interrupted Session handoff target preparation',
     description: 'Explicitly continue one interrupted prepare-target job at its current durable revision.',
     safety: 'safe',
     placements: [],
@@ -670,7 +693,7 @@ function createSessionLifecycleActionSpecs() {
   {
     id: 'session.handoff.commit', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     sideEffectClass: 'write',
-    title: 'Commit session handoff',
+    title: 'Commit Session handoff',
     description: 'Finalize a prepared session handoff.',
     safety: 'safe',
     placements: [],
@@ -697,7 +720,7 @@ function createSessionLifecycleActionSpecs() {
   {
     id: 'session.handoff.abort', executionPlacement: 'session', agentMachineReach: 'outside', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     sideEffectClass: 'write',
-    title: 'Abort session handoff',
+    title: 'Abort Session handoff',
     description: 'Cancel an in-progress session handoff.',
     safety: 'safe',
     placements: [],
@@ -726,7 +749,7 @@ function createSessionLifecycleActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.handoff.status.get', returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'required'},
-    title: 'Get session handoff status',
+    title: 'Get Session handoff status',
     description: 'Read scalar status for an in-progress session handoff.',
     safety: 'safe',
     placements: [],
@@ -778,20 +801,45 @@ type SessionSpawnActionSpec = ActionSpecProjectionMetadata & Readonly<{
 function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
   return Object.freeze([
   {
-    id: 'session.spawn_new', executionPlacement: 'machine', originalExecution: { accountRoot: 'allowed', terminalRoot: 'host', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
+    id: 'session.spawn_new', executionPlacement: 'machine', executionPlacements: ['machine', 'account'],
+    executionPlacementForInput: input =>
+      SessionSpawnNewHomePlacementV1Schema.safeParse(readRecord(input).sessionPlacement).success ? 'account' : 'machine',
+    originalExecution: { accountRoot: 'allowed', terminalRoot: 'host', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     requesterAccountContentDemandForInput: input => {
       const parsed = SessionSpawnNewInputSchema.parse(input);
+      if (isSessionSpawnNewHomeActionInputV2(parsed)) return false;
       // In-place placement resolves the requester's accepted Project Workspace.
       if (parsed.sessionPlacement?.kind === 'in_place'
         || Boolean(parsed.machineSetupPlanInput)
         || sessionProjectFilesConsumeRequesterAccountContentV1(parsed)) return true;
-      return hasSessionSpawnFirstInputV1(parsed) ? 'own-account' : false;
+      return parsed.useOwnAccountForPurpose || hasSessionSpawnFirstInputV1(parsed) ? 'own-account' : false;
     },
     projectObservationInput: projectSessionSpawnNewObservationInput,
     approvalPresentation: { summary: () => null, teamCredentialSources: selectTeamCredentialSourcesForApproval,
-      projectInput: projectSessionSpawnNewObservationInput, inputSchema: SessionSpawnNewInputSchema },
+      projectInput: projectSessionSpawnNewObservationInput, inputSchema: SessionSpawnNewInputSchema,
+      // A Machine placement already names its exact destination in the Machine row.
+      technicalInputPaths: [{ path: 'sessionPlacement', when: { path: 'sessionPlacement.kind', equals: 'machine' } }],
+      referenceForField: (path, value, input) => {
+        if (path === 'approvalProfileId' && (value === null || typeof value === 'string')) {
+          return { kind: 'approvalProfile', id: value };
+        }
+        if (path !== 'modelSelection') return;
+        const model = readApprovalModelReference(value);
+        if (model?.kind !== 'agentModel') return model;
+        const args = readRecord(input);
+        const destination = readRecord(args.executionTarget);
+        const serverId = readNonEmptyString(destination.serverId);
+        const machineId = readNonEmptyString(destination.machineId);
+        if (!serverId || !machineId) return model;
+        const directory = readRecord(args.directory);
+        const cwd = directory.kind === 'path' ? readNonEmptyString(directory.path) : null;
+        return { ...model, target: { serverId, machineId, ...(cwd ? { cwd } : {}) } };
+      },
+    },
     hostReviewedChildren: normalizedInput => {
-      const parsed = admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewInputSchema.parse(normalizedInput));
+      const input = SessionSpawnNewInputSchema.parse(normalizedInput);
+      if (isSessionSpawnNewHomeActionInputV2(input)) return [];
+      const parsed = admitSessionSpawnNewTargetedAuthoringInputV2(input);
       const setup = parsed.machineSetupPlanInput;
       if (!setup) return [];
       return [
@@ -827,7 +875,8 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
       }
       return snapshot.state === 'cancelled' ? 'replay' : 'refuse';
     },
-    title: 'Create session',
+    titleKey: "sessionGettingStarted.steps.createSession.copyLabel",
+    title: 'Create Session',
     description: 'Create a new Session on the requested Machine using the selected Agent. In Voice, use this Action for a separate coding Session and session.message.send for work in the bound Session. For a named model or a choice among returned labels, use spokenModelName. Creation and initialInput admission are receipts. Read session.status.get for the coding Session’s turn outcome. Pass directory {kind:"path",path} for a folder or {kind:"managed"} for a private folder.',
     prompting: { voiceHotPath: true },
     sideEffectClass: 'write',
@@ -866,7 +915,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
         inputSchema: SessionSpawnNewRpcInputSchema,
         decodeInput: value => projectSessionSpawnNewActionInputV2(SessionSpawnNewRpcInputSchema.parse(value)),
         outputSchema: SessionSpawnNewResultV1Schema,
-        encodeOutput: value => readSessionSpawnNewActionResultV1(SessionSpawnNewActionResultV1Schema.parse(value)),
+        encodeOutput: value => readSessionSpawnNewActionResultV1(SessionSpawnNewMachineActionResultV1Schema.parse(value)),
       },
     },
     examples: {
@@ -885,7 +934,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
       signedWholeInputSchema: SessionSpawnNewSignedTerminalInputSchema },
     outputSchema: SessionSpawnNewActionResultV1Schema,
     inputSchema: SessionSpawnNewInputSchema,
-    invocationServerIdForInput: actionInputServerId(SessionSpawnNewActionInputV2Schema, input => input.executionTarget?.serverId),
+    invocationServerIdForInput: actionInputServerId(SessionSpawnNewMachineActionInputV2Schema, input => input.executionTarget?.serverId),
   } satisfies PreNormalizedActionSpec,
 ] as const);
 }

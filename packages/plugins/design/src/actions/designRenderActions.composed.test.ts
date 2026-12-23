@@ -93,6 +93,57 @@ it('sends exact mounted PNG bytes to Artifact custody when Studio explicitly sav
     expect(effects.persist).toHaveBeenCalledWith('capture', artifactTarget.ref, 'artifact');
 });
 
+it.each(['mount', 'daemon'] as const)('captures the unsaved scene through the %s renderer with the saved Work as its basis', async placement => {
+    const draftScene: DesignWorkV1 = { ...work, frames: { story: {
+        ...frame, layerTree: importDesignHtml('<h1>Better launch</h1>'),
+    } } };
+    const effects: DesignRenderEffects = {
+        ...renderFixture(),
+        async reverse(request) {
+            expect(request).toMatchObject({ target: artifactTarget, operation: { kind: 'screenshot', draftScene } });
+            return placement === 'mount' ? { v: 1, status: 'rendered', target: request.target,
+                requesterAccountId: 'requester', engine: 'chromium', viewport: { width: 1080, height: 1920 },
+                observation: { kind: 'screenshot', pngBase64: 'capture' } }
+                : { v: 1, status: 'unavailable', reason: 'mount_unavailable' };
+        },
+        async open() {
+            if (placement === 'mount') throw new Error('Mounted capture already completed');
+            return { artifact: { artifactId: 'design', header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 },
+                revision: artifactTarget.revision, body: JSON.stringify(work) } };
+        },
+        async render([input]) {
+            if (placement === 'mount') throw new Error('Mounted capture already completed');
+            expect(input).toMatchObject({ rasterExpression: expect.stringContaining('Better launch') });
+            expect(input).not.toMatchObject({ rasterExpression: expect.stringContaining('Review launch') });
+            return { ok: true, observations: [{ kind: 'screenshot', pngBase64: 'capture' }] };
+        },
+    };
+    await expect(runDesignRenderAction(ids.screenshot, { ...artifactTarget, draftScene }, effects))
+        .resolves.toMatchObject({ ...screenshot, placement: placement === 'mount' ? 'mounted' : 'daemon' });
+});
+
+it('reports a sandbox-blocked screenshot as unavailable only when the caller can continue without an image', async () => {
+    const effects: DesignRenderEffects = {
+        ...renderFixture(),
+        async reverse() {
+            return { v: 1, status: 'unavailable', reason: 'mount_unavailable' };
+        },
+        async open() {
+            return { artifact: { artifactId: 'design', header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 },
+                revision: artifactTarget.revision, body: JSON.stringify(work) } };
+        },
+        async render() {
+            return { ok: false, errorCode: 'sandbox_unavailable' };
+        },
+    };
+    const capture = { ...artifactTarget, destination: 'artifact' as const };
+    await expect(runDesignRenderAction(ids.screenshot, { ...capture, reportUnavailable: true }, effects))
+        .resolves.toEqual({ unavailable: 'sandbox_unavailable' });
+    await expect(runDesignRenderAction(ids.screenshot, capture, effects))
+        .rejects.toMatchObject({ code: 'sandbox_unavailable' });
+    expect(effects.persist).not.toHaveBeenCalled();
+});
+
 it('compiles the exact Artifact into a PDF without querying a mounted renderer or saving media', async () => {
     const effects: DesignRenderEffects = {
         ...renderFixture(),

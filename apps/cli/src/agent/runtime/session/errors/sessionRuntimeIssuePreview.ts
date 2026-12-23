@@ -38,3 +38,13 @@ export const SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE = {
   permission_blocked: 'Permission blocked',
   unknown: 'Session runtime failed',
 } as const satisfies Record<SessionRuntimeIssueSourceV1, string>;
+
+/** The closed line for an issue without a more specific one. A 402 says the same for every Agent: the provider wants credit. */
+export function presentSessionRuntimeIssueSourcePreview(
+  source: SessionRuntimeIssueSourceV1,
+  failureCause?: Pick<NonNullable<SessionRuntimeIssueV1['failureCause']>, 'httpStatus'>,
+): string {
+  return failureCause?.httpStatus === 402 && (source === 'agent_session_error' || source === 'agent_status_error')
+    ? 'The provider refused this for billing. Add credit there, or choose another model.'
+    : SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[source];
+}

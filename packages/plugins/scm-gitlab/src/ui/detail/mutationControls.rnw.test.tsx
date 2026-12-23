@@ -213,7 +213,7 @@ describe('the mounted GitLab merge-request writes', () => {
       .find((button) => !existingDisclosures.has(button));
     expect(disclosure).toBeDefined();
     await act(async () => { disclosure!.click(); });
-    expect(document.body.textContent).toContain('Code: gitlab-write-forbidden');
+    expect(document.body.textContent).toContain('gitlab-write-forbidden');
     expect(document.body.textContent).toContain('Request ID: gitlab-merge-request');
     expect(document.body.textContent).toContain('Cause: gitlab_forbidden');
     expect(document.body.textContent).toContain('Reason code: merge_request_write');

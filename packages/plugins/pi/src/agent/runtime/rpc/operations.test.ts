@@ -24,7 +24,7 @@ import { buildUsageEventIngestRequest } from '@/usage/buildUsageEventIngestReque
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
 import { toNativeAgentUsageObservation, buildNativeAgentUsageAccountingMetadata } from '@/usage/nativeAgentUsageObservation';
-import { createAgentSessionTurnInvariant } from '@/agent/runtime/session/turn/agentSessionTurnInvariant';
+import { createAgentSessionTurnInvariant } from '../../../../../../agent-session-host/src/agentSessionTurnInvariant.js';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
@@ -1328,7 +1328,6 @@ describe('createPiRuntimeOperations', () => {
     await vi.waitFor(() => expect(capture.questionRequests).toHaveLength(1));
     expect(capture.questionRequests?.[0]).toEqual({
       kind: 'questions',
-      title: 'Pi question',
       questions: [{
         id: 'pi-dialog-1',
         prompt: 'Choose scope',
@@ -1472,7 +1471,6 @@ describe('createPiRuntimeOperations', () => {
 
     await vi.waitFor(() => expect(capture.questionRequests).toContainEqual({
       kind: 'questions',
-      title: 'Pi question',
       questions: [{
         id: 'pi-dialog-editor',
         prompt: 'Edit release notes',

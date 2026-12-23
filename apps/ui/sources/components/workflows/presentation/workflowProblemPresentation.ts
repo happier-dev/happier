@@ -1,3 +1,4 @@
+import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { AutomationReplyHandoffBlockedCodeV1Schema } from '@happier-dev/protocol/automations/event';
 import {
@@ -11,6 +12,7 @@ import {
 import type { WorkflowDefinitionContentUnavailableReasonV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { ManagedWorkspaceTargetRequired } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
+import type { PluginUiActionFailurePresentationV1, PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { isAutomationApiErrorCode } from '@/sync/api/automations/apiAutomationHttp';
 import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -56,6 +58,7 @@ export type WorkflowProblemPresentation = Readonly<{
     /** Localized copy. Never a raw code and never the server's own sentence. */
     message: string;
     repair: WorkflowProblemRepair;
+    startRecovery?: 'choose_own_machine';
     /** Already-translated label, or `null` when nothing the person presses helps. */
     repairLabel: string | null;
     /**
@@ -122,6 +125,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     workflow_http_error: { repair: 'retry', accessibilitySemantics: 'alert' },
     workflow_interaction_capacity_exceeded: { repair: 'retry', accessibilitySemantics: 'status' },
     workflow_conversation_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
+    pull_request_head_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     continuation_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     review_reviewer_retry_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     workflow_workspace_restore_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
@@ -141,6 +145,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     waiting_for_keys: { titleKey: 'workflows.readState.keysTitle', repair: 'retry', accessibilitySemantics: 'status' },
     storage_unavailable: { titleKey: 'workflows.readState.storageTitle', repair: 'retry', accessibilitySemantics: 'alert' },
     placement_requires_session_machine: { repair: 'none', accessibilitySemantics: 'alert' },
+    placement_cannot_read_private_session_preset: { repair: 'none', accessibilitySemantics: 'alert' },
     source_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     automation_rearm_required: { repair: 'retry', accessibilitySemantics: 'alert' },
     automation_controller_online_required: { repair: 'retry', accessibilitySemantics: 'alert' },
@@ -281,8 +286,14 @@ export function resolveWorkflowProblemPresentation(
         const refused = isActionTurnedOffErrorCode(actionFailure.errorCode)
             || describeActionExecutionPrerequisite(actionFailure.errorCode) !== null
             || refusedAtAuthorization;
-        return { ...problem, message: presented.reason, technicalDetails: presented.technicalDetails,
-            ...(refused ? { repair: 'none', repairLabel: null } as const : {}) };
+        return {
+            ...problem,
+            message: presented.reason,
+            technicalDetails: presented.technicalDetails,
+            ...(refused ? { repair: 'none', repairLabel: null } as const : {}),
+            ...(refusedAtAuthorization && actionFailure.errorCode === PQ_ACCOUNT_FOREIGN_MACHINE
+                ? { startRecovery: 'choose_own_machine' } as const : {}),
+        };
     }
     const authorization = error instanceof WorkflowActionError
         ? ExternalActionHttpErrorSchema.safeParse(error.rawDetails) : null;
@@ -465,8 +476,19 @@ export function describeKnownWorkflowRunFailure(code: string): WorkflowProblemPr
     if (code === 'connected_service_run_materialization_blocked') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.preExecution.connectedAccountPreparationBlocked',
     });
+    if (code === 'session_reply_timeout') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.sessionReplyTimedOut',
+    });
     const cause = presentSessionStartupFailureCause(code) ?? describeActionExecutionPrerequisite(code)?.message;
     return cause ? { ...present(null, GENERIC_RUN_FAILURE), message: cause } : null;
+}
+
+/**
+ * A failed step's reason for a surface that shows only the step's result (a Design panel's variant): the Action's own
+ * reading first, then what stopped its Agent. Session causes belong here, never in the shared Action failure owner.
+ */
+export function presentWorkflowStepFailure(failure: PluginUiActionFailureV1): PluginUiActionFailurePresentationV1 {
+    return presentActionExecutionFailure(failure, describeKnownWorkflowRunFailure(failure.errorCode)?.message);
 }
 
 /**

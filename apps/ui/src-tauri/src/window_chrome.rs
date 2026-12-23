@@ -7,10 +7,9 @@ mod preferences;
 mod presentation;
 
 #[cfg(desktop)]
-pub(crate) use presentation::MainWindowRevealRequest;
+pub(crate) use presentation::{MainWindowRevealRequest, MAP_WORK_WINDOW_BEFORE_CONTENT};
 
 #[cfg(desktop)]
-#[derive(Default)]
 struct MainWindowPresentationState(Mutex<presentation::MainWindowPresentation>);
 
 #[cfg(desktop)]
@@ -1491,7 +1490,7 @@ fn create_main_window_for_startup(
     {
         let state = app.state::<MainWindowPresentationState>();
         let mut presentation = state.0.lock().unwrap();
-        *presentation = presentation::MainWindowPresentation::default();
+        *presentation = presentation::MainWindowPresentation::for_host();
         if initial_visibility == crate::window_sizing::InitialWindowVisibility::Visible {
             // A caller acting for the user requests again with `User` (`show_main_window`).
             presentation.request_show(presentation::MainWindowRevealRequest::App);
@@ -1512,10 +1511,12 @@ fn create_main_window_for_startup(
         .on_page_load(|window, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 crate::desktop_lifecycle::main_renderer_loading(window.app_handle());
-                window.app_handle().state::<MainWindowPresentationState>().0.lock().unwrap()
+                let hide = window.app_handle().state::<MainWindowPresentationState>().0.lock().unwrap()
                     .loading(window.is_visible().unwrap_or(false));
-                if let Err(error) = window.hide() {
-                    log::warn!("failed to hide loading main window: {error}");
+                if hide {
+                    if let Err(error) = window.hide() {
+                        log::warn!("failed to hide loading main window: {error}");
+                    }
                 }
             }
         })
@@ -1549,15 +1550,18 @@ pub async fn desktop_main_window_content_rendered(window: Window, welcome: Optio
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("main window content acknowledgement requires the main caller".into());
     }
-    let reveal = window.state::<MainWindowPresentationState>().0.lock()
-        .map_err(|error| error.to_string())?.content_rendered();
+    let (reveal, maps_before_content) = {
+        let state = window.state::<MainWindowPresentationState>();
+        let mut presentation = state.0.lock().map_err(|error| error.to_string())?;
+        (presentation.content_rendered(), presentation.maps_before_content())
+    };
     let Some(request) = reveal else {
         crate::desktop_startup::schedule_deferred(window.app_handle());
         return Ok(false);
     };
     let main = window.app_handle().get_webview_window(MAIN_WINDOW_LABEL)
         .ok_or("main window unavailable")?;
-    let outcome = if crate::first_open::on_main_content(&main, request, welcome) {
+    let outcome = if crate::first_open::on_main_content(&main, request, welcome) || maps_before_content {
         Ok(true)
     } else {
         reveal_main_window(window.app_handle(), &main, request)
@@ -1757,7 +1761,7 @@ pub fn register(app: &mut App) -> tauri::Result<()> {
         preferences::WindowChromePreferences::default()
     };
     app.manage(DesktopWindowChromeState(std::sync::Mutex::new(preferences)));
-    app.manage(MainWindowPresentationState::default());
+    app.manage(MainWindowPresentationState(Mutex::new(presentation::MainWindowPresentation::for_host())));
     app.manage(DesktopGlassRuntime(Mutex::new(DesktopGlassRuntimeInner {
         request: DesktopGlassMaterialRequest {
             enabled: false,

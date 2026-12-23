@@ -6,6 +6,7 @@ import { requiresPresentUserExecutionAuthorityForActionInputV1, resolveCredentia
 import { isAgentInitiatedApprovalRequiredByDefault } from '../actions/actionApprovalPolicy.js';
 import { DiscussionMessageContentV1Schema } from '../discussions/content.js';
 import { DiscussionReplyTargetV1Schema } from '../discussions/replyTargets.js';
+import { normalizeStrictJsonValue } from '../json/strictJsonValue.js';
 
 const passage = {
   ref: { kind: 'doc' as const, artifactId: 'doc-1', serverId: 'home-1' },
@@ -48,6 +49,43 @@ it('creates a pinned canvas thread and addresses only the selected Session on an
   expect(() => prepareCanvasDiscussionMutationV1(initial, ref.serverId, 'reviewer')).toThrow();
 });
 
+it('creates an unpinned note on the exact canvas revision without fabricating a node', () => {
+  const ref = { serverId: 'home-1', artifactId: 'design-1' };
+  const baseRevision = { headerVersion: 2, bodyVersion: 3 };
+  const target = { v: 1, ref, baseRevision };
+  const content = { v: 1, parts: [{ t: 'text', text: 'Increase visual hierarchy' }] };
+  const prepared = prepareCanvasDiscussionMutationV1({ target, localId: 'judge-note-1', content }, ref.serverId);
+  expect(prepared).toMatchObject({ actionId: 'discussion.create', input: {
+    anchor: { kind: 'canvas', canvas: { ref, revision: baseRevision } },
+    firstMessage: { localId: 'judge-note-1', content,
+      replyTarget: { kind: 'canvas_node', canvas: { ref, revision: baseRevision } } },
+  } });
+  expect(() => prepareCanvasDiscussionMutationV1({ target, localId: 'judge-note-1', content }, 'another-home')).toThrow();
+  expect(() => prepareCanvasDiscussionMutationV1({ target: { ...target, frameId: 'partial-pin' },
+    localId: 'judge-note-1', content }, ref.serverId)).toThrow();
+});
+
+it.each([
+  ['unpinned', {}],
+  ['pinned', { frameId: 'review', frameRevision: 4, nodeId: 'heading' }],
+])('prepares an ID-free %s note for the ordinary Discussion create Action', (_name, pin) => {
+  const ref = { serverId: 'home-1', artifactId: 'design-1' };
+  const baseRevision = { headerVersion: 2, bodyVersion: 3 };
+  const target = { v: 1, ref, baseRevision, ...pin };
+  const content = { v: 1, parts: [{ t: 'text', text: 'Increase visual hierarchy' }] };
+  const canvas = { ref, revision: baseRevision };
+  const prepared = prepareCanvasDiscussionMutationV1({ target, content }, ref.serverId);
+
+  expect(prepared).toEqual({ actionId: 'discussion.create', input: {
+    title: 'Design comments',
+    anchor: { kind: 'canvas', canvas },
+    firstMessage: {
+      content: 'frameId' in pin ? { kind: 'canvas_node_comment', node: target, content } : content,
+      replyTarget: { kind: 'canvas_node', canvas },
+    },
+  } });
+});
+
 it('retains a closed visual candidate with stable operations and without decision authority', () => {
   const proposal = { v: 1, target: { v: 1, ref: { serverId: 'home', artifactId: 'work' },
     baseRevision: { headerVersion: 1, bodyVersion: 1 }, frameId: 'frame', frameRevision: 1, nodeId: 'label' },
@@ -55,6 +93,23 @@ it('retains a closed visual candidate with stable operations and without decisio
   expect(CanvasEditProposalV1Schema.parse(proposal)).toEqual(proposal);
   expect(CanvasEditProposalV1Schema.safeParse({ ...proposal, operations: [{ op: 'insert_html', parentId: 'label', html: '<div />' }] }).success).toBe(false);
   expect(CanvasEditProposalV1Schema.safeParse({ ...proposal, disposition: 'accepted' }).success).toBe(false);
+});
+
+it.each([undefined, 'Shorten the label'])('prepares strict JSON for a canvas proposal with rationale %s', rationale => {
+  const ref = { serverId: 'home', artifactId: 'work' };
+  const baseRevision = { headerVersion: 2, bodyVersion: 3 };
+  const target = { v: 1, ref, baseRevision, frameId: 'frame', frameRevision: 7, nodeId: 'label' };
+  const operations = [{ op: 'set_text', nodeId: 'label', text: 'New label' }];
+  const reason = rationale === undefined ? {} : { rationale };
+  const proposal = { target, operations, ...reason, localId: 'proposal' };
+  const content = { kind: 'canvas_edit_proposal', proposal: { v: 1, target, operations, ...reason } };
+  const create = prepareCanvasDiscussionMutationV1(proposal, ref.serverId);
+  expect(create.actionId).toBe('discussion.create');
+  expect(normalizeStrictJsonValue(create.input)).toMatchObject({ firstMessage: { content } });
+  const parentMessageRef = { kind: 'discussion', discussion: { serverId: ref.serverId, discussionId: 'thread' }, messageId: 'root' };
+  const reply = prepareCanvasDiscussionMutationV1({ ...proposal, parentMessageRef }, ref.serverId);
+  expect(reply.actionId).toBe('discussion.reply');
+  expect(normalizeStrictJsonValue(reply.input)).toMatchObject({ content });
 });
 
 describe('Doc collaboration authored content', () => {

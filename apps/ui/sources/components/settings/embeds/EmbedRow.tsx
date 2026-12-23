@@ -5,7 +5,7 @@ import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph
 import type { ApiTokenSettingsToken } from '@/components/settings/apiTokens/apiTokenSettingsController';
 
 import { ApiTokenStatusGlyph } from '@/components/settings/apiTokens/ApiTokenStatusGlyph';
-import { buildApiTokenRowPresentation, resolveApiTokenStatusLabel } from '@/components/settings/apiTokens/apiTokenSettingsPresentation';
+import { apiTokenDisplayName, buildApiTokenRowPresentation, resolveApiTokenStatusLabel } from '@/components/settings/apiTokens/apiTokenSettingsPresentation';
 import { collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
 
@@ -37,10 +37,10 @@ export const EmbedRow = React.memo(function EmbedRow(props: Readonly<{
         <Item
             rowRole="catalogRow"
             testID={`settings-embeds-row:${props.token.tokenId}`}
-            title={props.token.label}
+            title={apiTokenDisplayName(props.token)}
             rightElement={statusLabel ? <ApiTokenStatusGlyph presentation={presentation} /> : undefined}
             subtitle={summary}
-            accessibilityLabel={[props.token.label, statusLabel, summary].filter(Boolean).join(', ')}
+            accessibilityLabel={[apiTokenDisplayName(props.token), statusLabel, summary].filter(Boolean).join(', ')}
             selected={selection.isSelectionMode ? selection.isSelected : rail ? props.selected === true : undefined}
             leftElement={selection.isSelectionMode ? <ListSelectionMark selected={selection.isSelected} /> : undefined}
             {...(props.multiSelection ? { pressableRef: selection.pressableRef, onFocus: selection.onFocus, onKeyDown: selection.onKeyDown,

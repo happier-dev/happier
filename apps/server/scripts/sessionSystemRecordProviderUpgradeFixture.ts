@@ -5,9 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import {
-    hasSessionSystemRecordContractMigration,
-} from "../sources/app/session/systemRecords/sessionSystemRecordBackfillExecution";
+import { hasSessionSystemRecordContractMigration } from "../sources/app/session/systemRecords/sessionSystemRecordMigrationDeployment";
 import { deriveSessionSystemRecordAddressKeys } from "../sources/app/session/systemRecords/sessionSystemRecordAddressKeys";
 import { initializeSessionSystemRecordsProtocolV1Activation } from "../sources/app/session/systemRecords/sessionSystemRecordProtocolContract";
 import { createDbMaintenanceClient, type PrismaClientType } from "../sources/storage/db";

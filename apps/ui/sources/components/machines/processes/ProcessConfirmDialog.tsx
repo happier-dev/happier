@@ -7,6 +7,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
@@ -106,7 +107,10 @@ function ProcessConfirmDialog(props: DialogProps) {
         </Text>
       ))}
       {content.facts.length > 0 ? (
-        <ItemGroup header="none">
+        // Facts about the one thing being killed (lab r3 `tab-killtree`): plain label/value rows on the dialog's column.
+        // The body owns its inset, so the rows stand on the paragraphs' edge and end on the buttons'.
+        <ListPresentationProvider value="page" pageInsets="contained">
+        <ItemGroup header="none" surface="none" rows="facts">
           {content.facts.map((fact) => (
             <Item
               key={fact.label}
@@ -119,6 +123,7 @@ function ProcessConfirmDialog(props: DialogProps) {
             />
           ))}
         </ItemGroup>
+        </ListPresentationProvider>
       ) : null}
       {evidence ? (
         <View style={styles.evidence}>
@@ -206,12 +211,15 @@ export function showProcessConfirmDialog(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // The card draws no body inset: the content stands on the header's text edge and its buttons keep the card footer's
+  // room below them.
   body: {
     gap: theme.space.s12,
-    paddingBottom: theme.space.s4,
+    paddingHorizontal: theme.space.s16,
+    paddingBottom: theme.space.s12,
   },
   paragraph: {
-    ...Typography.default(),
+    ...Typography.variant('reading'),
     color: theme.colors.text.secondary,
   },
   mono: {
@@ -227,7 +235,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s2,
   },
   evidenceTitle: {
-    ...Typography.default('medium'),
+    ...Typography.variant('reading', 'medium'),
     color: theme.colors.text.primary,
   },
   footer: {

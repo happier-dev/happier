@@ -157,7 +157,9 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
     declaration: { title: 'Boat', ui: { category: 'cloud-machines', shortName: 'Boat' }, authentication: {
       account: defaults.execution.account, defaultModeId: 'token', modes: [{
-      id: 'token', browserReachability: 'unreachable', kind: 'manual', title: 'API key', apiKey: true, outcomeReconciliation: 'none',
+      id: 'token', kind: 'manual', title: 'API key', apiKey: true, outcomeReconciliation: 'none',
+      // Boat /api/v1/limits rejects the Browser Origin at preflight (2026-12-18 zero-Machine web QA).
+      browserReachability: 'unreachable',
       setup: { url: 'https://boat.dev/dashboard', createKeyTitle: 'Open Boat dashboard',
         // https://docs.boat.dev/api-keys/scopes does not enumerate ci's
         // account.read membership; old ci keys do not acquire newer permissions.
@@ -171,7 +173,6 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
       fields: [{ id: 'token', title: 'API key', schema: { type: 'string', minLength: 1 }, secret: true }],
     }, {
       id: 'oauth', kind: 'oauthAuthorizationCode', title: 'Sign in with Boat', pkce: 'required',
-      browserReachability: 'unreachable',
       outcomeReconciliation: 'none', credentialKind: 'oauth', scopes: [...boatOAuthScopes],
     }] } },
     runtime: connectedAccountRuntime,

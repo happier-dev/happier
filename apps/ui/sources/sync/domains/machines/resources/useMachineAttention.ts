@@ -12,6 +12,7 @@ import { useMachinePresenceSnapshot, type PresenceInventoryReplacement } from '@
 import { resolveServerScopedMachines, selectMachineInventoryRowsById } from '@/sync/domains/machines/resolveServerScopedMachines';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { getStorage } from '@/sync/domains/state/storage';
+import { formatMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
 
 const inventorySelection = { fromInventory: (machine: Machine): Machine => machine };
 const noKeys: readonly string[] = [];
@@ -150,10 +151,10 @@ export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup
             let firstUrgentOrdinal = Infinity;
             for (const [machineId, { report }] of group.rows) {
                 if (!report) continue;
-                const name = group.names?.get(machineId) ?? machineId;
+                const titleParts = group.names?.get(machineId);
                 let entry = namedReports.get(report);
-                if (!entry || entry.name !== name) {
-                    entry = { ...report.entry, name };
+                if (!entry || entry.titleParts?.name !== titleParts?.name || entry.titleParts?.hint !== titleParts?.hint) {
+                    entry = { ...report.entry, titleParts, name: titleParts ? formatMachineDisplayNameParts(titleParts) : machineId };
                     namedReports.set(report, entry);
                 }
                 entriesByKey.set(entry.key, entry);

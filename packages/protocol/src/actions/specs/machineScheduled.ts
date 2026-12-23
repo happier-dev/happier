@@ -26,7 +26,11 @@ function specs() {
     inputSchema: MACHINE_SCHEDULED_ACTION_INPUT_SCHEMAS[id], outputSchema: MACHINE_SCHEDULED_ACTION_OUTPUT_SCHEMAS[id],
     invocationServerIdForInput: actionInputServerId(MACHINE_SCHEDULED_ACTION_INPUT_SCHEMAS[id], input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'scheduled', id === 'machines.scheduled.list' ? 'list' : 'watch'], visibility: 'canonical' }] },
-    inputHints: { fields: [
+    inputHints: {
+      description: id === 'machines.scheduled.list'
+        ? 'See native schedules and source availability on this Machine.'
+        : 'Follow native schedules on the selected Machine.',
+      fields: [
       { path: 'serverId', title: 'Home ID', widget: 'text', required: true },
       { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },
       { path: 'pageSize', title: 'Visible rows', widget: 'number', required: true },

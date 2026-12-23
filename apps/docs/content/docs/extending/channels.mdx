@@ -111,8 +111,11 @@ In 0.3 development, open a linked Session or thread router's binding and
 choose **Approval profile** under **Messages**. Choose a saved profile from the
 same Home, keep **External / Restricted**, or choose **Account settings**. Save
 the binding to apply the choice to later deliveries. In an existing Session, the
-binding's profile applies only to the turn started by that delivery and only
-when the Session has no approval choice of its own. A profile chosen in the
+binding's profile applies to the turn receiving that delivery, including an
+accepted steer into a running turn, when the Session has no approval choice of
+its own. The Session banner shows that turn's effective profile while it is
+active, including when you open it on another device. Steering from the app
+without a profile keeps the turn's admitted profile. A profile chosen in the
 Session takes precedence, including **Account settings** or **Trust thread**.
 A new child Session uses the thread router's choice when its recipe leaves the
 profile unset. **Trust thread** changes approval for later actions. Approval

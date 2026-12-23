@@ -265,7 +265,7 @@ it.each(scenarios)(
       if (!invocation || 'ok' in invocation) throw new Error(`Requester policy was not admitted: ${JSON.stringify(invocation)}`);
       const boxed = sealExternalActionRequesterAccountContextV1({
         authorization, purpose: { kind: 'external_action' },
-        credentials: encodeRequesterCredentials(bobCredentials, { requesterAccountId: 'bob', targetOwnerAccountId: 'alice' }),
+        credentials: await encodeRequesterCredentials(bobCredentials, { requesterAccountId: 'bob', targetOwnerAccountId: 'alice' }),
         transportMaterial, invocation, installationPublicKey: decodeBase64(installation.publicKey, 'base64url'),
         randomBytes: nacl.randomBytes,
       });

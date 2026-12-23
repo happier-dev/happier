@@ -107,8 +107,8 @@ describe('file editor notice line', () => {
     const waiting = resolve(editor({ status: 'saving' }), offline);
     expect(waiting?.key).toBe('offline');
     // The pill reads Saving: the line must not still ask the person to save later.
-    expect(waiting?.reason).toBe('files.editing.offlineSaving(machine=MacBook Pro)');
-    expect(resolve(editor({ status: 'dirty' }), offline)?.reason).toBe('files.editing.offline(machine=MacBook Pro)');
+    expect(waiting?.reason).toBe('files.editing.offlineSaving');
+    expect(resolve(editor({ status: 'dirty' }), offline)?.reason).toBe('files.editing.offline');
   });
 
   it('says a save waits for approval before anything about reachability', () => {

@@ -134,6 +134,18 @@ describe('UsageFilterBar', () => {
     }
   });
 
+  it.each([[1280, 'filters.sources'], [390, 'filters.scope']] as const)('says the coverage dot aloud (%spx)', async (width, chip) => {
+    Object.assign(viewport, { width, height: 900 });
+    vi.stubGlobal('navigator', { userAgent: width === 390 ? 'Mozilla/5.0 (iPhone)' : 'Mozilla/5.0 (X11; Linux x86_64)', maxTouchPoints: width === 390 ? 1 : 0 });
+    const { t } = await import('@/text');
+    const partial = t('usage.board.page.factIncomplete');
+    const screen = await renderBar([], { coverageIncomplete: true });
+    expect(screen.findHostByTestId(chip)!.props.accessibilityLabel).toContain(partial);
+    await screen.update(<UsageFilterBar {...barProps([])} />);
+    expect(screen.findHostByTestId(chip)!.props.accessibilityLabel).not.toContain(partial);
+    await screen.unmount();
+  });
+
   it('reads an unnarrowed scope as "All", leaving the count to the menu\'s All row (lab d2views, d2filter)', async () => {
     Object.assign(viewport, { width: 1280, height: 900 });
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', maxTouchPoints: 0 });

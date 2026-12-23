@@ -16,27 +16,50 @@
         }
       }
     },
-    "instructions": {
-      "markdown": "Compare the last release tag with the intended release branch. Group user-visible changes and link their sources. Verify the release checklist. Ask before tagging, publishing, or deploying."
+    "startsAs": {
+      "preset": {
+        "v": 3,
+        "id": "release-captain",
+        "name": "Release captain",
+        "createdAt": 0,
+        "updatedAt": 0
+      },
+      "role": {
+        "name": "Release captain",
+        "instructions": [
+          {
+            "kind": "inline",
+            "id": "inline",
+            "scope": "session",
+            "text": "Compare the last release tag with the intended release branch. Group user-visible changes and link their sources. Verify the release checklist. Ask before tagging, publishing, or deploying."
+          }
+        ],
+        "runsAs": {
+          "kind": "session"
+        },
+        "workspaceWrites": "allow",
+        "secondOpinion": "off",
+        "enabled": true
+      },
+      "skills": [
+        {
+          "key": "release-captain",
+          "title": "Release captain guide",
+          "bundleSchemaId": "skills.skill_md_v1",
+          "entries": [
+            {
+              "path": "SKILL.md",
+              "contentKind": "utf8",
+              "contentBase64": "LS0tCm5hbWU6IHJlbGVhc2UtY2FwdGFpbgpkZXNjcmlwdGlvbjogUmVsZWFzZSBjYXB0YWluIG9wZXJhdGluZyBndWlkZQotLS0KCkNvbXBhcmUgdGhlIGxhc3QgcmVsZWFzZSB0YWcgd2l0aCB0aGUgaW50ZW5kZWQgcmVsZWFzZSBicmFuY2guIEdyb3VwIHVzZXItdmlzaWJsZSBjaGFuZ2VzIGFuZCBsaW5rIHRoZWlyIHNvdXJjZXMuIFZlcmlmeSB0aGUgcmVsZWFzZSBjaGVja2xpc3QuIEFzayBiZWZvcmUgdGFnZ2luZywgcHVibGlzaGluZywgb3IgZGVwbG95aW5nLgo="
+            }
+          ]
+        }
+      ]
     },
     "memoryRules": [
       {
         "key": "job-context",
         "text": "Record the release checklist, approvers, and release-note conventions."
-      }
-    ],
-    "skills": [
-      {
-        "key": "release-captain",
-        "title": "Release captain guide",
-        "bundleSchemaId": "skills.skill_md_v1",
-        "entries": [
-          {
-            "path": "SKILL.md",
-            "contentKind": "utf8",
-            "contentBase64": "LS0tCm5hbWU6IHJlbGVhc2UtY2FwdGFpbgpkZXNjcmlwdGlvbjogUmVsZWFzZSBjYXB0YWluIG9wZXJhdGluZyBndWlkZQotLS0KCkNvbXBhcmUgdGhlIGxhc3QgcmVsZWFzZSB0YWcgd2l0aCB0aGUgaW50ZW5kZWQgcmVsZWFzZSBicmFuY2guIEdyb3VwIHVzZXItdmlzaWJsZSBjaGFuZ2VzIGFuZCBsaW5rIHRoZWlyIHNvdXJjZXMuIFZlcmlmeSB0aGUgcmVsZWFzZSBjaGVja2xpc3QuIEFzayBiZWZvcmUgdGFnZ2luZywgcHVibGlzaGluZywgb3IgZGVwbG95aW5nLgo="
-          }
-        ]
       }
     ],
     "needs": {

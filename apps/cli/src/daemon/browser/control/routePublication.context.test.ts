@@ -66,8 +66,6 @@ it.each(['actionPopup', 'optionsPage'] as const)('captures an admitted persisten
         viewTargets: { enabled: true }, internal: { enabled: true }, sidecar: { enabled: true }, context: { enabled: true } } } });
     const publication = createBrowserRoutePublication({ params: {
         machineId: 'machine', credentials, serverBaseUrl: 'http://127.0.0.1:3030', processEnv: {},
-        readMachineMemory: () => ({ reported: true, totalBytes: 16 * 1024 ** 3, availableBytes: 16 * 1024 ** 3,
-            usedBytes: 0, pressure: { level: 'calm', source: 'none' } }),
         getApiMachineForSessions: () => null, browserSidecarControlAdapterFactory: factory,
         daemonSessionMutationCustody: createDaemonSessionMutationCustody({ credentials }),
         onBrowserControlRoutesReady: value => { control = value; },

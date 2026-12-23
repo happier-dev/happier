@@ -4,16 +4,21 @@ import { isResolvedServerFeatureEnabledForGating, resolveServerFeaturesForGating
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 import { inReadSnapshot } from "@/storage/inTx";
+import { createAccountScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
 import type { Fastify } from "../../types";
+
+const voiceBalanceEntityTagOnSend = createAccountScopedHttpEntityTagOnSend("voice-balance:v1");
 
 export function registerVoiceBalanceRoute(app: Fastify): void {
     const notFound = { error: "not_found" } as const;
     const unavailable = { error: "voice_balance_unavailable" } as const;
     app.get("/v1/voice/balance", {
         preHandler: app.authenticate,
+        onSend: voiceBalanceEntityTagOnSend,
         schema: {
             response: {
                 200: hostedVoiceBalanceSchema,
+                304: z.undefined(),
                 404: z.object({ error: z.literal(notFound.error) }),
                 503: z.object({ error: z.literal(unavailable.error) }),
             },

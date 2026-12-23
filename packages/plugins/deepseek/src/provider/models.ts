@@ -41,7 +41,9 @@ export const parseDeepSeekModels: ProviderCatalogParser = (body) => {
       }
       const supportedLevels = PROVIDER_REASONING_EFFORT_LEVELS_V1.filter(level => levels.includes(level));
       const modelOptions = buildProviderReasoningModelOptions({
-        supportedLevels,
+        // DeepSeek's inventory lists enabled effort tiers and omits the explicit off choice.
+        // https://api-docs.deepseek.com/api/list-models/
+        supportedLevels: supportedLevels.length ? ['none', ...supportedLevels] : supportedLevels,
         defaultEffort: supportedLevels.find(level => level === defaultLevel),
       });
       return {

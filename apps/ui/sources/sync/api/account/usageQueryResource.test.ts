@@ -85,6 +85,7 @@ import type { UsageWidgetBodyModel } from '@/components/settings/usage/useUsageW
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { act } from 'react-test-renderer';
 import * as platformDigest from '@/platform/digest';
+import * as usageArtifactIntegrity from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { projectUsagePlans } from '@/components/settings/usage/widgets/plans/usagePlansModel';
 import { usageCoverageSummary } from '@/components/settings/usage/widgets/usageBodyKit';
 import { t } from '@/text';
@@ -9489,13 +9490,25 @@ describe('usage query captured Resource adapter', () => {
       if (request.path === '/v2/pending/reset-starts/read') return Response.json({ entries: [] });
       return undefined;
     });
+    const computeDigest = usageArtifactIntegrity.computePluginUiArtifactSha256DigestV1;
+    const platformHash = vi.spyOn(platformDigest, 'digest');
+    const artifactHash = vi.spyOn(usageArtifactIntegrity, 'computePluginUiArtifactSha256DigestV1');
+    const quotaDigests = () => [
+      ...platformHash.mock.calls.map(([, bytes]) => bytes),
+      ...artifactHash.mock.calls.filter(([, digestBytes]) => !digestBytes).map(([bytes]) => bytes),
+    ].map(bytes => new TextDecoder().decode(bytes)).filter(text =>
+      text.startsWith('{') && text.includes('"waitingWork"') && text.includes('"current":null'));
     const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'connectedServices.quota.get', input: { source } });
     const release = entry.subscribe(() => {}, false);
     try {
       const admitted = await entry.refresh();
       expect(admitted.value).toBeDefined();
-      expect(JSON.parse(new TextDecoder().decode(admitted.value!.bytes))).toMatchObject({ source, current: null,
+      expect.soft(quotaDigests(), 'quota history digest before transport delivery').toHaveLength(0);
+      const bytes = admitted.value!.bytes;
+      expect(JSON.parse(new TextDecoder().decode(bytes))).toMatchObject({ source, current: null,
         pace: [], targets: [], waitingWork: { status: 'available', entries: [] } });
+      expect(admitted.value!.digest).toBe(computeDigest(bytes));
+      expect(quotaDigests(), 'quota history digest after explicit access').toEqual([new TextDecoder().decode(bytes)]);
       expect(home!.requests.filter(request => request.path.includes('/provider-account-usage/'))
         .every(request => request.method === 'GET')).toBe(true);
       expect(getUsageQueryResourceStore(captured).getEntry({ hostRead: 'connectedServices.quota.get', input: {

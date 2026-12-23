@@ -3,7 +3,6 @@ import { HealthCheckResultV1ProtocolSchema, SavedHealthCheckSelectorV1ProtocolSc
 import { projectNativeJsonValueForTransport, type ProtocolComposableSchema, type ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { readLocalTelemetryCollector } from './telemetry/activeCollector.js';
 import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
-import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { DatabaseCaptureCostsReadResultV1Schema, TelemetryMetricsReadResultV1Schema, TELEMETRY_METRICS_READ_ACTION_ID_V1, TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1,
     type TelemetryEnvironmentMetricsReadInputV1, type TelemetryEnvironmentMetricsReadResultV1, type TelemetryMetricsReadResultV1 } from '@happier-dev/database-protocol';
 import {
@@ -19,7 +18,7 @@ import {
 import { projectUsagePageCost } from '@happier-dev/plugin-sdk/usage';
 import { localCaptureBackground } from './background.js';
 import type { CaptureRuntime } from './runtime.js';
-import type { CaptureHttpSpanSummary, CaptureSummary } from './store/capture.js';
+import type { CaptureHttpSpanSummary, CaptureKeyFlowSpan } from './store/capture.js';
 import { telemetryPartition } from './telemetry/assignments.js';
 import { analyzeKeyFlow, analyzeKeyFlowEvidence, evaluateKeyFlow, keyFlowMetricRoute, keyFlowRouteKey, keyFlowRoutesWithoutHistogram, selectKeyFlowHttpHistogram, type KeyFlowMeasurements } from './analysis/keyFlows.js';
 import type { MetricInterval } from './analysis/metrics.js';
@@ -65,7 +64,7 @@ function trafficMetricName(measure: TrafficReadInput['measure']) {
 async function projectKeyFlowTraffic(runtime: CaptureRuntime, input: TrafficReadInput, worktree: string,
     points: readonly NormalizedMetricPoint[], includeTrend = true) {
     const selectedPoints = input.measure.kind === 'route' ? selectKeyFlowHttpHistogram({ ...input, points }) : points;
-    const spans: CaptureSummary[] = [];
+    const spans: CaptureKeyFlowSpan[] = [];
     let spanSummary: CaptureHttpSpanSummary | null | undefined;
     if (input.measure.kind !== 'runtime') {
         const histogram = selectKeyFlowHttpHistogram({ ...input, points: selectedPoints });
@@ -82,8 +81,7 @@ async function projectKeyFlowTraffic(runtime: CaptureRuntime, input: TrafficRead
             if (spanSummary === undefined) {
                 let before: Readonly<{ at: number; id: string }> | undefined;
                 do {
-                    const page = await runtime.store.listPage({ ...selection, kind: 'span', spanKind: 2,
-                        limit: PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows, before });
+                    const page = await runtime.store.listKeyFlowSpansPage({ ...selection, before });
                     spans.push(...page.items);
                     before = page.nextCursor;
                 } while (before !== undefined);
@@ -106,7 +104,7 @@ async function projectKeyFlowTraffic(runtime: CaptureRuntime, input: TrafficRead
         if (input.measure.kind === 'route') {
             // Partition once; each selected route consumes only its emitted evidence.
             const pointGroups = new Map<string, typeof points[number][]>();
-            const spanGroups = new Map<string, CaptureSummary[]>();
+            const spanGroups = new Map<string, CaptureKeyFlowSpan[]>();
             for (const point of selectedPoints) {
                 const key = keyFlowMetricRoute(point);
                 const group = pointGroups.get(key) ?? []; group.push(point); pointGroups.set(key, group);

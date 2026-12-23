@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -114,8 +116,10 @@ describe('signed-in Artifact links through authenticated HTTP', () => {
                 const current = await artifacts.read(draftArtifactId);
                 const drafted = await run('template.draft', { draftArtifactId, sourceSessionRef: { serverId: 'home', sessionId: 'author-session' },
                     ...(current ? { expectedRevision: current.revision } : {}),
-                    content: { v: 1, identity: { name: 'Garden', description: '' }, instructions: { markdown: `Grow herbs ${version}` },
-                        skills: [], memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
+                    content: { v: 1, identity: { name: 'Garden', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1(`Grow herbs ${version}`), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                        memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
                 expect(drafted, JSON.stringify(drafted)).toMatchObject({ ok: true });
                 const draft = await artifacts.read(draftArtifactId);
                 if (!draft) throw new Error('Draft missing');
@@ -167,7 +171,9 @@ describe('signed-in Artifact links through authenticated HTTP', () => {
         })));
         const released: BotTemplateArtifactV1 = { v: 1, state: 'released', release: { v: 1, version: '1.0.0', releasedAtMs: 1,
             changelog: '', content: { v: 1, identity: { name: 'Garden', description: 'A reusable Bot', madeFromName: 'Garden' },
-                instructions: { markdown: 'Help with plants' }, memoryRules: [], skills: [],
+                startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Help with plants'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
                 needs: { software: [], connectedAccounts: [], mcpServers: [] } } } };
         const encode = async (value: unknown) => mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value))
             : new Uint8Array(await sealSessionDataKeyBundleV0(value, dataKey));

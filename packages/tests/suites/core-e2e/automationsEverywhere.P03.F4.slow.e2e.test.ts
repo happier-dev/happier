@@ -220,5 +220,5 @@ describe('Shared approval profiles: Team default', () => {
     }
     const newMachineStop = await stopAsAgent(newMachineSession.sessionId);
     expect(newMachineStop, JSON.stringify(newMachineStop)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-  }, 0);
+  });
 });

@@ -1,5 +1,7 @@
 import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
 
+import { enCrews } from './feature_crewsTranslations';
+
 
 import { fileContentSearchTranslationsEnglish as fileContentSearchTranslations } from './fileContentSearchTranslations.shared';
 
@@ -68,6 +70,8 @@ export const english = {
         project_readiness: 'Project readiness',
         machine_reachability: "Machine reachability",
         media_annotation: "Media annotations",
+        copied_stock_media: "Stock media",
+        unsplash_media: "Unsplash photos",
         plugin_execution_origin: "Plugin execution",
         usage: "Usage",
         project_sources: "Project sources",
@@ -116,6 +120,7 @@ export const english = {
         ...surfaceFamilyLabels,
         app_shell: 'Workspace',
         roles: 'Roles',
+        crews: enCrews.title,
         launch_profiles: 'Launch profiles',
         discovery: 'Action discovery',
         computer: 'Computer control',

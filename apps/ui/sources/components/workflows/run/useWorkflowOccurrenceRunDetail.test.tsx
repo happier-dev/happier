@@ -1,164 +1,92 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, renderHook } from '@/dev/testkit';
+import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { createAutomationRunFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { storage } from '@/sync/domains/state/storage';
-import * as activeServerAccountScope from '@/sync/domains/scope/activeServerAccountScope';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
-import * as invalidationModule from '@/sync/domains/workflows/workflowRunListInvalidation';
-import { useWorkflowOccurrenceRunDetail } from './useWorkflowOccurrenceRunDetail';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { AutomationV3RunDetailSchema, type AutomationV3RunListItem } from '@happier-dev/protocol/automations/automationApiV3';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+installDisconnectedServerSocketBoundary();
 
-const bindingState = vi.hoisted(() => ({
-    binding: null as ServerAccountScopeLifetime | null,
-}));
+const ACCOUNT_ID = 'account-runs';
+const DETAIL_PATH = '/v3/automations/auto-1/runs/run-1';
+const RUNS_PATH = '/v3/automations/auto-1/runs';
+let served: Awaited<ReturnType<typeof serveAccountHomes>> | null = null;
 
-vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
-    useServerCredentialAccountScopeBinding: () => ({
-        binding: bindingState.binding,
-        resolution: bindingState.binding ? { kind: 'ready' as const } : { kind: 'resolving' as const },
-    }),
-}));
-
-await loadSyncSingletonForTests();
-const { sync } = await import('@/sync/sync');
-
-const initialStorage = storage.getState();
-
-function createLifetime(serverId: string, accountId: string): ServerAccountScopeLifetime {
-    return {
-        scope: { serverId, accountId },
-        isCurrent: () => true,
-        onRetire: () => ({ dispose: () => {} }),
-    };
-}
-
-function seedRun(run: ReturnType<typeof createAutomationRunFixture>) {
-    const key = workflowRunStoreKey(run.id);
-    storage.setState((state) => ({
-        ...state,
-        workflowRunsById: {
-            ...state.workflowRunsById,
-            [key]: {
-                ...(state.workflowRunsById[key] ?? { runId: run.id }),
-                automation: run,
-            },
-        },
-    }));
-}
-
-afterEach(() => {
-    vi.restoreAllMocks();
-    bindingState.binding = null;
-    storage.setState(initialStorage, true);
+afterEach(async () => {
+    standardCleanup();
+    await served?.dispose();
+    served = null;
 });
 
-describe('useWorkflowOccurrenceRunDetail count contracts (W4-LOCAL-1)', () => {
-    it('cold-opens from null to hydrated cachedRun with 1 detail inspection call instead of 2', async () => {
-        const lifetime = createLifetime('srv-1', 'acc-1');
-        vi.spyOn(activeServerAccountScope, 'captureActiveServerAccountScopeLifetime').mockReturnValue(lifetime);
-        storage.setState({ workflowRunsById: {} });
+function runRow(overrides: Partial<AutomationV3RunListItem> = {}) {
+    return createAutomationRunFixture({ id: 'run-1', automationId: 'auto-1', state: 'running', revision: 1, updatedAt: 1_000, ...overrides });
+}
 
-        const baseRun = createAutomationRunFixture({
-            id: 'run-1',
-            automationId: 'auto-1',
-            state: 'running',
-            revision: 1,
-            updatedAt: 1000,
-        });
+/** The signed-in Account's Home, answering the Run's detail and its Automation's first page. */
+async function serveRun(row: AutomationV3RunListItem) {
+    const features = createRootLayoutFeaturesResponse({ features: { automations: { enabled: true }, workflows: { enabled: true } } });
+    served = await serveAccountHomes({
+        homes: [{ key: 'runs', serverUrl: 'https://occurrence-detail.test', accountId: ACCOUNT_ID, accountMode: 'plain', currentAccount: true }],
+        route: ({ path }) => path === DETAIL_PATH ? Response.json(AutomationV3RunDetailSchema.parse({ ...row,
+            triggerEvidenceEnvelope: null, executionInputEnvelope: null, resultEnvelope: null, errorDetailEnvelope: null,
+            legacySummaryCiphertext: null, executionNativeRunId: null, executionNativeCallId: null, executionNativeSidechainId: null, events: [] }))
+            : path === RUNS_PATH ? Response.json({ runs: [row], nextCursor: null })
+            : path.startsWith('/v1/features') ? Response.json(features) : undefined,
+    });
+    const home = served;
+    return { serverId: home.homes.runs!.id, reads: (path: string) => home.requests.filter(request => request.path === path).length };
+}
 
-        const detailSpy = vi.spyOn(sync, 'getAutomationRunDetailInspection').mockResolvedValue({
-            detail: baseRun,
-            privateContent: null,
-        } as Awaited<ReturnType<typeof sync.getAutomationRunDetailInspection>>);
+/** A live Run update from the Home's socket lands in the Account's Run rows. */
+async function applyLiveRun(row: AutomationV3RunListItem) {
+    const { storage } = await import('@/sync/domains/state/storage');
+    await act(async () => { await storage.getState().setAutomationRuns('auto-1', [row], null); });
+}
 
-        const fetchRunsSpy = vi.spyOn(sync, 'fetchAutomationRuns').mockImplementation(async () => {
-            // Hydrates cachedRun in Zustand (null -> loaded transition).
-            seedRun(baseRun);
-        });
-
-        const hook = await renderHook(
-            ({ active }) => useWorkflowOccurrenceRunDetail({
-                target: { kind: 'occurrence', automationId: 'auto-1', runId: 'run-1' },
-                serverId: null,
-                active,
-            }),
-            { initialProps: { active: true } },
-        );
-
+describe('useWorkflowOccurrenceRunDetail reads', () => {
+    it('reads the Run once while its Automation page fills the empty Run row', async () => {
+        const { reads } = await serveRun(runRow());
+        const { useWorkflowOccurrenceRunDetail } = await import('./useWorkflowOccurrenceRunDetail');
+        const hook = await renderHook(() => useWorkflowOccurrenceRunDetail({
+            target: { kind: 'occurrence', automationId: 'auto-1', runId: 'run-1' }, serverId: null, active: true,
+        }));
         await vi.waitFor(() => {
             expect(hook.getCurrent().loading).toBe(false);
             expect(hook.getCurrent().run?.id).toBe('run-1');
         });
-
-        expect(fetchRunsSpy).toHaveBeenCalledTimes(1);
-        expect(detailSpy).toHaveBeenCalledTimes(1);
-
+        expect({ page: reads(RUNS_PATH), detail: reads(DETAIL_PATH) }).toEqual({ page: 1, detail: 1 });
         await hook.unmount();
     });
 
-    it('issues 0 redundant refetches and 0 subscription churn cycles across U live Run updates', async () => {
-        const lifetime = createLifetime('srv-1', 'acc-1');
-        vi.spyOn(activeServerAccountScope, 'captureActiveServerAccountScopeLifetime').mockReturnValue(lifetime);
-        bindingState.binding = lifetime;
-        storage.setState({ workflowRunsById: {} });
-
-        const initialRun = createAutomationRunFixture({
-            id: 'run-live',
-            automationId: 'auto-1',
-            state: 'running',
-            revision: 1,
-            updatedAt: 1000,
-        });
-        seedRun(initialRun);
-
-        const detailSpy = vi.spyOn(sync, 'getAutomationRunDetailInspection').mockResolvedValue({
-            detail: initialRun,
-            privateContent: null,
-        } as Awaited<ReturnType<typeof sync.getAutomationRunDetailInspection>>);
-
-        const subscribeSpy = vi.spyOn(invalidationModule, 'subscribeVisibleWorkflowRunListInvalidation');
-
+    it('follows live Run updates without reading again or subscribing again', async () => {
+        const { serverId, reads } = await serveRun(runRow());
+        await applyLiveRun(runRow());
+        const invalidation = await import('@/sync/domains/workflows/workflowRunListInvalidation');
+        const subscriptions = vi.spyOn(invalidation, 'subscribeVisibleWorkflowRunListInvalidation');
+        const { useWorkflowOccurrenceRunDetail } = await import('./useWorkflowOccurrenceRunDetail');
         const hook = await renderHook(() => useWorkflowOccurrenceRunDetail({
-            target: { kind: 'occurrence', automationId: 'auto-1', runId: 'run-live' },
-            serverId: 'srv-1',
-            active: true,
+            target: { kind: 'occurrence', automationId: 'auto-1', runId: 'run-1' }, serverId, active: true,
         }));
-
         await vi.waitFor(() => {
             expect(hook.getCurrent().loading).toBe(false);
-            expect(hook.getCurrent().run?.revision).toBe(1);
+            expect(hook.getCurrent().currentDetail?.detail.revision).toBe(1);
         });
+        expect(reads(DETAIL_PATH)).toBe(1);
+        const subscribed = subscriptions.mock.calls.length;
+        expect(subscribed).toBeGreaterThan(0);
 
-        expect(detailSpy).toHaveBeenCalledTimes(1);
-        expect(subscribeSpy).toHaveBeenCalledTimes(1);
-
-        // Simulate U = 3 live Run socket updates advancing revision in Zustand.
         for (const revision of [2, 3, 4]) {
-            await act(async () => {
-                seedRun(createAutomationRunFixture({
-                    id: 'run-live',
-                    automationId: 'auto-1',
-                    state: revision === 4 ? 'succeeded' : 'running',
-                    revision,
-                    updatedAt: 1000 + revision * 100,
-                }));
-            });
+            await applyLiveRun(runRow({ state: revision === 4 ? 'succeeded' : 'running', revision, updatedAt: 1_000 + revision * 100 }));
         }
 
-        // Latest live update is still reflected in rendered state (zero feature loss).
-        expect(hook.getCurrent().run?.revision).toBe(4);
-        expect(hook.getCurrent().run?.state).toBe('succeeded');
-
-        // Zero redundant HTTP refetches and zero subscription tear-down/re-attach cycles.
-        expect(detailSpy).toHaveBeenCalledTimes(1);
-        expect(subscribeSpy).toHaveBeenCalledTimes(1);
-
+        expect(hook.getCurrent().run).toMatchObject({ revision: 4, state: 'succeeded' });
+        expect(reads(DETAIL_PATH)).toBe(1);
+        expect(subscriptions).toHaveBeenCalledTimes(subscribed);
         await hook.unmount();
     });
 });

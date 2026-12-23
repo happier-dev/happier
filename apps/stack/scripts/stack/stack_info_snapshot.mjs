@@ -211,7 +211,7 @@ export async function readStackInfoSnapshot({
   }
 
   const runtimePorts = runtimeState?.ports && typeof runtimeState.ports === 'object' ? runtimeState.ports : {};
-  const serverPort = endpoint.port;
+  const serverPort = endpoint.source === 'env' ? null : endpoint.port;
   const backendPort = Number(runtimePorts?.backend) > 0 ? Number(runtimePorts.backend) : null;
   const serverBackendPort = Number(runtimePorts?.serverBackend) > 0 ? Number(runtimePorts.serverBackend) : null;
   const serverProxy =
@@ -667,6 +667,7 @@ export async function readStackInfoSnapshot({
       // live = hot-reloads the shared checkout; committed = revision tree following HEAD.
       sourceMode: isCommittedSourceMode(stackEnv) ? 'committed' : runtimeMode === 'source' ? 'live' : null,
       committedHead: runtimeState?.committedHead ?? null,
+      activeRefresh: ownerAlive ? runtimeState?.activeRefresh ?? null : null,
       activeSnapshotId: runtimeInspection.activeSnapshotId,
       selectedSnapshotId,
       selectedProducerStackName: runtimeInspection.producerStackName,

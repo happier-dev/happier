@@ -1,12 +1,9 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect } from 'vitest';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentBackupRunResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -18,7 +15,6 @@ import { nativeRestic0191 } from '../../../../apps/cli/src/daemon/local/services
 import { installRestoreBoundary } from '../../../../apps/cli/src/deployments/targets/ownServer/nativeRestore.testkit';
 import { createOwnServerDockerBoundary } from '../../../../apps/cli/src/deployments/targets/ownServer/ownServerDeployment.testkit';
 import type { TeamSetupFFixture } from './teamSetupF';
-import { fetchAccountId } from './socialFriends';
 
 /** Existing native Docker/restic boundary, real secret custody and backup/restore Actions. */
 export async function runDeploymentOwnServerBackup(input: Readonly<{
@@ -48,16 +44,9 @@ export async function runDeploymentOwnServerBackup(input: Readonly<{
     await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
     const boundary = await installRestoreBoundary(tools, 'repositoryOwnership', { toolDirectory: tools, environmentId });
     await boundary.setRepositoryMissing('/run/happier/backup/repository');
-    const resourceId = randomUUID();
-    const resourceDataKey = Uint8Array.from(randomBytes(32));
-    const accountId = await fetchAccountId(fixture.server.baseUrl, account.credentials.token);
-    const secret = SharedSavedSecretMutationOutputV1Schema.parse(await invoke('secrets.shared.create', {
-      resourceId, displayName: 'Journey backup password', kind: 'password', encryptionMode: 'e2ee', teamGrants: [], groupGrants: [],
-      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
-        content: { v: 1, name: 'Journey backup password', kind: 'password', value: 'fixture-repository-password' }, randomBytes }),
-      keyEnvelopes: [{ recipientAccountId: accountId, ...sealSavedSecretResourceRecipientEnvelopeV1({
-        resourceDataKey, recipientContentPublicKey: account.credentials.encryption.publicKey, randomBytes }) }],
-    }));
+    const secret = await ui.createPrivateSavedSecret({
+      name: 'Journey backup password', kind: 'password', value: 'fixture-repository-password',
+    });
     const destination = BACKUP_DESTINATIONS.contributes.backupDestinations?.find(row => row.id === 'local');
     if (!destination) throw new Error('Local backup destination unavailable');
     const repository = join(tools, 'repository');
@@ -69,8 +58,7 @@ export async function runDeploymentOwnServerBackup(input: Readonly<{
       ownership: { environmentId, prefix: environmentId }, retention: { kind: 'keepEverything' } };
     const configured = DeploymentBackupConfigureResultV1Schema.parse(await invoke('deployments.backups.configure', {
       ...address, expectedRevision: detail.environment.revision, intent: 'initializeAndSave', configuration,
-      backupBindings: configuration.credentialBindings.map(binding => ({ ...binding,
-        source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(secret.resourceId), resourceRevision: secret.revision } })),
+      backupBindings: configuration.credentialBindings.map(binding => ({ ...binding, source: secret })),
     }));
     expect(configured.kind).toBe('configured');
     if (configured.kind !== 'configured') throw new Error(`Backup configuration refused: ${configured.kind}`);

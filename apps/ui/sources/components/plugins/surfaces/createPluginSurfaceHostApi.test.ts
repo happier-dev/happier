@@ -61,6 +61,13 @@ describe('createPluginSurfaceHostApi', () => {
         }
     });
 
+    it.each(['item-7', null, ['item-7'], { itemId: 'review-7' }])(
+        'preserves the authored refusal contract details without injecting host metadata (%j)', details => {
+            const data = createPluginSurfaceHostApiPluginErrorData('credential_scope_denied', [], undefined,
+                { details, requestId: 'host-request' });
+            expect(data.details).toEqual(details);
+        });
+
     it('holds a pending installed-plugin call until connection settlement, without polling or repeating its effect', async () => {
         let connecting = true;
         let available = false;
@@ -259,6 +266,18 @@ describe('createPluginSurfaceHostApi', () => {
 
         expect(hostApi.installedMethods).toEqual(['presentActionFailure', 'context', 'writeClipboard']);
         await expect(hostApi.handleRequest(request('writeClipboard'))).resolves.toEqual({ copied: true });
+    });
+
+    it('reads a finished step’s failure by its Agent’s causes, and a refused Action without them', async () => {
+        const { t } = await import('@/text');
+        const hostApi = createPluginSurfaceHostApi({ surfaceContext, handlers: {} });
+        const reason = async (failureCause?: Readonly<Record<string, unknown>>) => (await hostApi.handleRequest({
+            ...request('presentActionFailure'),
+            payload: { ok: false, errorCode: 'claude_billing_error', ...(failureCause ? { failureCause } : {}) },
+        } as never) as { reason: string }).reason;
+        expect(await reason({ phase: 'workflow.step', errorClass: 'Error', errorCode: 'claude_billing_error', httpStatus: null }))
+            .toBe(t('session.runtimeFailure.providerCreditRequired'));
+        expect(await reason()).toBe(t('common.requestFailed'));
     });
 
     it('keeps structural renderer admission separate from transient method availability', async () => {

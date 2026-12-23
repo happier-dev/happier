@@ -1,7 +1,10 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { act } from 'react-test-renderer';
+import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { ModalProvider } from '@/modal';
 import {
     createProviderSettingsAccountHarness,
     createProviderSettingsHarness,
@@ -10,13 +13,66 @@ import {
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { t } from '@/text';
 
+const nativePicker = vi.hoisted(() => {
+    const selected = { status: 'selected', binding: {
+        label: 'Fixture certificate', issuer: 'Fixture CA', expiresAt: null,
+        status: 'available', managed: false, locked: false,
+    } } as const;
+    return {
+        selected,
+        savedOrigin: '',
+        // The device's file picker and its password sheet (iOS PKCS#12), scripted per test.
+        choices: [] as unknown[],
+        passwords: [] as unknown[],
+    };
+});
+
+vi.mock('@/sync/runtime/homeClientCertificates/native', async () => {
+    const { forwardRef, useImperativeHandle } = await import('react');
+    return {
+    // The native secure field: Happier never reads what is typed; the field hands it to the device on Import.
+    HomeClientCertificatePasswordInput: forwardRef(function FixturePasswordInput(_props: object, ref: React.Ref<unknown>) {
+        useImperativeHandle(ref, () => ({
+            async submitImportPassword() { return nativePicker.passwords.shift() ?? nativePicker.selected; },
+        }), []);
+        return null;
+    }),
+    homeClientCertificateNative: {
+        async readBinding(origin: string) {
+            return origin === nativePicker.savedOrigin ? nativePicker.selected.binding : null;
+        },
+        async choose() {
+            return nativePicker.choices.shift() ?? nativePicker.selected;
+        },
+        async cancel() {},
+        async prepareBinding(origin: string, attempt: string | null) {
+            if (attempt) return { status: 'ready', bindingId: 'staged' };
+            return origin === nativePicker.savedOrigin ? { status: 'ready', bindingId: 'saved' } : { status: 'unbound' };
+        },
+        async stageReuse() { return nativePicker.selected; },
+        async startEndpoint() { return { handle: 'fixture', capability: 'local-only', port: 49152 }; },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+        async removeBinding() { return { status: 'removed', previousBindingId: null }; },
+        addListener() { return { remove() {} }; },
+    },
+    };
+});
+
 installProviderSettingsRpcBoundary(createProviderSettingsHarness({ machines: [] }));
 const account = createProviderSettingsAccountHarness();
 await loadSyncSingletonForTests();
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { DirectHomePathPane } = await import('./DirectHomePathPane');
+const { useHomeAddressConnection } = await import('../../add/useHomeAddressConnection');
+const { removeServerProfileUiAction } = await import('@/components/serverProfiles/removeServerProfileUiAction');
+const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+const { HomeClientCertificateSavedSelectionProvider, useHomeClientCertificate } = await import('@/hooks/home/useHomeClientCertificate');
 
 afterEach(async () => {
+    nativePicker.savedOrigin = '';
+    nativePicker.choices.length = 0;
+    nativePicker.passwords.length = 0;
     await standardCleanup();
     await account.reset();
 });
@@ -41,4 +97,213 @@ it.each([true, false])('checks signed-in Action admission before probing (disabl
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(disabled
         ? t('actionConfirmations.turnedOffUnnamedMessage') : t('homesJourneys.homeUnreachable')));
     expect(probes.sort()).toEqual(disabled ? [] : ['/health', '/v1/features']);
+});
+
+it('only rerenders memoized certificate and address consumers when their values change', async () => {
+    await account.restore({ machines: [], currentAccount: false });
+    const address = 'https://stable-certificate-home.test:8443';
+    type Connection = ReturnType<typeof useHomeAddressConnection>;
+    const renderCertificate = vi.fn((_props: { control: Connection['certificate'] }) => null);
+    const renderConnection = vi.fn((_props: { control: Connection }) => null);
+    const CertificateConsumer = React.memo(renderCertificate);
+    const AddressConsumer = React.memo(renderConnection);
+    let current!: Connection;
+
+    function Parent(_props: { unrelated: string }) {
+        current = useHomeAddressConnection({ manualCertificateAddress: address });
+        return <>
+            <CertificateConsumer control={current.certificate} />
+            <AddressConsumer control={current} />
+        </>;
+    }
+    const screen = await renderScreen(<Parent unrelated="first" />);
+    await vi.waitFor(() => expect(current.ready).toBe(true));
+    renderCertificate.mockClear();
+    renderConnection.mockClear();
+
+    await screen.update(<Parent unrelated="second" />);
+    expect(renderCertificate).not.toHaveBeenCalled();
+    expect(renderConnection).not.toHaveBeenCalled();
+
+    await act(async () => { await expect(current.certificate.choose()).resolves.toBe('selected'); });
+    expect(renderCertificate).toHaveBeenCalled();
+    expect(renderConnection).toHaveBeenCalled();
+    expect(current.certificate.candidate?.label).toBe('Fixture certificate');
+});
+
+it('offers explicit certificate reuse at a verified advertised origin, and Cancel keeps the entered address', async () => {
+    await account.restore({ machines: [], currentAccount: false });
+    const entered = 'https://advertised-home.test';
+    const advertised = 'https://advertised-home.test:8443';
+    nativePicker.savedOrigin = entered;
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+        server: { canonicalServerUrl: advertised },
+        serverIdentity: { serverIdentityId: 'srv_advertised_home_with_certificate' },
+    } });
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin !== advertised && url.origin !== 'http://127.0.0.1:49152') return account.home.request(input, init);
+        if (url.pathname === '/health') return new Response('{}', { status: 200 });
+        if (url.pathname === '/v1/features') return Response.json(features);
+        return new Response(null, { status: 404 });
+    });
+    const onHomeConnected = vi.fn();
+    const screen = await renderScreen(<ModalProvider>
+        <DirectHomePathPane initialAddress={entered} onHomeConnected={onHomeConnected} onLeave={() => {}} />
+    </ModalProvider>);
+    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.home-connect')?.props.accessibilityState?.disabled).toBe(false));
+    await screen.pressByTestIdAsync('already-use-happier.home-connect');
+    await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:suggested') ?? screen.findByTestId('web-modal-confirm')).not.toBeNull());
+    if (screen.findByTestId('home-address-decision:suggested')) {
+        await screen.pressByTestIdAsync('home-address-decision:suggested');
+        await screen.pressByTestIdAsync('home-address-decision.continue');
+    } else {
+        await screen.pressByTestIdAsync('web-modal-confirm');
+    }
+    await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:reuse')).not.toBeNull());
+    expect(screen.findByTestId('home-address-decision:choose')).not.toBeNull();
+    await screen.pressByTestIdAsync('home-address-decision.cancel');
+    await vi.waitFor(() => expect(onHomeConnected).toHaveBeenCalledWith(expect.objectContaining({
+        addressSelection: expect.objectContaining({ enteredUrl: entered, useCanonical: false }),
+    })));
+});
+
+it('uses the certificate selected for the displayed origin before signed-in Home discovery', async () => {
+    await account.restore({ machines: [], currentAccount: true });
+    const address = 'https://another-home.test:8443';
+    const discovery: string[] = [];
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.hostname !== '127.0.0.1' && url.hostname !== 'another-home.test') return account.home.request(input, init);
+        discovery.push(url.origin);
+        return new Response('{}', { status: 400 });
+    });
+    const hook = await renderHook(() => useHomeAddressConnection({ manualCertificateAddress: address }));
+    await vi.waitFor(() => expect(hook.getCurrent().ready).toBe(true));
+    await act(async () => {
+        expect(await hook.getCurrent().certificate.choose()).toBe('selected');
+        expect(await hook.getCurrent().connect({
+            serverUrl: address,
+            confirmed: true,
+            confirmInsecureHttp: async () => false,
+            confirmCanonicalUrl: async () => false,
+        })).toMatchObject({ kind: 'unreachable', certificateFailure: { code: 'http_bad_request' } });
+    });
+    expect(discovery.length).toBeGreaterThan(0);
+    expect([...new Set(discovery)]).toEqual(['http://127.0.0.1:49152']);
+});
+
+it('keeps a saved verification visible on the collection row and shows the result when details reopen', async () => {
+    await account.restore({ machines: [], currentAccount: false });
+    const address = 'https://saved-home.test:8443';
+    const profile = await upsertServerProfile({ serverUrl: address, source: 'manual' });
+    let finishGateway!: () => void;
+    const pendingGateway = new Promise<void>(resolve => { finishGateway = resolve; });
+    const discovery: string[] = [];
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin !== 'http://127.0.0.1:49152') return account.home.request(input, init);
+        discovery.push(url.pathname);
+        await pendingGateway;
+        return new Response(null, { status: 400 });
+    });
+
+    type CertificateView = ReturnType<typeof useHomeClientCertificate>;
+    let detail!: CertificateView;
+    let row!: CertificateView;
+    function Detail() {
+        detail = useHomeClientCertificate({ address, mode: 'saved', enabled: true });
+        return null;
+    }
+    function CollectionRow() {
+        row = useHomeClientCertificate({ address, mode: 'saved', enabled: true, observeBinding: false });
+        return null;
+    }
+    const layout = (showDetail: boolean, showRow = true) => <HomeClientCertificateSavedSelectionProvider>
+        {showRow ? <CollectionRow /> : null}
+        {showDetail ? <Detail /> : null}
+    </HomeClientCertificateSavedSelectionProvider>;
+    const screen = await renderScreen(layout(true));
+    let outcome: ReturnType<CertificateView['choose']> | undefined;
+    try {
+        await act(async () => { outcome = detail.choose(); });
+        await vi.waitFor(() => expect(discovery.length).toBeGreaterThan(0));
+        await screen.update(layout(false));
+        expect(row.phase).toBe('checking');
+        expect(row.candidate?.label).toBe('Fixture certificate');
+        await act(async () => {
+            finishGateway();
+            await expect(outcome).resolves.toBe('failed');
+        });
+        await screen.update(layout(true));
+        expect(detail.phase).toBe('idle');
+        expect(detail.failure).toEqual({ code: 'http_bad_request' });
+        expect(detail.candidate).toBeNull();
+        await act(async () => {
+            await expect(removeServerProfileUiAction({
+                profileId: profile.id, serverUrl: address, thisComputer: 'disconnected',
+            })).resolves.toEqual({ kind: 'completed' });
+        });
+        await screen.update(layout(false, false));
+        await upsertServerProfile({ serverUrl: address, source: 'manual' });
+        await screen.update(layout(true));
+        expect(detail.failure).toBeNull();
+    } finally {
+        finishGateway();
+        await outcome;
+    }
+});
+
+it('offers a client certificate on the address line and shows the chosen one under the address', async () => {
+    await account.restore({ machines: [], currentAccount: true });
+    const screen = await renderScreen(<DirectHomePathPane initialAddress="https://cert-home.test" onHomeConnected={() => {}} onLeave={() => {}} />);
+    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.certificate.use')).not.toBeNull());
+    await screen.pressByTestIdAsync('already-use-happier.certificate.use');
+    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.certificate.card')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('Fixture certificate');
+    // The card names the one address the certificate was chosen for.
+    expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.forAddress', { address: 'cert-home.test' }));
+    // One certificate at a time: the card replaces the phrase that chose it.
+    expect(screen.findHostByTestId('already-use-happier.certificate.use')).toBeNull();
+});
+
+it('asks for the certificate password on the device and asks again after a wrong one', async () => {
+    await account.restore({ machines: [], currentAccount: true });
+    nativePicker.choices.push({ status: 'password_required' });
+    nativePicker.passwords.push({ status: 'failed', code: 'client_certificate_import_authentication' });
+    const screen = await renderScreen(<DirectHomePathPane initialAddress="https://cert-home.test" onHomeConnected={() => {}} onLeave={() => {}} />);
+    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.certificate.use')).not.toBeNull());
+    await screen.pressByTestIdAsync('already-use-happier.certificate.use');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.passwordTitle')));
+    // Connect waits while the device holds the file.
+    expect(screen.findHostByTestId('already-use-happier.home-connect')?.props.accessibilityState?.disabled).toBe(true);
+
+    await screen.pressByTestIdAsync('already-use-happier.certificate.password.import');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.wrongPasswordTitle')));
+    await screen.pressByTestIdAsync('already-use-happier.certificate.password.import');
+    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.certificate.card')).not.toBeNull());
+    expect(screen.getTextContent()).not.toContain(t('homesJourneys.certificate.passwordTitle'));
+});
+
+it('turns Connect into Import certificate when the Home asks for one, then carries on once by itself', async () => {
+    await account.restore({ machines: [], currentAccount: true });
+    const address = 'https://needs-cert.test';
+    const discovery: string[] = [];
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.hostname !== '127.0.0.1' && url.hostname !== 'needs-cert.test') return account.home.request(input, init);
+        discovery.push(url.origin);
+        return new Response('{}', { status: 400 });
+    });
+    const screen = await renderScreen(<DirectHomePathPane initialAddress={address} onHomeConnected={() => {}} onLeave={() => {}} />);
+    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.home-connect')?.props.accessibilityState?.disabled).toBe(false));
+    await screen.pressByTestIdAsync('already-use-happier.home-connect');
+    // An unclear answer names no cause, and keeps the one phrase that may help.
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('homesJourneys.homeUnreachable')));
+    expect(discovery).not.toContain('http://127.0.0.1:49152');
+
+    await screen.pressByTestIdAsync('already-use-happier.certificate.use');
+    // The press on Connect carries on through the chosen certificate without a second press.
+    await vi.waitFor(() => expect(discovery).toContain('http://127.0.0.1:49152'));
+    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.certificate.card')).not.toBeNull());
 });

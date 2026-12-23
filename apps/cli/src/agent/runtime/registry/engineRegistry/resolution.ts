@@ -180,6 +180,8 @@ export async function resolveEngineAdapterResolutionFromRegistry(params: Readonl
                 runnerRuntimeSource.createRuntime,
             prepareNativeAgentRuntimeSource:
                 runnerRuntimeSource.prepareForSession,
+            prepareNativeProviderBindingReplacement:
+                runnerRuntimeSource.prepareProviderBindingReplacement,
             prepareNativeManagedProviderBinding:
                 runnerRuntimeSource.prepareManagedProviderBinding,
             prepareNativeTeamCredentialProviderBinding:

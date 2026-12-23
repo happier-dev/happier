@@ -13,7 +13,7 @@ import { advanceCaughtUpViewerReadCursorsInTx, stampViewerUnreadEntryInTx } from
 import { listSessionPersonalEventRecipientsInTx } from "@/app/session/personal/eventEligibility";
 import { readSessionFinishedTurnsInTx, SESSION_FINISHED_TURN_SELECT } from "@/app/session/awareness/sessionManagerProjection";
 import { withdrawDiscussionInputRepliesInTx } from "@/app/session/messages/sessionMessageReply";
-import { settleAcceptedSessionFollowInputInTx } from "@/app/session/follow/sessionFollowRuleProgress";
+import { settleSessionFollowInputFromReceiptInTx } from "@/app/session/follow/sessionFollowRuleProgress";
 import { loadRetainedLegacyUsageReports } from "@/app/usage/query/loadUsageEventsForQuery";
 import { readNativeUsageImportCoverage } from "@/app/usage/query/readNativeUsageImportCoverage";
 import { createAutomationRunRetentionRule } from "@/app/retention/rules/automationRunRetentionRule";
@@ -330,7 +330,7 @@ describe("W60-SRV-P5 Server Scale-to-500k SQL N+1, Duplicate Reads & SQLite P202
             attachedAt: attachedAt.getTime() + (i === 24 ? 0 : i + 1),
         }));
         const { summary: followSummary } = await captureSqlTelemetry(() =>
-            inTx((tx) => settleAcceptedSessionFollowInputInTx(tx, {
+            inTx((tx) => settleSessionFollowInputFromReceiptInTx(tx, {
                 destinationSessionId: destSession.id,
                 receipt: {
                     v: 1,
@@ -346,7 +346,7 @@ describe("W60-SRV-P5 Server Scale-to-500k SQL N+1, Duplicate Reads & SQLite P202
                         },
                     },
                     followRelations,
-                } as unknown as Parameters<typeof settleAcceptedSessionFollowInputInTx>[1]["receipt"],
+                } as unknown as Parameters<typeof settleSessionFollowInputFromReceiptInTx>[1]["receipt"],
             })),
         );
         expect(countTableVerb(followSummary!, "SELECT", "SessionFollowEdge")).toBe(1);

@@ -140,8 +140,12 @@ export async function runCliJson(params: Readonly<{
       },
     ),
   );
-  const stdoutPath = resolvePath(join(params.testDir, `cli.${params.label}.stdout.log`));
-  const stderrPath = resolvePath(join(params.testDir, `cli.${params.label}.stderr.log`));
+  // Qualified Action labels contain slashes. Encode the shared filename stem,
+  // including the asterisk that encodeURIComponent preserves on Windows.
+  const artifactStem = `cli.${encodeURIComponent(params.label).replaceAll('*', '%2A')}`;
+  const stdoutPath = resolvePath(join(params.testDir, `${artifactStem}.stdout.log`));
+  const stderrPath = resolvePath(join(params.testDir, `${artifactStem}.stderr.log`));
+  const artifactName = `${artifactStem}.result.json`;
   const env = sanitizeCliTestEnv({
     ...launchEnv,
     ...(cliLaunchSpec.env ?? {}),
@@ -177,7 +181,7 @@ export async function runCliJson(params: Readonly<{
     if (!acceptedExitCode) {
       await writeRedactedResultArtifact({
         testDir: params.testDir,
-        artifactName: `cli.${params.label}.result.json`,
+        artifactName,
         label: params.label,
         ...(failedProcessOutcome ? { process: failedProcessOutcome } : {}),
         outcome: { commandSucceeded: false, jsonEnvelopeParsed: false },
@@ -194,7 +198,7 @@ export async function runCliJson(params: Readonly<{
   } catch (error) {
     await writeRedactedResultArtifact({
       testDir: params.testDir,
-      artifactName: `cli.${params.label}.result.json`,
+      artifactName,
       label: params.label,
       process: processOutcome,
       outcome: {
@@ -206,7 +210,7 @@ export async function runCliJson(params: Readonly<{
   }
   await writeRedactedResultArtifact({
     testDir: params.testDir,
-    artifactName: `cli.${params.label}.result.json`,
+    artifactName,
     label: params.label,
     process: processOutcome,
     outcome: { ok: envelope.ok, resultKind: envelope.kind },

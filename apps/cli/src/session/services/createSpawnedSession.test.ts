@@ -106,6 +106,7 @@ import {
 } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
+import { SessionSpawnNewInitialInputDispositionV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { buildSessionSpawnInitialInputAdmissionForLocalIdV1 } from './sessionInputAdmissionIdentity';
 import { createProductionFreshWorkflowSessionConversation } from '@/daemon/workflows/sessionStepExecutor';
 import { readSessionWorkspaceWritesV1, type ResolvedRoleV1 } from '@happier-dev/protocol';
@@ -2586,7 +2587,9 @@ describe('createSpawnedSession replay-seeded creation', () => {
     sendSessionMessage.mockResolvedValue({
       ok: false,
       code: 'admission_rejected' as const,
-      admissionResult: { status: 'rejected' as const, code: 'session_input_idempotency_conflict' as const },
+      // The shape Message admission returns when the Home names why it refused.
+      admissionResult: { status: 'rejected' as const, code: 'session_input_idempotency_conflict' as const, effectAttempted: false as const,
+        failureCause: { phase: 'session.input.admission', errorClass: 'Error', errorCode: 'session_input_idempotency_conflict', httpStatus: 409 } },
     });
 
     const created = await createSpawnedSession(replaySeededParams({
@@ -2603,12 +2606,15 @@ describe('createSpawnedSession replay-seeded creation', () => {
       sessionId: 'replay-child',
       initialInput: { status: 'rejected', code: 'session_input_idempotency_conflict' },
     });
+    // The start result is a strict public contract: one unknown key would hide the created Session.
+    expect(SessionSpawnNewInitialInputDispositionV1Schema.safeParse(created.initialInput)).toMatchObject({ success: true });
     expect(loggerWarn).toHaveBeenCalledWith(
       '[SESSION SPAWN] Initial input admission did not accept the message',
       expect.objectContaining({
         sessionId: 'replay-child',
         status: 'rejected',
         code: 'session_input_idempotency_conflict',
+        failureCause: expect.objectContaining({ phase: 'session.input.admission' }),
       }),
     );
     expect(directSpawn.mock.calls[0]?.[0]).not.toHaveProperty('pendingFirstInput');

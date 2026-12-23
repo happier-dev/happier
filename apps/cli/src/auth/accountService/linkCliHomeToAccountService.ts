@@ -13,6 +13,8 @@ import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollm
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readStoredCredentialsForServerId } from '@/persistence';
 import { getActiveServerProfile, getServerProfile, type ServerProfile } from '@/server/serverProfiles';
+import { runWithServerProfileSelection } from '@/server/serverSelection';
+import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 
 import {
   createCliAccountServiceSessionOwner,
@@ -74,11 +76,12 @@ async function parsedRequest<T>(input: Readonly<{
   schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } };
   init?: RequestInit;
   signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
 }>): Promise<T> {
   const headers = new Headers(input.init?.headers);
   headers.set('Accept', 'application/json');
   headers.set('Authorization', `Bearer ${input.token}`);
-  const response = await fetchWithCredentialRedirectRefusal(input.url, { ...input.init, headers, signal: input.signal });
+  const response = await fetchWithCredentialRedirectRefusal(input.url, { ...input.init, headers, signal: input.signal }, input.fetchImpl);
   if (!response.ok) {
     if (response.status === 409) {
       const payload: unknown = await response.json().catch(() => null);
@@ -92,6 +95,11 @@ async function parsedRequest<T>(input: Readonly<{
   const parsed = input.schema.safeParse(await response.json().catch(() => null));
   if (!parsed.success) throw new Error('Invalid Home-link response');
   return parsed.data;
+}
+
+function withDirectoryHomeProfile<T>(profile: ServerProfile, request: () => Promise<T>): Promise<T> {
+  // These finite CLI commands can target a different saved Home from the focused one.
+  return profile.clientCertificate ? runWithServerProfileSelection(profile.id, request) : request();
 }
 
 export async function linkCliHomeToAccountService(input: Readonly<{
@@ -123,6 +131,8 @@ export async function linkCliHomeToAccountService(input: Readonly<{
   ) {
     return { kind: 'failed' };
   }
+  await prepareConfiguredManagedCertificateForUrl(selection.endpoint, 'accountService', { signal: input.signal });
+  const accountServiceFetch = createAccountServiceTransportFetch();
   let accountServiceCredential: CliAccountServiceRestrictedCredential | null;
   try {
     accountServiceCredential = await session.readCredential(selection);
@@ -135,6 +145,7 @@ export async function linkCliHomeToAccountService(input: Readonly<{
 
   const renewal = await renewAccountServiceCredential({
     requestOrigin: selection.endpoint,
+    fetchImpl: createAccountServiceTransportFetch({ recheck: true }),
     credential: accountServiceCredential,
     ...(input.signal ? { signal: input.signal } : {}),
   });
@@ -151,9 +162,10 @@ export async function linkCliHomeToAccountService(input: Readonly<{
     accountServiceCredential = renewal.credential;
   }
 
+  // The issuer's identity and Directory capability come from its public feature projection.
   const snapshot = await fetchServerFeaturesSnapshot({
     serverUrl: selection.endpoint,
-    token: accountServiceCredential.token,
+    fetchImpl: accountServiceFetch,
     signal: input.signal,
   });
   const capability = snapshot.status === 'ready'
@@ -188,6 +200,7 @@ export async function linkCliHomeToAccountService(input: Readonly<{
           url: endpointUrl(selection.endpoint, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1),
           token: credential.token,
           schema: AccountDirectoryMeResponseV1Schema,
+          fetchImpl: accountServiceFetch,
           signal: input.signal,
         });
         const encryptionMode = await admitCliReportedAccountMode(me.encryptionMode, {
@@ -198,7 +211,7 @@ export async function linkCliHomeToAccountService(input: Readonly<{
         }
         return { accountId: me.accountId, encryptionMode };
       },
-      publishLinkToHome: async ({ credential, issuerSubjectId, relink }) => {
+      publishLinkToHome: async ({ credential, issuerSubjectId, relink }) => withDirectoryHomeProfile(profile, async () => {
         const acquired = await acquireTerminalAuthEnrollmentRuntime(descriptor, undefined, input.signal);
         if (!acquired.ok) throw new CliHomeTransportUnavailableError();
         try {
@@ -216,14 +229,16 @@ export async function linkCliHomeToAccountService(input: Readonly<{
             schema: AccountDirectoryLinkPutResponseV1Schema,
             init: { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
             signal: input.signal,
+            fetchImpl: fetchWithConfiguredHomeTransport,
           });
         } finally {
           await acquired.close().catch(() => undefined);
         }
-      },
+      }),
       publishHomeToAccountService: async ({ home, credential, issuer }) => {
         const label = await prepareCliPrivateLabel({
           endpoint: selection.endpoint,
+          certificateScope: 'accountService',
           token: credential.token,
           accountId: issuer.accountId,
           readXWingPublicKey: async () => {
@@ -251,6 +266,7 @@ export async function linkCliHomeToAccountService(input: Readonly<{
           url: endpointUrl(selection.endpoint, buildAccountDirectoryHomeHttpPathV1(home.homeServerIdentityId)),
           token: credential.token,
           schema: AccountDirectoryHomePutResponseV1Schema,
+          fetchImpl: accountServiceFetch,
           init: { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
         });
       },
@@ -299,29 +315,32 @@ export async function unlinkCliHomeFromAccountService(input: Readonly<{
   if (!homeCredential) return { kind: 'unavailable', reason: 'home_credentials_unavailable' };
   if (input.signal?.aborted) return { kind: 'cancelled' };
 
-  const acquired = await acquireTerminalAuthEnrollmentRuntime(linked.descriptor, undefined, input.signal);
-  if (!acquired.ok) return { kind: 'unavailable', reason: 'home_transport_unavailable' };
-  try {
-    await parsedRequest({
-      url: endpointUrl(acquired.runtime.runtimeOrigin, buildAccountDirectoryLinkHttpPathV1(selection.serverIdentityId)),
-      token: homeCredential.token,
-      schema: AccountDirectoryLinkDeleteResponseV1Schema,
-      init: {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(AccountDirectoryLinkDeleteRequestV1Schema.parse({ v: 1 })),
-      },
-      signal: input.signal,
-    });
-    return {
-      kind: 'unlinked',
-      homeServerIdentityId: linked.descriptor.homeServerIdentityId,
-      issuerServerIdentityId: selection.serverIdentityId,
-    };
-  } catch (error) {
-    if (error instanceof CredentialRequestRedirectError) throw error;
-    return input.signal?.aborted ? { kind: 'cancelled' } : { kind: 'failed' };
-  } finally {
-    await acquired.close().catch(() => undefined);
-  }
+  return withDirectoryHomeProfile(linked.profile, async () => {
+    const acquired = await acquireTerminalAuthEnrollmentRuntime(linked.descriptor, undefined, input.signal);
+    if (!acquired.ok) return { kind: 'unavailable', reason: 'home_transport_unavailable' };
+    try {
+      await parsedRequest({
+        url: endpointUrl(acquired.runtime.runtimeOrigin, buildAccountDirectoryLinkHttpPathV1(selection.serverIdentityId)),
+        token: homeCredential.token,
+        schema: AccountDirectoryLinkDeleteResponseV1Schema,
+        init: {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(AccountDirectoryLinkDeleteRequestV1Schema.parse({ v: 1 })),
+        },
+        signal: input.signal,
+        fetchImpl: fetchWithConfiguredHomeTransport,
+      });
+      return {
+        kind: 'unlinked',
+        homeServerIdentityId: linked.descriptor.homeServerIdentityId,
+        issuerServerIdentityId: selection.serverIdentityId,
+      };
+    } catch (error) {
+      if (error instanceof CredentialRequestRedirectError) throw error;
+      return input.signal?.aborted ? { kind: 'cancelled' } : { kind: 'failed' };
+    } finally {
+      await acquired.close().catch(() => undefined);
+    }
+  });
 }

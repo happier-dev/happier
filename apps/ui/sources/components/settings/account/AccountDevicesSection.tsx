@@ -15,6 +15,7 @@ import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
 import { segmentVirtualizedRows } from '@/components/ui/lists/virtualizedRowSegments';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
@@ -228,10 +229,11 @@ export function AccountDevicesPageList(props: AccountDevicesSectionViewProps & R
     const { header = null, footer = null, style, signIns, legacySignIns, onSignOutLegacy, machineNames, upgradeBlockingMachineIds, loadFailure, homeServerIds,
         onRetry, addDevice, onRelink, disabled, onLogout, onSignOut } = props;
     const data = React.useMemo(() => projectAccountDevicesSegments(signIns), [signIns]);
+    const onLogoutEvent = useEventCallback(onLogout);
     // Every cell reads the section's facts (the count, callbacks, load state): they reach mounted cells through extraData.
     const viewFacts = React.useMemo<AccountDevicesSectionViewProps>(() => ({ signIns, legacySignIns, onSignOutLegacy, machineNames, upgradeBlockingMachineIds,
-        loadFailure, homeServerIds, onRetry, addDevice, onRelink, disabled, onLogout, onSignOut }), [signIns, legacySignIns, onSignOutLegacy,
-        machineNames, upgradeBlockingMachineIds, loadFailure, homeServerIds, onRetry, addDevice, onRelink, disabled, onLogout, onSignOut]);
+        loadFailure, homeServerIds, onRetry, addDevice, onRelink, disabled, onLogout: onLogoutEvent, onSignOut }), [signIns, legacySignIns, onSignOutLegacy,
+        machineNames, upgradeBlockingMachineIds, loadFailure, homeServerIds, onRetry, addDevice, onRelink, disabled, onLogoutEvent, onSignOut]);
     const renderItem = React.useCallback(({ item }: Readonly<{ item: AccountDevicesSegment }>) => (
         <AccountDevicesSegmentView segment={item} view={viewFacts} />
     ), [viewFacts]);
@@ -261,7 +263,7 @@ export function AccountDevicesSection({ scope, addDevice, onRelink, onLogout, he
     footer: React.ReactElement;
     style?: React.ComponentProps<typeof VirtualizedItemList>['style'];
 }>) {
-    const { signIns, legacySignIns, upgradeBlockingMachineIds, loadFailure, ready, refresh, signOut } = useAccountSignIns(scope, undefined, true);
+    const { signIns, legacySignIns, upgradeBlockingMachineIds, loadFailure, ready, refresh, signOut } = useAccountSignIns(scope);
     const serverId = scope?.serverId;
     const homeServerIds = React.useMemo(() => serverId ? [serverId] : undefined, [serverId]);
     const machineIds = React.useMemo(() => [

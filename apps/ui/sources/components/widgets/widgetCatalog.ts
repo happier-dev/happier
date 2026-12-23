@@ -28,11 +28,12 @@ import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/us
 import { createPluginLocalizedTextResolver, type PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
 import { readPluginUiResourceProjections, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import {
     readWidgetHomeDefault,
     readWidgetTargetKind,
     selectRenderableWidgetPlacements,
-    selectWidgetPlacementsBySurface,
+    resolveWidgetPlacementBySurface,
     type WidgetHomeDefault,
     type WidgetTargetKind,
 } from '@/sync/domains/plugins/ui/widgetContract';
@@ -70,6 +71,7 @@ export type WidgetCandidate = WidgetCandidateIdentityV1 & Readonly<{
     inputSchema?: PluginJsonSchemaV2;
     publicPresentation?: WidgetPublicSnapshotPresentationV1;
     sessionInputPath?: string;
+    headerInputPath?: string;
     connectedAccountPurposeBindings?: readonly WidgetConnectedAccountPurposeBindingV1[];
     resources?: readonly PluginContributionIdentityV1[];
     /** Current admitted read metadata, never serialized in an instance. */
@@ -136,8 +138,12 @@ export function selectWidgetCandidates(
     policyContext?: PluginUiPolicyEvaluationContext,
     moments: Readonly<Record<string, boolean>> = readAtmosphereMoments(),
     localize?: PluginLocalizedTextResolver,
+    previous?: readonly WidgetCandidate[] | null,
 ): readonly WidgetCandidate[] {
-    return Object.freeze([...selectBuiltinWidgetCandidates(moments), ...describeWidgetPlacements(projection, projection ? selectRenderableWidgetPlacements(projection, policyContext) : [], localize)]);
+    return retainKeyedRows(previous, [
+        ...selectBuiltinWidgetCandidates(moments),
+        ...describeWidgetPlacements(projection, projection ? selectRenderableWidgetPlacements(projection, policyContext) : [], localize),
+    ], candidate => candidate.key);
 }
 
 /**
@@ -179,6 +185,15 @@ export function readWidgetFrameCaptionNamed(
     if (definition.kind !== 'builtin' || !isUsageBuiltinWidgetId(definition.id)) return false;
     const style = bindings.style?.kind === 'value' && typeof bindings.style.value === 'string' ? bindings.style.value : undefined;
     return isUsageWidgetCaptionNamed(readUsageWidgetCaptionKind(definition.id, style), scopeSaidByPage);
+}
+
+/**
+ * How a built-in's Home card keeps still while its first read settles (UI SYSTEM ORCH p289): `holdsFootprint`, an
+ * empty or loading body keeps the size's rows; `keepsTitle`, its body's lent name never replaces the title.
+ */
+export function readWidgetHomeFrameHold(definition: WidgetDefinitionRefV1): Readonly<{ holdsFootprint: boolean; keepsTitle: boolean }> {
+    const id = definition.kind === 'builtin' ? definition.id : null;
+    return { holdsFootprint: id === 'usage_daily' || id === 'local_services_app', keepsTitle: id === 'usage_daily' };
 }
 
 /** Whether the Usage page already says this card's period and Session (`isUsageCardScopeSaidByPage`); its body reads the same answer. */
@@ -276,8 +291,9 @@ export function readWidgetDescriptor(
         if (identity.kind !== 'installed') return null;
         return readWidgetDescriptor(projection, identity.surface, localize);
     }
-    const surface = identity;
-    return describeWidgetPlacements(projection, projection ? selectWidgetPlacementsBySurface(projection, surface) : [], localize)[0] ?? null;
+    if (!projection) return null;
+    const match = resolveWidgetPlacementBySurface(projection, identity);
+    return match.kind === 'unique' ? describeWidgetPlacements(projection, [match.placement], localize)[0] ?? null : null;
 }
 
 /**
@@ -311,9 +327,6 @@ function describeWidgetPlacements(
 ): readonly WidgetCandidate[] {
     if (!projection) return EMPTY_CANDIDATES;
 
-    // A duplicate qualified identity is a projection violation. The mount
-    // resolver fails closed on it, so offering it here would create an item that
-    // can never mount.
     const localize = localizedText ?? createPluginLocalizedTextResolver({ projection });
     const displayNameCounts = new Map<string, number>();
     for (const installed of Object.values(projection.installedPackagesById)) {
@@ -325,15 +338,21 @@ function describeWidgetPlacements(
     for (const placement of placements) {
         const surface = placement.binding.surface;
         const key = buildQualifiedPluginContributionKey(surface);
-        if (selectWidgetPlacementsBySurface(projection, surface).length !== 1) continue;
         const installed = projection.installedPackagesById[surface.pluginId];
         // A projected contribution whose package row is absent has no truthful
         // provenance to show; the person cannot tell what they are adding.
         if (!installed) continue;
         const pluginName = installed.displayName.trim();
         const inputs = InputHintsSchema.safeParse(placement.inputs);
+        const localizedInputs = inputs.success ? { ...inputs.data, fields: inputs.data.fields.map(field => ({
+            ...field,
+            ...(field.options ? { options: field.options.map(option => ({ ...option,
+                ...(option.labelKey ? { label: localize(surface.pluginId, { key: option.labelKey, fallback: option.label }) } : {}),
+            })) } : {}),
+        })) } : undefined;
         const inputSchema = PluginJsonSchemaV2Schema.safeParse(placement.inputSchema);
         const sessionInputPath = InputPathSchema.safeParse(placement.sessionInputPath);
+        const headerInputPath = InputPathSchema.safeParse(placement.headerInputPath);
         const sizeDeclaration = WidgetSizeDeclarationV1Schema.safeParse(placement.sizeDeclaration);
         const publicPresentation = WidgetPublicSnapshotPresentationV1Schema.safeParse(placement.publicPresentation);
         if (!sizeDeclaration.success) continue;
@@ -362,9 +381,10 @@ function describeWidgetPlacements(
                 resources: declaredResources,
                 resourceDeclarations: readPluginUiResourceProjections(projection.resourcesById, declaredResources),
             } : {}),
-            ...(inputs.success ? { inputs: inputs.data } : {}),
+            ...(localizedInputs ? { inputs: localizedInputs } : {}),
             ...(inputSchema.success ? { inputSchema: inputSchema.data } : {}),
             ...(sessionInputPath.success ? { sessionInputPath: sessionInputPath.data } : {}),
+            ...(headerInputPath.success ? { headerInputPath: headerInputPath.data } : {}),
             ...(purposeBindings.length > 0 && purposeBindings.every((binding) => binding.success)
                 ? { connectedAccountPurposeBindings: purposeBindings.flatMap((binding) => binding.success ? [binding.data] : []) } : {}),
         }));

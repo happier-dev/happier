@@ -74,16 +74,16 @@ export const PLUGIN = definePlugin({
       scope: { serviceRefs: [ACCOUNT_ID], operations: ['use'], materializationKinds: ['httpHeaders', 'environment'] } },
   ], optional: [] },
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
-    declaration: { title: label('account'), description: 'Saved to your Happier account for deploys and sandboxes from any of your signed-in machines.', ui: { category: 'cloud-machines', shortName: 'Vercel' }, capabilities: ['usage'], authentication: {
+    declaration: { title: label('account'), description: 'Saved to your Happier account for deploys and sandboxes from any of your signed-in machines.', ui: { category: 'cloud-machines', shortName: 'Vercel' }, capabilities: ['usage'], accountQuota: true, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'oauth', modes: [{
       // No callbackUrl: the attempt uses the Home's Connected Account relay. The Home advertises the public client.
-      id: 'oauth', browserReachability: 'unreachable', kind: 'oauthAuthorizationCode', credentialKind: 'oauth', title: label('signIn'), scopes: [...vercelOAuthScopes], pkce: 'required',
+      id: 'oauth', kind: 'oauthAuthorizationCode', credentialKind: 'oauth', title: label('signIn'), scopes: [...vercelOAuthScopes], pkce: 'required',
       outcomeReconciliation: 'none', postAuthenticationFieldIds: ['teamId', 'projectId'],
       configuration: { scope: 'account', changeBehavior: 'reconnect', scopeSelectionFieldId: scopeFields[0].id, fields: [
         { ...scopeFields[0], description: label('signInTeamIdDescription') }, scopeFields[1],
       ] },
     }, {
-      id: 'token', browserReachability: 'unreachable', title: label('token'), kind: 'manual', credentialKind: 'token', outcomeReconciliation: 'none', credentialOrigin: 'authentication',
+      id: 'token', title: label('token'), kind: 'manual', credentialKind: 'token', outcomeReconciliation: 'none', credentialOrigin: 'authentication',
       setup: { url: 'https://vercel.com/account/tokens', signupUrl: 'https://vercel.com/signup', createKeyTitle: 'Create a Vercel access token',
         checklist: ['Create an access token in [Vercel account settings] and give it a name.', 'Choose the team you will deploy to. Select All Projects to create projects, or select an existing project to limit the token to that project. Choose an expiration and create the token.', 'Copy the token and paste it here, then connect the account.'] },
       credentialFieldKeys: { token: 'token' },
@@ -171,15 +171,15 @@ export const PLUGIN = definePlugin({
           }) }));
         }
       } },
-    'prepare-build': { ...defaults, title: 'Build Vercel prepared snapshot', dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: { key: 'plugins.machine.vercel.actions.prepare-build', fallback: 'Build Vercel prepared snapshot' }, dangerLevel: 'writesRemote',
       confirmation: { title: 'Build this Vercel snapshot?', body: 'Provider charges apply for runtime and snapshot storage. See https://vercel.com/docs/sandbox/pricing for current pricing.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return (await preparationRuntime(context)).build(input); } },
-    'prepare-inspect': { ...defaults, title: 'Inspect Vercel prepared snapshot', dangerLevel: 'safe',
+    'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.vercel.actions.prepare-inspect', fallback: 'Inspect Vercel prepared snapshot' }, dangerLevel: 'safe',
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return (await preparationRuntime(context)).inspect('nativeOperation' in input
         ? { nativeOperation: input.nativeOperation.value } : input); } },
-    'prepare-destroy': { ...defaults, title: 'Delete Vercel prepared snapshot', dangerLevel: 'destructive',
+    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.vercel.actions.prepare-destroy', fallback: 'Delete Vercel prepared snapshot' }, dangerLevel: 'destructive',
       confirmation: { title: label('deleteTitle'), body: label('deleteBody') },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return (await preparationRuntime(context)).destroy({

@@ -19,7 +19,7 @@ export const REPORTS_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: 'reports_board_digest' },
     cli: { commands: [{ path: ['reports', 'board', 'digest'], visibility: 'canonical' }] },
-    inputHints: { title: 'Send board digest', fields: [
+    inputHints: { description: 'Create a report from the Board’s current Widgets and send it through the chosen notification channels.', title: 'Send board digest', fields: [
       { path: 'boardId', title: 'Board id', widget: 'text', required: true },
       { path: 'machineId', title: 'Machine id', widget: 'text', description: 'Select the executing Machine when running from a standalone client.' },
       { path: 'widgets', title: 'Widgets and excluded fields', widget: 'json',

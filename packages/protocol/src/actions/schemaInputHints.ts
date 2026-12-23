@@ -1,9 +1,59 @@
 import { sameStrictJsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import type { ActionSpec } from './actionSpecs.js';
+import { matchesConfidentialInputPath, readActionSecretInputPaths } from './actionInputHintsRuntime.js';
+import { ARTIFACT_EXPORT_ACTION_ID_V1, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
+import { WIDGET_INSTANCE_ACTION_IDS_V1 } from '../widgets/instanceIdsV1.js';
 import { ActionInputPathSchema, type ActionInputFieldHint, type ActionInputHints } from './actionInputHints.js';
 import { isUrlJsonSchemaFormat, zodSchemaToJsonSchemaObject, type JsonSchemaObject } from './actionInputJsonSchema.js';
 import { readActionSchemaTopLevelFieldNames } from './actionCliProjection.js';
 import { SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from '../inputs/inputTypes.js';
+import { dereferenceSchemaNode } from '../plugins/actions/inputSchemaTraversal.js';
+
+const localInputKinds = {
+  machine: /^(?:machine|machines|membershipMachines|deviceOverride)$|(?:[Mm]achine|[Dd]evice)Ids?$/u,
+  session: /^(?:session|boundSession|conversationSessionAddress|lifetimeSession|sessionChoice|sourceSession|targetSession)$|[Ss]ession(?:Ids?|Ref)$/u,
+  account: /^(?:account|accountGrants|accountSettings|profile|profiles|profileSelections)$|(?:[Aa]ccount|[Pp]rofile)Ids?$/u,
+  connection: /^(?:providerConnection|connectedAccountBinding|connectedAccountTarget|connectedAccountModel)$|[Cc]onnectionIds?$/u,
+  credential: /^(?:brokerCredential|providerSigningSecret|connectedAccountCredentialMutation|credential|credentials|credentialTeamSelection|hostedCredential|requiredTeamCredential|secretBindings|secretReferenceOverlay|secretValues|secrets|selectedSecrets|targetCredential|teamCredential|teamCredentialBindings|teamCredentialModel|teamCredentialResources)$|(?:[Cc]redential|[Ss]ecret)(?:Ids?|Ref|ResourceIds?|SlotId)$/u,
+  folder: /^(?:cwd|directory|directoryHint|folder|path|paths|projectRoot|workspaceRoot|workspaceSessionRelativeCwd|selectPaths|replaceConflictPaths)$|[Ff]olderIds?$|(?:[Aa]rchive|[Ff]ile|[Ff]older|[Nn]ew|[Oo]ut|[Oo]utput|[Pp]arent|[Pp]revious|[Rr]oot|[Ss]ource|[Tt]arget|[Uu]pload|[Ww]orktree)Paths?$/u,
+  team: /^(?:team|teamGrants)$|[Tt]eam(?:Ids?|MembershipId)$/u,
+  project: /^(?:project|projectContext|projectScope|workspace)$|(?:[Pp]roject|[Ww]orkspace)(?:Ids?|Key|Ref|RefId|SourceId)$/u,
+} as const;
+
+function declaresInputPath(schema: JsonSchemaObject, path: readonly string[]): boolean {
+  const [field, ...rest] = path;
+  if (field === undefined) return true;
+  if (isSchema(schema.items) && declaresInputPath(schema.items, path)) return true;
+  return objectAlternatives(schema).some(arm => {
+    const child = isSchema(arm.properties) && Object.hasOwn(arm.properties, field) ? arm.properties[field] : undefined;
+    return isSchema(child) && declaresInputPath(child, rest);
+  });
+}
+
+/** Read local kinds in the Action's input grammar, including declared fields inside structured inputs. */
+export function readActionInputLocalKinds(spec: ActionSpec | undefined) {
+  const authorInputSchema = spec?.clientActionDomainInputSchema ?? spec?.inputSchema;
+  const schema = authorInputSchema && zodSchemaToJsonSchemaObject(authorInputSchema, { unrepresentable: 'any' });
+  const confidential = spec ? readActionSecretInputPaths(spec, {}, { includeInactive: true }).map(path => path.split('.')) : [];
+  return {
+    schema,
+    isSessionTarget: (path: readonly string[]) => spec?.sessionTarget?.field === path.join('.'),
+    read(fullPath: readonly string[]): keyof typeof localInputKinds | undefined {
+      if (confidential.some(path => matchesConfidentialInputPath(path, fullPath))) return 'credential';
+      const path = fullPath.filter(segment => segment !== '[]' && !/^\d+$/u.test(segment));
+      const field = path.at(-1);
+      if (!field) return undefined;
+      const key = path.join('.');
+      if (spec?.sessionTarget?.field === key) return 'session';
+      if (path.length > 1 && (!schema || !declaresInputPath(schema, path))
+        && !spec?.inputHints?.fields.some(hint => hint.path === key || hint.path === fullPath.join('.'))) return undefined;
+      // These schemas already scope their paths to the recipient workspace or Widget input.
+      if (key === 'path' && (spec?.id === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 || spec?.id === ARTIFACT_EXPORT_ACTION_ID_V1)) return undefined;
+      if (key === 'paths' && WIDGET_INSTANCE_ACTION_IDS_V1.some(id => id === spec?.id)) return undefined;
+      return (Object.keys(localInputKinds) as (keyof typeof localInputKinds)[]).find(kind => localInputKinds[kind].test(field));
+    },
+  };
+}
 
 function isSchema(value: unknown): value is JsonSchemaObject {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -22,7 +72,8 @@ function fieldTitle(path: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-function fieldPresentation(schema: JsonSchemaObject): Pick<ActionInputFieldHint, 'widget' | 'options' | 'listSeparator'> {
+function fieldPresentation(position: JsonSchemaObject, root: JsonSchemaObject): Pick<ActionInputFieldHint, 'widget' | 'options' | 'listSeparator'> {
+  const schema = dereferenceSchemaNode(position, root, 'bare');
   // Composable literal unions declare the same choices as a string enum.
   const alternatives = schema.anyOf ?? schema.oneOf;
   if (!schema.$ref && !schema.allOf && Array.isArray(alternatives) && alternatives.length > 0
@@ -41,8 +92,10 @@ function fieldPresentation(schema: JsonSchemaObject): Pick<ActionInputFieldHint,
     case 'number': return { widget: 'number' };
     case 'integer': return { widget: 'integer' };
     case 'array': {
-      if (!isSchema(schema.items) || schema.items.type !== 'string') return { widget: 'json' };
-      const item = fieldPresentation(schema.items);
+      if (!isSchema(schema.items)) return { widget: 'json' };
+      const itemSchema = dereferenceSchemaNode(schema.items, root, 'bare');
+      if (itemSchema.type !== 'string') return { widget: 'json' };
+      const item = fieldPresentation(itemSchema, root);
       return item.widget === 'select' ? { widget: 'multiselect', options: item.options }
         : item.widget === 'text' || item.widget === 'url' ? { widget: 'text_list', listSeparator: 'newline' } : { widget: 'json' };
     }
@@ -95,7 +148,7 @@ export function deriveActionInputHints(
             ...fields[authoredIndex],
             path,
             title: fields[authoredIndex]?.title ?? fieldTitle(key),
-            widget: fields[authoredIndex]?.widget ?? fieldPresentation(property).widget,
+            widget: fields[authoredIndex]?.widget ?? fieldPresentation(property, schema).widget,
             defaultValue: required ? fixed.data : undefined,
             // Keep the schema's fixed value available to draft seeding and out of every form state.
             visibleWhen: { op: 'and', all: [truthy, { op: 'not', predicate: truthy }] },
@@ -117,7 +170,7 @@ export function deriveActionInputHints(
         path,
         title: typeof property.title === 'string' && property.title.trim() ? property.title : fieldTitle(key),
         ...(typeof property.description === 'string' && property.description.trim() ? { description: property.description } : {}),
-        ...(alternatives.length > 1 ? { widget: 'json' as const } : fieldPresentation(property)),
+        ...(alternatives.length > 1 ? { widget: 'json' as const } : fieldPresentation(property, schema)),
         ...(required ? { required: true } : {}),
       });
     }

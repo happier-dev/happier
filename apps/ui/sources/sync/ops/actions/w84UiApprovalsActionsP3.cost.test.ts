@@ -27,6 +27,7 @@ import { loadSyncSingletonForTests } from "@/dev/testkit/harness/syncSingletonLo
 import { resolveServerProfileScopeIdForIdentifier } from "@/sync/domains/server/serverProfiles";
 import { storage } from "@/sync/domains/state/storage";
 import * as currentAuthModule from "@/auth/context/currentAuth";
+import { TokenStorage } from "@/auth/storage/tokenStorage";
 import * as connectedAccountDaemonModule from "@/sync/ops/connectedAccounts/connectedAccountDaemon";
 import * as deleteCurrentAccountModule from "@/sync/api/account/deleteCurrentAccount";
 import * as presentFirstKeyModule from "@/components/account/presentFirstKeyCredentialLifecycle";
@@ -340,6 +341,9 @@ describe("W84 UI Approvals & Actions P3 cost contracts", () => {
       },
     });
 
+    // Device credential store boundary: deletion records native erasure under the Home's stored keys, which this
+    // harness does not seed (the shared test platform is not web). The deletion lifecycle above it stays real.
+    vi.spyOn(TokenStorage, "rememberNativeConfirmedAccountErasure").mockResolvedValue();
     vi.spyOn(currentAuthModule, "getCurrentAuth").mockReturnValue({
       logout: async (opts?: { beforeMutation?: () => Promise<void> }) => { await opts?.beforeMutation?.(); return { kind: "completed" }; },
     } as never);
@@ -351,7 +355,8 @@ describe("W84 UI Approvals & Actions P3 cost contracts", () => {
     vi.spyOn(openProgressModule, "openAccountDeletionProgress").mockReturnValue({ pending: () => {}, update: () => {}, close: () => {} } as never);
     vi.spyOn(deleteCurrentAccountModule, "deleteCurrentAccount").mockResolvedValue({
       status: "deleted",
-    } as never);
+      unconfirmedExternalSteps: [],
+    });
     vi.spyOn(connectedAccountDaemonModule, "runConnectedAccountControlCommand").mockImplementation(async (params) => {
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
@@ -371,7 +376,7 @@ describe("W84 UI Approvals & Actions P3 cost contracts", () => {
           accountLifetime: { serverId: "srv-w84-del", accountId: "acc-w84-del", scope: { serverId: "srv-w84-del", accountId: "acc-w84-del" }, isCurrent: () => true },
           assertCurrent: () => {},
           request: async (path: string) => {
-            if (path === ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1) {
+            if (path.startsWith(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1)) {
               return Response.json({
                 sharedEnvironments: [],
                 erasureBlocked: false,
@@ -403,7 +408,7 @@ describe("W84 UI Approvals & Actions P3 cost contracts", () => {
         } as never,
       });
 
-      expect(res).toMatchObject({ ok: true, result: { status: "deleted" } });
+      expect(res).toMatchObject({ ok: true, result: { status: "deleted", unconfirmedExternalSteps: [] } });
       expect(revokedAccounts.size).toBe(M);
       // BEFORE: sequential across M=6 OAuth accounts (maxInFlight = 1). AFTER: concurrent (maxInFlight = 6).
       expect(maxInFlight).toBe(M);

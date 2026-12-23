@@ -43,6 +43,7 @@ import { WorkflowEventCarries, WorkflowPluginEventAutomateButton, useWorkflowEve
 import type { WorkflowEventPresentation } from './useWorkflowEventPresentation';
 import { createWorkflowEventRoute } from '../workflowsRoutes';
 import { WorkflowEventStartedRuns } from './WorkflowEventStartedRuns';
+import { useSelectedWorkflowEventSourceTitle } from './useWorkflowEventSourceTitles';
 import {
   WorkflowEventsFilters,
   WorkflowEventsListening,
@@ -242,7 +243,8 @@ type LiveEventProps = Readonly<{
 
 /** The expanded row's body: what the event carries (the Session it can match), then its actions unless a bar has them. */
 const LiveEventBody = React.memo(function LiveEventBody(props: LiveEventProps & Readonly<{ barred: boolean; condition?: React.ReactNode }>) {
-  const presentation = useWorkflowEventPresentation(props.fact, props.scope, props.retainedRuns, props.active, true);
+  const sourceTitle = useSelectedWorkflowEventSourceTitle(props.fact, props.retainedRuns, props.scope, props.active);
+  const presentation = useWorkflowEventPresentation(props.fact, props.scope, props.retainedRuns, props.active, true, null, sourceTitle);
   const match = useWorkflowEventMatch(presentation, props.scope, props.picked);
   if (presentation === null) return null;
   const automatable = props.active && (presentation.fact.kind === 'pluginEvent' || readWorkflowEventDraftIntent(presentation.fact) !== null);
@@ -280,7 +282,7 @@ const LiveEventBar = React.memo(function LiveEventBar(props: LiveEventProps) {
   return <LiveEventActions {...props} presentation={presentation} match={match} bar />;
 });
 
-/** What Add brings, Add to this workflow, and ⋯ (New workflow from this, Automate this…, Open in Events, Open …). */
+/** Add to this workflow and the Event's other actions. */
 function LiveEventActions(props: LiveEventProps & Readonly<{
   presentation: WorkflowEventPresentation;
   match: WorkflowEventMatchState;
@@ -311,7 +313,6 @@ function LiveEventActions(props: LiveEventProps & Readonly<{
   const addsLine = canAdd ? props.match.addsLine : null;
   // One primary in the pane (Add to this workflow); the rest of what the event allows waits behind its ⋯ (S2).
   const menu: WorkflowEventMenuItem[] = [
-    ...(intents.make === null ? [] : [{ id: 'make', title: t('workflows.events.newWorkflowFromThis'), run: intents.make }]),
     ...(intents.open === null ? [] : [{ id: 'automate', title: t('workflows.events.automate'), run: intents.open }]),
     { id: 'events', title: t('workflows.events.openInEvents'), run: () => router.push(createWorkflowEventRoute(eventKey) as never) },
     ...(open === null ? [] : [{ id: 'open', title: open.label, run: () => router.push(open.href as never) }]),

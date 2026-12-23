@@ -47,31 +47,38 @@ describe('Direct Home address outcome', () => {
             />,
         );
 
+        // Each failed probe first inspects Tailscale without installing or signing in; only a confirmed
+        // missing sign-in offers setup. Answer each task once the real runner subscribes to it.
+        const answer = async (taskNumber: number, error?: { code: string; message: string }) => {
+            const taskId = `personal-home-task-${taskNumber}`;
+            await vi.waitFor(() => expect(manual.bridge.subscribe).toHaveBeenCalledWith(taskId, expect.anything()));
+            await act(async () => manual.emitResult(taskId, error
+                ? { protocolVersion: 1, taskId, ok: false, error }
+                : { protocolVersion: 1, taskId, ok: true, data: {} }));
+        };
+        const signInRequired = { code: 'tailscale_login_required', message: 'Sign in to Tailscale' };
+        const setupPolicies = () => manual.bridge.start.mock.calls.map(([spec]) => spec.params);
+
         await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.home-connect')?.props.accessibilityState?.disabled).toBe(false));
-        await screen.pressByTestIdAsync('already-use-happier.home-connect');
+        // Connect settles only after the inspection answers, so it is pressed without awaiting it.
+        const connecting = screen.pressByTestIdAsync('already-use-happier.home-connect');
+        await answer(1, signInRequired);
+        await connecting;
         await vi.waitFor(() => expect(screen.findByTestId('server-settings-add-remediation-action-prepare_tailscale')).not.toBeNull());
         await screen.pressByTestIdAsync('server-settings-add-remediation-action-prepare_tailscale');
-        await vi.waitFor(() => expect(manual.bridge.subscribe).toHaveBeenCalled());
-        await act(async () => {
-            manual.emitResult('personal-home-task-1', {
-                protocolVersion: 1,
-                taskId: 'personal-home-task-1',
-                ok: true,
-                data: {},
-            });
-        });
+        await answer(2);
         await vi.waitFor(() => expect(network.fetch.mock.calls.filter(([url]) => String(url).endsWith('/health'))).toHaveLength(2));
+        await answer(3, signInRequired);
 
+        await vi.waitFor(() => expect(screen.findByTestId('server-settings-add-remediation-action-prepare_tailscale')).not.toBeNull());
         await screen.pressByTestIdAsync('server-settings-add-remediation-action-prepare_tailscale');
-        await vi.waitFor(() => expect(manual.bridge.start).toHaveBeenCalledTimes(2));
-        await act(async () => {
-            manual.emitResult('personal-home-task-2', {
-                protocolVersion: 1,
-                taskId: 'personal-home-task-2',
-                ok: false,
-                error: { code: 'TEST_FAILURE', message: 'Tailscale sign-in was declined' },
-            });
-        });
+        await answer(4, { code: 'TEST_FAILURE', message: 'Tailscale sign-in was declined' });
+        expect(setupPolicies()).toEqual([
+            expect.objectContaining({ installPolicy: 'skip', loginPolicy: 'skip' }),
+            expect.objectContaining({ installPolicy: 'installIfMissing', loginPolicy: 'interactive' }),
+            expect.objectContaining({ installPolicy: 'skip', loginPolicy: 'skip' }),
+            expect.objectContaining({ installPolicy: 'installIfMissing', loginPolicy: 'interactive' }),
+        ]);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Tailscale sign-in was declined'));
         await screen.unmount();
     });
@@ -94,6 +101,44 @@ describe('Direct Home address outcome', () => {
         });
         expect(onHomeConnected).not.toHaveBeenCalled();
         await screen.unmount();
+    });
+
+    it('only supersedes Connect when the edited transport origin changes', async () => {
+        let signal: AbortSignal | null | undefined;
+        let finishFeatures!: (response: Response) => void;
+        const pendingFeatures = new Promise<Response>(resolve => { finishFeatures = resolve; });
+        network.fetch.mockImplementation(async (url: RequestInfo | URL, init?: RequestInit) => {
+            if (String(url).endsWith('/health')) return new Response('{}', { status: 200 });
+            if (String(url).endsWith('/v1/features')) {
+                signal = init?.signal;
+                return pendingFeatures;
+            }
+            throw new Error(`Unexpected request: ${String(url)}`);
+        });
+        const onHomeConnected = vi.fn();
+        const screen = await renderScreen(<DirectHomePathPane
+            initialAddress="https://changing-home.example.test"
+            onHomeConnected={onHomeConnected}
+            onLeave={() => {}}
+        />);
+        try {
+            await screen.pressByTestIdAsync('already-use-happier.home-connect');
+            await vi.waitFor(() => expect(signal?.aborted).toBe(false));
+
+            await act(async () => screen.changeTextByTestId(
+                'already-use-happier.home-address', 'https://changing-home.example.test:443/path',
+            ));
+            expect(signal?.aborted).toBe(false);
+
+            await act(async () => screen.changeTextByTestId(
+                'already-use-happier.home-address', 'https://changing-home.example.test:8443/path',
+            ));
+            expect(signal?.aborted).toBe(true);
+        } finally {
+            finishFeatures(new Response(null, { status: 404 }));
+            await screen.unmount();
+        }
+        expect(onHomeConnected).not.toHaveBeenCalled();
     });
 
     it('connects a Directory-capable Home with disabled sign-in delegation', async () => {

@@ -19,10 +19,6 @@ import type { prepareAdmittedExternalActionHandoffCarrier } from '@/api/external
 import {
   requestDirectPeerTransferToFile,
 } from '../../../machines/transfer/directPeerTransport';
-import {
-  type MachineTransferChannel,
-  requestServerRoutedTransferToFile,
-} from '../../../machines/transfer/serverRoutedTransport';
 import { createFileTransferPayloadSource, resolveTransferPayloadSizeBytes, resolveTransferPayloadManifestHash } from '../../../machines/transfer/transferPayloadSource';
 import {
   buildSessionHandoffAgentBundleTransferId,
@@ -50,15 +46,13 @@ export function handoffTransportUnavailable(): Error {
 
 export async function acquireHandoffPayloadTransport(input: Readonly<{
   request: SessionHandoffPrepareTargetRequest;
-  machineTransferChannel?: MachineTransferChannel;
   transferTimeoutMs?: number;
   signal?: AbortSignal;
   openCarrier(request: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'file_transfer' }>): Promise<FiniteTransferMachineTunnel>;
   prepare(carrierPublicKey: string): ReturnType<typeof prepareAdmittedExternalActionHandoffCarrier>;
 }>): Promise<HandoffPayloadTransport> {
-  const { request, machineTransferChannel, transferTimeoutMs, signal } = input;
+  const { request, transferTimeoutMs, signal } = input;
   const format = selectTransferEnvelopeFormat();
-  let admission: Awaited<ReturnType<typeof input.prepare>> | undefined;
   const invalidExport = (message: string) => Object.assign(new Error(message), { code: 'handoff_admission_mismatch' });
   let prepared: ReturnType<typeof parsePreparedDirectTransferExport> | undefined;
   try {
@@ -66,7 +60,7 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
       flow: 'file_transfer', sourceMachineId: request.targetMachineId, targetMachineId: request.sourceMachineId,
       ...(signal ? { signal } : {}),
       prepareAdmittedFiniteTransfer: async publicKey => {
-        admission = await input.prepare(publicKey);
+        const admission = await input.prepare(publicKey);
         if (admission.kind === 'unavailable') return undefined;
         prepared = parsePreparedDirectTransferExport({
           raw: admission.prepared, expectedTransferId: buildSessionHandoffAgentBundleTransferId(request.handoffId),
@@ -119,18 +113,7 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
     signal?.throwIfAborted();
     const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
     if (code !== MACHINE_CARRIER_UNAVAILABLE_CODE && code !== 'transport' && code !== 'transport_timeout' && code !== 'transport_closed' && code !== 'unavailable') throw error;
-    if (format !== 'chunk_envelope_v1' || admission?.allowServerRelay !== true || !machineTransferChannel) {
-      throw handoffTransportUnavailable();
-    }
-    return {
-      strategy: 'server_routed_stream',
-      requestPayload: payload => requestServerRoutedTransferToFile({
-        ...payload, sourceMachineId: request.sourceMachineId, machineTransferChannel,
-        ...(transferTimeoutMs === undefined ? {} : { timeoutMs: transferTimeoutMs,
-          openBody: { t: 'session_handoff_prepare_v1', timeoutMs: transferTimeoutMs } }),
-      }),
-      release: async () => {},
-    };
+    throw handoffTransportUnavailable();
   }
 }
 

@@ -19,6 +19,7 @@ import { useBoardMembership } from '@/components/boards/model/useBoardContent';
 import { createWorkflowRunSummaryFixture, createWorkflowRunRecentSummaryFixture as recent } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import type { WorkflowRunStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { CollectionProps } from '@happier-dev/plugin-ui';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { WorkflowRunCollectionRow } from '../library/useWorkflowRunCollection';
 import { configureSessionDraftRepository, resetSessionDraftRepositoryForTests, writeNewSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { WorkflowsRunsRoute } from '@/app/(app)/workflows/runs/index';
@@ -285,6 +286,16 @@ describe('WorkflowsColumn', () => {
             expect(screen.findHostByTestId('workflows-column:view:events')?.props.accessibilityState).toMatchObject({ selected: true });
             await pressView(screen, 'definitions');
             expect(routerPush).toHaveBeenCalledWith('/workflows');
+        } finally { await screen.unmount(); }
+    });
+    it('titles the column Events while it lists events (bxw Scene 2 `events-event`)', async () => {
+        routeState.pathname = '/workflows/events/observed-session';
+        const screen = await renderScreen(<WorkflowsColumn surface="plane" />, { wrapper: TestAuth });
+        try {
+            const texts = () => screen.tree.root.findAll((node) => typeof node.type === 'string' && typeof node.props.children === 'string')
+                .map((node) => node.props.children as string);
+            expect(texts()).toContain('workflows.tabs.events');
+            expect(texts()).not.toContain('workflows.title');
         } finally { await screen.unmount(); }
     });
     it('opens the page form on its name, with the Definitions and Runs switch under it in both views (FIN-DESIGN-REVIEW L6)', async () => {
@@ -718,6 +729,36 @@ describe('WorkflowsColumn', () => {
             expect(rowText).toContain(new Intl.DateTimeFormat('en', { timeStyle: 'short' }).format(Date.parse(queued.createdAt)));
             expect(screen.findHostByTestId(`${testID}:waiting`)).not.toBeNull();
             expect(String(screen.findHostByTestId(testID)!.props.accessibilityLabel)).toContain('workflows.runState.queued');
+        } finally {
+            await screen.unmount();
+        }
+    });
+    it.each([1, 2, 3] as const)('speaks the quiet Workflow outcome once at Lines %i', async (lines) => {
+        answerLists();
+        const answer = executeMock.getMockImplementation()!;
+        const skippedSummary = 'No changed checks';
+        const quiet = createWorkflowRunSummaryFixture({
+            id: 'quiet-column-run', state: 'skipped', ownerAccountId: 'account-a',
+            skippedReason: 'no_work', skippedSummary,
+        });
+        executeMock.mockImplementation(async (actionId: string, input: Record<string, unknown>) =>
+            actionId === 'workflow.run.list'
+                ? { ok: true, result: { runs: [quiet], metadataByRunId: {
+                    [quiet.id]: { kind: 'available', value: { title: 'Check the queue' } },
+                } } }
+                : answer(actionId, input));
+        const { settings } = storage.getState();
+        storage.setState({ settings: { ...settings, collectionDisplayPreferencesV1: {
+            ...settings.collectionDisplayPreferencesV1, workflowRun: { lines },
+        } } });
+        const screen = await renderScreen(<WorkflowsColumn />, { wrapper: TestAuth });
+        try {
+            await pressView(screen, 'runs');
+            const testID = `workflows-column:runs:row:${quiet.id}`;
+            await vi.waitFor(() => expect(screen.findHostByTestId(testID)).not.toBeNull());
+            const label = String(screen.findHostByTestId(testID)!.props.accessibilityLabel);
+            expect(label).toContain('Check the queue');
+            expect(label.split(skippedSummary)).toHaveLength(2);
         } finally {
             await screen.unmount();
         }
@@ -1344,7 +1385,8 @@ describe('WorkflowsColumn', () => {
         const { collectionSpaceSettingRefs } = await import('@/components/settings/session/collectionSpaceSettings');
         const { HostCollection } = await import('@happier-dev/plugin-ui');
         const otherMachine = 'machine-2';
-        answerLists({ ...waiting, machineId: otherMachine, where: null });
+        const releaseAutomationId = 'release-automation';
+        answerLists({ ...waiting, origin: { kind: 'automation', automationId: releaseAutomationId }, machineId: otherMachine, where: null });
         const allRuns = createDefaultCollectionSpaceV1('workflowRun');
         const results = { include: ['succeeded' as const], exclude: [] };
         const saved = { ...allRuns, id: 'succeeded', name: 'Succeeded runs', filter: { results } };
@@ -1380,6 +1422,14 @@ describe('WorkflowsColumn', () => {
             const row = section?.items.find(candidate => candidate.key === waiting.id);
             expect(row).toBeDefined();
             expect(section?.group).toMatchObject({ key: row![grouping].key, title: row![grouping].title });
+            if (grouping === 'workflow') {
+                expect(section?.group).toMatchObject({ key: releaseAutomationId, title: 'Prepare the release' });
+                expect(section?.items.map(item => item.key)).toEqual([waiting.id]);
+                const runningSection = model?.sections.find(candidate => candidate.items.some(item => item.key === running.id));
+                expect(runningSection?.group).toMatchObject({ title: 'Fix a failing test' });
+            } else {
+                expect(section?.items.map(item => item.key)).toContain(running.id);
+            }
         }
         await act(async () => { screen.pressByTestId('workflow-runs:view'); });
 
@@ -2017,7 +2067,7 @@ describe('WorkflowsColumn', () => {
         });
     });
 
-    it('lists the built-ins as the column\'s own navigation rows, leaving their controls to the built-in page', async () => {
+    it('lists built-ins with column-sized marks and leaves their controls to the built-in page', async () => {
         answerLists();
         const screen = await renderScreen(<WorkflowsColumn />, { wrapper: TestAuth });
         await act(async () => { await Promise.resolve(); await Promise.resolve(); });
@@ -2028,10 +2078,10 @@ describe('WorkflowsColumn', () => {
             expect(screen.findAllHostsByTestId(`workflow-builtins:${entry.id}:run`)).toHaveLength(0);
             expect(screen.findAllHostsByTestId(`workflow-builtins:${entry.id}:session`)).toHaveLength(0);
             const mark = screen.findAll(node => node.props.testID === `workflows-column:builtin:${entry.id}`)[0]!;
-            const marks = mark.findAll(node => typeof node.props.name === 'string').map(node => node.props.name);
             // Each built-in names its own mark (owner 2026-11-12); the host draws it as that glyph.
             const expectedMark = entry.icon === 'scan-search' ? 'magnifying-glass' : entry.icon;
-            expect(marks).toContain(expectedMark);
+            const glyph = mark.findAll(node => node.props.name === expectedMark)[0];
+            expect(glyph?.props.size, entry.id).toBe(HAPPIER_COLLECTION_LIST_METRICS.rowGlyph);
             await screen.pressByTestIdAsync(`workflows-column:builtin:${entry.id}`);
             expect(routerPush).toHaveBeenLastCalledWith(createWorkflowDefinitionRoute(entry.id));
         }

@@ -1,5 +1,6 @@
 import type { AccountEncryptionMigrateExternalAuthProof, AccountEncryptionMigrateExternalAuthBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 
+import { buildHomeLoginEligibilityEnv, readHomeConfigSnapshotInTx } from "@/app/home/settings/homeSettings";
 import type { Tx } from "@/storage/inTx";
 import {
     consumeAccountEncryptionFirstKeyStepUpPendingInTx,
@@ -10,9 +11,22 @@ import {
     consumeMtlsFirstKeyStepUpClaimInTx,
     consumeMtlsPasswordEnrollmentStepUpClaimInTx,
 } from "./providers/mtls/mtlsClaimCode";
-import {
-    isEffectiveHomeAuthMethodActionEnabledInTx,
-} from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { isEffectiveHomeAuthMethodActionEnabledInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { readSignInPolicyGeneration } from "@/app/auth/signInPolicyGeneration";
+
+async function readCurrentMtlsStepUpPolicyInTx(tx: Tx) {
+    const generation = readSignInPolicyGeneration();
+    const snapshot = await readHomeConfigSnapshotInTx(tx);
+    const env = buildHomeLoginEligibilityEnv(snapshot, generation);
+    const methodCurrent = await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
+        env,
+        homeGovernancePolicy: snapshot.homeGovernancePolicy,
+        methodId: "mtls",
+        actionId: "login",
+        mode: "keyless",
+    });
+    return { env, methodCurrent };
+}
 
 export async function consumeAccountEncryptionFirstKeyExternalAuthProofInTx(
     tx: Tx,
@@ -25,13 +39,7 @@ export async function consumeAccountEncryptionFirstKeyExternalAuthProofInTx(
     }>,
 ): Promise<AccountEncryptionFirstKeyStepUpConsumeResult> {
     if (params.externalAuthProof.provider === "mtls") {
-        const methodCurrent =
-            await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
-                env: process.env,
-                methodId: "mtls",
-                actionId: "login",
-                mode: "keyless",
-            });
+        const { env, methodCurrent } = await readCurrentMtlsStepUpPolicyInTx(tx);
         return await consumeMtlsFirstKeyStepUpClaimInTx(
             tx,
             {
@@ -40,6 +48,7 @@ export async function consumeAccountEncryptionFirstKeyExternalAuthProofInTx(
                 proof: params.externalAuthProof.proof,
                 requestDigest: params.requestDigest,
                 methodCurrent,
+                env,
             },
         );
     }
@@ -64,19 +73,14 @@ export async function consumeAccountPasswordEnrollmentExternalAuthProofInTx(
     }>,
 ): Promise<AccountEncryptionFirstKeyStepUpConsumeResult> {
     if (params.externalAuthProof.provider === "mtls") {
-        const methodCurrent =
-            await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
-                env: process.env,
-                methodId: "mtls",
-                actionId: "login",
-                mode: "keyless",
-            });
+        const { env, methodCurrent } = await readCurrentMtlsStepUpPolicyInTx(tx);
         return await consumeMtlsPasswordEnrollmentStepUpClaimInTx(tx, {
             accountId: params.accountId,
             pending: params.externalAuthProof.pending,
             proof: params.externalAuthProof.proof,
             requestDigest: params.requestDigest,
             methodCurrent,
+            env,
         });
     }
     return await consumeAccountPasswordEnrollmentStepUpPendingInTx(tx, {

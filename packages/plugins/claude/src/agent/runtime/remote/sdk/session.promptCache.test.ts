@@ -28,6 +28,8 @@ describe('Claude SDK live prompt cache evidence', () => {
     const assistant = (id: string, long = true, extra = {}) => exec.emit({ type: 'assistant', uuid: `row-${usage.length}`,
       session_id: 'native-cache', message: { id, role: 'assistant', content: [], model: 'claude-sonnet-4-6',
         usage: { input_tokens: 10, output_tokens: 2, cache_creation_input_tokens: 30,
+          // Older Claude Code versions leave the thinking part out.
+          ...(long ? { output_tokens_details: { thinking_tokens: 1 } } : {}),
           cache_creation: { ephemeral_1h_input_tokens: long ? 20 : 0, ephemeral_5m_input_tokens: long ? 10 : 30 } } }, ...extra });
     try {
       operations.beginProviderTurn('turn-cache');
@@ -52,6 +54,8 @@ describe('Claude SDK live prompt cache evidence', () => {
         undefined, undefined, { lastUseAtMs: 1_000 },
       ]);
       expect(usage[1]?.tokens.cacheWrite).toBe(30);
+      expect([usage[1], usage[6]].map(event => [event?.accounting?.outputIncludesReasoning, event?.accounting?.longCacheWriteTokens, event?.tokens.output, event?.tokens.reasoning]))
+        .toEqual([[true, 20, 2, 1], [true, undefined, 2, null]]);
       await exec.emit({ type: 'result', subtype: 'success', is_error: false, session_id: 'native-cache',
         usage: { input_tokens: 10, output_tokens: 2, cache_creation_input_tokens: 30 },
         modelUsage: { 'claude-sonnet-4-6': { inputTokens: 10, outputTokens: 2,

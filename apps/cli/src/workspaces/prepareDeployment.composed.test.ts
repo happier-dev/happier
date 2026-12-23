@@ -666,9 +666,9 @@ function sessionCallerRegression() {
         const { buildSessionSpawnNewArgs } = await import('@happier-dev/protocol/actions/executor/sessionSpawn');
         const { completeSpawnActionResult } = await import('@happier-dev/protocol/actions/executor/resultProjection');
         const deniedContext = { ...context, ...custody.ingress, machineAdmission: undefined, verifyMachineAdmissionCurrent: undefined };
-        const args = buildSessionSpawnNewArgs(spawn, deniedContext);
-        if (!args || !custody.receiver.sessionSpawnNew) throw new Error('Missing reviewed Session receiver arguments');
-        const refusal = completeSpawnActionResult(await custody.receiver.sessionSpawnNew({ ...args, admittedInput: spawn }));
+        const prepared = buildSessionSpawnNewArgs(spawn, deniedContext);
+        if (!prepared.ok || !custody.receiver.sessionSpawnNew) throw new Error('Missing reviewed Session receiver arguments');
+        const refusal = completeSpawnActionResult(await custody.receiver.sessionSpawnNew({ ...prepared.args, admittedInput: spawn }));
         expect(refusal).toMatchObject({ ok: false, errorCode: 'permission_denied', effectAttempted: false,
           details: { reason: 'machine_admission_missing' } });
         return { ok: true as const, result: {} };

@@ -1,8 +1,8 @@
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { readSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import type { AgentExecutionRunEvent, AgentExecutionRunOpenRequest, AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
-import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
-import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import type { PluginProcessOutput } from '@happier-dev/plugin-sdk/exec';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
+import type { PluginProcessOutput, PluginProcessObservedTermination } from '@happier-dev/plugin-sdk/exec';
 import { describe, expect, it, vi } from 'vitest';
 
 import { activate } from './activate.js';
@@ -11,20 +11,6 @@ import { PLUGIN_MANIFEST } from './manifest.js';
 const finding = { type: 'finding', severity: 'major', fileName: 'src/auth.ts', startLine: 10, endLine: 12,
   title: 'Validate redirect', comment: 'An unchecked redirect allows an attacker-controlled destination.', codegenInstructions: 'Check the redirect against the allowlist.' };
 const complete = { type: 'complete', status: 'review_completed', outcome: 'completed', findings: 0 };
-
-function checkoutSnapshot(headOid: string): PluginActionResultById['scm.status.snapshot'] {
-  return { success: true, snapshot: {
-    projectKey: '/workspace', fetchedAt: 1,
-    repo: { isRepo: true, rootPath: '/workspace', backendId: 'git', mode: '.git', worktrees: [], remotes: [] },
-    capabilities: { capabilityScope: 'local-backend', readStatus: true, readDiffFile: true, readDiffCommit: true, readLog: true,
-      writeInclude: false, writeExclude: false, writeCommit: false, writeCommitPathSelection: false,
-      writeCommitLineSelection: false, writeBackout: false, writeRemoteFetch: false, writeRemotePull: false,
-      writeRemotePush: false, worktreeCreate: false, changeSetModel: 'index', supportedDiffAreas: ['both'] },
-    branch: { head: 'feature', headOid, upstream: 'origin/main', ahead: 1, behind: 0, detached: false },
-    hasConflicts: false, entries: [], totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0,
-      includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
-  } };
-}
 
 function request(options: Record<string, unknown> = {}, scope: Record<string, unknown> = {}, engineId = 'coderabbit'): Extract<AgentExecutionRunOpenRequest, { kind: 'create' }> {
   return { kind: 'create', runId: 'run-1', cwd: '/workspace',
@@ -40,7 +26,7 @@ function request(options: Record<string, unknown> = {}, scope: Record<string, un
   };
 }
 
-async function runFixture(params: { assertSingleShot?: boolean; scmFailure?: PluginError; cleanupFailure?: boolean; launchEnvironment?: AgentExecutionRunOpenRequest['launchEnvironment']; records: readonly unknown[]; engineId?: string; exitCode?: number; options?: Record<string, unknown>; scope?: Record<string, unknown>; cancel?: boolean; cancelPreflight?: 'reject' | 'result'; raw?: string; changeType?: 'committed' | 'uncommitted'; checkout?: PluginActionResultById['scm.status.snapshot'] }) {
+async function runFixture(params: { assertSingleShot?: boolean; processFailure?: Extract<PluginProcessObservedTermination, { kind: 'failed' }>['diagnostic']; cleanupFailure?: boolean; launchEnvironment?: AgentExecutionRunOpenRequest['launchEnvironment']; records: readonly unknown[]; engineId?: string; exitCode?: number; options?: Record<string, unknown>; scope?: Record<string, unknown>; cancel?: boolean; raw?: string; changeType?: 'committed' | 'uncommitted' }) {
   const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
   const factory = activation.registration('agents', 'coderabbit')?.factory;
   if (!factory) throw new Error('Expected CodeRabbit factory');
@@ -49,8 +35,6 @@ async function runFixture(params: { assertSingleShot?: boolean; scmFailure?: Plu
   const bytes = new TextEncoder().encode(text);
   let listener: ((chunk: PluginProcessOutput) => void) | undefined;
   let processSignal: AbortSignal | undefined;
-  let enterPreflight = () => {};
-  const preflightEntered = new Promise<void>(resolve => { enterPreflight = resolve; });
   let finishReview = () => {};
   const activeReview = new Promise<void>(resolve => { finishReview = resolve; });
   const spawn: PluginServices['exec']['spawn'] = vi.fn(async (_request, options) => {
@@ -70,7 +54,8 @@ async function runFixture(params: { assertSingleShot?: boolean; scmFailure?: Plu
         for (let offset = 0; offset < bytes.length; offset++) listener?.({ sequence: offset, stream: 'stdout', data: bytes.slice(offset, offset + 1) });
         return { termination: params.cancel
           ? { observed: { kind: 'signal' as const, signal: 'SIGTERM' }, requestedBy: { kind: 'abort' as const } }
-          : { observed: { kind: 'exit' as const, exitCode: params.exitCode ?? 0 }, requestedBy: { kind: 'none' as const } },
+          : { observed: params.processFailure ? { kind: 'failed' as const, diagnostic: params.processFailure }
+            : { kind: 'exit' as const, exitCode: params.exitCode ?? 0 }, requestedBy: { kind: 'none' as const } },
           stdout: bytes, stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
       },
     };
@@ -78,19 +63,7 @@ async function runFixture(params: { assertSingleShot?: boolean; scmFailure?: Plu
   // The host process service is the genuine system boundary; plugin/runtime logic stays real.
   const context = { plugin: { id: PLUGIN_MANIFEST.id, version: '0.0.0' }, contribution: { id: 'coderabbit', qualifiedId: `${PLUGIN_MANIFEST.id}/agents/coderabbit` },
     surface: 'agent', signal: new AbortController().signal, agent: { id: 'coderabbit' },
-    // SCM Actions cross the host transport boundary; the adapter's scope decision stays real.
-    services: { availability: () => ({ status: 'available' }), actions: { execute: vi.fn(async (_action: 'scm.status.snapshot', _input: unknown, options?: { signal?: AbortSignal }) => {
-      if (params.scmFailure) throw params.scmFailure;
-      if (!params.cancelPreflight) return params.checkout ?? { ...checkoutSnapshot('live-head'),
-        ...(_input && typeof _input === 'object' && 'worktreeComparison' in _input
-          ? { worktreeComparisonMatches: (_input.worktreeComparison as { id: string }).id === 'captured-current' } : {}) };
-      enterPreflight();
-      return new Promise<PluginActionResultById['scm.status.snapshot']>((resolve, reject) => {
-        const aborted = () => params.cancelPreflight === 'reject' ? reject(options?.signal?.reason) : resolve({ success: false });
-        if (options?.signal?.aborted) aborted();
-        else options?.signal?.addEventListener('abort', aborted, { once: true });
-      });
-    }) }, exec: { spawn,
+    services: { availability: () => ({ status: 'available' }), exec: { spawn,
       run: async () => ({ termination: { observed: { kind: 'exit', exitCode: params.exitCode ?? 0 }, requestedBy: { kind: 'none' } },
         stdout: bytes, stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false }),
     } },
@@ -109,7 +82,6 @@ async function runFixture(params: { assertSingleShot?: boolean; scmFailure?: Plu
       });
     } finally { finishReview(); }
   }
-  if (params.cancelPreflight) { await preflightEntered; await opened.stop(); }
   if (params.cancel) await opened.stop();
   await vi.waitFor(() => expect(['run-complete', 'run-failed', 'run-cancelled']).toContain(events.at(-1)?.kind));
   const output = events.filter(event => event.kind === 'output-delta' && event.channel === 'assistant').map(event => event.text).join('');
@@ -123,17 +95,26 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
     const result = await runFixture({ records: [complete], assertSingleShot: true });
     expect(result.events.at(-1)).toMatchObject({ kind: 'run-complete' });
   });
-  it('retains the host SCM refusal through native review preflight', async () => {
-    const failure = new PluginError({ code: 'permission_denied', message: 'The selected Role does not permit checkout reads.',
-      details: { requestId: 'coderabbit-preflight-request' } });
-    const result = await runFixture({ records: [], scmFailure: failure, scope: {
-      comparison: { id: 'captured-current', source: { kind: 'workingTree', area: 'both' },
-        endpoints: { before: 'live-head', after: 'captured-worktree' } },
-    } });
-    expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: {
-      code: failure.code, message: failure.message, details: failure.details,
-    } });
-    expect(result.spawn).not.toHaveBeenCalled();
+  const hostProcessDiagnostic = {
+    code: 'agent_isolation_unavailable',
+    severity: 'error' as const,
+    message: 'Native execution was unavailable; retry the command',
+  };
+
+  it('preserves the host process diagnostic through the finite review runtime', async () => {
+    const result = await runFixture({ records: [], processFailure: hostProcessDiagnostic });
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: hostProcessDiagnostic });
+    expect(result.output).toMatchObject({ error: { code: hostProcessDiagnostic.code }, diagnostics: [hostProcessDiagnostic] });
+  });
+
+  it('preserves the host process diagnostic beside native findings', async () => {
+    const result = await runFixture({ records: [finding, { ...complete, findings: 1 }], processFailure: hostProcessDiagnostic });
+    expect(result.events.at(-1)?.kind).toBe('run-complete');
+    expect(result.output).toMatchObject({
+      reviewOutcome: 'partial',
+      findings: [expect.objectContaining({ title: 'Validate redirect' })],
+      diagnostics: [hostProcessDiagnostic],
+    });
   });
   it('preserves native findings when process cleanup fails', async () => {
     const result = await runFixture({ cleanupFailure: true, records: [finding, { ...complete, findings: 1 }] });
@@ -153,17 +134,9 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
     expect(vi.mocked(result.spawn).mock.calls[0]?.[0].args).not.toContain('--api-key');
   });
 
-  it.each(['reject', 'result'] as const)('cancels a stopped live SCM preflight before vendor launch (%s)', async cancelPreflight => {
-    const result = await runFixture({ records: [complete], cancelPreflight, scope: {
-      comparison: { id: 'captured-current', source: { kind: 'workingTree', area: 'both' },
-        endpoints: { before: 'live-head', after: 'captured-worktree-tree' } },
-    } });
-    expect(result.events.at(-1)).toMatchObject({ kind: 'run-cancelled' });
-    expect(result.spawn).not.toHaveBeenCalled();
-  });
-
   it('reviews a captured whole working tree at the current HEAD through the ordinary native adapter', async () => {
     const result = await runFixture({ records: [complete], scope: {
+      checkout: { status: 'working_tree' },
       comparison: { id: 'captured-current', source: { kind: 'workingTree', area: 'both' },
         endpoints: { before: 'live-head', after: 'captured-worktree-tree' } },
     } });
@@ -175,6 +148,7 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
 
   it('pins the captured committed base when its head is the live checkout HEAD', async () => {
     const result = await runFixture({ records: [complete], changeType: 'committed', scope: {
+      checkout: { status: 'committed', baseOid: 'captured-base', hasTrackedChanges: true },
       baseRef: { source: 'explicit', ref: 'captured-base' },
       comparison: { id: 'captured-current', source: { kind: 'branch', base: 'main', head: 'feature' },
         endpoints: { before: 'captured-base', after: 'live-head' } },
@@ -185,27 +159,15 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
     }), expect.anything());
   });
 
-  it.each([
-    { source: { kind: 'workingTree', area: 'both' }, endpoints: { before: 'old-head', after: 'tree' } },
-    { source: { kind: 'workingTree', area: 'included' }, endpoints: { before: 'live-head', after: 'index' } },
-    { source: { kind: 'workingTree', area: 'pending' }, endpoints: { before: 'index', after: 'tree' } },
-  ])('refuses a moved HEAD or a partial working-tree scope before the vendor starts: %j', async comparison => {
-    const result = await runFixture({ records: [complete], scope: { comparison: { id: 'unsupported', ...comparison } } });
-    expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'coderabbit_scope_unsupported' } });
-    expect(result.spawn).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { comparison: { id: 'captured-1', source: { kind: 'branch', base: 'main', head: 'feature' }, endpoints: { before: 'old-base', after: 'old-head' } } },
-    { revisionRange: { kind: 'revisionRange', baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40) } },
-  ])('refuses captured endpoints before starting an ambient worktree review: %j', async scope => {
-    const result = await runFixture({ records: [complete], scope, changeType: 'committed' });
+  it('refuses a checkout mismatch before the vendor starts', async () => {
+    const result = await runFixture({ records: [complete], scope: { checkout: { status: 'mismatch' },
+      revisionRange: { kind: 'revisionRange', baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40) } } });
     expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'coderabbit_scope_unsupported' } });
     expect(result.spawn).not.toHaveBeenCalled();
   });
 
   it('returns a visible unsupported-scope refusal when live checkout facts are unavailable', async () => {
-    const result = await runFixture({ records: [complete], checkout: { success: false }, scope: {
+    const result = await runFixture({ records: [complete], scope: {
       comparison: { id: 'captured-current', source: { kind: 'workingTree' },
         endpoints: { before: 'live-head', after: 'tree' } },
     } });
@@ -264,6 +226,48 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
     expect(result.output).toMatchObject({ reviewOutcome: 'failed', findings: [] });
     expect(result.output.overviewMarkdown).toContain('quota');
     expect(result.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  // CodeRabbit 0.9.5 agent-mode events (research-closed-source-agent-limits.md Agent 11 §2-3).
+  it('reports the on-demand credits prompt the CLI emits instead of an error', async () => {
+    const result = await runFixture({ records: [{ type: 'action_required', status: 'awaiting_confirmation',
+      action: 'rerun_with_use_credits', command: 'coderabbit review --agent --use-credits' }], exitCode: 1 });
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'coderabbit_action_required' } });
+    expect(result.output.overviewMarkdown).toContain('--use-credits');
+    expect(result.output.overviewMarkdown).not.toContain('did not provide valid terminal review evidence');
+  });
+
+  it('states the rate-limit reset from the CLI wait time without publishing native text', async () => {
+    const result = await runFixture({ records: [{ type: 'error', errorType: 'rate_limit', message: 'Review limit reached',
+      recoverable: true, metadata: { waitTime: '4 minutes and 30 seconds', policyGuidance: 'Org private guidance' } }], exitCode: 1 });
+    expect(result.output.overviewMarkdown).toContain('about 5 minutes');
+    expect(JSON.stringify(result.output)).not.toContain('Org private guidance');
+    // The run failure carries the limit and its wait as typed facts for the account pool; the vendor may meter the
+    // organization, so no account scope is claimed.
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'coderabbit_rate_limit', details: {
+      source: 'usage_limit', usageLimit: { limitCategory: 'usage_limit', quotaScope: 'unknown', retryAfterMs: 270_000 },
+    } } });
+  });
+
+  it('types the on-demand credits prompt as a reached limit and a re-sign-in as an authentication failure', async () => {
+    const credits = await runFixture({ records: [{ type: 'action_required', status: 'awaiting_confirmation',
+      action: 'rerun_with_use_credits', command: 'coderabbit review --agent --use-credits' }], exitCode: 1 });
+    expect(credits.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { details: {
+      source: 'usage_limit', usageLimit: { limitCategory: 'usage_limit', quotaScope: 'unknown' } } } });
+    const auth = await runFixture({ records: [{ type: 'error', errorType: 'auth', code: 'reauthentication_required', retryable: false }], exitCode: 1 });
+    const terminal = auth.events.at(-1);
+    expect(terminal).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'coderabbit_auth', details: { source: 'auth_error' } } });
+    expect(readSessionRuntimeFailureCause(terminal?.kind === 'run-failed' ? terminal.diagnostic : undefined))
+      .toMatchObject({ phase: 'turn', failureReason: 'authentication_required' });
+  });
+
+  it.each([
+    [{ type: 'error', errorType: 'auth', code: 'reauthentication_required', retryable: false }, 'coderabbit_auth', 'coderabbit auth login'],
+    [{ type: 'error', errorType: 'connection', retryable: true }, 'coderabbit_connection', 'temporary'],
+  ])('distinguishes authentication from transient failures %#', async (record, code, guidance) => {
+    const result = await runFixture({ records: [record], exitCode: 1 });
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code } });
+    expect(result.output.overviewMarkdown).toContain(guidance);
   });
 
   it('keeps native account and organization text out of review status and diagnostics', async () => {

@@ -1054,8 +1054,8 @@ effective enablement through its admitted catalog and `disabled`; membership
 and editing Actions remain domain callbacks composed beside that selection.
 
 `CollectionSavedViewsStrip` draws the same selection as the spaces strip Happier's
-own lists use: one tab per view (its glyph when every view has an `icon`, words on
-every tab otherwise), an add control, a sideways swipe between views on a phone,
+own lists use: one tab per view (its glyph when every view has an `icon` of its own,
+words on every tab otherwise), an add control, a sideways swipe between views on a phone,
 `shortcuts` for the desktop digit shortcuts (⌃1–⌃9 on a Mac) while the surface is
 presented, and `onReorder` for dragging a tab with a pointer. Resolve `onReorder` true only when your own write accepted
 the move; offer another path for touch, as Manage spaces does. The strip's swipe,
@@ -1276,6 +1276,12 @@ receives the typed value and independent freshness, pending, error and
 subscription dimensions; unchanged selections do not notify consumers.
 Set `enabled: false` for an undemanded body so it opens no read or watch.
 This hook uses the same Resource lifetime, not a separate reader or poller.
+In a hidden retained tab, the Resource hook releases its demand. A separately
+active consumer can keep the same watch open. If the last live observer leaves
+and the watch stops, the snapshot retains its value with `freshness: 'stale'`.
+On reveal, matching watch admission can make the retained value fresh again
+without another read. For a verdict or count that needs current data, read
+`freshness` before displaying the result.
 Check the installed Plugin UI inventory before targeting this source addition.
 
 Import the hooks and `PluginUiResourceProjection` from `@happier-dev/plugin-ui`
@@ -2136,7 +2142,9 @@ A row's one loud fact is a `Badge variant="tinted"`, optionally led by an `icon`
 token (`review`, `escalating`, …); the words still name it. The table's Entry cell can follow the title with a quiet
 `titleSuffix` (the item's own designation, "#2481"). In the two-line list a
 row's second line uses the anatomy's `byline` ("payments-api #2481 · Mara Okafor")
-when it has one, and `glyphBadge` pins a small icon or live dot to the row's glyph
+when it has one. Set `titleSuffixOnTitleLine: (item) => boolean` to keep a short
+designation beside the name for items whose byline carries a separate fact.
+`glyphBadge` pins a small icon or live dot to the row's glyph
 (`{ icon, tone }` or `{ live: true }`); the table shows neither, because its own
 columns say the same. An anatomy with nothing for a second line (no `byline`,
 `where`, `reason` or `description`) draws one-line list rows on the dense row
@@ -2153,7 +2161,10 @@ line instead. While the columns show, a row-aligned `titleMeta`
 field too. Groups that share one page section (`section` on each group) sit on one
 sheet under sub-headings that keep their end: "customer-portal · Production"
 shortens the shared start first. On a phone a sub-heading recomposes: its name
-keeps line 1, and what its rows share and its action move to line 2. When a title
+keeps line 1, and what its rows share and its action move to line 2. A group that
+heads its own part of the surface rather than tallying rows (processes shown apart
+from a total) sets `heading: 'section'`: it draws a section title with its whole
+`description` on its own line beneath and no count. When a title
 is an identifier (a host name, a path), set the anatomy's `titleIdentifier: true`.
 The list and the table's title cell then draw it on one line in the host's mono
 face, ending in an ellipsis, instead of wrapping it like a name; keep the whole
@@ -2335,6 +2346,12 @@ Put an interactive control beside a row's primary press target with
 byline in the list. Each control has its own press and focus target; activating
 it does not open the row. Keep passive facts in `titleSuffix` or `byline`.
 Never put a button inside the row's button.
+
+In 0.3 development, set `titleControlsOnTitleLine: true` to place the control by
+the name of an ordinary list row and keep the byline free for facts. For a
+sortable field, set `sortHelp` to a localized explanation of the sort.
+On the web, the existing sort button offers the explanation on hover and
+keyboard focus and exposes it as an accessible description.
 
 For a row that cannot report its figures, `CollectionField.spanRest` lets one
 field explain why across its own and the following field columns, suppressing
@@ -3163,6 +3180,23 @@ skip the labels.
   count={[t('{n} apps', { n: apps.total }), apps.failing > 0 ? t('{n} failing', { n: apps.failing }) : null]}
   countPending={apps.total === undefined} />
 <NavigationList.Group title={repo.name} detail={machine.name} detailEnd={`${machine.shortId} · ${t('Offline')}`} />
+```
+
+Give a `NavigationList.Row` a `destination` with a page ID and a `subPath` to
+open that detail through the host's **Open in Window** action. Set the optional
+`backLocation` to the list's subpath on the same page. A native desktop window
+opens on the detail with Back to the list. A browser popup opens on the detail.
+Use the same locations in `onPress` for ordinary row activation.
+
+```tsx
+const subPath = `reviews/${encodeURIComponent(review.id)}`;
+const backLocation = 'reviews';
+
+<NavigationList.Row
+  title={review.title}
+  destination={{ destination: 'reviews', subPath, backLocation }}
+  onPress={() => hostApi.openSurface('reviews', undefined, { subPath, backLocation })}
+/>
 ```
 
 ## Shared story components (0.3 development)

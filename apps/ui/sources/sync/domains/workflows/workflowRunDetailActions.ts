@@ -56,7 +56,7 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
             options?: Readonly<{ includeUsage?: boolean }>,
             context?: Omit<ActionExecutorContext, 'surface' | 'signal'>,
         ) =>
-            call('workflow.run.get', WorkflowRunGetRequestV1Schema.parse({ runId, ...options }),
+            call('workflow.run.get', WorkflowRunGetRequestV1Schema.parse({ runId, ...options, includeTriggerEventValues: true }),
                 (value) => dependencies.execute === undefined
                     ? value as WorkflowRunGetResultV1
                     : WorkflowRunGetResultV1Schema.parse(value),

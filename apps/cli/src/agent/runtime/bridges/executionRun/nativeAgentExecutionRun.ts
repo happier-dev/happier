@@ -1,10 +1,13 @@
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { AgentExecutionRunEventSchema } from '@happier-dev/protocol/runtime/agentExecutionRunV1';
 import { createNativeAgentInputRequest, createNativeAgentTurnInteraction } from '@happier-dev/agents';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
+import { stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { configuration } from '@/configuration';
-import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { AgentInputImageUnavailableError } from '@happier-dev/plugin-sdk/agents/runtime';
+import { HappierStructuredInputV1Schema, type HappierStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { AgentRuntimeDiagnosticDataV1Schema, type AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
@@ -92,11 +95,12 @@ import type { NativeAgentSessionPublications } from '@/agent/runtime/registry/en
 import {
     normalizeHostProviderInputOutcome,
     type SessionProviderInputOutcome,
-} from '@/agent/runtime/session/input/providerInputOutcome';
+} from '@happier-dev/agent-session-host/providerInputOutcome';
 
 import type { ExecutionRunHostRuntime, ExecutionRunHostRuntimeEvent } from './executionRunHostRuntime';
 import { toRuntimePermissionResponseOutcome } from './executionRunHostRuntime';
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
+import type { ExecutionRunWorkflowInputImage } from './executionRunWorkflowObservation';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/currentSessionUiTypes';
 import { createNativeAgentExecutionRunHostServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionHostServiceOwners';
@@ -104,7 +108,7 @@ import type { PluginRuntimeAuthoritySnapshotV1 } from '@/plugins/runtime/lifecyc
 import {
     createRuntimeTurnFailureAlreadySurfacedError,
     readRuntimeTurnFailureAlreadySurfacedEvent,
-} from '@/agent/runtime/turns/runtimeTurnOperations';
+} from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { logger } from '@/ui/logger';
@@ -263,12 +267,15 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
     workspaceWrites?: 'allow' | 'deny';
     start: ExecutionRunBackendStartContext;
     causalPermissionAuthority?: CreateCliExecutionRunBackendParams['causalPermissionAuthority'];
+    reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     getPermissionRequestStore?: CreateCliExecutionRunBackendParams['getPermissionRequestStore'];
     capabilitySelection?: SessionCapabilitySelectionV1;
     projectContext?: CreateCliExecutionRunBackendParams['projectContext'];
     happyHomeDir?: string;
     agent?: EngineResolutionAgent;
     sourceEnvironment?: Readonly<Record<string, string>>;
+    /** Names the Run's launch environment unsets, applied to its tool servers too. */
+    unsetEnvironmentKeys?: readonly string[];
     refreshRuntimeAuthViaDaemon?: CreateCliExecutionRunBackendParams['connectedServiceRuntimeAuthRefresh'];
     createInvocationServices?: (params: Readonly<{
         currentSession: HostCurrentSessionUiServices;
@@ -285,12 +292,18 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
     const runBackendId = params.backendTarget === undefined
         ? params.lease.agentId
         : resolveExecutionRunRuntimeBackendId(params.backendTarget);
+    let workflowImages: Readonly<{
+        localInputId: string;
+        images: readonly ExecutionRunWorkflowInputImage[];
+        unreadIds: Set<string>;
+    }> | undefined;
     let readMcpToolContext: () => McpToolPolicyContext | null = () => null;
     const permissionHandler = createExecutionRunPermissionHandler({
         permissionMode: params.permissionMode,
         ...(params.start.allowedTools !== undefined ? { allowedTools: params.start.allowedTools } : {}),
         ...(params.start.unlistedTools !== undefined ? { unlistedTools: params.start.unlistedTools } : {}),
         workspaceWrites: params.workspaceWrites,
+        ...(params.reviewVerification ? { reviewVerification: params.reviewVerification } : {}),
         backendId: params.lease.agentId,
         getMcpToolContext: () => readMcpToolContext(),
         getPermissionRequestStore: params.getPermissionRequestStore,
@@ -459,6 +472,19 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             agentId: params.lease.agentId,
             ...(params.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
             ...(nativeHome ? { nativeHome } : {}),
+            ...(params.start.readWorkflowInputImages ? { readVerifiedWorkflowImage: (image) => {
+                const batch = workflowImages;
+                // Only a retained conversation has later turns to tell apart; a finite Run's one input owns the batch.
+                if (!batch || (readActiveTurnAdmissionWitness
+                    && readActiveTurnAdmissionWitness()?.inputId !== batch.localInputId)) return null;
+                const verified = batch.images.find(candidate => candidate.id === image.id && candidate.url === image.url
+                    && candidate.mimeType === image.mimeType);
+                if (!verified) return null;
+                if (batch.unreadIds.delete(verified.id) && batch.unreadIds.size === 0) {
+                    params.start.recordWorkflowImageConsumption?.(batch.localInputId, batch.images.length);
+                }
+                return verified;
+            } } : {}),
             ...(params.refreshRuntimeAuthViaDaemon ? { refreshRuntimeAuthViaDaemon: params.refreshRuntimeAuthViaDaemon } : {}),
         });
         let context: AgentExecutionRunRuntimeContextV1;
@@ -470,6 +496,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
         let mcpToolPolicy: AgentSessionOpenRequest['mcpToolPolicy'];
         let runnerSkills: RunnerSkillsResult | null = null;
         const dispose = async (reason: string) => {
+            workflowImages = undefined;
             try { await happierBridge?.dispose(); }
             finally {
                 try { await mcpPool?.dispose(); }
@@ -523,6 +550,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                     readPermission: () => ({
                         mode: normalizeExecutionRunPermissionMode(params.permissionMode),
                         witness: readActiveTurnAdmissionWitness?.() ?? null,
+                        ...(params.reviewVerification ? { reviewVerification: params.reviewVerification } : {}),
                     }),
                 });
             }
@@ -605,7 +633,8 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 mcpToolPolicy = managedMcp.mcpToolPolicy;
                 readMcpToolContext = () => ({ mcpServerIdentities, catalog: managedMcp?.readCatalog() ?? null });
                 if (happierBridge && customServers.size > 0) {
-                    mcpPool = createSessionCustomMcpClientPool({ processEnv: { ...sessionProcessEnvironment(), ...params.sourceEnvironment }, signal,
+                    mcpPool = createSessionCustomMcpClientPool({ processEnv: {
+                        ...stripUnsetEnvironmentVariables(sessionProcessEnvironment(), params.unsetEnvironmentKeys), ...params.sourceEnvironment }, signal,
                         isCurrent: managedMcp.isCurrent });
                     const customBridge = createSessionMcpCustomToolsBridge({
                         pool: mcpPool,
@@ -646,7 +675,6 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             if (happierBridge) mcpServers = { ...mcpServers, happier: happierBridge.mcpServer };
             const created = createNativeAgentInvocationContext({
                 lease: params.lease,
-                selectedAccountFailures: params.agent?.catalogEntry?.connectedAccountSelectedAccountFailures,
                 onToolNormalizationSource: params.onToolNormalizationSource,
                 runId,
                 signal,
@@ -695,14 +723,34 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             localId: string;
             signal: AbortSignal;
         }>) {
+            workflowImages = undefined;
             const parsed = HappierStructuredInputV1Schema.safeParse(input.input.structuredInput);
-            if (!parsed.success) return { ...input.input, text: renderSessionInputContextPromptV1({ transformedUserText: input.input.text }) };
-            const envelope = parsed.data as Readonly<Record<string, unknown>>;
-            if (!Object.hasOwn(envelope, 'mentions') && !Object.hasOwn(envelope, 'composerAttachments')) {
-                return { ...input.input, text: renderSessionInputContextPromptV1({ transformedUserText: input.input.text }) };
+            const envelope = parsed.success ? parsed.data : undefined;
+            const empty: HappierStructuredInputV1 = { v: 1 };
+            const { workflowImageInputCount, ...existing } = envelope ?? empty;
+            const openImages = params.start.readWorkflowInputImages?.(input.localId);
+            const images = workflowImageInputCount && openImages ? await openImages(input.signal) : [];
+            if (workflowImageInputCount !== undefined && images.length !== workflowImageInputCount) {
+                throw new AgentInputImageUnavailableError();
+            }
+            if (images.length) workflowImages = {
+                localInputId: input.localId, images, unreadIds: new Set(images.map(image => image.id)),
+            };
+            const workflowImageInputs = images.map(({ id, url, mimeType }) => ({ id, kind: 'image' as const, url, mimeType }));
+            const structuredInput = workflowImageInputs.length ? {
+                ...existing,
+                v: 1 as const,
+                imageInputs: [...(existing.imageInputs ?? []), ...workflowImageInputs],
+            } : envelope;
+            if (!structuredInput || (!Object.hasOwn(structuredInput, 'mentions') && !Object.hasOwn(structuredInput, 'composerAttachments'))) {
+                return {
+                    ...input.input,
+                    ...(workflowImageInputs.length ? { structuredInput: projectNativeJsonValueForTransport(structuredInput) } : {}),
+                    text: renderSessionInputContextPromptV1({ transformedUserText: input.input.text }),
+                };
             }
             const resolved = await resolveStructuredInputProviderDispatchContext({
-                structuredInput: parsed.data,
+                structuredInput,
                 ...(params.runtimeRegistry?.composerReferences
                     ? {
                         composerReferences: {
@@ -986,7 +1034,6 @@ function createNativeAgentInvocationContext(params: Readonly<{
     executionRunServices?: AgentExecutionRunHostServicesV1;
     readSessionMcpContext?: () => SessionMcpLocalContext | undefined;
     nativeAdmission?: HostAgentIsolationLaunchContext;
-    selectedAccountFailures?: Parameters<typeof createPublicAcpRuntimeProtocols>[0]['selectedAccountFailures'];
 }>): AgentExecutionRunRuntimeContextV1 {
     const interactions = params.currentSession
         ? createPluginInteractionsService({
@@ -1032,7 +1079,7 @@ function createNativeAgentInvocationContext(params: Readonly<{
             isCurrent: params.lease.isCurrent,
             services,
             nativeLaunch,
-            selectedAccountFailures: params.selectedAccountFailures ?? null,
+            executionRunInputFiles: params.executionRunServices?.inputFiles,
             resolveMemberTranscriptFilesystem: readRunnerDaemonMemberTranscriptFilesystem(params.services),
             ...(params.currentSession
                 ? { interactions: params.currentSession.interactions }
@@ -1065,6 +1112,26 @@ function createNativeAgentInvocationContext(params: Readonly<{
         scope: Object.freeze({ kind: 'execution_run' as const, executionRunId: params.runId }),
         executionRun: Object.freeze({ id: params.runId, services: Object.freeze({ ...executionRunServices, nativeLaunch }) }),
     });
+}
+
+function resolveExecutionRunUsagePublisher(params: Readonly<{
+    start: CreateCliExecutionRunBackendParams['start'];
+    agentId: string;
+    sessionUsage?: NativeAgentSessionUsagePublisher;
+    keepsExistingSessionWorkflowUsage?: boolean;
+}>): NativeAgentSessionUsagePublisher | undefined {
+    const start = params.start;
+    const accountUsage = start?.finiteAccountUsage;
+    const sessionUsage = accountUsage || (start?.workflowUsageBound && !params.keepsExistingSessionWorkflowUsage)
+        ? undefined : params.sessionUsage;
+    const accountPublisher = accountUsage?.publish;
+    if (!sessionUsage && !accountPublisher && !start?.observeWorkflowUsage) return undefined;
+    return {
+        provider: params.agentId,
+        ...sessionUsage,
+        publish: input => sessionUsage ? sessionUsage.publish(input) : accountPublisher?.(input),
+        onObservation: start?.observeWorkflowUsage,
+    };
 }
 
 export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
@@ -1117,6 +1184,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     const launchEnvironment = buildLaunchEnvironment(params.options);
     const configuration = resolveNativeExecutionRunConfiguration(params.options);
     const boundedOpenInputs = Object.freeze({
+        ...(params.options.resolveRunnerExecutable ? { resolveRunnerExecutable: params.options.resolveRunnerExecutable } : {}),
         ...(params.options.runnerAgentTarget ? { runnerAgentTarget: params.options.runnerAgentTarget } : {}),
         ...(params.options.runnerConnectedAccountPurposes ? { runnerConnectedAccountPurposes: params.options.runnerConnectedAccountPurposes } : {}),
         ...(params.options.runnerConnectedAccountMaterialization ? { runnerConnectedAccountMaterialization: params.options.runnerConnectedAccountMaterialization } : {}),
@@ -1161,6 +1229,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     let watchDisposable: { dispose(): void | Promise<void> } | null = null;
     let executionRunContextLease: NativeAgentExecutionRunContextLease | null = null;
     let nativeContextPromise: Promise<AgentExecutionRunRuntimeContextV1> | null = null;
+    let observeFiniteUsage: ReturnType<typeof createNativeAgentSessionUsageObserver> | undefined;
     let lastSequence = -1;
     let terminal = false;
     let disposed = false;
@@ -1293,6 +1362,29 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         }
     }
 
+    async function retireNative(): Promise<void> {
+        const previous = await nativeRuntimePromise;
+        await watchDisposable?.dispose();
+        watchDisposable = null;
+        nativeRuntime = null;
+        nativeRuntimePromise = null;
+        await previous?.runtime.dispose();
+        await executionRunContextLease?.dispose();
+        executionRunContextLease = null;
+        nativeContextPromise = null;
+    }
+
+    async function resumeNative(nativeIdentity: string, environment: AgentLaunchEnvironment | undefined): Promise<void> {
+        lastSequence = -1;
+        openRequest = {
+            kind: 'resume', runId, cwd: params.options.cwd, profile,
+            ...boundedOpenInputs,
+            ...(environment ? { launchEnvironment: environment } : {}),
+            checkpointId: nativeIdentity,
+        };
+        await openNative(openRequest);
+    }
+
     async function recoverNativeFailure(
         failure: Extract<AgentExecutionRunEvent, { kind: 'run-failed' | 'run-cancelled' }>,
         nativeIdentity: string,
@@ -1308,27 +1400,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     signal: recoverySignal,
                 },
                 prepare: params.options.prepareRuntimeFailureRecovery!,
-                async retireNative() {
-                    const previous = await nativeRuntimePromise;
-                    await watchDisposable?.dispose();
-                    watchDisposable = null;
-                    nativeRuntime = null;
-                    nativeRuntimePromise = null;
-                    await previous?.runtime.dispose();
-                    await executionRunContextLease?.dispose();
-                    executionRunContextLease = null;
-                    nativeContextPromise = null;
-                },
-                async resumeNative(environment) {
-                    lastSequence = -1;
-                    openRequest = {
-                        kind: 'resume', runId, cwd: params.options.cwd, profile,
-                        ...boundedOpenInputs,
-                        ...(environment ? { launchEnvironment: environment } : {}),
-                        checkpointId: nativeIdentity,
-                    };
-                    await openNative(openRequest);
-                },
+                retireNative,
+                resumeNative: environment => resumeNative(nativeIdentity, environment),
                 async sendContinuation(input) {
                     recovery = null;
                     admittedInputMeta = {
@@ -1379,7 +1452,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         lastSequence = normalizedEvent.sequence;
         if (normalizedEvent.kind === 'usage-observed') {
             try {
-                params.options.start?.observeWorkflowUsage?.({
+                if (observeFiniteUsage) observeFiniteUsage(normalizedEvent);
+                else params.options.start?.observeWorkflowUsage?.({
                     turnId: normalizedEvent.turnId ?? null,
                     observation: toNativeAgentUsageObservation(normalizedEvent, params.lease.agentId),
                 });
@@ -1496,6 +1570,12 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 emitRunEvent({ kind: 'output-message-committed', channel: 'assistant', text: event.text, messageId: event.messageId });
                 return;
             case 'turn-start':
+                if (event.continuationId === undefined) {
+                    const evidence = { ...event, startingInputId: active.inputId, emittedAtMs: event.emittedAtMs ?? Date.now() };
+                    for (const listener of runtimeEventListeners) listener(evidence);
+                }
+                emitRunEvent({ kind: 'run-progress' });
+                return;
             case 'turn-progress':
                 emitRunEvent({ kind: 'run-progress' });
                 return;
@@ -1612,6 +1692,15 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                         'Execution-run permission interaction target is unavailable', 'execution_run_interaction_unavailable'),
                     ...(initialActionAttribution ? { actionRequestAttributionV1: materializeActionRequestAttributionV1(initialActionAttribution) } : {}),
                 }) : null;
+            if (bounded && !params.sessionTurnRecoveryOwned) {
+                const usagePublisher = resolveExecutionRunUsagePublisher({
+                    start: params.options.start, agentId: params.lease.agentId, sessionUsage: sessionLease?.usagePublisher,
+                });
+                if (usagePublisher) {
+                    observeFiniteUsage = createNativeAgentSessionUsageObserver(usagePublisher,
+                        () => !disposed && !signal.aborted && params.lease.isCurrent());
+                }
+            }
             const context = params.createExecutionRunContext
                 ? (executionRunContextLease = await params.createExecutionRunContext({
                     services: fallbackServices,
@@ -1687,8 +1776,17 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             let opened: NativeRun;
             const initialTurn = !params.retainedConversation && request.kind === 'create'
                 ? turnInteraction.begin(request.localInputId) : null;
+            const jobEnvironment = bounded && params.supportsResume && savedReviewDocument === undefined
+                ? await params.options.start?.prepareHeldChildJobEnvironment?.() : undefined;
+            assertUsable();
             const admittedRequest = {
                 ...request,
+                ...(jobEnvironment && Object.keys(jobEnvironment).length ? {
+                    launchEnvironment: {
+                        values: { ...request.launchEnvironment?.values, ...jobEnvironment },
+                        unset: (request.launchEnvironment?.unset ?? []).filter(name => !Object.hasOwn(jobEnvironment, name)),
+                    },
+                } : {}),
                 ...(request.kind === 'create' ? {
                     input: withRunSkillIndex(request.input, executionRunContextLease?.skillIndex),
                     ...(initialTurn ? { localInputId: initialTurn.inputId } : {}),
@@ -1891,7 +1989,20 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 throw new Error(`Native Agent execution run '${runId}' is not provisioned for runtime '${runtimeId}'`);
             }
             await provisionPromise;
-            if (terminal) throw new Error(`Native Agent execution run '${runId}' has already terminated`);
+            if (terminal) {
+                if (!meta?.managedChildJobWake || !turnSettled || !checkpointId || !params.supportsResume
+                    || !bounded || !params.options.start?.prepareHeldChildJobEnvironment) {
+                    throw new Error(`Native Agent execution run '${runId}' has already terminated`);
+                }
+                const nativeIdentity = checkpointId;
+                const environment = openRequest?.launchEnvironment;
+                await retireNative();
+                assertUsable();
+                terminal = false;
+                turnSettled = false;
+                resetTurnCompletion();
+                await resumeNative(nativeIdentity, environment);
+            }
             const localId = meta?.localId ?? params.options.start?.localInputId ?? `${runId}-input`;
             // Only deferred creation may use the Start payload. An opened
             // conversation, including a resume, consumes this input's payload.
@@ -2145,13 +2256,12 @@ export function createNativeAgentSessionExecutionRunHostRuntime(params: Readonly
                     }
                     throw contextBoundaryError;
                 }
-                const observeUsage = sessionContext.usagePublisher || params.options.start?.observeWorkflowUsage
-                    ? createNativeAgentSessionUsageObserver({
-                        provider: sessionContext.usagePublisher?.provider ?? params.lease.agentId,
-                        ...sessionContext.usagePublisher,
-                        publish: input => sessionContext.usagePublisher?.publish(input),
-                        onObservation: params.options.start?.observeWorkflowUsage,
-                    }, () => !readBoundaryError())
+                const usagePublisher = resolveExecutionRunUsagePublisher({
+                    start: params.options.start, agentId: params.lease.agentId, sessionUsage: sessionContext.usagePublisher,
+                    keepsExistingSessionWorkflowUsage: true,
+                });
+                const observeUsage = usagePublisher
+                    ? createNativeAgentSessionUsageObserver(usagePublisher, () => !readBoundaryError())
                     : undefined;
                 let execution: AgentExecutionRunRuntime;
                 const initialAdmission: { result?: Awaited<ReturnType<AgentSessionRuntime['send']>> } = {};
@@ -2552,14 +2662,10 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     context,
                     capabilities: params.sessionCapabilities,
                     ...(sessionContext.publications ? { publications: sessionContext.publications } : {}),
-                    ...(sessionContext.usagePublisher || params.options.start?.observeWorkflowUsage ? {
-                        usagePublisher: {
-                            provider: sessionContext.usagePublisher?.provider ?? params.lease.agentId,
-                            ...sessionContext.usagePublisher,
-                            onObservation: params.options.start?.observeWorkflowUsage,
-                            publish: input => sessionContext.usagePublisher?.publish(input),
-                        },
-                    } : {}),
+                    usagePublisher: resolveExecutionRunUsagePublisher({
+                        start: params.options.start, agentId: params.lease.agentId, sessionUsage: sessionContext.usagePublisher,
+                        keepsExistingSessionWorkflowUsage: true,
+                    }),
                     ...(resumeSessionId ? { expectedProviderSessionId: resumeSessionId } : {}),
                     ...(request.configuration
                         ? { initialConfiguration: request.configuration }

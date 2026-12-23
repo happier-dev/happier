@@ -7,6 +7,7 @@ import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
 import * as privacyKit from "privacy-kit";
 import { z } from "zod/mini";
@@ -24,6 +25,8 @@ const ArtifactDbSealedContentV1Schema = createStoredReadSchema(z.strictObject({
 }));
 
 type ArtifactContentField = "header" | "body" | "provenance";
+export type ArtifactStorageOwner = Readonly<{ owner: ArtifactOwnerV1; accountId?: never }>
+    | Readonly<{ accountId: string; owner?: never }>;
 
 export function isHostedDeploymentArtifactStoredKind(kind: string | null): boolean {
     return kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1
@@ -70,12 +73,13 @@ function copyBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
     return copy;
 }
 
-function artifactStoragePath(params: Readonly<{
-    accountId: string;
-    artifactId: string;
-    field: ArtifactContentField;
-}>): string[] {
-    return ["storage", "artifact", params.accountId, params.artifactId, params.field, "v1"];
+/** Retain the released Account path and bind Team-owned bytes to the stable Team. */
+export function artifactStoragePath(owner: ArtifactStorageOwner, artifactId: string, ...contentPath: string[]): string[] {
+    const principal = owner.owner;
+    const namespace = principal
+        ? principal.kind === "team" ? ["team", principal.teamId] : [principal.accountId]
+        : [owner.accountId];
+    return ["storage", "artifact", ...namespace, artifactId, ...contentPath, "v1"];
 }
 
 function isPlainStoredContent(bytes: Uint8Array): boolean {
@@ -138,8 +142,7 @@ export function artifactUpdateMatchesStoredMode(params: Readonly<{
         && (!params.body || !isPlainStoredContent(params.body));
 }
 
-export function storePlainArtifactDbBytes(params: Readonly<{
-    accountId: string;
+export function storePlainArtifactDbBytes(params: ArtifactStorageOwner & Readonly<{
     artifactId: string;
     field: ArtifactContentField;
     content: Uint8Array;
@@ -151,7 +154,7 @@ export function storePlainArtifactDbBytes(params: Readonly<{
     }
 
     const plaintext = UTF8_DECODER.decode(params.content);
-    const ciphertext = encryptString(artifactStoragePath(params), plaintext);
+    const ciphertext = encryptString(artifactStoragePath(params, params.artifactId, params.field), plaintext);
     const wrapper = JSON.stringify({
         t: "sealed_v1",
         c: privacyKit.encodeBase64(copyBytes(ciphertext)),
@@ -159,8 +162,7 @@ export function storePlainArtifactDbBytes(params: Readonly<{
     return UTF8_ENCODER.encode(wrapper);
 }
 
-export function openArtifactStoredContentBytes(params: Readonly<{
-    accountId: string;
+export function openArtifactStoredContentBytes(params: ArtifactStorageOwner & Readonly<{
     artifactId: string;
     mode: EffectiveAccountEncryptionMode;
     field: ArtifactContentField;
@@ -185,7 +187,7 @@ export function openArtifactStoredContentBytes(params: Readonly<{
 
         const ciphertext = privacyKit.decodeBase64(wrapper.data.c);
         const plaintext = decryptString(
-            artifactStoragePath(params),
+            artifactStoragePath(params, params.artifactId, params.field),
             copyBytes(ciphertext),
         );
         const opened = UTF8_ENCODER.encode(plaintext);
@@ -195,8 +197,7 @@ export function openArtifactStoredContentBytes(params: Readonly<{
     }
 }
 
-export function openArtifactStoredContentPair(params: Readonly<{
-    accountId: string;
+export function openArtifactStoredContentPair(params: ArtifactStorageOwner & Readonly<{
     artifactId: string;
     mode: EffectiveAccountEncryptionMode;
     dataEncryptionKey: Uint8Array;
@@ -221,8 +222,8 @@ export function openArtifactStoredContentPair(params: Readonly<{
 }
 
 /** Open server at-rest private metadata and validate its Account mode and revision binding. */
-export function openArtifactProvenanceBytes(params: Readonly<{
-    accountId: string; artifactId: string; mode: EffectiveAccountEncryptionMode; bodyVersion: number;
+export function openArtifactProvenanceBytes(params: ArtifactStorageOwner & Readonly<{
+    artifactId: string; mode: EffectiveAccountEncryptionMode; bodyVersion: number;
     dataEncryptionKey: Uint8Array; provenanceDataEncryptionKey: Uint8Array | null; content: Uint8Array;
 }>): Uint8Array<ArrayBuffer> | null {
     const opened = openArtifactStoredContentBytes({ ...params, field: 'provenance' });

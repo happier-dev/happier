@@ -1,12 +1,8 @@
 import { PassThrough } from 'node:stream';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import {
-  ReadBuffer,
-  serializeMessage,
-} from '@modelcontextprotocol/sdk/shared/stdio.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+import { McpServer, ReadBuffer, serializeMessage } from "@modelcontextprotocol/server";
+import type { Transport } from "@modelcontextprotocol/server";
+import { Client } from "@modelcontextprotocol/client";
 import { describe, expect, it } from 'vitest';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -44,7 +40,7 @@ describe('mcp serve stdio connection', () => {
     // Dispatch admits the token, starts the server, and returns; stdin events arrive later.
     await withCliApiToken(credential, async () => {
       await connectMcpStdioTransport(
-        server,
+        () => server,
         new StdioServerTransport(stdin, stdout),
       );
     });

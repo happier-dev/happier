@@ -40,3 +40,11 @@ export function resolveHomeConnectionAddress(profile: AddressableHome): string {
     const selection = readHomeAddressSelection(profile);
     return selection && !selection.useCanonical ? selection.enteredUrl : profile.serverUrl;
 }
+
+/** The entered address remains a local reference even after the canonical choice. */
+export function resolveRetainedHomeAddresses(profile: AddressableHome): readonly string[] {
+    const selection = readHomeAddressSelection(profile);
+    if (!selection) return [profile.serverUrl];
+    if (!selection.useCanonical || selection.enteredUrl === profile.serverUrl) return [selection.enteredUrl];
+    return [profile.serverUrl, selection.enteredUrl];
+}

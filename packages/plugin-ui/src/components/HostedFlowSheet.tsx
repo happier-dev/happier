@@ -6,7 +6,7 @@ import {
   useState,
   type ReactElement,
 } from 'react';
-import { StyleSheet, View, useWindowDimensions } from 'react-native';
+import { View, useWindowDimensions } from 'react-native';
 
 import {
   resolveHappierUiPalette,
@@ -22,13 +22,13 @@ import {
 } from '../presentation/layout/pageMetrics.js';
 import { HAPPIER_SPACE_STEPS } from '../environment/spacing.js';
 import type { HappierScrollEvent } from '../presentation/portableTypes.js';
-import { HAPPIER_MODAL_HEADER_METRICS } from '../presentation/layout/ModalHeader.js';
+import { HappierPinnedQuestionHeaderControls } from '../presentation/layout/ModalHeader.js';
 import { resolveHappierViewportClass } from '../presentation/layout/viewportClass.js';
 import { ModalCardPhoneSheetContext } from './ModalCardFooterActions.js';
 import { ModalHeader, ModalHeaderClose } from './ModalHeader.js';
 import { scrollEventMetric } from './Overlay.js';
 import { usePluginTheme } from './PluginUiProvider.js';
-import { Surface } from './Surface.js';
+import { SurfaceChrome } from './Surface.js';
 import type { FlowSheetProps } from './FlowSheet.js';
 
 /**
@@ -123,7 +123,6 @@ function HostedFlowSheetDialog(
       onClose={sheet ? undefined : close}
     />
   );
-  const compactHead = HAPPIER_MODAL_HEADER_METRICS.question.compact;
   const width = sheet
     ? '100%'
     : Math.min(
@@ -182,26 +181,12 @@ function HostedFlowSheetDialog(
           palette.menuLift ?? null,
         ]}
       >
-        <Surface padding="none" materialRole="floating" floatingRole="panel">
+        <SurfaceChrome boundedHeight padding="none" materialRole="floating" floatingRole="panel">
           <ModalCardPhoneSheetContext.Provider value={sheet}>
             {/* Pinned first, so the close leads the tab order as the head's close does on a wide card. */}
             {sheet ? (
-              <View
-                style={{
-                  position: 'absolute',
-                  zIndex: 1,
-                  top: HAPPIER_FLOW_SHEET_PLACEMENT.phoneGrabberZonePx + compactHead.closeTopPx,
-                  right: compactHead.closeRightPx,
-                }}
-              >
-                {scrolled ? (
-                  <View
-                    pointerEvents="none"
-                    style={[StyleSheet.absoluteFill, { borderRadius: 999, backgroundColor: theme.colors.surface }]}
-                  />
-                ) : null}
-                <ModalHeaderClose onClose={close} />
-              </View>
+              <HappierPinnedQuestionHeaderControls compact close={<ModalHeaderClose onClose={close} />}
+                backingColor={scrolled ? theme.colors.surface : undefined} />
             ) : null}
             {sheet ? (
               <View aria-hidden style={{ height: HAPPIER_FLOW_SHEET_PLACEMENT.phoneGrabberZonePx }} />
@@ -223,7 +208,7 @@ function HostedFlowSheetDialog(
               <View style={geometry.footerPadding}>{props.footer}</View>
             )}
           </ModalCardPhoneSheetContext.Provider>
-        </Surface>
+        </SurfaceChrome>
       </View>
     </dialog>
   );

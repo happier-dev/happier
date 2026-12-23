@@ -5,7 +5,8 @@ import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65.js';
 import { ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1 } from '../crypto/accountContentKeyBindingFormatV1.js';
 import { encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { normalizeServerIdentityIdCapability } from '../features/payload/capabilities/serverIdentityCapabilities.js';
+import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
+import { normalizeServerIdentityIdCapability, SERVER_IDENTITY_ID_PATTERN } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { TeamInvitationAccountAdmissionV1Schema } from './accountAdmission.js';
 import { HostedTermsAcceptanceSchema } from './hostedTermsAcceptance.js';
 
@@ -36,7 +37,14 @@ export function canonicalizeKeyChallengeV2AudienceOrigin(
 const KeyChallengeV2AudienceOriginSchema = lazyZodSchema(() => z
   .string().check(z.trim(), z.minLength(1), z.maxLength(191), z.refine((value) => canonicalizeKeyChallengeV2AudienceOrigin(value) === value, 'origin must be a canonical HTTP(S) origin')));
 
-const KeyChallengeV2ServerIdentityIdSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(normalizeServerIdentityIdCapability), z.optional(z.string())));
+const KeyChallengeV2ServerIdentityIdSchema = lazyZodSchema(() => z.optional(z.codec(
+  z.string(),
+  z.string().check(z.regex(SERVER_IDENTITY_ID_PATTERN)),
+  {
+    decode: (value) => normalizeServerIdentityIdCapability(value) ?? value,
+    encode: (value) => value,
+  },
+)));
 
 export const KeyChallengeV2AudienceSchema = lazyZodSchema(() => z.strictObject({
     origin: KeyChallengeV2AudienceOriginSchema,
@@ -48,12 +56,23 @@ export type KeyChallengeV2Audience = z.infer<
 
 const KeyChallengeContinuationKindV1Schema = lazyZodSchema(() => z.enum([
   'external_oauth_finalize', 'native_email_provision', 'account_encryption_migration', 'account_recovery_rotation',
+  'mtls_account_enrollment',
 ]));
 export const KeyChallengeContinuationV1Schema = lazyZodSchema(() => z.strictObject({
   kind: KeyChallengeContinuationKindV1Schema,
   digest: z.string().check(z.length(43), z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)),
 }));
 export type KeyChallengeContinuationV1 = z.infer<typeof KeyChallengeContinuationV1Schema>;
+
+/** The pending certificate claim supplies the subject and the challenge supplies the Home audience. */
+export function createMtlsAccountEnrollmentContinuationV1(pending: string): KeyChallengeContinuationV1 {
+  return {
+    kind: 'mtls_account_enrollment',
+    digest: computeCanonicalDomainSeparatedDigest('happier:mtls-account-enrollment:v1', [
+      createCanonicalJsonSigningInput({ pending: pending.trim() }),
+    ]),
+  };
+}
 
 export const KeyChallengeV2IssueRequestSchema = lazyZodSchema(() => z.strictObject({
     expectedAccountId: z.optional(ExpectedAccountIdSchema),

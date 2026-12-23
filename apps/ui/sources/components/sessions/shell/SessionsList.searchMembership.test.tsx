@@ -234,6 +234,7 @@ function buildFilterController(
         setIncludeInactive: () => {},
         setSource: () => {},
         queryEnabled: true,
+        identityConflictHomeIds: [],
         queryHomes: [{
             serverId: HOME,
             queryKey: APPLIED_QUERY_KEY,

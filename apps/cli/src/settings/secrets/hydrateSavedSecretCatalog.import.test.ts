@@ -45,6 +45,7 @@ import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machin
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import tweetnacl from 'tweetnacl';
 import type { StoredCredentials } from '@/persistence';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { openResourceDataKeyEnvelope, readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -55,6 +56,8 @@ import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secret
 import { refreshSavedSecretCatalogForOperation } from "./hydrateSavedSecretCatalog";
 import * as savedSecretOperations from './hydrateSavedSecretCatalog';
 import * as savedSecretCatalogAdmissions from './savedSecretCatalogRead';
+import { createCliPersonalSavedSecretActionExecute } from './personalSavedSecretActionHost';
+import * as resourceDataKeys from '@/api/encryption/resourceDataKey';
 
 async function createOwnerRecipientFixture(homeId: string, accountId: string, recoverySecret: Uint8Array) {
   const accountKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
@@ -400,6 +403,108 @@ describe('SavedSecret material-demand legacy import', () => {
     expect(applied).toHaveLength(1);
     expect(repeated.savedSecretLegacyImport).toMatchObject({ status: origin === 'mixed-source-drift' ? 'pending' : 'complete' });
     if (origin !== 'mixed-source-drift') expect(repeated.rawSettings).toEqual(raw);
+  });
+
+  /** An Account whose secrets are still where 0.2 kept them; the first was sealed by a key the Account no longer has. */
+  async function olderSecretsHome(mode: 'plain' | 'e2ee', options: Readonly<{ refusing?: boolean }> = {}) {
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'import-account' })).toString('base64url')}.signature`;
+    const recoverySecret = new Uint8Array(32).fill(4);
+    const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy', secret: recoverySecret } };
+    const material = resolveCliAccountScopedPredecessorMaterial(credentials);
+    const recipient = material?.type === 'legacy' ? await createOwnerRecipientFixture('srv_older_home', 'import-account', material.secret) : null;
+    const otherDevice = deriveSettingsSecretsKeySetV1({ type: 'legacy', secret: new Uint8Array(32).fill(90) }).writeKey;
+    const older = (id: string, name: string, value: string, key = material && deriveSettingsSecretsKeySetV1(material).writeKey) => ({
+      id, name, kind: 'apiKey' as const, createdAt: 1, updatedAt: 2, encryptedValue: { _isSecretValue: true as const,
+        ...(key ? { encryptedValue: encryptSecretStringV1(value, key, length => new Uint8Array(length).fill(12)) } : { value }) } });
+    const lost = older('lost', 'Key from a lost device', 'made-up-lost', otherDevice);
+    let raw: Readonly<Record<string, unknown>> = { secrets: [lost, older('second', 'Second key', 'made-up-second'), older('third', 'Third key', 'made-up-third')] };
+    let version = 4;
+    const resources: Record<string, unknown>[] = [];
+    const promoted: string[] = [];
+    const absent = { status: 200, data: { status: 'absent' } };
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({
+      features: { teams: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: 'srv_older_home' } } }))));
+    persistenceBoundary.readStoredCredentials.mockResolvedValue(credentials);
+    vi.mocked(axios.get).mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode, version: 1, settingsVersion: version,
+        signingKeyFingerprint: null, contentKeyFingerprint: material ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+          createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint) : null, updatedAt: 1,
+        recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } } };
+      if (path === '/v2/account/settings') return { status: 200, data: { version, content: material
+        ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          kind: 'account_settings', material, payload: raw, randomBytes: length => new Uint8Array(length).fill(11) }) } : { t: 'plain', v: raw } } };
+      if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
+      if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [], nextCursor: null, complete: true,
+        diagnostics: [], referenceGuardRevision: 3, transferControl: { status: 'absent' } } };
+      if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return { status: 200, data: { status: 'ready', revision: 3 } };
+      if (path === '/v1/artifacts') return { status: 200, data: [] };
+      if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [] } };
+      if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources } };
+      if (path === '/v1/account/saved-secrets/resources') return { status: 200, data: { resources: resources.map(row => row.entry) } };
+      return path.startsWith('/v1/account/') ? absent : { status: 404, data: { error: 'not_found' } };
+    });
+    vi.mocked(axios.post).mockImplementation(async (url, body) => {
+      const path = new URL(String(url)).pathname;
+      if (path === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH && recipient) return recipient.census(body);
+      if (path === machinePresetActionEndpointPathV1('machines.presets.list')) return { status: 200, data: { kind: 'listed', presets: [] } };
+      if (path === managedMachineActionEndpointPathV1('machines.managed.list')) return { status: 200, data: { machines: [] } };
+      expect(path).toBe('/v1/account/saved-secrets/resources/promote');
+      if (options.refusing) return { status: 503, data: { error: 'temporarily_unavailable' } };
+      const input = SharedSavedSecretPromoteInputV1Schema.parse(body);
+      expect(input.expectedSettingsVersion).toBe(version);
+      raw = AccountSettingsPersistedObjectSchema.parse(input.nextSettings?.t === 'plain' ? input.nextSettings.v
+        : openAccountScopedBlobCiphertext({ kind: 'account_settings', material: material!, ciphertext: input.nextSettings!.c })?.value);
+      promoted.push(input.displayName);
+      const envelope = input.keyEnvelopes?.[0];
+      resources.push({ resourceId: input.resourceId, encryptionMode: mode, storedContent: input.storedContent,
+        recipientEnvelope: envelope ? { encryptedDataKey: envelope.encryptedDataKey,
+          recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } : null,
+        entry: { ref: `happier:shared-secret:v1:${input.resourceId}`, source: 'shared_resource', relationship: 'owner',
+          ownerAccountId: 'import-account', name: input.displayName, kind: input.kind, revision: 1, materialStatus: 'ready',
+          capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } });
+      return { status: 200, data: { resourceId: input.resourceId, settingsVersion: ++version } };
+    });
+    const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://older-home.example',
+      isCurrent: async () => true, snapshot: { source: 'network', settings: AccountSettingsSchema.parse(raw), rawSettings: raw, settingsVersion: version,
+        loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(credentials) } });
+    const execute = createCliPersonalSavedSecretActionExecute({ credentials, operationContext,
+      home: async () => { throw new Error('A list changes nothing itself'); } });
+    return { lost, promoted, readRaw: () => raw,
+      list: (context: ActionExecutorContext = { surface: 'cli', authority: 'present_user' }) => execute({ actionId: 'secrets.list', input: {}, context }) };
+  }
+
+  it.each(['plain', 'e2ee'] as const)('lists the secrets an earlier version saved, and names the one it cannot open (%s)', async mode => {
+    const home = await olderSecretsHome(mode);
+    const listed = await home.list();
+    expect(listed).toMatchObject({ secrets: [{ name: 'Second key' }, { name: 'Third key' }],
+      older: [{ secretId: 'lost', name: 'Key from a lost device', status: 'unreadable' }] });
+    expect(JSON.stringify(listed)).not.toContain('made-up');
+    expect(home.readRaw().secrets).toEqual([home.lost]);
+    await home.list();
+    expect(home.promoted).toEqual(['Second key', 'Third key']);
+  });
+
+  it.each([
+    { refusing: true, context: { surface: 'cli', authority: 'present_user' } },
+    { refusing: false, context: { surface: 'agent', authority: 'account_automation' } },
+    { refusing: false, context: { surface: 'mcp' } },
+  ] as const)('names the older secrets it leaves in place ($context.surface, refusing: $refusing)', async ({ refusing, context }) => {
+    const home = await olderSecretsHome('plain', { refusing });
+    await expect(home.list(context)).resolves.toMatchObject({ secrets: [], older: [{ secretId: 'lost', status: 'pending' },
+      { secretId: 'second', status: 'pending' }, { secretId: 'third', status: 'pending' }] });
+    expect(home.promoted).toEqual([]);
+    expect(home.readRaw().secrets).toHaveLength(3);
+  });
+
+  it('keeps the old copy and sends nothing when this Machine cannot open the copy it just sealed', async () => {
+    const home = await olderSecretsHome('e2ee');
+    // No real key state seals for an Account and then fails to open for it, so the failure is placed at that one step.
+    vi.spyOn(resourceDataKeys, 'openResourceDataKeyEnvelope').mockResolvedValue(null);
+    await expect(home.list()).resolves.toMatchObject({ secrets: [], older: [{}, {}, {}] });
+    expect(home.promoted).toEqual([]);
+    expect(home.readRaw().secrets).toHaveLength(3);
   });
 
   it.each([['plain', 'matching', 'chat'], ['e2ee', 'matching', 'chat'], ['plain', 'different-material', 'chat'], ['e2ee', 'different-material', 'chat'],

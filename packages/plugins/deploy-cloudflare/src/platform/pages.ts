@@ -1,4 +1,5 @@
-import { DeploymentTargetRoleResultV1ProtocolSchema, type DeploymentTargetObserveInputV1,
+import { DeploymentTargetFindPreviewResultV1ProtocolSchema, DeploymentTargetRoleResultV1ProtocolSchema,
+  type DeploymentTargetFindPreviewInputV1, type DeploymentTargetFindPreviewMatchV1, type DeploymentTargetFindPreviewResultV1, type DeploymentTargetObserveInputV1,
   type DeploymentTargetRoleResultV1, type DeploymentTargetRoleFailureV1 } from '@happier-dev/plugin-sdk';
 import { isObject } from '../connectedAccounts/probe.js';
 import { failure, request, type DeploymentContext } from './deploymentHttp.js';
@@ -6,6 +7,129 @@ import type { CloudflareRoleInput, PagesSelection } from './targetSelection.js';
 
 type PagesObservation = Pick<CloudflareRoleInput<DeploymentTargetObserveInputV1, PagesSelection>,
   'providerIdentity' | 'providerEnvironment' | 'preparedNative' | 'providerDeploymentId'>;
+type PagesFindPreviewInput = Pick<CloudflareRoleInput<DeploymentTargetFindPreviewInputV1, PagesSelection>,
+  'providerIdentity' | 'preparedNative' | 'headBranch' | 'headSha' | 'pullRequests'>;
+
+function pagesDeploymentState(value: Record<string, unknown>): DeploymentTargetRoleResultV1['state'] | undefined {
+  if (!isObject(value.latest_stage)) return undefined;
+  const stage = value.latest_stage;
+  switch (value.is_skipped === true ? 'skipped' : stage.status) {
+    case 'failure': return 'failed';
+    case 'canceled': return 'cancelled';
+    case 'skipped': return 'outcome_unknown';
+    case 'success': case 'active': case 'idle':
+      switch (stage.name) {
+        case 'queued': return 'queued';
+        case 'initialize': case 'clone_repo': case 'build': return 'running';
+        case 'deploy': return stage.status === 'success' ? 'succeeded' : 'running';
+        default: return 'outcome_unknown';
+      }
+    default: return 'outcome_unknown';
+  }
+}
+
+const MAX_PAGES_PREVIEW_SEARCH_PAGES = 20;
+
+function projectPagesPreviewMatch(matches: readonly Record<string, unknown>[]): DeploymentTargetFindPreviewMatchV1 {
+  if (matches.length !== 1) return { v: 1, kind: 'unmatched' };
+  const match = matches[0];
+  if (typeof match.id !== 'string' || typeof match.url !== 'string') return { v: 1, kind: 'unmatched' };
+  const state = pagesDeploymentState(match);
+  const parsed = DeploymentTargetFindPreviewResultV1ProtocolSchema.safeParse({
+    v: 1,
+    kind: 'matched',
+    providerDeploymentId: match.id,
+    url: match.url,
+    ...(state ? { state } : {}),
+  });
+  return parsed.success && parsed.data.kind === 'matched' ? parsed.data : { v: 1, kind: 'unmatched' };
+}
+
+/** Read-only single or keyed-batch branch + commit SHA preview lookup via GET /pages/projects/:project_name/deployments with pagination completeness. */
+export async function findPagesPreviewDeployment(input: PagesFindPreviewInput, context: DeploymentContext)
+  : Promise<DeploymentTargetFindPreviewResultV1 | DeploymentTargetRoleFailureV1> {
+  if (!input.preparedNative) return failure('deployment_content_unavailable', 'observe');
+  const isBatch = input.pullRequests !== undefined;
+  const targets = isBatch
+    ? input.pullRequests!.map(ref => ({
+      key: ref.key,
+      expectedBranch: ref.headBranch ?? null,
+      expectedSha: ref.headSha === undefined ? null : ref.headSha.toLowerCase(),
+      matches: [] as Record<string, unknown>[],
+    }))
+    : [{
+      key: '__single__',
+      expectedBranch: input.headBranch ?? null,
+      expectedSha: input.headSha === undefined ? null : input.headSha.toLowerCase(),
+      matches: [] as Record<string, unknown>[],
+    }];
+
+  const eligible = targets.filter(target => target.expectedBranch !== null && target.expectedSha !== null);
+  if (eligible.length === 0) {
+    if (!isBatch) return { v: 1, kind: 'unmatched' };
+    return {
+      v: 1,
+      kind: 'batch',
+      results: targets.map(target => ({ key: target.key, result: { v: 1, kind: 'unmatched' as const } })),
+    };
+  }
+
+  const basePath = `/pages/projects/${encodeURIComponent(input.preparedNative.projectName)}/deployments`;
+  let page = 1;
+  let failedClosed = false;
+
+  while (true) {
+    const path = page === 1 ? basePath : `${basePath}?page=${page}`;
+    const reply = await request(context, input.providerIdentity.providerAccountId, path, 'observe');
+    if ('code' in reply) return reply;
+    if (!Array.isArray(reply.value)) return failure('provider_response_invalid', 'observe');
+
+    for (const deployment of reply.value) {
+      if (!isObject(deployment) || deployment.environment !== 'preview') continue;
+      if (!isObject(deployment.deployment_trigger) || !isObject(deployment.deployment_trigger.metadata)) continue;
+      const { branch, commit_hash: commitHash } = deployment.deployment_trigger.metadata;
+      if (typeof branch !== 'string' || typeof commitHash !== 'string') continue;
+      const sha = commitHash.toLowerCase();
+      for (const target of eligible) {
+        if (target.matches.length > 1) continue;
+        if (target.expectedBranch === branch && target.expectedSha === sha) {
+          target.matches.push(deployment);
+        }
+      }
+    }
+
+    if (eligible.every(target => target.matches.length > 1)) break;
+
+    if (reply.resultInfo === undefined || reply.resultInfo === null) break;
+    if (!isObject(reply.resultInfo)) { failedClosed = true; break; }
+    const currentPage = reply.resultInfo.page;
+    const totalPages = reply.resultInfo.total_pages;
+    if (currentPage === undefined && totalPages === undefined) break;
+    if (typeof currentPage !== 'number' || !Number.isSafeInteger(currentPage) || currentPage < 1
+      || typeof totalPages !== 'number' || !Number.isSafeInteger(totalPages) || totalPages < 0) {
+      failedClosed = true;
+      break;
+    }
+    if (currentPage >= totalPages || reply.value.length === 0) break;
+    const nextPage = currentPage + 1;
+    if (nextPage <= page || page >= MAX_PAGES_PREVIEW_SEARCH_PAGES) { failedClosed = true; break; }
+    page = nextPage;
+  }
+
+  if (!isBatch) {
+    return failedClosed ? { v: 1, kind: 'unmatched' } : projectPagesPreviewMatch(targets[0].matches);
+  }
+  return {
+    v: 1,
+    kind: 'batch',
+    results: targets.map(target => ({
+      key: target.key,
+      result: failedClosed || target.expectedBranch === null || target.expectedSha === null
+        ? { v: 1, kind: 'unmatched' as const }
+        : projectPagesPreviewMatch(target.matches),
+    })),
+  };
+}
 
 /** A finite retained-ID read. No native cancel, upload replay or project-config projection.
  * https://developers.cloudflare.com/api/resources/pages/subresources/projects/subresources/deployments/methods/get/
@@ -27,22 +151,7 @@ export function pagesDeploymentResult(value: unknown, input: PagesObservation, c
   if (environment.kind === 'preview' && 'gitBranch' in environment && environment.gitBranch
     && (!isObject(value.deployment_trigger) || !isObject(value.deployment_trigger.metadata)
       || value.deployment_trigger.metadata.branch !== environment.gitBranch)) return failure('provider_response_invalid', phase);
-  const stage = value.latest_stage;
-  let state: DeploymentTargetRoleResultV1['state'];
-  switch (value.is_skipped === true ? 'skipped' : stage.status) {
-    case 'failure': state = 'failed'; break;
-    case 'canceled': state = 'cancelled'; break;
-    case 'skipped': state = 'outcome_unknown'; break;
-    case 'success': case 'active': case 'idle':
-      switch (stage.name) {
-        case 'queued': state = 'queued'; break;
-        case 'initialize': case 'clone_repo': case 'build': state = 'running'; break;
-        case 'deploy': state = stage.status === 'success' ? 'succeeded' : 'running'; break;
-        default: state = 'outcome_unknown';
-      }
-      break;
-    default: state = 'outcome_unknown';
-  }
+  const state = pagesDeploymentState(value) ?? 'outcome_unknown';
   // The canonical role-result parser is also the public URL boundary; provider
   // config/secret fields never enter the projected result.
   const metadata = isObject(value.deployment_trigger) && isObject(value.deployment_trigger.metadata)

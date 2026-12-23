@@ -18,6 +18,7 @@ import type {
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { COPILOT_PREFLIGHT_SESSION_CONTROLS } from '../../../../../../packages/plugins/copilot/src/agent/acp/preflight';
+import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from '../../../../../../packages/plugins/cursor/src/agent/preflight/models';
 import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -297,6 +298,54 @@ describe('Agent registration catalog projections', () => {
       await expect(adapter?.probeCatalogsRaw?.({ cwd: root, timeoutMs: 60_000 })).resolves.toEqual({ commands: [{ name: 'initialize' }], skills: null, cwd: root });
     } finally { await rm(root, { recursive: true, force: true }); }
   }, 90_000);
+
+  it('offers the model family negotiated by the Cursor ACP runtime', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-cursor-preflight-')));
+    try {
+      const script = writeAcpTestAgentScript({ dir: root, fileName: 'cursor-fixture.mjs', source: `
+        import { createInterface } from 'node:readline';
+        if (process.argv.at(-1) === 'models') {
+          console.log('Available models\\n\\ngpt-6-luna-none - GPT-6 Luna (None)');
+        } else {
+          let initializedPicker = false;
+          for await (const line of createInterface({ input: process.stdin })) {
+            const request = JSON.parse(line);
+            if (!('id' in request)) continue;
+            if (request.method === 'initialize') {
+              initializedPicker = request.params.clientCapabilities._meta?.parameterizedModelPicker === true;
+            }
+            const modelId = initializedPicker && request.params?._meta?.parameterizedModelPicker === true
+              ? 'gpt-6-luna' : 'gpt-6-luna[context=272k,reasoning=medium,fast=false]';
+            const result = request.method === 'initialize' ? {
+              protocolVersion: 1, authMethods: [{ id: 'cursor_login', name: 'Cursor login' }],
+            }
+              : request.method === 'session/new' ? {
+                sessionId: 'probe', configOptions: [{ id: 'model', name: 'Model', category: 'model', type: 'select',
+                  currentValue: modelId, options: [{ value: modelId, name: 'GPT-6 Luna' }] }],
+              } : {};
+            console.log(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }));
+          }
+        }
+      ` });
+      const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+      const executable = writeExecutableShimSync({ dir: root,
+        fileName: process.platform === 'win32' ? 'cursor-agent.cmd' : 'cursor-agent',
+        contents: process.platform === 'win32' ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`
+          : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} "$@"\n`,
+      });
+      const projected = projectAgentPreflightSessionControlsCatalogEntry({
+        agentId: 'cursor', preflightSessionControls: CURSOR_PREFLIGHT_SESSION_CONTROLS,
+        systemTools: ['cursor-agent', 'cursor-agent-no-fallback'].map(id => ({ id, title: 'Cursor', executableNames: [executable] })),
+        retirementSignal: new AbortController().signal, isCurrent: () => true,
+      });
+      const adapter = (await projected.getPreflightSessionControlsProbeAdapter!())!;
+      const offered = await adapter.probeModelsRaw!({ cwd: root, timeoutMs: 10_000, accountSettings: null });
+      expect(offered).toEqual([
+        expect.objectContaining({ id: 'default' }),
+        expect.objectContaining({ id: 'gpt-6-luna' }),
+      ]);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
 
   it('runs the Copilot preflight with the host working directory and observed effort controls', async () => {
     const toolRoot = await realpath(await mkdtemp(join(tmpdir(), 'happier-copilot-preflight-')));

@@ -9,10 +9,16 @@ import type { CliActionDepsParams } from './cliActionDeps/types';
 import type { WorkflowMaterializationHostDeps } from './workflowMaterializationHost';
 
 type ReadHostActionContract = NonNullable<WorkflowMaterializationHostDeps['readHostActionContract']>;
-export type ReadLocalWorkflowActionSpec = (
+type ReadActionSpecPage = (
   input: Parameters<Parameters<typeof readCompleteActionSpecV1>[0]['read']>[0],
+) => Promise<ActionExecuteResult>;
+type CompleteActionSpec = Awaited<ReturnType<typeof readCompleteActionSpecV1>>;
+/** One installed contract, with every schema page answered by the same admitted runtime. */
+export type ReadLocalWorkflowActionSpec = (
+  actionId: string,
   target: Parameters<ReadHostActionContract>[1],
-) => Promise<ActionExecuteResult | null>;
+  complete: (readPage: ReadActionSpecPage) => Promise<CompleteActionSpec>,
+) => Promise<{ ok: true; result: CompleteActionSpec } | Extract<ActionExecuteResult, { ok: false }> | null>;
 
 /** Native contracts come from the exact installed host, using Home for remote delivery. */
 export function createWorkflowHostActionContractReader(
@@ -22,26 +28,30 @@ export function createWorkflowHostActionContractReader(
   const serverHttpBaseUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   return async (actionId, target) => {
     const disabledContract = new Error('action_disabled');
+    // The host already decided availability; absence is the materializer's
+    // typed unavailable contract, while all other failures still propagate.
+    const refuse = (failure: Extract<ActionExecuteResult, { ok: false }>): never => {
+      if (failure.errorCode === 'action_disabled') throw disabledContract;
+      throw createActionExecuteFailureError(failure);
+    };
+    const complete = (readPage: ReadActionSpecPage) => readCompleteActionSpecV1({ actionId,
+      ...(target.signal ? { signal: target.signal } : {}),
+      read: async input => {
+        const result = await readPage(input);
+        return result.ok ? result.result : refuse(result);
+      },
+    });
     try {
-      const action = await readCompleteActionSpecV1({ actionId, ...(target.signal ? { signal: target.signal } : {}),
-        read: async input => {
-          const result = await readLocalActionSpec(input, target) ?? await dispatchOriginalAccountAction({
-            actionId: 'action.spec.get', input, requestId: randomUUID(), credentials: params.credentials,
-            serverHttpBaseUrl, serverIdentityId: params.serverIdentityId, authority: 'account_automation',
-            target: { kind: 'machine', machineId: target.machineId,
-              project: { machineId: target.machineId, directory: target.directory } },
-            ...(params.isCredentialCurrent ? { isCurrent: params.isCredentialCurrent } : {}),
-            ...(target.signal ? { signal: target.signal } : {}),
-          });
-          if (!result.ok) {
-            // The host already decided availability; absence is the materializer's
-            // typed unavailable contract, while all other failures still propagate.
-            if (result.errorCode === 'action_disabled') throw disabledContract;
-            throw createActionExecuteFailureError(result);
-          }
-          return result.result;
-        },
-      });
+      const local = await readLocalActionSpec(actionId, target, complete);
+      const action = local ? local.ok ? local.result : refuse(local)
+        : await complete(input => dispatchOriginalAccountAction({
+          actionId: 'action.spec.get', input, requestId: randomUUID(), credentials: params.credentials,
+          serverHttpBaseUrl, serverIdentityId: params.serverIdentityId, authority: 'account_automation',
+          target: { kind: 'machine', machineId: target.machineId,
+            project: { machineId: target.machineId, directory: target.directory } },
+          ...(params.isCredentialCurrent ? { isCurrent: params.isCredentialCurrent } : {}),
+          ...(target.signal ? { signal: target.signal } : {}),
+        }));
       if (action.executionPlacement === 'account') {
         if (action.automation?.workflowStep !== true) return null;
         return freezeWorkflowActionContractV1({ ...action, outputSchema: action.outputSchema ?? {} });

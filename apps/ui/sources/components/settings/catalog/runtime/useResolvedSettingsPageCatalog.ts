@@ -331,11 +331,11 @@ export function useResolvedSettingsPageCatalog(): ResolvedSettingsPageCatalog & 
                 }, declarations);
                 find = createSettingsCatalogSearch(searchDocs, doc => Boolean(doc.setting));
             }
-            return find(query).map(({ item, matchText }) => ({
+            return find(query).map(({ item }) => ({
                 id: item.id,
                 route: item.route,
                 ...(item.setting ? { setting: item.setting } : {}),
-                ...(matchText ? { matchText } : {}),
+                ...(item.subtitle ? { description: item.subtitle } : {}),
             }));
         };
     }, [declarations, featureSnapshot, homeRouteAdmitted, host, resolvedDynamicSubpageRoutes, teamRouteAdmitted, tree]);

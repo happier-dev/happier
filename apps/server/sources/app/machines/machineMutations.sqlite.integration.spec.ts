@@ -14,6 +14,7 @@ import {
     createMachineWithInstallationIdentityInTx,
     revokeMachineInTx,
 } from "./machineMutations";
+import { expectGoneMachineDeclarations } from "./machineDeclarationRemoval.testkit";
 
 describe("Machine transaction-composable mutations (SQLite integration)", () => {
     let harness: LightSqliteHarness;
@@ -45,6 +46,9 @@ describe("Machine transaction-composable mutations (SQLite integration)", () => 
             select: { id: true },
         });
     }
+
+    it.each(["removed", "same installation replaced", "other installation replaced"] as const)(
+        "keeps plugin declarations only for Machines that can still claim (%s)", expectGoneMachineDeclarations, 60_000);
 
     it("validates installation proof and creates the ordinary Machine through the canonical owner", async () => {
         const account = await createAccount(null);

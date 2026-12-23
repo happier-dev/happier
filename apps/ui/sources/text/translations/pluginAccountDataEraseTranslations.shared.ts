@@ -4,11 +4,11 @@ export const english = {
     accountDataErase: {
         installedGroupTitle: 'Account data',
         installedGroupFooter: 'This affects retained data for the current Account only. It does not uninstall this plugin from any machine.',
-        installedEntryTitle: 'Erase Account data',
+        installedEntryTitle: 'Erase Account data…',
         installedEntrySubtitle: 'Permanently remove this plugin’s retained data from the current Account.',
         orphanedGroupTitle: 'Retained plugin data',
         orphanedGroupFooter: 'Use a plugin ID to remove retained Account data after a plugin has been removed.',
-        orphanedEntryTitle: 'Erase retained plugin data',
+        orphanedEntryTitle: 'Erase retained plugin data…',
         orphanedEntrySubtitle: 'Enter an installed or removed plugin ID to permanently erase its current Account data.',
         promptTitle: 'Plugin ID',
         promptBody: 'Enter the ID of the plugin whose retained data you want to erase from the current Account.',

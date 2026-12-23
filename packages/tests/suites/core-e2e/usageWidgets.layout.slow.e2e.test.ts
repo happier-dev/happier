@@ -83,4 +83,4 @@ it.each([
   const restored = await read(cold.execute);
   expect(restored).toMatchObject({ state: 'present', preset: { isEdited: true }, items: moved.items });
   expect(order(restored)).toEqual([...order(preset), instanceId]);
-}, 0);
+});

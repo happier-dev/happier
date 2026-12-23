@@ -9,6 +9,7 @@ import {
     type RememberedEngineSelectionsByScopeV1,
 } from '@/sync/domains/session/authoring/rememberedEngineSelections';
 import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
+import { markChangedStorageKeys } from '@/sync/domains/state/storageSubscriptions';
 import type { StoreGet, StoreSet } from './_shared';
 import { WorkflowProjectTargetsByDefinitionIdV1Schema, type WorkflowProjectTargetsByDefinitionIdV1 } from '@happier-dev/protocol/account/authoringMemory';
 
@@ -65,26 +66,67 @@ export function createAuthoringMemoryDomain<S extends AuthoringMemoryDomain>(dep
             const currentSelections = selectionsUnchanged
                 ? previous.currentRememberedEngineSelectionsByScopeV1
                 : RememberedEngineSelectionsByScopeV1Schema.parse(lastEngineSelectionsByScopeV1);
+            const nextRecentMachinePaths = pathsUnchanged
+                ? previous.recentMachinePaths
+                : recentMachinePaths.map(path =>
+                    previous.recentMachinePaths.find(known => known.machineId === path.machineId && known.path === path.path) ?? path);
+            const nextLastEngineSelections = selectionsUnchanged
+                ? previous.lastEngineSelectionsByScopeV1
+                : Object.fromEntries(Object.entries(lastEngineSelectionsByScopeV1).map(([scope, value]) => [scope,
+                    areAccountSettingsJsonValuesEqual(previous.lastEngineSelectionsByScopeV1[scope], value)
+                        ? previous.lastEngineSelectionsByScopeV1[scope]! : value]));
+            const nextCurrentRememberedEngineSelections = areAccountSettingsJsonValuesEqual(previous.currentRememberedEngineSelectionsByScopeV1, currentSelections)
+                ? previous.currentRememberedEngineSelectionsByScopeV1
+                : Object.fromEntries(Object.entries(currentSelections).map(([scope, value]) => [scope,
+                    areAccountSettingsJsonValuesEqual(previous.currentRememberedEngineSelectionsByScopeV1[scope], value)
+                        ? previous.currentRememberedEngineSelectionsByScopeV1[scope]! : value]));
+            const changedKeys: Array<keyof AuthoringMemory> = [];
+            if (!Object.is(previous.recentMachinePaths, nextRecentMachinePaths)) changedKeys.push('recentMachinePaths');
+            if (!Object.is(previous.lastUsedProfile, lastUsedProfile)) changedKeys.push('lastUsedProfile');
+            if (!Object.is(previous.workflowProjectTargetsByDefinitionId, reconciledProjects)) {
+                changedKeys.push('workflowProjectTargetsByDefinitionId');
+            }
+            if (!Object.is(previous.lastEngineSelectionsByScopeV1, nextLastEngineSelections)) {
+                changedKeys.push('lastEngineSelectionsByScopeV1');
+            }
+            if (!Object.is(previous.currentRememberedEngineSelectionsByScopeV1, nextCurrentRememberedEngineSelections)) {
+                changedKeys.push('currentRememberedEngineSelectionsByScopeV1');
+            }
+            const nextAuthoringMemory: AuthoringMemory = {
+                recentMachinePaths: nextRecentMachinePaths,
+                lastUsedProfile,
+                workflowProjectTargetsByDefinitionId: reconciledProjects,
+                lastEngineSelectionsByScopeV1: nextLastEngineSelections,
+                currentRememberedEngineSelectionsByScopeV1: nextCurrentRememberedEngineSelections,
+            };
             return {
                 ...state,
-                authoringMemory: {
-                    recentMachinePaths: pathsUnchanged ? previous.recentMachinePaths : recentMachinePaths.map(path =>
-                        previous.recentMachinePaths.find(known => known.machineId === path.machineId && known.path === path.path) ?? path),
-                    lastUsedProfile,
-                    workflowProjectTargetsByDefinitionId: reconciledProjects,
-                    lastEngineSelectionsByScopeV1: selectionsUnchanged ? previous.lastEngineSelectionsByScopeV1
-                        : Object.fromEntries(Object.entries(lastEngineSelectionsByScopeV1).map(([scope, value]) => [scope,
-                            areAccountSettingsJsonValuesEqual(previous.lastEngineSelectionsByScopeV1[scope], value)
-                                ? previous.lastEngineSelectionsByScopeV1[scope]! : value])),
-                    currentRememberedEngineSelectionsByScopeV1: areAccountSettingsJsonValuesEqual(previous.currentRememberedEngineSelectionsByScopeV1, currentSelections)
-                        ? previous.currentRememberedEngineSelectionsByScopeV1
-                        : Object.fromEntries(Object.entries(currentSelections).map(([scope, value]) => [scope,
-                            areAccountSettingsJsonValuesEqual(previous.currentRememberedEngineSelectionsByScopeV1[scope], value)
-                                ? previous.currentRememberedEngineSelectionsByScopeV1[scope]! : value])),
-                },
+                authoringMemory: markChangedStorageKeys(nextAuthoringMemory, previous, changedKeys),
             };
         }),
-        resetAuthoringMemory: () => deps.set((state) => areAccountSettingsJsonValuesEqual(state.authoringMemory, authoringMemoryDefaults)
-            ? state : { ...state, authoringMemory: authoringMemoryDefaults }),
+        resetAuthoringMemory: () => deps.set((state) => {
+            const previous = state.authoringMemory;
+            if (areAccountSettingsJsonValuesEqual(previous, authoringMemoryDefaults)) return state;
+            const changedKeys: Array<keyof AuthoringMemory> = [];
+            if (!Object.is(previous.recentMachinePaths, authoringMemoryDefaults.recentMachinePaths)) {
+                changedKeys.push('recentMachinePaths');
+            }
+            if (!Object.is(previous.lastUsedProfile, authoringMemoryDefaults.lastUsedProfile)) {
+                changedKeys.push('lastUsedProfile');
+            }
+            if (!Object.is(previous.workflowProjectTargetsByDefinitionId, authoringMemoryDefaults.workflowProjectTargetsByDefinitionId)) {
+                changedKeys.push('workflowProjectTargetsByDefinitionId');
+            }
+            if (!Object.is(previous.lastEngineSelectionsByScopeV1, authoringMemoryDefaults.lastEngineSelectionsByScopeV1)) {
+                changedKeys.push('lastEngineSelectionsByScopeV1');
+            }
+            if (!Object.is(previous.currentRememberedEngineSelectionsByScopeV1, authoringMemoryDefaults.currentRememberedEngineSelectionsByScopeV1)) {
+                changedKeys.push('currentRememberedEngineSelectionsByScopeV1');
+            }
+            return {
+                ...state,
+                authoringMemory: markChangedStorageKeys(authoringMemoryDefaults, previous, changedKeys),
+            };
+        }),
     };
 }

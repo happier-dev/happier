@@ -288,35 +288,33 @@ export async function enforceSessionContextExternalSharingPolicyInTx(
 ): Promise<SessionExternalSharingPolicyError | null> {
     if (!input.primaryTeamId) return null;
     const primaryTeamId = input.primaryTeamId;
-    const [audienceAccountIds, publicLink, externalTeamGrant, externalGroupGrant] = await Promise.all([
-        // Consume the current access owner rather than interpreting stored grant
-        // rows here. Archived Teams/Groups, inactive Accounts, and expired
-        // membership horizons therefore cannot become a second audience answer.
-        resolveSessionGrantedAccountIdsInTx(tx, { sessionId: input.sessionId }),
-        tx.publicSessionShare.findUnique({
-            where: { sessionId: input.sessionId },
-            select: { expiresAt: true },
-        }),
-        tx.sessionGrant.findFirst({
-            where: { principalKind: 'team',
-                sessionId: input.sessionId,
+    // Consume the current access owner rather than interpreting stored grant
+    // rows here. Archived Teams/Groups, inactive Accounts, and expired
+    // membership horizons therefore cannot become a second audience answer.
+    const audienceAccountIds = await resolveSessionGrantedAccountIdsInTx(tx, { sessionId: input.sessionId });
+    const publicLink = await tx.publicSessionShare.findUnique({
+        where: { sessionId: input.sessionId },
+        select: { expiresAt: true },
+    });
+    const externalTeamGrant = await tx.sessionGrant.findFirst({
+        where: { principalKind: 'team',
+            sessionId: input.sessionId,
+            teamId: { not: primaryTeamId },
+            team: { archivedAt: null },
+        },
+        select: { teamId: true },
+    });
+    const externalGroupGrant = await tx.sessionGrant.findFirst({
+        where: { principalKind: 'group',
+            sessionId: input.sessionId,
+            teamGroup: {
                 teamId: { not: primaryTeamId },
+                archivedAt: null,
                 team: { archivedAt: null },
             },
-            select: { teamId: true },
-        }),
-        tx.sessionGrant.findFirst({
-            where: { principalKind: 'group',
-                sessionId: input.sessionId,
-                teamGroup: {
-                    teamId: { not: primaryTeamId },
-                    archivedAt: null,
-                    team: { archivedAt: null },
-                },
-            },
-            select: { teamGroupId: true },
-        }),
-    ]);
+        },
+        select: { teamGroupId: true },
+    });
     const internalAccountIds = new Set<string>();
     const uniqueAudienceAccountIds = [...new Set(audienceAccountIds)];
     for (const chunk of portableQueryChunks({

@@ -4,7 +4,7 @@ import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority
 import { resolveApprovalRequestApproveAdmission } from '../actions/actionApprovalPresentation.js';
 import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
 import { describe, expect, it } from 'vitest';
-import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentEnvironmentUpdateInputV1Schema,
+import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentEnvironmentListWithArtifactsInputV1Schema, DeploymentEnvironmentUpdateInputV1Schema,
   omitDeploymentEnvironmentPrivateContentPatchV1,
   DeploymentTargetLinkHeaderV1Schema, DeploymentTargetLinkInputV1Schema, DeploymentTargetLinkIntentInputV1Schema, DeploymentTargetLinkResultV1Schema,
   DeploymentTargetLinksListInputV1Schema, DeploymentTargetLinksListResultV1Schema,
@@ -24,6 +24,7 @@ import { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateSt
   DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentHeaderV1Schema } from './deploymentActionsV1.js';
 import { DeploymentChildRpcV1Schema, doesDeploymentChildInputMatchRootV1, readDeploymentChildRpcV1 } from './deploymentChildRpcV1.js';
 import { buildDeploymentPromoteInputV1 } from './promoteInput.js';
+import { buildDeploymentPreviewEnvironmentQueryV1 } from './deploymentPreviewProvenanceV1.js';
 import { projectDeploymentPreparationAdmissionV1 } from './deploymentPreparationAdmissionV1.js';
 import { selectDeploymentReviewedChildPlanV1 } from '../actions/specs/deploymentPreparationScope.js';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, deploymentChildEffectActionIdForRootV1 } from './deploymentActionIdsV1.js';
@@ -1611,12 +1612,177 @@ describe('deployments.environments.list previewHead projection (W97B-7)', () => 
       servingDeployments: [{
         v: 1, id: 'dep-1', environmentId: 'env-1', targetLinkId: 'link-1', revision: 1,
         operation: 'deploy', state: 'succeeded', requestKey: 'req-1', requestedByAccountId: 'acct-1',
-        requestedAtMs: 1, contentArtifactId: 'art-1', contentHeaderVersion: 1, contentBodyVersion: 1,
+        actionOperationId: 'op-1', requestedAtMs: 1, contentArtifactId: 'art-1', contentHeaderVersion: 1, contentBodyVersion: 1,
         previewHead,
       }],
       nextCursor: null,
     });
     expect(parsed.ok).toBe(true);
     if (parsed.ok) expect(parsed.servingDeployments?.[0]?.previewHead).toEqual(previewHead);
+  });
+
+  it('supports nativePreviewAvailable metadata fact and signed findPreview projection on deployments.environments.list', () => {
+    const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'octo-org/example-app' };
+    const findPreview = { pullRequestNumber: 42, headBranch: 'feat/native-preview', headSha: 'a'.repeat(40) };
+
+    expect(DeploymentEnvironmentListInputV1Schema.parse({
+      serverId: 'home',
+      previewRepository: repository,
+      previewPullRequestIds: ['1001'],
+      projection: 'findPreview',
+      findPreview,
+    })).toEqual({
+      serverId: 'home',
+      previewRepository: repository,
+      previewPullRequestIds: ['1001'],
+      projection: 'findPreview',
+      findPreview,
+    });
+    const bound = bindHomeDomainHttpRequestV1({
+      transport: { method: 'GET', path: '/v1/deployments/environments' },
+      inputSchema: DeploymentEnvironmentListInputV1Schema,
+      input: {
+        serverId: 'home',
+        previewRepository: repository,
+        previewPullRequestIds: ['1001'],
+        projection: 'findPreview',
+        findPreview,
+      },
+    });
+    const boundQuery = new URL(bound.path, 'https://home.test').searchParams;
+    expect(boundQuery.get('projection')).toBe('findPreview');
+    expect(JSON.parse(boundQuery.get('findPreview')!)).toEqual(findPreview);
+
+    // Request-selected includeNativePreviewAvailability opt-in (legacy callers omit it)
+    const optInInput = {
+      serverId: 'home',
+      previewRepository: repository,
+      previewPullRequestIds: ['1001'],
+      includeNativePreviewAvailability: true as const,
+    };
+    expect(DeploymentEnvironmentListInputV1Schema.parse(optInInput)).toEqual(optInInput);
+    const optInBound = bindHomeDomainHttpRequestV1({
+      transport: { method: 'GET', path: '/v1/deployments/environments' },
+      inputSchema: DeploymentEnvironmentListInputV1Schema,
+      input: optInInput,
+    });
+    expect(new URL(optInBound.path, 'https://home.test').searchParams.get('includeNativePreviewAvailability')).toBe('true');
+    expect(DeploymentEnvironmentListInputV1Schema.safeParse({
+      serverId: 'home', projection: 'activity', includeNativePreviewAvailability: true,
+    }).success).toBe(false);
+
+    // Rejects projection: 'findPreview' without findPreview payload or without exact previewRepository + previewPullRequestIds
+    expect(DeploymentEnvironmentListInputV1Schema.safeParse({
+      serverId: 'home', previewRepository: repository, previewPullRequestIds: ['1001'], projection: 'findPreview',
+    }).success).toBe(false);
+    expect(DeploymentEnvironmentListInputV1Schema.safeParse({
+      serverId: 'home', projection: 'findPreview', findPreview,
+    }).success).toBe(false);
+    expect(DeploymentEnvironmentListInputV1Schema.safeParse({
+      serverId: 'home', previewRepository: repository, previewPullRequestIds: ['1001'], findPreview,
+    }).success).toBe(false);
+
+    // Preserves empty fast path when nativePreviewAvailable is absent, and carries nativePreviewAvailable + nativePreviews (including typed failures) when present
+    const emptyFastPath = DeploymentEnvironmentListResultV1Schema.parse({
+      ok: true, items: [], nextCursor: null,
+    });
+    expect(emptyFastPath.ok && 'nativePreviewAvailable' in emptyFastPath).toBe(false);
+
+    const matched = DeploymentEnvironmentListResultV1Schema.parse({
+      ok: true,
+      items: [],
+      nativePreviewAvailable: true,
+      nativePreviews: [{
+        environmentId: 'env-std-1',
+        targetLinkId: 'link-vercel-1',
+        result: { v: 1, kind: 'matched', providerDeploymentId: 'dpl_42', url: 'https://app-pr42.vercel.app', state: 'succeeded' },
+      }, {
+        environmentId: 'env-std-2',
+        targetLinkId: 'link-cf-1',
+        result: { v: 1, kind: 'unmatched' },
+      }, {
+        environmentId: 'env-std-3',
+        targetLinkId: 'link-vercel-denied',
+        failure: { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied' },
+      }, {
+        environmentId: 'env-std-4',
+        targetLinkId: 'link-batch-1',
+        result: {
+          v: 1,
+          kind: 'batch',
+          results: [
+            { key: 'pr-durable-41', result: { v: 1, kind: 'matched', providerDeploymentId: 'dpl_41', url: 'https://pr41.vercel.app', state: 'succeeded' } },
+            { key: 'pr-durable-42', result: { v: 1, kind: 'unmatched' } },
+          ],
+        },
+      }, {
+        environmentId: 'env-std-5',
+        targetLinkId: 'link-needs-git',
+        result: { v: 1, kind: 'needs_git_access' },
+      }],
+      nextCursor: null,
+    });
+    expect(matched.ok).toBe(true);
+    if (matched.ok) {
+      expect(matched.nativePreviewAvailable).toBe(true);
+      expect(matched.nativePreviews).toHaveLength(5);
+      expect(matched.nativePreviews?.[2]).toMatchObject({
+        environmentId: 'env-std-3',
+        targetLinkId: 'link-vercel-denied',
+        failure: { ok: false, errorCode: 'deployment_access_denied' },
+      });
+      expect(matched.nativePreviews?.[3]).toMatchObject({
+        environmentId: 'env-std-4',
+        targetLinkId: 'link-batch-1',
+        result: {
+          v: 1,
+          kind: 'batch',
+          results: [
+            { key: 'pr-durable-41', result: { kind: 'matched' } },
+            { key: 'pr-durable-42', result: { kind: 'unmatched' } },
+          ],
+        },
+      });
+      expect(matched.nativePreviews?.[4]).toEqual({
+        environmentId: 'env-std-5',
+        targetLinkId: 'link-needs-git',
+        result: { v: 1, kind: 'needs_git_access' },
+      });
+    }
+
+    // Batch pullRequests input with opaque key + optional environmentId scope on deployments.environments.list projection: 'findPreview'
+    const batchInput = {
+      serverId: 'home',
+      previewRepository: repository,
+      previewPullRequestIds: ['41', '42', '43', '44'],
+      projection: 'findPreview' as const,
+      findPreview: {
+        environmentId: 'env-std-1',
+        pullRequests: [
+          { key: 'pr-durable-41', pullRequestNumber: 41, headBranch: 'feat/pr-41', headSha: '1'.repeat(40) },
+          { key: 'pr-durable-42', pullRequestNumber: 42, headBranch: 'feat/pr-42', headSha: '2'.repeat(40) },
+          { key: 'pr-durable-43', pullRequestNumber: 43, headBranch: 'feat/pr-43', headSha: '3'.repeat(40) },
+          { key: 'pr-durable-44', pullRequestNumber: 44, headBranch: 'feat/pr-44', headSha: '4'.repeat(40) },
+        ],
+      },
+    };
+    expect(DeploymentEnvironmentListInputV1Schema.parse(batchInput)).toEqual(batchInput);
+  });
+
+  it('binds the Triage preview collection as one keyed read with retained receipt artifacts', () => {
+    const repository = { kind: 'github', deployment: 'https://github.com', repository: 'acme/app' } as const;
+    const previewQuery = buildDeploymentPreviewEnvironmentQueryV1('home', repository, ['41', '42']);
+    const findPreview = { pullRequests: [
+      { key: '41', pullRequestNumber: 14, headBranch: 'feature/first', headSha: '1'.repeat(40) },
+      { key: '42', pullRequestNumber: 15, headBranch: 'feature/second', headSha: '2'.repeat(40) },
+    ] };
+    const transport = getActionSpec('deployments.environments.list').serverTransport!;
+    const input = { ...previewQuery, includeArtifacts: true, projection: 'findPreview', findPreview } as const;
+    expect(DeploymentEnvironmentListWithArtifactsInputV1Schema.safeParse(input).success).toBe(true);
+    const bound = bindHomeDomainHttpRequestV1({ transport, inputSchema: DeploymentEnvironmentListWithArtifactsInputV1Schema, input });
+    const query = new URL(bound.path, 'https://home.invalid').searchParams;
+    expect(query.get('includeDeleted')).toBe('true');
+    expect(query.getAll('previewPullRequestIds')).toEqual(['41', '42']);
+    expect(JSON.parse(query.get('findPreview')!)).toEqual(findPreview);
   });
 });

@@ -8,11 +8,17 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema, ActionSessionAddressV1Schema, AutomationRunCauseSchema, createWorkflowAccountRunActionOwner, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, ExecutionRunResultContractV1Schema, ResolvedRoleV1Schema, withExecutionRunStartFailureDetails, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
+import { normalizeExecutionBackendOptionValue } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { WorkflowActionLeafV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption, workflowInvocationKey } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { describeExecutionRunProtocolV2 } from '@/session/actions/cliActionDeps/preflight';
+import { createCapabilitiesService } from '@/capabilities/service';
+import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
+import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { createDefaultWorkspaceWorkerPreferenceV1, ProjectExecutionChoiceV1Schema, resolveProjectExecutionChoiceV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { createCoordinatorWorkspaceResolver } from './resolveWorkflowWorkspace';
@@ -868,6 +874,63 @@ describe('workflow Action leaves', () => {
     expect(store.list()[0]?.lifecycle).toBe('cancelled');
   });
 
+  it.each([{ maxConcurrent: undefined }, { maxConcurrent: 1 }])(
+    'scopes exact Machine reads to each Review Workflow Run (concurrency $maxConcurrent)', async ({ maxConcurrent }) => {
+    const engines = ['codex', 'claude'];
+    const leaves = engines.map((engineId): WorkflowActionLeafV1 => ({ kind: 'action', id: `review-${engineId}`, actionId: 'review.start',
+      input: { target: { kind: 'literal', value: { kind: 'detached' } },
+        scope: { kind: 'literal', value: 'repository' },
+        instructions: { kind: 'literal', value: 'Review repository' },
+        reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId }] } } }));
+    const capabilityService = createCapabilitiesService({ capabilities: [executionRunsCapability],
+      checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
+      buildContext: async () => { throw new Error('Review preflight is a passive Describe'); } });
+    const requestedInventory: (readonly string[] | undefined)[] = [];
+    const describedMachines: string[] = [];
+    let starts = 0;
+    const executor = createTestActionExecutor({
+      reviewEnginesList: async ({ engineIds }) => {
+        requestedInventory.push(engineIds);
+        return { items: (engineIds ?? []).map(value => ({ value, label: value })) };
+      },
+      executionRunCheckProtocolV2: async (_sessionId, requirement, opts) =>
+        describeExecutionRunProtocolV2(async ({ method, machineId }) => {
+          expect(method).toBe(RPC_METHODS.CAPABILITIES_DESCRIBE);
+          describedMachines.push(machineId);
+          return capabilityService.describe();
+        }, opts?.targetMachineId ?? '', requirement, opts),
+      executionRunStart: async () => ({ runId: `run-${++starts}`, callId: 'call', sidechainId: 'call' }),
+    });
+    const createCoordinator = () => createWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(),
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async () => { throw new Error('Review Action must launch through its Run owner'); },
+      action: { executor, buildContext: async ({ runId, authorization, signal }) => ({
+        surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId, authorization }, signal,
+        externalActionTarget: { kind: 'machine', machineId: workspace.machineId,
+          project: { machineId: workspace.machineId, directory: workspace.directory } },
+      }), observeRun: async () => ({ kind: 'completed', result: {}, reviewedFingerprint: 'fingerprint',
+        commentIds: [], materialization: { kind: 'complete' } }) },
+    });
+    const workflow = definition([{ kind: 'parallel', id: 'reviewers', failurePolicy: 'collect_outcomes',
+      ...(maxConcurrent === undefined ? {} : { maxConcurrent }),
+      branches: leaves.map(leaf => ({ id: `branch-${leaf.id}`, blocks: [leaf] })) }]);
+    expect(await createCoordinator().run({ runId: 'review-panel', definition: workflow, inputs: {}, executionTarget, authorization }))
+      .toMatchObject({ state: 'succeeded' });
+    expect(starts).toBe(engines.length);
+    const admittedEngines = engines.map(normalizeExecutionBackendOptionValue);
+    const inventory = admittedEngines.map(engine => [engine]);
+    const describe = Array.from({ length: maxConcurrent === 1 ? engines.length : 1 }, () => workspace.machineId);
+    expect({ inventory: requestedInventory, describe: describedMachines }).toEqual({ inventory, describe });
+
+    // Each store represents one Run's root and frontier, as in the daemon.
+    expect(await createCoordinator().run({ runId: 'next-review-panel', definition: workflow, inputs: {}, executionTarget, authorization }))
+      .toMatchObject({ state: 'succeeded' });
+    expect(starts).toBe(2 * engines.length);
+    expect({ inventory: requestedInventory, describe: describedMachines }).toEqual({
+      inventory: [...inventory, ...inventory], describe: [...describe, ...describe],
+    });
+  });
+
   it.each(['review.start', 'subagents.plan.start'] as const)('persists %s launches before observing, and replays only observations', async (actionId) => {
     // Multi-reviewer Reviews compose a child Workflow; the native fallback is a single engine.
     const expectedStarts = actionId === 'review.start' ? 1 : 3;
@@ -930,6 +993,28 @@ describe('workflow Action leaves', () => {
       { outcome: 'completed' }, { outcome: 'failed', errorCode: 'native_failed' }, { outcome: 'launch_failed' },
     ] });
     if (actionId === 'review.start') expect(store.list()[0]?.result).toMatchObject({ reviewedFingerprint: 'fingerprint', commentIds: ['comment'] });
+  });
+
+  it('leaves a failed native repository Review eligible for Workflow recovery', async () => {
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'review', actionId: 'review.start', input: {
+      target: { kind: 'literal', value: { kind: 'detached' } }, instructions: { kind: 'literal', value: 'Review the repository' },
+      cwd: { kind: 'literal', value: workspace.directory }, scope: { kind: 'literal', value: 'repository' },
+      reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'claude' }] },
+    } };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent dispatch'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }), action: { executor: createTestActionExecutor({
+        executionRunCheckProtocolV2: async () => ({ ok: true }),
+        executionRunStart: async () => ({ runId: 'native-hunt', callId: 'call', sidechainId: 'sidechain' }),
+        reviewEnginesList: async () => ({ items: [{ value: 'claude', label: 'Claude' }] }),
+      }), buildContext: async () => ({ surface: 'cli', externalActionTarget: {
+        kind: 'machine', machineId: workspace.machineId, project: { machineId: workspace.machineId, directory: workspace.directory },
+      } }), observeRun: async () => ({ kind: 'failed', code: 'claude_sdk_stream_error' }) } });
+    expect(await coordinator.run({ runId: 'hunt-native-failure', definition: definition([leaf]),
+      materializedLeaves: [frozen(leaf)], inputs: {}, executionTarget, authorization }))
+      .toMatchObject({ state: 'interrupted', reason: 'claude_sdk_stream_error' });
+    expect(store.list().find(row => row.blockId === leaf.id)).toMatchObject({ lifecycle: 'failed', reason: 'claude_sdk_stream_error',
+      result: { perEngineOutcome: [{ runId: 'native-hunt', outcome: 'failed', errorCode: 'claude_sdk_stream_error' }] } });
   });
 
   it('holds the exact validated Action output and never re-invokes it on held replay', async () => {

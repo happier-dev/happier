@@ -10,7 +10,6 @@ import {
     type SessionGettingStartedGuidanceVariant,
 } from '@/components/sessions/guidance/SessionGettingStartedGuidance';
 import { ExternalSessionsEmptyState } from '@/components/sessions/shell/ExternalSessionsEmptyState';
-import { HiddenInactiveSessionsEmptyState } from '@/components/sessions/shell/HiddenInactiveSessionsEmptyState';
 import { SessionsListViewWithFilterController } from '@/components/sessions/shell/SessionsList';
 import {
     SessionListAttentionInteractionContext,
@@ -145,7 +144,7 @@ function PhoneEmptyDrafts(props: Readonly<{ dataActive: boolean }>) {
     );
 }
 
-type SessionsListPaneEmptyStateProps = Pick<SessionsListPaneContentViewProps, 'fallbackGuidanceVariant' | 'sessionListPaneState' | 'storageKind'> & Readonly<{
+type SessionsListPaneEmptyStateProps = Pick<SessionsListPaneContentViewProps, 'fallbackGuidanceVariant' | 'storageKind'> & Readonly<{
     /** Drawn under the phone tab shell's line, above the guidance. */
     drafts?: React.ReactNode;
     inList?: boolean;
@@ -164,9 +163,7 @@ function SessionsListPaneEmptyState(props: SessionsListPaneEmptyStateProps & Rea
 
     const inList = props.inList === true;
     const emptyStateKind = resolveSessionsListEmptyStateKind(gettingStarted.kind, props.storageKind);
-    const content = props.storageKind === 'persisted' && props.sessionListPaneState.hasHiddenInactiveSessions
-        ? <HiddenInactiveSessionsEmptyState />
-        : emptyStateKind === 'external'
+    const content = emptyStateKind === 'external'
         ? <ExternalSessionsEmptyState surface={props.fallbackGuidanceVariant === 'sidebar' ? 'sidebar' : 'default'} />
         : emptyStateKind
             ? (
@@ -211,10 +208,12 @@ const SessionsListPaneContentView = React.memo(function SessionsListPaneContentV
 
 function PhoneSessionsFirstRun(props: SessionsListPaneContentViewProps) {
     const presented = useLayoutPresentationActive();
-    const canShowHome = props.sessionListPaneState.summary.sessionCount === 0;
+    // A narrowed view needs its own controls even when it has no rows. On an unnarrowed
+    // list, first-run guidance uses the unfiltered Session and Machine inventories.
+    const canShowHome = !props.filterController.filterControlsRequired
+        && props.sessionListPaneState.summary.sessionCount === 0
+        && !props.sessionListPaneState.hasHiddenInactiveSessions;
     const gettingStarted = useSessionGettingStartedGuidanceBaseModel(presented && canShowHome);
-    // The filtered list can report partial coverage before its first row. First-run guidance
-    // decides when the phone shows Home from the unfiltered Session and Machine inventories.
     if (canShowHome && gettingStarted.kind === 'connect_machine') {
         return (
             <View style={stylesheet.loadingContainerWrapper}>
@@ -278,7 +277,6 @@ function SessionsListPaneBody(props: SessionsListPaneContentViewProps & Readonly
                 emptyBody={renderEmptyState({
                     inList: true,
                     fallbackGuidanceVariant: props.fallbackGuidanceVariant,
-                    sessionListPaneState: props.sessionListPaneState,
                     storageKind: props.storageKind,
                 })}
             />
@@ -291,7 +289,6 @@ function SessionsListPaneBody(props: SessionsListPaneContentViewProps & Readonly
                 {props.leading ?? null}
                 {renderEmptyState({
                     fallbackGuidanceVariant: props.fallbackGuidanceVariant,
-                    sessionListPaneState: props.sessionListPaneState,
                     storageKind: props.storageKind,
                     drafts: <PhoneEmptyDrafts dataActive={props.surfaceOwnership.dataActive} />,
                 })}

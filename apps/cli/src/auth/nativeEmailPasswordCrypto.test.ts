@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { decodeBase64 } from '@/api/encryption';
 import {
   decodePasswordCredentialFieldV1,
   encodePasswordCredentialFieldV1,
@@ -47,8 +48,8 @@ describe('native email password crypto', () => {
       expect(opened).toEqual(secret);
       expect(verifyAccountContentKeyBindingV1({
         accountSigningPublicKey: decodePasswordCredentialFieldV1(prepared.envelope.accountSigningPublicKey),
-        contentPublicKey: decodePasswordCredentialFieldV1(prepared.contentPublicKey),
-        signature: decodePasswordCredentialFieldV1(prepared.contentPublicKeySig),
+        contentPublicKey: decodeBase64(prepared.contentPublicKey),
+        signature: decodeBase64(prepared.contentPublicKeySig),
       })).not.toBeNull();
     } finally {
       keys.authKey.fill(0);

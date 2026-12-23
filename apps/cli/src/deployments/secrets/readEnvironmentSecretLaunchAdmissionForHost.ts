@@ -29,6 +29,8 @@ import type { OwnServerSecretLaunchAdmission, OwnServerSecretLaunchAdmissionRequ
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { openMachineSecretGrant, sealMachineSecretGrant } from './machineSecretGrant';
+import { createSecretRecipientProof, type SecretDeliveryContext } from './proveSecretRecipient';
+import type { StoredCredentials } from '@/persistence';
 import { assertMachineConnectorSecretInvocationCurrent, type InstalledSecretContext } from './secretInvocationCurrentness';
 import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { readDeploymentRolloutRecoveryChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
@@ -287,7 +289,9 @@ export type MachineConnectorSecretGrantHostRequest = Omit<InstalledSecretHostInp
 
 /** Capture every admitted Domain target; Account code supplies only the connector and token. */
 export function bindMachineConnectorSecretsForHost(input: Omit<MachineConnectorSecretGrantHostRequest,
-    'subject' | 'hostMachineId' | 'hostInstallationId'> & Readonly<{
+    'subject' | 'hostMachineId' | 'hostInstallationId' | 'credentials'> & Readonly<{
+    credentials: StoredCredentials;
+    context: InstalledSecretContext & SecretDeliveryContext;
     domain: DeploymentDomainHeaderV1;
     domainAdmissions: readonly EnvironmentDomainSecretLaunchAdmissionV1[];
     onGrant?: (grant: Readonly<{ machineId: string; installationId: string; grantRef: string }>) => void;
@@ -297,6 +301,12 @@ export function bindMachineConnectorSecretsForHost(input: Omit<MachineConnectorS
     return Object.freeze({
         async write({ token, subject }: Parameters<Write>[0]) {
             const grants: { machineId: string; installationId: string; grantRef: string }[] = [];
+            const proof = createSecretRecipientProof({ accountId: readAccountIdFromToken(host.credentials.token), credentials: host.credentials, installedCredentials: host.credentials,
+                serverId: host.serverId, serverHttpBaseUrl: host.serverHttpBaseUrl, machineIds: domainAdmissions.map(item => item.target.machineId),
+                context: host.context, signal: host.signal });
+            // Every receiver is proven before the first one is sent the token.
+            for (const { target } of domainAdmissions) await proof.prove({ machineId: target.machineId,
+                installationId: target.installationId, xWingPublicKey: decodeBase64(target.xWingPublicKey, 'base64url') });
             for (const { controller, target, actionOperationId } of domainAdmissions) {
                 const capture = domain.placements?.find(item => item.desired
                     && item.placement.machineId === target.machineId && item.placement.installationId === target.installationId

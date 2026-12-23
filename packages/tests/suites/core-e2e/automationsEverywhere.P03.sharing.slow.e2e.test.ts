@@ -40,7 +40,7 @@ if (ownerReviewRequestPath) {
       }, { surface: 'ui', authority: 'present_user', serverId: ownerUi.serverId, actionCaller: { kind: 'host' } });
       await writeFile(`${ownerReviewRequestPath}.result`, JSON.stringify(result), { mode: 0o600 });
     } finally { await ownerUi.close(); }
-  }, 0);
+  });
 } else {
 
 describe('Shared approval profiles: recipients', () => {
@@ -134,7 +134,7 @@ describe('Shared approval profiles: recipients', () => {
     ]));
     expect(await owner.executeReviewed('artifact.access.grants.list', { artifactId: profile.id })).toMatchObject({ ok: true,
       result: { grants: [expect.objectContaining({ principal: { kind: 'team', teamId }, accessLevel: 'view' })] } });
-  }, 0);
+  });
 
   it('AE.P03.F3-use-shared lets a recipient pick the profile while refusing Can-use edits', async () => {
     const profile = await createSharedProfile();
@@ -160,7 +160,7 @@ describe('Shared approval profiles: recipients', () => {
       expectedRevision: profile.revision, profile: { name: 'Recipient UI rewrite' } } }, context)).toMatchObject({
       ok: false, errorCode: 'forbidden',
     });
-  }, 0);
+  });
 
   it('AE.P03.F8-revoke-edit drops revoked profile rows before the next recipient admission', async () => {
     const profile = await createSharedProfile();
@@ -222,6 +222,6 @@ describe('Shared approval profiles: recipients', () => {
       surface: 'ui', authority: 'present_user', serverId: ui!.serverId, actionCaller: { kind: 'host' },
     });
     expect(refusedRead, JSON.stringify(refusedRead)).toEqual({ ok: true, result: { artifact: null } });
-  }, 0);
+  });
 });
 }

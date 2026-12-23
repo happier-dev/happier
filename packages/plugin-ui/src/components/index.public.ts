@@ -49,13 +49,14 @@ export {
   type IconButtonProps,
 } from './Button.js';
 export {
-  Collection, CollectionLoadingRows,
+  Collection, CollectionLoadingRows, useCollectionPreviewGeometry,
   type CollectionField, type CollectionAnatomy, type CollectionGlyphBadge, type CollectionGroupAction,
   type CollectionSort, type CollectionSummaryRow, type CollectionRowActions, type CollectionDetailHeader,
   type CollectionHeaderSlots, type CollectionDetailRenderContext, type CollectionSingleChoice,
   type CollectionProps, type CollectionLoadingRowsProps,
   type CollectionTableCell, type CollectionTableColumnResize,
 } from './Collection.js';
+export { readCollectionCardMarks } from './CollectionCards.js';
 export type { CollectionColumnsBinding } from './collectionColumnChoice.js';
 export {
   CaptureList, CaptureMoreButton, CaptureQueries, CaptureQueryDetail, CaptureTimeMeta,
@@ -321,6 +322,8 @@ export * from './Text.js';
 export * from './TargetedSurface.js';
 export { WidgetSurface, type WidgetSurfaceProps } from './WidgetSurface.js';
 export { WidgetFrame, type WidgetFrameProps } from './WidgetFrame.js';
+export { WidgetSummary, type WidgetSummaryProps } from './WidgetSummary.js';
+export { resolveHappierWidgetSummaryHeightPx } from '../presentation/layout/WidgetSummary.js';
 export { WidgetGlanceRow, type WidgetGlanceRowProps } from './WidgetGlanceRow.js';
 export { FloatingFrame, type FloatingFrameProps } from './FloatingFrame.js';
 export { Tree, type TreeItem, type TreeProps } from './Tree.js';
@@ -328,6 +331,7 @@ export { DragSource, DropTarget, type DragSourceProps, type DropTargetProps } fr
 export {
   WidgetPresentationProvider,
   useWidgetPresentation,
+  fitWidgetBodyRows,
   widgetFootprintBodyRows,
   type WidgetPresentation,
   type WidgetPresentationProviderProps,
@@ -354,6 +358,8 @@ export {
   type HappierModalHeaderTextRender,
 } from '../presentation/layout/ModalHeader.js';
 export { HAPPIER_TEXT_INPUT_FOCUS_RESET_STYLE, HAPPIER_TEXT_INPUT_WEB_MARKER } from '../presentation/interaction/focusVisible.js';
+/** The most text one surface draws, or a field edits, at once: longer text freezes the page while the browser lays it out. */
+export { HAPPIER_DRAWN_TEXT_CHARACTERS } from '../presentation/text/longText.js';
 export {
   HappierApprovalPendingNotice, HappierNoticeLine,
   type HappierApprovalPendingNoticeProps, type HappierApprovalPendingNoticeTextRender,
@@ -385,6 +391,8 @@ export { HappierStateLine } from '../presentation/state/InfoState.js';
 export { StackedSeriesChart, type StackedSeriesBand, type StackedSeriesPlot } from '../presentation/data/StackedSeriesChart.js';
 export { Heatmap } from '../presentation/data/Heatmap.js';
 export { DotGrid } from '../presentation/data/DotGrid.js';
+export { ListeningMasts } from '../presentation/data/ListeningMasts.js';
+export { ReadingDots } from '../presentation/data/ReadingDots.js';
 export { IntervalTimeline } from '../presentation/data/IntervalTimeline.js';
 export { CapacityBar } from '../presentation/data/CapacityBar.js';
 export { BurnUpChart } from '../presentation/data/BurnUpChart.js';
@@ -781,6 +789,14 @@ export {
 export {
   type DotGridProps,
 } from '../presentation/data/DotGrid.js';
+export {
+  type ListeningMast,
+  type ListeningMastsProps,
+} from '../presentation/data/ListeningMasts.js';
+export {
+  type ReadingDot,
+  type ReadingDotsProps,
+} from '../presentation/data/ReadingDots.js';
 export {
   resolveFirstFullyVisibleColumn,
   type HappierGridAxis,
@@ -1404,6 +1420,7 @@ export {
 } from '../presentation/layout/material.js';
 export {
   useHappierPageChrome,
+  useHappierPageName,
 } from '../presentation/layout/pageChrome.js';
 export {
   HAPPIER_PAGE_ADAPTIVE_ACCESSORY_MAX_ROW_SHARE,
@@ -1533,6 +1550,7 @@ export {
   type HappierShareGrantRemoval,
   type HappierShareGrantRowProps,
   type HappierShareHost,
+  type HappierShareLinkProps,
   type HappierShareLevelControlProps,
   type HappierShareRowActionProps,
   type HappierShareTextProps,
@@ -1755,6 +1773,7 @@ export {
 } from './ReviewFinding.js';
 export { HappierReviewSummaryHost, type HappierReviewSummaryHostProps, type HappierReviewSummaryHandle, type HappierReviewFindingWindow } from './ReviewSummaryHost.js';
 export { formatHappierReviewRange } from './ReviewNewCommits.js';
+export { HappierReviewRoundChanges, type HappierReviewRoundChangesProps } from './ReviewRoundChanges.js';
 export { ReviewPublicationSummaryPreview } from './ReviewPublicationSummaryPreview.js';
 export {
   ReviewPublicationEntry, ReviewPublicationSheet, reviewPublicationBlockedReason, reviewPublicationFindingTitle, reviewPublicationPublish, useReviewPublicationSelection,

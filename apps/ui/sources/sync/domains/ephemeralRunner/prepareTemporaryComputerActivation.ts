@@ -9,7 +9,7 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import type { ComposerSnapshotV1 } from '@happier-dev/protocol/plugins/ui/composer';
 import type { ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import type { SessionAuthoringValueV1 } from '@happier-dev/protocol/sessions/authoring/index';
+import { SessionAuthoringValueV1Schema, type SessionAuthoringValueV1 } from '@happier-dev/protocol/sessions/authoring/index';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { ExpectedMarketplaceListingV1 } from '@happier-dev/protocol/marketplace/internal';
 import { RunnerEndpointFactsRecipientV1Schema, type RunnerEndpointFactsRecipientV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
@@ -248,7 +248,8 @@ export async function prepareTemporaryComputerActivation(input: Readonly<{
     draftId: string;
     homeServerIdentityId: string;
     artifact: VerifiedRunnerArtifactV1;
-    authoring: SessionAuthoringValueV1;
+    /** The draft as authored; validated here. */
+    authoring: object;
     composer: ComposerSnapshotV1;
     reviewComments?: RunnerPreparedAuthoringV1['reviewComments'];
     files: readonly RunnerReviewedFileV1[];
@@ -270,12 +271,14 @@ export async function prepareTemporaryComputerActivation(input: Readonly<{
     /** Preparation cancellation. It reaches only the safe Home currentness read. */
     signal?: AbortSignal;
 }>): Promise<PreparedTemporaryComputerActivation> {
+    // The Runner's owner picks the folder, so this draft has none; the ordinary field stays out of the package below.
+    const authoring = SessionAuthoringValueV1Schema.parse({ ...input.authoring, directory: '~' });
     assertRunnerAuthoringMaterializationAvailable(
-        input.authoring,
+        authoring,
         input.selectedAgentProviderOwnedEnvironmentKeys,
     );
     const agentPluginDistribution = assertRunnerAgentPluginDistribution(
-        input.authoring.agentTarget,
+        authoring.agentTarget,
         input.agentPluginDistribution ?? null,
     );
     const preparedAuthoring = RunnerPreparedAuthoringV1Schema.parse({
@@ -283,27 +286,27 @@ export async function prepareTemporaryComputerActivation(input: Readonly<{
         actionsSettings: input.actionsSettings,
         mcpMaterial: input.mcpMaterial,
         authoring: {
-            targetType: input.authoring.targetType,
-            executionTarget: input.authoring.executionTarget,
-            agentTarget: input.authoring.agentTarget,
-            permissionMode: input.authoring.permissionMode,
-            modelSelection: input.authoring.modelSelection,
-            transcriptStorage: input.authoring.transcriptStorage,
-            profileId: input.authoring.profileId,
-            environmentVariables: input.authoring.environmentVariables,
-            capabilitySelection: input.authoring.capabilitySelection,
-            connectedServices: input.authoring.connectedServices,
-            checkoutCreationDraft: input.authoring.checkoutCreationDraft,
-            resumeSessionId: input.authoring.resumeSessionId,
-            terminal: input.authoring.terminal,
-            windowsRemoteSessionLaunchMode: input.authoring.windowsRemoteSessionLaunchMode,
-            windowsRemoteSessionConsole: input.authoring.windowsRemoteSessionConsole,
-            windowsTerminalWindowName: input.authoring.windowsTerminalWindowName,
-            acpSessionModeId: input.authoring.acpSessionModeId,
-            sessionConfigOptionOverrides: input.authoring.sessionConfigOptionOverrides,
-            access: input.authoring.access,
-            primaryTeamId: input.authoring.primaryTeamId,
-            organizationPlacement: input.authoring.organizationPlacement,
+            targetType: authoring.targetType,
+            executionTarget: authoring.executionTarget,
+            agentTarget: authoring.agentTarget,
+            permissionMode: authoring.permissionMode,
+            modelSelection: authoring.modelSelection,
+            transcriptStorage: authoring.transcriptStorage,
+            profileId: authoring.profileId,
+            environmentVariables: authoring.environmentVariables,
+            capabilitySelection: authoring.capabilitySelection,
+            connectedServices: authoring.connectedServices,
+            checkoutCreationDraft: authoring.checkoutCreationDraft,
+            resumeSessionId: authoring.resumeSessionId,
+            terminal: authoring.terminal,
+            windowsRemoteSessionLaunchMode: authoring.windowsRemoteSessionLaunchMode,
+            windowsRemoteSessionConsole: authoring.windowsRemoteSessionConsole,
+            windowsTerminalWindowName: authoring.windowsTerminalWindowName,
+            acpSessionModeId: authoring.acpSessionModeId,
+            sessionConfigOptionOverrides: authoring.sessionConfigOptionOverrides,
+            access: authoring.access,
+            primaryTeamId: authoring.primaryTeamId,
+            organizationPlacement: authoring.organizationPlacement,
         },
         agentPluginDistribution,
         composer: {
@@ -345,8 +348,8 @@ export async function prepareTemporaryComputerActivation(input: Readonly<{
             // explicit absolute instant is carried by the reviewed
             // execution target, so the activation row and the reviewed
             // submission can never disagree about when the package dies.
-            activationExpiresAt: input.authoring.executionTarget?.kind === 'temporary_computer'
-                ? input.authoring.executionTarget.packageExpiresAt ?? null
+            activationExpiresAt: authoring.executionTarget?.kind === 'temporary_computer'
+                ? authoring.executionTarget.packageExpiresAt ?? null
                 : null,
             workspace: executionTarget.workspace,
             authoringCommitment: computeRunnerAuthoringCommitmentV1(preparedAuthoring),

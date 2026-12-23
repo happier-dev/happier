@@ -8,8 +8,6 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { useArtifactsLoaded, useStorage } from '@/sync/domains/state/storage';
 import { PROMPT_LIBRARY_ARTIFACT_KINDS } from '@/sync/domains/artifacts/artifactInventory';
 import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
-import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
-import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 
 import { PROMPTS_CONTEXT_ROUTE } from './context/promptsContextNavigation';
@@ -32,10 +30,8 @@ export const PromptsSettingsHome = React.memo(() => {
   const folders = usePromptLibraryCatalogValue('folders').value;
   const coding = usePromptLibraryCatalogValue('coding').value;
   const voice = usePromptLibraryCatalogValue('voice').value;
-  const { profiles, hasCompleteData: profilesLoaded } = useHomeAiLaunchProfileCatalog(useAccountSettingsScope());
-  const stackCount = coding && voice && profilesLoaded
+  const stackCount = coding && voice
     ? coding.entries.length + voice.entries.length
-      + profiles.reduce((sum, profile) => sum + (profile.promptStack?.length ?? 0), 0)
     : null;
 
   const count = (value: number | null | undefined) => value == null

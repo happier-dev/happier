@@ -17,6 +17,7 @@ import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/test
 import { loadMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
+import { createFiniteExecutionRunHostRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentExecutionRunRuntime,
   AgentExecutionRunConversationRuntimeV1,
@@ -71,6 +72,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { hostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { SessionRuntimeConfiguration } from '@/configuration/sessionRuntimeConfiguration';
+import type { RunnerAdmittedFacts, RunnerAdmittedFactsDemand } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { SelectedMcpFactsSchema } from '@/agent/runtime/session/process/selectedSessionMcpFacts';
 import { SelectedSkillsFactsSchema } from '@/agent/runtime/session/process/selectedSessionCapabilityProtocol';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
@@ -335,6 +337,54 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       await host.waitForTurnCompletion!();
       expect(output.join('')).toContain('A previously completed review');
       expect(open).not.toHaveBeenCalled();
+    } finally { await host.dispose(); }
+  });
+
+  it('publishes measured usage from an attached finite executionRuns Agent once through the Session transport', async () => {
+    const { backend, agent, identity } = createContributions([], { primary: 'executionRuns', localId: 'reviewer' });
+    const usage = vi.fn<NonNullable<ApiSessionClient['publishUsageObservation']>>(
+      async () => ({ status: 'sent', transport: 'http' }),
+    );
+    const parent = createMutableApiSessionClientFixture({ sessionId: 'requester-session',
+      metadata: createTestMetadata({ path: '/parent', machineId: 'installed-machine' }),
+      overrides: { publishUsageObservation: usage },
+    });
+    const adapter = await resolveBackendRuntimeCore({
+      backend, agent, runtimeRegistry: null, executionSurfaces: createEmptyBackendExecutionSurfaces(),
+      runtimeOwner: { backendId: agent.id,
+        selected: { kind: 'plugin_engine', ownerId: agent.id, provenance: 'external', pluginId: identity.pluginId }, candidates: [] },
+      nativeAgentRuntimeIdentity: { pluginId: identity.pluginId, localAgentId: identity.localId, agentId: agent.id, pluginVersion: '1.0.0',
+        occurrenceId: 'finite-review-occurrence', isCurrent: () => true },
+      nativeAgentRuntime: { executionRuns: { open(request, context) {
+        return createFiniteExecutionRunHostRuntime({
+          request, signal: context.signal,
+          unsupportedSendDiagnostic: { code: 'unsupported', severity: 'error' },
+          mapFailure: () => ({ code: 'review_failed', severity: 'error' }),
+          async execute({ emit }) {
+            // The external Agent emits the same observation shape as its process receipt,
+            // with neither a native history subject nor a Happier turn id.
+            emit({ kind: 'usage-observed', observationId: 'review-observation', source: 'deepsec-process',
+              scope: 'turn_delta', tokens: { input: 8, output: 4, reasoning: null, cacheRead: null, cacheWrite: null, total: null } });
+            return { status: 'complete' };
+          },
+        });
+      } } },
+    });
+    const host = adapter?.runtimeCore.createExecutionRunBackend({
+      scope: 'session_owned', cwd: '/parent', runId: 'finite-review', controllerOccurrenceId: 'finite-review-occurrence',
+      backendId: agent.id, permissionMode: 'read_only',
+      start: { intent: 'review', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response' },
+      sessionInteractionHost: { session: parent, machineId: 'installed-machine',
+        permissionHandler: createExecutionRunPermissionHandler({ permissionMode: 'read_only', backendId: agent.id }) },
+    });
+    if (!host) throw new Error('Expected the attached finite Agent Run');
+    try {
+      await host.provisionRuntime({ initialPrompt: 'Review the change' });
+      await host.waitForTurnCompletion!();
+      expect(usage.mock.calls).toEqual([[expect.objectContaining({
+        externalKey: 'review-observation',
+        observation: expect.objectContaining({ provider: agent.id, tokens: expect.objectContaining({ input: 8, total: null }) }),
+      })]]);
     } finally { await host.dispose(); }
   });
 
@@ -1434,8 +1484,22 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       indexItems: [{ skillId: 'selected', name: 'guest-private-review', digest: 'a'.repeat(64), description: 'Guest only',
         disableModelInvocation: false, userInvocable: true }],
     });
-    const readAdmittedFacts = vi.fn(async (demand: { kind: string }) =>
-      demand.kind === 'selected_skills' ? guestSelectedSkills : guestSelectedMcp);
+    const readAdmittedFacts = vi.fn(async (demand: RunnerAdmittedFactsDemand): Promise<RunnerAdmittedFacts> => {
+      switch (demand.kind) {
+        case 'selected_run_capabilities':
+          return {
+            kind: demand.kind,
+            ...(demand.executionRunOccurrenceId ? { mcp: guestSelectedMcp } : {}),
+            ...(demand.skills ? { skills: guestSelectedSkills } : {}),
+          };
+        case 'selected_skills':
+          return guestSelectedSkills;
+        case 'selected_mcp':
+          return guestSelectedMcp;
+        default:
+          throw new Error(`Unexpected admitted-facts request: ${demand.kind}`);
+      }
+    });
     const guestSettingsRead = vi.fn(async (): Promise<never> => {
       throw new Error('An attached Run must not reopen the protected requester settings');
     });

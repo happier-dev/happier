@@ -64,6 +64,27 @@ describe('Skills Add modal through the real Account and registry owners', () => 
         await waitForHomeGovernance(() => expect(config().detailFooter(config().catalog.items[0]!).primary.label).toBe('capabilities.skillAdd.open'));
         expect(screen.findByType(WhereItsOnControl).props.rules).toEqual([]);
     });
+    it('reads registry sources once on modal open through the shared sources slot', async () => {
+        const { sourceId } = await createRegistrySourcesUiHome('single-sources-slot-read');
+        const actionFrontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const sourceCalls: unknown[] = [];
+        const create = actionFrontDoor.createFrontDoorActionExecute;
+        const spy = vi.spyOn(actionFrontDoor, 'createFrontDoorActionExecute').mockImplementation((...args) => {
+            const execute = create(...args);
+            return Object.assign((...invocation: Parameters<typeof execute>) => {
+                if (invocation[0] === 'registries.sources.list') sourceCalls.push(invocation[1]);
+                return execute(...invocation);
+            }, { prepare: execute.prepare, confirmed: execute.confirmed });
+        });
+        try {
+            const screen = await renderScreen(<SkillAddModal onClose={() => {}} params={{
+                initialSelection: { sourceId, itemId: 'review' },
+            }} />);
+            const config = () => screen.findByType(CapabilityAddModalBody).props.config as CapabilityAddModalConfig<RegistryItemSummaryV1>;
+            await waitForHomeGovernance(() => expect(config().catalog.loading).toBe(false));
+            expect(sourceCalls).toHaveLength(1);
+        } finally { spy.mockRestore(); }
+    });
     it('opens an exact unpinned Skill seed without listing or resolving a title as identity', async () => {
         const { sourceId } = await createRegistrySourcesUiHome('store-exact-seed');
         const actionFrontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');

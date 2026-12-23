@@ -19,12 +19,20 @@ describe('Hetzner native boundary', () => {
       { ...image, id: 3, deprecated: deprecation.announced },
       ...Array.from({ length: 98 }, (_, index) => ({ ...image, id: index + 4, deprecated: null })),
     ];
+    const unrelated = Array.from({ length: 100 }, (_, index) => ({
+      ...image, id: 1_000 + index, type: index < 50 ? 'snapshot' : 'system',
+      status: index < 50 ? 'available' : 'creating', deprecation: null,
+    }));
     const transport = vi.fn<typeof fetch>(async input => {
       const url = new URL(String(input));
       if (url.pathname === '/v1/servers') return json({ servers: [] });
       if (url.pathname === '/v1/pricing') return json({ pricing: { currency: 'EUR' } });
       const key = url.pathname.slice('/v1/'.length);
-      const values = key === 'images' ? images : [];
+      const values = key === 'images'
+        ? [...unrelated, ...images].filter(value =>
+          (!url.searchParams.has('type') || value.type === url.searchParams.get('type')) &&
+          (!url.searchParams.has('status') || value.status === url.searchParams.get('status')))
+        : [];
       const page = Number(url.searchParams.get('page') ?? 1);
       const perPage = Number(url.searchParams.get('per_page') ?? 25);
       const end = page * perPage;

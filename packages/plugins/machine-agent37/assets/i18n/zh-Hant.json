@@ -1,0 +1,15 @@
+{
+  "plugins.machine.agent37.actions.check": "檢查 Agent37 存取權",
+  "plugins.machine.agent37.actions.options": "Agent37 機器選項",
+  "plugins.machine.agent37.actions.acquire": "建立 Agent37 機器",
+  "plugins.machine.agent37.actions.reconcile": "復原 Agent37 機器",
+  "plugins.machine.agent37.actions.bootstrap": "準備 Agent37 客體系統",
+  "plugins.machine.agent37.actions.inspect": "檢查 Agent37 機器",
+  "plugins.machine.agent37.actions.power": "停止或啟動 Agent37 機器",
+  "plugins.machine.agent37.actions.destroy": "刪除 Agent37 機器",
+  "plugins.machine.agent37.actions.prepare-build": "建置 Agent37 預備範本",
+  "plugins.machine.agent37.actions.prepare-inspect": "檢查 Agent37 預備範本",
+  "plugins.machine.agent37.actions.prepare-destroy": "刪除 Agent37 預備範本",
+  "plugins.machine.agent37.actions.exec": "在 Agent37 客體系統中執行指令",
+  "plugins.machine.agent37.actions.put-file": "寫入 Agent37 客體系統檔案"
+}

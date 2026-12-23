@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { evaluateExtensionCdpPolicy, isAllowedExtensionNavigationUrl } from '@happier-dev/protocol/browser/policy/extensionCdpPolicy';
 
 import {
   assertAllowedExtensionNavigationUrl,
   assertExtensionCdpCommandAllowed,
   CdpPolicyViolationError,
-  evaluateExtensionCdpPolicy,
-  isAllowedExtensionNavigationUrl,
 } from './cdpPolicy';
 
 describe('extensionBridge cdpPolicy', () => {
@@ -41,7 +40,7 @@ describe('extensionBridge cdpPolicy', () => {
     });
 
     it('rejects empty or malformed method names fail-closed', () => {
-      for (const method of ['', '   ', 'Page', '.navigate', 'Page.']) {
+      for (const method of ['', '   ', 'Page', '.navigate', 'Page.', 'Page. getFrameTree']) {
         const decision = evaluateExtensionCdpPolicy({ method });
         expect(decision.allowed).toBe(false);
         if (!decision.allowed) {

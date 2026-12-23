@@ -112,6 +112,36 @@ function harness(
   };
 }
 
+it('opens an addressed Window on its detail with one Back and Forward step in the same tab', () => {
+  const root = '/plugins/acme.notes/notes';
+  const h = harness([{
+    id: 'plugin:acme.notes:notes', pluginId: 'acme.notes', descriptorId: 'notes', localId: 'notes',
+    label: 'Notes', icon: 'note', order: 40, disabledReason: null,
+    placement: {} as NonNullable<Parameters<typeof resolveCompactAppDestinations>[0]['pages'][number]>['placement'],
+    target: { kind: 'app' }, visible: true, routePath: root,
+  }]);
+  const backTarget = h.adapter.resolveOpenTarget(root);
+  if (!backTarget) throw new Error('Expected the plugin root destination');
+  h.adapter.initialize(`${root}/details/42`, { backTarget });
+  const tabId = h.active().id;
+  const detail = h.active().target;
+  expect(h.active().target.params.subPath).toBe('details/42');
+  expect(h.adapter.canGoBack).toBe(true);
+  expect(h.adapter.readBackTargetInTab(tabId, detail)).toEqual(backTarget);
+  h.adapter.step(-1);
+  expect(h.commits.at(-1)?.href).toBe(root);
+  expect(h.active().id).toBe(tabId);
+  expect(h.adapter.canGoBack).toBe(false);
+  expect(h.adapter.readBackTargetInTab(tabId, detail)).toBeUndefined();
+  h.adapter.step(1);
+  expect(h.active().target.params.subPath).toBe('details/42');
+  expect(h.adapter.readBackTargetInTab(tabId, detail)).toEqual(backTarget);
+  expect(h.adapter.openHref('/session/B1?serverId=home-b', { mode: 'newTab' })).toBe(true);
+  expect(h.active().id).not.toBe(tabId);
+  expect(h.adapter.canGoBack).toBe(true);
+  expect(h.adapter.readBackTargetInTab(h.active().id, h.active().target)).toBeUndefined();
+});
+
 /** The rail column of the current section; only a built-in destination stands beside a column. */
 function sectionColumn(h: ReturnType<typeof harness>) {
   const destination = resolveCurrentAppDestination(h.catalog, h.adapter.sectionPathname!);
@@ -119,6 +149,91 @@ function sectionColumn(h: ReturnType<typeof harness>) {
 }
 
 describe('workspace navigation adapter', () => {
+  it.each(['Save', 'Cancel'])('retires a temporary editor and focuses its exact opener on %s', () => {
+    const h = harness();
+    h.adapter.initialize('/session/A1?serverId=home-a');
+    const opener = h.active();
+    expect(h.adapter.openHref('/session/B2?serverId=home-a', { mode: 'newTab' })).toBe(true);
+    const unrelated = h.active();
+    h.adapter.activateTab(h.state().focusedGroupId, opener.id);
+
+    const editorHref = '/deployments/example?deploymentEnvironment=staging';
+    const workspace = h.adapter as typeof h.adapter & {
+      openTemporaryPage?: (href: string, openerTabId: string) => (() => boolean) | null;
+    };
+    const finish = workspace.openTemporaryPage
+      ? workspace.openTemporaryPage(editorHref, opener.id)
+      : (h.adapter.openHref(editorHref, { mode: 'newTab' })
+        ? () => h.adapter.openHref('/session/A1?serverId=home-a', { mode: 'newTab' }) : null);
+    expect(finish).not.toBeNull();
+    const editor = h.active();
+    expect(editor.id).not.toBe(opener.id);
+    expect(editor.id).not.toBe(unrelated.id);
+
+    // Refocusing the editor after another tab visit makes MRU pick the wrong opener.
+    h.adapter.activateTab(h.state().focusedGroupId, unrelated.id);
+    h.adapter.activateTab(h.state().focusedGroupId, editor.id);
+    expect(finish?.()).toBe(true);
+    expect(h.active()).toEqual(opener);
+    expect(h.state().tabs[editor.id]).toBeUndefined();
+    expect(h.state().tabs[unrelated.id]).toEqual(unrelated);
+    expect(h.state().recentlyClosed.some(entry => entry.tab.id === editor.id)).toBe(false);
+
+    h.adapter.step(-1);
+    h.adapter.step(-1);
+    expect(h.state().tabs[editor.id]).toBeUndefined();
+    expect(h.active()).toEqual(opener);
+  });
+
+  it('keeps a temporary editor open while other items are previewed, and closes it alone once its opener is gone', () => {
+    const h = harness();
+    h.adapter.initialize('/session/A1?serverId=home-a');
+    const opener = h.active();
+    expect(h.adapter.openHref('/session/B2?serverId=home-a', { mode: 'newTab' })).toBe(true);
+    const other = h.active();
+    h.adapter.activateTab(h.state().focusedGroupId, opener.id);
+    const finish = h.adapter.openTemporaryPage('/deployments/example?deploymentEnvironment=staging', opener.id);
+    expect(finish).not.toBeNull();
+    const editor = h.active();
+
+    // Its unsaved edits live in the mounted tab, so another preview must not retire it.
+    h.adapter.activateTab(h.state().focusedGroupId, other.id);
+    expect(h.adapter.openHref('/session/C3?serverId=home-a', { mode: 'preview', retainSourceTab: true })).toBe(true);
+    expect(h.adapter.openHref('/session/D4?serverId=home-a', { mode: 'preview', retainSourceTab: true })).toBe(true);
+    expect(h.state().tabs[editor.id]).toEqual(editor);
+
+    h.adapter.closeTab(h.state().focusedGroupId, opener.id);
+    h.adapter.activateTab(h.state().focusedGroupId, editor.id);
+    expect(finish?.()).toBe(true);
+    expect(h.state().tabs[editor.id]).toBeUndefined();
+    expect(h.state().tabs[opener.id]).toBeUndefined();
+    expect(h.active().id).not.toBe(editor.id);
+  });
+
+  it('retires the temporary editor when native Back returns to its retained preview', () => {
+    const opener = { id: 'preview', target: { kind: 'session', params: { id: 'A1', serverId: 'home-a' } },
+      pinned: false, preview: true };
+    const h = harness([], { serverId: 'home-a', accountId: 'alice' }, createWorkspaceState(opener));
+    const openerHref = '/session/A1?serverId=home-a';
+    const editorHref = '/deployments/example?deploymentEnvironment=staging';
+    h.adapter.initialize(openerHref);
+    const workspace = h.adapter as typeof h.adapter & {
+      openTemporaryPage?: (href: string, openerTabId: string) => (() => boolean) | null;
+      acceptNativeStackHref?: (href: string) => boolean;
+    };
+    if (workspace.openTemporaryPage) expect(workspace.openTemporaryPage(editorHref, opener.id)).not.toBeNull();
+    else expect(h.adapter.openHref(editorHref, { mode: 'newTab' })).toBe(true);
+    const editor = h.active();
+    expect(editor.id).not.toBe(opener.id);
+    expect(h.state().tabs[opener.id]).toEqual(opener);
+    const previousCommitCount = h.commits.length;
+
+    expect(workspace.acceptNativeStackHref ? workspace.acceptNativeStackHref(openerHref) : h.adapter.acceptUrl(openerHref)).toBe(true);
+    expect(h.active()).toEqual(opener);
+    expect(h.state().tabs[editor.id]).toBeUndefined();
+    expect(h.commits).toHaveLength(previousCommitCount);
+  });
+
   it('reuses recent sidebar Session previews within the transcript limit and persists only the shown preview', () => {
     const keep = loadSyncTuning({ env: {} }).sessionTranscriptRetentionRecentKeepCount;
     const preview = createWorkspaceState({

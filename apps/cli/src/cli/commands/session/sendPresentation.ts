@@ -89,12 +89,14 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
     // The refusing owner's typed cause and its rule (a Machine reach refusal) name the reason.
     const cause = readString(readRecord(result.failureCause).errorCode);
     const rule = readString(readRecord(readRecord(result.details).rule).kind);
+    // The turn's classified issue carries the person-facing reason (billing, a sign-in, …).
+    const reason = status === 'failed' ? readString(readRecord(result.runtimeIssueV1).sanitizedPreview) : null;
     const causeText = cause && cause !== code ? `: ${cause}${rule ? `, rule ${rule}` : ''}` : '';
     return {
       errorCode: code,
       errorMessage: missingDirectory
         ? `Message accepted. The Session folder is missing (${detail.code}). Use Re-queue to restore the retained message from Not sent.`
-        : `${UNDELIVERED_SEND_MESSAGES[status]} (${code}${causeText}).`,
+        : `${UNDELIVERED_SEND_MESSAGES[status]}${reason ? `. ${reason.replace(/\.$/u, '')}` : ''} (${code}${causeText}).`,
       details: { status, ...(localId ? { localId } : {}),
         ...(result.admissionResult !== undefined ? { admissionResult: result.admissionResult } : {}),
         // The refusing owner's typed cause and its details (a Machine reach rule) pass through.

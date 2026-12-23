@@ -2,7 +2,8 @@ import type { ProjectedAuthenticationCatalog } from '@happier-dev/cli-common/aut
 import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 
 import type { AccountDirectoryAuthenticationAction, VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
-import type { HomeAuthenticationExecution } from '@/auth/capabilities/authMethodCapabilities';
+import { omitRepeatedCertificateSignUp, type HomeAuthenticationExecution } from '@/auth/capabilities/authMethodCapabilities';
+import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
 
 type CatalogMethod = ProjectedAuthenticationCatalog['methods'][number];
 type CatalogAction = CatalogMethod['enabledActions'][number];
@@ -14,6 +15,7 @@ export type WelcomeAuthenticationMethod =
         execution: HomeAuthenticationExecution;
         authority: Readonly<{ purpose: 'home'; target: HomeTargetInput }>;
         intendedHome: HomeTargetInput | null;
+        certificateSource?: HomeCertificateSignInSource;
     }>
     | Readonly<{
         method: CatalogMethod;
@@ -76,6 +78,7 @@ export type ComposeWelcomeEntryModelInput = Readonly<{
         | Readonly<{ kind: 'selected_service'; label: string }>
         | Readonly<{ kind: 'explicit_home' | 'selected_home'; home: HomeTargetInput; label: string }>;
     homeMethods: readonly WelcomeAuthenticationMethod[];
+    preferredSignInMethods?: Readonly<{ home?: string; accountService?: string }>;
     /** No Home or service catalog has settled on this welcome yet; `homeMethods` is empty until one does. */
     catalogFirstLoad?: boolean;
     /** Decision from the exact Home observation, including the client's pairing policy. */
@@ -168,6 +171,22 @@ function executionEquivalent(
     return true;
 }
 
+function preferCatalogSignIn(
+    rows: readonly WelcomeAuthenticationMethod[],
+    preferredMethodId: string | undefined,
+): readonly WelcomeAuthenticationMethod[] {
+    if (!preferredMethodId) return rows;
+    const firstLogin = rows.findIndex((row) => row.action.id === 'login');
+    if (firstLogin < 0) return rows;
+    const preferred = rows.findIndex((row) => row.action.id === 'login' && isRecordedMethod(row, preferredMethodId));
+    if (preferred <= firstLogin) return rows;
+    return [...rows.slice(0, firstLogin), rows[preferred]!, ...rows.slice(firstLogin, preferred), ...rows.slice(preferred + 1)];
+}
+
+function withoutProvision(rows: readonly WelcomeAuthenticationMethod[]): readonly WelcomeAuthenticationMethod[] {
+    return rows.filter((row) => row.action.id !== 'provision');
+}
+
 /**
  * Same-server dual-role dedupe: on a `self` deployment the Home and its own
  * sign-in service advertise the same providers. Only an exact identity match
@@ -175,10 +194,6 @@ function executionEquivalent(
  * Home row is always the one retained, so a Home recovery-key action is never
  * collapsed into a token-only Directory action.
  */
-function withoutProvision(rows: readonly WelcomeAuthenticationMethod[]): readonly WelcomeAuthenticationMethod[] {
-    return rows.filter((row) => row.action.id !== 'provision');
-}
-
 function withoutSameServerDuplicates(
     input: ComposeWelcomeEntryModelInput,
 ): readonly WelcomeAuthenticationMethod[] {
@@ -221,8 +236,8 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         && (input.target.kind !== 'none' || input.serviceCatalogState.kind === 'not_offered' || sameServer);
     if (!showHomeStatus) input = { ...input, homeMethods: [], observedHomeServerIdentityId: undefined };
     const homeProvision = input.homeMethods.filter((row) => row.action.id === 'provision');
-    const homeDirect = input.homeMethods.filter((row) => row.action.id !== 'provision');
-    const serviceMethods = withoutSameServerDuplicates(input);
+    const homeDirect = preferCatalogSignIn(input.homeMethods.filter((row) => row.action.id !== 'provision'), input.preferredSignInMethods?.home);
+    const serviceMethods = preferCatalogSignIn(withoutSameServerDuplicates(input), input.preferredSignInMethods?.accountService);
     const actions: WelcomeAction[] = [];
     const isRestore = input.context.kind === 'restore';
     const waysList = input.context.kind === 'ways';
@@ -231,7 +246,17 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         ? homeProvision.find((row) => row.execution.kind === 'generated_key')
         : undefined;
     const primaryProvision = oneTapProvision ?? homeProvision[0];
-    const remainingProvision = homeProvision.filter((row) => row !== primaryProvision);
+    const listedOnce = omitRepeatedCertificateSignUp(input.homeMethods, (row) => ({
+        methodId: row.method.id, actionId: row.action.id, mode: row.action.mode,
+    }));
+    const remainingProvision = homeProvision.filter((row) => row !== primaryProvision && listedOnce.includes(row));
+    const certificateEnrollment = remainingProvision.find((row) =>
+        row.execution.kind === 'mtls' && row.execution.mode === 'keyed');
+    const alternateProvision = remainingProvision.filter((row) => {
+        if (row === certificateEnrollment) return true;
+        const provider = oauthProviderOf(row);
+        return provider !== null && !homeDirect.some((direct) => oauthProviderOf(direct) === provider);
+    });
     const newHereService = primaryProvision
         ? undefined
         : serviceMethods.find((row) => row.action.id === 'provision');
@@ -266,8 +291,7 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
     if (isRestore) {
         const directWays = homeDirect.filter((row) => row.execution.kind !== 'key_entry');
         const provider = oauthProviderOf;
-        const ways = [...directWays, ...remainingProvision.filter((row) =>
-            provider(row) !== null && !directWays.some((direct) => provider(direct) === provider(row)))];
+        const ways = [...directWays, ...alternateProvision];
         const github = ways.find((row) => provider(row) === 'github');
         if (github) actions.push(methodAction(github));
         const emailLogin = directWays.find((row) => row.execution.kind === 'email_password');
@@ -280,8 +304,7 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         if (input.allowedNavigation.openTerminalLink) actions.push({ kind: 'open_terminal_link' });
         if (primaryProvision) actions.push({ kind: 'authenticate', request: primaryProvision, labelRole: 'new_account' });
     } else if (waysList) {
-        const ways = [...homeDirect, ...remainingProvision.filter((row) => oauthProviderOf(row) !== null
-            && !homeDirect.some((direct) => oauthProviderOf(direct) === oauthProviderOf(row)))];
+        const ways = [...homeDirect, ...alternateProvision];
         const record = firstTime ? null : input.lastSignInMethodId ?? null;
         const recorded = record ? ways.find((row) => isRecordedMethod(row, record)) : undefined;
         const emailProvision = homeProvision.find((row) => row.execution.kind === 'email_password' && row !== primaryProvision);
@@ -298,6 +321,7 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         if (input.allowedNavigation.scanOrPasteHome) actions.push(pairingLogin);
     } else if (oneTapProvision && homeLogin) {
         actions.push(methodAction(oneTapProvision, 'new_here'), homeLogin);
+        if (certificateEnrollment) actions.push(methodAction(certificateEnrollment));
     } else if (firstTime) {
         // Service-backed and sign-in-only Homes need to show their actual ways in.
         actions.push(...newHere, ...createPersonalHome);

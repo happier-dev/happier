@@ -30,6 +30,8 @@ const VOICE_COMPOSER_ROW_GAP = AGENT_INPUT_SEND_LEADING_GAP_PX;
  * `onPress`.
  */
 export const VoiceComposerPlanet = React.memo(function VoiceComposerPlanet(props: Readonly<{
+    testID?: string;
+    markSize?: number;
     /** The attempt's mark pose: the microphone at rest, a planet pose while live. */
     pose: VoiceMarkPose;
     /** The microphone is muted for the running conversation. */
@@ -49,6 +51,7 @@ export const VoiceComposerPlanet = React.memo(function VoiceComposerPlanet(props
     beginHoldToTalk?: () => VoiceHeldInput | null;
     onHoldUnavailable?: () => void;
 }>) {
+    const testID = props.testID ?? 'session-composer-voice';
     const heldInput = React.useRef<VoiceHeldInput | null>(null);
     const secondaryGesture = React.useRef(false);
     const moved = React.useRef(false);
@@ -67,14 +70,14 @@ export const VoiceComposerPlanet = React.memo(function VoiceComposerPlanet(props
     React.useEffect(() => { if (props.isActivelyFocused === false) cancel(); }, [cancel, props.isActivelyFocused]);
     const button = (
         <IconButton
-            testID="session-composer-voice"
+            testID={testID}
             accessibilityLabel={props.accessibilityLabel}
             accessibilityHint={props.accessibilityHint}
             tooltip={props.tooltip}
             tooltipContent={props.tooltipContent}
             tooltipPlacement="top"
             variant="plain"
-            size={VOICE_COMPOSER_PLANET_SLOT}
+            size={props.markSize ?? VOICE_COMPOSER_PLANET_SLOT}
             interactiveTargetGapPx={VOICE_COMPOSER_ROW_GAP}
             // Stacked above Send the two sit 2 px apart: each hit area reaches 1 px of it, never over the other.
             interactiveTargetVerticalGapPx={2}
@@ -97,13 +100,13 @@ export const VoiceComposerPlanet = React.memo(function VoiceComposerPlanet(props
                 heldInput.current = held;
                 if (!held) props.onHoldUnavailable?.();
             } : undefined}
-            icon={<VoiceMarkArt pose={props.pose} event={props.markEvent} muted={props.muted} size={VOICE_COMPOSER_MARK_SIZE} />}
+            icon={<VoiceMarkArt pose={props.pose} event={props.markEvent} muted={props.muted} size={props.markSize ?? VOICE_COMPOSER_MARK_SIZE} />}
         />
     );
     // Successful release is distinct from press-out (which also fires for cancellation).
     // The host handle, not this gesture adapter, owns currentness and exactly one commit.
     return props.beginHoldToTalk ? (
-        <View testID="session-composer-voice-gesture" onTouchEnd={release} onTouchCancel={cancel}
+        <View testID={`${testID}-gesture`} onTouchEnd={release} onTouchCancel={cancel}
             onPointerUp={release} onPointerCancel={cancel} onPointerLeave={cancel}>
             {button}
         </View>

@@ -1,5 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { AgentProbeModeSchema } from '../../capabilities/agentProbeObservation.js';
 import { McpToolLoadingV1Schema } from '../../mcp/servers/settingsV1.js';
 import { isPortableRelativePath } from '../../filesystem/portablePathSegment.js';
 import { AcpRegistryAgentV1Schema } from '../../registries/registryItemsV1.js';
@@ -398,6 +399,8 @@ const PluginAgentCommonCapabilitiesV2Shape = {
   connectedToNativeSwitchUnsupported: z.optional(z.literal(true)),
   /** The Agent contributes a hosted model reader for its Cloud Sessions. */
   cloudModels: z.optional(z.literal(true)),
+  /** Agent modes offered for a Cloud Session on this daemon. */
+  cloudModes: z.optional(z.readonly(z.array(AgentProbeModeSchema))),
 };
 const PluginAgentCapabilitiesV2Shape = {
   ...PluginAgentCommonCapabilitiesV2Shape,

@@ -71,6 +71,11 @@ abandon a pending request. Core adapters bind their existing virtualizer or
 near-viewport window to this lifecycle rather than retaining a separate DOM
 focus bridge.
 
+When a web Collection detail closes with its opener hidden, the Collection
+restores focus to its current row tab stop if focus fell to the document body
+or still sits in the departing hosted pane. Controls outside the pane keep
+their focus.
+
 Fleet's Wide and Full row groups share one page window across both columns.
 Web Tab order runs down the leading column and continues at the top of the
 trailing column. When the next row is outside the window, the Collection reveals
@@ -179,6 +184,11 @@ Table. Narrow views still render Workflows as rows and preserve the wide choice
 when the window expands. Switching presentation preserves the current search,
 space, and list window. Cards read the authored step preview in the list header.
 Opening a workflow loads its full definition for editing.
+
+The agent picker (every Who list and participant picker) uses
+`{ kind: 'participantPicker', presentation: 'table' | 'grid' }`, one choice for
+every place that draws it. Unset, it starts at Grid. Both views keep one section
+per kind under All.
 
 The same Action accepts partial, kind-keyed options. Workflows group by Source
 or the viewer's private Project placement. The Runs collection model groups by
@@ -321,19 +331,21 @@ reads that named entry from the row's `facts` map. A missing entry displays
 as unknown. A declaration that omits `source.fact` reads the row's top-level
 scalar and provenance. Collection gives `byline` and `bylineLead` the displayed
 `layout.shownColumnKeys` after preferences and width fit. Beside its columns,
-Services adds only facts that have no column of their own: a fact with a column
-shows there when the person chose it in Columns, never under the name as well.
+Services omits any byline fact already shown in a column. A fact still appears
+in the byline if its column is hidden or does not fit.
 The folded Services row keeps its
 shipped facts and appends up to two declared facts in declaration order,
 independent of wide column choices. Each added fact supplies its full scalar
 for the accessible label. A list anatomy with focusable facts sets
 `bylineHasControls` so Collection places those controls beside the row’s
 primary press target. The custom byline passes pointer events to the row
-except over the controls themselves. The host requests trend history only when
-a mounted column reads the top-level value. Keyed facts and bylines request
-scalars. Telemetry publishes p95 and error rate as columns with
-their coverage in the same read as Requests; only open exception issues are
-also a byline fact, because healthy figures stay off the row's own line.
+except over the controls themselves. The host requests top-level trend
+history for a mounted top-level column. A keyed column with `source.trend: true`
+requests its named series in `trendFacts` and reads the series from the
+corresponding keyed fact. Byline and scalar-only reads request scalar values.
+Telemetry publishes p95 and error rate as columns with their coverage in the
+same read as Requests; only open exception issues are also a byline fact,
+because healthy figures stay off the row's own line.
 Open issues come from one Account-scoped batch across the mounted Environments.
 The Telemetry Resource reads the existing own and admitted Team-shared Collection
 index, counts open protected records by owner and row, and refreshes on entitled
@@ -738,7 +750,11 @@ Page-scrolling loading placeholders use the bounded Collection viewport height, 
 
 The public [`Collection`](../packages/plugin-ui/src/components/Collection.tsx) draws one `CollectionAnatomy` through the existing [`List`](../packages/plugin-ui/src/components/List.tsx) engine and card composition. `collectionTable.ts` owns [presentation and detail decisions](../packages/plugin-ui/src/presentation/collection/collectionTable.ts): table/list can split when their minima fit; board/grid use the host details pane when available and otherwise push the detail. A pane host's placement takes precedence over an in-page split; beside the open host pane a table recomposes into the two-line list (the same travel as the in-page split, the detail in the pane) and returns to the table when the pane closes. A resting table that could show nothing beside its title column (a phone) is the list as well, and there a title may wrap to a second line. Before measurement the composition does not claim a wide layout. While `loading` with no rows, table, list and board hold skeleton rows in their row geometry (grid: skeleton cards) and `empty` waits until loading ends.
 
+In the two-line and dense list layouts, the Collection reserves one leading mark column for the whole list when any row has a glyph, badge, or leading control. Rows without a mark share that text edge, including their text-aligned rules and peeks. A list with no marks or controls uses the full text width.
+
 Opening from the table keeps the opened row at its screen y, moved to the nearest scroll offset where the first row below the pinned group header is whole; closing restores the table the same way (`planHappierCollectionTransitionOffsets`, which knows header cells by `header: true`). The table's Entry cell may follow the title with a quiet `titleSuffix` (the item's designation, "#2481"), so Where names only the place. A width that keeps no column beside the title except the age reads as that two-line list, since the list row ends with the same age and its second line keeps what the dropped columns said. In the two-line list a row's second line leads with the anatomy's `byline` (where and who, "payments-api #2481 · Mara Okafor"), falling back to `where`; the table's Where column keeps `where`. A row may lead that second line with the anatomy's `bylineLead`, the state word that speaks ("• Failed · …"), usually only where no State column says it (a phone); the Collection draws it before the byline on one line, the word whole and the byline giving way. An anatomy with no `byline`, `where`, `reason` or `description` has nothing for a second line, so its list rows are single-line (`isSingleLineListAnatomy`, the dense `HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight` step): the title, its `titleSuffix` inline through the same title-line owner as the table's Entry cell (`TableTitle`), then the end-aligned `titleMeta` and age (a widget's "Using the most": name, status, memory). `glyphBadge` pins a small corner mark to the list glyph (an icon or a live dot, its plate ringed in its tone, drawn and sized by the Collection); the table draws none because its Agent column says the same. A row's loud chip may lead with an icon (`Badge icon`). The list row's second line ends with `reason`, or, when the item has none, with the anatomy's `listFact`: the one trailing fact the caller picks for the list where the table spreads facts across its field columns (a task's agent asking, then an urgent due date, Blocked, then an agent at work). The table and cards never draw `listFact`. A page-section list (a list scrolling with its page, `pageSections`) also draws each `listColumn` field as a fixed end column at its `minWidth`, centred on both lines, so figures line up down every sheet; the first sheet's bar (`pageSheet.header`) names the columns. An anatomy whose titles are identifiers (`titleIdentifier`: a Domain's host, a path) draws them on one line in the host typography's `mono` face, ending in an ellipsis, rather than wrapping them as names, in the list row and the table's title cell alike; its `accessibilityLabel` keeps the whole title. `titleLead` puts a quiet word before the title on its line (a request's method before its route), drawn by the one title-text owner in both geometries. An anatomy whose titles are record names that must stay on one line (a file name in a storage list) sets `titleTruncates` instead: one line in the body face, ending in an ellipsis. A narrow stage (`isHappierPageRowNarrow`, a phone) draws none: `byline(item, { fieldColumns: false })` carries those facts, and a row-aligned `titleMeta` takes the end column back. A page row with nothing after it ends on the page row inset (`rowPaddingHorizontalPx`), the edge its sheet's sub-heading actions end on, and those sub-headings middle-ellipsize so a shared Source shrinks before the Environment that tells them apart. Table and detail-rail groups use plain headings with the title and row count. A page-section list can use its section's sub-heading. In a list or table, a group with an `emptyStatement` that has no rows keeps its heading, counted 0, over one quiet row-height line (the good-news check, then the words) instead of disappearing; the caller sets it only while the claim is true (Triage: the same healthy decision as its empty list, so a failure, an incomplete read or the reader's narrowing removes it).
+
+A two-line list can set `titleSuffixOnTitleLine` to keep a short designation with the name while its byline carries a separate fact. The Machines index uses this for duplicate names, with the canonical short ID beside the name and status or machine facts beneath.
 
 An anatomy may supply a qualified page `destination` and shareable `subPath`, the same identity ordinary `openSurface` activation uses. The app presentation host adds workspace context menus, Cmd-click on Apple platforms / Ctrl-click elsewhere, Alt/middle-click kept tabs and href drag sources through its existing catalog/workspace owner; hosts without that presentation binding retain ordinary activation. These gestures request `mode: 'newTab'` (kept, non-preview); the separate fixed-strip pin is not changed. Collection rows merge these actions into the existing `List.Item` context, keyboard and overflow menu, retaining the row's own actions. Singleton destinations remain singletons. Core rows can decorate the shared item through `wrapItem` without forking its list/card anatomy or secondary controls.
 
@@ -900,7 +916,10 @@ including when independent accessories arrive or leave. `CatalogDirectory.tsx`
 owns the keyed, row-major page cells across column-count changes. Directory
 cells and a row's own accessory cells are different ancestor levels; neither
 changes the selection, focus or virtualizer owner. Public List, Item and
-HappierList entrypoints retain that layering.
+HappierList entrypoints retain that layering. In 0.3 development,
+`CollectionAnatomy.actionContentEndInset` lets a padded directory action align
+its visible content to the section edge. The control supplies its own inset.
+Text actions use a zero inset and stay inside the row's clip.
 
 In unreleased 0.3 development, custom tree adapters using [`useHappierTreeInteraction`](../packages/plugin-ui/src/presentation/navigation/treeInteraction.ts) forward row focus through `onFocusChange(key, true)` and blur through `onFocusChange(key, false)`; [`HappierTreeRow`](../packages/plugin-ui/src/presentation/navigation/TreeRow.tsx) supplies `onFocus` and `onBlur` for that binding. The logical roving tab stop survives focus moving to an editor, but a ref rebind repairs physical focus only while the tree row still owns it. The public `Tree` component wires these events itself.
 
@@ -998,7 +1017,7 @@ count rendered rows.
 
 The Machines page has two doors over the same components. Settings → Machines (`/settings/machines/**`) is a `SettingsCollectionLayout` with the machine list (`MachineCollectionRail`) as its rail, beside the Settings column. The rail door (`/machines/**`) is the shell destination `machines` in [`compactAppDestinationCatalog.ts`](../apps/ui/sources/components/appShell/destinations/compactAppDestinationCatalog.ts): its built-in `machines` column ([`MachinesColumn`](../apps/ui/sources/components/machines/collection/MachinesColumn.tsx)) hosts the same list where the Settings column would stand, so "Hide column" and column sizing stay with the shell owner. The destination is marked `railControl: 'footer'` because the rail's footer Machines icon already opens it, with the fleet preview available on hover: the rail, its customizer and the phone launcher skip it, while it remains a visible destination for location (the Machines rail item is selected on `/machines/**`) and for the command palette's "Machines" command.
 
-Each door sets `MachinesDoorProvider` ([`machinesDoor.tsx`](../apps/ui/sources/components/machines/page/machinesDoor.tsx)); rail-door route entries set it themselves so a workspace-hosted body and the Expo route resolve the same door. Every machine-page link is built by `machinePageHref` in [`machineCollectionModel.ts`](../apps/ui/sources/components/settings/machines/collection/machineCollectionModel.ts) for the current door. Surfaces outside Settings (Boards, System status, session info, runs, New Session, managed creation, Git installables, Home) link through the rail door; configuration pages (add, defaults, this computer, pools, recipes) exist only in the Settings door. All machines' List | Grid choice is the declared device-local setting `machines.indexView` (`machinesIndexViewV1`), changed by the page control or `settings.set`. Each machine's resource summary — the popover rows, the list column, All machines' metric cells and card tiles, and the New Session picker's memory fact — is drawn only by [`MachineSummaryStrip`](../apps/ui/sources/components/machines/summary/MachineSummaryStrip.tsx) over plan 20's summary hooks (values, tone and lines are never re-derived in UI), through the shared chart, meter and ring owners; a structural test keeps drawing libraries out of `components/machines/**`. Its style and shown metrics are the device-local Appearance settings `appearance.machineSummaryStyle` and `appearance.machineSummaryMetrics` (an empty list is kept: names only). Every open surface mounts one batched `useMachineResourceLiveDemand`; rows subscribe per machine.
+Each door sets `MachinesDoorProvider` ([`machinesDoor.tsx`](../apps/ui/sources/components/machines/page/machinesDoor.tsx)); rail-door route entries set it themselves so a workspace-hosted body and the Expo route resolve the same door. Every machine-page link is built by `machinePageHref` in [`machineCollectionModel.ts`](../apps/ui/sources/components/settings/machines/collection/machineCollectionModel.ts) for the current door. Surfaces outside Settings (Boards, System status, session info, runs, New Session, managed creation, Git installables, Home) link through the rail door; configuration pages (add, defaults, this computer, pools, recipes) exist only in the Settings door. All machines' List | Grid choice is the declared device-local setting `machines.indexView` (`machinesIndexViewV1`), changed by the page control or `settings.set`. Each machine's resource summary — the popover rows, the Settings list column, All machines' metric cells and card tiles, and the New Session picker's memory fact — is drawn only by [`MachineSummaryStrip`](../apps/ui/sources/components/machines/summary/MachineSummaryStrip.tsx) over plan 20's summary hooks (values, tone and lines are never re-derived in UI), through the shared chart, meter and ring owners; a structural test keeps drawing libraries out of `components/machines/**`. Its style and shown metrics are the device-local Appearance settings `appearance.machineSummaryStyle` and `appearance.machineSummaryMetrics` (an empty list is kept: names only). The Settings list uses the Machines door context to show labelled columns on online, enrolled rows. Its rendered row window mounts the existing live demand and summary subscription for each eligible machine. The rail door's list shows identity and presence. The popover and All machines use their existing batched live demand.
 
 In 0.3 development, opening the Machines popover and observing recovery update
 the existing keyed device UI-state projection, scoped to the exact Account and
@@ -1245,6 +1264,12 @@ the Home still sends a generic push. The sign-in remains visible in Devices.
 Ordinary Collection list rows can draw `listDetail` below the byline.
 Three-line Workflow rows use it for details such as the step count. Run rows
 use it for details such as who started the Run and how long it took.
+
+In 0.3 development, `CollectionAnatomy.titleControlsOnTitleLine` places the
+existing controls after the name of an ordinary list row. The Collection keeps
+each control beside the row's press target. A sortable `CollectionField` can set
+`sortHelp`. The same header consumes the hint in the fitted table and its
+compact sort bar. The presentation host draws the passive tooltip.
 
 In unreleased 0.3 development source, `resolveHappierCollectionRowRole` selects
 `catalogRow` for described collection anatomy and preserves explicit `item` or

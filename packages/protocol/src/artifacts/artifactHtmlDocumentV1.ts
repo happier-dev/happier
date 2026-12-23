@@ -2,7 +2,8 @@ import { parse as parseHtml, serialize, defaultTreeAdapter, type DefaultTreeAdap
 import { parse as parseModule } from 'es-module-lexer/js';
 
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
-import { artifactHtmlFrameAdmissionScriptV1, isArtifactHtmlNetworkHintRelV1 } from './artifactHtmlFrameAdmissionV1.js';
+import { isArtifactHtmlNetworkHintRelV1 } from './artifactHtmlFrameAdmissionV1.js';
+import artifactHtmlGuest from './artifactHtmlGuest.generated.json' with { type: 'json' };
 import { ArtifactHtmlBundleV1Schema, GeneratedArtifactHtmlBundleV1Schema, type ArtifactHtmlBundleV1 } from './artifactHtmlV1.js';
 import type { PluginHostedWebBridgeBootstrapConfigV1 } from '../plugins/ui/hostedWebBridge.js';
 import { normalizeUiSurfaceCapabilityRequestV1, type UiSurfaceCapabilityRequestV1 } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
@@ -32,13 +33,6 @@ const JAVASCRIPT_MIMES = new Set(['text/javascript', 'application/javascript', '
 type Element = DefaultTreeAdapterTypes.Element;
 type ImportMap = Readonly<Record<string, string | null>>;
 
-// These native browser bindings are used only by the serialized guest below.
-// Keep their reflection-only types local so host compilers need no DOM globals.
-declare const XMLHttpRequest: Readonly<{ prototype: {
-  open(this: unknown, method: string, url: string | URL, async?: boolean, username?: string | null, password?: string | null): void;
-} }>;
-
-
 function collectFrameElements(parsed: DefaultTreeAdapterTypes.ParentNode, egressCeiling = true): Element[] {
   const elements: Element[] = [];
   const collect = (node: DefaultTreeAdapterTypes.ParentNode): void => {
@@ -61,30 +55,6 @@ function collectFrameElements(parsed: DefaultTreeAdapterTypes.ParentNode, egress
 }
 function scriptJson(value: unknown): string {
   return JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
-}
-
-/** Installed before authored code; resolves bytes locally, never via a host service. */
-function installBundleResources(urls: Readonly<Record<string, string>>, entrypoint: string): void {
-  const resolve = (value: string, from = entrypoint): string => {
-    const url = new URL(value, from);
-    if (url.origin !== new URL(entrypoint).origin) return url.href;
-    const key = url.origin + url.pathname;
-    if (!Object.hasOwn(urls, key)) throw new TypeError('HTML bundle resource is missing: ' + url.pathname);
-    return urls[key] + url.hash;
-  };
-  Object.defineProperty(globalThis, '__HAPPIER_HTML_BUNDLE_RESOLVE_V1__', { value: resolve, writable: false, configurable: false });
-  const fetchResource = globalThis.fetch.bind(globalThis);
-  globalThis.fetch = (input, init) => {
-    try {
-      const source = input instanceof Request ? input.url : String(input);
-      const target = resolve(source);
-      return fetchResource(input instanceof Request ? new Request(target, input) : target, { ...init, credentials: 'omit' });
-    } catch (error) { return Promise.reject(error); }
-  };
-  const openResource = XMLHttpRequest.prototype.open;
-  XMLHttpRequest.prototype.open = function(method: string, url: string | URL, async = true, username?: string | null, password?: string | null) {
-    return Reflect.apply(openResource, this, [method, resolve(String(url)), async, username, password]);
-  };
 }
 
 /**
@@ -123,7 +93,9 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   const contentCsp = !egressCeiling && generatedNonce === undefined ? null : generatedNonce === undefined
     ? buildArtifactHtmlContentCspV1(options.networkOff === true ? { network: 'none' }
       : options.requestedCapabilities ?? bundle.requestedCapabilities)
-    : `default-src 'none'; script-src 'nonce-${generatedNonce}'; style-src data:; img-src ${generatedImageSources}; font-src data:; media-src 'none'; connect-src data:; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
+    // Trusted plugin UI may compile WebAssembly (e.g. terminal players); script
+    // execution stays bound to the verified archive nonce, and eval stays off.
+    : `default-src 'none'; script-src 'nonce-${generatedNonce}'${egressCeiling ? '' : " 'wasm-unsafe-eval'"}; style-src data:; img-src ${generatedImageSources}; font-src data:; media-src 'none'; connect-src data:; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
   const textDecoder = new TextDecoder('utf-8', { fatal: true });
   const textEncoder = new TextEncoder();
   const text = (path: string): string => textDecoder.decode(decodeBase64(bundle.files[path].contentBase64));
@@ -376,20 +348,24 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   // descendants. Intersect with the existing no-network policy: its inline
   // allowance cannot bypass the first policy's nonce requirement, while its
   // data-only script source cannot be bypassed by copying the mount nonce.
+  // Both policies carry the trusted generated renderer's exact image sources.
   const generatedUrlCeiling = generatedNonce === undefined ? ''
-    : `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_HTML_CONTENT_CSP_V1.replace('img-src data:', `img-src ${generatedImageSources}`)}">`;
+    : `<meta http-equiv="Content-Security-Policy" content="${egressCeiling ? ARTIFACT_HTML_CONTENT_CSP_V1
+      : ARTIFACT_HTML_CONTENT_CSP_V1
+        .replace("script-src 'unsafe-inline' data:", "script-src 'unsafe-inline' 'wasm-unsafe-eval' data:")
+        .replace('img-src data:', `img-src ${generatedImageSources}`)}">`;
   // The page may follow the viewer's light or dark theme: one that styles `prefers-color-scheme` does, one that sets its
   // own colours keeps them, and the browser's default ink and controls match the theme. An author's own choice stands.
   const authoredColorScheme = head.childNodes.some(node => 'tagName' in node && node.tagName === 'meta'
     && attr(node, 'name')?.toLowerCase() === 'color-scheme');
   const colorScheme = authoredColorScheme ? '' : '<meta name="color-scheme" content="light dark">';
   const contentPolicy = contentCsp === null ? '' : `<meta http-equiv="Content-Security-Policy" content="${contentCsp}">`;
-  const prefix = parseHtml(`${contentPolicy}${generatedUrlCeiling}${colorScheme}<script></script><script type="importmap"></script>`);
+  const prefix = parseHtml(`${contentPolicy}${generatedUrlCeiling}${colorScheme}<script type="importmap"></script><script></script>`);
   const prefixHtml = prefix.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === 'html')!;
   const prefixHead = prefixHtml.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === 'head')!;
   const scripts = prefixHead.childNodes.filter((node): node is Element => 'tagName' in node && node.tagName === 'script');
-  const bootstrap = scripts[0]!;
-  const importMap = scripts[1]!;
+  const importMap = scripts[0]!;
+  const bootstrap = scripts[1]!;
   if (generatedNonce !== undefined) {
     bootstrap.attrs.push({ name: 'nonce', value: generatedNonce });
     importMap.attrs.push({ name: 'nonce', value: generatedNonce });
@@ -399,8 +375,13 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   const config = options.bootstrapConfig === undefined ? '' : `Object.defineProperty(globalThis,"__HAPPIER_UI_FRAME_BOOTSTRAP_V1__",{value:Object.freeze(${scriptJson(options.bootstrapConfig)}),writable:false,configurable:false});`;
   const links = options.externalHttpLinks === true ? 'Object.defineProperty(globalThis,"__HAPPIER_UI_FRAME_EXTERNAL_LINKS_V1__",{value:true,writable:false,configurable:false});' : '';
   const guest = options.guestBootstrapScript?.replace(/<\/script/giu, '<\\/script') ?? '';
-  setContent(bootstrap, `${config}${links}${artifactHtmlFrameAdmissionScriptV1(egressCeiling)}(${installBundleResources.toString()})(${urlMapJson},${scriptJson(virtualUrl(bundle.entrypoint))});${guest}`);
   setContent(importMap, `{"imports":${urlMapJson}}`);
+  // Reuse the adjacent host-written import map for local fetch and XHR.
+  // Compile these browser helpers at build time so Hermes-hosted documents
+  // receive executable source, just as server- and browser-hosted documents do.
+  const admission = egressCeiling ? `${artifactHtmlGuest.admission}();` : '';
+  const resources = `${artifactHtmlGuest.resources}(JSON.parse(document.currentScript.previousElementSibling.textContent).imports,${scriptJson(virtualUrl(bundle.entrypoint))});`;
+  setContent(bootstrap, `${config}${links}${admission}${resources}${guest}`);
   for (const node of [...prefixHead.childNodes].reverse()) {
     defaultTreeAdapter.detachNode(node);
     if (head.childNodes[0]) defaultTreeAdapter.insertBefore(head, node, head.childNodes[0]);

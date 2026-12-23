@@ -580,7 +580,7 @@ describe('daemon.externalSessions.link.ensure (integration)', () => {
       });
       const purpose = { kind: 'external_action' } as const;
       const sealed = sealExternalActionRequesterAccountContextV1({
-        authorization, purpose, credentials: encodeRequesterCredentials(credentials),
+        authorization, purpose, credentials: await encodeRequesterCredentials(credentials),
         installationPublicKey: installation.publicKey, randomBytes,
       });
       // The fixture supplies the preceding Home verification decision. The real opener

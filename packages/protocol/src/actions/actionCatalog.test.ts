@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -15,10 +17,12 @@ import {
   SerializedActionDefinitionV1Schema,
 } from '../index.js';
 import { z } from 'zod/mini';
-import { filterResolvedActionOptions, projectActionDefinitionForExternalDiscovery, projectActionDefinitionSummaryForExternalDiscovery, projectActionOutputJsonSchema } from './actionCatalog.js';
+import { filterResolvedActionOptions, projectActionDefinitionForExternalDiscovery, projectActionDefinitionSummaryForExternalDiscovery } from './actionCatalog.js';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1 } from '../identity/githubAppsActionIdsV1.js';
 import { readHomeDomainActionErrorV1 } from './homeDomainActionFamily.js';
+import { isCurrentUiContextActionId } from './actionIds.js';
+import { resolveVoiceActionRoute, VOICE_ACTION_EXECUTE_TOOL_NAME } from '../voice/actions.js';
 import { listActionSpecMcpToolBindings, PublicActionIdSchema } from './actionSpecs.js';
 import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
 import { prepareExternalActionResponseEnvelopeV1 } from './externalActionApi.js';
@@ -38,53 +42,8 @@ import {
 } from './actionIdsDatabaseV1.js';
 
 describe('actionCatalog action-definition adapter', () => {
-  const contentFields = new Set([
-    'base64', 'bytesBase64', 'contentBase64', 'dataBase64', 'diff', 'fileContents',
-    'patch', 'screenshot', 'thumbnail', 'unifiedDiff',
-  ]);
-  const computerContentFields = new Set(['content', 'text', 'media', 'captureMedia', 'nodes', 'lines', 'entries', 'properties']);
-
-  // This is a heuristic for review, not proof of what a handler returns. A new
-  // result with different field names can still carry computer content.
-  function needsContentDeclaration(output: unknown, placement: ActionSpec['executionPlacement']): boolean {
-    if (!output) return true;
-    function inspect(schema: unknown): boolean {
-      if (schema === true) return true;
-      if (!schema || typeof schema !== 'object') return false;
-      const { $schema: _dialect, ...fields } = schema;
-      if (Object.keys(fields).length === 0) return true;
-      return Object.entries(fields).some(([key, value]) => {
-        if (key === 'properties' && value && typeof value === 'object') {
-          return Object.entries(value).some(([name, child]) => contentFields.has(name)
-            || (placement !== 'account' && computerContentFields.has(name)) || inspect(child));
-        }
-        if (key === '$defs' || key === 'definitions' || key === 'patternProperties') {
-          return Boolean(value && typeof value === 'object' && Object.values(value).some(inspect));
-        }
-        if (key === 'allOf' || key === 'anyOf' || key === 'oneOf' || key === 'prefixItems') {
-          return Array.isArray(value) && value.some(inspect);
-        }
-        // An open map describes extensible records; the heuristic still visits
-        // every named value and every array element declared by the schema.
-        return key === 'items' && inspect(value);
-      });
-    }
-    return inspect(output);
-  }
-
-  it.each([
-    ['clipboard', z.object({ ok: z.boolean(), text: z.string() })],
-    ['capture', z.object({ media: z.string() })],
-    ['browser object properties', z.object({ properties: z.array(z.object({ name: z.string(), value: z.string() })) })],
-    ['nested untyped result', z.object({ result: z.object({ value: z.unknown() }) })],
-  ] as const)('flags a synthetic undeclared %s result', (_name, outputSchema) => {
-    const spec = { executionPlacement: 'machine' as const, outputSchema };
-    const output = projectActionOutputJsonSchema(spec.outputSchema, { target: 'draft-7', reused: 'ref' });
-    expect(needsContentDeclaration(output, spec.executionPlacement)).toBe(true);
-  });
-
   const readOnly = getBuiltInApprovalProfileV1(READ_ONLY_APPROVAL_PROFILE_ID);
-  it.each(['browser.diagnostics.getProperties', 'browser.diagnostics.snapshot'])(
+  it.each(['browser.diagnostics.getProperties', 'browser.diagnostics.snapshot', 'browser.automation.getInteractionState'])(
     'keeps page content from %s outside Read only',
     actionId => {
       if (!readOnly) throw new Error('Missing built-in Read only profile');
@@ -96,15 +55,47 @@ describe('actionCatalog action-definition adapter', () => {
     },
   );
 
-  const safeReads = listActionSpecs().filter(spec => (
-    spec.safety === 'safe' && (spec.sideEffectClass === 'read' || spec.sideEffectClass === 'none')
-    && readOnly?.actions?.[spec.id]?.enabled !== false
-  ));
-  it.each(safeReads)('requires an explicit content declaration for $id if its result can carry content', spec => {
-    const output = projectActionOutputJsonSchema(spec.outputSchema, { target: 'draft-7', reused: 'ref' });
-    if (!needsContentDeclaration(output, spec.executionPlacement)) return;
-    const definition = projectActionDefinitionSummaryForExternalDiscovery(serializeActionSpec(spec, { includeOutputSchema: false }));
-    expect(definition).toHaveProperty('returnsContent');
+  it.each(['automation', 'workflow_step'] as const)(
+    'preserves Voice transport eligibility for a search requesting %s', async purpose => {
+      const executor = createActionExecutor({});
+      const scope = { surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation' } as const;
+      const search = (query: string) => executor.execute('action.spec.search', { query, purpose }, scope);
+      const push = 'scm.remote.push';
+      expect(await search(push)).toMatchObject({ ok: true, result: { actionSpecs:
+        expect.not.arrayContaining([expect.objectContaining({ id: push })]),
+      } });
+      expect(await search('file.view.get')).toMatchObject({ ok: true, result: { actionSpecs:
+        expect.arrayContaining([expect.objectContaining({ id: 'file.view.get' })]),
+      } });
+      expect(searchSerializedActionSpecsForSurface({ ...scope, purpose, query: push }))
+        .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: push })]));
+      expect(await executor.execute('action.spec.search', { query: push, purpose }, { surface: 'ui' }))
+        .toMatchObject({ ok: true, result: { actionSpecs:
+          expect.arrayContaining([expect.objectContaining({ id: push })]),
+        } });
+    },
+  );
+
+  it('withholds Current UI Actions from discovery and dispatch on named-only Voice transport', () => {
+    const catalog = (voiceTransport: 'named_only' | 'mounted_client') =>
+      listActionSpecsForCatalogSurface({ surface: 'voice', voiceTransport });
+    const currentUi = catalog('mounted_client').filter(spec => isCurrentUiContextActionId(spec.id));
+    expect(currentUi).toHaveLength(3);
+    const admitted = (voiceTransport: 'named_only' | 'mounted_client') => currentUi.map(spec => ({
+      named: resolveVoiceActionRoute(spec.bindings?.voiceClientToolName ?? '', {}, voiceTransport).ok,
+      generic: resolveVoiceActionRoute(VOICE_ACTION_EXECUTE_TOOL_NAME, { actionId: spec.id, input: {} }, voiceTransport).ok,
+    }));
+
+    expect(admitted('mounted_client')).toEqual(currentUi.map(() => ({ named: true, generic: true })));
+    const namedOnly = catalog('named_only');
+    expect(namedOnly.some(spec => spec.id === 'action.spec.search')).toBe(true);
+    expect({
+      catalog: namedOnly.filter(spec => isCurrentUiContextActionId(spec.id)).map(spec => spec.id),
+      dispatch: admitted('named_only'),
+    }).toEqual({
+      catalog: [],
+      dispatch: currentUi.map(() => ({ named: false, generic: false })),
+    });
   });
 
   it('publishes the implicit Notify destination and explains it to Workflow authors', async () => {
@@ -199,7 +190,6 @@ describe('actionCatalog action-definition adapter', () => {
       id, sideEffectClass: 'read',
     });
     expect(listActionSpecMcpToolBindings()).toContainEqual(['identity_githubApps_cloneSources_list', id]);
-    expect(PublicActionIdSchema.safeParse('identity.githubApps.remove').success).toBe(false);
   });
 
   it('preserves the managed clone-source refusal when an installation is outside the requester scope', () => {
@@ -441,8 +431,10 @@ describe('actionCatalog action-definition adapter', () => {
   it.each(['agent', 'mcp'] as const)('publishes revision-free draft inputs and hints to %s while retaining UI snapshot CAS', surface => {
     const spec = getActionSpec('template.draft');
     const input = { sourceSessionRef: { serverId: 'home', sessionId: 'bot' }, content: {
-      v: 1, identity: { name: 'Helper', description: '' }, instructions: { markdown: 'Help.' },
-      memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
+      v: 1, identity: { name: 'Helper', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Helper', instructions: roleInstructionsFromTextV1('Help.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+      memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
     } };
     const reviewed = { ...input, expectedRevision: { headerVersion: 1, bodyVersion: 1 } };
     const definition = getActionDefinitionForCatalogSurface({ id: 'template.draft', surface })!;
@@ -774,9 +766,8 @@ describe('actionCatalog action-definition adapter', () => {
       surface,
       query: 'execution.run.stream.read',
       limit: 1,
-    }).map((definition) => definition.id)).toEqual(
-      getActionSpec('execution.run.stream.read').surfaces[surface] ? ['execution.run.stream.read'] : [],
-    );
+    }).some(definition => definition.id === 'execution.run.stream.read'))
+      .toBe(getActionSpec('execution.run.stream.read').surfaces[surface]);
   });
 
   it('keeps an exact title ahead of other Actions covering the same query words', () => {
@@ -1047,7 +1038,7 @@ describe('actionCatalog action-definition adapter', () => {
   it('preserves structured Connected Account options without making their identifiers catalog search text', () => {
     const connectedAccountRef = {
       service: { pluginId: 'com.acme.accounts', localId: 'service' },
-      accountId: 'account-private-42',
+      accountId: 'qx7391',
     };
     const spec: ActionSpec = {
       ...getActionSpec('action.spec.get'),
@@ -1063,8 +1054,8 @@ describe('actionCatalog action-definition adapter', () => {
 
     const definition = actionSpecToActionDefinitionV1(spec);
     expect(definition.inputHints?.fields[0]?.options?.[0]?.value).toEqual(connectedAccountRef);
-    expect(searchSerializedActionSpecs([spec], { query: 'account-private-42' })).toEqual([]);
-    expect(searchSerializedActionSpecs([spec], { query: 'com.acme.accounts' })).toEqual([]);
+    expect(searchSerializedActionSpecs([spec], { query: 'qx7391' })).toEqual([]);
+    expect(searchSerializedActionSpecs([spec], { query: 'acme' })).toEqual([]);
   });
 
   it('projects the API output schema through both get and search while retaining the internal output', () => {

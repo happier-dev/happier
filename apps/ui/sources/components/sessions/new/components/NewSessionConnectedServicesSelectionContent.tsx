@@ -60,6 +60,7 @@ export type NewSessionConnectedServicesSelectionContentProps = Readonly<{
     setBindingForService: (serviceId: string, binding: ConnectedServicesServiceBinding) => void;
     defaultProfileIdByServiceId?: Readonly<Record<string, string | undefined>>;
     includeNativeAuthOption?: boolean;
+    accountChoice?: 'session_setup';
     unavailableNativeSignInServiceIds?: readonly string[];
     allowDefaultProfileFallback?: boolean;
     resolveOptionAvailability?: (params: Readonly<{
@@ -236,6 +237,7 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
             onRecoverTeamCredentialResource: recoverTeamCredentialResource,
             defaultProfileIdByServiceId: props.defaultProfileIdByServiceId,
             includeNativeAuthOption: accountOptionsUnresolved ? false : props.includeNativeAuthOption,
+            accountChoice: props.accountChoice,
             unavailableNativeSignInServiceIds: props.unavailableNativeSignInServiceIds,
             nativeRoute,
             appliedTeamRoute,
@@ -266,6 +268,7 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
         props.allowDefaultProfileFallback,
         props.defaultProfileIdByServiceId,
         props.includeNativeAuthOption,
+        props.accountChoice,
         props.unavailableNativeSignInServiceIds,
         profileOptionsByServiceId,
         groupOptionsByServiceId,

@@ -1,6 +1,6 @@
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { createApprovalRequestArtifact, decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
-import { ApprovalRequestUpdateSchema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestUpdateSchema, type ApprovalRequest, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { admitTargetActionApprovalTransition, settleTargetActionApprovalReplayInputs } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 
@@ -12,6 +12,7 @@ import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
 export async function createApprovalArtifact(input: Readonly<{
     request: ApprovalRequest;
     accountId: string;
+    prepareNewRequest?: (artifactId: string) => Promise<ApprovalRequestV2>;
     read: (artifactId: string) => Promise<DecryptedArtifact | null>;
     create: (artifactId: string, header: ArtifactHeader, body: string, idScope?: ArtifactIdScopeV1) => Promise<DecryptedArtifact>;
 }>) {

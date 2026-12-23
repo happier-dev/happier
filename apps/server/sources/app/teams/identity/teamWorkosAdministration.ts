@@ -79,17 +79,15 @@ async function preflightWorkosConnectionInTx(
     const authority = await authorizeIdentityAdministrationPreflightInTx(tx, input);
     if (!authority.ok) return authority;
 
-    const [home, resolved, team, directorySource] = await Promise.all([
-        readHomeGovernancePolicyInTx(tx),
-        readTeamIdentityConnectionInTx(tx, { id: input.connectionId, teamId: input.teamId }),
-        input.teamId === null ? Promise.resolve(null) : tx.team.findUnique({ where: { id: input.teamId }, select: { name: true } }),
-        input.teamId !== null && input.directorySourceId
-            ? tx.teamDirectorySource.findFirst({
-                where: { id: input.directorySourceId, teamId: input.teamId },
-                select: { kind: true, teamIdentityConnectionId: true },
-            })
-            : Promise.resolve(null),
-    ]);
+    const home = await readHomeGovernancePolicyInTx(tx);
+    const resolved = await readTeamIdentityConnectionInTx(tx, { id: input.connectionId, teamId: input.teamId });
+    const team = input.teamId === null ? null : await tx.team.findUnique({ where: { id: input.teamId }, select: { name: true } });
+    const directorySource = input.teamId !== null && input.directorySourceId
+        ? await tx.teamDirectorySource.findFirst({
+            where: { id: input.directorySourceId, teamId: input.teamId },
+            select: { kind: true, teamIdentityConnectionId: true },
+        })
+        : null;
     if (input.teamId !== null && !team) return { ok: false, error: "team_not_found" };
     if (resolveIdentityConnectionProviderKindPolicy(home, identityConnectionOwner(input.teamId), "workos_sso") !== "allowed") {
         return { ok: false, error: "team_identity_not_allowed" };
@@ -146,10 +144,8 @@ export async function createTeamWorkosConnection(
         });
         const authority = await authorizeTeamIdentityAdministrationInTx(tx, input);
         if (!authority.ok) return authority;
-        const [home, team] = await Promise.all([
-            readHomeGovernancePolicyInTx(tx),
-            input.teamId === null ? Promise.resolve(null) : tx.team.findUnique({ where: { id: input.teamId }, select: { name: true, updatedAt: true } }),
-        ]);
+        const home = await readHomeGovernancePolicyInTx(tx);
+        const team = input.teamId === null ? null : await tx.team.findUnique({ where: { id: input.teamId }, select: { name: true, updatedAt: true } });
         if (input.teamId !== null && !team) return { ok: false, error: "team_not_found" };
         if (resolveIdentityConnectionProviderKindPolicy(home, identityConnectionOwner(input.teamId), "workos_sso") !== "allowed") {
             return { ok: false, error: "team_identity_not_allowed" };

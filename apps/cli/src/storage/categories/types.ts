@@ -1,6 +1,6 @@
 import type { DaemonPublicVoiceModelPackEntry, DaemonPublicVoiceModelPackRuntime } from '@/daemon/voiceInference/publicModelPacks/runtime';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { BrowserRecordingDaemonService } from '../../daemon/recording/service';
+import type { BrowserRecordingDaemonService, BrowserRecordingStorageRecord } from '../../daemon/recording/service';
 import type { createManagedSessionDirectories, ManagedSessionDirectoryEntry, ManagedSessionDirectoryPayloadPlacement } from '@/session/creation/managedSessionDirectories';
 import type { HappierStorageCategoryIdV1, StorageItemV1, StorageReasonV1, StorageCategoryGroupV1, MachineStoragePolicyV1, StorageReadIssueV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { ScmWorktreeEnrichmentEntry } from '@happier-dev/protocol/scm';
@@ -22,6 +22,7 @@ export type StorageCleanupItem = Omit<StorageItemV1, 'size'> & Readonly<{
     canonicalItemId?: string;
     /** Private owner binding for recipient filtering; never projected into the public item. */
     sessionId?: string;
+    requesterAccountId?: string;
     /** Protected allocation placement, used only by the explicit Storage presentation. */
     allocationPlacement?: ManagedSessionDirectoryPayloadPlacement;
     /** Accepted current Project anchors, scoped by the catalog's admitted Home and machine. */
@@ -53,7 +54,7 @@ export type StoragePathUse = Readonly<{ reliable: boolean; paths: readonly strin
 }>;
 export type StorageTemporaryFact = Readonly<{ path: string; state: 'closed' | 'delivered' | 'ended' | 'in_use' | 'unknown' }>;
 export type StorageIsolationFact = Readonly<{ path: string; state: 'finished' | 'running' | 'unknown_owner' | 'unknown' }>;
-export type StorageRecording = Readonly<{ recordingId: string; path: string; title?: string; expiresAtMs?: number; active: boolean }>;
+export type StorageRecording = BrowserRecordingStorageRecord;
 export type StorageProject = Readonly<{ repositoryRoot: string; projectId?: string; title?: string }>;
 export type StorageProjectFacts = Readonly<{ status: 'ready'; projects: readonly StorageProject[] }>
     | Readonly<{ status: 'unavailable'; projects?: readonly StorageProject[] }>;

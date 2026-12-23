@@ -18,6 +18,11 @@ Note on browsers (web + mobile web):
 - `http://<lan-ip>` / `http://<tailscale-ip>` is **not**, so WebCrypto and login flows may fail or be blocked.
 For phone/laptop access, prefer an **HTTPS** Relay URL (for example Tailscale Serve, or a reverse proxy).
 
+Hosted assistants such as Claude, ChatGPT and Grok Bot reach your Home's MCP
+address from their makers' servers over public HTTPS. For a Tailscale address,
+enable Funnel. See
+[Connect an assistant](/extending/happier-as-mcp-server#connect-an-assistant-03-development).
+
 ## Common methods
 
 Happier supports multiple relay-access providers (availability depends on your server/build policy):
@@ -150,3 +155,4 @@ operator, the host owner can run `tailscale set --operator=<login-name>` (with
 
 - Stack secure context guide (Tailscale): [hstack → Remote access (Tailscale)](/hstack/remote-access)
 - Self-host quickstart (public URL inference): [Server → Quickstart](/self-hosting/quickstart)
+- Connect an assistant to your Home's MCP address: [Happier MCP](/extending/happier-as-mcp-server#connect-an-assistant-03-development)

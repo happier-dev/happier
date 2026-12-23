@@ -150,9 +150,9 @@ function classifyActionExecutorThrownError(
     .filter((value) => value.length > 0);
   if (rawCodes.includes('connected_services_default_unavailable')) {
     const defaultDetails = ConnectedServicesDefaultUnavailableDetailsV1Schema.safeParse(rawDetails);
-    if (defaultDetails.success) return { errorCode: 'connected_services_default_unavailable',
-      error: defaultDetails.data.reason, details: defaultDetails.data };
-    return { errorCode: 'connected_services_default_unavailable', error: 'connected_services_default_unavailable' };
+    if (defaultDetails.success) return withClassifiedCause({ errorCode: 'connected_services_default_unavailable',
+      error: defaultDetails.data.reason, details: defaultDetails.data });
+    return withClassifiedCause({ errorCode: 'connected_services_default_unavailable', error: 'connected_services_default_unavailable' });
   }
   const managedRequest = ManagedControllerRequestFailureDetailsV1Schema.safeParse(rawDetails);
   if (managedRequest.success && (!managedRequest.data.code || rawCodes.includes(managedRequest.data.code))) {

@@ -4,7 +4,7 @@ import type { Socket } from 'socket.io';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { readSessionMemoryPushedFactsV1 } from '@happier-dev/protocol/changes';
-import { db } from '@/storage/db';
+import { db, getActivePrismaRuntime } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
@@ -17,7 +17,7 @@ import { parseAccountStoredContentCompatibilityHttpHeadersV1 } from '@happier-de
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createFakeSocket } from '@/app/api/testkit/socketHarness';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
-import { enqueuePendingMessage, materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from './pendingMessageService';
+import { discardPendingMessage, enqueuePendingMessage, materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from './pendingMessageService';
 
 const SERVER_IDENTITY_ID = 'srv_01234567890123456789012345678901';
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -145,6 +145,86 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         expect(count(settled.operations, operation => /^Session\.findUnique(OrThrow)?$/.test(operation))).toBe(5);
         // The resolved row and one custody carry. RED: 3.
         expect(count(accepted.operations, pendingRowRead)).toBe(2);
+    });
+
+    describe('a message still queued by 0.2, which has no admission receipt', () => {
+        const prompt = (text: string) => ({ t: 'plain', v: { role: 'user', content: { type: 'text', text } } }) as const;
+
+        /** The 0.2 row as the migration leaves it, a 0.3 message behind it, and the runner that claimed the first. */
+        async function claimedReleasedInput() {
+            const { owner, machine, session } = await placedSession();
+            const context = { actorUserId: owner.id, sessionId: session.id };
+            const released = { localId: 'automation:run:released', content: prompt('queued before the upgrade') };
+            const later = { localId: randomUUID(), content: prompt('sent after the upgrade') };
+            for (const input of [released, later]) {
+                expect(await enqueuePendingMessage({ ...context, authentication, localId: input.localId,
+                    requestedAction: { v: 1, kind: 'enqueue' }, content: input.content })).toMatchObject({ ok: true });
+            }
+            const where = { sessionId_localId: { sessionId: session.id, localId: released.localId } };
+            await db.sessionPendingMessage.update({ where, data: { inputAdmissionReceipt: getActivePrismaRuntime().DbNull } });
+            const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+            const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+                binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+            if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+            const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+            const claim = () => materializeNextPendingMessage({ ...context, deliveryState: 'provider',
+                deliveryTiming: 'after_foreground_ready', foregroundState: 'ready', publisherAuthority });
+            const settle = (localId: string, finalContent: ReturnType<typeof prompt>) => settlePendingInputAdmission({ ...context,
+                localId, publisherAuthority, decision: { kind: 'admit', finalContent } });
+            const expectLaterDelivered = async () => {
+                expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: later.localId } });
+                expect(await settle(later.localId, later.content)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+            };
+            expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: released.localId } });
+            return { context, owner, session, released, later, where, publisherAuthority, settle, expectLaterDelivered,
+                readTranscript: async () => (await db.sessionMessage.findMany({ where: { sessionId: session.id },
+                    orderBy: { seq: 'asc' }, select: { localId: true } })).map(row => row.localId) };
+        }
+
+        it('is delivered once, before the message behind it', async () => {
+            const f = await claimedReleasedInput();
+            const { released, later } = f;
+            expect(await f.settle(released.localId, released.content)).toMatchObject({ ok: true, result: { status: 'accepted', localId: released.localId } });
+            // The runner repeats a settlement whose answer was lost.
+            expect(await f.settle(released.localId, released.content)).toMatchObject({ ok: true, result: { status: 'alreadyAccepted' } });
+            expect(await resolveAcceptedPendingDelivery({ ...f.context, localId: released.localId, publisherAuthority: f.publisherAuthority }))
+                .toMatchObject({ ok: true, didResolve: true });
+            await f.expectLaterDelivered();
+            expect(await f.readTranscript()).toEqual([released.localId, later.localId]);
+        });
+
+        it.each([
+            ['changed content', {}, prompt('something else')],
+            ['a receipt that is present but invalid', { inputAdmissionReceipt: { v: 1, issuer: 'unknown' } }, null],
+            ['a detached Run as its target', { targetExecutionRunId: 'run-1' }, null],
+        ] as const)('is refused with %s', async (_case, stored, finalContent) => {
+            const f = await claimedReleasedInput();
+            await db.sessionPendingMessage.update({ where: f.where, data: stored });
+            expect(await f.settle(f.released.localId, finalContent ?? f.released.content)).toMatchObject({ ok: false });
+            expect(await f.readTranscript()).toEqual([]);
+        });
+
+        it.each(['the runner', 'a person'] as const)('can be removed by %s without delivery', async (actor) => {
+            const f = await claimedReleasedInput();
+            expect(actor === 'a person'
+                ? await discardPendingMessage({ ...f.context, authentication, localId: f.released.localId })
+                : await settlePendingInputAdmission({ ...f.context, localId: f.released.localId, publisherAuthority: f.publisherAuthority,
+                    decision: { kind: 'reject', code: 'session_input_cancelled' } })).toMatchObject({ ok: true });
+            await f.expectLaterDelivered();
+            expect(await f.readTranscript()).toEqual([f.later.localId]);
+        });
+
+        it('is shown as blocked when another person wrote it, and lets the message behind it through', async () => {
+            const f = await claimedReleasedInput();
+            const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            await db.sessionPendingMessage.update({ where: f.where, data: { authorAccountId: editor.id } });
+            expect(await f.settle(f.released.localId, f.released.content)).toMatchObject({ ok: true, result: { status: 'held' } });
+            expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: f.where, select: { status: true, deliveryState: true,
+                deliveryBlockedReason: true, authorAccountId: true, inputAdmissionReceipt: true } })).toEqual({ status: 'queued', deliveryState: 'blocked',
+                deliveryBlockedReason: 'session_input_target_unavailable', authorAccountId: editor.id, inputAdmissionReceipt: null });
+            await f.expectLaterDelivered();
+            expect(await f.readTranscript()).toEqual([f.later.localId]);
+        });
     });
 
     it('publishes the locality and Session audience for Pending admission and terminal delivery', async () => {

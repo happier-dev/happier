@@ -7,6 +7,7 @@ packages:
   - apps/stack
   - apps/website
   - apps/docs
+  - packages/agent-session-host
   - packages/agents
   - packages/analytics
   - packages/cli-common
@@ -34,12 +35,16 @@ packages:
   - packages/triage-sources
   - packages/forge-ci
   - packages/plugins/analytics-views
+  - packages/plugins/database-bigquery
+  - packages/plugins/database-clickhouse
+  - packages/plugins/database-duckdb
   - packages/plugins/machine-ssh
   - packages/plugins/[a-z]*
   - packages/peer-mediation
   - packages/transfers
   - packages/model-packs
   - packages/voice-realtime-bridge
+  - packages/voice-visual
   - packages/audio-stream-native
   - packages/desktop-native
   - packages/sherpa-native

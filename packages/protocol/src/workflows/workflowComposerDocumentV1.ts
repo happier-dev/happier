@@ -1,9 +1,11 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import { MENTION_BOUNDS, MENTION_KIND_V1, MentionRefV1Schema, buildMentionRefForKindV1, readMentionRefOpaqueForKindV1 } from '../runtime/input/mentionRefV1.js';
+import { MENTION_BOUNDS, MENTION_KIND_V1, MentionRefV1Schema, buildMentionRefForKindV1 } from '../runtime/input/mentionRefV1.js';
 import { PortableComposerAttachmentV1Schema } from '../runtime/input/composerAttachmentV1.js';
 import { formatInlineReferenceTokenV1, scanInlineReferenceTokensV1 } from '../runtime/input/inlineReferenceTokenV1.js';
+import { readWorkflowStepInputIndexV1 } from './workflowReferenceV1.js';
+export { readWorkflowStepInputIndexV1 };
 import type { WorkflowStep } from './workflowV1.js';
 
 /**
@@ -19,14 +21,6 @@ export const WorkflowStepComposerDocumentSchema = lazyZodSchema(() => z.strictOb
   attachments: z._default(z.array(PortableComposerAttachmentV1Schema), []),
 }));
 export type WorkflowStepComposerDocument = z.infer<typeof WorkflowStepComposerDocumentSchema>;
-
-/** The token's binding address, shared by validation, editing and materialization. */
-export function readWorkflowStepInputIndexV1(ref: string): number | null {
-  const opaque = readMentionRefOpaqueForKindV1(MENTION_KIND_V1.workflowInput, ref);
-  if (opaque === null || !/^\d+$/.test(opaque)) return null;
-  const index = Number(opaque);
-  return Number.isSafeInteger(index) ? index : null;
-}
 
 /** Removing an indexed binding must never retarget an authored token to its successor. */
 export function removeWorkflowStepInputV1(step: WorkflowStep, removedIndex: number): WorkflowStep {

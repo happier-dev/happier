@@ -1,5 +1,6 @@
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
-import type { RequestMeta } from '@modelcontextprotocol/sdk/types.js';
+import type { RequestMeta } from "@/mcp/sdk/server";
 import { isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/cli-common/plugins/errors';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionRun/errors';
@@ -58,7 +59,7 @@ import {
   SavedSecretResolutionError,
   type SavedSecretCatalogResourceInputV1,
 } from '@/settings/secrets/savedSecretCatalog';
-import { refreshSavedSecretCatalogForOperation, savedSecretOperationAdmissionStatus } from "@/settings/secrets/hydrateSavedSecretCatalog";
+import { refreshSavedSecretCatalogAdmissionForOperation, savedSecretOperationAdmissionStatus } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { acquireSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -74,6 +75,7 @@ import { randomUUID } from 'node:crypto';
 import { createHappierMcpToolNamingResolver } from './projectMcpToolNames';
 import { readMcpRequestAuthFailureCode, readMcpRequestAuthDiagnosticCode, readMcpRequestAuthFailureDiagnostic, type McpRequestAuthCapability, type McpRequestAuthFailureCode } from './mcpRequestAuth';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
+import { readPendingActiveMcpServerCatalogPublication } from '@/settings/mcp/hydrateMcpServerCatalog';
 import { assertMcpStdioExecutionSupported, readMcpExecutionSource, type McpExecutionSource } from './mcpExecutionSource';
 import type { RunnerAdmittedFacts } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
@@ -374,6 +376,27 @@ async function materializeManagedMcpConfigs(input: Readonly<{
   return await input.materialize(savedSecretMaterializer);
 }
 
+async function assertManagedMcpCatalogCurrent(
+  operation: SavedSecretOperationContextV1 | undefined,
+  admitted: ActiveAccountSettingsSnapshot['mcpServerCatalog'],
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!operation || admitted?.status !== 'ready') return;
+  let snapshot = operation.readSnapshot();
+  const refresh = snapshot && readPendingActiveMcpServerCatalogPublication(snapshot);
+  if (refresh) {
+    // A Home change notification withdraws the catalog while its row is read.
+    // Wait for that publication before treating the withdrawal as a change.
+    await raceWithAbort(refresh, signal);
+    snapshot = operation.readSnapshot();
+  }
+  if (!snapshot) throw new McpServerCatalogUnavailableError('scope-retired');
+  const current = snapshot.mcpServerCatalog;
+  if (current?.status !== 'ready' || current.revision !== admitted.revision || current.authority !== admitted.authority) {
+    throw new McpServerCatalogUnavailableError('configuration-changed');
+  }
+}
+
 function resolveManagedMcpToolPolicy(input: Readonly<{
   settings: McpServersSettingsV1;
   mcpServerIdentities: Readonly<Record<string, McpServerIdentity>>;
@@ -452,13 +475,7 @@ export async function prepareExecutionRunManagedMcp(input: Readonly<{
     const assertCurrent = async () => {
       if (!operationContext) return;
       if (!await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
-      const selectedCatalog = snapshotForCurrentness?.mcpServerCatalog;
-      if (selectedCatalog?.status !== 'ready') return;
-      const currentCatalog = operationContext.readSnapshot()?.mcpServerCatalog;
-      if (currentCatalog?.status !== 'ready' || currentCatalog.revision !== selectedCatalog.revision
-        || currentCatalog.authority !== selectedCatalog.authority) {
-        throw new McpServerCatalogUnavailableError('configuration-changed');
-      }
+      await assertManagedMcpCatalogCurrent(operationContext, snapshotForCurrentness?.mcpServerCatalog, input.signal);
     };
     const admittedProjectKey = input.projectContext?.projectRef?.projectKey;
     const select = async (admitted: ActiveAccountSettingsSnapshot, projectKey?: string | null) => {
@@ -648,10 +665,12 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     const serverHttpBaseUrl = params.session.getServerBinding().serverUrl;
     const boundScopeKey = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(accountCredentials.token));
     if (!scopeKey || scopeKey !== boundScopeKey) throw new McpServerCatalogUnavailableError('scope-retired');
+    const isCurrent = () => getActiveAccountSettingsSnapshot()?.scopeKey === scopeKey
+      && getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken;
     operationContext = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createInvocationSavedSecretOperationContextV1({
       credentials: accountCredentials, snapshot: initialAccountSnapshot, serverHttpBaseUrl,
-      isCurrent: async () => getActiveAccountSettingsSnapshot()?.scopeKey === scopeKey
-        && getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken,
+      readSourceSnapshot: () => isCurrent() ? getActiveAccountSettingsSnapshot() : null,
+      isCurrent: async () => isCurrent(),
     }));
   }
   if (operationContext && (operationContext.credentials.token !== accountCredentials?.token
@@ -762,11 +781,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
   }
   recordStartupPhase('catalog_admission');
   const mcpCatalog = accountSnapshot?.mcpServerCatalog;
-  const catalogIsCurrent = () => {
-    if (!operationContext || mcpCatalog?.status !== 'ready') return true;
-    const latest = operationContext.readSnapshot()?.mcpServerCatalog;
-    return latest?.status === 'ready' && latest.revision === mcpCatalog.revision && latest.authority === mcpCatalog.authority;
-  };
+  const assertCatalogCurrent = () => assertManagedMcpCatalogCurrent(operationContext, mcpCatalog, sourceSignal);
   const pluginRegistry = params.pluginMcpRuntimeRegistry ?? params.pluginRuntimeRegistryLease?.registry ?? params.session.getPluginMcpRuntimeRegistry?.();
   const pluginPort = params.session.getPluginMcpPort?.();
   let daemonPluginPreparation: import('./pluginMcpPort').PluginMcpPreparation | null = null;
@@ -842,7 +857,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
       refreshForSecretReferences: async references => {
         const refreshSecrets = async () => {
           try {
-            const refresh = () => refreshSavedSecretCatalogForOperation({
+            const refresh = () => refreshSavedSecretCatalogAdmissionForOperation({
               expectedScopeKey: resolveAccountSettingsScopeKeyForToken(accountCredentials.token),
               references,
               ...(operationContext ? { operationContext } : {}),
@@ -861,17 +876,16 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
             throw error;
           }
         };
-        const [admitted, nativeServers] = await Promise.all([refreshSecrets(), discoverNativeServers()]);
+        const [{ snapshot: admitted, material }, nativeServers] = await Promise.all([refreshSecrets(), discoverNativeServers()]);
         nativeDiscoveryDone = true;
         const discoveredNativeNames = readLoadedMcpNativeServerNames({ servers: nativeServers, agentId: params.agentId });
         selectionNativeNames = discoveredNativeNames.length > 0 ? discoveredNativeNames : nativeServerNames;
         accountSettings = admitted.settings;
         recordStartupPhase('saved_secret_admission');
-        savedSecretResources = admitted.savedSecretResources;
-        savedSecretCatalogState = admitted.savedSecretCatalogState;
+        ({ savedSecretResources, savedSecretCatalogState } = material);
         // This operation opened only the selected bindings' secret references.
         // A newer catalog needs a fresh selection before opening its references.
-        if (!catalogIsCurrent()) throw new McpServerCatalogUnavailableError('configuration-changed');
+        await assertCatalogCurrent();
         const settings = readMcpServersSettingsFromAccountSettings({ ...admitted, mcpServerCatalog: mcpCatalog });
         mcpSettings = settings;
         return { settings };
@@ -909,7 +923,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     });
   }
   if (operationContext && !await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
-  if (!catalogIsCurrent()) throw new McpServerCatalogUnavailableError('configuration-changed');
+  await assertCatalogCurrent();
   recordStartupPhase('account_currentness');
   const emptyMcpServers: Record<string, McpServerConfig> = {};
   const customServers = new Map<string, SessionCustomMcpServer>();
@@ -1199,15 +1213,17 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
       mcpServers: advertisedBuiltInMcpServers };
   }
 
-  const invocationSnapshot = operationContext ? operationContext.readSnapshot() : accountSnapshot;
-  if (!catalogIsCurrent()) {
-    await ownedBridge.stop();
-    throw new McpServerCatalogUnavailableError('configuration-changed');
-  }
-  if (operationContext && !invocationSnapshot) {
-    await ownedBridge.stop();
-    throw new McpServerCatalogUnavailableError('scope-retired');
-  }
+  const invocationSnapshot = await (async () => {
+    try {
+      await assertCatalogCurrent();
+      const snapshot = operationContext ? operationContext.readSnapshot() : accountSnapshot;
+      if (operationContext && !snapshot) throw new McpServerCatalogUnavailableError('scope-retired');
+      return snapshot;
+    } catch (error) {
+      await retireUnpublishedBridge();
+      throw error;
+    }
+  })();
   const savedSecretMaterializer = invocationSnapshot ? undefined : createSavedSecretMaterializerV1({
     accountSettings,
     ...readAccountSettingsSecretReadCustody(accountCredentials),
@@ -1352,13 +1368,15 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     await disposePluginAttachments();
     throw error;
   }
-  const requesterIsCurrent = !operationContext || await operationContext.isCurrent();
-  if (!requesterIsCurrent || !catalogIsCurrent()) {
-    await ownedBridge.stop();
-    materialized.cleanup();
+  try {
+    if (operationContext && !await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
+    await assertCatalogCurrent();
+  } catch (error) {
+    await retireUnpublishedBridge();
+    try { materialized.cleanup(); }
+    catch { logger.debug('[mcp] Unpublished MCP material cleanup failed'); }
     await retireRequestAuth();
-    await disposePluginAttachments();
-    throw new McpServerCatalogUnavailableError(requesterIsCurrent ? 'configuration-changed' : 'scope-retired');
+    throw error;
   }
   recordStartupPhase('account_currentness');
 

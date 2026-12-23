@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { Platform } from 'react-native';
 import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import { HAPPIER_TRANSCRIPT_TEXT } from '@happier-dev/plugin-ui/presentation/typeScale';
@@ -34,7 +35,12 @@ export const COMPOSER_FIELD_TEXT_STYLES: Readonly<Record<'touch' | 'precise', Tr
     precise: Object.freeze({ fontSize: HAPPIER_TRANSCRIPT_TEXT.precise.fontSize, lineHeight: MULTI_TEXT_INPUT_BASE_LINE_HEIGHT }),
 });
 
-/** The composer field's metrics for this device's primary pointer; a stable frozen object per pointer kind. */
+/** A composer embedded as a document field can use the enclosing form's type scale. */
+export const ComposerFieldTextStyleContext = React.createContext<TranscriptMarkdownTextStyle | null>(null);
+
+/** The composer field's metrics for its host or the device's primary pointer. */
 export function useComposerFieldTextStyle(): TranscriptMarkdownTextStyle {
-    return useHappierTouchPrimaryPointer(Platform.OS) ? COMPOSER_FIELD_TEXT_STYLES.touch : COMPOSER_FIELD_TEXT_STYLES.precise;
+    const embeddedStyle = React.useContext(ComposerFieldTextStyleContext);
+    const touch = useHappierTouchPrimaryPointer(Platform.OS);
+    return embeddedStyle ?? (touch ? COMPOSER_FIELD_TEXT_STYLES.touch : COMPOSER_FIELD_TEXT_STYLES.precise);
 }

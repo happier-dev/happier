@@ -36,6 +36,11 @@ vi.mock('../useWorkflowTestRunPresentation', async (importOriginal) => {
 
 const { WorkflowStepIoOutputPane } = await import('./WorkflowStepIoOutputPane');
 
+function StatefulOutputPane(props: Omit<React.ComponentProps<typeof WorkflowStepIoOutputPane>, 'format' | 'onSelectFormat'>) {
+  const [format, onSelectFormat] = React.useState<React.ComponentProps<typeof WorkflowStepIoOutputPane>['format']>('preview');
+  return <WorkflowStepIoOutputPane {...props} format={format} onSelectFormat={onSelectFormat} />;
+}
+
 const sampleDefinition: WorkflowDefinitionV1 = {
   version: 1,
   defaults: {},
@@ -84,7 +89,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
       id: 'inv-1',
       contentRevision: 1,
       status: 'succeeded',
-      attemptNumber: 2,
+      attempt: '1',
       createdAt: '2026-12-09T10:00:00.000Z',
       updatedAt: '2026-12-09T10:00:12.500Z',
       opened: {
@@ -101,7 +106,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
 
     const draftStore = createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition });
     const screen = await renderScreen(
-      <WorkflowStepIoOutputPane
+      <StatefulOutputPane
         draftStore={draftStore}
         blockId="analyze"
         onChange={vi.fn()}
@@ -123,7 +128,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     expect(metrics).not.toBeNull();
     const text = screen.getTextContent();
     expect(text).toContain('12.5');
-    expect(text).toContain('2');
+    expect(text).toContain('workflows.run.attempt:{"attempt":"2"}');
 
     // Format selector switches cleanly across Preview, Table, JSON, and Schema
     expect(screen.findByTestId('test-output-format:preview')).not.toBeNull();
@@ -161,7 +166,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     vi.stubGlobal('navigator', { ...globalThis.navigator, clipboard: { writeText } });
     try {
       const screen = await renderScreen(
-        <WorkflowStepIoOutputPane
+        <StatefulOutputPane
           draftStore={createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition })}
           blockId="analyze" onChange={vi.fn()} editable={false}
           runId="run-1" runDefinition={sampleDefinition} runHistory={emptyHistory} runLifetime={null}
@@ -180,8 +185,8 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     mockFactRef.current = {
       id: 'inv-fail',
       contentRevision: 2,
-      status: 'failed',
-      attemptNumber: 3,
+      lifecycle: 'failed',
+      attempt: '2',
       createdAt: '2026-12-09T10:00:00.000Z',
       updatedAt: '2026-12-09T10:00:04.000Z',
       opened: {
@@ -198,7 +203,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
 
     const draftStore = createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition });
     const screen = await renderScreen(
-      <WorkflowStepIoOutputPane
+      <StatefulOutputPane
         draftStore={draftStore}
         blockId="analyze"
         onChange={vi.fn()}
@@ -227,8 +232,8 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     mockFactRef.current = {
       id: 'inv-fail',
       contentRevision: 2,
-      status: 'failed',
-      attemptNumber: 3,
+      lifecycle: 'failed',
+      attempt: '2',
       createdAt: '2026-12-09T10:00:00.000Z',
       updatedAt: '2026-12-09T10:00:04.000Z',
       opened: {
@@ -245,7 +250,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
 
     const draftStore = createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition });
     const screen = await renderScreen(
-      <WorkflowStepIoOutputPane
+      <StatefulOutputPane
         draftStore={draftStore}
         blockId="analyze"
         onChange={vi.fn()}
@@ -268,5 +273,48 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     expect(text).not.toContain('approval_required');
     expect(text).toContain('Action requires explicit approval');
     expect(screen.findByTestId('test-output-metrics')).not.toBeNull();
+  });
+  const renderPane = (extra: Partial<React.ComponentProps<typeof StatefulOutputPane>> = {}) => renderScreen(
+    <StatefulOutputPane
+      draftStore={createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition })}
+      blockId="analyze"
+      onChange={vi.fn()}
+      editable={false}
+      runId="run-stop"
+      runDefinition={sampleDefinition}
+      runHistory={emptyHistory}
+      runLifetime={null}
+      invocationId="inv-stop"
+      occurrencePath={{ blockId: 'analyze', scope: [] }}
+      pinScope={null}
+      pins={[]}
+      testIDPrefix="test"
+      {...extra}
+    />,
+  );
+
+  it('says a stopped step through its lifecycle, never its recorded stop code', async () => {
+    const { describeWorkflowInvocationLifecycle } = await import('../../presentation/workflowLifecyclePresentation');
+    mockFactRef.current = {
+      id: 'inv-stop', contentRevision: 2, lifecycle: 'cancelled',
+      createdAt: '2026-12-09T10:00:00.000Z', updatedAt: '2026-12-09T10:01:25.100Z',
+      opened: { index: { contentRevision: 2 }, progress: { blockKind: 'step', reason: { code: 'session_input_pending_retired' } } },
+    };
+    const screen = await renderPane();
+    const text = screen.getTextContent();
+    expect(text).not.toContain('session_input_pending_retired');
+    expect(text).toContain(describeWorkflowInvocationLifecycle('cancelled', { blockKind: 'step' }).label);
+  });
+
+  it('names the inspected Run once when the Run choice is shown', async () => {
+    const { Text } = await import('@/components/ui/text/Text');
+    mockFactRef.current = {
+      id: 'inv-stop', contentRevision: 2, lifecycle: 'completed',
+      createdAt: '2026-12-09T10:00:00.000Z', updatedAt: '2026-12-09T10:00:04.000Z',
+      opened: { index: { contentRevision: 2 }, progress: { blockKind: 'step', result: 'done' } },
+    };
+    const screen = await renderPane({ runSelectors: <Text testID="run-choice">workflows.run.stepIo.lastRun</Text> });
+    expect(screen.findByTestId('run-choice')).not.toBeNull();
+    expect(screen.getTextContent().split('workflows.run.stepIo.lastRun').length - 1).toBe(1);
   });
 });

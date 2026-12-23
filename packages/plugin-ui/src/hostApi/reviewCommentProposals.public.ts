@@ -1,9 +1,6 @@
 import * as React from 'react';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type {
-  ReviewCommentSnapshotV1,
-  ReviewCommentV1,
-} from '@happier-dev/plugin-sdk/reviews';
+import { isReviewPublicationCommentForEntryV1, type ReviewPublicationCommentV1 } from '@happier-dev/protocol/reviews/reviewPublicationPreviewV1';
 
 import { usePluginHostApi } from './context.js';
 import { useLivePluginResourceProjection } from './index.public.js';
@@ -19,10 +16,7 @@ const EMPTY_PROPOSALS: readonly ReviewCommentProposalWithBodyV1[] = Object.freez
 const EMPTY_LINKED_SESSION_IDS: readonly string[] = Object.freeze([]);
 const EMPTY_READY_READ: ReviewCommentProposalReadV1 = Object.freeze({ status: 'ready', proposals: EMPTY_PROPOSALS });
 
-export type ReviewCommentProposalWithBodyV1 = Omit<ReviewCommentV1, 'body' | 'snapshot'> & Readonly<{
-  body: string;
-  snapshot: ReviewCommentSnapshotV1;
-}>;
+export type ReviewCommentProposalWithBodyV1 = ReviewPublicationCommentV1;
 
 export type ReviewCommentProposalReadV1 = Readonly<{
   status: 'loading' | 'ready' | 'failed';
@@ -39,16 +33,6 @@ export type ReviewCommentProposalQueryV1 = Readonly<{
     | Readonly<{ kind: 'pullRequest'; url?: string }>
     | Readonly<{ kind: 'issue'; id: string }>;
 }>;
-
-function hasPublishableContent(
-  proposal: ReviewCommentV1,
-): proposal is ReviewCommentProposalWithBodyV1 {
-  return typeof proposal.body === 'string'
-    && proposal.body.trim().length > 0
-    && typeof proposal.snapshot === 'object'
-    && proposal.snapshot !== null
-    && 'kind' in proposal.snapshot;
-}
 
 /**
  * Reads proposed canonical Review comments linked to one exact provider entry.
@@ -143,11 +127,7 @@ export function useReviewCommentProposalsForEntry(
           }
           const { scopeId, cursor, page } = outcome.value;
           for (const proposal of page.items) {
-            if (hasPublishableContent(proposal) && proposal.linkedRefs?.some((ref) => (
-              entry.kind === 'pullRequest'
-                ? ref.kind === 'pullRequest' && ref.url === entry.url
-                : ref.kind === 'issue' && ref.id === entry.id
-            ))) {
+            if (isReviewPublicationCommentForEntryV1(proposal, entry)) {
               byId.set(proposal.id, proposal);
             }
           }
@@ -188,10 +168,7 @@ export function useReviewCommentProposalsForEntry(
       return EMPTY_PROPOSALS;
     }
     const entry = stableEntry;
-    const filtered = windowComments.filter((proposal): proposal is ReviewCommentProposalWithBodyV1 =>
-      proposal.state === 'proposed' && hasPublishableContent(proposal) && Boolean(proposal.linkedRefs?.some(ref =>
-        entry.kind === 'pullRequest' ? ref.kind === 'pullRequest' && ref.url === entry.url
-          : ref.kind === 'issue' && ref.id === entry.id)));
+    const filtered = windowComments.filter(proposal => isReviewPublicationCommentForEntryV1(proposal, entry));
     return filtered.length === 0 ? EMPTY_PROPOSALS : Object.freeze(filtered);
   }, [exactEntry, reviewId, stableEntry, windowComments]);
   const resourceLoadMore = React.useCallback(() => {

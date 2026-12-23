@@ -12,6 +12,7 @@ import { Switch } from '@/components/ui/forms/Switch';
 import type { Profile } from '@/sync/domains/profiles/profile';
 import { getLinkedProvider } from '@/sync/domains/profiles/profile';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
+import { AccountCertificateIdentityItem } from './AccountCertificateIdentityItem';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { sync } from '@/sync/sync';
@@ -44,6 +45,26 @@ type ProviderIdentityItemsProps = Readonly<{
     applyProfile: (profile: Profile) => void;
     returnTo: string;
 }>;
+
+type ProviderIdentityRowProvider = (typeof authProviderRegistry)[number] | Readonly<{
+    id: 'mtls';
+    displayName: string;
+    badgeIconName?: string;
+}>;
+
+
+/** The Team whose requirement keeps the certificate linked: the one managing it, else the first that requires it. */
+function certificateTeamAddress(
+    serverId: string,
+    management: NonNullable<Profile['linkedIdentityManagementV1']>[number] | null,
+): ManagedTeamAddress | undefined {
+    const teamId = management?.managedBy?.kind === 'team' ? management.managedBy.team.id : management?.requiredByTeams[0]?.id;
+    return teamId ? { serverId, teamId } : undefined;
+}
+
+function createCertificateRowProvider(displayName: string): ProviderIdentityRowProvider {
+    return { id: 'mtls', displayName };
+}
 
 type ProviderDescriptor = Readonly<{
     id: string;
@@ -114,12 +135,12 @@ async function openProviderConnectUrl(params: {
     }
 }
 
-/** The connections a catalog offers, one per non-native method, as this list draws them. */
+/** The connections the Home offers in Account settings. */
 function providerDescriptorsFrom(methods: AuthenticationMethodCapabilities['catalog']['methods']): readonly ProviderDescriptor[] {
     const descriptors = new Map<string, ProviderDescriptor>();
     for (const method of methods) {
         const id = normalizeProviderId(method.id);
-        if (!id || isNativeAuthenticationMethodId(id)) continue;
+        if (!id || (isNativeAuthenticationMethodId(id) && id !== 'mtls')) continue;
         descriptors.set(id, {
             id,
             displayName: method.presentation?.displayName ?? id,
@@ -469,7 +490,7 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
 
     const rows = React.useMemo(() => {
         const byId = new Map<string, Readonly<{
-            provider: (typeof authProviderRegistry)[number];
+            provider: ProviderIdentityRowProvider;
             connectAvailable?: boolean | null;
             management: NonNullable<Profile['linkedIdentityManagementV1']>[number] | null;
         }>>();
@@ -484,7 +505,7 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
             if (featuresSnapshot.status === 'ready') {
                 for (const [rawId, descriptor] of Object.entries(featuresSnapshot.features.capabilities.auth.providers)) {
                     const id = normalizeProviderId(rawId);
-                    if (!id || !descriptor.enabled || !descriptor.configured) continue;
+                    if (!id || id === 'mtls' || !descriptor.enabled || !descriptor.configured) continue;
                     const provider = getAuthProvider(id, {
                         displayName: descriptor.ui?.displayName ?? rawId,
                         ...(descriptor.ui?.iconHint ? { badgeIconName: descriptor.ui.iconHint } : {}),
@@ -500,10 +521,12 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
         } else if (catalog.kind === 'current') {
             for (const descriptor of catalog.descriptors) {
                 if (!descriptor.canConnect && !getLinkedProvider(props.profile, descriptor.id)) continue;
-                const provider = getAuthProvider(descriptor.id, {
-                    displayName: descriptor.displayName,
-                    ...(descriptor.iconHint ? { badgeIconName: descriptor.iconHint } : {}),
-                });
+                const provider = descriptor.id === 'mtls'
+                    ? createCertificateRowProvider(descriptor.displayName)
+                    : getAuthProvider(descriptor.id, {
+                        displayName: descriptor.displayName,
+                        ...(descriptor.iconHint ? { badgeIconName: descriptor.iconHint } : {}),
+                    });
                 if (provider) byId.set(descriptor.id, {
                     provider,
                     connectAvailable: descriptor.canConnect,
@@ -523,7 +546,11 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
             if (!id) continue;
             const management = managementByProviderId.get(id) ?? null;
             const existing = byId.get(id);
-            const provider = (management
+            const provider = id === 'mtls'
+                ? existing?.provider ?? createCertificateRowProvider(
+                    management?.descriptor.displayName ?? t('settingsAccount.deviceSignIns.methods.certificate'),
+                )
+                : (management
                 ? getAuthProvider(id, {
                     displayName: management.descriptor.displayName ?? id,
                     ...(management.descriptor.iconHint
@@ -582,7 +609,7 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
                     accessibilityLabel={t('common.loading')}
                 />
             ) : null}
-            {rows.map(({ provider, connectAvailable, management }) => (
+            {rows.map(({ provider, connectAvailable, management }) => 'getConnectUrl' in provider ? (
                 <ProviderIdentityItem
                     key={provider.id}
                     provider={provider}
@@ -596,6 +623,16 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
                     {...(management?.managedBy?.kind === 'team'
                         ? { managedTeamAddress: { serverId: activeServer.serverId, teamId: management.managedBy.team.id } }
                         : {})}
+                />
+            ) : (
+                <AccountCertificateIdentityItem
+                    key={targetKey}
+                    scope={accountScope}
+                    displayName={provider.displayName}
+                    linked={getLinkedProvider(props.profile, provider.id) !== null}
+                    connectAvailable={connectAvailable === true}
+                    management={management}
+                    managedTeamAddress={certificateTeamAddress(activeServer.serverId, management)}
                 />
             ))}
         </>

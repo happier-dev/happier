@@ -369,4 +369,4 @@ it('MUSE.J2 shares A’s Muse with B, launches Claude and Codex from the UI, pre
       throw new AggregateError([...(primaryFailure ? [primaryFailure] : []), ...cleanupErrors], summary);
     }
   }
-}, 0);
+});

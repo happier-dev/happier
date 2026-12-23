@@ -131,14 +131,16 @@ describe('lazy storage Machine RPC', () => {
         let activeAccounts = ['owner', 'current'];
         let rosterReported = true;
         let reads = 0;
+        const requesterScopes: Array<readonly string[] | undefined> = [];
         const custodian = { accountId: 'owner', displayName: 'Owner' };
         const retention = {
             readMemberWorkspaces: async () => [
                 { workspaceRoot: formerRoot, agentUid: memberUid, accountId: 'former' },
                 { workspaceRoot: currentRoot, agentUid: memberUid, accountId: 'current' },
             ],
-            readMachineAccess: async () => {
+            readMachineAccess: async (_signal?: AbortSignal, requesterAccountIds?: readonly string[]) => {
                 reads += 1;
+                requesterScopes.push(requesterAccountIds && [...requesterAccountIds].sort());
                 return { machineId: identity.machineId, custodian, access: { custodian, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
                     canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
                     ...(rosterReported ? { currentRequesterDisplayIdentities: activeAccounts.map(accountId => ({ accountId, displayName: accountId })) } : {}) };
@@ -223,6 +225,9 @@ describe('lazy storage Machine RPC', () => {
             expect(regranted).toHaveLength(initial.length + 1);
             expect(regranted.some(item => 'retainedFor' in item)).toBe(false);
             expect(reads).toBe(4);
+            expect(requesterScopes).toEqual([
+                ['current', 'former'], ['former'], ['current', 'former'], ['current', 'former'],
+            ]);
         } finally { routes.dispose(); }
     });
     it('preserves settled Project cleanup details when a removal RPC rejoins its admitted operation', async () => {

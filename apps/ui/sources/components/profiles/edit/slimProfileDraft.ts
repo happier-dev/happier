@@ -1,43 +1,56 @@
+import { SessionSetupBodyV1Schema, type SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 import {
     validateLaunchProfileV2ReservedEnvironment,
     type LaunchProfileV2,
 } from '@happier-dev/protocol/profiles/v2/schema';
+import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import { AiLaunchProfileV1Schema, isLaunchProfileV2, type AiLaunchProfileSourceV1 } from '@happier-dev/protocol/profiles/read';
 
-export type SlimProfileEditableDraft = Readonly<{
-    name: string;
-    description: string;
-    extraEnvironmentVariables: LaunchProfileV2['extraEnvironmentVariables'];
-    envVarRequirements?: LaunchProfileV2['envVarRequirements'];
-    defaultPermissionModeByTargetKey?: LaunchProfileV2['defaultPermissionModeByTargetKey'];
-    defaultPersistenceModeByTargetKey?: LaunchProfileV2['defaultPersistenceModeByTargetKey'];
-    preferredAgentTargetKey?: LaunchProfileV2['preferredAgentTargetKey'];
-    preferredModelSelection?: LaunchProfileV2['preferredModelSelection'];
-    codingPromptBehaviorOverrides?: LaunchProfileV2['codingPromptBehaviorOverrides'];
-    toolCalls?: LaunchProfileV2['toolCalls'];
-    /**
-     * Where a Session authored from this profile should run, and how it should
-     * obtain its checkout. Both are PREFERENCES the profile owner already
-     * defines and every launch already reads; until now nothing could write
-     * one, so they were schema a person could not reach.
-     *
-     * `undefined` is a real answer and means "no preference" — which is why the
-     * save below states them explicitly rather than omitting them: the stored
-     * profile is spread first, so an omitted member would keep the old value
-     * and removing a preference would silently do nothing.
-     */
-    placement?: LaunchProfileV2['placement'];
-    checkout?: LaunchProfileV2['checkout'];
-    /**
-     * The library skills added to every session started with this Profile (D21). An empty list is an
-     * answer: it is written explicitly so removing the last seed removes it.
-     */
-    skillSeeds?: readonly string[];
-}>;
+import { applySetupAuthoringSelection } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
+
+/** What an editor changed: a field it names replaces the saved one, `undefined` included; a field it leaves out is kept. */
+export type SlimProfileEditableDraft = Readonly<
+    Pick<LaunchProfileV2, 'name' | 'extraEnvironmentVariables'>
+    & { description: string }
+    & Partial<Pick<LaunchProfileV2, 'envVarRequirements' | 'codingPromptBehaviorOverrides' | 'toolCalls' | 'automations' | 'startsAs' | 'checkout'>>
+    & Partial<SessionSetupBodyV1>
+>;
+
+const SETUP_FIELDS = Object.keys(SessionSetupBodyV1Schema.shape) as (keyof SessionSetupBodyV1)[];
+
+/** The Setup inside a Preset: the part its editor shares with a Custom agent. */
+export function readPresetSetup(profile: LaunchProfileV2): SessionSetupBodyV1 {
+    return SessionSetupBodyV1Schema.parse(Object.fromEntries(
+        SETUP_FIELDS.flatMap(field => profile[field] === undefined ? [] : [[field, profile[field]]])));
+}
+
+/** A Setup as a draft that names every field, so a choice removed from it is removed from the Preset. */
+export function presetSetupDraft(setup: SessionSetupBodyV1): Partial<SessionSetupBodyV1> {
+    return Object.fromEntries(SETUP_FIELDS.map(field => [field, setup[field]]));
+}
+
+/**
+ * One change from the shared controls. They answer for the chosen Agent; a Preset also keeps the permission and session
+ * type it holds for other Agents, which still apply when a person switches Agent in the composer.
+ */
+export function applyPresetSetupSelection(
+    setup: SessionSetupBodyV1,
+    fields: Partial<WorkflowStepExecutionSelection>,
+    now: number,
+): SessionSetupBodyV1 {
+    const next = applySetupAuthoringSelection(setup, fields, now);
+    const permissions = { ...setup.defaultPermissionModeByTargetKey };
+    if (next.preferredAgentTargetKey) delete permissions[next.preferredAgentTargetKey];
+    return {
+        ...next,
+        defaultPermissionModeByTargetKey: { ...permissions, ...next.defaultPermissionModeByTargetKey },
+        defaultPersistenceModeByTargetKey: setup.defaultPersistenceModeByTargetKey,
+    };
+}
 
 export type SlimProfileSaveResult =
     | Readonly<{ status: 'success'; profile: LaunchProfileV2 & AiLaunchProfileSourceV1 }>
-    | Readonly<{ status: 'error'; field: 'name' | 'description' | 'extraEnvironmentVariables'; message: string }>;
+    | Readonly<{ status: 'error'; field: 'name' | 'description' | 'extraEnvironmentVariables' | 'setup'; message: string }>;
 
 export function buildSlimProfileSave(
     profile: LaunchProfileV2 & AiLaunchProfileSourceV1,
@@ -50,23 +63,9 @@ export function buildSlimProfileSave(
     // Creating a new logical row still uses its strict persistence owner.
     const parsed = AiLaunchProfileV1Schema.safeParse({
         ...profile,
+        ...draft,
         name: draft.name.trim(),
-        ...(draft.description.trim().length > 0 ? { description: draft.description.trim() } : { description: undefined }),
-        extraEnvironmentVariables: draft.extraEnvironmentVariables,
-        ...(draft.envVarRequirements === undefined ? {} : { envVarRequirements: draft.envVarRequirements }),
-        defaultPermissionModeByTargetKey: draft.defaultPermissionModeByTargetKey ?? profile.defaultPermissionModeByTargetKey,
-        defaultPersistenceModeByTargetKey: draft.defaultPersistenceModeByTargetKey ?? profile.defaultPersistenceModeByTargetKey,
-        ...(draft.preferredAgentTargetKey
-            ? { preferredAgentTargetKey: draft.preferredAgentTargetKey }
-            : { preferredAgentTargetKey: undefined }),
-        ...(draft.preferredModelSelection
-            ? { preferredModelSelection: draft.preferredModelSelection }
-            : { preferredModelSelection: undefined }),
-        codingPromptBehaviorOverrides: draft.codingPromptBehaviorOverrides,
-        toolCalls: draft.toolCalls,
-        placement: draft.placement,
-        checkout: draft.checkout,
-        ...(draft.skillSeeds === undefined ? {} : { skillSeeds: draft.skillSeeds }),
+        description: draft.description.trim() || undefined,
         updatedAt: now(),
     });
     if (parsed.success) {
@@ -91,6 +90,6 @@ export function buildSlimProfileSave(
         : first;
     const root = issue?.path[0];
     const field = root === 'envVarRequirements' ? 'extraEnvironmentVariables'
-        : root === 'description' || root === 'extraEnvironmentVariables' ? root : 'name';
+        : root === 'name' || root === 'description' || root === 'extraEnvironmentVariables' ? root : 'setup';
     return { status: 'error', field, message: issue?.message ?? 'Invalid profile' };
 }

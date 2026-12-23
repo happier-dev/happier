@@ -79,40 +79,110 @@ logs. Registered built-runtime publication remains supported.
 
 Do not create a dedicated stack merely because testing or QA involves stack services. When a human explicitly requests a dedicated, isolated, stable, controlled, snapshot-backed, or manual-restart QA stack, invoke `.agents/skills/happier-controlled-stack-qa`; that skill owns creation, session-wide reuse of one remembered stack, runtime selection, reload boundaries, borrowed Expo, and teardown. Additional or replacement stacks require an explicit human request.
 
-For an authorized exact-revision App-only seat on nl4, run from the controller checkout:
+Launch disposable QA beds from the controller checkout. Use the lane name as
+the owner and a fresh label per launch. `start` runs the controller's
+`refs/p03/generated-current` source (`origin/v0.3` when that ref is missing). It returns routed HTTPS origins for Home and App and the source SHA.
 
 ```bash
-HAPPIER_QA_APP_WITNESS='<literal from the App source>' \
-  bash apps/stack/scripts/qa/app-seat.sh <fresh-label> <full-commit-sha> <https-home-origin>
+bash apps/stack/scripts/qa/app-seat.sh start --owner=<lane> <label>
+bash apps/stack/scripts/qa/app-seat.sh list --owner=<lane>
+bash apps/stack/scripts/qa/app-seat.sh stop --owner=<lane> <label>
 ```
 
-Provide the lane's browser-reachable Home origin. The launcher uses the
-nl4 dev-target SSH configuration and its seeded App Git store. It transfers
-missing revisions as Git bundles from a public common ancestor, including
-unpublished commits present in the controller checkout. It installs the App
-and Stack workspace dependency closure, then runs the usual web Stack with
-`--no-server --no-daemon`. READY prints the tailnet App URL, local Metro port,
-commit and bundle size and time. Set the optional witness to a literal that
-the requested App revision serves. A postinstall build failure with linked
-App dependencies is reported beside the served-bundle check.
-For another Home on the same revision, set
-`HAPPIER_QA_APP_REUSE_LABEL=<your-ready-seat>` to share that seat's checkout
-and installation. Each label has its own Metro unit and HTTPS route.
+Placement probes native Linux workers in the `commandExecution` routing pool
+for user systemd, cgroup v2, and Tailscale Serve access. A placement or launch
+pinned to a worker outside that pool reports `HSTACK_SEAT_ROUTING_EXCLUDED`.
+List, stop, and port reclaim can still reach registered workers after routing
+excludes them. The room required for a new seat is based on the
+highest measured cgroup memory peak for its mode across the workers. Home
+with `--with-ui` uses the paired Home and App
+measurement. Use `placement --only=home` or `placement --only=app` to check a
+standalone seat. The default checks a pair. Placement requires live host
+`MemAvailable` to cover the seat peak plus 10 GB of emergency headroom.
+Before selection, the worker disk budget checks the seat's
+measured installed footprint against the target's disk floor on the same
+write filesystems as the startup grant. If every worker refuses, the launcher exits
+with the reasons. It does not queue a seat request. For a seat that serves every
+programme, pass `start --queue-first` to take the worker's next priority turn. Placement tries eligible
+dedicated workers before the controller host. Among dedicated workers it
+prefers load below one per CPU, then ranks by room. Use
+`--target=<target>` to pin a seat to an eligible worker or restrict listing and
+stopping to that worker. Use `start --only=home` for a standalone Home, with `--app=<origin>`
+when pairing it with an existing App. Use `start --only=app --home=<origin>` for a
+standalone App paired with an existing Home. Pass `--home-env=HAPPIER_FEATURE_NAME=VALUE`
+for each lane fixture setting. Paired beds start one Stack on one worker and use
+its Tailscale Serve ingress for both routes. Each advertises the other's HTTPS origin.
+
+For an unpublished revision use `home|app --owner=<lane> <label> <full-commit-sha> <peer-origin>`.
+The worker's Git store accepts Git bundles for those controller-local revisions.
+The explicit `app` recipe starts
+the usual web Stack with `--no-server --no-daemon` and verify the HTTPS bundle
+against the peer origin and optional witness. A linked App dependency tree may
+still be usable after a postinstall error. The launcher reports that error
+alongside the result of the served-bundle check. For another Home on the same
+App revision, set `HAPPIER_QA_APP_REUSE_LABEL=<your-ready-seat>` to use that
+seat's checkout and installation. Each label owns its own service and route.
+
+The worker runs disposable seat installers, Metro and Home server units
+in `happier-qa.slice`. Host infrastructure owns the slice's crash protection.
+List reports the lane's seats, HTTPS origins, and time since the most recent
+Home server or Metro journal entry, or `unknown` when neither has an entry.
+Use journal age as a review cue and verify ownership before deciding to stop a seat.
+Stop finds the lane's label across the default
+workers and requires `--target` if a label is ambiguous or a worker is unreachable.
+Stop checks the recorded lane and looks for live consumers on the seat's worker.
+`HSTACK_SEAT_IN_USE` names the PID and available unit of an outside process using
+the checkout, a linked runtime bundle, or a published origin. The seat stays
+running on refusal. A seat unit counts as a peer consumer while it uses the
+origin recorded at its launch. Retry stop after the consumer exits.
+Stop removes the seat's own routes and units, releases its Stack port
+reservation even after the checkout is gone, and removes its disposable Git
+worktree. It keeps the install log and Stack storage. Use `stop --keep-checkout`
+if you plan to reuse the installation. For a stopped checkout that predates
+lifecycle locking, use `stop --retire-legacy` with the recorded owner. The worker
+requires all three seat units to have exited and refuses on a live process
+reference or incomplete pathname census. The census inspects the remaining
+threads of a zombie leader. A holder or inconclusive task is identified by PID
+and unit.
+On the returned target,
+use `journalctl --user -u app-seat-<label>-metro.service -n 100 --no-pager` for App
+or the corresponding `app-seat-<label>-server.service` for Home. Existing seats
+launched before owner metadata was recorded still need their lane to verify
+the original unit and HTTPS route before stopping it.
+
+For an audited stale ingress, use `app-seat.sh reclaim-ports --target=NAME PORT...`.
+The worker locks each pair and verifies the exact App Seat Serve route, an empty
+backend, and the absence of an unstopped seat claim. An audited old Stack with
+no seat record can release its matching pin with `--orphan-stack=LABEL` and one
+port. The worker checks that the Stack has no seat record or active seat units.
+
+The worker's finite host admission reserves disk for the Git store, seat and
+Stack directories, and the canonical pnpm store before startup writes begin.
+The grant uses the selected worker's disk floor and the measured installed
+seat footprint. The install passes the worker's pnpm store explicitly. The
+launcher releases the grant once readiness and ingress are established, or
+after stopping an interrupted startup. The running seat stays in the QA slice.
+The broker binds that same startup compute grant to the seat's detached service
+cgroup for its source-bundle and validation builds. The binding ends with the
+launcher grant, so later builds on a running seat use normal admission.
+
 If Home is starting independently, set the Stack's existing
 `HAPPIER_STACK_SERVER_READY_TIMEOUT_MS` to the remaining QA window. The
-bundle check resolves as soon as the App is served. Stack still exits at
+App bundle check resolves as soon as the App is served. Stack still exits at
 its deadline if Home never becomes ready.
-
-On nl4, inspect `journalctl --user -u app-seat-<label>-metro.service --invocation=0`
-or the seat's `install.log` under `~/.happier/dev-targets/nl4/app-seats/<label>`.
-To retire your seat, verify its HTTPS route in `sudo -n tailscale serve status`,
-then run `sudo -n tailscale serve --bg --https=<seat-https-port> off` and
-`systemctl --user stop app-seat-<label>-metro.service`. Use a fresh label for
-another revision.
 
 When a human has already authorized or named a stack, use that exact stack for the session rather than creating a replacement because its identity was forgotten.
 
 Each QA stack owns all of its fixture daemons, including a recipient Account's Machine daemon. One stack reload refreshes every fixture identity and its daemon against that stack's current endpoints before QA resumes, so QA never depends on another lane's stack lifecycle.
+
+After signing a disposable identity in to the seat's Home, run
+`hstack stack daemon app-seat-<label> start --identity=<identity>` on the
+selected worker with the seat's Stack storage. This uses the managed source
+runtime, which prepares bundled Plugin UI manifests at the daemon's plugin
+roots. A raw `apps/cli/src/index.ts` daemon bypasses that preparation and can
+declare `generated_react_native_artifact_missing` for Session surfaces even
+when the App seat's Metro bundle contains the corresponding artifacts. Stop
+the fixture through the same Stack command with `stop` when QA is done.
 
 Prefer stack env files and `hstack stack env ...` over hand-editing `env.local`.
 

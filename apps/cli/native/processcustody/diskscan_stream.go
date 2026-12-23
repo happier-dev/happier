@@ -174,6 +174,9 @@ func diskScanStream(ctx context.Context, control *diskControl, request diskScanR
 	}
 	if request.PreviousIndexPath != "" {
 		if err := diskReadPrevious(request.PreviousIndexPath, request.Root, request.ResumeFrom != nil, func(row diskPriorRow, path string) error {
+			if request.excludes(path) {
+				return nil
+			}
 			switch row.Type {
 			case "prior-observation":
 				if request.ResumeFrom != nil {
@@ -326,6 +329,9 @@ func diskScanStream(ctx context.Context, control *diskControl, request diskScanR
 		issue(request.Root, diskReason(err))
 	} else {
 		seed := func(path string) error {
+			if request.excludes(path) {
+				return nil
+			}
 			if control.skips(path) {
 				summary.Skipped = append(summary.Skipped, diskIssue{path, "user"})
 				return nil
@@ -782,7 +788,11 @@ walk:
 				continue
 			}
 			span := diskSpoolRange{start: entries.end}
+			checkExclusions := request.containsExclusion(directory.record.rawPath)
 			for _, entry := range batch.entries {
+				if checkExclusions && request.excludes(entry.path) {
+					continue
+				}
 				if entry.err != nil {
 					directory.enumerationError = true
 					issue(entry.path, diskReason(entry.err))

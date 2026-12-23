@@ -2,7 +2,7 @@ import React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome, createServedTerminalActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -97,7 +97,8 @@ describe('Machine detail navigation and terminal entry', () => {
                 frames: [], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, done: true };
             return { supported: false, reason: 'not-supported' };
         });
-        serverId = await home.addHome({ name: 'Machine Home', serverUrl, serverIdentityId, accountId: 'account-a', currentAccount: true });
+        serverId = await home.addHome({ name: 'Machine Home', serverUrl, serverIdentityId, accountId: 'account-a', currentAccount: true,
+            terminalByteStreamEnabled: true });
         scopeServerId = getActiveServerSnapshot().serverId;
         const terminalRelay = await createServedTerminalActionRelay({
             homes: [{ serverId: scopeServerId, serverUrl, serverIdentityId, accountId: 'account-a' }],
@@ -145,7 +146,11 @@ describe('Machine detail navigation and terminal entry', () => {
         boundary.params = { id: 'machine-1' };
         const overview = await render(<MachinePageScreen />);
         expect(overview.findAll(node => node.props?.title === 'machine.windows.remoteSessionModeOverrideTitle')).toHaveLength(0);
-        expect(overview.findByTestId('machine-page-row-terminal')).toBeTruthy();
+        // The Settings tab opens that page (166ab778ced).
+        await overview.unmount();
+        boundary.params = { id: 'machine-1', tab: 'settings' };
+        const settings = await render(<MachinePageScreen />);
+        expect(settings.findByTestId('machine-settings-terminal')).toBeTruthy();
     });
 
     it('shows the retained host choice even after an older UI removes its legacy tmux record', async () => {
@@ -164,6 +169,7 @@ describe('Machine detail navigation and terminal entry', () => {
         const scope = storage.getState().profileScope!;
         const screen = await render(<MachinePageScreen />);
         await screen.pressByTestIdAsync('machine-detail-start-session');
+        await waitForHomeGovernance(() => expect(boundary.push).toHaveBeenCalled());
         const route = boundary.push.mock.calls.at(-1)?.[0] as { pathname: string; params: { draftId: string } };
         expect(route).toEqual({ pathname: '/new', params: {
             draftId: expect.any(String), draftServerId: scope.serverId, draftAccountId: scope.accountId,
@@ -195,7 +201,6 @@ describe('Machine detail navigation and terminal entry', () => {
         await act(async () => {
             for (const frame of screen.findAllByType(EmbeddedTerminalPaneFrame)) frame.props.controller.onReady(80, 24);
         });
-        await flushHookEffects({ cycles: 3, turns: 2 });
         await waitForHomeGovernance(() => expect(boundary.rpc.mock.calls.find(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE)?.[0])
             .toMatchObject({ payload: { cwd: '/Users/tester' } }));
     });
@@ -246,7 +251,6 @@ describe('Machine detail navigation and terminal entry', () => {
         await act(async () => {
             for (const frame of screen.findAllByType(EmbeddedTerminalPaneFrame)) frame.props.controller.onReady(80, 24);
         });
-        await flushHookEffects({ cycles: 3, turns: 2 });
         if (disabled) {
             await waitForHomeGovernance(() => expect(screen.findAllByType(EmbeddedTerminalPaneFrame)[0]?.props.controller)
                 .toMatchObject({ status: 'error', error: 'action_disabled' }));

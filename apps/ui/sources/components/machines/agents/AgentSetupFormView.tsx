@@ -27,7 +27,7 @@ import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { presentAgentInstallJobRpcFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import { AgentInstallJobRpcError } from '@/agents/machineAgents/installJobs/api';
 import { AGENT_INSTALL_JOB_VERIFY_STEP_ID, buildAgentInstallJobCliStepId } from '@happier-dev/protocol/daemon/agent-install-jobs';
-import { canPerformMachineAgentAction, canRecoverOutsideHappier, isMachineAgentInstalledBySetup, resolveAgentSetupPhase, resolveMachineAgentInstallFailure, resolveMachineAgentStatus, type AgentSetupPhase } from './machineAgentPresentation';
+import { canOpenConfiguredNativeSignIn, canPerformMachineAgentAction, canRecoverOutsideHappier, isMachineAgentInstalledBySetup, resolveAgentSetupPhase, resolveMachineAgentInstallFailure, resolveMachineAgentStatus, type AgentSetupPhase } from './machineAgentPresentation';
 import { formatMachineAgentExecutionState, formatMachineAgentStatus } from './machineAgentCopy';
 
 /** Exact choices from the connected-account chooser, or the Agent's own login. */
@@ -319,6 +319,7 @@ function PhaseBody(props: AgentSetupFormViewProps & Readonly<{ phase: AgentSetup
             if (installedHere) return <Steps agent={agent} signIn="running" testID={testID} />;
             return <SurfaceStateCard testID={`${testID}.checking`} size="line" kind="loading" title={t('machineAgents.checking')} />;
         case 'unknown':
+            if (canOpenConfiguredNativeSignIn(agent)) return <SignInChoices {...props} />;
             return (
                 <>
                 {installedHere ? <Steps agent={agent} signIn="upcoming" testID={testID} /> : null}

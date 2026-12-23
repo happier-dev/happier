@@ -187,7 +187,7 @@ describe('W31-T Plugin-SDK Pass 3 performance cost contracts', () => {
         emit('message', { data: oversizedAscii });
         expect(remoteCloses).toContain('openai_control_oversized');
 
-        await driver.close('user_stopped');
+        await driver.close({ code: 'user_stop' });
     });
 
     it('workflowActivityPublisher caches unchanged runs and skips redundant headline projections and JSON.stringify', async () => {
@@ -201,7 +201,7 @@ describe('W31-T Plugin-SDK Pass 3 performance cost contracts', () => {
             const agents = Array.from({ length: agentCount }, (_, a) => ({
                 id: `agent-${r}-${a}`,
                 title: `Agent ${a}`,
-                status: 'running' as const,
+                status: 'active' as const,
                 updatedAt: 1000 + r,
             }));
             const snap: SessionWorkflowRunSnapshotV1 = {

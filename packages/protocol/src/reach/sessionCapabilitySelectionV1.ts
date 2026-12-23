@@ -47,6 +47,40 @@ export function setSessionCapabilitySelectionItemV1(selection: SessionCapability
     forceExcludeSkillIds: [...skills.forceExcludeSkillIds.filter(value => value !== id), ...(state === 'off' ? [id] : [])],
   } };
 }
+/** Merge per-item authored choices. An explicit clear stops inheritance for both kinds. */
+export function mergeSessionCapabilitySelectionsV1(
+  preferred: SessionCapabilitySelectionV1 | null | undefined,
+  fallback: SessionCapabilitySelectionV1 | null | undefined,
+): SessionCapabilitySelectionV1 | null | undefined {
+  if (preferred === undefined) return fallback;
+  if (preferred === null || fallback == null) return preferred;
+  function mergeItemChoices(highOn: string[], highOff: string[], lowOn: string[], lowOff: string[]) {
+    const high = new Set([...highOn, ...highOff]);
+    return {
+      on: [...highOn, ...lowOn.filter(id => !high.has(id))],
+      off: [...highOff, ...lowOff.filter(id => !high.has(id))],
+    };
+  }
+  const highMcp = preferred.mcp;
+  const lowMcp = fallback.mcp;
+  const highSkills = preferred.skills;
+  const lowSkills = fallback.skills;
+  let mcp = highMcp ?? lowMcp;
+  if (highMcp && lowMcp) {
+    const servers = mergeItemChoices(highMcp.forceIncludeServerIds, highMcp.forceExcludeServerIds,
+      lowMcp.forceIncludeServerIds, lowMcp.forceExcludeServerIds);
+    mcp = { ...highMcp, forceIncludeServerIds: servers.on, forceExcludeServerIds: servers.off };
+  }
+  let skills = highSkills ?? lowSkills;
+  if (highSkills && lowSkills) {
+    const entries = mergeItemChoices(highSkills.forceIncludeSkillIds, highSkills.forceExcludeSkillIds,
+      lowSkills.forceIncludeSkillIds, lowSkills.forceExcludeSkillIds);
+    skills = { ...highSkills, forceIncludeSkillIds: entries.on, forceExcludeSkillIds: entries.off,
+      excludeNativeSkillNames: [...new Set([...highSkills.excludeNativeSkillNames, ...lowSkills.excludeNativeSkillNames])] };
+  }
+  return { ...(mcp ? { mcp } : {}), ...(skills ? { skills } : {}) };
+}
+
 /** The sole ingress fold for the released MCP-only carrier spelling. */
 export function readCapabilitySelectionCarrierV1(raw: unknown): SessionCapabilitySelectionV1 | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;

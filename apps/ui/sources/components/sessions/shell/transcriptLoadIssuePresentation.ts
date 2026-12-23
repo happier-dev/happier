@@ -32,7 +32,9 @@ function resolveTranscriptLoadIssueReason(
   issue: SessionTranscriptLoadIssue,
   agentName: string | null | undefined,
   cloudCopyLeftDate: string | null | undefined,
+  machineName: string | null,
 ): string | null {
+  const machineOffline = () => machineName ? t('session.transcriptNavigation.machineOffline', { machine: machineName }) : null;
   if (issue.kind === 'authority_unavailable') {
     if (issue.reason === 'native_source_not_recorded') return t('externalSessions.retainedSessionSourceNotRecorded');
     if (issue.reason === 'native_transcript_missing') {
@@ -41,12 +43,12 @@ function resolveTranscriptLoadIssueReason(
         : t('externalSessions.retainedSessionNativeTranscriptMissing');
     }
     return issue.reason === 'machine_offline'
-      ? t('newSession.machineOfflineInlineBody')
+      ? machineOffline()
       : t('externalSessions.sharingTranscriptUnavailable');
   }
   if (issue.kind === 'read_failed') {
     if (issue.errorCode === 'machine_offline')
-      return t('newSession.machineOfflineInlineBody');
+      return machineOffline();
     if (issue.errorCode === 'agent_unavailable')
       return t('externalSessions.browseAgentUnavailable');
     if (issue.errorCode === 'agent_timeout')
@@ -94,7 +96,7 @@ export function presentTranscriptLoadIssue(
       : source === 'home'
         ? context.homeName
         : null;
-  const reason = resolveTranscriptLoadIssueReason(issue, context.agentName, context.cloudCopyLeftDate);
+  const reason = resolveTranscriptLoadIssueReason(issue, context.agentName, context.cloudCopyLeftDate, context.machineName);
   const title = context.retainedTranscriptVisible
     ? t('externalSessions.transcriptRetainedRefreshFailedTitle')
     : place

@@ -15,6 +15,8 @@ import {
     type ProjectSourcePublicationPatchV1, type ProjectSourceRowChangeHintV1,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { isProjectSourceAttachmentKindV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
+import { SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DeploymentArtifactContentReferenceV1Schema } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { applyPromptStackIntentV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { isTeamPrincipalRoleV1 } from '@happier-dev/protocol/teams';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -27,7 +29,7 @@ import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { markAccountChangesBatch, markAccountsChanged } from '@/app/changes/markAccountChanged';
-import { acquireArtifactPublicationLocksInTx, readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
+import { acquireArtifactPublicationLocksInTx, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { retireDeploymentPreviewsForSourceReplacementInTx, type DeploymentPreviewRetirementPoolSelections } from '@/app/deployments/deploymentPreviewRetirement';
 import {
     resolveTeamActorContextsInTx, qualifyTeamOperationAuthenticationsInTx,
@@ -44,12 +46,13 @@ import { projectSourceAccessCaptureSql, resolveProjectSourceAccessFromCapture, t
 import { lockProjectSourceForDefaultsInTx } from './projectSourceWriteLock';
 import { readProjectSourceSessionDefaultsInTx, readProjectSourcesSessionDefaultsInTx, prepareProjectSourceSessionDefaultsInTx } from './projectSourceSessionDefaults';
 import { projectSourceListFiltersSql, readProjectSourceAccountReferencesInTx, readScopedTeamProjectSourceCountsInTx, resolveProjectSourceQueryScopeInTx } from './projectSourceQuery';
-import { mayPublishProjectSourceSetupArtifact } from './projectSourceContentReferences';
+import { mayPublishProjectSourceDirectArtifact } from './projectSourceContentReferences';
 
 const storedAudience = createStoredReadSchema(z.array(ProjectSourceGrantV1Schema));
-// Sources with no breakpoint override use the original attachment array representation.
+// Sources with no additional content settings use the original attachment array representation.
 const storedAttachmentSettings = z.strictObject({
-    v: z.literal(1), items: z.array(z.unknown()), designBreakpoints: ProjectDesignBreakpointsV1Schema,
+    v: z.literal(1), items: z.array(z.unknown()), designBreakpoints: z.optional(ProjectDesignBreakpointsV1Schema),
+    telemetryCollectorGrant: z.optional(DeploymentArtifactContentReferenceV1Schema),
 });
 type Authentication = Partial<TeamOperationAuthenticationContext>;
 export type ProjectSourceRow = NonNullable<Awaited<ReturnType<Tx['projectSource']['findUnique']>>>;
@@ -60,6 +63,11 @@ const unavailable = (): ProjectSourcesFailureV1 & { error: 'source_unavailable' 
 const invalid = (): ProjectSourcesFailureV1 & { error: 'source_invalid' } => ({ ok: false, error: 'source_invalid' });
 const denied = (): ProjectSourcesFailureV1 & { error: 'source_access_denied' } => ({ ok: false, error: 'source_access_denied' });
 
+function storedSourceAttachments(source: ProjectSourceV1, items = source.attachments ?? []): Prisma.InputJsonValue {
+    const { designBreakpoints, telemetryCollectorGrant } = source;
+    return json(designBreakpoints || telemetryCollectorGrant ? { v: 1, items, designBreakpoints, telemetryCollectorGrant } : items);
+}
+
 export function sourceFromRow(row: SourceRow) {
     const stored = Array.isArray(row.attachments) ? null : storedAttachmentSettings.safeParse(row.attachments);
     return ProjectSourceV1StoredSchema.safeParse({
@@ -69,7 +77,8 @@ export function sourceFromRow(row: SourceRow) {
         ...(row.subdir === null ? {} : { subdir: row.subdir }),
         audience: row.audience, owner: row.owner,
         createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(),
-        ...(stored?.success ? { attachments: stored.data.items, designBreakpoints: stored.data.designBreakpoints } : { attachments: row.attachments }),
+        ...(stored?.success ? { attachments: stored.data.items, designBreakpoints: stored.data.designBreakpoints,
+            telemetryCollectorGrant: stored.data.telemetryCollectorGrant } : { attachments: row.attachments }),
     });
 }
 
@@ -184,10 +193,13 @@ async function validateAudienceInTx(tx: Tx, actorAccountId: string, audience: re
         principal.kind === 'account' && principal.accountId !== actorAccountId ? [principal.accountId] : []);
     const retained = new Set(accountIds(previousAudience));
     const requested = accountIds(audience);
-    const resolutions = await Promise.all([false, true].map(hasExistingGrant => resolveShareAccountSubjectsInTx(tx, {
-        actorAccountId, resourceOwnerAccountId: actorAccountId, hasExistingGrant,
-        subjectAccountIds: requested.filter(accountId => retained.has(accountId) === hasExistingGrant),
-    })));
+    const resolutions = [];
+    for (const hasExistingGrant of [false, true] as const) {
+        resolutions.push(await resolveShareAccountSubjectsInTx(tx, {
+            actorAccountId, resourceOwnerAccountId: actorAccountId, hasExistingGrant,
+            subjectAccountIds: requested.filter(accountId => retained.has(accountId) === hasExistingGrant),
+        }));
+    }
     if (!resolutions.flat().every(resolution => resolution.ok)) return false;
     const groups: Extract<ProjectSourceGrantV1['principal'], { kind: 'group' }>[] = [];
     for (const { principal } of audience) {
@@ -387,7 +399,7 @@ export async function eraseProjectSourceAccountReferencesInTx(tx: Tx, accountId:
             if (isDeepStrictEqual(audience, source.audience) && isDeepStrictEqual(attachments, source.attachments ?? [])) continue;
             const result = await tx.projectSource.updateMany({ where: { id: source.id, revision: source.revision }, data: {
                 audience: json(audience),
-                attachments: json(source.designBreakpoints ? { v: 1, items: attachments, designBreakpoints: source.designBreakpoints } : attachments),
+                attachments: storedSourceAttachments(source, attachments),
                 revision: { increment: 1 },
             } });
             if (result.count !== 1) throw new Error('Project Source changed during Account erasure');
@@ -527,19 +539,29 @@ function exactRef(a: SourceAttachmentV1, b: SourceAttachmentV1, serverId: string
         && (a.ref.serverId ?? serverId) === (b.ref.serverId ?? serverId);
 }
 
-async function attachAdmissionInTx(tx: Tx, actorAccountId: string, sourceServerId: string, attachment: SourceAttachmentV1): Promise<ProjectSourcesFailureV1 | null> {
+async function attachAdmissionInTx(tx: Tx, actorAccountId: string, sourceServerId: string, attachment: SourceAttachmentV1,
+    publicationSources: readonly ProjectSourceV1[], authentication: Authentication): Promise<ProjectSourcesFailureV1 | null> {
     if (attachment.purpose === 'context' && attachment.entry.placement !== 'system_append') return invalid();
     const ref = attachment.purpose === 'context' ? attachment.entry.ref : attachment.ref;
     // Qualified foreign refs are admitted by the canonical Account-side Artifact reader, like opaque E2EE kind semantics.
     // This transaction grants no document rights, and a local same-id Artifact is never a substitute for another Home.
     if (ref.serverId !== undefined && ref.serverId !== sourceServerId) return attachment.purpose === 'setup' || attachment.purpose === 'design_system'
         ? { ok: false, error: 'artifact_unavailable' } : null;
-    if (attachment.purpose === 'design_system') await acquireArtifactPublicationLocksInTx(tx, ref.artifactId, [actorAccountId]);
+    if (attachment.purpose === 'design_system') {
+        // The Artifact fence is the first Account admission. The Source update
+        // also publishes to the previous and prospective Source recipients.
+        const recipients = await resolveProjectSourceAudienceInTx(tx, publicationSources);
+        await acquireArtifactPublicationLocksInTx(tx, ref.artifactId, [actorAccountId, ...recipients]);
+    }
     const opened = await readArtifactHeaderForCallerInTx(tx, { actorAccountId, artifactId: ref.artifactId,
+        ...(authentication.authenticationAuthority ? { authentication: {
+            env: authentication.env ?? process.env, authority: authentication.authenticationAuthority,
+            authenticationEvidence: authentication.authenticationEvidence, tokenEpoch: authentication.authenticatedTokenEpoch,
+        } } : {}),
         ...(attachment.purpose === 'design_system' ? { bodyVersion: attachment.revision.bodyVersion } : {}) });
     if (!opened.ok) return { ok: false, error: 'artifact_unavailable' };
     // Read custody cannot widen another person's executable content through a Source.
-    if (attachment.purpose === 'setup' && !mayPublishProjectSourceSetupArtifact(actorAccountId, opened.artifact.ownerAccountId))
+    if (attachment.purpose === 'setup' && !mayPublishProjectSourceDirectArtifact(actorAccountId, opened.artifact.ownerAccountId))
         return { ok: false, error: 'artifact_unavailable' };
     if (opened.artifact.encryptionMode === 'plain') {
         const header: unknown = decodePlainArtifactStoredContent(privacyKit.encodeBase64(opened.artifact.header));
@@ -549,10 +571,11 @@ async function attachAdmissionInTx(tx: Tx, actorAccountId: string, sourceServerI
     return null;
 }
 
-async function applyAttachmentInTx(tx: Tx, actorAccountId: string, serverId: string, source: ProjectSourceV1, intent: ProjectSourceAttachmentIntentV1) {
+async function applyAttachmentInTx(tx: Tx, actorAccountId: string, serverId: string, source: ProjectSourceV1,
+    next: ProjectSourceV1, intent: ProjectSourceAttachmentIntentV1, authentication: Authentication) {
     const attachments = [...(source.attachments ?? [])];
     if (intent.kind === 'attach') {
-        const failure = await attachAdmissionInTx(tx, actorAccountId, serverId, intent.attachment);
+        const failure = await attachAdmissionInTx(tx, actorAccountId, serverId, intent.attachment, [source, next], authentication);
         if (failure) return { ok: false as const, failure };
         const existing = attachments.find(attachment => exactRef(attachment, intent.attachment, serverId));
         if (existing?.purpose === 'context' && !isDeepStrictEqual(existing, intent.attachment)) return { ok: false as const, failure: invalid() };
@@ -567,10 +590,8 @@ async function applyAttachmentInTx(tx: Tx, actorAccountId: string, serverId: str
             if (existing?.purpose === 'setup' && isDeepStrictEqual(existing.contentRevision, intent.attachment.contentRevision)) {
                 return { ok: true as const, attachments };
             }
-            const [publisher, publishedAt] = await Promise.all([
-                tx.account.findUnique({ where: { id: actorAccountId }, select: { name: true, username: true } }),
-                readTransactionDatabaseTime(tx),
-            ]);
+            const publisher = await tx.account.findUnique({ where: { id: actorAccountId }, select: { name: true, username: true } });
+            const publishedAt = await readTransactionDatabaseTime(tx);
             const publication = { ...intent.attachment, publishedAt: publishedAt.getTime(),
                 publishedBy: { accountId: actorAccountId, displayName: publisher ? resolveAccountDisplayLabelV1(publisher) : null } };
             return { ok: true as const, attachments: [...attachments.filter(item => item.purpose !== 'setup'), publication] };
@@ -739,8 +760,23 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
         delete next.designBreakpoints;
         if (patch.designBreakpoints !== null) next.designBreakpoints = patch.designBreakpoints;
     }
+    if (patch.telemetryCollectorGrant !== undefined) {
+        const grant = patch.telemetryCollectorGrant;
+        if (grant === null) delete next.telemetryCollectorGrant;
+        else {
+            const opened = await readArtifactForCallerInTx(tx, { actorAccountId, artifactId: grant.contentArtifactId, projection: 'headers' });
+            if (!opened.ok || !mayPublishProjectSourceDirectArtifact(actorAccountId, opened.artifact.ownerAccountId)
+                || opened.artifact.encryptionMode !== 'e2ee'
+                || opened.artifact.publicAudience !== 'none' || opened.artifact.headerVersion !== grant.contentHeaderVersion
+                || opened.artifact.bodyVersion !== grant.contentBodyVersion) return { ok: false, error: 'artifact_unavailable' };
+            if (opened.artifact.kind !== 'other' || opened.artifact.kindHint !== SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1) {
+                return { ok: false, error: 'artifact_wrong_kind' };
+            }
+            next.telemetryCollectorGrant = grant;
+        }
+    }
     if (patch.attachment) {
-        const applied = await applyAttachmentInTx(tx, actorAccountId, parsed.data.serverId, source, patch.attachment);
+        const applied = await applyAttachmentInTx(tx, actorAccountId, parsed.data.serverId, source, next, patch.attachment, authentication);
         if (!applied.ok) return applied.failure;
         next.attachments = applied.attachments;
     }
@@ -766,7 +802,7 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
         name: next.name, repository: next.repository === undefined ? prismaRuntime.DbNull : json(next.repository),
         owner: json(nextOwner), defaultRef: next.defaultRef ?? null,
         subdir: next.subdir ?? null, audience: json(next.audience),
-        attachments: json(next.designBreakpoints ? { v: 1, items: next.attachments ?? [], designBreakpoints: next.designBreakpoints } : next.attachments ?? []),
+        attachments: storedSourceAttachments(next),
         ...(changed ? { revision: { increment: 1 } } : {}),
     } });
     if (result.count !== 1) {

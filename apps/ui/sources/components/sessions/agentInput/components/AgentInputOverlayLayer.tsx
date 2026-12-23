@@ -55,6 +55,8 @@ type AgentInputContentPopoverEntry = Readonly<{
     header?: AgentInputContentPopoverConfig['header'];
     onRequestClose: () => void;
     maxHeightCap?: AgentInputContentPopoverConfig['maxHeightCap'] | null;
+    /** See `AgentInputContentPopover`'s `fit`. */
+    fit?: 'shift';
     maxWidthCap?: AgentInputContentPopoverConfig['maxWidthCap'];
     scrollEnabled?: AgentInputContentPopoverConfig['scrollEnabled'];
     keyboardShouldPersistTaps?: AgentInputContentPopoverConfig['keyboardShouldPersistTaps'];
@@ -93,6 +95,7 @@ function renderContentPopover(entry: AgentInputContentPopoverEntry, place: Place
             header={entry.header}
             onRequestClose={entry.onRequestClose}
             maxHeightCap={entry.maxHeightCap}
+            {...(entry.fit ? { fit: entry.fit } : {})}
             maxWidthCap={entry.maxWidthCap}
             scrollEnabled={entry.scrollEnabled}
             keyboardShouldPersistTaps={entry.keyboardShouldPersistTaps}
@@ -311,9 +314,11 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
                 </AgentInputActionMenuPopoverContent>;
             },
             onRequestClose: props.onActionMenuRequestClose,
-            // No height cap: the shared Popover sizes the menu from the room beside its anchor, so the whole menu
-            // (Customize composer… included) shows wherever it fits and scrolls only where it doesn't.
+            // No height cap and `shift`: the menu keeps its whole height (Customize composer… included). It opens on the
+            // side of the + that holds it and, on Home where the composer sits mid-window and neither side does, slides
+            // within the window over its trigger instead of hiding rows behind a scroll (PC-DESIGN-ACCEPT N1).
             maxHeightCap: null,
+            fit: 'shift',
             // The + menu is a menu (lab C2plus), never as wide as the composer it opens from.
             maxWidthCap: Math.min(DROPDOWN_MENU_MAX_WIDTH_PX, props.maxWidthCap),
             scrollEnabled: true,

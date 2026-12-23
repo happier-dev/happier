@@ -1,6 +1,6 @@
 import { CURSOR_CLOUD_UI } from '../../ui/cloud.js';
 import { describe, expect, it } from 'vitest';
-import type { AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionModesSnapshot, AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 
 import { cloudProviderConformance } from '../../../../../plugin-sdk/src/testing/cloudProviderConformance.js';
@@ -25,7 +25,9 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
 
   async function openFixture(
     outcome: 'success' | 'stalled' | 'ambiguous' | 'invalid-run' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
-    { modelId, modelCatalogStatus = 200 }: { modelId?: string; modelCatalogStatus?: number } = {},
+    { modelId, modelCatalogStatus = 200, modeId = null, submitRefusal }:
+      { modelId?: string; modelCatalogStatus?: number; modeId?: string | null;
+        submitRefusal?: { path: string; status?: number; body: unknown; headers: Record<string, string> } } = {},
   ) {
     const calls: [method: string, path: string, bodyOrCursor: unknown][] = [];
     const submissions: string[] = [];
@@ -59,6 +61,9 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         }
         if (request.method === 'POST') {
           submissions.push(body.prompt.text);
+          if (path === submitRefusal?.path) {
+            return { status: submitRefusal.status ?? 400, finalUrl: request.url, headers: submitRefusal.headers, body: json(submitRefusal.body) };
+          }
           if (outcome === 'ambiguous') throw new Error('Connection lost after the vendor received the body');
         }
         const run = (id: string) => ({ id, agentId, status: 'CREATING' });
@@ -104,14 +109,21 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     const runtime = createCursorAgentRuntime({ plugin: { id: 'happier.agent.cursor', version: '0.0.0' }, agent: { id: 'cursor' }, signal });
     const descriptor = runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'saved-one' } });
     expect(descriptor).toMatchObject({ v: 1, agentId: 'cursor', agent: { source: 'cloud' } });
-    const configuration = modelId === undefined ? undefined : {
-      model: { value: modelId, updatedAtMs: 1, selectionSource: 'explicit' },
-      mode: { value: null, updatedAtMs: 1 },
+    const configuration = modelId === undefined && modeId === null ? undefined : {
+      model: { value: modelId ?? null, updatedAtMs: 1, selectionSource: 'explicit' },
+      mode: { value: modeId, updatedAtMs: 1 },
       permissionIntent: { value: null, updatedAtMs: 1 },
       options: {},
     } satisfies AgentSessionOpenRequest['configuration'];
+    const observedModes: AgentSessionModesSnapshot[] = [];
+    const modes: AgentSessionRuntimeContext['session']['services']['modes'] = {
+      bind(source) {
+        observedModes.push(source.read());
+        return source.subscribe(snapshot => observedModes.push(snapshot));
+      },
+    };
     const session = await runtime.sessions.open({ kind: 'create', sessionId: 'session', cwd: '/fixture', runtimeDescriptorV1: descriptor!, configuration }, {
-      signal, services: { http },
+      signal, services: { http }, session: { id: 'session', services: { modes } },
     } as AgentSessionRuntimeContext);
     const events: AgentSessionRuntimeEvent[] = [];
     session.watch(event => {
@@ -122,7 +134,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     expect(calls).toEqual([]);
 
     const send = (turnId: string, text: string) => session.send({ inputIds: [turnId], input: { text }, delivery: { kind: 'newTurn', turnId } });
-    return { session, calls, submissions, cursors, events, send, signal, firstRunObserved, finishCancelStream, cancelPath };
+    return { session, calls, submissions, cursors, events, send, signal, observedModes, firstRunObserved, finishCancelStream, cancelPath };
   }
 
   it('opens the Cloud runtime with the retained qualified Cursor identity', async () => {
@@ -132,6 +144,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     const session = await runtime.sessions.open({ kind: 'resume', sessionId: 'session', cwd: '/fixture',
       providerSessionId: agentId, runtimeDescriptorV1: descriptor }, {
       signal, services: { http: {} },
+      session: { id: 'session', services: { modes: { bind: () => ({ dispose() {} }) } } },
     } as AgentSessionRuntimeContext);
     try {
       expect(session.readCloudTranscript).toBeTypeOf('function');
@@ -151,6 +164,39 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     } finally {
       await session.dispose();
     }
+  });
+
+  it('creates a hosted Plan run and switches the next run to Agent on the same vendor Session', async () => {
+    const { session, calls, send, observedModes } = await openFixture('success', { modeId: 'plan' });
+    const mode = (value: string) => ({
+      model: { value: null, updatedAtMs: 1 },
+      mode: { value, updatedAtMs: 2 }, permissionIntent: { value: null, updatedAtMs: 1 }, options: {},
+    });
+    try {
+      await expect(send('first', 'Draft a plan')).resolves.toMatchObject({ status: 'admitted' });
+      expect(calls.find(([method]) => method === 'POST')?.[2]).toMatchObject({ mode: 'plan' });
+      expect(observedModes[0]).toEqual({ modes: [{ id: 'agent', name: 'Agent' }, { id: 'plan', name: 'Plan' }] });
+      expect(observedModes.at(-1)?.currentModeId).toBe('plan');
+      await expect(session.updateConfiguration?.(mode('agent'))).resolves.toEqual({ status: 'applied', changed: ['mode'] });
+      expect(observedModes.at(-1)?.currentModeId).toBe('plan');
+      await expect(session.updateConfiguration?.(mode('native-only'))).resolves.toMatchObject({
+        status: 'rejected', diagnostic: { code: 'cursor_cloud_mode_unavailable' },
+      });
+      await expect(send('second', 'Continue here')).resolves.toMatchObject({ status: 'admitted' });
+      expect(observedModes.at(-1)?.currentModeId).toBe('agent');
+      expect(calls.filter(([method]) => method === 'POST')).toEqual([
+        ['POST', '/v1/agents', { prompt: { text: 'Draft a plan' }, env: { type: 'cloud', name: 'Named environment' }, mode: 'plan' }],
+        ['POST', '/v1/agents/' + agentId + '/runs', { prompt: { text: 'Continue here' }, mode: 'agent' }],
+      ]);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it('rejects a native-only mode before any hosted launch effect', async () => {
+    await expect(openFixture('success', { modeId: 'native-only' })).rejects.toMatchObject({
+      code: 'cursor_cloud_mode_unavailable', data: { effectAttempted: false },
+    });
   });
 
   it('defers a model update during a hosted run opened without a configuration snapshot', async () => {
@@ -252,12 +298,51 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     }
   });
 
-  it('reports an ambiguous POST without automatically resending it', async () => {
-    const { session, submissions, events, send, signal } = await openFixture('ambiguous');
+  it.each([
+    { path: '/v1/agents', followUp: false },
+    { path: '/v1/agents/' + agentId + '/runs', followUp: true },
+  ])('preserves a typed Cursor refusal at $path without copying credentials', async ({ path, followUp }) => {
+    const { session, calls, send } = await openFixture('success', { submitRefusal: {
+      path,
+      body: { error: { code: 'validation_error', message: '[invalid_argument] Error\nAuthorization: Bearer synthetic-credential', context: 'private' } },
+      headers: { 'x-request-id': 'req-cloud-123', authorization: 'Bearer another-synthetic-credential' },
+    } });
+    try {
+      if (followUp) await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
+      const result = await send('refused', 'Refuse this prompt');
+      expect(result).toMatchObject({ status: 'rejected', diagnostic: {
+        code: 'provider_request_rejected', severity: 'error',
+        details: { httpStatus: 400, requestId: 'req-cloud-123', vendorCode: 'validation_error' },
+      } });
+      if (result.status !== 'rejected') throw new Error('Expected the prompt submission refusal');
+      expect(result.diagnostic.message).toContain('[invalid_argument] Error');
+      expect(result.diagnostic.details).toEqual({ httpStatus: 400, requestId: 'req-cloud-123', vendorCode: 'validation_error' });
+      expect(JSON.stringify(result)).not.toContain('synthetic-credential');
+      expect(calls.filter(([method, target]) => method === 'POST' && target === path)).toHaveLength(1);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it.each(['connection lost', 'upstream unavailable'] as const)('reports an ambiguous POST without resending: %s', async (outcome) => {
+    const { session, submissions, events, send, signal } = await openFixture('ambiguous',
+      outcome === 'connection lost' ? undefined : { submitRefusal: {
+        path: '/v1/agents', status: 503, headers: {},
+        body: { error: { code: 'service_unavailable', requestId: 'req-cloud-503', message: 'private upstream message' } },
+      } });
     try {
       await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
       await session.readCloudTranscript!({ after: null, signal });
       cloudProviderConformance.ambiguousSubmit(events, submissions, 'first', 'Start here');
+      if (outcome === 'upstream unavailable') {
+        expect(events).toContainEqual(expect.objectContaining({
+          kind: 'input-custody-unknown', issue: expect.objectContaining({
+            code: 'cursor_cloud_http_failed',
+            details: { httpStatus: 503, requestId: 'req-cloud-503', vendorCode: 'service_unavailable' },
+          }),
+        }));
+        expect(JSON.stringify(events)).not.toContain('private upstream message');
+      }
     } finally {
       await session.dispose();
     }

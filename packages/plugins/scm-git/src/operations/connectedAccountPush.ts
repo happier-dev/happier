@@ -30,6 +30,7 @@ function isLocalRepositoryUrl(url: string): boolean {
 }
 
 const authRequired = (): ScmExecResult => ({ success: false, exitCode: 128, stdout: '',
+    errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED,
     stderr: 'fatal: Authentication failed: connect a Git account with repository access and use HTTPS.' });
 
 /** `publicWithoutSignIn`: someone with no account for this host may read (fetch, pull) a repository the provider sees as public. */
@@ -62,6 +63,36 @@ async function resolveRemoteAccess(remote: string, url: string, publicWithoutSig
     return description?.auth?.profileKind === 'no_auth' ? {} : null;
 }
 
+type RepositoryTransport = NonNullable<NonNullable<ReturnType<typeof readCurrentBackendRuntimeServices>>['repositoryTransport']>;
+
+async function runGitWithRepositoryAccess(input: Readonly<{
+    remote: string; url: string; publicWithoutSignIn: boolean; command: Parameters<typeof runScmCommand>[0];
+}>, transport: RepositoryTransport): Promise<ScmExecResult> {
+    if (!input.url.startsWith('https://')) return authRequired();
+    const access = await resolveRemoteAccess(input.remote, input.url, input.publicWithoutSignIn);
+    if (!access) return authRequired();
+    return transport.run({ repositories: [{ url: input.url, ...access }],
+        command: { ...input.command, command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID } });
+}
+
+/** Fetch the already matched source tip through the selected account or the requester's own transport. */
+export async function runVerifiedGitFetch(input: Readonly<{
+    remote: string;
+    cloneUrl: string;
+    useConnectedAccount?: boolean;
+    commandFor: (remoteOrUrl: string) => Parameters<typeof runScmCommand>[0];
+}>): Promise<ScmExecResult> {
+    const transport = readCurrentBackendRuntimeServices()?.repositoryTransport;
+    if (!input.useConnectedAccount && (!transport?.requesterAccountOnly || isLocalRepositoryUrl(input.cloneUrl))) {
+        return runScmCommand(input.commandFor(input.remote));
+    }
+    if (!transport) return authRequired();
+    // The verified fetch writes only its private ref. Use the approved URL
+    // directly so the repository-scoped relay has one exact destination.
+    return runGitWithRepositoryAccess({ remote: input.remote, url: input.cloneUrl,
+        publicWithoutSignIn: !input.useConnectedAccount, command: input.commandFor(input.cloneUrl) }, transport);
+}
+
 /**
  * Another person's request on this Machine (`requesterAccountOnly`): the remote's own configured URL,
  * read before the executing user's insteadOf rules, is the one repository their connected account
@@ -70,7 +101,7 @@ async function resolveRemoteAccess(remote: string, url: string, publicWithoutSig
  */
 async function runGitRemoteWithRequesterAccount(input: Readonly<{
     remote: string | undefined; direction: 'fetch' | 'push'; command: Parameters<typeof runScmCommand>[0];
-}>, transport: NonNullable<NonNullable<ReturnType<typeof readCurrentBackendRuntimeServices>>['repositoryTransport']>): Promise<ScmExecResult> {
+}>, transport: RepositoryTransport): Promise<ScmExecResult> {
     const config = (key: string) => runScmCommand({ ...input.command, args: ['config', '--get-all', key] });
     let remote = input.remote;
     if (!remote) {
@@ -82,12 +113,10 @@ async function runGitRemoteWithRequesterAccount(input: Readonly<{
     if (!urls?.success || !urls.stdout.trim()) urls = await config(`remote.${remote}.url`);
     const configured = urls.success ? urls.stdout.split(/\r?\n/).map(url => url.trim()).filter(Boolean) : [];
     if (configured.length === 1 && isLocalRepositoryUrl(configured[0])) return runScmCommand(input.command);
-    if (configured.length !== 1 || !configured[0].startsWith('https://')) return authRequired();
+    if (configured.length !== 1) return authRequired();
     // Reading follows the clone's rule; a push always needs the person's own account.
-    const access = await resolveRemoteAccess(remote, configured[0], input.direction === 'fetch');
-    if (!access) return authRequired();
-    return transport.run({ repositories: [{ url: configured[0], ...access }],
-        command: { ...input.command, args: input.command.args, command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID } });
+    return runGitWithRepositoryAccess({ remote, url: configured[0], publicWithoutSignIn: input.direction === 'fetch',
+        command: input.command }, transport);
 }
 
 /** Every Git network command of the backend: the connected account where the host requires one. */

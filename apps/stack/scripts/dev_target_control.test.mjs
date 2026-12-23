@@ -694,6 +694,50 @@ test('paused sync sessions report their project without inspecting absent endpoi
   assert.equal(await readFile(calls, 'utf8'), 'list\n', 'paused sessions must not trigger recovery or flush');
 });
 
+test('dispatch resumes a paused mirror before flushing and keeps placement read-only', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-sync-paused-flush-'));
+  t.after(() => removeFixture(root));
+  const traceFile = join(root, 'trace');
+  const session = 'happier-selected';
+  await executable(join(root, 'mutagen'), [
+    '#!/bin/sh',
+    'case "$2" in',
+    '  list)',
+    '    if [ -e "$RESUMED" ]; then',
+    '      printf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|2|ok|0|0\\n" "$3"',
+    '    else',
+    '      printf "%s|Disconnected|true|false|X|X|X|false|X|X|X|paused|0|ok|0|0|||fixture-project\\n" "$3"',
+    '    fi ;;',
+    '  resume) printf "resume %s\\n" "$3" >> "$TRACE"; : > "$RESUMED" ;;',
+    '  flush)',
+    '    printf "flush %s\\n" "$3" >> "$TRACE"',
+    '    if [ ! -e "$RESUMED" ]; then',
+    '      printf "%s\\n" "unable to flush session: session is paused" >&2; exit 1',
+    '    fi ;;',
+    'esac',
+  ].join('\n'));
+  await writeFile(traceFile, '');
+  const env = {
+    ...process.env, PATH: `${root}:${process.env.PATH ?? ''}`, DBUS_SESSION_BUS_ADDRESS: '',
+    MUTAGEN_DATA_DIRECTORY: join(root, 'mutagen', 'data'), RESUMED: join(root, 'resumed'), TRACE: traceFile,
+  };
+  const run = (args, extraEnv) => spawnSync(controlExecutable, args, { env: { ...env, ...extraEnv }, encoding: 'utf8' });
+  const flushArgs = ['--sync-flush', session, '--', 'mutagen', 'sync', 'flush', session];
+
+  // Record both results before asserting so the pre-fix failure reaches Mutagen even on cold placement.
+  const candidate = run(['--sync-check', session, '--allow-paused'], { HSTACK_SYNC_CHECK_VERBOSE: '1' });
+  assert.equal(await readFile(traceFile, 'utf8'), '');
+  const firstFlush = run(flushArgs);
+  assert.equal(firstFlush.status, 0, firstFlush.stderr);
+  assert.equal(candidate.status, 0, candidate.stderr);
+  assert.match(candidate.stdout, /^happier-selected\|Disconnected\|true\|/);
+  const nextFlush = run(flushArgs);
+  assert.equal(nextFlush.status, 0, nextFlush.stderr);
+  assert.equal(await readFile(traceFile, 'utf8'), `resume ${session}\nflush ${session}\nflush ${session}\n`);
+});
+
 test('sync inspection does not reinterpret partial template output as session health', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-dev-target-control-template-failure-'));
   t.after(() => removeFixture(root));

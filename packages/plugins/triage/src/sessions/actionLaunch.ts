@@ -106,7 +106,11 @@ export type TriageActionPlacementV1 =
         candidates: Extract<TriageLaunchPlacementV1, { kind: 'prefill' }>['candidates'];
     }>
     /** The join resolved exactly one reachable checkout. */
-    | Readonly<{ kind: 'launch'; candidate: Extract<TriageLaunchPlacementV1, { kind: 'launch' }>['candidate'] }>
+    | Readonly<{
+        kind: 'launch';
+        candidate: Extract<TriageLaunchPlacementV1, { kind: 'launch' }>['candidate'];
+        directoryIntent?: Extract<SessionDirectoryIntentV1, { kind: 'managed' }>;
+    }>
     | Readonly<{
         kind: 'prefill';
         /**
@@ -151,15 +155,12 @@ export function resolveTriageActionPlacementV1(input: Readonly<{
             ...(input.workspaceMode === 'reference_only' ? { directoryIntent: { kind: 'managed' } } : {}) };
     }
     const preference = input.profile?.placement;
+    const directoryIntent = resolveLaunchProfilePlacementDirectoryIntentV1(preference);
+    const refusal = readTriageActionDirectoryRefusalV1(input.workspaceMode, directoryIntent);
+    if (refusal) throw new PluginError({ code: 'invalid_parameters',
+        diagnostics: [{ code: refusal, severity: 'error' }] });
 
-    // A pinned machine is a stated choice; its directory intent must still
-    // satisfy the action's workspace requirement. For pull requests, pinning
-    // chooses the machine that prepares the source workspace.
-    if (preference !== undefined && preference !== 'automatic' && preference !== 'ask') {
-        const directoryIntent = resolveLaunchProfilePlacementDirectoryIntentV1(preference);
-        const refusal = readTriageActionDirectoryRefusalV1(input.workspaceMode, directoryIntent);
-        if (refusal) throw new PluginError({ code: 'invalid_parameters',
-            diagnostics: [{ code: refusal, severity: 'error' }] });
+    if (preference && typeof preference === 'object' && 'fixed' in preference) {
         return {
             kind: 'pinned',
             target: preference.fixed,
@@ -178,7 +179,8 @@ export function resolveTriageActionPlacementV1(input: Readonly<{
         ...(input.registryComplete === undefined ? {} : { registryComplete: input.registryComplete }),
     });
     return placement.kind === 'launch'
-        ? { kind: 'launch', candidate: placement.candidate }
+        ? { kind: 'launch', candidate: placement.candidate,
+            ...(directoryIntent?.kind === 'managed' ? { directoryIntent } : {}) }
         : { kind: 'prefill', reason: placement.reason, candidates: placement.candidates };
 }
 
@@ -224,7 +226,9 @@ export function readTriageActionExecutionPlacementV1(
                 serverId: placement.candidate.serverId,
                 machineId: placement.candidate.machineId,
             }),
-            directory: placement.candidate.rootPath,
+            ...(placement.directoryIntent
+                ? { directoryIntent: placement.directoryIntent }
+                : { directory: placement.candidate.rootPath }),
         });
     }
     return null;

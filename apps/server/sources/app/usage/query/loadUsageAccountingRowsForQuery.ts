@@ -4,14 +4,12 @@ import type { UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usa
 import type { Tx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
 import { TEAM_CREDENTIAL_ONLY_USAGE_SOURCES } from '../usageSourceClassifier';
-import { usageEventEvidenceSelect, usageEventSelect, usageReportSelect, type UsageQueryEvent } from './loadUsageEventsForQuery';
-import type { ScopedUsageEvidenceDbRow } from './scopedUsageEventRow';
+import { usageEventSelect, usageReportSelect, type UsageQueryEvent } from './loadUsageEventsForQuery';
 import { legacyUsageReportAgentId, legacyUsageReportCanonicalOrder } from '../legacyUsageReportSchema';
 import { nativeUsageCoverageKeySql, nativeUsageCoverageKind, nativeUsageCoverageSourceSql } from '../nativeUsageSourceCoverage';
 import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 
 export type CapturedUsageAccountingRow = ({ captureKind: 'body' } & UsageQueryEvent)
-    | ({ captureKind: 'evidence' } & ScopedUsageEvidenceDbRow)
     | { captureKind: 'report'; id: string; sessionId: string | null; createdAt: Date;
         reportKey: string; reportData: unknown; reportUpdatedAt: Date }
     | { captureKind: 'native_coverage'; id: string };
@@ -25,8 +23,14 @@ const bundledAgentAliases = AGENT_IDS.flatMap(id => expandAgentRoutingIdAliases(
     .map(alias => [alias, id] as const));
 
 const bodyFields = Object.keys(usageEventSelect).filter(key => key !== 'observedAt' && key !== 'createdAt');
-const evidenceFields = Object.keys(usageEventEvidenceSelect).filter(key => key !== 'observedAt' && key !== 'createdAt');
 const reportFields = Object.keys(usageReportSelect).filter(key => !['createdAt', 'updatedAt'].includes(key));
+
+if (usageRetentionBoundaryScope !== 'retention_boundary') {
+    throw new Error(`UsageEvent_account_retention_boundary_idx requires 'retention_boundary', got ${usageRetentionBoundaryScope}`);
+}
+// Emit a literal scope predicate so PostgreSQL always matches UsageEvent_account_retention_boundary_idx,
+// including under generic plans.
+const retentionBoundaryScopeLiteral = prismaRuntime.raw("'retention_boundary'");
 
 function selectPackedFields(fields: readonly string[], alias: string) {
     return prismaRuntime.join(fields.map(key => prismaRuntime.raw(`${alias}."${key}"`)));
@@ -42,7 +46,7 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     const endMs = queries.reduce((latest, query) => Math.max(latest, query.dateRange?.endMs ?? Infinity), -Infinity);
     const end = Number.isFinite(endMs)
         ? prismaRuntime.sql`AND ("observedAt" < CAST(${new Date(endMs).toISOString()} AS timestamp)
-            OR "scope" = ${usageRetentionBoundaryScope})` : prismaRuntime.empty;
+            OR "scope" = ${retentionBoundaryScopeLiteral})` : prismaRuntime.empty;
     const reportEnd = Number.isFinite(endMs)
         ? prismaRuntime.sql`AND "updatedAt" < CAST(${new Date(endMs).toISOString()} AS timestamp)` : prismaRuntime.empty;
     const windows = prismaRuntime.join(queries.map(query => {
@@ -62,6 +66,21 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     const hints = prismaRuntime.sql`CASE WHEN jsonb_typeof("metadata") = 'object' THEN "metadata"
         WHEN jsonb_typeof("metadata") = 'string' AND pg_input_is_valid("metadata" #>> '{}', 'jsonb')
         THEN CAST("metadata" #>> '{}' AS jsonb) END`;
+    // Match UsageEvent_account_native_subject_idx, UsageEvent_account_producer_key_idx, and
+    // UsageEvent_account_string_metadata_idx directly so historical lookups stay indexed.
+    const objectMetadata = prismaRuntime.sql`jsonb_typeof(e."metadata") = 'object'`;
+    const objectRoot = prismaRuntime.sql`(e."metadata" #>> '{accountingSubject,sourceRootKey}')`;
+    const objectNative = prismaRuntime.sql`(e."metadata" #>> '{accountingSubject,nativeSessionKey}')`;
+    const objectNativeSubjectPredicate = prismaRuntime.sql`${objectMetadata}
+        AND ${objectRoot} IS NOT NULL AND ${objectNative} IS NOT NULL`;
+    const objectProducerKey = prismaRuntime.sql`COALESCE('key:' || (e."metadata" #>> '{usageAccounting,nativeSessionKey}'),
+        'id:' || regexp_replace(e."metadata" #>> '{usageAccounting,nativeSessionId}', '[^a-zA-Z0-9]', '', 'g'))`;
+    const objectProducerPredicate = prismaRuntime.sql`${objectMetadata}
+        AND ((e."metadata" #>> '{usageAccounting,nativeSessionKey}') IS NOT NULL
+            OR (e."metadata" #>> '{usageAccounting,nativeSessionId}') IS NOT NULL)`;
+    const stringMetadata = prismaRuntime.sql`jsonb_typeof(e."metadata") = 'string'`;
+    const stringHints = prismaRuntime.sql`CASE WHEN pg_input_is_valid(e."metadata" #>> '{}', 'jsonb')
+        THEN CAST(e."metadata" #>> '{}' AS jsonb) END`;
     const aliasCases = bundledAgentAliases.map(([alias, id]) => prismaRuntime.sql`WHEN ${alias}::text THEN ${id}::text`);
     const selectedAgentId = prismaRuntime.sql`CASE "agentId" ${prismaRuntime.join(aliasCases, ' ')} ELSE "agentId" END`;
     const identities = prismaRuntime.sql`"id", "sessionId", "agentId", ${selectedAgentId} AS "agentMatchId",
@@ -75,7 +94,6 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
         .map(([key, direction]) => prismaRuntime.raw(`r."${key}" ${direction}`))));
     const bodyPayload = prismaRuntime.sql`json_build_array('body', ${selectPackedFields(bodyFields, 'e')})::text AS payload`;
     const bodySource = nativeUsageCoverageSourceSql(hints);
-    const historySource = nativeUsageCoverageSourceSql(prismaRuntime.sql`h."metadata"`);
     const body = prismaRuntime.sql`SELECT ${bodyPayload}, e."observedAt", e."createdAt",
         NULL::timestamp AS "reportUpdatedAt", ${bodySource} AS "coverageSource"`;
     const scopedSessionIds = queries.length > 0 && queries.every(query => (query.filters?.sessionIds?.length ?? 0) > 0)
@@ -99,6 +117,10 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
         // native/producer overlap rows that share a subject with them.
         const hasKeyedThread = prismaRuntime.sql`(((${hints}) #>> '{usageAccounting,path}') IN ('native', 'runtime')
             AND ((${hints}) #>> '{usageAccounting,nativeSessionKey}') IS NOT NULL)`;
+        const objectHasKeyedThread = prismaRuntime.sql`(((e."metadata") #>> '{usageAccounting,path}') IN ('native', 'runtime')
+            AND ((e."metadata") #>> '{usageAccounting,nativeSessionKey}') IS NOT NULL)`;
+        const stringHasKeyedThread = prismaRuntime.sql`(((${stringHints}) #>> '{usageAccounting,path}') IN ('native', 'runtime')
+            AND ((${stringHints}) #>> '{usageAccounting,nativeSessionKey}') IS NOT NULL)`;
         return tx.$queryRaw<PackedUsageAccountingRow[]>(prismaRuntime.sql`
             WITH retained_reports AS MATERIALIZED (
                 SELECT ${reportSelect}
@@ -114,27 +136,47 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
                     ${hasKeyedThread} AS "hasKeyedThread", ${bodySource} AS "coverageSource"
                 FROM "UsageEvent" e
                 WHERE ${accountingScope} AND e."sessionId" = ANY(CAST(${scopedSessionIds} AS text[]))
-            ), seed_native AS (
+            ), seed_native AS MATERIALIZED (
                 SELECT DISTINCT root, native FROM session_seed
                 WHERE root IS NOT NULL AND native IS NOT NULL AND NOT "hasKeyedThread"
-            ), seed_producers AS (
+            ), seed_producers AS MATERIALIZED (
                 SELECT DISTINCT "machineId", "agentMatchId", producer FROM session_seed
                 WHERE producer IS NOT NULL AND NOT "hasKeyedThread"
+            ), legacy_string_linked_candidates AS MATERIALIZED (
+                SELECT e."id", e."machineId", ${selectedAgentId} AS "agentMatchId",
+                    (${stringHints}) #>> '{accountingSubject,sourceRootKey}' AS root,
+                    (${stringHints}) #>> '{accountingSubject,nativeSessionKey}' AS native,
+                    COALESCE('key:' || ((${stringHints}) #>> '{usageAccounting,nativeSessionKey}'),
+                        'id:' || regexp_replace((${stringHints}) #>> '{usageAccounting,nativeSessionId}', '[^a-zA-Z0-9]', '', 'g')) AS producer
+                FROM "UsageEvent" e
+                WHERE (EXISTS (SELECT 1 FROM seed_native) OR EXISTS (SELECT 1 FROM seed_producers))
+                    AND ${accountingScope}
+                    AND ${stringMetadata}
+                    AND (e."sessionId" IS NULL OR NOT (e."sessionId" = ANY(CAST(${scopedSessionIds} AS text[]))))
+                    AND NOT (${stringHasKeyedThread})
             ), linked_candidates AS (
                 SELECT e."id" FROM "UsageEvent" e JOIN seed_native n
-                    ON ((${hints}) #>> '{accountingSubject,sourceRootKey}') = n.root
-                    AND ((${hints}) #>> '{accountingSubject,nativeSessionKey}') = n.native
+                    ON ${objectRoot} = n.root AND ${objectNative} = n.native
                 WHERE ${accountingScope}
+                    AND ${objectNativeSubjectPredicate}
+                    AND ${objectNative} = ANY(ARRAY(SELECT DISTINCT native FROM seed_native))
                     AND (e."sessionId" IS NULL OR NOT (e."sessionId" = ANY(CAST(${scopedSessionIds} AS text[]))))
-                    AND NOT (${hasKeyedThread})
+                    AND NOT (${objectHasKeyedThread})
                 UNION SELECT e."id" FROM "UsageEvent" e JOIN seed_producers p
                     ON e."machineId" IS NOT DISTINCT FROM p."machineId"
                     AND ${selectedAgentId} IS NOT DISTINCT FROM p."agentMatchId"
-                    AND COALESCE('key:' || ((${hints}) #>> '{usageAccounting,nativeSessionKey}'),
-                        'id:' || regexp_replace((${hints}) #>> '{usageAccounting,nativeSessionId}', '[^a-zA-Z0-9]', '', 'g')) = p.producer
+                    AND ${objectProducerKey} = p.producer
                 WHERE ${accountingScope}
+                    AND ${objectProducerPredicate}
+                    AND ${objectProducerKey} = ANY(ARRAY(SELECT DISTINCT producer FROM seed_producers))
                     AND (e."sessionId" IS NULL OR NOT (e."sessionId" = ANY(CAST(${scopedSessionIds} AS text[]))))
-                    AND NOT (${hasKeyedThread})
+                    AND NOT (${objectHasKeyedThread})
+                UNION SELECT h."id" FROM legacy_string_linked_candidates h JOIN seed_native n
+                    ON h.root = n.root AND h.native = n.native
+                UNION SELECT h."id" FROM legacy_string_linked_candidates h JOIN seed_producers p
+                    ON h."machineId" IS NOT DISTINCT FROM p."machineId"
+                    AND h."agentMatchId" IS NOT DISTINCT FROM p."agentMatchId"
+                    AND h.producer = p.producer
             ), captured AS MATERIALIZED (
                 SELECT s.payload, s."observedAt", s."createdAt", NULL::timestamp AS "reportUpdatedAt", s."coverageSource" FROM session_seed s
                 UNION ALL ${body} FROM linked_candidates c JOIN "UsageEvent" e ON e."id" = c."id"
@@ -144,41 +186,16 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
             ) ${withNativeCoverage}`);
     }
     const allHistory = queries.some(query => query.dateRange?.startMs === undefined);
-    const evidenceKeys = Object.keys(usageEventEvidenceSelect);
-    const groupKeys = evidenceKeys.filter(key => !['id', 'observedAt', 'createdAt', 'metadata'].includes(key));
-    const groupColumns = prismaRuntime.join(groupKeys.map(key => prismaRuntime.raw(`"${key}"`)));
-    const historyDimensions = prismaRuntime.join(groupKeys.filter(key =>
-        !['sessionId', 'agentId', 'machineId', 'source'].includes(key)).map(key => prismaRuntime.raw(`"${key}"`)));
-    // Only the candidate arm hydrates bodies. For the remaining observations,
-    // keep the Session and native subject operands for coverage membership.
-    // Legacy bridges and runtime stream slots still need individual evidence.
-    const canGroup = prismaRuntime.sql`"source" <> 'legacy_usage_report' AND "scope" <> ${usageRetentionBoundaryScope}
-        AND ("metadata" IS NULL OR (jsonb_typeof("metadata") = 'object'
-            AND ("metadata" #> '{usageAccounting,runtimeEventOrder}') IS NULL))`;
-    // An out-of-window row can still precede one query's end and follow another's.
-    // Bucket only rows that have the same membership at every requested end.
-    const ends = [...new Set(queries.flatMap(query => query.dateRange?.endMs === undefined
-        ? [] : [query.dateRange.endMs]))].sort((left, right) => left - right);
-    const endPartition = ends.length
-        ? prismaRuntime.sql`CASE ${prismaRuntime.join(ends.map((value, index) =>
-            prismaRuntime.sql`WHEN "observedAt" < CAST(${new Date(value).toISOString()} AS timestamp) THEN ${index}::int`), ' ')}
-            ELSE ${ends.length}::int END`
-        : prismaRuntime.sql`0::int`;
-    // Window and history scans share account, end and source predicates. With
-    // non-null observedAt, the time complement excludes the same unique rows
-    // without joining and materializing the captured identities again.
+    const earliestStartMs = Math.min(...queries.map(query => query.dateRange?.startMs ?? -Infinity));
+    const beforeEnd = Number.isFinite(endMs)
+        ? prismaRuntime.sql`AND "observedAt" < CAST(${new Date(endMs).toISOString()} AS timestamp)` : prismaRuntime.empty;
+    const ordinaryScope = prismaRuntime.sql`"accountId" = ${accountId} ${beforeEnd} AND "source" NOT IN (${sources})`;
+    const priorScope = prismaRuntime.sql`${ordinaryScope} AND NOT (${windows})`;
+    // Indexed window, Session, legacy and retention reads. Only a selected
+    // JSON-derived identity needs the retained-history compatibility lookup.
     const candidates = allHistory ? prismaRuntime.empty : prismaRuntime.sql`, window_rows AS MATERIALIZED (
         SELECT ${identities}, e."createdAt", ${bodyPayload}, ${bodySource} AS "coverageSource"
-        FROM "UsageEvent" e WHERE ${accountingScope} AND (${windows})
-    ), history AS MATERIALIZED (
-        SELECT ${identities}, "createdAt", ${historyDimensions}, ${endPartition} AS "endPartition",
-            CASE WHEN ${canGroup} THEN NULL ELSE "id" END AS "exactId",
-            CASE WHEN ${canGroup} THEN
-                CASE WHEN "metadata" ? 'accountingSubject' THEN jsonb_build_object(
-                    'accountingSubject', "metadata" -> 'accountingSubject', 'usageAccounting', "metadata" -> 'usageAccounting')
-                    WHEN "metadata" ? 'usageAccounting' THEN jsonb_build_object('usageAccounting', "metadata" -> 'usageAccounting') END
-                ELSE "metadata" END AS "metadata"
-        FROM "UsageEvent" WHERE ${accountingScope} AND NOT (${windows})
+        FROM "UsageEvent" e WHERE ${ordinaryScope} AND (${windows})
     ), sessions AS (
         SELECT DISTINCT "sessionId", "agentMatchId" FROM window_rows WHERE "sessionId" IS NOT NULL
         UNION SELECT "sessionId", ${legacyUsageReportAgentId}::text AS "agentMatchId" FROM retained_reports
@@ -190,48 +207,66 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
             UNION ALL SELECT "sessionId", "updatedAt" AS cutoff FROM retained_reports
             WHERE "sessionId" IS NOT NULL AND (${reportWindows})
         ) legacy_boundaries GROUP BY "sessionId"
-    ), native_subjects AS (
-        SELECT DISTINCT root, native FROM window_rows
-    ), producers AS (
-        SELECT DISTINCT "machineId", "agentMatchId", producer FROM window_rows
-    ), candidates AS (
-        SELECT h."id" FROM history h JOIN sessions s ON h."sessionId" = s."sessionId"
-            AND h."agentMatchId" IS NOT DISTINCT FROM s."agentMatchId"
-        UNION SELECT h."id" FROM history h JOIN legacy_sessions l
-            ON h."sessionId" = l."sessionId" AND h."observedAt" <= l.cutoff
-        UNION SELECT h."id" FROM history h JOIN native_subjects n
+    ), native_subjects AS MATERIALIZED (
+        SELECT DISTINCT root, native FROM window_rows WHERE root IS NOT NULL AND native IS NOT NULL
+    ), producers AS MATERIALIZED (
+        SELECT DISTINCT "machineId", "agentMatchId", producer FROM window_rows WHERE producer IS NOT NULL
+    ), legacy_string_candidates AS MATERIALIZED (
+        SELECT e."id", e."machineId", ${selectedAgentId} AS "agentMatchId",
+            (${stringHints}) #>> '{accountingSubject,sourceRootKey}' AS root,
+            (${stringHints}) #>> '{accountingSubject,nativeSessionKey}' AS native,
+            COALESCE('key:' || ((${stringHints}) #>> '{usageAccounting,nativeSessionKey}'),
+                'id:' || regexp_replace((${stringHints}) #>> '{usageAccounting,nativeSessionId}', '[^a-zA-Z0-9]', '', 'g')) AS producer
+        FROM "UsageEvent" e
+        WHERE (EXISTS (SELECT 1 FROM native_subjects) OR EXISTS (SELECT 1 FROM producers))
+            AND ${priorScope} AND ${stringMetadata}
+    ), candidates AS MATERIALIZED (
+        SELECT e."id" FROM "UsageEvent" e JOIN sessions s ON e."sessionId" = s."sessionId"
+            AND ${selectedAgentId} IS NOT DISTINCT FROM s."agentMatchId"
+        WHERE ${priorScope}
+        UNION SELECT e."id" FROM "UsageEvent" e JOIN legacy_sessions l
+            ON e."sessionId" = l."sessionId" AND e."observedAt" <= l.cutoff
+        WHERE ${priorScope}
+        UNION SELECT e."id" FROM "UsageEvent" e JOIN native_subjects n
+            ON ${objectRoot} = n.root AND ${objectNative} = n.native
+        WHERE ${priorScope} AND ${objectNativeSubjectPredicate}
+            AND ${objectNative} = ANY(ARRAY(SELECT DISTINCT native FROM native_subjects))
+        UNION SELECT e."id" FROM "UsageEvent" e JOIN producers p
+            ON ${objectProducerKey} = p.producer AND (left(p.producer, 4) = 'key:'
+                OR (e."machineId" IS NOT DISTINCT FROM p."machineId" AND ${selectedAgentId} IS NOT DISTINCT FROM p."agentMatchId"))
+        WHERE ${priorScope} AND ${objectProducerPredicate}
+            AND ${objectProducerKey} = ANY(ARRAY(SELECT DISTINCT producer FROM producers))
+        UNION SELECT h."id" FROM legacy_string_candidates h JOIN native_subjects n
             ON h.root = n.root AND h.native = n.native
-        UNION SELECT h."id" FROM history h JOIN producers p
-            ON h."machineId" IS NOT DISTINCT FROM p."machineId" AND h."agentMatchId" IS NOT DISTINCT FROM p."agentMatchId"
-            AND h.producer = p.producer
-    ), historical_coverage AS (
-        SELECT min(h."id") AS "id", min(h."observedAt") AS "observedAt", min(h."createdAt") AS "createdAt",
-            ${groupColumns}, h."metadata", count(*) AS "historicalEventCount"
-        FROM history h LEFT JOIN candidates c ON c."id" = h."id"
-        WHERE c."id" IS NULL
-        GROUP BY ${groupColumns}, h."metadata", h."endPartition", h."exactId"
+        UNION SELECT h."id" FROM legacy_string_candidates h JOIN producers p
+            ON h.producer = p.producer AND (left(p.producer, 4) = 'key:'
+                OR (h."machineId" IS NOT DISTINCT FROM p."machineId" AND h."agentMatchId" IS NOT DISTINCT FROM p."agentMatchId"))
+        UNION SELECT "id" FROM "UsageEvent" WHERE ${priorScope} AND "source" = 'legacy_usage_report'
+        UNION SELECT "id" FROM "UsageEvent" WHERE "accountId" = ${accountId} AND "source" NOT IN (${sources})
+            AND "scope" = ${retentionBoundaryScopeLiteral}
+            AND "observedAt" >= CAST(${new Date(Number.isFinite(earliestStartMs) ? earliestStartMs : 0).toISOString()} AS timestamp)
+            AND NOT (${windows})
+    ), order_instants AS (
+        SELECT DISTINCT e."observedAt" AS instant FROM candidates c JOIN "UsageEvent" e ON e."id" = c."id"
+        WHERE ${priorScope}
+            AND (${hints}) #>> '{usageAccounting,path}' = 'runtime'
+            AND (${hints}) #> '{usageAccounting,runtimeEventOrder}' IS NOT NULL
+    ), replay_rows AS (
+        SELECT "id" FROM candidates
+        UNION SELECT e."id" FROM order_instants i JOIN "UsageEvent" e ON i.instant = e."observedAt"
+        WHERE ${priorScope}
     )`;
     const windowBodies = allHistory ? prismaRuntime.sql`${body} FROM "UsageEvent" e WHERE ${accountingScope}`
         : prismaRuntime.sql`SELECT w.payload, w."observedAt", w."createdAt", NULL::timestamp AS "reportUpdatedAt", w."coverageSource" FROM window_rows w`;
-    // Window rows already qualify by date. Rejoin only the distinct historical
-    // IDs selected by the replay closure and keep the two body populations disjoint.
     const historicalBodies = allHistory ? prismaRuntime.empty : prismaRuntime.sql`
-        UNION ALL ${body} FROM candidates c JOIN "UsageEvent" e ON e."id" = c."id"`;
-    // Keep the candidate arm's first coverage witnesses ahead of historical
-    // evidence. Only the history arm needs a deterministic group order.
-    const evidence = allHistory ? prismaRuntime.empty : prismaRuntime.sql`
-        UNION ALL (SELECT json_build_array('evidence', ${selectPackedFields(evidenceFields, 'h')}, h."historicalEventCount")::text,
-            h."observedAt", h."createdAt", NULL::timestamp, ${historySource}
-        FROM historical_coverage h ORDER BY h."observedAt", h."id")`;
-    // Keep one text cell for accounting values and native columns for dates.
-    // Each arm packs its own fields, so evidence never serializes body placeholders.
+        UNION ALL ${body} FROM replay_rows c JOIN "UsageEvent" e ON e."id" = c."id"`;
     return tx.$queryRaw<PackedUsageAccountingRow[]>(prismaRuntime.sql`
         WITH retained_reports AS MATERIALIZED (
             SELECT ${reportSelect}
             FROM "UsageReport" WHERE "accountId" = ${accountId} ${reportEnd}
         ) ${candidates}, captured AS MATERIALIZED (
             ${windowBodies}
-            ${historicalBodies} ${evidence}
+            ${historicalBodies}
             UNION ALL (SELECT json_build_array('report', ${selectPackedFields(reportFields, 'r')})::text,
                 NULL::timestamp, r."createdAt", r."updatedAt", NULL::text[]
             FROM retained_reports r ORDER BY ${reportOrder})
@@ -244,7 +279,6 @@ function createPackedUsageAccountingRowDecoder() {
         template: Object.fromEntries<unknown>(fields.map(key => [key, undefined])),
     });
     const body = layout(['captureKind', ...bodyFields]);
-    const evidence = layout(['captureKind', ...evidenceFields]);
     const report = layout(['captureKind', ...reportFields.map(key => key === 'key' ? 'reportKey' : key === 'data' ? 'reportData' : key)]);
     return (row: PackedUsageAccountingRow) => {
         const values: unknown[] = JSON.parse(row.payload);
@@ -252,7 +286,7 @@ function createPackedUsageAccountingRowDecoder() {
         if (kind === 'native_coverage' && typeof values[1] === 'string') {
             return { captureKind: kind, id: values[1] } satisfies CapturedUsageAccountingRow;
         }
-        const { fields, template } = kind === 'body' ? body : kind === 'evidence' ? evidence : report;
+        const { fields, template } = kind === 'body' ? body : report;
         // The layout is constant for each role. Clone its shape and populate the
         // admitted cells instead of rebuilding an object from entries per row.
         const captured = { ...template };
@@ -260,10 +294,6 @@ function createPackedUsageAccountingRowDecoder() {
         captured.createdAt = row.createdAt;
         if (kind === 'report') captured.reportUpdatedAt = row.reportUpdatedAt;
         else captured.observedAt = row.observedAt;
-        const historicalEventCount = values[fields.length];
-        if (kind === 'evidence' && typeof historicalEventCount === 'number' && historicalEventCount > 1) {
-            captured.historicalEventCount = historicalEventCount;
-        }
         return captured as unknown as CapturedUsageAccountingRow;
     };
 }

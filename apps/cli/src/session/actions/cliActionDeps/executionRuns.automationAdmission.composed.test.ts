@@ -81,3 +81,29 @@ it('carries the installed Account Automation owner into detached Run admission a
         expect(manager.listPublic()).toEqual([]);
     } finally { await manager.dispose(); }
 });
+
+it.each([
+    { localAccount: false, direct: false, reason: 'local_account_admission_unavailable' },
+    { localAccount: true, direct: false, reason: 'direct_machine_transport_unavailable' },
+    { localAccount: true, direct: true, reason: 'permission_request_store_unsupported' },
+    { localAccount: true, direct: true, reason: 'workflow_observation_sink_unsupported' },
+] as const)('reports $reason before an attached Start can create a Run', async ({ localAccount, direct, reason }) => {
+    const accountId = randomUUID();
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const machineId = 'attached-review-machine';
+    const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', mode: 'plain', ctx: null,
+        ...(direct ? { machineActionDirectTargetTransport: { machineId, invoke: async () => {
+            throw new Error('A refused attached Start must not invoke a Machine');
+        } } } : {}) });
+    const request = { intent: 'review', instructions: 'Review the captured comparison',
+        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming' };
+    const refusal = await deps.executionRunStart!('attached-review-session', request, {
+        runtimeAccountContext: { surface: 'cli', runtimeAccountId: localAccount ? accountId : 'another-account' },
+        workspaceWrites: 'allow',
+        ...(reason === 'permission_request_store_unsupported' ? { permissionRequestStore: {} } : {}),
+        ...(reason === 'workflow_observation_sink_unsupported' ? { workflowObservationSink: {} } : {}),
+    });
+    expect(refusal).toMatchObject({ ok: false, code: 'execution_run_target_unavailable',
+        details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' }, reason } });
+});

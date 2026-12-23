@@ -9,6 +9,9 @@ import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdent
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { MachineProvisionerSnapshotFactsV1Schema, MachineProvisionerSnapshotConsistencyV1Schema, MachineProvisionerSnapshotResultV1Schema } from '../plugins/contributions/machineProvisioners.js';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from './deploymentActionIdsV1.js';
+import { DeploymentBackupRestoreRepositorySourceV1Schema, DeploymentBackupRestoreTargetReferenceV1Schema } from './deploymentBackupRestoreReferenceV1.js';
+
+export { DeploymentBackupRestoreRepositorySourceV1Schema } from './deploymentBackupRestoreReferenceV1.js';
 
 /** Exact provider facts retained by restore preparation; the full resource stays private. */
 export const DeploymentNativeSnapshotOfferV1Schema = lazyZodSchema(() => {
@@ -28,16 +31,6 @@ export const DeploymentNativeSnapshotUnavailableV1Schema = lazyZodSchema(() => z
 }));
 export type DeploymentNativeSnapshotUnavailableV1 = z.infer<typeof DeploymentNativeSnapshotUnavailableV1Schema>;
 
-/** Source handles cross the public boundary; native paths stay in finite-transfer custody. */
-export const DeploymentBackupRestoreRepositorySourceV1Schema = z.strictObject({
-  kind: z.literal('repository'), snapshotId: id, backupOperationId: z.optional(id),
-  origin: z.optional(z.strictObject({ environmentId: id, targetLinkId: id })),
-  /** A copy's admitted `deployments.backups.run` result, carried by the Run that produced it (another Machine ran
-   * the backup). The consuming restore parses it with DeploymentBackupRunResultV1Schema and treats it as a pointer:
-   * it binds the capture to the source Environment's own backup configuration and reads the manifest back from the
-   * repository. Kept opaque here so every Action input union stays serializable. Never in Home's admission. */
-  backup: z.optional(StrictJsonValueSchema),
-});
 export const DeploymentBackupRestoreSourceV1Schema = z.discriminatedUnion('kind', [
   DeploymentBackupRestoreRepositorySourceV1Schema,
   z.strictObject({ kind: z.literal('upload'), transferId: id }),
@@ -59,8 +52,8 @@ export const DeploymentBackupRestoreUploadInitV1Schema = z.strictObject({
   sizeBytes: z.number().check(z.int(), z.nonnegative()),
 });
 export type DeploymentBackupRestoreUploadInitV1 = z.infer<typeof DeploymentBackupRestoreUploadInitV1Schema>;
-const restoreTarget = () => ({ serverId: id, environmentId: id, machineId: id, installationId: id,
-  targetLinkId: id, deploymentId: z.optional(id), expectedRevision: revision,
+const restoreTarget = () => ({ serverId: id, ...DeploymentBackupRestoreTargetReferenceV1Schema.shape,
+  machineId: id, installationId: id, expectedRevision: revision,
   source: DeploymentBackupRestoreSourceV1Schema, destination: z.optional(DeploymentBackupRestoreDestinationV1Schema) });
 export const DeploymentBackupRestorePrepareInputV1Schema = z.strictObject({
   ...restoreTarget(), mode: z.literal('prepare'), dataCheck: z.optional(StrictJsonValueSchema),

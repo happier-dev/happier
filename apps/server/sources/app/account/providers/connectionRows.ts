@@ -2,10 +2,11 @@ import {
   PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, ProviderConnectionsContentV1Schema, StoredProviderConnectionsContentV1Schema,
   PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1,
   assertProviderConnectionsContentForModeV1, listProviderConnectionsCatalogSavedSecretRefsV1, parseProviderConnectionsMigrationContentV1,
+  listNewProviderConnectionsSavedSecretRefsV1, openProviderConnectionsContentV1,
   type ProviderConnectionsRowMutationV1, type StoredProviderConnectionsContentV1,
 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
-import type { Tx } from '@/storage/inTx';
+import { inTx, type Tx } from '@/storage/inTx';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { validateAccountSettingsVersionAtPublicationInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
 import {
@@ -20,15 +21,17 @@ import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/sa
 import { db } from '@/storage/db';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
-/** Isolation preflight only: authorization/revision/ownership are rechecked behind the Account fence. */
-export async function providerConnectionsHaveCrossAccountSecretReferences(accountId: string, references: readonly string[]): Promise<boolean> {
-  const resourceIds = references.flatMap(reference => {
+function referencedResourceIds(references: readonly string[]): string[] {
+  return references.flatMap(reference => {
     try {
       const parsed = parseSavedSecretRefV1(reference);
       return parsed.kind === 'shared_resource' ? [parsed.resourceId] : [];
     } catch { return []; } // The transactional validator refuses malformed references.
   });
-  if (resourceIds.length === 0) return false;
+}
+
+/** Isolation preflight only: authorization/revision/ownership are rechecked behind the Account fence. */
+export async function providerConnectionsHaveCrossAccountSecretResources(accountId: string, resourceIds: readonly string[]): Promise<boolean> {
   const uniqueResourceIds = [...new Set(resourceIds)];
   for (const chunk of portableQueryChunks({ values: uniqueResourceIds, bindingsPerValue: 1, fixedBindings: 2 })) {
     const match = await db.savedSecretResource.findFirst({
@@ -58,13 +61,38 @@ export async function readProviderConnectionsRowInTx(tx: Tx, input: Readonly<{ a
   return row.status === 'present' ? { status: 'present' as const, revision: row.revision, content: row.envelope } : row;
 }
 
-/** Mode, source CAS, references and catalog CAS remain inside the same existing transaction. */
-export async function mutateProviderConnectionsRowInTx(tx: Tx, input: ProviderConnectionsRowMutationV1 & Readonly<{
+type ProviderConnectionsWriteInput = ProviderConnectionsRowMutationV1 & Readonly<{
   accountId: string; authentication?: TeamOperationAuthenticationContext;
-}>, options?: Readonly<{ ownSecretReferencesOnly?: boolean }>) {
+}>;
+
+export async function writeProviderConnectionsRow(input: ProviderConnectionsWriteInput) {
+  const comparePlainBindings = input.content?.t === 'plain' && typeof input.expectedRevision === 'number';
+  const declared = referencedResourceIds(input.referencedSavedSecretIds);
+  // Only a reference carrying a revision can be newly admitted under the
+  // transaction. The exact predecessor below determines which proofs are needed.
+  const proofs = comparePlainBindings ? new Set(input.savedSecretRevisions.map(proof => proof.resourceId)) : null;
+  const prospectiveReferences = proofs ? declared.filter(id => proofs.has(id)) : declared;
+  const crossAccountSecrets = await providerConnectionsHaveCrossAccountSecretResources(input.accountId, prospectiveReferences);
+  return inTx(tx => mutateProviderConnectionsRowInTx(tx, input, {
+    ownSecretReferencesOnly: !crossAccountSecrets,
+    hasProspectiveReferences: prospectiveReferences.length > 0,
+    comparePlainBindings,
+  }), {
+    // Own Secret writers share the Account fence. Foreign owners and grants
+    // require SSI, and the fenced validator refuses an ownership change.
+    ...(crossAccountSecrets ? { isolationLevel: 'Serializable' as const } : {}),
+    transactionClass: 'provider-catalog-write',
+  });
+}
+
+class InvalidProviderConnectionReference extends Error {}
+
+/** Mode, source CAS, references and catalog CAS remain inside the same existing transaction. */
+export async function mutateProviderConnectionsRowInTx(tx: Tx, input: ProviderConnectionsWriteInput,
+  options?: Readonly<{ ownSecretReferencesOnly: boolean; hasProspectiveReferences: boolean; comparePlainBindings: boolean }>) {
   // Own-only RC capture must exclude deletion's negative reference census until
   // this catalog publishes. Shared arms retain their caller's SSI transaction.
-  const intent = options?.ownSecretReferencesOnly && input.referencedSavedSecretIds.length > 0 ? 'exclusive' : 'content';
+  const intent = options?.ownSecretReferencesOnly && options.hasProspectiveReferences ? 'exclusive' : 'content';
   const fence = input.expectedRevision === 'absent'
     ? await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, intent, { includeSettingsVersion: true })
     : await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, intent);
@@ -83,19 +111,37 @@ export async function mutateProviderConnectionsRowInTx(tx: Tx, input: ProviderCo
   } else if (input.sourceSettingsVersion !== undefined) throw new Error('Only catalog initialization admits a source Settings version');
 
   const declared = [...new Set(input.referencedSavedSecretIds)].sort();
-  if (input.content?.t === 'plain') {
-    const actual = [...new Set(listProviderConnectionsCatalogSavedSecretRefsV1(input.content.v).map(ref => ref.secretId))].sort();
+  const candidateBindings = input.content?.t === 'plain' ? listProviderConnectionsCatalogSavedSecretRefsV1(input.content.v) : null;
+  if (candidateBindings) {
+    const actual = [...new Set(candidateBindings.map(ref => ref.secretId))].sort();
     if (actual.length !== declared.length || actual.some((ref, index) => ref !== declared[index])) return { status: 'invalid-reference' as const };
   } else if (input.content === null && declared.length > 0) return { status: 'invalid-reference' as const };
-  if (!await validateSavedSecretResourceReferencesInTx(tx, { accountId: input.accountId, authentication: input.authentication,
-    references: declared, savedSecretRevisions: input.savedSecretRevisions,
-    ownResourcesOnly: options?.ownSecretReferencesOnly })) return { status: 'invalid-reference' as const };
+  const validateReferences = (references: readonly string[]) => references.length === 0 || validateSavedSecretResourceReferencesInTx(tx, {
+    accountId: input.accountId, authentication: input.authentication, references, savedSecretRevisions: input.savedSecretRevisions,
+    ownResourcesOnly: options?.ownSecretReferencesOnly,
+  });
+  const compareBindings = options?.comparePlainBindings ? candidateBindings : null;
+  if (!compareBindings && !await validateReferences(declared)) return { status: 'invalid-reference' as const };
 
-  return mutateReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId, physicalKey: PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1,
-    expectedRevision: input.expectedRevision, envelope: input.content, domain: providerConnectionsRowDomain,
-    admission: {
-      fence,
-      validateStoredEnvelope: (envelope) => envelope === null || parseProviderConnectionsMigrationContentV1(envelope) !== null,
-    },
-    markChanged: ({ tx: changeTx, revision }) => markProviderConnectionsRowChangedInTx(changeTx, { accountId: input.accountId, revision }) });
+  try {
+    return await mutateReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId, physicalKey: PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1,
+      expectedRevision: input.expectedRevision, envelope: input.content, domain: providerConnectionsRowDomain,
+      admission: {
+        fence,
+        async validateStoredEnvelope(envelope, revision) {
+          if (!compareBindings || revision !== input.expectedRevision) {
+            return envelope === null || parseProviderConnectionsMigrationContentV1(envelope) !== null;
+          }
+          const previous = envelope && openProviderConnectionsContentV1({ mode: 'plain', material: null, content: envelope, admission: 'migration' });
+          if (previous && previous.status !== 'opened') return false;
+          const references = previous ? listNewProviderConnectionsSavedSecretRefsV1(previous.catalog, compareBindings) : declared;
+          if (!await validateReferences(references)) throw new InvalidProviderConnectionReference();
+          return true;
+        },
+      },
+      markChanged: ({ tx: changeTx, revision }) => markProviderConnectionsRowChangedInTx(changeTx, { accountId: input.accountId, revision }) });
+  } catch (error) {
+    if (error instanceof InvalidProviderConnectionReference) return { status: 'invalid-reference' as const };
+    throw error;
+  }
 }

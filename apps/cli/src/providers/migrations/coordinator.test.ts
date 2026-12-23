@@ -1,9 +1,11 @@
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import * as persistenceBoundary from '@/persistence';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { SharedSavedSecretListOutputV1Schema, SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -72,7 +74,7 @@ async function installCoordinatorAccountBoundary(credentials: StoredCredentials,
     if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) return { status: 200, data: { status: 'present', revision: 1,
       content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } } };
     if (path === '/v1/account/encryption/currentness') return { status: 200,
-      data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      data: createAccountEncryptionCurrentnessFixture({ version: 1 }) };
     if (path.endsWith('/reference-guard')) return { status: 200, data: { status: 'ready', revision: 'absent' } };
     if (path.endsWith('/profiles/transfer')) return { status: 200, data: { status: 'absent' } };
     if (path === '/v1/account/entity-rows/profiles') return { status: 200, data: { status: 'listed', rows: [], complete: true,
@@ -135,12 +137,17 @@ describe('legacy profile migration coordinator', () => {
       if (path === '/v1/account/entity-rows/profiles') return { status: 200, data: { status: 'listed', rows: [], complete: true,
         nextCursor: null, diagnostics: [], referenceGuardRevision: 'absent', transferControl: { status: 'absent' } } };
       if (path.endsWith('/authoring-memory/lastUsedProfile')) return { status: 200, data: { status: 'absent' } };
-      if (path.endsWith('/saved-secrets/resources/materials')) return { status: 200, data: { resources: promotedResourceId ? [{
+      const resource = promotedResourceId ? {
+        ref: formatSharedSavedSecretRefV1(promotedResourceId), source: 'shared_resource', relationship: 'owner',
+        ownerAccountId: 'account-auto', name: 'Retained DeepSeek', kind: 'apiKey', encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
+        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+      } : null;
+      if (path === '/v1/account/saved-secrets/resources') return { status: 200,
+        data: SharedSavedSecretListOutputV1Schema.parse({ resources: resource ? [resource] : [] }) };
+      if (path.endsWith('/saved-secrets/resources/materials')) return { status: 200, data: { resources: resource ? [{
         resourceId: promotedResourceId, encryptionMode: 'plain', recipientEnvelope: null,
         storedContent: { t: 'plain', v: { v: 1, name: 'Retained DeepSeek', kind: 'apiKey', value: 'private-inline-key' } },
-        entry: { ref: formatSharedSavedSecretRefV1(promotedResourceId), source: 'shared_resource', relationship: 'owner',
-          ownerAccountId: 'account-auto', name: 'Retained DeepSeek', kind: 'apiKey', encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
-          capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+        entry: resource,
       }] : [] } };
       throw new Error(`Unexpected automatic migration HTTP read: ${path}`);
     });
@@ -209,7 +216,7 @@ describe('legacy profile migration coordinator', () => {
     expect(result.status === 'complete' ? true : result).toBe(true);
     expect(result).toMatchObject({ status: 'complete', version: 9, outcomes: [{ sourceProfileId: 'deepseek', kind: 'connection', connectionId: 'pc-auto-deepseek' }] });
     expect(writes).toEqual(['saved-secret-promotion', 'provider-catalog']);
-    expect(raw).toMatchObject({ unknown: { keep: true }, profiles: [{ v: 2, id: 'deepseek', extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: 'public' }] }] });
+    expect(raw).toMatchObject({ unknown: { keep: true }, profiles: [{ v: SESSION_PRESET_BODY_VERSION, id: 'deepseek', extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: 'public' }] }] });
     expect(JSON.stringify(raw)).not.toContain('private-inline-key');
     expect(JSON.stringify(result)).not.toContain('private-inline-key');
   });
@@ -330,7 +337,7 @@ describe('legacy profile migration coordinator', () => {
   });
 
   it.each([false, true])('keeps slow migration admission within its containing lifetime (cancel=%s)', async cancelled => {
-    const credentials: StoredCredentials = { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } };
+    const credentials: StoredCredentials = { token: 'token', encryption: null };
     const fetchSettings = async () => ({ content: { t: 'plain' as const, v: { providerDefaultModelSelectionsByAgentTargetKeyV1: {} } }, version: 1 });
     await installCoordinatorAccountBoundary(credentials, fetchSettings);
     let releases = 0;
@@ -380,7 +387,7 @@ describe('legacy profile migration coordinator', () => {
   });
 
   it('resolves DNS once and returns a terminal conflict without rebuilding grants against the CAS winner', async () => {
-    const credentials: StoredCredentials = { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } };
+    const credentials: StoredCredentials = { token: 'token', encryption: null };
     const fetchSettings = async () => ({ content: { t: 'plain' as const, v: { profiles: [], favoriteProfiles: ['deepseek'] } }, version: 1 });
     await installCoordinatorAccountBoundary(credentials, fetchSettings);
     const registry = resolvedMigrationRegistry();

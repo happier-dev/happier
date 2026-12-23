@@ -17,7 +17,7 @@ export function createTriageConfiguredActionHost(context: PluginAccountActionCon
     const executeAction = async (action: string | PluginContributionRef,
         input: JsonValue, callOptions?: ActionExecutionOptions): Promise<unknown> => {
         const options = bound ? { ...callOptions, signal: bound.signal } : callOptions;
-        if (ui) return await ui.executeAction(action, input, options);
+        if (ui && options?.machineId === undefined) return await ui.executeAction(action, input, options);
         if (typeof action !== 'string') return await context.services.actions.execute(action, input, options);
         const request = parsePluginHostActionInvocation(action, input);
         // Preserve the ordinary approval-deferral envelope. Each domain owner
@@ -39,7 +39,7 @@ export function createTriageConfiguredActionHost(context: PluginAccountActionCon
         },
         // The uniform Action transport retains the SDK's producer-derived signature.
         // Domain owners below still parse their results, including approval deferral.
-        executeAction: executeAction as PluginClientActionUi['executeAction'],
+        executeAction: executeAction as HandoffHost['executeAction'],
         selectActionInput,
         ...(ui ? { readSession: ui.readSession } : {
             startEntrySessionWithAdmittedPrepare: (input, operation) => startTriageEntrySessionInContext(input, context, {

@@ -118,6 +118,7 @@ function shelfKeyFor(kind: PluginContributionKind): PluginKindShelfKey | null {
     case 'skills':
     case 'accessProviders':
     case 'botTemplates':
+    case 'crews':
     case 'deploymentTargets':
     case 'healthCheckKinds':
     case 'storeKinds':

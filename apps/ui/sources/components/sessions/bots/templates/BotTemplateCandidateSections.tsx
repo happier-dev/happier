@@ -5,6 +5,9 @@ import { decodeBase64 } from '@/encryption/base64';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { useSkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Switch } from '@/components/ui/forms/Switch';
 import { InlineTextField } from '@/components/ui/text/InlineTextField';
@@ -13,6 +16,7 @@ import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { t } from '@/text';
 import { useBotTemplateEditorValue } from './useBotTemplateEditor';
+import { BotTemplateDisclosure } from './BotTemplatePreview';
 import type { BotTemplateEditorBuffer, BotTemplateSave } from './botTemplateEditorBuffer';
 
 const sharedUtf8Decoder = new TextDecoder();
@@ -47,21 +51,53 @@ export function BotTemplateMemorySection({ buffer, save }: Props) {
     </ItemGroup>;
 }
 
-export function BotTemplateSkillsSection(props: Props) {
+type ScopedSkillProps = Props & Readonly<{ scope: ServerAccountScope }>;
+
+export function BotTemplateSkillsSection(props: ScopedSkillProps) {
     const keyList = useBotTemplateEditorValue(props.buffer, state => JSON.stringify([
-        ...state.draft.content.skills.filter(skill => !state.draft.candidates.skills.some(candidate => candidate.key === skill.key)),
+        ...state.draft.content.startsAs.skills.filter(skill => !state.draft.candidates.skills.some(candidate => candidate.key === skill.key)),
         ...state.draft.candidates.skills,
     ].map(skill => skill.key)));
     const keys = React.useMemo(() => JSON.parse(keyList) as string[], [keyList]);
-    return <ItemGroup title={t('botTemplateRecipient.skills')} description={t('botTemplates.skillsDescription')}>
+    // The closed row names what travels; each skill's choice and files open in place under it.
+    const titleList = useBotTemplateEditorValue(props.buffer, state => JSON.stringify([
+        ...state.draft.content.startsAs.skills.filter(skill => !state.draft.candidates.skills.some(candidate => candidate.key === skill.key)),
+        ...state.draft.candidates.skills.filter(candidate => candidate.selection !== 'private')
+            .map(candidate => candidate.selection === 'general_copy' && candidate.generalCopy ? candidate.generalCopy : candidate),
+    ].map(skill => skill.title)));
+    const titles = React.useMemo(() => JSON.parse(titleList) as string[], [titleList]);
+    const candidates = useBotTemplateEditorValue(props.buffer, state => state.draft.candidates.skills);
+    const included = React.useMemo(() => candidates.flatMap(candidate =>
+        candidate.selection !== 'private' && candidate.sourceSkillId
+            ? [{ key: candidate.key, title: candidate.title, sourceSkillId: candidate.sourceSkillId }] : []), [candidates]);
+    return <BotTemplateDisclosure testID="bot-template-tools" title={t('capabilities.session.sheet.title')}
+        description={titles.length ? titles.join(', ') : t('botTemplates.noSkills')}
+        detail={titles.length ? t('botTemplates.skillCount', { count: titles.length }) : undefined}
+        belowHeader={included.length > 0 ? <BotTemplateSkillWithdrawals {...props} included={included} /> : undefined}>
+        <SectionContentRow><Text variant="meta" style={inkStyles.quiet}>{t('botTemplates.skillsDescription')}</Text></SectionContentRow>
         {keys.map(key => <SkillCandidate key={key} {...props} skillKey={key} />)}
-        {!keys.length ? <SectionContentRow><Text variant="meta" style={inkStyles.quiet}>{t('botTemplates.noSkills')}</Text></SectionContentRow> : null}
-    </ItemGroup>;
+    </BotTemplateDisclosure>;
+}
+
+function BotTemplateSkillWithdrawals({ buffer, save, scope, included }: ScopedSkillProps & Readonly<{
+    included: readonly Readonly<{ key: string; title: string; sourceSkillId: string }>[];
+}>) {
+    const { items } = useSkillsLibrary(scope, { skillIds: included.map(candidate => candidate.sourceSkillId) });
+    return <>{included.map(candidate => {
+        const source = items.find(item => item.skillId === candidate.sourceSkillId);
+        if (source?.provenance.kind !== 'registry' || source.upstream?.state !== 'removed_from_source') return null;
+        return <Item key={candidate.key} title={t('botTemplates.skillWithdrawn', { name: candidate.title })}
+            rightElement={<SectionActionButton title={t('botTemplates.leaveOutSkill')}
+                testID={`bot-template-skill:${candidate.key}:leave-out`} onPress={() => {
+                    buffer.selectSkill(candidate.key, 'private');
+                    void buffer.commit(save);
+                }} />} />;
+    })}</>;
 }
 
 function SkillCandidate({ buffer, save, skillKey }: Props & Readonly<{ skillKey: string }>) {
     const candidate = useBotTemplateEditorValue(buffer, state => state.draft.candidates.skills.find(skill => skill.key === skillKey));
-    const original = useBotTemplateEditorValue(buffer, state => state.draft.content.skills.find(skill => skill.key === skillKey));
+    const original = useBotTemplateEditorValue(buffer, state => state.draft.content.startsAs.skills.find(skill => skill.key === skillKey));
     const skill = candidate ?? original;
     const [expanded, setExpanded] = React.useState(false);
     if (!skill) return null;

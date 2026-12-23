@@ -1,7 +1,12 @@
+import { isNormalizedStrictPluginJsonObject } from './strictJsonValue.js';
+
 function hasUnsupportedOwnProperty(value: object, arrayValue: boolean): boolean {
-  const descriptors = Object.getOwnPropertyDescriptors(value);
-  for (const [key, descriptor] of Object.entries(descriptors)) {
-    if (!('value' in descriptor)) return true;
+  const ownKeys = Reflect.ownKeys(value);
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    const key = ownKeys[i]!;
+    if (typeof key === 'symbol') return true;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || !('value' in descriptor)) return true;
     if (!arrayValue) {
       if (!descriptor.enumerable) return true;
       continue;
@@ -16,7 +21,7 @@ function hasUnsupportedOwnProperty(value: object, arrayValue: boolean): boolean 
       return true;
     }
   }
-  return Object.getOwnPropertySymbols(value).length > 0;
+  return false;
 }
 
 function isPlainJsonObject(value: object): boolean {
@@ -75,40 +80,56 @@ export function pluginJsonValuesEqual(left: unknown, right: unknown): boolean {
         return false;
       }
 
+      const leftNormalized = isNormalizedStrictPluginJsonObject(currentLeft);
+      const rightNormalized = isNormalizedStrictPluginJsonObject(currentRight);
+      // Two references to the same already-admitted strict JSON snapshot are
+      // guaranteed finite, acyclic, and identical without re-walking.
+      if (currentLeft === currentRight && leftNormalized) {
+        continue;
+      }
+
       const leftIsArray = Array.isArray(currentLeft);
       const rightIsArray = Array.isArray(currentRight);
       if (leftIsArray || rightIsArray) {
         if (!leftIsArray || !rightIsArray || currentLeft.length !== currentRight.length) return false;
-        if (hasUnsupportedOwnProperty(currentLeft, true)
-          || hasUnsupportedOwnProperty(currentRight, true)
-          || activeLeft.has(currentLeft)
-          || activeRight.has(currentRight)) {
+        if ((!leftNormalized && hasUnsupportedOwnProperty(currentLeft, true))
+          || (!rightNormalized && hasUnsupportedOwnProperty(currentRight, true))
+          || (!leftNormalized && activeLeft.has(currentLeft))
+          || (!rightNormalized && activeRight.has(currentRight))) {
           return false;
         }
 
-        activeLeft.add(currentLeft);
-        activeRight.add(currentRight);
-        pending.push({ kind: 'finish', left: currentLeft, right: currentRight });
+        if (!leftNormalized) activeLeft.add(currentLeft);
+        if (!rightNormalized) activeRight.add(currentRight);
+        if (!leftNormalized || !rightNormalized) {
+          pending.push({ kind: 'finish', left: currentLeft, right: currentRight });
+        }
         for (let index = currentLeft.length - 1; index >= 0; index -= 1) {
-          const key = String(index);
-          if (!Object.prototype.hasOwnProperty.call(currentLeft, key)
-            || !Object.prototype.hasOwnProperty.call(currentRight, key)) {
-            return false;
+          let leftVal: unknown;
+          let rightVal: unknown;
+          if (leftNormalized) {
+            leftVal = currentLeft[index];
+          } else {
+            const key = String(index);
+            if (!Object.prototype.hasOwnProperty.call(currentLeft, key)) return false;
+            leftVal = readOwnDataValue(currentLeft, key);
           }
-          pending.push({
-            kind: 'compare',
-            left: readOwnDataValue(currentLeft, key),
-            right: readOwnDataValue(currentRight, key),
-          });
+          if (rightNormalized) {
+            rightVal = currentRight[index];
+          } else {
+            const key = String(index);
+            if (!Object.prototype.hasOwnProperty.call(currentRight, key)) return false;
+            rightVal = readOwnDataValue(currentRight, key);
+          }
+          pending.push({ kind: 'compare', left: leftVal, right: rightVal });
         }
         continue;
       }
 
-      if (!isPlainJsonObject(currentLeft) || !isPlainJsonObject(currentRight)) return false;
-      if (hasUnsupportedOwnProperty(currentLeft, false)
-        || hasUnsupportedOwnProperty(currentRight, false)
-        || activeLeft.has(currentLeft)
-        || activeRight.has(currentRight)) {
+      if ((!leftNormalized && (!isPlainJsonObject(currentLeft) || hasUnsupportedOwnProperty(currentLeft, false)))
+        || (!rightNormalized && (!isPlainJsonObject(currentRight) || hasUnsupportedOwnProperty(currentRight, false)))
+        || (!leftNormalized && activeLeft.has(currentLeft))
+        || (!rightNormalized && activeRight.has(currentRight))) {
         return false;
       }
 
@@ -116,16 +137,20 @@ export function pluginJsonValuesEqual(left: unknown, right: unknown): boolean {
       const rightKeys = Object.keys(currentRight);
       if (leftKeys.length !== rightKeys.length) return false;
 
-      activeLeft.add(currentLeft);
-      activeRight.add(currentRight);
-      pending.push({ kind: 'finish', left: currentLeft, right: currentRight });
+      if (!leftNormalized) activeLeft.add(currentLeft);
+      if (!rightNormalized) activeRight.add(currentRight);
+      if (!leftNormalized || !rightNormalized) {
+        pending.push({ kind: 'finish', left: currentLeft, right: currentRight });
+      }
+      const leftRecord = currentLeft as Record<string, unknown>;
+      const rightRecord = currentRight as Record<string, unknown>;
       for (let index = leftKeys.length - 1; index >= 0; index -= 1) {
         const key = leftKeys[index]!;
         if (!Object.prototype.hasOwnProperty.call(currentRight, key)) return false;
         pending.push({
           kind: 'compare',
-          left: readOwnDataValue(currentLeft, key),
-          right: readOwnDataValue(currentRight, key),
+          left: leftNormalized ? leftRecord[key] : readOwnDataValue(currentLeft, key),
+          right: rightNormalized ? rightRecord[key] : readOwnDataValue(currentRight, key),
         });
       }
     }

@@ -30,6 +30,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { keepNewAppFactsTogether } from './keepNewAppFactsTogether';
+import { NewAppDeployResultFooter } from './NewAppDeployResultFooter';
 import {
   readNewAppSessionDraft,
   resetNewAppSessionDraft,
@@ -37,6 +38,7 @@ import {
   type NewAppSessionDraftDoor as Door,
 } from './newAppDraftSession';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
 import { usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
@@ -87,7 +89,7 @@ import type { TransientQuestionAnswerState } from '@/components/appShell/plugins
 import { useNewAppAutoSuggestions, type NewAppAutoChosen } from './auto/useNewAppAutoSuggestions';
 import { DEFAULT_PROJECT_REPOSITORY_PROVIDER_KIND_V1 } from '@happier-dev/protocol/projects/starters/createV1';
 import { applyDeploySuggestion, openStarterBuildSession } from './applyDeploySuggestion';
-import type { NewAppProjectCheckoutContext, NewAppSuggestionContext } from './newAppPresentation';
+import type { NewAppProjectCheckoutContext, NewAppStarterReceipt, NewAppSuggestionContext } from './newAppPresentation';
 import { forgePublishTargetKey, useNewAppForges, type ForgeOwnerFact } from './useNewAppForges';
 import { isRepositoryAddressCandidate } from '@/components/projects/sources/projectSourceAddress';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
@@ -147,6 +149,7 @@ export type NewAppScreenProps = Partial<
 > &
   Readonly<{
     starter?: StarterReference | null;
+    starterReceipt?: NewAppStarterReceipt | null;
     /** The ways to bring code you already have; offered when the entry that opened New app has them. */
     onClone?: (() => void) | null;
     /** Deploy an app here (a Machine's Services): that Machine stays chosen through every source that places work. */
@@ -200,7 +203,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const cardScrollSource = usePopoverScrollSourceRef();
   const reducedMotion = useReducedMotionPreference();
   const activeScope = useActiveServerAccountScope();
-  const explicitServerId = props.prepareRailpack?.scope.serverId
+  const starterReceipt = props.starterReceipt;
+  const requiredScope = starterReceipt?.scope ?? props.prepareRailpack?.scope;
+  const explicitServerId = requiredScope?.serverId
     ?? props.projectSourceServerId
     ?? props.projectCheckout?.serverId
     ?? props.serverId
@@ -208,9 +213,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     ?? null;
   const targetServerId = explicitServerId ?? activeScope?.serverId ?? null;
   const scopeBindingState = useServerCredentialAccountScopeBinding(targetServerId);
-  const railpackScope = props.prepareRailpack?.scope;
   const lifetime: ServerAccountScopeLifetime | null =
-    scopeBindingState.binding && (!railpackScope || areServerAccountScopesEqual(railpackScope, scopeBindingState.binding.scope))
+    scopeBindingState.binding && (!requiredScope || areServerAccountScopesEqual(requiredScope, scopeBindingState.binding.scope))
       ? scopeBindingState.binding
       : null;
   const scope = lifetime?.scope ?? null;
@@ -229,7 +233,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     [knownMachines, presenceNowMs, reachabilityRevision, scope],
   );
   const thisComputerMachineId = useThisComputerMachineId();
-  const draftScopeKey = scope ? `${scope.serverId}:${scope.accountId}` : null;
+  const draftScopeKey = !starterReceipt && scope ? `${scope.serverId}:${scope.accountId}` : null;
   const scopedCheckout = props.projectCheckout
     && !props.projectSourceId
     && (!scope || areServerProfileIdentifiersEquivalent(props.projectCheckout.serverId, scope.serverId))
@@ -273,7 +277,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     }
   }, [registrySearch]);
   const startsWithRailpack = Boolean(props.prepareRailpack && props.projectSourceId);
-  const [step, setStep] = React.useState<Step>(startsWithRailpack ? 'deploy'
+  const [step, setStep] = React.useState<Step>(starterReceipt ? 'create' : startsWithRailpack ? 'deploy'
     : props.suggestion || props.startOn === 'describe' ? 'auto' : 'start');
   // Keep the selected starter available when its gallery stops reading or a search hides its tile.
   const [pickedStarter, setPickedStarter] = React.useState<StarterReference | RegistryCatalogItemSummary | null>(
@@ -457,7 +461,12 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const [machineHomeMismatch, setMachineHomeMismatch] = React.useState(false);
   const [machineCreationDraft, setMachineCreationDraft] = React.useState<MachineCreationContinuationDraft | null>(null);
   const [detailsOpen, setDetailsOpen] = React.useState(false);
-  const [create, setCreate] = React.useState<CreateState | null>(null);
+  const [creation, setCreate] = React.useState<CreateState | null>(() => {
+    const outcome = starterReceipt?.outcome;
+    return outcome?.kind === 'created' ? { kind: 'projectReady', created: outcome } : outcome ?? null;
+  });
+  const receiptUnavailable = starterReceipt != null && !lifetime?.isCurrent();
+  const create = receiptUnavailable ? null : creation;
   // One create intent per reviewed draft: a retry of the same review reuses it, so nothing is created twice.
   const [intentKeyFor] = React.useState(() => createStarterIntentKeys(randomUUID));
   const submittedInput = React.useRef<StarterCreateInput | null>(null);
@@ -500,7 +509,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   // afterwards is not it. The create step's words, its Back and Create's plan brief all read this one answer.
   const suggestion = suggestionForDraft(appliedSuggestion, pickedStarter);
   // Code lives on (journey-deploy F5): the forge owner offers forges and says where the repository would go on each.
-  const forge = useNewAppForges({ serverId: scope?.serverId ?? null, machineId: effectiveMachineId, homeDir,
+  const forge = useNewAppForges({ scope, machineId: effectiveMachineId, homeDir,
     active: step === 'describe', suggestion });
   const owner = forge.owner;
   // A suggested scratch setup creates an empty repository; a starter picked by hand clears it.
@@ -778,7 +787,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   applySuggestionRef.current = applyChosenSuggestion;
 
   const back = React.useCallback(() => {
-    if (addingMachine) returnFromMachineSetup();
+    if (starterReceipt) close();
+    else if (addingMachine) returnFromMachineSetup();
     else if (step === 'deploy') {
       if (deployFrame) deployFrame.back();
       else leaveDeploy();
@@ -795,7 +805,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     )
       setStep('describe');
     else close();
-  }, [addingMachine, auto.stop, close, create?.kind, deployFrame, leaveDeploy, returnFromMachineSetup, step, suggestion]);
+  }, [addingMachine, auto.stop, close, create?.kind, deployFrame, leaveDeploy, returnFromMachineSetup, starterReceipt, step, suggestion]);
   const pageBack = usePageBackControl('newApp.back', back);
 
   const deployStep = step === 'deploy' ? deployFrame?.step ?? 'where' : null;
@@ -818,7 +828,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const autoKind = auto.view.kind;
   const adjustingNow = adjusting && autoKind === 'recommendations' && auto.chosen !== null;
   // Making (DESIGN-ACCEPT-4 M1): the create Action, then the first message opening (a created outcome while startSession runs).
-  const making = step === 'create' && (create === null || create.kind === 'running' || create.kind === 'created');
+  const making = step === 'create' && !receiptUnavailable && (create === null || create.kind === 'running' || create.kind === 'created');
   const madeAndOpening = create?.kind === 'created';
   const primary = addingMachine ? null :
     step === 'deploy'
@@ -891,7 +901,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               },
               testID: 'newApp.startBuilding',
             }
-        : create?.kind === 'failed' || create?.kind === 'outcomeUnknown'
+        : create?.kind === 'failed'
           ? {
               title: t('newApp.retry'),
               disabled: !submittedInput.current && !input,
@@ -912,7 +922,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         : null :
     (deployStep === 'where' || deployStep === 'configure') && deployFrame?.waitingFor ? deployFrame.waitingFor :
     deployStep === 'where' ? t('newApp.deploy.nothingCreated') :
-    deployStep === 'deploying' ? deployFrame?.handoff?.phase === 'deploying' ? t('newApp.keepsGoing') : null :
+    // A Cancel on its way stops what would keep going.
+    deployStep === 'deploying' ? deployFrame?.handoff?.phase === 'deploying'
+      ? deployFrame.runHead?.cancel?.busy ? t('newApp.cancelingNote') : t('newApp.keepsGoing') : null :
     // Setup: the named press is the answer, so the footer says nothing changes before it; after a refusal, that nothing
     // was created; once something exists, its own notice says what (lab dt8).
     deployStep === 'configure' && deployFrame?.refused ? t('newApp.deploy.plan.nothingWasCreated') :
@@ -935,7 +947,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const footerStatus = phone && !addingMachine && deployStep === 'configure' ? deployFrame?.status ?? null : null;
   // A selected managed creation owns Cancel, including its disabled state while acquisition is pending.
   const machineOwnsExit = addingMachine && machineCreationDraft !== null;
-  const showBack = !machineOwnsExit && (
+  const showBack = !starterReceipt && !machineOwnsExit && (
     addingMachine ||
     (step === 'auto' && (autoKind === 'describe' || autoKind === 'nothing' || autoKind === 'failed')) ||
     (step === 'deploy' && deployStep !== 'deploying') ||
@@ -967,6 +979,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       ]
     : null;
   const deploySecondary = step === 'deploy' ? deployFrame?.secondary ?? null : null;
+  const ownServerLive = step === 'deploy' && deployFrame?.runsOn?.kind === 'machine' && deployFrame.handoff?.phase === 'live';
   // The deploy ask is revealed by the footer that answers it, once that footer is drawn: Discard makes it taller, so an
   // earlier reveal left the ask's last lines under it (UI-FIDELITY-R5 D1).
   const revealDeployAsk = step === 'deploy' ? deployFrame?.revealAsk ?? null : null;
@@ -1341,11 +1354,18 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     );
   } else {
     const appName = name.trim() || repositoryName;
-    body = (
+    body = receiptUnavailable ? (
+      <>
+        {header(t('newApp.title'), '')}
+        {scopeBindingState.resolution.kind === 'resolving'
+          ? <SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />
+          : <SurfaceStateCard kind="unavailable" layout="inline" title={t('inbox.actionOperations.unavailableDescription')} />}
+      </>
+    ) : (
       <>
         {create?.kind === 'projectReady'
           ? header(t('newApp.readyTitle'), t(create.draftOpened ? 'newApp.readyDraftDescription' : 'newApp.readyDescription'))
-          : header(
+          : starterReceipt ? header(t('newApp.title'), '') : header(
               t('newApp.creatingTitle', { name: appName }),
               // After a stop, the purpose line says what is already done; the card says what stopped.
               create?.kind === 'failed'
@@ -1372,7 +1392,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
                 ? {
                     label: t('newApp.checkRepository'),
                     onPress: () => {
-                      void openExternalUrl(create.repositoryUrl!);
+                      if (!starterReceipt || lifetime?.isCurrent()) void openExternalUrl(create.repositoryUrl!);
                     },
                   }
                 : null
@@ -1400,6 +1420,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     // Once the press made something and was refused, the hand-off is its own screen: it fits what happened instead of
     // keeping Setup's height over an empty band (DESIGN-ACCEPT-WIZARD-1201 #1).
     : deployStep === 'configure' && deployFrame?.created ? 'deploy:handoff'
+    // The result is a screen of its own: it fits what it says, once, instead of keeping the run's height (R6-LIVE N8).
+    : deployStep === 'deploying' && deployFrame?.handoff && deployFrame.handoff.phase !== 'deploying' ? 'deploy:result'
     : deployStep ? `deploy:${deployStep}` : step;
   const headingTitle = settledHeading?.title ?? t('newApp.title');
   const headingDescription = settledHeading?.description || null;
@@ -1482,7 +1504,13 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               />
             ),
             footer: <>
-              <HappierNodeOutletView outlet={footerLogOutlet} render={lead => (
+              <HappierNodeOutletView outlet={footerLogOutlet} render={lead => ownServerLive && deploySecondary && primary ? (
+                <NewAppDeployResultFooter
+                  lead={lead}
+                  openEnvironment={{ testID: deploySecondary.testID, onPress: () => deploySecondaryRef.current?.press() }}
+                  done={{ testID: primary.testID, onPress: () => primaryRef.current?.onPress() }}
+                />
+              ) : (
                 <ModalCardFooterActions
                   lead={lead}
                   note={footerNoteForDialog}
@@ -1496,6 +1524,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
                   ))}
                   {deploySecondary ? (
                     <RoundButton testID={deploySecondary.testID} display="secondary" title={deploySecondary.title}
+                      loading={deploySecondary.loading ?? false} disabled={deploySecondary.disabled ?? false}
                       onPress={() => deploySecondaryRef.current?.press()} />
                   ) : null}
                   {primary ? (
@@ -1517,6 +1546,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       dialog,
       deploySecondary?.title,
       deploySecondary?.testID,
+      deploySecondary?.loading,
+      deploySecondary?.disabled,
+      ownServerLive,
       revealDeployAsk,
       phone,
       deployStep,
@@ -1558,9 +1590,13 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         <PluginSurfaceProjectionDemand accountScope={scope} presents="allInstallations" sections={REGISTRY_SOURCE_PROJECTION_SECTIONS}
           enabled={step === 'start' || step === 'auto'} />
         {dialog ? (
-          <PageFrame testID="newApp.body" content="sections" style={{ paddingHorizontal: flowGutter, paddingBottom: 0 }}>
-            <RoundButtonSizeScope size="normal">{body}</RoundButtonSizeScope>
-          </PageFrame>
+          // The card scrolls the body, so no ItemList starts the contained list scope here: its sections stand on the
+          // flow gutter with the fields and footer, never a section inset further in (deploy-flow-final f-b1–f-e15).
+          <ListPresentationProvider value="page" pageInsets="contained">
+            <PageFrame testID="newApp.body" content="sections" style={{ paddingHorizontal: flowGutter, paddingBottom: 0 }}>
+              <RoundButtonSizeScope size="normal">{body}</RoundButtonSizeScope>
+            </PageFrame>
+          </ListPresentationProvider>
         ) : (
           <ItemList ref={bodyScrollRef} testID="newApp.body" style={styles.list}>{body}</ItemList>
         )}
@@ -1585,6 +1621,12 @@ export const NewAppScreen = React.memo(function NewAppScreen(
                     style={phone ? styles.phoneFooterAction : undefined}
                     title={action.title} loading={action.loading ?? false} disabled={action.disabled ?? false} onPress={action.onPress} />
                 ))}
+                {deploySecondary ? (
+                  <RoundButton testID={deploySecondary.testID} size="normal" display="secondary"
+                    style={phone ? styles.phoneFooterAction : undefined}
+                    title={deploySecondary.title} loading={deploySecondary.loading ?? false} disabled={deploySecondary.disabled ?? false}
+                    onPress={deploySecondary.press} />
+                ) : null}
                 {primary ? (
                   <RoundButton
                     testID={primary.testID}

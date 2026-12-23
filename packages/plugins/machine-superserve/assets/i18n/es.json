@@ -1,0 +1,15 @@
+{
+  "plugins.machine.superserve.actions.check": "Comprobar acceso a Superserve",
+  "plugins.machine.superserve.actions.options": "Elegir plantilla de Superserve",
+  "plugins.machine.superserve.actions.acquire": "Crear entorno aislado de Superserve",
+  "plugins.machine.superserve.actions.reconcile": "Recuperar entorno aislado de Superserve",
+  "plugins.machine.superserve.actions.bootstrap": "Preparar instancia invitada de Superserve",
+  "plugins.machine.superserve.actions.inspect": "Inspeccionar entorno aislado de Superserve",
+  "plugins.machine.superserve.actions.power": "Cambiar estado de encendido en Superserve",
+  "plugins.machine.superserve.actions.destroy": "Eliminar entorno aislado de Superserve",
+  "plugins.machine.superserve.actions.prepare-build": "Generar instantánea preparada de Superserve",
+  "plugins.machine.superserve.actions.prepare-inspect": "Inspeccionar instantánea preparada de Superserve",
+  "plugins.machine.superserve.actions.prepare-destroy": "Eliminar instantánea preparada de Superserve",
+  "plugins.machine.superserve.actions.exec": "Ejecutar en la instancia invitada de Superserve",
+  "plugins.machine.superserve.actions.put-file": "Escribir un archivo en la instancia invitada de Superserve"
+}

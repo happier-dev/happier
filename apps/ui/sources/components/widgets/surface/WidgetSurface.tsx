@@ -240,14 +240,15 @@ function WidgetSurfaceBody(props: WidgetSurfaceProps): React.ReactElement {
     // admitted input, while the containing layout is reread. This is mounted
     // presentation continuity, not admission for a new body or target.
     const admitted = React.useRef<Readonly<{ scope: WidgetSurfaceRefV1; instanceId: string; body: React.ReactElement }> | null>(null);
-    const retainedBody = admitted.current?.instanceId === props.instance.id && sameStrictJsonValue(admitted.current.scope, props.scope)
+    const retainedBody = builtin && pending && admitted.current?.instanceId === props.instance.id
+        && sameStrictJsonValue(admitted.current.scope, props.scope)
         ? admitted.current.body : null;
     React.useLayoutEffect(() => {
         if (current && nativeBody) admitted.current = { scope: props.scope, instanceId: props.instance.id, body: nativeBody };
-        else if (!builtin || !pending || !retainedBody) admitted.current = null;
+        else if (!retainedBody) admitted.current = null;
     });
     if (builtin && !current) {
-        if (pending && retainedBody) return retainedBody;
+        if (retainedBody) return retainedBody;
         return <UnavailableInstalledWidget reasonKind="widget"
             unresolved={{ state: pending ? 'loading' : 'unavailable', reasonCode: 'widget_scope_unavailable' }} testID={props.testID} />;
     }
@@ -267,7 +268,9 @@ function WidgetSurfaceBody(props: WidgetSurfaceProps): React.ReactElement {
 /** One measured body box for all renderers. Reflow is presentation and never persists a size. */
 export function WidgetSurface(props: WidgetSurfaceProps): React.ReactElement {
     const inherited = useWidgetPresentation();
-    const descriptor = useWidgetInstanceDescriptor(props.scope, props.instance, props.descriptor, props.addressed, props.accountLifetime);
+    const publicProfile = isPublicProfileWidgetSurfaceV1(props.scope);
+    const presentationInstance = !inherited || publicProfile ? props.instance : null;
+    const descriptor = useWidgetInstanceDescriptor(props.scope, presentationInstance, props.descriptor, props.addressed, props.accountLifetime);
     const [width, setWidth] = React.useState<number>();
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         const measured = event.nativeEvent.layout.width;
@@ -286,20 +289,21 @@ export function WidgetSurface(props: WidgetSurfaceProps): React.ReactElement {
         ...(width !== undefined && declaredHeight !== undefined ? { geometry: { width, height: declaredHeight } } : {}) } : undefined),
         [inherited, size, footprint, width, declaredHeight]);
     // It fills the frame's body room, so a state that replaces the body can sit balanced in it.
+    const installed = props.instance.definition.kind === 'installed' ? props.instance.definition.surface : null;
     const body = <View testID={`${props.testID}.geometry`} onLayout={inherited ? undefined : onLayout} style={{ minWidth: 0, flexGrow: 1 }}>
-        {!isPublicProfileWidgetSurfaceV1(props.scope) && props.instance.definition.kind === 'installed' ? <PluginSurfaceProjectionDemand
+        {!publicProfile && props.instance.definition.kind === 'installed' ? <PluginSurfaceProjectionDemand
             pluginId={props.instance.definition.surface.pluginId} accountScope={props.appRuntime.accountLifetime?.scope ?? null}
             sections={mountedPluginUiSections(props.instance.definition.surface.pluginId)}
             enabled={props.enabled !== false && props.isCurrent?.() !== false} /> : null}
         <WidgetMachineNoticeBoundary
             testID={props.testID}
-            missingMachineReason={props.instance.definition.kind === 'installed'
-                && props.instance.definition.surface.pluginId === 'happier.triage'
-                && props.instance.definition.surface.localId === 'latest'
-                ? t('widgetGlances.triageNeedsMachineReason') : undefined}
+            onIntrinsicHeightChange={props.onIntrinsicHeightChange}
+            missingMachineReason={installed?.pluginId === 'happier.triage' && installed.localId === 'latest'
+                ? t('widgetGlances.triageNeedsMachineReason')
+                : undefined}
         >
-            {isPublicProfileWidgetSurfaceV1(props.scope) ? <PublicProfileWidgetSurface instance={props.instance} descriptor={descriptor}
-                size={props.size} testID={props.testID} /> : <WidgetSurfaceBody {...props} />}
+            {reportBodyHeight => publicProfile ? <PublicProfileWidgetSurface instance={props.instance} descriptor={descriptor}
+                size={props.size} testID={props.testID} /> : <WidgetSurfaceBody {...props} onIntrinsicHeightChange={reportBodyHeight} />}
         </WidgetMachineNoticeBoundary>
     </View>;
     return inherited ? body : <WidgetPresentationProvider value={value}>{body}</WidgetPresentationProvider>;

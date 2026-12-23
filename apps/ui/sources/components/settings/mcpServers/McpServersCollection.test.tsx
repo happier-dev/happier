@@ -147,6 +147,7 @@ const { resetRuntimeFetch, setRuntimeFetch } = await import('@/utils/system/runt
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { McpSettingsIndex } = await import('./McpSettingsIndex');
 const { McpServerCollection } = await import('./collection/McpServerCollection');
+const { CapabilityDetailHeader } = await import('@/components/capabilities/detail/CapabilityDetailHeader');
 const { McpDetectedServersScreen } = await import('./McpDetectedServersScreen');
 const { applyAcknowledgedMcpServerCatalog, getMcpServerCatalogSnapshot, resetMcpServerCatalogSnapshotsForTests } = await import('@/sync/store/settings/mcpServerCatalogSnapshot');
 const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
@@ -495,27 +496,33 @@ describe('MCP servers collection and tools', () => {
         expect(routerPushSpy).toHaveBeenCalledWith(`/machines/${encodeURIComponent(machine.id)}?serverId=${encodeURIComponent(scope.serverId)}&tab=setup&page=tools`);
     });
 
-    it('changes tool loading on the catalog row and Undo restores the acknowledged mode', async () => {
-        const server = settingsState.value.servers[0]!;
-        settingsState.value = { ...settingsState.value, servers: [{ ...server,
-            toolsSnapshot: { checkedAt: 1, machineId: machine.id, tools: [{ name: 'inspect', tokens: 2500 }] },
-        }] };
+    it('updates the Settings header and savings when a 25-tool server switches loading, then restores the cost on Undo', async () => {
+        const scope = storage.getState().settingsScope!;
+        const server = { ...settingsState.value.servers[0]!,
+            toolsSnapshot: { checkedAt: 1, machineId: machine.id, tools: Array.from({ length: 25 }, (_, index) => ({
+                name: `tool_${index}`, tokens: index === 0 ? 39 : 40,
+            })) },
+        };
+        settingsState.value = { ...settingsState.value, servers: [server] };
         await refreshCatalogFixture();
-        const hook = await renderHook(({ id }: { id: string | null }) => useMcpServerTools(id, catalogRevision), {
-            initialProps: { id: null },
-        });
-        expect(hook.getCurrent().settledTokensPerTurn).toBeNull();
-        await hook.rerender({ id: server.id });
-        await vi.waitFor(() => expect(hook.getCurrent().settledTokensPerTurn).toBe(2500));
+        const screen = await renderSettingsView(<McpServerDetailPage server={server} draftServer={server}
+            catalogRevision={catalogRevision} secrets={[]} secretAvailability={{ resolveReference: ref => resolveSavedSecretReference(scope, [], ref) }}
+            scope={scope} onCommitConfiguration={() => {}} configurationSaveState="idle" onRemove={() => {}}
+            approvalNotice={null} onDuplicate={() => {}} onChangeServer={() => {}} />);
+        const tools = () => screen.findByType(McpServerWhereAndTools).props.detail.tools;
+        const headerCost = () => screen.findByType(CapabilityDetailHeader).props.facts.cost?.tokensPerTurn;
+        await vi.waitFor(() => expect(headerCost()).toBe(999));
         const writesBefore = catalogWrites.length;
-        await act(async () => { expect(await hook.getCurrent().setLoading('on_demand')).toBeNull(); });
+        await act(async () => { expect(await tools().setLoading('on_demand')).toBeNull(); });
         expect(settingsState.value.servers[0]!.tools?.loading).toBe('on_demand');
-        expect(hook.getCurrent().loading).toBe('on_demand');
-        expect(hook.getCurrent().settledTokensPerTurn).toBe(2500);
+        expect(headerCost()).toBe(0);
+        expect(tools().list?.savedPromptTokens).toBe(999);
+        expect(screen.getTextContent()).toContain('capabilities.mcp.tools.loading.onDemandDetail');
         expect(catalogWrites).toHaveLength(writesBefore + 1);
         expect(accountSettingsWrites).toHaveLength(0);
         await act(async () => { readPresentationNotice()!.undo!.run(); });
         await vi.waitFor(() => expect(settingsState.value.servers[0]!.tools?.loading).toBe('every_turn'));
+        expect(headerCost()).toBe(999);
         expect(accountSettingsWrites).toHaveLength(0);
     });
 

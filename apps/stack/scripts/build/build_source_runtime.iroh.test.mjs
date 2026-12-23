@@ -1,3 +1,4 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { cp, mkdir, readFile, writeFile, chmod } from 'node:fs/promises';
@@ -59,8 +60,12 @@ test('source runtimes retain their captured Iroh addon and change identity with 
     const marker = fs.readFileSync(path.join(root, 'rust/happier-iroh-core/src/lib.rs'), 'utf8').match(/"([AB])"/)[1];
     const target = args[args.indexOf('--target') + 1];
     const output = path.join(process.env.CARGO_TARGET_DIR, target, args.includes('--release') ? 'release' : 'debug');
-    fs.appendFileSync(path.join(__dirname, 'targets.jsonl'), JSON.stringify(process.env.CARGO_TARGET_DIR) + '\\n');
     fs.mkdirSync(output, {recursive:true});
+    if (args.includes('--bin')) {
+      fs.writeFileSync(path.join(output, args[args.indexOf('--bin') + 1]), 'holder', { mode: 0o755 });
+      process.exit(0);
+    }
+    fs.appendFileSync(path.join(__dirname, 'targets.jsonl'), JSON.stringify(process.env.CARGO_TARGET_DIR) + '\\n');
     const c = path.join(output, 'addon.c');
     fs.writeFileSync(c, 'typedef void* V; typedef int S; extern S napi_create_string_utf8(V,const char*,unsigned long,V*); extern S napi_create_function(V,const char*,unsigned long,V(*)(V,V),void*,V*); extern S napi_set_named_property(V,V,const char*,V); static V marker(V e,V i){V v;napi_create_string_utf8(e,"'+marker+'",1,&v);return v;} V napi_register_module_v1(V e,V exports){V f;' +
       ${JSON.stringify(names)}.map(name => 'napi_create_function(e,"'+name+'",'+name.length+',marker,0,&f);napi_set_named_property(e,exports,"'+name+'",f);').join('') + 'return exports;}');

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, resolveHappierIconBesideLabelPx } from '@happier-dev/plugin-ui/presentation';
 import { useUnistyles } from 'react-native-unistyles';
 import { ACCOUNT_SETTING_DEFINITIONS, SessionListIdentityDisplaySchema, type SessionListIdentityDisplay } from '@happier-dev/protocol/account/settings/accountSettings';
 
@@ -21,6 +21,7 @@ import type { WorkspaceFavicon } from '@/sync/ops/workspaceFavicon';
 
 import { SessionAgentCatalogIdentityIcon } from '../presentation/SessionAgentCatalogIdentityIcon';
 import { Icon } from '@/components/ui/icons/Icon';
+import { IconLabelScaleProvider, useIconLabelScale } from '@/components/ui/icons/iconLabelScale';
 import { t } from '@/text';
 import { resolveSessionListProjectMarkBadgeGeometry, SessionListMarkBadge, SessionListProjectMark } from './SessionListProjectMark';
 
@@ -53,11 +54,7 @@ export function readSessionListIdentityFacts(
     return { agentId: agentId ?? null, machineId: typeof machineId === 'string' ? machineId : null };
 }
 
-/**
- * Canonical leading identity used by Session-list-shaped rows.
- * Consumers choose geometry, while avatar-vs-Agent-logo semantics stay here.
- */
-export const SessionListIdentity = React.memo(function SessionListIdentity(props: Readonly<{
+type SessionListIdentityProps = Readonly<{
     session: Session | SessionListRenderableSession;
     presentationSource?: SessionListPresentationSource;
     /** A resolved row mark (`project`/`projectWithAgent` come from the list's row context). */
@@ -76,7 +73,19 @@ export const SessionListIdentity = React.memo(function SessionListIdentity(props
     /** A Bot row's `botActivity`, when the surface already decided it; the face shows it in its mouth. */
     botActivity?: BotActivity;
     testID?: string;
-}>) {
+}>;
+
+/**
+ * Canonical leading identity used by Session-list-shaped rows.
+ * Consumers choose geometry, while avatar-vs-Agent-logo semantics stay here. The mark stands beside the row's
+ * title, so in a row whose text has grown it grows too, badges included, once.
+ */
+export const SessionListIdentity = React.memo(function SessionListIdentity(props: SessionListIdentityProps) {
+    const agentLogoSize = resolveHappierIconBesideLabelPx(props.agentLogoSize, useIconLabelScale());
+    return <IconLabelScaleProvider value={1}><SessionListIdentityMark {...props} agentLogoSize={agentLogoSize} /></IconLabelScaleProvider>;
+});
+
+function SessionListIdentityMark(props: SessionListIdentityProps) {
     const { theme } = useUnistyles();
     if (props.display === 'none') return null;
     const source = props.presentationSource;
@@ -157,4 +166,4 @@ export const SessionListIdentity = React.memo(function SessionListIdentity(props
         />,
         props.agentLogoSize, 'bottomRight',
     );
-});
+}

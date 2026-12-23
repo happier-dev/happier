@@ -91,6 +91,12 @@ const declaration: Extract<VoiceProviderContribution, { kind: 'conversation' }> 
     schemaVersion: 1,
     fields: [...OPENAI_REALTIME_VOICE_ENGINE_FIELDS],
     privacyDisclosure: 'Happier Voice sends audio and conversation content to the Happier voice bridge and its speech and model providers. Those providers can process the content outside Happier’s end-to-end encryption. Enabled Voice context, tool definitions, and tool results may also be shared with these processors.',
+    // The privacy path names where audio goes from these facts; without them it reads as staying on the device.
+    privacyFacts: {
+      audioDestination: { key: 'settingsVoice.pages.dictation.hostedTitle', fallback: 'Happier Voice' },
+      processor: { key: 'settingsVoice.pages.dictation.hostedTitle', fallback: 'Happier Voice' },
+      retention: { key: 'settingsVoice.pages.privacy.servicePolicy', fallback: 'Follows your service account settings and terms.' },
+    },
   },
 };
 

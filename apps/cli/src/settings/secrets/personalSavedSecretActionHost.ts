@@ -4,8 +4,9 @@ import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/prot
 import { formatSharedSavedSecretRefV1, projectSavedSecretUsedByV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { prepareSavedSecretResourceUpdateContentV1, sealSavedSecretResourceStoredContentV1, type SavedSecretExternalSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema, SharedSavedSecretPromoteOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { listAccountSettingsSavedSecretReferences } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { hasLegacySavedSecretSourceV1, listAccountSettingsSavedSecretReferences, listRemainingLegacySavedSecretsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { PluginSecretSourceStoreResultV1Schema, type PluginSecretSourceListResultV1, type PluginSecretSourceStoreResultV1 } from '@happier-dev/protocol/plugins/contributions/public-types';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { StoredCredentials } from '@/persistence';
@@ -46,8 +47,8 @@ type OwnedSavedSecretOperation = Readonly<{
     accountId: string;
     scopeKey: string;
     assertCurrent(): Promise<void>;
-    read(secretIds?: readonly string[]): Promise<readonly SavedSecretCatalogResourceInputV1[]>;
-    findOwned(secretId: string, expected?: number, resources?: readonly SavedSecretCatalogResourceInputV1[]): Promise<SavedSecretCatalogResourceInputV1>;
+    read(secretIds?: readonly string[], predecessor?: 'exclude'): Promise<readonly SavedSecretCatalogResourceInputV1[]>;
+    findOwned(secretId: string, expected?: number): Promise<SavedSecretCatalogResourceInputV1>;
     materializer(): SavedSecretMaterializerV1;
 }>;
 function assertMutationSucceeded(result: unknown): unknown {
@@ -71,17 +72,17 @@ async function withOwnedSavedSecretOperation<T>(params: CliOwnedSavedSecretOpera
                 : getActiveAccountSettingsSnapshotLifetimeToken() !== lifetime || getActiveAccountSettingsSnapshot()?.scopeKey !== scopeKey) refusal('account_changed');
             if (params.isCredentialCurrent && !await params.isCredentialCurrent()) refusal('account_changed');
         };
-        const read = async (secretIds?: readonly string[]) => {
+        const read = async (secretIds?: readonly string[], predecessor?: 'exclude') => {
             await assertCurrent();
             const snapshot = await readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey,
                 ...(secretIds ? { references: secretIds.map(secretId => ({ ref: formatSharedSavedSecretRefV1(secretId), required: false })) }
                     : { refreshCatalog: true }),
-                operationContext: params.operationContext, signal });
+                predecessor, operationContext: params.operationContext, signal });
             await assertCurrent();
             return snapshot.savedSecretResources ?? [];
         };
-        const findOwned = async (secretId: string, expected?: number, resources?: readonly SavedSecretCatalogResourceInputV1[]) => {
-            const resource = (resources ?? await read([secretId])).find(resource => resource.resourceId === secretId);
+        const findOwned = async (secretId: string, expected?: number) => {
+            const resource = (await read([secretId], 'exclude')).find(resource => resource.resourceId === secretId);
             if (!resource || resource.ownerAccountId !== accountId || resource.relationship === 'recipient') refusal('not_found');
             if (expected !== undefined && resource.revision !== expected) refusal('revision_conflict');
             return resource;
@@ -98,11 +99,13 @@ export type OwnedSavedSecretUpdateForOperationInput = CliOwnedSavedSecretOperati
     resourceId: string; expectedRevision?: number; nextName?: string; nextValue?: string; nextSource?: SavedSecretExternalSourceV1; signal?: AbortSignal;
     executeMutation?(input: SharedSavedSecretUpdateInputV1): Promise<unknown>;
 }>;
+type CliAccountContentStorageContext = Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>;
 /** The owner-only update content for one resource, sealed against its current mode and revision but not sent. */
 async function prepareOwnedSavedSecretResourceUpdate(owner: OwnedSavedSecretOperation, resource: SavedSecretCatalogResourceInputV1,
-    input: OwnedSavedSecretUpdateForOperationInput): Promise<Readonly<{ update: SharedSavedSecretUpdateInputV1; convertingToE2ee: boolean }>> {
+    input: OwnedSavedSecretUpdateForOperationInput,
+    resolvedStorage?: CliAccountContentStorageContext): Promise<Readonly<{ update: SharedSavedSecretUpdateInputV1; convertingToE2ee: boolean }>> {
     const { accountId, assertCurrent } = owner;
-    const storage = await resolveCliAccountContentStorageContext({ credentials: input.credentials, signal: input.signal });
+    const storage = resolvedStorage ?? await resolveCliAccountContentStorageContext({ credentials: input.credentials, signal: input.signal });
     const prepared = prepareSavedSecretResourceUpdateContentV1({ resourceId: resource.resourceId,
         resourceMode: resource.encryptionMode, accountMode: storage.mode, storedContent: resource.storedContent,
         resourceDataKey: resource.resourceDataKey, nextName: input.nextName, nextValue: input.nextValue, nextSource: input.nextSource });
@@ -161,12 +164,28 @@ export function prepareOwnedSavedSecretCredentialRotationsForOperation(input: Cl
     secrets: readonly Readonly<{ resourceId: string; value: string }>[]; signal?: AbortSignal;
 }>): Promise<Readonly<{ status: 'prepared'; updates: readonly SharedSavedSecretUpdateInputV1[] }>> {
     return withOwnedSavedSecretOperation(input, input.signal, async owner => {
-        const updates: SharedSavedSecretUpdateInputV1[] = [];
-        for (const secret of input.secrets) {
-            const resource = await owner.findOwned(secret.resourceId);
-            updates.push((await prepareOwnedSavedSecretResourceUpdate(owner, resource, { ...input, resourceId: secret.resourceId,
-                nextValue: secret.value })).update);
+        if (input.secrets.length === 0) {
+            return { status: 'prepared', updates: [] };
         }
+        const uniqueResourceIds = [...new Set(input.secrets.map(secret => secret.resourceId))];
+        const resources = await owner.read(uniqueResourceIds, 'exclude');
+        const resourcesById = new Map<string, SavedSecretCatalogResourceInputV1>();
+        for (const resource of resources) {
+            if (!resourcesById.has(resource.resourceId)) {
+                resourcesById.set(resource.resourceId, resource);
+            }
+        }
+        const ownedEntries = input.secrets.map(secret => {
+            const resource = resourcesById.get(secret.resourceId);
+            if (!resource || resource.ownerAccountId !== owner.accountId || resource.relationship === 'recipient') {
+                refusal('not_found');
+            }
+            return { secret, resource };
+        });
+        const storage = await resolveCliAccountContentStorageContext({ credentials: input.credentials, signal: input.signal });
+        const updates = await Promise.all(ownedEntries.map(async ({ secret, resource }) =>
+            (await prepareOwnedSavedSecretResourceUpdate(owner, resource, { ...input, resourceId: secret.resourceId,
+                nextValue: secret.value }, storage)).update));
         return { status: 'prepared', updates };
     });
 }
@@ -302,6 +321,16 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 }
             },
             sources: () => params.operationContext?.secretSources?.list() ?? [],
+            settleOlder: async () => {
+                await assertCurrent();
+                const readSettings = () => (params.operationContext ? params.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot())?.rawSettings ?? {};
+                if (!hasLegacySavedSecretSourceV1(readSettings())) return [];
+                if (!isPresentUserHostInvocation(context)) return listRemainingLegacySavedSecretsV1(readSettings());
+                const { importLegacySavedSecretsForOperation } = await import('./hydrateSavedSecretCatalog');
+                const imported = await importLegacySavedSecretsForOperation({ expectedScopeKey: scopeKey, refreshCatalog: true,
+                    operationContext: params.operationContext, signal: context.signal });
+                return listRemainingLegacySavedSecretsV1(readSettings(), imported.status === 'complete' ? imported.unreadable : undefined);
+            },
             list: async () => {
                 const resources = await read();
                 const reader = materializer();

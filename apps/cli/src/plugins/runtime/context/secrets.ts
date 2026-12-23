@@ -13,6 +13,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { SecretsService, SharedSecretAudience, SharedSecretSaveInput, SharedSecretSaveResult } from '@happier-dev/plugin-sdk/secrets';
 
 import type { PluginStorePaths } from '@/plugins/store/paths';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 
@@ -464,6 +465,7 @@ export type PluginSecretCustodyResolver = (input: Readonly<{
     declaration: DeclaredPluginSecret | Readonly<{ custody: 'account' }>;
     /** Invocation lifetime for custody bindings that must release observers. */
     signal?: AbortSignal;
+    operationContext?: SavedSecretOperationContextV1;
 }>) => PluginSecretCustody | null;
 
 /**
@@ -627,6 +629,9 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
     /** Exact host-admitted managed data-role reader; no SDK selector is exposed. */
     readDataRole?: NonNullable<SecretsService['readDataRole']>;
     sharedSaveAdmission?: PluginSharedSaveAdmission;
+    requesterAccount?: SavedSecretOperationContextV1;
+    /** Another person's request without their own custody never reads the installed Account's Secrets. */
+    requesterSavedSecretCustodyWithheld?: true;
 }>): SecretsService {
     const declarations = new Map<string, DeclaredPluginSecret>();
     for (const declaration of params.declarations) {
@@ -654,10 +659,11 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
     // service must not begin under one Account and resolve a different Account
     // after a switch before its first secret operation. Daemon custody remains
     // lazy so an unused declaration cannot initialize device-local storage.
-    const accountCustody = params.resolveCustody({
+    const accountCustody = params.requesterSavedSecretCustodyWithheld ? null : params.resolveCustody({
         pluginId: params.pluginId,
         declaration: { custody: 'account' },
         signal: params.signal,
+        ...(params.requesterAccount ? { operationContext: params.requesterAccount } : {}),
     }) ?? null;
     const readDataRole = params.readDataRole;
 
@@ -672,9 +678,18 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
         return declarations.get(normalizedId) ?? Object.freeze({ id: normalizedId, custody: 'account' });
     }
 
-    function readInvocationCustody(declaration: DeclaredPluginSecret): PluginSecretCustody | null {
+    async function readAccountCustody(signal?: AbortSignal): Promise<PluginSecretCustody | null> {
+        if (params.requesterSavedSecretCustodyWithheld) {
+            throw stableSecretError('client_required', 'Saved Secret requester custody is unavailable');
+        }
+        if (accountCustody) await params.requesterAccount?.prepareSettings?.(signal ?? params.signal);
+        assertCurrent(signal);
+        return accountCustody;
+    }
+
+    async function readInvocationCustody(declaration: DeclaredPluginSecret, signal?: AbortSignal): Promise<PluginSecretCustody | null> {
         if (declaration.custody === 'account') {
-            return accountCustody;
+            return await readAccountCustody(signal);
         }
         return params.resolveCustody({
             pluginId: params.pluginId,
@@ -683,8 +698,8 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
         }) ?? null;
     }
 
-    function requireInvocationCustody(declaration: DeclaredPluginSecret): PluginSecretCustody {
-        const custody = readInvocationCustody(declaration);
+    async function requireInvocationCustody(declaration: DeclaredPluginSecret, signal?: AbortSignal): Promise<PluginSecretCustody> {
+        const custody = await readInvocationCustody(declaration, signal);
         if (!custody) {
             throw stableSecretError(
                 'plugin_secret_custody_unavailable',
@@ -733,10 +748,11 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
             : {}),
         async readSavedSecret(ref: string, options?: { resourceRevision?: number; signal?: AbortSignal }) {
             assertCurrent(options?.signal);
-            if (!accountCustody?.readSavedSecret) {
+            const custody = await readAccountCustody(options?.signal);
+            if (!custody?.readSavedSecret) {
                 throw stableSecretError('plugin_secret_custody_unavailable', 'Account Saved Secret custody is unavailable');
             }
-            const value = await accountCustody.readSavedSecret({ ref,
+            const value = await custody.readSavedSecret({ ref,
                 ...(options?.resourceRevision === undefined ? {} : { resourceRevision: options.resourceRevision }),
                 signal: options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal,
             });
@@ -752,12 +768,13 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
                 throw stableSecretError('plugin_secret_save_not_admitted', 'Shared save is not admitted for this id');
             }
             admission.assertCurrent();
-            if (!accountCustody?.saveShared) throw stableSecretError('plugin_secret_custody_unavailable', 'Shared save custody is unavailable');
+            const custody = await readAccountCustody(options?.signal);
+            if (!custody?.saveShared) throw stableSecretError('plugin_secret_custody_unavailable', 'Shared save custody is unavailable');
             const bytes = new Uint8Array(input.bytes);
             try {
                 const value = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
                 params.registerRawForRedaction(value);
-                return await accountCustody.saveShared({ secretId, input: { ...input, bytes }, admission,
+                return await custody.saveShared({ secretId, input: { ...input, bytes }, admission,
                     signal: options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal,
                     assertCurrent() { assertCurrent(options?.signal); admission.assertCurrent(); },
                 });
@@ -775,7 +792,7 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
             if (requiresManagedServiceOrigin(declaration)) {
                 return unavailableOriginBoundStatus();
             }
-            const custody = readInvocationCustody(declaration);
+            const custody = await readInvocationCustody(declaration);
             if (!custody) {
                 return Object.freeze({
                     state: 'unavailable' as const,
@@ -790,7 +807,8 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
             assertCurrent(options?.signal);
             const declaration = resolveDeclaration(id);
             rejectSdkUnscopedAccess(declaration);
-            const resolved = await requireInvocationCustody(declaration).get(declaration.id, {
+            const custody = await requireInvocationCustody(declaration, options?.signal);
+            const resolved = await custody.get(declaration.id, {
                 ...(options?.sourceKind ? { sourceKind: options.sourceKind } : {}),
                 signal: options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal,
             });
@@ -805,7 +823,8 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
             assertCurrent(options?.signal);
             const declaration = resolveDeclaration(id);
             rejectSdkUnscopedAccess(declaration);
-            const result = await requireInvocationCustody(declaration).set({
+            const custody = await requireInvocationCustody(declaration, options?.signal);
+            const result = await custody.set({
                 secretId: declaration.id,
                 ...(options?.expectedRevision ? { expectedRevision: options.expectedRevision } : {}),
                 value,
@@ -818,7 +837,8 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
             assertCurrent(options?.signal);
             const declaration = resolveDeclaration(id);
             rejectSdkUnscopedAccess(declaration);
-            const result = await requireInvocationCustody(declaration).delete({
+            const custody = await requireInvocationCustody(declaration, options?.signal);
+            const result = await custody.delete({
                 secretId: declaration.id,
                 ...(options?.expectedRevision ? { expectedRevision: options.expectedRevision } : {}),
                 signal: options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal,
@@ -838,6 +858,8 @@ export type StableDeclaredPluginSecretsHost = Readonly<{
         /** Exact host-admitted managed data-role reader; never plugin-selected. */
         readDataRole?: NonNullable<SecretsService['readDataRole']>;
         sharedSaveAdmission?: PluginSharedSaveAdmission;
+        requesterAccount?: SavedSecretOperationContextV1;
+        requesterSavedSecretCustodyWithheld?: true;
     }>): SecretsService | null;
     /**
      * Secret-native daemon administration. This does not materialize a
@@ -888,6 +910,8 @@ export function createStableDeclaredPluginSecretsHost(params: Readonly<{
         registerRawForRedaction(value: string): void;
         readDataRole?: NonNullable<SecretsService['readDataRole']>;
         sharedSaveAdmission?: PluginSharedSaveAdmission;
+        requesterAccount?: SavedSecretOperationContextV1;
+        requesterSavedSecretCustodyWithheld?: true;
     }>): SecretsService => {
         return createDeclaredPluginSecretsService({
             pluginId: input.pluginId,
@@ -898,6 +922,8 @@ export function createStableDeclaredPluginSecretsHost(params: Readonly<{
             registerRawForRedaction: input.registerRawForRedaction,
             ...(input.readDataRole ? { readDataRole: input.readDataRole } : {}),
             ...(input.sharedSaveAdmission ? { sharedSaveAdmission: input.sharedSaveAdmission } : {}),
+            ...(input.requesterAccount ? { requesterAccount: input.requesterAccount } : {}),
+            ...(input.requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
         });
     };
     const bindDaemonPluginSecretAdministrationPort = (input: Readonly<{

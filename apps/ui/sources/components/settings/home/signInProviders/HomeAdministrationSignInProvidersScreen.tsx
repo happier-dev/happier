@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { HomeIdentityDeploymentServicesV1, HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeIdentityDeploymentServicesV1 } from '@happier-dev/protocol/home/governance';
 
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -10,10 +10,14 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useHomeSettings, type HomeSettingsRead } from '@/hooks/home/useHomeSettings';
+import type { HomeSettingsRead } from '@/hooks/home/useHomeSettings';
+import { useHomeSettingsWithCompanion } from '@/hooks/home/useHomeSettingsWithCompanion';
+import { useHomeSettings } from '@/hooks/home/useHomeSettings';
+import { homeReachabilityRead } from '@/sync/engine/home/governance/homeAdministrationReads';
 import { t } from '@/text';
 
 import { HomeAdministrationSection } from '../governance/HomeAdministrationSection';
+import { HomeSettingsDraftBoundary } from '../governance/HomeSettingsDraftBoundary';
 import type { HomeAdministrationContext } from '../governance/homeAdministrationContext';
 import {
     homeManagedGitHubAppCreatePath,
@@ -21,19 +25,18 @@ import {
     ManagedGitHubAppsSection,
 } from '../githubApps/ManagedGitHubAppsSection';
 import { HomeIdentityProvidersCollection } from '../identity/HomeIdentityProvidersCollection';
-import { HomeRestartNowBanner, useHomeServerRelease } from '../runtime/HomeRuntimeSections';
-import { useHomeRuntimeExecutor } from '../runtime/homeRuntimeExecutor';
 import { homeSettingIgnoredReasonLabel } from '../governance/homeServerSettingLabels';
 import { homeSettingTitle } from '../governance/homeServerSettingsRows';
 import { homeFeatureKeyHref } from '../governance/homeFeatureSettings';
-import { homePendingRestartSummary } from '../governance/HomeSettingRowState';
-import { useHomeSettingsWrite } from '../governance/useHomeSettingsWrite';
 import {
     HomePrivateEndpointsSection,
     HomeTeamSignInRulesSection,
     PRIVATE_NETWORK_CEILING_KEY,
 } from './HomeSignInProviderPolicySections';
 import { HomeSignInPlatformsSection } from './HomeSignInPlatformsSection';
+import { SignInProvidersRestartBanner } from './SignInProvidersRestartBanner';
+import { useHomeCertificateDraft, useHomeCertificateDraftStore } from './certificate/homeCertificateDraft';
+import { HomeCertificateReachContext, useHomeCertificateReachOf } from './certificate/homeCertificateReach';
 import { homeSignInPlatformHref, selectHomeSignInPlatforms } from './homeSignInPlatforms';
 import { HOME_SIGN_IN_PROVIDERS_SETTINGS } from './homeSignInProvidersSettings';
 
@@ -62,51 +65,6 @@ const DeploymentIdentityRows = React.memo(function DeploymentIdentityRows(props:
 });
 
 /**
- * One "n changes apply after restart" for the whole Home (lab `hcSignin-RS`): it counts every
- * page's pending values, so a WorkOS key and a port are restarted for once.
- */
-const SignInProvidersRestartBanner = React.memo(function SignInProvidersRestartBanner(props: Readonly<{
-    context: HomeAdministrationContext;
-    home: HomeSettingsRead;
-}>) {
-    const pending = React.useMemo(() => props.home.settings?.entries.filter((entry) => entry.applied?.pending === true) ?? [], [props.home.settings]);
-    return pending.length > 0 ? <SignInProvidersPendingRestartBanner {...props} pending={pending} /> : null;
-});
-
-/** Executor/catalog observation belongs only to the pending-restart surface, as on Overview. */
-const SignInProvidersPendingRestartBanner = React.memo(function SignInProvidersPendingRestartBanner(props: Readonly<{
-    context: HomeAdministrationContext;
-    home: HomeSettingsRead;
-    pending: readonly HomeSettingEntryV1[];
-}>) {
-    const { context, home, pending } = props;
-    const release = useHomeServerRelease(context.scope.serverId, context.projection.capabilities.viewAdministration);
-    const executor = useHomeRuntimeExecutor(context.scope.serverId, release.flavor);
-    const [discarding, setDiscarding] = React.useState(false);
-    const { write } = useHomeSettingsWrite({ context, home, onFieldError: IGNORE_FIELD_ERROR });
-    const discard = React.useCallback(async () => {
-        setDiscarding(true);
-        try {
-            await write({ key: null, values: {}, discardPendingRestart: true });
-        } finally {
-            setDiscarding(false);
-        }
-    }, [write]);
-    return (
-        <HomeRestartNowBanner
-            context={context}
-            executor={executor}
-            pendingCount={pending.length}
-            pendingSummary={homePendingRestartSummary(pending)}
-            discard={{ onPress: () => { void discard(); }, loading: discarding }}
-            onRestarted={home.reload}
-        />
-    );
-});
-
-const IGNORE_FIELD_ERROR = () => undefined;
-
-/**
  * A sign-in key the last start could not use is said at the top of the page, with the way to the
  * row that fixes it (lab `hcSignin-RI`). The row itself carries the same fact in rose.
  */
@@ -118,7 +76,7 @@ const SignInIgnoredBanner = React.memo(function SignInIgnoredBanner(props: Reado
     const settings = props.home.settings;
     const ignored = React.useMemo(() => {
         for (const platform of settings ? selectHomeSignInPlatforms(settings) : []) {
-            if (platform.state.kind === 'ignored') return { id: platform.id, entry: platform.state.entry };
+            if (platform.id !== 'certificate' && platform.state.kind === 'ignored') return { id: platform.id, entry: platform.state.entry };
         }
         return null;
     }, [settings]);
@@ -141,6 +99,25 @@ const SignInIgnoredBanner = React.memo(function SignInIgnoredBanner(props: Reado
     );
 });
 
+function SignInPlatformsWithGatewayReach(props: Readonly<{
+    context: HomeAdministrationContext;
+    home: HomeSettingsRead;
+}>) {
+    const { context, home } = props;
+    const certificateDraft = useHomeCertificateDraftStore(context.scope);
+    const gatewayOpen = useHomeCertificateDraft(certificateDraft, (state) => state.open === 'gateway');
+    // The page's own settings read, with reachability only while Your gateway is open. It is asked for here so
+    // opening that setting does not render the page's other sections.
+    const reach = useHomeCertificateReachOf(useHomeSettingsWithCompanion(
+        context.scope, context.projection.capabilities.viewAdministration, gatewayOpen ? homeReachabilityRead : null,
+    ));
+    return (
+        <HomeCertificateReachContext.Provider value={reach}>
+            <HomeSignInPlatformsSection context={context} home={home} />
+        </HomeCertificateReachContext.Provider>
+    );
+}
+
 const SignInProvidersContent = React.memo(function SignInProvidersContent(props: Readonly<{
     context: HomeAdministrationContext;
 }>) {
@@ -159,7 +136,7 @@ const SignInProvidersContent = React.memo(function SignInProvidersContent(props:
         <>
             <SignInIgnoredBanner serverId={context.scope.serverId} home={home} />
             <SignInProvidersRestartBanner context={context} home={home} />
-            <HomeSignInPlatformsSection context={context} home={home} />
+            <SignInPlatformsWithGatewayReach context={context} home={home} />
             {/* Company sign-in is one collection: the Home's OIDC providers, then what the deployment
                 declares. A Home-level WorkOS connection (AM-13, lab `hcSignin-RH`) is one more row of
                 this same collection and one more entry of its "+", inside the section below. */}
@@ -198,7 +175,11 @@ export const HomeAdministrationSignInProvidersScreen = React.memo(function HomeA
             title={t('homeGovernance.signInProviders.title')}
             description={t('homeGovernance.signInProviders.description')}
         >
-            {(context) => <SignInProvidersContent context={context} />}
+            {(context) => (
+                <HomeSettingsDraftBoundary tag="HomeAdministrationSignInProvidersScreen.beforeRemove">
+                    <SignInProvidersContent context={context} />
+                </HomeSettingsDraftBoundary>
+            )}
         </HomeAdministrationSection>
     );
 });

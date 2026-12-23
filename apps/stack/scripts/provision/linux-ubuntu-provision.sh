@@ -29,7 +29,9 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  ./linux-ubuntu-provision.sh [--profile=happier|installer|bare|qa|toolchain|bun|resources]
+  ./linux-ubuntu-provision.sh [--profile=happier|installer|bare|qa|toolchain|bun|resources] [--controller]
+
+Run --controller as the Happier worker account with sudo, using happier or resources.
 
 Examples:
   ./linux-ubuntu-provision.sh --profile=happier
@@ -37,10 +39,12 @@ Examples:
   ./linux-ubuntu-provision.sh --profile=bare
   ./linux-ubuntu-provision.sh --profile=toolchain
   ./linux-ubuntu-provision.sh --profile=bun
+  ./linux-ubuntu-provision.sh --profile=resources --controller
 EOF
 }
 
 PROFILE="happier"
+CONTROLLER=false
 for arg in "$@"; do
   case "$arg" in
     -h|--help)
@@ -49,6 +53,9 @@ for arg in "$@"; do
       ;;
     --profile=*)
       PROFILE="${arg#--profile=}"
+      ;;
+    --controller)
+      CONTROLLER=true
       ;;
     *)
       echo "[provision] unknown argument: ${arg}" >&2
@@ -112,6 +119,18 @@ case "${PROFILE}" in
     exit 2
     ;;
 esac
+
+if [[ "$CONTROLLER" == true ]]; then
+  if [[ "$PROFILE" != happier && "$PROFILE" != resources ]]; then
+    echo '[provision] --controller requires the happier or resources profile' >&2
+    exit 2
+  fi
+  CONTROLLER_WORKER_UID=$(id -u)
+  if [[ "$CONTROLLER_WORKER_UID" == 0 ]]; then
+    echo '[provision] run --controller as the Happier worker account with sudo' >&2
+    exit 2
+  fi
+fi
 
 if [[ "${PROFILE}" == "bare" ]]; then
   say "profile=bare (no changes)"
@@ -185,10 +204,8 @@ Description=Happier session jobs
 [Slice]
 CPUWeight=50
 IOWeight=50
-# Reclaim and throttle disposable session work before it can starve the guest
-# OS and the protected Happier control plane. This is deliberately soft: jobs
-# can exceed it under pressure and are never OOM-killed by this policy.
-MemoryHigh=80%
+# Worker admission uses live host memory and the measured job peak.
+# A static throttle here could slow jobs that admission already accepted.
 EOF
   chmod 0644 "${unit_dir}/happier-jobs.slice"
 
@@ -196,6 +213,12 @@ EOF
   # remain durable and systemd will discover them when the manager is active.
   if require_cmd systemctl; then
     systemctl --user daemon-reload >/dev/null 2>&1 || true
+  fi
+
+  if [[ "$CONTROLLER" == true ]]; then
+    # Persist the worker account's share in the system manager as well as
+    # the jobs share above in its user manager.
+    as_root systemctl set-property "user-${CONTROLLER_WORKER_UID}.slice" CPUWeight=50 IOWeight=50
   fi
 }
 
@@ -321,6 +344,9 @@ as_root apt-get install -y --no-install-recommends \
   bubblewrap \
   build-essential \
   golang-go \
+  libgstreamer1.0-dev \
+  libgstreamer-plugins-base1.0-dev \
+  libx11-dev \
   python3
 
 say "provisioning user systemd resource slices"

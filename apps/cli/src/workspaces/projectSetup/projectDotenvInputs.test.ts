@@ -68,8 +68,9 @@ describe('private Project dotenv inputs', () => {
 
     it('reports read dotenv files even when none supplied the declared database address', async () => {
         const workspace = await fixture({ '.env.local': '# EMPTY\nPRIVATE=never-returned\n', '.env.example': 'DATABASE_URL=example\n' });
-        const result = await readProjectDotenvEnvironment({ root: workspace.rootPath, declaredNames: ['DATABASE_URL'] });
-        expect(result).toMatchObject({ kind: 'ready', filesRead: ['.env.local'], environment: {}, sources: [] });
+        const result = await createProjectDotenvPreparation(workspace.rootPath).readAvailable(['DATABASE_URL']);
+        expect(result).toMatchObject({ filesRead: ['.env.local'], environment: {}, sources: [],
+            discovery: { kind: 'checked', missingFiles: ['.env', '.env.development', '.env.development.local'] } });
         expect(JSON.stringify(result)).not.toContain('never-returned');
     });
 
@@ -79,8 +80,9 @@ describe('private Project dotenv inputs', () => {
         const reads = vi.fn((path: string) => source.readFile(path));
         const paths = vi.fn((path: string) => source.realpath(path));
         const result = await runWithWorkspaceSource({ ...source, readFile: reads, realpath: paths }, () =>
-            readProjectDotenvEnvironment({ root: workspace.rootPath, declaredNames: [], originalEnvironment: { UPSTREAM: 'preserved' } }));
-        expect(result).toEqual({ kind: 'ready', environment: {}, originalEnvironment: { UPSTREAM: 'preserved' }, sources: [], filesRead: [] });
+            createProjectDotenvPreparation(workspace.rootPath, { UPSTREAM: 'preserved' }).readAvailable([]));
+        expect(result).toEqual({ environment: {}, originalEnvironment: { UPSTREAM: 'preserved' }, sources: [], filesRead: [],
+            discovery: { kind: 'skipped', reason: 'no_declared_config' } });
         expect(reads).not.toHaveBeenCalled();
         expect(paths).not.toHaveBeenCalled();
     });

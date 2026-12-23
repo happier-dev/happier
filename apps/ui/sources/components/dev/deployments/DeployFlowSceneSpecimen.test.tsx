@@ -323,10 +323,10 @@ describe('DeployFlowSceneSpecimen', () => {
     const { t } = await import('@/text');
     const cases: ReadonlyArray<Readonly<{ scene: 'f-e1' | 'f-e3' | 'f-e6' | 'f-e7' | 'f-e9'; expectedLog: string; head: Readonly<{ title: string; subtitle?: string }> }>> = [
       { scene: 'f-e1', expectedLog: 'Compiled successfully in 16.9s', head: { title: t('newApp.deploy.liveDeploying', { name: 'storefront' }), subtitle: t('newApp.deploy.liveMachineDeploys', { builder: 'vps-ams', what: 'main', version: 'b81e0d4' }) } },
-      { scene: 'f-e3', expectedLog: 'Cancel requested by you', head: { title: t('projects.deployments.deployCanceledLine'), subtitle: t('projects.deployments.deployCanceledBody', { name: 'storefront' }) } },
+      { scene: 'f-e3', expectedLog: 'Cancel requested by you', head: { title: t('projects.deployments.deployCanceledLine'), subtitle: t('projects.deployments.deployCanceledBody', { name: 'Production' }) } },
       { scene: 'f-e6', expectedLog: 'connection to vps-ams lost', head: { title: t('newApp.deploy.liveDeploying', { name: 'storefront' }) } },
       { scene: 'f-e7', expectedLog: 'Running "vercel build"', head: { title: t('newApp.deploy.liveDeploying', { name: 'storefront' }) } },
-      { scene: 'f-e9', expectedLog: 'Health: database unreachable', head: { title: t('projects.deployments.deployFailedTitle') } },
+      { scene: 'f-e9', expectedLog: 'Health: database unreachable', head: { title: t('projects.deployments.receipt.couldntDeployApp', { app: 'storefront' }) } },
     ];
     for (const entry of cases) {
       const setChrome = vi.fn();
@@ -341,7 +341,7 @@ describe('DeployFlowSceneSpecimen', () => {
       expect(screen.findByTestId('project-deployments.environment.run.title')).toBeNull();
       // The sheet's head is what the card reports about its own run, never a title the specimen types (UI-FIDELITY-R5 D11).
       expect(setChrome.mock.calls.at(-1)?.[0]).toMatchObject(entry.head);
-      expect(screen.getTextContent()).not.toContain('Waiting for more output');
+      expect(screen.getTextContent()).not.toContain(t('projects.deployments.overviewStatus.runLogWaiting'));
       expect(screen.getTextContent()).not.toContain('Nothing changed.');
       await screen.unmount();
     }

@@ -15,6 +15,7 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { TEAM_OAUTH_INVITATION_HEADER_V1 } from '@happier-dev/protocol/auth/externalOAuth';
+import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { log } from "@/utils/logging/log";
@@ -63,6 +64,7 @@ import { feedRoutes } from "./routes/feed/feedRoutes";
 import { kvRoutes } from "./routes/kv/kvRoutes";
 import { taskRoutes } from './routes/todos/taskRoutes';
 import { publicShareRoutes } from "./routes/share/publicShareRoutes";
+import { PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER } from './routes/share/publicShareMessageAccessGrant';
 import { featuresRoutes } from "./routes/features/featuresRoutes";
 import { sessionPendingRoutes } from "./routes/session/pendingRoutes";
 import { bugReportDiagnosticsRoutes } from "./routes/diagnostics/bugReportDiagnosticsRoutes";
@@ -91,6 +93,7 @@ import { registerRemoteMcpRoutes } from "./routes/mcp/registerRemoteMcpRoutes";
 import { registerExternalProviderApiRoutes } from "./routes/providers/registerExternalProviderApiRoutes";
 import { registerCopiedStockMediaRoutes } from "./routes/mediaSources/registerCopiedStockMediaRoutes";
 import { registerUnsplashMediaSourceRoutes } from "./routes/mediaSources/registerUnsplashMediaSourceRoutes";
+import { registerKlipyMediaSourceRoutes } from "./routes/mediaSources/registerKlipyMediaSourceRoutes";
 import { registerTeamInvitationRoutes } from "@/app/teams/invitations/registerTeamInvitationRoutes";
 import { registerTeamGroupRoutes } from "@/app/teams/groups/registerTeamGroupRoutes";
 import { registerTeamMemberRoutes } from "@/app/teams/memberships/registerTeamMemberRoutes";
@@ -124,6 +127,8 @@ import type { ResolveAuthEmailApplicationLinkTarget } from '@/app/auth/email/nat
 import { readHomeConnectionDescriptor, readPreparedHomeCredentialDestination } from '@/app/features/homeConnectionDescriptorPublication';
 
 import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { savedSecretMaterialsPredecessorReadV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
 export function resolveApiListenHost(env: Record<string, string | undefined>): string {
     const host = (env.HAPPIER_SERVER_HOST ?? env.HAPPY_SERVER_HOST ?? '').toString().trim();
@@ -139,16 +144,20 @@ export const API_CORS_ALLOWED_HEADERS = [
     'x-happier-request-purpose',
     REQUEST_ORIGIN_HEADER,
     AUTHORITY_CEILING_HEADER_V1,
+    RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER,
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
     ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
     MACHINE_ACCESS_CLASS_READ_HEADER_V1,
+    savedSecretMaterialsPredecessorReadV1.headerName,
     'idempotency-key',
     'if-none-match',
     V2_SESSION_LIST_SERVER_TIMING_REQUEST_HEADER,
+    SESSION_LAUNCH_HEADER_V1,
     SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER,
+    PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER,
     TEAM_OAUTH_INVITATION_HEADER_V1,
     'mcp-protocol-version',
     'mcp-method',
@@ -284,7 +293,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     registerProviderOfferRoutes(typed);
     changesRoutes(typed);
     connectRoutes(typed);
-    machinesRoutes(typed);
+    machinesRoutes(typed, { resolveHomeConnectionDescriptor });
     artifactsRoutes(typed);
     registerReportRoutes(typed);
     growthPlacementRoutes(typed);
@@ -292,9 +301,8 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     const mediaDelivery = startHostedGrowthMediaDelivery();
     registerGrowthMediaDeliveryRoute(typed, mediaDelivery.delivery);
     projectSourceRoutes(typed, { resolveSetupLinkTarget: async () => await resolveAuthEmailApplicationLinkTarget() });
-    registerDeploymentRoutes(typed);
+    registerDeploymentRoutes(typed, registerHostedAnalyticsRoutes(typed));
     registerBackupVaultRoutes(typed, { env: process.env });
-    registerHostedAnalyticsRoutes(typed);
     accessKeysRoutes(typed);
     devRoutes(typed);
     versionRoutes(typed);
@@ -332,6 +340,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     registerRemoteMcpRoutes(typed);
     registerExternalProviderApiRoutes(typed);
     registerUnsplashMediaSourceRoutes(typed);
+    registerKlipyMediaSourceRoutes(typed);
     registerCopiedStockMediaRoutes(typed);
     registerReviewCommentRoutes(typed);
     registerReviewReadRoutes(typed);

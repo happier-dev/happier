@@ -1,14 +1,16 @@
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { RegistryCopyLineageV1Schema, StorePublishedAsV1Schema } from '../registries/registryCopyLineageV1.js';
-import { StoreWorkflowAutomationRecipeV1Schema } from '../registries/registryWorkflowPublicationV1.js';
+import { StoreWorkflowAutomationRecipeV1Schema } from '../registries/storeWorkflowAutomationRecipeV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 export { WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1 } from '../actions/approvedOperationV1.js';
 import { z } from '../zodRuntimePolicy.js';
+import { AdmittedPresetSecretBindingsV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
 import { workflowDefinitionDisplayTitleV1 } from './workflowStepLabel.js';
+import { WorkflowDefinitionTitleV1Schema } from './workflowDefinitionTitleV1.js';
 import { ReviewScopeSchema } from '../reviews/scope.js';
 
 import {
@@ -49,7 +51,8 @@ import { ARTIFACT_EXCERPT_MAX_CHARS_V1 } from '../artifacts/artifactExcerptV1.js
 import { ArtifactSavedByV1Schema } from '../artifacts/artifactBinaryV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { ActionSessionAddressV1Schema } from '../actions/sessionTargetV1.js';
-import { ExecutableParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
+import { AuthoredExecutableParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
+import { SessionInitialTriggerV1Schema } from './triggers/workflowTriggerActionsV1.js';
 import { SessionSpawnNewSelectionV2Schema } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { ActionRequestAttributionV1Schema, ActionRequestRequesterV1Schema } from '../actions/actionRequestAttributionV1.js';
 import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
@@ -110,7 +113,7 @@ export const WorkflowDefinitionCaptureProvenanceV1Schema = lazyZodSchema(() => z
 }));
 
 export const WorkflowDefinitionMetadataV1Schema = lazyZodSchema(() => z.strictObject({
-  title: z.string().check(z.trim(), z.minLength(1)),
+  title: WorkflowDefinitionTitleV1Schema,
   description: z.optional(z.string()),
   captureProvenance: z.optional(WorkflowDefinitionCaptureProvenanceV1Schema),
   /** Recipient-owned provenance and recipes. These are never scheduler registrations. */
@@ -131,6 +134,7 @@ export const WorkflowDefinitionArtifactHeaderV1Schema = lazyZodSchema(() => z.st
   definitionId: WorkflowDefinitionIdV1Schema,
   revision: WorkflowArtifactRevisionV1Schema,
   metadata: WorkflowDefinitionMetadataV1Schema,
+  publication: z.optional(z.literal(true)),
   /** Static authored step labels, written atomically with the definition for header-only cards. */
   previewSteps: z.optional(z.array(z.string())),
   previewAgents: z.optional(z.array(asProtocolZod(PluginContributionIdentityV1Schema))),
@@ -178,6 +182,8 @@ export const WorkflowAcceptedParticipantV1Schema = lazyZodSchema(() => z.discrim
 ]));
 export type WorkflowAcceptedParticipantV1 = z.infer<typeof WorkflowAcceptedParticipantV1Schema>;
 
+const MaterializedPresetBindings = () => z.optional(AdmittedPresetSecretBindingsV1Schema);
+
 export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObject({
   approvalProfileSource: z.optional(WorkflowApprovalProfileSourceV1Schema),
   sourceKey: z.string().check(z.minLength(1)), blockId: z.string().check(z.minLength(1)),
@@ -188,6 +194,12 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
   executionTarget: WorkflowRunExecutionTargetV1Schema,
   participant: z.optional(WorkflowAcceptedParticipantV1Schema),
   role: zMini.optional(ResolvedRoleV1Schema),
+  /** Roles this Action names inside its own input, by id. Unlike `role`, they never choose the step's engine. */
+  inputRoles: z.optional(z.record(z.string(), ResolvedRoleV1Schema)),
+  /** Reference-only credentials for this particular admitted Session start. */
+  admittedPresetSecretBindingsV1: MaterializedPresetBindings(),
+  /** Automation drafts frozen with the selected setup, admitted at standing Session birth. */
+  initialTriggers: z.optional(z.array(SessionInitialTriggerV1Schema)),
   /** A conditional Agent leaf with a frozen no-effect admission result. */
   unavailableEngine: z.optional(z.strictObject({
     code: z.literal('target_unavailable'), reason: z.literal('engine_unavailable'),
@@ -212,16 +224,20 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
       selection: WorkflowStepExecutionSelectionSchema,
       executionTarget: WorkflowRunExecutionTargetV1Schema,
       role: zMini.optional(ResolvedRoleV1Schema),
+      admittedPresetSecretBindingsV1: MaterializedPresetBindings(),
+      initialTriggers: z.optional(z.array(SessionInitialTriggerV1Schema)),
     })),
   })),
   participantBindings: z.optional(z.strictObject({
     reference: WorkflowParticipantBindingV1Schema,
     selections: z.array(z.strictObject({
-      value: ExecutableParticipantSelectionV1Schema,
+      value: AuthoredExecutableParticipantSelectionV1Schema,
       participant: WorkflowAcceptedParticipantV1Schema,
       selection: WorkflowStepExecutionSelectionSchema,
       executionTarget: WorkflowRunExecutionTargetV1Schema,
       role: zMini.optional(ResolvedRoleV1Schema),
+      admittedPresetSecretBindingsV1: MaterializedPresetBindings(),
+      initialTriggers: z.optional(z.array(SessionInitialTriggerV1Schema)),
     })),
   })),
   childRef: zMini.optional(WorkflowDefinitionRefV1StringSchema),
@@ -238,7 +254,7 @@ export const WorkflowFrozenChildrenV1Schema = lazyZodSchema(() => z.record(Workf
 /** Private relation frozen by admission, inside the existing Run envelope. */
 const WorkflowAcceptedTargetSessionIdsV1Schema = lazyZodSchema(() => z.optional(z.array(preservedBoundedNfcString(191, 'Session ids'))));
 
-const WorkflowTriggerEventValuesV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+export const WorkflowTriggerEventValuesV1Schema = lazyZodSchema(() => z.array(z.strictObject({
   event: WorkflowTriggerEventReferenceV1Schema.shape.event, path: WorkflowTriggerEventReferenceV1Schema.shape.path, value: StrictJsonValueSchema,
 })));
 
@@ -386,17 +402,18 @@ const WorkflowAcceptedAuthorizationBaseV1Schema = lazyZodSchema(() => z.strictOb
 // A signed root can itself carry a Workflow origin. Name this recursive wire
 // boundary instead of asking inference to expand the root back into its Run.
 export type WorkflowAcceptedAuthorizationV1 = z.infer<typeof WorkflowAcceptedAuthorizationBaseV1Schema> & Readonly<{
-  externalActionExecutionAuthorization?: Pick<ExternalActionExecutionAuthorizationV1, 'v' | 'token' | 'binding'>;
+  externalActionExecutionAuthorization?: Pick<ExternalActionExecutionAuthorizationV1, 'v' | 'token' | 'binding' | 'requesterAccountContext'>;
   reviewedChild?: z.infer<typeof ReviewedActionChildHttpProofV1Schema>;
 }>;
 
 const WorkflowAcceptedExternalActionAuthorizationV1Schema: z.ZodMiniType<NonNullable<WorkflowAcceptedAuthorizationV1['externalActionExecutionAuthorization']>> = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), token: z.string().check(z.minLength(1)),
   binding: ExternalActionExecutionAuthorizationV1Schema.shape.binding,
+  requesterAccountContext: ExternalActionExecutionAuthorizationV1Schema.shape.requesterAccountContext,
 }));
 
 export const WorkflowAcceptedAuthorizationV1Schema: z.ZodMiniType<WorkflowAcceptedAuthorizationV1> = lazyZodSchema(() => z.extend(WorkflowAcceptedAuthorizationBaseV1Schema, {
-  /** Original signed authority; no requester codec, Account material or host-private readers. */
+  /** Original signed authority and sealed requester custody; no host-private readers or unsealed Account material. */
   externalActionExecutionAuthorization: z.optional(WorkflowAcceptedExternalActionAuthorizationV1Schema),
   reviewedChild: z.optional(ReviewedActionChildHttpProofV1Schema),
 }).check(z.superRefine((value, context) => {
@@ -538,11 +555,37 @@ const WorkflowAcceptedSnapshotDirectV1Schema = lazyZodSchema(() => z.strictObjec
 })));
 
 /** Immutable admitted program; Artifact edits and caller-turn lifetime cannot alter it. */
-export const WorkflowAcceptedSnapshotV1Schema = lazyZodSchema(() => z.union([
+export const WorkflowAcceptedSnapshotV1Schema: z.ZodMiniUnion<readonly [
+  typeof WorkflowAcceptedSnapshotAutomationV1Schema,
+  typeof WorkflowAcceptedSnapshotDirectV1Schema,
+]> = lazyZodSchema(() => z.union([
   WorkflowAcceptedSnapshotAutomationV1Schema,
   WorkflowAcceptedSnapshotDirectV1Schema,
 ]));
 export type WorkflowAcceptedSnapshotV1 = z.infer<typeof WorkflowAcceptedSnapshotV1Schema>;
+
+/** Home admits a deployed template without a workspace or Machine assignment. */
+export const WorkflowAcceptedCloudSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
+  ...workflowMaterializationFields(),
+  definition: WorkflowDefinitionV1Schema,
+  metadata: z.nullable(WorkflowDefinitionMetadataV1Schema),
+  inputs: WorkflowResolvedInputsV1Schema,
+  machineId: z.null(),
+  executionTarget: z.null(),
+  workspaceTarget: z.null(),
+  authorization: WorkflowAcceptedAuthorizationV1Schema,
+  source: WorkflowAcceptedAutomationSourceV1Schema,
+}));
+export type WorkflowAcceptedCloudSnapshotV1 = z.infer<typeof WorkflowAcceptedCloudSnapshotV1Schema>;
+
+export const WorkflowRunAcceptedContentV1Schema: z.ZodMiniUnion<readonly [
+  typeof WorkflowAcceptedSnapshotV1Schema,
+  typeof WorkflowAcceptedCloudSnapshotV1Schema,
+]> = lazyZodSchema(() => z.union([
+  WorkflowAcceptedSnapshotV1Schema,
+  WorkflowAcceptedCloudSnapshotV1Schema,
+]));
+export type WorkflowRunAcceptedContentV1 = z.infer<typeof WorkflowRunAcceptedContentV1Schema>;
 
 /**
  * The accepted facts a Run list row shows: names, starter, origin, place and
@@ -564,8 +607,8 @@ export const WorkflowAcceptedSnapshotListingV1Schema = lazyZodSchema(() => z.obj
   }))),
   metadata: z.nullable(WorkflowDefinitionMetadataV1Schema),
   source: z.union([WorkflowAcceptedDirectSourceV1Schema, WorkflowAcceptedAutomationSourceV1Schema]),
-  machineId: preservedBoundedNfcString(191, 'Machine ids'),
-  workspaceTarget: WorkflowAcceptedWorkspaceTargetV1Schema,
+  machineId: z.nullable(preservedBoundedNfcString(191, 'Machine ids')),
+  workspaceTarget: z.nullable(WorkflowAcceptedWorkspaceTargetV1Schema),
   origin: z.optional(WorkflowAcceptedOriginV1Schema),
 }));
 export type WorkflowAcceptedSnapshotListingV1 = z.infer<typeof WorkflowAcceptedSnapshotListingV1Schema>;
@@ -584,8 +627,8 @@ export const WorkflowRunDisplaySummaryV1Schema = lazyZodSchema(() => z.strictObj
   }),
   metadata: z.nullable(WorkflowDefinitionMetadataV1Schema),
   source: z.union([WorkflowAcceptedDirectSourceV1Schema, WorkflowAcceptedAutomationSourceV1Schema]),
-  machineId: preservedBoundedNfcString(191, 'Machine ids'),
-  workspaceTarget: WorkflowAcceptedWorkspaceTargetV1Schema,
+  machineId: z.nullable(preservedBoundedNfcString(191, 'Machine ids')),
+  workspaceTarget: z.nullable(WorkflowAcceptedWorkspaceTargetV1Schema),
   origin: z.optional(WorkflowAcceptedOriginV1Schema),
   /**
    * The authored names a held step's row shows (Inbox attention), so an attention page reads this

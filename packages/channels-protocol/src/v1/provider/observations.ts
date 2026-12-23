@@ -12,7 +12,6 @@ import {
 import {
     MAX_CONVERSATION_RECEIVE_BATCH_ENTRIES,
     MAX_CONVERSATION_RECEIVE_WAIT_MS,
-    MAX_CONVERSATION_PROVIDER_MESSAGE_ID_UTF8_BYTES,
 } from '../bounds.js';
 import { ConversationIngressObservedEntryV1ProtocolSchema } from '../core/ingress.js';
 import { ConversationResolvedEndpointV1ProtocolSchema } from './resolution.js';
@@ -25,22 +24,13 @@ import {
 } from '../json.js';
 import {
     ConversationProviderConnectionInputV1Fields,
+    ConversationProviderObservationBindingsV1ProtocolSchema,
 } from './connection.js';
 
 /** @internal Relative-only input for the core-owned checkpointed-poll role. */
 export const ConversationPollInputV1ProtocolSchema = defineProtocolObject({
     ...ConversationProviderConnectionInputV1Fields,
-    bindings: defineProtocolArray(defineProtocolObject({
-        endpoint: ConversationResolvedEndpointV1ProtocolSchema,
-        /** Native birth messages keep their initial full-history presentation. */
-        excludedMessageIds: defineProtocolArray(defineProtocolUtf8String({
-            minLength: 1,
-            maxUtf8Bytes: MAX_CONVERSATION_PROVIDER_MESSAGE_ID_UTF8_BYTES,
-        })).optional(),
-        scopedTriggerKind: defineProtocolUnion([defineProtocolLiteral('prComment'), defineProtocolLiteral('ciFailed')]).optional(),
-        /** Reactive evidence demand; retained links without it still refresh terminal native state. */
-        pullRequestUpdates: defineProtocolLiteral(true).optional(),
-    }, { policy: 'closed' })).optional(),
+    bindings: ConversationProviderObservationBindingsV1ProtocolSchema.optional(),
     checkpoint: ConversationCheckpointV1ProtocolSchema.nullable(),
     limit: defineProtocolNumber({
         integer: true,

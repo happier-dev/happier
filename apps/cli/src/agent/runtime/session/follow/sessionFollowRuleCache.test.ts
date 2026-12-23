@@ -2,6 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import type tweetnacl from 'tweetnacl';
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { sealSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1';
@@ -624,5 +625,185 @@ describe('Account Follow rule cache', () => {
       failed = true;
       expect(await cache.read({ refresh: true })).toMatchObject({ status: 'available', rules: [{ ruleId: row.ruleId }] });
     } finally { cache.dispose(); }
+  });
+
+  it('reuses already-retained rules and preferences over real HTTP 304 with zero extra response retention', async () => {
+    const accountId = 'acct-http-304';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, salt: 'loopback-304' })).toString('base64url')}.signature`;
+    let rulesEtag = '"rules-v1"';
+    let prefsEtag = '"prefs-v1"';
+    let currentRules: SessionFollowRuleV1[] = [row];
+    let currentPrefs = { assigned: true, direct: false, team: false, group: false };
+    let failNextRulesWith401 = false;
+    let forceUnexpected304 = false;
+    let rules304RefreshEtag: string | undefined;
+
+    const observedRulesRequests: Array<{ ifNoneMatch?: string; status: number; bodyBytes: number }> = [];
+    const observedPrefsRequests: Array<{ ifNoneMatch?: string; status: number; bodyBytes: number }> = [];
+
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const ifNoneMatch = typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'] : undefined;
+
+      if (url.pathname === '/v1/account/encryption/currentness') {
+        const body = JSON.stringify(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(body);
+        return;
+      }
+
+      if (url.pathname === '/v2/account/session-follow-rules') {
+        if (forceUnexpected304) {
+          observedRulesRequests.push({ ifNoneMatch, status: 304, bodyBytes: 0 });
+          res.writeHead(304);
+          res.end();
+          return;
+        }
+        if (failNextRulesWith401) {
+          failNextRulesWith401 = false;
+          const body = JSON.stringify({ error: 'unauthorized' });
+          observedRulesRequests.push({ ifNoneMatch, status: 401, bodyBytes: Buffer.byteLength(body) });
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(body);
+          return;
+        }
+        if (ifNoneMatch === rulesEtag) {
+          const headers: Record<string, string> = {};
+          if (rules304RefreshEtag) {
+            headers.etag = rules304RefreshEtag;
+            rulesEtag = rules304RefreshEtag;
+            rules304RefreshEtag = undefined;
+          }
+          observedRulesRequests.push({ ifNoneMatch, status: 304, bodyBytes: 0 });
+          res.writeHead(304, headers);
+          res.end();
+          return;
+        }
+        const body = JSON.stringify({ rules: currentRules });
+        observedRulesRequests.push({ ifNoneMatch, status: 200, bodyBytes: Buffer.byteLength(body) });
+        res.writeHead(200, { 'content-type': 'application/json', etag: rulesEtag });
+        res.end(body);
+        return;
+      }
+
+      if (url.pathname === '/v2/account/session-follow-preferences') {
+        if (ifNoneMatch === prefsEtag) {
+          observedPrefsRequests.push({ ifNoneMatch, status: 304, bodyBytes: 0 });
+          res.writeHead(304);
+          res.end();
+          return;
+        }
+        const body = JSON.stringify(currentPrefs);
+        observedPrefsRequests.push({ ifNoneMatch, status: 200, bodyBytes: Buffer.byteLength(body) });
+        res.writeHead(200, { 'content-type': 'application/json', etag: prefsEtag });
+        res.end(body);
+        return;
+      }
+
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing loopback listen address');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    const lifetime = new AbortController();
+    let invalidate: ((change?: SessionFollowRuleInvalidation) => void) | undefined;
+    const cache = createAccountSessionFollowRuleCache({
+      accountId,
+      credentials: { token, encryption: null },
+      serverHttpBaseUrl: baseUrl,
+      signal: lifetime.signal,
+      isCurrent: async () => true,
+      subscribeInvalidation: listener => { invalidate = listener; return () => {}; },
+    });
+
+    try {
+      // 1. Initial load fetches 200 for both rules and preferences.
+      const first = await cache.read();
+      expect(first).toMatchObject({
+        status: 'available',
+        rules: [{ ruleId: row.ruleId, version: 1 }],
+        defaultPreferences: { assigned: true, direct: false, team: false, group: false },
+      });
+      expect(observedRulesRequests[0]).toMatchObject({ ifNoneMatch: undefined, status: 200 });
+      expect(observedRulesRequests[0]!.bodyBytes).toBeGreaterThan(0);
+      expect(observedPrefsRequests[0]).toMatchObject({ ifNoneMatch: undefined, status: 200 });
+      expect(observedPrefsRequests[0]!.bodyBytes).toBeGreaterThan(0);
+
+      // 2. Full invalidation with unchanged server state gets 304 + 0 body bytes on both endpoints.
+      rules304RefreshEtag = '"rules-v1-refreshed"';
+      invalidate?.({ full: true });
+      const second = await cache.read();
+      expect(second).toMatchObject({
+        status: 'available',
+        rules: [{ ruleId: row.ruleId, version: 1 }],
+        defaultPreferences: { assigned: true, direct: false, team: false, group: false },
+      });
+      expect(observedRulesRequests[1]).toEqual({ ifNoneMatch: '"rules-v1"', status: 304, bodyBytes: 0 });
+      expect(observedPrefsRequests[1]).toEqual({ ifNoneMatch: '"prefs-v1"', status: 304, bodyBytes: 0 });
+
+      // 3. Partial 304: preferences change (200) while rules stay unchanged (304 with refreshed ETag).
+      prefsEtag = '"prefs-v2"';
+      currentPrefs = { assigned: true, direct: true, team: false, group: false };
+      invalidate?.({ full: true });
+      const third = await cache.read();
+      expect(third).toMatchObject({
+        status: 'available',
+        rules: [{ ruleId: row.ruleId, version: 1 }],
+        defaultPreferences: { assigned: true, direct: true, team: false, group: false },
+      });
+      expect(observedRulesRequests[2]).toEqual({ ifNoneMatch: '"rules-v1-refreshed"', status: 304, bodyBytes: 0 });
+      expect(observedPrefsRequests[2]).toMatchObject({ ifNoneMatch: '"prefs-v1"', status: 200 });
+
+      // 4. Partial 304: rules change (200) while preferences stay unchanged (304).
+      rulesEtag = '"rules-v2"';
+      currentRules = [{ ...row, version: 2 }];
+      invalidate?.({ full: true });
+      const fourth = await cache.read();
+      expect(fourth).toMatchObject({
+        status: 'available',
+        rules: [{ ruleId: row.ruleId, version: 2 }],
+        defaultPreferences: { assigned: true, direct: true, team: false, group: false },
+      });
+      expect(observedRulesRequests[3]).toMatchObject({ ifNoneMatch: '"rules-v1-refreshed"', status: 200 });
+      expect(observedPrefsRequests[3]).toEqual({ ifNoneMatch: '"prefs-v2"', status: 304, bodyBytes: 0 });
+
+      // 5. 401 clears stored validators so the next retry sends unconditional GETs and recovers.
+      failNextRulesWith401 = true;
+      invalidate?.({ full: true });
+      expect(await cache.read()).toMatchObject({ status: 'unavailable' });
+      expect(observedRulesRequests[4]).toMatchObject({ ifNoneMatch: '"rules-v2"', status: 401 });
+
+      invalidate?.({ full: true });
+      expect(await cache.read()).toMatchObject({
+        status: 'available',
+        rules: [{ ruleId: row.ruleId, version: 2 }],
+      });
+      expect(observedRulesRequests[5]).toMatchObject({ ifNoneMatch: undefined, status: 200 });
+      expect(observedPrefsRequests[5]).toMatchObject({ ifNoneMatch: undefined, status: 200 });
+
+      // 6. Fresh cache fails closed if server unexpectedly returns 304 without If-None-Match.
+      forceUnexpected304 = true;
+      const freshLifetime = new AbortController();
+      const freshCache = createAccountSessionFollowRuleCache({
+        accountId,
+        credentials: { token, encryption: null },
+        serverHttpBaseUrl: baseUrl,
+        signal: freshLifetime.signal,
+        isCurrent: async () => true,
+        subscribeInvalidation: () => () => {},
+      });
+      try {
+        expect(await freshCache.read()).toMatchObject({ status: 'unavailable' });
+      } finally {
+        freshLifetime.abort();
+      }
+    } finally {
+      lifetime.abort();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 });

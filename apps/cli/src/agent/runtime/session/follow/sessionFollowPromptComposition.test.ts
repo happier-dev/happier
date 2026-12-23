@@ -10,15 +10,14 @@ import { createRuntimeOverrideSynchronizers } from '@/agent/runtime/createRuntim
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
-import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeBinding } from '@/agent/runtime/session/input/providerInputOutcome';
+import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeBinding } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createSessionFollowContextReconciler } from './sessionFollowContextReconciler';
 import { createSessionFollowSourceHydrator } from './sessionFollowSourceHydrator';
 import { createSessionFollowSourceMaterialResolver } from './sessionFollowSourceMaterialResolver';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
-import { normalizeInteractionTransientQuestionsV1 } from '@happier-dev/protocol/plugins/interactions/transientV1';
-import { toStructuredQuestionPermissionInput } from '@/agent/permissions/structuredQuestionPermissionInput';
+import { normalizeInteractionTransientQuestionsV1, toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
 
 describe('Session Follow prompt composition through the canonical owner', () => {
   it.each(['plain', 'e2ee'] as const)('offers the exact %s worker question to its current handler with a complete actionable form', async mode => {

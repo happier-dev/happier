@@ -15,10 +15,11 @@ import { readHappierVisibleLayoutWidth } from '../layout/pageMetrics.js';
 import { HappierText } from '../text/Text.js';
 import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from './dataText.js';
 import { HappierDataTable } from './DataRows.js';
+import { HappierScrollArea } from '../layout/Layout.js';
 import { ChartDatum, resolveChartColumnKey, useChartInteractionAvailable, type ChartControlOptions, type ChartDatumControl } from './ChartDatum.js';
 import { SeriesHistoryDatum } from './SeriesHistoryDatum.js';
 import { buildHappierSeriesPath, describeHappierSeriesBucket, describeHappierSeriesCoordinate, formatHappierDataValue, resolveHappierSeriesGeometry, resolveHappierSeriesRampColor, resolveHappierSeriesRampStep, type HappierSeries, type HappierSeriesBucket } from './dataModel.js';
-import { HappierDataValuesToggle } from './ValuesToggle.js';
+import { HappierDataValuesMenuContext, HappierDataValuesToggle } from './ValuesToggle.js';
 import { HappierSkeletonBlock } from '../feedback/Skeleton.js';
 
 /** A line-chart fill between caller-produced bounds; it adds no values or forecast semantics. */
@@ -36,7 +37,13 @@ export type StackedSeriesChartProps = Readonly<{
   series: readonly HappierSeries[];
   variant: 'bar' | 'line' | 'area';
   size: 'inline' | 'tile' | 'full';
+  /** The plot's own height; the axis, legend and Details lines stand under it. */
   viewportHeight?: number;
+  /**
+   * The room for the whole chart (a card's body): the plot takes what those lines leave. Open, the exact values take
+   * the plot's and the legend's place in the same room and scroll inside it.
+   */
+  fitHeight?: number;
   width?: number;
   /**
    * The series' first read is still in flight: the chart keeps its own frame (the plot at its height, the axis line
@@ -93,6 +100,8 @@ export type StackedSeriesChartProps = Readonly<{
   barTrackColor?: string;
   /** Which bar a single series singles out at full ink; `none` draws the series in one ink (no "now" to point at). */
   barEmphasis?: 'last' | 'maximum' | 'none';
+  /** Show the same bar geometry as a skyline, with one calendar bucket at full ink. */
+  barDotColumns?: Readonly<{ currentBucketId: string | null }>;
   showPointLabels?: boolean;
   showPeakValue?: boolean;
   /** When supplied, only these bucket IDs can receive the peak label. An empty list hides the label. */
@@ -424,7 +433,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const showLegend = props.showLegend ?? (!inline && props.series.length > 1);
   // The values toggle is quiet meta: at the legend's trailing end when there is one, else on its own line
   // at the same trailing edge. On the leading edge it sat under the first axis label and read as one more.
-  const toggleInLegend = showLegend && !props.summary;
+  const valuesFillRoom = valuesExpanded && props.fitHeight !== undefined;
+  const toggleInLegend = showLegend && !props.summary && !valuesFillRoom;
   const valuesToggle = valuesLabel ? <HappierDataValuesToggle theme={props.theme}
     testID={props.testID ? `${props.testID}-values-toggle` : undefined}
     label={valuesExpanded ? collapseLabel : valuesLabel} expanded={valuesExpanded} onPress={() => {
@@ -446,7 +456,13 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   // The maximum tick can sit on the plot edge. Reserve the label's upper half within the chart's height.
   const scaleInset = !props.showPeakValue && (props.showScaleValues || props.scaleTicks?.length)
     ? Math.max(0, scaleLabelLine / 2 - plotTop) : 0;
-  const height = Math.max(1, (props.viewportHeight ?? (inline ? 16 : props.size === 'tile' ? 64 : 150)) - scaleInset);
+  const valuesLent = useContext(HappierDataValuesMenuContext) !== null;
+  const axisTop = props.showPeakValue && props.showPointLabels ? 16 : HAPPIER_DATA_METRICS.axisGapPx;
+  const toggleLinePx = valuesToggle && !toggleInLegend && !valuesLent ? HAPPIER_DATA_METRICS.blockGapPx + scaleLabelLine : 0;
+  const linesUnderPlot = (showAxis ? axisTop + scaleLabelLine : 0) + (showLegend ? HAPPIER_DATA_METRICS.blockGapPx + scaleLabelLine : 0)
+    + toggleLinePx;
+  const plotHeight = props.fitHeight === undefined ? props.viewportHeight : props.fitHeight - linesUnderPlot;
+  const height = Math.max(1, (plotHeight ?? (inline ? 16 : props.size === 'tile' ? 64 : 150)) - scaleInset);
   const topInset = props.showPeakValue ? 32 : scaleInset;
   // A second unit's scale takes the trailing gutter; the primary scale then reads from a leading gutter of the same
   // width, so its numbers stand beside the plot rather than under the series they measure.
@@ -1008,7 +1024,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     width={plotWidth} height={height} testID={props.testID ? `${props.testID}-sliding-ink` : undefined} endpoints={liveEndpoints}>
     {pathInk}{thresholdInk}{areaGapInk}
   </LiveInk> : <>{pathInk}{thresholdInk}{areaGapInk}</>;
-  const plot = <View style={{ width: props.renderFrame ? undefined : plotWidth, height, marginTop: topInset, position: 'relative', borderBottomWidth: inline || showGrid ? 0 : 1, borderBottomColor: props.theme.colors.divider }}>
+  // A framed plot takes its frame's width. It still stops short of the scale gutter, as its axis and grid do.
+  const plot = <View style={{ ...(props.renderFrame ? { marginRight: props.scaleGutter } : { width: plotWidth }), height, marginTop: topInset, position: 'relative', borderBottomWidth: inline || showGrid ? 0 : 1, borderBottomColor: props.theme.colors.divider }}>
     {props.variant === 'bar' ? null : <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants" style={{ position: 'absolute', width: '100%', height }}>
       {props.renderInk ? props.renderInk(ink, reducedMotion) : ink}
       {markInk}
@@ -1034,11 +1051,28 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
             // Stacked segments part on a paper seam, as stacked areas do; the base segment sits on the axis.
             const seam = props.series.length > 1 && seriesIndex > 0 && entry.lower !== 0 && extent > HAPPIER_DATA_METRICS.barSeamPx * 2 ? HAPPIER_DATA_METRICS.barSeamPx : 0;
             const barHeight = extent - seam;
+            const top = entry.value >= 0 ? Math.max(0, geometry.yAt(entry.lower, props.series[seriesIndex]?.axis) - extent)
+              : geometry.yAt(entry.lower, props.series[seriesIndex]?.axis) + seam;
+            const barId = props.testID ? `${props.testID}-bar-${index}-${seriesIndex}` : undefined;
+            const ink = entry.color ?? color(seriesIndex);
+            const pattern = partialBuckets?.has(bucket.id) ? 'hatch' : props.series[seriesIndex]?.fillPattern;
+            if (props.barDotColumns && pattern === undefined && barHeight > 0) {
+              const current = props.barDotColumns.currentBucketId === bucket.id;
+              const dots = Math.max(1, Math.floor(barHeight / 6));
+              const radius = Math.min(current ? 2.5 : 2, barHeight / 2);
+              return <View key={entry.seriesId} testID={barId ? `${barId}${current ? '-current' : ''}-dots` : undefined}
+                style={{ position: 'absolute', top, height: barHeight, width: '100%', opacity: current || selectedId === bucket.id ? 1 : 0.6 }}>
+                <Svg width="100%" height={barHeight}>
+                  {Array.from({ length: dots }, (_, dot) => <Circle key={dot} cx="50%" cy={barHeight - radius - dot * 6}
+                    r={radius} fill={current && props.series.length === 1 ? seriesAccent : ink} />)}
+                </Svg>
+              </View>;
+            }
             const emphasized = index === (props.barEmphasis === 'maximum' ? overallPeak?.index ?? 0 : geometry.buckets.length - 1);
-            return <SeriesBar key={entry.seriesId} testID={props.testID ? `${props.testID}-bar-${index}-${seriesIndex}` : undefined}
-              top={entry.value >= 0 ? Math.max(0, geometry.yAt(entry.lower, props.series[seriesIndex]?.axis) - extent) : geometry.yAt(entry.lower, props.series[seriesIndex]?.axis) + seam} height={barHeight}
-              color={entry.color ?? color(seriesIndex)} opacity={entry.opacity ?? (selectedId === bucket.id || props.series.length > 1 || emphasized || props.barEmphasis === 'none' ? 1 : props.barEmphasis === 'maximum' ? Math.max(0.55, 0.9 * barHeight / height) : 0.65)}
-              fillPattern={partialBuckets?.has(bucket.id) ? 'hatch' : props.series[seriesIndex]?.fillPattern} patternInk={props.theme.colors.surface}
+            return <SeriesBar key={entry.seriesId} testID={barId}
+              top={top} height={barHeight}
+              color={ink} opacity={entry.opacity ?? (selectedId === bucket.id || props.series.length > 1 || emphasized || props.barEmphasis === 'none' ? 1 : props.barEmphasis === 'maximum' ? Math.max(0.55, 0.9 * barHeight / height) : 0.65)}
+              fillPattern={pattern} patternInk={props.theme.colors.surface}
               motion={props.barMotion} reducedMotion={reducedMotion} />;
           })}</StackRise>
           {showsGap(bucket) ? <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
@@ -1086,7 +1120,6 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     () => new Map(axisTicks.map((tick) => [tick.bucket, tick])),
     [axisTicks],
   );
-  const axisTop = props.showPeakValue && props.showPointLabels ? 16 : HAPPIER_DATA_METRICS.axisGapPx;
   const axisId = (bucket: number) => props.testID ? `${props.testID}-axis-${bucket}` : undefined;
   // A bar's tick lives in its bar's slot; a line or area has no slots, so its tick sits at the bucket's own x.
   const axis = props.variant === 'bar'
@@ -1146,6 +1179,19 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   }, [showExactValues, props.series, readingBuckets]);
   const exactColumns = expandedValues?.columns ?? props.series;
   const exactBuckets = expandedValues?.buckets ?? readingBuckets;
+  const exactValues = showNativeValues ? <View testID={props.testID ? `${props.testID}-values` : undefined}>
+      {exactBuckets.map((bucket, index) => bucketControl(bucket, index, <HappierText style={text.caption} tabularNumbers>{describe(bucket)}</HappierText>,
+        { justifyContent: 'center', paddingVertical: HAPPIER_DATA_METRICS.cellPaddingVerticalPx }, { top: 0, bottom: 0 }))}
+    </View> : valuesExpanded ? <View style={valuesFillRoom ? undefined : { marginTop: HAPPIER_DATA_METRICS.blockGapPx }}><HappierDataTable theme={props.theme} label={props.label}
+      // The caption names the table. A short coordinate heading leaves room for the series figures on narrow cards.
+      columns={[{ label: props.valuesCoordinateLabel ?? localization?.translate('happier.plugin-ui.chart.pointName', 'Name') ?? 'Name' },
+        ...exactColumns.map((entry) => ({ label: entry.label }))]}
+      // Format numeric cells at the table owner so alignment and numeric styling still use the raw measurement.
+      valueFormatter={exactFormat}
+      rows={exactBuckets.map((bucket) => [exactCoordinate(bucket),
+        ...bucket.values.map((entry) => entry.value === null ? unknown : magnitude(entry.value))])}
+      rowDatums={exactBuckets.map(datumOf)}
+      testID={props.testID ? `${props.testID}-values` : undefined} /></View> : null;
   return <View testID={props.testID} accessible={nativeInline && !props.decorative ? true : undefined}
     aria-hidden={props.decorative} importantForAccessibility={props.decorative ? 'no-hide-descendants' : undefined}
     role={!props.decorative && !nativeInline ? 'group' : undefined}
@@ -1157,6 +1203,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       if (visibleWidth !== null) setWidth(visibleWidth);
     // A chart still being read has no bars to size it: its plot fills its column until they land.
     }} style={props.width ? { width: props.width } : props.pending ? { alignSelf: 'stretch' } : undefined}>
+    {valuesFillRoom ? <HappierScrollArea testID={props.testID ? `${props.testID}-values-scroll` : undefined}
+      accessibilityLabel={props.label} style={{ height: Math.max(1, props.fitHeight! - toggleLinePx) }}>{exactValues}</HappierScrollArea> : <>
     {props.showAnnotations ? geometry.buckets.filter((bucket) => bucket.annotation).map((bucket) => <HappierText key={bucket.id} style={{ ...text.caption, marginBottom: HAPPIER_SERIES_ANNOTATION_GAP_PX }}>{bucket.label}{` · ${bucket.annotation}`}</HappierText>) : null}
     <View style={{ position: 'relative' }}>
       {showGrid && !props.pending ? <View pointerEvents="none" style={{ position: 'absolute', left: leadingGutter, right: props.scaleGutter ?? 0, top: topInset, height }}>
@@ -1235,22 +1283,11 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     </View>;
     })() : null}
     {props.summary ? <HappierText style={text.caption} tabularNumbers>{props.summary}</HappierText> : null}
+    </>}
     {valuesLabel && !toggleInLegend ? props.pending
       // The toggle's room is held, undrawn and inert, until there are values to open.
       ? <View aria-hidden pointerEvents="none" importantForAccessibility="no-hide-descendants" style={{ opacity: 0 }}>{valuesToggle}</View>
       : valuesToggle : null}
-    {showNativeValues ? <View testID={props.testID ? `${props.testID}-values` : undefined}>
-      {exactBuckets.map((bucket, index) => bucketControl(bucket, index, <HappierText style={text.caption} tabularNumbers>{describe(bucket)}</HappierText>,
-        { justifyContent: 'center', paddingVertical: HAPPIER_DATA_METRICS.cellPaddingVerticalPx }, { top: 0, bottom: 0 }))}
-    </View> : valuesExpanded ? <View style={{ marginTop: HAPPIER_DATA_METRICS.blockGapPx }}><HappierDataTable theme={props.theme} label={props.label}
-      // The caption names the table. A short coordinate heading leaves room for the series figures on narrow cards.
-      columns={[{ label: props.valuesCoordinateLabel ?? localization?.translate('happier.plugin-ui.chart.pointName', 'Name') ?? 'Name' },
-        ...exactColumns.map((entry) => ({ label: entry.label }))]}
-      // Format numeric cells at the table owner so alignment and numeric styling still use the raw measurement.
-      valueFormatter={exactFormat}
-      rows={exactBuckets.map((bucket) => [exactCoordinate(bucket),
-        ...bucket.values.map((entry) => entry.value === null ? unknown : magnitude(entry.value))])}
-      rowDatums={exactBuckets.map(datumOf)}
-      testID={props.testID ? `${props.testID}-values` : undefined} /></View> : null}
+    {valuesFillRoom ? null : exactValues}
   </View>;
 }

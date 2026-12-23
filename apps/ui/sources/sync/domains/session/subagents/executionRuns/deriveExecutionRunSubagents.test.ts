@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Message, ToolCallMessage } from "@happier-dev/session-core/messages";
+import { deriveAgentActivityEntries, toLocalAgentActivityEntry } from '@happier-dev/session-core/transcript';
 
 import { deriveExecutionRunSubagents } from './deriveExecutionRunSubagents';
 import { findTranscriptExecutionRunState } from './deriveTranscriptExecutionRunStateIndex';
@@ -108,6 +109,22 @@ describe('deriveExecutionRunSubagents status derivation', () => {
                 messageIds: ['message-1'],
             },
         });
+    });
+
+    it('keeps the assigned Crew row on running and completed activity from the same retained Run', () => {
+        const runId = 'run_crew_row1111';
+        const started = createRunToolMessage({
+            id: 'started', runId, seq: 1, state: 'running',
+            input: { launchOrigin: { kind: 'session', sessionId: 'lead', crewRowId: 'release-check' } },
+        });
+        const completed = createRunToolMessage({
+            id: 'completed', runId, seq: 2, state: 'completed', result: { runId, status: 'succeeded' },
+        });
+        const activity = (messages: readonly Message[]) => deriveAgentActivityEntries({
+            headline: null, local: deriveExecutionRunSubagents({ messages }).map(subagent => toLocalAgentActivityEntry({ subagent })),
+        }).entries;
+        expect(activity([started])).toMatchObject([{ runId, crewRowId: 'release-check', status: 'running' }]);
+        expect(activity([started, completed])).toMatchObject([{ runId, crewRowId: 'release-check', status: 'succeeded' }]);
     });
 
     it('reports a timed-out run as timed out rather than succeeded', () => {

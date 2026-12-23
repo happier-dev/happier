@@ -175,7 +175,12 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
     },
     {
       ...agent('triage', 'Triage the pending question', 'scout',
-        'Read the supplied decision question. Return decision "answer" with structured answers and a short reason only when the answer is low-risk and clear. If context is incomplete or you are unsure, return decision "abstain" with a short reason so the person can answer.',
+        [
+          'Read the supplied decision question. Return decision "answer" with structured answers and a short reason only when the answer is low-risk and clear.',
+          'For each answer, set "question" to the supplied question id. Use the question text only when the question has no id.',
+          'For selected options, copy their ids into "values" when provided. Use the supplied choice value or label only when the option has no id.',
+          'If context is incomplete or you are unsure, return decision "abstain" with a short reason so the person can answer.',
+        ].join(' '),
         [result('status', ['triggeringPendingRequest'])], true),
       result: {
         kind: 'json',

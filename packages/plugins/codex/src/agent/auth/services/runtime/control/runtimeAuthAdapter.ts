@@ -75,6 +75,11 @@ function classifyProbeError(error: unknown): Readonly<{
   };
 }
 
+/** The app-server can replace the selected ChatGPT OAuth credentials during a turn. */
+export function readCodexAccountSwitchTiming(serviceId: RuntimeAuthTargetInput['selection']['serviceId']): 'mid_turn' | undefined {
+  return serviceId === CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY ? 'mid_turn' : undefined;
+}
+
 export function createCodexConnectedServiceRuntimeAuthAdapter(): CodexConnectedServiceRuntimeAuthAdapter {
   return {
     classifyRuntimeAuthFailure(input: RuntimeFailureInput) {
@@ -89,8 +94,11 @@ export function createCodexConnectedServiceRuntimeAuthAdapter(): CodexConnectedS
         genericRuntimeIssueSource: null,
       });
     },
-    async materializeActiveProfile() {
-      return { supported: true, supportsInTurnApply: true };
+    async materializeActiveProfile({ selection }) {
+      return {
+        supported: true,
+        supportsInTurnApply: readCodexAccountSwitchTiming(selection.serviceId) !== undefined,
+      };
     },
     canHotApply(input: RuntimeAuthHotApplyInput) {
       return input.applySelectedAuthGeneration && input.materializeNativeAuth

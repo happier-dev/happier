@@ -43,6 +43,10 @@ export function resolveEffectiveReviewFindingFollowUps(params: Readonly<{
   for (const followUp of params.followUps) {
     if (reviewFollowUpParentKey(followUp.parentRunRef) !== parentKey) continue;
     for (const question of followUp.questions ?? []) questionById.set(question.id, question);
+    if (followUp.replyToQuestionId) {
+      const question = questionById.get(followUp.replyToQuestionId);
+      if (question?.status === 'open') questionById.set(question.id, { ...question, status: 'answered' });
+    }
     const updatedById = new Map((followUp.updatedFindings ?? []).map((finding) => [finding.id, finding]));
     const askedIds = new Set([...(followUp.findingIds ?? []), ...updatedById.keys()]);
     for (const findingId of askedIds) {

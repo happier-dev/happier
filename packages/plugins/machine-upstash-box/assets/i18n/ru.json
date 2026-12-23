@@ -1,0 +1,16 @@
+{
+  "plugins.machine.upstash-box.actions.check": "Проверить доступ к Upstash Box",
+  "plugins.machine.upstash-box.actions.options": "Выбрать размер Upstash Box",
+  "plugins.machine.upstash-box.actions.acquire": "Создать песочницу Upstash Box",
+  "plugins.machine.upstash-box.actions.reconcile": "Восстановить песочницу Upstash Box",
+  "plugins.machine.upstash-box.actions.bootstrap": "Подготовить гостевую систему Upstash Box",
+  "plugins.machine.upstash-box.actions.inspect": "Посмотреть сведения о песочнице Upstash Box",
+  "plugins.machine.upstash-box.actions.power": "Изменить состояние питания песочницы Upstash Box",
+  "plugins.machine.upstash-box.actions.destroy": "Удалить песочницу Upstash Box",
+  "plugins.machine.upstash-box.actions.observe-cleanup": "Отслеживать удаление песочницы Upstash Box",
+  "plugins.machine.upstash-box.actions.prepare-build": "Создать снимок Upstash Box",
+  "plugins.machine.upstash-box.actions.prepare-inspect": "Проверить подготовленный снимок Upstash Box",
+  "plugins.machine.upstash-box.actions.prepare-destroy": "Удалить подготовленный снимок Upstash Box",
+  "plugins.machine.upstash-box.actions.exec": "Выполнить команду в гостевой системе Upstash Box",
+  "plugins.machine.upstash-box.actions.put-file": "Записать файл в гостевую систему Upstash Box"
+}

@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { AccountProfileResponseSchema } from "@happier-dev/protocol";
 import { AccountNameUpdateResponseV1Schema } from "@happier-dev/protocol/account/profile";
 import { db, getDbProviderFromEnv, initDbPostgres } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
+import { createLegacyCredentialFixtureIdentity } from "../connect/testkit/qualifiedConnectedAccountFixtureIdentity";
 import { registerAccountProfileRoute } from "./registerAccountProfileRoute";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -46,6 +48,58 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         `;
         return row.count;
     }
+
+    it("only projects PostgreSQL fast-path identity rows for accounts without connected services", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const { id: accountId } = account;
+        try {
+            await db.accountIdentity.create({ data: {
+                accountId, provider: "github", providerUserId: randomUUID(), providerLogin: "octocat",
+                profile: { id: 123, login: "octocat" },
+            } });
+            await db.serviceAccountToken.create({ data: {
+                accountId, vendor: "openai-codex", profileId: "work",
+                ...createLegacyCredentialFixtureIdentity({ serviceId: "openai-codex", profileId: "work", credentialKind: "oauth" }),
+                token: Buffer.from("c2VhbGVkLWNvZGV4", "utf8"),
+                metadata: { v: 2, format: "account_scoped_v1", kind: "oauth", credentialRevision: "csr_1123456789ABCDEFGHJKMNPQRS" },
+            } });
+            await withAuthenticatedTestApp(registerAccountProfileRoute, async app => {
+                const readProfile = async () => {
+                    const fastProfileRows: unknown[] = [];
+                    const queryRaw = db.$queryRaw;
+                    // Forward the real request through the database boundary. The runtime db
+                    // facade exposes its callable methods through property accessors.
+                    db.$queryRaw = new Proxy(queryRaw, { async apply(target, receiver, args: unknown[]) {
+                        const result: unknown = await Reflect.apply(target, receiver, args);
+                        if (Array.isArray(result)) {
+                            fastProfileRows.push(...result.filter(row => row && typeof row === "object" && "identities" in row));
+                        }
+                        return result;
+                    } });
+                    try {
+                        const response = await app.inject({ method: "GET", url: "/v1/account/profile",
+                            headers: { "x-test-user-id": accountId } });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return { wire: AccountProfileResponseSchema.parse(response.json()), fastProfileRows };
+                    } finally {
+                        db.$queryRaw = queryRaw;
+                    }
+                };
+                const connected = await readProfile();
+                expect(connected.wire.linkedProviders).toHaveLength(1);
+                expect(connected.wire.connectedServicesV2).toHaveLength(1);
+                expect(connected.fastProfileRows).toHaveLength(0);
+
+                await db.serviceAccountToken.deleteMany({ where: { accountId } });
+                const disconnected = await readProfile();
+                expect(disconnected.wire.linkedProviders).toEqual(connected.wire.linkedProviders);
+                expect(disconnected.wire.connectedServicesV2).toEqual([]);
+                expect(disconnected.fastProfileRows).toHaveLength(1);
+            });
+        } finally {
+            await db.account.delete({ where: { id: accountId } });
+        }
+    });
 
     it("equal normalized names have no physical writes, cursors or socket updates while real changes retain their response", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain", name: "Captain Nemo" } });

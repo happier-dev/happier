@@ -3,7 +3,7 @@ import { PluginError, type JsonValue, type PluginServices } from '@happier-dev/p
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import { testkitEntryRef, testkitLocator, testkitSnapshot, testkitViewer } from '../corpus/testkit/observations.test-support.js';
-import type { PluginAccountActionContext, PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
+import type { ActionExecutionOptions, PluginAccountActionContext, PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DatabaseInsightBriefBuildInputV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 import { normalizePluginUiMountedContributedActionReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
@@ -24,7 +24,7 @@ import { deriveSessionLinkTag } from '../corpus/identity/tags.js';
 import { runTriageConfiguredActionV1, runTriageConfiguredHandoffV1, type TriageConfiguredActionRunHostV1, type TriageConfiguredActionRunRequestV1 } from './configuredActionRun.js';
 import { createTriageEntrySessionStartController, type TriageStartHostV1 } from './entrySessionStartController.js';
 import { createTriageBulkEntrySessionsController } from './bulkEntrySessionsController.js';
-import { continueTriagePullRequestReviewV1 } from './pullRequestReviewContinuation.js';
+import { continueTriagePullRequestReviewV1, prepareTriagePullRequestReviewContinuationV1 } from './pullRequestReviewContinuation.js';
 import { readTriageActionsForSurface } from '../actions/actionsCatalog.js';
 import { createTestkitAccountKv } from '../settings/testkit/accountKv.test-support.js';
 import { mutateTriageAction, TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../settings/actions.js';
@@ -329,9 +329,19 @@ describe('configured action execution through the shared Session owner', () => {
         } finally { owner.dispose(); }
     });
 
-    it.each(['ready', 'expired'] as const)('uses the admitted database brief for configured Investigate (%s)', async status => {
+    it.each(['ready', 'expired', 'capture', 'visibility_restricted', 'extension_missing'] as const)('uses the admitted database brief for configured Investigate (%s)', async status => {
         const workspace = acceptedWorkspace.checkout;
-        const source = DatabaseInsightBriefBuildInputV1ProtocolSchema.parse({
+        const captureWorkspace = { ...workspace, machineId: 'database-machine', workspaceId: 'database-worktree' };
+        const source = DatabaseInsightBriefBuildInputV1ProtocolSchema.parse(status === 'capture' ? {
+            captureSelection: {
+                source: { kind: 'worktree', serverId: captureWorkspace.serverId, machineId: captureWorkspace.machineId,
+                    projectId: 'database-project', workspaceId: captureWorkspace.workspaceId },
+                databaseTarget: { kind: 'worktree', accountId: 'data-owner', workspace: captureWorkspace,
+                    installationId: 'database-installation', projectKey: 'database-project',
+                    source: { kind: 'service', serviceId: 'database', variable: 'DATABASE_URL' } },
+                traceId: 'selected-trace', findingId: 'selected-finding', page: { limit: 1 },
+            },
+        } : {
             target: { kind: 'connection', ownerAccountId: 'data-owner', connectionId: 'selected-database' },
             recordKey: 'statement-a',
             request: { kind: 'stats.read', group: 'statements', selection: { page: { rows: 1 }, order: 'totalTime', statementKey: 'statement-a' } },
@@ -356,9 +366,11 @@ describe('configured action execution through the shared Session owner', () => {
                 const reference = normalizePluginUiMountedContributedActionReferenceV1({ callerPluginId: 'happier.triage', action: id });
                 if (!reference) throw new PluginError({ code: 'plugin_surface_action_reference_invalid' });
                 if (formatQualifiedPluginActionId(reference) === DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1) {
+                    if (status === 'capture') throw new PluginError({ code: 'plugin_surface_contributed_action_unavailable' });
                     reads.push(input);
                     return status === 'ready' ? { ok: true, brief: { text: ownerText, evidence: ownerEvidence } }
-                        : { ok: false, status: 'unavailable', code: 'database_finding_expired', reason: 'row_evicted' };
+                        : status === 'expired' ? { ok: false, status: 'unavailable', code: 'database_finding_expired', reason: 'row_evicted' }
+                            : { ok: false, status: 'unavailable', code: 'database_stats_unavailable', reason: status };
                 }
                 throw new Error('Unexpected host Action ' + JSON.stringify(id));
             },
@@ -368,15 +380,32 @@ describe('configured action execution through the shared Session owner', () => {
             context: { kind: 'databaseFinding', workspace }, evidence: [{ kind: 'databaseFinding', source }],
             sessionChoice: { kind: 'configured' }, agentChoice: { kind: 'configured' }, delivery: 'compose',
         } };
-        const result = await createTriageRunConfiguredActionHandler()(value, { ui, signal } as TestAccountActionContext);
-        expect(reads).toEqual([source]);
+        const execute = async (id: Parameters<PluginClientActionUi['executeAction']>[0], input: JsonValue, options?: ActionExecutionOptions) => {
+            const reference = normalizePluginUiMountedContributedActionReferenceV1({ callerPluginId: 'happier.triage', action: id });
+            if (!reference || formatQualifiedPluginActionId(reference) !== DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1
+                || options?.machineId !== captureWorkspace.machineId) throw new PluginError({ code: 'plugin_surface_contributed_action_unavailable' });
+            reads.push(input);
+            return { ok: true, brief: { text: ownerText, evidence: ownerEvidence } };
+        };
+        const result = await createTriageRunConfiguredActionHandler()(value, { ui, signal,
+            services: { actions: { execute } },
+        } as TestAccountActionContext);
         if (status === 'expired') {
             expect(result).toMatchObject({ handoff: { kind: 'unavailable', reason: 'evidenceInvalid' },
                 failure: { codes: ['database_finding_expired'] } });
             expect(drafts).toEqual([]);
+            expect(reads).toEqual([source]);
+            return;
+        }
+        if (status === 'visibility_restricted' || status === 'extension_missing') {
+            expect(result).toMatchObject({ handoff: { kind: 'unavailable', reason: 'evidenceInvalid' },
+                failure: { codes: ['database_stats_unavailable', status] } });
+            expect(drafts).toEqual([]);
+            expect(reads).toEqual([source]);
             return;
         }
         expect(result).toEqual({ v: 1, handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } });
+        expect(reads).toEqual([source]);
         expect(drafts).toEqual([expect.objectContaining({
             placement: { kind: 'exactTarget', serverId: workspace.serverId, machineId: workspace.machineId, directory: workspace.rootPath },
             actionDefault: expect.objectContaining({ configuredActionId: 'investigate', launchMode: 'start' }),
@@ -2416,7 +2445,12 @@ describe('configured action execution through the shared Session owner', () => {
         const launchImmediately = hasChoices !== false && !disabledContinuation;
         const events: string[] = [];
         const engineIds = hasChoices === 'partial' || hasChoices === 'workflow' ? ['engine-a', 'engine-b'] : ['engine-a'];
-        const failedEngineIds = hasChoices === 'partial' ? ['engine-b'] : [];
+        const reviewChoices = { reviewInput: { reviewers: engineIds.map(engineId => ({ kind: 'engine', engineId })),
+            instructions: reviewAction.target.seededFallbackInstruction } };
+        const nativeReceipt = { intent: 'review', sessionId: 'session-a', results: [
+            { key: 'step-1-reviewer-1', ok: true, result: { runId: 'run-a', callId: 'call-a', sidechainId: 'side-a' } },
+            ...(hasChoices === 'partial' ? [{ key: 'step-1-reviewer-2', ok: false, errorCode: 'review_engine_unavailable' }] : []),
+        ] };
         const instance = testkitConfiguredInstance();
         const review = { instance, entryRef: entry.entryRef, lastKnownLocator: testkitLocator(), observed: TESTKIT_OBSERVED_REVISION,
             workspace: { serverId: 'server-a', machineId: 'machine-a', rootPath: settlement.directory.path },
@@ -2433,7 +2467,7 @@ describe('configured action execution through the shared Session owner', () => {
                     expect(await mutateTriageAction({ catalog: kv.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1), mintActionId: () => 'unused' }, {
                         kind: 'delete', actionId: 'fix', expectedRevision: kv.revision(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1),
                     })).toMatchObject({ status: 'applied' });
-                    return { kind: 'executionRunLaunch', input: {} };
+                    return { kind: 'reviewComposition', input: reviewChoices.reviewInput };
                 }
                 return { kind: 'submitted', action: operation.action, input: request.draft,
                 selection: { target: { pluginId: 'happier.triage', sourceCustody: { kind: 'development', registeredRootId: 'target-root' } },
@@ -2452,12 +2486,12 @@ describe('configured action execution through the shared Session owner', () => {
                     delivery: 'none', finalOpen: 'deferred', review };
                 if (id === 'sessions/start-pull-request-review-v1') {
                     if (hasChoices === 'continuationFailure') throw new PluginError({ code: 'review_transport_unavailable', details: { requestId: 'review-continue-17' } });
-                    expect(input).toMatchObject({ sessionId: 'session-a', engineIds,
-                        instructions: reviewAction.target.seededFallbackInstruction, review });
+                    expect(input).toMatchObject({ sessionId: 'session-a', ...reviewChoices, review });
                     if (hasChoices === 'workflow' || hasChoices === 'workflowWithWarning') return { v: 1, status: 'accepted',
                         reviewResult: TESTKIT_REVIEW_WORKFLOW_RECEIPT, review: TESTKIT_REVIEW_WORKFLOW_RECEIPT.reviewRound,
                         ...(hasChoices === 'workflowWithWarning' ? { failure: { codes: ['unavailable'], requestId: 'relation-write-17' } } : {}) };
-                    return { v: 1, status: 'started', startedEngineIds: ['engine-a'], failedEngineIds };
+                    return { v: 1, status: 'accepted', reviewResult: nativeReceipt,
+                        ...(hasChoices === 'partial' ? { partial: true } : {}) };
                 }
                 if (id === 'session.open') {
                     if (hasChoices === 'openFailure') throw new PluginError({ code: 'session_navigation_unavailable', details: { requestId: 'review-open-17' } });
@@ -2469,7 +2503,7 @@ describe('configured action execution through the shared Session owner', () => {
         const request = { actionId: reviewAction.actionId, destination: 'single' as const, settlements: [settlement],
             entries: [{ ...entry, workflowSubject: 'pullRequest' as const, reviewWorkspace: {
                 operation, preparation: { instance, entryRef: entry.entryRef, lastKnownLocator: testkitLocator(), observed: TESTKIT_OBSERVED_REVISION },
-            } }], ...(launchImmediately ? { reviewChoices: { engineIds, launchSelection: {} } } : {}),
+            } }], ...(launchImmediately ? { reviewChoices } : {}),
         };
         const result = await runTriageConfiguredActionV1(host, request);
         expect(result).toMatchObject({ status: hasChoices === 'continuationFailure' ? 'reviewUnknown' : hasChoices === 'partial' ? 'reviewPartial' : launchImmediately ? 'reviewStarted' : 'awaitingReview' });
@@ -2488,7 +2522,7 @@ describe('configured action execution through the shared Session owner', () => {
             if (hasChoices === 'workflowWithWarning') expect(result).toMatchObject({
                 failure: { codes: ['unavailable'], requestId: 'relation-write-17' },
             });
-        } else if (launchImmediately) expect(result.reviewResult).toMatchObject({ startedEngineIds: ['engine-a'], failedEngineIds });
+        } else if (launchImmediately) expect(result.reviewResult).toMatchObject({ status: 'accepted', reviewResult: nativeReceipt });
         if (hasChoices === 'partial') expect(events).not.toContain('session.open');
         if (disabledContinuation) {
             if (hasChoices === 'disabled') {
@@ -2496,14 +2530,17 @@ describe('configured action execution through the shared Session owner', () => {
                     kind: 'delete', actionId: 'fix', expectedRevision: kv.revision(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1),
                 })).toMatchObject({ status: 'applied' });
             }
-            // The mounted chooser and its failed-engine retry share this continuation.
-            expect(await continueTriagePullRequestReviewV1(host, {
+            const pending = {
                 actionId: reviewAction.actionId, sessionId: 'session-a', review, instructions: result.reviewInstructions!,
-            }, { engineIds, ...(hasChoices === 'disabled' ? { launchSelection: {} } : {}) })).toEqual({ kind: 'unavailable' });
+            };
+            const continuation = hasChoices === 'disabled'
+                ? await continueTriagePullRequestReviewV1(host, pending, reviewChoices)
+                : await prepareTriagePullRequestReviewContinuationV1(host, pending, undefined);
+            expect(continuation).toMatchObject({ kind: 'unavailable' });
             expect(events).not.toContain('sessions/start-pull-request-review-v1');
             const resumed = TriageRunConfiguredActionResultV1Schema.parse(await runTriageConfiguredActionV1(host, {
                 ...request, resumeReview: { result: result.result!, instructions: result.reviewInstructions! },
-                reviewChoices: { engineIds, launchSelection: {} },
+                reviewChoices,
             }));
             expect(resumed).toMatchObject({ status: 'unavailable', reason: 'actionInapplicable' });
             expect(resumed.result).toEqual(result.result);
@@ -2518,7 +2555,7 @@ describe('configured action execution through the shared Session owner', () => {
                 v: 1, actionId: request.actionId, destination: 'single', entries: [{ entryRef: entry.entryRef,
                     sourceInstanceId: entry.sourceInstance.sourceInstanceId }],
                 resumeReview: { result: result.result!, instructions: result.reviewInstructions! },
-                reviewChoices: { engineIds, launchSelection: {} },
+                reviewChoices,
             }), { signal: new AbortController().signal, ui: { ...host,
                 context: async () => ({ targetedContributions: null }),
             } } as unknown as TestAccountActionContext); // Host RPC boundary; final Review keeps source verification.
@@ -2528,7 +2565,7 @@ describe('configured action execution through the shared Session owner', () => {
                 ...request,
                 entries: [{ ...request.entries[0]!, entryRef: { ...entry.entryRef, entryId: 'different' } }],
                 resumeReview: { result: result.result!, instructions: result.reviewInstructions! },
-                reviewChoices: { engineIds, launchSelection: {} },
+                reviewChoices,
             });
             expect(mismatched).toMatchObject({ status: 'unavailable', reason: 'reviewContinuationMismatch' });
             expect(events.filter((event) => event === 'sessions/start-entry-v1')).toHaveLength(startsBefore);

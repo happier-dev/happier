@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voice/sessionBinding';
 import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/control/contract';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -51,7 +51,12 @@ function seedBinding(overrides: Partial<VoiceSessionBinding> = {}) {
         }, binding),
     });
     storage.setState(state => ({ sessions: { ...state.sessions, [session.id]: session } }));
-    http.replaceSession(session.id);
+    // The Home keeps this Session in today's form, where the owner's own metadata is separate.
+    http.replaceSession(session.id, createPlainSessionCurrentProjectionRecordFixture({
+        id: session.id, seq: session.seq, createdAt: session.createdAt, updatedAt: session.updatedAt,
+        active: session.active, activeAt: session.activeAt, metadataVersion: session.metadataVersion,
+        agentStateVersion: session.agentStateVersion, metadata: session.metadata,
+    }));
     return binding;
 }
 

@@ -7,6 +7,7 @@
  * defect that surfaces as an undefined manifest rather than as an import error.
  */
 export const BITBUCKET_PLUGIN_ID = 'happier.scm.forge.bitbucket';
+export const BITBUCKET_EVENT_LOCAL_ID = 'automation/pull-request-lifecycle-v1';
 
 /** The local id of this plugin's one Triage source contribution. */
 export const BITBUCKET_TRIAGE_CONTRIBUTION_ID = 'bitbucket-forge';

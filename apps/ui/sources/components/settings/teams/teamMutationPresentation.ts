@@ -1,6 +1,7 @@
 import { isActionApprovalDeclinedErrorCode, isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { TeamErrorV1Schema, isTeamLegacyCredentialRefusalV1 } from '@happier-dev/protocol/teams';
 
+import { describeKeyHandoffRefusal } from '@/components/artifacts/teamArtifactCustodyCopy';
 import type { AttentionBannerAction } from '@/components/ui/lists/AttentionBanner';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
@@ -112,6 +113,8 @@ function teamRefusalLabel(failure: HomeDomainFailure<string>, context?: TeamMuta
         ? t('teams.authentication.policy.authenticationRequired')
         : t('teams.errors.authenticationRequired');
     if (failure.code === 'team_owner_transfer_required') return t('teams.members.lastOwnerBlocked');
+    const handoff = describeKeyHandoffRefusal(failure.code, failure.details);
+    if (handoff) return handoff;
     if (failure.code === 'managed_by_directory') return t('teams.members.managedReadOnly');
     if (failure.code === 'management_conflict') return t('teams.members.managementConflict');
     // Admission and every new ownership require an active Account (L01/01 :337);

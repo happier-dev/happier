@@ -301,7 +301,7 @@ describe('prompt library action operations', () => {
     expect(result.provenance).toEqual({ savedBy });
   });
 
-  it('normalizes stored known fields without promoting extensions into canonical document writes', async () => {
+  it('retains private header metadata through an edit and drops unknown body fields', async () => {
     let stored: PromptLibraryStoredArtifact = { id: 'doc', revision: { headerVersion: 1, bodyVersion: 1 },
       header: { v: 1, kind: 'prompt_doc.v2', title: 'Original', locked: false, extension: { authority: true } },
       body: JSON.stringify({ v: 1, markdown: '', createdAtMs: 1, updatedAtMs: 1, extension: { authority: true } }) };
@@ -309,7 +309,8 @@ describe('prompt library action operations', () => {
       stored = { ...stored, header: input.header, body: input.body };
     } };
     await updatePromptDocInLibrary({ store, request: { artifactId: 'doc', title: 'Edited', markdown: '' }, nowMs: () => 2 });
-    expect(stored.header).not.toHaveProperty('extension');
+    // A copied document keeps its Store lineage in the header (dbb82c1c0c9).
+    expect(stored.header).toHaveProperty('extension', { authority: true });
     expect(JSON.parse(stored.body!)).toEqual({ v: 1, markdown: '', createdAtMs: 1, updatedAtMs: 2 });
     expect(stored.header).toMatchObject({ kind: 'prompt_doc.v2', title: 'Edited', locked: false });
   });
@@ -567,7 +568,7 @@ describe('prompt library action operations', () => {
     expect(JSON.parse(saved!.body)).toEqual({ v: 1, markdown: '  keep\n\ntext  ', createdAtMs: 42, updatedAtMs: 42 });
   });
 
-  it('favourites preserve known fields and reject concurrent newer markdown', async () => {
+  it('favourites preserve the stored header and reject concurrent newer markdown', async () => {
     let stored: { id: string; revision: PromptLibraryStoredArtifact['revision']; header: Readonly<Record<string, unknown>>; body: string } = { id: 'doc', revision: { headerVersion: 1, bodyVersion: 1 },
       header: { v: 1, kind: 'prompt_doc.v2', title: 'Prompt', folderId: 'folder', tags: ['tag'], extension: { keep: true } },
       body: JSON.stringify({ v: 1, markdown: 'old', createdAtMs: 1, updatedAtMs: 1 }) };
@@ -582,8 +583,7 @@ describe('prompt library action operations', () => {
     };
     const original = stored;
     await setPromptDocFavorite({ store, request: { artifactId: 'doc', favorite: true } });
-    const { extension: _ignoredExtension, ...knownHeader } = original.header;
-    expect(stored.header).toEqual({ ...knownHeader, favorite: true });
+    expect(stored.header).toEqual({ ...original.header, favorite: true });
     expect(stored.body).toBe(original.body);
     race = true;
     await expect(setPromptDocFavorite({ store, request: { artifactId: 'doc', favorite: false } })).rejects.toMatchObject({ code: 'version_mismatch' });

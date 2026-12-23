@@ -1,4 +1,12 @@
-import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 } from '../../actionIds.js';
+import { ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1, ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1, ACCOUNT_API_TOKENS_APPROVAL_PROFILE_RETRY_ACTION_ID_V1 } from '../../actionIds.js';
+import {
+  AccountIdentityConnectActionInputV1Schema,
+  AccountIdentityConnectActionOutputV1Schema,
+  ACCOUNT_IDENTITY_DISCONNECT_PATH_V1,
+  AccountIdentityDisconnectActionInputV1Schema,
+  AccountIdentityDisconnectActionOutputV1Schema,
+} from '../../../auth/accountSecurity.js';
+import { ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1, ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 } from '../../actionIds.js';
 import {
   ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1,
   AccountSignInsListInputSchema, AccountSignInsListOutputSchema,
@@ -14,9 +22,16 @@ import { ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, 
 import { PluginAccountDataEraseActionInputV1Schema, PluginAccountDataEraseActionOutputV1Schema } from '../../../plugins/data/accountEraseV1.js';
 import { ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1, AccountSessionsSignOutEverywhereActionInputV1Schema, AccountSessionsSignOutEverywhereActionOutputV1Schema } from '../../../auth/accountSessions.js';
 import { AccountEmailChangeRequestResponseV1Schema, AccountEmailChangeRequestV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordMutationResponseV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetRequestV1Schema, AccountSecurityGetResponseV1Schema } from '../../../auth/accountSecurity.js';
-import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensUpdateHttpInputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, projectAccountApiTokenCreationObservation, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema } from '../../../auth/accountApiTokens.js';
+import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensUpdateEffectHttpInputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, projectAccountApiTokenCreationObservation, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokenApprovalProfileActionInputV1Schema, accountApiTokenApprovalProfileHttpInputSchemaV1 } from '../../../auth/accountApiTokens.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
 
+
+// The Inbox request carries an operation only. Account Security collects and
+// sends credential material on the approving App's existing mutation path.
+const accountPasswordRequestInput = z.strictObject({
+  v: z.literal(1),
+  operation: z.enum(['enroll', 'change', 'remove']),
+});
 
 function createAccountSecurityActionSpecs() {
   const deviceSignOutSummary = 'The device loses access to the Account. It keeps data already downloaded. Your recovery key stays the same. Sessions, Workflows and wakes the device started on other people’s Machines stop at their next request.';
@@ -66,6 +81,7 @@ function createAccountSecurityActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1,
+    titleKey: "settingsAccount.deviceSignIns.legacyConfirmTitle",
     title: 'Sign out devices from before this update',
     description: legacySignOutSummary,
     executionPlacement: 'account',
@@ -143,6 +159,7 @@ function createAccountSecurityActionSpecs() {
     id: 'account.sessions.signOutEverywhere', executionPlacement: 'account', approval: {result: 'required'},
     accountAuthorityRetirementStatuses: ['signed_out'],
     bindings: { mcpToolName: 'account_sessions_sign_out_everywhere' },
+    titleKey: "settingsApiTokens.signOutEverywhere.title",
     title: 'Sign out everywhere',
     description: 'Invalidate all signed sessions for the current Account and optionally revoke all its API tokens.',
     safety: 'danger',
@@ -189,6 +206,7 @@ function createAccountSecurityActionSpecs() {
     executionPlacement: 'client',
     // The person answers the app's own question first; nobody else can ask for this.
     approval: { result: 'none' },
+    titleKey: "workflows.triggers.custody.optIn.settingTitleHome",
     title: 'Let this Home run encrypted Workflows',
     description: 'Choose whether the Home may read and keep the encrypted Workflows it runs while the person is away. Turning it off deletes the copies it holds.',
     safety: 'danger',
@@ -203,6 +221,7 @@ function createAccountSecurityActionSpecs() {
     confirmVerb: { key: 'common.remove', fallback: 'Remove' }, irreversible: true,
     placements: [],
     bindings: { mcpToolName: 'account_encryption_historical_key_forget' },
+    titleKey: "settingsAccount.forgetEncryptionKey",
     title: 'Forget the old encryption key',
     description: 'Irreversibly discard historical encryption material on the invoking device after disclosing encrypted dependencies and obtaining human confirmation. Server content is not deleted.',
     safety: 'danger',
@@ -213,12 +232,74 @@ function createAccountSecurityActionSpecs() {
     outputSchema: AccountHistoricalEncryptionKeyForgetResultV1Schema,
     inputHints: { title: 'Forget the old encryption key', fields: [] },
   } satisfies PreNormalizedActionSpec,
+  {
+    id: ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1,
+    title: 'Connect a certificate',
+    description: 'Connect or replace the certificate linked to the current Account using verified certificate evidence.',
+    executionPlacement: 'account',
+    sideEffectClass: 'danger',
+    safety: 'danger',
+    approval: { result: 'required' },
+    bindings: { mcpToolName: 'account_identity_connect' },
+    approvalPolicy: { requesterAppReview: true, uiConfirmation: 'direct', uiConfirmationForInput: () => true },
+    placements: [],
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false, api: false },
+    inputSchema: AccountIdentityConnectActionInputV1Schema,
+    outputSchema: AccountIdentityConnectActionOutputV1Schema,
+    inputHints: { title: 'Connect a certificate', fields: [
+      { path: 'provider', title: 'Provider', widget: 'text', required: true },
+      { path: 'intent', title: 'Connect or replace', widget: 'text', required: true },
+    ] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1,
+    title: 'Disconnect the Account certificate',
+    description: 'Remove the certificate link for this Account across devices.',
+    executionPlacement: 'account',
+    sideEffectClass: 'danger',
+    safety: 'danger',
+    approval: { result: 'required' },
+    bindings: { mcpToolName: 'account_identity_disconnect' },
+    approvalPolicy: { requesterAppReview: true, uiConfirmation: 'policy' },
+    placements: [],
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false, api: false },
+    serverTransport: { method: 'DELETE', path: ACCOUNT_IDENTITY_DISCONNECT_PATH_V1 },
+    inputSchema: AccountIdentityDisconnectActionInputV1Schema,
+    outputSchema: AccountIdentityDisconnectActionOutputV1Schema,
+    approvalPresentation: { summary: () =>
+      'This certificate will stop signing in to this Account on all devices. On a Home allowing certificate enrollment, using it again could create a new Account.' },
+    inputHints: { title: 'Disconnect the Account certificate', fields: [
+      { path: 'provider', title: 'Provider', widget: 'text', required: true },
+    ] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1,
+    title: 'Manage Account password',
+    description: 'Open the Account Security password form in the signed-in App.',
+    executionPlacement: 'account',
+    requiredAuthority: 'present_user',
+    sideEffectClass: 'danger',
+    safety: 'danger',
+    approval: { flow: 'deferred', result: 'required' },
+    approvalPolicy: { requiredSurfaces: ['cli'], deciderRequirementForInput: () => 'person' },
+    approvalPresentation: { summary: input => {
+      const { operation } = accountPasswordRequestInput.parse(input);
+      if (operation === 'enroll') return 'Set a password for this Account in the App.';
+      if (operation === 'remove') return 'Remove the password for this Account in the App.';
+      return 'Change the password for this Account in the App.';
+    } },
+    placements: [],
+    surfaces: { ui: true, cli: true, voice: false, agent: false, mcp: false, rpc: false, api: false },
+    inputSchema: accountPasswordRequestInput,
+    outputSchema: z.strictObject({ status: z.enum(['updated', 'removed', 'enrolled', 'verification_sent']) }),
+  } satisfies PreNormalizedActionSpec,
   ...(([
     {
       id: 'account.security.get', executionPlacement: 'account', approval: {result: 'required'},
       bindings: { mcpToolName: 'account_security_get' },
       title: 'View Account security',
       description: 'Read the current Account authentication summary without exposing credential material.',
+      inputHints: { description: 'See how this Account signs in, without exposing credentials.', fields: [], },
       safety: 'safe',
       sideEffectClass: 'read',
       inputSchema: AccountSecurityGetRequestV1Schema,
@@ -237,6 +318,7 @@ function createAccountSecurityActionSpecs() {
     },
     {
       id: 'account.password.change', executionPlacement: 'account', approval: {result: 'required'},
+      titleKey: "settingsAccount.nativePassword.changePassword",
       title: 'Change password',
       description: 'Replace the current Account password credential.',
       safety: 'danger',
@@ -248,6 +330,7 @@ function createAccountSecurityActionSpecs() {
     {
       id: 'account.password.remove', executionPlacement: 'account', approval: {result: 'required'},
       irreversible: true,
+      titleKey: "settingsAccount.nativePassword.removePassword",
       title: 'Remove password',
       description: 'Remove email and password authentication after verifying another viable sign-in route.',
       safety: 'danger',
@@ -291,7 +374,7 @@ function createAccountSecurityActionSpecs() {
       cli: true,
       rpc: false,
     },
-    inputHints: { title: spec.title, fields: [] },
+    inputHints: { title: spec.title, ...('inputHints' in spec ? spec.inputHints : { fields: [] }) },
     projectObservationInput: (input: unknown) => {
       if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
       const record = input as Readonly<Record<string, unknown>>;
@@ -307,6 +390,7 @@ function createAccountSecurityActionSpecs() {
   {
     id: 'account.apiTokens.create', executionPlacement: 'account', approval: { flow: 'blocking', result: 'required' },
     bindings: { mcpToolName: 'account_api_tokens_create' },
+    titleKey: "settingsApiTokens.create.title",
     title: 'Create API token',
     description: 'Create a named API token for the current Account, optionally with trusted-device-prepared encryption access. The token secret is shown once.',
     safety: 'danger',
@@ -389,7 +473,7 @@ function createAccountSecurityActionSpecs() {
     placements: [],
     surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: true, rpc: false },
     sideEffectClass: 'danger',
-    serverTransport: { method: 'POST', path: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, inputSchema: AccountApiTokensUpdateHttpInputV1Schema },
+    serverTransport: { method: 'POST', path: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, inputSchema: AccountApiTokensUpdateEffectHttpInputV1Schema },
     outputSchema: AccountApiTokensUpdateActionOutputV1Schema,
     inputSchema: AccountApiTokensUpdateActionInputV1Schema,
     inputHints: { title: 'Update API token access', fields: [
@@ -400,7 +484,51 @@ function createAccountSecurityActionSpecs() {
     ] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'account.apiTokens.revoke', executionPlacement: 'account', approval: {result: 'required'},
+    id: ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1,
+    requesterAccountContentDemandForInput: () => true,
+    title: 'Choose a saved approval profile',
+    description: 'Apply the rules of a saved approval profile to one API token for the current Account.',
+    executionPlacement: 'account',
+    requiredAuthority: 'present_user',
+    approval: { result: 'required' },
+    permissionChanging: true,
+    safety: 'danger',
+    sideEffectClass: 'danger',
+    bindings: { mcpToolName: 'account_api_tokens_approval_profile_bind' },
+    placements: [],
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    serverTransport: { method: 'POST', path: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, inputSchema: accountApiTokenApprovalProfileHttpInputSchemaV1('bind') },
+    inputSchema: AccountApiTokenApprovalProfileActionInputV1Schema,
+    outputSchema: AccountApiTokensUpdateActionOutputV1Schema,
+    inputHints: { title: 'Choose a saved approval profile', fields: [
+      { path: 'tokenId', title: 'Token id', widget: 'text', required: true },
+      { path: 'profileId', title: 'Saved approval profile id', widget: 'text', required: true },
+    ] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: ACCOUNT_API_TOKENS_APPROVAL_PROFILE_RETRY_ACTION_ID_V1,
+    requesterAccountContentDemandForInput: () => true,
+    title: 'Retry an approval profile update',
+    description: 'Apply the current rules of the approval profile this API token already uses.',
+    executionPlacement: 'account',
+    requiredAuthority: 'present_user',
+    approval: { result: 'required' },
+    permissionChanging: true,
+    safety: 'danger',
+    sideEffectClass: 'danger',
+    bindings: { mcpToolName: 'account_api_tokens_approval_profile_retry' },
+    placements: [],
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    serverTransport: { method: 'POST', path: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, inputSchema: accountApiTokenApprovalProfileHttpInputSchemaV1('retry') },
+    inputSchema: AccountApiTokenApprovalProfileActionInputV1Schema,
+    outputSchema: AccountApiTokensUpdateActionOutputV1Schema,
+    inputHints: { title: 'Retry an approval profile update', fields: [
+      { path: 'tokenId', title: 'Token id', widget: 'text', required: true },
+      { path: 'profileId', title: 'Current approval profile id', widget: 'text', required: true },
+    ] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1, executionPlacement: 'account', approval: {result: 'required'},
     confirmVerb: { key: 'files.reviewComments.durable.directWriteGrant.revoke', fallback: 'Revoke' }, irreversible: true,
     bindings: { mcpToolName: 'account_api_tokens_revoke' },
     title: 'Revoke API token',
@@ -431,6 +559,7 @@ function createAccountSecurityActionSpecs() {
     id: 'account.apiTokens.revokeAll', executionPlacement: 'account', approval: {result: 'required'},
     confirmVerb: { key: 'files.reviewComments.durable.directWriteGrant.revoke', fallback: 'Revoke' }, irreversible: true,
     bindings: { mcpToolName: 'account_api_tokens_revoke_all' },
+    titleKey: "settingsApiTokens.revokeAll.title",
     title: 'Revoke all API tokens',
     description: 'Revoke every API token for the current Account. Signed sessions are unaffected.',
     safety: 'danger',

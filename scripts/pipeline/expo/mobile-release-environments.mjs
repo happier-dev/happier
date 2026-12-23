@@ -1,5 +1,6 @@
 // @ts-check
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -14,7 +15,8 @@ const releaseRings = require(path.resolve(here, '..', '..', '..', 'packages', 'r
 const getReleaseRingCatalogEntry = releaseRings.getReleaseRingCatalogEntry;
 /** @type {(raw: any) => any} */
 const normalizeReleaseRingId = releaseRings.normalizeReleaseRingId;
-const { getAppEnvironmentConfig, normalizeAppEnvironmentId, resolveAlphaExpoRuntimeVersion } = require('../../../apps/ui/appVariantConfig.cjs');
+const { getAppEnvironmentConfig, normalizeAppEnvironmentId, resolveFixedExpoRuntime } = require('../../../apps/ui/appVariantConfig.cjs');
+const { resolveExpoUpdatesProject } = require('../../../apps/ui/appProjectConfig.cjs');
 
 /** @typedef {'internaldev' | 'internalpreview' | 'publicdev' | 'preview' | 'alpha' | 'production'} MobileReleaseEnvironment */
 /** @typedef {'internaldev' | 'internaldev-store' | 'internalpreview' | 'internalpreview-apk' | 'publicdev' | 'publicdev-apk' | 'preview' | 'preview-apk' | 'alpha' | 'alpha-apk' | 'production' | 'production-apk'} MobileReleaseProfile */
@@ -93,6 +95,7 @@ export const MOBILE_RELEASE_ENVIRONMENT_INPUTS = Object.freeze(
   MOBILE_RELEASE_ENVIRONMENTS.map((environment) => formatMobileReleaseEnvironment(environment)),
 );
 export const MOBILE_RELEASE_ENVIRONMENT_CHOICES = MOBILE_RELEASE_ENVIRONMENT_INPUTS.join('|');
+export const MOBILE_OTA_ENVIRONMENT_CHOICES = `${MOBILE_RELEASE_ENVIRONMENT_CHOICES}|production-preview`;
 export const MOBILE_STORE_SUBMIT_ENVIRONMENT_INPUTS = Object.freeze(
   MOBILE_RELEASE_ENVIRONMENTS
     .filter((environment) => resolveMobileReleaseEnvironmentConfig(environment).supportsNativeSubmit)
@@ -318,41 +321,47 @@ export function usesMobileFingerprintRuntime(environment) {
   return environment === 'publicdev' || environment === 'internaldev';
 }
 
-/** @param {string} environment @param {string} [fingerprintRuntimeVersion] */
-export function resolveMobileRuntimeVersion(environment, fingerprintRuntimeVersion = '') {
-  if (environment === 'alpha') return resolveAlphaExpoRuntimeVersion();
-  if (usesMobileFingerprintRuntime(environment)) return fingerprintRuntimeVersion;
-  const runtime = String(require('../../../apps/ui/package.json').happierExpoRuntimeVersion ?? '').trim();
-  if (!runtime) throw new Error('apps/ui/package.json must define happierExpoRuntimeVersion');
-  return runtime;
-}
 /**
- * Store binaries shipped in 0.2.25 used per-artifact fingerprint runtimes.
- * Remove a legacy runtime only after EAS shows no launches on it following a new store build.
+ * A production app subscribed to the preview channel is an EAS profile,
+ * not the retired standalone preview release ring.
+ * @param {unknown} value
  */
-const LEGACY_STABLE_STORE_RUNTIMES = Object.freeze({
-  // ui-mobile-v0.2.25:apps/ui/package.json identifies this native compatibility family.
-  '0.2.14-native': Object.freeze({
-    android: Object.freeze(['035d9fae05889441524323f0631e70e9665b823c', '282cb2462b67e2d98209616ac9554c7312028e91']),
-    ios: Object.freeze(['cc977ef9c28521658facc255d7ffd68b6af5b6fa']),
-  }),
-});
+export function resolveMobileOtaTarget(value) {
+  const name = String(value ?? '').trim().toLowerCase();
+  if (name === 'production-preview') {
+    return { name, appEnvironment: /** @type {const} */ ('production'), profile: name };
+  }
+  const appEnvironment = normalizeMobileReleaseEnvironment(name);
+  if (!appEnvironment) return null;
+  return { name: formatMobileReleaseEnvironment(appEnvironment), appEnvironment, profile: appEnvironment };
+}
+
+/** @param {string} manifestPath */
+export function readMobileManifestRuntimeVersion(manifestPath) {
+  return JSON.parse(fs.readFileSync(manifestPath, 'utf8')).happierExpoRuntimeVersion;
+}
 
 /**
- * @param {MobileReleaseEnvironment} environment
- * @param {'android' | 'ios' | 'all'} platform
- * @param {string} [runtimeVersion]
- * @returns {string[]}
+ * @param {string} appEnvironment
+ * @param {{manifestRuntimeVersion: unknown; env: NodeJS.ProcessEnv; requestedOtaRuntimeVersion?: string}} options
  */
-export function resolveMobileOtaRuntimeVersions(environment, platform, runtimeVersion = '') {
-  const runtime = runtimeVersion || resolveMobileRuntimeVersion(environment);
-  if (environment !== 'production' || runtimeVersion) return [runtime];
-  const family = LEGACY_STABLE_STORE_RUNTIMES[runtime];
-  if (!family) return [runtime];
-  const legacy = platform === 'all'
-    ? [...family.android, ...family.ios]
-    : family[platform];
-  return [...new Set([runtime, ...legacy])];
+export function resolveMobileFixedRuntime(appEnvironment, { env, manifestRuntimeVersion, requestedOtaRuntimeVersion }) {
+  return resolveFixedExpoRuntime({
+    manifestRuntimeVersion,
+    appEnvironment,
+    ...resolveExpoUpdatesProject(env),
+    requestedOtaRuntimeVersion,
+  });
+}
+
+/**
+ * @param {string} environment
+ * @param {string} fingerprintRuntimeVersion
+ * @param {{manifestRuntimeVersion: unknown; env: NodeJS.ProcessEnv}} options
+ */
+export function resolveMobileRuntimeVersion(environment, fingerprintRuntimeVersion, { env, manifestRuntimeVersion }) {
+  if (usesMobileFingerprintRuntime(environment)) return fingerprintRuntimeVersion;
+  return resolveMobileFixedRuntime(environment, { env, manifestRuntimeVersion }).runtimeVersion;
 }
 
 /** @param {MobileReleaseEnvironment} environment */

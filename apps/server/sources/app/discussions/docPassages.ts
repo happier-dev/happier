@@ -219,7 +219,8 @@ export function validateDiscussionDocContentSource(input: Readonly<{
     }
     const passage = 'kind' in value
         ? value.kind === 'doc_passage_comment' ? value.passage : value.kind === 'doc_edit_proposal' ? value.proposal.target : null : null;
-    if (!passage) return !input.root;
+    // A Work-level canvas comment carries its exact source in the admitted reply target.
+    if (!passage) return !input.root || (input.source?.kind === 'canvas' && !('kind' in value));
     // Both references are admitted on this authenticated Home. Profile labels
     // can differ across clients; the stored Artifact identity is authoritative.
     if (!input.source || input.source.kind === 'canvas' || passage.ref.artifactId !== input.source.ref.artifactId) return false;

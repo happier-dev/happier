@@ -1,0 +1,46 @@
+import { DaemonHomeRouteObservationSchema, type DaemonHomeRouteObservation } from '@happier-dev/protocol';
+import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
+import { formatHomeCertificateFailureReason } from '@/server/homeClientCertificateFiles';
+
+const homeWaitingMessages = {
+  home_unreachable: 'Can’t reach this Home at its saved address. This computer keeps trying and connects when the Home is back.',
+  home_identity_mismatch: 'A different Home is answering at this Home’s address. Your sign-in was not sent and is kept; this computer connects when your Home is back.',
+} as const;
+
+/** Why a computer is waiting for its saved Home. */
+export function readSavedHttpHomeWait(readiness: Exclude<ReadinessProbeResult, { status: 'ready' }>) {
+  const mismatch = readiness.status === 'server_unreachable' && readiness.failure?.code === 'home_identity_mismatch';
+  return { carrier: null, waitingReason: mismatch ? 'home_identity_mismatch' : 'home_unreachable' } as const;
+}
+
+export function readPublishedDaemonHomeRoute(value: unknown): DaemonHomeRouteObservation | undefined {
+  return DaemonHomeRouteObservationSchema.safeParse(value).data;
+}
+
+export async function formatPublishedDaemonHomeRoute(observation: DaemonHomeRouteObservation): Promise<string> {
+  if (observation.carrier === null) {
+    if ('waitingReason' in observation) {
+      const message = homeWaitingMessages[observation.waitingReason];
+      if (observation.waitingReason !== 'home_identity_mismatch') return message;
+      const [{ configuration }, { formatDifferentHomeRefusal, getServerProfile }] = await Promise.all([
+        import('@/configuration'), import('@/server/serverProfiles')]);
+      // A Home chosen by address for one command has no saved entry to replace.
+      const profile = await getServerProfile(configuration.activeServerId).catch(() => null);
+      return profile ? `${formatDifferentHomeRefusal(profile)} Otherwise do nothing: your sign-in was not sent and is kept, `
+        + 'and this computer connects when your Home is back.' : message;
+    }
+    return 'proxyReason' in observation
+      ? 'Protected Home proxy configuration is invalid'
+      : formatHomeCertificateFailureReason(observation.certificateReason);
+  }
+  if (observation.carrier === 'standard') return 'Standard';
+  return observation.certificateReason === 'missing' ? 'Iroh (HTTPS client certificate missing)' : 'Iroh';
+}
+
+/** Why the Home hasn't registered this computer. Only a Home that is answering can be asked whether it is too old. */
+export async function formatUnregisteredMachine(homeRoute: DaemonHomeRouteObservation | undefined): Promise<string> {
+  const [{ fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_MESSAGE }, { resolveServerHttpBaseUrl }] = await Promise.all([
+    import('@/features/serverFeaturesClient'), import('@/api/client/serverHttpBaseUrl')]);
+  const older = homeRoute?.carrier !== null && isOlderHome(await fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() }));
+  return older ? OLDER_HOME_MESSAGE : 'not registered — this daemon cannot serve machine RPCs';
+}

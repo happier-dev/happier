@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema, RPC_ERROR_CODES } from '@happier-dev/protocol';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD, BrowserCaptureTargetResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { BrowserEventBatchV1Schema } from '@happier-dev/protocol/browser/events/v1';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
@@ -308,6 +309,10 @@ describe('daemon live extension bridge wiring (composed)', () => {
       });
 
       await bridgeReady;
+      expect((await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
+        method: 'POST', headers: authHeaders,
+        body: JSON.stringify({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] }),
+      })).status).toBe(200);
       expect(extensionBridge.isConnected()).toBe(true);
 
       // 3. Connected state: engineOverride: 'userBrowser' routes to userBrowserExtension.
@@ -608,6 +613,10 @@ describe('daemon live extension bridge wiring (composed)', () => {
         }
       });
       await bridgeReady;
+      expect((await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
+        method: 'POST', headers: authHeaders,
+        body: JSON.stringify({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] }),
+      })).status).toBe(200);
 
       const custodianScope = {
         authorization: {
@@ -894,6 +903,8 @@ describe('daemon live extension bridge wiring (composed)', () => {
       nativeHost = await connectNativeMessagingHostToDaemon({
         daemonPort: controlServer.port, controlToken, stdin, stdout,
       });
+      sendBrowserFrame({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] });
+      await vi.waitFor(() => expect(extensionBridge.supportsCdpAutomation()).toBe(true));
       await publication.refreshBrowserRouteOwners();
       expect(publishedControlRoutes).not.toBeNull();
       expect(publishedDiagnosticsRoutes).not.toBeNull();
@@ -1315,7 +1326,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
     }
   });
 
-  it.each(['request', 'shutdown'] as const)('settles scoped Browser capture target resolution when %s is cancelled', async cancelled => {
+  it.each(['request', 'shutdown', 'unavailable', 'foreign-session', 'no-target', 'draft-refused', 'pre-aborted'] as const)('preserves the typed Browser capture failure for %s after successful delivery', async failure => {
     const custodianAccountId = 'acct-capture-cancel';
     const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
     const shutdown = new AbortController();
@@ -1324,10 +1335,26 @@ describe('daemon live extension bridge wiring (composed)', () => {
     let observedSignal: AbortSignal | undefined;
     let markStarted: (() => void) | undefined;
     const started = new Promise<void>(resolve => { markStarted = resolve; });
-    // Socket transport waits until its admitted caller cancels; internal capture owners remain real.
+    let transportMode: 'ready' | 'pending' | 'offline' | 'empty' | 'draft-refused' = 'ready';
+    const draftRefusal = {
+      ok: false as const, errorCode: 'client_not_available', error: 'The selected app disconnected.', effectAttempted: false,
+    };
+    // Only the socket boundary is substituted; target selection, policy and draft dispatch remain real.
     const fakeApiMachine = {
-      callConnectedClientRpc: async (method: string, _params: unknown, options?: { signal?: AbortSignal }) => {
-        expect(method).toBe(BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD);
+      hasConnectedClientRpcHandler: () => true,
+      callConnectedClientRpc: async (method: string, params: unknown, options?: { signal?: AbortSignal }) => {
+        if (method !== BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD) {
+          expect(params).toMatchObject({ actionId: 'session.draft.append' });
+          if (transportMode === 'draft-refused') return { ok: true, result: { v: 1, execution: draftRefusal } };
+          return { ok: true, result: { v: 1, execution: { ok: true, result: {
+            status: 'appended', sessionId: 'sess-capture-control', createdAtMs: Date.now(),
+          } } } };
+        }
+        if (transportMode === 'ready' || transportMode === 'draft-refused') {
+          return { ok: true, result: { v: 1, sessionId: 'sess-capture-control' }, answeringClientId: 'app-capture-control' };
+        }
+        if (transportMode === 'empty') return { ok: true, result: { v: 1, sessionId: null }, answeringClientId: 'app-capture-control' };
+        if (transportMode === 'offline') return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
         observedSignal = options?.signal;
         markStarted?.();
         if (!observedSignal) throw new Error('Expected the capture target cancellation signal');
@@ -1353,23 +1380,51 @@ describe('daemon live extension bridge wiring (composed)', () => {
         browserDaemonFeatureGate: { isEnabled: () => true, refresh: async () => {} },
         onBrowserControlRoutesReady: value => { published.routes = value; }, processEnv: {},
       },
-      readSessionAccountId: () => custodianAccountId,
+      readSessionAccountId: sessionId => sessionId === 'sess-other-account' ? 'other-account' : custodianAccountId,
       runtimeActionRouteProviderTarget: {}, resolveServerFeaturesSnapshot: () => undefined,
       setGuardBrowserResourceOwner: () => {}, shutdownSignal: shutdown.signal,
     });
     publication.publishBrowserRouteOwners();
     if (!published.routes?.bridge) throw new Error('Expected the production Browser capture Action route');
-    const pending = published.routes.bridge.execute('browser.bridge.captureToTarget', {
-      mode: 'tab', destination: 'active_session', payload: { kind: 'tab', textExcerpt: 'Cancelled capture' },
-    }, { signal: request.signal, authorization: {
-      kind: 'session.browser', actorAccountId: custodianAccountId, custodianAccountId,
-    } });
+    const bridge = published.routes.bridge;
+    const capture = { mode: 'tab', destination: 'active_session', payload: { kind: 'tab', textExcerpt: 'Capture content' } };
+    const scope = { signal: request.signal, authorization: {
+      kind: 'session.browser' as const, actorAccountId: custodianAccountId, custodianAccountId,
+    } };
+    let pending: Promise<unknown> | undefined;
     try {
-      await started;
-      expect(observedSignal?.aborted).toBe(false);
-      (cancelled === 'request' ? request : shutdown).abort();
-      expect(observedSignal?.aborted).toBe(true);
-      expect(await pending).toMatchObject({ status: 'failed', message: 'Browser capture was cancelled.' });
+      expect(await bridge.execute('browser.bridge.captureToTarget', capture, scope)).toMatchObject({ status: 'captured' });
+      if (failure === 'unavailable') transportMode = 'offline';
+      else if (failure === 'no-target') transportMode = 'empty';
+      else if (failure === 'draft-refused') transportMode = 'draft-refused';
+      else transportMode = 'pending';
+      if (failure === 'pre-aborted') request.abort();
+      pending = bridge.execute('browser.bridge.captureToTarget', {
+        ...capture, ...(failure === 'foreign-session' ? { sessionId: 'sess-other-account' } : {}),
+      }, scope);
+      if (failure === 'request' || failure === 'shutdown') {
+        await started;
+        expect(observedSignal?.aborted).toBe(false);
+        (failure === 'request' ? request : shutdown).abort();
+        expect(observedSignal?.aborted).toBe(true);
+      }
+      const result = await pending;
+      if (failure === 'foreign-session' || failure === 'no-target') {
+        expect(result).toMatchObject({
+          status: 'failed', errorCode: failure === 'foreign-session' ? 'permission_denied' : 'capture_target_unavailable',
+        });
+        expect(parseActionExecuteFailure(result)).toBeNull();
+      } else if (failure === 'draft-refused') {
+        const nativeResult = await extensionBridge.handleCaptureSubmit({ kind: 'capture_submit', ...capture });
+        expect({ action: parseActionExecuteFailure(result), native: nativeResult }).toEqual({
+          action: draftRefusal,
+          native: { captured: false, errorCode: draftRefusal.errorCode, error: draftRefusal.error },
+        });
+      } else {
+        expect(parseActionExecuteFailure(result)).toMatchObject({
+          ok: false, errorCode: failure === 'unavailable' ? 'adapter_unavailable' : 'request_aborted',
+        });
+      }
     } finally {
       request.abort();
       shutdown.abort();
@@ -1435,6 +1490,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
     });
 
     const detachWriter = extensionBridge.attachBridgeWriter(() => {});
+    extensionBridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] });
     try {
       await activation.browser.refreshRouteOwners();
       expect(

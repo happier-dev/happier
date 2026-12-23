@@ -308,6 +308,8 @@ describe('BoardsColumn collection search', () => {
     it('heads the phone Boards main screen with the Home line and the main-screen title row', async () => {
         deviceState.type = 'phone';
         route.pathname = '/boards';
+        // The Home line is a lazy chunk of the main-screen head: load it first so the first paint can show it.
+        await import('@/components/navigation/shell/PhoneMainTabLine');
         const page = await renderScreen(<InjectedAuthProvider credentials={credentials}><BoardsColumn surface="page" /></InjectedAuthProvider>);
         await flushHookEffects({ runOnlyPendingTimers: true });
         expect(page.findHostByTestId('main-tab-nav-row')).not.toBeNull();

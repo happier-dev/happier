@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -149,7 +150,7 @@ describe('registered session-state durable mutation persistence', () => {
 
     it('loads stored role configuration with additive fields without dead-lettering the edit', async () => {
         const sessionId = 'sess-role-configuration';
-        const configuration = { overrides: { builder: { roleId: 'builder', instructionsOverride: 'Keep this' } },
+        const configuration = { overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Keep this') } },
             sessionRoles: {}, notes: 'Stored notes' };
         const mutation = createRegisteredSessionStateFieldMutation({ sessionId, fieldId: 'intent.sessionRoles',
             deliveryClass: 'durable_required', source: 'ui', observedAt: 100, op: { kind: 'set', value: {

@@ -85,7 +85,7 @@ describe('Project Source ownership during physical Account erasure', () => {
             serverId, sourceId: movable.id, expectedRevision: movable.revision, patch: { owner },
         }));
         if (!moved.ok) throw new Error(moved.error);
-        expect(await deleteAccountForErasure({ accountId: creator.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: creator.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.account.findUnique({ where: { id: creator.id } })).toBeNull();
         expect(await db.projectSource.count({ where: { id: { in: [personal.id, retained.id, migratedSourceId] } } })).toBe(0);
         for (const source of [native, moved.source]) {

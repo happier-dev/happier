@@ -223,7 +223,7 @@ it('keeps admitted Team custody through a missing Home resource on wakes and clo
     machineId: 'broker-machine', nowMs: () => 150, createRequestId: () => 'request-1', sourceOwner,
     resolveTrustRoots: () => trustRoots,
     resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: 'source-revision-7', application, source,
-      policy: null, modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: id => id } }),
+      policy: null, modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: id => ({ id: id }) } }),
     admitRequest: async request => await api.admitTeamCredentialProviderBrokerRequest({ v: 1,
         authority: request.authority, expectedResourceRevision: request.expectedResourceRevision,
         sourceMemberKey: request.sourceMemberKey, requestId: request.requestId, requestFacts: request.requestFacts,

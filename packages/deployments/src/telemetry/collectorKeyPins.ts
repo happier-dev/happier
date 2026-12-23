@@ -1,7 +1,8 @@
 import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createActionExecuteFailureError, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import type { SavedHealthWatcherKeyPinV1, TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import { readSourceTelemetryCollectorGrantV1 } from './sourceCollectorGrant.js';
 import {
   readDeploymentEnvironmentArtifactV1,
   type DeploymentArtifactDocumentV1,
@@ -16,10 +17,26 @@ export type TelemetryCollectorKeyPinPortsV1 = Readonly<{
   readArtifacts(
     artifactIds: readonly string[],
   ): Promise<readonly (DeploymentArtifactDocumentV1 | null)[]>;
+  readSourceGrantArtifact?(artifactId: string, projectSourceId: string): Promise<DeploymentArtifactDocumentV1 | null>;
   readArtifactWithKey?(artifactId: string): Promise<(DeploymentArtifactDocumentV1 & {
     encryptionMode: 'plain' | 'e2ee'; dataKey: Uint8Array | null;
   }) | null>;
 }>;
+
+const unavailable = (failureCause?: ActionFailureCauseV1) =>
+  createActionExecuteFailureError({
+    ok: false,
+    errorCode: 'deployment_content_unavailable',
+    error: 'deployment_content_unavailable',
+    effectAttempted: false,
+    ...(failureCause ? { failureCause } : {}),
+  });
+const pinPhase = (phase: string): ActionFailureCauseV1 => ({
+  phase,
+  errorClass: 'Error',
+  errorCode: 'deployment_content_unavailable',
+  httpStatus: null,
+});
 
 /**
  * Opens each admitted Environment's private content with the reader's own
@@ -31,20 +48,6 @@ export async function readTelemetryCollectorKeyPinsV1(
   ports: TelemetryCollectorKeyPinPortsV1,
   admitted?: Readonly<{ environmentId: string; environmentContent?: DeploymentArtifactContentReferenceV1 }>,
 ): Promise<TelemetryCollectorKeyPinV1[]> {
-  const unavailable = (failureCause?: ActionFailureCauseV1) =>
-    createActionExecuteFailureError({
-      ok: false,
-      errorCode: 'deployment_content_unavailable',
-      error: 'deployment_content_unavailable',
-      effectAttempted: false,
-      ...(failureCause ? { failureCause } : {}),
-    });
-  const pinPhase = (phase: string): ActionFailureCauseV1 => ({
-    phase,
-    errorClass: 'Error',
-    errorCode: 'deployment_content_unavailable',
-    httpStatus: null,
-  });
   const reference = admitted?.environmentContent;
   if (reference) {
     const artifact = await ports.readArtifactWithKey?.(reference.contentArtifactId);
@@ -57,6 +60,45 @@ export async function readTelemetryCollectorKeyPinsV1(
     return [{ environmentId: admitted.environmentId, ...(collector ? { collector } : {}),
       environmentContent: { reference, contentKey: artifact.dataKey } }];
   }
+  const openedGrants = new Map<string, ReturnType<NonNullable<TelemetryCollectorKeyPinPortsV1['readSourceGrantArtifact']>>>();
+  const environments = await readEnvironmentKeyPinContents(environmentIds, ports, 'deployment.telemetry.pin.list');
+  return Promise.all(environments.map(async ({ header, content }) => {
+    if (!content.ok) {
+      const grant = header.telemetryCollectorGrant;
+      if (!grant || !ports.readSourceGrantArtifact) throw unavailable(content.failureCause);
+      const { projectSourceId } = header;
+      let pending = openedGrants.get(projectSourceId);
+      if (!pending) {
+        pending = ports.readSourceGrantArtifact(grant.contentArtifactId, projectSourceId);
+        openedGrants.set(projectSourceId, pending);
+      }
+      const opened = readSourceTelemetryCollectorGrantV1(grant, await pending);
+      if (!opened.ok) throw unavailable(opened.failureCause);
+      if (opened.content.projectSourceId !== projectSourceId) throw unavailable(pinPhase('deployment.telemetry.pin.source'));
+      const collector = opened.content.pins.find(pin => pin.environmentId === header.id)?.collector;
+      return { environmentId: header.id, ...(collector ? { collector } : {}) };
+    }
+    const collector = content.content.telemetryCollector;
+    return { environmentId: header.id, ...(collector ? { collector } : {}) };
+  }));
+}
+
+/** Returns the reader-verified pin for this exact saved installation, without its Environment key. */
+export async function readSavedHealthWatcherKeyPinV1(
+  request: Readonly<{ environmentId: string; machineId: string; installationId: string }>,
+  ports: TelemetryCollectorKeyPinPortsV1,
+): Promise<SavedHealthWatcherKeyPinV1 | undefined> {
+  const [opened] = await readEnvironmentKeyPinContents([request.environmentId], ports, 'deployment.health.watcher_pin.list');
+  if (!opened) return undefined;
+  if (!opened.content.ok) throw unavailable(opened.content.failureCause);
+  const watcher = opened.content.content.savedHealthWatcherPins?.find(pin =>
+    pin.machineId === request.machineId && pin.installationId === request.installationId);
+  return watcher ? { environmentId: request.environmentId, watcher } : undefined;
+}
+
+async function readEnvironmentKeyPinContents(
+  environmentIds: readonly string[], ports: TelemetryCollectorKeyPinPortsV1, listPhase: string,
+) {
   const headers = new Map(
     (await ports.listEnvironments(environmentIds)).map((header) => [
       header.id,
@@ -66,17 +108,11 @@ export async function readTelemetryCollectorKeyPinsV1(
   const selected = environmentIds.map((environmentId) =>
     headers.get(environmentId),
   );
-  if (selected.some((header) => !header)) throw unavailable(pinPhase('deployment.telemetry.pin.list'));
+  if (selected.some((header) => !header)) throw unavailable(pinPhase(listPhase));
   const artifacts = await ports.readArtifacts(
     selected.map((header) => header!.contentArtifactId),
   );
-  return selected.map((header, index) => {
-    const content = readDeploymentEnvironmentArtifactV1(
-      header!,
-      artifacts[index] ?? null,
-    );
-    if (!content.ok) throw unavailable(content.failureCause);
-    const collector = content.content.telemetryCollector;
-    return { environmentId: header!.id, ...(collector ? { collector } : {}) };
-  });
+  return selected.map((header, index) => ({
+    header: header!, content: readDeploymentEnvironmentArtifactV1(header!, artifacts[index] ?? null),
+  }));
 }

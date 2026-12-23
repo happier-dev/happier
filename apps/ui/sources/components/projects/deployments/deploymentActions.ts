@@ -1,6 +1,6 @@
 import { readEnvironmentScheduleAuthoring, selectEnvironmentScheduleAuthoring } from '@/components/workflows/triggers/environmentScheduleAuthoring';
-import { DEPLOYMENT_DRIFT_READ_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { DeploymentTargetCheckResultV1Schema, type DeploymentTargetCheckInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1, DEPLOYMENT_DRIFT_READ_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentBrokerCredentialWithdrawResultV1Schema, DeploymentTargetCheckResultV1Schema, type DeploymentTargetCheckInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 import { WorkflowDefinitionCreateResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { createWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
@@ -45,6 +45,8 @@ import { isDeploymentTelemetrySetRefusalV1, type DeploymentEnvironmentTelemetryS
 import { DeploymentMoveToRepositoryResultV1Schema, type DeploymentMoveToRepositoryInputV1 } from '@happier-dev/protocol/deployments/deploymentMoveToRepositoryV1';
 import { DeploymentPrepareResultV1Schema, type DeploymentPrepareInputV1 } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import type { DeploymentCreationDefaultsV1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
+import type { DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
+import type { DeploymentBrokerGrantClosesOutcome } from '@/sync/api/deployments/deploymentActions';
 
 export type PreparedCreate = Omit<DeploymentEnvironmentCreateInputV1, 'serverId' | 'projectSourceId'>;
 /** A repository Environment the Home places with no Machine (`controllerMachineId: null`). */
@@ -183,6 +185,10 @@ export interface DeploymentActions {
     ): Promise<DeploymentActionOutput<typeof DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1>>;
     unlink(input: Omit<DeploymentTargetUnlinkInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.targets.unlink'>>;
     deleteEnvironment(input: Omit<DeploymentEnvironmentDeleteInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.environments.delete'>>;
+    /** Retry a disposition's unacknowledged Broker grant closes, the obligations its removal already admitted. */
+    closeBrokerGrants(closes: readonly DeploymentBrokerGrantCloseV1[], operation?: Pick<UiActionOperation, 'signal'>): Promise<DeploymentBrokerGrantClosesOutcome>;
+    /** Explicit withdrawal of one Broker grant by reference through the credential-withdrawal Action. */
+    withdrawBrokerGrant(close: DeploymentBrokerGrantCloseV1, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentBrokerCredentialWithdrawResultV1Schema>>;
     readObservation(
         input: Omit<z.infer<typeof DeploymentActionInputSchemasV1['deployments.observation.get']>, 'serverId'>,
         operation?: UiActionOperation,
@@ -586,6 +592,17 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             assertCurrent();
             return DeploymentActionOutputSchemasV1['deployments.environments.delete'].parse(await invoke(
                 'deployments.environments.delete', { ...input, serverId: lifetime.scope.serverId }, operation));
+        },
+        async closeBrokerGrants(closes: readonly DeploymentBrokerGrantCloseV1[], operation?: Pick<UiActionOperation, 'signal'>) {
+            assertCurrent();
+            // The Home credential request owner loads with the Broker surfaces that use it.
+            const { closeDeploymentBrokerGrants } = await import('@/sync/api/deployments/deploymentActions');
+            return closeDeploymentBrokerGrants(lifetime.scope, closes, operation?.signal);
+        },
+        async withdrawBrokerGrant(close: DeploymentBrokerGrantCloseV1, operation?: UiActionOperation) {
+            assertCurrent();
+            return DeploymentBrokerCredentialWithdrawResultV1Schema.parse(await execute(DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1,
+                { serverId: lifetime.scope.serverId, projectSourceId: close.projectSourceId, grantClose: close }, operation));
         },
         /** Explicit provider metadata demand; ordinary Environment reads never issue this request. */
         async readObservation(input: Omit<z.infer<typeof DeploymentActionInputSchemasV1['deployments.observation.get']>, 'serverId'>, operation?: UiActionOperation) {

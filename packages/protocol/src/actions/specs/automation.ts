@@ -12,7 +12,6 @@ export const AUTOMATION_PREFERRED_SLOT_ACTION_SPECS = lazyActionSpecArray(() => 
     title: 'Find a preferred Automation slot',
     description: 'Resolve a preferred local time using the saved Automation schedule rules.',
     safety: 'safe', sideEffectClass: 'read', approval: { result: 'none' },
-    cliPath: ['automation', 'schedule', 'preferred-slot'],
     path: AUTOMATION_PREFERRED_SLOT_PATH_V1,
     inputSchema: AutomationPreferredSlotRequestV1Schema, outputSchema: AutomationSchedulePreviewResultSchema,
   }),

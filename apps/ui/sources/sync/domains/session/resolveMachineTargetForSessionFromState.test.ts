@@ -200,6 +200,19 @@ describe('resolveMachineTargetForSessionFromState', () => {
         } : null);
     });
 
+    it('settles an opened hostless Session before its Home Machine inventory loads', () => {
+        const target = { serverId: 'home-a', sessionId: 's1' };
+        const session = createSessionFixture({ id: 's1', serverId: 'home-a', active: false,
+            metadata: { name: 'Release notes draft', path: '/draft', flavor: 'claude', homeDir: '/draft' } });
+        const state = {
+            sessions: { s1: session },
+            machines: {},
+            machineListByServerId: {},
+            machineListStatusByServerId: { 'home-a': 'loading' as const },
+        };
+        expect(resolveMachineControlTargetStateForSessionFromState(state, target)).toEqual({ status: 'unavailable' });
+    });
+
     it('distinguishes target hydration from a settled ambiguous Home target', () => {
         const target = { serverId: 'home-a', sessionId: 's1' };
         const session = createSessionFixture({ id: 's1', serverId: 'home-a', active: false,

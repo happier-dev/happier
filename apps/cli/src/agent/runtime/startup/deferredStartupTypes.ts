@@ -11,7 +11,11 @@ export type DeferredStartupLoopApi = Readonly<{
 }>;
 
 export type DeferredStartupStartOptions = Readonly<{
-    prepareSession?: (session: ApiSessionClient) => void | Promise<void>;
+    deferOwnerStartupMetadata?: boolean;
+    prepareSession?: (
+        session: ApiSessionClient,
+        publishDeferredOwnerStartupMetadata?: () => Promise<void>,
+    ) => void | Promise<void>;
 }>;
 
 export type DeferredStartupBootstrapResult = Readonly<{

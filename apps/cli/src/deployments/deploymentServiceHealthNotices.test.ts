@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from '@/api/client/credentialAxios';
+import { createDeploymentHealthAggregateLeaseV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import type { ChangeEntry } from '@happier-dev/protocol/changes';
@@ -110,7 +111,8 @@ function createServiceHarness(params: Readonly<{
     return { handles, serviceRows, setHealth };
 }
 
-function createHttpHarness(accountId: string, readChanges?: (after: number) => readonly ChangeEntry[]) {
+function createHttpHarness(accountId: string, readChanges?: (after: number) => readonly ChangeEntry[],
+    machineNames?: ReadonlyMap<string, string>) {
     const stored = new Map<string, { id: string } & Record<string, unknown>>();
     const counts = {
         artifactListGets: 0,
@@ -189,7 +191,7 @@ function createHttpHarness(accountId: string, readChanges?: (after: number) => r
                     results: machineIds.map(machineId => ({
                         machineId,
                         status: 'found',
-                        machine: namedMachine(machineId, 'Production server'),
+                        machine: namedMachine(machineId, machineNames?.get(machineId) ?? 'Production server'),
                     })),
                 }),
             };
@@ -497,6 +499,51 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             expect(http.counts.artifact404Gets, 'the other 9 healthy services issue 0 404 GETs').toBe(0);
         } finally {
             attachment.dispose();
+            http.restore();
+        }
+    });
+
+    it('names the unreachable edge and recovers the same Environment notice', async () => {
+        const edgeMachineId = 'edge-machine';
+        const http = createHttpHarness(accountId, undefined, new Map([[edgeMachineId, 'Gateway West']]));
+        const environment = createDeploymentEnvironmentDetailV1();
+        const targetLink = environment.targetLinks[0]!.targetLink;
+        const member = targetLink.members[0]!;
+        environment.environment.ingress = { kind: 'edgeCaddy', edgeMachineId };
+        const target = { environmentId: environment.environment.id, targetLinkId: targetLink.id, targetLinkRevision: targetLink.revision };
+        const observations = (edge: 'up' | 'down', observedAtMs: number) => [
+            { ...target, machineId: member.machineId, installationId: member.installationId, observedAtMs,
+                role: 'runtime' as const, status: 'up' as const, source: { kind: 'native' as const } },
+            { ...target, machineId: edgeMachineId, observedAtMs,
+                role: 'edge' as const, status: edge, source: { kind: 'domain' as const, observerMachineId: member.machineId } },
+        ];
+        const lifetime = new AbortController();
+        const health = createDeploymentHealthAggregateLeaseV1({
+            initial: { environment: environment.environment, targetLink, observations: observations('up', 1) },
+            isCurrent: () => !lifetime.signal.aborted, retirementSignal: lifetime.signal,
+        });
+        const attachment = attachDeploymentServiceHealthNotices({
+            credentials: { token, encryption: null }, serverId: environment.environment.serverId,
+            homeServerIdentityId: environment.environment.serverId, serverHttpBaseUrl, machineId: member.machineId,
+            environment, handles: [], health, readEnvironment: async () => environment,
+        });
+
+        try {
+            await attachment.settled();
+            health.adopt({ environment: environment.environment, targetLink, observations: observations('down', 2) });
+            await attachment.settled();
+            expect(http.readStoredHeaders()).toEqual([expect.objectContaining({
+                healthPhase: 'open', title: '1 of 2 servers down — Edge Gateway West down: app unreachable',
+            })]);
+            const [opened] = http.stored.keys();
+            health.adopt({ environment: environment.environment, targetLink, observations: observations('up', 3) });
+            await attachment.settled();
+            expect(http.readStoredHeaders()).toEqual([expect.objectContaining({ healthPhase: 'recovered' })]);
+            expect([...http.stored.keys()]).toEqual([opened]);
+        } finally {
+            lifetime.abort();
+            attachment.dispose();
+            health.dispose();
             http.restore();
         }
     });

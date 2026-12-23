@@ -15,7 +15,7 @@ import {
   readApprovalPreviewSummary,
   type ActionApprovalPresentationInput,
 } from './actionApprovalPresentation';
-import { readPluginInstallApprovalChange, readPluginInstallSourceName } from './pluginInstallApprovalFacts';
+import { readPluginInstallSourceName } from './pluginInstallApprovalFacts';
 import {
   describeDeploymentBackupConfigureDecision,
   describeDeploymentReviewDecision,
@@ -62,8 +62,7 @@ export function resolveApprovalRequestTitle(
   const actionId = input.actionId?.trim() ?? '';
   const qualifiedActionId = input.qualifiedActionId?.trim() ?? '';
   // A plugin Update travels as `plugins.install`; its evaluated review says it updates the installed plugin.
-  const actionTitle = actionId === 'plugins.install' && readPluginInstallApprovalChange(input.preview) === 'update'
-    ? t('settingsPlugins.updatePluginTitle') : readApprovalActionTitle(actionId);
+  const actionTitle = readApprovalActionTitle(actionId, actionId === 'plugins.install' ? input.preview : undefined);
   // A subject named by the very value the request sets (a renamed Session already reads by its new title) would say
   // that value twice; the title then names the Action alone and the value reads once, in the facts.
   // The declared model id is its person-facing name when no friendly name is available.
@@ -162,11 +161,12 @@ function readsActionArgValue(actionArgs: unknown, text: string): boolean {
 /** A person-facing name for a built-in Action, or none: a raw Action id is never shown as copy. */
 export function readApprovalActionTitle(
   actionIdRaw: string | null | undefined,
+  preview?: unknown,
 ): string | null {
   const actionId = actionIdRaw?.trim() ?? '';
   if (!actionId) return null;
   try {
-    const specTitle = presentActionApproval({ actionId }).title?.trim();
+    const specTitle = presentActionApproval({ actionId, preview }).title?.trim();
     return specTitle && specTitle !== actionId ? specTitle : null;
   } catch {
     return null;

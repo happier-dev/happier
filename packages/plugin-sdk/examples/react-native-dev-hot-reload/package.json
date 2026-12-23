@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./happier-plugin-ui/panel-native-dev": "./ui/panel.native.tsx"
+    "./happier-plugin-ui/panel-native-dev": "./ui/panel.tsx"
   },
   "description": "React Native development-reload Happier plugin example.",
   "happier": {
@@ -34,7 +34,7 @@
   },
   "devDependencies": {
     "@types/node": "22.20.5",
-    "@types/react": "~19.3.0",
+    "@types/react": "19.3.3",
     "@typescript/native": "npm:typescript@7.1.0-beta",
     "typescript": "5.9.3"
   }

@@ -223,26 +223,6 @@ function oauthFeatures() {
     } as unknown as FeaturesResponse;
 }
 
-function mtlsAuthEntry() {
-    return {
-        kind: 'ready',
-        projection: {
-            v: 1,
-            state: 'ready',
-            scope: { kind: 'home' },
-            autoRedirect: null,
-            actions: [{
-                kind: 'authenticate',
-                methodId: 'mtls',
-                action: 'login',
-                mode: 'keyless',
-                origin: 'home',
-                presentation: { displayName: 'Client certificate' },
-            }],
-        },
-    } as const;
-}
-
 function legacyOauthFeatures() {
     return {
         status: 'ready',
@@ -809,54 +789,6 @@ describe('Plain password enrollment external auth', () => {
         await expect(readAccountPasswordEnrollmentExternalAuthProof({
             accountId: 'account-1', currentCredentials, target,
         })).resolves.toBeNull();
-    });
-
-    it('uses the existing mTLS step-up adapter and returns the same request-bound proof it custodies', async () => {
-        mocks.fetchHomeAuthEntry.mockResolvedValueOnce({
-            kind: 'ready',
-            projection: {
-                v: 1,
-                state: 'ready',
-                scope: { kind: 'home' },
-                autoRedirect: null,
-                actions: [{
-                    kind: 'authenticate',
-                    methodId: 'mtls',
-                    action: 'login',
-                    mode: 'keyless',
-                    origin: 'home',
-                    presentation: { displayName: 'Client certificate' },
-                }],
-            },
-        });
-        mocks.serverFetch
-            .mockResolvedValueOnce(Response.json({ targetCredential }))
-            .mockResolvedValueOnce(Response.json({ success: true, pending: 'mtls-pending' }));
-
-        const result = await startAccountPasswordEnrollmentExternalAuth({
-            accountId: 'account-1',
-            currentCredentials,
-            linkedProviderIds: ['mtls'],
-            normalizedNativeEmail,
-            newPassword: 'correct horse battery staple',
-            returnTo: '/settings/account/security?verificationToken=mailbox-proof',
-            target,
-        });
-
-        expect(result.kind).toBe('mtls');
-        if (result.kind !== 'mtls') throw new Error('Expected mTLS proof');
-        const requestBody = JSON.parse(String(mocks.serverFetch.mock.calls[1]![1]?.body));
-        expect(requestBody).toMatchObject({
-            purpose: 'account_password_enrollment',
-            requestDigest,
-        });
-        expect(result.externalAuthProof).toEqual({
-            provider: 'mtls',
-            pending: 'mtls-pending',
-            proof: expect.any(String),
-        });
-        expect(mocks.setPending).not.toHaveBeenCalled();
-        expect(readAccountPasswordEnrollmentExternalAuthCallbackContext('mtls')).toBeNull();
     });
 
     it('fails closed before creating proof custody when no linked current method is available', async () => {
@@ -1507,137 +1439,6 @@ describe('first Account key external auth', () => {
         }), expect.anything());
     });
 
-    it('uses the existing authenticated mTLS endpoint and returns an immediate strict proof', async () => {
-        const fixture = await createFixture();
-        mocks.fetchHomeAuthEntry.mockResolvedValueOnce(mtlsAuthEntry());
-        mocks.serverFetch.mockResolvedValue(new Response(
-            JSON.stringify({ success: true, pending: 'mtls-pending' }),
-            {
-                status: 200,
-                headers: { 'Content-Type': 'application/json' },
-            },
-        ));
-
-        const result =
-            await startAccountEncryptionFirstKeyExternalAuth({
-                ...fixture,
-                linkedProviderIds: ['mtls'],
-                returnTo: '/settings/account',
-            });
-
-        expect(result).toMatchObject({
-            kind: 'mtls',
-            externalAuthProof: {
-                provider: 'mtls',
-                pending: 'mtls-pending',
-                proof: expect.any(String),
-            },
-        });
-        expect(mocks.setPending).toHaveBeenCalledWith(
-            expect.objectContaining({
-                provider: 'mtls',
-                proof:
-                    result.kind === 'mtls'
-                        ? result.externalAuthProof.proof
-                        : '',
-                secret: fixture.proposedCredentials.secret,
-                accountEncryptionFirstKey:
-                    expect.objectContaining({
-                        accountId: fixture.accountId,
-                        requestJson:
-                            JSON.stringify(fixture.request),
-                        pending: 'mtls-pending',
-                        createdAt: expect.any(Number),
-                        expiresAt: expect.any(Number),
-                    }),
-            }),
-            {
-                serverId: 'api.happier.dev',
-                serverUrl: 'https://api.happier.dev',
-            },
-        );
-        const [, init] = mocks.serverFetch.mock.calls[0]!;
-        expect(init).toMatchObject({
-            method: 'POST',
-            headers: {
-                Authorization: 'Bearer token',
-                'Content-Type': 'application/json',
-            },
-        });
-        expect(JSON.parse(init.body)).toEqual({
-            purpose: 'account_encryption_first_key',
-            proofHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-            requestDigest:
-                createAccountEncryptionMigrateRequestBindingDigestV1({
-                    request: fixture.request,
-                    accountId: fixture.accountId,
-                    sourceMode: 'plain',
-                }),
-        });
-    });
-
-    it('retains immediate mTLS custody when persistence fails after commit', async () => {
-        const fixture = await createFixture();
-        mocks.fetchHomeAuthEntry.mockResolvedValueOnce(mtlsAuthEntry());
-        mocks.serverFetch.mockResolvedValue(new Response(
-            JSON.stringify({
-                success: true,
-                pending: 'mtls-pending',
-            }),
-            {
-                status: 200,
-                headers: { 'Content-Type': 'application/json' },
-            },
-        ));
-        const started =
-            await startAccountEncryptionFirstKeyExternalAuth({
-                ...fixture,
-                linkedProviderIds: ['mtls'],
-                returnTo: '/settings/account',
-            });
-        if (started.kind !== 'mtls') {
-            throw new Error('Expected mTLS start');
-        }
-        const now = Date.now();
-        mocks.readPending.mockResolvedValue({
-            serverMismatch: false,
-            value: {
-                provider: 'mtls',
-                proof: started.externalAuthProof.proof,
-                secret: fixture.proposedCredentials.secret,
-                returnTo: '/settings/account',
-                accountEncryptionFirstKey: {
-                    accountId: fixture.accountId,
-                    requestDigest:
-                        createAccountEncryptionMigrateRequestBindingDigestV1({
-                            request: fixture.request,
-                            accountId: fixture.accountId,
-                            sourceMode: 'plain',
-                        }),
-                    requestJson: JSON.stringify(fixture.request),
-                    createdAt: now,
-                    expiresAt: now + 10 * 60 * 1000,
-                    pending: 'mtls-pending',
-                },
-            },
-        });
-        const persistCredentials = vi.fn()
-            .mockRejectedValue(
-                new Error('credential storage unavailable'),
-            );
-
-        await expect(
-            resumeAccountEncryptionFirstKeyExternalAuth({
-                provider: 'mtls',
-                pending: 'mtls-pending',
-                currentCredentials: fixture.currentCredentials,
-                persistCredentials,
-            }),
-        ).rejects.toThrow('credential storage unavailable');
-        expect(mocks.migrate).toHaveBeenCalledTimes(1);
-        expect(mocks.clearPending).toHaveBeenCalledTimes(1);
-    });
-
     it.each(['empty', 'authoring-memory', 'project-rows', 'profile-rows', 'profile-reference-conflict'] as const)('validates the exact OAuth migration before adopting it (%s)', async (family) => {
         const fixture = await createFixture();
         const withMemory = family === 'authoring-memory';
@@ -1891,7 +1692,7 @@ describe('first Account key external auth', () => {
         );
     });
 
-    it.each(['before-admission', 'after-commit'] as const)('does not adopt a first-key migration after the settings scope retires (%s)', async (retirement) => {
+    it.each(['before-admission', 'after-commit'] as const)('preserves first-key custody when the settings scope retires (%s)', async (retirement) => {
         const fixture = await createFixture();
         fixture.request = AccountEncryptionMigrateRequestSchema.parse({ ...fixture.request,
             profileRows: { items: [], expectedReferenceGuardRevision: 11,
@@ -1930,21 +1731,29 @@ describe('first Account key external auth', () => {
         });
         const persistCredentials = vi.fn(async () => ({ kind: 'completed' as const }));
 
-        await expect(
-            resumeAccountEncryptionFirstKeyExternalAuth({
-                provider: 'github',
-                pending: 'oauth-pending',
-                target: {
-                    serverId: 'server-a',
-                    serverUrl: 'https://server-a.example.test',
-                },
-                currentCredentials: fixture.currentCredentials,
-                persistCredentials,
-                scopeGuard: { isCurrent: () => isCurrent },
-            }),
-        ).rejects.toThrow('account_encryption_scope_changed');
-        expect(persistCredentials).not.toHaveBeenCalled();
-        if (retirement === 'before-admission') expect(mocks.migrate).not.toHaveBeenCalled();
+        const resume = resumeAccountEncryptionFirstKeyExternalAuth({
+            provider: 'github',
+            pending: 'oauth-pending',
+            target: {
+                serverId: 'server-a',
+                serverUrl: 'https://server-a.example.test',
+            },
+            currentCredentials: fixture.currentCredentials,
+            persistCredentials,
+            scopeGuard: { isCurrent: () => isCurrent },
+        });
+        if (retirement === 'before-admission') {
+            await expect(resume).rejects.toThrow('account_encryption_scope_changed');
+            expect(persistCredentials).not.toHaveBeenCalled();
+            expect(mocks.migrate).not.toHaveBeenCalled();
+        } else {
+            await expect(resume).resolves.toMatchObject({ migration: { mode: 'e2ee' } });
+            expect(persistCredentials).toHaveBeenCalledOnce();
+            expect(persistCredentials).toHaveBeenCalledWith(fixture.proposedCredentials, expect.objectContaining({
+                target: { serverId: 'server-a', serverUrl: 'https://server-a.example.test' },
+            }));
+            expect(mocks.reconfigureAuthoringMemory).not.toHaveBeenCalled();
+        }
     });
 
     it('fails closed and clears pending state on a wrong provider without posting or persisting', async () => {

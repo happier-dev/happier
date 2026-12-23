@@ -124,6 +124,69 @@ describe('realtime tool barrier', () => {
     expect(continueResponse).toHaveBeenCalledTimes(1);
   });
 
+  it('validates every sibling before admitting an effect and submits a result for each call', async () => {
+    const executeCall = vi.fn(async () => ({ ok: true }));
+    const submitResults = vi.fn(async () => {});
+    const continueResponse = vi.fn(async () => {});
+    const barrier = createRealtimeToolBarrier({
+      classifyCall: () => 'mutation',
+      executeCall, redactResult: value => value, submitResults, continueResponse,
+    });
+    const result = await barrier.run({ responseId: 'response-1', calls: [
+      call('write', 0),
+      { ...call('malformed', 1, 'memorySearch'), arguments: { query: { maxResults: null } } },
+    ] });
+    expect(executeCall).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ status: 'submitted', results: [
+      { callId: 'write', status: 'cancelled', errorCode: 'tool_cancelled' },
+      { callId: 'malformed', status: 'error', errorCode: 'invalid_tool_call' },
+    ] });
+    expect(submitResults).toHaveBeenCalledWith('response-1', result.results, expect.any(AbortSignal));
+    expect(continueResponse).toHaveBeenCalledOnce();
+  });
+
+  it.each(['a refusal', 'cancellation'])('runs dependent effects in model order and skips the suffix after %s', async (stop) => {
+    const started: string[] = [];
+    let finishFirst!: () => void;
+    const controller = new AbortController();
+    const submitResults = vi.fn(async () => {});
+    const barrier = createRealtimeToolBarrier({
+      classifyCall: () => 'mutation',
+      executeCall: async ({ callId }) => {
+        started.push(callId);
+        if (callId === 'first') await new Promise<void>(resolve => { finishFirst = resolve; });
+        if (callId === 'denied') throw new RealtimeToolExecutionError('denied', 'permission_denied');
+        return { ok: true };
+      },
+      redactResult: value => value, submitResults, continueResponse: async () => {},
+    });
+    const pending = barrier.run({ responseId: 'response-1', calls: [
+      call('suffix', 2), call('denied', 1), call('first', 0),
+    ], signal: controller.signal });
+    await vi.waitFor(() => expect(finishFirst).toBeDefined());
+    const beforeFirstSettled = [...started];
+    if (stop === 'cancellation') controller.abort();
+    finishFirst();
+    const result = await pending;
+    expect(beforeFirstSettled).toEqual(['first']);
+    if (stop === 'cancellation') {
+      expect(started).toEqual(['first']);
+      expect(result.status).toBe('cancelled');
+      expect(result.results.slice(1)).toMatchObject([
+        { callId: 'denied', status: 'cancelled', errorCode: 'tool_cancelled' },
+        { callId: 'suffix', status: 'cancelled', errorCode: 'tool_cancelled' },
+      ]);
+      expect(submitResults).not.toHaveBeenCalled();
+      return;
+    }
+    expect(started).toEqual(['first', 'denied']);
+    expect(result.results).toMatchObject([
+      { callId: 'first', status: 'success' },
+      { callId: 'denied', status: 'denied' },
+      { callId: 'suffix', status: 'cancelled', errorCode: 'tool_cancelled' },
+    ]);
+  });
+
   it('returns safe terminal results for mixed allow, deny, and error outcomes', async () => {
     const barrier = createRealtimeToolBarrier({
       executeCall: async (input) => {
@@ -252,7 +315,9 @@ describe('realtime tool barrier', () => {
     await vi.waitFor(() => expect(executeCall).toHaveBeenCalledTimes(1));
     controller.abort();
     release({ raw: 'must not escape' });
-    await expect(pending).resolves.toMatchObject({ status: 'cancelled', results: [] });
+    await expect(pending).resolves.toMatchObject({ status: 'cancelled', results: [
+      { callId: 'late', status: 'cancelled', errorCode: 'tool_cancelled' },
+    ] });
     expect(submitResults).not.toHaveBeenCalled();
     expect(continueResponse).not.toHaveBeenCalled();
   });
@@ -274,7 +339,9 @@ describe('realtime tool barrier', () => {
       responseId: 'response-1',
       calls: [call('pre-cancelled', 0)],
       signal: controller.signal,
-    })).resolves.toEqual({ status: 'cancelled', results: [] });
+    })).resolves.toMatchObject({ status: 'cancelled', results: [
+      { callId: 'pre-cancelled', status: 'cancelled', errorCode: 'tool_cancelled' },
+    ] });
     expect(executeCall).not.toHaveBeenCalled();
     expect(submitResults).not.toHaveBeenCalled();
     expect(continueResponse).not.toHaveBeenCalled();
@@ -300,7 +367,9 @@ describe('realtime tool barrier', () => {
     await vi.waitFor(() => expect(submissionStarted).toHaveBeenCalledTimes(1));
     controller.abort();
 
-    await expect(pending).resolves.toMatchObject({ status: 'cancelled', results: [] });
+    await expect(pending).resolves.toMatchObject({ status: 'cancelled', results: [
+      { callId: 'settled', status: 'cancelled', errorCode: 'tool_cancelled' },
+    ] });
     expect(continueResponse).not.toHaveBeenCalled();
   });
 
@@ -443,9 +512,9 @@ describe('realtime tool barrier', () => {
     const first = barrier.run({ ...input, signal: controller.signal });
     await vi.waitFor(() => expect(executeCall).toHaveBeenCalledTimes(1));
     controller.abort();
-    await expect(first).resolves.toEqual({
+    await expect(first).resolves.toMatchObject({
       status: 'cancelled',
-      results: [],
+      results: [{ callId: 'mutation-1', status: 'cancelled', errorCode: 'tool_cancelled' }],
     });
     release({ ok: true, receipt: 'receipt-1' });
 
@@ -559,7 +628,7 @@ describe('realtime tool barrier', () => {
 
     await expect(pending).resolves.toMatchObject({
       status: 'cancelled',
-      results: [],
+      results: [{ callId: 'late-mutation', status: 'cancelled', errorCode: 'tool_cancelled' }],
     });
     expect(committed).toBe(false);
 
@@ -594,7 +663,9 @@ describe('realtime tool barrier', () => {
     await vi.waitFor(() => expect(executeCall).toHaveBeenCalledTimes(1));
     barrier.dispose();
 
-    await expect(pending).resolves.toMatchObject({ status: 'cancelled', results: [] });
+    await expect(pending).resolves.toMatchObject({ status: 'cancelled', results: [
+      { callId: 'active', status: 'cancelled', errorCode: 'tool_cancelled' },
+    ] });
     await expect(barrier.run({ responseId: 'later', calls: [] })).rejects.toMatchObject({ code: 'disposed' });
     expect(submitResults).not.toHaveBeenCalled();
   });

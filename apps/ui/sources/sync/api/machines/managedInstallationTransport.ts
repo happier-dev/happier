@@ -12,6 +12,7 @@ import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestrati
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { parseCapabilitiesInvokeResponse, type CapabilitiesInvokeRequest, type CapabilitiesInvokeResponse } from '@/sync/api/capabilities/capabilitiesProtocol';
+import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 
 /** Transient exact installer purpose over the captured Account socket. No controller key or Machine grant is acquired. */
 export async function invokeManagedInstallationResponse(params: Readonly<{
@@ -56,7 +57,7 @@ export async function withAccountInstallationCapability<T>(input: Readonly<{
     try {
         const socket = await createEphemeralServerSocketClient({ ...createScopedSocketConnectParams({
             targetServerId: input.homeId, targetServerUrl: transport.canonicalServerUrl,
-            runtimeOrigin: transport.runtimeOrigin, carrier: transport.carrier, homeCarrier: transport.homeCarrier,
+            carrier: transport.carrier, ...homeTransportFields(transport),
             token: credentials.token, timeoutMs: DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS,
         }, () => { transferred = true; return transport.release; }), signal });
         try {

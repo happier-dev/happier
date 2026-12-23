@@ -1,8 +1,8 @@
 import { trimBugReportTextHeadToMaxBytes, trimBugReportTextToMaxBytes } from '@happier-dev/protocol/bugs/reports/redaction';
-import { readSessionStartupFailurePreview, RESTRICTED_SESSION_TRANSPORT_SCOPE_MISMATCH } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectProviderSessionFailureCause, readSessionStartupFailurePreview, RESTRICTED_SESSION_TRANSPORT_SCOPE_MISMATCH } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { isSessionSpawnBrokerUnavailable, SESSION_SPAWN_CHILD_STDERR_MAX_BYTES, type SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
 import { sanitizeConnectedServiceDiagnosticString } from '../connectedServices/runtimeAuth/sanitizeConnectedServiceDiagnosticString';
-import { readSessionRunnerFailureCause, SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
+import { omitSessionRunnerFailureCauseRecords, readSessionRunnerFailureCause, SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import type { ChildExit } from '../sessions/onChildExited';
 
 const CHILD_STDERR_CAPTURE_MAX_CHARS = 16_384;
@@ -51,10 +51,10 @@ export function sanitizeChildStderrTail(
 
 /** One projection for the process observer and startup-custody settlement. */
 export function buildChildExitBeforeWebhookFailure(
-  input: Readonly<{ pid: number; reason?: string } & Omit<ChildExit, 'reason'>>,
+  input: Readonly<{ pid: number; reason?: string; stderrHead?: string } & Omit<ChildExit, 'reason'>>,
   sanitizeDiagnosticText: (value: string) => string = value => value,
 ) {
-  const captured = sanitizeDiagnosticText(input.stderrTail ?? '');
+  const captured = sanitizeDiagnosticText(omitSessionRunnerFailureCauseRecords(input.stderrHead ?? input.stderrTail ?? ''));
   const stderrHead = trimBugReportTextHeadToMaxBytes(
     sanitizeConnectedServiceDiagnosticString(captured, { maxLength: CHILD_STDERR_CAPTURE_MAX_CHARS }),
     SESSION_SPAWN_CHILD_STDERR_MAX_BYTES,
@@ -76,7 +76,20 @@ export function buildChildExitBeforeWebhookFailure(
     ...(stderrHead ? { stderrHead } : {}),
     ...(cause ? { cause } : {}),
   };
-  const failureCause = input.failureCause;
+  let failureCause = input.failureCause;
+  if ((input.code === null ? input.signal !== null : input.code !== 0)
+    && !failureCause?.providerErrorMessage
+    && (!failureCause || failureCause.phase === 'client_start' || failureCause.phase === 'authentication')) {
+    const tail = sanitizeChildStderrTail(omitSessionRunnerFailureCauseRecords(input.stderrTail ?? ''), sanitizeDiagnosticText);
+    if (tail) {
+      const cause = {
+        phase: 'client_start', failureReason: 'unclassified_provider_error', ...failureCause,
+        providerErrorCode: failureCause?.providerErrorCode ?? input.code ?? input.signal ?? undefined,
+        providerErrorMessage: tail,
+      } as const;
+      failureCause = projectProviderSessionFailureCause({ failureCause: cause }, cause.phase, { authenticationEvidence: tail }) ?? cause;
+    }
+  }
   const launchRefusal = failureCause?.failureReason === 'account_changed'
     || failureCause?.code === RESTRICTED_SESSION_TRANSPORT_SCOPE_MISMATCH
     ? readSessionStartupFailurePreview(failureCause.code)
@@ -87,7 +100,7 @@ export function buildChildExitBeforeWebhookFailure(
     kind: 'launch_error',
     code: (launchRefusal && failureCause?.code) || SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
     message, childExit,
-    ...(input.failureCause ? { failureCause: input.failureCause } : {}),
+    ...(failureCause ? { failureCause } : {}),
   } satisfies SessionSpawnLaunchErrorV1;
   const failureWithTypedCause = { type: 'error' as const, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
     errorMessage: message, errorDetail: { ...errorDetail, code: input.failureCause?.code ?? errorDetail.code } };

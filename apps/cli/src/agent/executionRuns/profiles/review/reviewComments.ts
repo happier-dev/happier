@@ -184,7 +184,13 @@ export function createReviewRunCommentService(deps: Readonly<{
             actionId: 'scm.log.list', input, workingDirectory: cwd, signal: captureOptions?.signal,
           })),
         });
-        return { ...prepared, reviewInput };
+        const { updateHandle, ...launch } = prepared;
+        const machineId = deps.scope.workspace?.machineId;
+        const linkRun = updateHandle && machineId ? (runId: string) => reviewRecords.linkExecutionRun({
+          ...launch.reviewRound, updateHandle, signal: captureOptions?.signal,
+          run: { kind: 'execution', runId, machineId, ...(run.sessionId ? { sessionId: run.sessionId } : {}) },
+        }) : undefined;
+        return { ...launch, reviewInput, linkRun };
       };
       return await runWithScmExecutionRunAccountScope(run, prepare);
     },
@@ -206,10 +212,14 @@ export function createReviewRunCommentService(deps: Readonly<{
       const questionSummary = projectReviewQuestionSummaryV1(run.structuredMeta?.payload ?? run.latestToolResult);
       const outcome = run.status === 'cancelled' ? 'cancelled'
         : run.status === 'failed' || run.status === 'timeout' ? 'failed' : 'completed';
+      const failure = outcome === 'failed' ? run.error : undefined;
       const settlement = { ...binding.data,
         outcome,
         reviewerOutcomes: typeof input.reviewReviewerId === 'string' ? [{ key: input.reviewReviewerId, runId: run.runId,
-          outcome, ...(questionSummary ? { questionSummary } : {}), reviewOutcome: evidence.reviewOutcome, quality: evidence.quality, materialization: evidence.materialization,
+          outcome,
+          ...(failure ? { errorCode: failure.code, ...(failure.message?.trim() ? { error: failure.message } : {}),
+            failureCause: failure.failureCause, runtimeIssueV1: failure.runtimeIssueV1 } : {}),
+          ...(questionSummary ? { questionSummary } : {}), reviewOutcome: evidence.reviewOutcome, quality: evidence.quality, materialization: evidence.materialization,
           startedAt: run.startedAtMs, ...(run.finishedAtMs === undefined ? {} : { finishedAt: run.finishedAtMs }) }] : [],
         finishedAt: run.finishedAtMs ?? Date.now(), summary: run.summary,
         runs: [{ kind: 'execution', runId: run.runId, machineId: deps.scope.workspace.machineId,
@@ -221,6 +231,7 @@ export function createReviewRunCommentService(deps: Readonly<{
       findings: readonly ReviewFinding[];
       reviewedFingerprint: string | null;
       comparison?: ScmComparison;
+      readCapturedFile?: Parameters<ReturnType<typeof createReviewCommentSnapshotResolver>>[0]['readCapturedFile'];
       review?: ReviewRoundBindingV1;
       workflowRunId?: string;
       workflowScope?: NonNullable<ReviewCommentPrincipalHeaderV1['workflowScope']>;
@@ -267,7 +278,9 @@ export function createReviewRunCommentService(deps: Readonly<{
             : deps.scope;
           let anchor: ReviewCommentAnchorV1 = savedImport
             ? { kind: 'finding', runId: producingRunId, findingId: finding.id } : findingAnchor(finding, producingRunId);
-          const resolvedSnapshot = savedImport ? null : await resolveSnapshot({ cwd, anchor, comparison });
+          const resolvedSnapshot = savedImport ? null : await resolveSnapshot({
+            cwd, anchor, comparison, readCapturedFile: params.readCapturedFile,
+          });
           // Preserve the finding and its original location in the Review payload,
           // without inventing a code location when its evidence cannot be verified.
           if (!resolvedSnapshot && 'filePath' in anchor) {

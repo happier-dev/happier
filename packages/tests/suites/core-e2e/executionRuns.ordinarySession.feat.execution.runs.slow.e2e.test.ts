@@ -248,7 +248,7 @@ it('starts selected-auth work once and delivers approved Project output to the o
   expect((await fetchAllMessages(fixture.serverBaseUrl, fixture.auth.token, sessionId))
     .filter(row => row.localId === outcomeId)).toHaveLength(1);
 // Process owners bound their lifecycle waits; resource admission may remain queued.
-}, 0);
+});
 
 it.each([
   { scenario: 'keeps an eligible managed MCP tool at Ask until the ordinary Session request is answered (PC-CORE-S1 U1, Core F1)', changesPolicy: false },
@@ -387,7 +387,7 @@ it.each([
     try { await person?.close(); }
     finally { try { await project?.stop(); } finally { await hosted.dispose(); } }
   }
-}, 0);
+});
 
 describe('ordinary native turn control', () => {
   let project: Awaited<ReturnType<typeof startProjectDaemonFixture>>;
@@ -461,7 +461,7 @@ describe('ordinary native turn control', () => {
       return current.latestTurnId !== activeTurnId && current.latestTurnStatus === 'completed';
     }, { context: 'the next native turn completes on the same Session' });
     expect((await readSession()).active).toBe(true);
-  }, 0);
+  });
 });
 
 it('reads and waits for an attached Run after its Session host exits on SQLite', async () => {
@@ -570,7 +570,7 @@ it('reads and waits for an attached Run after its Session host exits on SQLite',
   } finally {
     await project.stop();
   }
-}, 0);
+});
 
 it('claims approved ordinary plugin input and stores its reply under the same Account', async () => {
   const testDir = run.testDir('ordinary-plugin-input-transcript');
@@ -726,4 +726,4 @@ it('claims approved ordinary plugin input and stores its reply under the same Ac
     socket?.disconnect();
     await project.stop();
   }
-}, 0);
+});

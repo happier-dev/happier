@@ -1,3 +1,4 @@
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
@@ -39,6 +40,7 @@ import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { projectAdmittedManagedMachinePresetForRecipientV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMachinePresetCreateInputV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { encrypt, getRandomBytes } from './encryption';
@@ -47,9 +49,13 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import {
   createAccountEncryptionCurrentnessFixture,
   createAccountEncryptionCurrentnessRequestFixture,
+  createAccountSealCurrentnessFixture,
   createCurrentSessionProjectionRecordFixture,
   createSessionRecordFixture,
 } from '@/testkit/backends/sessionFixtures';
+import type { Credentials } from '@/persistence';
+import { readOwnAccountXWingPublicKey } from './encryption/resourceDataKey';
+import { sealHistoricalPresetFixture } from '../../../../packages/protocol/src/machines/managed/managedMachinePresetContentV1.testkit';
 import { createAccountServerActionDeps } from './accountServerActionDeps';
 import { createCliPrivateLabelActionOpener } from './privateLabels';
 import { createArtifactOwnerRecipientFixture } from './artifacts/accountArtifactStore.testkit';
@@ -380,30 +386,44 @@ describe('Account API token HTTP adapter', () => {
   });
 
   it('opens admitted Team and own E2EE presets through CLI custody while keeping other Accounts\' presets sealed', async () => {
-    const ownerKey = new Uint8Array(32).fill(41);
-    const ownerPublicKey = tweetnacl.box.keyPair.fromSecretKey(ownerKey).publicKey;
-    const otherPublicKey = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(42)).publicKey;
-    const recipient = (accountId: string, publicKey: Uint8Array) => SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
-      account: { kind: 'account', accountId, firstName: accountId, lastName: null, username: accountId, avatarUrl: null },
-      readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey, 'base64'),
-        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) },
-      envelopeStatus: 'missing',
-    });
+    const homeId = 'srv_preset';
+    const createAccount = async (accountId: string, marker: number) => {
+      const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url') + '.signature';
+      const machineKey = new Uint8Array(32).fill(marker);
+      const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+      const credentials = { token, encryption: { type: 'dataKey', machineKey, publicKey,
+        contentRoot: new Uint8Array(32).fill(marker + 10) } } satisfies Credentials;
+      const currentness = await createAccountSealCurrentnessFixture(credentials, homeId);
+      const recipient = SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+        account: { kind: 'account', accountId, firstName: accountId, lastName: null, username: accountId, avatarUrl: null },
+        readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey, 'base64'),
+          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) },
+        recipientEd25519Pk: currentness.recipientEd25519Pk, signedXWingRecipient: currentness.signedXWingRecipient,
+        envelopeStatus: 'missing',
+      });
+      return { accountId, credentials, currentness, recipient };
+    };
+    const [owner, other] = await Promise.all([createAccount('owner', 41), createAccount('other', 42)]);
     const content = { v: 1 as const, name: 'Private GPU box',
       launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'gpu', choices: { cores: 8 } },
       setup: { secretRefs: { v: 1 as const, bindings: { GH_TOKEN: { ref: 'personal-gh-token' } } } } };
-    const sealedPreset = (id: string, ownerAccountId: string, census: ReturnType<typeof recipient>[]) => {
-      const sealed = sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content, recipientCensus: census,
-        randomBytes: length => new Uint8Array(length).fill(43) });
-      return { id, homeId: 'srv_preset', revision: 1, owner: { kind: 'account', accountId: ownerAccountId },
+    const sealedPreset = async (id: string, author: typeof owner, census: (typeof owner.recipient)[]) => {
+      const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content, homeId,
+        actor: { accountId: author.accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(author.credentials) },
+        recipientCensus: census, randomBytes: length => new Uint8Array(length).fill(43) });
+      return { id, homeId, owner: { kind: 'account', accountId: author.accountId },
         contentEncryptionMode: 'e2ee', content: sealed.content, recipients: sealed.recipients,
         controller: { machineId: 'host-a', installationId: 'installation-a' } };
     };
-    const own = sealedPreset('own-preset', 'owner', [recipient('owner', ownerPublicKey)]);
-    // Another Account's preset shared to the requester: its envelope opens with the requester's key, yet it stays sealed.
-    const foreign = sealedPreset('foreign-preset', 'other', [recipient('other', otherPublicKey), recipient('owner', ownerPublicKey)]);
-    const team = { ...sealedPreset('team-preset', 'other', [recipient('owner', ownerPublicKey)]),
+    const own = { ...await sealedPreset('own-preset', owner, [owner.recipient]), revision: 1 };
+    // The requester has a recipient envelope, but ownership still governs the ordinary Account preset read.
+    const foreign = { ...await sealedPreset('foreign-preset', other, [other.recipient, owner.recipient]), revision: 1 };
+    const team = { ...await sealedPreset('team-preset', other, [other.recipient, owner.recipient]), revision: 1,
       owner: { kind: 'team', teamId: 'team' } };
+    const createTeamPreset = ManagedMachinePresetCreateInputV1Schema.parse({
+      ...await sealedPreset('new-team-preset', owner, [owner.recipient, other.recipient]),
+      owner: team.owner, configurationRevision: 0, setupRevision: 0,
+    });
     const retained = ManagedGetOutputV1Schema.parse({
       machine: { id: 'retained-machine', homeId: team.homeId, custodianAccountId: 'other',
         preset: { id: team.id, revision: team.revision, contentEncryptionMode: 'e2ee' },
@@ -412,18 +432,21 @@ describe('Account API token HTTP adapter', () => {
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
       presetContent: projectAdmittedManagedMachinePresetForRecipientV1({ ...team, recipientAccountId: 'owner' }),
     });
-    app.get('/v1/account/encryption/currentness', async () => AccountEncryptionCurrentnessResponseSchema.parse({
-      mode: 'e2ee', version: 1, settingsVersion: 1, signingKeyFingerprint: null, updatedAt: 1,
-      contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(ownerPublicKey) }));
+    app.get('/v1/account/encryption/currentness', async () => owner.currentness);
     const presets = [own, foreign, team];
     app.post('/v1/machines/presets/get', async request => ({ kind: 'found',
       preset: presets.find(preset => preset.id === (request.body as { id: string }).id) }));
     app.post('/v1/machines/presets/list', async () => ({ kind: 'listed', presets }));
+    app.post('/v1/machines/presets/create', async request => {
+      const submitted = ManagedMachinePresetCreateInputV1Schema.parse(request.body);
+      expect(submitted).toEqual(createTeamPreset);
+      expect(presets.map(preset => preset.id)).not.toContain(submitted.id);
+      return { kind: 'saved', preset: { ...submitted, revision: 0 },
+        skippedRecipientAccountIds: ['waiting-team-member'] };
+    });
     app.post(managedMachineActionEndpointPathV1('machines.managed.get'), async () => retained);
-    const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
-    const deps = createAccountServerActionDeps({ token, serverId: 'route-preset', serverIdentityId: 'srv_preset',
-      serverHttpBaseUrl: 'http://account.test',
-      credentials: { token, encryption: { type: 'dataKey', machineKey: ownerKey, publicKey: ownerPublicKey } } });
+    const deps = createAccountServerActionDeps({ token: owner.credentials.token, serverId: 'route-preset', serverIdentityId: homeId,
+      serverHttpBaseUrl: 'http://account.test', credentials: owner.credentials });
     const executor = createActionExecutor(deps as Parameters<typeof createActionExecutor>[0]);
     const context = { surface: 'cli', serverId: 'route-preset', authority: 'present_user', bypassApprovals: true } as const;
 
@@ -489,12 +512,17 @@ describe('Account API token HTTP adapter', () => {
       expect(JSON.stringify(decision)).not.toContain(content.name);
       expect(buildActionExecuteResultFromRecordedApprovalExecution(historical)).toMatchObject({ ok: true, result: sealed });
     }
+
+    expect(await executor.execute('machines.presets.create', createTeamPreset, context)).toMatchObject({
+      ok: true, result: { kind: 'saved', preset: { ...createTeamPreset, revision: 0 },
+        skippedRecipientAccountIds: ['waiting-team-member'] },
+    });
   });
 
   it('keeps an own E2EE preset sealed with a typed failure when the host key is not the Account\'s current key', async () => {
     const hostKey = new Uint8Array(32).fill(51);
     const hostPublicKey = tweetnacl.box.keyPair.fromSecretKey(hostKey).publicKey;
-    const sealed = sealManagedMachinePresetContentV1({ presetId: 'own-preset', mode: 'e2ee',
+    const sealed = await sealHistoricalPresetFixture({ presetId: 'own-preset', mode: 'e2ee',
       content: { v: 1, name: 'Private', launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1,
         name: 'gpu', choices: {} } },
       recipientCensus: [SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
@@ -575,6 +603,20 @@ describe('Account API token HTTP adapter', () => {
     }))
       .toMatchObject({ ok: true, result: { apiToken: { tokenId, label: readLabel, grant } } });
     expect(requests).toEqual([{ tokenId, label, grant }]);
+  });
+
+  it('reports that an Account change did not run when the Home needs an app sign-in', async () => {
+    const tokenId = '12345678-1234-4234-8234-123456789abc';
+    const label = sealPrivateLabelV1({ mode: 'plain', binding: { entity: 'account_api_token', field: 'label', id: tokenId }, value: 'Edited' });
+    app.post('/v1/*', async (_request, reply) => reply.code(403).send({ error: 'present_user_required' }));
+    const deps = createAccountServerActionDeps({ token: 'interactive', serverId: 'home', serverHttpBaseUrl: 'http://account.test' });
+    const context = { surface: 'cli', authority: 'present_user' } as const;
+    const refused = { ok: false, errorCode: 'present_user_required', effectAttempted: false };
+    expect(await deps.accountSignInsRevokeAction!({ input: { signInId: 'other-device' }, context })).toMatchObject(refused);
+    expect(await deps.accountSignInsRevokeLegacyAction!({ input: {}, context })).toMatchObject(refused);
+    const signOut = await deps.accountSessionsSignOutEverywhereAction!({ input: {}, context }).catch(parseActionExecuteFailure);
+    expect(signOut).toMatchObject(refused);
+    expect(await deps.accountApiTokensUpdateAction!({ input: { tokenId, label, grant: API_TOKEN_FULL_GRANT_V1 }, context })).toMatchObject(refused);
   });
 
   it('rejects a fixed Home endpoint without its matching Home identity', () => {
@@ -1000,7 +1042,7 @@ describe('Account API token HTTP adapter', () => {
     app.post('/v1/auth/api-tokens/revoke', async (_request, reply) => reply.code(403).send({ error: 'present_user_required' }));
     const deps = createAccountServerActionDeps({ token: 'interactive', serverId: 'home', serverHttpBaseUrl: 'http://account.test' });
     await expect(deps.accountApiTokensRevokeAction!({ input: { tokenId: '12345678-1234-4234-8234-123456789abc' }, context: { surface: 'cli' } }))
-      .resolves.toEqual({ ok: false, errorCode: 'present_user_required', error: 'present_user_required' });
+      .resolves.toEqual({ ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false });
   });
 
   it('sends the exact revoke request and preserves a typed transaction refusal', async () => {
@@ -1050,6 +1092,44 @@ describe('Account API token HTTP adapter', () => {
       context: { surface: 'cli', serverId: 'home-b' },
     })).resolves.toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
     expect(requests).toBe(0);
+  });
+
+  it.each([true, false])('proves an Embed’s changed targets, or refuses and says where to do it (content root here: %s)', async holdsRoot => {
+    const { sealEmbedSessionRecipientBindingV1, verifyEmbedSessionRecipientBindingV1 } = await import('@happier-dev/protocol/embed/embedSessionRecipientBindingV1');
+    const { encodeBase64: encode, getRandomBytes } = await import('./encryption');
+    const contentRoot = new Uint8Array(32).fill(51);
+    const keys = tweetnacl.box.keyPair();
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const tokenId = '12345678-1234-4234-8234-123456789abc';
+    const publicKey = encode(new Uint8Array(1216).fill(5), 'base64url');
+    const grantFor = (sessionId: string) => ({ ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [sessionId], machines: [] } });
+    const proofFor = (sessionId: string) => ({ homeId: 'srv_embed_home', accountId: 'owner', embedTokenId: tokenId,
+      recipientPublicKey: publicKey, targets: grantFor(sessionId).targets });
+    const row = (sessionId: string, binding: string) => ({ tokenId, label: { content: { t: 'plain', v: 'Embed' }, recipientEnvelope: null },
+      displayPrefix: 'hap_v1_12345678', createdAt: '2026-12-20T12:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: true,
+      hasUnattendedTeamAccess: false, grant: grantFor(sessionId), parentTokenId: null, activeChildCount: 0,
+      embedConfig: { v: 1, ui: { attachments: false }, newChat: null, organization: { folderId: null, tagIds: [] }, style: null },
+      embedSessionRecipient: { publicKey, binding } });
+    const stored = sealEmbedSessionRecipientBindingV1({ target: proofFor('before'), contentRoot, randomBytes: getRandomBytes });
+    const proofs: string[] = [];
+    app.post('/v1/auth/api-tokens/list', async () => ({ tokens: [row('before', stored)] }));
+    app.post('/v1/auth/api-tokens/update', async (request, reply) => {
+      const { embedSessionRecipientBinding } = request.body as { embedSessionRecipientBinding?: string };
+      if (embedSessionRecipientBinding === undefined) return reply.code(409).send({ error: 'embed_session_binding_required' });
+      proofs.push(embedSessionRecipientBinding);
+      return { apiToken: row('after', embedSessionRecipientBinding) };
+    });
+    const deps = createAccountServerActionDeps({ token, serverId: 'home-a', serverIdentityId: 'srv_embed_home', serverHttpBaseUrl: 'http://account.test',
+      credentials: { token, encryption: { type: 'dataKey', publicKey: keys.publicKey, machineKey: keys.secretKey, ...(holdsRoot ? { contentRoot } : {}) } } });
+    const result = await deps.accountApiTokensUpdateAction!({ input: { tokenId, grant: grantFor('after') }, context: { surface: 'cli', serverId: 'home-a' } });
+    if (!holdsRoot) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'embed_session_binding_required', error: expect.stringContaining('recovery key') });
+      expect(proofs).toEqual([]);
+      return;
+    }
+    expect(result).toMatchObject({ apiToken: { tokenId } });
+    expect(proofs).toHaveLength(1);
+    expect(verifyEmbedSessionRecipientBindingV1({ binding: proofs[0], expected: proofFor('after'), contentRoot })).toBe(true);
   });
 
   it.each(['accountApiTokensCreateAction', 'accountApiTokensUpdateAction'] as const)(

@@ -1,5 +1,5 @@
 import { RPC_METHODS } from '../../rpc/methods.js';
-import { createRpcCallError, readRpcErrorCode } from '../../rpc/errors.js';
+import { readMachineRpcFailureReply, readRpcErrorCode } from '../../rpc/errors.js';
 import { parseCapabilitiesInvokeResponse } from '../../capabilities/invokeResponse.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
@@ -49,14 +49,8 @@ export async function executeActionOperationActionV1(args: Readonly<{
     ? operationOperands : { ...operationOperands, environmentId: undefined };
   const invoke: ActionOperationMachineTransportV1 = async request => {
     const raw = await args.transport(request);
-    if (raw && typeof raw === 'object' && 'error' in raw && typeof raw.error === 'string'
-      && !('ok' in raw) && !('type' in raw)) {
-      throw createRpcCallError({ error: raw.error,
-        ...('errorCode' in raw && typeof raw.errorCode === 'string' ? { errorCode: raw.errorCode } : {}),
-        failureCause: 'failureCause' in raw ? raw.failureCause : undefined,
-        effectAttempted: 'effectAttempted' in raw ? raw.effectAttempted : undefined,
-      });
-    }
+    const failed = readMachineRpcFailureReply(raw);
+    if (failed) throw failed;
     return raw;
   };
   const call = (method: string, request: unknown) => invoke({

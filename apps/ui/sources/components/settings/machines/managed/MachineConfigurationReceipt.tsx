@@ -32,6 +32,8 @@ export type ManagedReceiptAction = Readonly<{
   onPress: () => void;
   icon?: React.ReactNode;
   disabled?: boolean;
+  /** Why it can't be pressed, on hover and to assistive technology. */
+  disabledReason?: string;
   loading?: boolean;
   testID?: string;
 }>;
@@ -182,6 +184,7 @@ export const MachineConfigurationReceipt = React.memo(
                   title={action.label}
                   leading={action.icon}
                   disabled={action.disabled}
+                  disabledReason={action.disabledReason}
                   loading={action.loading}
                   onPress={action.onPress}
                 />

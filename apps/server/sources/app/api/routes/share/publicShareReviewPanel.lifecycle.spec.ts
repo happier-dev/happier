@@ -1,8 +1,102 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it, vi } from "vitest";
+import { createDeferred } from '@/testkit/createDeferred';
+import { webcrypto } from "node:crypto";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID,
+} from "@happier-dev/protocol/registries";
+import { encodeBase64, sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/sharing/public-viewer";
+import { sealPublicShareDataKeyV1 } from "@happier-dev/protocol";
+import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from "@happier-dev/protocol/runtime/input/composerAttachmentV1";
 import { createPublicShareReviewClient, type PublicShareGuestComment, type PublicShareReviewClient } from "./publicShareReviewClient";
 import { mountPublicShareReviewPanel } from "./publicShareReviewPanel";
+
+it.each(["plain", "e2ee"] as const)("renders an owner's exact published sticker and private pack label in %s review", async mode => {
+  const origin = "https://viewer.example.test";
+  const encrypted = mode === "e2ee";
+  if (encrypted) {
+    // jsdom provides randomness but lacks the browser's SubtleCrypto.
+    vi.stubGlobal("crypto", webcrypto);
+    // Keep the test's byte arrays in the same realm as the native encoder and SecretBox.
+    vi.stubGlobal("Uint8Array", new TextEncoder().encode("").constructor);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+  }
+  const fragmentSecret = "A".repeat(43);
+  const reviewKey = new Uint8Array(32).fill(9);
+  const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+  const review = { commentMode: "view_only" as const, commentVisibility: "everyone" as const,
+    sealedDiscussionKey: encrypted ? sealPublicShareDataKeyV1({ dataKey: reviewKey, secret: fragmentSecret, randomBytes }) : null,
+    email: { mode: "hidden" as const } };
+  const sticker = (packId: string, label: string) => ({
+    t: "expression",
+    attachment: {
+      v: 1, instanceId: label, attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: label,
+      value: { kind: "pack_asset", packId, assetId: label, version: "2", label },
+      presentation: { label, typeLabel: "Sticker" },
+    },
+  });
+  const comment = async (id: string, parts: readonly unknown[], replyTo?: string) => {
+    const value = { v: 1, parts, publicReview: { name: replyTo ? "Owner" : "Guest" } };
+    const content = encrypted
+      ? { t: "encrypted", c: encodeBase64(await sealSessionDataKeyBundleV0(value, reviewKey)) }
+      : { t: "plain", v: value };
+    return { id, ...(replyTo ? { replyTo } : {}), mine: false, createdAt: 1, author: replyTo ? "owner" : "guest", content };
+  };
+  const publicPack = encrypted ? `${HAPPIER_COMMUNITY_SOURCE_ID}/release-pack` : "release-pack";
+  const exactPath = `${COMMUNITY_INDEX_HTTP_PATH_V1}/assets/release-pack/versions/2/ship-it`;
+  const exactAsset = new URL(exactPath, encrypted ? "https://api.happier.dev" : origin).href;
+  const commentsUrl = new URL("/v1/public-shares/link/comments", origin).href;
+  const requests: { url: string; credentials?: RequestCredentials; guestHeader: string | null }[] = [];
+  const assetReply = createDeferred<Response>();
+  const comments = await Promise.all([
+    comment("parent", [{ t: "text", text: "Ready?" }]),
+    comment("reply", [{ t: "text", text: "Ready " }, sticker(publicPack, "ship-it"),
+      sticker("fb0921df-edc8-4295-a66b-5ee8bbc26eb3", "team-only"),
+    ], "parent"),
+    comment("expression-only", [sticker(publicPack, "ship-it")], "parent"),
+  ]);
+  const client = createPublicShareReviewClient({
+    origin, lookupId: "link", guestSecret: "guest-secret", fragmentSecret, consent: false,
+    encrypted, review, randomBytes,
+    fetch: async (target, options) => {
+      const url = String(target);
+      requests.push({ url, credentials: options?.credentials, guestHeader: new Headers(options?.headers).get("x-public-share-guest-secret") });
+      if (url === exactAsset) return assetReply.promise;
+      if (url !== commentsUrl) return new Response(null, { status: 404 });
+      return Response.json({ ...review, nextBeforeSeq: null, comments });
+    },
+  });
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  try {
+    mountPublicShareReviewPanel(panel, { client, review, encrypted, storage: null, signal: controller.signal });
+    await vi.waitFor(() => {
+      const replies = panel.querySelectorAll("[data-comment-reply]");
+      expect(replies).toHaveLength(2);
+      expect(replies[0]?.textContent).toContain("Ready :ship-it::team-only:");
+      expect(replies[1]?.textContent).toContain(":ship-it:");
+    });
+    assetReply.resolve(new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+      headers: { "content-type": "image/png" },
+    }));
+    await vi.waitFor(() => {
+      const images = [...panel.querySelectorAll("img[alt='ship-it']")];
+      expect(images.map(image => image.getAttribute("src"))).toEqual([
+        "data:image/png;base64,iVBORw==", "data:image/png;base64,iVBORw==",
+      ]);
+      expect(panel.querySelector("[data-comment-reply]")?.textContent).toContain(":team-only:");
+    });
+    expect(requests).toEqual([
+      { url: commentsUrl, credentials: "omit", guestHeader: "guest-secret" },
+      { url: exactAsset, credentials: "omit", guestHeader: null },
+    ]);
+  } finally {
+    controller.abort();
+  }
+});
 
 it("marks replies from another guest as unverified while preserving owner attribution", async () => {
   const review = {
@@ -21,7 +115,7 @@ it("marks replies from another guest as unverified while preserving owner attrib
     fetch: async () => Response.json({ ...review, nextBeforeSeq: null, comments: [
       comment("original", "First guest", "guest"),
       comment("guest-reply", "Second guest", "guest", "original"),
-      comment("owner-reply", "Owner", "owner", "original"),
+      comment("owner-reply", "Mika", "owner", "original"),
     ] }),
   });
   const panel = document.createElement("aside");
@@ -33,8 +127,84 @@ it("marks replies from another guest as unverified while preserving owner attrib
       expect(replies).toHaveLength(2);
       expect(replies.find(reply => reply.textContent?.includes("Second guest"))?.querySelector("[data-guest-badge]")?.textContent)
         .toBe("Guest (unverified)");
-      const ownerReply = replies.find(reply => reply.textContent?.includes("Reply from Owner"));
+      const ownerReply = replies.find(reply => reply.textContent?.includes("Reply from Mika"));
       expect(ownerReply?.querySelector("[data-guest-badge]")).toBeNull();
+      expect(ownerReply?.querySelector("[data-comment-head] b")?.textContent).toBe("Mika");
+      expect(ownerReply?.querySelector("[data-comment-role=owner]")?.textContent).toBe("Owner");
+    });
+  } finally {
+    controller.abort();
+  }
+});
+
+it.each(["everyone", "own_and_replies"] as const)("renders every admitted descendant and absent-parent thread across %s pages", async commentVisibility => {
+  const review = { commentMode: "view_only" as const, commentVisibility, sealedDiscussionKey: null, email: { mode: "hidden" as const } };
+  const comment = (id: string, createdAt: number, replyTo: string | null, author: "guest" | "owner" = "guest") => ({
+    id, author, ...(replyTo === null ? {} : { replyTo }), mine: false, createdAt,
+    content: { t: "plain", v: { v: 1, parts: [{ t: "text", text: id }], publicReview: { name: id } } },
+  });
+  const ben = comment("Ben", 2, "Ada");
+  const requests: URL[] = [];
+  const client = createPublicShareReviewClient({
+    origin: "https://viewer.example.test", lookupId: "link", guestSecret: "unused-by-fixture", fragmentSecret: "",
+    consent: false, encrypted: false, review, randomBytes: length => new Uint8Array(length),
+    fetch: async url => {
+      const request = new URL(String(url));
+      requests.push(request);
+      const earlier = request.searchParams.has("beforeSeq");
+      return Response.json({ ...review, nextBeforeSeq: earlier ? null : 10, comments: earlier
+        ? [ben, ...(commentVisibility === "everyone" ? [comment("Ada", 1, null)] : []), comment("Earlier", 0, null)]
+        : [comment("Mika", 4, "Ben", "owner"), comment("Latest", 5, null), comment("Follow-up", 3, "Ben"), ben],
+      });
+    },
+  });
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const names = () => [...panel.querySelectorAll("[data-comment-head] b")].map(node => node.textContent);
+  try {
+    mountPublicShareReviewPanel(panel, { client, review, encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(names()).toEqual(["Ben", "Follow-up", "Mika", "Latest"]));
+    expect(panel.querySelector("[data-comments-head] em")?.textContent).toBe("2");
+    expect(panel.querySelectorAll("[data-comment-reply]")).toHaveLength(2);
+    // Missing parents are not fetched: only the guest-admitted page is consumed.
+    expect(requests.map(request => request.pathname)).toEqual(["/v1/public-shares/link/comments"]);
+    panel.querySelector<HTMLElement>("[data-comments-more]")!.click();
+    await vi.waitFor(() => expect(names()).toEqual([
+      "Earlier", ...(commentVisibility === "everyone" ? ["Ada"] : []), "Ben", "Follow-up", "Mika", "Latest",
+    ]));
+    expect(panel.querySelector("[data-comments-head] em")?.textContent).toBe("3");
+    expect(panel.querySelectorAll("[data-comment]")).toHaveLength(commentVisibility === "everyone" ? 6 : 5);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.searchParams.get("beforeSeq")).toBe("10");
+    expect(panel.querySelector("[data-comments-more]")).toBeNull();
+  } finally {
+    controller.abort();
+  }
+});
+
+it("keeps retained replies visible after deleting their parent", async () => {
+  const review = { commentMode: "open" as const, commentVisibility: "everyone" as const, sealedDiscussionKey: null, email: { mode: "hidden" as const } };
+  const comment = (id: string, replyTo: string | null, mine: boolean) => ({
+    id, ...(replyTo === null ? {} : { replyTo }), mine, author: "guest", createdAt: 1,
+    content: { t: "plain", v: { v: 1, parts: [{ t: "text", text: id }], publicReview: { name: id } } },
+  });
+  const client = createPublicShareReviewClient({
+    origin: "https://viewer.example.test", lookupId: "link", guestSecret: "unused-by-fixture", fragmentSecret: "",
+    consent: false, encrypted: false, review, randomBytes: length => new Uint8Array(length),
+    fetch: async (_url, init) => Response.json(init?.method === "DELETE" ? { success: true }
+      : { ...review, nextBeforeSeq: null, comments: [comment("Parent", null, true), comment("Reply", "Parent", false)] }),
+  });
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  try {
+    mountPublicShareReviewPanel(panel, { client, review, encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.querySelectorAll("[data-comment]")).toHaveLength(2));
+    const remove = [...panel.querySelectorAll("button")].find(button => button.textContent === "Delete")!;
+    remove.click();
+    panel.querySelector<HTMLElement>("[data-danger]")!.click();
+    await vi.waitFor(() => {
+      expect(panel.querySelectorAll("[data-comment]")).toHaveLength(1);
+      expect(panel.querySelector("[data-comment-head] b")?.textContent).toBe("Reply");
     });
   } finally {
     controller.abort();
@@ -304,17 +474,46 @@ describe("S1: publicShareReviewPanel lifecycle listener & detached DOM cleanup",
     // Allow initial async load() to finish and render the 15 comments.
     await new Promise<void>((resolve) => setTimeout(resolve, 25));
 
+    const anchors = { describe: () => null, reveal: vi.fn() };
+    layer.connect(anchors);
+    function checkSelection() {
+      const threads = Array.from(panel.querySelectorAll<HTMLElement>('[data-comment-thread]'));
+      const firstThread = threads[0]!;
+      const selectedPins: string[][] = [];
+      const stopObserving = layer.observePins(pins => selectedPins.push(pins.filter(pin => pin.selected).map(pin => pin.id)));
+      firstThread.focus();
+      firstThread.click();
+      layer.selectPin('comment-0');
+      expect(threads.filter(thread => !thread.isConnected)).toHaveLength(0);
+      expect(firstThread.getAttribute('aria-current')).toBe('true');
+      expect(document.activeElement).toBe(firstThread);
+      expect(anchors.reveal).toHaveBeenCalledTimes(2);
+      expect(selectedPins).toEqual([[], ['comment-0']]);
+      const secondThread = threads[1]!;
+      secondThread.focus();
+      secondThread.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      expect(threads.filter(thread => !thread.isConnected)).toHaveLength(0);
+      expect(firstThread.hasAttribute('aria-current')).toBe(false);
+      expect(secondThread.getAttribute('aria-current')).toBe('true');
+      expect(document.activeElement).toBe(secondThread);
+      expect(selectedPins).toEqual([[], ['comment-0'], ['comment-1']]);
+      stopObserving();
+    }
+    checkSelection();
+
     const listenersAfterInitialLoad = activeAbortListeners;
     const detachedNodeRefs: WeakRef<Element>[] = [];
     const RENDERS = 40;
 
-    const captureAndSelect = (r: number) => {
+    const captureAndRerender = () => {
       const currentItem = panel.querySelector("[data-comment-thread]");
       if (currentItem) detachedNodeRefs.push(new WeakRef(currentItem));
-      layer.selectPin(`comment-${r % comments.length}`);
+      const buttons = [...panel.querySelectorAll('button')];
+      buttons.find(button => button.textContent === 'Reply')!.click();
+      [...panel.querySelectorAll('button')].find(button => button.textContent === 'Cancel')!.click();
     };
     for (let r = 0; r < RENDERS; r += 1) {
-      captureAndSelect(r);
+      captureAndRerender();
     }
 
     await forceGcAndSettle();

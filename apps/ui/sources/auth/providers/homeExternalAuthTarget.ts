@@ -1,4 +1,5 @@
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import type { HomeOAuthRequestContext, TeamOAuthRequestContext } from './types';
 
@@ -27,13 +28,17 @@ export function createHomeOAuthRequestContext(
     const serverId = String(target.serverId ?? '').trim();
     const serverUrl = String(target.serverUrl ?? '').trim();
     if (!serverId || !serverUrl) return null;
+    // `serverUrl` names the Home, also in storage. The request goes to the address the person kept for it.
+    const runtimeOrigin = transport?.runtimeOrigin
+        ?? (transport?.homeCarrier ? undefined : resolveSavedHomeRuntimeOrigin(serverUrl) ?? undefined);
     return {
         target: { serverId, serverUrl },
         request: createServerFetchAtEndpoint({
             endpointUrl: serverUrl,
             serverId,
-            ...(transport?.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
+            ...(runtimeOrigin ? { runtimeOrigin } : {}),
             ...(transport?.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+            ...(transport?.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
             signal,
         }),
     };

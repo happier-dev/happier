@@ -7,6 +7,7 @@ type ScopedSocketCarrierContext = Readonly<{
     runtimeOrigin?: string;
     carrier?: 'https' | 'iroh';
     homeCarrier?: ScopedSocketConnectParams['homeCarrier'];
+    certificateEndpoint?: ScopedSocketConnectParams['certificateEndpoint'];
     release?: () => Promise<void>;
     token: string;
     timeoutMs: number;
@@ -28,6 +29,7 @@ export function createScopedSocketConnectParams(
         ...(homeIdentityId ? { homeIdentityId } : {}),
         ...(context.carrier ? { carrier: context.carrier } : {}),
         ...(context.homeCarrier ? { homeCarrier: context.homeCarrier } : {}),
+        ...(context.certificateEndpoint ? { certificateEndpoint: context.certificateEndpoint } : {}),
         takeCarrierRelease,
         token: context.token,
         timeoutMs: context.timeoutMs,

@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { PluginProtocolClientSpec } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -33,7 +34,7 @@ import {
  */
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
-const prebuiltHolder = process.env.HAPPIER_SESSION_HOLDER_TEST_EXECUTABLE;
+const prebuiltHolder = process.env.HAPPIER_SESSION_HOLDER_TEST_EXECUTABLE ?? resolveSessionHolderExecutablePath();
 const cargoAvailable = Boolean(prebuiltHolder) || spawnSync('cargo', ['--version']).status === 0;
 
 // Claude Code stream-json: control requests answered, a user message is echoed

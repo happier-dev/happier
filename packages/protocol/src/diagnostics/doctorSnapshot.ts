@@ -84,6 +84,23 @@ export const DoctorSnapshotHomeTransportDiagnosticsSchema = lazyZodSchema(() => 
 
 export type DoctorSnapshotHomeTransportDiagnostics = z.infer<typeof DoctorSnapshotHomeTransportDiagnosticsSchema>;
 
+export const HomeClientCertificateFailureReasonSchema = lazyZodSchema(() => z.enum([
+  'missing', 'unreadable', 'invalid_chain', 'invalid_key', 'expired', 'key_mismatch', 'invalid_configuration', 'rejected', 'handshake_closed',
+  'managed_identity_unavailable',
+]));
+
+export type HomeClientCertificateFailureReason = z.infer<typeof HomeClientCertificateFailureReasonSchema>;
+
+export const DaemonHomeRouteObservationSchema = lazyZodSchema(() => z.union([
+  z.object({ carrier: z.literal('standard') }),
+  z.object({ carrier: z.literal('iroh'), certificateReason: z.optional(z.literal('missing')) }),
+  z.object({ carrier: z.null(), certificateReason: HomeClientCertificateFailureReasonSchema }),
+  z.object({ carrier: z.null(), proxyReason: z.literal('invalid_home_proxy_configuration') }),
+  z.object({ carrier: z.null(), waitingReason: z.enum(['home_unreachable', 'home_identity_mismatch']) }),
+]));
+
+export type DaemonHomeRouteObservation = z.infer<typeof DaemonHomeRouteObservationSchema>;
+
 function sanitizeUrl(raw: string): string {
   const sanitized = sanitizeBugReportUrl(raw) ?? raw;
   return sanitized.replace(/\/+$/, '');
@@ -181,6 +198,7 @@ export const DoctorSnapshotDaemonStatusSchema = lazyZodSchema(() => z.object({
     startupSource: z.optional(NonEmptyString),
     serviceManaged: z.optional(z.nullable(z.boolean())),
     serviceLabel: z.optional(z.nullable(NonEmptyString)),
+    homeRoute: z.optional(DaemonHomeRouteObservationSchema),
   }),
   service: z.object({
     installed: z.boolean(),

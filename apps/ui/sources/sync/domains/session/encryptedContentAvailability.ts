@@ -8,6 +8,7 @@ export const SESSION_CONTENT_AVAILABILITIES = [
     'recipient_encryption_setup_required',
     'encrypted_access_needs_repair',
     'encrypted_content_unavailable',
+    'update_required',
 ] as const;
 
 /**

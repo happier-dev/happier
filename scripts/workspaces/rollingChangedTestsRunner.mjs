@@ -4,6 +4,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { prepareRunLocalServerClients, usesServerSources } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
 import { nativeTestPreparationDeclaration } from '../../apps/stack/scripts/utils/fs/nativeTestInputs.mjs';
 import { redactFailureDiagnostic } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { SOURCE_UI_ASSET_RECORD_FILENAME } from '../../apps/ui/scripts/sourceUiAssetPaths.mjs';
@@ -164,7 +165,11 @@ export async function runChangedTests({ worktree, installDir, tree, files }) {
   worktree = await realpath(worktree);
   const packages = await readWorkspacePackages(worktree);
   const dirs = [...packages.values()].map(workspace => relative(worktree, workspace.root)).filter(Boolean);
-  await mountCapturedWorkspaceDependencies({ sourceDir: installDir, captureDir: worktree, workspaceDirs: dirs, capturedOnly: true });
+  // Server generation takes mutation custody of this capture. Its package
+  // leaves can be borrowed, but pnpm's writable scope directories must be local.
+  await mountCapturedWorkspaceDependencies({
+    sourceDir: installDir, captureDir: worktree, workspaceDirs: dirs, capturedOnly: true, ownRootScopes: true,
+  });
   process.chdir(worktree);
   const rustEnv = resolveTestRustEnvironment();
   const home = installTestHomeEnvironment();
@@ -182,13 +187,25 @@ async function runFiles(worktree, dirs, files, tree, packages, rustEnv) {
   const load = path => import(pathToFileURL(join(worktree, 'scripts/testing', path)).href);
   const rows = [];
   const vitestBatches = new Map();
+  const serverRoot = packages.get('@happier-dev/server')?.root;
   let lanes;
   let uiPreparation;
+  let serverPreparation;
   const unitPreparation = new Map();
   for (const file of files) {
     process.stderr.write(`[rolling-changed-tests] ${tree} ${file}\n`);
     const source = await readFile(join(worktree, file), 'utf8');
     const ownerDir = dirs.filter(dir => file.startsWith(`${dir}/`)).sort((left, right) => right.length - left.length)[0] ?? '';
+    try {
+      if (serverRoot && (join(worktree, ownerDir) === serverRoot
+        || await usesServerSources({ worktree, file, source, serverRoot }))) {
+        serverPreparation ??= prepareRunLocalServerClients({ dir: worktree, env: process.env });
+        await serverPreparation;
+      }
+    } catch (error) {
+      rows.push({ file, status: 'unavailable', detail: diagnostic(error) });
+      continue;
+    }
     if (NODE_TEST_IMPORT.test(source) && !file.includes('.real.integration.')) {
       const cwd = join(worktree, ownerDir);
       // The packed author suite and its plain Node children read installed exports.

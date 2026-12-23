@@ -111,6 +111,7 @@ export function resolveSessionListViewContextDefaults(
     contextKey: string;
     defaults: SessionListViewFilters;
 }> {
+    const allStarters = viewContext.kind === 'global' ? undefined : Object.values(SessionListStartedByV1Schema._zod.def.entries);
     if (viewContext.kind === 'team') {
         const team = createTeamAddress(viewContext.team.serverId, viewContext.team.teamId);
         if (team) {
@@ -120,6 +121,7 @@ export function resolveSessionListViewContextDefaults(
                     scope: 'all_accessible',
                     homeServerIds: [team.serverId],
                     audiences: { include: [{ serverId: team.serverId, kind: 'team', teamId: team.teamId }], exclude: [] },
+                    startedBy: allStarters,
                     source,
                 }),
             };
@@ -134,7 +136,7 @@ export function resolveSessionListViewContextDefaults(
             source,
             ...(viewContext.kind === 'sessionsLibrary' ? {
                 show: SESSION_LIST_KINDS_V1, includeInactive: true,
-                startedBy: Object.values(SessionListStartedByV1Schema._zod.def.entries),
+                startedBy: allStarters,
             } : viewContext.kind === 'global' ? { show: MY_WORK_LIST_KINDS_V1 } : {}),
         }),
     };

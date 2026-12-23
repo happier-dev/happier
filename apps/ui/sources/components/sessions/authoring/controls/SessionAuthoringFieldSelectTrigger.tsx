@@ -26,10 +26,17 @@ export function SessionAuthoringFieldSelectTrigger(
     open: boolean;
     disabled?: boolean;
     accessibilityHint?: string;
-    /** `column`: beside a row label, the width its row gives fields (a Workspace row); default sized to its value. */
-    span?: 'content' | 'column';
+    /**
+     * `column`: beside a row label, the width its row gives fields (a Workspace row); `field`: a settings row's own
+     * field width, as its option selects have; default sized to its value.
+     */
+    span?: 'content' | 'column' | 'field';
     /** The chosen value as its own element (a workflow reference token) in place of `label`, which still names it. */
     value?: React.ReactNode;
+    /** The value is what applies while nothing is chosen, so it reads quieter. */
+    quiet?: boolean;
+    /** Hover, press-in and focus: a picker that reads its choices on demand starts then, as its composer chip does. */
+    onIntent?: () => void;
     onPress: () => void;
     testID: string;
   }>,
@@ -39,7 +46,7 @@ export function SessionAuthoringFieldSelectTrigger(
     <View
       ref={props.anchorRef}
       collapsable={false}
-      style={props.span === 'column' ? { alignSelf: 'stretch' } : { alignSelf: 'flex-start', maxWidth: '100%' }}
+      style={props.span === 'column' || props.span === 'field' ? { alignSelf: 'stretch', minWidth: 0 } : { alignSelf: 'flex-start', maxWidth: '100%' }}
     >
       <HappierPressable
         testID={props.testID}
@@ -52,6 +59,7 @@ export function SessionAuthoringFieldSelectTrigger(
         expanded={props.open}
         hasPopup="menu"
         onPress={props.onPress}
+        {...(props.onIntent === undefined ? {} : { onHoverIn: props.onIntent, onPressIn: props.onIntent, onFocus: props.onIntent })}
         // The field box inside draws the ring.
         style={HAPPIER_FOCUS_RING_DELEGATED_STYLE}
       >
@@ -63,8 +71,9 @@ export function SessionAuthoringFieldSelectTrigger(
             open: props.open,
             detailColor: theme.colors.text.primary,
             chevronColor: theme.colors.text.secondary,
+            ...(props.quiet === true ? { quietValue: true, quietValueColor: theme.colors.text.secondary } : {}),
             // Beside its label the field takes the row's field width; elsewhere it is sized to its value.
-            fieldSpan: props.span === 'column' ? 'row' : 'content',
+            fieldSpan: props.span === 'column' ? 'row' : props.span === 'field' ? 'column' : 'content',
             field: resolveFieldBoxColors(
               theme,
               state.focused ? 'focused' : 'idle',
@@ -76,6 +85,9 @@ export function SessionAuthoringFieldSelectTrigger(
   );
 }
 
+/** `select`: a bordered select sized to its value; `field`: the same select at the width its settings row gives fields. */
+export type SessionAuthoringChipHostTrigger = 'chip' | 'select' | 'field';
+
 /**
  * A composer chip descriptor (Connected Services, MCP servers) in either trigger: its own chip, or the
  * field select drawn from the same descriptor's name, value and mark. The popover stays the host's.
@@ -83,14 +95,16 @@ export function SessionAuthoringFieldSelectTrigger(
 export function SessionAuthoringChipDescriptorTrigger(props: Readonly<{
     chip: AgentInputExtraActionChip;
     renderContext: AgentInputExtraActionChipRenderContext;
-    trigger: 'chip' | 'select' | undefined;
+    trigger: SessionAuthoringChipHostTrigger | undefined;
+    /** What the select says while the value is unset, where the descriptor would only repeat its name. */
+    unsetLabel?: string;
     anchorRef: React.RefObject<React.ComponentRef<typeof View> | null>;
     open: boolean;
     onToggle: () => void;
     testID: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
-    if (props.trigger !== 'select') return <>{props.chip.render(props.renderContext)}</>;
+    if (props.trigger === undefined || props.trigger === 'chip') return <>{props.chip.render(props.renderContext)}</>;
     const popover = props.chip.collapsedContentPopover;
     const title = popover?.title ?? '';
     // A descriptor with a value of its own reads as field and value ("Runs through: ChatGPT · Work"), so a row of
@@ -100,9 +114,12 @@ export function SessionAuthoringChipDescriptorTrigger(props: Readonly<{
         <SessionAuthoringFieldSelectTrigger
             anchorRef={props.anchorRef}
             title={fieldValue === undefined ? title : props.chip.placement?.title ?? title}
-            label={fieldValue ?? popover?.label ?? title}
+            label={props.unsetLabel ?? fieldValue ?? popover?.label ?? title}
+            span={props.trigger === 'field' ? 'field' : 'content'}
+            quiet={props.unsetLabel !== undefined}
             leading={popover?.icon?.(theme.colors.text.secondary)}
             open={props.open}
+            onIntent={props.chip.onIntent}
             onPress={props.onToggle}
             testID={`${props.testID}-select`}
         />

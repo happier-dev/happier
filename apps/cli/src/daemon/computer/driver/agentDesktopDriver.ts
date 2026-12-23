@@ -86,8 +86,10 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
       return parsed.data;
     } catch { throw new ComputerDriverError('driver_result_invalid'); }
   }
-  const read = async (args: readonly string[]) => {
+  const read = async (args: readonly string[], signal?: AbortSignal) => {
+    signal?.throwIfAborted();
     const result = await run(args);
+    signal?.throwIfAborted();
     if (!result.ok) throw refusal(result);
     return result.data;
   };
@@ -96,27 +98,28 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     if (target.displayId !== params.displayId) throw new ComputerDriverError('target_mismatch');
     if (target.kind === 'window' && typeof target.windowId !== 'string') throw new ComputerDriverError('target_unsupported');
   };
-  const windows = async () => windowsArraySchema.parse(await read(['list-windows']));
-  const targetBounds = async (target: ComputerTargetV1) => {
+  const windows = async (signal?: AbortSignal) => windowsArraySchema.parse(await read(['list-windows'], signal));
+  const targetBounds = async (target: ComputerTargetV1, signal?: AbortSignal) => {
     assertTarget(target);
     if (target.kind === 'window') {
-      const window = (await windows()).find(entry => entry.id === target.windowId && entry.pid === target.pid);
+      const window = (await windows(signal)).find(entry => entry.id === target.windowId && entry.pid === target.pid);
       if (!window) throw new ComputerDriverError('target_not_found');
       if (!window.bounds) throw new ComputerDriverError('capture_unavailable');
       return window.bounds;
     }
-    const displays = displaysSchema.parse(await read(['list-displays']));
+    const displays = displaysSchema.parse(await read(['list-displays'], signal));
     // Match the existing logical primary-desktop contract. Other physical displays
     // are not invented as new Happier display connections.
     const primary = displays.find(display => display.is_primary) ?? displays[0];
     if (!primary) throw new ComputerDriverError('capture_unavailable');
     return primary.bounds;
   };
-  const screenshotAtBounds = async (target: ComputerTargetV1, bounds: z.infer<typeof boundsSchema> | null | undefined, maxImageDimension?: number) => {
+  const screenshotAtBounds = async (target: ComputerTargetV1, bounds: z.infer<typeof boundsSchema> | null | undefined,
+    maxImageDimension?: number, signal?: AbortSignal) => {
     assertTarget(target);
     if (!bounds) throw new ComputerDriverError('capture_unavailable');
     const image = screenshotImageSchema.parse(
-      await read(target.kind === 'window' ? ['screenshot', '--window-id', String(target.windowId)] : ['screenshot', '--screen', '0']));
+      await read(target.kind === 'window' ? ['screenshot', '--window-id', String(target.windowId)] : ['screenshot', '--screen', '0'], signal));
     let png = Buffer.from(image.data, 'base64');
     if (png.length < 24 || !png.subarray(0, 8).equals(PNG_SIGNATURE)
       || png.readUInt32BE(16) !== image.width || png.readUInt32BE(20) !== image.height) throw new ComputerDriverError('driver_result_invalid');
@@ -135,12 +138,12 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
       crop: { x: 0, y: 0, width: bounds.width, height: bounds.height } });
     return { png, geometry };
   };
-  const screenshot = async (target: ComputerTargetV1, maxImageDimension?: number) =>
-    screenshotAtBounds(target, await targetBounds(target), maxImageDimension);
-  const snapshot = async (target: ComputerTargetV1) => {
+  const screenshot = async (target: ComputerTargetV1, maxImageDimension?: number, signal?: AbortSignal) =>
+    screenshotAtBounds(target, await targetBounds(target, signal), maxImageDimension, signal);
+  const snapshot = async (target: ComputerTargetV1, signal?: AbortSignal) => {
     const data = snapshotResponseSchema.parse(await read([
       'snapshot', ...(target.kind === 'window' ? ['--window-id', String(target.windowId)] : ['--surface', 'focused']), '--include-bounds',
-    ]));
+    ], signal));
     if (target.kind === 'window' && data.window.id !== target.windowId) throw new ComputerDriverError('target_mismatch');
     const nodes: ComputerAccessibilityNodeV1[] = [];
     let focusedRef: string | undefined;
@@ -157,27 +160,34 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     return { nodes, complete: data.complete, focusedRef };
   };
   const capture: ManagedComputerDriver['capture'] = async (target, options) => {
+    const signal = options?.signal;
+    signal?.throwIfAborted();
     assertTarget(target);
-    binding = undefined;
-    const frame = await screenshot(target);
-    // A failed AX observation keeps usable vision with an explicit degraded reason.
-    let accessibility: ComputerDriverCapture['accessibility'];
-    let focusedRef: string | undefined;
+    const previousBinding = binding;
     try {
-      if (options?.includeAccessibility === false) {
-        accessibility = { nodes: [], complete: false };
-      } else {
-        const tree = await snapshot(target);
-        focusedRef = tree.focusedRef;
-        accessibility = { nodes: tree.nodes, complete: tree.complete };
+      const frame = await screenshot(target, undefined, signal);
+      // A failed AX observation keeps usable vision with an explicit degraded reason.
+      let accessibility: ComputerDriverCapture['accessibility'] = { nodes: [], complete: false };
+      let focusedRef: string | undefined;
+      if (options?.includeAccessibility !== false) {
+        try {
+          const tree = await snapshot(target, signal);
+          focusedRef = tree.focusedRef;
+          accessibility = { nodes: tree.nodes, complete: tree.complete };
+        } catch (error) {
+          if (!(error instanceof ComputerDriverError) || error.code === 'driver_unavailable' || error.code === 'driver_result_invalid' || error.code === 'target_mismatch') throw error;
+          accessibility = { nodes: [], complete: false, degradedReason: error.code };
+        }
       }
+      signal?.throwIfAborted();
+      const captureId = randomUUID();
+      binding = { captureId, target, geometry: frame.geometry, refs: new Set(accessibility.nodes.map(node => node.id)), ...(focusedRef ? { focusedRef } : {}) };
+      return { ...frame, captureId, accessibility };
     } catch (error) {
-      if (!(error instanceof ComputerDriverError) || error.code === 'driver_unavailable' || error.code === 'driver_result_invalid' || error.code === 'target_mismatch') throw error;
-      accessibility = { nodes: [], complete: false, degradedReason: error.code };
+      signal?.throwIfAborted();
+      if (binding === previousBinding) binding = undefined;
+      throw error;
     }
-    const captureId = randomUUID();
-    binding = { captureId, target, geometry: frame.geometry, refs: new Set(accessibility.nodes.map(node => node.id)), ...(focusedRef ? { focusedRef } : {}) };
-    return { ...frame, captureId, accessibility };
   };
   const input: ManagedComputerDriver['input'] = async (target, captureId, operation, context) => {
     if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known' };

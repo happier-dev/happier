@@ -1,3 +1,5 @@
+import { CREW_ARTIFACT_KIND_V1 } from './artifactKindV1.js';
+import { buildCrewArtifactHeaderV1, readCrewArtifactV1 } from '../sessions/crews/crewArtifactV1.js';
 import type { ArtifactRevisionV1 } from './artifactActionsV1.js';
 import type { ArtifactBodyV1 } from './artifactBinaryV1.js';
 import { artifactKindRequiresTextBodyV1, getArtifactUseTargetV1, type ArtifactSharingResourceV1 } from './artifactSharingV1.js';
@@ -35,6 +37,15 @@ function requireSharedContent(header: Readonly<Record<string, unknown>>, body: A
 /** Generic key-holding writes consume the same authored projections as typed writes and restore. */
 export function prepareArtifactHeaderForBodyV1(header: Readonly<Record<string, unknown>>, body: ArtifactBodyV1 | null,
   context?: ArtifactSharedWriteContextV1): Readonly<Record<string, unknown>> {
+  if (header.kind === CREW_ARTIFACT_KIND_V1) {
+    const crew = readCrewArtifactV1({ header, body });
+    if (!crew) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'content_unavailable' });
+    const derived = buildCrewArtifactHeaderV1(crew);
+    const { description: _description, icon: _icon, source: _source, ...rest } = header;
+    const projected = { ...rest, ...derived };
+    requireSharedContent(projected, body, context);
+    return projected;
+  }
   if (header.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1) {
     // This kind owns a paired notice source, not workspace revision provenance.
     const notice = readAccountNoticeArtifactV1({ header, body });
@@ -81,7 +92,7 @@ export function prepareArtifactHeaderForRevisionV1(input: Readonly<{
   /** Actual audience admission from the key-holding Artifact owner, never header metadata. */
   shared?: boolean;
 }>): Readonly<Record<string, unknown>> {
-  if (input.header.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1) {
+  if (input.header.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 || input.header.kind === CREW_ARTIFACT_KIND_V1) {
     return prepareArtifactHeaderForBodyV1(input.header, input.body, {
       current: { artifactId: input.artifactId, header: input.header }, shared: input.shared === true,
     });

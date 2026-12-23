@@ -124,6 +124,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
     selectedProfileId: string | null;
     targetServerId?: string | null;
     selectedMachineId?: string | null;
+    hostedByHome?: boolean;
     isTemporaryComputer?: boolean;
     selectedMachineHomeDir?: string | null;
     selectedPath?: string | null;
@@ -141,6 +142,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
     filePickerRef: ReturnType<typeof useAttachmentDraftManager>['filePickerRef'];
     drafts: ReturnType<typeof useAttachmentDraftManager>['drafts'];
     hasSendableAttachments: boolean;
+    attachmentsLoading: boolean;
     agentInputAttachments: ReturnType<typeof useAttachmentDraftManager>['agentInputAttachments'];
     addWebFiles: ReturnType<typeof useAttachmentDraftManager>['addWebFiles'];
     attachmentDropHint?: string;
@@ -190,6 +192,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
     const {
         filePickerRef,
         drafts,
+        draftsLoading,
         hasSendableAttachments,
         agentInputAttachments,
         addWebFiles: addWebFilesToDrafts,
@@ -383,6 +386,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             || !composerRefsV1Equal(documentAtPress.ref, composerDocument.ref)
             || latest.textOnlyReason !== params.textOnlyReason
             || latest.selectedMachineId !== params.selectedMachineId
+            || latest.hostedByHome !== params.hostedByHome
             || latest.targetServerId !== params.targetServerId)) {
             if (documentAtPress.isCurrent()) showComposerSubmissionUnavailable('document_changed');
             return;
@@ -422,7 +426,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                 },
                 maxFileBytes: attachmentsUploadConfig.maxFileBytes,
             } : undefined;
-            if (!hostCreatesSession && params.selectedMachineId && !params.isTemporaryComputer && !hasAttachments) {
+            if (!hostCreatesSession && (params.hostedByHome || params.selectedMachineId) && !params.isTemporaryComputer && !hasAttachments) {
                 const rawStructuredInput = input.structuredInputMetaOverrides?.happierStructuredInputV1;
                 const structuredInput = rawStructuredInput === undefined
                     ? undefined
@@ -653,6 +657,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         params.selectedProfileId,
         params.promptStore,
         params.selectedMachineId,
+        params.hostedByHome,
         params.isTemporaryComputer,
         params.targetServerId,
         params.textOnlyReason,
@@ -663,6 +668,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         filePickerRef,
         drafts,
         hasSendableAttachments,
+        attachmentsLoading: draftsLoading,
         agentInputAttachments,
         addWebFiles,
         attachmentDropHint,

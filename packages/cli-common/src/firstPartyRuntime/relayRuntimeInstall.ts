@@ -14,6 +14,7 @@ import {
     planServiceAction,
     preflightServiceInstallAssets,
     resolveServiceBackend,
+    writeOwnerOnlyTextFile,
     type ServiceBackend,
     type ServiceSpec,
 } from '../service/index.js';
@@ -570,8 +571,7 @@ async function rollbackRelayRuntimeInstallRootMigration(
             backend: migration.backend,
             action: 'install',
             label: restoreServiceSpec.label,
-            definitionPath: restoreServiceDefinition.path,
-            definitionContents: restoreServiceDefinition.contents,
+            definition: restoreServiceDefinition,
             persistent: true,
         });
         await applyServicePlan(restoreServicePlan, { runCommands: true }).catch(() => undefined);
@@ -987,7 +987,7 @@ async function restoreRelayRuntimeInstallState(params: Readonly<{
     }
     if (typeof params.previousEnvText === 'string') {
         await mkdir(dirname(params.envPath), { recursive: true });
-        await writeFile(params.envPath, params.previousEnvText, 'utf8');
+        await writeOwnerOnlyTextFile(params.envPath, params.previousEnvText);
     } else {
         await rm(params.envPath, { force: true });
     }
@@ -1013,6 +1013,7 @@ function buildRelayRuntimeServiceSpec(params: Readonly<{
         programArgs: [params.serverBinaryPath],
         workingDirectory: params.installRoot,
         env: params.env,
+        protectEnv: true,
         stdoutPath: params.stdoutPath,
         stderrPath: params.stderrPath,
     };
@@ -1183,8 +1184,7 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
                     backend: params.backend,
                     action: 'install',
                     label: priorSpec.label,
-                    definitionPath: priorDefinition.path,
-                    definitionContents: priorDefinition.contents,
+                    definition: priorDefinition,
                     persistent: true,
                 }), { runCommands: params.runServiceCommands && params.record.priorRunning });
                 if (params.runServiceCommands && params.record.priorRunning) {
@@ -1254,7 +1254,7 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
             });
             await installBinaryShim({ platform: params.layout.platform, sourcePath: serverBinaryPath, destPath: params.shimPath });
             await mkdir(params.layout.configDir, { recursive: true });
-            await writeFile(join(params.layout.configDir, 'server.env'), candidate.envText, 'utf8');
+            await writeOwnerOnlyTextFile(join(params.layout.configDir, 'server.env'), candidate.envText);
         }
         const receiptPath = join(params.layout.dataDir, 'startup-receipt.json');
         const env = {
@@ -1269,7 +1269,7 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
         const definition = buildServiceDefinition({ backend: params.backend, homeDir: params.homeDir,
             spec: { ...candidateSpec, env } });
         await applyServicePlan(planServiceAction({ backend: params.backend, action: 'install',
-            label: candidateSpec.label, definitionPath: definition.path, definitionContents: definition.contents,
+            label: candidateSpec.label, definition,
             persistent: true }), { runCommands: true });
         const origin = new URL(result.baseUrl);
         const health = await checkRelayRuntimeHealth({ host: origin.hostname, port: Number(origin.port),
@@ -1283,7 +1283,7 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
         const activated = { ...params.record, phase: 'activated' as const,
             activation: { nonce, pid: receipt.pid, host: receipt.host, port: receipt.port, readiness: receipt.readiness } };
         await writePersonalHomeUpdateRecoveryRecord(params.layout, activated);
-        await writeJsonFile(join(params.installRoot, 'self-host-state.json'), candidate.state);
+        await writeJsonFile(join(params.installRoot, 'self-host-state.json'), { ...candidate.state, baseUrl: result.baseUrl });
         await writePersonalHomeUpdateRecoveryRecord(params.layout, { ...activated, phase: 'committed' });
     } catch (error) {
         await quarantine();
@@ -1327,6 +1327,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
     version?: string | null;
     serviceNameOverride?: string;
     runServiceCommands?: boolean;
+    signal?: AbortSignal;
     skipHealthCheck?: boolean;
     purpose?: ManagedRelayPurpose;
     runMigrationCommand?: (params: Readonly<{
@@ -1593,6 +1594,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             });
             await applyServicePlan(stopPlan, {
                 runCommands: true,
+                signal: params.signal,
             });
         }
         await params.assertPersonalHomeStopped?.();
@@ -1866,7 +1868,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             sourcePath: installServerBinaryPath,
             destPath: join(defaults.binDir, serverBinaryName),
         });
-        await writeFile(configEnvPath, envText, 'utf8');
+        await writeOwnerOnlyTextFile(configEnvPath, envText);
         const env = parseEnvText(envText);
         const migrationEnv = {
             ...env,
@@ -1931,8 +1933,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             backend,
             action: 'install',
             label: serviceSpec.label,
-            definitionPath: definition.path,
-            definitionContents: definition.contents,
+            definition,
             persistent: true,
         });
         candidateServiceActivationAttempted = params.runServiceCommands !== false;
@@ -1997,7 +1998,8 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             throw new Error('[relay-runtime] Personal Home identity verification failed after activation');
         }
 
-        await writeJsonFile(statePath, state);
+        // Status commands without administrator rights cannot read server.env.
+        await writeJsonFile(statePath, { ...state, baseUrl });
         if (personalHomeUpdateRecoveryRecord && personalHomeUpdateLayout) {
             personalHomeUpdateRecoveryRecord = Object.freeze({ ...personalHomeUpdateRecoveryRecord, phase: 'committed' });
             await writePersonalHomeUpdateRecoveryRecord(personalHomeUpdateLayout, personalHomeUpdateRecoveryRecord);
@@ -2206,8 +2208,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
                         backend,
                         action: 'install',
                         label: restoreSpec.label,
-                        definitionPath: restoreDefinition.path,
-                        definitionContents: restoreDefinition.contents,
+                        definition: restoreDefinition,
                         persistent: true,
                     });
                     await applyServicePlan(restorePlan, {

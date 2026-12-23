@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
-import type { Prisma } from '@prisma/client';
+import type { DriverStatementEvent } from '@/testkit/driverStatements';
 import { db } from '@/storage/db';
 import { projectTeamCredentialUsageCoverage, queryTeamCredentialUsage } from './resourceUsage';
 import type { ScopedUsageEventRow } from '@/app/usage/query/resolveScopedUsageContributions';
@@ -11,8 +11,17 @@ const authentication = { env: process.env, authenticationAuthority: 'present_use
 /** Shared real-database workload: pre-range counters, deltas, a reset, and denied Session attribution. */
 export function defineResourceUsagePerformanceContract(input: Readonly<{
     provider: 'sqlite' | 'postgres';
-    queries: Prisma.QueryEvent[];
+    queries: DriverStatementEvent[];
 }>) {
+    const expectReadOnlySnapshot = (statements: readonly DriverStatementEvent[]) => {
+        if (input.provider === 'postgres') {
+            const begins = statements.filter(({ query }) => /^\s*BEGIN\b/i.test(query));
+            expect(begins.map(({ query }) => query)).toEqual([
+                expect.stringMatching(/^\s*BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY\b/i),
+            ]);
+        }
+    };
+
     it('correlates external coverage with work proportional to observations', () => {
         const keyReads: number[] = [];
         for (const pairs of [20, 40]) {
@@ -79,9 +88,7 @@ export function defineResourceUsagePerformanceContract(input: Readonly<{
             input.queries.length = 0;
             const result = await queryTeamCredentialUsage(manager.id, query, authentication);
             statements.push(input.queries.filter(event => /^\s*(?:SELECT|WITH)\b/i.test(event.query)).length);
-            if (input.provider === 'postgres') {
-                expect(input.queries.filter(event => /^SET TRANSACTION READ ONLY\b/i.test(event.query))).toHaveLength(1);
-            }
+            expectReadOnlySnapshot(input.queries);
             if ('ok' in result) throw new Error(`Usage refused: ${result.error}`);
             expect(result.totals.tokens.total).toBe(resourceCount);
             expect(result.limits).toEqual([]);
@@ -132,6 +139,7 @@ export function defineResourceUsagePerformanceContract(input: Readonly<{
                 granularity: 'day', costMode: 'auto', breakdown: 'session',
             }, authentication);
             const captured = input.queries.slice();
+            expectReadOnlySnapshot(captured);
             const selects = captured.filter(query => /^\s*(?:SELECT|WITH)\b/i.test(query.query));
             samples.push({ sessions: sessionCount, statements: selects.length,
                 sessionReads: selects.filter(query => /FROM\s+(?:["`](?:public|main)["`]\.)?["`]Session["`](?:\s|$)/.test(query.query)).length,

@@ -9,7 +9,7 @@ import 'react-native-reanimated';
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { getPreferredLanguage, t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { createAppStackScreenOptions, useAppStackUsesCustomHeader } from '@/components/navigation/createAppStackScreenOptions';
 import { useAuth } from '@/auth/context/AuthContext';
 import { isTerminalConnectWebPathname } from '@/utils/path/terminalConnectUrl';
@@ -156,7 +156,7 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
     const auth = useAuth();
     const isAuthenticated = auth.isAuthenticated;
     const { theme } = useUnistyles();
-    const preferredLanguage = getPreferredLanguage();
+    const preferredLanguage = usePreferredLanguage();
     const windowContext = resolveDesktopWindowContext();
     const isDesktopShell = isDesktopHost();
     const newSessionPresentationMode = useSetting('newSessionPresentationModeV1');
@@ -427,6 +427,10 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                     options={rootStackRouteOptions['workflows/runs/index']}
                 />
                 <Stack.Screen
+                    name="workflows/events/index"
+                    options={rootStackRouteOptions['workflows/events/index']}
+                />
+                <Stack.Screen
                     name="workflows/settings"
                     options={rootStackRouteOptions['workflows/settings']}
                 />
@@ -515,6 +519,15 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                     name="scan/account"
                     options={rootStackRouteOptions['scan/account']}
                 />
+                {/* A shared Session link and a certificate's return head themselves on the connect family's frame. */}
+                <Stack.Screen
+                    name="share/[token]"
+                    options={rootStackRouteOptions['share/[token]']}
+                />
+                <Stack.Screen
+                    name="mtls"
+                    options={rootStackRouteOptions.mtls}
+                />
                 <Stack.Screen
                     name="homes/sign-in"
                     options={rootStackRouteOptions['homes/sign-in']}
@@ -574,9 +587,14 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                     options={rootStackRouteOptions['artifacts/[id]']}
                 />
                 <Stack.Screen
+                    name="reviews/[id]"
+                    options={rootStackRouteOptions['reviews/[id]']}
+                />
+                <Stack.Screen
                     name="artifacts/new"
                     options={rootStackRouteOptions['artifacts/new']}
                 />
+                <Stack.Screen name="files/captured" options={rootStackRouteOptions['files/captured']} />
                 <Stack.Screen name="bot-template" options={rootStackRouteOptions['bot-template']} />
                 <Stack.Screen
                     name="artifacts/edit/[id]"
@@ -619,7 +637,6 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                     options={rootStackRouteOptions['new/pick/secret-requirement']}
                 />
                 <Stack.Screen name="new/pick/preview-machine" options={rootStackRouteOptions['new/pick/preview-machine']} />
-                <Stack.Screen name="new/pick/secret" options={rootStackRouteOptions['new/pick/secret']} />
                 <Stack.Screen
                     name="new/index"
                     options={({ navigation }) => {

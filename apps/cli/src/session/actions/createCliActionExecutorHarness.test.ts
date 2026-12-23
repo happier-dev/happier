@@ -47,9 +47,8 @@ import { createLocalServicesDaemonFeatureGate } from '@/daemon/local/services/fe
 import { createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
+import { Client } from "@modelcontextprotocol/client";
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -1184,7 +1183,7 @@ describe('createCliActionExecutorHarness', () => {
       await client.connect(clientTransport);
       pending = client.callTool({ name: 'action_execute', arguments: {
         actionId: 'artifact.publish_from_file', input: { path: 'QA84.pdf', mime: 'application/pdf' },
-      } }, undefined, { signal: lifetime.signal });
+      } }, { signal: lifetime.signal });
       await vi.waitFor(() => expect(request).toMatchObject({ status: 'open', createdBy: { surface: 'agent', sessionId: 'pdf-agent' } }));
       await vi.waitFor(() => expect(wire.sockets.some(socket => socket.connected)).toBe(true));
       expect(wire.io).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
@@ -1779,4 +1778,38 @@ describe('createCliActionExecutorHarness', () => {
       await pending.catch(() => undefined);
     }
   });
+});
+
+
+it('keeps the paid reviewer choice from the enrolled Account at Action preparation', async () => {
+  const { createInMemoryReviewRecordPortV1 } = await import('../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit');
+  const records = createInMemoryReviewRecordPortV1();
+  const engineId = 'agent:happier.review.deepsec/deepsec';
+  const requests: unknown[] = [];
+  let settings = accountSettingsParse({ paidAutomaticWorkV1: { mode: 'manual' } });
+  const { executor } = createCliActionExecutorHarness({ token: 'fixture-token', sessionId: 'review-session',
+    mode: 'plain', ctx: null, actionsSettingsProvider: { getAccountSettings: () => settings,
+      getActionsSettings: () => settings.actionsSettingsV1 } }, {
+    reviewRecords: () => records,
+    sessionStatusGet: async ({ sessionId }) => ({
+      session: { id: sessionId, createdAt: 1, updatedAt: 1, activeAt: 1, active: true, encryption: null },
+    }),
+    reviewEnginesList: async () => ({ items: [{ engineId, value: engineId, label: 'Paid reviewer', enabled: true,
+      costConsent: { optionKey: 'acceptCharge', title: 'Accept charges' } }] }),
+    executionRunStart: async (_sessionId, request) => {
+      requests.push(request.intentInput);
+      return { runId: 'paid-run', callId: 'call', sidechainId: 'call' };
+    },
+  });
+  const prepared = await executor.prepare('review.start', {
+    sessionId: 'review-session', scope: 'repository', instructions: 'Review repository slices.',
+    reviewers: [{ kind: 'engine', engineId }],
+  }, { surface: 'ui' });
+  expect(prepared.kind).toBe('ready');
+  if (prepared.kind !== 'ready') throw new Error('Review Start was not admitted');
+  settings = accountSettingsParse({ paidAutomaticWorkV1: { mode: 'unlimited' } });
+  expect(await prepared.invocation.run()).toMatchObject({ ok: true });
+  expect(requests).toEqual([expect.objectContaining({
+    reviewers: [expect.objectContaining({ engineId, options: { acceptCharge: false } })],
+  })]);
 });

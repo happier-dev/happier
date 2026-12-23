@@ -10,6 +10,7 @@ import { materializeActionRequestAttributionV1 } from './actionRequestAttributio
 import { createActionExecuteFailureError } from './actionExecutionResult.js';
 import type { ActionExecutorDeps } from './executor/types.js';
 import type { ActionOperationSnapshotV1 } from './operations/v1.js';
+import { createRpcCallError, RPC_ERROR_CODES } from '../rpc/errors.js';
 
 type Delivery = NonNullable<ActionExecutorDeps['sessionSendMessage']>;
 type DeliveryArgs = Parameters<Delivery>[0];
@@ -34,6 +35,8 @@ async function askAndDecide(
     checkFailsWith?: 'refuse' | 'ask';
     checkObservationUnavailable?: boolean;
     checkSettlement?: 'interrupted' | 'cancelled';
+    /** The asking computer delivers its own answer; this is the Home's route to it, which may refuse by throwing. */
+    reachComputer?: () => void;
   }>,
 ) {
   let stored: ApprovalRequest | null = null;
@@ -89,7 +92,14 @@ async function askAndDecide(
       return await options.deliver(input);
     },
   } satisfies Partial<ActionExecutorDeps>;
-  const executor = createActionExecutor(deps);
+  const computer = createActionExecutor(deps);
+  const currentAccount = { accountId: 'account', serverId: 'home', serverIdentityId: 'home' };
+  const executor = options.reachComputer ? createActionExecutor({ ...deps,
+    approvalRequestOutcomePublication: async ({ artifactId, context }) => {
+      options.reachComputer!();
+      return await computer.replayApprovedApprovalRequest({ artifactId, currentAccount,
+        callerAuthority: context.authority === 'present_user' ? 'present_user' : 'account_automation' });
+    } }) : computer;
   expect(
     await executor.execute(
       'session.title.set',
@@ -141,7 +151,13 @@ async function askAndDecide(
     { artifactId: 'title-proposal' },
     { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account' },
   );
-  return { decide, effects, deliveries, updates, refresh, read: () => stored };
+  /** The asking computer's repeat of a finished request, under whichever authority the Home stamped on the call. */
+  const replay = (callerAuthority: 'present_user' | 'account_automation') => computer.replayApprovedApprovalRequest({
+    artifactId: 'title-proposal', callerAuthority, currentAccount });
+  /** The same repeat on the deciding device, without a person. */
+  const replayFromDevice = () => executor.replayApprovedApprovalRequest({
+    artifactId: 'title-proposal', callerAuthority: 'account_automation', currentAccount });
+  return { decide, effects, deliveries, updates, refresh, replay, replayFromDevice, read: () => stored };
 }
 
 describe('approval result delivery is a receipt beside the run record', () => {
@@ -266,7 +282,9 @@ describe('approval result delivery is a receipt beside the run record', () => {
       status: 'executed',
       execution: { ok: true },
     });
-    expect(await flow.decide()).toEqual(settled);
+    // Without a person, a repeat answers with the saved receipt and sends nothing.
+    expect(await flow.replay('account_automation')).toMatchObject({ ok: true, result: { status: 'executed', delivery: {
+      status: 'rejected', code: 'session_input_target_unavailable', failureCause: { phase: 'session.message.input_schema' } } } });
     expect(await flow.refresh()).toMatchObject({ ok: true, result: { request: {
       status: 'executed',
       delivery: {
@@ -279,6 +297,111 @@ describe('approval result delivery is a receipt beside the run record', () => {
     expect(flow.deliveries.map(({ sessionId, localId }) => [sessionId, localId]))
       .toEqual([['origin-session', 'approval-result:title-proposal']]);
     expect(flow.updates).toEqual(['approved', 'executing', 'executed', 'executed']);
+  });
+
+  it.each(['the deciding device', 'the asking computer'] as const)('sends a refused answer again when a person asks on %s, without a second run', async place => {
+    let attempts = 0;
+    const flow = await askAndDecide({ deliver: async () => {
+      if (++attempts > 1) throw new Error('socket closed on the repeat');
+      return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable',
+        failureCause: { phase: 'session.message.input_schema', errorClass: 'Error', errorCode: null, httpStatus: null } };
+    } });
+    expect(await flow.decide()).toMatchObject({ ok: true, result: { delivery: { status: 'rejected' } } });
+    const unknown = { status: 'outcomeUnknown', localId: 'approval-result:title-proposal',
+      code: 'session_input_settlement_outcome_unknown' };
+    expect(await (place === 'the deciding device' ? flow.decide() : flow.replay('present_user')))
+      .toMatchObject({ ok: true, result: { status: 'executed', delivery: unknown } });
+    const repeated = ['approval-result:title-proposal', 'approval-result:title-proposal'];
+    expect(flow.deliveries.map(({ localId }) => localId)).toEqual(repeated);
+    expect(flow.deliveries[1]!.message).toBe(flow.deliveries[0]!.message);
+    expect(flow.effects).toEqual(['origin-session']);
+    // Reading the request, or a repeat without a person, never sends.
+    expect(await flow.refresh()).toMatchObject({ ok: true, result: { request: { status: 'executed', delivery: unknown } } });
+    expect(await flow.replay('account_automation')).toMatchObject({ ok: true, result: { delivery: unknown } });
+    expect(flow.deliveries.map(({ localId }) => localId)).toEqual(repeated);
+    expect(flow.effects).toEqual(['origin-session']);
+  });
+
+  describe('when the Home refuses the call to the asking computer before forwarding it', () => {
+    // The real Home answers with these two causes in registerSocketRpcHandlers.authorizationRace and the app's real-Home suite.
+    const refusedByHome = (errorCode: 'machine_unavailable' | 'access_denied') => createRpcCallError({ error: 'Forbidden',
+      errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
+      failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode, httpStatus: 403 } });
+    const unsure = { status: 'outcomeUnknown', localId: 'approval-result:title-proposal',
+      code: 'session_input_settlement_outcome_unknown' };
+
+    it('says an offline computer got nothing, never retries alone, and delivers once when a person sends it again', async () => {
+      let offline = true;
+      const calls: string[] = [];
+      const flow = await askAndDecide({ deliver: async ({ localId }) => ({ status: 'accepted', localId: localId! }),
+        reachComputer: () => { calls.push('call'); if (offline) throw refusedByHome('machine_unavailable'); } });
+      const notSent = { status: 'rejected', code: 'session_input_target_unavailable',
+        failureCause: { phase: 'rpc.admission.machine', errorCode: 'machine_unavailable' } };
+      expect(await flow.decide()).toMatchObject({ ok: true, result: { status: 'executed', delivery: notSent } });
+      expect(flow.read()).toMatchObject({ status: 'executed', delivery: notSent });
+
+      offline = false;
+      expect(await flow.replayFromDevice()).toMatchObject({ ok: true, result: { delivery: notSent } });
+      expect(await flow.replay('account_automation')).toMatchObject({ ok: true, result: { delivery: notSent } });
+      expect({ calls: calls.length, sent: flow.deliveries.length }).toEqual({ calls: 1, sent: 0 });
+
+      for (let press = 0; press < 2; press++) {
+        expect(await flow.decide()).toMatchObject({ ok: true, result: { status: 'executed', delivery: { status: 'accepted' } } });
+      }
+      expect(flow.deliveries.map(({ localId }) => localId)).toEqual(['approval-result:title-proposal']);
+      expect({ calls: calls.length, effects: flow.effects }).toEqual({ calls: 2, effects: ['origin-session'] });
+    });
+
+    it('keeps a refusal for withdrawn access as unsure', async () => {
+      const flow = await askAndDecide({ deliver: async ({ localId }) => ({ status: 'accepted', localId: localId! }),
+        reachComputer: () => { throw refusedByHome('access_denied'); } });
+      expect(await flow.decide()).toMatchObject({ ok: true, result: { status: 'executed', delivery: unsure } });
+      expect(flow.read()).toMatchObject({ delivery: unsure });
+      expect(flow.deliveries).toEqual([]);
+    });
+
+    it('leaves a call the Home had no connection for to a person: no repeat without one, then one delivery', async () => {
+      let connected = false;
+      const calls: string[] = [];
+      const flow = await askAndDecide({ deliver: async ({ localId }) => ({ status: 'accepted', localId: localId! }),
+        reachComputer: () => { calls.push('call'); if (!connected) throw createRpcCallError({ error: 'RPC method not available',
+          errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }); } });
+      expect(await flow.decide()).toMatchObject({ ok: true, result: { status: 'executed' } });
+      connected = true;
+      await flow.replayFromDevice();
+      await flow.replay('account_automation');
+      expect({ calls: calls.length, sent: flow.deliveries.length }).toEqual({ calls: 1, sent: 0 });
+      // The asking computer can answer with the same code, so nobody can say that it got nothing.
+      expect(flow.read()).toMatchObject({ status: 'executed', delivery: unsure });
+
+      for (let press = 0; press < 2; press++) {
+        expect(await flow.decide()).toMatchObject({ ok: true, result: { delivery: { status: 'accepted' } } });
+      }
+      expect(flow.deliveries.map(({ localId }) => localId)).toEqual(['approval-result:title-proposal']);
+      expect({ calls: calls.length, effects: flow.effects }).toEqual({ calls: 2, effects: ['origin-session'] });
+    });
+
+    it('keeps an earlier copy that may have arrived as unsure when the Session sender has no connection either', async () => {
+      let attempts = 0;
+      const flow = await askAndDecide({ deliver: async () => {
+        if (++attempts === 1) throw new Error('socket closed after dispatch');
+        return { ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, error: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
+      } });
+      for (let press = 0; press < 2; press++) {
+        expect(await flow.decide()).toMatchObject({ ok: true, result: { delivery: unsure } });
+      }
+      expect({ attempts, stored: flow.read() }).toMatchObject({ attempts: 2, stored: { delivery: unsure } });
+    });
+
+    it('keeps an earlier copy that may have arrived as unsure', async () => {
+      const failures = [new Error('socket closed after dispatch'), refusedByHome('machine_unavailable')];
+      const flow = await askAndDecide({ deliver: async ({ localId }) => ({ status: 'accepted', localId: localId! }),
+        reachComputer: () => { throw failures.shift()!; } });
+      expect(await flow.decide()).toMatchObject({ ok: true, result: { delivery: unsure } });
+      expect(await flow.decide()).toMatchObject({ ok: true, result: { delivery: unsure } });
+      expect(failures).toEqual([]);
+      expect(flow.read()).toMatchObject({ delivery: unsure });
+    });
   });
 
   it('keeps an unknown Session-sender code as a refused receipt with its cause, and a lost acknowledgement as unknown', async () => {

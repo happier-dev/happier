@@ -264,6 +264,24 @@ describe("canonical usage result projection", () => {
         });
     });
 
+    it("counts a Claude output once whether its thinking part is reported, unknown or was imported under the old declaration", () => {
+        const claude = (id: string, reasoning: number | null, outputIncludesReasoning: boolean) => ({ ...row(id, 0), modelId: "claude-sonnet-4-5",
+            tokens: { input: 20, output: 50, reasoning, cacheRead: 5, cacheWrite: 5, total: 80 },
+            metadata: { usageAccounting: { inputIncludesCache: false, outputIncludesReasoning } } });
+        const project = (...rows: ScopedUsageContribution[]) => buildUsageResultProjection({ contributions: rows, evidenceRows: rows, coverageReasons: [],
+            request: { granularity: "day", timeZoneOffsetMinutes: 0, includeSeries: true, topLimit: 20 } });
+        const current = project(claude("unknown", null, true), claude("reported", 30, true));
+        expect(current.tokenCategories).toEqual({ input: 40, output: 50 + 20, reasoning: 30, cacheRead: 10, cacheWrite: 10, total: 160 });
+        expect(current.coverage.reasons).not.toContain("unknown_token_categories");
+        const hour = claude("hour", null, true);
+        const written = project(claude("unknown", null, true), { ...hour, metadata: { usageAccounting: { ...hour.metadata.usageAccounting, longCacheWriteTokens: 4 } } });
+        expect(written.tokenCategories).toMatchObject({ cacheWrite: 10, longCacheWrite: 4, total: 160 });
+        const mixed = project(claude("imported-before", null, false), claude("unknown", null, true));
+        expect(mixed.tokenCategories).toEqual({ input: 20, output: 50, reasoning: null, cacheRead: 5, cacheWrite: 5, total: 80 });
+        expect(mixed.coverage.reasons).toContain("unknown_token_categories");
+        expect(mixed.contributions.map(({ tokens }) => tokens.total)).toEqual([80, 80]);
+    });
+
     it("projects selected contribution rows once while folding witnessed token categories", () => {
         const selected = Array.from({ length: 512 }, (_, index) => {
             const contribution = row(String(index), 20);

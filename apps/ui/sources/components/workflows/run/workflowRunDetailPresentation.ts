@@ -14,9 +14,9 @@ import type {
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
-import { formatAutomationRunCauseLabel } from '@/components/automations/list/automationListFormatting';
+import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
 import { describeWorkflowOperationProblem, describeWorkflowTargetUnavailableProblem, formatWorkflowConversationProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowInvocationActionApprovalV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
 import { findWorkflowBlock, findWorkflowBlockListRef, getWorkflowBlockList } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -30,7 +30,6 @@ import { REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@ha
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { WorkflowFlowProjection } from '../flow/workflowFlowProjection';
 import type { WorkflowRunPublicationRequest } from './useWorkflowRunPublicationRequests';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { WorkflowFailureRemedy } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { readWorkflowSetupInstallPackagesV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
@@ -71,10 +70,9 @@ export function selectWorkflowRunApprovalPresentation(params: Readonly<{
     for (const invocation of params.waitingInvocations) {
         if (invocation.lifecycle !== 'waiting_for_approval') continue;
         const execution = params.progressByInvocationId?.get(invocation.id)?.execution;
-        if (execution?.kind !== 'action') continue;
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.output);
-        if (!approval.success) continue;
-        const request = remaining.get(approval.data.artifactId);
+        const approval = readWorkflowInvocationActionApprovalV1(execution);
+        if (!approval) continue;
+        const request = remaining.get(approval.artifactId);
         if (!request) continue;
         byInvocationId.set(invocation.id, request);
         remaining.delete(request.artifactId);
@@ -352,7 +350,8 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
         ? presentSessionStartupFailureRecovery([runtimeIssue?.code, reason?.failureCause?.errorCode, reason?.code, reason?.message])
         : null;
     const headline = failed && params.progress?.reason
-        ? preparationFailure ?? (reviewSettingsRefusal ? t(reviewSettingsRefusal.messageKey) : null)
+        ? (params.progress.reason.code === 'workflow_step_timeout' ? t('workflows.recovery.stepTimedOut') : null)
+            ?? preparationFailure ?? (reviewSettingsRefusal ? t(reviewSettingsRefusal.messageKey) : null)
             ?? describeRecordedTransportFailure(params.progress.reason.code)
             // A classified cause keeps the transport failure under its outer disposition (for example a reset Start).
             ?? describeRecordedTransportFailure(params.progress.reason.failureCause?.errorCode ?? '')
@@ -375,11 +374,20 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
                 }, 'workflowCheck').reason
                 || reportedMessage || params.progress.reason.code)
         : null;
+    const originCause = params.run.origin.kind === 'automation' ? params.run.origin.cause : undefined;
+    // The failed classifier returned no answer. The Session still owns whether the request is open.
+    const attentionClassifierFailed = params.progress?.blockKind === 'step' && invocation?.lifecycle !== 'outcome_uncertain'
+        && originCause?.kind === 'trigger' && originCause.triggerKind === 'sessionLifecycle'
+        && originCause.evidence.event === 'userActionRequired'
+        && (reason?.failureCause !== undefined || runtimeIssue?.failureCause !== undefined || reason?.code === 'workflow_step_timeout');
+    // Unmapped codes remain technical facts; the page and pane already own generic outcomes.
+    const visibleHeadline = headline === reason?.code || headline === runtimeIssue?.code ? null : headline;
     const failureCause: WorkflowInvocationRecoveryPresentation['failureCause'] = failed && params.progress?.reason
         ? { kind: 'reported_failure', blockKind: params.progress.blockKind, code: params.progress.reason.code,
             message: reportedMessage,
-            // Unmapped codes remain technical facts; the page and pane already own generic outcomes.
-            headline: headline === params.progress.reason.code || headline === runtimeIssue?.code ? null : headline,
+            headline: attentionClassifierFailed
+                ? [visibleHeadline, t('workflows.recovery.attentionStepNoAnswer')].filter(Boolean).join(' ')
+                : visibleHeadline,
             reset: issue.reset,
             runtimeIssue: params.progress.reason.runtimeIssueV1 ?? null,
             diagnostics: params.progress.reason.failureCause ?? null,
@@ -613,9 +621,12 @@ export function formatWorkflowRunStateLabel(state: WorkflowRunStateV1): string {
  * Where a Run came from. A direct Run's originating Session is provenance only:
  * its absence never makes the Run unavailable.
  */
-export function formatWorkflowRunOriginLabel(origin: WorkflowRunSummaryV1['origin']): string {
+export function formatWorkflowRunOriginLabel(
+    origin: WorkflowRunSummaryV1['origin'],
+    conversationTrigger?: AutomationRunCauseLabelContext['conversationTrigger'],
+): string {
     if (origin.kind === 'automation') {
-        return origin.cause ? formatAutomationRunCauseLabel(origin.cause) : t('workflows.run.origin.automation');
+        return origin.cause ? formatAutomationRunCauseLabel(origin.cause, { conversationTrigger }) : t('workflows.run.origin.automation');
     }
     return origin.originSessionId
         ? t('workflows.run.origin.fromSession')
@@ -806,6 +817,9 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
     if (run.state === 'cancelled' && run.errorCode === WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1) {
         return t('workflows.run.cleanupSkippedOffline', { machine: params.machine?.name });
     }
+    if ((run.state === 'cancelled' || run.state === 'outcome_uncertain') && run.errorCode === WORKFLOW_RUN_MACHINE_ENDED_V1) {
+        return t('workflows.run.machineEnded', { machine: params.machine?.name });
+    }
     if (isWorkflowRunStopPending({ ...run, cancelRequested: params.cancelRequested })) {
         return describeWorkflowRunState(run.state, { workflowCustodyState: run.workflowCustodyState,
             cancelRequested: params.cancelRequested, machineReachable: params.machine?.reachable,
@@ -950,9 +964,11 @@ export function workflowRunOutcomeIsAttention(params: Readonly<{
     cancelRequested?: boolean;
     workflowCustodyState?: WorkflowRunSummaryV1['workflowCustodyState'];
     inAttentionWindow?: boolean;
+    coverage?: WorkflowRunCoverage;
 }>): boolean {
     if (isWorkflowRunStopPending(params)) return false;
-    return params.state === 'waiting_for_review'
+    return params.state === 'running' && params.coverage?.approvalOnly === true
+        || params.state === 'waiting_for_review'
         || ((params.state === 'queued' || params.state === 'claimed') && params.inAttentionWindow === true);
 }
 
@@ -978,6 +994,9 @@ export function formatWorkflowRunOutcomeLabel(params: Readonly<{
     if (isWorkflowRunStopPending(params)) return describeWorkflowRunState(params.state, params).label;
     if (params.state === 'succeeded' && params.coverage.knownFailure) {
         return t('workflows.runState.completed_with_failures');
+    }
+    if (params.state === 'running' && params.coverage.approvalOnly === true) {
+        return describeWorkflowRunState(params.state, { approvalOnly: true }).label;
     }
     if (workflowRunOutcomeIsAttention(params)) {
         return describeWorkflowRunState(params.state, {
@@ -1027,7 +1046,7 @@ export function isObservedCompletionTransition(params: Readonly<{
 }
 
 /** Use the Run summary to present a quiet outcome before its detail is opened. */
-export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummaryV1, 'state' | 'skippedReason' | 'skippedSummary' | 'where'> | null | undefined, machineLabel?: string | null): string | null {
+export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummaryV1, 'state' | 'skippedReason' | 'skippedSummary' | 'observedAgentTurns' | 'where'> | null | undefined, machineLabel?: string | null): string | null {
     return summary?.state === 'skipped' && summary.skippedReason != null
         ? formatQuietSkippedRunRowSubtitle({ ...summary,
             sessionPlacement: summary.where?.sessionPlacement, machineLabel })
@@ -1038,6 +1057,7 @@ export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummary
 export function formatQuietSkippedRunRowSubtitle(params: Readonly<{
     skippedReason?: string | null;
     skippedSummary?: string | null;
+    observedAgentTurns?: number;
     sessionPlacement?: NonNullable<WorkflowRunSummaryV1['where']>['sessionPlacement'] | null;
     machineLabel?: string | null;
 }>): string {
@@ -1050,6 +1070,10 @@ export function formatQuietSkippedRunRowSubtitle(params: Readonly<{
         case 'source_unavailable': outcome = 'Source unavailable · check connection'; break;
         case 'no_work':
         default: outcome = params.skippedSummary?.trim() || 'Nothing to do';
+    }
+    if (params.observedAgentTurns !== undefined) {
+        outcome = [outcome.replace(/\.\s*$/u, ''),
+            t('workflows.triggerRunFold.observedAgentTurns', { count: params.observedAgentTurns })].join(' · ');
     }
     if (isWorkflowSandboxSessionPlacement(params.sessionPlacement ?? undefined)) {
         return `${outcome.replace(/\.\s*$/u, '')} · ${t('workflows.run.stepIo.codeSandboxNote').replace(/\.\s*$/u, '')}`;

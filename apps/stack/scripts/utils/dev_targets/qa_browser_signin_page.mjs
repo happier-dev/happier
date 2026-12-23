@@ -185,7 +185,7 @@ async function connectPage(endpoint, WebSocketImpl, onEvent, signal) {
 
 
 /** Drive an existing browser from the Stack owner's resolved endpoint snapshot. */
-export async function runQaBrowserSigninPage({ urls, cdpHttpUrl, key, confirmHomeAliasUrl, signal }, {
+export async function runQaBrowserSigninPage({ urls, uiUrl, homeUrl, cdpHttpUrl, targetId, key, confirmHomeAliasUrl, signal }, {
   fetchImpl = fetch, WebSocketImpl = WebSocket,
 } = {}) {
   let client;
@@ -194,16 +194,19 @@ export async function runQaBrowserSigninPage({ urls, cdpHttpUrl, key, confirmHom
     if (!cdpHttpUrl) return { ok: false, reason: 'cdp_required' };
     const cdp = new URL(cdpHttpUrl);
     if (!['http:', 'https:'].includes(cdp.protocol)) throw failure('browser_unavailable');
-    if (!urls?.uiUrl || !urls?.canonicalServerUrl) throw failure('restore_entry_unavailable');
-    const restoreUrl = new URL(urls.uiUrl);
+    const browserUiUrl = uiUrl ?? urls?.uiUrl;
+    // An exact-revision App seat reaches its Home at the origin the lane names; otherwise the Stack's canonical Home.
+    const signinHomeUrl = homeUrl ?? urls?.canonicalServerUrl;
+    if (!browserUiUrl || !signinHomeUrl) throw failure('restore_entry_unavailable');
+    const restoreUrl = new URL(browserUiUrl);
     restoreUrl.pathname = '/restore/manual';
     restoreUrl.hash = '';
     restoreUrl.searchParams.set('returnTo', '/');
-    restoreUrl.searchParams.set('server', urls.canonicalServerUrl);
+    restoreUrl.searchParams.set('server', signinHomeUrl);
     const pages = await readQaBrowserCdpTargets(cdp, { fetchImpl, signal });
-    const page = pages.find(page => page.type === 'page' && page.url !== 'about:blank'
-      && new URL(page.url).origin === restoreUrl.origin)
-      ?? pages.find(page => page.type === 'page' && page.url === 'about:blank');
+    const pageTargets = pages.filter(page => page.type === 'page');
+    if (targetId === undefined && pageTargets.length > 1) throw failure('target_id_required');
+    const page = targetId === undefined ? pageTargets[0] : pageTargets.find(page => page.id === targetId);
     if (!page?.webSocketDebuggerUrl) throw failure('session_unavailable');
     const endpoint = new URL(page.webSocketDebuggerUrl);
     let loaded;
@@ -218,7 +221,7 @@ export async function runQaBrowserSigninPage({ urls, cdpHttpUrl, key, confirmHom
     // the key sign-in requests is the observable cause. Only path, status and
     // failure are recorded; never request or response content.
     let signinRequests = null;
-    const expectedOrigin = new URL(urls.canonicalServerUrl).origin;
+    const expectedOrigin = new URL(signinHomeUrl).origin;
     const isHomeSigninRequest = value => {
       try {
         const url = new URL(value);
@@ -321,7 +324,7 @@ export async function runQaBrowserSigninPage({ urls, cdpHttpUrl, key, confirmHom
         if (!executionContextId) throw failure('browser_unavailable');
         const pending = client.send('Runtime.callFunctionOn', {
           executionContextId, functionDeclaration: browserStep.toString(),
-          arguments: [{ value: name }, { value }, { value: { expectedHomeUrl: urls.canonicalServerUrl, confirmHomeAliasUrl } }],
+          arguments: [{ value: name }, { value }, { value: { expectedHomeUrl: signinHomeUrl, confirmHomeAliasUrl } }],
           awaitPromise: true, returnByValue: true,
         });
         value = '';
@@ -402,7 +405,7 @@ export async function runQaBrowserSigninPage({ urls, cdpHttpUrl, key, confirmHom
   } catch (error) {
     // Browser/Playwright/CDP errors may contain the filled value. Only our closed
     // reason vocabulary can cross this boundary; never return exception text.
-    const reasons = [QA_BROWSER_CUSTODY_LOST, QA_BROWSER_CDP_UNAVAILABLE, 'cancelled', 'invalid_key', 'stdin_required', 'cdp_required', 'session_unavailable', 'browser_unavailable',
+    const reasons = [QA_BROWSER_CUSTODY_LOST, QA_BROWSER_CDP_UNAVAILABLE, 'cancelled', 'invalid_key', 'stdin_required', 'cdp_required', 'target_id_required', 'session_unavailable', 'browser_unavailable',
       'restore_entry_unavailable', 'restore_failed', 'home_unavailable', 'account_unavailable', 'home_alias_confirmation_required', 'home_origin_mismatch', 'home_migration_declined', 'home_reachability_failed', 'blocking_dialog'];
     const reason = signal?.aborted ? 'cancelled' : error?.code ?? error?.reason;
     const result = { ok: false, reason: reasons.includes(reason) ? reason : 'browser_unavailable' };

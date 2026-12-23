@@ -1,5 +1,7 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import type { PluginInvocationCaller, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema,
   type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
@@ -15,16 +17,31 @@ import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEnc
 import { readRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 
+import type { WorkflowCanvasDiscussionCreationV1 } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
+
 const workflowStepAdmissionWitness = Symbol('workflowStepAdmissionWitness');
+
+export type WorkflowCanvasDiscussionAdmission = Readonly<{
+  machineId: string;
+  creation: WorkflowCanvasDiscussionCreationV1;
+  acquireRequester?: (signal?: AbortSignal) => Promise<Readonly<{ credentials: StoredCredentials; release(): Promise<void> }> | null>;
+}>;
+type WorkflowActionWitnesses = Readonly<{
+  step: WorkflowStepAdmissionWitnessSource;
+  canvasDiscussion?: () => WorkflowCanvasDiscussionAdmission | undefined;
+}>;
+type WorkflowActionWitnessContext = ActionExecutorContext & { [workflowStepAdmissionWitness]?: WorkflowActionWitnesses };
 
 /** Host-private witness shared only in-process for one exact admitted Run/step; never serialized or reused across requests. */
 export type WorkflowStepAdmissionWitness =
   | Readonly<{ kind: 'absent_approved_operation'; runId: string }>
   | Readonly<{ kind: 'unpersisted_prepare'; runId: string }>
+  | WorkflowApprovalReplayAdmission
   | Readonly<{
     kind: 'step_witness';
     runId: string;
@@ -38,6 +55,15 @@ export type WorkflowStepAdmissionWitness =
     ancestorRowsById?: ReadonlyMap<string, WorkflowInvocationBindingRowV1 | undefined>;
   }>;
 
+/** Approval replay can expose the stored Automation admission without carrying dispatch authority. */
+export type WorkflowApprovalReplayAdmission = Readonly<{
+  kind: 'approval_replay_automation';
+  runId: string;
+  actionRequestId: string;
+  caller: Extract<PluginInvocationCaller, { kind: 'automationRun' }>;
+  admission: Pick<WorkflowActionAdmission, 'run' | 'accepted'>;
+}>;
+
 export type WorkflowStepAdmissionWitnessSource =
   | WorkflowStepAdmissionWitness
   | (() => WorkflowStepAdmissionWitness | undefined);
@@ -45,16 +71,76 @@ export type WorkflowStepAdmissionWitnessSource =
 export function withWorkflowStepAdmissionWitness<T extends ActionExecutorContext>(
   context: T,
   witness: WorkflowStepAdmissionWitnessSource,
+  canvasDiscussion?: WorkflowActionWitnesses['canvasDiscussion'],
 ): T {
-  return { ...context, [workflowStepAdmissionWitness]: witness };
+  return { ...context, [workflowStepAdmissionWitness]: { step: witness, canvasDiscussion } };
 }
 
 export function readWorkflowStepAdmissionWitness(
   context: ActionExecutorContext | undefined,
 ): WorkflowStepAdmissionWitness | undefined {
   if (!context || typeof context !== 'object') return undefined;
-  const witness = (context as ActionExecutorContext & { [workflowStepAdmissionWitness]?: WorkflowStepAdmissionWitnessSource })[workflowStepAdmissionWitness];
+  const witness = (context as WorkflowActionWitnessContext)[workflowStepAdmissionWitness]?.step;
   return typeof witness === 'function' ? witness() : witness;
+}
+
+/** Host approval and ordinary execution expose the same Automation caller to plugins. */
+export function projectAutomationInvocationCaller(caller: ActionExecutorContext['actionCaller']):
+  Extract<PluginInvocationCaller, { kind: 'automationRun' }> | undefined {
+  if (caller?.kind === 'automationRun') return caller;
+  if (caller?.kind === 'workflowRun' && caller.automation) {
+    return { kind: 'automationRun', runId: caller.runId, ...caller.automation };
+  }
+  return undefined;
+}
+
+export function projectWorkflowApprovalReplayAdmission(
+  admission: WorkflowActionAdmission, actionRequestId: string,
+): WorkflowApprovalReplayAdmission | undefined {
+  const { run, accepted } = admission;
+  const { origin } = run;
+  if (origin.kind !== 'automation' || !origin.cause) return undefined;
+  const caller = { kind: 'automationRun' as const, runId: run.id, automationId: origin.automationId, cause: origin.cause };
+  return { kind: 'approval_replay_automation', runId: run.id, actionRequestId, caller, admission: { run, accepted } };
+}
+
+function readWorkflowPluginTriggerEvent(run: WorkflowRunSummaryV1) {
+  const origin = run.origin;
+  return origin.kind === 'automation' && origin.cause?.kind === 'trigger' && origin.cause.triggerKind === 'pluginEvent'
+    ? { automationId: origin.automationId, event: origin.cause.evidence.eventRef }
+    : undefined;
+}
+
+export function projectWorkflowTriggerEventInvocationBinding(
+  context: ActionExecutorContext | undefined,
+  caller: PluginInvocationCaller | undefined,
+): Pick<PluginInvocationContext, 'readAcceptedWorkflowTriggerEventValue'> {
+  if (caller?.kind !== 'automationRun') return {};
+  const witness = readWorkflowStepAdmissionWitness(context);
+  if ((witness?.kind !== 'step_witness' && witness?.kind !== 'approval_replay_automation') || witness.runId !== caller.runId
+    || witness.actionRequestId !== context?.actionRequestId) return {};
+  const trigger = readWorkflowPluginTriggerEvent(witness.admission.run);
+  if (!trigger || trigger.automationId !== caller.automationId) return {};
+  const { event } = trigger;
+  const values = witness.admission.accepted.triggerEventValues;
+  if (values === undefined) return {};
+  return { readAcceptedWorkflowTriggerEventValue: path => readWorkflowTriggerEventValueV1(values, { kind: 'trigger_event', event, path: [...path] }) };
+}
+
+export function workflowActionUsesStepAdmissionWitness(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1): boolean {
+  return accepted.approvedOperation !== undefined || ((accepted.triggerEventValues?.length ?? 0) > 0
+    && readWorkflowPluginTriggerEvent(run) !== undefined);
+}
+
+export function readWorkflowCanvasDiscussionAdmission(context: ActionExecutorContext): WorkflowCanvasDiscussionAdmission | undefined {
+  return (context as WorkflowActionWitnessContext)[workflowStepAdmissionWitness]?.canvasDiscussion?.();
+}
+
+export function withWorkflowCanvasDiscussionReplay<T extends ActionExecutorContext>(
+  context: T, admission: WorkflowCanvasDiscussionAdmission,
+): T {
+  const witnesses = (context as WorkflowActionWitnessContext)[workflowStepAdmissionWitness];
+  return withWorkflowStepAdmissionWitness(context, witnesses?.step ?? (() => undefined), () => admission);
 }
 
 function parseWorkflowActionRequestId(
@@ -93,8 +179,7 @@ export function createWorkflowStepAdmissionWitness(params: Readonly<{
   if (!parsed) return undefined;
   if (!(params.run.state === 'claimed' || params.run.state === 'running')
     || params.run.workflowCustodyState !== 'pending'
-    || (params.nativeAccountId !== undefined && params.run.ownerAccountId !== params.nativeAccountId)
-    || !params.accepted.approvedOperation) return undefined;
+    || (params.nativeAccountId !== undefined && params.run.ownerAccountId !== params.nativeAccountId)) return undefined;
   if (!externalRun && params.context.externalActionExecutionAuthorization
     && (!localRun || !sameStrictJsonValue(params.accepted.authorization.externalActionExecutionAuthorization,
       { v: params.context.externalActionExecutionAuthorization.v, token: params.context.externalActionExecutionAuthorization.token,
@@ -130,7 +215,7 @@ export function readWorkflowActionInvocationEffect(execution: Pick<NonNullable<W
   Readonly<{ actionId?: string; input?: unknown }> | undefined):
   Readonly<{ actionId: string; input: unknown }> | null {
   if (execution?.kind !== 'action' || !execution.actionId) return null;
-  if (execution.actionId !== 'action.invoke') return { actionId: execution.actionId, input: execution.input };
+  if (execution.actionId !== ACTION_INVOKE_ACTION_ID_V1) return { actionId: execution.actionId, input: execution.input };
   const contributed = ActionInvokeInputSchema.safeParse(execution.input);
   return contributed.success ? { actionId: formatQualifiedPluginActionId(contributed.data.action), input: contributed.data.input } : null;
 }

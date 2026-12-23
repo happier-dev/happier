@@ -14,6 +14,7 @@ import {
   readStackRuntimeStateFile,
 } from '../stack/runtime_state.mjs';
 import { readEnvObjectFromFile } from '../env/read.mjs';
+import { omitServerOnlyEnv } from '@happier-dev/cli-common/daemonEnvironment';
 import { getWebappUrlEnvOverride, resolveServerUrls, resolveStackServerEndpoint } from '../server/urls.mjs';
 import { resolveStackRuntimeLaunchContext } from '../../runtime/launch/resolveStackRuntimeLaunchContext.mjs';
 import { resolveCliEntrypoint } from '../../runtime/launch/resolveCliEntrypoint.mjs';
@@ -22,7 +23,7 @@ import {
   applyCliRuntimeLaunchProvenanceEnv,
   resolveCliRuntimeLaunchSpec,
 } from '../../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
-import { resolveStackCredentialPaths } from './credentials_paths.mjs';
+import { applyStackCredentialScopeEnv } from './credentials_paths.mjs';
 import { STACK_LISTENER_OBSERVATION_TIMEOUT_MS } from '../server/listener_ownership.mjs';
 
 function extractEnvVar(cmd, key) {
@@ -488,19 +489,12 @@ async function prepareCoreAuthEnv({ stackName, webappUrl, env = process.env } = 
     String(merged.HAPPIER_HOME_DIR ?? '').trim() ||
     String(merged.HAPPIER_STACK_CLI_HOME_DIR ?? '').trim() ||
     join(baseDir, 'cli');
-  const credentialPaths = resolveStackCredentialPaths({
-    cliHomeDir,
-    serverUrl: internalServerUrl,
-    env: merged,
-  });
-
   return {
-    ...merged,
+    ...applyStackCredentialScopeEnv({ serverUrl: internalServerUrl, env: merged }),
     HAPPIER_HOME_DIR: cliHomeDir,
     HAPPIER_SERVER_URL: internalServerUrl,
     HAPPIER_PUBLIC_SERVER_URL: publicServerUrl,
     HAPPIER_WEBAPP_URL: webappUrl,
-    ...(credentialPaths.activeServerId ? { HAPPIER_ACTIVE_SERVER_ID: credentialPaths.activeServerId } : {}),
   };
 }
 
@@ -565,7 +559,7 @@ export async function buildStackAuthLoginInvocation({ rootDir, stackName, webapp
     ...(recoveryKeyStdin ? ['auth', 'recovery-key', 'login', '--secrets-json-stdin', '--json'] : ['auth', 'login'])];
   // The CLI alone reads and validates recovery material from inherited stdin.
   // Stack only supplies its existing listener bootstrap and selected CLI scope.
-  if (recoveryKeyStdin) return { command, args, env: merged };
+  if (recoveryKeyStdin) return { command, args, env: omitServerOnlyEnv(merged) };
   if (String(merged.HAPPIER_AUTH_FORCE ?? '').trim() === '1') {
     args.push('--force');
   }
@@ -579,7 +573,7 @@ export async function buildStackAuthLoginInvocation({ rootDir, stackName, webapp
   return {
     command,
     args,
-    env: merged,
+    env: omitServerOnlyEnv(merged),
   };
 }
 

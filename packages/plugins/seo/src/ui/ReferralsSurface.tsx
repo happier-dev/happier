@@ -4,18 +4,19 @@
  * site names a deployment environment. Each number keeps its source; a source that cannot answer says why.
  */
 import * as React from 'react';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { usePluginHostApi } from '@happier-dev/plugin-ui';
 import type { Site } from '../sites.js';
-import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
+import { SEO_ACTION_IDS, SEO_PLUGIN_ID, socialPostsView } from '../seoActionIds.js';
 import type { SeoAgentIntent, SeoReport } from './model.js';
-import { SeoReferrals, type SeoReferralColumn } from './Referrals.js';
+import { SeoReferrals, type SeoReferralColumn, type SeoReferralPost } from './Referrals.js';
 import {
   measured,
   optionalFailure,
   unknown,
   type SeoMeasure,
 } from './sources.js';
-import { useSeoRead } from './useSeoRead.js';
+import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
 
 const DAY = 86_400_000;
 const WINDOW_DAYS = 28;
@@ -40,6 +41,7 @@ export function SeoSiteReferrals(
     /** The Search Console report the page already read; null while it loads or when none is connected. */
     report: SeoReport | null;
     onAgent: (intent: SeoAgentIntent) => void;
+    onChooseGoal: () => void;
   }>,
 ) {
   const { site } = props;
@@ -50,6 +52,16 @@ export function SeoSiteReferrals(
   const startDate = new Date(since).toISOString().slice(0, 10);
   const endDate = new Date(today).toISOString().slice(0, 10);
   const environmentId = site.environmentId ?? null;
+  const goalEvent = site.conversionGoalEvent ?? null;
+  const [socialAvailable, setSocialAvailable] = React.useState(true);
+  const [openPostError, setOpenPostError] = React.useState<string>();
+  const openPost = (publicationKey: string) => {
+    setOpenPostError(undefined);
+    void host.openSurface(socialPostsView, { publicationKey }).catch((error: unknown) => {
+      if (errorCode(error) === 'unavailable') setSocialAvailable(false);
+      else setOpenPostError(errorMessage(error));
+    });
+  };
 
   const [bingRead] = useSeoRead(
     site.bingProperty
@@ -74,22 +86,26 @@ export function SeoSiteReferrals(
                 environmentId,
                 since,
                 until,
+                ...(goalEvent ? { attribution: { goalEvents: [goalEvent] } } : {}),
               },
             },
             { signal },
           );
-          if (!Array.isArray(result.rows) || 'hasMore' in result) {
-            throw new Error('Hosted Analytics returned an unexpected referral result.');
-          }
-          // Referral channels are the Action's unpaginated row result.
-          const rows = result.rows as Extract<typeof result, { rows: { channel: string }[] }>['rows'];
-          return {
-            ai: rows.find((row) => row.channel === 'ai_referrals')?.entries ?? 0,
-            social: rows.find((row) => row.channel === 'social_referrals')?.entries ?? 0,
-          };
+          const { rows, attribution } = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.result.parse(result);
+          const ai = rows.find(row => row.channel === 'ai_referrals')?.entries ?? 0;
+          const social = rows.find(row => row.channel === 'social_referrals')?.entries ?? 0;
+          const posts: SeoReferralPost[] | null = goalEvent && attribution
+            ? attribution.posts.map(post => ({
+                targetKey: post.postKey,
+                title: 'Social post',
+                when: null,
+                visits: measured(post.siteClicks, 'analytics'),
+                signups: measured(post.goals.find(goal => goal.event === goalEvent)?.count ?? null, 'analytics'),
+              })) : null;
+          return { ai, social, posts, hasMorePosts: attribution?.hasMorePosts === true };
         }
       : null,
-    [host, site.serverId, environmentId, since, until],
+    [host, site.serverId, environmentId, since, until, goalEvent],
     true,
   );
   const channels = !environmentId
@@ -162,12 +178,16 @@ export function SeoSiteReferrals(
   return (
     <SeoReferrals
       columns={columns}
-      posts={null}
-      socialAvailable
+      posts={goalEvent && channels.kind === 'ready' ? channels.value.posts : null}
+      hasMorePosts={goalEvent !== null && channels.kind === 'ready' && channels.value.hasMorePosts}
+      socialAvailable={socialAvailable}
+      openPostError={openPostError}
       analyticsMissing={
         channels.kind === 'unavailable' && channels.reason === 'notInstalled'
       }
-      onOpenPost={() => undefined}
+      goalEvent={goalEvent}
+      onChooseGoal={environmentId ? props.onChooseGoal : undefined}
+      onOpenPost={openPost}
       onAddAnalytics={addAnalytics}
     />
   );

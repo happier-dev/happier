@@ -44,6 +44,7 @@ export {
   UsageObservationCostSchema,
   UsageObservationScopeSchema,
   UsageObservationTokensSchema,
+  UsageTokenCategoriesSchema,
   type ServerUsageAnalyticsCapabilities,
   type UsageAnalyticsBreakdownDimension,
   type UsageAnalyticsBreakdownEntry,
@@ -62,6 +63,7 @@ export {
   type UsageObservationCost,
   type UsageObservationScope,
   type UsageObservationTokens,
+  type UsageTokenCategories,
 } from './usageAnalyticsContracts.js';
 export {
   resolveUsageCostBasis,

@@ -1,0 +1,68 @@
+import * as React from 'react';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { executeWithInPlaceApprovalReview } from '@/components/approvals/executeWithInPlaceApprovalReview';
+import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { Modal } from '@/modal';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { createUiSessionSpawnUserAttemptId } from '@/sync/domains/session/spawn/spawnSessionNonce';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readSessionSpawnNewFailure, resolveSessionSpawnNewActionFailureMessage,
+    resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import { executeSessionSpawnNewAction, type SessionSpawnNewActionResult } from '@/sync/ops/actions/sessionSpawnNewAction';
+import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+
+/**
+ * Starts a Sessions row of this Session's own crew, under this Session and in its Machine and folder. The row decides
+ * the Role and Setup, so none is sent. `null` while this Session's Machine cannot take a start.
+ */
+export function useStartCrewMember(sessionId: string, serverId: string | null): ((crewRowId: string) => void) | null {
+    const { binding } = useServerCredentialAccountScopeBinding(serverId);
+    const target = useSessionMachineTarget(sessionId, serverId);
+    const router = useRouter();
+    // A start whose outcome is still unknown is asked again under the same identity, never as a second Session.
+    const creationKeys = React.useRef(new Map<string, ReturnType<typeof SessionCreationKeyV1Schema.parse>>());
+    const open = React.useRef(true);
+    React.useEffect(() => {
+        open.current = true;
+        return () => { open.current = false; };
+    }, []);
+
+    const start = useEventCallback(async (crewRowId: string) => {
+        if (!binding || !target) return;
+        const { scope } = binding;
+        const creationKey = creationKeys.current.get(crewRowId) ?? SessionCreationKeyV1Schema.parse(createUiSessionSpawnUserAttemptId());
+        creationKeys.current.set(crewRowId, creationKey);
+        let dismissed = false;
+        let result: SessionSpawnNewActionResult;
+        try {
+            result = await executeWithInPlaceApprovalReview({
+                actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+                onDismissed: () => { dismissed = true; },
+                execute: (executor, signal) => executeSessionSpawnNewAction({
+                    creationKey, crewRowId, manager: { sessionId },
+                    executionTarget: { serverId: scope.serverId, machineId: target.machineId },
+                    directory: { kind: 'path', path: target.basePath },
+                }, { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId, actionRequestId: creationKey, signal }, executor),
+            });
+        } catch (error) {
+            if (!dismissed) Modal.alert(t('newSession.failedToStart'), resolveActionExecutionFailureMessage(error, t('common.requestFailed')) ?? undefined);
+            return;
+        }
+        if (result.ok ? result.result.type !== 'pending' : readSessionSpawnNewFailure(result) !== null) creationKeys.current.delete(crewRowId);
+        if (dismissed) return;
+        if (!result.ok) return Modal.alert(t('newSession.failedToStart'), resolveSessionSpawnNewActionFailureMessage(result));
+        if (result.result.type !== 'success') return Modal.alert(t('newSession.failedToStart'), resolveSessionSpawnNewResultFailureMessage(result.result));
+        // It waits for its first message, so it opens, unless the person already went elsewhere.
+        if (open.current && binding.isCurrent()) router.push(buildScopedSessionRouteHref({ sessionId: result.result.sessionId, serverId: scope.serverId }) as never);
+    });
+    const startRow = React.useCallback((crewRowId: string) => {
+        fireAndForget(start(crewRowId), { tag: 'useStartCrewMember' });
+    }, [start]);
+    return binding && target ? startRow : null;
+}

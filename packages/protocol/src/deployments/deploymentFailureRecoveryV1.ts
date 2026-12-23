@@ -61,18 +61,29 @@ export type DeploymentFailureRecoveryPresentationV1 = Readonly<{
     requiredFact: string; remedy: string; nextAction: DeploymentFailureRecoveryNextActionV1;
 }>;
 
+/** Sentences that name something: the values stay beside the text, so another language can place them. */
+export type DeploymentRecoveryNamedSentenceV1 =
+    | Readonly<{ id: 'docker_socket_access_denied_at'; values: Readonly<{ endpoint: string }> }>
+    | Readonly<{ id: 'clone_provider_unsupported'; values: Readonly<{ provider: string }> }>
+    | Readonly<{ id: 'source_file_missing' | 'source_file_unreadable'; values: Readonly<{ path: string }> }>
+    | Readonly<{ id: 'image_not_found' | 'image_pull_denied' | 'image_network_unavailable' | 'image_command_failed';
+        values: Readonly<{ service: string; image?: string }> }>
+    | Readonly<{ id: 'service_exited'; values: Readonly<{ service: string; exitStatus: number }> }>
+    | Readonly<{ id: 'service_exited_variable_missing'; values: Readonly<{ service: string; exitStatus: number; variable: string }> }>
+    | Readonly<{ id: 'domain_admin_access_on_machine'; values: Readonly<{ machine: string }> }>;
+
 function recovery(remedy: string, destination: DeploymentFailureRecoveryDestinationV1, label: string, machineId?: string) {
     return { remedy, nextAction: { kind: 'navigate' as const, destination, label, ...(machineId ? { machineId } : {}) } };
 }
 
+function namedRecovery(sentence: DeploymentRecoveryNamedSentenceV1, ...args: Parameters<typeof recovery>) {
+    return { ...recovery(...args), sentence };
+}
+
 // Read-only presentation, never persisted into strict receipts or approval details.
 // Keep diagnostic codes out of the prose; all surfaces consume this one owner.
-function dockerSocketAccessRecovery(endpoint?: string) {
-    return recovery(
-        `Docker refused access to ${endpoint ?? 'its socket'}. Grant Docker socket access to the Happier service user on the executing Machine.`,
-        'machines', 'Review Docker access',
-    );
-}
+const dockerSocketRemedy = (endpoint: string) =>
+    `Docker refused access to ${endpoint}. Grant Docker socket access to the Happier service user on the executing Machine.`;
 
 const recoveries = {
     [PAIRING_CONTENT_RELINK_REQUIRED]: recovery(
@@ -85,7 +96,7 @@ const recoveries = {
     docker_buildx_not_installed: recovery(
         'Docker Buildx is missing on this Machine. Install the Docker Buildx plugin there, then deploy again.',
         'machines', 'Review Docker on the Machine'),
-    deployment_docker_socket_access_denied: dockerSocketAccessRecovery(),
+    deployment_docker_socket_access_denied: recovery(dockerSocketRemedy('its socket'), 'machines', 'Review Docker access'),
     deployment_docker_daemon_unavailable: recovery('Docker did not answer on the executing Machine. Start Docker or review the Machine’s Docker connection before trying again.', 'machines', 'Review Docker on the Machine'),
     deployment_bind_address_unavailable: recovery('Docker could not bind a published port to its configured address. Check that the address exists on the serving Machine or correct the host address in Compose.', 'source', 'Review published address'),
     deployment_build_runtime_incompatible: recovery('The build uses a runtime version outside the application’s declared requirements. Check the package manifest and the Dockerfile base image.', 'source', 'Review build runtime'),
@@ -322,10 +333,14 @@ function sourceFileRecovery(details: Record<string, unknown>, phase: unknown) {
     const file = details.kind === 'deploymentSourceFileUnavailable';
     const composeCause = typeof phase === 'string' && phase.startsWith('deployment.source.compose_file.');
     if (!file && !composeCause) return null;
-    const path = file && typeof details.path === 'string' ? details.path : 'the selected Compose file';
-    return details.reason === 'absent' || phase === 'deployment.source.compose_file.absent'
-        ? recovery(`This revision is missing ${path}. Add it to the branch, or choose a revision that contains it.`, 'source', 'Choose a revision')
-        : recovery(`Happier could not read ${path} in this revision. Check the file in the repository, or choose another revision.`, 'source', 'Choose a revision');
+    const missing = details.reason === 'absent' || phase === 'deployment.source.compose_file.absent';
+    const remedy = (path: string) => missing
+        ? `This revision is missing ${path}. Add it to the branch, or choose a revision that contains it.`
+        : `Happier could not read ${path} in this revision. Check the file in the repository, or choose another revision.`;
+    return file && typeof details.path === 'string'
+        ? namedRecovery({ id: missing ? 'source_file_missing' : 'source_file_unreadable', values: { path: details.path } },
+            remedy(details.path), 'source', 'Choose a revision')
+        : recovery(remedy('the selected Compose file'), 'source', 'Choose a revision');
 }
 
 /** What the press asked for, supplied by the caller that made the request; never inferred from the refusal. */
@@ -336,8 +351,10 @@ const pullRequestHeadRecovery = recovery('This pull request head could not be fe
 const previewParentRecovery = recovery('Choose another linked database in Previews. Link a database first if needed.',
     'previewParent', 'Choose another');
 function unsupportedCloneProviderRecovery(providerDisplayName: string | undefined) {
-    const provider = providerDisplayName ?? 'the selected hosting provider';
-    return recovery(`Happier could not clone the repository because ${provider} does not support the repository address. Open Source details and choose a supported provider and repository, then deploy again.`, 'source', 'Open Source details');
+    const remedy = (provider: string) => `Happier could not clone the repository because ${provider} does not support the repository address. Open Source details and choose a supported provider and repository, then deploy again.`;
+    return providerDisplayName
+        ? namedRecovery({ id: 'clone_provider_unsupported', values: { provider: providerDisplayName } }, remedy(providerDisplayName), 'source', 'Open Source details')
+        : recovery(remedy('the selected hosting provider'), 'source', 'Open Source details');
 }
 
 function recoveryDetails(details: Record<string, unknown>): Record<string, unknown> {
@@ -413,16 +430,37 @@ export const deploymentDomainIdInUseV1 = {
     remedy: 'This Domain ID is already in use. Use a new Domain ID, then review the Domain again.',
 } as const;
 
+/** The sentences a refusal's details select, beside the ones its code selects. */
+const cases = {
+    transaction_rolled_back: transactionRollbackRecovery,
+    native_service_ambiguous: nativeConflictRecovery,
+    pull_request_head_unavailable: pullRequestHeadRecovery,
+    preview_parent_required: previewParentRecovery,
+    checkout_destination_occupied: occupiedCheckoutRecovery,
+    domain_id_in_use: recovery(deploymentDomainIdInUseV1.remedy, 'domains', 'Open Domains'),
+    compose_file_unreadable: recovery('Happier can’t read this Compose file. Check its YAML, then try again.', 'review', 'Correct Compose file'),
+    collector_source_address_hidden: recovery('This Machine hides callers’ private-network addresses, so the collector cannot accept private traffic. Use a public collector Domain or have an administrator configure source preservation on a dedicated collector Machine. This setting affects subnet routing. Then review Add address or verify the existing address again.', 'domains', 'Open Domains'),
+    private_network_interface_missing: recovery('This Machine has no ready native interface for the selected private network. Configure the network’s native interface on the Machine, then use Add address in Domains to review the private route again.', 'domains', 'Open Domains'),
+    collector_private_binding_unconfirmed: recovery('The Machine could not confirm the collector’s private firewall binding. In Domains, use Add address for the telemetry collector and review the private route again.', 'domains', 'Open Domains'),
+    clone_provider_unknown: unsupportedCloneProviderRecovery(undefined),
+    unknown: fallback,
+} as const;
+
+type SelectedRecovery = Readonly<{ remedy: string; nextAction: DeploymentFailureRecoveryNextActionV1; sentence?: DeploymentRecoveryNamedSentenceV1 }>;
+
 function recoveryFor(details: Record<string, unknown>, errorCode?: string, request?: DeploymentRefusalRequestV1,
-    actionCause?: ActionFailureCauseV1) {
+    actionCause?: ActionFailureCauseV1): SelectedRecovery {
     details = recoveryDetails(details);
     const image = DeploymentImageResolutionFailureV1Schema.safeParse(details).data;
     if (image) {
         if (image.reason === 'deployment_image_rate_limited') return recoveries.deployment_image_rate_limited;
         const reason = describeDeploymentImageResolutionFailureV1(image);
+        const values = { service: image.service, ...(image.reference ? { image: image.reference } : {}) };
         return image.reason === 'deployment_image_pull_denied'
-            ? recovery(`${reason} Check the registry credential used for this image.`, 'connectedAccounts', 'Open registry credentials')
-            : recovery(`${reason} Check the image reference in the Compose file.`, 'source', 'Open Compose source');
+            ? namedRecovery({ id: 'image_pull_denied', values }, `${reason} Check the registry credential used for this image.`, 'connectedAccounts', 'Open registry credentials')
+            : namedRecovery({ id: image.reason === 'deployment_image_not_found' ? 'image_not_found'
+                : image.reason === 'deployment_network_unavailable' ? 'image_network_unavailable' : 'image_command_failed', values },
+            `${reason} Check the image reference in the Compose file.`, 'source', 'Open Compose source');
     }
     const replacement = readDeploymentInstallationReplacementRefusalV1(errorCode, details);
     if (replacement) return recovery(replacement.remedy, 'reinstall', 'Reinstall on this Machine', replacement.machineId);
@@ -445,8 +483,10 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     if (activation) {
         const exit = `Service ${activation.service} exited with code ${activation.exitStatus}.`;
         return activation.missingVariable
-            ? recovery(`${exit} ${activation.missingVariable} is not set. Set it in this Environment's Variables.`, 'variables', 'Open Variables')
-            : recovery(`${exit} Check the service definition in the Compose file.`, 'source', 'Open Compose source');
+            ? namedRecovery({ id: 'service_exited_variable_missing', values: { service: activation.service, exitStatus: activation.exitStatus, variable: activation.missingVariable } },
+                `${exit} ${activation.missingVariable} is not set. Set it in this Environment's Variables.`, 'variables', 'Open Variables')
+            : namedRecovery({ id: 'service_exited', values: { service: activation.service, exitStatus: activation.exitStatus } },
+                `${exit} Check the service definition in the Compose file.`, 'source', 'Open Compose source');
     }
     const sourceAdmission = isRecord(details.sourceAdmission) ? details.sourceAdmission
         : isRecord(failure?.sourceAdmission) ? failure.sourceAdmission : undefined;
@@ -472,19 +512,23 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     }
     if (code === 'deployment_docker_socket_access_denied' && typeof details.dockerEndpoint === 'string'
         && /^(?:unix:\/\/\/[a-z0-9_./-]+\.sock|npipe:\/\/\/\/\.\/pipe\/[a-z0-9_-]+)$/iu.test(details.dockerEndpoint)) {
-        return dockerSocketAccessRecovery(details.dockerEndpoint);
+        return namedRecovery({ id: 'docker_socket_access_denied_at', values: { endpoint: details.dockerEndpoint } },
+            dockerSocketRemedy(details.dockerEndpoint), 'machines', 'Review Docker access');
     }
     if (isDeploymentDomainAdminAccessRefusalV1(code)) {
         const adminMachineId = readDomainAdminRecoveryMachineId(details, code);
-        if (adminMachineId) return recovery(
+        if (adminMachineId) return namedRecovery({ id: 'domain_admin_access_on_machine', values: { machine: adminMachineId } },
             `This address change needs administrator access on Machine ${adminMachineId}. Set up administrator access there, then review the address again.`,
             'machineAdminAccess', recoveries[code].nextAction.label, adminMachineId);
     }
     if (code === 'deployment_conflict' && details.reason === deploymentDomainIdInUseV1.reason)
-        return recovery(deploymentDomainIdInUseV1.remedy, 'domains', 'Open Domains');
+        return cases.domain_id_in_use;
     if (code === 'deployment_conflict' && (details.step === 'native_execution'
         || failure?.step === 'native_execution'
         || failureCause?.phase === 'deployment.domain.native_execution')) return nativeConflictRecovery;
+    // The Compose source owner's parse refusal carries its phase: name the file, not an incomplete request. Duplicate, templates and import share it, so it promises nothing about typed text.
+    if (code === 'invalid_request' && failureCause?.phase === 'deployment.compose.parse')
+        return cases.compose_file_unreadable;
     // A recorded build failure already passed review. Its generic request code cannot send the person back to admission.
     if (code === 'invalid_request' && (failure?.phase ?? details.phase) === 'build') return recoveries.native_build_failed;
     const sourceFile = code === 'deployment_source_unavailable' ? sourceFileRecovery(failure ?? details, failureCause?.phase) : null;
@@ -493,15 +537,12 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     const fact = failure?.requiredFact ?? details.requiredFact;
     if (code === 'private_scope_unenforceable' && (fact === deploymentCollectorTailscaleSourceFailureV1.requiredFact
         || failureCause?.phase === deploymentCollectorTailscaleSourceFailureV1.phase))
-        return recovery('This Machine hides callers’ private-network addresses, so the collector cannot accept private traffic. Use a public collector Domain or have an administrator configure source preservation on a dedicated collector Machine. This setting affects subnet routing. Then review Add address or verify the existing address again.',
-            'domains', 'Open Domains');
+        return cases.collector_source_address_hidden;
     if (code === 'private_scope_unenforceable' && fact === 'reachabilityPosture')
-        return recovery('This Machine has no ready native interface for the selected private network. Configure the network’s native interface on the Machine, then use Add address in Domains to review the private route again.',
-            'domains', 'Open Domains');
+        return cases.private_network_interface_missing;
     if (code === 'private_scope_unenforceable' && (fact === 'collectorPrivatePlacementBinding' || fact === 'privateCaddyListener'
         || failureCause?.phase === DEPLOYMENT_COLLECTOR_PRIVATE_BINDING_FAILURE_PHASE_V1))
-        return recovery('The Machine could not confirm the collector’s private firewall binding. In Domains, use Add address for the telemetry collector and review the private route again.',
-            'domains', 'Open Domains');
+        return cases.collector_private_binding_unconfirmed;
     if (code === 'required_fact_unavailable' && typeof fact === 'string' && Object.hasOwn(missingFacts, fact)) {
         return missingFacts[fact as keyof typeof missingFacts];
     }
@@ -574,6 +615,33 @@ export function projectDeploymentCheckoutDestinationOccupiedV1(
     if (refusal.code !== 'destination_exists' || refusal.effectAttempted !== false
         || target.source.kind !== 'source' || target.materialization.kind !== 'clone') return refusal;
     return projectDeploymentFailureRecoveryV1({ ...refusal, checkoutDraft: target }, refusal.code);
+}
+
+const sentences = { ...recoveries, ...missingFacts, ...cases } as const;
+/** One of this owner's sentences, by the refusal or missing fact it answers. */
+export type DeploymentRecoverySentenceIdV1 = keyof typeof sentences;
+export type DeploymentRecoverySentenceV1 = Readonly<{ id: DeploymentRecoverySentenceIdV1; values?: undefined }> | DeploymentRecoveryNamedSentenceV1;
+export const DEPLOYMENT_RECOVERY_SENTENCES_V1: Readonly<Record<DeploymentRecoverySentenceIdV1, DeploymentFailureRecoveryTextV1>> = sentences;
+type DeploymentFailureRecoveryTextV1 = Readonly<{ remedy: string; nextAction: Readonly<{ label: string }> }>;
+
+let sentenceIds: ReadonlyMap<string, DeploymentRecoverySentenceIdV1> | undefined;
+/** Receipts keep a remedy as text, so a stored sentence of this owner is recognised by that text. */
+function sentenceOf(remedy: string): DeploymentRecoverySentenceV1 | undefined {
+    sentenceIds ??= new Map(Object.entries(sentences).map(([id, { remedy: text }]) => [text, id as DeploymentRecoverySentenceIdV1]));
+    const id = sentenceIds.get(remedy);
+    return id ? { id } : undefined;
+}
+
+/**
+ * The typed identity of what `readDeploymentFailureRecoveryV1` says for the same refusal, for a surface that
+ * speaks another language. `remedy` is absent when the text was authored elsewhere: show that text.
+ */
+export function readDeploymentFailureRecoverySentencesV1(errorCode: string, details?: unknown,
+    request?: DeploymentRefusalRequestV1, cause?: ActionFailureCauseV1): Readonly<{ remedy?: DeploymentRecoverySentenceV1; action?: DeploymentRecoverySentenceV1 }> {
+    const selected = recoveryFor(isRecord(details) ? details : {}, errorCode, request, cause);
+    const shown = readDeploymentFailureRecoveryV1(errorCode, details, request, cause).remedy;
+    const action = selected.sentence ?? sentenceOf(selected.remedy);
+    return { remedy: shown === selected.remedy ? action : sentenceOf(shown), action };
 }
 
 /** Receipt, review and Store render this result; callers supply their existing navigation context. */

@@ -6,7 +6,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { resolveServerScopedMachine, subscribeServerScopedMachineTargets } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useMachineDaemonReadIdentities, useMachineDaemonRevisionObserver } from '../useMachineDaemonReadTarget';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
-import { EMPTY_MACHINE_RESOURCE_STATE, isMachineResourceStateStale, machineResourceStore } from './machineResourceStore';
+import { EMPTY_MACHINE_RESOURCE_STATE, isMachineResourceStateStale, machineResourceStore, type MachineResourceState } from './machineResourceStore';
 import type { MachineResourceKey, MachineVitalsView } from './machineRpc';
 import { readMachineResourceObservation, type MachineResourceObservation, type MachineVitalsPublication } from './machineResourceAvailability';
 import { readMachineMonitoringMode } from './useMachineMonitoringMode';
@@ -33,6 +33,31 @@ const OLDER_HAPPIER: MachineResourceAvailability = { kind: 'not_reported', reaso
 const UNSUPPORTED: MachineResourceAvailability = { kind: 'not_reported', reason: 'unsupported' };
 const UNAVAILABLE: MachineResourceAvailability = { kind: 'unavailable' };
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+function readVitalsPublication(resources: unknown): MachineVitalsPublication | null {
+    const vitals = isRecord(resources) ? resources.vitals : null;
+    return isRecord(vitals) && (vitals.state === 'reporting' || vitals.state === 'unavailable') ? {
+        state: vitals.state,
+        reason: typeof vitals.reason === 'string' ? vitals.reason : null,
+        since: typeof vitals.since === 'number' ? vitals.since : null,
+    } : null;
+}
+
+function readNonReportingAvailability(
+    state: MachineResourceState,
+    monitoring: ReturnType<typeof readMachineMonitoringMode>,
+    publishedRecovery: ReturnType<typeof readMachineEnrollmentRecovery>,
+    unsupported: boolean,
+): Exclude<MachineResourceAvailability, { kind: 'reporting' }> | null {
+    const recovery = publishedRecovery === undefined ? state.failure?.recovery : publishedRecovery;
+    if (recovery) return recovery;
+    if (monitoring === 'off') return MONITORING_OFF;
+    if (state.status === 'not_reported') return OLDER_HAPPIER;
+    if (unsupported) return UNSUPPORTED;
+    if (state.status === 'error' && !state.summary) return state.errorCode ? { kind: 'unavailable', errorCode: state.errorCode } : UNAVAILABLE;
+    if (state.snapshot?.state === 'reporting' && !state.snapshot.sample) return NEVER_SAMPLED;
+    return null;
+}
 
 type MachineResourceStoreFacts = Readonly<{
     hasMachine: boolean;
@@ -93,13 +118,7 @@ export function useMachineResourceSummary(input: MachineResourceKey, diskVolumeI
             const resources = isRecord(daemonState) ? daemonState.resources ?? null : null;
             if (lastResources !== resources) {
                 lastResources = resources;
-                const vitals = isRecord(resources) ? resources.vitals : null;
-                const publication: MachineVitalsPublication | null = isRecord(vitals)
-                    && (vitals.state === 'reporting' || vitals.state === 'unavailable') ? {
-                        state: vitals.state,
-                        reason: typeof vitals.reason === 'string' ? vitals.reason : null,
-                        since: typeof vitals.since === 'number' ? vitals.since : null,
-                    } : null;
+                const publication = readVitalsPublication(resources);
                 const parsed = readMachineVitalsResourcesProjectionV1(resources === null ? null : { resources });
                 lastParsedResources = retainDeep(lastParsedResources, {
                     publication,
@@ -142,13 +161,8 @@ export function useMachineResourceSummary(input: MachineResourceKey, diskVolumeI
     const online = hasMachine ? presence.reachability === 'reachable' : true;
     return React.useMemo<MachineResourceAvailability | null>(() => {
         if (!target.accountMatches) return null;
-        const recovery = publishedRecovery === undefined ? state.failure?.recovery : publishedRecovery;
-        if (recovery) return recovery;
-        if (monitoring === 'off') return MONITORING_OFF;
-        if (state.status === 'not_reported') return OLDER_HAPPIER;
-        if (observation.unsupported) return UNSUPPORTED;
-        if (state.status === 'error' && !state.summary) return state.errorCode ? { kind: 'unavailable', errorCode: state.errorCode } : UNAVAILABLE;
-        if (state.snapshot?.state === 'reporting' && !state.snapshot.sample) return NEVER_SAMPLED;
+        const nonReporting = readNonReportingAvailability(state, monitoring, publishedRecovery, observation.unsupported);
+        if (nonReporting) return nonReporting;
         // An unanswered read (including metadata hydration) establishes no support fact.
         if (!state.snapshot && !available) return null;
         const { readStatus } = observation;
@@ -164,6 +178,56 @@ export function useMachineResourceSummary(input: MachineResourceKey, diskVolumeI
         }
         return { kind: 'reporting', summary, dataFolderDisk: projectMachineDataFolderDisk(state.snapshot?.sample), freshness, ...(readStatus ? { readStatus } : {}), attention };
     }, [available, diskVolumeId, monitoring, observation, online, publishedAttention, publishedRecovery, state, target.accountMatches, viewed]);
+}
+
+/** A group's captions read retained viewable measurements without acquiring any resource watches. */
+export function useAnyMachineResourceSummary(
+    inputs: readonly MachineResourceKey[],
+    matches: (summary: MachineResourceSummaryV1) => boolean,
+): boolean {
+    const identities = useMachineDaemonReadIdentities(inputs);
+    const keys = React.useMemo(() => identities.filter(identity => identity.accountMatches)
+        .map(identity => ({ ...identity.key, view: 'summary' as const })), [identities]);
+    const { subscribe, read } = React.useMemo(() => {
+        type Key = (typeof keys)[number];
+        const includesReading = (key: Key) => {
+            const state = machineResourceStore.getState(key);
+            if (!state.summary || !matches(state.summary)) return false;
+            const machine = resolveServerScopedMachine(storage.getState(), key.serverId, key.machineId);
+            const daemonState: unknown = machine?.daemonState;
+            const publication = readVitalsPublication(isRecord(daemonState) ? daemonState.resources : null);
+            const { unsupported } = readMachineResourceObservation(state, publication);
+            return readNonReportingAvailability(state, readMachineMonitoringMode(machine?.metadata ?? null),
+                readMachineEnrollmentRecovery(machine?.operationProtocolCapabilities), unsupported) === null;
+        };
+        let measured: Set<Key> | undefined;
+        return {
+            subscribe(listener: () => void) {
+                let current = new Set(keys.filter(includesReading));
+                measured = current;
+                const releaseFacts = subscribeServerScopedMachineTargets(storage.getState, keys, () => {
+                    const previouslyMeasured = current.size > 0;
+                    current = new Set(keys.filter(includesReading));
+                    measured = current;
+                    if (previouslyMeasured !== (current.size > 0)) listener();
+                });
+                // A vitals sample rechecks its Machine only. The heading updates when the group crosses zero.
+                const releases = keys.map(key => machineResourceStore.observe(key, () => {
+                    const previouslyMeasured = current.size > 0;
+                    if (includesReading(key)) current.add(key);
+                    else current.delete(key);
+                    if (previouslyMeasured !== (current.size > 0)) listener();
+                }));
+                return () => {
+                    measured = undefined;
+                    releaseFacts();
+                    releases.forEach(release => release());
+                };
+            },
+            read: () => measured ? measured.size > 0 : keys.some(includesReading),
+        };
+    }, [keys, matches]);
+    return React.useSyncExternalStore(subscribe, read, read);
 }
 
 /** A surface's retained summaries are being revalidated by the same demand owner. */

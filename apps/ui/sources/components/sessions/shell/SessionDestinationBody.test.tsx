@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDeferred, createMachineFixture, createSessionMessagesFixture, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createSessionMessagesFixture, invokeTestInstanceHandler, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import type { Message } from '@happier-dev/session-core/messages';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
@@ -176,6 +176,70 @@ function WorkspaceSessionDestination(props: Readonly<{ id: string; serverId: str
         <SessionDestinationBody />
     </DestinationInstanceHost>;
 }
+
+// First in this file: the launch curtain belongs to a page's first Session, and any mounted Session ends it.
+describe('SessionDestinationBody launch', () => {
+    it('keeps a cold Session curtain until the body draws, and leaves a later Session load in the shell', async () => {
+        const cold = createDeferred<void>();
+        const warm = createDeferred<void>();
+        let coldReadStarted = false;
+        const boundary = createSessionReadBatchHttpBoundary(async ({ path }) => {
+            const id = path.split('/').at(-1);
+            if (id !== 'cold-curtain-session' && id !== 'warm-curtain-session') return undefined;
+            if (id === 'cold-curtain-session') coldReadStarted = true;
+            await (id === 'cold-curtain-session' ? cold.promise : warm.promise);
+            return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id })));
+        });
+        await withSessionFixture(async serverId => {
+            const launch = startTestLaunchCurtain();
+            publishAppliedActiveServerRuntimeAvailability(true);
+            storage.setState({ endpointStatus: 'online', endpointReason: null, socketStatus: 'connected', syncError: null });
+            const tree = (id: string) => <InjectedAuthProvider credentials={credentials}><AppPaneProvider>
+                <DestinationInstanceHost key={id} tabId={id} ref={{ kind: 'session', params: { id, serverId } }}
+                    pathname={`/session/${id}`} focused visible navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
+                    <SessionDestinationBody />
+                </DestinationInstanceHost>
+                <CurtainProbe />
+            </AppPaneProvider></InjectedAuthProvider>;
+            const screen = await renderScreen(tree('cold-curtain-session'));
+            const curtain = () => screen.root.findByType('CurtainProbe').props.state;
+            try {
+                await vi.waitFor(() => expect(coldReadStarted).toBe(true));
+                expect(readHomeShownUnavailable(serverId)).toBe(false);
+                expect(screen.findAllHostsByTestId('workspace-destination-body-loading-rows')).toHaveLength(1);
+                launch.releaseShell();
+                await launch.paint();
+                expect(curtain()).toBe('up');
+                await act(async () => { cold.resolve(); });
+                await vi.waitFor(() => expect(screen.findAllByType(SessionView)).toHaveLength(1));
+                await launch.paint();
+                expect(curtain()).toBe('leaving');
+                await act(async () => { launch.finish(); });
+                await screen.update(tree('warm-curtain-session'));
+                expect(screen.findAllHostsByTestId('workspace-destination-body-loading-rows')).toHaveLength(1);
+                await launch.paint();
+                expect(curtain()).toBe('gone');
+            } finally {
+                cold.resolve();
+                warm.resolve();
+                await screen.unmount();
+                launch.dispose();
+            }
+        }, async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.pathname !== '/v2/sessions/read-batch' && !url.pathname.endsWith('-curtain-session')) {
+                if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                return createPlainAccountEncryptionCurrentnessHttpResponse(url.pathname)
+                    ?? createEmptyAccountBootstrapHttpResponse(url.pathname, init);
+            }
+            return await boundary.handle({
+                home: 'shell-test', accountId: 'account-shell', url, path: url.pathname,
+                method: init?.method ?? 'GET', headers: new Headers(init?.headers),
+                body: init?.body ? JSON.parse(String(init.body)) : undefined, signal: init?.signal,
+            }) ?? null;
+        });
+    });
+});
 
 describe('bare Session Details address', () => {
     it('docks Details when the first cold document after sign-in hydrates an unqualified Session', async () => {
@@ -384,67 +448,6 @@ describe('bare Session Details address', () => {
 });
 
 describe('SessionDestinationBody workspace activation', () => {
-    it('keeps a cold Session curtain until the body draws, and leaves a later Session load in the shell', async () => {
-        const cold = createDeferred<void>();
-        const warm = createDeferred<void>();
-        let coldReadStarted = false;
-        const boundary = createSessionReadBatchHttpBoundary(async ({ path }) => {
-            const id = path.split('/').at(-1);
-            if (id !== 'cold-curtain-session' && id !== 'warm-curtain-session') return undefined;
-            if (id === 'cold-curtain-session') coldReadStarted = true;
-            await (id === 'cold-curtain-session' ? cold.promise : warm.promise);
-            return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id })));
-        });
-        await withSessionFixture(async serverId => {
-            const launch = startTestLaunchCurtain();
-            publishAppliedActiveServerRuntimeAvailability(true);
-            storage.setState({ endpointStatus: 'online', endpointReason: null, socketStatus: 'connected', syncError: null });
-            const tree = (id: string) => <InjectedAuthProvider credentials={credentials}><AppPaneProvider>
-                <DestinationInstanceHost key={id} tabId={id} ref={{ kind: 'session', params: { id, serverId } }}
-                    pathname={`/session/${id}`} focused visible navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
-                    <SessionDestinationBody />
-                </DestinationInstanceHost>
-                <CurtainProbe />
-            </AppPaneProvider></InjectedAuthProvider>;
-            const screen = await renderScreen(tree('cold-curtain-session'));
-            const curtain = () => screen.root.findByType('CurtainProbe').props.state;
-            try {
-                await vi.waitFor(() => expect(coldReadStarted).toBe(true));
-                expect(readHomeShownUnavailable(serverId)).toBe(false);
-                expect(screen.findAllHostsByTestId('workspace-destination-body-loading-rows')).toHaveLength(1);
-                launch.releaseShell();
-                await launch.paint();
-                expect(curtain()).toBe('up');
-                await act(async () => { cold.resolve(); });
-                await vi.waitFor(() => expect(screen.findAllByType(SessionView)).toHaveLength(1));
-                await launch.paint();
-                expect(curtain()).toBe('leaving');
-                await act(async () => { launch.finish(); });
-                await screen.update(tree('warm-curtain-session'));
-                expect(screen.findAllHostsByTestId('workspace-destination-body-loading-rows')).toHaveLength(1);
-                await launch.paint();
-                expect(curtain()).toBe('gone');
-            } finally {
-                cold.resolve();
-                warm.resolve();
-                await screen.unmount();
-                launch.dispose();
-            }
-        }, async (input, init) => {
-            const url = new URL(input instanceof Request ? input.url : String(input));
-            if (url.pathname !== '/v2/sessions/read-batch' && !url.pathname.endsWith('-curtain-session')) {
-                if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
-                return createPlainAccountEncryptionCurrentnessHttpResponse(url.pathname)
-                    ?? createEmptyAccountBootstrapHttpResponse(url.pathname, init);
-            }
-            return await boundary.handle({
-                home: 'shell-test', accountId: 'account-shell', url, path: url.pathname,
-                method: init?.method ?? 'GET', headers: new Headers(init?.headers),
-                body: init?.body ? JSON.parse(String(init.body)) : undefined, signal: init?.signal,
-            }) ?? null;
-        });
-    });
-
     it('keeps Home pictures hidden while cold Session data and Project membership are unknown', async () => {
         let release: (() => void) | undefined;
         let sessionReads = 0;
@@ -519,6 +522,7 @@ describe('SessionDestinationBody workspace activation', () => {
     });
 
     it('keeps Session content, list, draft and the open Computer viewer across breakpoints and resets for another Session', async () => {
+        let restorePopoverGlobals: (() => void) | undefined;
         await withSessionFixture(async serverId => {
             storage.setState({ isDataReady: true, settings: { ...storage.getState().settings,
                 mobileWorkspaceExperienceV1: 'cockpit', transcriptGroupingMode: 'linear',
@@ -578,9 +582,14 @@ describe('SessionDestinationBody workspace activation', () => {
                 expect(listRef.current?.getState().scroll).toBe(480);
                 expect(screen.findAllByType(AgentInput)[0].props.value.getPrompt()).toBe('Keep this draft while resizing');
             };
-            const computerMenu = screen.findAllByType(DropdownMenu).find(menu =>
+            // The header's ⋯ builds its rows when it opens; its portal needs the web popover globals until it unmounts.
+            restorePopoverGlobals = withPopoverWebGlobals();
+            const trigger = screen.findHostByTestId('session-header-action-menu-trigger')!;
+            await act(async () => { (trigger.props.onPress ?? trigger.props.onClick)({ stopPropagation() {} }); });
+            const findComputerMenu = () => screen.findAllByType(DropdownMenu).find(menu =>
                 menu.props.items.some((item: Readonly<{ id: string }>) => item.id === 'header.openComputer'));
-            expect(computerMenu).toBeDefined();
+            await vi.waitFor(() => expect(findComputerMenu()).toBeDefined());
+            const computerMenu = findComputerMenu();
             expect(computerMenu!.props.items.find((item: Readonly<{ id: string }>) => item.id === 'header.openComputer'))
                 .toMatchObject({ disabled: false });
             // Exercise the real header menu Action; portal geometry is outside this continuity journey.
@@ -614,13 +623,14 @@ describe('SessionDestinationBody workspace activation', () => {
             expect(screen.findHostByTestId('session-viewer-host')).not.toBeNull();
             expect(screen.findAllByType(ComputerScreenViewer)[0]).toBe(computerBody);
             await screen.update(body('companion'));
-            expect(sourceLifetime?.isCurrent()).toBe(false);
+            // Another Session of the same Home keeps the Account's authority and opens with no viewer (67f0e3d1d4b).
+            expect(sourceLifetime?.isCurrent()).toBe(true);
             expect(screen.findHostByTestId('session-viewer-host')).toBeNull();
             viewport.width = 390;
             viewport.height = 844;
             await screen.update(body('companion'));
             expect(screen.findHostByTestId('session-viewer-sticky')).toBeNull();
-        });
+        }).finally(() => restorePopoverGlobals?.());
     });
 
     it('renders a workspace Session tab as the Session alone, with no tab strip of its own', async () => {

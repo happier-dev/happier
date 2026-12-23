@@ -1,3 +1,4 @@
+import type { WorkspaceCheckoutMaterializationResult } from '@happier-dev/plugin-sdk/scm/backend';
 import type { ScmWorkspaceIntegrationWorkspaceCheckoutKind } from './workspaceCheckoutCreation';
 
 export type ScmWorkspaceIntegrationWorkspaceCheckoutMaterializationRequest = Readonly<{
@@ -9,11 +10,7 @@ export type ScmWorkspaceIntegrationWorkspaceCheckoutMaterializationRequest = Rea
     branchMode: 'new' | 'existing';
 }>;
 
-export type ScmWorkspaceIntegrationWorkspaceCheckoutMaterializationResult = Readonly<{
-    targetPath: string;
-    branchName: string;
-    created: boolean;
-}>;
+export type ScmWorkspaceIntegrationWorkspaceCheckoutMaterializationResult = WorkspaceCheckoutMaterializationResult;
 
 export function createScmWorkspaceIntegrationWorkspaceCheckoutMaterializationRequest(input: Readonly<{
     sourcePath: string;

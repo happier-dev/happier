@@ -42,12 +42,12 @@ describe('Machines add route in the native app', () => {
         nativeSsh.available = true;
         const screen = await renderAddMachine();
 
-        expect(screen.findByTestId('settings.machines.draft.form.path:ssh')).toBeTruthy();
-        expect(screen.findByTestId('settings.machines.draft.form.path:thisComputer')).toBeNull();
-        expect(screen.findByTestId('settings.machines.draft.form.path:anotherComputer')?.props.accessibilityState?.checked).toBe(true);
+        expect(screen.findByTestId('settings.machines.draft.form.choice:ssh')).toBeTruthy();
+        expect(screen.findByTestId('settings.machines.draft.form.choice:thisComputer')).toBeNull();
+        expect(screen.findByTestId('settings.machines.draft.form.choice:anotherComputer')?.props.accessibilityState?.checked).toBe(true);
         const { readMachineAddFlowDraft } = await import('@/components/machines/add/machineAddFlowStore');
         expect(readMachineAddFlowDraft().path).toBe('anotherComputer');
-        await screen.pressByTestIdAsync('settings.machines.draft.form.path:ssh');
+        await screen.pressByTestIdAsync('settings.machines.draft.form.choice:ssh');
         expect(readMachineAddFlowDraft().path).toBe('ssh');
     });
 
@@ -55,7 +55,7 @@ describe('Machines add route in the native app', () => {
         nativeSsh.available = false;
         const screen = await renderAddMachine();
 
-        expect(screen.findByTestId('settings.machines.draft.form.path:ssh')).toBeNull();
-        expect(screen.findByTestId('settings.machines.draft.form.path:anotherComputer')).toBeTruthy();
+        expect(screen.findByTestId('settings.machines.draft.form.choice:ssh')).toBeNull();
+        expect(screen.findByTestId('settings.machines.draft.form.choice:anotherComputer')).toBeTruthy();
     });
 });

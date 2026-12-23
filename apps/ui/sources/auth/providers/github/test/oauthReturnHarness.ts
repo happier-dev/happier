@@ -1,4 +1,5 @@
 import React from 'react';
+import { KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { TeamLabelEnvelopeWorkV1Schema } from '@happier-dev/protocol/teams';
@@ -61,6 +62,8 @@ vi.mock('expo-secure-store', () => ({
 }));
 
 export const oauthDefaultHome = { serverId: 'srv_server-a', serverUrl: 'http://default.example.test' };
+/** Every Home a case saves states its own identity: the App compares it before a sign-in goes to a plain-HTTP address. */
+const homeIdentities = new Map<string, string>();
 let preparations = Promise.resolve();
 let activeServerSnapshotState = { ...oauthDefaultHome, kind: 'custom', generation: 1 };
 let authState: { isAuthenticated: boolean; credentials: AuthCredentials | null } = { isAuthenticated: false, credentials: null };
@@ -70,6 +73,7 @@ function prepare(action: () => Promise<unknown>) {
 }
 
 async function saveHome(target: Readonly<{ serverId?: string; serverUrl: string }>, active = false) {
+    if (target.serverId) homeIdentities.set(new URL(target.serverUrl).origin, target.serverId);
     const profiles = await import('@/sync/domains/server/serverProfiles');
     const profile = await profiles.upsertServerProfile({ serverUrl: target.serverUrl, source: 'manual' });
     if (target.serverId && !await profiles.setServerProfileIdentityForUrl(target.serverUrl, target.serverId)) {
@@ -203,11 +207,21 @@ export function setOAuthRuntimeFetch(request: RuntimeFetch): RuntimeFetch {
     const boundary: RuntimeFetch = async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
+        // A signed-in App asks its Home for a refresh credential by itself; these Homes don't offer one.
+        if (url.pathname === '/v1/auth/refresh/bootstrap') return new Response('{}', { status: 404 });
         if (url.pathname === '/v1/account/profile') {
             const token = new Headers(init?.headers).get('Authorization')?.replace(/^Bearer /, '');
             return Response.json(AccountProfileSchema.parse({ id: token ? parseToken(token) : 'oauth-account' }));
         }
-        if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+        if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+            return Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: homeIdentities.get(url.origin) ?? null } } }));
+        }
+        // A keyed finalize first proves the key against a challenge from the Home it goes to.
+        if (url.pathname === '/v1/auth/challenge') {
+            return Response.json(KeyChallengeV2IssueResponseSchema.parse({ challengeId: 'oauth-key-challenge', nonce: 'oauth-key-nonce',
+                issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                audience: { origin: url.origin, serverIdentityId: homeIdentities.get(url.origin) } }));
+        }
         if (url.pathname === '/v2/account/settings') return Response.json(AccountSettingsV2GetResponseSchema.parse({ content: null, version: 0 }));
         if (url.pathname === '/v2/teams/label-envelopes' && (init?.method ?? 'GET') === 'GET') {
             return Response.json(TeamLabelEnvelopeWorkV1Schema.parse({ teams: [] }));

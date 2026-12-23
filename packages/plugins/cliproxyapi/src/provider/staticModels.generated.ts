@@ -2758,6 +2758,7 @@ export const CLIPROXYAPI_STATIC_MODELS = {
       "contextWindowTokens": 1007997,
       "capabilities": {
         "reasoningControls": "supported",
+        "structuredOutput": "supported",
         "toolRoundTrips": "unknown"
       },
       "modelOptions": [

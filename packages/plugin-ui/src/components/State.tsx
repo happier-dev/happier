@@ -7,6 +7,7 @@ import { useOptionalPluginUiPresentationHost } from '../presentationHost/context
 import { PluginUiSurfaceNoticeContext, useClaimedPluginUiSurfaceNotice, useReportSurfaceStateContent } from '../presentationHost/surfaceNotice.js';
 import { resolveHappierFreshnessText } from '../presentation/state/asOfTime.js';
 import { usePluginSurfaceActivity } from '../hostApi/context.js';
+import { PlainListEdgeBox, usePlainListEdgeRemainderPx } from '../presentationHost/plainListEdge.js';
 import { HappierSkeletonRows, type HappierSkeletonRowGeometry } from '../presentation/feedback/Skeleton.js';
 import { HAPPIER_ITEM_DENSITY_ROW_HEIGHT, resolveHappierPlainListTextInset } from '../presentation/collection/List.js';
 
@@ -42,7 +43,8 @@ import {
   type HappierSurfaceStateAction,
   type HappierSurfaceStateBindings,
 } from '../presentation/state/SurfaceState.js';
-import { useHappierColumnEdgeRemainder } from '../presentation/layout/columnEdge.js';
+import { HappierBodyEdgeContext, useHappierColumnEdgeRemainder } from '../presentation/layout/columnEdge.js';
+import { useHappierPageSection } from '../presentation/layout/PageSection.js';
 import { useHappierUiAnimationActivityInternal, useOptionalHappierUiPalette } from '../environment/context.js';
 import {
   HAPPIER_SCENE_ART_METRICS,
@@ -205,7 +207,12 @@ function useResolvedCopy({ title, titleKey, description, descriptionKey }: State
  */
 export function LoadingState(props: LoadingStateProps): ReactElement {
   const hostNotice = useContext(PluginUiSurfaceNoticeContext);
-  if (props.rows !== undefined && hostNotice === null) return <SkeletonRowsLoadingState {...props} rows={props.rows} />;
+  const widget = useOptionalPluginUiPresentationHost()?.stateActions === 'quiet';
+  const replacesWidgetBody = widget && props.rows !== undefined && props.layout !== 'line';
+  // A whole-body skeleton owns the wait until its read answers. The Machine offer stays available for the result.
+  useClaimedPluginUiSurfaceNotice(replacesWidgetBody);
+  useReportSurfaceStateContent(replacesWidgetBody, false, false, true);
+  if (props.rows !== undefined && (widget || hostNotice === null)) return <SkeletonRowsLoadingState {...props} rows={props.rows} />;
   return <SpinnerLoadingState {...props} />;
 }
 
@@ -213,7 +220,13 @@ function SkeletonRowsLoadingState(props: LoadingStateProps & Readonly<{ rows: nu
   const { translate, title } = useResolvedCopy(props);
   const theme = usePluginTheme();
   const surfaceActivity = usePluginSurfaceActivity();
+  const bodyEdge = useContext(HappierBodyEdgeContext);
+  // The rows arrive in a plain List, so their stand-ins keep its text edge.
+  const ownInsetPx = props.rowShape === 'compact' ? resolveHappierPlainListTextInset(theme.spacing.medium) : theme.spacing.medium;
+  const inSection = useHappierPageSection() !== null;
+  const placeEdgePx = usePlainListEdgeRemainderPx(bodyEdge || inSection ? null : ownInsetPx);
   return (
+    <PlainListEdgeBox edgePx={placeEdgePx}>
     <HappierSkeletonRows
       testID={props.testID}
       rows={props.rows}
@@ -226,6 +239,7 @@ function SkeletonRowsLoadingState(props: LoadingStateProps & Readonly<{ rows: nu
       animationEnabled={surfaceActivity.active}
       accessibilityLabel={title ?? translate(STATE_LOADING_TRANSLATION_KEY, 'Loading')}
     />
+    </PlainListEdgeBox>
   );
 }
 
@@ -274,7 +288,9 @@ function EmptyStateView(props: EmptyStateProps): ReactElement {
   const layout = props.layout ?? (resolvedSize === 'line' ? 'line' : 'centered');
   const stateSize = resolvedSize === 'line' ? undefined : resolvedSize;
   const widgetState = useContext(PluginUiQuietStateActionContext) && layout === 'centered' && !props.variant;
-  useReportSurfaceStateContent(widgetState, true, false, false);
+  const hostNotice = useContext(PluginUiSurfaceNoticeContext);
+  const claimed = useClaimedPluginUiSurfaceNotice(widgetState);
+  const precondition = claimed === null ? null : hostNotice?.replacement;
   const scene = useStateScene(props.scene ?? (widgetState ? 'firstRun' : undefined), layout, stateSize, props.testID);
   const pageSheetInsetPx = useHappierColumnEdgeRemainder(HAPPIER_EMPTY_STATE_FRAME.page.marginHorizontal);
   const readiness = useResourceReadinessFailure(props.resourceError, translate)
@@ -289,7 +305,9 @@ function EmptyStateView(props: EmptyStateProps): ReactElement {
     <Button variant="primary" testID={readiness.action.testID} title={readiness.action.label} onPress={readiness.action.onPress} />
   ) : undefined;
   const authoredAction = readiness ? recovery : props.action;
+  useReportSurfaceStateContent(widgetState && !precondition, true, false, false, Boolean(authoredAction));
 
+  if (precondition) return <>{precondition}</>;
   if (layout === 'line') {
     return (
       <HappierStateLine
@@ -556,6 +574,12 @@ export type SurfaceStateProps = Readonly<{
   alternative?: ReactNode;
   /** Diagnostic detail behind a collapsed "Details" disclosure on a failure. Never the sentence. */
   details?: string;
+  /**
+   * This state already names the cause the host would say (a page whose own Machine is offline, by name): it claims the
+   * host's sentence, so nothing repeats it, and keeps its own words and size with the host's recovery. Without it a
+   * failure becomes the host's one line.
+   */
+  namesHostCause?: boolean;
   /** Static states stay quiet; opt in when a lifecycle transition needs announcing. */
   accessibilitySemantics?: 'status' | 'alert';
   testID?: string;
@@ -594,10 +618,11 @@ function SurfaceStateAdapterView(authored: SurfaceStateProps & Readonly<{ action
   const quietActions = useContext(PluginUiQuietStateActionContext);
   const hostSize = useStateSize(undefined);
   const authoredSize = authored.size ?? hostSize;
-  const props = hostSentence === null ? authored : {
+  const hostRecovery = hostAction === null ? { action: undefined, actionSlot: undefined }
+    : hostAction ? { action: { label: hostAction.label, onPress: hostAction.onPress }, actionSlot: undefined } : {};
+  const props = hostSentence === null ? authored : authored.namesHostCause ? { ...authored, ...hostRecovery } : {
     ...authored, kind: 'unavailable' as const, size: quietActions ? authoredSize : 'line' as const, title: hostSentence, titleKey: undefined,
-    ...(hostAction === null ? { action: undefined, actionSlot: undefined }
-      : hostAction ? { action: { label: hostAction.label, onPress: hostAction.onPress }, actionSlot: undefined } : {}),
+    ...hostRecovery,
     description: undefined, descriptionKey: undefined, note: undefined, noteKey: undefined, icon: undefined,
     details: authored.kind === 'loading' ? undefined : authored.details,
     body: undefined, live: undefined, actionCaption: undefined, secondaryAction: undefined, learnMore: undefined,
@@ -621,7 +646,8 @@ function SurfaceStateAdapterView(authored: SurfaceStateProps & Readonly<{ action
   const empty = props.kind === 'empty';
   const unavailable = props.kind === 'unavailable';
   const failure = unavailable || props.kind === 'error';
-  useReportSurfaceStateContent(widgetState && (empty || unavailable), true, false, false);
+  const loading = props.kind === 'loading';
+  useReportSurfaceStateContent(widgetState && (empty || unavailable || loading), empty || unavailable, false, loading);
   const scene = useStateScene(widgetState && (empty || failure)
     ? empty ? 'firstRun' : HAPPIER_SURFACE_FAILURE_SCENE
     : undefined, 'centered', line ? undefined : size, props.testID);

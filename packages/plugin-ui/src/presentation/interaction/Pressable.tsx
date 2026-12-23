@@ -17,6 +17,7 @@ import { happierHoverPaintTransitionStyle } from './pressFeedback.js';
 import { isHappierFocusVisible } from './focusVisible.js';
 import { useHappierFocusableRef } from './focusRef.js';
 import { HappierControlsInTabOrderContext } from './hostedControlTabStop.js';
+import { nativeCollectionItem } from '../collection/semantics.js';
 import { HAPPIER_READ_ONLY_WEB_CURSOR_STYLE } from '../form/fieldReadOnly.js';
 import type {
   HappierFocusable,
@@ -500,17 +501,11 @@ export function HappierPressable({
   // membership from `accessibilityCollectionItem`, which React Native's Android
   // view config accepts but its published types omit. Derived from the SAME two
   // values as the web aliases, so the two channels cannot disagree.
-  const nativeCollectionItem = Platform.OS === 'web'
+  const collectionItem = Platform.OS === 'web'
     || accessibilityPositionInSet === undefined
     || accessibilitySetSize === undefined
     ? undefined
-    : {
-        rowIndex: accessibilityPositionInSet - 1,
-        columnIndex: 0,
-        rowSpan: 1,
-        columnSpan: 1,
-        heading: false,
-      };
+    : nativeCollectionItem(accessibilityPositionInSet - 1);
   // Preserve a static style as a static host prop. Besides avoiding a needless
   // callback for declarative chrome that has no press-state variation, this
   // keeps the host's resolved semantic theme projection observable to the
@@ -575,7 +570,7 @@ export function HappierPressable({
       aria-posinset={accessibilityPositionInSet}
       aria-setsize={accessibilitySetSize}
       // @ts-expect-error React Native's published types omit the Android-only collection-item prop its view config accepts.
-      accessibilityCollectionItem={nativeCollectionItem}
+      accessibilityCollectionItem={collectionItem}
       aria-checked={semanticChecked}
       aria-invalid={invalid || undefined}
       aria-errormessage={invalid ? errorMessageId : undefined}

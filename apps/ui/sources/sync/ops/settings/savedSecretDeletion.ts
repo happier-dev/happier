@@ -7,6 +7,7 @@ import type { ConnectedAccountSavedSecretCleanupV1 } from '@happier-dev/protocol
 
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readSavedSecretCatalogMetadataInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { readSavedSecretInUseReferences } from '@/sync/api/home/homeDomainActions';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 
 import { admitProfileAccount, withProfileAccount, type ProfileAccountContext } from '@/sync/api/account/apiProfileCatalog';
@@ -33,9 +34,11 @@ type SavedSecretResourceDeleteFailure = (
 ) & Pick<Exclude<SavedSecretResourceOperationResult, Readonly<{ ok: true }>>, 'failure'>;
 type SavedSecretDeleteOutput = Readonly<{ resourceId: string }>;
 
-function savedSecretDeleteFailure(failure: HomeDomainFailure<string>,
+/** Both the private Action and shared Resource deletes consume the same refusal. */
+export function projectSavedSecretResourceDeleteFailure(failure: HomeDomainFailure<string>,
     actionFailure?: ActionExecuteFailure,
-    references: readonly AccountSettingsSavedSecretReference[] = [],
+    // The private Action carries the references its keyholder census read; the Home's own answer carries none.
+    references: readonly AccountSettingsSavedSecretReference[] = readSavedSecretInUseReferences(failure.code, failure.details) ?? [],
 ): SavedSecretResourceDeleteFailure {
     if (failure.code === 'managed_resources_review_required') {
         const review = SavedSecretResourceActionErrorV1Schema.safeParse(failure.details);
@@ -43,7 +46,7 @@ function savedSecretDeleteFailure(failure: HomeDomainFailure<string>,
             return { ok: false, reason: 'managed_resources_review_required', resources: review.data.resources };
         }
     }
-    if (failure.code === 'resource_in_use') {
+    if (failure.code === 'resource_in_use' || failure.code === 'in_use') {
         return { ...projectSavedSecretResourceOperationFailure(failure, actionFailure), reason: 'in_use', references };
     }
     return projectSavedSecretResourceOperationFailure(failure, actionFailure);
@@ -117,7 +120,7 @@ export async function deleteSavedSecretResource(params: Readonly<{
                         await params.onApprovalSucceeded?.(receipt);
                     },
                     ...(params.onApprovalFailed ? { onApprovalFailed: (code, failure) => params.onApprovalFailed?.(
-                        code, savedSecretDeleteFailure(...readSavedSecretResourceApprovalFailure(code, failure)),
+                        code, projectSavedSecretResourceDeleteFailure(...readSavedSecretResourceApprovalFailure(code, failure)),
                     ) } : {}),
                 });
                 if (outcome.kind === 'succeeded') {
@@ -125,7 +128,7 @@ export async function deleteSavedSecretResource(params: Readonly<{
                         context.accountLifetime.isCurrent());
                     return { ok: true };
                 }
-                const failure = savedSecretDeleteFailure(outcome.failure, undefined,
+                const failure = projectSavedSecretResourceDeleteFailure(outcome.failure, undefined,
                     outcome.failure.code === 'resource_in_use' && accountMode === 'plain' ? readReferences() : []);
                 if (failure.reason === 'outcome_unknown') {
                     // A lost reply can follow a committed delete. Only a successful

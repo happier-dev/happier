@@ -1,5 +1,5 @@
 // Development benchmark, not a product memory ceiling. From the repository root:
-// hstack-exec -- node --experimental-transform-types --expose-gc
+// hstack-exec -- node --import tsx --expose-gc
 //   packages/protocol/scripts/profile-schema-memory.mjs protocol --native
 // Add --eager for the process-local construction control, --census for live
 // native Classic/Mini instance counts (Core and unresolved facades are not

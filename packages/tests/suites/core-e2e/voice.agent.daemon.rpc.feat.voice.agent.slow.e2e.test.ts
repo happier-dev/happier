@@ -293,7 +293,7 @@ describe('core e2e: voice agent daemon sessionRPC (execution runs)', () => {
     }
   }, 300_000);
 
-  it.fails('starts, interrupts, rejoins and writes only on explicit Voice commit (PC-CORE-S1 U2 and ROOTLESS-HOST-RUNS)', async () => {
+  it('starts, interrupts, rejoins and writes only on explicit Voice commit (PC-CORE-S1 U2 and ROOTLESS-HOST-RUNS)', async () => {
     const parent = await startSignedVoiceParent(run.testDir('voice-agent-signed-lifecycle'));
     const { sessionId, auth, serverBaseUrl, fakeLogPath } = parent;
     const ui = await connectUiSignedInActionClient({ ...parent.personActionConnection, accountSecret: auth.accountSigningSeed });
@@ -319,6 +319,8 @@ describe('core e2e: voice agent daemon sessionRPC (execution runs)', () => {
 
       const { commitText } = await voice.commit({ ...address, kind: 'session_instruction', maxChars: 1200 });
       expect(commitText).toContain('FAKE_CLAUDE_OK_1');
+      const afterCommitInput = 'Continue live chat after the isolated summary.';
+      expect((await voice.sendTurn({ ...address, userText: afterCommitInput })).assistantText).toContain('FAKE_CLAUDE_OK_');
       await voice.stop(address);
       expect(await fetchAllMessages(serverBaseUrl, auth.token, sessionId)).toHaveLength(before.length);
 
@@ -352,7 +354,7 @@ describe('core e2e: voice agent daemon sessionRPC (execution runs)', () => {
         && Array.isArray(event.argv) && event.argv.includes(voiceStart.chatModelId)).map(event => event.invocationId));
       const chatInputs = vendorEvents.filter(event => event.type === 'sdk_stdin' && event.hasUserText === true
         && chatInvocations.has(event.invocationId));
-      for (const text of ['turn-1', 'turn-2', 'turn-stream-1', interruptedInput, continuedInput, 'turn-after-resume']) {
+      for (const text of ['turn-1', 'turn-2', 'turn-stream-1', interruptedInput, continuedInput, afterCommitInput, 'turn-after-resume']) {
         const prompt = buildVoiceAgentUserTurnPrompt({ userText: text });
         expect(chatInputs.filter(event => typeof event.userText === 'string'
           && event.userText.trimEnd().endsWith(prompt)), text).toHaveLength(1);
@@ -360,7 +362,7 @@ describe('core e2e: voice agent daemon sessionRPC (execution runs)', () => {
     } finally {
       await ui.close();
     }
-  }, 300_000);
+  });
 
   it('keeps persistent transcript parity across resume and reconciles deterministic voice turn ids without duplicates', async () => {
     const testDir = run.testDir('voice-agent-daemon-rpc-persistent-transcript-resume');

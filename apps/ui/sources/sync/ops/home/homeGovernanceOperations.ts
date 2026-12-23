@@ -8,6 +8,10 @@ import {
     HomeGovernancePolicyProjectionV1Schema,
     HomeMailDeliveryReadinessV1Schema,
     HomeMailDeliveryTestResultV1Schema,
+    HomeMtlsTestResultV1Schema,
+    HomeMtlsMappingReviewV1Schema,
+    type HomeMtlsMappingReviewV1,
+    type HomeMtlsTestResultV1,
     HomeReachabilityV1Schema,
     HomeRetentionDryRunResultV1Schema,
     HomeSettingsInvalidErrorV1Schema,
@@ -69,7 +73,7 @@ export { classifyHomeActionOutcome as classifyHomeGovernanceActionOutcome } from
  */
 
 export type HomeGovernanceMutationOutcome =
-    | Readonly<{ kind: 'succeeded' }>
+    | Readonly<{ kind: 'succeeded'; erasure?: Extract<HomeAccountDeleteResultV1, { status: 'deleted' }> }>
     /** The shared Action owner accepted the request for later approval, but has not mutated the Home. */
     | Readonly<{ kind: 'approval_pending'; artifactId: string }>
     /**
@@ -77,7 +81,7 @@ export type HomeGovernanceMutationOutcome =
      * success: the Account is now Retired and the deletion remains to be
      * completed by an authorized owner.
      */
-    | Readonly<{ kind: 'incomplete' }>
+    | Readonly<{ kind: 'incomplete'; erasure?: Extract<HomeAccountDeleteResultV1, { status: 'disabled_pending_completion' }> }>
     | Readonly<{ kind: 'failed'; failure: HomeDomainFailure }>;
 
 /**
@@ -223,7 +227,8 @@ export async function deleteHomeAccount(params: Readonly<{
         // deletion; incomplete is the only safe reading.
         return INCOMPLETE;
     }
-    return parsed.data.status === 'deleted' ? SUCCEEDED : INCOMPLETE;
+    const erasure = parsed.data;
+    return erasure.status === 'deleted' ? { kind: 'succeeded', erasure } : { kind: 'incomplete', erasure };
 }
 
 /**
@@ -492,6 +497,8 @@ export async function setHomeSettings(params: Readonly<{
     expectedRevision: number;
     values: Readonly<Record<string, unknown>>;
     secrets?: Readonly<Record<string, HomeSettingSecretWriteV1>>;
+    mtlsMappingConfirmation?: string;
+    mtlsMappingCursor?: string;
     /** Discard: the Home returns every pending restart value to what its server started with. */
     discardPendingRestart?: true;
 }>): Promise<HomeGovernanceValueMutationOutcome<HomeSettingsProjectionV1>> {
@@ -501,6 +508,8 @@ export async function setHomeSettings(params: Readonly<{
         input: {
             expectedRevision: params.expectedRevision,
             values: params.values,
+            ...(params.mtlsMappingConfirmation === undefined ? {} : { mtlsMappingConfirmation: params.mtlsMappingConfirmation }),
+            ...(params.mtlsMappingCursor === undefined ? {} : { mtlsMappingCursor: params.mtlsMappingCursor }),
             ...(params.secrets && Object.keys(params.secrets).length > 0 ? { secrets: params.secrets } : {}),
             ...(params.discardPendingRestart ? { discardPendingRestart: true as const } : {}),
         },
@@ -514,6 +523,25 @@ export async function setHomeSettings(params: Readonly<{
         });
     }
     return outcome;
+}
+
+export function readHomeMtlsMappingReview(failure: HomeDomainFailure): HomeMtlsMappingReviewV1 | null {
+    if (failure.code !== 'home_mtls_mapping_review') return null;
+    const parsed = HomeMtlsMappingReviewV1Schema.safeParse(failure.details);
+    return parsed.success ? parsed.data : null;
+}
+
+export function testHomeMtls(params: Readonly<{
+    scope: ServerAccountScope;
+    signal?: AbortSignal;
+}>): Promise<HomeGovernanceQueryOutcome<HomeMtlsTestResultV1>> {
+    return query({
+        scope: params.scope,
+        ...(params.signal ? { signal: params.signal } : {}),
+        actionId: 'home.mtls.test',
+        input: {},
+        parse: (value) => HomeMtlsTestResultV1Schema.safeParse(value),
+    });
 }
 
 /** The key and reason of a `home_settings_invalid` refusal, or `null` for any other failure. */

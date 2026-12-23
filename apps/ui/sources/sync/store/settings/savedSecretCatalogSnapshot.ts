@@ -2,7 +2,7 @@ import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/sa
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SavedSecretCatalogCorruptEntryV1, SavedSecretCatalogEntryV1, SavedSecretCatalogMaterialStatusV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { formatSavedSecretCatalogFingerprintV1, formatSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import type { SavedSecret, SavedSecretLegacyImportResult } from '@/sync/domains/settings/savedSecretTypes';
+import type { SavedSecret, SavedSecretLegacyImportState } from '@/sync/domains/settings/savedSecretTypes';
 
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -28,7 +28,7 @@ export type SavedSecretCatalogSnapshot = Readonly<{
     materialErrors?: Readonly<Record<string, ScopedSnapshotError>>;
     /** Metadata-only reads cannot establish material readiness, including for an empty catalog. */
     includesMaterial?: boolean;
-    legacyImport: SavedSecretLegacyImportResult | null;
+    legacyImport: SavedSecretLegacyImportState | null;
     lastObservedAt: number | null;
     stale: boolean;
     reachability: ScopedSnapshotReachability;
@@ -154,7 +154,7 @@ export function beginSavedSecretCatalogLoad(scope: ServerAccountScope): void {
     });
 }
 
-export function applySavedSecretCatalogPage(params: Readonly<{ scope: ServerAccountScope; entries: readonly SavedSecretCatalogEntryV1[]; materialErrors?: Readonly<Record<string, ScopedSnapshotError>>; corruptEntries?: readonly SavedSecretCatalogCorruptEntryV1[]; materializedSecrets?: readonly SavedSecret[]; includesMaterial?: boolean; legacyImport?: SavedSecretLegacyImportResult; observedAt: number; current?: boolean }>): void {
+export function applySavedSecretCatalogPage(params: Readonly<{ scope: ServerAccountScope; entries: readonly SavedSecretCatalogEntryV1[]; materialErrors?: Readonly<Record<string, ScopedSnapshotError>>; corruptEntries?: readonly SavedSecretCatalogCorruptEntryV1[]; materializedSecrets?: readonly SavedSecret[]; includesMaterial?: boolean; legacyImport?: SavedSecretLegacyImportState; observedAt: number; current?: boolean }>): void {
     const previous = getSavedSecretCatalogSnapshot(params.scope);
     for (const entry of params.entries) receiptOrdering.retain(params.scope, entry.ref, entry.revision);
     for (const entry of params.corruptEntries ?? []) {

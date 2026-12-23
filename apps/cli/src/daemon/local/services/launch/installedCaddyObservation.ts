@@ -43,7 +43,9 @@ export async function readInstalledCaddyService(machineId: string, signal: Abort
         return { status: 'absent' };
     }
     if (captured.status !== 'declared' || !/^[a-f0-9]{64}$/u.test(captured.containerId)) return { status: 'unavailable' };
-    const engine = await readNativeComposeEngine({ io, command, prefix: [], cwd, env, signal });
+    let engine: Awaited<ReturnType<typeof readNativeComposeEngine>>;
+    try { engine = await readNativeComposeEngine({ io, command, prefix: [], cwd, env, signal }); }
+    catch { signal.throwIfAborted(); return { status: 'unavailable' }; }
     const { containerId, recipeId } = captured;
     let observation = captured.running ? running : stopped;
     return { status: 'ready', declaration: {

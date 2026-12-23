@@ -1,37 +1,25 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { AutomationPluginEventDefinitionTriggerSchema, AutomationScheduleTriggerSchema,
-  type AutomationTriggerDefinition } from '../automations/automationTriggerDefinition.js';
+import type { AutomationTriggerDefinition } from '../automations/automationTriggerDefinition.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { scanInlineReferenceTokensV1 } from '../runtime/input/inlineReferenceTokenV1.js';
 import { readWorkflowStepInputIndexV1 } from '../workflows/workflowComposerDocumentV1.js';
 import { WorkflowDefinitionRefV1StringSchema, parseWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
+import { projectWorkflowActionLocalInputsV1 } from '../workflows/workflowEnvironmentNamesV1.js';
 import { WorkflowDefinitionV1Schema, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1,
   type WorkflowDefinitionV1, type WorkflowStepSelectionV1 } from '../workflows/workflowV1.js';
 import { RegistryCopyMemberKeyV1Schema } from './registryCopyLineageV1.js';
+import { StoreWorkflowAutomationRecipeV1Schema } from './storeWorkflowAutomationRecipeV1.js';
+export { StoreWorkflowAutomationRecipeV1Schema } from './storeWorkflowAutomationRecipeV1.js';
 
 const name = z.string().check(z.trim(), z.minLength(1));
-const StoreWorkflowTriggerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({
-    kind: AutomationScheduleTriggerSchema.shape.kind,
-    schedule: AutomationScheduleTriggerSchema.shape.schedule,
-  }),
-  z.strictObject({
-    kind: z.literal('pluginEvent'),
-    eventRef: AutomationPluginEventDefinitionTriggerSchema.shape.eventRef,
-    sourceContractVersion: AutomationPluginEventDefinitionTriggerSchema.shape.sourceContractVersion,
-  }),
-]));
-export const StoreWorkflowAutomationRecipeV1Schema = lazyZodSchema(() => z.strictObject({
-  name,
-  triggers: z.array(StoreWorkflowTriggerV1Schema).check(z.minLength(1)),
-}));
 const StoreWorkflowAutomationV1Schema = lazyZodSchema(() => z.strictObject({
   ...StoreWorkflowAutomationRecipeV1Schema.shape,
   memberKey: z.optional(RegistryCopyMemberKeyV1Schema),
 }));
 export type StoreWorkflowAutomationV1 = z.infer<typeof StoreWorkflowAutomationV1Schema>;
+type StoreWorkflowTriggerV1 = StoreWorkflowAutomationV1['triggers'][number];
 const StoreWorkflowAutomationsV1Schema = z.array(StoreWorkflowAutomationV1Schema);
 export const StoreWorkflowAutomationsV1ReadSchema = createStoredReadSchema(StoreWorkflowAutomationsV1Schema);
 
@@ -84,7 +72,7 @@ function projectPortableDefinition(
   if (!remapWorkflowReferences(copy, resolveMember)) return null;
   const roles = copy.roles?.flatMap(role => {
     if (!('instructions' in role)) return [];
-    const { profileId: _profileId, engine: _engine, ...inline } = role;
+    const { engine: _engine, ...inline } = role;
     return [inline];
   });
   const inlineRoles = new Set(roles?.map(role => role.roleId));
@@ -96,6 +84,7 @@ function projectPortableDefinition(
       else delete block.links;
     }
     if (block.kind === 'action') {
+      block.input = projectWorkflowActionLocalInputsV1(block.actionId, block.input, true) ?? block.input;
       for (const binding of Object.values(block.input)) {
         if (binding.kind === 'text') binding.document = portableDocument(binding.document);
       }
@@ -117,6 +106,10 @@ function projectPortableDefinition(
  */
 export function projectPortableWorkflowDefinitionV1(definition: WorkflowDefinitionV1): WorkflowDefinitionV1 {
   return projectPortableDefinition(definition, ref => ref)!;
+}
+
+export function isStandalonePortableWorkflowDefinitionV1(definition: WorkflowDefinitionV1): boolean {
+  return sameStrictJsonValue(projectPortableDefinition(definition, () => undefined), definition, { omitUndefinedObjectMembers: true });
 }
 
 const StoreWorkflowMemberV1Schema = lazyZodSchema(() => z.strictObject({
@@ -148,6 +141,18 @@ export const RegistryWorkflowPublicationV1Schema = lazyZodSchema(() => z.strictO
 })));
 export type RegistryWorkflowPublicationV1 = z.infer<typeof RegistryWorkflowPublicationV1Schema>;
 
+/** Older Store versions keep their immutable rows but serve the current portable definition. */
+export function projectStoredRegistryWorkflowPublicationV1(publication: RegistryWorkflowPublicationV1): RegistryWorkflowPublicationV1 {
+  return {
+    ...publication,
+    definition: projectPortableWorkflowDefinitionV1(publication.definition),
+    ...(publication.members ? { members: publication.members.map(member => ({
+      ...member, definition: projectPortableWorkflowDefinitionV1(member.definition),
+    })) } : {}),
+    automations: StoreWorkflowAutomationsV1ReadSchema.parse(publication.automations),
+  };
+}
+
 /** The key is bundle-local. Source refs are used only during the client freeze. */
 export const RegistryWorkflowFreezeInputV1Schema = lazyZodSchema(() => z.strictObject({
   version: name,
@@ -162,11 +167,11 @@ export const RegistryWorkflowFreezeInputV1Schema = lazyZodSchema(() => z.strictO
 export function freezeStoreWorkflowAutomationV1(input: Readonly<{
   name: string;
   memberKey?: string;
-  triggers: readonly (z.infer<typeof StoreWorkflowTriggerV1Schema> | Readonly<{
+  triggers: readonly (StoreWorkflowTriggerV1 | Readonly<{
     kind: Exclude<AutomationTriggerDefinition['kind'], 'schedule' | 'pluginEvent'>;
   }>)[];
 }>): StoreWorkflowAutomationV1 | null {
-  const triggers = input.triggers.flatMap((trigger): z.infer<typeof StoreWorkflowTriggerV1Schema>[] => {
+  const triggers = input.triggers.flatMap((trigger): StoreWorkflowTriggerV1[] => {
     if (trigger.kind === 'schedule') return [{ kind: 'schedule', schedule: trigger.schedule }];
     if (trigger.kind === 'pluginEvent') return [{
       kind: 'pluginEvent', eventRef: trigger.eventRef, sourceContractVersion: trigger.sourceContractVersion,

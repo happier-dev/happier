@@ -40,6 +40,20 @@ describe('registerHappierMcpResources', () => {
     expect(parsed.actionSpecs.some((spec: { id: string }) => spec.id === 'subagents.plan.start')).toBe(true);
   });
 
+  it.each(['named_only', 'mounted_client'] as const)('only offers mounted Voice Actions with the %s route when reachable', async (voiceTransport) => {
+    const resources: Array<() => Promise<{ contents: Array<{ text: string }> }>> = [];
+    registerHappierMcpResources({
+      registerResource: (_name, _uri, _config, read) => resources.push(read),
+    }, { surface: 'voice', voiceTransport });
+
+    const result = await resources[0]!();
+    const { actionSpecs } = JSON.parse(result.contents[0]!.text) as { actionSpecs: Array<{ id: string }> };
+    const ids = actionSpecs.map(spec => spec.id);
+    expect(ids).toContain('settings.get');
+    expect(ids).not.toContain('scm.remote.push');
+    expect(ids.includes('file.view.get')).toBe(voiceTransport === 'mounted_client');
+  });
+
   it('filters the action-specs catalog by surface', async () => {
     const readCatalog = async (surface: 'agent' | 'mcp') => {
       const resources: Array<{

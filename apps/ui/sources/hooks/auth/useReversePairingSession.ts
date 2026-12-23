@@ -1,7 +1,7 @@
 import { getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import * as React from 'react';
 
-import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { acquireHomeAuthenticationTransport, resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { authQRStart, type HomeQrEnrollmentTarget, type QRAuthKeyPair } from '@/auth/flows/qrStart';
 import { authQRWait, runVisibleQrPoll, waitForQrPollOrVisibilityChange } from '@/auth/flows/qrWait';
 import { buildRenderableHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
@@ -18,13 +18,16 @@ import {
     isHomeProfileAdoptionPartialCommitFailure,
     type HomeProfileAdoptionPartialCommitFailure,
 } from '@/sync/domains/server/adoptHomeProfile';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { homeTransportFields } from '@/sync/runtime/homeCarrier';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
+import { getServerProfileById, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { parseToken } from '@/utils/auth/parseToken';
 import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 import { computeHomeQrBindingProofV2, createHomeQrReverseInviteV2, deriveHomeQrRendezvousSecretV2, type HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { PAIRING_CONTENT_RELINK_REQUIRED, type PairingProvisioningFailure } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { confirmAccountKeyReplacement } from '@/components/account/confirmAccountKeyDiscard';
 import { enrollmentPollingBackoffMs } from '@/auth/enrollment/enrollmentPollingBackoff';
 import { NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE } from '@/sync/encryption/nativeCryptoWorker/types';
 import { admitDirectHomeQrV2 } from '@happier-dev/cli-common/homeEnrollment';
@@ -39,7 +42,7 @@ export type ReversePairingPresentation =
     | Readonly<{ phase: 'succeeded'; descriptor: HomeConnectionDescriptorV1; profileId: string }>
     | Readonly<{ phase: 'expired'; descriptor: HomeConnectionDescriptorV1; renew: boolean }>
     | Readonly<{ phase: 'invalid'; descriptor?: HomeConnectionDescriptorV1; reason?: Exclude<PairingProvisioningFailure, 'expired'> | typeof PAIRING_CONTENT_RELINK_REQUIRED }>
-    | Readonly<{ phase: 'rejected' | 'pairing_disabled' | 'code_generation_failed' | 'update_required'; descriptor?: HomeConnectionDescriptorV1 }>
+    | Readonly<{ phase: 'rejected' | 'account_key_kept' | 'pairing_disabled' | 'code_generation_failed' | 'update_required'; descriptor?: HomeConnectionDescriptorV1 }>
     | Readonly<{
         phase: 'retryable_error';
         descriptor?: HomeConnectionDescriptorV1;
@@ -170,12 +173,20 @@ export function useReversePairingSession(params: Readonly<{
             let admission = resolveReversePairingHome(profile);
             let publicDiscovery: ServerFeaturesSnapshot | undefined;
             if (!admission) {
-                publicDiscovery = await probeServerFeaturesAtUrl({
-                    endpointUrl: profile.serverUrl,
-                    serverId: profile.id,
-                    force: true,
-                    signal: attempt.controller.signal,
+                const discovery = await acquireHomeAuthenticationTransport({
+                    runtimeOrigin: resolveHomeConnectionAddress(profile), certificateScope: 'home', signal: attempt.controller.signal,
                 });
+                try {
+                    publicDiscovery = await probeServerFeaturesAtUrl({
+                        endpointUrl: profile.serverUrl,
+                        ...discovery.transport,
+                        serverId: profile.id,
+                        force: true,
+                        signal: attempt.controller.signal,
+                    });
+                } finally {
+                    await discovery.close();
+                }
                 if (!isCurrent(attempt)) return;
                 const failure = readTargetProbeFailure(publicDiscovery);
                 if (failure) {
@@ -217,8 +228,7 @@ export function useReversePairingSession(params: Readonly<{
             attempt.target = target;
             const featureSnapshot = publicDiscovery ?? await probeServerFeaturesAtUrl({
                 endpointUrl: target.endpointUrl,
-                ...(target.runtimeOrigin ? { runtimeOrigin: target.runtimeOrigin } : {}),
-                ...(target.homeCarrier ? { homeCarrier: target.homeCarrier } : {}),
+                ...homeTransportFields(target),
                 serverId: profile.id,
                 force: true,
                 signal: attempt.controller.signal,
@@ -391,7 +401,25 @@ export function useReversePairingSession(params: Readonly<{
                     publish(attempt, { phase: 'retryable_error', descriptor, partialCommit: null });
                     return;
                 }
+                // Adoption writes the credential under this Home's identity, so the saved Home has to carry it first.
+                const observed = await setServerProfileIdentityForUrl(profile.serverUrl, observation.serverIdentityId);
+                if (!isCurrent(attempt)) return;
+                if (observed?.serverIdentityId !== descriptor.homeServerIdentityId) {
+                    publish(attempt, { phase: 'target_failure', reason: 'identity_conflict', descriptor });
+                    return;
+                }
                 adoptionDescriptor = published;
+            }
+            // A repair replaces exactly the sign-in it checked, for the same Account and key.
+            if (!repairCredentials) {
+                const replaces = await confirmAccountKeyReplacement({
+                    serverUrl: adoptionDescriptor.canonicalServerUrl, serverId: adoptionDescriptor.homeServerIdentityId,
+                }, result.credentials);
+                if (!isCurrent(attempt)) return;
+                if (!replaces) {
+                    publish(attempt, { phase: 'account_key_kept', descriptor });
+                    return;
+                }
             }
             let adoptedProfileId: string;
             try {

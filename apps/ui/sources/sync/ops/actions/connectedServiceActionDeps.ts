@@ -19,7 +19,7 @@ import { readAccountProviderDeclarations } from '@/providers/catalog/accountProv
 import { canExecuteConnectedServiceAction, getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
+import { matchesQualifiedConnectedAccountDescriptorV1, projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { createUiConnectedAccountContent } from '@/sync/ops/connectedAccounts/connectedAccountContent';
 import { randomUUID } from '@/platform/randomUUID';
 import { publishMachineContributionRegistryProjectionRefresh } from '@/sync/ops/machineContributionRegistryProjectionRevision';
@@ -172,21 +172,19 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                             assertCurrent();
                         }
                     } else {
-                        const [{ loadDaemonMergedProjectionCacheEntry }, { CONNECTED_ACCOUNT_PURPOSE_DECLARATION_SECTIONS }] = await Promise.all([
-                            import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs'),
-                            import('@/sync/domains/plugins/ui/projectionSections'),
-                        ]);
+                        const { loadDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
                         // Explicit Machine inputs never borrow Account declarations or retained/offline projections.
                         const entry = await loadDaemonMergedProjectionCacheEntry({ machineId: origin.machineId, serverId: account.serverId,
                             accountLifetime: account.accountLifetime, reuseFreshReady: false, signal,
-                            sections: CONNECTED_ACCOUNT_PURPOSE_DECLARATION_SECTIONS });
+                            selection: 'connectedAccountAdmission' });
                         assertCurrent();
-                        if (entry?.kind !== 'ready' || !entry.inputs.pluginUiProjection) return null;
-                        declaration = { purpose: input.purpose, projection: entry.inputs.pluginUiProjection,
-                            machineProvisionersById: entry.inputs.pluginUiProjection.machineProvisionersById };
+                        if (entry?.kind !== 'ready' || !entry.inputs.pluginProjectionV2) return null;
+                        const projection = entry.inputs.pluginProjectionV2;
+                        declaration = { purpose: input.purpose, projection,
+                            machineProvisionersById: projection.familiesById.machineProvisioners?.entriesById ?? {} };
                         const descriptors = entry.inputs.connectedAccountProjection;
                         readAuthentication = service => descriptors?.kind === 'ready'
-                            ? descriptors.descriptors.find(entry => entry.pluginId === service.pluginId && entry.id === service.localId
+                            ? descriptors.descriptors.find(entry => matchesQualifiedConnectedAccountDescriptorV1(entry, service)
                                 && entry.availability.state === 'available')?.authentication ?? null : null;
                     }
                     assertCurrent();
@@ -229,6 +227,13 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                         mergedProviderProjectionById: projection?.mergedProviderProjectionById ?? null,
                         mergedBackendProjectionById: projection?.mergedBackendProjectionById ?? null,
                     }).find((agent) => agent.agentId === agentId) ?? null;
+                },
+                refreshAccountQuota: async ref => {
+                    const { createUiConnectedAccountAuthenticationHost } = await import('@/sync/ops/connectedAccounts/connectedAccountAuthenticationHost');
+                    assertCurrent();
+                    return withActionAccountRequestSignal(account, signal, ownedSignal =>
+                        createUiConnectedAccountAuthenticationHost(account, ownedSignal, context.actionRequestId ?? undefined)
+                            .refreshAccountQuota(ref, () => { mutationIssued = true; context.onTransportIssued?.(); }));
                 },
                 resetQuota: async (args) => {
                     const [{ executeOriginalAccountMachineAction }, { getActiveServerSnapshot, areServerProfileIdentifiersEquivalent }] = await Promise.all([

@@ -73,7 +73,7 @@ describe("W25-A Automation reply handoff SQL & concurrency cost contracts", () =
                 data: {
                     id: runId,
                     automationId: AUTOMATION_ID,
-                    accountId: ACCOUNT_ID,
+                    accountId: ACCOUNT_ID, linkedAccountId: ACCOUNT_ID,
                     state: "succeeded",
                     triggerId: null,
                     causeKind: "conversation",

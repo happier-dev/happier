@@ -12,6 +12,7 @@ import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol
 import { readPersistedProviderResumeState } from '@/providers/lifecycle/readPersistedResumeSelection';
 import { readSessionStateFieldFromMetadata } from '@happier-dev/agents/session/state/bindings/publishField';
 import { resolveInheritedApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionMetadataConnectedServiceBindings } from '@happier-dev/agents/runtime/identity/session-metadata';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
@@ -303,7 +304,11 @@ export function resolveForkInheritedOverridesFromMetadata(
     );
   }
 
-  const permission = resolvePermissionIntentFromSessionMetadata(metadata);
+  const recipe = readSessionCreationCorrespondence(metadata)?.recipe;
+  const admittedPermission = recipe && agentTarget && backendTargetKeysMatch(recipe.agentTarget, agentTarget)
+    ? parsePermissionIntentAlias(recipe.requestedPermissionMode ?? '') : null;
+  const permission = resolvePermissionIntentFromSessionMetadata(metadata)
+    ?? (admittedPermission ? { intent: admittedPermission, updatedAt: recipe?.configuration?.permissionIntent.updatedAtMs ?? 0 } : null);
   if (permission && isPermissionMode(permission.intent)) {
     spawn.permissionMode = permission.intent;
     spawn.permissionModeUpdatedAt = permission.updatedAt;
@@ -427,7 +432,6 @@ export function resolveForkInheritedOverridesFromMetadata(
     }
   }
 
-  const recipe = readSessionCreationCorrespondence(metadata)?.recipe;
   const profileId = recipe?.profileId ?? (isNonEmptyString(metadata?.profileId) ? metadata.profileId : undefined);
   return {
     spawn,

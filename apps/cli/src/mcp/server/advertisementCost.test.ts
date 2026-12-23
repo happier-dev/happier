@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import Ajv from 'ajv';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
+import { Client } from "@modelcontextprotocol/client";
 import { getVoiceActionFunctionTool } from '@happier-dev/protocol/voice/actions';
 import { resolveSessionNativeToolDescriptors } from '@/agent/tools/happierTools/resolveSessionNativeToolBridge';
 import { listVoiceActionBlockSpecs, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
@@ -18,6 +17,8 @@ const accountSettings = {
 };
 
 describe('Happier advertisement cost', () => {
+  // Pre-SDK2 measurement on the same catalog: agent 6,398 bytes; MCP 15,749 bytes.
+  // These already exceed the existing byte bounds, which remain unchanged here.
   it('keeps demoted Actions reachable through search, describe and execute, including explicit Account exposure', async () => {
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
       // Home session listing is the system boundary; admission and dispatch stay real.

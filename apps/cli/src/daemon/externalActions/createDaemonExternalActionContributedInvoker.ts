@@ -9,7 +9,7 @@ import { redactPluginInvocationResultData } from '@happier-dev/cli-common/plugin
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { classifyApprovalExecutionOriginCurrentness } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { restoreApprovalAutomaticContextV1 } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { projectTargetActionApprovalInvocationV1, StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { isApprovalPersonReviewedV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
@@ -17,10 +17,14 @@ import { createTargetActionApprovalDecision, buildTargetActionApprovalDecisionRe
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { ActionOperationCredentialUseV1Schema, projectActionFailureCauseV1, type ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { isAccountSettingsContentInvalidError } from '@/settings/accountSettings/accountSettingsRefreshError';
 import { readOriginalRequesterSessionCustodyId } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 import { acquireWorkflowApprovalRequester } from '../workflows/requesterCustody';
+import { projectAutomationInvocationCaller, withWorkflowStepAdmissionWitness,
+  type WorkflowApprovalReplayAdmission } from '../workflows/workflowActionAdmission';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
@@ -212,6 +216,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
       const approvalRequest = projectTargetApprovalRequest(approved);
       if (!approvalRequest) return targetActionReplayFailure('approval_invalid');
       let admittedWorkflowRequester: AdmittedWorkflowApprovalRequester | undefined;
+      let workflowAdmission: WorkflowApprovalReplayAdmission | undefined;
       const currentness = await classifyApprovalExecutionOriginCurrentness({
         check: async reportStale => {
           preparedSource = await prepareRequesterSource(origin, signal);
@@ -225,6 +230,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
             request: approvalRequest,
             reportStale,
             onWorkflowRequesterAdmitted: requester => { admittedWorkflowRequester = requester; },
+            onWorkflowStepAdmission: admission => { workflowAdmission = admission; },
             ...(signal ? { signal } : {}),
           })) return false;
           // Home verified the original switched leaf. Replay can now open its
@@ -285,9 +291,40 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
       }
       const installationIdentity = readInstallationIdentity();
       if (admittedWorkflowRequester && installationIdentity) {
-        workflowRequester = await acquireWorkflowApprovalRequester({ requester: admittedWorkflowRequester,
-          serverHttpBaseUrl: resolveServerHttpBaseUrl(), happyHomeDir: configuration.happyHomeDir,
-          installationId: installationIdentity.installationId, ...(signal ? { signal } : {}) });
+        // Acquisition precedes the execution claim, so a refusal here started no
+        // effect. Consent settles with the typed cause instead of staying approved,
+        // and the replay never continues without the admitted requester.
+        let refusal: ActionExecuteFailure | undefined;
+        try {
+          workflowRequester = await acquireWorkflowApprovalRequester({ requester: admittedWorkflowRequester,
+            serverHttpBaseUrl: resolveServerHttpBaseUrl(), happyHomeDir: configuration.happyHomeDir,
+            installationId: installationIdentity.installationId, ...(signal ? { signal } : {}) });
+          // Acquisition can observe cancellation and resolve null; that is not a refusal.
+          signal?.throwIfAborted();
+          if (!workflowRequester) {
+            refusal = { ok: false, errorCode: 'approval_requester_unavailable', error: APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 };
+          }
+        } catch (error) {
+          // A cancelled decision leaves the saved consent for its next replay.
+          if (signal?.aborted) throw error;
+          // Home could not answer, so nothing was refused: the consent stays approved for a retry.
+          const homeUnavailable = readRequesterHomeActionFailure(error);
+          if (homeUnavailable) return homeUnavailable;
+          const errorCode = readPluginActionError(error)?.code
+            ?? (isAccountSettingsContentInvalidError(error) ? 'ACCOUNT_SETTINGS_CONTENT_INVALID' : 'action_not_admitted');
+          refusal = { ok: false, errorCode, error: errorCode, failureCause: projectActionFailureCauseV1(error,
+            'external_action.approved_replay.requester', { allowUnknownErrorCode: false }) };
+        }
+        if (refusal) {
+          logger.warnLocalFile('[ExternalAction] Approved Workflow requester acquisition refused', {
+            code: refusal.errorCode, ...(refusal.failureCause ? { failureCause: refusal.failureCause } : {}) });
+          const executedAtMs = nextTimestamp(approved);
+          const failure = { ...refusal, effectAttempted: false };
+          const persistenceFailure = await persist({
+            ...approved, status: 'failed', updatedAtMs: executedAtMs, execution: { ...failure, executedAtMs },
+          }, { beforeExecution: true });
+          return persistenceFailure ?? failure;
+        }
       }
       const executionClaim: TargetActionApprovalRequestV1 = {
         ...approved,
@@ -408,8 +445,12 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
               actionId: 'action.invoke', input: { action, input: approved.input }, context: replayContext,
               ...(personReviewed ? { reviewAdmitted: true as const } : {}),
             });
-            const approvalContext = restoreApprovalAutomaticContextV1(approved, approved.qualifiedActionId,
+            const restored = restoreApprovalAutomaticContextV1(approved, approved.qualifiedActionId,
               replayContext, context?.actionAutomationPort);
+            const approvalContext = workflowAdmission ? withWorkflowStepAdmissionWitness({
+              ...restored, actionRequestId: origin.requestId,
+            }, workflowAdmission) : restored;
+            const caller = workflowAdmission?.caller ?? projectAutomationInvocationCaller(origin.caller);
             const observe = input.observePluginExecution;
             const decidingRequester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
             const replayRequester = readRequesterAccountActionContext(approvalContext.externalActionExecutionAuthorization);
@@ -448,6 +489,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
                 ...(observePluginExecution ? { observePluginExecution } : {}),
                 surface: requestedSurface,
                 invocationSurface: requestedSurface,
+                ...(caller ? { caller } : {}),
                 initiatingActionCaller: origin.caller,
                 ...(externalActionContext ? { externalActionContext } : {}),
                 ...(replayPlacement.defaultSessionId === undefined

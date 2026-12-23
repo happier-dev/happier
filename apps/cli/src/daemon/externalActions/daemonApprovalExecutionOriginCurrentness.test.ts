@@ -2,6 +2,8 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import axios from 'axios';
+import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import {
   API_TOKEN_FULL_GRANT_V1,
@@ -19,6 +21,9 @@ import {
   type ApprovalRequestV2,
 } from '@happier-dev/protocol';
 import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
+import { DiscussionCreateInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { projectApprovalExecutionForObservation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createActionAutomationHttpPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -49,6 +54,48 @@ const origin: ApprovalExecutionOriginV1 = {
 };
 
 describe('daemon approval execution-origin currentness', () => {
+  it('keeps ordinary Workflow Canvas approval on its original Account with both retry IDs omitted', async () => {
+    const actionId = DISCUSSION_CREATE_ACTION_ID_V1;
+    const runId = 'canvas-run';
+    const accountId = 'requester-account';
+    const machineId = 'shared-machine';
+    const input = DiscussionCreateInputV1Schema.parse({
+      title: 'Review the canvas',
+      anchor: { kind: 'canvas', canvas: {
+        ref: { serverId: 'home', artifactId: 'canvas-artifact' },
+        revision: { headerVersion: 1, bodyVersion: 2 },
+      } },
+      firstMessage: { content: { v: 1, parts: [{ t: 'text', text: 'Can we review this?' }] } },
+    });
+    const origin = ApprovalExecutionOriginV1Schema.parse(buildApprovalExecutionOriginV1({
+      actionId, input, targetSessionId: null,
+      context: { surface: 'agent', authority: 'account_automation', serverId: 'home', serverIdentityId: 'home',
+        runtimeAccountId: accountId, defaultSessionMachineId: machineId, actionRequestId: `${runId}/create/0`,
+        callerPermissionMode: 'default', actionCaller: { kind: 'workflowRun', runId,
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+    }));
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'system' }, actionId, actionArgs: input, summary: 'Create a Canvas Discussion',
+      executionOriginV1: origin, approval: { flow: 'deferred', result: 'required' } });
+    const check = (installedAccountId: string) => createDaemonApprovalExecutionOriginCurrentness({
+      accountId: installedAccountId, machineId, serverId: 'home',
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: 'home' }),
+      resolveTarget: async ({ target }) => target ?? null,
+      isAccountCurrent: async () => true,
+      listAccountApiTokens: async () => ({ tokens: [] }),
+      resolveCurrentSessionAgentSpawnPolicyV1: async () => SessionAgentSpawnPolicyV1Schema.parse({}),
+    });
+    const stale: string[] = [];
+    const publish = vi.fn();
+    const replay = { origin, request, onVerifiedCanvasDiscussionReplay: publish, reportStale: (reason: string) => stale.push(reason) };
+
+    expect(await check('installed-custodian-account')(replay)).toBe(false);
+    expect(stale).toEqual(['account_changed']);
+    const admitted = await check(accountId)(replay);
+    expect({ admitted, stale }).toEqual({ admitted: true, stale: ['account_changed'] });
+    expect(publish).not.toHaveBeenCalled();
+  });
+
   it('authenticates the retained publisher identity with the original signed plugin permission request', async () => {
     const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(47));
     const actionId = 'plugins.permissions.grants.request';
@@ -72,14 +119,23 @@ describe('daemon approval execution-origin currentness', () => {
         authorizationToken: authorization.token, actionId, input, target: signedTarget, privateKey: keys.secretKey }),
     } });
     if (!executionOrigin) throw new Error('Expected the signed plugin approval origin');
+    const verify = vi.fn(async (_args: object) => true);
     const currentness = createDaemonApprovalExecutionOriginCurrentness({
       accountId: 'account-1', machineId: target.machineId, serverId: 'profile',
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId: 'home-1' }),
       resolveTarget: async () => target, isAccountCurrent: async () => true, listAccountApiTokens: async () => ({ tokens: [] }),
       externalActionMachinePublicKey: keys.publicKey, isPluginInstalled: async () => true,
-      verifyExternalExecutionAuthorization: async () => true,
+      verifyExternalExecutionAuthorization: verify,
     });
     await expect(currentness({ origin: executionOrigin, actionInput: actionArgs })).resolves.toBe(true);
+    // Running work continues with its input and no stored Ask, so it is not a replay.
+    expect(verify.mock.lastCall?.[0]).not.toHaveProperty('approvedAskReplay');
+    // The same origin with its stored request is the replay of an Ask, which Home admits again.
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'system' }, actionId, actionArgs, summary: 'Request a permission', executionOriginV1: executionOrigin,
+      approval: { flow: 'deferred', result: 'required' } });
+    await expect(currentness({ origin: executionOrigin, request })).resolves.toBe(true);
+    expect(verify.mock.lastCall?.[0]).toHaveProperty('approvedAskReplay', true);
     await expect(currentness({ origin: { ...executionOrigin, pluginPermissionGrantCallerMaterializationV1: {
       ...materialization, materializationId: 'replacement-install',
     } }, actionInput: actionArgs })).resolves.toBe(false);
@@ -106,12 +162,14 @@ describe('daemon approval execution-origin currentness', () => {
     { source: 'controller', locallyTracked: false, homeCurrent: true, staleReason: null },
     { source: 'receiver', locallyTracked: true, homeCurrent: true, staleReason: null },
     { source: 'receiver', locallyTracked: false, homeCurrent: true, staleReason: 'session_changed' },
-    { source: 'controller', locallyTracked: false, homeCurrent: false, staleReason: 'credential_changed' },
+    { source: 'controller', locallyTracked: false, homeCurrent: false, staleReason: 'credential_changed', authorizationRefusal: 'effect_family' },
+    // A bare 403 names no refusal of Home's, so the person's approval stays usable.
+    { source: 'controller', locallyTracked: false, homeCurrent: false, staleReason: 'credential_changed', keepsApproval: true },
     { source: 'controller', locallyTracked: false, homeCurrent: false, staleReason: 'session_changed', authorizationRefusal: 'source_before_principal' },
     { source: 'controller', locallyTracked: false, homeCurrent: false, staleReason: 'session_changed', authorizationRefusal: 'source_after_principal' },
     { source: 'controller', locallyTracked: false, homeCurrent: false, staleReason: null, authorizationRefusal: 'authorization_token' },
   ])('replays an approved terminal list from $source (local=$locallyTracked, Home=$homeCurrent, refusal=$authorizationRefusal)', async ({
-    source, locallyTracked, homeCurrent, staleReason, authorizationRefusal,
+    source, locallyTracked, homeCurrent, staleReason, authorizationRefusal, keepsApproval,
   }) => {
     const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(91));
     const actionId = 'machines.terminal.list';
@@ -165,15 +223,19 @@ describe('daemon approval execution-origin currentness', () => {
       machineTerminalAction: terminalRead,
     });
     const decider = createActionExecutor({ ...shared,
-      approvalRequestApprovedReplay: async ({ artifactId, onReplayDispatched }) => {
+      approvalRequestApprovedReplay: async ({ artifactId, decision, context, onReplayDispatched }) => {
         onReplayDispatched?.();
+        // The App leaves a deferred Ask open and forwards the person's decision for the daemon to record.
+        if (decision) return executor.execute('approval.request.decide', { artifactId, decision }, context);
         return executor.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user' });
       },
     });
     // Home HTTP, Machine transport, live Session and terminal reads, and Artifact storage are boundaries.
-    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       expect(url).toBe(`https://home.example/v1/actions/${actionId}/execution-authorization/verify`);
       expect(body).toMatchObject({ binding: authorization.binding });
+      expect(config?.headers).toMatchObject({ [APPROVED_ASK_REPLAY_VERIFY_HEADER_V1]: '1' });
+      if (authorizationRefusal === 'effect_family') return { status: 403, data: { error: 'credential_scope_denied', authorizationRefusal } };
       if (authorizationRefusal) return { status: 401, data: { error: 'invalid_token', authorizationRefusal } };
       return { status: homeCurrent ? 200 : 403, data: homeCurrent ? { ok: true } : {} };
     });
@@ -184,6 +246,13 @@ describe('daemon approval execution-origin currentness', () => {
       if (staleReason || authorizationRefusal) {
         const failure = staleReason ? { errorCode: 'approval_stale', details: { reason: staleReason } }
           : { errorCode: 'invalid_token' };
+        if (keepsApproval) {
+          expect(result).toMatchObject({ ok: false, effectAttempted: false, ...failure });
+          expect(request).toMatchObject({ status: 'approved', actionArgs });
+          expect(request.execution).toBeUndefined();
+          expect(terminalRead).not.toHaveBeenCalled();
+          return;
+        }
         expect(request, JSON.stringify(result)).toMatchObject({ status: 'failed',
           execution: { ok: false, effectAttempted: false, ...failure } });
         expect(projectApprovalExecutionForObservation(request)).toMatchObject({
@@ -291,7 +360,8 @@ describe('daemon approval execution-origin currentness', () => {
     expect(publications).toEqual(kind === 'session' ? [caller.sessionId] : []);
     expect(approved).toEqual([expect.objectContaining({ actionArgs, executionOriginV1: executionOrigin,
       decision: expect.objectContaining({ authority: 'present_user', narrowedInput }) })]);
-    expect(request.actionArgs).toEqual(actionArgs);
+    // Settled history drops operands the Action declares no projection for (ddbce367980).
+    expect(request).toMatchObject({ status: 'executed', actionArgs: null });
   });
   it('rechecks signed ordinary Account approval without requiring descriptive PAT fields', async () => {
     const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
@@ -610,6 +680,7 @@ describe('daemon approval execution-origin currentness', () => {
     await expect(isCurrent({ origin: externalOrigin, request })).resolves.toBe(true);
     expect(verifyExternalExecutionAuthorization).toHaveBeenCalledWith({
       authorization,
+      approvedAskReplay: true,
       effectActionId: 'session.message.send',
       target: { kind: 'session', sessionId: 'session-1' },
     });
@@ -622,6 +693,35 @@ describe('daemon approval execution-origin currentness', () => {
       request: { ...request, actionArgs: { ...actionArgs, message: 'substituted' } },
     })).resolves.toBe(false);
     expect(verifyExternalExecutionAuthorization).toHaveBeenCalledTimes(1);
+
+    // Home refuses the marked verification because the requester lost the role it asked with: the stale result carries
+    // that typed cause. An untyped refusal carries none.
+    const refuse = (failure: ActionExecuteFailure & { errorCode: 'credential_scope_denied' | 'action_forbidden' }) => vi.fn(async () => {
+      throw new SignedHomeAuthorizationHttpError(403, failure, undefined);
+    });
+    const staleWith = async (verify: ReturnType<typeof refuse>) => {
+      const reports: Array<readonly [string, unknown]> = [];
+      const current = createDaemonApprovalExecutionOriginCurrentness({
+        accountId: 'account-1', machineId: 'machine-1', serverId: 'home-1', resolveCurrentMachineExecutionOriginContext,
+        resolveTarget, isAccountCurrent: async () => true, listAccountApiTokens, externalActionMachinePublicKey: keyPair.publicKey,
+        verifyExternalExecutionAuthorization: verify as never,
+      });
+      await expect(current({ origin: externalOrigin, request, reportStale: (reason: string, cause?: unknown) => { reports.push([reason, cause]); } }))
+        .resolves.toBe(false);
+      return reports;
+    };
+    const cause = { phase: 'home.authorization.signed_request', errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: 403 };
+    expect(await staleWith(refuse({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', failureCause: cause } as never)))
+      .toEqual([['credential_changed', cause]]);
+    // An untyped refusal is not a stale approval: it keeps its own failure and reports no cause.
+    const untyped = refuse({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' } as never);
+    const reports: unknown[] = [];
+    await expect(createDaemonApprovalExecutionOriginCurrentness({
+      accountId: 'account-1', machineId: 'machine-1', serverId: 'home-1', resolveCurrentMachineExecutionOriginContext,
+      resolveTarget, isAccountCurrent: async () => true, listAccountApiTokens, externalActionMachinePublicKey: keyPair.publicKey,
+      verifyExternalExecutionAuthorization: untyped as never,
+    })({ origin: externalOrigin, request, reportStale: (...args: unknown[]) => { reports.push(args); } })).rejects.toMatchObject({ errorCode: 'action_forbidden' });
+    expect(reports).toEqual([]);
   });
 
   it('keeps nested contributed PAT approval replay bound to its signed effect across a plugin update', async () => {
@@ -1065,24 +1165,11 @@ describe('daemon approval execution-origin currentness', () => {
     })).resolves.toBe(true);
     resolveCurrentSessionAgentSpawnPolicyV1.mockResolvedValueOnce({
       ...approvedPolicy,
-      machineReach: { kind: 'own_machine' },
-    });
-    await expect(isCurrent({
-      origin: { ...spawnOrigin, sessionAgentSpawnPolicyV1: approvedPolicy },
-    })).resolves.toBe(false);
-    resolveCurrentSessionAgentSpawnPolicyV1.mockResolvedValueOnce({
-      ...approvedPolicy,
       allowEnvironmentVariables: false,
     });
     await expect(isCurrent({
       origin: { ...spawnOrigin, sessionAgentSpawnPolicyV1: approvedPolicy },
     })).resolves.toBe(false);
-    resolveCurrentSessionAgentSpawnPolicyV1.mockResolvedValueOnce({
-      ...approvedPolicy,
-      machineReachByMachineId: { 'machine-1': { kind: 'own_machine' } },
-    });
-    await expect(isCurrent({
-      origin: { ...spawnOrigin, sessionAgentSpawnPolicyV1: approvedPolicy },
-    })).resolves.toBe(false);
+    // Which Machines the Agent may reach is Home's own rule, checked when the spawn arrives there (a406e279f0e).
   });
 });

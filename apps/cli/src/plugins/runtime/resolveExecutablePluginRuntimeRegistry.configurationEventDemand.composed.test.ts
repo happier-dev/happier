@@ -16,8 +16,15 @@ import {
     AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1,
     AutomationEventStoredDefinitionsReadHttpRequestV1Schema,
     AutomationEventStoredDefinitionsReadResultV1Schema,
+    AutomationEventTriggerDefinitionStoredPayloadV1Schema,
 } from '@happier-dev/protocol/automations/event';
 import { PluginCollectionPresenceRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionPresenceV1';
+import {
+    PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
+    PluginAvailabilityActionHttpPathsV1,
+    PluginAvailabilityCollectionWritersClaimActionInputV1Schema,
+    PluginAvailabilityCollectionWritersClaimBatchInputV1Schema,
+} from '@happier-dev/protocol/plugins/availability/actions';
 
 import * as persistence from '@/persistence';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -30,12 +37,22 @@ import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/regi
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import type { StablePluginConnectedAccountsOwner } from './invocation/services/connectedAccounts';
 import { createStablePluginEventsBroker } from './invocation/services/events';
 
-const pluginId = 'example.event-demand';
+// Source disclosure borrows the runtime's connected Account observation.
+vi.mock('socket.io-client', async original => ({
+    ...await original<typeof import('socket.io-client')>(),
+    io: () => createApiSessionSocketStub(),
+}));
+
+const defaultPluginId = 'example.event-demand';
+// Machine presence prepares its checkpointed catalog before starting the service.
+const machineServicesPluginId = 'happier.machine.services';
 const machineId = 'machine-event-demand';
-const credentials = { token: 'fixture.' + Buffer.from(JSON.stringify({ sub: 'event-demand-account' })).toString('base64url') + '.signature', encryption: null } as const;
+const accountId = 'event-demand-account';
+const credentials = { token: 'fixture.' + Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url') + '.signature', encryption: null } as const;
 const sourceConfigSchema = { type: 'object', additionalProperties: false } as const;
 type SourceRead = ReturnType<typeof AutomationEventStoredDefinitionsReadHttpRequestV1Schema.parse>;
 
@@ -44,6 +61,7 @@ function httpResponse<T>(data: T): AxiosResponse<T> {
 }
 
 function sourcePage(request: SourceRead, present: boolean) {
+    const { pluginId } = request.caller;
     const triggerId = AutomationTriggerIdSchema.parse('trigger-event-demand');
     const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631');
     const eventRef = { pluginId, localId: 'changed' };
@@ -59,8 +77,10 @@ function sourcePage(request: SourceRead, present: boolean) {
                 mode: 'plain',
                 binding: { v: 1, automationId: 'automation-event-demand', triggerId, triggerRevision: 1,
                     triggerKind: 'pluginEvent', eventRef, sourceSelectorId },
-                definition: { v: 1, sourceInstanceId: 'source-event-demand', sourceConfig: {},
-                    displayLabel: 'Event source', filter: null, maximumObservationAgeMs: null },
+                definition: AutomationEventTriggerDefinitionStoredPayloadV1Schema.parse({
+                    v: 1, sourceInstanceId: 'source-event-demand', sourceConfig: {},
+                    displayLabel: 'Event source', filter: null, maximumObservationAgeMs: null,
+                }),
             }),
         }] : [],
     });
@@ -76,6 +96,7 @@ function unusedConnectedAccounts(): StablePluginConnectedAccountsOwner {
 }
 
 async function createEventDemandFixture(params: Readonly<{
+    pluginId?: string;
     present(): boolean;
     published?(): boolean;
     beforeResponse?(request: SourceRead): Promise<void>;
@@ -91,16 +112,18 @@ async function createEventDemandFixture(params: Readonly<{
     actionCompletion?: boolean;
     actionCompletionPhase?: 'before';
 }>) {
+    const pluginId = params.pluginId ?? defaultPluginId;
     const observed = { activations: 0, starts: 0, sourcePages: [] as unknown[], errors: [] as unknown[],
         requests: [] as SourceRead[], queriedBeforePublication: false,
         activeBeforeConfiguration: false, sourceReadsBeforeConfiguration: 0 };
     const broker = params.broker ?? createStablePluginEventsBroker();
-    // Filesystem credentials and HTTP are the only substituted boundaries.
+    // Filesystem credentials, HTTP and the Account socket are the substituted boundaries.
     // Source custody, publisher signing, activation, services and adoption stay real.
     vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true, machineId });
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     vi.spyOn(axios, 'get').mockImplementation(async url => {
-        if (String(url).endsWith('/v1/account/profile')) return httpResponse({ id: 'account-event-demand' });
+        if (new URL(url).pathname === '/v2/changes') return httpResponse({ changes: [], nextCursor: 0 });
+        if (String(url).endsWith('/v1/account/profile')) return httpResponse({ id: accountId });
         if (String(url).endsWith('/v1/account/encryption/currentness')) return httpResponse({
             mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
             updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
@@ -126,7 +149,7 @@ async function createEventDemandFixture(params: Readonly<{
     });
     if (params.actionCompletion) {
         const rows = [{ automationId: 'action-completion', triggerId: 'after', triggerRevision: 1,
-            ownerAccountId: 'event-demand-account', workflowId: 'workflow', workflowRevision: 1,
+            ownerAccountId: accountId, workflowId: 'workflow', workflowRevision: 1,
             actionIds: ['deployments.deploy'], phase: params.actionCompletionPhase ?? 'after',
             subjectKind: 'environment', subjectKey: 'private-subject-key' }];
         vi.spyOn(axios, 'request').mockResolvedValue(httpResponse({ v: 1, rows }));
@@ -316,21 +339,27 @@ describe('configuration-driven Automation Event activation', () => {
                             const request = PluginCollectionPresenceRequestV1Schema.parse(JSON.parse(encoded));
                             return { status: 200, data: { collections: request.collections.map(ref => ({ ...ref, present: false })), changeCursor: 1 } };
                         }
-                        if (!url.endsWith('/collection-writers/claim')) throw new Error(`Unexpected declaration POST ${url}`);
-                        const request = JSON.parse(encoded);
-                        if (request.manifest.id === 'happier.channels') {
+                        const batch = url.endsWith(PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1);
+                        if (!batch && !url.endsWith(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim'])) {
+                            throw new Error(`Unexpected declaration POST ${url}`);
+                        }
+                        const claims = batch
+                            ? PluginAvailabilityCollectionWritersClaimBatchInputV1Schema.parse(JSON.parse(encoded)).claims
+                            : [PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(JSON.parse(encoded))];
+                        const results = claims.map(claim => ({ pluginId: 'manifest' in claim ? claim.manifest.id : claim.pluginId }));
+                        if (results.some(result => result.pluginId === 'happier.channels')) {
                             claimStarted = true;
                             await heldClaim;
                             settledClaim = true;
                         }
-                        return { status: 200, data: {} };
+                        return { status: 200, data: batch ? { results } : {} };
                     } },
             } });
         const owner = createDaemonPluginRuntimeOwner({
             happyHomeDir: fixture.happyHomeDir, reloadController: fixture.controller,
             staleCandidateCleanup: 'disabled', connectedAccounts: unusedConnectedAccounts(),
             availabilityReporter: { report: async inventory => {
-                expect(inventory.materializations.map(row => row.pluginId)).toContain(pluginId);
+                expect(inventory.materializations.map(row => row.pluginId)).toContain(defaultPluginId);
                 // Hold an overlapping reconnect report at its genuine network
                 // boundary, so initialize owns the first declaration claim.
                 if (++reports === 1) await heldEarlierReport;
@@ -378,7 +407,7 @@ describe('configuration-driven Automation Event activation', () => {
             expect(fixture.lease.durableRevision).toBe(inventory.revision);
             await owner.initialize();
             await vi.waitFor(() => expect(published).toBe(true));
-            expect(publications).toContainEqual(expect.arrayContaining([pluginId]));
+            expect(publications).toContainEqual(expect.arrayContaining([defaultPluginId]));
             expect(observed.queriedBeforePublication).toBe(false);
             expect(observed.requests).toHaveLength(1);
             expect(observed.requests[0]?.input).toEqual({ transport: { kind: 'checkpointedPull' }, pageSize: 1 });
@@ -399,7 +428,7 @@ describe('configuration-driven Automation Event activation', () => {
             await vi.waitFor(() => expect(observed.errors.length + observed.sourcePages.length).toBe(1));
             expect(observed.errors).toEqual([]);
             await vi.waitFor(() => expect(observed.sourcePages).toHaveLength(1));
-            expect(observed.sourcePages[0]).toMatchObject({ kind: 'page', definitions: [{ eventRef: { pluginId, localId: 'changed' } }] });
+            expect(observed.sourcePages[0]).toMatchObject({ kind: 'page', definitions: [{ eventRef: { pluginId: defaultPluginId, localId: 'changed' } }] });
         } finally { await fixture.dispose(); }
     });
 
@@ -499,7 +528,7 @@ describe('configuration-driven Automation Event activation', () => {
         let reportPreparation!: () => void;
         const preparationStarted = new Promise<void>(resolve => { reportPreparation = resolve; });
         const blocked = new Promise<void>(resolve => { releasePreparation = resolve; });
-        const { fixture, observed } = await createEventDemandFixture({ present: () => true,
+        const { fixture, observed } = await createEventDemandFixture({ pluginId: machineServicesPluginId, present: () => true,
             deferConfiguredActivation: true, beforeResponse: async () => {
                 if (++reads !== 2) return;
                 reportPreparation();
@@ -512,7 +541,8 @@ describe('configuration-driven Automation Event activation', () => {
             await preparationStarted;
             expect(observed.activations).toBe(1);
             expect(observed.starts).toBe(0);
-            fixture.registry.retireLiveSubscriptionConsumers!();
+            fixture.registry.fencePluginConsumers!([machineServicesPluginId]);
+            fixture.registry.retireLiveSubscriptionConsumers!([machineServicesPluginId]);
             releasePreparation();
             await settled;
             await new Promise<void>(resolve => setImmediate(resolve));
@@ -541,7 +571,8 @@ describe('configuration-driven Automation Event activation', () => {
             await activationStarted;
             expect(observed.activations).toBe(1);
             expect(observed.starts).toBe(0);
-            fixture.registry.retireLiveSubscriptionConsumers!();
+            fixture.registry.fencePluginConsumers!([defaultPluginId]);
+            fixture.registry.retireLiveSubscriptionConsumers!([defaultPluginId]);
             releaseActivation();
             await settled;
             await new Promise<void>(resolve => setImmediate(resolve));
@@ -556,7 +587,7 @@ describe('configuration-driven Automation Event activation', () => {
 
     it('recovers a failed preparation read through the same adopted source owner before disclosure', async () => {
         let reads = 0;
-        const { fixture, observed } = await createEventDemandFixture({ present: () => true,
+        const { fixture, observed } = await createEventDemandFixture({ pluginId: machineServicesPluginId, present: () => true,
             beforeResponse: async () => {
                 if (++reads === 2) throw new Error('source_preparation_transport_unavailable');
             } });
@@ -566,7 +597,7 @@ describe('configuration-driven Automation Event activation', () => {
             expect(observed.activations).toBe(1);
             expect(observed.starts).toBe(1);
             expect(reads).toBeGreaterThanOrEqual(3);
-            expect(observed.sourcePages[0]).toMatchObject({ kind: 'page', definitions: [{ eventRef: { pluginId, localId: 'changed' } }] });
+            expect(observed.sourcePages[0]).toMatchObject({ kind: 'page', definitions: [{ eventRef: { pluginId: machineServicesPluginId, localId: 'changed' } }] });
         } finally { await fixture.dispose(); }
     });
 

@@ -1,3 +1,4 @@
+import { SCM_REVIEW_LIMITS } from '@/scm/review/scmReviewLimits';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import * as React from 'react';
 import { View, Platform } from 'react-native';
@@ -83,13 +84,10 @@ export function SessionCommitDetailsView(props: SessionCommitDetailsViewProps) {
 
     const wrapLines = useSetting('wrapLinesInDiffs');
     const showLineNumbers = useSetting('showLineNumbers');
-    const scmReviewMaxFilesSetting = useSetting('scmReviewMaxFiles');
-    const scmReviewMaxChangedLinesSetting = useSetting('scmReviewMaxChangedLines');
 
     const diffBlocks = React.useMemo(() => buildDiffBlocks({ unified_diff: diff }), [diff]);
     const diffFiles = React.useMemo(() => buildDiffFileEntries(diffBlocks), [diffBlocks]);
-    const maxFiles = typeof scmReviewMaxFilesSetting === 'number' && Number.isFinite(scmReviewMaxFilesSetting) ? scmReviewMaxFilesSetting : 25;
-    const maxChangedLines = typeof scmReviewMaxChangedLinesSetting === 'number' && Number.isFinite(scmReviewMaxChangedLinesSetting) ? scmReviewMaxChangedLinesSetting : 2000;
+    const { maxFiles, maxChangedLines } = SCM_REVIEW_LIMITS;
     const totalChangedLines = React.useMemo(() => {
         let total = 0;
         for (const file of diffFiles) {

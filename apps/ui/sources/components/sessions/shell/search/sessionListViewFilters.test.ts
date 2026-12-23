@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { matchSessionListRowLocalFilter } from '@/sync/domains/session/listing/sessionListWorkFilter';
+
 import {
     buildQualifiedAudienceSelectionKey,
     buildSessionListFilterQueryHomes,
@@ -50,6 +53,19 @@ describe('sessionListViewFilters', () => {
             startedBy: ['you', 'triggers', 'agents'],
         });
         expect(myWork.startedBy).toEqual(['you']);
+    });
+
+    it('shows a Team Session started by another Account until the viewer narrows to You', () => {
+        const team = { serverId: 'home-a', teamId: 'team-a' };
+        const { defaults } = resolveSessionListViewContextDefaults({ kind: 'team', team }, ['home-a'], 'persisted');
+        const sharedRow = createSessionListRenderableSessionFixture({
+            ownerAccountId: 'publisher',
+            origin: { kind: 'none' },
+        });
+        const facts = { nowMs: 1, viewerAccountId: 'viewer', storageKind: 'persisted' as const };
+
+        expect(matchSessionListRowLocalFilter(sharedRow, team.serverId, defaults, facts)).toBe('match');
+        expect(matchSessionListRowLocalFilter(sharedRow, team.serverId, { ...defaults, startedBy: ['you'] }, facts)).toBe('miss');
     });
 
     it.each([{ show: ['runs'] as const }, { show: [] as const }])('keeps saved membership Session candidates available before the Kinds projection ($show)', ({ show }) => {
@@ -141,7 +157,7 @@ describe('sessionListViewFilters', () => {
         expect(resolved.contextKey).not.toBe('global');
         expect(resolved.defaults).toEqual({
             show: ['sessions', 'runs'],
-            startedBy: ['you'],
+            startedBy: ['you', 'triggers', 'agents'],
             scope: 'all_accessible',
             attention: 'any',
             homeServerIds: ['home-b'],

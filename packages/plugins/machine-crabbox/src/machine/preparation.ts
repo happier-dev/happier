@@ -1,13 +1,12 @@
 import { isSuccessfulProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { readManagedDependencyExecutable } from '@happier-dev/plugin-sdk/managed-services';
 import { buildMachineProvisionerPreparationInstallScript } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { Buffer } from 'node:buffer';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { createHappierTempDir, removeHappierTempDirAsync, canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
-import { defineProtocolObject, defineProtocolString, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
+import { decodeBase64, defineProtocolObject, defineProtocolString, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineProvisionerPreparationSchemas,
   projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { CrabboxLaunchV1Schema, type CrabboxLaunchV1 } from './schemas.js';
@@ -33,7 +32,9 @@ const providerIdentity = `${contributionRef.pluginId}/${contributionRef.localId}
 const operationLabel = 'happier.prepared-operation';
 const providerLabel = 'happier.prepared-provider';
 const reference = (value: Operation) => ({ contributionRef, schemaVersion: 1, value });
-const name = (operation: Operation) => `happier-crabbox-prepared-${Buffer.from(operation.operationId).toString('hex')}:latest`;
+const utf8Encoder = new TextEncoder();
+const encodeHex = (value: string) => Array.from(utf8Encoder.encode(value), byte => byte.toString(16).padStart(2, '0')).join('');
+const name = (operation: Operation) => `happier-crabbox-prepared-${encodeHex(operation.operationId)}:latest`;
 const supported = (launch: CrabboxLaunchV1) => launch.backendId === 'local-container' && launch.transport === 'direct';
 export function crabboxPreparationGuest() {
   return process.arch === 'x64' || process.arch === 'arm64'
@@ -122,7 +123,7 @@ export function createCrabboxPreparation(context: PluginInvocationContext) {
         }
         const parentDirs = new Set(staged.map(({ target }) => dirname(target)));
         await Promise.all([...parentDirs].map((parent) => mkdir(parent, { recursive: true })));
-        await Promise.all(staged.map(({ file, target }) => writeFile(target, Buffer.from(file.contentsBase64, 'base64'))));
+        await Promise.all(staged.map(({ file, target }) => writeFile(target, decodeBase64(file.contentsBase64))));
         const copies = staged.map(({ file }) => 'COPY ' + JSON.stringify([file.path, '/tmp/happier-build/' + file.path]));
         const command = ['sh', '-c', 'set -e\nmkdir -p /tmp/happier-build\n'
           + buildMachineProvisionerPreparationInstallScript({ cli: input.cli, stageDirectory: '/tmp/happier-build',
@@ -133,7 +134,7 @@ export function createCrabboxPreparation(context: PluginInvocationContext) {
         const platform = guest.target.arch === 'x64' ? 'amd64' : 'arm64';
         const dockerfile = [`FROM --platform=linux/${platform} ${operation.launch.nativeImageId}`, 'USER root', ...copies, `RUN ${JSON.stringify(command)}`].join('\n') + '\n';
         const built = await run(operation, ['build', '--force-rm', '--tag', name(operation), '--label', `${operationLabel}=${id}`,
-          '--label', `${providerLabel}=${providerIdentity}`, '--file', '-', directory], Buffer.from(dockerfile));
+          '--label', `${providerLabel}=${providerIdentity}`, '--file', '-', directory], utf8Encoder.encode(dockerfile));
         if (!isSuccessfulProcessResult(built)) return unknown(operation, 'native_build_failed');
         const observed = await inspectNative(operation);
         return observed.kind === 'ready' || observed.kind === 'unknown' ? observed : unknown(operation, 'native_build_unconfirmed');

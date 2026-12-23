@@ -1,13 +1,17 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Text } from 'react-native';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { serveAccountHomes, installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { encodeBase64 } from '@/encryption/base64';
+import { subscribeAccountSettingsPersistenceMutations } from '@/sync/domains/state/accountSettingsPersistenceSubscriptions';
 import { storage } from '@/sync/domains/state/storageStore';
+import { useSetting } from '@/sync/store/settingsReadHooks';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -78,6 +82,16 @@ describe('SettingsHistorySection Action composition', () => {
         await vi.waitFor(() => expect(storage.getState().settings.preferredLanguage).toBe('de'));
         expect(home.httpRequests.filter(row => row.path === '/v2/account/settings' && row.method === 'POST')).toHaveLength(1);
         await vi.waitFor(() => expect(home.requests.filter(row => row.path === '/v2/account/settings/history').length).toBeGreaterThan(1));
+
+        const historyReads = home.httpRequests.filter(row => row.path === '/v2/account/settings/history').length;
+        await view.pressByTestIdAsync('settings-account-history-restore-3');
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenLastCalledWith(
+            t('settingsAccount.history.restoredTitle'), t('settingsAccount.history.unchangedBody'),
+        ));
+        await vi.waitFor(() => expect(view.findByType(RoundButton).props.disabled).toBe(false));
+        expect(home.httpRequests.filter(row => row.path === '/v2/account/settings/history/3')).toHaveLength(2);
+        expect(home.httpRequests.filter(row => row.path === '/v2/account/settings' && row.method === 'POST')).toHaveLength(1);
+        expect(home.httpRequests.filter(row => row.path === '/v2/account/settings/history')).toHaveLength(historyReads);
     });
 
     it('leaves Settings untouched when the Action confirmation is declined', async () => {
@@ -86,8 +100,50 @@ describe('SettingsHistorySection Action composition', () => {
         await vi.waitFor(() => expect(view.findByTestId('settings-account-history-restore-3')).not.toBeNull());
         await view.pressByTestIdAsync('settings-account-history-restore-3');
         await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
+        await vi.waitFor(() => expect(view.findByType(RoundButton).props.disabled).toBe(false));
+        expect(home.httpRequests.filter(row => row.path === '/v2/account/settings/history')).toHaveLength(1);
         expect(home.requests.some(row => row.path === '/v2/account/settings/history/3')).toBe(false);
         expect(home.httpRequests.some(row => row.path === '/v2/account/settings' && row.method === 'POST')).toBe(false);
+    });
+
+    it('publishes and commits only for the observed preference during Settings restore', async () => {
+        const view = await open();
+        await vi.waitFor(() => {
+            expect(view.findByTestId('settings-account-history-restore-3')).not.toBeNull();
+            expect(storage.getState().settingsVersion).not.toBeNull();
+        });
+        const { settingsScope, settings, settingsVersion } = storage.getState();
+        if (!settingsScope || settingsVersion === null) throw new Error('Expected hydrated Account Settings');
+        expect(settings.preferredLanguage).not.toBe('de');
+
+        function LanguagePreference() {
+            return <Text>{useSetting('preferredLanguage') ?? ''}</Text>;
+        }
+        let commits = 0;
+        let publications = 0;
+        const preference = await renderScreen(<React.Profiler id="preferredLanguage" onRender={() => { commits += 1; }}>
+            <LanguagePreference />
+        </React.Profiler>);
+        const unsubscribe = subscribeAccountSettingsPersistenceMutations(() => { publications += 1; },
+            { scope: settingsScope, keys: ['preferredLanguage'] });
+        try {
+            commits = 0;
+            const showLineNumbers = !settings.showLineNumbers;
+            const version = settingsVersion + 1;
+            home.replaceAccountSettings('a', { settings: { showLineNumbers }, version });
+            await act(async () => {
+                storage.getState().applySettingsForScope(settingsScope, { ...settings, showLineNumbers }, version);
+            });
+            expect(storage.getState().settings.showLineNumbers).toBe(showLineNumbers);
+            expect({ publications, commits }).toEqual({ publications: 0, commits: 0 });
+
+            await view.pressByTestIdAsync('settings-account-history-restore-3');
+            await vi.waitFor(() => expect(preference.getTextContent()).toBe('de'));
+            expect({ publications, commits }).toEqual({ publications: 1, commits: 1 });
+        } finally {
+            unsubscribe();
+            await preference.unmount();
+        }
     });
 
     it('shows the existing encryption refusal for a Plain snapshot while Account keys are active', async () => {

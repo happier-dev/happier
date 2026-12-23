@@ -18,6 +18,7 @@ import type { OwnServerSecretLaunchAdmissionRequest } from '@/deployments/target
 import { openMachineSecretGrant, sealMachineSecretGrant } from './machineSecretGrant';
 import { prepareEnvironmentSecretBindingsForLaunch } from './prepareEnvironmentSecretBindingsForLaunch';
 import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploymentChildRequesterHarness';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { readDeploymentAuthorizationFailure } from '../deploymentAuthorizationFailure';
 import { projectDeploymentFailure } from '../deploymentFailure';
@@ -257,6 +258,7 @@ describe('installed Environment secret launch reader', () => {
             execute: async (_input, context) => {
                 const child = readHostAdmittedReviewedChildV1(context);
                 if (!child?.deploymentNativeAdmission) throw new Error('Expected the real issuer Domain native projection');
+                vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) });
                 vi.spyOn(axios, 'request').mockImplementation(async config => {
                     if (!config.url?.endsWith('/secret-launch-admission')) {
                         const { proof, ...body } = MachineConnectorSecretGrantInputV1Schema.parse(config.data);
@@ -500,6 +502,7 @@ describe('installed Environment secret launch reader', () => {
             machineId, installationId, grantRef: machineSecretGrantSubjectKey({ machineId, installationId, ...rest }) }));
         const acknowledged: typeof grants = [];
         let failSibling = false;
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) });
         const boundary = vi.spyOn(axios, 'request').mockImplementation(async config => {
             if (config.url?.endsWith('/secret-launch-admission')) {
                 return { status: 200, data: { ok: true, grants: [], domainAdmission } };

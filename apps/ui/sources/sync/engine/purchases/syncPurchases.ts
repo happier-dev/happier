@@ -3,7 +3,7 @@ import { readPlanStoreProductId, type AccountPlanResponseV1, type NativePlanStor
 
 import { config } from '@/config';
 import type { RevenueCatInterface } from '@/sync/domains/purchases';
-import type { PlayOfferSelection } from '@/sync/domains/purchases/types';
+import type { CustomerInfo, PlayOfferSelection, StorePriceChanged } from '@/sync/domains/purchases/types';
 
 type PurchaseScope = Readonly<{ appUserId: string; shouldContinue?: () => boolean }>;
 let configuredUser: string | null = null;
@@ -69,16 +69,19 @@ export async function purchaseProduct(params: PurchaseScope & {
     productId?: string;
     offeringId?: string;
     playOffer?: PlayOfferSelection;
-}): Promise<{ success: boolean; error?: string }> {
-    const { offeringId, productId, playOffer, shouldContinue } = params;
+    expectedStorePrice?: string;
+}): Promise<{ success: true } | { success: false; priceChanged?: StorePriceChanged }> {
+    const { offeringId, productId, playOffer, shouldContinue, expectedStorePrice } = params;
     if (!offeringId && !productId) return { success: false };
     try {
         const purchased = await runStoreOperation(params, (sdk) => {
-            if (playOffer) return productId ? sdk.purchasePlayOffer(productId, playOffer, shouldContinue) : Promise.resolve(null);
-            if (offeringId) return sdk.purchasePackage(offeringId, productId, shouldContinue);
-            return productId ? sdk.purchaseStoreProduct(productId, shouldContinue) : Promise.resolve(null);
+            if (playOffer) return productId ? sdk.purchasePlayOffer(productId, playOffer, shouldContinue, expectedStorePrice) : Promise.resolve(null);
+            if (offeringId) return sdk.purchasePackage(offeringId, productId, shouldContinue, expectedStorePrice);
+            return productId ? sdk.purchaseStoreProduct(productId, shouldContinue, expectedStorePrice) : Promise.resolve(null);
         });
-        return { success: purchased !== null && shouldContinue?.() !== false };
+        if (purchased === null || shouldContinue?.() === false) return { success: false };
+        if ('kind' in purchased) return { success: false, priceChanged: purchased };
+        return { success: true };
     } catch {
         return { success: false };
     }
@@ -89,10 +92,15 @@ export async function readSupporterStorePackages(scope: PurchaseScope, offeringI
     return scope.shouldContinue?.() === false ? [] : offerings?.all[offeringId]?.availablePackages ?? [];
 }
 
-export async function restorePurchases(scope: PurchaseScope): Promise<boolean> {
+export async function readPlanStorePrice(scope: PurchaseScope, selection: Readonly<{ offeringId?: string; productId?: string }>): Promise<string | null> {
+    const product = await runStoreOperation(scope, sdk => sdk.readPlanProduct(selection));
+    return scope.shouldContinue?.() === false ? null : product?.priceString || null;
+}
+
+export async function restorePurchases(scope: PurchaseScope): Promise<CustomerInfo | null> {
     try {
         const customerInfo = await runStoreOperation(scope, (sdk) => sdk.restore());
-        return customerInfo !== null && scope.shouldContinue?.() !== false;
+        return scope.shouldContinue?.() === false ? null : customerInfo;
     } catch {
         // Native errors may carry an App User ID. Keep the bearer out of Action diagnostics.
         throw new Error('Store restore failed');

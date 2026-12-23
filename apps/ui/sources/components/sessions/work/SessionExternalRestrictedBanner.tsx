@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { isExternalRestrictedApprovalProfileIdV1, resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { readSessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { ApprovalProfileAction, type ApprovalProfileActionRequest } from '@/components/approvals/ApprovalProfileAction';
 import { WarningActionBanner, type WarningActionBannerProps } from '@/components/sessions/shell/view/WarningActionBanner';
@@ -36,8 +37,8 @@ function areSessionExternalRestrictedBannerPropsEqual(
     ) {
         return false;
     }
-    const prevApprovalProfileId = readSessionOwnerMetadataView(prev.session)?.approvalProfileId ?? null;
-    const nextApprovalProfileId = readSessionOwnerMetadataView(next.session)?.approvalProfileId ?? null;
+    const prevApprovalProfileId = readSessionOwnerMetadataView(prev.session)?.approvalProfileId;
+    const nextApprovalProfileId = readSessionOwnerMetadataView(next.session)?.approvalProfileId;
     if (prevApprovalProfileId !== nextApprovalProfileId) {
         return false;
     }
@@ -53,36 +54,45 @@ export const SessionExternalRestrictedBanner = React.memo(function SessionExtern
     props: SessionExternalRestrictedBannerProps,
 ): React.ReactElement | null {
     const metadata = readSessionOwnerMetadataView(props.session);
-    const approvalProfileId = metadata === null ? null : resolveSessionApprovalProfileReferenceV1(metadata);
+    const hasExplicitStoredChoice = metadata?.approvalProfileId !== undefined;
     const canManage = isSessionAccessOwner(props.session.access, props.session.accessLevel);
     const source = useOptionalSessionTranscriptSource();
     const useInitialUserMessage = source?.useInitialUserMessage ?? useNoInitialUserMessage;
-    const initialInput = useInitialUserMessage(approvalProfileId !== null || !canManage);
-    const externalSource = React.useMemo(() => readExternalSessionInputProvenance(initialInput?.meta), [initialInput?.meta]);
+    const useCurrentTurnUserMessage = source?.useCurrentTurnUserMessage ?? useNoInitialUserMessage;
+    const initialInput = useInitialUserMessage(metadata?.approvalProfileId != null || !canManage);
+    const turnInput = useCurrentTurnUserMessage(!canManage || (metadata !== null && metadata.approvalProfileId !== null));
+    const activeExternalSource = React.useMemo(() => readExternalSessionInputProvenance(turnInput?.meta), [turnInput?.meta]);
+    const initialExternalSource = React.useMemo(() => readExternalSessionInputProvenance(initialInput?.meta), [initialInput?.meta]);
+    const externalSource = activeExternalSource ?? initialExternalSource;
+    const causalAuthority = React.useMemo(() => readSessionInputCausalPermissionAuthorityV1(turnInput?.meta, 'stored'), [turnInput?.meta]);
+    const approvalProfileId = metadata === null ? null : resolveSessionApprovalProfileReferenceV1(metadata, causalAuthority);
     const isBuiltInRestricted = isExternalRestrictedApprovalProfileIdV1(approvalProfileId);
-    const showProfileNotice = approvalProfileId !== null && (isBuiltInRestricted || externalSource !== null);
+    const showProfileNotice = approvalProfileId !== null
+        && (isBuiltInRestricted || externalSource !== null || causalAuthority?.sourceAuthority != null);
 
-    const [trustedUndoProfileId, setTrustedUndoProfileId] = React.useState<string | null>(null);
+    const [trustedUndoProfileId, setTrustedUndoProfileId] = React.useState<string | null | undefined>(undefined);
 
     // Reset local undo state when switching to a different Session.
     const sessionKey = `${props.serverId}:${props.session.id}`;
     const lastSessionKeyRef = React.useRef(sessionKey);
     if (lastSessionKeyRef.current !== sessionKey) {
         lastSessionKeyRef.current = sessionKey;
-        if (trustedUndoProfileId !== null) setTrustedUndoProfileId(null);
+        if (trustedUndoProfileId !== undefined) setTrustedUndoProfileId(undefined);
     }
 
     const Frame = props.frame;
-    const title = externalSource
-        ? t('session.externalRestricted.bannerTitle', { source: externalSource.sourceLabel ?? t('session.externalRestricted.defaultSource') })
-        : t('workflows.triggers.guided.profile.title');
+    const title = activeExternalSource
+        ? activeExternalSource.sourceLabel ?? t('workflows.triggers.guided.profile.title')
+        : initialExternalSource
+            ? t('session.externalRestricted.bannerTitle', { source: initialExternalSource.sourceLabel ?? t('session.externalRestricted.defaultSource') })
+            : t('workflows.triggers.guided.profile.title');
     if (!canManage) {
         if (!externalSource && !isBuiltInRestricted) return null;
         const explanation = <WarningActionBanner testID="session-external-restricted-viewer" tone="neutral"
             iconName="webhooks-logo" title={title} body={t('session.externalRestricted.viewerBody')} />;
         return Frame ? <Frame>{explanation}</Frame> : explanation;
     }
-    if (!showProfileNotice && (approvalProfileId !== null || trustedUndoProfileId === null)) return null;
+    if (!showProfileNotice && (approvalProfileId !== null || trustedUndoProfileId === undefined)) return null;
 
     const content = (
         <SessionExternalRestrictedBannerContent
@@ -90,6 +100,7 @@ export const SessionExternalRestrictedBanner = React.memo(function SessionExtern
             metadataVersion={props.session.metadataVersion}
             serverId={props.serverId}
             approvalProfileId={approvalProfileId}
+            hasExplicitStoredChoice={hasExplicitStoredChoice}
             profileNoticeTitle={showProfileNotice ? title : null}
             isBuiltInRestricted={isBuiltInRestricted}
             trustedUndoProfileId={trustedUndoProfileId}
@@ -106,14 +117,16 @@ type SessionExternalRestrictedBannerContentProps = Readonly<{
     approvalProfileId: string | null;
     profileNoticeTitle: string | null;
     isBuiltInRestricted: boolean;
-    trustedUndoProfileId: string | null;
-    onTrustedUndoProfileIdChange: (profileId: string | null) => void;
+    hasExplicitStoredChoice: boolean;
+    trustedUndoProfileId: string | null | undefined;
+    onTrustedUndoProfileIdChange: (profileId: string | null | undefined) => void;
 }>;
 
 const SessionExternalRestrictedBannerContent = React.memo(function SessionExternalRestrictedBannerContent(
     props: SessionExternalRestrictedBannerContentProps,
 ): React.ReactElement {
-    const { sessionId, metadataVersion, serverId, approvalProfileId, profileNoticeTitle, isBuiltInRestricted, trustedUndoProfileId } = props;
+    const { sessionId, metadataVersion, serverId, approvalProfileId, hasExplicitStoredChoice,
+        profileNoticeTitle, isBuiltInRestricted, trustedUndoProfileId } = props;
     const [pending, setPending] = React.useState<ApprovalProfileActionRequest | null>(null);
     const [issue, setIssue] = React.useState<
         | Readonly<{ kind: 'conflict'; nextProfileId: string | null }>
@@ -149,7 +162,8 @@ const SessionExternalRestrictedBannerContent = React.memo(function SessionExtern
                         approvalProfileId: nextProfileId,
                     });
                     if (result.ok) {
-                        props.onTrustedUndoProfileIdChange(nextProfileId === null ? approvalProfileId : null);
+                        const undoProfileId = hasExplicitStoredChoice ? approvalProfileId : null;
+                        props.onTrustedUndoProfileIdChange(nextProfileId === null ? undoProfileId : undefined);
                     } else if (isStaleSessionIntent(result)) {
                         setIssue({ kind: 'conflict', nextProfileId });
                     } else {

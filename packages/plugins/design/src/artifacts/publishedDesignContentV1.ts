@@ -1,7 +1,7 @@
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, type RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, type RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { z } from 'zod/v4';
 
 import { designTreeHasBlockProvenance, stripDesignTreeBlockProvenance } from './designMarkup.js';
@@ -33,6 +33,7 @@ function invalidSnapshot(): never {
 
 export function openPinnedStoreDesign(
     result: unknown, kind: 'designTemplate' | 'designSystem', source: z.infer<typeof RegistryItemPointerV1Schema>,
+    options: Readonly<{ includeAssets?: boolean }> = {},
 ) {
     const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[REGISTRY_ITEMS_READ_ACTION_ID_V1].parse(result);
     const { payload } = item;
@@ -41,7 +42,7 @@ export function openPinnedStoreDesign(
         throw new PluginError({ code: 'design_content_unavailable', message: 'The pinned Store Design is unavailable.' });
     }
     const bytes = decodeBase64(payload.contentBase64);
-    return { ...openPublishedDesignContentV1(kind, bytes, true), bytes, title: item.summary.title };
+    return { ...openPublishedDesignContentV1(kind, bytes, options.includeAssets !== false), bytes, title: item.summary.title };
 }
 
 /** Admit selected Store bytes using the Design Artifact content owners. */
@@ -71,13 +72,11 @@ export function openPublishedDesignContentV1(kind: 'designTemplate' | 'designSys
 }
 
 /**
- * Selected Store bytes as the shared read-only viewer reads them: the exact snapshot text, and for a Template the
- * frozen `design_preview.v1` Artifact the Design preview viewer opens. A System has no viewer, so only its text.
+ * Selected Store bytes as the shared read-only viewers read them, alongside the exact public snapshot text.
  */
 export function openPublishedDesignPreviewV1(kind: 'designTemplate' | 'designSystem', bytes: Uint8Array) {
     const { snapshot, media } = openPublishedDesignContentV1(kind, bytes, false);
-    if (kind === 'designSystem') return { snapshot, preview: null };
-    const header = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 };
+    const header = { kind: kind === 'designSystem' ? DESIGN_SYSTEM_ARTIFACT_KIND_V1 : DESIGN_PREVIEW_ARTIFACT_KIND_V1 };
     return {
         snapshot,
         preview: media ? { header, body: { mime: DESIGN_PACKAGE_MIME_V1 }, bytes } : { header, body: snapshot, bytes: undefined },
@@ -147,4 +146,37 @@ export function compileDesignWorkPreviewHtmlV1(work: DesignWorkV1, media?: Desig
         assets: media?.assets,
         fontFaces: media?.fontFaces,
     });
+}
+
+function frozenDesignGalleryScenes(bytes: Uint8Array) {
+    const { content, media } = openPublishedDesignContentV1('designTemplate', bytes, true);
+    if (content.kind !== DESIGN_WORK_ARTIFACT_KIND_V1) invalidSnapshot();
+    return content.roots.flatMap(id => frameIdsUnder(content, id)).map(frameId => {
+        const frame = content.frames[frameId];
+        if (!frame) invalidSnapshot();
+        const scene = resolveDesignRenderScene(content, { frameId, frameRevision: frame.frameRevision });
+        if (!scene.ok) invalidSnapshot();
+        return {
+            frame: scene.frame, viewport: scene.viewport, tokens: scene.tokens ?? {},
+            assets: media?.assets, fontFaces: media?.fontFaces,
+        };
+    });
+}
+
+/** Rasterize the public snapshot in Work order using the existing Design renderer. */
+export async function renderPublishedDesignGalleryV1(document: Document, bytes: Uint8Array, signal: AbortSignal) {
+    const { rasterizeMountedDesignFrame } = await import('../render/mountedDesignRender.js');
+    const images: Uint8Array[] = [];
+    for (const scene of frozenDesignGalleryScenes(bytes)) {
+        signal.throwIfAborted();
+        const png = await rasterizeMountedDesignFrame(document, scene, { scale: 1, mime: 'image/png', signal });
+        images.push(new Uint8Array(await png.arrayBuffer()));
+    }
+    return images;
+}
+
+/** Supply the same raster operations to the isolated document used on native. */
+export async function compilePublishedDesignGalleryV1(bytes: Uint8Array) {
+    const { compileDesignRasterExpression } = await import('../render/mountedDesignRender.js');
+    return frozenDesignGalleryScenes(bytes).map(compileDesignRasterExpression);
 }

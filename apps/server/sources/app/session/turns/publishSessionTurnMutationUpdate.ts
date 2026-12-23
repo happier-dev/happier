@@ -32,6 +32,7 @@ export async function publishSessionTurnMutationUpdate(params: {
             const projection = projectSessionTranscriptPublicationRealtimeProjection(
                 {
                     latestTurnId: params.result.latestTurnId,
+                    ...(params.result.latestTurnAuthorityInput ? { latestTurnAuthorityInput: params.result.latestTurnAuthorityInput } : {}),
                     latestTurnStatus: params.result.latestTurnStatus,
                     latestTurnStatusObservedAt: params.result.latestTurnStatusObservedAt,
                     lastRuntimeIssue: params.result.lastRuntimeIssue,

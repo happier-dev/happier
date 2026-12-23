@@ -1,4 +1,16 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import {
+  SessionHistoryAccessV1Schema,
+  TeamRoleV1Schema,
+  type SessionHistoryAccessV1,
+  type TeamRoleV1,
+} from './teamRolesV1.js';
+export {
+  SessionHistoryAccessV1Schema,
+  TeamRoleV1Schema,
+  type SessionHistoryAccessV1,
+  type TeamRoleV1,
+};
 import { ManagedDefaultsV1Schema, ManagedSessionDefaultsV1Schema } from './managedDefaults.js';
 import { BrowserUserBrowserExtensionPolicyV1Schema } from '../browser/permissions/v1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -19,9 +31,6 @@ import {
  * eligibility. Only a direct Account grant or an explicit Group grant can
  * authorize a guest, and no consumer may treat it as `member`.
  */
-export const TeamRoleV1Schema = lazyZodSchema(() => z.enum(['owner', 'admin', 'member', 'guest']));
-export type TeamRoleV1 = z.infer<typeof TeamRoleV1Schema>;
-
 /** The roles that receive Team-principal (Team-default) eligibility downstream. */
 export const TEAM_PRINCIPAL_ROLES_V1: readonly TeamRoleV1[] = Object.freeze(['owner', 'admin', 'member']);
 
@@ -53,9 +62,6 @@ export type TeamExternalSharingPolicyV1 = z.infer<typeof TeamExternalSharingPoli
  * every otherwise applicable existing grant; `from_membership` means only grants
  * strictly after the actual activation cutoff minted by the membership owner.
  */
-export const SessionHistoryAccessV1Schema = lazyZodSchema(() => z.enum(['all_existing', 'from_membership']));
-export type SessionHistoryAccessV1 = z.infer<typeof SessionHistoryAccessV1Schema>;
-
 /** How members are admitted. This is admission intent, not accepted authentication. */
 export const TeamAdmissionModeV1Schema = lazyZodSchema(() => z.enum(['invite_only', 'provisioned', 'jit']));
 export type TeamAdmissionModeV1 = z.infer<typeof TeamAdmissionModeV1Schema>;

@@ -164,5 +164,6 @@
   "plugins.linear.activity.label": "Комментарии к этой задаче Linear",
   "plugins.linear.activity.empty.description": "Здесь появляются комментарии к этой задаче в Linear.",
   "plugins.linear.activity.more": "Показать больше комментариев",
-  "plugins.linear.activity.refresh": "Перечитать комментарии из Linear"
+  "plugins.linear.activity.refresh": "Перечитать комментарии из Linear",
+  "plugins.linear.actions.linear.list-issue-subjects": "Показать заголовки задач Linear"
 }

@@ -27,6 +27,8 @@ import { openWorkflowProgressStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvel
   serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { deriveActivitySummaryFromAgentState } from '@/api/session/deriveActivitySummaryFromAgentState';
 import type { AgentState } from '@/api/types';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { buildOpenCodeProviderErrorIssue, projectOpenCodeRuntimeIssueDiagnostic } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeRuntimeEvents';
 
 const socketBoundary = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('@/api/session/sockets', async (importOriginal) => ({
@@ -40,12 +42,19 @@ vi.mock('@/api/session/sockets', async (importOriginal) => ({
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
-it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare'] as const)(
-  'retains a failed original reply diagnostic through the real Workflow Run attention (%s)', async scenario => {
+const failedOriginalReplyScenarios = ['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare', 'provider-rate-limit', 'stored-provider-rate-limit'] as const;
+
+async function runFailedOriginalWorkflowReply(
+  scenario: typeof failedOriginalReplyScenarios[number],
+  onAgentTurnStarted?: (sessionId: string, turnId: string) => void,
+) {
   const sessionId = 'c' + 'b'.repeat(24), runId = 'quota-reply-run', accountId = 'account', machineId = 'machine';
+  const providerRateLimit = scenario === 'provider-rate-limit' || scenario === 'stored-provider-rate-limit';
+  const storedProviderReply = scenario === 'stored-provider-rate-limit';
+  const agentId = providerRateLimit ? 'opencode' : 'claude';
   const workspace = { machineId, directory: '/repo', checkoutRootPath: '/repo' };
   const definition = { version: 1 as const, inputs: [], defaults: {
-    agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    agentTarget: { kind: 'agent' as const, identity: { pluginId: `happier.agent.${agentId}`, localId: agentId } },
   }, blocks: [{ kind: 'step' as const, id: 'work', document: { text: 'Work', references: [], attachments: [] },
     input: [], result: { kind: 'text' as const } }] };
   const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition,
@@ -69,14 +78,21 @@ it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare'] as const)
     checkpoint, encryption: { witness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, runCrypto: { mode: 'plain' } },
     storage: stored, revision: stored.run().revision });
   const quota = scenario === 'weekly' || scenario === 'unknown-reset';
-  const preview = scenario === 'legacy-bare' ? "You've hit your weekly limit · resets Nov 9, 4pm (Europe/Amsterdam)"
+  const legacyPreview = scenario === 'legacy-bare' ? "You've hit your weekly limit · resets Nov 9, 4pm (Europe/Amsterdam)"
     : quota ? 'Usage limit reached' : 'Provider rejected the requested model.';
   // Providers claude-ratelimit-issue-1107 owns the native weekly text/reset:
   // classifyPrimarySessionRuntimeIssue.claudeSdk.test.ts proves this emitted shape.
-  const issue = SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed',
+  const occurredAt = Date.parse('2026-11-07T09:52:00Z');
+  const issue = providerRateLimit ? classifyPrimarySessionRuntimeIssue({
+    cause: 'session_error', provider: agentId, occurredAt,
+    error: projectOpenCodeRuntimeIssueDiagnostic(buildOpenCodeProviderErrorIssue({
+      code: 'opencode_provider_session_error', error: { name: 'APIError', data: { statusCode: 429, isRetryable: true } },
+      occurredAt,
+    })),
+  }) : SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed',
     code: quota ? 'usage_limit' : scenario === 'legacy-bare' ? 'claude_rate_limit' : 'model_not_found',
     source: quota ? 'usage_limit' : 'agent_session_error',
-    agentId: 'claude', occurredAt: Date.parse('2026-11-07T09:52:00Z'), sanitizedPreview: preview,
+    agentId, occurredAt, sanitizedPreview: legacyPreview,
     ...(quota ? { usageLimit: { v: 1,
       resetAtMs: scenario === 'weekly' ? Date.parse('2026-11-09T15:00:00Z') : null,
       retryAfterMs: null, quotaScope: 'account', recoverability: 'switch_account',
@@ -84,20 +100,22 @@ it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare'] as const)
         profileId: 'issued-profile', groupId: 'issued-pool' },
     } } : {}),
   });
+  const replyOutcome = storedProviderReply ? { kind: 'failed', runtimeIssueV1: issue } : { kind: 'failed' };
   let localId = '', invocationRecordId = '';
   socketBoundary.create.mockReturnValue(Object.assign(new EventEmitter(), {
     connected: false, connect: vi.fn(), disconnect: vi.fn(), close: vi.fn(),
   }));
   // Only the authenticated Home transport is substituted; exact-input lookup,
   // reply custody, turn decoding, step execution and durable Run projection stay real.
-  vi.spyOn(axios, 'get').mockImplementation(async url => {
+  const readHome = vi.spyOn(axios, 'get').mockImplementation(async url => {
     if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
     if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session:
       createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true }) } };
     if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: {
-      v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'failed-turn', outcome: { kind: 'failed' } } } };
+      v: 1, mode: 'wait', disposition: 'observing', ...(!storedProviderReply ? { acceptedTurnId: 'failed-turn' } : {}),
+      outcome: replyOutcome } } };
     if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: {
       id: 'input-row', localId, seq: 7, createdAt: 7, updatedAt: 7, content: { t: 'plain', v: {
         role: 'user', content: { type: 'text', text: 'Work' }, meta: { happierInputAuthorityV1: {
@@ -106,7 +124,7 @@ it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare'] as const)
           workflow: { runId, invocationRecordId, purpose: 'invocation', stepOrdinal: '1', workDepth: 1 },
         } } } },
     } } };
-    if (url.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 12, turns: [
+    if (url.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 12, turns: storedProviderReply ? [] : [
       { turnId: 'unrelated-turn', status: 'failed', startedAt: 1, updatedAt: 2, terminalAt: 2,
         lastRuntimeIssue: { ...issue, code: 'unrelated-private-issue' },
         transcriptAnchors: { startUserMessageSeq: 1, userMessageSeqs: [1], endSeqInclusive: 2 } },
@@ -126,24 +144,50 @@ it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare'] as const)
       localId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId });
       const execution = { kind: 'session' as const, sessionId, localInputId: localId };
       await params.onInputAccepted(execution);
-      return execute({ ...params, invocation: { ...params.invocation, execution } });
+      return execute({ ...params, ...(onAgentTurnStarted ? { onAgentTurnStarted } : {}),
+        invocation: { ...params.invocation, execution } });
     } });
   await expect(coordinator.run({ ...materialized.snapshot, runId, signal: new AbortController().signal }))
     .resolves.toMatchObject({ state: 'interrupted' });
-  expect(stored.run()).toMatchObject({ attentionRequired: quota, invocationAttentionRequired: quota });
+  return { stored, invocationRecordId, accountId, runId, issue, quota, providerRateLimit, replyOutcome,
+    sessionId, readHome, storedProviderReply };
+}
+
+it.each(failedOriginalReplyScenarios)(
+  'retains a failed original reply diagnostic through the real Workflow Run attention (%s)', async scenario => {
+  const { stored, invocationRecordId, accountId, runId, issue, quota, providerRateLimit, replyOutcome }
+    = await runFailedOriginalWorkflowReply(scenario);
+  const attentionRequired = quota;
+  expect(stored.run()).toMatchObject({ attentionRequired, invocationAttentionRequired: attentionRequired });
   const leaf = stored.rowById(invocationRecordId)!;
-  expect(leaf.index.lifecycle).toBe(quota ? 'needs_attention' : 'failed');
+  expect(leaf.index.lifecycle).toBe(attentionRequired ? 'needs_attention' : 'failed');
   const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', envelope: JSON.parse(leaf.contentEnvelope),
     binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: invocationRecordId,
       sequence: leaf.index.sequence, parentRecordId: leaf.index.parentRecordId, memberOrdinal: leaf.index.memberOrdinal,
       attempt: leaf.index.attempt } });
   if (opened.kind !== 'available') throw new Error(opened.kind);
   const progress = opened.content;
-  expect(progress.replyOutcome).toEqual({ kind: 'failed' });
-  expect(progress.reason).toMatchObject({ code: 'session_input_failed', runtimeIssueV1: {
-    code: issue.code, sanitizedPreview: preview, source: quota ? 'usage_limit' : 'agent_session_error',
-    ...(quota ? { usageLimit: issue.usageLimit } : {}),
-  } });
+  expect(progress.replyOutcome).toMatchObject(replyOutcome);
+  expect(progress.reason).toMatchObject({
+    code: providerRateLimit ? 'provider_endpoint_rate_limited' : 'session_input_failed',
+    runtimeIssueV1: {
+      code: issue.code, source: issue.source,
+      ...(attentionRequired ? { usageLimit: issue.usageLimit } : {}),
+      ...(providerRateLimit ? { failureCause: { phase: 'turn', failureReason: 'rate_limit', httpStatus: 429 } } : {}),
+    },
+  });
+  if (scenario === 'ordinary-failure' || scenario === 'legacy-bare') {
+    expect(JSON.stringify(progress.reason)).not.toContain(issue.sanitizedPreview);
+  }
+});
+
+it.each(['weekly', 'stored-provider-rate-limit'] as const)(
+  'observes exact Session agent turn witnesses from a failed original Workflow reply (%s)', async scenario => {
+  const observedTurn = vi.fn();
+  const { sessionId, readHome, storedProviderReply } = await runFailedOriginalWorkflowReply(scenario, observedTurn);
+  if (storedProviderReply) expect(observedTurn).not.toHaveBeenCalled();
+  else expect(observedTurn).toHaveBeenCalledExactlyOnceWith(sessionId, 'failed-turn');
+  expect(readHome.mock.calls.filter(([url]) => url.endsWith('/turns'))).toHaveLength(1);
 });
 
 it('pushes a native tool approval and its decision into the Workflow Run attention without duplicate publications', async () => {
@@ -302,7 +346,7 @@ it('rejoins only the original completed Workflow turn when retained reply anchor
   let discussionWorkflow = false;
   let invocation = workflowInvocation;
   let answerVisible = true;
-  let onNativeTranscriptRead: (() => void) | undefined;
+  let onReplyRead: (() => void) | undefined;
   const socket = Object.assign(new EventEmitter(), {
     connected: false, connect: vi.fn(), disconnect: vi.fn(), close: vi.fn(),
   });
@@ -329,7 +373,7 @@ it('rejoins only the original completed Workflow turn when retained reply anchor
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
     if (url.endsWith('/reply') && !hasReplyObligation) return { status: 200, data: { v: 1, status: 'none' } };
     if (url.endsWith('/reply')) {
-      onNativeTranscriptRead?.();
+      onReplyRead?.();
       return { status: 200, data: { v: 1, status: 'available', progress: {
       v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId, ...(outcome ? { outcome } : {}),
       ...(discussionWorkflow ? { workflow: { purpose: 'invocation', ...workflowInvocation }, discussion: {
@@ -348,14 +392,15 @@ it('rejoins only the original completed Workflow turn when retained reply anchor
       transcriptAnchors: { startUserMessageSeq: 10, userMessageSeqs: [10], finalAssistantMessageSeq: 12 },
     }] } };
     if (url.includes('/messages?')) {
-      onNativeTranscriptRead?.();
-      return { status: 200, data: { hasMore: false, messages: [input,
-      ...(answerVisible ? [assistant(5, 'QA-FIN80 CHILD DONE', turnId)] : []),
-      assistant(6, 'Other child', turnId, {}, 'sidechain'),
-      assistant(7, 'Unfinished checkpoint', turnId, { runtimeEventKind: 'streaming',
-        happierStreamSegmentV1: { segmentKind: 'assistant', segmentState: 'streaming' } }),
-      assistant(12, 'Wrong later answer', 'later-turn'),
-      ] } };
+      const messages = [input,
+        ...(answerVisible ? [assistant(5, 'QA-FIN80 CHILD DONE', turnId)] : []),
+        assistant(6, 'Other child', turnId, {}, 'sidechain'),
+        assistant(7, 'Unfinished checkpoint', turnId, { runtimeEventKind: 'streaming',
+          happierStreamSegmentV1: { segmentKind: 'assistant', segmentState: 'streaming' } }),
+        assistant(12, 'Wrong later answer', 'later-turn'),
+      ];
+      const messageId = new URL(url).searchParams.get('messageId');
+      return { status: 200, data: { hasMore: false, messages: messageId ? messages.filter(row => row.id === messageId) : messages } };
     }
     if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session:
       createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: false }) } };
@@ -375,16 +420,13 @@ it('rejoins only the original completed Workflow turn when retained reply anchor
   // row. Native prose alone may still recover the ordinary retained turn above.
   discussionWorkflow = true;
   await expect(observe()).resolves.toEqual({ ok: false, code: 'session_reply_timeout' });
-  let nativeTranscriptReads = 0;
-  let nativeTranscriptRead = () => {};
-  const nativeRead = new Promise<void>(resolve => { nativeTranscriptRead = resolve; });
-  onNativeTranscriptRead = () => { if (++nativeTranscriptReads >= 2) nativeTranscriptRead(); };
+  const unsettledReplyRead = new Promise<void>(resolve => { onReplyRead = resolve; });
   const waitingForCustody = observeWorkflowSessionInputResult({ credentials: { token: 'token', encryption: null }, sessionId, localId });
-  await nativeRead;
+  await unsettledReplyRead;
+  onReplyRead = undefined;
   outcome = { kind: 'answer', result: { sessionId, messageId: 'retained-row-5' } };
   socket.emit('ephemeral', { type: 'session-message-reply-pending-v1', v: 1, sessionId, requestLocalId: localId });
   await expect(waitingForCustody).resolves.toMatchObject({ ok: true, result: { kind: 'final_text', text: 'QA-FIN80 CHILD DONE' }, replyOutcome: outcome });
-  onNativeTranscriptRead = undefined;
   // A reclaimed observer may first see C2 after C3 has replaced the native
   // result reference with its committed Discussion publication reference.
   outcome = { kind: 'answer', publicationRef: { kind: 'discussion',
@@ -494,12 +536,16 @@ it.each(['pass', 'answer'] as const)('settles an explicit pass or answer (%s) fr
       content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Anything to add?' } } },
     } } };
     if (url.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 7, turns: [] } };
-    if (url.includes('/messages?')) return { status: 200, data: { hasMore: false, messages: [
-      { id: 'committed-explicit-answer', seq: 8, createdAt: 8, content: { t: 'plain', v: {
-        role: 'agent', content: { type: 'text', text: 'Use revision abc123' } } } },
-      { id: 'unrelated-final', seq: 9, createdAt: 9, content: { t: 'plain', v: {
-        role: 'agent', content: { type: 'text', text: 'Wrong later answer' } } } },
-    ] } };
+    if (url.includes('/messages?')) {
+      const messages = [
+        { id: 'committed-explicit-answer', seq: 8, createdAt: 8, content: { t: 'plain', v: {
+          role: 'agent', content: { type: 'text', text: 'Use revision abc123' } } } },
+        { id: 'unrelated-final', seq: 9, createdAt: 9, content: { t: 'plain', v: {
+          role: 'agent', content: { type: 'text', text: 'Wrong later answer' } } } },
+      ];
+      const messageId = new URL(url).searchParams.get('messageId');
+      return { status: 200, data: { hasMore: false, messages: messageId ? messages.filter(row => row.id === messageId) : messages } };
+    }
     if (url.includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session:
       createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true }) } };
     throw new Error(`unexpected_reply_read:${url}`);
@@ -779,4 +825,84 @@ it('reads settled exact input evidence once even when resolving transport passes
   expect(nativeRead?.[1]?.timeout).toBe(configuration.transcriptLookupRequestTimeoutMs);
   expect(result)
     .toMatchObject({ ok: true, sessionId, localId, result: { kind: 'final_text', text: 'Done' } });
+});
+
+it('returns the same blocked result when Pending blocks an API-token input after Home holds its reply read', async () => {
+  const sessionId = 'c' + 'e'.repeat(24);
+  const waiting = { v: 1, mode: 'wait', disposition: 'observing' };
+  let blocked = false;
+  const heldReads: string[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
+    if (url.endsWith('/reply?wait=settled')) {
+      heldReads.push(url);
+      // Home answers the held read once Pending blocks the queued input; its custody stays open.
+      blocked = true;
+      return { status: 200, data: { v: 1, settled: 'delivery_blocked', reply: { v: 1, status: 'available', progress: waiting } } };
+    }
+    if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: waiting } };
+    if (/\/by-local-id\/[^/]+$/.test(url)) throw Object.assign(new Error('Message not found'), {
+      isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
+    });
+    if (url.includes('/pending')) return { status: 200, data: { pending: blocked ? ['token-early', 'token-late'].map(localId => ({
+      localId, status: 'queued', requestedAction: { v: 1, kind: 'enqueue' },
+      deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable' })) : [] } };
+    if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session:
+      createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true }) } };
+    throw new Error(`unexpected_token_reply_read:${url}`);
+  });
+  const observe = (localId: string) => waitForSessionInputResult({ credentials: { token: 'execution-token', encryption: null },
+    idOrPrefix: sessionId, localId, observeReply: true, observeThroughHomeReplyWait: true, observation: { kind: 'no_deadline' } });
+  const late = await observe('token-late');
+  expect(heldReads).toHaveLength(1);
+  const early = await observe('token-early');
+  expect(heldReads).toHaveLength(1);
+  expect(late).toMatchObject({ ok: true, localId: 'token-late', blockedReason: 'session_input_target_unavailable' });
+  expect({ ...late, localId: 'token-early' }).toEqual(early);
+});
+
+it.each([
+  { home: 'current', held: (progress: object) => ({ v: 1, settled: 'reply', reply: { v: 1, status: 'available', progress } }) },
+  { home: 'older', held: (progress: object) => ({ v: 1, status: 'available', progress }) },
+  { home: 'closing', held: (progress: object) => ({ v: 1, settled: 'server_shutdown',
+    reply: { v: 1, status: 'available', progress } }) },
+] as const)('observes an API-token reply through Home\'s held reply read ($home Home)', async ({ home, held }) => {
+  const sessionId = 'c' + 'f'.repeat(24);
+  const waiting = { v: 1, mode: 'wait', disposition: 'observing' };
+  let settled = false;
+  const heldReads: string[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
+    if (url.endsWith('/by-local-id/token-ask/reply?wait=settled')) {
+      heldReads.push(url);
+      // A current Home answers when custody settles; an older Home ignores the opt-in.
+      if (home === 'current') settled = true;
+      if (home === 'closing' && heldReads.length > 1) throw new Error('Second observation after shutdown');
+      return { status: 200, data: held(settled ? { ...waiting, outcome: { kind: 'cancelled' } } : waiting) };
+    }
+    if (url.endsWith('/by-local-id/token-ask/reply')) return { status: 200, data: {
+      v: 1, status: 'available', progress: settled ? { ...waiting, outcome: { kind: 'cancelled' } } : waiting } };
+    if (url.endsWith('/by-local-id/token-ask')) throw Object.assign(new Error('Message not found'), {
+      isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
+    });
+    if (url.includes('/pending')) return { status: 200, data: { pending: [] } };
+    if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session:
+      createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true }) } };
+    throw new Error(`unexpected_token_reply_read:${url}`);
+  });
+  const socketsBefore = socketBoundary.create.mock.calls.length;
+  const result = await waitForSessionInputResult({ credentials: { token: 'execution-token', encryption: null },
+    idOrPrefix: sessionId, localId: 'token-ask', observeReply: true, observeThroughHomeReplyWait: true,
+    observation: { kind: 'no_deadline' } });
+  // Neither Home is observed through a Session socket.
+  expect(socketBoundary.create.mock.calls.length).toBe(socketsBefore);
+  expect(heldReads).toHaveLength(1);
+  expect(result).toEqual(home === 'current'
+    ? expect.objectContaining({ ok: true, result: { kind: 'fulfilled', outcome: { kind: 'cancelled' } } })
+    : { ok: false, code: 'result_read_failed', failureCause: { phase: 'session.message.send', errorClass: 'Error',
+        errorCode: home === 'closing' ? 'server_shutdown' : 'reply_wait_unsupported', httpStatus: null } });
 });

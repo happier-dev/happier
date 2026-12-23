@@ -1,9 +1,51 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { copyFile, mkdir, symlink, writeFile } from 'node:fs/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { resolveMutagenSessionName } from './mutagen_project.mjs';
+
+test('one routing source keeps its session and replica across linked executor checkouts', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-sync-checkouts-' });
+  const source = fixture.path('source');
+  const executor = fixture.path('executor');
+  const linkedGitDir = join(source, '.git', 'worktrees', 'executor');
+  await mkdir(linkedGitDir, { recursive: true });
+  await mkdir(executor);
+  await writeFile(join(executor, '.git'), `gitdir: ${linkedGitDir}\n`);
+  await writeFile(join(linkedGitDir, 'commondir'), '../..\n');
+
+  const loadOwner = async checkout => {
+    const root = join(checkout, 'apps', 'stack', 'scripts', 'utils');
+    const destination = join(root, 'dev_targets', 'mutagen_project.mjs');
+    await mkdir(dirname(destination), { recursive: true });
+    await copyFile(fileURLToPath(new URL('./mutagen_project.mjs', import.meta.url)), destination);
+    for (const support of ['dev_targets/config.mjs', 'dev_targets/mutagen_ignore_paths.mjs',
+      'execution_host/workspace_config.mjs', 'stack/repo_stack_identity.mjs']) {
+      await mkdir(dirname(join(root, support)), { recursive: true });
+      await symlink(fileURLToPath(new URL(`../${support}`, import.meta.url)), join(root, support), 'file');
+    }
+    return await import(pathToFileURL(destination));
+  };
+  const resolveSource = (owner, sourceDir) => ({
+    session: owner.resolveMutagenSessionName('mac-host', sourceDir),
+    replica: owner.resolveSourceReplicaDir('/worker/custom-mirror', sourceDir, 'posix'),
+    windowsReplica: owner.resolveSourceReplicaDir('C:\\worker\\custom-mirror', sourceDir, 'windows'),
+  });
+  const primaryOwner = await loadOwner(source);
+  const linkedOwner = await loadOwner(executor);
+  const primary = resolveSource(primaryOwner, source);
+  assert.deepEqual(primary, resolveSource(linkedOwner, source));
+  assert.deepEqual(primary, { session: 'happier-mac--host', replica: '/worker/custom-mirror',
+    windowsReplica: 'C:\\worker\\custom-mirror' });
+  const sibling = resolveSource(primaryOwner, executor);
+  assert.deepEqual(sibling, resolveSource(linkedOwner, executor));
+  assert.notEqual(sibling.session, primary.session);
+  assert.equal(sibling.replica, '/worker/executor');
+  assert.equal(sibling.windowsReplica, 'C:\\worker\\executor');
+});
 
 test('routed repositories and QA consumers share one daemon while repository sessions stay distinct', () => {
   const env = { HAPPIER_STACK_STORAGE_DIR: '/state/stacks' };

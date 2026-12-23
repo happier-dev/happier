@@ -1150,6 +1150,8 @@ function installSingleClaim(
 describe('GitLab single-comment publication Actions', () => {
   it.each([
     { title: 'publishes a current added line with the current MR position', side: 'after', line: 12, evidence: 'matching', published: true },
+    { title: 'publishes a first new-file line when the version proves it', side: 'after', line: 1, evidence: 'firstHeadLine', published: true },
+    { title: 'refuses a first new-file line when the patch starts at zero', side: 'after', line: 1, evidence: 'zeroHeadStart', published: false },
     { title: 'refuses a line present only in an intervening mutable MR diff', side: 'after', line: 13, evidence: 'matching', published: false },
     { title: 'rejects a version response for different commits', side: 'after', line: 12, evidence: 'wrongHead', published: false },
     { title: 'refuses when the matching MR diff version cannot be read', side: 'after', line: 12, evidence: 'refused', published: false },
@@ -1168,12 +1170,14 @@ describe('GitLab single-comment publication Actions', () => {
     const exactFile = {
       old_path: 'src/index.ts',
       new_path: 'src/index.ts',
-      new_file: false,
+      new_file: evidence === 'firstHeadLine' || evidence === 'zeroHeadStart',
       renamed_file: false,
       deleted_file: false,
       collapsed: false,
       too_large: false,
-      diff: '@@ -11 +11,2 @@\n const base = 40;\n+const answer = 42;\n',
+      diff: evidence === 'firstHeadLine' || evidence === 'zeroHeadStart'
+        ? `@@ -0,0 +${evidence === 'firstHeadLine' ? 1 : 0},2 @@\n+const base = 40;\n+const answer = 42;\n`
+        : '@@ -11 +11,2 @@\n const base = 40;\n+const answer = 42;\n',
     };
     const transport = createStubGitlabTransport({ respond: (request) => {
       if (request.method === 'GET' && request.url === ITEM_URL) return { status: 200, body: mergeRequestBody() };
@@ -1233,7 +1237,7 @@ describe('GitLab single-comment publication Actions', () => {
         position_type: 'text',
         old_path: 'src/index.ts',
         new_path: 'src/index.ts',
-        new_line: 12,
+        new_line: line,
       });
     } else {
       expect(result).toMatchObject({ kind: 'rejected', reason: 'unsupported_anchor' });

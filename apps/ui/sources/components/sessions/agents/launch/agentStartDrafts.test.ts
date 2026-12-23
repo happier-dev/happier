@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { SessionDraftDocumentV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 
 import type { PaneDetailsStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
-import { createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab } from '@/components/sessions/runs/launcher/executionRunLauncherModel';
+import { createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab, createExecutionRunLauncherDetailsTab } from '@/components/sessions/runs/launcher/executionRunLauncherModel';
 import { executionRunLauncherDraftFieldPath, readSessionLauncherDraftKeysFromDraft, readSessionLauncherDraftPreviewFromDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
 import { executionRunLauncherDraftKey, projectAgentStartDrafts } from './agentStartDrafts';
@@ -36,6 +36,18 @@ describe('projectAgentStartDrafts', () => {
         expect(projectAgentStartDrafts(null, [first, second])).toEqual([
             { key: first, tabKey: null, intent: 'review', roleId: null, comparison: true, active: false },
             { key: second, tabKey: null, intent: 'review', roleId: null, comparison: true, active: false },
+        ]);
+    });
+    it('reopens unsent work for a crew row as that row, apart from a plain delegated task', () => {
+        const opened = createExecutionRunLauncherDetailsTab('delegate', { crewRowId: 'ci:scout', title: 'Scout' });
+        const key = executionRunLauncherDraftKey({ intent: 'delegate', crewRowId: 'ci:scout' });
+        expect(key).not.toBe(executionRunLauncherDraftKey({ intent: 'delegate', roleId: 'ci:scout' }));
+        expect(opened.key).not.toBe(createExecutionRunLauncherDetailsTab('delegate').key);
+        expect(projectAgentStartDrafts(details([tab(opened.key, opened.kind, opened.resource)], opened.key), [key])).toEqual([
+            { key, tabKey: opened.key, intent: 'delegate', roleId: null, crewRowId: 'ci:scout', active: true },
+        ]);
+        expect(projectAgentStartDrafts(null, [key])).toEqual([
+            { key, tabKey: null, intent: 'delegate', roleId: null, crewRowId: 'ci:scout', active: false },
         ]);
     });
     it('keeps two Discussion previews distinct from a retained plain conversation', () => {

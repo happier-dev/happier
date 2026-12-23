@@ -1,5 +1,4 @@
 import type {
-  RemoteBootstrapMachineParams,
   RemoteSshAuth,
   RemoteSshBootstrapHappierJsonExecutor,
   RemoteSshBootstrapMachineDeps,
@@ -24,7 +23,7 @@ function resolveRemoteLabelFromArgs(args: readonly string[]): RemoteLabel {
 }
 
 export function createRemoteSshBootstrapHappierJsonExecutor(params: Readonly<{
-  parsed: RemoteBootstrapMachineParams;
+  parsed: Parameters<RemoteSshBootstrapMachineDeps['runRemoteCommand']>[0]['parsed'];
   auth: RemoteSshAuth;
   knownHostsMode: 'app' | 'system';
   localServerUrl?: string;

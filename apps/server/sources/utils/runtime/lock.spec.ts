@@ -60,7 +60,7 @@ describe("AsyncLock bounded admission", () => {
 
     it("hands off the permit past an expired waiter at the queue compaction boundary", () => {
         // Isolate the regression so a synchronous loop cannot wedge the test worker.
-        const output = execFileSync(process.execPath, ["--experimental-transform-types", "--input-type=module", "--eval", `
+        const output = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", `
             import assert from "node:assert/strict";
             import { mock } from "node:test";
             const { AsyncLock } = await import(process.argv[1]);

@@ -16,10 +16,11 @@ import { VoiceComposerPlanetMount } from '@/components/voice/composer/VoiceCompo
 import { VoiceTopBarPresence } from '@/components/voice/presence/VoiceTopBarPresence';
 import { useVoiceAttemptControl, VOICE_ATTEMPT_IDLE_TARGET_GLOBAL, type VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { getStorage } from '@/sync/domains/state/storage';
-import { getVoiceSessionSnapshot, setVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
+import { beginVoiceSessionRuntimePreparation, getVoiceSessionSnapshot, setVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
+import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
 import { VoiceSurfaceView } from '@/components/voice/surface/VoiceSurfaceView';
 import type { VoiceSurfaceViewModel } from '@/components/voice/surface/useVoiceSurfaceModel';
-import { tLoose } from '@/text';
+import { t, tLoose } from '@/text';
 import {
     beginVoiceDiagnosticsRevocationObligation,
     resetVoiceDiagnosticsRuntimeStatusForTests,
@@ -37,7 +38,7 @@ import { VoiceAnnouncer, VOICE_ANNOUNCER_TEST_ID } from './VoiceAnnouncer';
 
 function noop(): void {}
 
-function buildSurfaceModel(control: VoiceAttemptControlProjection): VoiceSurfaceViewModel {
+function buildSurfaceModel(control: VoiceAttemptControlProjection, hostedLeaseWarningMinutes?: number): VoiceSurfaceViewModel {
     return {
         attemptControl: control,
         activityFeedEnabled: true,
@@ -48,6 +49,7 @@ function buildSurfaceModel(control: VoiceAttemptControlProjection): VoiceSurface
         controlsLoading: false,
         delegatedWork: null,
         expanded: true,
+        hostedLeaseWarningMinutes,
         isMicCaptureActive: true,
         micStateLabel: 'Microphone active',
         mode: 'listening',
@@ -71,8 +73,9 @@ function buildSurfaceModel(control: VoiceAttemptControlProjection): VoiceSurface
 
 function MountedPresentations() {
     const control = useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_GLOBAL);
+    const { hostedLeaseWarningMinutes } = useVoiceSessionSnapshot();
     return <>
-        <VoiceSurfaceView model={buildSurfaceModel(control)} />
+        <VoiceSurfaceView model={buildSurfaceModel(control, hostedLeaseWarningMinutes)} />
         <VoiceTopBarPresence voice={control} />
         <VoiceComposerPlanetMount target={{ kind: 'session', sessionAddress: { serverId: 'server-1', sessionId: 'composer-session-1' } }} />
     </>;
@@ -172,9 +175,14 @@ describe('one Voice announcer for the whole app shell', () => {
         expect(screen.findByTestId('voice-top-bar')).toBeTruthy();
         expect(screen.findByTestId('session-composer-voice')).toBeTruthy();
 
-        const liveRegions = screen.tree.root.findAllByProps({ accessibilityLiveRegion: 'polite' });
-        expect(liveRegions).toHaveLength(1);
+        const liveRegions = () => screen.tree.root.findAllByProps({ accessibilityLiveRegion: 'polite' });
+        expect(liveRegions()).toHaveLength(1);
         expect(screen.findByTestId(VOICE_ANNOUNCER_TEST_ID)).toBeTruthy();
+        await act(async () => setVoiceSessionSnapshot({ ...getVoiceSessionSnapshot(), hostedLeaseWarningMinutes: 2 }));
+        expect(screen.findByTestId('voice-glance-quota-low')).toBeTruthy();
+        expect(screen.findByTestId(VOICE_ANNOUNCER_TEST_ID)?.props.children?.props.children)
+            .toBe(t('settingsVoice.pages.minutes.lowLeaseWarning', { minutes: 2 }));
+        expect(liveRegions()).toHaveLength(1);
 
         await screen.unmount();
     });
@@ -235,6 +243,25 @@ describe('one Voice announcer for the whole app shell', () => {
             await screen.unmount();
             resetVoiceDiagnosticsRuntimeStatusForTests();
         }
+    });
+
+    it('announces the watched Run finishing without Run details mounted', async (context) => {
+        const scope = { serverId: 'home', accountId: 'watcher' };
+        getStorage().setState({ profileScope: scope });
+        const snapshot = { adapterId: 'local_conversation', sessionId: 'voice-watch', status: 'connecting', mode: 'idle', canStop: true } as const;
+        const preparation = beginVoiceSessionRuntimePreparation(snapshot, { accountScope: scope, conversationScope: null });
+        const feature = await preparation.visualFeature;
+        // The optional visual package is absent from builds without it; the run is then reported skipped.
+        if (!feature?.available) { preparation.dispose(); context.skip(); return; }
+        preparation.adopt({ ...snapshot, status: 'connected' });
+        const screen = await renderScreen(<VoiceAnnouncer />);
+        try {
+            let finish!: (result: { status: 'finished'; runStatus: 'succeeded' }) => void;
+            await act(async () => feature.runWatch.start('run-1', () => new Promise(resolve => { finish = resolve; })));
+            await act(async () => finish({ status: 'finished', runStatus: 'succeeded' }));
+            expect(screen.findByTestId(VOICE_ANNOUNCER_TEST_ID)?.props.children?.props.children)
+                .toBe(tLoose('voicePresence.runWatch.finished'));
+        } finally { await screen.unmount(); preparation.dispose(); }
     });
 
     it('announces attention on appearance without replacing or repeating the call phase', async () => {
@@ -304,7 +331,8 @@ describe('Voice announcer app mount', () => {
     it('mounts once in the app layout', () => {
         const layout = readSource('app/(app)/_layout.tsx');
         expect(layout).toContain('VoiceAnnouncer');
-        expect(layout.match(/<VoiceAnnouncer\s*\/>/g)).toHaveLength(1);
+        expect(layout).toMatch(/import\(['"][^'"]*\/VoiceAnnouncer['"]\)\.then\(\(module\) => module\.VoiceAnnouncer\)/);
+        expect(layout.match(/<(?:Deferred)?VoiceAnnouncer\s*\/>/g)).toHaveLength(1);
     });
 
     it('mounts outside the authenticated runtime gate', () => {

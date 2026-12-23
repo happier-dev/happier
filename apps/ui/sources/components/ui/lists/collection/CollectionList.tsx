@@ -34,6 +34,7 @@ import {
 import { COMPACT_SEARCH_FIELD_CLOSE_BUTTON_SIZE_PX, CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { IconsBesideLabel } from '@/components/ui/icons/IconsBesideLabel';
 import type { IconName } from '@/components/ui/icons/iconRegistry.generated';
 import { flattenItemGroupElementChildren } from '@/components/ui/lists/ItemGroup.dividers';
 import { IconButtonRowControlContext, TITLE_ROW_HEADER_CONTROL, useHeaderControlMetrics } from '@/components/ui/icons/iconButtonGlyphSize';
@@ -365,6 +366,7 @@ const collectionListShellColumnHost: HappierCollectionListHost = {
 const collectionListTouchHost: HappierCollectionListHost = {
     ...collectionListHost,
     Text: createCollectionListText({ ...textRoleStyleKeys, groupTitle: 'groupTitleTouch', subgroupTitle: 'subgroupTitleTouch' }),
+    groupTitleLineHeight: HAPPIER_COLLECTION_LIST_TEXT.groupTitleTouch.lineHeight,
 };
 
 const collectionListPhonePageHost: HappierCollectionListHost = {
@@ -638,7 +640,8 @@ export const CollectionPageToolsInsetContext = React.createContext<number | unde
 export function CollectionListGroupLabel(props: Omit<React.ComponentProps<typeof HappierCollectionListGroupLabel>, 'host'>) {
     // The touch-compact decision is the one the list's rows take, so labels and rows recompose together.
     const touch = useTouchCompactRow(true);
-    return <HappierCollectionListGroupLabel host={touch ? collectionListTouchHost : collectionListHost} {...props} />;
+    return <HappierCollectionListGroupLabel host={touch ? collectionListTouchHost : collectionListHost} {...props}
+        {...(props.mark === undefined ? {} : { mark: <IconsBesideLabel>{props.mark}</IconsBesideLabel> })} />;
 }
 
 /** The type of a group label here, for a field that names a group in its label's place. */

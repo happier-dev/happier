@@ -4,9 +4,9 @@ import { buildApprovalRequestArtifactHeaderV1, buildTargetActionApprovalArtifact
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readOpenApprovalInboxEntry } from '@/sync/domains/artifacts/approvalArtifactAdmission';
-import { readApprovalQuickActions } from './approvalQuickActions';
+import { canShowApprovalQuickActions } from './approvalQuickActions';
 
-describe('readApprovalQuickActions', () => {
+describe('canShowApprovalQuickActions', () => {
     it('offers simple approval decisions only for the exact open, readable request', () => {
         const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
             createdBy: { surface: 'cli' }, actionId: 'account.name.set', actionArgs: { name: 'Captain' }, summary: 'Change name',
@@ -15,10 +15,9 @@ describe('readApprovalQuickActions', () => {
         const artifact = { id: 'approval-a', isDecrypted: true, title: request.summary,
             header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request),
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } satisfies DecryptedArtifact;
-        const quickActionsFor = (value: DecryptedArtifact) => readApprovalQuickActions(readOpenApprovalInboxEntry(value), 'request-home');
-        expect(quickActionsFor(artifact)).toEqual({ artifactId: artifact.id, serverId: 'request-home',
-            actionId: 'approval.request.decide', decisions: ['reject', 'approve'] });
-        expect(readApprovalQuickActions(readOpenApprovalInboxEntry(artifact), '')).toBeNull();
+        const quickActionsFor = (value: DecryptedArtifact) => canShowApprovalQuickActions(readOpenApprovalInboxEntry(value), 'request-home');
+        expect(quickActionsFor(artifact)).toBe(true);
+        expect(canShowApprovalQuickActions(readOpenApprovalInboxEntry(artifact), '')).toBe(false);
         const held = ApprovalRequestV2Schema.parse({ ...request, automaticChecks: {
             phase: 'override', humanApprovalRequired: true, subjects: [], selectionStatus: 'ready', notices: [],
             selected: [{ automationId: 'release-checks', triggerId: 'before-rename', ownerAccountId: 'author',
@@ -27,7 +26,7 @@ describe('readApprovalQuickActions', () => {
             runs: [{ automationId: 'release-checks', triggerId: 'before-rename', runId: 'check-run' }],
             results: [{ automationId: 'release-checks', triggerId: 'before-rename', runId: 'check-run', outcome: 'failed' }],
         } });
-        expect(quickActionsFor({ ...artifact, header: buildApprovalRequestArtifactHeaderV1(held), body: JSON.stringify(held) })).toBeNull();
+        expect(quickActionsFor({ ...artifact, header: buildApprovalRequestArtifactHeaderV1(held), body: JSON.stringify(held) })).toBe(false);
         for (const unavailable of [
             { ...artifact, body: null },
             { ...artifact, body: '{broken' },
@@ -39,13 +38,13 @@ describe('readApprovalQuickActions', () => {
             { ...artifact, body: JSON.stringify({ ...request, actionArgs: {} }) },
             { ...artifact, header: buildApprovalRequestArtifactHeaderV1({ ...request, status: 'rejected' }),
                 body: JSON.stringify({ ...request, status: 'rejected' }) },
-        ]) expect(quickActionsFor(unavailable)).toBeNull();
+        ]) expect(quickActionsFor(unavailable)).toBe(false);
         const plugin = TargetActionApprovalRequestV1Schema.parse({ v: 1, kind: 'plugin_target_action', status: 'open',
             createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent' }, requestedSurface: 'agent',
             qualifiedActionId: 'acme.publisher/actions/publish', sourceCustody: { kind: 'development', registeredRootId: 'root-a' },
             policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Publish',
             input: { destination: 'releases' }, secretInputPaths: [] });
         expect(quickActionsFor({ ...artifact, header: buildTargetActionApprovalArtifactHeaderV1(plugin), body: JSON.stringify(plugin) }))
-            .toBeNull();
+            .toBe(false);
     });
 });

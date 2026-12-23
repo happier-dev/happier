@@ -48,6 +48,17 @@ export type AutomationDefinitionDetail =
         code: 'automation_stored_content_unavailable';
     }>;
 
+/**
+ * A stored Automation row its list page carried but this client could not read (for example a
+ * trigger filter on a field the current schema does not declare). The page's other rows still load;
+ * the row keeps its id when it has one, and `contentInvalid` is the same cause the Home names for
+ * stored content it cannot read.
+ */
+export type AutomationDefinitionUnavailableRow = Readonly<{
+    id: string | null;
+    reason: 'contentInvalid';
+}>;
+
 export type AutomationDefinitionAvailable = Readonly<AutomationDefinitionListItem & {
     detail: Readonly<{
         kind: 'available';

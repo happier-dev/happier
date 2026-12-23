@@ -25,8 +25,8 @@ const projection = {
                     cancel: true,
                     conversationRollback: true,
                     usageLimitRecovery: {
-                        active: ['checkNow'],
-                        inactive: ['checkNow'],
+                        active: ['checkNow', 'consumeResetCredit'],
+                        inactive: ['checkNow', 'consumeResetCredit'],
                     },
                 },
             },
@@ -159,8 +159,7 @@ describe('readAgentSessionUsageLimitRecoveryOperations', () => {
         const external = { agentId: 'acme-lifecycle', currentAgentCapabilities: read('acme-lifecycle') };
         expect(readAgentSessionUsageLimitRecoveryOperations({ ...native, sessionActive: true })).toEqual(['checkNow']);
         expect(readAgentSessionUsageLimitRecoveryOperations({ ...external, sessionActive: true })).toEqual(['checkNow']);
-        expect(readAgentSessionUsageLimitRecoveryOperations({ ...external, sessionActive: false }))
-            .toEqual(['checkNow', 'consumeResetCredit']);
+        expect(readAgentSessionUsageLimitRecoveryOperations({ ...external, sessionActive: false })).toEqual(['checkNow']);
         expect(readAgentSessionUsageLimitRecoveryOperations({ ...external, agentId: 'codex', sessionActive: true })).toEqual([]);
         expect(readAgentSessionUsageLimitRecoveryOperations({
             agentId: 'claude',
@@ -177,6 +176,29 @@ describe('readAgentSessionUsageLimitRecoveryOperations', () => {
                 agentRuntimeCapabilitiesV1: { sessionCapabilities: { usageLimitRecovery: { checkNow: 'unsupported' } } },
             },
         })).toEqual(['checkNow']);
+    });
+
+    it('offers a declared reset-credit spend only where the opened Session publishes support', () => {
+        const query = (agentId: string, sessionActive: boolean, consumeResetCredit?: string) => ({
+            agentId,
+            sessionActive,
+            currentAgentCapabilities: readCurrentProjectedAgentCapabilities({ projection: projection as any, agentId }),
+            metadata: { agentRuntimeCapabilitiesV1: { sessionCapabilities: {
+                usageLimitRecovery: { checkNow: 'supported', ...(consumeResetCredit ? { consumeResetCredit } : {}) },
+            } } },
+        });
+        // Codex and a second Agent declare the operation; each Session's publication decides, in both activities.
+        for (const sessionActive of [true, false]) {
+            expect(readAgentSessionUsageLimitRecoveryOperations(query('codex', sessionActive, 'supported')))
+                .toEqual(['checkNow', 'consumeResetCredit']);
+            expect(readAgentSessionUsageLimitRecoveryOperations(query('codex', sessionActive, 'unsupported'))).toEqual(['checkNow']);
+            expect(readAgentSessionUsageLimitRecoveryOperations(query('codex', sessionActive))).toEqual(['checkNow']);
+        }
+        expect(readAgentSessionUsageLimitRecoveryOperations(query('acme-lifecycle', false, 'supported')))
+            .toEqual(['checkNow', 'consumeResetCredit']);
+        expect(readAgentSessionUsageLimitRecoveryOperations(query('acme-lifecycle', false, 'unsupported'))).toEqual(['checkNow']);
+        // A publication cannot add an operation the Agent did not declare for that activity.
+        expect(readAgentSessionUsageLimitRecoveryOperations(query('acme-lifecycle', true, 'supported'))).toEqual(['checkNow']);
     });
 });
 

@@ -1,18 +1,20 @@
 // @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { resolveDependencyRefreshLockPath } from '../proc/dependency_refresh.mjs';
 import { tmpdir } from 'node:os';
 import { spawnTestProcess } from '../../testkit/core/spawn_test_process.mjs';
 
 import * as runtimeStateModule from './runtime_state.mjs';
 
-test('completed stop retains controller and per-host server port choices without live runtime custody', async t => {
+test('completed stop retains port choices and the settled relay without live runtime custody', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'hstack-stable-ports-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const statePath = join(dir, 'stack.runtime.json');
-  await recordStackRuntimeStart(statePath, { stackName: 'stable-ports', ownerPid: null,
+  const irohRelay = { status: 'ready', target: 'nl3', httpsUrl: 'https://relay.example.test' };
+  await recordStackRuntimeStart(statePath, { stackName: 'stable-ports', ownerPid: null, irohRelay,
     ports: { server: 43123 }, remoteTargets: { nl3: { services: { server: true },
       servicePorts: { server: 14321 }, status: 'stopped', serviceStatus: { server: 'stopped' } } } });
   const expected = await captureStackRuntimeStopSnapshot(statePath);
@@ -20,12 +22,14 @@ test('completed stop retains controller and per-host server port choices without
   const stopped = await readStackRuntimeStateFile(statePath);
   assert.equal(stopped?.portAllocations?.controller?.port, 43123);
   assert.equal(stopped?.portAllocations?.servers?.nl3?.port, 14321);
+  assert.deepEqual(stopped?.irohRelay, irohRelay);
   assert.deepEqual(getStackRuntimeProcessEntries(stopped), []);
   assert.deepEqual(getStackRuntimePendingRemoteTargets(stopped), []);
   assert.equal(stopped.ownerPid, null);
   assert.equal(stopped.ports, undefined, 'a remembered choice is not a published live endpoint');
-  await recordStackRuntimeStart(statePath, { stackName: 'stable-ports', ownerPid: null, ports: { server: 43123 } });
-  assert.equal((await readStackRuntimeStateFile(statePath)).portAllocations.servers.nl3.port, 14321);
+  const restarted = await recordStackRuntimeStart(statePath, { stackName: 'stable-ports', ownerPid: null, ports: { server: 43123 } });
+  assert.equal(restarted.portAllocations.servers.nl3.port, 14321);
+  assert.deepEqual(restarted.irohRelay, irohRelay);
 });
 
 test('publication component updates derive the aggregate phase without losing neighboring outcomes', async (t) => {
@@ -75,6 +79,28 @@ import {
   withStackRuntimeStopTransaction,
 } from './runtime_state.mjs';
 import { readBackgroundServicePublication } from '../../stack/background_server_publication.mjs';
+
+test('placed Stack activation uses the loaded tooling install while ordinary starts require the mirror publication', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'hstack-placed-install-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const statePath = join(dir, 'stack.runtime.json');
+  const mirror = join(dir, 'mirror');
+  const tooling = resolve(import.meta.dirname, '../../../../..');
+  const env = { HAPPIER_STACK_HOME_DIR: dir, HAPPIER_DEV_TARGET_EXECUTION: '1' };
+  await mkdir(mirror);
+  await writeFile(join(dir, 'env'), `HAPPIER_STACK_REPO_DIR=${mirror}\n`);
+  const generation = `${resolveDependencyRefreshLockPath(mirror, env)}.generation`;
+  await mkdir(dirname(generation), { recursive: true });
+  await writeFile(generation, JSON.stringify({ generation: 'interrupted', completedGeneration: null }));
+  const start = overrides => withStackRuntimeStartClaim(statePath, { stackName: 'qa' },
+    ({ recordStart }) => recordStart({ stackName: 'qa', ownerPid: null }), { env: { ...env, ...overrides } });
+  const incomplete = { code: 'HAPPIER_DEPENDENCIES_NEED_REFRESH', reason: 'unfinished-installation' };
+  await assert.rejects(start({}), incomplete);
+  await assert.rejects(start({ HAPPIER_STACK_COMMITTED_TOOLING_REPO: join(dir, 'foreign') }), incomplete);
+  await assert.rejects(start({ HAPPIER_DEV_TARGET_EXECUTION: '0', HAPPIER_STACK_COMMITTED_TOOLING_REPO: tooling }), incomplete);
+  await start({ HAPPIER_STACK_COMMITTED_TOOLING_REPO: tooling });
+  assert.equal((await readStackRuntimeStateFile(statePath)).stackName, 'qa');
+});
 
 test('active runtime reads retain only a matching stack with a live recorded owner', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'hstack-active-runtime-'));

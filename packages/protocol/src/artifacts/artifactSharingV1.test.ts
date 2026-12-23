@@ -111,6 +111,36 @@ describe('Document sharing kind owner', () => {
     expect(freezeWave2StoreArtifactContentV1('board', prompt)).toBeNull();
   });
 
+  it('publishes the Preset without the author’s Machine, checkout path, or Provider connection', async () => {
+    const { LaunchProfileArtifactV1Schema } = await import('../launchProfiles/launchProfileArtifactV1.js');
+    const profile = { kind: 'launch-profile.v1', profile: {
+      id: 'release-preset', v: 2, name: 'Portable start',
+      placement: { fixed: { serverId: 'private-home', machineId: 'personal-machine' }, directory: '/fixture/private-folder' },
+      preferredModelSelection: { v: 1, updatedAt: 1,
+        ref: { agentTargetKey: 'codex', providerConnectionId: 'author-provider', modelId: 'author-model' } },
+      createdAt: 1, updatedAt: 2,
+    } };
+    const frozen = freezeWave2StoreArtifactContentV1('launchProfile', {
+      header: { kind: profile.kind, profileId: profile.profile.id, name: profile.profile.name }, body: JSON.stringify(profile),
+    });
+    expect(frozen).toMatchObject({ removed: ['placement', 'model'] });
+    const portable = LaunchProfileArtifactV1Schema.parse(JSON.parse(frozen!.body)).profile;
+    expect(portable).not.toHaveProperty('placement');
+    expect(portable).not.toHaveProperty('preferredModelSelection');
+    expect(freezeWave2StoreArtifactContentV1('launchProfile', frozen!)).toEqual({ header: frozen!.header, body: frozen!.body });
+  });
+
+  it('omits the private Crew reference from a public Preset copy', () => {
+    const profile = { id: 'release-preset', v: 2, name: 'Portable start', createdAt: 1, updatedAt: 2,
+      startsAs: { kind: 'crew', crewId: 'private-crew' } };
+    const content = freezeWave2StoreArtifactContentV1('launchProfile', {
+      header: { kind: 'launch-profile.v1', profileId: profile.id, name: profile.name },
+      body: JSON.stringify({ kind: 'launch-profile.v1', profile }),
+    });
+    expect(content).toMatchObject({ removed: ['crew'] });
+    expect(JSON.parse(content!.body).profile).not.toHaveProperty('startsAs');
+  });
+
   it('assigns every registered or bundled Artifact kind an explicit sharing policy', () => {
     const directory = new URL('../../../../apps/cli/assets/bundled-plugin-manifests/', import.meta.url);
     const manifests = readdirSync(directory).filter(name => name.endsWith('.json'));
@@ -257,6 +287,8 @@ describe('Document sharing kind owner', () => {
       const projected = projectArtifactHeaderV1({ ...native, publicAudience: wire });
       expect(projected).toMatchObject({ publicAudience: expected });
       expect(projected).not.toHaveProperty('bodyVersion');
+      expect(projectArtifactHeaderV1({ ...native, publicAudience: wire, body: 'private' }, { includeBodyVersion: true }))
+        .toEqual({ ...projected, bodyVersion: 2 });
       const { headerVersion: _, ...header } = projected;
       expect(ArtifactDocumentV1Schema.parse({ ...header, body: '{}', revision: { headerVersion: 1, bodyVersion: 2 } }))
         .toMatchObject({ publicAudience: expected });

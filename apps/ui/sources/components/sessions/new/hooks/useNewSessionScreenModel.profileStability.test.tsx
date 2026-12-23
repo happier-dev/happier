@@ -2,6 +2,7 @@ import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineMetadataFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
@@ -133,7 +134,7 @@ describe('remembered launch profile through real New Session state', () => {
         expect(launcher().selectedProfileId).toBe(profileId);
 
         const record = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true, promptStack: [], secretBindings: {},
-            definition: { kind: 'inline', profile: { v: 2, id: profileId, name: 'Issue review', createdAt: 1, updatedAt: 1 } } });
+            definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Issue review', createdAt: 1, updatedAt: 1 } } });
         await act(async () => applyProfileCatalogSnapshot(scope, { status: 'ready', source: 'destination',
             records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 'absent', authority: 'inactive',
             control: null, controlRevision: 'absent',

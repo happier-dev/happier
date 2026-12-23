@@ -1,5 +1,5 @@
 import type { RecordingStorageOwner } from '../recording/service';
-import { COMPUTER_RECORDING_ACTION_IDS_V1, isComputerRecordingActionIdV1, isComputerRecoveryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { COMPUTER_RECORDING_ACTION_IDS_V1, isComputerRecordingActionIdV1, isComputerRecoveryActionIdV1, isComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
 import { COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS, COMPUTER_RUNTIME_ACTION_SPEC_FAMILY } from '@happier-dev/protocol/actions/specs/computer';
 import { createComputerRecording, type ComputerRecordingOptions, type ComputerRecordingActionInput } from './recording';
 import { ComputerInputRequestV1Schema, ComputerTargetRequestV1Schema, ComputerTargetsListRequestV1Schema, ComputerTargetSelectRequestV1Schema, ComputerOpenSettingsRequestV1Schema, computerSourceIdentityKeyV1, resolveComputerAccess } from '@happier-dev/protocol/computer/v1';
@@ -26,7 +26,7 @@ export type ComputerActionContext = RpcActionExecutorContext & Readonly<{ ownDes
 
 export type ComputerRoutes = Readonly<{
   recordingStorage: RecordingStorageOwner;
-  dispatch(actionId: RuntimeActionIdV1, input: unknown, context: ComputerActionContext): Promise<Awaited<ReturnType<RuntimeActionExecute>>>;
+  dispatch(actionId: RuntimeActionIdV1, input: unknown, context: ComputerActionContext, hostInternal?: true): Promise<Awaited<ReturnType<RuntimeActionExecute>>>;
   admitSourceViewing(input: Readonly<{ sourceId: string; streamFamily: string }>, context: ComputerActionContext): Promise<
     Readonly<{ ok: true; source: MachineLiveStreamRegisteredCaptureSource; homeServerIdentityId: string }>
     | Readonly<{ ok: false; reasonCode: string; failureCause?: ActionFailureCauseV1 }>>;
@@ -130,7 +130,9 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
         const scope = await resolveComputerRequesterScope({ machineId: input.machineId, host: input.requesterHost, context });
         const resolved = input.registry.resolve(request);
         if (!resolved.ok) return { ok: false, reasonCode: resolved.diagnostic.reasonCode };
-        if (!resolved.source.computer || resolved.source.computer.desktopKey !== (scope.kind === 'personal' ? scope.key : undefined)) {
+        const computer = resolved.source.computer;
+        if (!computer || computer.desktopKey !== (scope.kind === 'personal' ? scope.key : undefined)
+          || (computer.sourceIdentity.kind === 'machine-person' && computer.sourceIdentity.personId !== scope.requesterAccountId)) {
           return { ok: false, reasonCode: 'capture_source_denied' };
         }
         const homeServerIdentityId = scope.kind === 'personal' ? scope.homeServerIdentityId
@@ -144,9 +146,14 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
           failureCause: nativeFailure.failureCause };
       }
     },
-    async dispatch(actionId, rawInput, context) {
+    async dispatch(actionId, rawInput, context, hostInternal) {
       const sessionId = context.defaultSessionId;
-      if (!context.authority || (!sessionId && context.authority !== 'present_user' && actionId !== 'computer.permissions.openSettings')) return failure('computer_session_required');
+      const privateSelectionRead = (hostInternal === true || context.surface === 'ui') && actionId === 'computer.target.get';
+      const standaloneVoice = !sessionId && context.authority === 'account_automation'
+        && (context.surface === 'voice' || privateSelectionRead) && context.machineAdmission !== undefined;
+      if (!context.authority || (!sessionId && !standaloneVoice && context.authority !== 'present_user'
+        && actionId !== 'computer.permissions.openSettings')) return failure('computer_session_required');
+      if (standaloneVoice && !privateSelectionRead && !isComputerVoiceShareActionId(actionId)) return failure('present_user_required');
       const clipboard = actionId === 'computer.clipboard.read' || actionId === 'computer.clipboard.write';
       const list = actionId === 'computer.targets.list';
       const computerApprovalPolicy = (COMPUTER_RUNTIME_ACTION_SPEC_FAMILY.approvalPolicies as Partial<Record<string, Readonly<{ computerConsent?: boolean }>>>)[actionId];
@@ -178,7 +185,7 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       if (isComputerRecordingActionIdV1(actionId) && actionId !== COMPUTER_RECORDING_ACTION_IDS_V1.start) {
         // Retained records remain stoppable/readable after provider removal or target closure.
         const request = parsed.data as ComputerRecordingActionInput;
-        return recording.dispatch(actionId, request, sourceIdentity, desktopKey, context);
+        return recording.dispatch(actionId, request, sourceIdentity, desktopKey, context, scope.requesterAccountId);
       }
       const selected = (provider: ComputerProviderIdV1) => findSelected(sourceIdentity, provider, desktopKey);
       const selection = (provider: ComputerProviderIdV1) => selectionFor(sourceIdentity, provider, desktopKey);
@@ -186,6 +193,9 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       const requestedProvider = parsed.data.provider;
       const recovery = isComputerRecoveryActionIdV1(actionId);
       const requestedSourceId = 'sourceId' in parsed.data ? parsed.data.sourceId : undefined;
+      if (standaloneVoice && !privateSelectionRead && !requestedSourceId) {
+        return failure('computer_target_selection_required');
+      }
       const recoverySource = recovery && requestedSourceId
         ? input.registry.list().find(entry => entry.computer && computerSourceIdentityKeyV1(entry.computer.sourceIdentity) === computerSourceIdentityKeyV1(sourceIdentity)
           && entry.computer.desktopKey === desktopKey && entry.sourceId === requestedSourceId)?.computer
@@ -295,7 +305,7 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       const source = selected(provider);
       const element = actionId === 'computer.input' && ComputerInputRequestV1Schema.parse(parsed.data).operation.kind === 'element';
       if (element && request.sourceId && request.sourceId !== source?.sourceId) return failure('computer_element_stale');
-      if (!source) return (requiresConsent && !clipboard && actionId !== COMPUTER_RECORDING_ACTION_IDS_V1.start)
+      if (!source) return (!standaloneVoice && requiresConsent && !clipboard && actionId !== COMPUTER_RECORDING_ACTION_IDS_V1.start)
         ? { status: 'target_selection_required', approvalDisplay: selection(provider).approvalDisplay }
         : failure('computer_target_not_open');
       const sourceId = source.sourceId;
@@ -312,12 +322,14 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       }
       const identity = { target: source.target, sourceId, provider };
       try {
-        if (actionId === COMPUTER_RECORDING_ACTION_IDS_V1.start) return recording.start(parsed.data as ComputerRecordingActionInput, source, context);
+        if (actionId === COMPUTER_RECORDING_ACTION_IDS_V1.start) {
+          return recording.start(parsed.data as ComputerRecordingActionInput, source, context, scope.requesterAccountId);
+        }
         if (clipboard) return await source.clipboard(actionId === 'computer.clipboard.read' ? { kind: 'read' }
           : { kind: 'write', text: ComputerClipboardWriteRequestV1Schema.parse(parsed.data).text },
           context.authority === 'present_user' ? 'human' : 'agent', context.signal);
         if (actionId === 'computer.capture' || actionId === 'computer.query') {
-          const observed = await source.observe(context.authority === 'present_user' ? 'human' : 'agent');
+          const observed = await source.observe(context.authority === 'present_user' ? 'human' : 'agent', context.signal);
           context.signal?.throwIfAborted();
           const media = source.sourceIdentity.kind === 'session'
             ? await writer.write({ sessionId: source.sourceIdentity.sessionId, captureId: observed.captureId, png: observed.png }) : null;
@@ -376,7 +388,8 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       try { await closeSession(); }
       finally {
         lifetime.abort();
-        const cleanup = await Promise.allSettled([...personalDesktops.values()].map(async pending => (await pending).dispose()));
+        const cleanup = await Promise.allSettled([recording.service.dispose(),
+          ...[...personalDesktops.values()].map(async pending => (await pending).dispose())]);
         await desktop.dispose();
         const failed = cleanup.find(result => result.status === 'rejected');
         if (failed?.status === 'rejected') throw failed.reason;

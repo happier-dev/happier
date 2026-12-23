@@ -139,6 +139,28 @@ it('lets a refused backup press request a fresh review from its failure banner',
   expect(screen.findByTestId('project-deployments.outcome.approval')).not.toBeNull();
 });
 
+it('says where a settings change that saved sent secrets', async () => {
+  const answers = [
+    async () => ({ ok: true as const, secretRecipients: [{ machineId: 'team-server', owner: { accountId: 'ada', displayName: 'Ada' } }] }),
+    async () => ({ ok: true as const, secretRecipients: [{ machineId: 'mine', owner: 'you' as const }] }),
+  ];
+  const settled = vi.fn();
+  function BuildMachine() {
+    const change = useDeploymentChangePress(null, settled);
+    return <>
+      <SectionActionButton testID="build.choose" title="Builds on" destination onPress={() => change.press(answers.shift()!)} />
+      {change.outcome ? <DeployOutcomeBanner controller={change.banner} machine="Studio" copy="setting" /> : null}
+    </>;
+  }
+  const screen = await renderScreen(<BuildMachine />);
+  await screen.pressByTestIdAsync('build.choose');
+  expect(screen.getTextContent()).toContain('Secrets were sent to a computer of Ada.');
+  await screen.pressByTestIdAsync('build.choose');
+  expect(screen.getTextContent()).not.toContain('Secrets were sent');
+  // Both saved: the page re-reads what the change moved.
+  expect(settled).toHaveBeenCalledTimes(2);
+});
+
 it('keeps an unconfirmed settings write on the setting that submitted it', async () => {
   const openRecovery = vi.fn();
   const screen = await renderScreen(<DeployOutcomeBanner machine={null} copy="setting" controller={{
@@ -709,6 +731,47 @@ it('leads the deployed Overview with what runs, then one Definition with one Com
     expect(screen.findAllByType(Item).filter(node => node.props.title === t('projects.deployments.composeFile'))).toHaveLength(1);
     expect(screen.findByTestId('project-deployments.receipt.definition')).toBeNull();
   } finally { controller.retire(); }
+});
+
+it.each(['detail', 'insights'] as const)('opens shared Capture from %s with private Environment content unavailable', async surface => {
+  const { AppPresentationPlatformProvider } = await import('@/components/ui/presentation/AppPresentationPlatformProvider');
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const { TelemetryCaptureFixtureProvider } = await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
+  const { DeploymentInsights } = await import('./DeploymentInsights');
+  const account = await captureLazyActionAccountContext(scope.serverId);
+  const detail = environmentDetailForHome();
+  const environmentId = detail.environment.id;
+  const projectSourceId = detail.environment.projectSourceId;
+  const serverId = 'srv_environment_navigation';
+  const collectorMachineId = 'collector-selected-for-shared-source';
+  const unavailable = { ok: false as const, error: 'deployment_content_unavailable' as const };
+  homes.answer(scope.serverId, `GET /v1/deployments/environments/${environmentId}`, { status: 409, body: unavailable });
+  homes.answer(scope.serverId, 'POST /v1/deployments/environments/access', { body: { ok: true, items: [
+    { environmentId, read: true, deploy: false, telemetryRoute: { projectSourceId, collectorMachineId } },
+  ] } });
+  const { controller } = controllerFor({ detail, readEnvironment: async () => ({
+    ok: false, failure: { code: unavailable.error, retryable: false },
+  }) });
+  const invoke: import('./telemetryCaptureReads').TelemetryCaptureInvoke = async request => {
+    expect(request.collectorMachineId).toBe(collectorMachineId);
+    expect(request.input).toMatchObject({ source: { kind: 'environment', serverId, environmentId } });
+    return { ok: true, source: { kind: 'environment', serverId, environmentId }, items: [
+      { serviceName: 'qa', method: 'GET', route: '/source-a-only', requestCount: 1, errorCount: 0,
+        errorRate: 0, totalDurationMs: 1, databaseTimeMs: 0 },
+    ] };
+  };
+  const screen = await renderScreen(<AppPresentationPlatformProvider><TelemetryCaptureFixtureProvider invoke={invoke}>
+    {surface === 'detail'
+      ? <DeploymentEnvironmentDetail controller={controller} environmentId={environmentId} demand={shown}
+          accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null} review={noReview}
+          destination={{ tab: 'telemetry', section: null }} onOpenReceipt={() => {}} lifetime={account.accountLifetime} />
+      : <DeploymentInsights lifetime={account.accountLifetime} placement="page"
+          subPath={`environment/${projectSourceId}/${environmentId}/errors`} columnVisible open={() => {}} />}
+  </TelemetryCaptureFixtureProvider></AppPresentationPlatformProvider>);
+  try {
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('/source-a-only'));
+    expect(screen.findByTestId('project-deployments.telemetry.menu')).toBeNull();
+  } finally { await screen.unmount(); controller.retire(); account.dispose(); }
 });
 
 it('waits for the serving receipt to confirm delivery of managed telemetry before asking for first data', async () => {
@@ -3522,6 +3585,26 @@ describe('Project deployments page', () => {
       await screen.pressByTestIdAsync('project-deployments.environment.run.cancel');
       await waitForHomeGovernance(() => expect(cancel).toHaveBeenCalledWith(expect.objectContaining({
         environmentId: running.deployment.environmentId, deploymentId: running.deployment.id })));
+    } finally { controller.retire(); }
+  });
+
+  it('holds Deploy while a deploy still runs, whoever started it (R8 N9)', async () => {
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'machine-a', activeAt: Date.now() })]);
+    const detail = environmentDetailForHome();
+    const running = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ id: 'another-client-running', targetLinkId: detail.environment.runtimeTargetLinkId!,
+        state: 'running', requestedAtMs: 2, settledAtMs: undefined }) });
+    const { controller } = controllerFor({ detail, receipt: running, history: [running] });
+    const deploy = vi.fn();
+    try {
+      const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+        demand={shown} accountId="account-owner" serverId={scope.serverId} phone={false} deploy={deploy} review={noReview}
+        onOpenReceipt={() => {}} />);
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.environment.run.receipt'),
+        screen.getTextContent()).not.toBeNull());
+      expect(screen.findByTestId('project-deployments.environment.deploy')?.props.disabled).toBe(true);
     } finally { controller.retire(); }
   });
 

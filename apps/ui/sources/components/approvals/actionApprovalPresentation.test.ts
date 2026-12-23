@@ -9,6 +9,7 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { readActionApprovalReview } from './actionApprovalReview';
 import { SessionSurfaceItemV1Schema } from '@happier-dev/protocol/sessions/board/item';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
+import { settleApprovalRequestActionArgs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 
 afterEach(() => setPreferredLanguageFromSettings('en'));
@@ -71,7 +72,8 @@ describe('the shared Action approval presentation owner', () => {
 
         expect(presentActionApproval({ actionId: 'action.invoke', actionArgs, preview, kind: 'confirmation' })).toEqual({
             title: 'Change task status',
-            summary: 'Applies the selected status transition in its source.',
+            // No declared confirmation: the plugin's own description is all that says what this does.
+            summary: t('approvals.fromPluginText', { text: 'Applies the selected status transition in its source.' }),
             confirmLabel: 'Change status',
         });
     });
@@ -79,7 +81,7 @@ describe('the shared Action approval presentation owner', () => {
     it('asks a destructive contribution\'s declared question, says what it deletes in its declared words and draws its verb destructive', () => {
         const actionArgs = { action: { pluginId: 'happier.telemetry', localId: 'capture/clear' }, input: {} };
         const preview = { actionId: 'action.invoke', actionArgs, summary: 'Invoke contributed action.',
-            contributedAction: { title: 'Clear capture', confirmVerb: 'Clear capture', fields: [], destructive: true,
+            contributedAction: { title: 'Clear capture', confirmVerb: 'Clear capture', description: 'Clears it.', fields: [], destructive: true,
                 confirmation: { title: 'Clear capture?', body: 'Removes recorded requests, traces and logs for this checkout.' } } };
 
         expect(presentActionApproval({ actionId: 'action.invoke', actionArgs, preview, kind: 'confirmation' })).toEqual({
@@ -171,6 +173,27 @@ describe('the shared Action approval presentation owner', () => {
             anchor: binding.anchor, input: { ...basis, operation: 'bind' },
         } }).title).not.toBe(chosen.title);
     });
+    it('reviews turning on encryption by its consequence without operation operands', () => {
+        const actionArgs = { anchor: 'account.encryptionMode', input: { kind: 'account_encryption_mode_convert', toMode: 'e2ee' } };
+        const input = { actionId: 'settings.invoke', kind: 'confirmation' as const, actionArgs };
+        expect(presentActionApproval(input)).toMatchObject({
+            title: 'Turn on end-to-end encryption',
+            confirmLabel: 'Turn on end-to-end encryption',
+            summary: expect.stringContaining('recovery key'),
+        });
+        expect(describeApprovalActionFields(input).rows).toContainEqual(expect.objectContaining({ path: 'input', technical: true }));
+
+        const other = { ...input, actionArgs: { anchor: 'account.settingsHistory',
+            input: { kind: 'account_settings_history_purge', versions: [3] } } };
+        expect(describeApprovalActionFields(other).rows.some(row => row.path.startsWith('input'))).toBe(true);
+    });
+    it.each(['en', 'fr'] as const)('names replacing the recovery key the same in its title and button (%s)', async language => {
+        await preloadTranslations(language);
+        setPreferredLanguageFromSettings(language);
+        const shown = presentActionApproval({ actionId: 'account.recoveryKey.rotate', kind: 'confirmation' });
+        expect(shown.title).toBe(shown.confirmLabel);
+    });
+
     it.each(['en', 'fr'] as const)('names turning encryption off in the title and button, and keeps its consequence (%s)', async language => {
         await preloadTranslations(language);
         setPreferredLanguageFromSettings(language);
@@ -229,7 +252,7 @@ describe('the shared Action approval presentation owner', () => {
     });
     it('names the person’s native confirmation by its Action while retaining the agent approval label', () => {
         const input = { actionId: 'session.spawn_new', subject: 'NLDW6-3-11-20' };
-        expect(presentActionApproval({ ...input, kind: 'confirmation' }).confirmLabel).toBe('Create session');
+        expect(presentActionApproval({ ...input, kind: 'confirmation' }).confirmLabel).toBe(getActionSpec(input.actionId).title);
         expect(presentActionApproval(input).confirmLabel).toBe(t('approvals.approve'));
         expect(presentActionApproval({ actionId: 'providers.connections.delete', kind: 'confirmation' }).confirmLabel)
             .toBe(t('common.remove'));
@@ -255,6 +278,20 @@ describe('the shared Action approval presentation owner', () => {
         const result = presentActionApproval({ actionId: 'registries.sources.delete', actionArgs: { sourceId: 'registry' } });
         expect(result).toMatchObject({ confirmLabel: t('capabilities.registries.detail.remove'),
             summary: t('capabilities.registries.detail.removeConfirm') });
+    });
+    it.each([
+        ['copy', 'Copy a usage recap image', 'Copy a usage recap image that shows costs'],
+        ['save', 'Save a usage recap image', 'Save a usage recap image that shows costs'],
+        ['share', 'Share a usage recap image', 'Share a usage recap image that shows costs'],
+    ] as const)('says in the title, which the Inbox answers from, what a recap %s does and whether it shows costs', (intent, plain, withCosts) => {
+        const request = { query: { period: { relative: '30days' } }, intent };
+        const title = (actionArgs: unknown, status: 'open' | 'executed' = 'open') =>
+            presentActionApproval({ actionId: 'usage.recap.private.deliver', actionArgs, status }).title;
+        expect(title(request)).toBe(plain);
+        const costs = { ...request, selectedFields: ['tokens', 'dollars'] };
+        expect(title(costs)).toBe(withCosts);
+        expect(title(settleApprovalRequestActionArgs({ v: 1, status: 'open', actionId: 'usage.recap.private.deliver', actionArgs: costs } as never), 'executed')).toBe(withCosts);
+        expect(presentActionApproval({ actionId: 'usage.recap.deliver', actionArgs: { source: { kind: 'public_profile' }, intent } }).title).toBe(plain);
     });
     it('removes a provider with one verb across its menu, confirmation title and button', () => {
         const result = presentActionApproval({ actionId: 'providers.connections.delete',
@@ -572,6 +609,15 @@ describe('the shared Action approval presentation owner', () => {
             expect(presentation.title, language).toContain(t('actionPresentation.titles.account_public_profile_unpublish'));
             expect(presentation.destructive).toBe(true);
         }
+    });
+
+    it.each(['en', 'fr'] as const)('says what replacing the recovery key ends (%s)', async language => {
+        await preloadTranslations(language);
+        setPreferredLanguageFromSettings(language);
+        const spec = getActionSpec('account.recoveryKey.rotate');
+        const shown = presentActionApproval({ actionId: spec.id, kind: 'confirmation',
+            preview: { summary: buildApprovalPreviewSummary(spec, {}) } });
+        expect(shown.summary).toBe(t('settingsAccount.rotateRecoveryKeyConsequence'));
     });
 
     it('omits a title-only fallback while retaining a distinct authored consequence', async () => {

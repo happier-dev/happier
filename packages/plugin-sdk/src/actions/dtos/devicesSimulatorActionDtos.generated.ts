@@ -4,97 +4,6 @@
 import type { ActionDtoShape_1b600e13a3f28082, ActionDtoShape_1f8e4d33033f90eb, ActionDtoShape_2185b9e61dbc765d, ActionDtoShape_637d0618dbe92bb9, ActionDtoShape_8a93e546c7ccb40b, ActionDtoShape_91e7fc85d43093da, ActionDtoShape_96af10465cb76bdb, ActionDtoShape_98a30b8c1dc4c51d, ActionDtoShape_c0ab3fbeee381a6c, ActionDtoShape_ef2b911c9dd27b6d } from './pluginActionDtoShapes.generated.js';
 
 export type DevicesSimulatorActionInputById = {
-    readonly "devices.simulator.accessibility.snapshot": {
-        operation: 'accessibility_snapshot';
-        platform: 'android' | 'ios';
-        deviceId: string;
-    };
-    readonly "devices.simulator.accessibility.press": {
-        operation: 'accessibility_press';
-        identifier: string;
-        platform: 'android' | 'ios';
-        deviceId: string;
-    };
-    readonly "devices.simulator.device.boot": {
-        operation: 'boot';
-        platform: 'android' | 'ios';
-        deviceId: string;
-    };
-    readonly "devices.simulator.device.powerOff": {
-        operation: 'power_off';
-        platform: 'android' | 'ios';
-        deviceId: string;
-    };
-    readonly "devices.simulator.app.launch": {
-        operation: 'app_launch';
-        appId: string;
-        platform: 'android' | 'ios';
-        deviceId: string;
-    };
-    readonly "devices.simulator.app.terminate": {
-        operation: 'app_terminate';
-        appId: string;
-        platform: 'android' | 'ios';
-        deviceId: string;
-    };
-    readonly "devices.simulator.url.open": {
-        operation: 'open_url';
-        url: string;
-        platform: 'android' | 'ios';
-        deviceId: string;
-    };
-    readonly "devices.simulator.screenshot.capture": ActionDtoShape_c0ab3fbeee381a6c;
-    readonly "devices.simulator.appearance.set": {
-        operation: 'appearance_set';
-        appearance: 'dark' | 'light';
-        platform: 'android' | 'ios';
-        deviceId: string;
-    };
-    readonly "devices.simulator.textSize.set": {
-        operation: 'text_size_set';
-        size: string;
-        platform: 'android' | 'ios';
-        deviceId: string;
-    };
-    readonly "devices.simulator.location.set": {
-        operation: 'location_set';
-        latitude: number;
-        longitude: number;
-        platform: 'android' | 'ios';
-        deviceId: string;
-    };
-    readonly "devices.simulator.location.clear": {
-        operation: 'location_clear';
-        platform: 'android' | 'ios';
-        deviceId: string;
-    };
-    readonly "devices.simulator.permission.set": {
-        operation: 'permission_set';
-        appId: string;
-        permission: string;
-        value: 'grant' | 'reset' | 'revoke';
-        platform: 'android' | 'ios';
-        deviceId: string;
-    };
-    readonly "devices.simulator.push.send": {
-        platform: 'ios';
-        operation: 'push';
-        appId: string;
-        payload: Record<string, unknown>;
-        deviceId: string;
-    };
-    readonly "devices.simulator.hardware.button": {
-        operation: 'hardware';
-        button: 'back' | 'home' | 'recents';
-        platform: 'android' | 'ios';
-        deviceId: string;
-    };
-    readonly "devices.simulator.rotation.set": {
-        operation: 'rotate';
-        orientation: 'landscape_left' | 'landscape_right' | 'portrait' | 'portrait_upside_down';
-        platform: 'android' | 'ios';
-        deviceId: string;
-    };
     readonly "devices.simulator.list": {
         type: 'simulator.devices.list';
     } & {
@@ -227,30 +136,99 @@ export type DevicesSimulatorActionInputById = {
         [x: string]: unknown;
         type: 'simulator.sideband.request';
     };
+    readonly "devices.simulator.accessibility.snapshot": {
+        operation: 'accessibility_snapshot';
+        platform: 'android' | 'ios';
+        deviceId: string;
+    };
+    readonly "devices.simulator.accessibility.press": {
+        operation: 'accessibility_press';
+        identifier: string;
+        platform: 'android' | 'ios';
+        deviceId: string;
+    };
+    readonly "devices.simulator.device.boot": {
+        operation: 'boot';
+        platform: 'android' | 'ios';
+        deviceId: string;
+    };
+    readonly "devices.simulator.device.powerOff": {
+        operation: 'power_off';
+        platform: 'android' | 'ios';
+        deviceId: string;
+    };
+    readonly "devices.simulator.app.launch": {
+        operation: 'app_launch';
+        appId: string;
+        platform: 'android' | 'ios';
+        deviceId: string;
+    };
+    readonly "devices.simulator.app.terminate": {
+        operation: 'app_terminate';
+        appId: string;
+        platform: 'android' | 'ios';
+        deviceId: string;
+    };
+    readonly "devices.simulator.url.open": {
+        operation: 'open_url';
+        url: string;
+        platform: 'android' | 'ios';
+        deviceId: string;
+    };
+    readonly "devices.simulator.screenshot.capture": ActionDtoShape_c0ab3fbeee381a6c;
+    readonly "devices.simulator.appearance.set": {
+        operation: 'appearance_set';
+        appearance: 'dark' | 'light';
+        platform: 'android' | 'ios';
+        deviceId: string;
+    };
+    readonly "devices.simulator.textSize.set": {
+        operation: 'text_size_set';
+        size: string;
+        platform: 'android' | 'ios';
+        deviceId: string;
+    };
+    readonly "devices.simulator.location.set": {
+        operation: 'location_set';
+        latitude: number;
+        longitude: number;
+        platform: 'android' | 'ios';
+        deviceId: string;
+    };
+    readonly "devices.simulator.location.clear": {
+        operation: 'location_clear';
+        platform: 'android' | 'ios';
+        deviceId: string;
+    };
+    readonly "devices.simulator.permission.set": {
+        operation: 'permission_set';
+        appId: string;
+        permission: string;
+        value: 'grant' | 'reset' | 'revoke';
+        platform: 'android' | 'ios';
+        deviceId: string;
+    };
+    readonly "devices.simulator.push.send": {
+        platform: 'ios';
+        operation: 'push';
+        appId: string;
+        payload: Record<string, unknown>;
+        deviceId: string;
+    };
+    readonly "devices.simulator.hardware.button": {
+        operation: 'hardware';
+        button: 'back' | 'home' | 'recents';
+        platform: 'android' | 'ios';
+        deviceId: string;
+    };
+    readonly "devices.simulator.rotation.set": {
+        operation: 'rotate';
+        orientation: 'landscape_left' | 'landscape_right' | 'portrait' | 'portrait_upside_down';
+        platform: 'android' | 'ios';
+        deviceId: string;
+    };
 };
 export type DevicesSimulatorActionResultById = {
-    readonly "devices.simulator.accessibility.snapshot": ActionDtoShape_2185b9e61dbc765d | {
-        ok: true;
-        snapshot: ActionDtoShape_96af10465cb76bdb;
-    };
-    readonly "devices.simulator.accessibility.press": ActionDtoShape_2185b9e61dbc765d | {
-        ok: true;
-        pressedIdentifier: string;
-    };
-    readonly "devices.simulator.device.boot": ActionDtoShape_637d0618dbe92bb9;
-    readonly "devices.simulator.device.powerOff": ActionDtoShape_637d0618dbe92bb9;
-    readonly "devices.simulator.app.launch": ActionDtoShape_637d0618dbe92bb9;
-    readonly "devices.simulator.app.terminate": ActionDtoShape_637d0618dbe92bb9;
-    readonly "devices.simulator.url.open": ActionDtoShape_637d0618dbe92bb9;
-    readonly "devices.simulator.screenshot.capture": ActionDtoShape_1b600e13a3f28082;
-    readonly "devices.simulator.appearance.set": ActionDtoShape_637d0618dbe92bb9;
-    readonly "devices.simulator.textSize.set": ActionDtoShape_637d0618dbe92bb9;
-    readonly "devices.simulator.location.set": ActionDtoShape_637d0618dbe92bb9;
-    readonly "devices.simulator.location.clear": ActionDtoShape_637d0618dbe92bb9;
-    readonly "devices.simulator.permission.set": ActionDtoShape_637d0618dbe92bb9;
-    readonly "devices.simulator.push.send": ActionDtoShape_637d0618dbe92bb9;
-    readonly "devices.simulator.hardware.button": ActionDtoShape_637d0618dbe92bb9;
-    readonly "devices.simulator.rotation.set": ActionDtoShape_637d0618dbe92bb9;
     readonly "devices.simulator.list": {
         v: 1;
         machineId: string;
@@ -275,4 +253,26 @@ export type DevicesSimulatorActionResultById = {
     readonly "devices.simulator.input.pinch": ActionDtoShape_91e7fc85d43093da;
     readonly "devices.simulator.input.rotate": ActionDtoShape_91e7fc85d43093da;
     readonly "devices.simulator.sideband.request": ActionDtoShape_91e7fc85d43093da;
+    readonly "devices.simulator.accessibility.snapshot": ActionDtoShape_2185b9e61dbc765d | {
+        ok: true;
+        snapshot: ActionDtoShape_96af10465cb76bdb;
+    };
+    readonly "devices.simulator.accessibility.press": ActionDtoShape_2185b9e61dbc765d | {
+        ok: true;
+        pressedIdentifier: string;
+    };
+    readonly "devices.simulator.device.boot": ActionDtoShape_637d0618dbe92bb9;
+    readonly "devices.simulator.device.powerOff": ActionDtoShape_637d0618dbe92bb9;
+    readonly "devices.simulator.app.launch": ActionDtoShape_637d0618dbe92bb9;
+    readonly "devices.simulator.app.terminate": ActionDtoShape_637d0618dbe92bb9;
+    readonly "devices.simulator.url.open": ActionDtoShape_637d0618dbe92bb9;
+    readonly "devices.simulator.screenshot.capture": ActionDtoShape_1b600e13a3f28082;
+    readonly "devices.simulator.appearance.set": ActionDtoShape_637d0618dbe92bb9;
+    readonly "devices.simulator.textSize.set": ActionDtoShape_637d0618dbe92bb9;
+    readonly "devices.simulator.location.set": ActionDtoShape_637d0618dbe92bb9;
+    readonly "devices.simulator.location.clear": ActionDtoShape_637d0618dbe92bb9;
+    readonly "devices.simulator.permission.set": ActionDtoShape_637d0618dbe92bb9;
+    readonly "devices.simulator.push.send": ActionDtoShape_637d0618dbe92bb9;
+    readonly "devices.simulator.hardware.button": ActionDtoShape_637d0618dbe92bb9;
+    readonly "devices.simulator.rotation.set": ActionDtoShape_637d0618dbe92bb9;
 };

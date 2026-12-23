@@ -1,10 +1,16 @@
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createRequire } from 'node:module';
 import { vi } from 'vitest';
+import { ignoreIndexedStyleWrites } from '../../vitestDomStyle';
 
 /** URL and window events for renderer tests that do not mount a DOM. */
 export function stubBrowserEventWindowForTests(url: string): void {
     vi.stubGlobal('window', Object.assign(new EventTarget(), { location: new URL(url) }));
+}
+
+/** Supplies the browser ref type when a web component is mounted by the non-DOM renderer. */
+export function stubBrowserHTMLElementForTests(): void {
+    if (typeof HTMLElement === 'undefined') vi.stubGlobal('HTMLElement', class TestHostElement {});
 }
 
 /** A real DOM/event/storage port for browser fixtures; no Home or UI decisions are substituted. */
@@ -12,6 +18,7 @@ export async function installBrowserRuntimeForTests(options: Readonly<{ url: str
     const { JSDOM } = await import('jsdom');
     const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: options.url, pretendToBeVisual: true });
     const { window } = dom;
+    ignoreIndexedStyleWrites(window);
     const indexedDb = await import('fake-indexeddb');
     // JSDOM has no IndexedDB. Install the SDK's complete constructor family
     // beside a fresh database factory, matching both browser access forms.

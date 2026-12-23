@@ -6,8 +6,10 @@ import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindi
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { decodeBase64 } from '../crypto/base64.js';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/accountPqEnrollment.js';
+import { createAccountPqCurrentBindingSigningInput } from '../crypto/accountPqCurrentBinding.js';
 import { prepareArtifactRecipientKeyEnvelopesV1, runArtifactRecipientKeyPreparationV1 } from './artifactRecipientKeyPreparationV1.js';
-import type { ArtifactAccessRecipientCensusResponseV1 } from './artifactAccessV1.js';
+import type { ArtifactAccessRecipientCensusResponseV1, ArtifactRecipientKeyEnvelopeCommitInputV1 } from './artifactAccessV1.js';
 
 describe('Artifact key-holder preparation', () => {
   it('prepares missing and rotated recipient keys while retaining current envelopes and withholding unavailable bindings', () => {
@@ -65,34 +67,37 @@ describe('Artifact key-holder preparation', () => {
   });
 
   it('never reseals the owner and does not commit when every grantee envelope is current', async () => {
-    const signingSecret = randomBytes(32);
-    const signingPublic = ed25519.getPublicKey(signingSecret);
-    const contentPublic = x25519.getPublicKey(randomBytes(32));
-    const fingerprint = computeContentPublicKeyFingerprint(contentPublic);
-    const signature = signAccountContentKeyBindingV1({ accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]), contentPublicKey: contentPublic });
-    const recipient = { contentKey: { status: 'available' as const, accountSigningPublicKey: Buffer.from(signingPublic).toString('hex'), contentPublicKey: encodeBase64(contentPublic), contentPublicKeySignature: encodeBase64(signature) },
-      contentPublicKeyFingerprint: fingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null };
+    const homeId = 'srv_artifact-preparation';
+    const recipient = async (recipientAccountId: string) => {
+      const proof = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ accountId: recipientAccountId, homeId, recoverySecret: randomBytes(32), randomBytes });
+      return { recipientAccountId, contentKey: { status: 'unavailable' as const, reason: 'encryption_setup_required' as const },
+        signedXWingRecipient: proof, recipientEd25519Pk: proof.binding.ed25519Pk,
+        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(createAccountPqCurrentBindingSigningInput(proof.binding)),
+        encryptedDataKey: null, recipientContentPublicKeyFingerprint: null };
+    };
+    const [owner, peer] = await Promise.all([recipient('owner'), recipient('peer')]);
     const dataKey = randomBytes(32);
-    const currentEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: contentPublic, randomBytes }));
+    let sealedEnvelope: string | undefined;
     let preparedIds: string[] = [];
     let commits = 0;
     const census: ArtifactAccessRecipientCensusResponseV1 = { artifactId: 'artifact', ownerAccountId: 'owner', access: 'edit', encryptionMode: 'e2ee',
       dataEncryptionKey: 'owner-envelope', callerDataEncryptionKey: 'caller-envelope', recipients: [
-        { ...recipient, recipientAccountId: 'owner' },
-        { ...recipient, recipientAccountId: 'peer' },
+        owner,
+        peer,
       ] };
-    const params = { artifactId: 'artifact', dataKey, openedDataEncryptionKey: 'caller-envelope', randomBytes,
+    const params = { artifactId: 'artifact', homeId, dataKey, openedDataEncryptionKey: 'caller-envelope', randomBytes,
       readCensus: async () => census,
-      commit: async (input: { recipientKeyEnvelopes: readonly { recipientAccountId: string }[] }) => {
+      commit: async (input: ArtifactRecipientKeyEnvelopeCommitInputV1) => {
         commits += 1;
+        sealedEnvelope = input.recipientKeyEnvelopes[0]?.encryptedDataKey;
         preparedIds = input.recipientKeyEnvelopes.map((row) => row.recipientAccountId);
         return { appliedRecipientAccountIds: preparedIds, skippedRecipientAccountIds: [] };
       } };
     await runArtifactRecipientKeyPreparationV1(params);
     expect(preparedIds).toEqual(['peer']);
     expect(commits).toBe(1);
-    census.recipients[1] = { ...recipient, recipientAccountId: 'peer', encryptedDataKey: currentEnvelope,
-      recipientContentPublicKeyFingerprint: fingerprint };
+    census.recipients[1] = { ...peer, encryptedDataKey: sealedEnvelope!,
+      recipientContentPublicKeyFingerprint: peer.contentPublicKeyFingerprint };
     preparedIds = [];
     await expect(runArtifactRecipientKeyPreparationV1(params)).resolves.toEqual({ appliedRecipientAccountIds: [], skippedRecipientAccountIds: [] });
     expect(preparedIds).toEqual([]);

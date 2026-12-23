@@ -1,0 +1,207 @@
+import { useEffect, useState } from 'react';
+
+import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import type { z } from 'zod/v4';
+
+import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+import { designPanelVariantRevisionKey, type DesignPanelImproveInputSchema, type projectDesignImprovementRounds } from '../workflows/designPanelResults.js';
+import { DesignStylesheet } from './DesignStylesheet.js';
+import { designFailureWords, failureText, readableDesignMessage, type PresentDesignFailure } from './designMessages.js';
+import { sameDesignRevision } from './designDisplayedRevision.js';
+import { type DesignPanelPreview, type DesignPanelReview, type DesignPanelRounds, type DesignPanelVariant } from './designPanelCard.js';
+import { designPanelEngines, designPanelEnginesRequest, withDesignPanelEngine } from './designWorkIntents.js';
+import { DESIGN_LIBRARY_CSS } from './editor/DesignLibrary.js';
+import { DESIGN_EDITOR_CSS } from './editor/designEditorCss.js';
+import {
+    DESIGN_WORK_CONTROLS_CSS, DesignImproveSheet, type DesignImproveSetup, type DesignPanelModels,
+} from './editor/DesignWorkControls.js';
+
+type Execute = (actionId: string, input: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>;
+type ImproveInput = z.infer<typeof DesignPanelImproveInputSchema>;
+export type DesignImprovementRound = ReturnType<typeof projectDesignImprovementRounds>['rounds'][number];
+
+/** What one design goes on from: the exact Work revision and frame a new Keep improving run redraws. */
+export type DesignImproveTarget = Readonly<{
+    ref: ImproveInput['ref'];
+    /** The revision to go on from, settled only when the person starts: a rejected round is saved then, not before. */
+    revision(): Promise<ArtifactRevisionV1>;
+    frameId: string;
+    name: string;
+    /** The engine that drew it, as the Panel run accepted it. */
+    drewWith?: unknown;
+}>;
+
+/** Reads what the Session runs on: its Agent with the model and connection chosen for it. */
+export type ReadDesignSessionEngine = (signal: AbortSignal) => Promise<unknown>;
+
+/**
+ * The models every Panel sheet offers, through one options read: the enabled Agents, the Session's own model and the
+ * models a Run already used.
+ */
+export function designPanelEngineList(executeAction: Execute, placement: Parameters<typeof designPanelEnginesRequest>[0], signal: AbortSignal,
+    known: Readonly<{ readSessionEngine?: ReadDesignSessionEngine; used?: readonly unknown[] }> = {}) {
+    return async (listSignal: AbortSignal) => {
+        const request = designPanelEnginesRequest(placement);
+        const reading = AbortSignal.any([signal, listSignal]);
+        const [options, sessionEngine] = await Promise.all([
+            executeAction(request.actionId, request.input, { signal: reading }),
+            // The Agents still list when the Session's own model can't be read.
+            known.readSessionEngine?.(reading).catch(() => undefined),
+        ]);
+        const rows = (known.used ?? []).reduce<ReturnType<typeof designPanelEngines>>((listed, engine) => withDesignPanelEngine(listed, engine), designPanelEngines(options));
+        return withDesignPanelEngine(rows, sessionEngine, true);
+    };
+}
+
+/**
+ * Keep improving starts one `panel/start` with `improve` (Plan G U10): one engine redraws, the Judge engine reviews, and
+ * the Panel owner validates the rest. The brief carries on from the run the design came from.
+ */
+export function designImproveSetup(args: Readonly<{
+    executeAction: Execute;
+    sessionId: string;
+    signal: AbortSignal;
+    presentFailure?: PresentDesignFailure;
+    target: DesignImproveTarget;
+    from: Readonly<{ previous: Readonly<{ runId: string; round: number }> } | { brief: string }>;
+}>): DesignImproveSetup {
+    const { executeAction, sessionId, signal, target } = args;
+    return {
+        name: target.name,
+        ...(target.drewWith === undefined ? {} : { drewWith: target.drewWith }),
+        async start({ engine, judge, rounds, engineLabels }) {
+            let result: unknown;
+            try {
+                const revision = await target.revision();
+                result = await executeAction(DESIGN_ACTION_IDS.panelStart, {
+                    runId: globalThis.crypto.randomUUID(), sessionId, engines: [engine], judgeEngine: judge, ...args.from,
+                    improve: { ref: target.ref, revision, frameId: target.frameId, rounds },
+                    ...(engineLabels ? { engineLabels } : {}),
+                } as unknown as JsonValue, { signal });
+            } catch (error) {
+                // The sheet shows this sentence: a refusal keeps the host's reason and next step.
+                throw new Error(await failureText(error, 'Keep improving could not be started.', args.presentFailure, signal));
+            }
+            if (isPluginActionApprovalRequestCreated(result)) throw new Error('Approve the request to keep improving this design.');
+        },
+    };
+}
+
+/** The setup sheet sits outside the card, so it covers the window rather than the card's own box. */
+export function DesignImproveSheetHost({ setup, models, onClose }: Readonly<{
+    setup: DesignImproveSetup | undefined;
+    models: DesignPanelModels;
+    onClose(): void;
+}>) {
+    if (!setup) return null;
+    return (
+        <div className="dce" style={{ display: 'contents' }}>
+            <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_LIBRARY_CSS + DESIGN_WORK_CONTROLS_CSS} />
+            <DesignImproveSheet setup={setup} models={models} onClose={onClose} />
+        </div>
+    );
+}
+
+export type DesignImprovementView = Readonly<{
+    improve: ImproveInput;
+    bestRevision: ArtifactRevisionV1;
+    rounds: readonly DesignImprovementRound[];
+    /**
+     * A saved round's notes: the Design comments the run published on that revision, read like Details reads them, so a
+     * note resolved there is gone here too. None until that read arrives.
+     */
+    published: ReadonlyMap<string, DesignPanelReview['notes']>;
+    /** The run's terminal state, once it has one. */
+    ended?: 'completed' | 'cancelled' | 'failed';
+}>;
+
+/** The key the widget's candidate reader files a saved revision of the improved Work under. */
+export const designImprovedRevisionKey = (improve: ImproveInput, revision: ArtifactRevisionV1) =>
+    designPanelVariantRevisionKey({ ...improve.ref, revision });
+
+const roundTitle = (round: number) => (round === 0 ? 'As drawn' : `Round ${round}`);
+
+/** `words`: the host's words for a failed round's code, once read; a bare code is never shown. */
+export function designImprovementVariant(view: DesignImprovementView, round: DesignImprovementRound,
+    words: ReadonlyMap<string, string>, preview?: DesignPanelPreview, refinement?: DesignPanelVariant['refinement'],
+    previewFailure?: string): DesignPanelVariant {
+    const base = { id: String(round.round), index: round.round + 1, title: roundTitle(round.round), frameId: view.improve.frameId };
+    // A saved round's notes are its published comments; a rejected round published nothing, so its notes are the review's own.
+    const notes = round.status === 'saved' ? view.published.get(designImprovedRevisionKey(view.improve, round.revision)) ?? []
+        : 'review' in round && round.review
+            ? round.review.notes.map((note, at) => ({ id: String(at), text: note.text, ...(note.anchor ? { anchor: note.anchor } : {}) })) : [];
+    const review = 'review' in round && round.review ? {
+        review: { basis: round.review.basis, verdict: round.review.reason, notes },
+    } : {};
+    switch (round.status) {
+        case 'running': return { ...base, status: 'building' };
+        case 'failed': {
+            const error = readableDesignMessage(round.reason.message) ?? words.get(round.reason.code);
+            return { ...base, status: 'failed', ...(round.reviewFailed ? { reviewFailed: true as const } : {}), ...(error ? { error } : {}) };
+        }
+        case 'rejected':
+        case 'saved':
+            if (previewFailure !== undefined) return { ...base, ...review, status: 'unopenable', error: previewFailure };
+            return preview ? { ...base, ...review, ...preview, status: 'ready', ...(refinement ? { refinement } : {}) }
+                : { ...base, ...review, status: 'queued' };
+    }
+}
+
+/** The run's words above and below the card (Design Lab r8 · improve). */
+export function designImprovementRounds(view: DesignImprovementView, name: string,
+    engines: Readonly<{ improve?: string; judge?: string }>, onStop?: () => void): DesignPanelRounds {
+    const max = view.improve.rounds;
+    const drawn = view.rounds.filter(({ round, status }) => round > 0 && status !== 'running').length;
+    const running = view.rounds.find(({ status }) => status === 'running');
+    const failed = view.rounds.find(round => round.status === 'failed');
+    const best = view.rounds.find((round) => round.status === 'saved' && sameDesignRevision(round.revision, view.bestRevision));
+    const kept = roundTitle(best?.round ?? 0).toLowerCase();
+    const upTo = `up to ${max === 1 ? '1 round' : `${max} rounds`}${engines.improve ? ` with ${engines.improve}` : ''}`;
+    const started = { text: 'You started Keep improving', detail: `${name} · ${upTo}${engines.judge ? `, reviewed by ${engines.judge}` : ''}` };
+    // A failed round ends the loop, also while its Run still waits for attention and has no terminal state.
+    if (!view.ended && !(failed && !running)) {
+        return { name, started, ...(onStop ? { running: {
+            text: `Round ${Math.min((running?.round ?? drawn + 1), max)} of ${max} · Improving${engines.improve ? ` with ${engines.improve}` : ''}…`, onStop,
+        } } : {}) };
+    }
+    const ended: DesignPanelRounds['ended'] = view.ended === 'cancelled'
+        ? { tone: 'stopped', text: `You stopped Keep improving during round ${drawn + 1}`, detail: `${kept} is kept` }
+        : failed ? { tone: 'failed', text: 'Keep improving stopped', detail: failed.reviewFailed
+            ? `round ${failed.round} couldn’t be reviewed${engines.judge ? ` by ${engines.judge}` : ''}` : `round ${failed.round} couldn’t be drawn` }
+            : { tone: 'done', text: drawn < max ? `Keep improving finished after ${drawn} of ${max} rounds` : 'Keep improving finished',
+                ...(drawn < max ? {} : { detail: `${max} of ${max} rounds` }) };
+    return { name, started, ended };
+}
+
+/** Failed rounds use the same host failure presenter as ordinary variants. */
+export function useDesignRoundFailureWords(view: DesignImprovementView | undefined, presentFailure: PresentDesignFailure | undefined,
+    signal: AbortSignal) {
+    const [words, setWords] = useState<ReadonlyMap<string, string>>(new Map());
+    const unworded = [...new Set(view?.rounds.flatMap(round => round.status === 'failed' && !readableDesignMessage(round.reason.message)
+        && !words.has(round.reason.code) ? [round.reason.code] : []))].join('\n');
+    useEffect(() => {
+        if (!unworded) return;
+        for (const code of unworded.split('\n')) {
+            void designFailureWords({ code }, presentFailure, signal).then(text => {
+                if (text && !signal.aborted) setWords(current => new Map(current).set(code, text));
+            });
+        }
+    }, [unworded, presentFailure, signal]);
+    return words;
+}
+
+/** Saves a rejected draft only when Refine or starting another Improve run commits to using it. */
+export async function saveDesignImprovementRound(executeAction: Execute, improve: ImproveInput,
+    round: Extract<DesignImprovementRound, { status: 'rejected' }>, basis: ArtifactRevisionV1, name: string, signal: AbortSignal) {
+    const frame = round.draft.frames[improve.frameId];
+    if (!frame) throw new Error('This round has no drawn frame to save.');
+    const { frameRevision: _frameRevision, ...unsaved } = frame;
+    const result = await executeAction(DESIGN_ACTION_IDS.frame, {
+        ref: improve.ref, expectedRevision: basis, frame: unsaved,
+        title: round.draft.nodes[improve.frameId]?.title ?? name,
+    } as unknown as JsonValue, { signal });
+    if (isPluginActionApprovalRequestCreated(result)) throw new Error('Approve saving this round to use it.');
+    return ArtifactRevisionV1Schema.parse(isRecord(result) ? result.revision : undefined);
+}

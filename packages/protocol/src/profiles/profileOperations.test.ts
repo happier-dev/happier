@@ -4,12 +4,13 @@ import { ProfileRecordV1Schema, openProfileRecordContentV1, type ProfileRecordV1
 import type { ProfileCatalogSnapshotV1 } from './profileCatalogV1.js';
 import { EnvironmentVariableSchema, EnvVarRequirementSchema } from './environmentVariables.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { SESSION_PRESET_BODY_VERSION } from './v2/schema.js';
 import { getBuiltInBackendProfile } from './builtInBackendProfiles.js';
 import { AIBackendProfileSchema } from './backendProfileSchema.js';
 import { isLaunchProfileV2, readAiLaunchProfileRecords } from './read.js';
 import { listAccountSettingsSavedSecretReferences } from '../account/settings/savedSecretMutationOwner.js';
 
-const profile = { v: 2 as const, id: 'a', name: 'Alpha', createdAt: 1, updatedAt: 1,
+const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'a', name: 'Alpha', createdAt: 1, updatedAt: 1,
   extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {} };
 const row = ProfileRecordV1Schema.parse({ v: 1, id: 'a', enabled: false, secretBindings: { TOKEN: 'secret-a' },
   promptStack: [{ id: 'stack', ref: { kind: 'doc', artifactId: 'doc-a' }, enabled: true, placement: 'system_append' }],
@@ -18,30 +19,6 @@ const activeAuthority = { source: 'destination' as const, authority: 'active' as
   record: { v: 1 as const, phase: 'active' as const, sourceSettingsVersion: 0, migratedLogicalRevision: 0, inventory: [] } } };
 
 describe('Profile semantic operations', () => {
-  it('changes only private seeds on an Artifact Profile without rewriting its body', async () => {
-    let record = ProfileRecordV1Schema.parse({ ...row, definition: { kind: 'artifact', artifactId: 'published-seeds' } });
-    const artifact = { artifactId: 'published-seeds', header: { kind: 'launch-profile.v1', profileId: profile.id, name: profile.name },
-      body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }),
-      access: 'edit' as const, revision: { headerVersion: 2, bodyVersion: 3 } };
-    const artifactsById = new Map([[artifact.artifactId, artifact]]);
-    const owner = createProfileOperations({
-      readCatalog: () => ({ ...activeAuthority, status: 'ready', records: [{ record, revision: 4 }], diagnostics: [], referenceGuardRevision: 5 }),
-      artifactsById: () => artifactsById,
-      writeRecord: async input => {
-        expect(input.expectedArtifactRevision).toEqual(artifact.revision);
-        record = ProfileRecordV1Schema.parse(input.record);
-        return { status: 'updated', id: record.id, revision: 5 };
-      },
-      deleteRecord: async () => { throw new Error('Unexpected deletion'); },
-      writeArtifactProfile: async () => { throw new Error('A private seed edit must not publish the Artifact'); },
-    });
-    const entry = readAiLaunchProfileRecords([record], { artifactsById }).entries[0];
-    if (!entry || entry.kind === 'opaque') throw new Error('Expected opened Profile');
-    expect(await owner.save({ profile: entry.profile, expectedRevision: 4, skillSeeds: ['lint'] }))
-      .toEqual({ status: 'updated', id: record.id, revision: 5 });
-    expect(record).toMatchObject({ skillSeeds: ['lint'], secretBindings: row.secretBindings, promptStack: row.promptStack });
-    expect(JSON.parse(artifact.body)).not.toHaveProperty('skillSeeds');
-  });
   it('sets favorite intent without toggling twice or erasing the default environment marker and neighboring preferences', () => {
     const raw = { favoriteProfiles: ['', 'kept', 'kept'], profileEnabledById: { kept: false }, futurePreference: { keep: true } };
     const next = setProfileFavoritePreferenceV1(raw, 'private', true);
@@ -372,19 +349,6 @@ describe('Profile semantic operations', () => {
     expect(listAccountSettingsSavedSecretReferences({}, tokenRef, catalogs)).toEqual([]);
     expect(listAccountSettingsSavedSecretReferences({}, neighborRef, catalogs)).toHaveLength(1);
   });
-  it('updates the Profile prompt stack in its row CAS without replacing its definition or private bindings', async () => {
-    let captured: unknown;
-    const owner = createProfileOperations({
-      readCatalog: () => ({ ...activeAuthority, status: 'ready', records: [{ record: row, revision: 4 }], diagnostics: [], referenceGuardRevision: 5 }),
-      writeRecord: async input => { captured = input; return { status: 'updated', id: input.record.id, revision: 5 }; },
-      deleteRecord: async input => ({ status: 'updated', id: input.id, revision: 5 }) });
-    const stack = [{ ...row.promptStack[0], enabled: false }];
-    expect(await owner.updatePromptStack({ id: 'a', expectedRevision: 4,
-      intent: { kind: 'set_enabled', entryId: row.promptStack[0]!.id, enabled: false } }))
-      .toEqual({ status: 'updated', id: 'a', revision: 5 });
-    expect(captured).toMatchObject({ expectedRevision: 4, record: { definition: row.definition,
-      enabled: row.enabled, secretBindings: row.secretBindings, promptStack: stack } });
-  });
   it('saves an editor binding and its captured Resource revision in one definition CAS', async () => {
     let captured: unknown;
     const owner = createProfileOperations({
@@ -398,10 +362,11 @@ describe('Profile semantic operations', () => {
       secretBindings: { TOKEN: 'happier:shared-secret:v1:secret-next' } },
       savedSecretRevisions: [{ resourceId: 'secret-next', expectedRevision: 7 }] });
   });
-  it('saves a detached current Profile draft with its copied private attachments instead of replacing them with defaults', async () => {
+  // The detached Preset retains its Role reference in the authored body.
+  it('saves a detached Preset draft with its Role and Saved Secret choices', async () => {
     let captured: unknown;
-    const copy = { ...profile, id: 'copy', name: 'Alpha copy', enabled: row.enabled,
-      promptStack: row.promptStack, secretBindings: row.secretBindings };
+    const startsAs = { kind: 'role' as const, roleId: 'guidance' };
+    const copy = { ...profile, id: 'copy', name: 'Alpha copy', enabled: row.enabled, startsAs, secretBindings: row.secretBindings };
     const owner = createProfileOperations({
       readCatalog: () => ({ ...activeAuthority, status: 'ready', records: [{ record: row, revision: 4 }], diagnostics: [], referenceGuardRevision: 5 }),
       writeRecord: async input => { captured = input; return { status: 'updated', id: input.record.id, revision: 1 }; },
@@ -409,8 +374,8 @@ describe('Profile semantic operations', () => {
     expect(await owner.save({ profile: copy, expectedRevision: 'absent' }))
       .toEqual({ status: 'updated', id: copy.id, revision: 1 });
     expect(captured).toMatchObject({ expectedRevision: 'absent', operation: 'create', record: { id: copy.id,
-      enabled: row.enabled, promptStack: row.promptStack, secretBindings: row.secretBindings,
-      definition: { kind: 'inline', profile: { id: copy.id, name: copy.name } } } });
+      enabled: row.enabled, promptStack: [], secretBindings: row.secretBindings,
+      definition: { kind: 'inline', profile: { id: copy.id, name: copy.name, startsAs } } } });
   });
   it('updates an admitted retained inline identity at its captured revision but never creates that identity through absent new authoring', async () => {
     const id = ` retained-${'identity'.repeat(180)} `;
@@ -443,8 +408,10 @@ describe('Profile semantic operations', () => {
     const visibleRef = 'happier:shared-secret:v1:secret-visible';
     const hiddenRef = 'happier:shared-secret:v1:secret-hidden';
     const keptRef = 'happier:shared-secret:v1:secret-kept';
+    // Detaching a converted Preset keeps its Role reference. The transfer owns the predecessor prompt entries.
+    const startsAs = { kind: 'role', roleId: 'guidance' } as const;
     const record = ProfileRecordV1Schema.parse({ ...row, definition: { kind: 'artifact', artifactId: 'published-a' },
-      secretBindings: { MASKED: null, KEEP: keptRef } });
+      promptStack: [], convertedSetup: { startsAs }, secretBindings: { MASKED: null, KEEP: keptRef } });
     const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: profile.id, name: profile.name },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: { TOKEN: visibleRef, MASKED: hiddenRef } }),
       access: 'view' as const, revision: { headerVersion: 2, bodyVersion: 3 } };
@@ -454,10 +421,10 @@ describe('Profile semantic operations', () => {
     const draft = createProfileDuplicateDraftV1({ profile: source.profile, sourceRow: { record, revision: 4 },
       newProfileId: 'copy', name: 'Alpha copy', now: 10 });
     expect(draft).toMatchObject({ status: 'draft', profile: { id: 'copy', enabled: record.enabled,
-      promptStack: record.promptStack, secretBindings: { TOKEN: visibleRef, KEEP: keptRef } },
+      startsAs, secretBindings: { TOKEN: visibleRef, KEEP: keptRef } },
       secretBindings: { TOKEN: visibleRef, KEEP: keptRef, MASKED: null } });
     if (draft.status !== 'draft') throw new Error('profile_draft_unavailable');
-    for (const key of ['artifactId', 'viewOnly', 'shared', 'revision', 'profileRecordRevision']) {
+    for (const key of ['artifactId', 'viewOnly', 'shared', 'revision', 'profileRecordRevision', 'promptStack']) {
       expect(draft.profile).not.toHaveProperty(key);
     }
   });
@@ -466,7 +433,8 @@ describe('Profile semantic operations', () => {
       requiresMachineLoginTargetKey: 'agent:claude', requiresMachineLogin: 'claude', isBuiltIn: true,
       environmentVariables: [{ name: 'PUBLIC_CONFIG', value: 'retained' }], defaultModelMode: 'retained-model',
       defaultPermissionModeByAgent: { claude: 'default' }, compatibility: { claude: true }, createdAt: 1, updatedAt: 2 });
-    const retained = ProfileRecordV1Schema.parse({ ...row, id: legacy.id, definition: { kind: 'legacy', profile: legacy },
+    const retained = ProfileRecordV1Schema.parse({ ...row, id: legacy.id, definition: { kind: 'legacy', profile: legacy }, promptStack: [],
+      convertedSetup: { startsAs: { kind: 'role', roleId: 'guidance' } },
       secretBindings: { TOKEN: 'happier:shared-secret:v1:secret-kept', MASKED: null } });
     let captured: unknown;
     let writes = 0;
@@ -482,12 +450,12 @@ describe('Profile semantic operations', () => {
     const draft = createProfileDuplicateDraftV1({ profile: source.profile, sourceRow: { record: retained, revision: 4 },
       newProfileId: 'copy', name: 'Machine login copy', now: 10 });
     expect(draft).toMatchObject({ status: 'draft', profile: { ...legacy, id: 'copy', name: 'Machine login copy',
-      isBuiltIn: false, createdAt: 10, updatedAt: 10, enabled: retained.enabled, promptStack: retained.promptStack },
+      isBuiltIn: false, createdAt: 10, updatedAt: 10, enabled: retained.enabled, ...retained.convertedSetup },
       secretBindings: retained.secretBindings, legacyCloneSource: { id: retained.id, revision: 4 } });
     expect(await owner.duplicate({ id: legacy.id, expectedRevision: 4, newProfileId: 'copy', name: 'Machine login copy', now: 10 }))
       .toEqual({ status: 'updated', id: 'copy', revision: 0 });
     expect(captured).toMatchObject({ operation: 'clone-legacy', expectedRevision: 'absent', legacyCloneSource: { id: retained.id, revision: 4 },
-      record: { id: 'copy', enabled: retained.enabled, promptStack: retained.promptStack, secretBindings: retained.secretBindings,
+      record: { id: 'copy', enabled: retained.enabled, promptStack: [], convertedSetup: retained.convertedSetup, secretBindings: retained.secretBindings,
         definition: { kind: 'legacy', profile: { ...legacy, id: 'copy', name: 'Machine login copy', isBuiltIn: false, createdAt: 10, updatedAt: 10 } } } });
     expect(await owner.save({ profile: { ...legacy, id: 'arbitrary', name: 'Arbitrary legacy' }, expectedRevision: 'absent' }))
       .toMatchObject({ status: 'invalid', reason: 'legacy-creation-unsupported' });
@@ -499,7 +467,8 @@ describe('Profile semantic operations', () => {
     const legacy = AIBackendProfileSchema.parse({ id: 'artifact-machine-login', name: 'Machine login',
       authMode: 'machineLogin', requiresMachineLoginTargetKey: 'agent:claude',
       envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }], createdAt: 1, updatedAt: 2 });
-    const record = ProfileRecordV1Schema.parse({ ...row, id: legacy.id,
+    const record = ProfileRecordV1Schema.parse({ ...row, id: legacy.id, promptStack: [],
+      convertedSetup: { startsAs: { kind: 'role', roleId: 'guidance' } },
       definition: { kind: 'artifact', artifactId: 'published-machine-login' }, secretBindings: { MASKED: null } });
     const artifact = { artifactId: 'published-machine-login',
       header: { kind: 'launch-profile.v1', profileId: legacy.id, name: legacy.name },
@@ -510,7 +479,7 @@ describe('Profile semantic operations', () => {
     if (!source || source.kind === 'opaque') throw new Error('profile_definition_unavailable');
     const draft = createProfileDuplicateDraftV1({ profile: source.profile, sourceRow: { record, revision: 4 }, artifactsById,
       newProfileId: 'artifact-copy', name: 'Machine login copy', now: 10 });
-    expect(draft).toMatchObject({ status: 'draft', profile: { id: 'artifact-copy', enabled: record.enabled, promptStack: record.promptStack },
+    expect(draft).toMatchObject({ status: 'draft', profile: { id: 'artifact-copy', enabled: record.enabled, ...record.convertedSetup },
       secretBindings: { TOKEN: inherited, MASKED: null }, legacyCloneSource: { id: record.id, revision: 4,
         artifactRevision: { artifactId: artifact.artifactId, ...artifact.revision } } });
     if (draft.status !== 'draft') throw new Error('profile_draft_unavailable');

@@ -101,7 +101,7 @@ function createExternalSessionOperationActionSpecsV1() {
     id: 'sessions.external.materialize.start', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
     requesterAccountContentDemandForInput: input =>
       ExternalSessionMaterializeActionInputV1Schema.parse(input).request.targetAgent !== undefined,
-    title: 'Materialize external session',
+    title: 'Materialize external Session',
     description: 'Import a saved external session into Happier. Set request.targetAgent to the qualified destination Agent to import into its native store on the source Machine. To continue a session that cannot be taken over, materialize it, then fork it with the replay strategy (the app\'s "Continue in a new session").',
     safety: 'danger',
     placements: [],
@@ -137,7 +137,7 @@ function createExternalSessionOperationActionSpecsV1() {
   },
   {
     id: 'sessions.external.takeover.start', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Start external session takeover',
+    title: 'Start external Session takeover',
     description: 'Start or converge on the canonical external-session takeover operation.',
     safety: 'danger',
     placements: [],
@@ -169,7 +169,7 @@ function createExternalSessionOperationActionSpecsV1() {
   },
   {
     id: 'sessions.external.operation.status.get', executionPlacement: 'machine', approval: {result: 'required'},
-    title: 'Get external session operation status',
+    title: 'Get external Session operation status',
     description: 'Passively read the current canonical external-session operation projection.',
     safety: 'safe',
     placements: [],
@@ -205,7 +205,7 @@ function createExternalSessionOperationActionSpecsV1() {
   },
   {
     id: 'sessions.external.operation.cancel', executionPlacement: 'machine', agentMachineReach: 'outside', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Cancel external session operation',
+    title: 'Cancel external Session operation',
     description: 'Record an explicit cancellation intent for the current operation revision.',
     safety: 'danger',
     placements: [],
@@ -241,7 +241,7 @@ function createExternalSessionOperationActionSpecsV1() {
   },
   {
     id: 'sessions.external.operation.resume', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Resume external session operation',
+    title: 'Resume external Session operation',
     description: 'Explicitly resume a passively hydrated operation from its durable checkpoint.',
     safety: 'danger',
     placements: [],
@@ -277,7 +277,7 @@ function createExternalSessionOperationActionSpecsV1() {
   },
   {
     id: 'sessions.external.operation.retry', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Retry external session operation',
+    title: 'Retry external Session operation',
     description: 'Explicitly retry the canonical recovery phase at the current revision.',
     safety: 'danger',
     placements: [],
@@ -313,7 +313,8 @@ function createExternalSessionOperationActionSpecsV1() {
   },
   {
     id: 'sessions.external.operation.discard', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Discard external session operation',
+    approvalPresentation: { summary: () => discardSummary },
+    title: 'Discard external Session operation',
     description: 'Destructively discard an eligible initial partial operation and its private staging.',
     safety: 'danger',
     placements: [],
@@ -342,7 +343,7 @@ function createExternalSessionOperationActionSpecsV1() {
     outputSchema: ExternalSessionOperationActionResultV1Schema,
     inputSchema: ExternalSessionOperationDiscardInputV1Schema,
     inputHints: {
-      description: 'Throw away an unfinished import of an outside session and the partial copy it made.',
+      description: discardSummary,
       title: 'Discard external session operation',
       fields: EXTERNAL_SESSION_OPERATION_REFERENCE_INPUT_HINT_FIELDS,
     },
@@ -359,7 +360,7 @@ function createExternalSessionActionSpecs() {
   return Object.freeze([
   {
     id: 'sessions.external.candidates.list', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
-    title: 'List external session candidates',
+    title: 'List external Session candidates',
     description: 'List attachable external session candidates through the external-session machine RPC.',
     safety: 'safe',
     placements: [],
@@ -400,7 +401,7 @@ function createExternalSessionActionSpecs() {
   {
     id: 'sessions.external.candidate.delete', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
     confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true,
-    title: 'Delete external session candidate',
+    title: 'Delete external Session candidate',
     description: "Delete one Agent-owned session a resume-only external-session listing surfaced. The Agent's own record is removed; no Happier Session is deleted.",
     safety: 'danger',
     placements: [],
@@ -441,7 +442,7 @@ function createExternalSessionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.external.link.ensure', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Ensure external session link',
+    title: 'Ensure external Session link',
     description: 'Create or reuse the Happier link for an external provider session.',
     safety: 'danger',
     placements: [],
@@ -477,7 +478,7 @@ function createExternalSessionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.external.follow', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Follow external session lease',
+    title: 'Follow external Session lease',
     description: 'Attach an ephemeral follow lease to an external session link.',
     safety: 'danger',
     placements: [],
@@ -515,7 +516,7 @@ function createExternalSessionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.external.unfollow', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Unfollow external session lease',
+    title: 'Unfollow external Session lease',
     description: 'Detach an external-session follow lease.',
     safety: 'danger',
     placements: [],
@@ -552,7 +553,7 @@ function createExternalSessionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.external.backgroundFollow.set', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Set external session follow policy',
+    title: 'Set external Session follow policy',
     description: 'Enable or disable background following for an external session.',
     safety: 'danger',
     placements: [],
@@ -598,7 +599,7 @@ function createExternalSessionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.external.status.get', executionPlacement: 'session', approval: {result: 'required'},
-    title: 'Get external session status',
+    title: 'Get external Session status',
     description: 'Read bounded status and takeover readiness for a linked external session.',
     safety: 'safe',
     placements: [],
@@ -639,8 +640,8 @@ function createExternalSessionActionSpecs() {
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'sessions.external.transcript.page', executionPlacement: 'machine', approval: {result: 'required'},
-    title: 'Page external session transcript',
+    id: 'sessions.external.transcript.page', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
+    title: 'Page external Session transcript',
     description: 'Read a bounded transcript page for an external provider session.',
     safety: 'safe',
     placements: [],
@@ -681,9 +682,9 @@ function createExternalSessionActionSpecs() {
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'sessions.external.transcript.readAfter', executionPlacement: 'session', approval: {result: 'required'},
+    id: 'sessions.external.transcript.readAfter', returnsContent: 'none', executionPlacement: 'session', approval: {result: 'required'},
     originalExecution: { sessionReceiver: 'linked_source_machine' },
-    title: 'Read external session transcript after cursor',
+    title: 'Read external Session transcript after cursor',
     description: 'Read bounded transcript deltas after a cursor for an external provider session.',
     safety: 'safe',
     placements: [],
@@ -729,7 +730,7 @@ function createExternalSessionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.external.takeover', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Take over external session',
+    title: 'Take over external Session',
     description: 'Move a linked external session into a Happier-managed terminal runtime.',
     safety: 'danger',
     placements: [],

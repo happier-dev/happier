@@ -2,6 +2,7 @@ import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { ActionIdSchema } from './actionIds.js';
 import { bindContextualActionToolInput } from './actionToolContext.js';
 import { getActionSpec } from './actionSpecs.js';
 import { ApprovalRequestSchema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
@@ -14,6 +15,7 @@ import { ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentCommitMutatio
 import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ReviewCommentActionInputSchemasV1, ReviewCommentClaimPublicationDispatchResponseV1Schema } from '../reviews/comments/actions.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { ReviewFindingsApplyResultV1Schema } from '../reviews/reviewApplyV1.js';
+import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
 
 function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutorDeps {
   return {
@@ -50,6 +52,44 @@ function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutor
 }
 
 describe('createActionExecutor (review comments)', () => {
+  it('previews selected proposed findings on the captured PR head through the headless Action', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const reviewId = 'pull-request-review';
+    const head = 'a'.repeat(40);
+    const pullRequestUrl = 'https://github.com/example/repo/pull/42';
+    const first = await records.start({ reviewId, title: 'Review', subjectKind: 'pull_request', sourceKind: 'workflow',
+      reviewerIds: [], reviewedHead: head, startedAt: 1, initialState: 'completed' });
+    await records.start({ reviewId, title: 'Review', subjectKind: 'pull_request', sourceKind: 'workflow',
+      reviewerIds: [], reviewedHead: 'b'.repeat(40), startedAt: 2, initialState: 'completed', newRound: true });
+    const proposed = ReviewCommentV1Schema.parse({ v: 1, id: 'selected', threadId: 'selected', reviewId,
+      roundOrdinal: first.reviewRound.roundOrdinal, accountId: 'account', body: 'Selected evidence', bodyVersion: 1,
+      finding: { id: 'finding', title: 'Selected regression', summary: 'Selected evidence', severity: 'high', category: 'correctness' },
+      edits: [], flags: {}, dispositions: {}, transitions: [], state: 'proposed', serverRevision: 1, createdAt: 1, updatedAt: 1,
+      anchor: { kind: 'file', filePath: 'reader.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+      author: { kind: 'user', userId: 'person' }, linkedRefs: [{ kind: 'pullRequest', url: pullRequestUrl }],
+    });
+    const executor = createActionExecutor(createDeps({ reviewRecords: () => records,
+      reviewCommentAction: async ({ input }) => {
+        const request = ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(input);
+        return { items: request.reviewId === reviewId && request.commentIds?.includes(proposed.id) ? [proposed] : [], cursor: null };
+      },
+    }));
+    const id = ActionIdSchema.safeParse('review.publication.preview');
+    expect(id.success, 'Publication Preview must be a public headless Action').toBe(true);
+    if (!id.success) return;
+    const input = { reviewId, roundOrdinal: first.reviewRound.roundOrdinal, headRevision: head, pullRequestUrl,
+      commentIds: [proposed.id], verdict: { kind: 'comment', body: 'Review this evidence' }, includeWalkthrough: false };
+    const context = { surface: 'cli' as const, serverId: 'home', authority: 'present_user' as const };
+    const before = records.readTransportCounts();
+    const preview = await executor.execute(id.data, input, context);
+    expect(preview).toMatchObject({ ok: true, result: { status: 'current', roundOrdinal: first.reviewRound.roundOrdinal,
+      commentIds: [proposed.id], summary: { headRevision: head, bodyMarkdown: expect.stringContaining('Selected regression') },
+    } });
+    await expect(executor.execute(id.data, { ...input, pullRequestUrl: 'https://github.com/example/repo/pull/43' }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'review_publication_selection_unavailable' });
+    expect(records.readTransportCounts()).toMatchObject({ creates: before.creates, updates: before.updates });
+  });
+
   it.each(['accepted', 'fallback', 'missing', 'other-session'] as const)('batches prior-round findings after parallel run scopes: %s', async outcome => {
     const finding = (id: string) => ({ id: `finding-${id}`, title: `Finding ${id}`, summary: `Evidence ${id}`,
       severity: 'high', category: 'correctness', comment: { id: `comment-${id}`, serverRevision: 1, state: 'open',
@@ -424,11 +464,13 @@ describe('createActionExecutor (review comments)', () => {
   });
 
   it('returns claimed correlations to the awaiting plugin after human approval', async () => {
+    const actionId = 'reviews.comments.claimPublicationDispatch';
+    const controller = new AbortController();
     const coordinator = createBlockingApprovalCoordinator();
     const stored: { request: ApprovalRequest | null } = { request: null };
     let signalWaiting: (() => void) | undefined;
     const waiting = new Promise<void>(resolve => { signalWaiting = resolve; });
-    const plan = ReviewCommentActionInputSchemasV1['reviews.comments.claimPublicationDispatch'].parse({
+    const plan = ReviewCommentActionInputSchemasV1[actionId].parse({
       target: { providerId: 'external-forge', nativeService: { pluginId: 'acme.forge', localId: 'account' },
         entryRef: { sourceId: 'acme.forge/source', kindId: 'pull-request', collisionScope: 'repo:1', entryId: '1' }, subtarget: null },
       baseRevision: 'base', headRevision: 'head', entries: [], verdict: { kind: 'comment', body: 'Review verdict' },
@@ -439,6 +481,7 @@ describe('createActionExecutor (review comments)', () => {
     });
     let dispatched = false;
     const executor = createActionExecutor(createDeps({
+      hostActionApprovalLifetime: { actionId, signal: controller.signal, surface: 'plugin', isCurrent: () => true },
       // Artifact persistence and the authenticated Reviews HTTP adapter are
       // boundaries; policy, admission, waiting and replay remain real.
       approvalsCreate: async ({ request }) => { stored.request = request; return { artifactId: 'claim-approval' }; },
@@ -449,6 +492,8 @@ describe('createActionExecutor (review comments)', () => {
         return { ok: true };
       },
       approvalsResolveBlockingDecision: async args => coordinator.resolveBlockingDecision(args),
+      // This process holds the waiter, so it decides in place as a host that holds one does.
+      admitOpenApprovalDecision: ({ artifactId }) => coordinator.getLiveWaiterCount(artifactId) > 0 ? { kind: 'local' } : null,
       approvalsWaitForDecision: async args => {
         const pending = coordinator.waitForDecision(args);
         signalWaiting?.();
@@ -456,14 +501,15 @@ describe('createActionExecutor (review comments)', () => {
         return { ...result, request: ApprovalRequestSchema.parse(result.request) };
       },
       isApprovalExecutionOriginCurrent: async () => true,
-      reviewCommentAction: async ({ actionId, input }) => {
-        expect(actionId).toBe('reviews.comments.claimPublicationDispatch');
+      reviewCommentAction: async ({ actionId: dispatchedActionId, input }) => {
+        expect(dispatchedActionId).toBe(actionId);
         expect(input).toEqual(plan);
         dispatched = true;
         return claim;
       },
     }));
-    const pending = executor.execute('reviews.comments.claimPublicationDispatch', plan, {
+    const pending = executor.execute(actionId, plan, {
+      signal: controller.signal,
       surface: 'plugin', authority: 'account_automation', serverId: 'home', serverIdentityId: 'srv_home',
       runtimeAccountId: 'account', actionRequestId: 'claim-request',
       externalActionTarget: { kind: 'machine', machineId: 'machine' },

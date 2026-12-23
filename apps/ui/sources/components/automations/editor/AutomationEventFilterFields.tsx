@@ -97,7 +97,8 @@ export function useEventComposerPickerDisclosure(params: Readonly<{
 }
 
 
-export type AutomationEventFilterFieldsModel = Pick<ReturnType<typeof useAutomationEventFilterDraft>, 'payloadBrowser' | 'filterClauses' | 'addFilterClause' | 'setFilterClauseField' | 'setFilterClauseOperator' | 'setFilterClauseValueText' | 'removeFilterClause' | 'filterValid'>;
+export type AutomationEventFilterFieldsModel = Pick<ReturnType<typeof useAutomationEventFilterDraft>, 'payloadBrowser' | 'filterClauses' | 'addFilterClause' | 'setFilterClauseField' | 'setFilterClauseOperator' | 'setFilterClauseValueText' | 'removeFilterClause' | 'filterValid'>
+    & Partial<Pick<ReturnType<typeof useAutomationEventFilterDraft>, 'selectableFields'>>;
 
 export type AutomationEventFilterDisclosure = ReturnType<typeof useEventComposerPickerDisclosure> & Readonly<{
     filterFieldPickerOpenFor: string | null;
@@ -137,6 +138,7 @@ function AutomationEventFilterFieldsContent(props: Readonly<{
     labelledBy?: 'self' | 'host';
 }>) {
     const { theme } = useUnistyles();
+    const selectableFields = props.model.selectableFields ?? props.model.payloadBrowser.fields;
     const { filterFieldPickerOpenFor, filterOperatorPickerOpenFor, setFilterFieldPickerOpenFor,
         setFilterOperatorPickerOpenFor, pickerTriggerRef, notePickerCollapsed, notePickerTriggerPressed } = props.disclosure;
     // "Only when · + Filter" (lab `make-A`): the quiet add follows its label, clauses follow beneath.
@@ -145,11 +147,11 @@ function AutomationEventFilterFieldsContent(props: Readonly<{
             testID="automation-event-filter-add-clause"
             accessibilityRole="button"
             accessibilityLabel={`${t('automations.form.trigger.eventFilter')}: ${t('settingsPlugins.eventAutomationComposer.addFilterClause')}`}
-            disabled={props.model.payloadBrowser.fields.length === 0}
+            disabled={selectableFields.length === 0}
             onPress={props.model.addFilterClause}
             style={({ pressed }) => [
                 styles.filterAddButton,
-                props.model.payloadBrowser.fields.length === 0 ? styles.disabled : null,
+                selectableFields.length === 0 ? styles.disabled : null,
                 pressed ? styles.pressed : null,
             ]}
         >
@@ -234,7 +236,7 @@ function AutomationEventFilterFieldsContent(props: Readonly<{
                                                         testID={`automation-event-filter-clause-${clause.id}-field-options`}
                                                         style={styles.filterOptionList}
                                                     >
-                                                        {props.model.payloadBrowser.fields.map((field) => (
+                                                        {selectableFields.map((field) => (
                                                             <HappierPressable
                                                                 key={field.pointer}
                                                                 testID={`automation-event-filter-clause-${clause.id}-field-option-${field.pointer}`}

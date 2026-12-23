@@ -1,6 +1,8 @@
-import { access, chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:https';
+import { getCACertificates, setDefaultCACertificates, type TLSSocket } from 'node:tls';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { runnerArtifactTargetForPlatform } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
@@ -8,6 +10,7 @@ import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import packageJson from '../../package.json';
+import { createEphemeralTlsServerFixture } from '../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 
 const roots: string[] = [];
 const originalProcessEnvironment = { ...process.env };
@@ -21,7 +24,7 @@ function currentRunnerArtifactTarget() {
   return target;
 }
 
-async function writeActivationFile(path: string) {
+async function writeActivationFile(path: string, canonicalServerUrl = 'https://home.example.test') {
   const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73));
   const artifact = {
     product: 'happier-runner' as const,
@@ -34,9 +37,9 @@ async function writeActivationFile(path: string) {
     home: {
       v: 1,
       homeServerIdentityId: 'srv_runner_isolation',
-      canonicalServerUrl: 'https://home.example.test',
+      canonicalServerUrl,
       revision: 1,
-      endpoints: [{ kind: 'https', url: 'https://home.example.test' }],
+      endpoints: [{ kind: 'https', url: canonicalServerUrl }],
     },
     activation: {
       id: '00000000-0000-4000-8000-000000000073',
@@ -63,6 +66,67 @@ afterEach(async () => {
 });
 
 describe('shipped Runner activation-local storage authority', () => {
+  it('uses the receiving computer’s certificate on the first Home discovery and Runner claim', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-runner-https-'));
+    roots.push(root);
+    const serverIdentity = await createEphemeralTlsServerFixture();
+    const clientIdentity = await createEphemeralTlsServerFixture({ usage: 'client' });
+    const defaultCAs = getCACertificates('default');
+    const requests: string[] = [];
+    const endpoint = '/private/v1/ephemeral-runners/activations/00000000-0000-4000-8000-000000000073/endpoint';
+    const server = createServer({
+      cert: await readFile(serverIdentity.leafCertificatePath),
+      key: await readFile(serverIdentity.privateKeyPath),
+      ca: await readFile(clientIdentity.caCertificatePath),
+      requestCert: true,
+      rejectUnauthorized: true,
+    }, (request, response) => {
+      if ((request.socket as TLSSocket).authorized) requests.push(`${request.method} ${request.url}`);
+      if (request.url === '/private/v1/features') {
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+          features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_runner_isolation' } },
+        }));
+      } else if (request.method === 'DELETE' && request.url === endpoint) {
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+          status: 'unavailable', reason: 'activation_closed',
+        }));
+      } else response.writeHead(404).end();
+    });
+    try {
+      setDefaultCACertificates([...defaultCAs, await readFile(serverIdentity.caCertificatePath, 'utf8')]);
+      await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing strict gateway address');
+      const origin = `https://127.0.0.1:${address.port}`;
+      await writeActivationFile(join(root, 'happier-runner.activation.json'), `${origin}/public`);
+      process.env.NO_PROXY = '127.0.0.1';
+      process.env.HAPPIER_RUNNER_HOME_API_URL = `${origin}/private`;
+      process.env.HAPPIER_RUNNER_CLIENT_CERTIFICATE = clientIdentity.leafCertificatePath;
+      process.env.HAPPIER_RUNNER_CLIENT_KEY = clientIdentity.privateKeyPath;
+      const { runEphemeralRunnerMain } = await import('./main');
+      const stateParent = join(root, 'activation-state');
+      const result = runEphemeralRunnerMain({
+        argv: [],
+        executablePath: join(root, 'happier-runner'),
+        localStateParentDirectory: stateParent,
+      });
+      await expect(result).rejects.toMatchObject({ status: 404 });
+      expect(requests).toEqual([
+        'GET /private/v1/features',
+        `POST ${endpoint}/claim`,
+        `DELETE ${endpoint}`,
+      ]);
+      expect(await readdir(stateParent)).toEqual([]);
+    } finally {
+      if (server.listening) {
+        server.closeAllConnections();
+        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      }
+      setDefaultCACertificates(defaultCAs);
+      await Promise.all([serverIdentity.cleanup(), clientIdentity.cleanup()]);
+    }
+  }, 300_000);
+
   it('initializes configuration and reachable runtime persistence only inside the activation-local Home', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-runner-storage-isolation-'));
     roots.push(root);
@@ -92,7 +156,7 @@ describe('shipped Runner activation-local storage authority', () => {
         const { configuration } = await import('@/configuration');
         activationHome = configuration.happyHomeDir;
         expect(activationHome).not.toBe(ambientHome);
-        expect(activationHome.startsWith(`${activationStateParent}/`)).toBe(true);
+        expect(dirname(activationHome)).toBe(await realpath(activationStateParent));
 
         const mutationOwner = await import(
           '@/api/session/client/transport/mutations/createRuntimeSessionClientDurableMutationOutbox'

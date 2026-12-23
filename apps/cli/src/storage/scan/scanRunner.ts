@@ -55,9 +55,10 @@ export function createStorageScanRunner(deps: Readonly<{ index: StorageScanIndex
             if (!volume) throw Object.assign(new Error('Volume unavailable'), { code: 'volume_unavailable' });
             if (storageSystemPartitionReason(volume.mountPath)) throw Object.assign(new Error('System partition cannot be scanned'), { code: 'storage_system_partition' });
             const root = requested ?? volume.mountPath;
-            // Only a whole-volume target has a measured denominator. Absence
-            // is unknown; a measured volume zero is preserved as zero.
-            const usedBytes = 'volumeId' in input.target ? volume.usedBytes : undefined;
+            const excludedPaths = deps.index.exclusionsForScan(root, volume);
+            // The OS total includes excluded bytes. Keep it out of scan progress
+            // and the derived hidden-space node when the scan has a narrower scope.
+            const usedBytes = 'volumeId' in input.target && excludedPaths.length === 0 ? volume.usedBytes : undefined;
             if (disposed) throw Object.assign(new Error('Scan runner closed'), { code: 'closed' });
             if (input.resume && deps.index.root(volume.id) !== root) throw Object.assign(new Error('Resume target changed'), { code: 'invalid_resume_target' });
             if (!await deps.readEnabled()) throw Object.assign(new Error('Whole-disk scan disabled'), { code: 'disabled' });
@@ -85,6 +86,7 @@ export function createStorageScanRunner(deps: Readonly<{ index: StorageScanIndex
                         throwIfCancelled();
                         let batchChanged = false;
                         run.native = startNativeDiskScan({ ...scanHints, root, relistOnly: options.relistOnly, drawableNodes: STORAGE_CHART_MAX_DRAWABLE_NODES, keepMinBytes: 0, lowPower, usedBytes,
+                            ...(excludedPaths.length ? { excludedPaths } : {}),
                             ...(prior ? { previousIndexPath: prior.path } : {}), ...(resume ? { resumeFrom: [], skippedPaths: [...run.skipped] } : {}) },
                             { onRecord: record => {
                                 deps.index.ingest(volume.id, record);

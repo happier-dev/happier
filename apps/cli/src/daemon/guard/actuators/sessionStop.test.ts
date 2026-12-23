@@ -55,7 +55,7 @@ describe('memory guard Session stop admission', () => {
       upsertSessionSystemRecord: async request => { content = request.content; addresses.push(request.localId); },
     });
     const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(10), pid: 10, happySessionId: 's', startedBy: 'daemon',
-      guardStopReceipt: createGuardSessionStopReceipt({ records, at: 1000 }) };
+      guardStopReceipt: createGuardSessionStopReceipt({ at: 1000, withAccess: settle => settle({ records }) }) };
     const root = { owner: { kind: 'session' as const, sessionId: 's' }, pid: 10, start: { startTimeMs: 1 }, live: true, ownerCreatedAtMs: 0 };
     const eligibilityInput = { tracked,
       resume: { sessionId: 's', rawSession: { machineId: 'm', path: '/project' },

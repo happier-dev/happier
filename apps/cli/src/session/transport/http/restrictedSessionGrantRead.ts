@@ -1,7 +1,7 @@
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { machineSecretGrantSubjectKey, type MachineSessionSecretGrantSubjectV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { computeSessionSecretGrantRequestDigestV1, openMachineSessionSecretGrantV1, SessionSecretGrantResultV1Schema,
-  type MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+  type MachineSessionSecretGrantContentV1, type SessionSecretGrantWithheldV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
 import axios from '@/api/client/credentialAxios';
@@ -9,6 +9,7 @@ import axios from '@/api/client/credentialAxios';
 /**
  * Reads the new Session's own grants with the installed Action and its installation proof.
  * Returns each asked-for credential's opened content keyed by its subject, or `null` when any is missing or unreadable.
+ * A Team credential Home withholds ends the read with the Team owner's reason: it will not come back for this birth.
  */
 export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   sessionId: string;
@@ -20,7 +21,7 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   authorizeRequest(request: Readonly<{ method: string; path: string; body: unknown }>):
     Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
   signal?: AbortSignal;
-}>): Promise<ReadonlyMap<string, MachineSessionSecretGrantContentV1> | null> {
+}>): Promise<ReadonlyMap<string, MachineSessionSecretGrantContentV1> | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }> | null> {
   input.signal?.throwIfAborted();
   const { machineId, installationId, custodianAccountId } = input.binding;
   const body = { operation: 'read', sessionId: input.sessionId, machineId, installationId } as const;
@@ -38,6 +39,9 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   if (!result.success || !result.data.ok) return null;
   const subjectKey = (credential: MachineSessionSecretGrantSubjectV1['credential']) =>
     machineSecretGrantSubjectKey({ v: 1, kind: 'session', ...body, credential });
+  const asked = new Set(input.credentials.map(subjectKey));
+  const withheld = result.data.withheld?.find(entry => asked.has(machineSecretGrantSubjectKey(entry.subject)));
+  if (withheld) return Object.freeze({ withheld: withheld.reason });
   const grants = new Map<string, (typeof result.data.grants)[number][]>();
   for (const grant of result.data.grants) {
     const key = subjectKey(grant.credential);

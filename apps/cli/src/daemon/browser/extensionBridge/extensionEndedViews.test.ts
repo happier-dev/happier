@@ -23,6 +23,7 @@ async function openTab() {
     if (frame.kind === 'close_tab') bridge.handleIncomingBridgeMessage({ kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: { closed: true } });
   });
   let disconnect = connect();
+  bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] });
   const broker = createBrowserDaemonControlBroker();
   const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: 'acct-alice', ownsView: broker.ownsView });
   broker.registerAdapter(adapter);
@@ -34,7 +35,7 @@ async function openTab() {
     disconnect: () => disconnect(),
     reconnect: (attachedTabs: readonly unknown[]) => {
       disconnect = connect();
-      bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chrome', attachedTabs });
+      bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs });
     },
     dispose: () => { adapter.dispose(); bridge.dispose(); },
   };

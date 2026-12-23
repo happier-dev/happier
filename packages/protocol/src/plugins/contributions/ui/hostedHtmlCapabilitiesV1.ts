@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
 import { ActionIdSchema } from '../../../actions/actionIds.js';
+import { isAppInvocationOnlyActionId } from '../../../actions/pluginActionSurface.js';
 import { asProtocolZod } from '../../actions/internalProtocolZodAdapter.js';
 import { CanonicalHttpOriginSchema } from '../../../http/canonicalHttpOrigin.js';
 import {
@@ -264,9 +265,11 @@ export function admitCallerAuthoredUiSurfaceCapabilitiesV1(
     } as const);
   }
   const admitted: ReadonlySet<string> = new Set(input.admittedHostMethods);
+  // Stored requests keep their original vocabulary. The mounted frame cannot supply an initiating App's private input.
+  const actions = capabilities.actions.filter((action) => typeof action !== 'string' || !isAppInvocationOnlyActionId(action));
   return Object.freeze({
     kind: 'admitted',
-    capabilities,
+    capabilities: Object.freeze({ ...capabilities, actions: Object.freeze(actions) }),
     advertisedHostMethods: Object.freeze(
       sortedUnique<PluginUiHostMethodV1>(
         [...capabilities.hostMethods, 'context', 'watchContext'],

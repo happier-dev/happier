@@ -108,7 +108,7 @@ describe("Account avatar upload and removal (SQLite integration)", () => {
                 where: { id: account.id },
                 select: ACCOUNT_DISPLAY_PROFILE_SELECT,
             });
-            expect(projectAccountDisplayProfileV1(displayRow).avatarUrl).toBe(first.avatar?.url);
+            expect(projectAccountDisplayProfileV1(displayRow, false).avatarUrl).toBe(first.avatar?.url);
 
             // Public profile projects controlled avatar URL when public HTTPS base is configured
             const publicEnv = {
@@ -332,7 +332,7 @@ describe("Account avatar upload and removal (SQLite integration)", () => {
             expect(await objectExists(avatarPath)).toBe(true);
 
             const erased = await deleteAccountForErasure({ accountId: account.id });
-            expect(erased).toEqual({ status: "deleted" });
+            expect(erased).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
             expect(await objectExists(avatarPath)).toBe(false);
             expect(await db.uploadedFile.count({ where: { accountId: account.id } })).toBe(0);
         });

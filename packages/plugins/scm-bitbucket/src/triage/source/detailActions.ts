@@ -53,6 +53,7 @@ import {
   type BitbucketBuildsResultV1,
   type BitbucketCommentsResultV1,
 } from './detailContracts.js';
+import { readBitbucketComparison } from './detailComparison.js';
 import { getBitbucketPullRequest } from '../pullRequests.js';
 import { observeBitbucketEntryWithFacts } from './observeEntry.js';
 import { toTriageSourceFailure } from './failures.js';
@@ -287,6 +288,11 @@ export async function readBitbucketDiff(
   }, context);
   if (!admitted.ok) return unavailable(admitted.failure);
   try {
+  if (request.comparison !== undefined) {
+    if (request.continuation !== undefined) return unavailable(toTriageSourceFailure(CONTINUATION_UNREADABLE));
+    return await readBitbucketComparison({ ok: true, route: admitted.route, client: admitted.dependencies.client },
+      request.comparison, admitted.dependencies.signal);
+  }
   const continuationContext = Object.freeze({
     firstUrl: buildBitbucketDiffstatUrl(admitted.route),
     nativePageSize: BITBUCKET_DIFFSTAT_PAGE_LENGTH_V1,

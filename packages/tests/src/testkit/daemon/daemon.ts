@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { platform } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { repoRootDir } from '../paths';
@@ -16,14 +17,16 @@ import {
 import { redactHarnessLogText } from '../process/harnessLogRedaction';
 import { spawnLoggedProcess, type SpawnedProcess } from '../process/spawnProcess';
 import {
+  resolveBorrowedSourceCliDependencyEnv,
   resolveCliTestLaunchSpec,
   resolveCliTestLaunchSpecOrOverride,
   shouldUseCliSourceEntrypoint,
   type CliTestLaunchSpec,
 } from '../process/cliLaunchSpec';
-import { terminateProcessTreeByPid } from '../process/processTree';
+import { inspectWindowsProcessCommand, terminateProcessTreeByPid } from '../process/processTree';
 import { reserveAvailablePort } from '../network/reserveAvailablePort';
 import { sanitizeDaemonSpawnEnv } from '@happier-dev/cli-common/process';
+import { isWindowsSystemEnvKey } from '@happier-dev/protocol/env/windowsSystemEnvironment';
 
 export type DaemonState = {
   pid: number;
@@ -329,7 +332,7 @@ export async function waitForDaemonState(
 
 type ProcessInspectionResult =
   | { ok: true; command: string; looksLikeDaemon: boolean }
-  | { ok: false; reason: 'ps_missing' | 'inspect_failed' };
+  | { ok: false; reason: 'not_found' | 'ps_missing' | 'inspect_failed' };
 
 function looksLikeDaemonCommand(command: string): boolean {
   const normalized = command.replaceAll('\\', '/');
@@ -362,6 +365,12 @@ function looksLikeTestDaemonLeaseCommand(command: string): boolean {
 }
 
 function inspectProcess(pid: number): ProcessInspectionResult {
+  if (process.platform === 'win32') {
+    const inspected = inspectWindowsProcessCommand(pid);
+    if (!inspected.ok) return inspected;
+    return { ...inspected, looksLikeDaemon: looksLikeDaemonCommand(inspected.command) };
+  }
+
   try {
     // Use wide output to avoid truncating long monorepo entrypoint paths. Truncation can cause
     // false negatives (and then we refuse to hard-kill a leaked daemon).
@@ -740,6 +749,7 @@ async function hardKillDaemonPid(params: {
 }): Promise<void> {
   const inspected = params.inspector(params.state.pid);
   if (!inspected.ok) {
+    if (inspected.reason === 'not_found') return;
     if (inspected.reason === 'ps_missing') {
       throwHardKillError({
         phase: params.phase,
@@ -897,7 +907,14 @@ function buildIsolatedDaemonServiceEnv(
   env: NodeJS.ProcessEnv,
   happyHomeDir: string,
 ): NodeJS.ProcessEnv {
+  const hostPlatform = platform();
+  const suppliedKeys = new Set(Object.keys(env).map(key => key.toUpperCase()));
+  const systemEnv = hostPlatform === 'win32' ? Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => isWindowsSystemEnvKey(key, hostPlatform)
+      && !suppliedKeys.has(key.toUpperCase())),
+  ) : {};
   return {
+    ...systemEnv,
     ...env,
     HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: happyHomeDir,
     HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: happyHomeDir,
@@ -1086,16 +1103,19 @@ export async function startTestDaemon(params: {
       command: cliLaunchSpec.command,
       args: [...cliLaunchSpec.args, 'daemon', 'start-sync'],
       cwd: cliLaunchSpec.cwd ?? repoRootDir(),
-      env: sanitizeDaemonEnvForSpawn({
-        ...buildIsolatedDaemonServiceEnv(params.env, params.happyHomeDir),
-        ...resolveDaemonSourceSnapshotEnv(cliLaunchSpec),
-        ...(cliLaunchSpec.env ?? {}),
-        ...resolveDaemonSubprocessEntrypointEnv(cliLaunchSpec),
-        ...resolveDaemonChildDiagnosticsEnv({ cliLaunchSpec, env: params.env }),
-        CI: '1',
-        HAPPIER_HOME_DIR: params.happyHomeDir,
-        HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT: directPeerBindPort,
-      }),
+      env: {
+        ...sanitizeDaemonEnvForSpawn({
+          ...buildIsolatedDaemonServiceEnv(params.env, params.happyHomeDir),
+          ...resolveDaemonSourceSnapshotEnv(cliLaunchSpec),
+          ...(cliLaunchSpec.env ?? {}),
+          ...resolveDaemonSubprocessEntrypointEnv(cliLaunchSpec),
+          ...resolveDaemonChildDiagnosticsEnv({ cliLaunchSpec, env: params.env }),
+          CI: '1',
+          HAPPIER_HOME_DIR: params.happyHomeDir,
+          HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT: directPeerBindPort,
+        }),
+        ...resolveBorrowedSourceCliDependencyEnv(cliLaunchSpec),
+      },
       stdoutPath,
       stderrPath,
       cleanupDescendantsOnExit: params.cleanupDescendantsOnExit,
@@ -1265,14 +1285,17 @@ export async function replaceTestDaemonWithoutStoppingSessions(params: {
       command: cliLaunchSpec.command,
       args: [...cliLaunchSpec.args, 'daemon', 'start-sync', '--takeover'],
       cwd: cliLaunchSpec.cwd ?? repoRootDir(),
-      env: sanitizeDaemonEnvForSpawn({
-        ...buildIsolatedDaemonServiceEnv(params.env, params.happyHomeDir),
-        ...(cliLaunchSpec.env ?? {}),
-        ...resolveDaemonSubprocessEntrypointEnv(cliLaunchSpec),
-        CI: '1',
-        HAPPIER_HOME_DIR: params.happyHomeDir,
-        HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT: directPeerBindPort,
-      }),
+      env: {
+        ...sanitizeDaemonEnvForSpawn({
+          ...buildIsolatedDaemonServiceEnv(params.env, params.happyHomeDir),
+          ...(cliLaunchSpec.env ?? {}),
+          ...resolveDaemonSubprocessEntrypointEnv(cliLaunchSpec),
+          CI: '1',
+          HAPPIER_HOME_DIR: params.happyHomeDir,
+          HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT: directPeerBindPort,
+        }),
+        ...resolveBorrowedSourceCliDependencyEnv(cliLaunchSpec),
+      },
       stdoutPath,
       stderrPath,
       cleanupDescendantsOnExit: params.cleanupDescendantsOnExit,

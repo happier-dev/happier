@@ -15,6 +15,18 @@ vi.mock('@/components/systemTasks/systemTasksRuntime', async (importOriginal) =>
     const actual = await importOriginal<typeof import('@/components/systemTasks/systemTasksRuntime')>();
     return { ...actual, getSystemTasksRunner: () => (desktopRunner.runner ?? actual.getSystemTasksRunner()) as never };
 });
+const nativeBindings = vi.hoisted(() => ({ active: false, bindings: new Map<string, string>() }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    get homeClientCertificateNative() {
+        return nativeBindings.active ? {
+            async removeBinding(origin: string) {
+                const previousBindingId = nativeBindings.bindings.get(origin) ?? null;
+                nativeBindings.bindings.delete(origin);
+                return { status: 'removed', previousBindingId };
+            },
+        } : null;
+    },
+}));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({
@@ -38,6 +50,8 @@ afterEach(() => {
     } catch {
         // Test cleanup is best-effort when a case deliberately breaks storage.
     }
+    nativeBindings.active = false;
+    nativeBindings.bindings.clear();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
     vi.resetModules();
@@ -79,6 +93,63 @@ describe('removeServerProfileUiAction', () => {
         await expect(TokenStorage.getCredentialsForServerUrl(profile.serverUrl)).resolves.toBeNull();
 
         localStorageHandle.restore();
+    });
+
+    it('withdraws the profile before announcing the sign-in, so no reader asks a forgotten Home again', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const localStorageHandle = installLocalStorageMock();
+        const requested: string[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+            requested.push(String(input));
+            return Response.json({ features: {}, capabilities: {} });
+        }));
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const serverIdentityId = 'srv_forgotten_home_identity';
+        const serverUrl = 'https://forgotten.example.test';
+        const home = await profiles.adoptHomeProfile({
+            descriptor: { serverUrl, canonicalServerUrl: serverUrl, homeServerIdentityId: serverIdentityId },
+            source: 'manual',
+        });
+        expect(home.id).not.toBe(serverIdentityId);
+        await profiles.setActiveServerId(home.id, { scope: 'device' });
+        const { TokenStorage, subscribeHomeCredentialMutations } = await import('@/auth/storage/tokenStorage');
+        await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home.id }, { token: 'token-a', secret: 'secret-a' });
+        const features = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const prime = () => features.primeServerFeaturesSnapshot({
+            serverId: home.id, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({}) },
+        });
+        prime();
+        expect(features.getCachedServerFeaturesSnapshot({ serverId: home.id })).not.toBeNull();
+
+        const announced: { profilePublished: boolean; sameHome: boolean }[] = [];
+        const reads: Promise<unknown>[] = [];
+        const stopMutations = subscribeHomeCredentialMutations((event) => {
+            announced.push({
+                profilePublished: profiles.getServerProfileById(home.id) !== null,
+                // Everything kept for the Home under its local id still belongs to the Home being withdrawn.
+                sameHome: profiles.areServerProfileIdentifiersEquivalent(event.serverId, home.id),
+            });
+        });
+        // A mounted reader reads again whenever its cached answer is withdrawn.
+        const stopReader = features.subscribeServerFeaturesSnapshot((invalidated) => {
+            if (invalidated) reads.push(features.getServerFeaturesSnapshot({ serverId: home.id }).catch(() => null));
+        });
+        try {
+            const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
+            requested.length = 0;
+            await removeServerProfileUiAction({ profileId: home.id, serverUrl });
+            await Promise.all(reads);
+
+            expect(announced).toEqual([{ profilePublished: false, sameHome: true }]);
+            expect(requested.filter((url) => url.startsWith(serverUrl) && url.includes('/v1/features'))).toEqual([]);
+            expect(features.getCachedServerFeaturesSnapshot({ serverId: home.id })?.status).not.toBe('ready');
+        } finally {
+            stopMutations();
+            stopReader();
+            vi.unstubAllGlobals();
+            localStorageHandle.restore();
+        }
     });
 
     it('removes only the target profile and credential before best-effort push cleanup settles', async () => {
@@ -156,6 +227,70 @@ describe('removeServerProfileUiAction', () => {
         expect(new Headers(deleteCalls[0]?.[1]?.headers).get('Authorization')).toBe('Bearer removed-token');
 
         localStorageHandle.restore();
+    });
+
+    it('releases the HTTPS origin association only when its last saved Home is forgotten', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const localStorage = installLocalStorageMock();
+        nativeBindings.active = true;
+        const origin = 'https://shared.example.test:8443';
+        const control = 'https://shared.example.test:9443';
+        nativeBindings.bindings.set(origin, 'shared');
+        nativeBindings.bindings.set(control, 'independent');
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const first = await profiles.upsertServerProfile({ serverUrl: `${origin}/one`, name: 'One' });
+        // A raw upsert coalesces addresses on the same origin. Adopt the second
+        // Home with its own canonical address and the shared gateway it kept.
+        const canonicalServerUrl = 'https://second-home.example.test';
+        const serverIdentityId = 'srv_shared_gateway_second_home';
+        const second = await profiles.adoptHomeProfile({
+            descriptor: { serverUrl: canonicalServerUrl, canonicalServerUrl, homeServerIdentityId: serverIdentityId },
+            addressSelection: { enteredUrl: `${origin}/two`, canonicalServerUrl, serverIdentityId, useCanonical: false },
+            source: 'manual',
+        });
+        await profiles.upsertServerProfile({ serverUrl: control, name: 'Other port' });
+        const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
+
+        try {
+            await removeServerProfileUiAction({ profileId: first.id, serverUrl: first.serverUrl });
+            expect(nativeBindings.bindings).toEqual(new Map([[origin, 'shared'], [control, 'independent']]));
+            await removeServerProfileUiAction({ profileId: second.id, serverUrl: second.serverUrl });
+            expect(nativeBindings.bindings).toEqual(new Map([[control, 'independent']]));
+        } finally {
+            localStorage.restore();
+        }
+    });
+
+    it('releases the entered and canonical origins after their last saved reference', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const localStorage = installLocalStorageMock();
+        nativeBindings.active = true;
+        const enteredOrigin = 'https://gateway.example.test:8443';
+        const canonicalOrigin = 'https://gateway.example.test:9443';
+        const otherOrigin = 'https://gateway.example.test:10443';
+        nativeBindings.bindings.set(enteredOrigin, 'entered');
+        nativeBindings.bindings.set(canonicalOrigin, 'canonical');
+        nativeBindings.bindings.set(otherOrigin, 'unrelated');
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const enteredHome = await profiles.upsertServerProfile({ serverUrl: `${enteredOrigin}/first`, name: 'First' });
+        const enteredUrl = `${enteredOrigin}/second`;
+        const canonicalServerUrl = `${canonicalOrigin}/second`;
+        const serverIdentityId = 'srv_retained_certificate_entry';
+        const canonicalHome = await profiles.adoptHomeProfile({
+            descriptor: { serverUrl: canonicalServerUrl, canonicalServerUrl, homeServerIdentityId: serverIdentityId },
+            addressSelection: { enteredUrl, canonicalServerUrl, serverIdentityId, useCanonical: true },
+            source: 'manual',
+        });
+        const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
+
+        try {
+            await removeServerProfileUiAction({ profileId: enteredHome.id, serverUrl: enteredHome.serverUrl });
+            expect(nativeBindings.bindings.get(enteredOrigin)).toBe('entered');
+            await removeServerProfileUiAction({ profileId: canonicalHome.id, serverUrl: canonicalHome.serverUrl });
+            expect(nativeBindings.bindings).toEqual(new Map([[otherOrigin, 'unrelated']]));
+        } finally {
+            localStorage.restore();
+        }
     });
 
     it('is idempotent when the same target removal is repeated', async () => {

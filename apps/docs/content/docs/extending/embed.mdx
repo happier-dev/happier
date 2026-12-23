@@ -40,10 +40,10 @@ short-lived child credentials; a conversation child is limited to the selected
 Session. Authenticate the host user and check their right to open that Session
 before minting. Possession of a Session id is not authorization.
 
-The backend parent key can apply its granted Actions to every Session the Account
-can access. Configured folder and tags are listing defaults, not restrictions on
-that key. Your backend's user authorization and the Session child's target limit
-which conversation each user receives.
+The parent grant can cover every Session the Account can access or name specific
+Sessions and Machines. For a scoped parent, new chat requires the bound computer
+in the same grant. Configured folder and tags set listing defaults. Your backend
+authorizes the signed-in user before requesting a child for a conversation.
 
 The host package's `mountHappierSession` and React `HappierSession` surface accept
 the Happier UI URL, a Session id and a `getCredential` callback. That callback
@@ -57,8 +57,8 @@ the optional sealed `sessionKey` and `sessionOptions`. Keep the SDK result's
 `tokenId` on the backend; do not forward it as an extra credential field because
 the bridge validates a strict schema.
 
-For a new chat, omit the Session id only when creation is granted and the saved
-new-chat choice is enabled. First Send creates on the bound computer and Agent
+For a new chat on a Plain Account, omit the Session ID when creation is granted
+and the saved new-chat choice is enabled. First Send creates on the bound computer and Agent
 in a managed directory with the chosen folder/tags. The host receives
 `onSessionCreated`; that notification is a fact, not authorization. Your backend
 must associate the issued new-chat child with its signed-in user and pass
@@ -121,20 +121,27 @@ transports opaque blobs without receiving the opened Session key or owner metada
 
 <Callout type="warn">
   Both the credential-serving backend and active host-page code are trusted.
-  An encryption-capable embed key gives the backend access to every Session the
-  Account can read. The opaque handoff avoids ordinary pass-through disclosure,
+  An encryption-capable Embed key gives the backend access to compatible
+  Sessions within its grant. The opaque handoff avoids ordinary pass-through disclosure,
   but an authorized hostile host script can send its own public key to the
   credential endpoint and open the returned Session key and options. The endpoint
   does not authenticate that key as belonging to a Happier frame. Use a dedicated
   Account whose content you trust your application's backend and page code to access.
 </Callout>
 
-Support is determined by key availability, not Session age. A daemon with a legacy
-credential can still create a new Session encrypted with the Account secret and
-without a standalone key envelope. Such Sessions cannot be transferred to an
-embed and return `session_key_not_transferable`. Missing content access returns
-`encryption_credential_required`; missing or invalid frame material fails closed,
-without plaintext fallback.
+In 0.3 development, your Happier app gives an embed the key of each encrypted Session
+you allow. It does this when the app starts, reconnects, or saves the embed. Until then the
+SDK answers `session_key_pending`; forward it so your user can see that the Session isn't ready.
+
+If you replaced your recovery key, or the embed was made with an earlier version, the embed
+can't open new encrypted Sessions and waiting doesn't help. Its settings page says so and
+offers **Create a new key**.
+
+Sessions encrypted directly with the Account secret or stored with layout-0
+metadata return `session_key_not_transferable`. Encrypted New chat returns the
+same result before child issuance. Open an existing Session to continue an
+encrypted conversation. Missing backend content access returns
+`encryption_credential_required`.
 
 Revoking the parent ends future access and cascades to children. It cannot recall
 keys or content already disclosed to the backend or an open frame.
@@ -178,7 +185,9 @@ new-chat flow. Runtime style updates must preserve the current conversation.
 | `origin_not_allowed` | Check the exact host origin and any exposed ancestor origins against the embed's allowed sites. |
 | `credential_unavailable` | Restore the host credential endpoint and retry without discarding the draft. |
 | `credential_rejected` | Check expiry, revocation and the host user's authorization before minting again. |
-| `session_key_not_transferable` | Choose a Session with a standalone key envelope; there is no Account-key fallback. |
+| `session_key_pending` | Open Happier on a device signed in to the embed's account. If it stays, check the embed's settings page for **Create a new key**. |
+| `embed_session_binding_required` | Change the embed's Sessions in the Happier app, or on a computer signed in with your recovery key. |
+| `session_key_not_transferable` | Choose a compatible existing Session with a standalone key. |
 | `create_not_granted` | Enable and bind creation in the parent's grant, or provide an existing Session. |
 | `listing_filter_required` | Configure a folder or tags before listing through the embed helper. |
 

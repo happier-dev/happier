@@ -77,7 +77,10 @@ describe('fetchAndApplyOlderMessages', () => {
     });
 
     expect(onTaskLifecycleEvent).not.toHaveBeenCalled();
-    expect(applyMessages).toHaveBeenCalledWith('s1', []);
+    // The transcript owner gets the turn end to close its turn; the person sees no row for it (d9be5b3f8be).
+    expect(applyMessages).toHaveBeenCalledWith('s1', [expect.objectContaining({ role: 'event',
+      content: { type: 'task-lifecycle', event: 'task_complete', id: 'task-1' } })]);
+    expect(storage.getState().sessionMessages.s1?.messageIdsOldestFirst).toEqual([]);
   });
 
   it('applies plaintext older pages without touching the encryption registry', async () => {

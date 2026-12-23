@@ -98,6 +98,7 @@ export type NewSessionDraftSeedV1 = Readonly<{
     spaceMembership?: NewSessionDraft['spaceMembership'];
     prompt?: NewSessionDraftPromptSeedV1;
     profileId?: string;
+    crewId?: string;
     agentTarget?: NonNullable<NewSessionDraft['agentTarget']>;
     modelSelection?: NewSessionTeamModelSeed['modelSelection'];
     permissionMode?: NewSessionDraft['permissionMode'];
@@ -142,6 +143,7 @@ export function newSessionDraftSeedDeclaresChangeV1(seed: NewSessionDraftSeedV1)
         || seed.promptStack !== undefined
         || normalizedNonEmpty(seed.prompt?.text) !== null
         || normalizedNonEmpty(seed.profileId) !== null
+        || seed.crewId !== undefined
         || seed.agentTarget !== undefined
         || seed.modelSelection !== undefined
         || seed.permissionMode !== undefined
@@ -220,7 +222,10 @@ export function applyNewSessionDraftSeedV1(input: Readonly<{
                     ? joinDraftInput(base.input, promptText)
                     : promptText,
             }),
-        ...(profileId === null ? {} : { selectedProfileId: profileId }),
+        ...(input.seed.crewId === undefined
+            ? profileId === null ? {} : { selectedProfileId: profileId }
+            : { selectedProfileId: null, authoredAgentChoice: { kind: 'crew' as const, crewId: input.seed.crewId },
+                keepRunningAsBot: undefined }),
         ...(input.seed.agentTarget === undefined ? {} : { agentTarget: input.seed.agentTarget }),
         ...(input.seed.modelSelection === undefined ? {} : { modelSelection: input.seed.modelSelection }),
         ...(input.seed.permissionMode === undefined ? {} : {

@@ -272,17 +272,20 @@ export const PageHeader = React.memo(function PageHeader(props: PageHeaderProps)
         setPageTitle?.(props.title);
     }, [props.title, setPageTitle]);
     React.useEffect(() => () => setPageTitle?.(undefined), [setPageTitle]);
+    // A mark that leads the title makes mark and title one identity line, so the page keeps its title (and the
+    // bar keeps Back and the destination name) exactly as a page that asks to keep it (J5 S1).
+    const keepsTitle = props.alwaysShowTitle === true || (props.markSpan === 'title' && props.leading != null);
     React.useEffect(() => {
         if (!setChromeTitle) return;
         // Entity identity stays in the body. Leave its generic destination
         // title (for example "Workflow") with the navigation owner. A large title is the page's own
         // name: the bar above it left the name to the page, so it never goes into the bar.
         // A page that keeps its title may name what its Back returns to instead.
-        setChromeTitle(props.alwaysShowTitle || largeTitle ? props.navigationTitle : props.title);
+        setChromeTitle(keepsTitle || largeTitle ? props.navigationTitle : props.title);
         return () => setChromeTitle(undefined);
-    }, [largeTitle, props.alwaysShowTitle, props.navigationTitle, props.title, setChromeTitle]);
-    const showTitle = props.alwaysShowTitle === true || largeTitle || !chromeShowsTitle;
-    const renderBack = usePageHeaderBack({ alwaysShowTitle: props.alwaysShowTitle, alwaysShowBack: props.alwaysShowBack });
+    }, [keepsTitle, largeTitle, props.navigationTitle, props.title, setChromeTitle]);
+    const showTitle = keepsTitle || largeTitle || !chromeShowsTitle;
+    const renderBack = usePageHeaderBack({ alwaysShowTitle: keepsTitle, alwaysShowBack: props.alwaysShowBack });
     // Navigation owns ordinary page actions; an entity can retain its frequent operations by its identity.
 
     const pagePrimary = props.pagePrimaryAction;
@@ -349,9 +352,13 @@ export const PageHeader = React.memo(function PageHeader(props: PageHeaderProps)
         : hideMain ? <>{pageActions}{trailingActions}{hideMain}</>
         : trailingActions === null ? pageActions : <>{pageActions}{trailingActions}</>;
     const actions = launcherReserve === null ? ownActions : ownActions != null ? <>{ownActions}{launcherReserve}</> : launcherReserve;
-    // A header whose only control is "⋯" ends its own Back line with it on a narrow page, as the phone bar would (lab b6/390).
-    const overflowOnly = menu != null && pageActions == null && pageButtons == null && routeActions == null && hideMain == null
+    const pageMenuHasNoContextControls = menu != null && pageActions == null && routeActions == null && hideMain == null
         && trailingActions === menu;
+    // A header whose only control is "⋯" ends its own Back line with it on a narrow page, as the phone bar would (lab b6/390).
+    const overflowOnly = pageMenuHasNoContextControls && pageButtons == null;
+    // A title that wraps keeps its page menu at the trailing edge when only the page buttons accompany it.
+    const actionsLayout = props.actionsLayout ?? (props.titleControl == null && props.titleEditor ? 'hang'
+        : pageMenuHasNoContextControls ? 'inline' : undefined);
     // On phones the page's controls and its menu rows fold into the bar's one `⋯`, which the bar draws after the primary.
     const barActions = React.useMemo(() => keepsActionsInPage ? undefined
         : props.menu == null ? props.actions : <>{props.actions}{props.menu}</>, [keepsActionsInPage, props.actions, props.menu]);
@@ -405,7 +412,7 @@ export const PageHeader = React.memo(function PageHeader(props: PageHeaderProps)
             actions={actions ? <RoundButtonSizeScope size="normal">{actions}</RoundButtonSizeScope> : actions}
             // The editor takes the title's column. The shared hanging layout moves controls below
             // once the remaining width cannot hold the title column.
-            actionsLayout={props.actionsLayout ?? (props.titleControl == null && props.titleEditor ? 'hang' : undefined)}
+            actionsLayout={actionsLayout}
             overflowOnly={overflowOnly}
             status={props.status}
             renderBack={renderBack}

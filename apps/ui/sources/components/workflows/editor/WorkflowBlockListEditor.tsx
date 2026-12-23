@@ -1375,13 +1375,13 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
                 actionsTestID={`${testIDPrefix}-group-${block.id}-actions`}
               />
               <WorkflowContainerBody>
-                <WorkflowContainerLane label={t('workflows.sentence.inside')} labelTestID={`${testIDPrefix}-group-${block.id}-body-label`}>
+                <WorkflowContainerLane label={t('workflows.tabs.steps')} labelTestID={`${testIDPrefix}-group-${block.id}-body-label`}>
                   <WorkflowBlockListEditor
                     {...props}
                     list={{ kind: 'groupBody', groupId: block.id }}
                     blocks={block.body}
                     depth={depth + 1}
-                    scopeLabel={t('workflows.sentence.inside')}
+                    scopeLabel={t('workflows.tabs.steps')}
                   />
                 </WorkflowContainerLane>
                 {editable || (block.always?.length ?? 0) > 0 ? (

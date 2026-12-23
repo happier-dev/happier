@@ -11,7 +11,8 @@ import { decodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64S
 import { useWorkspaceState } from './useWorkspaceState';
 import { useWorkspaceTabSync } from './useWorkspaceTabSync';
 import { getStorage } from '@/sync/domains/state/storage';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { captureActiveServerRuntimeTarget, getActiveServerSnapshot, publishActiveServerRuntimeOrigin, releaseActiveServerRuntimeOrigin } from '@/sync/domains/server/serverRuntime';
+import { createHomeCertificateEndpointSupervisor } from '@/sync/runtime/homeClientCertificates/endpoint';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { dispatchKvBatchUpdate } from '@/sync/engine/socket/kvUpdateDispatcher';
 import { ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS } from '@/sync/engine/pending/pendingSettings';
@@ -54,13 +55,18 @@ const credentials = { token: tokenFor('alice') };
 const portableTab = (id: string) => ({ id, target: { kind: 'settings', params: { pageId: id } }, pinned: false });
 const record = (...ids: string[]): SharedWorkspaceTabs => ({ v: 1, tabsById: Object.fromEntries(ids.map(id => [id, portableTab(id)])), order: ids, pairs: [] });
 const currentness = { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 };
-function servePortableKv(initial: SharedWorkspaceTabs | null, exposeReplace?: (replace: (value: SharedWorkspaceTabs) => void) => void) {
+function servePortableKv(initial: SharedWorkspaceTabs | null, exposeReplace?: (replace: (value: SharedWorkspaceTabs) => void) => void,
+    certificateDial?: Readonly<{ origin: string; admission: string }>) {
     let stored = initial;
     let version = initial ? 1 : -1;
     const writes: { key: string; record: SharedWorkspaceTabs }[] = [];
     portableKvReads = 0;
     setRuntimeFetch(async (url, init) => {
-        const path = new URL(String(url)).pathname;
+        const { origin, pathname: path } = new URL(String(url));
+        if (certificateDial && (origin !== certificateDial.origin
+            || new Headers(init?.headers).get('x-happier-home-client-certificate-admission') !== certificateDial.admission)) {
+            return new Response(null, { status: 400 });
+        }
         if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
         if (path === '/v1/kv/bulk') portableKvReads++;
         if (path === '/v1/kv/bulk') return Response.json({ values: stored
@@ -124,6 +130,29 @@ function Probe() {
 describe('live workspace tab sync hook', () => {
     beforeEach(() => { boundary.layouts = {}; });
     afterEach(async () => { vi.useRealTimers(); standardCleanup(); await connection?.dispose(); connection = null; restoreModuleLoader?.(); restoreModuleLoader = null; resetRuntimeFetch(); boundary.layouts = {}; boundary.enabled = true; boundary.ready = true; boundary.observations = []; boundary.catalog = []; });
+    it('restores shared tabs through the focused Home’s published client certificate', async () => {
+        const origin = 'https://workspace-protected-kv.test:8443';
+        const home = await mountHome(origin);
+        boundary.scope = { serverId: home.id, accountId: 'alice' };
+        const supervisor = createHomeCertificateEndpointSupervisor({
+            async startEndpoint() { return { handle: 'workspace-listener', port: 49151, capability: 'workspace-admission' }; },
+            async stopEndpoint() {},
+            async isEndpointListening() { return true; },
+        });
+        const bindingId = 'chosen';
+        const endpoint = await supervisor.acquire({ origin, bindingId });
+        const publication = { target: captureActiveServerRuntimeTarget(), leaseId: endpoint.leaseId,
+            runtimeOrigin: origin, carrier: 'https' as const, certificateEndpoint: { origin, bindingId, endpoint } };
+        try {
+            expect(publishActiveServerRuntimeOrigin(publication)).toBe(true);
+            servePortableKv(record('privacy'), undefined, { origin: 'http://127.0.0.1:49151', admission: 'workspace-admission' });
+            const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>);
+            await vi.waitFor(() => expect(screen.root.findByType('WorkspaceOwner').props.owner.sharedTabs?.order).toEqual(['privacy']));
+        } finally {
+            releaseActiveServerRuntimeOrigin(publication);
+            await endpoint.release();
+        }
+    });
     it.each([true, false])('keeps passive adapter navigation local and publishes deliberate edits: sync=%s', async syncEnabled => {
         boundary.enabled = syncEnabled;
         const home = await mountHome('https://workspace-navigation-kv.test');

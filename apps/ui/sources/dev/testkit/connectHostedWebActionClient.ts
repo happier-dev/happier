@@ -13,6 +13,7 @@ export async function connectHostedWebActionClient(input: Readonly<{
     methods: readonly PluginUiHostMethodV1[];
     handleRequest?: PluginHostedWebHostApiRequestHandler;
     withPushChannel?: boolean;
+    observeReply?: (payload: PluginUiJsonValueV1) => void;
 }>) {
     const { requestSurface, identity, handleRequest, methods } = input;
     const pushed: PluginHostedWebBridgeHostMessageEnvelopeV1[] = [];
@@ -40,7 +41,11 @@ export async function connectHostedWebActionClient(input: Readonly<{
             send(message: unknown) {
                 sent.push(message);
                 void handler({ version: 1, identity, sequence: ++sequence, kind: 'hostApi', payload: message as PluginUiJsonValueV1 })
-                    .then(response => { if (response.kind === 'result') deliver?.(response.payload); });
+                    .then(response => {
+                        if (response.kind !== 'result') return;
+                        input.observeReply?.(response.payload);
+                        deliver?.(response.payload);
+                    });
             },
             subscribe(listener: (message: unknown) => void) {
                 deliver = listener;

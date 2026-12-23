@@ -65,8 +65,8 @@ export function useAudienceDraftShareController(input: Readonly<{
     const [seen] = React.useState(() => ({ current: new Map<string, SharePrincipalPresentation>() }));
     const sections = React.useMemo(() => directory.sections.map((section) => section.resolveCandidates ? {
         ...section,
-        resolveCandidates: async (search: string, signal: AbortSignal) => {
-            const candidates = await section.resolveCandidates!(search, signal);
+        resolveCandidates: async (...args: Parameters<NonNullable<typeof section.resolveCandidates>>) => {
+            const candidates = await section.resolveCandidates!(...args);
             for (const candidate of candidates) seen.current.set(candidate.principal.key, candidate.principal);
             return candidates;
         },

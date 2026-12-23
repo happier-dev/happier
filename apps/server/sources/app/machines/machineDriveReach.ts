@@ -184,14 +184,18 @@ export async function readMachineDriveRefusalInTx(
     return projectMachineDriveReachDenial(policy, input.callerMachineId, input.targetMachineId, restrictedTargets);
 }
 
-/** Identity comes from signed credential verification or an already verified Session origin. */
+/**
+ * Identity comes from signed credential verification or an already verified Session origin.
+ * A Session on another person's Machine can carry the sign-in of its person's own computer. The two then name
+ * different Machines, so the caller is known only for ending work on the Machine the Session runs on.
+ */
 export function readMachineDriveCallerId(auth: Readonly<{
     authMachineId?: unknown;
     authTokenKind?: unknown;
-}>, verifiedOriginMachineId?: string): string | null | undefined {
+}>, verifiedOriginMachineId?: string, readEndedWorkMachineId?: () => string | null): string | null | undefined {
     if (verifiedOriginMachineId !== undefined) {
         return typeof auth.authMachineId === 'string' && auth.authMachineId !== verifiedOriginMachineId
-            ? null : verifiedOriginMachineId;
+            && readEndedWorkMachineId?.() !== verifiedOriginMachineId ? null : verifiedOriginMachineId;
     }
     if (typeof auth.authMachineId === 'string') return auth.authMachineId;
     // An app sign-in stays unlimited when it lowers one call to automation (Voice, plugin UI): no Agent runs on a Machine.

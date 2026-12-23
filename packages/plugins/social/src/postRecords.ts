@@ -31,6 +31,7 @@ export const providerOperand = {
     contributedAccount: QualifiedConnectedAccountRefSchema.optional(),
 };
 export const campaignFields = { campaign: text.optional(), keywordListIds: defineProtocolArray(text).optional(), publicToken: text.optional() };
+export const publicationFields = { ...campaignFields, attributionSiteId: text.optional() };
 const partFields = {
     article: article.optional(),
     media: defineProtocolArray(attachment).optional(),
@@ -77,17 +78,35 @@ export const scheduledPosts = defineAccountCollection({
     schema: defineProtocolObject({
         id: text, account: QualifiedConnectedAccountRefSchema, parts, scheduledAt: timestamp,
         siteId: text.optional(), teamId: text.optional(), cloudCredential: cloudCredential.optional(),
-        ...campaignFields, contentHash: sha256.optional(), approvedDrafts: defineProtocolArray(approvedScheduledDraft).optional(),
+        ...publicationFields, contentHash: sha256.optional(), approvedDrafts: defineProtocolArray(approvedScheduledDraft).optional(),
         activeDraftRevision: timestamp.optional(),
         automationId: defineProtocolUnion([text, defineProtocolLiteral(null)]), outcome: jsonValue,
     }, closed),
 });
 
-export function selectedScheduledDraft(value: ReturnType<typeof scheduledPosts.schema.parse>, triggerRevision: number) {
+type ScheduledPostValue = ReturnType<typeof scheduledPosts.schema.parse>;
+type ScheduledDraftContent = Pick<ReturnType<typeof approvedScheduledDraft.parse>,
+    'parts' | 'scheduledAt' | 'contentHash' | 'cloudCredential'>;
+
+export function scheduledDraftContent({ parts, scheduledAt, contentHash, cloudCredential }: ScheduledDraftContent) {
+    return {
+        parts, scheduledAt,
+        ...(contentHash === undefined ? {} : { contentHash }),
+        ...(cloudCredential === undefined ? {} : { cloudCredential }),
+    };
+}
+
+export function withScheduledDraft(value: ScheduledPostValue, draft: ScheduledDraftContent): ScheduledPostValue {
+    // An older draft can omit a hash or credential that the current copy has.
+    const { contentHash: _currentHash, cloudCredential: _currentCredential, ...sharedFields } = value;
+    return { ...sharedFields, ...scheduledDraftContent(draft) };
+}
+
+export function selectedScheduledDraft(value: ScheduledPostValue, triggerRevision: number) {
     const revisions = value.approvedDrafts;
-    if (!revisions) return { parts: value.parts, scheduledAt: value.scheduledAt,
-        contentHash: value.contentHash, cloudCredential: value.cloudCredential };
-    return revisions.find(draft => draft.triggerRevision === triggerRevision) ?? null;
+    return revisions
+        ? revisions.find(draft => draft.triggerRevision === triggerRevision) ?? null
+        : scheduledDraftContent(value);
 }
 
 export function selectedScheduledOutcome(value: ReturnType<typeof scheduledPosts.schema.parse>, triggerRevision?: number) {
@@ -103,6 +122,29 @@ export function collection(context: PluginInvocationContext) {
     return requireAccountStorage(context, {
         code: 'social_storage_unavailable', message: 'Social post history is unavailable.',
     }).collection(scheduledPosts);
+}
+
+export async function savedPost(id: string, context: PluginInvocationContext) {
+    const row = await collection(context).get(id, { signal: context.signal });
+    if (row) return row;
+    const cloud = await cloudPost(id, context);
+    if (!cloud) throw refusal('scheduled_post_not_found');
+    return cloud;
+}
+
+export type SavedPostValue = ReturnType<typeof scheduledPosts.schema.parse>;
+export type SavedPost = { rowId: string; revision: number; value: SavedPostValue };
+
+async function cloudPost(id: string, context: PluginInvocationContext): Promise<SavedPost | null> {
+    const openedRows: { value: JsonValue; revision: number }[] = [];
+    const result = await context.services.actions.execute(SOCIAL_SCHEDULED_POST_ACTION_V1.get, { scheduledPostId: id }, {
+        signal: context.signal, cloudSocialPost: { opened: row => { if (row) openedRows.push(row); } },
+    });
+    if (isPluginActionApprovalRequestCreated(result)) throw refusal('approval_required');
+    if (!result.found) return null;
+    const opened = openedRows[0];
+    if (!opened) throw refusal('social_storage_unavailable');
+    return { rowId: id, revision: opened.revision, value: scheduledPosts.schema.parse(opened.value) };
 }
 
 export async function readScheduledPostHistoryPage(cursor: string | undefined, context: PluginInvocationContext) {

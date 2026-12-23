@@ -69,7 +69,8 @@ export function DesignWorkTitle({
         if (!current.signal.aborted)
           setProjects({
             state: 'ready',
-            rows: result.projects,
+            // Link only to a Project the person added, as the host's Project list offers it.
+            rows: result.projects.filter((project) => project.listed),
             ...(result.complete
               ? {}
               : { note: 'Some Projects are unavailable.' }),

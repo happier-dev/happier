@@ -1,16 +1,20 @@
+import { matchesQualifiedConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import * as React from 'react';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { validateInputFieldValue } from '@happier-dev/protocol/inputs/runtime';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { readInputPath, resolveEffectiveInputFields, type InputFieldHint } from '@happier-dev/protocol/inputs';
+import { MachineTargetV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readWidgetInputTargetV1, composeWidgetGroupContextV1, inheritWidgetGroupViewerBindingsV1, resolveConfiguredWidgetInputs, resolveConfiguredWidgetTargetInputV1, resolveWidgetViewerPurposeValuesV1, isSameWidgetDefinitionV1, widgetCandidateDefinitionV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1, type WidgetInputIssueV1 } from '@happier-dev/protocol/widgets';
 import { readWidgetDescriptor, describeAuthoredWidgetDefinitionV1, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { useSessionPluginRuntime } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { useActiveServerAccountScope, useProfile, useSession } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useProfile, useServerScopedMachineRecordSelection, useSession } from '@/sync/domains/state/storage';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplacementAwareMachineRpcTarget';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
 import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { resolveConfiguredWidgetTarget, withWidgetInputRepairOutcome, WidgetSessionAddressReadSchema, WidgetConnectedAccountSelectionReadSchema, type ConfiguredWidgetTargetResolution } from './widgetBinding';
@@ -104,6 +108,29 @@ const NOOP_READ_SESSION: Parameters<typeof resolveConfiguredWidgetTarget>[0]['re
     reasonCode: 'widget_session_unavailable',
 });
 
+function useConfiguredWidgetMachineInput(
+    facts: ConfiguredWidgetTargetResolution,
+    { descriptor, scope }: Pick<ConfiguredWidgetTargetOptions, 'descriptor' | 'scope'>,
+): ConfiguredWidgetTargetResolution {
+    const targets = React.useMemo(() => {
+        if (facts.status !== 'ready') return [];
+        return (descriptor.inputs?.fields ?? EMPTY_WIDGET_INPUT_FIELDS).flatMap(field => {
+            if (!field.inputType || !('hostType' in field.inputType) || field.inputType.hostType !== 'machine') return [];
+            const target = MachineTargetV1Schema.safeParse(readInputPath(facts.input, field.path));
+            return target.success && areServerProfileIdentifiersEquivalent(target.data.serverId, scope.serverId)
+                ? [{ ...target.data, path: field.path }] : [];
+        });
+    }, [facts, descriptor, scope.serverId]);
+    // Keep an offline or still-opening binding. Only the exact row's published retirement is a repair.
+    const revokedPath = useServerScopedMachineRecordSelection(targets, state =>
+        targets.find(({ serverId, machineId }) => isMachineRevoked(resolveServerScopedMachine(state, serverId, machineId)))?.path);
+    return React.useMemo<ConfiguredWidgetTargetResolution>(() => {
+        if (!revokedPath) return facts;
+        const reasonCode = 'widget_input_option_unavailable';
+        return { status: 'invalid', reasonCode, fields: [{ path: revokedPath, status: 'invalid', reasonCode }] };
+    }, [revokedPath, facts]);
+}
+
 /** Narrow hook path for app-targeted builtin widgets (e.g. all 31 Usage settings widgets). */
 export function useConfiguredAppBuiltinWidgetTarget(input: ConfiguredWidgetTargetOptions): ConfiguredWidgetTargetResolution {
     const enabled = input.enabled !== false;
@@ -140,7 +167,7 @@ export function useConfiguredAppBuiltinWidgetTarget(input: ConfiguredWidgetTarge
             && (input.scope.accountId === viewer.accountId || areServerAccountScopesEqual(viewer, input.admittedViewer));
     const currentDefinition = isSameWidgetDefinitionV1(inheritedInstance.definition, widgetCandidateDefinitionV1(input.descriptor));
     const draftInput = bound.status === 'ready' ? bound.input : EMPTY_DRAFT_INPUT;
-    return React.useMemo<ConfiguredWidgetTargetResolution>(() => {
+    const facts = React.useMemo<ConfiguredWidgetTargetResolution>(() => {
         if (!enabled) return WIDGET_INACTIVE_RESOLUTION;
         let facts: ConfiguredWidgetTargetResolution;
         if (!currentViewer) {
@@ -181,7 +208,7 @@ export function useConfiguredAppBuiltinWidgetTarget(input: ConfiguredWidgetTarge
                 readSession: NOOP_READ_SESSION,
             });
         }
-        return withWidgetInputRepairOutcome(facts, { instance: inheritedInstance, descriptor: input.descriptor });
+        return facts;
     }, [
         enabled,
         currentViewer,
@@ -196,7 +223,11 @@ export function useConfiguredAppBuiltinWidgetTarget(input: ConfiguredWidgetTarge
         input.providedContext,
         input.appRuntime,
     ]);
-
+    const machineInput = useConfiguredWidgetMachineInput(facts, input);
+    return React.useMemo(
+        () => withWidgetInputRepairOutcome(machineInput, { instance: inheritedInstance, descriptor: input.descriptor }),
+        [machineInput, inheritedInstance, input.descriptor],
+    );
 }
 
 export function useConfiguredWidgetTarget(input: ConfiguredWidgetTargetOptions): ConfiguredWidgetTargetResolution {
@@ -210,9 +241,10 @@ export function useConfiguredWidgetTarget(input: ConfiguredWidgetTargetOptions):
         [input, inheritedInstance],
     );
     const facts = useConfiguredWidgetTargetFacts(effectiveInput, isSessionVisible);
+    const machineInput = useConfiguredWidgetMachineInput(facts, effectiveInput);
     return React.useMemo(
-        () => withWidgetInputRepairOutcome(facts, { instance: effectiveInput.instance, descriptor: effectiveInput.descriptor, isSessionVisible }),
-        [facts, effectiveInput.instance, effectiveInput.descriptor, isSessionVisible],
+        () => withWidgetInputRepairOutcome(machineInput, { instance: effectiveInput.instance, descriptor: effectiveInput.descriptor, isSessionVisible }),
+        [machineInput, effectiveInput.instance, effectiveInput.descriptor, isSessionVisible],
     );
 }
 
@@ -332,7 +364,7 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, is
             : boundProfile?.id === boundViewer?.accountId ? resolveWidgetViewerPurposeValuesV1({ instance: input.instance, descriptor: resolvedDescriptor,
             profile: boundProfile, purposeBindings: boundPurposeBindings, resources: boundResolutionResources, now,
             readAuthentication: service => boundConnectedAccountProjection?.kind === 'ready'
-                ? boundConnectedAccountProjection.descriptors.find(descriptor => descriptor.pluginId === service.pluginId && descriptor.id === service.localId
+                ? boundConnectedAccountProjection.descriptors.find(descriptor => matchesQualifiedConnectedAccountDescriptorV1(descriptor, service)
                     && descriptor.availability.state === 'available')?.authentication ?? null : null,
         }) : { values: {}, fields: [] };
         const resolved = resolveConfiguredWidgetInputs({ instance: input.instance, descriptor: resolvedDescriptor, providedContext,

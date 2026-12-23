@@ -84,6 +84,9 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 const styles = StyleSheet.create(() => ({
     actions: {
         flexDirection: 'row',
+        // A phone fits a preset's name and Start session on two lines, not one.
+        flexWrap: 'wrap',
+        flexShrink: 1,
         alignItems: 'center',
         gap: 8,
     },
@@ -419,7 +422,6 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
         <PageHeader
             testID="machine-detail-header"
             wrapPart={wrapPart}
-            alwaysShowTitle
             // The sentence and facts start on the mark's edge. On a narrow page the actions
             // follow them; on a wide page the actions hang from the name's line (lab `rm` R).
             actionsLayout="hang"

@@ -1,14 +1,19 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync, statfsSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { reapHistoricalTempRoots } from './historical_temp_roots.mjs';
-import { measureReplicaSourceBytes } from './replica_source_bytes.mjs';
+import { focusedIdleDirectories } from './focused_worktree_pool.mjs';
 import { measureColdDependencyBytes } from './dependency_materialization.mjs';
-import { resolveAdmissionDiskClass } from './command_resources.mjs';
+import { resolveAdmissionDiskClass, workerDiskAdditionalBytes } from './command_resources.mjs';
 import { getHappierTempRootForUid, prepareHappierTempDirOwnerCleanup, readHappierTempDirOwnerForDirectory,
   readHappierTempDirOwnerLiveness } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
+
+export { workerDiskAdditionalBytes };
+
+// P03 ruling 2026-12-23: a sweep reclaims until 200 GB is free.
+export const WORKER_DISK_RECLAIM_TARGET_BYTES = 200e9;
 
 const writeRootsByClass = {
   validation: ['repoDir'],
@@ -22,17 +27,20 @@ const writeRootsByClass = {
   compilation: ['repoDir'],
 };
 
-// Largest observed validation TMPDIR on mac2-linux (2026-11-01):
-// 1,886,444 KiB allocated. Leave room for another run before placing work.
-const measuredValidationScratchBytes = 1_931_718_656;
-// Full-tree entry-load extraction on the loaded 0.3 worker, 2026-12-13.
-const measuredEntryLoadScratchBytes = 1_400_000_000;
-
-export function workerDiskAdditionalBytes(commandClass, requiredAdditionalBytes = 0) {
-  const diskClass = resolveAdmissionDiskClass(commandClass);
-  if (diskClass === 'gate-entry-loads') return Math.max(requiredAdditionalBytes, measuredEntryLoadScratchBytes);
-  if (diskClass === 'validation') return Math.max(requiredAdditionalBytes, measuredValidationScratchBytes);
-  return requiredAdditionalBytes;
+export function hasWorkerRotationalDisk(sysBlock = '/sys/block') {
+  try {
+    return readdirSync(sysBlock).some(name => {
+      const disk = join(sysBlock, name);
+      // Physical backing queues have a device link. The virtual loop, RAM
+      // and device-mapper queues can also report a rotational flag.
+      if (!lstatSync(join(disk, 'device'), { throwIfNoEntry: false })) return false;
+      try { return readFileSync(join(disk, 'queue', 'rotational'), 'utf8').trim() === '1'; }
+      catch (error) { if (['ENODEV', 'ENOENT'].includes(error.code)) return false; throw error; }
+    });
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
 }
 
 function directory(path) {
@@ -122,7 +130,7 @@ export function createWorkerFilesystemSweep() {
   const observations = new Map();
   if (!mountPaths.size) return path => inspectFilesystem(path, drive, observeFilesystemSpace);
   return path => inspectFilesystem(path, drive, (parent, requested, device) => {
-    let mount = realpathSync(parent);
+    let mount = mountPaths.has(parent) ? parent : realpathSync(parent);
     while (!mountPaths.has(mount) && dirname(mount) !== mount) mount = dirname(mount);
     const key = JSON.stringify([device, mount]);
     if (!observations.has(key)) {
@@ -180,9 +188,19 @@ async function reapRuntimeBuildStaging(cacheBaseDir, scratchRoot, procRoot, owne
   return result;
 }
 
+function workerWriteRoots(commandClass, { repoDir, cacheBaseDir, scratchRoot, outputRoot }) {
+  const roots = { repoDir, cacheBaseDir, scratchRoot: scratchRoot ?? tmpdir() };
+  const writes = writeRootsByClass[commandClass].map(root => roots[root]);
+  if (commandClass === 'dependency-install' && scratchRoot) writes.push(scratchRoot);
+  if (commandClass === 'source-web-export' && outputRoot) writes.push(outputRoot);
+  return writes;
+}
+
 // Refuse exhaustion and measured additional writes. Resident
 // dependencies, caches and other jobs' outputs are not additional demand.
-export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass = 'runtime-build', scratchRoot = tmpdir(), requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, reservations = new Map(), observeFilesystem = observeWorkerFilesystem }) {
+export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass = 'runtime-build', resourceClass, scratchRoot, outputRoot,
+  additionalWriteRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, revisionInstall,
+  reservations = new Map(), observeFilesystem = createWorkerFilesystemSweep() }) {
   if (!Number.isSafeInteger(requiredAdditionalBytes) || requiredAdditionalBytes < 0) {
     throw new Error('worker additional-write measurement must be a nonnegative safe integer');
   }
@@ -190,32 +208,57 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
     throw new Error('worker host disk floor must be a nonnegative safe integer');
   }
   // The same catalog owns memory and disk demand.
+  requiredAdditionalBytes = workerDiskAdditionalBytes(commandClass, requiredAdditionalBytes, resourceClass);
   commandClass = resolveAdmissionDiskClass(commandClass);
-  requiredAdditionalBytes = workerDiskAdditionalBytes(commandClass, requiredAdditionalBytes);
   if (!Object.hasOwn(writeRootsByClass, commandClass)) throw new Error(`unknown worker disk class: ${commandClass}`);
   const observations = new Map();
-  const roots = { repoDir, cacheBaseDir, scratchRoot };
-  const writes = writeRootsByClass[commandClass].map(root => roots[root]);
+  const writes = workerWriteRoots(commandClass, { repoDir, cacheBaseDir, scratchRoot, outputRoot });
   if (diskScratch && requiredAdditionalBytes > 0) writes.push(diskScratch);
-  for (const path of new Set(writes)) {
+  for (const path of new Set([...writes, ...additionalWriteRoots])) {
     const fs = observeFilesystem(path);
     observations.set(fs.device, { ...fs, path });
   }
+  // The install writes through its own checkout, store and staging root.
+  // Charge each device once for each phase that actually writes there.
+  // A sibling can publish a missing install while this offer is waiting.
+  let publishedRevisionInstall = false;
+  if (revisionInstall?.identity) {
+    const { hasPublishedBasisInstall } = await import('../../build/source_revision_install_disk.mjs');
+    publishedRevisionInstall = await hasPublishedBasisInstall(revisionInstall);
+    if (publishedRevisionInstall) revisionInstall = undefined;
+  }
+  if (revisionInstall?.requirePublished) {
+    return { admitted: false, refusal: 'HSTACK_REVISION_INSTALL_UNAVAILABLE', filesystems: [] };
+  }
+  if (revisionInstall) {
+    const { requiredAdditionalBytes: installBytes } = revisionInstall;
+    if (!Number.isSafeInteger(installBytes) || installBytes <= 0 || !diskScratch) throw new Error('invalid revision install demand');
+    const installRoots = workerWriteRoots('dependency-install', { ...revisionInstall, repoDir: diskScratch });
+    for (const path of new Set(installRoots)) {
+      const fs = [...observations.values()].find(entry => entry.path === path) ?? observeFilesystem(path);
+      const previous = observations.get(fs.device);
+      if (previous?.installBytes) continue;
+      observations.set(fs.device, { ...fs, path, installBytes, additionalBytes: installBytes + (previous ? requiredAdditionalBytes : 0) });
+    }
+  }
+  const demand = fs => fs.additionalBytes ?? requiredAdditionalBytes;
   const fits = (fs, reservedBytes) => fs.availableBytes > 0
-    && fs.availableBytes - reservedBytes - requiredAdditionalBytes >= minimumFreeBytes;
+    && fs.availableBytes - reservedBytes - demand(fs) >= minimumFreeBytes;
   const filesystems = [...observations.values()].map(fs => ({ ...fs, fitsWithoutReservations: fits(fs, 0) }));
   const belowFloor = filesystems.some(fs => fs.availableBytes < minimumFreeBytes);
   const capacityExceeded = filesystems.some(fs => Number.isSafeInteger(fs.totalBytes) && fs.totalBytes > 0
-    && fs.totalBytes - requiredAdditionalBytes < minimumFreeBytes);
-  const fitsAlone = !capacityExceeded && filesystems.every(fs => fs.fitsWithoutReservations);
-  const blockingFilesystem = fitsAlone && requiredAdditionalBytes > 0
+    && fs.totalBytes - demand(fs) < minimumFreeBytes);
+  const shortfall = filesystems.find(fs => !fs.fitsWithoutReservations);
+  const fitsAlone = !capacityExceeded && !shortfall;
+  const blockingFilesystem = fitsAlone && (requiredAdditionalBytes > 0 || revisionInstall)
     ? filesystems.find(fs => !fits(fs, reservations.get(fs.device) ?? 0)) : undefined;
   const admitted = fitsAlone && !blockingFilesystem;
   return { admitted, waitingForReservations: fitsAlone && !admitted, commandClass, filesystems,
+    ...(publishedRevisionInstall ? { publishedRevisionInstall } : {}),
     requiredAdditionalBytes,
     ...(capacityExceeded ? { capacityExceeded: true } : {}),
     ...(blockingFilesystem ? { reservedCapacity: { device: blockingFilesystem.device,
-      requiredBytes: minimumFreeBytes + requiredAdditionalBytes,
+      requiredBytes: minimumFreeBytes + demand(blockingFilesystem),
       availableBytes: Math.max(0, blockingFilesystem.availableBytes - (reservations.get(blockingFilesystem.device) ?? 0)) } } : {}),
     ...(belowFloor ? { code: 'WORKER_DISK_FLOOR_NOT_MET', minimumFreeBytes } : {}),
     reason: admitted ? 'ready'
@@ -223,12 +266,13 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
     : fitsAlone ? 'worker disk headroom reserved by live grants'
     : filesystems.some(fs => fs.availableBytes === 0) ? 'worker write filesystem exhausted'
       : belowFloor ? `worker disk headroom below configured host floor (${minimumFreeBytes} bytes free required)`
-      : `worker disk headroom below host floor after measured additional writes (${minimumFreeBytes} + ${requiredAdditionalBytes} bytes)` };
+      : `worker disk headroom below host floor after measured additional writes (${minimumFreeBytes} + ${demand(shortfall)} bytes)` };
 }
 
-export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass, scratchRoot = tmpdir(), additionalScratchRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, procRoot = '/proc', ownerUid = process.getuid(), observeFilesystem = observeWorkerFilesystem, maintenance = false }) {
-  const options = { repoDir, cacheBaseDir, commandClass, scratchRoot, diskScratch, requiredAdditionalBytes, minimumFreeBytes, observeFilesystem };
+export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass, resourceClass, scratchRoot, outputRoot, additionalScratchRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, revisionInstall, procRoot = '/proc', ownerUid = process.getuid(), observeFilesystem, maintenance = false }) {
+  const options = { repoDir, cacheBaseDir, commandClass, resourceClass, scratchRoot, outputRoot, diskScratch, revisionInstall, requiredAdditionalBytes, minimumFreeBytes, observeFilesystem };
   const initial = await inspectWorkerDiskBudget(options);
+  if (initial.refusal) return initial;
   const reclamation = [];
   let current = initial;
   // Maintenance enforces age retention even on roomy workers. Admission only
@@ -236,14 +280,30 @@ export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClas
   // A command-replica marker, age and process absence do not establish that
   // the controller-owned Mutagen session is inactive. This worker therefore
   // has no authority to reclaim command replicas, including in maintenance.
-  if ((maintenance || (!initial.admitted && !initial.capacityExceeded)) && process.platform === 'linux') {
+  if (!initial.admitted && !initial.capacityExceeded && process.platform === 'linux' && diskScratch) {
+    const { device } = (observeFilesystem ?? observeWorkerFilesystem)(diskScratch);
+    const scratchParent = dirname(diskScratch);
+    if (initial.filesystems.some(filesystem => filesystem.device === device && !filesystem.fitsWithoutReservations)
+      && directory(scratchParent)) {
+      const parent = realpathSync(scratchParent);
+      for (const ready of focusedIdleDirectories(parent, ownerUid)) {
+        reclamation.push({ kind: 'focused-checkout', ...reapHistoricalTempRoots(parent, procRoot, {
+          ownerUid, registeredDirectories: [ready], minimumAgeMs: null, singleDevice: true,
+        }) });
+        current = await inspectWorkerDiskBudget(options);
+        if (!current.filesystems.some(filesystem => filesystem.device === device && !filesystem.fitsWithoutReservations)
+          || current.capacityExceeded) break;
+      }
+    }
+  }
+  if ((maintenance || (!current.admitted && !current.capacityExceeded)) && process.platform === 'linux') {
     const steps = [
-      ['runtime-build', () => reapRuntimeBuildStaging(cacheBaseDir, scratchRoot, procRoot, ownerUid)],
+      ['runtime-build', () => reapRuntimeBuildStaging(cacheBaseDir, scratchRoot ?? tmpdir(), procRoot, ownerUid)],
       ['scratch', () => {
         const result = { reclaimedBytes: 0, reclaimedRoots: 0, retainedRoots: 0, observationUnavailable: null };
         // Keep sweeping the former CLI-home scratch parent alongside the
         // persistent system temp root, even with an explicit TMPDIR.
-        for (const parent of new Set([scratchRoot, join(dirname(cacheBaseDir), 'tmp'), ...additionalScratchRoots])) {
+        for (const parent of new Set([scratchRoot ?? tmpdir(), join(dirname(cacheBaseDir), 'tmp'), ...additionalScratchRoots])) {
           if (!directory(parent)) continue;
           const sweep = reapHistoricalTempRoots(parent, procRoot, { ownerUid });
           for (const key of ['reclaimedBytes', 'reclaimedRoots', 'retainedRoots']) result[key] += sweep[key];
@@ -279,6 +339,8 @@ export async function runWorkerDiskBudgetCommand(args = process.argv.slice(2)) {
     // same source membership for its resident bytes; the difference is a
     // demonstrated minimum, not a replacement/staging/concurrency peak.
     if (args.includes('--source-materialization') && directory(options.repoDir)) {
+      const replicaMeter = new URL('./replica_source_bytes.mjs', import.meta.url);
+      const { measureReplicaSourceBytes } = await import(replicaMeter.href);
       options.requiredAdditionalBytes = Math.max(0, options.requiredAdditionalBytes
         - await measureReplicaSourceBytes(options.repoDir));
     }
@@ -326,4 +388,8 @@ export async function runWorkerDiskBudgetCommand(args = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await runWorkerDiskBudgetCommand();
+async function main() {
+  await runWorkerDiskBudgetCommand();
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) void main();

@@ -2,6 +2,7 @@ import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/prot
 import { AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { HappyError } from '@/utils/errors/errors';
 import { readRemoteAlertPolicyStatusHeader, type AccountSettingsBaselineRequest, type AccountSettingsBaselineContent } from '../accountSettingsBaseline';
 
 export const ACCOUNT_SETTINGS_WRITE_ATTEMPTS = 3;
@@ -34,7 +35,25 @@ export async function postAccountSettingsV2(params: Readonly<{
         throw Object.assign(new Error('settings_v2_not_supported'), { code: 'settings_v2_not_supported' });
     }
     if (parsed.success) return parsed.data;
-    throw new Error(`Failed to update settings (v2): ${response.status}`);
+    const message = `Failed to update settings (v2): ${response.status}`;
+    // Only the Home's own typed answer refuses the document. A proxy or sign-in gateway on the way answers for itself.
+    const answeredByHome = data !== null && typeof data === 'object' && 'error' in data && typeof data.error === 'string';
+    if (answeredByHome && response.status >= 400 && response.status < 500 && !REPEATABLE_SETTINGS_STATUSES.has(response.status)) {
+        throw accountSettingsDocumentRefused(message, response.status);
+    }
+    throw new Error(message);
+}
+
+/** A new sign-in, a pause or a newer version lets the same change through; any other 4xx refuses it for good. */
+const REPEATABLE_SETTINGS_STATUSES: ReadonlySet<number> = new Set([401, 408, 409, 429]);
+const ACCOUNT_SETTINGS_DOCUMENT_REFUSED = 'account_settings_document_refused';
+
+export function accountSettingsDocumentRefused(message: string, status?: number): HappyError {
+    return new HappyError(message, false, { ...(status === undefined ? {} : { status }), code: ACCOUNT_SETTINGS_DOCUMENT_REFUSED });
+}
+
+export function isAccountSettingsDocumentRefused(error: unknown): boolean {
+    return error instanceof HappyError && error.code === ACCOUNT_SETTINGS_DOCUMENT_REFUSED;
 }
 
 /** Re-evaluate the exact version-mismatch winner before preparing another Settings write. */

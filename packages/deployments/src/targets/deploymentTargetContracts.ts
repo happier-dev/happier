@@ -1,16 +1,3 @@
-import { DeploymentTargetLinkContentV1Schema } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
-import { z } from '@happier-dev/protocol/zodRuntimePolicy';
-import { deploymentTargetFitFieldsV1 } from '@happier-dev/protocol/deployments/deployShapeV1';
-import { DeploymentTargetLinkHeaderV1Schema, DeploymentTargetLinkMetadataV1Schema, DeploymentTargetLinkMemberV1Schema, DeploymentTargetSourceV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { PluginActionIconV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
-import { PluginJsonSchemaV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
-import { PluginLocalizedStringV2Schema } from '@happier-dev/protocol/plugins/contributions/publicTypes';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { DeploymentTargetPlanV1Schema, DeploymentTargetStatusIntervalMsV1Schema, DeploymentTargetNativeSelectorSchemaV1, DeploymentTargetGitSourceV1Schema,
-    createDeploymentTargetRuntimeActionsV1Schema, createDeploymentTargetDataV1Schema, DeploymentTargetCreateResourceFieldV1Schema,
-    type DeploymentTargetContributionV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 export { DeploymentDataParentBranchRefV1Schema, type DeploymentDataParentBranchRefV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 export { DeploymentTargetCredentialPrincipalV1Schema, DeploymentTargetProviderIdentityV1Schema,
     DeploymentTargetProviderEnvironmentV1Schema, DeploymentTargetRepositoryAccessV1Schema,
@@ -34,8 +21,6 @@ export { DeploymentTargetCredentialPrincipalV1Schema, DeploymentTargetProviderId
     type DeploymentTargetRuntimeRoleV1, type DeploymentTargetRoleInputV1,
     type DeploymentTargetRoleResultV1, type DeploymentTargetRoleFailureV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 
-import { deploymentStoredContentV1Schema } from '../artifacts/storedDeploymentContent.js';
-import { DeploymentIdentifierV1Schema as id } from '../artifacts/deploymentIdentity.js';
 import type { DeploymentSourceMethodV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 
 /** An invocation can override its link's authored choice; older links retain the Git default. */
@@ -46,73 +31,13 @@ export function resolveDeploymentSourceMethodV1(input: Readonly<{
     return input.explicit ?? input.recorded ?? 'gitIntegration';
 }
 
-export const DeploymentActionRefV1Schema = z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('host'), actionId: ActionIdSchema }),
-    z.strictObject({ kind: z.literal('plugin'), actionId: z.string().check(z.refine(value => parseQualifiedPluginActionId(value) !== null)) }),
-]);
-export type DeploymentActionRefV1 = z.infer<typeof DeploymentActionRefV1Schema>;
-
-export const DeploymentResourceRefV1Schema = z.strictObject({ kind: z.literal('plugin'),
-    resourceId: z.string().check(z.refine(value => parseQualifiedPluginContributionKey(value) !== null)),
-});
-export type DeploymentResourceRefV1 = z.infer<typeof DeploymentResourceRefV1Schema>;
-
-type NormalizedTargetBase = {
-    v: 1;
-    source: z.infer<typeof DeploymentTargetSourceV1Schema>;
-};
-export type DeploymentRuntimeTargetV1 = Omit<Extract<DeploymentTargetContributionV1, { role: 'runtime' }>, 'actions' | 'nativeSelectorSchema'> & NormalizedTargetBase & {
-    nativeSelectorSchema?: z.infer<typeof DeploymentTargetNativeSelectorSchemaV1> | undefined;
-    actions: z.infer<ReturnType<typeof createDeploymentTargetRuntimeActionsV1Schema<typeof DeploymentActionRefV1Schema>>>;
-};
-export type DeploymentDataTargetV1 = Omit<Extract<DeploymentTargetContributionV1, { role: 'data' }>, 'dataV1'> & NormalizedTargetBase & {
-    dataV1?: z.infer<ReturnType<typeof createDeploymentTargetDataV1Schema<typeof DeploymentActionRefV1Schema, typeof DeploymentResourceRefV1Schema>>> | undefined;
-};
-export type DeploymentTargetV1 = DeploymentRuntimeTargetV1 | DeploymentDataTargetV1;
-
-const normalizedFields = () => ({
-    ...deploymentTargetFitFieldsV1(),
-    v: z.literal(1), id, source: DeploymentTargetSourceV1Schema, targetKind: id,
-    title: PluginLocalizedStringV2Schema, description: z.optional(PluginLocalizedStringV2Schema), icon: PluginActionIconV2Schema,
-    plans: z.optional(z.array(DeploymentTargetPlanV1Schema)),
-    targetSchema: PluginJsonSchemaV2Schema, linkSchema: PluginJsonSchemaV2Schema,
-});
-
-/** Both normalized roles consume the declaration owner's closed role grammar. */
-export const DeploymentTargetV1Schema: z.ZodMiniType<DeploymentTargetV1> = z.discriminatedUnion('role', [
-    z.strictObject({ ...normalizedFields(), role: z.literal('runtime'), statusIntervalMs: z.optional(DeploymentTargetStatusIntervalMsV1Schema),
-        generatedDomains: z.optional(z.literal(true)),
-        logFollow: z.optional(z.literal(false)),
-        nativeSelectorSchema: z.optional(DeploymentTargetNativeSelectorSchemaV1),
-        createNativeSelectorSchema: z.optional(DeploymentTargetNativeSelectorSchemaV1),
-        gitSource: z.optional(DeploymentTargetGitSourceV1Schema),
-        createResourceField: z.optional(DeploymentTargetCreateResourceFieldV1Schema),
-        actions: createDeploymentTargetRuntimeActionsV1Schema(DeploymentActionRefV1Schema) }),
-    z.strictObject({ ...normalizedFields(), role: z.literal('data'),
-        nativeSelectorSchema: DeploymentTargetNativeSelectorSchemaV1,
-        dataV1: z.optional(createDeploymentTargetDataV1Schema(DeploymentActionRefV1Schema, DeploymentResourceRefV1Schema)) }),
-]).check(z.refine(target => target.source.kind !== 'plugin' || target.nativeSelectorSchema !== undefined,
-    { message: 'Contributed targets must declare a native selector.' }), z.refine(target => {
-    if (target.role === 'data') {
-        if (target.source.kind !== 'plugin') return true;
-        const pluginId = target.source.contribution.pluginId;
-        // The shared role grammar has already validated the reference objects.
-        // Engine metadata and preview operands carry no invocation identity.
-        return Object.values(target.dataV1 ?? {}).flatMap(group => Object.values(group ?? {})).every(ref => {
-            if (typeof ref !== 'object' || ref === null) return true;
-            if ('actionId' in ref && typeof ref.actionId === 'string') return 'kind' in ref && ref.kind === 'plugin'
-                && parseQualifiedPluginActionId(ref.actionId)?.pluginId === pluginId;
-            if ('resourceId' in ref && typeof ref.resourceId === 'string') return 'kind' in ref && ref.kind === 'plugin'
-                && parseQualifiedPluginContributionKey(ref.resourceId)?.pluginId === pluginId;
-            return true;
-        });
-    }
-    const upload = target.actions.uploadDeploy;
-    if (!upload) return true;
-    return target.source.kind === 'plugin' && upload.kind === 'plugin'
-        && parseQualifiedPluginActionId(upload.actionId)?.pluginId === target.source.contribution.pluginId;
-}, { message: 'Contributed role references must belong to the target plugin.' }));
-export { DeploymentTargetLinkHeaderV1Schema, DeploymentTargetLinkMemberV1Schema, DeploymentTargetSourceV1Schema };
+export {
+    DeploymentActionRefV1Schema, DeploymentResourceRefV1Schema, DeploymentTargetV1Schema,
+    type DeploymentActionRefV1, type DeploymentResourceRefV1, type DeploymentRuntimeTargetV1, type DeploymentDataTargetV1,
+    type DeploymentTargetV1,
+} from '@happier-dev/protocol/deployments/deploymentTargetV1';
+export { DeploymentTargetLinkHeaderV1Schema, DeploymentTargetLinkMemberV1Schema, DeploymentTargetSourceV1Schema }
+    from '@happier-dev/protocol/deployments/deploymentTargetLinkHeaderV1';
 /** Replacements preserve workload identity only along their admitted Environment lineage. */
 export function getDeploymentTargetLinkLineageV1(link: Readonly<{ id: string; environmentId: string; predecessorTargetLinkId?: string | undefined }>,
     retainedLinks: readonly Readonly<{ id: string; environmentId: string; predecessorTargetLinkId?: string | undefined }>[],
@@ -169,10 +94,8 @@ export {
     type DeploymentOwnServerTargetLinkContentV1,
     DeploymentTargetLinkContentV1Schema,
     type DeploymentTargetLinkContentV1,
+    DeploymentTargetLinkStoredContentV1Schema,
+    DeploymentTargetLinkV1Schema,
+    type DeploymentTargetLinkStoredContentV1,
+    type DeploymentTargetLinkV1,
 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
-export const DeploymentTargetLinkStoredContentV1Schema = deploymentStoredContentV1Schema(DeploymentTargetLinkContentV1Schema);
-export type DeploymentTargetLinkStoredContentV1 = z.infer<typeof DeploymentTargetLinkStoredContentV1Schema>;
-export const DeploymentTargetLinkV1Schema = z.extend(DeploymentTargetLinkMetadataV1Schema, {
-    content: DeploymentTargetLinkStoredContentV1Schema,
-});
-export type DeploymentTargetLinkV1 = z.infer<typeof DeploymentTargetLinkV1Schema>;

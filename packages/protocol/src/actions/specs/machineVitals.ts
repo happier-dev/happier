@@ -44,19 +44,19 @@ function createMachineVitalsActionSpecs() {
     inputSchema: MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.get'], outputSchema: MachineVitalsSnapshotV1Schema,
     invocationServerIdForInput: actionInputServerId(MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.get'], input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'vitals', 'get'], visibility: 'canonical' }] },
-    inputHints: { fields: [...fields, { path: 'view', title: 'View', widget: 'select', options: [{ value: 'summary', label: 'Summary' }, { value: 'overview', label: 'Overview' }] }] },
+    inputHints: { description: 'CPU, memory pressure, disk and network of a machine, now and over the last five minutes.', fields: [...fields, { path: 'view', title: 'View', widget: 'select', options: [{ value: 'summary', label: 'Summary' }, { value: 'overview', label: 'Overview' }] }] },
   },
   {
     ...read, id: 'machines.vitals.history.get', approval: {result: 'required'}, title: 'Read machine vitals history',
     toolExposure: { agent: 'discoverable_only' },
     prompting: { agentGuidance: 'Use machine-local history to explain changes over time; distinguish past samples from current facts before proposing an effect.' },
     description: 'How CPU, memory, disk and network changed over the last hour, day or week.', executionPlacement: 'machine',
-    surfaces: { ...surfaces, voice: false },
+    surfaces: { ...surfaces, voice: false, rpc: true },
     bindings: { mcpToolName: 'machines_vitals_history_get', rpcMethod: RPC_METHODS.MACHINES_VITALS_HISTORY_GET },
     inputSchema: MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.history.get'], outputSchema: MachineVitalsHistoryV1Schema,
     invocationServerIdForInput: actionInputServerId(MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.history.get'], input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'vitals', 'history', 'get'], visibility: 'canonical' }] },
-    inputHints: { fields: [...fields, { path: 'serviceId', title: 'Service ID', widget: 'text' }, { path: 'range', title: 'History range', widget: 'select', required: true, options: [{ value: '1h', label: '1 hour' }, { value: '24h', label: '24 hours' }, { value: '7d', label: '7 days' }] }] },
+    inputHints: { description: 'How CPU, memory, disk and network changed over the last hour, day or week.', fields: [...fields, { path: 'serviceId', title: 'Service ID', widget: 'text' }, { path: 'range', title: 'History range', widget: 'select', required: true, options: [{ value: '1h', label: '1 hour' }, { value: '24h', label: '24 hours' }, { value: '7d', label: '7 days' }] }] },
   },
   {
     ...read, id: 'machines.vitals.summaries.list', approval: {result: 'required'}, title: 'Read every machine at a glance',
@@ -67,7 +67,7 @@ function createMachineVitalsActionSpecs() {
     inputSchema: MachineVitalsSummariesListInputV1Schema, outputSchema: MachineVitalsSummariesListOutputV1Schema,
     invocationServerIdForInput: actionInputServerId(MachineVitalsSummariesListInputV1Schema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'vitals', 'summaries', 'list'], visibility: 'canonical' }] },
-    inputHints: { fields: [fields[0]] },
+    inputHints: { description: 'A short summary of every machine: which need a look, and which are offline or not reporting.', fields: [fields[0]] },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[];
 }

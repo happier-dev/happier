@@ -1,4 +1,4 @@
-import { ScmComparisonSourceSchema, ScmRevisionRangeV1Schema, type ScmComparison, type ScmComparisonSource } from '../scm/comparison.js';
+import { formatScmPullRequestAddress, ScmComparisonSourceSchema, ScmRevisionRangeV1Schema, type ScmComparison, type ScmComparisonSource } from '../scm/comparison.js';
 import type { ScmLogListRequest, ScmLogListResponse } from '../scm/index.js';
 import type { ScmComparisonCaptureInput, ScmComparisonCaptureOutput } from '../scm/diffSummary.js';
 import { RpcError } from '../rpc/errors.js';
@@ -154,7 +154,7 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
         readPullRequestHead: readPullRequestHead && (request => readPullRequestHead(request, retained.target)),
         readHistory: readHistory && (request => readHistory(request, retained.target)),
       });
-      if (!captured.scopeInventory.files.length) refuseNewCommits('no_new_commits');
+      if (!captured.scopeInventory.files.length) refuseNewCommits('no_changes_in_scope');
       comparison = captured.comparison;
     } else {
       comparison = await captureComparison(pullRequest ? { ...input, source: livePullRequestSource(pullRequest) } : input);
@@ -187,6 +187,8 @@ type ReviewRoundPreparationInputV1 = Omit<ReviewPrepareRoundInputV1, 'reviewRoun
 );
 
 const FULL_OID = /^[0-9a-f]{40,64}$/i;
+/** "HEAD", "@" and their ancestors ("HEAD~1", "@^") name no branch: only the resolved commit tells them apart. */
+const HEAD_RELATIVE_REF = /^(?:HEAD|@)(?:[~^]\d*)*$/;
 
 /** A full commit id reads as its short form, as the Review subject fact shows it. */
 function shortReviewRefV1(ref: string): string {
@@ -206,14 +208,21 @@ export function preparedReviewTitleV1(input: ReviewStartInput, comparison?: ScmC
   admittedCwd?: string): string {
   const pullRequest = input.scmPullRequestReviewScope?.pullRequest;
   const knownTitle = readRecord(pullRequest).title;
-  if (typeof knownTitle === 'string' && knownTitle.trim()) return knownTitle.trim();
+  const explicitTitle = typeof knownTitle === 'string' ? knownTitle.trim() : '';
   const source = comparison?.source ?? captureSource;
-  const capturedTitle = comparison?.pullRequest?.title?.trim();
-  if (source?.kind === 'pullRequest' && capturedTitle) return capturedTitle;
+  if (source?.kind === 'pullRequest') {
+    const title = explicitTitle || comparison?.pullRequest?.title?.trim();
+    const address = formatScmPullRequestAddress(source.locator);
+    return title ? `${title} · ${address}` : address;
+  }
+  if (explicitTitle) return explicitTitle;
+  // A symbolic ref ("HEAD", "main") names the commit the capture resolved, so commit Reviews stay distinguishable.
+  const resolved = comparison?.endpoints.after;
   switch (source?.kind) {
-    case 'pullRequest': return `${source.locator.repository}#${source.locator.number}`;
-    case 'branch': return shortReviewRefV1(source.head);
-    case 'commit': return shortReviewRefV1(source.commit);
+    case 'branch': return resolved && HEAD_RELATIVE_REF.test(source.head) ? shortReviewRefV1(resolved) : shortReviewRefV1(source.head);
+    case 'commit': return !resolved || FULL_OID.test(source.commit) ? shortReviewRefV1(source.commit)
+      : HEAD_RELATIVE_REF.test(source.commit) || resolved.toLowerCase().startsWith(source.commit.toLowerCase())
+        ? shortReviewRefV1(resolved) : `${source.commit} @ ${shortReviewRefV1(resolved)}`;
     case 'revisionRange': return `${shortReviewRefV1(source.baseOid)} → ${shortReviewRefV1(source.headOid)}`;
     case 'workingTree': return 'Working tree changes';
     case 'session': return 'Session changes';
@@ -296,7 +305,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     const diagnostic = scmReviewScope.diagnostics[0];
     throw new RpcError(diagnostic?.message ?? 'The selected review scope is unavailable.', diagnostic?.code ?? 'scm_status_unavailable');
   }
-  if (newCommits && !scmReviewScope?.selectedPaths.length) refuseNewCommits('no_new_commits');
+  if (newCommits && !scmReviewScope?.selectedPaths.length) refuseNewCommits('no_changes_in_scope');
   const { projection: _projection, ...retainedCaptureInput } = comparisonCapture ?? {};
   const roster = reviewReviewerIdsForStartV1(input.reviewInput);
   const retried = isNewRound ? readRetriedReviewerIds(input.previousRoundContext, roster) : undefined;
@@ -325,7 +334,8 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   }) : { reviewRound: input.reviewRound, updateHandle: undefined, retryFromRuns: undefined };
   const reviewRound = started.reviewRound;
   const skipped = retried ? roster.filter(id => !retried.includes(id)) : [];
-  return { reviewRound, ...(isInitialAdmission ? { updateHandle: started.updateHandle } : {}),
+  return { reviewRound, ...((isInitialAdmission || (isNewRound && deps.sourceKind === 'direct'))
+    ? { updateHandle: started.updateHandle } : {}),
     ...(scmReviewScope ? { scmReviewScope } : {}), newRoundCostConsent: isNewRound ? readRecord(input.previousRoundContext).costConsent === true : null,
     ...(skipped.length ? { skippedReviewers: Object.fromEntries(skipped.map(id => [id, true as const])) } : {}),
     retryFromRuns: Object.fromEntries(roster.map(id => [id, started.retryFromRuns?.[id] ?? null])),

@@ -1,4 +1,8 @@
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { describe, expect, it, vi } from 'vitest';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import {
     buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import {
@@ -151,6 +155,44 @@ function executedArtifact(overrides?: Readonly<{
 }
 
 describe('exact deferred Action settlement', () => {
+    it.each(['same', 'other-session', 'other-account', 'other-action'] as const)(
+        'delivers the pushed mounted contributor result only to its admitted Session and Account (%s)', async binding => {
+            const scope = { serverId: 'home-1', accountId: 'account-1' };
+            const qualifiedActionId = 'plugin.social/actions/edit';
+            const receipt = { revision: 3, previousRevision: 2 };
+            const request = TargetActionApprovalRequestV1Schema.parse({
+                v: 1, kind: 'plugin_target_action', status: 'executed', createdAtMs: 1, updatedAtMs: 3,
+                createdBy: { surface: 'system' }, requestedSurface: 'agent',
+                qualifiedActionId: binding === 'other-action' ? 'plugin.social/actions/delete' : qualifiedActionId,
+                input: null, summary: 'Edit scheduled post',
+                sourceCustody: { kind: 'development', registeredRootId: 'social-root' },
+                policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
+                executionOriginV1: {
+                    v: 1, authority: 'account_automation', surface: 'agent', actionId: ACTION_INVOKE_ACTION_ID_V1,
+                    serverId: scope.serverId, accountId: binding === 'other-account' ? 'other-account' : scope.accountId,
+                    caller: { kind: 'session', sessionId: binding === 'other-session' ? 'other-session' : 'retained-side-chat', starterDepth: 0, turnDepth: 0 },
+                    requestId: 'admitted-edit',
+                },
+                decision: { kind: 'approve', decidedAtMs: 2 }, execution: { executedAtMs: 3, ok: true, result: receipt },
+            });
+            const artifact = { ...executedArtifact(), id: 'mounted-edit-approval',
+                header: buildTargetActionApprovalArtifactHeaderV1(request), body: JSON.stringify(request) };
+            const firstRead = createDeferred<void>();
+            let recorded: DecryptedArtifact | null = null;
+            const targetAction = { qualifiedActionId, callerSessionId: 'retained-side-chat' };
+            const settlement = waitForDeferredActionResult({
+                result: { ok: true, result: { kind: 'approval_request_created', artifactId: artifact.id,
+                    actionId: ACTION_INVOKE_ACTION_ID_V1 } },
+                actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: 'admitted-edit', targetAction,
+                lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+                fetchArtifact: async id => { expect(id).toBe(artifact.id); firstRead.resolve(); return recorded; },
+            });
+            await firstRead.promise;
+            recorded = artifact;
+            publishHomeAccountChange(scope.serverId, [artifact.id]);
+            expect(await settlement).toEqual(binding === 'same' ? { ok: true, result: receipt }
+                : { ok: false, errorCode: 'approval_binding_mismatch', error: 'approval_binding_mismatch' });
+        });
     it('matches compact receipts to the originating input without retaining the operands', async () => {
         const previous = executedArtifact();
         const full = JSON.parse(previous.body) as ApprovalRequestV2;
@@ -196,6 +238,34 @@ describe('exact deferred Action settlement', () => {
             [artifact.id, expect.any(AbortSignal)], [artifact.id, expect.any(AbortSignal)],
         ]);
     });
+    it.each(['rejected', 'canceled', 'executed', 'foreign'] as const)(
+        'settles a reopened mounted approval from its original plugin and Account (%s)', async status => {
+            const caller = { kind: 'plugin' as const, pluginId: status === 'foreign' ? 'other.plugin' : 'happier.design',
+                contributionLocalId: 'design-studio', sourceCustody: { kind: 'development' as const, registeredRootId: 'development-root' } };
+            const artifact = executedArtifact({ actionId: 'session.input.handoff', actionArgs: {}, result: {
+                kind: 'composed', destination: { kind: 'existing', session: { serverId: 'home-1', sessionId: 'session-1' } },
+            }, requestedSurface: 'plugin', executionOrigin: { v: 1, authority: 'present_user', surface: 'plugin', caller,
+                serverId: 'home-1', accountId: 'account-1', actionId: 'session.input.handoff', requestId: 'closed-mount:request-1' },
+            });
+            let recorded = artifact;
+            if (status === 'rejected' || status === 'canceled') {
+                const previous = JSON.parse(artifact.body) as ApprovalRequestV2;
+                const { execution: _execution, decision: _decision, ...open } = previous;
+                const request = { ...open, status,
+                    ...(status === 'rejected' ? { decision: { kind: 'reject' as const, decidedAtMs: 2 } } : {}) };
+                recorded = { ...artifact, body: JSON.stringify(request), header: buildApprovalRequestArtifactHeaderV1(request) };
+            }
+            const lifetime = { scope: { serverId: 'home-1', accountId: 'account-1' }, isCurrent: () => true,
+                onRetire: () => ({ dispose() {} }) };
+            const settled = await waitForDeferredActionResult({
+                result: { ok: true, result: { kind: 'approval_request_created', artifactId: artifact.id, actionId: 'session.input.handoff' } },
+                actionId: 'session.input.handoff', pluginId: 'happier.design', lifetime, fetchArtifact: async () => recorded,
+            });
+            expect(settled).toMatchObject(status === 'executed'
+                ? { ok: true, result: { kind: 'composed' } }
+                : { ok: false, errorCode: status === 'foreign' ? 'approval_binding_mismatch' : `approval_${status}` });
+        });
+
 });
 
 function failedArtifact(overrides?: Readonly<{
@@ -744,7 +814,7 @@ describe('createActionApprovalContinuation', () => {
     it('binds the producer private Profile review even without a separate review schema', async () => {
         const actionId = 'launch_profiles.save';
         const input = { id: 'profile-a', expectedRevision: 4, profile: {
-            v: 2, id: 'profile-a', name: 'Reviewed draft', createdAt: 1, updatedAt: 2,
+            v: SESSION_PRESET_BODY_VERSION, id: 'profile-a', name: 'Reviewed draft', createdAt: 1, updatedAt: 2,
         } };
         let recorded: ApprovalRequest | undefined;
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({

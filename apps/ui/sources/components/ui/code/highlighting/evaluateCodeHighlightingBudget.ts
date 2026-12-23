@@ -13,6 +13,8 @@ export type CodeHighlightingBudget = Readonly<{
     withinBudget: boolean;
 }>;
 
+export const CODE_HIGHLIGHTING_LIMITS = Object.freeze({ maxBytes: 250_000, maxLines: 5_000, maxLineLength: 2_000 });
+
 export function evaluateCodeHighlightingBudget(code: string, limits: CodeHighlightingBudgetLimits): CodeHighlightingBudget {
     const normalizedCode = String(code ?? '').replace(/\r\n/g, '\n');
 

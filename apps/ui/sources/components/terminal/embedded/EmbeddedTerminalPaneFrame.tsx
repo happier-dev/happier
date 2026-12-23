@@ -12,7 +12,7 @@ import { t } from '@/text';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { resolveTerminalErrorCopy } from '@/components/sessions/terminal/terminalErrorCopy';
-import { SurfaceFreshnessLine, type SurfaceFreshnessAction } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { SurfaceFreshnessLine, type SurfaceFreshnessAction, type SurfaceMachineUnreachable } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { describeActionOperationStatusLabel } from '@/components/inbox/actionOperations/actionOperationPresentation';
 import { embeddedTerminalPaneStyles } from './embeddedTerminalPaneStyles';
@@ -40,6 +40,7 @@ export type EmbeddedTerminalPaneFrameProps = Readonly<{
     chrome?: 'toolbar' | 'none';
     /** The machine the terminal runs on, so an offline line can name it. */
     machineName?: string | null;
+    machineOutageAnnounced?: boolean;
     /**
      * The owner already states how the process ended (a run's status line), so the frame leaves its
      * own "exited" line out; every other state line still shows.
@@ -55,7 +56,7 @@ export type EmbeddedTerminalPaneFrameProps = Readonly<{
 type TerminalFrameState =
     | Readonly<{ kind: 'live' }>
     | Readonly<{ kind: 'not-open' }>
-    | Readonly<{ kind: 'line'; reason: string; busy?: boolean; tone?: 'neutral' | 'warning'; action?: Readonly<{ label: string; onPress: () => void }>; actions?: readonly SurfaceFreshnessAction[] }>
+    | Readonly<{ kind: 'line'; reason: string; busy?: boolean; tone?: 'neutral' | 'warning'; action?: Readonly<{ label: string; onPress: () => void }>; actions?: readonly SurfaceFreshnessAction[]; machineUnreachable?: SurfaceMachineUnreachable }>
     | Readonly<{ kind: 'failed'; title: string; reason: string; code: string | null }>;
 
 /**
@@ -130,10 +131,8 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): Termi
                 return {
                     kind: 'line',
                     tone: 'warning',
-                    reason: props.machineName
-                        ? t('terminalWorkspace.states.offline', { machine: props.machineName })
-                        : t('terminalEmbedded.errors.machineUnreachable'),
-                    action: { label: t('terminalWorkspace.states.checkAgain'), onPress: controller.retryConnect },
+                    reason: t('terminalWorkspace.states.offlineRunning'),
+                    machineUnreachable: { name: props.machineName, announced: props.machineOutageAnnounced, retry: controller.retryConnect },
                 };
             }
             const copy = resolveTerminalErrorCopy(controller.error);
@@ -340,6 +339,7 @@ export const EmbeddedTerminalPaneFrame = React.memo(function EmbeddedTerminalPan
                     tone={frameState.tone}
                     action={frameState.action}
                     actions={frameState.actions}
+                    machineUnreachable={frameState.machineUnreachable}
                 />
             ) : null}
 

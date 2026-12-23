@@ -12,6 +12,7 @@ import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/accoun
 import { DaemonLocalServiceLauncherSnapshotResponseV1Schema, type DaemonLocalServiceLauncherStartRequestV1, type LocalServiceLaunchTargetV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { AccountEncryptionModeResponse } from '@happier-dev/protocol/account/encryptionMode';
+import type { DeploymentEnvironmentCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isQualifiedConnectedAccountProfileActiveV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
@@ -28,7 +29,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { createFrontDoorActionExecute, prepareFrontDoorDeploymentCreate, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { disconnectActiveServerConnection, restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { loadSyncSingletonForTests } from './harness/syncSingletonLoader';
 import { waitForTestEvent } from './hooks/waitForTestEvent';
@@ -79,6 +80,14 @@ export const readUiTargetedPluginProjection: typeof import('./actionClientIntegr
     async (machineId, input) => {
         const { machinePluginUiTargetedContributionsRead } = await import('@/sync/ops/machineContributionRegistryProjection');
         return machinePluginUiTargetedContributionsRead(machineId, input);
+    };
+
+export const captureUiActionClientChangesCursorReader: typeof import('./actionClientIntegrationTestkit.d.mts').captureUiActionClientChangesCursorReader =
+    async (accountId) => {
+        const app = getSyncSingleton();
+        const serverId = getActiveServerSnapshot().serverId;
+        await app.resumeSync('changes-catch-up');
+        return () => app.readAppliedAccountChangesCursor(serverId, accountId);
     };
 
 export const captureUiSavedSecretUpdate: typeof import('./actionClientIntegrationTestkit.d.mts').captureUiSavedSecretUpdate =
@@ -496,6 +505,20 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                     callerSurface: 'session_composer',
                 });
             },
+            async createPrivateSavedSecret(input: Readonly<{ name: string; kind: 'password' | 'token'; value: string }>) {
+                const [{ createSavedSecretResource }, { runTeamAction }] = await Promise.all([
+                    import('@/sync/ops/settings/savedSecretResourceOperations'),
+                    import('@/sync/ops/teams/teamActionClient'),
+                ]);
+                const scope = getActiveServerAccountScope();
+                if (!scope || scope.serverId !== serverId) throw new Error('Saved Secret requires the signed-in Home Account');
+                const saved = await createSavedSecretResource({
+                    ...input, scope, accountGrants: [], teamGrants: [], groupGrants: [],
+                    executeAdmittedMutation: request => runTeamAction({ ...request, approval: 'surface_confirmed' }),
+                });
+                if (!saved.ok) throw new Error(`Saved Secret creation refused (${saved.reason})`);
+                return { kind: 'secret' as const, ref: saved.resourceRef, resourceRevision: saved.revision };
+            },
             async readDeploymentReceipt(environmentId: string, deploymentId: string) {
                 const [{ captureLazyActionAccountContext }, { createDeploymentReadTransport }] = await Promise.all([
                     import('@/sync/ops/actions/actionAccountContext'),
@@ -593,7 +616,7 @@ async function signInUiPerson(params: UiPersonSignIn): Promise<AuthCredentials> 
         requireExistingAccount: true,
     });
     return params.accountEncryptionMode === 'plain'
-        ? { token: credentials.token } : { ...credentials, secret: encodeBase64(params.accountSecret) };
+        ? { token: credentials.token } : { ...credentials, secret: encodeBase64(params.accountSecret, 'base64url') };
 }
 
 /** Drive core UI Actions through the signed-in Account and its real lifecycle. */
@@ -702,6 +725,22 @@ export async function connectUiPersonActionClient(params: UiPersonSignIn & Reado
             return action?.kind === 'machine' && action.origin.machineId === presentation.target.machineId;
         };
         return { ...client, execute, executeConfirmed, executePresented, isPresentedMachineActionReady,
+            async createReviewedDeploymentEnvironment(input: DeploymentEnvironmentCreateIntentInputV1, machineId: string): Promise<unknown> {
+                const lifetime = captureActiveServerAccountScopeLifetime();
+                if (!lifetime) throw new Error('Environment Create requires the mounted Account');
+                const { review, prepared } = await prepareFrontDoorDeploymentCreate(executePresented, {
+                    ...input, serverId: lifetime.scope.serverId,
+                }, {
+                    surface: 'ui', serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+                    serverIdentityId: input.serverId, externalActionTarget: { kind: 'machine', machineId },
+                }, { retainReview: true, assertCurrent: () => {
+                    if (!lifetime.isCurrent()) throw new Error('Environment Create lost its mounted Account');
+                } });
+                if (!review) throw new Error('Environment Create omitted its review');
+                const result = prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
+                requireActionSuccess(result);
+                return result.result;
+            },
             hasRegisteredClientActionMethod: (machineId: string, method: string) => registeredClientMethods.has(`${machineId}:${method}`),
             async hasActivatedClientAction(identity: PluginContributionIdentityV1) {
                 const [{ createPluginUiProjectedActionResolver }, { resolvePluginUiClientActionRegistration }] = await Promise.all([

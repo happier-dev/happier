@@ -1,6 +1,11 @@
 import { isUsageCoachUndoActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { readEffectiveUsageCoachSnooze, type UsageCoachFinding } from '@happier-dev/protocol/usage/coach/coachFinding';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/executor/types';
+import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { t } from '@/text';
 import type { UsageCoachController, UsageCoachSnapshot } from './usageCoachController';
 import { USAGE_COACH_PREFERENCES_READ_SOURCE, type UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { isUsageAccountingUnread, isUsageReadFailed, readUsageCoverageGaps } from './usageBodyKit';
@@ -8,6 +13,13 @@ import { isUsageAccountingUnread, isUsageReadFailed, readUsageCoverageGaps } fro
 export function readUsageCoachFailureMessage(error: NonNullable<UsageCoachSnapshot['error']>): 'usage.board.coach.undoConflict' | 'usage.board.coach.actionFailed' {
   return isUsageCoachUndoActionIdV1(error.actionId) && error.failure.errorCode.endsWith('conflict')
     ? 'usage.board.coach.undoConflict' : 'usage.board.coach.actionFailed';
+}
+
+/** Scheduling the digest is a Workflow write, so its refusal keeps the Workflow owner's own reason. */
+export function readUsageCoachDigestFailureOptions(result: ActionExecuteFailure): Readonly<{ fallbackMessage: string; targetUnavailableMessage: string }> {
+  const failure = WorkflowActionFailureV1Schema.safeParse(result).data;
+  return { fallbackMessage: t('usage.board.coach.actionFailed'), targetUnavailableMessage: formatWorkflowProblemMessage(new WorkflowActionError({
+    message: result.error, rawCode: result.errorCode, rawDetails: result.details, actionFailure: result, ...(failure ? { failure } : {}) })) };
 }
 
 export const USAGE_COACH_COVERAGE_SOURCES = ['accounting', 'how_you_work', USAGE_COACH_PREFERENCES_READ_SOURCE] as const;

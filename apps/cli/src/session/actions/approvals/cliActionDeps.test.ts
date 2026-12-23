@@ -37,7 +37,7 @@ describe('Daemon-created Session creation Approval preview', () => {
       expect(preview).toMatchObject({ requesterCredentialDisclosure: {
         disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine',
         custodian: { accountId: 'alice', displayName: 'Alice' }, effectiveAccessClass,
-        fullSignIn: true, hostCanInspectLocalProcess: true,
+        fullSignIn: !restricted, hostCanInspectLocalProcess: true,
       } });
     });
 

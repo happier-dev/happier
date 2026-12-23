@@ -8,6 +8,7 @@ import { EmptyState, type EmptyStatePrimaryAction } from '@/components/ui/empty/
 import { WorkflowEventMark } from './WorkflowEventMark';
 import {
   CollectionNavigationRow,
+  CollectionListGroupLabel,
   CollectionSkeletonRows,
   collectionListStyles,
 } from '@/components/ui/lists/collection/CollectionList';
@@ -21,6 +22,7 @@ import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAc
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { useWorkflowActivityFeed } from '@/sync/domains/workflows/useWorkflowActivityFeed';
 import type { WorkflowActivityProjection } from '@/sync/engine/workflows/workflowActivityProjection';
+import { buildSessionListDateGroups, startOfNextLocalDayMs } from '@/sync/domains/session/listing/sessionListDateGroups';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import {
@@ -33,12 +35,14 @@ import {
   matchesWorkflowEventFilter,
   buildWorkflowEventFilterTabs,
   readWorkflowEventSessionId,
+  readWorkflowEventWorkflowRunId,
   type WorkflowEventFilter,
 } from './workflowEventFacts';
 import {
   useWorkflowEventFact,
   useWorkflowEventPresentation,
 } from './useWorkflowEventPresentation';
+import { useWorkflowEventSourceTitles } from './useWorkflowEventSourceTitles';
 
 export type WorkflowEventsFeed = ReturnType<typeof useWorkflowActivityFeed>;
 
@@ -184,18 +188,26 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
   }>,
 ) {
   const { feed, filter } = props;
-  const keys = React.useMemo(
-    () =>
-      filter === 'all'
-        ? feed.keys
-        : feed.keys.filter((key) => {
-            const fact = feed.projection.getRow(key);
-            return (
-              fact !== undefined && matchesWorkflowEventFilter(fact, filter)
-            );
-          }),
-    [feed.keys, feed.projection, filter],
-  );
+  const events = React.useMemo(() => feed.keys.flatMap(key => {
+    const fact = feed.projection.getRow(key);
+    return fact !== undefined && (filter === 'all' || matchesWorkflowEventFilter(fact, filter))
+      ? [{ key, occurredAt: fact.occurredAt }]
+      : [];
+  }), [feed.keys, feed.projection, filter]);
+  const eventRunIds = React.useMemo(() => {
+    const byKey = new Map<string, string>();
+    for (const { key } of events) {
+      const runId = readWorkflowEventWorkflowRunId(feed.projection.getRow(key));
+      if (runId !== null) byKey.set(key, runId);
+    }
+    return byKey;
+  }, [events, feed.projection]);
+  const runIds = React.useMemo(() => [...new Set(eventRunIds.values())], [eventRunIds]);
+  const sourceTitles = useWorkflowEventSourceTitles(runIds, feed.retained?.runs, props.scope, props.active);
+  const nowMs = useSessionListRuntimeDeadlineNowMs(startOfNextLocalDayMs, props.active && events.length > 0);
+  const groups = React.useMemo(() => buildSessionListDateGroups({
+    items: events, readMeaningfulActivityAt: event => event.occurredAt, nowMs,
+  }), [events, nowMs]);
   const lifetime = useActiveServerAccountScopeLifetime();
   const serverId = props.scope?.serverId;
   const [visibleSessionCountsRef] = React.useState<{ current: Map<string, number> }>(() => ({ current: new Map() }));
@@ -230,29 +242,39 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
   const rowHeight = HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight;
   const onSelect = useEventCallback(props.onSelect);
   const { active, hrefForKey, renderExpanded, scope, selectedKey, surface, testID } = props;
-  // Membership changes should not rebuild the offscreen shells.
-  const windows = React.useMemo(() => (
-    <>
-      {keys.map((key, index) => (
-        <WorkflowEventWindow
-          key={key}
-          eventKey={key}
-          href={hrefForKey?.(key) ?? null}
-          index={index}
-          rowHeight={rowHeight}
-          projection={feed.projection}
-          retainSession={retainSession}
-          scope={scope}
-          surface={surface}
-          selected={key === selectedKey}
-          onSelect={onSelect}
-          active={active}
-          testID={testID}
-          renderExpanded={key === selectedKey ? renderExpanded : undefined}
-        />
-      ))}
-    </>
-  ), [active, feed.projection, hrefForKey, keys, onSelect, renderExpanded, retainSession, rowHeight, scope, selectedKey, surface, testID]);
+  // Keep the windows as siblings so a change of day leaves existing rows mounted.
+  const windows = React.useMemo(() => {
+    let top = 0;
+    return groups.flatMap(({ dateKey, title, items }, index) => {
+      const { groupLabelFirstPaddingTop, groupLabelHeight, groupLabelPaddingTop } = HAPPIER_COLLECTION_LIST_METRICS;
+      top += groupLabelHeight + (index === 0 ? groupLabelFirstPaddingTop : groupLabelPaddingTop);
+      const heading = <CollectionListGroupLabel key={`day:${dateKey}`} title={title} first={index === 0} />;
+      const rows = items.map(({ key }) => {
+        const estimatedTop = top;
+        top += rowHeight;
+        return (
+          <WorkflowEventWindow
+            key={key}
+            eventKey={key}
+            href={hrefForKey?.(key) ?? null}
+            estimatedTop={estimatedTop}
+            rowHeight={rowHeight}
+            projection={feed.projection}
+            retainSession={retainSession}
+            scope={scope}
+            sourceTitle={sourceTitles.get(eventRunIds.get(key) ?? '') ?? null}
+            surface={surface}
+            selected={key === selectedKey}
+            onSelect={onSelect}
+            active={active}
+            testID={testID}
+            renderExpanded={key === selectedKey ? renderExpanded : undefined}
+          />
+        );
+      });
+      return [heading, ...rows];
+    });
+  }, [active, eventRunIds, feed.projection, groups, hrefForKey, onSelect, renderExpanded, retainSession, rowHeight, scope, selectedKey, sourceTitles, surface, testID]);
   const onLoadMore = useEventCallback(() => {
     void feed.loadMore();
   });
@@ -267,7 +289,7 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
       />
     </View>
   ) : null;
-  if (keys.length === 0) {
+  if (events.length === 0) {
     // With no retained page, the listening line presents the failure and its Retry.
     if (feed.keys.length === 0 && (feed.status === 'failed' || feed.status === 'offline'
       || (feed.retained === null && feed.historyError !== null))) return null;
@@ -310,11 +332,12 @@ const WorkflowEventWindow = React.memo(function WorkflowEventWindow(
   props: Readonly<{
     eventKey: string;
     href?: string | null;
-    index: number;
+    estimatedTop: number;
     rowHeight: number;
     projection: WorkflowActivityProjection;
     retainSession: (sessionId: string) => () => void;
     scope: ServerAccountScope | null;
+    sourceTitle: string | null;
     surface: 'plane' | 'page';
     selected: boolean;
     onSelect: (key: string) => void;
@@ -329,7 +352,7 @@ const WorkflowEventWindow = React.memo(function WorkflowEventWindow(
       id={props.eventKey}
       testID={`${props.testID}:window:${props.eventKey}`}
       pinned={props.selected}
-      estimatedTop={props.index * props.rowHeight}
+      estimatedTop={props.estimatedTop}
       estimatedHeight={props.rowHeight}
     >
       {/* An expanded event is one card: the row and what it discloses share one selection fill, on the rows'
@@ -345,6 +368,7 @@ const WorkflowEventWindow = React.memo(function WorkflowEventWindow(
             eventKey={props.eventKey}
             href={props.href}
             scope={props.scope}
+            sourceTitle={props.sourceTitle}
             surface={props.surface}
             selected={props.selected}
             selectedFill={!expanded}
@@ -366,6 +390,7 @@ const WorkflowEventRow = React.memo(function WorkflowEventRow(
     eventKey: string;
     href?: string | null;
     scope: ServerAccountScope | null;
+    sourceTitle: string | null;
     surface: 'plane' | 'page';
     selected: boolean;
     /** False while its card draws the selection around it and its detail. */
@@ -379,7 +404,7 @@ const WorkflowEventRow = React.memo(function WorkflowEventRow(
   const sessionId = readWorkflowEventSessionId(fact);
   const { retainSession } = props;
   React.useEffect(() => sessionId === null ? undefined : retainSession(sessionId), [retainSession, sessionId]);
-  const presentation = useWorkflowEventPresentation(fact, props.scope, undefined, props.active);
+  const presentation = useWorkflowEventPresentation(fact, props.scope, undefined, props.active, false, null, props.sourceTitle);
   const occurredAt = fact?.occurredAt ?? null;
   const readNextRefresh = React.useCallback(
     (nowMs: number) =>

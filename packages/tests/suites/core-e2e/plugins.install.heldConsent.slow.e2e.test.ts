@@ -215,4 +215,4 @@ it('answers real held plugin installs through the Action and runs Allow in the r
   expect((await readApproval(approvedId)).automaticChecks).toMatchObject({
     runs: [expect.objectContaining({ runId: runs[0]!.id })],
   });
-}, 0);
+});

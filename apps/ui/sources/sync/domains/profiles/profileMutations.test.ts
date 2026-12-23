@@ -7,12 +7,13 @@ vi.mock('@/platform/randomUUID', () => ({
 import { convertBuiltInProfileToCustom, createEmptyCustomProfile, duplicateProfileDraftForEdit, duplicateProfileForEdit } from './profileMutations';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 
 describe('createEmptyCustomProfile', () => {
-    it('creates a slim V2 launch profile that cannot own provider routing or credentials', () => {
-        expect(createEmptyCustomProfile()).toMatchObject({
-            v: 2,
+    it('creates a Preset draft accepted by the current writer without provider routing or credentials', () => {
+        const draft = createEmptyCustomProfile();
+        expect(LaunchProfileV2Schema.parse({ ...draft, name: 'Docs work' })).toMatchObject({
             id: 'profile-id',
             extraEnvironmentVariables: [],
             compatibilityByTargetKey: {
@@ -23,8 +24,8 @@ describe('createEmptyCustomProfile', () => {
             defaultPermissionModeByTargetKey: {},
             defaultPersistenceModeByTargetKey: {},
         });
-        expect(createEmptyCustomProfile()).not.toHaveProperty('environmentVariables');
-        expect(createEmptyCustomProfile()).not.toHaveProperty('envVarRequirements');
+        expect(draft).not.toHaveProperty('environmentVariables');
+        expect(draft).not.toHaveProperty('envVarRequirements');
     });
 
     it('duplicates a V2 Artifact as a private draft without reusing Resource or row edit authority', () => {

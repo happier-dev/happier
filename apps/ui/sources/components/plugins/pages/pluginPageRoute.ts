@@ -1,6 +1,6 @@
 import { normalizePluginUiSubPathV1, PluginUiDestinationReferenceV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
-import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { readTriageEntryRouteSegmentV1, TRIAGE_APP_PAGE_DESTINATION_V1 } from '@happier-dev/triage-protocol/v1';
 import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
 import type { PluginUiHostApiSurfaceTargetV1 } from '@happier-dev/protocol/plugins/ui';
@@ -144,7 +144,7 @@ export function buildPluginPageRoutePath(input: PluginPageTarget & Readonly<{
             const query = new URLSearchParams({ pluginId: input.pluginId, localId: input.localId });
             if (subPath) query.set('pluginPath', subPath);
             if (input.view != null && input.view !== input.localId) query.set('view', input.view);
-            const path = artifactViewRoute(input.context.reviewId, { serverId: input.context.serverId ?? undefined });
+            const path = reviewViewRoute(input.context.reviewId, { serverId: input.context.serverId ?? undefined });
             return `${path}${input.context.serverId == null ? '?' : '&'}${query}`;
         }
         case 'project': return buildPluginProjectPageRoutePath(input);

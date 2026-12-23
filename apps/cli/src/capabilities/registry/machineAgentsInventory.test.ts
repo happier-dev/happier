@@ -13,7 +13,7 @@ const roots: string[] = [];
 const checklists = createCapabilityChecklists({ descriptors: [] }, { agents: [], agentDefinitionsById: new Map() });
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 describe('machine ACP definition inventory', () => {
-  it('projects actual draft command existence without executing the Agent or exposing environment', async () => {
+  it('projects exact configured sign-in support and command existence without executing the Agent or exposing environment', async () => {
     const home = await mkdtemp(join(tmpdir(), 'happier-acp-command-inventory-')); roots.push(home);
     const marker = join(home, 'executed');
     const command = join(home, process.platform === 'win32' ? 'draft.cmd' : 'draft');
@@ -26,6 +26,9 @@ describe('machine ACP definition inventory', () => {
     const inventory = projectAcpCatalogForMachineInventory({ status: 'ready', revision: 1, record: { v: 1,
       definitions: configured.map(({ definitionId, ...definition }) => AcpBackendDefinitionV1Schema.parse({
         ...definition, id: definitionId, name: definitionId, env: { PRIVATE_TOKEN: { t: 'literal', v: 'never-disclose' } },
+        auth: definitionId === 'found'
+          ? { support: 'login_terminal', loginCommand: { command, args: ['login-argument-stays-local'] } }
+          : { support: 'manual_only' },
         createdAt: 1, updatedAt: 1,
       })),
     } });
@@ -34,10 +37,13 @@ describe('machine ACP definition inventory', () => {
     const request = buildMachineAgentsDetectRequest({ agents: [], ...inventory, refresh: true });
     const response = await service.detect(request);
     expect(projectMachineAgentsDetectResponse({ agents: [], ...inventory, response })).toMatchObject({ items: [
-      { definitionId: 'found', installed: true, managed: false, version: null, update: { supported: false }, install: { available: false, mode: 'none' } },
-      { definitionId: 'missing', installed: false, managed: false, version: null },
+      { definitionId: 'found', installed: true, managed: false, version: null, update: { supported: false },
+        install: { available: false, mode: 'none' }, signIn: { status: 'unknown', loginSupport: 'login_terminal' } },
+      { definitionId: 'missing', installed: false, managed: false, version: null,
+        signIn: { status: 'unknown', loginSupport: 'manual_only' } },
     ] });
     expect(JSON.stringify(request)).not.toContain('never-disclose');
+    expect(JSON.stringify(request)).not.toContain('login-argument-stays-local');
     await expect(access(marker)).rejects.toMatchObject({ code: 'ENOENT' });
   });
   it('reads managed versions only for caller definitions without enumerating another Account or installing', async () => {

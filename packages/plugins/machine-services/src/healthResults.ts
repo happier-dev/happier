@@ -1,7 +1,10 @@
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1, EnvironmentSavedHealthReadActionMetadataV1, EnvironmentSavedHealthReadInputV1ProtocolSchema,
+    type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolArray, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
-import { healthResultProjectionPageSchema, readHealthResultProjections, readHealthResultProjectionsForSources } from './healthResultProjection.js';
+import { healthResultProjectionPageSchema, savedEnvironmentHealthResultsSchema, readHealthResultProjections, readHealthResultProjectionsForSources } from './healthResultProjection.js';
 import { HEALTH_RESULTS_ACTION_ID } from './actionIds.js';
 
 const inputSchema = defineProtocolUnion([
@@ -11,7 +14,7 @@ const inputSchema = defineProtocolUnion([
 
 export const retainedHealthActions = {
     [HEALTH_RESULTS_ACTION_ID]: {
-        title: 'Read retained health results',
+        title: { key: 'plugins.machine.services.actions.health.results', fallback: 'Read retained health results' },
         description: 'Read saved health observations, sample uptime and recent history without running a check. Select exact sourceInstanceIds or page through all results using nextCursor. Members identify the saved automation, trigger revision and source selector.',
         scopes: ['global'] as const, surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'] as const,
         dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const,
@@ -29,6 +32,21 @@ export const retainedHealthActions = {
                 return { items: [...selected.values()] };
             }
             return readHealthResultProjections(kv, { ...request, signal: context.signal });
+        },
+    },
+};
+
+export const environmentHealthActions = {
+    [ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1.localId]: {
+        ...EnvironmentSavedHealthReadActionMetadataV1,
+        title: { key: 'plugins.machine.services.actions.health.environment.read', fallback: EnvironmentSavedHealthReadActionMetadataV1.title },
+        inputSchema: EnvironmentSavedHealthReadInputV1ProtocolSchema,
+        resultSchema: savedEnvironmentHealthResultsSchema,
+        async run(input: unknown, context: PluginInvocationContext) {
+            const request = EnvironmentSavedHealthReadInputV1ProtocolSchema.parse(input);
+            const read = context.services.healthChecks.readEnvironmentSavedResults;
+            if (!read) throw new PluginError({ code: 'target_unavailable', retryable: true });
+            return savedEnvironmentHealthResultsSchema.parse(await read(request, { signal: context.signal }));
         },
     },
 };

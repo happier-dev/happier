@@ -20,6 +20,17 @@ export type NativeComposeTelemetryProjectionFact = Readonly<{
 
 const samplerKeys = ['OTEL_TRACES_SAMPLER', 'OTEL_TRACES_SAMPLER_ARG'] as const;
 const isSamplerKey = (key: string): boolean => samplerKeys.some(samplerKey => samplerKey === key);
+const referencesOtherVariable = (value: string, key: string): boolean => {
+    for (let index = 0; index < value.length;) {
+        if (value[index] !== '$') { index++; continue; }
+        if (value[index + 1] === '$') { index += 2; continue; }
+        const braced = value[index + 1] === '{';
+        const match = /^[a-z_][a-z0-9_]*/iu.exec(value.slice(index + (braced ? 2 : 1)))?.[0];
+        if (match && match !== key) return true;
+        index += (braced ? 2 : 1) + (match?.length ?? 0);
+    }
+    return false;
+};
 
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const unavailable = (form: string, cause?: unknown): never => {
@@ -187,15 +198,35 @@ export function createNativeRuntimeProjectionForHost(input: Readonly<{
                 });
                 if (usesOwnCollector && Array.isArray(service.environment)) service.environment = service.environment.filter(value =>
                     !runtime.telemetryEnvironmentNames.includes(value) || isSamplerKey(value));
+                const authoredValue = (key: string): unknown => {
+                    if (record(authoredEnvironment)) return Object.hasOwn(authoredEnvironment, key) ? authoredEnvironment[key] : undefined;
+                    if (Array.isArray(authoredEnvironment)) {
+                        let found: unknown = undefined;
+                        for (const entry of authoredEnvironment) {
+                            if (typeof entry !== 'string') continue;
+                            if (entry === key) { found = null; continue; }
+                            if (entry.startsWith(`${key}=`)) found = entry.slice(key.length + 1);
+                        }
+                        return found;
+                    }
+                    return undefined;
+                };
                 if (bindRuntimeEnvironment) {
                     const environment = service.environment ?? [];
                     if (!Array.isArray(environment)) return unavailable('service_environment');
                     // Happier bindings are explicit service environment entries.
                     // Native last-key precedence also supplies env_file lookup;
                     // only expressions/names enter this unresolved model.
+                    // Preserve authored expressions that explicitly bind a
+                    // distinct variable (e.g. adopted service aliases web_K)
+                    // instead of clobbering them with a same-name project key.
                     service.environment = [...environment,
-                        ...runtime.environmentNames.filter(key => serviceEnvironmentNames.get(name)?.has(key) && !authoredTelemetry.has(key)
-                            && (!runtime.telemetryEnvironmentNames.includes(key) || serviceTelemetryNames.includes(key)))
+                        ...runtime.environmentNames.filter(key => {
+                            if (!serviceEnvironmentNames.get(name)?.has(key) || authoredTelemetry.has(key)) return false;
+                            if (runtime.telemetryEnvironmentNames.includes(key) && !serviceTelemetryNames.includes(key)) return false;
+                            const authored = authoredValue(key);
+                            return typeof authored !== 'string' || !referencesOtherVariable(authored, key);
+                        })
                             .map(key => `${key}=\${${key}}`)];
                 }
             }

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
@@ -22,8 +23,8 @@ export function StorageSayLine(
     trailing?: React.ReactNode;
   }>,
 ) {
-  return (
-    <Text testID={props.testID} style={styles.sentence}>
+  const sentence = (
+    <Text testID={props.testID} style={[styles.sentence, !props.trailing && styles.spacing]}>
       {props.lead ? (
         <Text
           style={[
@@ -33,8 +34,14 @@ export function StorageSayLine(
         >{`${props.lead} `}</Text>
       ) : null}
       {props.text}
-      {props.trailing ? <> {props.trailing}</> : null}
     </Text>
+  );
+  if (!props.trailing) return sentence;
+  return (
+    <View style={[styles.spacing, styles.withActions]}>
+      {sentence}
+      <View style={styles.withActions}>{props.trailing}</View>
+    </View>
   );
 }
 
@@ -54,7 +61,16 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.default(),
     ...happierPageTextMetrics('pageDescription'),
     color: theme.colors.text.secondary,
+    maxWidth: '100%',
+  },
+  spacing: {
     marginTop: theme.space.s6,
+  },
+  withActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'baseline',
+    columnGap: theme.space.s8,
   },
   sentenceLead: {
     ...Typography.default('semiBold'),

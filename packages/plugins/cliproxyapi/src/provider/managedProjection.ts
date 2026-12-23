@@ -11,12 +11,10 @@ export const CLIPROXYAPI_MANAGED_HEALTH_IDENTITY = Object.freeze({
   modelListEnabled: CLIPROXYAPI_MANAGED_MODEL_LIST_ENABLED,
 });
 
-// The managed catalog is projected from the pinned CLIProxyAPI SDK registry.
-// Version the adapter as well as the SDK: retain exact Thinking.Levels and
-// unsupported tool-round-trip facts for upstream image builtins, and preserve
-// declared model identity. Older cached descriptors must refresh.
+// Version the projection as well as the pinned SDK so cached descriptors
+// refresh when model identity or capability facts change.
 export const CLIPROXYAPI_MANAGED_CATALOG_SOURCE_REGISTRY_VERSION =
-  `${CLIPROXYAPI_MANAGED_HEALTH_IDENTITY.sdkVersion}:header-facts-families-v7`;
+  `${CLIPROXYAPI_MANAGED_HEALTH_IDENTITY.sdkVersion}:header-facts-families-v8`;
 
 export const CLIPROXYAPI_MANAGED_CONNECTED_ACCOUNTS = Object.freeze(
   CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.map((family) => Object.freeze({

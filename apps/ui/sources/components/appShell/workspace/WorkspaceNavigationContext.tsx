@@ -270,6 +270,27 @@ export function useWorkspaceFocusedPathnameSelector<T>(select: (pathname: string
     return React.useSyncExternalStore(store?.subscribe ?? subscribeNoFocusedRoute, getSnapshot, getSnapshot);
 }
 
+/**
+ * Subscribe imperatively to focused workspace pathname changes without triggering a React render.
+ * Returns whether a workspace pathname store is mounted above this caller.
+ */
+export function useWorkspaceFocusedPathnameEffect(onChange: (pathname: string | null) => void): boolean {
+    const store = React.useContext(WorkspaceFocusedPathnameStoreContext);
+    const onChangeRef = React.useRef(onChange);
+    onChangeRef.current = onChange;
+    React.useEffect(() => {
+        if (!store) return;
+        let previous = store.getSnapshot();
+        return store.subscribe(() => {
+            const next = store.getSnapshot();
+            if (next === previous) return;
+            previous = next;
+            onChangeRef.current(next);
+        });
+    }, [store]);
+    return store !== null;
+}
+
 /** Whether the workspace hosts the current route; tab, title and history changes do not reach this reader. */
 export function useWorkspaceNavigationActive(): boolean {
     return useOptionalWorkspaceNavigation(value => value?.active === true);

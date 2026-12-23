@@ -1,6 +1,8 @@
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { observeHistoricalTempProcessReferences } from '../utils/dev_targets/historical_temp_roots.mjs';
 import { runCapture } from '../utils/proc/proc.mjs';
+import { linuxProcesses } from '../utils/proc/process_pathnames.mjs';
 
 /** The source retention owner observes actual commands, including detached Session hosts.
  * Unavailable observation retains lazy-loadable runtime files. */
@@ -9,12 +11,9 @@ export async function readSourceRuntimeProcessCommands() {
   try {
     if (process.platform === 'win32') return null; // No authoritative process command observation here.
     if (process.platform === 'linux') {
-      for (const pid of (await readdir('/proc')).filter(name => /^\d+$/.test(name))) {
+      for (const { root } of linuxProcesses('/proc', process.getuid())) {
         try {
-          const status = await readFile(`/proc/${pid}/status`, 'utf8');
-          const uids = /^Uid:[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)/m.exec(status);
-          if (uids && !uids.slice(1).some(uid => Number(uid) === process.getuid())) continue;
-          liveCommands += '\n' + await readFile(`/proc/${pid}/cmdline`, 'utf8');
+          liveCommands += '\n' + await readFile(join(root, 'cmdline'), 'utf8');
         } catch (error) {
           // A process can exit between readdir and the procfs reads.
           if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;

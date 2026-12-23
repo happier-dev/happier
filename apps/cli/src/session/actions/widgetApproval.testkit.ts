@@ -128,6 +128,7 @@ export function registerAccountHomeHttp(app: FastifyInstance, input: Readonly<{ 
     settings?: Pick<AccountSettings, 'actionsSettingsV1'>; encryptionMode?: 'plain' | 'e2ee';
     contentKeyFingerprint?: string;
     sealRecipient?: Pick<AccountEncryptionCurrentnessResponse, 'recipientEd25519Pk' | 'signedXWingRecipient'>;
+    settingsContent?: import('@happier-dev/protocol/account/settings/accountSettingsApiV2').AccountSettingsV2GetResponse['content'];
     actionHttpBodyAlreadyEnabled?: boolean;
     qualifiedCredential?: Readonly<{
         read(): QualifiedConnectedAccountCredentialSnapshotV4;
@@ -143,7 +144,7 @@ export function registerAccountHomeHttp(app: FastifyInstance, input: Readonly<{ 
         updatedAt: 1, settingsVersion: 1, ...(request.query.recipient === ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 && input.sealRecipient
             ? { recipientEnvelopeReadiness: { status: 'available' }, ...input.sealRecipient } : {}) }));
     app.get('/v1/account/profile', async () => ({ id: input.accountId }));
-    app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: input.settings ?? {} }, version: 1 }));
+    app.get('/v2/account/settings', async () => ({ content: input.settingsContent ?? { t: 'plain', v: input.settings ?? {} }, version: 1 }));
     const credentialStore = input.qualifiedCredential;
     if (credentialStore) app.patch('/v4/connect/qualified/credential/health', async (request, reply) => {
         const parsed = QualifiedConnectedAccountCredentialHealthPatchV4Schema.safeParse(request.body);

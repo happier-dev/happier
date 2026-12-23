@@ -47,6 +47,7 @@ export function projectTeamInvitationRowV1(
     record: TeamInvitationProjectedRecord,
     now: Date,
     finishedByAccount: AccountDisplayProfileRow | null = null,
+    supporterEnabled = false,
 ): TeamInvitationRowV1 {
     // An `owner` row can only mean corrupted or out-of-band data: the creation parser
     // rejects it, so failing here keeps a forbidden offer from reaching any client.
@@ -74,7 +75,7 @@ export function projectTeamInvitationRowV1(
                 : state === "expired" ? record.expiresAt.getTime() : null,
         // Revocation stores no actor. Never substitute the creator or the current viewer.
         finishedByAccount: state === "accepted" && finishedByAccount?.id === record.acceptedByAccountId
-            ? projectAccountDisplayProfileV1(finishedByAccount) : null,
+            ? projectAccountDisplayProfileV1(finishedByAccount, supporterEnabled) : null,
         // Both coarse fields are written together by the delivery boundary. A half
         // present pair is an unknown result, never a claim that mail was submitted.
         lastEmailDelivery: deliveryStatus !== null && deliveryAttemptedAt !== null

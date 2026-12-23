@@ -5,6 +5,10 @@ export const CODEX_BACKEND_MODES = ['acp', 'appServer'] as const;
 export type CodexBackendMode = (typeof CODEX_BACKEND_MODES)[number];
 export type CodexAppServerTransport = 'daemonProxy' | 'cloud';
 
+export function isLegacyMcpBackendMode(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() === 'mcp';
+}
+
 export function normalizeCodexBackendMode(value: unknown): CodexBackendMode | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -89,6 +93,18 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
     : null;
+}
+
+export function codexRuntimeDescriptorDeclaresLegacyMcp(value: unknown): boolean {
+  const descriptor = asRecord(value);
+  const agent = asRecord(descriptor?.agent) ?? asRecord(descriptor?.provider);
+  if (!agent) return false;
+  if (isLegacyMcpBackendMode(agent.backendMode)) return true;
+
+  // Released descriptors can carry the retired mode in their extra affinity.
+  const extra = asRecord(agent.agentExtra) ?? asRecord(agent.providerExtra);
+  const runtimeHandle = asRecord(extra?.runtimeHandle) ?? asRecord(extra?.runtimeAffinity);
+  return isLegacyMcpBackendMode(runtimeHandle?.backendMode);
 }
 
 function hasOnlyKeys(
@@ -358,6 +374,15 @@ export function readCanonicalCodexAgentRuntimeDescriptorV1(
     home,
     ...connectedServiceFields,
   };
+}
+
+/** Runtime eligibility is separate from the live login and credit checks made at redemption. */
+export function supportsCodexNativeResetCreditRuntime(value: unknown): boolean {
+  const descriptor = readCanonicalCodexAgentRuntimeDescriptorV1(value);
+  return descriptor?.backendMode === 'appServer'
+    && descriptor.appServerTransport !== 'cloud'
+    && descriptor.home !== 'connectedService'
+    && !codexRuntimeDescriptorDeclaresLegacyMcp(value);
 }
 
 export function readStrictCanonicalCodexAgentRuntimeDescriptorV1(

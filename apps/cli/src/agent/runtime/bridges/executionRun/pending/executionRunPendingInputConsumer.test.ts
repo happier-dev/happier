@@ -5,7 +5,7 @@ import type { ExecutionRunAdmittedPendingInputV1 } from '@/api/session/client/tr
 import type {
     DurableProviderInputAcceptanceV1,
     SessionProviderInputOutcome,
-} from '@/agent/runtime/session/input/providerInputOutcome';
+} from '@happier-dev/agent-session-host/providerInputOutcome';
 
 import {
     createExecutionRunPendingInputConsumer,

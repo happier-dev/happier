@@ -1,5 +1,6 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
-import { PluginUiMachineServiceReadReferenceV1Schema } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
+import { readDatabaseProviderReadRecoveryDetailsV1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
+import { PluginUiMachineServiceReadReferenceV1Schema, projectTelemetryCaptureTrendDemandV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import { PluginUiArtifactDigestV1Schema, type PluginUiResourceSubscriptionEventV1, type PluginUiHostApiErrorPayloadV1 } from '@happier-dev/protocol/plugins/ui';
 import { classifyMachinePluginUiResourceRefusal, mapMachinePluginUiResourceTransportFailure, machinePluginUiHostResourceFollow, machinePluginUiResourceWatchClose, machinePluginUiResourceWatchNext, machinePluginUiResourceWatchOpen, projectDeclaredHostResource, type MachinePluginUiSelectedResourceInvocation } from '@/sync/ops/machineContributionRegistryProjection';
 import { bindPluginSurfaceResourceInput, readPluginResourceStoreSnapshot, type PluginContextualResourceBinding } from './pluginSurfaceResourceRead';
@@ -41,9 +42,9 @@ export function invalidatedEvent(
 export function terminalEvent(
     subscriptionId: string,
     code: 'unavailable' | 'denied' | 'stale_surface' | 'expired_resource',
-    reason: string,
+    ...diagnostics: string[]
 ): PluginUiResourceSubscriptionEventV1 {
-    return { version: 1, subscriptionId, kind: 'error', code, diagnostics: [reason] };
+    return { version: 1, subscriptionId, kind: 'error', code, diagnostics };
 }
 
 type ActiveWatch = {
@@ -67,7 +68,7 @@ type WatchOpenResult =
     | Readonly<{ ok: true; digest?: PluginSurfaceResourceDigest; initialContent?: PluginUiResourceContentV1;
         initialActionResult?: PluginUiJsonValueV1 }>
     | Readonly<{ ok: false; terminal: boolean; reason: string;
-        metadata?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase'> }>;
+        metadata?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'details'> }>;
 
 /**
  * A reconnect wait belongs to the watch lifetime just like its long poll. The
@@ -203,6 +204,7 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                 terminal: outcome.result.reason !== 'unavailable'
                     || classifyMachinePluginUiResourceRefusal(outcome.result.code) === 'denied',
                 reason: outcome.result.code,
+                ...(outcome.recovery ? { metadata: { details: outcome.recovery } } : {}),
             };
         }
         if (readAuthority || actionRead) return { ok: true };
@@ -211,12 +213,14 @@ export function createContextualResourceWatchOwner(input: Readonly<{
             : { ok: false, terminal: true, reason: 'plugin_resource_digest_invalid' };
     }
 
-    function settleRefusal(watch: ActiveWatch, code: string): boolean {
+    function settleRefusal(watch: ActiveWatch, code: string, details?: unknown): boolean {
+        const recovery = readDatabaseProviderReadRecoveryDetailsV1(code, details);
         const refusal = classifyMachinePluginUiResourceRefusal(code);
-        if (!refusal) return false;
+        if (!refusal && !recovery) return false;
         watch.closed = true;
         watches.delete(watch.subscriptionId);
-        if (refusal === 'target_unavailable' && watch.onRefused) watch.onRefused(code);
+        if (recovery) watch.deliver(terminalEvent(watch.subscriptionId, 'unavailable', code, recovery.reason));
+        else if (refusal === 'target_unavailable' && watch.onRefused) watch.onRefused(code);
         else watch.deliver(terminalEvent(watch.subscriptionId, refusal === 'denied' ? 'denied' : 'unavailable', code));
         return true;
     }
@@ -235,7 +239,7 @@ export function createContextualResourceWatchOwner(input: Readonly<{
         if (watch.closed || !isCurrent()) return 'stop';
         if (input.resource.store && watch.input === undefined) { retireOrdinaryWatches(); return 'stop'; }
         if (!reopened.ok) {
-            if (settleRefusal(watch, reopened.reason)) return 'stop';
+            if (settleRefusal(watch, reopened.reason, reopened.metadata?.details)) return 'stop';
             if (!reopened.terminal) return 'retry';
             watch.closed = true;
             watches.delete(watch.subscriptionId);
@@ -392,6 +396,8 @@ export function createContextualResourceWatchOwner(input: Readonly<{
         return new Promise(resolve => {
             let opened = false;
             let failures = 0;
+            const followsTrend = resource.hostRead === 'telemetry.capture' && projectTelemetryCaptureTrendDemandV1(resource) !== null;
+            const acceptsBaseline = followsTrend || usesAdmittedHostResourceBaseline(resource.hostRead);
             const lifetime = watch.controller.signal;
             const cancelOpen = () => { retire(watch.subscriptionId); };
             openingSignal?.addEventListener('abort', cancelOpen, { once: true });
@@ -422,7 +428,11 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                     admitted = true;
                                     const changed = opened && current.data !== watch.lastDigest;
                                     watch.lastDigest = current.data;
-                                    if (changed) watch.deliver(invalidatedEvent(watch.subscriptionId, current.data));
+                                    if (changed) {
+                                        watch.deliver(followsTrend && initialContent?.digest === current.data
+                                            ? { version: 1, subscriptionId: watch.subscriptionId, kind: 'pages', pages: [initialContent] }
+                                            : invalidatedEvent(watch.subscriptionId, current.data));
+                                    }
                                     if (!opened) {
                                         opened = true;
                                         stopOpening();
@@ -435,9 +445,8 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                 onEvent(event) {
                                     if (signal.aborted || !isCurrent()) return;
                                     if (!admitted) {
-                                        // The first stream can supply the finite baseline before its digest.
-                                        // Re-established streams use the existing digest-based gap read.
-                                        if (!opened && usesAdmittedHostResourceBaseline(resource.hostRead) && event.kind === 'pages' && event.pages.length === 1) {
+                                        // The rolling trend supplies the current bytes on every admitted stream.
+                                        if ((!opened || followsTrend) && acceptsBaseline && event.kind === 'pages' && event.pages.length === 1) {
                                             initialContent = event.pages[0];
                                         }
                                         return;
@@ -445,7 +454,7 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                     // An admission alone may be followed immediately by another transport failure.
                                     if (event.kind === 'invalidated' || event.kind === 'pages') failures = 0;
                                     if (event.kind === 'invalidated') watch.lastDigest = event.digest;
-                                    if (usesAdmittedHostResourceBaseline(resource.hostRead) && event.kind === 'pages' && event.pages.length === 1) {
+                                    if (acceptsBaseline && event.kind === 'pages' && event.pages.length === 1) {
                                         watch.lastDigest = event.pages[0]!.digest;
                                     }
                                     watch.deliver(event);
@@ -464,8 +473,12 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                         const refusal = classifyMachinePluginUiResourceRefusal(code);
                         const terminal = refusal === 'denied' || unsupported?.retryable === false
                             || outcome.supported && !outcome.result.ok && outcome.result.reason !== 'unavailable';
-                        if (!opened) { resolve({ ok: false, terminal, reason: code }); break; }
-                        if (settleRefusal(watch, code)) break;
+                        const details = outcome.supported ? outcome.recovery : undefined;
+                        if (!opened) {
+                            resolve({ ok: false, terminal, reason: code, ...(details ? { metadata: { details } } : {}) });
+                            break;
+                        }
+                        if (settleRefusal(watch, code, details)) break;
                         if (terminal) { watch.deliver(terminalEvent(watch.subscriptionId, 'unavailable', code)); break; }
                         await delay(RECONNECT_BACKOFF_MS[Math.min(failures++, RECONNECT_BACKOFF_MS.length - 1)]!, lifetime);
                     }

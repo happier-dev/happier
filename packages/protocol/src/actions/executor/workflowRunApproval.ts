@@ -25,5 +25,5 @@ export async function prepareWorkflowRunApprovalPreview(snapshot: {
   }
   const sources = (await Promise.all([...selections].map(([serverId, resources]) =>
     prepareTeamCredentialSources({ deps, context, selection: { ...(serverId ? { serverId } : {}), resources } })))).flat();
-  return { teamCredentialSources: sources };
+  return sources.length ? { teamCredentialSources: sources } : undefined;
 }

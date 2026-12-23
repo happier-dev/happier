@@ -184,6 +184,20 @@ are skipped. The Docker relay, dev-box, and Homebrew builders still require
 published artifacts. Collect the job timings and remove the rehearsal's
 artifacts and caches after the run.
 
+For an iOS and macOS desktop alpha build rehearsal on a Mac, check out the
+exact `v0.3` commit with a clean worktree and successful manual `tests.yml`
+evidence. Run the native build nodes with:
+
+```bash
+node scripts/pipeline/run.mjs release --run local --channel alpha --dry-run \
+  --source-sha "$source_sha" --ci-run-id "$ci_run_id" --products ios,desktop
+```
+
+The local command uses a disposable checkout, reports admission and build
+times, and removes its candidate outputs. The iOS producer uses frozen EAS
+credentials and local build numbering. Desktop compiles and packs the unsigned
+candidate for the Mac's architecture.
+
 The dev and production workflows still call the shared channel planner and
 scheduler. Desktop continues through `build-tauri.yml`, `publish-ui-release.yml`,
 and `publish-github-release.yml`. Operator promotion, protected deployments,
@@ -1012,6 +1026,21 @@ Android reports `publication_submitted` or `publication_already_submitted` with
 workflow badge or reconciliation dispatch alone never proves public store
 availability.
 
+### Build-only iOS rehearsal
+
+On the Mac, use a disposable source checkout and the existing native producer:
+
+```bash
+node scripts/pipeline/run.mjs ui-mobile-release --environment dev --profile publicdev \
+  --action native --platform ios --native-build-mode local --rehearsal --secrets-source env
+```
+
+Supply the Expo build token and use existing signing credentials. Rehearsal uses
+local versioning with auto-increment disabled, freezes credential configuration,
+and disables Apple capability sync and Sentry uploads. It restores the
+checkout's EAS configuration when the build ends. If a target is missing usable
+signing credentials, the Expo project owner configures them before a retry.
+
 ### Best-effort TestFlight distribution
 
 The native iOS build/submission and App Store processing/group attachment are
@@ -1030,6 +1059,13 @@ profile-specific native fingerprint. iOS skip remains disabled: no successful
 submission baseline is written, and local submission returns after upload without
 waiting for Apple processing. An unsigned candidate never advances a published baseline. Retry only that reconciliation action after an Apple
 processing or group-attachment failure; do not start a second native build.
+
+Reconciliation waits for the exact build to report `VALID` and fails on
+`FAILED` or `INVALID`. App Store Connect can expose a valid build before
+its group attachment endpoint accepts it. The distribution command reconciles
+attachment state and retries a transient attachment failure within the same
+processing deadline. With waiting disabled, it requires a valid build and
+attempts immediate reconciliation without sleeping.
 
 A successful dispatch proves only that reconciliation was requested, not that
 Apple processed or distributed the build. Attachment errors remain failures in
@@ -1107,23 +1143,29 @@ mobile flows or change the failed parent operation's status.
 
 ### Native compatibility and OTA targets
 
-The mobile runtime owner is `scripts/pipeline/expo/mobile-release-environments.mjs`.
-Stable and preview build profiles use the fixed `happierExpoRuntimeVersion` from
-`apps/ui/package.json`, including APK profiles. Public preview publication is retired.
-Alpha native builds and OTA use the same manifest version with `-alpha` appended
-(`0.3.4-native-alpha` in the current source). Alpha accepts an explicit OTA target
-only when it matches that runtime. Public and internal Dev native release builds
-and per-platform OTA use canonical fingerprints of the native inputs.
+For the 0.3 signed OTA rollout, `apps/ui/appVariantConfig.cjs` resolves the fixed
+runtime from the selected source's `happierExpoRuntimeVersion`, App variant, and
+Expo project linkage. Native builds and OTA release commands use that calculation.
 
-Stable OTA publishes to the current fixed `happierExpoRuntimeVersion` and any legacy
-store runtimes in the same native compatibility family. The installed 0.2.25 Play AAB,
-App Store IPA and GitHub APK runtimes belong to `0.2.14-native`; 0.3's newer native
-runtime does not receive those targets. Remove a legacy runtime only after EAS shows
-no launches on it following a new store build. An explicit `--runtime-version` targets
-only that runtime. Installed binaries keep the runtime embedded at build time.
+Official production and internal preview builds use the `-ota-v1` runtime and
+embed the update verifier, including APK builds. `production-preview` uses the
+production App identity and signed runtime on the `preview` Expo channel. The
+standalone public preview release ring is retired. Alpha uses the `-alpha` runtime
+from the selected source manifest. Public and internal Dev use per-platform native
+fingerprints for native builds and OTA updates.
+
+Qualify the signed native build before publishing OTA updates to those official
+channels. The approved local release operator publishes from the Mac with the
+existing signing bundle. Each signed update targets the official source runtime.
+The deployed 0.2.25 Play AAB, App Store IPA and GitHub APK use their own
+`0.2.14-native` runtime. Installed binaries keep the runtime embedded at build
+time. Hosted alpha resolves the exact source's manifest as data and publishes the
+prepared update from trusted workflow control.
 
 Source CI compares canonical production iOS and Android fingerprints using independent
 base/head dependency installations and the current normalization on both sources.
+Native runtime comparison uses each source’s effective official production runtime.
+Store baselines predating the App runtime resolver use their manifest runtime.
 The base is the one CI selects checks against: the last push that passed, the pull request
 base, or the latest stable release on a hotfix branch. A superseded run therefore cannot
 hide a native change. Before any push has passed, CI compares with the previous push.
@@ -1503,12 +1545,13 @@ this Account authentication boundary, and no client update floor follows.
 The managed installer shares the existing irreversible-migration admission and
 rollback path for both boundaries. In current development source, SQLite
 migration admission inspects the existing schema and finished migration ledger
-before migration writes. A fresh database (including an empty ledger with no
-application tables) needs no updater handoff; an existing database, including a
-legacy schema without a ledger, still requires the managed installer's forward
-recovery capability. Stack server startup does not supply that contract: migrate
-existing data through the updated managed Personal Home installer with all other
-server processes stopped. Shared-DB QA consumers set
+before migration writes. The managed installer's forward-recovery capability is
+required when an irreversible migration is pending on an existing database,
+including a legacy schema without a ledger. A fresh database can bootstrap
+directly. A completed irreversible migration remains subject to checksum
+verification during deployment. Stack server startup lacks the updater's
+recovery contract. Migrate existing data through the updated managed Personal
+Home installer with all other server processes stopped. Shared-DB QA consumers set
 `HAPPIER_SQLITE_AUTO_MIGRATE=0` and `HAPPIER_STACK_MIGRATE_MODE=skip` after the
 database owner has migrated it. Do not manually declare
 `HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY` to bypass admission.

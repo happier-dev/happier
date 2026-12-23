@@ -1319,6 +1319,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     ['temporarily_unavailable', 'plugin_connected_account_direct_material_temporarily_unavailable', true, { kind: 'retry' }],
     ['source_changed', 'plugin_connected_account_direct_material_source_changed', true, { kind: 'retry' }],
     ['recipient_binding_changed', 'plugin_connected_account_direct_material_recipient_binding_changed', false, { kind: 'openSettings', path: '/settings/account/security' }],
+    ['team_seat_required', 'team_seat_required', false, undefined],
     ['access_removed', 'plugin_connected_account_direct_access_removed', false, { kind: 'selectAccount', service: openAiService }],
     ['unsupported_direct_source', 'plugin_connected_account_direct_material_unsupported', false, { kind: 'selectAccount', service: openAiService }],
     ['resource_corrupt', 'plugin_connected_account_direct_resource_corrupt', false, undefined],
@@ -1432,7 +1433,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     sessionLease.dispose();
   });
 
-  it.each([true, false])('materializes a Session direct Team selection only through its materialization origin and the Session Team-binding admission (safe label available: %s)', async hasSafeLabel => {
+  it.each([true, false])('materializes a Session direct Team selection only through its materialization origin and the Session Team-binding admission (Team identity available: %s)', async hasTeamIdentity => {
     const opened: unknown[] = [];
     const recordOperationCredentialUse = vi.fn();
     const disclosedMember = { service: openAiService, accountId: 'source-member' };
@@ -1449,7 +1450,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
         });
         return {
           ok: true,
-          ...(hasSafeLabel ? { admittedResource: { displayName: 'Team deployment account', teamId: 'team-1' } } : {}),
+          ...(hasTeamIdentity ? { admittedResource: { teamId: 'team-1' } } : {}),
           payload: {
             v: 1,
             domain: 'happier.team-credential-direct-material',
@@ -1497,7 +1498,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     });
     expect(invokeDirectMaterial).toHaveBeenCalledOnce();
     expect(recordOperationCredentialUse.mock.calls).toEqual([[{
-      v: 1, kind: 'team_resource', label: hasSafeLabel ? 'Team deployment account' : null,
+      v: 1, kind: 'team_resource', label: null,
       owner: { kind: 'team', teamId: 'team-1' }, service: openAiService,
       why: { kind: 'purpose_binding', purpose, target: 'account' },
       currentness: { kind: 'current_at_materialization', resourceRevision: 1 },

@@ -1,4 +1,5 @@
 import type { FrameRect } from '@happier-dev/plugin-ui/presentation';
+import type { SideChatPlacement } from '@happier-dev/protocol/actions/appShellActionFamily';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { EMPTY_SIDE_CHAT_DEVICE, withoutSideChatSession, type SideChatDeviceState } from '@/sync/domains/session/sideChatDeviceState';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
@@ -28,7 +29,7 @@ export function isSideChatOverlayPresented(chats: readonly SideChat[], draftPres
     return draftPresented || chats.some(chat => !chat.collapsed);
 }
 
-export type SideChatPlacement = 'docked' | 'floating';
+export type { SideChatPlacement } from '@happier-dev/protocol/actions/appShellActionFamily';
 export type SideChatFrame = Readonly<{
     placement: SideChatPlacement;
     rect?: FrameRect;

@@ -1,5 +1,6 @@
 import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
 import type { CurrentSessionPublisherAuthority } from "@/app/presence/sessionPublisherPresence";
+import { readStoredCommittedSessionInputMachineTarget, type HomeSessionRuntimePlacement } from "@/app/session/messages/sessionInputAdmission";
 import { getTransactionContext, type Tx } from "@/storage/inTx";
 import {
     acquireSessionAccountCursorLocksInTx,
@@ -16,6 +17,22 @@ type PublisherAuthorityReadOptions = Readonly<{
     admittedWork?: true;
 }>;
 
+export type HomeSessionPublisherAuthority = HomeSessionRuntimePlacement & Readonly<{ publisherGeneration: bigint }>;
+
+type PublisherPlacementRow = Parameters<typeof readStoredCommittedSessionInputMachineTarget>[0]
+    & Readonly<{ encryptionMode: string }>;
+
+type PublisherPlacementAuthority = HomeSessionPublisherAuthority | CurrentSessionPublisherReadAuthority;
+
+function matchesPublisherPlacement(session: PublisherPlacementRow, authority: PublisherPlacementAuthority): boolean {
+    const placement = readStoredCommittedSessionInputMachineTarget(session);
+    if ('kind' in authority) {
+        return placement != null && 'kind' in placement && placement.homeId === authority.homeId
+            && session.encryptionMode === 'plain';
+    }
+    return placement === undefined || (placement !== null && 'machineId' in placement);
+}
+
 /** Reads the current fence from the same registration, or proves an exact heartbeat when one is required. */
 export async function readExactCurrentPublisherAuthorityInTx(
     tx: Tx,
@@ -25,26 +42,30 @@ export async function readExactCurrentPublisherAuthorityInTx(
     expectedRuntimeActivityRevision?: number,
     options?: PublisherAuthorityReadOptions,
 ): Promise<CurrentSessionPublisherAuthority | null> {
-    return (await readExactCurrentPublisherSessionInTx(tx, authority, actorUserId, sessionId,
-        expectedRuntimeActivityRevision, options))?.authority ?? null;
+    const publisher = await readExactCurrentPublisherSessionInTx(
+        tx, authority, actorUserId, sessionId, expectedRuntimeActivityRevision, options,
+    );
+    return publisher ? {
+        accountId: authority.accountId, machineId: authority.machineId, sessionId, committedFence: publisher.session.lastActiveAt,
+    } : null;
 }
 
 /** The exact-authority read, with the Session facts its caller decides from in the same read. */
 export async function readExactCurrentPublisherSessionInTx(
     tx: Tx,
-    authority: CurrentSessionPublisherReadAuthority,
+    authority: PublisherPlacementAuthority,
     actorUserId: string,
     sessionId: string,
     expectedRuntimeActivityRevision?: number,
     options?: PublisherAuthorityReadOptions,
-): Promise<Readonly<{ authority: CurrentSessionPublisherAuthority; session: Readonly<{ accountId: string; encryptionMode: string }> }> | null> {
+): Promise<Readonly<{ session: Readonly<{ accountId: string; encryptionMode: string; lastActiveAt: Date }> }> | null> {
     if (authority.accountId !== actorUserId || authority.sessionId !== sessionId) return null;
-    if (!options?.admittedWork
-        && !await hasCurrentSessionScopedMachineAccessInTx({ tx, ...authority, lockAuthority: options?.lockMachineAuthority })) return null;
+    if (!options?.admittedWork && ('kind' in authority
+        || !await hasCurrentSessionScopedMachineAccessInTx({ tx, ...authority, lockAuthority: options?.lockMachineAuthority }))) return null;
     const session = await tx.session.findUnique({
         where: { id: sessionId },
         select: { accountId: true, encryptionMode: true, active: true, archivedAt: true, lastActiveAt: true, runtimeActivityRevision: true,
-            publisherGeneration: true, publisherGenerationLastActiveAt: true },
+            runtimeMachineTarget: true, publisherGeneration: true, publisherGenerationLastActiveAt: true },
     });
     if (
         !session
@@ -57,20 +78,20 @@ export async function readExactCurrentPublisherSessionInTx(
                 || session.publisherGenerationLastActiveAt?.getTime() !== session.lastActiveAt.getTime())
         || (expectedRuntimeActivityRevision !== undefined
             && session.runtimeActivityRevision !== BigInt(expectedRuntimeActivityRevision))
+        || !matchesPublisherPlacement({ id: sessionId, ...session }, authority)
     ) return null;
-    return { authority: { accountId: authority.accountId, machineId: authority.machineId, sessionId,
-        committedFence: session.lastActiveAt }, session: { accountId: session.accountId, encryptionMode: session.encryptionMode } };
+    return { session };
 }
 
 export async function hasExactCurrentPublisherAuthorityInTx(
     tx: Tx,
-    authority: CurrentSessionPublisherAuthority,
+    authority: CurrentSessionPublisherAuthority | HomeSessionPublisherAuthority,
     actorUserId: string,
     sessionId: string,
     expectedRuntimeActivityRevision?: number,
     options?: PublisherAuthorityReadOptions,
 ): Promise<boolean> {
-    return (await readExactCurrentPublisherAuthorityInTx(tx, authority, actorUserId,
+    return (await readExactCurrentPublisherSessionInTx(tx, authority, actorUserId,
         sessionId, expectedRuntimeActivityRevision, options)) !== null;
 }
 
@@ -83,6 +104,7 @@ export async function hasExactCurrentPublisherAuthorityInTx(
  * callers (including historical takeover) retain their timestamp precondition.
  */
 type CurrentSessionPublisherCommitAuthority =
+    | HomeSessionPublisherAuthority
     | (CurrentSessionPublisherAuthority & Readonly<{ publisherGeneration?: bigint }>)
     | (Omit<CurrentSessionPublisherAuthority, "committedFence"> & Readonly<{ publisherGeneration: bigint }>);
 
@@ -95,11 +117,15 @@ export async function fenceExactCurrentPublisherAuthorityInTx(
 ): Promise<boolean> {
     if (authority.accountId !== actorUserId || authority.sessionId !== sessionId) return false;
     await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
-    if (!options?.admittedWork && !await hasCurrentSessionScopedMachineAccessInTx({ tx, ...authority })) return false;
+    if ("kind" in authority) {
+        if (!options?.admittedWork) return false;
+    } else if (!options?.admittedWork && !await hasCurrentSessionScopedMachineAccessInTx({ tx, ...authority })) return false;
     const session = await tx.session.findUnique({
         where: { id: sessionId },
         select: {
             accountId: true,
+            encryptionMode: true,
+            runtimeMachineTarget: true,
             active: true,
             archivedAt: true,
             lastActiveAt: true,
@@ -121,6 +147,7 @@ export async function fenceExactCurrentPublisherAuthorityInTx(
     ) {
         return false;
     }
+    if (!matchesPublisherPlacement({ id: sessionId, ...session }, authority)) return false;
     // The cursor locks above already hold this Session row where the dialect has row
     // locks, so the read is the fence. On SQLite, a write inTx() already opens with
     // BEGIN IMMEDIATE and owns the single-writer lock without a no-op UPDATE.

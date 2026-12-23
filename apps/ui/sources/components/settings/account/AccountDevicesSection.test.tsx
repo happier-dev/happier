@@ -17,10 +17,15 @@ vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
 // The OS list boundary: the canonical virtualized list's backend, capturing what it is asked to mount.
-const listCapture = vi.hoisted(() => ({ props: null as Record<string, unknown> | null }));
+const listCapture = vi.hoisted(() => ({ props: null as Record<string, unknown> | null, renderedItems: 0 }));
 vi.mock('@legendapp/list/react-native', async (importOriginal) => {
   const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
-  const legendList = createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>(), renderItems: true });
+  const legendList = createCapturingLegendListMock({
+    original: await importOriginal<Record<string, unknown>>(),
+    renderItems: true,
+    memoizeItems: true,
+    onRenderItem: () => { listCapture.renderedItems += 1; },
+  });
   return { ...legendList.module, LegendList: (props: Record<string, unknown>) => {
     listCapture.props = props;
     return React.createElement(legendList.module.LegendList, props);
@@ -195,6 +200,40 @@ describe('Account → Devices', () => {
     // A device seen after it signed in keeps both facts.
     const here = findTestInstanceByTypeWithProps(screen, Item, { testID: 'settings-account-device:here' });
     expect(here?.props.subtitle).toContain(t('settingsAccount.deviceSignIns.signedInAt', { date: t('time.hoursAgo', { count: 1 }) }));
+  });
+  it('keeps mounted device cells out of list-wide redraws across logout handler churn while sign-out uses the latest handler', async () => {
+    const onSignOutLegacy = vi.fn(async () => {});
+    const onSignOut = vi.fn(async () => {});
+    const firstLogout = vi.fn(async () => {});
+    const visibleSignIns = [signIns[0]!] as const;
+    const renderList = (onLogout: () => void | Promise<void>) => (
+      <AccountDevicesPageList
+        signIns={visibleSignIns}
+        legacySignIns="none"
+        onSignOutLegacy={onSignOutLegacy}
+        onLogout={onLogout}
+        onSignOut={onSignOut}
+      />
+    );
+    const screen = await renderScreen(renderList(firstLogout));
+    const initialExtraData = listCapture.props?.extraData;
+    const renderedItemsAfterInitialMount = listCapture.renderedItems;
+    const secondLogout = vi.fn(async () => {});
+    const latestLogout = vi.fn(async () => {});
+
+    const invalidations: boolean[] = [];
+    for (const onLogout of [secondLogout, latestLogout]) {
+      await screen.update(renderList(onLogout));
+      invalidations.push(listCapture.props?.extraData !== initialExtraData);
+    }
+
+    // Legend redraws mounted cells when `extraData` changes: two Account-route handler replacements must cause none.
+    expect(invalidations.filter(Boolean)).toHaveLength(0);
+    expect(listCapture.renderedItems - renderedItemsAfterInitialMount).toBe(0);
+    await screen.pressByTestIdAsync('settings-account-device-action:here');
+    expect(firstLogout).not.toHaveBeenCalled();
+    expect(secondLogout).not.toHaveBeenCalled();
+    expect(latestLogout).toHaveBeenCalledOnce();
   });
   it('lists every device through the virtualized page list, the sheet cut into segments, app sign-ins under one neutral glyph', async () => {
     // QA A's volume: 239 sign-ins, this browser first, then by last seen (the server's order).

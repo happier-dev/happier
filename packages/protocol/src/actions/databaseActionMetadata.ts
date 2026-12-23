@@ -59,7 +59,7 @@ const databaseActionDeclarations = {
     [database.DATABASE_TARGETS_LIST_ACTION_ID_V1]: { ...read, title: 'List databases',
         description: 'List the database destinations visible from the selected worktree or Deployment Environment.' },
     [database.DATABASE_TARGETS_CONNECT_ACTION_ID_V1]: {
-        ...write, dangerLevel: 'writesLocal', title: 'Connect database', placementBindings: ['primary'],
+        ...write, dangerLevel: 'writesLocal', databaseAccess: 'read', title: 'Connect database', placementBindings: ['primary'],
         confirmation: { title: 'Connect this database?', inputFields: [{ path: 'label', title: 'Connection name' }] },
     },
     [database.DATABASE_TARGETS_FORGET_ACTION_ID_V1]: {
@@ -134,7 +134,9 @@ const databaseActionDeclarations = {
             inputFields: [{ path: 'statements', title: 'SQL statements' }] },
     },
     [database.UI_DATABASE_OPEN_ACTION_ID_V1]: { ...read, title: 'Open database', placementBindings: ['commandPalette', 'secondary'] },
-    [database.UI_DATABASE_NAVIGATE_ACTION_ID_V1]: { ...read, title: 'Navigate database', placementBindings: ['toolbar', 'contextMenu'] },
+    [database.UI_DATABASE_NAVIGATE_ACTION_ID_V1]: { ...read, title: 'Navigate database', placementBindings: ['toolbar', 'contextMenu'],
+        // Filter values are row data, hidden here as in Read database rows.
+        approvalInputCustody: 'live_only', secretInputPaths: ['filters.**.value.value'] },
     [database.UI_DATABASE_DRAFT_READ_ACTION_ID_V1]: { ...read, title: 'Read database draft' },
     [database.UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1]: {
         title: 'Clear database history',
@@ -232,8 +234,10 @@ const databaseActionDeclarations = {
         confirmation: { title: 'Save this Environment’s product funnel?' },
     },
     [database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Compare retained deployment windows' },
+    [database.TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Compare retained Collector windows' },
     [database.TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read regression check time' },
     [database.TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1]: { ...read, returnsContent: 'files', title: 'Read exception occurrences' },
+    [database.TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read Environment issues' },
     // Native issue edits go to the collector's single writer. A person commits the change in issue detail.
     [database.TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1]: {
         ...write, title: 'Edit a Happier exception', placementBindings: ['secondary'],
@@ -244,6 +248,10 @@ const databaseActionDeclarations = {
     },
     [database.TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1]: {
         ...write, title: 'Refresh exception issues', placementBindings: [],
+        confirmationWhen: {
+            presentUserUi: { op: 'not', predicate: { op: 'truthy', path: 'issueId' } },
+            default: { op: 'not', predicate: { op: 'truthy', path: 'issueId' } },
+        },
         confirmation: { title: 'Refresh exception issues?' },
     },
 } as const satisfies Record<database.DatabaseActionIdV1, Metadata>;

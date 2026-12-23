@@ -135,6 +135,20 @@ describe('GitHub preview-status registered Action', () => {
     } finally { await testkit.dispose(); }
   });
 
+  it.each([
+    ['running', 'deploying'], ['failed', 'failed'], [undefined, 'removed'],
+  ] as const)('shows %s cleanup for the old receipt after the PR head advances', async (receiptState, state) => {
+    const stub = previewStatusTransport({ operation: 'teardown', receiptState, headSha: ADVANCED_HEAD });
+    const testkit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: stub.context.services });
+    try {
+      expect(await testkit.invokeAction('github/pull-request/preview', { ...stateInput(), serverId: 'srv_preview' }))
+        .toMatchObject({ kind: 'preview', headSha: ADVANCED_HEAD, previews: [{
+          kind: 'preview', operation: 'teardown', state, servingSha: OBSERVED_HEAD, targetUrl: null,
+        }] });
+      expect(stub.requests.filter(request => new URL(request.url).pathname.endsWith('/statuses'))).toHaveLength(0);
+    } finally { await testkit.dispose(); }
+  });
+
   it.each([false, true])('preserves two preview templates and their URLs with first child unavailable=%s', async unavailableFirstPreview => {
     const stub = previewStatusTransport({ operation: 'deploy', pullRequestState: 'open', domainState: 'active',
       multiplePreviews: true, unavailableFirstPreview });
@@ -268,12 +282,59 @@ describe('GitHub preview-status registered Action', () => {
     expect(stub.requests.filter(request => request.method === 'POST')).toHaveLength(0);
   });
 
+  it.each([
+    { v: 1, kind: 'matched', providerDeploymentId: 'native-preview', url: 'https://native-preview.example.test/', state: 'cancelled' },
+    { v: 1, kind: 'unmatched' },
+  ] as const)('carries the native provider result `$kind` without a Happier child or a Forge write', async nativeProviderPreview => {
+    const stub = previewStatusTransport({ pullRequestState: 'open', nativeProviderPreview });
+    const result = await invokeRegisteredGithubMutation('github/pull-request/preview', {
+      ...stateInput(), serverId: 'srv_preview',
+    }, stub);
+    expect(result).toMatchObject({ kind: 'preview', headSha: OBSERVED_HEAD, previews: [] });
+    if (nativeProviderPreview.kind === 'matched') {
+      expect(result).toHaveProperty('providerPreviews', [nativeProviderPreview]);
+    } else {
+      expect(result).not.toHaveProperty('providerPreviews');
+    }
+    expect(stub.requests.filter(request => request.method === 'POST')).toHaveLength(0);
+  });
+
+  it('passes through needs_git_access with the exact Environment and target link', async () => {
+    const stub = previewStatusTransport({ pullRequestState: 'open', nativeProviderPreview: { v: 1, kind: 'needs_git_access' } });
+    expect(await invokeRegisteredGithubMutation('github/pull-request/preview', {
+      ...stateInput(), serverId: 'srv_preview',
+    }, stub)).toMatchObject({ kind: 'preview', providerGitAccess: [{
+      environmentId: 'native-environment', targetLinkId: 'native-target', result: { v: 1, kind: 'needs_git_access' },
+    }] });
+  });
+
+  it.each([
+    ['refused', { targetLinkId: 'native-target', failure: { class: 'permission', code: 'deployment_access_denied', requestId: 'native-request' } }],
+    ['unreachable', { failure: { code: 'deployment_unavailable' } }],
+  ] as const)('keeps publication retry when the native provider read is %s', async (nativeProviderFailure, failure) => {
+    const stub = previewStatusTransport({ pullRequestState: 'open', operation: 'deploy', domainState: 'active', nativeProviderFailure });
+    const result = await invokeRegisteredGithubMutation('github/pull-request/preview', {
+      ...stateInput(), serverId: 'srv_preview',
+    }, stub);
+    expect(result).toMatchObject({ kind: 'preview', previews: [{ state: 'ready', publication: { kind: 'unpublished' } }],
+      providerFailures: [failure] });
+    expect(stub.requests.filter(request => request.method === 'POST')).toHaveLength(0);
+  });
+
+  it.each(['deployment_invalid', 'invalid_parameters'] as const)('reads the ordinary child when the native availability option receives %s', async legacyNativePreviewQuery => {
+    const stub = previewStatusTransport({ pullRequestState: 'open', operation: 'deploy', domainState: 'active', legacyNativePreviewQuery });
+    expect(await invokeRegisteredGithubMutation('github/pull-request/preview', {
+      ...stateInput(), serverId: 'srv_preview',
+    }, stub)).toMatchObject({ kind: 'preview', previews: [{ state: 'ready' }] });
+  });
+
   it('offers an exact publication retry independently of app readiness and observes its result without redeploying', async () => {
     const stub = previewStatusTransport({ operation: 'deploy', pullRequestState: 'open', domainState: 'active', pullRequestId: '987654321' });
     const testkit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: stub.context.services });
     try {
+      const request = { ...stateInput(), serverId: 'srv_preview', environmentIds: ['preview-child'] };
       const before = GithubPreviewResultV1Schema.parse(
-        await testkit.invokeAction('github/pull-request/preview', { ...stateInput(), serverId: 'srv_preview' }),
+        await testkit.invokeAction('github/pull-request/preview', request),
       );
       expect(before).toMatchObject({ kind: 'preview', previews: [{ state: 'ready', publication: {
         kind: 'unpublished', input: { environmentId: 'preview-child', deploymentId: 'preview-teardown',
@@ -285,7 +346,7 @@ describe('GitHub preview-status registered Action', () => {
       }
       expect(await testkit.invokeAction('github/pull-request/preview-status', preview.publication.input))
         .toMatchObject({ kind: 'applied' });
-      expect(await testkit.invokeAction('github/pull-request/preview', { ...stateInput(), serverId: 'srv_preview' }))
+      expect(await testkit.invokeAction('github/pull-request/preview', request))
         .toMatchObject({ kind: 'preview', previews: [{ state: 'ready', publication: { kind: 'current' } }] });
       expect(stub.requests.filter(request => request.method === 'POST')).toHaveLength(1);
     } finally { await testkit.dispose(); }

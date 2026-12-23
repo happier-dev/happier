@@ -4,6 +4,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { PI_PROVIDER_ID } from '../providerBinding.js';
+import { normalizePiThinkingLevel } from '../../protocol/thinking.js';
 
 type PiThinkingEffort = 'low' | 'medium' | 'high' | 'xhigh';
 
@@ -80,6 +81,7 @@ export function createPiModelCatalogEntry(params: Readonly<{
 }
 
 export function buildPiRuntimeModelsSnapshot(params: Readonly<{
+  providerConnectionId?: string;
   providerModelId?: string;
   state: unknown;
   availableModels?: unknown;
@@ -134,14 +136,23 @@ export function buildPiRuntimeModelsSnapshot(params: Readonly<{
     models = previousModels;
   }
   const observedAt = params.observedAt ?? params.previous?.observedAt;
+  const effort = params.providerConnectionId && currentModelId && currentModelId === params.providerModelId
+    ? { modelId: currentModelId, providerConnectionId: params.providerConnectionId,
+      value: normalizePiThinkingLevel(state?.thinkingLevel) }
+    : undefined;
+  const previousEffort = params.previous?.currentReasoningEffort;
   if (params.previous && params.previous.models === models
     && params.previous.currentModelId === (currentModelId ?? undefined)
-    && params.previous.observedAt === observedAt) return params.previous;
+    && params.previous.observedAt === observedAt
+    && previousEffort?.modelId === effort?.modelId
+    && previousEffort?.providerConnectionId === effort?.providerConnectionId
+    && previousEffort?.value === effort?.value) return params.previous;
   return {
     models,
     // Registry refresh and configured auth establish candidates, not account entitlement.
     catalogConfidence: 'account_unverified',
     ...(currentModelId ? { currentModelId } : {}),
     ...(observedAt !== undefined ? { observedAt } : {}),
+    ...(effort ? { currentReasoningEffort: effort } : {}),
   };
 }

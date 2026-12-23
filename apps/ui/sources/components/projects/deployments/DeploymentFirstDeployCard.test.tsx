@@ -6,6 +6,9 @@ import {
   createDeploymentReceiptDetailV1,
 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { t } from '@/text';
 import {
   act,
   renderScreen,
@@ -36,6 +39,8 @@ afterEach(standardCleanup);
 const { DeploymentFirstDeployCardView } =
   await import('./DeploymentFirstDeployCard');
 type Phase = import('./DeploymentFirstDeployCard').DeploymentFirstDeployPhase;
+type Head = import('./DeploymentFirstDeployCard').DeploymentFirstDeployFramedHead;
+type CardProps = React.ComponentProps<typeof DeploymentFirstDeployCardView>;
 
 const scope = {
   serverId: 'home',
@@ -111,6 +116,8 @@ function mount(
     runCaption?: React.ComponentProps<typeof DeploymentFirstDeployCardView>['runCaption'];
     onAddAddress?: () => void;
     onCheckDomain?: (domainId: string) => void;
+    /** Hosted by the Deploy an app sheet, which says the heads it hears and carries the Cancel in its footer. */
+    sheet?: Readonly<{ heads: (Head | null)[]; cancel: CardProps['cancel']; answering?: boolean }>;
   }>,
 ) {
   const detail = input.detail ?? createDeploymentEnvironmentDetailV1();
@@ -161,6 +168,8 @@ function mount(
         onPhase={(phase) => {
           input.phases.push(phase);
         }}
+        {...(input.sheet ? { framedInModal: true, answering: input.sheet.answering, cancel: input.sheet.cancel,
+          onFramedHead: (head: Head | null) => { input.sheet!.heads.push(head); } } : {})}
       />
     ),
   };
@@ -369,7 +378,8 @@ describe('Deploy an app hand-off card (R10)', () => {
       expect(screen.findByTestId('project-deployments.environment.run.caption')).not.toBeNull();
       const text = screen.getTextContent();
       expect(text).toContain('Nothing changed.');
-      expect(text).toContain('storefront is saved. Deploy it when you’re ready.');
+      // R6-LIVE B: the Environment is what stays saved (UI-FIDELITY-R6-LIVE-1214-DESIGN).
+      expect(text).toContain('Production is saved. Deploy it when you’re ready.');
     } finally {
       await screen.unmount();
       controller.retire();
@@ -522,14 +532,36 @@ describe('Deploy an app hand-off card (R10)', () => {
           { timeout: 10_000 },
         );
       });
-      expect(screen.getTextContent()).toContain('No address yet');
-      expect(screen.getTextContent()).toContain('vps-ams');
+      // No health check passed, so it never claims the app answers (R6-LIVE N3).
+      expect(screen.getTextContent()).toContain(t('newApp.deploy.liveNoAddressRunning', { machine: 'vps-ams' }));
       await screen.pressByTestIdAsync('newApp.deploy.live.addAddress');
       expect(addAddress).toHaveBeenCalledTimes(1);
     } finally {
       await screen.unmount();
       controller.retire();
     }
+  });
+
+  it('a passed health check is what lets a Machine app without an address say it answers (R6-LIVE N3)', async () => {
+    const baseDetail = createDeploymentEnvironmentDetailV1();
+    const link = baseDetail.targetLinks[0]!.targetLink;
+    const header = createDeploymentReceiptHeaderV1({ id: link.activeDeploymentId!, state: 'succeeded', contentArtifactId: 'healthy-content' });
+    const base = createDeploymentReceiptDetailV1();
+    const { controller, element } = mount({
+      detail: { ...baseDetail, healthAggregate: { v: 1, environmentId: baseDetail.environment.id, targetLinkId: link.id,
+        protection: baseDetail.environment.protection, status: 'up', n: 1, down: 0, degraded: 0, unknown: 0, members: [],
+        affectedMachineIds: [], edgeUnreachable: false, authoritativeRecovery: false } },
+      history: () => [header],
+      receipt: createDeploymentReceiptDetailV1({ deployment: { ...base.deployment, ...header, contentArtifactId: 'healthy-content' },
+        content: { ...base.content, platform: undefined } }),
+      phases: [], builder: { name: 'vps-ams', machine: true }, platformTitle: null,
+    });
+    const screen = await renderScreen(element);
+    try {
+      await act(async () => {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('newApp.deploy.liveNoAddress', { machine: 'vps-ams' })), { timeout: 10_000 });
+      });
+    } finally { await screen.unmount(); controller.retire(); }
   });
 
   it('live deploy with custom address DNS pending shows second URL box, CNAME hint and Check again (f-e16)', async () => {
@@ -817,5 +849,101 @@ describe('Deploy an app hand-off card (R10)', () => {
       await screen.unmount();
       controller.retire();
     }
+  });
+});
+
+describe('Cancel in the Deploy an app sheet (R6-LIVE D-1, D-2, N1)', () => {
+  const STEPS = [
+    { id: 'pull', label: 'Acquire images', state: 'running' as const },
+    { id: 'start', label: 'Start containers', state: 'pending' as const },
+  ];
+  const answer = (value: unknown) => DeploymentActionOutputSchemasV1['deployments.cancel'].parse(value);
+  type Attempt = ReturnType<typeof createDeploymentReceiptHeaderV1> & Readonly<{ steps?: readonly unknown[] }>;
+  const attempt = (id: string, state: Attempt['state'], steps: readonly unknown[] = STEPS): Attempt => ({
+    ...createDeploymentReceiptHeaderV1({ id, state, contentArtifactId: `${id}-content` }), steps });
+  // What the Home's receipt records about a Cancel accepted elsewhere.
+  let cancelRequestedAtMs: number | undefined;
+  const running = (id: string) => {
+    const base = createDeploymentReceiptDetailV1();
+    return { ...createDeploymentReceiptDetailV1({ deployment: { ...base.deployment, ...createDeploymentReceiptHeaderV1({ id, state: 'running',
+      contentArtifactId: `${id}-content` }), contentArtifactId: `${id}-content`,
+      ...(cancelRequestedAtMs === undefined ? {} : { cancelRequestedAtMs }) }, content: { ...base.content, platform: undefined } }), cancellable: true };
+  };
+  // Nothing serves before the first deploy settles.
+  const firstDeploy = () => {
+    const base = createDeploymentEnvironmentDetailV1();
+    return { ...base, targetLinks: base.targetLinks.map(link => ({ ...link, targetLink: { ...link.targetLink, activeDeploymentId: null } })) };
+  };
+  async function open(cancel: CardProps['cancel'], initial: Attempt, answering = false) {
+    let attempts: Attempt[] = [initial];
+    const heads: (Head | null)[] = [];
+    const phases: Phase[] = [];
+    const { controller, element } = mount({ detail: firstDeploy() as never, history: () => attempts as never, receipt: running, phases,
+      builder: { name: 'vps-ams', machine: true }, platformTitle: null, sheet: { heads, cancel, answering } });
+    const screen = await renderScreen(element);
+    return { screen, controller, element, phases, head: () => heads.at(-1) ?? null,
+      // The Home's change push makes the open sheet read History again.
+      push: (next: Attempt[]) => act(async () => { attempts = next; await controller.refreshDemanded(); }),
+      settle: (check: () => void) => act(async () => { await vi.waitFor(check, { timeout: 10_000 }); }) };
+  }
+
+  it('stays in place and busy with the steps until the receipt settles, then says canceled; a newer deploy can be canceled too', async () => {
+    const asked: string[] = [];
+    const sheet = await open(async input => { asked.push(input.deploymentId);
+      return answer({ ok: true, environmentId: input.environmentId, revision: 2, deploymentId: input.deploymentId, deploymentRevision: 2, state: 'running' });
+    }, attempt('first', 'running'));
+    const steps = () => sheet.screen.findByTestId('project-deployments.environment.run.steps');
+    try {
+      await sheet.settle(() => expect(sheet.head()?.cancel).toMatchObject({ busy: false, disabled: false }));
+      const title = sheet.head()!.title;
+      await act(async () => sheet.head()!.cancel!.press());
+      await sheet.settle(() => expect(sheet.head()?.cancel?.busy).toBe(true));
+      expect(asked).toEqual(['first']);
+      await sheet.push([attempt('first', 'running')]);
+      // Accepted, not settled: the same title, the same steps, and Cancel still there, busy.
+      expect(sheet.head()).toMatchObject({ title, cancel: { busy: true } });
+      expect(steps()).not.toBeNull();
+      await sheet.push([attempt('first', 'cancelled', [{ ...STEPS[0], state: 'cancelled', durationMs: 26_000 }, STEPS[1]])]);
+      await sheet.settle(() => expect(sheet.head()).toMatchObject({ title: t('projects.deployments.deployCanceledLine'),
+        lead: t('projects.deployments.deployCanceledBody', { name: 'Production' }), cancel: null }));
+      expect(steps()).not.toBeNull();
+      // The second action: a deploy started after the canceled one is not taken for one already being canceled.
+      await sheet.push([attempt('second', 'running'), attempt('first', 'cancelled')]);
+      await sheet.settle(() => expect(sheet.head()?.cancel).toMatchObject({ busy: false, disabled: false }));
+      await act(async () => sheet.head()!.cancel!.press());
+      expect(asked).toEqual(['first', 'second']);
+    } finally { await sheet.screen.unmount(); sheet.controller.retire(); }
+  });
+
+  it('a Cancel the receipt already records is busy in a sheet that did not press it', async () => {
+    const sheet = await open(async () => answer({ ok: false, error: 'deployment_conflict' }), attempt('first', 'running'));
+    await sheet.settle(() => expect(sheet.head()?.cancel?.busy).toBe(false));
+    cancelRequestedAtMs = 1;
+    await sheet.push([{ ...attempt('first', 'running'), cancelRequestedAtMs }]);
+    await sheet.settle(() => expect(sheet.head()?.cancel?.busy).toBe(true));
+    await sheet.screen.unmount(); sheet.controller.retire(); cancelRequestedAtMs = undefined;
+  });
+
+  it('a refused Cancel says so with its reason while the deploy goes on', async () => {
+    const sheet = await open(async () => answer({ ok: false, error: 'deployment_conflict' }), attempt('first', 'running'));
+    try {
+      await sheet.settle(() => expect(sheet.head()?.cancel?.disabled).toBe(false));
+      await act(async () => sheet.head()!.cancel!.press());
+      await sheet.settle(() => expect(sheet.screen.findByTestId('newApp.deploy.live.cancelRefused')).not.toBeNull());
+      const text = sheet.screen.getTextContent();
+      expect(text).toContain(t('projects.deployments.cancelFailedTitle'));
+      expect(text).toContain(readDeploymentRefusalRecoveryV1('deployment_conflict')!.remedy);
+      expect(sheet.head()).toMatchObject({ title: t('newApp.deploy.liveDeploying', { name: 'storefront' }), cancel: { busy: false } });
+    } finally { await sheet.screen.unmount(); sheet.controller.retire(); }
+  });
+
+  it('an unconfirmed receipt is the outcome only once Deploy has answered', async () => {
+    const waiting = await open(null, attempt('first', 'outcome_unknown'), true);
+    await waiting.settle(() => expect(waiting.phases.at(-1)).toBe('deploying'));
+    await waiting.screen.unmount(); waiting.controller.retire();
+    const settled = await open(null, attempt('first', 'outcome_unknown'));
+    await settled.settle(() => expect(settled.phases.at(-1)).toBe('unconfirmed'));
+    expect(settled.head()).toMatchObject({ title: t('projects.deployments.stateUnknown'), lead: t('projects.deployments.unknownBody'), cancel: null });
+    await settled.screen.unmount(); settled.controller.retire();
   });
 });

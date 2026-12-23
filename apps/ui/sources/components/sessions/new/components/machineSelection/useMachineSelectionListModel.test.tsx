@@ -493,6 +493,27 @@ describe('useMachineSelectionListModel', () => {
         } finally { await rendered.unmount(); vi.useRealTimers(); }
     });
 
+    it('says why an online Machine cannot be chosen, whole, and not what a new session would do there', async () => {
+        const runOnly: Machine = { ...createMachine('run-only'), access: { custodian: { accountId: 'owner', displayName: 'Owner' },
+            role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'run_only' } };
+        const picker = await renderHook(() => useMachineSelectionListModel({
+            groups: [{ serverId: 'server-a', serverName: 'Server A', loading: false, signedOut: false,
+                machines: [runOnly, createMachine('direct')].map(createScopedMachine) }],
+            selectedMachine: null, selectedServerId: 'server-a', recentMachines: [], favoriteMachines: [],
+            showFavorites: false, showRecent: false, showSearch: false, showCliGlyphs: false, autoDetectCliGlyphs: false,
+            onSelectMachine: vi.fn(), onSelectScopedMachine: vi.fn(), isolationWorkKind: 'sessions' }));
+        try {
+            const options = picker.getCurrent().rootStep.sections.flatMap(section => section.kind === 'static' ? section.options : []);
+            const refused = options.find(option => option.id.endsWith('run-only'))!;
+            // The columns' line drops later facts whole, the reason among them; the plain line wraps instead.
+            expect(refused).toMatchObject({ disabled: true, subtitleLines: 0 });
+            expect(refused.subtitleContent).toBeUndefined();
+            expect(refused.subtitle).toContain('machines.destinations.runOnly');
+            expect(refused.subtitle).not.toContain('machineDetailPage.isolation.outcome');
+            expect(options.find(option => option.id.endsWith('direct'))).toMatchObject({ disabled: false });
+        } finally { await picker.unmount(); }
+    });
+
     it('ends each reachable Machine row with what a new session does there, from the isolation owner (lab scene 2)', async () => {
         const policy = { configuredSandboxes: { node: { provisioner: { pluginId: 'example.sandbox', localId: 'docker' }, presetId: 'preset-node' } },
             workKinds: { sessions: { kind: 'sandbox', configuredSandboxId: 'node', lifecycle: 'fresh' },

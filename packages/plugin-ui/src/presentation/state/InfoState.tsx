@@ -47,10 +47,11 @@ export function resolveHappierStateAnnouncement(semantics?: 'status' | 'alert') 
 /**
  * How the container around a sized state is sized: `fill` (a pane or page, the default) has room to spare, so the
  * state sits a little above its centre (`liftPx`); `content` (a popover or window that shrink-wraps the state) has
- * none, so the lift would only read as slack below it. The container declares it; the frame decides the lift. A page
+ * none, so the lift would only read as slack below it; `compact` (a card holding one row of body) has less than the
+ * sized state takes, so the state keeps to its content and draws its scene at `thumb`. The container declares it; the frame decides the lift. A page
  * section's sheet always shrink-wraps, so a state in one needs no declaration.
  */
-export const HappierSurfaceStateFit = createContext<'fill' | 'content'>('fill');
+export const HappierSurfaceStateFit = createContext<'fill' | 'content' | 'compact'>('fill');
 /** Inside a `start` frame the frame owns the state's vertical room; the tile draws none of its own (page variant). */
 const HappierSurfaceStateStartFrame = createContext(false);
 
@@ -68,7 +69,9 @@ export function HappierSurfaceStateFrame(props: Readonly<{
 }>) {
   const metrics = props.size ? HAPPIER_STATE_SIZE_METRICS[props.size] : null;
   const inSection = useHappierSectionContent();
-  const lift = useContext(HappierSurfaceStateFit) === 'content' || inSection ? 0 : metrics?.liftPx ?? 0;
+  const fit = useContext(HappierSurfaceStateFit);
+  const lift = fit !== 'fill' || inSection ? 0 : metrics?.liftPx ?? 0;
+  const padding = fit === 'compact' ? 0 : 24;
   const start = props.placement === 'start';
   const horizontalPadding = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.pageTextInsetPx);
   return (
@@ -76,7 +79,7 @@ export function HappierSurfaceStateFrame(props: Readonly<{
       ? { flex: 1, alignItems: 'center', justifyContent: 'flex-start', paddingHorizontal: horizontalPadding,
           paddingTop: HAPPIER_EMPTY_STATE_FRAME.page.paddingTop, paddingBottom: HAPPIER_EMPTY_STATE_FRAME.page.paddingBottom }
       : metrics
-      ? { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: horizontalPadding, paddingTop: 24, paddingBottom: 24 + lift }
+      ? { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: horizontalPadding, paddingTop: padding, paddingBottom: padding + lift }
       : { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16 }}>
       <HappierSurfaceStateStartFrame.Provider value={start}>
       <View testID={props.testID ? `${props.testID}-card` : undefined} style={metrics

@@ -112,4 +112,4 @@ it.runIf(process.platform === 'linux')('delivers an Agent request through a real
         expect(JSON.stringify(diagnostics).includes(canary)).toBe(false);
         expect((await readFile(vendor.logPath, 'utf8')).includes(canary)).toBe(false);
     }
-}, 0);
+});

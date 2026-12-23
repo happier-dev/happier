@@ -15,6 +15,7 @@ import { SettingTextInput } from '@/components/settings/shell/SettingTextInput';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -44,7 +45,7 @@ function MemoryRunnerEditor() {
             <MachineAdministrationTargetSelector selection={administrationTargetSelection} testIDPrefix="background-tasks-memory-machine" presentation="chip" />
             {access !== 'ready' ? <Item title={t(access === 'pending' ? 'common.loading' : 'common.unavailable')} /> : <>
                 <LlmTaskRunnerPicker task="memory_hints" value={choice} onChange={update} unsetMeansAuto={false} disabled={disabled}
-                    machineId={target?.machine.id ?? null} serverId={target?.serverId ?? null} engineFieldTitle={null}
+                    machineId={target?.machine.id ?? null} serverId={target?.serverId ?? null}
                     testIDPrefix="background-tasks-memory-runner" />
                 <Item title={t('settingsBackgroundTasks.useDefault')} selected={choice === undefined} disabled={disabled} onPress={() => update(undefined)} />
                 <Item title={t('settingsBackgroundTasks.turnOff')} selected={choice === null} disabled={disabled} onPress={() => update(null)} />
@@ -97,14 +98,15 @@ export function BackgroundTasksSettingsView() {
         const useDefaultForVoice = isVoice && voiceRunner === 'inherit';
         const summaryChoice = useDefaultForVoice ? defaultRunner : choice;
         const unset = isDefault ? 'auto' : isVoice && !useDefaultForVoice ? 'off' : 'inherit';
-        return <React.Fragment key={setting.anchor}>
-            <SettingRow setting={setting} testID={`background-tasks-${setting.anchor}`}
-                onPress={() => setExpansion({ request: requested, anchor: open ? null : setting.anchor })}
+        // The runner row is a disclosure: it announces whether its choices are open and the choices follow it.
+        return <ExpandableItem key={setting.anchor} expanded={open}
+            onExpandedChange={next => setExpansion({ request: requested, anchor: next ? setting.anchor : null })}
+            header={({ headerProps }) => <SettingRow setting={setting} {...headerProps} testID={`background-tasks-${setting.anchor}`}
                 subtitle={setting === refs.sessionTitleRunner ? backgroundTitleNote : undefined}
-                detail={isMemory ? t('settingsBackgroundTasks.perMachine') : backgroundRunnerSummary(summaryChoice, unset)} />
-            {open && (isMemory ? <MemoryRunnerEditor /> : <>
+                detail={isMemory ? t('settingsBackgroundTasks.perMachine') : backgroundRunnerSummary(summaryChoice, unset)} />}>
+            {isMemory ? <MemoryRunnerEditor /> : <>
                 <LlmTaskRunnerPicker task={task} value={choice} unsetMeansAuto={isDefault}
-                    machineId={target?.machine.id ?? null} serverId={target?.serverId ?? null} engineFieldTitle={null}
+                    machineId={target?.machine.id ?? null} serverId={target?.serverId ?? null}
                     onChange={next => { void setSetting(setting, projectNativeJsonValueForTransport(next)); }}
                     testIDPrefix={`background-tasks-${task}`} />
                 {isVoice && !useDefaultForVoice && <Item title={t('settingsBackgroundTasks.useDefault')}
@@ -112,9 +114,28 @@ export function BackgroundTasksSettingsView() {
                 {(isVoice ? voiceRunner != null : choice != null) && <Item title={t(isVoice ? 'settingsBackgroundTasks.turnOff' : isDefault
                     ? 'settingsBackgroundTasks.resetToAuto' : 'settingsBackgroundTasks.useDefault')}
                     onPress={() => { void setSetting(setting, null); }} />}
-            </>)}
-        </React.Fragment>;
+            </>}
+        </ExpandableItem>;
     };
+    // The generator choice decides how titles are made, so it sits directly above the Session titles runner it governs.
+    const titleGeneratorRow = <SettingAnchor key={refs.sessionTitleGenerator.anchor} setting={refs.sessionTitleGenerator}>
+        <DropdownMenu
+            open={titleMenuOpen} onOpenChange={setTitleMenuOpen}
+            variant="selectable" search={false} showCategoryTitles={false}
+            matchTriggerWidth connectToTrigger rowKind="item"
+            selectedId={titleGenerator} items={titleChoices}
+            itemTrigger={{
+                title: t(refs.sessionTitleGenerator.titleKey),
+                itemProps: { testID: 'background-tasks-session-title-generator', accessoryLayout: 'adaptive' },
+            }}
+            onSelect={id => {
+                if (id !== titleGenerator && titleChoices.some(choice => choice.id === id)) {
+                    void setSetting(refs.sessionTitleGenerator, id);
+                }
+                setTitleMenuOpen(false);
+            }}
+        />
+    </SettingAnchor>;
     // Three sections, as a person reads the page: what runs every task by default, each task's own choice,
     // and the instructions added to a task's prompt.
     return <ItemList>
@@ -125,25 +146,7 @@ export function BackgroundTasksSettingsView() {
                 {rows.slice(0, 1).map(renderRunner)}
             </ItemGroup>
             <ItemGroup title={t('settingsBackgroundTasks.tasksTitle')} description={t('settingsBackgroundTasks.tasksDescription')}>
-                <SettingAnchor setting={refs.sessionTitleGenerator}>
-                    <DropdownMenu
-                        open={titleMenuOpen} onOpenChange={setTitleMenuOpen}
-                        variant="selectable" search={false} showCategoryTitles={false}
-                        matchTriggerWidth connectToTrigger rowKind="item"
-                        selectedId={titleGenerator} items={titleChoices}
-                        itemTrigger={{
-                            title: t(refs.sessionTitleGenerator.titleKey),
-                            itemProps: { testID: 'background-tasks-session-title-generator', accessoryLayout: 'adaptive' },
-                        }}
-                        onSelect={id => {
-                            if (id !== titleGenerator && titleChoices.some(choice => choice.id === id)) {
-                                void setSetting(refs.sessionTitleGenerator, id);
-                            }
-                            setTitleMenuOpen(false);
-                        }}
-                    />
-                </SettingAnchor>
-                {rows.slice(1).map(renderRunner)}
+                {rows.slice(1).flatMap(row => row.setting === refs.sessionTitleRunner ? [titleGeneratorRow, renderRunner(row)] : [renderRunner(row)])}
             </ItemGroup>
             <ItemGroup title={t('settingsBackgroundTasks.instructionsTitle')} description={t('settingsBackgroundTasks.instructionsDescription')}>
                 <SettingRow setting={refs.sessionTitleInstructions} subtitle={backgroundTitleNote}

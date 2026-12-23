@@ -43,7 +43,8 @@ export type SessionAccessCandidateRowModel = ShareCandidateRowModel & Readonly<{
 export type SessionAccessDirectoryKind = ShareDirectoryKind;
 export type SessionAccessDirectorySectionModel = Omit<ShareDirectorySectionModel, 'candidates' | 'resolveCandidates'> & Readonly<{
     candidates: readonly SessionAccessCandidateRowModel[];
-    resolveCandidates?: (query: string, signal: AbortSignal) => Promise<readonly SessionAccessCandidateRowModel[]>;
+    resolveCandidates?: (...args: Parameters<NonNullable<ShareDirectorySectionModel['resolveCandidates']>>) =>
+        Promise<readonly SessionAccessCandidateRowModel[]>;
 }>;
 /** The typed text is not part of the model: it lives in the controller's `SessionAccessQuery`. */
 export type SessionAccessDirectoryModel = Readonly<{ sections: readonly SessionAccessDirectorySectionModel[] }>;
@@ -89,6 +90,8 @@ export type SessionAccessEditorNotice = Readonly<{
 export type SessionAccessEncryptionRecipientState =
     | 'prepared'
     | 'pending'
+    /** This person has access but isn't named in the share statement yet; the action names them. */
+    | 'not_shared'
     | 'invalid'
     | 'plain_account'
     | 'encryption_setup_required'
@@ -216,6 +219,8 @@ export type SessionAccessEditorController = Readonly<{
 }>;
 export type SessionAccessEditorPresentation = 'compact' | 'full';
 export type SessionAccessEditorProps = Readonly<{
+    /** The shared modal chrome owns Copy link and the access details menu. */
+    publishHeaderActions?: (actions: import('react').ReactNode) => void;
     /** The controller's typed search; absent for a fixed presentation, which shows an empty field. */
     query?: SessionAccessQuery;
     model: SessionAccessEditorModel;
@@ -236,6 +241,7 @@ export type SessionAccessEditorProps = Readonly<{
     publicLink?: ShareSheetAdapter['publicLink'];
     /** A consumed host intent to open a row in the sheet's own expansion owner. */
     openRowRequest?: Readonly<{ key: string }>;
+    openDirectoryRequest?: 'team';
     /** The Session's responsible Account, tagged where its access is listed (Share panel). */
     responsibleAccountId?: string | null;
     /** Existing Bot snapshot; the template entry owner decides whether the person can draft/reopen. */

@@ -50,6 +50,7 @@ export type HomeEnrollmentPresentationModel = Readonly<{
         | 'connect.requesterDeviceRequestInvalidBody'
         | 'connect.requesterDeviceRetryBody'
         | 'connect.requesterDeviceWrongHomeBody'
+        | 'connect.requesterHomeAddressDiffersBody'
         | 'connect.requesterHomeRequired'
         | 'connect.restoreWithSecretKeyInstead'
         | 'connect.scanComputerQrInstructions'
@@ -61,6 +62,7 @@ export type HomeEnrollmentPresentationModel = Readonly<{
         | 'connect.wrongHomeBody'
         | 'errors.homeAddressMismatchTitle'
         | 'errors.operationFailed'
+        | 'settingsAccount.accountKeyReplacement.kept'
         | 'terminal.invalidConnectionLinkDescription'
         | 'welcome.serverUnavailableTitle';
     contextualFacts: 'none' | 'target' | 'target_and_expiry' | 'target_and_requester';
@@ -86,6 +88,8 @@ export type HomeEnrollmentScannerResult =
     | 'pair_id_conflict'
     | PresentUserApprovalRequiredError['code']
     | 'rejected'
+    /** The person kept the key this sign-in would have replaced. */
+    | 'account_key_kept'
     | 'wrong_target'
     | 'malformed_response'
     | Exclude<PairingProvisioningFailure, 'expired'>
@@ -100,7 +104,7 @@ type HomeEnrollmentPresentationSource =
     }>
     | Readonly<{
         kind: 'requester_display';
-        phase: 'generating' | 'ready' | 'adding' | 'retryable_error' | 'expired' | 'invalid' | 'no_target' | 'rejected' | 'pairing_disabled' | 'code_generation_failed' | 'update_required' | 'succeeded';
+        phase: 'generating' | 'ready' | 'adding' | 'retryable_error' | 'expired' | 'invalid' | 'no_target' | 'rejected' | 'account_key_kept' | 'pairing_disabled' | 'code_generation_failed' | 'update_required' | 'succeeded';
         partialCommit?: boolean;
         failure?: Exclude<PairingProvisioningFailure, 'expired'> | typeof PAIRING_CONTENT_RELINK_REQUIRED;
         canRetryRetainedHome?: boolean;
@@ -192,6 +196,14 @@ const TERMINAL_SCANNER_PRESENTATIONS: Readonly<Record<HomeEnrollmentScannerResul
         contextualFacts: 'target',
         recoveryAction: 'retry',
         liveRegion: 'assertive',
+        activity: false,
+    },
+    account_key_kept: {
+        phase: 'invalid_request',
+        primaryTranslationKey: 'settingsAccount.accountKeyReplacement.kept',
+        contextualFacts: 'target',
+        recoveryAction: 'scan_new_code',
+        liveRegion: 'polite',
         activity: false,
     },
     present_user_required: {
@@ -311,6 +323,7 @@ export function resolveRequesterApprovalProblem(result: HomeEnrollmentScannerRes
         case 'wrong_pairing_transcript':
             return { kind: 'refused', next: 'scan_again' };
         case 'rejected':
+        case 'account_key_kept':
         case 'present_user_required':
         case PAIRING_CONTENT_RELINK_REQUIRED:
         case 'legacy_pairing':
@@ -375,6 +388,12 @@ export function resolveHomeEnrollmentPresentation(
 
     if (source.kind === 'requester_display') {
         if (source.phase === 'target_failure') {
+            if (source.reason === 'address_mismatch') {
+                return {
+                    phase: 'invalid_request', primaryTranslationKey: 'connect.requesterHomeAddressDiffersBody', contextualFacts: 'target',
+                    recoveryAction: 'none', liveRegion: 'assertive', activity: false,
+                };
+            }
             return source.reason === 'identity_conflict'
                 ? {
                     phase: 'invalid_request', primaryTranslationKey: 'errors.homeAddressMismatchTitle', contextualFacts: 'target',
@@ -421,8 +440,8 @@ export function resolveHomeEnrollmentPresentation(
             };
         }
         if (source.phase === 'update_required') return TERMINAL_SCANNER_PRESENTATIONS.update_required;
-        if (source.phase === 'rejected') {
-            return { ...TERMINAL_SCANNER_PRESENTATIONS.rejected, recoveryAction: 'create_new_qr' };
+        if (source.phase === 'rejected' || source.phase === 'account_key_kept') {
+            return { ...TERMINAL_SCANNER_PRESENTATIONS[source.phase], recoveryAction: 'create_new_qr' };
         }
         if (source.phase === 'no_target') {
             return {
@@ -514,9 +533,9 @@ export function formatEnrollmentExpiry(expiresAtMs: number): string {
 
 const LOCALE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: 'numeric', minute: '2-digit' });
 
-/** When a code stops working, as the time of day ("Its code works until 15:31"). */
+/** When a code stops working, as the time of day ("Its code works until 15:31"). The time never breaks from its day period. */
 export function formatEnrollmentExpiryTime(expiresAtMs: number): string {
-    return formatWithCachedDateTimeFormatter(expiresAtMs, undefined, LOCALE_TIME_OPTIONS);
+    return formatWithCachedDateTimeFormatter(expiresAtMs, undefined, LOCALE_TIME_OPTIONS).replace(/ /g, '\u00A0');
 }
 
 /**

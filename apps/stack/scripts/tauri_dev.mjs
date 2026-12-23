@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import { dirname, join } from 'node:path';
 import { existsSync } from 'node:fs';
 
-import { getComponentDir, getRootDir, resolveStackEnvPath } from './utils/paths/paths.mjs';
+import { getComponentDir, getDefaultAutostartPaths, getRootDir, resolveStackEnvPath } from './utils/paths/paths.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
 import { pmExecScript } from './utils/proc/pm.mjs';
 import { spawnProc } from './utils/proc/proc.mjs';
@@ -307,6 +307,7 @@ async function main() {
         baseConfig,
         overlayConfig,
         devUrl,
+        asMergePatch: false,
         env: envWithStackDefaults,
       });
       stackDevConfig.build = {

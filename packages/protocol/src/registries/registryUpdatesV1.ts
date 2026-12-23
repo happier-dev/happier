@@ -1,12 +1,14 @@
 import type { RegistryHostDepsV1 } from './registryHostV1.js';
-import type { RegistryContentRefV1, RegistryProvenanceV1, RegistryRemoteProvenanceV1 } from './registryItemsV1.js';
+import type { RegistryProvenanceV1, RegistryRemoteProvenanceV1 } from './registryItemsV1.js';
 import { RegistryFetchErrorV1 } from './registryListV1.js';
-import { resolveLegacyRegistrySourceRefV1, type RegistryRemoteSourceDescriptorV1, type RegistrySourceDescriptorV1 } from './registrySourcesV1.js';
-import type { RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryHttpV1 } from './formats/registryFormatAdapterV1.js';
+import { registrySourceSupportsKindV1, resolveLegacyRegistrySourceRefV1, type RegistryRemoteSourceDescriptorV1, type RegistrySourceDescriptorV1 } from './registrySourcesV1.js';
+import type { RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryHttpV1, RegistryLatestRefV1 } from './formats/registryFormatAdapterV1.js';
 import { REGISTRY_FORMAT_ADAPTERS_V1 } from './formats/index.js';
 import { compareRegistryContentRefV1, type RegistryUpstreamCheckV1 } from './registryUpstreamV1.js';
 import { readRegistryPackageAppCatalogV1 } from './registryPackageContentV1.js';
+import { readHappierCatalogSummaryV1 } from './formats/happierCatalog.js';
 import { latestHappierAppCatalogRefsV1 } from './formats/happierAppCatalog.js';
+import type { RegistryUpdateCheckInputV1 } from './registryActionsV1.js';
 import type { RegistryAppUpdateDemandV1 } from './registryActionsV1.js';
 import type { DeploymentTemplateRefV1Schema } from '../deployments/storedAppInputV1.js';
 import type { RegistryUpdateCheckResultV1 } from './registryUpstreamV1.js';
@@ -95,7 +97,42 @@ export async function checkRegistryAppUpdatesV1(ctx: RegistryFetchContextV1, inp
   }) };
 }
 
-type RegistryLatestRefsV1 = ReadonlyMap<string, RegistryContentRefV1 | 'removed' | RegistryFetchErrorV1>;
+/** One saved copy uses the same published identity, source admission and comparison owner. */
+export async function checkRegistryCopyUpdateV1(ctx: RegistryFetchContextV1, input: Readonly<{
+  demand: Extract<RegistryUpdateCheckInputV1, { source: unknown }>;
+  source: RegistrySourceDescriptorV1 | undefined;
+  admitSource: NonNullable<RegistryHostDepsV1['admitSource']>;
+  /** Place this finite admitted read; a carrier returns its already observed result. */
+  read?: (source: RegistrySourceDescriptorV1, readDirect: () => Promise<RegistryUpdateCheckResultV1>) => Promise<RegistryUpdateCheckResultV1>;
+}>): Promise<RegistryUpdateCheckResultV1> {
+  const { demand, source } = input;
+  const observed = (upstream: RegistryUpstreamCheckV1): RegistryUpdateCheckResultV1 => ({
+    checkedAt: Date.now(), results: [{ kind: demand.kind, key: demand.source.itemId, upstream }],
+  });
+  try {
+    ctx.signal?.throwIfAborted();
+    if (!source || !registrySourceSupportsKindV1(source, demand.kind) || source.format !== 'happier-catalog') {
+      throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+    }
+    // Existing host admission owns enabled state and credentials, before placement.
+    const operationCtx = await input.admitSource(source);
+    const readDirect = async () => {
+      const summary = await readHappierCatalogSummaryV1(operationCtx, source, { kind: demand.kind, itemId: demand.source.itemId });
+      ctx.signal?.throwIfAborted();
+      if (summary && !summary.version) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+      const latest = summary?.version ? { kind: 'version' as const, version: summary.version } : undefined;
+      return observed({ state: compareRegistryContentRefV1({ kind: 'version', version: demand.source.version }, latest ?? 'removed'),
+        ...(latest ? { latest } : {}) });
+    };
+    return await (input.read ? input.read(source, readDirect) : readDirect());
+  } catch (error) {
+    ctx.signal?.throwIfAborted();
+    if (!(error instanceof RegistryFetchErrorV1)) throw error;
+    return observed({ state: 'unchecked', reason: error.status });
+  }
+}
+
+type RegistryLatestRefsV1 = ReadonlyMap<string, RegistryLatestRefV1>;
 
 export async function checkRegistryUpstreamV1(ctx: RegistryFetchContextV1, input: Readonly<{
   sources: readonly RegistrySourceDescriptorV1[];
@@ -133,10 +170,12 @@ export async function checkRegistryUpstreamV1(ctx: RegistryFetchContextV1, input
   await Promise.all([...groups].map(async ([source, items]) => {
     try {
       const operationCtx = input.admitSource ? await input.admitSource(source) : ctx;
+      const { postJson } = operationCtx.http;
       const http: RegistryHttpV1 = {
         getJson: (...args) => transport(() => operationCtx.http.getJson(...args)),
         getText: (...args) => transport(() => operationCtx.http.getText(...args)),
         getBytes: (...args) => transport(() => operationCtx.http.getBytes(...args)),
+        ...(postJson ? { postJson: (...args: Parameters<typeof postJson>) => transport(() => operationCtx.http.postJson!(...args)) } : {}),
       };
       let latest: RegistryLatestRefsV1;
       if ('packageContent' in source) {

@@ -3,7 +3,6 @@ import * as React from 'react';
 import type { ScmDiffArea } from '@happier-dev/protocol/scm/workingSnapshot';
 
 import type { ScmFileStatus } from '@/scm/scmStatusFiles';
-import { useSetting } from '@/sync/domains/state/storage';
 import { scmDiffCache } from '@/scm/diffCache/scmDiffCacheSingleton';
 import { ScmDiffPrefetchScheduler } from '@/scm/diffCache/scmDiffPrefetchScheduler';
 import { fetchSessionUnifiedDiffForPath } from '@/scm/diff/fetchSessionUnifiedDiffForPath';
@@ -28,6 +27,8 @@ export type ChangedFilesReviewPrefetchState = Readonly<{
     maxDiffLoadConcurrency: number;
 }>;
 
+const SCM_REVIEW_PREFETCH_CONCURRENCY = 3;
+
 export function useChangedFilesReviewPrefetch(input: Readonly<{
     sessionId: string;
     snapshotSignature: string | null;
@@ -45,7 +46,6 @@ export function useChangedFilesReviewPrefetch(input: Readonly<{
     fetchUnifiedDiffForPath?: ScmReviewUnifiedDiffFetcher;
 }>): ChangedFilesReviewPrefetchState {
     const viewabilityConfig = useScmReviewViewabilityConfig();
-    const prefetchConcurrencySetting = useSetting('scmReviewPrefetchConcurrency');
     const fetchUnifiedDiffForPath = input.fetchUnifiedDiffForPath;
 
     const viewabilityEnabled = input.rows.length > 0;
@@ -54,13 +54,8 @@ export function useChangedFilesReviewPrefetch(input: Readonly<{
         Boolean(input.sessionId)
         && Boolean(input.snapshotSignature)
         && viewabilityConfig.enabled
-        && typeof prefetchConcurrencySetting === 'number' && Number.isFinite(prefetchConcurrencySetting)
     );
 
-    const prefetchConcurrency = React.useMemo(() => {
-        if (typeof prefetchConcurrencySetting !== 'number' || !Number.isFinite(prefetchConcurrencySetting)) return 1;
-        return Math.max(1, Math.floor(prefetchConcurrencySetting));
-    }, [prefetchConcurrencySetting]);
 
     const viewability = useViewableItemIndices({
         enabled: viewabilityEnabled,
@@ -136,12 +131,8 @@ export function useChangedFilesReviewPrefetch(input: Readonly<{
                     : ({ success: false, error: response.error } as const);
             },
             now: () => Date.now(),
-            maxConcurrency: Math.max(1, prefetchConcurrency || 1),
+            maxConcurrency: SCM_REVIEW_PREFETCH_CONCURRENCY,
         }), [input.fallbackError]);
-    React.useEffect(() => {
-        if (!prefetchEnabled) return;
-        prefetchScheduler.setMaxConcurrency(prefetchConcurrency);
-    }, [prefetchConcurrency, prefetchEnabled, prefetchScheduler]);
 
     const reviewFilePaths = React.useMemo(() => {
         return input.reviewFiles.map((f) => f.fullPath).filter(Boolean);
@@ -187,6 +178,6 @@ export function useChangedFilesReviewPrefetch(input: Readonly<{
         // runs when the buffer demand changes, using the latest snapshot then.
     }, [input.diffArea, input.sessionId, prefetchEnabled, prefetchPathsKey, prefetchScheduler, fetchUnifiedDiffForPath]);
 
-    const maxDiffLoadConcurrency = prefetchEnabled || fetchUnifiedDiffForPath ? prefetchConcurrency : 1;
+    const maxDiffLoadConcurrency = prefetchEnabled || fetchUnifiedDiffForPath ? SCM_REVIEW_PREFETCH_CONCURRENCY : 1;
     return { prefetchEnabled, requestedPaths, prefetchWindowPaths, onViewableItemsChanged, viewableRowIndices, maxDiffLoadConcurrency };
 }

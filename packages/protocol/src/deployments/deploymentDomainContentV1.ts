@@ -4,20 +4,35 @@ import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 } from '../artifacts/deploymentArtif
 import type { DeploymentAppMachineAssociationV1 } from '../machines/enrollmentV1.js';
 import { readDeploymentArtifactContentV1, type DeploymentArtifactContentReferenceV1, type DeploymentArtifactDocumentV1,
     type DeploymentArtifactReadResultV1 } from './deploymentArtifactContentReferenceV1.js';
-import type { DeploymentDomainHeaderV1 } from './deploymentDomainV1.js';
+import type { DeploymentDomainHeaderV1 } from './deploymentDomainHeaderV1.js';
 import { CloudflareTunnelConnectorsPerMachineV1Schema } from './cloudflareTunnelConnectorsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AccessProviderSelectionV1Schema, type AccessProviderSelectionV1 } from '../plugins/contributions/accessProviderSelection.js';
 import { isRecord } from '../common/records.js';
 import { MachineCaddyPrivateBindingV1Schema } from '../machines/setup/machineFirewallV1.js';
 import { DeploymentDomainHealthCheckV1Schema } from './deploymentDomainHealthCheckV1.js';
-import { DeploymentTextV1Schema as text } from './storedAppInputV1.js';
+import { DeploymentTextV1Schema as text } from './deploymentTextV1.js';
+import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 import { DeploymentDomainProviderResultV1Schema, DeploymentDomainProviderZoneV1Schema,
     DeploymentDomainTemporaryProviderObservationV1Schema,
     DeploymentDomainTunnelOwnershipV1Schema } from './deploymentDomainProviderResultV1.js';
 export { DeploymentDomainProviderResultV1Schema, type DeploymentDomainProviderResultV1 } from './deploymentDomainProviderResultV1.js';
 
 const path = z.string().check(z.startsWith('/'));
+
+/** Nonsecret Domain values and their provenance captured for an admitted deployment. */
+export const DeploymentDomainUrlFactsV1Schema = lazyZodSchema(() => z.strictObject({
+    primaryDomainId: z.optional(DeploymentIdentifierV1Schema),
+    domains: z.array(z.strictObject({
+        domainId: DeploymentIdentifierV1Schema,
+        revision: DeploymentRevisionV1Schema,
+        url: z.url({ protocol: /^https?$/u }),
+    })).check(z.minLength(1)),
+}).check(z.refine(({ primaryDomainId, domains }) => {
+    const ids = new Set(domains.map(domain => domain.domainId));
+    return ids.size === domains.length && (primaryDomainId === undefined || ids.has(primaryDomainId));
+})));
+export type DeploymentDomainUrlFactsV1 = z.infer<typeof DeploymentDomainUrlFactsV1Schema>;
 
 export const DeploymentDomainNativeTargetV1Schema = lazyZodSchema(() => z.strictObject({
     service: text, kind: z.optional(z.literal('native')),

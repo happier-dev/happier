@@ -20,7 +20,7 @@ import type { Tx } from '@/storage/inTx';
 import { evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { deploymentFailure, resolveDeploymentEnvironmentAdmissionInTx, projectDeploymentSourceAdmission,
     canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, admitDeploymentDefinitionMachinesInTx, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
-import { loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader, readDeploymentDatabasePolicyInTx,
+import { DEPLOYMENT_ENVIRONMENT_HEADER_SELECT, loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader, readDeploymentDatabasePolicyInTx,
     readDeploymentEnvironmentRequiredSecretUsesInTx, readDeploymentPreviewTemplateEnvironmentId } from './deploymentEnvironmentService';
 import { readEnvironmentSecretGrantCoverageInTx } from './environmentSecretGrantRepository';
 import { DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1 } from '@happier-dev/deployments';
@@ -31,7 +31,7 @@ import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protoco
 import { readCompleteTeardownTargetLinkIdsInTx } from './deploymentDispositionService';
 import { openDeploymentReadCursor, refuseDeploymentReadCursor, sealDeploymentReadCursor } from './deploymentReadCursor';
 import { projectDeploymentListRow, projectDeploymentSourcePresentation } from './deploymentListProjection';
-import { projectDeploymentReceiptHeader, readDeploymentReceiptByRequestKeyInTx, type DeploymentReceiptHeaderRow } from './deploymentService';
+import { DEPLOYMENT_RECEIPT_HEADER_SELECT, projectDeploymentReceiptHeader, readDeploymentReceiptByRequestKeyInTx, type DeploymentReceiptHeaderRow } from './deploymentService';
 import { readLiveReferencedDeploymentIdsInTx } from './deploymentLiveReferences';
 import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentReadsInTx, admitDeploymentStoredContentsInTx, deploymentContentReference, projectPlainDeploymentStoredContent } from './deploymentStoredContent';
 import { readDeploymentPendingContent } from './deploymentPendingService';
@@ -43,6 +43,7 @@ import { serializeMachinePresence } from '@/app/machines/machineSerialization';
 import type { Prisma } from '@prisma/client';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readProjectSourcesCustodyInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
+import { platformTargetSupportsRole, readPlatformDeploymentTargetKey } from '@/app/workers/platformTargetRole';
 import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { deploymentInProgressStates } from './deploymentAcceptedExecution';
 import { readDeploymentDomainEnvironmentIdsForMachineInTx, projectDeploymentDomainMachineReferences, projectDeploymentDomainHeader,
@@ -98,11 +99,11 @@ export async function readDeploymentEnvironmentAccessInTx(tx: Tx, actorAccountId
     if (!environmentIds.length) return { ok: true, items: [] };
     if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.access.server', causeKind: 'server_mismatch' });
     const environments = new Map<string, Readonly<{ id: string; projectSourceId: string; deletedAt: Date | null; deployerMode: string;
-        principals: readonly DeploymentEnvironmentPrincipalRow[] }>>();
+        telemetryMachineId?: string | null; principals: readonly DeploymentEnvironmentPrincipalRow[] }>>();
     for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         const rows = await tx.deploymentEnvironment.findMany({ where: { id: { in: [...ids] } },
             select: { id: true, projectSourceId: true, deletedAt: true, deployerMode: true,
-                principals: deploymentEnvironmentPrincipalSelect } });
+                telemetryMachineId: input.includeTelemetryRoute === true, principals: deploymentEnvironmentPrincipalSelect } });
         for (const row of rows) environments.set(row.id, row);
     }
     const sources = await resolveProjectSourcesAccessInTx(tx, actorAccountId,
@@ -113,8 +114,10 @@ export async function readDeploymentEnvironmentAccessInTx(tx: Tx, actorAccountId
         const source = environment ? sources.get(environment.projectSourceId) : undefined;
         // Missing, malformed and unreadable records disclose the same absence.
         if (!environment || !source?.ok) continue;
+        const collectorMachineId = environment.deletedAt === null ? environment.telemetryMachineId : null;
         items.push({ environmentId, read: true,
-            deploy: canDeployDeploymentEnvironment(projectDeploymentSourceAdmission(source), environment) });
+            deploy: canDeployDeploymentEnvironment(projectDeploymentSourceAdmission(source), environment),
+            ...(collectorMachineId ? { telemetryRoute: { projectSourceId: environment.projectSourceId, collectorMachineId } } : {}) });
     }
     return { ok: true, items };
 }
@@ -240,7 +243,7 @@ export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentId
         });
         const uncachedPlainDomains: Array<{ domain: typeof active[number]; cacheKey: string }> = [];
         for (const domain of active) {
-            if (domain.contentArtifact.account.encryptionMode === 'plain') {
+            if (domain.contentArtifact.account?.encryptionMode === 'plain') {
                 const legacy = readLegacyPlainDeploymentDomainOrigins(domain);
                 if (legacy.length) {
                     addOrigins(domain.environmentId, legacy);
@@ -256,7 +259,7 @@ export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentId
                         uncachedPlainDomains.push({ domain, cacheKey });
                     }
                 }
-            } else if (domain.contentArtifact.account.encryptionMode === 'e2ee' && hasDeploymentDomainVerifiedPublicHttps(domain)) {
+            } else if (domain.contentArtifact.account?.encryptionMode === 'e2ee' && hasDeploymentDomainVerifiedPublicHttps(domain)) {
                 const refs = encryptedDomains.get(domain.environmentId) ?? [];
                 refs.push(deploymentContentReference(domain));
                 encryptedDomains.set(domain.environmentId, refs);
@@ -272,7 +275,7 @@ export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentId
             const artifactsById = new Map(artifacts.map(artifact => [artifact.id, artifact]));
             for (const { domain, cacheKey } of uncachedPlainDomains) {
                 const artifact = artifactsById.get(domain.contentArtifact.id);
-                if (!artifact || artifact.headerVersion !== domain.contentHeaderVersion
+                if (!artifact || artifact.accountId === null || artifact.headerVersion !== domain.contentHeaderVersion
                     || artifact.bodyVersion !== domain.contentBodyVersion) continue;
                 const mode = 'plain' as const;
                 const address = { accountId: artifact.accountId, artifactId: artifact.id, mode, dataEncryptionKey: artifact.dataEncryptionKey };
@@ -327,6 +330,7 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
     authentication: DeploymentAuthentication = {},
     acceptedRead?: AcceptedDeploymentRead,
     registryRead?: VerifiedExternalActionExecutionRequest['registryAppUpdateRead'],
+    includeArtifacts?: true,
 ) {
     const registryEnvironment = registryRead?.environmentId === input.environmentId ? registryRead : undefined;
     const acceptedEnvironment = acceptedEnvironmentRead(acceptedRead, input.environmentId);
@@ -368,13 +372,27 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
     // consumes the current reference through the existing mode/envelope reader.
     // A standalone Link-only Guest never gets decrypt access to the Environment
     // artifact; admit only their granted TargetLink artifacts.
+    const admittedArtifactHeaders = new Map<string, ArtifactListItemForCaller>();
+    const storedContentInputs = [
+        ...(loaded.linkGrantOnly ? [] : [{ reference: loaded.row, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, access: 'read' as const, pendingDeploy: pending.pendingDeploy }]),
+        ...targetLinks.map(reference => ({ reference, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, access: 'read' as const })),
+    ];
     const [failures, retainedTargetLinkCleanupCompleteIds, environmentMachines] = await Promise.all([
         registryEnvironment || acceptedRead?.contentCustody && acceptedEnvironment
             ? Promise.resolve([])
-            : admitDeploymentStoredContentsInTx(tx, actorAccountId, loaded.admission.owner, [
-                ...(loaded.linkGrantOnly ? [] : [{ reference: loaded.row, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, access: 'read' as const, pendingDeploy: pending.pendingDeploy }]),
-                ...targetLinks.map(reference => ({ reference, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, access: 'read' as const })),
-            ]),
+            : includeArtifacts
+                ? (async () => {
+                    const ids = [...new Set(storedContentInputs.map(entry => entry.reference.contentArtifactId))];
+                    const headerReads = await readArtifactHeadersForCallerInTx(tx, { actorAccountId, artifactIds: ids });
+                    const reads = new Map(headerReads.map(item => [item.artifactId, item.read]));
+                    for (const item of headerReads) {
+                        if (item.read.ok) admittedArtifactHeaders.set(item.artifactId, item.read.artifact);
+                    }
+                    return admitDeploymentStoredContentReadsInTx(tx, reads, storedContentInputs.map(entry => ({
+                        ...entry, owner: loaded.admission.owner,
+                    })));
+                })()
+                : admitDeploymentStoredContentsInTx(tx, actorAccountId, loaded.admission.owner, storedContentInputs),
         input.includeRetainedTargetLinkCleanup && !loaded.linkGrantOnly
             ? readCompleteTeardownTargetLinkIdsInTx(tx, loaded.row.id,
                 targetRows.filter(link => link.deletedAt || link.detachedAt || loaded.row.deletedAt), loaded.row.runtimeTargetLinkId, targetLinks)
@@ -475,7 +493,21 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
     const visibleDatabasePolicy = loaded.linkGrantOnly && databasePolicy
         ? { ...databasePolicy, principals: [] }
         : databasePolicy;
-    return { ok: true,
+    let artifacts: ReturnType<typeof projectArtifactHttpRead>[] | undefined;
+    if (includeArtifacts) {
+        const runtimeTargetHeader = targetLinks.find(link => link.id === loaded.row.runtimeTargetLinkId);
+        const artifactIds = loaded.linkGrantOnly
+            ? targetLinks.map(link => link.contentArtifactId)
+            : [loaded.row.contentArtifactId,
+                ...(runtimeTargetHeader?.source.kind === 'plugin' ? [runtimeTargetHeader.contentArtifactId] : [])];
+        const selectedHeaders = new Map<string, ArtifactListItemForCaller>();
+        for (const artifactId of artifactIds) {
+            const header = admittedArtifactHeaders.get(artifactId);
+            if (header) selectedHeaders.set(artifactId, header);
+        }
+        artifacts = (await readBodiesForAdmittedArtifactHeadersInTx(tx, selectedHeaders)).map(projectArtifactHttpRead);
+    }
+    const result = { ok: true as const,
         environment: projectDeploymentEnvironmentHeader(visibleRow, input.serverId, loaded.admission,
             acceptedEnvironment ? acceptedRead?.manageBindings : undefined, visibleDatabasePolicy,
             loaded.linkGrantOnly ? { contentRedacted: true } : undefined), targetLinks,
@@ -487,6 +519,7 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
         ...(!loaded.linkGrantOnly && pending.pendingDeploy ? { pendingDeploy: pending.pendingDeploy } : {}),
         ...(!loaded.linkGrantOnly && 'pendingAdmission' in pending && pending.pendingAdmission ? { pendingAdmission: pending.pendingAdmission } : {})
     } satisfies DeploymentEnvironmentGetResultV1;
+    return artifacts === undefined ? result : { ...result, artifacts };
 }
 
 export async function readDeploymentReceiptInTx(tx: Tx, actorAccountId: string,
@@ -494,7 +527,7 @@ export async function readDeploymentReceiptInTx(tx: Tx, actorAccountId: string,
     authentication: DeploymentAuthentication = {},
     acceptedRead?: AcceptedDeploymentRead,
 ) {
-    const row = await tx.deployment.findUnique({ where: { id: input.deploymentId } });
+    const row = await tx.deployment.findUnique({ where: { id: input.deploymentId }, select: DEPLOYMENT_RECEIPT_HEADER_SELECT });
     if (!row || (input.environmentId !== undefined && input.environmentId !== row.environmentId)) return deploymentFailure('deployment_unavailable', { phase: 'deployment.receipt.read', causeKind: row ? 'access_denied' : 'not_found' });
     const admitted = acceptedEnvironmentRead(acceptedRead, row.environmentId, row.id);
     const loaded = await loadDeploymentEnvironmentForReadInTx(tx, actorAccountId, input.serverId, row.environmentId, authentication, {
@@ -653,33 +686,83 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
     // Deployment content uses the incumbent Artifact-backed structural page budget.
     const limit = Math.min(input.limit ?? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
     // Newly generated Environment ids lead the finite inventory; continuation visits older ids.
-    const emptyInventoryResult = () => ({
+    const emptyInventoryResult = (nativePreviewAvailable = false) => ({
         ok: true as const,
         items: [],
         projectSources: [],
         currentDeployments: [],
         runtimeTargetLinks: [],
         coverage: 'complete' as const,
+        ...(nativePreviewAvailable ? { nativePreviewAvailable: true as const } : {}),
         ...(input.includeTotal ? { totalCount: 0 } : {}),
         ...(input.environmentIds === undefined ? { servingDeployments: [], liveAddressDomains: [] } : {}),
         ...(input.dataTargetLinks ? { dataTargetLinks: [] } : {}),
         ...(includeArtifacts ? { artifacts: [] } : {}),
         nextCursor: null,
     });
-    const hydratedInclude = {
+    const computeNativePreviewAvailable = async (candidateSourceIds: readonly string[]): Promise<boolean> => {
+        if (input.includeNativePreviewAvailability !== true || input.projection === 'findPreview'
+            || !selectedRepository || input.previewPullRequestIds === undefined || candidateSourceIds.length === 0) return false;
+        const scopedSourceIds = input.projectSourceId ? candidateSourceIds.filter(id => id === input.projectSourceId) : candidateSourceIds;
+        if (scopedSourceIds.length === 0) return false;
+        const unchecked = scopedSourceIds.filter(id => !sources.has(id));
+        if (unchecked.length > 0) {
+            for (const [id, source] of await resolveProjectSourcesAccessInTx(tx, actorAccountId, unchecked, authentication, { includeDeleted: true })) {
+                sources.set(id, source.ok ? projectDeploymentSourceAdmission(source) : null);
+            }
+        }
+        const matchingSourceIds = scopedSourceIds.filter(id => {
+            const admission = sources.get(id);
+            const selector = admission?.source.repository;
+            const repository = selector && normalizeScmHostingRepositoryIdentity({
+                kind: selector.provider.kind, deployment: selector.provider.baseUrl, repository: selector.repository.nameWithOwner,
+            });
+            return Boolean(repository && sameScmHostingRepositoryIdentity(repository, selectedRepository));
+        });
+        if (matchingSourceIds.length === 0) return false;
+        const standardEnvs = await tx.deploymentEnvironment.findMany({
+            where: {
+                projectSourceId: { in: matchingSourceIds },
+                purpose: 'standard',
+                deletedAt: null,
+                runtimeTargetLink: { is: { sourceKind: 'plugin', deletedAt: null, detachedAt: null } },
+            },
+            select: {
+                id: true,
+                contentArtifactId: true,
+                runtimeTargetLink: { select: { id: true, pluginId: true, targetKind: true, contentArtifactId: true } },
+            },
+        });
+        if (standardEnvs.length === 0) return false;
+        const capable: typeof standardEnvs = [];
+        for (const env of standardEnvs) {
+            const link = env.runtimeTargetLink;
+            if (!link) continue;
+            const key = readPlatformDeploymentTargetKey(link.pluginId, link.targetKind);
+            if (key && await platformTargetSupportsRole(key, 'findPreview')) capable.push(env);
+        }
+        if (capable.length === 0) return false;
+        const artifactIds = [...new Set(capable.flatMap(env => [env.contentArtifactId, env.runtimeTargetLink!.contentArtifactId]))];
+        const reads = new Map((await readArtifactHeadersForCallerInTx(tx, { actorAccountId, artifactIds }))
+            .map(item => [item.artifactId, item.read]));
+        return capable.some(env => reads.get(env.contentArtifactId)?.ok && reads.get(env.runtimeTargetLink!.contentArtifactId)?.ok);
+    };
+    const hydratedSelect = {
+        ...DEPLOYMENT_ENVIRONMENT_HEADER_SELECT,
         principals: deploymentEnvironmentPrincipalSelect,
         previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } },
         // Exact visible groups consume Environment headers, not latest-attempt
         // history. Ordinary inventory retains its incumbent receipt projection.
         deployments: input.environmentIds === undefined
             ? { where: { state: { not: DEPLOYMENT_SKIPPED_STATE_V1 } },
-                orderBy: [{ requestedAt: 'desc' as const }, { id: 'desc' as const }], take: 1 } : false,
+                orderBy: [{ requestedAt: 'desc' as const }, { id: 'desc' as const }], take: 1,
+                select: DEPLOYMENT_RECEIPT_HEADER_SELECT } : false,
         domains: input.environmentIds === undefined ? { where: { deletedAt: null }, orderBy: { id: 'asc' as const } } : false,
         runtimeTargetLink: { include: { machines: { orderBy: { position: 'asc' as const } },
-            activeDeployment: input.environmentIds === undefined } },
-    } satisfies Prisma.DeploymentEnvironmentInclude;
+            activeDeployment: input.environmentIds === undefined ? { select: DEPLOYMENT_RECEIPT_HEADER_SELECT } : false } },
+    } satisfies Prisma.DeploymentEnvironmentSelect;
     const readRows = (where: Prisma.DeploymentEnvironmentWhereInput) => tx.deploymentEnvironment.findMany({
-        where, orderBy: { id: 'desc' }, take: limit + 1, include: hydratedInclude,
+        where, orderBy: { id: 'desc' }, take: limit + 1, select: hydratedSelect,
     });
     // Source metadata access does not imply an openable private Environment.
     // Admit headers in batches through the Artifact owner (including Source
@@ -782,18 +865,17 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
             return Boolean(repository && selectedRepository && sameScmHostingRepositoryIdentity(repository, selectedRepository));
         });
     };
-    const readReadableRows = async (where: Prisma.DeploymentEnvironmentWhereInput): Promise<Awaited<ReturnType<typeof readRows>>> => {
+    const readReadableRows = async (where: Prisma.DeploymentEnvironmentWhereInput) => {
         const readable: Awaited<ReturnType<typeof readRows>> = [];
         admittedEnvironmentArtifacts.clear();
         let scannedThrough: string | undefined;
         while (readable.length <= limit) {
             const candidates = await readRows(scannedThrough ? { AND: [where, { id: { lt: scannedThrough } }] } : where);
-            if (!candidates.length) break;
-            readable.push(...await admitRows(candidates));
-            if (candidates.length <= limit) break;
-            scannedThrough = candidates.at(-1)!.id;
+            scannedThrough = candidates.length > limit ? candidates.at(-1)!.id : undefined;
+            if (candidates.length) readable.push(...await admitRows(candidates));
+            if (!scannedThrough) break;
         }
-        return readable.slice(0, limit + 1);
+        return { rows: readable.slice(0, limit + 1), admittedCount: readable.length, scannedThrough };
     };
     // Carry only the existing page window into the next query. The database
     // merges it with that selection chunk in its native collation, preserving
@@ -874,6 +956,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         : portableQueryChunks({ values: [...new Set(input.environmentIds)], bindingsPerValue, fixedBindings });
     const previewChunks = input.previewPullRequestIds === undefined ? [undefined]
         : portableQueryChunks({ values: [...new Set(input.previewPullRequestIds)], bindingsPerValue, fixedBindings });
+    const canReuseTotalPrefix = !cursor && environmentChunks.length === 1 && previewChunks.length === 1 && visibilityScopes.length === 1;
     let hydratedRows: Awaited<ReturnType<typeof readRows>> = [];
     let totalCount = 0;
     let canUseSqlCountForTotal: boolean | undefined;
@@ -905,8 +988,10 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
                     ...(input.projectSourceId ? { projectSourceId: input.projectSourceId } : {}),
                     ...(input.previewCompanionOfEnvironmentId === undefined ? {} : {
                         previewCompanionOfEnvironmentId: input.previewCompanionOfEnvironmentId }),
-                    ...(input.previewPullRequestIds === undefined ? {} : { purpose: 'preview',
-                        previewPullRequestId: { in: previewPullRequestIds ? [...previewPullRequestIds] : undefined } }),
+                    ...(input.projection === 'findPreview' && input.machineId !== undefined
+                        ? { purpose: 'standard', ...(input.findPreview?.environmentId ? { id: input.findPreview.environmentId } : {}) }
+                        : input.previewPullRequestIds === undefined ? {} : { purpose: 'preview',
+                            previewPullRequestId: { in: previewPullRequestIds ? [...previewPullRequestIds] : undefined } }),
                     ...(input.previewRepositoryId === undefined ? {} : { previewRepositoryId: input.previewRepositoryId }),
                     ...(input.previewTemplateEnvironmentId === undefined ? {} : { purpose: 'preview',
                         previewTemplateEnvironmentId: input.previewTemplateEnvironmentId }),
@@ -918,12 +1003,13 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
                     ...(visibilityScope.where ? { AND: [visibilityScope.where] } : {}),
                 });
                 const where = selectionWhere(cursor);
-                hydratedRows = await readReadableRows(hydratedRows.length ? { OR: [where, { id: { in: hydratedRows.map(row => row.id) } }] } : where);
+                const page = await readReadableRows(hydratedRows.length ? { OR: [where, { id: { in: hydratedRows.map(row => row.id) } }] } : where);
+                hydratedRows = page.rows;
                 if (input.includeTotal) {
                     // A cursorless, exhausted single selection has already admitted
                     // the whole inventory; selected rows are validated during page projection below.
-                    if (!cursor && environmentChunks.length === 1 && previewChunks.length === 1 && visibilityScopes.length === 1 && hydratedRows.length <= limit) {
-                        totalCount += hydratedRows.length;
+                    if (canReuseTotalPrefix && !page.scannedThrough) {
+                        totalCount += page.admittedCount;
                         continue;
                     }
                     // Dialect-neutral SQL COUNT(*) when all rows belong to the actor's own admitted personal Sources.
@@ -941,7 +1027,10 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
                     // Lightweight admission-only count for Team / Link-grant / previewRepository scopes:
                     // no joins, no receipts/Domains/members, and zero Zod header parses.
                     const admittedPageArtifactIds = new Set(hydratedRows.map(row => row.contentArtifactId));
-                    let after: string | undefined;
+                    // Reuse the prefix admitted in this snapshot. The last raw candidate
+                    // can differ from the last visible row or the response cursor.
+                    if (canReuseTotalPrefix) totalCount += page.admittedCount;
+                    let after = canReuseTotalPrefix ? page.scannedThrough : undefined;
                     while (true) {
                         const candidates = await tx.deploymentEnvironment.findMany({
                             where: selectionWhere(after),
@@ -1011,7 +1100,8 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         const environment = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(visibleRow, input.serverId, source,
             undefined, undefined, grantedLinkIds ? { contentRedacted: true } : undefined));
         if (!environment) { coverage = 'partial'; continue; }
-        items.push(environment);
+        const telemetryCollectorGrant = !grantedLinkIds && row.telemetryMachineId ? source.source.telemetryCollectorGrant : undefined;
+        items.push(telemetryCollectorGrant ? { ...environment, telemetryCollectorGrant } : environment);
         // Source admission already loaded this exact name. Preserve its existing
         // disclosed-metadata contract, not a copy in Environment metadata/storage.
         if (!grantedLinkIds) {
@@ -1106,7 +1196,9 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
             if (read.ok) artifacts.push(projectArtifactHttpRead(read.artifact));
         }
     }
+    const nativePreviewAvailable = await computeNativePreviewAvailable(readableSourceIds);
     return { ok: true as const, items, projectSources: [...projectSources.values()], currentDeployments, runtimeTargetLinks, coverage,
+        ...(nativePreviewAvailable ? { nativePreviewAvailable: true as const } : {}),
         ...(artifacts === undefined ? {} : { artifacts }),
         ...(!input.includeTotal || coverage === 'partial' ? {} : { totalCount }),
         ...(input.environmentIds === undefined ? { servingDeployments, liveAddressDomains } : {}),
@@ -1152,7 +1244,7 @@ export async function listDeploymentReceiptsInTx(tx: Tx, actorAccountId: string,
         // The Environment lock admits one in-progress receipt, so observing
         // that fact never needs to page settled history or fetch content.
         const busy = await tx.deployment.findFirst({ where: { ...filters,
-            AND: { state: { in: deploymentInProgressStates() } } } });
+            AND: { state: { in: deploymentInProgressStates() } } }, select: DEPLOYMENT_RECEIPT_HEADER_SELECT });
         return { ok: true as const, items: busy ? [projectDeploymentReceiptHeader(busy)] : [], nextCursor: null };
     }
     const orderBy = input.orderBy ?? 'requestedAt';
@@ -1176,6 +1268,7 @@ export async function listDeploymentReceiptsInTx(tx: Tx, actorAccountId: string,
             },
         orderBy: orderBy === 'settledAt' ? [{ settledAt: 'desc' }, { id: 'desc' }] : [{ requestedAt: 'desc' }, { id: 'desc' }],
         take: limit + 1,
+        select: DEPLOYMENT_RECEIPT_HEADER_SELECT,
     });
     const hasNext = rows.length > limit;
     const selected = rows.slice(0, limit);

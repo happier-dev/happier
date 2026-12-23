@@ -1,17 +1,24 @@
+import type { HomeCloudRequester } from '../cloud/homeCloudRequester';
+import { homeCloudPendingRequester, readHomeCloudPendingRequester } from './homeCloudPendingRequester';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
+import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { isTransactionStorageError } from '@/storage/transactionErrors';
 import { PENDING_TRANSACTION_RETRY_AFTER_MS } from './pendingTransactionRetry';
 import type { SessionRecipientCursor, SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { pendingPublicationResult, type PendingPublicationFields } from "./pendingPublicationResult";
+import { readPendingCustodyDeliveryStatusesInTx } from "./pendingQueueVisibility";
+import type { PendingClaimCustody } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import type { CurrentSessionPublisherAuthority } from "@/app/presence/sessionPublisherPresence";
 import {
     fenceExactCurrentPublisherAuthorityInTx,
+    type HomeSessionPublisherAuthority,
 } from "@/app/session/pending/hasExactCurrentPublisherAuthorityInTx";
 import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
 import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
 import {
+    afterTx,
     inTx,
     type Tx,
     type TransactionResult,
@@ -19,7 +26,8 @@ import {
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { decideRuntimeIdleAdmission, readSessionRuntimeActivityProjectionForPendingDrain } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { isStoredContentKindAllowedForSessionByStoragePolicy, type SessionStoredContentKind } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
-import { normalizePendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { normalizePendingRequestedActionV1, resolvePendingPriorityInvocation, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PendingProviderActionSchema } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
 import { pendingDeliveryStatusToPersistence } from './pendingDeliveryPersistence';
 import { type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -30,6 +38,9 @@ import { compareSessionMessageContentAndRole } from "@/app/session/sessionTransc
 import type { SessionReadyProjectionUpdate } from "@/app/session/sessionWriteService";
 import { logger } from "@/utils/logging/log";
 import {
+    pendingFifoNeedsSuccessors,
+    readBackgroundSteeringInvocation,
+    readExactPendingProviderActions,
     readPendingSteerCustody,
     isUnavailablePendingProviderPredecessor,
     selectPendingProviderInvocation,
@@ -80,6 +91,10 @@ const pendingMessageEligibleForMaterializationWhere = {
     status: "queued" as const,
     deliveryState: null,
 };
+const pendingClaimCandidateSelect = {
+    localId: true, messageRole: true, requestedAction: true, providerAction: true, inputAdmissionReceipt: true,
+    deliveryState: true, deliveryBlockedReason: true, position: true, createdAt: true, updatedAt: true,
+} as const;
 export type PendingMaterializationDeliveryStateMode = "provider";
 export type PendingMaterializationDeliveryTiming = "after_foreground_ready" | "after_runtime_idle";
 export type PendingMaterializationProviderDeliveryState = Readonly<{
@@ -118,11 +133,17 @@ type MaterializeNextPendingMessageOutcome =
         deliveryState?: PendingMaterializationDeliveryState;
       }
     | { ok: false; error: "transaction-unavailable"; retryAfterMs: number }
-    | { ok: false; error: "session-not-found" | "forbidden" | "invalid-params" | "transcript-conflict" | "internal" | "session_input_target_update_required" };
+    | { ok: false; error: "session-not-found" | "forbidden" | "invalid-params" | "internal" | "session_input_target_update_required" };
+
+/** A transaction-local proof of a new dispatch claim, never sent on the wire. */
+export const freshHomeCloudPendingClaim = Symbol('freshHomeCloudPendingClaim');
 
 export type MaterializeNextPendingMessageResult = MaterializeNextPendingMessageOutcome & {
+    [freshHomeCloudPendingClaim]?: true;
+    [homeCloudPendingRequester]?: HomeCloudRequester;
     authorAccountId?: string | null;
     sessionPendingStateForPublication?: { pendingCount: number; pendingBlockedCount: number; pendingVersion: number };
+    custodyDeliveryStatuses?: Awaited<ReturnType<typeof readPendingCustodyDeliveryStatusesInTx>>;
 };
 
 type PendingMaterializationPublications = PendingPublicationFields<MaterializeNextPendingMessageResult>;
@@ -135,23 +156,38 @@ function readPendingInputAdmissionReceipt(value: unknown): SessionInputAdmission
     return readStoredSessionInputAdmissionReceipt(value) ?? null;
 }
 
-async function blockPendingExecutionRunTargetMismatchInTx(params: {
+function readMaterializationTranscriptConflict(
+    existing: Parameters<typeof compareSessionMessageContentAndRole>[0]["existing"] & { sidechainId: string | null },
+    candidate: Parameters<typeof compareSessionMessageContentAndRole>[0]["candidate"],
+    targetExecutionRunId: string | null,
+    expectedSidechainId: string | null,
+): "session_input_target_unavailable" | "unknown" | null {
+    if (existing.sidechainId !== expectedSidechainId) {
+        return targetExecutionRunId === null ? "unknown" : "session_input_target_unavailable";
+    }
+    return compareSessionMessageContentAndRole({ existing, candidate }).kind === "match" ? null : "unknown";
+}
+
+async function blockPendingClaimInTx(params: {
     tx: Tx;
-    authority: CurrentSessionPublisherAuthority;
+    committedFence: Date;
     sessionId: string;
-    localId: string;
-    targetExecutionRunId: string;
+    row: Readonly<{ localId: string; updatedAt: Date }>;
+    targetExecutionRunId: string | null;
+    reason: "session_input_target_unavailable" | "unknown";
+    sessionBefore: Parameters<typeof didSessionActivityBadgeSignalChange>[0];
     deliveryState: null | "delivering";
     noopDeliveryState: PendingMaterializationDeliveryState;
 }): Promise<PendingMaterializationPublications> {
     const blocked = pendingDeliveryStatusToPersistence({
         status: "blocked",
-        reason: "session_input_target_unavailable",
+        reason: params.reason,
     });
     const updatedRow = await params.tx.sessionPendingMessage.updateMany({
         where: {
             sessionId: params.sessionId,
-            localId: params.localId,
+            localId: params.row.localId,
+            updatedAt: params.row.updatedAt,
             targetExecutionRunId: params.targetExecutionRunId,
             status: "queued",
             deliveryState: params.deliveryState,
@@ -185,7 +221,7 @@ async function blockPendingExecutionRunTargetMismatchInTx(params: {
             id: params.sessionId,
             active: true,
             archivedAt: null,
-            lastActiveAt: params.authority.committedFence,
+            lastActiveAt: params.committedFence,
         },
         data: { pendingCount, pendingBlockedCount, pendingVersion: { increment: 1 } },
     });
@@ -201,14 +237,20 @@ async function blockPendingExecutionRunTargetMismatchInTx(params: {
         pendingBlockedCount: session.pendingBlockedCount,
         pendingVersion: session.pendingVersion,
     });
+    afterTx(params.tx, () => logger.warn({
+        sessionId: params.sessionId,
+        localId: params.row.localId,
+        targetExecutionRunId: params.targetExecutionRunId,
+        reason: params.reason,
+    }, "Pending claim blocked by existing transcript"));
     return {
         ok: true,
         didMaterialize: false,
         ...session,
-        localId: params.localId,
+        localId: params.row.localId,
         pendingStateChanged: true,
         recipientCursorsPending,
-        badgeAttentionChanged: false,
+        badgeAttentionChanged: didSessionActivityBadgeSignalChange(params.sessionBefore, { ...params.sessionBefore, ...session }),
         deliveryState: params.noopDeliveryState,
     };
 }
@@ -258,8 +300,8 @@ async function resolvePendingProviderRejoinInTx(params: {
     /** The caller's read of the fenced Session row in this transaction. */
     session: Readonly<{ encryptionMode: string; seq: number; pendingCount: number; pendingBlockedCount: number; pendingVersion: number;
         pendingPermissionRequestCount: number; pendingUserActionRequestCount: number; active: boolean; archivedAt: Date | null }>;
-    authority: CurrentSessionPublisherAuthority;
-    actorUserId: string;
+    authority: CurrentSessionPublisherAuthority | HomeSessionPublisherAuthority;
+    committedFence: Date;
     sessionId: string;
     materializedDeliveryState: PendingMaterializationDeliveryState;
     noopDeliveryState: PendingMaterializationDeliveryState;
@@ -279,6 +321,7 @@ async function resolvePendingProviderRejoinInTx(params: {
             requestedAction: true,
             providerAction: true,
             inputAdmissionReceipt: true,
+            ...('kind' in params.authority ? { requesterBootstrap: true } : {}),
             createdAt: true,
             updatedAt: true,
         },
@@ -287,6 +330,8 @@ async function resolvePendingProviderRejoinInTx(params: {
     if (!await isSessionInputTargetCurrentForPublisherInTx(params.tx, row.inputAdmissionReceipt, params.authority)) {
         return { ok: false, error: "forbidden" };
     }
+    const requester = 'kind' in params.authority ? readHomeCloudPendingRequester(row.requesterBootstrap) : undefined;
+    if ('kind' in params.authority && !requester) return { ok: false, error: 'forbidden' };
     if (row.providerAction === null) {
         const blocked = pendingDeliveryStatusToPersistence({
             status: "blocked",
@@ -307,7 +352,7 @@ async function resolvePendingProviderRejoinInTx(params: {
                 id: params.sessionId,
                 active: true,
                 archivedAt: null,
-                lastActiveAt: params.authority.committedFence,
+                lastActiveAt: params.committedFence,
             },
             data: { pendingBlockedCount, pendingVersion: { increment: 1 } },
         });
@@ -345,33 +390,30 @@ async function resolvePendingProviderRejoinInTx(params: {
         where: { sessionId: params.sessionId, localId: row.localId },
         select: { contentBytes: true, id: true, seq: true, sidechainId: true, content: true, messageRole: true },
     }).then(row => decodeStoredSessionMessage(row));
-    if (existingTranscriptMessage) {
-        const compatibility = compareSessionMessageContentAndRole({
-            existing: existingTranscriptMessage,
-            candidate: { content, messageRole },
+    const conflict = existingTranscriptMessage && readMaterializationTranscriptConflict(
+        existingTranscriptMessage,
+        { content, messageRole },
+        params.targetExecutionRunId,
+        params.expectedSidechainId,
+    );
+    if (conflict) {
+        return await blockPendingClaimInTx({
+            tx: params.tx,
+            committedFence: params.committedFence,
+            sessionId: params.sessionId,
+            row,
+            targetExecutionRunId: params.targetExecutionRunId,
+            reason: conflict,
+            sessionBefore: session,
+            deliveryState: "delivering",
+            noopDeliveryState: params.noopDeliveryState,
         });
-        if (
-            params.targetExecutionRunId !== null
-            && existingTranscriptMessage.sidechainId !== params.expectedSidechainId
-        ) {
-            return await blockPendingExecutionRunTargetMismatchInTx({
-                tx: params.tx,
-                authority: params.authority,
-                sessionId: params.sessionId,
-                localId: row.localId,
-                targetExecutionRunId: params.targetExecutionRunId,
-                deliveryState: "delivering",
-                noopDeliveryState: params.noopDeliveryState,
-            });
-        }
-        if (existingTranscriptMessage.sidechainId !== params.expectedSidechainId || compatibility.kind !== "match") {
-            return { ok: false, error: "transcript-conflict" };
-        }
     }
     return {
         ok: true,
         didMaterialize: true,
         didWriteMessage: false,
+        ...(requester ? { [homeCloudPendingRequester]: requester } : {}),
         message: {
             id: existingTranscriptMessage?.id ?? null,
             seq: existingTranscriptMessage?.seq ?? null,
@@ -401,13 +443,12 @@ type MaterializeNextPendingMessageParams = Readonly<{
     deliveryTiming: PendingMaterializationDeliveryTiming;
     foregroundState: PendingClaimForegroundState;
     expectedRuntimeActivityRevision?: number;
-    publisherAuthority: CurrentSessionPublisherAuthority;
+    publisherAuthority: CurrentSessionPublisherAuthority | HomeSessionPublisherAuthority;
     deadlineAtMs?: number;
     targetExecutionRunId?: string | null;
     expectedSidechainId?: string | null;
     retainedContext?: RetainedPendingContextV1;
-    custodyLocalIds?: readonly string[];
-}>;
+}> & PendingClaimCustody;
 
 export async function materializeNextPendingMessage(
     params: MaterializeNextPendingMessageParams,
@@ -434,7 +475,15 @@ export async function materializeNextPendingMessageInTx(
     params: MaterializeNextPendingMessageParams & Readonly<{ tx: Tx }>,
 ): Promise<TransactionResult<MaterializeNextPendingMessageResult>> {
     return pendingPublicationResult<MaterializeNextPendingMessageResult>(
-        () => materializeNextPendingMessagePublicationsInTx(params),
+        async () => {
+            const result = await materializeNextPendingMessagePublicationsInTx(params);
+            if (!result.ok || !params.custodyLocalIds) return result;
+            const custodyDeliveryStatuses = await readPendingCustodyDeliveryStatusesInTx(params.tx, {
+                sessionId: params.sessionId,
+                localIds: params.custodyLocalIds,
+            });
+            return { ...result, custodyDeliveryStatuses };
+        },
     );
 }
 
@@ -482,12 +531,14 @@ async function materializePendingTargetInTx(
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
     const materializedDeliveryState = { mode: "provider", unresolved: true } satisfies PendingMaterializationDeliveryState;
     const noopDeliveryState = { mode: "provider", unresolved: false } satisfies PendingMaterializationDeliveryState;
+    const publisherAuthority = params.publisherAuthority;
     const foregroundState = params.foregroundState;
     const deliveryTiming = params.deliveryTiming;
     const pendingMessageCandidateWhere = { targetExecutionRunId: params.targetExecutionRunId, status: "queued" as const };
 
     if (!actorUserId || !sessionId) return { ok: false, error: "invalid-params" };
-    if (params.deliveryState !== "provider" || !params.publisherAuthority) return { ok: false, error: "forbidden" };
+    if (params.deliveryState !== "provider" || !publisherAuthority) return { ok: false, error: "forbidden" };
+    if ('kind' in publisherAuthority && params.targetExecutionRunId !== null) return { ok: false, error: "forbidden" };
     if (
         foregroundState !== "ready"
         && foregroundState !== "active_steerable"
@@ -530,6 +581,7 @@ async function materializePendingTargetInTx(
     }).then(decodeSessionStoredContent);
     if (!sessionRow) return { ok: false, error: "session-not-found" };
     if (sessionRow.accountId !== actorUserId) return { ok: false, error: "forbidden" };
+    const committedFence = sessionRow.lastActiveAt;
     const retainedContext = params.retainedContext === undefined ? undefined
         : RetainedPendingContextV1Schema.safeParse(params.retainedContext);
     if (retainedContext && (!retainedContext.success || params.targetExecutionRunId !== null)) {
@@ -590,61 +642,124 @@ async function materializePendingTargetInTx(
         const result = await (async () => {
             const sessionBefore = sessionRow;
 
-            const pendingCandidates = await tx.sessionPendingMessage.findMany({
-                where: { sessionId, ...pendingMessageCandidateWhere },
-                orderBy: [{ position: "asc" }, { createdAt: "asc" }, { localId: "asc" }],
-                select: { localId: true, messageRole: true, content: true, requestedAction: true, providerAction: true, inputAdmissionReceipt: true, status: true, deliveryState: true, deliveryBlockedReason: true, position: true, createdAt: true, updatedAt: true },
+            const candidateScope = { sessionId, ...pendingMessageCandidateWhere };
+            const ordinarySessionClaim = params.targetExecutionRunId === null && params.retainedContext === undefined;
+            const targetCandidates = ordinarySessionClaim ? null : await tx.sessionPendingMessage.findMany({
+                where: candidateScope,
+                select: pendingClaimCandidateSelect,
+            });
+            const delivering = targetCandidates?.filter(row => row.deliveryState === 'delivering') ?? await tx.sessionPendingMessage.findMany({
+                where: { ...candidateScope, deliveryState: 'delivering' },
+                select: { localId: true, providerAction: true, deliveryState: true },
             });
 
+            const acceptedCustody = ordinarySessionClaim
+                ? new Set(params.acceptedCustodyLocalIds) : new Set<string>();
+            const acceptedDelivering = delivering.filter(row => acceptedCustody.has(row.localId)
+                && PendingProviderActionSchema.safeParse(row.providerAction).success);
+            const acceptedDeliveringIds = acceptedDelivering.map(row => row.localId);
+            // Acceptance lets an explicit action advance. Automatic delivery still
+            // waits for settlement, except for the existing native steer pipeline.
+            const explicitActionsOnly = acceptedDelivering.some(row => foregroundState !== 'active_steerable'
+                || row.providerAction !== 'steer');
+            const ignoredProviderPredecessors = new Set([...retainedContextLocalIds, ...acceptedDeliveringIds]);
+            const unresolved = delivering.filter(row => !ignoredProviderPredecessors.has(row.localId));
             const { steerPipelineOpen, heldSteerLocalIds } = readPendingSteerCustody(
-                pendingCandidates.filter(row => !retainedContextLocalIds.includes(row.localId)), foregroundState,
-                params.custodyLocalIds ?? []);
+                unresolved, foregroundState, params.custodyLocalIds ?? []);
             // Return a lost claim before offering more work. While steerable, the
             // runner already owns any held steers and needs only the unheld claim.
-            const rejoin = retainedFollowWakeSource === undefined && !steerPipelineOpen ? await resolvePendingProviderRejoinInTx({
+            const rejoin = retainedFollowWakeSource === undefined && !steerPipelineOpen && unresolved.length > 0 ? await resolvePendingProviderRejoinInTx({
                 tx,
                 session: sessionRow,
-                authority: params.publisherAuthority,
-                actorUserId,
+                authority: publisherAuthority,
+                committedFence,
                 sessionId,
                 materializedDeliveryState,
                 noopDeliveryState,
                 targetExecutionRunId: params.targetExecutionRunId,
                 expectedSidechainId: params.expectedSidechainId,
-                retainedContextLocalIds: [...retainedContextLocalIds, ...heldSteerLocalIds],
+                retainedContextLocalIds: [...ignoredProviderPredecessors, ...heldSteerLocalIds],
             }) : null;
             if (rejoin) return rejoin;
 
-            if (retainedFollowWakeSource !== undefined && pendingCandidates.some(row =>
-                row.deliveryState === 'delivering' && !retainedContextLocalIds.includes(row.localId))) {
+            if (retainedFollowWakeSource !== undefined && unresolved.length > 0) {
                 return { ok: true, didMaterialize: false, pendingCount: sessionBefore.pendingCount,
                     pendingBlockedCount: sessionBefore.pendingBlockedCount, pendingVersion: sessionBefore.pendingVersion,
                     deferredReason: 'waiting_for_predecessor', deliveryState: noopDeliveryState } as const;
             }
-            const invocationSelection = selectPendingProviderInvocation({
+
+            const visibleCandidates = (rows: NonNullable<typeof targetCandidates>) => rows.filter(row => {
                 // C7-held Discussion originals already have protected Pending
                 // custody. They stay visible there without blocking independent
                 // later questions. The provider predecessor policy handles
                 // unavailable Follow wakes and unclaimed exact Run refusals.
-                rows: pendingCandidates.filter(row => {
-                    if (retainedContextLocalIds.includes(row.localId)) return false;
-                    if (isUnavailablePendingProviderPredecessor(params.targetExecutionRunId, row)) return false;
-                    if (row.deliveryState !== 'blocked' || row.deliveryBlockedReason !== 'session_input_target_unavailable') return true;
-                    const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
-                    const address = receipt?.issuer === 'authenticatedMachine' ? receipt.discussionAddressing : undefined;
-                    return !address || address.participantSessionId !== sessionId
-                        || deriveDiscussionFollowInputLocalIdV1(address) !== row.localId;
-                }),
+                if (ignoredProviderPredecessors.has(row.localId)) return false;
+                if (isUnavailablePendingProviderPredecessor(params.targetExecutionRunId, row)) return false;
+                if (row.deliveryState !== 'blocked' || row.deliveryBlockedReason !== 'session_input_target_unavailable') return true;
+                const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
+                const address = receipt?.issuer === 'authenticatedMachine' ? receipt.discussionAddressing : undefined;
+                return !address || address.participantSessionId !== sessionId
+                    || deriveDiscussionFollowInputLocalIdV1(address) !== row.localId;
+            });
+            let pendingCandidates;
+            let runtimeActivity: 'idle' | 'active' | 'unknown' | undefined;
+            const readRuntimeActivity = (): 'idle' | 'active' | 'unknown' => {
+                if (runtimeActivity !== undefined) return runtimeActivity;
+                if (params.targetExecutionRunId !== null) return runtimeActivity = foregroundState === 'ready' ? 'idle' : 'active';
+                const projection = readSessionRuntimeActivityProjectionForPendingDrain(sessionBefore);
+                if (projection === null) return runtimeActivity = 'unknown';
+                if (decideRuntimeIdleAdmission(projection).decision === 'allow') return runtimeActivity = 'idle';
+                return runtimeActivity = projection.state === 'active' ? 'active' : 'unknown';
+            };
+            if (targetCandidates) {
+                pendingCandidates = visibleCandidates(targetCandidates);
+            } else {
+                const makeExactActionWhere = (actions: readonly { action: PendingRequestedActionV1 }[]) => ({
+                    ...candidateScope,
+                    deliveryState: null,
+                    OR: actions.map(({ action }) => ({
+                        AND: [
+                            { requestedAction: jsonPathEquals(['kind'], action.kind) },
+                            { requestedAction: jsonPathEquals(['v'], action.v) },
+                        ],
+                    })),
+                });
+                let exactActionWhere = makeExactActionWhere(readExactPendingProviderActions(foregroundState, explicitActionsOnly));
+                let earliestExact = await tx.sessionPendingMessage.findFirst({
+                    where: exactActionWhere, orderBy: { position: 'asc' }, select: { position: true },
+                });
+                if (!earliestExact && !explicitActionsOnly) {
+                    const backgroundSteering = readBackgroundSteeringInvocation(foregroundState, deliveryTiming, readRuntimeActivity);
+                    if (backgroundSteering) {
+                        exactActionWhere = makeExactActionWhere([backgroundSteering]);
+                        earliestExact = await tx.sessionPendingMessage.findFirst({
+                            where: exactActionWhere, orderBy: { position: 'asc' }, select: { position: true },
+                        });
+                    }
+                }
+                const earliest = earliestExact ?? (explicitActionsOnly ? null : await tx.sessionPendingMessage.findFirst({
+                    where: candidateScope, orderBy: { position: 'asc' }, select: { position: true },
+                }));
+                // Keep the selector's existing tie order independent of the database collation.
+                pendingCandidates = earliest ? visibleCandidates(await tx.sessionPendingMessage.findMany({
+                    where: { ...(earliestExact ? exactActionWhere : candidateScope), position: earliest.position },
+                    select: pendingClaimCandidateSelect,
+                })) : [];
+                if (earliest && !earliestExact && pendingFifoNeedsSuccessors(pendingCandidates)) {
+                    pendingCandidates = visibleCandidates(await tx.sessionPendingMessage.findMany({
+                        where: candidateScope,
+                        select: pendingClaimCandidateSelect,
+                    }));
+                }
+            }
+            const invocationSelection = selectPendingProviderInvocation({
+                rows: pendingCandidates,
                 foregroundState,
                 deliveryTiming,
                 steerPipelineOpen,
-                readRuntimeActivity: () => {
-                    if (params.targetExecutionRunId !== null) return foregroundState === "ready" ? "idle" : "active";
-                    const projection = readSessionRuntimeActivityProjectionForPendingDrain(sessionBefore);
-                    if (projection === null) return "unknown";
-                    if (decideRuntimeIdleAdmission(projection).decision === "allow") return "idle";
-                    return projection.state === "active" ? "active" : "unknown";
-                },
+                explicitActionsOnly,
+                allowBackgroundSteering: ordinarySessionClaim,
+                readRuntimeActivity,
             });
             if ("deferredReason" in invocationSelection && invocationSelection.deferredReason !== "no_pending") {
                 return {
@@ -704,10 +819,10 @@ async function materializePendingTargetInTx(
             // Starting a turn is a new admission (owner ruling 2026-11-20, RU2 item 1): the turn
             // admitted before a withdrawal finishes, but the publisher's current Machine access
             // decides the next one. A rejoin above settles an already-claimed row and skips this.
-            const { accountId: publisherAccountId, machineId: publisherMachineId } = params.publisherAuthority;
-            if (!await hasCurrentSessionScopedMachineAccessInTx({ tx, accountId: publisherAccountId,
-                machineId: publisherMachineId, sessionId })) {
-                return await holdWithdrawnPublisherPendingInputInTx({ tx, authority: params.publisherAuthority,
+            if ('machineId' in publisherAuthority && !await hasCurrentSessionScopedMachineAccessInTx({
+                tx, accountId: publisherAuthority.accountId, machineId: publisherAuthority.machineId, sessionId,
+            })) {
+                return await holdWithdrawnPublisherPendingInputInTx({ tx, authority: publisherAuthority,
                     sessionId, targetExecutionRunId: params.targetExecutionRunId, noopDeliveryState });
             }
             if (!await isSessionInputTargetCurrentForPublisherInTx(tx, nextPending.inputAdmissionReceipt, params.publisherAuthority)) {
@@ -723,12 +838,8 @@ async function materializePendingTargetInTx(
                     pendingBlockedCount: sessionBefore.pendingBlockedCount, pendingVersion: sessionBefore.pendingVersion,
                     deferredReason: 'waiting_for_predecessor', deliveryState: noopDeliveryState } as const;
             }
-            const isActivityBlindAction = requestedAction.kind === "send_now"
-                || requestedAction.kind === "steer_now"
-                || (
-                    requestedAction.kind === "steer_if_active"
-                    && foregroundState === "active_steerable"
-                );
+            const isActivityBlindAction = requestedAction.kind !== 'recover_execution_run'
+                && resolvePendingPriorityInvocation(requestedAction.kind, foregroundState, false) !== null;
             const requiresRuntimeActivityRevision = params.targetExecutionRunId === null && deliveryTiming === "after_runtime_idle"
                 && !isActivityBlindAction;
             // The fenced Session row supplies the revision used by the idle decision.
@@ -738,7 +849,14 @@ async function materializePendingTargetInTx(
                 && params.expectedRuntimeActivityRevision !== undefined
                 && Number(sessionBefore.runtimeActivityRevision) !== params.expectedRuntimeActivityRevision
             ) return { ok: false, error: "forbidden" } as const;
-            const content = toSessionMessageContentFromPending(nextPending.content as PrismaJson.SessionPendingMessageContent);
+            const selectedBody = await tx.sessionPendingMessage.findUniqueOrThrow({
+                where: { sessionId_localId: { sessionId, localId } },
+                select: { content: true, ...('kind' in publisherAuthority ? { requesterBootstrap: true } : {}) },
+            });
+            const requester = 'kind' in publisherAuthority
+                ? readHomeCloudPendingRequester(selectedBody.requesterBootstrap) : undefined;
+            if ('kind' in publisherAuthority && !requester) return { ok: false, error: 'forbidden' } as const;
+            const content = toSessionMessageContentFromPending(selectedBody.content as PrismaJson.SessionPendingMessageContent);
             const messageRole = resolveSessionMessageRole({
                 content,
                 suppliedRole: nextPending.messageRole,
@@ -758,28 +876,24 @@ async function materializePendingTargetInTx(
                     where: { sessionId, localId },
                     select: { contentBytes: true, id: true, seq: true, sidechainId: true, content: true, messageRole: true },
                 }).then(row => decodeStoredSessionMessage(row));
-                if (existingTranscriptMessage) {
-                    const compatibility = compareSessionMessageContentAndRole({
-                        existing: existingTranscriptMessage,
-                        candidate: { content, messageRole },
+                const conflict = existingTranscriptMessage && readMaterializationTranscriptConflict(
+                    existingTranscriptMessage,
+                    { content, messageRole },
+                    params.targetExecutionRunId,
+                    params.expectedSidechainId,
+                );
+                if (conflict) {
+                    return await blockPendingClaimInTx({
+                        tx,
+                        committedFence,
+                        sessionId,
+                        row: nextPending,
+                        targetExecutionRunId: params.targetExecutionRunId,
+                        reason: conflict,
+                        sessionBefore,
+                        deliveryState: null,
+                        noopDeliveryState,
                     });
-                    if (
-                        params.targetExecutionRunId !== null
-                        && existingTranscriptMessage.sidechainId !== params.expectedSidechainId
-                    ) {
-                        return await blockPendingExecutionRunTargetMismatchInTx({
-                            tx,
-                            authority: params.publisherAuthority,
-                            sessionId,
-                            localId,
-                            targetExecutionRunId: params.targetExecutionRunId,
-                            deliveryState: null,
-                            noopDeliveryState,
-                        });
-                    }
-                    if (existingTranscriptMessage.sidechainId !== params.expectedSidechainId || compatibility.kind !== "match") {
-                        return { ok: false, error: "transcript-conflict" } as const;
-                    }
                 }
 
                 const deliveringFields = pendingDeliveryStatusToPersistence({ status: "delivering" });
@@ -829,7 +943,7 @@ async function materializePendingTargetInTx(
                         id: sessionId,
                         active: true,
                         archivedAt: null,
-                        lastActiveAt: params.publisherAuthority.committedFence,
+                        lastActiveAt: committedFence,
                         ...(requiresRuntimeActivityRevision
                             ? { runtimeActivityRevision: sessionBefore.runtimeActivityRevision }
                             : {}),
@@ -863,6 +977,8 @@ async function materializePendingTargetInTx(
                     ok: true,
                     didMaterialize: true,
                     didWriteMessage: false,
+                    ...(requester ? { [homeCloudPendingRequester]: requester } : {}),
+                    ...('kind' in publisherAuthority ? { [freshHomeCloudPendingClaim]: true as const } : {}),
                     message: {
                         id: existingTranscriptMessage?.id ?? null,
                         seq: existingTranscriptMessage?.seq ?? null,

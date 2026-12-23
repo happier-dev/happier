@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import type { TrackedSession } from '../types';
-import { createRequesterSessionAccountContextCustody } from './requesterSessionAccountContextCustody';
+import { createRequesterSessionAccountContextCustody, readScopedRequesterSessionCustody } from './requesterSessionAccountContextCustody';
+import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createRequesterSessionRuntimeContextResolver, type RequesterSessionRuntimeContext } from './requesterSessionCredentials';
 
 const attribution = { v: 1, serverId: 'home-a', accountId: 'requester', machineId: 'machine-a', installationId: 'installation-a' } as const;
@@ -44,5 +45,41 @@ describe('requester Session account custody', () => {
         installationId: 'installation-a', role: 'manage', encryptionMode: 'plain',
       },
     })).toBeNull();
+  });
+});
+
+describe('scoped Session requester custody', () => {
+  // The record executeSpawnSessionRequest keeps for a scoped start: the Home-signed requester, named by its Home id.
+  const signed = { serverId: 'home-identity', accountId: 'guest', machineId: 'machine-a', installationId: 'installation-a' };
+  const expected = { ...signed, serverId: 'home-a' };
+  const track = () => {
+    const tracked: TrackedSession = { trackingKey: mintSessionTrackingKey(), pid: process.pid, startedBy: 'daemon',
+      happySessionId: 'session-a', scopedSessionRequester: { attribution: signed, homeServerIdentityId: 'home-identity' } };
+    return { tracked, trackedSessions: new Map([[tracked.trackingKey, tracked]]) };
+  };
+  const read = (trackedSessions: ReturnType<typeof track>['trackedSessions'], overrides: Partial<{ sessionId: string; attribution: typeof expected }> = {}) =>
+    readScopedRequesterSessionCustody({ trackedSessions, sessionId: 'session-a', serverId: 'home-a',
+      serverHttpBaseUrl: 'https://home.test', attribution: expected, isCurrent: async () => true, ...overrides });
+
+  it("names only the signed requester's exact Session and holds no sign-in", async () => {
+    const { trackedSessions } = track();
+    const custody = read(trackedSessions);
+    expect(custody).toMatchObject({ attribution: expected, homeServerIdentityId: 'home-identity' });
+    expect(custody).not.toHaveProperty('credentials');
+    expect(custody?.getBoundSessionId()).toBe('session-a');
+    expect(await custody?.isCurrent()).toBe(true);
+    expect(read(trackedSessions, { attribution: { ...expected, accountId: 'someone-else' } })).toBeNull();
+    expect(read(trackedSessions, { attribution: { ...expected, installationId: 'installation-b' } })).toBeNull();
+    expect(read(trackedSessions, { sessionId: 'session-b' })).toBeNull();
+  });
+
+  it('ends with the tracked Session and never stands in for a retained sign-in', async () => {
+    const { tracked, trackedSessions } = track();
+    const custody = read(trackedSessions);
+    trackedSessions.delete(tracked.trackingKey);
+    expect(await custody?.isCurrent()).toBe(false);
+    const withRuntime = track();
+    withRuntime.tracked.requesterSessionRuntimeContext = {} as RequesterSessionRuntimeContext;
+    expect(read(withRuntime.trackedSessions)).toBeNull();
   });
 });

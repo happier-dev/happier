@@ -16,12 +16,12 @@ import { ApprovalRequestV2Schema, HistoricalPublishApprovalRequestV2Schema, Stor
 import { RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { createApprovalAutomaticChecksV1 } from '../actions/executor/automaticApprovalContinuation.js';
 import { projectSettledApprovalExecution } from '../actions/executor/approvalResults.js';
-import { decideApprovalRequestTransition, isApprovalResultRouteUnavailableV1, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from './approvalRequestTransition.js';
+import { decideApprovalRequestTransition, isApprovalResultRouteUnavailableV1, reopenRefusedApprovalRequestV2, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from './approvalRequestTransition.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { PileApplyResultV1Schema } from '../storage/storageV1.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../actions/externalActionExecutionAuthorization.js';
 import { deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1 } from '../workspaces/workspaceSyncAdmissionV1.js';
-import { SECRET_REQUEST_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { SESSION_TOOLS_CALL_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1 } from '../actions/actionIds.js';
 
 describe('approval result delivery route availability', () => {
   it.each([
@@ -35,6 +35,31 @@ describe('approval result delivery route availability', () => {
     [undefined, false],
   ] as const)('classifies %s as replayable=%s', (code, expected) => {
     expect(isApprovalResultRouteUnavailableV1(code)).toBe(expected);
+  });
+
+  it.each([
+    ['rejected', true], ['outcomeUnknown', true], ['held', false], ['accepted', false], ['alreadyAccepted', false],
+  ] as const)('lets a later receipt replace a %s one: %s, and never the recorded run', (status, replaceable) => {
+    const localId = 'approval-result:artifact';
+    const delivery = status === 'rejected' ? { status, code: 'session_input_target_unavailable' }
+      : status === 'outcomeUnknown' ? { status, localId, code: 'session_input_settlement_outcome_unknown' }
+        : status === 'held' ? { status, localId, code: 'session_input_target_unavailable' } : { status, localId };
+    const existing = ApprovalRequestV2Schema.parse({
+      v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 2,
+      createdBy: { surface: 'mcp', sessionId: 's1' }, requestedSurface: 'mcp',
+      approval: { flow: 'deferred', result: 'optional' },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'mcp', sessionId: 's1',
+        caller: { kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 },
+        serverId: 'home', serverIdentityId: 'srv_home', accountId: 'account-a',
+        actionId: 'session.status.set_reason', requestId: 'request' },
+      actionId: 'session.status.set_reason', actionArgs: null, summary: 'Set status',
+      decision: { kind: 'approve', decidedAtMs: 1, authority: 'present_user' },
+      execution: { executedAtMs: 2, ok: true, result: { ok: true } }, delivery,
+    });
+    const next = { ...existing, delivery: { status: 'accepted' as const, localId: `${localId}:next` } };
+    expect(decideApprovalRequestTransition(existing, next).ok).toBe(replaceable);
+    expect(decideApprovalRequestTransition(existing, { ...next,
+      execution: { executedAtMs: 3, ok: true, result: { ok: true } } }).ok).toBe(false);
   });
 });
 
@@ -58,6 +83,18 @@ describe('admitted workspace link read-back settlement', () => {
       .toMatchObject({ ok: false, errorCode: 'subject_mismatch' });
     expect(decideApprovalRequestTransition(next, { ...next, status: 'outcome_unknown' }))
       .toMatchObject({ ok: false, errorCode: 'invalid_transition' });
+  });
+});
+
+describe('MCP tool review settlement', () => {
+  it('keeps the approved source and tool without retaining tool arguments', () => {
+    const base = openRequest();
+    const request = ApprovalRequestV2Schema.parse({ ...base,
+      actionId: SESSION_TOOLS_CALL_ACTION_ID_V1,
+      actionArgs: { source: 'fixture', tool: 'echo', args: { text: 'private-tool-input' } },
+      executionOriginV1: { ...base.executionOriginV1, actionId: SESSION_TOOLS_CALL_ACTION_ID_V1 },
+    });
+    expect(settleApprovalRequestReplayInputs(request).actionArgs).toEqual({ source: 'fixture', tool: 'echo' });
   });
 });
 
@@ -185,6 +222,43 @@ describe('Environment binding person selection approval transition', () => {
     expect(decideApprovalRequestTransition(approved, { ...approved, status: 'executing', updatedAtMs: 3,
       decision: { ...approved.decision!, narrowedInput: { ...chosen, expectedRevision: 8 } } }))
       .toMatchObject({ ok: false, errorCode: 'subject_mismatch' });
+  });
+});
+
+describe('withdrawing a refused approval', () => {
+  const decision = { kind: 'approve', authority: 'present_user', decidedAtMs: 2 } as const;
+  const check = { automationId: 'check', triggerId: 'trigger', triggerRevision: 1, workflowId: 'workflow', workflowRevision: 1,
+    ownerAccountId: 'alice', actionIds: ['session.stop'], phase: 'before', mode: 'wait' } as const;
+  const run = { automationId: 'check', triggerId: 'trigger', runId: 'run' };
+  const claimed = (patch: Readonly<Record<string, unknown>> = {}) => ApprovalRequestV2Schema.parse({ v: 2, status: 'executing',
+    createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'cli' }, requestedSurface: 'cli', summary: 'Remove access',
+    actionId: 'machines.access.leave', actionArgs: { serverId: 'home', machineId: 'machine' },
+    approval: { flow: 'deferred', result: 'required' }, decision,
+    executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' }, serverId: 'home',
+      serverIdentityId: 'srv_home', accountId: 'alice', actionId: 'machines.access.leave', requestId: 'request' }, ...patch });
+
+  it('needs a new decision, and accepts nothing but that exact request', () => {
+    const existing = claimed({ automaticChecks: { phase: 'passed', humanApprovalRequired: true, humanDecision: decision,
+      selectionStatus: 'ready', subjects: [], selected: [check], consents: [], notices: [], runs: [run],
+      results: [{ ...run, outcome: 'passed' }] } });
+    const open = ApprovalRequestV2Schema.parse(reopenRefusedApprovalRequestV2(existing));
+    expect(open).toMatchObject({ status: 'open', actionArgs: existing.actionArgs,
+      automaticChecks: { phase: 'consent', selected: [check], runs: [], results: [] } });
+    expect(open.decision).toBeUndefined();
+    expect(open.automaticChecks?.humanDecision).toBeUndefined();
+    const options = { expectedStatus: 'executing' } as const;
+    expect(decideApprovalRequestTransition(existing, open, options)).toEqual({ ok: true, changed: true });
+    expect(decideApprovalRequestTransition(existing, open)).toMatchObject({ ok: false });
+    for (const changed of [{ ...open, actionArgs: { serverId: 'home', machineId: 'other' } }, { ...open, updatedAtMs: 1 },
+      { ...open, automaticChecks: { ...open.automaticChecks!, selected: [] } }]) {
+      expect(decideApprovalRequestTransition(existing, changed, options)).toMatchObject({ ok: false });
+    }
+  });
+
+  it('never reopens a finished request or a one-time live caller', () => {
+    expect(reopenRefusedApprovalRequestV2(claimed({ status: 'failed', execution: { executedAtMs: 2, ok: false,
+      effectAttempted: false, errorCode: 'present_user_required', error: 'present_user_required' } }))).toBeNull();
+    expect(reopenRefusedApprovalRequestV2(claimed({ approval: { flow: 'blocking', result: 'required' } }))).toBeNull();
   });
 });
 

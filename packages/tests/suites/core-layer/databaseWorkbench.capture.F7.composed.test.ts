@@ -1,3 +1,4 @@
+// @happier-test-preparation host-native
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once, type EventEmitter } from 'node:events';
@@ -816,4 +817,4 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       finally { if (image && imageBuilt) await execute('docker', ['image', 'rm', image], dockerOptions); }
     }
   }
-}, 0);
+});

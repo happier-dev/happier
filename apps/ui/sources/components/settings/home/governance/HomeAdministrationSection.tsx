@@ -13,6 +13,7 @@ import { HomeCredentialUnreadableCard } from '@/components/sessions/access/Unbou
 import { useHomeAdministration } from '@/hooks/home/useHomeAdministration';
 import { refreshHomeGovernanceSnapshot } from '@/sync/engine/home/governance/homeGovernanceEngine';
 import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
@@ -27,9 +28,10 @@ import { isApprovalRequestV2InFlightStatus } from '@happier-dev/protocol/approva
  * content instead, with an explanation attached. The page header stays above it.
  */
 const HomeAdministrationStateCard = React.memo(function HomeAdministrationStateCard(props: Readonly<{
-    kind: 'loading' | 'unavailable' | 'error';
+    kind: 'loading' | 'unavailable' | 'denied' | 'error';
     title: string;
     body?: string;
+    diagnosticCode?: string | null;
     action?: Readonly<{ label: string; onPress: () => void }>;
     testID: string;
 }>) {
@@ -39,6 +41,7 @@ const HomeAdministrationStateCard = React.memo(function HomeAdministrationStateC
             kind={props.kind}
             title={props.title}
             reason={props.body}
+            diagnosticCode={props.diagnosticCode}
             action={props.action}
             accessibilitySemantics={props.kind === 'loading' ? 'status' : 'alert'}
         />
@@ -257,7 +260,7 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
         const unsupported = state.error.kind === 'unsupported';
         return conditionPage(
             <HomeAdministrationStateCard
-                kind={denied || unsupported ? 'unavailable' : 'error'}
+                kind={denied ? 'denied' : unsupported ? 'unavailable' : 'error'}
                 title={denied ? t('homeGovernance.forbiddenTitle') : t('homeGovernance.unavailableTitle')}
                 body={denied
                     ? props.forbiddenBody ?? t('homeGovernance.forbiddenBody')
@@ -265,6 +268,7 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
                         ? t('homeGovernance.unsupportedBody')
                         : t('homeGovernance.unavailableBody')}
                 action={state.retryable ? { label: t('homeGovernance.retry'), onPress: retry } : undefined}
+                diagnosticCode={isDemoUnavailable(state.error.code) ? state.error.code : undefined}
                 testID="home-admin-unavailable"
             />,
         );

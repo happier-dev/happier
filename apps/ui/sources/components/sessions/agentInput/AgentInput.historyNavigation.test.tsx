@@ -583,7 +583,7 @@ describe('AgentInput (history navigation)', () => {
     await vi.waitFor(() => expect(mocks.onChangeText).toHaveBeenCalledWith(''));
 
     expect(abortController.signal.aborted).toBe(true);
-    expect(controller.open).toHaveBeenCalledWith(action);
+    expect(controller.open.mock.calls.map(([opened]) => opened)).toEqual([action]);
     expect(Modal.show).not.toHaveBeenCalled();
     expect(Modal.alert).not.toHaveBeenCalled();
     expect(mocks.onSend).not.toHaveBeenCalled();

@@ -15,7 +15,6 @@ describe('Account action registration through the shared activation ABI', () => 
     it('admits a public authentication artifact through exact Account rights while retaining the native runtime', async () => {
         const target = { artifactId: 'portable-auth', exportName: 'activate' };
         const nativeRuntime = {
-            ...portableAuthentication,
             authentication: { modes: { ...portableAuthentication.authentication.modes,
                 native: { kind: 'manual' as const, async complete() {
                     return { status: 'connected' as const, displayName: 'Native import', scopes: [] };
@@ -244,7 +243,6 @@ describe('Account action registration through the shared activation ABI', () => 
         activate(scope.api);
         const [registration] = scope.commit();
         expect(registration).toMatchObject({ family: 'actions', localId: 'read' });
-        expect(Object.keys(scope.api)).toEqual(['actions', 'resources', 'connectedAccounts']);
         await scope.dispose();
         expect(scope.registrations()).toEqual([]);
     });

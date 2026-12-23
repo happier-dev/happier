@@ -4,6 +4,7 @@ import { KeyChallengeV2IssueResponseSchema, type KeyChallengeProofSuite, type Ke
 import { encodeBase64 } from '@/encryption/base64';
 import type { ServerFetch } from '@/sync/http/client';
 import { authChallengeProofV3 } from './challenge';
+import { discoverAccountProofSuite } from './discoverAccountProofSuite';
 import { confirmAlternateIssuedHomeAddress } from './homeAddressTrust';
 
 export async function finalizeKeyedExternalOAuth(input: Readonly<{
@@ -50,12 +51,17 @@ export async function finalizeKeyedExternalOAuth(input: Readonly<{
         };
         return await post(`/v1/auth/external/${encodeURIComponent(input.providerId)}/finalize`, payload);
     };
-    const result = await redeem(input.bootstrapping ? 'ed25519' : 'ml-dsa-65');
-    if (!input.bootstrapping && result.status === 400) {
-        const failure: unknown = await result.clone().json().catch(() => null);
-        if (typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'invalid-signature') {
-            return await redeem('ed25519');
-        }
-    }
+    if (input.bootstrapping) return await redeem('ed25519');
+    const { result } = await discoverAccountProofSuite({
+        redeem,
+        isProofRefusal: async (answer) => {
+            if (answer.status !== 400) return false;
+            const failure: unknown = await answer.clone().json().catch(() => null);
+            return typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'invalid-signature';
+        },
+        // Usually the key was saved before this sign-in left for the provider. A new key also counts as saved after the
+        // username question; that is harmless, because the third proof cannot create anything on this route.
+        knownAccountKey: true,
+    });
     return result;
 }

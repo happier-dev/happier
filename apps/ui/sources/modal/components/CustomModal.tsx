@@ -17,6 +17,7 @@ import { Popover } from '@/components/ui/popover/Popover';
 import { POPOVER_PREFERRED_ROOM_PX } from '@/components/ui/popover/popoverPreferredRoom';
 import type { PopoverAnchor } from '@/components/ui/popover/_types';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { areChromeConfigsEqual, mergeChromeConfig, resolveCustomModalPresentation } from './customModalChrome';
 import { ModalCommands } from './ModalCommands';
@@ -57,6 +58,11 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
     const deviceType = useDeviceType();
     const presentation = resolveCustomModalPresentation(effectiveChrome, deviceType, config.phonePresentation);
     const chrome = presentation.card;
+    const stepBack = chrome?.back;
+    const goBack = useEventCallback(() => {
+        if (!stepBack?.disabled) stepBack?.onPress();
+    });
+    const onBack = stepBack ? goBack : undefined;
     const insets = useChromeSafeAreaInsets();
     const accessibilityLabel = config.accessibilityLabel
         ?? (typeof effectiveChrome?.title === 'string' ? effectiveChrome.title : undefined);
@@ -208,13 +214,14 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
         return <RetainedModalFrame frame={frame}>{retainedFrame => {
             if (presentation.anchor) {
                 return <AnchoredModalCard anchor={presentation.anchor} visible={visible && !suspended} onExited={suspended ? undefined : onExited} accessibilityLabel={accessibilityLabel} zIndexBase={zIndexBase ?? MODAL_Z_INDEX}
-                    dimensions={chrome?.dimensions} picker={presentation.card?.anchorRole === 'picker'} focusReturnRef={config.focusReturnRef} onRequestClose={sharedDismiss} frame={retainedFrame} />;
+                    dimensions={chrome?.dimensions} picker={presentation.card?.anchorRole === 'picker'} focusReturnRef={config.focusReturnRef} onRequestClose={sharedDismiss} onBack={onBack} frame={retainedFrame} />;
             }
             return (
                 <BaseModal
                     visible={visible}
                     onExited={onExited}
                     onClose={sharedDismiss}
+                    onBack={onBack}
                     accessibilityLabel={accessibilityLabel}
                     testID={effectiveChrome?.kind === 'stage' ? effectiveChrome.testID : undefined}
                     focusReturnRef={config.focusReturnRef}
@@ -268,6 +275,7 @@ function AnchoredModalCard(props: Readonly<{
     picker: boolean;
     focusReturnRef: CustomModalConfig['focusReturnRef'];
     onRequestClose: () => void;
+    onBack?: () => void;
     /** Its place in the dialog stack: a card opened from inside another dialog lays out above that dialog. */
     zIndexBase: number;
     frame: (style: React.ComponentProps<typeof ModalCardFrame>['style'], closeButton: boolean) => React.ReactElement;
@@ -294,6 +302,7 @@ function AnchoredModalCard(props: Readonly<{
         // host: there its layer is the dialog stack's, so a card opened from inside another dialog stacks above it.
         portal={{ web: { target: 'body' }, native: true, matchAnchorWidth: false, anchorAlign: 'auto' }}
         onRequestClose={props.onRequestClose}
+        onBack={props.onBack}
         onExited={props.onExited}
     >
         {({ maxHeight, maxWidth }) => (

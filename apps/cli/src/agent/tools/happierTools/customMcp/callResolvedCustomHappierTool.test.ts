@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import type { Transport } from "@modelcontextprotocol/server";
 
 const connectMock = vi.fn();
 const callToolMock = vi.fn();
@@ -10,7 +10,7 @@ const closeMock = vi.fn();
 
 // The external SDK request boundary captures timeout options; transport and OS
 // process supervision remain real, including physical close on cleanup.
-vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
+vi.mock('@modelcontextprotocol/client', () => ({
   Client: class MockClient {
     transport?: Transport;
     async connect(transport: Transport) {

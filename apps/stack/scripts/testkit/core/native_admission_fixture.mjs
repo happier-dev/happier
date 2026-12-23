@@ -8,6 +8,7 @@ import { after } from 'node:test';
 import { writeFakeBin } from './fake_bin_harness.mjs';
 import { createTempFixture } from './temp_fixture.mjs';
 import { withDependencyRefresh } from '../../utils/proc/dependency_refresh.mjs';
+import { HOST_MEMORY_EMERGENCY_KIB } from '../../utils/proc/admission_memory.mjs';
 
 const sourceRoot = resolve(import.meta.dirname, '../../../../..');
 
@@ -69,6 +70,19 @@ printf 'compiled session holder' > "$CARGO_TARGET_DIR/$target/release/happier-se
   };
 }
 
+// Restrict only the scratch census of a simulated Linux worker. Its process
+// identities and group membership still come from the real kernel.
+export function processCensusEnv(root, pids, env = process.env) {
+  if (process.platform !== 'linux') return { ...env };
+  writeFakeBin({ root, name: 'ps', content: `#!/bin/sh
+if [ "$*" = '-eo pid=,pgid=,stat=,uid=' ]; then
+  exec /bin/ps -p ${pids.join(',')} -o pid=,pgid=,stat=,uid=
+fi
+exec /bin/ps "$@"
+` });
+  return { ...env, PATH: `${join(root, 'bin')}:${env.PATH}` };
+}
+
 /** A simulated physical worker cannot inherit the runner's custody or CPU budget.
  * Layer intentional fixture worker settings onto the returned environment.
  */
@@ -96,7 +110,7 @@ export function buildNativeAdmissionFixtureEnv(env = process.env) {
 /** Remap only the fixed OS-state filesystem boundary, never a production flag.
  * Real admission, kernel identity, locking and class policy remain unchanged.
  */
-export async function installNativeAdmissionFixture({ root, admissionRoot = null, observedPidsPath = null, processMemoryKiBPath = null, prepareDependencies = false, totalCpuCores,
+export async function installNativeAdmissionFixture({ root, admissionRoot = null, observedPidsPath = null, processMemoryKiBPath = null, prepareDependencies = false, totalCpuCores, hostLoad,
   launcherSourcePath = process.env.HAPPIER_TEST_NATIVE_ADMISSION_LAUNCHER || join(sourceRoot, 'apps/stack/bin/hstack-exec'),
   admissionStateSourcePath = process.env.HAPPIER_TEST_NATIVE_ADMISSION_STATE || join(sourceRoot, 'apps/stack/scripts/utils/proc/native_host_admission_state.sh'),
   admissionBrokerSourcePath = process.env.HAPPIER_TEST_NATIVE_ADMISSION_BROKER || join(sourceRoot, 'apps/stack/scripts/utils/proc/admission_broker.mjs'),
@@ -172,6 +186,7 @@ esac
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/proc/released_spawn.mjs'), join(proc, 'released_spawn.mjs')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs'), join(targets, 'controller_coalescing.mjs')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/execution_provenance.mjs'), join(targets, 'execution_provenance.mjs')),
+    copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/exact_test_start.mjs'), join(targets, 'exact_test_start.mjs')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/native_dispatch_recovery.sh'), join(targets, 'native_dispatch_recovery.sh')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/native_sync_readiness.sh'), join(targets, 'native_sync_readiness.sh')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh'), join(targets, 'remote_execution_custody.sh')),
@@ -250,27 +265,27 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     }
     return processes;
   };
-  const readMemory = ({ waitingResidentMemoryKiB = 0 } = {}) => {
+  const readMemory = () => {
     if (existsSync(${JSON.stringify(memoryOverridePath)})) {
       const memory = JSON.parse(readFileSync(${JSON.stringify(memoryOverridePath)}, 'utf8'));
       return { hostAvailableMemoryKiB: memory.availableMemoryKiB, hostTotalMemoryKiB: memory.totalMemoryKiB,
-        ...memory, availableMemoryKiB: Math.min(memory.totalMemoryKiB, memory.availableMemoryKiB + waitingResidentMemoryKiB) };
+        ...memory };
     }
     const values = execFileSync('awk', ['/MemAvailable:/ {available=$2} /MemTotal:/ {total=$2} END {print available, total}', '/proc/meminfo'], { encoding: 'utf8' }).trim().split(/\\s+/u).map(Number);
     return { hostAvailableMemoryKiB: values[0], hostTotalMemoryKiB: values[1],
-      availableMemoryKiB: Math.min(values[1], values[0] + waitingResidentMemoryKiB), totalMemoryKiB: values[1] };
+      availableMemoryKiB: values[0], totalMemoryKiB: values[1] };
   };
   const broker = createAdmissionBroker({ root: ${JSON.stringify(admissionRoot)}, oldLockPath: ${JSON.stringify(join(admissionRoot, 'old-admission.lock'))},
     readCpuCapacity: ${totalCpuCores === undefined ? 'undefined' : '() => ' + JSON.stringify(totalCpuCores)},
+    readHostLoad: ${hostLoad === undefined ? 'undefined' : '() => ' + JSON.stringify(hostLoad)},
+    // This simulated worker has no dedicated job scopes. Do not charge
+    // unrelated CPU activity from the controller's enclosing cgroup.
+    readAdmittedCpuCores: () => 0,
     readSlotWorkingSetKiB: readProcessJobScopeWorkingSetKiB, readSlotCpuUsageUsec: readProcessJobScopeCpuUsageUsec,
     readSlotMemoryPeakBytes: readProcessJobScopeMemoryPeakBytes,
-    sampleResources: ({ slots, waiters }) => {
+    sampleResources: ({ slots }) => {
     appendFileSync(${JSON.stringify(resourceSamplesPath)}, 'sample\\n');
-    // Both OS readers must see the same simulated processes, never the runner's waiter pages.
-    let snapshot;
-    const processes = () => snapshot ??= readProcesses();
-    return readAdmissionMemorySample({ slots, waiters, readProcesses: processes, readMemory,
-      readWaitingResidentKiB: pid => processes().get(pid)?.pssKiB });
+    return readAdmissionMemorySample({ slots, readProcesses, readMemory });
   }, readHostMemory: readMemory });
   if (await serveAdmissionBroker(broker)) {
     // One fixture broker watches its owned root lifetime; teardown must not
@@ -290,13 +305,17 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     await copyFile(join(sourceRoot, homeModule), join(checkout, homeModule));
     await copyFile(admissionClientSourcePath, join(proc, 'admission_client.mjs'));
     await copyFile(join(dirname(admissionClientSourcePath), 'admission_socket.mjs'), join(proc, 'admission_socket.mjs'));
+    const revisionDisk = '../../build/source_revision_install_disk.mjs';
+    await mkdir(dirname(join(proc, revisionDisk)), { recursive: true });
+    const revisionOwner = pathToFileURL(join(dirname(admissionClientSourcePath), revisionDisk)).href;
+    await writeFile(join(proc, revisionDisk), `export * from ${JSON.stringify(revisionOwner)};\n`);
     // The fixture worker has no dedicated physical scope. Keep the runner's
     // working set and CPU usage out of its broker history.
     const admissionMemory = pathToFileURL(join(sourceRoot, 'apps/stack/scripts/utils/proc/admission_memory.mjs')).href;
     await writeFile(join(proc, 'admission_memory.mjs'), [
       `import { existsSync, readFileSync } from 'node:fs';`,
       `import { readLinuxHostAvailableMemoryKiB as readHost } from ${JSON.stringify(admissionMemory)};`,
-      `export { isInAdmissionJobsSlice, readLinuxFullPressureAvg10 } from ${JSON.stringify(admissionMemory)};`,
+      `export { HOST_MEMORY_EMERGENCY_KIB, isInAdmissionJobsSlice, readLinuxFullPressureAvg10 } from ${JSON.stringify(admissionMemory)};`,
       `export function readLinuxHostAvailableMemoryKiB() {`,
       `  const fixturePath = ${JSON.stringify(memoryOverridePath)};`,
       `  if (!existsSync(fixturePath)) return readHost();`,
@@ -335,13 +354,22 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   process.exitCode = await runRemoteCommandPolicyCli();
 }
 `);
-  const workspaceAdmissionWorker = pathToFileURL(join(sourceRoot, 'apps/stack/scripts/utils/proc/workspace_build_admission.mjs')).href;
-  await writeFile(join(proc, 'workspace_build_admission.mjs'), `export * from ${JSON.stringify(workspaceAdmissionWorker)};
-import { execFileSync } from 'node:child_process';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { runWorkspaceBuildAdmissionWorker, runWorkspaceBuildAdmission as runOwner } from ${JSON.stringify(workspaceAdmissionWorker)};
-export async function runWorkspaceBuildAdmission(options) { return await runOwner({ ...options, launcherPath: ${JSON.stringify(launcher)} }); }
+  // Keep the genuine adapter beside the private admission client. Forward its
+  // other owners the same way as the fixture's process and dependency modules.
+  for (const path of [
+    'apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs',
+    'apps/stack/scripts/utils/process/resolveCommandInvocation.mjs',
+    'packages/cli-common/workspaceBundleLock.mjs',
+    'packages/cli-common/workspaceLockLease.mjs',
+    'scripts/workspaces/resolveTypeScriptCliInvocation.mjs',
+  ]) {
+    const target = join(checkout, path);
+    await mkdir(dirname(target), { recursive: true });
+    const owner = pathToFileURL(join(sourceRoot, path)).href;
+    await writeFile(target, `export * from ${JSON.stringify(owner)};\n`);
+  }
+  const workspaceAdmissionSource = await readFile(join(sourceRoot, 'apps/stack/scripts/utils/proc/workspace_build_admission.mjs'), 'utf8');
+  await writeFile(join(proc, 'workspace_build_admission.mjs'), `import { execFileSync } from 'node:child_process';
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   // A simulated Darwin shell and its real Node worker share one OS boundary.
   // Keep standalone policy real; Linux admission and imported adapters retain
@@ -350,9 +378,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     && execFileSync('uname', ['-s'], { encoding: 'utf8' }).trim() === 'Darwin') {
     Object.defineProperty(process, 'platform', { value: 'darwin' });
   }
-  await runWorkspaceBuildAdmissionWorker(process.argv.slice(2));
 }
-`);
+${workspaceAdmissionSource}`);
   const diskObserver = pathToFileURL(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs')).href;
   await writeFile(join(targets, 'worker_disk_budget.mjs'), `import { runWorkerDiskBudgetCommand } from ${JSON.stringify(diskObserver)}; await runWorkerDiskBudgetCommand();\n`);
   if (prepareDependencies) {
@@ -401,8 +428,8 @@ export async function holdNativeAdmissionFixtureMemory(t, native, { totalKiB, av
   // observation file substitutes only OS memory, never broker admission state.
   await writeFile(native.memoryOverridePath, JSON.stringify({ availableMemoryKiB: totalKiB, totalMemoryKiB: totalKiB }));
   const client = pathToFileURL(native.admissionClientPath).href;
-  // The broker keeps 10% of the host free, so a whole-host floor is never admitted.
-  const floorKiB = Math.max(1, Math.min(totalKiB - availableKiB, Math.floor(totalKiB * 0.9)));
+  // Only the grant must fit. The observed pages can still put the host under pressure.
+  const floorKiB = Math.max(1, Math.min(totalKiB - availableKiB, totalKiB - HOST_MEMORY_EMERGENCY_KIB));
   const program = `import { runAdmissionCommand } from ${JSON.stringify(client)};
 process.exitCode = await runAdmissionCommand({ root: ${JSON.stringify(native.admissionRoot)},
   className: 'native-source-test', floorKiB: ${floorKiB}, machine: 'fixture',

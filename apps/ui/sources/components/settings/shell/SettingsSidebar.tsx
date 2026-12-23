@@ -85,7 +85,6 @@ export const SettingsSidebar = React.memo(function SettingsSidebar() {
     const styles = stylesheet;
     const resolved = useResolvedSettingsPageNavigation();
     const search = useSettingsSearch({ clearOnOpen: true, tag: 'SettingsSidebar.search' });
-    const scrollFades = useScrollEdgeFades({ enabledEdges: { top: true, bottom: true } });
 
     const parents = React.useMemo(() => buildParentMap(resolved.tree), [resolved.tree]);
 
@@ -265,12 +264,10 @@ export const SettingsSidebar = React.memo(function SettingsSidebar() {
                     onChangeText: search.setQuery,
                 }}
                 scrollContent={(
-                    // The rail scrolls, so it fades into the plane's colour at whichever end still has
-                    // content behind it. No caret: centred over a row of a navigation list it read as that
-                    // row's second disclosure ("Prompts & Skills ⌄ ›", fidelity 2026-10-11).
-                    <View style={styles.listHost}>
-                        {search.active ? (
-                            // The results list is its own recycler scroller: only rows in view mount.
+                    <SettingsSidebarScrollContent
+                        rail={rail}
+                        fadeColor={appShellColumnPlaneColor(theme.colors)}
+                        searchResults={search.active ? (
                             <SettingsQueryResults
                                 presentation="rail"
                                 query={search.normalizedQuery}
@@ -278,28 +275,38 @@ export const SettingsSidebar = React.memo(function SettingsSidebar() {
                                 emptyTestID="settings-sidebar.searchEmpty"
                                 onOpen={search.openRoute}
                             />
-                        ) : (
-                            <ItemList presentation="grouped"
-                                style={styles.listSurface}
-                                onLayout={scrollFades.onViewportLayout}
-                                onContentSizeChange={scrollFades.onContentSizeChange}
-                                onScroll={scrollFades.onScroll}
-                                onMomentumScrollEnd={scrollFades.onMomentumScrollEnd}
-                                scrollEventThrottle={16}
-                            >
-                                {rail}
-                            </ItemList>
-                        )}
-
-                        {search.active ? null : <ScrollEdgeFades
-                            color={appShellColumnPlaneColor(theme.colors)}
-                            size={18}
-                            edges={scrollFades.visibility}
-                        />}
-                    </View>
+                        ) : null}
+                    />
                 )}
             />
         </View>
         </HappierThemeSurfaceScope>
     );
 });
+
+function SettingsSidebarScrollContent(props: Readonly<{
+    rail: React.ReactNode;
+    fadeColor: string;
+    searchResults: React.ReactElement | null;
+}>) {
+    const scrollFades = useScrollEdgeFades({ enabledEdges: { top: true, bottom: true } });
+    return (
+        <View style={stylesheet.listHost}>
+            {props.searchResults ?? (
+                <ItemList presentation="grouped"
+                    style={stylesheet.listSurface}
+                    onLayout={scrollFades.onViewportLayout}
+                    onContentSizeChange={scrollFades.onContentSizeChange}
+                    onScroll={scrollFades.onScroll}
+                    onMomentumScrollEnd={scrollFades.onMomentumScrollEnd}
+                    scrollEventThrottle={16}
+                >
+                    {props.rail}
+                </ItemList>
+            )}
+            {props.searchResults === null ? (
+                <ScrollEdgeFades color={props.fadeColor} size={18} edges={scrollFades.visibility} />
+            ) : null}
+        </View>
+    );
+}

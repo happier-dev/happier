@@ -121,17 +121,14 @@ export function resolveWorkspaceBuildAdmissionInvocation({ command, args = [], l
 export async function runWorkspaceBuildAdmission({ command, args = [], locks = [], cwd = process.cwd(),
   repoDir = sourceRoot, launcherPath = resolve(repoDir, 'apps/stack/bin/hstack-exec'), env = process.env,
   signal, admissionClass = 'package-dist', admissionRequired = true, devStartup = false,
-  inheritedAdmission = false, waitForAdmission,
+  inheritedAdmission = false, waitForAdmission, disk,
   stdio = 'inherit', onStdout, onStderr, captureStdout = true, captureStderr = true, stderrTail = false }) {
   // A worker whose result file is its outcome can still end before writing it
   // (an admission refusal, a crash, a signal). Its cause is on stderr: keep
   // streaming it to this process and retain a bounded tail for the error.
   const tailsStderr = stderrTail && (stdio === 'inherit' || (Array.isArray(stdio) && stdio[2] === 'inherit'));
   if (tailsStderr) stdio = Array.isArray(stdio) ? [stdio[0], stdio[1], 'pipe'] : ['inherit', 'inherit', 'pipe'];
-  const invocation = resolveWorkspaceBuildAdmissionInvocation({ command, args, locks, repoDir,
-    launcherPath, env, admissionClass, admissionRequired, devStartup, inheritedAdmission, waitForAdmission });
-  if (isWorkspaceBuildStartup({ env, devStartup })) env = { ...env, HAPPIER_HSTACK_DISPATCH_CONTROL: '1' };
-  return await new Promise(resolveResult => {
+  const launch = (invocation, env, signal) => new Promise(resolveResult => {
     const child = spawnForegroundCommand(invocation.command, invocation.args, {
       cwd, env, signal, stdio, ownedProcessGroup: true,
     });
@@ -163,6 +160,16 @@ export async function runWorkspaceBuildAdmission({ command, args = [], locks = [
         ...(tailsStderr ? { stderrTail: tail, stderrTailTruncated: tailTruncated } : {}), ...(error ? { error } : {}) });
     });
   });
+  if (disk) {
+    const { runHostAdmittedTask } = await import('./admission_client.mjs');
+    return await runHostAdmittedTask({ className: admissionClass, locks, repoDir, env, signal, ...disk },
+      (env, signal) => launch({ command, args }, isWorkspaceBuildStartup({ env, devStartup })
+        ? { ...env, HAPPIER_WORKSPACE_BUILD_STARTUP: '1' } : env, signal));
+  }
+  const invocation = resolveWorkspaceBuildAdmissionInvocation({ command, args, locks, repoDir,
+    launcherPath, env, admissionClass, admissionRequired, devStartup, inheritedAdmission, waitForAdmission });
+  if (isWorkspaceBuildStartup({ env, devStartup })) env = { ...env, HAPPIER_HSTACK_DISPATCH_CONTROL: '1' };
+  return await launch(invocation, env, signal);
 }
 
 /** The error for an admitted worker that ended without its result: its exit and its stderr tail. */
@@ -238,10 +245,13 @@ export function createWorkspaceBuildResourceObservation({ locks = [], env = proc
   // when a crashed holder leaves every byte untouched.
   const readState = ({ skipPriorityWhileHeld = false } = {}) => {
     const publications = publicationGroups.map(paths => paths.map(path => observeWorkspaceBundleLock(path)));
-    const publicationBlocked = publications.some(group => group.every(publication => publication.active));
+    const heldPublications = publications.filter(group => group.every(publication => publication.active));
+    const publicationBlocked = heldPublications.length > 0;
+    const publicationOwnerPids = [...new Set(heldPublications.flatMap(group =>
+      group.flatMap(publication => publication.localOwnerPid === null ? [] : [publication.localOwnerPid])))];
     // Priority can only affect the next owner after a publication becomes available.
     if (skipPriorityWhileHeld && publicationBlocked) {
-      return { publicationBlocked, snapshot: JSON.stringify(publications) };
+      return { publicationBlocked, publicationOwnerPids, snapshot: JSON.stringify(publications) };
     }
     const lockIdentities = lockPaths.map(path => {
       let value;
@@ -265,7 +275,7 @@ export function createWorkspaceBuildResourceObservation({ locks = [], env = proc
     const observedPublications = publications.flat();
     const firstPreferences = priorities.flatMap(({ firstScopeId }, index) => firstScopeId && !observedPublications[index].active
       ? [[publicationPaths[index], firstScopeId]] : []);
-    return { publicationBlocked, snapshot, firstPreferences };
+    return { publicationBlocked, publicationOwnerPids, snapshot, firstPreferences };
   };
   const readSnapshot = () => readState().snapshot;
   return { directories, publicationGroups, publicationPaths, isRelevant, readSnapshot, readState };

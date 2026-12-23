@@ -9,6 +9,8 @@ export interface MachineVitalsReaderInput {
     /** AC facts needed by Overview or an enabled power-dependent policy; never changes cadence. */
     power?: boolean;
     overviewExtras: boolean;
+    /** A visible More from viewer needs the Linux process/descriptor census. */
+    includeInotify?: boolean;
 }
 
 /** Native cumulative counters; the sampler owns exact wall-minute aggregation. */

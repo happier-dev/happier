@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { loadProfileCatalogV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 
 import {
     appendAiLaunchProfile,
@@ -6,6 +8,7 @@ import {
     readUiAiLaunchProfileSnapshot,
     readUiAiLaunchProfilesForLegacyUi,
     readUiAiLaunchProfiles,
+    readUiVisibleProfileCatalogSnapshot,
     removeAiLaunchProfile,
     removeAiLaunchProfileFromAccountSettings,
     replaceAiLaunchProfile,
@@ -13,7 +16,7 @@ import {
 
 const legacy = { id: 'legacy', name: 'Legacy', environmentVariables: [], createdAt: 1, updatedAt: 1 };
 const slim = {
-    v: 2 as const,
+    v: SESSION_PRESET_BODY_VERSION,
     id: 'slim',
     name: 'Slim',
     extraEnvironmentVariables: [],
@@ -27,6 +30,25 @@ const future = { v: 99, id: 'future', opaque: { untouched: true } };
 const malformed = { v: 2, id: '', malformed: true };
 
 describe('AI launch profile UI collection', () => {
+    it('offers the read-only Code and Work Presets on a new Account', async () => {
+        const catalog = await loadProfileCatalogV1({
+            mode: 'plain',
+            material: null,
+            readPage: async () => ({
+                status: 'listed', rows: [], diagnostics: [], nextCursor: null, complete: true,
+                referenceGuardRevision: 'absent', transferControl: { status: 'absent' },
+            }),
+            readReferenceGuard: async () => ({ status: 'ready', revision: 'absent' }),
+            readTransfer: async () => ({ status: 'absent' }),
+            readSource: async () => ({}),
+        });
+        const visible = readUiVisibleProfileCatalogSnapshot({ catalog, artifactsById: new Map() }, {}, { lastUsedProfile: null });
+        expect(visible.profiles.map(projectAiLaunchProfileForLegacyUi)).toMatchObject([
+            { id: 'builtin:code', name: 'Code', isBuiltIn: true },
+            { id: 'builtin:work', name: 'Work', isBuiltIn: true },
+        ]);
+    });
+
     it('preserves private entity state when projecting a slim profile for the legacy editor', () => {
         const profile = { ...slim, enabled: false, promptStack: [], profileRecordRevision: 7,
             secretBindings: { TOKEN: 'saved-secret' } };

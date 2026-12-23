@@ -325,12 +325,18 @@ func windowsCommandLine(target []string, verbatimArguments bool) string {
 	return quoteWindowsArgument(target[0]) + " " + strings.Join(target[1:], " ")
 }
 
+type processCustodyHandshake struct {
+	Version int    `json:"v"`
+	Pid     int    `json:"pid"`
+	Job     string `json:"job"`
+}
+
 // writeHandshakeFile publishes the custody fact only after assignment: the
 // file's existence is the single "job assigned and target resumed" marker the
 // host polls for. A write-then-rename keeps a partial file from ever being
 // observed as established custody.
 func writeHandshakeFile(path string, pid int, job string) error {
-	handshake, err := json.Marshal(map[string]any{"v": 1, "pid": pid, "job": job})
+	handshake, err := json.Marshal(processCustodyHandshake{Version: 1, Pid: pid, Job: job})
 	if err != nil {
 		return err
 	}

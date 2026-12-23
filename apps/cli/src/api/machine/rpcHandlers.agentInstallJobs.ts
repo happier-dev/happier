@@ -2,13 +2,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonAgentInstallStartRequestSchema, DaemonAgentInstallReadRequestSchema, DaemonAgentInstallCancelRequestSchema, DaemonAgentInstallListRequestSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { getDaemonAgentInstallJobOwner, type AgentInstallJobOwner } from '@/capabilities/installJobs/agentInstallJobOwner';
 import type { RpcHandlerRegistrar, RpcHandlerContext } from '../rpc/types';
-import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
-import { refreshActiveAcpCatalog, refreshDaemonAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readStoredCredentials } from '@/persistence';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { readCurrentMachineAcpCatalog } from './readMachineAcpCatalog';
 import { readMemberAgentInstallExecutor, type MemberAgentInstallExecutionDeps } from '@/capabilities/installJobs/memberInstallExecution';
 import { projectAgentIsolationLaunchRefusal } from '@/daemon/agentIsolation/agentIsolationLaunchRefusal';
 
@@ -65,26 +59,13 @@ export function registerMachineAgentInstallJobRpcHandlers(params: { rpcHandlerMa
     };
     if (parsed.data.definitionId !== undefined) {
       if (!accountId) return unavailable;
-      if (accountId !== context!.machineAdmission!.custodianAccountId) {
-        const requester = readRequesterAccountActionContext(context?.callerInputAuthorization);
-        const operation = requester?.savedSecretOperationContext ?? context?.requesterSessionBootstrap?.savedSecretOperationContext;
-        const operationAccountId = requester?.authorization.binding.accountId ?? context?.requesterSessionBootstrap?.attribution.accountId;
-        if (!operation || operationAccountId !== accountId || !await operation.isCurrent()) return unavailable;
-        const catalog = await runWithServerHttpBaseUrl(operation.serverHttpBaseUrl, () => refreshActiveAcpCatalog({
-          credentials: operation.credentials, operationContext: operation, signal: context?.signal,
-        }));
-        if (catalog.status !== 'ready' || !await operation.isCurrent() || await admittedAccount(context) !== accountId) return unavailable;
-        return start({ ...account!, catalog });
-      }
-      if (parsed.data.intent !== 'uninstall') {
+      const isGuest = accountId !== context!.machineAdmission!.custodianAccountId;
+      if (isGuest || parsed.data.intent !== 'uninstall') {
         // Registry Add writes the Account row before START. The custodian's
         // background observation can still predate that write, just like a guest's.
         // Capture the pin through the same hydration owner before admitting work.
-        const credentials = await readStoredCredentials();
-        if (!credentials || readAccountIdFromToken(credentials.token) !== accountId
-          || getActiveAccountSettingsSnapshot()?.scopeKey !== resolveAccountSettingsScopeKey(credentials)) return unavailable;
-        const catalog = await refreshDaemonAcpCatalog({ credentials, signal: context?.signal });
-        if (await admittedAccount(context) !== accountId) return unavailable;
+        const catalog = await readCurrentMachineAcpCatalog(context!, 'install');
+        if (!catalog || isGuest && catalog.status !== 'ready' || await admittedAccount(context) !== accountId) return unavailable;
         return start({ ...account!, catalog });
       }
     }

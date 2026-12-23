@@ -1807,7 +1807,6 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
         expect(publicAuthoringDefinitionSource).toContain('factory: createReviewAgentRuntime');
         expect(publicAuthoringDefinitionSource).toContain('runtime: speechToTextRuntime');
         expect(publicAuthoringDefinitionSource).toContain('runtime: textToSpeechRuntime');
-        expect(publicAuthoringDaemon).toContain("context.ui?.status.set('review-summary'");
         expect(publicAuthoringDaemon).not.toContain('api.actions.register');
         expect(publicAuthoringDaemon).not.toContain('api.hooks.register');
         expect(publicAuthoringDaemon).not.toContain('api.agents.register');
@@ -2278,6 +2277,23 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
         expect(readme).not.toContain("copy this package's");
     });
 
+    it('summarizes a review from Agent and MCP without a current Session presentation service', async () => {
+        const module = await import(pathToFileURL(join(examplesRoot, 'public-authoring', 'index.ts')).href) as Readonly<{
+            manifest: PluginManifest;
+            activate: DefinedPlugin['activate'];
+        }>;
+        const testkit = await createPluginTestkit({ manifest: module.manifest, module });
+        const transcript = 'The review identified one follow-up.';
+        try {
+            for (const surface of ['agent', 'mcp'] as const) {
+                await expect(testkit.invokeAction('review-summary', { transcript }, { surface }))
+                    .resolves.toEqual({ summary: transcript, bullets: [transcript] });
+            }
+        } finally {
+            await testkit.dispose();
+        }
+    });
+
     it('declares each production reference\'s packed Action and packaged Resource contract', async () => {
         const publicAuthoringManifest = readExampleManifest('public-authoring');
         const productionHostedManifest = readExampleManifest('production-hosted-reference');
@@ -2413,13 +2429,23 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
     it('authors the Agent Context Companion through the public bounded composition hook only', async () => {
         const manifest = readExampleManifest('public-authoring');
         const publicAuthoringEntry = await loadPublicAuthoringSourceActivationEntry();
-        expect(manifest.contributes.hooks).toContainEqual(expect.objectContaining({
-            id: 'agent-context-companion',
+        const companion = manifest.contributes.hooks.find(hook => hook.id === 'agent-context-companion');
+        expect(companion).toMatchObject({
             on: 'agent.composition.resolve',
             category: 'augmentation',
             scope: 'agent',
             executionKind: 'augment',
-        }));
+        });
+        const selected = manifest.hostAccess.required.filter(request =>
+            Array.isArray(companion?.hostAccess) && companion.hostAccess.includes(request.id));
+        expect(selected).toEqual([
+            expect.objectContaining({ capability: 'sessions', scope: { access: ['read', 'write'] } }),
+        ]);
+        if (selected[0]) {
+            const writeRequest = selected[0];
+            expect(manifest.contributes.hooks.filter(hook =>
+                Array.isArray(hook.hostAccess) && hook.hostAccess.includes(writeRequest.id))).toEqual([companion]);
+        }
         expect(manifest.contributes.promptAssets).toContainEqual(expect.objectContaining({
             id: 'agent-context-companion-prompt',
             resource: 'agent-context-companion-guide',

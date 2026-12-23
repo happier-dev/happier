@@ -159,5 +159,10 @@
   "plugins.triage.sourceWrite.comment.label": "留言",
   "plugins.triage.sourceWrite.comment.placeholder": "在 {source} 上回覆…",
   "plugins.triage.sourceWrite.comment.publish": "發佈到 {source}",
-  "plugins.triage.sourceWrite.comment.published": "留言已發布"
+  "plugins.triage.sourceWrite.comment.published": "留言已發布",
+  "plugins.jira.actions.issues.list-subjects": "列出 Jira 議題標題",
+  "plugins.jira.actions.issues.create": "建立 Jira 議題",
+  "plugins.jira.actions.issues.edit": "編輯 Jira 議題",
+  "plugins.jira.actions.issues.transition": "變更 Jira 議題狀態",
+  "plugins.jira.actions.issues.comment": "在 Jira 議題中留言"
 }

@@ -8,6 +8,8 @@ import { sha512 } from '@noble/hashes/sha2.js';
 import { SessionOwnerMetadataV1Schema, SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectSessionDisplayV1, SessionDisplayProjectionV1Schema, validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
 import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+import { SESSION_READ_BATCH_OWNER_METADATA_PROJECTION, SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE } from '@happier-dev/protocol/sessions/read/sessionOwnerMetadataBatchV1';
 import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { storage } from '@/sync/domains/state/storage';
 import { createDeferred, renderHook } from '@/dev/testkit';
@@ -30,6 +32,12 @@ import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerpr
 import { retainVisibleSessionListSurfaces } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readComposerSessionSuggestionDisplay } from '@/sync/domains/input/suggestionSession';
+import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
+import {
+    resolveDisplayIdentityForSessionFromState, resolveDisplayMachineIdForSessionFromState,
+    resolveDisplayMachineTargetForSessionFromState, resolveMachineTargetForSessionFromState,
+    resolveMachineTerminalTargetForSessionFromState,
+} from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 
 const initialState = storage.getState();
 afterEach(() => storage.setState(initialState, true));
@@ -488,7 +496,7 @@ it.each([
     await encoder.initializeSessions(new Map([[id, key]]), { serverId });
     const cipher = encoder.getSessionEncryption(id)!;
     const sharedMetadata = SessionSharedMetadataV1Schema.parse({ v: 1, summary: { text: 'Shared encrypted title', updatedAt: 3 } });
-    const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name: 'Independent private title', path: '/independent', host: 'host' } });
+    const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name: 'Independent private title', path: '/independent', host: 'host', machineId: 'owner-machine' } });
     const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
     const crypto = createSessionDisplayCrypto({ accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture(accountMode, credentials), sessionMode, accountMode, credentials, sessionEncryption: cipher });
     const accountCurrentness = accountMode === 'e2ee' ? createLegacyAccountEncryptionCurrentnessFixture({ secret }) : createPlainAccountEncryptionCurrentnessFixture();
@@ -518,7 +526,7 @@ it.each([
     let fullReads = 0;
     let scalarRevision = 1;
     let offeredRecord = record;
-    let offeredProjection = projection;
+    let offeredProjection: typeof projection | undefined = projection;
     let firstProjection: typeof projection | undefined;
     const inventorySize = sessionMode === 'e2ee' && accountMode === 'e2ee' ? 1_000 : 1;
     const sessionDataKeys = new Map<string, Uint8Array>();
@@ -549,6 +557,20 @@ it.each([
         expect(fullReads).toBe(0);
         if (sessionMode === 'e2ee') {
             expect(readRow(id)?.metadata?.name).toBe('Independent private title');
+            const scope = { serverId, sessionId: id };
+            const state = storage.getState();
+            // The compact owner display proves the Machine but cannot lend a path to the
+            // complete display target, even when the Project has an unbound root path.
+            const stateWithUnboundProject = { ...state, getProjectForSession: () => ({ key: { rootPath: '/project' } }) };
+            const identity = resolveDisplayIdentityForSessionFromState({ state: stateWithUnboundProject, ...scope });
+            const target = resolveDisplayMachineTargetForSessionFromState({ state: stateWithUnboundProject, ...scope });
+            expect(identity).toEqual({ machineId: 'owner-machine', basePath: target?.basePath ?? '' });
+            expect(target).toBeNull();
+            expect(resolveMachineTerminalTargetForSessionFromState({ state: stateWithUnboundProject, ...scope })).toBeNull();
+            expect(resolveDisplayMachineIdForSessionFromState({
+                state: storage.getState(), serverId: 'other-display-home', sessionId: id,
+            })).toBe('');
+            expect(resolveMachineTargetForSessionFromState(storage.getState(), scope)).toBeNull();
             expect(readRow(id)?.metadata?.path ?? '').toBe('');
             expect(readRow(id)?.[SESSION_LIST_DOCUMENT_ADMISSION]?.openedMetadataVersion).toBeUndefined();
             const coldRow = readRow(id);
@@ -581,6 +603,10 @@ it.each([
     } finally { coldKeyOpens.mockRestore(); }
     expect(fullReads).toBe(0);
     expect(readRow(id)).toMatchObject({ metadataVersion: 3, metadata: { name: 'Independent private title', path: '/independent' } });
+    const displayInput = { state: storage.getState(), serverId, sessionId: id };
+    const displayedIdentity = { machineId: 'owner-machine', basePath: '/independent' };
+    expect(resolveDisplayIdentityForSessionFromState(displayInput)).toEqual(displayedIdentity);
+    expect(resolveDisplayMachineTargetForSessionFromState(displayInput)).toEqual(displayedIdentity);
     expect(storage.getState().sessions[id]).toBeUndefined();
     const current = readRow(id);
     const cipherReader = encryption?.getSessionEncryption(id);
@@ -613,8 +639,9 @@ it.each([
             metadata: await nextCipher.encryptRaw(SessionSharedMetadataV1Schema.parse({ ...sharedMetadata,
                 summary: { text: 'Changed shared display', updatedAt: 4 } })),
             dataEncryptionKey: encodeBase64(await encoder.encryptEncryptionKey(nextKey, { suite: 'legacy', purpose: 'session' })) };
-        offeredProjection = { ...projection, sourceMetadataVersion: 4,
+        const rotatedProjection = { ...projection, sourceMetadataVersion: 4,
             shared: await nextCrypto.encodeSharedDisplay({ ...display.shared, summaryText: 'Changed shared display' }) };
+        offeredProjection = rotatedProjection;
         const rotatedKeyOpens = vi.spyOn(encryption!, 'decryptEncryptionKeys');
         try {
             await acquire(false);
@@ -629,6 +656,21 @@ it.each([
             expect(readRow(id)?.metadata?.path).toBe('/independent');
             expect(fullReads).toBe(0);
         } finally { rotatedKeyOpens.mockRestore(); }
+
+        // Reobserve the same Session without demand, first with a fresh owner display and
+        // then at a newer revision whose compact response has no display to open.
+        offeredRecord = { ...offeredRecord, metadataVersion: 5 };
+        offeredProjection = { ...rotatedProjection, sourceMetadataVersion: 5 };
+        await acquire(false);
+        const scope = { serverId, sessionId: id };
+        expect(resolveDisplayIdentityForSessionFromState({ state: storage.getState(), ...scope }))
+            .toEqual({ machineId: 'owner-machine', basePath: '' });
+        offeredRecord = { ...offeredRecord, metadataVersion: 6 };
+        offeredProjection = undefined;
+        await acquire(false);
+        expect(readRow(id)?.[SESSION_LIST_DOCUMENT_ADMISSION]?.observedMetadataVersion).toBe(6);
+        expect(resolveDisplayMachineIdForSessionFromState({ state: storage.getState(), ...scope })).toBe('');
+        expect(fullReads).toBe(0);
     }
 });
 
@@ -672,6 +714,192 @@ it.each(['missing', 'unreadable'] as const)('falls back to full owner documents 
     expect(storage.getState().sessions[id]).toBeUndefined();
 });
 
+function createHistoricalDisplayFixture(options: Readonly<{
+    source?: 'query' | 'ordinary';
+    failBatch?: boolean;
+    onBatchRead?: () => void;
+}> = {}) {
+    const source = options.source ?? 'query';
+    const serverId = `historical-display-${source}-home`;
+    const regular = createPlainSessionCurrentProjectionRecordFixture({ id: 'historical', metadataVersion: 3,
+        metadata: { name: 'Historical title', host: 'home', path: '/historical' } });
+    const hidden = createPlainSessionCurrentProjectionRecordFixture({ id: 'hidden', metadataVersion: 3,
+        metadata: { name: 'Private carrier', host: 'home', path: '/carrier',
+            systemSessionV1: { v: 1, key: 'voice_carrier', hidden: true } } });
+    const inline = createPlainSessionCurrentProjectionRecordFixture({ id: 'inline', metadataVersion: 3,
+        metadata: { name: 'Inline title', host: 'home', path: '/inline' } });
+    const viewer = createSessionOwnerViewerFixture(createSessionFixture({ id: 'historical-viewer-template' }));
+    const withoutDisplay = (record: typeof regular) => {
+        const { displayProjectionV1: _displayProjection, ...summary } = createCompactSessionListRowFixture(record);
+        return { ...summary, viewer };
+    };
+    const wire = SessionListQueryResponseV1Schema.parse({
+        sessions: [withoutDisplay(regular), withoutDisplay(hidden), { ...createCompactSessionListRowFixture(inline), viewer }],
+        nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+    });
+    const openedBatches: { ids: string[]; projection: string | null; accept: string | null }[] = [];
+    const readRows = () => storage.getState().sessionListRowsByServerId[serverId] ?? {};
+    const refresh = (signal?: AbortSignal) => fetchAndApplySessions({
+        serverId, credentials: { token: 'historical-display-query' }, encryption: null, sessionDataKeys: new Map(),
+        signal,
+        accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(), sessionListBackgroundHydrationMaxRows: 0,
+        source: source === 'query' ? { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', scope: 'my_work',
+            includeInactive: true, audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } } : undefined,
+        request: async (path, init) => {
+            if (path === '/v2/sessions/query') return Response.json(wire);
+            const url = new URL(path, 'https://historical-display-query.test');
+            if (source === 'ordinary') {
+                if (url.pathname === '/v2/sessions/active') return Response.json({ sessions: [] });
+                if (url.pathname === '/v2/sessions') {
+                    return Response.json(V2SessionListResponseSchema.parse({ sessions: wire.sessions }));
+                }
+            }
+            if (url.pathname !== '/v2/sessions/read-batch' || options.failBatch) {
+                return Response.json({ error: 'unavailable' }, { status: 503 });
+            }
+            const ids: string[] = JSON.parse(String(init.body)).sessionIds;
+            openedBatches.push({ ids, projection: url.searchParams.get('projection'), accept: new Headers(init.headers).get('accept') });
+            options.onBatchRead?.();
+            return Response.json({ results: [regular, hidden].filter(record => ids.includes(record.id)).map(session => ({
+                sessionId: session.id, detail: { status: 200, body: { session } },
+            })) });
+        },
+        getCurrentSessionListRenderable: id => readRows()[id],
+        applySessionListRenderables: rows => storage.getState().applyServerScopedSessionListRows(serverId, rows, { source, mode: 'replace' }),
+        applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(serverId, patches),
+        applySessions: rows => storage.getState().applySessions(rows), log: { log() {} },
+    });
+
+    return { serverId, regular, hidden, inline, openedBatches, readRows, refresh };
+}
+
+it('opens missing layout-one display data through the owner projection without prefetching full Sessions', async () => {
+    const { regular, hidden, openedBatches, readRows, refresh } = createHistoricalDisplayFixture();
+    const result = await refresh();
+    const visibleTitles = () => result.sessionIds.map(id => readRows()[id]!)
+        .filter(isUserFacingSession).map(row => row.metadata?.name);
+    expect(visibleTitles()).toEqual(['Historical title', 'Inline title']);
+    expect(readRows()[regular.id]?.viewer).toBeDefined();
+    expect(readRows()[hidden.id]?.metadata?.hiddenSystemSession).toBe(true);
+    expect(storage.getState().sessions[regular.id]).toBeUndefined();
+    expect(openedBatches).toEqual([{
+        ids: [regular.id, hidden.id],
+        projection: SESSION_READ_BATCH_OWNER_METADATA_PROJECTION,
+        accept: SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE,
+    }]);
+
+    expect(result.prefetchedFullSessionReads.has(regular.id)).toBe(false);
+    expect(result.prefetchedFullSessionReads.has(hidden.id)).toBe(false);
+
+    await refresh();
+    expect(visibleTitles()).toEqual(['Historical title', 'Inline title']);
+    expect(openedBatches).toHaveLength(1);
+});
+
+it('lists inactive historical owner Sessions through the ordinary Home index without exposing a hidden carrier', async () => {
+    const { serverId, regular, hidden, inline, openedBatches, readRows, refresh } = createHistoricalDisplayFixture({ source: 'ordinary' });
+    const result = await refresh();
+    const state = storage.getState();
+
+    expect(state.ordinarySessionListMembershipByServerId[serverId]).toEqual([regular.id, hidden.id, inline.id]);
+    expect(state.sessionListIndexByServerId[serverId]?.flatMap(item => item.type === 'session' ? [item.sessionId] : []).sort())
+        .toEqual([regular.id, inline.id].sort());
+    expect(readRows()[regular.id]?.metadata?.name).toBe('Historical title');
+    expect(readRows()[hidden.id]?.metadata?.hiddenSystemSession).toBe(true);
+    expect(state.sessions[regular.id]).toBeUndefined();
+    expect(result.prefetchedFullSessionReads.size).toBe(0);
+    expect(openedBatches).toEqual([{
+        ids: [regular.id, hidden.id],
+        projection: SESSION_READ_BATCH_OWNER_METADATA_PROJECTION,
+        accept: SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE,
+    }]);
+});
+
+it('publishes the inline historical-page sibling when the owner batch is unavailable', async () => {
+    const { regular, inline, readRows, refresh } = createHistoricalDisplayFixture({ failBatch: true });
+
+    const result = await refresh();
+
+    expect(result.sessionIds).toContain(inline.id);
+    expect(readRows()[inline.id]?.metadata?.name).toBe('Inline title');
+    expect(isUserFacingSession(readRows()[inline.id]!)).toBe(true);
+    expect(readRows()[regular.id]?.metadata?.name).toBeUndefined();
+    expect(isUserFacingSession(readRows()[regular.id]!)).toBe(false);
+    expect(result.prefetchedFullSessionReads.has(regular.id)).toBe(false);
+});
+
+it('propagates cancellation of an in-flight historical owner batch', async () => {
+    const controller = new AbortController();
+    const { openedBatches, refresh } = createHistoricalDisplayFixture({ onBatchRead: () => controller.abort() });
+
+    await expect(refresh(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(openedBatches[0]?.projection).toBe(SESSION_READ_BATCH_OWNER_METADATA_PROJECTION);
+});
+
+it('opens historical encrypted owner names without hydrating Session keys and keeps the mismatched Account locked', async () => {
+    const serverId = 'historical-display-encrypted-home';
+    const secret = new Uint8Array(32).fill(81);
+    const otherAccountSecret = new Uint8Array(32).fill(82);
+    const dataKey = new Uint8Array(32).fill(83);
+    const ownerId = 'historical-owner';
+    const mismatchedId = 'historical-mismatched';
+    const encoder = await Encryption.create(secret);
+    const encryption = await Encryption.create(secret);
+    await encoder.initializeSessions(new Map([[ownerId, dataKey], [mismatchedId, dataKey]]), { serverId });
+    const dataEncryptionKey = encodeBase64(await encoder.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }));
+    const entries = [[ownerId, secret, 'Encrypted owner title'],
+        [mismatchedId, otherAccountSecret, 'Other Account title']] as const;
+    const records = await Promise.all(entries.map(async ([id, ownerSecret, name]) => ({
+        ...createPlainSessionCurrentProjectionRecordFixture({ id, metadataVersion: 3 }),
+        encryptionMode: 'e2ee' as const,
+        metadata: await encoder.getSessionEncryption(id)!.encryptRaw(SessionSharedMetadataV1Schema.parse({ v: 1 })),
+        dataEncryptionKey,
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            material: { type: 'legacy', secret: ownerSecret },
+            ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name, host: 'home', path: '/private' } }),
+            randomBytes: size => new Uint8Array(size).fill(84),
+        }),
+    })));
+    const viewer = createSessionOwnerViewerFixture(createSessionFixture({ id: 'historical-encrypted-viewer' }));
+    const wire = SessionListQueryResponseV1Schema.parse({
+        sessions: records.map(record => ({ ...createCompactSessionListRowFixture(record), viewer })),
+        nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+    });
+    const readRow = (id: string) => storage.getState().sessionListRowsByServerId[serverId]?.[id];
+    const sessionDataKeys = new Map<string, Uint8Array>();
+    const result = await fetchAndApplySessions({
+        serverId, credentials: { token: 'historical-encrypted-display-query', secret: encodeBase64(secret) },
+        encryption, sessionDataKeys, accountCurrentness: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+        sessionListBackgroundHydrationMaxRows: 0,
+        source: { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', scope: 'my_work', includeInactive: true,
+            audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } },
+        request: async (path, init) => {
+            if (path === '/v2/sessions/query') return Response.json(wire);
+            const url = new URL(path, 'https://historical-encrypted-display-query.test');
+            if (url.pathname !== '/v2/sessions/read-batch') return Response.json({ error: 'unavailable' }, { status: 503 });
+            const ids: string[] = JSON.parse(String(init.body)).sessionIds;
+            return Response.json({ results: records.filter(record => ids.includes(record.id)).map(session => ({
+                sessionId: session.id, detail: { status: 200, body: { session } },
+            })) });
+        },
+        getCurrentSessionListRenderable: readRow,
+        applySessionListRenderables: rows => storage.getState().applyServerScopedSessionListRows(serverId, rows, { source: 'query', mode: 'replace' }),
+        applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(serverId, patches),
+        applySessions: rows => storage.getState().applySessions(rows), log: { log() {} },
+    });
+
+    expect(readRow(ownerId)?.metadata?.name).toBe('Encrypted owner title');
+    expect(isUserFacingSession(readRow(ownerId)!)).toBe(true);
+    expect(readRow(mismatchedId)?.metadataUnavailable).toBe(true);
+    expect(readRow(mismatchedId)?.metadata?.name).toBeUndefined();
+    expect(isUserFacingSession(readRow(mismatchedId)!)).toBe(false);
+    expect(sessionDataKeys.size).toBe(0);
+    expect(encryption.getSessionEncryption(ownerId)).toBeNull();
+    expect(encryption.getSessionEncryption(mismatchedId)).toBeNull();
+    expect(result.prefetchedFullSessionReads.size).toBe(0);
+});
+
 it('opens a shared audience display without requiring or carrying an owner leaf', async () => {
     const id = 'shared-display';
     const serverId = 'shared-display-home';
@@ -699,6 +927,9 @@ it('opens a shared audience display without requiring or carrying an owner leaf'
     });
     expect(fullReads).toBe(0);
     expect(readRow(id)?.metadata).toMatchObject({ summaryText: 'Shared recipient title' });
+    expect(resolveDisplayMachineIdForSessionFromState({
+        state: storage.getState(), serverId, sessionId: id,
+    })).toBe('');
     expect(readRow(id)?.metadata?.name).toBeUndefined();
     expect(readRow(id)?.metadata?.path).toBe('');
     expect(storage.getState().sessions[id]).toBeUndefined();
@@ -755,4 +986,100 @@ it('reads a new shared Action caption after display metadata advances while Agen
     expect(fullReads).toBe(1);
     expect(readRow(id)?.currentRequestRef).toMatchObject({ requestId });
     expect(storage.getState().sessions[id]?.metadataVersion).toBe(1);
+});
+
+it.each([
+    { displayDemand: 'owner-only', listDemand: undefined },
+    { displayDemand: 'owner and shared', listDemand: 'list-projection' },
+] as const)('keeps the authenticated ordinary display ($displayDemand) when full owner documents are unavailable', async ({ listDemand }) => {
+    const serverId = 'home-ordinary-owner-display';
+    const sessionId = 'ordinary-owner-session';
+    const secret = new Uint8Array(32).fill(91);
+    const sessionKey = new Uint8Array(32).fill(92);
+    const credentials = { token: 'home-ordinary-owner-account', secret: encodeBase64(secret) };
+    const encryption = await Encryption.create(secret);
+    const encoder = await Encryption.create(secret);
+    await encoder.initializeSessions(new Map([[sessionId, sessionKey]]), { serverId });
+    const sessionEncryption = encoder.getSessionEncryption(sessionId)!;
+    const sharedMetadata = SessionSharedMetadataV1Schema.parse({ v: 1 });
+    const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name: 'Retained Session', path: '/owned', host: 'desk' } });
+    const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
+    const displayCrypto = createSessionDisplayCrypto({
+        accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials),
+        sessionMode: 'e2ee', accountMode: 'e2ee', credentials, sessionEncryption,
+    });
+    const record = {
+        ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadataVersion: 4 }),
+        encryptionMode: 'e2ee' as const,
+        metadata: await sessionEncryption.encryptRaw(sharedMetadata),
+        // The released owner read requires a well-formed envelope. This historical
+        // write used Account material that the current signed client does not hold.
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            material: { type: 'legacy', secret: new Uint8Array(32).fill(93) },
+            ownerMetadata,
+            randomBytes: size => new Uint8Array(size).fill(94),
+        }),
+        dataEncryptionKey: encodeBase64(await encoder.encryptEncryptionKey(sessionKey, { suite: 'legacy', purpose: 'session' })),
+        displayProjectionV1: SessionDisplayProjectionV1Schema.parse({ v: 1, sourceMetadataVersion: 4, metadataLayoutVersion: 1,
+            shared: await displayCrypto.encodeSharedDisplay(display.shared), owner: displayCrypto.encodeOwnerDisplay(display.owner!) }),
+    };
+    let fullReads = 0;
+    let compactDisplayAlreadyOpened = false;
+    let response: typeof record | Omit<typeof record, 'displayProjectionV1'> = record;
+    const sessionDataKeys = new Map<string, Uint8Array>();
+    const readRow = (id: string) => storage.getState().sessionListRowsByServerId[serverId]?.[id];
+    const acquire = (full: boolean) => fetchAndApplySessions({
+        serverId, credentials, encryption, sessionDataKeys,
+        accountCurrentness: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+        contentDemand: full ? 'session' : listDemand,
+        sessionListEagerHydrationCount: 0, sessionListBackgroundHydrationMaxRows: 0,
+        requiredHydrationSessionIds: full ? [sessionId] : [], awaitSessionListHydration: true,
+        request: async path => {
+            if (new URL(path, 'https://ordinary-owner.test').pathname === '/v2/sessions/read-batch') {
+                fullReads++;
+                return Response.json(SessionReadBatchResponseV1Schema.parse({
+                    results: [{ sessionId, detail: { status: 200, body: { session: response } } }],
+                }));
+            }
+            const compact = createCompactSessionListRowFixture(response);
+            return Response.json({ sessions: [compactDisplayAlreadyOpened && listDemand === undefined
+                ? { ...compact, displayProjectionV1: undefined } : compact] });
+        },
+        getExistingSession: id => storage.getState().sessions[id], getCurrentSessionListRenderable: readRow,
+        applySessionListRenderables: rows => storage.getState().applyServerScopedSessionListRows(serverId, rows, { source: 'ordinary', mode: 'replace' }),
+        applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(serverId, patches),
+        applySessions: rows => storage.getState().applySessions(rows), log: { log() {} },
+    });
+
+    await acquire(false);
+    expect(fullReads).toBe(0);
+    const compactRow = readRow(sessionId)!;
+    expect(compactRow.metadata?.name).toBe('Retained Session');
+    expect(compactRow[SESSION_LIST_DOCUMENT_ADMISSION]?.openedMetadataVersion)
+        .toBe(listDemand === undefined ? undefined : record.metadataVersion);
+    compactDisplayAlreadyOpened = true;
+
+    await acquire(true);
+    expect(fullReads).toBe(1);
+    const locked = storage.getState().sessions[sessionId];
+    expect(locked).toMatchObject({ metadata: null, ownerMetadataView: null, agentState: null,
+        encryptedContentAvailability: 'encrypted_content_unavailable' });
+    const row = readRow(sessionId)!;
+    expect(row.metadata?.name).toBe('Retained Session');
+    expect(row.metadataVersion).toBe(record.metadataVersion);
+    expect(row[SESSION_LIST_DOCUMENT_ADMISSION]?.openedMetadataVersion)
+        .toBe(listDemand === undefined ? undefined : record.metadataVersion);
+    expect(isUserFacingSession(row)).toBe(true);
+    expect(buildSessionFromListRenderable(row, { baseSession: locked, serverId })).toMatchObject({
+        ownerMetadataView: null, encryptedContentAvailability: 'encrypted_content_unavailable',
+    });
+
+    const { displayProjectionV1: _oldDisplay, ...newer } = record;
+    response = { ...newer, metadataVersion: record.metadataVersion + 1 };
+    await acquire(true);
+    expect(fullReads).toBe(2);
+    const newerRow = readRow(sessionId)!;
+    expect(newerRow.metadata).toBeNull();
+    expect(isUserFacingSession(newerRow)).toBe(false);
 });

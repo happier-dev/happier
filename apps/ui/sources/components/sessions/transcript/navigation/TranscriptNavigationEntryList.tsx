@@ -11,6 +11,7 @@ import {
     useSessionListRuntimeDeadlineNowMs,
 } from '@/hooks/session/sessionListRuntimeClock';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { startOfNextLocalDayMs } from '@/sync/domains/session/listing/sessionListDateGroups';
 import { t } from '@/text';
 import {
     buildTranscriptNavigationTimelineRows,
@@ -54,12 +55,6 @@ const KeyboardView = View as React.ComponentType<KeyboardViewProps>;
 const TIMELINE_STAGGER_ROW_LIMIT = 6;
 /** Local rhythm between sibling row entrances — a cadence, not a duration token. */
 const TIMELINE_STAGGER_STEP_MS = 28;
-/** Day names ("Today") change at local midnight, not every minute. */
-function startOfNextLocalDayMs(nowMs: number): number {
-    const next = new Date(nowMs);
-    next.setHours(24, 0, 0, 0);
-    return next.getTime();
-}
 const EMPTY_IDS: readonly string[] = Object.freeze([]);
 
 export type TranscriptNavigationNewestTurnState = 'working' | 'waiting' | null;

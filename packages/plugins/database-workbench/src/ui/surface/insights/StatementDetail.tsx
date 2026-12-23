@@ -21,7 +21,7 @@ import { projectDatabaseStatementMetrics } from '../../../insights/presentation.
 import { workbenchTargetKey } from '../../../targetIdentity.js';
 import { databaseStatementBaseline } from '../../../insights/brief.js';
 import { useCopyText } from './CopyText.js';
-import { FindingBrief } from './FindingBrief.js';
+import { MountedNativeFindingBrief } from './FindingBrief.js';
 import { StatementIndexAdvice, useStatementIndexAdvice } from './StatementIndexAdvice.js';
 
 /**
@@ -152,7 +152,7 @@ function StatementDetailBody(props: StatementDetailProps) {
               )}
             />
           ) : null}
-          <FindingBrief
+          <MountedNativeFindingBrief
             target={target}
             recordKey={row.key}
             baseline={databaseStatementBaseline(props.view.observation, row)}
@@ -162,12 +162,11 @@ function StatementDetailBody(props: StatementDetailProps) {
                   disabled: advice.execution.status === 'pending' },
                 onSelect: advice.run,
               }] : []),
-              { item: { id: 'copy-statement', label: copy.label, icon: copy.icon, keepMenuOpen: true }, onSelect: copy.copy },
+              { item: { id: 'copy-statement', label: copy.label, keepMenuOpen: true }, onSelect: copy.copy },
             ] : undefined}
             lead={openConsole ? (
               <Button
                 variant="primary"
-                size="small"
                 title={translate('plugins.database.insights.openConsole', 'Open in Console')}
                 onPress={openConsole}
               />

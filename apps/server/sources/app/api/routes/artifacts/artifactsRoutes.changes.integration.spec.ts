@@ -244,6 +244,83 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         });
     });
 
+    it('writes and edits a plain Team Artifact under its stable owner', async () => {
+        process.env.HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST = 'server_sealed';
+        const creator = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Artifact collaborators' } });
+        await db.teamMembership.createMany({ data: [creator, editor].map(account => ({
+            teamId: team.id, accountId: account.id, role: 'admin',
+        })) });
+        const id = crypto.randomUUID();
+        const owner = { kind: 'team', teamId: team.id };
+        const header = encodePlainArtifactStoredContent({ title: 'Team note' });
+        const body = encodePlainArtifactStoredContent({ body: 'Original' });
+        const nextBody = encodePlainArtifactStoredContent({ body: 'Updated' });
+        const auth = (accountId: string) => ({ 'x-test-user-id': accountId, ...currentStoredContentHeaders });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const create = (accountId: string, artifactId: string, ownership: typeof owner | undefined) => app.inject({
+                method: 'POST', url: '/v1/artifacts', headers: auth(accountId),
+                payload: { id: artifactId, ...(ownership && { owner: ownership }), header, body,
+                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER },
+            });
+            const personal = await create(editor.id, crypto.randomUUID(), undefined);
+            expect(personal.statusCode, personal.body).toBe(200);
+            const forbidden = await create(outsider.id, crypto.randomUUID(), owner);
+            expect(forbidden.statusCode, forbidden.body).toBe(403);
+            const written = await create(creator.id, id, owner);
+            expect(written.statusCode, written.body).toBe(200);
+            expect(written.json()).toMatchObject({ id, owner, body });
+            const persisted = await db.artifact.findUniqueOrThrow({ where: { id },
+                select: { accountId: true, ownerTeamId: true, teamEncryptionMode: true, body: true },
+            });
+            expect(persisted).toMatchObject({ accountId: null, ownerTeamId: team.id, teamEncryptionMode: 'plain' });
+            expect(JSON.parse(Buffer.from(persisted.body).toString('utf8'))).toMatchObject({ t: 'sealed_v1' });
+            await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: creator.id } });
+            await db.account.delete({ where: { id: creator.id } });
+            const read = () => app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: auth(editor.id) });
+            expect((await read()).json()).toMatchObject({ id, owner, body, bodyVersion: 1 });
+            const update = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers: auth(editor.id),
+                payload: { body: nextBody, expectedBodyVersion: 1 } });
+            expect(update.statusCode, update.body).toBe(200);
+            expect((await read()).json()).toMatchObject({ id, owner, body: nextBody, bodyVersion: 2 });
+            const history = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}/revisions/1`, headers: auth(editor.id) });
+            expect(history.statusCode, history.body).toBe(200);
+            expect(history.json()).toMatchObject({ bodyVersion: 1, body });
+            const removed = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${id}`, headers: auth(editor.id) });
+            expect(removed.statusCode, removed.body).toBe(200);
+            expect(await db.artifact.findUnique({ where: { id } })).toBeNull();
+        });
+    });
+
+    it('keeps an approval request with one Account: a Team can neither create nor turn an item into one', async () => {
+        const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Release team' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: 'admin' } });
+        const headers = { 'x-test-user-id': manager.id, ...currentStoredContentHeaders };
+        const ask = encodePlainArtifactStoredContent({ v: 1, kind: 'approval_request.v1', title: 'Delete the release', approvalStatus: 'open' });
+        const body = encodePlainArtifactStoredContent({ body: 'Delete the release' });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const create = async (header: string, owner?: Readonly<{ kind: 'team'; teamId: string }>) => {
+                const id = crypto.randomUUID();
+                return { id, response: await app.inject({ method: 'POST', url: '/v1/artifacts', headers,
+                    payload: { id, ...(owner && { owner }), header, body, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER } }) };
+            };
+            const owner = { kind: 'team' as const, teamId: team.id };
+            expect((await create(ask)).response.statusCode).toBe(200);
+            const refused = await create(ask, owner);
+            expect(refused.response.statusCode, refused.response.body).toBe(403);
+            expect(await db.artifact.findUnique({ where: { id: refused.id } })).toBeNull();
+            const note = await create(encodePlainArtifactStoredContent({ title: 'Team note' }), owner);
+            expect(note.response.statusCode, note.response.body).toBe(200);
+            const turned = await app.inject({ method: 'POST', url: `/v1/artifacts/${note.id}`, headers,
+                payload: { header: ask, expectedHeaderVersion: 1 } });
+            expect(turned.statusCode, turned.body).toBe(403);
+            expect((await db.artifact.findUniqueOrThrow({ where: { id: note.id } })).headerVersion).toBe(1);
+        });
+    });
+
     it('preserves exact-read refusal status and retry classification for owners and granted callers', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -1037,6 +1114,29 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         );
     });
 
+    it('tells a person whose key has not arrived that a shared encrypted item is locked, without private content', async () => {
+        const owner = await seedAccount();
+        const recipient = await seedAccount();
+        const stranger = await seedAccount();
+        const artifactId = '66666666-6666-4666-8666-666666666601';
+        const { contentPublicKey } = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { contentPublicKey: true } });
+        await db.artifact.create({ data: { id: artifactId, accountId: owner.id, header: Buffer.from('private-header'), headerVersion: 1,
+            body: Buffer.from('private-body'), bodyVersion: 1, seq: 1,
+            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
+                recipientPublicKey: contentPublicKey!, randomBytes: tweetnacl.randomBytes })) } });
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId, accountId: recipient.id, accessLevel: 'view',
+            createdByAccountId: owner.id } });
+        await withAuthenticatedTestApp(app => artifactsRoutes(app), async app => {
+            const read = async (accountId: string) => (await app.inject({ method: 'POST', url: '/v1/artifacts/read',
+                headers: { 'x-test-user-id': accountId }, payload: { artifactIds: [artifactId], projection: 'headers' } })).json().items[0];
+            const locked = await read(recipient.id);
+            expect(locked).toMatchObject({ artifactId, ok: true, artifact: { id: artifactId, access: 'view',
+                availability: { kind: 'locked', reason: 'encryption_material_unavailable' } } });
+            for (const field of ['header', 'body', 'dataEncryptionKey']) expect(locked.artifact).not.toHaveProperty(field);
+            expect(await read(stranger.id)).toMatchObject({ artifactId, ok: false, error: 'artifact_not_found' });
+        });
+    });
+
     it("serves the current plain Artifact lifecycle without a component-version declaration", async () => {
         process.env.HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST = "none";
         const account = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
@@ -1124,6 +1224,44 @@ describe("artifactsRoutes (AccountChange integration)", () => {
                 }),
             }),
         );
+    });
+
+    it('publishes the acknowledged Artifact content revision and keeps deletion unqualified', async () => {
+        const writer = await seedArtifactWriter('plain');
+        const { envelope, encode } = await writer.createContent();
+        const id = crypto.randomUUID();
+        const headers = { 'x-test-user-id': writer.id, ...currentStoredContentHeaders };
+        const header = { title: 'Before saving', kind: 'note.v1' };
+        const readChange = () => db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: writer.id, kind: 'artifact', entityId: id },
+        } });
+
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers,
+                payload: { id, ...envelope, kind: deriveArtifactStoredKindV1(header),
+                    header: await encode(header), body: await encode({ body: 'Before saving' }) } });
+            expect(created.statusCode, created.body).toBe(200);
+            const createdChange = await readChange();
+
+            const saved = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers,
+                payload: { header: await encode({ ...header, title: 'Saved' }), expectedHeaderVersion: 1,
+                    body: await encode({ body: 'Saved' }), expectedBodyVersion: 1 } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const { success, headerVersion, bodyVersion } = saved.json();
+            expect({ success, headerVersion, bodyVersion }).toEqual({ success: true, headerVersion: 2, bodyVersion: 2 });
+
+            const edited = await readChange();
+            expect(edited.cursor).toBeGreaterThan(createdChange.cursor);
+            expect(edited.artifactId).toBe(id);
+
+            const deleted = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${id}/revision/2/2`, headers });
+            expect(deleted.statusCode, deleted.body).toBe(200);
+            const removed = await readChange();
+            expect(removed.cursor).toBeGreaterThan(edited.cursor);
+            expect(removed.artifactId).toBeNull();
+            expect(removed.hint).not.toHaveProperty('artifactContentRevision');
+            expect(edited.hint).toHaveProperty('artifactContentRevision', { headerVersion, bodyVersion });
+        });
     });
 
     it("atomically refuses stale deletion revisions and deletes at the matching revision", async () => {

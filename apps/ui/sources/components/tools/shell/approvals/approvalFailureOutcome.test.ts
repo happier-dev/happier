@@ -20,6 +20,13 @@ import { formatApprovalStatusLabel, resolveApprovalDisplayStatus } from '@/compo
 import { readDeploymentActionError } from '@/components/projects/deployments/deploymentActionOutcome';
 import { HappyError } from '@/utils/errors/errors';
 
+it('says a Home server failure as one, keeping home_unknown as its code', () => {
+    const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'home_unknown', error: 'home_unknown', effectAttempted: false });
+    const outcome = presentActionFailureOutcome(failure, undefined, t('approvals.failureNoReason'));
+    expect(outcome.reason).toBe(t('errors.serverError'));
+    expect(outcome.code).toBe('home_unknown');
+});
+
 it('shows the registry cause on a failed deployment review without a Receipt', () => {
     const details = { kind: 'deploymentImageResolutionFailure', service: 'web',
         reference: 'registry.example.test/web:missing', reason: 'deployment_image_not_found' };

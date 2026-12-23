@@ -7,9 +7,14 @@ import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
     encodePlainMachineStoredContent, createPluginInstallationManifestPublisherSigningInputV1,
     PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, stringifyPluginInstallationManifestCanonicalJsonV1,
-    signMachineInstallationProof, sealTerminalProvisioningV3TokenOnlyPayload,
+    signMachineInstallationProof, sealTerminalProvisioningV3TokenOnlyPayload, sealTerminalProvisioningV3Payload,
     computeDeploymentTransitionRequestDigestV1, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount, registerLegacyFullMachine } from '@/testkit/accountEncryption';
 import { db, initDbPostgres, initDbMysql } from '@/storage/db';
 import { initEncrypt } from '@/modules/encrypt';
 import { auth } from '@/app/auth/auth';
@@ -48,43 +53,36 @@ describe('deployment App enrollment through ordinary registration', () => {
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); else await db.$disconnect(); });
 
-    it.each(['teardown', 'delete'] as const)('binds the requester’s App on another member’s host and revokes its Account credential on %s', async disposition => {
-        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+    async function createDeploymentAppFixture(custodianId: string, requesterId: string) {
         const keys = nacl.sign.keyPair();
-        const controller = await db.machine.create({ data: { id: randomUUID(), accountId: custodian.id,
+        const controller = await db.machine.create({ data: { id: randomUUID(), accountId: custodianId,
             installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'Controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
-        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: custodian.id,
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: custodianId,
             header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'App' })),
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
             dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
         const reference = { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
-        const source = await db.projectSource.create({ data: { id: randomUUID(), createdByAccountId: custodian.id,
-            name: 'Collector', owner: { kind: 'account', accountId: custodian.id }, audience: [], attachments: [] } });
+        const source = await db.projectSource.create({ data: { id: randomUUID(), createdByAccountId: custodianId,
+            name: 'Collector', owner: { kind: 'account', accountId: custodianId }, audience: [], attachments: [] } });
         const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.id,
-            createdByAccountId: custodian.id, controllerMachineId: controller.id, protection: 'nonProduction',
+            createdByAccountId: custodianId, controllerMachineId: controller.id, protection: 'nonProduction',
             purpose: 'standard', deployerMode: 'managers', ...reference } });
         const link = await db.deploymentTargetLink.create({ data: { environmentId: environment.id,
-            createdByAccountId: custodian.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
+            createdByAccountId: custodianId, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
             targetKind: 'ownServer', machineId: controller.id, installationId: controller.installationId,
             state: 'configured', ...reference } });
         await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
         const receipt = await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: link.id,
-            requestedByAccountId: requester.id, requestKey: randomUUID(), actionOperationId: randomUUID(),
+            requestedByAccountId: requesterId, requestKey: randomUUID(), actionOperationId: randomUUID(),
             operation: 'deploy', state: 'running', acceptedControllerMachineId: controller.id,
             acceptedControllerInstallationId: controller.installationId, ...reference } });
         const enrollment = { source: 'deploymentApp', homeId, environmentId: environment.id, deploymentId: receipt.id,
             actionOperationId: receipt.actionOperationId, controller: { machineId: controller.id,
                 installationId: controller.installationId! } };
         const path = `/v1/deployments/environments/${environment.id}/deployments/${receipt.id}/app-enrollment`;
-        const bearer = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-        const requesterBearer = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-        const ordinaryTerminalBearer = await auth.createToken(requester.id, { session: randomUUID() },
-            { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
-        const custodianPresentBearer = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const publisher = (body: unknown, requestPath = path) => {
             const proof = { v: 1 as const, alg: 'ed25519-machine-installation-v1' as const,
                 machineId: controller.id, installationId: controller.installationId!, issuedAt: Date.now(), nonce: randomUUID(),
@@ -94,6 +92,84 @@ describe('deployment App enrollment through ordinary registration', () => {
             return encodeBase64(new TextEncoder().encode(JSON.stringify({ proof: { ...proof,
                 signatureBase64Url: encodeBase64(signature, 'base64url') } })), 'base64url');
         };
+        return { controller, keys, reference, source, environment, link, receipt, enrollment, path, publisher };
+    }
+
+    it('binds a freshly enrolled E2EE App to its approved pairing and publishes an openable Machine key', async () => {
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const seed = new Uint8Array(randomBytes(32));
+        const classical = nacl.box.keyPair();
+        const requester = await db.account.create({ data: { encryptionMode: 'e2ee',
+            ...createSignedAccountContentBinding(classical.publicKey, nacl.sign.keyPair.fromSeed(seed)) } });
+        const { enrollment, path, publisher } = await createDeploymentAppFixture(custodian.id, requester.id);
+        const controllerBearer = await auth.createToken(custodian.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const requesterBearer = await auth.createToken(requester.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        await withAuthenticatedTestApp(app => {
+            registerDeploymentRoutes(app);
+            machinesRoutes(app);
+            const terminalAuthPolicy = resolveTerminalAuthRequestPolicyFromEnv({});
+            registerTerminalAuthRequestRoutes(app, { terminalAuthPolicy,
+                isTerminalAuthExpired: createdAt => Date.now() - createdAt.getTime() > terminalAuthPolicy.ttlMs });
+        }, async app => {
+            await registerLegacyFullMachine(app, { accountId: requester.id, legacySecret: classical.secretKey });
+            const enrolledAccount = await enrollE2eeFixtureAccount(requester.id, seed);
+            expect(await db.account.findUniqueOrThrow({ where: { id: requester.id },
+                select: { accountScopedWriteV2At: true } })).toEqual({ accountScopedWriteV2At: null });
+            const contentRoot = deriveAccountContentRootV2(seed);
+            const pairing = nacl.box.keyPair();
+            const publicKey = encodeBase64(pairing.publicKey);
+            const claimSecret = randomBytes(32).toString('base64url');
+            expect((await app.inject({ method: 'POST', url: '/v1/auth/request', payload: { publicKey, supportsV2: true,
+                claimSecretHash: createHash('sha256').update(Buffer.from(claimSecret, 'base64url')).digest('base64url') } })).statusCode).toBe(200);
+            const bound = { ...enrollment, pairingPublicKey: publicKey };
+            const admitted = await app.inject({ method: 'POST', url: path, payload: bound, headers: {
+                authorization: `Bearer ${controllerBearer}`, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisher(bound),
+            } });
+            expect(admitted.statusCode, admitted.body).toBe(200);
+            const approved = await app.inject({ method: 'POST', url: '/v1/auth/response', headers: {
+                authorization: `Bearer ${requesterBearer}`,
+            }, payload: { publicKey, responseKind: 'dataKey', response: encodeBase64(sealTerminalProvisioningV3Payload({
+                terminalEphemeralPublicKey: pairing.publicKey, pairingSecret: new Uint8Array(randomBytes(32)),
+                contentPrivateKey: classical.secretKey, contentRoot, createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000, randomBytes,
+            })) } });
+            expect(approved.statusCode, approved.body).toBe(200);
+            const claim = await app.inject({ method: 'POST', url: '/v1/auth/request/claim', payload: { publicKey, claimSecret } });
+            expect(claim.statusCode, claim.body).toBe(200);
+            const terminalBearer = claim.json().token as string;
+            const pairingRequest = await db.terminalAuthRequest.findUniqueOrThrow({ where: { publicKey: privacyKit.encodeHex(pairing.publicKey) } });
+            const machineId = randomUUID(), installationId = randomUUID(), signing = nacl.sign.keyPair();
+            const keys = createMachineDataEncryptionKeyV1({ contentRoot, randomBytes });
+            const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(Buffer.from(enrolledAccount.binding.xWingDraft11Pk, 'base64url'));
+            const payload = { id: machineId, metadata: 'encrypted-collector-metadata',
+                dataEncryptionKey: encodeBase64(keys.dataEncryptionKey), installationId,
+                installationPublicKey: encodeBase64(signing.publicKey, 'base64url'), contentPublicKeyFingerprint,
+                installationProof: signMachineInstallationProof({ payload: { version: 1, machineId, installationId,
+                    accountId: requester.id, contentPublicKeyFingerprint }, privateKey: signing.secretKey }), managedEnrollment: enrollment };
+            const register = (token: string) => app.inject({ method: 'POST', url: '/v1/machines', payload,
+                headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` } });
+            expect((await register(requesterBearer)).statusCode).toBeGreaterThanOrEqual(400);
+            expect(await db.machine.findUnique({ where: { id: machineId } })).toBeNull();
+            const registered = await register(terminalBearer);
+            expect(registered.statusCode, registered.body).toBe(200);
+            const row = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+            expect(row).toMatchObject({ deploymentAppDeploymentId: enrollment.deploymentId, contentPublicKeyFingerprint,
+                signInId: pairingRequest.id });
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope: row.dataEncryptionKey!, purpose: 'machine', contentRoot })).toEqual(keys.encryptionKey);
+        }, { authentication: 'real' });
+    });
+
+    it.each(['teardown', 'delete'] as const)('binds the requester’s App on another member’s host and revokes its Account credential on %s', async disposition => {
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { controller, keys, reference, source, environment, link, receipt, enrollment, path, publisher } =
+            await createDeploymentAppFixture(custodian.id, requester.id);
+        const bearer = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const requesterBearer = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const ordinaryTerminalBearer = await auth.createToken(requester.id, { session: randomUUID() },
+            { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+        const custodianPresentBearer = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const sockets: ReturnType<typeof ioClient>[] = [];
         let closeSocketServer: (() => Promise<void>) | undefined;
         await withAuthenticatedTestApp(app => {

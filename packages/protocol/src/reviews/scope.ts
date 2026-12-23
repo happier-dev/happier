@@ -74,6 +74,13 @@ export const ReviewScmScopeV1Schema = lazyZodSchema(() => z.looseObject({
   comparison: z.optional(z.strictObject({ id: ScmComparisonSchema.shape.id,
     source: ScmComparisonSchema.shape.source, endpoints: ScmComparisonSchema.shape.endpoints })),
   revisionRange: z.optional(ScmRevisionRangeV1Schema),
+  // Host-observed compatibility with the native engine's current-checkout input.
+  checkout: z.optional(z.discriminatedUnion('status', [
+    z.strictObject({ status: z.literal('mismatch') }),
+    z.strictObject({ status: z.literal('working_tree') }),
+    z.strictObject({ status: z.literal('committed'), baseOid: z.string().check(z.minLength(1)),
+      hasTrackedChanges: z.boolean() }),
+  ])),
   selectedPaths: z.array(z.string().check(z.minLength(1))),
   committedPaths: z.array(ReviewScmScopePathV1Schema),
   uncommittedPaths: z.array(ReviewScmScopePathV1Schema),

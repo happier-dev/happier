@@ -135,6 +135,7 @@ export async function attemptNativeForkOpen(params: Readonly<{
         const resolved = projection
             ? resolveProviderCheckpointForFork({
                 targetSeqInclusive: params.effectiveCutoffSeqInclusive,
+                ...(params.draftPrompt ? { selectedUserSeq: params.forkPoint.upToSeqInclusive } : {}),
                 turns: projection.turns,
             })
             : null;
@@ -152,7 +153,8 @@ export async function attemptNativeForkOpen(params: Readonly<{
     }
 
     const launchProfile = params.inheritedForkOverrides.nativeLaunchProfile;
-    const birth = prepareForkSessionBirth(params, { directory: params.directory, profile: launchProfile });
+    const birth = prepareForkSessionBirth(params, { directory: params.directory, profile: launchProfile,
+        permissionMode: params.inheritedForkOverrides.spawn.permissionMode });
     const workspace = birth?.sessionCreationCorrespondence?.recipe.inPlaceWorkspace;
     const nativeForkSource: NativeForkSource = Object.freeze({
         sessionId: params.parentSessionId,
@@ -245,7 +247,9 @@ export async function attemptNativeForkOpen(params: Readonly<{
                         ? 'Child native Session construction failed'
                         : 'Child runner exited before native fork open attestation');
                 launchError = { kind: 'launch_error', code: failure.code, message,
-                    ...(failure.failureCause ? { failureCause: failure.failureCause } : {}) };
+                    ...(failure.failureCause ? { failureCause: failure.failureCause } : {}),
+                    ...(openAttestation.status === 'runner_exited' && openAttestation.childExit
+                        ? { childExit: openAttestation.childExit } : {}) };
                 throw new Error(message);
             }
             throw new Error('Child runner exited before native fork open attestation');

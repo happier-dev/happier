@@ -1,3 +1,4 @@
+import type { WorkflowPaidWorkObservationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { deleteNativeUsageSourceCoverage, invalidateNativeUsageSourceCoverage, nativeUsageCoverageKey, readNativeUsageCoverageSequence, recordUsageAccountingChange, saveNativeUsageSourceCoverage } from './nativeUsageSourceCoverage';
 import type { UsageNativeSourceCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { recordTeamCredentialAdmissionCountersInTx, refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
@@ -11,14 +12,14 @@ import { UsageNativeAccountingSubjectSchema, readUsageAccountingMetadata } from 
 import type { Prisma, UsageEvent } from "@prisma/client";
 import { buildUsageEphemeral, eventRouter } from "@/app/events/eventRouter";
 import { publishTeamCredentialUsageChangedInTx } from "./teamCredentialUsageInvalidation";
-import { TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE, TEAM_CREDENTIAL_EXTERNAL_TERMINAL_USAGE_SOURCE } from "./usageSourceClassifier";
+import { PAID_AUTOMATIC_WORK_USAGE_SOURCE, TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE, TEAM_CREDENTIAL_EXTERNAL_TERMINAL_USAGE_SOURCE } from "./usageSourceClassifier";
 import { usageReportWritesCounter } from "@/app/monitoring/metrics/index";
 import { afterTx, inTx, isRetryableTransactionError, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { db, isPrismaUniqueConstraintError } from "@/storage/db";
 import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storage/prisma";
 import { readPrismaDriverErrorCause } from '@/storage/prismaErrors';
 import { jsonPathEquals } from "@/storage/jsonPathFilter";
-import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
 import { AsyncLock } from "@/utils/runtime/lock";
 import { nativeUsageBatchReader } from "./readNativeUsageBatchRows";
@@ -526,6 +527,7 @@ function accountingMetadataForWrite(
         ...(request.accounting.counterEpoch !== undefined ? { counterEpoch: request.accounting.counterEpoch } : {}),
         ...(request.accounting.inputIncludesCache !== undefined ? { inputIncludesCache: request.accounting.inputIncludesCache } : {}),
         ...(request.accounting.outputIncludesReasoning !== undefined ? { outputIncludesReasoning: request.accounting.outputIncludesReasoning } : {}),
+        ...(request.accounting.longCacheWriteTokens !== undefined ? { longCacheWriteTokens: request.accounting.longCacheWriteTokens } : {}),
     } : undefined) : runtime ? runtimeEvidence : undefined;
     return {
         ...(request.subject ? {} : metadata),
@@ -576,7 +578,7 @@ async function reconcileRuntimeUsageReplayInTx(tx: Tx, existing: UsageEvent, req
     const order = accounting?.path === 'runtime' ? accounting.runtimeEventOrder : undefined;
     if (!previous || !order || previous.runtimeIncarnationId !== order.runtimeIncarnationId
         || order.sequence >= previous.sequence || request.observedAt > existing.observedAt.getTime()) return false;
-    if ((['nativeSessionKey', 'inferenceId', 'counterEpoch', 'inputIncludesCache', 'outputIncludesReasoning'] as const)
+    if ((['nativeSessionKey', 'inferenceId', 'counterEpoch', 'inputIncludesCache', 'outputIncludesReasoning', 'longCacheWriteTokens'] as const)
         .some(key => !isDeepStrictEqual(previousAccounting?.[key], accounting?.[key]))
         || (!overlap && previousAccounting?.nativeSessionId !== accounting?.nativeSessionId)) return false;
     const next = toUsageEventCreateInput(existing.accountId, request, attribution, existing.idempotencyKey);
@@ -645,33 +647,63 @@ async function hasNativeSessionLinkWitnessInTx(tx: Tx, accountId: string, subjec
 export async function deleteNativeUsageHistory(accountId: string, request: UsageNativeHistoryDeleteRequest): Promise<Readonly<{ ok: true; deletedEventCount: number } | { ok: false; error: 'machine-not-found' }>> {
     return inTx(async (tx) => {
         if (!(await tx.machine.findFirst({ where: { id: request.machineId, accountId }, select: { id: true } }))) return { ok: false, error: 'machine-not-found' };
-        const candidates = await tx.usageEvent.findMany({
-            where: { accountId, machineId: request.machineId, observedAt: {
-                ...(request.dateRange?.startMs !== undefined ? { gte: new Date(request.dateRange.startMs) } : {}),
-                ...(request.dateRange?.endMs !== undefined ? { lte: new Date(request.dateRange.endMs) } : {}),
-            }, AND: [
+        const { startMs, endMs } = request.dateRange ?? {};
+        const where: Prisma.UsageEventWhereInput = {
+            accountId, machineId: request.machineId,
+            observedAt: {
+                ...(startMs !== undefined ? { gte: new Date(startMs) } : {}),
+                ...(endMs !== undefined ? { lte: new Date(endMs) } : {}),
+            },
+            AND: [
                 { metadata: jsonPathEquals(['captureOrigin'], 'native') },
                 { metadata: jsonPathEquals(['accountingSubject', 'sourceRootKey'], request.sourceRootKey) },
-            ] },
-            select: { id: true, metadata: true, sessionId: true, teamCredentialResourceId: true, observedAt: true },
-        });
-        const matched = candidates.flatMap(({ metadata, ...row }) => {
-            const subject = readStoredNativeSubject(metadata);
-            if (subject?.machineId !== request.machineId || subject.sourceRootKey !== request.sourceRootKey) return [];
-            return [{ ...row, sessionId: row.sessionId ?? subject.linkedSessionId }];
-        });
+            ],
+        };
+        const pageSize = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 1 });
+        const resourceIds = new Set<string>();
+        const sessionIds = new Set<string>();
+        let earliestObservedAt: Date | undefined;
+        let latestObservedAt: Date | undefined;
+        let deletedEventCount = 0;
+        let afterId: string | undefined;
+        do {
+            const pageWhere: Prisma.UsageEventWhereInput = afterId === undefined ? where : { ...where, id: { gt: afterId } };
+            const candidates = await tx.usageEvent.findMany({
+                where: pageWhere,
+                orderBy: { id: 'asc' },
+                take: pageSize,
+                select: { id: true, metadata: true, sessionId: true, teamCredentialResourceId: true, observedAt: true },
+            });
+            const ids: string[] = [];
+            for (const row of candidates) {
+                const subject = readStoredNativeSubject(row.metadata);
+                if (subject?.machineId !== request.machineId || subject.sourceRootKey !== request.sourceRootKey) continue;
+                ids.push(row.id);
+                const sessionId = row.sessionId ?? subject.linkedSessionId;
+                if (sessionId) sessionIds.add(sessionId);
+                if (row.teamCredentialResourceId) resourceIds.add(row.teamCredentialResourceId);
+                if (earliestObservedAt === undefined || row.observedAt < earliestObservedAt) earliestObservedAt = row.observedAt;
+                if (latestObservedAt === undefined || row.observedAt > latestObservedAt) latestObservedAt = row.observedAt;
+            }
+            if (ids.length > 0) {
+                const result = await tx.usageEvent.deleteMany({ where: { accountId, id: { in: ids } } });
+                // A competing delete invalidated this page. Replay the entire transaction
+                // so the refresh scope contains only rows this attempt deleted.
+                if (result.count !== ids.length) throw new TransactionReplayRequiredError('usage-native-delete-overlap');
+                deletedEventCount += result.count;
+            }
+            // Advance past every candidate, including rows the stored subject excluded.
+            afterId = candidates.length === pageSize ? candidates.at(-1)?.id : undefined;
+        } while (afterId !== undefined);
+        // A dated no-op leaves the root's history intact. Lifetime deletion can
+        // still retire a source whose only retained evidence is its coverage fact.
+        if (deletedEventCount === 0 && (startMs !== undefined || endMs !== undefined)) return { ok: true, deletedEventCount: 0 };
         const droppedCoverage = await deleteNativeUsageSourceCoverage(tx, accountId, request.machineId, request.sourceRootKey);
-        if (matched.length === 0 && !droppedCoverage) return { ok: true, deletedEventCount: 0 };
-        for (const chunk of portableQueryChunks({ values: matched, bindingsPerValue: 1, fixedBindings: 1 })) {
-            const result = await tx.usageEvent.deleteMany({ where: { accountId, id: { in: chunk.map(row => row.id) } } });
-            // A competing delete changed the selection. Roll back every chunk and
-            // reselect so the refresh scope contains only rows this attempt deleted.
-            if (result.count !== chunk.length) throw new TransactionReplayRequiredError('usage-native-delete-overlap');
-        }
+        if (deletedEventCount === 0 && !droppedCoverage) return { ok: true, deletedEventCount: 0 };
         await refreshTeamCredentialUsageCountersInTx(tx, {
-            resourceIds: matched.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),
-            sessionIds: matched.flatMap(row => row.sessionId ? [row.sessionId] : []),
-            changedObservedAts: matched.map(row => row.observedAt),
+            resourceIds: [...resourceIds],
+            sessionIds: [...sessionIds],
+            changedObservedAts: earliestObservedAt && latestObservedAt ? [earliestObservedAt, latestObservedAt] : [],
         });
         await recordUsageAccountingChange(tx, accountId);
         afterTx(tx, () => eventRouter.emitEphemeral({
@@ -679,7 +711,7 @@ export async function deleteNativeUsageHistory(accountId: string, request: Usage
             payload: buildUsageEphemeral(null, 'native_history_deleted', { total: 0 }, { total: 0 }, undefined, { sessionId: null }, true),
             recipientFilter: { type: 'user-scoped-only' },
         }));
-        return { ok: true, deletedEventCount: matched.length };
+        return { ok: true, deletedEventCount };
     });
 }
 
@@ -1030,7 +1062,29 @@ function rethrowUsageEventMutationError(error: unknown): never {
     throw error;
 }
 
+/** Project the verified Workflow observation into the existing Usage write and replay owner. */
+export async function recordWorkflowPaidWorkUsageInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    sessionId: string | null;
+    machineId: string;
+    observation: WorkflowPaidWorkObservationV1;
+}>): Promise<RecordUsageEventResult> {
+    return await recordUsageEventInTx(tx, input.accountId, {
+        ...(input.sessionId === null ? {} : { sessionId: input.sessionId }),
+        machineId: input.machineId,
+        source: PAID_AUTOMATIC_WORK_USAGE_SOURCE,
+        agentId: "database",
+        scope: "turn_delta",
+        externalKey: input.observation.id,
+        observedAt: input.observation.observedAt,
+        isCumulative: false,
+        tokens: { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null },
+        cost: { reportedUsd: input.observation.reportedCostUsd, estimatedUsd: null, currency: "USD" },
+    });
+}
+
 export async function recordUsageEvent(accountId: string, incoming: UsageEventIngestRequest): Promise<RecordUsageEventResult> {
+    if (incoming.source === PAID_AUTOMATIC_WORK_USAGE_SOURCE) return { ok: false, error: 'invalid-params' };
     try {
         return await inTx(tx => recordUsageEventInTx(tx, accountId, incoming));
     } catch (error) {

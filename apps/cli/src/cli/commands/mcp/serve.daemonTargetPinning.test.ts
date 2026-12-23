@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, onTestFailed } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer, type Server } from 'node:http';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -205,7 +204,8 @@ describe('happier mcp serve daemon target pinning', () => {
         bootstrapAccountSettingsContext: async () => ({ settings: { actionsSettingsV1: null } }) as never,
         readDaemonPluginCatalog,
         resolveLiveDaemonControlTargetForServer,
-        connectMcpStdio: async (mcp) => {
+        connectMcpStdio: async (factory) => {
+          const mcp = await factory({ era: 'legacy' });
           enterPhase('connect-selected-server-transport');
           await mcp.connect(serverTransport);
           enterPhase('selected-server-transport-connected');
@@ -252,7 +252,8 @@ describe('happier mcp serve daemon target pinning', () => {
           enterPhase('serve-without-selected-daemon');
           await runMcpServeCommand(['serve'], {
             ...deps,
-            connectMcpStdio: async (mcp) => {
+            connectMcpStdio: async (factory) => {
+          const mcp = await factory({ era: 'legacy' });
               enterPhase('connect-fail-closed-server-transport');
               await mcp.connect(failClosedServerTransport);
               enterPhase('fail-closed-server-transport-connected');

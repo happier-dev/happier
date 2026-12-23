@@ -62,6 +62,7 @@ describe('the web New Session profile secret prompt', () => {
                     setSelectedProfileId,
                     shouldShowSecretSection: false,
                     selectedMachineId: 'machine-1',
+                    savedSecretIsLoading: false,
                     machineEnvPresence: {
                         isLoading: false, isPreviewEnvSupported: false, meta: {}, refreshedAt: null, refresh: vi.fn(),
                     },

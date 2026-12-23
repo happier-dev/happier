@@ -12,6 +12,7 @@ import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 vi.mock('react-native', async () => {
@@ -328,11 +329,17 @@ describe('FO-2c: parallel initial session-organization, Sessions, and Machines b
         }
     }, 60_000);
 
-    it('Case 4: preserves routeReady foreground priority for /session/[id] before firing Sessions and Machines', async () => {
+    it.each([
+        { timing: 'initial', late: false },
+        { timing: 'during pending Settings', late: true },
+    ])('Case 4: gives a Session opened $timing priority over Sessions and Machines', async ({ late }) => {
         const network = await installSessionOpsNetworkBoundary();
         const home = await network.addHome('https://fo2c-case4-route-priority.example.test', 'fo2c-case4-account');
         const routedSessionId = 'fo2c-routed-session';
         const routedRecord = createPlainSessionCurrentProjectionRecordFixture({ id: routedSessionId });
+        const settingsStarted = createDeferred<void>();
+        const settingsGate = createDeferred<void>();
+        let releaseMachines: (() => void) | undefined;
         const routeReadStarted = createDeferred<void>();
         const routeReadGate = createDeferred<void>();
         const observedPaths: string[] = [];
@@ -343,7 +350,7 @@ describe('FO-2c: parallel initial session-organization, Sessions, and Machines b
         const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('./runtime/orchestration/connectionManager');
         const { setRouteAnchorSessionId, clearRouteAnchorSessionId } = await import('./domains/session/sessionSurfaceVisibility');
         const { storage } = await import('./domains/state/storage');
-        const { syncSwitchServer } = await import('./sync');
+        const { sync, syncSwitchServer } = await import('./sync');
         await syncSwitchServer(null);
 
         network.setHttpResponder(async (input, init) => {
@@ -355,11 +362,15 @@ describe('FO-2c: parallel initial session-organization, Sessions, and Machines b
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
             if (path === '/v2/cursor') {
                 // Anchor the deep-linked /session/[id] route before routeReady runs.
-                setRouteAnchorSessionId(routedSessionId, getActiveServerSnapshot().serverId);
+                if (!late) setRouteAnchorSessionId(routedSessionId, getActiveServerSnapshot().serverId);
                 return Response.json({ cursor: 0, changesFloor: 0 });
             }
             if (path === '/v2/changes') return Response.json({ changes: [], nextCursor: 0 });
-            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (path === '/v2/account/settings') {
+                settingsStarted.resolve();
+                if (late) await settingsGate.promise;
+                return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            }
             if (path === '/v1/account/authoring-memory') return Response.json({ rows: [] });
             if (path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture());
             if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: home.accountId });
@@ -402,8 +413,18 @@ describe('FO-2c: parallel initial session-organization, Sessions, and Machines b
         });
 
         try {
+            if (late) stubBrowserEventWindowForTests('http://workspace.test/artifacts');
             await upsertAndActivateServer({ serverUrl: home.serverUrl });
             await restoreConnectionToActiveServer({ token: home.token });
+
+            if (late) {
+                await settingsStarted.promise;
+                expect(observedPaths).not.toContain('/v1/machines');
+                window.location.pathname = `/session/${routedSessionId}`;
+                setRouteAnchorSessionId(routedSessionId, getActiveServerSnapshot().serverId);
+                releaseMachines = sync.acquireAccountInventories(['machines']);
+                settingsGate.resolve();
+            }
 
             await routeReadStarted.promise;
             // Core readiness settles while the routed session read is held, yet background inventories MUST yield to routeReady.
@@ -423,10 +444,13 @@ describe('FO-2c: parallel initial session-organization, Sessions, and Machines b
                 expect(observedPaths).toContain('/v1/machines');
             }, { timeout: 10_000 });
         } finally {
+            settingsGate.resolve();
             routeReadGate.resolve();
+            releaseMachines?.();
             clearRouteAnchorSessionId(routedSessionId);
             await disconnectActiveServerConnection();
             await network.dispose();
+            if (late) vi.unstubAllGlobals();
             vi.restoreAllMocks();
         }
     }, 60_000);

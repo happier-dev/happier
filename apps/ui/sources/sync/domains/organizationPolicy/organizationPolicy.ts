@@ -1,4 +1,5 @@
 import {
+    getOrganizationPolicyClientCertificateSelector,
     getOrganizationPolicyLock,
     assertOrganizationPolicyEndpointAllowed,
     resolveInstalledOrganizationPolicy,
@@ -6,6 +7,9 @@ import {
     type OrganizationPolicyLoadResult,
     type OrganizationPolicyLock,
 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { isDevice } from 'expo-device';
+import { Platform } from 'react-native';
+import { homeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/native';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 import { readWebRuntimeConfig, type HappierWebRuntimeConfig } from '@/sync/runtime/webRuntimeConfig';
 
@@ -14,6 +18,81 @@ let loadedConfig: HappierWebRuntimeConfig | null = null;
 let loadedPolicy: OrganizationPolicyLoadResult = absent;
 let loadedDeniedFeatures: ReadonlySet<string> | null = null;
 let loadedFeatureLock: OrganizationPolicyLock | null = null;
+
+let mobilePolicy: { raw: string | null; result: OrganizationPolicyLoadResult } | undefined;
+let mobileRead: Promise<void> | undefined;
+const mobileCertificatePolicyListeners = new Set<(previous: OrganizationPolicyLoadResult, next: OrganizationPolicyLoadResult) => void>();
+
+/** A policy change can replace the grant even when its reference stays the same. */
+export function subscribeToHomeCertificatePolicy(origin: string, listener: (referenceChanged: boolean) => void): () => void {
+    function onPolicyChange(previous: OrganizationPolicyLoadResult, next: OrganizationPolicyLoadResult): void {
+        const before = getOrganizationPolicyClientCertificateSelector(previous, 'home', origin);
+        const after = getOrganizationPolicyClientCertificateSelector(next, 'home', origin);
+        if (before || after) listener(before?.reference !== after?.reference);
+    }
+    mobileCertificatePolicyListeners.add(onPolicyChange);
+    return () => { mobileCertificatePolicyListeners.delete(onPolicyChange); };
+}
+
+function commitMobilePolicy(raw: string | null, result: OrganizationPolicyLoadResult): void {
+    const previous = mobilePolicy;
+    mobilePolicy = { raw, result };
+    // Initial consumers already await this observation before reading a grant.
+    if (previous) {
+        for (const listener of mobileCertificatePolicyListeners) listener(previous.result, result);
+    }
+}
+
+/** Managed authority is resolved by Home selection and protected requests. */
+export function initializeMobileOrganizationPolicy(): Promise<void> | undefined {
+    if (mobileRead) return mobileRead;
+    const native = homeClientCertificateNative;
+    if (!native?.readManagedOrganizationPolicy || (Platform.OS !== 'ios' && Platform.OS !== 'android')) return;
+    // The local iOS development simulator cannot receive a managed app deployment.
+    // ManagedApp can keep its first configuration read pending there.
+    if (Platform.OS === 'ios' && __DEV__ && isDevice === false) return;
+    const kind = Platform.OS === 'ios' ? 'ios_managed' : 'android_managed';
+    const read = native.readManagedOrganizationPolicy.bind(native);
+
+    function refresh(): void {
+        const observed: Promise<void> = Promise.resolve().then(() => read()).then(
+            raw => {
+                if (observed !== mobileRead) return mobileRead;
+                if (mobilePolicy && mobilePolicy.raw === raw && (raw !== null || mobilePolicy.result.status === 'absent')) return;
+                commitMobilePolicy(raw, resolveInstalledOrganizationPolicy({
+                    file: { status: 'absent' },
+                    mobileManaged: { kind, content: raw === null ? { status: 'absent' } : { status: 'present', raw } },
+                }));
+            },
+            () => {
+                if (observed !== mobileRead) return mobileRead;
+                commitMobilePolicy(null, resolveInstalledOrganizationPolicy({
+                    file: { status: 'absent' },
+                    mobileManaged: { kind, content: {
+                        status: 'invalid', error: { path: '$', code: 'managed_policy_unavailable' },
+                    } },
+                }));
+            },
+        );
+        mobileRead = observed;
+    }
+
+    native.addListener('managedOrganizationPolicyChanged', refresh);
+    refresh();
+    return mobileRead;
+}
+
+/** Keep the observed policy value private to native grant admission. */
+export function readOrganizationCertificate(
+    address: string,
+    scope: 'home' | 'accountService',
+) {
+    const policy = readOrganizationPolicy();
+    const selector = getOrganizationPolicyClientCertificateSelector(policy, scope, address);
+    if (selector && policy.status === 'loaded') {
+        return { ...selector, policy: mobilePolicy?.raw ?? null, address: policy.policy[scope]!.url };
+    }
+}
 
 function hasOrganizationPolicyInputs(config: HappierWebRuntimeConfig | null): config is HappierWebRuntimeConfig {
     return config !== null && (
@@ -26,6 +105,7 @@ function hasOrganizationPolicyInputs(config: HappierWebRuntimeConfig | null): co
 
 /** Native startup supplies immutable observations, and the renderer uses the shared policy selector. */
 export function readOrganizationPolicy(): OrganizationPolicyLoadResult {
+    if (mobilePolicy) return mobilePolicy.result;
     const config = readWebRuntimeConfig();
     if (!hasOrganizationPolicyInputs(config)) return absent;
     if (desktopHostKind() !== 'tauri') return absent;

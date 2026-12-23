@@ -1,4 +1,3 @@
-import { readDistinctNativeForkChildSessionId } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
     AgentTranscriptFileFollowHandle,
     AgentTranscriptFileFollowService,
@@ -52,14 +51,7 @@ export type ClaudeAgentSdkResumeIdentityOwner = Readonly<{
         payload: Readonly<Record<string, unknown>>,
         origin?: SessionHookOrigin,
     ): Promise<void>;
-    isForkPending(): boolean;
-    isForkSource(providerSessionId: string): boolean;
-    takeForkLaunchOptions(): Readonly<{ resume: string; forkSession: true }> | undefined;
-    observeSdkForkInit(providerSessionId: unknown): void;
-    validateSdkResultProviderSessionId(
-        providerSessionId: unknown,
-        succeeded: boolean,
-    ): ClaudeAgentSdkResumeIdentityMismatchError | null;
+    validateSdkResultProviderSessionId(providerSessionId: unknown): ClaudeAgentSdkResumeIdentityMismatchError | null;
     readExplicitResumeFailure(): ClaudeAgentSdkResumeIdentityMismatchError | null;
     dispose(): Promise<void>;
 }>;
@@ -145,14 +137,13 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
             }>;
         }>;
     }>;
-    onProviderSessionId(providerSessionId: string, evidence?: 'fork_init'): void;
+    onProviderSessionId(providerSessionId: string): void;
     onTranscriptCandidateActivated?(candidate: Readonly<{
         providerSessionId: string;
         transcriptPath: string;
     }>): void;
     onTranscriptPromoted(promotion: ClaudeAgentSdkResumeIdentityPromotion): Promise<void>;
     expectedInitialProviderSessionId?: string | null;
-    forkSourceProviderSessionId?: string;
 }>): ClaudeAgentSdkResumeIdentityOwner {
     const promptIntents: PromptIntent[] = [];
     const retiredCandidateKeys = new Set<string>();
@@ -161,9 +152,6 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
     let activeCandidate: ActiveTranscriptCandidate | null = null;
     let lastPublishedProviderSessionId: string | null = null;
     let expectedInitialProviderSessionId = readClaudeProviderIdentityValue(params.expectedInitialProviderSessionId);
-    const forkSource = readClaudeProviderIdentityValue(params.forkSourceProviderSessionId);
-    let forkStarted = false;
-    let forkChild: string | null = null;
     let explicitResumeFailure: ClaudeAgentSdkResumeIdentityMismatchError | null = null;
     let disposed = false;
     let disposePromise: Promise<void> | null = null;
@@ -175,7 +163,7 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
         observedSource: string | null,
     ): ClaudeAgentSdkResumeIdentityMismatchError | null {
         if (explicitResumeFailure) return explicitResumeFailure;
-        const requestedProviderSessionId = expectedInitialProviderSessionId ?? forkChild ?? forkSource;
+        const requestedProviderSessionId = expectedInitialProviderSessionId;
         if (!requestedProviderSessionId) return null;
         explicitResumeFailure = new ClaudeAgentSdkResumeIdentityMismatchError(
             requestedProviderSessionId,
@@ -183,10 +171,6 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
             observedSource,
         );
         return explicitResumeFailure;
-    }
-
-    function isForkPending(): boolean {
-        return forkSource !== null && forkChild === null;
     }
 
     function candidateKey(providerSessionId: string, transcriptPath: string): string {
@@ -224,7 +208,6 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
 
     async function maybePromote(candidate: ActiveTranscriptCandidate): Promise<void> {
         if (disposed || activeCandidate !== candidate || candidate.invalidated || candidate.promoted) return;
-        if (isForkPending()) return;
         if (candidate.promotionRefused && !candidate.promotionRetryRequested) return;
         if (candidate.promotionInFlight) return await candidate.promotionInFlight;
         const evidence = candidate.evidence.find((item) => findAcceptedIntent(candidate, item) !== null);
@@ -398,7 +381,7 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
             dropIntentsAcceptedFor(existing);
         }
         activeCandidate = candidate;
-        if (!isForkPending() && lastPublishedProviderSessionId !== providerSessionId) {
+        if (lastPublishedProviderSessionId !== providerSessionId) {
             lastPublishedProviderSessionId = providerSessionId;
             params.onProviderSessionId(providerSessionId);
         }
@@ -493,26 +476,6 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
     }
 
     return {
-        isForkPending,
-        isForkSource: providerSessionId => providerSessionId === forkSource,
-        takeForkLaunchOptions() {
-            if (!forkSource || forkChild) return undefined;
-            if (forkStarted) throw failExplicitResume(null, null);
-            forkStarted = true;
-            return { resume: forkSource, forkSession: true };
-        },
-        observeSdkForkInit(value) {
-            if (!forkStarted || !forkSource || forkChild || explicitResumeFailure) return;
-            const providerSessionId = readDistinctNativeForkChildSessionId(value, forkSource);
-            if (!providerSessionId) {
-                failExplicitResume(readClaudeProviderIdentityValue(value), 'init');
-                return;
-            }
-            forkChild = providerSessionId;
-            lastPublishedProviderSessionId = providerSessionId;
-            params.onProviderSessionId(providerSessionId, 'fork_init');
-            if (activeCandidate?.providerSessionId === providerSessionId) promoteAfterSessionHook(activeCandidate);
-        },
         recordSubmittedPrompt(prompt) {
             promptIntents.push({ text: prompt, acceptedCandidate: null });
             if (activeCandidate) activeCandidate.promotionRetryRequested = true;
@@ -568,14 +531,9 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
                 inFlightHookOperations.delete(operation);
             }
         },
-        validateSdkResultProviderSessionId(value, succeeded) {
+        validateSdkResultProviderSessionId(value) {
             if (explicitResumeFailure) return explicitResumeFailure;
             const providerSessionId = readClaudeProviderIdentityValue(value);
-            // Failure results retain the provider's diagnostic. Only a successful
-            // result must prove it belongs to the conversation established by init.
-            if (forkSource && succeeded && (!forkChild || providerSessionId !== forkChild)) {
-                return failExplicitResume(providerSessionId, null);
-            }
             if (!expectedInitialProviderSessionId) return null;
             if (providerSessionId !== expectedInitialProviderSessionId) {
                 return failExplicitResume(providerSessionId, null);

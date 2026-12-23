@@ -17,7 +17,8 @@ import { useNewSessionShellHost } from '../navigation/newSessionEntry';
 import { isDockPaneShown, readNewSessionDockContentArea, resolveNewSessionDockPaneElement } from './newSessionDockPane';
 import type { NewSessionDockMove } from './newSessionDockMove';
 import { NewSessionDockMoveFrame } from './NewSessionDockMoveFrame';
-import { DOCKED_BAND_RAMP_HEIGHT } from './dockedBandGeometry';
+import { dockedBandRampHeight, dockedBandRise } from './dockedBandGeometry';
+import { usePageBarShown } from '@/components/navigation/mobile/chrome/pageBarChromeFold';
 import { useFloatingComposerEntrance } from './useFloatingComposerEntrance';
 import { requestRegisteredComposerBlur } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { ComposerKeyboardScaffold } from '@/components/sessions/keyboardAvoidance';
@@ -35,7 +36,7 @@ import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
 import { useSessionViewContentBottomSpacing } from '@/components/sessions/shell/view/useSessionViewContentBottomSpacing';
 import { SESSION_VIEW_AGENT_INPUT_OUTER_BOTTOM_PADDING_PX } from '@/components/sessions/shell/view/resolveSessionViewContentBottomSpacing';
-import { useReportSessionCockpitPageFloatingCover, useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { useReportSessionCockpitComposerChromeHeight, useReportSessionCockpitPageFloatingCover, useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { useActiveServerAccountScope, useSession, useSetting } from '@/sync/store/hooks';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
@@ -186,14 +187,16 @@ function DockedPill() {
  * The frost around the dock, carrying the picture of whatever the page shows. On every width it is seated on the
  * card itself (`cardTop`, the card's offset in the dock), never on what the draft stacks above it: a Bot's header
  * and the draft's actions stand in its long dissolve (owner 2026-12-15, reversing 2026-11-11 New bot 02, where the
- * header sat in a held tier that read as an opaque slab with a hard top edge).
+ * header sat in a held tier that read as an opaque slab with a hard top edge). Where the page keeps its own bottom
+ * bar, that bar stands directly on the dock: the frost stays within the dock, so the page's actions read sharp.
  */
 export function DockedBackdrop(props: Readonly<{ shown: boolean; progress: SharedValue<number>; cardTop: number; reach: Readonly<{ right: number; bottom: number }> }>) {
     const stage = useAtmosphereStageSnapshot().stage;
     const picture = useFloatingBackdropPicture(stage?.backdrop ?? null);
     const strength = useSetting('newSessionBackdropStrengthV1');
+    const rampHeight = dockedBandRampHeight(props.cardTop, usePageBarShown());
     return <ScrimBand testID="new-session-docked-band" shown={props.shown} progress={props.progress} picture={picture} strength={strength} reach={props.reach}
-        seatTop={props.cardTop} rampHeight={DOCKED_BAND_RAMP_HEIGHT} />;
+        seatTop={props.cardTop} rampHeight={rampHeight} />;
 }
 
 /** A dock moved off its seat has no page edge to dissolve into: its name line and card stand on one floating window. */
@@ -340,13 +343,14 @@ const DockedComposer = React.memo(function DockedComposer({ shown }: Readonly<{ 
     const movable = Platform.OS === 'web' && !phone;
     const [lifted, setLifted] = React.useState(false);
     const moved = movable && (move !== null || lifted);
-    // The page under the open dock keeps room after its last row up to the dock's top, so nothing stays hidden
-    // under the card (Home's last row, a Settings page's end); a Session's transcript keeps its place.
+    // The page under the open dock keeps room after its last row up to the top of the dock's frost, so nothing stays
+    // hidden or blurred there (Home's last row, a Settings page's end); a Session's transcript keeps its place.
     const [dockHeight, setDockHeight] = React.useState(0);
+    const frostRise = dockedBandRise(cardTop, usePageBarShown());
     const reportPageCover = useReportSessionCockpitPageFloatingCover(shown);
     React.useEffect(() => {
-        if (dockHeight > 0) reportPageCover(moved ? 0 : seatAbovePane + dockHeight);
-    }, [dockHeight, moved, reportPageCover, seatAbovePane]);
+        if (dockHeight > 0) reportPageCover(moved ? 0 : seatAbovePane + dockHeight, frostRise);
+    }, [dockHeight, frostRise, moved, reportPageCover, seatAbovePane]);
     const onDockLayout = React.useCallback((event: LayoutChangeEvent) => {
         const measured = event.nativeEvent.layout.height;
         setDockHeight((previous) => Math.abs(previous - measured) < 0.5 ? previous : measured);
@@ -417,6 +421,14 @@ const DockedComposer = React.memo(function DockedComposer({ shown }: Readonly<{ 
     }, [writeSetting]);
     const resetDockWidth = React.useCallback(() => commitDockWidth(null), [commitDockWidth]);
     const dockWidth = storedWidth === null ? composerWidth : Math.min(columnWidth, Math.max(minWidth, storedWidth));
+    // The dock's seat in the window: where a move starts from, and with that move, where a companion rests clear of it.
+    const seat = { x: pane.left + (pane.width - dockWidth) / 2, y: windowHeight - reach.bottom - dockHeight, width: dockWidth, height: dockHeight };
+    const reportComposer = useReportSessionCockpitComposerChromeHeight(shown);
+    const dockX = seat.x + (moved ? move?.x ?? 0 : 0);
+    const dockY = seat.y + (moved ? move?.y ?? 0 : 0);
+    React.useEffect(() => {
+        if (dockHeight > 0) reportComposer(0, 0, 0, { x: dockX, y: dockY, width: dockWidth, height: dockHeight, centred: false });
+    }, [dockHeight, dockWidth, dockX, dockY, reportComposer]);
     // The frost clears within the page column: it never spills over the navigation column or a side panel.
     const sideRoom = Math.max(0, (pane.width - dockWidth) / 2);
     // The seat follows the route, the window and the bar under it; the card's content does not. One element per
@@ -455,7 +467,7 @@ const DockedComposer = React.memo(function DockedComposer({ shown }: Readonly<{ 
     const composer = <View pointerEvents={pointer.nativePointerEvents}
         style={phone ? [pointer.webStyle, { width: '100%' }] : [styles.desktopSeat, pointer.webStyle, { marginLeft: pane.left, width: pane.width, marginBottom: reach.bottom }]}>
         <NewSessionDockMoveFrame enabled={movable} offset={move} onMove={setMove} onLifted={setLifted} cardRef={panelRef}
-            seat={{ x: pane.left + (pane.width - dockWidth) / 2, y: windowHeight - reach.bottom - dockHeight, width: dockWidth, height: dockHeight }}
+            seat={seat}
             available={{ x: 0, y: 0, width: windowWidth, height: windowHeight }}>
             {dock}
         </NewSessionDockMoveFrame>

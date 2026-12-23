@@ -9,7 +9,7 @@ import { getComponentDir, getDefaultAutostartPaths, getRepoDir, getRootDir } fro
 import { killPortListeners, observeTcpPortAvailability } from './utils/net/ports.mjs';
 import { beginPendingSourceStart } from './runtime/shared/pending_source_start.mjs';
 import { fetchHappierHealth, getServerComponentName, resolveServerReadyTimeoutMs, waitForServerReady } from './utils/server/server.mjs';
-import { prepareStackRelay } from './utils/server/infra/iroh/runtime.mjs';
+import { createStackRelayStartup } from './utils/server/infra/iroh/runtime.mjs';
 import { resolveServerShutdownGraceMs } from './utils/server/shutdown_grace.mjs';
 import { ensureDepsInstalled, requireDir } from './utils/proc/pm.mjs';
 import { dirname, join, resolve } from 'node:path';
@@ -18,7 +18,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { checkDaemonState, checkDaemonStatePingAware, getDaemonEnv, stopLocalDaemon } from './daemon.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
 import { assertServerComponentDirMatches, assertServerPrismaProviderMatches } from './utils/server/validate.mjs';
-import { getExpoStatePaths, isStateProcessRunning } from './utils/expo/expo.mjs';
+import { getExpoStatePaths, isStateProcessRunning, STACK_EXPO_STATE_KINDS } from './utils/expo/expo.mjs';
 import {
   captureStackRuntimeStopSnapshot,
   finalizeStackRuntimeOwnerShutdown,
@@ -50,7 +50,7 @@ import {
   decideDevStartupTopology,
   observeDevServerStartupTopology,
   reclaimDevServerStartupOrphan,
-  resolveDevWatchEnabled,
+  resolveDevRefreshPolicy,
   shouldResolveAdoptedServerRuntimePid,
   shouldExitAdoptedDevRuntime,
 } from './utils/dev/devStartupTopology.mjs';
@@ -120,7 +120,8 @@ import {
   resolveMobileReachableServerUrl,
 } from './utils/server/mobile_api_url.mjs';
 import { hasExplicitStackRuntimeModeArg, isCommittedSourceMode, resolveStackRuntimeMode } from './runtime/shared/runtime_mode.mjs';
-import { prepareCommittedStackWorktree, startCommittedStackFollower } from './runtime/launch/committed_head_follower.mjs';
+import { prepareCommittedStackWorktree, readCommittedHead, startCommittedStackFollower } from './runtime/launch/committed_head_follower.mjs';
+import { formatSourceCaptureIdentity } from './runtime/shared/source_bundle_record.mjs';
 import { isBorrowedExpoConsumer, projectBorrowedExpoWebappEnv } from './runtime/shared/borrowed_expo.mjs';
 
  /**
@@ -409,7 +410,11 @@ async function main() {
     }) };
   }
   const startServer = servicePlans.local.server;
-  const startDaemon = servicePlans.local.daemon;
+  const restoringSourceSelection = baseEnv.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK === '1';
+  const startDaemon = servicePlans.local.daemon && !(restoringSourceSelection &&
+    await (await import('./runtime/shared/source_selection_rollback.mjs')).isSourceSelectionRollbackComponentAbsent({
+      stackBaseDir: autostart.baseDir, component: 'daemon',
+    }));
   const startExpo = servicePlans.local.expo;
   const localDaemonWaitsForRemoteServer = servicePlans.targets.some((plan) => plan.services.server);
 
@@ -472,7 +477,9 @@ async function main() {
   installExitCleanup({ label: 'local', children });
 
   // Watch mode (interactive only by default): rebuild happier-cli and restart daemon when code changes.
-  const watchEnabled = resolveDevWatchEnabled({
+  const { watchEnabled, followCommittedRuntime, refreshLocalRuntime } = resolveDevRefreshPolicy({
+    committed: Boolean(committedWorktree),
+    restoringSourceSelection,
     watchRequested: flags.has('--watch'),
     noWatchRequested: flags.has('--no-watch'),
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
@@ -522,7 +529,7 @@ async function main() {
 
   const expoPaths = getExpoStatePaths({
     baseDir: autostart.baseDir,
-    kind: 'expo-dev',
+    kind: STACK_EXPO_STATE_KINDS.dev,
     projectDir: uiDir,
     stateFileName: 'expo.state.json',
   });
@@ -540,6 +547,7 @@ async function main() {
     serverRequested: startServer,
     serverTopology,
     serverTopologyReason: serverTopologyObservation?.reason,
+    serverTopologyFailure: serverTopologyObservation?.failure,
     daemonRequested: startDaemon,
     daemonRunning: daemonAlreadyRunning,
     expoRequested: startExpo,
@@ -602,7 +610,10 @@ async function main() {
       ownerPid: process.pid,
       ports: { server: requestedStartServer ? serverPort : null },
       serverConnection: requestedStartServer ? null : { internalServerUrl, publicServerUrl },
-      placement: { expo: startExpo ? 'local' : remoteExpoPlan?.target.name ?? 'disabled' },
+      placement: {
+        expo: startExpo ? 'local' : remoteExpoPlan?.target.name ?? 'disabled',
+        daemon: startDaemon ? 'local' : servicePlans.targets.find(plan => plan.services.daemon)?.target.name ?? 'disabled',
+      },
       ...((remoteExpoPlan || pinnedExpoSelection) ? { expo: initialRemoteExpoProjection } : {}),
       expoControlSocket: null,
       runtimeSnapshotId: null,
@@ -621,9 +632,11 @@ async function main() {
   }
 
   // One persistent host relay, not a child of this stack's teardown lifecycle.
-  baseEnv = (await prepareStackRelay({ repoDir, env: baseEnv, runtimeStatePath,
-    signal: startupAbort.signal, serverTarget: servicePlans.targets.find(plan => plan.services.server)?.target,
-    stackBaseDir: loadedDevTargets.path ? dirname(loadedDevTargets.path) : autostart.baseDir })).env;
+  const relayServerTarget = servicePlans.targets.find(plan => plan.services.server)?.target;
+  const relayStartup = await createStackRelayStartup({ repoDir, env: baseEnv, runtimeStatePath,
+    signal: startupAbort.signal, serverTarget: relayServerTarget,
+    stackBaseDir: loadedDevTargets.path ? dirname(loadedDevTargets.path) : autostart.baseDir });
+  baseEnv = relayStartup.env;
   if (remoteServerRuntimeConfig) remoteServerRuntimeConfig = resolveRemoteServerRuntimeConfig({ serverComponentName, env: baseEnv });
 
   // Start server (only if not already healthy)
@@ -822,7 +835,37 @@ async function main() {
   let serverScript = null;
   let serverProc = null;
   let serverSourceRuntimeLaunchSpec = null;
-  const sourceRuntimeOptions = { repoDir, stackBaseDir: autostart.baseDir, signal: startupAbort.signal };
+  const servingRevision = committedWorktree && !restoringSourceSelection
+    ? await (await import('./runtime/launch/committed_head_follower.mjs')).resolveCommittedServingRevision({ repoDir, stackName })
+    : null;
+  const sourceRuntimeOptions = { repoDir, stackBaseDir: autostart.baseDir, signal: startupAbort.signal,
+    ...(committedWorktree ? { committed: true } : {}),
+    ...(servingRevision ? { requireRetainedRecovery: true } : {}) };
+  let committedStartup;
+  if (committedWorktree && !preparedRestart && (startupDecision.startServer || startupDecision.startDaemon)) {
+    if (restoringSourceSelection) {
+      const { readSelectedSourceRuntimeRecord } = await import('./runtime/shared/source_bundle_record.mjs');
+      committedStartup = {};
+      if (startupDecision.startServer) committedStartup.server = await readSelectedSourceRuntimeRecord({
+        stackBaseDir: autostart.baseDir, component: 'server' });
+      if (startupDecision.startDaemon) committedStartup.daemon = await readSelectedSourceRuntimeRecord({
+        stackBaseDir: autostart.baseDir, component: 'daemon' });
+    } else {
+      const { activatePreparedSourceRuntimeSelection, probePreparedSourceRuntimeBundle } = await import('./build/build_source_runtime.mjs');
+      const { prepareCommittedSourceRuntimeComponents } = await import('./build/source_revision_tree.mjs');
+      const { applyServerHostDatabaseProviderEnv } = await import('./utils/server/apply_runtime_server_database_env.mjs');
+      const components = [
+        ...(startupDecision.startServer ? [{ component: 'server', serverComponent: serverComponentName,
+          dbProvider: applyServerHostDatabaseProviderEnv({ serverComponentName, env: { ...baseEnv } }) }] : []),
+        ...(startupDecision.startDaemon ? [{ component: 'daemon' }] : []),
+      ];
+      committedStartup = await prepareCommittedSourceRuntimeComponents({ ...sourceRuntimeOptions, components, env: baseEnv,
+        ...(servingRevision ? { sourceRevision: { rev: servingRevision.rev } } : {}) });
+      if (committedStartup.daemon) await probePreparedSourceRuntimeBundle({ built: committedStartup.daemon, component: 'daemon',
+        repoDir, env: baseEnv, signal: startupAbort.signal });
+      await activatePreparedSourceRuntimeSelection({ ...sourceRuntimeOptions, components: committedStartup });
+    }
+  }
   if (startServer && startupDecision.startServer) {
     ({ serverEnv, serverScript, serverProc, sourceRuntimeLaunchSpec: serverSourceRuntimeLaunchSpec } = await (async () => {
       if (!priorRuntimeServer.admitted) {
@@ -853,8 +896,8 @@ async function main() {
           restart,
           admitPriorBuildsImmediately: true,
           sourceRuntimeOptions,
-          preparedSourceIdentity: preparedRestart?.serverIdentity,
-          preparedSourceMigrations: preparedRestart?.serverMigrations,
+          preparedSourceIdentity: preparedRestart?.serverIdentity ?? committedStartup?.server?.identity,
+          preparedSourceMigrations: preparedRestart?.serverMigrations ?? (restoringSourceSelection || undefined),
           priorRuntimeServerLaunchSpec: priorRuntimeServer.admitted
             ? priorRuntimeServer.launchSpec
             : null,
@@ -885,10 +928,13 @@ async function main() {
       timeoutMs: resolveServerReadyTimeoutMs({ serverComponentName, env: baseEnv }),
     });
   }
+  if (!relayServerTarget) relayStartup.prepare();
   if (!startServer) {
     console.log(`${green('✓')} server: external ${cyan(internalServerUrl)}`);
   } else if (startupDecision.startServer && serverProc) {
-    console.log(`${green('✓')} server: ready at ${cyan(internalServerUrl)}`);
+    const sourceIdentity = serverSourceRuntimeLaunchSpec
+      ? ` ${formatSourceCaptureIdentity(serverSourceRuntimeLaunchSpec.sourceCapture)}` : '';
+    console.log(`${green('✓')} server: ready at ${cyan(internalServerUrl)}${sourceIdentity}`);
   } else if (!startupDecision.startServer) {
     console.log(`${green('✓')} server: already running at ${cyan(internalServerUrl)}`);
   }
@@ -922,7 +968,7 @@ async function main() {
       ? accountProbe.accountCount
       : null;
   const autoSeedEnabled = resolveAutoCopyFromMainEnabled({ env: baseEnv, stackName, isInteractive });
-  let preparedDaemonIdentity = preparedRestart?.daemonIdentity;
+  let preparedDaemonIdentity = preparedRestart?.daemonIdentity ?? committedStartup?.daemon?.identity;
 
   if (startServer) {
     await maybeRunInteractiveStackAuthSetup({
@@ -1060,8 +1106,8 @@ async function main() {
     ?? resolveRemoteServerRuntimeConfig({ serverComponentName: 'happier-server-light' });
   const sourceProducerReload = stackMode && localProducerProvider.ok ? await createSourceRuntimeProducerReload({
     repoDir, syncSourceDir: committedWorktree?.sourceRepoDir, stackBaseDir: autostart.baseDir, stackName, servicePlans: servicePlans.targets, localServicePlan: servicePlans.local,
-    localComponents: [{ component: 'server', serverComponent: serverComponentName, dbProvider: localProducerProvider.provider },
-      { component: 'daemon' }],
+    localComponents: committedWorktree ? [] : [{ component: 'server', serverComponent: serverComponentName,
+      dbProvider: localProducerProvider.provider }, { component: 'daemon' }],
     remoteComponents: [{ component: 'server', serverComponent: remoteProducerServer.serverComponentName,
       dbProvider: remoteProducerServer.dbProvider }, { component: 'daemon' }],
     env: baseEnv, signal: startupAbort.signal,
@@ -1071,7 +1117,7 @@ async function main() {
     reloadExecutors.push(sourceProducerReload.executor);
   }
   const daemonReloadEnabled =
-    startDaemon
+    refreshLocalRuntime && startDaemon
     && daemonStartGate({ env: baseEnv, cliHomeDir, serverUrl: internalServerUrl }).ok;
   const remoteCliWorkspacePreparationEnabled = servicePlans.targets.some(
     planRequiresRemoteCliWorkspacePreparation,
@@ -1098,7 +1144,7 @@ async function main() {
         env: baseEnv,
         stackName,
         sourceRuntimeOptions,
-        workspacePreparation: remoteWorkspacePreparationExecutor,
+        workspacePreparation: servingRevision ? null : remoteWorkspacePreparationExecutor,
       })
       : remoteWorkspacePreparationExecutor;
     reloadExecutors.push(daemonRefreshExecutor);
@@ -1127,7 +1173,7 @@ async function main() {
       serverProcRef.current = { pid: Number(pid), exitCode: null };
     }
   }
-  const serverReloadEnabled = startServer
+  const serverReloadEnabled = refreshLocalRuntime && startServer
     && Boolean(serverProcRef.current?.pid);
   if (serverReloadEnabled) {
     reloadDescriptors.push(...await createDevServerReloadDescriptors({ serverDir }));
@@ -1157,32 +1203,49 @@ async function main() {
     });
     reloadExecutors.push(serverReloadExecutor);
   }
+  let servingSelection;
+  if (servingRevision && (serverReloadEnabled || daemonReloadEnabled)) {
+    const { readSelectedSourceRuntimeRecord } = await import('./runtime/shared/source_bundle_record.mjs');
+    const initial = {};
+    for (const [component, enabled] of [['server', serverReloadEnabled], ['daemon', daemonReloadEnabled]]) {
+      if (!enabled) continue;
+      const selected = await readSelectedSourceRuntimeRecord({ stackBaseDir: autostart.baseDir, component });
+      initial[component] = selected?.sourceCapture?.revision;
+    }
+    servingSelection = { descriptor: servingRevision.descriptor, initial };
+  }
   const reloadWatcher = startDevReloadCoordinator({
     enabled: true,
     observeChanges: watchEnabled,
+    servingRevision: servingSelection,
     descriptors: reloadDescriptors,
     executors: reloadExecutors,
     debounceMs: 500,
     pollIntervalMs: resolveDevReloadPollIntervalMs(baseEnv),
     isShuttingDown: () => shuttingDown,
+    ...(committedWorktree ? {
+      readSourceRevision: async () => ({ rev: await readCommittedHead(repoDir), overlay: [] }),
+      onActiveRefresh: activeRefresh => recordStackRuntimeUpdate(runtimeStatePath, { activeRefresh }),
+    } : {}),
     logger: console,
   });
   if (reloadWatcher) watchers.push(reloadWatcher);
-  // Committed mode: these same live watchers run on a committed worktree, which the
-  // follower fast-forwards to the newest HEAD of its primary checkout.
-  if (committedWorktree) {
-    if (!watchEnabled) console.warn('[local] committed mode without --watch: the worktree advances, but nothing reloads');
-    watchers.push(await startCommittedStackFollower({ worktree: committedWorktree, stackName, runtimeStatePath, env: baseEnv,
-      isShuttingDown: () => shuttingDown }));
-  }
   const initialRefreshes = requestInitialDevRefreshes({
     reloadWatcher,
     dependencyReloadEnabled: true,
-    serverReloadEnabled,
-    daemonReloadEnabled: daemonRefreshEnabled,
+    serverReloadEnabled: serverReloadEnabled && !servingSelection,
+    daemonReloadEnabled: daemonRefreshEnabled && !(servingSelection && daemonReloadEnabled),
   });
   if (sourceProducerReload) initialRefreshes.push(reloadWatcher.requestReload('source-runtime'));
-  if (!watchEnabled && reloadWatcher) {
+  if (committedWorktree) {
+    if (servingSelection) console.log(`[local] Server and daemon selection follows the repo-dev serving ref (${servingRevision.rev.slice(0, 11)})`);
+    else if (!followCommittedRuntime) console.warn('[local] committed mode: Server and daemon refresh on explicit restart');
+    watchers.push(await startCommittedStackFollower({ worktree: committedWorktree, stackName, runtimeStatePath, env: baseEnv,
+      requestRuntimeReconcile: followCommittedRuntime ? reloadWatcher?.requestReconcile : undefined,
+      readActiveRefresh: followCommittedRuntime ? reloadWatcher?.readActiveRefresh : undefined,
+      isShuttingDown: () => shuttingDown }));
+  }
+  if (!watchEnabled && !followCommittedRuntime && !servingSelection && reloadWatcher) {
     void Promise.allSettled(initialRefreshes).then(() => reloadWatcher.close());
   }
 
@@ -1238,7 +1301,6 @@ async function main() {
         placement: {
           server: startServer ? 'local' : servicePlans.targets.find((plan) => plan.services.server)?.target.name ?? 'external',
           ...(!pinnedExpoSelection && !localExpoRetired ? { expo: startExpo ? 'local' : remoteExpoPlan?.target.name ?? 'disabled' } : {}),
-          daemon: startDaemon ? 'local' : servicePlans.targets.find((plan) => plan.services.daemon)?.target.name ?? 'disabled',
         },
         remoteTargets: Object.fromEntries(servicePlans.targets.map((plan) => [
           plan.target.name,
@@ -1320,6 +1382,11 @@ async function main() {
       ...devTargetsStartOptions,
       remoteWorkspacePreparation,
     });
+    if (relayServerTarget) {
+      void devTargetsController.ready.then(controller => {
+        if (controller && !controller.isSuperseded) relayStartup.prepare();
+      }, () => {});
+    }
   }
   if (startUi) {
     const uiPort = expoRes?.port;

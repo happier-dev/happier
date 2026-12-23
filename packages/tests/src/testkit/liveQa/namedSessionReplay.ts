@@ -15,6 +15,7 @@ import { visibleNewSessionComposer } from '../uiE2e/createSessionFromNewSessionC
 import { selectNewSessionAgent } from '../uiE2e/selectNewSessionAgent';
 import { canonicalizeServerUrlForUiWeb } from '../uiE2e/uiWebStorageContract';
 import { captureNamedSessionComposerState, openNamedSessionComposer } from './openNamedSessionComposer';
+import { fillSecretField } from '../uiE2e/fillSecretField';
 
 const runtimeRoles = ['server', 'daemon'] as const;
 const root = repoRootDir();
@@ -390,7 +391,7 @@ export async function runNamedSessionReplay(options: NamedSessionReplayOptions):
         sessionPage.on('response', onResponse);
         try {
             phase = 'browser-key-sign-in';
-            await restoreInput.fill(Buffer.from(auth.accountSigningSeed).toString('base64url'));
+            await fillSecretField(restoreInput, Buffer.from(auth.accountSigningSeed).toString('base64url'), 'the recovery key');
             const [browserProfile] = await Promise.all([
                 sessionPage.waitForResponse(response => isProfile(response) && response.ok(), { timeout: 60_000 }),
                 restoreSubmit.click(),
@@ -463,7 +464,7 @@ export async function runNamedSessionReplay(options: NamedSessionReplayOptions):
         const composer = visibleNewSessionComposer(sessionPage);
         const providerChip = visible(sessionPage, 'agent-input-agent-chip');
         const send = visible(sessionPage, 'new-session-composer-send');
-        const confirmation = sessionPage.getByRole('button', { name: 'Create session', exact: true }).filter({ visible: true }).first();
+        const confirmation = sessionPage.getByRole('button', { name: 'Create Session', exact: true }).filter({ visible: true }).first();
         const install = sessionPage.getByRole('button', { name: 'Add agent', exact: true }).filter({ visible: true }).first();
         const prompt = 'lsl 1 2 20';
 

@@ -1,4 +1,7 @@
 import { readIndexedBundledDeclarationManifest } from '../builtIn/declarationAssetFormat.mjs';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { RpcHandler } from '@/api/rpc/types';
+import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import { existsSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -139,6 +142,54 @@ describe('bundled first-party Settings projection', () => {
 });
 
 describe('buildPluginProjectionV2', () => {
+    it('projects a Crew copy and Bot template through the same daemon catalog', () => {
+        const pluginId = 'acme.starting-points';
+        const copy = {
+            v: 1,
+            crew: {
+                name: 'Release crew',
+                lead: { rowId: 'row-1', label: 'Coordinator', as: 'session', job: 'Coordinate the release' },
+                members: [{ rowId: 'row-2', label: 'Reviewer', as: 'subagent', job: 'Review the release' }],
+            },
+            roles: [],
+            presets: [],
+        };
+        const botPath = 'bots/release.json';
+        const loaded: LoadedPlugin = {
+            pluginId,
+            pluginRootPath: '/plugins/starting-points',
+            manifestPath: '/plugins/starting-points/.happier-plugin/plugin.json',
+            daemonEntryPath: null,
+            devDaemonEntryPath: null,
+            sourceSpec: { kind: 'path', locator: '/plugins/starting-points', trustPolicy: 'local_trusted', installPolicy: 'link' },
+            manifest: normalizePluginManifestV2({
+                schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Starting points', runtime: { apiVersion: 1 },
+                contributes: {
+                    crews: [{ id: 'release-crew', copy }],
+                    botTemplates: [{ id: 'release-bot', path: botPath }],
+                },
+            }),
+        };
+        const registry = createResolvedContributionRegistry(projectLoadedPluginContributes({
+            loadResult: { loadedPlugins: [loaded], diagnosticsByPluginId: {} }, provenance: 'external',
+        }));
+        const projection = PluginProjectionV2Schema.parse(buildPluginProjectionV2({ registry, generation: 1 }));
+
+        expect(projection.diagnostics).toEqual([]);
+        expect(projection.familiesById.crews?.entriesById).toEqual({
+            [`${pluginId}/release-crew`]: {
+                id: `${pluginId}/release-crew`, pluginId, pluginVersion: '1.0.0',
+                definition: { id: 'release-crew', copy },
+            },
+        });
+        expect(projection.familiesById.botTemplates?.entriesById).toEqual({
+            [`${pluginId}/release-bot`]: {
+                id: `${pluginId}/release-bot`, pluginId, pluginVersion: '1.0.0',
+                definition: { id: 'release-bot', path: botPath },
+            },
+        });
+    });
+
     it('carries the authored scoped confirmation default through normalization and the strict UI projection', async () => {
         const { createCollectionDetailPlugin } = await import('../../../../../../../packages/plugin-sdk/fixtures/qa-plugin-authoring/qa-collection-detail/index');
         const { manifest: original } = createCollectionDetailPlugin();
@@ -702,6 +753,39 @@ describe('buildPluginProjectionV2', () => {
             surfaces: ['voice'],
         });
         expect(PluginProjectionV2Schema.safeParse(projection).success).toBe(true);
+    });
+
+    it('sends an Action\'s listed secret paths only to a reader that asks for them', async () => {
+        const pluginId = 'acme.connections';
+        const plugin = {
+            pluginId,
+            pluginRootPath: `/plugins/${pluginId}`,
+            manifestPath: `/plugins/${pluginId}/.happier-plugin/plugin.json`,
+            daemonEntryPath: `/plugins/${pluginId}/dist/plugin.js`,
+            devDaemonEntryPath: null,
+            sourceSpec: { kind: 'path', locator: `/plugins/${pluginId}`, trustPolicy: 'local_trusted', installPolicy: 'link' },
+            manifest: normalizePluginManifestV2({
+                schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Connections', engines: { happier: '^1.0.0' },
+                runtime: { apiVersion: 1 }, entrypoints: { daemon: './dist/plugin.js' },
+                contributes: { actions: [{ id: 'save', title: 'Save connection', scopes: ['session'], surfaces: ['voice'],
+                    execution: { target: 'daemon' }, dangerLevel: 'safe', secretInputPaths: ['token'] }] },
+            }),
+        } satisfies LoadedPlugin;
+        const registry = admitPluginRuntime(createResolvedContributionRegistry(projectLoadedPluginContributes({
+            loadResult: { loadedPlugins: [plugin], diagnosticsByPluginId: {} }, provenance: 'external',
+        })), pluginId);
+        const handlers = new Map<string, RpcHandler>();
+        registerDaemonContributionRegistryProjectionHandler({
+            registerHandler(method, handler) { handlers.set(method, handler); },
+        }, { resolveRegistry: async () => registry, resolveGeneration: async () => 17 });
+        const read = async (request: object) => DaemonContributionRegistryProjectionDescribeResponseSchema.parse(
+            await handlers.get(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)!({ machineId: 'fixture-machine', ...request }),
+        ).projection.actionsById[`${pluginId}/save`];
+
+        // An App from before the field refuses a whole reply that carries it, so the plain read never does.
+        expect(await read({})).not.toHaveProperty('secretInputPaths');
+        expect((await read({ actionSecretInputPaths: true }))?.secretInputPaths).toEqual(['token']);
+        expect(await read({})).not.toHaveProperty('secretInputPaths');
     });
 
     it('retains localized Action presentation through the canonical author-to-projection path', () => {

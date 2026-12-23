@@ -7,7 +7,7 @@ describe('readSessionStateFieldFromMetadata', () => {
   it('retains a private template instance while preserving unrelated metadata and clears only that field', () => {
     const instance = { v: 1 as const, source: { kind: 'artifact' as const, serverId: 'author-home', artifactId: 'release' },
       acceptedVersion: '1.2.3', acceptedBase: { serverId: 'recipient-home', artifactId: 'private-base' },
-      skillIds: { research: 'recipient-skill' }, mcpServerIds: { search: 'recipient-mcp' }, follow: true, skippedVersion: '1.3.0' };
+      installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: { research: 'recipient-skill' }, mcpServerIds: { search: 'recipient-mcp' }, follow: true, skippedVersion: '1.3.0' };
     const metadata = { path: '/repo', work: { memoryEnabled: true,
       templateDraftRef: { serverId: 'home', artifactId: 'own-draft' }, futureWork: { retained: true } } };
     const next = writeSessionStateFieldToMetadata(metadata, 'intent.templateInstance', instance);

@@ -1,9 +1,10 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Redis } from "ioredis";
+import { Server as SocketServer } from "socket.io";
 import tweetnacl from "tweetnacl";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -35,9 +36,15 @@ import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from "@happier-dev/protocol/con
 import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1, SLACK_APP_WEBHOOK_CONTRIBUTION_V1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 import { createPluginEventAutomationSetupResultV1JsonSchema, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } from "@happier-dev/protocol/automations/event-setup-result";
 import { buildSep3415EventSourceIdentityV1, buildSep3415EventSourceInstanceIdV1, SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1 } from "@happier-dev/protocol/mcp/protocol2026V1";
-import { MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1 } from "@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1";
+import { MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1, ManagedPluginWebhookRequestV1Schema } from "@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1";
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from "@happier-dev/protocol/socketRpc";
+import { AutomationDeleteResponseSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
 import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
+import { createActionExecutor, type ActionExecutorDeps } from "@happier-dev/protocol/actions/actionExecutor";
+import { createWorkflowActionExecutor } from "@happier-dev/protocol/actions/executor/workflowAccountActions";
+import { createWorkflowDefinitionActions } from "@happier-dev/protocol/actions/executor/workflowDefinitions";
+import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actions/executor/workflowTriggerAccountHost";
+import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from "@happier-dev/protocol/actions/workflowTriggerActionIds";
 import { AutomationSourceSelectorIdV1Schema } from "@happier-dev/protocol/automations/automationEventDeclarationV1";
 import { sealAutomationPluginEventTriggerInputV1, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent";
 import { readGithubManagedRepositoryHookSource, writeGithubManagedRepositoryWebhook } from "../../../../../../packages/plugins/scm-github/src/githubManagedRepositoryWebhook";
@@ -52,6 +59,8 @@ import { registerManagedPluginWebhookForEndpoint } from "./registerManagedPlugin
 import { removeUnusedManagedRepositoryWebhook } from "./removeUnusedManagedRepositoryWebhook";
 import { sweepSep3415WebhookSubscriptionRenewalsV1 } from "./sep3415WebhookIngress";
 
+import { auth } from "@/app/auth/auth";
+import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from "@/app/automations/automationAccountCurrentness";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
@@ -622,7 +631,13 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         ["accepted", "webhook-only", "plain", PUBLIC_SERVER_URL],
         ["accepted", "webhook-only", "e2ee", PUBLIC_SERVER_URL],
         ["refused", "webhook-only", "plain", PUBLIC_SERVER_URL],
-    ] as const)("settles a %s SEP-3415 subscribe through Automation Save and Home ingress for a %s source (%s, %s)", async (outcome, transport, mode, homeUrl) => {
+        ["replacement setup refused", "watcher", "plain", PUBLIC_SERVER_URL],
+        ["no-expiry with the Machine online", "webhook-only", "e2ee", PUBLIC_SERVER_URL],
+        ["no-expiry with the Machine offline", "webhook-only", "e2ee", PUBLIC_SERVER_URL],
+    ] as const)("settles a %s SEP-3415 webhook through Automation Save and Home ingress for a %s source (%s, %s)", async (outcome, transport, mode, homeUrl) => {
+        const noExpiry = outcome === "no-expiry with the Machine online" || outcome === "no-expiry with the Machine offline";
+        const replacing = outcome === "replacement setup refused";
+        const accepted = outcome === "accepted" || noExpiry || replacing;
         harness.resetEnv({ HANDY_MASTER_SECRET: "github-account-endpoint-master-secret",
             HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID, HAPPIER_PUBLIC_SERVER_URL: homeUrl });
         const pluginId = "happier.mcp.events";
@@ -661,8 +676,9 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         const automationId = randomUUID();
         const eventRef = { pluginId, localId };
         const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
-        const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: "e2ee",
-            material: { type: "legacy", secret: tweetnacl.randomBytes(32) } }).material;
+        const cryptoMaterial = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: "e2ee",
+            material: { type: "legacy", secret: tweetnacl.randomBytes(32) } });
+        const material = cryptoMaterial.material;
         const createTrigger = (watcherMaterializationId: string, pollingChosen: boolean, triggerRevision = 0) => {
             const trigger = {
                 kind: "pluginEvent", enabled: true, sourceContractVersion: 1, eventRef, sourceInstanceId,
@@ -685,7 +701,15 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         };
         const triggers = { webhook: createTrigger(MATERIALIZATION_ID, false), poll: createTrigger(MATERIALIZATION_ID, true) };
         const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/workspace/app", prompt: "Triage" });
-        const app = createAuthenticatedTestApp();
+        const writePolicy = admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null });
+        const app = createAuthenticatedTestApp({ authentication: noExpiry ? "real" : "fixture" });
+        const accountHeaders = noExpiry ? { authorization: `Bearer ${await auth.createToken(accountId, undefined, {
+            signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+        })}` } : { "x-test-user-id": accountId };
+        const historicalRecipe = noExpiry && recipe.workflow.t === "plain" ? { ...recipe, workflow: {
+            t: "encrypted", c: sealAccountScopedBlobCiphertext({ writePolicy, kind: "automation_template_payload",
+                material, randomBytes: tweetnacl.randomBytes, payload: recipe.workflow.v }),
+        } } : undefined;
         const sendSigned = (url: string, secret: string, body: object, deliveryId: string) => {
             const payload = JSON.stringify(body);
             const timestamp = String(Math.floor(Date.now() / 1_000));
@@ -716,28 +740,66 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             expect(challenge.statusCode).toBe(200);
             expect(challenge.json()).toEqual({ challenge: "prove-intent" });
             event.timestamp = new Date().toISOString();
-            if (outcome === "accepted") {
+            if (accepted) {
                 const pending = await sendSigned(callback.path, callback.secret, event, "delivery");
                 expect(pending.statusCode).toBe(503);
                 expect(await db.automationRun.count({ where: { automationId } })).toBe(0);
             }
-            return outcome === "accepted"
+            return accepted && !(replacing && subscribeCount === 2)
                 ? { kind: "subscribedSep3415", subscription: { id: "sep3415-subscription", refreshBefore: expiry }, requiresMachineOnlySecret: true }
                 : { kind: "unavailable", code: "mcp_webhook_subscription_forbidden" };
         };
-        app.decorate("forwardManagedPluginWebhookToMachine", forward);
+        const cleanupInstallationKeys = noExpiry ? tweetnacl.sign.keyPair() : undefined;
+        const cleanupPresence = cleanupInstallationKeys ? startTeamCredentialActionSocketPresence(app) : undefined;
+        if (!cleanupPresence) app.decorate("forwardManagedPluginWebhookToMachine", forward);
         registerAutomationV3Routes(app);
         registerPluginWebhookIngressRoute(app, { env: {
             HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
             HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID,
         } });
         try {
+            const cleanupMethod = `${MACHINE_ID}:${MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1}`;
+            const cleanupPackets: SocketRpcRequestPayload[] = [];
+            let subscribePacket: Extract<Parameters<ForwardManagedPluginWebhookOperation>[0]["operation"], { kind: "subscribeSep3415" }> | undefined;
+            let fixtureFailure: unknown;
+            const machine = cleanupInstallationKeys && cleanupPresence ? await (async () => {
+                await db.machine.update({ where: { id: MACHINE_ID }, data: {
+                    installationPublicKey: new Uint8Array(cleanupInstallationKeys.publicKey),
+                } });
+                const baseUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+                const target = { accountId, machineId: MACHINE_ID, installationId: MACHINE_INSTALLATION_ID };
+                const socket = await cleanupPresence.connect({ baseUrl, ...target, keys: cleanupInstallationKeys });
+                socket.on(SOCKET_RPC_EVENTS.REQUEST, async (packet: SocketRpcRequestPayload, acknowledge: (result: unknown) => void) => {
+                    try {
+                        const operation = ManagedPluginWebhookRequestV1Schema.parse(packet.params);
+                        if (operation.kind === "subscribeSep3415") {
+                            subscribePacket = operation;
+                            acknowledge(await forward({ target, operation }));
+                        } else {
+                            cleanupPackets.push(packet);
+                            acknowledge({ kind: "removed" });
+                        }
+                    } catch (error) {
+                        fixtureFailure = error;
+                        acknowledge({ kind: "unavailable", code: "fixture_unavailable" });
+                    }
+                });
+                await new Promise<void>(resolve => {
+                    socket.once(SOCKET_RPC_EVENTS.REGISTERED, () => resolve());
+                    socket.emit(SOCKET_RPC_EVENTS.REGISTER, { method: cleanupMethod });
+                });
+                return socket;
+            })() : undefined;
             const post = (watcherMaterializationId = MATERIALIZATION_ID, pollingChosen = false) => app.inject({
-                method: "POST", url: "/v3/automations", headers: { "x-test-user-id": accountId },
+                method: "POST", url: "/v3/automations", headers: accountHeaders,
                 payload: {
-                    automationId, name: "MCP issue opened", enabled: true, workflowDefinitionId: "builtin:keep-going",
-                    assignments: [{ machineId: MACHINE_ID }],
-                    executionRecipe: mode === "e2ee" ? { ...recipe, workflow: { t: "encrypted", c: "test-workflow-context" } } : recipe,
+                    automationId, name: "MCP issue opened", enabled: true,
+                    ...(replacing ? { observationOnly: { kind: "observationOnly", templateVersion: 1 }, assignments: [] } : {
+                        ...(noExpiry ? {} : { workflowDefinitionId: "builtin:keep-going" }),
+                        assignments: [{ machineId: MACHINE_ID }],
+                        executionRecipe: historicalRecipe ??
+                            (mode === "e2ee" ? { ...recipe, workflow: { t: "encrypted", c: "test-workflow-context" } } : recipe),
+                    }),
                     triggers: [{ triggerId, trigger: watcherMaterializationId !== MATERIALIZATION_ID && triggers.webhook.observationTransport.kind === "checkpointedPull"
                         ? { ...triggers.webhook, observationTransport: { kind: "checkpointedPull",
                             watcherMaterializationRef: { ...materialization, materializationId: watcherMaterializationId } } }
@@ -756,7 +818,8 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 expect(subscribeCount).toBe(0);
                 return;
             }
-            expect(save.json(), save.body).toMatchObject({ managedSep3415Webhooks: [{ triggerId, result: outcome === "accepted"
+            if (fixtureFailure) throw fixtureFailure;
+            expect(save.json(), save.body).toMatchObject({ managedSep3415Webhooks: [{ triggerId, result: accepted
                 ? { kind: "webhook" } : { kind: "unavailable", code: "mcp_webhook_subscription_forbidden" } }] });
             expect(save.statusCode).toBe(200);
             if (!callback) throw new Error("Automation Save did not subscribe");
@@ -814,6 +877,183 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 expect(conflictingSave.statusCode, conflictingSave.body).toBe(409);
             }
             expect(subscribeCount).toBe(1);
+            if (replacing) {
+                if (!("sourceConfig" in triggers.webhook)) throw new Error("Expected a plaintext webhook source");
+                const oldCallback = callback;
+                const currentTrigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+                if (!currentTrigger.webhookEndpointId) throw new Error("Expected the original webhook endpoint");
+                const endpoint = { id: currentTrigger.webhookEndpointId, accountId };
+                const { routingPolicy } = await db.pluginWebhookEndpoint.findFirstOrThrow({ where: endpoint, select: { routingPolicy: true } });
+                if (!routingPolicy || typeof routingPolicy !== "object" || Array.isArray(routingPolicy)) {
+                    throw new Error("Expected persisted webhook routing policy");
+                }
+                const grant = routingPolicy.sep3415Subscription;
+                if (!grant || typeof grant !== "object" || Array.isArray(grant)) throw new Error("Expected persisted SEP-3415 grant");
+                const { expiresAt, ...historicalGrant } = grant;
+                expect(expiresAt).toBe(expiry);
+                // Only the stored grant is historical. The provider gave the valid finite grant above.
+                await db.pluginWebhookEndpoint.update({
+                    where: endpoint, data: { routingPolicy: { ...routingPolicy, sep3415Subscription: historicalGrant } },
+                });
+                const current = await db.account.findUniqueOrThrow({
+                    where: { id: accountId }, select: automationAccountCurrentnessSelect,
+                });
+                const witness = deriveAutomationAccountCurrentnessWitness(current);
+                if (witness?.mode !== "plain") throw new Error("Expected the plaintext Account witness");
+                const unused = async (): Promise<never> => { throw new Error("Unexpected Workflow transport"); };
+                const warning = "mcp_webhook_removal_unconfirmed";
+                const setup = { kind: "unavailable", code: "mcp_webhook_subscription_forbidden" } as const;
+                const actions = createAccountWorkflowTriggerActions({
+                    resolveEncryption: async () => ({ kind: "available", witness }),
+                    randomBytes: tweetnacl.randomBytes, newId: randomUUID, resolveWorkflow: unused,
+                    automations: {
+                        list: async ({ cursor } = {}) => {
+                            const reply = await app.inject({ method: "GET", url: "/v3/automations", headers: accountHeaders,
+                                ...(cursor ? { query: { cursor } } : {}) });
+                            expect(reply.statusCode, reply.body).toBe(200);
+                            return AutomationDefinitionListResponseSchema.parse(reply.json());
+                        },
+                        listDetails: unused, create: unused, delete: unused,
+                        get: async id => {
+                            const reply = await app.inject({ method: "GET", url: `/v3/automations/${id}`, headers: accountHeaders });
+                            expect(reply.statusCode, reply.body).toBe(200);
+                            return AutomationDefinitionDetailSchema.parse(reply.json());
+                        },
+                        reconcile: async (id, payload, _previous, beforeWrite) => {
+                            await beforeWrite?.();
+                            const reply = await app.inject({ method: "PUT", url: `/v3/automations/${id}`, headers: accountHeaders, payload });
+                            expect(reply.statusCode, reply.body).toBe(200);
+                            const receipt = AutomationDefinitionDetailSchema.parse(reply.json());
+                            expect.soft(receipt.managedGithubRepositoryHookRemovalError).toBe(warning);
+                            expect.soft(receipt.managedSep3415Webhooks).toEqual([{ triggerId, result: setup }]);
+                            return receipt;
+                        },
+                    },
+                });
+                const definitions = createWorkflowDefinitionActions({ artifactStore: {
+                    read: unused, list: unused, create: unused, update: unused, delete: unused,
+                }, encodeListCursor: row => row.artifactId, assertDefinitionWriteAllowed: unused });
+                const action = createActionExecutor({ workflowAction: createWorkflowActionExecutor({
+                    isWorkflowFeatureEnabled: () => true, definitions, triggers: actions, runs: { execute: unused },
+                }) } as ActionExecutorDeps);
+                const replacementSource = { ...source, input: { team: "OPS" } };
+                const { enabled: _enabled, ...original } = triggers.webhook;
+                const committed = await action.execute(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, {
+                    automationId, triggerId, expectedRevision: save.json().templateVersion,
+                    patch: { enabled: true, trigger: { ...original, sourceConfig: replacementSource,
+                        sourceInstanceId: buildSep3415EventSourceInstanceIdV1(replacementSource) } },
+                }, { surface: "ui", authority: "present_user",
+                    presentUserConfirmation: { actionId: WORKFLOW_TRIGGER_UPDATE_ACTION_ID } });
+                expect(subscribeCount).toBe(2);
+                const replacement = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+                expect(replacement).toMatchObject({ revision: currentTrigger.revision + 1, webhookEndpointId: expect.any(String) });
+                expect(replacement.webhookEndpointId).not.toBe(endpoint.id);
+                const retired = await sendSigned(oldCallback.path, oldCallback.secret, event, "after-replacement");
+                expect(retired.statusCode, retired.body).toBe(404);
+                expect(committed).toMatchObject({ ok: true, result: {
+                    triggerId, triggerRevision: replacement.revision, managedSep3415Webhook: setup,
+                    postWriteFailure: { ok: false, errorCode: warning },
+                } });
+                return;
+            }
+            const deleteTrigger = () => app.inject({
+                method: "DELETE", url: `/v3/automations/${automationId}/triggers`, headers: { "x-test-user-id": accountId },
+                payload: { triggerId, expectedRevision: save.json().triggers[0].revision },
+            });
+            if (noExpiry) {
+                if (!machine || !subscribePacket) throw new Error("Save did not obtain the finite grant through its Machine");
+                const endpoint = { id: subscribePacket.endpointId, accountId };
+                const { routingPolicy } = await db.pluginWebhookEndpoint.findFirstOrThrow({ where: endpoint, select: { routingPolicy: true } });
+                if (!routingPolicy || typeof routingPolicy !== "object" || Array.isArray(routingPolicy)) {
+                    throw new Error("Expected persisted webhook routing policy");
+                }
+                const grant = routingPolicy.sep3415Subscription;
+                if (!grant || typeof grant !== "object" || Array.isArray(grant)) throw new Error("Expected persisted SEP-3415 grant");
+                const { expiresAt, ...historicalGrant } = grant;
+                expect(expiresAt).toBe(expiry);
+                // Older Home writers accepted refreshBefore: null and persisted the grant without expiresAt.
+                await db.pluginWebhookEndpoint.update({
+                    where: endpoint,
+                    data: { routingPolicy: { ...routingPolicy, sep3415Subscription: historicalGrant } },
+                });
+                const delivery = await sendSigned(callback.path, callback.secret, event, "delivery");
+                expect(delivery.statusCode, delivery.body).toBe(202);
+                if (outcome === "no-expiry with the Machine offline") {
+                    const io = app.machineDaemonPresence;
+                    const serverSocket = machine.id && io instanceof SocketServer ? io.sockets.sockets.get(machine.id) : undefined;
+                    if (!serverSocket) throw new Error("The Machine socket is absent before disconnect");
+                    await new Promise<void>(resolve => {
+                        serverSocket.once("disconnect", () => resolve());
+                        machine.disconnect();
+                    });
+                }
+                const current = await db.account.findUniqueOrThrow({
+                    where: { id: accountId }, select: automationAccountCurrentnessSelect,
+                });
+                const witness = deriveAutomationAccountCurrentnessWitness(current);
+                if (witness?.mode !== "e2ee") throw new Error("Expected the enrolled encrypted Account");
+                const unused = async (): Promise<never> => { throw new Error("Unexpected Workflow transport"); };
+                const expectedWarning = "mcp_webhook_removal_unconfirmed";
+                const automationPath = `/v3/automations/${automationId}`;
+                const triggers = createAccountWorkflowTriggerActions({
+                    resolveEncryption: async () => ({ kind: "available", witness, material: cryptoMaterial, writePolicy }),
+                    randomBytes: tweetnacl.randomBytes, newId: randomUUID, resolveWorkflow: unused,
+                    automations: {
+                        list: unused, listDetails: unused, create: unused,
+                        get: async (id) => {
+                            const reply = await app.inject({ method: "GET", url: `/v3/automations/${id}`, headers: accountHeaders });
+                            if (reply.statusCode === 404) return null;
+                            expect(reply.statusCode, reply.body).toBe(200);
+                            return AutomationDefinitionDetailSchema.parse(reply.json());
+                        },
+                        reconcile: async (id, payload, _previous, beforeWrite) => {
+                            await beforeWrite?.();
+                            const reply = await app.inject({ method: "PUT", url: `/v3/automations/${id}`, headers: accountHeaders, payload });
+                            expect(reply.statusCode, reply.body).toBe(200);
+                            const receipt = AutomationDefinitionDetailSchema.parse(reply.json());
+                            expect.soft(receipt.managedGithubRepositoryHookRemovalError).toBe(expectedWarning);
+                            return receipt;
+                        },
+                        delete: async (id) => {
+                            const reply = await app.inject({ method: "DELETE", url: `/v3/automations/${id}`, headers: accountHeaders });
+                            expect(reply.statusCode, reply.body).toBe(200);
+                            const receipt = AutomationDeleteResponseSchema.parse(reply.json());
+                            expect.soft(receipt.managedGithubRepositoryHookRemovalError).toBe(expectedWarning);
+                            return receipt;
+                        },
+                    },
+                });
+                const definitions = createWorkflowDefinitionActions({ artifactStore: {
+                    read: unused, list: unused, create: unused, update: unused, delete: unused,
+                }, encodeListCursor: row => row.artifactId, assertDefinitionWriteAllowed: unused });
+                const action = createActionExecutor({ workflowAction: createWorkflowActionExecutor({
+                    isWorkflowFeatureEnabled: () => true, definitions, triggers, runs: { execute: unused },
+                }) } as ActionExecutorDeps);
+                const wholeSet = outcome === "no-expiry with the Machine offline";
+                const removed = await action.execute(WORKFLOW_TRIGGER_REMOVE_ACTION_ID, {
+                    automationId, ...(wholeSet ? {} : { triggerId }),
+                }, { surface: "ui", authority: "present_user",
+                    presentUserConfirmation: { actionId: WORKFLOW_TRIGGER_REMOVE_ACTION_ID } });
+                if (fixtureFailure) throw fixtureFailure;
+                const readback = await app.inject({ method: "GET", url: automationPath, headers: accountHeaders });
+                if (wholeSet) {
+                    expect(readback.statusCode, readback.body).toBe(404);
+                    expect(removed).toMatchObject({ ok: true, result: {
+                        automationId, deleted: true, removedRevision: save.json().templateVersion,
+                    } });
+                } else {
+                    expect(readback.statusCode, readback.body).toBe(200);
+                    expect(AutomationDefinitionDetailSchema.parse(readback.json()).triggers).toEqual([]);
+                    expect(removed).toMatchObject({ ok: true, result: { set: { automationId, triggers: [] } } });
+                }
+                const retired = await sendSigned(callback.path, callback.secret, event, "after-delete");
+                expect(retired.statusCode, retired.body).toBe(404);
+                expect.soft(cleanupPackets).toEqual([]);
+                expect(removed).toMatchObject({ ok: true, result: {
+                    postWriteFailure: { ok: false, errorCode: expectedWarning },
+                } });
+                return;
+            }
             await db.machine.update({ where: { accountId_id: { accountId, id: MACHINE_ID } }, data: { active: false } });
             expect(await db.machine.count({ where: { accountId, active: true } })).toBe(0);
             const tampered = await sendSigned(callback.path, `whsec_${Buffer.alloc(32).toString("base64")}`, event, "tampered");
@@ -941,18 +1181,18 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 await socketApp.close();
             }
 
-            const deleted = await app.inject({
-                method: "DELETE", url: `/v3/automations/${automationId}/triggers`, headers: { "x-test-user-id": accountId },
-                payload: { triggerId, expectedRevision: save.json().triggers[0].revision },
-            });
+            const deleted = await deleteTrigger();
             expect(deleted.statusCode, deleted.body).toBe(200);
+            expect(deleted.json()).not.toHaveProperty("managedGithubRepositoryHookRemovalError");
             const afterDelete = await sendSigned(callback.path, callback.secret, { ...event, eventId: "evt-deleted" }, "after-delete");
             expect(afterDelete.statusCode).toBe(404);
             const challengeAfterDelete = await sendSigned(callback.path, callback.secret, { type: "verification", challenge: "retired" }, "after-delete-challenge");
             expect(challengeAfterDelete.statusCode).toBe(404);
             expect(await db.automationRun.count({ where: { automationId } })).toBe(mode === "plain" ? 1 : 0);
         } finally {
+            cleanupInstallationKeys?.secretKey.fill(0);
             contentKeys.secretKey.fill(0);
+            await cleanupPresence?.close();
             await app.close();
         }
     });

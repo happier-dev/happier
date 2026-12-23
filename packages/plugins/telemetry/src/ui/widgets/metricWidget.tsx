@@ -5,6 +5,7 @@
 
 import * as React from 'react';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
 import {
   ErrorState,
   HappierDataMetric,
@@ -12,10 +13,12 @@ import {
   Stack,
   Text,
   defineUiSurface,
+  useLivePluginResourceProjection,
   usePluginTheme,
   usePluginTranslation,
   useSurfaceContext,
   type HappierSeries,
+  type PluginUiResourceProjection,
 } from '@happier-dev/plugin-ui';
 
 import {
@@ -32,9 +35,12 @@ import {
   type TelemetryWidgetRangeV1,
 } from './telemetryWidgetModel.js';
 import {
+  EVENTS_TREND_ACTION,
   TelemetryWidgetQuiet,
+  telemetryWidgetAnalyticsFilters,
   useTelemetryWidgetRead,
   type TelemetryWidgetComparison,
+  type TelemetryWidgetReadState,
 } from './useTelemetryWidgetRead.js';
 import {
   TelemetryWidgetLine,
@@ -61,47 +67,101 @@ type MetricRead = Readonly<{
   compare: Promise<TelemetryWidgetComparison> | null;
 }>;
 
+type WidgetInputs = ReturnType<typeof readTelemetryWidgetInputs>;
+type TrendMetric = Extract<WidgetInputs['metric'], { source: 'trend' }>;
+type FiniteMetric = Exclude<WidgetInputs['metric'], TrendMetric>;
+type TrendResult = ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse>;
+const trendDecoder = new TextDecoder();
+const trendProjection: PluginUiResourceProjection<Readonly<{ result: TrendResult; readAtMs: number }>> = {
+  decode: ({ bytes }) => ({
+    result: TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.resourceSnapshot.parse(JSON.parse(trendDecoder.decode(bytes))).result,
+    readAtMs: Date.now(),
+  }),
+};
+
+function projectTrend(metric: TrendMetric, trend: TrendResult): MetricRead {
+  return {
+    value: metric.field === 'uniqueActors' ? trend.uniqueActors : trend.totalEvents,
+    series: trend.buckets.length < 2 ? null : {
+      id: metric.value,
+      label: metric.label,
+      points: trend.buckets.map(bucket => ({ id: String(bucket.at), x: bucket.at, y: bucket[metric.field] })),
+    },
+    compare: null,
+  };
+}
+
 export function TelemetryMetricWidget(
   props: Readonly<{ launchInput: unknown }>,
 ): React.ReactElement {
-  const text = usePluginTranslation();
-  const theme = usePluginTheme();
-  const locale = useSurfaceContext().locale;
   const launchKey = JSON.stringify(props.launchInput ?? null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const inputs = React.useMemo(
     () => readTelemetryWidgetInputs(props.launchInput),
     [launchKey],
   );
-  const { metric, range, route, eventName, surface, show } = inputs;
+  return inputs.metric.source === 'trend'
+    ? <TelemetryTrendMetric inputs={inputs} metric={inputs.metric} />
+    : <TelemetryFiniteMetric inputs={inputs} metric={inputs.metric} />;
+}
+
+function TelemetryTrendMetric({ inputs, metric }: Readonly<{ inputs: WidgetInputs; metric: TrendMetric }>) {
+  const { environment, eventName, range, surface } = inputs;
+  const event = 'event' in metric ? metric.event : eventName;
+  const windowMs = TELEMETRY_WIDGET_RANGE_MS[range];
+  // Both widget ranges use hourly buckets, like the Product tab.
+  const selection = { bucketMs: HOUR_MS, ...(event === null ? {} : { event }) };
+  const { value: resource, refresh } = useLivePluginResourceProjection({
+    hostRead: 'telemetry.capture',
+    input: {
+      action: EVENTS_TREND_ACTION,
+      input: {
+        serverId: environment?.serverId ?? '',
+        environmentId: environment?.environmentId ?? '',
+        ...selection,
+        ...telemetryWidgetAnalyticsFilters(surface),
+      },
+    },
+    windowMs,
+  }, trendProjection, snapshot => snapshot, { enabled: environment !== null });
+  const { error, value: observed } = resource;
+  const fallback = observed === undefined && error !== undefined
+    && (error.code === 'plugin_resource_transport_not_supported'
+      || (error.code === 'unavailable' && error.readinessCause === undefined
+        && error.diagnostics?.includes('host_api_method_unavailable:readResource') === true));
+  const finite = useTelemetryWidgetRead<MetricRead>({
+    environment,
+    windowMs,
+    surface,
+    readKey: JSON.stringify([metric.value, event]),
+    enabled: fallback,
+    read: async reader => projectTrend(metric, await reader.eventsTrend(selection)),
+  });
+  const data = React.useMemo(() => observed && projectTrend(metric, observed.result), [metric, observed]);
+  const failure = error ? { code: error.code ?? 'telemetry_unavailable', message: error.message } : null;
+  let state: TelemetryWidgetReadState<MetricRead>;
+  if (!environment) state = { kind: 'unbound' };
+  else if (fallback) state = finite.state;
+  else if (observed && data) state = { kind: 'ready', data, readAtMs: observed.readAtMs, failure };
+  else state = failure ? { kind: 'unavailable', failure } : { kind: 'loading' };
+  const retry = () => {
+    finite.retry();
+    if (!fallback) void refresh();
+  };
+  return <TelemetryMetricContent inputs={inputs} caption={finite.caption} state={state} retry={retry} />;
+}
+
+function TelemetryFiniteMetric({ inputs, metric }: Readonly<{ inputs: WidgetInputs; metric: FiniteMetric }>) {
+  const { range, route, surface } = inputs;
   const { state, caption, retry } = useTelemetryWidgetRead<MetricRead>({
     environment: inputs.environment,
     windowMs: TELEMETRY_WIDGET_RANGE_MS[range],
     surface,
-    readKey: JSON.stringify([metric.value, route, eventName]),
+    readKey: JSON.stringify([metric.value, route]),
     read: async (reader) => {
       if (metric.source === 'funnel') {
         const funnel = await reader.funnel();
         return { value: funnel.steps.at(-1)?.conversionFromStart ?? null, series: null, compare: null };
-      }
-      if (metric.source === 'trend') {
-        const event = 'event' in metric ? metric.event : eventName;
-        // Both widget ranges use hourly buckets, like the Product tab.
-        const trend = await reader.eventsTrend({
-          bucketMs: HOUR_MS,
-          ...(event === null ? {} : { event }),
-        });
-        return {
-          value: metric.field === 'uniqueActors' ? trend.uniqueActors : trend.totalEvents,
-          series: trend.buckets.length < 2 ? null : {
-            id: metric.value,
-            label: metric.label,
-            points: trend.buckets.map((bucket) => ({
-              id: String(bucket.at), x: bucket.at, y: bucket[metric.field],
-            })),
-          },
-          compare: null,
-        };
       }
       const read = await reader.metrics(telemetryWidgetMeasure(metric.value, route));
       const service = read.selectedServiceName;
@@ -116,6 +176,19 @@ export function TelemetryMetricWidget(
       };
     },
   });
+  return <TelemetryMetricContent inputs={inputs} state={state} caption={caption} retry={retry} />;
+}
+
+function TelemetryMetricContent({ inputs, state, caption, retry }: Readonly<{
+  inputs: WidgetInputs;
+  state: TelemetryWidgetReadState<MetricRead>;
+  caption: string | null;
+  retry: () => void;
+}>) {
+  const text = usePluginTranslation();
+  const theme = usePluginTheme();
+  const locale = useSurfaceContext().locale;
+  const { metric, range, route, eventName, surface, show } = inputs;
   const label = text(`plugins.telemetry.widgets.metric.${metric.value}`, metric.label);
   const sourceLine = [route === null ? null : formatTelemetryRoute(route), eventName, surface, caption]
     .filter((part) => part !== null)

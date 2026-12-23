@@ -25,7 +25,7 @@ import { resolveManagedProviderPurposeBindingSnapshot } from '@/providers/manage
 import { createManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 import { acquireBrokerSourceOperation } from '@/providers/broker/brokerSourceOperationAcquisition';
 import { startManagedProviderConsumerApplication, type ExposeManagedProviderConsumerEndpoint } from '@/providers/broker/managedProviderConsumerApplication';
-import { providerBrokerLocalCredentialRequirement } from '@/providers/broker/providerBrokerPrivateProtocol';
+import { resolveProviderBrokerLocalCredential } from '@/providers/broker/providerBrokerPrivateProtocol';
 import { filterSuppressedConnectedServiceBindings } from '@/providers/spawn/authorize';
 import { composeProviderBindingMaterialization, type ComposedProviderBindingMaterialization } from '@/providers/spawn/compose';
 import { resolveProviderCompatibilityConfirmation } from '@/providers/catalog/compatibility';
@@ -62,6 +62,7 @@ export type MaterializedManagedPurposeLaunch = Readonly<{
   agentTargetKey: string;
   providerBinding: AgentSessionProviderBinding;
   memberNativeConfig?: ComposedProviderBindingMaterialization['memberNativeConfig'];
+  isolatedNativeHome?: ComposedProviderBindingMaterialization['isolatedNativeHome'];
   environmentOverlay: SessionEnvOverlayV1;
   additionalRedactionValues: readonly string[];
   revalidateBeforeCommit(signal?: AbortSignal): Promise<Readonly<{ ok: true } | { ok: false; error: ProviderErrorV1 }>>;
@@ -86,7 +87,11 @@ export type PreparedManagedPurposeLaunch = Readonly<{
   connectedServices: ConnectedServiceBindingsV2;
   /** Agent-side selection after the Provider takes custody of its source binding. */
   agentConnectedServices: ConnectedServiceBindingsV2 | null;
-  materialize(scope: ManagedPurposeScope, exposeEndpoint?: ExposeManagedProviderConsumerEndpoint): Promise<MaterializedManagedPurposeLaunch | ManagedPurposeRefusal>;
+  materialize(
+    scope: ManagedPurposeScope,
+    exposeEndpoint?: ExposeManagedProviderConsumerEndpoint,
+    isolatedNativeHomeSourceRoot?: string,
+  ): Promise<MaterializedManagedPurposeLaunch | ManagedPurposeRefusal>;
   backgroundTaskRoute: ReturnType<typeof readProviderBrokerGenerationRouteV1>;
   prepareBackgroundTask(scope: ManagedPurposeScope, configOptions?: AcpConfigOptionOverridesV1): Promise<BackgroundManagedPurposeLaunch | ManagedPurposeRefusal>;
 }>;
@@ -145,11 +150,14 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
     if (catalog.error) { catalogError ??= catalog.error; continue; }
     const modelId = connectedRef.modelId;
     for (const group of catalog.groups) {
+      const { selection } = group.source;
+      if (selection === null) continue;
       if (!adapter.support.acceptsProtocols.includes(group.application.protocol)) continue;
       const row = group.rows.find(row => row.descriptor.id === modelId || row.descriptor.aliases?.includes(modelId));
       if (!row?.sourceFacts) continue;
-      const credential = providerBrokerLocalCredentialRequirement(group.application.protocol, adapter.support);
-      if (!credential) continue;
+      const brokerCredential = resolveProviderBrokerLocalCredential(group.application.protocol, adapter.support);
+      if (!brokerCredential.ok) { catalogError ??= refuse(brokerCredential.error.code).error; continue; }
+      const { credential } = brokerCredential;
       const transport = credential.transports[0];
       const compatibility = resolveProviderBindingCompatibilityFromSourceFactsV1({
         agentTargetKey: agentTargetKey, agent: adapter.support, adapterVersion: adapter.adapter.adapterVersion,
@@ -165,7 +173,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
         providerSettings: compatibility.result.status === 'experimental' ? await input.readProviderSettings?.() : undefined,
         confirmationSource: row.confirmationSource!, agentTargetKey, modelId: row.descriptor.id });
       if (!confirmed.confirmed) { unconfirmed = true; continue; }
-      admitted.push({ candidate, provider, group, row, selection: group.source.selection, catalog, transport, compatibility });
+      admitted.push({ candidate, provider, group, row, selection, catalog, transport, compatibility });
     }
   }
   const chosen = admitted[0];
@@ -287,11 +295,12 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
       if (!route) return refuse('provider_incompatible_with_agent');
       return await withSource<BackgroundManagedPurposeLaunch>(scope, (source, endpointUrl, resources) => {
         const request = bindManagedBackgroundTaskBrokerRequest({ endpointUrl, signal, request: source.access.request });
-        const generateBackgroundTaskText = bindBackgroundTaskGeneration({ route, request, modelId: row.descriptor.id, configOptions });
+        const generateBackgroundTaskText = bindBackgroundTaskGeneration({ route, request, modelId: row.descriptor.id,
+          thinkingControl: row.descriptor.thinkingControl, configOptions });
         return { ok: true, generateBackgroundTaskText, cleanup: resources.transfer() };
       });
     },
-    materialize: (scope, exposeEndpoint) => withSource<MaterializedManagedPurposeLaunch>(scope, async (source, endpointUrl, resources) => {
+    materialize: (scope, exposeEndpoint, isolatedNativeHomeSourceRoot) => withSource<MaterializedManagedPurposeLaunch>(scope, async (source, endpointUrl, resources) => {
       const consumer = await startManagedProviderConsumerApplication({ signal, endpointUrl, credentialTransport: transport, exposeEndpoint,
         request: async request => ({ ok: true, response: await source.access.request(request) }) });
       resources.register(consumer.cleanup);
@@ -308,6 +317,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
       const composed = await composeProviderBindingMaterialization({ materialization,
         materializationBaseDir: join(input.happyHomeDir, 'providers', 'materialized'),
         nativeHome: readLeasedAgentProviderNativeHome(input),
+        isolatedNativeHomeSourceRoot,
         sessionId: scope.kind === 'session' ? scope.sessionId : scope.executionRunId });
       resources.register(composed.takeCleanupOwnership() ?? (() => {}));
       const cleanup = resources.transfer() ?? (async () => {});
@@ -316,6 +326,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
           model: row.descriptor, upstream: { protocol: group.application.protocol, normalizedUrl: consumer.endpointUrl, credential: 'apiKey' },
           materialization: composed.launchMaterialization }, environmentOverlay: composed.providerEnvironmentOverlay,
         memberNativeConfig: composed.memberNativeConfig,
+        isolatedNativeHome: composed.isolatedNativeHome,
         additionalRedactionValues: [consumer.credential, consumer.renderedCredential, ...composed.additionalRedactionValues],
         cleanup: async () => { await cleanup(); },
         revalidateBeforeCommit: async currentSignal => !currentSignal?.aborted && consumer.isCurrent()

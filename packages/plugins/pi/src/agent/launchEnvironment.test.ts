@@ -9,6 +9,11 @@ describe('resolvePiSessionRuntimePreferences', () => {
     expect(resolvePiSessionRuntimePreferences({ environment: { PI_OFFLINE: undefined } }))
       .toMatchObject({ unsetEnvironmentVariables: ['PI_OFFLINE'] });
   });
+  it('passes the native DeepSeek credential into the Pi launch environment', () => {
+    expect(resolvePiSessionRuntimePreferences({ environment: { DEEPSEEK_API_KEY: 'deepseek-fixture' } }))
+      .toMatchObject({ environmentVariables: { DEEPSEEK_API_KEY: 'deepseek-fixture' } });
+  });
+
   it('lets the Pi Agent setting override the shared ambient vendor key', () => {
     expect(resolvePiSessionRuntimePreferences({
       settings: { piAgentDir: '~/isolated/pi' },

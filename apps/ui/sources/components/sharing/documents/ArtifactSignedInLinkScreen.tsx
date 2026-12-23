@@ -11,7 +11,6 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { captureArtifactSignedInLinkSecret, takeNativeArtifactSignedInLinkSecret } from '@/utils/url/artifactSignedInLinkSecret';
 import { describeBotTemplateOpenRefusal, readBotTemplateOpenRefusal, type BotTemplateOpenRefusal } from '@/components/sessions/bots/templates/botTemplateOpenRefusal';
@@ -111,11 +110,11 @@ export function ArtifactSignedInLinkScreen(props: Readonly<{ lookupId: string; s
             testID={typedFailure ? 'artifact-signed-in-link-refusal' : undefined}
             reason={presented?.reason ?? (typeof openingFailure === 'string' && openingFailure !== 'reopen'
                 ? describeBotTemplateOpenRefusal(openingFailure) : openingFailure || !secret ? t('botTemplates.reopenLink')
-                : !execution.ready ? t('botTemplates.signInRequired') : t('botTemplates.signedInLinkDescription'))}
+                : !execution.ready ? t('botTemplates.signInRequired') : t('botTemplates.signedInLinkOpen'))}
             detail={presented ? t('botTemplates.reopenLink') : undefined}
             diagnosticCode={typedFailure?.errorCode}
-            diagnosticDetail={presented?.technicalDetails.filter(line => line.key !== 'code').map(line => `${line.label}: ${line.value}`).join('\n')} />
-        {secret && !openingFailure ? <RoundButton testID="artifact-signed-in-link-open" title={t('common.open')}
-            loading={pending} disabled={!execution.ready || pending} onPress={() => { void open(); }} /> : null}
+            diagnosticDetail={presented?.technicalDetails.filter(line => line.key !== 'code').map(line => `${line.label}: ${line.value}`).join('\n')}
+            action={secret && !openingFailure ? { testID: 'artifact-signed-in-link-open', label: t('common.open'), invitation: true,
+                busy: pending, disabled: !execution.ready || pending, onPress: () => { void open(); } } : undefined} />
     </ItemList>;
 }

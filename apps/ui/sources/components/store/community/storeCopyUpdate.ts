@@ -4,6 +4,7 @@ import { WorkflowActionOutputSchemasV1, type WorkflowActionInputSchemasV1, type 
 import type { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import type { WorkflowStoreUpdateCheckResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowStoreVersionInputV1 } from '@happier-dev/protocol/workflows/workflowStoreActionsV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
@@ -39,7 +40,7 @@ export async function checkStoreCopyUpdate(input: Readonly<{ kind: 'workflow'; d
     return unavailable(cause);
   }
 }
-export async function readStoreCopyWorkflowVersion(input: Readonly<{ lineage: RegistryCopyLineageV1; latestVersion: string;
+export async function readStoreCopyWorkflowVersion(input: WorkflowStoreVersionInputV1 & Readonly<{
   recipient: ServerAccountScopeLifetime; signal?: AbortSignal }>) {
   const { recipient, signal, ...request } = input;
   const id = WORKFLOW_STORE_ACTION_IDS_V1.version;

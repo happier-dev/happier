@@ -96,7 +96,7 @@ describe('Flow #35 Teams, Credentials & Public Artifact Review W79 performance c
         }
     });
 
-    it('#35B: upsertTeamCredentialUsageLimitInTx fetches groupGrants and memberGrants concurrently via Promise.all', async () => {
+    it('#35B: upsertTeamCredentialUsageLimitInTx serializes groupGrants and memberGrants sequentially inside interactive tx', async () => {
         const groupGate = createDeferred<Array<{ deliveryMode: string }>>();
         const groupStartedSignal = createDeferred<void>();
         let groupStarted = false;
@@ -205,12 +205,12 @@ describe('Flow #35 Teams, Credentials & Public Artifact Review W79 performance c
             ]);
             for (let i = 0; i < 6; i += 1) await Promise.resolve();
             expect(groupStarted).toBe(true);
-            // BEFORE: memberGrants waited for groupGrants -> memberStarted === false.
-            // AFTER: Promise.all starts both concurrently -> memberStarted === true.
-            expect(memberStarted).toBe(true);
+            // Interactive Prisma transactions serialize queries sequentially (no concurrent tx fan-out).
+            expect(memberStarted).toBe(false);
 
             groupGate.resolve([]);
             await pending.catch(() => undefined);
+            expect(memberStarted).toBe(true);
         } finally {
             if (prevFlag === undefined) delete process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED;
             else process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED = prevFlag;

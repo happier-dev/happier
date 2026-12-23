@@ -19,7 +19,7 @@ import type {
   HostSessionPresentationStatefulResult,
 } from '@/agent/runtime/state/currentSessionUiTypes';
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
-import { AsyncLock } from '@/utils/lock';
+import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import {
   delayUnrefAbortable,
   exponentialBackoffDelay,

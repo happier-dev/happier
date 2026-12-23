@@ -1,4 +1,5 @@
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod/mini';
 import { TaskResourcesListQueryV1Schema, TaskResourceSelectionV1Schema, type TaskResourceSelectionV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { TaskResourceAddressV1Schema, TaskResourceV1Schema, TaskResourcesListResponseV1Schema,
     TaskResourceMutateRequestV1Schema, TaskResourceDeleteResponseV1Schema, TaskAccessGrantSetRequestV1Schema, TaskAccessGrantRemoveRequestV1Schema,
@@ -9,6 +10,7 @@ import { TaskResourceAddressV1Schema, TaskResourceV1Schema, TaskResourcesListRes
     type TaskResourceAddressV1, type TaskResourceErrorV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import type { Fastify } from '@/app/api/types';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
+import { createScopedHttpEntityTagOnSend } from '@/app/api/utils/httpEntityTagOnSend';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { readTaskResource, listTaskResources, mutateTaskResource, deleteTaskResource, type TaskActorInput, type TaskResult } from '@/app/todos/taskResourceService';
 import { listTaskGrants, setTaskGrant, removeTaskGrant, readTaskRecipientCensus,
@@ -31,6 +33,41 @@ const failures = { 400: TaskResourceErrorResponseV1Schema, 403: TaskResourceErro
     404: TaskResourceErrorResponseV1Schema, 409: TaskResourceErrorResponseV1Schema };
 const taskPath = '/v1/tasks/:ownerAccountId/:taskId';
 
+function createTaskEntityTagOnSend(namespace: string) {
+    return createScopedHttpEntityTagOnSend({
+        varyHeaders: ['Authorization'],
+        resolveScopeKey: (request) => {
+            const authRequest = request as {
+                url?: string;
+                userId?: string;
+                authTokenKind?: string;
+                authAuthority?: string;
+                authMachineId?: string | null;
+                apiTokenPrincipal?: { principalId?: string; credentialId?: string };
+                sessionRuntimePrincipal?: { sessionId?: string; machineId?: string };
+            };
+            if (!authRequest.userId) return null;
+            return JSON.stringify([
+                namespace,
+                authRequest.url ?? null,
+                authRequest.userId,
+                authRequest.authTokenKind ?? null,
+                authRequest.authAuthority ?? null,
+                authRequest.authMachineId ?? null,
+                authRequest.apiTokenPrincipal?.principalId ?? null,
+                authRequest.apiTokenPrincipal?.credentialId ?? null,
+                authRequest.sessionRuntimePrincipal?.sessionId ?? null,
+                authRequest.sessionRuntimePrincipal?.machineId ?? null,
+            ]);
+        },
+    });
+}
+
+const taskListEntityTagOnSend = createTaskEntityTagOnSend('tasks-list:v1');
+const taskOwedRecipientsEntityTagOnSend = createTaskEntityTagOnSend('tasks-recipients-owed:v1');
+const taskDetailEntityTagOnSend = createTaskEntityTagOnSend('task-detail:v1');
+const taskGrantsEntityTagOnSend = createTaskEntityTagOnSend('task-grants:v1');
+
 function taskActor(request: FastifyRequest<{ Params: TaskResourceAddressV1 }>): TaskActorInput {
     return { ...request.params, actorAccountId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request) };
 }
@@ -38,9 +75,9 @@ function taskActor(request: FastifyRequest<{ Params: TaskResourceAddressV1 }>): 
 /** Account credentials locate tasks by owner; only the resource service decides grants, mode and key readiness. */
 export function taskRoutes(app: Fastify): void {
     const options = { preHandler: app.authenticate, errorHandler: taskRouteErrorHandler };
-    app.get('/v1/tasks', { ...options,
+    app.get('/v1/tasks', { ...options, onSend: taskListEntityTagOnSend,
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'kv.list') },
-        schema: { querystring: TaskResourcesListQueryV1Schema, response: { 200: TaskResourcesListResponseV1Schema, ...failures } },
+        schema: { querystring: TaskResourcesListQueryV1Schema, response: { 200: TaskResourcesListResponseV1Schema, 304: z.undefined(), ...failures } },
     }, async (request, reply) => {
         let selection: TaskResourceSelectionV1 | undefined;
         if (request.query.selection !== undefined) {
@@ -53,11 +90,11 @@ export function taskRoutes(app: Fastify): void {
         return sendResult(reply, await listTaskResources(request.userId, selection, readSessionAccessAuthenticationFromRequest(request)));
     });
     // The owner's later-member repair asks only what its owned, granted Tasks owe (owner-only by query).
-    app.get('/v1/tasks/recipients/owed', { ...options,
-        schema: { response: { 200: TaskOwedRecipientCensusPageV1Schema, ...failures } },
+    app.get('/v1/tasks/recipients/owed', { ...options, onSend: taskOwedRecipientsEntityTagOnSend,
+        schema: { response: { 200: TaskOwedRecipientCensusPageV1Schema, 304: z.undefined(), ...failures } },
     }, async (request, reply) => reply.send(await listOwedTaskRecipientCensuses(request.userId)));
-    app.get(taskPath, { ...options,
-        schema: { params: TaskResourceAddressV1Schema, response: { 200: TaskResourceV1Schema, ...failures } },
+    app.get(taskPath, { ...options, onSend: taskDetailEntityTagOnSend,
+        schema: { params: TaskResourceAddressV1Schema, response: { 200: TaskResourceV1Schema, 304: z.undefined(), ...failures } },
     }, async (request, reply) => sendResult(reply, await readTaskResource(taskActor(request))));
     app.put(taskPath, { ...options,
         schema: { params: TaskResourceAddressV1Schema, body: TaskResourceMutateRequestV1Schema,
@@ -66,8 +103,8 @@ export function taskRoutes(app: Fastify): void {
     app.delete(taskPath, { ...options,
         schema: { params: TaskResourceAddressV1Schema, response: { 200: TaskResourceDeleteResponseV1Schema, ...failures } },
     }, async (request, reply) => sendResult(reply, await deleteTaskResource(taskActor(request))));
-    app.get(`${taskPath}/grants`, { ...options,
-        schema: { params: TaskResourceAddressV1Schema, response: { 200: TaskAccessGrantsListResponseV1Schema, ...failures } },
+    app.get(`${taskPath}/grants`, { ...options, onSend: taskGrantsEntityTagOnSend,
+        schema: { params: TaskResourceAddressV1Schema, response: { 200: TaskAccessGrantsListResponseV1Schema, 304: z.undefined(), ...failures } },
     }, async (request, reply) => sendResult(reply, await listTaskGrants(taskActor(request))));
     app.put(`${taskPath}/grants`, { ...options,
         schema: { params: TaskResourceAddressV1Schema, body: TaskAccessGrantSetRequestV1Schema,

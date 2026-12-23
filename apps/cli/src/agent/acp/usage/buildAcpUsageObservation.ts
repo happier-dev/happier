@@ -1,3 +1,5 @@
+import { ACP_USAGE_UPDATE_SOURCE } from '@happier-dev/agent-session-host/runtimeUsageObservation';
+
 import {
     extractUsageObservationFromTokenCountMessage,
     type UsageObservation,
@@ -36,8 +38,7 @@ function normalizeAcpUsageUpdateCost(raw: unknown): unknown {
     };
 }
 
-/** The usage source of an ACP `usage_update`: the Agent's own report closing a reply's usage. */
-export const ACP_USAGE_UPDATE_SOURCE = 'acp-usage-update';
+export { ACP_USAGE_UPDATE_SOURCE };
 
 /**
  * Normalize ACP usage without inventing inference identity. Cumulative updates

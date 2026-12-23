@@ -1511,6 +1511,20 @@ describe('NotificationsSettingsView', () => {
         expect(fixture!.pairedWrites).toHaveLength(0);
     });
 
+    it('hides and shows the text of agent messages on webhook, email and chat without touching phone alerts', async () => {
+        const screen = await openNotificationsScreen();
+        const content = () => requireRow(screen, 'settings-notifications-type-message-content').props.rightElement.props;
+        const policy = () => storage.getState().settings.attentionDeliveryPolicyV1;
+        const push = policy().channels.expo_push;
+        expect(content().value).toBe(true);
+        await act(async () => { content().onValueChange(false); });
+        expect(content().value).toBe(false);
+        expect([policy().channels.webhook, policy().channels.plugin].map(channel => channel?.events.notify_me?.previewBehavior)).toEqual(['status_only', 'status_only']);
+        await act(async () => { content().onValueChange(true); });
+        expect(content().value).toBe(true);
+        expect(policy().channels.expo_push).toEqual(push);
+    });
+
     it('edits the canonical global Follow update event without creating per-reason settings', async () => {
         const screen = await openNotificationsScreen();
         const followUpdatesItem = requireRow(screen, 'settings-notifications-type-follow-update');

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const dbMocks = vi.hoisted(() => ({
+    queryRaw: vi.fn(),
     definitionAssignments: vi.fn(),
     runAssignmentsFindMany: vi.fn(),
     runAssignmentsFindFirst: vi.fn(),
@@ -9,13 +10,23 @@ const dbMocks = vi.hoisted(() => ({
     runGroupBy: vi.fn(),
 }));
 
+function readMockRawSql(query: unknown): string {
+    if (typeof query === "string") return query;
+    if (query && typeof query === "object") {
+        const record = query as { sql?: unknown; strings?: readonly string[] };
+        if (typeof record.sql === "string") return record.sql;
+        if (Array.isArray(record.strings)) return record.strings.join("");
+    }
+    return "";
+}
+
 const recipeParserMocks = vi.hoisted(() => ({
     parseV2: vi.fn(),
 }));
 
 vi.mock("@/storage/db", () => ({
     db: {
-        $queryRaw: vi.fn(async () => []),
+        $queryRaw: dbMocks.queryRaw,
         automationAssignment: { findMany: dbMocks.definitionAssignments },
         automationRunAssignment: {
             findMany: dbMocks.runAssignmentsFindMany,
@@ -44,6 +55,7 @@ import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkf
 describe("W12-L: listDaemonAssignments perf cost contracts", () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        dbMocks.queryRaw.mockResolvedValue([]);
         dbMocks.definitionAssignments.mockResolvedValue([]);
         dbMocks.runAssignmentsFindMany.mockResolvedValue([]);
         dbMocks.runAssignmentsFindFirst.mockResolvedValue(null);
@@ -146,15 +158,17 @@ describe("W12-L: listDaemonAssignments perf cost contracts", () => {
                 updatedAt: now,
             },
         ]);
-        dbMocks.runAssignmentsFindFirst.mockResolvedValue({
-            machineId: "machine-1",
-            priority: 2,
-            run: {
-                id: "run-frozen-rep",
-                automationId: "auto-frozen",
-                updatedAt: frozenDueAt,
-            },
-        });
+        dbMocks.queryRaw.mockImplementation(async (query: unknown) => (
+            readMockRawSql(query).includes("ROW_NUMBER()")
+                ? [{
+                    machineId: "machine-1",
+                    priority: 2,
+                    runId: "run-frozen-rep",
+                    automationId: "auto-frozen",
+                    updatedAt: frozenDueAt,
+                }]
+                : []
+        ));
         dbMocks.triggers.mockResolvedValue([{ automationId: "auto-plain-v2" }]);
 
         const rows = await listDaemonAssignments({
@@ -168,8 +182,9 @@ describe("W12-L: listDaemonAssignments perf cost contracts", () => {
         expect(activeSelect).toBeDefined();
         expect(activeSelect).not.toHaveProperty("runs");
 
-        // 2. Zero unbounded automationRunAssignment.findMany fetch
+        // 2. Zero unbounded automationRunAssignment.findMany or per-frozen findFirst fetch
         expect(dbMocks.runAssignmentsFindMany).not.toHaveBeenCalled();
+        expect(dbMocks.runAssignmentsFindFirst).not.toHaveBeenCalled();
 
         // 3. Uses groupBy for MIN(dueAt) and MIN(leaseExpiresAt)
         expect(dbMocks.runGroupBy).toHaveBeenCalledTimes(2);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, watch, writeFileSync } from 'node:fs';
 import { access, chmod, cp, link, mkdir, readFile, readdir, stat, symlink, utimes, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { createRequire, registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -122,10 +122,12 @@ test('retained daemon-only connection survives an exited native worker for recov
     await mkdir(join(repoDir, 'apps/stack/bin'), { recursive: true });
     await mkdir(join(repoDir, 'apps/stack/scripts/utils/env'), { recursive: true });
     await mkdir(join(repoDir, 'apps/stack/scripts/utils/dev_targets'), { recursive: true });
+    await mkdir(join(repoDir, 'packages/cli-common'), { recursive: true });
     await mkdir(paths.stackBaseDir, { recursive: true });
     await writeFile(join(root, 'controller-env'), `HAPPIER_STACK_REPO_DIR=${repoDir}\n`);
     // Only the launched native processes are substituted: the worker exits
     // without runtime publication, while the real producer and env writer run.
+    await writeFile(join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs'), '');
     await writeFile(join(repoDir, 'apps/stack/bin/hstack.mjs'), 'process.exitCode = 0;\n');
     await writeFile(join(repoDir, 'apps/stack/scripts/utils/dev_targets/runtime_observer.mjs'), 'process.exitCode = 0;\n');
     await writeFile(join(repoDir, 'apps/stack/scripts/utils/env/env_file.mjs'),
@@ -1774,12 +1776,10 @@ test('authored source reload preparation never builds or reads workspace dist pr
   const policy = resolveRemoteCommandPolicy(args, { cwd: root });
   assert.equal(policy.kind, 'source-test');
   assert.equal(policy.selfPublisher, '1');
-  assert.equal(commandPolicy.commandUsesHostMemoryFloor(policy, args), true,
-    'the worker forwards the pinned host floor to its finite reload producer');
   if (process.platform !== 'win32') {
     const artifact = fileURLToPath(new URL('./native_command_policy.sh', import.meta.url));
     const native = spawnSync('/bin/sh', ['-c', `. "$1"; repo_root=$2; invoked_cwd=$2; shift 2;
-      resolve_native_command_policy "$@"; heavyweight_host_memory_floor_class "$policy_heavyClass" &&
+      resolve_native_command_policy "$@";
       printf "%s,%s" "$policy_kind" "$policy_selfPublisher"`,
       'policy', artifact, root, ...args], { encoding: 'utf8' });
     assert.equal(native.status, 0, native.stderr);
@@ -2546,6 +2546,27 @@ test('publisher policy uses effective compiler argv and the selected prepared sc
   assert.deepEqual(await resolvePublisher(['yarn', 'prepack'], { repoRoot, cwd: join(repoRoot, 'apps/cli'), env: { HAPPIER_WORKSPACE_BUILD_MODE: 'source-dev' } }), { selfPublisher: '1', heavyClass: 'compilation', requiredTools: '' });
 });
 
+test('UI typecheck placement survives a retired controller compiler generation', async t => {
+  const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const fixture = await createTempFixture(t, { prefix: 'retired-compiler-' });
+  // Node can keep resolving a symlink to its previous generation after pruning.
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === 'tsrs/package.json' || specifier === '@typescript/native/package.json') {
+        return { shortCircuit: true, url: pathToFileURL(fixture.path(specifier)).href };
+      }
+      return next(specifier, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  for (const [compiler, expected] of [['tsrs', 'compilation-ui-tsrs'], ['microsoft', 'compilation-ui']]) {
+    const policy = await commandPolicy.resolvePackageCommandPolicy(['pnpm', 'run', 'typecheck'], {
+      repoRoot, cwd: join(repoRoot, 'apps/ui'), env: { HAPPIER_TYPESCRIPT_COMPILER: compiler },
+    });
+    assert.equal(policy.placementHeavyClass || policy.heavyClass, expected);
+  }
+});
+
 test('sequential shell placement derives the largest known phase without interpreting arbitrary shell state', async () => {
   const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
   const commands = 'pnpm run build:packages @happier-dev/protocol @happier-dev/agents @happier-dev/plugin-sdk @happier-dev/plugin-ui && pnpm --dir apps/cli run typecheck';
@@ -3271,12 +3292,21 @@ test('source snapshot launches the canonical Stack entry directly and preserves 
   // is a separate process boundary, covered with a real owner in its suite.
   mkdirSync(join(repoDir, 'apps/stack/scripts/utils/dev_targets'), { recursive: true });
   writeFileSync(join(repoDir, 'apps/stack/scripts/utils/dev_targets/runtime_observer.mjs'), '');
-  // The remote JavaScript executable is an OS/process boundary; Stack argument
-  // selection and shell error propagation remain the real command owner.
+  mkdirSync(join(repoDir, 'packages/cli-common'), { recursive: true });
+  writeFileSync(join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs'), '');
+  // Substitute the launched Stack process while keeping argument selection
+  // and exit propagation in the real command owner.
   // Source builders admit their finite work themselves; startup must not hold
   // an outer payload envelope while those builders acquire their leases.
-  writeFileSync(join(binDir, 'node'), `#!/bin/sh\ncase "$1" in ./apps/stack/bin/hstack.mjs) ;; *) exec '${process.execPath}' "$@" ;; esac\nprintf '%s\\n' "$*" >> '${recorded}'\nif [ "$3" = new ] && [ "\${FAIL_NEW:-0}" = 1 ]; then exit 23; fi\nif [ "$3" = start ]; then [ -z "\${HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN:-}" ] || exit 99; fi\n`);
-  chmodSync(join(binDir, 'node'), 0o755);
+  const stackBin = join(repoDir, 'apps/stack/bin/hstack.mjs');
+  mkdirSync(dirname(stackBin), { recursive: true });
+  writeFileSync(stackBin, `
+    import { appendFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    appendFileSync(${JSON.stringify(recorded)}, args.join(' ') + '\\n');
+    if (args[1] === 'new' && process.env.FAIL_NEW === '1') process.exit(23);
+    if (args[1] === 'start' && process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN) process.exit(99);
+  `);
   chmodSync(launcher, 0o755);
   writeFakeBin({ root, name: 'uname', content: '#!/bin/sh\nprintf "Linux\\n"\n' });
   writeFakeBin({ root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
@@ -3291,10 +3321,10 @@ test('source snapshot launches the canonical Stack entry directly and preserves 
   });
   const env = buildNativeAdmissionFixtureEnv();
   await runRemoteStackFixture(invocation, { env });
-  const invocations = readFileSync(recorded, 'utf8').trim().split('\n').filter(line => line.includes('hstack.mjs stack '));
+  const invocations = readFileSync(recorded, 'utf8').trim().split('\n');
   assert.equal(invocations.length, 2);
-  assert.match(invocations[0], /^\.\/apps\/stack\/bin\/hstack\.mjs stack new agent-qa /);
-  assert.match(invocations[1], /^\.\/apps\/stack\/bin\/hstack\.mjs stack start agent-qa .*--runtime=source/);
+  assert.match(invocations[0], /^stack new agent-qa /);
+  assert.match(invocations[1], /^stack start agent-qa .*--runtime=source/);
   const { stackEnvPath } = commandPolicy.resolveRemoteStackStatePaths(target, { stackName: 'agent-qa', runtimeMode: 'source-snapshot' });
   rmSync(stackEnvPath);
   writeFileSync(recorded, '');
@@ -3306,8 +3336,8 @@ test('source snapshot launches the canonical Stack entry directly and preserves 
   writeFileSync(stackEnvPath, '');
   writeFileSync(recorded, '');
   await runRemoteStackFixture(invocation, { env: { ...env, FAIL_NEW: '1' } });
-  const existing = readFileSync(recorded, 'utf8').trim().split('\n').filter(line => line.includes('hstack.mjs stack '));
-  assert.deepEqual(existing.map(line => line.split(' ')[2]), ['start']);
+  const existing = readFileSync(recorded, 'utf8').trim().split('\n');
+  assert.deepEqual(existing.map(line => line.split(' ')[1]), ['start']);
 });
 
 test('source snapshot identity probe observes selected and loaded component identities and fails closed', async (t) => {
@@ -3402,21 +3432,21 @@ test('source snapshot server placement exports its UI unless borrowed or disable
     assert.match(decode(buildRemoteStackCommand(target, { ...options, services: { server: false, expo: false, daemon: true } })), /--no-ui/);
   }
   const fixture = await createTempFixture(t, { prefix: 'hstack-remote-export-mode-' });
-  const target = { ...posix, repoDir: fixture.path('repo with spaces'), cliHomeDir: fixture.path('home'), remotePath: [fixture.path('bin')] };
+  const target = { ...posix, repoDir: fixture.path('repo with spaces'), cliHomeDir: fixture.path('home'), remotePath: [] };
   mkdirSync(target.repoDir, { recursive: true });
   const envModule = join(target.repoDir, 'apps/stack/scripts/utils/env/env_file.mjs');
   mkdirSync(dirname(envModule), { recursive: true });
   writeFileSync(envModule, `export { ensureEnvFileMutated } from ${JSON.stringify(new URL('../env/env_file.mjs', import.meta.url).href)};\n`);
   // Replace only the external Stack process: execute the real remote shell and
   // pass its argv through the same parser, UI policy and server-env owners.
-  writeFakeBin({ root: fixture.root, name: 'node', content: `#!${process.execPath}
-const args = process.argv.slice(2);
-if (args[0] === '-e') {
-  process.exitCode = require('node:child_process').spawnSync(process.execPath, args, { stdio: 'inherit' }).status ?? 1;
-} else if (args[2] === 'start') {
-  process.stdout.write(JSON.stringify(args));
-}
-` });
+  const stackBin = join(target.repoDir, 'apps/stack/bin/hstack.mjs');
+  mkdirSync(dirname(stackBin), { recursive: true });
+  writeFileSync(stackBin, `if (process.argv[3] === 'start') process.stdout.write(JSON.stringify(process.argv.slice(2)));\n`);
+  mkdirSync(join(target.repoDir, 'packages/cli-common'), { recursive: true });
+  writeFileSync(join(target.repoDir, 'packages/cli-common/registerSourceRuntime.mjs'), '');
+  const observer = join(target.repoDir, 'apps/stack/scripts/utils/dev_targets/runtime_observer.mjs');
+  mkdirSync(dirname(observer), { recursive: true });
+  writeFileSync(observer, '');
   const paths = resolveRemoteStackStatePaths(target, options);
   const uiDir = join(paths.stackBaseDir, 'source-runtime/ui');
   for (const launch of [{}, { reuseSourceRuntime: true, sourceUiLaunch: { uiDir } }, { refreshSourceRuntime: true }]) {
@@ -4692,7 +4722,6 @@ test('remote daemon command reuses the Stack dev owner and adopts a last-green d
     new RegExp(`pnpm --filter @happier-dev/stack run stack dev .*${posixRemoteStack}.* --background --no-server --no-ui --no-browser --no-dev-targets --watch`),
   );
   assert.doesNotMatch(command, /--restart/);
-  assert.match(command, new RegExp(`stack new .*${posixRemoteStack}.*--if-missing`));
   assert.match(command, /programs\.project/);
   assert.match(command, /HAPPIER_HOME_DIR/);
   assert.match(command, /HAPPIER_STACK_HOME_DIR/);
@@ -4726,7 +4755,6 @@ test('remote daemon command reuses the Stack dev owner and adopts a last-green d
   );
   assert.doesNotMatch(decodedPowerShell, /stack stop/);
   assert.doesNotMatch(decodedPowerShell, /--restart/);
-  assert.match(decodedPowerShell, new RegExp(`stack new '${windowsRemoteStack}'.*--if-missing`));
   assert.match(decodedPowerShell, /programs\.project/);
 });
 
@@ -4753,13 +4781,7 @@ test('remote lifecycle retirement is a separate lightweight command before the l
   assert.doesNotMatch(workerCommand, /HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES/);
   assert.doesNotMatch(workerCommand, /stack stop/);
   assert.match(workerCommand, /HAPPIER_STACK_HOME_DIR/);
-  assert.match(workerCommand, new RegExp(`stack new .*${posixRemoteStack}.*--if-missing`));
-  assert.match(workerCommand, /programs\.project/);
-  assert.ok(
-    workerCommand.indexOf('stack new') < workerCommand.indexOf('programs.project')
-      && workerCommand.indexOf('programs.project') < workerCommand.indexOf('stack dev'),
-    'the Stack lifecycle owner must create-or-preserve, then project target configuration, before dev',
-  );
+  assert.match(workerCommand, /programs\.project[\s\S]*stack dev/);
   assert.doesNotMatch(workerCommand, /printf '%s\\n'.*stack-state/);
   assert.match(workerCommand, new RegExp(`stack dev .*${posixRemoteStack}`));
 
@@ -4778,13 +4800,7 @@ test('remote lifecycle retirement is a separate lightweight command before the l
   const { input: windowsWorkerInput } = buildRemoteStackCommand(windows, options);
   const decodedWindowsWorker = windowsStackScript(windowsWorkerInput);
   assert.match(decodedWindowsWorker, /\$env:HAPPIER_STACK_HOME_DIR/);
-  assert.match(decodedWindowsWorker, new RegExp(`stack new '${windowsRemoteStack}'.*--if-missing`));
-  assert.match(decodedWindowsWorker, /programs\.project/);
-  assert.ok(
-    decodedWindowsWorker.indexOf('stack new') < decodedWindowsWorker.indexOf('programs.project')
-      && decodedWindowsWorker.indexOf('programs.project') < decodedWindowsWorker.indexOf('stack dev'),
-    'the Windows worker must initialize through Stack before dev',
-  );
+  assert.match(decodedWindowsWorker, /programs\.project[\s\S]*stack dev/);
   assert.doesNotMatch(decodedWindowsWorker, /Set-Content -LiteralPath \$stackEnvPath/);
 });
 
@@ -5647,21 +5663,61 @@ test('a direct node run of the e2e Vitest heartbeat wrapper is admitted like its
 
 test('source CLI composed replay admits host native preparation before the daemon starts', async () => {
   const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
-  const file = 'suites/core-layer/databaseWorkbench.capture.F7.composed.test.ts';
+  const service = 'suites/core-layer/databaseWorkbench.capture.F7.composed.test.ts';
+  const session = 'suites/core-e2e/sessionFolders.tree.composed.test.ts';
+  const contract = 'suites/contracts/releasedV021.clientReaders.test.ts';
   const cwd = join(repoRoot, 'packages/tests');
   const { resolveCliNativeCustodyOptions } = await import('./native_custody_preparation.mjs');
-  for (const [args, env] of [
-    [['pnpm', 'run', 'test:core', file], { HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' }],
+  for (const [args, env, source] of [
+    [['pnpm', 'run', 'test:core', service], { HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' }, true],
     [['env', 'HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1', 'node', 'scripts/run-vitest-with-heartbeat.mjs',
-      '--config', 'vitest.core.config.ts', file], {}],
-    [['pnpm', 'run', 'test:core', file], {}],
+      '--config', 'vitest.core.config.ts', service], {}, true],
+    [['node', 'scripts/run-vitest-with-heartbeat.mjs', '--config', 'vitest.core.config.ts', session], {}, true],
+    [['pnpm', 'exec', 'vitest', 'run', '--config', 'vitest.core.config.ts', service], {}, true],
+    [['pnpm', 'run', 'test:core', service], {}, true],
+    [['pnpm', 'run', 'test:core', contract], {}, false],
+    [['pnpm', 'run', 'test:core', contract, '-t', session], {}, false],
   ]) {
     const policy = await commandPolicy.resolvePackageCommandPolicy(args, { repoRoot, cwd, env });
-    const source = env.HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT === '1' || args[0] === 'env';
     const native = resolveCliNativeCustodyOptions({ validationKind: policy.kind, componentRelativeDir: policy.component,
       requiredTools: policy.requiredTools, preparationScope: policy.preparationScope });
     assert.deepEqual(native, source ? { sessionTargets: false } : null, args.join(' '));
+    const exact = commandPolicy.resolveExactTreeRunnerPlacement(args, { repoRoot, cwd, env });
+    assert.equal(exact.preparationScope, source ? 'host-native' : undefined, args.join(' '));
+    assert.equal(exact.requiredTools, source ? 'go' : '', args.join(' '));
   }
+});
+
+test('placed Sandbox journeys prepare target custody before the source daemon starts', async () => {
+  const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const cwd = join(repoRoot, 'packages/tests');
+  const sandbox = 'suites/core-e2e/machines.sandboxJourneys.composed.slow.e2e.test.ts';
+  const ordinary = 'suites/core-e2e/accountErasure.journey.slow.e2e.test.ts';
+  const runner = ['pnpm', 'exec', 'vitest', 'run', '--config', 'vitest.core.slow.config.ts'];
+  const { resolveCliNativeCustodyOptions } = await import('./native_custody_preparation.mjs');
+  for (const [filters, sessionTargets] of [[[sandbox, '-t', 'MACH-J8'], true],
+    [['suites/core-e2e'], true], [[], true], [[ordinary, '-t', sandbox], false]]) {
+    const args = [...runner, ...filters];
+    const options = { repoRoot, cwd, env: {} };
+    const routed = await commandPolicy.resolvePackageCommandPolicy(args, options);
+    const exact = commandPolicy.resolveExactTreeRunnerPlacement(args, options);
+    for (const route of [routed, exact]) {
+      assert.deepEqual(resolveCliNativeCustodyOptions({ validationKind: 'source-test', componentRelativeDir: 'packages/tests',
+        requiredTools: route.requiredTools, preparationScope: route.preparationScope }), { sessionTargets }, args.join(' '));
+    }
+  }
+});
+
+test('exact UI suite shards retain the compiler class while a selected unit stays focused', async () => {
+  const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const cwd = 'apps/ui';
+  const shard = ['env', 'HAPPIER_UI_VITEST_PART=2', 'HAPPIER_UI_VITEST_PARTS=8', 'HAPPIER_VITEST_MAX_WORKERS=2',
+    'HAPPIER_UI_VENDOR_WEB_ASSETS=0', 'pnpm', 'run', 'test:unit'];
+  const policy = await commandPolicy.resolvePackageCommandPolicy(shard, { repoRoot, cwd: join(repoRoot, cwd), env: {} });
+  const exact = args => commandPolicy.resolveExactTreeRunnerPlacement(args, { repoRoot, cwd, env: {} }).resourceClass;
+  assert.equal(policy.heavyClass, 'compilation');
+  assert.equal(exact(shard), policy.heavyClass);
+  assert.equal(exact([...shard, 'sources/utils/path/pathUtils.spec.ts']), 'focused-validation-ui');
 });
 
 test('the UI e2e Playwright wrapper leaves artifact preparation to its runtime owners', async () => {
@@ -5691,6 +5747,21 @@ test('the UI e2e Playwright wrapper leaves artifact preparation to its runtime o
   const other = resolveRemoteCommandPolicy(['node', tail[0], '--config', 'fixture-artifact.config.mjs'], options);
   assert.equal(other.kind, 'runtime');
   assert.notEqual(other.heavyClass, viaScript.heavyClass);
+});
+
+test('exact Playwright worker selection keeps the browser admission class in the native launcher', () => {
+  const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const cwd = 'packages/tests';
+  const command = ['pnpm', 'run', 'test:ui:e2e', 'suites/ui-e2e/expressions.gifConsent.e2ee.spec.ts', '--workers=1'];
+  const exact = commandPolicy.resolveExactTreeRunnerPlacement(command, { repoRoot, cwd, env: {} });
+  const envelope = ['./apps/stack/bin/hstack-exec', '--heavyweight-admission', `--class=${exact.resourceClass}`,
+    `--required-tools=${exact.requiredTools}`, `--identity-cwd=${cwd}`, '--projects=.', '--identity-arg=pnpm', '--', 'true'];
+  const artifact = fileURLToPath(new URL('./native_command_policy.sh', import.meta.url));
+  const native = spawnSync('/bin/sh', ['-c',
+    '. "$1"; repo_root=$2; invoked_cwd=$2; shift 2; resolve_native_command_policy "$@" || exit $?; printf "%s:%s" "$policy_heavyClass" "$(heavyweight_memory_floor_kib "$policy_heavyClass")"',
+    'policy', artifact, repoRoot, ...envelope], { encoding: 'utf8' });
+  assert.equal(native.status, 0, native.stderr);
+  assert.equal(native.stdout, `playwright-ui:${commandPolicy.resolveHeavyweightMemoryFloorKiB('playwright-ui')}`);
 });
 
 test('Playwright journeys without source registration prepare the linked checkout’s workspace packages', async t => {

@@ -155,9 +155,10 @@ export function createTriageIssueEventSourceAdapterV1(provider: TriageIssueObser
       const changes: Change[] = [];
       const pendingWrites: IssueCheckpointPut[] = [];
       const observations: PluginEventObservationV1[] = [];
-      for (const [issueFingerprint, present] of eligible) {
+      for (let i = 0; i < eligible.length; i += 1) {
+        const [issueFingerprint, present] = eligible[i]!;
         const state = present.snapshot.state.presentation;
-        const key = issueCheckpointRowId(input.definition.sourceInstanceId, issueFingerprint);
+        const key = checkpointIds[i]!;
         const retained = retainedRows.get(key);
         const record = retained?.value.checkpoint ?? null;
         const previous: IssueCheckpoint | null = record && 'signature' in record

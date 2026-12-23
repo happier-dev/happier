@@ -1,3 +1,14 @@
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    invalidateConditionalHttpCacheForScope,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+    type ResolvedHttpConditionalScope,
+} from '@/sync/api/httpConditionalCache';
 import { decryptSecretValueForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import { REMOTE_HOST_ROWS_ROUTE_V1, RemoteHostCatalogRecordV1Schema, RemoteHostCatalogRowReadResponseV1Schema, loadRemoteHostCatalogV1,
@@ -39,25 +50,107 @@ export class RemoteHostCatalogOperationError extends Error {
     constructor(readonly code: string, readonly cause?: unknown) { super(code); this.name = 'RemoteHostCatalogOperationError'; }
 }
 
+const REMOTE_HOSTS_CACHE_NAMESPACE = 'remote-hosts-v1';
+
+function resolveRemoteHostConditionalScope(params: Readonly<{
+    accountId?: string;
+    serverId?: string | null;
+    token?: string;
+    credentials?: AuthCredentials;
+    endpointUrl?: string | null;
+    request?: object;
+}>): ResolvedHttpConditionalScope | null {
+    const token = params.token ?? params.credentials?.token;
+    const accountId = params.accountId;
+    if (!token && !accountId) return null;
+    return resolveHttpConditionalScope({
+        namespace: REMOTE_HOSTS_CACHE_NAMESPACE,
+        token,
+        credentials: params.credentials,
+        accountId,
+        serverId: params.serverId,
+        endpointUrl: params.endpointUrl,
+        request: params.request,
+    });
+}
+
 /** Conversion borrows its initiating request: this read never transfers or recaptures an Account. */
-export async function readRemoteHostCatalogRow(authority: Readonly<{ request: ServerFetch; isCurrent(): boolean }>,
+export async function readRemoteHostCatalogRow(authority: Readonly<{
+    request: ServerFetch;
+    isCurrent(): boolean;
+    accountId?: string;
+    serverId?: string | null;
+    token?: string;
+    credentials?: AuthCredentials;
+    endpointUrl?: string | null;
+}>,
     signal?: AbortSignal): Promise<RemoteHostCatalogRowReadResponseV1> {
     const assertCurrent = () => {
         signal?.throwIfAborted();
         if (!authority.isCurrent()) throw new RemoteHostCatalogOperationError('scope-retired');
     };
     assertCurrent();
-    const response = await authority.request(REMOTE_HOST_ROWS_ROUTE_V1, { method: 'GET', signal }, { retry: 'none' });
-    assertCurrent();
-    if (!response.ok) throw new RemoteHostCatalogOperationError(response.status === 401 ? 'unauthorized'
-        : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
-    const result = RemoteHostCatalogRowReadResponseV1Schema.parse(await response.json());
+    const scope = resolveRemoteHostConditionalScope(authority);
+    if (!scope) {
+        const response = await authority.request(REMOTE_HOST_ROWS_ROUTE_V1, { method: 'GET', signal }, { retry: 'none' });
+        assertCurrent();
+        if (!response.ok) throw new RemoteHostCatalogOperationError(response.status === 401 ? 'unauthorized'
+            : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+        const result = RemoteHostCatalogRowReadResponseV1Schema.parse(await response.json());
+        assertCurrent();
+        return result;
+    }
+    const cacheKey = buildHttpConditionalCacheKey(scope, REMOTE_HOST_ROWS_ROUTE_V1);
+    const result = await runCoalescedConditionalHttpRequest(cacheKey, async (sharedSignal, isRequestCurrent) => {
+        const cached = readConditionalHttpCache<RemoteHostCatalogRowReadResponseV1>(cacheKey);
+        const response = await authority.request(REMOTE_HOST_ROWS_ROUTE_V1, {
+            method: 'GET',
+            ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
+            signal: sharedSignal,
+        }, { retry: 'none' });
+        if (response.status === 304) {
+            if (cached) {
+                const nextEtag = response.headers?.get?.('etag')?.trim() || cached.etag;
+                if (isRequestCurrent() && nextEtag !== cached.etag) {
+                    writeConditionalHttpCache(scope, cacheKey, { etag: nextEtag, value: cached.value });
+                }
+                return cached.value;
+            }
+            deleteConditionalHttpCacheEntry(cacheKey);
+            throw new RemoteHostCatalogOperationError('unreachable');
+        }
+        if (!response.ok) {
+            if (response.status === 401 || response.status === 403) {
+                invalidateConditionalHttpCacheForScope(scope);
+            } else if (isRequestCurrent() && response.status === 404) {
+                writeConditionalHttpCache(scope, cacheKey, null);
+            }
+            throw new RemoteHostCatalogOperationError(response.status === 401 ? 'unauthorized'
+                : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+        }
+        const parsed = RemoteHostCatalogRowReadResponseV1Schema.parse(await response.json());
+        if (isRequestCurrent()) {
+            const etag = response.headers?.get?.('etag')?.trim();
+            writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed } : null);
+        }
+        return parsed;
+    }, signal);
     assertCurrent();
     return result;
 }
-export function readRemoteHostCatalogRowInContext(context: Pick<ProfileAccountContext, 'request' | 'accountLifetime'>,
-    signal?: AbortSignal): Promise<RemoteHostCatalogRowReadResponseV1> {
-    return readRemoteHostCatalogRow({ request: context.request, isCurrent: context.accountLifetime.isCurrent }, signal);
+export function readRemoteHostCatalogRowInContext(
+    context: Pick<ProfileAccountContext, 'request' | 'accountLifetime'>
+        & Partial<Pick<ProfileAccountContext, 'accountId' | 'serverId' | 'credentials' | 'endpointUrl'>>,
+    signal?: AbortSignal,
+): Promise<RemoteHostCatalogRowReadResponseV1> {
+    return readRemoteHostCatalogRow({
+        request: context.request,
+        isCurrent: context.accountLifetime.isCurrent,
+        accountId: context.accountId,
+        serverId: context.serverId,
+        credentials: context.credentials,
+        endpointUrl: context.endpointUrl,
+    }, signal);
 }
 
 async function admit<T>(context: RemoteHostAccountContext, usage: 'identity' | 'fresh-authority',
@@ -75,9 +168,15 @@ function failure(error: unknown, signal?: AbortSignal): RemoteHostCatalogSnapsho
 async function readAdmittedRemoteHostCatalog(context: RemoteHostAccountContext, mode: 'plain' | 'e2ee',
     material: AccountScopedContentCryptoMaterial | null, readPredecessorHistory: ReadAccountScopedPredecessorHistory | undefined, signal?: AbortSignal): Promise<RemoteHostCatalogSnapshotV1> {
     const catalog = await loadRemoteHostCatalogV1({ mode, material, readPredecessorHistory, signal,
-        readRow: () => readRemoteHostCatalogRow({ request: context.request, isCurrent: () => {
-            try { context.assertCurrent(); return true; } catch { return false; }
-        } }, signal) });
+        readRow: () => readRemoteHostCatalogRow({
+            request: context.request,
+            isCurrent: () => {
+                try { context.assertCurrent(); return true; } catch { return false; }
+            },
+            accountId: context.accountId,
+            serverId: context.serverId,
+            credentials: context.credentials,
+        }, signal) });
     const { encryption } = await context.resolveAccountEncryption();
     const current = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request, serverId: context.serverId, usage: 'identity' });
     context.assertCurrent();
@@ -166,10 +265,22 @@ async function readCapturedRemoteHostCatalogProjection(context: RemoteHostAccoun
         },
         mutateCatalog: async packet => {
             context.assertCurrent();
-            const response = await context.request(REMOTE_HOST_ROWS_ROUTE_V1, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(packet), signal }, { retry: 'none' }).catch(error => {
-                throw new RemoteHostCatalogOperationError(classifyHttpMutationRequestFailure({ error, issued: true, signal }), error);
+            const cacheScope = resolveRemoteHostConditionalScope({
+                accountId: context.accountId,
+                serverId: context.serverId,
+                credentials: context.credentials,
+                request: context.request,
             });
+            if (cacheScope) invalidateConditionalHttpCacheForScope(cacheScope);
+            let response: Response;
+            try {
+                response = await context.request(REMOTE_HOST_ROWS_ROUTE_V1, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(packet), signal }, { retry: 'none' }).catch(error => {
+                    throw new RemoteHostCatalogOperationError(classifyHttpMutationRequestFailure({ error, issued: true, signal }), error);
+                });
+            } finally {
+                if (cacheScope) invalidateConditionalHttpCacheForScope(cacheScope);
+            }
             const value: unknown = await response.json();
             return RemoteHostCatalogRowMutationResponseV1Schema.parse(value);
         },
@@ -292,9 +403,21 @@ async function mutateRemoteHostCatalogInContext(context: RemoteHostAccountContex
             ...(resources?.length ? { savedSecretResources: resources,
                 ...(referenceCensus ? { referenceCensus: SavedSecretCatalogReferenceCensusV1Schema.parse(referenceCensus) } : {}) } : {}) });
         context.assertCurrent();
+        const cacheScope = resolveRemoteHostConditionalScope({
+            accountId: context.accountId,
+            serverId: context.serverId,
+            credentials: context.credentials,
+            request: context.request,
+        });
+        if (cacheScope) invalidateConditionalHttpCacheForScope(cacheScope);
         issued = true;
-        const response = await context.request(REMOTE_HOST_ROWS_ROUTE_V1,
-            { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal }, { retry: 'none' });
+        let response: Response;
+        try {
+            response = await context.request(REMOTE_HOST_ROWS_ROUTE_V1,
+                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal }, { retry: 'none' });
+        } finally {
+            if (cacheScope) invalidateConditionalHttpCacheForScope(cacheScope);
+        }
         if (!response.ok && response.status !== 409) return { ok: false, reason: response.status === 401 ? 'unauthorized'
             : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unavailable' };
         const result = RemoteHostCatalogRowMutationResponseV1Schema.parse(await response.json());

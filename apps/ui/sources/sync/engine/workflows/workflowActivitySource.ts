@@ -6,6 +6,7 @@ import { readServerAccountScopeOwnerLifetime, serverAccountScopedResourceKey, ty
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storageStore';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { readMachineActivity, readMachinePresenceAnswer } from '@/sync/domains/machines/machineActivity';
 import { ViewDemandSync } from '@/sync/engine/viewDemandSync';
@@ -15,11 +16,15 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
 import { readWorkflowRunAccountChangeRunId } from '@/sync/runtime/orchestration/changesPlanner';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import { readWorkflowRunListViewportPageLimit } from '@/sync/domains/workflows/workflowRunListActions';
+import { retainWorkflowRunReadDemand } from '@/sync/domains/workflows/workflowRunReadDemand';
 import { refreshWorkflowRunsByIds } from './refreshWorkflowRun';
 import { projectWorkflowActivityRunFact, workflowActivityTurnEvents, type WorkflowActivityLiveFact, type WorkflowActivityObserver, type WorkflowActivitySource } from '@/sync/domains/workflows/workflowActivityTypes';
 import { createSessionListPresentationSource, readSessionListPresentationPendingFlags } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 
 const sources = new WeakMap<ServerAccountScopeLifetime, WorkflowActivitySource>();
+const SESSION_LIST_RENDERABLE_DELTA_SCOPE: StorageSubscriptionScope = Object.freeze({
+    sessionListRenderableDelta: true,
+});
 
 type RunListPosition = Readonly<{ id: string; createdAt: number }>;
 
@@ -155,6 +160,7 @@ function createSource(lifetime: ServerAccountScopeLifetime): WorkflowActivitySou
         since = listeningSince;
         controller = new AbortController();
         const signal = controller.signal;
+        detach.push(retainWorkflowRunReadDemand(lifetime));
         const snapshot = storage.getState();
         const machines = new Map<string, { active: boolean; transitions: Machine['presenceTransitions'] }>();
         const projectMachine = (machine: Machine, batch: WorkflowActivityLiveFact[]) => {
@@ -235,7 +241,7 @@ function createSource(lifetime: ServerAccountScopeLifetime): WorkflowActivitySou
                 }
             }
             publish(batch);
-        }));
+        }, SESSION_LIST_RENDERABLE_DELTA_SCOPE));
         detach.push(subscribeMachineUpdates((home, ids) => {
             if (resolveServerProfileScopeIdForIdentifier(home) !== serverId) return;
             const batch: WorkflowActivityLiveFact[] = [];

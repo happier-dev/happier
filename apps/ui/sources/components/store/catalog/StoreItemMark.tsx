@@ -52,6 +52,7 @@ export const STORE_KIND_GLYPHS: Readonly<Record<StoreMarkKind | 'bot', IconName>
     role: 'user-circle',
     launchProfile: 'rocket-launch',
     board: 'kanban',
+    crew: 'users',
     widget: 'squares-four',
     approvalProfile: 'shield-check',
     projectSetup: 'folder-plus',

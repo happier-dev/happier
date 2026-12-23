@@ -1,9 +1,8 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { HAPPIER_REMOTE_MCP_CLIENT_INFO_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
-import type { ClientCapabilities } from '@modelcontextprotocol/sdk/types.js';
+import { Client } from "@/mcp/sdk/client";
+import type { FetchLike, ClientCapabilities } from "@/mcp/sdk/client";
 import { z } from 'zod/mini';
 
 import { withMcpTimeout } from '@/mcp/runtime/withMcpTimeout';
@@ -149,7 +148,7 @@ export async function connectRemoteMcpClient(
   capabilities: ClientCapabilities = {},
 ): Promise<Client> {
   const clientInfo = HAPPIER_REMOTE_MCP_CLIENT_INFO_V1;
-  const client = new Client(clientInfo, { capabilities });
+  const client = new Client(clientInfo, { capabilities, listMaxPages: 0 });
 
   const url = new URL(config.url);
   const headers = { ...config.headers };
@@ -227,7 +226,7 @@ export async function connectRemoteMcpClient(
       response = await send(lease);
     }
     if (response.status === 403) {
-      const { extractWWWAuthenticateParams } = await import('@modelcontextprotocol/sdk/client/auth.js');
+      const { extractWWWAuthenticateParams } = await import('@/mcp/sdk/client');
       const challenge = extractWWWAuthenticateParams(response);
       if (challenge.error === 'insufficient_scope') {
         await response.body?.cancel().catch(() => undefined);
@@ -274,7 +273,7 @@ export async function connectRemoteMcpClient(
           { clientInfo, capabilities, signal },
           { headers, fetch: fetchRemote },
         )
-      : new (await import('@modelcontextprotocol/sdk/client/sse.js')).SSEClientTransport(url, {
+      : new (await import('@/mcp/sdk/client')).SSEClientTransport(url, {
         requestInit: { headers },
         fetch: fetchRemote,
         eventSourceInit: { fetch: fetchRemote },

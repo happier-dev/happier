@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -235,6 +235,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       ).toEqual({
         status: 'not_installed',
         attachedTabCount: 0,
+        supportsCdpAutomation: false,
       });
 
       expect(
@@ -274,7 +275,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       expect(await readFile(writtenManifest.path, 'utf8')).toContain("'/usr/local/bin/happier' browser native-host");
       expect(writtenManifest.allowed_origins).toEqual(['chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/']);
       expect(await execute({ actionId: 'browser.bridge.status', input: {}, context: custodianContext }))
-        .toEqual({ status: 'disconnected', attachedTabCount: 0 });
+        .toEqual({ status: 'disconnected', attachedTabCount: 0, supportsCdpAutomation: false });
 
       // Connect simulated extension over live controlServer HTTP routes
       const baseUrl = `http://127.0.0.1:${controlServer.port}`;
@@ -324,8 +325,19 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       expect((await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
         method: 'POST',
         headers: authHeaders,
-        body: JSON.stringify({ kind: 'hello', browser: 'chromium', attachedTabs: [] }),
+        body: JSON.stringify({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] }),
       })).status).toBe(200);
+
+      const captureOnlyContext = createBrowserRuntimeActionContext({
+        actorAccountId: custodianAccountId,
+        custodianAccountId,
+        sessionId: 'sess-team-browser',
+        userBrowserExtension: 'capture_only',
+      });
+      await expect(execute({ actionId: 'browser.bridge.status', input: {}, context: captureOnlyContext }))
+        .resolves.toMatchObject({ status: 'connected', browserName: 'Chromium', supportsCdpAutomation: false });
+      await expect(execute({ actionId: 'browser.bridge.status', input: {}, context: custodianContext }))
+        .resolves.toMatchObject({ status: 'connected', browserName: 'Chromium', supportsCdpAutomation: true });
 
       // 3. browser.bridge.attachTab — refuses guest, succeeds for custodian and updates status
       const guestAttach = await execute({
@@ -359,6 +371,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       ).toEqual({
         status: 'connected',
         browserName: 'Chromium',
+        supportsCdpAutomation: true,
         attachedTabCount: 1,
       });
 
@@ -392,6 +405,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       ).toEqual({
         status: 'connected',
         browserName: 'Chromium',
+        supportsCdpAutomation: true,
         attachedTabCount: 0,
       });
 
@@ -457,6 +471,8 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
   it('publishes browser.bridge.* handler on control routes via createBrowserRoutePublication without managed Chromium', async () => {
     const custodianAccountId = 'acct-pub-custodian';
     const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
+    extensionBridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] });
+
     const credentials = { token: 'fixture', encryption: null } as const;
     const features = FeaturesResponseSchema.parse({
       features: {
@@ -507,7 +523,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
           sessionId: 'sess-published-bridge',
         }),
       });
-      expect(statusResult).toEqual({ status: expect.stringMatching(/^(not_installed|disconnected)$/), attachedTabCount: 0 });
+      expect(statusResult).toEqual({ status: expect.stringMatching(/^(not_installed|disconnected)$/), attachedTabCount: 0, supportsCdpAutomation: false });
     } finally {
       await publication.dispose();
       extensionBridge.dispose();
@@ -527,6 +543,8 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         });
       }
     });
+
+    extensionBridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] });
 
     const credentials = { token: 'fixture', encryption: null } as const;
     const features = FeaturesResponseSchema.parse({
@@ -711,6 +729,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     const homeUrl = `http://127.0.0.1:${address.port}`;
     const boundBridge = createExtensionCdpControlTransport({ custodianAccountId });
     const deliveredCaptures: Array<ExtensionBridgeCapturePayload & Readonly<{ redacted: true }>> = [];
+
     const credentials = { token: 'fixture', encryption: null } as const;
     const features = FeaturesResponseSchema.parse({
       features: {
@@ -835,6 +854,39 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     }
   });
 
+  it('reports the Session policy for authenticated local Status while preserving the bridge capability', async () => {
+    const accountId = 'account-local-browser-status';
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+    const detachWriter = bridge.attachBridgeWriter(() => undefined);
+    const handler = createExtensionBridgeActionHandler({
+      bridge,
+      custodianAccountId: accountId,
+      // The signed Home Session projection is the external boundary of the daemon owner.
+      readSessionBrowserPolicy: async sessionId => sessionId === 'team-session'
+        ? { sessionId, userBrowserExtension: 'capture_only' }
+        : { sessionId },
+    });
+    const context = {
+      authenticatedLocalRootCustody: {
+        serverIdentityId: 'home-local-browser', accountId,
+        machineId: 'machine-local-browser', installationId: 'install-local-browser',
+      },
+    };
+    try {
+      bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true } });
+      await expect(handler.execute('browser.bridge.status', { browserSessionId: 'team-session' }, context))
+        .resolves.toMatchObject({ status: 'connected', browserName: 'Chromium', supportsCdpAutomation: false });
+      await expect(handler.execute('browser.bridge.status', { browserSessionId: 'personal-session' }, context))
+        .resolves.toMatchObject({ status: 'connected', browserName: 'Chromium', supportsCdpAutomation: true });
+      await expect(handler.execute('browser.bridge.status', {}, context))
+        .resolves.toMatchObject({ status: 'connected', browserName: 'Chromium', supportsCdpAutomation: true });
+    } finally {
+      detachWriter();
+      handler.dispose();
+      bridge.dispose();
+    }
+  });
+
   it('enforces canonical feature gating and userBrowserExtension Team policy (allow | capture_only | deny) at admission while preserving status and detach', async () => {
     const custodianAccountId = 'acct-custodian-policy';
     const custodianContext = createBrowserRuntimeActionContext({
@@ -880,6 +932,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       ).toEqual({
         status: 'not_installed',
         attachedTabCount: 0,
+        supportsCdpAutomation: false,
       });
 
       // 2. Team policy = capture_only refuses attachTab with permission_denied, permits captureToTarget, preserves status.
@@ -954,6 +1007,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       ).toEqual({
         status: 'policy_disabled',
         attachedTabCount: 0,
+        supportsCdpAutomation: false,
       });
       // detachAll attempts bridge.detachAll (not refused by policy_denied — returns adapter_unavailable when disconnected)
       expect(
@@ -972,7 +1026,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     }
   });
 
-  it('fresh browser.bridge.installHost succeeds with default binary-safe executable and derived extension IDs when omitted', async () => {
+  it('refuses fresh Chromium setup without an ID, then installs only the explicit origin', async () => {
     const tempHome = await mkdtemp(join(tmpdir(), 'happier-bridge-fresh-install-'));
     tempDirs.push(tempHome);
 
@@ -987,19 +1041,24 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     });
 
     try {
-      const result = await handler.execute(
-        'browser.bridge.installHost',
-        { browsers: ['chrome', 'firefox'] },
-        createBrowserRuntimeActionContext({
-          actorAccountId: custodianAccountId,
-          custodianAccountId,
-          sessionId: 'sess-fresh-install',
-          machineId: 'machine-fresh-install',
-          installationId: 'install-fresh-install',
-          accessLevel: 'admin',
-          canApprovePermissions: true,
-        }),
-      );
+      const context = createBrowserRuntimeActionContext({
+        actorAccountId: custodianAccountId,
+        custodianAccountId,
+        sessionId: 'sess-fresh-install',
+        machineId: 'machine-fresh-install',
+        installationId: 'install-fresh-install',
+        accessLevel: 'admin',
+        canApprovePermissions: true,
+      });
+      await expect(handler.execute('browser.bridge.installHost', {}, context)).resolves.toMatchObject({
+        status: 'unavailable', code: 'install_failed', message: expect.stringContaining('--extension-ids'),
+      });
+      expect(await readdir(tempHome)).toEqual([]);
+
+      const chromiumId = 'abcdefghijklmnopabcdefghijklmnop';
+      const result = await handler.execute('browser.bridge.installHost', {
+        browsers: ['chrome', 'firefox'], extensionIds: [chromiumId],
+      }, context);
       expect(result).toMatchObject({
         status: 'installed',
         writtenPaths: [
@@ -1016,8 +1075,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         path: string;
         allowed_extensions: string[];
       };
-      expect(chromeManifest.allowed_origins).toHaveLength(1);
-      expect(chromeManifest.allowed_origins[0]).toMatch(/^chrome-extension:\/\/[a-p]{32}\/$/);
+      expect(chromeManifest.allowed_origins).toEqual([`chrome-extension://${chromiumId}/`]);
       expect(firefoxManifest.allowed_extensions).toEqual(['browser-bridge@happier.dev']);
       const wrapperContent = await readFile(chromeManifest.path, 'utf8');
       expect(wrapperContent).not.toMatch(/\/node['"\s]/);

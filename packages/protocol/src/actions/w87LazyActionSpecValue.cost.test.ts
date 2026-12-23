@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { lazyActionSpecArray, lazyActionSpecRecord } from "./lazyActionSpecValue";
+import { PUBLIC_ACTION_INPUT_SCHEMAS, PUBLIC_ACTION_OUTPUT_SCHEMAS, SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS } from "./actionSpecs.js";
+import * as actionSpecDefinition from "./specs/definition.js";
 
 describe("W87 Bonus A — lazyActionSpecValue dense-array & post-init fast path", () => {
     it("preserves full lazy initialization, Fast Refresh $$typeof, getter/setter, extensibility, and skips getOwnPropertyDescriptors on dense arrays", () => {
@@ -73,5 +75,40 @@ describe("W87 Bonus A — lazyActionSpecValue dense-array & post-init fast path"
         expect(frozenArr).toBe(true);
         expect(arrInit).toBe(1);
         expect(descriptorCallsDuringInit).toBe(0);
+    });
+    it("resolves single-key schema record reads without materializing unrelated Action spec families", () => {
+        let fullInits = 0;
+        const single = lazyActionSpecRecord(
+            () => {
+                fullInits += 1;
+                return Object.freeze({ alpha: 1, beta: 2 });
+            },
+            (key) => (key === "alpha" ? { found: true, value: 1 } : { found: false }),
+        );
+        expect(single.alpha).toBe(1);
+        expect("alpha" in single).toBe(true);
+        expect("missing" in single).toBe(false);
+        expect(fullInits).toBe(0);
+        // Enumeration still materializes the full record identically.
+        expect(Object.keys(single)).toEqual(["alpha", "beta"]);
+        expect(fullInits).toBe(1);
+
+        const defineSpy = vi.spyOn(actionSpecDefinition, "defineActionSpecs");
+        try {
+            const signedOut = SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS["workflow.run.start"];
+            const pubIn = PUBLIC_ACTION_INPUT_SCHEMAS["workflow.run.start"];
+            const pubOut = PUBLIC_ACTION_OUTPUT_SCHEMAS["workflow.run.start"];
+            expect(signedOut).toBeDefined();
+            expect(pubIn).toBeDefined();
+            expect(pubOut).toBeDefined();
+            // Must resolve only the workflow family (<= 2 calls), never all 16+ Action spec families.
+            expect(defineSpy.mock.calls.length).toBeLessThanOrEqual(2);
+            expect((SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS as Record<string, unknown>)["not.an.action"]).toBeUndefined();
+            expect("workflow.run.start" in SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS).toBe(true);
+            expect("not.an.action" in SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS).toBe(false);
+            expect(defineSpy.mock.calls.length).toBeLessThanOrEqual(2);
+        } finally {
+            defineSpy.mockRestore();
+        }
     });
 });

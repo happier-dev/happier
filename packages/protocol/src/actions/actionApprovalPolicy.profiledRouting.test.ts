@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import * as z from '../zodRuntimePolicy.js';
 
-import { createActionExecutor } from './actionExecutor.js';
+import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { normalizeActionsSettingsV1, setScopedActionApprovalPreference } from './actionSettings.js';
 import { getActionSpec } from './actionSpecs.js';
+import { ACTION_IDS, type ActionId } from './actionIds.js';
+import { APPROVAL_PROFILE_CHOICE_FIELDS_V1, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from './approvalProfileIdV1.js';
 import type { BoundApprovalProfileV1 } from './approvalProfiles.js';
 
 const actionId = 'deployments.deploy';
@@ -60,11 +64,143 @@ describe('profile and admitted target inputs at the approval router', () => {
     expect(resolveActionApprovalRouting({ ...args, context })).toMatchObject({ required: false });
   });
 
+  // Every carrier in the Action schemas on 2026-12-23, one of each shape.
+  const own = 'picked-profile';
+  const block = (approvalProfileId: string) => ({ blocks: [{ execution: { kind: 'session', approvalProfileId } }] });
+  it.each([
+    ['a reviewer', 'review.start', id => ({ reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'codex', approvalProfileId: id }] })],
+    ['a reviewer that is a new Session', 'review.start', id => ({ reviewers: [{ kind: 'model', launch: { approvalProfileId: id } }] })],
+    ['a reviewer of a later step', 'review.start', id => ({ reviewers: [], steps: [{ reviewers: [] }, { reviewers: [{ kind: 'engine', approvalProfileId: id }] }] })],
+    ['a prepared Review round', 'review.prepare_round', id => ({ reviewInput: { reviewers: [{ kind: 'engine', approvalProfileId: id }] } })],
+    ['a Discussion participant', 'discussion.invite', id => ({ participant: { kind: 'model', launch: { approvalProfileId: id } } })],
+    ['a second opinion', 'discussion.second_opinion.start', id => ({ reviewers: [{ selection: { kind: 'model', launch: { approvalProfileId: id } } }] })],
+    ['a Crew row', 'crews.create', id => ({ crew: { lead: {}, members: [{ setup: { setup: { approvalProfileId: id } } }] } })],
+    ['a saved Preset', 'launch_profiles.create', id => ({ profile: { approvalProfileId: id } })],
+    ['a Role\'s automation', 'roles.create', id => ({ role: { automations: [{ approvalProfileId: id }] } })],
+    ['a Workflow step', 'workflow.definition.create', id => ({ definition: block(id) })],
+    ['a Workflow a trigger starts', 'workflow.trigger.add', id => ({ target: { definition: { defaults: { approvalProfileId: id } } } })],
+    ['a new trigger', 'workflow.trigger.add', id => ({ approvalProfileId: id })],
+    ['a Workflow a new Session starts', 'session.spawn_new', id => ({ initialTriggers: [{ target: { definition: block(id) } }] })],
+    ['a new Session\'s trigger', 'session.spawn_new', id => ({ initialTriggers: [{ approvalProfileId: id }] })],
+    ['a Session on a new Machine', 'machines.managed.acquire', id => ({ agentStart: { approvalProfileId: id } })],
+    ['a handed-off Session', 'session.input.handoff', id => ({ newSession: { spawn: { approvalProfileId: id } } })],
+    ['a delegated Run', 'subagents.delegate.start', id => ({ backendTargetKeys: ['codex', 'claude'], approvalProfileId: id })],
+    ['a Run started if missing', 'execution.run.ensure_or_start', id => ({ start: { approvalProfileId: id } })],
+    ['an edited trigger', 'workflow.trigger.update', id => ({ patch: { approvalProfileId: id } })],
+  ] as const satisfies readonly (readonly [string, ActionId, (id: string) => unknown])[])('asks a person when an Agent picks another profile through %s', (_name, carrierId, input) => {
+    const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [carrierId]: ['agent'] } });
+    const route = (value: unknown, caller: Parameters<typeof resolveActionApprovalRouting>[0]['context'] = context) => resolveActionApprovalRouting({
+      actionId: carrierId, spec: getActionSpec(carrierId), settings, input: value, context: caller }).required;
+    expect(route(input('looser-profile'))).toBe(true);
+    // The same profile, work a person already reviewed, and a person's own start are not asked about.
+    expect(route(input(own))).toBe(false);
+    expect(resolveActionApprovalRouting({ actionId: carrierId, spec: getActionSpec(carrierId), settings, input: input('looser-profile'), context,
+      reviewAdmitted: true }).required).toBe(false);
+    const person = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    expect(route(input('looser-profile'), person)).toBe(route(input(own), person));
+  });
+
+  it.each([
+    ['adds a trigger', 'workflow.trigger.add', trigger => ({ trigger })],
+    ['edits a trigger', 'workflow.trigger.update', trigger => ({ patch: { trigger } })],
+    ['starts a Session with a trigger', 'session.spawn_new', trigger => ({ initialTriggers: [{ trigger }] })],
+    ['places a health monitor', 'deployments.health.monitorPlacement.set', trigger => ({ trigger })],
+  ] as const satisfies readonly (readonly [string, ActionId, (trigger: unknown) => unknown])[])('asks a person before an Agent that %s lifts the restriction on outside events', (_name, carrierId, input) => {
+    const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [carrierId]: ['agent'] } });
+    const asks = (choice: Record<string, unknown>) => resolveActionApprovalRouting({ actionId: carrierId, spec: getActionSpec(carrierId), settings,
+      input: input({ kind: 'prComment', enabled: true, ...choice }), context }).required;
+    expect([asks({ defaultApprovalProfileId: 'looser-profile' }), asks({ defaultApprovalProfileId: null }), asks({ defaultApprovalProfileId: own })]).toEqual([true, true, true]);
+    expect([asks({}), asks({ defaultApprovalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID })]).toEqual([false, false]);
+  });
+
+  it.each([
+    ['adds a trigger', 'workflow.trigger.add', set => set],
+    ['starts a Session with a trigger', 'session.spawn_new', set => ({ initialTriggers: [set] })],
+    ['saves a Role with an automation', 'roles.update', set => ({ role: { automations: [set] } })],
+  ] as const satisfies readonly (readonly [string, ActionId, (set: Record<string, unknown>) => unknown])[])('asks a person before outside events run under anything but the restricted default when an Agent %s', (_name, carrierId, input) => {
+    const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [carrierId]: ['agent'] } });
+    const asks = (kind: string, choice: Record<string, unknown>, profile: string | undefined = own) => resolveActionApprovalRouting({ actionId: carrierId,
+      spec: getActionSpec(carrierId), settings, input: input({ trigger: { kind }, ...choice }), context: { ...context, approvalProfileId: profile } }).required;
+    for (const kind of ['prComment', 'ciFailed', 'pluginEvent']) {
+      expect([asks(kind, { approvalProfileId: own }), asks(kind, { approvalProfileId: null }, undefined),
+        asks(kind, { target: { definition: { defaults: { approvalProfileId: own } } } }), asks(kind, { target: { definition: block(own) } })], kind).toEqual([true, true, true, true]);
+      expect([asks(kind, {}), asks(kind, { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID })], kind).toEqual([false, false]);
+    }
+    for (const kind of ['schedule', 'sessionLifecycle']) {
+      expect([asks(kind, { approvalProfileId: own }), asks(kind, { target: { definition: block(own) } }), asks(kind, { approvalProfileId: 'looser-profile' })], kind).toEqual([false, false, true]);
+    }
+  });
+
+  it.each([
+    ['no profile at all', 'session.spawn_new', { executionTarget: { serverId: 'home', machineId: 'm1' }, directory: { kind: 'path', path: '/work' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'worker' } } }, { approvalProfileId: null }, { approvalProfileId: own }],
+    ['a Project default', 'projects.sources.update', { serverId: 'home', sourceId: 'source', expectedRevision: 1 },
+      { patch: { sessionDefaults: { expectedRevision: 1, defaults: { approvalProfileId: 'looser-profile' } } } },
+      { patch: { sessionDefaults: { expectedRevision: 1, defaults: { approvalProfileId: 'saved-profile' } } } }],
+  ] as const)('keeps a request an Agent files itself for a person when it chooses %s', async (_name, carrierId, input, changed, unchanged) => {
+    const file = async (choice: Record<string, unknown>) => {
+      let stored: ApprovalRequestV2 | null = null;
+      const row = { ok: true as const, canManage: true, canManageSessionDefaults: true, sessionDefaults: { revision: 1, defaults: { approvalProfileId: 'saved-profile' } },
+        source: { id: 'source', name: 'Repository', revision: 1, owner: { kind: 'account' as const, accountId: 'account' }, createdByAccountId: 'account', audience: [], attachments: [] } };
+      const executor = createActionExecutor({
+        readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'approval.request.create': ['agent'], 'approval.request.decide': ['agent'], [carrierId]: ['agent'] } }),
+        projectSourcesRead: async () => row, projectSourcesUpdate: async () => row,
+        approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'filed' }; },
+        approvalsGet: async () => stored,
+        approvalsUpdate: async () => ({ ok: true }),
+        resolveAgentStartContext: async () => ({ caller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+          baseline: { machineId: 'm1', directory: '/work' }, ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'yolo' }),
+      } as ActionExecutorDeps);
+      const agent = { ...context, approvalProfile: undefined, serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account', defaultSessionId: 'session',
+        actionCaller: { kind: 'session' as const, sessionId: 'session', starterDepth: 0, turnDepth: 0 } };
+      const filed = await executor.execute('approval.request.create', { actionId: carrierId, summary: 'Start it', createdBy: { surface: 'agent', sessionId: 'session' }, actionArgs: { ...input, ...choice } }, { ...agent, actionRequestId: 'file' });
+      const decided = await executor.execute('approval.request.decide', { artifactId: 'filed', decision: 'approve' }, { ...agent, actionRequestId: 'decide' });
+      return { filed, decided, needs: (stored as ApprovalRequestV2 | null)?.deciderRequirement };
+    };
+    const looser = await file(changed);
+    expect(looser.filed, JSON.stringify(looser.filed)).toMatchObject({ ok: true });
+    expect(looser.needs).toBe('person');
+    expect(looser.decided).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    const same = await file(unchanged);
+    expect(same.filed, JSON.stringify(same.filed)).toMatchObject({ ok: true });
+    expect(same.needs).toBeUndefined();
+  });
+
+  it('knows every field an Action input can choose an approval profile with', () => {
+    const names = new Set<string>();
+    const collect = (value: unknown): void => {
+      if (Array.isArray(value)) return value.forEach(collect);
+      if (!value || typeof value !== 'object') return;
+      for (const [key, entry] of Object.entries(value)) {
+        if (key === 'properties') for (const name of Object.keys(entry as object)) if (/approval_?profile/iu.test(name)) names.add(name);
+        collect(entry);
+      }
+    };
+    for (const id of ACTION_IDS) collect(z.toJSONSchema(getActionSpec(id).inputSchema, { unrepresentable: 'any', io: 'input' }));
+    expect([...names].sort()).toEqual([
+      ...Object.values(APPROVAL_PROFILE_CHOICE_FIELDS_V1),
+      // A trigger edit reports its choice as `changesProfile`, and echoes what it was shown.
+      'approvalProfileChoice', 'approvalProfileChosen',
+      // An API token's own rules, not a choice for work an input starts.
+      'approvalProfile', 'approvalProfileUnavailable', 'approvalProfileUpdating',
+    ].sort());
+  }, 60_000);
+
+  it.each([
+    ['workflow.validate', { definition: block('looser-profile') }],
+    ['workflow.run.start', { source: { definition: block('looser-profile') } }],
+    ['session.message.send', { source: { approvalProfileId: 'looser-profile' } }],
+    ['projects.organization.update', { sessionDefaults: { defaults: { approvalProfileId: 'looser-profile' } } }],
+  ] as const)('leaves %s to the owner that decides its profile', (carrierId, input) => {
+    const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [carrierId]: ['agent'] } });
+    expect(resolveActionApprovalRouting({ actionId: carrierId, spec: getActionSpec(carrierId), settings, input, context }).required).toBe(false);
+  });
+
   it('reviews project profile changes against the saved defaults, including an explicit opt-out', async () => {
     const sourceId = 'project-source';
     const sourceAction = 'projects.sources.update';
     const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [sourceAction]: ['agent'] } });
-    const source = { id: sourceId, name: 'Repository', revision: 1, createdByAccountId: 'manager',
+    const source = { id: sourceId, name: 'Repository', revision: 1, owner: { kind: 'account' as const, accountId: 'manager' }, createdByAccountId: 'manager',
       audience: [], attachments: [] };
     const savedProfile = { approvalProfileId: 'saved-project-profile' };
     type Defaults = { approvalProfileId?: string | null };

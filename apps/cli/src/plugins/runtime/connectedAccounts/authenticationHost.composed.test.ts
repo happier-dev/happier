@@ -38,12 +38,12 @@ beforeAll(async () => {
     const prepared = await prepareSourceCliPluginUiArtifacts({
         repoRoot: resolve(import.meta.dirname, '../../../../../..'),
         workspaceNames: ['plugins-deployment-neon', 'plugins-deployment-supabase', 'plugins-machine-railway',
-            'plugins-machine-boat', 'plugins-linear'],
+            'plugins-machine-boat', 'plugins-linear', 'plugins-channel-slack'],
     });
     expect(prepared?.pluginFailures).toEqual([]);
 });
 
-it('agrees with begin admission when the catalog lists daemon-only Slack authentication without a Machine', async () => {
+it('lists and verifies a Slack bot through the local Account host without a Machine', async () => {
     const origin = 'http://slack-authentication-availability.test';
     const service = { pluginId: 'happier.channel.slack', localId: 'slack-bot' };
     const fixture = await createPortableConnectedAccountAuthenticationHttpFixture(origin, {
@@ -52,11 +52,20 @@ it('agrees with begin admission when the catalog lists daemon-only Slack authent
     const machineId = 'slack-authentication-machine';
     const native = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
         expect(request.machineId).toBe(machineId);
-        if (request.method === CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD) {
-            expect(request.request).toEqual({ v: 1, machineId, command: { operation: 'describeService', service, requiredOperation: 'account_list' } });
-            return { status: 'unavailable', code: 'connected_account_peer_operation_admission_unavailable' };
-        }
-        return { status: 'awaitingManual', attemptId: 'native-slack-attempt' };
+        expect(request.method).toBe(CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD);
+        expect(request.request).toEqual({ v: 1, machineId, command: { operation: 'describeService', service, requiredOperation: 'account_list' } });
+        return { status: 'unavailable', code: 'connected_account_peer_operation_admission_unavailable' };
+    });
+    const vendor = vi.mocked(undici.fetch).mockImplementation(async target => {
+        const url = new URL(String(target));
+        expect(url.origin).toBe('https://slack.com');
+        const body = url.pathname === '/api/auth.test'
+            ? { ok: true, team_id: 'T123', user_id: 'U456', bot_id: 'B789' }
+            : { ok: true, bot: { id: 'B789', app_id: 'A101', user_id: 'U456', name: 'Fixture bot' } };
+        expect(['/api/auth.test', '/api/bots.info']).toContain(url.pathname);
+        const response = new undici.Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+        Object.defineProperty(response, 'url', { value: url.href });
+        return response;
     });
     try {
         await runWithServerHttpBaseUrl(origin, async () => {
@@ -64,23 +73,33 @@ it('agrees with begin admission when the catalog lists daemon-only Slack authent
             const executor = createCliActionExecutorFromCredentials({ credentials: fixture.credentials,
                 pluginActionExecutionOwner: 'current_process' });
             const context = { surface: 'cli' as const, actionRequestId: randomUUID() };
-            expect(await executor.execute('connectedServices.authentication.beginConnect', { service, modeId: 'bot-tokens' }, context))
-                .toMatchObject({ ok: true, result: { status: 'unavailable', code: 'connected_account_authentication_mode_unavailable' } });
             const catalog = await executor.execute(CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1, {}, context);
             if (!catalog.ok) throw new Error(catalog.errorCode);
             const setup = CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1[CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1].parse(catalog.result);
             if (!('services' in setup)) throw new Error('Expected the Account setup catalog');
             const { services } = setup;
             expect(services.find(entry => entry.service.pluginId === service.pluginId && entry.service.localId === service.localId))
-                .toMatchObject({ service, canAdd: false, reason: 'connected_account_authentication_mode_unavailable',
-                    descriptor: { authentication: { modes: expect.arrayContaining([expect.objectContaining({ id: 'bot-tokens' })]) } } });
+                .toMatchObject({ service, canAdd: true });
             expect(services.find(entry => entry.service.pluginId === 'happier.voice.openai' && entry.service.localId === 'openai'))
                 .toMatchObject({ canAdd: true });
+            const begun = await executor.execute('connectedServices.authentication.beginConnect', { service, modeId: 'events-api-bot-token' }, context);
+            if (!begun.ok) throw new Error(begun.errorCode);
+            const attempt = ConnectedAccountAttemptResponseSchema.parse(begun.result);
+            expect(attempt).toMatchObject({ status: 'awaitingManual' });
+            if (attempt.status !== 'awaitingManual') throw new Error('Expected a Slack token form');
+            const completed = await executor.execute('connectedServices.authentication.submitManual', {
+                attemptId: attempt.attemptId, fields: { botToken: 'xoxb-fixture-bot-token' },
+            }, context);
+            expect(completed).toMatchObject({ ok: true, result: {
+                status: 'connected', account: { service, accountId: 'team:T123:app:A101:bot:U456' },
+            } });
+            if (!completed.ok) throw new Error(completed.errorCode);
+            const connected = ConnectedAccountAttemptResponseSchema.parse(completed.result);
+            if (connected.status !== 'connected') throw new Error('Expected the verified Slack account');
+            const stored = await fixture.readCredential(connected.account);
+            if (!stored) throw new Error('Expected the saved Slack credential');
+            expect((await fixture.reopenCredential(stored)).values.botToken).toBe('xoxb-fixture-bot-token');
             expect(fixture.machineRequests).toBe(0);
-            expect(fixture.promotedResourceCount).toBe(0);
-            expect(await executor.execute('connectedServices.authentication.beginConnect', { service, modeId: 'bot-tokens', machineId }, context))
-                .toMatchObject({ ok: true, result: { status: 'awaitingManual', attemptId: 'native-slack-attempt' } });
-            expect(native).toHaveBeenCalledOnce();
 
             // Match the physical local daemon. A native description must still
             // enter the same Home admission as a UI request to that Machine.
@@ -92,12 +111,12 @@ it('agrees with begin admission when the catalog lists daemon-only Slack authent
             expect(await local.execute(CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1, { machineId, service }, context))
                 .toEqual({ ok: true, result: { status: 'unavailable', code: 'connected_account_peer_operation_admission_unavailable' } });
         });
-    } finally { native.mockRestore(); await fixture.close(); }
+    } finally { vendor.mockRestore(); native.mockRestore(); await fixture.close(); }
 });
 
 it('routes configuration for a daemon-only service to its selected Machine', async () => {
-    const origin = 'http://slack-configuration-placement.test';
-    const service = { pluginId: 'happier.channel.slack', localId: 'slack-bot' };
+    const origin = 'http://email-configuration-placement.test';
+    const service = { pluginId: 'happier.channel.email', localId: 'email-imap-smtp' };
     const fixture = await createPortableConnectedAccountAuthenticationHttpFixture(origin, {
         includeBundledPluginIds: [service.pluginId],
     });
@@ -110,11 +129,11 @@ it('routes configuration for a daemon-only service to its selected Machine', asy
             const host = registry.connectedAccountAuthenticationHost;
             if (!host) throw new Error('Missing Account host');
             const command = { operation: 'readConfiguration' as const,
-                target: { kind: 'service' as const, service, modeId: 'bot-tokens' } };
-            const response = await host.controlCommand('slack-configuration-machine', command, {
+                target: { kind: 'service' as const, service, modeId: 'password' } };
+            const response = await host.controlCommand('email-configuration-machine', command, {
                 // Genuine Machine RPC boundary; the remote host's response must survive routing.
                 native: async (machineId, forwarded) => {
-                    expect(machineId).toBe('slack-configuration-machine');
+                    expect(machineId).toBe('email-configuration-machine');
                     expect(forwarded).toEqual(command);
                     return { status: 'unavailable', code: 'remote_configuration_result' };
                 },

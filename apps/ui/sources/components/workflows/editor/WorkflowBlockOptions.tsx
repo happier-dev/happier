@@ -9,7 +9,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -30,6 +29,8 @@ import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdito
 import { t } from '@/text';
 
 import {
+    findWorkflowBlockListRef,
+    getWorkflowBlockList,
     setWorkflowBlockOnlyWhen,
     setWorkflowLeafPauseForReview,
     setWorkflowStepExecutionField,
@@ -42,7 +43,7 @@ import type {
     WorkflowLeafExecutionTargetV1,
     WorkflowStep,
 } from '@happier-dev/protocol/workflows/workflowV1';
-import { WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS } from '@happier-dev/protocol/workflows/workflowV1';
+import { resolveWorkflowStepResultContractV1, WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import {
     WORKFLOW_SKIPPED_REASONS_V1,
@@ -61,6 +62,7 @@ import { WorkflowGroupOptions } from './WorkflowGroupEditor';
 import type { WorkflowInspectorProps } from './WorkflowInspector';
 import { formatWorkflowGroupSentence, formatWorkflowLoopSentence } from '../presentation/workflowContainerSentences';
 import { WorkflowLoopOptions } from './WorkflowLoopEditor';
+import { WorkflowResultFieldsEditor } from './WorkflowResultFieldsEditor';
 import { formatWorkflowTimeLimit } from './WorkflowNumberField';
 import { formatWorkflowResultSummary, formatWorkflowStepReplySummary, WorkflowFieldPair, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
 import {
@@ -77,10 +79,11 @@ import { WorkflowStepWorkspaceField } from './WorkflowProjectTargetControl';
 import { useInheritedWorkflowStepApproval } from './useInheritedWorkflowStepApproval';
 import { buildWorkflowStepWorkspace } from './workflowStepWorkspace';
 import { hasWorkflowStepFailureOptions, WorkflowStepFailureOptions } from './WorkflowStepFailureOptions';
+import { formatWorkflowIssueText } from './workflowIssueText';
 import {
+    insertWorkflowNotifyAfterAgent,
     readWorkflowNotifyReportOffer,
     setWorkflowNotifyReportOffer,
-    WORKFLOW_NOTIFY_ME_ACTION_ID,
 } from './workflowNotifyReportCondition';
 import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 
@@ -103,7 +106,7 @@ import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/work
  * copy of the draft.
  */
 
-type OptionsPage = 'main' | 'condition';
+type OptionsPage = 'main' | 'condition' | 'reply';
 
 const BOTTOM_EDGE = { bottom: true } as const;
 
@@ -178,7 +181,7 @@ const styles = StyleSheet.create((theme) => ({
         maxWidth: '100%',
     },
     pushValueText: {
-        ...Typography.variant('label'),
+        ...Typography.variant('body', 'medium'),
         color: theme.colors.text.primary,
         flexShrink: 1,
     },
@@ -209,6 +212,7 @@ function blockTitle(block: WorkflowBlock): string {
 
 function subPageTitle(page: OptionsPage): string | null {
     if (page === 'condition') return t('workflows.condition.whenTitle');
+    if (page === 'reply') return t('workflows.run.stepIo.reply');
     return null;
 }
 
@@ -289,6 +293,8 @@ export function WorkflowBlockOptions(props: WorkflowInspectorProps & Readonly<{ 
     const { block, draft, onChange, testIDPrefix } = props;
     const [page, setPage] = React.useState<OptionsPage>('main');
     const subPage = subPageTitle(page);
+    const unrunReference = props.validation?.issues.find(issue => issue.code === 'referenced_step_did_not_run'
+        && resolveWorkflowIssueBlockId(draft, issue) === block.id);
 
     return (
         <WorkflowSettingsFrame
@@ -304,6 +310,13 @@ export function WorkflowBlockOptions(props: WorkflowInspectorProps & Readonly<{ 
             pageKey={page}
             testIDPrefix={testIDPrefix}
         >
+            {page === 'main' && unrunReference !== undefined ? (
+                <SectionContentRow>
+                    <Text style={workflowEditorStyles.actionFieldNote} testID={`${testIDPrefix}-unrun-reference-warning`}>
+                        {formatWorkflowIssueText(unrunReference, draft)}
+                    </Text>
+                </SectionContentRow>
+            ) : null}
             {page === 'condition' ? (
                 <ItemGroup>
                     <SectionContentRow testID={`${testIDPrefix}-condition-row`}>
@@ -330,7 +343,11 @@ export function WorkflowBlockOptions(props: WorkflowInspectorProps & Readonly<{ 
                     </SectionContentRow>
                 </ItemGroup>
             ) : (
-                <MainPage {...props} onOpenPage={setPage} />
+                page === 'reply' && block.kind === 'step' ? (
+                    <WorkflowResultFieldsEditor draft={draft} block={block} onChange={onChange}
+                        {...(props.readDraft === undefined ? {} : { readDraft: props.readDraft })}
+                        editable={props.documentEditable !== false} testIDPrefix={testIDPrefix} />
+                ) : <MainPage {...props} onOpenPage={setPage} />
             )}
         </WorkflowSettingsFrame>
     );
@@ -405,7 +422,7 @@ function WhenItRunsGroup(props: Readonly<{
                 </BareSectionContent>
             ) : null}
             <OnlyRunWhenRow draft={draft} block={block} onOpen={props.onOpenCondition} testIDPrefix={testIDPrefix} />
-            {block.kind === 'action' && block.actionId === WORKFLOW_NOTIFY_ME_ACTION_ID
+            {block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
                 ? <NotifyReportRow draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix} /> : null}
         </ItemGroup>
     );
@@ -704,6 +721,12 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
     // In the Step I/O overlay (`pane`) who runs the step is the Step tab's and Result is Output › Result's; this page
     // is the Settings tab: Where, then When & failure (Plan D OD-D3/OD-D5).
     const settingsTab = props.presentation === 'pane';
+    const notifyList = resolveWorkflowStepResultContractV1(step).kind === 'text'
+        ? findWorkflowBlockListRef(draft, step.id)
+        : null;
+    const notifySiblings = notifyList === null ? [] : getWorkflowBlockList(draft, notifyList) ?? [];
+    const nextBlock = notifySiblings[notifySiblings.findIndex(block => block.id === step.id) + 1];
+    const hasFollowingNotify = nextBlock?.kind === 'action' && nextBlock.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID;
     const whereSet = ownTarget !== undefined || step.execution?.conversation !== undefined || step.execution?.workspace !== undefined;
     const whereRows = (
                 <BareSectionContent>
@@ -834,10 +857,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                         onChange={(timeoutMs) => onChange(setWorkflowStepTimeout(draft, step.id, timeoutMs))}
                         testIDPrefix={testIDPrefix}
                     />
-                    {/* Adding an input lives with Result (named results), not on the step's footer, so selecting a step never
-                        reveals a row (DESIGN-7 N27): the editor's "+" action on the label edge, its own line under Returns
-                        (WF-ACCEPT-1119B fix 2). The new input is edited in the document, where bound inputs read. */}
-                    <View style={workflowEditorStyles.actionFieldRow}>
+                    {settingsTab ? null : <View style={workflowEditorStyles.actionFieldRow}>
                         <WorkflowQuietAction
                             testID={`${testIDPrefix}-add-input`}
                             leadingPlus
@@ -846,18 +866,31 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                                 current.kind === 'step' ? { ...current, input: [...current.input, { kind: 'literal', value: '' }] } : current
                             )))}
                         />
-                    </View>
+                    </View>}
                     </View>
                 </BareSectionContent>
             </ItemGroup>
-            {settingsTab && props.onShowResult !== undefined ? (
+            {notifyList !== null && !hasFollowingNotify ? (
+                <ItemGroup>
+                    <Item
+                        testID={`${testIDPrefix}-insert-notify`}
+                        title={t('workflows.triggers.then.notifyMe')}
+                        subtitle={t('sessionWork.scheduled.notifyOnlyReported')}
+                        showChevron={false}
+                        onPress={() => {
+                            const next = insertWorkflowNotifyAfterAgent(draft, { list: notifyList, afterBlockId: step.id });
+                            if (next !== draft) onChange(next);
+                        }}
+                    />
+                </ItemGroup>
+            ) : null}
+            {settingsTab ? (
                 <ItemGroup>
                     <BareSectionContent>
-                        {/* On the same inset as the rows above it, so its label sits on their column. */}
                         <View style={styles.fieldStackPane}>
-                            <StepOptionRow trackKey="reply" label={t('workflows.page.inspector.resultTitle')}>
-                                <TextLinkButton label={formatWorkflowStepReplySummary(step)} tone="quiet"
-                                    onPress={props.onShowResult} testID={`${testIDPrefix}-replies`} />
+                            <StepOptionRow trackKey="reply" label={t('workflows.run.stepIo.reply')}>
+                                <StepOptionPushValue label={t('workflows.run.stepIo.reply')} value={formatWorkflowStepReplySummary(step)}
+                                    onPress={() => props.onOpenPage('reply')} testID={`${testIDPrefix}-replies`} />
                             </StepOptionRow>
                         </View>
                     </BareSectionContent>

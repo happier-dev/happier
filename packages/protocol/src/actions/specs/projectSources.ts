@@ -1,3 +1,4 @@
+import { readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 export { PROJECT_SOURCE_ACTION_IDS_V1 } from './projectSourcesActionIdsV1.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from '../actionSpecs.js';
@@ -13,7 +14,7 @@ import {
 } from '../../projects/sources/projectSourceV1.js';
 import { ProjectDeploymentDefaultsReadActionInputV1Schema, ProjectDeploymentDefaultsSetInputV1Schema, ProjectDeploymentDefaultsOutputV1Schema } from '../../projects/projectDeploymentDefaultsV1.js';
 import { SourceSetupRequirementsV1Schema } from '../../projects/projectSetupChangeV1.js';
-import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from './projectSourcesActionIdsV1.js';
+import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1, PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from './projectSourcesActionIdsV1.js';
 
 const common = {
   executionPlacement: 'account', placements: [],
@@ -59,7 +60,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     serverTransport: { method: 'GET', path: '/v1/projects/:id/deployment-defaults' },
     inputSchema: ProjectDeploymentDefaultsReadActionInputV1Schema, outputSchema: ProjectDeploymentDefaultsOutputV1Schema,
     invocationServerIdForInput: actionInputServerId(ProjectDeploymentDefaultsReadActionInputV1Schema, input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
+    inputHints: { description: 'See the current deployment defaults for a Project Source you can access.', fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'id', title: 'Project source', widget: 'text', required: true }] },
   },
   {
@@ -79,11 +80,25 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     serverTransport: { method: 'PUT', path: '/v1/projects/:projectSourceId/deployment-defaults', preservePathFieldsInBody: true },
     inputSchema: ProjectDeploymentDefaultsSetInputV1Schema, outputSchema: ProjectDeploymentDefaultsOutputV1Schema,
     invocationServerIdForInput: actionInputServerId(ProjectDeploymentDefaultsSetInputV1Schema, input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
+    inputHints: { description: 'Set or clear a shared Project deployment default. Existing Environments keep their values.', fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'projectSourceId', title: 'Project source', widget: 'text', required: true },
       { path: 'expectedSourceRevision', title: 'Source revision', widget: 'number', required: true },
       { path: 'expectedRevision', title: 'Defaults revision', widget: 'number', required: true },
       { path: 'content', title: 'Prepared defaults content or null to clear', widget: 'json', required: true }] },
+    // The request carries only the prepared document's address: the reviewer reads that document by its name (and can
+    // open it), its exact id and versions stay under Technical details, and a null says the defaults are cleared.
+    approvalPresentation: {
+      summary: (input: unknown) => typeof input === 'object' && input !== null && 'content' in input && input.content
+        ? 'The new defaults are in this prepared document. Existing Environments keep their values.' : null,
+      referenceForField: (path, value) => path === 'content' && typeof value === 'object' && value !== null
+        && 'contentArtifactId' in value && typeof value.contentArtifactId === 'string' ? { kind: 'artifact', id: value.contentArtifactId } : undefined,
+      clearInputPaths: ['content'],
+      inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
+        { path: 'projectSourceId', title: 'Project source', widget: 'text', required: true },
+        { path: 'expectedSourceRevision', title: 'Source revision', widget: 'number', required: true },
+        { path: 'expectedRevision', title: 'Defaults revision', widget: 'number', required: true },
+        { path: 'content', title: 'approvals.deploymentDefaults.content', widget: 'json', required: true }] },
+    },
   },
   {
     ...common, id: 'projects.sources.moveToTeam', executionPlacement: 'client', approval: { result: 'required' },
@@ -100,7 +115,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     cli: { acceptsServerId: true, commands: [{ path: ['projects', 'sources', 'move-to-team'], visibility: 'canonical' }] },
     inputSchema: ProjectSourcesMoveToTeamInputV1Schema, outputSchema: ProjectSourcesMoveToTeamOutputV1Schema,
     invocationServerIdForInput: actionInputServerId(ProjectSourcesMoveToTeamInputV1Schema, input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
+    inputHints: { description: 'Review access and dependencies, then transfer a personal Source to a Team.', fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'sourceId', title: 'Source id', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Current revision', widget: 'number', required: true },
       { path: 'teamId', title: 'Team id', widget: 'text', required: true },
@@ -116,7 +131,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     serverTransport: { method: 'GET', path: '/v1/projects/sources' },
     inputSchema: ProjectSourcesListInputV1Schema, outputSchema: ProjectSourcesListOutputV1Schema,
     invocationServerIdForInput: actionInputServerId(ProjectSourcesListInputV1Schema, input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
+    inputHints: { description: 'Find repository sources you can access on this Home, including personal and Team sources.', fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'query', title: 'Search', widget: 'text' }, { path: 'audience', title: 'Audience', widget: 'json' },
       { path: 'cursor', title: 'Page cursor', widget: 'text' }] },
   },
@@ -129,12 +144,12 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     serverTransport: { method: 'GET', path: '/v1/projects/sources/:sourceId' },
     inputSchema: ProjectSourcesReadInputV1Schema, outputSchema: ProjectSourcesReadOutputV1Schema,
     invocationServerIdForInput: actionInputServerId(ProjectSourcesReadInputV1Schema, input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
+    inputHints: { description: 'See the selected Source’s metadata and your permissions to manage it.', fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'sourceId', title: 'Source id', widget: 'text', required: true }] },
   },
   {
     ...common, id: PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, approval: { result: 'required' },
-    hostReviewedChildren: (input: unknown) => [{ action: 'artifact.get', role: 'read_published_setup',
+    hostReviewedChildren: (input: unknown) => [{ action: 'artifact.get', role: PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1,
       scopeInput: { projectSourceId: ProjectSourcesReadInputV1Schema.parse(input).sourceId } }],
     title: 'Read Source setup requirements',
     description: 'Read the environment variable names declared by the Source’s published setup and their publication revision.',
@@ -144,7 +159,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     cli: { acceptsServerId: true, commands: [{ path: ['projects', 'sources', 'setup-requirements'], visibility: 'canonical' }] },
     inputSchema: ProjectSourcesReadInputV1Schema, outputSchema: SourceSetupRequirementsV1Schema,
     invocationServerIdForInput: actionInputServerId(ProjectSourcesReadInputV1Schema, input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
+    inputHints: { description: 'See which environment variables the published Source setup expects.', fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'sourceId', title: 'Source id', widget: 'text', required: true }] },
   },
   {
@@ -156,7 +171,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     serverTransport: { method: 'POST', path: '/v1/projects/sources', inputSchema: ProjectSourcesCreateInputV1Schema },
     inputSchema: ProjectSourcesCreateActionInputV1Schema, outputSchema: ProjectSourcesCreateActionOutputV1Schema,
     invocationServerIdForInput: actionInputServerId(ProjectSourcesCreateActionInputV1Schema, input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
+    inputHints: { description: 'Save credential-free repository metadata for its selected audience and optionally link an accepted checkout on this Home.', fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'requestKey', title: 'Create intent key', widget: 'text', required: true },
       { path: 'name', title: 'Name', widget: 'text', required: true },
       { path: 'repository', title: 'Repository selector', widget: 'json' },
@@ -182,9 +197,28 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     serverTransport: { method: 'PATCH', path: '/v1/projects/sources/:sourceId', preservePathFieldsInBody: true },
     inputSchema: ProjectSourcesUpdateInputV1Schema, outputSchema: ProjectSourcesUpdateOutputV1Schema,
     invocationServerIdForInput: actionInputServerId(ProjectSourcesUpdateInputV1Schema, input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
+    inputHints: { description: 'Edit the selected Source’s metadata or a context or dashboard attachment.', fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'sourceId', title: 'Source id', widget: 'text', required: true },
       { path: 'patch', title: 'Metadata or attachment intent', widget: 'json', required: true }] },
+    // A Session default's approval profile reads by its name (VC p73). The defaults are replaced whole and shared, so a
+    // null profile falls back to each person's own Account settings and a left-out one to whatever other defaults apply
+    // (SEC-REVIEW-UISYS-J12-APPROVAL-CARD-1222 F1, F2).
+    approvalPresentation: {
+      referenceForField: (path, value, _input, parent) => path === 'patch.sessionDefaults.defaults.[]'
+        ? readReplacedDefaultsApprovalReference(value, parent)
+        : path !== 'patch.sessionDefaults.defaults.approvalProfileId' ? undefined
+        : value === undefined ? { kind: 'approvalProfile', id: null, unset: 'notSet' }
+        : value === null || typeof value === 'string' && value.trim() ? { kind: 'approvalProfile', id: value, unset: 'eachAccountSettings' } : undefined,
+      clearInputPaths: ['patch.sessionDefaults.defaults'],
+      absentInputPaths: ['patch.sessionDefaults.defaults.approvalProfileId', 'patch.sessionDefaults.defaults.[]'],
+      inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
+        { path: 'sourceId', title: 'Source id', widget: 'text', required: true },
+        { path: 'expectedRevision', title: 'Expected revision', widget: 'number', required: true },
+        { path: 'patch', title: 'Metadata or attachment intent', widget: 'json', required: true },
+        { path: 'patch.sessionDefaults', title: 'projects.pages.defaults', widget: 'json' },
+        { path: 'patch.sessionDefaults.defaults', title: 'approvals.projectFields.sharedDefaults', widget: 'json' },
+        { path: 'patch.sessionDefaults.defaults.preferredLocalCheckout', title: 'approvals.projectFields.checkout', widget: 'text' }] },
+    },
   },
   {
     ...common, id: 'projects.sources.delete', approval: {result: 'required'}, title: 'Delete repository source',
@@ -201,7 +235,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     serverTransport: { method: 'DELETE', path: '/v1/projects/sources/:sourceId', preservePathFieldsInBody: true },
     inputSchema: ProjectSourcesDeleteInputV1Schema, outputSchema: ProjectSourcesDeleteOutputV1Schema,
     invocationServerIdForInput: actionInputServerId(ProjectSourcesDeleteInputV1Schema, input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
+    inputHints: { description: 'Remove the selected Source’s metadata while keeping its checked-out files and Artifacts.', fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'sourceId', title: 'Source id', widget: 'text', required: true }] },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[]);

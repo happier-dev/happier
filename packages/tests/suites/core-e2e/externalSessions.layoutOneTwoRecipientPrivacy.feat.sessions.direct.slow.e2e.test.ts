@@ -17,6 +17,7 @@ import {
   ExternalSessionOperationRecordV1Schema,
   ExternalSessionOperationSharedPresentationV1Schema,
   ExternalSessionOperationStateV1Schema,
+  FeaturesResponseSchema,
   openSessionOwnerMetadataEnvelopeV1,
   projectExternalSessionOperationProgressV1,
   projectExternalSessionOperationSharedPresentationV1,
@@ -28,6 +29,7 @@ import {
   type ExternalSessionOperationSharedPresentationV1,
   type SessionSharedMetadataV1,
 } from '@happier-dev/protocol';
+import { sealPreparedSessionGrantRecipientV1 } from '@happier-dev/protocol/sessions/access/sessionRecipientEnvelopeBindingV1';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { projectSessionMetadataForAgentHandoff } from '../../../agents/src/runtime/surfaces/handoff';
@@ -36,7 +38,7 @@ import {
   writeExternalSessionOperationRecord,
 } from '../../../../apps/cli/src/session/actions/externalSessions/operationRecordStore';
 import { buildPreAttestedExternalSessionLiveEnv } from '../../src/testkit/externalSessionLiveLifecycleFixture';
-import { createTestAuth, type TestSigningAuth } from '../../src/testkit/auth';
+import { createPqEnrolledTestAccount, createTestAuth, type TestSigningAuth } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
 import { decryptDataKeyBase64, encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import {
@@ -387,10 +389,14 @@ async function createScenario(params: Readonly<{
   server: StartedServer;
   mode: AccountMode;
 }>): Promise<LayoutOneScenario> {
+  const features = await fetchJson<unknown>(`${params.server.baseUrl}/v1/features`);
+  const homeId = requireString(
+    FeaturesResponseSchema.parse(features.data).capabilities.serverIdentity.serverIdentityId, 'Home identity',
+  );
   const [owner, recipient] = await Promise.all(
     params.mode === 'plain'
       ? [createTestAuth(params.server.baseUrl, { allowPlain: true }), createTestAuth(params.server.baseUrl, { allowPlain: true })]
-      : [createTestAuth(params.server.baseUrl), createTestAuth(params.server.baseUrl)],
+      : [createTestAuth(params.server.baseUrl), createPqEnrolledTestAccount(params.server.baseUrl, homeId).then(({ auth }) => auth)],
   );
   for (const account of [owner, recipient]) {
     const encryption = await fetchJson<{ mode: AccountMode }>(`${params.server.baseUrl}/v1/account/encryption`, {
@@ -503,15 +509,15 @@ async function createScenario(params: Readonly<{
   expect(createdSession.metadataLayoutVersion).toBe(1);
   const sessionId = requireString(createdSession.id, 'created Session id');
 
-  const recipientDataKey = dataKey
-    ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({
-        purpose: 'machine',
-        suite: 'legacy',
-        dataKey,
-        recipientPublicKey: deriveBoxPublicKeyFromSeed(requireAccountMachineKey(recipient)),
-        randomBytes: (length) => Uint8Array.from(randomBytes(length)),
-      })).toString('base64')
-    : undefined;
+  const accountEnvelopeInput = dataKey ? await sealPreparedSessionGrantRecipientV1({
+    prepared: (await fetchJson<unknown>(`${params.server.baseUrl}/v2/sessions/access-grants/list`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${owner.token}`, 'Content-Type': 'application/json', ...CURRENT_HEADERS },
+      body: JSON.stringify({ sessionId, recipientAccountId: recipientId, prepareRecipientEnvelope: true }),
+      timeoutMs: 20_000,
+    })).data,
+    accountId: recipientId, homeId, dataKey, randomBytes: length => Uint8Array.from(randomBytes(length)),
+  }) : undefined;
   const share = await fetchJson<{ changed?: unknown }>(
     `${params.server.baseUrl}/v2/sessions/access-grants/set`,
     {
@@ -526,7 +532,7 @@ async function createScenario(params: Readonly<{
         subject: { kind: 'account', accountId: recipientId },
         accessLevel: 'view',
         canApprovePermissions: false,
-        ...(recipientDataKey ? { accountEnvelopeInput: { v: 1, encryptedDataKey: recipientDataKey } } : {}),
+        ...(accountEnvelopeInput ? { accountEnvelopeInput } : {}),
       }),
       timeoutMs: 20_000,
     },

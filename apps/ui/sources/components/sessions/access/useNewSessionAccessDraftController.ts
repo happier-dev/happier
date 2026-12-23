@@ -560,8 +560,8 @@ export function useNewSessionAccessDraftController(input: Readonly<{
             // The list keeps resolved rows by this key, so the row it now leaves out is part of it.
             ...(offered ? { candidates: offered(section.candidates), resolverKey: `${section.resolverKey ?? section.kind}:without:${refusedContextTeamKey}` } : {}),
             ...(section.resolveCandidates ? {
-                resolveCandidates: async (search: string, signal: AbortSignal) => {
-                    const resolvedCandidates = await section.resolveCandidates!(search, signal);
+                resolveCandidates: async (...args: Parameters<NonNullable<typeof section.resolveCandidates>>) => {
+                    const resolvedCandidates = await section.resolveCandidates!(...args);
                     const candidates = offered ? offered(resolvedCandidates) : resolvedCandidates;
                     setResolvedPrincipals((current) => {
                         // Copy-on-first-change: unchanged names keep their identity so the

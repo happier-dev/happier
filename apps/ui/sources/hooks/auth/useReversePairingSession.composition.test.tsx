@@ -33,7 +33,6 @@ vi.mock('@/sync/api/capabilities/serverFeaturesClient', () => ({
     probeServerFeaturesAtUrl: (...args: unknown[]) => boundary.probe(...args),
 }));
 
-vi.mock('@/utils/runtime/isRuntimeActive', () => ({ isRuntimeActive: () => true }));
 vi.mock('@/track', () => ({ trackAuthEnrollmentTransientRetry: vi.fn() }));
 
 function json(status: number, body: unknown): Response {
@@ -192,7 +191,7 @@ describe('requester-displayed Home QR role composition', () => {
         });
         await vi.waitFor(() => expect(pairingRow?.request).not.toBeNull());
         expect(hook.getCurrent().presentation.phase).toBe('ready');
-        expect(hook.getCurrent().canCancel).toBe(false);
+        expect(hook.getCurrent().canCancel).toBe(true);
 
         const scannerStatus = await pairingStatus({ pairId: ready.invite.pairId }, scannerTarget);
         expect(scannerStatus).toMatchObject({

@@ -235,8 +235,17 @@ describe('database-workbench Pass 2 UI performance cost contracts', () => {
         const instance = makeWorkbench(async () => {
             throw new Error('no db op expected');
         });
-        const views = Array.from({ length: 60 }, (_, index) => ({
-            row: {
+        const observation: statementsModule.StatementsObservation = {
+            v: 1,
+            observedAtMs: 1,
+            engineId: 'postgresql',
+            scope: { database: 'app' },
+            intervalBasis: { bindingKey: targetKey, databaseIdentity: 'app', selectionKey: 'statements' },
+            status: 'available',
+            group: 'statements',
+            coverage: { status: 'complete' },
+            completeness: { complete: true },
+            data: Array.from({ length: 60 }, (_, index) => ({
                 key: `stmt-${index}`,
                 database: 'app',
                 shape: `SELECT * FROM t_${index} WHERE id = $1`,
@@ -244,19 +253,21 @@ describe('database-workbench Pass 2 UI performance cost contracts', () => {
                 totalTimeMs: (60 - index) * 10,
                 rows: String((index + 1) * 5),
                 nativeTimeUnit: 'milliseconds' as const,
-            },
-            share: 1 / 60,
-            meanMs: 5,
-            rowsPerCall: 1,
-            change: {
-                key: `stmt-${index}`,
+            })),
+        };
+        const views = statementsModule.projectStatements(observation, {
+            status: 'available',
+            fromMs: 0,
+            toMs: observation.observedAtMs,
+            missingKeys: [],
+            rows: observation.data.map(({ key }) => ({
+                key,
                 calls: '5',
                 totalTimeMs: 25,
                 meanTimeMs: 5,
                 rows: '5',
-            },
-            isNew: false,
-        }));
+            })),
+        });
 
         const summarizeSpy = vi.spyOn(statementsModule, 'summarizeChanges');
         let rerenderParent: (() => void) | undefined;

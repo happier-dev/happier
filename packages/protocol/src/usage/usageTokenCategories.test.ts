@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { resolveUsageTokenCategories } from './usageTokenCategories.js';
+import { readUsagePricingTokenCategories, resolveObservedUsageTokenCategories, resolveUsageTokenCategories } from './usageTokenCategories.js';
 
 it('does not treat unmeasured categories as disjoint zeroes', () => {
   const tokens = { input: 100, output: 20, cacheRead: null, cacheWrite: 0, reasoning: 0, total: null };
@@ -23,4 +23,14 @@ it('preserves explicitly disjoint input and refuses unknown overlapping counters
 it('refuses impossible inclusive token categories rather than pricing invented extra tokens', () => {
   const tokens = { input: 100, output: 20, cacheRead: 150, cacheWrite: 0, reasoning: 5, total: 120 };
   expect(resolveUsageTokenCategories(tokens, { inputIncludesCache: true, outputIncludesReasoning: true })).toBeNull();
+});
+
+it('keeps an output that includes an unmeasured reasoning part whole, and only when the producer declares that', () => {
+  const tokens = { input: 100, output: 20, cacheRead: 30, cacheWrite: 10, reasoning: null, total: 160 };
+  const priced = (outputIncludesReasoning?: boolean) => readUsagePricingTokenCategories({ tokens,
+    tokenCategories: resolveObservedUsageTokenCategories(tokens, { inputIncludesCache: false,
+      ...(outputIncludesReasoning === undefined ? {} : { outputIncludesReasoning }) }) });
+  expect(priced(true)).toEqual(tokens);
+  expect(priced(false)).toBeNull();
+  expect(priced()).toBeNull();
 });

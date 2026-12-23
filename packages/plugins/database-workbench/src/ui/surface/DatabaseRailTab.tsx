@@ -12,17 +12,20 @@ import {
   Stack,
   Text,
   defineUiSurface,
+  useHappierPageName,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
   WorkbenchProvider,
   useDatabasePicker,
   useWorkbenchInstance,
+  useWorkbenchPlace,
 } from '../hooks.js';
 import type { WorkbenchLocation, WorkbenchTarget } from '../models.js';
 import type { WorkbenchPaneIdentity } from '../state.js';
 import type { WorkbenchInstance } from '../workbench.js';
 import {
+  AccessWord,
   DatabaseIdentity,
   WorkbenchRailList,
   type RailIntent,
@@ -124,29 +127,30 @@ function DatabasePicker(
     ],
     [label, props.current.targetKey],
   );
+  const descriptor = instance.target(props.current.targetKey);
   return (
-    <Menu
-      open={open}
-      onOpenChange={setOpen}
-      trigger={props.current.name}
-      triggerAccessibilityLabel={label}
-      triggerDisclosure
-      triggerContent={
-        <DatabaseIdentity
-          descriptor={instance.target(props.current.targetKey)}
-          accessAsText
-        />
-      }
-      groups={[{ id: 'databases', accessibilityLabel: label, items: props.onConnect
-        ? [...items, { id: CONNECT_ID, label: translate('plugins.database.connect.open', 'Connect a database') }]
-        : items }]}
-      radioGroups={radioGroups}
-      onSelect={(id) => {
-        if (id === CONNECT_ID) props.onConnect?.();
-        else props.onSelect(id);
-        setOpen(false);
-      }}
-    />
+    <Stack gap="xsmall">
+      <Menu
+        open={open}
+        onOpenChange={setOpen}
+        trigger={props.current.name}
+        triggerAccessibilityLabel={label}
+        triggerDisclosure
+        triggerContent={<DatabaseIdentity descriptor={descriptor} hideAccess />}
+        groups={[{ id: 'databases', accessibilityLabel: label, items: props.onConnect
+          ? [...items, { id: CONNECT_ID, label: translate('plugins.database.connect.open', 'Connect a database') }]
+          : items }]}
+        radioGroups={radioGroups}
+        onSelect={(id) => {
+          if (id === CONNECT_ID) props.onConnect?.();
+          else props.onSelect(id);
+          setOpen(false);
+        }}
+      />
+      <ContentInset>
+        <AccessWord key={props.current.targetKey} descriptor={descriptor} />
+      </ContentInset>
+    </Stack>
   );
 }
 function RailTab(
@@ -233,7 +237,7 @@ function RailTab(
           )}
           action={telemetrySetup ?? connect ?? undefined}
         />
-        {connectHere ? <TargetDiscoveryDisclosure looked={picker.looked} dotenvUnavailable={picker.dotenvUnavailable} /> : null}
+        {connectHere ? <TargetDiscoveryDisclosure discovery={{ looked: picker.looked, scope }} dotenvUnavailable={picker.dotenvUnavailable} /> : null}
       </Stack>
     );
   }
@@ -246,7 +250,7 @@ function RailTab(
         onConnect={connectHere ? () => setConnecting(true) : undefined}
         onSelect={picker.select}
       />
-      {connectHere ? <TargetDiscoveryDisclosure looked={[]} dotenvUnavailable={picker.dotenvUnavailable} /> : null}
+      {connectHere ? <TargetDiscoveryDisclosure dotenvUnavailable={picker.dotenvUnavailable} /> : null}
       {refreshFailure}
     </>
   );
@@ -284,6 +288,14 @@ function RailTab(
       showOverview={false}
     />
   );
+}
+
+/** The details tab: the same relation view the page shows, at the location the rail opened. */
+function DetailsTab(props: Readonly<{ targetKey: string }>) {
+  const { mode, relation } = useWorkbenchPlace();
+  // The table names the tab (lab dbRail/table); Console and Overview leave it the page's label.
+  useHappierPageName(mode === 'data' || mode === 'structure' ? relation?.name : undefined);
+  return <WorkbenchMain targetKey={props.targetKey} />;
 }
 
 /**
@@ -333,7 +345,7 @@ function DatabaseRailSurface(context: RenderContext) {
       {insightsDetails && !chooseTable ? (
         <InsightsDetailsTab context={context} targetKey={targetKey} statementKey={place} />
       ) : inDetails && !chooseTable ? (
-        <WorkbenchMain targetKey={targetKey} />
+        <DetailsTab targetKey={targetKey} />
       ) : (
         <RailTab context={context} launch={launch} chooseTable={chooseTable} />
       )}

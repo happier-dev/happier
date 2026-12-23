@@ -1,5 +1,6 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isHealthCheckEventSourceV1, isHomeMonitorEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { readSavedCheckPresenceV1, type SavedCheckPresenceV1 } from '@happier-dev/protocol/deployments/savedCheckPresenceV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import {
   SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1,
@@ -14,19 +15,72 @@ import {
   serviceCheckTitle,
   type ServiceCheckDefinitionFacts,
 } from '@/components/projects/deployments/serviceCheckPresentation';
-import { createDeploymentReadTransport } from '@/components/projects/deployments/deploymentReadTransport';
 import { createAutomationDefinitionFromDetail } from '@/sync/domains/automations/automationDefinitionProjection';
 import {
   isPluginEventAutomationTrigger,
   type AutomationDefinition,
 } from '@/sync/domains/automations/automationTypes';
 import {
+  createPluginEventAutomationPrivateDetailReader,
   readHealthCheckMonitorPlacementEditSeed,
 } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { listAutomationDefinitionDetails } from '@/sync/api/automations/apiAutomations';
 
 import { configuredCheckDefinitionKey, openConfiguredCheckContentAccess, readConfiguredCheckPrivateDetails } from './useConfiguredCheckDefinitions';
+
+/** Query saved Checks directly through the server filter without retaining global private-detail demand. */
+export async function readSavedCheckPresence(lifetime: ServerAccountScopeLifetime, signal?: AbortSignal): Promise<SavedCheckPresenceV1> {
+  const active = captureActiveServerAccountScopeLifetime();
+  if (!active || !lifetime.isCurrent() || !areServerAccountScopesEqual(active.scope, lifetime.scope)) return 'unavailable';
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  const retirement = lifetime.onRetire(cancel);
+  signal?.addEventListener('abort', cancel);
+  let reader: Promise<ReturnType<typeof createPluginEventAutomationPrivateDetailReader>> | undefined;
+  let account: Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext')['captureLazyActionAccountContext']>> | undefined;
+  try {
+    signal?.throwIfAborted();
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    account = await captureLazyActionAccountContext(lifetime.scope.serverId, controller.signal, undefined, lifetime.scope);
+    const capturedAccount = account;
+    let sawUnavailableRow = false;
+    async function* definitions() {
+      let cursor: string | null = null;
+      do {
+        controller.signal.throwIfAborted();
+        const page = await listAutomationDefinitionDetails(
+          capturedAccount.credentials,
+          {
+            healthCheckSources: { includeHomeMonitors: true },
+            ...(cursor ? { cursor } : { limit: 1 }),
+          },
+          capturedAccount,
+        );
+        if (page.unavailableAutomations?.length) sawUnavailableRow = true;
+        yield* page.automations;
+        cursor = page.nextCursor;
+      } while (cursor);
+    }
+    const result = await readSavedCheckPresenceV1(definitions(), async (definition, trigger) => {
+      const access = await (reader ??= openConfiguredCheckContentAccess(lifetime, controller.signal, capturedAccount).then(createPluginEventAutomationPrivateDetailReader));
+      const detail = await access.read(createAutomationDefinitionFromDetail(definition), trigger.id);
+      if (!detail) throw new Error('Saved Check definition unavailable');
+      return detail.storedDefinition;
+    }, controller.signal);
+    const resolved = result === 'absent' && sawUnavailableRow ? 'unavailable' : result;
+    return lifetime.isCurrent() && !controller.signal.aborted ? resolved : 'unavailable';
+  } catch {
+    return 'unavailable';
+  } finally {
+    retirement.dispose();
+    signal?.removeEventListener('abort', cancel);
+    await reader?.then(access => access.dispose(), () => undefined);
+    account?.dispose();
+  }
+}
 
 type SavedServiceCheck = Readonly<{
   automationId: string;
@@ -65,10 +119,9 @@ function readSavedServiceChecks(
 /** A Check whose private definition cannot be opened keeps its saved name. */
 function presentSavedServiceCheckOptions(
   checks: readonly SavedServiceCheck[],
-  environmentNames?: ReadonlyMap<string, string>,
 ): readonly SavedHealthCheckOptionV1[] {
   return checks.map(({ automationName, savedName, definition, ...identity }) => {
-    const { title } = serviceCheckTitle(definition, environmentNames, automationName);
+    const { title } = serviceCheckTitle(definition, undefined, automationName);
     const description = definition?.targetLabel && title !== definition.targetLabel
       ? definition.targetLabel : title !== savedName ? savedName : null;
     return { ...identity, label: title, ...(description ? { description } : {}) };
@@ -101,11 +154,28 @@ export async function listSavedServiceCheckOptions(
   const abort = () => controller.abort();
   signal?.addEventListener('abort', abort);
   const retirement = lifetime.onRetire(abort);
+  let account: Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext')['captureLazyActionAccountContext']>> | undefined;
   try {
-    const { sync } = await import('@/sync/sync');
-    const definitions = await sync.ensureCompleteFocusedAutomationDetails(lifetime, { signal: controller.signal });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    account = await captureLazyActionAccountContext(lifetime.scope.serverId, controller.signal, undefined, lifetime.scope);
+    const capturedAccount = account;
+    const definitions = [];
+    let cursor: string | null = null;
+    do {
+      controller.signal.throwIfAborted();
+      const page = await listAutomationDefinitionDetails(
+        capturedAccount.credentials,
+        {
+          healthCheckSources: { includeHomeMonitors: true },
+          ...(cursor ? { cursor } : {}),
+        },
+        capturedAccount,
+      );
+      definitions.push(...page.automations);
+      cursor = page.nextCursor;
+    } while (cursor);
     controller.signal.throwIfAborted();
-    if (!lifetime.isCurrent() || definitions === null)
+    if (!lifetime.isCurrent())
       return {
         ok: false,
         errorCode: 'server_scope_mismatch',
@@ -113,23 +183,16 @@ export async function listSavedServiceCheckOptions(
       };
     const automations = definitions.map(createAutomationDefinitionFromDetail);
     const privateDetails = await readConfiguredCheckPrivateDetails(automations, () =>
-      openConfiguredCheckContentAccess(lifetime, controller.signal));
+      openConfiguredCheckContentAccess(lifetime, controller.signal, capturedAccount));
     controller.signal.throwIfAborted();
     const savedChecks = readSavedServiceChecks(automations, privateDetails);
     const checks = args.scope === SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1
       ? savedChecks.filter(({ definition }) => definition?.keyFlow)
       : savedChecks;
-    const environmentIds = [...new Set(checks.flatMap(({ definition }) =>
-      definition?.titleTarget?.kind === 'environment' ? [definition.titleTarget.id] : []))];
-    const environmentPage = environmentIds.length > 0
-      ? await createDeploymentReadTransport(lifetime).listEnvironments(lifetime.scope,
-        { environmentIds, allPages: true }, { signal: controller.signal }) : null;
-    controller.signal.throwIfAborted();
-    const environmentNames = environmentPage?.ok
-      ? new Map(environmentPage.value.items.map(row => [row.environment.id, row.title])) : undefined;
-    return { items: presentSavedServiceCheckOptions(checks, environmentNames) };
+    return { items: presentSavedServiceCheckOptions(checks) };
   } finally {
     retirement.dispose();
     signal?.removeEventListener('abort', abort);
+    account?.dispose();
   }
 }

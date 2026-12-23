@@ -136,6 +136,11 @@ Session**. Creating the Machine chooses one eligible, connected Pool controller
 and enrolls a fresh container or VM to the requesting member's Account. The
 preset keeps its creation cap and retention policy.
 
+An encrypted Team preset can be saved while a member is still setting up
+encryption. Members who are ready can open it. After the other member finishes
+setup, a preset manager who already has access can open the preset to deliver
+the pending access.
+
 The member who created a container can delete it from its Machine page with
 **Delete…**: they review what still uses it, confirm, and approve the request,
 the same way the preset's owner does. The owner's controller then removes the
@@ -355,11 +360,12 @@ for new members, not a rewrite of the history existing members already have. The
 choice works at whole-session granularity — it does not reveal only the messages
 created after somebody joined.
 
-In unreleased 0.3, people who manage Team settings can use the `teams.policy.set`
-Action to set `userBrowserExtension` to `allow`, `capture_only`, or `deny`. The
-choice applies to the signed-in Browser extension for Sessions admitted under
-that Team. A capture directed to a new personal Side Chat follows the personal
-default.
+In unreleased 0.3, people with permission to manage Team policy can open **Team
+Settings**, find **Personal browser** under **Sharing**, and choose **Allow**,
+**Capture only**, or **Block**. Other members can read the current choice. The
+same policy is available through the `teams.policy.set` Action. It applies to
+the signed-in Browser extension for Sessions admitted under that Team. A capture
+directed to a new personal Side Chat follows the personal default.
 
 The Team's name, description and logo are saved together: **Cancel** and **Save**
 appear beside the section title while you have changes. People who cannot change

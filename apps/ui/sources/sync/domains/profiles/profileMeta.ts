@@ -6,6 +6,8 @@ import {
 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isProfileCompatibleWithAgent, type AIBackendProfile, type ProfileCompatibilitySummary } from './profileCompatibility';
 import { getBuiltInProfile } from './profileCatalog';
+import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
+import { projectAiLaunchProfileForLegacyUi } from './aiLaunchProfileCollection';
 
 export type ProfilePrimaryCli = AgentId | 'multi' | 'none';
 
@@ -86,6 +88,8 @@ export function getBuiltInProfileNameKey(id: string): BuiltInProfileNameKey | nu
 }
 
 export function resolveProfileById(id: string, customProfiles: AIBackendProfile[]): AIBackendProfile | null {
+    const preset = readBuiltInSessionPreset(id);
+    if (preset) return projectAiLaunchProfileForLegacyUi(preset);
     const custom = customProfiles.find((p) => p.id === id);
     return custom ?? getBuiltInProfile(id);
 }

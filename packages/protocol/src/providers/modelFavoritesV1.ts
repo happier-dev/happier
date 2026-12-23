@@ -23,16 +23,21 @@ const TeamBrokeredFavoriteModelSelectionSchema = z.extend(TeamResourceSessionMod
     ref: TeamBrokeredFavoriteModelRefSchema,
 });
 
-const CanonicalFavoriteModelSelectionV1Schema = z.strictObject({
-    selection: z.union([SessionModelSelectionV1Schema, ConnectedAccountSessionModelSelectionV2Schema, TeamBrokeredFavoriteModelSelectionSchema]),
+export const FavoriteModelPresentationV1Schema = z.strictObject({
     catalogAgentId: z.optional(z.string()),
     builtInAgentId: z.optional(z.nullable(z.string())),
     configuredBackendId: z.optional(z.nullable(z.string())),
     backendLabel: z.optional(z.string()),
     modelLabel: z.optional(z.string()),
-    reasoningEffort: z.optional(AgentModelOptionValueIdSchema),
     providerDisplaySnapshot: z.optional(ProviderConnectionDisplaySnapshotV1Schema),
     addedAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
+});
+export type FavoriteModelPresentationV1 = z.infer<typeof FavoriteModelPresentationV1Schema>;
+
+const CanonicalFavoriteModelSelectionV1Schema = z.strictObject({
+    selection: z.union([SessionModelSelectionV1Schema, ConnectedAccountSessionModelSelectionV2Schema, TeamBrokeredFavoriteModelSelectionSchema]),
+    ...FavoriteModelPresentationV1Schema.shape,
+    reasoningEffort: z.optional(AgentModelOptionValueIdSchema),
 }).check(z.superRefine((value, context) => {
     const ref = value.selection.ref;
     if (!isFavoriteModelRefSelectable(ref)) {
@@ -138,6 +143,31 @@ export const StoredFavoriteModelSelectionV1Schema = createStoredReadSchema(Favor
 export type FavoriteModelSelectionV1 = z.infer<typeof FavoriteModelSelectionV1Schema>;
 export type RetainedFavoriteModelSelectionsV1 = AccountSettingsDefaults['favoriteModelSelectionsV1'];
 
+/** Observed labels are device presentation, never live Account favorite state. */
+export function favoriteModelPresentation(value: FavoriteModelSelectionV1): FavoriteModelPresentationV1 | null {
+    const {
+        selection: _selection,
+        reasoningEffort: _reasoningEffort,
+        ...presentation
+    } = value;
+    return Object.keys(presentation).length === 0 ? null : FavoriteModelPresentationV1Schema.parse(presentation);
+}
+
+/** Keep only the synchronized favorite identity and the person's explicit effort choice. */
+export function withoutFavoriteModelPresentation(value: FavoriteModelSelectionV1): FavoriteModelSelectionV1 {
+    const {
+        catalogAgentId: _catalogAgentId,
+        builtInAgentId: _builtInAgentId,
+        configuredBackendId: _configuredBackendId,
+        backendLabel: _backendLabel,
+        modelLabel: _modelLabel,
+        providerDisplaySnapshot: _providerDisplaySnapshot,
+        addedAtMs: _addedAtMs,
+        ...retained
+    } = value;
+    return retained;
+}
+
 export const ModelFavoriteMutationV1Schema = z.strictObject({ selection: CanonicalFavoriteModelSelectionV1Schema, favorite: z.boolean() });
 export type ModelFavoriteMutationV1 = z.infer<typeof ModelFavoriteMutationV1Schema>;
 
@@ -164,7 +194,7 @@ export function setModelFavoriteV1(raw: Readonly<Record<string, unknown>>, input
     }
     if (!intent.favorite && !existing) return { ...raw };
     const currentFavorites = parsedFavorites.map(({ favorite }) => favorite);
-    const nextFavorites = intent.favorite ? [...currentFavorites, intent.selection]
+    const nextFavorites = intent.favorite ? [...currentFavorites, withoutFavoriteModelPresentation(intent.selection)]
         : currentFavorites.filter(value => favoriteSelectionIdentityKey(value) !== identity);
     const retained = mergeCurrentFavoriteModelSelectionsIntoRaw({ rawFavorites, currentFavorites, nextFavorites });
     if (retained === rawFavorites) throw Object.assign(new Error('Account favorites capacity reached'), { code: 'favorite_model_capacity_exceeded' });
@@ -172,7 +202,7 @@ export function setModelFavoriteV1(raw: Readonly<Record<string, unknown>>, input
 }
 
 function favoriteSelectionKey(value: FavoriteModelSelectionV1): string {
-    return JSON.stringify(value);
+    return JSON.stringify(withoutFavoriteModelPresentation(value));
 }
 
 export function favoriteModelRefIdentityKey(ref: FavoriteModelRef): string {

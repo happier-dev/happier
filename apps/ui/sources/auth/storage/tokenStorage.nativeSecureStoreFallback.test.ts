@@ -119,12 +119,6 @@ describe('TokenStorage (native secure-store entitlement fallback)', () => {
             read: async (reloaded: typeof TokenStorage) => await reloaded.getCredentials(),
             expected: { token: 'token-dev', secret: 'secret-dev' },
         },
-        {
-            name: 'auth auto redirect suppression',
-            write: async () => await TokenStorage.setAuthAutoRedirectSuppressedUntil(123456),
-            read: async (reloaded: typeof TokenStorage) => await reloaded.getAuthAutoRedirectSuppressedUntil(),
-            expected: 123456,
-        },
     ])('reads $name back after reload when secure store entitlements are unavailable in dev', async ({ write, read, expected }) => {
         await expect(write()).resolves.toBe(true);
 

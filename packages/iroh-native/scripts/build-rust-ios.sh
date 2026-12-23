@@ -41,9 +41,9 @@ char *happier_iroh_native_stop_machine_tunnel_json(const char *request_json);
 char *happier_iroh_native_get_machine_tunnel_status_json(const char *request_json);
 void happier_iroh_native_free_string(char *value);
 HEADER
-CARGO_TARGET_DIR="${CARGO_TARGET_DIR}" cargo build --locked --manifest-path "${CRATE_DIR}/Cargo.toml" --release --target aarch64-apple-ios
-CARGO_TARGET_DIR="${CARGO_TARGET_DIR}" cargo build --locked --manifest-path "${CRATE_DIR}/Cargo.toml" --release --target aarch64-apple-ios-sim
-CARGO_TARGET_DIR="${CARGO_TARGET_DIR}" cargo build --locked --manifest-path "${CRATE_DIR}/Cargo.toml" --release --target x86_64-apple-ios
+CARGO_TARGET_DIR="${CARGO_TARGET_DIR}" cargo build --locked --features home-https-forwarder --manifest-path "${CRATE_DIR}/Cargo.toml" --release --target aarch64-apple-ios
+CARGO_TARGET_DIR="${CARGO_TARGET_DIR}" cargo build --locked --features home-https-forwarder --manifest-path "${CRATE_DIR}/Cargo.toml" --release --target aarch64-apple-ios-sim
+CARGO_TARGET_DIR="${CARGO_TARGET_DIR}" cargo build --locked --features home-https-forwarder --manifest-path "${CRATE_DIR}/Cargo.toml" --release --target x86_64-apple-ios
 lipo -create "${CARGO_TARGET_DIR}/aarch64-apple-ios-sim/release/libhappier_iroh_native.a" "${CARGO_TARGET_DIR}/x86_64-apple-ios/release/libhappier_iroh_native.a" -output "${SIM_UNIVERSAL}"
 xcodebuild -create-xcframework \
   -library "${CARGO_TARGET_DIR}/aarch64-apple-ios/release/libhappier_iroh_native.a" -headers "${HEADERS_DIR}" \

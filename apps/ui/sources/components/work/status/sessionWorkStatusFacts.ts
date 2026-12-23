@@ -10,7 +10,7 @@ import { hasProjectedActiveTurn } from '@/sync/domains/session/attention/runtime
 import { getSessionStatus, type SessionStatus } from '@/utils/sessions/sessionUtils';
 import { resolveSessionPersonalAttentionForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
 import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
-import { listSessionListPresentationPendingRequests, type SessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { listSessionListPresentationPendingRequests, readSessionListPresentationRuntime, type SessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { t } from '@/text';
 
 import type { WorkStatusInput } from './resolveWorkStatusTone';
@@ -19,6 +19,7 @@ import { createCollectionSessionRequestIdentity } from '@/components/ui/lists/co
 export type SessionWorkStatusFacts = Extract<WorkStatusInput, { kind: 'session' }>['facts'] & Readonly<{
     awareness: SessionStatus['awareness'];
     statusLabelKey?: SessionStatus['statusLabelKey'];
+    usageLimitWaitingUntilMs?: number;
 }>;
 
 type SessionReportCounts = Readonly<{ managedSessions?: SessionManagedSessionsV1 | null }>;
@@ -55,7 +56,13 @@ export function readSessionWorkStatusFacts(
     const status = getSessionStatus(session, nowMs, {
         includeTitle: false, disconnectedTextMode: 'offline', presentationSource,
     });
-    return sessionWorkStatusFactsFromStatus(session, status, { nowMs, presentationSource });
+    const facts = sessionWorkStatusFactsFromStatus(session, status, { nowMs, presentationSource });
+    if (status.state !== 'usage_limited') return facts;
+    const issue = presentationSource ? readSessionListPresentationRuntime(presentationSource).lastRuntimeIssue : session.lastRuntimeIssue;
+    const resetAtMs = issue?.usageLimit?.resetAtMs;
+    return typeof resetAtMs === 'number' && resetAtMs > nowMs
+        ? { ...facts, usageLimitWaitingUntilMs: resetAtMs }
+        : facts;
 }
 
 /**

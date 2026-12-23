@@ -24,6 +24,7 @@ import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurn
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useNotificationChannelCatalog } from '@/sync/store/useNotificationChannelCatalog';
+import { refreshNotificationChannelCatalog } from '@/sync/engine/settings/notificationChannelCatalogEngine';
 import { Modal } from '@/modal';
 
 import { ActivitySurfacesSettingsSection } from './ActivitySurfacesSettingsSection';
@@ -178,6 +179,10 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
         await updateBuiltin({ requestIncludeMessageText: enabled });
     }, [updateBuiltin]);
 
+    const setMessageContentEnabled = React.useCallback((enabled: boolean) => {
+        void writeSetting(NOTIFICATIONS_SETTINGS.settings.typesMessageContent, enabled);
+    }, [writeSetting]);
+
     const setMachinesEnabled = React.useCallback(async (enabled: boolean) => {
         await updateBuiltin({ topics: { machines: enabled } });
     }, [updateBuiltin]);
@@ -234,6 +239,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                 setEventEnabled={setExpoPushEventEnabled}
                 setReadyPreviewEnabled={setExpoPushReadyPreviewEnabled}
                 setRequestPreviewEnabled={setExpoPushRequestPreviewEnabled}
+                setMessageContentEnabled={setMessageContentEnabled}
                 setMachinesEnabled={setMachinesEnabled}
             />
             <NotificationSoundsSection
@@ -315,6 +321,8 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                 executeMutation={executeMutation}
                 executeTest={executeWebhookTest}
                 canMutate={channelCatalog.status === 'ready' && !channelCatalog.stale}
+                readState={channelCatalog.status === 'loading' || channelCatalog.status === 'ready' ? channelCatalog.status : 'unavailable'}
+                retryRead={() => { if (scope) void refreshNotificationChannelCatalog(scope); }}
             />
         </ItemList>
     );

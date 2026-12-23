@@ -168,6 +168,12 @@ function whoOptions(screen: WhoScreen): WhoOption[] {
 }
 const whoOptionIds = (screen: WhoScreen) => whoOptions(screen).map(option => option.id);
 const whoOption = (screen: WhoScreen, id: string) => whoOptions(screen).find(option => option.id === id);
+/** The kind heading over an option: under All the picker sections tiles by kind (owner ruling F17). */
+function whoSectionTitle(screen: WhoScreen, id: string): string | undefined {
+  const list = screen.findAll(node => node.props?.testID === 'contextual-start-who' && Array.isArray(node.props?.rootStep?.sections))[0];
+  return ((list?.props.rootStep.sections ?? []) as Array<{ title?: string; options?: WhoOption[] }>)
+    .find(section => (section.options ?? []).some(option => option.id === id))?.title;
+}
 /** Chosen reviewer tiles: the tile's own checkbox control reports it is checked. */
 function chosenReviewerTiles(screen: WhoScreen) {
   return screen.findAllByType(ListOptionPressable)
@@ -673,13 +679,29 @@ it('adds an agent in place on this Session\'s Machine and folder, keeps its row 
   await screen.unmount();
 });
 
-it('lists existing Sessions, each naming its type, with Add an agent as the last row', async () => {
+it('asks a saved Preset on this Session\'s Machine and folder, and takes it back with a second press', async () => {
+  const { screen, serverId, previewPath } = await mount({ sheet: true });
+  await vi.waitFor(() => expect(screen.findByTestId('contextual-start-who-filter:preset')).not.toBeNull());
+  await screen.pressByTestIdAsync('contextual-start-who-filter:preset');
+  await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
+  await vi.waitFor(() => expect(boundary.http.requestsFor(previewPath)).toHaveLength(1));
+  const selection = { kind: 'agent', choice: { kind: 'preset', presetId: 'builtin:work', presetName: expect.any(String) },
+    placement: { executionTarget: { serverId, machineId: 'review-machine' }, directory: { kind: 'path', path: '/work' } } };
+  const { reviewers } = boundary.http.requestsFor(previewPath)[0]!.input as { reviewers: Array<{ selection: unknown; participantSlotId: string }> };
+  expect(reviewers).toEqual([{ selection, participantSlotId: expect.any(String) }]);
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+  expect(boundary.http.requestsFor('/v1/discussions')).toHaveLength(0);
+  await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(true));
+  await screen.unmount();
+});
+
+it('lists existing Sessions under their kind heading, with Add an agent as the last row', async () => {
   const { screen } = await mount();
   const { t } = await import('@/text');
   await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
-  // Each tile names its type first in its fact line (lab qa-1216), not a group heading the tiles sit under.
-  expect(whoOption(screen, 'session:reviewer-session')?.subtitle?.startsWith(t('session.collaboration.discussion.participants.session')))
-    .toBe(true);
+  // Under All the tiles sit under their kind's heading (owner ruling F17), so the fact line is the tile's own fact.
+  expect(whoSectionTitle(screen, 'session:reviewer-session')).toBe(t('session.collaboration.discussion.manage.sessionsGroup'));
   expect(whoOptionIds(screen).at(-1)).toBe('who:add-agent');
   await screen.unmount();
 });
@@ -695,8 +717,7 @@ it('lists a Bot after Sessions with the Bot chip and previews its ordinary Sessi
   // The real listing owner may already have hydrated its next page. Every Session still precedes this Bot.
   expect(rows()).toContain('session:reviewer-session');
   await vi.waitFor(() => expect(rows().at(-1)).toBe('session:unopened-session'));
-  expect(whoOption(screen, 'session:unopened-session')?.subtitle?.startsWith((await import('@/text')).t('sessionsList.conditionBot')))
-    .toBe(true);
+  expect(whoSectionTitle(screen, 'session:unopened-session')).toBe((await import('@/text')).t('bots.title'));
   await screen.pressByTestIdAsync('second-opinion.reviewer:unopened-session');
   await vi.waitFor(() => expect(boundary.http.requestsFor(previewPath)).toHaveLength(1));
   const { SelectionList } = await import('@/components/ui/selectionList');

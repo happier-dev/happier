@@ -12,17 +12,30 @@ import {
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 
 import { KLIPY_ACTION_IDS } from './klipyActionIds.js';
-import { acquireKlipyGif, searchKlipyGifs } from './klipyGifs.js';
+import { acquireKlipyGif, searchKlipyGifs, type KlipyGifRequestContext } from './klipyGifs.js';
 
 const APP_KEY_SETTING = 'app-key';
+// The picker and posted GIF reader own consent on the invoking Account.
 const accountExecution = {
     target: 'account',
+    invokingUi: true,
     account: { artifactId: 'account-runtime', exportName: 'activateAccount' },
 } as const;
 
 async function readAppKey(context: PluginAccountActionContext): Promise<string> {
     const key = await context.services.settings.forScope({ kind: 'account' }).get<string>(APP_KEY_SETTING, { signal: context.signal });
     return key?.trim() ?? '';
+}
+
+function gifRequestContext(context: PluginAccountActionContext): KlipyGifRequestContext {
+    return {
+        signal: context.signal,
+        async requestJson(url, signal) {
+            const response = await context.services.http.request({ url, method: 'GET', redirect: 'error' }, { signal });
+            if (response.status < 200 || response.status >= 300) return null;
+            return JSON.parse(new TextDecoder().decode(response.body));
+        },
+    };
 }
 
 const plugin = definePlugin({
@@ -43,7 +56,7 @@ const plugin = definePlugin({
             fields: [{
                 id: APP_KEY_SETTING,
                 title: 'Application key',
-                description: 'Set a KLIPY application key configured for family-safe GIFs. Clear it to disable KLIPY for this account.',
+                description: 'Set a KLIPY application key configured for family-safe GIFs. Clear it to use the Home’s key when one is configured.',
                 schema: { type: 'string' },
             }],
         },
@@ -52,29 +65,35 @@ const plugin = definePlugin({
         [KLIPY_ACTION_IDS.search]: {
             title: 'Search KLIPY',
             scopes: ['global'],
-            surfaces: ['ui'],
+            surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
             placementBindings: [],
             dangerLevel: 'safe',
             execution: accountExecution,
             inputSchema: PluginMediaSourceSearchInputV1Schema,
             resultSchema: PluginMediaSourceSearchResultV1Schema,
             async run(input, context) {
-                const appKey = await readAppKey(context);
-                return appKey ? searchKlipyGifs(input, appKey, context) : { kind: 'refused', code: 'klipy_not_configured' };
+                if (!context.services.homeMedia) return { kind: 'refused', code: 'plugin_media_source_disabled' };
+                return context.services.homeMedia.searchKlipy(input, async () => {
+                    const appKey = await readAppKey(context);
+                    return appKey ? searchKlipyGifs(input, appKey, gifRequestContext(context)) : { kind: 'refused', code: 'klipy_not_configured' };
+                });
             },
         },
         [KLIPY_ACTION_IDS.acquire]: {
             title: 'Load KLIPY GIF',
             scopes: ['global'],
-            surfaces: ['ui'],
+            surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
             placementBindings: [],
             dangerLevel: 'safe',
             execution: accountExecution,
             inputSchema: PluginMediaSourceAcquireInputV1Schema,
             resultSchema: PluginMediaSourceAcquireResultV1Schema,
             async run(input, context) {
-                const appKey = await readAppKey(context);
-                return appKey ? acquireKlipyGif(input.itemRef, appKey, context) : { kind: 'refused', code: 'klipy_not_configured' };
+                if (!context.services.homeMedia) return { kind: 'refused', code: 'plugin_media_source_disabled' };
+                return context.services.homeMedia.acquireKlipy(input, async () => {
+                    const appKey = await readAppKey(context);
+                    return appKey ? acquireKlipyGif(input.itemRef, appKey, gifRequestContext(context)) : { kind: 'refused', code: 'klipy_not_configured' };
+                });
             },
         },
     },

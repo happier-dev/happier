@@ -1,4 +1,5 @@
 import { type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { AutomationConversationTargetsListInputV1Schema } from '@happier-dev/plugin-sdk/automations';
 import {
   ConversationConnectionListInputV1Schema, ConversationConnectionListResultV1Schema,
   ConversationBindingListInputV1Schema, ConversationBindingListResultV1Schema,
@@ -13,6 +14,12 @@ import { readConversationOutwardDeliveryResolutionPage,
   readConversationOutwardDeliveryDetail } from './outwardDelivery.js';
 import { projectConversationConnectionDeliveryAttention } from './connectionsResource.js';
 import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
+
+/** The daemon Action service supplies this Channels occurrence's normal caller provenance. */
+export async function listConversationBindingAutomationTargetsForInvocation(input: JsonValue, context: PluginInvocationContext) {
+  return context.services.actions.execute('automation.conversation.targets.list',
+    AutomationConversationTargetsListInputV1Schema.parse(input), { signal: context.signal });
+}
 
 /** Management reads use admitted Account storage; provider reconciliation remains separately fenced. */
 export async function listConversationConnectionsForInvocation(input: JsonValue, context: PluginInvocationContext) {

@@ -1,3 +1,4 @@
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import * as React from 'react';
 import { t } from '@/text';
 import { readFileSync } from 'node:fs';
@@ -481,7 +482,10 @@ describe('buildCommandPaletteCommands', () => {
       ...params, compactAppDestinations: [{ ...destination, searchText: 'historique' }],
     });
     const updatedSections = buildCommandPaletteSelectionListSections(relocalized, sections);
-    expect(matchingIds(updatedSections, 'historique')).toContain(`command:${commandId}`);
+    const aliasMatch = filterSelectionListSections(updatedSections, 'historique').flatMap(section =>
+      section.kind === 'static' ? section.options : []).find(option => option.id === `command:${commandId}`);
+    expect(aliasMatch?.label).toBe(destination.title);
+    expect(aliasMatch?.subtitle).toBeUndefined();
     expect(matchingIds(updatedSections, 'import')).not.toContain(`command:${commandId}`);
     const unavailable = resolveCompactAppDestinations({
       pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false },
@@ -1194,6 +1198,11 @@ describe('buildCommandPaletteCommands', () => {
         expect(pushes.at(-1)).toContain(row.id.slice('setting-operation:'.length));
       }
     }
+
+    // Each Voice provider has its own voice picker: a command names the one it opens.
+    const previews = commands.filter(command => /^setting-operation:voiceConversations\.provider\..*\.preview$/.test(command.id));
+    expect(previews.length).toBeGreaterThan(1);
+    expect(new Set(previews.map(command => command.title)).size).toBe(previews.length);
   });
 
   it('opens Review authoring globally while keeping plan runs Session-scoped', async () => {
@@ -1251,11 +1260,12 @@ describe('buildCommandPaletteCommands', () => {
     });
 
     const fork = cmds.find(command => command.id === 'action:session.fork');
-    expect(fork?.title).toBe('Fork session');
+    const forkTitle = getActionSpec('session.fork').title;
+    expect(fork?.title).toBe(forkTitle);
     expect(fork?.subtitle).toBeUndefined();
     const optionIds = (query: string) => filterSelectionListSections(buildCommandPaletteSelectionListSections(cmds), query)
       .flatMap(section => section.kind === 'static' ? section.options.map(option => option.id) : []);
-    expect(optionIds('Fork session')).toContain('command:action:session.fork');
+    expect(optionIds(forkTitle)).toContain('command:action:session.fork');
     expect(optionIds('Native or Replay')).not.toContain('command:action:session.fork');
   });
 

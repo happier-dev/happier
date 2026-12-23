@@ -34,6 +34,8 @@ export function createCliArtifactActions(params: Readonly<{
     signal?: AbortSignal) => Promise<string>;
   onArtifactSignedInLinkOpened?: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
   authorizationHeaders?: (context: ActionExecutorContext, effectActionId: string) => ArtifactRequestAuthorizationHeaders;
+  refreshDesignCloudPublication?: (input: Extract<ArtifactActionInputV1<'artifact.public_link.update'>, { refreshContent: true }>,
+    context: ActionExecutorContext, signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => Promise<unknown>;
   signedPluginArtifact?: boolean;
 }>) {
   const readUpload = async (context: ActionExecutorContext, input: Readonly<{ uploadPath: string; mime?: string; header: Readonly<Record<string, unknown>> }>, signal?: AbortSignal) => {
@@ -87,7 +89,15 @@ export function createCliArtifactActions(params: Readonly<{
             input: input.audience === 'signed_in' ? input : { ...input, commentMode: input.commentMode ?? 'off' }, signal },
           params.onPublicLinkIssued, effectAuthorization?.(args.context, args.actionId), params.resolveReviewLinkMaterial);
         }
-        case 'artifact.public_link.update':
+        case 'artifact.public_link.update': {
+          const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
+          const authorizationHeaders = effectAuthorization?.(args.context, args.actionId);
+          if ('refreshContent' in input && params.refreshDesignCloudPublication) {
+            return await params.refreshDesignCloudPublication(input, args.context, signal, authorizationHeaders);
+          }
+          return await params.store.publicLinks({ actionId: args.actionId, input, signal }, params.onPublicLinkIssued,
+            authorizationHeaders, params.resolveReviewLinkMaterial);
+        }
         case 'artifact.public_link.comments.list':
         case 'artifact.public_link.comments.set_hidden':
         case 'artifact.public_link.comments.delete':
@@ -116,12 +126,12 @@ export function createCliArtifactActions(params: Readonly<{
           let content: ArtifactWriteContent;
           if ('uploadHandle' in input) {
             const binary = args.context.artifactBinaryTransfer?.consume?.(input);
-            if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable' };
+            if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable', effectAttempted: false };
             content = { binary };
           } else {
             content = 'uploadPath' in input ? await readUpload(args.context, input, signal) : { body: input.body };
           }
-          return await params.store.create({ artifactId: input.artifactId, header: input.header, ...content, savedBy, ...(signal ? { signal } : {}),
+          return await params.store.create({ artifactId: input.artifactId, ...(input.owner ? { owner: input.owner } : {}), header: input.header, ...content, savedBy, ...(signal ? { signal } : {}),
             ...(effectAuthorization ? { authorizationHeaders: effectAuthorization(args.context, args.actionId) } : {}) });
         }
         case 'artifact.get': {
@@ -192,29 +202,32 @@ export function createCliArtifactActions(params: Readonly<{
               ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) });
             return { items: results.flatMap(result => {
               if (result.status === 'rejected') throw result.reason;
-              return result.value ? [projectArtifactHeaderV1(result.value)] : [];
+              return result.value ? [projectArtifactHeaderV1(result.value, { includeBodyVersion: true })] : [];
             }) };
           }
           const page = await params.store.list({ ...artifactActionListSelectionV1({ ...input, ...(signal ? { signal } : {}) }), includeStoredSize: true },
             undefined, readAuthorization?.(args.context, args.actionId));
-          const items = page.items.map(projectArtifactHeaderV1);
+          const items = page.items.map(item => projectArtifactHeaderV1(item));
           return { items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
               ...(input.sharedFolderId === undefined ? {} : { sharedFolder: { id: input.sharedFolderId, coverage: page.coverage } }) };
         }
         case 'artifact.update': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
-          let content: ArtifactWriteContent;
+          let content: ArtifactWriteContent | undefined;
           if ('uploadHandle' in input) {
             const binary = args.context.artifactBinaryTransfer?.consume?.(input);
             if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable' };
             content = { binary };
-          } else {
-            content = 'uploadPath' in input ? await readUpload(args.context, input, signal) : { body: input.body };
+          } else if ('uploadPath' in input) {
+            content = await readUpload(args.context, input, signal);
+          } else if ('body' in input) {
+            content = { body: input.body };
           }
           const result = await params.store.update({ artifactId: input.artifactId, header: input.header,
             expectedRevision: input.expectedRevision, ...content, savedBy, ...(signal ? { signal } : {}),
             authorityCeiling: artifactWriteAuthorityCeilingFromActionContextV1(args.context),
-            ...(params.signedPluginArtifact && readAuthorization
+            ...(args.crewMutation ? { crewMutation: args.crewMutation } : {}),
+            ...((params.signedPluginArtifact || args.crewMutation) && readAuthorization
               ? { authorizationHeaders: request => readAuthorization(args.context,
                 request.path.endsWith('/access/recipients') ? 'artifact.update' : 'artifact.get')(request) } : {}),
             ...(effectAuthorization ? { mutationAuthorizationHeaders: effectAuthorization(args.context, args.actionId) } : {}) });
@@ -222,8 +235,9 @@ export function createCliArtifactActions(params: Readonly<{
         }
         case 'artifact.delete': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
+          const admittedArtifactKind = 'admittedDeleteKind' in args ? args.admittedDeleteKind : undefined;
           await params.beforeDelete({ artifactId: input.artifactId, expectedRevision: input.expectedRevision,
-            admittedArtifactKind: 'admittedDeleteKind' in args ? args.admittedDeleteKind : undefined, ...(signal ? { signal } : {}) });
+            admittedArtifactKind: admittedArtifactKind ?? undefined, ...(signal ? { signal } : {}) });
           const result = await params.store.delete(input.artifactId, { expectedRevision: input.expectedRevision, ...(signal ? { signal } : {}) });
           return result.ok ? { artifactId: input.artifactId, deleted: true } : result;
         }

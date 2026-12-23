@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
+import { SESSION_SEND_PRESENTATION } from '@/cli/commands/session/sendPresentation';
 import { classifyPrimarySessionRuntimeIssue, readSessionPreparationFailureDiagnostic } from './classifyPrimarySessionRuntimeIssue';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { HomeTargetResolutionError } from '@happier-dev/cli-common/homeTarget';
@@ -41,6 +43,19 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     expect(issue).toMatchObject({ code: 'provider_endpoint_rate_limited',
       failureCause: { phase: 'turn', failureReason: 'rate_limit', httpStatus: 429 } });
     expect(issue.sanitizedPreview).toMatch(/rate limit/i);
+  });
+  it.each([['claude', 'claude_billing_error'], ['pi', 'pi_provider_session_error'], ['codex', 'codex_turn_failed']])('says that the provider wants credit when it answers %s with HTTP 402', (provider, code) => {
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider, occurredAt: 100, error: { code, severity: 'error',
+      message: 'API Error: 402', details: { source: 'agent_session_error', failureCause: {
+        phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 402, providerErrorCode: 'billing_error' } } } });
+    const reason = 'The provider refused this for billing. Add credit there, or choose another model.';
+    expect(issue).toMatchObject({ code, sanitizedPreview: reason, failureCause: { httpStatus: 402 } });
+    // The Home's readable copy keeps the same line.
+    expect(projectRuntimeIssueForServer(issue).sanitizedPreview).toBe(reason);
+    // A person who waits for the reply in the CLI reads it with the settled message.
+    expect(SESSION_SEND_PRESENTATION.classifyResult?.({ status: 'failed', localId: 'l1', code: 'session_input_turn_failed',
+      runtimeIssueV1: issue }, {} as never)?.errorMessage).toBe(
+      'Message was accepted but its turn failed. The provider refused this for billing. Add credit there, or choose another model (session_input_turn_failed).');
   });
   it.each(['pi_provider_session_error', 'opencode_provider_session_error'])('retains native turn failure provenance for %s', code => {
     const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', occurredAt: 100,
@@ -292,6 +307,15 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
         code: `${code}_PRIVATE`,
       } }).code).toBe('agent_session_error');
     });
+  it('carries a missing Session holder at client start as its own startup cause, not a Provider error', () => {
+    const error = new PluginError({ code: 'session_holder_unavailable', retryable: false,
+      message: 'The Session holder is missing from this Happier build; rebuild the native artifacts or reinstall Happier' });
+    expect(readSessionPreparationFailureDiagnostic(error)).toMatchObject({ originalCode: 'session_holder_unavailable' });
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, startupPhase: 'client_start', occurredAt: 100 });
+    expect(issue).toMatchObject({ code: 'session_holder_unavailable', source: 'agent_session_error',
+      sanitizedPreview: readSessionStartupFailurePreview('session_holder_unavailable') });
+    expect(issue.sanitizedPreview).toMatch(/Session holder/u);
+  });
   it.each(['plugin_services_managed_provider_authority_unavailable', 'provider_endpoint_unavailable'])(
     'preserves the safe shared Provider startup cause %s through public issue publication', code => {
     const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error:

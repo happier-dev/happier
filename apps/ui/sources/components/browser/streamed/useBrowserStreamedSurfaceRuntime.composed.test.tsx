@@ -892,9 +892,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                         subscribeCdpEvents: listener => { cdpListeners.add(listener); return () => { cdpListeners.delete(listener); }; } } };
                 },
             }) });
-        const runtime = await factory({ machineId: 'machine_1', readMachineMemory: () => ({ reported: true,
-            totalBytes: 8 * 1024 ** 3, availableBytes: 8 * 1024 ** 3, usedBytes: 0,
-            pressure: { level: 'calm', source: 'none' } }) });
+        const runtime = await factory({ machineId: 'machine_1' });
         if (!runtime.ok || !runtime.contextCapture) throw new Error('Managed runtime unavailable');
         const registry = createMachineLiveStreamCaptureRegistry();
         const producer = createBrowserCdpScreencastProducer({ contextCapture: runtime.contextCapture });

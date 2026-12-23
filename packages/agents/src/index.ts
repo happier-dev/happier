@@ -375,6 +375,7 @@ export {
 export {
   UNSUPPORTED_AGENT_SESSION_CAPABILITIES,
   evaluateAgentSessionCapabilitySupport,
+  isPublishedAgentSessionResetCreditSupported,
   readPublishedAgentSessionRollbackModes,
   evaluateAgentSessionCompactionCapability,
   evaluateAgentSessionCompactionAvailability,

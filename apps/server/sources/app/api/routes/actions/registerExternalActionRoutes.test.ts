@@ -195,6 +195,21 @@ describe("registerExternalActionRoutes", () => {
         } finally { sink.mockRestore(); await app.close(); }
     });
 
+    it('refuses an API token managing a root before looking for a Machine', async () => {
+        const dispatch = createExternalActionDaemonDispatcher({ io: new Server() });
+        const app = createApp({ dispatch });
+        try {
+            const response = await app.inject({
+                method: 'POST',
+                url: '/v1/actions/account.apiTokens.revoke',
+                headers: patHeaders,
+                payload: { v: 1, input: { tokenId: 'dd03e74b-4aae-4a0a-81ee-1c23ddc4525d' } },
+            });
+            expect(response.statusCode).toBe(403);
+            expect(response.json()).toMatchObject({ error: 'present_user_required' });
+        } finally { await app.close(); }
+    });
+
     it.each([
         { actionId: 'browser.extensions.list', legacy: true },
         { actionId: 'ui.current_context.read', legacy: false },

@@ -154,20 +154,18 @@ async function recipientsReadyBatchInTx(
 export async function hasProjectSourceOwnerContinuityInTx(tx: Tx, actorAccountId: string,
     input: Readonly<{ source: ProjectSourceV1; owner: ProjectSourceOwnerV1 }>,
 ): Promise<boolean> {
-    const [defaults, environments, references] = await Promise.all([
-        readProjectDeploymentDefaultsContentInTx(tx, actorAccountId, input.source.id, input.owner),
-        tx.deploymentEnvironment.findMany({ where: { projectSourceId: input.source.id }, select: {
-            id: true, deletedAt: true, controllerMachineId: true, buildMachineId: true, edgeMachineId: true, telemetryMachineId: true,
-            runtimeTargetLinkId: true, referencedSavedSecretRevisions: true,
-            targetLinks: { include: { machines: { orderBy: { position: 'asc' } } } },
-            deployments: { select: { id: true, targetLinkId: true, operation: true, state: true, startedAt: true, settledAt: true,
-                teardownProof: true, requestedAt: true, acceptedControllerMachineId: true, acceptedControllerInstallationId: true,
-                acceptedBuildMachineId: true, acceptedBuildInstallationId: true } },
-        } }),
-        readProjectSourceContentReferencesInTx(tx, { sourceIds: [input.source.id] }),
-    ]);
+    const defaults = await readProjectDeploymentDefaultsContentInTx(tx, actorAccountId, input.source.id, input.owner);
     if (!defaults.ok) return false;
+    const environments = await tx.deploymentEnvironment.findMany({ where: { projectSourceId: input.source.id }, select: {
+        id: true, deletedAt: true, controllerMachineId: true, buildMachineId: true, edgeMachineId: true, telemetryMachineId: true,
+        runtimeTargetLinkId: true, referencedSavedSecretRevisions: true,
+        targetLinks: { include: { machines: { orderBy: { position: 'asc' } } } },
+        deployments: { select: { id: true, targetLinkId: true, operation: true, state: true, startedAt: true, settledAt: true,
+            teardownProof: true, requestedAt: true, acceptedControllerMachineId: true, acceptedControllerInstallationId: true,
+            acceptedBuildMachineId: true, acceptedBuildInstallationId: true } },
+    } });
     if (!defaults.content && !environments.length) return true;
+    const references = await readProjectSourceContentReferencesInTx(tx, { sourceIds: [input.source.id] });
     const audience = await resolveProjectSourceAudienceInTx(tx, [input.source]);
     const inputs: Parameters<typeof admitDeploymentStoredContentReadsInTx>[2][number][] = references
         .filter(reference => reference.expectedStoredKind !== PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1)

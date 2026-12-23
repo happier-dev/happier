@@ -46,14 +46,18 @@ function bytes(value: string | undefined): string | null {
     : null;
 }
 
+/** The figures a table's statistics and a table's finding both carry; what the engine doesn't report is absent. */
+type TableFigures = Pick<TableRow, 'estimatedRows' | 'liveRows' | 'deadRows' | 'sequentialScans' | 'indexScans'>
+  & Readonly<{ size?: Readonly<{ bytes: string }> }>;
+
 /** Dead rows as a share of all rows the table holds; unknown stays unknown. */
-function deadShare(row: TableRow): number | null {
+function deadShare(row: TableFigures): number | null {
   if (row.deadRows === undefined || row.liveRows === undefined) return null;
   return ratio(row.deadRows, (BigInt(row.liveRows) + BigInt(row.deadRows)).toString());
 }
 
 /** Index-scan evidence (D27 #5): how many scans read the whole table. Evidence only, never advice. */
-function scanLine(row: TableRow, translate: PluginTranslate): string | null {
+function scanLine(row: TableFigures, translate: PluginTranslate): string | null {
   if (row.sequentialScans === undefined || row.indexScans === undefined)
     return null;
   const share = ratio(
@@ -71,9 +75,9 @@ function scanLine(row: TableRow, translate: PluginTranslate): string | null {
 }
 
 /** A table's size in rows: the catalogue's estimate, as the rail and Overview say it, else the statistics' live rows. */
-const rowsLabel = (row: TableRow) => approxRowsLabel(row.estimatedRows ?? row.liveRows);
+const rowsLabel = (row: TableFigures) => approxRowsLabel(row.estimatedRows ?? row.liveRows);
 
-function tableByline(row: TableRow, translate: PluginTranslate): string {
+function tableByline(row: TableFigures, translate: PluginTranslate): string {
   const rows = rowsLabel(row);
   return [
     rows !== undefined
@@ -83,6 +87,49 @@ function tableByline(row: TableRow, translate: PluginTranslate): string {
   ]
     .filter(Boolean)
     .join(' · ');
+}
+
+/** One table's figures in words, for a finding's row and its detail; null where the database reports none. */
+export function describeTableFigures(row: TableFigures, translate: PluginTranslate) {
+  const size = bytes(row.size?.bytes);
+  return {
+    size,
+    rows: rowsLabel(row) ?? null,
+    dead: formatPercent(deadShare(row)),
+    scans: scanLine(row, translate),
+    byline: [size, tableByline(row, translate)].filter(Boolean).join(' · ') || null,
+  };
+}
+
+/** Rows, Size and Dead rows, as every list of tables draws them. */
+export function tableFigureFields<Item>(figures: (item: Item) => TableFigures, translate: PluginTranslate): CollectionField<Item>[] {
+  return [
+    {
+      // A table names its size in rows first (lab dbInsights-health "1.2M rows"); a phone says it in the byline.
+      key: 'rows',
+      title: translate('plugins.database.insights.rows', 'Rows'),
+      minWidth: 90,
+      priority: 4,
+      align: 'end',
+      render: (item) => <Text variant="body" value={rowsLabel(figures(item)) ?? '—'} />,
+    },
+    {
+      key: 'size',
+      title: translate('plugins.database.insights.size', 'Size'),
+      minWidth: 90,
+      priority: 3,
+      align: 'end',
+      render: (item) => <Text variant="body" value={bytes(figures(item).size?.bytes) ?? '—'} />,
+    },
+    {
+      key: 'dead',
+      title: translate('plugins.database.insights.deadRows', 'Dead rows'),
+      minWidth: 96,
+      priority: 2,
+      align: 'end',
+      render: (item) => <Text variant="body" value={formatPercent(deadShare(figures(item))) ?? '—'} />,
+    },
+  ];
 }
 
 function vacuumText(row: TableRow, translate: PluginTranslate): string {
@@ -113,35 +160,7 @@ function TablesCollection(
   });
   const anatomy = React.useMemo<CollectionAnatomy<TableRow>>(() => {
     const fields: CollectionField<TableRow>[] = [
-      {
-        // A table names its size in rows first (lab dbInsights-health "1.2M rows"); a phone says it in the byline.
-        key: 'rows',
-        title: translate('plugins.database.insights.rows', 'Rows'),
-        minWidth: 90,
-        priority: 4,
-        align: 'end',
-        render: (row) => <Text variant="body" value={rowsLabel(row) ?? '—'} />,
-      },
-      {
-        key: 'size',
-        title: translate('plugins.database.insights.size', 'Size'),
-        minWidth: 90,
-        priority: 3,
-        align: 'end',
-        render: (row) => (
-          <Text variant="body" value={bytes(row.size?.bytes) ?? '—'} />
-        ),
-      },
-      {
-        key: 'dead',
-        title: translate('plugins.database.insights.deadRows', 'Dead rows'),
-        minWidth: 96,
-        priority: 2,
-        align: 'end',
-        render: (row) => (
-          <Text variant="body" value={formatPercent(deadShare(row)) ?? '—'} />
-        ),
-      },
+      ...tableFigureFields<TableRow>(row => row, translate),
       {
         key: 'vacuum',
         title: translate('plugins.database.insights.lastVacuum', 'Last vacuum'),

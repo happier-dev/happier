@@ -147,6 +147,9 @@ it('offers a checkout, a Machine first, before discovering repository workflows'
     await act(async () => { await sync.refreshMachines(); });
     await vi.waitFor(() => expect(screen.findHostByTestId('agent-input-machine-chip')).not.toBeNull(), { timeout: 3000 });
     expect(screen.findHostByTestId('workflow-repository:choose:needs-machine')).toBeNull();
+    // A page section states its checkout as a chip row, the way page context reads; labelled field rows belong to forms.
+    expect(screen.findHostByTestId('workflow-repository:choose-where-chips')).not.toBeNull();
+    expect(screen.findHostByTestId('workflow-repository:choose-machine-row')).toBeNull();
     const folder = () => screen.findAllByTestId('agent-input-path-chip').find((node) => typeof node.props.accessibilityLabel === 'string');
     expect(folder()?.props.disabled).toBe(true);
     const { WorkflowProjectTargetControl } = await import('../editor/WorkflowProjectTargetControl');
@@ -398,6 +401,70 @@ describe('workflow library page anatomy', () => {
         name = null;
         await refresh();
         await vi.waitFor(() => expect(hook.getCurrent().get(id)).toBeNull());
+    });
+
+    it('never names a trigger-set Workflow by its storage label', async () => {
+        const { renderHook } = await import('@/dev/testkit');
+        const { useWorkflowInlineLabelsById } = await import('../triggers/useWorkflowTriggerSetsById');
+        const { AutomationDefinitionListResponseSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { WORKFLOW_TRIGGER_SET_STORAGE_NAME } = await import('@happier-dev/protocol/workflows/workflowStepLabel');
+        const id = 'trigger-set-workflow';
+        let addressedReads = 0;
+        automationDefinitionResponse = async (url, init) => {
+            if (url.pathname !== '/v3/automations/query' || init?.method !== 'POST') return undefined;
+            // Only the label read addresses Automations by id; the Account trigger read holds no set here.
+            if (JSON.parse(String(init.body))?.automationIds === undefined) return Response.json({ automations: [], nextCursor: null });
+            addressedReads += 1;
+            return Response.json(AutomationDefinitionListResponseSchema.parse({ automations: [{
+                id, name: WORKFLOW_TRIGGER_SET_STORAGE_NAME, description: null, enabled: true, templateVersion: 1,
+                workflowDefinitionId: null, scopeSessionId: null, targetType: null, existingSessionId: null, lastRunAt: null,
+                createdAt: 1, updatedAt: 1, assignments: [], triggers: [],
+            }], nextCursor: null }));
+        };
+        const hook = await renderHook(() => useWorkflowInlineLabelsById([id], { demanded: true }));
+        await vi.waitFor(() => expect(hook.getCurrent().has(id)).toBe(true));
+        // The storage label is not a name anyone chose.
+        expect(hook.getCurrent().get(id)).toBeNull();
+        expect(addressedReads).toBe(1);
+    });
+
+    it('names a trigger-set Workflow by what it runs when Runs is the first surface mounted', async () => {
+        const { renderHook } = await import('@/dev/testkit');
+        const { useWorkflowInlineLabelsById } = await import('../triggers/useWorkflowTriggerSetsById');
+        const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { AutomationStoredWorkflowDefinitionRecipeV2Schema } = await import('@happier-dev/protocol/automations/automationWorkflowRecipeV2');
+        const { WORKFLOW_TRIGGER_SET_STORAGE_NAME } = await import('@happier-dev/protocol/workflows/workflowStepLabel');
+        const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const id = 'first-surface-trigger-set';
+        const inlineDefinition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'action', id: 'notify', actionId: 'notifications.notify_me',
+            input: { message: { kind: 'literal', value: 'The nightly build finished' } } }] });
+        const detail = AutomationDefinitionDetailSchema.parse({ id, name: WORKFLOW_TRIGGER_SET_STORAGE_NAME, description: null, enabled: true,
+            workflowDefinitionId: null, scopeSessionId: null, targetType: null, existingSessionId: null,
+            templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+            assignments: [{ machineId: 'm1', enabled: true, priority: 0, updatedAt: 1 }],
+            executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: 1,
+                workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, inlineDefinition } },
+                triggerEvidence: null }),
+            triggers: [{ id: 't1', revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'schedule',
+                triggerDefinitionEnvelope: null, nextRunAt: null,
+                schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null } }],
+        });
+        const { executionRecipe: _privateRecipe, triggers, ...listItem } = detail;
+        const listRow = { ...listItem, triggers: triggers.map(({ triggerDefinitionEnvelope: _privateEnvelope, ...trigger }) => trigger) };
+        let labelReads = 0;
+        automationDefinitionResponse = async (url, init) => {
+            if (url.pathname === `/v3/automations/${id}`) return Response.json(detail);
+            if (url.pathname !== '/v3/automations/query' || init?.method !== 'POST') return undefined;
+            const query = JSON.parse(String(init.body));
+            if (query?.automationIds !== undefined) labelReads += 1;
+            return Response.json({ automations: [query?.details === true ? detail : listRow], nextCursor: null });
+        };
+        expect(storage.getState().workflowTriggerSetsById[id]).toBeUndefined();
+        // Runs opened directly: no Library or other trigger surface has loaded the Account's sets.
+        const hook = await renderHook(() => useWorkflowInlineLabelsById([id], { demanded: true }));
+        await vi.waitFor(() => expect(hook.getCurrent().get(id)).toBe('workflows.triggers.then.notifyMe'));
+        // The Runs label read stays one addressed read; the name comes from the Account's own trigger read.
+        expect(labelReads).toBe(1);
     });
 
     it('draws "Your workflows" as the scene 8 table: Uses, Trigger, Steps, Last run, opt-in Next run, Last 8 runs, State', async () => {
@@ -2528,6 +2595,16 @@ describe('workflow library summaries and filter', () => {
             result: { view: 'hunts', visibleKeys: expect.arrayContaining([ids[0], 'builtin:repository-review']) } });
         expect(screen.findHostByTestId(`workflows-home:row:${ids[0]}`)).not.toBeNull();
         expect(screen.findHostByTestId(`workflows-home:row:${ids[1]}`)).toBeNull();
+        expect(screen.findByTestId('workflows-home:huntsEmpty')).toBeNull();
+        expect(screen.findByTestId('workflows-home:new-hunt')).not.toBeNull();
+        await screen.pressByTestIdAsync('workflows-home:new-hunt');
+        const opened = routerPush.mock.calls.at(-1)?.[0] as { pathname?: string; params?: { definitionDraftSeedId?: string } } | undefined;
+        expect(opened?.pathname).toBe('/workflows/new');
+        const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+        const { REPOSITORY_REVIEW_WORKFLOW_V1 } = await import('@happier-dev/protocol/workflows/builtins/repositoryReview');
+        expect(readWorkflowDefinitionDraftSeed(opened?.params?.definitionDraftSeedId ?? '')).toEqual({
+            name: '', definition: REPOSITORY_REVIEW_WORKFLOW_V1,
+        });
         expect(execute.mock.calls.map(([id]) => id)).not.toContain('workflow.definition.get');
         await act(async () => {
             expect(await action.execute('workflow.library.view.set', { filters: { view: 'triggered' } }, context)).toEqual({ ok: true, result: { ok: true } });

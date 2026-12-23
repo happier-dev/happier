@@ -68,7 +68,7 @@ vi.mock("@/app/serverIdentity/serverIdentity", () => ({
     initializeServerIdentityCache,
 }));
 
-const applySqliteMigrationsIfNeeded = vi.fn(async () => {});
+const applySqliteMigrationsIfNeeded = vi.fn(async () => ({ applied: [] }));
 vi.mock("@/flavors/light/sqliteMigrations", async () => {
     const actual = await vi.importActual<typeof import("@/flavors/light/sqliteMigrations")>(
         "@/flavors/light/sqliteMigrations",
@@ -109,7 +109,7 @@ describe("startServer sqlite WAL checkpoint shutdown ordering", () => {
             callOrder.push("sqliteMaintenanceClient.$disconnect");
         });
         initializeServerIdentityCache.mockReset().mockResolvedValue("srv_startupCache123");
-        applySqliteMigrationsIfNeeded.mockReset().mockImplementation(async () => {});
+        applySqliteMigrationsIfNeeded.mockReset().mockResolvedValue({ applied: [] });
         sqliteWalCheckpointMocks.resolveBusyTimeout.mockReset().mockReturnValue(5000);
         sqliteWalCheckpointMocks.resolveInterval.mockReset().mockReturnValue(1000);
         sqliteWalCheckpointMocks.resolveVacuumPages.mockReset().mockReturnValue(1000);

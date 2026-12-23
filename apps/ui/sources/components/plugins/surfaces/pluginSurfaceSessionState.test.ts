@@ -632,6 +632,26 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         }
     });
 
+    it('reads the model and connection the Session runs on only when asked, and only for its owner', async () => {
+        const modelSelection = { v: 1, updatedAt: 7, ref: {
+            agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_own-key', modelId: 'glm-5.3-flash' } } as const;
+        const base = waitingSession();
+        const metadata = { ...base.metadata!, flavor: 'codex', modelSelectionIntentV1: { v: 1, updatedAt: 7, selection: modelSelection.ref } };
+        const shared = SessionSharedMetadataV1Schema.parse({ v: 1, agentPresentation: { agentId: 'codex' } }) as unknown as Session['metadata'];
+        storage.getState().applySessions([
+            waitingSession({ metadataLayoutVersion: 1, metadata: shared, ownerMetadataView: metadata }),
+            waitingSession({ id: 'shared-with-me', metadataLayoutVersion: 1, metadata: shared, ownerMetadataView: null }),
+        ]);
+        const mounted = mountSurface();
+        try {
+            await expect(mounted.api.readSession(base.id, { includeActivity: false, includeModelSelection: true }))
+                .resolves.toMatchObject({ modelSelection });
+            expect(await mounted.api.readSession(base.id, { includeActivity: false })).not.toHaveProperty('modelSelection');
+            expect(await mounted.api.readSession('shared-with-me', { includeActivity: false, includeModelSelection: true }))
+                .not.toHaveProperty('modelSelection');
+        } finally { mounted.dispose(); }
+    });
+
     it('reads an exact configured Agent definition from admitted creation metadata', async () => {
         const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'review-a' } as const;
         const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1,

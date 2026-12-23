@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { it } from 'vitest';
+import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { resolveSessionStartV1 } from './resolveSessionStartV1.js';
 
 import { SessionCreationCorrespondenceV1Schema, SessionCreationCorrespondenceV1ReadSchema } from './sessionCreationCorrespondenceV1.js';
 import { deriveSessionCreationTagV1 } from './sessionCreationIdentityV1.js';
@@ -34,4 +36,21 @@ it('refuses unrecognized provenance at the immutable recipe boundary', () => {
     assert.equal(SessionCreationCorrespondenceV1Schema.safeParse({ ...correspondence,
       recipe: { ...correspondence.recipe, [field]: 'unrecognized' } }).success, false);
   }
+});
+
+it('retains the selected Preset identity even when the composer owns every authored setup choice', () => {
+  const agent = correspondence.recipe.agentTarget;
+  const target = { target: { kind: 'agent', identity: { pluginId: agent.identity.pluginId, localId: agent.identity.localId } } as const,
+    key: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: agent.identity.pluginId, localId: agent.identity.localId } }) };
+  const composer = { target, permissionMode: 'read-only' } as const;
+  const resolve = (preset?: { id: string }) => resolveSessionStartV1({
+    composer, preset, managed: {}, account: {}, routingFor: () => target,
+  });
+  const result = resolve({ id: 'release-prep' });
+  assert.equal(result.ok, true);
+  assert.equal(result.provenance.permission, 'composer');
+  assert.equal(result.provenance.profileId, 'release-prep');
+  const withoutPreset = resolve();
+  assert.equal(withoutPreset.ok, true);
+  assert.equal(withoutPreset.provenance.profileId, undefined);
 });

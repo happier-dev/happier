@@ -65,6 +65,7 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
           const codexConfig = materialization?.kind === 'engineConfig'
             ? flattenCodexConfig({ model_provider: materialization.engineConfig.modelProvider!,
               ...materialization.engineConfig.config as Readonly<Record<string, JsonValue>> }) : undefined;
+          const runner = await request.resolveRunnerExecutable?.(provider === 'codex' ? 'codex' : undefined);
           const result = await runClawpatchReview({ exec: context.services.exec, fs: context.services.fs,
             cwd: scope.worktreeRoot,
             // This plugin owns the native state identity; the SDK owns its storage root.
@@ -76,7 +77,8 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
             onCleanupFailure: () => emit({ kind: 'output-delta', channel: 'reasoning',
               text: 'clawpatch cleanup failed. The original review result is preserved.\n' }),
             unsetEnvKeys: request.launchEnvironment?.unset,
-            environment: { ...request.launchEnvironment?.values,
+            environment: { ...request.launchEnvironment?.values, ...runner?.environment,
+              ...(provider === 'claude' && runner ? { CLAWPATCH_CLAUDE_BIN: runner.command } : {}),
               // Native clawpatch enforces Claude >=2.1.169 for --safe-mode.
               // Host mode preserves the admitted home and subscription token.
               ...(provider === 'claude' ? { CLAWPATCH_CLAUDE_AUTH_CONTEXT: 'host' } : {}),

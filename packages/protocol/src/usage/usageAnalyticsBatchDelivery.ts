@@ -1,11 +1,23 @@
 import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryBatchRequest, type UsageAnalyticsQueryBatchResponse,
-  type UsageAnalyticsQueryBatchWireResponse } from './usageAnalyticsContracts.js';
+  type UsageAnalyticsQueryBatchWireResponse, type UsageAnalyticsQueryResponse, type UsageQueryResultIssue } from './usageAnalyticsContracts.js';
 import { projectUsageAnalyticsSummary } from './usageSummary.js';
 import { projectUsageAccountingSessionIds, projectUsageAccountingSessionMembership } from './usageAccountingMembership.js';
 
 export type UsageContributionProjection = 'work' | 'evidence';
 export const USAGE_PRICE_CATALOG_VERSION_QUERY = 'priceCatalogVersion';
 export const USAGE_PRICE_CATALOG_RETAINED = 'price-catalog=retained';
+
+export function formatUsageAnalyticsBatchPath(catalogVersion?: string): string {
+  return catalogVersion
+    ? `/v2/usage/query-batch?${USAGE_PRICE_CATALOG_VERSION_QUERY}=${encodeURIComponent(catalogVersion)}`
+    : '/v2/usage/query-batch';
+}
+
+export function isUsagePriceCatalogRetained(contentType: unknown): boolean {
+  // Fastify can quote token values when it adds a charset.
+  return typeof contentType === 'string' && contentType.split(';').slice(1).some(parameter =>
+    parameter.trim().replace(/="([^"]*)"$/, '=$1') === USAGE_PRICE_CATALOG_RETAINED);
+}
 
 // Across the 147k-row sizing runs, this was the largest tested frame whose
 // decode p99 stayed within Usage's 20 ms work slice for all three encodings.
@@ -140,6 +152,89 @@ export function* projectUsageAnalyticsBatchContributionPages(results: UsageAnaly
       offset = nextOffset;
     } while (true);
   }
+}
+
+export type UsageAccountingBatchValue = UsageAnalyticsQueryResponse
+  | Pick<Extract<UsageAnalyticsQueryBatchResponse['results'][number], { error: string }>, 'error'>
+  | UsageAccountingBatchAdmissionError;
+
+export class UsageAccountingBatchAdmissionError extends Error {
+  readonly code = 'usage_query_result_invalid';
+  readonly details: { issues: UsageQueryResultIssue[] };
+
+  constructor(code: string, path: string[]) {
+    super('Invalid accounting batch membership or page');
+    this.details = { issues: [{ code, path }] };
+  }
+}
+
+type PublishUsageAccountingBatchValue = (key: string, value: UsageAccountingBatchValue,
+  phase: 'summary' | 'detail' | 'complete') => void;
+
+/** Admit the response in delivery order so summary borrowers can settle before selected detail. */
+export function createUsageAnalyticsBatchAdmission(
+  request: Pick<UsageAnalyticsQueryBatchRequest, 'queries' | 'contributionQueries'>,
+) {
+  const pending = new Set(request.queries.map(getUsageAnalyticsQueryRequestKey));
+  const detail = new Set(request.contributionQueries?.map(getUsageAnalyticsQueryRequestKey));
+  const pages = new Map<string, { value: UsageAnalyticsQueryResponse;
+    rows: NonNullable<UsageAnalyticsQueryResponse['contributions']>; totalCount?: number }>();
+  return {
+    accept(batch: UsageAnalyticsQueryBatchResponse, priceCatalog: UsageAnalyticsQueryBatchResponse['priceCatalog'],
+      publish: PublishUsageAccountingBatchValue): void {
+      for (const row of batch.results) {
+        const key = getUsageAnalyticsQueryRequestKey(row.query);
+        if (!pending.has(key) || pages.has(key)) {
+          throw new UsageAccountingBatchAdmissionError('result_membership', ['results']);
+        }
+        if ('error' in row) {
+          pending.delete(key);
+          publish(key, { error: row.error }, 'complete');
+          continue;
+        }
+        const value = priceCatalog ? { ...row.value, priceCatalog } : row.value;
+        if (detail.has(key) && value.summary && value.contributions === undefined) {
+          pages.set(key, { value, rows: [] });
+          publish(key, value, 'summary');
+        } else {
+          pending.delete(key);
+          publish(key, value, 'complete');
+        }
+      }
+      for (const page of batch.contributionPages ?? []) {
+        const key = getUsageAnalyticsQueryRequestKey(page.query);
+        const held = pages.get(key);
+        if (!held) throw new UsageAccountingBatchAdmissionError('detail_header_missing', ['contributionPages']);
+        if (page.offset !== held.rows.length) {
+          throw new UsageAccountingBatchAdmissionError('detail_offset', ['contributionPages', 'offset']);
+        }
+        if (held.totalCount !== undefined && held.totalCount !== page.totalCount) {
+          throw new UsageAccountingBatchAdmissionError('detail_count', ['contributionPages', 'totalCount']);
+        }
+        const end = held.rows.length + page.rows.length;
+        if (end > page.totalCount || (page.nextOffset === null
+          ? end !== page.totalCount : page.nextOffset !== end || page.rows.length === 0)) {
+          throw new UsageAccountingBatchAdmissionError('detail_completion', ['contributionPages', 'nextOffset']);
+        }
+        held.totalCount = page.totalCount;
+        for (const row of page.rows) held.rows.push(row);
+        if (page.nextOffset === null) {
+          pending.delete(key);
+          pages.delete(key);
+          publish(key, { ...held.value, contributions: held.rows }, 'detail');
+        }
+      }
+    },
+    finish(publish: PublishUsageAccountingBatchValue): void {
+      for (const key of pending) {
+        const missingDetail = pages.has(key);
+        publish(key, new UsageAccountingBatchAdmissionError('incomplete_batch', [missingDetail ? 'contributionPages' : 'results']),
+          missingDetail ? 'detail' : 'complete');
+      }
+      pending.clear();
+      pages.clear();
+    },
+  };
 }
 
 /** JSON exposes one explicitly incomplete detail page; NDJSON completes that read in one response. */

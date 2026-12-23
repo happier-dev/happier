@@ -264,7 +264,7 @@ function createSessionInteractionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.approval_reviewer.set', executionPlacement: 'session', approval: {result: 'none'},
-    title: 'Set session approval reviewer',
+    title: 'Set Session approval reviewer',
     description: 'Enable or disable request-only background approval review for this session, or use null to follow the Account default.',
     safety: 'safe',
     sideEffectClass: 'write',
@@ -285,7 +285,7 @@ function createSessionInteractionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.attention.set', approval: {result: 'none'},
-    title: 'Settle or snooze a session',
+    title: 'Settle or snooze a Session',
     description: 'Write the caller\u2019s own Inbox attention standing for one or more sessions: settle them (standing false), keep them standing, or snooze them until a time (remindAt). Each session reports its own result. Settle pairs with session.read_state.set. Agent calls use the normal Action approval policy.',
     safety: 'safe',
     sideEffectClass: 'write',
@@ -298,6 +298,7 @@ function createSessionInteractionActionSpecs() {
       voice: { argsExample: '{"sessionIds":["{{sessionId}}"],"standing":false}' },
     },
     inputHints: {
+      description: 'Mark this Session’s attention item as settled or snooze it.',
       title: 'Settle or snooze a session',
       fields: [
         { path: 'sessionIds', title: 'Session ids', prompt: 'Which sessions?', widget: 'text_list', listSeparator: 'comma', required: true },
@@ -493,7 +494,7 @@ function createSessionInteractionActionSpecs() {
     toolExposure: { agent: 'direct', mcp: 'direct' },
     bindings: { voiceClientToolName: 'raiseNeedsYou', mcpToolName: 'session_needs_you_raise', rpcMethod: 'session.needs_you.raise' },
     surfaces: { ui: false, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    inputHints: { fields: [
+    inputHints: { description: 'Raise a question in the current Session or withdraw a question you raised.', fields: [
       { path: 'sessionId', title: 'Session', widget: 'text' },
       { path: 'mode', title: 'Wait or continue', widget: 'select', options: [
         { value: 'wait', label: 'Wait' }, { value: 'continue', label: 'Continue' },
@@ -592,7 +593,7 @@ function createSessionInteractionActionSpecs() {
     placements: [],
     bindings: { mcpToolName: 'session_control_switch', rpcMethod: 'switch' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    inputHints: { fields: [
+    inputHints: { description: 'Hand control of the selected Session to the chosen controller.', fields: [
       { path: 'sessionId', title: 'Session id', widget: 'text' },
       { path: 'to', title: 'Control', widget: 'select', required: true, options: [
         { value: 'remote', label: 'Remote' }, { value: 'local', label: 'Local terminal' },
@@ -604,7 +605,7 @@ function createSessionInteractionActionSpecs() {
   {
     id: 'session.mode.set', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
-    title: 'Set session mode',
+    title: 'Set Session mode',
     sideEffectClass: 'write',
     description: 'Request a new ACP session mode for the current session when the active provider supports session modes.',
     safety: 'safe',
@@ -644,7 +645,7 @@ function createSessionInteractionActionSpecs() {
     id: SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, approval: {result: 'optional',flow: 'deferred'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     executionPlacement: 'session',
-    title: 'Set session configuration option',
+    title: 'Set Session configuration option',
     sideEffectClass: 'write',
     description: 'Set one provider-owned configuration option for the current session. Pass null as valueId to withdraw its override, including when the option is no longer available.',
     safety: 'safe',
@@ -659,6 +660,7 @@ function createSessionInteractionActionSpecs() {
       rpc: false,
     },
     inputHints: {
+      description: 'Change a provider setting for this Session or clear its current override.',
       title: 'Set session configuration option',
       fields: [
         { path: 'sessionId', title: 'Session id', widget: 'text' },
@@ -674,14 +676,14 @@ function createSessionInteractionActionSpecs() {
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     executionPlacement: 'session',
     approvalPolicy: { uiConfirmation: 'direct' },
-    title: 'Set session connected-account routing',
+    title: 'Set Session connected-account routing',
     sideEffectClass: 'write',
     description: 'Apply a confirmed connected-account routing selection to the current session.',
     safety: 'danger',
     placements: [],
     bindings: { mcpToolName: 'session_connected_services_auth_set' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { title: 'Set session connected-account routing', fields: [
+    inputHints: { description: 'Apply the reviewed connected account for this Session’s requests.', title: 'Set session connected-account routing', fields: [
       { path: 'routing', title: 'Connected-account routing', widget: 'json', optionsSourceId: SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID },
     ] },
     outputSchema: lazyZodSchema(() => withSessionTargetFanoutResultV1(SessionConnectedServiceAuthSwitchSuccessSchema)),
@@ -689,7 +691,7 @@ function createSessionInteractionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1, executionPlacement: 'client', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Set primary action session',
+    title: 'Set primary action Session',
     sideEffectClass: 'write',
     description: 'Set which session the voice assistant should target by default.',
     safety: 'safe',
@@ -720,7 +722,7 @@ function createSessionInteractionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.target.tracked.set', executionPlacement: 'client', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Set Include in Voice sessions',
+    title: 'Set Include in Voice Sessions',
     sideEffectClass: 'write',
     description: 'Set which sessions are included in Voice through Account Follow.',
     safety: 'safe',

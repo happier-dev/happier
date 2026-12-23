@@ -69,6 +69,25 @@ async function prepareAnalysis(params: ExecutionRunProfilePrepareStartParams): P
 }
 
 describe('initial generation context', () => {
+  it('publishes the Walkthrough when Codex fills absent optional native schema properties with null', async () => {
+    return runWithScmAccountScope('account', async () => {
+      const admitted = await admitInitial(start(input(['walkthrough'])));
+      const schema = ScmDiffSummaryProfile.buildNativeOutputSchema?.(admitted.start);
+      expect(schema).toMatchObject({ type: 'object', additionalProperties: false,
+        required: expect.arrayContaining(['walkthrough', 'summaryMarkdown']),
+        properties: { walkthrough: { anyOf: [expect.objectContaining({ type: 'object', additionalProperties: false,
+          required: expect.arrayContaining(['title', 'readingHint']) }), { type: 'null' }] } } });
+      const result = await ScmDiffSummaryProfile.onTurnComplete!({ ...admitted,
+        turnId: 'native-schema', finishedAtMs: 2, rawText: JSON.stringify({
+          summaryMarkdown: null, risks: null, testImpact: null, suggestedPrBody: null,
+          commitPlan: null, reviewExplanations: null,
+          walkthrough: { title: 'Native Walkthrough', intro: '', stops: [], readingHint: null, otherChangeRefs: ['c1'] },
+        }) });
+      expect(result?.toolResultOutput).toMatchObject({ success: true,
+        outputs: { walkthrough: { state: 'complete', value: { title: 'Native Walkthrough', otherChangeRefs: ['change-1'] } } } });
+    });
+  });
+
   it('parses one model response once through saved publication and its completed envelope', async () => {
     return runWithScmAccountScope('account', async () => {
     const admitted = await admitInitial(start(input(['walkthrough'])));

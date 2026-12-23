@@ -37,11 +37,12 @@ function sendMessage(payload, cb) {
 }
 
 class WorkerScriptToolRefusal extends Error {
-  constructor(code, message, failureCause) {
+  constructor(code, message, failureCause, details) {
     super(message);
     this.name = 'ScriptToolRefusal';
     this.code = code;
     this.failureCause = failureCause;
+    this.details = details;
   }
 }
 
@@ -123,7 +124,7 @@ function handleInboundMessage(msg) {
     if (msg.ok) {
       entry.resolve(msg.result);
     } else {
-      entry.reject(new WorkerScriptToolRefusal(msg.errorCode || 'tool_failed', msg.error || 'Tool failed.', msg.failureCause));
+      entry.reject(new WorkerScriptToolRefusal(msg.errorCode || 'tool_failed', msg.error || 'Tool failed.', msg.failureCause, msg.details));
     }
     return;
   }
@@ -177,7 +178,8 @@ function handleInboundMessage(msg) {
         const code = err && typeof err.code === 'string' ? err.code : 'code_step_failed';
         const message = err instanceof Error ? err.message : String(err);
         const failureCause = err && typeof err === 'object' && 'failureCause' in err ? err.failureCause : undefined;
-        sendAndExit({ type: 'error', code, message, failureCause });
+        const details = err && typeof err === 'object' && 'details' in err ? err.details : undefined;
+        sendAndExit({ type: 'error', code, message, failureCause, details });
       }
     })();
   }

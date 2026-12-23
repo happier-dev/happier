@@ -6,6 +6,8 @@ import { createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { useSessionDraftPickerPresentation } from '@/dev/testkit/harness/sessionDraftPickerPresentation';
@@ -15,6 +17,11 @@ import type { SessionAgentContinuationSourceState } from './resolveSessionAgentC
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { settingsParse } from '@/sync/domains/settings/settings';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
 
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -39,12 +46,15 @@ beforeEach(async () => {
     sync = await loadSyncSingletonForTests();
     const purposes = createConnectedPurposeCatalogHttpBoundary();
     const http = createHomeHubArtifactHttpBoundary('account-1');
+    const session = createSessionFixture({ id: 'session-1',
+        metadata: { machineId: 'machine-1', path: '/repo', host: 'tester.local', flavor: 'claude' } });
+    const sessionHttp = createSessionMetadataHttpBoundary(() => ({ [session.id]: session }));
     account = await restoreServerAccountForTest({ serverUrl: 'https://session-draft-actions.test', accountId: 'account-1',
-        request: async (input, init) => await purposes.handle(input, init) ?? http.request(input, init) });
+        request: createSessionReadBatchFetchBoundary(async (input, init) =>
+            sessionHttp.handle(input, init) ?? await purposes.handle(input, init) ?? http.request(input, init)) });
     scope = { serverId: account.home.id, accountId: 'account-1' };
     await purposes.hydrate(scope);
-    storage.setState({ sessions: { 'session-1': createSessionFixture({ id: 'session-1', serverId: scope.serverId,
-        metadata: { machineId: 'machine-1', path: '/repo', host: 'tester.local', flavor: 'claude' } }) } });
+    storage.setState({ sessions: { [session.id]: { ...session, serverId: scope.serverId } } });
     resetSessionDraftRepositoryForTests();
     writeExistingSessionDraft({ scope, sessionId: 'session-1', materializationIntent: 'userEdit', patch: { text: 'Keep my unsent message' } });
     inspectionAvailable = true;
@@ -107,6 +117,29 @@ describe('mounted Session draft Actions', () => {
         });
         expect(machineRpc.mock.calls.every(([request]) => request.method === RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH)).toBe(true);
         expect(machineRpc).toHaveBeenCalledTimes(2);
+    });
+
+    it('says on the row that the Account turned the inspection off, and asks again on reopen', async () => {
+        const applyDisabledSurfaces = (disabledSurfaces: readonly 'ui'[]) => {
+            const current = storage.getState();
+            current.applySettingsForScope(scope, settingsParse({ ...current.settings, actionsSettingsV1: normalizeActionsSettingsV1({
+                v: 1, actions: { [SESSION_CONTINUATION_INSPECT_ACTION_ID_V1]: { disabledSurfaces } } }) }), (current.settingsVersion ?? 0) + 1);
+        };
+        const hook = await mountPicker();
+        const codexRow = () => hook.getCurrent().composeAgentPickerOptions([]).find(option => option.id.includes('codex'));
+        const turnedOff = resolveActionExecutionFailureMessage({ ok: false, errorCode: 'action_disabled', error: 'action_disabled' }, '');
+        expect(turnedOff).toBeTruthy();
+        expect(turnedOff).not.toBe(t('session.agentContinuation.unavailable.updateOrReconnect'));
+        await act(async () => applyDisabledSurfaces(['ui']));
+        await act(async () => hook.getCurrent().onAgentPickerVisibilityChange(true));
+        await vi.waitFor(() => expect(codexRow()).toMatchObject({ disabled: true, subtitle: turnedOff }));
+        expect(machineRpc).not.toHaveBeenCalled();
+
+        await act(async () => hook.getCurrent().onAgentPickerVisibilityChange(false));
+        await act(async () => applyDisabledSurfaces([]));
+        await act(async () => hook.getCurrent().onAgentPickerVisibilityChange(true));
+        await vi.waitFor(() => expect(codexRow()?.disabled).toBe(false));
+        expect(machineRpc).toHaveBeenCalledTimes(1);
     });
 
     it('leaves a stale Account draft unarmed when the pending inspection settles', async () => {

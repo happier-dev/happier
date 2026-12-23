@@ -65,6 +65,7 @@ const REJOINABLE_STORAGE_OPERATIONS: ReadonlySet<string> = new Set([
   'accepted-snapshot.resolve',
   'initialize',
   'observation.reserve',
+  'usage.settle',
   'invocations.admit',
   'invocations.recover',
 ]);
@@ -271,8 +272,8 @@ export function createWorkflowRunStorageClient(params: Readonly<{
               || (!(error as { response?: unknown }).response && (error as { code?: unknown }).code !== 'ERR_CANCELED');
             if (!REJOINABLE_STORAGE_OPERATIONS.has(currentOperation.operation) || !ambiguous) throw error;
             // Direct Run admission, Automation accepted-snapshot attachment,
-            // initialization, and caller-bound row admission/recovery all have an exact
-            // lost-response rejoin contract. Reuse caller ids and sealed bytes
+            // initialization, Usage observation settlement, and caller-bound row
+            // admission/recovery have an exact lost-response rejoin contract. Reuse caller ids and sealed bytes
             // verbatim; never resolve a mutable source again here.
             return await request();
           });

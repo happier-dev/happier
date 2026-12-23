@@ -11,10 +11,15 @@ export function useAutomationEventFilterDraft(params: Readonly<{
     payloadSchema: PluginJsonSchemaV2 | null | undefined;
     initialFilter?: AutomationEventFilterV1 | null;
     onEdit?: () => void;
+    /** A field authored by a host's dedicated control. Existing clauses still validate in the full schema. */
+    reservedField?: string;
 }>) {
     const [filterClauses, setFilterClauses] = React.useState(() => readPluginEventAutomationFilterClauses(params.initialFilter ?? null));
     const nextId = React.useRef(0);
     const payloadBrowser = React.useMemo(() => buildPluginEventAutomationPayloadBrowser(params.payloadSchema), [params.payloadSchema]);
+    const selectableFields = React.useMemo(() => params.reservedField === undefined ? payloadBrowser.fields
+        : payloadBrowser.fields.filter(field => field.pointer !== params.reservedField),
+    [params.reservedField, payloadBrowser.fields]);
     const filter = React.useMemo(() => {
         const drafted = readPluginEventAutomationFilterDraft(filterClauses);
         if (!drafted.valid) return { value: null, valid: false } as const;
@@ -26,14 +31,14 @@ export function useAutomationEventFilterDraft(params: Readonly<{
         params.onEdit?.();
     }, [params.onEdit]);
     const addFilterClause = React.useCallback(() => {
-        const first = payloadBrowser.fields[0];
+        const first = selectableFields[0];
         if (!first) return;
         const id = `draft-${nextId.current++}`;
         update(current => [...current, { id, field: first.pointer, op: first.collection ? 'contains' : 'eq', valueText: JSON.stringify(first.sampleValue) }]);
-    }, [payloadBrowser.fields, update]);
+    }, [selectableFields, update]);
     const removeFilterClause = React.useCallback((id: string) => update(current => current.filter(clause => clause.id !== id)), [update]);
     const setFilterClauseField = React.useCallback((id: string, field: string) => {
-        const selected = payloadBrowser.fields.find(candidate => candidate.pointer === field);
+        const selected = selectableFields.find(candidate => candidate.pointer === field);
         if (!selected) return;
         update(current => current.map(clause => {
             if (clause.id !== id || clause.field === field) return clause;
@@ -41,13 +46,13 @@ export function useAutomationEventFilterDraft(params: Readonly<{
             if (clause.op === 'contains') return { ...clause, field, op: 'eq', valueText: JSON.stringify(selected.sampleValue) };
             return { ...clause, field };
         }));
-    }, [payloadBrowser.fields, update]);
+    }, [selectableFields, update]);
     const setFilterClauseOperator = React.useCallback((id: string, op: PluginEventAutomationFilterClauseDraft['op']) => {
         update(current => current.map(clause => clause.id === id ? { ...clause, op } : clause));
     }, [update]);
     const setFilterClauseValueText = React.useCallback((id: string, valueText: string) => {
         update(current => current.map(clause => clause.id === id ? { ...clause, valueText } : clause));
     }, [update]);
-    return { payloadBrowser, filter, filterValid: filter.valid, filterClauses, setFilterClauses, addFilterClause,
+    return { payloadBrowser, selectableFields, filter, filterValid: filter.valid, filterClauses, setFilterClauses, addFilterClause,
         removeFilterClause, setFilterClauseField, setFilterClauseOperator, setFilterClauseValueText };
 }

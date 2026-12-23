@@ -226,6 +226,8 @@ export type DaemonPluginDevelopmentRootsOwner = Readonly<{
   readStatus(): DaemonPluginDevelopmentStatus;
   /** Projects an adopted observation, including one that awaited installation approval. */
   recordSourceCommit(commit: DevelopmentSourceCommit): void;
+  /** Retires the installed status while the trusted author root keeps observing. */
+  recordSourceUninstalled(pluginId: string): void;
   /** Workspace discoveries still awaiting one remembered project decision. */
   readPendingProjectTrusts(): readonly PendingWorkspaceProjectTrust[];
   /** Current watcher generation for a directly addressed registered source. */
@@ -350,6 +352,14 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
           ? { uiArtifactDigest: prior.uiArtifactDigest }
           : {}),
     }));
+  };
+
+  const recordSourceUninstalled = (pluginId: string): void => {
+    for (const [sourceRootPath, status] of pluginStatusBySource) {
+      if (status.pluginId !== pluginId || (status.phase !== 'active'
+        && status.phase !== 'retained_incumbent' && !status.occurrenceId && !status.uiArtifactDigest)) continue;
+      pluginStatusBySource.set(sourceRootPath, Object.freeze({ sourceRootPath, pluginId, phase: 'observing' }));
+    }
   };
 
   const deliverObservation = async (
@@ -927,6 +937,7 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
     },
     readStatus,
     recordSourceCommit,
+    recordSourceUninstalled,
     readPendingProjectTrusts() {
       return Object.freeze([...pendingProjectTrustByProjectRoot.values()]);
     },

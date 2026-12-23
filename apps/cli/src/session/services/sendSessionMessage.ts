@@ -1,11 +1,13 @@
 import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
-import { ActionFailureCauseV1Schema, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1,
+  type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
 import { isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
+import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { materializeActionRequestAttributionV1, readAuthenticatedActionRequesterAccountIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -25,7 +27,7 @@ export type { SessionInputResultV1, SessionInputUsageV1 } from '@happier-dev/pro
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { SESSION_MESSAGE_PROVENANCE_META_KEY, SessionInputRequestSchema, SessionMessageProvenanceSchema, stripSessionInputProtectedMeta, readSessionInputAuthority, readSessionInputSenderSessionIdV1, deriveWorkflowSessionInputLocalIdV2, buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, type SessionInputReplyIntentV1, type SessionInputEnqueueResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
-import type { ProviderErrorV1, SessionInputRequest, SessionMessageProvenance, SessionInputAdmissionRejectionCodeV1, SessionMessageSendResultV1, SessionPendingEnqueueByMachineRequestV1, SessionPendingExecutionRunEnqueueByMachineRequestV2, PendingRequestedActionV1, ParticipantRecipientV1, ExecutionRunInputTurnV1, ExecutionRunPublicState } from '@happier-dev/protocol';
+import type { ProviderErrorV1, SessionInputRequest, SessionMessageProvenance, SessionInputAdmissionRejectionCodeV1, SessionMessageSendResultV1, SessionPendingEnqueueByMachineRequestV1, SessionPendingExecutionRunEnqueueByMachineRequestV2, PendingRequestedActionV1, ParticipantRecipientV1, ExecutionRunPublicState } from '@happier-dev/protocol';
 import type { PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { isPreDispatchInputRejectionCodeV1, SessionInputAdmissionRejectionCodeV1Schema, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { normalizeParticipantRecipientRoutingIdentityV1, withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
@@ -69,7 +71,8 @@ import {
   waitForTranscriptEncryptedMessageByLocalId,
   type TranscriptMessageLookupResult,
 } from '@/api/session/transcriptMessageLookup';
-import type { StoredCredentials } from '@/persistence';
+import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
@@ -89,8 +92,10 @@ import {
   decryptSessionPayload,
   deriveSessionInputEqualityTagV1,
   sealSessionStoredContent,
+  resolveSessionTransportContextFromMaterial,
   tryDecryptSessionOwnerMetadataView,
   type SessionStoredContentCryptoContext,
+  type SessionTransportEncryptionMaterial,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { getExecutionRun } from '@/session/services/executionRuns';
 import {
@@ -102,10 +107,11 @@ import {
     ASSISTANT_TURN_SCAN_PAGE_LIMIT, formatStructuredTurnFailureMessage, isAssistantTurnCompletionProof,
     formatBlockedPromptDeliveryFailure, projectBlockedInputResult, readSessionInputResult as readInputResult,
     readAssistantTurnFailure, readRuntimeIssueV1, readStructuredIssuePreview, resultFromAssistantTurnOutcome,
-    readAssistantTurnOutcomeAfterCurrentUserTurn as readAssistantTurnOutcome,
+    isWorkflowSessionTurnForInput, readAssistantTurnOutcomeAfterCurrentUserTurn as readAssistantTurnOutcome,
     scanAssistantTurnAfterCurrentUserTurn, type AssistantTurnFailure, type AssistantTurnOutcome, type AssistantTurnTranscriptReader,
 } from '@happier-dev/session-core/transcript';
-import { resolveSessionTransportContext } from './resolveSessionTransportContext';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { resolveSessionTransportContext, type ResolveSessionTransportContextResult } from './resolveSessionTransportContext';
 import { rejectMissingOrArchivedSessionInputV1, requiresMachineAdmissionForSessionInput, resolveSessionInputTargetMachineId, supportsAccountPendingForCliSessionInput } from './sessionInputAdmissionIdentity';
 import { MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
 import {
@@ -181,6 +187,8 @@ export type WaitForSessionInputResult =
         | Extract<SessionMessageReplyMutationResultV1, { ok: false }>['error']
         | 'result_read_failed';
       candidates?: string[];
+      /** The typed cause of an observation that could not be read, such as an ended Home reply wait. */
+      failureCause?: ActionFailureCauseV1;
     }>;
 
 export type WaitForSessionInputReplyResult = Exclude<WaitForSessionInputResult, { ok: true }> | Readonly<{
@@ -220,10 +228,16 @@ export type WaitForSessionInputResultParams = Readonly<{
   scope?: 'user';
   recipient?: Extract<ParticipantRecipientV1, { kind: 'execution_run' }>;
   resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
+  /**
+   * An API-token invocation's executor has no Session socket: Home holds the reply read
+   * (`?wait=settled`) and wakes it when this input's reply custody settles.
+   */
+  observeThroughHomeReplyWait?: boolean;
   /** Workflow custody may close while this exact input waits for host dispatch. */
   beforeInputObservation?: () => Promise<void>;
   /** The input owner's committed transcript timestamp is the accepted fact. */
   onInputMaterialized?: (acceptedAtMs: number) => Promise<void>;
+  onObservedWorkflowTurn?: (turnId: string) => void;
   /** Live Session request attention while observing this admitted input. */
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
   /** Same-invocation transport target already resolved by `sendSessionMessage` for this exact Session. */
@@ -256,6 +270,11 @@ type SendSessionMessageParams = Readonly<{
   expectedSessionAddress?: ActionSessionAddressV1;
   /** Content authority already bound to the exact hosting Session. */
   exactSessionMaterial?: Parameters<typeof resolveSessionTransportContext>[0]['exactSessionMaterial'];
+  /**
+   * Another person's Session, opened through the signed Start in `callerInputAuthorization`.
+   * It replaces every read the installed Machine owner's credential would otherwise make.
+   */
+  signedStartSession?: Readonly<{ rawSession: RawSessionRecord; material: SessionTransportEncryptionMaterial }>;
   message: string;
   wait: boolean;
   timeoutMs: number;
@@ -358,6 +377,19 @@ function cancelledBeforeAdmission(
           : {}),
       }
     : null;
+}
+
+function resolveSignedStartTarget(session: NonNullable<SendSessionMessageParams['signedStartSession']>):
+  ResolveSessionTransportContextResult<null> {
+  const crypto = resolveSessionTransportContextFromMaterial(session);
+  return crypto.ok ? { ...crypto, sessionId: session.rawSession.id, rawSession: session.rawSession, accountEncryptionCurrentness: null }
+    : { ...crypto, sessionId: session.rawSession.id };
+}
+
+/** The person's own CLI sign-in, as a paired terminal or as the Account: Home admits what they type themselves. */
+function isPersonCliSignIn(credentials: StoredCredentials): boolean {
+  const kind = readAuthTokenProvenance(decodeJwtPayload(credentials.token), { allowLegacyHome: true })?.provenance.kind;
+  return kind === 'terminal' || kind === 'account' && hasStoredSessionCredentialProvenance(credentials);
 }
 
 function rejectedProtectedInputBeforeAdmission(
@@ -622,6 +654,17 @@ function projectBlockedPromptDeliveryAdmissionResult(reason: PendingQueueDeliver
     : { status: 'rejected', code: rejection.data };
 }
 
+export function projectTurnFailureSettlement(
+  failure: Readonly<{ kind: 'cancelled' }> | Readonly<{ kind: 'failed'; runtimeIssueV1?: SessionRuntimeIssueV1 }>,
+  localId: string,
+): Extract<SessionMessageSendResultV1, { status: 'failed' | 'cancelled' }> {
+  if (failure.kind === 'cancelled') return { status: 'cancelled', localId, code: 'session_input_turn_cancelled' };
+  return {
+    status: 'failed', localId, code: 'session_input_turn_failed',
+    ...(failure.runtimeIssueV1 ? { runtimeIssueV1: failure.runtimeIssueV1 } : {}),
+  };
+}
+
 function projectBlockedPromptDelivery(
   delivery: Extract<CurrentPromptDeliveryOutcome, { kind: 'blocked' }>,
   localId: string,
@@ -635,12 +678,9 @@ function projectBlockedPromptDelivery(
     code: 'wait_failed',
     message,
     admissionResult,
-    ...(inputDeliveryIssue ? { settlementResult: {
-      status: 'failed',
-      code: 'session_input_turn_failed',
-      localId,
-      runtimeIssueV1: inputDeliveryIssue,
-    } } : {}),
+    ...(inputDeliveryIssue ? {
+      settlementResult: projectTurnFailureSettlement({ kind: 'failed', runtimeIssueV1: inputDeliveryIssue }, localId),
+    } : {}),
   };
   return { result, sendResult };
 }
@@ -806,9 +846,10 @@ function assistantTurnTranscript(params: CliAssistantTurnTranscript): AssistantT
 }
 
 async function readAssistantTurnOutcomeAfterCurrentUserTurn(
-    params: Omit<Parameters<typeof readAssistantTurnOutcome>[0], 'transcript' | 'readTurns'> & CliAssistantTurnTranscript,
+    params: Omit<Parameters<typeof readAssistantTurnOutcome>[0], 'transcript'> & CliAssistantTurnTranscript,
 ): Promise<AssistantTurnOutcome> {
-    return readAssistantTurnOutcome({ ...params, transcript: assistantTurnTranscript(params), readTurns: () => fetchSessionTurnsProjection(params) });
+    return readAssistantTurnOutcome({ ...params, transcript: assistantTurnTranscript(params),
+      readTurns: params.readTurns ?? (() => fetchSessionTurnsProjection(params)) });
 }
 
 async function findAssistantFailureAfterCurrentUserTurn(params: Readonly<{
@@ -844,6 +885,7 @@ type AssistantCompletionObservationParams = Readonly<{
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
   events?: SessionEventSource;
+  readTurns?: Parameters<typeof readAssistantTurnOutcome>[0]['readTurns'];
 }>;
 type RunReplyRefusal = NonNullable<ReturnType<typeof readExecutionRunReplyRefusal>>;
 type ReplyObservation = Readonly<{
@@ -991,6 +1033,15 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
             return { kind: 'fulfilled', outcome: replyOutcome };
           }
         }
+        if (replyOutcome?.kind === 'failed' && params.sidechainId && acceptedTurnId) {
+          // Run turns are recorded in the sidechain. The Session Turn projection owns only the primary Session.
+          const runTurn = await readExecutionRunInputTranscriptOutcome({
+            ...params, sidechainId: params.sidechainId, acceptedTurnId, deadlineMs: null,
+          }).catch(() => null);
+          return runTurn && typeof runTurn === 'object' && runTurn.kind === 'failed'
+            ? runTurn
+            : { kind: 'fulfilled', outcome: replyOutcome };
+        }
         // While an obligated reply is still unsettled, neither Session turns nor
         // transcript rows can satisfy this wait; wait for reply progress instead.
         const awaitingUnsettledReply = Boolean(params.reply) && !replyOutcome && !originalHasNoReply && !publishedDiscussionAnswer;
@@ -1038,6 +1089,7 @@ export async function readSessionInputResult(params: Readonly<{
   projection?: 'reply';
   callerPluginId?: string; signal?: AbortSignal; resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
+  exactSessionMaterial?: Parameters<typeof resolveSessionTransportContext>[0]['exactSessionMaterial'];
 }>): Promise<SessionInputResultGetResultV1> {
   const { credentials, signal, resolveAuthorizationHeaders } = params;
   const address = (sessionId: string) => ({ serverId: params.serverId ?? configuration.activeServerId, sessionId });
@@ -1061,6 +1113,8 @@ export async function readSessionInputResult(params: Readonly<{
   });
 }
 
+type ExecutionRunInputTurnOutcome = 'active' | 'completed' | AssistantTurnFailure;
+
 /**
  * Reads one admitted input's exact retained-runtime turn state from the run's
  * public projection. The projection exposes only the current occurrence's
@@ -1072,16 +1126,20 @@ export async function readSessionInputResult(params: Readonly<{
 function readExecutionRunInputTurnOutcome(params: Readonly<{
   run: ExecutionRunPublicState;
   localId: string;
-}>): ExecutionRunInputTurnV1['state'] | null {
+}>): ExecutionRunInputTurnOutcome | null {
   const current = params.run.inputTurns?.current;
-  if (current?.inputIds.includes(params.localId)) {
-    return current.state;
-  }
   const last = params.run.inputTurns?.last;
-  if (last?.inputIds.includes(params.localId)) {
-    return last.state;
+  const turn = current?.inputIds.includes(params.localId) ? current
+    : last?.inputIds.includes(params.localId) ? last : null;
+  if (!turn) return null;
+  if (turn.state === 'failed') {
+    return {
+      kind: 'failed', message: 'Execution Run turn failed',
+      ...(turn.error?.runtimeIssueV1 ? { runtimeIssueV1: turn.error.runtimeIssueV1 } : {}),
+    };
   }
-  return null;
+  if (turn.state === 'cancelled') return { kind: 'cancelled', message: 'Execution Run turn cancelled' };
+  return turn.state;
 }
 
 async function readExecutionRunInputTranscriptOutcome(params: Readonly<{
@@ -1089,27 +1147,28 @@ async function readExecutionRunInputTranscriptOutcome(params: Readonly<{
   sessionId: string;
   localId: string;
   sidechainId: string;
+  acceptedTurnId: string | null;
   materializedSeq: number;
   ctx: Readonly<{
     encryptionKey: Uint8Array;
     encryptionVariant: 'legacy' | 'dataKey';
   }> | null;
-  deadlineMs: number;
+  deadlineMs: number | null;
   signal?: AbortSignal;
   resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
-}>): Promise<ExecutionRunInputTurnV1['state'] | null> {
+}>): Promise<ExecutionRunInputTurnOutcome | null> {
   let afterSeq = Math.max(0, Math.trunc(params.materializedSeq) - 1);
   while (true) {
     if (params.signal?.aborted) return null;
-    const remainingMs = params.deadlineMs - Date.now();
-    if (remainingMs <= 0) return null;
+    const remainingMs = params.deadlineMs === null ? null : params.deadlineMs - Date.now();
+    if (remainingMs !== null && remainingMs <= 0) return null;
     const rows = await fetchEncryptedTranscriptPageAfterSeq({
       token: params.token,
       sessionId: params.sessionId,
       afterSeq,
       limit: ASSISTANT_TURN_SCAN_PAGE_LIMIT,
       sidechainId: params.sidechainId,
-      timeoutMs: Math.max(1, Math.trunc(remainingMs)),
+      ...(remainingMs === null ? {} : { timeoutMs: Math.max(1, Math.trunc(remainingMs)) }),
       ...(params.signal ? { signal: params.signal } : {}),
       ...(params.resolveAuthorizationHeaders
         ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
@@ -1125,9 +1184,9 @@ async function readExecutionRunInputTranscriptOutcome(params: Readonly<{
       const meta = asRecord(record?.meta);
       const inputTurn = createStoredReadSchema(ExecutionRunInputTurnV1Schema).safeParse(meta?.happierExecutionRunInputTurnV1);
       if (!inputTurn.success || !inputTurn.data.inputIds.includes(params.localId)) continue;
+      if (params.acceptedTurnId !== null && inputTurn.data.turnId !== params.acceptedTurnId) continue;
       const failure = readAssistantTurnFailure(decrypted);
-      if (failure?.kind === 'failed') return 'failed';
-      if (failure?.kind === 'cancelled') return 'cancelled';
+      if (failure) return failure;
       // Streaming text carries the current (active) input identity too. It is
       // not terminal unless the owner marks completion or emits task_complete.
       if (isAssistantTurnCompletionProof(decrypted)
@@ -1162,7 +1221,7 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
   readExecutionRun?: SendSessionMessageParams['readExecutionRun'];
   signal?: AbortSignal;
   resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
-}>): Promise<ExecutionRunInputTurnV1['state'] | 'observation_cancelled' | Extract<CurrentPromptDeliveryOutcome, { kind: 'blocked' }> | null> {
+}>): Promise<Exclude<ExecutionRunInputTurnOutcome, 'active'> | 'observation_cancelled' | Extract<CurrentPromptDeliveryOutcome, { kind: 'blocked' }> | null> {
   const deadlineMs = Date.now() + Math.max(1, Math.trunc(params.timeoutMs));
   // The accepted transcript anchor is shared Session storage, but Pending
   // status is target-scoped. Do not call the main Pending reader here: a
@@ -1183,7 +1242,7 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
   });
   if (params.signal?.aborted) return 'observation_cancelled';
   if (delivery.kind === 'blocked') return delivery;
-  if (delivery.kind === 'cancelled') return 'cancelled';
+  if (delivery.kind === 'cancelled') return { kind: 'cancelled', message: 'Execution Run turn cancelled' };
   if (delivery.kind !== 'materialized') return null;
   const materialized = delivery.message;
   const events = openSessionEventSource({
@@ -1195,7 +1254,7 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
     while (true) {
       const revision = events.currentRevision();
       if (params.signal?.aborted) return 'observation_cancelled';
-      let turnState: ExecutionRunInputTurnV1['state'] | null = null;
+      let turnState: ExecutionRunInputTurnOutcome | null = null;
       try {
         if (params.resolveAuthorizationHeaders && !params.readExecutionRun) {
           turnState = materialized.sidechainId
@@ -1204,6 +1263,7 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
                 sessionId: params.sessionId,
                 localId: params.localId,
                 sidechainId: materialized.sidechainId,
+                acceptedTurnId: null,
                 materializedSeq: materialized.seq,
                 ctx: params.crypto.ctx,
                 deadlineMs,
@@ -1242,6 +1302,7 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
                   sessionId: params.sessionId,
                   localId: params.localId,
                   sidechainId: parsed.data.run.sidechainId,
+                  acceptedTurnId: null,
                   materializedSeq: materialized.seq,
                   ctx: params.crypto.ctx,
                   deadlineMs,
@@ -1257,9 +1318,7 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
         // Missing run evidence is not success. Re-observe on change or reconnect.
       }
       if (params.signal?.aborted) return 'observation_cancelled';
-      if (turnState === 'completed' || turnState === 'failed' || turnState === 'cancelled') {
-        return turnState;
-      }
+      if (turnState !== null && turnState !== 'active') return turnState;
       const remainingMs = deadlineMs - Date.now();
       if (remainingMs <= 0) {
         return null;
@@ -1271,6 +1330,61 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
   } finally {
     await events.close();
   }
+}
+
+/** Ends a Home-held reply wait with a typed cause the Send result carries unchanged. */
+function createHomeReplyWaitEndedError(errorCode: 'session_archived' | 'server_shutdown' | 'reply_wait_unsupported'): Error {
+  return Object.assign(new Error(`Session reply wait ended: ${errorCode}`), {
+    failureCause: { phase: 'session.message.send', errorClass: 'Error', errorCode, httpStatus: null },
+  });
+}
+
+/**
+ * Change source for an input observed through Home's held reply read. Each wait is one held
+ * request; the existing readers re-read and keep every decision. Once custody has settled there
+ * is no further change to wait for, so the source never re-requests an answered read.
+ */
+function openHomeReplyWaitEventSource(params: Readonly<{
+  credentials: StoredCredentials; sessionId: string; localId: string; onSessionDeleted: () => void;
+  resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
+}>): SessionEventSource {
+  let revision = 0;
+  let settled = false;
+  const closed = new AbortController();
+  return {
+    currentRevision: () => revision,
+    setWatch: () => {},
+    setHandlers: () => {},
+    waitForChange: async (observedRevision, wait) => {
+      if (revision !== observedRevision) return true;
+      if (settled || closed.signal.aborted || wait.signal?.aborted) return false;
+      if (wait.deadlineMs !== null && Date.now() >= wait.deadlineMs) return false;
+      const deadline = wait.deadlineMs === null ? undefined : AbortSignal.timeout(Math.max(1, wait.deadlineMs - Date.now()));
+      const signal = AbortSignal.any([closed.signal, ...(wait.signal ? [wait.signal] : []), ...(deadline ? [deadline] : [])]);
+      const { waitForSessionMessageReplySettled } = await import('./sessionMessageReply');
+      let held: Awaited<ReturnType<typeof waitForSessionMessageReplySettled>>;
+      try {
+        held = await waitForSessionMessageReplySettled({ credentials: params.credentials, sessionId: params.sessionId,
+          localId: params.localId, signal,
+          ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) });
+      } catch (error) {
+        if (signal.aborted) return false;
+        throw error;
+      }
+      if (held === 'unsupported') throw createHomeReplyWaitEndedError('reply_wait_unsupported');
+      // Pending blocked the queued input: the readers re-read its delivery and decide. It stays retryable.
+      if (held.settled === 'delivery_blocked') {
+        revision += 1;
+        return true;
+      }
+      if (held.settled !== 'reply') throw createHomeReplyWaitEndedError(held.settled);
+      settled = true;
+      if (held.reply.status === 'unavailable') params.onSessionDeleted();
+      revision += 1;
+      return true;
+    },
+    close: async () => { closed.abort(); },
+  };
 }
 
 /**
@@ -1318,13 +1432,17 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       };
     }
 
-    events = openSessionEventSource({
-      token: params.credentials.token,
-      sessionId: sessionTarget.sessionId,
-      scope: params.scope,
-      onSessionDeleted: () => removed.abort(),
-      watch: buildPromptDeliveryWatch(sessionTarget.sessionId, localId),
-    });
+    events = params.observeThroughHomeReplyWait
+      ? openHomeReplyWaitEventSource({ credentials: params.credentials, sessionId: sessionTarget.sessionId, localId,
+          onSessionDeleted: () => removed.abort(),
+          ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) })
+      : openSessionEventSource({
+          token: params.credentials.token,
+          sessionId: sessionTarget.sessionId,
+          scope: params.scope,
+          onSessionDeleted: () => removed.abort(),
+          watch: buildPromptDeliveryWatch(sessionTarget.sessionId, localId),
+        });
     const deliveryParams = {
       token: params.credentials.token,
       sessionId: sessionTarget.sessionId,
@@ -1337,6 +1455,21 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       ...(signal ? { signal } : {}),
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     };
+    const onObservedWorkflowTurn = params.onObservedWorkflowTurn;
+    let readWorkflowTurns = false;
+    const readTurns = onObservedWorkflowTurn ? async () => {
+      const projection = await fetchSessionTurnsProjection(deliveryParams);
+      readWorkflowTurns = projection !== null;
+      for (const turn of projection?.turns ?? []) {
+        if (isWorkflowSessionTurnForInput(turn, localId)) onObservedWorkflowTurn(turn.turnId);
+      }
+      return projection;
+    } : undefined;
+    // Some original replies settle without reading the turn projection. Use the
+    // same metadata read in that case, keeping the already-settled reply intact.
+    const observeSettledWorkflowTurn = async () => {
+      if (!readWorkflowTurns) await readTurns?.().catch(() => undefined);
+    };
     const promptDelivery = params.observeReply
       ? await waitForCurrentPromptDelivery({ ...deliveryParams, replyCredentials: params.credentials })
       : await waitForCurrentPromptDelivery(deliveryParams);
@@ -1344,6 +1477,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
     if (promptDelivery.kind === 'rejected') return { ok: false, code: promptDelivery.code };
     if (promptDelivery.kind === 'fulfilled') {
+      await observeSettledWorkflowTurn();
       return { ok: true, sessionId: sessionTarget.sessionId, localId,
         result: promptDelivery, replyOutcome: promptDelivery.outcome };
     }
@@ -1391,6 +1525,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       deadlineMs: acceptedDeadlineMs,
       scope: params.scope,
       events,
+      ...(readTurns ? { readTurns } : {}),
       serverFeaturesSnapshot: params.serverFeaturesSnapshot,
       ...(params.onAttentionRequired ? { initialSession: sessionTarget.rawSession,
         onAttentionRequired: params.onAttentionRequired } : {}),
@@ -1405,6 +1540,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       : await waitForAssistantCompletionAfterCurrentUserTurn(completionParams);
     if (removed.signal.aborted) return { ok: false, code: 'session_not_found' };
     if ('ok' in outcome) return { ok: false, code: outcome.error };
+    if (outcome.kind !== 'missing') await observeSettledWorkflowTurn();
     const replyOutcome = originalReply?.status === 'available' ? originalReply.progress.outcome : undefined;
     if (outcome.kind === 'missing') {
       if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
@@ -1431,7 +1567,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     if (removed.signal.aborted) return { ok: false, code: 'session_not_found' };
     if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
     if (parseActionExecuteFailure(error)) throw error;
-    return { ok: false, code: 'result_read_failed' };
+    return { ok: false, code: 'result_read_failed', failureCause: projectActionFailureCauseV1(error, 'session.message.send') };
   } finally {
     dispose();
     await events?.close();
@@ -1449,9 +1585,9 @@ export async function sendSessionMessage(
 ): Promise<SendSessionMessageResult> {
   const cancelledAtStart = cancelledBeforeAdmission(params.signal, params.inputAdmission !== undefined);
   if (cancelledAtStart) return cancelledAtStart;
-  let sessionTarget: Awaited<ReturnType<typeof resolveSessionTransportContext>>;
+  let sessionTarget: ResolveSessionTransportContextResult<AccountEncryptionCurrentnessResponse | null>;
   try {
-    sessionTarget = await resolveSessionTransportContext({
+    sessionTarget = params.signedStartSession ? resolveSignedStartTarget(params.signedStartSession) : await resolveSessionTransportContext({
       reason: 'session-control',
       credentials: params.credentials,
       idOrPrefix: params.idOrPrefix,
@@ -1480,7 +1616,8 @@ export async function sendSessionMessage(
         : {}),
     };
   }
-  params.onResolvedSessionTarget?.(sessionTarget);
+  const { accountEncryptionCurrentness } = sessionTarget;
+  if (accountEncryptionCurrentness) params.onResolvedSessionTarget?.({ ...sessionTarget, accountEncryptionCurrentness });
   const sessionId = sessionTarget.sessionId;
   if (typeof sessionId !== 'string' || sessionId.length === 0) {
     throw new Error('Resolved session transport context is missing session id');
@@ -1540,10 +1677,11 @@ export async function sendSessionMessage(
       return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_input_invalid' } };
     }
   }
-  const decryptedMetadata = tryDecryptSessionOwnerMetadataView({
+  const usesScopedSessionKey = params.exactSessionMaterial?.proof === 'stored_metadata';
+  const decryptedMetadata = usesScopedSessionKey || !accountEncryptionCurrentness ? null : tryDecryptSessionOwnerMetadataView({
     credentials: params.credentials,
     rawSession: sessionTarget.rawSession,
-    accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
+    accountEncryptionMode: accountEncryptionCurrentness.mode,
   });
   // Externally linked Sessions receive Agent-visible input only after External
   // Sessions takeover. This is the canonical pre-admission refusal for every
@@ -1552,6 +1690,10 @@ export async function sendSessionMessage(
   // than as a per-Action UI gate. Unlinked inactive sessions keep the
   // canonical enqueue-then-resume behavior below.
   if (sessionTarget.rawSession.active !== true) {
+    // A scoped Session key cannot supply the private owner facts required to wake this Session.
+    if (usesScopedSessionKey) {
+      throw createActionExecuteFailureError(apiTokenEncryptionAccessRequired());
+    }
     const linkAuthority = resolveLinkedExternalSessionAuthorityV1(
       decryptedMetadata && typeof decryptedMetadata === 'object' && !Array.isArray(decryptedMetadata)
         ? decryptedMetadata
@@ -1584,8 +1726,7 @@ export async function sendSessionMessage(
     && params.executionAuthority !== 'account_automation' && !params.callerInputAuthorization && !params.targetMachineId
     && supportsAccountPendingForCliSessionInput({
       request: protectedAdmission.request, wait: params.wait, recipient,
-      cliSession: { role: sessionRole, pairedTerminal: sessionRole === 'owner'
-        && readAuthTokenProvenance(decodeJwtPayload(params.credentials.token), { allowLegacyHome: true })?.provenance.kind === 'terminal' },
+      cliSession: { role: sessionRole, pairedTerminal: sessionRole === 'owner' && isPersonCliSignIn(params.credentials) },
       structuredInput: params.messageMeta?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1],
     });
   const usesSharedAccountPending = usesAccountPending && sessionRole === 'recipient';
@@ -1603,6 +1744,9 @@ export async function sendSessionMessage(
     && protectedAdmission?.request.v === 1
     && (protectedAdmission.request.producer === 'cli' || protectedAdmission.request.producer === 'happierApp'
       || protectedAdmission.request.producer === 'voiceInput'
+      // Only a Send from the plugin's own active UI, or an Action the person confirmed, carries present-user execution.
+      || (protectedAdmission.request.producer === 'pluginSession' && params.executionAuthority === 'present_user'
+        && !protectedAdmission.request.actionRequestAttributionV1)
       || (protectedAdmission.request.producer === 'sessionAction' && params.executionAuthority === 'present_user'
         && protectedAdmission.request.caller?.kind === 'host' && !protectedAdmission.request.sourceSession
         && !protectedAdmission.request.actionRequestAttributionV1))) {
@@ -1699,7 +1843,8 @@ export async function sendSessionMessage(
   }
   // CLI admission adds immutable authority without changing the ordinary
   // human-send contract: absent overrides still inherit the target defaults.
-  const shouldProjectTargetDefaults = (protectedAdmission === null || protectedAdmission.request.producer === 'cli')
+  const shouldProjectTargetDefaults = !usesScopedSessionKey
+    && (protectedAdmission === null || protectedAdmission.request.producer === 'cli')
     && executionRunRecipient === undefined;
   const hasExplicitPermissionMode = typeof params.permissionModeOverride === 'string'
     && params.permissionModeOverride.trim().length > 0;
@@ -1835,10 +1980,12 @@ export async function sendSessionMessage(
   try {
     if (requiresMachineAdmission || hostOnboarding) {
       const admissionTransport = params.machineAdmissionTransport;
+      // The exact scoped key comes with an admitted Session placement.
+      const admittedMachineId = usesScopedSessionKey ? params.callerInputAuthorization?.binding.machineId : params.targetMachineId;
       const targetMachineId = resolveSessionInputTargetMachineId({
         decryptedMetadata,
         rawSession: sessionTarget.rawSession as Readonly<Record<string, unknown>>,
-        ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
+        ...(admittedMachineId ? { targetMachineId: admittedMachineId } : {}),
       });
       if (params.signal?.aborted) {
         return {
@@ -1921,7 +2068,8 @@ export async function sendSessionMessage(
         };
       }
       let terminal = false;
-      if (result.status === 'alreadyAccepted' && !executionRunRecipient) {
+      // Home answered for the requester; the Machine owner's credential cannot read their queue.
+      if (result.status === 'alreadyAccepted' && !executionRunRecipient && !params.signedStartSession) {
         try {
           const pendingStatuses = await listPendingQueueV2DeliveryStatusesFromServer({
             token: params.credentials.token,
@@ -1988,6 +2136,7 @@ export async function sendSessionMessage(
           serverHttpBaseUrl: resolveServerHttpBaseUrl(),
           serverIdentityId: params.serverIdentityId ?? readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot) ?? undefined,
           personStopHeld: crossesStopHold,
+          ...(params.executionAuthority ? { authority: params.executionAuthority } : {}),
           ...(params.signal ? { signal: params.signal } : {}),
         }).catch(() => ({ ok: false as const }));
         const cancelled = cancelledBeforeAdmission(params.signal, true);
@@ -1996,7 +2145,9 @@ export async function sendSessionMessage(
           resumeThroughPendingActivation = true;
         } else if (resume) {
           if (!('deliver' in resume)) return { ok: false, code: 'admission_rejected',
-            admissionResult: rejectedProtectedInputBeforeAdmission('admission_rejected', 'session.message.requester_resume') };
+            // Nothing was accepted: the sender hears why the Session can't start.
+            admissionResult: rejectUnavailableSessionInputV1('session.message.requester_resume',
+              'errorCode' in resume ? resume : { ok: false, errorCode: 'admission_rejected', error: 'admission_rejected' }) };
           resumeOnRequesterMachine = resume;
         }
       }
@@ -2172,7 +2323,9 @@ export async function sendSessionMessage(
     && (crossesStopHold || enqueueResult.managedActivationLocalId === undefined)) {
     const resumeResult: InactiveSessionResumeResult = resumeOnRequesterMachine
       ? await resumeOnRequesterMachine.deliver().then(result => result.ok ? { ok: true } : {
-        ok: false, code: result.errorCode, message: result.error,
+        // The Session's Machine refused the start: this settles the accepted message and tells the sender why.
+        ok: false, code: result.errorCode, message: result.error, spawnErrorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+        errorDetail: { kind: 'launch_error', code: result.errorCode, message: result.error },
         ...(result.failureCause ? { failureCause: result.failureCause } : {}),
       })
       : await requestInactiveSessionResume({
@@ -2307,19 +2460,17 @@ export async function sendSessionMessage(
     if (typeof turnOutcome === 'object' && turnOutcome?.kind === 'blocked') {
       return projectBlockedPromptDelivery(turnOutcome, localId).sendResult;
     }
-    if (turnOutcome === 'failed' || turnOutcome === 'cancelled') {
+    if (turnOutcome) {
       // A proven exact-turn failure is a wait outcome, not an admission
       // result. No admissionResult is attached so a known failed/cancelled
       // turn can never be projected as an accepted input.
       return {
         ok: false,
         code: 'wait_failed',
-        message: turnOutcome === 'failed'
+        message: turnOutcome.kind === 'failed'
           ? 'Execution Run turn failed'
           : 'Execution Run turn cancelled',
-        settlementResult: turnOutcome === 'failed'
-          ? { status: 'failed', localId, code: 'session_input_turn_failed' }
-          : { status: 'cancelled', localId, code: 'session_input_turn_cancelled' },
+        settlementResult: projectTurnFailureSettlement(turnOutcome, localId),
       };
     }
     return {
@@ -2384,9 +2535,7 @@ export async function sendSessionMessage(
           ok: false,
           code: 'wait_failed',
           message: assistantTurnOutcome.message,
-          settlementResult: assistantTurnOutcome.kind === 'failed'
-            ? { status: 'failed', localId, code: 'session_input_turn_failed', ...(assistantTurnOutcome.runtimeIssueV1 ? { runtimeIssueV1: assistantTurnOutcome.runtimeIssueV1 } : {}) }
-            : { status: 'cancelled', localId, code: 'session_input_turn_cancelled' },
+          settlementResult: projectTurnFailureSettlement(assistantTurnOutcome, localId),
           ...(admissionResult ? { admissionResult } : {}),
         };
       }
@@ -2505,9 +2654,7 @@ export async function sendSessionMessage(
         ok: false,
         code: 'wait_failed',
         message: projectedFailure.message,
-        settlementResult: projectedFailure.kind === 'cancelled'
-          ? { status: 'cancelled', localId, code: 'session_input_turn_cancelled' }
-          : { status: 'failed', localId, code: 'session_input_turn_failed', ...(projectedFailure.runtimeIssueV1 ? { runtimeIssueV1: projectedFailure.runtimeIssueV1 } : {}) },
+        settlementResult: projectTurnFailureSettlement(projectedFailure, localId),
         ...(admissionResult ? { admissionResult } : {}),
       };
     }
@@ -2523,9 +2670,7 @@ export async function sendSessionMessage(
         ok: false,
         code: 'wait_failed',
         message: transcriptFailure.message,
-        settlementResult: transcriptFailure.kind === 'cancelled'
-          ? { status: 'cancelled', localId, code: 'session_input_turn_cancelled' }
-          : { status: 'failed', localId, code: 'session_input_turn_failed', ...(transcriptFailure.runtimeIssueV1 ? { runtimeIssueV1: transcriptFailure.runtimeIssueV1 } : {}) },
+        settlementResult: projectTurnFailureSettlement(transcriptFailure, localId),
         ...(admissionResult ? { admissionResult } : {}),
       };
     }
@@ -2560,9 +2705,7 @@ export async function sendSessionMessage(
         ok: false,
         code: 'wait_failed',
         message: assistantTurnOutcome.message,
-        settlementResult: assistantTurnOutcome.kind === 'failed'
-          ? { status: 'failed', localId, code: 'session_input_turn_failed', ...(assistantTurnOutcome.runtimeIssueV1 ? { runtimeIssueV1: assistantTurnOutcome.runtimeIssueV1 } : {}) }
-          : { status: 'cancelled', localId, code: 'session_input_turn_cancelled' },
+        settlementResult: projectTurnFailureSettlement(assistantTurnOutcome, localId),
         ...(admissionResult ? { admissionResult } : {}),
       };
     }

@@ -60,3 +60,53 @@ it('keeps a failed answer visible across reveal until explicit Refresh', async (
     expect(resource.get().data).toBe('recovered');
     expect(reads).toBe(2);
 });
+
+it('ends only an unborrowed pending demand when the last reader leaves, keeping its settled data', async () => {
+    const pending: Array<{ signal: AbortSignal; settle: (value: string) => void }> = [];
+    const resource = createResource(signal => new Promise<string>(settle => pending.push({ signal, settle })));
+    const first = resource.subscribe(() => {});
+    const second = resource.subscribe(() => {});
+    const observe = resource.subscribe(() => {}, false);
+    const read = resource.demand({ borrow: false });
+    await Promise.resolve();
+    first();
+    expect(pending[0]?.signal.aborted).toBe(false);
+    // The dependency can outlive the last mounted consumer.
+    const borrow = resource.demand();
+    second();
+    expect(pending[0]?.signal.aborted).toBe(false);
+    pending[0]!.settle('retained');
+    await Promise.all([read, borrow]);
+
+    const reopen = resource.subscribe(() => {});
+    await resource.demand({ borrow: false });
+    expect(pending).toHaveLength(1);
+    resource.invalidate();
+    const refresh = resource.demand({ borrow: false });
+    await Promise.resolve();
+    reopen();
+    expect(pending[1]?.signal.aborted).toBe(true);
+    pending[1]!.settle('no longer requested');
+    await refresh;
+    expect(resource.get()).toEqual({ status: 'ready', data: 'retained' });
+    observe();
+});
+
+it('ends the obsolete read when the owner accepts an authoritative result', async () => {
+    const pending: Array<{ signal: AbortSignal; settle: (value: string) => void }> = [];
+    const resource = createResource(signal => new Promise<string>(settle => pending.push({ signal, settle })));
+    const off = resource.subscribe(() => {});
+    const read = resource.demand({ borrow: false });
+    await Promise.resolve();
+
+    resource.accept('acknowledged value');
+    const cancelled = pending[0]?.signal.aborted;
+    off();
+    pending[0]!.settle('obsolete read');
+    await read;
+
+    void resource.demand({ borrow: false });
+    await Promise.resolve();
+    expect(resource.get()).toEqual({ status: 'ready', data: 'acknowledged value' });
+    expect({ cancelled, requests: pending.length }).toEqual({ cancelled: true, requests: 1 });
+});

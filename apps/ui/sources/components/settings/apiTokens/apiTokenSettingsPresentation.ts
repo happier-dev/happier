@@ -1,5 +1,6 @@
-import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import type { AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
+import { EMBED_SESSION_BINDING_REQUIRED_ERROR, type AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 
@@ -60,6 +61,11 @@ export function resolveApiTokenStatusLabel(presentation: Pick<ApiTokenRowPresent
     return t('settingsApiTokens.status.expiresInMinutes', { count: expiresIn.count });
 }
 
+/** The name a person sees: the opened label, or "Unnamed token" when it cannot be opened on this device. */
+export function apiTokenDisplayName(token: Pick<ApiTokenSettingsToken, 'label'>): string {
+    return token.label || t('settingsApiTokens.unnamed');
+}
+
 export type ApiTokenRowPresentation = Readonly<{
     token: ApiTokenSettingsToken;
     displayPrefix: string;
@@ -91,20 +97,34 @@ export function buildApiTokenRowPresentation(params: Readonly<{
     };
 }
 
-export function resolveApiTokenOperationErrorMessageKey(error: unknown): TranslationKeyNoParams {
+export function resolveApiTokenOperationErrorMessageKey(error: unknown, operation?: 'consent'): TranslationKeyNoParams {
+    if (error === 'api_token_encryption_unavailable') return 'settingsApiTokens.encryption.unknown';
+    if (operation === 'consent') {
+        if (error === 'outcome_unknown') return 'connectedServices.errors.accountStateUncertain';
+        if (error === 'api_token_encryption_not_ready') return 'settingsApiTokens.errors.encryptionMaterialUnavailable';
+        if (error === 'unsupported' || error === 'unsupported_action') return 'settingsApiTokens.encryptedContentConsent.failed';
+    }
     if (error === 'unsupported' || error === 'unsupported_action') return 'settingsApiTokens.encryption.unsupported';
     if (error === 'api_token_encryption_not_ready') return 'settingsApiTokens.encryption.notReady';
     if (error === 'api_token_encryption_stale') return 'settingsApiTokens.encryption.stale';
     if (error === 'api_token_id_conflict') return 'settingsApiTokens.encryption.idConflict';
+    if (error === 'api_token_required') return 'approvalProfileConnections.failure.connectionGone';
     if (error === 'credential_authentication_evidence_limit') return 'settingsApiTokens.unattended.evidenceLimit';
     if (error === 'credential_authentication_evidence_unavailable') return 'settingsApiTokens.unattended.evidenceUnavailable';
     if (error === 'outcome_unknown') return 'settingsApiTokens.encryption.outcomeUnknown';
     if (error === 'label_required') return 'settingsApiTokens.errors.labelRequired';
     if (error === 'account_changed') return 'settingsApiTokens.errors.accountChanged';
     if (error === 'present_user_required') return 'settingsApiTokens.errors.presentUserRequired';
+    if (error === 'approval_profile_changed') return 'approvalProfileConnections.failure.profileChanged';
+    if (error === 'approval_profile_unavailable') return 'approvalProfileConnections.failure.profileUnavailable';
+    if (error === 'approval_profile_not_owner_exclusive') return 'approvalProfileConnections.failure.notOwnerExclusive';
     if (error === 'grant_incomplete') return 'settingsApiTokens.errors.grantIncomplete';
-    if (error === 'network_error') {
+    if (error === 'network_error' || error === 'unreachable') {
         return 'settingsApiTokens.errors.offline';
+    }
+    // This device can't prove the embed's new scope without the account's key.
+    if (error === EMBED_SESSION_BINDING_REQUIRED_ERROR || error === 'encryption-material-unavailable' || error === 'account-mode-mismatch') {
+        return 'settingsApiTokens.errors.encryptionMaterialUnavailable';
     }
     return 'settingsApiTokens.errors.unavailable';
 }
@@ -113,6 +133,7 @@ export type ApiTokenAccessSummaryPart =
     | Readonly<{ kind: 'full' }>
     | Readonly<{ kind: 'allActions' }>
     | Readonly<{ kind: 'readOnlyActions' }>
+    | Readonly<{ kind: 'savedProfile'; name: string | null }>
     | Readonly<{ kind: 'actions'; names: readonly string[]; more: number }>
     | Readonly<{ kind: 'automations'; name: string | null; count: number }>
     | Readonly<{ kind: 'targets'; sessions: number; machines: number; environments: number }>
@@ -127,7 +148,26 @@ export type ApiTokenAccessSummaryNames = Readonly<{
     actionName: (actionId: string) => string | null;
     modelName: (ref: ProviderBoundModelRef) => string | null;
     automationName: (automationId: string) => string | null;
+    /** The bound saved profile's name, where the surface reads it. */
+    approvalProfileName?: string | null;
 }>;
+
+/** A bound saved profile. Only the built-in Read only profile is Read only: a saved one may allow changes. */
+export function readApiTokenSavedProfileId(grant: ApiTokenGrantV1): string | null {
+    const profileId = grant.approvalProfile?.profileId;
+    return profileId === undefined || profileId === READ_ONLY_APPROVAL_PROFILE_ID ? null : profileId;
+}
+
+function readApprovalProfilePart(grant: ApiTokenGrantV1, savedName: string | null): ApiTokenAccessSummaryPart | null {
+    if (!grant.approvalProfile) return null;
+    return readApiTokenSavedProfileId(grant) === null ? { kind: 'readOnlyActions' } : { kind: 'savedProfile', name: savedName };
+}
+
+/** What a bound profile allows, in words; null when the grant binds none. */
+export function formatApiTokenApprovalProfile(grant: ApiTokenGrantV1, savedName: string | null): string | null {
+    const part = readApprovalProfilePart(grant, savedName);
+    return part ? formatApiTokenAccessSummaryPart(part) : null;
+}
 
 /**
  * A token's access as one line, always in the order scope → Automations → targets → approve → models → websites →
@@ -142,8 +182,9 @@ export function buildApiTokenAccessSummaryParts(params: Readonly<{
 }>): readonly ApiTokenAccessSummaryPart[] {
     const { grant } = params.token;
     const parts: ApiTokenAccessSummaryPart[] = [];
-    if (grant.approvalProfile) {
-        parts.push({ kind: 'readOnlyActions' });
+    const profilePart = readApprovalProfilePart(grant, params.names.approvalProfileName ?? null);
+    if (profilePart) {
+        parts.push(profilePart);
     } else if (grant.actions !== null) {
         const names = [
             ...grant.actions.families.map((family) => params.names.familyName(family) ?? family),
@@ -205,6 +246,7 @@ export function formatApiTokenAccessSummaryPart(part: ApiTokenAccessSummaryPart)
     switch (part.kind) {
         case 'full': return t('settingsApiTokens.summary.full');
         case 'readOnlyActions': return t('settingsApiTokens.detail.readOnlyActions');
+        case 'savedProfile': return part.name || t('settingsApiTokens.create.accessLimited');
         case 'allActions': return t('settingsApiTokens.summary.allActions');
         case 'actions': return part.more > 0
             ? t('settingsApiTokens.summary.namesAndMore', { names: part.names.join(', '), count: part.more })

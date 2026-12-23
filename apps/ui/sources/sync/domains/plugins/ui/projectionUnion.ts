@@ -1,4 +1,4 @@
-import { APP_SHELL_PRESENTATION_FIELDS_BY_SECTION, MOUNTED_PLUGIN_UI_SECTIONS, type AppShellPresentationSection } from './projectionSections';
+import { APP_SHELL_PRESENTATION_FIELDS_BY_SECTION, PRESENTED_PLUGIN_SLICE_SECTIONS, type AppShellPresentationSection } from './projectionSections';
 
 import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 import {
@@ -175,21 +175,24 @@ function isMemberPluginInteractive(member: PluginUiProjectionUnionMember, plugin
     return member.currentPluginIds?.has(pluginId) === true || memberHasMountedPresentation(member, pluginId) || member.interactionEnabled;
 }
 
-const scopedPresentationSectionByField = new Map<keyof PluginUiProjectionModel, AppShellPresentationSection>(
-    Object.entries(APP_SHELL_PRESENTATION_FIELDS_BY_SECTION).flatMap(([section, fields]) =>
-        fields.map(field => [field, section as AppShellPresentationSection] as const)),
-);
+const scopedPresentationSectionsByField = new Map<keyof PluginUiProjectionModel, AppShellPresentationSection[]>();
+for (const section of Object.keys(APP_SHELL_PRESENTATION_FIELDS_BY_SECTION) as AppShellPresentationSection[]) {
+    for (const field of APP_SHELL_PRESENTATION_FIELDS_BY_SECTION[section]) {
+        const sections = scopedPresentationSectionsByField.get(field);
+        if (sections) sections.push(section);
+        else scopedPresentationSectionsByField.set(field, [section]);
+    }
+}
 
 function memberHasMountedPresentation(member: PluginUiProjectionUnionMember, pluginId: string, field?: UnionMapKey): boolean {
     return member.mountedPresentationPluginIds?.has(pluginId) === true && (field === undefined
-        || MOUNTED_PLUGIN_UI_SECTIONS.some(section => section === scopedPresentationSectionByField.get(field)));
+        || scopedPresentationSectionsByField.get(field)?.some(section => PRESENTED_PLUGIN_SLICE_SECTIONS.some(mounted => mounted === section)));
 }
 
 function memberHasCurrentField(member: PluginUiProjectionUnionMember, field: UnionMapKey): boolean {
     const sections = member.currentPresentationSections;
     if (!sections) return false;
-    const section = scopedPresentationSectionByField.get(field);
-    return section !== undefined && sections.includes(section);
+    return scopedPresentationSectionsByField.get(field)?.some(section => sections.includes(section)) === true;
 }
 
 /** Installed release slots bind the graph omitted by portable manifest-only declarations. */
@@ -434,15 +437,19 @@ function deriveInstalledPluginUiProjection(
         }
         return hasEntries ? Object.freeze(merged) as NonNullable<PluginUiProjectionModel[K]> : canonicalEmpty;
     };
+    const installedPackagesById = mergeInstalledPackageProjections(installed, runtime);
     const projection = Object.freeze({
         ...(runtime ?? EMPTY_PLUGIN_UI_PROJECTION),
         generation: runtime?.generation ?? null,
-        installedPackagesById: mergeInstalledPackageProjections(installed, runtime),
+        installedPackagesById,
         // Account availability owns portable and client Actions. Only daemon
         // execution needs the selected Machine's declaration and occurrence.
         actionsById: mergeSimpleFamily('actionsById', action => action.execution.target !== 'daemon'),
-        resourcesById: mergeSimpleFamily('resourcesById', resource => resource.execution?.target === 'account'),
+        resourcesById: mergeSimpleFamily('resourcesById', resource => resource.execution?.target === 'account'
+            || (resource.resourceKind === 'asset' && resource.occurrenceId === installedPackagesById[resource.pluginId]?.occurrenceId
+                && readPluginUiAccountExecutableOrigin(resource) !== null)),
         connectedAccountDescriptorsById: mergeSimpleFamily('connectedAccountDescriptorsById'),
+        accountProviderParsersById: mergeSimpleFamily('accountProviderParsersById'),
         workItemsById: mergeSimpleFamily('workItemsById'),
         dragSourcesById: mergeSimpleFamily('dragSourcesById'),
         dropTargetsById: mergeSimpleFamily('dropTargetsById'),
@@ -2725,6 +2732,7 @@ function derivePluginUiProjectionUnion(
         dropTargetsById: Object.freeze(dropTargetsById),
         resourcesById: Object.freeze(resourcesById),
         connectedAccountDescriptorsById: EMPTY_PLUGIN_UI_PROJECTION.connectedAccountDescriptorsById,
+        accountProviderParsersById: EMPTY_PLUGIN_UI_PROJECTION.accountProviderParsersById,
         inputTypesById: Object.freeze(inputTypesById),
         atmospherePicturesById: Object.freeze(atmospherePicturesById),
         themesById: Object.freeze(themesById),

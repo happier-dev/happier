@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import type { StorageInventoryInputV1, StorageInventoryItemV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { DiscussionAttachmentReadResultV1Schema } from '@happier-dev/protocol/discussions/attachments';
 
 import { useLocalSearchParams, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useStorageInventoryRead, type ArtifactActionFailure, type StorageInventoryRead } from '@/components/artifacts/artifactActionsClient';
 import { buildDiscussionRouteHref, buildDiscussionsRouteHref } from '@/components/discussions/discussionRoutes';
 import { presentStorageFootprint } from '@/components/storage/storageFootprint';
@@ -12,11 +14,15 @@ import { NavigationBackChromeProvider, useNavigationBackControl } from '@/compon
 import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { decodeBase64 } from '@/encryption/base64';
+import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readRegisteredDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 import { useDiscussionComposerSnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
+import { saveFileBytes } from '@/sync/runtime/files/saveFileBytes';
 import { t } from '@/text';
 
 import { DiscussionStorageView, type DiscussionStorageFile } from './DiscussionStorageView';
@@ -48,7 +54,7 @@ export function useDiscussionStorageRead(
     scope: ServerAccountScope, discussionId: string, view: 'items' | 'summary' = 'items',
 ): StorageInventoryRead {
     const selection = React.useMemo(() => ({
-        home: scope, followStorageRevision: false,
+        home: scope,
         scope: { kind: 'discussion', discussionId } satisfies NonNullable<StorageInventoryInputV1['scope']>,
         kinds: view === 'summary' ? [] : undefined,
     }), [discussionId, scope, view]);
@@ -109,7 +115,7 @@ export function DiscussionStoragePane(props: Readonly<{ source: DiscussionStorag
 }
 
 function OwnedDiscussionStoragePane(props: Readonly<{ source: DiscussionStorageSource; read: StorageInventoryRead }>): React.ReactElement {
-    const accountSelection = React.useMemo(() => ({ home: props.source.scope, followStorageRevision: false, kinds: [] }), [props.source.scope]);
+    const accountSelection = React.useMemo(() => ({ home: props.source.scope, kinds: [] }), [props.source.scope]);
     const account = useStorageInventoryRead(accountSelection);
     const retryAccount = account.retry;
     const retryScope = props.read.retry;
@@ -119,7 +125,7 @@ function OwnedDiscussionStoragePane(props: Readonly<{ source: DiscussionStorageS
         onAccountRetry={retryAccount} onChanged={changed} />;
 }
 
-/** The view bound to the Discussion: its files named from loaded messages, Show in the message, and Remove where admitted. */
+/** The view bound to the Discussion and its exact file actions. */
 function DiscussionStorage(props: Readonly<{
     source: DiscussionStorageSource;
     read: StorageInventoryRead;
@@ -157,6 +163,31 @@ function DiscussionStorage(props: Readonly<{
         router.push(buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId: source.scope.serverId },
             discussionId: item.location.discussionId, messageId: item.location.messageId } }) as Href);
     }, [read.items, router, source.scope.serverId]);
+    const { executeForPresentation, isCurrent } = useMountedActionExecution(source.scope);
+    const download = React.useCallback(async (file: DiscussionStorageFile) => {
+        const item = read.items.find((candidate) => candidate.id === file.key);
+        if (!item || item.location.kind !== 'discussion') return;
+        const result = await executeForPresentation('discussion.attachment.read', {
+            discussionId: item.location.discussionId, messageId: item.location.messageId,
+            blobId: item.location.attachmentId ?? item.id,
+        });
+        if (result === null) return;
+        if (!result.ok) {
+            alertActionExecutionFailure(result);
+            return;
+        }
+        const attachment = DiscussionAttachmentReadResultV1Schema.safeParse(result.result);
+        if (!attachment.success || 'removedByAccountId' in attachment.data) {
+            Modal.alert(t('common.error'), t('common.unavailable'));
+            return;
+        }
+        try {
+            await saveFileBytes({ bytes: decodeBase64(attachment.data.bytesBase64),
+                fileName: file.name.split('/').pop() ?? file.name, mimeType: attachment.data.mime, isCurrent });
+        } catch {
+            if (isCurrent()) Modal.alert(t('common.error'), t('files.fileWriteFailed'));
+        }
+    }, [executeForPresentation, isCurrent, read.items]);
     const failure = read.failure ?? props.accountFailure;
     const retryScope = read.failure ? read.retry : null;
     const retryAccount = props.accountFailure ? props.onAccountRetry : null;
@@ -168,7 +199,7 @@ function DiscussionStorage(props: Readonly<{
             participant={source.ownerAccountId === null ? undefined : source.ownerAccountId !== source.scope.accountId}
             onRetry={failure ? retry : null} failure={failure} retainedReadFailure={read.status === 'ready'}
             onMore={read.more} loadingMore={read.loadingMore} moreFailure={read.moreFailure} namesFailure={exact.failure} onRetryNames={exact.retry}
-            busy={removal.busy} onShowInMessage={showInMessage} onRemove={remove} />
+            busy={removal.busy} onShowInMessage={showInMessage} onDownload={download} onRemove={remove} />
     );
 }
 

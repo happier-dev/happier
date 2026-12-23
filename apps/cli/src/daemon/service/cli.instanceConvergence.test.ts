@@ -8,6 +8,8 @@ import { spawnDaemonLifecycleOwner } from '@/testkit/process/daemonLifecycleOwne
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import type { DaemonLocallyPersistedState } from '@/persistence';
 
+import { resolveDaemonServiceLaunchdLabel } from './plan';
+
 afterEach(() => {
     vi.doUnmock('node:child_process');
     vi.doUnmock('./commandExistsInPath');
@@ -15,11 +17,15 @@ afterEach(() => {
     vi.resetModules();
 });
 
-it('converges an instance-only pinned install for an environment-selected Home without pinned service environment', async () => {
+it.each([
+    { platform: 'darwin', ring: 'stable', releaseChannel: 'stable', ringArgs: [] },
+    { platform: 'linux', ring: 'publicdev', releaseChannel: 'dev', ringArgs: ['--ring', 'dev'] },
+] as const)('converges a pinned $ring install on $platform for an environment-selected Home', async ({ platform, ring, releaseChannel, ringArgs }) => {
+    const serviceLabel = resolveDaemonServiceLaunchdLabel('full-live-qa-b', ring);
     await withConfiguredDaemonTestHome({
         prefix: 'happier-service-instance-convergence-',
         env: {
-            HAPPIER_DAEMON_SERVICE_PLATFORM: 'darwin',
+            HAPPIER_DAEMON_SERVICE_PLATFORM: platform,
             HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: undefined,
             HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: undefined,
             HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: undefined,
@@ -64,16 +70,17 @@ it('converges an instance-only pinned install for an environment-selected Home w
                     userInfo: () => ({ ...actual.userInfo(), homedir: homeDir }),
                 };
             });
-            // The host is Linux; emulate launchctl availability alongside its process adapter.
+            // The worker is isolated from the installed services on the host.
             vi.doMock('./commandExistsInPath', () => ({ commandExistsInPath: () => true }));
             let serviceStarted = false;
             let currentVersion = '';
-            // launchctl and its launched process are the OS boundary; planning, installed-definition
+            // The service manager and its launched process are the OS boundary; planning, installed-definition
             // checks, persistence, relay selection and daemon ownership remain real.
             vi.doMock('node:child_process', async (importOriginal) => ({
                 ...await importOriginal<typeof import('node:child_process')>(),
                 spawnSync: vi.fn((command: string, args: readonly string[] = []) => {
-                    if (command === 'launchctl' && args[0] === 'bootstrap') {
+                    if ((command === 'launchctl' && args[0] === 'bootstrap')
+                        || (command === 'systemctl' && args[1] === 'restart')) {
                         serviceStarted = true;
                         const statePath = join(homeDir, 'servers/full-live-qa-b/daemon.state.json');
                         mkdirSync(dirname(statePath), { recursive: true });
@@ -82,9 +89,9 @@ it('converges an instance-only pinned install for an environment-selected Home w
                             httpPort: 43124,
                             startedAt: Date.now(),
                             startedWithCliVersion: currentVersion,
-                            startedWithPublicReleaseChannel: 'stable',
+                            startedWithPublicReleaseChannel: releaseChannel,
                             startupSource: 'background-service',
-                            serviceLabel: 'com.happier.cli.daemon.full-live-qa-b',
+                            serviceLabel,
                         } satisfies DaemonLocallyPersistedState));
                     }
                     return {
@@ -101,11 +108,15 @@ it('converges an instance-only pinned install for an environment-selected Home w
                 import('@/persistence'),
             ]);
             currentVersion = configuration.currentCliVersion;
-            const output = captureStdoutJsonOutput<{ ok: boolean }>();
+            const output = captureStdoutJsonOutput<{ ok: boolean; message?: string }>();
             try {
-                await runDaemonServiceCliCommand({ argv: ['install', '--instance', 'full-live-qa-b', '--autostart', 'on-demand', '--json'] });
-                expect(output.json().ok).toBe(true);
-                expect((await readDaemonState())?.serviceLabel).toBe('com.happier.cli.daemon.full-live-qa-b');
+                await runDaemonServiceCliCommand({ argv: ['install', '--instance', 'full-live-qa-b', ...ringArgs, '--autostart', 'on-demand', '--json'] });
+                expect(await readDaemonState()).toMatchObject({
+                    pid: daemonOwner.pid,
+                    serviceLabel,
+                    startedWithPublicReleaseChannel: releaseChannel,
+                });
+                expect(output.json()).toMatchObject({ ok: true });
             } finally {
                 output.restore();
             }

@@ -109,7 +109,7 @@ export async function readUiOwnedSessionForAction(account: LazyActionAccountCont
 
 export function createUiBotTemplateAction(account: LazyActionAccountContext, open: (input: BotTemplateOpenInputV1) => void | Promise<void>,
     registryPort?: PromptLibraryStackActionPortV1,
-    getContent?: () => Pick<ActionExecutorDeps, 'promptDocGet' | 'skillActionExecute' | 'skillsRead'>,
+    getContent?: () => Pick<ActionExecutorDeps, 'skillActionExecute' | 'skillsRead'>,
     delivery?: Readonly<{ onPublicLinkIssued?: (link: import('@happier-dev/protocol/actions/executor/artifactPublicLinkActions').ArtifactPublicLinkIssuedV1) => void | Promise<void> }>) {
     const writeInstance = async (ref: Readonly<{ serverId: string; sessionId: string }>, instance: BotTemplateInstance,
         expectedInstance: BotTemplateInstance | null, context: ActionExecutorContext) => {
@@ -151,7 +151,6 @@ export function createUiBotTemplateAction(account: LazyActionAccountContext, ope
         },
         recipient: {
             content: {
-                get promptDocGet() { return getContent?.().promptDocGet; },
                 get skillActionExecute() { return getContent?.().skillActionExecute; },
                 get skillsRead() { return getContent?.().skillsRead; },
             },

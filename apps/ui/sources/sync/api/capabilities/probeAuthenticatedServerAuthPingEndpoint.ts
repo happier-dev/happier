@@ -1,3 +1,5 @@
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import { readHomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 import { buildRetryLaterProbeResultFromResponse, type ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
@@ -65,10 +67,11 @@ export async function probeAuthenticatedServerAuthPingEndpoint(params: Readonly<
      * carrier the requests and the socket will use.
      */
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     appliedBearer?: AppliedAuthPingBearer;
 }>): Promise<AuthenticatedServerAuthPingProbeResult> {
     const endpoint = normalizeBaseUrl(params.endpoint) ?? String(params.endpoint ?? '').replace(/\/+$/, '');
-    const key = JSON.stringify(['auth-ping-v1', endpoint, params.token, params.homeCarrier?.endpointId ?? null]);
+    const key = JSON.stringify(['auth-ping-v1', endpoint, params.token, params.homeCarrier?.endpointId ?? null, params.certificateEndpoint?.endpoint.leaseId ?? null]);
     const transportScope = params.homeCarrier ?? 'default';
     const appliedBearer = params.appliedBearer;
 
@@ -80,7 +83,7 @@ export async function probeAuthenticatedServerAuthPingEndpoint(params: Readonly<
                 if (!current) throw createNotAuthenticatedError(401);
                 bearer = current;
                 headers.set('Authorization', `Bearer ${bearer}`);
-            }));
+            }), { certificateEndpoint: params.certificateEndpoint });
             const result = await probeAuthPing(endpoint, bearer, sharedSignal, fetchAtIssue, Boolean(appliedBearer));
             return { result, bearer };
         }, {
@@ -128,6 +131,9 @@ async function probeAuthPing(
         // host that does not serve it, a redirect, an interception page — is not reachability, and treating it as
         // ready sends the socket into a connect/fail/re-probe loop against a server that will never accept it.
         // This matches the sibling readiness probe (`createEndpointReadinessProbe`), which already required 200.
+        if (authResponse.status === 400 && new URL(endpoint).protocol === 'https:') {
+            return { status: 'server_unreachable', failure: { code: 'http_bad_request', retryable: false, status: 400 } };
+        }
         if (authResponse.status !== 200) {
             return {
                 status: 'server_unreachable',
@@ -147,6 +153,8 @@ async function probeAuthPing(
         if (followsAppliedBearer && isTerminalAuthError(error)) {
             return { status: 'auth_failed', statusCode: 401, errorMessage: 'Account sign-in withdrawn' };
         }
+        const certificateFailure = readHomeClientCertificateFailure(error);
+        if (certificateFailure) return { status: 'server_unreachable', failure: { ...certificateFailure, retryable: false } };
         if (error instanceof CredentialRequestRedirectError) return {
             status: 'server_unreachable', errorMessage: error.message,
             failure: { code: error.code, retryable: false, status: error.status },

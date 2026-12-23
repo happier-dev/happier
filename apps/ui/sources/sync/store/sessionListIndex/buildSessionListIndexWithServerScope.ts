@@ -1,5 +1,5 @@
 import { getServerProfileById } from '../../domains/server/serverProfiles';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { getActiveServerSnapshot } from '../../domains/server/serverRuntime';
 import { normalizeTrimmedString } from '../../domains/session/listing/normalizeTrimmedString';
 import { applyReachableTargetsToSessionListRenderables } from '../../domains/session/listing/applyReachableTargetsToSessionListRenderables';
@@ -130,7 +130,7 @@ export function buildActiveServerSessionListIndex(
         ...params,
         serverScope: {
             serverId: snapshot.serverId,
-            serverName: resolveHomeDisplayLabel(profile, snapshot.serverId, snapshot.serverId),
+            serverName: resolveHomeListDisplayLabel(profile, snapshot.serverId, snapshot.serverId),
         },
     });
 }

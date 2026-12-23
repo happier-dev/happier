@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { AutomationRunCauseSchema, AutomationV3RunDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationRunCauseSchema, AutomationV3RunDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema } from '@happier-dev/protocol/sessions';
@@ -28,6 +28,7 @@ const { WorkflowEventDetailPage } = await import('./WorkflowEventDetail');
 const { WorkflowEventsRows, useWorkflowEventsFeed } = await import('./WorkflowEventsList');
 const { CollectionNavigationRow } = await import('@/components/ui/lists/collection/CollectionList');
 const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+const { Item } = await import('@/components/ui/lists/Item');
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let disposeExecutor: (() => void) | undefined;
 let workflowResponse: (actionId: string) => Promise<unknown>;
@@ -74,6 +75,62 @@ beforeEach(async () => {
   });
 });
 afterEach(async () => { await standardCleanup(); await connection?.dispose(); connection = undefined; vi.restoreAllMocks(); });
+
+it('names retained History rows and the selected event from the same Workflow labels as Runs', async () => {
+  const workflows = [
+    { id: 'memory-upkeep', name: 'Memory upkeep' },
+    { id: 'deploy-notes', name: 'Deploy notes' },
+  ];
+  const runs = workflows.map(({ id }, index) => createWorkflowRunSummaryFixture({
+    id: `${id}-run`,
+    origin: { kind: 'automation', automationId: id },
+    state: 'failed',
+    finishedAt: `2026-09-08T10:0${index + 1}:00.000Z`,
+  }));
+  const definitions = AutomationDefinitionListResponseSchema.parse({
+    automations: workflows.map(workflow => ({ ...workflow, description: null, enabled: true,
+      targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null,
+      createdAt: 1, updatedAt: 1, assignments: [], triggers: [],
+    })), nextCursor: null,
+  });
+  const labelReads: string[][] = [];
+  sessionRequest = async (url, init) => {
+    if (new URL(String(url)).pathname !== '/v3/automations/query') return undefined;
+    const query = AutomationDefinitionListRequestSchema.safeParse(JSON.parse(String(init?.body)));
+    if (!query.success || !query.data.automationIds) return undefined;
+    const ids = query.data.automationIds;
+    labelReads.push([...ids].sort());
+    return Response.json({ ...definitions, automations: definitions.automations.filter(row => ids.includes(row.id)) });
+  };
+  workflowResponse = async actionId => actionId === 'workflow.trigger.list'
+    ? { ok: true, result: { sets: [] } }
+    : { ok: true, result: { runs, projection: 'activity', metadataByRunId: Object.fromEntries(runs.map(run => [
+      run.id, { kind: 'unavailable', reason: 'content_unavailable' },
+    ])) } };
+
+  function History() {
+    const { feed, scope } = useWorkflowEventsFeed(true);
+    const [selectedKey, select] = React.useState<string | null>(null);
+    return <>
+      <WorkflowEventsRows feed={feed} scope={scope} filter="all" selectedKey={selectedKey} onSelect={select}
+        surface="plane" active testID="history" />
+      {selectedKey !== null && <WorkflowEventDetailPage eventKey={selectedKey} />}
+    </>;
+  }
+
+  const screen = await renderScreen(<History />);
+  try {
+    const rows = () => screen.findAllByType(CollectionNavigationRow);
+    await expect.poll(() => rows().map(row => row.props.title).sort()).toEqual(['Deploy notes', 'Memory upkeep']);
+    const memory = rows().find(row => row.props.title === 'Memory upkeep');
+    await screen.pressByTestIdAsync(memory!.props.testID);
+    await expect.poll(() => screen.findAllByType(Item).find(row =>
+      row.props.testID === 'workflow-events:detail:carries:workflow')?.props.detail).toBe('Memory upkeep');
+    expect(labelReads).toEqual([['deploy-notes', 'memory-upkeep']]);
+  } finally {
+    await screen.unmount();
+  }
+});
 
 it('keeps source-produced MCP rows neutral without private reads', async () => {
   const fixtures = await Promise.all(['incident', 'deployment', 'support'].map(serverId =>

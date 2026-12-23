@@ -1,5 +1,6 @@
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID } from '../../usage/usageSourcesActionIdsV1.js';
 import { buildUsageSourceDismissalsKvKey, isDismissibleUsageSource, parseUsageSourceActionResult, UsageSourceDismissalsV1Schema,
+  usageSourceInventoryReadsDismissals,
   type UsageSourceActionId, type UsageSourceActionInputById,
   type UsageSourceActionOutputById } from '../../usage/usageSources.js';
 import { parseActionExecuteFailure } from '../actionExecutionResult.js';
@@ -103,7 +104,7 @@ export function createUsageSourceActionPort(host: Readonly<{
     }
 
     const result = await machine(request, context);
-    if (!('sources' in result) || 'sourceId' in request.input && request.input.sourceId !== undefined
+    if (!('sources' in result) || !usageSourceInventoryReadsDismissals(request.input)
       || !host.dismissalTransport || !result.sources.some(isDismissibleUsageSource)) return result;
     let dismissed: Set<string>;
     try {

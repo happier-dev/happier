@@ -1,6 +1,15 @@
+import { QuotaFetchError } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildConnectedAccountListDescriptionCommand } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectConnectedAccountFailure } from '@happier-dev/cli-common/connectedAccounts';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS } from '@happier-dev/protocol/connect/account-usage-primitives';
+import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
+import { getRandomBytes } from '@/platform/cryptoRandom';
+import { publishQualifiedAccountQuotaObservation } from '@/sync/api/account/apiProviderAccountUsage';
+import { readQualifiedAccountQuotaConsent } from './connectedAccountQuotaConsent';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readConnectedAccountBrowserSignInMachineSupport, readConnectedAccountModePlacement } from '@/sync/domains/connectedServices/connectedAccountBrowserSignInMachineSupport';
 import { readUiAccountConnectedServiceDeclarations, type AccountConnectedServiceDeclaration } from '@/sync/domains/connectedServices/accountDeclarations';
@@ -28,6 +37,7 @@ export type UiConnectedAccountAuthenticationModes =
 export type UiConnectedAccountAuthenticationHost = Readonly<{
     authenticationCommand(machineId: string | undefined, command: ConnectedAccountDaemonCommand): Promise<ConnectedAccountAttemptResponse>;
     controlCommand(machineId: string | undefined, command: ConnectedAccountDaemonControlCommand): Promise<ConnectedAccountDaemonControlResponse>;
+    refreshAccountQuota(ref: QualifiedConnectedAccountRef, onTransportIssued: () => void): Promise<Readonly<{ applied: true }> | ActionExecuteFailure>;
     readAccountAuthenticationModes(service: Service): Promise<UiConnectedAccountAuthenticationModes>;
     describeService(service: Service, machineId?: string): Promise<Readonly<{
         description: ConnectedAccountDaemonControlResponse | null;
@@ -43,6 +53,9 @@ function unavailableFrom(error: unknown, attemptId?: string) {
     const { code, diagnostic } = projectConnectedAccountFailure(error, {
         code: { fallback: 'connected_account_service_unavailable' }, phase: 'connected_account.host' });
     return { ...unavailable(code, attemptId), ...(diagnostic ? { diagnostic } : {}) };
+}
+function quotaFailure(code: string): ActionExecuteFailure {
+    return { ok: false, errorCode: code, error: code };
 }
 function fail(code: string): never { throw Object.assign(new Error(code), { code }); }
 
@@ -270,5 +283,45 @@ export function createUiConnectedAccountAuthenticationHost(account: LazyActionAc
         if (machineId) return nativeControl(machineId, command);
         return unavailable('connected_account_configuration_unavailable');
     };
-    return { authenticationCommand, controlCommand, readAccountAuthenticationModes, describeService };
+    const refreshAccountQuota: UiConnectedAccountAuthenticationHost['refreshAccountQuota'] = async (ref, onTransportIssued) => {
+        let admitted;
+        let observation;
+        try {
+            admitted = await selection(ref.service);
+            if (!admitted.declaration?.descriptor.accountQuota) return quotaFailure('unsupported_action');
+            const retained = await runtime(admitted);
+            if (!await readQualifiedAccountQuotaConsent(account, ref, admitted.declaration.descriptor, signal)) {
+                return quotaFailure('quota_fetch_disabled');
+            }
+            observation = await retained.observeQuota({ account: ref, signal });
+        } catch (error) {
+            signal?.throwIfAborted();
+            const failure = unavailableFrom(error);
+            return quotaFailure(QuotaFetchError.readCode(error) ?? failure.code);
+        }
+        const { result, basis } = observation;
+        if (!result) return quotaFailure('unsupported_action');
+        const snapshot = buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota({
+            profile: { ref, providerIdentity: basis.credentialProviderIdentity, displayName: basis.credentialDisplayName },
+            quota: result, usageIdentity: admitted.declaration.descriptor.usageIdentity,
+            staleAfterMs: DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS,
+        });
+        const storage = await persistence.content.readStorage('fresh-authority');
+        if (!basis.isCurrent()) return quotaFailure('stale_context');
+        const outcome = await publishQualifiedAccountQuotaObservation(account, {
+            source: { ref, bindingKind: 'account' },
+            expectedCredentialRevision: basis.credentialRevision,
+            expectedConfigurationRevision: basis.credentialConfigurationRevision,
+            recordId: snapshot.recordId, recordKey: snapshot.recordKey, status: 'ok',
+            fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs,
+            ...(storage.mode === 'plain' ? { payloadMode: 'plain_json_v1', snapshot } : {
+                payloadMode: 'sealed_account_scoped_v1',
+                sealedPayload: sealProviderAccountUsageSnapshot({
+                    material: storage.material, writePolicy: storage.writePolicy, snapshot, randomBytes: getRandomBytes,
+                }),
+            }),
+        }, { signal, onTransportIssued });
+        return outcome.source?.status === 'skipped' ? quotaFailure(outcome.source.reason) : { applied: true };
+    };
+    return { authenticationCommand, controlCommand, readAccountAuthenticationModes, describeService, refreshAccountQuota };
 }

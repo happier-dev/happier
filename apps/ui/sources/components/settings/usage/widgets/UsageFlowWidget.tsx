@@ -136,10 +136,14 @@ function UsageFlowWidgetOriginal(props: UsageFlowWidgetProps) {
   const hasChart = series.length > 0 && (cost || sourceSeries.length > 0 || mix?.hasData === true);
   // A running bucket draws with the buckets before it; alone it is one dot on an empty plot (VISUAL-344 D12), so the
   // running figure then stands with the "needs more history" line.
-  const plotsUsage = hasChart && (drawsPartial && usageFlowLongestRun(periodSeries) >= 2 || usageFlowHasShape(periodSeries));
-  const sparseReading = !plotsUsage && trailingReading
+  // Recorded zeros are readings but no flow: fewer than two buckets with usage say the sentence (USAGE 346 D16).
+  const plotsUsage = hasChart && usageFlowUsedBuckets(periodSeries) >= 2
+    && (drawsPartial && usageFlowLongestRun(periodSeries) >= 2 || usageFlowHasShape(periodSeries));
+  // A running figure stands beside the sentence only when it says some usage; "0 so far" says nothing.
+  const runningTotal = !plotsUsage && trailingReading
     ? trailingReading.reduce((total, entry) => total + (entry.points.at(-1)?.y ?? 0), 0)
     : null;
+  const sparseReading = runningTotal !== null && runningTotal > 0 ? runningTotal : null;
   const { period, basisSaid } = useUsageCardCaptionFacts(props.query);
   useWidgetFrameBodyCaption(joinUsageCaption(byModel ? t('usage.board.page.byModel') : t('usage.board.page.byAgent'), period,
     drawsPartial || sparseReading !== null ? t('session.transcriptNavigation.soFar') : null));
@@ -278,6 +282,14 @@ function usageFlowLongestRun(series: readonly Readonly<{ points: readonly Readon
     longest = Math.max(longest, run);
   }
   return longest;
+}
+
+/** How many buckets carry usage (a value above zero) in any series. */
+function usageFlowUsedBuckets(series: readonly Readonly<{ points: readonly Readonly<{ y: number | null }>[] }>[]): number {
+  const length = Math.max(0, ...series.map(entry => entry.points.length));
+  let used = 0;
+  for (let index = 0; index < length; index += 1) if (series.some(entry => (entry.points[index]?.y ?? 0) > 0)) used += 1;
+  return used;
 }
 
 /** A flow has a shape once some stretch of consecutive buckets carries a recorded value (all of them when the period is shorter). */

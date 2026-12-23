@@ -42,6 +42,7 @@ import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/iden
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { useMachineActivity } from '@/hooks/machine/useMachineActivity';
 import { readMachineActivity, type MachineActivityFacts } from '@/sync/domains/machines/machineActivity';
+import { formatMoment } from '@/utils/datetime/formatMoment';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { Typography } from '@/constants/Typography';
 import { StyleSheet } from 'react-native-unistyles';
@@ -405,7 +406,7 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
           />
           <Item
             title={t('systemStatus.ui.lastSync')}
-            detail={lastSyncAt ? new Date(lastSyncAt).toLocaleString() : UNKNOWN_VALUE}
+            detail={lastSyncAt ? formatMoment(lastSyncAt, Date.now()) : UNKNOWN_VALUE}
           />
         </ItemGroup>
 

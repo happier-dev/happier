@@ -3,8 +3,11 @@ import { registerHooks } from 'node:module';
 // Vitest's public runner receives a callback that includes test.extend setup.
 // Observe where the pinned runner calls the test body, after fixture setup.
 // Leave the dependency untouched and install this hook only in exact Node workers.
-const runnerPrefix = new URL('./dist/chunks/run.', process.env.HAPPIER_EXACT_VITEST_MANIFEST).href;
-registerHooks({
+// A Node Worker that a test starts inherits this preload but may replace its env; only the
+// Vitest worker carries the manifest, so other threads run unhooked.
+const manifest = process.env.HAPPIER_EXACT_VITEST_MANIFEST;
+const runnerPrefix = manifest ? new URL('./dist/chunks/run.', manifest).href : null;
+if (runnerPrefix) registerHooks({
   load(url, context, nextLoad) {
     const loaded = nextLoad(url, context);
     if (!url.startsWith(runnerPrefix) || !url.endsWith('.js')) return loaded;
@@ -46,6 +49,7 @@ function exactTestBody(task, fn) {
     try {
       return await fn(context);
     } catch (error) {
+      execution.singleErrorThrown = error instanceof Error && !(error instanceof AggregateError);
       const errors = Array.isArray(error) ? error : [error];
       execution.callbackErrors += errors.reduce((count, item) =>
         count + (item instanceof AggregateError ? item.errors.length : 1), 0);

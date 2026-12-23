@@ -1,3 +1,4 @@
+import type { TeamCredentialRequestModelCatalog } from './teamCredentialModelCatalog';
 import type { ProviderBrokerQuotaProjectionV4, SignedProviderBrokerQuotaRouteGrantV4, WithBrokerQuotaFreshness } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -31,7 +32,6 @@ import {
   type ProviderBrokerExternalRequestPolicySnapshot,
   type ProviderBrokerRequestAdmission,
   type ProviderBrokerRequestHandlerResult,
-  type TeamCredentialRequestModelCatalog,
 } from './providerBrokerRequestHandler';
 import type {
   TeamCredentialExternalProviderAdmissionResponseV1,

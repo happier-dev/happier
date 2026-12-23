@@ -8,8 +8,10 @@ import {
   type HappierIconSize,
 } from '../presentation/content/Icon.js';
 import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../presentation/semantics.js';
+import { HappierText } from '../presentation/text/Text.js';
 import { usePluginTheme } from './PluginUiProvider.js';
 import { usePageHeaderMarkGlyphPx } from './pageHeaderMark.js';
+import { HappierIconLabelGrowthContext, resolveHappierIconBesideLabelPx } from '../presentation/text/hostFontScale.js';
 
 /** Closed portable concepts. The app privately maps them to its incumbent pack. */
 export type IconName = HappierIconName;
@@ -32,7 +34,8 @@ export function Icon({ name, size = 'medium', tone, accessibilityLabel, testID }
   // A glyph that is a page header's mark draws at the header's mark step, as a `BrandMark` there does: the header
   // owns its mark's footprint, so a page never picks a mark size of its own.
   const pageHeaderGlyphPx = usePageHeaderMarkGlyphPx();
-  return <PluginUiIconGlyph name={name} size={pageHeaderGlyphPx ?? resolveHappierIconSize(size)} tone={tone} accessibilityLabel={accessibilityLabel} testID={testID} />;
+  const pixels = resolveHappierIconBesideLabelPx(pageHeaderGlyphPx ?? resolveHappierIconSize(size), useContext(HappierIconLabelGrowthContext));
+  return <PluginUiIconGlyph name={name} size={pixels} tone={tone} accessibilityLabel={accessibilityLabel} testID={testID} />;
 }
 
 /**
@@ -53,7 +56,11 @@ export function PluginUiIconGlyph({ name, size: pixels, tone, color: inkColor, a
       aria-label={accessibilityLabel}
       aria-hidden={accessibilityLabel ? undefined : true}
       testID={testID}
-      style={{ width: pixels, height: pixels }}
-    />
+      style={{ width: pixels, height: pixels, alignItems: 'center', justifyContent: 'center' }}
+    >
+      {name === 'close' ? (
+        <HappierText allowFontScaling={false} style={{ color, fontSize: pixels, lineHeight: pixels + 4 }}>✕</HappierText>
+      ) : null}
+    </View>
   );
 }

@@ -204,6 +204,7 @@
   "plugins.sentry.ui.lastObservation": "Montrant la dernière observation",
   "plugins.sentry.ui.sentryNow": "Sentry maintenant",
   "plugins.sentry.ui.spread.users": "Utilisateurs touchés",
+  "plugins.sentry.ui.spread.issueLifetime": "Depuis la première occurrence",
   "plugins.sentry.ui.spread.trend": "Événements par heure",
   "plugins.sentry.ui.spread.window": "Dernières 24 heures",
   "plugins.sentry.ui.noTagValues.description": "Sentry n'a enregistré aucune valeur pour ce tag sur cette anomalie.",

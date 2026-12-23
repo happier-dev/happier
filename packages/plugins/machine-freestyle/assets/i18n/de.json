@@ -1,0 +1,15 @@
+{
+  "plugins.machine.freestyle.actions.check": "Freestyle-Zugriff prüfen",
+  "plugins.machine.freestyle.actions.options": "Freestyle-Snapshot auswählen",
+  "plugins.machine.freestyle.actions.acquire": "Freestyle-VM erstellen",
+  "plugins.machine.freestyle.actions.reconcile": "Freestyle-VM wiederherstellen",
+  "plugins.machine.freestyle.actions.bootstrap": "Freestyle-Gast vorbereiten",
+  "plugins.machine.freestyle.actions.inspect": "Freestyle-VM prüfen",
+  "plugins.machine.freestyle.actions.power": "Betriebszustand der Freestyle-VM ändern",
+  "plugins.machine.freestyle.actions.destroy": "Freestyle-VM löschen",
+  "plugins.machine.freestyle.actions.prepare-build": "Vorbereiteten Freestyle-Snapshot erstellen",
+  "plugins.machine.freestyle.actions.prepare-inspect": "Vorbereiteten Freestyle-Snapshot prüfen",
+  "plugins.machine.freestyle.actions.prepare-destroy": "Vorbereiteten Freestyle-Snapshot löschen",
+  "plugins.machine.freestyle.actions.exec": "Im Freestyle-Gast ausführen",
+  "plugins.machine.freestyle.actions.put-file": "Datei im Freestyle-Gast schreiben"
+}

@@ -45,6 +45,7 @@ export type CreateReviewCommentsHttpActionExecutorParams = Readonly<{
      * Pass `null` when dynamic per-request authorization/principal headers prevent safe caching.
      */
     principalScope?: string | null;
+    openedReviewId?: string;
     resolveEventStorageContext?: (usage: AccountEncryptionReadUsage, signal?: AbortSignal) => Promise<ReviewCommentEventStorageContext>;
     randomBytes?: (length: number) => Uint8Array;
     resolveReviewResourceContext?: (reviewId: string, signal?: AbortSignal) => Promise<Readonly<{
@@ -343,6 +344,13 @@ export function createReviewCommentsHttpActionExecutor(
                     options?.signal?.throwIfAborted();
                     return requestReviewCommentTransport(request, transport, options?.signal, params.readTransport, cacheParamsFor());
                 },
+            });
+        }
+        const { reviewId } = logicalInput;
+        if (actionId === 'reviews.comments.list' && typeof reviewId === 'string' && reviewId === params.openedReviewId && params.accountId) {
+            return executeReviewCommentTransportV1({ actionId, input: logicalInput, randomBytes,
+                resolveContext: () => readResourceContext(reviewId, options?.signal),
+                request: transport => requestReviewCommentTransport(request, transport, options?.signal, params.readTransport, cacheParamsFor()),
             });
         }
         if (typeof logicalInput.reviewId === 'string' && actionId !== 'reviews.comments.claimPublicationDispatch') {

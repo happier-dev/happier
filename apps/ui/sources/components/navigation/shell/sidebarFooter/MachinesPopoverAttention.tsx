@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MachineResourceAutomaticActionV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
-import { HAPPIER_COLLECTION_LIST_METRICS, HappierPressable, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { MachineSummaryStrip } from '@/components/machines/summary/MachineSummaryStrip';
@@ -20,7 +20,7 @@ import { beginMachinePageTabIntent } from '@/components/machines/page/machinePag
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
-import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { Item, ItemTitleQualifier } from '@/components/ui/lists/Item';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -62,6 +62,9 @@ function MachineNeedsYouRow(props: MachineNeedsYouRosterRowProps & Readonly<{ en
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const { entry, expanded, onOpen } = props;
+    const name = entry.titleParts?.name ?? entry.name;
+    const shortId = entry.titleParts?.hint;
+    const qualifier = shortId ? `· ${shortId}` : null;
     const working = useMachineWorkingCount({ serverId: entry.serverId, machineId: entry.machineId }, props.presented);
     const reason = selectHeadlineReason(entry.attention)!;
     const toneColor = resolveMachineAttentionWordColor(theme.colors);
@@ -75,22 +78,28 @@ function MachineNeedsYouRow(props: MachineNeedsYouRosterRowProps & Readonly<{ en
     const glyph = resolveMachineKindGlyph({ isThisComputer: false, platform: typeof platform === 'string' ? platform : null });
     return (
         <View testID={id} style={[styles.entry, !props.first && styles.entryAfter, props.last && styles.needsYou]}>
-            <HappierPressable
+            <Item
+                rowRole="item"
                 testID={`${id}.header`}
                 onPress={() => props.toggle(props.rowKey)}
                 accessibilityRole="button"
                 accessibilityLabel={`${entry.name}, ${word}`}
-                expanded={expanded}
-                style={(state) => [
-                    styles.header,
-                    state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
-                    focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
-                ]}
-            >
-                <View style={styles.mark}><Icon name={glyph} size={20} color={theme.colors.text.secondary} /></View>
-                <Text style={styles.name} numberOfLines={1}>{entry.name}</Text>
-                <Text style={styles.work} numberOfLines={1}>{workText}</Text>
-            </HappierPressable>
+                accessibilityExpanded={expanded}
+                title={name}
+                titleQualifier={qualifier}
+                titleQualifierWhole
+                titleStyle={styles.name}
+                titleLines={1}
+                leftElement={<Icon name={glyph} size={20} color={theme.colors.text.secondary} />}
+                iconBoxSize={HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox}
+                rightElement={<Text style={styles.work} numberOfLines={1}>{workText}</Text>}
+                rightElementPassive
+                density="compact"
+                hoverFill={false}
+                showDivider={false}
+                showChevron={false}
+                style={styles.header}
+            />
             {expanded ? (
                 <View style={styles.body}>
                     <View style={styles.reason}>
@@ -115,8 +124,11 @@ function MachineNeedsYouRow(props: MachineNeedsYouRosterRowProps & Readonly<{ en
                             testID={`${id}.open`}
                             size="small"
                             display="ghost"
-                            // "Open <machine>" keeps every word: a long name moves it under the action instead of shortening it.
-                            title={t('allMachines.openMachine', { machine: entry.name })}
+                            title={t('allMachines.openMachine', { machine: name })}
+                            accessibilityLabel={t('allMachines.openMachine', { machine: entry.name })}
+                            trailing={qualifier ? <ItemTitleQualifier whole>{qualifier}</ItemTitleQualifier> : undefined}
+                            style={styles.openAction}
+                            textStyle={styles.openActionName}
                             onPress={() => onOpen(machinePageHref({ door: 'rail', target }), 'SidebarMachines.needsYouOpen')}
                         />
                     </View>
@@ -252,9 +264,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderTopColor: theme.colors.border.default,
     },
     header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
+        minHeight: 0,
+        paddingHorizontal: 0,
+        paddingVertical: 0,
     },
     mark: {
         width: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox,
@@ -262,8 +274,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     name: {
         ...Typography.variant('label'),
-        flex: 1,
-        minWidth: 0,
         color: theme.colors.text.primary,
     },
     work: {
@@ -291,6 +301,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         alignItems: 'center',
         gap: theme.space.s8,
+    },
+    openAction: {
+        maxWidth: '100%',
+    },
+    openActionName: {
+        minWidth: 0,
+        flexShrink: 1,
     },
     folded: {
         marginLeft: ROW_TEXT_EDGE,

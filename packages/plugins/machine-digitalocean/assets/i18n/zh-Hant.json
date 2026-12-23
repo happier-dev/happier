@@ -5,5 +5,17 @@
   "machineDigitalOcean.presentation.ready": "帳戶已連接",
   "machineDigitalOcean.presentation.unavailable": "帳戶不可用",
   "machineDigitalOcean.network.ipv4": "僅 IPv4",
-  "machineDigitalOcean.network.dual": "IPv4 與 IPv6"
+  "machineDigitalOcean.network.dual": "IPv4 與 IPv6",
+  "plugins.machine.digitalocean.actions.prepare-build": "建置 DigitalOcean 預備快照",
+  "plugins.machine.digitalocean.actions.prepare-inspect": "檢查 DigitalOcean 預備快照",
+  "plugins.machine.digitalocean.actions.prepare-destroy": "刪除 DigitalOcean 預備資源",
+  "plugins.machine.digitalocean.actions.snapshot": "為指定的 DigitalOcean Droplet 建立快照",
+  "plugins.machine.digitalocean.actions.reconcile": "復原指定的 DigitalOcean 資源",
+  "plugins.machine.digitalocean.actions.check": "檢查 DigitalOcean API 存取權",
+  "plugins.machine.digitalocean.actions.options": "尋找 DigitalOcean 選項",
+  "plugins.machine.digitalocean.actions.acquire": "取得 DigitalOcean 資源",
+  "plugins.machine.digitalocean.actions.bootstrap": "判定 DigitalOcean 的受保護初始化方式",
+  "plugins.machine.digitalocean.actions.inspect": "檢查指定的 DigitalOcean 資源",
+  "plugins.machine.digitalocean.actions.power": "變更 DigitalOcean 電源狀態",
+  "plugins.machine.digitalocean.actions.destroy": "刪除指定的 DigitalOcean 資源"
 }

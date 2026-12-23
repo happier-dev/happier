@@ -1,6 +1,6 @@
 import type { HealthCheckResultV1 } from '@happier-dev/plugin-sdk';
 import type { NormalizedMetricPoint } from '../otlp/types.js';
-import type { CaptureHttpSpanSummary, CaptureSummary } from '../store/capture.js';
+import type { CaptureHttpSpanSummary, CaptureKeyFlowSpan } from '../store/capture.js';
 import type { KeyFlowConfig, KeyFlowReadInput } from '../healthSchemas.js';
 import { analyzeMetricWindow, type MetricWindowAnalysis } from './metrics.js';
 
@@ -10,7 +10,7 @@ export type KeyFlowSelection = Readonly<{ serviceName?: string; serviceVersion?:
 export type KeyFlowWindowInput = KeyFlowSelection & Readonly<{ window: Readonly<{ since: number; until: number }>;
     points: readonly NormalizedMetricPoint[];
     // The capture query scopes spans to the selected version.
-    spans: readonly CaptureSummary[]; spanSummary?: CaptureHttpSpanSummary | null }>;
+    spans: readonly CaptureKeyFlowSpan[]; spanSummary?: CaptureHttpSpanSummary | null }>;
 const kind = { pluginId: 'happier.telemetry', localId: 'key-flow' } as const;
 export const keyFlowRouteKey = (method: unknown, route: unknown): string => JSON.stringify([method, route]);
 
@@ -143,7 +143,7 @@ export function analyzeKeyFlowEvidence(input: KeyFlowWindowInput): {
         completeness: 'partial', reasons: ['sampled_traffic'] } };
 }
 
-function summarizeSampledSpans(spans: readonly CaptureSummary[]): CaptureHttpSpanSummary | null {
+function summarizeSampledSpans(spans: readonly CaptureKeyFlowSpan[]): CaptureHttpSpanSummary | null {
     if (!spans.length) return null;
     const durations = spans.map(span => span.durationMs!).sort((left, right) => left - right);
     const percentile = (quantile: number) => durations[Math.ceil(durations.length * quantile) - 1]!;

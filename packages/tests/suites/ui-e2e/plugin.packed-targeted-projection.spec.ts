@@ -53,6 +53,7 @@ import {
   startVoiceQaBoundaryServer,
   type VoiceQaBoundaryServer,
 } from '../../src/testkit/uiE2e/voiceBrowserQaHarness';
+import { fillSecretField } from '../../src/testkit/uiE2e/fillSecretField';
 
 const run = createRunDirs({ runLabel: 'packed-targeted-projection-browser' });
 const TARGET_PLUGIN_ID = 'examples.packed-targeted-projection-target';
@@ -940,7 +941,7 @@ test.describe('packed candidate: targeted projection app-page client Action', ()
       await page.getByTestId('connected-account-mode:manual').click();
       const githubToken = page.getByTestId('connected-account-manual:token');
       await expect(githubToken).toBeVisible({ timeout: 120_000 });
-      await githubToken.fill(handoff.github.token);
+      await fillSecretField(githubToken, handoff.github.token, 'the GitHub token');
       await page.getByTestId('connected-account-manual:submit').click();
 
       const githubTriageSourcesPath =
@@ -1215,7 +1216,7 @@ test.describe('packed candidate: targeted projection app-page client Action', ()
         await page.getByTestId('connected-account-mode:manual').click();
         const githubToken = page.getByTestId('connected-account-manual:token');
         await expect(githubToken).toBeVisible({ timeout: 120_000 });
-        await githubToken.fill(handoff.github.token);
+        await fillSecretField(githubToken, handoff.github.token, 'the GitHub token');
         await page.getByTestId('connected-account-manual:submit').click();
 
         const githubTriageSourcesPath =

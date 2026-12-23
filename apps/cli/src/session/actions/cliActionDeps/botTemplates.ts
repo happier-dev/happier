@@ -30,7 +30,7 @@ export function createCliBotTemplateActionDeps(
     isSameActionHomeId(serverId: string): boolean;
     roleArtifactStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
     registryPort?: PromptLibraryStackActionPortV1;
-    content: Pick<ActionExecutorDeps, 'promptDocGet' | 'skillActionExecute' | 'skillsRead'>;
+    content: Pick<ActionExecutorDeps, 'skillActionExecute' | 'skillsRead'>;
     resolveServerRequestHeaders(context: ActionExecutorContext | undefined, actionId: string,
       request: Readonly<{ method: string; path: string; body?: unknown }>): Readonly<Record<string, string>> | null;
   }>,

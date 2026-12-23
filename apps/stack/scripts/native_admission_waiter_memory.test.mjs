@@ -1,3 +1,4 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawn } from 'node:child_process';
@@ -5,10 +6,11 @@ import { writeFile } from 'node:fs/promises';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from './testkit/core/native_admission_fixture.mjs';
 import { readAdmissionMemorySample } from './utils/proc/admission_broker.mjs';
+import { HOST_MEMORY_EMERGENCY_KIB } from './utils/proc/admission_memory.mjs';
 
 const GiB = 1024 * 1024;
 
-test('waiter credit excludes descendants, shared-page duplication and admitted trees', async () => {
+test('only an admitted tree offsets its remaining reservation', async () => {
   const processes = new Map([
     [10, { pid: 10, parentPid: 1, pssKiB: 10 }],
     [11, { pid: 11, parentPid: 10, pssKiB: 20 }],
@@ -18,21 +20,19 @@ test('waiter credit excludes descendants, shared-page duplication and admitted t
   ]);
   const sample = await readAdmissionMemorySample({
     slots: [{ pid: 10, floorKiB: 100 }],
-    waiters: [{ pid: 11 }, { pid: 20 }, { pid: 20 }, { pid: 30 }],
     readProcesses: () => processes,
-    readWaitingResidentKiB: pid => processes.get(pid)?.pssKiB,
-    readMemory: ({ waitingResidentMemoryKiB }) => ({ availableMemoryKiB: 100 + waitingResidentMemoryKiB, totalMemoryKiB: 1000 }),
+    readMemory: () => ({ availableMemoryKiB: 100, totalMemoryKiB: 1000 }),
   });
-  assert.equal(sample.waitingResidentMemoryKiB, 40);
-  assert.equal(sample.availableMemoryKiB, 140);
+  assert.equal(sample.availableMemoryKiB, 100);
   assert.equal(sample.creditedResidentMemoryKiB, 30);
-  assert.equal(sample.unreservedMemoryKiB, 70);
+  assert.equal(sample.unreservedMemoryKiB, 100);
 });
 
-test('queued native clients do not reduce available memory or lose arrival order', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
+test('queued native clients consume live host memory and preserve arrival order', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'waiter-memory-' });
   const native = await installNativeAdmissionFixture({ root: fixture.root, totalCpuCores: 1 });
-  await native.setMemoryObservation({ availableMemoryKiB: 3 * GiB, totalMemoryKiB: 26 * GiB });
+  const availableMemoryKiB = HOST_MEMORY_EMERGENCY_KIB + 3 * GiB;
+  await native.setMemoryObservation({ availableMemoryKiB, totalMemoryKiB: 26 * GiB });
   const start = () => {
     const child = spawn('/bin/sh', [native.launcher, '--heavyweight-admission', '--class=validation',
       '--machine=fixture', '--', '/bin/sh', '-c', 'printf admitted; read release'],
@@ -64,16 +64,17 @@ test('queued native clients do not reduce available memory or lose arrival order
   }
   await writeFile(native.observedPidsPath, JSON.stringify(queued.map(item => item.child.pid)));
   await writeFile(native.processMemoryKiBPath, JSON.stringify(Object.fromEntries(queued.map(item => [item.child.pid, 70 * 1024]))));
-  await native.setMemoryObservation({ availableMemoryKiB: 3 * GiB - queued.length * 70 * 1024, totalMemoryKiB: 26 * GiB });
-  // Wait for the broker's existing external-memory catch-up, not a new sampler.
-  const previousSampleCount = (await native.brokerStatus()).sampleCount;
-  await until(async () => (await native.brokerStatus()).sampleCount > previousSampleCount);
-  const after = await native.brokerStatus();
-  t.diagnostic(`queued clients=4, attributed pages=286720 KiB, available before=${baseline.availableMemoryKiB}, after=${after.availableMemoryKiB}`);
-  assert.equal(after.availableMemoryKiB, baseline.availableMemoryKiB);
-  assert.equal(after.waitingCount, 4);
+  // The only core is held. Release triggers a fresh observation for the first
+  // waiter without requiring a memory recovery timer for a CPU-only wait.
+  const queuedKiB = queued.length * 70 * 1024;
+  await native.setMemoryObservation({ availableMemoryKiB: availableMemoryKiB - queuedKiB, totalMemoryKiB: 26 * GiB });
+  assert.equal((await native.brokerStatus()).waitingCount, 4);
   owner.child.stdin.end('release\n');
   assert.equal(await owner.exited, 0);
+  await until(queued[0].admitted);
+  const after = await native.brokerStatus();
+  assert.equal(after.availableMemoryKiB, baseline.availableMemoryKiB - queuedKiB);
+  assert.equal(after.waitingCount, 3);
   for (let i = 0; i < queued.length; i++) {
     await until(queued[i].admitted);
     assert.ok(queued.slice(i + 1).every(item => !item.admitted()), 'arrival order is preserved');

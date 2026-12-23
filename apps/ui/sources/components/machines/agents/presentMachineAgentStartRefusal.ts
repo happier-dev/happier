@@ -1,10 +1,72 @@
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import type { SessionAgentUpdateNoticeV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
+import { REQUESTER_AGENT_CREDENTIAL_REQUIRED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
+import { formatRequesterMachineName, type RequesterDisclosureModel } from '@/components/machines/managed/requesterDisclosureNotice';
 import { machineCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+
+export type MachineAgentStartRefusalCode =
+  | typeof SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
+  | typeof SPAWN_SESSION_ERROR_CODES.AGENT_CLI_NOT_READY
+  | typeof SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT;
+
+export function isMachineAgentStartRefusalCode(code: unknown): code is MachineAgentStartRefusalCode {
+  return code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
+    || code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_NOT_READY
+    || code === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT;
+}
+
+function machineAgentStartRefusalTitle(code: MachineAgentStartRefusalCode, names: { agent: string; machine: string }): string {
+  switch (code) {
+    case SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING: return t('machineAgents.spawnCliMissing', names);
+    case SPAWN_SESSION_ERROR_CODES.AGENT_CLI_NOT_READY: return t('machineAgents.spawnCliNotReady', names);
+    case SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT: return t('machineAgents.spawnSignedOut', names);
+  }
+}
+
+function machineAgentSetupOwnerCopy(owner: string | null): string {
+  return owner ? t('machineAgents.setupOwner', { owner }) : t('machineAgents.setupMachineOwner');
+}
+
+function machineAgentCredentialRecovery(
+  code: MachineAgentStartRefusalCode,
+  failureCause: SessionSpawnLaunchErrorV1['failureCause'],
+  names: { agent: string; machine: string },
+): string | null {
+  return code === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT && failureCause?.code === REQUESTER_AGENT_CREDENTIAL_REQUIRED
+    ? t('machineAgents.requesterCredentialRequired', names)
+    : null;
+}
+
+export function describeInlineMachineAgentStartRefusal(
+  refusal: Readonly<{
+    code: MachineAgentStartRefusalCode;
+    failureCause?: SessionSpawnLaunchErrorV1['failureCause'];
+    agentTitle: string;
+    machineName: string;
+    requesterMachine?: Pick<RequesterDisclosureModel, 'owner' | 'machine'>;
+  }>,
+): string {
+  const { code, requesterMachine, agentTitle: agent } = refusal;
+  const machine = requesterMachine
+    ? formatRequesterMachineName(requesterMachine.owner, requesterMachine.machine)
+    : refusal.machineName;
+  const names = { agent, machine };
+  const requesterRecovery = machineAgentCredentialRecovery(code, refusal.failureCause, names);
+  if (requesterRecovery) return requesterRecovery;
+  const title = machineAgentStartRefusalTitle(code, names);
+  if (code === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT) {
+    const recovery = requesterMachine
+      ? t('machineAgents.sharedSignInRecovery', { agent })
+      : t('machineAgents.signInOrSwitchMachine', { agent });
+    return `${title} ${recovery}`;
+  }
+  return requesterMachine ? `${title} ${machineAgentSetupOwnerCopy(requesterMachine.owner)}` : title;
+}
 
 /** A successful launch used the installed version while its optional update needs attention. */
 export function presentMachineAgentUpdateNotice(
@@ -34,6 +96,7 @@ export function presentMachineAgentUpdateNotice(
 export function presentMachineAgentStartRefusal(
   refusal: Readonly<{
     code: unknown;
+    failureCause?: SessionSpawnLaunchErrorV1['failureCause'];
     agentTitle: string;
     machineName: string;
     /** Present when setup requires the Machine owner's help; null is an unnamed owner. */
@@ -42,26 +105,19 @@ export function presentMachineAgentStartRefusal(
     openSetup: (href: ReturnType<typeof machineCollectionHref>) => void;
   }>,
 ): boolean {
-  const missing = refusal.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING;
-  const needsSetup = missing || refusal.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_NOT_READY;
-  if (!needsSetup && refusal.code !== SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT)
-    return false;
+  if (!isMachineAgentStartRefusalCode(refusal.code)) return false;
+  const needsSetup = refusal.code !== SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT;
   const names = { agent: refusal.agentTitle, machine: refusal.machineName };
+  const requesterRecovery = machineAgentCredentialRecovery(refusal.code, refusal.failureCause, names);
   const { setupTarget } = refusal;
   Modal.alert(
-    missing
-      ? t('machineAgents.spawnCliMissing', names)
-      : needsSetup
-        ? t('machineAgents.spawnCliNotReady', names)
-        : t('machineAgents.spawnSignedOut', names),
+    requesterRecovery ?? machineAgentStartRefusalTitle(refusal.code, names),
     [t('machineAgents.draftKept'), ...(needsSetup && refusal.setupOwnerName !== undefined
-      ? [refusal.setupOwnerName
-        ? t('machineAgents.setupOwner', { owner: refusal.setupOwnerName })
-        : t('machineAgents.setupMachineOwner')]
+      ? [machineAgentSetupOwnerCopy(refusal.setupOwnerName)]
       : [])].join('\n\n'),
     [
       { text: t('machineAgents.actionCancel'), style: 'cancel' },
-      ...(setupTarget
+      ...(setupTarget && !requesterRecovery
         ? [
             {
               text: needsSetup

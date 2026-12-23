@@ -19,8 +19,8 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, isDeploymentChildRootActionIdV1, isDeploymentPromoteActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, isDeploymentChildRootActionIdV1, isDeploymentPromoteActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentCancelTransitionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createCliActionDeps } from './createCliActionDeps';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -41,6 +41,50 @@ import { GITHUB_PULL_REQUEST_RESPONSE } from '../../../../../packages/plugins/sc
 
 afterEach(() => vi.restoreAllMocks());
 const token = `header.${Buffer.from(JSON.stringify({ sub: 'deployment-account' })).toString('base64url')}.signature`;
+it('records Stop from the original CLI for the exact controller-free receipt', async () => {
+  const serverId = 'srv_deployment_home';
+  const accountToken = `header.${Buffer.from(JSON.stringify({ sub: 'deployment-account', tokenEpoch: 7,
+    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+  const input = { serverId, environmentId: 'hosted-env', deploymentId: 'receipt', expectedReceiptRevision: 3 };
+  const environment = createDeploymentEnvironmentHeaderV1({ id: input.environmentId, serverId, controllerMachineId: null,
+    owner: { kind: 'account', accountId: 'deployment-account' } });
+  const result = { ok: true, environmentId: input.environmentId, revision: 4,
+    deploymentId: input.deploymentId, deploymentRevision: 4, state: 'outcome_unknown' };
+  const path = `/v1/deployments/environments/${input.environmentId}`;
+  const requests = vi.spyOn(axios, 'request').mockImplementation(async ({ url, method, data }) => {
+    if (new URL(String(url)).pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
+      return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+    }
+    if (method === 'GET') {
+      expect(new URL(String(url)).pathname).toBe(path);
+      return { status: 200, data: { ok: true, environment, targetLinks: [] } };
+    }
+    expect(method).toBe('POST');
+    expect(new URL(String(url)).pathname).toBe(`${path}/deployments/${input.deploymentId}/transitions`);
+    expect(DeploymentCancelTransitionInputV1Schema.parse(data)).toEqual({ ...input, kind: 'cancel' });
+    return { status: 200, data: result, headers: { [DEPLOYMENT_STOP_ACCEPTED_HEADER_V1]: '1' } };
+  });
+  const reads = vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+    if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+    expect(new URL(url).pathname).toBe('/v1/account/encryption');
+    return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+  });
+  const executor = createCliActionExecutorFromCredentials({
+    credentials: { token: accountToken, encryption: null, credentialProvenance: 'stored_session' },
+    serverId, serverIdentityId: serverId, serverApiUrl: 'https://deployment-home.test',
+  });
+  const stopped = await executor.execute(DEPLOYMENT_CANCEL_ACTION_ID_V1, input, {
+    surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'stop-receipt',
+    bypassApprovals: true,
+  });
+  const homeRequests = requests.mock.calls.map(([request]) => [request.method, new URL(request.url!).pathname]);
+  expect(stopped, JSON.stringify({ stopped, homeRequests, reads: reads.mock.calls.map(([url]) => new URL(url).pathname) }))
+    .toMatchObject({ ok: true, result });
+  expect(homeRequests.filter(([, pathname]) => pathname !== AUTOMATION_ACTION_INDEX_HTTP_PATH_V1))
+    .toEqual([['GET', path], ['POST', `${path}/deployments/${input.deploymentId}/transitions`]]);
+});
+
 it('presents the accepted Setup Run when requesting Home authority for its catalog App', async () => {
   const { buildWorkflowActionContext } = await import('@/daemon/workflows/workflowActionContext');
   const { MACHINE_SETUP_APPLY_ACTION_ID_V1 } = await import('@happier-dev/protocol/machines/managed/actionIdsV1');

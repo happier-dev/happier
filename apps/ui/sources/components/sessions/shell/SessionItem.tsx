@@ -160,6 +160,7 @@ import {
 } from './SessionListIdentity';
 import { classifyBotActivity, type BotActivity } from '@/components/sessions/bots/botActivity';
 import { Icon } from '@/components/ui/icons/Icon';
+import { IconsBesideLabel } from '@/components/ui/icons/IconsBesideLabel';
 import { RowSwipeAction } from '@/components/ui/lists/RowSwipeAction';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useWorkspaceFavicon } from './useWorkspaceFavicon';
@@ -179,7 +180,7 @@ import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environmen
 
 const SESSION_ROW_ORGANIZE_LIST_MENU_ITEM_ID = 'session.organizeList';
 
-const CONTEXT_MENU_PRESS_IN_OPEN_DELAY_MS = 350;
+const CONTEXT_MENU_LONG_PRESS_DELAY_MS = 350;
 const CONTEXT_MENU_PRESS_SUPPRESSION_TIMEOUT_MS = 600;
 const SESSION_DELETE_DRAFT_MENU_ITEM_ID = 'session-draft.delete';
 
@@ -231,6 +232,8 @@ export type SessionItemBaseProps = Readonly<{
     selectionKey?: string | null;
     /** Canonical rendered occurrence; selectionKey remains the Session entity. */
     occurrenceId?: string;
+    /** The signed Home deadline, formatted by the Leaving view for this list row. */
+    leavingLabel?: string | null;
     /** The row is the Needs you shelf's mirror: its heading already says so, so the opt-in highlight stays off. */
     inAttentionShelf?: boolean;
     selected?: boolean;
@@ -390,7 +393,7 @@ const REPORTS_RAIL_OVERREACH_PX = 64;
 /** The guide's fade at the first report's top and the last report's bottom (Linear's sidebar guide). */
 const REPORTS_RAIL_FADE_PX = 16;
 
-const stylesheet = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create((theme) => ({
     // An inner pill at the row's leading edge, outside navigation; it never fights the selected chip or
     // hover fill. Insets scale with the row height; the ink hairline keeps pale customs visible.
     appearanceStripe: {
@@ -444,20 +447,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         height: 12,
         borderRadius: 6,
         backgroundColor: theme.colors.surface.elevated,
-    },
-    serverBadgeContainer: {
-        borderRadius: 999,
-        paddingHorizontal: theme.space.s8,
-        paddingVertical: theme.space.s2,
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        // Ink, not a plane colour: the chip reads on the navigation canvas and on a selected row alike.
-        backgroundColor: theme.colors.surface.selected,
-        maxWidth: 140,
-    },
-    serverBadgeText: {
-        ...Typography.variant('micro', 'semiBold'),
-        color: theme.colors.text.secondary,
     },
     // The `manager` tree: a report sits one step in, on its lead's quiet rail, one hairline down the reports with no
     // elbow (lab session-orchestration `list-L1`: `--faint`, which the lab lifts to `--line2` on dark).
@@ -598,6 +587,7 @@ const SessionItemContent = React.memo(
         tagsEnabled,
         selectionKey,
         occurrenceId,
+        leavingLabel,
         inAttentionShelf,
         selected,
         compact,
@@ -671,8 +661,10 @@ const SessionItemContent = React.memo(
         });
         const sessionNameResolved = workflowOccurrence?.title ?? savedSessionName;
         const metadataUnavailable = 'metadataUnavailable' in session && session.metadataUnavailable === true;
+        // An untitled Session's title is still coming only while its agent works; any other bucket (waiting on its
+        // person, finished, stopped, offline) is settled and says its name.
         const titleLoading = workflowOccurrence?.title == null && (isSessionIdentityLoading
-            || (!metadataUnavailable && (isUntitledSessionName(savedSessionName)
+            || (!metadataUnavailable && ((isUntitledSessionName(savedSessionName) && sessionStatus.bucket === 'working')
                 || (isSessionContentUnsettled(session) && savedSessionName === readLockedSessionName()))));
         const mention = useEntityComposerMention();
         const mentionScope = useActiveServerAccountScope();
@@ -680,14 +672,6 @@ const SessionItemContent = React.memo(
         const containingGroup = useContainingGlassSurfaceGroup();
         const mutedPaint = { backgroundColor: materialColor(theme.colors.surface.elevated) };
         const insetPaint = { backgroundColor: materialColor(theme.colors.surface.inset) };
-        // Keep Unistyles' original layout objects; only the containing material changes paint.
-        const styles = {
-            ...stylesheet,
-            sessionItemContainer: stylesheet.sessionItemContainer,
-            avatarLoadingMinimal: [stylesheet.avatarLoadingMinimal, mutedPaint],
-            avatarLoadingMinimalNativePhone: [stylesheet.avatarLoadingMinimalNativePhone, mutedPaint],
-            sessionTitleLoadingMinimal: [stylesheet.sessionTitleLoadingMinimal, mutedPaint],
-        };
         const uiFontScale = useLocalSetting('uiFontScale');
         const resolvedSession = session;
         const sessionId = String(resolvedSession?.id ?? '').trim();
@@ -1443,7 +1427,8 @@ const SessionItemContent = React.memo(
             ? t('status.updatedAtTime', { time: formatWithCachedDateTimeFormatter(noteDate, getPreferredLanguage(), {
                 year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
             }) }) : null;
-        const rowAccessibilityLabel = [sessionNameResolved, rowContext?.accessibleLabel, reportsAccessibilityLabel, rowAttentionAccessibilityLabel,
+        const homeQualifier = showServerBadge ? serverName : undefined;
+        const rowAccessibilityLabel = [sessionNameResolved, leavingLabel, homeQualifier, rowContext?.accessibleLabel, reportsAccessibilityLabel, rowAttentionAccessibilityLabel,
             draft?.hasPreview ? t('sessionDrafts.badge') : null,
             botPausedLine,
             nowLine ? [nowLine, noteTimeLabel].filter(Boolean).join(', ') : null,
@@ -1792,24 +1777,27 @@ const SessionItemContent = React.memo(
             <SessionRowLineText testID={`session-list-row-context-project-${occurrenceTestId}`} tone="quiet"
                 separated={!rowLayout && lineTwoText !== null}>{contextProjectLabel}</SessionRowLineText>
         ) : null;
-        const lineTwoStart = projectSlot || lineTwoText ? <>{projectSlot}{lineTwoText}</> : null;
         // Lines 2: line 2 is one text and the count. Lines 3: the count still ends line 2, and line 3 takes the branch
         // when the work took line 2. A row with nothing to say stays one line (D3: rows grow and shrink).
         // Lines 2 and 3 always pass their list (empty when the row has nothing to say), so a line coming or going keeps
         // the row mounted; Lines 1 draws the plain one-line row.
         // Lines 2 ends with one compact detail (the count, else the pull request, else a plugin's mark); changes wait
         // for line 3. Lines 3 keeps the count on line 2 and draws the pull request, changes and plugin mark on line 3.
-        const lineTwoEnd = rowLines === 3 ? progressChip : progressChip ?? pullRequestChip ?? pluginMarkText;
-        const lineThreeStart = rowLines === 3
-            ? (workText ? latestMessageText ?? checkoutText : latestMessageText ? checkoutText : null)
-            : null;
-        const lineThreeEnd = rowLines === 3 && (pullRequestChip || changesStat || pluginMarkText) ? (
-            <View style={styles.detailLineEnd}>{pullRequestChip}{changesStat}{pluginMarkText}</View>
-        ) : null;
-        const detailLines: HappierCollectionRowContentProps['lines'] = rowLines === 1 ? undefined : [
-            ...(lineTwoStart || lineTwoEnd ? [{ key: 'line-2', start: lineTwoStart, end: lineTwoEnd }] : []),
-            ...(lineThreeStart || lineThreeEnd ? [{ key: 'line-3', start: lineThreeStart, end: lineThreeEnd }] : []),
-        ];
+        let detailLines: HappierCollectionRowContentProps['lines'] = undefined;
+        if (!rowLayout && rowLines !== 1) {
+            const lineTwoStart = projectSlot || lineTwoText ? <>{projectSlot}{lineTwoText}</> : null;
+            const lineTwoEnd = rowLines === 3 ? progressChip : progressChip ?? pullRequestChip ?? pluginMarkText;
+            const lineThreeStart = rowLines === 3
+                ? (workText ? latestMessageText ?? checkoutText : latestMessageText ? checkoutText : null)
+                : null;
+            const lineThreeEnd = rowLines === 3 && (pullRequestChip || changesStat || pluginMarkText) ? (
+                <View style={styles.detailLineEnd}>{pullRequestChip}{changesStat}{pluginMarkText}</View>
+            ) : null;
+            detailLines = [
+                ...(lineTwoStart || lineTwoEnd ? [{ key: 'line-2', start: lineTwoStart, end: lineTwoEnd }] : []),
+                ...(lineThreeStart || lineThreeEnd ? [{ key: 'line-3', start: lineThreeStart, end: lineThreeEnd }] : []),
+            ];
+        }
         const statusSlot = showTrailingAttentionIndicator || showTrailingActivityTime || showTrailingGuardWord || showTrailingEndReason ? (
             <View style={styles.trailingMetaRow}>
                 {showTrailingAttentionIndicator ? trailingStatusKeyedSlot : null}
@@ -1915,14 +1903,17 @@ const SessionItemContent = React.memo(
                         style={[rowStyle, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'session-row', part: 'root', state: rowSurfaceState } : undefined)]}
                         onPress={handleRowPress}
                         onFocus={Platform.OS === 'web' ? rowSelection.setFocused : undefined}
-                        onPressIn={enableLongPressContextMenu ? () => {
+                        delayLongPress={enableLongPressContextMenu ? CONTEXT_MENU_LONG_PRESS_DELAY_MS : undefined}
+                        onPressIn={isWeb && enableLongPressContextMenu ? (event) => {
+                            // The web responder handles pointer holds. RNW keyboard holds use this fallback.
+                            if (!('key' in event.nativeEvent)) return;
                             clearContextMenuPressInTimer();
                             contextMenuPressInTimerRef.current = setTimeout(() => {
                                 contextMenuPressInTimerRef.current = null;
                                 openContextMenuFromLongPress();
-                            }, CONTEXT_MENU_PRESS_IN_OPEN_DELAY_MS);
+                            }, CONTEXT_MENU_LONG_PRESS_DELAY_MS);
                         } : undefined}
-                        onPressOut={enableLongPressContextMenu ? clearContextMenuPressInTimer : undefined}
+                        onPressOut={isWeb && enableLongPressContextMenu ? clearContextMenuPressInTimer : undefined}
                         onLongPress={enableLongPressContextMenu ? openContextMenuFromLongPress : undefined}
                     >
                         {content}
@@ -1945,6 +1936,7 @@ const SessionItemContent = React.memo(
                                 testID={`session-list-avatar-loading-${occurrenceTestId}`}
                                 style={[
                                     touchCompactRow ? styles.avatarLoadingMinimalNativePhone : styles.avatarLoadingMinimal,
+                                    mutedPaint,
                                 ]}
                             />
                         ) : (
@@ -1973,6 +1965,7 @@ const SessionItemContent = React.memo(
                                 testID={`session-list-title-loading-${occurrenceTestId}`}
                                 style={[
                                     styles.sessionTitleLoadingMinimal,
+                                    mutedPaint,
                                 ]}
                             />
                         ) : (
@@ -1988,12 +1981,8 @@ const SessionItemContent = React.memo(
                                 {sessionNameResolved}
                             </CollectionRowTitle>
                         )}
-                        {showServerBadge && serverName ? (
-                            <View style={styles.serverBadgeContainer}>
-                                <Text style={styles.serverBadgeText} numberOfLines={1}>
-                                    {serverName}
-                                </Text>
-                            </View>
+                        {leavingLabel ? (
+                            <SessionRowLineText tone="secondary">{leavingLabel}</SessionRowLineText>
                         ) : null}
                         {reminder ? (
                             <View
@@ -2011,17 +2000,21 @@ const SessionItemContent = React.memo(
                         ) : null}
                         {/* One line (lab ideas-1118-shell scene 7, Lines 1): the title, then its one count; the Project's name
                             only where the leading mark cannot show the Project (owner 11-19). */}
-                        {!rowLayout && rowLines === 1 ? progressChip : null}
-                        {!rowLayout && rowLines === 1 && contextProjectLabel ? (
+                        {!rowLayout && rowLines === 1 && progressChip ? (lineTextScale ?? 1) > 1.1
+                            ? <CollectionRowBadges>{progressChip}</CollectionRowBadges> : progressChip : null}
+                        {homeQualifier || (!rowLayout && rowLines === 1 && contextProjectLabel) ? (
                             <CollectionRowBadges>
-                                <CollectionRowBadge testID={`session-list-row-context-project-${occurrenceTestId}`} label={contextProjectLabel} />
+                                {homeQualifier ? <CollectionRowBadge
+                                    testID={`session-list-row-home-${occurrenceTestId}`} label={homeQualifier} /> : null}
+                                {!rowLayout && rowLines === 1 && contextProjectLabel ? <CollectionRowBadge
+                                    testID={`session-list-row-context-project-${occurrenceTestId}`} label={contextProjectLabel} /> : null}
                             </CollectionRowBadges>
                         ) : null}
                 </>}
                 children={<>
                     {!rowLayout && showBelowTagChips ? renderTagChipRow('below') : null}
                 </>}
-                fallbackLines={rowLayout ? undefined : detailLines}
+                fallbackLines={detailLines}
                 engagedTrailing={hoverEngaged && rowActionCount > 0 ? { node: <>{triageButtons}{rowActionButtons}</>, actionCount: rowActionCount } : null}
                 trailingProps={{
                     testID: 'session-item-right-area',
@@ -2266,14 +2259,14 @@ function SessionRowGuardWord(props: Readonly<{ guardState: SessionListGuardState
     if (props.guardState.kind === 'stopping') {
         return (
             <GuardCountdown stopAt={props.guardState.stopAt} testID="session-row-guard-stops"
-                style={[stylesheet.activityTime, { color: theme.colors.state.attention.textForeground }]}
+                style={[styles.activityTime, { color: theme.colors.state.attention.textForeground }]}
                 format={duration => t('machineGuard.session.stopsIn', { duration })} />
         );
     }
     return (
-        <View testID="session-row-guard-stopped" style={stylesheet.trailingMetaRow}>
-            <Icon name="moon" size={11} color={theme.colors.text.tertiary} />
-            <Text style={stylesheet.activityTime} numberOfLines={1}>{t('machineGuard.session.stopped')}</Text>
+        <View testID="session-row-guard-stopped" style={styles.trailingMetaRow}>
+            <IconsBesideLabel><Icon name="moon" size={11} color={theme.colors.text.tertiary} /></IconsBesideLabel>
+            <Text style={styles.activityTime} numberOfLines={1}>{t('machineGuard.session.stopped')}</Text>
         </View>
     );
 }
@@ -2285,7 +2278,8 @@ function SessionRowDraftPreviewLine(props: Readonly<{
 } & Omit<React.ComponentProps<typeof CollectionRowLine>, 'children' | 'testID'>>) {
     const { source, rowTestID, ...lineProps } = props;
     const preview = useSessionListRowDraftPreview(source);
-    return <CollectionRowLine {...lineProps} testID={rowTestID}>{`${t('sessionDrafts.badge')} · ${preview}`}</CollectionRowLine>;
+    // The row's detail line is one line tall at every text size; a second line would run into the title.
+    return <CollectionRowLine {...lineProps} numberOfLines={1} testID={rowTestID}>{`${t('sessionDrafts.badge')} · ${preview}`}</CollectionRowLine>;
 }
 
 function SessionItemFromRowViewModel(props: SessionItemProps) {

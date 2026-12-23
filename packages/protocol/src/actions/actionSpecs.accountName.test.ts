@@ -21,8 +21,7 @@ describe('self Account profile Actions', () => {
     expect(spec.outputSchema?.safeParse({ ...result, ownerAccountId: 'other' }).success).toBe(false);
     expect(bindHomeDomainActionHttpRequestV1(HomeDomainActionIdV1Schema.parse(id), input))
       .toEqual({ method: 'POST', path, body: input });
-    // External MCP has no admitted Home-family approval transport yet.
-    expect(spec.surfaces).toMatchObject({ ui: true, agent: true, cli: true, plugin: true, mcp: false });
+    expect(spec.surfaces).toMatchObject({ ui: true, agent: true, cli: true, plugin: true, mcp: true });
   });
 
   it('admits direct UI release and asks automation, with surface-specific waivers; checking is safe', () => {

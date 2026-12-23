@@ -34,7 +34,7 @@ describe('happier mcp serve (env hardening)', () => {
       bootstrapAccountSettingsContext: vi.fn(async () => ({}) as any),
       ensureMachineIdForCredentials: vi.fn(async () => ({ machineId: 'machine-1' })),
       createExternalMcpServer: vi.fn(() => ({ mcp: { connect }, toolNames: [] }) as any),
-      connectMcpStdio: vi.fn(async (_server) => {}),
+      connectMcpStdio: vi.fn(async (factory: Parameters<McpCommandDeps['connectMcpStdio']>[0]) => { await factory({ era: 'legacy' }); }),
     };
 
     try {
@@ -53,7 +53,7 @@ describe('happier mcp serve (env hardening)', () => {
         machineId: 'machine-1',
         pluginToolCatalog: [],
       });
-      expect(deps.connectMcpStdio).toHaveBeenCalledWith(expect.objectContaining({ connect }));
+      expect(deps.connectMcpStdio).toHaveBeenCalledWith(expect.any(Function));
     } finally {
       disableMcpStdioConsolePatch();
     }
@@ -87,7 +87,7 @@ describe('happier mcp serve (env hardening)', () => {
         tools: [pluginTool],
       })),
       createExternalMcpServer,
-      connectMcpStdio: vi.fn(async () => {}),
+      connectMcpStdio: vi.fn(async (factory: Parameters<McpCommandDeps['connectMcpStdio']>[0]) => { await factory({ era: 'legacy' }); }),
     };
 
     try {
@@ -135,7 +135,7 @@ describe('happier mcp serve (env hardening)', () => {
       }) as any),
       ensureMachineIdForCredentials: vi.fn(async () => ({ machineId: 'machine-1' })),
       createExternalMcpServer: vi.fn(() => ({ mcp: { connect }, toolNames: [] }) as any),
-      connectMcpStdio: vi.fn(async (_server) => {}),
+      connectMcpStdio: vi.fn(async (factory: Parameters<McpCommandDeps['connectMcpStdio']>[0]) => { await factory({ era: 'legacy' }); }),
     };
 
     try {
@@ -160,7 +160,7 @@ describe('happier mcp serve (env hardening)', () => {
       bootstrapAccountSettingsContext: vi.fn(async () => ({}) as any),
       ensureMachineIdForCredentials: vi.fn(async () => ({ machineId: 'machine-1' })),
       createExternalMcpServer: vi.fn(() => ({ mcp: { connect: vi.fn(async () => {}) }, toolNames: [] }) as any),
-      connectMcpStdio: vi.fn(async (_server) => {}),
+      connectMcpStdio: vi.fn(async (factory: Parameters<McpCommandDeps['connectMcpStdio']>[0]) => { await factory({ era: 'legacy' }); }),
     };
 
     const original = console.log;
@@ -207,7 +207,7 @@ describe('happier mcp serve (env hardening)', () => {
           },
         }) as any,
         createExternalMcpServer: () => ({ mcp: { connect: async () => {} } as any, toolNames: [] }),
-        connectMcpStdio: async () => {},
+        connectMcpStdio: async factory => { await factory({ era: 'legacy' }); },
       }),
     ).resolves.toBeUndefined();
 
@@ -319,7 +319,8 @@ describe('happier mcp serve (env hardening)', () => {
           reloadConfiguration();
           return { mcp: { snapshot } as any, toolNames: [] };
         },
-        connectMcpStdio: async (mcp) => {
+        connectMcpStdio: async (factory) => {
+          const mcp = await factory({ era: 'legacy' });
           connectedSnapshots.push((mcp as unknown as { snapshot: typeof constructedSnapshots[number] }).snapshot);
         },
       };
@@ -407,7 +408,7 @@ describe('happier mcp serve (env hardening)', () => {
         ensureMachineIdForCredentials,
         bootstrapAccountSettingsContext,
         createExternalMcpServer: vi.fn(() => ({ mcp: { connect: async () => {} } as any, toolNames: [] })),
-        connectMcpStdio: async () => {},
+        connectMcpStdio: async factory => { await factory({ era: 'legacy' }); },
       }, selection)).rejects.toMatchObject({ code: 'identity_mismatch' });
 
       expect(observeServerFeaturesSnapshot).toHaveBeenCalledWith({
@@ -470,7 +471,7 @@ describe('happier mcp serve (env hardening)', () => {
           ensureMachineIdForCredentials: async () => ({ machineId: 'machine_1' }),
           bootstrapAccountSettingsContext: async () => ({ settings: { actionsSettingsV1: null } }) as any,
           createExternalMcpServer,
-          connectMcpStdio: async () => {},
+          connectMcpStdio: async factory => { await factory({ era: 'legacy' }); },
         }, selection);
 
         expect(configuration.activeServerId).toBe(selection.activeServerId);
@@ -509,7 +510,7 @@ describe('happier mcp serve (env hardening)', () => {
       mcp: { connect: async () => {} } as any,
       toolNames: [],
     }));
-    const connectMcpStdio = vi.fn(async () => {});
+    const connectMcpStdio = vi.fn(async (factory: Parameters<McpCommandDeps['connectMcpStdio']>[0]) => { await factory({ era: 'legacy' }); });
 
     await expect(runMcpServeCommand(['serve'], {
       readStoredCredentials: async () => credentials,
@@ -562,7 +563,7 @@ describe('happier mcp serve (env hardening)', () => {
           ensureMachineIdForCredentials,
           bootstrapAccountSettingsContext,
           createExternalMcpServer,
-          connectMcpStdio: async () => {},
+          connectMcpStdio: async factory => { await factory({ era: 'legacy' }); },
         }));
 
         expect(ensureMachineIdForCredentials).not.toHaveBeenCalled();
@@ -600,10 +601,10 @@ describe('happier mcp serve (env hardening)', () => {
             whenRefreshed: null,
           }),
           fetchServerFeaturesSnapshot,
-          connectMcpStdio: async () => { connected = true; },
+          connectMcpStdio: async factory => { await factory({ era: 'legacy' }); connected = true; },
         }));
         expect(connected).toBe(true);
-        expect(fetchServerFeaturesSnapshot).toHaveBeenCalledWith({ serverUrl, token });
+        expect(fetchServerFeaturesSnapshot).toHaveBeenCalledWith({ serverUrl, projection: 'public' });
         await expect(readFile(join(homeDir, 'settings.json'))).rejects.toMatchObject({ code: 'ENOENT' });
       } finally {
         disableMcpStdioConsolePatch();
@@ -641,7 +642,7 @@ describe('happier mcp serve (env hardening)', () => {
         ensureMachineIdForCredentials: async () => ({ machineId: 'machine_1' }),
         bootstrapAccountSettingsContext,
         createExternalMcpServer: () => ({ mcp: { connect: async () => {} } as any, toolNames: [] }),
-        connectMcpStdio: async () => {},
+        connectMcpStdio: async factory => { await factory({ era: 'legacy' }); },
       }),
     ).resolves.toBeUndefined();
 

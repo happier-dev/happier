@@ -401,7 +401,7 @@ export async function readWorkflowTriggerSummaries(input: Readonly<{
 }
 
 export async function readAutomationActionIndex(input: Readonly<{
-    accountId: string; selection?: ActionAutomationIndexSelectionV1;
+    accountId: string; selection?: ActionAutomationIndexSelectionV1; actionId?: string;
 }>) {
     const selectedScopes = input.selection ? [
         ...[...new Set(input.selection.automationIds)].map(id => ({ id })),
@@ -438,6 +438,7 @@ export async function readAutomationActionIndex(input: Readonly<{
         const candidateMeta = new Map<string, Readonly<{ accountId: string; workflowDefinitionId: string | null }>>();
         for (const scope of scopes) {
             const candidateWhere = { kind: 'action', enabled: true, deletedAt: null,
+                ...(input.actionId === undefined ? {} : { actionIdsJson: { contains: JSON.stringify(input.actionId) } }),
                 automation: { is: { enabled: true, deletedAt: null, ...scope } } } satisfies Prisma.AutomationTriggerWhereInput;
             const rows = await tx.automationTrigger.findMany({ where: candidateWhere,
                 select: { automationId: true, automation: { select: { accountId: true, workflowDefinitionId: true } } },

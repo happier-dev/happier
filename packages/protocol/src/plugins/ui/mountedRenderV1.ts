@@ -4,6 +4,7 @@ import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js'
 import { BrowserScreenshotMediaReferenceV1Schema } from '../../browser/context/v1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { computeSha256HexDigest } from '../../crypto/canonicalDigest.js';
+import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 
 const id = z.string().check(z.minLength(1));
 const pixels = z.number().check(z.int(), z.positive());
@@ -59,7 +60,7 @@ export const MountedRenderRequestV1Schema = lazyZodSchema(() => z.strictObject({
   requesterAccountId: id,
   target: RenderTargetV1Schema,
   operation: z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('screenshot') }),
+    z.strictObject({ kind: z.literal('screenshot'), draftScene: z.optional(StrictJsonValueSchema) }),
     z.strictObject({ kind: z.literal('lint/geometry') }),
     RenderStyleObservationV1Schema,
   ]),

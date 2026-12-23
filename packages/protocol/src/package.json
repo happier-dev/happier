@@ -1,3 +1,9 @@
 {
-  "type": "module"
+  "type": "module",
+  "imports": {
+    "#protocol-json-schema-engine": {
+      "browser": "./plugins/actions/jsonSchemaEngine.browser.ts",
+      "default": "./plugins/actions/jsonSchemaEngine.ts"
+    }
+  }
 }

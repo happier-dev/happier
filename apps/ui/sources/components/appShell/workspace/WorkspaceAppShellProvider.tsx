@@ -22,15 +22,16 @@ import { readLocalAccountPresentation, subscribeLocalAccountPresentation } from 
 import { isPublicRouteForUnauthenticated, isWelcomeRoute } from '@/auth/routing/authRouting';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { selectHomeAdmission } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
+import { readWebServerUrlOverrideFromLocation } from '@/sync/domains/server/url/webServerUrlOverride';
 import { matchWorkspaceDestinationRoute } from './workspaceRoutes';
 
 const workspacePresentationStyle = { flex: 1 } as const;
 
 const selectLaunchPathname = (workspace: WorkspaceNavigationContextValue | null) => workspace?.launchPathname;
 
-/** Above the palette and rail so every workspace launcher reaches the same owner. */
 const EMPTY_RETAINED_ROWS_SCOPE = Object.freeze({ sessionListRowsByServerId: Object.freeze([]) });
 
+/** Above the palette and rail so every workspace launcher reaches the same owner. */
 export function WorkspaceAppShellProvider(props: Readonly<{ children: React.ReactNode; browserWindow?: AppWindowRecord | null }>) {
     const { destinations: catalog, ready, accountLifetime } = useCompactAppDestinationCatalog();
     const requestedPresentation = useWorkspacePresentation();
@@ -44,7 +45,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const dataReady = useIsDataReady();
     const appliedLifetime = useActiveServerAccountScopeLifetime();
     const admittedLifetime = React.useRef<NonNullable<typeof accountLifetime> | undefined>(undefined);
-    const warmHomeLifetime = React.useRef<typeof accountLifetime>(null);
+    const earlyHomeLifetime = React.useRef<typeof accountLifetime>(null);
     const prepaintedAccount = React.useRef<(Pick<NonNullable<ReturnType<typeof readLocalAccountPresentation>>, 'target' | 'profileScope'>
         & Readonly<{ catalog: readonly CompactAppDestination[] }>) | null>(null);
     const pathname = useCurrentRoutePathname();
@@ -96,31 +97,43 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const retainColdRefusal = Platform.OS === 'web' && requestedPresentation === null
         && admittedLifetime.current === undefined && resolveDesktopWindowContext().role === 'primary'
         && (isWelcomeRoute(routeSegments) || !isPublicRouteForUnauthenticated([...routeSegments]));
-    const readsColdAdmission = retainColdRefusal || displaying
+    // The presentation is null when signed out and 'entry' on public pages, so only the open workspace
+    // whose Account was withdrawn reads its Home's typed admission result.
+    // A native restart reaches the same withdrawal before this provider admits an Account.
+    const retainWarmRefusal = presentation !== null && presentation !== 'entry'
+        && resolveDesktopWindowContext().role === 'primary'
+        && (Platform.OS === 'web' ? admittedLifetime.current?.isCurrent() === false : accountLifetime?.isCurrent() !== true);
+    const readsHomeAdmission = retainColdRefusal || retainWarmRefusal || displaying
         || (presentation !== null && presentation !== 'entry' && admittedLifetime.current === undefined);
-    const coldAdmission = useStorage(state => readsColdAdmission ? selectHomeAdmission(state.homeAdmission, requestedHome) : null,
+    const homeAdmission = useStorage(state => readsHomeAdmission ? selectHomeAdmission(state.homeAdmission, requestedHome) : null,
         { homeAdmission: true });
-    const coldAuthRefusal = (retainColdRefusal || (presentation !== null && presentation !== 'entry' && !accountLifetime))
-        && coldAdmission?.verdict.kind === 'auth_failed';
-    // The existing post-admission Home path can paint retained rows before core acquisition.
-    const mayRestoreWarmHome = Platform.OS === 'web' && !dataReady && presentation !== null
+    const homeAuthRefusal = (retainColdRefusal || retainWarmRefusal || (presentation !== null && presentation !== 'entry' && !accountLifetime))
+        && homeAdmission?.verdict.kind === 'auth_failed';
+    // The verified Home can present its own layout and acquire its visible inventories
+    // while core Settings are still loading. Addressed routes keep their normal handoff.
+    const mayRestoreVerifiedRoot = Platform.OS === 'web' && !dataReady && presentation !== null
         && presentation !== 'entry' && props.browserWindow == null && resolveDesktopWindowContext().role === 'primary'
         && pathname === '/' && typeof window !== 'undefined'
-        && window.location.pathname === '/' && !window.location.search && !window.location.hash
+        && window.location.pathname === '/' && !window.location.hash
         && ready && accountScope !== null && accountLifetime !== null && accountLifetime.isCurrent()
         && areServerAccountScopesEqual(accountScope, accountLifetime.scope);
+    // The admitted App can retain a supplied Home in the URL. Its bootstrap hint is not a destination.
+    const mayRestoreShellHome = mayRestoreVerifiedRoot && presentation === 'shell'
+        && (!window.location.search || readWebServerUrlOverrideFromLocation()?.cleanedRelativeUrl === '/');
+    // A compact Web root is still the Sessions tab unless its first-run model chooses Home.
+    const mayRestorePhoneSessions = mayRestoreVerifiedRoot && presentation === 'phone' && !window.location.search;
     const retainedRowsScope = React.useMemo(
-        () => (mayRestoreWarmHome && accountScope
+        () => (mayRestorePhoneSessions && accountScope
             ? {
                 settingsScope: true as const,
                 sessionListRowsByServerId: [accountScope.serverId] as readonly string[],
                 ordinarySessionListMembershipByServerId: [accountScope.serverId] as readonly string[],
             }
             : EMPTY_RETAINED_ROWS_SCOPE),
-        [mayRestoreWarmHome, accountScope?.serverId],
+        [mayRestorePhoneSessions, accountScope?.serverId],
     );
     const hasRetainedRows = useStorage(state => {
-        if (!mayRestoreWarmHome || !accountScope || !areServerAccountScopesEqual(accountScope, state.settingsScope)) return false;
+        if (!mayRestorePhoneSessions || !accountScope || !areServerAccountScopesEqual(accountScope, state.settingsScope)) return false;
         const rows = state.sessionListRowsByServerId[accountScope.serverId];
         return Boolean(rows && state.ordinarySessionListMembershipByServerId[accountScope.serverId]?.some(id => {
             const row = rows[id];
@@ -128,9 +141,10 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
         }));
     }, retainedRowsScope);
     const restoreRetainedHome = !dataReady && accountLifetime !== null && accountLifetime.isCurrent()
-        && (hasRetainedRows || warmHomeLifetime.current === accountLifetime);
+        && (mayRestoreShellHome || hasRetainedRows
+            || earlyHomeLifetime.current === accountLifetime);
     React.useLayoutEffect(() => {
-        warmHomeLifetime.current = restoreRetainedHome ? accountLifetime : null;
+        earlyHomeLifetime.current = restoreRetainedHome ? accountLifetime : null;
     }, [accountLifetime, restoreRetainedHome]);
     // A descriptive unscoped catalog is not the authenticated Account's initial
     // workspace. Registering its navigator before core restoration can lose the
@@ -147,7 +161,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
             if (destination && readWorkspacePluginAppPageAddress(destination)) pendingPhonePluginHref = href;
         }
     }
-    const pendingFirstAccount = coldAuthRefusal || (firstWorkspace
+    const pendingFirstAccount = homeAuthRefusal || (firstWorkspace
         && ((!displayScope && !reconcilingPrepaint && (!accountScope || (!dataReady && !restoreRetainedHome))) || pendingPhonePluginHref !== null));
     React.useLayoutEffect(() => {
         // A public route's descriptive catalog has not admitted an Account. Marking it here
@@ -167,8 +181,15 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     // Web retains its initial navigator gate so a transient first scope cannot consume its deep link.
     // While it waits, the person sees the startup state, or the Home's Retry once it is unreachable.
     const restoring = Platform.OS === 'web' && pendingFirstAccount;
-    const inputPending = displayScope !== null;
-    if (!restoring && !inputPending && (presentation !== 'entry' && ((accountLifetime && !accountLifetime.isCurrent())
+    const openPage = retainWarmRefusal ? readCurrentRouteAddress() : null;
+    const openPageHref = openPage ? openPage.pathname + openPage.search : null;
+    // Native keeps its navigator under the card. Sign in pushes the Home's recovery route there, so a public
+    // page is shown instead of the card; leaving it brings the card back. Signed in, `/` is the workspace.
+    const nativeRefusal = Platform.OS !== 'web' && homeAuthRefusal;
+    const publicPage = nativeRefusal && !isWelcomeRoute(routeSegments) && isPublicRouteForUnauthenticated([...routeSegments]);
+    const refused = nativeRefusal && !publicPage;
+    const inputPending = !publicPage && (displayScope !== null || refused);
+    if (!restoring && !inputPending && !publicPage && (presentation !== 'entry' && ((accountLifetime && !accountLifetime.isCurrent())
         || (!ready && admittedLifetime.current !== undefined && admittedLifetime.current !== accountLifetime)))) return null;
     if (!restoring && resolveDesktopWindowContext().role === 'secondary') {
         return <AppWindowWorkspace catalog={catalog} browserRecord={props.browserWindow}>{props.children}</AppWindowWorkspace>;
@@ -178,10 +199,10 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const deferred = pendingFirstAccount;
     return <WorkspaceProvider enabled={presentation === 'shell' && !pendingFirstAccount} phone={presentation === 'phone'}
         entry={presentation === 'entry'} deferred={deferred} restoreRetainedHome={restoreRetainedHome} displayScope={displayScope}
-        inputPending={inputPending} presentationCatalog={presentationCatalog}
+        inputPending={displayScope !== null} presentationCatalog={presentationCatalog}
         waitForLaunchBody={Platform.OS === 'web' && !restoring && presentation !== 'entry'} catalog={catalog}>
-        <WorkspaceStartupSurface restoring={restoring} prepaint={inputPending}
-            admission={coldAdmission} returnTo={pendingPhonePluginHref ?? pathname}>
+        <WorkspaceStartupSurface restoring={restoring} prepaint={inputPending} refused={refused}
+            admission={homeAdmission} returnTo={pendingPhonePluginHref ?? openPageHref ?? pathname}>
             <WorkspaceShellWillHostRoutesContext.Provider value={Platform.OS === 'web' && requestedPresentation === 'shell'}>
                 <View style={workspacePresentationStyle} pointerEvents={inputPending ? 'none' : 'auto'}
                     accessibilityElementsHidden={inputPending}
@@ -194,9 +215,10 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     </WorkspaceProvider>;
 }
 
-function WorkspaceStartupSurface({ restoring, prepaint, admission, returnTo, children }: Readonly<{
+function WorkspaceStartupSurface({ restoring, prepaint, refused, admission, returnTo, children }: Readonly<{
     restoring: boolean;
     prepaint: boolean;
+    refused: boolean;
     admission: Parameters<typeof HomeStartupReachabilityGate>[0]['admission'];
     returnTo: string;
     children: React.ReactNode;
@@ -206,7 +228,7 @@ function WorkspaceStartupSurface({ restoring, prepaint, admission, returnTo, chi
         revealHomeRetryAfterPaint();
         if (prepaint) markLaunchDestinationBodyMounted(launchPathname);
     }, [launchPathname, prepaint]);
-    return <HomeStartupReachabilityGate stage={restoring ? 'restoring' : prepaint ? 'prepaint' : 'settled'}
+    return <HomeStartupReachabilityGate stage={restoring ? 'restoring' : refused ? 'refused' : prepaint ? 'prepaint' : 'settled'}
         admission={admission} returnTo={returnTo} onUnavailable={revealCard}>
         {restoring ? <AppLaunchState testID="workspace-account-restoring" /> : children}
     </HomeStartupReachabilityGate>;

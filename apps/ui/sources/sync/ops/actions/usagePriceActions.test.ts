@@ -18,13 +18,19 @@ const catalog = { v: 1, models: { reference: { inputUsdPerMillion: 2, outputUsdP
 const summary = { v: 1, modelCount: 1, provenance: catalog.provenance };
 
 describe('Usage model prices through captured UI Account Actions', () => {
-    it('shares price acquisition across independent Action callers without sharing their cancellation', async () => {
+    it('shares pending price acquisition and revalidates the held result for a new Action', async () => {
         const held = createDeferred<void>();
+        const etag = '"prices-100"';
+        const statuses: number[] = [];
         home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://price-sharing.test', accountId: 'account-a' }],
             route: async request => {
                 if (request.path !== '/v1/account/usage/prices') return undefined;
                 await held.promise;
-                return Response.json(catalog);
+                const response = request.headers.get('If-None-Match') === etag
+                    ? new Response(null, { status: 304, headers: { ETag: etag } })
+                    : Response.json(catalog, { headers: { ETag: etag } });
+                statuses.push(response.status);
+                return response;
             } });
         const focused = home.homes.a!;
         publishAppliedActiveServerSnapshot({ serverId: focused.id, serverUrl: focused.serverUrl, generation: 0 });
@@ -44,8 +50,9 @@ describe('Usage model prices through captured UI Account Actions', () => {
             held.resolve();
             await expect(departed).rejects.toMatchObject({ name: 'AbortError' });
             expect(await live).toMatchObject({ ok: true, result: catalog });
-            expect(await executor.execute('usage.prices.get', {}, caller)).toEqual({ ok: true, result: summary });
-            expect(requests()).toHaveLength(2);
+            expect(await createDefaultActionExecutor().execute('usage.prices.get', {}, caller)).toEqual({ ok: true, result: summary });
+            expect(statuses).toEqual([200, 304]);
+            expect(requests().map(request => request.headers.get('If-None-Match'))).toEqual([null, etag]);
         } finally { held.resolve(); await Promise.allSettled([departed, live]); }
     });
 

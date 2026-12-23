@@ -27,7 +27,7 @@ const jiraCreateFieldTitles = {
 } satisfies Record<(typeof JIRA_TASK_FIELDS)[number], string>;
 export const JIRA_ACCOUNT_ACTIONS = {
     [JIRA_ACTIONS.listIssueSubjects]: {
-        execution: ACCOUNT_EXECUTION, title: 'List Jira issue subjects', surfaces: ['plugin', 'ui'],
+        execution: ACCOUNT_EXECUTION, title: { key: 'plugins.jira.actions.issues.list-subjects', fallback: 'List Jira issue subjects' }, surfaces: ['plugin', 'ui'],
         readOnly: true, returnsContent: 'none', dangerLevel: 'safe', hostAccess: access,
         inputSchema: PluginSubjectKindListInputV1Schema.jsonSchema, resultSchema: PluginSubjectKindListResultV1Schema.jsonSchema,
         run: (raw: unknown, context: PluginAccountActionContext) => listTriageIssueSubjectPageV1(raw, context, {
@@ -51,7 +51,7 @@ export const JIRA_ACCOUNT_ACTIONS = {
     },
     [JIRA_ACTIONS.create]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Create a Jira issue', surfaces: sources.operations.create.declaration.surfaces,
+        title: { key: 'plugins.jira.actions.issues.create', fallback: 'Create a Jira issue' }, surfaces: sources.operations.create.declaration.surfaces,
         confirmation: {
           title: 'Create Jira issue',
           body: 'Create this issue on the selected Jira Cloud site?',
@@ -69,7 +69,7 @@ export const JIRA_ACCOUNT_ACTIONS = {
     [JIRA_ACTIONS.edit]: {
         approvalScope: issueSubject,
         execution: ACCOUNT_EXECUTION,
-        title: 'Edit a Jira issue', surfaces: sources.operations.edit.declaration.surfaces,
+        title: { key: 'plugins.jira.actions.issues.edit', fallback: 'Edit a Jira issue' }, surfaces: sources.operations.edit.declaration.surfaces,
         confirmation: {
           title: 'Edit Jira issue',
           body: 'Apply these changes to the selected Jira issue?',
@@ -93,7 +93,7 @@ export const JIRA_ACCOUNT_ACTIONS = {
     [JIRA_ACTIONS.transition]: {
         approvalScope: issueSubject,
         execution: ACCOUNT_EXECUTION,
-        title: 'Transition a Jira issue', surfaces: sources.operations.transition.declaration.surfaces,
+        title: { key: 'plugins.jira.actions.issues.transition', fallback: 'Transition a Jira issue' }, surfaces: sources.operations.transition.declaration.surfaces,
         confirmation: {
           title: 'Transition Jira issue',
           body: 'Apply this native workflow transition to the selected Jira issue?',
@@ -112,7 +112,7 @@ export const JIRA_ACCOUNT_ACTIONS = {
     [JIRA_ACTIONS.comment]: {
         approvalScope: { ...issueSubject, identityField: 'entry.localRef' },
         execution: ACCOUNT_EXECUTION,
-        title: 'Comment on a Jira issue', surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'],
+        title: { key: 'plugins.jira.actions.issues.comment', fallback: 'Comment on a Jira issue' }, surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'],
         confirmation: {
           title: 'Comment on Jira issue',
           body: 'Publish this comment on the selected Jira issue?',

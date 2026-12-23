@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
 import type { InteractiveSystemTaskContext } from '@happier-dev/cli-common/systemTasks/interactiveTaskKinds';
-import { MachineAdminAccessFieldV1, MachineAdminAccessV1Schema, type MachineAdminAccessV1, type MachineAdminAccessObservationV1, type MachineElevatedResultV1 } from '@happier-dev/protocol/machines/adminAccessV1';
+import { MachineAdminAccessV1Schema, type MachineAdminAccessV1, type MachineAdminAccessObservationV1, type MachineElevatedResultV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import type { MachineFirewallRecoveryV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import type { MachineElevatedEffectV1, MachineSetupEffectPlanV1, MachineRecipeStepV1, MachineRecipeCheckV1,
     MachineFirewallTransitionIntentV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
@@ -255,7 +255,7 @@ export async function runElevatedAdminAccessTransition(input: RunElevatedAdminAc
         const verifyCurrent = input.verifyCurrent;
         const observation = await dependencies.observe();
         // Native observation may outlast the desired policy. Admit authentication only after it settles.
-        const current = await verifyCurrent() && MachineAdminAccessFieldV1.equal(policy, await dependencies.readPolicy());
+        const current = await verifyCurrent();
         if (input.signal?.aborted) return { outcome: 'not_applied', reasonCode: 'cancelled' };
         if (!current) return { outcome: 'not_applied', reasonCode: 'plan_stale' };
         if (observation.reasonCode === 'platformUnsupported') return { outcome: 'not_applied', reasonCode: 'platform_unsupported' };

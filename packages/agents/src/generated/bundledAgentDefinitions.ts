@@ -13,7 +13,8 @@ export const BUNDLED_AGENT_NATIVE_HOME_ENVIRONMENT_KEYS: readonly string[] = Obj
   "CLAUDE_CONFIG_DIR",
   "CODEX_HOME",
   "GEMINI_HOME",
-  "PI_CODING_AGENT_DIR"
+  "PI_CODING_AGENT_DIR",
+  "XDG_DATA_HOME"
 ]);
 
 export const BUNDLED_AGENT_DEFINITION_IDS: readonly string[] = Object.freeze([
@@ -72,6 +73,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     },
     "install": {
       "docsUrl": "https://antigravity.google/docs/cli-install",
+      "githubReleaseRepo": "google-antigravity/antigravity-cli",
       "guideUrl": "https://antigravity.google/docs/cli-install",
       "managed": null,
       "manual": {
@@ -1375,6 +1377,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "safe-yolo": "auto",
     "yolo": "bypassPermissions"
   },
+  "nativeUsageAccounting": {
+    "replayPublication": "transcriptRecord"
+  },
   "releasedOutputTranscriptRecordReader": {
     "nonTranscriptRecordTypes": [
       "file-history-snapshot",
@@ -1733,7 +1738,8 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
                 "conversation": "unsupported"
               },
               "usageLimitRecovery": {
-                "checkNow": "unsupported"
+                "checkNow": "unsupported",
+                "consumeResetCredit": "unsupported"
               },
               "usageReporting": "unsupported"
             },
@@ -1765,7 +1771,8 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
                 "conversation": "unsupported"
               },
               "usageLimitRecovery": {
-                "checkNow": "unsupported"
+                "checkNow": "unsupported",
+                "consumeResetCredit": "unsupported"
               },
               "usageReporting": "unsupported"
             },
@@ -1796,7 +1803,8 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         "conversation": "supported"
       },
       "usageLimitRecovery": {
-        "checkNow": "supported"
+        "checkNow": "supported",
+        "consumeResetCredit": "supported"
       },
       "usageReporting": "supported"
     },
@@ -1866,6 +1874,11 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "dynamicProbe": "auto",
     "nonAcpApplyScope": "next_prompt",
     "supportsSelection": true
+  },
+  "nativeUsageAccounting": {
+    "projectOpaqueRuntimeIdentity": false,
+    "publication": "response",
+    "source": "bound"
   },
   "releasedExternalTranscriptResetCursors": [
     {
@@ -3498,7 +3511,8 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "executable": {
       "binaryName": "kimi",
       "knownUserBinDirSuffixes": [
-        ".local/bin"
+        ".local/bin",
+        ".kimi-code/bin"
       ],
       "sourcePreference": "system-first",
       "systemCommandResolutionStrategy": "path-first"
@@ -4382,8 +4396,42 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         "GOOGLE_CLOUD_LOCATION",
         "COPILOT_GITHUB_TOKEN",
         "GOOGLE_APPLICATION_CREDENTIALS",
+        "AI_GATEWAY_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_OAUTH_TOKEN",
+        "ANT_LING_API_KEY",
+        "AZURE_OPENAI_API_KEY",
+        "BASETEN_API_KEY",
+        "CEREBRAS_API_KEY",
+        "CLOUDFLARE_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "FIREWORKS_API_KEY",
+        "GOOGLE_CLOUD_API_KEY",
+        "GROQ_API_KEY",
+        "HF_TOKEN",
         "META_API_KEY",
-        "OPENROUTER_API_KEY"
+        "MINIMAX_API_KEY",
+        "MINIMAX_CN_API_KEY",
+        "MISTRAL_API_KEY",
+        "MOONSHOT_API_KEY",
+        "NVIDIA_API_KEY",
+        "OPENCODE_API_KEY",
+        "OPENROUTER_API_KEY",
+        "QWEN_TOKEN_PLAN_API_KEY",
+        "QWEN_TOKEN_PLAN_CN_API_KEY",
+        "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
+        "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+        "QWEN_TOKEN_PLAN_TEAM_API_KEY",
+        "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY",
+        "RADIUS_API_KEY",
+        "TOGETHER_API_KEY",
+        "TYPESAFE_API_KEY",
+        "XIAOMI_API_KEY",
+        "XIAOMI_TOKEN_PLAN_AMS_API_KEY",
+        "XIAOMI_TOKEN_PLAN_CN_API_KEY",
+        "XIAOMI_TOKEN_PLAN_SGP_API_KEY",
+        "ZAI_API_KEY",
+        "ZAI_CODING_CN_API_KEY"
       ],
       "loginLaunches": [],
       "support": "status_only"

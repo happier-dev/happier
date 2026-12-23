@@ -5,8 +5,9 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { readWorkflowValuePathV1, type WorkflowAuthoredProducerRef, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { readWorkflowWorkspaceReferenceDescriptorV1, type WorkflowInvocationPathV1, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowValuePathV1, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { SessionAuthoringFieldSelectTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringFieldSelectTrigger';
@@ -17,10 +18,12 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Typography } from '@/constants/Typography';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import {
   findWorkflowPinnedOutput,
   type WorkflowPinnedOutput,
@@ -38,7 +41,7 @@ import {
   useWorkflowReferenceDraft,
 } from '../workflowEditorDraftStore';
 import { useWorkflowTriggerSetupNote } from '../WorkflowEventValueContext';
-import { useWorkflowInputProducerOutputs } from '../useWorkflowTestRunPresentation';
+import { useWorkflowInputProducerProgress } from '../useWorkflowTestRunPresentation';
 import { WorkflowStepIoPaneHeading, WorkflowStepIoPaneNote } from './WorkflowStepIoPane';
 import {
   resolveWorkflowProducerOccurrencePath,
@@ -48,23 +51,36 @@ import {
 type InputMode = 'schema' | 'values';
 const ALL_GROUPS = 'all';
 
+function readLoopRepetitionInput(draft: WorkflowEditorDraft, blockId: string): Readonly<{
+  kind: 'items' | 'count';
+  reference: WorkflowValueReference;
+}> | undefined {
+  const loop = findWorkflowBlock(draft, blockId);
+  if (loop?.kind !== 'loop') return undefined;
+  if (loop.repetition.kind === 'items') return { kind: 'items', reference: loop.repetition.items };
+  if (loop.repetition.kind === 'count') return { kind: 'count', reference: loop.repetition.count };
+  return undefined;
+}
+
 /**
  * Resolve an input value for the inspected occurrence: explicit device pins override upstream
- * producer results for testing; otherwise captured Run inputs, workspace, loop item/iteration,
- * and lazily hydrated Run producer outputs supply the real observed values.
+ * producer results for testing; otherwise captured Run inputs and Event fields, workspace,
+ * loop item/iteration, and lazily hydrated producer outputs supply the real observed values.
  */
 function readInputValue(params: Readonly<{
   draft: WorkflowEditorDraft;
   reference: WorkflowValueReference;
   consumerOccurrencePath: WorkflowInvocationPathV1;
   pins: readonly WorkflowPinnedOutput[];
-  producerOutputs: ReadonlyMap<string, JsonValue>;
+  readProducerProgress: (path: WorkflowInvocationPathV1) => WorkflowProgressEnvelopeV1 | undefined;
   runDetail: WorkflowRunGetResultV1 | null;
 }>): JsonValue | undefined {
-  const { draft, reference, consumerOccurrencePath, pins, producerOutputs, runDetail } = params;
+  const { draft, reference, consumerOccurrencePath, pins, readProducerProgress, runDetail } = params;
   switch (reference.kind) {
     case 'literal':
       return reference.value;
+    case 'trigger_event':
+      return readWorkflowTriggerEventValueV1(runDetail?.triggerEventValues, reference);
     case 'input': {
       const value = runDetail?.acceptedContext.inputs[reference.name];
       if (value === undefined) return undefined;
@@ -80,63 +96,51 @@ function readInputValue(params: Readonly<{
       );
       if (producerPath === null) return undefined;
       const pin = findWorkflowPinnedOutput(pins, producerPath);
-      const base = pin !== null ? pin.output : producerOutputs.get(JSON.stringify(producerPath));
+      const base = pin !== null ? pin.output : readProducerProgress(producerPath)?.result;
       if (base === undefined) return undefined;
       return reference.path.length > 0 ? readWorkflowValuePathV1(base, reference.path) : base;
     }
-    case 'item': {
-      const marker = [...consumerOccurrencePath.scope]
-        .reverse()
-        .find((entry): entry is Extract<typeof entry, { kind: 'iteration' }> => entry.kind === 'iteration');
-      if (!marker) return undefined;
-      const loop = findWorkflowBlock(draft, marker.blockId);
-      const items = loop?.kind === 'loop' && loop.repetition.kind === 'items'
-        ? readInputValue({ ...params, reference: loop.repetition.items })
-        : undefined;
-      if (reference.field === 'index') return marker.index;
-      if (reference.field === 'position') return marker.index + 1;
-      if (reference.field === 'count') return Array.isArray(items) ? items.length : undefined;
-      if (!Array.isArray(items) || marker.index < 0 || marker.index >= items.length) return undefined;
-      const itemValue = items[marker.index];
-      if (itemValue === undefined) return undefined;
-      return reference.path && reference.path.length > 0
-        ? readWorkflowValuePathV1(itemValue, reference.path)
-        : itemValue;
-    }
+    case 'item':
     case 'iteration': {
-      const marker = [...consumerOccurrencePath.scope]
-        .reverse()
-        .find((entry): entry is Extract<typeof entry, { kind: 'iteration' }> => entry.kind === 'iteration');
-      if (!marker) return undefined;
-      if (reference.field === 'index') return marker.index;
-      if (reference.field === 'position') return marker.index + 1;
-      if (reference.field === 'stopReason') return null;
-      const loop = findWorkflowBlock(draft, marker.blockId);
-      if (loop?.kind === 'loop' && loop.repetition.kind === 'items') {
-        const items = readInputValue({ ...params, reference: loop.repetition.items });
-        return Array.isArray(items) ? items.length : undefined;
-      }
-      if (loop?.kind === 'loop' && loop.repetition.kind === 'count') {
-        const count = readInputValue({ ...params, reference: loop.repetition.count });
-        return typeof count === 'number' ? count : undefined;
+      const { scope } = consumerOccurrencePath;
+      for (let index = scope.length - 1; index >= 0; index--) {
+        const marker = scope[index];
+        if (marker?.kind !== 'iteration') continue;
+        let repetition = reference.kind === 'item' ? readLoopRepetitionInput(draft, marker.blockId) : undefined;
+        // A count or evaluator loop keeps the item from the nearest enclosing For each.
+        if (reference.kind === 'item' && repetition?.kind !== 'items') continue;
+        if (reference.field === 'index') return marker.index;
+        if (reference.field === 'position') return marker.index + 1;
+        if (reference.field === 'stopReason') return null;
+        repetition ??= readLoopRepetitionInput(draft, marker.blockId);
+        if (!repetition) return undefined;
+        const input = readInputValue({
+          ...params,
+          reference: repetition.reference,
+          consumerOccurrencePath: { blockId: marker.blockId, scope: scope.slice(0, index) },
+        });
+        if (repetition.kind === 'count') return typeof input === 'number' ? input : undefined;
+        if (!Array.isArray(input)) return undefined;
+        if (reference.field !== 'value') return input.length;
+        const value = input[marker.index];
+        if (value === undefined) return undefined;
+        return reference.path && reference.path.length > 0 ? readWorkflowValuePathV1(value, reference.path) : value;
       }
       return undefined;
     }
     case 'workspace': {
-      const project = runDetail?.acceptedContext.workspaceTarget.project;
-      if (!project) return undefined;
-      if (reference.field === 'directory') return project.directory;
-      if (reference.field === 'checkoutRootPath') return project.checkoutRootPath;
-      if (reference.field === 'machineId') return project.machineId;
-      return undefined;
+      const producerPath = resolveWorkflowProducerOccurrencePath(draft, reference.producer, consumerOccurrencePath);
+      if (producerPath === null) return undefined;
+      const descriptor = readWorkflowWorkspaceReferenceDescriptorV1(readProducerProgress(producerPath));
+      return descriptor?.[reference.field];
     }
     default:
       return undefined;
   }
 }
 
-function formatValue(value: JsonValue | undefined): string {
-  if (value === undefined) return t('workflows.run.stepIo.noRunValue');
+function formatValue(value: JsonValue | undefined, selectedRun = false): string {
+  if (value === undefined) return selectedRun ? t('workflows.run.stepIo.notRecordedInRun') : t('workflows.run.stepIo.noRunValue');
   return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
@@ -166,55 +170,36 @@ export function WorkflowStepIoInputPane(
 ): React.ReactElement {
   const { testIDPrefix } = props;
   const draft = useWorkflowReferenceDraft(props.draftStore);
+  const [mode, setMode] = React.useState<InputMode>('schema');
+  const selectedRun = props.runId != null;
+  const recordedDraft = React.useMemo(() => !selectedRun || props.runDefinition == null ? null
+    : buildWorkflowEditorDraftFromDefinition({ draftId: draft.draftId, name: draft.name, definition: props.runDefinition }),
+    [selectedRun, props.runDefinition, draft.draftId, draft.name]);
+  const valuesDraft = selectedRun ? recordedDraft : draft;
   const consumerOccurrencePath = React.useMemo(
-    () => props.occurrencePath ?? resolveWorkflowStepOccurrencePath(draft, props.blockId),
-    [draft, props.blockId, props.occurrencePath],
+    () => props.occurrencePath ?? resolveWorkflowStepOccurrencePath(mode === 'values' ? valuesDraft ?? draft : draft, props.blockId),
+    [draft, valuesDraft, mode, props.blockId, props.occurrencePath],
   );
+  const draftOptions = React.useMemo(() => listWorkflowConditionValueOptions(draft, props.blockId, undefined, {
+    ...props.valueContext,
+  }).filter(option => !option.opensPath), [draft, props.blockId, props.valueContext]);
+  const draftOptionIds = React.useMemo(() => new Set(draftOptions.map(option => option.id)), [draftOptions]);
+  const optionsDraft = mode === 'values' ? valuesDraft : draft;
   const options = React.useMemo(
     () =>
-      listWorkflowConditionValueOptions(draft, props.blockId, undefined, {
+      optionsDraft === draft ? draftOptions : optionsDraft === null || !findWorkflowBlock(optionsDraft, props.blockId) ? []
+        : listWorkflowConditionValueOptions(optionsDraft, props.blockId, undefined, {
         ...props.valueContext,
+        ...(props.runDefinition == null ? {} : { recordedTriggerEvents: {
+          definition: props.runDefinition, values: props.runDetail?.triggerEventValues ?? [],
+        } }),
       }).filter((option) => !option.opensPath),
-    [draft, props.blockId, props.valueContext],
+    [optionsDraft, draft, draftOptions, props.blockId, props.valueContext, props.runDefinition, props.runDetail?.triggerEventValues],
   );
   const [query, setQuery] = React.useState('');
   const [group, setGroup] = React.useState<string>(ALL_GROUPS);
-  const [mode, setMode] = React.useState<InputMode>('schema');
-  const producerPaths = React.useMemo(() => {
-    const seen = new Set<string>();
-    const paths: WorkflowInvocationPathV1[] = [];
-    const addProducer = (producer: WorkflowAuthoredProducerRef) => {
-      const path = resolveWorkflowProducerOccurrencePath(draft, producer, consumerOccurrencePath);
-      if (path === null) return;
-      const key = JSON.stringify(path);
-      if (seen.has(key)) return;
-      seen.add(key);
-      paths.push(path);
-    };
-    for (const option of options) {
-      if (option.reference.kind === 'result') {
-        addProducer(option.reference.producer);
-      }
-    }
-    for (const entry of consumerOccurrencePath.scope) {
-      if (entry.kind !== 'iteration') continue;
-      const loop = findWorkflowBlock(draft, entry.blockId);
-      if (loop?.kind === 'loop' && loop.repetition.kind === 'items' && loop.repetition.items.kind === 'result') {
-        addProducer(loop.repetition.items.producer);
-      }
-    }
-    return paths;
-  }, [consumerOccurrencePath, draft, options]);
-  const producerOutputs = useWorkflowInputProducerOutputs({
-    enabled: mode === 'values',
-    runId: props.runId ?? null,
-    definition: props.runDefinition ?? null,
-    history: props.runHistory,
-    lifetime: props.runLifetime,
-    producerPaths,
-  });
   const [folded, setFolded] = React.useState<ReadonlySet<string>>(
-    () => new Set(),
+    () => new Set([t('workflows.workspace.title')]),
   );
   const [filterOpen, setFilterOpen] = React.useState(false);
   const filterAnchorRef = React.useRef<React.ComponentRef<typeof View> | null>(
@@ -227,18 +212,57 @@ export function WorkflowStepIoInputPane(
   );
   const activeGroup =
     group === ALL_GROUPS || groups.includes(group) ? group : ALL_GROUPS;
+  const scopedOptions = React.useMemo(() => activeGroup === ALL_GROUPS
+    ? options
+    : options.filter(option => option.group === activeGroup), [activeGroup, options]);
+  const { pins } = props;
+  const runDetail = props.runDetail ?? null;
   const search = query.trim().toLocaleLowerCase();
-  const visible = options.filter(
-    (option) =>
-      (activeGroup === ALL_GROUPS || option.group === activeGroup) &&
-      (search.length === 0 ||
-        `${formatWorkflowValueOptionLabel(option)} ${option.category}`
-          .toLocaleLowerCase()
-          .includes(search)),
-  );
+  const searchingValues = mode === 'values' && search.length > 0;
+  const producerPaths = React.useMemo(() => {
+    if (mode !== 'values' || valuesDraft === null) return [];
+    const paths = new Map<string, WorkflowInvocationPathV1>();
+    const recordProducer = (path: WorkflowInvocationPathV1) => {
+      paths.set(JSON.stringify(path), path);
+      return undefined;
+    };
+    for (const { group: title, reference } of scopedOptions) {
+      // Values search can match the body of a row in a folded group.
+      if (!searchingValues && folded.has(title)) continue;
+      // Use the same occurrence and pin rules when requesting and displaying a value.
+      readInputValue({
+        draft: valuesDraft, reference, consumerOccurrencePath, pins, readProducerProgress: recordProducer, runDetail,
+      });
+    }
+    return [...paths.values()];
+  }, [consumerOccurrencePath, folded, mode, pins, runDetail, scopedOptions, searchingValues, valuesDraft]);
+  const producerProgress = useWorkflowInputProducerProgress({
+    enabled: mode === 'values',
+    runId: props.runId ?? null,
+    definition: props.runDefinition ?? null,
+    history: props.runHistory,
+    lifetime: props.runLifetime,
+    producerPaths,
+  });
+  const readValue = (reference: WorkflowValueReference) => valuesDraft === null ? undefined : readInputValue({
+    draft: valuesDraft, reference, consumerOccurrencePath, pins, runDetail,
+    readProducerProgress: path => producerProgress.get(JSON.stringify(path)),
+  });
+  const matchingValues = searchingValues ? new Map<string, string>() : null;
+  const visible = scopedOptions.filter(option => {
+    if (search.length === 0 || `${formatWorkflowValueOptionLabel(option)} ${option.category}`
+      .toLocaleLowerCase().includes(search)) return true;
+    if (matchingValues === null) return false;
+    const value = readValue(option.reference);
+    if (value === undefined) return false;
+    const detail = formatValue(value, selectedRun);
+    if (!detail.toLocaleLowerCase().includes(search)) return false;
+    matchingValues.set(option.id, detail);
+    return true;
+  });
 
   // A payloadless trigger leading the workflow gives the first step nothing: the pane is its heading and one note.
-  if (options.length === 0) {
+  if (!selectedRun && draftOptions.length === 0) {
     return (
       <WorkflowStepIoPaneNote
         testID={`${testIDPrefix}-input-empty`}
@@ -315,10 +339,14 @@ export function WorkflowStepIoInputPane(
           </View>
         ) : null}
       </View>
-      {visible.length === 0 ? (
+      {mode === 'values' && selectedRun && recordedDraft === null ? (
+        <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />
+      ) : visible.length === 0 ? (
         <View style={styles.note}>
           <Text style={styles.noteText}>
-            {t('workflows.run.stepIo.noMatch')}
+            {mode === 'values' && selectedRun && options.length === 0
+              ? t('workflows.run.stepIo.notRecordedInRun')
+              : t('workflows.run.stepIo.noMatch')}
           </Text>
         </View>
       ) : (
@@ -353,20 +381,14 @@ export function WorkflowStepIoInputPane(
                 ? null
                 : rows.map((option) => {
                     const label = formatWorkflowValueOptionLabel(option);
-                    const detail =
-                      mode === 'schema'
-                        ? (option.typeLabel ?? undefined)
-                        : formatValue(
-                            readInputValue({
-                              draft,
-                              reference: option.reference,
-                              consumerOccurrencePath,
-                              pins: props.pins,
-                              producerOutputs,
-                              runDetail: props.runDetail ?? null,
-                            }),
-                          );
-                    const insert = props.onInsert;
+                    const value = mode === 'values' ? readValue(option.reference) : undefined;
+                    const valueDetail = mode === 'schema'
+                      ? (option.typeLabel ?? undefined)
+                      : (matchingValues?.get(option.id) ?? formatValue(value, selectedRun));
+                    const detail = option.mayNotHaveRun === true && (mode === 'schema' || value === undefined)
+                      ? [valueDetail, t('workflows.run.stepIo.mightNotHaveRun')].filter(Boolean).join(' · ')
+                      : valueDetail;
+                    const insert = mode === 'values' && !draftOptionIds.has(option.id) ? undefined : props.onInsert;
                     return (
                       <Item
                         key={option.id}

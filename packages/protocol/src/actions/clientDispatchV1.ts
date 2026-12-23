@@ -4,7 +4,7 @@ import { ACTION_INVOKE_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ActionIdSchema, CURR
 import { ActionSurfaceSchema, ActionRequiredAuthoritySchema, getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
 import type { ActionExecuteResult, ActionExecutorContext } from './executor/types.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema, type ActionExecuteFailure } from './actionExecutionResult.js';
-import { ApiTokenGrantV1Schema } from '../auth/apiTokenGrantSchemaV1.js';
+import { ApiTokenGrantReadV1Schema } from '../auth/apiTokenGrantSchemaV1.js';
 import { ApprovalExecutionOriginCallerV1Schema, ApprovalExecutionOriginV1Schema } from '../approvals/approvalRequestV1.js';
 import { ExternalActionTargetV1Schema } from './externalActionApi.js';
 import { isSettingsDeclarationActionIdV1 } from './settingsDeclarationActionFamily.js';
@@ -173,7 +173,7 @@ export const UiActionDispatchRequestV1Schema = lazyZodSchema(() => z.strictObjec
     sideChatUiRouteV1: z.optional(SideChatCurrentUiRouteV1Schema),
     externalActionCredential: z.optional(z.strictObject({
       accountId: z.string().check(z.minLength(1)), principalId: z.string().check(z.minLength(1)), credentialId: z.string().check(z.minLength(1)),
-      grant: ApiTokenGrantV1Schema,
+      grant: ApiTokenGrantReadV1Schema,
     })),
     externalActionTarget: z.optional(ExternalActionTargetV1Schema),
     admittedHostReviewedChildren: z.optional(AdmittedHostReviewedChildrenV1Schema),
@@ -243,6 +243,16 @@ export function isWorkflowObservationSetupChildActionV1(parentId: ActionId, chil
 /** The mounted Usage control carries the original command's Session through the Home query. */
 export function isMountedTeamCredentialUsageChildActionV1(parentId: ActionId | undefined, childId: ActionId): boolean {
   return parentId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID && childId === TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1;
+}
+
+/** A rendered record command can return its contributed Action to the admitted Session. */
+export function isPinnedCurrentUiContributedChildActionV1(
+  parentId: ActionId,
+  childId: ActionId,
+  route: ActionExecutorContext['sideChatUiRouteV1'],
+): boolean {
+  return parentId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID && childId === ACTION_INVOKE_ACTION_ID_V1
+    && Boolean(route?.rendererId && route.recordPin);
 }
 
 export function isManagedUpdatesChildActionIdV1(actionId: ActionId): boolean {

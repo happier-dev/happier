@@ -220,14 +220,85 @@ describe('npm registry profile service', () => {
     })).toMatchObject({ status: 'success', snapshot: { profiles: [{ availability: 'available' }], pausedSources: [] } });
   });
 
+  it('settles availability when a profile is added, so every caller of the Action sees a usable or truthfully refused profile', async () => {
+    let result: 'available' | 'offline' = 'available';
+    const { service } = await makeService(async () => ({ status: result }));
+    expect(await service.mutate(addRequest)).toMatchObject({
+      status: 'success', snapshot: { revision: 1, profiles: [{ profileId: 'registry_acme', availability: 'available' }] },
+    });
+
+    result = 'offline';
+    expect(await service.mutate({
+      ...addRequest, profileId: 'registry_beta', mutationId: 'mutation-add-beta', expectedRevision: 1,
+      profile: { ...addRequest.profile, origin: 'https://registry.beta.test', scopes: ['@beta'] },
+    })).toMatchObject({
+      status: 'success', snapshot: { profiles: [{ availability: 'available' }, { profileId: 'registry_beta', availability: 'offline' }] },
+    });
+  });
+
+  it('returns a revision conflict without saving an unchecked add when another profile changes during the probe', async () => {
+    let updateOtherProfile: (() => Promise<void>) | undefined;
+    const { happyHomeDir, service } = await makeService(async ({ profile }) => {
+      if (profile.profileId === addRequest.profileId) await updateOtherProfile?.();
+      return { status: 'available' };
+    });
+    const writer = createNpmRegistryProfileService({ happyHomeDir });
+    const other = {
+      ...addRequest,
+      profileId: 'registry_beta',
+      mutationId: 'mutation-add-beta',
+      profile: { ...addRequest.profile, origin: 'https://registry.beta.test', scopes: ['@beta'] },
+    };
+    const added = await writer.mutate(other);
+    if (added.status !== 'success') throw new Error('Expected the other registry to be saved');
+
+    let updateResult: Awaited<ReturnType<typeof writer.mutate>> | undefined;
+    updateOtherProfile = async () => {
+      const { revision } = await writer.snapshot();
+      updateResult = await writer.mutate({
+        ...other,
+        action: 'update',
+        expectedRevision: revision,
+        mutationId: 'mutation-update-beta',
+        profile: { ...other.profile, displayName: 'Beta renamed' },
+      });
+    };
+
+    const result = await service.mutate({ ...addRequest, expectedRevision: added.snapshot.revision });
+    expect(updateResult).toMatchObject({ status: 'success' });
+    expect(result).toMatchObject({ status: 'error', code: 'revision_conflict', currentRevision: 2 });
+    expect(await service.snapshot()).toMatchObject({
+      profiles: [{ profileId: other.profileId, displayName: 'Beta renamed' }],
+    });
+  });
+
+  it('replays a settled add after a service restart without checking the registry again', async () => {
+    const { happyHomeDir, service } = await makeService(async () => ({ status: 'available' }));
+    const added = await service.mutate(addRequest);
+    expect(added).toMatchObject({ status: 'success', snapshot: { profiles: [{ availability: 'available' }] } });
+
+    let replayProbes = 0;
+    const restarted = createNpmRegistryProfileService({
+      happyHomeDir,
+      probe: async () => {
+        replayProbes += 1;
+        return { status: 'offline' };
+      },
+    });
+    await expect(restarted.mutate(addRequest)).resolves.toEqual(added);
+    expect(replayProbes).toBe(0);
+  });
+
   it('signing in checks the new credential, so the profile is usable or truthfully refused without a separate test', async () => {
-    let result: 'available' | 'authentication_failed' = 'authentication_failed';
+    let result: 'available' | 'authentication_failed' = 'available';
     const seenHeaders: Array<string | undefined> = [];
     const { service } = await makeService(async ({ authorizationHeader }) => {
       seenHeaders.push(authorizationHeader);
       return { status: result };
     });
     await service.mutate(addRequest);
+    seenHeaders.length = 0;
+    result = 'authentication_failed';
 
     expect(await service.mutate({
       action: 'login', machineId: 'machine-1', profileId: 'registry_acme', expectedRevision: 1,

@@ -38,7 +38,9 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SlideTransitionSwitch } from '@/components/ui/motion/SlideTransitionSwitch';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { activateSelectionListRow } from './SelectionListRowActivation';
+import { SelectionListPageTextEdgeContext } from './SelectionListPageTextEdgeContext';
 import { SelectionListActivationCommandContext } from './SelectionListCommandHost';
 import { SELECTION_LIST_SELECTED_MARK_GAP_PX, SelectionListMenuTitleOneLineContext, SelectionListOptionPresentationContext, SelectionListRosterContext, SelectionListSelectedFillContext, SelectionListSelectedMarkContext } from './SelectionListOptionPresentationContext';
 import { SelectionListOptionTabBehaviorContext } from './SelectionListOptionTabBehaviorContext';
@@ -132,6 +134,9 @@ function SelectionListRosterSlot(props: Readonly<{ mark: React.ReactNode; check:
  * parts live here; the fill is resolved per render from the live theme so a
  * theme swap repaints the card without a remount.
  */
+/** A page list's row (`inputPlacement: 'body'`) starts under the page title; a style, so it lands over `Item`'s own density inset. */
+const PAGE_TEXT_EDGE_ROW = { paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx } as const;
+
 const cardStyles = StyleSheet.create((theme) => ({
   container: {
     alignSelf: 'stretch',
@@ -357,6 +362,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   const registerScrollItemLayout = React.useContext(
     SelectionListScrollIntoViewContext,
   );
+  const optionNodeRef = React.useRef<View>(null);
   const requestInputAttention = React.useContext(
     SelectionListInputAttentionContext,
   );
@@ -470,6 +476,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   const isTile = optionPresentation === 'tile' && props.option.content === undefined
     && (props.option.command !== true || props.cellPlacement?.columnSpan === 1);
   const menuTitleOneLine = React.useContext(SelectionListMenuTitleOneLineContext);
+  const pageTextEdge = React.useContext(SelectionListPageTextEdgeContext);
   const explicitRowFocus = React.useContext(SelectionListExplicitRowFocusContext);
   // The keyboard cursor paints only once the keyboard (or a moving pointer) has put it on a row: the row the list
   // merely starts on would read as a second selection, grey under a resting pointer (U8 R2 E5).
@@ -656,6 +663,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
     ? { style: cardStyles.itemInset, titleLines: 2, subtitleLines: cardSubtitleLines,
       ...(cardBesideOthers && cardSubtitleLines > 0 ? { subtitleReservedLines: cardSubtitleLines } : {}) }
     : {
+      ...(pageTextEdge ? { style: PAGE_TEXT_EDGE_ROW } : {}),
       ...(props.option.subtitleLines === undefined ? {} : { subtitleLines: props.option.subtitleLines }),
       ...(menuTitleOneLine && (props.option.subtitle || props.option.subtitleContent) ? { titleLines: 1 } : {}),
       ...(props.option.labelLines === undefined ? {} : { titleLines: props.option.labelLines }),
@@ -970,8 +978,9 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   const cellOptionProps = isGridCell ? { dataSet: selectionListCellDataSet(props.option.id) } : null;
   return (
     <View
+      ref={optionNodeRef}
       testID={optionWrapperTestId}
-      onLayout={registerScrollItemLayout?.(props.option.id)}
+      onLayout={registerScrollItemLayout?.(props.option.id, optionNodeRef)}
       {...cardWrapperProps}
       {...((wrapperCellAria ?? rowAria ?? {}) as unknown as Record<
         string,

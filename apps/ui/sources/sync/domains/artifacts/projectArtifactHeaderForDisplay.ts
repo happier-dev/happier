@@ -1,4 +1,4 @@
-import { WorkflowDefinitionArtifactHeaderV1ReadSchema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { readWorkflowDefinitionTitleV1 } from '@happier-dev/protocol/workflows/workflowDefinitionTitleV1';
 import type { ArtifactHeader } from './artifactTypes';
 
 const ARTIFACT_HEADER_DEFAULT_VERSION = 1;
@@ -32,12 +32,9 @@ function sanitizeArtifactHeaderVersion(value: unknown): number {
 export function projectArtifactHeaderForDisplay(header: Readonly<Record<string, unknown>>): ArtifactHeader {
     // Authored titles follow each kind owner's header (Workflow metadata, Role name).
     // Project them without changing the raw header that strict readers and writes consume.
-    const workflow = header.kind === 'workflow-definition.v1'
-        ? WorkflowDefinitionArtifactHeaderV1ReadSchema.safeParse(header)
-        : null;
-    const title = workflow?.success ? workflow.data.metadata.title
-        : header.kind === 'role.v1' && typeof header.name === 'string' && header.name.length > 0 ? header.name
-        : typeof header.title === 'string' ? header.title : null;
+    const title = readWorkflowDefinitionTitleV1(header)
+        ?? (header.kind === 'role.v1' && typeof header.name === 'string' && header.name.length > 0 ? header.name
+            : typeof header.title === 'string' ? header.title : null);
     const v = sanitizeArtifactHeaderVersion(header.v);
     const kindRaw = typeof header.kind === 'string' ? header.kind.trim() : '';
     const sessions = Array.isArray(header.sessions)

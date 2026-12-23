@@ -2,6 +2,7 @@ import { DetailNavigationItemsContext, useDetailNavigationItems } from '@/compon
 import { useSessionCollaborationDestinationEntryAdmitted } from '@/hooks/session/useSessionCollaborationAvailability';
 import { useSessionBoardFeatureEnabled } from '@/components/sessions/board/useSessionBoardFeatureEnabled';
 import * as React from 'react';
+import { useSessionMachineControlTargetState } from '@/components/sessions/model/useSessionMachineTarget';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { useIsFocused } from '@react-navigation/native';
 import { Platform, StyleSheet, View, type ViewProps } from 'react-native';
@@ -162,6 +163,8 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
     const sessionSharingAvailable = Boolean(sessionServerId) && collaborationAdmitted;
     const automations = useAutomationsSupport({ scopeKind: 'spawn', serverId: sessionServerId ?? undefined });
     const sessionAutomationsAvailable = sessionAddress !== null && automations.enabled;
+    const resourcesTarget = useSessionMachineControlTargetState(props.sessionId, sessionServerId);
+    const sessionResourcesAvailable = sessionAddress !== null && resourcesTarget.status === 'ready';
     const boardFeatureEnabled = useSessionBoardFeatureEnabled(sessionServerId);
     const retentionRealm = React.useMemo(() => Object.freeze({
         sessionId: props.sessionId,
@@ -181,8 +184,8 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
     ), [boardPluginRuntime.pluginUiProjection]);
     const detailInput = React.useMemo(() => ({
         scope: 'session' as const, presentation: 'mobile' as const, ...appTabInputs,
-        sessionSharingAvailable, sessionAutomationsAvailable, boardFeatureEnabled, terminalTabAvailable, pluginPlacements, runtimeAdmission,
-    }), [appTabInputs, boardFeatureEnabled, pluginPlacements, runtimeAdmission, sessionAutomationsAvailable, sessionSharingAvailable, terminalTabAvailable]);
+        sessionSharingAvailable, sessionAutomationsAvailable, sessionResourcesAvailable, boardFeatureEnabled, terminalTabAvailable, pluginPlacements, runtimeAdmission,
+    }), [appTabInputs, boardFeatureEnabled, pluginPlacements, runtimeAdmission, sessionAutomationsAvailable, sessionResourcesAvailable, sessionSharingAvailable, terminalTabAvailable]);
     const detailItems = useDetailNavigationItems(detailInput);
     const catalog = React.useMemo(() => resolveSessionCockpitMobileCatalog({
         tabs: detailItems, terminalTabAvailable,

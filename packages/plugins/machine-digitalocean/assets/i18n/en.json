@@ -5,5 +5,17 @@
   "machineDigitalOcean.presentation.ready": "Account connected",
   "machineDigitalOcean.presentation.unavailable": "Account unavailable",
   "machineDigitalOcean.network.ipv4": "IPv4 only",
-  "machineDigitalOcean.network.dual": "IPv4 and IPv6"
+  "machineDigitalOcean.network.dual": "IPv4 and IPv6",
+  "plugins.machine.digitalocean.actions.prepare-build": "Build DigitalOcean prepared snapshot",
+  "plugins.machine.digitalocean.actions.prepare-inspect": "Inspect DigitalOcean prepared snapshot",
+  "plugins.machine.digitalocean.actions.prepare-destroy": "Delete DigitalOcean prepared resources",
+  "plugins.machine.digitalocean.actions.snapshot": "Snapshot exact DigitalOcean Droplet",
+  "plugins.machine.digitalocean.actions.reconcile": "Recover exact DigitalOcean resource",
+  "plugins.machine.digitalocean.actions.check": "Check DigitalOcean API access",
+  "plugins.machine.digitalocean.actions.options": "Discover DigitalOcean options",
+  "plugins.machine.digitalocean.actions.acquire": "Acquire DigitalOcean resource",
+  "plugins.machine.digitalocean.actions.bootstrap": "Resolve protected DigitalOcean bootstrap",
+  "plugins.machine.digitalocean.actions.inspect": "Inspect exact DigitalOcean resource",
+  "plugins.machine.digitalocean.actions.power": "Change DigitalOcean power",
+  "plugins.machine.digitalocean.actions.destroy": "Delete exact DigitalOcean resource"
 }

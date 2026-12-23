@@ -300,7 +300,7 @@ describe('Session presence surfaces', () => {
 
         const screen = await renderScreen(<PeopleMenuEntryFromCanonicalState />);
         const label = screen.findByTestId('session-people-menu-entry')?.props.accessibilityLabel as string;
-        expect(label).toContain('Unread conversations');
+        expect(label).toContain('Unread Discussions');
         expect(label).not.toContain('mention');
         expect(label).not.toContain('1 unread');
     });

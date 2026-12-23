@@ -183,9 +183,12 @@ let pageRequestPaths: string[] = [];
 function deferPageAccountEncryptionRead() {
     const response = createDeferred<Response>();
     pageAccountEncryptionRead = response.promise;
+    // A slow Account-mode read on a reachable Home: the fixture's socket never connects, so state the endpoint
+    // verdict the page reads. A connecting Home holds the page behind the shell's own notice instead.
+    storage.setState({ endpointStatus: 'online', endpointReason: null });
     return () => {
         pageAccountEncryptionRead = null;
-        response.resolve(Response.json({ mode: 'plain', updatedAt: 1 }));
+        response.resolve(Response.json(createPlainAccountEncryptionCurrentnessFixture({ version: 1, updatedAt: 1 })));
     };
 }
 vi.mock('socket.io-client', async (importOriginal) => (
@@ -219,8 +222,10 @@ async function restorePageAccount(serverId = 'server-1') {
             const path = new URL(String(url)).pathname;
             pageRequestPaths.push(path);
             if (path === '/health') return Response.json({ status: 'ok' });
-            if (path === '/v1/account/encryption') return pageAccountEncryptionRead ?? Response.json({ mode: 'plain', updatedAt: 1 });
-            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ version: 1, updatedAt: 1 }));
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            // The page reads its Account mode through currentness; a deferred read holds disclosure.
+            if (path === '/v1/account/encryption/currentness') return pageAccountEncryptionRead
+                ?? Response.json(createPlainAccountEncryptionCurrentnessFixture({ version: 1, updatedAt: 1 }));
             if (path === '/v1/account/profile' && pageProfileRead) return (await pageProfileRead).clone();
             if (path === '/v2/account/settings') return pageSettingsStatus === 200
                 ? Response.json({ content: { t: 'plain', v: {} }, version: 1 })
@@ -241,7 +246,7 @@ async function restorePageAccount(serverId = 'server-1') {
         settingsScope: pluginSurfaceAccountLifetime.value.scope, endpointStatus: 'online', isDataReady: true,
         machines: { 'machine-1': machine }, machineListByServerId: { [serverId]: [machine] },
         machineListStatusByServerId: { [serverId]: 'idle' },
-        settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture({}, pluginSurfaceAccountLifetime)} });
+        settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture({}, pluginSurfaceAccountLifetime.value.scope)} });
     replacePluginAccountAvailabilityProjection({ scope: pluginSurfaceAccountLifetime.value.scope,
         snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
 }
@@ -393,6 +398,24 @@ function pagePopoverWebGlobals() {
     } };
 }
 
+/**
+ * A browser document whose address is the router's current location. On web the
+ * plugin page ingress and launch scope read the document address, never a
+ * pathname subscription, so a web launch test needs the document to move with
+ * the route it navigates.
+ */
+function withRoutedWebDocument<TResult>(run: () => Promise<TResult>): Promise<TResult> {
+    return withPopoverWebGlobals(run, { window: {
+        addEventListener: vi.fn(), removeEventListener: vi.fn(),
+        setTimeout: globalThis.setTimeout.bind(globalThis), clearTimeout: globalThis.clearTimeout.bind(globalThis),
+        location: {
+            origin: 'https://ui.test', search: '', hash: '',
+            get pathname() { return routerLocation.pathname; },
+            get href() { return `https://ui.test${routerLocation.pathname}`; },
+        },
+    } });
+}
+
 const pageCacheIdentity = {
     pluginId: NOTES_PLUGIN_ID,
     contributionId: 'notes-renderer',
@@ -408,7 +431,7 @@ function daemonProjection(input: Readonly<{
     reviewContext?: boolean;
     reviewCompanion?: boolean;
     description?: string | Readonly<{ key: string; fallback: string }>;
-    headerStyle?: 'page' | 'toolbar';
+    headerStyle?: 'page' | 'toolbar' | 'canvas';
     availability?: Readonly<{ state: string; reason: string; diagnostics: readonly string[] }>;
     headerActions?: readonly unknown[];
     refreshAvailable?: boolean;
@@ -616,6 +639,8 @@ function readRenderContext(): RenderContext {
 
 async function createPageRenderer(input: Readonly<{
     reviewId?: string;
+    /** The Home the Review belongs to; the shell's Account stays on `server-1`. */
+    reviewServerId?: string;
     reviewPageSelected?: boolean;
     reviewCompanion?: boolean;
     pluginId?: string;
@@ -658,7 +683,7 @@ async function createPageRenderer(input: Readonly<{
         >
             <PresentedDetailNavigationProvider><AppTargetNavigationScope model={model} enabled={input.withTargetNavigation !== false}>
                 {wrap(
-                    input.reviewId ? <ReviewPagePluginContent reviewId={input.reviewId} serverId="server-1"
+                    input.reviewId ? <ReviewPagePluginContent reviewId={input.reviewId} serverId={input.reviewServerId ?? 'server-1'}
                         selection={input.reviewPageSelected === false ? null : { pluginId: input.pluginId ?? NOTES_PLUGIN_ID, localId: input.localId ?? 'notes', subPath: input.subPath ?? '', view: input.view ?? null }}>
                         {() => <React.Fragment />}
                     </ReviewPagePluginContent> : <PluginAppPageScreen
@@ -787,6 +812,7 @@ async function loadPageHost(): Promise<React.ComponentType<PageHostProps>> {
     const { PluginAppPageScreen } = await import('./PluginAppPageScreen');
     const { AppShellPluginUiProjectionValueProvider } = await import('./AppShellPluginUiProjection');
     const { PhoneMainAppTabBar } = await import('@/components/appShell/destinations/PhoneDestinationsMenu');
+    const { AuthProvider } = await import('@/auth/context/AuthContext');
     const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
     const { buildCommandPaletteCommands } = await import('@/components/appShell/commandPalette/buildCommandPaletteCommands');
     const { usePluginPageCatalogActivationHandler } = await import('@/components/plugins/pages/pluginPageNavigation');
@@ -852,7 +878,10 @@ async function loadPageHost(): Promise<React.ComponentType<PageHostProps>> {
                             subPath={props.location?.subPath ?? ''}
                         />
                     )}
-                    {props.showCompactSidebar ? <InboxSummaryProvider><PhoneMainAppTabBar activeTab="sessions" onTabPress={() => {}} /></InboxSummaryProvider> : null}
+                    {/* The phone bar stands inside the signed-in app, as every app chrome does. */}
+                    {props.showCompactSidebar ? <AuthProvider initialCredentials={pageConnection!.credentials}><InboxSummaryProvider>
+                        <PhoneMainAppTabBar activeTab="sessions" onTabPress={() => {}} />
+                    </InboxSummaryProvider></AuthProvider> : null}
                     {props.showCompactCommandPaletteActivation ? <CompactCommandPaletteActivation /> : null}
                 </AppTargetNavigationScope>
             </AppShellPluginUiProjectionValueProvider>
@@ -1112,7 +1141,8 @@ describe('plugin app page host route (EU-5b)', () => {
     });
 
     it('lets the page\u2019s own Machine chip say a Machine is connecting, with no notice over the page\u2019s footer', async () => {
-        contributionProjectionDescribeMock.mockImplementation(() => new Promise(() => {}));
+        // The Home's Machine census has not answered yet: the selected Machine is connecting, not unavailable.
+        storage.setState({ machineListStatusByServerId: { 'server-1': 'loading' } });
         const screen = await renderPage();
         await vi.waitFor(() => expect(readRenderContext().surface.machineConnectionPending).toBe(true));
         expect(screen.findByProps({ testIDPrefix: 'plugin-page-execution' })).toBeTruthy();
@@ -1123,8 +1153,9 @@ describe('plugin app page host route (EU-5b)', () => {
         // been opened: Administration reports unknown execution availability.
         const machine = createMachineFixture({ active: true, activeAt: Date.now(), metadata: null,
             availability: { kind: 'locked', reason: 'content_unpublished' } });
-        storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { 'server-1': [machine] },
-            machineListStatusByServerId: { 'server-1': 'loading' } });
+        storage.setState({ machines: {}, machineListByServerId: {} });
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        await publishMachineInventoryForTest(pluginSurfaceAccountLifetime.value!.scope, [machine]);
         const screen = await renderPage({ machineId: null, serverId: null });
         const selection = screen.findByProps({ testIDPrefix: 'plugin-page-execution' }).props.selection;
         expect(selection.state).toMatchObject({ kind: 'unavailable', reasons: expect.arrayContaining(['unknown']) });
@@ -1290,7 +1321,8 @@ describe('plugin app page host route (EU-5b)', () => {
                 </AuthProvider>
             );
             const list = await renderPage({ pluginId, localId, projection, wrap: wrap(root) });
-            expect(list.findByTestId('main-tab-nav-row')).toBeTruthy();
+            // The Home line is code-split; it arrives once its chunk resolves.
+            await vi.waitFor(() => expect(list.findByTestId('main-tab-nav-row')).toBeTruthy());
             await list.unmount();
 
             const detail = await renderPage({ pluginId, localId, subPath, projection, wrap: wrap(pathname) });
@@ -1310,16 +1342,24 @@ describe('plugin app page host route (EU-5b)', () => {
         }
     });
 
-    it('draws no Back on a rail page\'s own route and keeps it on a location under it', async () => {
+    it('draws no Back on a rail page\'s own place, and draws it over a detail the page pushed', async () => {
         // A main screen (the rail destination's own route) is left through the tab bar, never Back (owner 11-10).
+        // Its own place is its location's root, wherever its search or lens moved the location; a detail it
+        // pushed (a back step) is a page over it, with its bar and Back (owner 11-15, 19ed4b07452).
+        const { act } = await import('react-test-renderer');
         routerLocation.pathname = NOTES_PAGE_PATH;
         await renderPage();
         await vi.waitFor(() => expect(stackOptions.at(-1)?.headerBackVisible).toBe(false));
 
         stackOptions.length = 0;
-        routerLocation.pathname = `${NOTES_PAGE_PATH}/work`;
-        await renderPage({ subPath: 'work' });
+        routerLocation.pathname = `${NOTES_PAGE_PATH}/entries`;
+        await renderPage({ subPath: 'entries' });
         await vi.waitFor(() => expect(stackOptions.length).toBeGreaterThan(0));
+        expect(stackOptions.at(-1)?.headerBackVisible).toBe(false);
+
+        await act(async () => {
+            await readRenderContext().hostApi.replacePageLocation('entries/7', { backLocation: 'entries' });
+        });
         expect(stackOptions.at(-1)?.headerBackVisible).not.toBe(false);
     });
 
@@ -1371,6 +1411,10 @@ describe('plugin app page host route (EU-5b)', () => {
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
         const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         await prepareSessionDraftPersistenceStorage();
+        // The Action runs on a fresh census row; an unobserved Machine would refuse it before the daemon.
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const machine = storage.getState().machines['machine-1']!;
+        await publishMachineInventoryForTest(pluginSurfaceAccountLifetime.value!.scope, [{ ...machine, activeAt: Date.now() }]);
         const wire = PluginProjectionV2Schema.parse(daemonProjection());
         const actionId = `${NOTES_PLUGIN_ID}/refresh`;
         const action = wire.actionsById[actionId]!;
@@ -1407,10 +1451,12 @@ describe('plugin app page host route (EU-5b)', () => {
             throw new Error(`Unexpected preparation RPC: ${method}`);
         };
         let visible = true;
+        // The tab's navigation owner is stable across its focus and visibility, as the workspace provides it.
+        const navigation = { push: (value: unknown) => { routerPushes.push(value); }, replace() {}, back() {} };
         const render = await createPageRenderer({ projection: wire, wrap: children => <DestinationInstanceHost
             tabId="review-origin" ref={{ kind: `plugin:${NOTES_PLUGIN_ID}:notes`, params: { pluginId: NOTES_PLUGIN_ID, localId: 'notes' } }}
             pathname={NOTES_PAGE_PATH} focused={visible} visible={visible}
-            navigation={{ push: value => { routerPushes.push(value); }, replace() {}, back() {} }}>{children}</DestinationInstanceHost> });
+            navigation={navigation}>{children}</DestinationInstanceHost> });
         const model = composeAppProjection(wire);
         const screen = await renderScreen(render(model));
         try {
@@ -1434,7 +1480,11 @@ describe('plugin app page host route (EU-5b)', () => {
             })).then(value => { result = value; });
             await vi.waitFor(() => expect(effects, JSON.stringify(result)).toBe(1));
             await vi.waitFor(() => expect(screen.findByTestId('plugin-surface-approval-pending')).not.toBeNull());
-            await screen.pressByTestIdAsync('plugin-surface-approval-pending.open');
+            // This file's Item stub keeps its trailing control as a prop: press the row's own Review control.
+            const openApproval = screen.findByTestId('plugin-surface-approval-pending')!.props.rightElement as
+                React.ReactElement<{ testID: string; onPress: () => void }>;
+            expect(openApproval.props.testID).toBe('plugin-surface-approval-pending.open');
+            await act(async () => { openApproval.props.onPress(); });
             visible = false;
             await screen.update(render(model));
             expect(context.signal.aborted).toBe(false);
@@ -1767,7 +1817,7 @@ describe('plugin app page host route (EU-5b)', () => {
         await screen.update(opened(projection));
         expect(readRenderContext().surface.mount.review).toEqual({ kind: 'page', reviewId: 'review-1' });
         await screen.pressByTestIdAsync('plugin-app-page-header-action:open-notes');
-        expect(routerPushes).toContain('/artifacts/review-1?serverId=server-1&pluginId=acme.notes&localId=notes');
+        expect(routerPushes).toContain('/reviews/review-1?serverId=server-1&pluginId=acme.notes&localId=notes');
         const pageContext = readRenderContext();
         const { act } = await import('react-test-renderer');
         await act(async () => { await pageContext.hostApi.setPageNavigation({ pageKind: { pluginId: NOTES_PLUGIN_ID, localId: 'notes' },
@@ -1785,7 +1835,7 @@ describe('plugin app page host route (EU-5b)', () => {
     });
 
     it('shows the canonical unavailable page when a selected Review page belongs to another Home', async () => {
-        const screen = await renderPage({ reviewId: 'review-1', serverId: 'another-home',
+        const screen = await renderPage({ reviewId: 'review-1', reviewServerId: 'another-home',
             projection: daemonProjection({ reviewContext: true }) });
         expect(screen.findByTestId('plugin-app-page-unavailable')).toBeTruthy();
         expect(reactNativeSurfaceProps).toHaveLength(0);
@@ -1862,6 +1912,10 @@ describe('plugin app page host route (EU-5b)', () => {
     });
 
     it('mounts a page of a plugin without contribution points without a second request', async () => {
+        // The page's Machine is a fresh census row: its own installation's custody stamps the empty snapshot.
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const machine = storage.getState().machines['machine-1']!;
+        await publishMachineInventoryForTest(pluginSurfaceAccountLifetime.value!.scope, [{ ...machine, activeAt: Date.now() }]);
         await renderPage({ projection: daemonProjection({ withoutContributionPoints: true }) });
 
         const context = readRenderContext();
@@ -1890,16 +1944,19 @@ describe('plugin app page host route (EU-5b)', () => {
         const context = readRenderContext();
         const mountedSurface = reactNativeSurfaceInstanceRefs.at(-1);
         const selectedOrigins = readMachineAdministrationTargetPreferencesFixture();
-        await header.pressByTestIdAsync('plugin-page-execution.chip');
-        expect(header.findHostByTestId('plugin-page-execution.picker-list')).not.toBeNull();
+        // The page builds its header controls in its own tree (1f1860cd936): the fixture composes them in the page's
+        // root, so the chip the page draws there opens the picker in the page's presentation lifetime.
+        await screen.pressByTestIdAsync('plugin-page-execution.chip');
+        expect(screen.findHostByTestId('plugin-page-execution.picker-list')).not.toBeNull();
         expect(screen.findByTestId('plugin-app-page-loading')).toBeNull();
         expect(readRenderContext().hostApi).toBe(context.hostApi);
         expect(readRenderContext().signal.aborted).toBe(false);
-        await header.pressByTestIdAsync('plugin-page-execution.chip');
-        const chip = header.findHostByTestId('plugin-page-execution.chip');
+        await screen.pressByTestIdAsync('plugin-page-execution.chip');
+        const chip = screen.findHostByTestId('plugin-page-execution.chip');
         expect(chip?.props.accessibilityState?.expanded ?? chip?.props['aria-expanded']).toBe(false);
         expect(reactNativeSurfaceInstanceRefs.at(-1)).toBe(mountedSurface);
-        expect(readMachineAdministrationTargetPreferencesFixture()).toBe(selectedOrigins);
+        // The reader projects the scoped preferences (dd4c4b2e865): opening and closing the picker chose nothing.
+        expect(readMachineAdministrationTargetPreferencesFixture()).toEqual(selectedOrigins);
         expect(context.plugin.id).toBe(NOTES_PLUGIN_ID);
         expect(context.surface.mount).toEqual({
             kind: 'destination',
@@ -1934,6 +1991,113 @@ describe('plugin app page host route (EU-5b)', () => {
         });
         expect(context.subPath).toBe('');
     }, pagePopoverWebGlobals()));
+
+    it('leaves a canvas page the only header, and lets it draw the host Machine chip and open its picker', () => withPopoverWebGlobals(async () => {
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const machine = storage.getState().machines['machine-1']!;
+        await publishMachineInventoryForTest(pluginSurfaceAccountLifetime.value!.scope, [{ ...machine, activeAt: Date.now() }]);
+        const screen = await renderPage({ projection: daemonProjection({ headerStyle: 'canvas' }) });
+        await vi.waitFor(() => expect(readRenderContext().surface.page?.machine?.label).toBeTruthy());
+
+        // No host header row, so no second Back, title or Machine chip above the page's own header.
+        expect(stackOptions.at(-1)?.headerShown).toBe(false);
+        expect(screen.findByTestId('plugin-page-execution.chip')).toBeNull();
+        const hostApi = readRenderContext().hostApi;
+        expect(hostApi.version().methods).toContain('openPageMachinePicker');
+        const mountedSurface = reactNativeSurfaceInstanceRefs.at(-1);
+        await hostApi.openPageMachinePicker!({ anchor: { x: 900, y: 12, width: 160, height: 32 } });
+        await vi.waitFor(() => expect(screen.findHostByTestId('plugin-page-execution.picker-list')).not.toBeNull());
+        expect(reactNativeSurfaceInstanceRefs.at(-1)).toBe(mountedSurface);
+    }, pagePopoverWebGlobals()));
+
+    it('keeps a canvas page header clear of the phone Side Chat launcher by the host\u2019s reserve, and asks nothing without one', async () => {
+        const { SideChatLauncherReserveContext } = await import('@/components/sessions/sideChat/sideChatLauncherReserve');
+        await renderPage({ projection: daemonProjection({ headerStyle: 'canvas' }),
+            wrap: children => <SideChatLauncherReserveContext.Provider value={52}>{children}</SideChatLauncherReserveContext.Provider> });
+        await vi.waitFor(() => expect(readRenderContext().surface.page?.headerEndInsetPx).toBe(52));
+    });
+
+    it('asks no header room of a canvas page when the host places no Side Chat launcher over it', async () => {
+        await renderPage({ projection: daemonProjection({ headerStyle: 'canvas' }) });
+        await vi.waitFor(() => expect(readRenderContext().surface.page).toBeDefined());
+        expect(readRenderContext().surface.page?.headerEndInsetPx).toBeUndefined();
+    });
+
+    it('gives a canvas page the host header\u2019s Back over a detail it pushed, and none on its own place', async () => {
+        const { act } = await import('react-test-renderer');
+        const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
+        const { createNavigationPropMock } = await import('@/dev/testkit/mocks/reactNavigation');
+        const goBack = vi.fn();
+        const stack = createNavigationPropMock({ canGoBack: () => true, goBack });
+        routerLocation.pathname = `${NOTES_PAGE_PATH}/entries`;
+        await renderPage({ projection: daemonProjection({ headerStyle: 'canvas' }), subPath: 'entries',
+            wrap: children => <NavigationContext.Provider value={stack}>{children}</NavigationContext.Provider> });
+        await vi.waitFor(() => expect(readRenderContext().surface.page).toBeDefined());
+        // Its own place, wherever its lens moved the location, is a main screen: the host header draws no Back there.
+        expect(readRenderContext().surface.page?.back).toBeUndefined();
+
+        await act(async () => {
+            await readRenderContext().hostApi.replacePageLocation('entries/7', { backLocation: 'entries' });
+        });
+        await vi.waitFor(() => expect(readRenderContext().surface.page?.back).toBe(true));
+        const hostApi = readRenderContext().hostApi;
+        expect(hostApi.version().methods).toContain('pageBack');
+        await hostApi.pageBack!();
+        expect(goBack).toHaveBeenCalledOnce();
+        expect(routerReplacements).toEqual([]);
+    });
+
+    it('offers a canvas page no Back on its rail route with nothing under it, as the host header draws none', async () => {
+        routerLocation.pathname = NOTES_PAGE_PATH;
+        await renderPage({ projection: daemonProjection({ headerStyle: 'canvas' }) });
+        await vi.waitFor(() => expect(readRenderContext().surface.page).toBeDefined());
+        expect(readRenderContext().surface.page?.back).toBeUndefined();
+        await expect(readRenderContext().hostApi.pageBack!()).rejects.toMatchObject({ code: 'unavailable' });
+        expect(routerBack).not.toHaveBeenCalled();
+    });
+
+    it('gives a phone canvas page opened over another screen its tab\u2019s Back at its own place, and none on a wide screen', async () => {
+        // A main screen is left through the tab bar (owner 11-10); a phone canvas page claims the bottom and has
+        // none, so opened over another screen (a Project's Studio) it takes the tab's Back, as the hosted header would.
+        const { Dimensions } = await import('react-native');
+        const { AuthProvider } = await import('@/auth/context/AuthContext');
+        const back = vi.fn();
+        const wrap = (phone: boolean) => (children: React.ReactNode) => (
+            <AuthProvider initialCredentials={pageConnection!.credentials}>
+            <DestinationInstanceHost tabId="studio-over-project" ref={{ kind: `plugin:${NOTES_PLUGIN_ID}:notes`, params: {} }}
+                pathname={NOTES_PAGE_PATH} phone={phone} focused visible
+                navigation={{ push() {}, replace() {}, back, canGoBack: () => true }}>
+                {children}
+            </DestinationInstanceHost>
+            </AuthProvider>
+        );
+        routerLocation.pathname = NOTES_PAGE_PATH;
+        const wide = await renderPage({ projection: daemonProjection({ headerStyle: 'canvas' }), wrap: wrap(false) });
+        await vi.waitFor(() => expect(readRenderContext().surface.page).toBeDefined());
+        expect(readRenderContext().surface.page?.back).toBeUndefined();
+        await wide.unmount();
+
+        const window = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        try {
+            reactNativeSurfaceProps.length = 0;
+            await renderPage({ projection: daemonProjection({ headerStyle: 'canvas' }), wrap: wrap(true) });
+            await vi.waitFor(() => expect(readRenderContext().surface.page?.back).toBe(true));
+            await readRenderContext().hostApi.pageBack!();
+            expect(back).toHaveBeenCalledOnce();
+            expect(routerBack).not.toHaveBeenCalled();
+            expect(routerReplacements).toEqual([]);
+        } finally { window.mockRestore(); }
+    });
+
+    it('keeps the host header and offers no page Machine chip on an ordinary page', async () => {
+        await renderPage();
+        await vi.waitFor(() => expect(readRenderContext().surface.page).toBeDefined());
+        expect(stackOptions.at(-1)?.headerShown).not.toBe(false);
+        expect(readRenderContext().surface.page?.machine).toBeUndefined();
+        expect(readRenderContext().hostApi.version().methods).not.toContain('openPageMachinePicker');
+        expect(readRenderContext().hostApi.version().methods).not.toContain('pageBack');
+        expect(readRenderContext().surface.page?.back).toBeUndefined();
+    });
 
     it('keeps a mounted plugin page through execution availability revalidation', async () => {
         const render = await createPageRenderer();
@@ -2088,7 +2252,7 @@ describe('plugin app page host route (EU-5b)', () => {
         expect(readRenderContext().plugin.id).toBe(JOURNAL_PLUGIN_ID);
     });
 
-    it('delivers the launch input a prior openSurface staged, and nothing when there was none', async () => {
+    it('delivers the launch input a prior openSurface staged, and nothing when there was none', () => withRoutedWebDocument(async () => {
         const PageHost = await loadPageHost();
         const model = pageModel();
         const screen = await renderScreen(<PageHost model={model} />);
@@ -2118,7 +2282,7 @@ describe('plugin app page host route (EU-5b)', () => {
         await screen.update(<PageHost model={model} location={{ subPath: 'identity-only' }} />);
         expect(readRenderContext().launchInput).toBeUndefined();
         expect(readRenderContext()).toHaveProperty('launch', { kind: 'explicit' });
-    });
+    }));
 
     it('installs openSurface so the page can navigate its own location through real history', async () => {
         await renderPage();
@@ -2496,7 +2660,7 @@ describe('plugin app page host route (EU-5b)', () => {
         expect(readRenderContext().launchInput).toBeUndefined();
     });
 
-    it('does not reuse an earlier open input on a later direct navigation to the same location', async () => {
+    it('does not reuse an earlier open input on a later direct navigation to the same location', () => withRoutedWebDocument(async () => {
         const PageHost = await loadPageHost();
         const model = pageModel();
         routerLocation.pathname = NOTES_PAGE_PATH;
@@ -2519,9 +2683,9 @@ describe('plugin app page host route (EU-5b)', () => {
         await screen.update(<PageHost model={model} location={{ subPath: 'work' }} />);
 
         expect(readRenderContext().launchInput).toBeUndefined();
-    });
+    }));
 
-    it('restores the location but not an earlier open input when history returns to the page', async () => {
+    it('restores the location but not an earlier open input when history returns to the page', () => withRoutedWebDocument(async () => {
         const PageHost = await loadPageHost();
         const model = pageModel();
         routerLocation.pathname = NOTES_PAGE_PATH;
@@ -2544,7 +2708,7 @@ describe('plugin app page host route (EU-5b)', () => {
         const context = readRenderContext();
         expect(context.subPath).toBe('work/ideas.md');
         expect(context.launchInput).toBeUndefined();
-    });
+    }));
 
     it('clears the mounted launch input when the page is reopened without one', async () => {
         const PageHost = await loadPageHost();

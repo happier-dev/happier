@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { act } from 'react-test-renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -56,6 +56,11 @@ function createMeasuredWebNode(element: Parameters<NonNullable<NonNullable<Param
 }
 
 describe('public share transcript source', () => {
+    let PublicShareViewerScreen: typeof import('@/app/(app)/share/[token]').default;
+    beforeAll(async () => {
+        PublicShareViewerScreen = (await import('@/app/(app)/share/[token]')).default;
+    }, 180_000);
+
     it('renders shared rows and authorship under its own source despite a viewer row with the same session id', async () => {
         const olderPage = createDeferred<Response>();
         const sharedRequests: string[] = [];
@@ -123,7 +128,6 @@ describe('public share transcript source', () => {
             sessionMessages: { ...before.sessionMessages, [viewerSession.id]: viewerMessages },
         });
         try {
-            const { default: PublicShareViewerScreen } = await import('@/app/(app)/share/[token]');
             const screen = await renderScreen(<InjectedAuthProvider credentials={viewerConnection.credentials}><PublicShareViewerScreen /></InjectedAuthProvider>, {
                 createNodeMock: createMeasuredWebNode,
             });

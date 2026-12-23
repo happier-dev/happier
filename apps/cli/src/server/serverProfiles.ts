@@ -1,4 +1,4 @@
-import { clearServerProfileObservations, copyServerAccountChangesCursors, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readStoredCredentialsForServerId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
+import { clearCredentials, clearDeliberateHomeSignOut, clearServerProfileObservations, copyServerAccountChangesCursors, hasDeliberateHomeSignOut, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readSavedHttpHomeIdentityId, readStoredCredentialCustodyForServerId, readStoredCredentialsForServerId, saveHttpHomeIdentityId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
 import { adoptMachineRegistrationIfMissing } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { deriveServerIdFromName, deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { resolveObservedServerProfileUrls } from '@/server/serverProfileObservationsFile';
@@ -13,6 +13,7 @@ import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/fea
 import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { readServerIdentityRecord } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/layout';
 import { configuration } from '@/configuration';
+import { HomeClientCertificateUnavailableError, parseHomeClientCertificateFiles, prepareHomeClientCertificateFiles, readHomeHttpsOrigin, type HomeClientCertificateFiles } from './homeClientCertificateFiles';
 
 function normalizeServerUrlForEnvId(url: string): string {
   return String(url ?? '').trim().replace(/\/+$/, '');
@@ -43,7 +44,7 @@ async function maybeAdoptDerivedServerProfileState(params: Readonly<{
   const serversDir = join(resolveHappyHomeDirFromEnvironment(process.env), 'servers');
   const targetDir = join(serversDir, params.targetServerId);
   const targetKeyPath = join(targetDir, 'access.key');
-  if (existsSync(targetKeyPath)) return;
+  if (existsSync(targetKeyPath) || await hasDeliberateHomeSignOut(params.targetServerId)) return;
 
   const candidates = [
     params.serverUrl,
@@ -60,9 +61,16 @@ async function maybeAdoptDerivedServerProfileState(params: Readonly<{
     try {
       await updateSettings(async (current) => {
         const cursors = await readAccountChangesCursors();
-        if (Object.prototype.hasOwnProperty.call(cursors, params.targetServerId) || existsSync(targetKeyPath)) return current;
+        if (Object.prototype.hasOwnProperty.call(cursors, params.targetServerId)
+          || existsSync(targetKeyPath)
+          || await hasDeliberateHomeSignOut(params.targetServerId)) return current;
         await adoptMachineRegistrationIfMissing(candidateId, params.targetServerId, async () => {
           await mkdir(targetDir, { recursive: true, mode: 0o700 });
+          // The sign-in brings the Home it belongs to, so another machine at this address is noticed here too.
+          for (const serverUrl of [params.serverUrl, params.localServerUrl ?? '']) {
+            const homeServerIdentityId = readSavedHttpHomeIdentityId(candidateId, serverUrl);
+            if (homeServerIdentityId) await saveHttpHomeIdentityId({ serverId: params.targetServerId, serverUrl, homeServerIdentityId, replace: true });
+          }
           await copyFile(sourceKeyPath, targetKeyPath);
           await chmod(targetKeyPath, 0o600).catch(() => {});
           await copyServerAccountChangesCursors(candidateId, params.targetServerId);
@@ -88,11 +96,15 @@ export type ServerProfile = Readonly<{
   lastUsedAt: number;
   homeConnectionDescriptor?: HomeConnectionDescriptorV1;
   homeConnectionDescriptorAuthority?: 'advisory' | 'exact';
+  clientCertificate?: HomeClientCertificateFiles;
 }>;
 
 export type RemoveServerProfileResult = Readonly<{
   removed: ServerProfile;
-  active: ServerProfile;
+  /** No Home is active after the active one is removed and no Cloud entry is saved. */
+  active: ServerProfile | null;
+  /** This computer held a sign-in for the entry; it was deleted here and not ended at the Home. */
+  signInRemoved: boolean;
 }>;
 
 export type ServerProfileIdentityConflict = Readonly<{
@@ -119,6 +131,22 @@ export class ServerProfileIdentityMismatchError extends Error {
   constructor(message: string) {
     super(message);
   }
+}
+
+/** What a person is told when the Home that answered isn't the one saved in this entry, and how to replace it. */
+export function formatDifferentHomeRefusal(profile: Pick<ServerProfile, 'id' | 'name' | 'serverUrl' | 'localServerUrl' | 'homeConnectionDescriptor'>): string {
+  const refusal = `A different Home answered for the saved entry "${profile.name}". Check that you're reaching the right Home.`;
+  // Happier Cloud's entry can't be removed.
+  if (profile.id === 'cloud') return refusal;
+  // Without a connection record nothing but the sign-in names the old Home. --server refuses such an entry on the local network.
+  if (!profile.homeConnectionDescriptor) {
+    return `${refusal} If you replaced it, run "happier server use ${profile.id}", then "happier auth logout", and sign in again.`;
+  }
+  // `server set` also takes a plain http address on the local network, which --server-url refuses.
+  const address = `--server-url ${profile.serverUrl}${profile.localServerUrl ? ` --local-server-url ${profile.localServerUrl}` : ''}`;
+  // Removing the entry also deletes its sign-in, so nothing of it reaches the new Home.
+  return `${refusal} If you replaced it, run "happier server remove ${profile.id} --force", `
+    + `then "happier server set ${address}", and sign in again.`;
 }
 
 export class ServerProfileDescriptorInvalidError extends Error {
@@ -178,6 +206,7 @@ function coerceProfile(value: any): ServerProfile | null {
     ? 'Happier Cloud'
     : name;
   if (!displayName) return null;
+  const clientCertificate = parseHomeClientCertificateFiles(value.clientCertificate);
   return {
     id,
     name: displayName,
@@ -187,6 +216,7 @@ function coerceProfile(value: any): ServerProfile | null {
     createdAt,
     updatedAt,
     lastUsedAt: 0,
+    ...(clientCertificate ? { clientCertificate } : {}),
     ...(homeConnectionDescriptorResult.success
       ? {
           homeConnectionDescriptor: homeConnectionDescriptorResult.data,
@@ -523,6 +553,7 @@ export async function addServerProfile(opts: Readonly<{
   localServerUrl?: string;
   webappUrl: string;
   use?: boolean;
+  clientCertificate?: HomeClientCertificateFiles;
 }>): Promise<ServerProfile> {
   const name = String(opts.name ?? '').trim();
   let id = deriveServerIdFromName(name);
@@ -534,6 +565,9 @@ export async function addServerProfile(opts: Readonly<{
   }
   const serverUrl = String(opts.serverUrl ?? '').trim();
   const localServerUrl = String(opts.localServerUrl ?? '').trim();
+  if (opts.clientCertificate && readHomeHttpsOrigin(localServerUrl || serverUrl) !== opts.clientCertificate.origin) {
+    throw new HomeClientCertificateUnavailableError('invalid_configuration');
+  }
   const webappUrl = String(opts.webappUrl ?? '').trim();
   const shouldUse = opts.use === true;
   if (shouldUse) assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', serverUrl);
@@ -560,6 +594,7 @@ export async function addServerProfile(opts: Readonly<{
       id = nextId;
     }
     const existing = (servers as any)[id];
+    const clientCertificate = opts.clientCertificate ?? coerceProfile(existing)?.clientCertificate;
     const createdAt = existing && Number.isFinite(existing.createdAt) ? Number(existing.createdAt) : now;
     const next = retainUnchangedProfileTimestamp({
       id,
@@ -569,6 +604,7 @@ export async function addServerProfile(opts: Readonly<{
       webappUrl,
       createdAt,
       updatedAt: now,
+      ...(clientCertificate ? { clientCertificate } : {}),
       ...(existing?.homeConnectionDescriptor
         ? { homeConnectionDescriptor: existing.homeConnectionDescriptor }
         : {}),
@@ -647,9 +683,9 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
     assertValidStoredHomeDescriptors(servers);
     const identityMatch = findUniqueProfileByHomeServerIdentityId(servers, incoming.homeServerIdentityId);
     const identityMatchId = identityMatch?.[0] ?? null;
-    if (opts.replacesHomeServerIdentityId && identityMatchId && identityMatchId !== expectedProfileId) {
+    if (opts.replacesHomeServerIdentityId && identityMatch && identityMatchId !== expectedProfileId) {
       throw new ServerProfileIdentityMismatchError(
-        `Observed Home identity belongs to profile ${identityMatchId}, not ${expectedProfileId}`,
+        `The new Home identity already belongs to the saved entry "${identityMatch[1].name}", so nothing was changed.`,
       );
     }
     let descriptor = incoming;
@@ -661,15 +697,23 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
       const knownUrls = [owner.serverUrl, owner.localServerUrl, saved.canonicalServerUrl,
         ...saved.endpoints.flatMap(endpoint => endpoint.kind === 'https' ? [endpoint.url] : [])];
       const isKnownUrl = (url: string) => knownUrls.some(known => known && urlsReferToSameServer(known, url));
+      // A Home republishes its direct addresses whenever its network changes. They are
+      // route hints; the endpoint id and relays are what make it the known endpoint.
+      const isKnownIrohEndpoint = (endpoint: HomeConnectionDescriptorV1['endpoints'][number]) => saved.endpoints.some(known => isDeepStrictEqual(
+        { ...known, directAddresses: undefined }, { ...endpoint, directAddresses: undefined }));
       if (opts.observation !== 'exact' || !isKnownUrl(incoming.canonicalServerUrl)
         || !incoming.endpoints.every(endpoint => endpoint.kind === 'https'
-          ? isKnownUrl(endpoint.url)
-          : saved.endpoints.some(known => isDeepStrictEqual(known, endpoint)))) {
+          ? isKnownUrl(endpoint.url) : isKnownIrohEndpoint(endpoint))) {
         throw new ServerProfileIdentityMismatchError(
-          `Observed Home identity belongs to profile ${identityMatchId}, not ${expectedProfileId}`,
+          `This Home is already saved on this computer as "${owner.name}", and what it reported here doesn't match that entry. `
+          + `Sign in to the saved entry: add --server ${owner.id}`,
         );
       }
-      descriptor = { ...incoming, endpoints: saved.endpoints };
+      // Moved addresses belong to the incoming revision. Claiming that revision without
+      // them would make the owner's next observation of it a conflict.
+      const addressesMoved = incoming.endpoints.some(endpoint => endpoint.kind === 'iroh'
+        && !saved.endpoints.some(known => isDeepStrictEqual(known, endpoint)));
+      descriptor = addressesMoved ? saved : { ...incoming, endpoints: saved.endpoints };
     }
     const expectedRaw = expectedProfileId ? servers[expectedProfileId] : null;
     const expected = expectedRaw ? coerceProfile(expectedRaw) : null;
@@ -681,9 +725,7 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
     const reestablishes = Boolean(opts.replacesHomeServerIdentityId)
       && expectedIdentity === opts.replacesHomeServerIdentityId && expectedIdentity !== incoming.homeServerIdentityId;
     if (expectedIdentity && expectedIdentity !== incoming.homeServerIdentityId && !reestablishes) {
-      throw new ServerProfileIdentityMismatchError(
-        `Profile ${expectedProfileId} belongs to Home ${expectedIdentity}, not ${incoming.homeServerIdentityId}`,
-      );
+      throw new ServerProfileIdentityMismatchError(formatDifferentHomeRefusal(expected!));
     }
 
     resolvedId = identityMatchId ?? expectedProfileId ?? '';
@@ -936,7 +978,26 @@ export async function setServerProfileEndpointsById(opts: Readonly<{
     const probeUrl = HomeApplicationOriginV1Schema.parse(
       (opts.localServerUrl !== undefined ? localServerUrl : previous?.localServerUrl) || serverUrl,
     );
-    const credentials = await readStoredCredentialsForServerId(id);
+    if (expectedIdentity !== previousDescriptor?.homeServerIdentityId) {
+      // The profile moves to the Home its own server recorded, so that Home may receive the sign-in, its renewal included.
+      const [{ createLoopbackHomeIdentityProbe }, { acceptSignInHome }] = await Promise.all([
+        import('@/api/connection/createLoopbackReadinessProbe'),
+        import('@/api/client/savedHttpHomeAnswer'),
+      ]);
+      const answering = await createLoopbackHomeIdentityProbe({ serverUrl: probeUrl, savedServerIdentityIds: [expectedIdentity] })();
+      if (answering.status === 'ready') acceptSignInHome(probeUrl);
+    }
+    let credentials = await readStoredCredentialsForServerId(id);
+    if (credentials?.refreshCredential && previous) {
+      // The endpoint proposed by `server set` has yet to prove its Home identity.
+      // Keep the refresh credential on the saved Home route.
+      const [{ resolveServerProfileApiUrl }, { renewStoredProfileCredential }] = await Promise.all([
+        import('@/configuration/serverSelection'),
+        import('@/auth/refreshStoredCredentials'),
+      ]);
+      const savedOrigin = HomeApplicationOriginV1Schema.parse(resolveServerProfileApiUrl(previous));
+      credentials = await renewStoredProfileCredential(id, credentials, { serverHttpBaseUrl: savedOrigin });
+    }
     if (!credentials?.token) throw Object.assign(new Error('Home endpoint refresh requires the profile credential'), { code: 'not_authenticated' });
     const [{ observeServerFeaturesSnapshot }, { resolveAuthenticatedExactHomeConnectionDescriptorObservation }] = await Promise.all([
       import('@/features/serverFeaturesClient'),
@@ -1030,6 +1091,57 @@ export async function setServerProfileEndpointsById(opts: Readonly<{
   return withProfileUsage(updatedProfile, shouldUse ? now : undefined);
 }
 
+export async function setServerProfileClientCertificate(opts: Readonly<{
+  serverId: string;
+  credential: Readonly<{ certificatePath: string; keyPath: string }> | null;
+  assertCurrent?: () => Promise<void>;
+}>): Promise<ServerProfile> {
+  await opts.assertCurrent?.();
+  const profile = await getServerProfile(opts.serverId);
+  const { resolveServerProfileApiUrl } = await import('@/configuration/serverSelection');
+  const targetUrl = resolveServerProfileApiUrl(profile);
+  const files = opts.credential ? prepareHomeClientCertificateFiles(
+    targetUrl, opts.credential.certificatePath, opts.credential.keyPath,
+  ) : undefined;
+
+  if (files) {
+    assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', profile.serverUrl);
+    const [{ prepareHomeCertificateTrial }, { probeServerVersion }] = await Promise.all([
+      import('@/utils/proxy/resolveHomeTransportForUrl'), import('@/server/serverTest'),
+    ]);
+    const trial = await prepareHomeCertificateTrial(targetUrl, files);
+    if (!trial) throw new HomeClientCertificateUnavailableError('invalid_configuration');
+    try {
+      const probe = await probeServerVersion(targetUrl, trial.fetch);
+      if (!probe.ok) {
+        throw Object.assign(new Error('The saved Home did not accept the replacement certificate.'), { code: 'server_unreachable' });
+      }
+    } finally {
+      await trial.close().catch(() => process.emitWarning('Failed to release the Home connection trial.'));
+    }
+  }
+
+  const settings = await updateSettings(async current => {
+    await opts.assertCurrent?.();
+    const raw = current.servers?.[profile.id];
+    if (!raw) throw Object.assign(new Error('The saved profile is no longer available.'), { code: 'invalid_arguments' });
+    const saved = requireProfileProjection(raw, profile.id);
+    if (files && (
+      resolveServerProfileApiUrl(saved) !== targetUrl
+      || saved.homeConnectionDescriptor?.homeServerIdentityId !== profile.homeConnectionDescriptor?.homeServerIdentityId
+    )) throw new HomeClientCertificateUnavailableError('invalid_configuration');
+    if (isDeepStrictEqual(saved.clientCertificate, files)) return current;
+    return {
+      ...current,
+      servers: {
+        ...current.servers,
+        [profile.id]: { ...raw, clientCertificate: files, updatedAt: Date.now() },
+      },
+    };
+  });
+  return withProfileUsage(requireProfileProjection(settings.servers?.[profile.id], profile.id));
+}
+
 export async function removeServerProfile(
   identifierRaw: string,
   opts: Readonly<{ force?: boolean }> = {},
@@ -1049,12 +1161,19 @@ export async function removeServerProfile(
   }
 
   if (resolvedId === activeServerId && !force) {
-    throw new Error(`Cannot remove the active server profile (${resolvedId}). Use --force to switch back to cloud and remove it.`);
+    throw new Error(`Cannot remove the active server profile (${resolvedId}). Use --force to remove it.`);
   }
 
+  const { readDaemonPresenceForServerId } = await import('@/daemon/multiDaemon');
+  if (await readDaemonPresenceForServerId(resolvedId) === 'running') {
+    throw new Error(`The daemon on this computer is still running for ${resolvedId}, so nothing was removed. `
+      + `Run "happier server use ${resolvedId}", then "happier daemon stop", and try again.`);
+  }
+  const signInRemoved = await readStoredCredentialCustodyForServerId(resolvedId) !== null;
+
   let removedProfile!: ServerProfile;
-  let activeProfileAfterRemoval!: ServerProfile;
-  await updateSettings((current: any) => {
+  let activeProfileAfterRemoval!: ServerProfile | null;
+  await updateSettings(async (current: any) => {
     const servers = current?.servers && typeof current.servers === 'object' ? current.servers : {};
     assertValidStoredHomeDescriptors(servers);
     const existing = (servers as any)[resolvedId];
@@ -1064,25 +1183,21 @@ export async function removeServerProfile(
     removedProfile = requireProfileProjection(existing, resolvedId);
 
     const { [resolvedId]: _removed, ...rest } = servers as any;
-    const nextActive = resolvedId === current?.activeServerId ? 'cloud' : current?.activeServerId;
+    // Without a saved Cloud entry no Home stays active, as on a fresh install.
+    const nextActive = [current?.activeServerId, 'cloud'].find(id => id && id in rest) ?? '';
     if (resolvedId === current?.activeServerId) {
-      assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', coerceProfile((rest as Record<string, unknown>).cloud)?.serverUrl ?? '');
+      // A locked policy chooses the next active Home. With none left, only its own Home's entry may go, to be saved again.
+      assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home',
+        nextActive ? requireProfileProjection((rest as any)[nextActive], nextActive).serverUrl : removedProfile.serverUrl);
     }
-    if (nextActive === resolvedId) {
-      throw new Error(`Refusing to keep ${resolvedId} as active after removal`);
-    }
-    if (nextActive && !(nextActive in rest)) {
-      // Safety: if active server disappears (corrupt settings), fall back.
-      (rest as any).cloud = (rest as any).cloud ?? (servers as any).cloud;
-      activeProfileAfterRemoval = requireProfileProjection((rest as any).cloud, 'cloud');
-      return { ...current, activeServerId: 'cloud', servers: rest };
-    }
-    const returnedActiveId = nextActive || 'cloud';
-    activeProfileAfterRemoval = requireProfileProjection((rest as any)[returnedActiveId], returnedActiveId);
+    activeProfileAfterRemoval = nextActive ? requireProfileProjection((rest as any)[nextActive], nextActive) : null;
+    // A later entry can get the same id, so the sign-in goes with its entry, once nothing can refuse the removal anymore.
+    await clearCredentials({ serverId: resolvedId, deliberateSignOut: true });
     return { ...current, activeServerId: nextActive, servers: rest };
   });
 
   const removed = await withProfileUsage(removedProfile);
   await clearServerProfileObservations(removed.id);
-  return { removed, active: await withProfileUsage(activeProfileAfterRemoval) };
+  if (await hasDeliberateHomeSignOut(removed.id)) await clearDeliberateHomeSignOut(removed.id);
+  return { removed, active: activeProfileAfterRemoval && await withProfileUsage(activeProfileAfterRemoval), signInRemoved };
 }

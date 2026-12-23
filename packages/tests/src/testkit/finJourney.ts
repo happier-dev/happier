@@ -5,15 +5,9 @@ import tweetnacl from 'tweetnacl';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
-import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { HOME_OWNER_CLAIM_COMMAND_ARGUMENT_V1, HomeOwnerClaimCommandOutputV1Schema } from '@happier-dev/protocol/home/governance/claim';
-import { buildMachineContentRootUpgradePathV1, MachineContentRootUpgradeStateV1Schema } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
-import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
-import { isServerIdFilesystemSafe, readStoredMachineRegistration, resolveMachineRegistrationPath, resolveRegisteredMachineId } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
 import { resolveCliHomeStoragePaths } from '../../../../apps/cli/src/configuration/homeStoragePaths';
 import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
-import { signPluginInstallationPublisherHeader } from '../../../../apps/cli/src/plugins/installations/publisherProof';
 import { createCliActionExecutorFromCredentials } from '../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createPqEnrolledTestAccount, createTestAuth, createTestTerminalAuth, type TestSigningAuth } from './auth';
@@ -27,6 +21,7 @@ import { reserveAvailablePort } from './network/reserveAvailablePort';
 import { withWorkspaceSourceRuntime } from './process/tsxImportHook';
 import { startServerLight, resolveServerStartLaunchSpec, type TestDbProvider } from './process/serverLight';
 import { runLoggedCommand } from './process/spawnProcess';
+import { pairRecoveryMachineFixture } from './recoveryMachinePairing';
 import { runCliJson } from './uiE2e/cliJson';
 
 /** FIN composition of committed server/auth/daemon fixtures, with its own database.
@@ -66,14 +61,27 @@ export async function startFinJourneyFixture(params: Readonly<{
       const credentials = { token: terminal.token, encryption: { type: 'dataKey' as const,
         machineKey: auth.accountMachineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(auth.accountMachineKey).publicKey },
         credentialProvenance: 'stored_session' as const };
+      return { name, auth, credentials, uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: 'dataKey' }),
+        execute: createCliExecute(credentials),
+        executeFromEnrolledCli: (machine: EnrolledCli) => readEnrolledCliExecute(auth.token, machine),
+      };
+    }
+    type EnrolledCli = Readonly<{ homeDir: string; cliServerId: string }>;
+    /** The real terminal sign-in of this Account's paired CLI on one enrolled Machine. */
+    async function readEnrolledCliExecute(accountToken: string, machine: EnrolledCli) {
+      const { serversDir } = resolveCliHomeStoragePaths(machine.homeDir);
+      const stored = decodeStoredCredentials(JSON.parse(await readFile(join(serversDir, machine.cliServerId, 'access.key'), 'utf8')));
+      if (!stored || readAccountIdFromToken(stored.token) !== readAccountIdFromToken(accountToken)) {
+        throw new Error('FIN enrolled CLI credentials unavailable for this Account');
+      }
+      return createCliExecute(stored);
+    }
+    function createCliExecute(credentials: Parameters<typeof createCliActionExecutorFromCredentials>[0]['credentials']) {
       const executor = createCliActionExecutorFromCredentials({ credentials, readCredentials: async () => credentials,
         serverId, serverIdentityId: serverId, serverApiUrl: server.baseUrl });
-      return { name, auth, credentials, uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: 'dataKey' }),
-        execute(actionId: ActionId, input: unknown, context: Partial<ActionExecutorContext> = {}) {
-          return executor.execute(actionId, input, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
-            serverId, serverIdentityId: serverId, actionRequestId: randomUUID(), ...context });
-        },
-      };
+      return (actionId: ActionId, input: unknown, context: Partial<ActionExecutorContext> = {}) =>
+        executor.execute(actionId, input, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+          serverId, serverIdentityId: serverId, actionRequestId: randomUUID(), ...context });
     }
     type DaemonAccount =
       | Pick<Awaited<ReturnType<typeof createAccount>>, 'name' | 'auth'>
@@ -99,52 +107,21 @@ export async function startFinJourneyFixture(params: Readonly<{
           return await seedCliAuthForTestAccount({ cliHome: homeDir, serverUrl: server.baseUrl, auth: account.auth,
             mode: options.credentialMode ?? 'dataKey' });
         }
-        // A preissued terminal credential cannot produce the signed pairing acknowledgement.
-        const login = await runCliJson({ testDir: directory, cliHomeDir: homeDir, serverUrl: server.baseUrl, webappUrl: server.baseUrl,
-          env: { ...process.env, NODE_OPTIONS: sourceOptions }, label: 'recovery-pair',
-          launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, acceptedExitCodes: [1],
-          args: ['auth', 'recovery-key', 'login', '--secrets-json-stdin', '--json'],
-          stdin: JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(account.auth.accountSigningSeed) } }),
-        });
-        if (!login.ok) throw new Error(`FIN recovery pairing refused: ${JSON.stringify(login.error)}`);
         const accountId = readAccountIdFromToken(account.auth.token);
-        const loginData = login.data;
-        if (!accountId || !loginData || typeof loginData !== 'object'
-          || !('accountId' in loginData) || loginData.accountId !== accountId
-          || !('serverId' in loginData) || typeof loginData.serverId !== 'string' || !isServerIdFilesystemSafe(loginData.serverId)
-          || !('machineId' in loginData) || typeof loginData.machineId !== 'string' || !loginData.machineId) {
-          throw new Error('FIN recovery login did not return the expected Account and Machine');
-        }
-        // The temporary Home is selected through HAPPIER_SERVER_URL. The login
-        // reports its active profile even when no persisted profile is selected.
-        const { serverId: cliServerId, machineId } = loginData;
-        const { serversDir } = resolveCliHomeStoragePaths(homeDir);
-        const registration = await readStoredMachineRegistration(resolveMachineRegistrationPath(serversDir, cliServerId));
-        if (!registration || resolveRegisteredMachineId(registration, accountId) !== machineId) {
-          throw new Error('FIN recovery pairing did not persist the expected Machine registration');
-        }
-        const stored = decodeStoredCredentials(JSON.parse(await readFile(join(serversDir, cliServerId, 'access.key'), 'utf8')));
-        if (!stored || readAccountIdFromToken(stored.token) !== accountId) {
-          throw new Error('FIN recovery pairing did not persist the expected Account credential');
-        }
-        const installation = MachineInstallationIdentityV1Schema.parse(JSON.parse(await readFile(join(homeDir, 'installation-identity.json'), 'utf8')));
-        const path = buildMachineContentRootUpgradePathV1(machineId);
-        const proof = signPluginInstallationPublisherHeader({ identity: installation, machineId, path, body: null, method: 'GET' });
-        const response = await fetch(new URL(path, server.baseUrl), { headers: { authorization: `Bearer ${stored.token}`,
-          [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: proof } });
-        const requestId = response.headers.get('x-request-id');
-        const body: unknown = await response.json();
-        if (!response.ok) {
-          const error = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
-            && /^[a-z0-9_-]+$/i.test(body.error) ? body.error : 'unknown';
-          throw new Error(`FIN signed Machine content-root read refused (${response.status}, ${error}, request ${requestId})`);
-        }
-        const { slot } = MachineContentRootUpgradeStateV1Schema.parse(body);
-        if (slot?.phase !== 'ready' || !('source' in slot.acknowledgement) || slot.acknowledgement.source !== 'local-recovery') {
-          const producer = requestProxy?.entries().filter(entry => entry.method === 'POST' && entry.path === path).at(-1);
-          throw new Error(`FIN signed Machine content-root acknowledgement unavailable (${slot?.phase ?? 'absent'}, read ${requestId}, producer ${producer?.statusCode ?? 'not observed'})`);
-        }
-        return { serverId: cliServerId, machineId };
+        if (!accountId) throw new Error('FIN recovery pairing requires an Account ID');
+        return pairRecoveryMachineFixture({ homeUrl: server.baseUrl, cliHome: homeDir, accountId,
+          recoverySeed: account.auth.accountSigningSeed,
+          login: async (args, stdin) => {
+            const login = await runCliJson({ testDir: directory, cliHomeDir: homeDir, serverUrl: server.baseUrl, webappUrl: server.baseUrl,
+              env: { ...process.env, NODE_OPTIONS: sourceOptions }, label: 'recovery-pair',
+              launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, acceptedExitCodes: [1],
+              args: [...args, '--json'], stdin,
+            });
+            if (!login.ok) throw new Error(`FIN recovery pairing refused: ${JSON.stringify(login.error)}`);
+            return login.data;
+          },
+          observeProducerStatus: path => requestProxy?.entries().filter(entry => entry.method === 'POST' && entry.path === path).at(-1)?.statusCode,
+        });
       })();
       const daemon = await startTestDaemon({ testDir: directory, happyHomeDir: homeDir,
         requireMachineControlReady: true, env: {

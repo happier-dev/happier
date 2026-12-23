@@ -199,6 +199,7 @@ export function projectActivatedAgentContributions(
             ? projectAgentConnectedAccountLaunchCatalogEntry({
                 pluginId: runtime.pluginId, agentId: agent.id,
                 connectedAccountLaunch: runtime.connectedAccountLaunch,
+                connectedAccountPurposes: agent.richDefinition?.definition.connectedAccounts,
                 hostAccess: agent.hostAccess, isCurrent: runtime.isCurrent,
             })
             : null;

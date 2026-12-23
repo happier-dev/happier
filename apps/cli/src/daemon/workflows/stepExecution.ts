@@ -4,12 +4,15 @@ import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/a
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import type { ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 export { readProjectSetupConsentHoldV1 as readWorkflowProjectSetupConsentHold } from '@happier-dev/protocol/actions/projectActionFamily';
 import { parsePermissionIntentAlias } from '@happier-dev/agents';
 import {
   sendSessionMessage,
   waitForSessionInputResult,
+  type ResolvedSessionTransportTarget,
   type SessionInputResultObservationV1,
   type SessionInputUsageV1,
   type WaitForSessionInputReplyResult,
@@ -64,6 +67,19 @@ export function workflowRuntimeFailureKind(issue: SessionRuntimeIssueV1 | undefi
   return issue?.source === 'usage_limit' ? 'needs_attention' : 'failed';
 }
 
+function classifyWorkflowSessionInputFailure(
+  runtimeIssueV1: SessionRuntimeIssueV1 | undefined,
+  message: string,
+): Extract<WorkflowSessionInputObservation, { kind: 'failed' | 'needs_attention' }> {
+  const providerCode = ProviderErrorCodeV1Schema.safeParse(runtimeIssueV1?.code).data;
+  return {
+    kind: workflowRuntimeFailureKind(runtimeIssueV1),
+    code: providerCode ?? 'session_input_failed',
+    message: providerCode ? runtimeIssueV1?.sanitizedPreview ?? message : message,
+    ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}),
+  };
+}
+
 /** Classifies the exact Session outcome; cancellation custody stays with its caller. */
 export function classifyWorkflowSessionInputResult(
   result: Extract<WaitForSessionInputReplyResult, { ok: true }>['result'],
@@ -80,8 +96,7 @@ export function classifyWorkflowSessionInputResult(
         case 'cancelled': return { kind: 'cancelled', ...reply };
         case 'failed': {
           const runtimeIssueV1 = 'runtimeIssueV1' in outcome ? sanitizeSessionRuntimeIssueV1(outcome.runtimeIssueV1) : null;
-          return { kind: workflowRuntimeFailureKind(runtimeIssueV1 ?? undefined), code: 'session_input_failed', message: 'The requested session failed.',
-            ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}), ...reply };
+          return { ...classifyWorkflowSessionInputFailure(runtimeIssueV1 ?? undefined, 'The requested session failed.'), ...reply };
         }
         case 'declined': return { kind: 'failed', code: 'session_input_declined', message: 'The requested session declined.', ...reply };
         case 'answer': return { kind: 'needs_attention', code: 'session_input_result_unavailable', ...reply };
@@ -99,9 +114,8 @@ export function classifyWorkflowSessionInputResult(
       ...(result.usage ? { usage: result.usage } : {}),
     };
     case 'failed': return {
-      kind: workflowRuntimeFailureKind(result.runtimeIssueV1), code: 'session_input_failed', message: result.message,
+      ...classifyWorkflowSessionInputFailure(result.runtimeIssueV1, result.message),
       ...reply,
-      ...(result.runtimeIssueV1 ? { runtimeIssueV1: result.runtimeIssueV1 } : {}),
       ...(result.usage ? { usage: result.usage } : {}),
     };
     case 'cancelled': return {
@@ -114,7 +128,7 @@ export function classifyWorkflowSessionInputResult(
 
 export type WorkflowDetachedExecutionRunObservation =
   | Readonly<{ kind: 'pending' }>
-  | Readonly<{ kind: 'completed'; result: string | import('@happier-dev/protocol').JsonValue }>
+  | Readonly<{ kind: 'completed'; result: string | import('@happier-dev/protocol').JsonValue; consumedWorkflowImageCount?: number }>
   | Readonly<{ kind: 'failed'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: SessionRuntimeIssueV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: SessionRuntimeIssueV1 }>
   | Readonly<{ kind: 'cancelled'; code?: string }>
@@ -255,7 +269,8 @@ export async function observeWorkflowDetachedExecutionRunInput(params: Readonly<
   if (!turn.result) {
     return { kind: 'outcome_uncertain', code: 'execution_run_result_not_observed' };
   }
-  return { kind: 'completed', result: turn.result.value };
+  return { kind: 'completed', result: turn.result.value,
+    ...(turn.consumedWorkflowImageCount !== undefined ? { consumedWorkflowImageCount: turn.consumedWorkflowImageCount } : {}) };
 }
 
 export type WorkflowSessionInputAdmissionOutcomeV2 = SessionInputAdmissionResultV1;
@@ -266,6 +281,7 @@ export type WorkflowSessionInputAdmissionOutcomeV2 = SessionInputAdmissionResult
  */
 export async function enqueueWorkflowSessionInput(params: Readonly<{
   credentials: StoredCredentials;
+  reviewVerification?: ReviewVerificationScopeV1;
   sessionId: string;
   workflow: SessionInputWorkflowV2;
   /** Accepted Workflow depth supplied by the host, not portable authored input. */
@@ -317,6 +333,7 @@ export async function enqueueWorkflowSessionInput(params: Readonly<{
     {
       replyIntent: { mode: 'wait' },
       ...(params.discussionAddressing ? { discussionAddressing: params.discussionAddressing } : {}),
+      ...(params.reviewVerification ? { reviewVerification: params.reviewVerification } : {}),
       ...(requestedPermissionCeiling ? { requestedPermissionCeiling } : {}),
       ...(params.sourceAuthority ? { sourceAuthority: params.sourceAuthority } : {}),
       ...(params.actionRequestAttributionV1 ? { actionRequestAttributionV1: params.actionRequestAttributionV1 } : {}),
@@ -379,8 +396,11 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
   timeoutAfterInputMs?: number;
   /** Physical cancellation custody is independent of original reply publication. */
   observeReply?: boolean;
+  /** Same-invocation Session target already authorized by the caller. */
+  resolvedSessionTarget?: ResolvedSessionTransportTarget;
   beforeInputObservation?: () => Promise<void>;
   onInputMaterialized?: (acceptedAtMs: number) => Promise<void>;
+  onObservedWorkflowTurn?: (turnId: string) => void;
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
   signal?: AbortSignal;
 }>): Promise<WaitForSessionInputReplyResult> {
@@ -396,8 +416,10 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     localId: params.localId,
     observeReply: params.observeReply !== false,
     observation,
+    ...(params.resolvedSessionTarget ? { resolvedSessionTarget: params.resolvedSessionTarget } : {}),
     ...(params.beforeInputObservation ? { beforeInputObservation: params.beforeInputObservation } : {}),
     ...(params.onInputMaterialized ? { onInputMaterialized: params.onInputMaterialized } : {}),
+    ...(params.onObservedWorkflowTurn ? { onObservedWorkflowTurn: params.onObservedWorkflowTurn } : {}),
     ...(params.onAttentionRequired ? { onAttentionRequired: params.onAttentionRequired } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   });

@@ -22,18 +22,10 @@ vi.mock('expo-router', async () => ({
     ...(await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/', segments: [], router: { replace: navigation.replace } }).module,
     usePathname: () => navigation.pathname,
 }));
-// Keep the cockpit router live and let the native tab view render its selected route.
-vi.mock('expo-router/build/react-navigation/native/index', async importOriginal => {
-    const navigation = await importOriginal<typeof import('expo-router/build/react-navigation/native/index')>();
-    const boundary = (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock();
-    return { ...navigation, usePreventRemove: boundary.usePreventRemove, NavigationContainer: ({ theme, children, onStateChange }:
-        React.ComponentProps<typeof navigation.NavigationContainer>) => (
-        <navigation.BaseNavigationContainer theme={theme ?? navigation.DefaultTheme} onStateChange={onStateChange}>
-            {children}
-        </navigation.BaseNavigationContainer>
-    ) };
-});
-vi.mock('expo-router/build/react-navigation/bottom-tabs/index', () => ({
+// The cockpit uses standalone React Navigation. Keep its actual router and
+// descriptors, and only supply the platform tab view for the test renderer.
+vi.mock('@react-navigation/native', async () => await vi.importActual('@react-navigation/native'));
+vi.mock('@react-navigation/bottom-tabs', () => ({
     BottomTabView: ({ state, descriptors, navigation, tabBar }: Readonly<{
         state: { index: number; routes: readonly { key: string }[] };
         descriptors: Readonly<Record<string, { render: () => React.ReactNode }>>;
@@ -190,6 +182,11 @@ it.each(['cold', 'compact arrival'] as const)('admits the first Account workspac
     const { CommandPaletteProvider } = await import('../commandPalette/CommandPaletteProvider');
     registerWorkspaceRouteContext(Object.assign(() => import('@/app/(app)/index'), { keys: () => ['./(app)/index.tsx'] }));
     const compact = arrival === 'compact arrival';
+    const previousHref = window.location.href;
+    if (!compact) {
+        navigation.pathname = '/settings/profile';
+        window.history.replaceState(null, '', navigation.pathname);
+    }
     const accountId = compact ? 'first-phone-restore' : 'first-shell-restore';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
     const dimensions = compact ? vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 }) : null;
@@ -285,6 +282,8 @@ it.each(['cold', 'compact arrival'] as const)('admits the first Account workspac
         await screen.unmount();
         await (await restoration).dispose();
         dimensions?.mockRestore();
+        navigation.pathname = '/';
+        window.history.replaceState(null, '', previousHref);
     }
 });
 
@@ -347,6 +346,9 @@ it('admits Home with the exact Account’s retained Session rows while Settings 
 });
 
 it('shows the startup state, then the Home Retry, while the first Account waits on a disconnected Sync, and still admits it after', async () => {
+    const previousHref = window.location.href;
+    navigation.pathname = '/session/recovering-session';
+    window.history.replaceState(null, '', navigation.pathname);
     const accountId = 'first-shell-disconnected';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
     const settingsStarted = createDeferred<void>();
@@ -408,6 +410,8 @@ it('shows the startup state, then the Home Retry, while the first Account waits 
         settings.resolve();
         await screen.unmount();
         await (await restoration).dispose();
+        navigation.pathname = '/';
+        window.history.replaceState(null, '', previousHref);
     }
 });
 
@@ -552,6 +556,8 @@ it.each(['/', '/settings', '/session/held-session'])(
             // Load the Session graph first: on a cold worker its transform alone outlasts the wait for the composer.
             await import('@/components/sessions/shell/SessionDestinationBody');
             await import('@/components/sessions/shell/SessionView');
+        } else if (!isHome) {
+            await Promise.all([import('@/app/(app)/settings/index'), import('@/app/(app)/settings/_layout')]);
         }
         // ExpoRoot supplies the module context in production. Keep the real
         // destination modules, including the Settings layout wrapping its leaf.
@@ -722,6 +728,7 @@ it.each(['/', '/settings', '/session/held-session'])(
                     invokeTestInstanceHandler(screen!.findByTestId(`split-canvas-content-slot-${probe.props.groupId}`), 'onLayout', layoutEvent);
                 });
             }
+            await act(async () => { await vi.dynamicImportSettled(); });
             await vi.waitFor(() => {
                 if (isHome) return;
                 const control = screen?.findByTestId(isSession ? 'session-composer-input' : 'settings-overview-notifications');

@@ -237,6 +237,13 @@ export function isHomeArrivalMotionPending(): boolean {
     return stepMotionPending;
 }
 
+const readHomeArrivalComposerFocus = () => arrival.phase === 'moving' || stepMotionPending;
+
+/** On first presentation, either arrival hands typing to the same Home composer. */
+export function useHomeArrivalComposerFocus(): boolean {
+    return React.useSyncExternalStore(subscribeHomeArrival, readHomeArrivalComposerFocus, readHomeArrivalComposerFocus);
+}
+
 /** Home is ready and nothing is still moving over it. */
 export function isHomeArrivalSettled(): boolean {
     return arrival.phase === 'none' && !stepMotionPending && presentedHomes > 0;

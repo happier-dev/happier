@@ -104,6 +104,19 @@ describe('preparedReviewTitleV1', () => {
     ).toBe('billing');
   });
 
+  it.each<[string, ScmComparisonSource, string]>([
+    ['a commit at HEAD by its resolved short id', { kind: 'commit', commit: 'HEAD' }, '4f2a91c'],
+    ['a commit relative to HEAD by its resolved short id', { kind: 'commit', commit: 'HEAD~1' }, '4f2a91c'],
+    ['a commit named by its branch as branch @ short id', { kind: 'commit', commit: 'main' }, 'main @ 4f2a91c'],
+    ['a commit named by an abbreviated id by its short id alone', { kind: 'commit', commit: '4f2a91' }, '4f2a91c'],
+    ['a branch comparison at HEAD by its resolved short id', { kind: 'branch', head: 'HEAD', base: 'main' }, '4f2a91c'],
+    ['a named branch comparison by its name', { kind: 'branch', head: 'review-topic', base: 'main' }, 'review-topic'],
+  ])('names %s from the captured comparison, never the symbolic ref', (_case, source, title) => {
+    const comparison: ScmComparison = { id: 'c'.repeat(64), source, repository: { rootPath: '/repo' },
+      endpoints: { before: oid('1'), after: `4f2a91c${'0'.repeat(33)}` }, inventory: { state: 'complete', files: [], reasons: [] } };
+    expect(preparedReviewTitleV1(start({ cwd: '/repo' }), comparison)).toBe(title);
+  });
+
   it('shortens a head ref that is a full commit id', () => {
     expect(
       preparedReviewTitleV1(

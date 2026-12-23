@@ -76,6 +76,87 @@ it('keeps a qualified title at the title floor before its qualifier ellipsizes',
   }
 });
 
+it('keeps a short Machine identifier whole beside a truncated Settings rail title', async () => {
+    const name = 'NLDW3-5-36-32 Workshop Build Desk With An Extra Long Name';
+    const qualifier = '5060';
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(
+            <View style={{ width: 256 }}>
+                <Item testID="machine" rowRole="catalogRow" density="compact" title={name} titleLines={1}
+                    titleQualifier={qualifier} icon={<View style={{ width: 20, height: 20 }} />}
+                    showChevron={false} onPress={() => {}} />
+            </View>,
+        ));
+        const layout = await measureWebLayout(host, {
+            viewport: { width: 1440, height: 400 }, texts: [name, qualifier], settle: (replay) => act(replay),
+        });
+        const title = layout.textRects(name)[0]!;
+        const identifier = layout.textRects(qualifier)[0]!;
+        expect(title.width).toBeGreaterThanOrEqual(119);
+        expect(title.scrollWidth).toBeGreaterThan(title.width);
+        expect(identifier.scrollWidth).toBeLessThanOrEqual(identifier.width + 1);
+        expect(identifier.left).toBeGreaterThanOrEqual(title.right);
+        expect(identifier.right).toBeLessThanOrEqual(layout.rect('machine').right);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+it.each([
+    { width: 404, stacked: false },
+    { width: 336, stacked: true },
+    { width: 258, stacked: true },
+])('keeps both same-name Machine IDs whole with three readings in a $width px roster', async ({ width, stacked }) => {
+    const { MachineSummaryStrip } = await import('@/components/machines/summary/MachineSummaryStrip');
+    const { MACHINE_SUMMARY_PREVIEW } = await import('@/components/machines/summary/machineSummaryPreview');
+    const { collectionListStyles } = await import('./collection/CollectionList');
+    const name = 'NLDW3-5-36-32 Workshop Build Desk With An Extra Long Name';
+    const identifiers = ['· 68d3', '· a249'];
+    const metrics = ['cpu', 'memory', 'disk'] as const;
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(
+            <View style={{ width }}>
+                {identifiers.map((id, index) => (
+                    <Item key={id} testID={`machine-${index}`} rowRole="item" density="compact"
+                        title={name} titleQualifier={id} titleQualifierWhole titleLines={1} subtitle="No work"
+                        icon={<View style={{ width: 20, height: 20 }} />}
+                        titleMeta={<MachineSummaryStrip testID={`summary-${index}`} availability={MACHINE_SUMMARY_PREVIEW.calm}
+                            style="bars" metrics={metrics} layout="columns" />}
+                        showChevron={false} pressableStyle={collectionListStyles.row} onPress={() => {}} />
+                ))}
+            </View>,
+        ));
+        const layout = await measureWebLayout(host, {
+            viewport: { width: 1440, height: 900 }, texts: [name, ...identifiers], settle: (replay) => act(replay),
+        });
+        for (const [index, id] of identifiers.entries()) {
+            const title = layout.textRects(name)[index]!;
+            const identifier = layout.textRects(id)[0]!;
+            const readings = layout.rect(`summary-${index}`);
+            expect(title.scrollWidth).toBeGreaterThan(title.width);
+            expect(identifier.scrollWidth).toBeLessThanOrEqual(identifier.width + 1);
+            expect(identifier.right - title.left).toBeGreaterThanOrEqual(119);
+            if (stacked) {
+                expect(readings.top).toBeGreaterThanOrEqual(identifier.bottom - 1);
+            } else {
+                expect(identifier.right).toBeLessThanOrEqual(readings.left);
+                expect(readings.top).toBeLessThan(identifier.bottom);
+            }
+            expect(readings.right).toBeLessThanOrEqual(layout.rect(`machine-${index}`).right);
+        }
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
 // LABPARITY-ACCEPT-D-1118: a folded Project read "SWEEP-A1 D…" beside its quiet end fact. A passive end (facts that
 // only draw) gives way first: the name keeps the title floor, then the fact ellipsizes (UI refinements 14:58Z).
 it('keeps a title at the title floor before a quiet end fact ellipsizes', async () => {

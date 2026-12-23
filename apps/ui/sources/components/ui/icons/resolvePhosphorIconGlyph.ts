@@ -30,6 +30,8 @@ export function preloadPhosphorIconRegistry(): Promise<PhosphorIconRegistry> {
 }
 
 const readRegistry = () => registry;
+const readDisabledRegistry = () => undefined;
+const noopSubscribe = () => () => {};
 const subscribe = (listener: () => void) => {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
@@ -37,7 +39,8 @@ const subscribe = (listener: () => void) => {
 
 /** Icon and CSS-mask consumers share one demand, readiness and retry owner for Phosphor fallback. */
 export function usePhosphorIconRegistry(enabled: boolean): PhosphorIconRegistry | undefined {
-    const loaded = React.useSyncExternalStore(subscribe, readRegistry, readRegistry);
+    const read = enabled ? readRegistry : readDisabledRegistry;
+    const loaded = React.useSyncExternalStore(enabled ? subscribe : noopSubscribe, read, read);
     React.useEffect(() => {
         if (enabled && !loaded) void preloadPhosphorIconRegistry().catch(() => { /* The loader reports the failure. */ });
     }, [enabled, loaded]);

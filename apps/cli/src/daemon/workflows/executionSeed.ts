@@ -6,7 +6,7 @@ import type { WorkflowInvocationPathV1, WorkflowRunInvocationIndexV1 } from '@ha
 import { readWorkflowValuePathV1, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
-  resolveWorkflowInvocationStructureV1,
+  resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1,
   type WorkflowAuthoredOccurrencePositionV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowEngineSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
@@ -106,20 +106,9 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
   const { executionSeed: seed, runId, store } = params;
   const keyOf = (path: Address, attempt = 0) => params.invocationKey({ ...path, runId, attempt });
   const targetOccurrences = createWorkflowAuthoredOccurrenceLocatorV1(params.definition, params.frozenChildren);
-  const target = targetOccurrences(seed.fromOccurrencePath);
+  const target = resolveWorkflowExecutionSeedTargetV1(targetOccurrences, seed.fromOccurrencePath, seed.kind);
   const invalidCut = (): never => { throw new WorkflowExecutionSeedError('workflow_seed_cut_invalid'); };
-  if (!target || seed.kind === 'test_step' && ['parallel', 'loop', 'if', 'group'].includes(target.block.kind)) return invalidCut();
-  // Failure handlers require a destination failure. A source result cannot
-  // create a failed destination parent or authorize re-running its effects.
-  for (let occurrence = target, path = seed.fromOccurrencePath; ;) {
-    if (occurrence.definition.onRunFailure?.some(block => block.id === occurrence.block.id)) return invalidCut();
-    const parent = targetOccurrences(occurrence.parent);
-    if (!parent) break;
-    if (path.scope.length === occurrence.parent.scope.length && 'onFailure' in parent.block
-      && parent.block.onFailure?.steps?.some(block => block.id === occurrence.block.id)) return invalidCut();
-    path = occurrence.parent;
-    occurrence = parent;
-  }
+  if (!target) return invalidCut();
   const completedBranches = new Set<string>();
   for (const fact of seed.source?.facts ?? []) {
     if (fact.index.lifecycle === 'completed' && fact.progress.frame?.source.kind === 'branch') {

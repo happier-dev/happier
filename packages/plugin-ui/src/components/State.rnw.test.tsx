@@ -1,7 +1,7 @@
 import type { SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ReactNode } from 'react';
-import { act } from 'react';
+import { act, useEffect, useState } from 'react';
 import { describe, expect, it } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
@@ -15,7 +15,7 @@ import { defineHappierScene, defineHappierSceneProp, type HappierSceneRenderRequ
 import { PluginUiProvider, PluginUiProviderInternal } from './PluginUiProvider.js';
 import { Button, EmptyState, ErrorState, FreshnessLine, LoadingState, Spinner, State, Status, SurfaceState } from './index.js';
 import { SceneArt } from './State.js';
-import { PluginUiSurfaceNoticeContext } from '../presentationHost/surfaceNotice.js';
+import { PluginUiSurfaceNoticeContext, SurfaceStateContentContext, type SurfaceStateContentReport } from '../presentationHost/surfaceNotice.js';
 
 /**
  * EU-7b, family `Spinner` / `LoadingState` / `EmptyState` / `ErrorState` /
@@ -527,6 +527,36 @@ function mountInHost(children: ReactNode, host: Partial<PluginUiPresentationHost
 }
 
 describe('plugin states take the container they are mounted in (lab 5 host primitives)', () => {
+  it('reserves the widget body for a centered spinner and releases it for loaded content with an inline read', async () => {
+    const reports = new Map<symbol, SurfaceStateContentReport>();
+    const report = (key: symbol, state: SurfaceStateContentReport | null) => {
+      if (state === null) reports.delete(key);
+      else reports.set(key, state);
+    };
+    const read = Promise.withResolvers<void>();
+    function Widget() {
+      const [loaded, setLoaded] = useState(false);
+      useEffect(() => { void read.promise.then(() => setLoaded(true)); }, []);
+      return loaded ? <>
+        <Status label="Requests per second" />
+        <LoadingState layout="line" rows={1} testID="supplemental-read" title="Reading the latest sample" />
+      </> : <LoadingState title="Reading metrics" />;
+    }
+
+    const mount = mountInHost(
+      <SurfaceStateContentContext.Provider value={report}><Widget /></SurfaceStateContentContext.Provider>,
+      { stateActions: 'quiet', stateSize: 'pane' },
+    );
+    try {
+      expect(mount.container.querySelector('[role="progressbar"]')?.getAttribute('aria-label')).toBe('Reading metrics');
+      expect([...reports.values()].some(state => state.loading)).toBe(true);
+      await act(async () => { read.resolve(); });
+      expect(mount.container.textContent).toContain('Requests per second');
+      expect(mount.container.querySelector('[data-testid="supplemental-read"]')).not.toBeNull();
+      expect(reports.size).toBe(0);
+    } finally { mount.unmount(); }
+  });
+
   it('offers standalone scene art through the same host scene renderer', () => {
     expect(typeof SceneArt).toBe('function');
     const requests: HappierSceneRenderRequest[] = [];
@@ -797,6 +827,33 @@ describe('a host sentence about a part that cannot run now', () => {
     expect(retried).toBe(1);
     mount.unmount();
     expect(claims).toHaveLength(0);
+  });
+
+  it('lets a page that names the cause itself keep its words, claiming the host sentence and its way forward', () => {
+    let claims = 0;
+    let opened = 0;
+    const notice = {
+      sentence: 'Offline · nothing cached yet',
+      action: { label: 'Retry', onPress: () => { opened += 1; } },
+      claim: () => { claims += 1; return () => { claims -= 1; }; },
+    };
+    const mount = mountSurface(
+      <PluginUiSurfaceNoticeContext.Provider value={notice}>
+        <SurfaceState kind="unavailable" size="page" namesHostCause title="Studio Mac is offline"
+          description="billing_dev opens here again when it is back." action={{ label: 'Try again', onPress: () => undefined }} />
+      </PluginUiSurfaceNoticeContext.Provider>,
+    );
+    const text = mount.container.textContent ?? '';
+    expect(text).toContain('Studio Mac is offline');
+    expect(text).toContain('billing_dev opens here again when it is back.');
+    expect(text).not.toContain('nothing cached');
+    expect(claims).toBe(1);
+    const buttons = Array.from(mount.container.querySelectorAll<HTMLElement>('[role="button"]'));
+    expect(buttons.map(button => button.textContent)).toEqual(['Retry']);
+    act(() => { buttons[0]!.click(); });
+    expect(opened).toBe(1);
+    mount.unmount();
+    expect(claims).toBe(0);
   });
 
   it('draws the host\'s way forward in place of the failure state\'s own retry when retrying cannot help', () => {

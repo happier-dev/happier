@@ -102,6 +102,40 @@ test('reload observes managed CLI on the daemon host without substituting the co
   assert.equal((await readInfo(observation)).runtime.daemonEntry, null);
 });
 
+test('stack info preserves the placed daemon sign-in publication until the worker starts', async t => {
+  const fixture = await createRuntimeSnapshotFixture(t, { stackName: 'placed-daemon-first-login' });
+  withPatchedProcessEnv(t, { HAPPIER_STACK_STORAGE_DIR: fixture.storageDir });
+  await writeFile(join(fixture.stackDir, 'dev-targets.json'), JSON.stringify({ version: 3,
+    targets: [{ name: 'worker', platform: 'posix', ssh: 'daemon-worker', repoDir: process.cwd(),
+      cliHomeDir: join(fixture.root, 'worker-cli') }] }));
+  const statePath = join(fixture.stackDir, 'stack.runtime.json');
+  const target = { runtimeMode: 'source-snapshot', services: { daemon: true },
+    status: 'starting', phase: 'preparing', serviceStatus: { daemon: 'sign-in-required' } };
+  const publication = { version: 1, stackName: fixture.stackName, ownerPid: process.pid,
+    sourceRuntimeIdentities: {}, placement: { server: 'external', daemon: 'worker' },
+    remoteTargets: { worker: target } };
+  await writeFile(statePath, JSON.stringify(publication));
+  // The live probe observes a missing daemon process during the worker's auth wait.
+  const readInfo = daemon => readStackInfoSnapshot({ rootDir: process.cwd(), stackName: fixture.stackName,
+    synchronizeDaemonState: false,
+    runRemoteProcessImpl: async () => ({ code: 0, out: JSON.stringify({ serviceStatus: { daemon } }) }) });
+
+  const signedOut = await readInfo('stopped');
+  assert.equal(signedOut.runtime.remoteTargets.worker.serviceStatus.daemon, 'sign-in-required');
+  assert.equal(signedOut.runtime.components.daemon.status, 'sign-in-required');
+  assert.equal(signedOut.runtime.components.daemon.running, false);
+  const stoppedByOwner = await readInfo('stopped-by-owner');
+  assert.equal(stoppedByOwner.runtime.remoteTargets.worker.serviceStatus.daemon, 'stopped-by-owner');
+
+  target.status = 'running';
+  target.phase = null;
+  target.serviceStatus.daemon = 'running';
+  await writeFile(statePath, JSON.stringify(publication));
+  const signedIn = await readInfo('running');
+  assert.equal(signedIn.runtime.remoteTargets.worker.serviceStatus.daemon, 'running');
+  assert.equal(signedIn.runtime.components.daemon.running, true);
+});
+
 test('stack info reports remembered port changes without claiming a stopped controller URL is live', async t => {
   const fixture = await createRuntimeSnapshotFixture(t, { stackName: 'stable-port-info' });
   withPatchedProcessEnv(t, { HAPPIER_STACK_STORAGE_DIR: fixture.storageDir });

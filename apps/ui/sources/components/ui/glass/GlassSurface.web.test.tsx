@@ -353,6 +353,9 @@ describe('web glass material', () => {
         const style = flattenTestStyle(frosted[0]!.props.style) as Record<string, unknown>;
         expect(String(style.clipPath)).toBe('inset(0px 0px 0px 0px round 13px 13px 13px 13px)');
         expect([style.left ?? 0, style.top ?? 0, style.right ?? 0, style.bottom ?? 0]).toEqual([0, 0, 0, 0]);
+        // Chromium can drop a clip's rounding from the backdrop it frosts (QA-0104: the Home composer drew square
+        // corners at 1440); the layer's own radius bounds that backdrop, so the frost keeps the surface's corners.
+        expect([style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius]).toEqual([13, 13, 13, 13]);
     });
     // Owner 2026-11-26 (desktop app): small in-page controls beside a dark button took that button's colour at their
     // edges, because their frost sampled it. In-flow Elements are the content layer (Apple HIG: glass belongs to the

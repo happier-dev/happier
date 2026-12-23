@@ -6,7 +6,9 @@ import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '
 import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, AccountSignInsRevokeOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -99,12 +101,20 @@ const network = {
     deletes: [] as string[],
     requests: [] as string[],
     beforeDelete: null as ((url: URL) => Promise<void>) | null,
+    signOuts: [] as string[],
+    beforeSignOut: null as (() => Promise<void>) | null,
     beforeAccountMode: null as (() => Promise<void>) | null,
     refreshBootstrap: null as ((headers: Headers) => Response) | null,
     accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
 };
 
-function installHomesNetwork(options: Readonly<{ confirmSignOut?: boolean }> = {}) {
+function installHomesNetwork(options: Readonly<{
+    confirmSignOut?: boolean;
+    /** The identity the machine at these addresses states about itself. */
+    readIdentity?: () => string;
+    migrateAccountEncryptionMode?: (init?: RequestInit) => Response;
+    readAuthoringMemory?: () => Promise<Response>;
+}> = {}) {
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
         network.requests.push(url.href);
@@ -116,6 +126,8 @@ function installHomesNetwork(options: Readonly<{ confirmSignOut?: boolean }> = {
         }
         if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
         if (options.confirmSignOut && method === 'POST' && url.pathname === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) {
+            network.signOuts.push(url.origin);
+            await network.beforeSignOut?.();
             return Response.json(AccountSignInsRevokeOutputSchema.parse({ status: 'signed_out' }));
         }
         if (url.pathname === '/v1/auth/refresh/bootstrap' && network.refreshBootstrap) {
@@ -124,17 +136,23 @@ function installHomesNetwork(options: Readonly<{ confirmSignOut?: boolean }> = {
         if (url.pathname === '/v1/account/encryption') {
             return Response.json({ mode: network.accountCurrentness.mode, updatedAt: 1 });
         }
+        if (method === 'POST' && url.pathname === '/v1/account/encryption/migrate' && options.migrateAccountEncryptionMode) {
+            return options.migrateAccountEncryptionMode(init);
+        }
         if (url.pathname === '/v1/account/encryption/currentness') {
+            const currentness = network.accountCurrentness;
             await network.beforeAccountMode?.();
-            return Response.json(network.accountCurrentness);
+            return Response.json(currentness);
         }
         if (url.pathname === '/v1/machines') return Response.json([]);
         if (url.pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
-        if (url.pathname === AUTHORING_MEMORY_ROUTE_V1) return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));
+        if (url.pathname === AUTHORING_MEMORY_ROUTE_V1) {
+            return options.readAuthoringMemory?.() ?? Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));
+        }
         if (url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(createPlainProjectAccountRowListFixture());
         if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: {
             encryption: { plaintextStorage: { enabled: true } }, e2ee: { keylessAccounts: { enabled: true } },
-        } }));
+        }, ...(options.readIdentity ? { capabilities: { serverIdentity: { serverIdentityId: options.readIdentity() } } } : {}) }));
         return new Response('{}', { status: 404 });
     });
 }
@@ -194,6 +212,10 @@ function pushTokenDeleteUrls(home: Readonly<{ serverUrl: string }>, tokens: read
     return tokens.map(token => `${home.serverUrl}/v1/push-tokens/${encodeURIComponent(token)}`);
 }
 
+function countCurrentnessReads(home: Readonly<{ serverUrl: string }>): number {
+    return network.requests.filter(url => url === `${home.serverUrl}/v1/account/encryption/currentness`).length;
+}
+
 async function mountAuth(initialCredentials: AuthCredentials | null) {
     return await renderScreen(<AuthProvider initialCredentials={initialCredentials}><></></AuthProvider>);
 }
@@ -204,6 +226,8 @@ describe('AuthContext.login', () => {
         network.deletes = [];
         network.requests = [];
         network.beforeDelete = null;
+        network.signOuts = [];
+        network.beforeSignOut = null;
         network.beforeAccountMode = null;
         network.refreshBootstrap = null;
         network.accountCurrentness = createPlainAccountEncryptionCurrentnessFixture();
@@ -507,6 +531,127 @@ describe('AuthContext.login', () => {
         }
     });
 
+    it('shares the sign-in Settings and Project rows read, then takes fresh storage authority after a mode change', async () => {
+        const { currentness: home } = await prepareHomes('currentness');
+        await focusHome(home);
+        const accountId = 'bootstrap-currentness';
+        const credentials = { token: buildTokenWithSub(accountId) };
+        const plain = createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 0 });
+        // The mode change installs Account encryption material. This sign-in only has a bearer.
+        const encrypted = {
+            ...createAccountEncryptionCurrentnessFixtureForCredentials({ ...credentials, secret: LEGACY_SECRET }),
+            version: 2, updatedAt: 2, settingsVersion: 1,
+        };
+        const bootstrapStarted = createDeferred<void>();
+        const releaseBootstrap = createDeferred<void>();
+        network.accountCurrentness = plain;
+        network.beforeAccountMode = async () => {
+            if (network.accountCurrentness !== plain) return;
+            bootstrapStarted.resolve();
+            await releaseBootstrap.promise;
+        };
+        const { AccountEncryptionMigrateRequestSchema, migrateAccountEncryptionMode } = await import('@/sync/api/account/apiAccountEncryptionMigrate');
+        const empty = { action: 'assert_empty' } as const;
+        const migration = AccountEncryptionMigrateRequestSchema.parse({
+            toMode: 'e2ee', expectedAccountVersion: plain.version, expectedSettingsVersion: 0,
+            expectedSigningKeyFingerprint: null, expectedContentKeyFingerprint: null,
+            settingsContent: { t: 'encrypted', c: 'fixture-ciphertext' },
+            keyProof: { v: 1, publicKey: 'fixture-key', signature: 'fixture-signature',
+                contentPublicKey: 'fixture-content-key', contentPublicKeySig: 'fixture-content-signature' },
+            connectedServices: empty, automations: empty, machines: empty, todos: empty,
+            artifacts: empty, sessions: empty, reviewComments: empty, sessionOrganization: empty, pets: empty,
+        });
+        installHomesNetwork({ migrateAccountEncryptionMode: init => {
+            expect(JSON.parse(String(init?.body))).toEqual(migration);
+            network.accountCurrentness = encrypted;
+            return Response.json({ success: true, mode: 'e2ee', accountVersion: 2, settingsVersion: 1 });
+        } });
+        const screen = await mountAuth(null);
+        let projectRefresh: ReturnType<typeof sync.refreshProjectAccountRows> | undefined;
+        try {
+            await act(async () => {
+                await expect(getCurrentAuth()!.loginWithCredentials(credentials)).resolves.toEqual({ kind: 'completed' });
+                await bootstrapStarted.promise;
+            });
+            // Exercise the applied Home's real Project reader while Sync still
+            // awaits the Settings observation. Each uses the incumbent Account.
+            await act(async () => { projectRefresh = sync.refreshProjectAccountRows(); });
+            expect.soft(countCurrentnessReads(home)).toBe(1);
+
+            const { fetchAccountEncryptionIdentity } = await import('@/sync/api/account/apiAccountEncryptionMode');
+            const { createUiProjectAccountRowsCodec } = await import('@/sync/api/account/apiProjectAccountRows');
+            const { createServerFetchForActiveServer } = await import('@/sync/http/client');
+            const { apiSocket } = await import('@/sync/api/session/apiSocket');
+            const { serverUrl: endpoint, serverId, generation } = profiles.getActiveServerSnapshot();
+            const readTransport = apiSocket.createReadTransportForActiveServer({ endpoint, serverId, generation });
+            expect(readTransport).toBeDefined();
+            const request = createServerFetchForActiveServer({ serverId, generation }, { credentials });
+            await expect(migrateAccountEncryptionMode(credentials, migration, { target: home, retry: 'none' }))
+                .resolves.toMatchObject({ mode: 'e2ee' });
+            const beforeFreshAuthority = countCurrentnessReads(home);
+            const codec = createUiProjectAccountRowsCodec(credentials, {
+                request, readTransport, serverId: home.serverId, assertCurrent: () => {},
+            });
+            // The committed E2EE mode cannot produce a write cipher for this
+            // keyless device, even though its earlier Plain read is still held.
+            await expect(codec.resolveWriteCipher()).rejects.toMatchObject({ reason: 'encryption-material-unavailable' });
+            expect(countCurrentnessReads(home) - beforeFreshAuthority).toBe(1);
+
+            const beforeNewIdentity = countCurrentnessReads(home);
+            await expect(fetchAccountEncryptionIdentity(credentials, { request, readTransport, usage: 'identity' }))
+                .resolves.toMatchObject({ mode: 'e2ee' });
+            expect(countCurrentnessReads(home) - beforeNewIdentity).toBe(1);
+
+            releaseBootstrap.resolve();
+            await expect(projectRefresh).resolves.toEqual({ status: 'ready' });
+        } finally {
+            releaseBootstrap.resolve();
+            await projectRefresh?.catch(() => undefined);
+            await screen.unmount();
+        }
+    });
+
+    it('serves the boot currentness read to Project rows and recent paths used by New Session', async () => {
+        // Home only launches Project rows on reader demand. The mounted paths
+        // reader asks for Authoring Memory independently of that demand.
+        stubBrowserEventWindowForTests('http://localhost/');
+        const { ['authoring-currentness']: home } = await prepareHomes('authoring-currentness');
+        await focusHome(home);
+        network.accountCurrentness = createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 0 });
+        const memoryListStarted = createDeferred<void>();
+        const releaseMemoryList = createDeferred<void>();
+        const recentPaths = [{ machineId: 'machine-for-new-session', path: '/recent-repo' }];
+        installHomesNetwork({ readAuthoringMemory: async () => {
+            memoryListStarted.resolve();
+            await releaseMemoryList.promise;
+            return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [{
+                key: 'recentMachinePaths', revision: 1, content: { t: 'plain', v: recentPaths },
+            }] }));
+        } });
+        const { useAuthoringMemoryField } = await import('@/sync/domains/state/storage');
+        let visiblePaths: ReturnType<typeof useAuthoringMemoryField<'recentMachinePaths'>> = [];
+        function RecentPathsReader() {
+            visiblePaths = useAuthoringMemoryField('recentMachinePaths');
+            return null;
+        }
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><RecentPathsReader /></AuthProvider>);
+        try {
+            await act(async () => {
+                await expect(getCurrentAuth()!.loginWithCredentials({ token: buildTokenWithSub('authoring-currentness') }))
+                    .resolves.toEqual({ kind: 'completed' });
+            });
+            await memoryListStarted.promise;
+            // The Account read that opened this sign-in still serves both readers while the first socket connects.
+            await act(async () => { await expect(sync.refreshProjectAccountRows()).resolves.toEqual({ status: 'ready' }); });
+            await act(async () => { releaseMemoryList.resolve(); });
+            await vi.waitFor(() => expect(visiblePaths).toEqual(recentPaths));
+            expect(countCurrentnessReads(home)).toBe(1);
+        } finally {
+            releaseMemoryList.resolve();
+            await screen.unmount();
+        }
+    });
+
     it('stores an exact-target Home credential without replacing the newly focused Home auth projection', async () => {
         const { a: homeA, b: homeB } = await prepareHomes('a', 'b');
         const homeACredentials = { token: buildTokenWithSub('home-a') };
@@ -532,28 +677,28 @@ describe('AuthContext.login', () => {
         }
     });
 
-    it('does not publish exact-target credentials after focus changes while suppression clears', async () => {
+    it('does not publish exact-target credentials after focus changes before they are applied', async () => {
         const { a: homeA, b: homeB } = await prepareHomes('a', 'b');
         const homeACredentials = { token: buildTokenWithSub('home-a') };
         await focusHome(homeA);
         const screen = await mountAuth(null);
         const writeStarted = createDeferred<void>();
         const releaseWrite = createDeferred<void>();
-        const writeSecureStore = SecureStore.setItemAsync;
+        const deleteSecureStore = SecureStore.deleteItemAsync;
         let held = false;
-        // Hold the suppression clear at the native store: focus moves to Home B during that await.
-        vi.spyOn(SecureStore, 'setItemAsync').mockImplementation(async (key, value) => {
-            if (!held && key.includes('auth_auto_redirect_suppressed_until')) {
+        // Hold the sign-in after its save, where it clears Home A's sign-out intent: focus moves to Home B during that await.
+        vi.spyOn(SecureStore, 'deleteItemAsync').mockImplementation(async key => {
+            if (!held && key.includes('home_deliberate_sign_out')) {
                 held = true;
                 writeStarted.resolve();
                 await releaseWrite.promise;
             }
-            return await writeSecureStore(key, value);
+            return await deleteSecureStore(key);
         });
         let login: Promise<unknown> | undefined;
         try {
             await act(async () => {
-                login = getCurrentAuth()!.loginWithCredentials(homeACredentials, { target: homeA });
+                login = getCurrentAuth()!.loginWithCredentials(homeACredentials, { target: homeA, signInMethodId: 'email_password' });
                 void login.catch(() => undefined);
                 await writeStarted.promise;
                 await focusHome(homeB);
@@ -634,6 +779,89 @@ describe('AuthContext.login', () => {
         }
     });
 
+    it.each(['browser', 'desktop'] as const)('asks before a sign-in removes the key saved on this device, and shows it only to the same Account (%s)', async host => {
+        if (host === 'desktop') installDesktopBoundary(createDesktopSecureStorageBoundary().invoke);
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const { home } = await prepareHomes('home');
+        await focusHome(home);
+        const saved = { token: buildTokenWithSub('server-test'), secret: LEGACY_SECRET };
+        const paired = { token: saved.token, encryption: {
+            publicKey: encodeBase64(contentKeyPair.publicKey), machineKey: encodeBase64(contentKeyPair.secretKey) } };
+        const other = { token: buildTokenWithSub('another-account') };
+        await storeCredentials(home, saved);
+        const steps: string[] = [];
+        const messages: string[] = [];
+        let answer = false;
+        const show = vi.spyOn(Modal, 'show').mockImplementation(config => {
+            const { secret, onDefer } = config.props as { secret: string; onDefer: () => void };
+            steps.push(`offered ${secret}`);
+            onDefer();
+            return 'key-copy';
+        });
+        const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(async (title, message) => {
+            steps.push(title);
+            messages.push(message ?? '');
+            return title === t('settingsAccount.showRecoveryKey') || answer;
+        });
+        const screen = await mountAuth(null);
+        const signIn = async (credentials: AuthCredentials) => {
+            steps.length = 0;
+            let result: unknown;
+            await act(async () => { result = await getCurrentAuth()!.loginWithCredentials(credentials, { target: home }); });
+            return result;
+        };
+        const question = t('settingsAccount.accountKeyReplacement.title');
+        try {
+            // The same Account with nothing to lose: its key simply stays.
+            await expect(signIn({ token: saved.token })).resolves.toEqual({ kind: 'completed' });
+            expect(steps).toEqual([]);
+            await expect(readCredentials(home)).resolves.toMatchObject(saved);
+
+            // Whoever signs in to another Account may not own this key: nothing offers to show it.
+            await expect(signIn(other)).resolves.toEqual({ kind: 'kept' });
+            expect(steps).toEqual([question]);
+            expect(messages.at(-1)).toContain(t('settingsAccount.accountKeyReplacement.saveLater'));
+            await expect(readCredentials(home)).resolves.toMatchObject(saved);
+
+            // The same Account's paired-device key can't stand in for its recovery key.
+            await expect(signIn(paired)).resolves.toEqual({ kind: 'kept' });
+            expect(steps).toEqual([t('settingsAccount.showRecoveryKey'), `offered ${LEGACY_SECRET}`, question]);
+            expect(messages.at(-1)).not.toContain(t('settingsAccount.accountKeyReplacement.saveLater'));
+            await expect(readCredentials(home)).resolves.toMatchObject(saved);
+
+            answer = true;
+            await expect(signIn(other)).resolves.toEqual({ kind: 'completed' });
+            expect(steps).toEqual([question]);
+            await expect(readCredentials(home)).resolves.toEqual(other);
+        } finally {
+            show.mockRestore();
+            confirm.mockRestore();
+            await screen.unmount();
+        }
+    });
+
+    it('closes an open dialog when the Account signs out, and leaves one open while signing in', async () => {
+        const { Modal } = await import('@/modal/ModalManager');
+        const { home } = await prepareHomes('home');
+        await focusHome(home);
+        const dialogs = new Set<string>();
+        const release = Modal.registerProvider({ isRoot: true, showModal: () => { dialogs.add('open'); return 'open'; },
+            hideModal: id => { dialogs.delete(id); }, hideAllModals: () => { dialogs.clear(); }, updateCustomModalProps: () => {} });
+        const screen = await mountAuth(null);
+        try {
+            Modal.show({ component: () => null });
+            await act(async () => { await getCurrentAuth()!.loginWithCredentials({ token: buildTokenWithSub('server-test') }); });
+            expect(dialogs.size).toBe(1);
+            await act(async () => { await getCurrentAuth()!.logout({ localOnly: true }); });
+            expect(getCurrentAuth()?.isAuthenticated).toBe(false);
+            expect(dialogs.size).toBe(0);
+        } finally {
+            release();
+            await screen.unmount();
+        }
+    });
+
     it('remembers how this device last signed in, keeps it across logout, and leaves it for credential replacements', async () => {
         const { clearPersistence } = await import('@/sync/domains/state/persistence');
         await clearPersistence();
@@ -699,7 +927,7 @@ describe('AuthContext.login', () => {
         const token = buildTokenWithSub('server-test');
         await storeCredentials(home, { token });
         await connection.switchConnectionToActiveServer();
-        await markFirstKeyCustody(home, 'account-test');
+        await markFirstKeyCustody(home, 'server-test');
         await expect(TokenStorage.readPendingExternalAuthState()).resolves.toMatchObject({
             serverMismatch: false,
             value: { accountEncryptionFirstKey: { migrationSubmissionAttempted: true } },
@@ -759,6 +987,7 @@ describe('AuthContext.login', () => {
     });
 
     it('awaits an authorized asynchronous pre-mutation callback immediately before deleting local credentials', async () => {
+        installHomesNetwork({ confirmSignOut: true });
         const { home } = await prepareHomes('home');
         await focusHome(home);
         const token = buildTokenWithSub('server-test');
@@ -791,14 +1020,15 @@ describe('AuthContext.login', () => {
         }
     });
 
-    it('removes focused Home credentials and updates local auth before push cleanup settles', async () => {
+    it('removes focused Home credentials and updates local auth before the Home ends its sign-in', async () => {
+        installHomesNetwork({ confirmSignOut: true });
         const { home } = await prepareHomes('home');
         await focusHome(home);
         const homeCredentials = { token: buildTokenWithSub('home-a') };
         await storeCredentials(home, homeCredentials);
         saveExpoPushTokenGeneration({ current: 'ExponentPushToken[current]', cleanupPending: null });
         const cleanup = createDeferred<void>();
-        network.beforeDelete = async () => await cleanup.promise;
+        network.beforeSignOut = async () => await cleanup.promise;
         const screen = await mountAuth(homeCredentials);
         let logoutPromise: Promise<unknown> | undefined;
         let logoutSettled = false;
@@ -808,15 +1038,68 @@ describe('AuthContext.login', () => {
                     logoutSettled = true;
                     return result;
                 });
-                await vi.waitFor(() => expect(pushTokenDeletes(home)).not.toEqual([]));
+                await vi.waitFor(() => expect(network.signOuts).toEqual([home.serverUrl]));
             });
 
             await expect(readCredentials(home)).resolves.toBeNull();
             await vi.waitFor(() => expect(getCurrentAuth()).toMatchObject({ isAuthenticated: false, credentials: null }));
-            await vi.waitFor(() => expect(logoutSettled).toBe(true));
+            expect(logoutSettled, 'its result still waits for the Home').toBe(false);
+            cleanup.resolve();
+            await act(async () => { await expect(logoutPromise).resolves.toEqual({ kind: 'completed' }); });
         } finally {
             cleanup.resolve();
             await act(async () => { await logoutPromise; });
+            await screen.unmount();
+        }
+    });
+
+    it('signs a phone out while its Home is down', async () => {
+        const { home } = await prepareHomes('home');
+        await focusHome(home);
+        const homeCredentials = { token: buildTokenWithSub('home-a') };
+        await storeCredentials(home, homeCredentials);
+        saveExpoPushTokenGeneration({ current: 'ExponentPushToken[current]', cleanupPending: null });
+        const screen = await mountAuth(homeCredentials);
+        setRuntimeFetch(async () => { throw new TypeError('Network request failed'); });
+        let logout: Promise<unknown> | undefined;
+        try {
+            await act(async () => { logout = getCurrentAuth()!.logout(); void logout.catch(() => undefined); });
+            await vi.waitFor(async () => { await expect(readCredentials(home)).resolves.toBeNull(); });
+            await vi.waitFor(() => expect(getCurrentAuth()).toMatchObject({ isAuthenticated: false, credentials: null }));
+            await act(async () => { await expect(logout).resolves.toEqual({ kind: 'completed', homeSignOut: 'unconfirmed' }); });
+            // Nothing waits for the Home: a late withdrawal could take the registration of the next sign-in.
+            installHomesNetwork();
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 500)); });
+            expect(pushTokenDeletes(home)).toEqual([]);
+        } finally {
+            installHomesNetwork();
+            await screen.unmount();
+        }
+    });
+
+    it.each(['the Home', 'another machine'] as const)('ends the sign-in at a plain-HTTP address only while the Home answers there: %s', async (answers) => {
+        const serverId = `srv_plain_http_${homeSequence++}`;
+        const serverUrl = `http://${serverId.replaceAll('_', '-')}.example.test`;
+        let identity = serverId;
+        installHomesNetwork({ confirmSignOut: true, readIdentity: () => identity });
+        await profiles.adoptHomeProfile({ source: 'url',
+            descriptor: { serverUrl, canonicalServerUrl: serverUrl, homeServerIdentityId: serverId } });
+        const home = { serverId, serverUrl };
+        const homeCredentials = { token: buildTokenWithSub('plain-http') };
+        await storeCredentials(home, homeCredentials);
+        await focusHome(home);
+        await connection.switchConnectionToActiveServer();
+        const screen = await mountAuth(homeCredentials);
+        try {
+            // Another machine has the address by the time the person signs out.
+            if (answers === 'another machine') identity = 'srv_another_machine';
+            await act(async () => {
+                await expect(getCurrentAuth()!.logout()).resolves.toEqual(answers === 'the Home'
+                    ? { kind: 'completed' } : { kind: 'completed', homeSignOut: 'unconfirmed' });
+            });
+            expect(network.signOuts).toEqual(answers === 'the Home' ? [serverUrl] : []);
+            await expect(readCredentials(home)).resolves.toBeNull();
+        } finally {
             await screen.unmount();
         }
     });
@@ -842,6 +1125,7 @@ describe('AuthContext.login', () => {
     });
 
     it('keeps the newly focused Home and Account Service credentials when an earlier Home logout resumes', async () => {
+        // These Homes can't end one sign-in, so the push registration is withdrawn by its token.
         const { a: homeA, b: homeB } = await prepareHomes('a', 'b');
         const homeACredentials = { token: buildTokenWithSub('home-a') };
         const homeBCredentials = { token: buildTokenWithSub('home-b') };
@@ -872,7 +1156,7 @@ describe('AuthContext.login', () => {
 
             await act(async () => {
                 resumeLogout.resolve();
-                await expect(homeALogout).resolves.toEqual({ kind: 'completed' });
+                await expect(homeALogout).resolves.toEqual({ kind: 'completed', homeSignOut: 'unconfirmed' });
             });
 
             expect(getCurrentAuth()).toMatchObject({ isAuthenticated: true, credentials: homeBCredentials });
@@ -927,10 +1211,9 @@ describe('AuthContext.login', () => {
             expect(profiles.listServerProfiles().map(profile => profile.serverUrl)).toEqual(
                 expect.arrayContaining([homeA.serverUrl, homeB.serverUrl]),
             );
-            const tokens = ['ExponentPushToken[current]', 'ExponentPushToken[last]'];
-            await vi.waitFor(() => expect(pushTokenDeletes(homeA, homeB)).toEqual(
-                [...pushTokenDeleteUrls(homeA, tokens), ...pushTokenDeleteUrls(homeB, tokens)].sort(),
-            ));
+            // Each Home deletes the push registrations of the sign-in it ends.
+            expect([...network.signOuts].sort()).toEqual([homeA.serverUrl, homeB.serverUrl].sort());
+            expect(pushTokenDeletes(homeA, homeB)).toEqual([]);
         } finally {
             await screen.unmount();
         }
@@ -967,7 +1250,9 @@ describe('AuthContext.login', () => {
             await expect(readCredentials(homeA)).resolves.toBeNull();
             await expect(readCredentials(homeB)).resolves.toBeNull();
             await vi.waitFor(() => expect(getCurrentAuth()).toMatchObject({ isAuthenticated: false, credentials: null }));
-            await vi.waitFor(() => expect(logoutSettled).toBe(true));
+            expect(logoutSettled, 'its result still waits for the Home').toBe(false);
+            cleanup.resolve();
+            await act(async () => { await expect(logoutPromise).resolves.toEqual({ kind: 'completed', homeSignOut: 'unconfirmed' }); });
         } finally {
             cleanup.resolve();
             await act(async () => { await logoutPromise; });
@@ -1002,6 +1287,7 @@ describe('AuthContext.login', () => {
     });
 
     it('scopes the first-key custody guard to the Homes a logout actually mutates', async () => {
+        installHomesNetwork({ confirmSignOut: true });
         const { a: homeA, b: homeB } = await prepareHomes('a', 'b');
         await focusHome(homeB);
         const homeACredentials = { token: buildTokenWithSub('home-a') };

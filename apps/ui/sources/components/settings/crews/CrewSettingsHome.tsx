@@ -1,0 +1,154 @@
+import * as React from 'react';
+import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
+
+import { CrewMark } from '@/agents/presentation/CrewMark';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { RegistryShelf, type RegistryShelfProjection } from '@/components/capabilities/add/RegistryShelf';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
+import { COLLECTION_LIST_SEARCH_THRESHOLD, CollectionDraftRow, CollectionList, CollectionListGroupLabel, CollectionNavigationRow, CollectionRows } from '@/components/ui/lists/collection/CollectionList';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
+
+import { CrewAddMenu, CrewDescribeAction, useDescribeCrew } from './CrewAddMenu';
+import { useCrewOwnerGroups, type CrewOwnerGroup } from './crewOwnerGroups';
+import { useCrewSettingsCollection } from './useCrewCollection';
+import { crewRoute, crewSettingsHref, NEW_CREW_SEGMENT, newCrewRoute } from './crewCollectionRoutes';
+import type { CrewSummary } from './crewEditorActions';
+import { crewMarkAgentIds } from './crewMarks';
+import { preparePortableCrewDraft } from './preparePortableCrewDraft';
+import { BUNDLED_CREW_STARTERS } from './useCrewBrowse';
+import { useOpenCrewDraft } from './useOpenCrewDraft';
+import { crewRosterNames } from './crewRowPresentation';
+import { CrewCopyMark, crewCopyRosterNames } from './PortableCrewContents';
+import { useBrowseCrews } from './useBrowseCrews';
+
+const projection: RegistryShelfProjection<CrewSummary> = {
+    keyOf: item => item.crewId,
+    title: item => item.name,
+    description: item => item.description ?? null,
+    testID: item => item.crewId,
+};
+
+type Starter = (typeof BUNDLED_CREW_STARTERS)[number];
+const starterProjection: RegistryShelfProjection<Starter> = {
+    keyOf: starter => starter.id,
+    title: starter => starter.copy.crew.name,
+    description: starter => starter.copy.crew.description ?? null,
+    testID: starter => starter.id,
+};
+
+export function CrewSettingsHome() {
+    const router = useRouter();
+    const catalog = useCrewSettingsCollection();
+    const { describe } = useDescribeCrew();
+    const groups = useCrewOwnerGroups(catalog?.items ?? NO_CREWS);
+    const add = () => router.push(crewSettingsHref(newCrewRoute(), catalog?.serverId));
+    const phone = useDeviceType() === 'phone';
+    const [allYours, setAllYours] = React.useState(false);
+    const open = (item: CrewSummary) => router.push(crewSettingsHref(crewRoute(item.crewId), catalog?.serverId));
+    const openDraft = useOpenCrewDraft();
+    const browse = useBrowseCrews();
+    const starterRosters = React.useMemo(() => new Map(BUNDLED_CREW_STARTERS.map(({ id, copy }) => [id, crewCopyRosterNames(copy)])), []);
+    if (!catalog) return null;
+    const { binding } = catalog;
+    // A starter opens as an unsaved crew of your own; nothing is written until Create.
+    const makeOwn = (starter: Starter) => { if (binding) openDraft(preparePortableCrewDraft(starter.copy, binding.scope), binding.scope); };
+    const failure = catalog.failure ? presentActionExecutionFailure(catalog.failure, t('crews.loadFailed')) : null;
+    const empty = !catalog.pending && !failure && catalog.items.length === 0;
+    // The card's own action target (never the relationship preview slot): Start session on a crew you can start.
+    const startControl = (item: CrewSummary) => item.startable
+        ? <RoundButton testID={`settings.crews.${item.crewId}.start`} size="small" display="secondary"
+            title={t('crews.start')} onPress={() => catalog.start(item.crewId)} /> : null;
+    const glyph = (item: CrewSummary) => <CrewMark icon={item.icon} size={22}
+        agentIds={crewMarkAgentIds(item, catalog.markId)} presentation="stack" />;
+    const roster = (item: CrewSummary) => crewRosterNames(item.marks.map(catalog.rowTitle), item.startable) || null;
+    return <ItemList testID="settings.crews.home">
+        {empty ? <EmptyState layout="page" namesPage scene="exploring" testID="settings.crews.empty"
+            title={t('crews.emptyTitle')} subtitle={t('crews.homeDescription')}
+            primaryAction={{ label: t('crews.newCrew'), testID: 'settings.crews.empty.new', onPress: add }}
+            secondaryAction={{ label: t('crews.describe'), testID: 'settings.crews.empty.describe', onPress: describe }} /> :
+            <PageHeader title={t('crews.title')} description={t('crews.homeDescription')} alwaysShowTitle
+                actions={<CrewDescribeAction onNew={add} />}
+                primaryAction={{ testID: 'settings.crews.new', title: t('crews.newCrew'), onPress: add }} />}
+        {failure || catalog.pending && catalog.items.length === 0 ? <SurfaceStateCard testID="settings.crews.state"
+            kind={failure ? 'error' : 'loading'} title={failure?.reason ?? t('common.loading')}
+            action={failure ? { label: t('common.retry'), onPress: catalog.refresh } : undefined} /> : null}
+        {/* Owner groups (lab crewsHome:many): Yours, From <Team> per owning Team, Shared with you. */}
+        {phone ? <CrewGroupRows groups={groups} markId={catalog.markId} roster={roster} testID="settings.crews.row" onOpen={open} />
+            : groups.map(group => <RegistryShelf key={group.key} testID={`settings.crews.group.${group.key}`} title={group.title}
+            count={group.items.length} items={group.key === 'yours' && !allYours ? group.items.slice(0, YOURS_SHOWN) : group.items} projection={projection} glyph={glyph} loading={false}
+            where={roster} action={startControl} onOpen={open} columnTitle={t('crews.title')} showAll
+            browseAll={group.key === 'yours' && !allYours && group.items.length > YOURS_SHOWN ? {
+                label: t('crews.showAllCrews', { count: group.items.length }), onPress: () => setAllYours(true),
+            } : undefined} />)}
+        {catalog.cursor ? <ItemAddRow testID="settings.crews.more" title={t('crews.more')} onPress={() => { void catalog.more(); }} /> : null}
+        {binding ? <RegistryShelf testID="settings.crews.starters" title={t('crews.fromHappier')}
+            description={t('crews.startersDescription')} count={BUNDLED_CREW_STARTERS.length}
+            items={BUNDLED_CREW_STARTERS} projection={starterProjection} loading={false}
+            glyph={({ copy }) => <CrewCopyMark copy={copy} size={22} />}
+            where={starter => starterRosters.get(starter.id) ?? null} onOpen={makeOwn} columnTitle={t('crews.title')} showAll
+            action={starter => <RoundButton testID={`settings.crews.starter.${starter.id}.own`} size="small"
+                display="secondary" title={t('crews.makeMyOwn')} onPress={() => makeOwn(starter)} />}
+            browseAll={browse ? { label: t('crews.browseStore'), onPress: browse } : undefined} /> : null}
+    </ItemList>;
+}
+
+const NO_CREWS: readonly CrewSummary[] = Object.freeze([]);
+/** Two rows of three cards; the rest open in place (lab crewsHome:many). */
+const YOURS_SHOWN = 6;
+
+/** The owner groups as rows: the rail beside a crew, and the whole list on a phone (lab crewsHome:p). */
+function CrewGroupRows({ groups, markId, roster, selectedId, testID, onOpen }: Readonly<{
+    groups: readonly CrewOwnerGroup[];
+    markId: NonNullable<ReturnType<typeof useCrewSettingsCollection>>['markId'];
+    /** Who is in each crew, under its name: on the phone list, which has no cards. */
+    roster?: (item: CrewSummary) => string | null;
+    selectedId?: string | null;
+    testID: string;
+    onOpen: (item: CrewSummary) => void;
+}>) {
+    return groups.map((group, index) => <React.Fragment key={group.key}>
+        <CollectionListGroupLabel title={group.title} first={index === 0} />
+        <CollectionRows>{group.items.map(item => <CollectionNavigationRow key={item.crewId} surface="page"
+            testID={`${testID}.${item.crewId}`} title={item.name} subtitle={roster?.(item) ?? undefined} selected={selectedId === item.crewId}
+            icon={<HappierCollectionListMark>
+                <CrewMark icon={item.icon} agentIds={crewMarkAgentIds(item, markId)} size={20} />
+            </HappierCollectionListMark>}
+            onPress={() => onOpen(item)} />)}</CollectionRows>
+    </React.Fragment>);
+}
+
+/**
+ * The rail beside a crew (lab crewsHome): "Crews 12" with +, a search field once the list outgrows a glance, and
+ * the same owner groups as the home. Rows carry the name and mark only; a crew's description lives on its page
+ * and its home card (U9).
+ */
+export function CrewCollectionRail(props: Readonly<{ selectedId: string | null; onOpen: (crewId: string) => void; onNew: () => void }>) {
+    const catalog = useCrewSettingsCollection();
+    const draftTitle = useCollectionDraftTitle();
+    const [query, setQuery] = React.useState('');
+    const items = catalog?.items ?? NO_CREWS;
+    const searchable = items.length > COLLECTION_LIST_SEARCH_THRESHOLD || query.length > 0;
+    const groups = useCrewOwnerGroups(items, searchable ? query : '');
+    if (!catalog) return null;
+    return <CollectionList testID="settings.crews.rail" title={t('crews.title')}
+        count={catalog.pending && items.length === 0 ? undefined : items.length}
+        headerAction={<CrewAddMenu onNew={props.onNew} />}
+        search={searchable ? { value: query, onChangeText: setQuery, placeholder: t('crews.searchPlaceholder'),
+            testID: 'settings.crews.rail.search' } : null}>
+        {props.selectedId === NEW_CREW_SEGMENT ? <CollectionDraftRow rowRole="item" testID="settings.crews.rail.draft"
+            titles={draftTitle} placeholder={t('crews.newCrew')}
+            mark={<HappierCollectionListMark><CrewMark agentIds={[]} size={20} /></HappierCollectionListMark>} /> : null}
+        {groups.length === 0 && searchable && query.trim() ? <EmptyState testID="settings.crews.rail.noMatches"
+            layout="line" title={t('common.noMatches')} /> : null}
+        <CrewGroupRows groups={groups} markId={catalog.markId} selectedId={props.selectedId} testID="settings.crews.rail"
+            onOpen={item => props.onOpen(item.crewId)} />
+    </CollectionList>;
+}

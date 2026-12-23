@@ -12,15 +12,41 @@ import {
 } from './providerModelProjection';
 import { readManagedNativeCredentialQualification } from '@/app/machines/managed/credentialDeliveryAdmission';
 
+type CatalogApplication = NonNullable<z.infer<typeof TeamCredentialResourceReadInputV1Schema>['application']>;
+type NativeQualificationByMachine = Map<string, ReturnType<typeof readManagedNativeCredentialQualification>>;
+
+export async function projectTeamCredentialCatalogApplications(
+    app: Pick<Fastify, 'forwardRpcForUser'>,
+    result: TeamCredentialCatalogReadinessProjection,
+    applications: readonly CatalogApplication[],
+) {
+    // Machine qualification is the same observation for every application in this request.
+    const nativeQualificationByMachine: NativeQualificationByMachine = new Map();
+    return await Promise.all(applications.map(application => {
+        // Each application projector owns its mutable rows and refusals.
+        const page = { nextCursor: result.page.nextCursor, resources: result.page.resources.map(resource => ({
+            ...resource,
+            providerModels: [...resource.providerModels],
+            ...(result.unavailableNativeResourceIds.has(resource.id) ? {
+                deliveryUnavailableReason: 'provider_credential_transport_unavailable' as const,
+                recoveryAction: 'choose_another_resource' as const,
+            } : {}),
+        })) };
+        return result.projectionRequests.length > 0
+            ? projectTeamCredentialCatalogModels(app, { ...result, page }, application, nativeQualificationByMachine)
+            : page;
+    }));
+}
+
 export async function projectTeamCredentialCatalogModels(
     app: Pick<Fastify, 'forwardRpcForUser'>,
     result: TeamCredentialCatalogReadinessProjection,
-    application: NonNullable<z.infer<typeof TeamCredentialResourceReadInputV1Schema>["application"]>,
+    application: CatalogApplication,
+    nativeQualificationByMachine: NativeQualificationByMachine = new Map(),
 ) {
     const resourcesById = new Map(result.page.resources.map(resource => [resource.id, resource] as const));
     const { presenceByAccount, poolSnapshots } = result.brokerReadiness;
     const projectionRpcByKey = new Map<string, Promise<TeamCredentialSourceModelObservation | null>>();
-    const nativeQualificationByManagedId = new Map<string, ReturnType<typeof readManagedNativeCredentialQualification>>();
     type ProjectionFailureReason = TeamCredentialSourceModelProjectionFailureV1['reason'] | 'catalog_empty';
     const projectionFailuresByResourceId = new Map<string, ProjectionFailureReason[]>();
     await Promise.all(result.projectionRequests.map(async projectionRequest => {
@@ -33,10 +59,10 @@ export async function projectTeamCredentialCatalogModels(
                 resource.recoveryAction = 'choose_another_resource';
                 return;
             }
-            let qualified = nativeQualificationByManagedId.get(target.machine.id);
+            let qualified = nativeQualificationByMachine.get(target.machine.id);
             if (!qualified) {
                 qualified = readManagedNativeCredentialQualification(app, target);
-                nativeQualificationByManagedId.set(target.machine.id, qualified);
+                nativeQualificationByMachine.set(target.machine.id, qualified);
             }
             const qualification = await qualified;
             if (qualification !== 'supported') {

@@ -496,6 +496,28 @@ describe('mounted entity drag owner', () => {
         } finally { uninstall(); f.runtime.cancel(); }
     });
 
+    it('a finger lifting off a chosen place never cancels the staged move it is choosing, and still ends a carry it holds', async () => {
+        const f = fixture();
+        const events = new EventTarget();
+        const uninstall = installEntityDragCancellation(f.runtime, events);
+        // What a browser sends for one tap, before its click.
+        const liftFinger = () => {
+            events.dispatchEvent(new Event('lostpointercapture'));
+            events.dispatchEvent(Object.assign(new Event('pointerleave'), { relatedTarget: null }));
+        };
+        try {
+            const staged = f.runtime.begin('source', 'keyboard')!;
+            liftFinger();
+            expect(f.runtime.getSnapshot()).toMatchObject({ phase: 'carrying', sourceId: 'source' });
+            staged.choose('target');
+            expect(await staged.release()).toEqual({ status: 'applied' });
+            const held = f.runtime.begin('source')!;
+            held.move({ x: 25, y: 25 });
+            liftFinger();
+            expect(f.runtime.getSnapshot()).toMatchObject({ phase: 'idle', sourceId: null });
+        } finally { uninstall(); f.runtime.cancel(); }
+    });
+
     it('a target that throws while read, or that unmounts under a carry, leaves neither card nor dimmed source behind', async () => {
         const f = fixture();
         let broken = false;

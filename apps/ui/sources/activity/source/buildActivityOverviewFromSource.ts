@@ -617,13 +617,22 @@ export type ActivitySummaryFacts = Readonly<{
     nextAttentionBoundaryMs: number | null;
 }>;
 
-/** The summary's one reading of a candidate; the complete and the changed-address summaries share it. */
-export function readActivitySummaryFacts({ entry, candidate, messages }: ActivitySummaryCandidate, nowMs: number): ActivitySummaryFacts {
+/** The expiry of this candidate's attention as decided from the same admitted inputs. */
+export function readActivitySummaryCandidateNextBoundaryMs(
+    { entry, messages }: ActivitySummaryCandidate,
+    nowMs: number,
+): number | null {
     let nextAttentionBoundaryMs: number | null = null;
     for (const expiresAtMs of readSessionPersonalAttentionExpirationsForViewer(entry.session, nowMs, messages, entry.presentationSource)) {
         if (expiresAtMs <= nowMs) continue;
         if (nextAttentionBoundaryMs === null || expiresAtMs < nextAttentionBoundaryMs) nextAttentionBoundaryMs = expiresAtMs;
     }
+    return nextAttentionBoundaryMs;
+}
+
+/** The summary's one reading of a candidate; the complete and the changed-address summaries share it. */
+export function readActivitySummaryFacts(visited: ActivitySummaryCandidate, nowMs: number): ActivitySummaryFacts {
+    const { candidate } = visited;
     const { section: inboxSection, type: inboxType } = classifyInboxSessionCandidate(candidate);
     return {
         attention: candidate.hasAttention,
@@ -631,7 +640,7 @@ export function readActivitySummaryFacts({ entry, candidate, messages }: Activit
         inboxNeedsYou: inboxSection === 'needs_attention' && inboxType !== null && resolveInboxItemAttentionV1(inboxType).interrupt,
         working: candidate.reasons.isThinking,
         needsYou: isActivityCandidateAwaitingPerson(candidate),
-        nextAttentionBoundaryMs,
+        nextAttentionBoundaryMs: readActivitySummaryCandidateNextBoundaryMs(visited, nowMs),
     };
 }
 

@@ -195,7 +195,8 @@ export function useSessionListRuntimeDeadlineNowMs(
     const gate = typeof enabled === 'boolean' ? null : enabled;
     const subscribed = gate !== null || enabled === true;
     const snapshot = React.useMemo(() => {
-        let nowMs = Math.max(clock.getNowMs(), Date.now());
+        // A reader that holds no subscription must not use up the refresh the next subscriber's mount relies on.
+        let nowMs = subscribed ? Math.max(clock.getNowMs(), Date.now()) : Date.now();
         let nextRefreshAtMs = readNextRefreshAtMs(nowMs);
         return {
             get: () => nowMs,

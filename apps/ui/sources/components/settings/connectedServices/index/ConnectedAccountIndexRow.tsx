@@ -271,7 +271,7 @@ export const ConnectedAccountSignInRecovery = React.memo(function ConnectedAccou
 }>) {
     return (
         <View pointerEvents="box-none" style={[styles.fix, props.compact ? styles.fixCompact : null]}>
-            <ConnectedAccountSignInReason reason={props.signedOut.reason} />
+            <ConnectedAccountSignInReason testID={props.testID} reason={props.signedOut.reason} />
             <ConnectedAccountSignInAction testID={props.testID} signedOut={props.signedOut}
                 onOpen={props.onOpen} prominence={props.prominence} />
         </View>
@@ -279,10 +279,10 @@ export const ConnectedAccountSignInRecovery = React.memo(function ConnectedAccou
 });
 
 /** Why a signed-out account needs you: the warning glyph and its cause, said once. */
-export const ConnectedAccountSignInReason = React.memo(function ConnectedAccountSignInReason(props: Readonly<{ reason: string }>) {
+export const ConnectedAccountSignInReason = React.memo(function ConnectedAccountSignInReason(props: Readonly<{ testID: string; reason: string }>) {
     const { theme } = useUnistyles();
     return (
-        <View style={styles.statusLine}>
+        <View testID={`${props.testID}:sign-in-reason`} style={styles.statusLine}>
             <Icon name="warning" size={14} color={theme.colors.state.warning.foreground} />
             <Text style={[styles.statusText, styles.warning]}>{props.reason}</Text>
         </View>

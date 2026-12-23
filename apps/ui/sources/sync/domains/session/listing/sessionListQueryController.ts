@@ -19,6 +19,7 @@ import {
 } from './sessionListQuerySelection';
 export { canSessionListOrdinaryPageAnswerQuery };
 import { isSessionListQueryHomeCoverageComplete, type SessionListHomeObservation } from './sessionListHomeObservation';
+import { isAbortError } from '@/sync/http/abortError';
 
 type SessionListQueryMembershipCoverage = 'complete' | 'partial' | 'retained';
 
@@ -75,6 +76,33 @@ export type SessionListQueryHomeState = Readonly<{
     membershipUnavailableReason?: SessionListFetchResult['membershipUnavailableReason'];
     selectionUnavailable?: boolean;
 }>;
+
+const EMPTY_QUERY_HOME_STATE: SessionListQueryHomeState = {
+    requestedQueryKey: '',
+    appliedQueryKey: null,
+    addresses: [],
+    nextCursor: null,
+    hasNext: false,
+    attentionNextCursor: null,
+    attentionHasNext: false,
+    phase: 'idle',
+    freshnessAt: null,
+    homeObservation: { phase: 'idle', lastSuccessAt: null },
+    failureReason: null,
+    failureCode: null,
+    appliedSourceKind: null,
+};
+
+export function projectSessionListQueryIdentityRefusal(requestedQueryKey: string): SessionListQueryHomeState {
+    return {
+        ...EMPTY_QUERY_HOME_STATE,
+        requestedQueryKey,
+        phase: 'error',
+        homeObservation: { phase: 'error', lastSuccessAt: null },
+        failureReason: 'identity_conflict',
+        failureCode: 'identity_conflict',
+    };
+}
 
 /**
  * Canonical list membership this page belongs to. Ordinary and archived GET pages
@@ -173,7 +201,7 @@ type ControllerInput = Readonly<{
     deferRead?: boolean;
     /** `null` means the selected Home's transport ownership is being transferred. */
     online: boolean | null;
-    supported?: boolean | null;
+    supported?: boolean | null | 'identity_conflict';
     /**
      * Secondary consumers may retain the strict query's exact membership in
      * this controller while sharing only hydrated rows with the store. That
@@ -310,21 +338,7 @@ export function createSessionListQueryHomeController(params: Readonly<{
     let placementsDuringRead: Map<string, Readonly<{ facts: SessionListRowPlacementFacts; readSortKey: (sessionId: string) => number | null }>> | null = null;
     let committedIds: readonly string[] = [];
     let committedCoverage: SessionListQueryMembershipCoverage | undefined;
-    let state: SessionListQueryHomeState = {
-        requestedQueryKey: '',
-        appliedQueryKey: null,
-        addresses: [],
-        nextCursor: null,
-        hasNext: false,
-        attentionNextCursor: null,
-        attentionHasNext: false,
-        phase: 'idle',
-        freshnessAt: null,
-        homeObservation: { phase: 'idle', lastSuccessAt: null },
-        failureReason: null,
-        failureCode: null,
-        appliedSourceKind: null,
-    };
+    let state = EMPTY_QUERY_HOME_STATE;
 
     /**
      * Query identity is derived here, never accepted from a caller: two callers
@@ -645,6 +659,12 @@ export function createSessionListQueryHomeController(params: Readonly<{
             } catch (error) {
                 // fallback: a superseded request cannot publish, and a current failure surfaces as an error state.
                 if (!isRequestCurrent(requestRevision, abortController.signal)) return;
+                // A lower layer cancelled this still-current read (the snapshot read it superseded): it reads
+                // again, and a cancellation never shows as a failure.
+                if (isAbortError(error)) {
+                    refreshQueued = true;
+                    return;
+                }
                 const failure = classifySessionListFailure(error);
                 publish({
                     ...state,
@@ -743,7 +763,7 @@ export function createSessionListQueryHomeController(params: Readonly<{
                 publishPhase(nextQueryKey, nextInput.deferRead ? 'idle' : 'not_selected');
                 return;
             }
-            if (nextInput.online === false) {
+            if (nextInput.online === false && nextInput.supported !== 'identity_conflict') {
                 const previousPlan = resolvePageRequestPlan(previousInput);
                 if (previousPlan) {
                     offlineHold = inFlight === null && !refreshQueued && state.phase === 'ready'
@@ -764,13 +784,16 @@ export function createSessionListQueryHomeController(params: Readonly<{
                 publishPhase(nextQueryKey, 'offline');
                 return;
             }
-            if (nextInput.supported === null || nextInput.supported === undefined) {
+            if (nextInput.supported === 'identity_conflict' || nextInput.supported == null) {
+                const conflict = nextInput.supported === 'identity_conflict';
+                if (conflict) coveredCorpus = null;
                 revision += 1;
                 activeAbortController?.abort('session-list-query-support-loading');
                 activeAbortController = null;
                 inFlight = null;
                 refreshQueued = false;
-                publishPhase(nextQueryKey, 'idle');
+                if (conflict) publishPhase(nextQueryKey, 'error', 'identity_conflict', 'identity_conflict');
+                else publishPhase(nextQueryKey, 'idle');
                 return;
             }
             // Strict query admission stays exactly `supported === true`. A Home that

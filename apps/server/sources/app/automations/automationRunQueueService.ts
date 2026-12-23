@@ -1,6 +1,6 @@
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationCloudGscTargetSchema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import type { Prisma } from '@prisma/client';
 
 import {
@@ -219,29 +219,32 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
 }>): Promise<readonly Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }>[]> {
     if (params.candidates.length === 0) return [];
 
-    const triggerRows = (await Promise.all(portableQueryChunks({
+    const triggerRows = [];
+    for (const ids of portableQueryChunks({
         values: [...new Set(params.candidates.map((candidate) => candidate.triggerId))],
         bindingsPerValue: 1,
         fixedBindings: 5,
-    }).map((ids) => params.tx.automationTrigger.findMany({
-        where: {
-            id: { in: [...ids] },
-            kind: "schedule",
-            enabled: true,
-            deletedAt: null,
-            automation: {
-                ...(params.accountId !== undefined ? { accountId: params.accountId } : {}),
+    })) {
+        triggerRows.push(...await params.tx.automationTrigger.findMany({
+            where: {
+                id: { in: [...ids] },
+                kind: "schedule",
                 enabled: true,
                 deletedAt: null,
+                automation: {
+                    ...(params.accountId !== undefined ? { accountId: params.accountId } : {}),
+                    enabled: true,
+                    deletedAt: null,
+                },
             },
-        },
-        select: {
-            id: true, automationId: true, revision: true, scheduleKind: true,
-            scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true,
-            schedulePolicyEnvelope: true,
-            automation: { select: { accountId: true, scopeSessionId: true, cloudJobKind: true } },
-        },
-    })))).flat();
+            select: {
+                id: true, automationId: true, revision: true, scheduleKind: true,
+                scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true,
+                schedulePolicyEnvelope: true,
+                automation: { select: { accountId: true, scopeSessionId: true } },
+            },
+        }));
+    }
     const triggerById = new Map(triggerRows.map((row) => [row.id, row] as const));
 
     type TriggerRow = (typeof triggerRows)[number];
@@ -249,9 +252,10 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
     const recurringTriggersToAdvance: Array<TriggerRow & Readonly<{
         scheduleKind: Exclude<AutomationScheduleKind, "once">;
         nextRunAt: Date;
+        signedCadence: boolean;
     }>> = [];
     let shouldEmitScheduleWake = false;
-    const queueTriggerCursorAdvance = (trigger: TriggerRow): void => {
+    const queueTriggerCursorAdvance = (trigger: TriggerRow, run: AutomationRunItem): void => {
         if (trigger.nextRunAt === null || !isCanonicalScheduleKind(trigger.scheduleKind)) return;
         shouldEmitScheduleWake = true;
         if (trigger.scheduleKind === "once") {
@@ -261,6 +265,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                 ...trigger,
                 scheduleKind: trigger.scheduleKind,
                 nextRunAt: trigger.nextRunAt,
+                signedCadence: hasSignedScheduleCadence(run),
             });
         }
     };
@@ -383,7 +388,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                             && trigger.nextRunAt !== null
                             && result.run.causeScheduledFor.getTime() === trigger.nextRunAt.getTime()
                         ) {
-                            queueTriggerCursorAdvance(trigger);
+                            queueTriggerCursorAdvance(trigger, result.run);
                         }
                     }
                 }
@@ -428,7 +433,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                 scheduleExpr: trigger.scheduleExpr,
                 timezone: trigger.timezone,
                 nextRunAt: trigger.nextRunAt,
-                intervalAnchor: trigger.automation.cloudJobKind === 'data_view_run' ? trigger.nextRunAt : undefined,
+                intervalAnchor: trigger.signedCadence ? trigger.nextRunAt : undefined,
             });
             const key = nextRunAt === null ? "null" : String(nextRunAt.getTime());
             const group = recurringByNextRunAt.get(key);
@@ -461,11 +466,16 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
     return admitted;
 }
 
+function hasSignedScheduleCadence(run: AutomationRunItem): boolean {
+    return run.cloudJobKind === "data_view_run" || (run.cloudJobKind === "gsc_sync"
+        && AutomationCloudGscTargetSchema.safeParse(run.cloudGrowthTarget).data?.secret.issuer === "private_broker");
+}
+
 function resolveSettledScheduleCursor(params: Parameters<typeof resolveScheduledRunDueAt>[0] & Readonly<{
-    cloudJobKind: AutomationRunItem["cloudJobKind"];
+    run: AutomationRunItem;
     nextRunAt: Date;
 }>): Date | null {
-    if (params.cloudJobKind !== "data_view_run" || params.scheduleKind !== "interval") {
+    if (params.scheduleKind !== "interval" || !hasSignedScheduleCadence(params.run)) {
         return resolveScheduledRunDueAt(params);
     }
     // The exact occurrence cursor is on the signed cadence. Keep the next tick
@@ -587,7 +597,7 @@ export async function advanceAutomationScheduleCursorsAfterTerminalRunsTx(params
         const nextRunAt = trigger.enabled && trigger.deletedAt === null
             ? resolveSettledScheduleCursor({
                 now: params.now,
-                cloudJobKind: candidate.run.cloudJobKind,
+                run: candidate.run,
                 scheduleKind: trigger.scheduleKind,
                 everyMs: trigger.everyMs,
                 scheduleExpr: trigger.scheduleExpr,
@@ -682,7 +692,7 @@ async function advanceAutomationScheduleCursorTx(params: Readonly<{
     const nextRunAt = trigger.scheduleKind !== "once" && trigger.enabled && trigger.deletedAt === null
         ? resolveSettledScheduleCursor({
             now: params.now,
-            cloudJobKind: params.run.cloudJobKind,
+            run: params.run,
             scheduleKind: trigger.scheduleKind,
             everyMs: trigger.everyMs,
             scheduleExpr: trigger.scheduleExpr,

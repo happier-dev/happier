@@ -333,5 +333,6 @@
   "plugins.azureDevops.ui.files.added": "Добавлен",
   "plugins.azureDevops.ui.files.deleted": "Удалён",
   "plugins.azureDevops.ui.files.renamed": "Переименован",
-  "plugins.azureDevops.ui.files.folder": "Папка"
+  "plugins.azureDevops.ui.files.folder": "Папка",
+  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace": "Подготовить рабочую область для проверки в Azure DevOps"
 }

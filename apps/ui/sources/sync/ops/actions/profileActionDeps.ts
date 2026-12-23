@@ -1,5 +1,5 @@
 import { createProfileActionExecuteV1 } from '@happier-dev/protocol/profiles/profileActionsV1';
-import { readUiSkillLibraryCatalogV1 } from './pluginSkillActionDeps';
+import { createTeamLaunchProfileV1 } from '@happier-dev/protocol/launchProfiles/publishLaunchProfile';
 import { setProfileFavoritePreferenceV1, type ProfileOperations } from '@happier-dev/protocol/profiles/profileOperations';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { router } from 'expo-router';
@@ -75,12 +75,10 @@ export function createUiProfileActionExecuteV1(account: LazyActionAccountContext
             read,
             save: input => saveUiProfileInContext({ scope: account.accountLifetime.scope, context: account,
                 signal: context.signal, isCurrent }, input, resolveOperations),
-            readSkillLibrary: async signal => {
+            createTeam: (input, actionContext) => createTeamLaunchProfileV1(input, { context: actionContext, create: async artifact => {
                 assertCurrent();
-                const items = await readUiSkillLibraryCatalogV1(account, signal, undefined, context);
-                assertCurrent();
-                return items;
-            },
+                return account.createArtifactDocument(artifact);
+            } }),
             select: async ({ id }) => {
                 const memory = await resolveMemory();
                 if (id !== null) {

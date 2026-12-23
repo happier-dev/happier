@@ -6,11 +6,10 @@ import type {
   MachineResourceSummaryV1,
 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import type { WidgetSizeV1 } from '@happier-dev/protocol/widgets';
-import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 import { MachineSummaryStrip } from '@/components/machines/summary/MachineSummaryStrip';
-import { buildMachineSummaryInstruments, resolveMachineResourceToneColor, type MachineSummaryInstrument, type MachineSummaryMetric, resolveMachineAttentionWordColor } from '@/components/machines/summary/machineSummaryStripModel';
+import { buildMachineSummaryInstruments, resolveMachineResourceToneColor, type MachineSummaryInstrument, type MachineSummaryMetric } from '@/components/machines/summary/machineSummaryStripModel';
 import {
   describeMachineAttentionWord,
   describeMachineReasonDetail,
@@ -46,6 +45,7 @@ import {
   type MachineResourceAvailability,
 } from '@/sync/domains/machines/resources/useMachineResourceSummary';
 import { t } from '@/text';
+import { WidgetSummary } from '@/components/widgets/frame/WidgetSummary';
 
 import {
   isWideWidgetSize,
@@ -209,8 +209,6 @@ function VitalsContent(
   const rings = (
     <HappierPressable
       testID={`${testID}.rings`}
-      // Small is the rings alone: they spread over the card's whole width (a card on a phone is one full row).
-      {...(size === 'small' ? { style: styles.spread } : {})}
       onPress={() => open({ id: 'overview' })}
       accessibilityRole="button"
       accessibilityLabel={t('machines.widgets.body.vitals.openOverview', {
@@ -226,20 +224,20 @@ function VitalsContent(
       />
     </HappierPressable>
   );
-  if (size === 'small')
-    // Small is the three instruments alone, centred in the card's room (lab rw V Small).
-    return <MachineWidgetColumn testID={testID}><View style={styles.centred}>{rings}</View></MachineWidgetColumn>;
   const phrase = (
     <VitalsPhrase
+      summary={summary}
+      instruments={instruments}
       published={published}
       target={target}
       facts={facts}
       open={open}
-      actions={size !== 'wide'}
+      actions={size !== 'wide' && size !== 'small'}
       testID={testID}
     />
   );
-  if (size === 'wide')
+  // Small and Wide set the summary beside the instruments (Home widgets r5 Studio Mac).
+  if (size === 'small' || size === 'wide')
     return (
       <MachineWidgetColumn testID={testID}>
         <MachineWidgetTwoColumns lead={phrase} rest={rings} />
@@ -327,6 +325,8 @@ function metricTab(
  */
 function VitalsPhrase(
   props: Readonly<{
+    summary: MachineResourceSummaryV1;
+    instruments: Readonly<Record<MachineSummaryMetric, MachineSummaryInstrument>>;
     published: MachinePublishedResourceSummaryV1 | null;
     target: MachineWidgetTarget;
     facts: MachineWidgetMachineFacts;
@@ -335,14 +335,7 @@ function VitalsPhrase(
     testID: string;
   }>,
 ) {
-  const { theme } = useUnistyles();
   const working = useMachineWorkingCount(props.target);
-  // The attention sentences end in a full stop; the widget's headline and its sub-line are phrases (lab rw V).
-  const work = (
-    working > 0
-      ? t('machineAttention.machine.working', { count: working })
-      : t('machineAttention.machine.idle')
-  ).replace(/[.。]$/u, '');
   // Where the page above already names this machine's attention (and offers its one action), the widget keeps
   // the state on its Memory/CPU rows and says what the machine is doing instead of repeating the sentence.
   const statedAbove = useMachineAttentionStatedAbove(props.target);
@@ -381,31 +374,24 @@ function VitalsPhrase(
     ]
       .filter(Boolean)
       .join(' · ');
+    // Calm leads with how many sessions work here (Home widgets r5); its one sentence is uptime and size.
     return (
       <View testID={`${props.testID}.phrase`} style={styles.phrase}>
-        <Text numberOfLines={1} style={styles.say}>
-          {work}
-        </Text>
-        {facts ? <VitalsSubLine>{facts}</VitalsSubLine> : null}
+        <WidgetSummary testID={`${props.testID}.summary`} hairline={false} figure={String(working)}
+          unit={t('machines.widgets.body.vitals.summaryWorking', { count: working })}
+          {...(facts ? { sentence: facts } : {})} />
       </View>
     );
   }
-  const tone = resolveMachineAttentionWordColor(theme.colors);
   const step = props.actions ? resolveMachineReasonAction(reason) : null;
+  // A machine that needs a look leads with that resource's figure (lab "4 GB left on disk"), and says why in tone.
+  const lead = describeVitalsLead(reason.metric, props.summary, props.instruments);
   return (
-    <View testID={`${props.testID}.phrase`} style={styles.phrase}>
-      <Text
-        numberOfLines={1}
-        style={[styles.say, { color: tone }]}
-        accessibilityLiveRegion="polite"
-      >
-        {describeMachineAttentionWord(reason)}
-      </Text>
-      <VitalsSubLine>
-        {[describeMachineReasonDetail(reason, nowMs), work]
-          .filter(Boolean)
-          .join(' · ')}
-      </VitalsSubLine>
+    <View testID={`${props.testID}.phrase`} style={styles.phrase} accessibilityLiveRegion="polite">
+      <WidgetSummary testID={`${props.testID}.summary`} hairline={false} tone="warning"
+        figure={lead?.figure ?? String(working)}
+        unit={lead?.unit ?? t('machines.widgets.body.vitals.summaryWorking', { count: working })}
+        sentence={[describeMachineAttentionWord(reason), describeMachineReasonDetail(reason, nowMs)].filter(Boolean).join(' · ')} />
       {step ? (
         <View style={styles.step}>
           <RoundButton
@@ -419,6 +405,21 @@ function VitalsPhrase(
       ) : null}
     </View>
   );
+}
+
+/** The figure a summary leads with when this resource needs a look: disk and memory free, the processor in use. */
+function describeVitalsLead(
+  metric: string,
+  summary: MachineResourceSummaryV1,
+  instruments: Readonly<Record<MachineSummaryMetric, MachineSummaryInstrument>>,
+): Readonly<{ figure: string; unit: string }> | null {
+  if (metric === 'disk' && summary.disk.availableBytes !== null)
+    return { figure: machineBytesFigure(summary.disk.availableBytes, 'storage'), unit: t('machines.widgets.body.vitals.summaryDiskLeft') };
+  if (metric === 'memory' && summary.memory.availableBytes !== null)
+    return { figure: machineBytesFigure(summary.memory.availableBytes, 'memory'), unit: t('machines.widgets.body.vitals.summaryMemoryFree') };
+  if (metric === 'cpu' && instruments.cpu.figure !== null)
+    return { figure: instruments.cpu.figure, unit: t('machines.widgets.body.vitals.summaryCpuUsed') };
+  return null;
 }
 
 function machineBytesFigure(bytes: number, kind: 'memory' | 'storage'): string {
@@ -672,21 +673,9 @@ function VitalsLoading(
 
 
 const styles = StyleSheet.create((theme) => ({
-  centred: {
-    flexGrow: 1,
-    justifyContent: 'center',
-  },
-  spread: {
-    alignSelf: 'stretch',
-  },
   phrase: {
     gap: theme.space.s2,
     minWidth: 0,
-  },
-  say: {
-    ...Typography.default('semiBold'),
-    ...happierPageTextMetrics('sectionTitle'),
-    color: theme.colors.text.primary,
   },
   step: {
     flexDirection: 'row',

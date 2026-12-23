@@ -4,6 +4,9 @@ import { RPC_METHODS} from '@happier-dev/protocol/rpc/methods';
 import { type SessionSpawnNewResultV1} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { ActionOperationFailureV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { t } from '@/text';
+import { projectExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { encodeBase64 } from '@/encryption/base64';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -34,6 +37,63 @@ afterEach(async () => {
 });
 
 describe('Session creation pending settlement', () => {
+    it.each(['plain', 'e2ee'] as const)('uses the addressed %s Account before sending Home Cloud Start', async encryptionMode => {
+        const { getActiveServerSnapshot, resolveServerProfileScopeId, setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+        const installedHome = await boundary.addHome('https://spawn-plain-installed.test', 'plain-account', {
+            encryptionMode: 'plain', serverIdentityId: 'srv_spawn-installed',
+        });
+        const home = await boundary.addHome('https://spawn-encrypted-requester.test', 'encrypted-account', {
+            encryptionMode, serverIdentityId: 'srv_spawn-requester',
+            ...(encryptionMode === 'e2ee' ? { credentials: {
+                token: createAccountTokenForTests('encrypted-account', { currentAccount: true }),
+                secret: encodeBase64(new Uint8Array(32).fill(17), 'base64url'),
+            } } : {}),
+        });
+        const previousHome = getActiveServerSnapshot().serverId;
+        const prompt = 'private first input for the selected Home';
+        const sentTo: string[] = [];
+        boundary.setHttpResponder(async (url, init) => {
+            const address = new URL(String(url));
+            if (init?.method !== 'POST' || address.pathname !== '/v1/actions/session.spawn_new') return null;
+            const request = JSON.parse(String(init.body));
+            if (request.input.initialInput.text === prompt && request.target === undefined) sentTo.push(address.origin);
+            const response = projectExternalActionResponseEnvelopeV1({ v: 1, actionId: 'session.spawn_new', requestId: request.requestId,
+                execution: { ok: false, errorCode: 'cloud_credential_missing', error: 'cloud_credential_missing' } });
+            return Response.json(response);
+        });
+        const input = {
+            creationKey: SessionCreationKeyV1Schema.parse('cloud-e2ee-app'),
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } },
+            directory: { kind: 'managed' },
+            sessionPlacement: { kind: 'home' },
+            configuration: {
+                mode: { value: null, updatedAtMs: 0 },
+                model: { value: null, updatedAtMs: 0 },
+                permissionIntent: { value: null, updatedAtMs: 0 },
+                options: {},
+                providerEnvironment: { selection: { savedEnvironmentId: 'retained-environment' } },
+            },
+            initialInput: { text: prompt },
+        } as const;
+
+        try {
+            await setActiveServerId(installedHome.id);
+            expect(getActiveServerSnapshot().serverId).toBe(resolveServerProfileScopeId(installedHome));
+            const execution = sessionSpawnNewAction.executeSessionSpawnNewAction(input, {
+                surface: 'ui', authority: 'present_user', serverId: home.id, expectedAccountId: home.accountId,
+            });
+            const result = await execution;
+            expect({ result, sentTo }).toMatchObject(encryptionMode === 'e2ee'
+                ? { result: { ok: false, errorCode: 'encryption_material_unavailable' }, sentTo: [] }
+                : { result: { ok: false, errorCode: 'cloud_credential_missing' }, sentTo: ['https://spawn-encrypted-requester.test'] });
+            expect(boundary.httpRequests.filter(request => request.method === 'POST'
+                && new URL(request.url).pathname.startsWith('/v1/actions/'))).toHaveLength(encryptionMode === 'plain' ? 1 : 0);
+            expect(boundary.requests).toEqual([]);
+        } finally {
+            await setActiveServerId(previousHome);
+        }
+    });
+
     it.each([false, true])('negotiates committed observation through the real Action and Machine transport (supported: %s)', async supported => {
         const home = await boundary.addHome(`https://spawn-commit-capability-${supported}.test`, 'spawn-account');
         const input = { creationKey: SessionCreationKeyV1Schema.parse('commit-capability'),

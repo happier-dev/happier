@@ -14,19 +14,19 @@ import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarg
 import '../../configureZodLocale';
 import { readFile } from 'node:fs/promises';
 
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { CallToolResultSchema, JSONRPCMessageSchema } from "@/mcp/sdk/core";
+import type { Client } from "@/mcp/sdk/client";
+import { serveMcpStdio, registerMcpSubscriptionSource } from '@/mcp/sdk/protocolBoundary';
+import type { StdioServerHandle } from '@/mcp/sdk/serverStdio';
+import { getOutboundMcpListen } from './outboundMcpTransport';
+import { StdioServerTransport } from "@/mcp/sdk/serverStdio";
+import { Server, ProtocolErrorCode } from "@/mcp/sdk/server";
 import { McpServerDiscoverRequestSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { RemoteMcpAuthenticationRequiredError } from './remoteMcpAuthenticationFailure';
 import {
   addRemoteMcpRedactionValues, connectRemoteMcpClient, createRemoteMcpOutputRedaction,
   RemoteBridgeConfigSchema, type RemoteBridgeConfig,
 } from './connectRemoteMcpClient';
-import {
-  ErrorCode, CallToolRequestSchema, CallToolResultSchema, JSONRPCMessageSchema, ListToolsRequestSchema,
-} from '@modelcontextprotocol/sdk/types.js';
-
 import { callMcpToolWithResolvedTimeout } from '@/mcp/mcpToolCallRequestOptions';
 import { runMcpStdioBridgeLifecycle } from '@/mcp/runtime/runMcpStdioBridgeLifecycle';
 import { forwardHappierBridgeTool } from './registerHappierBridgeTools';
@@ -82,7 +82,7 @@ async function main(): Promise<void> {
           if (!('method' in message) || !('id' in message)) return;
           if (message.method !== 'initialize' && message.method !== McpServerDiscoverRequestSchema.shape.method.value) return;
           void stdio.send({ jsonrpc: '2.0', id: message.id, error: {
-            code: ErrorCode.InternalError, message: error.message, data: error.data,
+            code: ProtocolErrorCode.InternalError, message: error.message, data: error.data,
           } }).then(resolve, reject);
         };
         void stdio.start().catch(reject);
@@ -96,29 +96,44 @@ async function main(): Promise<void> {
     throw new Error('Remote MCP server did not provide its identity.');
   }
   const instructions = remoteClient.getInstructions();
-  const server = new Server(serverInfo, { capabilities: { tools: {} }, ...(instructions === undefined ? {} : { instructions }) });
-  // Discovery has its own MCP request lifetime. Keeping it out of initialize
-  // avoids charging upstream connection and every tool page to one handshake.
-  server.setRequestHandler(ListToolsRequestSchema, async (request, extra) => {
-    const [page, { projectMcpToolInputJsonSchema }] = await Promise.all([
-      remoteClient.listTools(request.params, { signal: extra.signal }),
-      loadProjectMcpToolInputJsonSchema(),
-    ]);
-    return { ...page, tools: page.tools.map(tool => ({ ...tool,
-      inputSchema: projectMcpToolInputJsonSchema(tool.inputSchema),
-    })) };
-  });
-  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => CallToolResultSchema.parse(
-    await forwardHappierBridgeTool(request.params.name, request.params.arguments, {
-      signal: extra.signal, _meta: request.params._meta,
-      sendNotification: notification => extra.sendNotification(notification),
-    }, (name, args, options) => callMcpToolWithResolvedTimeout({
-      client: remoteClient, toolName: name, args,
-      ...(options?.signal === undefined ? {} : { signal: options.signal }),
-      ...(options?.requestMetadata === undefined ? {} : { requestMetadata: options.requestMetadata }),
-      ...(options?.onprogress === undefined ? {} : { onprogress: options.onprogress }),
-    })),
-  ));
+  const createServer = () => {
+    const listen = getOutboundMcpListen(remoteClient.transport);
+    const listChanged = remoteClient.getServerCapabilities()?.tools?.listChanged === true;
+    const server = new Server(serverInfo, { capabilities: { tools: { listChanged } }, ...(instructions === undefined ? {} : { instructions }) });
+    if (listen) registerMcpSubscriptionSource(server, async (filter, signal, notify) => {
+      await listen({ notifications: filter }, { signal, onNotification: async notification => {
+        if (notification.method === 'notifications/subscriptions/acknowledged') return;
+        await notify(notification);
+      } });
+    });
+    else if (listChanged) remoteClient.setNotificationHandler('notifications/tools/list_changed', async notification => {
+      await server.notification(notification);
+    });
+    // Discovery has its own MCP request lifetime. Keeping it out of initialize
+    // avoids charging upstream connection and every tool page to one handshake.
+    server.setRequestHandler('tools/list', async (request, ctx) => {
+      const [page, { projectMcpToolInputJsonSchema }] = await Promise.all([
+        remoteClient.request({ method: 'tools/list', params: request.params }, { signal: ctx.mcpReq.signal }),
+        loadProjectMcpToolInputJsonSchema(),
+      ]);
+      return { ...page, tools: page.tools.map(tool => ({ ...tool,
+        inputSchema: { ...projectMcpToolInputJsonSchema(tool.inputSchema), type: 'object' as const },
+      })) };
+    });
+    server.setRequestHandler('tools/call', async (request, ctx) => CallToolResultSchema.parse(
+      await forwardHappierBridgeTool(request.params.name, request.params.arguments, {
+        signal: ctx.mcpReq.signal, _meta: request.params._meta,
+        notify: notification => ctx.mcpReq.notify(notification),
+      }, (name, args, options) => callMcpToolWithResolvedTimeout({
+        client: remoteClient, toolName: name, args,
+        ...(options?.signal === undefined ? {} : { signal: options.signal }),
+        ...(options?.requestMetadata === undefined ? {} : { requestMetadata: options.requestMetadata }),
+        ...(options?.onprogress === undefined ? {} : { onprogress: options.onprogress }),
+      })),
+    ));
+    return server;
+  };
+  let serving: StdioServerHandle | undefined;
   const requestedSignal = await runMcpStdioBridgeLifecycle({
     stdin: process.stdin,
     start: async () => {
@@ -129,10 +144,10 @@ async function main(): Promise<void> {
       stdio.send = async (message) => await send(JSONRPCMessageSchema.parse(
         outputRedaction.project(message),
       ));
-      await server.connect(stdio);
+      serving = serveMcpStdio(createServer, { transport: stdio, onerror: error => writeStderr(error.message) });
       return { transport: stdio, upstream: remoteClient };
     },
-    closeServer: async () => await server.close(),
+    closeServer: async () => await serving?.close(),
     closeUpstream: async () => await remoteClient.close(),
   });
   if (requestedSignal === 'SIGINT') process.exitCode = 130;

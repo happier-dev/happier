@@ -133,9 +133,10 @@ describe('Economics statement', () => {
       weight: 'total',
     });
     expect(statement.facts.map((fact) => fact.value)).toEqual([
+      // The payment fees are an estimate, so what depends on them is marked as one.
       '$9,500.00',
-      '85.0%',
-      '$4,900.00',
+      '≈85.0%',
+      '≈$4,900.00',
     ]);
     // Only the features that cost something, largest first; categories summed.
     expect(
@@ -185,7 +186,7 @@ describe('Economics statement', () => {
       tone: 'negative',
     });
     expect(statement.facts[2]).toMatchObject({
-      value: '−$40.00',
+      value: '≈−$40.00',
       tone: 'danger',
     });
   });
@@ -202,7 +203,8 @@ describe('Economics statement', () => {
 
     expect(statement.incomplete).toBe(true);
     expect(line(statement, 'cost-of-service')).toMatchObject({ estimated: true });
-    expect(line(statement, 'operating-profit')).toMatchObject({ estimated: true });
+    // Nobody has counted the costs, so no profit is stated at all.
+    expect(line(statement, 'operating-profit')).toMatchObject({ amount: '—', weight: 'total' });
   });
 
   it.each([1, 3, 8])('marks costs and profit as estimated for partial measurement mask %i', measuredMask => {

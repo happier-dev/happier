@@ -66,6 +66,12 @@ composed its environment. Direct Exec applies the unsets after composing the
 child environment. For requester RunAs, the matching
 launcher receives them and applies them after adding its native defaults.
 
+In 0.3 development, the host Exec owner defaults `HOME` on Unix or
+`USERPROFILE` on Windows to the Machine OS user's home for daemon-owned
+Provider children without a Project environment or requester identity. Explicit
+launch values and unsets still take precedence. Launches with a Project
+environment or requester identity use their admitted environment.
+
 In 0.3 development, Codex Cloud uses a native Exec observer on the selected
 Session controller. Fresh launches carry an opaque `providerEnvironment`
 selection through Session configuration. The selected Agent plugin validates it
@@ -241,9 +247,16 @@ facts before the generic fallback; raw exception context is not retained.
 Native startup failures retain a redacted native code and the first message line
 through the shared startup diagnostic projection. The classifier publishes these
 as `failureCause.providerErrorCode` and `providerErrorMessage`; the construction
-file log uses that same cause. Native data, stderr and stacks are excluded from
-this projection, which reuses the Session issue preview budget. Daemon open
-attestation continues to omit provider prose.
+file log uses that same cause. Native exception data and stacks are excluded
+from this projection, which reuses the Session issue preview budget.
+
+An observed failed startup process can supply a bounded, redacted stderr tail
+in the existing `providerErrorMessage` diagnostic. Detached launches use the
+tracked runner's own stream. Hosted launches use the owning Agent's typed
+failure record. The Start failure retains the diagnostic and the shared
+provider classifier can use the tail to recognize an explicit authentication
+failure. The published turn uses the existing content-free projection of the
+classified cause.
 
 Native startup authentication reasons and safe recovery text are projected by
 the Agent plugin before host classification. The host consumes their typed source
@@ -256,6 +269,12 @@ In 0.3 development, Pi and OpenCode decode vendor error facts through
 remains an authentication refusal even with HTTP 400. Known typed refusals take
 precedence; provider prose is never copied into this typed cause. The host consumes
 the projected reason when choosing the public issue source.
+
+For Cursor Cloud creation refusals in 0.3 development, transcript history and
+the App show the usage limit when the adapter supplies a structured
+`usage_limit_exceeded` code. The transcript keeps the code and any decoded
+request ID, and the App shows both under Technical details. The transcript
+uses host-authored wording and omits the provider response text.
 
 Native Codex user messages share one ingress parser for attached-client events and
 external history. Text annotations, skill/file references, and image/audio URL,
@@ -1003,6 +1022,11 @@ receipt before publishing the turn-end cutoff in child lineage.
 An ACP Agent can project its live assistant message ID into that checkpoint.
 Droid CLI 1.33.0 or newer consumes the checkpoint as target metadata on its
 standard ACP fork and opens the child on the same connection.
+Kilo CLI 7.8.40 or newer uses its managed HTTP process only for selected forks.
+The ACP composer loads the returned child over ACP. It passes only the
+declared store selectors from the finalized direct launch to the managed process.
+A RunAs wrapper that owns the native environment inside its launch frame does
+not advertise this selected operation. Latest uses standard ACP fork.
 When the caller selects a later committed user message, the shared Fork Action
 cuts history immediately before that message and stores its text and source
 message ID as an unsent draft in the child's owner metadata. Replay stores the
@@ -1250,7 +1274,38 @@ its own admission. Mediated and managed continuation Starts do not acquire a
 present-person proof. Cloud Session dispatch continues to consume the Pending
 sender decision and its existing permission policy.
 
+## Home-hosted Cloud Sessions
+
+In 0.3 development, the ordinary Session Start Action can place Cursor, Devin
+and Droid Cloud Sessions on the addressed Home. The person selects a saved
+vendor environment or workspace and a Connected Account. Home admits the
+original requester and commits the Session, its placement and its first
+Pending input. The retained placement is a Home arm of `runtimeMachineTarget`.
+The vendor services own execution in the selected workspace.
+
+The Home publisher and CLI host use the portable lifecycle in
+`packages/agent-session-host` with their own host and publication ports.
+Home's publisher registers a generation in the existing Session presence
+owner and writes through the existing Session transcript, Turn and Pending
+owners. Reopen admits the current requester and restores the retained vendor
+Session and workspace. Stop retires the publisher. A Turn is marked cancelled
+when the vendor reports cancellation.
+
+For plaintext Accounts, Home can materialize the Session owner's saved vendor
+credential when its use grant permits this Cloud Session. Actual execution
+uses the admitted requester context, including a signed agent Session
+requester. Persisted reads follow Session reader access. On-demand vendor
+refresh also requires `submitAgentInput` and an active publisher. Viewers and
+link recipients read committed transcript updates through their available
+Session read surfaces. This Home placement refuses E2EE before starting a
+Session or executing an effect.
+
 ## Native Agent seam
+
+In 0.3 development, the Codex app-server contribution enables the native
+checklist on Start and Resume when it publishes Session Plan updates. The
+existing native `turn/plan/updated` notification supplies Session work-state
+for both native-account and custom-Provider threads.
 
 In 0.3 development source, required Codex continuation verification carries
 its existing `codex_continuation_unreachable` refusal into the Session runtime
@@ -2365,6 +2420,12 @@ and birth time; an older exit cannot retire a replacement. A failed readiness
 report may not have given the daemon a Session id, so startup retains its
 failure-path CAS using the same tuple-guarded projection. Explicit Stop keeps its attachment-fenced
 retirement and `stopped` publication described above.
+An ordinary daemon Stop that proves the exact plain runner has exited can
+retain its PID, birth and recorded native transcript address in the same
+owner-metadata retirement record. In 0.3 development, linked Takeover Resume
+uses that observation for the same retained Session and source when a complete
+local marker census finds no current writer. It still checks local process
+liveness. Older retirements without that observation leave quiescence unknown.
 For a confirmed absent plain runner with no terminal-host descriptor, daemon
 exit tracking retains the existing plain `controlServiceabilityV1.retired`
 projection while removing the PID tuple. A later Stop consumes that proof through
@@ -3237,7 +3298,13 @@ has unread Session activity. The note persists through turn end and projects
 its own timestamp when it predates that turn end. Archived rows and rows whose
 content cannot be opened omit these status details.
 
-In 0.3 development source, an acknowledged Session birth can survive a failed
+In 0.3 development source, a confirmed Home
+`session-content-root-upgrade-pending` refusal reaches foreground launch and
+daemon Start with the same code. A later launch can proceed once the Machine
+has its Account content root. When the original birth reply was lost, its
+outcome remains uncertain and reconciliation uses the same creation key.
+
+An acknowledged Session birth can survive a failed
 first native open without a published Agent runtime identity. Inactive recovery
 uses the canonical qualified-target reader to recover that birth's admitted
 creation target, keeping its existing Session, workspace and Pending custody.
@@ -4280,6 +4347,13 @@ runtime-auth recovery remains the switch owner. Sidechain and passive quota
 observations retain their normal quota policy and do not fail the parent turn.
 Delivery failures remain visible through the existing host logger and retry owner.
 
+A Codex Run with a selected Connected Account group keeps the provider's
+account-scoped usage-limit evidence through diagnostic redaction. When the
+group can select another account and automatic continuation is enabled, the Run
+reopens its native conversation on the replacement and continues the
+interrupted turn with its admitted requester and launch configuration. When no
+account is available, the runtime-auth scheduler owns the wait.
+
 The runtime-auth scheduler treats typed pool-switch lease contention as a local
 retry without spending normal provider attempts. Runtime-auth and usage-limit
 recovery have no attempt ceiling or age-based terminal-record expiry. Real
@@ -4588,8 +4662,9 @@ and override reads retain `role_source_incomplete` and
 `role_overrides_unavailable`. The diagnostic carries reason codes and phase only,
 and the start-failure projection retains it through RPC normalization.
 
-A fresh Session Start with an explicit different Agent and no selected Role can
-proceed while the caller's applied engine is unconfirmed. The CLI uses the
+A fresh Session Start with no selected Role can proceed while the caller's
+applied engine is unconfirmed when the input selects a different Agent or
+supplies its own model for the same Agent. The CLI uses the
 resolved caller Agent and the effective Agent inventory to prepare Role defaults
 without an applied model. The target uses its authored launch selection and
 the existing Start policy. Requests that inherit the caller's launch or select
@@ -4687,8 +4762,10 @@ For new deferred Session approvals, the deciding App or standalone CLI sends
 the terminal result to the recorded asking Session host. The effect retains its
 own placement. The receiving daemon uses the original Account's existing custody
 and the stable input identity `approval-result:<artifactId>`. An unavailable
-publication route records a typed delivery refusal. Replaying the same decision
-can deliver after the host returns, and subsequent replays return the saved receipt.
+publication route records a typed delivery refusal, unless the Home can keep the
+answer for an away computer ([Pending delivery](pending-delivery.md)). Replaying the same decision
+can deliver after the host returns, and subsequent replays return the saved receipt
+unless a person presses **Send again**.
 Spawn first-input handoffs preserve the invoking Action's admitted cause, including
 for plugin and automation callers. Original UI, voice and CLI inputs requiring
 Machine admission retain the authenticated Account requester before content
@@ -5045,6 +5122,16 @@ causal input for Action provenance. The runner compares its permission ceiling
 with the admitted ceiling and refuses requester changes or broader authority
 before provider delivery. A rejected steer leaves the previous source active.
 A steer without causal authority inherits the admitted turn's authority.
+The native owner identifies the input that supplied the enforced profile. An
+unprofiled owner steer retains the admitted Channel input; a profiled steer
+supplies its own input, and a provider continuation restores its retained input.
+The Turn lifecycle publishes that input on begin and when accepted steering
+changes it. This projection is separate from the immutable starting input used
+by exchange reconciliation. Its observation time lets a newer authority survive
+a slower same-Turn read; steering does not restart the Turn status clock.
+The Session banner follows the authority input through the existing transcript
+owner. Once the transcript is loaded, it reads the one missing message on
+another device without paging the transcript or changing its window.
 The private runner and daemon load together in 0.3 development. Stored Session
 data and Home transport are unaffected.
 
@@ -5360,6 +5447,16 @@ preparation consumes the same lease. An omitted runner keeps the engine as its
 own runner. No live catalog lookup substitutes for a missing retained runner.
 The host-private snapshot request and response reload together in development;
 older strict daemons refuse the new selector rather than ignore it.
+
+In 0.3 development source, native review adapters resolve an explicitly selected
+runner through the host's Agent CLI launch owner, using the prepared member
+identity for member Runs. RoboRev writes the executable
+to the run-local command configuration. Clawpatch passes an explicit executable
+to Claude and puts the selected Codex directory first on the reviewer child's
+PATH. The daemon keeps its own PATH. A missing executable or a launch that needs
+leading arguments, such as a JavaScript entry point or a Windows shell shim,
+produces `agent_cli_missing` before the review starts. The failure cause
+identifies when the executable requires launch arguments.
 
 In unreleased 0.3 source, engine Runs receive the materializer's selected runner
 Connected Account purposes alongside the runner Agent owner's translated launch
@@ -5811,6 +5908,12 @@ because its retained scheduling field says `finished`. Workflow attention is
 eligible for intake while current and is withdrawn by the existing revision and
 attention recheck after resolution. Authored Workflow input retains priority.
 
+In 0.3 development, the Run registry exposes a terminal Follow occurrence after
+any selected direct parent report is published. If direct delivery already
+settled, the parent withdraws its matching Follow input. Home retires that
+Pending claim and advances the same Follow edge without creating a provider
+turn or transcript message for the withdrawal.
+
 In 0.3 development, the Session intake publishes an Execution Run completion card
 as its own transcript event as soon as the terminal attempt's WorkerUpdate is
 sealed, including while the parent turn is active. Publication uses that retained
@@ -5841,6 +5944,14 @@ prompt/card projections preserve source-reported usage-limit recovery details;
 an absent reset time stays absent. Source Session hydration binds the issue to
 the observed failed turn. This adds no error classifier or process-loss detector;
 loaded-runtime validation remains a separate gate.
+
+A Run launched by its owning Session wakes that Session once per terminal
+occurrence through the retained WorkerUpdate turn intake. The notice carries
+the Run identity, terminal status, report summary, available resume handle,
+and typed failure code with its safe message. Vendor diagnostics stay on the
+original Run. Follow preferences still control reports for other launch
+origins. Use matching 0.3 readers for this optional outcome. Current readers
+also accept earlier stored WorkerUpdates without it.
 
 In current development source, a failed Session input or detached Run input with
 a typed usage-limit issue projects the Workflow leaf as `needs_attention` and

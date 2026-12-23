@@ -3,8 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
 import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createActionExecuteFailureError, createApprovalNotSupportedFailureV1, REQUESTER_READMISSION_REQUIRED_REASON_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { hasOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
+import { isReviewAgentRunActionIdV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveBoundSessionSecretRequestTarget } from '@happier-dev/protocol/actions/executor/sessionSecretRequestTarget';
 import { decideApprovalRequestTransition, settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
@@ -127,6 +128,7 @@ export function createCliActionExecutorHarness(
     const {
       approvalsList: _approvalsList,
       approvalsCreate: _approvalsCreate,
+      approvalsReadContinuation: _approvalsReadContinuation,
       approvalsGet: _approvalsGet,
       approvalsUpdate: _approvalsUpdate,
       ...scopedDeps
@@ -158,6 +160,9 @@ export function createCliActionExecutorHarness(
     requiresOriginalCliFiniteAdmission(id, ctx) ? 'receiver' as const : 'local' as const;
   const rawDeps: MutableActionExecutorDeps = {
     ...baseDepsForRuntime,
+    ...(params.onApprovalRequested?.presentPreparedWorkflowStart ? {
+      presentUserActionConfirmation: params.onApprovalRequested.presentPreparedWorkflowStart,
+    } : {}),
     projectAction: async args => {
       if (requiresOriginalCliFiniteAdmission(args.actionId, args.context)
         && isUnpreservableOriginalCliApproval(args.actionId, args.input, args.context,
@@ -345,6 +350,21 @@ export function createCliActionExecutorHarness(
           error: 'requester_context_unavailable', effectAttempted: false });
       }
       const mode = binding.accountEncryptionMode;
+      if (!('artifactId' in args) && mode === 'e2ee' && !hasOwnAccountXWingPublicKey(requester.credentials)) {
+        if (requester.credentials.encryption?.type === 'dataKey') {
+          const errorCode = 'requester_account_material_unavailable';
+          throw createActionExecuteFailureError({ ok: false, errorCode, effectAttempted: false,
+            error: 'Request approval again from the requester’s device to refresh its Account credentials.',
+            failureCause: { phase: 'approval.artifact_create', errorClass: 'Error', errorCode, httpStatus: null,
+              nativeErrorReason: REQUESTER_READMISSION_REQUIRED_REASON_V1 },
+          });
+        }
+        // Token-only requesters cannot seal an Ask on this Machine.
+        throw createActionExecuteFailureError({
+          ...createApprovalNotSupportedFailureV1(APPROVAL_NOT_SUPPORTED_REASONS_V1.requesterSignInRequired),
+          effectAttempted: false,
+        });
+      }
       const store = createCliApprovalsArtifactStore({
         credentials: requester.credentials, serverId: params.serverId,
         serverIdentityId: requester.authorization.binding.serverIdentityId,
@@ -420,6 +440,15 @@ export function createCliActionExecutorHarness(
         },
       }) : null;
   };
+  const originalReadContinuation = rawDeps.approvalsReadContinuation;
+  if (originalReadContinuation) {
+    rawDeps.approvalsReadContinuation = async args => {
+      const { context } = args;
+      if (context.surface !== 'cli' || context.externalActionCredential
+        || context.externalActionExecutionAuthorization) return null;
+      return runOnCapturedHome(() => originalReadContinuation(args));
+    };
+  }
   if (originalApprovalsCreate) {
     rawDeps.approvalsCreate = async (args: ApprovalCreateArgs) => {
       const signedApprovalStore = signedApprovalStoreForRequest(args);
@@ -467,6 +496,13 @@ export function createCliActionExecutorHarness(
     actionId?: string) => {
     const accountSettings = !context?.externalActionExecutionAuthorization && context?.surface !== 'rpc'
       ? originationSettingsProvider.getAccountSettings?.() : null;
+    const paidAutomaticWorkV1 = actionId && isReviewAgentRunActionIdV1(actionId)
+      ? context?.externalActionExecutionAuthorization
+        ? readRequesterAccountActionContext(context.externalActionExecutionAuthorization)
+          ?.savedSecretOperationContext.readSnapshot()?.settings.paidAutomaticWorkV1
+        : !context?.runtimeAccountId || context.runtimeAccountId === runtimeAccountId
+          ? accountSettings?.paidAutomaticWorkV1 : undefined
+      : undefined;
     const receivingRequesterDecision = actionId === 'approval.request.decide' && context?.requesterApprovalDecision;
     return {
       ...(context ?? {}),
@@ -479,6 +515,7 @@ export function createCliActionExecutorHarness(
       // A received Action already represents another origin. Do not recheck the
       // controller's Account preference, including on same-Account reception.
       ...(accountSettings ? { managedMachineCreationEnabled: accountSettings.managedMachineCreationEnabled } : {}),
+      ...(paidAutomaticWorkV1 === undefined ? {} : { paidAutomaticWorkV1 }),
       ...(params.serverId ? { serverId: params.serverId } : {}),
       ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
       ...(params.actionsSettingsProvider && !readExternalActionRequesterPolicy(actionId, context)
@@ -725,6 +762,9 @@ export function createCliActionExecutorHarness(
       return result;
     },
     executor: {
+      requestApprovalForAdmittedInvocation: args => runOnCapturedHome(() => executor.requestApprovalForAdmittedInvocation({
+        ...args, context: resolveContext(args.context, args.actionId),
+      })),
       admitContributedSessionReadSet: (declaration, input, context) => runOnCapturedHome(() =>
         executor.admitContributedSessionReadSet(declaration, input, resolveContext(context, 'action.invoke'))),
       prepare: (actionId, input, context, options) => runOnCapturedHome(() => {

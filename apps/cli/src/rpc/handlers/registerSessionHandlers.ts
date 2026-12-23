@@ -156,6 +156,7 @@ export function registerSessionHandlers(
         revalidateExplicitUserRequest?: Parameters<typeof registerSessionUserMessageSendHandler>[1]['revalidateExplicitUserRequest'];
         waitForSessionRuntimeControls?: (signal?: AbortSignal) => Promise<boolean>;
         accessPolicy?: FilesystemAccessPolicy;
+        readKnownProjectRoots?: (context?: import('@/api/rpc/types').RpcHandlerContext) => readonly string[];
         filesystemEffectAdmission?: FilesystemEffectAdmission;
         readSessionAttachmentNativeRuntime?: () => SessionAttachmentNativeRuntime | null | undefined;
         executionBudgetRegistry?: ExecutionBudgetRegistry;
@@ -172,6 +173,11 @@ export function registerSessionHandlers(
         browserDiagnostics?: BrowserDiagnosticsRoutes | null;
         browserRecording?: BrowserRecordingRoutes | null;
         simulatorPreview?: SimulatorPreviewRoutes | null;
+        /**
+         * `false` on the Machine transport: there the `devices` Machine role registers the browser,
+         * diagnostics, recording and simulator families as its own owned set (and none while off).
+         */
+        registerDeviceFamilies?: boolean;
         daemonContributionRegistryProjection?: DaemonContributionRegistryProjectionRegistrationOptions;
         daemonPluginInvocationLogs?: DaemonPluginInvocationLogReadHandlerOptions;
         machineAdmissionTransport?: NonNullable<
@@ -276,23 +282,28 @@ export function registerSessionHandlers(
     registerDaemonLocalServicePreviewSnapshotHandler(rpcHandlerManager, {
         localServicesPreview: opts?.localServicesPreview ?? null,
     });
-    registerDaemonBrowserControlHandler(rpcHandlerManager, {
-        browserControl: opts?.browserControl ?? null,
-    });
-    registerDaemonBrowserDiagnosticsSnapshotHandler(rpcHandlerManager, {
-        browserDiagnostics: opts?.browserDiagnostics ?? null, resolveBrowserControl: () => opts?.browserControl ?? null,
-    });
-    registerDaemonBrowserRecordingHandlers(rpcHandlerManager, {
-        browserRecording: opts?.browserRecording ?? null, resolveBrowserControl: () => opts?.browserControl ?? null,
-    });
-    registerDaemonSimulatorPreviewHandlers(rpcHandlerManager, {
-        simulatorPreview: opts?.simulatorPreview ?? null,
-    });
+    if (opts?.registerDeviceFamilies !== false) {
+        registerDaemonBrowserControlHandler(rpcHandlerManager, {
+            browserControl: opts?.browserControl ?? null,
+        });
+        registerDaemonBrowserDiagnosticsSnapshotHandler(rpcHandlerManager, {
+            browserDiagnostics: opts?.browserDiagnostics ?? null, resolveBrowserControl: () => opts?.browserControl ?? null,
+        });
+        registerDaemonBrowserRecordingHandlers(rpcHandlerManager, {
+            browserRecording: opts?.browserRecording ?? null, resolveBrowserControl: () => opts?.browserControl ?? null,
+        });
+        registerDaemonSimulatorPreviewHandlers(rpcHandlerManager, {
+            simulatorPreview: opts?.simulatorPreview ?? null,
+        });
+    }
     registerPreviewEnvHandler(rpcHandlerManager);
     registerWorkspaceFileListHandler(createFilesystemEffectRpcRegistrar(rpcHandlerManager, filesystemEffectAdmission,
         failure => ({ ok: false, errorCode: failure.errorCode, details: failure.details })), workingDirectory, { accessPolicy });
     registerWorkspaceFileSearchHandler(createFilesystemEffectRpcRegistrar(rpcHandlerManager, filesystemEffectAdmission,
-        failure => ({ ok: false, code: failure.errorCode, message: failure.error, details: failure.details })), workingDirectory, { accessPolicy });
+        failure => ({ ok: false, code: failure.errorCode, message: failure.error, details: failure.details })), workingDirectory, {
+        accessPolicy,
+        ...(opts?.readKnownProjectRoots ? { readKnownProjectRoots: opts.readKnownProjectRoots } : {}),
+    });
     registerWorkspaceFileReplaceHandlers(createFilesystemEffectRpcRegistrar(rpcHandlerManager, filesystemEffectAdmission,
         failure => ({ ok: false, code: failure.errorCode, details: failure.details })), workingDirectory, { accessPolicy,
         actionExecutor: opts?.workspaceFileReplaceActionExecutor,
@@ -322,6 +333,7 @@ export function registerSessionHandlers(
         revalidateExplicitUserRequest: opts?.revalidateExplicitUserRequest,
     });
     registerSessionControlHandlers(authorizedSessionRpcHandlerManager, {
+        sessionId: opts?.sessionId,
         getSessionMetadata: opts?.getSessionMetadata ?? null,
         isUsageLimitRecoveryEnabled: opts?.isUsageLimitRecoveryEnabled ?? null,
         checkRuntimeAuthUsageLimitRecovery: opts?.checkRuntimeAuthUsageLimitRecovery ?? null,

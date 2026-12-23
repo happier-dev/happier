@@ -55,7 +55,7 @@ export type RailIntent = Readonly<
 
 /** The access word, once, at the database identity (decision E); the Popover says what it means. */
 export function AccessWord(
-  props: Readonly<{ descriptor: DatabaseDescriptorV1; asText?: boolean }>,
+  props: Readonly<{ descriptor: DatabaseDescriptorV1 }>,
 ) {
   const translate = usePluginTranslation();
   const host = useHostDatabaseWorkbench();
@@ -73,7 +73,6 @@ export function AccessWord(
     : selected.canWrite
     ? translate('plugins.database.access.canEdit', 'Can edit')
     : translate('plugins.database.access.readOnly', 'Read only');
-  if (props.asText) return <Text variant="meta" tone="secondary" value={word} />;
   return (
     <Popover
       open={open}
@@ -197,8 +196,8 @@ function MachineAgentAccess({ targetKey, level }: Readonly<{ targetKey: string; 
 export function DatabaseIdentity(
   props: Readonly<{
     descriptor: DatabaseDescriptorV1;
-    /** Inside another control (the rail tab's picker) the access word is said, not pressed. */
-    accessAsText?: boolean;
+    /** The rail picker renders the access control beside its own trigger. */
+    hideAccess?: boolean;
     /** The navigation bar above already names the database (a phone's root): the facts and access stand alone. */
     nameInChrome?: boolean;
   }>,
@@ -206,7 +205,7 @@ export function DatabaseIdentity(
   return (
     <DatabaseIdentityLines name={props.descriptor.label} facts={databaseFacts(props.descriptor)}
       nameInChrome={props.nameInChrome}
-      access={<AccessWord descriptor={props.descriptor} asText={props.accessAsText} />} />
+      access={props.hideAccess ? undefined : <AccessWord descriptor={props.descriptor} />} />
   );
 }
 
@@ -272,6 +271,8 @@ const SchemaGroup = React.memo(function SchemaGroup(
       {...(props.open && count !== undefined ? { count } : {})}
       expanded={props.open}
       onExpandedChange={onExpandedChange}
+      {...(props.open && status === 'empty'
+        ? { empty: props.translate('plugins.database.insights.noTables', 'No tables in this schema') } : {})}
     >
       {props.open ? renderRelationCatalogue(view, () => (
         <>

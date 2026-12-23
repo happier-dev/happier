@@ -57,11 +57,11 @@ export function StorageAgentSessionsPage(props: Readonly<{
     const unavailable = list.value?.unavailableSources;
     const sources = totals.value?.sources ?? NO_SOURCES;
     const sourcesByKey = React.useMemo(() => new Map(sources.map(row => [localHistorySourceKey(row.source), row])), [sources]);
-    const refresh = () => {
+    const refreshInventory = () => {
         totals.retry();
         list.retry();
-        due.retry();
     };
+    const refresh = () => { refreshInventory(); due.retry(); };
     const onRetentionChanged = (source: LocalHistorySourceStatus['source'], change: Readonly<{ currentDays: number | null; never: boolean }>) => {
         const key = localHistorySourceKey(source);
         totals.update(value => ({ ...value, sources: value.sources.map(row =>
@@ -125,7 +125,7 @@ export function StorageAgentSessionsPage(props: Readonly<{
                     {dueRows?.length ? (
                         <ItemGroup header="none">
                             <Item testID="local-history-due-review" title={t('machineStorage.localHistory.dueCount', { count: dueRows.length })}
-                                onPress={() => showLocalHistoryKeepSheet({ rows: dueRows, sources, target, onChanged: refresh })} />
+                                onPress={() => showLocalHistoryKeepSheet({ rows: dueRows, sources, target, beginDueReview: due.beginReview, onChanged: refreshInventory })} />
                         </ItemGroup>
                     ) : null}
                     {sources.length ? (
@@ -178,7 +178,7 @@ export function StorageAgentSessionsPage(props: Readonly<{
                                     source={source} serverId={props.serverId} compact={layout.compact}
                                     disabled={!target.enabled} showDivider={index < rows.length - 1 || Boolean(list.value?.nextCursor || cursorHistory.length)}
                                     onKeep={source?.canKeep && row.leavesAtMs !== null ? () => showLocalHistoryKeepSheet({
-                                        rows: [row], sources, target, onChanged: refresh,
+                                        rows: [row], sources, target, beginDueReview: due.beginReview, onChanged: refreshInventory,
                                     }) : undefined} />;
                             })}
                             {cursorHistory.length || list.value?.nextCursor ? (

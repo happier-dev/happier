@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs } from "@happier-dev/protocol/voice/hostedVoice";
 import { createDbMocks, installDbModuleMock } from "@/app/api/testkit/dbMocks";
@@ -11,7 +12,8 @@ const { inHostedVoiceWrite, completeVoiceSession } = vi.hoisted(() => ({
 const dbMocks = createDbMocks({
     voiceSessionLease: ["findMany", "findFirst", "updateMany"],
 } as const);
-installDbModuleMock({ db: dbMocks.db });
+const queryRaw = vi.fn();
+installDbModuleMock({ db: { ...dbMocks.db, $queryRaw: queryRaw } });
 
 vi.mock("./inHostedVoiceWrite", () => ({ inHostedVoiceWrite }));
 vi.mock("@/app/api/routes/voice/voiceSessionComplete", () => ({ completeVoiceSession }));
@@ -43,12 +45,11 @@ describe("hostedVoiceLeaseSweeper W26-V exact-deadline arming cost contract", ()
             }
             return [];
         });
-        dbMocks.db.voiceSessionLease.findFirst.mockImplementation(async (args?: { where?: Record<string, unknown> }) => {
-            // Only the unclaimed reservation exists while now < expiresAt; claimed probes return null.
-            const where = args?.where ?? {};
-            if (Date.now() >= expiresAt.getTime()) return null;
-            if ("claimedAt" in where) return null;
-            return { id: "unclaimed-1", expiresAt, claimedAt: null, lastHeartbeatAt: null, endedAt: null };
+        queryRaw.mockImplementation(async () => {
+            if (Date.now() >= expiresAt.getTime()) {
+                return [{ remainingCount: 0, minEndedAt: null, minLastHeartbeatAt: null, minClaimedOnlyAt: null, minRelevantExpiresAt: null }];
+            }
+            return [{ remainingCount: 1, minEndedAt: null, minLastHeartbeatAt: null, minClaimedOnlyAt: null, minRelevantExpiresAt: expiresAt }];
         });
 
         const sweeper = startHostedVoiceLeaseSweeper();
@@ -98,19 +99,17 @@ describe("hostedVoiceLeaseSweeper W26-V exact-deadline arming cost contract", ()
             }
             return [];
         });
-        dbMocks.db.voiceSessionLease.findFirst.mockImplementation(async (args?: { where?: Record<string, unknown> }) => {
-            if (!lease) return null;
-            const where = args?.where ?? {};
-            if (where.endedAt && typeof where.endedAt === "object" && "not" in where.endedAt) {
-                return lease.endedAt ? lease : null;
+        queryRaw.mockImplementation(async () => {
+            if (!lease) {
+                return [{ remainingCount: 0, minEndedAt: null, minLastHeartbeatAt: null, minClaimedOnlyAt: null, minRelevantExpiresAt: null }];
             }
-            if (where.endedAt === null && where.lastHeartbeatAt === null) {
-                return lease.endedAt === null && lease.lastHeartbeatAt === null ? lease : null;
-            }
-            if (where.endedAt === null && where.lastHeartbeatAt && typeof where.lastHeartbeatAt === "object") {
-                return lease.endedAt === null && lease.lastHeartbeatAt !== null ? lease : null;
-            }
-            return lease;
+            return [{
+                remainingCount: 1,
+                minEndedAt: lease.endedAt,
+                minLastHeartbeatAt: lease.endedAt ? null : lease.lastHeartbeatAt,
+                minClaimedOnlyAt: lease.endedAt || lease.lastHeartbeatAt ? null : lease.claimedAt,
+                minRelevantExpiresAt: lease.endedAt || !lease.claimedAt ? lease.expiresAt : null,
+            }];
         });
 
         const sweeper = startHostedVoiceLeaseSweeper();
@@ -153,34 +152,35 @@ describe("hostedVoiceLeaseSweeper W26-V exact-deadline arming cost contract", ()
     it("keeps the earliest committed deadline from a wake during a sweep and replaces it with an earlier one", async () => {
         const { startHostedVoiceLeaseSweeper } = await import("./hostedVoiceLeaseSweeper");
         const startedAt = Date.now();
-        const firstRead = Promise.withResolvers<null>();
+        const emptyRow = [{ remainingCount: 0, minEndedAt: null, minLastHeartbeatAt: null, minClaimedOnlyAt: null, minRelevantExpiresAt: null }];
+        const firstRead = createDeferred<typeof emptyRow>();
         dbMocks.db.voiceSessionLease.findMany.mockResolvedValue([]);
-        dbMocks.db.voiceSessionLease.findFirst.mockReturnValueOnce(firstRead.promise).mockResolvedValue(null);
+        queryRaw.mockReturnValueOnce(firstRead.promise).mockResolvedValue(emptyRow);
 
         const sweeper = startHostedVoiceLeaseSweeper();
         try {
             await vi.advanceTimersByTimeAsync(0);
-            expect(dbMocks.db.voiceSessionLease.findFirst).toHaveBeenCalledTimes(1);
+            expect(queryRaw).toHaveBeenCalledTimes(1);
 
             // The active pass has already taken its snapshot when these commits arrive.
             sweeper.wake(startedAt + 120_000);
             sweeper.wake(startedAt + 90_000);
-            firstRead.resolve(null);
+            firstRead.resolve(emptyRow);
             await vi.advanceTimersByTimeAsync(89_999);
-            expect(dbMocks.db.voiceSessionLease.findFirst).toHaveBeenCalledTimes(1);
+            expect(queryRaw).toHaveBeenCalledTimes(1);
             await vi.advanceTimersByTimeAsync(1);
-            expect(dbMocks.db.voiceSessionLease.findFirst).toHaveBeenCalledTimes(2);
+            expect(queryRaw).toHaveBeenCalledTimes(2);
 
             sweeper.wake(startedAt + 210_000);
             sweeper.wake(startedAt + 150_000);
             await vi.advanceTimersByTimeAsync(59_999);
-            expect(dbMocks.db.voiceSessionLease.findFirst).toHaveBeenCalledTimes(2);
+            expect(queryRaw).toHaveBeenCalledTimes(2);
             await vi.advanceTimersByTimeAsync(1);
-            expect(dbMocks.db.voiceSessionLease.findFirst).toHaveBeenCalledTimes(3);
+            expect(queryRaw).toHaveBeenCalledTimes(3);
             await vi.advanceTimersByTimeAsync(60_000);
-            expect(dbMocks.db.voiceSessionLease.findFirst).toHaveBeenCalledTimes(3);
+            expect(queryRaw).toHaveBeenCalledTimes(3);
         } finally {
-            firstRead.resolve(null);
+            firstRead.resolve(emptyRow);
             await sweeper.stop();
         }
     });

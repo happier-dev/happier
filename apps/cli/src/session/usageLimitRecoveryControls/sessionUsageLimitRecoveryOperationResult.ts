@@ -1,7 +1,7 @@
 import { normalizeSessionUsageLimitRecoveryOperationResultV1, SessionUsageLimitRecoveryOperationResultV1Schema } from '@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1';
 import type { ConnectedServiceUxDiagnosticV1, SessionUsageLimitRecoveryOperationResultErrorStatusV1, SessionUsageLimitRecoveryOperationResultOkStatusV1, SessionUsageLimitRecoveryOperationResultV1 } from '@happier-dev/protocol';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
-import { isRpcMethodNotAvailableError } from '@happier-dev/protocol/rpcErrors';
+import { isRpcError, isRpcMethodNotAvailableError } from '@happier-dev/protocol/rpcErrors';
 import { isAxiosError } from 'axios';
 import { isNetworkConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 
@@ -53,9 +53,15 @@ export function normalizeUsageLimitRecoveryOperationResult(
   return attachLocalMetadata(result, params.metadata ?? readMetadata(value));
 }
 
+/** Preserve the reset outcome when a subsequent recovery step cannot settle. */
+export function reportResetLifecycleChange(result: ResultWithLocalMetadata, errorCode: string, cause?: unknown): ResultWithLocalMetadata {
+  return { ...result, diagnostics: { ...result.diagnostics, recoveryLifecycleErrorCode: readActionErrorCodeV1(cause) ?? errorCode } };
+}
+
 /** An unreached Machine stays unavailable. A typed refusal from Home or the Machine keeps its own cause. */
 export function projectUsageLimitRecoveryMachineFailure(error: unknown): Readonly<{ ok: false; errorCode: string; error: string }> {
-  const typed = isRpcMethodNotAvailableError(error) || isAxiosError(error) ? null : readActionErrorCodeV1(error);
+  const typed = isRpcMethodNotAvailableError(error) || isAxiosError(error) ? null
+    : (isRpcError(error) ? error.failureCause?.errorCode : null) ?? readActionErrorCodeV1(error);
   const errorCode = typed && !isNetworkConnectionErrorCode(typed)
     ? typed : 'session_usage_limit_recovery_control_target_machine_unavailable';
   return { ok: false, errorCode, error: errorCode };

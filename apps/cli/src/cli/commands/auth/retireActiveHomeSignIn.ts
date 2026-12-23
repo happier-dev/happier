@@ -11,7 +11,10 @@ import { clearServerScopedAuthState } from './clearServerScopedAuthState';
  * incomplete; that incomplete stop is then rethrown so no caller claims a
  * complete sign-out while a daemon may retain its own Account custody.
  */
-export async function retireActiveHomeSignIn(signal?: AbortSignal): Promise<Readonly<{ daemonStopped: boolean }>> {
+export async function retireActiveHomeSignIn(
+  signal?: AbortSignal,
+  deliberateSignOutForServerId?: string,
+): Promise<Readonly<{ daemonStopped: boolean }>> {
   clearActiveAccountSettingsSnapshot();
   let daemonStopped = false;
   let daemonStopIncomplete: Error | null = null;
@@ -21,8 +24,14 @@ export async function retireActiveHomeSignIn(signal?: AbortSignal): Promise<Read
     if (!isDaemonStopIncompleteError(error)) throw error;
     daemonStopIncomplete = error;
   }
-  await clearCredentials();
-  await clearServerScopedAuthState(configuration.activeServerId);
+  const serverId = deliberateSignOutForServerId ?? configuration.activeServerId;
+  if (deliberateSignOutForServerId && !daemonStopIncomplete) {
+    await clearServerScopedAuthState(serverId);
+    await clearCredentials({ serverId, deliberateSignOut: true });
+  } else {
+    await clearCredentials({ serverId });
+    await clearServerScopedAuthState(serverId);
+  }
   if (daemonStopIncomplete) throw daemonStopIncomplete;
   return { daemonStopped };
 }
@@ -32,12 +41,13 @@ export async function signOutActiveHome(
   signal?: AbortSignal,
   onIncompleteAfterHomeSignOut?: () => void,
 ): Promise<Readonly<{ daemonStopped: boolean; homeSignOutConfirmed: boolean }>> {
+  const homeProfileId = configuration.activeServerId;
   clearActiveAccountSettingsSnapshot();
   const homeSignOutConfirmed = credentials && hasStoredSessionCredentialProvenance(credentials)
     ? await confirmAccountSignInLogout(credentials.token, signal)
     : false;
   try {
-    const { daemonStopped } = await retireActiveHomeSignIn(signal);
+    const { daemonStopped } = await retireActiveHomeSignIn(signal, homeProfileId);
     return { daemonStopped, homeSignOutConfirmed };
   } catch (error) {
     if (homeSignOutConfirmed && isDaemonStopIncompleteError(error)) onIncompleteAfterHomeSignOut?.();

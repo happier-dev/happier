@@ -30,6 +30,25 @@ function build(params: Readonly<{
 }
 
 describe('buildNewSessionAuthoringContext', () => {
+    it('requires a controller for native Cloud', () => {
+        const context = buildNewSessionAuthoringContext({
+            automationDraft: DISABLED,
+            automationFeatureEnabled: false,
+            selectedMachineId: null,
+            selectedMachine: null,
+            selectedPath: '',
+            directoryKind: 'managed',
+            scope: { serverId: 'authoring-home', accountId: 'authoring-account' },
+            buildDraft: () => ({
+                ...BASE_DRAFT,
+                directoryKind: 'managed',
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                providerEnvironment: { selection: { savedEnvironmentId: 'native-environment' } },
+            }),
+        });
+        expect(context.canSubmit).toBe(false);
+    });
+
     it('launches an ordinary disabled inline draft', () => {
         const context = build({ draft: DISABLED });
         expect(context.canSubmit).toBe(true);

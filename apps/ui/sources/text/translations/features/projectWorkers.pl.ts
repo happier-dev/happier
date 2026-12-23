@@ -1,8 +1,9 @@
+import { slavicPlural } from '../findTranslations.shared';
 import type { ProjectWorkersTranslations } from '../projectWorkersTranslations.shared';
 
 export const projectWorkers: ProjectWorkersTranslations = {
   projectWorkers: {
-    offlineMachines: ({ count }: { count: number }) => `${count} maszyn offline`,
+    offlineMachines: ({ count }: { count: number }) => `${count} ${slavicPlural(count, 'maszyna', 'maszyny', 'maszyn')} offline`,
     draftKept: 'Twoja zmiana nie jest jeszcze zapisana.',
     draftRetry: 'Spróbuj zapisać ponownie',
     draftDiscard: 'Odrzuć zmianę',

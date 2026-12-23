@@ -72,6 +72,9 @@ async function commitInlineField(
 
 const routeParamsRef = vi.hoisted(() => ({ current: {} as Record<string, string | string[] | undefined> }));
 const scrollTo = vi.hoisted(() => vi.fn());
+const box = vi.hoisted(() => (top: number, height: number) => ({ getBoundingClientRect: () => ({ left: 0, top, width: 1200, height }) }));
+/** Where the focusable sections stand in the page, as the browser measures them. */
+const SECTION_TOPS: Readonly<Record<string, number>> = { 'settings.voice.section.privacy': 1200, 'settings.voice.section.local': 900 };
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 vi.mock('react-native', async () => {
@@ -79,7 +82,7 @@ vi.mock('react-native', async () => {
     // The native scroll handle is the only synthetic part of focus scrolling; ItemList and its registry remain real.
     return createReactNativeWebMock({ ScrollView: React.forwardRef<{ scrollTo: typeof scrollTo }, ScrollViewProps>(
         (props, ref) => {
-            React.useImperativeHandle(ref, () => ({ scrollTo }), []);
+            React.useImperativeHandle(ref, () => ({ scrollTo, getInnerViewNode: () => box(0, 1800) }), []);
             return React.createElement('ScrollView', props, props.children);
         },
     ) });
@@ -125,7 +128,12 @@ async function renderVoiceSettings(intent: VoiceSettingsIntent, happierVoiceEnab
             ...settings, ...normalizeVoiceSettingsLocalDelta({ voice: settings.voice }, settings),
         }), { features: buildServerFeaturesResponse({ voiceEnabled: true, happierVoiceEnabled }) });
     } else account.replaceVoice(voiceSettingsParse(voiceState));
-    return renderSettingsView(<VoiceSettingsIntentDetailsScreen intent={intent} />);
+    return renderSettingsView(<VoiceSettingsIntentDetailsScreen intent={intent} />, {
+        createNodeMock: (node) => {
+            const top = SECTION_TOPS[String(node.props?.testID)];
+            return top === undefined ? null : box(top, 320);
+        },
+    });
 }
 
 beforeEach(() => {
@@ -374,6 +382,21 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
             });
         });
         expect(scrollTo).toHaveBeenCalledTimes(1);
+    });
+
+    it('scrolls to your own stack where it stands in the page, though it opens inside its mode row', async () => {
+        voiceState.providerId = 'local_conversation';
+        routeParamsRef.current = { focus: 'local' };
+        const screen = await renderVoiceSettings("conversations");
+        const { onContentSizeChange, onLayout } = screen.tree.root.findByType(ItemList).props;
+        if (!onContentSizeChange || !onLayout) throw new Error('Settings list layout callbacks missing');
+        await act(async () => {
+            onContentSizeChange(0, 1800);
+            // Its nearest parent is the mode row, so it reports a place near the top of that row.
+            screen.findByTestId('settings.voice.section.local')!.props.onLayout({ nativeEvent: { layout: { y: 40, height: 320 } } });
+            onLayout(createLayoutChangeEvent({ x: 0, y: 0, width: 1200, height: 400 }));
+        });
+        expect(scrollTo.mock.calls).toEqual([[{ y: 860, animated: false }]]);
     });
 
     it.each([

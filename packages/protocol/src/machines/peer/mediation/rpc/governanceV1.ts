@@ -1,5 +1,6 @@
 import { RPC_INTERNAL_METHOD_FAMILIES } from '../../../../rpc/methodDescriptors.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../../../../rpc/methods.js';
+import { resolveSocketRpcSessionAuthorization } from '../../../../rpc/socketSessionAuthorization.js';
 import { PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '../../../../actions/projectDefinitionActionIdsV1.js';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '../../../../actions/operations/methodsV1.js';
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '../../../managed/actionIdsV1.js';
@@ -8,7 +9,7 @@ import { USAGE_SOURCE_ACTION_IDS } from '../../../../usage/usageSourcesActionIds
 import { MACHINE_SERVICE_ACTION_IDS } from '../../../../local/services/actionIdsV1.js';
 import { MACHINE_CAPABILITIES_DETECT_ACTION_ID, MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID } from '../../../../actions/specs/machineConnectionActionIdsV1.js';
 import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '../../../../actions/specs/machineConnectionActionIdsV1.js';
-import { SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID } from '../../../../actions/actionIds.js';
+import { SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '../../../../actions/actionIds.js';
 import { LOCAL_HISTORY_READ_ACTION_IDS, LOCAL_HISTORY_WRITE_ACTION_IDS } from '../../../../actions/specs/localHistoryActionIdsV1.js';
 
 export type MachineRpcGovernanceClassification = 'action_spec_bound' | 'internal_only' | 'advisory_unclassified';
@@ -82,7 +83,8 @@ const ACTION_SPEC_RPC_METHOD_IDS = Object.freeze({
   [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE]: 'session.usageLimit.waitResume.enable',
   [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL]: 'session.usageLimit.waitResume.cancel',
   [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW]: 'session.usageLimit.checkNow',
-  [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT]: 'session.usageLimit.consumeResetCredit',
+  [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT]: SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit,
+  [SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT]: SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit,
   [RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT]: 'projects.worker.copy.inspect',
   [RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET]: 'search.settings.get',
   [RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET]: 'search.settings.set',
@@ -152,7 +154,6 @@ const ACTION_SPEC_RPC_METHOD_IDS = Object.freeze({
   [SESSION_RPC_METHODS.SESSION_CHECKPOINT]: 'session.checkpoint',
   [SESSION_RPC_METHODS.SESSION_RESTORE]: 'session.restore',
   [SESSION_RPC_METHODS.SESSION_TERMINAL_COMPOSER_CLEAR]: 'session.terminalComposer.clear',
-  [SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION]: 'session.model.transition',
   [RPC_METHODS.DAEMON_SESSION_HANDOFF_START]: 'session.handoff',
   [RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET]: 'session.handoff.prepare_target',
   [RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET]: 'session.handoff.prepare_target_result.get',
@@ -302,6 +303,7 @@ const READ_ONLY_RPC_GOVERNANCE = Object.freeze({
   [RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION]: 'advisory_unclassified',
   [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE]: 'internal_only',
   [RPC_METHODS.DAEMON_GUARD_WATCH]: 'internal_only',
+  [RPC_METHODS.DAEMON_GUARD_WARNINGS_WATCH]: 'internal_only',
   [RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH]: 'internal_only',
   [RPC_METHODS.DAEMON_VITALS_WATCH]: 'internal_only',
   [RPC_METHODS.DAEMON_PROCESSES_WATCH]: 'internal_only',
@@ -399,6 +401,7 @@ const PMS5_DIRECT_INTERNAL_METHODS = new Set<string>([
   RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_PERSONAL_RELAY_START,
   RPC_METHODS.DAEMON_BROWSER_VIEW_LIST,
   RPC_METHODS.DAEMON_BROWSER_VIEW_WATCH,
+  RPC_METHODS.DAEMON_BROWSER_BRIDGE_STATUS_WATCH,
   RPC_METHODS.DAEMON_BROWSER_CONTEXT_DISPATCH,
   RPC_METHODS.DAEMON_BROWSER_DIAGNOSTICS_SNAPSHOT,
   RPC_METHODS.DAEMON_BROWSER_RECORDING_START,
@@ -557,7 +560,9 @@ export function resolveMachineRpcGovernance(method: string): MachineRpcGovernanc
   if (method === MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1.method) {
     return { rpcClassification: MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1.rpcClassification, agentMachineReach: 'drive' };
   }
-  const actionSpecId = ACTION_SPEC_RPC_METHOD_IDS[method as keyof typeof ACTION_SPEC_RPC_METHOD_IDS];
+  const actionSpecId = method === SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION
+    ? resolveSocketRpcSessionAuthorization(method)?.actionId
+    : ACTION_SPEC_RPC_METHOD_IDS[method as keyof typeof ACTION_SPEC_RPC_METHOD_IDS];
   if (actionSpecId) {
     return { rpcClassification: 'action_spec_bound', actionSpecId };
   }

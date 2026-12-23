@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 
 import { resolveStrictV2ProfileSecretReadiness } from './resolveStrictV2ProfileSecretReadiness';
-import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import { resolveSavedSecretReference, type SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 
 const profile = AIBackendProfileSchema.parse({
     id: 'work',
@@ -66,6 +66,30 @@ describe('resolveStrictV2ProfileSecretReadiness', () => {
                 },
             },
         });
+    });
+
+    it('keeps the selection ahead of a ready default and Machine credential when the selection disappears', () => {
+        const chosen = { ...personalSecret, id: 'one-launch-selection' };
+        const readiness = (available: readonly typeof personalSecret[]) => resolveStrictV2ProfileSecretReadiness({
+            profile,
+            defaultBindings: { ANTHROPIC_API_KEY: personalSecret.id },
+            selectedSecretIds: { ANTHROPIC_API_KEY: chosen.id },
+            machineEnvReadyByName: { ANTHROPIC_API_KEY: true },
+            resolveSavedSecretReference: ref => resolveSavedSecretReference(null, available, ref, { includeMaterial: false }),
+        });
+        expect(readiness([personalSecret, chosen])).toEqual({
+            ok: true, secretReferenceOverlay: { v: 1, bindings: { ANTHROPIC_API_KEY: { ref: chosen.id } } },
+        });
+        expect(readiness([personalSecret])).toEqual({ ok: false, reason: 'saved_secret_selection_unavailable' });
+    });
+
+    it('requires an unavailable Profile binding to be repaired even when the Machine has a credential', () => {
+        expect(resolveStrictV2ProfileSecretReadiness({
+            profile,
+            defaultBindings: { ANTHROPIC_API_KEY: personalSecret.id },
+            machineEnvReadyByName: { ANTHROPIC_API_KEY: true },
+            resolveSavedSecretReference: ref => resolveSavedSecretReference(null, [], ref),
+        })).toEqual({ ok: false, reason: 'saved_secret_selection_unavailable' });
     });
 
     it('fails typed when plaintext exists only in the current Session draft', () => {

@@ -354,7 +354,7 @@ describe('own-server target at the Action host boundary', () => {
     for (const { scenario, sourceKind } of [
         ...(['iroh_publication_refused', 'iroh_publication_loopback', 'iroh_publication_host_network', 'private_publication_matching_restore', 'private_publication_refused', 'private_publication_withdrawal_refused', 'private_publication_failed_attempt', 'private_publication_forward_withdrawal', 'private_network_cross_host'] as const)
             .map(scenario => ({ scenario, sourceKind: 'stored' as const })),
-        ...(['promote_repository_production', 'promote_repository_production_rebuild', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_first_deploy', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_required', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_restore', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'public_backup_inventory_concurrency', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
+        ...(['promote_repository_production', 'promote_repository_production_rebuild', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_first_deploy', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_required', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_restore', 'public_backup_restore_unverified', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'public_backup_inventory_concurrency', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['telemetry_delivery', 'telemetry_own_collector', 'telemetry_no_header'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['stop_first_route_direct', 'stop_first_route_tunnel', 'stop_first_replaces_start_first'] as const)
@@ -384,6 +384,8 @@ describe('own-server target at the Action host boundary', () => {
         const uploadedVolume = scenario.startsWith('standalone_public_restore_volume_upload');
         const restoreActivationFailure = scenario.startsWith('standalone_public_restore_volume_upload_activation_failure');
         const restoreSuperseded = scenario === 'standalone_public_restore_volume_upload_activation_failure_superseded';
+        const unverifiedBackupRestore = scenario === 'public_backup_restore_unverified';
+        const publicBackupRestore = scenario === 'public_backup_restore' || unverifiedBackupRestore;
         const retainedBackupTransport = scenario === 'public_backup_restore_local' ? 'local'
             : scenario === 'public_backup_restore_sftp' ? 'sftp' : undefined;
         const runtimeRead = scenario === 'runtime_reads' || scenario === 'runtime_health' || scenario === 'runtime_failed_logs';
@@ -1736,7 +1738,7 @@ describe('own-server target at the Action host boundary', () => {
                     const nativeActions = { deploymentBackupAction, deploymentRestore,
                         ...(scenario === 'public_backup' ? { deploymentAction:
                             createDaemonDeploymentActionDeps({ ...host, resolveRequesterIdentity }).deploymentAction } : {}) };
-                    const executor = scenario === 'public_backup_restore' || scenario === 'public_backup'
+                    const executor = publicBackupRestore || scenario === 'public_backup'
                         ? createCliActionExecutorFromCredentials({ credentials, serverId: 'home', serverApiUrl: serverHttpBaseUrl,
                             serverIdentityId: host.serverId, machineId: 'machine-a',
                             actionsSettingsProvider: { getActionsSettings: () => actionsSettings },
@@ -1784,11 +1786,12 @@ describe('own-server target at the Action host boundary', () => {
                     }
                     const backupConfiguration = environment.content.backup;
                     if (!backupConfiguration || 'notNeeded' in backupConfiguration) throw new Error('Expected configured backups');
-                    const backupNotice = (check: 'run' | 'verify' | 'prune' | 'restore') => [...stored.values()].flatMap(row => {
+                    const backupNoticeEntry = (check: 'run' | 'verify' | 'prune' | 'restore') => [...stored].flatMap(([artifactId, row]) => {
                         const header = AccountNoticeArtifactHeaderV1Schema.safeParse(decodePlainArtifactStoredContent(String(row.header)));
-                        return header.success ? [header.data] : [];
-                    }).find(header => header.source.kind === 'host' && header.source.topic === 'service_health'
+                        return header.success ? [{ artifactId, header: header.data }] : [];
+                    }).find(({ header }) => header.source.kind === 'host' && header.source.topic === 'service_health'
                         && header.source.subject.kind === 'backup' && header.source.subject.check === check);
+                    const backupNotice = (check: Parameters<typeof backupNoticeEntry>[0]) => backupNoticeEntry(check)?.header;
                     const recordedHealth = createDeploymentBackupRecordedHealthForHost({
                         machineId: targetInput.machineId,
                         readBackupOperations: (target, context) => operations.readDeploymentBackupOperations({ target, context }) });
@@ -1988,7 +1991,7 @@ describe('own-server target at the Action host boundary', () => {
                         return;
                     }
                     // #111 → #112: the repository survives a cold operation owner.
-                    if (scenario === 'public_backup_restore') operations = await startOperations();
+                    if (publicBackupRestore) operations = await startOperations();
                     const inventory = await executor.execute('deployments.backups.inventory',
                         buildDeploymentBackupActionInputV1('deployments.backups.inventory', targetInput),
                         { ...actionContext, actionRequestId: 'public-backup-inventory' });
@@ -2070,7 +2073,7 @@ describe('own-server target at the Action host boundary', () => {
                         await vi.waitFor(() => expect(backupNotice('verify')).toMatchObject({ type: 'update', healthPhase: 'recovered', resolved: false }));
                         return;
                     }
-                    if (scenario === 'public_backup_restore') {
+                    if (publicBackupRestore) {
                         // #111: a real standalone dump exists and verifies, but the
                         // credentialed daemon factory dropped its restore handler.
                         const { configRevision: _configRevision, ...restoreTarget } = targetInput;
@@ -2108,6 +2111,27 @@ describe('own-server target at the Action host boundary', () => {
                             prepareOperationId: nextPrepared.operationId }, { ...actionContext, actionRequestId: 'standalone-backup-restore-unknown' }))
                             .toMatchObject({ ok: true, result: { kind: 'outcome_unknown', verified: false } });
                         expect(backupNotice('restore')).toMatchObject({ type: 'update', healthPhase: 'open', resolved: false });
+                        const openRestore = backupNoticeEntry('restore');
+                        if (!openRestore) throw new Error('Expected the retained Restore condition');
+                        if (unverifiedBackupRestore) {
+                            await writeFile(boundary.stateFile, JSON.stringify({
+                                ...JSON.parse(await readFile(boundary.stateFile, 'utf8')), mode: 'amcheckMissing',
+                            }));
+                            const unverifiedPreparation = await executor.execute('deployments.backups.restore', prepareInput,
+                                { ...actionContext, actionRequestId: 'standalone-backup-check-before-unverified-restore' });
+                            if (!unverifiedPreparation.ok) throw new Error(JSON.stringify(unverifiedPreparation));
+                            const unverifiedPrepared = DeploymentBackupRestoreResultV1Schema.parse(unverifiedPreparation.result);
+                            if (unverifiedPrepared.kind !== 'prepared') throw new Error('Expected explicit preparation before Restore');
+                            expect(await executor.execute('deployments.backups.restore', { ...prepareInput, mode: 'confirm',
+                                prepareOperationId: unverifiedPrepared.operationId },
+                            { ...actionContext, actionRequestId: 'standalone-backup-restore-without-integrity' }))
+                                .toMatchObject({ ok: true, result: { kind: 'restored', verified: false,
+                                    integrity: { kind: 'unavailable', reason: 'amcheck_extension_missing' } } });
+                            expect(backupNoticeEntry('restore'), 'the retained Restore condition stays open without integrity verification')
+                                .toMatchObject({ artifactId: openRestore.artifactId, header: { healthPhase: 'open', resolved: false } });
+                            expect(await docker.readOperationContainerIds()).toEqual([]);
+                            return;
+                        }
                         const finalPreparation = await executor.execute('deployments.backups.restore', prepareInput,
                             { ...actionContext, actionRequestId: 'standalone-backup-final-check' });
                         if (!finalPreparation.ok) throw new Error(JSON.stringify(finalPreparation));
@@ -2117,7 +2141,8 @@ describe('own-server target at the Action host boundary', () => {
                         expect(await executor.execute('deployments.backups.restore', { ...prepareInput, mode: 'confirm',
                             prepareOperationId: finalPrepared.operationId }, { ...actionContext, actionRequestId: 'standalone-backup-restore' }))
                             .toMatchObject({ ok: true, result: { kind: 'restored', verified: true, nextAction: 'none' } });
-                        expect(backupNotice('restore')).toMatchObject({ type: 'update', healthPhase: 'recovered', resolved: false });
+                        expect(backupNoticeEntry('restore')).toMatchObject({ artifactId: openRestore.artifactId,
+                            header: { type: 'update', healthPhase: 'recovered', resolved: false } });
                         expect(await docker.readOperationContainerIds()).toEqual([]);
                         return;
                     }
@@ -2180,6 +2205,44 @@ describe('own-server target at the Action host boundary', () => {
                             .toMatchObject({ ok: true, result: { kind: 'history', history: { entries: expect.arrayContaining([
                                 expect.objectContaining({ action: 'prune', state: 'succeeded', snapshotIds: [source.snapshot.snapshotId] }),
                             ]) } } });
+
+                        phase('retention-keep-everything');
+                        await boundary.setRepositoryConfigExitCode(7);
+                        expect(await executor.execute('deployments.backups.prune', pruneInput,
+                            { ...actionContext, actionRequestId: 'retention-prune-before-keep-everything' })).toMatchObject({ ok: false });
+                        await vi.waitFor(() => expect(backupNotice('prune')).toMatchObject({ type: 'update', healthPhase: 'open', resolved: false }));
+                        const openPrune = backupNotice('prune');
+                        await boundary.setRepositoryConfigExitCode(0);
+
+                        // Home returns the new saved retention policy. Its backup and verification
+                        // are produced by the same public Actions as the original failed prune.
+                        environment.content.backup = { ...configuration, configRevision: 2, retention: { kind: 'keepEverything' } };
+                        environment.environment.revision++;
+                        const nextTarget = { ...targetInput, expectedRevision: environment.environment.revision, configRevision: 2 };
+                        const nextRun = await executor.execute('deployments.backups.run',
+                            buildDeploymentBackupActionInputV1('deployments.backups.run', nextTarget),
+                            { ...actionContext, actionRequestId: 'retention-keep-everything-backup' });
+                        expect(nextRun, JSON.stringify(nextRun)).toMatchObject({ ok: true, result: { kind: 'verified' } });
+                        if (!nextRun.ok) throw new Error('Expected the new configuration to produce a backup');
+                        const retainedRun = DeploymentBackupRunResultV1Schema.parse(nextRun.result);
+                        const snapshot = retainedRun.manifests[0]?.snapshot;
+                        if (!snapshot) throw new Error('Expected a snapshot from the new configuration');
+                        expect(await executor.execute('deployments.backups.verify',
+                            buildDeploymentBackupActionInputV1('deployments.backups.verify', { ...nextTarget,
+                                backupOperationId: retainedRun.operationId, snapshotId: snapshot.snapshotId, level: 'manifestReadBack' }),
+                            { ...actionContext, actionRequestId: 'retention-keep-everything-verify' }))
+                            .toMatchObject({ ok: true, result: { kind: 'verified', configRevision: 2 } });
+                        expect(backupNotice('prune')).toEqual(openPrune);
+                        const beforeKeepEverything = (await readFile(boundary.eventsFile, 'utf8')).length;
+                        expect(await executor.execute('deployments.backups.prune', buildDeploymentBackupActionInputV1('deployments.backups.prune', {
+                            ...nextTarget, retention: { kind: 'keepEverything' },
+                        }), { ...actionContext, actionRequestId: 'retention-keep-everything-noop' }))
+                            .toMatchObject({ ok: true, result: { kind: 'noop', forgottenSnapshotIds: [] } });
+                        const keepEverythingEvents = (await readFile(boundary.eventsFile, 'utf8')).slice(beforeKeepEverything);
+                        const resticCommands = keepEverythingEvents.trim().split('\n').filter(Boolean)
+                            .map(line => JSON.parse(line) as { kind: string; argv?: string[] }).filter(event => event.kind === 'restic');
+                        expect(resticCommands.some(event => event.argv?.some(arg => ['config', 'snapshots', 'forget', 'prune', 'check'].includes(arg)))).toBe(false);
+                        expect(backupNotice('prune'), 'Keep everything skipped repository evaluation and cannot recover the failed Prune').toEqual(openPrune);
                     }
                     expect(await docker.readOperationContainerIds()).toEqual([]);
                     return;
@@ -3129,7 +3192,7 @@ describe('own-server target at the Action host boundary', () => {
                                     }),
                                 });
                                 const admitted = await prepareRequester(sealExternalActionRequesterAccountContextV1({
-                                    authorization: signedRoot, purpose: { kind: 'external_action' }, credentials: encodeRequesterCredentials(credentials),
+                                    authorization: signedRoot, purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(credentials),
                                     installationPublicKey, randomBytes,
                                 }));
                                 if (!admitted) throw new Error('Expected signed Preview Create custody');
@@ -5755,7 +5818,7 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
     // this is not a native process, Action or product freshness deadline.
     // The repeated real-archive drill follows its native cleanup lifetime.
     }, scenario === 'public_restore_drill' ? 0 : scenario === 'private_network_cross_host' ? 4 * 60_000
-        : scenario === 'public_backup_restore' ? 6 * 60_000
+        : scenario === 'public_backup_restore' || scenario === 'public_backup_restore_unverified' ? 6 * 60_000
         : scenario === 'runtime_stage' || scenario === 'private_publication_forward_withdrawal' || scenario === 'public_restore' || scenario.startsWith('standalone_public_restore') || scenario === 'public_copy' || scenario === 'public_preview_copy' || scenario === 'public_preview_copy_failure' || scenario === 'public_preview_configure_failure' || scenario.startsWith('public_preview_companion_') || scenario.startsWith('public_backup') || scenario.startsWith('candidate_start_first_restore') ? 3 * 60_000
         : scenario.startsWith('candidate_start_first') || scenario === 'member_health' || scenario.startsWith('candidate_backup_configured') ? 2 * 60_000 : scenario === 'runtime_reads' || scenario === 'runtime_health'
         || scenario.startsWith('telemetry_') || scenario.startsWith('retained_health') || scenario.startsWith('candidate_') || scenario.startsWith('cleanup_') || scenario.startsWith('native_preview_cleanup') ? 60_000 : undefined);

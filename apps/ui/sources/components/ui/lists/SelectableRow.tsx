@@ -11,7 +11,8 @@ import { buildActionRowAccessibilityLabel } from './actionRowAccessibility';
 import { ICON_LABEL_OPTICAL_NUDGE_STYLE } from '@/components/ui/icons/iconOpticalAlignment';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { ITEM_TITLE_MAX_LINES_WITHOUT_SUBTITLE } from './itemTextClamp';
-import { HappierOptionRow, happierHoverPaintTransitionStyle, useHappierMaterialColorResolver, type HappierFocusable, type HappierOptionRowControlProps, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
+import { HappierOptionRow, happierHoverPaintTransitionStyle, resolveHappierFocusRingVisible, useHappierMaterialColorResolver, type HappierFocusable, type HappierOptionRowControlProps, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
+import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { resolveSelectableRowPaint } from './selectableRowPaint';
 import { resolveThemeSelectedRowRimStyle } from '@/components/ui/surfaces/themeRaisedEdge';
@@ -325,7 +326,7 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
             }
         : (disabled ? ({ disabled: true } as const) : undefined);
     // Retain the native adapter's registered style binding and web-only paint.
-    const rowStyle = (pressed: boolean) => {
+    const rowStyle = (pressed: boolean, focused: boolean) => {
         const paint = resolveSelectableRowPaint(theme, { selected, hovered: isHovered, pressed, disabled, menu: isMenu, selectable: variant === 'selectable' });
         return [
         styles.row,
@@ -338,6 +339,11 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
         isMenu ? styles.rowMenu : null,
         // A menu's selected row: the selected fill's top light on dark (owner 2026-12-11).
         isMenu && selected ? resolveThemeSelectedRowRimStyle(theme) : null,
+        // A menu clips anything drawn outside its rows, so a menu row draws its keyboard ring inside its own box,
+        // as Item's menu rows do (DESIGN-17 R6); the page's outset fallback ring was cut off at the menu's edges.
+        isMenu && Platform.OS === 'web'
+            ? focusRingStyle({ focused: resolveHappierFocusRingVisible(focused), color: theme.colors.border.focus, placement: 'inset' })
+            : null,
         props.containerStyle,
         ] as HappierStyleProp;
     };

@@ -3,7 +3,11 @@ import type { DatabaseStatsCounterSampleV1, DatabaseStatsCounterComparisonV1, Da
 
 /** Compares only displayed keys. Page disappearance is never negative workload. */
 export function compareDatabaseStatsCountersV1(previous: DatabaseStatsCounterSampleV1 | undefined, current: DatabaseStatsCounterSampleV1): DatabaseStatsCounterComparisonV1 {
-    if (current.coverage.status !== 'complete' || previous && previous.coverage.status !== 'complete') return { status: 'unavailable', reason: 'partial_observation' };
+    if (current.coverage.status === 'partial' || previous?.coverage.status === 'partial') {
+        const visibilityRestricted = (current.coverage.status === 'partial' && current.coverage.reasons.includes('visibility_restricted'))
+            || (previous?.coverage.status === 'partial' && previous.coverage.reasons.includes('visibility_restricted'));
+        return { status: 'unavailable', reason: visibilityRestricted ? 'visibility_restricted' : 'partial_observation' };
+    }
     if (!previous) return { status: 'unavailable', reason: 'previous_sample_required' };
     const before = previous.intervalBasis;
     const after = current.intervalBasis;
@@ -41,6 +45,7 @@ export function compareDatabaseStatsSizeV1(previous: Readonly<{ bytes: string; o
 export type DatabaseMeasuredWindowV1 = NonNullable<HealthCheckResultV1['measurements']>;
 export type DatabaseEvidenceWindowComparisonV1 = Readonly<{
     status: 'comparable'; before: number; after: number; change: number; changePercent: number | null;
+    changePercentUnavailableReason?: 'zero_baseline';
 }> | Readonly<{ status: 'inconclusive'; reasons: readonly string[] }>;
 
 /** P4 owns comparison arithmetic; telemetry supplies its retained, already measured windows. */
@@ -72,6 +77,8 @@ export function compareDatabaseEvidenceWindowsV1(previous: DatabaseMeasuredWindo
         return { status: 'inconclusive', reasons: ['incompatible_windows'] };
     }
     const change = current.value - previous.value;
-    return { status: 'comparable', before: previous.value, after: current.value, change,
-        changePercent: previous.value === 0 ? null : change / previous.value * 100 };
+    const comparable = { status: 'comparable' as const, before: previous.value, after: current.value, change };
+    return previous.value === 0
+        ? { ...comparable, changePercent: null, changePercentUnavailableReason: 'zero_baseline' }
+        : { ...comparable, changePercent: change / previous.value * 100 };
 }

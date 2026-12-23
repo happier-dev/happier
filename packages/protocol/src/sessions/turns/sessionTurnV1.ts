@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
-import { SessionIndexedIdentifierMaxLengthV1 } from '../idsV1.js';
+import { SessionIndexedIdentifierMaxLengthV1, TurnIdSchema } from '../idsV1.js';
 import {
   SessionTurnLifecycleStatusV1Schema,
   SessionTurnRollbackStateV1Schema,
@@ -10,6 +10,7 @@ import {
   SessionTurnTranscriptAnchorsV1Schema,
   SessionTurnInitiatorV1Schema,
   SessionTurnWorkflowInvocationV1Schema,
+  SessionTurnInputIdV1Schema,
 } from './sessionTurnMutationV1.js';
 import { normalizeLegacySessionTurnAgentIdentity } from './compat/agentIdentity.js';
 import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
@@ -28,6 +29,13 @@ export const SessionTurnRollbackV1Schema = lazyZodSchema(() => z.readonly(z.loos
     updatedAt: SessionTurnTimestampV1Schema,
   })));
 export type SessionTurnRollbackV1 = z.infer<typeof SessionTurnRollbackV1Schema>;
+
+export const SessionTurnAuthorityInputV1Schema = lazyZodSchema(() => z.readonly(z.object({
+  turnId: TurnIdSchema,
+  localId: SessionTurnInputIdV1Schema,
+  observedAt: SessionTurnTimestampV1Schema,
+})));
+export type SessionTurnAuthorityInputV1 = z.infer<typeof SessionTurnAuthorityInputV1Schema>;
 
 export const SessionTurnV1Schema = lazyZodSchema(() => {
   const output = z.readonly(z.looseObject({
@@ -58,6 +66,7 @@ export const SessionTurnsProjectionV1Schema = lazyZodSchema(() => z.readonly(z.l
     v: z.literal(1),
     sessionId: SessionTurnIdentifierV1Schema,
     latestTurnId: z.optional(SessionTurnIdentifierV1Schema),
+    latestTurnAuthorityInput: z.optional(SessionTurnAuthorityInputV1Schema),
     updatedAt: SessionTurnTimestampV1Schema,
     turns: z.readonly(z.array(SessionTurnV1Schema)),
   })));

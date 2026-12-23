@@ -97,28 +97,49 @@ async function selectRelated(params: Readonly<{
     ...(params.include ? { include: [...params.include] } : {}),
   });
   try {
-    // One related walk per test file, so a file that cannot be transformed (another lane's
-    // mid-edit in the shared tree, a copied non-source file) fails only the walks through it.
-    // Those tests are reported, not run: selecting every importer of one broken module ran 147
-    // files instead of 9 for one server file (2026-11-16). The nightly full run still covers them.
+    // Vitest treats a failed transform as a change and swallows the error.
+    // Observe the existing Vite request before that happens, without re-running it.
+    const failedTransforms = new Set<string>();
+    for (const environment of new Set(vitest.projects.flatMap(project => Object.values(project.vite.environments)))) {
+      const transform = environment.transformRequest.bind(environment);
+      environment.transformRequest = async url => {
+        try {
+          return await transform(url);
+        } catch (error) {
+          const file = environment.moduleGraph.urlToModuleMap.get(url)?.file;
+          failedTransforms.add(file ? relative(params.rootDir, file).split(sep).join('/') : url);
+          throw error;
+        }
+      };
+    }
+    // Let Vitest share the graph across the suite. Split only failed walks so one file
+    // mid-edit cannot hide healthy tests. Nightly still covers unreadable importers.
     const candidates = await vitest.globTestSpecifications([...(params.filters ?? [])]);
     const selected = new Set<string>();
     const unreadable = new Map<string, number>();
-    let next = 0;
-    await Promise.all(Array.from({ length: 8 }, async () => {
-      while (next < candidates.length) {
-        const { moduleId } = candidates[next++];
-        try {
-          if ((await vitest.getRelevantTestSpecifications([moduleId])).some(spec => spec.moduleId === moduleId)) selected.add(moduleId);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          const broken = /^(\/[^\s:]+):\d+:\d+: ERROR/mu.exec(message)?.[1] ?? message.split('\n')[0];
-          unreadable.set(broken, (unreadable.get(broken) ?? 0) + 1);
+    async function walk(files: string[], filters = files): Promise<void> {
+      try {
+        const specs = await vitest.getRelevantTestSpecifications(filters);
+        const requested = new Set(files);
+        for (const spec of specs) if (requested.has(spec.moduleId)) selected.add(spec.moduleId);
+      } catch (error) {
+        if (files.length > 1) {
+          const middle = Math.floor(files.length / 2);
+          await walk(files.slice(0, middle));
+          await walk(files.slice(middle));
+          return;
         }
+        const message = error instanceof Error ? error.message : String(error);
+        const broken = /^(\/[^\s:]+):\d+:\d+: ERROR/mu.exec(message)?.[1] ?? message.split('\n')[0];
+        unreadable.set(broken, (unreadable.get(broken) ?? 0) + 1);
       }
-    }));
+    }
+    if (candidates.length) await walk(candidates.map(spec => spec.moduleId), [...(params.filters ?? [])]);
+    for (const file of [...failedTransforms].sort()) {
+      process.stderr.write(`[affected] warning TRANSFORM_FAILED ${file} — Vitest may select extra tests\n`);
+    }
     for (const [broken, count] of unreadable) {
-      process.stderr.write(`[affected] not selected: ${count} test file(s) import ${relative(params.rootDir, broken) || broken}, which does not transform\n`);
+      process.stderr.write(`[affected] not selected: ${count} test file(s) failed dependency selection: ${broken}\n`);
     }
     process.stderr.write(`[affected] ${params.workspaceDir}: ${selected.size} of ${candidates.length} test file(s) reach the change (${Math.round((Date.now() - started) / 1000)}s)\n`);
     return [...selected].map(moduleId => relative(params.rootDir, moduleId).split(sep).join('/')).sort();
@@ -296,8 +317,9 @@ export async function selectAffectedTests(rootDir: string, changedFiles: readonl
       'agent.F10.composed.test.ts', 'requesterDemand.composed.test.ts',
     ].map(file => DBW_CORE_LAYER + file) : []),
     ...(workbenchChanged || deploymentRuntimeChanged || managedDatabaseChanged ? [
-      'environment.F9.composed.test.ts', 'access.F3.composed.test.ts', 'managed.F4.composed.test.ts',
-    ].map(file => DBW_CORE_LAYER + file) : []),
+      DBW_CORE_LAYER + 'environment.F9.composed.test.ts', DBW_CORE_LAYER + 'access.F3.composed.test.ts',
+      `${TESTS_DIR}/suites/core-e2e/databaseWorkbench.managed.F4.composed.slow.e2e.test.ts`,
+    ] : []),
     ...(nativeTelemetryChanged ? [DBW_NATIVE_DEPLOYMENT] : []),
   ];
   for (const file of workbenchJourneys) {

@@ -2,6 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import * as reviewsSdk from '@happier-dev/plugin-sdk/reviews';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
@@ -109,6 +110,7 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
     const serializeSummarySpy = vi.spyOn(reviewsSdk, 'serializeReviewPublicationSummaryForForgeV1');
 
     const reviewGetCalls: unknown[] = [];
+    const previewInputs: unknown[] = [];
     const submittedInputs: unknown[] = [];
     const actionHost = createPluginUiActionControlTestHost(async ({ input }) => {
       submittedInputs.push(input);
@@ -153,6 +155,16 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
         adapter: createPluginUiRnwSemanticSurfaceAdapter(),
         handlers: {
           actionControl: actionHost.handler,
+          executeAction: async ({ action, input }) => {
+            if (action !== 'review.publication.preview' || typeof input !== 'object' || input === null || Array.isArray(input)
+              || !Array.isArray(input.commentIds)) {
+              throw new Error('Expected the addressed publication Preview Action');
+            }
+            previewInputs.push(input);
+            if (input.headRevision !== HEAD) throw new PluginError({ code: 'review_publication_head_moved' });
+            return { status: 'current', roundOrdinal: 1, reviewedHead: HEAD, supportedVerdicts: ['comment', 'approve', 'requestChanges'],
+              commentIds: input.commentIds, findings: [], quality: { aggregation: 'median', score: 4, reviewers: [{ displayName: 'Claude', score: 4 }] } };
+          },
           readResource: async ({ resource }) => {
             if ('hostRead' in resource && resource.hostRead === 'review.get') reviewGetCalls.push(resource);
             return {
@@ -170,6 +182,7 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
 
     // (a) Closed: zero evidence demand, zero entry/plan/serialization work
     expect(reviewGetCalls).toHaveLength(0);
+    expect(previewInputs).toHaveLength(0);
     expect(buildEntrySpy).toHaveBeenCalledTimes(0);
     expect(parsePlanSpy).toHaveBeenCalledTimes(0);
     expect(serializeSummarySpy).toHaveBeenCalledTimes(0);
@@ -177,6 +190,10 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
     // (b) Open sheet: evidence read happens once
     await act(async () => { setOpenRef(true); });
     expect(reviewGetCalls.length).toBeGreaterThanOrEqual(1);
+    await vi.waitFor(() => expect(previewInputs).toEqual([{
+      reviewId: 'review-1', roundOrdinal: 1, headRevision: HEAD, pullRequestUrl: INPUT.observation.locator.webUrl,
+      commentIds: PROPOSALS.proposals.map(proposal => proposal.id),
+    }]));
 
     buildEntrySpy.mockClear();
     parsePlanSpy.mockClear();
@@ -197,6 +214,7 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
     expect(buildEntrySpy).toHaveBeenCalledTimes(0);
     expect(parsePlanSpy).toHaveBeenCalledTimes(0);
     expect(serializeSummarySpy).toHaveBeenCalledTimes(0);
+    expect(previewInputs).toHaveLength(1);
 
     // (c) Submit: builds and validates exact wire payload once
     await act(async () => { await actionHost.press('Publish 20 comments'); });
@@ -209,10 +227,48 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
     const readsAtA = reviewGetCalls.length;
     const nextHead = `${HEAD.slice(0, -1)}f`;
     await act(async () => { setHeadRef(nextHead); });
+    await vi.waitFor(() => expect(previewInputs).toHaveLength(2));
+    expect(previewInputs[1]).toMatchObject({ headRevision: nextHead });
     expect(box?.value).toBe('Looks good');
     expect(reviewGetCalls).toHaveLength(readsAtA);
     expect(actionHost.presentation('Publish 20 comments')?.disabled).toBe(true);
     await expect(actionHost.press('Publish 20 comments')).rejects.toThrow('Disabled host-rendered Action control');
     expect(submittedInputs).toHaveLength(1);
+  });
+
+  it('says a checked finding is no longer open instead of blaming the review commit', async () => {
+    await act(async () => {
+      page = await createPluginUiTestkit({
+        identity: { instanceId: 'gh-sel-1', mountNonce: 'gh-sel-nonce-1' },
+        authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
+        surface: defineUiSurface(() => (
+          <Tabs value="reviews" onValueChange={() => {}} ariaLabel="Pull request">
+            <Tabs.Item value="reviews" title="Reviews">
+              <PullRequestReviewPublicationWrite
+                input={INPUT}
+                WriteControl={() => null}
+                onObserved={() => {}}
+                publicationProposals={PROPOSALS}
+                capabilities={{ kind: 'ready', value: { operations: { pullRequestSubmitReview: { supported: true, allowed: true } } } as any }}
+                open
+                onOpenChange={() => {}}
+              />
+            </Tabs.Item>
+          </Tabs>
+        )),
+        surfaceContext: createSurfaceContextFixture(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: {
+          executeAction: async () => { throw new PluginError({ code: 'review_publication_selection_unavailable' }); },
+          readResource: async () => ({
+            contentType: 'application/json',
+            digest: `sha256:${'1'.repeat(64)}`,
+            bytes: new TextEncoder().encode(JSON.stringify({ roundRevision: { roundOrdinal: 1, reviewedHead: HEAD } })),
+          }),
+        },
+      });
+    });
+    await vi.waitFor(() => expect(document.body.textContent).toContain('A checked finding is no longer open for publishing.'));
+    expect(document.body.textContent).not.toContain('commit can be verified');
   });
 });

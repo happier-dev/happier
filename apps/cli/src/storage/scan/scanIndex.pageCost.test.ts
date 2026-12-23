@@ -75,3 +75,40 @@ it('visits only the requested parent children for a size sorted retained page', 
         } finally { observation.mockRestore(); }
     } finally { db.close(); index.close(); await rm(activeServerDir, { recursive: true, force: true }); }
 });
+
+it('reads admitted metadata once per synchronous ingest batch rather than once per record', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'scan-ingest-metadata-'));
+    const index = createStorageScanIndex({ activeServerDir });
+    const { DatabaseSync } = await import('node:sqlite');
+    const prepare = DatabaseSync.prototype.prepare;
+    let stateReads = 0;
+    // SQLite is the boundary: retain the real statements, transactions and stored-state parser.
+    const observation = vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: InstanceType<typeof DatabaseSync>, sql) {
+        const statement = prepare.call(this, sql);
+        if (sql === 'SELECT value FROM meta WHERE key=?') {
+            const get = statement.get;
+            statement.get = function (...args: Parameters<typeof get>) {
+                if (args[0] === 'state') stateReads++;
+                return Reflect.apply(get, statement, args);
+            };
+        }
+        return statement;
+    });
+    try {
+        await index.initialize([], true);
+        await index.begin({ volumeId: 'volume', root: '/scan', target: { folderPath: '/scan' }, usedBytes: 0,
+            fullDiskAccess: { state: 'not_applicable', binary: { name: 'fixture', path: process.execPath } } });
+        const ingest = (count: number) => {
+            stateReads = 0;
+            index.withIngestBatch('volume', () => {
+                index.ingest('volume', { v: 1, type: 'frontier-start' });
+                for (let n = 0; n < count; n++) index.ingest('volume', { v: 1, type: 'frontier-item', path: `/scan/${n}` });
+            });
+            return stateReads;
+        };
+        const single = ingest(1);
+        expect(single).toBeGreaterThan(0);
+        expect(ingest(64)).toBe(single);
+        expect(index.state()?.scanId).toBeTruthy();
+    } finally { observation.mockRestore(); index.close(); await rm(activeServerDir, { recursive: true, force: true }); }
+});

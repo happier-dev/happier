@@ -1,3 +1,15 @@
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    invalidateConditionalHttpCacheForScope,
+    lendHttpConditionalTransportScope,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+    type ResolvedHttpConditionalScope,
+} from '@/sync/api/httpConditionalCache';
 import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import {
@@ -37,18 +49,87 @@ export class McpServerCatalogOperationError extends Error {
     }
 }
 
+const MCP_SERVER_CATALOG_CACHE_NAMESPACE = 'mcp-server-catalog-v1';
+
+function resolveMcpServerCatalogConditionalScope(params: Readonly<{
+    accountId?: string;
+    serverId?: string | null;
+    token?: string;
+    credentials?: AuthCredentials;
+    endpointUrl?: string | null;
+    request?: object;
+}>): ResolvedHttpConditionalScope | null {
+    const token = params.token ?? params.credentials?.token;
+    const accountId = params.accountId;
+    if (!token && !accountId) return null;
+    return resolveHttpConditionalScope({
+        namespace: MCP_SERVER_CATALOG_CACHE_NAMESPACE,
+        token,
+        credentials: params.credentials,
+        accountId,
+        serverId: params.serverId,
+        endpointUrl: params.endpointUrl,
+        request: params.request,
+    });
+}
+
 /** Transport-only inventory read: conversion and secret census must not activate a source. */
 export async function fetchMcpServerCatalogRowV1(input: Readonly<{
     request: (path: string, init?: RequestInit) => Promise<Response>;
     signal?: AbortSignal;
     assertCurrent?: () => void;
+    accountId?: string;
+    serverId?: string | null;
+    token?: string;
+    credentials?: AuthCredentials;
+    endpointUrl?: string | null;
 }>): Promise<McpServerCatalogRowReadResponseV1> {
     input.assertCurrent?.();
-    const response = await input.request(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, { method: 'GET', signal: input.signal });
-    input.assertCurrent?.();
-    if (!response.ok) throw new McpServerCatalogOperationError(response.status === 401 ? 'unauthorized'
-        : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
-    const result = McpServerCatalogRowReadResponseV1Schema.parse(await response.json());
+    const scope = resolveMcpServerCatalogConditionalScope(input);
+    if (!scope) {
+        const response = await input.request(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, { method: 'GET', signal: input.signal });
+        input.assertCurrent?.();
+        if (!response.ok) throw new McpServerCatalogOperationError(response.status === 401 ? 'unauthorized'
+            : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+        const result = McpServerCatalogRowReadResponseV1Schema.parse(await response.json());
+        input.assertCurrent?.();
+        return result;
+    }
+    const cacheKey = buildHttpConditionalCacheKey(scope, MCP_SERVER_CATALOG_ROWS_ROUTE_V1);
+    const result = await runCoalescedConditionalHttpRequest(cacheKey, async (sharedSignal, isRequestCurrent) => {
+        const cached = readConditionalHttpCache<McpServerCatalogRowReadResponseV1>(cacheKey);
+        const response = await input.request(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, {
+            method: 'GET',
+            ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
+            signal: sharedSignal,
+        });
+        if (response.status === 304) {
+            if (cached) {
+                const nextEtag = response.headers?.get?.('etag')?.trim() || cached.etag;
+                if (isRequestCurrent() && nextEtag !== cached.etag) {
+                    writeConditionalHttpCache(scope, cacheKey, { etag: nextEtag, value: cached.value });
+                }
+                return cached.value;
+            }
+            deleteConditionalHttpCacheEntry(cacheKey);
+            throw new McpServerCatalogOperationError('unreachable');
+        }
+        if (!response.ok) {
+            if (response.status === 401 || response.status === 403) {
+                invalidateConditionalHttpCacheForScope(scope);
+            } else if (isRequestCurrent() && response.status === 404) {
+                writeConditionalHttpCache(scope, cacheKey, null);
+            }
+            throw new McpServerCatalogOperationError(response.status === 401 ? 'unauthorized'
+                : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+        }
+        const parsed = McpServerCatalogRowReadResponseV1Schema.parse(await response.json());
+        if (isRequestCurrent()) {
+            const etag = response.headers?.get?.('etag')?.trim();
+            writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed } : null);
+        }
+        return parsed;
+    }, input.signal);
     input.assertCurrent?.();
     return result;
 }
@@ -56,8 +137,18 @@ export async function fetchMcpServerCatalogRowV1(input: Readonly<{
 /** Borrow the caller's exact Account lifetime, without importing or cleaning retained Settings. */
 export function readMcpServerCatalogRowInContext(context: McpServerCatalogAccountContext,
     signal?: AbortSignal): Promise<McpServerCatalogRowReadResponseV1> {
-    return fetchMcpServerCatalogRowV1({ signal, assertCurrent: context.assertCurrent,
-        request: (path, init) => context.request(path, init, { retry: 'none' }) });
+    return fetchMcpServerCatalogRowV1({
+        signal,
+        assertCurrent: context.assertCurrent,
+        accountId: context.accountId,
+        serverId: context.serverId,
+        credentials: context.credentials,
+        endpointUrl: context.endpointUrl,
+        request: lendHttpConditionalTransportScope(
+            (path: string, init?: RequestInit) => context.request(path, init, { retry: 'none' }),
+            context.request,
+        ),
+    });
 }
 
 async function admit<T>(context: McpServerCatalogAccountContext, usage: 'identity' | 'fresh-authority',
@@ -250,11 +341,20 @@ export async function writeMcpServerCatalogInContext(context: McpServerCatalogAc
     input: McpServerCatalogWriteInput, signal?: AbortSignal): Promise<McpServerCatalogRowMutationResponseV1> {
     const mutation = await prepareMcpServerCatalogMutationInContext(context, input, signal);
     context.assertCurrent();
+    const cacheScope = resolveMcpServerCatalogConditionalScope({
+        accountId: context.accountId,
+        serverId: context.serverId,
+        credentials: context.credentials,
+        endpointUrl: context.endpointUrl,
+        request: context.request,
+    });
+    if (cacheScope) invalidateConditionalHttpCacheForScope(cacheScope);
     let response: Response;
     try {
         response = await context.request(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, { method: 'POST', signal,
             headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(mutation) }, { retry: 'none' });
     } catch (error) { throw new McpServerCatalogOperationError(classifyHttpMutationRequestFailure({ error, issued: true, signal }), error); }
+    finally { if (cacheScope) invalidateConditionalHttpCacheForScope(cacheScope); }
     const parsed = McpServerCatalogRowMutationResponseV1Schema.safeParse(await response.json().catch(() => null));
     if (!parsed.success) throw new McpServerCatalogOperationError(response.ok ? 'outcome_unknown' : `mcp_catalog_http_${response.status}`);
     if (parsed.data.status === 'updated') {

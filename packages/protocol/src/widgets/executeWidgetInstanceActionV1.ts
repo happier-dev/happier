@@ -4,7 +4,7 @@ import {
   WidgetInstanceActionInputSchemasV1, WidgetSurfaceReadV1Schema,
   WidgetMoveCaptureV1Schema, WidgetMoveDestinationV1Schema, WidgetInstanceActionOutputSchemasV1,
   readWidgetActionSurfaceV1,
-  type WidgetInstanceActionIdV1, type WidgetSurfaceMutationV1, type WidgetActionSurfacePortV1, type WidgetProjectAreaV1, type WidgetSurfaceReadV1,
+  type WidgetInstanceActionIdV1, type WidgetSurfaceMutationV1, type WidgetActionSurfacePortV1, type WidgetProjectAreaV1, type WidgetSurfaceReadV1, type WidgetCatalogSourceEntryV1,
 } from './actionsV1.js';
 import { WidgetInstanceRefV1Schema, WidgetSurfaceRefV1Schema, setWidgetInputBindingsV1, type WidgetSurfaceRefV1, type WidgetInstanceRefV1, type WidgetInstanceV1 } from './widgetInstanceV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -18,7 +18,7 @@ import { isWidgetTargetHostableV1 } from './widgetInputAdmissionV1.js';
 import { readBuiltinWidgetDescriptorV1 } from './builtinWidgetDescriptorV1.js';
 import { buildWidgetSurfaceArtifactIdV1, WidgetAreaMutationErrorV1 } from './widgetSurfaceArtifactV1.js';
 import { findWidgetLayoutItemV1, findWidgetLayoutParentV1, WidgetLayoutMutationErrorV1 } from './widgetLayoutItemV1.js';
-import { isPublicProfileWidgetSurfaceV1, projectWidgetPublicProfileDescriptorV1 } from './widgetPublicProfileAdmissionV1.js';
+import { admitWidgetCatalogueOffersV1, isPublicProfileWidgetSurfaceV1, projectWidgetPublicProfileDescriptorV1 } from './widgetPublicProfileAdmissionV1.js';
 import { createWidgetAreaReadFailureV1, projectWidgetAreaReadExceptionV1 } from './widgetAreaReadFailureV1.js';
 import { isUsageWidgetFollowSurfaceV1 } from './usageWidgetPresetsV1.js';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '../rpc/errors.js';
@@ -332,13 +332,15 @@ export async function executeWidgetInstanceActionV1(
     const failed = ActionExecuteFailureSchema.safeParse(source);
     if (failed.success) return failed.data;
     if (!Array.isArray(source)) return failure('invalid_action_output');
-    // Share declared-target admission with Gallery; bindings still require exact target authority.
-    const admittedSource = isPublicProfileWidgetSurfaceV1(surface) ? source.flatMap(entry => {
-      const descriptor = projectWidgetPublicProfileDescriptorV1(entry.definition, { ...entry, inputs: { fields: entry.fields } });
-      return descriptor ? [{ ...entry, fields: [...descriptor.inputs?.fields ?? []], inputSchema: descriptor.inputSchema }] : [];
-    }) : source;
-    const entries = admittedSource.filter(entry => isWidgetTargetHostableV1({ target: entry.target, inputs: { fields: entry.fields } }, surface.owner.kind))
-      .map(({ target: _target, ...entry }) => ({ ...entry, presentation: resolveWidgetSizeChoicesV1(surface.owner.kind, entry.sizeDeclaration) }));
+    const candidates: readonly WidgetCatalogSourceEntryV1[] = source;
+    const offers = admitWidgetCatalogueOffersV1(candidates.map(({ target, fields, inputSchema, ...entry }) => ({
+      entry, target, inputs: { fields }, inputSchema, publicPresentation: entry.publicPresentation,
+    })), surface, candidate => candidate.entry.definition);
+    const presence = offers.needsSavedCheck ? await deps.widgetCatalog.readSavedCheckPresence?.(context, context.signal) : null;
+    context.signal?.throwIfAborted();
+    const entries = offers.offers(presence ?? null).map(({ entry, inputs, inputSchema }) => ({
+      ...entry, fields: [...inputs.fields], inputSchema, presentation: resolveWidgetSizeChoicesV1(surface.owner.kind, entry.sizeDeclaration),
+    }));
     return { ok: true, result: { surface, entries, presentation: resolveWidgetSizeChoicesV1(surface.owner.kind) } };
   }
   if (actionId === 'widgets.item.refresh') {

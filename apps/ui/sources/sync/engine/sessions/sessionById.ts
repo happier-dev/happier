@@ -40,6 +40,7 @@ import {
   looksLikeCurrentV2SessionNotFound404,
   parseCompatSessionByIdResponse,
 } from './sessionHttpCompat';
+import type { SessionLayout1OwnerMetadataUnavailable } from '@/sync/domains/session/projectSessionLayout1OwnerMetadata';
 import {
   buildSessionOwnerMetadataUnavailableShell,
   isSessionAgentStateVisible,
@@ -384,7 +385,7 @@ async function applyLockedSessionShell(params: Readonly<{
   ownerMetadataView?: Session['ownerMetadataView'];
   // The owner's metadata could not be opened: install the same locked shell the
   // list path installs (one executor for this outcome, see cp-c2).
-  ownerMetadataUnavailable?: boolean;
+  ownerMetadataUnavailableReason?: SessionLayout1OwnerMetadataUnavailable['reason'];
   documentAdmission?: SessionListDocumentAdmission;
 }>): Promise<{
   ok: boolean;
@@ -425,8 +426,8 @@ async function applyLockedSessionShell(params: Readonly<{
   if (!isStoredSessionInResponseScope(previousSession, lockedSession)) {
     return { ok: false, session: null, errorCode: 'stale_response' };
   }
-  const sessionToApply = params.ownerMetadataUnavailable
-    ? buildSessionOwnerMetadataUnavailableShell(lockedSession)
+  const sessionToApply = params.ownerMetadataUnavailableReason
+    ? buildSessionOwnerMetadataUnavailableShell(lockedSession, params.ownerMetadataUnavailableReason)
     : lockedSession;
   const applied = await publishHydratedSession({
     session: sessionToApply as unknown as SessionPublication,
@@ -987,7 +988,7 @@ async function fetchAndApplySessionByIdWithHistory(
   // ── end Lane 06 canonical Session data-key hydration block ────────────────────
 
   const agentStateVersion = row.agentStateVersion ?? 0;
-  const applyUnavailableOwnerShell = () => applyLockedSessionShell({
+  const applyUnavailableOwnerShell = (reason: SessionLayout1OwnerMetadataUnavailable['reason']) => applyLockedSessionShell({
     row, sessionId, serverId: params.serverId, encryptionMode, contentAvailability,
     sessionDataKeyHydration: hydration, applySessions: params.applySessions,
     getExistingSession: params.getExistingSession,
@@ -995,7 +996,7 @@ async function fetchAndApplySessionByIdWithHistory(
     ensureCurrent: ensureAccountCurrentness,
     publication,
     includeMetadataTupleMutationSnapshot: params.includeMetadataTupleMutationSnapshot === true,
-    ownerMetadataUnavailable: true,
+    ownerMetadataUnavailableReason: reason,
     documentAdmission: responseDocumentAdmission,
   });
   if (
@@ -1015,7 +1016,7 @@ async function fetchAndApplySessionByIdWithHistory(
   if (ownerMetadataRead?.kind === 'unavailable') {
     params.log.log(`[sessionById] Owner metadata unavailable for ${sessionId}`);
     if (!isHydrationCurrent()) return staleResult();
-    return applyUnavailableOwnerShell();
+    return applyUnavailableOwnerShell(ownerMetadataRead.reason);
   }
   let metadataAuthenticationFailed = false;
   const metadataDecryptOptions = { onAuthenticationFailure: () => { metadataAuthenticationFailed = true; } };
@@ -1119,7 +1120,7 @@ async function fetchAndApplySessionByIdWithHistory(
   if (ownerProjection?.kind === 'unavailable') {
     params.log.log(`[sessionById] Owner metadata unavailable for ${sessionId}`);
     if (!isHydrationCurrent()) return staleResult();
-    return applyUnavailableOwnerShell();
+    return applyUnavailableOwnerShell(ownerProjection.reason);
   }
   const ownerMetadata = ownerProjection?.kind === 'owner'
     ? ownerProjection.ownerMetadata
@@ -1297,6 +1298,7 @@ async function fetchAndApplySessionByIdWithHistory(
     ...(sessionTurns
       ? {
         sessionTurns,
+        ...(sessionTurns?.latestTurnAuthorityInput ? { latestTurnAuthorityInput: sessionTurns.latestTurnAuthorityInput } : {}),
         rollbackEligibleTurnStarts,
       }
       : params.includeTurnsProjection === false && previousSession?.encryptionMode === encryptionMode

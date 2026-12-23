@@ -104,9 +104,11 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
     });
 
     it.each([
-        { allowance: "minutes and sessions", minutes: "1" },
+        { allowance: "minutes and sessions", minutes: "2" },
         { allowance: "sessions only", minutes: undefined },
-    ])("counts a completed free session after pruning with $allowance", async ({ minutes }) => {
+    ])("reports and enforces the monthly session limit after pruning with $allowance", async ({ minutes }) => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(new Date("2026-10-15T12:00:00.000Z"));
         harness.resetEnv({ HAPPIER_PLANS__CONFIG: undefined, VOICE_FREE_MINUTES_PER_MONTH: minutes });
         const user = await db.account.create({ data: { publicKey: "pk-voice-freequota" }, select: { id: true } });
         const providerConversationId = "conv_freequota_1";
@@ -114,6 +116,13 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
         const app = createTestApp();
         voiceRoutes(app as any, () => true);
         await app.ready();
+
+        const readBalance = () => app.inject({
+            method: "GET", url: "/v1/voice/balance", headers: { "x-test-user-id": user.id },
+        });
+        const initialBalance = await readBalance();
+        expect(initialBalance.statusCode).toBe(200);
+        expect(initialBalance.json()).not.toHaveProperty("depletionCause");
 
         // 1) Consume the single monthly free session and complete it so a
         //    durable VoiceConversation row is written.
@@ -169,6 +178,17 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
         expect(secondMint.statusCode).toBe(403);
         expect(secondMint.json()).toMatchObject({ allowed: false, reason: "quota_exceeded" });
         expect(await db.voiceSessionLease.count({ where: { accountId: user.id } })).toBe(0);
+
+        const exhaustedBalance = await readBalance();
+        expect(exhaustedBalance.statusCode).toBe(200);
+        expect(exhaustedBalance.json()).toMatchObject({
+            depletionCause: "monthly_session_limit", resetsAt: "2026-11-01T00:00:00.000Z",
+        });
+
+        vi.setSystemTime(new Date("2026-11-01T00:00:00.000Z"));
+        const renewedBalance = await readBalance();
+        expect(renewedBalance.statusCode).toBe(200);
+        expect(renewedBalance.json()).not.toHaveProperty("depletionCause");
     });
 
     it("charges completed subscription seconds to the monthly balance and excludes them from the free session count", async () => {

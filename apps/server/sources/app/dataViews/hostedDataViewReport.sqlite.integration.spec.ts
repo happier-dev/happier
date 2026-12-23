@@ -1,20 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { beforeAll, expect, it } from 'vitest';
 import { DatabaseStatementResultV1Schema } from '@happier-dev/plugin-sdk/database';
+import { freezePluginDeclarativeDataNodeV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
 
 import { renderReportSnapshotHtml } from '@/app/reports/reportHtmlRenderer';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { initEncrypt } from '@/modules/encrypt';
 import { freezeHostedDataViewReport, readHostedDataViewReport } from './hostedDataViewReport';
 import { sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 
-let harness: LightSqliteHarness;
-
 beforeAll(async () => {
-    harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-view-report-', initEncrypt: true });
-});
-
-afterAll(async () => {
-    await harness?.close();
+    await initEncrypt('test-only hosted report secret', {
+        active: { id: 'report-test', secret: 'test-only hosted report storage key' },
+        previous: [],
+    }, {});
 });
 
 it('renders a SQL chart digest using only the two displayed columns', async () => {
@@ -67,4 +65,44 @@ it('renders a native breakdown digest with only its saved measure', async () => 
     expect(rendered.html).not.toContain('Unique actors');
     expect(rendered.html).not.toContain('998877');
     expect(rendered.attachments).toEqual([expect.objectContaining({ mime: 'image/png' })]);
+});
+
+it('preserves the incomplete bucket from a due native trend through freeze and rendering', async () => {
+    const view = { id: randomUUID(), accountId: randomUUID(), revision: 1, outputBytesLimit: 65536 };
+    const firstBucket = Date.UTC(2026, 11, 12);
+    const bucketMs = 60 * 60 * 1000;
+    const scheduledFor = firstBucket + bucketMs + bucketMs / 2;
+    const projection = { totalEvents: 19, uniqueActors: null, buckets: [
+        { at: firstBucket, events: 12, uniqueActors: null },
+        { at: firstBucket + bucketMs, events: 7, uniqueActors: null },
+    ] };
+    const sealed = sealHostedDataViewRunProjection({ accountId: view.accountId, viewId: view.id }, { sourceKind: 'analytics_view', projection });
+    const report = freezeHostedDataViewReport(view, scheduledFor, sealed, {
+        kind: 'analytics', definition: { operation: 'trend', measure: 'events', input: {
+            serverId: 'fixture-home', environmentId: randomUUID(), since: firstBucket, until: scheduledFor, bucketMs,
+        } },
+    });
+    if (!report) throw new Error('expected a frozen trend report');
+    const stored = readHostedDataViewReport(view, new Uint8Array(report.ciphertext));
+    expect.soft(stored?.preview.document.root).toMatchObject({
+        kind: 'chart', data: { kind: 'value', value: [
+            { y: 12, partial: false }, { y: 7, partial: true },
+        ] },
+    });
+    const root = stored?.preview.document.root;
+    if (!stored || root?.kind !== 'chart' || !('y' in root)) throw new Error('expected a stored single-series chart');
+    const rendered = await renderReportSnapshotHtml(stored);
+    expect(rendered.html).toContain('cid:board-report-chart.png');
+    expect(rendered.attachments).toEqual([expect.objectContaining({ mime: 'image/png' })]);
+    expect.soft(rendered.html.match(/\(to date\)/g)).toHaveLength(1);
+
+    const oldRoot = { ...root };
+    delete oldRoot.partial;
+    const oldReport = await renderReportSnapshotHtml({
+        ...stored, preview: {
+            ...stored.preview,
+            document: { ...stored.preview.document, root: freezePluginDeclarativeDataNodeV1(oldRoot, null) },
+        },
+    });
+    expect(Buffer.from(rendered.attachments[0]!.bytes).equals(oldReport.attachments[0]!.bytes)).toBe(false);
 });

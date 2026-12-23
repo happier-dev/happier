@@ -3,7 +3,7 @@ import type {
     DatabaseStatsObservationV1,
     DatabaseStatsReadV1,
 } from '@happier-dev/plugin-sdk/database';
-import { WORKBENCH_DISPLAY_PAGE_ROWS } from '../mount.js';
+import { WORKBENCH_DISPLAY_PAGE_ROWS } from '../pageSize.js';
 import { databaseMeanTimeMs, projectDatabaseStatementMetrics, selectDatabaseStatement } from '../../../insights/presentation.js';
 
 export type StatementsObservation = Extract<

@@ -12,6 +12,7 @@ import { verifyAndroidPageSize } from './verify-android-page-size.mjs';
 import { resolveDaggerSecretArg } from './resolve-dagger-secret-arg.mjs';
 import { assertDockerCanRunLinuxAmd64 } from '../docker/assert-docker-can-run-linux-amd64.mjs';
 import { createEasLocalBuildEnv } from './eas-local-build-env.mjs';
+import { withoutSourceRunnerPublicKey } from '../release/lib/source-runner-trust-root.mjs';
 import { ensureStagedGitRepo } from '../git/ensure-staged-git-repo.mjs';
 import { shouldStageRepoForEasLocalBuild } from './should-stage-eas-local-build-repo.mjs';
 import { withEasGitCaseSensitiveEnv } from './eas-git-case-sensitive-env.mjs';
@@ -33,6 +34,7 @@ import {
   normalizeMobileReleaseProfile,
   resolveMobileBuildNodeEnvironment,
   resolveMobileRuntimeVersion,
+  readMobileManifestRuntimeVersion,
   usesMobileFingerprintRuntime,
 } from './mobile-release-environments.mjs';
 
@@ -617,6 +619,39 @@ function dumpBuildViews({ opts, uiDir, easCliVersion, builds, preloadedViews = n
   }
 }
 
+/**
+ * EAS keeps version allocation in eas.json. A rehearsal uses a disposable
+ * checkout and switches only the selected build to local versioning.
+ * @param {string} uiDir
+ * @param {string} profile
+ */
+function useLocalRehearsalVersion(uiDir, profile) {
+  const easPath = path.join(uiDir, 'eas.json');
+  const original = fs.readFileSync(easPath, 'utf8');
+  const config = JSON.parse(original);
+  config.cli.appVersionSource = 'local';
+  config.build[profile].autoIncrement = false;
+  config.build[profile].ios = { ...config.build[profile].ios, autoIncrement: false };
+  const rehearsalConfig = `${JSON.stringify(config, null, 2)}\n`;
+  const temporary = `${easPath}.${process.pid}.tmp`;
+  /** @param {string} content */
+  const write = (content) => {
+    fs.writeFileSync(temporary, content, { flag: 'wx' });
+    try {
+      fs.renameSync(temporary, easPath);
+    } finally {
+      fs.rmSync(temporary, { force: true });
+    }
+  };
+  write(rehearsalConfig);
+  return () => {
+    if (fs.readFileSync(easPath, 'utf8') !== rehearsalConfig) {
+      throw new Error('eas.json changed during rehearsal');
+    }
+    write(original);
+  };
+}
+
 async function main() {
   const repoRoot = path.resolve(process.cwd());
   const { values } = parseArgs({
@@ -632,6 +667,7 @@ async function main() {
       'dump-view': { type: 'string', default: 'true' },
       'fingerprint-mode': { type: 'string', default: 'always' },
       wait: { type: 'string', default: 'true' },
+      rehearsal: { type: 'boolean', default: false },
       'dry-run': { type: 'boolean', default: false },
     },
     allowPositionals: false,
@@ -661,6 +697,11 @@ async function main() {
     fail(`--local-runtime must be 'host' or 'dagger' (got: ${values['local-runtime']})`);
   }
   const localRuntime = /** @type {'host' | 'dagger'} */ (localRuntimeRaw);
+
+  const rehearsal = values.rehearsal === true;
+  if (rehearsal && (platform !== 'ios' || buildMode !== 'local' || localRuntime !== 'host')) {
+    fail('--rehearsal requires a host-local iOS build');
+  }
 
   let interactiveOverride = 'auto';
   try {
@@ -716,6 +757,7 @@ async function main() {
   );
 
   const uiDir = path.join(repoRoot, 'apps', 'ui');
+  const manifestRuntimeVersion = readMobileManifestRuntimeVersion(path.join(uiDir, 'package.json'));
   const easJsonPath = path.join(uiDir, 'eas.json');
   const easProfileEnv = resolveEasBuildProfileEnv({ easJsonPath, profileId: profile });
   const profileAppEnv = String(easProfileEnv.APP_ENV ?? '').trim();
@@ -724,13 +766,15 @@ async function main() {
   }
   const artifactOut = String(values['artifact-out'] ?? '').trim();
   const expoWebModalEnv = { EXPO_UNSTABLE_WEB_MODAL: '1' };
-  const easCommandEnv = withEasGitCaseSensitiveEnv({
+  // The EAS worker profile carries whitespace because its JSON schema rejects
+  // empty strings. Local child processes use the release builder's empty value.
+  const easCommandEnv = withEasGitCaseSensitiveEnv(withoutSourceRunnerPublicKey({
     ...process.env,
     ...easProfileEnv,
     ...expoWebModalEnv,
-  });
+  }));
   if (!usesMobileFingerprintRuntime(profileAppEnv)) {
-    easCommandEnv.HAPPIER_EXPO_RUNTIME_VERSION = resolveMobileRuntimeVersion(profileAppEnv);
+    easCommandEnv.HAPPIER_EXPO_RUNTIME_VERSION = resolveMobileRuntimeVersion(profileAppEnv, '', { env: easCommandEnv, manifestRuntimeVersion });
     easCommandEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = '';
   }
 
@@ -752,7 +796,7 @@ async function main() {
           cwd: repoRoot, env: { ...process.env, GH_REPO: process.env.GH_REPO || process.env.GITHUB_REPOSITORY || '' }, stdio: 'pipe',
         }),
       }) : null;
-      const runtimeVersion = resolveMobileRuntimeVersion(profileAppEnv, admittedFingerprintHash);
+      const runtimeVersion = resolveMobileRuntimeVersion(profileAppEnv, admittedFingerprintHash, { env: easCommandEnv, manifestRuntimeVersion });
       const changed = !previous || previous.fingerprintHash !== admittedFingerprintHash || previous.runtimeVersion !== runtimeVersion;
       console.log(`[pipeline] expo native fingerprint: platform=${platform} profile=${profile} current=${admittedFingerprintHash} previous=${previous?.fingerprintHash ?? '<none>'} changed=${changed}`);
       if (!changed) {
@@ -872,7 +916,12 @@ async function main() {
     const absOut = path.resolve(repoRoot, artifactOut);
     if (!dryRun) fs.mkdirSync(path.dirname(absOut), { recursive: true });
 
-    const baseEnv = /** @type {Record<string, string>} */ ({ ...process.env, ...easProfileEnv, ...expoWebModalEnv });
+    const baseEnv = /** @type {Record<string, string>} */ (withoutSourceRunnerPublicKey({
+      ...process.env,
+      ...easProfileEnv,
+      ...expoWebModalEnv,
+      ...(rehearsal && { EXPO_NO_CAPABILITY_SYNC: '1', SENTRY_DISABLE_AUTO_UPLOAD: 'true' }),
+    }));
     const buildEnvBase = withUtf8LocaleDefaults(baseEnv);
     const buildEnv = createEasLocalBuildEnv({ baseEnv: buildEnvBase, platform });
     // Refuse missing local tools before project fingerprinting starts external work.
@@ -907,7 +956,7 @@ async function main() {
       env: easCommandEnv,
     });
     buildEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = usesMobileFingerprintRuntime(profileAppEnv) ? canonicalFingerprintHash : '';
-    buildEnv.HAPPIER_EXPO_RUNTIME_VERSION = resolveMobileRuntimeVersion(profileAppEnv, canonicalFingerprintHash);
+    buildEnv.HAPPIER_EXPO_RUNTIME_VERSION = resolveMobileRuntimeVersion(profileAppEnv, canonicalFingerprintHash, { env: buildEnv, manifestRuntimeVersion });
     if (platform === 'ios') {
       // CocoaPods on macOS can crash when locale is `C`/`C.UTF-8` even if the terminal locale is set.
       // Force a known UTF-8 locale for the local build subprocess tree.
@@ -933,8 +982,11 @@ async function main() {
     const staged = stageForEas ? stageRepoForDagger({ repoRoot }) : null;
     const effectiveRepoDir = staged?.stagedRepoDir ?? repoRoot;
     const effectiveUiDir = path.join(effectiveRepoDir, 'apps', 'ui');
+    let restoreConfig;
+    let buildFailed = false;
 
     try {
+      if (rehearsal && !dryRun) restoreConfig = useLocalRehearsalVersion(effectiveUiDir, profile);
       // Do not symlink the real repo's node_modules into the staged context.
       // Our app uses `runtimeVersion: { policy: "fingerprint" }`, so a preexisting node_modules tree can
       // skew the computed fingerprint before EAS local build performs its own dependency install.
@@ -951,7 +1003,8 @@ async function main() {
         '--local',
         '--output',
         absOut,
-        ...(nonInteractive ? ['--non-interactive'] : []),
+        ...(nonInteractive || rehearsal ? ['--non-interactive'] : []),
+        ...(rehearsal ? ['--freeze-credentials'] : []),
       ];
       for (let attempt = 0; ; attempt += 1) {
         try {
@@ -983,8 +1036,17 @@ async function main() {
           break;
         }
       }
+    } catch (error) {
+      buildFailed = true;
+      throw error;
     } finally {
-      if (staged) staged.cleanup();
+      try {
+        if (staged) staged.cleanup();
+        else restoreConfig?.();
+      } catch (error) {
+        if (!buildFailed) throw error;
+        console.warn('[pipeline] EAS build cleanup failed:', error);
+      }
     }
 
     if (!dryRun) {
@@ -1097,7 +1159,7 @@ async function main() {
         });
         platformBuildEnv = {
           ...easCommandEnv,
-          HAPPIER_EXPO_RUNTIME_VERSION: resolveMobileRuntimeVersion(profileAppEnv, fingerprint),
+          HAPPIER_EXPO_RUNTIME_VERSION: resolveMobileRuntimeVersion(profileAppEnv, fingerprint, { env: easCommandEnv, manifestRuntimeVersion }),
           EXPO_UPDATES_FINGERPRINT_OVERRIDE: fingerprint,
         };
       }

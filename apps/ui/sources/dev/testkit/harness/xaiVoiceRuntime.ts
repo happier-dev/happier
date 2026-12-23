@@ -18,6 +18,8 @@ export class XaiVoiceWebSocket {
     private static notify(): void {
         for (const observer of XaiVoiceWebSocket.observers) observer();
     }
+    /** Handshakes the network refuses next: WHATWG fires error, then close 1006, never open. */
+    static refusedHandshakes = 0;
     readyState: number = XaiVoiceWebSocket.CONNECTING;
     bufferedAmount = 0;
     readonly sent: string[] = [];
@@ -25,6 +27,12 @@ export class XaiVoiceWebSocket {
     constructor(readonly url: string, readonly protocols?: string | string[]) {
         XaiVoiceWebSocket.instances.push(this);
         XaiVoiceWebSocket.notify();
+        if (XaiVoiceWebSocket.refusedHandshakes > 0) {
+            XaiVoiceWebSocket.refusedHandshakes -= 1;
+            this.emit('error');
+            this.emit('close', { code: 1006, reason: '' });
+            return;
+        }
         this.emit('open');
     }
     addEventListener(type: string, listener: (event: unknown) => void): void {
@@ -427,6 +435,7 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
         list: voiceSessionBindingStore.getState().list,
     }, true);
     XaiVoiceWebSocket.instances.length = 0;
+    XaiVoiceWebSocket.refusedHandshakes = 0;
     historyLookupSessionIds = [];
     audioContexts.length = 0;
     machineInventoryRequest = null;

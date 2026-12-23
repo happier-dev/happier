@@ -3,7 +3,7 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { ScrollView, StyleSheet, View, type ViewStyle } from 'react-native';
 
-import { useOptionalHappierUiTypography } from '../environment/context.js';
+import { useOptionalHappierUiAccessibility, useOptionalHappierUiTypography } from '../environment/context.js';
 import {
   HAPPIER_COLLECTION_LIST_TEXT,
   HAPPIER_COLLECTION_LIST_METRICS,
@@ -19,8 +19,9 @@ import { MountedRowTraversalContext, useMountedRowTraversal, useMountedRowTraver
 import { resolveHappierIconSize } from '../presentation/content/Icon.js';
 import { HappierTextField } from '../presentation/form/Fields.js';
 import { HAPPIER_SEARCH_FIELD_METRICS } from '../presentation/form/FieldBox.js';
-import { resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
+import { resolveHappierPageTextStyle, resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
 import type { HappierStyleProp } from '../presentation/portableTypes.js';
+import { HappierIconLabelGrowthContext, resolveHappierRowTextGrowth, useHappierHostFontScale } from '../presentation/text/hostFontScale.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { Icon, PluginUiIconGlyph, type IconName } from './Icon.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
@@ -105,6 +106,8 @@ export type NavigationListGroupProps = Readonly<{
   title?: string;
   titleKey?: string;
   count?: number;
+  /** An inset section in the page body uses page heading typography and shows its count at rest. */
+  presentation?: 'list' | 'section';
   /** The first group directly under the header sits closer to it. */
   first?: boolean;
   /** An identity mark before the title (a brand mark the rows share). */
@@ -153,6 +156,8 @@ export type NavigationListRowProps = Readonly<{
 export type NavigationListDestination = Readonly<{
   destination: Parameters<PluginUiHostApi['openSurface']>[0];
   subPath?: string;
+  /** The destination's immediate Back location when the host opens this row in a native window. */
+  backLocation?: string;
 }> | Readonly<{
   /** An existing host route; ordinary activation stays with the caller. */
   href: string;
@@ -173,16 +178,20 @@ function NavigationListText(props: Readonly<{
   numberOfLines?: number;
   accessibilityRole?: 'header';
   children: ReactNode;
+  section?: boolean;
 }>): ReactElement {
   const theme = usePluginTheme();
   const typography = useOptionalHappierUiTypography();
+  const typeStyle = props.section
+    ? { ...resolveHappierPageTextStyle('sectionTitle', typography), ...(props.role === 'groupCount' ? { fontWeight: '400' as const } : {}) }
+    : resolveHappierTextStepStyle(HAPPIER_COLLECTION_LIST_TEXT[props.role], typography);
   return (
     <HappierText
       numberOfLines={props.numberOfLines}
       accessibilityRole={props.accessibilityRole}
       tabularNumbers={props.role === 'count' || props.role === 'groupCount'}
       style={{
-        ...resolveHappierTextStepStyle(HAPPIER_COLLECTION_LIST_TEXT[props.role], typography),
+        ...typeStyle,
         color: theme.colors[TEXT_COLOR_ROLE[props.role]],
         ...(props.role === 'groupTitle' || props.role === 'subgroupTitle' || props.role === 'groupHeading' || props.role === 'subtitle' ? { flexShrink: 1 } : null),
       }}
@@ -235,6 +244,11 @@ const NAVIGATION_LIST_HOST: HappierCollectionListHost = Object.freeze({
   useGroupGlyphColor: useNavigationListGlyphColor,
 });
 
+const NAVIGATION_LIST_SECTION_HOST: HappierCollectionListHost = Object.freeze({
+  ...NAVIGATION_LIST_HOST,
+  Text: props => <NavigationListText {...props} section />,
+});
+
 function useNavigationListGlyphColor(): string {
   return usePluginTheme().colors.mutedText;
 }
@@ -251,13 +265,18 @@ function NavigationListTraversal({ children }: Readonly<{ children: ReactNode }>
 function NavigationListRoot<Item>(props: NavigationListProps<Item>): ReactElement {
   const translate = usePluginTranslation();
   const title = resolveAuthorText(translate, props.title, props.titleKey) ?? '';
+  const textScale = useOptionalHappierUiAccessibility()?.textScale;
+  const titleGrowth = resolveHappierRowTextGrowth(textScale, useHappierHostFontScale(textScale));
   // Dynamic rows mount in the List's window, so only the List can walk to a row it has not mounted.
   const isItemRow = props.isItemRow;
   const rovingFocus = useMemo(() => ({ isItemFocusable: isItemRow }), [isItemRow]);
   return (
     <HappierCollectionList
       host={NAVIGATION_LIST_HOST}
-      {...(props.titleControl === undefined ? { title } : { titleControl: props.titleControl })}
+      {...(props.titleControl === undefined ? { title } : {
+        // The identity's mark stands beside its name, so it grows with the text as the rows' icons do.
+        titleControl: <HappierIconLabelGrowthContext.Provider value={titleGrowth}>{props.titleControl}</HappierIconLabelGrowthContext.Provider>,
+      })}
       {...(props.testID === undefined ? {} : { testID: props.testID })}
       {...(props.count === undefined ? {} : { count: props.count })}
       {...(props.headerAction === undefined ? {} : { headerAction: props.headerAction })}
@@ -325,7 +344,7 @@ function NavigationListFootRow(props: Readonly<{ footer: NavigationListFooter }>
         title={props.footer.title}
         titleNumberOfLines={1}
         icon={<Icon name={props.footer.icon} tone="secondary" />}
-        accessory={<Icon name="forward" size="small" tone="muted" />}
+        accessory={<HappierChevron direction="right" color={theme.colors.secondaryText} size={resolveHappierIconSize('small')} />}
         accessibilityRole="button"
         onPress={() => props.footer.onPress()}
         showDivider={false}
@@ -339,13 +358,15 @@ function NavigationListGroup(props: NavigationListGroupProps): ReactElement {
   const translate = usePluginTranslation();
   const title = resolveAuthorText(translate, props.title, props.titleKey);
   const roving = useMountedRowTraversalItem(false);
+  const reducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion ?? false;
   const theme = usePluginTheme();
   return (
     <>
       {title ? (
         <HappierCollectionListGroupLabel
-          host={NAVIGATION_LIST_HOST}
+          host={props.presentation === 'section' ? NAVIGATION_LIST_SECTION_HOST : NAVIGATION_LIST_HOST}
           title={title}
+          {...(props.presentation === undefined ? {} : { presentation: props.presentation })}
           {...(props.count === undefined ? {} : { count: props.count })}
           {...(props.first === undefined ? {} : { first: props.first })}
           {...(props.mark === undefined ? {} : { mark: props.mark })}
@@ -354,6 +375,7 @@ function NavigationListGroup(props: NavigationListGroupProps): ReactElement {
           {...(props.status === undefined ? {} : { trailing: <NavigationListGroupStatus status={props.status} /> })}
           {...(props.expanded === undefined || props.onExpandedChange === undefined ? {} : {
             disclosure: { expanded: props.expanded, onToggle: () => props.onExpandedChange?.(!props.expanded),
+              ...(props.presentation === 'section' ? { reducedMotion } : {}),
               ...(roving === undefined ? {} : { roving }) },
           })}
         />

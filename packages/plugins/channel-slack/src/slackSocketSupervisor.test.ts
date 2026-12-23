@@ -178,12 +178,15 @@ describe('Slack socket supervisor through real target worker Action', () => {
       expect(h.facts.filter(report => report.fact.kind === 'historyGap')).toEqual([]);
     } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
   });
-  it('settles a Collection update refusal from the authoritative census for this generation', async () => {
+  it.each([
+    { code: 'collection_update_required', logged: { recovery: 'updateHappierOnThisMachine' } },
+    { code: 'plugin_collection_contract_conflict', logged: {} },
+  ] as const)('settles a $code Collection refusal from the authoritative census for this generation', async ({ code, logged }) => {
     vi.useFakeTimers();
     const h = harness();
     const execute = vi.fn(async (action: Readonly<{ localId: string }>) => {
       if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList) {
-        throw new PluginError({ code: 'collection_update_required', retryable: false });
+        throw new PluginError({ code, retryable: false });
       }
       return { 'connection-1': snapshot };
     });
@@ -201,7 +204,7 @@ describe('Slack socket supervisor through real target worker Action', () => {
       }
       expect(execute).toHaveBeenCalledTimes(initialReads);
       expect(warn).toHaveBeenCalledExactlyOnceWith('[Channels] Account Collection requires an update',
-        { code: 'collection_update_required', retryable: false, recovery: 'updateHappierOnThisMachine' });
+        { code, retryable: false, ...logged });
     } finally { h.controller.abort(); await running; await h.supervisor.dispose(); vi.useRealTimers(); }
   });
 

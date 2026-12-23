@@ -1,10 +1,12 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
 
 import type { Credentials } from '@/persistence';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol';
 import { buildTestCodexRuntimeDescriptorV1 as buildCodexAgentRuntimeDescriptor } from '@/testkit/runtimeDescriptorFixtures';
 import { createBackoffSessionUsageLimitRecoveryControlAdapter } from './createBackoffSessionUsageLimitRecoveryControlAdapter';
+import type { SessionUsageLimitRecoveryControlAdapterParams } from './sessionUsageLimitRecoveryControlTypes';
 
 const stageUsageLimitRecoveryMutation = vi.fn(async () => undefined);
 
@@ -66,7 +68,7 @@ function createUsageLimitIssue(overrides: Partial<{
     status: 'failed',
     code: 'usage_limit',
     source: 'usage_limit',
-    provider: 'codex',
+    agentId: 'codex',
     agentTurnId: 'turn-1',
     occurredAt: 1_700_000_000_000,
     usageLimit: {
@@ -392,22 +394,29 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
     expect(resolveAdapter).not.toHaveBeenCalled();
   });
 
-  it('routes reset-credit consumption through the inactive provider adapter without live session RPC', async () => {
+  it.each(['current', 'stale', 'exhausted', 'cancelled'] as const)('uses only the exact current issue for inactive reset-credit consumption (%s)', async (match) => {
     const callLiveSessionRpc = vi.fn(async () => ({ ok: false, errorCode: 'unexpected_live_rpc' }));
-    const consumeResetCredit = vi.fn(async () => ({ ok: true, status: 'waiting' }));
+    const consumeResetCredit = vi.fn(async (_input: SessionUsageLimitRecoveryControlAdapterParams) => ({ ok: true, status: 'waiting' }));
+    const issue = createUsageLimitIssue({ resetAtMs: null });
+    const issueFingerprint = 'usage-limit:codex:turn-1:1700000000000:no-reset';
+    const intent = buildRecoveryIntentFromUsageLimitIssue({ issue, resumePromptMode: 'standard' });
+    if (!intent) throw new Error('Expected the native recovery intent');
+    const schedulerRecord = match === 'exhausted' || match === 'cancelled'
+      ? { ...intent, status: match, nextCheckAtMs: null } : null;
 
     const result = await routeSessionUsageLimitRecoveryCheckNow({
       token: 'token',
       credentials: createCredentials(),
       sessionId: 'sess_1',
       rawSession: createRawSession({
-        active: true,
+        active: match === 'current',
         path: '/home/coder/project',
         latestTurnStatus: 'failed',
-        lastRuntimeIssue: createUsageLimitIssue(),
+        lastRuntimeIssue: issue,
       }),
       metadata: createMetadata({
         path: '/home/coder/project',
+        ...(schedulerRecord ? { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: schedulerRecord } : {}),
         agentRuntimeDescriptorV1: { v: 1, providerId: 'codex' },
         sessionWorkspaceLocationV1: {
           v: 1,
@@ -422,28 +431,84 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
       stageUsageLimitRecoveryMutation,
       request: {
         sessionId: 'sess_1',
-        provider: 'codex',
+        agentId: 'codex',
         operation: 'consume_reset_credit',
-        issueFingerprint: 'usage-limit:codex:turn-1:1700000000000:no-reset',
-      } as any,
+        issueFingerprint: match === 'stale' ? 'usage-limit:codex:turn-0:1699999900000:no-reset' : issueFingerprint,
+      },
       callLiveSessionRpc,
-      resolveAdapter: vi.fn(async () => ({ consumeResetCredit } as any)),
+      resolveAdapter: async () => ({ consumeResetCredit }),
+      readCurrentUsageLimitRecovery: async () => schedulerRecord,
     });
 
+    expect(callLiveSessionRpc).not.toHaveBeenCalled();
+    if (match === 'stale') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'session_usage_limit_recovery_control_issue_mismatch' });
+      expect(consumeResetCredit).not.toHaveBeenCalled();
+      return;
+    }
+    if (match === 'cancelled') {
+      expect(result).toMatchObject({ ok: false, status: 'cancelled' });
+      expect(consumeResetCredit).not.toHaveBeenCalled();
+      return;
+    }
     expect(result).toMatchObject({
       ok: true,
       status: 'waiting',
       sessionId: 'sess_1',
     });
-    expect(callLiveSessionRpc).not.toHaveBeenCalled();
     expect(consumeResetCredit).toHaveBeenCalledTimes(1);
-    const consumeCall = consumeResetCredit.mock.calls[0] as unknown as [
-      { cwd: string; metadata: Record<string, unknown> },
-    ];
-    expect(consumeCall[0].cwd).toBe('/Users/alice/project');
-    expect(consumeCall[0].metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]).toMatchObject({
-      issueFingerprint: 'usage-limit:codex:turn-1:1700000000000:no-reset',
+    const [request] = consumeResetCredit.mock.calls[0]!;
+    expect(request.cwd).toBe('/Users/alice/project');
+    expect(request.issueFingerprint).toBe(issueFingerprint);
+    expect(request.metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]).toMatchObject({ issueFingerprint });
+  });
+
+  it.each([
+    { event: 'the issue is replaced during the spend', replaced: true, errorCode: 'session_usage_limit_recovery_control_issue_mismatch' },
+    { event: 'the metadata write is refused after the debit', replaced: false, errorCode: 'session_metadata_write_refused' },
+  ])('keeps the native reset outcome when $event', async ({ replaced, errorCode }) => {
+    const issueFingerprint = 'usage-limit:codex:turn-1:1700000000000:1700000060000';
+    const armed = {
+      v: 1, status: 'waiting', resumePromptMode: 'standard', issueFingerprint,
+      armedAtMs: 1_700_000_000_000, resetAtMs: 1_700_000_060_000, nextCheckAtMs: 1_700_000_060_000,
+      attemptCount: 0, maxAttempts: 3, lastProbeError: null,
+      selectedAuth: { kind: 'native', serviceId: 'openai-codex' },
+    } as const;
+    let current: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1 = armed;
+    let debits = 0;
+    const consumeResetCredit = async () => {
+      debits += 1;
+      if (replaced) current = { ...armed, issueFingerprint: issueFingerprint.replace(':turn-1:', ':turn-2:') };
+      return { ok: true, status: 'ready' };
+    };
+    const persist = vi.fn(async () => {
+      throw Object.assign(new Error('simulated Session metadata write refusal'), { code: 'session_metadata_write_refused' });
     });
+    const resume = vi.fn(async () => true);
+
+    const result = await routeSessionUsageLimitRecoveryCheckNow({
+      token: 'token',
+      credentials: createCredentials(),
+      sessionId: 'sess_1',
+      rawSession: createRawSession({ latestTurnStatus: 'failed', lastRuntimeIssue: createUsageLimitIssue() }),
+      metadata: createMetadata({ [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: armed }),
+      currentMachineId: 'machine-local',
+      ctx: null,
+      mode: 'plain',
+      stageUsageLimitRecoveryMutation: persist,
+      request: { sessionId: 'sess_1', operation: 'consume_reset_credit', issueFingerprint },
+      callLiveSessionRpc: vi.fn(),
+      resolveAdapter: async () => ({ consumeResetCredit }),
+      readCurrentUsageLimitRecovery: () => current,
+      resumeInactiveSessionWhenReady: resume,
+    });
+
+    expect(debits).toBe(1);
+    expect(result).toMatchObject({ ok: true, status: 'ready', diagnostics: {
+      recoveryLifecycleErrorCode: errorCode,
+    } });
+    expect(persist).toHaveBeenCalledTimes(replaced ? 0 : 1);
+    expect(resume).not.toHaveBeenCalled();
   });
 
   it('arms inactive local wait-resume from retry-after timing when no reset timestamp exists', async () => {

@@ -1,0 +1,36 @@
+import * as React from 'react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { snapshotSessionRolesAtSpawnV1, type SessionCrewRowV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { Item } from '@/components/ui/lists/Item';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+
+import { projectSessionCrewTree } from './projectSessionCrewTree';
+import { SessionCrewTree } from './SessionCrewTree';
+import type { WorkItem } from './workProjection';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+afterEach(standardCleanup);
+
+const session = (key: string): WorkItem => ({
+    key, kind: 'session', parentKey: null, title: key, agentId: null, level: 0, facts: [], progress: null,
+    status: { state: 'working', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' },
+    open: { kind: 'session', sessionId: key },
+});
+
+it('draws the started rows as elbows under the lead, then who has not started, then the closing line', async () => {
+    const rows: SessionCrewRowV1[] = ['planner', 'builder', 'writer'].map(rowId => ({ rowId, as: 'session', label: rowId, job: 'Do the work' }));
+    const started = [session('planner-session'), session('builder-session')];
+    const tree = projectSessionCrewTree({ rows, rowIdByItemKey: new Map([['planner-session', 'planner'], ['builder-session', 'builder']]),
+        groups: { needsYou: [], working: started, recent: [], archived: [] } });
+    const screen = await renderScreen(<SessionCrewTree inner={tree.roots} title="Ship 3.0" sessionId="lead" serverId="home" presented
+        roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows } })}
+        onOpenItem={() => {}} renderRun={() => null} renderArchivedAction={() => null}
+        footer={React.createElement('CrewFooter', { testID: 'closing-line' })} />);
+    const guide = (id: string) => screen.findAllByType(Item).find(row => row.props.testID === id)?.props.treeGuide;
+    expect(guide('session-crew-open:planner-session')).toEqual({ continues: [], last: false });
+    expect(guide('session-crew-open:builder-session')).toEqual({ continues: [], last: true });
+    const order = screen.findAll(node => ['session-crew-lead', 'session-crew-open:planner-session', 'session-crew-pending', 'closing-line']
+        .includes(String(node.props.testID))).map(node => String(node.props.testID));
+    expect([...new Set(order)]).toEqual(['session-crew-lead', 'session-crew-open:planner-session', 'session-crew-pending', 'closing-line']);
+});

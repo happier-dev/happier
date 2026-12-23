@@ -1,7 +1,7 @@
 import { isGuardStopWarningCurrentV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { readPushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
 import type { GuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
-import type { MachineGuardViewV1 } from '@happier-dev/protocol/machines/guard/guardRpcV1';
+import type { MachineGuardViewV1, MachineGuardWarningV1 } from '@happier-dev/protocol/machines/guard/guardRpcV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActivityInteractionCommand } from '@/activity/actions/resolveActivityInteractionCommand';
 import { fetchMachineGuardViewViaAction } from '@/sync/domains/machines/guard/machineGuardRpc';
@@ -9,7 +9,7 @@ import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/server
 import { loadExpoNotifications } from '@/utils/platform/loadExpoNotifications';
 import { resolveNotificationSavedHome } from './resolveNotificationSavedHome';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { machineGuardStore } from '@/sync/domains/machines/guard/machineGuardStore';
+import { machineGuardWarningStore } from '@/sync/domains/machines/guard/machineGuardStore';
 import { desktopHostKind, isDesktopHost } from '@/utils/platform/desktopHost';
 import { desktopGuardNotificationTransport } from './channels/tauriNotificationPlugin';
 
@@ -37,6 +37,13 @@ function warningCurrent(warning: GuardStopWarningPushDataV1, view: MachineGuardV
     const row = view.idle.find(item => item.sessionRef === warning.sessionId);
     return isGuardStopWarningCurrentV1(warning, { machineId: warning.machineId, sessionId: row?.sessionRef,
         state: row?.status === 'stops_at' ? { v: 1, kind: 'stopping', stopAt: row.stopAt, rule: warning.rule } : undefined });
+}
+
+function includesWarning(warning: GuardStopWarningPushDataV1, current: readonly MachineGuardWarningV1[]): boolean {
+    return current.some(row => isGuardStopWarningCurrentV1(warning, { machineId: warning.machineId,
+        ...(row.rule === 'idle_terminals' ? { terminalId: row.terminalId } : { sessionId: row.sessionId }),
+        state: { v: 1, kind: 'stopping', stopAt: row.stopAt, rule: row.rule },
+    }));
 }
 
 /** Direct controls never replay a withdrawn or replaced warning on the same Session/terminal. */
@@ -83,7 +90,7 @@ export async function reconcileGuardStopWarningNotifications(params: Readonly<{
     }
 }
 
-/** Delivered warnings demand the existing daemon watch only for their lifetime. */
+/** Delivered warnings observe pending occurrences only for their lifetime. */
 export function observeGuardStopWarningNotifications(notifications: GuardNotificationTransport & Readonly<{
     addNotificationReceivedListener: (listener: () => void) => { remove: () => void };
 }>, onError: (error: unknown) => void) {
@@ -118,28 +125,26 @@ export function observeGuardStopWarningNotifications(notifications: GuardNotific
                         if (binding.kind !== 'bound' || accountId && binding.scope.accountId !== accountId || disposed) continue;
                         const key = { serverId: binding.scope.serverId, expectedAccountId: binding.scope.accountId, machineId: warning.machineId };
                         const id = JSON.stringify([key.serverId, key.expectedAccountId, key.machineId]);
-                        // A push can precede an already-open view's watch answer. Invalidate before
-                        // demanding so a cold view reads once, and an in-flight old read is followed
+                        // A push can precede the watch answer. Invalidate before subscribing
+                        // so a cold subscription reads once, and an in-flight old read is followed
                         // by the shared owner's fresh read before absence becomes authoritative.
                         if ((refreshSource || !demands.has(id)) && !refreshed.has(id)) {
                             refreshed.add(id);
-                            machineGuardStore.refreshMachine(key);
+                            machineGuardWarningStore.invalidate(key);
                         }
                         if (!demands.has(id)) {
-                            const stopObserving = machineGuardStore.observeView(key, () => refresh());
-                            const stopDemanding = machineGuardStore.demandView(key);
-                            demands.set(id, () => { stopObserving(); stopDemanding(); });
+                            demands.set(id, machineGuardWarningStore.subscribe(key, () => refresh()));
                         }
-                        const current = machineGuardStore.getView(key);
-                        if (current.status === 'ready' && !current.pending && current.view && warningCurrent(warning, current.view) === false) {
+                        const current = machineGuardWarningStore.getState(key);
+                        if (current.status === 'ready' && !current.pending && !includesWarning(warning, current.warnings)) {
                             // The async OS operation must still belong to the saved Home and Account.
                             const admittedHome = resolveNotificationSavedHome({ serverId: warning.serverId, serverUrl: warning.serverUrl ?? '' });
                             const admitted = await resolveServerCredentialAccountScope(home.id);
                             if (disposed) return;
-                            const latest = machineGuardStore.getView(key);
+                            const latest = machineGuardWarningStore.getState(key);
                             if (admittedHome?.id === home.id && admittedHome.serverUrl === home.serverUrl
                                 && admitted.kind === 'bound' && admitted.scope.accountId === key.expectedAccountId
-                                && latest.status === 'ready' && !latest.pending && latest.view && warningCurrent(warning, latest.view) === false) {
+                                && latest.status === 'ready' && !latest.pending && !includesWarning(warning, latest.warnings)) {
                                 await notifications.dismissNotificationAsync(notification.request.identifier);
                                 continue;
                             }

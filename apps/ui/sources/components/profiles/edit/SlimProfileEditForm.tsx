@@ -1,32 +1,62 @@
 import * as React from 'react';
-import type { ViewStyle } from 'react-native';
+import { View, type ViewStyle } from 'react-native';
+import { backendTargetKeysMatch } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 import type { AiLaunchProfileSourceV1 } from '@happier-dev/protocol/profiles/read';
 import type { ProfileRecordV1, ProfileLegacyCloneSourceV1 } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
+import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { getAllAgentProviderOwnedEnvironmentKeys } from '@/agents/catalog/catalog';
 import { EnvironmentVariablesList, type EnvironmentVariableAddition } from '@/components/profiles/environmentVariables/EnvironmentVariablesList';
+import { SessionAuthoringCapabilitiesField } from '@/components/sessions/authoring/controls/SessionAuthoringCapabilitiesField';
+import { SessionAuthoringConnectedServicesField } from '@/components/sessions/authoring/controls/SessionAuthoringConnectedServicesField';
+import { SessionAuthoringApprovalProfileField, SessionAuthoringControls, useSessionAuthoringChipRenderContext, type SessionAuthoringControlsProps } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
+import { usePreferredAuthoringPlacement } from '@/components/sessions/authoring/controls/usePreferredAuthoringPlacement';
+import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
+import { readSetupAuthoringSelection } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
+import { transcriptToolCallsOptionsWithDefault } from '@/components/sessions/transcript/toolCalls/transcriptToolCallsOptions';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
-import { transcriptToolCallsOptionsWithDefault } from '@/components/sessions/transcript/toolCalls/transcriptToolCallsOptions';
+import { ReusableAutomationsSection } from '@/components/workflows/triggers/ReusableAutomationsSection';
 import { Modal } from '@/modal';
+import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
-import { buildSlimProfileSave } from './slimProfileDraft';
-import { getAllAgentProviderOwnedEnvironmentKeys } from '@/agents/catalog/catalog';
-import { SlimProfilePlacementFields } from './SlimProfilePlacementFields';
-import { SlimProfilePromptBehaviorFields } from './SlimProfilePromptBehaviorFields';
-import { SlimProfileRoutingFields } from './SlimProfileRoutingFields';
-import { useSlimProfileAgentEntries } from './useSlimProfileAgentEntries';
-import { ProfileSkillSeedsSection } from './ProfileSkillSeedsSection';
-import { useSkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
+import { useLegacyProfileSecretRequirements } from './legacy/useLegacyProfileSecretRequirements';
 import { ProfileEditActions } from './ProfileEditActions';
 import { ProfileNameSection } from './ProfileNameSection';
-import { useLegacyProfileSecretRequirements } from './legacy/useLegacyProfileSecretRequirements';
+import { resolveProfileBackendTargetKeyForEntry } from './profileBackendEntryStorage';
+import { applyPresetSetupSelection, buildSlimProfileSave, presetSetupDraft, readPresetSetup } from './slimProfileDraft';
+import { SlimProfilePlacementFields } from './SlimProfilePlacementFields';
+import { SlimProfilePromptBehaviorFields } from './SlimProfilePromptBehaviorFields';
+import { SlimProfileAgentDefaultsFields } from './SlimProfileRoutingFields';
+import { usePresetStartsAsMenu } from './usePresetStartsAsMenu';
+import { useSlimProfileAgentEntries } from './useSlimProfileAgentEntries';
+
+const ENGINE_FIELDS = ['agentTarget'] as const;
+const PERMISSION_FIELDS = ['permissionMode'] as const;
+const INHERITED_ENGINE = 'inherited-engine';
+
+/** The name and description as they are typed, for the page head that edits them in place. */
+export type PresetIdentityEditor = Readonly<{
+    name: string;
+    onChangeName: (name: string) => void;
+    description: string;
+    onChangeDescription: (description: string) => void;
+}>;
 
 export type SlimProfileEditFormProps = Readonly<{
     profile: LaunchProfileV2 & AiLaunchProfileSourceV1;
-    machineId: string | null;
-    serverId?: string | null;
+    /** The Account and Home whose Agents, Machines and Crews the choices come from. */
+    scope: ServerAccountScope | null;
+    folderChanged?: boolean;
+    /** The Preset a composer draft came from: a value still as that Preset has it says so. */
+    sourcePresetName?: string;
     onSave: (profile: LaunchProfileV2, secretBindings: ProfileRecordV1['secretBindings']) => boolean | Promise<boolean>;
     draftSecretBindings?: ProfileRecordV1['secretBindings'];
     legacyCloneSource?: ProfileLegacyCloneSourceV1;
@@ -35,242 +65,236 @@ export type SlimProfileEditFormProps = Readonly<{
     containerStyle?: ViewStyle;
     saveRef?: React.MutableRefObject<(() => boolean | Promise<boolean>) | null>;
     /**
-     * The host's page header (entity header with Save). When present the host owns saving and
-     * leaving, so the editor renders no action row of its own.
+     * The host's page head, which edits the name and description in place and owns saving and leaving. Without one
+     * the editor shows both as fields and its own action row.
      */
-    header?: React.ReactNode;
+    renderHeader?: (identity: PresetIdentityEditor) => React.ReactNode;
+    readOnlyContent?: React.ReactNode;
     /** The name as it is typed, for a host that shows it (a collection's draft row). */
     onNameChange?: (name: string) => void;
 }>;
 
+/** A Preset on one screen: what it starts as, then the same choices the composer and a Custom agent offer. */
 export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
+    const { scope, onNameChange, onDirtyChange, onSave } = props;
+    const serverId = scope?.serverId ?? null;
     // The fields and their admitted revision share one baseline. A refreshed row
     // cannot authorize overwriting another editor's change with this draft.
     const initialProfile = React.useRef(props.profile).current;
-    const [name, setName] = React.useState(props.profile.name);
-    const { onNameChange } = props;
-    React.useEffect(() => {
-        onNameChange?.(name);
-    }, [name, onNameChange]);
-    const [description, setDescription] = React.useState(props.profile.description ?? '');
-    const [extraEnvironmentVariables, setExtraEnvironmentVariables] = React.useState(
-        [...props.profile.extraEnvironmentVariables],
-    );
+    const [name, setName] = React.useState(initialProfile.name);
+    React.useEffect(() => { onNameChange?.(name); }, [name, onNameChange]);
+    const [description, setDescription] = React.useState(initialProfile.description ?? '');
+    const [extraEnvironmentVariables, setExtraEnvironmentVariables] = React.useState([...initialProfile.extraEnvironmentVariables]);
+    const [setup, setSetup] = React.useState(() => readPresetSetup(initialProfile));
+    const [checkout, setCheckout] = React.useState(initialProfile.checkout);
+    const [codingPromptBehaviorOverrides, setCodingPromptBehaviorOverrides] = React.useState(initialProfile.codingPromptBehaviorOverrides);
+    const [automations, setAutomations] = React.useState(initialProfile.automations);
+    const [toolCalls, setToolCalls] = React.useState(initialProfile.toolCalls);
+    const [startsAs, setStartsAs] = React.useState(initialProfile.startsAs);
     const requirements = useLegacyProfileSecretRequirements({
         profile: props.profile, profileName: name, environmentVariables: extraEnvironmentVariables,
         draftSecretBindings: props.draftSecretBindings, legacyCloneSource: props.legacyCloneSource,
     });
-    const initialRequirements = React.useRef(JSON.stringify({
-        envVarRequirements: requirements.derivedEnvVarRequirements,
-        secretBindings: requirements.profileSecretBindings,
-    }));
-    const [defaultPermissionModeByTargetKey, setDefaultPermissionModeByTargetKey] = React.useState({
-        ...props.profile.defaultPermissionModeByTargetKey,
-    });
-    const [defaultPersistenceModeByTargetKey, setDefaultPersistenceModeByTargetKey] = React.useState({
-        ...props.profile.defaultPersistenceModeByTargetKey,
-    });
-    const [preferredAgentTargetKey, setPreferredAgentTargetKey] = React.useState(props.profile.preferredAgentTargetKey);
-    const [preferredModelSelection, setPreferredModelSelection] = React.useState(props.profile.preferredModelSelection);
-    const [placement, setPlacement] = React.useState(props.profile.placement);
-    const [checkout, setCheckout] = React.useState(props.profile.checkout);
-    const [toolCalls, setToolCalls] = React.useState(props.profile.toolCalls);
-    const [codingPromptBehaviorOverrides, setCodingPromptBehaviorOverrides] = React.useState(
-        props.profile.codingPromptBehaviorOverrides,
-    );
-    const [skillSeeds, setSkillSeeds] = React.useState<readonly string[]>(props.profile.skillSeeds ?? []);
-    const skillsLibrary = useSkillsLibrary();
-    const initialSnapshot = React.useRef(JSON.stringify({
-        name: props.profile.name,
-        description: props.profile.description ?? '',
-        extraEnvironmentVariables: props.profile.extraEnvironmentVariables,
-        defaultPermissionModeByTargetKey: props.profile.defaultPermissionModeByTargetKey,
-        defaultPersistenceModeByTargetKey: props.profile.defaultPersistenceModeByTargetKey,
-        preferredAgentTargetKey: props.profile.preferredAgentTargetKey,
-        preferredModelSelection: props.profile.preferredModelSelection,
-        placement: props.profile.placement,
-        checkout: props.profile.checkout,
-        toolCalls: props.profile.toolCalls,
-        codingPromptBehaviorOverrides: props.profile.codingPromptBehaviorOverrides,
-        skillSeeds: props.profile.skillSeeds ?? [],
-    }));
-    const { entries, projection: daemonProjection, serverId } = useSlimProfileAgentEntries(
-        props.machineId,
-        props.serverId,
-    );
+
+    const draft = React.useMemo(() => ({
+        name, description, extraEnvironmentVariables, envVarRequirements: requirements.derivedEnvVarRequirements,
+        ...presetSetupDraft(setup), checkout, codingPromptBehaviorOverrides, toolCalls, automations, startsAs,
+    }), [automations, checkout, codingPromptBehaviorOverrides, description, extraEnvironmentVariables, name,
+        requirements.derivedEnvVarRequirements, setup, startsAs, toolCalls]);
+    const edited = JSON.stringify([draft, requirements.profileSecretBindings]);
+    const initial = React.useRef(edited).current;
+    React.useEffect(() => { onDirtyChange?.(edited !== initial); }, [edited, initial, onDirtyChange]);
+
+    const pin = setup.placement && typeof setup.placement === 'object' && 'fixed' in setup.placement ? setup.placement : null;
+    const pinHere = pin && serverId && areServerProfileIdentifiersEquivalent(pin.fixed.serverId, serverId) ? pin : null;
+    // A pinned Machine answers for its own Agents and models; otherwise the person's preferred online Machine does.
+    const place = usePreferredAuthoringPlacement({ scope, ...(pinHere ? { machineId: pinHere.fixed.machineId } : {}) });
+    const facts = useSessionAuthoringControlFacts({ machineId: place.machineId, serverId, directory: place.directory, profilesDemanded: false });
+    const { entries, projection: daemonProjection } = useSlimProfileAgentEntries(place.machineId, serverId);
+    const values = React.useMemo(() => readSetupAuthoringSelection(setup), [setup]);
+    const agentTargetKey = setup.preferredAgentTargetKey;
+    // Without the editor's own Home there is no Agent, so no Tools or Accounts of the focused Home either.
+    // Read from the retained catalog: a pinned Machine that is offline still shows its Agent's Tools and Accounts.
+    const agent = serverId !== null && agentTargetKey ? entries.find(entry => backendTargetKeysMatch(resolveProfileBackendTargetKeyForEntry(entry), agentTargetKey)) : undefined;
+    const agentEntry = agent?.agentCatalogEntry;
+    const changeFields = React.useCallback((fields: Partial<WorkflowStepExecutionSelection>) =>
+        setSetup(current => applyPresetSetupSelection(current, fields, Date.now())), []);
+    const changeField = React.useCallback<SessionAuthoringControlsProps['onChangeField']>((field, value) =>
+        changeFields({ [field]: value }), [changeFields]);
+    const inheritedEngineLabel = startsAs ? t('crews.roleDefault') : t('profilesPage.usesDefaults');
+    const inheritsEngine = agentTargetKey === undefined;
+    const engineLeadingOptions = React.useMemo(() => [{
+        option: {
+            id: INHERITED_ENGINE, label: inheritedEngineLabel,
+            onSelectImmediate: () => changeFields({ agentTarget: undefined }),
+        },
+        selected: inheritsEngine,
+        quiet: true,
+        valueLabel: inheritedEngineLabel,
+    }], [changeFields, inheritedEngineLabel, inheritsEngine]);
+    const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
+    const chipRenderContext = useSessionAuthoringChipRenderContext(anchorRef);
+    const startsAsMenu = usePresetStartsAsMenu({ serverId, startsAs: startsAs ?? null, readOnly: false,
+        onChange: next => setStartsAs(next ?? undefined) });
+
     const reservedEnvironmentVariableNames = React.useMemo(
-        () => getAllAgentProviderOwnedEnvironmentKeys(
-            daemonProjection.inputs?.pluginProjectionV2?.agentsById ?? null,
-        ),
+        () => getAllAgentProviderOwnedEnvironmentKeys(daemonProjection.inputs?.pluginProjectionV2?.agentsById ?? null),
         [daemonProjection.inputs?.pluginProjectionV2?.agentsById],
     );
-
-    React.useEffect(() => {
-        props.onDirtyChange?.(JSON.stringify({
-            name,
-            description,
-            extraEnvironmentVariables,
-            defaultPermissionModeByTargetKey,
-            defaultPersistenceModeByTargetKey,
-            preferredAgentTargetKey,
-            preferredModelSelection,
-            placement,
-            checkout,
-            toolCalls,
-            codingPromptBehaviorOverrides,
-            skillSeeds,
-        }) !== initialSnapshot.current || JSON.stringify({
-            envVarRequirements: requirements.derivedEnvVarRequirements,
-            secretBindings: requirements.profileSecretBindings,
-        }) !== initialRequirements.current);
-    }, [
-        checkout,
-        codingPromptBehaviorOverrides,
-        defaultPermissionModeByTargetKey,
-        defaultPersistenceModeByTargetKey,
-        description,
-        extraEnvironmentVariables,
-        name,
-        placement,
-        preferredAgentTargetKey,
-        preferredModelSelection,
-        props.onDirtyChange,
-        requirements.derivedEnvVarRequirements,
-        requirements.profileSecretBindings,
-        skillSeeds,
-        toolCalls,
-    ]);
-
+    const { readPrivateSecretBindingsForSave, notifySaveUnavailable, updateSourceRequirement } = requirements;
     const handleSave = React.useCallback(() => {
-        const secretBindings = requirements.readPrivateSecretBindingsForSave();
+        const secretBindings = readPrivateSecretBindingsForSave();
         if (secretBindings === null) {
-            requirements.notifySaveUnavailable();
+            notifySaveUnavailable();
             return false;
         }
-        const result = buildSlimProfileSave(
-            initialProfile,
-            {
-                name,
-                description,
-                extraEnvironmentVariables,
-                envVarRequirements: requirements.derivedEnvVarRequirements,
-                defaultPermissionModeByTargetKey,
-                defaultPersistenceModeByTargetKey,
-                preferredAgentTargetKey,
-                preferredModelSelection,
-                placement,
-                checkout,
-                toolCalls,
-                codingPromptBehaviorOverrides,
-                skillSeeds,
-            },
-            Date.now,
-            reservedEnvironmentVariableNames,
-        );
+        const result = buildSlimProfileSave(initialProfile, draft, Date.now, reservedEnvironmentVariableNames);
         if (result.status === 'error') {
-            Modal.alert(
-                t('common.error'),
-                result.field === 'name'
-                    ? t('profiles.nameRequired')
-                    : result.message,
-            );
+            Modal.alert(t('common.error'), result.field === 'name' ? t('profiles.nameRequired') : result.message);
             return false;
         }
-        return props.onSave(result.profile, secretBindings);
-    }, [
-        checkout,
-        codingPromptBehaviorOverrides,
-        defaultPermissionModeByTargetKey,
-        defaultPersistenceModeByTargetKey,
-        description,
-        extraEnvironmentVariables,
-        name,
-        placement,
-        preferredAgentTargetKey,
-        preferredModelSelection,
-        props,
-        initialProfile,
-        reservedEnvironmentVariableNames,
-        skillSeeds,
-        toolCalls,
-        requirements.derivedEnvVarRequirements,
-        requirements.readPrivateSecretBindingsForSave,
-        requirements.notifySaveUnavailable,
-    ]);
+        return onSave(result.profile, secretBindings);
+    }, [draft, initialProfile, notifySaveUnavailable, onSave, readPrivateSecretBindingsForSave, reservedEnvironmentVariableNames]);
 
+    const readOnly = props.readOnlyContent != null;
     React.useEffect(() => {
-        if (!props.saveRef) return;
+        if (readOnly || !props.saveRef) return;
         props.saveRef.current = handleSave;
         return () => { props.saveRef!.current = null; };
-    }, [handleSave, props.saveRef]);
+    }, [handleSave, props.saveRef, readOnly]);
 
     const addEnvironmentVariable = React.useCallback(({ variable, requirement }: EnvironmentVariableAddition) => {
         setExtraEnvironmentVariables(existing => [...existing, variable]);
-        if (requirement) requirements.updateSourceRequirement(requirement.name, requirement, requirement.secretId);
-    }, [requirements.updateSourceRequirement]);
+        if (requirement) updateSourceRequirement(requirement.name, requirement, requirement.secretId);
+    }, [updateSourceRequirement]);
 
+    const header = props.renderHeader?.({ name, onChangeName: setName, description, onChangeDescription: setDescription });
+    if (readOnly) return <ItemList style={props.containerStyle}>{header}{props.readOnlyContent}</ItemList>;
+
+    const { permissionLimit } = facts;
+    const directory = pinHere?.directory ?? (pinHere?.directoryIntent?.kind === 'path' ? pinHere.directoryIntent.path : undefined);
     return (
         <ItemList style={props.containerStyle} keyboardAware keyboardShouldPersistTaps="handled">
-            {props.header}
-            <ProfileNameSection
+            {header ?? <ProfileNameSection
                 testIDPrefix="profile-slim"
                 name={name}
                 onChangeName={setName}
                 description={{ value: description, onChange: setDescription }}
+            />}
+
+            <ItemGroup title={t('profilesPage.startsAsSection')}>
+                <DropdownMenu {...startsAsMenu} />
+            </ItemGroup>
+
+            <ItemGroup title={t('profilesPage.agentSection')}>
+                <SessionAuthoringControls presentation="fields" fields={ENGINE_FIELDS} values={values} facts={facts}
+                    engineFieldTitle={t('agentInput.agent.sectionTitle')} engineFieldDescription={t('profilesPage.agentDescription')}
+                    engineLeadingOptions={engineLeadingOptions} onChangeFields={changeFields} onChangeField={changeField}
+                    testIDPrefix="profile-slim-engine" />
+            </ItemGroup>
+
+            <ItemGroup title={t('profilesPage.rulesSection')} description={permissionLimit
+                ? t('profilesPage.permissionLimit', { organization: permissionLimit.organization, mode: getPermissionModeLabel(permissionLimit.ceiling) })
+                : undefined}>
+                {agentTargetKey
+                    ? <SessionAuthoringControls presentation="fields" fields={PERMISSION_FIELDS} values={values} facts={facts}
+                        onChangeField={changeField} testIDPrefix="profile-slim-rules" />
+                    : <Item title={t('settingsSession.permissions.title')} subtitle={t('newSession.chooseAgentFirst')} mode="info" showChevron={false} />}
+                <SessionAuthoringApprovalProfileField mode="draft" presentation="fields" layout="adaptive" inherited
+                    serverId={serverId} machineId={place.machineId} value={values.approvalProfileId}
+                    onChange={value => changeField('approvalProfileId', value)} testID="profile-slim-rules-approvalProfileId" />
+            </ItemGroup>
+
+            {/* The Tools and Accounts pickers hang from their own fields; this is only their shared overlay anchor. */}
+            <View ref={anchorRef} collapsable={false}>
+                <ItemGroup title={t('profilesPage.toolsSection')}>
+                    <Item title={t('profilesPage.toolsTitle')} showChevron={false} mode="info"
+                        subtitle={agent ? t('profilesPage.toolsDescription') : t('newSession.chooseAgentFirst')}
+                        {...(agent && serverId ? { accessoryLayout: 'adaptive' as const, fieldAccessory: true,
+                            rightElement: <SessionAuthoringCapabilitiesField agentId={agent.agentId} testID="profile-slim-tools" trigger="field"
+                                unsetLabel={t('profilesPage.usesDefaults')}
+                                context={{ serverId, machineId: pinHere && directory ? pinHere.fixed.machineId : null, machineName: null, directory: directory ?? '' }}
+                                portableOnly={!(pinHere && directory)}
+                                value={setup.capabilitySelection}
+                                onChange={capabilitySelection => setSetup(current => ({ ...current, capabilitySelection }))}
+                                chipRenderContext={chipRenderContext} /> } : {})} />
+                </ItemGroup>
+                {agent && agentTargetKey && agentEntry?.identity && agentEntry.connectedAccounts.length > 0 ? (
+                    <ItemGroup title={t('profilesPage.accountsSection')}>
+                        <Item title={agent.title} subtitle={t('profilesPage.accountsDescription')} showChevron={false} mode="info"
+                            accessoryLayout="adaptive" fieldAccessory
+                            rightElement={<SessionAuthoringConnectedServicesField agentId={agent.agentId} agentIdentity={agentEntry.identity}
+                                connectedAccounts={agentEntry.connectedAccounts} context={facts.connectedServices}
+                                setupAccounts={{
+                                    value: setup.connectedAccounts,
+                                    onChange: connectedAccounts => setSetup(current => ({ ...current, connectedAccounts })),
+                                    agentTargetKey,
+                                }}
+                                testID="profile-slim-accounts" trigger="field" chipRenderContext={chipRenderContext} />} />
+                    </ItemGroup>
+                ) : null}
+            </View>
+
+            <SlimProfilePlacementFields
+                serverId={serverId}
+                placement={setup.placement}
+                folderChanged={props.folderChanged && JSON.stringify(setup.placement) === JSON.stringify(initialProfile.placement)}
+                checkout={checkout}
+                onPlacementChange={placement => setSetup(current => ({ ...current, placement }))}
+                onCheckoutChange={setCheckout}
             />
 
             <EnvironmentVariablesList
                 environmentVariables={extraEnvironmentVariables}
-                machineId={props.machineId}
+                machineId={place.machineId}
                 serverId={serverId}
                 profileDocs={null}
                 onChange={setExtraEnvironmentVariables}
                 onAddVariable={addEnvironmentVariable}
                 sourceRequirementsByName={requirements.sourceRequirementsByName}
-                onUpdateSourceRequirement={requirements.updateSourceRequirement}
+                onUpdateSourceRequirement={updateSourceRequirement}
                 getDefaultSecretNameForSourceVar={requirements.getDefaultSecretNameForSourceVar}
                 onPickDefaultSecretForSourceVar={requirements.openDefaultSecretModalForSourceVar}
                 allowSourceRequirements
             />
 
-            <SlimProfileRoutingFields
-                entries={entries}
-                machineId={props.machineId}
-                serverId={serverId}
-                defaultPermissionModeByTargetKey={defaultPermissionModeByTargetKey}
-                defaultPersistenceModeByTargetKey={defaultPersistenceModeByTargetKey}
-                preferredAgentTargetKey={preferredAgentTargetKey}
-                preferredModelSelection={preferredModelSelection}
-                onPermissionDefaultsChange={setDefaultPermissionModeByTargetKey}
-                onPersistenceDefaultsChange={setDefaultPersistenceModeByTargetKey}
-                onPreferredAgentChange={setPreferredAgentTargetKey}
-                onPreferredModelChange={setPreferredModelSelection}
-            >
-                <SlimProfilePlacementFields
-                    machineId={props.machineId}
-                    serverId={serverId}
-                    placement={placement}
-                    checkout={checkout}
-                    onPlacementChange={setPlacement}
-                    onCheckoutChange={setCheckout}
+            <ItemGroup title={t('profilesPage.viewSection')}>
+                <SegmentedChoiceItem
+                    title={t('session.toolCallActions.title')}
+                    subtitle={props.sourcePresetName && toolCalls && toolCalls === initialProfile.toolCalls
+                        ? t('profilesPage.fromPreset', { name: props.sourcePresetName }) : undefined}
+                    options={transcriptToolCallsOptionsWithDefault()}
+                    value={toolCalls ?? 'default'}
+                    onChange={(choice) => setToolCalls(choice === 'default' ? undefined : choice)}
                 />
-            </SlimProfileRoutingFields>
+            </ItemGroup>
+
+            <ReusableAutomationsSection
+                testID="settings.presets.detail.automations"
+                automations={automations}
+                onChange={setAutomations}
+                machineId={place.machineId}
+                serverId={serverId}
+            />
 
             <SlimProfilePromptBehaviorFields
                 value={codingPromptBehaviorOverrides}
                 onChange={setCodingPromptBehaviorOverrides}
             />
 
-            <SegmentedChoiceItem
-                title={t('session.toolCallActions.title')}
-                options={transcriptToolCallsOptionsWithDefault()}
-                value={toolCalls ?? 'default'}
-                onChange={(choice) => setToolCalls(choice === 'default' ? undefined : choice)}
-            />
+            <ItemGroup title={t('profilesPage.perAgentSection')} description={t('profilesPage.perAgentDescription')}>
+                <SlimProfileAgentDefaultsFields
+                    entries={entries}
+                    chosenAgentTargetKey={agentTargetKey}
+                    permissionCeiling={permissionLimit?.ceiling}
+                    defaultPermissionModeByTargetKey={setup.defaultPermissionModeByTargetKey}
+                    defaultPersistenceModeByTargetKey={setup.defaultPersistenceModeByTargetKey}
+                    onPermissionDefaultsChange={defaultPermissionModeByTargetKey => setSetup(current => ({ ...current, defaultPermissionModeByTargetKey }))}
+                    onPersistenceDefaultsChange={defaultPersistenceModeByTargetKey => setSetup(current => ({ ...current, defaultPersistenceModeByTargetKey }))}
+                />
+            </ItemGroup>
 
-            <ProfileSkillSeedsSection seeds={skillSeeds} library={skillsLibrary} onChange={setSkillSeeds} />
-
-            {props.header ? null : (
+            {header ? null : (
                 <ProfileEditActions saveAs={false} onSave={handleSave} onCancel={props.onCancel} />
             )}
         </ItemList>

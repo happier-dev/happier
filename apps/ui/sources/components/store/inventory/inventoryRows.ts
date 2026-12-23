@@ -244,7 +244,7 @@ function presentInventoryRowInternal(
             const health = readServiceCheckFacts(row.lastResults);
             context = [row.native.enabled ? serviceCheckStatusWord(health.status) : t('projects.deployments.services.paused'),
                 definition?.name,
-                definition ? t('projects.deployments.services.checkEveryAnywhere', { period: formatServiceCheckPeriod(definition.periodMs) }) : null,
+                typeof definition?.periodMs === 'number' ? t('projects.deployments.services.checkEveryAnywhere', { period: formatServiceCheckPeriod(definition.periodMs) }) : null,
                 definition?.targetLabel,
             ].filter(Boolean).join(' · ');
             // A switched-off Check files under the same Off filter every other kind uses.

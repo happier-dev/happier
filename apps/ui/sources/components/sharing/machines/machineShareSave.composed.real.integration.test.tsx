@@ -11,12 +11,16 @@ import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
 import { t } from '@/text';
 import { ShareSheet } from '@happier-dev/plugin-ui/components';
 import { createMachineShareAdapter } from './machineShareAdapter';
+import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
+import type { ShareSheetActions } from '@/components/sharing/shareSheetTypes';
 import { useMachineShareController } from './useMachineShareController';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
 import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
 import { machinesRoutes } from '../../../../../server/sources/app/api/routes/machines/machinesRoutes';
 import { sessionAccessSubjectKey } from '@/components/sessions/access/projectSessionAccessEditorSnapshot';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import { registerTeamRoutes } from '../../../../../server/sources/app/teams/registerTeamRoutes';
+import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/teams/projections';
 import { db } from '../../../../../server/sources/storage/db';
 
 vi.mock('react-native', async () => {
@@ -52,6 +56,112 @@ describe('Machine sharing save result through the real route and SQLite', () => 
             env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
     }, 180_000);
     afterAll(async () => { if (database) await database.close(); });
+
+    it.each(['current', 'earlier strict'] as const)('finds a Team from the second Home page in the share sheet on a %s Home', async version => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const teams = Array.from({ length: TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1 + 1 }, (_, index) => ({
+            id: randomUUID(), name: index < TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1 ? `Ahead ${index}` : 'Yellow Horizon',
+        }));
+        await db.team.createMany({ data: teams });
+        await db.teamMembership.createMany({ data: teams.map(({ id: teamId }) => ({
+            teamId, accountId: owner.id, role: 'owner',
+        })) });
+        const app = createAuthenticatedTestApp();
+        registerTeamRoutes(app, { ...process.env, HAPPIER_FEATURE_TEAMS__ENABLED: '1' });
+        await app.ready();
+        const matchAccountId = randomUUID();
+        const browser = new BrowserDocument('<!doctype html><html><body></body></html>');
+        vi.stubGlobal('document', browser.window.document);
+        let releaseTeamSearch!: () => void;
+        const delayedTeamSearch = new Promise<void>(resolve => { releaseTeamSearch = resolve; });
+        let teamSearches = 0;
+        let inventoryServed = false;
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-team-directory.test',
+            accountId: owner.id, settings: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: {} } },
+        }], route: async request => {
+            if (request.path === '/v1/user/search') {
+                const exact = request.url.searchParams.get('query') === 'Yellow Horizon';
+                return Response.json({ users: exact ? [{ id: matchAccountId, firstName: 'Yellow', lastName: 'Horizon',
+                    username: 'yellow', avatar: null, bio: null, status: 'none', publicKey: null }] : [], nextCursor: null });
+            }
+            if (request.path !== '/v1/teams/list') return undefined;
+            const searched = request.body != null && Object.hasOwn(request.body, 'query');
+            if (searched) {
+                // Model the earlier Home's closed input at the network boundary.
+                if (version === 'earlier strict') return Response.json({ error: 'invalid_team_input' }, { status: 400 });
+                teamSearches += 1;
+                await delayedTeamSearch;
+            }
+            const response = await app.inject({ method: request.method, url: request.path,
+                headers: { 'x-test-user-id': request.accountId ?? '', 'x-happier-account-stored-content-protocol': '4' },
+                ...(request.body === undefined ? {} : { payload: request.body }) });
+            if (!searched && response.statusCode === 200) inventoryServed = true;
+            return new Response(response.body, { status: response.statusCode, headers: { 'Content-Type': 'application/json' } });
+        } });
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId: owner.id };
+            const added: PrincipalRefV1[] = [];
+            const principalKinds = ['account', 'team'] as const;
+            const noop = () => {};
+            function Surface() {
+                const [query, setQuery] = React.useState('');
+                const directory = useSessionAccessDirectory({ scope, availability: 'available', contextTeams: [],
+                    operations: {}, revision: 0, enabled: true, principalKinds });
+                const actions: ShareSheetActions = { setQuery,
+                    loadMore: directory.loadMore, retryDirectory: directory.retry, addPrincipal: ref => { added.push(ref); },
+                    retryMutation: noop, setAccessLevel: noop, requestRemove: noop, confirmRemove: noop, cancelRemove: noop, explain: noop };
+                return <ShareSheet host={SHARE_SHEET_HOST}
+                    model={{ revision: 0, editable: true, stale: false, owner: null, grants: [], directory: { query, sections: directory.sections } }}
+                    actions={actions} adapter={{ namespace: 'team-share', title: 'Share', composition: 'people', levels: { view: { label: 'View' } } }}
+                    presentation="full" testID="team-share-editor" />;
+            }
+            const screen = await renderScreen(<Surface />);
+            try {
+                const target = `team-share-candidate-team:${teams.at(-1)!.id}`;
+                const searchField = () => screen.find(node => node.props?.testID === 'team-share-search'
+                    && typeof node.props.onFocus === 'function' && typeof node.props.onChangeText === 'function');
+                await vi.waitFor(() => expect(inventoryServed).toBe(true));
+                expect(screen.findByTestId(target)).toBeNull();
+                await act(async () => { searchField().props.onChangeText('Yellow Horizon'); });
+                const person = `team-share-candidate-account:${matchAccountId}`;
+                await vi.waitFor(() => expect(screen.findByTestId(person)).not.toBeNull());
+                if (version === 'current') {
+                    await screen.pressByTestIdAsync('team-share-invite');
+                    await vi.waitFor(() => expect(teamSearches).toBe(1));
+                    expect(screen.findByTestId(person)).not.toBeNull();
+                    expect(screen.findByTestId(target)).toBeNull();
+                    expect(added).toEqual([]);
+                    expect(browser.window.document.querySelector('[data-happier-live-region="true"]')?.textContent ?? '')
+                        .not.toContain(t('shareSheet.noMatchingPeople', { query: 'Yellow Horizon' }));
+                    await act(async () => { releaseTeamSearch(); });
+                } else {
+                    await vi.waitFor(() => expect(screen.findByTestId('team-share-browse:team')).not.toBeNull());
+                    await screen.pressByTestIdAsync('team-share-invite');
+                    await vi.waitFor(() => expect(screen.findByTestId(person)).not.toBeNull());
+                    expect(added).toEqual([]);
+                    const browse = screen.findByTestId('team-share-browse:team');
+                    expect(browse).not.toBeNull();
+                    await screen.pressByTestIdAsync('team-share-browse:team');
+                    const more = 'team-share-editor:list:pagination:more';
+                    await vi.waitFor(() => expect(screen.findByTestId(more)).not.toBeNull());
+                    expect(screen.findByTestId(target)).toBeNull();
+                    expect(screen.getTextContent()).not.toContain(t('common.noMatches'));
+                    await screen.pressByTestIdAsync(more);
+                }
+                await vi.waitFor(() => expect(screen.findByTestId(target)).not.toBeNull());
+                expect(added).toEqual([]);
+                if (version === 'current') expect(teamSearches).toBe(1);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            releaseTeamSearch();
+            await home.dispose();
+            await app.close();
+            browser.window.close();
+            vi.unstubAllGlobals();
+        }
+    });
 
     it.each(['account', 'group', 'team'] as const)('confirms and refreshes %s access, retains committed access on failure, and retries the exact intent', async kind => {
         review.confirm = undefined;

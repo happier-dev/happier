@@ -102,7 +102,7 @@ export const usageChartRound = (value: number) => Math.round(value * 10) / 10;
 const usageSmoothControl = 0.5;
 
 /** Maps horizontal progress through a smooth path segment to its vertical progress. */
-export function createUsageSmoothProgress() {
+export function createUsageSmoothProgress(): (position: number) => number {
   return Easing.bezier(usageSmoothControl, 0, usageSmoothControl, 1);
 }
 

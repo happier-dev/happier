@@ -1,4 +1,8 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { createActionExecutor } from '@happier-dev/protocol';
+import { STORE_ADOPT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { StoreAdoptResultV1Schema, type RegistryItemPointerV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { projectRegistryAssetPackListingV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
 
 // The Home's Action transport and the Account's Artifact writer are the boundaries; adoption and the installed
@@ -6,25 +10,34 @@ import { projectRegistryAssetPackListingV1, type RegistryAssetPackPayloadV1 } fr
 const mockExecute = vi.fn();
 const mockCreateArtifactDocument = vi.fn();
 const mockPublishedAssetFetch = vi.fn<typeof fetch>();
-const mockHomeAssetRequest = vi.fn();
 vi.mock('@/sync/ops/actions/scopedHomeActionExecutor', () => ({
   scopedHomeActionExecutor: () => mockExecute,
 }));
-vi.mock('@/sync/ops/actions/actionAccountContext', () => ({
-  captureActionAccountTransport: async () => ({
-    accountLifetime: { isCurrent: () => true },
-    request: mockHomeAssetRequest,
-    dispose: () => {},
-  }),
-  captureLazyActionAccountContext: vi.fn(async () => ({
-    createArtifactDocument: mockCreateArtifactDocument,
-    dispose: () => {},
-  })),
-}));
 
-vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: mockPublishedAssetFetch }));
+type TestRecipient = Readonly<{ scope: Readonly<{ serverId: string; accountId: string }>; isCurrent: () => boolean }>;
 
-const { adoptStoreAssetPack } = await import('./adoptStoreItem');
+const executor = createActionExecutor({
+  randomUUID,
+  registryActionExecute: async ({ actionId, input }) => (await mockExecute(actionId, input)).result,
+  artifactAction: async ({ input }) => {
+    const { artifactId } = await mockCreateArtifactDocument(input);
+    return { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
+  },
+});
+
+async function copy(kind: 'asset' | Wave2CommunityArtifactKindV1, source: RegistryItemPointerV1,
+  recipient: TestRecipient): Promise<string> {
+  const result = await executor.execute(STORE_ADOPT_ACTION_ID_V1, { kind, source }, {
+    surface: 'ui', authority: 'present_user', bypassApprovals: true,
+    serverId: recipient.scope.serverId, runtimeAccountId: recipient.scope.accountId,
+  });
+  if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+  return StoreAdoptResultV1Schema.parse(result.result).artifactId;
+}
+
+async function adoptStoreAssetPack(source: RegistryItemPointerV1, recipient: TestRecipient): Promise<string> {
+  return copy('asset', source, recipient);
+}
 const { parseInstalledAssetPackArtifact } =
   await import('../catalog/resolveAssetPackPickerData');
 
@@ -44,14 +57,28 @@ const pack: RegistryAssetPackPayloadV1 = {
 const recipient = {
   scope: { serverId: 'home-1', accountId: 'acct-1' },
   isCurrent: () => true,
-} as unknown as Parameters<typeof adoptStoreAssetPack>[1];
+} satisfies TestRecipient;
 
 beforeEach(() => {
   mockExecute.mockReset();
   mockCreateArtifactDocument.mockReset();
   mockPublishedAssetFetch.mockReset();
-  mockHomeAssetRequest.mockReset();
 });
+
+/** Signs a reader in to its own Home; every other origin is the public network. */
+async function signInReader() {
+  const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+  const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+  const accountId = 'pack-reader';
+  const home = await serveAccountHomes({
+    homes: [{ key: 'reader', serverUrl: 'https://pack-reader.test', accountId, accountMode: 'plain', currentAccount: true }],
+    route: () => undefined,
+  });
+  onTestFinished(home.dispose);
+  setRuntimeFetch((url, init) => new URL(String(url)).origin === 'https://pack-reader.test'
+    ? home.fetch(url, init) : mockPublishedAssetFetch(url, init));
+  return { scope: { serverId: home.homes.reader!.id, accountId }, requests: home.requests };
+}
 
 it('installs a Store asset pack as the Account pack Artifact the installed pickers already read', async () => {
   const source = {
@@ -101,7 +128,7 @@ it('installs a Store asset pack as the Account pack Artifact the installed picke
 });
 
 it('posts a Store sticker with a publication identity that survives uninstall and a different Account', async () => {
-  const { HAPPIER_COMMUNITY_SOURCE_ID, HAPPIER_COMMUNITY_CATALOG_URL, COMMUNITY_INDEX_HTTP_PATH_V1 } =
+  const { HAPPIER_COMMUNITY_SOURCE_ID, COMMUNITY_INDEX_HTTP_PATH_V1 } =
     await import('@happier-dev/protocol/registries');
   const { readDiscussionAssetMembers } = await import('@/components/discussions/readDiscussionAssetMember');
   const { packExpressionItems } = await import('@/components/expressions/expressionCatalog');
@@ -138,15 +165,15 @@ it('posts a Store sticker with a publication identity that survives uninstall an
 
   const bytes = new Uint8Array([0, 0, 0]);
   const publicationUrl = new URL(`${COMMUNITY_INDEX_HTTP_PATH_V1}/assets/${source.itemId}/versions/3/shipped`,
-    HAPPIER_COMMUNITY_CATALOG_URL);
+    'https://api.happier.dev');
   mockPublishedAssetFetch.mockImplementation(async (url, init) => {
     expect(String(url)).toBe(publicationUrl.href);
     expect(init?.credentials).toBe('omit');
     return new Response(bytes, { headers: { 'content-type': 'image/png' } });
   });
-  const reader = { serverId: 'distinct-home', accountId: 'recipient' };
-  await expect(readDiscussionAssetMembers(reader, [first.ref!])).resolves.toEqual([{ bytes, mediaType: 'image/png' }]);
-  expect(mockHomeAssetRequest).not.toHaveBeenCalled();
+  const reader = await signInReader();
+  await expect(readDiscussionAssetMembers(reader.scope, [first.ref!])).resolves.toEqual([{ bytes, mediaType: 'image/png' }]);
+  expect(reader.requests.filter(request => request.path.includes('/assets/'))).toEqual([]);
 });
 
 it('reopens the exact posted sticker from a configured public inline Catalog', async () => {
@@ -170,16 +197,19 @@ it('reopens the exact posted sticker from a configured public inline Catalog', a
     id: source.sourceId, url, format: 'happier-catalog', kinds: ['asset'], title: 'Example Catalog',
     enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true,
   };
-  mockExecute.mockResolvedValueOnce({ ok: true, result: { sources: [configured] } });
+  const reader = await signInReader();
+  let sources: object[] = [configured];
+  mockExecute.mockImplementation(async actionId => actionId === 'registries.sources.list'
+    ? { ok: true, result: { sources } } : { ok: false, error: 'not served' });
   mockPublishedAssetFetch.mockImplementation(async (input, init) => {
     if (String(input) !== url || init?.credentials !== 'omit') return new Response(null, { status: 404 });
     return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary, payload: pack }] });
   });
-  await expect(readDiscussionAssetMembers(recipient.scope, [reference!, { ...reference!, assetId: 'missing' }]))
+  await expect(readDiscussionAssetMembers(reader.scope, [reference!, { ...reference!, assetId: 'missing' }]))
     .resolves.toEqual([{ bytes: new Uint8Array([0, 0, 0]), mediaType: 'image/png' }, null]);
 
-  mockExecute.mockResolvedValueOnce({ ok: true, result: { sources: [{ ...configured, token: { secretRef: 'private' } }] } });
-  await expect(readDiscussionAssetMembers(recipient.scope, [reference!])).resolves.toEqual([null]);
+  sources = [{ ...configured, token: { secretRef: 'private' } }];
+  await expect(readDiscussionAssetMembers(reader.scope, [reference!])).resolves.toEqual([null]);
 });
 
 it('refuses a listing whose pinned version is no longer the asset pack it named', async () => {

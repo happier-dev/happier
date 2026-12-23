@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { watchDesignAppearance } from './designAppearance.js';
 import { act } from 'react';
 import { DiscussionListQueryV1Schema } from '@happier-dev/protocol/discussions/query';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -11,8 +12,11 @@ import { createHostedMountedRenderBridge, type HostedMountedRenderScope } from '
 import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { lintDesignGeometry } from '../artifacts/designLint.js';
+import { DesignLintResultV1Schema } from '@happier-dev/plugin-sdk/protocol';
+import { SOCIAL_ACTIONS } from '../../../social/src/actionIds.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { CanvasEditProposeInputV1Schema, DiscussionReplyInputV1Schema, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import type { PluginUiContextEnrichmentV1 } from '@happier-dev/plugin-sdk/ui';
+import { CanvasEditProposeInputV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -22,19 +26,243 @@ import { DESIGN_MIX_ATTACHMENT } from '../actions/designMixActions.js';
 import { DESIGN_BLOCK_ACTION_IDS, designBlockActions } from '../actions/designBlockActions.js';
 import { runDesignRenderAction, type DesignRenderEffects } from '../actions/designRenderActions.js';
 import { designActions } from '../actions/designActions.js';
+import { DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
 import { encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
 import { placeDesignBlock } from '../artifacts/designBlocks.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
 import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
+import { createDesignMixFixture, selection } from '../../testkit/designMixFixture.js';
 import { mountDesignEditor, type DesignArtifactEditorOpened } from './mountDesignEditor.js';
 import type { OpenSideChatRequest } from '@happier-dev/plugin-sdk/ui';
-import { createDesignMixFixture } from '../../testkit/designMixFixture.js';
 
 const emptyDiscussions = { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
 
+/** Say who the note is for: each opening starts on the agent. */
+async function chooseAudience(scope: ParentNode, audience: 'agent' | 'comment') {
+    const choices = scope.querySelectorAll<HTMLButtonElement>('[role=radiogroup][aria-label="Who it’s for"] [role=radio]');
+    await act(async () => choices[audience === 'agent' ? 0 : 1]!.click());
+}
+
 describe('hosted Design editor mounted observation', () => {
+    it('reviews a received proposal immediately and reads its teammate decision on focus without opening a thread watch', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const element = document.createElement('main');
+        document.body.append(element);
+        const lifetime = new AbortController();
+        const fixture = await createDesignMixFixture({ team: true });
+        const { ref, revision: baseRevision } = selection.destination;
+        const work = fixture.rows.get(ref.artifactId)!;
+        const proposed = await fixture.invoke(DESIGN_ACTION_IDS.mixApply, { ...selection, proposal: { localId: 'mixed-work' } });
+        expect(proposed).toMatchObject({ kind: 'proposed' });
+        if (typeof proposed !== 'object' || proposed === null || !('result' in proposed)) throw new Error('Expected the Mix proposal receipt');
+        const result = proposed.result;
+        const receipt = DesignProposalDiscussionReceiptSchema.parse(result);
+        if (!('firstMessage' in receipt)) throw new Error('Expected a new proposal thread');
+        const { firstMessage } = receipt;
+        const revision = { headerVersion: 2, bodyVersion: 4 };
+        const executeAction = vi.fn(async (id: string) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId: firstMessage.discussionId,
+                messages: [{ ...firstMessage, docEditProposalDispositionV1: { state: 'accepted', acceptedRevision: revision,
+                    decidedBy: { accountId: 'teammate', atMs: 2 } } }],
+                hasMoreOlder: false, messageSeq: firstMessage.seq, incomplete: false };
+            throw new Error(id);
+        });
+        const onInitialProposalDisposition = vi.fn();
+        const watchDiscussion = vi.fn(async () => ({ dispose() {} }));
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort(); element.remove(); vi.unstubAllGlobals(); await fixture.dispose();
+        });
+        await act(async () => { detach = mountDesignEditor({ element, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            opened: { artifactId: ref.artifactId, revision: baseRevision, title: 'Mixed pricing', work }, canEdit: true,
+            executeAction, onStatus: vi.fn(), initialProposalResult: result, onInitialProposalDisposition,
+            watchDiscussion,
+        }); });
+        expect(element.querySelector('[aria-label="Proposal"]')).not.toBeNull();
+        expect(watchDiscussion).not.toHaveBeenCalled();
+        expect(executeAction.mock.calls.map(([id]) => id)).toEqual(['discussion.list']);
+        await act(async () => { window.dispatchEvent(new Event('focus')); });
+        expect(onInitialProposalDisposition).toHaveBeenCalledExactlyOnceWith({ kind: 'accepted', revision });
+        expect(element.querySelector('[aria-label="Proposal"]')).toBeNull();
+        await act(async () => { window.dispatchEvent(new Event('focus')); });
+        expect(executeAction.mock.calls.map(([id]) => id)).toEqual(['discussion.list', 'discussion.read']);
+    });
+
+    it('sends a transcript Review change request to its producing Session', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const element = document.createElement('main');
+        document.body.append(element);
+        const lifetime = new AbortController();
+        const targetSession = { serverId: 'home', sessionId: 'producing-side-chat' };
+        const fixture = await createDesignMixFixture({ team: true, targetSession, proposalSessionId: targetSession.sessionId });
+        const openSideChat = vi.fn(async () => {});
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort(); element.remove(); vi.unstubAllGlobals(); await fixture.dispose();
+        });
+        const { ref, revision, frameId, frameRevision } = selection.destination;
+        const receipt = DesignProposalDiscussionReceiptSchema.parse(await fixture.invoke(DESIGN_ACTION_IDS.proposalsCreate, {
+            target: { v: 1, ref, baseRevision: revision, frameId, frameRevision, nodeId: 'copy' },
+            operations: [{ op: 'set_text', nodeId: 'copy', text: 'Producer proposal' }],
+            localId: 'transcript-review-proposal', rationale: 'Make the headline explain why.',
+        }));
+        if (!('firstMessage' in receipt)) throw new Error('Expected a new proposal thread');
+        const { firstMessage } = receipt;
+        await act(async () => { detach = mountDesignEditor({
+            element, signal: lifetime.signal, serverId: ref.serverId, sessionId: 'viewing-session', chrome: 'studio',
+            opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: fixture.rows.get(ref.artifactId)! }, canEdit: true,
+            onStatus: vi.fn(),
+            hostApi: { openSideChat, publishCurrentUiContext() {}, watchCurrentUiAction: async () => ({ dispose() {} }) },
+            initialProposalRef: firstMessage.messageRef,
+            async executeAction(id, value, options) {
+                if (id === 'discussion.list') return { ...emptyDiscussions, discussions: [{ ...receipt.discussion, firstMessage }] };
+                if (id === 'discussion.read') return { v: 1, serverId: ref.serverId, discussionId: firstMessage.discussionId,
+                    messages: [firstMessage], hasMoreOlder: false, messageSeq: 1, incomplete: false };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                return fixture.executeNative(id, value, options);
+            },
+        }); });
+        expect(openSideChat).not.toHaveBeenCalled();
+        const button = (name: string) => [...element.querySelectorAll('button')].find(item => item.textContent?.trim() === name);
+        const request = button('Ask for another change');
+        expect(request).toBeDefined();
+        await act(async () => request!.click());
+        const field = element.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask for another change"]')!;
+        const text = 'Keep the legal label and make the headline shorter.';
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, text);
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(fixture.sends).toEqual([]);
+        expect(openSideChat).not.toHaveBeenCalled();
+        await act(async () => button('Send')!.click());
+        expect(fixture.sends).toHaveLength(1);
+        expect(fixture.sends[0]).toMatchObject({ session: targetSession, input: { text } });
+        expect(openSideChat).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ kind: 'existing', ...targetSession }),
+            expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        );
+        expect(fixture.revisions.get(ref.artifactId)).toEqual(revision);
+    });
+
+    it('offers a proposal made elsewhere while the Work is open, and the next one in the same thread', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const element = document.createElement('main');
+        document.body.append(element);
+        const lifetime = new AbortController();
+        const fixture = await createDesignMixFixture({ team: true });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort(); element.remove(); vi.unstubAllGlobals(); await fixture.dispose();
+        });
+        const { ref, revision, frameId, frameRevision } = selection.destination;
+        const receipt = DesignProposalDiscussionReceiptSchema.parse(await fixture.invoke(DESIGN_ACTION_IDS.proposalsCreate, {
+            target: { v: 1, ref, baseRevision: revision, frameId, frameRevision, nodeId: 'copy' },
+            operations: [{ op: 'set_text', nodeId: 'copy', text: 'Made in a Side Chat' }], localId: 'elsewhere',
+        }));
+        if (!('firstMessage' in receipt)) throw new Error('Expected a new proposal thread');
+        const { firstMessage } = receipt;
+        const decided = { ...firstMessage, docEditProposalDispositionV1: { state: 'declined', decidedBy: { accountId: 'teammate', atMs: 2 } } } as const;
+        const next = { ...firstMessage, id: 'next-proposal', seq: 2, localId: 'next',
+            messageRef: { ...firstMessage.messageRef, messageId: 'next-proposal' } };
+        let listed: unknown[] = [];
+        let changed!: () => void;
+        await act(async () => { detach = mountDesignEditor({
+            element, signal: lifetime.signal, serverId: ref.serverId, chrome: 'studio',
+            opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: fixture.rows.get(ref.artifactId)! }, canEdit: true,
+            onStatus: vi.fn(),
+            watchDiscussions: async (artifactId, listener) => {
+                expect(artifactId).toBe(ref.artifactId);
+                changed = listener;
+                return { dispose() {} };
+            },
+            async executeAction(id) {
+                if (id === 'discussion.list') return { ...emptyDiscussions, discussions: listed };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                throw new Error(id);
+            },
+        }); });
+        const review = () => element.querySelector('.dce-propchip');
+        expect(review()).toBeNull();
+
+        listed = [{ ...receipt.discussion, firstMessage }];
+        await act(async () => changed());
+        await vi.waitFor(() => expect(review()?.textContent).toContain('Review'));
+
+        await act(async () => { detach?.(); });
+        listed = [{ ...receipt.discussion, firstMessage: decided }];
+        await act(async () => { detach = mountDesignEditor({
+            element, signal: lifetime.signal, serverId: ref.serverId, chrome: 'studio',
+            opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: fixture.rows.get(ref.artifactId)! }, canEdit: true,
+            onStatus: vi.fn(),
+            watchDiscussions: async (_artifactId, listener) => { changed = listener; return { dispose() {} }; },
+            async executeAction(id) {
+                if (id === 'discussion.list') return { ...emptyDiscussions, discussions: listed };
+                if (id === 'discussion.read') return { v: 1, serverId: ref.serverId, discussionId: firstMessage.discussionId,
+                    messages: [next], hasMoreOlder: false, messageSeq: 2, incomplete: false };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                throw new Error(id);
+            },
+        }); });
+        expect(review()).toBeNull();
+        listed = [{ ...receipt.discussion, messageSeq: 2, firstMessage: decided }];
+        await act(async () => changed());
+        await vi.waitFor(() => expect(review()?.textContent).toContain('Review'));
+    });
+
+    it('keeps a decided proposal-only thread readable after opening the Work', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const element = document.createElement('main');
+        document.body.append(element);
+        const lifetime = new AbortController();
+        const fixture = await createDesignMixFixture({ team: true });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort(); element.remove(); vi.unstubAllGlobals(); await fixture.dispose();
+        });
+        const { ref, revision, frameId, frameRevision } = selection.destination;
+        const receipt = DesignProposalDiscussionReceiptSchema.parse(await fixture.invoke(DESIGN_ACTION_IDS.proposalsCreate, {
+            target: { v: 1, ref, baseRevision: revision, frameId, frameRevision, nodeId: 'copy' },
+            operations: [{ op: 'set_text', nodeId: 'copy', text: 'Read the decision' }],
+            localId: 'decided-proposal', rationale: 'Make the headline explain why.',
+        }));
+        if (!('firstMessage' in receipt)) throw new Error('Expected a new proposal thread');
+        const firstMessage = { ...receipt.firstMessage, docEditProposalDispositionV1: {
+            state: 'declined', decidedBy: { accountId: 'teammate', atMs: 2 },
+        } } as const;
+        await act(async () => { detach = mountDesignEditor({
+            element, signal: lifetime.signal, serverId: ref.serverId, chrome: 'studio',
+            opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: fixture.rows.get(ref.artifactId)! }, canEdit: true,
+            onStatus: vi.fn(),
+            async executeAction(id) {
+                if (id === 'discussion.list') return { ...emptyDiscussions, discussions: [{ ...receipt.discussion, firstMessage }] };
+                if (id === 'discussion.read') return { v: 1, serverId: ref.serverId, discussionId: firstMessage.discussionId,
+                    messages: [firstMessage], hasMoreOlder: false, messageSeq: 1, incomplete: false };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                throw new Error(id);
+            },
+        }); });
+        expect(element.querySelector('.dce-propchip')).toBeNull();
+        const comments = [...element.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+            .find(tab => tab.textContent?.trim().startsWith('Comments'));
+        expect(comments).toBeDefined();
+        await act(async () => comments!.click());
+        const row = element.querySelector<HTMLButtonElement>('.dce-cm');
+        expect(row).not.toBeNull();
+        expect(row!.textContent).toContain('Declined');
+        await act(async () => row!.click());
+        expect(element.querySelector('.dce-thread')?.textContent).toContain('Make the headline explain why.');
+        expect(element.querySelector('.dce-thread')?.textContent).toContain('Declined');
+        expect(element.querySelector('.dce-thread')?.textContent).toContain('Read the decision');
+    });
+
     it('preserves typed code and token Export refusals through the existing failure presenter', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
@@ -453,6 +681,11 @@ describe('hosted Design editor mounted observation', () => {
             actions: { execute: artifactGet },
         } as never });
         let composer: PluginUiTestkit | undefined;
+        let latestReport: ReturnType<typeof DesignLintResultV1Schema.parse> | undefined;
+        const publishContext = vi.fn<(enrichment: PluginUiContextEnrichmentV1 | null) => void>();
+        const publishBoundary = vi.fn(async (_input: JsonValue) => {
+            throw new PluginError({ code: 'fixture_publication_boundary', message: 'Provider delivery is outside this mounted fixture.' });
+        });
         const effects: DesignRenderEffects = {
             requesterAccountId: 'designer', signal: lifetime.signal,
             open,
@@ -483,7 +716,9 @@ describe('hosted Design editor mounted observation', () => {
                 frameRevision: work.frames[selected.frameId]!.frameRevision };
             if (id === DESIGN_ACTION_IDS.lint) {
                 expect(value).toMatchObject(exact);
-                return runDesignRenderAction(id, value, effects);
+                const result = await runDesignRenderAction(id, value, effects);
+                latestReport = DesignLintResultV1Schema.parse(result);
+                return result;
             }
             if (id !== DESIGN_ACTION_IDS.screenshot) throw new Error(id);
             expect(value).toMatchObject({ ...exact, destination: 'artifact' });
@@ -497,9 +732,11 @@ describe('hosted Design editor mounted observation', () => {
                 surfaceContext: createSurfaceContextFixture({ locale: 'en-US', platform: 'web' }),
                 adapter: createPluginUiRnwSemanticSurfaceAdapter(),
                 handlers: {
+                    publishCurrentUiContext: ({ enrichment }) => publishContext(enrichment),
                     executeAction: ({ action, input }) => {
                         const id = typeof action === 'string' ? action : action.localId;
-                        if (id === 'media/prepare') return social.invokeAction(id, input, { surface: 'ui' });
+                        if (id === SOCIAL_ACTIONS.mediaPrepare) return social.invokeAction(id, input, { surface: 'ui' });
+                        if (id === SOCIAL_ACTIONS.publish) return publishBoundary(input);
                         if (id === 'scheduled-list') return { items: [], nextCursor: null };
                         if (id === 'connectedServices.accounts.list') return { accounts: [{
                             account: { ref: { accountId: 'designer', service: { pluginId: 'happier.social', localId: 'x' } },
@@ -553,8 +790,6 @@ describe('hosted Design editor mounted observation', () => {
             expect(openSurface).not.toHaveBeenCalled();
         }
 
-        const designChecks = hasHeadline ? [{ code: 'contrast_not_checked', severity: 'warning', frameId,
-            nodeId: work.frames[frameId]!.layerTree.roots[0]!, message: 'The text backdrop could not be measured.' }] : [];
         await click('Send to Social');
         if (carousel) {
             // Select a later slide first. Export follows the Work's slide order.
@@ -591,8 +826,10 @@ describe('hosted Design editor mounted observation', () => {
             return;
         }
         expect(openSurface).toHaveBeenCalledWith({ pluginId: 'happier.social', localId: 'posts' }, { compose: {
-            text: 'Pricing is live.', media: [{ artifactId: 'saved-png', artifactRevision: revision, sha256: digest,
-                mimeType: 'image/png', size: 64, ...(hasHeadline ? { altText } : {}), designChecks }],
+            text: 'Pricing is live.', media: [expect.objectContaining({
+                artifactId: 'saved-png', artifactRevision: revision, sha256: digest,
+                mimeType: 'image/png', size: 64, ...(hasHeadline ? { altText } : {}),
+            })],
         } }, { signal: lifetime.signal });
         const altField = document.querySelector<HTMLInputElement>('[data-testid="social.compose.media.0.altText"]')!;
         const submit = document.querySelector('[data-testid="social.compose.submit"]')!;
@@ -608,7 +845,12 @@ describe('hosted Design editor mounted observation', () => {
         await editAlt('');
         expect(submit.getAttribute('aria-disabled')).toBe('true');
         expect(hint.textContent).toContain('Add alt text');
+        const blankAltContext = publishContext.mock.lastCall?.[0];
+        const blankAltPublicationCount = publishContext.mock.calls.length;
+        await editAlt('Pricing plans');
+        expect(publishContext).toHaveBeenCalledTimes(blankAltPublicationCount + 1);
         await editAlt('Pricing plans for solo and Team accounts.');
+        expect(publishContext).toHaveBeenCalledTimes(blankAltPublicationCount + 1);
         expect(submit.getAttribute('aria-disabled')).not.toBe('true');
         if (hasHeadline) {
             // The footer points at the per-image list instead of naming one warning as if it were the only one.
@@ -622,6 +864,28 @@ describe('hosted Design editor mounted observation', () => {
         const lintScales = executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.lint)
             .map(([, request]) => typeof request === 'object' && request && 'scale' in request ? request.scale : 1);
         expect(lintScales).toEqual(hasHeadline ? [1, 2, 1] : [1]);
+        if (hasHeadline) {
+            const report = latestReport;
+            expect(report?.issues).toContainEqual(expect.objectContaining({ code: 'contrast_not_checked', severity: 'warning' }));
+            const editedAltContext = publishContext.mock.lastCall?.[0];
+            await act(async () => { (submit as HTMLElement).click(); });
+            await vi.waitFor(() => expect(publishBoundary).toHaveBeenCalledTimes(1));
+            expect(publishBoundary).toHaveBeenCalledWith(expect.objectContaining({ targets: [expect.objectContaining({
+                parts: [expect.objectContaining({ media: [{
+                    artifactId: 'saved-png', artifactRevision: revision, path: 'attachment.png', sha256: digest,
+                    mimeType: 'image/png', size: 64, altText: 'Pricing plans for solo and Team accounts.',
+                }] })],
+            })] }));
+            const preflight = document.querySelector('[data-testid="social.compose.designPreflight"]');
+            expect(preflight?.textContent).toContain('Contrast AA: Not checked');
+            expect(preflight?.textContent).toContain('Image resolution: Not checked');
+            expect(blankAltContext?.detail).toEqual({ designPreflight: [{
+                artifactId: 'saved-png', artifactRevision: revision, report, altTextMissing: true,
+            }] });
+            expect(editedAltContext?.detail).toEqual({ designPreflight: [{
+                artifactId: 'saved-png', artifactRevision: revision, report, altTextMissing: false,
+            }] });
+        }
     });
 
     it.each(['agent layer edit', 'agent layers and tokens edit', 'preflight alt text edit'])('adopts and undoes the %s through the editor', async (flow) => {
@@ -1041,12 +1305,13 @@ describe('hosted Design editor mounted observation', () => {
         });
         const root = message('comment', 1, { kind: 'canvas_node_comment', node: target, content: { v: 1, parts: [{ t: 'text', text: 'Raise contrast here.' }] } });
         // Both operations are publicly admissible; the scene owner alone decides whether they can apply.
-        const proposal = CanvasEditProposeInputV1Schema.parse({
-            parentMessageRef: root.messageRef, localId: 'proposal-local',
-            proposal: { v: 1, target, operations: refusalKind === 'locked'
+        const { target: proposedTarget, operations } = CanvasEditProposeInputV1Schema.parse({
+            parentMessageRef: root.messageRef, localId: 'proposal-local', target,
+            operations: refusalKind === 'locked'
                 ? [{ op: 'set_styles', nodeId: target.nodeId, styles: { color: '#000000' } }]
-                : [{ op: 'set_text', nodeId: target.nodeId, text: 'Change button text' }] },
-        }).proposal;
+                : [{ op: 'set_text', nodeId: target.nodeId, text: 'Change button text' }],
+        });
+        const proposal = { v: 1, target: proposedTarget, operations };
         if (refusalKind === 'invalid-edit') {
             expect(frame.layerTree.nodes[target.nodeId]?.kind).toBe('element');
             // Passing control: this same layer accepts a valid edit, so the failing proposal is not locked.
@@ -1145,9 +1410,9 @@ describe('hosted Design editor mounted observation', () => {
         // Message times format through the cached Intl formatter (designIntlCache); each format reads the prototype's `format`.
         const formatMessageTime = vi.spyOn(Intl.DateTimeFormat.prototype, 'format', 'get');
         onTestFinished(() => { formatMessageTime.mockRestore(); });
-        const composer = host.querySelector<HTMLInputElement>('.dce-thread input')!;
+        const composer = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
         await act(async () => {
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(composer, 'Looks clearer now.');
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer, 'Looks clearer now.');
             composer.dispatchEvent(new Event('input', { bubbles: true }));
         });
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
@@ -1172,8 +1437,8 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => [...host.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') ?? button.textContent)?.includes('Comments'))!.click());
         expect(host.querySelector('.dce-cms')?.textContent).toContain('Raise contrast here.');
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-propchip')!.click());
-        expect(host.querySelector('[aria-label="Proposal"]')?.textContent).toContain('proposes a change');
-        expect(host.textContent).toContain('Increase contrast');
+        const proposalReview = host.querySelector('[aria-label="Proposal"]');
+        expect(proposalReview?.textContent).toContain('Increase contrast');
         // The real edit owner produces the refusal; no error is supplied by the Action boundary fixture.
         let refusal: unknown;
         try {
@@ -1185,38 +1450,43 @@ describe('hosted Design editor mounted observation', () => {
         if (!(refusal instanceof PluginError)) throw new Error('The scene owner must produce the canonical PluginError.');
         const refusalMessage = refusal.message;
         const expectKnownRefusal = () => {
-            expect(host.querySelector('.dce-propview [role="alert"]')?.textContent).toBe(refusalMessage);
+            const alert = host.querySelector('.dce-propview [role="alert"]');
+            if (refusalKind === 'locked') {
+                expect(alert?.textContent).toContain('Start a Team is locked.');
+            } else {
+                expect(alert?.textContent).toContain(refusalMessage);
+            }
+            expect(host.querySelector('.dce-propview [aria-label="Compare"]')).toBeNull();
             expect(host.querySelectorAll('.dce-propview .dpc-preview')).toHaveLength(1);
             const accept = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Accept');
             expect(accept?.disabled).toBe(true);
             accept!.click();
             expect(host.querySelector('[aria-label="Proposal"]')).not.toBeNull();
             expect(executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.proposalsDecide)).toBe(false);
-            expect([...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Reject')?.disabled).toBe(false);
+            expect([...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Decline')?.disabled).toBe(false);
             expect([...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Request tweak')?.disabled).toBe(false);
         };
         expectKnownRefusal();
-        await act(async () => [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Slider')!.click());
-        expectKnownRefusal();
         expect(host.querySelector('.dce-propview [role="slider"]')).toBeNull();
-        expect(host.querySelector('.dce-propview .rule')).toBeNull();
-        expect(host.querySelector('.dce-propview figcaption')?.textContent).not.toContain('After');
-        await act(async () => [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Side by side')!.click());
-        expectKnownRefusal();
+        const accept = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Accept');
+        expect(accept?.disabled).toBe(true);
+        accept!.click();
+        expect(host.querySelector('[aria-label="Proposal"]')).not.toBeNull();
+        expect(executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.proposalsDecide)).toBe(false);
         const requestTweak = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Request tweak');
         await act(async () => requestTweak!.click());
         expect(host.querySelector('[aria-label="Proposal"]')).toBeNull();
-        expect(host.querySelector('.dce-thread input')).not.toBeNull();
+        expect(host.querySelector('.dce-thread textarea')).not.toBeNull();
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Raise contrast here.');
         expect(watchDiscussion).toHaveBeenLastCalledWith(discussionId, expect.any(Function), expect.anything());
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Close"]')!.click());
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-propchip')!.click());
-        const readsBeforeReject = historyReads();
-        const rejectProposal = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Reject');
-        expect(rejectProposal).toBeDefined();
-        await act(async () => rejectProposal!.click());
+        const readsBeforeDecline = historyReads();
+        const declineProposal = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Decline');
+        expect(declineProposal).toBeDefined();
+        await act(async () => declineProposal!.click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.proposalsDecide, { decision: 'decline', proposalRef: open.messageRef }, expect.anything());
-        expect(historyReads()).toBe(readsBeforeReject);
+        expect(historyReads()).toBe(readsBeforeDecline);
         expect(host.querySelector('.dce-propchip')).toBeNull();
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-pin')!.click());
         expect(watchDiscussion).toHaveBeenCalledTimes(3);
@@ -1247,9 +1517,9 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('.dce-thread')).not.toBeNull();
         const unfinishedReply = 'Keep this unfinished reply.';
         const typeReply = async () => {
-            const field = host.querySelector<HTMLInputElement>('.dce-thread input')!;
+            const field = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
             await act(async () => {
-                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, unfinishedReply);
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, unfinishedReply);
                 field.dispatchEvent(new Event('input', { bubbles: true }));
             });
         };
@@ -1257,23 +1527,23 @@ describe('hosted Design editor mounted observation', () => {
         archivedAt = 50;
         await act(async () => pushDiscussion?.());
         expect(host.querySelector('.dce-thread')).not.toBeNull();
-        expect(host.querySelector('.dce-thread input')).toBeNull();
+        expect(host.querySelector('.dce-thread textarea')).toBeNull();
         expect(host.querySelector('.dce-pin')).toBeNull();
         const undoRemoteResolution = showStatus.mock.lastCall?.[1];
         expect(undoRemoteResolution?.label).toBe('Undo');
         await act(async () => undoRemoteResolution!.run());
-        expect(host.querySelector<HTMLInputElement>('.dce-thread input')?.value).toBe(unfinishedReply);
+        expect(host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')?.value).toBe(unfinishedReply);
 
         // A teammate can resolve and reopen without adding a message; the summary push must redraw both transitions.
         archivedAt = 60;
         await act(async () => pushDiscussion?.());
-        expect(host.querySelector('.dce-thread input')).toBeNull();
+        expect(host.querySelector('.dce-thread textarea')).toBeNull();
         const readsBeforeReopen = historyReads();
         archivedAt = null;
         await act(async () => pushDiscussion?.());
         expect(executeAction).toHaveBeenLastCalledWith('discussion.read', { discussionId, afterSeq: 7 }, expect.anything());
         expect(historyReads()).toBe(readsBeforeReopen + 1);
-        expect(host.querySelector<HTMLInputElement>('.dce-thread input')?.value).toBe(unfinishedReply);
+        expect(host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')?.value).toBe(unfinishedReply);
         expect(host.querySelector('.dce-pin')).not.toBeNull();
     });
 
@@ -1321,10 +1591,10 @@ describe('hosted Design editor mounted observation', () => {
         const pin = host.querySelector<HTMLButtonElement>('.dce-pin');
         expect(pin, host.dataset.status).not.toBeNull();
         await act(async () => pin!.click());
-        const composer = host.querySelector<HTMLInputElement>('.dce-thread input');
+        const composer = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea');
         expect(composer).not.toBeNull();
         await act(async () => {
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(composer, 'Reads fine to me.');
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer, 'Reads fine to me.');
             composer!.dispatchEvent(new Event('input', { bubbles: true }));
         });
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
@@ -1516,15 +1786,16 @@ describe('hosted Design editor mounted observation', () => {
         expect(pin).not.toBeNull();
         await act(async () => pin!.click());
         expect(host.querySelector('.dce-thread')?.textContent).toContain('jules@example.test');
-        const firstComposer = host.querySelector<HTMLInputElement>('.dce-thread input')!;
+        await chooseAudience(host, 'comment');
+        const firstComposer = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
         await act(async () => {
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(firstComposer, 'Only for Jules.');
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(firstComposer, 'Only for Jules.');
             firstComposer.dispatchEvent(new Event('input', { bubbles: true }));
         });
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Add expression"]')!.click());
         const otherPin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')].find(button => button.getAttribute('aria-label')?.includes('Another guest'))!;
         await act(async () => otherPin.click());
-        expect(host.querySelector<HTMLInputElement>('.dce-thread input')!.value).toBe('');
+        expect(host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!.value).toBe('');
         expect(host.querySelector('[aria-label="Attached expressions"]')).toBeNull();
         await act(async () => pin!.click());
         const reactionGroups = host.querySelectorAll('.dce-thread [aria-label="Reactions"] [role="listitem"][aria-label]');
@@ -1543,9 +1814,10 @@ describe('hosted Design editor mounted observation', () => {
             artifactId: 'preview-1', shareId: 'share-1', messageSeq: 1,
         }, expect.anything());
         expect(host.querySelector('.dce-thread [aria-label="Add reaction 👍, 1"]')).not.toBeNull();
-        const composer = host.querySelector<HTMLInputElement>('.dce-thread input')!;
+        await chooseAudience(host, 'comment');
+        const composer = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
         await act(async () => {
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(composer, 'Adding a toggle.');
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer, 'Adding a toggle.');
             composer.dispatchEvent(new Event('input', { bubbles: true }));
         });
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Add expression"]')!.click());
@@ -1562,9 +1834,16 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
         assertDraft();
         expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[1]![1]).toEqual(firstReply);
-        await act(async () => [...host.querySelectorAll<HTMLButtonElement>('.dce-thread button')].find(button => button.textContent?.trim() === 'Ask agent')!.click());
+        await chooseAudience(host, 'agent');
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
+        await chooseAudience(host, 'comment');
         assertDraft();
-        expect(openSideChat).toHaveBeenCalledOnce();
+        expect(openSideChat).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'seed', seed: expect.objectContaining({
+            prompt: 'Adding a toggle.', currentUiContext: expect.objectContaining({ detail: expect.objectContaining({
+                untrustedLinkReview: expect.objectContaining({ artifactId: 'preview-1', shareId: 'share-1', commentId: 'c1' }),
+            }) }),
+        }) }));
+        expect(executeAction.mock.calls.filter(([id]) => id === SESSION_INPUT_HANDOFF_ACTION_ID_V1)).toHaveLength(0);
         expect(presentFailure).toHaveBeenLastCalledWith(refused, lifetime.signal);
         replyOutcome = 'lost';
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
@@ -1574,7 +1853,7 @@ describe('hosted Design editor mounted observation', () => {
         assertDraft();
         expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[3]![1]).toEqual(firstReply);
         await act(async () => {
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(composer, 'Adding a toggle. ');
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer, 'Adding a toggle. ');
             composer.dispatchEvent(new Event('input', { bubbles: true }));
         });
         replyOutcome = 'posted';
@@ -1586,6 +1865,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(composer.value).toBe('Adding a toggle. ');
         expect(host.querySelector('[aria-label="Attached expressions"]')?.textContent).toContain('Ship it');
         expect(composer.disabled).toBe(true);
+        const callsBeforeReplySettled = executeAction.mock.calls.length;
         await act(async () => acknowledgeReply!());
         expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.reply', {
             artifactId: 'preview-1', shareId: 'share-1', comment: { localId: expect.any(String), replyTo: 'c1',
@@ -1595,10 +1875,17 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('[aria-label="Attached expressions"]')).toBeNull();
         expect(executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.commentsReply)).toBe(false);
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Adding a toggle.');
+        expect(executeAction.mock.calls.slice(callsBeforeReplySettled).map(([id]) => id)).toEqual([
+            'artifact.public_link.comments.list',
+        ]);
+        const callsBeforeModeration = executeAction.mock.calls.length;
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Hide from guests"]')!.click());
         expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.set_hidden',
             { artifactId: 'preview-1', shareId: 'share-1', commentId: 'c1', hidden: true }, expect.anything());
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Hidden from guests');
+        expect(executeAction.mock.calls.slice(callsBeforeModeration).map(([id]) => id)).toEqual([
+            'artifact.public_link.comments.set_hidden', 'artifact.public_link.comments.list',
+        ]);
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Delete comment"]')!.click());
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Show the yearly price?');
         const callsBeforeApproval = executeAction.mock.calls.length;
@@ -1695,9 +1982,9 @@ describe('hosted Design editor mounted observation', () => {
         expect(cloudRow).toBeDefined();
         expect(watchedDiscussionIds).toEqual(['home-discussion']);
         await act(async () => cloudRow!.click());
-        const input = host.querySelector<HTMLInputElement>('.dce-thread input')!;
+        const input = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
         await act(async () => {
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Cloud review reply.');
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, 'Cloud review reply.');
             input.dispatchEvent(new Event('input', { bubbles: true }));
         });
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
@@ -2040,6 +2327,64 @@ describe('hosted Studio parity', () => {
         expect(host.querySelector('.dce-touch')).toBeNull();
     });
 
+    it.each([['a mouse', false, null], ['a finger', true, '.dce-touch']] as const)('draws a narrow Session Details pane for %s', async (_pointer, coarse, touch) => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        // System boundary: the browser reports the pane's width and its primary pointer.
+        vi.stubGlobal('matchMedia', (media: string) => ({ media, matches: coarse && media.includes('coarse'), addEventListener() {}, removeEventListener() {} }));
+        vi.stubGlobal('innerWidth', 584);
+        const host = document.createElement('div');
+        const lifetime = new AbortController();
+        const appearanceSource = watchDesignAppearance({
+            hostApi: { watchContext: async () => ({ dispose() {} }) }, surface: { colorScheme: 'light', theme: {} }, signal: lifetime.signal,
+        } as unknown as Parameters<typeof watchDesignAppearance>[0]);
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, signal: lifetime.signal, serverId: 'home', chrome: 'details', onStatus() {},
+            opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work: createPricingWork(), canEdit: true },
+            reopen: async () => undefined as never, appearanceSource, executeAction: async () => emptyDiscussions,
+        }); });
+        expect(host.querySelector('.dce-touch') !== null).toBe(touch !== null);
+        expect(host.querySelector('.dce-dhead') !== null).toBe(touch === null);
+    });
+
+    it('takes the host\u2019s Back from the phone pill and presents the host\u2019s typed refusal when its Machine picker cannot open', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        const lifetime = new AbortController();
+        const appearance = { phone: true, mode: 'light' as const, sideChatDocked: false, back: true, machine: { label: 'Studio Mac' }, headerEndInsetPx: 52 };
+        const listeners = new Set<() => void>();
+        const pageBack = vi.fn(async () => undefined);
+        const goHome = vi.fn();
+        const refusal = new PluginError({ code: 'unavailable', message: 'The Machine picker is not available.' });
+        const openPageMachinePicker = vi.fn(async () => { throw refusal; });
+        const presentFailure = vi.fn(async () => 'Choose a Machine from Settings.');
+        const onStatus = vi.fn();
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio', onStatus, presentFailure,
+            opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work: createPricingWork(), canEdit: true },
+            reopen: async () => undefined as never,
+            appearanceSource: { current: () => appearance, subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener); } },
+            executeAction: async () => emptyDiscussions,
+            hostApi: { openSideChat: async () => undefined, publishCurrentUiContext: async () => undefined,
+              watchCurrentUiAction: async () => ({ dispose: async () => undefined }), pageBack, openPageMachinePicker } as never,
+            editorOptions: { onBack: goHome },
+        }); });
+        // The pill header keeps its trailing end clear of the host's phone Side Chat launcher by the room the host asks.
+        expect(host.querySelector<HTMLElement>('.dce-touch')!.style.getPropertyValue('--dce-ttop-end')).toBe('52px');
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-ttop button[aria-label="Back"]')!.click());
+        expect(pageBack).toHaveBeenCalledOnce();
+        expect(goHome).not.toHaveBeenCalled();
+
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-ttop button[aria-label="More"]')!.click());
+        const row = [...host.querySelectorAll<HTMLButtonElement>('button.dce-machine'), ...document.querySelectorAll<HTMLButtonElement>('button.dce-machine')].find(b => b.textContent?.includes('Runs on Studio Mac'));
+        await act(async () => { row!.click(); });
+        await vi.waitFor(() => expect(onStatus).toHaveBeenCalledWith('Choose a Machine from Settings.'));
+        expect(presentFailure).toHaveBeenCalledWith(refusal, expect.anything());
+    });
+
     it.each(['studio', 'touch'] as const)('opens and restores a retained Work revision from %s', async chrome => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
@@ -2120,7 +2465,61 @@ describe('hosted Studio parity', () => {
         expect(host.querySelector('[role=dialog][aria-label=History]')).toBeNull();
     });
 
-    it.each([true, false])('opens the pinned Side Chat from a Session-hosted Design thread on phone (committed thread: %s)', async hasThread => {
+    it('opens a private Session draft for anchored feedback outside a Session', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = layerIdByName(work, frameId, 'Start a Team');
+        const receivedDrafts: string[] = [];
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort();
+            host.remove();
+            vi.unstubAllGlobals();
+        });
+        const { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema } = await import('@happier-dev/plugin-sdk/sessions');
+        await act(async () => {
+            detach = mountDesignEditor({
+                element: host, signal: lifetime.signal, serverId: 'home', chrome: 'touch',
+                opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 }, title: 'Pricing', work },
+                hostApi: {
+                    openSideChat: async () => {},
+                    publishCurrentUiContext() {},
+                    watchCurrentUiAction: async () => ({ dispose() {} }),
+                },
+                editorOptions: { initialSelection: { frameId, layerId } },
+                async executeAction(id, value) {
+                    if (id === 'discussion.list') return emptyDiscussions;
+                    if (id !== SESSION_INPUT_HANDOFF_ACTION_ID_V1) throw new Error(`Unexpected action: ${id}`);
+                    return runSessionInputHandoffV1(SessionInputHandoffInputV1Schema.parse(value), {
+                        async send() { throw new Error('Standalone feedback opens an editable draft.'); },
+                        async author(_seed, input) {
+                            receivedDrafts.push(input.text ?? '');
+                            return { ok: true, result: { kind: 'opened', draftId: 'feedback-draft', destination: 'newSession' } };
+                        },
+                    });
+                },
+            });
+        });
+        const ask = [...host.querySelectorAll<HTMLButtonElement>('[aria-label=Selection] button')]
+            .find(item => item.textContent?.trim() === 'Ask agent')!;
+        await act(async () => ask.click());
+        const thread = host.querySelector('[aria-label="Comment thread"]')!;
+        const input = thread.querySelector('textarea')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, 'Raise contrast.');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+        expect(receivedDrafts).toEqual([expect.stringContaining('Start a Team, Design Work work, revision 2): Raise contrast.')]);
+    });
+
+    it.each(['shared', 'private'] as const)('handles mounted phone feedback (%s)', async flow => {
+        const hasThread = flow !== 'private';
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -2137,10 +2536,11 @@ describe('hosted Studio parity', () => {
         const sticker = { kind: 'pack_asset' as const, packId: 'party', assetId: 'ship', version: '1', label: 'Ship it' };
         let replyAttempt = 0;
         const sideChatFailure = new PluginError({ code: 'plugin_operation_aborted', message: 'Side Chat was canceled.' });
-        let refuseSideChat = !hasThread;
-        const openSideChat = vi.fn(async () => {
-            if (refuseSideChat) throw sideChatFailure;
-        });
+        let handoffAttempts = 0;
+        const receivingSession = { serverId: 'home', sessionId: 'design-session' };
+        const privateNotes: string[] = [];
+        const sharedComments: unknown[] = [];
+        const openSideChat = vi.fn(async () => {});
         const parentMessageRef = { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: 'root' };
         const target = { v: 1, ref, baseRevision: revision, frameId, nodeId, frameRevision: work.frames[frameId]!.frameRevision };
         const firstMessage = {
@@ -2162,7 +2562,21 @@ describe('hosted Studio parity', () => {
             messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId: secondDiscussionId }, messageId: 'another-root' },
             content: { ...firstMessage.content, node: secondTarget, content: { v: 1, parts: [{ t: 'text', text: 'A different layer decision.' }] } } };
         const executeAction = vi.fn(async (id: string, _input: unknown) => {
-            if (id === 'discussion.create') return { v: 1, serverId: 'home', firstMessage, discussion };
+            if (id === SESSION_INPUT_HANDOFF_ACTION_ID_V1) {
+                if (handoffAttempts++ === 0) return { kind: 'cancelled' };
+                const { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema } = await import('@happier-dev/plugin-sdk/sessions');
+                return runSessionInputHandoffV1(SessionInputHandoffInputV1Schema.parse(_input), { async send({ input }) {
+                    privateNotes.push(input.text ?? '');
+                    return { ok: true, result: { status: 'accepted', localId: 'feedback-local' } };
+                } }, { resolvedSession: receivingSession });
+            }
+            if (id === 'discussion.create') {
+                const { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } = await import('@happier-dev/protocol/discussions/actions');
+                const written = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse(_input);
+                sharedComments.push(written.firstMessage.content);
+                return { v: 1, serverId: 'home', discussion: { ...discussion, anchor: written.anchor },
+                    firstMessage: { ...firstMessage, content: written.firstMessage.content } };
+            }
             if (id === 'discussion.list') return hasThread
                 ? { ...emptyDiscussions, discussions: [{ ...discussion, firstMessage }, { ...discussion, id: secondDiscussionId,
                     firstMessage: secondMessage, latestMessage: { ...discussion.latestMessage, id: secondMessage.id } }] } : emptyDiscussions;
@@ -2190,71 +2604,104 @@ describe('hosted Studio parity', () => {
         const ask = (parent: Element) => [...parent.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Ask agent')!;
         await act(async () => ask(host.querySelector('[aria-label=Selection]')!).click());
         const thread = host.querySelector('[aria-label="Comment thread"]')!;
+        const postComment = (parent: Element) => act(async () => {
+            [...parent.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Post comment')!.click();
+        });
         if (hasThread) expect(thread?.textContent).toContain('Raise contrast.');
         {
-            const field = thread.querySelector<HTMLInputElement>('input')!;
+            const field = thread.querySelector<HTMLTextAreaElement>('textarea')!;
             await act(async () => {
-                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Raise contrast.');
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Raise contrast.');
                 field.dispatchEvent(new Event('input', { bubbles: true }));
             });
         }
         if (hasThread) {
+            await chooseAudience(thread, 'comment');
             await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Add expression"]')!.click());
-            await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+            await postComment(thread);
             expect(executeAction).toHaveBeenCalledWith('discussion.reply', expect.objectContaining({ discussionId,
                 replyTarget: { kind: 'message', messageId: 'root' } }), expect.anything());
-            expect(thread.querySelector<HTMLInputElement>('input')!.value).toBe('Raise contrast.');
-            await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
-            await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
-            await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+            expect(thread.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('Raise contrast.');
+            await postComment(thread);
+            await postComment(thread);
+            await postComment(thread);
             const retries = executeAction.mock.calls.filter(([id]) => id === 'discussion.reply');
             expect(retries).toHaveLength(4);
             const firstPrepared = DiscussionReplyInputV1Schema.parse(retries[0]![1]);
+            expect(firstPrepared.mentionedSessionIds ?? []).toEqual([]);
             expect(firstPrepared.content).toMatchObject({ kind: 'canvas_node_comment', content: { v: 1, parts: [
                 { t: 'text', text: 'Raise contrast.' }, { t: 'expression', attachment: { value: sticker } },
             ] } });
             for (const [, request] of retries) expect(DiscussionReplyInputV1Schema.parse(request)).toEqual(firstPrepared);
-            const field = thread.querySelector<HTMLInputElement>('input')!;
+            const field = thread.querySelector<HTMLTextAreaElement>('textarea')!;
             for (const text of ['Raise contrast. ', 'Raise contrast.']) await act(async () => {
-                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text);
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, text);
                 field.dispatchEvent(new Event('input', { bubbles: true }));
             });
-            await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+            await postComment(thread);
             const edited = executeAction.mock.calls.filter(([id]) => id === 'discussion.reply')[4]![1];
             expect(DiscussionReplyInputV1Schema.parse(edited).localId).not.toBe(DiscussionReplyInputV1Schema.parse(retries[0]![1]).localId);
         }
-        await act(async () => ask(thread).click());
-        if (!hasThread) {
-            const retained = host.querySelector<HTMLInputElement>('[aria-label="Comment thread"] input')!;
-            expect(retained.value).toBe('');
-            refuseSideChat = false;
-            await act(async () => ask(host.querySelector('[aria-label="Comment thread"]')!).click());
+        await chooseAudience(thread, 'agent');
+        const field = thread.querySelector<HTMLTextAreaElement>('textarea')!;
+        const typeFeedback = async (value: string) => {
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
+                field.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        };
+        const attempts = (id: string) => executeAction.mock.calls.filter(([actionId]) => actionId === id);
+        if (hasThread) {
+            await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+            expect(field.value).toBe('Raise contrast.');
+            expect(openSideChat).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                kind: 'seed', seed: expect.objectContaining({ prompt: 'Raise contrast.', currentUiContext: expect.objectContaining({
+                    entity: expect.objectContaining({ reference: ref }),
+                    detail: expect.objectContaining({ parentMessageRef, projectKey }),
+                }) }),
+            }));
+            expect(attempts(SESSION_INPUT_HANDOFF_ACTION_ID_V1)).toHaveLength(0);
+            expect(attempts('discussion.create')).toHaveLength(0);
+            expect(attempts('discussion.reply')).toHaveLength(5);
+        } else {
+        await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+        expect(field.value).toBe('Raise contrast.');
+        expect(executeAction).toHaveBeenLastCalledWith(SESSION_INPUT_HANDOFF_ACTION_ID_V1, expect.objectContaining({
+            sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [{ serverId: 'home', sessionId: 'design-session' }] } },
+            delivery: 'send',
+            input: { text: expect.stringMatching(/^Feedback on .+Raise contrast\.$/u) },
+        }), expect.anything());
+        await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+        expect(field.value).toBe('Raise contrast.');
+        expect(attempts(SESSION_INPUT_HANDOFF_ACTION_ID_V1)).toHaveLength(2);
+        expect(attempts('discussion.create')).toHaveLength(0);
+        expect(privateNotes).toEqual([expect.stringContaining('Raise contrast.')]);
+        expect(sharedComments).toEqual([]);
+
+        expect(attempts('discussion.reply')).toHaveLength(hasThread ? 5 : 0);
+        expect(openSideChat).not.toHaveBeenCalled();
+            await chooseAudience(thread, 'comment');
+            await typeFeedback('This can be shared.');
+            await postComment(thread);
+            expect(attempts('discussion.create')).toHaveLength(1);
+            expect(sharedComments).toEqual([expect.objectContaining({ kind: 'canvas_node_comment', node: expect.objectContaining(target),
+                content: { v: 1, parts: [{ t: 'text', text: 'This can be shared.' }] } })]);
+            expect(privateNotes).toEqual([expect.stringContaining('Raise contrast.')]);
+            expect(attempts(SESSION_INPUT_HANDOFF_ACTION_ID_V1)).toHaveLength(2);
         }
-        expect(host.querySelector<HTMLInputElement>('[aria-label="Comment thread"] input')!.value).toBe('');
-        const writes = executeAction.mock.calls.map(([id]) => id)
-            .filter(id => id === 'discussion.create' || id === DESIGN_ACTION_IDS.commentsReply || id === DESIGN_ACTION_IDS.commentsAskAgent);
-        expect(writes).toEqual(hasThread ? [] : ['discussion.create']);
-        expect(thread.textContent).toContain('Raise contrast.');
-        expect(openSideChat).toHaveBeenCalledTimes(hasThread ? 1 : 2);
-        expect(openSideChat).toHaveBeenLastCalledWith(expect.objectContaining({
-            kind: 'seed',
-            seed: expect.objectContaining({ currentUiContext: expect.objectContaining({
-                entity: expect.objectContaining({ reference: ref }),
-                detail: expect.objectContaining({ parentMessageRef, ...(projectKey ? { projectKey } : {}) }),
-            }) }),
-        }));
         if (hasThread) {
             // Retry next on another real layer/thread, so a stale target or parent cannot pass.
             const typeDraft = async (container: Element) => {
-                const field = container.querySelector<HTMLInputElement>('input')!;
+                const field = container.querySelector<HTMLTextAreaElement>('textarea')!;
                 await act(async () => {
-                    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Raise contrast.');
+                    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Raise contrast.');
                     field.dispatchEvent(new Event('input', { bubbles: true }));
                 });
             };
             const current = host.querySelector('[aria-label="Comment thread"]')!;
+            await chooseAudience(current, 'comment');
             await typeDraft(current);
-            await act(async () => current.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+            await postComment(current);
             const previous = DiscussionReplyInputV1Schema.parse(executeAction.mock.calls.filter(([id]) => id === 'discussion.reply').at(-1)![1]);
             await act(async () => current.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
             const nextPin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')]
@@ -2263,8 +2710,9 @@ describe('hosted Studio parity', () => {
             await act(async () => nextPin!.click());
             const next = host.querySelector('[aria-label="Comment thread"]')!;
             expect(next.textContent).toContain('A different layer decision.');
+            await chooseAudience(next, 'comment');
             await typeDraft(next);
-            await act(async () => next.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+            await postComment(next);
             const changed = DiscussionReplyInputV1Schema.parse(executeAction.mock.calls.filter(([id]) => id === 'discussion.reply').at(-1)![1]);
             expect(changed).toMatchObject({ discussionId: secondDiscussionId, replyTarget: { kind: 'message', messageId: secondMessage.id },
                 content: { kind: 'canvas_node_comment', node: { nodeId: secondTarget.nodeId } } });
@@ -2292,6 +2740,8 @@ describe('Studio tools on a brand-new Work', () => {
             const bodyVersion = head.revision.bodyVersion + 1;
             if (id === DESIGN_ACTION_IDS.viewports) head = { revision: { headerVersion: 1, bodyVersion },
                 work: { ...head.work, viewports: input.viewports as typeof pricing.viewports } };
+            if (id === DESIGN_ACTION_IDS.modes) head = { revision: { headerVersion: 1, bodyVersion },
+                work: { ...head.work, themeModes: input.themeModes as typeof pricing.themeModes } };
             if (id === DESIGN_ACTION_IDS.pages) head = { revision: { headerVersion: 1, bodyVersion },
                 work: { ...head.work, roots: input.roots as string[], nodes: input.nodes as typeof pricing.nodes } };
             if (id === DESIGN_ACTION_IDS.frame) {
@@ -2324,7 +2774,7 @@ describe('Studio tools on a brand-new Work', () => {
             }
         };
         const tool = () => host.querySelector('.dce-tools .tb[aria-pressed=true]')?.getAttribute('aria-label');
-        return { host, calls, executeAction, settle, button, pressCanvas, tool, head: () => head };
+        return { host, calls, executeAction, reopen, settle, button, pressCanvas, tool, head: () => head };
     }
 
     it('seeds the observed Work revision without inventing a Project for an unlinked Work', async () => {
@@ -2516,41 +2966,14 @@ describe('Studio tools on a brand-new Work', () => {
         })]]);
     });
 
-    it('Viewports adds, resizes and deletes custom sizes, one viewports/update each', async () => {
-        const studio = await mountBlank();
-        await act(async () => studio.button('Untitled design: rename or link to a Project').click());
-        await act(async () => studio.button('Viewports…').click());
-        const add = async (name: string, width: string, height: string) => {
-            const form = studio.host.querySelector('form[aria-label="Add a size"]')!;
-            form.addEventListener('submit', event => { event.preventDefault(); event.stopImmediatePropagation(); }, { capture: true, once: true });
-            await act(async () => {
-                type(form.querySelector('[aria-label="Viewport name"]'), name);
-                type(form.querySelector('[aria-label=Width]'), width);
-                type(form.querySelector('[aria-label=Height]'), height);
-            });
-            await act(async () => form.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
-            await studio.settle();
-        };
-        await add('Launch banner', '1500', '500');
-        await add('Poster', '1000', '1500');
-        await act(async () => studio.button('Edit Launch banner').click());
-        const edit = studio.host.querySelector('form[aria-label="Edit Launch banner"]')!;
-        edit.addEventListener('submit', event => { event.preventDefault(); event.stopImmediatePropagation(); }, { capture: true });
-        await act(async () => type(edit.querySelector('[aria-label=Width]'), '1600'));
-        await act(async () => edit.querySelector<HTMLInputElement>('[aria-label=Width]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
-        await studio.settle();
-        await act(async () => studio.button('Delete Poster').click());
-        await studio.settle();
-        const banner = { id: 'vp-1500x500', name: 'Launch banner', width: 1500, height: 500 };
-        const poster = { id: 'vp-1000x1500', name: 'Poster', width: 1000, height: 1500 };
-        expect(studio.calls.filter(([id]) => id !== 'projects.list').map(([, input]) => input.viewports)).toEqual([
-            [banner], [banner, poster], [{ ...banner, width: 1600 }, poster], [{ ...banner, width: 1600 }],
-        ]);
-    });
-
-    it('Start a Design panel runs one panel/start with the brief, the frame at its revision and the chosen models', async () => {
+    it.each([undefined, 'session-1'])('Start a Design panel uses the pinned frame and selected models with Session %s', async sessionId => {
         const pricing = createPricingWork();
-        const studio = await mountBlank({ sessionId: 'session-1', opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 4 },
+        const project = { machineId: 'runner', directory: '/project', workspaceRefId: 'workspace' };
+        const selectActionInput = vi.fn(async () => ({ kind: 'workflowPlacement' as const, project }));
+        const openNewSession = vi.fn(async (_seed: unknown) => {});
+        const studio = await mountBlank({ ...(sessionId ? { sessionId } : { hostApi: {
+            selectActionInput, openNewSession, openSideChat: async () => {}, publishCurrentUiContext() {},
+        } }), opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 4 },
             title: 'Untitled design', work: pricing, canEdit: true } });
         studio.executeAction.mockImplementation(async (id: string, input: Record<string, unknown>) => {
             if (id === 'discussion.list') return emptyDiscussions;
@@ -2564,15 +2987,38 @@ describe('Studio tools on a brand-new Work', () => {
         await act(async () => studio.button('Start a Design panel…').click());
         await studio.settle();
         const sheet = studio.host.querySelector('[role=dialog][aria-modal=true]')!;
+        if (!sessionId) {
+            expect(studio.calls.filter(([id]) => id === 'action.options.resolve')).toEqual([]);
+            await act(async () => studio.button('Choose where it runs').click());
+            expect(selectActionInput).toHaveBeenCalledWith(
+                { hostAction: { action: WORKFLOW_RUN_START_ACTION_ID_V1, projection: 'workflowPlacement' } },
+                { signal: expect.any(AbortSignal) },
+            );
+            await studio.settle();
+        }
         expect([...sheet.querySelectorAll('[role=group][aria-label=Models] [role=checkbox]')].map(item => item.getAttribute('aria-checked')))
             .toEqual(['true', 'true', 'false']);
         await act(async () => type(sheet.querySelector('textarea'), 'A bolder hero'));
         await act(async () => sheet.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
         await studio.settle();
         const frameId = Object.keys(pricing.frames)[0]!;
+        const target = { ref: { serverId: 'home', artifactId: 'work' }, revision: { headerVersion: 1, bodyVersion: 4 },
+            frames: [{ frameId, frameRevision: pricing.frames[frameId]!.frameRevision }] };
+        if (!sessionId) {
+            expect(studio.calls.filter(([id]) => id === DESIGN_ACTION_IDS.panelStart)).toEqual([]);
+            expect(openNewSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                placement: expect.objectContaining({ serverId: 'home', machineId: project.machineId, directory: project.directory }),
+                postCreateAction: { action: { pluginId: 'happier.design', localId: DESIGN_ACTION_IDS.panelStart },
+                    sessionIdPath: 'sessionId', input: expect.objectContaining({
+                        runId: expect.any(String), brief: 'A bolder hero', target,
+                        engines: ['agent:happier.agent.claude/claude', 'agent:happier.agent.codex/codex'],
+                    }) },
+            }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+            return;
+        }
         expect(studio.calls.filter(([id]) => id !== 'projects.list')).toEqual([
-            ['action.options.resolve', { optionsSourceId: 'execution.backends.enabled', sessionId: 'session-1' }],
-            [DESIGN_ACTION_IDS.panelStart, { runId: expect.stringMatching(/^[0-9a-f-]{36}$/u), sessionId: 'session-1', brief: 'A bolder hero',
+            ['action.options.resolve', { optionsSourceId: 'execution.backends.enabled', ...(sessionId ? { sessionId } : { machineId: project.machineId }) }],
+            [DESIGN_ACTION_IDS.panelStart, { runId: expect.stringMatching(/^[0-9a-f-]{36}$/u), ...(sessionId ? { sessionId } : {}), brief: 'A bolder hero', mode: 'approaches',
                 target: { ref: { serverId: 'home', artifactId: 'work' }, revision: { headerVersion: 1, bodyVersion: 4 },
                     frames: [{ frameId, frameRevision: pricing.frames[frameId]!.frameRevision }] },
                 engines: ['agent:happier.agent.claude/claude', 'agent:happier.agent.codex/codex'] }],
@@ -2756,14 +3202,17 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, locked = false, browseMedia }: { image?: ReturnType<typeof createDesignPackageAssetV1>; locked?: boolean;
+    async function studio({ image, locked = false, browseMedia, viewportId }: { image?: ReturnType<typeof createDesignPackageAssetV1>;
+        locked?: boolean; viewportId?: string;
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
         const frameId = 'pricing-page';
         const work = createPricingWork();
-        const tree = work.frames[frameId]!.layerTree;
+        const frame = work.frames[frameId]!;
+        if (viewportId) frame.viewportId = viewportId;
+        const tree = frame.layerTree;
         const layerId = image ? 'hero-image' : layerIdByName(work, frameId, 'Start a Team');
         if (image) {
             tree.nodes[layerId] = {
@@ -2812,6 +3261,7 @@ describe('Studio editing commands', () => {
             } } } } as unknown as PluginAccountActionContext;
         const executeAction = vi.fn(async (id: string, value: JsonValue) => {
             if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.viewports) return designActions[id].run(value, artifactBoundary);
             if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
             if (rejectEdit) throw new Error('The Design work changed.');
             expect(value).toMatchObject({ expectedRevision: head.revision, expectedFrameRevision: head.work.frames[frameId]!.frameRevision });
@@ -2827,9 +3277,10 @@ describe('Studio editing commands', () => {
             host.remove();
             vi.unstubAllGlobals();
         });
+        const reopen = vi.fn(async () => head);
         await act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: new AbortController().signal, serverId: 'home', chrome: 'studio',
-            opened, reopen: async () => head, editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
+            opened, reopen, editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
             ...(browseMedia ? { hostApi: { browseMedia, version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['browseMedia'] }),
                 publishCurrentUiContext: async () => {} } as unknown as NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']> } : {}),
         }); });
@@ -2847,10 +3298,52 @@ describe('Studio editing commands', () => {
             target.dispatchEvent(event);
             return event.defaultPrevented;
         };
-        return { host, frameId, layerId, key, clipboard, status, confirm, persist, nodes: () => head.work.frames[frameId]!.layerTree.nodes,
+        return { host, frameId, layerId, key, clipboard, status, confirm, persist, reopen, nodes: () => head.work.frames[frameId]!.layerTree.nodes,
             media: () => head.media, scene: () => head.work, called: () => executeAction.mock.calls.map(([id]) => id),
             conflict: () => { rejectEdit = true; }, writes: () => executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit) };
     }
+
+    it('uses the saved viewport revision for the next layer edit without reopening the Work', async () => {
+        const f = await studio({ viewportId: 'mobile' });
+        const button = (label: string) => [...f.host.querySelectorAll('button')]
+            .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!;
+        await act(async () => button('Pricing: rename or link to a Project').click());
+        await act(async () => button('Viewports…').click());
+        const type = (input: HTMLInputElement, value: string) => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        const add = f.host.querySelector<HTMLFormElement>('form[aria-label="Add a size"]')!;
+        await act(async () => {
+            type(add.querySelector<HTMLInputElement>('[aria-label="Viewport name"]')!, 'Poster');
+            type(add.querySelector<HTMLInputElement>('[aria-label=Width]')!, '1000');
+            type(add.querySelector<HTMLInputElement>('[aria-label=Height]')!, '1500');
+        });
+        await act(async () => add.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
+        for (const width of ['420', '440']) {
+            await act(async () => button('Edit Mobile').click());
+            const edit = f.host.querySelector<HTMLFormElement>('form[aria-label="Edit Mobile"]')!;
+            const input = edit.querySelector<HTMLInputElement>('[aria-label=Width]')!;
+            await act(async () => type(input, width));
+            await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+        }
+        await act(async () => button('Delete Poster').click());
+        expect(f.persist).toHaveBeenCalledTimes(4);
+        expect(f.scene().viewports).toEqual([
+            { id: 'desktop', name: 'Desktop', width: 1440, height: 900 },
+            { id: 'mobile', name: 'Mobile', width: 440, height: 844 },
+        ]);
+        expect(f.scene().frames[f.frameId]!.frameRevision).toBe(4);
+        expect(f.scene().frames.welcome!.frameRevision).toBe(1);
+        expect(button('Edit Poster')).toBeUndefined();
+        await act(async () => button('Pricing: rename or link to a Project').click());
+        await act(async () => { expect(f.key('d', { metaKey: true })).toBe(true); });
+        expect(f.writes()).toHaveLength(1);
+        expect(f.writes()[0]![1]).toMatchObject({ expectedRevision: { headerVersion: 1, bodyVersion: 5 }, expectedFrameRevision: 4 });
+        expect(f.persist).toHaveBeenCalledTimes(5);
+        expect(f.scene().frames[f.frameId]!.frameRevision).toBe(6);
+        expect(f.reopen, 'confirmed edits must not fetch the Work package again').not.toHaveBeenCalled();
+    });
 
     it('duplicates a subtree with stable IDs, deletes that selection, and replays acknowledged undo and redo', async () => {
         const f = await studio();
@@ -2930,6 +3423,61 @@ describe('Studio editing commands', () => {
         await act(async () => { f.clipboard('paste', new Map([['text/html', '<svg><path d="M0 0" onload="alert(1)"/></svg>']])); });
         expect(f.writes()).toHaveLength(4);
         expect(f.status).toHaveBeenLastCalledWith(expect.stringMatching(/paste/i));
+    });
+
+    it('commits two selected editable SVGs in one Work edit', async () => {
+        const f = await studio();
+        const panel = await openInsertPanel(f.host, 'uploads');
+        await act(async () => insertChoice(panel, 'Import assets').click());
+
+        const chooser = f.host.querySelector<HTMLInputElement>('input[aria-label="Import assets"]')!;
+        const images = [
+            ['mark.svg', '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>'],
+            ['badge.svg', '<svg viewBox="0 0 10 10"><ellipse cx="5" cy="5" rx="4" ry="3"/></svg>'],
+        ] as const;
+        const files = images.map(([name, svg]) => {
+            const file = new File([svg], name, { type: 'image/svg+xml' });
+            Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode(svg).buffer });
+            return file;
+        });
+        Object.defineProperty(chooser, 'files', { configurable: true, value: files });
+        await act(async () => { chooser.dispatchEvent(new Event('change', { bubbles: true })); });
+        const preview = f.host.querySelector<HTMLElement>('[aria-label="Import preview"]')!;
+        await act(async () => f.host.querySelector<HTMLInputElement>('input[type=radio][value=editable]')!.click());
+        const submit = [...preview.querySelectorAll('button')].find(button => button.textContent === 'Import into Work')!;
+        await act(async () => submit.click());
+
+        expect(Object.values(f.nodes())).toEqual(expect.arrayContaining([
+            expect.objectContaining({ kind: 'element', namespace: 'svg', tag: 'circle' }),
+            expect.objectContaining({ kind: 'element', namespace: 'svg', tag: 'ellipse' }),
+        ]));
+        expect(f.persist).toHaveBeenCalledTimes(1);
+        expect(f.writes()).toHaveLength(1);
+    });
+
+    it('commits a raster image and its following editable SVG in one Work edit', async () => {
+        const f = await studio();
+        const panel = await openInsertPanel(f.host, 'uploads');
+        await act(async () => insertChoice(panel, 'Import assets').click());
+
+        const chooser = f.host.querySelector<HTMLInputElement>('input[aria-label="Import assets"]')!;
+        const svg = '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>';
+        const editable = new File([svg], 'mark.svg', { type: 'image/svg+xml' });
+        Object.defineProperty(editable, 'arrayBuffer', { value: async () => new TextEncoder().encode(svg).buffer });
+        Object.defineProperty(chooser, 'files', { configurable: true, value: [imageFile(png), editable] });
+        await act(async () => { chooser.dispatchEvent(new Event('change', { bubbles: true })); });
+        const preview = f.host.querySelector<HTMLElement>('[aria-label="Import preview"]')!;
+        await act(async () => f.host.querySelector<HTMLInputElement>('input[type=radio][value=editable]')!.click());
+        const submit = [...preview.querySelectorAll('button')].find(button => button.textContent === 'Import into Work')!;
+        await act(async () => submit.click());
+
+        expect(Object.values(f.nodes())).toEqual(expect.arrayContaining([
+            expect.objectContaining({ kind: 'element', namespace: 'html', tag: 'img', assetId: expect.any(String) }),
+            expect.objectContaining({ kind: 'element', namespace: 'svg', tag: 'circle' }),
+        ]));
+        expect([...f.media()!.assets.values()].map(asset => asset.bytes)).toEqual([png]);
+        expect(f.persist).toHaveBeenCalledTimes(1);
+        expect(f.writes()).toHaveLength(1);
     });
 
     it('leaves shortcuts and clipboard native inside a shadow-root editable control', async () => {
@@ -3056,11 +3604,13 @@ describe('Studio editing commands', () => {
     it('replaces a content-only image from a source in one Undo step, swapping its credit and keeping everything else', async () => {
         const previous = createDesignPackageAssetV1('image/gif', Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0)));
         const browseMedia = (async (request: { op: string; kinds?: string[]; kind?: string }) => {
-            if (request.op === 'sources') return { kind: 'sources', sources: [{ sourceId: 'pexels', kind: 'photo', name: 'Pexels', delivery: 'copied' },
+            if (request.op === 'sources') return { kind: 'sources', sources: [{ sourceId: 'happier.pexels', kind: 'photo', name: 'Pexels', delivery: 'copied' },
                 { sourceId: 'packs', kind: 'sticker', name: 'Stickers', delivery: 'copied', offline: true }].filter(source => request.kinds!.includes(source.kind)) };
             if (request.op === 'search') return { kind: 'results', items: [{ itemRef: 'one', label: request.kind === 'photo' ? 'City at night' : 'Red ship' }] };
             return request.kind === 'photo'
-                ? { kind: 'bytes', mediaType: 'image/png', contentBase64: btoa(String.fromCharCode(...png)), rights: { label: 'Pexels License' }, credit: { text: 'Marco Silva on Pexels' } }
+                ? { kind: 'bytes', mediaType: 'image/png', contentBase64: btoa(String.fromCharCode(...png)),
+                    rights: { label: 'Pexels License', termsUrl: 'https://www.pexels.com/license/' },
+                    credit: { text: 'Marco Silva on Pexels', url: 'https://www.pexels.com/@marco/' } }
                 : { kind: 'bytes', mediaType: 'image/svg+xml', contentBase64: btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><path d="M0 0h2v2z"/></svg>'),
                     rights: { label: 'CC0' }, credit: null };
         }) as unknown as NonNullable<NonNullable<Parameters<typeof studio>[0]>['browseMedia']>;
@@ -3077,8 +3627,16 @@ describe('Studio editing commands', () => {
         await replaceWith('photos', 'City at night');
         const photo = f.nodes()[f.layerId]!;
         if (before.kind !== 'element' || photo.kind !== 'element') throw new Error('Expected the image');
-        expect(photo).toEqual({ ...before, assetId: createDesignPackageAssetV1('image/png', png).assetId,
-            attributes: { ...before.attributes, 'data-design-credit': 'Marco Silva on Pexels', 'data-design-media-provider': 'pexels' } });
+        const photoAssetId = createDesignPackageAssetV1('image/png', png).assetId;
+        expect(photo).toEqual({ ...before, assetId: photoAssetId,
+            attributes: { ...before.attributes, 'data-design-credit': 'Marco Silva on Pexels', 'data-design-media-provider': 'happier.pexels',
+                'data-design-credit-url': 'https://www.pexels.com/@marco/', 'data-design-rights': 'Pexels License',
+                'data-design-rights-url': 'https://www.pexels.com/license/', 'data-design-credit-asset': photoAssetId } });
+        const attributionLinks = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .flatMap(placement => [...placement.shadowRoot?.querySelectorAll('figcaption a') ?? []])
+            .map(link => [link.textContent, link.getAttribute('href')]);
+        expect(attributionLinks()).toContainEqual(['Marco Silva on Pexels', 'https://www.pexels.com/@marco/']);
+        expect(attributionLinks()).toContainEqual(['Pexels License', 'https://www.pexels.com/license/']);
         expect(f.persist).toHaveBeenCalledTimes(1);
         // A sticker with no credit leaves none of the photo's behind.
         await replaceWith('stickers', 'Red ship');
@@ -3087,6 +3645,10 @@ describe('Studio editing commands', () => {
         expect(sticker.styles).toEqual(before.styles);
         expect(sticker.attributes).toMatchObject({ alt: 'Dunes', 'data-name': 'Hero image', 'data-design-lock': 'content' });
         expect(sticker.attributes).not.toHaveProperty('data-design-credit');
+        expect(sticker.attributes).not.toHaveProperty('data-design-credit-url');
+        expect(sticker.attributes).not.toHaveProperty('data-design-rights-url');
+        expect(sticker.attributes).toHaveProperty('data-design-rights', 'CC0');
+        expect(attributionLinks()).not.toContainEqual(['Marco Silva on Pexels', 'https://www.pexels.com/@marco/']);
         expect(f.persist).toHaveBeenCalledTimes(2);
         await act(async () => { f.key('z', { ctrlKey: true }); });
         expect(f.nodes()[f.layerId]).toEqual(photo);

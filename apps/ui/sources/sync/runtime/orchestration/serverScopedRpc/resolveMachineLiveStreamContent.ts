@@ -9,11 +9,12 @@ import { createServerRequestForExplicitServerScope } from './createServerRequest
 import { resolveScopedMachineTransport } from './serverScopedRpcPool';
 import type { ScopedServerRpcContext } from './serverScopedRpcTypes';
 import { resolveScopedSessionCryptoContext, initializeScopedSessionReader } from './resolveScopedSessionDataKey';
+import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 
 /** Streams open content under their admitted Session or Machine scope, including cold reads. */
 export async function resolveMachineLiveStreamContent(
     context: Pick<ScopedServerRpcContext, 'machineId' | 'targetServerId' | 'targetServerUrl' | 'targetAccountId'
-        | 'runtimeOrigin' | 'homeCarrier' | 'token' | 'credentials' | 'encryption' | 'readTransport' | 'accountEncryptionObservation'> & Readonly<{ timeoutMs?: number }>,
+        | 'runtimeOrigin' | 'homeCarrier' | 'certificateEndpoint' | 'token' | 'credentials' | 'encryption' | 'readTransport' | 'accountEncryptionObservation'> & Readonly<{ timeoutMs?: number }>,
     sessionId?: string,
 ): Promise<ResolvedMachineLiveStreamContent> {
     const machineId = context.machineId;
@@ -21,7 +22,7 @@ export async function resolveMachineLiveStreamContent(
     if (sessionId) {
         const encryption = context.encryption;
         const crypto = await resolveScopedSessionCryptoContext({ sessionId, serverId: context.targetServerId,
-            serverUrl: context.targetServerUrl, runtimeOrigin: context.runtimeOrigin, homeCarrier: context.homeCarrier,
+            serverUrl: context.targetServerUrl, ...homeTransportFields(context),
             token: context.token, credentials, timeoutMs: context.timeoutMs, readTransport: context.readTransport,
             ...(encryption ? { decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value,
                 { ...scope, serverId: context.targetServerId }) } : {}) });
@@ -37,8 +38,8 @@ export async function resolveMachineLiveStreamContent(
     }) : null;
     const machine = await resolveScopedMachineTransport({
         serverId: context.targetServerId, serverUrl: context.targetServerUrl,
-        runtimeOrigin: context.runtimeOrigin, homeCarrier: context.homeCarrier,
-        token: context.token, machineId, accountId: context.targetAccountId,
+        ...homeTransportFields(context),
+        credentials, machineId, accountId: context.targetAccountId,
         accountE2eeCustody: readAccountE2eeCustody(credentials),
         readTransport: context.readTransport,
         readAccountMode: async () => (await fetchAccountEncryptionMode(credentials, {
@@ -46,7 +47,7 @@ export async function resolveMachineLiveStreamContent(
                 serverUrl: context.targetServerUrl, token: context.token,
                 serverId: context.targetServerId, credentials,
                 accountEncryptionObservation: context.accountEncryptionObservation,
-                runtimeOrigin: context.runtimeOrigin, homeCarrier: context.homeCarrier, timeoutMs: context.timeoutMs,
+                ...homeTransportFields(context), timeoutMs: context.timeoutMs,
             }),
             usage: 'identity',
         })).mode,

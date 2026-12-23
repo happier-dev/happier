@@ -31,7 +31,9 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useAskHappierStarter } from '@/components/sessions/bots/useAskHappierOffer';
 import { resolveTerminalConnectPostAuthResume } from '@/auth/terminal/terminalConnectContinuation';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
-import { useMcpOAuthHomeContinuation } from '@/auth/routing/useMcpOAuthHomeContinuation';
+import { useArrivalWithoutHome } from '@/components/hub/homeArrival';
+import { useMcpOAuthConsent } from '@/auth/routing/useMcpOAuthConsent';
+import { McpOAuthConsentSheet } from '@/components/auth/mcpOAuth/McpOAuthConsentSheet';
 
 const stylesheet = StyleSheet.create({
     root: {
@@ -66,7 +68,15 @@ export function Home() {
     const scope = useActiveServerAccountScope(serverId);
     const pendingSetup = usePendingSetupIntent();
     const firstRun = useFirstRunPersonalHome();
-    const mcpConsentPending = useMcpOAuthHomeContinuation(focused && isAuthenticated && !firstRun, scope?.accountId ?? null, home);
+    const mcpConsent = useMcpOAuthConsent({
+        enabled: focused && !firstRun && !signedOutHosted,
+        accountId: isAuthenticated ? scope?.accountId ?? null : null,
+        home,
+    });
+    const mcpConsentKind = mcpConsent.kind;
+    const framedConsent = mcpConsent.kind === 'problem' && mcpConsent.cause.kind === 'framed';
+    const showMcpConsent = !framedConsent && (mcpConsent.kind === 'review' || mcpConsent.kind === 'loading' || mcpConsent.kind === 'problem');
+    useArrivalWithoutHome(isAuthenticated && showMcpConsent);
     const { start: startAskHappier, ready: askHappierReady } = useAskHappierStarter();
     const keepBootstrapShell = shouldKeepDesktopPersonalHomeShell({
         isAuthenticated,
@@ -75,7 +85,8 @@ export function Home() {
     const [homeVisible, setHomeVisible] = React.useState(false);
     const interactive = React.useRef(!isAuthenticated && !keepBootstrapShell);
     const applying = React.useRef(false);
-    useMarkLaunchDestinationBodyMounted(focused && firstRun);
+    // Onboarding and an assistant's consent stand where Home would: either is the launch's first destination.
+    useMarkLaunchDestinationBodyMounted(focused && (firstRun || showMcpConsent));
 
     // Only the focused root completes inline auth. A separate auth route owns its
     // explicit continuation and arrives here already authenticated if it chose Home.
@@ -95,13 +106,13 @@ export function Home() {
             applying.current = false;
             return;
         }
+        if (mcpConsentKind !== 'idle') return;
         if (Platform.OS === 'web' && !isAuthenticatedRootDeepLinkRedirectAllowed()) {
             interactive.current = false;
             setHomeVisible(true);
             return;
         }
         if (applying.current) return;
-        if (mcpConsentPending) return;
         const apply = (continuation?: Parameters<typeof resolvePostAuthLanding>[0]['continuation'], afterReveal?: () => void) => {
             applying.current = true;
             resolvePostAuthLanding({
@@ -144,16 +155,19 @@ export function Home() {
                 }), { tag: 'Home.askHappierAuthContinuation' }));
                 return;
             }
+            // Discard the old implicit Machine Add written by the wizard.
             clearPendingSetupIntent();
-            apply(buildMachineAddHref({ path: pendingSetup.branch === 'remoteMachine' ? 'ssh' : 'thisComputer' }));
-            return;
+            if (pendingSetup.branch === 'remoteMachine') {
+                apply(buildMachineAddHref({ path: 'ssh' }));
+                return;
+            }
         }
 
         if (!homeVisible) {
             if (interactive.current) apply();
             else setHomeVisible(true);
         }
-    }, [askHappierReady, firstRun, focused, homeVisible, isAuthenticated, keepBootstrapShell, mcpConsentPending, params, pendingSetup,
+    }, [askHappierReady, firstRun, focused, homeVisible, isAuthenticated, keepBootstrapShell, mcpConsentKind, params, pendingSetup,
         router, scope, serverId, startAskHappier]);
 
     if (signedOutHosted) return null;
@@ -165,6 +179,10 @@ export function Home() {
                 </React.Suspense>
             </PersonalHomeBootstrapContent>
         );
+    }
+    if (framedConsent) return null;
+    if (showMcpConsent) {
+        return <McpOAuthConsentSheet state={mcpConsent} />;
     }
     if (!keepBootstrapShell && (!isAuthenticated || !homeVisible)) {
         return isAuthenticated ? null : <WelcomeRoute shown={focused} />;

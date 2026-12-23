@@ -271,9 +271,9 @@ describe('ActionInputFormModal', () => {
             const connect = button('plugin-contributed-action-form-repair-connected-accounts');
             expect(connect?.props.display ?? 'default').toBe('default');
             expect(connect?.props.title).toBe('connectedServicesSetup.connectAccount');
-            expect(screen.findAllByTestId('plugin-contributed-action-form-connected-accounts-empty')
-                .find(node => node.props.message !== undefined)?.props.message)
-                .toBe('connectedServicesSetup.accountNeededFirst');
+            const accountNeeded = screen.findAllByTestId('plugin-contributed-action-form-connected-accounts-empty');
+            expect(accountNeeded.map(node => node.props.children)).toContain('connectedServicesSetup.accountNeededFirst');
+            expect(accountNeeded.some(node => node.props.accessibilityRole === 'alert' || node.props.role === 'alert')).toBe(false);
             expect(screen.getTextContent()).not.toContain('GitHub account');
             expect(screen.getTextContent()).not.toContain('Repository');
         } finally { await act(async () => { form.retire(); }); }
@@ -570,7 +570,11 @@ describe('ActionInputFormModal', () => {
         try {
             const screen = await renderScreen(<ActionInputFormModal form={form} onClose={onClose} setChrome={setChrome} />);
             // No field of the form can be filled yet, and nothing offers to send it.
-            expect(screen.findAllByTestId('plugin-contributed-action-form-machines-empty')).not.toHaveLength(0);
+            const needed = screen.findAllByTestId('plugin-contributed-action-form-machines-empty');
+            expect(needed).not.toHaveLength(0);
+            // A missing Machine is a fact about the Account, said once and politely, never a failed check.
+            expect(needed.some(node => node.props.accessibilityRole === 'alert' || node.props.role === 'alert')).toBe(false);
+            expect(needed.some(node => node.props.accessibilityLiveRegion === 'polite')).toBe(true);
             expect(screen.findAllByType('TextInput')).toHaveLength(0);
             const footer = (setChrome.mock.calls.at(-1)?.[0] as ChromeWithFooter).footer;
             const buttons = React.Children.toArray(footer.props.children)

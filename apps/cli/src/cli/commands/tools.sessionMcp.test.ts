@@ -4,11 +4,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { json } from 'node:stream/consumers';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import { Server, McpServer } from "@modelcontextprotocol/server";
 import { handleToolsCommand } from './tools';
 import { dispatchCli } from '@/cli/dispatch';
 import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
@@ -126,6 +123,8 @@ async function openSessionMcpBoundary(useHappierOwner = false, actionExecutor?: 
         executor: { execute: (actionId, input, context) => actionExecutor.execute(actionId, input, {
           ...context, serverId: 'home', runtimeAccountId: 'owner',
           actionCaller: { kind: 'session', sessionId: actionSessionId, starterDepth: 0, turnDepth: 0 },
+          actionRequestAttributionV1: { requestRef: 'owner-turn', requester: { serverId: 'home', accountId: 'owner' },
+            persona: { serverId: 'home', sessionId: actionSessionId }, origin: null },
         }) } });
       const inventory = createHappierToolInventory({ surface: 'agent' });
       registerHappierMcpBuiltInTools(mcp, { sessionId: actionSessionId, surface: 'agent',
@@ -136,11 +135,11 @@ async function openSessionMcpBoundary(useHappierOwner = false, actionExecutor?: 
       });
     }
     if (mcp instanceof Server) {
-    mcp.setRequestHandler(ListToolsRequestSchema, async request => ({ tools: [{ name: 'change_title',
+    mcp.setRequestHandler('tools/list', async request => ({ tools: [{ name: 'change_title',
       description: 'Rename the owning Session', inputSchema: { type: 'object' as const } },
       ...(request.params?._meta?.['happier/tool-sources'] === true ? [{ name: 'echo', inputSchema: { type: 'object' as const },
         _meta: { 'happier/tool-source': 'selected-custom' } }] : [])] }));
-    mcp.setRequestHandler(CallToolRequestSchema, async request => {
+    mcp.setRequestHandler('tools/call', async request => {
       calls.push(request.params);
       if (request.params._meta?.['happier/tool-source'] === 'selected-custom') {
         const result = { content: [{ type: 'text' as const, text: JSON.stringify(request.params.arguments) }] };
@@ -163,7 +162,7 @@ async function openSessionMcpBoundary(useHappierOwner = false, actionExecutor?: 
         : { content: [{ type: 'text' as const, text: JSON.stringify({ sessionId: 'owning-session', title: request.params.arguments?.title }) }], isError: false };
     });
     }
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     response.once('close', () => { void transport.close(); void mcp.close(); });
     try {
       const body = request.method === 'POST' ? await json(request) : undefined;

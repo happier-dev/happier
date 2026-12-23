@@ -85,6 +85,7 @@ export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNo
         }
         input.signal.throwIfAborted();
         const recovered = transition.transition === 'recovered';
+        const degraded = !recovered && transition.failureStatus === 'degraded';
         const checkLabel = check.name?.trim() || check.checkId;
         const probeCoverage = transition.vantage === 'sameMachine'
             ? ' Checked from the server itself. Outside reachability is unverified.'
@@ -95,10 +96,10 @@ export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNo
                 ? { kind: 'domain', environmentId: subject.environmentId, targetLinkId: check.binding.targetLinkId,
                     domainId: check.binding.domainId, condition: check.binding.condition }
                 : { kind: 'healthCheck', subject, checkId: check.checkId } }, page,
-            title: `${name}: ${checkLabel} ${recovered ? 'recovered' : 'needs attention'}`,
+            title: `${name}: ${checkLabel} ${recovered ? 'recovered' : degraded ? 'degraded' : 'needs attention'}`,
             type: !recovered && protection === 'production' ? 'blocked' : 'update',
             healthPhase: recovered ? 'recovered' : 'open', resolved: false,
-            body: `Saved health check ${recovered ? 'recovered' : 'failed'}.${probeCoverage}`, signal: input.signal,
+            body: `Saved health check ${recovered ? 'recovered' : degraded ? 'degraded' : 'failed'}.${probeCoverage}`, signal: input.signal,
         } satisfies Parameters<typeof store.writeNotice>[0];
         const committed = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.writeNotice(notice));
         try { await deliver({ receipt: committed, signal: input.signal, controllerMachineId, alerts: source.data.alerts }); }
@@ -418,7 +419,7 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
             pending = pending.catch(() => {}).then(async () => {
                 if (!currentHealth()) return;
                 const fresh = admittedEnvironment;
-                if (!fresh || aggregate.environmentId !== fresh.environment.id
+                if (!fresh || aggregate.targetLinkId === null || aggregate.environmentId !== fresh.environment.id
                     || aggregate.targetLinkId !== fresh.environment.runtimeTargetLinkId) return;
                 const aggregateSubject = { kind: 'environment' as const,
                     environmentId: aggregate.environmentId, targetLinkId: aggregate.targetLinkId, condition: 'health' as const };
@@ -434,12 +435,18 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                 const affectedRows = rows.filter(row => row.health?.expectedDown !== 'stop' && (row.health?.status === 'down' || row.health?.status === 'degraded'));
                 const recovery = !recovered ? await recoveryChoices(fresh, affectedRows) : {};
                 if (!currentHealth()) return;
+                let title = recovered ? 'Environment recovered' : `${aggregate.down} of ${aggregate.n} servers down`;
+                if (aggregate.edgeUnreachable) {
+                    const edge = aggregate.members.find(member => member.roles.includes('edge'));
+                    const edgeLabel = edge && labels.get(edge.machineId);
+                    title += edgeLabel ? ` — Edge ${edgeLabel} down: app unreachable` : ' — Edge down: app unreachable';
+                }
                 const committed = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => store.writeNotice({
                     accountId, source: { kind: 'host', topic: 'service_health', subject: aggregateSubject },
-                    page: { kind: 'host', page: 'environment', targetLinkId: aggregate.targetLinkId,
+                    page: { kind: 'host', page: 'environment', targetLinkId: aggregateSubject.targetLinkId,
                         environment: { serverId: input.serverId, projectSourceId: fresh.environment.projectSourceId,
                             environmentId: aggregate.environmentId } },
-                    title: recovered ? 'Environment recovered' : `${aggregate.down} of ${aggregate.n} servers down`,
+                    title,
                     type: !recovered && aggregate.protection === 'production' ? 'blocked' : 'update',
                     healthPhase: recovered ? 'recovered' : 'open', resolved: false,
                     environmentHealth: aggregate,

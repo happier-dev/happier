@@ -1,15 +1,18 @@
 import type { RegistryAppMappingV1 } from '../registryAppMappingV1.js';
 import type { RegistrySourceV1, RegistryFormatV1, RegistryKindV1, RegistryPackagedSourceDescriptorV1, RegistryAppTemplateHintsV1 } from '../registrySourcesV1.js';
 import type { RegistryItemV1, RegistrySkillItemV1, RegistryContentRefV1, RegistryRemoteProvenanceV1 } from '../registryItemsV1.js';
-import type { RegistryListPageV1, RegistrySourceStatusV1, RegistryContributionFamilyV1 } from '../registryListV1.js';
-export type RegistryHttpResultV1<T> = Readonly<{ ok: true; value: T; fetchedAt: number }> | Readonly<{ ok: false; status: Exclude<RegistrySourceStatusV1, {state:'ok'}> }>;
+import type { RegistryFetchErrorV1, RegistryListPageV1, RegistrySourceStatusV1, RegistryContributionFamilyV1 } from '../registryListV1.js';
+export type RegistryHttpResultV1<T> = Readonly<{ ok: true; value: T; fetchedAt: number }>
+  | Readonly<{ ok: false; status: Exclude<RegistrySourceStatusV1, {state:'ok'}>; routeMissing?: true }>;
 export type RegistryHttpV1 = Readonly<{
   getJson(url: string, opts?: { source?: RegistrySourceV1 }): Promise<RegistryHttpResultV1<unknown>>;
   getText(url: string, opts?: { source?: RegistrySourceV1 }): Promise<RegistryHttpResultV1<string>>;
   getBytes(url: string, opts?: { source?: RegistrySourceV1 }): Promise<RegistryHttpResultV1<Uint8Array>>;
   /** Form-encoded POST for upstream RPCs; preserves GET result/error/freshness semantics. */
   postForm?: (url: string, body: string, opts?: { source?: RegistrySourceV1 }) => Promise<RegistryHttpResultV1<string>>;
+  postJson?: (url: string, body: object, opts?: { source?: RegistrySourceV1 }) => Promise<RegistryHttpResultV1<unknown>>;
 }>;
+export type RegistryLatestRefV1 = RegistryContentRefV1 | 'removed' | RegistryFetchErrorV1;
 export type RegistryDetectedSourceV1 = Readonly<{ format: RegistryFormatV1; kinds: readonly RegistryKindV1[]; title: string; itemCount?: number }>
   | Readonly<{ unsupported: 'organisation' | 'unknown_format' | 'needs_token' | 'unreachable' }>;
 export type RegistryFetchContextV1 = Readonly<{ http: RegistryHttpV1; signal?: AbortSignal;
@@ -32,8 +35,9 @@ export type RegistryFetchContextV1 = Readonly<{ http: RegistryHttpV1; signal?: A
   }>;
 }>;
 /** Skill readers preserve their known payload discriminant for real skill consumers. */
-export type RegistrySkillFormatAdapterV1=Omit<RegistryFormatAdapterV1,'read'> & Readonly<{
+export type RegistrySkillFormatAdapterV1=Omit<RegistryFormatAdapterV1,'read' | 'latest'> & Readonly<{
   read:(...args:Parameters<RegistryFormatAdapterV1['read']>)=>Promise<RegistrySkillItemV1>;
+  latest:(...args:Parameters<RegistryFormatAdapterV1['latest']>)=>Promise<ReadonlyMap<string, RegistryContentRefV1 | 'removed'>>;
 }>;
 export type RegistryFormatAdapterV1 = Readonly<{
   format: RegistryFormatV1; kinds: readonly RegistryKindV1[];
@@ -43,6 +47,6 @@ export type RegistryFormatAdapterV1 = Readonly<{
   supportsContributionFamily?: boolean;
   detect?: (ctx: RegistryFetchContextV1, url: string) => Promise<RegistryDetectedSourceV1 | null>;
   list: (ctx: RegistryFetchContextV1, req: { source: RegistrySourceV1; kind: RegistryKindV1; contributionFamily?: RegistryContributionFamilyV1; query?: string; cursor?: string | null }) => Promise<RegistryListPageV1>;
-  read: (ctx: RegistryFetchContextV1, req: { source: RegistrySourceV1; kind: RegistryKindV1; itemId: string; version?: string; appMappingCorrection?: RegistryAppMappingV1; themeContent?: true }) => Promise<RegistryItemV1>;
-  latest: (ctx: RegistryFetchContextV1, items: readonly RegistryRemoteProvenanceV1[], options?: Readonly<{ source: RegistrySourceV1 }>) => Promise<ReadonlyMap<string, RegistryContentRefV1 | 'removed'>>;
+  read: (ctx: RegistryFetchContextV1, req: { source: RegistrySourceV1; kind: RegistryKindV1; itemId: string; version?: string; appMappingCorrection?: RegistryAppMappingV1; themeContent?: true; creatorProfile?: true; listingDetails?: true }) => Promise<RegistryItemV1>;
+  latest: (ctx: RegistryFetchContextV1, items: readonly RegistryRemoteProvenanceV1[], options?: Readonly<{ source: RegistrySourceV1 }>) => Promise<ReadonlyMap<string, RegistryLatestRefV1>>;
 }>;

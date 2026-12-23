@@ -503,6 +503,22 @@ describe('Companion PR glance controls', () => {
     ).resolves.toBeDefined();
   });
 
+  it('shows the Machine-required Watch refusal while retaining the Companion PR and its mode', async () => {
+    const fixture = await mountGlance(() => {
+      throw new PluginError({
+        code: 'plugin_action_machine_required',
+        message: 'This Action requires a selected online Machine',
+        retryable: false,
+      });
+    });
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Watch mode: Notify' })); });
+    await act(async () => { await fixture.press(await modeRow(fixture, 'Auto-fix')); });
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Details' })); });
+    await expect(fixture.getByText('plugin_action_machine_required')).resolves.toBeDefined();
+    await expect(fixture.findByRole('button', { name: 'Open' })).resolves.toBeDefined();
+    await expect(fixture.findByRole('button', { name: 'Watch mode: Notify' })).resolves.toBeDefined();
+  });
+
   it('after the fix limit, continues through retryFix at the shown revision, opens the retained input, and keeps a local run honest', async () => {
     const calls: { action: unknown; input: unknown }[] = [];
     const reveals: unknown[] = [];

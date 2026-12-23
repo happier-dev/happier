@@ -1,3 +1,4 @@
+import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { selectsLifecycleEvent, readAutomationSessionLifecycleCandidatesInTx, readNewbornAutomationSessionLifecycleCandidatesInTx, type SessionLifecycleCandidateRow } from '@/app/automations/automationSessionLifecycleSubjects';
 import { AUTOMATION_RUN_TERMINAL_STATES } from "@/app/automations/automationTypes";
 import type { Prisma } from "@prisma/client";
@@ -63,6 +64,7 @@ export interface WorkflowPublicationScope {
         consentFor?: WorkflowRunConsentForV1 | null;
         visibleTeamId?: string | null;
         authentication?: TeamOperationAuthenticationContext;
+        artifactAuthentication?: SessionAccessAuthentication;
     }>;
     /** Include runLifecycle watchers & automation audience (default: true). `'if_terminal'` includes them only if a fetched Run is terminal; `'if_schedule_cause'` includes only schedule-caused Automation summary audiences. */
     includeWatchers?: boolean | 'if_terminal' | 'if_schedule_cause';

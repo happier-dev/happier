@@ -1,0 +1,15 @@
+{
+    "name": "@cedar-qa/dispatch-column",
+    "version": "1.0.0",
+    "type": "module",
+    "keywords": [
+        "happier-plugin"
+    ],
+    "main": "./src/index.ts",
+    "exports": {
+        ".": "./src/index.ts"
+    },
+    "dependencies": {
+        "@happier-dev/plugin-sdk": "0.0.0"
+    }
+}

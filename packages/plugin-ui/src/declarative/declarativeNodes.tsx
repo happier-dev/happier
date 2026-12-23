@@ -396,9 +396,9 @@ const renderDeclarativeData: DeclarativeNodeRenderer = (value, context) => {
         if (node.kind === 'chart') {
             return 'series' in node
                 ? <StackedSeriesChart key={key} testID={testID} theme={theme} label={context.localize(node.label)} variant={node.style}
-                    size="full" barEmphasis="none" viewportHeight={context.widgetPresentation?.geometry?.height} series={[]} pending />
+                    size="full" barEmphasis="none" fitHeight={context.widgetPresentation?.geometry?.height} series={[]} pending />
                 : <HappierDataChart key={key} testID={testID} theme={theme} label={context.localize(node.label)} style={node.style}
-                    viewportHeight={context.widgetPresentation?.geometry?.height} points={[]} pending />;
+                    fitHeight={context.widgetPresentation?.geometry?.height} points={[]} pending />;
         }
         // A collection's length is the source's; a first read reserves the shared few rows, in the rows' own shape.
         const reserved = { ...collection!, rows: [], pendingRows: DECLARATIVE_DATA_PENDING_ROWS };
@@ -427,11 +427,11 @@ const renderDeclarativeData: DeclarativeNodeRenderer = (value, context) => {
                         readPluginDeclarativeDataFieldV1(row, node.x), Number(readPluginDeclarativeDataFieldV1(row, node.value))));
                 }
                 return <StackedSeriesChart key={key} testID={testID} theme={theme} label={context.localize(node.label)} variant={node.style}
-                    size="full" barEmphasis="none" viewportHeight={context.widgetPresentation?.geometry?.height} series={[...series.values()]}
+                    size="full" barEmphasis="none" fitHeight={context.widgetPresentation?.geometry?.height} series={[...series.values()]}
                     renderPlotOverlay={renderPlotOverlay} />;
             }
             return <HappierDataChart key={key} testID={testID} theme={theme} label={context.localize(node.label)} style={node.style}
-                viewportHeight={context.widgetPresentation?.geometry?.height} renderPlotOverlay={renderPlotOverlay}
+                fitHeight={context.widgetPresentation?.geometry?.height} renderPlotOverlay={renderPlotOverlay}
                 {...(node.partial ? { partialLabel: context.localize(node.partial.label) } : {})}
                 points={rows.map((row) => {
                     const x = readPluginDeclarativeDataFieldV1(row, node.x);

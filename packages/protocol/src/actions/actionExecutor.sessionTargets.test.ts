@@ -144,14 +144,15 @@ function harness() {
       return { changed: false };
     },
     isApprovalExecutionOriginCurrent: async () => true,
-    approvalsCreate: async ({ request }: { request: ApprovalRequest }) => {
-      stored = ApprovalRequestV2Schema.parse(request);
-      return { artifactId: 'targets-approval' };
+    approvalsCreate: async ({ request, prepareNewRequest }: Parameters<NonNullable<ActionExecutorDeps['approvalsCreate']>>[0]) => {
+      const artifactId = 'targets-approval';
+      stored = ApprovalRequestV2Schema.parse(await prepareNewRequest?.(artifactId) ?? request);
+      return { artifactId, request: stored };
     },
     approvalsGet: async () => stored,
-    approvalsUpdate: async ({ request }: { request: ApprovalRequest }) => {
+    approvalsUpdate: async ({ request, expectedStatus }: Parameters<NonNullable<ActionExecutorDeps['approvalsUpdate']>>[0]) => {
       if (!stored) throw new Error('missing approval');
-      const transition = decideApprovalRequestTransition(stored, request);
+      const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
       if (!transition.ok) return transition;
       stored = ApprovalRequestV2Schema.parse(request);
       return { ok: true };
@@ -168,7 +169,7 @@ function harness() {
 }
 
 describe('SessionTarget at the Actions front door', () => {
-  it('asks the actor for a shared Machine check before mutating an admitted Session Role', async () => {
+  it('asks the actor for a shared Machine check before mutating an admitted Session Crew roster', async () => {
     const h = harness();
     const actionId = 'session.roles.add';
     const subject = { kind: 'machine', serverId: 'home', machineId: 'session-machine' } as const;
@@ -210,10 +211,7 @@ describe('SessionTarget at the Actions front door', () => {
         port.select({ ...args, prepareMatching: actions.prepareActionMatching('actor') }) },
       roleActionExecute: async () => { roleWrites++; return { updated: true }; },
     } as unknown as ActionExecutorDeps);
-    const input = { sessionId: 'exact-id', roleId: 'scout', role: {
-      name: 'Scout', instructions: 'Read and report.', runsAs: { kind: 'session' },
-      workspaceWrites: 'deny', secondOpinion: 'off', enabled: true,
-    } };
+    const input = { sessionId: 'exact-id', row: { rowId: 'scout', as: 'session', label: 'Scout', job: 'Read and report.' } } as const;
     const actor = { ...context, runtimeAccountId: 'actor', serverIdentityId: subject.serverId,
       defaultSessionId: input.sessionId, defaultSessionMachineId: subject.machineId,
       externalActionTarget: { kind: 'session' as const, sessionId: input.sessionId } };
@@ -386,24 +384,28 @@ describe('SessionTarget at the Actions front door', () => {
     expect(inventoryReads).toBe(0);
   });
 
-  it.each(['agent', 'mcp', 'plugin'] as const)('admits a %s selector Goal write to one proved led child without widening exact writes or the subtree', async surface => {
+  it.each(['agent', 'mcp', 'plugin'] as const)('admits a %s selector Goal write to one proved led child and preserves the caller\'s scope', async surface => {
     const h = harness();
     h.setWorkers(['a']);
     const effects: string[] = [];
+    const requesterAccountId = 'goal-requester';
+    const foreignSessionId = 'another-account-session';
+    // The Goal transport is the authenticated Home boundary for an exact write.
+    const mutateGoal: NonNullable<ActionExecutorDeps['sessionGoalSet']> = async ({ sessionId, context }) => {
+      expect(context?.runtimeAccountId).toBe(requesterAccountId);
+      if (sessionId === foreignSessionId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      effects.push(sessionId);
+      return { workState: null, metadata: {} };
+    };
     const executor = createActionExecutor({ ...h.deps,
       workflowAction: createEmptyWorkflowActionHost({ sessionRead: h.deps.sessionRead }),
-      sessionGoalSet: async ({ sessionId }: { sessionId: string }) => {
-        effects.push(sessionId);
-        return { workState: null, metadata: {} };
-      },
-      sessionGoalClear: async ({ sessionId }: { sessionId: string }) => {
-        effects.push(sessionId);
-        return { workState: null, metadata: {} };
-      },
-    } as unknown as ActionExecutorDeps);
+      sessionGoalSet: mutateGoal,
+      sessionGoalClear: mutateGoal,
+    });
     const caller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
     const restricted: ActionExecutorContext = { ...context, surface, authority: 'account_automation',
-      callerPermissionMode: 'default', sessionListAccess: 'led_subtree', actionCaller: caller,
+      callerPermissionMode: 'default', actionCaller: caller, runtimeAccountId: requesterAccountId,
+      ...(surface === 'agent' ? {} : { sessionListAccess: 'led_subtree' }),
       sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
       agentStartContext: { caller, baseline: { machineId: 'machine', directory: '/repo' }, roles: {},
         ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' },
@@ -424,13 +426,22 @@ describe('SessionTarget at the Actions front door', () => {
       const result = await executor.execute(actionId, { sessionId: { selector: 'self', of: 'a' }, ...mutation }, restricted);
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     }
+    const exactGoalResult = surface === 'agent'
+      ? { ok: true }
+      : { ok: false, details: { cause: 'action_scope_restricted' } };
     expect(await executor.execute('session.goal.set', { sessionId: 'a', objective: 'Exact child' }, restricted))
-      .toMatchObject({ ok: false, details: { cause: 'action_scope_restricted' } });
+      .toMatchObject(exactGoalResult);
+    if (surface === 'agent') {
+      expect(await executor.execute('session.goal.set', {
+        sessionId: foreignSessionId, objective: 'Foreign Goal', resumeInactiveWithInitialGoal: false,
+      }, restricted)).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    }
     expect(await executor.execute('session.goal.set', {
       sessionId: { selector: 'self', of: 'unrelated' }, objective: 'Outside subtree',
     }, restricted)).toMatchObject({ ok: false, errorCode: 'subtree_denied' });
-    expect(await executor.execute('session.goal.clear', { sessionId: 'a' }, restricted))
-      .toMatchObject({ ok: false, details: { cause: 'action_scope_restricted' } });
+    const exactClearContext = surface === 'agent' ? { ...restricted, bypassApprovals: true } : restricted;
+    expect(await executor.execute('session.goal.clear', { sessionId: 'a' }, exactClearContext))
+      .toMatchObject(exactGoalResult);
     expect(await executor.execute('session.goal.clear', {
       sessionId: { selector: 'self', of: 'unrelated' },
     }, restricted)).toMatchObject({ ok: false, errorCode: 'subtree_denied' });
@@ -449,7 +460,7 @@ describe('SessionTarget at the Actions front door', () => {
     if (prepared.kind !== 'ready') throw new Error('Expected prepared selector Goal');
     h.setWorkers([]);
     expect(await prepared.invocation.run()).toMatchObject({ ok: false, errorCode: 'subtree_denied' });
-    expect(effects).toEqual(['a', 'a', 'a', 'a']);
+    expect(effects).toEqual(surface === 'agent' ? ['a', 'a', 'a', 'a', 'a', 'a'] : ['a', 'a', 'a', 'a']);
   });
 
   it('binds restricted selector roots to the proved caller before enumerating workers', async () => {
@@ -558,11 +569,8 @@ describe('SessionTarget at the Actions front door', () => {
     ['session.role.set', { roleId: 'orchestrator' }],
     ['session.roles.override.set', { roleId: 'orchestrator', workspaceWrites: 'deny' }],
     ['session.roles.override.clear', { roleId: 'orchestrator' }],
-    ['session.roles.add', { roleId: 'scout', role: {
-      name: 'Scout', instructions: 'Read and report.', runsAs: { kind: 'session' },
-      workspaceWrites: 'deny', secondOpinion: 'off', enabled: true,
-    } }],
-    ['session.roles.remove', { roleId: 'scout' }],
+    ['session.roles.add', { row: { rowId: 'scout', as: 'session', label: 'Scout', job: 'Read and report.' } }],
+    ['session.roles.remove', { rowId: 'scout' }],
     ['session.notes.set', { notes: 'Verify before reporting.' }],
     ['session.roles.apply_to_reports', {}],
   ] as const)('resolves %s through the front door before its exact role transport', async (actionId, mutation) => {

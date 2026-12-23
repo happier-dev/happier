@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -34,6 +35,27 @@ const hook = 'apps/ui/sources/useMachinePresets.ts';
 const presets = 'apps/ui/sources/machinePresetsResource.ts';
 const query = 'apps/ui/sources/usageQueryResource.ts';
 const failure = 'apps/ui/sources/usageReadFailure.ts';
+
+test('a default export removal checks module spellings without scanning constructor calls', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const dir = 'apps/ui/sources';
+  await write('apps/ui/tsconfig.json', JSON.stringify({ compilerOptions: {
+    module: 'esnext', moduleResolution: 'bundler', paths: { route: ['./sources/new'], 'page-*-view': ['./sources/*'] },
+  } }));
+  await write(dir + '/new.ts', 'export default 1;');
+  await write(query, 'export const entries = new Map();');
+  const specifiers = ['./new', './new.js', 'route', 'page-new-view'];
+  for (const [i, specifier] of specifiers.entries())
+    await write(dir + '/consumer' + i + '.ts', `import Page from '${specifier}';`);
+  const base = commit('apps/ui');
+  await write(dir + '/new.ts', 'export const replacement = 1;');
+  const tree = commit(dir + '/new.ts');
+  const observe = { files: new Set(), missingDirectories: new Set(), workingSources: new Map(), reverseTerms: new Set() };
+  const { findings } = commitLocalImportClosure({ repo, base, tree, observe });
+  assert.deepEqual(findings, specifiers.map((specifier, i) =>
+    `missing export: ${dir}/consumer${i}.ts imports { default } from ${specifier}`));
+  assert.equal(observe.files.has(query), false, 'a constructor call is not a potential module reference');
+});
 
 test('generator and plugin walks share runtime imports but follow different edges on the same tree', async t => {
   const { repo, write, commit } = await fixture(t);
@@ -101,38 +123,153 @@ test('producer closure checks a JSON-backed runtime module even when it has a de
   assert.deepEqual(broken.findings, [`missing export: ${dir}/registry.mjs imports { declarationOnly } from ./usage.mjs`]);
 });
 
-test('three consumers share the dirty producer probe behind a wide star barrel', async t => {
+test('three consumers share the dirty producer probe behind star and named re-exports', async t => {
   const { repo, write, commit } = await fixture(t);
   const producers = Array.from({ length: 24 }, (_, i) => `./leaf${i}.js`);
   await Promise.all(producers.map((name, i) => write(`apps/ui/sources/${name.slice(2, -3)}.ts`,
     `export const value${i} = { old: ${i} };\n`)));
-  await write('apps/ui/sources/barrel.ts', producers.map(name => `export * from '${name}';`).join('\n'));
+  await write('apps/ui/sources/barrel.ts', producers.map((name, i) => i < 12
+    ? `export * from '${name}';` : `export { value${i} as alias${i} } from '${name}';`).join('\n'));
   const base = commit('apps/ui');
   const consumers = [hook, presets, query];
   await Promise.all(consumers.map(file => write(file,
-    "import { value23 } from './barrel.js';\nexport const used = value23.added;\n")));
+    "import { value11, alias22, alias23 } from './barrel.js';\nexport const used = value11.old + alias22.old + alias23.added;\n")));
   const tree = commit(...consumers);
   await write('apps/ui/sources/leaf23.ts', 'export const value23 = { old: 23, added: true };\n');
   const trace = join(repo, 'git.trace');
   const moduleUrl = new URL('./commitProducerClosure.mjs', import.meta.url);
-  const tsUrl = new URL('../../node_modules/typescript/lib/typescript.js', import.meta.url);
   const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `
-    import ts from ${JSON.stringify(tsUrl.href)};
-    import { commitLocalImportClosure } from ${JSON.stringify(moduleUrl.href)};
+    import { createRequire } from 'node:module';
+    import { isAbsolute } from 'node:path';
+    const require = createRequire(${JSON.stringify(moduleUrl.href)});
+    const tsPath = require.resolve('typescript');
+    const ts = require(tsPath);
+    let eagerParentWalks = 0;
+    let unchangedLeafParses = 0;
+    // The closed member programs parse absolute paths in their compiler host.
+    // Observe redundant parser walks while keeping the real binder and checker.
+    require.cache[tsPath].exports = Object.create(ts, { createSourceFile: { value(...args) {
+      if (isAbsolute(args[0]) && args[3]) eagerParentWalks++;
+      if (isAbsolute(args[0]) && args[0].endsWith('leaf22.ts')) unchangedLeafParses++;
+      return ts.createSourceFile(...args);
+    } } });
+    const { commitLocalImportClosure } = await import(${JSON.stringify(moduleUrl.href)});
     ts.performance.enable();
     const started = performance.now();
     const { findings } = commitLocalImportClosure({ repo: process.cwd(), base: process.argv[1], tree: process.argv[2] });
-    console.log(JSON.stringify({ findings, programs: ts.performance.getCount('beforeProgram'),
+    console.log(JSON.stringify({ findings, eagerParentWalks, unchangedLeafParses, programs: ts.performance.getCount('beforeProgram'),
       programMs: ts.performance.getDuration('Program'), totalMs: performance.now() - started }));
   `, base, tree], { cwd: repo, env: { ...process.env, GIT_TRACE: trace }, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
-  const { findings, programs, programMs, totalMs } = JSON.parse(result.stdout);
+  const { findings, eagerParentWalks, unchangedLeafParses, programs, programMs, totalMs } = JSON.parse(result.stdout);
   assert.deepEqual(findings, consumers.sort().map(file => `uncommitted producer member: ${file} uses added from apps/ui/sources/leaf23.ts`));
   t.diagnostic(`three changed consumers: ${programs} compiler programs, ${Math.round(programMs)} ms construction, ${Math.round(totalMs)} ms total`);
-  assert.equal(programs, 1);
+  assert.equal(programs, 2, 'both revision probes share one program across consumers');
+  assert.equal(unchangedLeafParses, 1, 'unchanged producers are parsed once across committed and checkout probes');
+  assert.equal(eagerParentWalks, 0, 'the compiler binder owns parent links for these source files');
   const calls = await readFile(trace, 'utf8');
   assert.equal((calls.match(/built-in: git cat-file blob /gu) ?? []).length, 0,
     'read the barrel and its leaves in batches before probing members');
+});
+
+test('shared producer syntax keeps each consumer’s closed type resolution separate', async t => {
+  const { repo, write, commit } = await fixture(t);
+  await write(presets, "import type { Value } from './usageReadFailure'; export declare const item: Value;");
+  await write(failure, 'export type Value = { old: string };');
+  const base = commit('apps/ui');
+  const read = "import { item } from './machinePresetsResource'; export const used = item.added;";
+  await write(hook, read);
+  await write(query, "import type { Value } from './usageReadFailure'; " + read);
+  const tree = commit(hook, query);
+  await write(failure, 'export type Value = { old: string; added: string };');
+  await write(presets, "import type { Value } from './usageReadFailure'; export declare const item: Value; export const addedCount = 1;");
+  assert.deepEqual(commitLocalImportClosure({ repo, base, tree }).findings,
+    [`uncommitted producer member: ${query} uses added from ${failure}`]);
+});
+
+test('a moving parent rechecks only affected dirty member probes and still catches checkout-only fields', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const ts = (await import('typescript')).default;
+  const replay = {};
+  const producer = 'export const value = { old: 1 };';
+  const overlay = 'export const value = { old: 1, other: 2 };';
+  const check = async changed => {
+    await write(presets, producer);
+    await write(failure, changed);
+    await write(hook, 'export {};');
+    await write(query, 'export {};');
+    const base = commit('apps/ui');
+    await write(hook, "import { value } from './machinePresetsResource'; export const used = value.old;");
+    await write(query, "import { value } from './usageReadFailure'; export const used = value.old;");
+    const tree = commit(hook, query);
+    await write(presets, overlay);
+    await write(failure, overlay);
+    return { repo, base, tree, syntaxBase: tree, replay };
+  };
+  const first = await check(producer);
+  assert.equal((await runCommitGate(first)).verdict, 'pass');
+  const next = await check('export const value = { other: 2 };');
+  ts.performance.enable();
+  try {
+    const result = await runCommitGate(next);
+    assert.deepEqual(result.findings, [`uncommitted producer member: ${query} uses old from ${failure}`]);
+    assert.equal(ts.performance.getCount('beforeProgram'), 2, 'only changed producer needs committed and checkout programs');
+  } finally { ts.performance.disable(); }
+  await write(presets, 'export const value = { old: 3 };');
+  await write(failure, 'export const value = { other: 2 };');
+  assert.equal((await runCommitGate(next)).verdict, 'pass');
+});
+
+test('verified loader tables check module existence without depending on dirty module bodies', async t => {
+  const { repo, write, commit } = await fixture(t);
+  await write(presets, 'export const value = {};');
+  const base = commit('apps/ui');
+  await write(hook, [
+    'export const loaders = Object.freeze({',
+    "  preset: () => import('./machinePresetsResource.js'),",
+    "  absent: () => require('./absent.js'),",
+    '});',
+  ].join('\n'));
+  const tree = commit(hook);
+  await write(presets, 'export const value = { added: true, freeze: 1 };');
+  const observe = { files: new Set(), missingDirectories: new Set(), workingSources: new Map(), reverseTerms: new Set() };
+  const result = commitLocalImportClosure({ repo, base, tree, observe, generatedModuleTables: new Set([hook]) });
+  assert.deepEqual(result.findings, [`missing module: ${hook} -> ./absent.js`]);
+  assert.equal(observe.workingSources.has(presets), false);
+
+  await write(hook, "import { value } from './machinePresetsResource.js'; export const used = value.added;");
+  const authored = commitLocalImportClosure({ repo, base, tree: commit(hook) });
+  assert.deepEqual(authored.findings, [`uncommitted producer member: ${hook} uses added from ${presets}`]);
+});
+
+test('wide dirty member probes fit one revision at a time and retain every stranded consumer', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const dir = 'apps/ui/sources';
+  const leaves = Array.from({ length: 28 }, (_, i) => `./memberLeaf${i}.js`);
+  const producer = i => [
+    `export const value${i} = {`,
+    ...Array.from({ length: 540 }, (_, row) => `  row${row}: { text: 'row${row}', index: ${row}, enabled: true },`),
+    '};',
+  ].join('\n');
+  await Promise.all(leaves.map((leaf, i) => write(`${dir}/${leaf.slice(2, -3)}.ts`, producer(i))));
+  await write(`${dir}/barrel.ts`, leaves.map(leaf => `export * from '${leaf}';`).join('\n'));
+  const base = commit('apps/ui');
+  const consumers = [hook, presets, query];
+  await Promise.all(consumers.map(file => write(file, [
+    `import { ${leaves.map((_, i) => `value${i}`).join(', ')} } from './barrel.js';`,
+    'export const used = [value0.added, value1.row539.text];',
+  ].join('\n'))));
+  const tree = commit(...consumers);
+  const dirtyLeaf = `${dir}/memberLeaf0.ts`;
+  await write(dirtyLeaf, producer(0).replace('};', '  added: true,\n};'));
+
+  const owner = new URL('./commitProducerClosure.mjs', import.meta.url).href;
+  const script = `import { commitLocalImportClosure } from ${JSON.stringify(owner)};
+    console.log(JSON.stringify(commitLocalImportClosure(${JSON.stringify({ repo, base, tree })}).findings));`;
+  const result = spawnSync(process.execPath, ['--max-old-space-size=96', '--input-type=module', '-e', script],
+    { cwd: repo, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), consumers.sort().map(file => `uncommitted producer member: ${file} uses added from ${dirtyLeaf}`));
 });
 
 test('repeated binding and member demand scans each dirty producer once and retains every stranded consumer', async t => {
@@ -304,6 +441,18 @@ test('revision export lookups reuse the complete result of recurring names acros
   await write(branch, "export * from './root.js';\nexport * from 'unknown-exports';\n");
   await write(leaf, 'export const present = 1;\n');
   const tree = commit('apps/ui');
+  // Count actual Git blob reads across both views, including batched manifests.
+  const reads = [];
+  const run = childProcess.execFileSync;
+  const probe = t.mock.method(childProcess, 'execFileSync', (command, args, options) => {
+    if (command === 'git' && args[0] === 'cat-file') {
+      if (args[1] === '--batch') reads.push(...options.input.toString().trim().split('\n'));
+      if (args[1] === 'blob') reads.push(args[2]);
+    }
+    return run(command, args, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { probe.mock.restore(); syncBuiltinESMExports(); });
   const tracked = new Set();
   const readRevision = createRevisionViewReader(repo, { trackedOnly: true, observe: { files: tracked } });
   const view = readRevision(tree);
@@ -323,9 +472,29 @@ test('revision export lookups reuse the complete result of recurring names acros
 
   await write(leaf, 'export const replacement = 2;\n');
   const moved = readRevision(commit(leaf));
+  assert.equal(moved.exportsName(root, 'replacement'), true);
   assert.equal(moved.exportsName(leaf, 'present'), false);
   assert.ok(tracked.has(leaf), 'a changed tree must resolve the name from its own blob');
   assert.equal(view.exportsName(leaf, 'present'), true);
+  assert.equal(reads.length, new Set(reads).size, 'one Git read per distinct blob across parent and candidate');
+});
+
+test('a missing batch object stays unreadable until it arrives, unlike an empty blob', async t => {
+  const { repo } = await fixture(t);
+  const git = (input, ...args) => execFileSync('git', args, { cwd: repo, input, encoding: 'utf8' }).trim();
+  const text = 'export const present = true;\n';
+  const pending = git(text, 'hash-object', '--stdin');
+  const empty = git('', 'hash-object', '-w', '--stdin');
+  const files = `100644 blob ${pending}\tpending.ts\n100644 blob ${empty}\tempty.ts\n`;
+  const readRevision = createRevisionViewReader(repo);
+  const before = readRevision(git(files, 'mktree', '--missing'));
+  before.prefetch(['pending.ts', 'empty.ts']);
+  assert.equal(before.read('empty.ts'), '');
+  assert.throws(() => before.read('pending.ts'), { status: 128 });
+
+  git(text, 'hash-object', '-w', '--stdin');
+  const after = readRevision(git(files + `100644 blob ${empty}\tother.ts\n`, 'mktree'));
+  assert.equal(after.read('pending.ts'), text);
 });
 
 test('a revision view lists every tracked blob for import-cycle environment hashing', async t => {

@@ -1,3 +1,4 @@
+import { buildAccountIdentitiesChangeV1 } from '@happier-dev/protocol/changes';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -119,21 +120,31 @@ describe('AccountIdentity lifecycle transaction contract', () => {
         expect(emit.mock.calls.filter(([value]) => value.recipientFilter?.type === 'user-scoped-only')).toHaveLength(1);
     });
 
-    it('publishes each committed standalone refresh, visibility and unlink once', async () => {
+    it('publishes eligible standalone changes and leaves scheduling and native identity visibility quiet', async () => {
         const a = await account('identity-standalone');
         await inTx((await prepareIdentityLink(intent(a.id))).connectInTx);
         const identity = await db.accountIdentity.findFirstOrThrow({ where: { accountId: a.id } });
         const emit = vi.spyOn(eventRouter, 'emitUpdate').mockImplementation(() => {});
         const updateCount = () => emit.mock.calls.filter(([value]) => value.recipientFilter?.type === 'user-scoped-only').length;
+        const { kind, entityId } = buildAccountIdentitiesChangeV1();
+        const cursor = () => db.accountChange.findFirstOrThrow({ where: { accountId: a.id, kind, entityId }, select: { cursor: true } });
+        const before = await cursor();
+        const eligibilityCheckedAt = new Date('2026-09-06T00:00:00.000Z');
+        await refreshIdentity({ accountId: a.id, provider: 'mtls', identityId: identity.id, data: { eligibilityCheckedAt } });
+        await expect(db.accountIdentity.findUnique({ where: { id: identity.id } })).resolves.toMatchObject({ eligibilityCheckedAt });
+        expect(updateCount()).toBe(0);
+        expect(await cursor()).toEqual(before);
         await refreshIdentity({ accountId: a.id, provider: 'mtls', identityId: identity.id, data: { eligibilityStatus: 'eligible', providerLogin: 'alice-updated' } });
         expect(updateCount()).toBe(1);
-        await inTx((tx) => setIdentityVisibilityInTx(tx, { accountId: a.id, provider: 'mtls', showOnProfile: true }));
-        expect(updateCount()).toBe(2);
+        await expect(inTx((tx) => setIdentityVisibilityInTx(tx, {
+            accountId: a.id, provider: 'mtls', showOnProfile: true,
+        }))).resolves.toBe(false);
+        expect(updateCount()).toBe(1);
         expect((await db.accountIdentity.findUnique({ where: { id: identity.id } }))?.providerLogin).toBe('alice-updated');
         await unlinkIdentity({ accountId: a.id, provider: 'mtls' });
-        expect(updateCount()).toBe(3);
+        expect(updateCount()).toBe(2);
         await unlinkIdentity({ accountId: a.id, provider: 'mtls' });
-        expect(updateCount()).toBe(3);
+        expect(updateCount()).toBe(2);
     });
 
     it('does not apply a stale refresh to a replacement subject', async () => {

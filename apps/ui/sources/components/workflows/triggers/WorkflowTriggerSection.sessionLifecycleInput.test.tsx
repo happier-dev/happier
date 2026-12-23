@@ -11,9 +11,11 @@ import { projectWorkflowTriggerEvents } from './workflowTriggerDraft';
 
 afterEach(standardCleanup);
 
-// A session event's filter facts only decide whether it matches; a run never receives them, so the
-// trigger's details and a step's Input (fed by the trigger event projection) both say it passes no values.
-it('says a session trigger passes no values to its steps, as the step Input list does', async () => {
+// Lifecycle match facts are not a browsable Event payload. Declared Workflow inputs are separate.
+it.each([
+  { label: 'without declared inputs', inputs: [] },
+  { label: 'with a declared source Session input', inputs: [{ name: 'sourceSessionId', valueType: 'string' as const, required: true }] },
+])('keeps lifecycle match facts out of the Event payload picker $label', async ({ inputs }) => {
   let latestDraft: React.ComponentProps<
     typeof WorkflowTriggerSection
   >['draft'] = { adds: [], updates: {}, removes: [] };
@@ -31,7 +33,7 @@ it('says a session trigger passes no values to its steps, as the step Input list
         onRetry={() => {}}
         whereTarget={{ machineId: 'target-machine', directory: '/work' }}
         whereSummary={null}
-        inputs={[]}
+        inputs={inputs}
       />
     );
   }
@@ -58,7 +60,11 @@ it('says a session trigger passes no values to its steps, as the step Input list
       projectWorkflowTriggerEvents(null, latestDraft).triggerEvents,
     ).toEqual([]);
     const text = screen.getTextContent();
-    expect(text).toContain(t('workflows.run.stepIo.triggerNoPayload'));
+    const destination = screen.findHostByTestId(`${detail}-destination`);
+    expect(destination).not.toBeNull();
+    expect(destination!.findAll((node) =>
+      node.children.includes(t('workflows.run.stepIo.triggerNoPayload')),
+    ).length).toBeGreaterThan(0);
     expect(text).not.toContain('Changed Files');
     expect(text).not.toContain('Context Usage Percent');
   } finally {

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act } from 'react-test-renderer';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Modal } from '@/modal';
@@ -41,6 +42,29 @@ it.each(['schedule', 'session:turnEnds'])('opens the Settings of a newly added %
   expect(screen.findHostByTestId(`${detail}-step-io`)).not.toBeNull();
   expect(screen.findHostByTestId(`${detail}-destination`)).not.toBeNull();
   if (start === 'schedule') expect(screen.findHostByTestId('add-start-trigger-runs-on')).not.toBeNull();
+});
+
+it('shows the saved Query estimate while configuring a scheduled occurrence', async () => {
+  const savedQuery = { ownerAccountId: 'data-owner', rowId: 'paid-query', revision: 3 };
+  const definition: React.ComponentProps<typeof WorkflowTriggerSection>['definition'] = { defaults: {}, blocks: [{
+    kind: 'action', id: 'query', actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+    input: { operation: { kind: 'literal', value: 'statement.run' }, mode: { kind: 'literal', value: 'read' },
+      savedQuery: { kind: 'literal', value: savedQuery }, parameters: { kind: 'literal', value: [] } },
+  }] };
+  const draft: React.ComponentProps<typeof WorkflowTriggerSection>['draft'] = { adds: [], updates: {}, removes: [] };
+  function Editor() {
+    const [current, setDraft] = React.useState(draft);
+    return <WorkflowTriggerSection testIDPrefix="paid" set={null} presentation="sentence"
+      draft={current} onChangeDraft={setDraft} status="ready" onRetry={() => {}}
+      whereTarget={{ machineId: 'target-machine', directory: '/work' }} whereSummary={null} inputs={[]} definition={definition} />;
+  }
+  const screen = await renderScreen(<Editor />);
+  expect(screen.findByTestId('paid-trigger-query-estimate')).toBeNull();
+  const menu = () => screen.findAllByType(DropdownMenu)
+    .find(node => node.props.testID === 'paid-sentence-add-trigger-menu')!;
+  await act(async () => { menu().props.onOpenChange(true); });
+  await act(async () => { menu().props.onSelect('schedule'); });
+  expect(screen.findByTestId('paid-trigger-query-estimate')).not.toBeNull();
 });
 
 describe('a seeded Machine event whose trigger catalog has not resolved (WF-ACCEPT-1119 fix 5, 1119B fix 5)', () => {
@@ -114,7 +138,7 @@ it('keeps an unresolved event starter distinct from a scheduled workflow', async
     .toContain(`${t('workflows.triggers.card.when')}: Pull request checks failed`);
 });
 
-it('names an unresolved Folder starter as its chip does, never by its id (LAB-PARITY D8)', async () => {
+it('names an unresolved Folder starter after closing its setup (LAB-PARITY D8)', async () => {
   const incomplete = createWorkflowTriggerIncompleteSeed({ eventSeed: {
     eventRef: { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' },
     setupInput: {},
@@ -125,6 +149,7 @@ it('names an unresolved Folder starter as its chip does, never by its id (LAB-PA
       inputs={[]} incomplete={{ state: incomplete, onChange: vi.fn() }} />,
   );
   const clientId = incomplete.pending[0]!.clientId;
+  await screen.pressByTestIdAsync('automation-plugin-event-cancel');
   expect(screen.findAllByTestId(`folder-trigger:new:${clientId}-starts.trigger`).map(node => node.props.accessibilityLabel))
     .toContain(`${t('workflows.triggers.card.when')}: ${t('workflows.triggers.summary.folderFileArrivedName')}`);
 });
@@ -136,11 +161,11 @@ it('keeps a configured Event draft off until the person confirms turning it on',
     <WorkflowTriggerSection
       testIDPrefix="observed" set={null}
       draft={{ adds: [{ clientId: 'folder', trigger: {
-        kind: 'pluginEvent', enabled: false, eventRef: { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' },
+        kind: 'pluginEvent', enabled: false, eventRef: { pluginId: 'example.events', localId: 'document-added' },
         sourceInstanceId: 'folder', sourceContractVersion: 1, sourceConfig: { directoryPath: '/files/inbox' },
         displayLabel: '/files/inbox', filter: null, maximumObservationAgeMs: null,
         observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
-          machineId: 'event-machine', pluginId: 'happier.machine.services', materializationId: 'folder-watcher',
+          machineId: 'event-machine', pluginId: 'example.events', materializationId: 'document-watcher',
         } },
       } }], updates: {}, removes: [] }}
       onChangeDraft={onChangeDraft} status="ready" onRetry={vi.fn()} stepsUnsaved
@@ -164,10 +189,10 @@ it('keeps a configured Event draft off until the person confirms turning it on',
 });
 
 
-it('shows only this trigger’s declared input fields when its details open', async () => {
+it.each(['sentence', 'list'] as const)('opens the same trigger inspector with its declared Input from %s', async (entry) => {
   const screen = await renderScreen(
     <WorkflowTriggerSection
-      testIDPrefix="event" presentation="sentence" set={null}
+      testIDPrefix="event" presentation={entry === 'sentence' ? 'sentence' : undefined} set={null}
       draft={{ adds: [{ clientId: 'repository-update', trigger: {
         kind: 'pluginEvent', enabled: true, eventRef: { pluginId: 'test.forge', localId: 'updated' },
         sourceInstanceId: 'repository', sourceContractVersion: 1, sourceConfig: {},
@@ -184,8 +209,51 @@ it('shows only this trigger’s declared input fields when its details open', as
     />,
   );
   try {
-    await screen.pressByTestIdAsync('event-sentence-trigger:new:repository-update-detail');
+    if (entry === 'sentence') {
+      await screen.pressByTestIdAsync('event-sentence-trigger:new:repository-update-detail');
+    } else {
+      const row = 'event-trigger:new:repository-update';
+      expect(screen.findByTestId(`${row}-starts.trigger`)).not.toBeNull();
+      expect(screen.findHostByTestId(`${row}-more`)).not.toBeNull();
+      const menu = screen.findAllByType(DropdownMenu)
+        .find(node => node.props.items.some(item => item.testID === `${row}-more-open`));
+      expect(menu).toBeDefined();
+      await act(async () => { menu!.props.onOpenChange(true); });
+      await act(async () => { menu!.props.onSelect('open'); });
+      expect(screen.findHostByTestId(`${row}-inspector-step-io`)).not.toBeNull();
+    }
     expect(screen.getTextContent()).toContain('Declared branch');
     expect(screen.getTextContent()).not.toContain('Undeclared scalar');
   } finally { await screen.unmount(); }
+});
+
+it.each(['sentence', 'card'] as const)('shows unsaved Folder activation beside an enabled draft switch in %s', async (presentation) => {
+  function Editor() {
+    const [draft, setDraft] = React.useState<React.ComponentProps<typeof WorkflowTriggerSection>['draft']>({
+      adds: [{ clientId: 'inbox', trigger: {
+        kind: 'pluginEvent', enabled: true,
+        eventRef: { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' },
+        sourceInstanceId: 'inbox', sourceContractVersion: 1, sourceConfig: { directoryPath: '/files/inbox' },
+        displayLabel: '/files/inbox', filter: null, maximumObservationAgeMs: null,
+        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+          machineId: 'event-machine', pluginId: 'happier.machine.services', materializationId: 'folder-watcher',
+        } },
+      } }], updates: {}, removes: [],
+    });
+    return <WorkflowTriggerSection testIDPrefix="staged" set={null}
+      presentation={presentation === 'sentence' ? presentation : undefined}
+      draft={draft} onChangeDraft={setDraft} status="ready" onRetry={() => {}}
+      whereTarget={null} whereSummary={null} inputs={[]} />;
+  }
+  const screen = await renderScreen(<Editor />);
+  if (presentation === 'sentence') {
+    await screen.pressByTestIdAsync('staged-sentence-trigger:new:inbox-detail');
+  }
+  const row = 'staged-trigger:new:inbox';
+  const toggle = () => screen.findAll(node => node.props.testID === `${row}-toggle`
+    && typeof node.props.onValueChange === 'function')[0]!;
+  expect(toggle().props.value).toBe(true);
+  expect(toggle().parent?.findAll(node => node.props.testID === `${row}-unsaved`
+    && node.props.children === t('workflows.page.saveStatus.unsaved')).length ?? 0).toBeGreaterThan(0);
+  await screen.unmount();
 });

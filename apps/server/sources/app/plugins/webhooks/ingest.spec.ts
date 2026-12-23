@@ -413,13 +413,13 @@ describe("plugin webhook durable ingress owner", () => {
         prepared.verifier.update(BODY.subarray(7));
         expect(deps.parseInstallationId).not.toHaveBeenCalled();
 
-        const verification = prepared.verifier.verify(BODY);
+        const verification = await prepared.verifier.verify(BODY);
         expect(verification).toMatchObject({
             providerDeliveryId: "delivery-guid-1",
             credentialVersionId: "credential-1",
             route: { routeId: "route-1" },
         });
-        if (!verification || 'challenge' in verification) throw new Error("expected verified delivery signature");
+        if (!verification || 'kind' in verification) throw new Error("expected verified delivery signature");
 
         await expect(admitVerifiedPluginWebhookV1({
             verification,

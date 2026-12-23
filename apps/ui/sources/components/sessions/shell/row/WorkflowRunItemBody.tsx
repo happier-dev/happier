@@ -6,12 +6,11 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { useWorkRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
-import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
-import { areSessionBotFaceFactsEqual, readSessionBotFaceFacts, type SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { isTerminalWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { normalizeResultPreview } from '@/components/workflows/presentation/resultPreview';
 import { resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { WorkflowRunRowMark } from '@/components/workflows/presentation/WorkflowRunRowMark';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { describeWorkflowRunDestinationProgress, describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
@@ -23,12 +22,12 @@ import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRowMarkModel';
 import { CollectionRequestPeek } from '@/components/ui/lists/collection/CollectionRequestPeek';
 import type { CollectionRequestRef } from '@/components/ui/lists/collection/collectionRequestRef';
-import { getStorage, selectSessionDisplayNameSource, useStorage, useWorkflowRun, useUser } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useWorkflowRun, useUser } from '@/sync/domains/state/storage';
 import { resolveEditedByLabel } from '@/components/workflows/run/workflowEditedBy';
 import { readQuietWorkflowRunRowSubtitle } from '@/components/workflows/run/workflowRunDetailPresentation';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createWorkflowRunListRowRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -41,7 +40,6 @@ import { Item } from '@/components/ui/lists/Item';
 import { useBareSectionRowEdge, useListPresentation } from '@/components/ui/lists/listPresentation';
 import { useSectionRowBleedStyle } from '@/components/ui/lists/bareRowBleed';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
-import { WORKER_KIND_GLYPHS } from '@/components/sessions/work/workerKindGlyphs';
 import { normalizeSessionListActiveColorMode, resolveSessionRowTitleColorRole, sessionRowTitleInk, type SessionListActiveColorModeV1 } from './sessionRowTitleColorRole';
 
 import { resolveCollectionRowDensity, type SessionListRowDensity } from '../resolveSessionListDensityViewState';
@@ -181,18 +179,6 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
     // A hidden surface retains its body, never another Account's body.
     const row = inScope && retained.current.scopeKey === scopeKey ? retained.current.row : null;
     const summary = row?.summary;
-    const originSessionId = summary?.origin.originSessionId ?? '';
-    const faceKey = `${scopeKey ?? ''}\u0000${originSessionId}`;
-    const retainedFace = React.useRef<Readonly<{ key: string; face: SessionBotFaceFacts | null }> | null>(null);
-    // The existing origin relation identifies the Bot; a missing or ordinary Session keeps the workflow glyph.
-    // Hidden rows keep their last face without observing Session updates, just as they keep their Run body.
-    const botFace = useStorage(state => {
-        if (!dataActive && retainedFace.current?.key === faceKey) return retainedFace.current.face;
-        const source = originSessionId && scope && areServerAccountScopesEqual(state.profileScope, scope)
-            ? selectSessionDisplayNameSource(state, originSessionId, props.serverId) : null;
-        return source ? readSessionBotFaceFacts(source, props.serverId) : null;
-    }, { sessions: dataActive && originSessionId ? [originSessionId] : [], profileScope: true }, areSessionBotFaceFactsEqual);
-    retainedFace.current = { key: faceKey, face: botFace };
     const runRoute = row ? createWorkflowRunListRowRoute(row, props.serverId) : createWorkflowRunRoute(props.runId, props.serverId);
     const cachedSourceProfile = useUser(props.sourceProfile === undefined && summary?.sourceSavedBy?.kind === 'person' ? summary.sourceSavedBy.accountId : '');
     const editedBy = resolveEditedByLabel({ savedBy: summary?.sourceSavedBy, viewerAccountId: scope?.accountId,
@@ -222,9 +208,8 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
     // The Run's glyph takes the row's own mark size (a Session row's agent mark), so in a folder both kinds of row share
     // one icon slot and edge (owner, 2026-12-01); a larger density's avatar-sized mark does not grow a line glyph past md.
     const runMarkPx = Math.min(resolveHappierCollectionRowIdentityMetrics(rowDensity, readablePhone).markSize, ICON_SIZE.md);
-    const identity = botFace
-        ? <SessionBotFace facts={botFace} size={runMarkPx} motion={false} visible={dataActive} />
-        : <Icon name={WORKER_KIND_GLYPHS.workflow_run} size={runMarkPx} color={theme.colors.text.secondary} />;
+    const identity = <WorkflowRunRowMark serverId={props.serverId} scope={scope}
+        originSessionId={summary.origin.originSessionId} dataActive={dataActive} size={runMarkPx} />;
     // A Run is always named: its own title, else the trigger or workflow it belongs to. Why the title
     // could not be read is a quiet part of the line beneath, never the name.
     const displayName = resolveWorkflowRunDisplayName(row.metadata);

@@ -6,6 +6,7 @@ import { resolveMachineRpcGovernance } from '../../machines/peer/mediation/rpc/g
 import { resolveMachineRpcRoutePolicy } from '../../machines/peer/mediation/rpc/routePolicyV1.js';
 import { RPC_METHODS } from '../../rpc/index.js';
 import {
+  ManagedSessionHookResultV1Schema,
   PLUGIN_SESSION_HOOK_MANAGEMENT_FEATURE_ID,
   PLUGIN_SESSION_HOOK_INSTALL_PREVIEW_MAX_CHANGES,
   PLUGIN_SESSION_HOOK_INSTALL_PREVIEW_MAX_SERIALIZED_BYTES,
@@ -64,6 +65,23 @@ function installPreview(input: Readonly<{
 }
 
 describe('plugin-generic session-hook management contracts', () => {
+  it('retains the hook state and reason through the Session Action result schema', () => {
+    const row = {
+      id: 'legacy-hook', name: 'review', event: 'Stop', source: 'hooks.json',
+      scope: 'user', enabled: true, policyReadOnly: false, restartRequired: true,
+    } as const;
+    const result = {
+      ok: true, operation: 'list', sessionId: 'live',
+      hooks: [
+        row,
+        { ...row, id: 'unreadable-file', enabled: null, policyReadOnly: true, readOnlyReason: 'unreadable' },
+        { ...row, id: 'settings', enabled: false, policyReadOnly: true, kind: 'all_hooks_setting', readOnlyReason: 'edit_in_file' },
+        { ...row, id: 'legacy-file', enabled: false, policyReadOnly: true, readOnlyReason: 'legacy_file' },
+      ],
+    };
+    expect(ManagedSessionHookResultV1Schema.parse(result)).toEqual(result);
+  });
+
   it('reads one bounded machine inventory with an optional exact Agent filter and pagination', () => {
     const unpaginatedInput = {
       machineId: 'machine-1',

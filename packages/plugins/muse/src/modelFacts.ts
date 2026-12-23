@@ -12,9 +12,10 @@ export function resolveMuseModelCapabilities(
     toolRoundTrips: 'unknown',
     reasoningControls: modelOptions?.some(option => option.id === 'reasoning_effort'
       && option.type === 'select' && (option.options?.length ?? 0) > 0) ? 'supported' : 'unknown',
-    // Meta's JSON-schema contract, verified via CLIProxyAPI v8.0.61 with
-    // this exact contributor model (2026-11-16). Unknown models stay unknown.
-    ...(modelId === 'muse-spark-1.3-contributor' ? { structuredOutput: 'supported' } : {}),
+    // Meta documents JSON-schema output for Muse Wonder. The exact Spark
+    // contributor model was verified through CLIProxyAPI v8.0.61.
+    ...(modelId === 'muse-wonder-1.0' || modelId === 'muse-spark-1.3-contributor'
+      ? { structuredOutput: 'supported' } : {}),
   };
 }
 

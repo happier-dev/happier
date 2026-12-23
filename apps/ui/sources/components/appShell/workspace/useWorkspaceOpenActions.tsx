@@ -26,6 +26,8 @@ export const WORKSPACE_OPEN_IN_WINDOW_ID = 'workspace.open.window';
 export type WorkspaceOpenMode = 'newTab' | 'splitRight' | 'splitDown';
 export type WorkspaceOpenActionsOptions = Readonly<{
     sourceTabId?: string;
+    /** Open the row's location. An optional qualified route seeds Back in Desktop. */
+    addressedDestination?: Readonly<{ backHref?: string }>;
     /** A pane or a surface outside the workspace keeps its actual qualified address. */
     windowTarget?: DesktopWindowTarget;
     presentationAction?: Readonly<{
@@ -170,6 +172,9 @@ export function useWorkspaceOpenActions(href: string | null, onOpened?: () => vo
         : windows?.kind === 'available'
             && Boolean(options?.windowTarget || target?.kind === 'session' || (facts?.active && options?.sourceTabId) || (active && target)));
     const presentationAction = !phone && (target?.kind === 'session' || options?.windowTarget?.kind === 'session') ? options?.presentationAction : undefined;
+    const sourceTabId = options?.sourceTabId;
+    const addressedDestination = options?.addressedDestination !== undefined && sourceTabId === undefined;
+    const backHref = options?.addressedDestination?.backHref;
     const factsRef = React.useRef(facts);
     factsRef.current = facts;
     const open = React.useCallback((mode: WorkspaceOpenMode) => (href ? openInWorkspace(factsRef.current?.read() ?? null, href, mode, undefined, onOpened) : false), [href, onOpened]);
@@ -200,7 +205,7 @@ export function useWorkspaceOpenActions(href: string | null, onOpened?: () => vo
             case WORKSPACE_OPEN_IN_WINDOW_ID: {
                 const workspace = factsRef.current?.read();
                 if (!canOpenWindow) return false;
-                const tabId = options?.sourceTabId ?? (href ? workspace?.findOpenHref?.(href)?.tabId : undefined);
+                const tabId = sourceTabId ?? (!addressedDestination && href ? workspace?.findOpenHref?.(href)?.tabId : undefined);
                 const scope = workspace?.desktopPresentation;
                 if (browserWindow) {
                     const pane = options?.windowTarget;
@@ -224,9 +229,10 @@ export function useWorkspaceOpenActions(href: string | null, onOpened?: () => vo
                     ? { kind: 'workspaceTab' as const, serverId: scope.serverId, accountId: scope.accountId,
                         ...(scope.layoutId ? { layoutId: scope.layoutId } : {}), tabId }
                     : scope && href ? { kind: 'destination' as const, serverId: scope.serverId, accountId: scope.accountId,
-                        ...(scope.layoutId ? { layoutId: scope.layoutId } : {}), href } : null);
+                        ...(scope.layoutId ? { layoutId: scope.layoutId } : {}), href,
+                        ...(addressedDestination && backHref !== undefined ? { backHref } : {}) } : null);
                 const sessionTarget = options?.windowTarget?.kind === 'session' ? options.windowTarget
-                    : !options?.windowTarget && target?.kind === 'session' ? {
+                    : !options?.windowTarget && !addressedDestination && target?.kind === 'session' ? {
                         sessionId: target.params.id, serverId: target.params.serverId,
                     } : null;
                 const request = sessionTarget ? { actionId: 'session.open' as const, input: {
@@ -247,6 +253,6 @@ export function useWorkspaceOpenActions(href: string | null, onOpened?: () => vo
             }
             default: return false;
         }
-    }, [browserWindow, canOpenWindow, href, open, options?.sourceTabId, options?.windowTarget, paneSubscription, presentationAction, router, target]);
+    }, [addressedDestination, backHref, browserWindow, canOpenWindow, href, open, options?.windowTarget, paneSubscription, presentationAction, router, sourceTabId, target]);
     return React.useMemo(() => ({ items: allItems, presentationItems, select, open }), [allItems, open, presentationItems, select]);
 }

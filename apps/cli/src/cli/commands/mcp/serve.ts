@@ -68,30 +68,29 @@ export async function runMcpServeCommand(
     });
   }
   if (credentials.credentialProvenance === 'api_token') {
-    // A PAT has no Account E2EE material and does not advertise daemon plugin
-    // tools. Skip blocking E2EE settings bootstrap, local machine registration,
-    // daemon plugin catalog reads, and duplicate /v1/features observations.
+    // Standalone PAT tools use public Home feature bits. The authenticated
+    // projection can refuse an Action-scoped PAT before its permitted tool runs.
     const [serverFeaturesSnapshot, createExternalMcpServer] = await Promise.all([
       observedPublicFeaturesSnapshot
         ? Promise.resolve(observedPublicFeaturesSnapshot)
         : deps.fetchServerFeaturesSnapshot
           ? deps.fetchServerFeaturesSnapshot({
               serverUrl: resolveServerHttpBaseUrl(),
-              token: credentials.token,
+              projection: 'public',
             })
           : Promise.resolve(undefined),
       deps.createExternalMcpServer
         ? Promise.resolve(deps.createExternalMcpServer)
         : import('@/mcp/createExternalPatMcpServer').then((m) => m.createExternalPatMcpServer),
     ]);
-    const { mcp } = createExternalMcpServer({
+    const createServer = () => createExternalMcpServer({
       credentials,
       defaultSessionId,
       pluginToolCatalog: Object.freeze([]),
       ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
-    });
+    }).mcp;
 
-    await deps.connectMcpStdio(mcp);
+    await deps.connectMcpStdio(createServer);
     return;
   }
   const [
@@ -134,7 +133,7 @@ export async function runMcpServeCommand(
       ? Promise.resolve(deps.createExternalMcpServer)
       : import('@/mcp/createExternalMcpServer').then((m) => m.createExternalMcpServer),
   ]);
-  const { mcp } = createExternalMcpServer({
+  const createServer = () => createExternalMcpServer({
     credentials,
     defaultSessionId,
     machineId,
@@ -143,7 +142,7 @@ export async function runMcpServeCommand(
       : Object.freeze([]),
     ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
     ...(serverSelection ? { daemonControlTarget } : {}),
-  });
+  }).mcp;
 
-  await deps.connectMcpStdio(mcp);
+  await deps.connectMcpStdio(createServer);
 }

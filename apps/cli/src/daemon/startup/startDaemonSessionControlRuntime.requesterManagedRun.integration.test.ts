@@ -650,7 +650,15 @@ it.each(['account', 'guest'])('answers each Role overrides demand with the bound
     }));
     const current = () => ({ ok: true, result: { kind: 'admitted_facts', facts: {
       kind: 'role_overrides', accountId: requesterAccountId,
-      overrides: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer', instructionsOverride: role.instructions } } },
+      overrides: {
+        status: 'ready',
+        overrides: {
+          reviewer: {
+            roleId: 'reviewer',
+            instructionsOverride: [{ id: 'inline', kind: 'inline', scope: 'session', text: role.instructions }],
+          },
+        },
+      },
     } } });
     expect(await readOverrides()).toEqual(current());
     // The person edits the Role while the Session stays tracked; the next Run must use it.

@@ -3,7 +3,7 @@ import { getActionSpec } from './actionSpecs.js';
 import type { ActionId } from './actionIds.js';
 import { describeApprovalRequestFields, resolveApprovalRequestApproveAdmission } from './actionApprovalPresentation.js';
 import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
-import { decideApprovalRequestTransition, settleApprovalRequestActionArgs } from '../approvals/approvalRequestTransition.js';
+import { decideApprovalRequestTransition, settleApprovalRequestActionArgs, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
 import { skillFileFromBytesV1 } from '../prompts/library/skills/skillZipV1.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import type { ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
@@ -83,9 +83,8 @@ describe('non-MCP dangerous capability approvals', () => {
     expect(request.actionArgs).toEqual(getActionSpec('agents.acp.backends.upsert').inputSchema.parse(raw));
     const executing = ApprovalRequestV2Schema.parse({ ...request, status: 'executing',
       updatedAtMs: request.updatedAtMs + 1, decision: { kind: 'approve', decidedAtMs: request.updatedAtMs + 1 } });
-    const history = ApprovalRequestV2Schema.parse({ ...executing, status: 'executed',
-      updatedAtMs: executing.updatedAtMs + 1, actionArgs: settleApprovalRequestActionArgs(executing),
-      execution: { executedAtMs: executing.updatedAtMs + 1, ok: true } });
+    const history = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(executing), status: 'executed',
+      updatedAtMs: executing.updatedAtMs + 1, execution: { executedAtMs: executing.updatedAtMs + 1, ok: true } });
     expect(decideApprovalRequestTransition(executing, history)).toEqual({ ok: true, changed: true });
     for (const sentinel of ['literal-secret-sentinel', 'nested-secret-sentinel', 'sensitive-template-sentinel',
       'auth-secret-sentinel', 'archive-secret-sentinel']) {
@@ -157,10 +156,12 @@ describe('non-MCP dangerous capability approvals', () => {
     expect(admission.presentation.rows.some(row => row.path === path), path).toBe(true);
     const executing = ApprovalRequestV2Schema.parse({ ...request, status: 'executing', updatedAtMs: 2,
       decision: { kind: 'approve', decidedAtMs: 2 } });
-    const settled = ApprovalRequestV2Schema.parse({ ...executing, status: 'executed', updatedAtMs: 3,
-      actionArgs: settleApprovalRequestActionArgs(executing), execution: { executedAtMs: 3, ok: true } });
+    const settled = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(executing), status: 'executed', updatedAtMs: 3,
+      execution: { executedAtMs: 3, ok: true } });
     expect(decideApprovalRequestTransition(executing, settled)).toEqual({ ok: true, changed: true });
-    expect(describeApprovalRequestFields(settled)).toEqual(admission.presentation);
+    // The prepared plugin review leaves only its digest; the requested source and Machine stay readable.
+    expect(describeApprovalRequestFields(settled)).toEqual(actionId !== 'plugins.install' ? admission.presentation
+      : { ...admission.presentation, rows: admission.presentation.rows.filter(row => row.path !== 'preview.pluginInstall.pendingReview') });
     expect(JSON.stringify(settled.actionArgs)).not.toContain('contentBase64');
     if (['skills.create', 'skills.update'].includes(actionId)
       || actionId === 'skills.install' && JSON.stringify(raw).includes('upload')) {

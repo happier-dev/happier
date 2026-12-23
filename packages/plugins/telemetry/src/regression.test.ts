@@ -2,6 +2,7 @@ import { Session } from 'node:inspector/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { databaseActionLocalIdV1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { DATABASE_CAPTURE_PLUGIN } from './manifest.js';
 import { localCaptureBackground } from './background.js';
 import { captureMigrations } from './store/capture.js';
@@ -13,6 +14,7 @@ import type { TelemetryKeyFlowMeasureV1 } from '@happier-dev/database-protocol';
 import { SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
 import { TELEMETRY_REGRESSION_WORKFLOW_V1 } from './regressionWorkflow.js';
 
+const collectorCompare = databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1);
 const oldLabel = { kind: 'repository', sha: 'a'.repeat(40) } as const;
 const liveLabel = { kind: 'repository', sha: 'b'.repeat(40) } as const;
 
@@ -152,7 +154,7 @@ describe('retained regression Actions', () => {
             admissions++;
             if (address.environmentId !== 'env') throw new PluginError({ code: 'source_access_denied' });
             return { environment: { serverId: 'home', environmentId: 'env', revision: 1 }, collectorMachineId: 'collector',
-                capabilities: { queries: true, traces: true, metrics: false, appLlmCost } };
+                capabilities: { queries: true, traces: true, metrics: false, appLlmCost }, servingDeploymentId: 'live' };
         } } as unknown as PluginServices['deploymentDatabases'];
         const lease = await localCaptureBackground.acquireRuntime({ signal: new AbortController().signal, services: { storage } });
         const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
@@ -168,8 +170,8 @@ describe('retained regression Actions', () => {
                 { id: 'cost-after', worktree: 'environment:env', kind: 'span', source: 'otlp', at: 2500, serviceName: 'checkout',
                     serviceVersion: 'live', genAi: { ...genAi, tokens: doubled, tokenCategories: doubled } },
             ]);
-            const compare = (environmentId = 'env') => host.invokeAction('capture/regressions/compare', { serverId: 'home', environmentId,
-                serviceName: 'checkout', windowMs: 1000, measure: { kind: 'spend', costMode: 'api_equivalent' } });
+            const compare = (environmentId = 'env') => host.invokeAction(collectorCompare, { serverId: 'home', environmentId,
+                serviceName: 'checkout', windowMs: 1000, measure: { kind: 'spend', costMode: 'api_equivalent' } }, { surface: 'plugin' });
             await expect(compare('')).rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
             expect(admissions).toBe(0);
             const comparison = compare();
@@ -219,6 +221,7 @@ describe('retained regression Actions', () => {
         const calls: string[] = [];
         const historyPages: (string | undefined)[] = [];
         let liveFinish = 2000;
+        let servingDeploymentId: string | null | undefined = 'live';
         let repeatFinish: number | null = null;
         let repeatHasLabel = true;
         let fixedFinish: number | null = null;
@@ -249,6 +252,7 @@ describe('retained regression Actions', () => {
         } } as unknown as PluginServices['actions'];
         const deploymentDatabases = { admitTelemetryRead: async () => ({
             environment: { serverId: 'home', environmentId: 'env', revision: 1 }, collectorMachineId: 'collector',
+            ...(servingDeploymentId === undefined ? {} : { servingDeploymentId }),
             capabilities: { queries: true, traces: true, metrics: metricsEnabled },
         }) } as unknown as PluginServices['deploymentDatabases'];
         const lease = await localCaptureBackground.acquireRuntime({ signal: new AbortController().signal, services: { storage } });
@@ -270,7 +274,7 @@ describe('retained regression Actions', () => {
             ]);
             fixture.statements.length = 0;
             const compare = (measure: TelemetryKeyFlowMeasureV1 = { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'p95' }) =>
-                host.invokeAction('capture/regressions/compare', { serverId: 'home', environmentId: 'env', serviceName: 'checkout', windowMs, measure });
+                host.invokeAction(collectorCompare, { serverId: 'home', environmentId: 'env', serviceName: 'checkout', windowMs, measure }, { surface: 'plugin' });
             expect(await compare()).toMatchObject({ status: 'comparable', liveDeploymentId: 'live', previousDeploymentId: 'old',
                 before: { measurements: { window: { since: 1000, until: 2000 }, value: expect.closeTo(9.5) } },
                 after: { measurements: { window: { since: 2000, until: 3000 }, value: expect.closeTo(95.5) } },
@@ -278,7 +282,35 @@ describe('retained regression Actions', () => {
             expect(historyPages.splice(0)).toEqual([undefined, '1']);
             expect(calls.splice(0)).toEqual(['deployments.receipts.list', 'deployments.receipts.list',
                 'deployments.receipts.get', 'deployments.receipts.get']);
+            expect(fixture.statements.every(sql => !/^\s*(INSERT|UPDATE|DELETE)/i.test(sql))).toBe(true);
+            await lease.runtime.store.write([
+                { worktree: 'environment:env', kind: 'metric', metric: {
+                    ...histogram(1000, 2000, 'old', ['1', '0', '0']), serviceName: 'billing',
+                } },
+                { worktree: 'environment:env', kind: 'metric', metric: {
+                    ...histogram(2000, 3000, 'live', ['1', '0', '0']), serviceName: 'billing',
+                    dimensions: { 'http.request.method': 'POST', 'http.route': '/checkout', 'http.response.status_code': 500 },
+                } },
+            ]);
+            expect.soft(await host.invokeAction(collectorCompare, {
+                serverId: 'home', environmentId: 'env', serviceName: 'billing', windowMs,
+                measure: { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'errorRate' },
+            }, { surface: 'plugin' })).toMatchObject({ status: 'comparable', change: 1, changePercent: null, changePercentUnavailableReason: 'zero_baseline',
+                before: { measurements: { value: 0 } }, after: { measurements: { value: 1 } } });
+            historyPages.length = 0;
+            calls.length = 0;
+            fixture.statements.length = 0;
             repeatFinish = 2700;
+            expect.soft(await compare()).toMatchObject({ status: 'comparable', liveDeploymentId: 'live', previousDeploymentId: 'old' });
+            expect(historyPages.splice(0)).toEqual([undefined, '1']);
+            servingDeploymentId = null;
+            calls.length = 0;
+            expect.soft(await compare()).toMatchObject({ status: 'inconclusive', reasons: ['previous_deployment_required'] });
+            expect.soft(calls).toEqual([]);
+            servingDeploymentId = undefined;
+            expect.soft(await compare()).toMatchObject({ status: 'inconclusive', reasons: ['deployment_source_unavailable'] });
+            expect.soft(calls).toEqual([]);
+            servingDeploymentId = 'repeat';
             expect(await compare()).toMatchObject({ status: 'comparable', liveDeploymentId: 'repeat', previousDeploymentId: 'old',
                 before: { measurements: { window: { since: 1000, until: 2000 }, value: expect.closeTo(9.5) } },
                 after: { measurements: { window: { since: 2000, until: 3000 }, value: expect.closeTo(95.5) } } });
@@ -286,6 +318,7 @@ describe('retained regression Actions', () => {
             repeatHasLabel = false;
             expect(await compare()).toMatchObject({ status: 'inconclusive', reasons: ['deployment_source_unavailable'] });
             repeatFinish = null;
+            servingDeploymentId = 'live';
             expect(fixture.statements.every(sql => !/^\s*(INSERT|UPDATE|DELETE)/i.test(sql))).toBe(true);
             windowMs = 1200; vi.setSystemTime(3200);
             expect(await compare()).toMatchObject({ status: 'comparable', changePercent: expect.closeTo(905.2631579),
@@ -340,6 +373,7 @@ describe('retained regression Actions', () => {
             expect(expired).not.toHaveProperty('change');
 
             fixedFinish = 4000;
+            servingDeploymentId = 'fixed';
             vi.setSystemTime(5000);
             await lease.runtime.store.write([
                 { worktree: 'environment:env', kind: 'metric',
@@ -349,6 +383,7 @@ describe('retained regression Actions', () => {
                 before: { measurements: { window: { since: 3000, until: 4000 }, value: expect.closeTo(9.5) } },
                 after: { measurements: { window: { since: 4000, until: 5000 }, value: expect.closeTo(95.5) } } });
             fixedFinish = null;
+            servingDeploymentId = 'live';
             vi.setSystemTime(3000);
             // A deploy between arming and firing changes the windows at firing.
             liveFinish = 3000;

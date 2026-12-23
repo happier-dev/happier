@@ -364,7 +364,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
         const shared = await post('/v1/teams/credential-resources/source-resources/list', owner.id,
             { source: { v: 1, kind: 'connected_account', target: { kind: 'account', account } } });
         expect(shared.statusCode, shared.body).toBe(200);
-        expect(shared.json()).toMatchObject({ resources: [{ id: resourceId, directExportFailure }] });
+        expect(shared.json()).toMatchObject({ resources: [{ id: resourceId, directExportFailure,
+            team: { id: team.id, name: 'Access-only source' } }] });
         const widened = await post('/v1/teams/credential-resources/update', owner.id, { resourceId,
             expectedRevision: resource.json().revision, deliveryPolicy: draft.deliveryPolicy });
         expect(widened.statusCode, widened.body).toBe(400);
@@ -534,6 +535,31 @@ describe("Team credential resource routes (SQLite integration)", () => {
                 providerModels: [], deliveryUnavailableReason: 'provider_credential_transport_unavailable',
                 recoveryAction: 'choose_another_resource' }]);
             expect(forward).not.toHaveBeenCalled();
+        } finally {
+            app.forwardRpcForUser = priorForward;
+        }
+    });
+
+    it('qualifies the selected native Machine once per discovery request across applications', async () => {
+        const f = await createNativeSessionTeamCredentialFixture();
+        const applications = [f.application, { ...f.application, endpointTemplateId: 'other-responses' }];
+        const priorForward = app.forwardRpcForUser;
+        const forward = vi.fn<typeof priorForward>(async () => ({ ok: false, error: 'offline' }));
+        app.forwardRpcForUser = forward;
+        try {
+            for (let request = 1; request <= 2; request += 1) {
+                const response = await post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, f.creator.id, {
+                    teamIds: [f.team.id], resourceIds: [f.credential.id], executionMachineId: f.guest.id, applications,
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                const page = TeamCredentialResourceDiscoveryPageV1Schema.parse(response.json());
+                const unaffectedRefusal = { resources: [{ id: f.credential.id, providerModels: [],
+                    deliveryUnavailableReason: 'provider_catalog_unavailable', recoveryAction: 'retry' }] };
+                expect(page.applicationPages).toMatchObject([unaffectedRefusal, unaffectedRefusal]);
+                expect(forward.mock.calls.map(([rpc]) => rpc.method)).toEqual(
+                    Array.from({ length: request }, () => `${f.controller.id}:machines.provisioners.check`),
+                );
+            }
         } finally {
             app.forwardRpcForUser = priorForward;
         }
@@ -2632,7 +2658,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
             cursor: providerFirst.json().nextCursor, limit: 1,
         });
         expect(wrongScope.statusCode, wrongScope.body).toBe(400);
-        expect(accountResources).toMatchObject([{ id: "route-source-admin-account" }]);
+        // The Team the owner left is withheld, its id included (see the forbidden list below).
+        expect(accountResources).toMatchObject([{ id: "route-source-admin-account", team: null }]);
         expect(pool.json().resources.map((row: { id: string }) => row.id)).toEqual(["route-source-admin-pool"]);
         expect([...providerFirst.json().resources, ...provider.json().resources]).toMatchObject([{
             id: "route-source-admin-provider",

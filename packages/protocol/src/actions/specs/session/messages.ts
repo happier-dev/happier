@@ -258,7 +258,7 @@ function createSessionMessageActionSpecs(): readonly [
         ...(context.serverId ? { serverId: context.serverId } : {}) } : null;
     },
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
-    title: 'Send a message to a session',
+    title: 'Send a message to a Session',
     sideEffectClass: 'external',
     description: 'Send or ask a Session. Voice can omit sessionId for a follow-up and use settings Actions for preferences. reply: none sends, wait observes the answer or outcome, return delivers the answer later to the admitted source Session. Check status and outcome after acceptance. Timeouts stop waiting. Selectors grant no access.',
     safety: 'safe',
@@ -321,7 +321,7 @@ function createSessionMessageActionSpecs(): readonly [
     bindings: { mcpToolName: 'session_message_reply', voiceClientToolName: 'session_message_reply', rpcMethod: 'session.message.reply' },
     examples: { voice: { argsExample: '{"sessionId":"{{sessionId}}","requestLocalId":"original-input-id","reply":{"kind":"pass"}}' } },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    inputHints: { title: 'Reply to a Session request', fields: [
+    inputHints: { description: 'Answer a request from the selected Session.', title: 'Reply to a Session request', fields: [
       { path: 'sessionId', title: 'Receiving Session', widget: 'text', required: true },
       { path: 'requestLocalId', title: 'Original input id', widget: 'text', required: true },
       { path: 'reply', title: 'Answer or pass', widget: 'json', required: true },
@@ -349,7 +349,7 @@ function createSessionMessageActionSpecs(): readonly [
     sideEffectClass: 'external', safety: 'safe', placements: [],
     bindings: { mcpToolName: 'discussion_pass', voiceClientToolName: 'discussion_pass' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [{ path: 'discussionId', title: 'Discussion id', widget: 'text', required: true }] },
+    inputHints: { description: 'Pass on the current question in the Discussion.', fields: [{ path: 'discussionId', title: 'Discussion id', widget: 'text', required: true }] },
     inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.pass'],
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.pass'],
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'pass'], positionals: ['discussionId'], visibility: 'canonical' }] },
@@ -374,7 +374,7 @@ function createSessionMessageActionSpecs(): readonly [
         outputSchema: AutonomousExchangeStatusV1Schema } } satisfies ActionSpecSurfaceBindings,
     cli: { commands: [{ path: ['session', 'exchange', 'control'], positionals: ['sessionId', 'originInputLocalId', 'decision'], visibility: 'canonical' }],
       wholeInputSchema: SessionExchangeControlPublicInputSchema },
-    inputHints: { fields: [
+    inputHints: { description: 'Continue, continue ten more turns, or stop work rooted in one original input.', fields: [
       { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
       { path: 'originInputLocalId', title: 'Original input id', widget: 'text', required: true },
       { path: 'decision', title: 'Control', widget: 'select', required: true,

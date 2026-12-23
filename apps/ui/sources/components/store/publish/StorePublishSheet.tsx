@@ -6,6 +6,7 @@ import {
   HappierField,
   HappierMetadata,
   HappierRadioChoiceList,
+  HappierStoreListingCard,
   HappierTextField,
 } from '@happier-dev/plugin-ui/presentation';
 
@@ -13,8 +14,11 @@ import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/Cor
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { PortableCrewContents } from '@/components/settings/crews/PortableCrewContents';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
+import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
@@ -37,9 +41,13 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { StoreItemMark } from '../catalog/StoreItemMark';
+import { StorePublishedListingActions, usePublishedListingTarget } from '../community/StorePublishedListingActions';
 import { StorePayloadPreview } from '../catalog/StorePayloadPreviewView';
 import { isStoreArtifactPayload, isStoreExactDocumentPayload } from '../catalog/storePayloadPreview';
 import { storeKindWord } from '../catalog/storeKindCopy';
+import { StoreFrozenDesignGalleryCapture, type StoreFrozenDesignGalleryCaptureProps, type StoreFrozenDesignGalleryFailure } from './StoreFrozenDesignGalleryCapture';
+import { StoreListingGalleryField } from './StoreListingGalleryField';
+import { appendStoreGalleryUploads, EMPTY_STORE_LISTING_GALLERY, storeGalleryImageUri, storeGalleryMetadata, type StoreListingGallery } from './storeListingGallery';
 import {
   buildStorePublishInput,
   deriveStoreListingSlug,
@@ -50,6 +58,7 @@ import {
   type StorePublishDraft,
   type StorePublishLicence,
 } from './storePublication';
+import { StorePublishCrewNeeds } from './StorePublishCrewNeeds';
 
 export type StorePublishSheetProps = CustomModalInjectedProps &
   Readonly<{
@@ -74,6 +83,32 @@ type PublisherPreview = Readonly<{
   slug: string | undefined;
   result: Awaited<ReturnType<typeof readCommunityIndexPublisherPreview>>;
 }>;
+
+type PublicationCard = Readonly<{
+  title: string;
+  byline: string;
+  summary: string;
+  kind: StorePublication['registryKind'];
+  coverUri?: string;
+  newListing: boolean;
+}>;
+
+/** The preview is the card as the Store shows it; it opens nothing. */
+function PublicationCardPreview({ card }: Readonly<{ card: PublicationCard }>) {
+  return (
+    <HappierStoreListingCard
+      title={card.title}
+      byline={[card.byline, storeKindWord(card.kind)].filter(Boolean).join(' · ')}
+      summary={card.summary || null}
+      cover={card.coverUri ? (
+        <SafeExpoImage source={{ uri: card.coverUri }} contentFit="cover" style={styles.cover} testID="store.publish.preview.cover" />
+      ) : undefined}
+      mark={card.coverUri ? undefined : <StoreItemMark facts={{ kind: card.kind, title: card.title, listing: true }} size={40} />}
+      factsEnd={card.newListing ? t('capabilities.store.community.listing.likes', { count: 0, shown: '0' }) : null}
+      testID="store.publish.preview.card"
+    />
+  );
+}
 
 /**
  * Publish to Store (Plan B FB1): a public, unencrypted copy of a private item. The kind's owner has already frozen the
@@ -115,6 +150,9 @@ export function StorePublishSheet(
   const selectedDestination = props.publishedAs
     ? storePublishDestinationForListing(destinations, props.publishedAs)
     : selectedDestinationId === null ? destinations[0] : destinations.find(item => item.id === selectedDestinationId);
+  // A Crew's author can still write what it works best with, which freezes its copy again.
+  const [publication, setPublication] = React.useState(props.publication);
+  const [settled, setSettled] = React.useState(true);
   const [consent, setConsent] = React.useState(false);
   const [phase, setPhase] = React.useState<Phase>({
     kind: 'draft',
@@ -153,9 +191,25 @@ export function StorePublishSheet(
     },
     [],
   );
+  const updateGallery = React.useCallback((change: (gallery: StoreListingGallery) => StoreListingGallery) => {
+    setDraft(current => ({ ...current, gallery: change(current.gallery ?? EMPTY_STORE_LISTING_GALLERY) }));
+  }, []);
   const byline = existingListing?.publisherByline ?? publicByline ?? draft.byline.trim();
-  const input = publisherFacts && !listingSlug ? buildStorePublishInput({ ...draft, byline }, props.publication) : null;
-  const { setChrome, onClose, publishedAs, onPublished, publication } = props;
+  const { setChrome, onClose, publishedAs, onPublished } = props;
+
+  const frozenGallery = !publishedAs && publication.payload.kind === 'designTemplate' ? publication.payload.contentBase64 : null;
+  const [galleryCapture, setGalleryCapture] = React.useState<'preparing' | 'done' | { reason: StoreFrozenDesignGalleryFailure }>('preparing');
+  const galleryPreparing = frozenGallery !== null && galleryCapture === 'preparing';
+  const input = !galleryPreparing && publisherFacts && !listingSlug
+    ? buildStorePublishInput({ ...draft, byline }, publication)
+    : null;
+  const completeGallery = React.useCallback<StoreFrozenDesignGalleryCaptureProps['onComplete']>(images => {
+    updateGallery(current => appendStoreGalleryUploads(current, images));
+    setGalleryCapture('done');
+  }, [updateGallery]);
+  const failGallery = React.useCallback<StoreFrozenDesignGalleryCaptureProps['onFailure']>(reason => {
+    setGalleryCapture({ reason });
+  }, []);
 
   const saveSourceLink = React.useCallback(async (receipt: PublicationReceipt) => {
     setPhase({ kind: 'published', ...receipt, sourceLink: 'saving' });
@@ -189,7 +243,8 @@ export function StorePublishSheet(
   const published = phase.kind === 'published';
   const publishedSlug = published ? phase.slug : null;
   const publishedDestinationId = published ? phase.destination.id : null;
-  const canPublish = phase.kind === 'draft' && consent && (existingListing !== undefined || input !== null);
+  const listingTarget = usePublishedListingTarget(published ? { ...phase, listingKind: publication.registryKind } : null);
+  const canPublish = phase.kind === 'draft' && settled && consent && (existingListing !== undefined || input !== null);
   const title = existingListing?.title ?? (draft.title.trim() || props.name);
   const summary = existingListing?.summary ?? draft.summary.trim();
   const license = existingListing?.license ?? (publishedAs ? '' : storePublishLicenceName(draft));
@@ -205,7 +260,8 @@ export function StorePublishSheet(
       footer: (
         <CorePluginUiPresentationScope inherit>
         {published ? (
-        <ModalCardFooterActions>
+        <ModalCardFooterActions lead={listingTarget ? <StorePublishedListingActions target={listingTarget}
+            canCopy onNavigate={onClose} testIDPrefix="store.publish" /> : null}>
           {publishedSlug && publishedDestinationId ? (
             <RoundButton
               display="secondary"
@@ -269,63 +325,50 @@ export function StorePublishSheet(
     published,
     publisherFacts,
     publishedDestinationId,
+    listingTarget,
     publishedSlug,
     router,
     setChrome,
     title,
   ]);
 
-  const facts = [
+  const bylineFact = { label: t('capabilities.store.community.publish.byline'), value: byline };
+  const licenceFact = { label: t('capabilities.store.community.publish.licence'), value: license };
+  const listedOn = t('capabilities.store.community.publish.listedOn');
+  const facts = published ? [
+    { label: t('capabilities.store.community.publish.link'), value: phase.slug },
+    { label: t('capabilities.store.community.publish.version'), value: `v${phase.version}` },
+    { label: listedOn, value: phase.destination.label },
+    licenceFact,
+    bylineFact,
+  ] : [
     { label: t('capabilities.store.community.publish.visibility'), value: t('capabilities.store.community.publish.visibilityValue') },
-    { label: t('capabilities.store.community.publish.byline'), value: byline },
-    { label: t('capabilities.store.community.publish.licence'), value: license },
-    ...(published
-      ? [
-          { label: t('capabilities.store.community.publish.listedOn'), value: phase.destination.label },
-          { label: t('capabilities.store.community.publish.link'), value: phase.slug },
-          { label: t('capabilities.store.community.publish.version'), value: `v${phase.version}` },
-        ]
-      : selectedDestination ? [{ label: t('capabilities.store.community.publish.listedOn'), value: selectedDestination.label }] : []),
+    bylineFact,
+    licenceFact,
+    ...(selectedDestination ? [{ label: listedOn, value: selectedDestination.label }] : []),
   ];
-  const preview = (
-    <View style={styles.preview} testID="store.publish.preview">
-      <View style={styles.previewHead}>
-        <StoreItemMark
-          facts={{ kind: props.publication.registryKind, title, listing: true }}
-          size={40}
-        />
-        <View style={styles.previewText}>
-          <Text variant="label" emphasis="semiBold" numberOfLines={2}>
-            {title}
-          </Text>
-          <Text variant="meta" style={styles.quiet} numberOfLines={1}>
-            {[
-              byline,
-              storeKindWord(props.publication.registryKind),
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          </Text>
-        </View>
-      </View>
-      {summary ? (
-        <Text variant="body" style={styles.quiet} numberOfLines={3}>
-          {summary}
-        </Text>
-      ) : null}
-    </View>
-  );
+  const coverKey = storeGalleryMetadata(draft.gallery).cover;
+  const cover = draft.gallery?.items.find(item => item.key === coverKey);
+  const preview = <PublicationCardPreview card={{
+    title, summary, byline, kind: publication.registryKind, newListing: !publishedAs,
+    coverUri: cover ? storeGalleryImageUri(cover) : undefined,
+  }} />;
 
-  const { payload } = props.publication;
+  const { payload } = publication;
+  const { crew } = publication;
+  const crewCopy = crew?.copy;
+  const crewNeeds = crew ? <ListPresentationProvider value="page" pageInsets="contained">
+    <StorePublishCrewNeeds scope={props.scope} crew={crew} onRevised={setPublication} onSettled={setSettled} />
+  </ListPresentationProvider> : null;
   const content = isStoreArtifactPayload(payload) || isStoreExactDocumentPayload(payload) || payload.kind === 'asset' ? (
     <View style={styles.section} testID="store.publish.content">
-      <View style={styles.asideHead}>
+      {payload.kind === 'designTemplate' ? null : <View style={styles.asideHead}>
         <Text variant="label" emphasis="semiBold">{t('capabilities.store.community.publish.contentTitle')}</Text>
         <Text variant="meta" style={styles.quiet}>
           {t('capabilities.store.community.publish.contentHint')}
         </Text>
-      </View>
-      <StorePayloadPreview payload={payload} title={props.name} exact bounded />
+      </View>}
+      <StorePayloadPreview payload={payload} title={props.name} exact bounded collapseVisual={payload.kind === 'designTemplate'} />
     </View>
   ) : null;
 
@@ -336,8 +379,10 @@ export function StorePublishSheet(
           style={[styles.result, { paddingHorizontal: gutter }]}
           testID="store.publish.result"
         >
-          {preview}
-          <HappierMetadata theme={pluginTheme} entries={facts} />
+          <View style={styles.grid(phone)}>
+            <View style={styles.aside(phone)}><View>{preview}</View></View>
+            <View style={styles.aside(phone)}><HappierMetadata theme={pluginTheme} entries={facts} /></View>
+          </View>
           {phase.sourceLink === 'failed' ? (
             <SurfaceStateCard
               kind="warning"
@@ -381,6 +426,7 @@ export function StorePublishSheet(
   return (
     <CorePluginUiPresentationScope>
       <View style={[styles.grid(phone), { paddingHorizontal: gutter }]}>
+        {publishedAs && crewNeeds ? <View style={styles.form}>{crewNeeds}</View> : null}
         {!publishedAs ? <View style={styles.form}>
           {!publishedAs && destinations.length > 1 ? (
             <HappierField
@@ -462,12 +508,25 @@ export function StorePublishSheet(
             <MarkdownCodeEditorField
               value={draft.description}
               onChange={(value) => update('description', value)}
-              resetKey={`store-publish:${props.publication.registryKind}:${props.name}`}
+              resetKey={`store-publish:${publication.registryKind}:${props.name}`}
               language="markdown"
               readOnly={disabled}
               testID="store.publish.description"
             />
           </HappierField>
+          {galleryPreparing && frozenGallery !== null ? <StoreFrozenDesignGalleryCapture
+            contentBase64={frozenGallery} onComplete={completeGallery} onFailure={failGallery} /> : null}
+          <StoreListingGalleryField gallery={draft.gallery ?? EMPTY_STORE_LISTING_GALLERY}
+            disabled={disabled || galleryPreparing} onChange={updateGallery} />
+          {typeof galleryCapture === 'object' ? (
+            <Text accessibilityLiveRegion="polite" testID={`store.gallery.capture.failure.${galleryCapture.reason}`}>
+              {galleryCapture.reason === 'native_frame_adapter_unavailable'
+                || galleryCapture.reason === 'hosted_web_profile_isolation_unavailable'
+                ? t('capabilities.store.community.publish.imageCaptureUnavailable')
+                : t('capabilities.store.community.publish.imageCaptureFailed')}
+            </Text>
+          ) : null}
+          {crewNeeds}
           <HappierField
             label={t('capabilities.store.community.publish.tagsLabel')}
             hint={t('capabilities.store.community.publish.tagsHint')}
@@ -522,24 +581,31 @@ export function StorePublishSheet(
               {t('capabilities.store.community.publish.previewHint')}
             </Text>
           </View>
-          {preview}
+          {/* The card fills its parent; here it keeps its own height instead of the column's. */}
+          <View>{preview}</View>
           <HappierMetadata theme={pluginTheme} entries={facts} />
+          {crewCopy ? <View testID="store.publish.included" style={styles.section}>
+            <Text variant="label" emphasis="semiBold">{t('crews.included')}</Text>
+            <ListPresentationProvider value="page" pageInsets="contained">
+              <PortableCrewContents copy={crewCopy} scope={props.scope} hints={false} testID="store.publish.crew" />
+            </ListPresentationProvider>
+          </View> : null}
           {content}
-          {props.publication.removed ? <View style={styles.removed}>
+          {publication.removed ? <View style={styles.removed}>
             <View style={styles.asideHead}>
               <Text variant="label" emphasis="semiBold">{t('capabilities.store.community.publish.removedTitle')}</Text>
               <Text variant="meta" style={styles.quiet}>
                 {t('capabilities.store.community.publish.removedHint')}
               </Text>
             </View>
-            {props.publication.removed.length === 0 ? (
+            {publication.removed.length === 0 ? (
               <Text variant="meta" style={styles.quiet}>
                 {t('capabilities.store.community.publish.removedNothing')}
               </Text>
             ) : (
-              props.publication.removed.map((item) => (
+              publication.removed.map((item) => (
                 <Text key={item.label} variant="meta" style={styles.quiet}>
-                  {`${item.label} · ${item.detail}`}
+                  {item.detail ? `${item.label} · ${item.detail}` : item.label}
                 </Text>
               ))
             )}
@@ -581,20 +647,7 @@ const styles = StyleSheet.create((theme) => ({
     flexWrap: 'wrap',
     columnGap: theme.space.s8,
   },
-  preview: {
-    gap: theme.space.s8,
-    padding: theme.space.s16,
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.colors.border.default,
-    backgroundColor: theme.colors.surface.base,
-  },
-  previewHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space.s12,
-  },
-  previewText: { flex: 1, minWidth: 0, gap: theme.space.s2 },
+  cover: { width: '100%', height: '100%' },
   removed: { gap: theme.space.s6 },
   section: { gap: theme.space.s8 },
   quiet: { color: theme.colors.text.secondary },

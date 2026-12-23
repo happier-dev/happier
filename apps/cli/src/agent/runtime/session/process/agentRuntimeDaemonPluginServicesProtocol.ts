@@ -33,7 +33,12 @@ import { AccountNoticeItemTypeV1Schema, PluginNoticePageV1Schema } from '@happie
 import { HOST_AGENT_ISOLATION_LAUNCH_KINDS } from '@/daemon/agentIsolation/agentIsolationLaunchKind';
 import { SessionMcpLocalContextSchema } from '@/mcp/runtime/sessionMcpLocalContext';
 import { AgentLaunchMaterializationSchema, AgentLaunchNativeIdentitySchema, AgentLaunchNativeSocketDirectorySchema } from '@/daemon/agentIsolation/agentLaunchFrameSchemas';
-import { AgentIsolationMemberNativeIdentitySchema } from './agentRuntimeRunnerProtocol';
+import {
+    AgentIsolationMemberNativeIdentitySchema,
+    AgentRuntimeDaemonProviderConnectionModelRefV1Schema,
+} from './agentRuntimeRunnerProtocol';
+import { ProviderBindingLaunchHandoffV1Schema } from '@/plugins/runtime/providerBindings/handoff';
+import { SessionEnvOverlayV1Schema } from '@happier-dev/protocol/spawn/envOverlay';
 import { RepositoryCheckpointPhaseRequestSchema } from '@/scm/checkpoints/repositoryCheckpointPhaseWire';
 import { LINUX_USER_SESSION_ENV_KEYS } from '@/utils/processEnv/environmentKeys';
 
@@ -552,14 +557,25 @@ export const RunnerDaemonPluginHttpStreamMetadataV1Schema = lazyZodSchema(() => 
     headers: StringRecordSchema,
 }));
 
+export const RunnerDaemonProviderTransitionPreparationV1Schema = lazyZodSchema(() => z.strictObject({
+    handoff: ProviderBindingLaunchHandoffV1Schema,
+    environmentOverlay: asHostProtocolZod(SessionEnvOverlayV1Schema),
+    additionalRedactionValues: z.array(TextSchema),
+}));
+export type RunnerDaemonProviderTransitionPreparationV1 = z.infer<
+    typeof RunnerDaemonProviderTransitionPreparationV1Schema
+>;
+
 export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_services.prepare_v1'),
         ...OperationBaseSchema,
         ...OptionalWitnessSchema,
+        executionRunId: z.optional(BoundedIdSchema),
         executionRunCwd: z.optional(z.string().check(z.minLength(1))),
         managedProviderRetention:
             z.optional(RunnerDaemonManagedProviderRetentionV1Schema),
+        providerTransition: z.optional(AgentRuntimeDaemonProviderConnectionModelRefV1Schema),
     })),
     lazyZodSchema(() => z.strictObject({
         kind: z.literal(
@@ -1301,6 +1317,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         linuxUserSessionEnvironment: z.optional(LinuxUserSessionEnvironmentSchema),
         sessionMcpContext: z.optional(SessionMcpLocalContextSchema),
         mcpLaunchMaterial: z.optional(McpLaunchMaterialSchema),
+        sessionEnvironmentKeys: z.optional(z.array(StringRecordKeySchema)),
         request: ExecSpawnRequestSchema,
     })),
     lazyZodSchema(() => z.strictObject({
@@ -1313,6 +1330,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         linuxUserSessionEnvironment: z.optional(LinuxUserSessionEnvironmentSchema),
         sessionMcpContext: z.optional(SessionMcpLocalContextSchema),
         mcpLaunchMaterial: z.optional(McpLaunchMaterialSchema),
+        sessionEnvironmentKeys: z.optional(z.array(StringRecordKeySchema)),
         launch: z.optional(z.strictObject({
             command: z.string().check(z.minLength(1)),
             args: z.array(z.string()),

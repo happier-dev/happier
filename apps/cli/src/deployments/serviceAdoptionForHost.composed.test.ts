@@ -4,12 +4,15 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it, onTestFailed, vi } from 'vitest';
+import { z } from 'zod/mini';
 import { MachineServiceAdoptResultV1Schema } from '@happier-dev/protocol/local/services/adoptionV1';
 import { ActionsSettingsV1Schema, MachineInstallationIdentityV1Schema,
     MachineServicesDiscoveryResultV1Schema, MachineServicesListResultV1Schema, accountSettingsParse,
     type MachineMetadataFieldReadV1, type MachineMetadataFieldPortV1 } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { DeploymentBindingsSetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
@@ -19,21 +22,28 @@ import { createMachineServicesRuntime } from '@/daemon/local/services/launch/mac
 import * as installationStore from '@/daemon/identity/store';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
+import { normalizeStoredComposeDefinitionInput } from '@/workspaces/projectSetup/nativeComposeSource';
+import { createPrepareEnvironmentContentForHost } from './prepareEnvironmentContentForHost';
+import { createDeploymentSourceMaterializationPort } from './targets/ownServer/exactCommitRelease';
+import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
+import { createScmBackendRegistry } from '@/scm/registry';
+import { createNativeComposeLifecycle } from '@/daemon/local/services/launch/nativeComposeLifecycle';
+import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
+import { createDeploymentExecEnvPortForHost } from '@/deployments/secrets/deploymentExecEnvPort';
 import { prepareEnvironmentSecretBindingsForLaunch } from './secrets/prepareEnvironmentSecretBindingsForLaunch';
 import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe('watched Compose adoption through the Action host', () => {
     it.skipIf(process.platform === 'win32').each([
@@ -117,8 +127,22 @@ else process.exit(23);
             const originalMetadata = structuredClone(metadata);
             const machineKey = new Uint8Array(32).fill(47);
             const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`,
-                encryption: mode === 'plain' ? null : { type: 'dataKey', machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey) } };
+                encryption: mode === 'plain' ? null : {
+                    type: 'dataKey', machineKey,
+                    publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+                    contentRoot: deriveAccountContentRootV2(machineKey),
+                } };
             const serverHttpBaseUrl = 'https://adoption.test';
+            const serverIdentityId = 'srv_adoption_test';
+            const currentness = await createAccountSealCurrentnessFixture(credentials, serverIdentityId);
+            vi.stubGlobal('fetch', vi.fn<typeof fetch>(async input => {
+                const url = new URL(String(input));
+                requests.push(`fetch ${url.pathname}`);
+                if (url.origin === serverHttpBaseUrl && (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated')) {
+                    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+                }
+                throw new Error(`Unexpected Home fetch ${url.pathname}`);
+            }));
             const operation = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createInvocationSavedSecretOperationContextV1({
                 credentials, serverHttpBaseUrl, isCurrent: async () => true,
                 snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
@@ -135,20 +159,25 @@ else process.exit(23);
             let grants: readonly MachineSecretGrantV1[] = [];
             vi.spyOn(axios, 'get').mockImplementation(async url => {
                 const path = new URL(String(url)).pathname;
+                requests.push(`GET ${path}`);
                 if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
-                if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
+                if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
                 const row = documents.get(decodeURIComponent(path.split('/').at(-1)!));
                 if (row) return { status: 200, data: row };
                 throw new Error(`Unexpected HTTP read ${path}`);
             });
             vi.spyOn(axios, 'post').mockImplementation(async (url, value) => {
+                requests.push(`POST ${new URL(String(url)).pathname}`);
                 if (url === `${serverHttpBaseUrl}/v1/artifacts/read`) {
                     return artifactReadResponse(value, id => documents.get(id) ?? null);
                 }
                 expect(url).toBe(`${serverHttpBaseUrl}/v1/artifacts`);
                 const mutation = readCarrierMutation(value); const id = String(mutation.id);
-                documents.set(id, { ...mutation, id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
-                    encryptionMode: mode, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+                // Home projects stored fields into the read DTO and omits write-only recipient inputs.
+                documents.set(id, z.object(ArtifactHttpReadV1Schema.shape).parse({
+                    ...mutation, id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
+                    encryptionMode: mode, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+                }));
                 return { status: 200, data: { id, headerVersion: 1, bodyVersion: 1 } };
             });
             vi.spyOn(axios, 'request').mockImplementation(async request => {
@@ -172,7 +201,9 @@ else process.exit(23);
                     if (bindingFailure === 'create') return { status: 503,
                         data: { error: 'database_transaction_conflict_exhausted', statusCode: 503 } };
                     creates++; writes.push(path);
-                    const input = request.data as { contentArtifactId: string; firstTargetLink: { contentArtifactId: string } };
+                    const input = request.data as { contentArtifactId: string; firstTargetLink: {
+                        contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number;
+                    } };
                     environment.environment.contentArtifactId = input.contentArtifactId;
                     environment.environment.runtimeTargetLinkId = 'native-target';
                     environment.environment.revision = 1;
@@ -180,6 +211,8 @@ else process.exit(23);
                     const link = environment.targetLinks[0]!.targetLink;
                     link.id = 'native-target'; link.environmentId = environment.environment.id;
                     link.contentArtifactId = input.firstTargetLink.contentArtifactId;
+                    link.contentHeaderVersion = input.firstTargetLink.contentHeaderVersion;
+                    link.contentBodyVersion = input.firstTargetLink.contentBodyVersion;
                     return { status: 200, data: { ok: true, environmentId: environment.environment.id, revision: 1 } };
                 }
                 if (request.method === 'POST' && path.endsWith('/secret-launch-admission')) {
@@ -234,6 +267,10 @@ else process.exit(23);
             const containsNativeValues = (output: unknown) => /default-private|literal-private|envfile-private|native-(?:web|worker)-private/u.test(JSON.stringify(output));
             expect(containsNativeValues(review)).toBe(false);
             expect(review.document).not.toContain('env_file');
+            const capturedMount = { type: 'bind', source: join(root, 'data'), target: '/data' };
+            expect(JSON.parse(review.document).services.web.volumes).toContainEqual(capturedMount);
+            await expect(normalizeStoredComposeDefinitionInput({ from: 'compose', document: review.document,
+                profiles: review.profiles, services: review.services })).rejects.toMatchObject({ code: 'needs_repository' });
             expect(documents.size).toBe(0);
             const apply = { ...base, mode: 'apply', reviewedDigest: review.reviewedDigest, bindingsConfirmed: true,
                 destination: { projectSourceId: 'source', name: 'Adopted', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers' },
@@ -300,9 +337,20 @@ else process.exit(23);
                 expect(metadata).toEqual(originalMetadata);
                 return;
             }
-            expect(await executor.execute('machines.services.adopt', apply, context)).toMatchObject({ ok: true,
+            const firstApply = await executor.execute('machines.services.adopt', apply, context);
+            expect(firstApply, firstApply.ok ? undefined : JSON.stringify({
+                errorCode: firstApply.errorCode, failureCause: firstApply.failureCause,
+            })).toMatchObject({ ok: true,
                 result: { kind: 'partial', environmentId: 'adopted-environment', targetLinkId: 'native-target', errorCode: 'outcome_unknown' } });
             expect(await composeCalls() - beforeApply).toBe(3);
+            if (!firstApply.ok) throw new Error('Expected partial adoption');
+            const partial = MachineServiceAdoptResultV1Schema.parse(firstApply.result);
+            if (partial.kind !== 'partial') throw new Error('Expected partial adoption');
+            phase = 'direct prepared Create does not carry native source admission';
+            const prepare = createPrepareEnvironmentContentForHost({ credentials, serverHttpBaseUrl,
+                resolveRequestHeaders: async () => ({ authorization: `Bearer ${credentials.token}` }) });
+            await expect(prepare({ actionId: 'deployments.environments.create', input: partial.preparedCreate, context }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'needs_repository' });
             phase = 'same request continuation';
             const result = await executor.execute('machines.services.adopt', apply, context);
             expect(result).toMatchObject({ ok: true, result: { kind: 'adopted', environmentId: 'adopted-environment', targetLinkId: 'native-target' } });
@@ -318,7 +366,7 @@ else process.exit(23);
             expect(content.definition).toMatchObject({ kind: 'stored', contentRevision: 1, profiles: [] });
             if (content.definition.kind !== 'stored') throw new Error('Expected stored Compose definition');
             expect(JSON.parse(content.definition.document).services).toMatchObject({
-                web: { environment: { K: '${web_K:?required}' } },
+                web: { environment: { K: '${web_K:?required}' }, volumes: [capturedMount] },
                 worker: { environment: { K: '${worker_K:?required}' } },
             });
             // The bindings writer owns persisted addresses; the reviewed values
@@ -339,6 +387,67 @@ else process.exit(23);
             if (!originArtifact || typeof originArtifact.body !== 'string') throw new Error('Expected opened native origin');
             expect(JSON.parse(originArtifact.body)).toMatchObject({ nativeOrigin: { projectName: 'existing-production', dockerEndpoint: 'engine-a',
                 workingDirectory: root, capture: { installationId: 'installation-a' } } });
+            const origin = readDeploymentTargetLinkArtifactV1(environment.targetLinks[0]!.targetLink, originArtifact);
+            if (!origin.ok || !origin.content.nativeOrigin) throw new Error('Expected the target link to admit its captured origin');
+            phase = 'materialize and render admitted stored definition';
+            const nativeOrigin = origin.content.nativeOrigin;
+            const definition = content.definition;
+            const materialize = (installationId: string, selectedDefinition = definition, deploymentId = 'test-deploy') =>
+                createDeploymentSourceMaterializationPort({
+                    registry: createScmBackendRegistry([]), async admit() {
+                        return { environmentId: environment.environment.id, environmentInstanceId: 'adopted-instance', deploymentId,
+                            machineId: target.machineId, installationId, definition: selectedDefinition, nativeOrigin,
+                            deploymentRoot: join(root, 'deployments'), artifactDirectory: join(root, 'release-artifacts'), async assertCurrent() {} };
+                    },
+                }).materialize({ environmentId: environment.environment.id, deploymentId });
+            await expect(materialize('another-installation')).rejects.toMatchObject({ code: 'needs_repository' });
+            const release = await materialize('installation-a');
+            try {
+                const materialized = JSON.parse(await readFile(join(release.rootPath, 'compose.yaml'), 'utf8'));
+                expect(materialized.services.web.volumes).toContainEqual(capturedMount);
+                const signal = new AbortController().signal;
+                const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
+                    systemTools: { async resolve(request) {
+                        return { grantId: 'docker-fixture', toolId: request.toolId, displayName: 'Docker fixture', source: 'system',
+                            executablePath: dockerPath, launch: { kind: 'binary', executablePath: dockerPath } };
+                    } },
+                    resolveExecutable: async () => ({ command: dockerPath }), resolvePath: async () => release.rootPath });
+                const envPort = createDeploymentExecEnvPortForHost({ source: release, phase: 'runtime', signal, isCurrent: () => true,
+                    async prepare() { return { env: {}, secretValues: [], refs: [], async recheck() {}, dispose() {} }; } });
+                let observedSource = join(root, 'uncaptured-data');
+                const project = createNativeComposeLifecycle({ kind: 'environmentProject', exec, envPort, source: release, sourceKind: 'stored',
+                    physicalProjectName: nativeOrigin.projectName, expectedEngineId: nativeOrigin.dockerEndpoint,
+                    files: ['compose.yaml'], services: ['web'], images: [], async settleNative() {}, io: {
+                        async resolveTool() { return { executablePath: dockerPath, version: '2.40.3' }; },
+                        async run(request) {
+                            const { args } = request;
+                            if (args.includes('version')) return { exitCode: 0, stdout: args.includes('compose') ? '2.40.3' : 'linux/amd64' };
+                            if (args.includes('info')) return { exitCode: 0, stdout: args.includes('{{.ID}}') ? 'engine-a' : JSON.stringify({ ID: 'engine-a' }) };
+                            if (args.includes('config')) return { exitCode: 0, stdout: JSON.stringify(args.includes('--variables') ? {} : materialized) };
+                            if (args.includes('ps')) return { exitCode: 0, stdout: ids[0]! };
+                            if (args.includes('inspect')) return { exitCode: 0, stdout: JSON.stringify([{ Id: ids[0], RestartCount: 0,
+                                Config: { Labels: { 'com.docker.compose.project': 'existing-production', 'com.docker.compose.service': 'web' } },
+                                Mounts: [{ Type: 'bind', Source: observedSource, Destination: '/data', RW: true }],
+                            }]) };
+                            throw new Error('Review must not change native state');
+                        },
+                    } });
+                try {
+                    await expect(project.render()).rejects.toMatchObject({ code: 'needs_repository' });
+                    observedSource = capturedMount.source;
+                    await expect(project.render()).resolves.toMatchObject({ basis: { physicalProjectName: 'existing-production',
+                        nativeGeneration: [{ id: ids[0], restartCount: 0 }] } });
+                } finally { await project.dispose(); }
+            } finally { await release.abort(); }
+            phase = 'materialize the edited stored definition under the retained target link';
+            const editedDocument = JSON.stringify({ services: { web: { image: 'alpine:3.20',
+                volumes: [{ type: 'bind', source: './files/data', target: '/data' }] } } });
+            const editedDefinition = await normalizeStoredComposeDefinitionInput({ from: 'compose', document: editedDocument,
+                profiles: [], services: ['web'], publicFiles: [{ path: 'files/data/marker', content: 'edited stored data' }] });
+            const editedRelease = await materialize('installation-a', { ...editedDefinition, contentRevision: definition.contentRevision + 1 }, 'test-edited');
+            try {
+                expect(await readFile(join(editedRelease.rootPath, 'files/data/marker'), 'utf8')).toBe('edited stored data');
+            } finally { await editedRelease.abort(); }
             expect(documents.get(originId)).toMatchObject({ encryptionMode: mode });
             if (mode === 'e2ee') expect(JSON.stringify(documents.get(originId))).not.toContain('existing-production');
             expect(creates).toBe(1);

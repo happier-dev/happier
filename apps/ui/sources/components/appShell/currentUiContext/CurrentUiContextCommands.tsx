@@ -1,3 +1,4 @@
+import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import * as React from 'react';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { canActivateCurrentUiContextMount, type CurrentUiContextMountedEnrichment, type CurrentUiContextMountedCommand, type CurrentUiContextHostCommand } from './currentUiContextModel';
@@ -60,6 +61,7 @@ type CommandComposition = Readonly<{
     readExecution(): CurrentUiContextMountedCommandExecution;
     /** The existing root composer still publishes while a page withdraws behind a modal. */
     modalOwner: CommandComposition | null;
+    foregroundLocalCommands?: true;
     isCurrent(): boolean;
     register(owner: object, commands: ComposedCommands): () => void;
     focus(owner: object, commands: ComposedCommands, onRetire: () => void): () => void;
@@ -117,18 +119,24 @@ export function CurrentUiContextWorkspaceCommandsBoundary(props: React.PropsWith
 }
 
 /** Reparent modal commands into the existing root composer, retaining its Account lifetime and reader. */
-export function useCurrentUiContextCommandBridge() {
+export function useCurrentUiContextCommandBridge(options?: Readonly<{ foregroundLocalCommands?: boolean }>) {
     const pageComposition = React.useContext(CompositionContext);
     const composition = pageComposition?.modalOwner ?? pageComposition;
     const reader = useOptionalCurrentUiContextReader();
     const publisher = useCurrentUiContextMountPublisher();
-    return React.useMemo(() => function CommandBridge(props: ModalCommandBridgeProps) {
-        return <CompositionContext.Provider value={composition}>
-            <CurrentUiContextBridge publisher={publisher} reader={reader}>
-                {props.modalCommands ? <MountedModalCommands {...props.modalCommands} /> : props.children}
-            </CurrentUiContextBridge>
-        </CompositionContext.Provider>;
-    }, [composition, publisher, reader]);
+    const foregroundLocalCommands = options?.foregroundLocalCommands === true;
+    return React.useMemo(() => {
+        const modalComposition = composition && foregroundLocalCommands
+            ? { ...composition, foregroundLocalCommands: true as const }
+            : composition;
+        return function CommandBridge(props: ModalCommandBridgeProps) {
+            return <CompositionContext.Provider value={modalComposition}>
+                <CurrentUiContextBridge publisher={publisher} reader={reader}>
+                    {props.modalCommands ? <MountedModalCommands {...props.modalCommands} /> : props.children}
+                </CurrentUiContextBridge>
+            </CompositionContext.Provider>;
+        };
+    }, [composition, foregroundLocalCommands, publisher, reader]);
 }
 
 /** A retained body keeps its incumbent composer, including workspace placement, rather than becoming a modal. */
@@ -356,6 +364,7 @@ type LocalCommandInvocationState = Readonly<{
     definitions: ReturnType<typeof useCurrentUiContextLocalCommandDefinitions>;
     commandsRef: React.RefObject<readonly CurrentUiContextLocalCommand[]>;
     unbound: 'local' | undefined;
+    presentFailure: boolean;
 }>;
 
 // Native event handlers can outlive their source. Capture only a cleared-on-retire
@@ -381,7 +390,11 @@ function createLocalCommandInvoker(binding: { current: LocalCommandInvocationSta
         const execute: CurrentUiContextMountedCommandExecution['execute'] = (actionId, actionInput) => origin
             ? origin.execute(execution, actionId, actionInput)
             : execution.execute(actionId, actionInput);
-        return (await executeMountedCurrentUiContextCommand({ reader, command, execute, input })).ok;
+        const result = await executeMountedCurrentUiContextCommand({ reader, command, execute, input });
+        if (state.presentFailure && !callerContext && !invocation && composition.isCurrent()) {
+            presentActionExecutionResult(result);
+        }
+        return result.ok;
     };
 }
 
@@ -394,6 +407,8 @@ export function useCurrentUiContextLocalCommands(commands: readonly CurrentUiCon
      * declaration only when composition is absent. Effects must still delegate their canonical Action
      * admission with the caller context; this grants no authority. Retired/inactive providers never fall back. */
     unbound?: 'local';
+    /** Native controls may present the existing dispatcher's typed refusal. Caller-owned executions retain their own presenter. */
+    presentFailure?: boolean;
 }>): Readonly<{
     invoke(key: string, input?: PluginUiJsonValueV1, callerContext?: ActionExecutorContext,
         invocation?: CurrentUiContextCommandInvocation): Promise<boolean>;
@@ -415,16 +430,17 @@ export function useCurrentUiContextLocalCommands(commands: readonly CurrentUiCon
     }), [layoutEligibility, modalId]);
     const isCurrent = React.useCallback(() => eligible.get() && composition?.isCurrent() === true, [composition, eligible]);
     const definitions = useCurrentUiContextLocalCommandDefinitions(commands, isCurrent, options?.contextKey);
-    const mountedDefinitions = React.useMemo(() => options?.foregroundOverlay || options?.foregroundModalId !== undefined
+    const foregroundOverlay = options?.foregroundOverlay || (composition?.foregroundLocalCommands === true && modalId !== null);
+    const mountedDefinitions = React.useMemo(() => foregroundOverlay || options?.foregroundModalId !== undefined
         ? definitions.map(definition => ({ ...definition, foreground: { modalId: options?.foregroundModalId ?? modalId } })) : definitions,
-    [definitions, options?.foregroundOverlay, options?.foregroundModalId, modalId]);
+    [definitions, foregroundOverlay, options?.foregroundModalId, modalId]);
     React.useLayoutEffect(() => followSignal(eligible, (on) => on ? composition?.register(definitions, mountedDefinitions) : undefined),
         [composition, definitions, mountedDefinitions, eligible]);
     const binding = React.useMemo<{ current: LocalCommandInvocationState | null }>(() => ({ current: null }),
         [composition, isCurrent, options?.contextKey, options?.unbound, reader]);
     React.useLayoutEffect(() => followSignal(eligible, (on) => {
-        binding.current = on ? { composition, reader, definitions, commandsRef: latestCommands, unbound: options?.unbound } : null;
+        binding.current = on ? { composition, reader, definitions, commandsRef: latestCommands, unbound: options?.unbound, presentFailure: options?.presentFailure === true } : null;
         return () => { binding.current = null; };
-    }), [binding, composition, reader, definitions, options?.unbound, eligible]);
+    }), [binding, composition, reader, definitions, options?.unbound, options?.presentFailure, eligible]);
     return React.useMemo(() => ({ invoke: createLocalCommandInvoker(binding) }), [binding]);
 }

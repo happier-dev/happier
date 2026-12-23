@@ -39,12 +39,14 @@ export function compileSqliteStatsV1(operation: DatabaseStatsReadV1, capabilitie
     }
     const where=predicate();
     const pagination=page();
-    return statsSqlPlan('sqlite',operation,{sql:`SELECT il.name AS key,${bind(schema)} AS schema_name,t.name AS relation_name,il.name AS index_name,
-        il.\`unique\` AS is_unique,il.origin='pk' AS is_primary,il.origin IN ('pk','u') AS is_constraint,
-        (SELECT json_group_array(name) FROM (SELECT name FROM pragma_index_xinfo(il.name,${bind(schema)}) WHERE key=1 ORDER BY seqno)) AS columns_json
-        ${capabilities.dbstat?`,CAST((SELECT COALESCE(SUM(pgsize),0) FROM ${qualified}.dbstat WHERE name=il.name) AS TEXT) AS size_bytes`:''}
-        FROM ${qualified}.sqlite_schema t JOIN pragma_index_list(t.name,${bind(schema)}) il
-        WHERE t.type='table' AND t.name NOT LIKE 'sqlite_%' AND ${where} ORDER BY t.name,il.name${pagination}`,parameters},rows=>rows.map(row=>({
+    return statsSqlPlan('sqlite',operation,{sql:`SELECT r.index_name AS key,${bind(schema)} AS schema_name,r.relation_name,r.index_name,
+        r.is_unique,r.origin='pk' AS is_primary,r.origin IN ('pk','u') AS is_constraint,
+        (SELECT json_group_array(name) FROM (SELECT name FROM pragma_index_xinfo(r.index_name,${bind(schema)}) WHERE key=1 ORDER BY seqno)) AS columns_json
+        ${capabilities.dbstat?`,CAST((SELECT COALESCE(SUM(pgsize),0) FROM ${qualified}.dbstat WHERE name=r.index_name) AS TEXT) AS size_bytes`:''}
+        FROM (SELECT t.name AS relation_name,il.name AS index_name,il.\`unique\` AS is_unique,il.origin
+            FROM ${qualified}.sqlite_schema t JOIN pragma_index_list(t.name,${bind(schema)}) il
+            WHERE t.type='table' AND t.name NOT LIKE 'sqlite_%' AND ${where}
+            ORDER BY t.name,il.name${pagination}) r ORDER BY r.relation_name,r.index_name`,parameters},rows=>rows.map(row=>({
         relation:statsRelation(row),name:statsText(row,'index_name'),columns:statsJsonArray(row.columns_json),
         unique:statsBoolean(row,'is_unique'),primary:statsBoolean(row,'is_primary'),constraint:statsBoolean(row,'is_constraint'),
         ...statsOptional('bytes',statsCounter(row,'size_bytes')),

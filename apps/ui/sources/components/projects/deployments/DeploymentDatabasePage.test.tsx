@@ -110,7 +110,7 @@ const { actionOperationStore } =
 const { ModalProvider } = await import('@/modal');
 const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
 const { resetSavedSecretCatalogEngineForTests } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
-const { applySavedSecretCatalogPage, resetSavedSecretCatalogSnapshotsForTests } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
+const { resetSavedSecretCatalogSnapshotsForTests } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
 
 afterEach(async () => {
   const { Modal } = await import('@/modal');
@@ -239,6 +239,10 @@ async function renderDatabase(
     currentAccount: true,
   });
   const account = await captureLazyActionAccountContext(serverId);
+  if (input.connectWorkflow) {
+    const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+    await loadSyncSingletonForTests();
+  }
   const features = createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true,
     ui: { enabled: true, hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } } },
     capabilities: { serverIdentity: { serverIdentityId } } });
@@ -694,10 +698,9 @@ async function renderDatabase(
   const navigation = createPluginSurfaceDestinationNavigationBinding({ targetKind: 'app',
     accountLifetime: account.accountLifetime, placements: [] });
   let setBindings = input.setBindings ?? null;
-  if (input.databaseCredentials) {
-    applySavedSecretCatalogPage({
-      scope: account.accountLifetime.scope,
-      entries: [
+  if (input.connectWorkflow) {
+    homes.answer(serverId, 'GET /v1/account/saved-secrets/resources', {
+      body: { resources: input.databaseCredentials ? [
         SavedSecretCatalogEntryV1Schema.parse({
           ref: formatSharedSavedSecretRefV1('db-pass'),
           source: 'shared_resource',
@@ -708,9 +711,7 @@ async function renderDatabase(
           materialStatus: 'ready',
           capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
         }),
-      ],
-      includesMaterial: false,
-      observedAt: Date.now(),
+      ] : [] },
     });
   }
   if (input.moveDestination || input.connectWorkflow) {
@@ -2046,20 +2047,23 @@ describe('Environment → Data → Add (P10)', () => {
     } finally { await screen.unmount(); account.dispose(); }
   });
 
-  it.each([{ outcome: 'applied', update: false, choices: false }, { outcome: 'template_service_conflict', update: false, choices: false },
+  it.each([{ outcome: 'applied', update: false, choices: false },
+    { outcome: 'applied', update: false, choices: false, firstRun: true }, { outcome: 'template_service_conflict', update: false, choices: false },
     { outcome: 'deployment_conflict', update: false, choices: false },
     { outcome: 'partial', update: false, choices: false }, { outcome: 'applied', update: true, choices: false },
     { outcome: 'applied', update: false, choices: true }, { outcome: 'applied', update: false, choices: false, repository: true },
     { outcome: 'partial', update: false, choices: false, repository: true },
-    { outcome: 'partial', update: true, choices: false, repository: true }] as const)('applies the reviewed template through the confirmed Action front door ($outcome, update=$update, choices=$choices, repository=$repository)', async testCase => {
+    { outcome: 'partial', update: true, choices: false, repository: true }] as const)('applies the reviewed template through the confirmed Action front door ($outcome, update=$update, choices=$choices, repository=$repository, firstRun=$firstRun)', async testCase => {
     const { outcome, update, choices } = testCase;
     const repository = 'repository' in testCase && testCase.repository;
+    const firstRun = 'firstRun' in testCase && testCase.firstRun;
+    const itemId = firstRun ? 'first-run-monitor' : 'postgresql';
     const { showDeploymentAddSheet, showDeploymentTemplateUpdateSheet } = await import('./DeploymentDatabasePage');
     const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
-    const serverUrl = `https://database-add-${outcome}.test`;
+    const serverUrl = `https://database-add-${firstRun ? 'first-run' : outcome}.test`;
     const catalogUrl = `${serverUrl}/apps.json`;
     const sourceId = deriveMarketplaceSourceId(catalogUrl);
-    const serverIdentityId = 'srv_database_add';
+    const serverIdentityId = firstRun ? 'srv_database_add_first_run' : 'srv_database_add';
     const serverId = await homes.addHome({ name: 'Database Add', serverUrl, serverIdentityId,
       accountId: 'account-owner', currentAccount: true });
     const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources', value: { v: 2,
@@ -2073,9 +2077,18 @@ describe('Environment → Data → Add (P10)', () => {
     const entry: unknown = bundled.apps.find((value: { itemId: string }) => value.itemId === 'postgresql');
     if (!entry || typeof entry !== 'object' || !('app' in entry)) throw new Error('Expected bundled PostgreSQL');
     const listed = DeploymentTemplateV1Schema.parse(entry.app);
-    const app = DeploymentTemplateV1Schema.parse({ ...listed,
+    const app = DeploymentTemplateV1Schema.parse(firstRun ? {
+      schemaVersion: 1,
+      title: 'First-run monitor',
+      category: listed.category,
+      compose: { document: 'services:\n  monitor:\n    image: nginx:1.28\n', profiles: [], services: ['monitor'] },
+      variables: [], generatedSecrets: [], domains: [], volumes: [], firstRunSetup: true,
+    } : { ...listed,
       domains: [{ key: 'web', service: listed.compose.services[0], containerPort: 5432, protocol: 'https', required: false }] });
-    homes.answer(serverId, '/apps.json', { body: { schemaVersion: 1, apps: [{ itemId: 'postgresql', app }] } });
+    const appCatalog = { schemaVersion: 1 as const, apps: [{ itemId, app }] };
+    const listedItem = listHappierAppCatalogV1({ sourceId, catalog: appCatalog, fetchedAt: 1 }).items[0];
+    expect(listedItem?.appMetadata?.category).toBe(listed.category);
+    homes.answer(serverId, '/apps.json', { body: appCatalog });
     const account = await captureLazyActionAccountContext(serverId);
     const { storage } = await import('@/sync/domains/state/storage');
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
@@ -2123,7 +2136,8 @@ describe('Environment → Data → Add (P10)', () => {
         if (input.mode === 'preview') {
           previews.push(input);
           return DeploymentTemplateInstantiateResultV1Schema.parse({ kind: 'preview',
-          review: { templateRef: input.templateRef, connectToServices: ['app'], document: 'services:\n  app:\n    image: app:2\n', profiles: app.compose.profiles, services: app.compose.services, bindings: [],
+          review: { templateRef: input.templateRef, connectToServices: ['app'], document: firstRun ? app.compose.document : 'services:\n  app:\n    image: app:2\n',
+            profiles: app.compose.profiles, services: app.compose.services, bindings: [], firstRunSetup: app.firstRunSetup,
             generatedSecrets: app.generatedSecrets.map(secret => ({ name: secret.key, phase: 'runtime', key: secret.key, profile: secret.profile })),
             domains: [], ...(input.deploy ? { deploy: input.deploy } : {}),
             ...(input.destination.kind === 'repositoryPullRequest' ? { repositoryChange: { ...input.destination,
@@ -2198,11 +2212,11 @@ describe('Environment → Data → Add (P10)', () => {
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
     try {
       await act(async () => update ? showDeploymentTemplateUpdateSheet({ detail, review, machineName: () => 'vps-2',
-        catalogFilters: {}, lifetime: account.accountLifetime, template: { sourceId, itemId: 'postgresql' },
+        catalogFilters: {}, lifetime: account.accountLifetime, template: { sourceId, itemId },
         onOpenRecovery: destination => opened.push(destination), onNavigate: navigate })
         : showDeploymentAddSheet({ detail, review, machineName: () => 'vps-2',
           catalogFilters: {}, lifetime: account.accountLifetime, onOpenRecovery: destination => opened.push(destination), onNavigate: navigate }));
-      const rowId = `store.kind.app.row.app|${sourceId}|postgresql`;
+      const rowId = `store.kind.app.row.app|${sourceId}|${itemId}`;
       if (repository) {
         await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.add.workspace')).not.toBeNull());
         const choice = screen.findAll(node => node.props.testID === 'project-deployments.add.workspace' && typeof node.props.onSelect === 'function')[0];
@@ -2210,18 +2224,22 @@ describe('Environment → Data → Add (P10)', () => {
         await act(async () => { choice.props.onSelect(serverId + ':checkout'); });
       }
       if (!update) {
-        await waitForHomeGovernance(() => expect(screen.findByTestId(rowId)).not.toBeNull());
+        await waitForHomeGovernance(() => expect(screen.findByTestId(rowId),
+          `catalog row ${itemId}: ${screen.getTextContent()}`).not.toBeNull());
         await screen.pressByTestIdAsync(rowId);
       }
       await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.add.confirm')?.props.disabled,
         screen.getTextContent()).toBe(false));
+      expect(applied).toEqual([]);
+      expect(previews.at(-1)?.templateRef).toMatchObject({ sourceId, itemId });
+      expect(Boolean(screen.findByTestId('project-deployments.add.firstRun')), 'review discloses first-admin setup before Apply').toBe(firstRun);
       const domainField = 'project-deployments.add.choices.domain.web';
-      if (repository || update) {
+      if (repository || update || firstRun) {
         expect(screen.findHostByTestId(domainField)).toBeNull();
       } else {
         expect(screen.findHostByTestId(domainField)).not.toBeNull();
       }
-      const selectsDomain = outcome === 'applied' && !repository && !update && !choices;
+      const selectsDomain = outcome === 'applied' && !repository && !update && !choices && !firstRun;
       const before = previews.length;
       if (selectsDomain) {
         await act(async () => { changeTextTestInstance(screen.findHostByTestId(domainField)!, 'db.example.test'); });
@@ -2277,13 +2295,16 @@ describe('Environment → Data → Add (P10)', () => {
       await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.add.added')
         ?? screen.findByTestId('project-deployments.add.refused')
         ?? screen.findByTestId('project-deployments.add.progress')).not.toBeNull());
+      if (outcome === 'applied') {
+        expect(Boolean(screen.findByTestId('project-deployments.add.firstRun'))).toBe(firstRun);
+      }
       expect(receivedApplyResults).toEqual([outcome === 'template_service_conflict' || outcome === 'deployment_conflict'
         ? { ok: false, errorCode: outcome } : { ok: true }]);
       expect(applied).toEqual([expect.objectContaining({ mode: 'apply', ...(update ? {} : { intent: 'add' }), environment: { kind: 'existing',
         environmentId: detail.environment.id, expectedRevision: detail.environment.revision },
-        templateRef: expect.objectContaining({ sourceId, itemId: 'postgresql' }),
-        bindings: update ? [] : [...(choices ? [{ purpose: 'variable', name: 'DB_USER', phase: 'runtime', source: { kind: 'value', value: 'alice' } }] : []), { purpose: 'variable', name: 'DB_PASSWORD', phase: 'runtime', source: { kind: 'generated', key: 'DB_PASSWORD' } }],
-        ...(update ? {} : { generatedSecretAudience: { accountGrants: [], teamGrants: [], groupGrants: [] } }) })]);
+        templateRef: expect.objectContaining({ sourceId, itemId }),
+        bindings: update || firstRun ? [] : [...(choices ? [{ purpose: 'variable', name: 'DB_USER', phase: 'runtime', source: { kind: 'value', value: 'alice' } }] : []), { purpose: 'variable', name: 'DB_PASSWORD', phase: 'runtime', source: { kind: 'generated', key: 'DB_PASSWORD' } }],
+        ...(update || firstRun ? {} : { generatedSecretAudience: { accountGrants: [], teamGrants: [], groupGrants: [] } }) })]);
       if (choices) expect(applied[0]).toMatchObject({ connectTo: { service: 'app' }, replace: ['DATABASE_URL', 'DIRECT_URL'],
         volumeBindings: [{ templateVolumeId: 'postgres-data', source: 'chosen-data' }] });
       if (selectsDomain) expect(applied[0]).toMatchObject({ domainBindings: selectedDomain, deploy: reviewedDeployment });
@@ -2480,6 +2501,7 @@ describe('Environment → Data → Database page (P9)', () => {
             configRevision: 1,
             snapshotIds: ['f'.repeat(64)],
           },
+          schemaVersion: 2,
           lastVerification: {
             operationId: 'verify-2', completedAt: Date.parse('2026-11-05T03:10:00Z'), configRevision: 1,
             backupOperationId: 'nightly-2', snapshotId: 'f'.repeat(64), level: 'manifestReadBack', result: 'verified',
@@ -2505,6 +2527,7 @@ describe('Environment → Data → Database page (P9)', () => {
                 completedAt: 2,
                 configRevision: 1,
                 snapshotIds: ['f'.repeat(64)],
+                excludedPostgresSchemas: [{ name: 'auth', projectObjectCount: 0 }, { name: 'extensions', projectObjectCount: 3 }],
               },
             ],
           },
@@ -2518,6 +2541,7 @@ describe('Environment → Data → Database page (P9)', () => {
       ).not.toBeNull();
       expect(view.screen.findByTestId(`${page}.status`)).not.toBeNull();
       expect(view.screen.getTextContent()).toContain('postgres:5432');
+      expect(view.screen.getTextContent()).toMatch(/auth, extensions[^0-9]*3 project objects/i);
       // A readback that checked this very backup is said under Last backup in the facts row.
       const { t } = await import('@/text');
       const strip = view.screen.findAllByProps({ testID: `${page}.facts.strip` })[0];
@@ -2605,6 +2629,8 @@ describe('Environment → Data → Database page (P9)', () => {
       expect(view.screen.findByTestId('project-deployments.connect.review.technical')).not.toBeNull();
       await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
       await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
+      expect(view.requests().filter(request => request.serverId === view.clientServerId && request.method === 'GET'
+        && request.path === '/v1/account/saved-secrets/resources')).toHaveLength(0);
       const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as { inputs?: { connect?: Record<string, unknown> } };
       expect(started.inputs?.connect).toMatchObject({
         bindings: {
@@ -2922,7 +2948,7 @@ describe('Environment → Data → Database page (P9)', () => {
   });
 
   it('only previews a database redeploy when the chosen app has no runtime link', async () => {
-    const consumerRead = Promise.withResolvers<void>();
+    const consumerRead = createDeferred<void>();
     const view = await renderDatabase({ storedDefinition: true, connectConsumerUnlinked: true, deferConnectConsumer: consumerRead.promise });
     try {
       expect(await view.settle(`${page}.connect`)).not.toBeNull();
@@ -2975,6 +3001,8 @@ describe('Environment → Data → Database page (P9)', () => {
         expect(credReviewText).not.toContain('DB_PASSWORD = QA Connect PostgreSQL password');
         expect(credReviewText).toContain('DATABASE_URL · shop-net · port 5432');
       });
+      expect(view.requests().filter(request => request.serverId === view.clientServerId && request.method === 'GET'
+        && request.path === '/v1/account/saved-secrets/resources')).toHaveLength(1);
       // r3 N2: Technical details shows only mechanism lines (service, export key, reference bindings) without repeating credentials.
       const beforeExpandText = view.screen.getTextContent();
       const dbUserBefore = beforeExpandText.split('DB_USER').length;
@@ -3401,11 +3429,16 @@ it('subscribes to deployment target declarations once for a managed database pag
 it.each([
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'setup' },
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'configured' },
+  { engine: 'postgres', title: 'PostgreSQL 17', backup: 'writer-mismatch' },
+  { engine: 'postgres', title: 'PostgreSQL 17', backup: 'target-mismatch' },
   { engine: 'mysql', title: 'MySQL 8', backup: 'provider' },
   { engine: 'redis', title: 'Redis 7', backup: 'provider' },
 ])('shows the backup options for a linked database (engine=$engine, backup=$backup)', async ({ engine, title, backup }) => {
   const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
   const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+  const configured = backup === 'configured' || backup === 'writer-mismatch' || backup === 'target-mismatch';
+  const openRecovery = vi.fn();
+  const refused = 'project-deployments.outcome.refused.other';
   const serverIdentityId = `srv_managed_backup_${engine}_${backup}`;
   const serverId = await homes.addHome({ name: `Managed backup ${engine}`, serverUrl: `https://managed-backup-${engine}-${backup}.test`,
     serverIdentityId, accountId: 'owner', currentAccount: true });
@@ -3414,15 +3447,15 @@ it.each([
   const controllerMachineId = `controller-${engine}`;
   const installationId = `installation-${engine}`;
   const header = createDeploymentEnvironmentHeaderV1({ serverId, controllerMachineId,
-    ...(backup === 'configured' ? { runtimeTargetLinkId: 'unrelated-runtime' } : {}) });
+    ...(configured ? { runtimeTargetLinkId: 'unrelated-runtime' } : {}) });
   const targetLink = createDeploymentTargetLinkHeaderV1({ id: `managed-${engine}`, environmentId: header.id, role: 'data', targetKind: 'example-provider',
     machines: [], members: [], source: { kind: 'plugin', contribution: { pluginId: 'com.example.database', localId: 'database' } } });
   const runtimeLink = createDeploymentTargetLinkHeaderV1({ id: 'unrelated-runtime', environmentId: header.id,
     contentArtifactId: 'unrelated-runtime-artifact', activeDeploymentId: 'app-deployment' });
   const baseDetail = createDeploymentEnvironmentDetailV1({
-    environment: backup === 'configured' ? header : (({ runtimeTargetLinkId: _runtime, ...environment }) => environment)(header),
+    environment: configured ? header : (({ runtimeTargetLinkId: _runtime, ...environment }) => environment)(header),
     targetLinks: [{ targetLink, content: { data: { engine, version: engine === 'postgres' ? '17' : engine === 'mysql' ? '8' : '7' } } },
-      ...(backup === 'configured' ? [{ targetLink: runtimeLink, content: {} }] : [])],
+      ...(configured ? [{ targetLink: runtimeLink, content: {} }] : [])],
   });
   const detail = {
     ...baseDetail,
@@ -3435,7 +3468,7 @@ it.each([
         config: { bucket: 'test-backups' },
         credentialBindings: [],
         sources: [{ kind: 'dump' as const, sourceId: `dump:${targetLink.id}`, service: targetLink.id, consistency: 'logical' as const,
-          ...(backup === 'configured' ? { managedTargetLinkId: targetLink.id } : {}) }],
+          ...(configured ? { managedTargetLinkId: targetLink.id } : {}) }],
         ownership: { environmentId: baseDetail.environment.id, prefix: `env/${baseDetail.environment.id}` },
         retention: { kind: 'keep' as const, daily: 7 },
       },
@@ -3449,7 +3482,7 @@ it.each([
     body: { ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink) },
   });
   const run = vi.fn();
-  if (backup === 'configured') {
+  if (configured) {
     await account.createArtifactDocument({ artifactId: runtimeLink.contentArtifactId,
       header: { kind: 'deployment-target-link.v1', title: 'Unrelated app' }, body: '{}' });
     await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
@@ -3457,6 +3490,12 @@ it.each([
     })]);
     await answerExternalActionAccountForHome(homes, serverId, {
       machineId: controllerMachineId, installationId, actionId: 'deployments.backups.run', tokenEpoch: 0,
+      failure: () => backup === 'configured' ? null : {
+        errorCode: 'target_mismatch', error: 'target_mismatch',
+        details: { step: 'native', code: 'target_mismatch' },
+        failureCause: { phase: 'deployment.backup.native', errorClass: 'Error',
+          errorCode: backup === 'writer-mismatch' ? 'write_connection_setup_required' : 'target_mismatch', httpStatus: null },
+      },
       execute: operand => {
         run(DeploymentBackupActionInputSchemasV1['deployments.backups.run'].parse(operand));
         return { kind: 'verified', operationId: 'manual-backup',
@@ -3466,19 +3505,37 @@ it.each([
   }
   const controller = createDeploymentReadControllerV1({ scope: { serverId, accountId: 'owner', projectSourceId: detail.environment.projectSourceId },
     transport: createDeploymentReadTransport(account.accountLifetime) });
-  const screen = await renderScreen(<DeploymentDatabasePage controller={controller} environmentId={detail.environment.id} database={targetLink.id}
-    demand={shown} phone={false} lifetime={account.accountLifetime} review={noReview} restore={async () => ({ kind: 'prepared', operationId: 'p', evidence: {} })}
-    setBindings={null} onBack={() => {}} onNavigate={() => {}} />);
+  const screen = await renderScreen(<ModalProvider><DeploymentDatabasePage controller={controller} environmentId={detail.environment.id} database={targetLink.id}
+    demand={shown} phone={false} lifetime={account.accountLifetime} review={{ ...noReview, openRecovery }} restore={async () => ({ kind: 'prepared', operationId: 'p', evidence: {} })}
+    setBindings={null} onBack={() => {}} onNavigate={() => {}} /></ModalProvider>);
   try {
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(screen.findAllByType(PageHeader).some(header => header.props.title === title)).toBe(true); });
     expect(Boolean(screen.findByTestId(`${page}.backups.setUp`))).toBe(backup === 'setup');
     expect(Boolean(screen.findByTestId(`${page}.backups.providerManaged`))).toBe(backup === 'provider');
-    if (backup === 'configured') {
+    if (configured) {
       await screen.pressByTestIdAsync(`${page}.run`);
       await waitForHomeGovernance(async () => {
         expect(run).toHaveBeenCalledExactlyOnceWith({ serverId: serverIdentityId, environmentId: header.id,
           expectedRevision: header.revision, configRevision: 1, machineId: controllerMachineId, installationId, targetLinkId: targetLink.id });
       });
+    }
+    if (backup === 'writer-mismatch' || backup === 'target-mismatch') {
+      await waitForHomeGovernance(() => expect(screen.findByTestId(`${refused}.details`)).not.toBeNull());
+      await screen.pressByTestIdAsync(`${refused}.details`);
+      expect(screen.getTextContent()).toContain('target_mismatch');
+      expect(screen.findByTestId(`${page}.result`)).toBeNull();
+      // The modal test boundary mounts content without the platform sheet frame.
+      const picker = 'saved-secret-picker';
+      expect(screen.findByTestId(picker)).toBeNull();
+      await screen.pressByTestIdAsync(`${refused}.action`);
+      if (backup === 'writer-mismatch') {
+        expect(openRecovery).not.toHaveBeenCalled();
+        await waitForHomeGovernance(() => expect(screen.findByTestId(picker)).not.toBeNull());
+        expect(run).toHaveBeenCalledTimes(1);
+      } else {
+        expect(openRecovery).toHaveBeenCalledWith('settings', undefined);
+        expect(screen.findByTestId(picker)).toBeNull();
+      }
     }
   } finally { await screen.unmount(); controller.retire(); account.dispose(); }
 });

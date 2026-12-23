@@ -2,7 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierPublicProfileWidget, HappierPublicProfileDataProvider } from '@happier-dev/plugin-ui/components';
-import { type HappierPublicProfileLabels, type HappierPublicProfileOwner, type HappierPublicProfileUsageHost } from '@happier-dev/plugin-ui/presentation';
+import { type HappierPublicProfileLabels, type HappierPublicProfileOwner, type HappierPublicProfileStorePublishedHost,
+  type HappierPublicProfileUsageHost } from '@happier-dev/plugin-ui/presentation';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, type PublicProfileSnapshotV1 } from '@happier-dev/protocol/account/publicProfile';
 import { createPublicProfileProjector, type PublicProfileDataProjection, type projectPublicProfilePreview } from '@happier-dev/protocol/account/projectPublicProfile';
 import { PublicProfilePreviewResultV1Schema } from '@happier-dev/protocol/account/publicProfileIntents';
@@ -17,6 +18,7 @@ import type { AccountSettingsScope } from '@/sync/domains/settings/scope/account
 import { t } from '@/text';
 import { publicProfilePageLabels, usePublicProfileUsageHost } from './publicProfilePresentation';
 import { usePublicProfileOwnerRead } from './usePublicProfileOwnerRead';
+import { usePublicProfileStorePublishedHost } from './publicProfileStorePublished';
 import { DEFAULT_PUBLIC_PROFILE_QUERY, publicProfileRecordPeriod } from './publicProfileDraft';
 
 type PreviewSource = Omit<Parameters<typeof projectPublicProfilePreview>[0], 'layout'>;
@@ -29,7 +31,9 @@ export type PublicProfileWidgetPreview =
       /** The editor already owns the policy projection; standalone setup admits its source here. */
       projection?: PublicProfileDataProjection;
       /** Edit on the owner's page: the same in-place hidden presentation the page itself draws for its owner. */
-      owner?: HappierPublicProfileOwner }>
+      owner?: HappierPublicProfileOwner;
+      /** The Home's Published in Store cards, as the visitor's page draws them. */
+      storePublished?: HappierPublicProfileStorePublishedHost }>
   | Readonly<{ kind: 'unavailable'; reason: string }>;
 const PublicProfileWidgetPreviewContext = React.createContext<PublicProfileWidgetPreview | null>(null);
 
@@ -96,6 +100,7 @@ export function PublicProfileWidgetPreviewRead(props: Readonly<{
   }, [read, record]);
   const snapshot = record?.snapshot ?? local;
   const usage = usePublicProfileUsageHost(props.scope.serverId, snapshot ?? null);
+  const storePublished = usePublicProfileStorePublishedHost(read?.storePublished);
   const failed = state.kind === 'failed' ? t('publicIdentity.profile.reasons.preparation_unavailable') : reason;
   // The setup's own controls (size, inputs) never wait for the page: only its preview slot does.
   const preview = React.useMemo<PublicProfileWidgetPreview>(() => read && snapshot ? {
@@ -103,7 +108,8 @@ export function PublicProfileWidgetPreviewRead(props: Readonly<{
     source: { context: read.context, snapshot, policy: record?.policy ?? DEFAULT_PUBLIC_PROFILE_POLICY_V1,
       metadata: record?.metadata ?? {}, appearance: { atmosphere: { source: 'none' as const }, theme: 'auto' as const } },
     labels: publicProfilePageLabels(read.context, snapshot, null, publicProfileRecordPeriod(record)), usage,
-  } : { kind: 'unavailable', reason: failed ?? t('publicIdentity.editor.preparing') }, [read, snapshot, record, usage, failed]);
+    ...(storePublished ? { storePublished } : {}),
+  } : { kind: 'unavailable', reason: failed ?? t('publicIdentity.editor.preparing') }, [read, snapshot, record, usage, storePublished, failed]);
   return <PublicProfileWidgetPreviewProvider value={preview}>{props.children}</PublicProfileWidgetPreviewProvider>;
 }
 
@@ -128,6 +134,7 @@ export const PublicProfileWidgetSurface = React.memo(function PublicProfileWidge
   if (!view || !preview) return <SurfaceStateCard testID={props.testID} kind="unavailable" title={t('publicIdentity.page.blockUnavailable')} />;
   return <CorePluginUiPresentationScope><HappierPublicProfileWidget view={view} widgetId={props.instance.id}
     labels={preview.labels} usage={preview.usage} testID={props.testID}
+    {...(preview.storePublished ? { storePublished: preview.storePublished } : {})}
     {...(preview.owner ? { owner: preview.owner } : {})} /></CorePluginUiPresentationScope>;
 });
 

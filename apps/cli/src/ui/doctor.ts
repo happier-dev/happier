@@ -28,6 +28,7 @@ import {
     formatDoctorSpawnPathLabel,
 } from '@/ui/doctorRuntimeDiagnostics'
 import { renderDoctorHappierRuntimeInventory } from '@/ui/doctorRuntimeInventory'
+import { formatPublishedDaemonHomeRoute, formatUnregisteredMachine, readPublishedDaemonHomeRoute } from '@/daemon/homeRouteStatus'
 import {
     redactDaemonStateForDisplay,
     redactDoctorDiagnosticText,
@@ -240,7 +241,7 @@ export async function runDoctorCommand(filter?: 'all' | 'daemon'): Promise<void>
             console.log(`  Machine RPCs: ${inspection.machineControlReady === true
                 ? chalk.green('registered')
                 : inspection.machineControlReady === false
-                    ? chalk.red('not registered — this daemon cannot serve machine RPCs')
+                    ? chalk.red(await formatUnregisteredMachine(readPublishedDaemonHomeRoute(state.homeRoute)))
                     : chalk.gray('(unknown — readiness unconfirmed)')}`);
         } else if (inspection.status === 'starting') {
             console.log(chalk.yellow('⚠️  Daemon is starting or control status is unknown'));
@@ -249,6 +250,11 @@ export async function runDoctorCommand(filter?: 'all' | 'daemon'): Promise<void>
             console.log(chalk.yellow('⚠️  Daemon state exists but process not running (stale)'));
         } else {
             console.log(chalk.red('❌ Daemon is not running'));
+        }
+
+        if (state && (inspection.status === 'starting' || inspection.status === 'running')) {
+            const homeRoute = readPublishedDaemonHomeRoute(state.homeRoute);
+            if (homeRoute) console.log(`  Home connection: ${await formatPublishedDaemonHomeRoute(homeRoute)}`);
         }
 
         // Show daemon state file

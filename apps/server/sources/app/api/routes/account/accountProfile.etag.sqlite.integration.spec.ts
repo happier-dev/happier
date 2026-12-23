@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AccountProfileResponseSchema } from "@happier-dev/protocol";
 import { AccountSelfProfileV1Schema } from "@happier-dev/protocol/account/profile";
+import { deriveEd25519KeyPair } from "@happier-dev/protocol/crypto/ed25519";
+import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { signMachineContentRootRequestV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 
 import { db } from "@/storage/db";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -53,8 +56,44 @@ describe("GET /v1/account/profile content-only ETag (excluding timestamp)", () =
             () => db.homeGovernancePolicy.deleteMany(),
             () => db.accountIdentity.deleteMany(),
             () => db.accountChange.deleteMany(),
+            () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it("names only this Account's unanswered Machine key requests in the start-up read", async () => {
+        const base64Url = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
+        const installation = deriveEd25519KeyPair(new Uint8Array(32).fill(3));
+        const { publicKey: xwingPk } = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
+        const [owner, other] = await Promise.all(["owner", "other"].map(() => db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: "e2ee" }, select: { id: true },
+        })));
+        const seedMachine = async (accountId: string, waiting: boolean, revokedAt: Date | null = null) => {
+            const id = randomUUID();
+            const request = { v: 1 as const, homeId: "srv_waiting", accountId, machineId: id, installationId: randomUUID(),
+                installationEd25519Pk: base64Url(installation.publicKey), signInId: null, xwingPk: base64Url(xwingPk) };
+            await db.machine.create({ data: { id, accountId, metadata: "opaque", revokedAt, ...(waiting ? { contentRootUpgradeV1: {
+                phase: "pending", request: { op: "request", request,
+                    installationSignature: signMachineContentRootRequestV1(request, installation.secretKey) },
+            } } : {}) } });
+            return id;
+        };
+        const waiting = await seedMachine(owner!.id, true);
+        await seedMachine(owner!.id, false);
+        await seedMachine(owner!.id, true, new Date());
+        await seedMachine(other!.id, true);
+        const token = await createAccountTokenForTests(owner!.id, { kind: "account", authority: "present_user" });
+
+        await withAuthenticatedTestApp(registerAccountProfileRoute, async app => {
+            const read = async (query: string) => {
+                const response = await app.inject({ method: "GET", url: `/v1/account/profile${query}`,
+                    headers: { authorization: `Bearer ${token}` } });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            expect((await read("?includeRepairCandidates=1")).pendingMachineContentRootIds).toEqual([waiting]);
+            expect(await read("")).not.toHaveProperty("pendingMachineContentRootIds");
+        }, { authentication: "real" });
     });
 
     async function seedAccountWithContent() {

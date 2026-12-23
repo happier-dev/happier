@@ -373,7 +373,7 @@ export const SessionSummaryCard = React.memo(function SessionSummaryCard(props: 
     const availabilityLabel = model.scope === 'realm_unavailable'
         ? t('sessionBoard.board.unavailable.reason')
         : model.availability === 'locked'
-            ? resolveSessionAwarenessContentLabel(model.encryption) ?? t('status.encryptedUnavailable')
+            ? resolveSessionAwarenessContentLabel(model.encryption, model.contentReadFailure) ?? t('status.encryptedUnavailable')
             : null;
     const ask = model.needsYou;
     const prompts = React.useMemo(() => (ask === null ? null : ask.request.kind === 'permission'

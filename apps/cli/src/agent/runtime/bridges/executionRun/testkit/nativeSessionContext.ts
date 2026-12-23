@@ -22,7 +22,8 @@ import type { ExternalSessionHostOperationPortFactory } from '@/agent/runtime/re
 export function createNativeSessionBoundary(
     providerSessionId: (request: AgentSessionOpenRequest) => string = () => 'registry-native-session',
 ) {
-    type Output = { kind: 'message-delta'; text: string } | { kind: 'tool-call'; path: string };
+    type Output = { kind: 'message-delta'; text: string } | { kind: 'tool-call'; path: string }
+        | Pick<Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>, 'kind' | 'skills'>;
     const opens: AgentSessionOpenRequest[] = [];
     const inputs: AgentSessionSendRequest[] = [];
     const inputWaiters: Array<Readonly<{ count: number; resolve(): void }>> = [];
@@ -31,6 +32,8 @@ export function createNativeSessionBoundary(
     let readDisposed = () => false;
     let emitCurrent: ((output: Output) => void) | undefined;
     let completeCurrent: ((text: string, modelId?: string) => void) | undefined;
+    type RuntimeEnd = Pick<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-ended' }>, 'cause' | 'retryable' | 'diagnostic'>;
+    let endCurrent: ((outcome: RuntimeEnd) => void) | undefined;
     return {
         opens,
         inputs,
@@ -60,7 +63,9 @@ export function createNativeSessionBoundary(
                 const turnId = currentInput.delivery.turnId;
                 listener?.(output.kind === 'tool-call'
                     ? { ...base(), kind: 'tool-call', turnId, toolCallId: 'fixture-tool', toolName: 'Read', input: { path: output.path } }
-                    : { ...base(), ...output, turnId, channel: 'assistant' });
+                    : output.kind === 'skill-usage'
+                        ? { ...base(), ...output, turnId }
+                        : { ...base(), ...output, turnId, channel: 'assistant' });
             };
             completeCurrent = (text, modelId) => {
                 if (!currentInput) throw new Error('The external Agent has no admitted input');
@@ -73,6 +78,7 @@ export function createNativeSessionBoundary(
                 listener?.({ ...base(), kind: 'turn-complete', turnId });
                 currentInput = null;
             };
+            endCurrent = outcome => listener?.({ ...base(), kind: 'runtime-ended', ...outcome });
             return {
                 functionToolsDelivered: Boolean(request.functionTools),
                 watch(next) {
@@ -104,6 +110,10 @@ export function createNativeSessionBoundary(
         complete(text = JSON.stringify({ summary: 'Completed.', deliverables: [] }), modelId?: string) {
             if (!completeCurrent) throw new Error('The external Agent has not opened');
             completeCurrent(text, modelId);
+        },
+        end(outcome: RuntimeEnd) {
+            if (!endCurrent) throw new Error('The external Agent has not opened');
+            endCurrent(outcome);
         },
     };
 }

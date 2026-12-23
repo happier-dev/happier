@@ -32,7 +32,7 @@ describe('plugin UI surface context', () => {
   it('discloses canonical Project identity and accepted context through a closed target', () => {
     const target = { kind: 'project', projectKey: 'logical-project',
       repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/repo' },
-      source: { serverId: 'home', source: { id: 'source', revision: 1, name: 'Repo', audience: [], createdByAccountId: 'owner',
+      source: { serverId: 'home', source: { id: 'source', revision: 1, name: 'Repo', audience: [], createdByAccountId: 'owner', owner: { kind: 'account', accountId: 'owner' },
         repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
           repository: { nameWithOwner: 'acme/repo', cloneUrl: 'https://github.com/acme/repo.git', visibility: 'private' }, protocol: 'https' } } },
       checkout: { id: 'checkout', serverId: 'home', machineId: 'offline', rootPath: '/repo', createdAtMs: 1 } };
@@ -221,6 +221,7 @@ describe('plugin UI surface context', () => {
       'sessionHeaderAction',
       'projectSurface',
       'machineSurface',
+      'deploymentEnvironmentSurface',
       'appSurface',
       'browserSurface',
       'rightSidebarSurface',
@@ -233,6 +234,7 @@ describe('plugin UI surface context', () => {
     for (const placement of [
       'projectSurface',
       'machineSurface',
+      'deploymentEnvironmentSurface',
       'appSurface',
       'browserSurface',
       'rightSidebarSurface',
@@ -261,6 +263,7 @@ describe('plugin UI surface context', () => {
       'sessionPane',
       'projectSurface',
       'machineSurface',
+      'deploymentEnvironmentSurface',
       'appSurface',
       'browserSurface',
       'rightSidebarSurface',

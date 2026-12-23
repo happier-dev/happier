@@ -82,6 +82,24 @@ describe('SessionSpawnNewInputV2Schema', () => {
     }).success).toBe(false);
   });
 
+  it('admits Cursor Cloud Start through the receiving Home without a Machine or checkout', () => {
+    const schema = sessionSpawnInput.SessionSpawnNewActionInputV2Schema;
+    const home = {
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } },
+      directory: { kind: 'managed' },
+      sessionPlacement: { kind: 'home' },
+      configuration: { ...cloudConfiguration, providerEnvironment: freshEnvironment },
+      initialInput: { text: 'Write a short README' },
+    };
+    expect(sessionSpawnInput.admitSessionSpawnNewActionInputV2(schema.parse(home))).toEqual(home);
+    expect(schema.safeParse({ ...home, executionTarget: input.executionTarget }).success).toBe(false);
+    expect(schema.safeParse({ ...home, configuration: cloudConfiguration }).success).toBe(false);
+    expect(schema.safeParse({ ...home, directory: input.directory }).success).toBe(false);
+    expect(schema.safeParse({
+      ...home, sessionPlacement: { ...home.sessionPlacement, projectFiles: { kind: 'copy_once' } },
+    }).success).toBe(false);
+  });
+
   it('requires task text after a title directive when starting a Cloud Session', () => {
     const cloud = { ...cloudController, configuration: { ...cloudConfiguration, providerEnvironment: freshEnvironment } };
     expect(sessionSpawnInput.SessionSpawnNewActionInputV2Schema.safeParse({
@@ -240,10 +258,8 @@ describe('SessionSpawnNewInputV2Schema', () => {
     // Server-start drafts describe birth, never the transport observer's preference.
     expect(sessionSpawnInput.SessionServerStartSpawnDraftV1Schema.safeParse(observed).success).toBe(false);
   });
-  it('keeps transport observation out of both Agent authoring contracts', () => {
-    expect(sessionSpawnInput.SessionSpawnNewAgentAuthoringInputV2Schema.safeParse(input).success).toBe(true);
+  it('keeps transport observation out of the Agent authoring contract', () => {
     expect(sessionSpawnInput.SessionSpawnNewActionAgentAuthoringInputV2Schema.safeParse(input).success).toBe(true);
-    expect(sessionSpawnInput.SessionSpawnNewAgentAuthoringInputV2Schema.safeParse({ ...input, observeSessionCommit: true }).success).toBe(false);
     expect(sessionSpawnInput.SessionSpawnNewActionAgentAuthoringInputV2Schema.safeParse({ ...input, observeSessionCommit: true }).success).toBe(false);
   });
   it('admits private authoring provenance for negotiated spawn while excluding server-visible drafts', () => {

@@ -20,6 +20,7 @@ type PersistedServerProfile = Readonly<{
   serverUrl: string;
   localServerUrl?: string;
   webappUrl: string;
+  clientCertificate?: unknown;
 }>;
 
 type PersistedServerSettings = Readonly<{
@@ -35,7 +36,7 @@ export function readActiveServerFromSettingsFile(path: string): PersistedServerS
     if (!Number.isFinite(schemaVersion) || schemaVersion < 5) return null;
     const activeServerId = sanitizeServerIdForFilesystem((raw as any).activeServerId ?? '', '');
     const serversRaw = (raw as any).servers;
-    if (!activeServerId || !serversRaw || typeof serversRaw !== 'object') return null;
+    if (!serversRaw || typeof serversRaw !== 'object') return null;
 
     const observations = readSavedProfileObservations(path);
     const servers: Record<string, PersistedServerProfile> = {};
@@ -54,13 +55,22 @@ export function readActiveServerFromSettingsFile(path: string): PersistedServerS
         serverUrl,
         ...(localServerUrl ? { localServerUrl } : {}),
         webappUrl,
+        clientCertificate: value.clientCertificate,
       };
     }
-    if (!servers[activeServerId]) return null;
+    // A one-command URL or ID can address a saved profile even when no
+    // default CLI profile has been selected on this machine.
     return { activeServerId, servers };
   } catch {
     return null;
   }
+}
+
+export function readServerSelectionCertificate(
+  persisted: PersistedServerSettings | null,
+  activeServerId: string,
+): unknown {
+  return persisted?.servers[activeServerId]?.clientCertificate;
 }
 
 function normalizeServerUrl(url: string): string {
@@ -266,7 +276,7 @@ export function resolveServerSelection(params: Readonly<{
 
 type RecoveryHomeSelection =
   | (RecoveryHomeAddress & Readonly<{ ok: true; serverIdentityId: string; addressChanged: boolean }>)
-  | Readonly<{ ok: false; code: 'home-identity-mismatch' | 'home-address-mismatch' | 'unsupported' }>;
+  | Readonly<{ ok: false; code: 'home-identity-mismatch' | 'home-address-mismatch' | 'home_not_selected' | 'home_unreachable' | 'unsupported' | 'home_too_old' }>;
 
 /** Select one destination for a recovery proof while its persisted profile stays selected. */
 export async function resolveRecoveryHomeSelection(params: Readonly<{
@@ -278,7 +288,7 @@ export async function resolveRecoveryHomeSelection(params: Readonly<{
 }>): Promise<RecoveryHomeSelection> {
   const [
     { resolveServerProfileHomeIdentityId },
-    { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot },
+    { isOlderHome, OLDER_HOME_CODE, observeServerFeaturesSnapshot, readMissingHomeIdentityCause, readServerIdentityIdFromFeaturesSnapshot },
     { normalizeServerHttpBaseUrl },
     { canonicalizeKeyChallengeV2AudienceOrigin },
   ] = await Promise.all([
@@ -303,8 +313,9 @@ export async function resolveRecoveryHomeSelection(params: Readonly<{
   const snapshot = await readHome(selected.apiServerUrl);
   params.signal?.throwIfAborted();
   const reachedIdentity = readServerIdentityIdFromFeaturesSnapshot(snapshot);
-  if (!reachedIdentity) return { ok: false, code: supplied ? 'home-address-mismatch' : 'unsupported' };
+  if (!reachedIdentity) return { ok: false, code: supplied ? 'home-address-mismatch' : readMissingHomeIdentityCause(selected.serverUrl, snapshot) };
   if (savedIdentity && reachedIdentity !== savedIdentity) return { ok: false, code: 'home-identity-mismatch' };
+  if (isOlderHome(snapshot)) return { ok: false, code: OLDER_HOME_CODE };
 
   const policyLocked = params.organizationPolicy.status === 'loaded' && params.organizationPolicy.policy.home?.locked;
   const descriptor = snapshot.status === 'ready' ? snapshot.features.homeConnectionDescriptor : undefined;

@@ -160,8 +160,6 @@ it.each([
         currentMachineHost: metadata.host, currentMachineHomeDir: metadata.homeDir,
         processEnv: {}, getApiMachineForSessions: () => null, browserSidecarControlAdapterFactory: factory,
         browserRecordingStreamFrameEncoderFactory: encoder,
-        readMachineMemory: () => ({ reported: true, totalBytes: 8 * 1024 ** 3, availableBytes: 8 * 1024 ** 3,
-            usedBytes: 0, pressure: { level: 'calm', source: 'none' } }),
         daemonSessionMutationCustody: ownerCustody,
         onBrowserControlRoutesReady: value => { control = value; },
         onBrowserRecordingRuntimeReady: value => { recording = value; },

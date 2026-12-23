@@ -68,7 +68,7 @@ import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { ProjectPageV1 } from './projectRouteState';
 import { useActiveServerAccountScope, useProjectAccountRows } from '@/sync/domains/state/storage';
 import { resolveProjectTerminalScope } from './projectTerminalScope';
-import { CheckoutReachabilityLine, CheckoutReachabilityScope } from '@/components/workspaces/reachability/checkoutReachability';
+import { CheckoutReachabilityLine, CheckoutReachabilityScope, useCheckoutReachabilityAnnouncement } from '@/components/workspaces/reachability/checkoutReachability';
 import { ManagedWorkspaceStartOfferedBeside } from '@/components/workspaces/reachability/ManagedWorkspaceStoppedState';
 import { CodeIntelligencePaneTab } from '@/components/workspaces/files/intelligence/CodeIntelligencePaneTab';
 import { useCodeIntelligencePaneProducer } from '@/components/workspaces/files/intelligence/codeIntelligencePaneStore';
@@ -363,16 +363,20 @@ function readProjectRightSidebarColumn(model: ReturnType<typeof useProjectRightS
 
 const ProjectRightSidebarContext = React.createContext<ReturnType<typeof useProjectRightSidebarModel> | null>(null);
 
-export function ProjectRightSidebarProvider(props: React.PropsWithChildren<ProjectRightPanelProps>): React.ReactElement {
+export function ProjectRightSidebarProvider(props: React.PropsWithChildren<ProjectRightPanelProps & Readonly<{ announceCheckout?: boolean }>>): React.ReactElement {
     const model = useProjectRightSidebarModel(props);
     const executeNavigation = useMountedScopeActionCommand(model.pluginProjection.accountLifetime?.scope ?? null);
     const selectKeyboardTab = React.useCallback((tab: string) => executeNavigation('shell.column.set',
         { column: 'side', visible: true, tab }, { kind: 'shell.column', column: 'side',
             read: () => readProjectRightSidebarColumn(model) }), [executeNavigation, model]);
     useRightSidebarKeyboardCommands(model.rightPanelTabs, selectKeyboardTab);
-    // The Project page and this pane each head their column with the checkout's reachability line; surfaces beneath inherit it.
     return <ProjectRightSidebarContext.Provider value={model}>
-        <CheckoutReachabilityScope scope={model.workspaceScope}>{props.children}</CheckoutReachabilityScope>
+        <View style={stylesheet.body}>
+            {props.announceCheckout ? <CheckoutReachabilityLine scope={model.workspaceScope} testID="project-checkout-reachability" /> : null}
+            <CheckoutReachabilityScope scope={props.announceCheckout ? model.workspaceScope : undefined}>
+                {props.children}
+            </CheckoutReachabilityScope>
+        </View>
     </ProjectRightSidebarContext.Provider>;
 }
 
@@ -490,6 +494,7 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
         availableTabIds, rightTabSelection, activeTab, activeInstanceKey,
         activePaneLaunch, pluginBinding, setActiveTab, checkoutWorkspace,
     } = props.model;
+    const parentAnnouncesMachine = useCheckoutReachabilityAnnouncement(workspaceScope.serverId, workspaceScope.machineId);
     const scriptsWorkspace = checkoutWorkspace ? resolveProjectScriptsWorkspace(checkoutWorkspace) : null;
     const {
         openFileInDetails,
@@ -537,8 +542,8 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
                 onClose={deviceType === 'phone' ? props.onRequestClose ?? props.model.pane.closeRight : undefined}
                 testID="project-rightpanel-header"
             />
-            {/* The page's line spans only its own column, and a phone pane covers it: the pane says it under its header too. */}
-            <CheckoutReachabilityLine scope={workspaceScope} testID="project-rightpanel-reachability" />
+            {!parentAnnouncesMachine ? <CheckoutReachabilityLine scope={workspaceScope} testID="project-rightpanel-reachability" /> : null}
+            <CheckoutReachabilityScope scope={workspaceScope}>
             <View style={styles.body}>
                 {/* Beside the Code page, which says a stopped workspace once with Start, the pane's line leaves Start to it (lab project-stopped). */}
                 <ManagedWorkspaceStartOfferedBeside offered={props.activePage === 'code' && deviceType !== 'phone'}>
@@ -674,6 +679,7 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
                 </SidePaneBodyProvider></SurfaceStateSizeProvider>
                 </ManagedWorkspaceStartOfferedBeside>
             </View>
+            </CheckoutReachabilityScope>
         </View>
         </PaneHeaderSlotProvider>
     );

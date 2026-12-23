@@ -2,9 +2,15 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { writeExecutableShimSync } from '../../../../apps/cli/src/testkit/fs/executableShim';
+import { OPENCODE_CONFIG_CONTENT_ENV_KEY, OPENCODE_PROVIDER_OWNED_ENV_KEYS } from '../../../../packages/plugins/opencode/src/agent/providerBinding/adapter';
 
 /** Synthetic OpenCode V1 process for journeys that need the owned serve launch. */
-export async function writeOpenCodeResponsesBoundary(directory: string, options?: { auditNativeSessions?: boolean }): Promise<void> {
+export async function writeOpenCodeResponsesBoundary(directory: string, options?: {
+  auditNativeSessions?: boolean;
+  nativeReply?: { modelId: string; text: string };
+  rateLimitedModelId?: string;
+  rateLimitedPrompt?: string;
+}): Promise<void> {
   const script = join(directory, 'fake-opencode-native.mjs');
   await writeFile(script, String.raw`
 import { randomUUID } from 'node:crypto';
@@ -20,13 +26,29 @@ if (!process.argv.includes('serve') || portAt < 0) process.exit(1);
 const port = Number(process.argv[portAt + 1]);
 const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}');
 const sessions = new Map();
+const subscribers = new Set();
+const rateLimitedModelId = ${JSON.stringify(options?.rateLimitedModelId ?? null)};
+const rateLimitedPrompt = ${JSON.stringify(options?.rateLimitedPrompt ?? null)};
 const auditNativeSessions = ${options?.auditNativeSessions === true};
+const nativeReply = ${JSON.stringify(options?.nativeReply ?? null)};
+const declaredModel = nativeReply?.modelId ?? rateLimitedModelId;
+const nativeModelSeparator = declaredModel?.indexOf('/') ?? -1;
+const nativeProviderId = declaredModel?.slice(0, nativeModelSeparator);
+const nativeModelId = declaredModel?.slice(nativeModelSeparator + 1);
+const providerCredentialKeys = ${JSON.stringify(OPENCODE_PROVIDER_OWNED_ENV_KEYS.filter(key => key !== OPENCODE_CONFIG_CONTENT_ENV_KEY))};
 const expandEnvironment = value => value?.replace(/\{env:([^}]+)\}/g, (_match, key) => process.env[key] ?? '');
 const vendorReply = async (input, requestedModel) => {
   const slash = config.model?.indexOf('/') ?? -1;
   const providerId = requestedModel?.providerID ?? config.model?.slice(0, slash);
   const model = requestedModel?.modelID ?? config.model?.slice(slash + 1);
   const provider = config.provider?.[providerId];
+  if (nativeReply && providerId + '/' + model === nativeReply.modelId) {
+    const providerEnvironmentPresent = Object.keys(config.provider ?? {}).length > 0
+      || providerCredentialKeys.some(key => Object.hasOwn(process.env, key));
+    appendFileSync(new URL('./native-opencode-isolation.log', import.meta.url),
+      JSON.stringify({ modelId: nativeReply.modelId, providerEnvironmentPresent }) + '\n');
+    return { providerId, model, text: nativeReply.text };
+  }
   if (!provider?.options?.baseURL || !model) throw new Error('Missing selected native Provider configuration');
   const chat = provider.npm === '@ai-sdk/openai-compatible';
   const headers = { 'content-type': 'application/json' };
@@ -56,6 +78,8 @@ createServer(async (request, response) => {
   if (path === '/event' || path === '/global/event') {
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     response.write('data: {"type":"server.connected","properties":{}}\n\n');
+    subscribers.add(response);
+    response.once('close', () => subscribers.delete(response));
     return;
   }
   if (request.method === 'POST' && path === '/session') {
@@ -73,7 +97,14 @@ createServer(async (request, response) => {
     return reply(session);
   }
   if (path === '/session/status' || path === '/global/config') return reply({});
-  if (path === '/provider') return reply({ all: [], connected: [], default: {} });
+  if (path === '/provider') {
+    if (!nativeProviderId || !nativeModelId) return reply({ all: [], connected: [], default: {} });
+    return reply({
+      all: [{ id: nativeProviderId, models: { [nativeModelId]: { id: nativeModelId } } }],
+      connected: [nativeProviderId],
+      default: { [nativeProviderId]: nativeModelId },
+    });
+  }
   if (path === '/session') return reply([...sessions.values()].map(item => item.session));
   if (path === '/mcp' && request.method === 'POST') return reply({ [(await payload()).name]: { status: 'connected' } });
   if (path.endsWith('/disconnect') || path.endsWith('/abort')) return reply(true);
@@ -88,19 +119,34 @@ createServer(async (request, response) => {
   const prompt = await payload();
   const text = prompt.parts.filter(part => part.type === 'text').map(part => part.text).join('\n');
   try {
-    const answer = await vendorReply(text, prompt.model);
+    const selectedModelId = prompt.model && prompt.model.providerID + '/' + prompt.model.modelID;
+    const rateLimited = rateLimitedModelId !== null && selectedModelId === rateLimitedModelId
+      && (rateLimitedPrompt === null || text.includes(rateLimitedPrompt));
+    const answer = rateLimited
+      ? { providerId: nativeProviderId, model: nativeModelId, text: '' }
+      : await vendorReply(text, prompt.model);
     const now = Date.now();
     const userId = prompt.messageID ?? 'msg_' + randomUUID();
     const messageId = 'msg_' + randomUUID();
     active.messages.push({ info: { id: userId, sessionID: sessionId, role: 'user',
       time: { created: now }, agent: 'build', model: { providerID: answer.providerId, modelID: answer.model } },
       parts: prompt.parts.map(part => ({ ...part, id: 'prt_' + randomUUID(), messageID: userId, sessionID: sessionId })) });
+    const error = { name: 'APIError', data: { statusCode: 429, isRetryable: true } };
     const assistant = { info: { id: messageId, sessionID: sessionId, parentID: userId, role: 'assistant',
       time: { created: now, completed: now }, modelID: answer.model, providerID: answer.providerId,
       mode: 'build', path: { cwd: process.cwd(), root: process.cwd() }, cost: 0,
-      tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }, finish: 'stop' },
-      parts: [{ id: 'prt_' + randomUUID(), sessionID: sessionId, messageID: messageId, type: 'text', text: answer.text }] };
+      tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+      ...(rateLimited ? { error } : { finish: 'stop' }) },
+      parts: rateLimited ? [] : [{ id: 'prt_' + randomUUID(), sessionID: sessionId, messageID: messageId, type: 'text', text: answer.text }] };
     active.messages.push(assistant);
+    if (rateLimited) {
+      for (const subscriber of subscribers) {
+        subscriber.write('data: ' + JSON.stringify({ type: 'session.error', properties: { sessionID: sessionId, error } }) + '\n\n');
+        subscriber.write('data: ' + JSON.stringify({ type: 'session.idle', properties: { sessionID: sessionId } }) + '\n\n');
+      }
+      appendFileSync(new URL('./native-opencode-rate-limit.log', import.meta.url),
+        JSON.stringify({ sessionId, userId, selectedModelId, input: text }) + '\n');
+    }
     return reply(assistant);
   } catch (error) {
     const reason = error.message === 'Missing selected native Provider configuration' ? 'missing_provider'

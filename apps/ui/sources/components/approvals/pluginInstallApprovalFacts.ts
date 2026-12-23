@@ -1,8 +1,7 @@
 import { PluginChangePendingReviewResultSchema, type PluginChangePendingReviewResult } from '@happier-dev/protocol/marketplace/internal';
-import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { PluginInstallActionInputSchema } from '@happier-dev/protocol/actions/specs/pluginDevelopment';
 import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import { describePluginContentOmissions } from '@/components/settings/plugins/model/pluginMarketplaceModel';
+import { describePluginContentOmissions, projectPendingInstallationReview } from '@/components/settings/plugins/model/pluginMarketplaceModel';
 import { t } from '@/text';
 import type { ApprovalActionFieldsPresentation } from './approvalFieldValues';
 
@@ -19,15 +18,6 @@ function readPendingReview(row: ApprovalFieldRow) {
   } catch {
     return null;
   }
-}
-
-/**
- * The evaluated review identifies an installation or an update with changed scope.
- */
-export function readPluginInstallApprovalChange(preview: unknown): 'install' | 'update' | null {
-  const pendingReview = readPluginInstallApprovalPendingReview(preview);
-  if (!pendingReview) return null;
-  return pendingReview.reason === 'authorityExpansion' ? 'update' : 'install';
 }
 
 /**
@@ -69,6 +59,16 @@ export function listPluginInstallConsentFacts(
   const { review, reason, authorityExpansion, currentVersion } = pendingReview;
   const { source, notImported, publisherIdentity } = review;
   const omissions = describePluginContentOmissions(notImported);
+  const { authority } = projectPendingInstallationReview(pendingReview);
+  const rights = [t('settingsPlugins.installReviewSections.daemonRightsDisclosure')];
+  if (authority.lastKnownHostAuthority === 'administrator') {
+    rights.push(t('settingsPlugins.installReviewSections.daemonAdministratorLastObserved'));
+  } else if (authority.lastKnownHostAuthority === 'unknown') {
+    rights.push(t('settingsPlugins.installReviewSections.daemonAdministratorUnknown'));
+  }
+  if (authority.tailscaledOperator.authorization === 'allowed') {
+    rights.push(t('settingsPlugins.installReviewSections.daemonTailscaleLastObserved'));
+  }
   const scopeIsVisible = (scope: PluginInstallPendingReview['authorityExpansion'][number]) =>
     reason !== 'authorityExpansion' || authorityExpansion.includes(scope);
   const requiredLabels = [
@@ -96,6 +96,7 @@ export function listPluginInstallConsentFacts(
           : [t('settingsPlugins.installReviewSections.publisherUnverified', publisherIdentity)]),
       ].join('\n'),
     },
+    { key: 'daemonRights', title: t('settingsPlugins.installReviewSections.daemonRightsTitle'), value: rights.join(' ') },
     ...(source.kind === 'git' ? [{ key: 'git', title: t('settingsPlugins.gitInstall.mode'),
       value: [source.locator, source.subdirectory, source.resolvedCommit].filter(Boolean).join('\n') }] : []),
     ...(omissions.length ? [{ key: 'notImported', title: t('settingsPlugins.gitInstall.notImported'), value: omissions.join('\n') }] : []),

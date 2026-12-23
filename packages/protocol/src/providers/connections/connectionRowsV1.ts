@@ -1,4 +1,5 @@
 import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
+export { providerSettingsForDescribeProjectionV1, type ProviderDescribeProjectionV1 } from './describeProjectionV1.js';
 import { splitProviderSettingsV1 } from "./catalogSchemasV1.js";
 export { splitProviderSettingsV1, composeProviderSettingsV1 } from "./catalogSchemasV1.js";
 export { reconcileProviderConnectionsCatalogV1 } from "./reconcileCatalogV1.js";
@@ -186,6 +187,13 @@ export function listProviderConnectionsCatalogSavedSecretRefsV1(catalog: Provide
     }
   }
   return refs;
+}
+export function listNewProviderConnectionsSavedSecretRefsV1(
+  previous: ProviderConnectionsCatalogV1,
+  candidate: ReturnType<typeof listProviderConnectionsCatalogSavedSecretRefsV1>,
+): string[] {
+  const previousBySlot = new Map(listProviderConnectionsCatalogSavedSecretRefsV1(previous).map(ref => [ref.path, ref.secretId]));
+  return [...new Set(candidate.filter(ref => previousBySlot.get(ref.path) !== ref.secretId).map(ref => ref.secretId))];
 }
 export function rewriteProviderConnectionsCatalogSavedSecretRefsV1(catalog: ProviderConnectionsCatalogV1, oldId: string, newId: string): ProviderConnectionsCatalogV1 {
   return { ...catalog, secretBindingsByConnectionId: Object.fromEntries(Object.entries(catalog.secretBindingsByConnectionId).map(([id, bindings]) => [id, {

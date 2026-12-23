@@ -142,7 +142,7 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
             // A flow sheet's list ends at its last row (`flowBottom`): that row's decoration is not something to scroll to.
             page.contained && containedGutterPx !== null ? SCROLL_CONTENT_EDGE_CLIP : null,
             containerStyle,
-            page.bottomChromeHeight > 0 ? { paddingBottom: (presentation === 'page' ? 0 : BASE_CONTENT_PADDING_BOTTOM) + page.bottomChromeHeight } : null,
+            page.bottomRoomHeight > 0 ? { paddingBottom: (presentation === 'page' ? 0 : BASE_CONTENT_PADDING_BOTTOM) + page.bottomRoomHeight } : null,
         ],
         showsVerticalScrollIndicator: scrollViewProps.showsVerticalScrollIndicator !== undefined
             ? scrollViewProps.showsVerticalScrollIndicator

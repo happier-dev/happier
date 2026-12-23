@@ -215,6 +215,11 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
             : {}),
         entryIntent: localState?.entryIntent ?? 'session',
         selectedProfileId: authoring.profileId ?? null,
+        ...(authoring.startAs?.kind === 'role' ? { authoredAgentChoice: authoring.startAs } : {}),
+        ...(authoring.startAs?.kind === 'crew' ? {
+            authoredAgentChoice: { kind: 'crew' as const, crewId: authoring.startAs.crewId },
+            ...(authoring.startAs.keepRunningAsBot ? { keepRunningAsBot: true as const } : {}),
+        } : {}),
         ...(authoring.approvalProfileId === undefined ? {} : { approvalProfileId: authoring.approvalProfileId }),
         ...(authoring.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: authoring.multiProviderPoolId }),
         selectedSecretId: localState?.selectedSecretId ?? null,
@@ -367,6 +372,20 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
         flushSessionDraft({ scope: input.scope, address: { kind: 'newSession', draftId: input.draftId } }),
         { tag: 'newSessionDraftRepository.flush' },
     );
+}
+
+/** Select the saved Preset in the existing composer draft. */
+export function writeNewSessionPresetToRepository(input: Readonly<{
+    scope: ServerAccountScope;
+    draftId: string;
+    profileId: string;
+}>): boolean {
+    const address = { kind: 'newSession' as const, draftId: input.draftId };
+    if (!getSessionDraftSnapshot(input.scope, address)) return false;
+    writeNewSessionDraft({ scope: input.scope, draftId: input.draftId,
+        patch: { authoring: { profileId: input.profileId, startAs: null } }, materializationIntent: 'userEdit' });
+    fireAndForget(flushSessionDraft({ scope: input.scope, address }), { tag: 'newSessionDraftRepository.flush' });
+    return true;
 }
 
 /** Title edits use the current authoring snapshot without rewriting Composer input. */

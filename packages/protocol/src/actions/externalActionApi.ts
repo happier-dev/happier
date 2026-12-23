@@ -1,6 +1,7 @@
 import { isOriginalAccountSessionSpawnCustodyV1, isOriginalSessionInputExternalActionCustody } from './externalActionBindingAuthority.js';
 import { AutomationScheduledSocialPostIdSchema } from '../automations/automationApiV3.js';
 import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from './actionIds.js';
+import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '../providers/providerActionIdsV1.js';
 import { isExternalSessionCloudReadActionIdV1 } from './actionIds.js';
 import { requestsExternalSessionCloudAccountV1 } from '../sessions/external/sourceCatalog.js';
 import { AdmittedSessionBrowserPolicyV1Schema } from '../sessions/access/sessionBrowserAccessV1.js';
@@ -19,7 +20,7 @@ import { ExternalActionRequestIdV1Schema, ExternalActionPreOpenFailureCodeSchema
 import { ExternalActionWorkflowSessionLeafV1Schema } from './workflowSessionChildV1.js';
 export { ExternalActionWorkflowSessionLeafV1Schema, projectExternalActionWorkflowSessionLeafContextV1, type ExternalActionWorkflowSessionLeafV1,
   type InstalledWorkflowSessionLeafAdmission } from './workflowSessionChildV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
 import { isRequesterOperationActionIdV1 } from './operations/actionIdsV1.js';
 import { ProjectSessionDefaultsAdmissionV1Schema, ProjectSessionDefaultsContextSelectionV1Schema, ProjectSessionDefaultsGetInputV1Schema, type ProjectSessionDefaultsAdmissionV1 } from '../projects/projectSessionDefaultsSelectionV1.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
@@ -27,9 +28,10 @@ import { SessionInitialAccessDraftV1Schema } from '../sessions/access/sessionIni
 export * from './externalActionHttpError.js';
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1 } from '../sessions/organization/batch.js';
+import { SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1, readSessionOrganizationWorkflowFilingV1, SessionSectionSetInputV1Schema } from '../sessions/organization/batch.js';
 import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGenerationV1Schema } from '../daemon/machineServiceLogsResource.js';
-import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MachineCustodianV1Schema, MachineAccessRoleV1Schema } from '../machines/machineAccessV1.js';
+import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MachineCustodianV1Schema, MachineAccessRoleV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
+import { MachineInstallationPublicIdentityV1Schema } from '../machines/identity/installationKeySchemas.js';
 import { WorkflowDirectRunAdmissionIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from './workflowTriggerActionIds.js';
 export { MachineNpmProfileAdmissionResponseV1Schema as ExternalActionMachineNpmProfileAdmissionResponseV1Schema } from '../machines/machineAccessV1.js';
@@ -50,19 +52,19 @@ import { DeploymentPreparationAdmissionV1Schema, isDeploymentPreparationActionId
 export { DeploymentPreparationAdmissionV1Schema, isDeploymentPreparationActionIdV1, projectDeploymentPreparationAdmissionV1, deploymentPreparationOperationForActionV1,
   type DeploymentPreparationAdmissionV1 } from '../deployments/deploymentPreparationAdmissionV1.js';
 import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1 } from '../auth/apiTokenActionIdsV1.js';
-import { ApiTokenGrantV1Schema, ApiTokenSessionSpawnAdmissionV1Schema, hasApiTokenUsageAppCallsScopeV1 } from '../auth/apiTokenGrantSchemaV1.js';
+import { ApiTokenGrantReadV1Schema, ApiTokenSessionSpawnAdmissionV1Schema, hasApiTokenUsageAppCallsScopeV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { DatabaseAgentLevelV1Schema } from '../deployments/deploymentEnvironmentDeployerV1.js';
 import { DatabaseAccessSummaryV1Schema } from '../databases/databaseAccessSummaryV1.js';
 import { DeploymentTargetMachinesV1Schema } from '../deployments/deploymentEnvironmentCreateV1.js';
-import { ProjectSourceOwnerV1Schema, ProjectSourcesCreateActionInputV1Schema } from '../projects/sources/projectSourceV1.js';
+import { ProjectSourceOwnerV1Schema, ProjectSourcesCreateActionInputV1Schema, ProjectSourcesReadInputV1Schema } from '../projects/sources/projectSourceV1.js';
 import { ProjectAccountWorkspaceRefKeyV1Schema } from '../projects/workspaceRefKeyV1.js';
 import { OpenProjectInputV1Schema } from '../projects/openProjectV1.js';
 import { SessionCreationTagV1Schema } from '../sessions/creation/sessionCreationIdentityV1.js';
 import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { readSessionPlacementProjectFilesV1, SessionInPlaceWorkspaceSelectionV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 import { GitHubAppCloneSelectionV1Schema, type GitHubAppCloneSelectionV1 } from '../identity/githubApps.js';
-import { PROJECT_SOURCE_CREATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
+import { PROJECT_SOURCE_CREATE_ACTION_ID_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { isProjectReadinessActionIdV1 } from './projectReadinessActionIdsV1.js';
 import { isMachineTerminalSessionReadActionIdV1 } from './specs/machineTerminalActionIdsV1.js';
 import { TerminalStreamReadRequestSchema } from '../terminal/stream.js';
@@ -107,14 +109,16 @@ import { ActionOperationListActionInputV1Schema, ActionOperationGetActionInputV1
 import { AccountEncryptionModeSchema, type AccountEncryptionMode } from '../features/payload/capabilities/encryptionCapabilities.js';
 import { readDeferredDeclarationDescriptor } from '../plugins/contributions/deferredDeclarationFields.js';
 import { WorkflowProjectTargetV1Schema } from '../workflows/workflowWorkspaceV1.js';
+import { ExternalActionTargetIdV1Schema, ExternalActionTargetV1Schema, type ExternalActionTargetV1 } from './externalActionTargetV1.js';
+export { ExternalActionTargetV1Schema, type ExternalActionTargetV1 } from './externalActionTargetV1.js';
 import type { ProjectAccountRowCipherV1, ProjectAccountRowReaderV1 } from '../projects/projectAccountRowCipherV1.js';
 import type { PromptArtifactRefV1 } from '../prompts/library/promptArtifactRefsV1.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
-import { MachineInstallationBindingV1Schema } from '../machines/identity/machineInstallationBindingV1.js';
+import { MachineInstallationBindingV1Schema, MachineInstallationRecipientPublicationV1Schema } from '../machines/identity/machineInstallationBindingV1.js';
 import { ManagedWakeTargetV1Schema } from '../machines/managed/managedIntentV1.js';
-import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from './projectActionFamily.js';
+import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from './projectActionIdsV1.js';
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from '../sessions/creation/sessionRequesterBootstrapSchemasV1.js';
 import type { ExternalActionRequesterAccountContextPurposeV1, InstallationKeyPinV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import type { ProjectTrustContentV1, ProjectTrustValueV1, ProjectWorkflowTrustContentV1, ProjectWorkflowTrustValueV1, QualifiedProjectTrustProjectV1 } from '../workspaces/projectSetup/projectTrustRowV1.js';
@@ -129,7 +133,7 @@ import { RunnerMachineContentKeyBindingV1Schema } from '../ephemeralRunner/machi
 import { RunnerClaimV1Schema } from '../ephemeralRunner/endpoint.js';
 import { MachineKindFromLegacyProjectionSchema } from '../machines/machineKind.js';
 import { PendingResetStartSetInputV1Schema } from '../sessions/pending/pendingRequestedActionV1.js';
-import { DaemonPluginMountedInvocationV1Schema } from '../plugins/actions/daemonInvocationV1.js';
+import { DaemonPluginMountedInvocationV1Schema, DaemonPluginStructuredMessageActionMountedBindingSchema } from '../plugins/actions/daemonInvocationV1.js';
 import { WorkflowAcceptedAuthorizationV1Schema } from '../workflows/workflowDefinitionV1.js';
 import { isRoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
 import { ManagedMachineActionIdV1Schema } from '../machines/managed/actionsV1.js';
@@ -140,8 +144,10 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { DiscussionIdSchema } from '../discussions/references.js';
 
 import {
+  ActionAutomationNoticesV1Schema,
   ActionExecuteFailureSchema,
   parseActionExecuteFailure,
+  readActionAutomationNoticesV1,
   type ActionExecuteResult,
 } from './actionExecutionResult.js';
 import { StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -226,7 +232,9 @@ export function projectExternalActionExecutionResultV1(value: unknown): ActionEx
   if (!result) return null;
 
   if (result.ok === true && Object.prototype.hasOwnProperty.call(result, 'result')) {
-    return { ok: true, result: result.result };
+    // Refusals already carry these notices; a success must not hide a skipped check.
+    const automationNotices = readActionAutomationNoticesV1(result.automationNotices);
+    return { ok: true, result: result.result, ...(automationNotices ? { automationNotices } : {}) };
   }
   if (result.ok !== false) return null;
 
@@ -249,6 +257,7 @@ export function readExternalActionProtectedRequestId(value: unknown): string | u
 const ExternalActionExecutionSuccessV1Schema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(true),
   result: z.unknown(),
+  automationNotices: z.optional(ActionAutomationNoticesV1Schema),
 }).check(z.superRefine((value, context) => {
   if (!Object.prototype.hasOwnProperty.call(value, 'result')) {
     context.addIssue({
@@ -665,8 +674,6 @@ export function serializeExternalActionResponseEnvelopeV1(value: unknown): Reado
   };
 }
 
-const ExternalActionTargetIdV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(256), z.refine((value) => value.trim() === value, 'target id must not have outer whitespace')));
-
 /**
  * Closed Account-server bootstrap projection used only to select an exact
  * Machine for a subsequent external Action request.
@@ -718,32 +725,6 @@ export const ExternalActionMachineBootstrapListV1Schema = lazyZodSchema(() => z.
 export type ExternalActionMachineBootstrapListV1 = z.infer<
   typeof ExternalActionMachineBootstrapListV1Schema
 >;
-
-/**
- * Target selection is transport metadata only. It never becomes Action input,
- * caller provenance, approval state, or a contributor-generation assertion.
- */
-export const ExternalActionTargetV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({
-    kind: z.literal('machine'),
-    machineId: ExternalActionTargetIdV1Schema,
-    /** Optional machine-local project target, cryptographically bound as transport metadata. */
-    project: z.optional(WorkflowProjectTargetV1Schema),
-  }).check(z.superRefine((value, context) => {
-    if (value.project && value.project.machineId !== value.machineId) {
-      context.addIssue({
-        code: "custom",
-        path: ['project', 'machineId'],
-        message: 'project target must match machineId',
-      });
-    }
-  })),
-  z.strictObject({
-    kind: z.literal('session'),
-    sessionId: ExternalActionTargetIdV1Schema,
-  }),
-]));
-export type ExternalActionTargetV1 = z.infer<typeof ExternalActionTargetV1Schema>;
 
 /** One strict equality owner for cryptographically bound external Action targets. */
 export function externalActionTargetsEqualV1(
@@ -909,16 +890,36 @@ export function projectExternalActionHandoffAdmissionV1(params: Readonly<{
     sourceMachineId: trim(params.sourceMachineId), targetMachineId: trim(input.targetMachineId) });
   return admission.success ? admission.data : undefined;
 }
+/**
+ * The receiving Machine as Home admitted it for this handoff's TARGET workspace capture: exact recipient,
+ * custodian, role, ownership and the requester's effective access class, which the strict Socket RPC
+ * admission context does not carry.
+ */
+export const ExternalActionHandoffWorkspaceTargetAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
+  machineAdmission: z.strictObject({ ...SocketRpcMachineAdmissionContextV1Schema.shape, effectiveAccessClass: MachineAccessClassV1Schema }),
+  ownership: z.enum(['owned', 'foreign']),
+  accessClass: MachineAccessClassV1Schema,
+  destinationInstallation: MachineInstallationPublicIdentityV1Schema,
+  /** The same installation's published X-Wing recipient and its Account-signed binding, when it has published one. */
+  installationRecipient: z.optional(MachineInstallationRecipientPublicationV1Schema),
+}).check(z.refine(value => value.machineAdmission.machineId === value.destinationInstallation.machineId
+  && value.machineAdmission.installationId === value.destinationInstallation.installationId,
+  'Workspace target admission must name one admitted installation')));
+export type ExternalActionHandoffWorkspaceTargetAdmissionV1 = z.infer<typeof ExternalActionHandoffWorkspaceTargetAdmissionV1Schema>;
 /** Both installations are issuer-observed, not inferred from a caller's Machine id. */
 export const ExternalActionHandoffBindingV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ExternalActionHandoffAdmissionV1Schema, {
   sourceInstallationId: ExternalActionTargetIdV1Schema,
   targetInstallationId: ExternalActionTargetIdV1Schema,
+  /** The requester's role on the TARGET, as Home admitted it once at this root. Later phases keep it. */
+  targetMachineRole: z.optional(MachineAccessRoleV1Schema),
 })));
 export const ExternalActionHandoffContinuationV1Schema = lazyZodSchema(() => z.strictObject({
   rootRequestId: ExternalActionRequestIdV1Schema,
   rootRequestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
   handoffId: ExternalActionTargetIdV1Schema,
   holdTarget: z.optional(z.literal(true)),
+  /** The TARGET capture preflight's Home-verified admission, unchanged, on a native leaf. */
+  workspaceTargetAdmission: z.optional(ExternalActionHandoffWorkspaceTargetAdmissionV1Schema),
 }));
 
 /** Bound once by the original Workflow caller and protected by the root envelope digest. */
@@ -944,8 +945,18 @@ export function projectExternalActionWorkflowPreparationTargetV1(
     ? preparation.project : { ...authoredProject, machineId } };
 }
 
+const ExternalActionPatSurfaceV1Schema = lazyZodSchema(() => z.enum(['api', 'mcp']));
+
+/** Ordinary PAT requests and previously issued admissions omit the policy surface. */
+export function readExternalActionPatAdmissionSurfaceV1(
+  surface: z.infer<typeof ExternalActionPatSurfaceV1Schema> | undefined,
+): z.infer<typeof ExternalActionPatSurfaceV1Schema> {
+  return surface ?? 'api';
+}
+
 export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
     v: z.ZodMiniLiteral<1>;
+    surface: z.ZodMiniOptional<typeof ExternalActionPatSurfaceV1Schema>;
     requestId: z.ZodMiniOptional<typeof ExternalActionRequestIdV1Schema>;
     idempotencyKey: z.ZodMiniOptional<typeof AutomationManualIdempotencyKeyV1Schema>;
     target: z.ZodMiniOptional<typeof ExternalActionTargetV1Schema>;
@@ -962,6 +973,7 @@ export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
     handoffAdmission: z.ZodMiniOptional<typeof ExternalActionHandoffAdmissionV1Schema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
+  surface: z.optional(ExternalActionPatSurfaceV1Schema),
   requestId: z.optional(ExternalActionRequestIdV1Schema),
   idempotencyKey: z.optional(AutomationManualIdempotencyKeyV1Schema),
   target: z.optional(ExternalActionTargetV1Schema),
@@ -1065,7 +1077,8 @@ const DeploymentStopReceiptV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 
 export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(2), requestId: ExternalActionRequestIdV1Schema,
+  v: z.literal(2),
+  surface: z.optional(ExternalActionPatSurfaceV1Schema), requestId: ExternalActionRequestIdV1Schema,
   /** Requester-scoped access to one known operation opens with an invocation key. */
   requesterOperationRead: z.optional(z.literal(true)),
   telemetryCollectorCodec: z.optional(z.literal(true)),
@@ -1116,6 +1129,7 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   registryAppUpdateAdmission: z.optional(RegistryAppUpdateAdmissionV1Schema),
   projectSessionDefaultsAdmission: z.optional(ProjectSessionDefaultsAdmissionV1Schema),
   projectSourceCheckoutId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
+  projectSourceSetupRead: z.optional(ProjectSourcesReadInputV1Schema),
   /** Opaque row selector for an encrypted PAT spawn. The Workspace address stays sealed. */
   inPlaceWorkspaceId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
   gitHubAppCloneSelection: z.optional(GitHubAppCloneSelectionV1Schema),
@@ -1280,6 +1294,8 @@ export const ExternalActionSessionBatchIdsV1Schema = lazyZodSchema(() => z.array
 ));
 
 const SESSION_BATCH_ACTION_IDS_V1: ReadonlySet<string> = new Set(Object.values(SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1));
+const FOLDER_ASSIGNMENT_ACTION_ID = SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1.folder;
+type ExternalActionOrganizationBatchOperands = { sessionIds?: string[]; automationId?: string };
 
 function canonicalExternalActionSessionBatchIdsV1(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.some(id => typeof id !== 'string')) return null;
@@ -1288,9 +1304,14 @@ function canonicalExternalActionSessionBatchIdsV1(value: unknown): string[] | nu
   return parsed.success ? parsed.data : null;
 }
 
-/** A Session-list Action names its Session set in plaintext input; nothing else is visible to Home. */
-export function projectExternalActionSessionBatchOperandsV1(actionId: string, input: unknown): { sessionIds?: string[] } {
+/** An Organization batch declares either an exact Session set or a single saved Workflow. */
+export function projectExternalActionSessionBatchOperandsV1(actionId: string, input: unknown): ExternalActionOrganizationBatchOperands {
   if (!SESSION_BATCH_ACTION_IDS_V1.has(actionId) || input === null || typeof input !== 'object' || Array.isArray(input)) return {};
+  if (actionId === FOLDER_ASSIGNMENT_ACTION_ID && Reflect.get(input, 'entityKind') === 'workflow') {
+    const filing = SessionSectionSetInputV1Schema.safeParse(input);
+    if (!filing.success) throw new TypeError('Folder assignment requires a Session set or a saved Workflow');
+    if ('entityKind' in filing.data) return { automationId: ExternalActionTargetIdV1Schema.parse(filing.data.entityId) };
+  }
   const sessionIds = canonicalExternalActionSessionBatchIdsV1(Reflect.get(input, 'sessionIds'));
   if (!sessionIds) throw new TypeError('Session-list Action requires a unique Session set');
   return { sessionIds };
@@ -1299,17 +1320,24 @@ export function projectExternalActionSessionBatchOperandsV1(actionId: string, in
 /** V1 derives the Session set from plaintext. V2 carries it as a non-content operand authenticated on open. */
 export function projectExternalActionSessionBatchEnvelopeOperandsV1(input: Readonly<{
   actionId: string; envelope: ExternalActionRequestEnvelope;
-}>): { sessionIds?: string[] } {
+}>): ExternalActionOrganizationBatchOperands {
   if (input.envelope.v === 1) return projectExternalActionSessionBatchOperandsV1(input.actionId, input.envelope.input);
-  const { sessionIds } = input.envelope;
+  const { sessionIds, automationId } = input.envelope;
+  if (input.actionId === FOLDER_ASSIGNMENT_ACTION_ID && automationId !== undefined) {
+    if (sessionIds !== undefined) throw new TypeError('Workflow filing cannot declare a Session set');
+    return { automationId };
+  }
   if (sessionIds !== undefined && !SESSION_BATCH_ACTION_IDS_V1.has(input.actionId)) throw new TypeError('Unexpected Session set');
   if (sessionIds === undefined && SESSION_BATCH_ACTION_IDS_V1.has(input.actionId)) throw new TypeError('Session-list Action requires a Session set');
   return sessionIds === undefined ? {} : { sessionIds: [...sessionIds] };
 }
 
 /** The batch HTTP body's Session set equals, as a set, the one its proof admitted. */
-export function isExternalActionSessionBatchBodyBoundV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'sessionIds'>,
+export function isExternalActionSessionBatchBodyBoundV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'actionId' | 'sessionIds' | 'automationId'>,
   body: unknown): boolean {
+  const workflow = readSessionOrganizationWorkflowFilingV1(body);
+  if (workflow) return binding.actionId === FOLDER_ASSIGNMENT_ACTION_ID && binding.sessionIds === undefined && workflow.sessionIds.length === 1
+    && workflow.sessionIds[0] === binding.automationId;
   if (!binding.sessionIds || body === null || typeof body !== 'object' || Array.isArray(body)) return false;
   const requested = canonicalExternalActionSessionBatchIdsV1(Reflect.get(body, 'sessionIds'));
   return requested !== null && sameStrictJsonValue(requested, [...binding.sessionIds]);
@@ -1411,6 +1439,23 @@ export function projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1(i
   return input.envelope.projectSessionDefaultsAdmission === undefined ? undefined
     : (input.actionId === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1 ? ProjectSessionDefaultsGetInputV1Schema
       : ProjectSessionDefaultsAdmissionV1Schema).parse(input.envelope.projectSessionDefaultsAdmission);
+}
+
+/** A signed Setup read carries only the selected Home and server-visible Source identity. */
+export function projectExternalActionProjectSourceSetupReadV1(actionId: string, input: unknown) {
+  return actionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1
+    ? ProjectSourcesReadInputV1Schema.parse(input) : undefined;
+}
+
+export function readExternalActionProjectSourceSetupEnvelopeV1(input: Readonly<{
+  actionId: string; envelope: ExternalActionRequestEnvelope;
+}>) {
+  if (input.envelope.v === 1) return projectExternalActionProjectSourceSetupReadV1(input.actionId, input.envelope.input);
+  const scope = input.envelope.projectSourceSetupRead;
+  if ((input.actionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1) !== (scope !== undefined)) {
+    throw new TypeError('Mismatched Project Source Setup read scope');
+  }
+  return scope;
 }
 
 /** The Home signs the checkout row id. The managed address stays inside the Action input. */
@@ -1628,7 +1673,9 @@ export const ExternalActionApiTokenServerPrincipalV1Schema = lazyZodSchema(() =>
   principalId: ExternalActionServerPrincipalIdV1Schema,
   credentialId: ExternalActionServerPrincipalIdV1Schema,
   authority: z.literal('account_automation'),
-  grant: ApiTokenGrantV1Schema,
+  /** Home-admitted policy surface, also retained in the execution binding. */
+  patSurface: z.optional(ExternalActionPatSurfaceV1Schema),
+  grant: ApiTokenGrantReadV1Schema,
   workflowActionOrigin: z.optional(z.lazy((): typeof ExternalActionWorkflowOriginV1Schema => ExternalActionWorkflowOriginV1Schema)),
 }));
 export const ExternalActionAccountAuthenticationV1Schema = lazyZodSchema(() => z.strictObject({
@@ -1801,6 +1848,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     actionId: ExternalActionActionIdV1Schema,
     /** Home-derived admitted contributed Action identity when `actionId === 'action.invoke'`. */
     contributedActionId: z.optional(QualifiedPluginActionIdSchema),
+    /** Home-bound immediate Account plugin caller of a Session-origin contributed child (its envelope's clientPluginAction). */
+    sessionPluginChild: z.optional(DaemonPluginStructuredMessageActionMountedBindingSchema),
     /** Stamped by the authenticated Home MCP front door, outside the Action envelope. */
     homeMcp: z.optional(z.literal(true)),
     /** Original runtime demand, authenticated with the exact request digest and target. */
@@ -1838,6 +1887,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     handoffPreflight: z.optional(z.strictObject({
       rootRequestId: ExternalActionRequestIdV1Schema,
       rootRequestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+      /** Home's admission of the TARGET this preflight captures on, decided when it issues the preflight. */
+      workspaceTargetAdmission: z.optional(ExternalActionHandoffWorkspaceTargetAdmissionV1Schema),
     })),
     accountEncryptionMode: z.optional(AccountEncryptionModeSchema),
     requesterOperationRead: z.optional(z.literal(true)),
@@ -1848,8 +1899,12 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     custodianDisplayName: z.optional(z.string().check(z.minLength(1))),
     /** Home admitted a foreign E2EE birth sealed to this exact installation. */
     restrictedSessionSpawnCodec: z.optional(z.literal(true)),
+    /** Home admitted a foreign E2EE native detached Review start sealed to this exact installation. */
+    restrictedReviewStartCodec: z.optional(z.literal(true)),
     /** Home admitted Full on both sides of this sealed start: the person's picked credentials may go to it as Session grants. */
     sessionCredentialGrants: z.optional(z.literal(true)),
+    /** Home admitted this reviewed Workflow Start to the foreign Full installation. */
+    fullRequesterStart: z.optional(z.literal(true)),
     restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
     /** Home-issued lineage for the exact collector read of an admitted scoped Usage root. */
     usageCollectorParent: z.optional(z.strictObject({
@@ -1891,9 +1946,12 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
       /** The request's replacement operand; the Link write must carry exactly this. */
       replacement: z.optional(DeploymentLinkReplacementV1Schema) })),
     deploymentNativeAdmission: z.optional(DeploymentNativeAdmissionV1Schema),
+    /** Home-derived Account owner of the admitted backup/restore Environment; omitted for Team-owned Environments. */
+    deploymentEnvironmentOwnerAccountId: z.optional(z.string().check(z.minLength(1))),
     registryAppUpdateAdmission: z.optional(RegistryAppUpdateAdmissionV1Schema),
     projectSessionDefaultsAdmission: z.optional(ProjectSessionDefaultsAdmissionV1Schema),
     projectSourceCheckoutId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
+    projectSourceSetupRead: z.optional(ProjectSourcesReadInputV1Schema),
     inPlaceWorkspaceId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
     gitHubAppCloneSelection: z.optional(GitHubAppCloneSelectionV1Schema),
     /** Home admitted this foreign terminal session once; later pages re-present this root. */
@@ -1910,14 +1968,27 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   if (value.restrictedSpawnBeforeActionSelection !== undefined && !value.restrictedSessionSpawnCodec) {
     context.addIssue({ code: 'custom', path: ['restrictedSpawnBeforeActionSelection'], message: 'Before-Action selection requires a Restricted E2EE spawn' });
   }
-  if (value.restrictedSessionSpawnCodec && (!('authentication' in value) || value.authentication.kind !== 'account'
-    || value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || value.accountEncryptionMode !== 'e2ee'
+  if ((value.restrictedSessionSpawnCodec || value.fullRequesterStart) && (!('authentication' in value) || value.authentication.kind !== 'account'
+    || value.restrictedSessionSpawnCodec && (value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || value.accountEncryptionMode !== 'e2ee')
+    || value.fullRequesterStart && (value.restrictedTarget || value.restrictedSessionSpawnCodec
+      || value.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !value.workflowRequesterConfirmation)
     || value.accountId === value.custodianAccountId || value.target.kind !== 'machine'
     || value.target.machineId !== value.machineId || value.sessionActionOrigin || value.sessionActionSource
     || value.workflowActionOrigin || value.managedAdmission || value.managedContinuation
     || value.sessionPresetAcquisition || value.nativeCredentialSpawnChild || value.handoffAdmission
     || value.handoffContinuation || value.handoffPreflight)) {
-    context.addIssue({ code: 'custom', path: ['restrictedSessionSpawnCodec'], message: 'Restricted birth requires an exact foreign E2EE Account spawn' });
+    context.addIssue({ code: 'custom', path: [value.fullRequesterStart ? 'fullRequesterStart' : 'restrictedSessionSpawnCodec'],
+      message: 'Home placement requires an exact foreign Account spawn' });
+  }
+  if (value.restrictedReviewStartCodec && (!('authentication' in value) || value.authentication.kind !== 'account'
+    || value.actionId !== 'review.start' || value.accountEncryptionMode !== 'e2ee'
+    || value.accountId === value.custodianAccountId || value.target.kind !== 'machine'
+    || value.target.machineId !== value.machineId || value.restrictedSessionSpawnCodec
+    || value.workflowActionOrigin
+    || value.managedAdmission || value.managedContinuation || value.sessionPresetAcquisition
+    || value.nativeCredentialSpawnChild || value.handoffAdmission || value.handoffContinuation
+    || value.handoffPreflight)) {
+    context.addIssue({ code: 'custom', path: ['restrictedReviewStartCodec'], message: 'Restricted Review start requires an exact foreign E2EE Account review.start' });
   }
   if (value.workflowRequesterConfirmation && (!requiresWorkflowRequesterConfirmationV1(value)
     || !('authentication' in value) || value.authentication.kind !== 'account'
@@ -1957,6 +2028,11 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || [projectDefaults.projectRef, projectDefaults.sourceRef].some(ref => ref && ref.serverId !== value.serverIdentityId)
     : value.actionId === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1) {
     context.addIssue({ code: 'custom', path: ['projectSessionDefaultsAdmission'], message: 'Project defaults bind their exact selected Home operands.' });
+  }
+  const setupRead = value.projectSourceSetupRead;
+  if (setupRead ? value.actionId !== PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1
+    || setupRead.serverId !== value.serverIdentityId : value.actionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1) {
+    context.addIssue({ code: 'custom', path: ['projectSourceSetupRead'], message: 'A Source Setup read binds its selected Source and Home.' });
   }
   if (value.projectSourceCheckoutId !== undefined && value.actionId !== PROJECT_SOURCE_CREATE_ACTION_ID_V1) {
     context.addIssue({ code: 'custom', path: ['projectSourceCheckoutId'], message: 'Only Source creation can bind a checkout.' });
@@ -2051,6 +2127,11 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
       : value.deploymentReadAdmission !== undefined) {
     context.addIssue({ code: 'custom', path: ['deploymentReadAdmission'], message: 'Deployment reads bind their exact authenticated receiver and operation.' });
   }
+  if (value.sessionPluginChild && (!value.sessionActionOrigin || value.contributedActionId === undefined
+    || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
+    || value.workflowActionOrigin || value.telemetryCollectorCodec)) {
+    context.addIssue({ code: 'custom', path: ['sessionPluginChild'], message: 'A Session plugin child binds one contributed Action on its exact Machine.' });
+  }
   if (value.contributedActionId !== undefined) {
     if (value.actionId !== ACTION_INVOKE_ACTION_ID_V1) {
       context.addIssue({ code: 'custom', path: ['contributedActionId'], message: 'Only action.invoke binds a contributed Action identity.' });
@@ -2061,6 +2142,8 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   }
   const telemetry = value.deploymentReadAdmission && 'telemetryCollector' in value.deploymentReadAdmission
     ? value.deploymentReadAdmission.telemetryCollector : undefined;
+  const savedHealth = value.deploymentReadAdmission && 'savedHealthWatcher' in value.deploymentReadAdmission
+    ? value.deploymentReadAdmission.savedHealthWatcher : undefined;
   const usageCollector = value.usageCollectorParent !== undefined && !('authentication' in value)
     && hasApiTokenUsageAppCallsScopeV1(value.grant) && value.deploymentReadAdmission?.actionId === ACTION_INVOKE_ACTION_ID_V1
     && 'telemetryCollector' in value.deploymentReadAdmission
@@ -2071,11 +2154,12 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   // Home proves the Session's installed source before this binding carries its origin.
   const sessionCollector = 'authentication' in value && value.sessionActionOrigin !== undefined
     && value.sessionActionSource !== undefined && isSessionDeploymentTelemetryReadAdmissionV1(value.deploymentReadAdmission);
-  if (telemetry && telemetry.serverId !== value.serverIdentityId
-    || value.telemetryCollectorCodec && (!telemetry || (value.sessionActionOrigin || value.sessionActionSource) && !sessionCollector
-      || value.workflowActionOrigin || value.target.kind !== 'machine' || value.target.project
-      || !usageCollector && !sessionCollector && (!('authentication' in value)
-        || value.authentication.kind === 'terminal' && !isTerminalDeploymentTelemetryReadAdmissionV1(value.deploymentReadAdmission)))
+  if ((telemetry ?? savedHealth) && (telemetry ?? savedHealth)?.serverId !== value.serverIdentityId
+    || savedHealth && !value.telemetryCollectorCodec
+    || value.telemetryCollectorCodec && (value.target.kind !== 'machine' || value.target.project || value.workflowActionOrigin
+      || (savedHealth ? !('authentication' in value) : !telemetry || (value.sessionActionOrigin || value.sessionActionSource) && !sessionCollector
+        || !usageCollector && !sessionCollector && (!('authentication' in value)
+          || value.authentication.kind === 'terminal' && !isTerminalDeploymentTelemetryReadAdmissionV1(value.deploymentReadAdmission))))
     || value.deploymentTelemetryRead && (!telemetry || !sameStrictJsonValue(
       value.deploymentTelemetryRead.map(environment => environment.environmentId), telemetry.environmentIds))) {
     context.addIssue({ code: 'custom', path: ['deploymentTelemetryRead'], message: 'Telemetry facts belong to their exact Home and Environment operands.' });
@@ -2107,11 +2191,13 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.environmentId === undefined || value.target.kind !== 'machine' || value.target.machineId !== value.machineId)) {
     context.addIssue({ code: 'custom', path: ['deploymentObservationReceiptId'], message: 'Observe binds its Environment and exact receipt on the admitted controller.' });
   }
-  if (value.automationId !== undefined && value.actionId !== 'workflow.trigger.run_now') {
-    context.addIssue({ code: 'custom', path: ['automationId'], message: 'Automation admission binds only run-now' });
+  if (value.automationId !== undefined && value.actionId !== WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID
+    && (value.actionId !== FOLDER_ASSIGNMENT_ACTION_ID || value.sessionIds !== undefined)) {
+    context.addIssue({ code: 'custom', path: ['automationId'], message: 'Saved Workflow admission binds run-now or Workflow filing' });
   }
   if (value.environmentId !== undefined && ((!API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.some((id) => id === value.actionId)
     && !isDeploymentMetadataEnvironmentActionIdV1(value.actionId)
+    && !(qualifiedManagedQueryRead && value.deploymentReadAdmission && 'telemetryComparison' in value.deploymentReadAdmission)
     && value.actionId !== DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1
     && value.actionId !== DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1
     && !(native && 'kind' in native && (native.kind === 'backup' || native.kind === 'restore')
@@ -2161,15 +2247,85 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
         && value.installationId === value.handoffAdmission.targetInstallationId))) {
     context.addIssue({ code: 'custom', path: ['handoffPreflight'], message: 'Handoff preflight retains its exact original root and admitted peer' });
   }
+  const workspaceTarget = (value.handoffPreflight ?? value.handoffContinuation)?.workspaceTargetAdmission?.machineAdmission;
+  if (workspaceTarget && (value.machineId !== value.handoffAdmission?.targetMachineId
+    || value.installationId !== value.handoffAdmission.targetInstallationId
+    || workspaceTarget.machineId !== value.machineId || workspaceTarget.installationId !== value.installationId
+    || workspaceTarget.actorAccountId !== value.accountId || workspaceTarget.custodianAccountId !== value.custodianAccountId)) {
+    context.addIssue({ code: 'custom', path: ['handoffPreflight'], message: 'Workspace target admission names this exact admitted TARGET' });
+  }
 })));
 export type ExternalActionExecutionAuthorizationBindingV1 = z.infer<typeof ExternalActionExecutionAuthorizationBindingV1Schema>
   & Readonly<{ deploymentNativeAdmission?: import('../deployments/deploymentCandidatePublicationV1.js').DeploymentNativeAdmissionV1 }>;
 
-/** A collector read crosses Accounts with only its one-request codec, never the Session requester's credentials. */
+/**
+ * The one reader of Home's TARGET workspace admission for a handoff phase: the capture preflight carries it,
+ * and a native leaf carries the same verified value on its continuation. No capture means no admission.
+ */
+export function readExternalActionHandoffWorkspaceTargetAdmissionV1(
+  binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'handoffPreflight' | 'handoffContinuation'>,
+): ExternalActionHandoffWorkspaceTargetAdmissionV1 | undefined {
+  return binding.handoffPreflight?.workspaceTargetAdmission ?? binding.handoffContinuation?.workspaceTargetAdmission;
+}
+
+/**
+ * A native TARGET leaf whose capture Home admitted Restricted for this requester: the receiving Machine holds
+ * no requester Account sign-in, so the leaf runs on its own installation. Read only through the A6 accessor.
+ */
+export function isScopedHandoffSessionContinuationV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
+  'actionId' | 'machineId' | 'installationId' | 'handoffAdmission' | 'handoffContinuation' | 'handoffPreflight'>): boolean {
+  const handoff = binding.handoffAdmission;
+  const continuation = binding.handoffContinuation;
+  return Boolean(handoff && continuation
+    && readExternalActionHandoffWorkspaceTargetAdmissionV1(binding)?.machineAdmission.effectiveAccessClass === 'restricted'
+    && (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+      || binding.actionId === SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 && continuation.holdTarget)
+    && handoff.targetMachineId === binding.machineId && handoff.targetInstallationId === binding.installationId);
+}
+
+/** The Home selects the exact installed Session recipient before this token can seal its invocation key. */
+export const ExternalActionTokenSessionInvocationSelectionV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1), recipient: z.literal('session'), envelope: ExternalActionRequestEnvelopeV2Schema,
+}));
+
+export const ExternalActionTokenSessionInvocationRecipientV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('account') }),
+  z.strictObject({
+    kind: z.literal('installation'), authorization: ExternalActionExecutionAuthorizationV1Schema,
+    installationPublicKey: MachineInstallationPublicKeySchema,
+    machineMetadata: z.nullable(z.string()), machineDataEncryptionKey: z.nullable(z.string()),
+    sessionDataEncryptionKey: z.nullable(z.string()),
+  }),
+]));
+
+/** Candidate for the installation-only Describe carrier. The Home owns live Full admission. */
+export function isForeignProviderDescribeBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return binding.actionId === PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1
+    && binding.accountEncryptionMode === 'e2ee' && binding.accountId !== binding.custodianAccountId
+    && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+    && 'authentication' in binding && !binding.workflowActionOrigin && !binding.restrictedTarget;
+}
+
+/**
+ * A signed Session crosses to another Account's Machine only as a collector read with its one-request
+ * codec, a scoped Review with its own data key, or the contributed child its Account plugin caller invoked.
+ * Home binds the plugin caller at issuance.
+ */
 export function isExternalActionHomeRelayAccountEligible(
-    binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountId' | 'custodianAccountId' | 'sessionActionOrigin' | 'telemetryCollectorCodec'>,
+    binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountId' | 'custodianAccountId' | 'sessionActionOrigin'
+      | 'telemetryCollectorCodec' | 'sessionPluginChild' | 'restrictedReviewStartCodec'>,
 ): boolean {
-    return !binding.sessionActionOrigin || binding.accountId === binding.custodianAccountId || binding.telemetryCollectorCodec === true;
+    return !binding.sessionActionOrigin || binding.accountId === binding.custodianAccountId || binding.telemetryCollectorCodec === true
+      || binding.sessionPluginChild !== undefined || binding.restrictedReviewStartCodec === true;
+}
+
+/** The Session-origin child's immediate Account plugin caller, as Home binds it at issuance. */
+export function projectExternalActionSessionPluginChildV1(input: Readonly<{
+    actionId: string; envelope: ExternalActionRequestEnvelope | undefined; sessionActionOrigin: unknown;
+}>): ExternalActionExecutionAuthorizationBindingV1['sessionPluginChild'] {
+    const invocation = input.envelope?.pluginInvocation;
+    return input.sessionActionOrigin !== undefined && input.actionId === ACTION_INVOKE_ACTION_ID_V1
+      && invocation?.kind === 'clientPluginAction' ? invocation.clientActionBinding : undefined;
 }
 
 /** The foreign Session collector corridor carries only an admitted read and its source. */
@@ -2210,6 +2366,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
         signature: z.ZodMiniString<string>;
     }, z.core.$strict>>;
     requesterAccountContext: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
+    providerDescribeCodec: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     invocationTransportKey: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
     requesterOperationReadInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
     sessionSpawnInstallation: z.ZodMiniOptional<z.ZodMiniObject<{
@@ -2220,6 +2377,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
         installationBinding: z.ZodMiniOptional<typeof MachineInstallationBindingV1Schema>;
         custodianRecipient: z.ZodMiniOptional<typeof ResourceCurrentAccountRecipientV1Schema>;
     }, z.core.$strict>>;
+    requesterInstallationPublication: z.ZodMiniOptional<typeof MachineInstallationRecipientPublicationV1Schema>;
     telemetryReadInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
     deploymentReadCarrierInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
     managedFiniteWake: z.ZodMiniOptional<z.ZodMiniObject<{
@@ -2239,6 +2397,8 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
   })),
   /** Private installed-key custody on this same carrier; never principal authority. */
   requesterAccountContext: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
+  /** This exact Describe uses the existing installation codec and carries no Account custody. */
+  providerDescribeCodec: z.optional(z.literal(true)),
   /** Credential-free key for reopening this exact envelope on its signed installation. */
   invocationTransportKey: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   /** Public recipient key for the invocation codec. Never a Machine content key. */
@@ -2253,6 +2413,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     installationBinding: z.optional(MachineInstallationBindingV1Schema),
     custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
   })),
+  requesterInstallationPublication: z.optional(MachineInstallationRecipientPublicationV1Schema),
   telemetryReadInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
   deploymentReadCarrierInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
   /** Home-proved finite placement hint and private custody; neither retargets the root. */
@@ -2264,14 +2425,22 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     requesterAccountContext: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   })),
 }).check(z.superRefine((value, context) => {
-  if (value.sessionSpawnInstallation && (value.binding.actionId !== 'session.spawn_new'
-    || value.sessionSpawnInstallation.installationId !== value.binding.installationId)) {
+  if (value.sessionSpawnInstallation && ((!value.binding.restrictedReviewStartCodec
+    && value.binding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) || value.sessionSpawnInstallation.installationId !== value.binding.installationId)) {
     context.addIssue({ code: 'custom', path: ['sessionSpawnInstallation'], message: 'Expected the admitted Session spawn installation' });
+  }
+  if (value.providerDescribeCodec && (!isForeignProviderDescribeBindingV1(value.binding)
+    || value.requesterAccountContext?.installationId !== value.binding.installationId || value.invocationTransportKey)) {
+    context.addIssue({ code: 'custom', path: ['providerDescribeCodec'], message: 'Expected the exact foreign Provider Describe carrier' });
   }
   if (value.requesterOperationReadInstallationPublicKey && !value.binding.requesterOperationRead) {
     context.addIssue({ code: 'custom', path: ['requesterOperationReadInstallationPublicKey'], message: 'Expected the requester operation carrier' });
   }
-  if (value.telemetryReadInstallationPublicKey && (!value.binding.telemetryCollectorCodec || !value.binding.deploymentTelemetryRead)) {
+  if (value.requesterInstallationPublication && !value.binding.fullRequesterStart) {
+    context.addIssue({ code: 'custom', path: ['requesterInstallationPublication'], message: 'Expected the admitted Full requester installation' });
+  }
+  if (value.telemetryReadInstallationPublicKey && (!value.binding.telemetryCollectorCodec || (!value.binding.deploymentTelemetryRead
+    && (!value.binding.deploymentReadAdmission || !('savedHealthWatcher' in value.binding.deploymentReadAdmission))))) {
     context.addIssue({ code: 'custom', path: ['telemetryReadInstallationPublicKey'], message: 'Expected the admitted telemetry collector carrier' });
   }
   if (value.deploymentReadCarrierInstallationPublicKey && !isDeploymentReadCarrierAdmissionV1(value.binding.deploymentReadAdmission)) {
@@ -2425,6 +2594,13 @@ export const ExternalActionNativeCredentialSpawnChildV1Schema: z.ZodMiniObject<{
   originalActionEnvelope: ExternalActionRequestEnvelopeSchema,
 }));
 
+/**
+ * Marks the root verification that admits the replay of a stored Ask the person just allowed. Home then refuses a
+ * requester who no longer has the Machine role the request was admitted with. A header rather than a body field, so an
+ * older Home ignores it instead of refusing the strict verify body.
+ */
+export const APPROVED_ASK_REPLAY_VERIFY_HEADER_V1 = 'x-happier-approved-ask-replay';
+
 export { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
   EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
@@ -2455,6 +2631,7 @@ type ExternalActionExecutionAuthorizationRequestShapeV1 = {
     authorization: typeof ExternalActionExecutionAuthorizationV1Schema;
     handoffId: typeof ExternalActionTargetIdV1Schema;
     holdTarget: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+    targetCapturePreflight: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationV1Schema>;
   }, z.core.$strict>>;
   handoffPreflight: z.ZodMiniOptional<z.ZodMiniObject<{
     authorization: typeof ExternalActionExecutionAuthorizationV1Schema;
@@ -2485,6 +2662,8 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
     authorization: ExternalActionExecutionAuthorizationV1Schema,
     handoffId: ExternalActionTargetIdV1Schema,
     holdTarget: z.optional(z.literal(true)),
+    /** The TARGET preflight that authorized the workspace capture; Home copies its verified admission. */
+    targetCapturePreflight: z.optional(ExternalActionExecutionAuthorizationV1Schema),
   })),
   handoffPreflight: z.optional(z.strictObject({ authorization: ExternalActionExecutionAuthorizationV1Schema })),
 }).check(z.superRefine((value, context) => {
@@ -2516,7 +2695,7 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
     ? target?.kind === 'session' && target.sessionId === value.sessionActionOrigin?.caller.sessionId
       && value.sessionActionSource?.machineId === value.machineId
     : (target?.kind === 'machine' && target.machineId === value.machineId)
-      || (sessionTarget === 'usageRecovery' && target?.kind === 'session');
+      || (sessionTarget === 'addressedSession' && target?.kind === 'session');
   if (value.sessionActionOrigin && (value.managedContinuation
     || value.sessionActionOrigin.requestId !== value.envelope.requestId || !bindsOriginalTarget)) {
     context.addIssue({ code: 'custom', path: ['sessionActionOrigin'], message: 'Initial Session origin must bind the exact original Action target' });
@@ -2564,7 +2743,7 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
 export const ExternalActionExecutionAuthorizationRequestV1Schema: ReturnType<typeof externalActionExecutionAuthorizationRequestSchemaV1> = lazyZodSchema(() => externalActionExecutionAuthorizationRequestSchemaV1());
 const SessionTargetExecutionAuthorizationRequestSchemasV1 = {
   caller: lazyZodSchema(() => externalActionExecutionAuthorizationRequestSchemaV1('caller')),
-  usageRecovery: lazyZodSchema(() => externalActionExecutionAuthorizationRequestSchemaV1('usageRecovery')),
+  addressedSession: lazyZodSchema(() => externalActionExecutionAuthorizationRequestSchemaV1('addressedSession')),
 };
 /** The trusted routed Action selects framing; JSON never claims this exception. */
 export function externalActionExecutionAuthorizationRequestSchemaForActionV1(actionId: string): typeof ExternalActionExecutionAuthorizationRequestV1Schema {
@@ -2577,6 +2756,7 @@ export const ExternalActionExecutionAuthorizationVerifyRequestV1Schema: z.ZodMin
     v: z.ZodMiniLiteral<1>;
     binding: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationBindingV1Schema>;
     nativePurpose: z.ZodMiniOptional<z.ZodMiniLiteral<"machine_npm_profile_acquisition">>;
+    providerDescribeSettingsVersion: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     admittedMachineRole: z.ZodMiniOptional<typeof MachineAccessRoleV1Schema>;
     managedFiniteWakeTarget: z.ZodMiniOptional<typeof ManagedWakeTargetV1Schema>;
     retainedDiscussionSource: z.ZodMiniOptional<typeof SessionInputSourceSessionV1Schema>;
@@ -2585,12 +2765,17 @@ export const ExternalActionExecutionAuthorizationVerifyRequestV1Schema: z.ZodMin
   /** Native consumers authenticate the supplied full binding against the token once. */
   binding: z.optional(ExternalActionExecutionAuthorizationBindingV1Schema),
   nativePurpose: z.optional(z.literal('machine_npm_profile_acquisition')),
+  providerDescribeSettingsVersion: z.optional(z.literal(true)),
   admittedMachineRole: z.optional(z.enum(['use', 'manage'])),
   managedFiniteWakeTarget: z.optional(ManagedWakeTargetV1Schema),
   retainedDiscussionSource: z.optional(SessionInputSourceSessionV1Schema),
 }).check(z.superRefine((value, context) => {
   if (value.nativePurpose && (value.managedFiniteWakeTarget || value.retainedDiscussionSource)) {
     context.addIssue({ code: 'custom', path: ['nativePurpose'], message: 'Machine profile acquisition is a separate verification purpose' });
+  }
+  if (value.providerDescribeSettingsVersion && (!value.binding || value.nativePurpose
+    || value.managedFiniteWakeTarget || value.retainedDiscussionSource)) {
+    context.addIssue({ code: 'custom', path: ['providerDescribeSettingsVersion'], message: 'Provider Describe requires its exact binding and verification purpose' });
   }
   if (value.managedFiniteWakeTarget && value.managedFiniteWakeTarget.origin.kind !== 'finite-command') {
     context.addIssue({ code: 'custom', path: ['managedFiniteWakeTarget'], message: 'Controller custody requires an original finite-command target' });
@@ -2600,7 +2785,10 @@ export const ExternalActionExecutionAuthorizationVerifyRequestV1Schema: z.ZodMin
     context.addIssue({ code: 'custom', path: ['retainedDiscussionSource'], message: 'Retained Discussion currentness requires its exact original input and addressed message' });
   }
 })));
-export const ExternalActionExecutionAuthorizationVerifyResponseV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true) }));
+export const ExternalActionExecutionAuthorizationVerifyResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(true),
+  providerDescribeSettingsVersion: z.optional(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
+}));
 
 /** Exact server-held placement facts for the closed daemon dispatch. */
 export const ExternalActionDaemonPlacementV1Schema = lazyZodSchema(() => z.strictObject({

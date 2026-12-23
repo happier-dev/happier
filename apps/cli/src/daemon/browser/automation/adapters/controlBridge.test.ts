@@ -1,3 +1,5 @@
+import { runInNewContext } from 'node:vm';
+
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -65,7 +67,7 @@ async function inputSettlementBoundary(
 ) {
   const listeners = new Set<(message: unknown) => void | Promise<void>>();
   let closePeer: () => void = () => undefined;
-  const state = { loseAck: false, loseDialogAck: false, holdDialogAck: false, disposedBeforeInput: false, failedRead: false, dialogOnRead: false, dialogRaised: false };
+  const state = { loseAck: false, loseDialogAck: false, holdDialogAck: false, disposedBeforeInput: false, failedRead: false, dialogOnRead: false, dialogRaised: false, navigateWhenIsolating: false };
   const effects: string[] = [];
   const cdpMethods: string[] = [];
   const dialogResponses: Record<string, unknown>[] = [];
@@ -90,8 +92,14 @@ async function inputSettlementBoundary(
         }
       }
       if (command.method === 'Page.handleJavaScriptDialog' && state.holdDialogAck) return;
+      if (command.method === 'Page.createIsolatedWorld' && state.navigateWhenIsolating) {
+        for (const listener of [...listeners]) await listener({ method: 'Page.frameNavigated', sessionId: HANDLE.sessionId,
+          params: { frame: { id: 'main-frame', loaderId: 'replacement-document', url: 'https://example.test/' } } });
+      }
       const result = command.method === 'Target.createTarget' ? { targetId: HANDLE.targetId }
         : command.method === 'Target.attachToTarget' ? { sessionId: HANDLE.sessionId }
+        : command.method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main-frame' } } }
+        : command.method === 'Page.createIsolatedWorld' ? { executionContextId: 7 }
         : command.method === 'DOMSnapshot.captureSnapshot' ? createSnapshotMaskingFixture()
         : command.method === 'Runtime.evaluate' ? cdpEvaluateValue(command.params?.expression === browserContextSensitiveFieldsExpression
           ? false : evaluatePage ? evaluatePage(String(command.params?.expression)) : 'safe page') : {};
@@ -127,13 +135,71 @@ async function inputSettlementBoundary(
   const broker = createBrowserDaemonControlBroker();
   broker.registerAdapter(adapter);
   const routes = createBrowserDaemonControlRoutes({ broker, automation: () => service });
+  const readGeneration = () => adapter.getNavigationState(view)?.navigationGeneration ?? 0;
   const execute = (actionKind: BrowserAutomationActionRequestV1['actionKind'], payload: Record<string, unknown> = {}) => service.execute({
     v: 1, ...view, automationRequestId: `request:${actionKind}:${service.getTimeline(view).entries.length}`,
     requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent' },
-    navigationGeneration: adapter.getNavigationState(view)?.navigationGeneration ?? 0, actionKind, payload, timeoutMs: 10_000,
+    navigationGeneration: readGeneration(), actionKind, payload, timeoutMs: 10_000,
   });
-  return { state, effects, cdpMethods, dialogResponses, service, routes, execute, dispose() { service.dispose(); adapter.dispose(); transport.dispose(); } };
+  return { state, effects, cdpMethods, dialogResponses, service, routes, execute, readGeneration, dispose() { service.dispose(); adapter.dispose(); transport.dispose(); } };
 }
+
+it('activates only the unique submit control on the reviewed Browser generation and with the reviewed field', async () => {
+  const form = {};
+  const delivered: string[] = [];
+  class HTMLElement {
+    form = form;
+    isConnected = true;
+    type = 'submit';
+    disabled = false;
+    matches(selector: string) { return selector === ':disabled' && this.disabled; }
+    getClientRects() { return [{}]; }
+    click() { delivered.push(field.value); }
+  }
+  class HTMLInputElement extends HTMLElement {
+    override type = 'email';
+    value = 'revised@example.test';
+  }
+  class HTMLButtonElement extends HTMLElement {}
+  class HTMLTextAreaElement extends HTMLElement {}
+  const field = new HTMLInputElement();
+  const button = new HTMLButtonElement();
+  let buttons = [button];
+  const boundary = await inputSettlementBoundary(expression => runInNewContext(expression, {
+    HTMLElement, HTMLInputElement, HTMLButtonElement, HTMLTextAreaElement,
+    document: { querySelectorAll: (selector: string) => selector === '#recipient' ? [field] : buttons },
+  }));
+  const payload = { reviewedClick: { locator: '#submit', field: { locator: '#recipient', value: 'reviewed@example.test' } } };
+  const routes = createBrowserAutomationRoutes({ service: boundary.service });
+  let request = 0;
+  const click = (navigationGeneration = boundary.readGeneration()) => routes.dispatch('browser.automation.click', {
+    v: 1, ...view, automationRequestId: `reviewed-submit:${++request}`,
+    requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent' },
+    navigationGeneration, actionKind: 'click', payload, timeoutMs: 10_000,
+  }, { authority: 'account_automation' });
+  try {
+    await expect(click()).resolves.toMatchObject({ status: 'failed', errorCode: 'policy_denied' });
+    expect(delivered).toEqual([]);
+    field.value = 'reviewed@example.test';
+    await expect(click(boundary.readGeneration() + 1)).resolves.toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+    buttons = [button, new HTMLButtonElement()];
+    await expect(click()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+    buttons = [button];
+    button.disabled = true;
+    await expect(click()).resolves.toMatchObject({ status: 'failed', errorCode: 'policy_denied' });
+    expect(delivered).toEqual([]);
+    button.disabled = false;
+    boundary.state.navigateWhenIsolating = true;
+    await expect(click()).resolves.toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+    expect(delivered).toEqual([]);
+    boundary.state.navigateWhenIsolating = false;
+    await expect(click()).resolves.toMatchObject({ status: 'succeeded' });
+    expect(delivered).toEqual(['reviewed@example.test']);
+    expect(boundary.effects).not.toContain('Input.dispatchMouseEvent');
+  } finally {
+    boundary.dispose();
+  }
+});
 
 const confidentialRequest: BrowserAutomationSecretFillRequestV1 = {
   serverId: 'home', sessionId: 'session', machineId: 'machine', purpose: 'Sign in', ...view,
@@ -251,7 +317,7 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
     bridge: createControlAdapterAutomationTransport({ adapter: controlAdapter({ ownsView: () => state.viewOpen }), contextCapture }) };
 }
 
-type Responder = (method: string, params: Record<string, unknown> | undefined) => unknown;
+type Responder = (method: string, params: Record<string, unknown> | undefined, signal?: AbortSignal) => unknown;
 
 async function confidentialServiceBoundary() {
   const boundary = confidentialBoundary();
@@ -279,9 +345,9 @@ function fakeContextCapture(
     calls,
     surface: {
       transport: {
-        dispatchPageCommand: vi.fn(async (input: { method: string; params?: Record<string, unknown> }) => {
+        dispatchPageCommand: vi.fn(async (input: { method: string; params?: Record<string, unknown>; signal?: AbortSignal }) => {
           calls.push({ method: input.method, ...(input.params ? { params: structuredClone(input.params) } : {}) });
-          const result = await responder(input.method, input.params);
+          const result = await responder(input.method, input.params, input.signal);
           return input.method === 'DOMSnapshot.captureSnapshot' && result && typeof result === 'object'
             && Object.keys(result).length === 0 ? createSnapshotMaskingFixture() : result;
         }),
@@ -1311,6 +1377,42 @@ describe('control adapter automation transport bridge', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('settles a pending wait when its view closes without a page reply', async () => {
+    let hold = false;
+    const entered = Promise.withResolvers<AbortSignal | undefined>();
+    const { surface, calls } = fakeContextCapture(async (_method, _params, signal) => {
+      if (hold) {
+        entered.resolve(signal);
+        return new Promise<never>(() => {});
+      }
+      return cdpEvaluateValue(true);
+    });
+    const service = createBrowserAutomationDaemonService({
+      adapter: createBrowserAutomationCdpAdapter({
+        transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface }),
+      }),
+    });
+    const routes = createBrowserAutomationRoutes({ service });
+    const request = { ...view, v: 1, actionKind: 'waitFor', navigationGeneration: 0,
+      requestedBy: 'agent', requesterRef: { kind: 'account', id: 'watcher' },
+      timeoutMs: 1000, payload: { locator: { kind: 'text', value: 'ready to review' } },
+    } as const;
+    const caller = { authority: 'account_automation' } as const;
+    try {
+      expect(await routes.dispatch('browser.automation.waitFor', { ...request, automationRequestId: 'live-view' }, caller))
+        .toMatchObject({ status: 'succeeded', resultSummary: { present: true } });
+      hold = true;
+      const observed = routes.dispatch('browser.automation.waitFor', { ...request, automationRequestId: 'closed-view' }, caller);
+      const readSignal = await entered.promise;
+      service.closeView(view);
+      const beforeNextTurn = new Promise<'pending'>(resolve => setImmediate(() => resolve('pending')));
+      expect(await Promise.race([observed, beforeNextTurn])).toMatchObject({ status: 'failed', errorCode: 'view_closed' });
+      expect(readSignal?.aborted).toBe(true);
+      expect(service.getRuntimeStats().runtimeCount).toBe(0);
+      expect(calls.filter(call => call.method === 'Runtime.evaluate')).toHaveLength(2);
+    } finally { service.dispose(); }
+  });
+
   it('reports deadline expiry and cancellation without evaluating again', async () => {
     vi.useFakeTimers();
     try {
@@ -1593,6 +1695,65 @@ describe('control adapter automation transport bridge', () => {
       title: 'Current page',
       navigationGeneration: 7,
     } });
+  });
+
+  it('refuses a read bound to a previous page and lets an unbound read use the current page', async () => {
+    let title = 'Initial page';
+    let holdHistory = false;
+    const readingHistory = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
+    const { surface, calls } = fakeContextCapture(async method => {
+      if (method !== 'Page.getNavigationHistory') return {};
+      if (holdHistory) {
+        readingHistory.resolve();
+        await reply.promise;
+      }
+      return { currentIndex: 0, entries: [{ id: 1, title }] };
+    });
+    const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: view.browserSessionId, sidecarId: 'sidecar',
+      transport: { ...surface.transport, openPage: async () => HANDLE,
+        dispatchBrowserCommand: async () => ({}),
+        subscribeCdpEvents(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      },
+    });
+    const transport = createControlAdapterAutomationTransport({ adapter, contextCapture: {
+      ...surface, resolvePageHandle: adapter.resolvePageHandle, getNavigationState: adapter.getNavigationState,
+    } });
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport }) });
+    const request = { v: 1, ...view, actionKind: 'getStatus', payload: {}, timeoutMs: 1000,
+      requestedBy: 'agent', requesterRef: { kind: 'account', id: 'watcher' } } as const;
+    const navigate = (documentId: string, pageTitle: string) => {
+      title = pageTitle;
+      for (const listener of listeners) listener({ method: 'Page.frameNavigated', sessionId: HANDLE.sessionId,
+        params: { frame: { id: 'main', loaderId: documentId, url: `https://example.test/${documentId}` } },
+      });
+    };
+    try {
+      await adapter.dispatchCommand({ kind: 'openView', commandId: 'open', ...view, platform: 'web', focus: false,
+        target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.test/' } });
+      navigate('shared', 'Shared page');
+      expect(await service.execute({ ...request, automationRequestId: 'shared-page', navigationGeneration: 1 }))
+        .toMatchObject({ status: 'succeeded', resultSummary: { title: 'Shared page', navigationGeneration: 1 } });
+
+      navigate('next', 'Next page');
+      const historyCalls = calls.filter(call => call.method === 'Page.getNavigationHistory').length;
+      expect(await service.execute({ ...request, automationRequestId: 'stale-page', navigationGeneration: 1 }))
+        .toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+      expect(calls.filter(call => call.method === 'Page.getNavigationHistory')).toHaveLength(historyCalls);
+
+      expect(await service.execute({ ...request, automationRequestId: 'current-page' }))
+        .toMatchObject({ status: 'succeeded', resultSummary: { title: 'Next page', navigationGeneration: 2 } });
+
+      holdHistory = true;
+      const pending = service.execute({ ...request, automationRequestId: 'pending-page', navigationGeneration: 2 });
+      await readingHistory.promise;
+      navigate('later', 'Later page');
+      reply.resolve();
+      const result = await pending;
+      expect(result).toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+      expect(result.resultSummary).toEqual({});
+    } finally { reply.resolve(); service.dispose(); adapter.dispose(); }
   });
 
   it('fails a query view_closed when the page handle cannot be resolved', async () => {

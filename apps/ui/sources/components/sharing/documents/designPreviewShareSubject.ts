@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { DesignPreviewListResultSchema } from '@happier-dev/plugins-design';
 import { createActionExecuteFailureError, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { PluginUiOpenResourceIntentV1 } from '@happier-dev/protocol/plugins/ui';
@@ -8,6 +9,7 @@ import type { CloudDesignPreviewDestinationV1 } from '@happier-dev/protocol/shar
 import type { PluginSurfaceActionDispatchOutcome } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { DocumentPublicLinkSubject } from './useDocumentPublicLinkController';
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { runDesignPreviewAction } from './runDesignPreviewAction';
 
 const publishedPreviewSchema = z.object({ ref: z.object({ serverId: z.string().min(1), artifactId: z.string().min(1) }) });
@@ -18,20 +20,13 @@ function previewActionFailure(outcome: Extract<PluginSurfaceActionDispatchOutcom
 
 export async function updateDesignPreviewLink(scope: ServerAccountScope, artifactId: string, isCurrent: () => boolean,
     unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1,
-    cloud?: Readonly<{ destination: CloudDesignPreviewDestinationV1; uploadPreview: (artifactId: string) => Promise<void> }>,
+    cloud?: Readonly<{ destination: CloudDesignPreviewDestinationV1; shareId: string }>,
 ) {
     const outcome = await runDesignPreviewAction(scope, 'previewPublish', {
         existingPreviewRef: { serverId: scope.serverId, artifactId },
         unsplashPhotoDelivery,
-        ...(cloud ? { cloudDestination: cloud.destination } : {}),
+        ...(cloud ? { cloudDestination: cloud.destination, cloudShareId: cloud.shareId } : {}),
     }, isCurrent);
-    if (outcome.ok && cloud && isCurrent()) {
-        const published = publishedPreviewSchema.safeParse(outcome.result);
-        if (!published.success || published.data.ref.serverId !== scope.serverId || published.data.ref.artifactId !== artifactId) {
-            throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
-        }
-        await cloud.uploadPreview(artifactId);
-    }
     return outcome;
 }
 
@@ -39,22 +34,28 @@ export type DesignRepoShareIntent = Extract<PluginUiOpenResourceIntentV1, { kind
 
 type WorkRef = DesignRepoShareIntent['ref'] | Readonly<{ serverId: string; artifactId: string }>;
 
-async function listDesignWorkPreviews(scope: ServerAccountScope, ref: WorkRef, isCurrent: () => boolean,
-    destination?: CloudDesignPreviewDestinationV1,
-) {
-    const [{ DesignPreviewListResultSchema }, outcome] = await Promise.all([
-        import('@happier-dev/plugins-design'),
-        runDesignPreviewAction(scope, 'previewList', { ref }, isCurrent),
-    ]);
-    if (!outcome.ok) throw previewActionFailure(outcome);
-    const { previews, cloudPreviews } = DesignPreviewListResultSchema.parse(outcome.result);
-    // Each link reads its served copy's own facts; a Home preview's time stands in for a copy frozen before they existed.
-    if (destination) return (cloudPreviews ?? []).filter(({ cloudDestination }) => (
-        cloudDestination.endpoint === destination.endpoint
-        && cloudDestination.serverIdentityId === destination.serverIdentityId
-        && cloudDestination.accountId === destination.accountId
-    )).map(({ artifactId }) => ({ artifactId }));
-    return previews.map(({ artifactId, frozenAt }) => ({ artifactId, frozen: { at: frozenAt } }));
+function createDesignPreviewReader(scope: ServerAccountScope, ref: WorkRef) {
+    const reads = createScopedResolutionSingleFlight<z.output<typeof DesignPreviewListResultSchema>>();
+    return async (isCurrent: () => boolean, destination?: CloudDesignPreviewDestinationV1) => {
+        if (!isCurrent()) return [];
+        const { previews, cloudPreviews } = await reads.run('previews', async signal => {
+            const [{ DesignPreviewListResultSchema }, outcome] = await Promise.all([
+                import('@happier-dev/plugins-design'),
+                runDesignPreviewAction(scope, 'previewList', { ref }, () => !signal.aborted),
+            ]);
+            if (!outcome.ok) throw previewActionFailure(outcome);
+            return DesignPreviewListResultSchema.parse(outcome.result);
+        });
+        // A destination can change while the shared source read is in flight.
+        if (!isCurrent()) return [];
+        if (destination) return (cloudPreviews ?? []).filter(({ cloudDestination }) => (
+            cloudDestination.endpoint === destination.endpoint
+            && cloudDestination.serverIdentityId === destination.serverIdentityId
+            && cloudDestination.accountId === destination.accountId
+        )).map(({ artifactId }) => ({ artifactId }));
+        // A Home preview's time is the fallback for copies published before frozen facts were available.
+        return previews.map(({ artifactId, frozenAt }) => ({ artifactId, frozen: { at: frozenAt } }));
+    };
 }
 
 async function publishDesignWorkPreview(scope: ServerAccountScope, input: Parameters<typeof runDesignPreviewAction>[2],
@@ -71,25 +72,24 @@ async function publishDesignWorkPreview(scope: ServerAccountScope, input: Parame
     return published.data.ref.artifactId;
 }
 
-export function designRepoPreviewShareSubject(scope: ServerAccountScope, { ref, repoSaveBasis }: DesignRepoShareIntent,
-    destination?: CloudDesignPreviewDestinationV1,
-) {
+export function designRepoPreviewShareSource(scope: ServerAccountScope, { ref, repoSaveBasis }: DesignRepoShareIntent) {
     const key = JSON.stringify([ref.machineId, ref.workspaceId, ref.path]);
-    return {
+    const list = createDesignPreviewReader(scope, ref);
+    return (destination?: CloudDesignPreviewDestinationV1) => ({
         key,
-        list: isCurrent => listDesignWorkPreviews(scope, ref, isCurrent, destination),
+        list: isCurrent => list(isCurrent, destination),
         prepare: (_request, isCurrent, unsplashPhotoDelivery) => publishDesignWorkPreview(scope, {
             ref, repoSaveBasis, unsplashPhotoDelivery, ...(destination ? { cloudDestination: destination } : {}),
         }, isCurrent),
-    } satisfies DocumentPublicLinkSubject;
+    } satisfies DocumentPublicLinkSubject);
 }
 
 /** Work grants and signed-in links address live Work; guest links address Design's exact frozen Artifact. */
-export function designWorkPreviewShareSubject(scope: ServerAccountScope, artifactId: string,
-    revision?: ArtifactRevisionV1, destination?: CloudDesignPreviewDestinationV1): DocumentPublicLinkSubject {
+export function designWorkPreviewShareSource(scope: ServerAccountScope, artifactId: string, revision?: ArtifactRevisionV1) {
     const ref = { serverId: scope.serverId, artifactId };
-    return {
-        list: isCurrent => listDesignWorkPreviews(scope, ref, isCurrent, destination),
+    const list = createDesignPreviewReader(scope, ref);
+    return (destination?: CloudDesignPreviewDestinationV1): DocumentPublicLinkSubject => ({
+        list: isCurrent => list(isCurrent, destination),
         async prepare(request, isCurrent, unsplashPhotoDelivery) {
             const expectedRevision = revision ?? ArtifactActionOutputSchemasV1['artifact.get']
                 .safeParse(await request('artifact.get', { artifactId })).data?.artifact?.revision;
@@ -98,5 +98,5 @@ export function designWorkPreviewShareSubject(scope: ServerAccountScope, artifac
                 ref, expectedRevision, unsplashPhotoDelivery, ...(destination ? { cloudDestination: destination } : {}),
             }, isCurrent, artifactId);
         },
-    };
+    });
 }

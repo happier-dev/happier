@@ -41,6 +41,7 @@ export type ExternalSessionOperationActionKind =
 export type ExternalSessionOperationTranslationKey =
     | 'externalSessions.transcriptLoadFailed'
     | 'externalSessions.operationTitleMaterialize'
+    | 'externalSessions.operationTitleContinuedInNewSession'
     | 'externalSessions.operationTitleTakeoverLinked'
     | 'externalSessions.operationTitleTakeoverPersisted'
     | 'externalSessions.operationStatusRunning'
@@ -65,6 +66,7 @@ export type ExternalSessionOperationTranslationKey =
     | 'externalSessions.operationErrorImport'
     | 'externalSessions.operationErrorPublication'
     | 'externalSessions.operationErrorAdmission'
+    | 'externalSessions.operationErrorAdmissionRetryable'
     | 'externalSessions.operationErrorNativeLaunchTimeout'
     | 'externalSessions.operationErrorNativeLaunchDenied'
     | 'externalSessions.operationErrorExternalWriter'
@@ -191,9 +193,12 @@ function resolveStepState(
 
 function resolveTitleKey(
     progress: ExternalSessionOperationProgressV1,
+    continuedInNewSession: boolean,
 ): ExternalSessionOperationTranslationKey {
     if (progress.request.plan === 'materialize') {
-        return 'externalSessions.operationTitleMaterialize';
+        return continuedInNewSession
+            ? 'externalSessions.operationTitleContinuedInNewSession'
+            : 'externalSessions.operationTitleMaterialize';
     }
     return progress.request.targetStorageMode === 'persisted'
         ? 'externalSessions.operationTitleTakeoverPersisted'
@@ -292,7 +297,9 @@ function resolveErrorDetailKey(
         case 'publication_failed':
             return 'externalSessions.operationErrorPublication';
         case 'admission_failed':
-            return 'externalSessions.operationErrorAdmission';
+            return progress.error.retryable
+                ? 'externalSessions.operationErrorAdmissionRetryable'
+                : 'externalSessions.operationErrorAdmission';
         case 'internal_error':
             return 'externalSessions.operationErrorInternal';
     }
@@ -434,6 +441,8 @@ export function presentExternalSessionOperationProgress(
     context: Readonly<{
         observationContext: ExternalSessionOperationObservationContext;
         originAvailability: ExternalSessionOperationOriginAvailability;
+        /** The finished import was carried on in a new Session (`useExternalSessionImportContinued`). */
+        continuedInNewSession?: boolean;
     }>,
 ): ExternalSessionOperationProgressPresentation {
     const effectiveStatus = resolveEffectiveStatus(progress, context.observationContext);
@@ -457,7 +466,7 @@ export function presentExternalSessionOperationProgress(
         : null;
 
     return {
-        titleKey: resolveTitleKey(progress),
+        titleKey: resolveTitleKey(progress, context.continuedInNewSession === true),
         summaryKey: resolveSummaryKey(progress, effectiveStatus, context.originAvailability),
         detailKey: resolveErrorDetailKey(progress),
         effectiveStatus,

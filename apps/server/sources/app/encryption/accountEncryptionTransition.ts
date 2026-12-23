@@ -17,6 +17,7 @@ import {
 } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import type { Tx } from "@/storage/inTx";
 import { publishAccountEncryptionCurrentnessAfterTx } from './accountEncryptionCurrentness';
+import { withdrawAccountTeamArtifactRecipientsInTx } from '@/app/artifacts/artifactTeamCustody';
 
 type AccountEncryptionTransitionFenceFailure =
     | Readonly<{ status: "account_not_found" }>
@@ -192,6 +193,9 @@ export async function applyAccountEncryptionTransitionInTx(
     const sourceMode = resolveEffectiveAccountEncryptionModeFromAccountRow(source);
     if (sourceMode.status === "inconsistent") {
         throw new Error("account_encryption_inconsistent");
+    }
+    if (sourceMode.mode === 'e2ee' && params.toMode === 'plain') {
+        await withdrawAccountTeamArtifactRecipientsInTx(tx, params.accountId);
     }
     // Every ingress, including the empty-only and staged paths, must leave
     // independently owned resources in the target mode before the Account flips.

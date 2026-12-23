@@ -28,6 +28,17 @@ import { summarizeChanges, summarizeTotals, type StatementView } from './stateme
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const statementKey = (view: StatementView) => view.row.key;
 
+/** What a list row says changed since your last look; a table gives it a column of its own. */
+function statementComparison(view: StatementView, translate: PluginTranslate): string | null {
+  const mean = formatDuration(view.change?.meanTimeMs);
+  if (mean !== null) {
+    return translate('plugins.database.insights.meanSinceLine', 'mean {mean} since your last look', { mean });
+  }
+  return view.isNew
+    ? translate('plugins.database.insights.newLine', 'new since your last look')
+    : null;
+}
+
 /**
  * A list row's quiet second line (a phone, or a list beside an opened statement). It draws no Calls or Mean column, so
  * it says them first, then what changed since your last look (lab dbInsights/statementsp "18,420 calls · 41.2 ms").
@@ -45,24 +56,8 @@ export function statementByline(
   );
   const mean = formatDuration(view.meanMs);
   if (mean !== null) parts.push(mean);
-  if (view.change && view.change.meanTimeMs !== null) {
-    parts.push(
-      translate(
-        'plugins.database.insights.meanSinceLine',
-        'mean {mean} since your last look',
-        {
-          mean: formatDuration(view.change.meanTimeMs) ?? '',
-        },
-      ),
-    );
-  } else if (view.isNew) {
-    parts.push(
-      translate(
-        'plugins.database.insights.newLine',
-        'new since your last look',
-      ),
-    );
-  }
+  const comparison = statementComparison(view, translate);
+  if (comparison !== null) parts.push(comparison);
   return parts.join(' · ');
 }
 
@@ -159,7 +154,6 @@ function ShareBar(props: Readonly<{ view: StatementView }>) {
     <CapacityBar
       theme={theme}
       size="inline"
-      height={2}
       showCaption={false}
       // A share is context for the row, not a state: muted ink, as a request's waterfall draws its steps (lab
       // dbInsights/statements); a full-ink bar out-shouted the statement it measures.
@@ -175,19 +169,27 @@ function ShareBar(props: Readonly<{ view: StatementView }>) {
 
 const SPAN_CELL = { alignSelf: 'stretch' } as const;
 
+// Shares line up down the column whatever their digits, so the bars before them start and end together.
+const SHARE_CELL = { width: 44, alignItems: 'flex-end' } as const;
+const TIME_CELL = { width: 76, alignItems: 'flex-end' } as const;
+
 /**
- * Total time, then its share of the time shown, on the table row's one line: the value, the bar across the rest of
- * the column and the share at its end, so a table row reads where the time goes at rest (lab dbInsights/statements),
- * as a list row's bar under its statement does. A table row has one exact height, so the cell never takes a second
- * line, whatever the reader's text size.
+ * Total time under its title at the column's end, led by its share of the time shown: the bar, the share, then the
+ * value, so a table row reads where the time goes at rest (lab dbInsights/statements), as a list row's bar under its
+ * statement does. A table row has one exact height, so the cell never takes a second line, whatever the reader's
+ * text size.
  */
 function TotalTime(props: Readonly<{ view: StatementView }>) {
   return (
     // This row spans the cell so the bar has the column's width to fill.
     <Row gap="small" align="center" style={SPAN_CELL}>
-      <Text variant="body" numberOfLines={1} value={formatDuration(props.view.row.totalTimeMs) ?? ''} />
       <Stack grow><ShareBar view={props.view} /></Stack>
-      <Text variant="meta" tone="secondary" numberOfLines={1} value={formatPercent(props.view.share) ?? ''} />
+      <Stack style={SHARE_CELL}>
+        <Text variant="meta" tone="secondary" numberOfLines={1} value={formatPercent(props.view.share) ?? ''} />
+      </Stack>
+      <Stack style={TIME_CELL}>
+        <Text variant="body" numberOfLines={1} value={formatDuration(props.view.row.totalTimeMs) ?? ''} />
+      </Stack>
     </Row>
   );
 }
@@ -198,12 +200,15 @@ function rowsPerCallLabel(view: StatementView): string {
   return formatCount(rows) ?? String(rows);
 }
 
+// The bar stands clear of the row's hairline, so a full bar never reads as an underline.
+const BYLINE = { paddingBottom: 4 } as const;
+
 /** The second line under the shape, then its share of time as a bar across the statement column. */
 function StatementByline(props: Readonly<{ view: StatementView }>) {
   const translate = usePluginTranslation();
   const line = statementByline(props.view, translate);
   return (
-    <Stack gap="xsmall">
+    <Stack gap="xsmall" style={BYLINE}>
       {line ? <Text variant="meta" tone="secondary" value={line} numberOfLines={1} /> : null}
       <ShareBar view={props.view} />
     </Stack>
@@ -239,12 +244,14 @@ export function StatementsView(
     openKey,
     onOpenChange: setOpenKey,
   });
+  // A first look has nothing to compare, so the table draws no empty column for it.
+  const compared = props.views.some((view) => view.isNew || view.change !== undefined);
   const anatomy = React.useMemo<CollectionAnatomy<StatementView>>(() => {
     const fields: CollectionField<StatementView>[] = [
       {
         key: 'calls',
         title: translate('plugins.database.insights.calls', 'Calls'),
-        minWidth: 92,
+        minWidth: 64,
         priority: 2,
         align: 'end',
         render: (view) => (
@@ -258,17 +265,29 @@ export function StatementsView(
         key: 'mean',
         title: translate('plugins.database.insights.mean', 'Mean'),
         // A whole duration ("14 min 58 s") on one line.
-        minWidth: 100,
+        minWidth: 84,
         priority: 1,
         align: 'end',
         render: (view) => (
           <Text variant="body" numberOfLines={1} value={formatDuration(view.meanMs) ?? '—'} />
         ),
       },
+      ...(compared ? [{
+        key: 'since',
+        // Beside Mean, which covers the whole time the statistics do: the same figure for the calls since.
+        title: translate('plugins.database.insights.sinceLookTitle', 'Since last look'),
+        minWidth: 100,
+        priority: 1.5,
+        align: 'end' as const,
+        render: (view: StatementView) => (
+          <Text variant="body" numberOfLines={1} value={formatDuration(view.change?.meanTimeMs)
+            ?? (view.isNew ? translate('plugins.database.insights.newTitle', 'New') : '—')} />
+        ),
+      }] : []),
       {
         key: 'rows',
         title: translate('plugins.database.insights.rowsPerCall', 'Rows per call'),
-        minWidth: 104,
+        minWidth: 84,
         priority: 0,
         align: 'end',
         render: (view) => <Text variant="body" value={rowsPerCallLabel(view)} />,
@@ -276,8 +295,8 @@ export function StatementsView(
       {
         key: 'total',
         title: translate('plugins.database.insights.totalTime', 'Total time'),
-        // The value, a bar and the share on one line.
-        minWidth: 200,
+        // A bar, the share and the value on one line.
+        minWidth: 188,
         priority: 3,
         align: 'end',
         render: (view) => <TotalTime view={view} />,
@@ -296,7 +315,7 @@ export function StatementsView(
         title: translate('plugins.database.insights.statement', 'Statement'),
       },
     };
-  }, [translate]);
+  }, [compared, translate]);
   const viewsByKey = React.useMemo(() => {
     const map = new Map<string, StatementView>();
     for (let i = 0; i < props.views.length; i += 1) {
@@ -348,6 +367,7 @@ export function StatementsView(
         minListWidth={420}
         minDetailWidth={340}
         preferredListRatio={0.62}
+        detailBackLabel={translate('plugins.database.insights.statements', 'Statements')}
         detailHeader={() => ({
           title: translate('plugins.database.insights.statement', 'Statement'),
         })}

@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -1291,8 +1292,8 @@ describe("managed acquisition durable authority", () => {
         const app = fastify().withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
         let enrollingAccountId = custodian.id;
-        const registrationAtIngress = Promise.withResolvers<void>();
-        const releaseRegistration = Promise.withResolvers<void>();
+        const registrationAtIngress = createDeferred<void>();
+        const releaseRegistration = createDeferred<void>();
         app.addHook('onRequest', async incoming => {
             if (state !== 'canceled' || enrollingAccountId !== requester.id
                 || incoming.method !== 'POST' || incoming.url !== '/v1/machines') return;

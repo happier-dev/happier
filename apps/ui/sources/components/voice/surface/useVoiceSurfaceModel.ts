@@ -1,13 +1,10 @@
 import * as React from 'react';
 
-import { usePathname } from '@/components/appShell/workspace/destinationRoute';
-
 import { useSetting } from '@/sync/domains/state/storage';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
-import { isHiddenSystemSession } from '@happier-dev/protocol/sessions/metadata/systemSessionV1';
 import {
     useVoiceAttemptControl,
     VOICE_ATTEMPT_IDLE_TARGET_GLOBAL,
@@ -16,7 +13,7 @@ import {
 } from '@/components/voice/attempt/useVoiceAttemptControl';
 
 import { createVoiceSurfaceActionHandlers } from './createVoiceSurfaceActionHandlers';
-import { useVoiceSurfaceStoreState } from './useVoiceSurfaceStoreState';
+import { useVoiceSurfaceSessionFacts } from './useVoiceSurfaceStoreState';
 import { useVoiceSurfaceTargetState } from './useVoiceSurfaceTargetState';
 import type { VoiceSurfaceTranscriptEntry } from './mergeVoiceSurfaceTranscriptEntries';
 import type { VoiceSurfaceProps } from './voiceSurfaceTypes';
@@ -30,7 +27,6 @@ import {
 import { voiceSurfaceHaptics } from './voiceSurfaceHaptics';
 import { voiceOutputStatusStore } from '@/voice/runtime/outputStatus/voiceOutputStatusStore';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -93,7 +89,6 @@ export type VoiceSurfaceViewModel = Readonly<{
 }>;
 
 export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceViewModel | null {
-    const pathname = usePathname();
     const snap = useVoiceSessionSnapshot();
     const voice = useSetting('voice');
     /*
@@ -129,11 +124,13 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
     const activityFeedEnabled = voice?.ui?.activityFeedEnabled === true;
     const { expanded } = useVoiceActivityFeedExpansion();
     const {
-        activeControlSession,
-        currentSession,
+        currentSessionHidden,
+        controlledSessionId,
+        controlledSessionServerId,
+        controlledSessionThinking,
         transcriptEntries,
         visibleTranscriptEntries,
-    } = useVoiceSurfaceStoreState({
+    } = useVoiceSurfaceSessionFacts({
         activeControlSessionId: snap.sessionId ?? null,
         providerId,
         surfaceSessionId: props.sessionAddress?.sessionId ?? props.sessionId ?? null,
@@ -150,7 +147,6 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         startSessionId,
         targetLabel,
     } = useVoiceSurfaceTargetState({
-        pathname,
         providerId,
         sessionAddress: props.sessionAddress,
         sessionId: props.sessionAddress?.sessionId ?? props.sessionId ?? null,
@@ -180,13 +176,10 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
     }, [expanded]);
 
     const isConnected = snap.status === 'connected';
-    const currentSessionOwnerMetadata = currentSession
-        ? readSessionOwnerMetadataView(currentSession)
-        : null;
 
     const showSurface =
         providerId !== 'off'
-        && !(props.variant === 'session' && isHiddenSystemSession({ metadata: currentSessionOwnerMetadata }));
+        && !(props.variant === 'session' && currentSessionHidden);
 
     const surfaceState = baseAttemptControl.surfaceState;
     const canStart = baseAttemptControl.canStart;
@@ -223,14 +216,13 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
     // The session this surface acts on: the Voice attempt's control session when one exists,
     // otherwise the surface's own session. Owns delegated work; recovery targeting belongs to the
     // placement-neutral attempt projection.
-    const controlledSession = activeControlSession ?? currentSession;
     const delegatedSessionId =
-        normalizeNonEmptyString(controlledSession?.id)
+        controlledSessionId
         ?? normalizeNonEmptyString(outputStatus?.sessionId);
     const delegatedStatusText = normalizeNonEmptyString(outputStatus?.text);
-    const delegatedThinking = controlledSession?.thinking === true;
-    const delegatedServerId = controlledSession && controlledSession.id === delegatedSessionId
-        ? normalizeNonEmptyString(controlledSession.serverId)
+    const delegatedThinking = controlledSessionThinking;
+    const delegatedServerId = controlledSessionId !== null && controlledSessionId === delegatedSessionId
+        ? controlledSessionServerId
         : null;
     const delegatedWork = React.useMemo<VoiceSurfaceDelegatedWork | null>(
         () => (

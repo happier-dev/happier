@@ -9,6 +9,7 @@ vi.mock("node:crypto", async (importOriginal) => ({
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import type { ProviderCatalogContext } from "@/app/auth/providers/providerReference";
 
 import {
@@ -168,13 +169,27 @@ describe("managed identity-provider instance creation", () => {
             where: { accountId_kind_entityId: { accountId: account.id, kind: "account", entityId: "linked-identities" } },
         })).resolves.toMatchObject({ cursor: 2 });
 
-        const enabled = await inTx(async (tx) => await setIdentityProviderInstanceEnabledInTx(tx, {
+        await db.team.createMany({ data: Array.from({ length: 20 }, (_, index) => ({ name: `Unrestricted ${index}` })) });
+        const team = await db.team.create({ data: { name: "Uses this provider", authenticationPolicy: {
+            v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: id }],
+        } } });
+        const policyRows: number[] = [];
+        const stop = observeSqliteRequests({ after(request, result) {
+            if (request.model === "Team" && request.action === "findMany" && Array.isArray(result)
+                && result.some(row => row && typeof row === "object" && "authenticationPolicy" in row && "id" in row
+                    && row.id === team.id)) policyRows.push(result.length);
+        } });
+        const enable = () => inTx(tx => setIdentityProviderInstanceEnabledInTx(tx, {
             id,
             owner: { kind: "home" },
             expectedRevision: 3,
             expectedSecurityRevision: 2,
             enabled: true,
         }));
+        let enabled: Awaited<ReturnType<typeof enable>>;
+        try { enabled = await enable(); }
+        finally { stop(); }
+        expect(policyRows).toEqual([1, 1, 1, 1]);
         expect(enabled).toMatchObject({ status: "applied", instance: { revision: 4, securityRevision: 3, enabled: true } });
         await expect(db.accountChange.findUniqueOrThrow({
             where: { accountId_kind_entityId: { accountId: account.id, kind: "account", entityId: "linked-identities" } },

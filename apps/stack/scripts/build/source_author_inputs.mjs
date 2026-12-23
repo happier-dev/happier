@@ -70,7 +70,9 @@ export function readSourceRuntimeDependencyIdentity({ imports: runtimeImports,
   };
   for (const { path: specifier, resolveFrom } of [...runtimeImports].sort((a, b) =>
     JSON.stringify(a).localeCompare(JSON.stringify(b)))) {
-    if (isBuiltin(specifier)) continue;
+    // Server bundles retain an optional Bun SQLite path alongside Node's
+    // runtime. Bun supplies its own modules, so there is no installed package.
+    if (isBuiltin(specifier) || specifier.startsWith('bun:')) continue;
     const path = specifier.startsWith('file:') ? fileURLToPath(specifier) : specifier;
     if (!isAbsolute(path)) {
       const name = path.startsWith('@') ? path.split('/').slice(0, 2).join('/') : path.split('/')[0];

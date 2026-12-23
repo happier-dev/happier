@@ -160,9 +160,8 @@ describe('Workflow inputs through real Action option resolution', () => {
 
     async function mount() {
         const { serverId, homeFixtureId } = await connectHome();
-        const machine = createMachineFixture({ id: 'input-relay', storageMode: 'plain', activeAt: Date.now() });
-        publishMachine(homeFixtureId, machine);
-        storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshMachines();
         const composer = await renderScreen(<WorkflowRunComposer inputs={inputs} values={{}}
             serverId={serverId} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
         return { composer, serverId, homeFixtureId };
@@ -187,8 +186,8 @@ describe('Workflow inputs through real Action option resolution', () => {
         }) });
         const machine = createMachineFixture({ id: 'input-relay', storageMode: 'plain', activeAt: Date.now() });
         const { serverId, homeFixtureId } = await connectHome(machine);
-        publishMachine(homeFixtureId, machine);
-        storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshMachines();
         const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, filteredListing: { enabled: true } } },
             capabilities: { serverIdentity: { serverIdentityId: 'srv_inputs' } } });
         harness.answer(homeFixtureId, '/v1/features', { body: features });
@@ -262,11 +261,12 @@ describe('Workflow inputs through real Action option resolution', () => {
         await screen.unmount();
     });
 
-    it('loads the input lifetime through the Home HTTP boundary', async () => {
+    it('opens required Inputs with the current Home credentials', async () => {
         const { composer, homeFixtureId } = await mount();
-        expect(harness.requests).toEqual(expect.arrayContaining([
-            expect.objectContaining({ serverId: homeFixtureId, path: '/v1/account/profile' }),
-        ]));
+        const token = createAccountTokenForTests('account-a', { currentAccount: true });
+        expect(harness.requests).toContainEqual(expect.objectContaining({
+            serverId: homeFixtureId, method: 'GET', path: '/v1/features/authenticated', token,
+        }));
         expect(composer.findByTestId('workflow-run-inputs-run')!.props.disabled).toBe(true);
     });
 
@@ -462,7 +462,8 @@ describe('Workflow inputs through real Action option resolution', () => {
                 format: 'plainJs', byteSize: nativeBytes.length },
             files: [{ ...nativeGraph.files[0]!, bytesBase64: encodeBase64(nativeBytes) }],
         });
-        const artifactTransfers = createPluginArtifactTransferBoundary(() => nativeByteReply);
+        const artifactTransfers = createPluginArtifactTransferBoundary(() => nativeByteReply,
+            { homeId: 'srv_inputs', accountId: 'account-a' });
         rpc.machine.mockImplementation(async (request) => {
             if (request.method === `input-relay:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`) {
                 return { protocolVersion: 1, projection: pickerProjection };

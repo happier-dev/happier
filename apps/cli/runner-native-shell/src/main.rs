@@ -66,6 +66,9 @@ const RUNNER_CORE_ENV_ALLOWLIST: &[&str] = &[
     "http_proxy",
     "https_proxy",
     "no_proxy",
+    "HAPPIER_RUNNER_HOME_API_URL",
+    "HAPPIER_RUNNER_CLIENT_CERTIFICATE",
+    "HAPPIER_RUNNER_CLIENT_KEY",
 ];
 
 fn runner_core_environment() -> Vec<(&'static str, std::ffi::OsString)> {

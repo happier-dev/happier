@@ -204,7 +204,7 @@ async function extract(input: z.infer<typeof extractInput>, context: PluginInvoc
 }
 
 export const designSourceActions = {
-    [DESIGN_ACTION_IDS.extractCheckout]: defineDesignAccountAction(DESIGN_ACTION_IDS.extractCheckout, 'Read Design from a Project checkout',
+    [DESIGN_ACTION_IDS.extractCheckout]: defineDesignAccountAction(DESIGN_ACTION_IDS.extractCheckout, { key: 'plugins.design.actions.sources.extract-checkout', fallback: 'Read Design from a Project checkout' },
         repoExtractInput.omit({ sessionId: true }), false, async (input, context) => {
             const result = completed(await context.services.actions.execute(
                 { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.extract }, input,
@@ -213,7 +213,7 @@ export const designSourceActions = {
             return result ?? unavailable('design_evidence_unavailable', 'The selected checkout did not return Design evidence.');
         }, { surfaces: ['ui'], returnsContent: 'files' }),
     [DESIGN_ACTION_IDS.extract]: {
-        title: 'Extract Design evidence', execution: { target: 'daemon' },
+        title: { key: 'plugins.design.actions.sources.extract', fallback: 'Extract Design evidence' }, execution: { target: 'daemon' },
         scopes: ['global', 'session'], surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],
         cli: { path: ['design', 'sources', 'extract'] }, dangerLevel: 'safe', readOnly: true, returnsContent: 'files',
         sessionTarget: { field: 'sessionId', cardinality: 'one' },
@@ -227,7 +227,7 @@ export const designSourceActions = {
         },
     },
     [DESIGN_ACTION_IDS.blend]: {
-        title: 'Propose a Design blend', execution: { target: 'daemon' },
+        title: { key: 'plugins.design.actions.system.blend', fallback: 'Propose a Design blend' }, execution: { target: 'daemon' },
         scopes: ['global', 'session'], surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],
         cli: { path: ['design', 'system', 'blend'] }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
         inputSchema: z.toJSONSchema(blendInput, { target: 'draft-07', io: 'input' }) as PluginActionDeclaration['inputSchema'],
@@ -237,7 +237,7 @@ export const designSourceActions = {
             return blendDesignSystem(parsed.data);
         },
     },
-    [DESIGN_ACTION_IDS.attach]: { ...defineDesignAccountAction(DESIGN_ACTION_IDS.attach, 'Attach Design System', attachInput, true,
+    [DESIGN_ACTION_IDS.attach]: { ...defineDesignAccountAction(DESIGN_ACTION_IDS.attach, { key: 'plugins.design.actions.system.attach', fallback: 'Attach Design System' }, attachInput, true,
         async (input, context) => {
             const { serverId, sourceId, artifactId, expectedRevision, revision, breakpoints } = input;
             if (serverId !== context.accountScope?.serverId) unavailable('source_unavailable', 'Select a Project Source on this Home.');
@@ -245,12 +245,14 @@ export const designSourceActions = {
             const project = completed(await context.services.actions.execute('projects.sources.read', { serverId, sourceId }, options));
             if (!project.ok) unavailable(project.error, 'The Project Source could not be opened.');
             if (project.source.revision !== expectedRevision) unavailable('source_conflict', 'The Project Source changed. Open the latest version to continue.');
-            const { artifact } = completed(await context.services.actions.execute('artifact.get', {
-                artifactId, revision: { bodyVersion: revision.bodyVersion },
-            }, options));
-            if (!artifact) unavailable('artifact_unavailable', 'The Design System could not be opened.');
-            if (artifact.header.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) unavailable('artifact_wrong_kind', 'Select a Design System Artifact.');
             if (project.source.owner?.kind === 'team') {
+                // Validate the selected System before preparing a Team grant. For an Account Source,
+                // the Project Source update already admits the exact Artifact revision.
+                const { artifact } = completed(await context.services.actions.execute('artifact.get', {
+                    artifactId, revision: { bodyVersion: revision.bodyVersion },
+                }, options));
+                if (!artifact) unavailable('artifact_unavailable', 'The Design System could not be opened.');
+                if (artifact.header.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) unavailable('artifact_wrong_kind', 'Select a Design System Artifact.');
                 const principal = project.source.owner;
                 const grants = completed(await context.services.actions.execute('artifact.access.grants.list', {
                     artifactId, requestedAudience: [principal],
@@ -273,7 +275,7 @@ export const designSourceActions = {
             }, options));
             if (!result.ok) unavailable(result.error, 'The Design System could not be attached.');
             return { sourceId: result.source.id, revision: result.source.revision, source: result.source };
-        }, { confirmInUi: true }),
+        }, { invokingUi: true, confirmInUi: true }),
         confirmVerb: 'Attach',
         confirmation: { title: 'Attach Design System?', body: 'Use the selected revision for new Sessions in this Project.', confirmLabel: 'Attach' },
     },

@@ -1,3 +1,4 @@
+import { ARTIFACT_OWNER_INPUT_HINT } from './artifactOwnerInputHint.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { LaunchProfilePublishInputV1Schema, LaunchProfilePublishOutputV1Schema } from '../../launchProfiles/publishLaunchProfile.js';
 import {
@@ -6,19 +7,6 @@ import {
 } from '../../profiles/profileActionsV1.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { z } from '../../zodRuntimePolicy.js';
-import { lazyZodSchema } from '../../lazyZodSchema.js';
-
-const ProfileSaveCliInput = lazyZodSchema(() => z.strictObject({
-  id: inputs['launch_profiles.save'].shape.id,
-  expectedRevision: inputs['launch_profiles.save'].shape.expectedRevision,
-  profile: inputs['launch_profiles.save'].shape.profile,
-  secretBindings: inputs['launch_profiles.save'].shape.secretBindings,
-  legacyCloneSource: inputs['launch_profiles.save'].shape.legacyCloneSource,
-  expectedArtifactRevision: inputs['launch_profiles.save'].shape.expectedArtifactRevision,
-  skill: z.optional(z.array(z.string().check(z.minLength(1)))),
-}));
-
 /** Shared observations expose outcome/identity, never private definitions or credential mappings. */
 function projectProfileObservation(input: unknown): unknown {
   const value = readRecord(input);
@@ -39,15 +27,18 @@ type ProfileActionSpec<TId extends ProfileActionIdV1> = PreNormalizedActionSpec 
 }>;
 
 function profileSpec<TId extends ProfileActionIdV1>(id: TId, title: string, summary: string, options: Readonly<{
-  danger?: boolean; read?: boolean; placement?: 'account' | 'machine' | 'client'; voice?: boolean;
+  danger?: boolean; read?: boolean; placement?: 'account' | 'machine' | 'client'; voice?: boolean; titleKey?: string;
 }>): ProfileActionSpec<TId> {
   const client = options.placement === 'client';
   const toolName = id.replaceAll('.', '_');
   return {
-    id, approval: { result: 'required' }, title, safety: options.danger ? 'danger' as const : 'safe' as const,
+    id, approval: { result: 'required' }, title, ...(options.titleKey ? { titleKey: options.titleKey } : {}), safety: options.danger ? 'danger' as const : 'safe' as const,
     ...(id === 'launch_profiles.delete' || id === 'launch_profiles.legacy.convert' || id === 'launch_profiles.legacy.resolve_conflict'
       ? { approvalPolicy: { uiConfirmation: 'policy' as const } } : {}),
     sideEffectClass: options.read ? 'read' as const : 'write' as const,
+    // A saved profile carries the literal environment values a person entered.
+    ...(options.read ? { returnsContent: id === 'launch_profiles.read' || id === 'launch_profiles.search'
+      ? 'environment_values' as const : 'none' as const } : {}),
     requiredAuthority: 'account_automation' as const,
     executionPlacement: options.placement ?? 'account', placements: [],
     surfaces: { ui: true, cli: !client, agent: true, mcp: !client, voice: options.voice ?? false, rpc: !client },
@@ -59,13 +50,9 @@ function profileSpec<TId extends ProfileActionIdV1>(id: TId, title: string, summ
     // Profile content is private: the authenticated approval reviews the exact saved definition,
     // while shared observers continue receiving only the identity/outcome projection above.
     approvalPresentation: { summary: () => null, projectInput: input => input },
-    inputHints: { description: summary, fields: [] },
+    // An explicit field would hide the rest of the definition from its approval, so the owner is described here.
+    inputHints: { description: id === 'launch_profiles.create' ? `${summary} owner: ${ARTIFACT_OWNER_INPUT_HINT.description}` : summary, fields: [] },
     ...(!client ? { cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' as const }],
-      ...(id === 'launch_profiles.save' ? { inputSchema: ProfileSaveCliInput,
-        bindInput: (raw: unknown) => {
-          const { skill, ...input } = readRecord(raw);
-          return { ...input, ...(Array.isArray(skill) ? { skillSeeds: skill } : {}) };
-        } } : {}),
     } } : {}),
   } satisfies ProfileActionSpec<TId>;
 }
@@ -75,7 +62,7 @@ function createProfileActionSpecsV1() {
   profileSpec('launch_profiles.read', 'Read launch profile',
     'See one launch profile and what it sets for the sessions it starts.', { read: true, voice: true }),
   profileSpec('launch_profiles.search', 'Search launch profiles',
-    'Find launch profiles by name.', { read: true, voice: true }),
+    'Find launch profiles by name.', { titleKey: 'profilesPage.searchPlaceholder', read: true, voice: true }),
   profileSpec('launch_profiles.select', 'Select launch profile',
     'Choose the launch profile new sessions start with.', {}),
   profileSpec('launch_profiles.create', 'Create launch profile',
@@ -92,8 +79,6 @@ function createProfileActionSpecsV1() {
     'Keep a launch profile at the top of the list, or stop doing so.', {}),
   profileSpec('launch_profiles.delete', 'Delete launch profile',
     'Remove a launch profile. Sessions already started with it keep running.', { danger: true }),
-  profileSpec('launch_profiles.prompt_stack.update', 'Update launch profile context',
-    'Change the instructions and context a launch profile gives its sessions.', {}),
   profileSpec('launch_profiles.secrets.select', 'Select launch profile secret',
     'Choose which saved secret a launch profile uses for one of its values.', { danger: true }),
   profileSpec('launch_profiles.legacy.preview', 'Preview profile from an earlier version',

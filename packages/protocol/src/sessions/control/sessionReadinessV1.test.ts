@@ -71,7 +71,11 @@ it('keeps the purpose resource owner detail only for the current exact Team sele
     repairAccess: 'custodian_only', teamResource: resource,
   };
   const credential = readSessionOperationCredentialReadinessV1(input);
-  expect(readSessionOperationCredentialReadinessV1({ ...input, teamSelection: undefined })).toEqual({ kind: 'unknown' });
+  const missingSelection = readSessionOperationCredentialReadinessV1({ ...input, teamSelection: undefined });
+  expect(missingSelection).toEqual({ kind: 'unselected' });
+  expect(SessionReadinessV1Schema.parse(composeSessionReadinessV1({
+    ...facts, operation: 'credential', credential: missingSelection,
+  }))).toMatchObject({ status: 'unknown', cause: 'credential', credential: missingSelection });
   expect(credential).toEqual({ kind: 'team', teamId: 'team', resourceId: 'resource',
     readiness: { kind: 'available' }, recoveryAction: resource.recoveryAction });
   expect(SessionReadinessV1Schema.parse(composeSessionReadinessV1({ ...facts, operation: 'credential', credential })))

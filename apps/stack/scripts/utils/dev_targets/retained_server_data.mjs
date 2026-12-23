@@ -72,8 +72,9 @@ export async function fingerprintRetainedServerData(dataDir) {
   return digest.digest('hex');
 }
 
-async function assertRetainedDatabase(dataDir) {
-  for (const filename of [DATABASE_FILE, 'handy-master-secret.txt']) {
+async function assertRetainedDatabase(dataDir, dbProvider = 'sqlite') {
+  // A Postgres Home keeps its rows outside this directory; its signing material stays here.
+  for (const filename of [...(dbProvider === 'sqlite' ? [DATABASE_FILE] : []), 'handy-master-secret.txt']) {
     const path = join(dataDir, filename);
     if (!await exists(path)) throw new Error(`[dev-targets] retained server data is missing ${filename}`);
     const stat = await lstat(path);
@@ -153,8 +154,9 @@ export async function ensureRemoteServerDataReady({ target, stackName, stackBase
     throw new Error(`[dev-targets] retained data is still local; run hstack dev-targets move-server ${target.name} --stack=${stackName} before remote startup`);
   }
   const paths = resolveRemoteStackStatePaths(target, { stackName, runtimeMode: 'controlled' });
+  const { dbProvider } = resolveRemoteServerRuntimeConfig({ serverComponentName: env.HAPPIER_STACK_SERVER_COMPONENT || 'happier-server-light', env });
   const commandArgs = [
-    '--check-placement', `--data-dir=${paths.serverLightDataDir}`,
+    '--check-placement', `--data-dir=${paths.serverLightDataDir}`, `--db-provider=${dbProvider}`,
     // A creation-time pin (`awaitingData`) names the host before any data exists;
     // the first dispatch persists the pin without it and makes the target the authority.
     `--require-existing=${retainedSource || (placement?.mode === 'prefer-target' && placement.target === target.name && placement.awaitingData !== true)}`,
@@ -225,7 +227,7 @@ async function workerMain(args) {
   } else if (args.includes('--check-placement')) {
     const dataDir = value('--data-dir');
     const retainedRemoteData = await hasRetainedServerData(dataDir);
-    if (retainedRemoteData) await assertRetainedDatabase(dataDir);
+    if (retainedRemoteData) await assertRetainedDatabase(dataDir, value('--db-provider'));
     else if (value('--require-existing') === 'true') {
       throw new Error(`[dev-targets] authoritative remote retained server data is missing on ${value('--target')}; startup refused for ${value('--controller-stack')}`);
     }

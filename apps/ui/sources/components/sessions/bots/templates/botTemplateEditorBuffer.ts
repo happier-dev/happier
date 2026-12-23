@@ -20,7 +20,7 @@ export type BotTemplateNeedAuthoring = Readonly<{
     envNames: string;
     headerNames: string;
 }>;
-const emptyNeedAuthoring: BotTemplateNeedAuthoring = { open: false, kind: 'software', name: '', purpose: '',
+export const emptyNeedAuthoring: BotTemplateNeedAuthoring = { open: false, kind: 'software', name: '', purpose: '',
     skipConsequence: '', selection: null, transport: 'stdio', endpoint: '', args: '', envNames: '', headerNames: '' };
 export type BotTemplateEditorSnapshot = Readonly<{
     draft: BotTemplateDraftV1;

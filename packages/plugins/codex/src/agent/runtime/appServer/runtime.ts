@@ -622,6 +622,7 @@ type CodexProviderAccountUsageSourceContext = Awaited<
 type RecordProviderAccountUsageSnapshotOptions = Readonly<{
   operationIdentity: CodexConnectedServiceRuntimeIdentity | null;
   includeLiveAccountIdentity?: boolean;
+  includeResetCreditInventory?: boolean;
   policyDisposition?: 'evidence_only';
 }>;
 
@@ -1072,13 +1073,26 @@ export function createCodexAppServerRuntime(
       return { dispose: () => { modelListeners.delete(listener); } };
     },
   });
-  const publishCurrentModel = (observedModelId: string | null, requestedModelId: string | null = null): void => {
+  const publishCurrentModel = (
+    observedModelId: string | null,
+    requestedModelId: string | null = null,
+    appliedEffort?: string | null,
+  ): void => {
     const modelId = observedModelId ?? requestedModelId;
     if (!modelId) return;
-    const evidence = observedModelId ? 'provider_observed' : 'request_ack';
-    if (modelsSnapshot.currentModelId === modelId
-      && (modelsSnapshot.currentModelEvidence === evidence || evidence === 'request_ack')) return;
-    modelsSnapshot = { ...modelsSnapshot, currentModelId: modelId, currentModelEvidence: evidence };
+    const sameModel = modelsSnapshot.currentModelId === modelId;
+    const evidence = observedModelId || (sameModel && modelsSnapshot.currentModelEvidence === 'provider_observed')
+      ? 'provider_observed' : 'request_ack';
+    const { currentReasoningEffort: previousEffort, ...snapshot } = modelsSnapshot;
+    const connectionId = params.initialProviderConnectionId;
+    const value = appliedEffort === undefined ? previousEffort?.value ?? null : appliedEffort;
+    const currentReasoningEffort = connectionId && providerReasoningEffortOption
+      && modelId === params.initialProviderModel?.id && evidence === 'provider_observed'
+      ? previousEffort?.value === value ? previousEffort : { modelId, providerConnectionId: connectionId, value }
+      : undefined;
+    if (sameModel && modelsSnapshot.currentModelEvidence === evidence && previousEffort === currentReasoningEffort) return;
+    modelsSnapshot = { ...snapshot, currentModelId: modelId, currentModelEvidence: evidence,
+      ...(currentReasoningEffort ? { currentReasoningEffort } : {}) };
     for (const listener of modelListeners) listener(modelsSnapshot);
   };
   let currentPermissionPolicyOverride: CodexAppServerPolicy | null = null;
@@ -1496,7 +1510,9 @@ export function createCodexAppServerRuntime(
         }
       }
       const identityFence = latestConnectedServiceRuntimeIdentity;
-      const rawResetCredits = await readRateLimitResetCreditsRaw(env);
+      const rawResetCredits = options.includeResetCreditInventory === false
+        ? undefined
+        : await readRateLimitResetCreditsRaw(env);
       const authStoreProviderAccountIdProof = !appliedIdentity && !forceProvisional
         ? await readHostOwnedAuthStoreProof()
         : null;
@@ -2881,6 +2897,8 @@ export function createCodexAppServerRuntime(
       ...reasoningConfig,
       ...providerConfig,
       ...buildCodexPromptProfileConfig(params.promptProfile),
+      // The native checklist defaults off even when the Session consumes Plan updates.
+      ...(params.observePlan ? { 'tools.update_plan.enabled': true } : {}),
       // Codex 0.162.1/0.163.0 bypasses its stream retry budget for connection
       // failures by default (responses_retry.rs). Finite Runs use that native
       // budget and still retain the turn until Codex emits its terminal event.
@@ -3323,7 +3341,7 @@ export function createCodexAppServerRuntime(
       };
       const started = await requestTurnStart(requestParams);
       const observedModel = 'value' in started ? readModelId(started.value) : null;
-      publishCurrentModel(observedModel, trimStringValue(requestParams.model));
+      publishCurrentModel(observedModel, trimStringValue(requestParams.model), effectiveReasoningEffort);
       const { agentTurnId } = started;
       nativeReadyThreadId = activeTurn.threadId;
       publishThreadIdentity(activeTurn.threadId);
@@ -3883,16 +3901,17 @@ export function createCodexAppServerRuntime(
       context.signal.throwIfAborted();
       return await run(await ensureClient());
     }),
-    usageLimitRecovery: createCodexUsageLimitRecoveryControl(async (context) => {
+    usageLimitRecovery: createCodexUsageLimitRecoveryControl(async (context, options) => {
       context.signal.throwIfAborted();
       const appServerClient = await ensureClient();
       const operationIdentity = latestConnectedServiceRuntimeIdentity;
       const { rawSnapshot } = await readCodexRuntimeRateLimitsSnapshot({
         request: (method, requestParams) => appServerClient.request(method, requestParams, { signal: context.signal }),
       });
-      void recordProviderAccountUsageSnapshot(rawSnapshot, { operationIdentity });
+      void recordProviderAccountUsageSnapshot(rawSnapshot, { operationIdentity, ...options });
       return rawSnapshot;
-    }),
+    }, () => !!(params.connectedAccountService || activeChatGptAuthTokensRefreshSelection
+      || clientHasExternalAuthTokens || latestConnectedServiceRuntimeIdentity)),
     realtimeConversation,
     prepareProviderCliAttach,
     readNativeTranscriptPath(providerSessionId) {

@@ -139,7 +139,6 @@ const latestKeyByCapability = new Map<string, string>();
 const latestKeysByCacheKey = new Map<string, Set<string>>();
 const supersededCacheKeys = new Set<string>();
 const latestListeners = new Map<string, Set<() => void>>();
-const registeredAccountRetirements = new WeakSet<ServerAccountScopeLifetime>();
 
 function evictCacheKeyIfSupersededAndUnused(cacheKey: string): void {
     if (!supersededCacheKeys.has(cacheKey)) return;
@@ -152,17 +151,17 @@ function evictCacheKeyIfSupersededAndUnused(cacheKey: string): void {
     latestKeysByCacheKey.delete(cacheKey);
 }
 
-function retireAccountScopeCacheEntries(serverId: string | null, accountId: string | null): void {
-    const serverMatches = (entryServerId: string | null): boolean => {
-        if (serverId === null) return entryServerId === null;
-        if (entryServerId === null) return false;
-        return entryServerId === serverId || areServerProfileIdentifiersEquivalent(entryServerId, serverId);
-    };
+/**
+ * A Home holds one Account at a time, so when that Account leaves, every answer read through the Home goes with it.
+ * One reader's ended lifetime is not that: other readers of the same Account keep their entries.
+ */
+function retireDepartedAccountCacheEntries(serverId: string): void {
+    const serverMatches = (entryServerId: string | null): boolean => entryServerId !== null
+        && (entryServerId === serverId || areServerProfileIdentifiersEquivalent(entryServerId, serverId));
     const deletedCacheKeys = new Set<string>();
     for (const cacheKey of [...cache.keys()]) {
         const parsed = JSON.parse(cacheKey) as [string, string | null, string, unknown, string | null];
         if (!serverMatches(parsed[1])) continue;
-        if (accountId !== null && parsed[4] !== accountId) continue;
         deletedCacheKeys.add(cacheKey);
         cache.delete(cacheKey);
         supersededCacheKeys.delete(cacheKey);
@@ -176,7 +175,6 @@ function retireAccountScopeCacheEntries(serverId: string | null, accountId: stri
         }
         const parsed = JSON.parse(latestKey) as [string | null, string, string, string | null];
         if (!serverMatches(parsed[0])) continue;
-        if (accountId !== null && parsed[3] !== accountId) continue;
         latestKeyByCapability.delete(latestKey);
         const set = latestKeysByCacheKey.get(targetCacheKey);
         set?.delete(latestKey);
@@ -184,21 +182,11 @@ function retireAccountScopeCacheEntries(serverId: string | null, accountId: stri
     }
 }
 
-function observeAccountLifetimeRetirement(accountLifetime: ServerAccountScopeLifetime | undefined): void {
-    if (!accountLifetime || registeredAccountRetirements.has(accountLifetime)) return;
-    registeredAccountRetirements.add(accountLifetime);
-    const serverId = normalizeServerId(accountLifetime.scope.serverId) || null;
-    const accountId = accountLifetime.scope.accountId;
-    accountLifetime.onRetire(() => {
-        retireAccountScopeCacheEntries(serverId, accountId);
-    });
-}
-
 subscribeHomeCredentialChange((event, { accountLeft }) => {
     if (!accountLeft) return;
     const serverId = normalizeServerId(event.serverId);
     if (!serverId) return;
-    retireAccountScopeCacheEntries(serverId, null);
+    retireDepartedAccountCacheEntries(serverId);
 });
 
 function toLatestKey(machineId: string, serverId: string | null | undefined, capabilityId: string, accountId?: string | null): string {
@@ -645,7 +633,6 @@ function retainObservedErrorRetryDemand(
 
 async function fetchAndMerge(params: MachineCapabilitiesFetchParams): Promise<void> {
     if (params.signal?.aborted || (params.accountLifetime && !params.accountLifetime.isCurrent())) return;
-    observeAccountLifetimeRetirement(params.accountLifetime);
     const cacheKey = toCacheKey(params.machineId, params.serverId, params.cacheKeySalt, params.accountLifetime?.scope.accountId);
     retainObservedErrorRetryDemand(cacheKey, [params]);
     const requestKey = detectRequestKey(params.request);
@@ -812,7 +799,6 @@ export function prefetchMachineCapabilities(params: MachineCapabilitiesFetchPara
 
 export function prefetchMachineCapabilitiesIfStale(params: MachineCapabilitiesFetchParams & { staleMs: number }): Promise<void> {
     if (params.signal?.aborted || (params.accountLifetime && !params.accountLifetime.isCurrent())) return Promise.resolve();
-    observeAccountLifetimeRetirement(params.accountLifetime);
     const cacheKey = toCacheKey(params.machineId, params.serverId, params.cacheKeySalt, params.accountLifetime?.scope.accountId);
     retainObservedErrorRetryDemand(cacheKey, [params]);
     const scheduled = scheduledFetchByCacheKey.get(cacheKey);

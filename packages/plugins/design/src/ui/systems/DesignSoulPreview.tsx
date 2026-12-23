@@ -4,7 +4,7 @@
  * owner proposed after reading: one source per aspect, each a pill that swaps that aspect with one press
  * (`system/blend` with the new choice). A swap replaces; it never mixes. Undo restores the previous choice.
  */
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
@@ -12,14 +12,14 @@ import type { DesignAspectV1 } from '../../sources/designEvidenceV1.js';
 import { DesignIcon } from '../editor/designIcons.js';
 import { DesignForm } from '../DesignForm.js';
 import { SourceMark } from './SourceMark.js';
-import { errorMessage, failureText, type PresentDesignFailure } from '../designMessages.js';
+import { errorMessage, failureText, type PresentDesignFailure, type DesignHandoff } from '../designMessages.js';
 import { readBlendResult, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
 import { SpecimenApp, SpecimenKit, SpecimenLadder, SpecimenMarketing, SpecimenPhone, SpecimenType } from './designSystemSpecimens.js';
 import { blendPlanRows, designMarkdownSections, specimenPalette, specimenTokens, swapBlendChoice, type DesignBlendOffer } from './designSystemsModel.js';
 
 export type DesignSoulPreviewProps = Readonly<{
     outcome: DesignBlendOutcome;
-    executeAction: ExecuteDesignAction;
+    executeAction?: ExecuteDesignAction;
     signal: AbortSignal;
     presentFailure?: PresentDesignFailure;
     title: string;
@@ -28,27 +28,29 @@ export type DesignSoulPreviewProps = Readonly<{
     /** The host's current colour scheme: the preview opens in it and switches when the host does. */
     initialMode: 'light' | 'dark';
     initialTab?: 'tokens' | 'soul' | 'source' | 'components';
+    notice?: ReactNode;
+    mainPage?: ReactNode;
     renderComponents?(mode: 'light' | 'dark'): React.ReactNode;
     /** Opens a swap menu at rest (the specimen states only). */
     initialMenu?: DesignAspectV1;
-    saveLabel: string;
-    onBack(): void;
+    saveLabel?: string;
+    onBack?(): void;
     onShare?(): Promise<unknown>;
     onDuplicate?(): Promise<void>;
     /** Absent for a saved system, which the preview only shows. */
     onSave?(outcome: DesignBlendOutcome): Promise<void>;
     /**
-     * Ask an agent to adjust the soul, through the host's Session handoff; resolves to what happened, in words.
+     * Ask an agent to adjust the soul, through the host's Session handoff; returns the owner’s delivery result so refused input remains editable.
      * Absent where no handoff is offered: the composer is not drawn.
      */
-    onRefine?(request: string): Promise<string>;
+    onRefine?(request: string): Promise<DesignHandoff>;
 }>;
 
 const PREVIEW_TARGETS = [['app', 'App'], ['marketing', 'Marketing page'], ['phone', 'Phone']] as const;
 const REFINE_SUGGESTIONS = ['Warmer', 'More spacious', 'Softer corners'] as const;
 
 /** The refine composer: one-press suggestions fill it, Send hands the request over once. */
-function RefineComposer({ onRefine }: { onRefine: (request: string) => Promise<string> }) {
+function RefineComposer({ onRefine }: { onRefine: (request: string) => Promise<DesignHandoff> }) {
     const [draft, setDraft] = useState('');
     const [sending, setSending] = useState(false);
     const [status, setStatus] = useState<string>();
@@ -58,15 +60,15 @@ function RefineComposer({ onRefine }: { onRefine: (request: string) => Promise<s
         setSending(true);
         setStatus(undefined);
         void onRefine(request).then(
-            (result) => { setStatus(result); setDraft(''); },
+            (result) => { setStatus(result.outcome); if (result.delivered) setDraft(''); },
             (error: unknown) => setStatus(errorMessage(error, 'The request could not be sent.')),
         ).finally(() => setSending(false));
     };
     return (
         <div className="dss-ask">
-            <div className="sg">{REFINE_SUGGESTIONS.map(suggestion => <button key={suggestion} type="button" onClick={() => setDraft(suggestion)}>{suggestion}</button>)}</div>
+            <div className="sg">{REFINE_SUGGESTIONS.map(suggestion => <button key={suggestion} type="button" disabled={sending} onClick={() => setDraft(suggestion)}>{suggestion}</button>)}</div>
             <DesignForm onSubmit={send}>
-                <input aria-label="Ask an agent to adjust the soul" placeholder="Ask an agent to adjust the soul…" value={draft} onChange={event => setDraft(event.target.value)} />
+                <input disabled={sending} aria-label="Ask an agent to adjust the soul" placeholder="Ask an agent to adjust the soul…" value={draft} onChange={event => setDraft(event.target.value)} />
                 <button type="submit" className="send" aria-label="Send" disabled={!draft.trim() || sending}><DesignIcon name="arrowUp" size={15} /></button>
             </DesignForm>
             {status ? <span className="st" role="status">{status}</span> : null}
@@ -99,13 +101,14 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
     const [target, setTarget] = useState<(typeof PREVIEW_TARGETS)[number][0]>('app');
     const { result, evidence, references } = outcome;
     const palette = specimenPalette(result.system.tokenModes, mode);
-    const plan = evidence.length > 1 ? blendPlanRows({ choices: result.choices, evidence, references, evidenceOf: outcome.evidenceOf }) : [];
+    const plan = props.executeAction && evidence.length > 1 ? blendPlanRows({ choices: result.choices, evidence, references, evidenceOf: outcome.evidenceOf }) : [];
     const blended = references.length > 1;
     const faces = (palette.face === 'inherit' ? 'Product face' : palette.face.split(',')[0]!.replace(/["']/gu, ''));
     const sections = designMarkdownSections(result.designMarkdown);
     const modeTokens = specimenTokens(result.system.tokenModes, mode);
 
     const applyChoices = async (choices: Partial<Record<DesignAspectV1, string>>, previous: DesignBlendOutcome['result']) => {
+        if (!props.executeAction) return;
         setBusy(true);
         setMessage(undefined);
         try {
@@ -203,7 +206,7 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
         </div>
     ) : tab === 'soul' ? (
         <>
-            <div className="dss-soulh"><span className="mono">DESIGN.md</span><span>{blended ? `from ${references.length} references` : `from ${references[0]?.name}`}</span></div>
+            <div className="dss-soulh"><span className="mono">DESIGN.md</span>{references.length > 0 ? <span>{blended ? `from ${references.length} references` : `from ${references[0]?.name}`}</span> : null}</div>
             {planBody}
             {sections.map(section => (
                 <section key={section.title} className="dss-rule"><div className="rh"><b>{section.title}</b></div>{section.lines.map((line, index) => <p key={index}>{line}</p>)}</section>
@@ -217,21 +220,25 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
         </div>
     );
 
+    const specimenModeControl = (
+        <div className="dce-seg dss-specimen-mode" role="tablist" aria-label="Specimen mode">
+            {(['light', 'dark'] as const).map(value => (
+                <button key={value} type="button" role="tab" aria-selected={mode === value} className={mode === value ? 'on' : ''} onClick={() => setMode(value)}>
+                    <DesignIcon name={value === 'light' ? 'sun' : 'moon'} />{value === 'light' ? 'Light' : 'Dark'}
+                </button>
+            ))}
+        </div>
+    );
+
     return (
         <div className="dss-pv">
             <header className="dss-pvbar">
-                <button type="button" className="dce-ib" aria-label="Back" onClick={props.onBack}><DesignIcon name="back" /></button>
+                {props.onBack ? <button type="button" className="dce-ib" aria-label="Back" onClick={props.onBack}><DesignIcon name="back" /></button> : null}
                 <h1 className="dss-wt">{props.title}</h1>
-                {phone ? null : badge}
-                {history.length && !phone ? <span className="dss-edits">{history.length} {history.length === 1 ? 'change' : 'changes'}<button type="button" onClick={undo} disabled={busy}><DesignIcon name="undo" />Undo</button></span> : null}
+                {phone || props.mainPage || !references.length ? null : badge}
+                {history.length && !phone && !props.mainPage ? <span className="dss-edits">{history.length} {history.length === 1 ? 'change' : 'changes'}<button type="button" onClick={undo} disabled={busy}><DesignIcon name="undo" />Undo</button></span> : null}
                 <span className="sp" />
-                <div className="dce-seg" role="tablist" aria-label="Specimen mode">
-                    {(['light', 'dark'] as const).map(value => (
-                        <button key={value} type="button" role="tab" aria-selected={mode === value} className={mode === value ? 'on' : ''} onClick={() => setMode(value)}>
-                            <DesignIcon name={value === 'light' ? 'sun' : 'moon'} />{value === 'light' ? 'Light' : 'Dark'}
-                        </button>
-                    ))}
-                </div>
+                {phone || props.mainPage ? null : specimenModeControl}
                 {props.onRefine && !phone ? <button type="button" className="dce-btn secondary" onClick={() => setTab('soul')}><DesignIcon name="sparkle" />Refine with agent</button> : null}
                 {props.onShare ? <button type="button" className="dce-btn secondary" onClick={() => {
                     void props.onShare?.().catch(error => setMessage(errorMessage(error, 'Sharing could not be opened.')));
@@ -244,7 +251,9 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
                 }}><DesignIcon name="copy" />{phone ? 'Duplicate' : 'Duplicate to my Systems'}</button> : null}
                 {props.onSave ? <button type="button" className="dce-btn primary" disabled={busy} onClick={save}><DesignIcon name="check" />{phone ? 'Save' : props.saveLabel}</button> : null}
             </header>
-            {phone ? <div className="dss-phhd">{badge}</div> : null}
+            {props.notice}
+            {props.mainPage ?? <>
+            {phone && references.length > 0 ? <div className="dss-phhd">{badge}</div> : null}
             <div className="dss-pvb">
                 {!phone ? <div className="dss-cvs">
                     <div className={`dss-board app${target === 'phone' ? ' phone-target' : ''}`}>
@@ -273,12 +282,14 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
                             </button>
                         ))}
                     </div>
+                    {phone ? specimenModeControl : null}
                     <div className="bd">
                         {message ? <p className="dss-err" role="alert">{message}</p> : null}
                         {panelBody}
                     </div>
                 </aside>
             </div>
+            </>}
         </div>
     );
 }

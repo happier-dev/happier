@@ -83,7 +83,7 @@ export async function verifyCurrentMaterializedRunnerPrincipalInTx(
 /** Resolves the current runtime tuple after the caller has verified its activation proof. */
 export async function readCurrentMaterializedRunnerPrincipalForActivationInTx(
     tx: Tx,
-    row: ActivationRow,
+    row: Pick<ActivationRow, "id" | "creatorAccountId" | "creatorTokenEpoch" | "sessionId" | "machineId" | "state" | "claim">,
 ): Promise<VerifiedEphemeralSessionRunnerPrincipal | null> {
     if (row.state !== "materialized") return null;
     const claim = RunnerClaimV1Schema.safeParse(row.claim);

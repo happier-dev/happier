@@ -107,7 +107,7 @@ describe('automation schedule create cursor SQL cost contract (SQLite integratio
         await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}' } });
         const source = await db.automationRun.create({
             data: {
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 originKind: 'direct',
                 causeKind: null,
                 state: 'succeeded',

@@ -1,21 +1,28 @@
 import { AutomationRunNowSocialTargetSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import {
+    SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1, isSharedArtifactFolderActionIdV1,
+} from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
+import { ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import { readExternalSessionCloudActionScopeV1, createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PQ_ACCOUNT_FOREIGN_MACHINE, createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
+import { readKlipyHomeMediaRequestV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { ArtifactContentReadAdmission, ArtifactFullReadResult } from '@/app/artifacts/artifactAccessService';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isWidgetSessionBoardRootActionIdV1, WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, isLiveAgentInventoryActionIdV1, isContributedActionRoot } from '@happier-dev/protocol/actions/actionIds';
-import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, isLiveAgentInventoryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { isContributedActionRoot, formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { MACHINE_REMOVE_ACTION_ID_V1, MACHINE_REPLACEMENT_SET_ACTION_ID_V1, MACHINE_REPLACEMENT_CLEAR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
 import { isManagedReferenceCensusActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachineDeploymentReferencesInputV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
-import { MACHINE_POOL_CREATE_ACTION_ID_V1, MACHINE_POOL_GET_ACTION_ID_V1, MACHINE_POOL_LIST_ACTION_ID_V1, MACHINE_POOL_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
+import { MACHINE_POOL_RESOLVE_ACTION_ID_V1, MACHINE_POOL_CREATE_ACTION_ID_V1, MACHINE_POOL_GET_ACTION_ID_V1, MACHINE_POOL_LIST_ACTION_ID_V1, MACHINE_POOL_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
 import { MachinePoolGetInputV1Schema, MachinePoolListInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { isSessionSpawnHomeDefaultsReadEffectV1 } from '@happier-dev/protocol/actions/actionIds';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
@@ -46,10 +53,15 @@ import { MachinePresetActionInputSchemasV1, MACHINE_PRESET_PREPARE_ACTION_ID_V1 
 import { isMachinePresetFiniteOperationActionIdV1, MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MACHINE_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineIsolationActionIdsV1';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewInitialRunActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1, isWorkflowProjectTrustReadActionIdV1, isWorkflowRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { isAccountApiTokenApprovalProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { isSessionOrganizationTagDisplayActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { isAccountEncryptionCurrentnessHttpRead } from './accountEncryptionCurrentnessHttpRead';
+import { isProtectedForeignApiTokenSessionSendV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequestV1Schema }
     from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { readAdmittedManagedCreationChildInTx, hasAdmittedManagedCreationRootInTx, readSelectedManagedCreationChildAdmission, readExternalActionManagedAcquireAdmission, type ManagedCreationChildAdmission } from './externalActionManagedAdmission';
@@ -81,10 +93,10 @@ import { openDeploymentPreviewArtifactRead } from '@/app/deployments/deploymentP
 import { readDeploymentDatabaseReadAccessBindingChildV1, readDeploymentDatabaseReadAccessSetupV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isDeploymentReadActionIdV1, isDeploymentPreparationActionIdV1,
     deploymentPreparationOperationForActionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { readDeploymentReadAuthorizationInTx, readAdmittedRegistryAppUpdateScopeInTx,
+import { readDeploymentDatabaseEnvironmentControllerInTx, readDeploymentReadAuthorizationInTx, readAdmittedRegistryAppUpdateScopeInTx,
     readAdmittedDeploymentReadScopeInTx, readAdmittedProjectReadinessScopeInTx, readDeploymentTargetAuthorizationInTx } from '@/app/deployments/deploymentReadAuthorization';
 import { loadDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
-import { hasReceiptLinkGrantInTx, readReceiptLinkGranteesInTx } from '@/app/artifacts/artifactSourceReaders';
+import { hasReceiptLinkGrantInTx } from '@/app/artifacts/artifactSourceReaders';
 import { liveDeploymentTargetLinkWhere } from '@/app/deployments/deploymentTargetLinkReadService';
 import { readDeploymentReviewedSetupHttpPurpose } from '@/app/deployments/deploymentReviewedChildAuthorization';
 import { admitDeploymentMachineInTx, canDeployDeploymentEnvironment } from '@/app/deployments/deploymentAdmission';
@@ -134,13 +146,13 @@ import { isDeploymentDomainDnsActionIdV1, isDeploymentEnvironmentMetadataReadAct
     isDeploymentDomainMetadataReadActionIdV1, isDeploymentReceiptReadActionIdV1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1,
     DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
     isDeploymentMembershipActionIdV1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1,
-    DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1,
+    DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
     DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1,
     DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentReferenceServiceListEnvironmentIdV1, readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
-import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DATABASE_CONNECTION_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
-import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_GET_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DeploymentEnvironmentListInputV1Schema, DeploymentCancelTransitionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema, EnvironmentSecretAdmissionRequestV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
@@ -161,7 +173,7 @@ import { ActionIdSchema, SESSION_ORGANIZATION_PIN_SET_ACTION_ID_V1,
     SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, getManagedBoundSetupReportActionIdsV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { MachineAccessActionIdSchema } from '@happier-dev/protocol/actions';
 import { isMachineGrantSetAccessReadV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
-import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewActionInputV2Schema, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildSessionProjectFilesSourceOpenInputV1, isSessionProjectFilesSourceOpenChildInputV1, isSessionProjectFilesSourceOpenChildRecipientOperandV1, readManagedWorkflowProjectFilesPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { bindApiSessionSpawnNewInput } from '@happier-dev/protocol/actions/specs/session/lifecycle';
@@ -171,6 +183,7 @@ import { SOCKET_RPC_EVENTS, resolveSocketRpcSessionAuthorization, WorkspaceSyncS
     type WorkspaceSyncSourceExecutionV1, type WorkspaceSyncTargetRoutingV1, type WorkspaceSyncSeedRoutingV1 } from "@happier-dev/protocol/socketRpc";
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { readSignedSessionRpcActionIdV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { projectApiTokenSessionSpawnAdmissionV1, type ApiTokenSessionSpawnAdmissionV1, type ApiTokenGrantDenialReasonV1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, evaluateApiTokenGrantV1, hasApiTokenUsageAppCallsScopeV1, isApiTokenGrantWithinV1, isApiTokenGrantTargetMemberV1, isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { resolveCredentialActionAdmissionV1, computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { MachineSetupResolveInputV1Schema,
@@ -218,7 +231,7 @@ import { MANAGED_EXEC_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_ACQU
 import { isManagedPresetAcquireInputV1, ManagedAdmissionInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmission, resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
-import { ManagedMachineError, hasBoundManagedLifecycle, requireCurrentManagedMachineInTx, sameManagedInput, readManagedMachineInTx, readManagedAdmissionState, readManagedEnrollmentAccountId, projectManagedMachine,
+import { ManagedMachineError, hasBoundManagedLifecycle, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, sameManagedInput, readManagedMachineInTx, readManagedAdmissionState, readManagedEnrollmentAccountId, projectManagedMachine,
     readMachineDevcontainerWorkspaceSyncRouteInTx, readMachineDevcontainerWorkspaceSyncEndpointInTx,
     managedWorkspaceSyncStorageSelect } from '@/app/machines/managed/managedRows';
 import { resolveManagedGuestActivityAdmissionInTx } from '@/app/machines/managed/managedGuestActivity';
@@ -236,7 +249,8 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema,
     ProjectAccountRowListRequestV1Schema, ProjectAccountRowMutationRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { ProjectSourcesCreateInputV1Schema, ProjectSourcesUpdateInputV1Schema, ProjectSourcePublicationPatchV1Schema,
     ProjectSourcesDeleteInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { PROJECT_SOURCE_CREATE_ACTION_ID_V1, PROJECT_SOURCE_LIST_ACTION_ID_V1, PROJECT_SOURCE_READ_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import { PROJECT_STARTER_CHILD_ACTION_IDS_V1, PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
+import { PROJECT_SOURCE_CREATE_ACTION_ID_V1, PROJECT_SOURCE_LIST_ACTION_ID_V1, PROJECT_SOURCE_READ_ACTION_ID_V1, PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { PROJECT_DEFINITION_INSPECT_ACTION_ID } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { PROJECT_CHECKOUT_TEARDOWN_TRUST_READ_ROLE_V1, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1,
     ProjectTrustMutationRequestV1Schema, ProjectTrustReadRequestV1Schema, ProjectTrustListRequestV1Schema,
@@ -282,7 +296,7 @@ import { SessionSystemRecordAddressSchema } from '@happier-dev/protocol/sessions
 import { SessionSystemRecordStoredUpsertRequestSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { isUsageSessionFactRecordAddress } from '@happier-dev/protocol/usage/usageSessionFactKinds';
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
-import { isExternalActionHomeRelayAccountEligible, projectExternalActionPendingResetStartAdmissionV1, readForeignSessionCollectorRelaySourceV1, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions/externalActionApi';
+import { isExternalActionHomeRelayAccountEligible, projectExternalActionSessionPluginChildV1, projectExternalActionPendingResetStartAdmissionV1, readForeignSessionCollectorRelaySourceV1, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionDeploymentNativeEnvelopeAdmissionV1, projectExternalActionDeploymentReadEnvelopeAdmissionV1, type DeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isDeploymentReadCarrierAdmissionV1, isEnvironmentDatabaseAdmissionV1, isSelectedDeploymentDatabaseReadV1, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { SCM_REVIEWED_MARKS_KV_PREFIX, buildScmReviewedMarksKey } from '@happier-dev/protocol/scm/reviewedMarks';
@@ -322,7 +336,8 @@ import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptTransportInputV1Schema,
     DocEditDeclineTransportInputV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewInputV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1, ARTIFACT_ACCESS_GRANTS_REMOVE_ACTION_ID_V1,
-    ArtifactAccessGrantSetInputV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+    ArtifactAccessGrantSetInputV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema,
+    TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1, TeamArtifactCreateRecipientsQueryV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { SessionAccessGrantSetActionInputV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '@/app/artifacts/artifactMutationHttpContract';
 import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol';
@@ -348,10 +363,11 @@ import { hasAdmittedExternalActionHandoffScope, projectAdmittedExternalActionHan
 import { readExternalActionDeploymentDomainPurpose, type DomainHttpPurpose } from './externalActionDeploymentDomainPurpose';
 import { isAcceptedDeploymentDomainTransitionInTx, readAcceptedDeploymentDomainInTx, readAcceptedDeploymentTeardownDomainContentInTx } from '@/app/deployments/deploymentDomainService';
 import { MCP_RULES_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/capabilityRulesActionIdsV1';
+import { isMcpServerActionIdV1 } from '@happier-dev/protocol/mcp/servers/serverActionIdsV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
     McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
-import { requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { externalActionTargetsEqualV1, isForeignProviderDescribeBindingV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isWorkflowRequesterConfirmationCurrentInTx } from '@/app/workflows/workflowRequesterConfirmation';
 import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
@@ -473,11 +489,11 @@ export function readExternalActionSessionSpawnAdmission(
     context: Readonly<{ serverId: string | null; target: ExternalActionTargetV1 | undefined }>,
 ): ApiTokenSessionSpawnAdmissionV1 | undefined {
     if (envelope.v !== 1) return envelope.sessionSpawnAdmission;
-    const internal = SessionSpawnNewActionInputV2Schema.safeParse(envelope.input);
+    const internal = SessionSpawnNewMachineActionInputV2Schema.safeParse(envelope.input);
     // Only public API input binding needs the server identity.
     const canonical = internal.success && internal.data.executionTarget ? internal.data : (() => {
         if (context.serverId === null) throw new Error('Server identity is unavailable for Session spawn input binding');
-        return SessionSpawnNewActionInputV2Schema.parse(bindApiSessionSpawnNewInput(envelope.input, {
+        return SessionSpawnNewMachineActionInputV2Schema.parse(bindApiSessionSpawnNewInput(envelope.input, {
             actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, surface: 'api', caller: { kind: 'host' },
             serverId: context.serverId, externalActionTarget: context.target,
         }));
@@ -504,8 +520,11 @@ type ExternalActionExecutionMachineAdmissionInput = ExternalActionManagedAdmissi
         capturedMachineAdmission?: SocketRpcMachineAdmissionContextV1;
         requesterOperationRead?: true;
         telemetryCollectorCodec?: true;
-        /** The select route proved an exact person's Session start: no Agent, Workflow, handoff or retained root. */
-        directSessionStart?: true;
+        /** The select route proved an exact person's Session start or a scoped Review, including its Agent Session requester.
+         * `terminal`: a paired terminal signed it, so it carries no Account sign-in to another person's installation. */
+        directSessionStart?: 'account' | 'terminal';
+        /** Disclosure of this exact present Account Workflow Start, verified at mint. */
+        workflowReviewerCustodianAccountId?: string;
         nativePurpose?: 'machine_npm_profile_acquisition';
         carrier?: 'select' | 'home_relay';
         driveCallerMachineId?: string | null;
@@ -516,8 +535,8 @@ export type ExternalActionExecutionMachineAdmissionFacts =
         /** Present when select read this key together with the installed carrier's current custody. */
         selectedInstallationPublicKey?: Uint8Array | null;
         selectedInstallationAccessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
-        /** True only when the installed carrier was admitted via a Link-only deployment read grant. */
-        deploymentReadCarrierLinkGrant?: true;
+        /** The installed carrier was admitted for this specific deployment read. */
+        scopedDeploymentReadCarrier?: true;
     }>;
 
 type InvalidExternalActionMachineEnvelope = Readonly<{
@@ -544,7 +563,13 @@ export async function resolveExternalActionExecutionMachineAdmissionInTx(
     const origin = input.sessionActionOrigin ?? input.executionBinding?.sessionActionOrigin;
     if (isExternalActionHomeRelayAccountEligible({ accountId: input.actorAccountId,
         custodianAccountId: admission.custodianAccountId, sessionActionOrigin: origin,
-        telemetryCollectorCodec: input.telemetryCollectorCodec ?? input.executionBinding?.telemetryCollectorCodec })) return admission;
+        telemetryCollectorCodec: input.telemetryCollectorCodec ?? input.executionBinding?.telemetryCollectorCodec,
+        sessionPluginChild: input.executionBinding ? input.executionBinding.sessionPluginChild
+            : projectExternalActionSessionPluginChildV1({ actionId: input.actionId, envelope: input.envelope, sessionActionOrigin: origin }),
+        restrictedReviewStartCodec: input.executionBinding?.restrictedReviewStartCodec
+            ?? (input.directSessionStart === 'account' && input.actionId === REVIEW_START_ACTION_ID_V1 ? true : undefined) })) {
+        return admission;
+    }
     // Installed Agent lifecycle Actions use the requester's Account custody.
     if (isLedSubtreeSessionLifecycleActionId(input.actionId)) return { kind: 'denied', code: 'custodian_only' };
     if (origin && input.carrier === 'select') {
@@ -602,7 +627,7 @@ async function hasLinkGrantForDeploymentReadCarrierInTx(
     reader: Tx,
     actorAccountId: string,
     machineId: string,
-    scope: DeploymentReadAdmissionV1,
+    scope: Exclude<DeploymentReadAdmissionV1, { databaseEnvironment: unknown }>,
     authentication?: Partial<import('@/app/teams/actorContext').TeamOperationAuthenticationContext>,
 ): Promise<boolean> {
     if ('databaseTarget' in scope) {
@@ -638,15 +663,6 @@ async function hasLinkGrantForDeploymentReadCarrierInTx(
             },
             select: { id: true },
         }) !== null;
-    }
-    if ('databaseEnvironment' in scope) {
-        const environment = await reader.deploymentEnvironment.findFirst({
-            where: { id: scope.environmentId, controllerMachineId: machineId, deletedAt: null },
-            select: { id: true },
-        });
-        if (!environment) return false;
-        const grantees = await readReceiptLinkGranteesInTx(reader, { environmentId: scope.environmentId }, actorAccountId, authentication);
-        return [...grantees.values()].some(accounts => accounts.has(actorAccountId));
     }
     if (scope.actionId === 'deployments.health.current') {
         if (scope.machineId !== machineId) return false;
@@ -745,18 +761,21 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     const native = input.executionBinding;
     const requesterOperationRead = input.requesterOperationRead || native?.requesterOperationRead;
     const telemetryRead = input.telemetryCollectorCodec || native?.telemetryCollectorCodec;
+    const collectorScope = telemetryRead && (native?.deploymentReadAdmission
+        ?? (input.envelope?.v === 2 ? input.envelope.deploymentReadAdmission : undefined));
     const selectInstalledCarrierInTx = async (
-        options?: Readonly<{ deploymentReadCarrierLinkGrant?: true }>,
+        options?: Readonly<{ scopedDeploymentReadCarrier?: true }>,
     ): Promise<ExternalActionExecutionMachineAdmission> => {
         const machine = await reader.machine.findUnique({ where: { id: input.machineId }, select: {
             accountId: true, kind: true, installationId: true, revokedAt: true, replacedByMachineId: true,
             installationPublicKey: true, accessClass: true, account: { select: { encryptionMode: true } },
         } });
         const mode = machine && resolveEffectiveAccountEncryptionModeFromAccountRow(machine.account);
-        if ((input.requesterOperationRead || options?.deploymentReadCarrierLinkGrant) && !machine?.installationPublicKey
+        if ((input.requesterOperationRead || options?.scopedDeploymentReadCarrier) && !machine?.installationPublicKey
             || telemetryRead && (input.actionId !== ACTION_INVOKE_ACTION_ID_V1
                 || input.envelope?.target?.kind !== 'machine' || input.envelope.target.machineId !== input.machineId
-                || input.envelope.target.project || input.sessionActionOrigin && (input.envelope.v !== 2
+                || input.envelope.target.project || input.sessionActionOrigin
+                    && !(collectorScope && 'savedHealthWatcher' in collectorScope) && (input.envelope.v !== 2
                     || !isSessionDeploymentTelemetryReadAdmissionV1(input.envelope.deploymentReadAdmission)))
             || !machine?.installationId || mode?.status !== 'ready'
             || classifyMachineAvailabilityState(machine) !== 'available'
@@ -766,10 +785,10 @@ async function resolveExternalActionExecutionMachineAccessInTx(
                 || native.installationId !== machine.installationId)) return { kind: 'denied', code: 'machine_unavailable' };
         return { kind: 'admitted', actorAccountId: input.actorAccountId, machineId: input.machineId, role: 'use',
             custodianAccountId: machine.accountId, installationId: machine.installationId, encryptionMode: mode.mode,
-            ...(input.requesterOperationRead || input.telemetryCollectorCodec || options?.deploymentReadCarrierLinkGrant
+            ...(input.requesterOperationRead || input.telemetryCollectorCodec || options?.scopedDeploymentReadCarrier
                 ? { selectedInstallationPublicKey: machine.installationPublicKey,
                     selectedInstallationAccessClass: machine.accessClass } : {}),
-            ...(options?.deploymentReadCarrierLinkGrant ? { deploymentReadCarrierLinkGrant: true as const } : {}) };
+            ...(options?.scopedDeploymentReadCarrier ? { scopedDeploymentReadCarrier: true as const } : {}) };
     };
     if (requesterOperationRead || telemetryRead) {
         // Select the installed carrier. The deployment Environment or operation
@@ -816,9 +835,7 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     if (input.actionId === MANAGED_EXEC_ACTION_ID_V1) return resolveManagedActionMachineAdmissionInTx(reader, input);
     const deploymentReadScope = readDeploymentReadCarrierScope(input);
     if (deploymentReadScope || isDeploymentDomainMaintenanceAction(input)) {
-        // First try ordinary Machine Use admission. Only when absent AND the actor holds
-        // a Link View grant targeting this exact carrier Machine do we select the installed
-        // carrier (zero cross-account Machine existence/availability/capability oracle).
+        // Without Machine Use, authorize the requested deployment scope before selecting its installed carrier.
         const resolvedAuthority = input.callerAuthority ?? input.authentication?.authenticationAuthority
             ?? (input.executionBinding ? readExternalActionBindingAuthority(input.executionBinding) : undefined);
         const isDatabaseScope = deploymentReadScope !== undefined && isEnvironmentDatabaseAdmissionV1(deploymentReadScope);
@@ -828,17 +845,20 @@ async function resolveExternalActionExecutionMachineAccessInTx(
             executionBinding: input.executionBinding, requireOnline: input.requireOnline ?? false,
             ...(deploymentReadScope && !isDatabaseScope ? { actionId: input.actionId } : {}) });
         if (ordinaryCarrier.kind === 'admitted' || !deploymentReadScope) return ordinaryCarrier;
-        const linkAuthentication = {
+        const authentication = {
             ...input.authentication,
             authenticationAuthority: resolvedAuthority,
             ...(input.authentication?.authenticationEvidence === undefined && input.executionBinding && 'authentication' in input.executionBinding
                 ? { authenticationEvidence: input.executionBinding.authentication.evidence }
                 : {}),
         };
-        if (!await hasLinkGrantForDeploymentReadCarrierInTx(reader, input.actorAccountId, input.machineId, deploymentReadScope, linkAuthentication)) {
-            return ordinaryCarrier;
-        }
-        return selectInstalledCarrierInTx({ deploymentReadCarrierLinkGrant: true });
+        const hasScopedAccess = 'databaseEnvironment' in deploymentReadScope
+            ? (await readDeploymentDatabaseEnvironmentControllerInTx(reader, {
+                accountId: input.actorAccountId, machineId: input.machineId, scope: deploymentReadScope, authentication,
+            }))?.ok === true
+            : await hasLinkGrantForDeploymentReadCarrierInTx(reader, input.actorAccountId, input.machineId, deploymentReadScope, authentication);
+        if (!hasScopedAccess) return ordinaryCarrier;
+        return selectInstalledCarrierInTx({ scopedDeploymentReadCarrier: true });
     }
     const action = SignedRootActionIdSchema.safeParse(input.actionId);
     const spec = action.success ? getActionSpec(action.data) : null;
@@ -876,12 +896,19 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         catch { return { kind: 'denied', code: 'unsupported_operation' }; }
     }
     // A replay consumes the signed start; only the mint decides it.
-    const scopedSessionStart = native
-        ? native.restrictedSessionSpawnCodec === true && native.actionId === input.actionId
-            && native.accountId === input.actorAccountId && native.machineId === input.machineId
-        : input.directSessionStart === true && !sessionSpawnAdmission?.managedPresetAcquisition;
+    const signedPlacement = native && native.actionId === input.actionId && native.accountId === input.actorAccountId
+        && native.machineId === input.machineId
+        ? native.restrictedSessionSpawnCodec || native.restrictedReviewStartCodec ? 'scoped'
+            : native.fullRequesterStart ? 'full' : undefined
+        : undefined;
+    const requesterStart = native ? signedPlacement ? { kind: 'signed' as const, placement: signedPlacement,
+        custodianAccountId: native.custodianAccountId, installationId: native.installationId } : undefined
+        : input.directSessionStart && !sessionSpawnAdmission?.managedPresetAcquisition
+            ? { kind: 'session' as const, signIn: input.directSessionStart }
+            : input.workflowReviewerCustodianAccountId ? { kind: 'workflow_review' as const,
+                custodianAccountId: input.workflowReviewerCustodianAccountId } : undefined;
     const ordinary = await resolveMachineAdmissionInTx(reader, { actorAccountId: input.actorAccountId, machineId: input.machineId,
-        ...(scopedSessionStart ? { scopedSessionStart } : {}),
+        ...(requesterStart ? { requesterStart } : {}),
         driveCallerMachineId: input.driveCallerMachineId,
         callerAuthority: input.callerAuthority ?? input.authentication?.authenticationAuthority
             ?? (input.executionBinding ? readExternalActionBindingAuthority(input.executionBinding) : undefined),
@@ -960,6 +987,7 @@ export function projectExternalActionBoundPrincipal(binding: ExternalActionExecu
     if ('authentication' in current) return null;
     return { accountId: binding.accountId, authority: 'account_automation', principalId: binding.principalId,
         credentialId: binding.credentialId, grant: binding.grant,
+        ...(binding.patSurface === undefined ? {} : { patSurface: binding.patSurface }),
         ...(binding.workflowActionOrigin ? { workflowActionOrigin: binding.workflowActionOrigin } : {}) };
 }
 
@@ -1161,7 +1189,7 @@ export async function readCurrentExternalActionHandoffBindingInTx(reader: Tx, in
             sourceSessionId: handoff.sessionId })) return null;
     return { sessionId: handoff.sessionId, sourceMachineId: handoff.sourceMachineId,
         targetMachineId: handoff.targetMachineId, sourceInstallationId: source.installationId,
-        targetInstallationId: target.installationId };
+        targetInstallationId: target.installationId, targetMachineRole: target.role };
 }
 
 type IssuedAcquireNativeFactPurpose = Readonly<{ kind: 'issued-managed-acquire-native-fact'; report: ManagedControllerReportV1 }>;
@@ -1449,12 +1477,18 @@ function projectAdmittedHandoffPrincipal(binding: ExternalActionExecutionAuthori
             authority: readExternalActionBindingAuthority(binding), ...evidence };
 }
 
+type SignedExecutionCurrentness = Readonly<{
+    requesterSignInId?: string;
+    onSettingsVersion?: (version: number) => void;
+}>;
+
 async function readCurrentExternalActionPrincipal(
     binding: ExternalActionExecutionAuthorizationBindingV1,
     reader: Tx,
     purpose?: ExternalActionVerificationPurpose,
     deploymentContinuation?: DeploymentReceiptContinuation,
     retainedCreationAdmission?: Awaited<ReturnType<typeof hasAdmittedManagedCreationRootInTx>>,
+    currentness?: SignedExecutionCurrentness,
 ): Promise<VerifiedExternalActionPrincipal | null> {
     // Fresh reviewer roots obey the replay owner's provenance policy at mint
     // and principal projection; local host approval waivers do not grant replay custody.
@@ -1506,11 +1540,15 @@ async function readCurrentExternalActionPrincipal(
             && !(binding.actionId === 'session.spawn_new' && binding.handoffContinuation)
             && !(binding.handoffContinuation && isOriginalAccountHandoffAction(binding.actionId))) return null;
         if (!await hasCurrentOriginalSessionActionTargetInTx(reader, binding)) return null;
-        if (!await auth.isSignedCredentialCurrent(reader, {
+        const current = await auth.isSignedCredentialCurrent(reader, {
             accountId: binding.accountId,
             tokenEpoch: binding.authentication.tokenEpoch,
             expectedAccountMode: binding.accountEncryptionMode,
-        })) return null;
+            signInId: currentness?.requesterSignInId,
+            ...(currentness?.onSettingsVersion ? { includeAccountSettingsVersion: true } : {}),
+        });
+        if (!current) return null;
+        if (current.settingsVersion !== undefined) currentness?.onSettingsVersion?.(current.settingsVersion);
         const authority = readExternalActionBindingAuthority(binding);
         const base = { accountId: binding.accountId, authentication: binding.authentication,
             ...(binding.authentication.evidence ? { authenticationEvidence: binding.authentication.evidence } : {}) };
@@ -1554,11 +1592,13 @@ async function verifyCurrentExternalActionPrincipalForPurpose(
     purpose?: ExternalActionVerificationPurpose,
     deploymentContinuation?: DeploymentReceiptContinuation,
     retainedCreationAdmission?: Awaited<ReturnType<typeof hasAdmittedManagedCreationRootInTx>>,
+    currentness?: SignedExecutionCurrentness,
 ): Promise<VerifiedExternalActionPrincipal | null> {
     if (binding.handoffAdmission || binding.workflowActionOrigin?.sessionLeaf) {
         return readCurrentExternalActionPrincipal(binding, db, purpose, deploymentContinuation, retainedCreationAdmission);
     }
-    const principal = await readCurrentExternalActionPrincipal(binding, db, purpose, deploymentContinuation, retainedCreationAdmission);
+    const principal = await readCurrentExternalActionPrincipal(binding, db, purpose, deploymentContinuation,
+        retainedCreationAdmission, currentness);
     if (!principal) return null;
     const eligibility = await enforceLoginEligibility({ accountId: principal.accountId, readEnv: readHomeLoginEligibilityEnv });
     if (!eligibility.ok && eligibility.statusCode === 503) {
@@ -1582,8 +1622,9 @@ export async function verifyCurrentExternalActionPrincipal(
 export async function verifyCurrentExternalActionPrincipalInTx(
     tx: Tx,
     alreadyVerifiedInvocation: ExternalActionExecutionAuthorizationBindingV1,
+    requesterSignInId?: string,
 ): Promise<VerifiedExternalActionPrincipal | null> {
-    return readCurrentExternalActionPrincipal(alreadyVerifiedInvocation, tx);
+    return readCurrentExternalActionPrincipal(alreadyVerifiedInvocation, tx, undefined, undefined, undefined, { requesterSignInId });
 }
 
 export type WorkspaceSyncSeedAdmission = Readonly<{
@@ -1595,6 +1636,8 @@ export type WorkspaceSyncSeedAdmission = Readonly<{
 }>;
 
 export type VerifiedExternalActionExecutionRequest = Readonly<{
+    /** Home-private revocation selector verified with the scoped worker proof. */
+    requesterSignInId?: string;
     /** This exact installed seed was admitted at Home ingress. */
     workspaceSyncSeedAdmission?: WorkspaceSyncSeedAdmission;
     /** Cached target-bootstrap writer/target admission for reuse within the same socket RPC invocation. */
@@ -1606,8 +1649,8 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
         { sessionId: string; machineId?: string; homeAdmittedAbort?: never }
         | { sessionId: string; machineId?: never; homeAdmittedAbort: true }
     >;
-    /** Response facts projected from the body of this verified currentness request. */
-    currentnessResponse?: Readonly<{ nativePurpose?: 'machine_npm_profile_acquisition' }>;
+    /** Response facts from the same authorized Home verification. */
+    currentnessResponse?: Readonly<{ nativePurpose?: 'machine_npm_profile_acquisition'; providerDescribeSettingsVersion?: number }>;
     /** One private acquisition admission; HTTP authentication consumes its typed result. */
     machineNpmProfileAdmission?: Awaited<ReturnType<typeof resolveMachineAdmissionInTx>>;
     /** The ordinary child Action's admission, consumed by the RPC router once. */
@@ -1703,6 +1746,8 @@ type ExternalActionExecutionRequestProof = Readonly<{
     idempotencyKey?: string;
     /** Recognized transport. The HTTP route owner admits its scope after proof verification. */
     restrictedMachineSessionRoute?: true;
+    /** The daemon's replay of a stored, allowed Ask marked this root verification as the replay's admission. */
+    approvedAskReplay?: true;
     /** Validated HTTP route operands, used only to compare with the canonical Action binding. */
     routeInput?: unknown;
     /** Session selected by the HTTP route's incumbent operation/target policy, never by a header. */
@@ -1796,7 +1841,8 @@ function isTargetRestrictedTokenBinding(binding: ExternalActionExecutionAuthoriz
 
 function refuseScopedTokenGrant(proof: ExternalActionExecutionRequestProof, reason: ApiTokenGrantDenialReasonV1): false {
     proof.onRefusal?.('credential_action_admission', {
-        ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', details: { reason },
+        ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied',
+        details: { reason, actionId: proof.effectActionId },
     });
     return false;
 }
@@ -1837,10 +1883,19 @@ function isUsageCollectorHttpPurpose(binding: ExternalActionExecutionAuthorizati
         && isExternalActionAuthorizationBoundToEnvelope(child, { actionId: ACTION_INVOKE_ACTION_ID_V1, machineId, envelope });
 }
 
+/** Both read Actions spend the existing Environment inventory under their original signed requester. */
+function isRequesterEnvironmentInventoryEffect(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string): boolean {
+    return effectActionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1
+        && (isUsageAppCallsReadParentActionIdV1(binding.actionId)
+            || binding.actionId === ACTION_INVOKE_ACTION_ID_V1
+                && binding.contributedActionId === DATABASE_TARGETS_LIST_ACTION_ID_V1
+                && binding.deploymentReadAdmission === undefined);
+}
+
 /** Private Usage evidence reads retain their original signed Action root. */
 function isPersonalUsageReadEffect(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string): boolean {
     const rootActionId = binding.actionId;
-    if (effectActionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 || effectActionId === USAGE_PRICE_ACTION_IDS.get) {
+    if (effectActionId === USAGE_PRICE_ACTION_IDS.get) {
         return isUsageAppCallsReadParentActionIdV1(rootActionId);
     }
     if (effectActionId === ACTION_INVOKE_ACTION_ID_V1) return readUsageAppCallsTokenGrant(binding) !== undefined;
@@ -1869,12 +1924,34 @@ export async function readCurrentManagedGuestActivityInTx(reader: Tx,
         || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId) return null;
     try {
         if (!await verifyCurrentExternalActionPrincipalInTx(reader, binding)) return null;
-        const enrolled = await reader.managedMachine.findUnique({ where: { enrolledMachineId: machineId } });
+        const enrolled = await reader.managedMachine.findUnique({
+            where: { enrolledMachineId: machineId },
+            select: {
+                id: true,
+                homeId: true,
+                custodianAccountId: true,
+                controllerMachineId: true,
+                controllerInstallationId: true,
+                admittedActionRequestId: true,
+                admittedInput: true,
+                presetId: true,
+                launch: true,
+                allocation: true,
+                creationState: true,
+                resource: true,
+                enrolledMachineId: true,
+                desired: true,
+                desiredWhen: true,
+                intentRevision: true,
+                archivedAt: true,
+            },
+        });
         if (!enrolled || enrolled.homeId !== binding.serverIdentityId || enrolled.custodianAccountId !== binding.custodianAccountId) return null;
+        if (target && (target.homeId !== enrolled.homeId || target.managedId !== enrolled.id)) return null;
         const currentTarget = target ?? { homeId: enrolled.homeId, managedId: enrolled.id, expectedRevision: enrolled.intentRevision,
             ...(enrolled.controllerMachineId === null ? {} : {
                 controller: { machineId: binding.machineId, installationId: binding.installationId } }) };
-        const row = await requireCurrentManagedMachineInTx(reader, { ...currentTarget,
+        const row = await requireCurrentManagedMachineRowInTx(reader, enrolled, { ...currentTarget,
             expectedIntentRevision: currentTarget.expectedRevision, requestId: binding.requestId });
         const admission = readManagedAdmissionState(row.admittedInput).currentAdmission;
         const accountExecutor = row.controllerMachineId === null && row.custodianAccountId === binding.accountId
@@ -2228,6 +2305,12 @@ function isSpawnTeamCredentialCatalogRead(
 }
 
 /** The installed Review owner consumes selected visibility consent before detaching reviewers. */
+// A Review on another person's Restricted placement reaches only its own Review, sealed or plain.
+function isRestrictedDetachedReviewStart(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+    return binding.actionId === REVIEW_START_ACTION_ID_V1 && binding.restrictedTarget === true
+        && binding.accountId !== binding.custodianAccountId;
+}
+
 function isReviewedReviewTeamVisibilityPurpose(binding: ExternalActionExecutionAuthorizationBindingV1,
     effectActionId: string, proof: ExternalActionExecutionRequestProof): boolean {
     if (binding.actionId !== REVIEW_START_ACTION_ID_V1 || effectActionId !== 'session.access.grant.set'
@@ -2238,6 +2321,22 @@ function isReviewedReviewTeamVisibilityPurpose(binding: ExternalActionExecutionA
         && !grant.data.canApprovePermissions && grant.data.requiredTeamCredential !== undefined
         && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, grant.data))
         && proof.reviewedChild.inputDigest === computeActionInputApprovalDigestV1(effectActionId, grant.data);
+}
+
+/** Carry the Starter's reviewed Source save to its canonical Account route. */
+function isReviewedProjectStarterSourceSave(
+    binding: ExternalActionExecutionAuthorizationBindingV1,
+    effectActionId: string,
+    proof: ExternalActionExecutionRequestProof,
+): boolean {
+    const actionId = PROJECT_STARTER_CHILD_ACTION_IDS_V1.saveSource;
+    const child = proof.reviewedChild;
+    if (binding.actionId !== PROJECT_STARTER_CREATE_ACTION_ID_V1 || effectActionId !== actionId
+        || child?.actionId !== actionId || child.role !== actionId || isTargetRestrictedTokenBinding(binding)) return false;
+    const source = ProjectSourcesCreateInputV1Schema.safeParse(proof.body);
+    return source.success && source.data.serverId === binding.serverIdentityId
+        && child.inputDigest === computeActionInputApprovalDigestV1(actionId, source.data)
+        && isAccountActionHttpOperation(actionId, proof);
 }
 
 /** One signed binding decides sibling eligibility and the credential ceiling together. */
@@ -2296,7 +2395,14 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         : await readDeploymentReviewedSetupHttpPurpose(db, binding, effectActionId, proof,
             actionId => isAccountActionHttpOperation(actionId, proof), () => readArtifactGetHttpPurpose(proof));
     const managedProvisionerCatalog = isManagedProvisionerCatalogHttpPurpose(binding.actionId, effectActionId, proof);
+    const sourceSetupRead = isSourceSetupRequirementsHttpPurpose(binding, effectActionId, proof);
     const sibling = {
+        sourceSetupRead,
+        // The native Connect update reads the current Artifact before it validates and writes the new revision.
+        artifactUpdatePreparation: binding.actionId === ARTIFACT_UPDATE_ACTION_ID_V1
+            && 'homeMcp' in binding && binding.homeMcp === true
+            && effectActionId === ARTIFACT_GET_ACTION_ID_V1 && readArtifactGetHttpPurpose(proof) !== null,
+        projectStarterSourceSave: isReviewedProjectStarterSourceSave(binding, effectActionId, proof),
         declaredEffect: findActionSpec(binding.actionId)?.executionChildEffects?.some(actionId => actionId === effectActionId) === true,
         docDecision: isDocDecisionPreparationEffect(binding.actionId, effectActionId),
         docDiscussion: isDocDiscussionEffect(binding.actionId, effectActionId),
@@ -2305,6 +2411,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         workflowDiscussion: isWorkflowDiscussionPreparationEffect(binding.actionId, effectActionId),
         workflowDeploymentRead: isWorkflowDeploymentApprovalScopeReadEffect(binding, effectActionId),
         memory: isMemoryExposureReadEffect(binding.actionId, effectActionId),
+        environmentInventory: isRequesterEnvironmentInventoryEffect(binding, effectActionId),
         personalUsage: isPersonalUsageReadEffect(binding, effectActionId),
         coachMcp: effectActionId === MCP_RULES_SET_ACTION_ID_V1
             && (binding.actionId === USAGE_COACH_APPLY_ACTION_ID || binding.actionId === USAGE_COACH_UNDO_ACTION_ID),
@@ -2318,8 +2425,8 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         projectPrepareReview: isProjectPrepareReviewEffect(binding.actionId, effectActionId),
         projectExecutionPoolRead: isProjectExecutionPoolReadEffect(binding.actionId, effectActionId, proof),
         reviewScmPreparation: isReviewScmPreparationEffectV1(binding.actionId, effectActionId),
-        reviewTeamVisibility: isReviewedReviewTeamVisibilityPurpose(binding, effectActionId, proof),
-        reviewWorkflowAction: binding.actionId === REVIEW_START_ACTION_ID_V1 && effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1
+        reviewTeamVisibility: !isRestrictedDetachedReviewStart(binding) && isReviewedReviewTeamVisibilityPurpose(binding, effectActionId, proof),
+        reviewWorkflowAction: !isRestrictedDetachedReviewStart(binding) && binding.actionId === REVIEW_START_ACTION_ID_V1 && effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1
             || binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
                 && (effectActionId === WORKFLOW_RUN_GET_ACTION_ID_V1 || effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1),
         projectSessionDefaults: isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, effectActionId),
@@ -2349,24 +2456,26 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         && 'telemetryCollector' in binding.deploymentReadAdmission
         && formatQualifiedPluginActionId(binding.deploymentReadAdmission.action) === TELEMETRY_FUNNEL_SET_ACTION_ID_V1;
     const managedExecWake = readManagedExecWakePurpose(binding, effectActionId, proof);
+    const klipyMediaPurpose = isInvokedKlipyHttpPurpose({ binding, effectActionId,
+        reviewedChildAdmission: proof.reviewedChild }, proof);
     const crossesEffectFamily = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || configureBindings || telemetryBindings || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope)
         || setupPreparationRead || createPreparationEffect || movePreparationEffect || Boolean(targetRetentionPurpose)
         || reviewedMachineSetupChild || reviewedSessionAgentReadinessChild || reviewedSetupRead || reviewedDomainEffect
         || teardownDomainContinuation || membershipDomainContinuation || prepareSession !== null || deploymentWorkspaceRead || reviewedManagedAcquirePurpose
-        || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.projectExecutionPoolRead || sibling.projectSetupSet || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
+        || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.projectExecutionPoolRead || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
     const effectFamilyAdmitted = (hasMatchingExecutionEffectFamily(binding.actionId, effectActionId) || crossesEffectFamily)
         && (binding.actionId === effectActionId || !binding.handoffContinuation && !binding.handoffPreflight
             && (isContributedActionRoot(binding.actionId)
                 || !('authentication' in binding) && binding.actionId === 'approval.request.create'
                 || Object.values(sibling).some(Boolean) || crossesEffectFamily || templateDeployEffect));
-    const usesRootCredential = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect
+    const usesRootCredential = klipyMediaPurpose === true || managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect
         || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
-        || sibling.declaredEffect || sibling.personalUsage || sibling.personalSavedSecret || sibling.connectedCredentialPromotion
-        || sibling.publicProfile || prepareSession !== null || deploymentWorkspaceRead
-        || sibling.projectSetupSet || sibling.projectPrepareReview || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
+        || sibling.declaredEffect || sibling.environmentInventory || sibling.personalUsage || sibling.personalSavedSecret || sibling.connectedCredentialPromotion
+        || sibling.publicProfile || sibling.artifactUpdatePreparation || prepareSession !== null || deploymentWorkspaceRead
+        || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.projectPrepareReview || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
     const analyticsWorkbenchRead = isAnalyticsWorkbenchHttpRead(binding, effectActionId, proof);
     const usesPublicRootCredential = sibling.teamUsage || sibling.docDiscussion || sibling.docRead || analyticsWorkbenchRead;
-    return { managedProvisionerCatalog, effectFamilyAdmitted, usesRootCredential, usesPublicRootCredential, machineGrantSetRead, databaseReadAccessBindings, managedExecWake, analyticsWorkbenchRead,
+    return { managedProvisionerCatalog, effectFamilyAdmitted, usesRootCredential, klipyMediaPurpose, usesPublicRootCredential, machineGrantSetRead, databaseReadAccessBindings, managedExecWake, analyticsWorkbenchRead,
         createPreparationEffect, targetRetentionPurpose, reviewedMachineSetupChild, reviewedSessionAgentReadinessChild, reviewedManagedAcquirePurpose,
         reviewedSetupRead, candidatePublication, rolloutRecoveryScope, prepareSession, deploymentWorkspaceRead, deploymentReferenceRead, deploymentReferenceServices, sibling,
         nativeTransition: readDeploymentNativeTransition(binding, effectActionId, proof, rolloutRecoveryScope),
@@ -2556,7 +2665,7 @@ async function verifyCommon(
 
     const claims = await auth.verifyExternalActionExecutionAuthorizationClaims(proof.authorizationToken);
     if (!claims) return refuseExternalActionExecutionRequest('authorization_token', proof);
-    const { binding, deploymentReadArtifactIds } = claims;
+    const { binding, deploymentReadArtifactIds, requesterSignInId } = claims;
     const refuse =(phase: ExternalActionAuthorizationRefusalPhase, reason?: DeploymentChildHttpRefusalReason) => refuseExternalActionExecutionRequest(phase, proof, undefined,
         { rootActionId: binding.actionId, effectActionId: effectActionId.data }, reason);
     let requesterOperationRead: VerifiedSignedChildRequest['signedChildPurpose']['requesterOperationRead'];
@@ -2728,6 +2837,10 @@ async function verifyCommon(
     // be cleaned up; the retained installation key must still sign it.
     const verifiesRootCustody = currentnessBody.success && effectActionId.data === binding.actionId
         && proof.path === bindExternalActionExecutionAuthorizationVerifyHttpPathV1(binding.actionId);
+    const readsProviderDescribeSettingsVersion = currentnessBody.success && currentnessBody.data.providerDescribeSettingsVersion === true;
+    if (readsProviderDescribeSettingsVersion && (!verifiesRootCustody || proof.method.toUpperCase() !== 'POST'
+        || !boundMachineSigned || !externalActionTargetsEqualV1(binding.target, target)
+        || !isForeignProviderDescribeBindingV1(binding))) return refuse('verification_purpose');
     const verifiesRequesterConfirmation = verifiesRootCustody && requiresWorkflowRequesterConfirmationV1(binding);
     function refuseRequesterConfirmation(errorCode: 'approval_stale' | 'workflow_requester_confirmation_required') {
         return refuseExternalActionExecutionRequest('custody_before_principal', proof, {
@@ -2753,7 +2866,8 @@ async function verifyCommon(
         if (!await inReadSnapshot(tx => isWorkflowRequesterConfirmationCurrentInTx(tx, { ...binding, workflowRequesterConfirmation }))) {
             return refuseRequesterConfirmation('approval_stale');
         }
-    } else if (!binding.restrictedTarget && verifiesRootCustody && binding.accountId !== binding.custodianAccountId) {
+    } else if (!binding.restrictedTarget && !binding.fullRequesterStart && verifiesRootCustody
+        && binding.accountId !== binding.custodianAccountId) {
         const effectiveAccessClass = await inReadSnapshot(tx => resolveEffectiveMachineAccessClassInTx(tx,
             { machineId: binding.machineId, actorAccountId: binding.accountId }));
         const refusal = readRestrictedRequesterAccountRefusalV1({
@@ -3010,7 +3124,10 @@ async function verifyCommon(
 
     // One signed request admits each fact once. A change after this point applies
     // at the next request; the holder stops already-admitted work on its local signal.
-    const currentPrincipal = await verifyCurrentExternalActionPrincipalForPurpose(binding, purpose, deploymentContinuation, retainedCreationAdmission);
+    let providerDescribeSettingsVersion: number | undefined;
+    const currentPrincipal = await verifyCurrentExternalActionPrincipalForPurpose(binding, purpose, deploymentContinuation, retainedCreationAdmission,
+        { requesterSignInId, ...(readsProviderDescribeSettingsVersion
+            ? { onSettingsVersion: (version) => { providerDescribeSettingsVersion = version; } } : {}) });
     const principal = currentPrincipal && projectVerifiedExternalActionBoundPrincipal(binding, currentPrincipal);
     if (!principal) return refuse('principal');
     const machineNpmProfileAdmission = machineNpmProfilePurpose
@@ -3023,6 +3140,8 @@ async function verifyCommon(
     // A transition without accepted custody skipped the Session source check above.
     if (!purpose && nativeTransition && !await hasCurrentExternalActionSessionSource(binding, proof.resolveCurrentSessionMachine, retainedCreationAdmission)) return refuse('source_after_principal');
     return { binding, signedChildPurpose, effectActionId: effectActionId.data, target, principal, effectiveAuthority: principal.authority,
+        ...(requesterSignInId ? { requesterSignInId } : {}),
+        ...(providerDescribeSettingsVersion === undefined ? {} : { currentnessResponse: { providerDescribeSettingsVersion } }),
         ...(machineNpmProfileAdmission ? { machineNpmProfileAdmission } : {}),
         ...reviewedAdmission,
         ...(setupReceiver ? { setupReceiverMachineId: setupReceiver } : {}),
@@ -3134,6 +3253,40 @@ function readArtifactGetHttpPurpose(proof: Readonly<{ method: string; path: stri
             && match[1] === encodeURIComponent(artifactId)
             && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { id: artifactId })) ? artifactId : null;
     } catch { return null; }
+}
+
+/** One exact retained body revision, as artifact.get reads it for `revision.bodyVersion`. */
+function isArtifactRevisionGetHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
+    const match = /^\/v1\/artifacts\/([^/?#]+)\/revisions\/([1-9][0-9]*)$/u.exec(proof.path);
+    if (!match || proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
+    try {
+        const artifactId = decodeURIComponent(match[1]);
+        const bodyVersion = Number(match[2]);
+        return getActionSpec('artifact.get').inputSchema.safeParse({ artifactId, revision: { bodyVersion } }).success
+            && match[1] === encodeURIComponent(artifactId)
+            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { id: artifactId, bodyVersion }));
+    } catch { return false; }
+}
+
+/** The artifact.get transport: current detail or header reads, or one exact retained body revision. */
+function isArtifactGetHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
+    return isReadOnlyArtifactHttpPurpose(proof) || isArtifactRevisionGetHttpPurpose(proof);
+}
+
+/** The artifact.list transport: one header page (never bodies) or the selected-header batch. */
+function isArtifactListHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
+    if (isAccountEncryptionCurrentnessHttpRead(proof) || isArtifactHeadersBatchHttpPurpose(proof)) return true;
+    if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
+    // The Artifact inventory route validates the signed filters and lists for the requester.
+    const url = new URL(proof.path, 'http://home.invalid');
+    return url.pathname === '/v1/artifacts' && !url.searchParams.has('includeBody');
+}
+
+function isArtifactHeadersBatchHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
+    if (proof.method.toUpperCase() !== 'POST' || proof.path !== '/v1/artifacts/read') return false;
+    const read = ArtifactReadHeadersBatchInputV1Schema.safeParse(proof.body);
+    return read.success && sameManagedInput(proof.body, read.data)
+        && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, read.data));
 }
 
 /** The incumbent Artifact codec prepares only its admitted recipient keys. */
@@ -3619,17 +3772,38 @@ function isMachineOutcomeSummaryHttpPurpose(proof: ExternalActionExecutionReques
     } catch { return false; }
 }
 
-function isSelectedProjectSourceReadHttpPurpose(homeId: string, proof: ExternalActionExecutionRequestProof): boolean {
+function isSelectedProjectSourceReadHttpPurpose(homeId: string, proof: ExternalActionExecutionRequestProof, expectedSourceId?: string): boolean {
     if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
     const url = new URL(proof.path, 'http://home.invalid');
     const match = /^\/v1\/projects\/sources\/([^/]+)$/u.exec(url.pathname);
     if (!match || url.hash !== '' || url.searchParams.size !== 1) return false;
     try {
         const sourceId = decodeURIComponent(match[1]);
-        return match[1] === encodeURIComponent(sourceId) && ProjectSourcesReadInputV1Schema.safeParse({
+        return (expectedSourceId === undefined || sourceId === expectedSourceId)
+            && match[1] === encodeURIComponent(sourceId) && ProjectSourcesReadInputV1Schema.safeParse({
             serverId: url.searchParams.get('serverId'), sourceId }).success
             && url.searchParams.get('serverId') === homeId;
     } catch { return false; }
+}
+
+/** One signed Setup root can read its selected Source and that Source's reviewed Setup. */
+function isSourceSetupRequirementsHttpPurpose(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string,
+    proof: ExternalActionExecutionRequestProof): boolean {
+    const scope = binding.projectSourceSetupRead;
+    if (binding.actionId !== PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 || !scope) return false;
+    if (effectActionId === PROJECT_SOURCE_READ_ACTION_ID_V1) {
+        return isSelectedProjectSourceReadHttpPurpose(scope.serverId, proof, scope.sourceId);
+    }
+    if (effectActionId !== ARTIFACT_GET_ACTION_ID_V1) return false;
+    const child = proof.reviewedChild;
+    if (child?.actionId !== effectActionId || child.role !== PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1) return false;
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+    const url = new URL(proof.path, 'http://home.invalid');
+    if (url.hash !== '' || url.searchParams.size !== 1 || url.searchParams.get('projectSourceId') !== scope.sourceId) return false;
+    const artifactId = readArtifactGetHttpPurpose({ ...proof, path: url.pathname, routeInput: undefined });
+    return artifactId !== null && (proof.routeInput === undefined
+        || sameManagedInput(proof.routeInput, { id: artifactId, projectSourceId: scope.sourceId }))
+        && child.inputDigest === computeActionInputApprovalDigestV1(effectActionId, { artifactId, projectSourceId: scope.sourceId });
 }
 
 /** Source publication reuses the Artifact codec's scoped reads and envelope writer, never grants. */
@@ -3677,6 +3851,13 @@ function isProjectAccountMetadataHttpPurpose(verified: VerifiedExternalActionExe
     proof: ExternalActionExecutionRequestProof): boolean {
     if (verified.effectActionId !== verified.binding.actionId) return false;
     const actionId = verified.binding.actionId;
+    if (actionId === MACHINE_POOL_RESOLVE_ACTION_ID_V1) {
+        const selection = ProjectAccountRowListRequestV1Schema.safeParse(proof.body);
+        return proof.method.toUpperCase() === 'POST' && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
+            && selection.success && selection.data.serverId === verified.binding.serverIdentityId
+            && selection.data.kinds?.length === 1 && selection.data.kinds[0] === 'workspace-ref'
+            && selection.data.includeAuthoringSession === undefined;
+    }
     // This read has exact signed selectors; its purpose owner below must bind
     // those operands before the Account row-family transport can admit it.
     if (actionId === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1) return false;
@@ -3837,7 +4018,7 @@ function isAccountActionHttpOperation(actionId: string,
         : actionId === 'deployments.bindings.set' ? DeploymentBindingsSetStorageInputV1Schema : isDiscussionActionIdV1(actionId)
         ? discussionActionHttpWireInputSchemaV1(actionId) : isHomeDomainActionIdV1(actionId)
         ? homeDomainActionHttpWireInputSchemaV1(actionId)
-        : isAccountApiTokenLabelActionIdV1(actionId)
+        : isAccountApiTokenLabelActionIdV1(actionId) || isAccountApiTokenApprovalProfileActionIdV1(actionId)
         ? transport.inputSchema ?? spec.inputSchema : spec.inputSchema;
     const parsed = inputSchema.safeParse(input);
     const versioned = !parsed.success && transport.method.toUpperCase() === 'GET'
@@ -3933,13 +4114,32 @@ async function isContributedRootEnvironmentRead(verified: VerifiedSignedChildReq
                 contentArtifactId: artifactId,
                 ...(binding.environmentId === undefined ? {} : { environmentId: binding.environmentId }),
                 targetLink: { activeDeployment: { contentArtifactId: artifactId } },
-            }, select: { id: true, targetLinkId: true, environment: true } });
+            }, select: {
+                id: true,
+                environmentId: true,
+                targetLinkId: true,
+                contentArtifactId: true,
+                contentHeaderVersion: true,
+                contentBodyVersion: true,
+                environment: {
+                    select: {
+                        id: true,
+                        deletedAt: true,
+                        runtimeTargetLinkId: true,
+                        controllerMachineId: true,
+                        revision: true,
+                        contentArtifactId: true,
+                        contentHeaderVersion: true,
+                        contentBodyVersion: true,
+                    },
+                },
+            } });
             if (!receipt) return false;
             const scope = await readDeploymentTargetAuthorizationInTx(db, receipt.environment, {
                 actionId: ACTION_INVOKE_ACTION_ID_V1, environmentId: receipt.environment.id,
                 deploymentId: receipt.id, targetLinkId: receipt.targetLinkId,
                 machineId: binding.machineId, installationId: binding.installationId,
-            });
+            }, undefined, undefined, undefined, receipt);
             if (scope?.ok !== true || !scope.artifactIds.includes(artifactId)) return false;
             environmentId = receipt.environment.id;
         }
@@ -4005,14 +4205,19 @@ function isAdmittedReadRootRequesterGet(verified: VerifiedSignedChildRequest,
     const binding = verified.binding;
     const root = ActionIdSchema.safeParse(binding.actionId);
     if (!root.success || verified.effectActionId !== binding.actionId || !('authentication' in binding) || binding.discussionTask !== undefined
-        || verified.effectiveAuthority !== 'present_user'
-        || !isRequesterOwnMachineRequest(verified)) return false;
+        || !isRequesterOwnMachineRequest(verified) || proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
+    const spec = getActionSpec(root.data);
+    if (spec.sideEffectClass !== 'read' || spec.executionPlacement !== 'account') return false;
+    if (verified.effectiveAuthority !== 'present_user') {
+        // Admitted Session catalog readers spend their own MCP row only. Retained
+        // Settings and catalog maintenance need a separate purpose.
+        return binding.sessionActionOrigin !== undefined && isMcpServerActionIdV1(root.data)
+            && proof.path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1
+            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, {}));
+    }
     // A Deployment metadata root is admitted to one Environment, so its own purpose decides each Deployment
     // read (deployment_metadata_environment). Its content reads stay with the requester's own access.
-    if (isDeploymentEnvironmentMetadataReadActionIdV1(root.data) && proof.path.startsWith('/v1/deployments/')) return false;
-    const spec = getActionSpec(root.data);
-    return spec.sideEffectClass === 'read' && spec.executionPlacement === 'account'
-        && proof.method.toUpperCase() === 'GET' && proof.body === undefined;
+    return !(isDeploymentEnvironmentMetadataReadActionIdV1(root.data) && proof.path.startsWith('/v1/deployments/'));
 }
 
 async function isTaskDiscussionActionHttpPurpose(verified: VerifiedSignedChildRequest,
@@ -4225,7 +4430,7 @@ function readDeploymentEnvironmentAccessPurpose(verified: VerifiedExternalAction
     if (verified.effectActionId !== verified.binding.actionId || proof.method.toUpperCase() !== 'POST'
         || proof.path !== '/v1/deployments/environments/access') return null;
     const parsed = DeploymentEnvironmentAccessInputV1Schema.safeParse(proof.body);
-    return parsed.success && parsed.data.serverId === verified.binding.serverIdentityId
+    return parsed.success && !parsed.data.includeTelemetryRoute && parsed.data.serverId === verified.binding.serverIdentityId
         && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, parsed.data)) ? parsed.data : null;
 }
 
@@ -4308,12 +4513,62 @@ async function readDeploymentNativeReadHttpPurpose(verified: VerifiedSignedChild
     return readFiniteDeploymentArtifactInTx(verified, admission, artifactId);
 }
 
+async function readDeploymentComparisonReceiptHttpPurpose(verified: VerifiedSignedChildRequest,
+    proof: ExternalActionExecutionRequestProof, serverId: string, environmentIds: readonly string[], artifactId: string | null):
+    Promise<Pick<VerifiedExternalActionExecutionRequest, 'acceptedDeploymentReceipt' | 'deploymentChildArtifactRead'> | false> {
+    if (artifactId) {
+        const receipt = await db.deployment.findFirst({ where: { contentArtifactId: artifactId,
+            environmentId: { in: [...environmentIds] } }, select: { id: true, environmentId: true } });
+        const scope = receipt && await readAdmittedDeploymentReadScopeInTx(db, { environmentId: receipt.environmentId, deploymentId: receipt.id });
+        const content = scope?.artifactContents.find(reference => reference.contentArtifactId === artifactId);
+        return content ? { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } } : false;
+    }
+    const effect = verified.effectActionId;
+    if ((effect !== DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 && effect !== DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1)
+        || !isAccountActionHttpOperation(effect, proof)) return false;
+    const input = DeploymentActionInputSchemasV1[effect].safeParse(proof.routeInput);
+    return input.success && input.data.serverId === serverId
+        && input.data.environmentId !== undefined && environmentIds.includes(input.data.environmentId)
+        && (!('projection' in input.data) || input.data.projection === undefined)
+        ? { acceptedDeploymentReceipt: { read: { environmentId: input.data.environmentId,
+            ...('deploymentId' in input.data ? { deploymentId: input.data.deploymentId } : {}) } } } : false;
+}
+
+function isBoundHostedAnalyticsQueryHttpPurpose(proof: ExternalActionExecutionRequestProof, serverId: string,
+    environmentId: string | undefined): boolean {
+    if (!isAccountActionHttpOperation(DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, proof)) return false;
+    const query = HostedAnalyticsQueryInputV1Schema.safeParse(proof.routeInput ?? proof.body);
+    return query.success && query.data.input.serverId === serverId && query.data.input.environmentId === environmentId;
+}
+
 /** Query retains one signed finite read admission, including its exact installed secret acquisition. */
 async function readDeploymentDataQueryHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof): Promise<Pick<VerifiedExternalActionExecutionRequest,
         'acceptedDeploymentReceipt' | 'deploymentChildArtifactRead'> | false> {
     const admission = verified.binding.deploymentReadAdmission;
     if (!admission) return false;
+    if ('telemetryComparison' in admission) {
+        const { environmentId, serverId } = admission.telemetryComparison;
+        const effect = verified.effectActionId;
+        if (effect === verified.binding.actionId && isAccountEncryptionCurrentnessHttpRead(proof)) return {};
+        if (effect === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) {
+            return isBoundHostedAnalyticsQueryHttpPurpose(proof, serverId, environmentId) ? {} : false;
+        }
+        if (effect === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1) {
+            if (!isAccountActionHttpOperation(effect, proof)) return false;
+            const input = DeploymentEnvironmentGetInputV1Schema.safeParse(proof.routeInput);
+            return input.success && input.data.serverId === serverId && input.data.environmentId === environmentId
+                ? { acceptedDeploymentReceipt: { read: { environmentId } } } : false;
+        }
+        const artifactId = effect === ARTIFACT_GET_ACTION_ID_V1 || effect === verified.binding.actionId
+            ? readArtifactGetHttpPurpose(proof) : null;
+        if (artifactId) {
+            const content = await db.deploymentEnvironment.findFirst({ where: { id: environmentId, contentArtifactId: artifactId, deletedAt: null },
+                select: { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } });
+            if (content) return { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } };
+        }
+        return readDeploymentComparisonReceiptHttpPurpose(verified, proof, serverId, [environmentId], artifactId);
+    }
     if ('telemetryCollector' in admission) {
         const facts = verified.binding.deploymentTelemetryRead;
         if (!facts) return false;
@@ -4332,12 +4587,15 @@ async function readDeploymentDataQueryHttpPurpose(verified: VerifiedSignedChildR
         if (funnelSet) {
             if (admission.telemetryCollector.environmentIds.length !== 1) return false;
             const environmentId = admission.telemetryCollector.environmentIds[0]!;
-            if ((verified.effectActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
+            const serverId = admission.telemetryCollector.serverId;
+            // The reviewed writer signs its preparation GET with the admitted parent purpose.
+            const isParentRead = verified.effectActionId === verified.binding.actionId;
+            if ((isParentRead || verified.effectActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
                 || verified.effectActionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1)
-                && isAccountActionHttpOperation('deployments.environments.get', proof)) {
+                && isAccountActionHttpOperation(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, proof)) {
                 const input = DeploymentEnvironmentGetInputV1Schema.safeParse(proof.routeInput);
-                return input.success && input.data.serverId === admission.telemetryCollector.serverId
-                    && input.data.environmentId === environmentId ? {} : false;
+                return input.success && input.data.serverId === serverId && input.data.environmentId === environmentId
+                    && (!isParentRead || sameManagedInput(input.data, { serverId, environmentId })) ? {} : false;
             }
             if (verified.effectActionId !== DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1) return false;
             const candidateId = createDeploymentEnvironmentContentArtifactIdV1({
@@ -4365,24 +4623,9 @@ async function readDeploymentDataQueryHttpPurpose(verified: VerifiedSignedChildR
             ) === true ? {} : false;
         }
         // Compare uses settled receipt headers to choose its two sample windows.
-        if (qualifiedTelemetryActionId !== TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) return false;
-        if (artifactId) {
-            // Each Receipt's recorded source label is in that exact Receipt's own content.
-            const receipt = await db.deployment.findFirst({ where: { contentArtifactId: artifactId,
-                environmentId: { in: [...admission.telemetryCollector.environmentIds] } }, select: { id: true, environmentId: true } });
-            const scope = receipt && await readAdmittedDeploymentReadScopeInTx(db, { environmentId: receipt.environmentId, deploymentId: receipt.id });
-            const content = scope?.artifactContents.find(reference => reference.contentArtifactId === artifactId);
-            return content ? { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } } : false;
-        }
-        const effect = verified.effectActionId;
-        if ((effect !== DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 && effect !== DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1)
-            || !isAccountActionHttpOperation(effect, proof)) return false;
-        const input = DeploymentActionInputSchemasV1[effect].safeParse(proof.routeInput);
-        return input.success && input.data.serverId === admission.telemetryCollector.serverId
-            && input.data.environmentId !== undefined && admission.telemetryCollector.environmentIds.includes(input.data.environmentId)
-            && (!('projection' in input.data) || input.data.projection === undefined)
-            ? { acceptedDeploymentReceipt: { read: { environmentId: input.data.environmentId,
-                ...('deploymentId' in input.data ? { deploymentId: input.data.deploymentId } : {}) } } } : false;
+        if (qualifiedTelemetryActionId !== TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1) return false;
+        return readDeploymentComparisonReceiptHttpPurpose(verified, proof, admission.telemetryCollector.serverId,
+            admission.telemetryCollector.environmentIds, artifactId);
     }
     if (!('databaseTarget' in admission) && admission.actionId !== DEPLOYMENT_DATA_SIZE_ACTION_ID_V1) return false;
     // Requester Account mode prepares the typed Action response even when database custody was refused.
@@ -4518,36 +4761,74 @@ async function readDeploymentBackupHttpPurpose(verified: VerifiedSignedChildRequ
         return { acceptedDeploymentReceipt: { read: { environmentId: read.environmentId!,
             ...('deploymentId' in read ? { deploymentId: read.deploymentId } : {}), contentCustody: true } } };
     }
-    for (const scope of scopes) {
-        const environment = await db.deploymentEnvironment.findUnique({ where: { id: scope.environmentId },
-            select: { projectSourceId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } });
-        const link = await db.deploymentTargetLink.findFirst({ where: { id: scope.targetLinkId,
-            environmentId: scope.environmentId }, select: { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true, activeDeploymentId: true } });
-        if (!environment || !link) continue;
+    if (verified.effectActionId !== verified.binding.actionId) return false;
+    const method = proof.method.toUpperCase();
+    const isWorkspaceListPost = method === 'POST'
+        && (proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` || proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`);
+    if (isWorkspaceListPost && !isDeploymentWorkspaceListHttpPurpose(verified.binding.serverIdentityId, proof)) return false;
+    let parsedSecret: ReturnType<typeof EnvironmentSecretLaunchAdmissionInputV1Schema.parse> | undefined;
+    let candidateScopes = scopes;
+    if (method === 'POST' && !isWorkspaceListPost) {
+        const secret = EnvironmentSecretLaunchAdmissionInputV1Schema.safeParse(proof.body);
+        if (!secret.success) return false;
+        const body = secret.data;
+        if (body.serverId !== verified.binding.serverIdentityId
+            || body.machineId !== admission.machineId
+            || body.installationId !== admission.installationId
+            || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, body)) return false;
+        candidateScopes = scopes.filter(scope =>
+            proof.path === `/v1/deployments/environments/${encodeURIComponent(scope.environmentId)}/secret-launch-admission`
+            && body.environmentId === scope.environmentId && body.targetLinkId === scope.targetLinkId);
+        if (candidateScopes.length === 0) return false;
+        parsedSecret = body;
+    } else if (method !== 'POST') {
+        if (!isReadOnlyArtifactHttpPurpose(proof)) return false;
+    }
+    const environmentIds = [...new Set(candidateScopes.map(scope => scope.environmentId))];
+    const targetLinkIds = [...new Set(candidateScopes.map(scope => scope.targetLinkId))];
+    const [environments, links] = await Promise.all([
+        environmentIds.length === 1
+            ? db.deploymentEnvironment.findUnique({ where: { id: environmentIds[0]! },
+                select: { id: true, projectSourceId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } })
+                .then(row => (row ? [row] : []))
+            : db.deploymentEnvironment.findMany({ where: { id: { in: environmentIds } },
+                select: { id: true, projectSourceId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } }),
+        candidateScopes.length === 1
+            ? db.deploymentTargetLink.findFirst({ where: { id: candidateScopes[0]!.targetLinkId, environmentId: candidateScopes[0]!.environmentId },
+                select: { id: true, environmentId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true, activeDeploymentId: true } })
+                .then(row => (row ? [row] : []))
+            : db.deploymentTargetLink.findMany({ where: { id: { in: targetLinkIds }, environmentId: { in: environmentIds } },
+                select: { id: true, environmentId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true, activeDeploymentId: true } }),
+    ]);
+    const environmentsById = new Map(environments.map(row => [row.id, row]));
+    const linksByKey = new Map(links.map(row => [`${row.environmentId}\0${row.id}`, row]));
+    const loadReceipts = async (scope: (typeof scopes)[number], activeDeploymentId: string | null) => {
+        if (admission.deploymentId === undefined) return [];
         // The root admitted this exact capture. Only its source Environment can
         // read it; secret delivery for the incumbent still uses its selected Link.
         const readsCapture = !copySource || scope.secretKind === 'copySourceRead';
         const captureLink = admission.kind === 'restore' && admission.source.kind === 'repository'
             ? {} : { targetLinkId: scope.targetLinkId };
-        const receipts = admission.deploymentId === undefined ? [] : await db.deployment.findMany({ where: { environmentId: scope.environmentId, OR: [
+        const orConditions = [
             ...(readsCapture ? [{ id: admission.deploymentId, ...captureLink }] : []),
-            ...(scope.secretKind !== 'copySourceRead' && link.activeDeploymentId
-                ? [{ id: link.activeDeploymentId, targetLinkId: scope.targetLinkId }] : []),
-        ] },
+            ...(scope.secretKind !== 'copySourceRead' && activeDeploymentId
+                ? [{ id: activeDeploymentId, targetLinkId: scope.targetLinkId }] : []),
+        ];
+        if (orConditions.length === 0) return [];
+        return db.deployment.findMany({ where: { environmentId: scope.environmentId, OR: orConditions },
             select: { id: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true, actionOperationId: true } });
-        if (verified.effectActionId !== verified.binding.actionId) continue;
-        if (proof.method.toUpperCase() === 'POST') {
-            if (proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` || proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
-                return isDeploymentWorkspaceListHttpPurpose(verified.binding.serverIdentityId, proof) ? {} : false;
-            }
-            const secret = EnvironmentSecretLaunchAdmissionInputV1Schema.safeParse(proof.body);
-            if (!secret.success) continue;
-            const body = secret.data, materialization = secret.data.materialization;
-            if (proof.path !== `/v1/deployments/environments/${encodeURIComponent(scope.environmentId)}/secret-launch-admission`
-                || body.serverId !== verified.binding.serverIdentityId || body.environmentId !== scope.environmentId
-                || body.targetLinkId !== scope.targetLinkId || body.machineId !== admission.machineId
-                || body.installationId !== admission.installationId
-                || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, body)) continue;
+    };
+    const liveScopes = candidateScopes.flatMap(scope => {
+        const environment = environmentsById.get(scope.environmentId);
+        const link = linksByKey.get(`${scope.environmentId}\0${scope.targetLinkId}`);
+        return environment && link ? [{ scope, environment, link }] : [];
+    });
+    if (liveScopes.length === 0) return false;
+    const isEncryptionCurrentnessRead = method !== 'POST' && isAccountEncryptionCurrentnessHttpRead(proof);
+    if (isWorkspaceListPost || isEncryptionCurrentnessRead) return {};
+    if (parsedSecret !== undefined) {
+        const materialization = parsedSecret.materialization;
+        for (const { scope, link } of liveScopes) {
             // Receipt-free work reaches this branch only after Home admitted the exact managed link.
             if (admission.deploymentId === undefined) {
                 if (materialization.kind === 'managedBackupRepository') {
@@ -4559,34 +4840,45 @@ async function readDeploymentBackupHttpPurpose(verified: VerifiedSignedChildRequ
                 continue;
             }
             if (materialization.kind === 'dataRole') {
-                if (scope.secretKind === 'deployment' && admission.kind === 'restore' && admission.mode === 'confirm'
+                if (!(scope.secretKind === 'deployment' && admission.kind === 'restore' && admission.mode === 'confirm'
                     && admission.destination?.kind === 'database' && !('targetLinkId' in materialization)
-                    && materialization.service === admission.destination.service
-                    && receipts.some(receipt => receipt.id === link.activeDeploymentId
-                        && receipt.id === materialization.deploymentId)) return {};
+                    && materialization.service === admission.destination.service)) continue;
+                const receipts = await loadReceipts(scope, link.activeDeploymentId);
+                if (receipts.some(receipt => receipt.id === link.activeDeploymentId
+                    && receipt.id === materialization.deploymentId)) return {};
                 continue;
             }
             if (materialization.kind !== scope.secretKind) continue;
             if (materialization.kind !== 'deployment' && materialization.kind !== 'copySourceRead') continue;
+            const receipts = await loadReceipts(scope, link.activeDeploymentId);
             const generation = receipts.find(receipt => receipt.id === (scope.secretKind === 'copySourceRead'
                 ? admission.deploymentId : link.activeDeploymentId));
             if (generation && materialization.deploymentId === generation.id
                 && materialization.actionOperationId === generation.actionOperationId) return {};
-            continue;
         }
-        if (!isReadOnlyArtifactHttpPurpose(proof)) return false;
-        if (isAccountEncryptionCurrentnessHttpRead(proof)) return {};
-        const artifact = /^\/v1\/artifacts\/([^/?#]+)$/u.exec(proof.path);
-        const content = artifact && [environment, link, ...receipts].find(
-            (reference): reference is typeof reference & { contentArtifactId: string } =>
-                hasDeploymentReceiptContentV1(reference) && encodeURIComponent(reference.contentArtifactId) === artifact[1]);
-        if (content) return copySource ? { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } } : {};
-        if (!copySource && artifact) {
-            let artifactId: string;
-            try { artifactId = decodeURIComponent(artifact[1]); } catch { return false; }
-            const admitted = await readAdmittedDeploymentScopeInTx(db, verified.binding,
-                undefined, undefined, undefined, { artifactId });
-            if (admitted?.artifactIds.has(artifactId)) return {};
+        return false;
+    }
+    const artifact = method !== 'POST' ? /^\/v1\/artifacts\/([^/?#]+)$/u.exec(proof.path) : null;
+    if (artifact) {
+        for (const { environment, link } of liveScopes) {
+            const directContent = [environment, link].find(
+                (reference): reference is typeof reference & { contentArtifactId: string } =>
+                    hasDeploymentReceiptContentV1(reference) && encodeURIComponent(reference.contentArtifactId) === artifact[1]);
+            if (directContent) return copySource ? { deploymentChildArtifactRead: { content: directContent, requesterAccountId: verified.binding.accountId } } : {};
+        }
+        for (const { scope, link } of liveScopes) {
+            const receipts = await loadReceipts(scope, link.activeDeploymentId);
+            const receiptContent = receipts.find(
+                (reference): reference is typeof reference & { contentArtifactId: string } =>
+                    hasDeploymentReceiptContentV1(reference) && encodeURIComponent(reference.contentArtifactId) === artifact[1]);
+            if (receiptContent) return copySource ? { deploymentChildArtifactRead: { content: receiptContent, requesterAccountId: verified.binding.accountId } } : {};
+            if (!copySource) {
+                let artifactId: string;
+                try { artifactId = decodeURIComponent(artifact[1]); } catch { return false; }
+                const admitted = await readAdmittedDeploymentScopeInTx(db, verified.binding,
+                    undefined, undefined, undefined, { artifactId });
+                if (admitted?.artifactIds.has(artifactId)) return {};
+            }
         }
     }
     return false;
@@ -4780,6 +5072,22 @@ function isCollectionSharingHttpPurpose(actionId: string, proof: ExternalActionE
     return schema?.safeParse(proof.body).success === true;
 }
 
+/** The signed media request spends only its admitted bundled Action role; Home retains the credential. */
+function isInvokedKlipyHttpPurpose(execution: Pick<VerifiedExternalActionExecutionRequest, 'binding' | 'effectActionId' | 'reviewedChildAdmission'>, proof: ExternalActionExecutionRequestProof): boolean | null {
+    const request = readKlipyHomeMediaRequestV1(proof.path);
+    if (!request) return null;
+    const { inputSchema, method, reviewedChildRole } = request;
+    const actionId = request.actionId(klipyManifest);
+    const { binding, effectActionId } = execution;
+    const invokedRoot = effectActionId === binding.actionId && binding.contributedActionId === actionId;
+    const reviewedChild = effectActionId === actionId && execution.reviewedChildAdmission?.actionId === actionId
+        && execution.reviewedChildAdmission.role === reviewedChildRole;
+    if (binding.actionId !== ACTION_INVOKE_ACTION_ID_V1 || (!invokedRoot && !reviewedChild)
+        || proof.method.toUpperCase() !== method) return false;
+    const parsed = inputSchema.safeParse(proof.body);
+    return parsed.success && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, parsed.data));
+}
+
 /**
  * A token action.invoke root spends its invoked plugin's own Data on the
  * requester's Account: Collection get/query/mutate/forget, its Account KV
@@ -4829,8 +5137,9 @@ function isAnalyticsWorkbenchHttpRead(binding: ExternalActionExecutionAuthorizat
 function isTokenArtifactHttpPurpose(verified: VerifiedSignedChildRequest, proof: ExternalActionExecutionRequestProof): boolean | null {
     const { binding, effectActionId } = verified;
     if ('authentication' in binding) return null;
+    const read = readTokenArtifactReadHttpPurpose(effectActionId);
     const invokedChild = binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && !!binding.contributedActionId
-        && (effectActionId === 'artifact.get' || effectActionId === 'artifact.create' || effectActionId === 'artifact.update');
+        && (read !== null || effectActionId === 'artifact.create' || effectActionId === 'artifact.update');
     // An unrestricted PAT keeps its Account route rights below.
     const ownCreate = binding.actionId === 'artifact.create' && effectActionId === 'artifact.create'
         && isApiTokenGrantRestrictedV1(binding.grant);
@@ -4840,18 +5149,40 @@ function isTokenArtifactHttpPurpose(verified: VerifiedSignedChildRequest, proof:
     // daemon executes the create it admitted.
     if (ownCreate) return isOrdinaryArtifactCreateHttpPurpose(proof);
     if (isTargetRestrictedTokenBinding(binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
+    // A read spends only its own Artifact transport; the credential ceiling below the purpose and the
+    // Artifact routes keep the token's grant and the requester's per-record access.
+    if (read) return read(proof);
     const admission = evaluateApiTokenGrantV1({ grant: binding.grant, actionId: effectActionId });
     if (!admission.ok) return refuseScopedTokenGrant(proof, admission.reason);
-    if (effectActionId === 'artifact.get') return isReadOnlyArtifactHttpPurpose(proof);
     if (verified.reviewedChildAdmission?.role !== 'actions.execute') return false;
     if (effectActionId === 'artifact.update') return proof.method.toUpperCase() === 'GET' && isArtifactRecipientKeyPreparationHttpPurpose(proof)
         || isArtifactJsonUpdateHttpPurpose(proof, true);
     return isOrdinaryArtifactCreateHttpPurpose(proof);
 }
 
+/** The Artifact reads an invoked plugin child may sign, each bound to its own Action transport. */
+function readTokenArtifactReadHttpPurpose(effectActionId: string): ((proof: ExternalActionExecutionRequestProof) => boolean) | null {
+    switch (effectActionId) {
+        case 'artifact.get': return isArtifactGetHttpPurpose;
+        case 'artifact.list': return isArtifactListHttpPurpose;
+        case 'artifact.access.grants.list': return isArtifactGrantsReadHttpPurpose;
+        default: return null;
+    }
+}
+
+/** The request signs the exact Team. The Artifact route owns requester membership and create admission. */
+function isTeamArtifactCreateRecipientRead(proof: ExternalActionExecutionRequestProof): boolean {
+    if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined
+        || !proof.path.startsWith(`${TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1}?`)) return false;
+    const target = new URL(proof.path, 'http://home.invalid');
+    const query = TeamArtifactCreateRecipientsQueryV1Schema.safeParse({ teamId: target.searchParams.get('teamId') });
+    return query.success && proof.path === `${TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1}?${new URLSearchParams(query.data)}`
+        && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, query.data));
+}
+
 /** One ordinary Artifact create: never a Review round or an approval Ask. */
 function isOrdinaryArtifactCreateHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
-    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+    if (isAccountEncryptionCurrentnessHttpRead(proof) || isTeamArtifactCreateRecipientRead(proof)) return true;
     if (proof.method.toUpperCase() !== 'POST' || proof.path !== '/v1/artifacts') return false;
     const create = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
     return create.success && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, create.data))
@@ -4955,6 +5286,7 @@ function isInvokedTriageTaskCreateHttpPurpose(verified: VerifiedSignedChildReque
 
 async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof, snapshotBatch: SessionReadBatchRequestV1 | null): Promise<boolean | null> {
+    if (verified.signedChildPurpose.klipyMediaPurpose !== null) return verified.signedChildPurpose.klipyMediaPurpose;
     const root = verified.binding.actionId;
     if (verified.binding.discussionTask !== undefined) return isTaskDiscussionActionHttpPurpose(verified, proof);
     if (root === USAGE_HISTORY_ACTION_IDS.read) return isUsageHistoryHttpPurpose(verified, proof);
@@ -4965,6 +5297,14 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             || proof.path !== '/v4/connect/qualified/quotas/refresh') return false;
         const request = QualifiedConnectedAccountQuotaQueryV4Schema.safeParse(proof.body);
         return request.success && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, request.data));
+    }
+    if (root === STORE_ADOPT_ACTION_ID_V1) {
+        // The bound executor opens the pinned listing. The Artifact route owns the scoped write.
+        // Its optional search hint is not part of the signed create purpose.
+        if (verified.effectActionId !== ARTIFACT_CREATE_ACTION_ID_V1
+            || !verified.signedChildPurpose.sibling.declaredEffect || !verified.boundMachineSigned) return false;
+        if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
+        return isOrdinaryArtifactCreateHttpPurpose(proof);
     }
     if (root === REPORTS_BOARD_DIGEST_ACTION_ID_V1) {
         // The keyholding host follows the admitted Board operand and captures its Widgets.
@@ -5138,11 +5478,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if ((root === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 || isUsageAppCallsReadParentActionIdV1(root)
             && !readUsageAppCallsTokenGrant(verified.binding))
         && verified.effectActionId === root
-        && proof.method.toUpperCase() === 'POST' && proof.path === '/v1/artifacts/read') {
-        const read = ArtifactReadHeadersBatchInputV1Schema.safeParse(proof.body);
-        return read.success && sameManagedInput(proof.body, read.data)
-            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, read.data));
-    }
+        && proof.method.toUpperCase() === 'POST' && proof.path === '/v1/artifacts/read')
+        return isArtifactHeadersBatchHttpPurpose(proof);
     // The native reader admits exact metadata references before opening content;
     // Artifact routes retain requester Account/content authorization as for receipt observation.
     if (isDeploymentObservationReadActionIdV1(root) && verified.effectActionId === root
@@ -5162,6 +5499,10 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         proof.onRefusal?.('deployment_metadata_environment');
         return false;
     }
+    if (root === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 && verified.effectActionId === root
+        && proof.path === HOSTED_ANALYTICS_QUERY_PATH_V1) {
+        return isBoundHostedAnalyticsQueryHttpPurpose(proof, verified.binding.serverIdentityId, verified.binding.environmentId);
+    }
     const linkPreparation = await readDeploymentLinkPreparationHttpPurpose(db, verified.binding, verified.effectActionId, proof,
         actionId => isAccountActionHttpOperation(actionId, proof));
     if (linkPreparation !== null) return linkPreparation;
@@ -5179,8 +5520,9 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             { artifactIds });
         return scope !== null && artifactIds.every(id => scope.artifactIds.has(id));
     }
-    if (root === 'artifact.get' && verified.effectActionId === root) return isReadOnlyArtifactHttpPurpose(proof)
+    if (root === 'artifact.get' && verified.effectActionId === root) return isArtifactGetHttpPurpose(proof)
         || isArtifactRecipientKeyPreparationHttpPurpose(proof);
+    if (root === ARTIFACT_CREATE_ACTION_ID_V1 && verified.effectActionId === root && isTeamArtifactCreateRecipientRead(proof)) return true;
     if (root === 'action.operations.cancel') return verified.signedChildPurpose.requesterOperationRead === 'pendingDeploymentCancel'
         || isExternalActionDeploymentPendingCancelPurpose({
         actionId: root, effectActionId: verified.effectActionId, serverIdentityId: verified.binding.serverIdentityId,
@@ -5259,21 +5601,25 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         return mutation?.success === true && typeof mutation.data.expectedRevision === 'number' && mutation.data.content !== null
             && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, mutation.data));
     }
+    if (verified.signedChildPurpose.sibling.environmentInventory) {
+        const tokenGrant = readUsageAppCallsTokenGrant(verified.binding);
+        if (tokenGrant) {
+            const list = DeploymentEnvironmentListInputV1Schema.safeParse(proof.routeInput);
+            if (!list.success || list.data.serverId !== verified.binding.serverIdentityId || !list.data.environmentIds?.length
+                || Object.keys(list.data).some(key => !['serverId', 'environmentIds', 'cursor'].includes(key))) return false;
+            const scopedTargets = tokenGrant.targets;
+            if (scopedTargets && !list.data.environmentIds.every(id => scopedTargets.environments?.includes(id))) {
+                return refuseScopedTokenGrant(proof, 'environment_not_granted');
+            }
+        } else if (verified.binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && isTargetRestrictedTokenBinding(verified.binding)) {
+            return refuseScopedTokenGrant(proof, 'target_not_granted');
+        }
+        return isAccountActionHttpOperation(verified.effectActionId, proof);
+    }
     if (verified.signedChildPurpose.sibling.personalUsage) {
         const tokenGrant = readUsageAppCallsTokenGrant(verified.binding);
         const scopedTargets = tokenGrant?.targets;
         if (verified.effectActionId === ACTION_INVOKE_ACTION_ID_V1) return isUsageCollectorHttpPurpose(verified.binding, proof);
-        if (verified.effectActionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1) {
-            if (tokenGrant) {
-                const list = DeploymentEnvironmentListInputV1Schema.safeParse(proof.routeInput);
-                if (!list.success || list.data.serverId !== verified.binding.serverIdentityId || !list.data.environmentIds?.length
-                    || Object.keys(list.data).some(key => !['serverId', 'environmentIds', 'cursor'].includes(key))) return false;
-                if (scopedTargets && !list.data.environmentIds.every(id => scopedTargets.environments?.includes(id))) {
-                    return refuseScopedTokenGrant(proof, 'environment_not_granted');
-                }
-            }
-            return isAccountActionHttpOperation(verified.effectActionId, proof);
-        }
         if (verified.effectActionId === USAGE_PRICE_ACTION_IDS.get) return isAccountActionHttpOperation(verified.effectActionId, proof);
         if (verified.effectActionId === 'connectedServices.quota.get') return !scopedTargets
             && isQuotaReadHttpPurpose(verified.binding, proof, !tokenGrant);
@@ -5303,6 +5649,17 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             && proof.body === undefined && proof.path === '/v1/account/public-profile/view'
             && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, {}));
     }
+    if (isSharedArtifactFolderActionIdV1(root)) {
+        if (verified.effectActionId !== root) return false;
+        // The folder transaction supplies the changed pairs; Artifact routes own key eligibility and currentness.
+        if (ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1[root].prepared && isArtifactRecipientKeyPreparationHttpPurpose(proof)) return true;
+        if (root === SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.previewPlacement && proof.routeInput) {
+            // The canonical preview URL carries this fixed query switch, outside the Action intent.
+            const { includeAccessDowngrade: _includeAccessDowngrade, ...routeInput } = proof.routeInput as Record<string, unknown>;
+            return isAccountActionHttpOperation(root, { ...proof, routeInput });
+        }
+        return isAccountActionHttpOperation(root, proof);
+    }
     if (root === ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1 || root === ARTIFACT_ACCESS_GRANTS_REMOVE_ACTION_ID_V1) {
         return verified.effectActionId === root
             && (isArtifactGrantPreparationHttpPurpose(proof) || isArtifactGrantMutationHttpPurpose(root, proof));
@@ -5328,16 +5685,41 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     }
     if (isReviewRecordWriteActionIdV1(root) && verified.effectActionId === root) {
         if (isReviewInitialRunActionIdV1(root) && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
-            // The installed host resolves the initial Review's Project source from
-            // the requester's workspace refs and organizations across source namespaces.
+            // Attached Review status reads workspace refs on the bound Home.
+            // Other initial Review source reads also resolve organization across source namespaces.
             if (proof.method.toUpperCase() !== 'POST') return false;
             const rows = ProjectAccountRowListRequestV1Schema.safeParse(proof.body);
             if (!rows.success) return false;
             const { kinds, serverId, includeAuthoringSession } = rows.data;
-            if (kinds?.length !== 2 || !kinds.includes('workspace-ref') || !kinds.includes('project-organization')
-                || serverId !== undefined || includeAuthoringSession !== undefined) return false;
+            const attachedStatus = root === REVIEW_START_ACTION_ID_V1 && verified.binding.target.kind === 'session'
+                && kinds?.length === 1 && kinds[0] === 'workspace-ref' && serverId === verified.binding.serverIdentityId;
+            const initialSource = kinds?.length === 2 && kinds.includes('workspace-ref')
+                && kinds.includes('project-organization') && serverId === undefined;
+            if (includeAuthoringSession !== undefined || !attachedStatus && !initialSource) return false;
             if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
             return proof.routeInput === undefined || sameManagedInput(proof.routeInput, rows.data);
+        }
+        // Scoped native detached Review starts confine Artifact storage strictly to the single
+        // deterministic Review ID bound to the signed invocation.
+        if (isRestrictedDetachedReviewStart(verified.binding)) {
+            const scopedReviewId = deriveAdmittedDetachedReviewIdV1(verified.binding);
+            const scopedArtifactPath = `/v1/artifacts/${encodeURIComponent(scopedReviewId)}`;
+            if (proof.method.toUpperCase() === 'GET' && proof.body === undefined && proof.path === scopedArtifactPath) return true;
+            const body = proof.body !== null && typeof proof.body === 'object' && !Array.isArray(proof.body)
+                ? proof.body as Readonly<Record<string, unknown>> : null;
+            if (proof.method.toUpperCase() === 'POST' && proof.path === '/v1/artifacts'
+                && body?.reviewMetadata !== undefined && decodeArtifactKindV1(body.kind).kindHint === REVIEW_ARTIFACT_KIND_V1) {
+                const create = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
+                return create.success && create.data.id === scopedReviewId
+                    && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, create.data));
+            }
+            if (proof.path === scopedArtifactPath && isArtifactJsonUpdateHttpPurpose(proof)
+                && (body?.kind === undefined || decodeArtifactKindV1(body.kind).kindHint === REVIEW_ARTIFACT_KIND_V1)
+                && body?.approvalState === undefined && body?.approvalSessionId === undefined
+                && body?.transcriptVisualPublication === undefined) {
+                return true;
+            }
+            return false;
         }
         // The keyholding host signs Review storage requests under the admitted
         // root; Artifact routes retain requester access, mode and revision CAS.
@@ -5352,7 +5734,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             if (isArtifactJsonUpdateHttpPurpose(proof)) return true;
         }
     }
-    if (root === 'review.start' && verified.effectActionId === root
+    if (root === 'review.start' && verified.effectActionId === root && !isRestrictedDetachedReviewStart(verified.binding)
         && proof.sessionRouteTarget?.actionId === 'session.transcript.get') {
         // Source reads spend the original Review admission; Session routes keep
         // requester access. The Review grants no sibling reply/metadata purpose.
@@ -5735,7 +6117,11 @@ function isWorkflowRunActionHttpPurpose(verified: VerifiedSignedChildRequest,
     };
     // A Review's declared child keeps the root credential and original target;
     // its storage purposes are exactly those of the child Workflow operation.
-    const actionId = verified.signedChildPurpose.sibling.reviewWorkflowAction ? verified.effectActionId : verified.binding.actionId;
+    // A Run root's declared read effects keep the root credential and use the effect's own storage purposes.
+    const declaredRunRead = verified.binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+        && verified.signedChildPurpose.sibling.declaredEffect;
+    const actionId = verified.signedChildPurpose.sibling.reviewWorkflowAction || declaredRunRead
+        ? verified.effectActionId : verified.binding.actionId;
     const allowed = Object.hasOwn(purposes, actionId) ? purposes[actionId] : undefined;
     if (!allowed || verified.effectActionId !== actionId
         || !verified.signedChildPurpose.sibling.reviewWorkflowAction && verified.target.kind !== 'machine') return false;
@@ -5915,7 +6301,13 @@ export async function verifyExternalActionDomainExecutionRequest(
         ? { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' } : undefined);
     const workflowTrust = readWorkflowProjectTrustHttpPurpose(proof);
     if (proof.path === PROJECT_TRUST_MIGRATION_LIST_PATH_V1) return refuse('verification_purpose');
-    if (proof.deploymentPreviewArtifactAdmission !== undefined) {
+    if (proof.path.split('?')[0] === AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1) {
+        if (proof.path !== AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 || proof.method.toUpperCase() !== 'GET'
+            || proof.body !== undefined || proof.reviewedChild !== undefined || !verified.boundMachineSigned
+            || verified.effectActionId !== verified.binding.actionId || !isProtectedForeignApiTokenSessionSendV1(verified.binding)) {
+            return refuse('verification_purpose');
+        }
+    } else if (proof.deploymentPreviewArtifactAdmission !== undefined) {
         const { binding, effectActionId } = verified;
         const artifactId = readArtifactGetHttpPurpose(proof);
         if (binding.actionId !== DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 || effectActionId !== binding.actionId || !artifactId)
@@ -6140,6 +6532,26 @@ export async function verifyExternalActionDomainExecutionRequest(
     } else if (readsExecutionMachine) {
         // Native Machine and Session RPC read the exact execution Machine's content codec
         // before delivery. This is not Account read authority or a family grant.
+    } else if (verified.effectActionId !== 'session.folders.delete'
+        && (isSessionSectionActionIdV1(verified.effectActionId)
+            || isSessionOrganizationTagDisplayActionIdV1(verified.effectActionId))
+        && proof.path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 && isAccountEncryptionCurrentnessHttpRead(proof)) {
+        // The display codec reads the admitted requester's Account mode and write floor.
+    } else if (verified.binding.actionId === 'session.folders.reorder' && verified.effectActionId === verified.binding.actionId
+        && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+        // Resolve retained checkout tuples inside the requester's encrypted workspace refs.
+        const { binding } = verified;
+        const rows = ProjectAccountRowListRequestV1Schema.safeParse(proof.body);
+        if (proof.method.toUpperCase() !== 'POST' || proof.sessionRouteTarget || proof.reviewedChild
+            || !isRequesterOwnMachineRequest(verified) || !rows.success
+            || !sameManagedInput(rows.data, { kinds: ['workspace-ref'], serverId: binding.serverIdentityId })
+            || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, rows.data)) {
+            return refuse('session_section_purpose');
+        }
+        if (isTargetRestrictedTokenBinding(binding)) {
+            refuseScopedTokenGrant(proof, 'target_not_granted');
+            return null;
+        }
     } else if (isSessionSectionActionIdV1(verified.binding.actionId)
         || isSessionSectionActionIdV1(verified.effectActionId)
         || verified.signedChildPurpose.sibling.sectionArchive
@@ -6380,6 +6792,10 @@ export async function verifyExternalActionDomainExecutionRequest(
     } else if (verified.signedChildPurpose.sibling.projectExecutionPoolRead) {
         // The signed child purpose bound this read-only pool lookup to the finite Project root.
         // The Machine Pool route still enforces the original requester's own pool ACL.
+    } else if (verified.binding.actionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1) {
+        if (!verified.signedChildPurpose.sibling.sourceSetupRead) return refuse('verification_purpose');
+    } else if (verified.signedChildPurpose.sibling.projectStarterSourceSave) {
+        // The signed child already bound the Source write; the route owns its audience and receipt.
     } else if (isProjectAccountMetadataHttpPurpose(verified, proof)) {
         // The installed signature spends the unchanged root as its original
         // requester, not the daemon's ambient bearer or a new Account grant.
@@ -6522,9 +6938,10 @@ export async function verifyExternalActionDomainExecutionRequest(
         if (verified.effectActionId !== verified.binding.actionId
             || !(signedLinkHttpPurpose || verified.binding.actionId !== 'artifact.public_link.join'
                 && isReadOnlyArtifactHttpPurpose(proof))) return refuse('verification_purpose');
-    } else if (verified.binding.actionId === 'artifact.update' && verified.effectActionId === 'artifact.update'
-        && isArtifactJsonUpdateHttpPurpose(proof)) {
-        // The signed bytes retain approval authority; Artifact routes retain access and revision fencing.
+    } else if (verified.signedChildPurpose.sibling.artifactUpdatePreparation
+        || verified.binding.actionId === ARTIFACT_UPDATE_ACTION_ID_V1
+            && verified.effectActionId === ARTIFACT_UPDATE_ACTION_ID_V1 && isArtifactJsonUpdateHttpPurpose(proof)) {
+        // Artifact routes retain requester access, custody and revision checks for both phases.
     } else if (isSessionTargetPreparationHttpPurpose(verified, proof, snapshotBatch)
         || readAcceptedWorkspaceStatusRowsHttpPurpose(verified, proof) === true) {
         // Specialized roots above retain their narrower native-purpose contract.
@@ -7554,7 +7971,10 @@ export async function verifyExternalActionMachineRpcExecution(
                     rootRequestId: binding.requestId, rootBinding: binding, rootReviewedChildPlan: binding.deploymentReviewedChildPlan,
                     rootPreparationAdmission: binding.deploymentPreparationAdmission, reviewedChild: execution.reviewedChild })) return refuseExternalActionExecutionRequest('deployment_child_root_input', { rpc: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD });
         }
-        const machine = await db.machine.findUnique({ where: { id: binding.machineId } }).then(decodeMachineStoredContent);
+        const machine = await db.machine.findUnique({ where: { id: binding.machineId }, select: {
+            installationId: true, installationPublicKey: true, installationXWingPublicKey: true,
+            revokedAt: true, replacedByMachineId: true,
+        } });
         // Mint owns root permission admission; this finite child proves the captured installation and exact routing.
         const principal = projectAcceptedDeploymentPrincipal(binding);
         if (!machine?.installationPublicKey || machine.installationId !== binding.installationId
@@ -7713,9 +8133,12 @@ export async function verifyExternalActionMachineRpcExecution(
             if (!slot || slot.removedAt || slot.answerPolicy !== 'when_addressed'
                 || slot.discussion.archivedAt || slot.discussion.ownerAccountId !== binding.accountId
                 || slot.discussion.creationLocalId !== derived.root.retry.creationLocalId
-                || !sameStrictJsonValue(slot.modelLaunch, derived.launch)) return null;
+                || !derived.matchesLaunch(slot.modelLaunch)) return null;
         }
-        const machine = await db.machine.findUnique({ where: { id: binding.machineId } }).then(decodeMachineStoredContent);
+        const machine = await db.machine.findUnique({ where: { id: binding.machineId }, select: {
+            installationId: true, installationPublicKey: true,
+            revokedAt: true, replacedByMachineId: true,
+        } });
         const destination = await resolveMachineAdmission({ actorAccountId: binding.accountId, machineId,
             requiredRole: setupPlanChild || backupReceiverChild ? 'manage' : 'use' });
         const current = await verifyCurrentExternalActionPrincipal(binding);
@@ -7813,8 +8236,8 @@ export async function verifyExternalActionMachineRpcExecution(
     // Any Session-routed method spends its own signed root at the addressed
     // Session; the router admits that Session's access and current publisher.
     const sessionRule = resolveSocketRpcSessionAuthorization(request.method);
-    if (sessionRule?.method === SESSION_RPC_METHODS.SESSION_ROLLBACK
-        && (binding.target.kind !== 'session' || request.method !== `${binding.target.sessionId}:${sessionRule.method}`
+    if (sessionRule?.signedSessionEffect
+        && (readSignedSessionRpcActionIdV1(sessionRule) !== binding.actionId || binding.target.kind !== 'session' || request.method !== `${binding.target.sessionId}:${sessionRule.method}`
             || execution.effectActionId !== binding.actionId
             || (request.event !== undefined && request.event !== SOCKET_RPC_EVENTS.CALL))) return refuse('resolved_target');
     // The source installation signs Abort. Home routes it to the target's current publisher.
@@ -8022,8 +8445,8 @@ export async function verifyExternalActionMachineRpcExecution(
         // A Start without the person's Account on the Machine is born under this signed request's own tag.
         const committedTag = binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId
             ? deriveRestrictedSpawnSessionCreationTagV1(binding) : spawnInputPurpose.creationTag;
-        if (principal.authority !== 'present_user' || session?.accountId !== binding.accountId
-            || session.tag !== committedTag) return refuse('resolved_target');
+        // The signed creation tag proves presence for this exact input.
+        if (session?.accountId !== binding.accountId || session.tag !== committedTag) return refuse('resolved_target');
     }
     const readinessAdmission = readinessPurpose ? await resolveMachineAdmissionInTx(db, {
         actorAccountId: binding.accountId, machineId: binding.machineId, rpcMethod: request.method.slice(separator + 1),
@@ -8068,10 +8491,25 @@ export async function verifyExternalActionExecutionAuthorizationCurrentness(
     if (!admission.ok) return refuseExternalActionExecutionRequest('credential_action_admission', proof, {
         ok: false, errorCode: admission.errorCode, error: admission.errorCode,
     });
+    // Pressing Allow is new admission, and the root still carries the role its request was admitted with, which later
+    // steps spend. A guest who lost that role asks again. The owner's daemon marks only the replay of a stored Ask;
+    // running work and an older daemon carry no mark and get the checks above. On managed Machines and delegated presets
+    // the root carries the controller owner's role, not the guest's; their own Home routes decide the guest's access.
+    const carriesControllerRole = verified.binding.managedAdmission !== undefined || verified.binding.managedAcquireDelegation === true
+        || verified.binding.sessionPresetAcquisition?.admission?.delegated === true;
+    if (proof.approvedAskReplay && verified.binding.admittedMachineRole === 'manage' && !carriesControllerRole
+        && verified.binding.accountId !== verified.binding.custodianAccountId
+        && await resolveEffectiveMachineRoleInTx(db, { actorAccountId: verified.binding.accountId,
+            machineId: verified.binding.machineId }) !== 'manage') {
+        return refuseExternalActionExecutionRequest('credential_action_admission', proof, {
+            ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
+    }
     const { signedChildPurpose: _signedChildPurpose, ...publicVerified } = verified;
     const verification = readCurrentnessBody();
-    return verification.success ? { ...publicVerified, currentnessResponse: verification.data.nativePurpose
-        ? { nativePurpose: verification.data.nativePurpose } : {} } : publicVerified;
+    return verification.success ? { ...publicVerified, currentnessResponse: {
+        ...publicVerified.currentnessResponse,
+        ...(verification.data.nativePurpose ? { nativePurpose: verification.data.nativePurpose } : {}),
+    } } : publicVerified;
 }
 import { doesWorkspaceSyncCopyRetirementRootMatchV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
 import { isSignedWorkspaceSyncHandoffReleaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, isWorkspaceSyncSourceWriterTargetMethodV1 } from '@happier-dev/protocol/socketRpc';

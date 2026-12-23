@@ -1,5 +1,6 @@
 import type { WorkflowActionIdV1 } from '../actionIds.js';
 import type { PreNormalizedActionSpec } from './definition.js';
+import { ARTIFACT_OWNER_INPUT_HINT } from './artifactOwnerInputHint.js';
 
 type WorkflowInputHints = NonNullable<PreNormalizedActionSpec['inputHints']>;
 type Field = WorkflowInputHints['fields'][number];
@@ -51,6 +52,10 @@ const administrativeFields: Readonly<Partial<Record<WorkflowActionIdV1, readonly
     { path: 'sourceArtifactIds', title: 'Saved definition sources', widget: 'json', description: 'Choose saved-definition summaries with recent, or triggered Workflow summaries with automationIds. These are separate strict input alternatives.' },
     { path: 'automationIds', title: 'Triggered Workflow sources', widget: 'json', description: 'Use this alternative alone for triggered Workflow occurrence summaries; do not combine it with sourceArtifactIds or recent.' },
   ],
+  'workflow.run.get': [
+    { path: 'includeTriggerEventValues', title: 'Include accepted trigger values', widget: 'boolean',
+      description: 'Open only the Event fields sealed for this authorized Run. Requires the same Run content access as other inputs.' },
+  ],
   'workflow.run.read_state.set': [{ path: 'failedAt', title: 'Observed failure time', widget: 'text', required: true,
     description: 'Retain the exact failure timestamp and Run revision shown by the owner; this acknowledges that failure without clearing a newer one.' }],
   'workflow.run.pause': [runRevision],
@@ -71,8 +76,13 @@ const administrativeFields: Readonly<Partial<Record<WorkflowActionIdV1, readonly
     { path: 'note', title: 'Reason', widget: 'textarea', description: 'With mode use_result, include a reason when the selected wait choice requires one.' },
     { path: 'followUp', title: 'Reviewed follow-up', widget: 'json', description: 'Optional canonical Workflow follow-up when accepting a result. Generate mode uses the held invocation instead.' }],
   'workflow.definition.create': [
-    { path: 'definitionId', title: 'New definition id', widget: 'text', required: true, description: 'Allocate a UUID for this new Artifact; reuse it only to reconcile the same create after an uncertain response.' }, definition],
+    { path: 'definitionId', title: 'New definition id', widget: 'text', required: true, description: 'Allocate a UUID for this new Artifact; reuse it only to reconcile the same create after an uncertain response.' }, definition,
+    ARTIFACT_OWNER_INPUT_HINT],
   'workflow.definition.update': [
+    { path: 'title', title: 'Workflow title', widget: 'text',
+      description: 'With a repository definition update, omit to keep the current title. Full YAML supplies its own authored details.' },
+    { path: 'description', title: 'Workflow description', widget: 'textarea',
+      description: 'With a repository definition update, omit to keep the current description. Full YAML supplies its own authored details.' },
     { ...definitionId, required: false }, { ...definitionRevision, required: false }, { ...definition, required: false },
     repositoryWorkflow, { path: 'expectedHash', title: 'Observed repository file digest', widget: 'text',
       description: 'For a repository update, use the SHA-256 digest returned by workflow.definition.get for this checkout file.' },
@@ -88,6 +98,8 @@ const administrativeFields: Readonly<Partial<Record<WorkflowActionIdV1, readonly
       description: 'Use a built-in or plugin Workflow reference from the Run start source options to read its portable definition.' },
     { path: 'draft', title: 'Unsaved Workflow definition', widget: 'json',
       description: 'Supply the current definition from workflow.authoring.draft.get to export without saving. Supply exactly one of definitionId, workflow, or draft.' },
+    { path: 'title', title: 'Draft title', widget: 'text', description: 'Optional title to carry with an unsaved draft.' },
+    { path: 'description', title: 'Draft description', widget: 'textarea', description: 'Optional description to carry with an unsaved draft.' },
     { path: 'format', title: 'Additional export format', widget: 'select', options: [{ value: 'yaml', label: 'YAML' }],
       description: 'Include YAML for a repository copy. The response includes JSON by default.' }],
   'workflow.definition.capture': [
@@ -125,11 +137,7 @@ export function getWorkflowInputHints(actionId: WorkflowActionIdV1, title: strin
         // shared catalog derivation supplies uncovered structural operands.
         ? [
           { path: 'workflow', title: 'Workflow', widget: 'select', optionsSourceId: 'workflows.references.available',
-            description: 'Choose a workflow, an Account scope, or a retained workflow with Review.',
-            requiredWhen: { op: 'and', all: [
-              { op: 'not', predicate: { op: 'truthy', path: 'scope' } },
-              { op: 'not', predicate: { op: 'eq', path: 'review', value: true } },
-            ] } },
+            description: 'List triggers for this Workflow.' },
           { path: 'scope', title: 'Account scope', widget: 'select', options: [
             { value: 'account_inline', label: 'Inline workflows' },
             { value: 'account_all', label: 'All workflows' },

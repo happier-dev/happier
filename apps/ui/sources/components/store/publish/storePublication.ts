@@ -1,3 +1,7 @@
+import type { PortableStartOmissionV1 } from '@happier-dev/protocol/artifacts/portableStartArtifactsV1';
+import type { PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
+import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposes';
+import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
 import type {
   CommunityIndexPublishInputV1,
   RegistryItemPayloadV1,
@@ -9,13 +13,28 @@ import type { CommunityIndexPublisherFailure } from '@/sync/api/communityIndex/a
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
+import { storeGalleryMetadata, type StoreListingGallery } from './storeListingGallery';
+
 /**
  * The exact public payload from the kind owner, with its inventory of omitted content when available.
  */
 export type StorePublication = Readonly<{
   registryKind: 'designTemplate' | 'designSystem' | 'workflow' | 'asset' | 'theme' | Wave2CommunityArtifactKindV1;
   payload: RegistryItemPayloadV1 & Readonly<{ version: string }>;
-  removed?: readonly Readonly<{ label: string; detail: string }>[];
+  removed?: readonly Readonly<{ label: string; detail?: string }>[];
+  crew?: Readonly<{
+    /** The private Crew this copy was read from. */
+    crewId: string;
+    copy: PortableCrewV1;
+    roles: number;
+    presets: number;
+    rows: number;
+    authoredNeeds?: SetupNeedsV1;
+    needs?: SetupNeedsV1;
+    accountPurposes: readonly QualifiedConnectedAccountPurposeV1[];
+    mcpServerIds: readonly string[];
+    omissions: readonly PortableStartOmissionV1[];
+  }>;
 }>;
 
 export const STORE_PUBLISH_LICENCES = ['ccBy', 'cc0', 'mit', 'custom'] as const;
@@ -30,8 +49,7 @@ export type StorePublishDraft = Readonly<{
   description: string;
   tags: string;
   category?: string;
-  cover?: string;
-  galleryKeys?: string;
+  gallery?: StoreListingGallery;
   licence: StorePublishLicence;
   customLicence: string;
   byline: string;
@@ -69,6 +87,9 @@ export function readStorePublishLicence(
 
 /** The Community Index's typed refusal in the person's words (Publish and My listings share it). */
 export function storePublishFailureMessage(failure: CommunityIndexPublisherFailure): string {
+  // Trying again cannot help here: the Home has to be linked first.
+  if (failure.code === 'action' && failure.failure.errorCode === 'directory_identity_not_linked')
+    return t('capabilities.store.community.publish.errors.home_not_linked');
   if (failure.code === 'action')
     return resolveActionExecutionErrorMessage(failure.failure, t('capabilities.store.community.publish.errors.failed'));
   if (failure.code === 'quota_exceeded')
@@ -92,18 +113,6 @@ export function readStoreListingTags(value: string): string[] {
   ];
 }
 
-/** Comma- or newline-separated gallery asset keys, trimmed and once each. */
-export function readStoreListingGalleryKeys(value: string): string[] {
-  return [
-    ...new Set(
-      value
-        .split(/[,\n]/u)
-        .map((key) => key.trim())
-        .filter(Boolean),
-    ),
-  ];
-}
-
 /** The listing the person confirmed, or null while a required fact is still missing. */
 export function buildStorePublishInput(
   draft: StorePublishDraft,
@@ -120,9 +129,8 @@ export function buildStorePublishInput(
     title,
     summary: draft.summary.trim(),
     markdownDescription: draft.description,
-    galleryKeys: readStoreListingGalleryKeys(draft.galleryKeys ?? ''),
+    ...storeGalleryMetadata(draft.gallery),
     tags: readStoreListingTags(draft.tags),
-    cover: draft.cover?.trim() || null,
     category: draft.category?.trim() || null,
     license,
     publisherByline,

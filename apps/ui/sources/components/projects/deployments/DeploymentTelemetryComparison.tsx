@@ -21,7 +21,7 @@ import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
 
 import { readDeploymentActionError } from './deploymentActionOutcome';
 import { TelemetryChartHead } from './TelemetryChartHead';
-import { telemetryCaptureFailure, type TelemetryCaptureReads } from './telemetryCaptureReads';
+import { telemetryCaptureFailure, telemetryCompareRecoveryReason, type TelemetryCaptureReads } from './telemetryCaptureReads';
 
 type RouteMetric = 'p95' | 'errorRate';
 type Metric = RouteMetric | 'heap';
@@ -119,9 +119,9 @@ function ComparisonRead({ reads, lifetime, serviceName, route, metric, windowMs,
 function ComparisonFailure({ error }: Readonly<{ error: unknown }>) {
   const failure = telemetryCaptureFailure(error);
   const refused = readDeploymentActionError(error);
-  const reason = refused.kind === 'refused' && refused.code !== 'unknown_error'
+  const reason = telemetryCompareRecoveryReason(failure.code) ?? (refused.kind === 'refused' && refused.code !== 'unknown_error'
     ? presentActionFailureOutcome(refused.failure ?? { errorCode: refused.code, error: refused.code }, 'deployment').reason
-    : null;
+    : null);
   return <SurfaceStateCard kind="unavailable" size="line"
     title={t('deploymentTelemetry.comparison.unavailable')}
     reason={reason} diagnosticCode={failure.code} diagnosticDetail={formatActionFailureDetails(failure)} />;
@@ -141,6 +141,10 @@ function ComparisonDetail({ result, metric, locale }: Readonly<{ result: Result;
         </>
       ) : delta ? (
         <TelemetryChartHead title={t('deploymentTelemetry.comparison.change')} latest={delta} detail={null} />
+      ) : result.changePercentUnavailableReason ? (
+        <Text testID="project-deployments.telemetry.comparison.changePercentUnavailable" variant="meta" style={styles.meta}>
+          {telemetryComparisonReasons([result.changePercentUnavailableReason], key => t(`deploymentTelemetry.comparison.${key}`))[0]}
+        </Text>
       ) : null}
       <ComparisonEvidence title={t('deploymentTelemetry.product.impact.before')} evidence={result.before}
         deploymentId={result.previousDeploymentId} metric={metric} locale={locale} />

@@ -1,70 +1,42 @@
 import type { Prisma } from '@prisma/client';
 import {
-    HAPPIER_COMMUNITY_SOURCE_ID,
+    CommunityIndexListingDetailsV1Schema,
     readRegistryAssetMemberBytesV1,
     STORE_WORKFLOW_PUBLICATION_FORMAT_V1,
-    StoreWorkflowAutomationsV1ReadSchema,
+    projectStoredRegistryWorkflowPublicationV1,
+    type CommunityIndexListingUpdatesV1,
     type HappierCatalogV1,
     type RegistryAssetMemberBytesV1,
-    type RegistryAssetPackListingV1,
     type RegistryAssetPackPayloadV1,
     type RegistryItemPayloadV1,
-    type RegistryItemSummaryV1,
     type RegistryItemV1,
 } from '@happier-dev/protocol/registries';
 
 import { makeHttpEntityTag, matchesHttpIfNoneMatch } from '@/app/api/utils/httpEntityTag';
 import { publicProfileServerDependencies } from '@/app/account/profile/publicProfileDependencies';
 import { readPublicProfileForAccount } from '@/app/account/profile/publicProfileRead';
-import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { readCommunityIndexCatalogTagInTx, writeCommunityIndexCatalogRevisionInTx } from './catalogRevision';
+import { listingGallerySelectionFields, readListingGallerySelection } from './listingGallerySelection';
+import {
+    listingFields, publishedVersionWhere, readLiveListingSummaries, summaryForVersion, versionOrder, versionSummaryFields,
+} from './listingSummaries';
 
 const versionFields = {
-    id: true, version: true, changelog: true, createdAt: true, assetPackMetadata: true,
+    ...versionSummaryFields, id: true, changelog: true, createdAt: true,
 } satisfies Prisma.CommunityIndexVersionSelect;
-export const versionOrder = [{ createdAt: 'desc' }, { id: 'desc' }] satisfies Prisma.CommunityIndexVersionOrderByWithRelationInput[];
-const listingFields = {
-    slug: true, kind: true, title: true, summary: true, publisherByline: true, publisherAccountId: true, license: true, updatedAt: true,
-    publisher: { select: { _count: { select: { communityIndexFollowers: true } } } },
-    _count: { select: { uses: true, likes: true } },
-} satisfies Prisma.CommunityIndexListingSelect;
 
 const notFound = { status: 'not_found' } as const;
+const liveListing = { status: 'live' } as const;
 type Unavailable = typeof notFound | { status: 'restricted'; reason: string };
 type Conditional<T> = Unavailable | { status: 'not_modified'; etag: string } | { status: 'ready'; etag: string; value: T };
 type IfNoneMatch = string | string[] | undefined;
+type ListingProjection = Readonly<{ includeCreatorProfile?: boolean; includeListingDetails?: boolean }>;
 
 function availability(listing: { status: string; restrictionReason: string | null } | null, allowRetained = false): Unavailable | null {
     if (listing?.status === 'restricted') return { status: 'restricted', reason: listing.restrictionReason ?? '' };
-    if (listing?.status === 'live' || allowRetained && listing?.status === 'erased') return null;
+    if (listing?.status === liveListing.status || allowRetained && listing?.status === 'erased') return null;
     return notFound;
-}
-
-function summaryForVersion(
-    listing: Prisma.CommunityIndexListingGetPayload<{ select: typeof listingFields }>,
-    version: Prisma.CommunityIndexVersionGetPayload<{ select: typeof versionFields }>,
-): RegistryItemSummaryV1 {
-    return {
-        sourceId: HAPPIER_COMMUNITY_SOURCE_ID,
-        kind: listing.kind as RegistryItemSummaryV1['kind'],
-        itemId: listing.slug,
-        title: listing.title,
-        description: listing.summary,
-        version: version.version,
-        publisher: {
-            name: listing.publisherByline,
-            ...(listing.publisherAccountId ? { accountId: listing.publisherAccountId } : {}),
-        },
-        license: listing.license,
-        updatedAt: listing.updatedAt.getTime(),
-        ...(version.assetPackMetadata === null ? {} : {
-            assetPackMetadata: version.assetPackMetadata as RegistryAssetPackListingV1,
-        }),
-        adoption: {
-            uses: listing._count.uses,
-            likes: listing._count.likes,
-            followers: listing.publisher?._count.communityIndexFollowers ?? 0,
-        },
-    };
 }
 
 function conditional<T>(value: T, ifNoneMatch: IfNoneMatch): Conditional<T> {
@@ -74,19 +46,17 @@ function conditional<T>(value: T, ifNoneMatch: IfNoneMatch): Conditional<T> {
 }
 
 export async function readCommunityIndexCatalog(ifNoneMatch: IfNoneMatch): Promise<Conditional<HappierCatalogV1>> {
+    const tag = await inReadSnapshot(readCommunityIndexCatalogTagInTx, { singleStatementRead: true });
+    if (tag && matchesHttpIfNoneMatch(ifNoneMatch, tag)) return { status: 'not_modified', etag: tag };
+    if (tag === null) await inTx(tx => writeCommunityIndexCatalogRevisionInTx(tx, 'initialize'));
+    // A miss assembles the tag and representation from the same snapshot.
     return inReadSnapshot(async tx => {
+        const etag = await readCommunityIndexCatalogTagInTx(tx);
+        if (etag && matchesHttpIfNoneMatch(ifNoneMatch, etag)) return { status: 'not_modified', etag };
         const items = (await readLiveListingSummaries(tx)).map(summary => ({ summary }));
-        return conditional({ v: 1, kind: 'happier-catalog', items }, ifNoneMatch);
+        const value = { v: 1, kind: 'happier-catalog', items } satisfies HappierCatalogV1;
+        return etag ? { status: 'ready', etag, value } : conditional(value, ifNoneMatch);
     });
-}
-
-async function readLiveListingSummaries(tx: Tx, filter?: Prisma.CommunityIndexListingWhereInput): Promise<RegistryItemSummaryV1[]> {
-    const listings = await tx.communityIndexListing.findMany({
-        where: { ...filter, status: 'live' },
-        orderBy: { slug: 'asc' },
-        select: { ...listingFields, versions: { select: versionFields, take: 1, orderBy: versionOrder } },
-    });
-    return listings.flatMap(listing => listing.versions.map(version => summaryForVersion(listing, version)));
 }
 
 export async function readFollowedCommunityIndexListings(followerAccountId: string) {
@@ -128,14 +98,17 @@ export async function readCommunityIndexEngagement(accountId: string, slug: stri
     });
 }
 
-export async function readCommunityIndexListing(slug: string, ifNoneMatch: IfNoneMatch, includeCreatorProfile = false) {
+export async function readCommunityIndexListing(
+    slug: string, ifNoneMatch: IfNoneMatch, { includeCreatorProfile, includeListingDetails }: ListingProjection = {},
+) {
     return inReadSnapshot(async tx => {
         const listing = await tx.communityIndexListing.findUnique({
             where: { slug },
             select: {
-                ...listingFields, markdownDescription: true, galleryKeys: true, cover: true,
+                ...listingFields, markdownDescription: true, ...listingGallerySelectionFields,
+                ...(includeListingDetails ? { tags: true } : {}),
                 status: true, restrictionReason: true,
-                versions: { select: versionFields, orderBy: versionOrder },
+                versions: { where: publishedVersionWhere, select: versionFields, orderBy: versionOrder },
             },
         });
         const unavailable = availability(listing);
@@ -148,8 +121,8 @@ export async function readCommunityIndexListing(slug: string, ifNoneMatch: IfNon
             status: 'live' as const,
             summary: summaryForVersion(listing, latest),
             markdownDescription: listing.markdownDescription,
-            galleryKeys: listing.galleryKeys as string[],
-            cover: listing.cover,
+            ...(includeListingDetails ? { tags: CommunityIndexListingDetailsV1Schema.shape.tags.parse(listing.tags) } : {}),
+            ...readListingGallerySelection(listing),
             creatorAccountId: listing.publisherAccountId,
             ...(creatorProfile ? { creatorProfile } : {}),
             versions: listing.versions.map(({ version, changelog, createdAt }) => ({ version, changelog, createdAt: createdAt.getTime() })),
@@ -157,24 +130,50 @@ export async function readCommunityIndexListing(slug: string, ifNoneMatch: IfNon
     });
 }
 
+/** Installed items need only the current public version or the existing public refusal. */
+export async function readCommunityIndexListingUpdates(slugs: readonly string[]): Promise<CommunityIndexListingUpdatesV1> {
+    const selected = [...new Set(slugs)];
+    if (!selected.length) return { listings: [] };
+    return inReadSnapshot(async tx => {
+        const listings = await tx.communityIndexListing.findMany({
+            where: { slug: { in: selected } },
+            select: {
+                slug: true, status: true, restrictionReason: true,
+                versions: { where: publishedVersionWhere, select: { version: true }, take: 1, orderBy: versionOrder },
+            },
+        });
+        const bySlug = new Map(listings.map(listing => [listing.slug, listing]));
+        return { listings: selected.map(slug => {
+            const listing = bySlug.get(slug);
+            const unavailable = availability(listing ?? null);
+            const latest = listing?.versions[0];
+            return unavailable || !latest ? { slug, ...(unavailable ?? notFound) }
+                : { slug, status: liveListing.status, version: latest.version };
+        }) };
+    });
+}
+
 function decodeVersionPayload(payloadBytes: Uint8Array): RegistryItemPayloadV1 {
     // Publication validates the full payload before inserting the immutable version.
     const payload = JSON.parse(Buffer.from(payloadBytes).toString('utf8')) as RegistryItemPayloadV1;
     if (payload.kind === 'workflow' && 'format' in payload && payload.format === STORE_WORKFLOW_PUBLICATION_FORMAT_V1) {
-        // Older rows admitted live schedule fields alongside the portable recipe.
-        return { ...payload, automations: StoreWorkflowAutomationsV1ReadSchema.parse(payload.automations) };
+        return projectStoredRegistryWorkflowPublicationV1(payload);
     }
     return payload;
 }
 
-export async function readCommunityIndexVersion(slug: string, version: string | undefined, ifNoneMatch: IfNoneMatch): Promise<Conditional<RegistryItemV1>> {
+export async function readCommunityIndexVersion(
+    slug: string, version: string | undefined, ifNoneMatch: IfNoneMatch,
+    { includeCreatorProfile, includeListingDetails }: ListingProjection = {},
+): Promise<Conditional<RegistryItemV1>> {
     return inReadSnapshot(async tx => {
         const eagerPayload = ifNoneMatch === undefined;
         const listing = await tx.communityIndexListing.findUnique({
             where: { slug },
             select: { ...listingFields, status: true, restrictionReason: true,
+                ...(includeListingDetails ? { markdownDescription: true, tags: true } : {}),
                 versions: {
-                    where: { version },
+                    where: { ...publishedVersionWhere, version },
                     select: eagerPayload ? { ...versionFields, payloadBytes: true } : versionFields,
                     orderBy: versionOrder,
                     take: 1,
@@ -186,8 +185,16 @@ export async function readCommunityIndexVersion(slug: string, version: string | 
         // MySQL installations may use a case-insensitive index collation.
         if (!exact || (version !== undefined && exact.version !== version)) return notFound;
         const summary = summaryForVersion(listing, exact);
-        // Refresh cached Workflow responses admitted before schedule controls were stripped.
-        const projection = listing.kind === 'workflow' ? ['portable-schedules'] : [];
+        // Refresh cached Workflow responses produced before the current portable projection.
+        const projection = listing.kind === 'workflow' ? ['portable-schedules', 'portable-action-inputs'] : [];
+        const creatorProfile = includeCreatorProfile && listing.publisherAccountId
+            ? await readCommunityIndexCreatorProfile(tx, listing.publisherAccountId)
+            : undefined;
+        if (creatorProfile) projection.push(JSON.stringify(creatorProfile));
+        const listingDetails = includeListingDetails ? CommunityIndexListingDetailsV1Schema.parse({
+            markdownDescription: listing.markdownDescription, tags: listing.tags,
+        }) : undefined;
+        if (listingDetails) projection.push(JSON.stringify(listingDetails));
         const etag = makeHttpEntityTag(JSON.stringify([summary, exact.id, exact.createdAt, ...projection]));
         if (matchesHttpIfNoneMatch(ifNoneMatch, etag)) return { status: 'not_modified', etag };
         const payloadBytes = 'payloadBytes' in exact
@@ -195,6 +202,8 @@ export async function readCommunityIndexVersion(slug: string, version: string | 
             : (await tx.communityIndexVersion.findUniqueOrThrow({ where: { id: exact.id }, select: { payloadBytes: true } })).payloadBytes;
         return { status: 'ready', etag, value: {
             summary, payload: decodeVersionPayload(payloadBytes), fetchedAt: exact.createdAt.getTime(),
+            ...(creatorProfile ? { creatorProfile } : {}),
+            ...(listingDetails ? { listingDetails } : {}),
         } };
     });
 }
@@ -207,7 +216,7 @@ export async function readPublishedCommunityAssetPackInTx(
         select: {
             id: true, slug: true, kind: true, status: true, restrictionReason: true,
             versions: {
-                where: { version: input.version },
+                where: { ...publishedVersionWhere, version: input.version },
                 select: { version: true, payloadBytes: true },
                 take: 1,
             },
@@ -247,8 +256,24 @@ function rememberPublishedAssetPackMemberMeta(versionId: string, pack: RegistryA
 
 export type PublishedCommunityAssetMemberReadResult =
     | Readonly<{ status: 'unavailable' }>
-    | Readonly<{ status: 'not_modified'; etag: string; mediaType: RegistryAssetMemberBytesV1['mediaType'] }>
-    | Readonly<{ status: 'ready'; etag: string; mediaType: RegistryAssetMemberBytesV1['mediaType']; bytes: Uint8Array }>;
+    | Readonly<{ status: 'not_modified'; etag: string; mediaType: string }>
+    | Readonly<{ status: 'ready'; etag: string; mediaType: string; bytes: Uint8Array }>;
+
+/** A warm match still proves the exact media belongs to a currently live listing. */
+export async function readCommunityIndexListingMediaInTx(
+    tx: Tx, input: Readonly<{ slug: string; key: string; ifNoneMatch: IfNoneMatch }>,
+): Promise<PublishedCommunityAssetMemberReadResult> {
+    const etag = makeHttpEntityTag(input.key);
+    const notModified = matchesHttpIfNoneMatch(input.ifNoneMatch, etag);
+    const listing = await tx.communityIndexListing.findUnique({
+        where: { slug: input.slug, ...liveListing },
+        select: { media: { where: { key: input.key }, select: { mediaType: true, contentBytes: !notModified } } },
+    });
+    const member = listing?.media[0];
+    if (!member) return { status: 'unavailable' };
+    if (notModified) return { status: 'not_modified', etag, mediaType: member.mediaType };
+    return { status: 'ready', etag, mediaType: member.mediaType, bytes: member.contentBytes };
+}
 
 export async function readPublishedCommunityAssetMemberInTx(
     tx: Tx,
@@ -260,7 +285,7 @@ export async function readPublishedCommunityAssetMemberInTx(
         select: {
             id: true, slug: true, kind: true, status: true, restrictionReason: true,
             versions: {
-                where: { version: input.version },
+                where: { ...publishedVersionWhere, version: input.version },
                 select: eagerPayload
                     ? { id: true, version: true, payloadBytes: true }
                     : { id: true, version: true },

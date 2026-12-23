@@ -3,11 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { JsonValue, PluginServices } from '@happier-dev/plugin-sdk';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
+import type { PluginDynamicResourceRuntime, ResourcesService } from '@happier-dev/plugin-sdk/resources';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import { DatabaseBuiltinEngineIdV1Schema } from '@happier-dev/plugin-sdk/database';
 import {
@@ -15,6 +17,7 @@ import {
   databaseActionMetadata,
 } from '@happier-dev/plugin-sdk/actions';
 import {
+  DATABASE_CONNECTION_RESOURCE_ID_V1,
   DATABASE_DESCRIBE_ACTION_ID_V1,
   DATABASE_STATEMENT_RUN_ACTION_ID_V1,
 } from '@happier-dev/database-protocol';
@@ -23,6 +26,7 @@ import { readActionSecretInputAdmission } from '@happier-dev/protocol/actions/ac
 import { createWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import { mintOneTimeConnectionId } from './targetIdentity.js';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { plugin as databasePlugin } from './manifest.js';
 
 /**
@@ -52,6 +56,7 @@ const person = {
 const agent = { ...person, agentCaller: true, sessionId: 'agent-session' };
 const describeId = databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1);
 const runId = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+const seedTable = 'CREATE TABLE IF NOT EXISTS once_written (id INTEGER)';
 
 type Engine = Readonly<{
   label: string;
@@ -92,6 +97,9 @@ function postgres(): Engine {
         'start',
       ]);
       started = true;
+      await run(join(pgBinaries, 'psql'), ['-h', directory, '-U', 'fixture', '-d', 'postgres', '-c', seedTable], {
+        env: { ...process.env, PGPASSWORD: canary },
+      });
       return `postgresql://fixture:${encodeURIComponent(canary)}@localhost/postgres?host=${encodeURIComponent(directory)}`;
     },
     async stop() {
@@ -145,8 +153,9 @@ function mysqlFamily(image: string): Engine {
             '-uroot',
             `-p${canary}`,
             '-h127.0.0.1',
+            'mysql',
             '-e',
-            'SELECT 1',
+            seedTable,
           ]);
           break;
         } catch (error) {
@@ -173,7 +182,9 @@ function sqlite(): Engine {
       // SQLite has no login; the canary rides in the file path, which the one-time address equally keeps private.
       directory = await mkdtemp(join(tmpdir(), 'dbw-once-sqlite-'));
       const file = join(directory, `${canary}.sqlite`);
-      await writeFile(file, '');
+      const database = new DatabaseSync(file);
+      try { database.exec(seedTable); }
+      finally { database.close(); }
       return `sqlite://${file}`;
     },
     async stop() {
@@ -288,21 +299,20 @@ describe('one-time database connection keeps its credential out of every record'
   it('declares the operand confidential through the existing redaction owner', () => {
     const canary = `CANARY-${randomUUID()}`;
     const input = {
-      operation: 'statement.run',
-      mode: 'read',
+      operation: 'describe',
+      subscriptionId: 'connection-test',
       target: {
         kind: 'connection',
         ownerAccountId: 'person',
         connectionId: mintOneTimeConnectionId(),
       },
-      statement: { sql: 'SELECT 1', parameters: [] },
       oneTimeConnection: {
         connectionString: `postgresql://u:${canary}@h/d`,
         placement,
       },
     };
     const declaration =
-      databaseActionMetadata[DATABASE_STATEMENT_RUN_ACTION_ID_V1];
+      databaseActionMetadata[DATABASE_DESCRIBE_ACTION_ID_V1];
     const admission = readActionSecretInputAdmission(declaration, input);
     // A one-time address is never a missing confidential choice for a saved connection.
     expect(
@@ -326,101 +336,70 @@ describe('one-time database connection keeps its credential out of every record'
         address: string;
       };
       const world = boundaries();
+      const controller = new AbortController();
+      const target = { kind: 'connection', ownerAccountId: 'person', connectionId: mintOneTimeConnectionId() } as const;
+      const subscriptionId = 'connected-surface';
+      const context = createTestResourceInvocationContext({
+        ...person, signal: controller.signal, secrets: world.secrets, accountStorage: world.account,
+        context: { kind: 'surface', mountInstanceKey: subscriptionId, launchInput: { operation: 'describe', target } },
+      });
+      let producer: Awaited<ReturnType<NonNullable<PluginDynamicResourceRuntime['createProducer']>>> | undefined;
+      // Substitute the Resource transport. The Action admission, demand producer and database connect are real.
+      const resources: ResourcesService = {
+        ...context.resources,
+        async invokeDemand(input, options) {
+          if (!producer?.invoke || input.subscriptionId !== subscriptionId) throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
+          return await producer.invoke(input.input, { signal: options?.signal ?? controller.signal });
+        },
+        async notifyDemands(input) { await producer?.notify?.(input.input); },
+      };
       const kit = await createPluginTestkit({
         manifest: databasePlugin.manifest,
         module: databasePlugin,
-        services: {
-          logger: world.logger,
-          secrets: world.secrets,
-          storage: { ...world.daemon.storage, account: world.account },
-        },
+        services: { logger: world.logger, secrets: world.secrets,
+          storage: { ...world.daemon.storage, account: world.account }, resources },
       });
       const outcomes: unknown[] = [];
+      const record = (value: unknown) => { outcomes.push(value); return value; };
       try {
-        const target = {
-          kind: 'connection',
-          ownerAccountId: 'person',
-          connectionId: mintOneTimeConnectionId(),
-        } as const;
+        const demand = kit.registration('resources', DATABASE_CONNECTION_RESOURCE_ID_V1)!;
+        producer = await demand.createProducer!(context);
         const oneTimeConnection = { connectionString: address, placement };
-        const described = (await kit.invokeAction(
-          describeId,
-          { operation: 'describe', target, oneTimeConnection },
-          person,
-        )) as JsonValue;
-        outcomes.push(described);
-        expect(described).toMatchObject({
-          ok: true,
-          operation: 'describe',
-          descriptor: { target, engine: engine.engine },
-        });
-        const queried = (await kit.invokeAction(
-          runId,
-          {
-            operation: 'statement.run',
-            mode: 'read',
-            target,
-            oneTimeConnection,
-            statement: { sql: 'SELECT 1 AS one', parameters: [] },
-          },
-          person,
-        )) as JsonValue;
-        outcomes.push(queried);
-        expect(queried).toMatchObject({ ok: true, operation: 'statement.run' });
-        // Without its operand the one-time connection is gone: the Action ended and released it.
-        const released = await kit
-          .invokeAction(
-            runId,
-            {
-              operation: 'statement.run',
-              mode: 'read',
-              target,
-              statement: { sql: 'SELECT 1', parameters: [] },
-            },
-            person,
-          )
-          .catch((error: unknown) => error);
-        outcomes.push(released);
-        expect(released).toMatchObject({ code: 'database_target_unavailable' });
-        // One-time connect is a person flow: an agent requester is refused, and the refusal echoes nothing.
-        const refused = await kit
-          .invokeAction(
-            runId,
-            {
-              operation: 'statement.run',
-              mode: 'read',
-              target,
-              oneTimeConnection,
-              statement: { sql: 'SELECT 1', parameters: [] },
-            },
-            agent,
-          )
-          .catch((error: unknown) => error);
-        outcomes.push(refused);
-        expect(refused).toMatchObject({ code: 'database_target_unavailable' });
-        // A wrong password is refused by the engine without echoing the address.
+        const connect = { operation: 'describe', target, subscriptionId, oneTimeConnection };
+        const read = { operation: 'statement.run', mode: 'read', target, subscriptionId,
+          statement: { sql: 'SELECT 1 AS one', parameters: [] } };
         if (engine.engine !== 'sqlite') {
-          const wrong = await kit
-            .invokeAction(
-              describeId,
-              {
-                operation: 'describe',
-                target,
-                oneTimeConnection: {
-                  ...oneTimeConnection,
-                  connectionString: address.replace(
-                    encodeURIComponent(canary),
-                    `${encodeURIComponent(canary)}x`,
-                  ),
-                },
-              },
-              person,
-            )
-            .catch((error: unknown) => error);
-          outcomes.push(wrong);
+          const wrong = await kit.invokeAction(describeId, {
+            ...connect, oneTimeConnection: { ...oneTimeConnection, connectionString: address.replace(
+              encodeURIComponent(canary), `${encodeURIComponent(canary)}x`,
+            ) },
+          }, person).catch(record);
           expect(wrong).toBeInstanceOf(Error);
         }
+        expect(record(await kit.invokeAction(describeId, connect, person))).toMatchObject({
+          ok: true, operation: 'describe', descriptor: { target, engine: engine.engine },
+        });
+        expect(record(await kit.invokeAction(runId, read, person))).toMatchObject({ ok: true, operation: 'statement.run' });
+        const write = { operation: 'statement.run', mode: 'write', target, subscriptionId, executionMode: 'transaction',
+          statements: [{ sql: 'INSERT INTO once_written (id) VALUES (7)', parameters: [] }] };
+        expect(record(await kit.invokeAction(runId, write, person))).toMatchObject({ ok: true, operation: 'statement.run' });
+        expect(record(await kit.invokeAction(runId, { ...read, statement: {
+          sql: 'SELECT id FROM once_written', parameters: [],
+        } }, person))).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ value: '7' }] }] }] });
+        for (const requester of [agent, { ...person, requesterAccount: { accountId: 'someone-else' } }]) {
+          expect(await kit.invokeAction(runId, read, requester).catch(record)).toMatchObject({ code: 'database_target_unavailable' });
+        }
+        expect(await kit.invokeAction(runId, { ...read, oneTimeConnection }, person).catch(record))
+          .toMatchObject({ code: 'database_target_unavailable' });
+        controller.abort();
+        await producer.dispose();
+        producer = undefined;
+        expect(await kit.invokeAction(runId, read, person).catch(record)).toMatchObject({ code: 'plugin_resource_demand_unavailable' });
+        expect(await kit.invokeAction(describeId, { operation: 'describe', target, oneTimeConnection }, person).catch(record))
+          .toMatchObject({ code: 'database_target_unavailable' });
       } finally {
+        controller.abort();
+        await producer?.dispose();
         await kit.dispose();
         // Every outcome, log line, Saved Secret call and storage call, scanned whichever way the flow ended.
         const scanned = textOf({

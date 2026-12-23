@@ -79,6 +79,11 @@ export type AppPaneDestinationDetails = Readonly<{
      * beside another open side pane, that pane folds to the rail while the companion shows.
      */
     companion?: true;
+    /**
+     * A plugin page's own item: the page may publish detail navigation whose companion icon reaches the action rail
+     * after this detail's first paint, so a vacant rail keeps its slot. Native details never do, and end on the page's edge.
+     */
+    hostsPluginNavigation?: true;
     /** Opened over the page rather than beside it: the page stays where it is and stays live underneath. */
     overPage?: true;
 }>;
@@ -795,6 +800,7 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
             destinationOwnsDetails={destinationOwnsDetails && destinationDetails?.companion !== true && destinationDetails?.overPage !== true}
             detailsOverPage={destinationDetails?.overPage}
             detailsCompanion={destinationDetails?.companion}
+            detailsHostPluginNavigation={destinationDetails?.hostsPluginNavigation}
             // A companion docks beside the page it was opened from; a side pane that no longer fits folds to the rail.
             detailsOpenedFrom={destinationDetails?.companion === true ? 'main' : detailsOpenedFrom}
             bottomOpen={bottomOpen}

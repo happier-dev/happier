@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { HappierField } from '@happier-dev/plugin-ui/presentation';
+import { DeploymentTelemetryFunnelStepsV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -8,6 +9,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -21,11 +23,46 @@ import { t } from '@/text';
 import { deploymentActionRefusalRemedy, deploymentReadIssue } from '../deploymentPresentation';
 import { deploymentSheetStyles } from '../deploymentSheet';
 import { telemetryCaptureFailureCode } from '../telemetryCaptureReads';
-import { getProductFunnelStepPath } from './productAnalyticsModel';
 import type { ProductFunnelEdit, ProductFunnelStepDraft } from './productAnalyticsModel';
 
 const PAGEVIEW = '$pageview';
 const NO_EVENT_NAMES: readonly string[] = Object.freeze([]);
+type PropertyType = 'string' | 'number' | 'boolean';
+type EditableStep = Readonly<{
+  event: string;
+  path: boolean;
+  property: Readonly<{ key: string; type: PropertyType; text: string }>;
+  initial?: ProductFunnelStepDraft;
+}>;
+
+function editableStep(step: ProductFunnelStepDraft): EditableStep {
+  const filter = step.propertyFilter;
+  const type = typeof filter?.value === 'number' ? 'number' : typeof filter?.value === 'boolean' ? 'boolean' : 'string';
+  return {
+    event: step.event,
+    path: step.event.trim() === PAGEVIEW && (!filter || filter.key === 'path'),
+    property: { key: filter?.key ?? '', type, text: filter ? String(filter.value) : '' },
+    initial: step,
+  };
+}
+
+function propertyNumber(text: string): number {
+  return text.trim() === '' ? Number.NaN : Number(text);
+}
+
+function funnelStep(step: EditableStep): ProductFunnelStepDraft {
+  if (step.initial) return step.initial;
+  const event = step.event.trim();
+  if (step.path) {
+    const path = step.property.text.trim();
+    return path ? { event, propertyFilter: { key: 'path', value: path } } : { event };
+  }
+  const key = step.property.key.trim();
+  if (!key) return { event };
+  const { type, text } = step.property;
+  const value = type === 'number' ? propertyNumber(text) : type === 'boolean' ? text === 'true' : text;
+  return { event, propertyFilter: { key, value } };
+}
 
 /**
  * Edit one named funnel (BRIEF §4): its name, then its steps (reorder, remove, add); Save stays off below two steps and
@@ -46,20 +83,14 @@ export function ProductFunnelEditor(
     testID: string;
   }>,
 ) {
-  const initialSteps = React.useMemo<readonly ProductFunnelStepDraft[]>(
-    () =>
-      props.initial.length > 0
-        ? props.initial
-        : [
-            { event: PAGEVIEW },
-            { event: '' },
-          ],
+  const initialSteps = React.useMemo(
+    () => (props.initial.length > 0 ? props.initial : [{ event: PAGEVIEW }, { event: '' }]).map(editableStep),
     [props.initial],
   );
   const { theme } = useUnistyles();
   const fieldTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
   const [name, setName] = React.useState(props.initialName);
-  const [steps, setSteps] = React.useState<readonly ProductFunnelStepDraft[]>(initialSteps);
+  const [steps, setSteps] = React.useState<readonly EditableStep[]>(initialSteps);
   const [activeStepIndex, setActiveStepIndex] = React.useState(() => {
     const empty = initialSteps.findIndex((step) => step.event.trim() === '');
     return empty >= 0 ? empty : 0;
@@ -81,11 +112,24 @@ export function ProductFunnelEditor(
     );
     return () => controller.abort();
   }, [readEventNames]);
-  const complete = steps.filter((step) => step.event.trim() !== '');
+  const parsedSteps = React.useMemo(
+    () => DeploymentTelemetryFunnelStepsV1Schema.safeParse(steps.filter((step) => step.event.trim() !== '').map(funnelStep)),
+    [steps],
+  );
+  const propertyLabel = t('deploymentTelemetry.product.cards.columns.property');
+  const propertyTypes = [
+    { id: 'string', label: t('ui.pluginUi.boardDatabaseValues.text') },
+    { id: 'number', label: t('ui.pluginUi.boardDatabaseValues.decimal') },
+    { id: 'boolean', label: t('ui.pluginUi.boardDatabaseValues.boolean') },
+  ] as const;
+  const booleanValues = [
+    { id: 'true', label: t('common.yes') },
+    { id: 'false', label: t('common.no') },
+  ] as const;
   const { onDelete, onClose, onReload, setChrome, testID } = props;
   const contentUnavailable = failure?.code === 'deployment_content_unavailable';
   const reload = failure?.code === 'deployment_conflict' || contentUnavailable ? onReload : undefined;
-  const canSave = complete.length >= 2 && !saving && !reload;
+  const canSave = parsedSteps.success && !saving && !reload;
   const submit = (operation: 'save' | 'delete', write: () => Promise<void>) => {
     setFailure(null);
     setSaving(true);
@@ -106,16 +150,11 @@ export function ProductFunnelEditor(
     });
   });
   const save = useEventCallback(() => {
+    if (!parsedSteps.success || !canSave) return;
     submit('save', () => props.onSave({
       funnelId: props.funnelId,
       name: name.trim() || props.fallbackName,
-      steps: complete.map((entry) => {
-        if (initialSteps.includes(entry)) return entry;
-        const event = entry.event.trim();
-        const path = getProductFunnelStepPath(entry)?.trim();
-        if (path !== undefined) return path ? { event, propertyFilter: { key: 'path', value: path } } : { event };
-        return { ...entry, event };
-      }),
+      steps: parsedSteps.data,
     }));
   });
   const deletable = onDelete !== null;
@@ -145,14 +184,14 @@ export function ProductFunnelEditor(
   const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
   useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
-  const update = (index: number, patch: Partial<ProductFunnelStepDraft>) =>
-    setSteps((current) =>
-      current.map((step, at) => {
-        if (at !== index) return step;
-        if (patch.event !== undefined && patch.event.trim() !== step.event.trim()) return { event: patch.event };
-        return { ...step, ...patch };
-      }),
-    );
+  const update = (index: number, patch: Partial<EditableStep>) =>
+    setSteps((current) => current.map((step, at) => {
+      if (at !== index) return step;
+      if (patch.event !== undefined) {
+        return patch.event.trim() === step.event.trim() ? { ...step, event: patch.event } : editableStep({ event: patch.event });
+      }
+      return { ...step, ...patch, initial: undefined };
+    }));
   const move = (index: number, by: -1 | 1) =>
     setSteps((current) => {
       const target = index + by;
@@ -212,16 +251,61 @@ export function ProductFunnelEditor(
               onFocus={() => setActiveStepIndex(index)}
               onChangeText={(event) => update(index, { event })}
             />
-            {step.event === PAGEVIEW ? (
+            {step.path ? (
               <FieldTextInput
-                value={getProductFunnelStepPath(step) ?? ''}
+                value={step.property.text}
                 monospace
-                accessibilityLabel={t(
-                  'deploymentTelemetry.product.funnel.stepPath',
-                )}
+                accessibilityLabel={t('deploymentTelemetry.product.funnel.stepPath')}
                 placeholder="/pricing"
-                onChangeText={(path) => update(index, { propertyFilter: { key: 'path', value: path } })}
+                onChangeText={(text) => update(index, { property: { key: 'path', type: 'string', text } })}
               />
+            ) : step.event.trim() ? (
+              <>
+                <FieldTextInput
+                  value={step.property.key}
+                  monospace
+                  testID={`${testID}.property.${index}.key`}
+                  accessibilityLabel={propertyLabel}
+                  placeholder={propertyLabel}
+                  onChangeText={(key) => update(index, { property: { ...step.property, key } })}
+                />
+                {step.property.key.trim() ? (
+                  <>
+                    <SegmentedTabBar<PropertyType>
+                      compact
+                      segmentSizing="content"
+                      testIDPrefix={`${testID}.property.${index}.type`}
+                      accessibilityLabel={propertyLabel}
+                      activeTabId={step.property.type}
+                      tabs={propertyTypes}
+                      onSelectTab={(type) => update(index, { property: {
+                        ...step.property, type, text: type === 'boolean' ? 'true' : step.property.text,
+                      } })}
+                    />
+                    {step.property.type === 'boolean' ? (
+                      <SegmentedTabBar<'true' | 'false'>
+                        compact
+                        segmentSizing="content"
+                        accessibilityLabel={t('ui.pluginUi.boardDatabaseValues.boolean')}
+                        activeTabId={step.property.text === 'true' ? 'true' : 'false'}
+                        tabs={booleanValues}
+                        onSelectTab={(text) => update(index, { property: { ...step.property, text } })}
+                      />
+                    ) : (
+                      <FieldTextInput
+                        value={step.property.text}
+                        monospace
+                        testID={`${testID}.property.${index}.value`}
+                        accessibilityLabel={step.property.type === 'number' ? t('ui.pluginUi.boardDatabaseValues.decimal') : t('ui.pluginUi.boardDatabaseValues.text')}
+                        inputMode={step.property.type === 'number' ? 'decimal' : 'text'}
+                        error={step.property.type === 'number' && !Number.isFinite(propertyNumber(step.property.text))
+                          ? t('settingsAgents.invalidNumber') : undefined}
+                        onChangeText={(text) => update(index, { property: { ...step.property, text } })}
+                      />
+                    )}
+                  </>
+                ) : null}
+              </>
             ) : null}
           </View>
           <View style={styles.tools}>
@@ -294,10 +378,10 @@ export function ProductFunnelEditor(
           title={t('deploymentTelemetry.product.funnel.addStep')}
           onPress={() => {
             setActiveStepIndex(steps.length);
-            setSteps((current) => [...current, { event: '' }]);
+            setSteps((current) => [...current, editableStep({ event: '' })]);
           }}
         />
-        {complete.length < 2 ? (
+        {!parsedSteps.success && parsedSteps.error.issues.some((issue) => issue.path.length === 0) ? (
           <Text variant="meta" style={styles.reason} testID={`${props.testID}.reason`}>
             {t('deploymentTelemetry.product.funnel.minimumSteps')}
           </Text>

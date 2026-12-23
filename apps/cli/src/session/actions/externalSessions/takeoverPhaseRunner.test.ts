@@ -97,7 +97,8 @@ function admittingRecord(
 }
 
 describe('persisted takeover source continuity', () => {
-  it('resolves the canonical spawn working directory before persisted historical import', async () => {
+  it.each(['operating_system_process_state', 'happier_managed_process_state'] as const)(
+    'prepares persisted historical import with %s and retains only OS replay evidence', async kind => {
     const record = admittingRecord('source-cursor-b');
     const linked: LoadedLinkedExternalSession = {
       rawSession: {
@@ -122,11 +123,12 @@ describe('persisted takeover source continuity', () => {
       linkGeneration: record.request.source.linkGeneration,
       source: { kind: 'jsonl' },
     };
+    const stopped = createStoppedTakeoverQuiescenceFixture(record);
     const preparedSource = {
       linked,
       occurrenceId: createPluginRuntimeOccurrenceId('example.plugin'),
       quiescenceIdentity: 'quiescence-1',
-      quiescence: createStoppedTakeoverQuiescenceFixture(record),
+      quiescence: { ...stopped, evidence: { ...stopped.evidence, kind } },
     };
     const followLeaseManager = {
       suspendSession: vi.fn(async () => true),
@@ -161,6 +163,9 @@ describe('persisted takeover source continuity', () => {
     const result = await prepare(record);
 
     expect(result.workingDirectory).toBe('/canonical/takeover/workspace');
+    expect(result.destructiveQuiescence).toEqual(kind === 'operating_system_process_state'
+      ? preparedSource.quiescence
+      : undefined);
     expect(loadCurrent).toHaveBeenCalledTimes(2);
     expect(resolveSpawn).toHaveBeenCalledWith({
       linked,

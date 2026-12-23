@@ -91,7 +91,7 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFir
   }
   const grant = hostedDelegation ? hostedGrant : localGrant;
   if (!grant) return unavailable;
-  if (!run || !automation || run.automationId === null || run.id !== runId || run.attempt !== 1
+  if (!run || !automation || run.automationId === null || run.id !== runId
     || run.automationId !== grant.automationId || automation.id !== grant.automationId
     || run.recipeKind !== 'workflow-v2' || run.executionInputEnvelope === null || run.workflowAcceptedSnapshotEnvelope !== undefined) return unavailable;
 
@@ -139,7 +139,7 @@ async function runInstalledTeamArmedFirstStart(input: PrivateFirstStartTransport
   const { installation } = teamController;
   const occurrence = frozenInputs.triggerOccurrence;
   if (installation.homeId !== homeId || installation.accountId !== accountId || installation.machineId !== machineId
-    || installation.installationId !== installationId || run.id !== runId || run.attempt !== 1
+    || installation.installationId !== installationId || run.id !== runId
     || automation.id !== grant.automationId || automation.scopeSessionId != null
     || run.automationId !== grant.automationId || grant.accountId === accountId || grant.homeId !== homeId
     || run.recipeKind !== 'workflow-v2' || run.executionInputEnvelope !== frozenInputs.definitionEnvelope
@@ -192,19 +192,19 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
   const runId = input.managedEnrollment?.requestId;
   let inFlight: Promise<void> | undefined;
   let received = false;
-  let hostedDispatchPending = false;
+  let dispatchPending = false;
   let transportUnknown = false;
   let settled = false;
   let paused = false;
   const start = () => {
     if (!received || inFlight || settled || paused || signal.aborted) return;
-    hostedDispatchPending = false;
+    dispatchPending = false;
     inFlight = Promise.resolve().then(async () => {
       if (!await input.canStart() || paused || signal.aborted) return;
       const result = await runInstalledRestrictedWorkflowFirstStart({ ...input, signal });
       transportUnknown = false;
       if (result === null) return;
-      settled = true;
+      settled = result.state !== 'waiting_for_review';
       input.reportResult(result);
     }).catch(error => {
       if (!signal.aborted) {
@@ -213,7 +213,7 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
       }
     }).finally(() => {
       inFlight = undefined;
-      if (hostedDispatchPending) start();
+      if (dispatchPending) start();
       for (const listener of listeners) listener('observation');
     });
     for (const listener of listeners) listener();
@@ -237,15 +237,15 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
     catchUp: async () => {
       if (input.hostedDelegation) {
         received = true;
-        hostedDispatchPending = true;
+        dispatchPending = true;
       }
       start();
     },
     handleServerUpdate: ({ body }) => {
       if (!runId || body.t !== 'automation-run-updated' || body.state !== 'queued'
-        || body.targetMachineId !== input.machineId || body.runId !== runId || body.attempt !== 0) return;
+        || body.targetMachineId !== input.machineId || body.runId !== runId) return;
       received = true;
-      if (input.hostedDelegation) hostedDispatchPending = true;
+      if (!inFlight || (body.attempt ?? 0) > 0) dispatchPending = true;
       start();
     },
     pause: () => { paused = true; },

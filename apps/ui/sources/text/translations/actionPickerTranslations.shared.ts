@@ -1,3 +1,5 @@
+import { fillTranslation } from './fillTranslation';
+
 /**
  * The shared Action picker (lab mcp-connect-1212 r5 `x-cats`, `x-bulk`), in every host that chooses Actions. "Reads" and
  * "Changes" say what running an Action does; "Risky" is the Action's own danger mark.
@@ -19,6 +21,7 @@ export type ActionPickerCopy = Readonly<{
     selectedCount: string;
     riskyCount: string;
     laterStayOff: string;
+    laterFollowAccount: string;
     noMatches: string;
     noneSelected: string;
     wholeGroups: string;
@@ -26,6 +29,22 @@ export type ActionPickerCopy = Readonly<{
     unlisted: string;
     accountOff: string;
     accountAsks: string;
+    askCount: string;
+    showOnly: string;
+    showAll: string;
+    onlyInHappier: string;
+    fromPlugins: string;
+    doInHappier: string;
+    details: string;
+    effect: string;
+    fromPlugin: string;
+    actionId: string;
+    personOnlyDetail: string;
+    accountAnswers: string;
+    someUsesInHappier: string;
+    someUsesInHappierDetail: string;
+    selectedInCategories: string;
+    showRisky: string;
     /** The smaller headings inside a category that has more than one (`ACTION_SETTINGS_CATEGORY_SUBGROUPS`). */
     subgroups: Readonly<{
         session: Readonly<{ conversation: string; lifecycle: string; organization: string; access: string; execution: string }>;
@@ -57,6 +76,9 @@ export function createActionPickerTranslations(copy: ActionPickerCopy) {
     return {
         actionPicker: {
             ...copy,
+            selectedInCategories: fillTranslation<{ count: number; categories: number }>(copy.selectedInCategories),
+            details: fillTranslation<{ name: string }>(copy.details),
+            askCount: fillTranslation<{ count: number }>(copy.askCount),
             countOf: ({ count, total }: { count: number; total: number }) =>
                 copy.countOf.replace('{count}', () => String(count)).replace('{total}', () => String(total)),
             selectShown: counted(copy.selectShown),

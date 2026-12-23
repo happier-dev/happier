@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import type { DeploymentEnvironmentInsightsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentHeadersV1';
 import { DeploymentEventsPublicKeyV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { HostedAnalyticsFunnelReadInputV1Schema, HostedAnalyticsOverviewInputV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { resolveAnalyticsRetentionDays } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
@@ -32,6 +34,7 @@ import {
     hostedAnalyticsQuiescencePrefix,
 } from './hostedAnalyticsPartitionReads';
 import { admitHostedAnalyticsReadInTx } from './hostedAnalyticsReadAdmission';
+import { hostedAnalyticsInclusionOwnerKey, readHostedAnalyticsInclusionsInTx } from './hostedAnalyticsAdmission';
 
 const unavailable = refuse(503, 'hosted_analytics_not_configured');
 const storeUnavailable = refuse(503, 'analytics_store_unavailable');
@@ -116,7 +119,7 @@ export type HostedAnalyticsEnvironmentScope = Readonly<{ projectSourceId: string
 
 /** Account retirement and Environment removal both consume admitted write custody before clearing a partition. */
 function createHostedAnalyticsPartitionEraser(env: NodeJS.ProcessEnv) {
-    const url = env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
+    const { url, visitorSaltSecret } = readHostedAnalyticsIngestConfiguration(env);
     const store = url ? createClickHouseAnalyticsStore({ url }) : undefined;
     return async (partition: string, markerKey?: string): Promise<boolean> => {
         const inflightPrefix = hostedAnalyticsInFlightPrefix(partition);
@@ -126,7 +129,7 @@ function createHostedAnalyticsPartitionEraser(env: NodeJS.ProcessEnv) {
         if (store) {
             if (!await store.hasQuiescentInserts(submitted)) return false;
             await store.clear(partition);
-        } else if (submitted.length || requiresHappierCloudTerms(env)) {
+        } else if (submitted.length || visitorSaltSecret || requiresHappierCloudTerms(env)) {
             return false;
         }
         await inTx(async tx => {
@@ -145,26 +148,18 @@ function createHostedAnalyticsPartitionEraser(env: NodeJS.ProcessEnv) {
     };
 }
 
-export async function eraseHostedAnalyticsForEnvironments(
-    environments: readonly HostedAnalyticsEnvironmentScope[], env: NodeJS.ProcessEnv,
-): Promise<boolean> {
-    const erasePartition = createHostedAnalyticsPartitionEraser(env);
-    for (const { projectSourceId, id } of environments) {
-        if (!await erasePartition(hostedAnalyticsPartition(projectSourceId, id))) return false;
-    }
-    return true;
-}
-
 /** Record the exact partition with the Environment tombstone; ClickHouse is touched after commit. */
 export async function recordHostedAnalyticsEnvironmentErasureInTx(
     tx: Tx, environment: HostedAnalyticsEnvironmentScope, env: NodeJS.ProcessEnv,
 ): Promise<void> {
-    const url = env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
-    if (!url && !requiresHappierCloudTerms(env)) return;
-    await tx.simpleCache.create({ data: {
-        key: `${environmentErasurePrefix}${environment.id}`,
-        value: hostedAnalyticsPartition(environment.projectSourceId, environment.id),
-    } });
+    const { url, visitorSaltSecret } = readHostedAnalyticsIngestConfiguration(env);
+    if (!url && !visitorSaltSecret && !requiresHappierCloudTerms(env)) return;
+    const key = `${environmentErasurePrefix}${environment.id}`;
+    await tx.simpleCache.upsert({
+        where: { key },
+        create: { key, value: hostedAnalyticsPartition(environment.projectSourceId, environment.id) },
+        update: {},
+    });
 }
 
 /** A committed tombstone closes admission; retries and the existing retention sweep finish the external delete. */
@@ -674,7 +669,37 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
         }
     }
 
-    return { preflightHostedAnalytics, ingestHostedAnalyticsEvents, queryHostedAnalytics };
+    async function admitInsightsPageInTx(tx: Tx, items: readonly DeploymentEnvironmentHeaderV1[]) {
+        const partitions = new Map<string, string>();
+        if (!store) return partitions;
+        const hostedItems = items.filter((item) => item.telemetryPlacement === 'hosted' && item.deletedAtMs === undefined);
+        if (hostedItems.length === 0) return partitions;
+        const inclusions = await readHostedAnalyticsInclusionsInTx(tx, hostedItems.map((item) => item.owner), env);
+        for (const item of hostedItems) {
+            if (inclusions.get(hostedAnalyticsInclusionOwnerKey(item.owner))?.ok) {
+                partitions.set(item.id, hostedAnalyticsPartition(item.projectSourceId, item.id));
+            }
+        }
+        return partitions;
+    }
+
+    async function readInsightsPage(partitions: ReadonlyMap<string, string>) {
+        const product = new Map<string, Extract<DeploymentEnvironmentInsightsV1['product'], { status: 'available' }>>();
+        if (!store || partitions.size === 0) return product;
+        try {
+            const rows = await store.queryLivePartitionCounts([...partitions.values()], Date.now() + 1);
+            const byPartition = new Map(rows.map(row => [row.partition, row]));
+            for (const [id, partition] of partitions) {
+                const count = byPartition.get(partition);
+                product.set(id, { status: 'available', events: count?.events ?? 0, pageviews: count?.pageviews ?? 0 });
+            }
+        } catch {
+            log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_insights_unavailable' });
+        }
+        return product;
+    }
+
+    return { preflightHostedAnalytics, ingestHostedAnalyticsEvents, queryHostedAnalytics, admitInsightsPageInTx, readInsightsPage };
 }
 
 class HostedAnalyticsQueryRefusal extends Error {

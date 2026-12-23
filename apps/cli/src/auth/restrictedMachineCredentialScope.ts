@@ -1,5 +1,5 @@
 import { readAuthTokenProvenance, RestrictedMachineCredentialScopeV1Schema, type RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import { decodeJwtPayload, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -29,16 +29,19 @@ export function matchesInstalledRestrictedSpawnScope(
   const restrictedDestination = scope === undefined ? binding.restrictedTarget === true
     : scope !== null && scope.homeId === binding.serverIdentityId
       && scope.machineId === binding.machineId && scope.installationId === binding.installationId;
-  return Boolean(restrictedDestination && binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+  return Boolean(restrictedDestination && (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || binding.actionId === REVIEW_START_ACTION_ID_V1)
     && 'authentication' in binding && binding.authentication.kind === 'account'
     && binding.accountId !== binding.custodianAccountId
     && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
-    // An encrypted Account's start travels sealed to this installation; a plain Account sends nothing private.
+    // E2EE starts carry installation input; plain Accounts need no private content.
     && (binding.accountEncryptionMode === 'plain' ? !authorization.requesterAccountContext
-      : binding.restrictedSessionSpawnCodec === true && binding.restrictedSpawnBeforeActionSelection !== undefined
+      : (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+          ? binding.restrictedSessionSpawnCodec === true && binding.restrictedSpawnBeforeActionSelection !== undefined
+          : binding.restrictedReviewStartCodec === true)
         && authorization.requesterAccountContext)
     && !authorization.managedFiniteWake
-    && !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin
+    && (binding.actionId === REVIEW_START_ACTION_ID_V1 || (!binding.sessionActionOrigin && !binding.sessionActionSource))
+    && !binding.workflowActionOrigin
     && !binding.managedAdmission && !binding.managedContinuation && !binding.managedAccountExecutor
     && !binding.sessionPresetAcquisition && !binding.nativeCredentialSpawnChild
     && !binding.handoffAdmission && !binding.handoffContinuation && !binding.handoffPreflight);

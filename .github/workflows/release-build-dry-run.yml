@@ -9,22 +9,8 @@ concurrency:
   group: release-build-dry-run
   cancel-in-progress: false
 jobs:
-  source:
-    if: ${{ github.repository == 'happier-dev/happier' && (github.event_name == 'schedule' || github.ref == 'refs/heads/v0.3') }}
-    timeout-minutes: 10
-    runs-on: ubuntu-24.04
-    outputs:
-      sha: ${{ steps.source.outputs.sha }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: v0.3
-          persist-credentials: false
-      - id: source
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
   docker:
-    needs:
-      - source
+    if: ${{ github.repository == 'happier-dev/happier' && (github.event_name == 'schedule' || github.ref == 'refs/heads/v0.3') }}
     # GitHub admits a reusable call only when the caller grants every permission its jobs declare; the
     # build_only path skips the publish job and registry logins, so nothing is pushed with this grant.
     permissions:
@@ -33,7 +19,8 @@ jobs:
     uses: ./.github/workflows/publish-docker.yml
     with:
       channel: dev
-      source_ref: ${{ needs.source.outputs.sha }}
+      # A dispatch already carries the exact SHA. A scheduled run checks out v0.3 on the build runner.
+      source_ref: ${{ github.event_name == 'schedule' && 'refs/heads/v0.3' || github.sha }}
       build_only: true
       # Relay and dev-box consume exact published server and CLI binaries.
       build_relay: false

@@ -47,7 +47,7 @@ function startFromUi(executor: ReturnType<typeof createActionExecutor>, request:
 describe('starter creation public Action', () => {
   it('refuses a native checkout from ordinary starter attachment without handing off its guest path', async () => {
     const source = { id: 'source', revision: 1, name: 'bakery', repository: starterSelector,
-      defaultRef: 'main', audience: [], createdByAccountId: 'alice' };
+      defaultRef: 'main', audience: [], createdByAccountId: 'alice', owner: { kind: 'account', accountId: 'alice' } };
     const executor = createActionExecutor({
       projectSourcesRead: async () => ({ ok: true, canManage: true, source }),
       projectsOpen: async () => ({ kind: 'opened', directory: '/projects/bakery', setup: 'notRequired',
@@ -110,7 +110,7 @@ describe('starter creation public Action', () => {
       },
       projectSourcesCreate: async value => ({ ok: true, canManage: true, source: { name: value.name,
         repository: value.repository, defaultRef: value.defaultRef, audience: value.audience, id: 'source', revision: 1,
-        createdByAccountId: 'alice' } }),
+        createdByAccountId: 'alice', owner: { kind: 'account', accountId: 'alice' } } }),
       projectsOpen: async () => ({ kind: 'opened', workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace',
         rootPath: '/projects/bakery' }, directory: '/projects/bakery', setup: 'notRequired', facts: { projectKey: 'project' } }),
     });
@@ -262,7 +262,7 @@ it.each([{ surface: 'ui', sourceFailure: false, publishFailure: false }, { surfa
     },
     projectSourcesCreate: async value => { calls.push({ actionId: 'projects.sources.create', input: value });
       return sourceFailure ? { ok: false, error: 'source_conflict' } : ({ ok: true, canManage: true, source: { name: value.name, repository: value.repository, defaultRef: value.defaultRef, id: 'source', revision: 1,
-      audience: [], createdByAccountId: 'alice' } }); },
+      audience: [], createdByAccountId: 'alice', owner: { kind: 'account', accountId: 'alice' } } }); },
     projectsOpen: async value => { calls.push({ actionId: 'projects.open', input: value }); return ({ kind: 'opened', workspace: { serverId: 'home', machineId: 'machine',
       workspaceId: 'workspace', rootPath: '/projects/bakery' }, directory: '/projects/bakery', setup: 'notRequired', facts: { projectKey: 'project' } }); },
   });
@@ -304,7 +304,7 @@ it.each([{ surface: 'ui', sourceFailure: false, publishFailure: false }, { surfa
       projectSourcesCreate: async value => {
         retryCalls.push({ actionId: 'projects.sources.create', input: value });
         return { ok: true, canManage: true, source: { name: value.name, repository: value.repository, defaultRef: value.defaultRef, id: 'source', revision: 1,
-          audience: [], createdByAccountId: 'alice' } };
+          audience: [], createdByAccountId: 'alice', owner: { kind: 'account', accountId: 'alice' } } };
       },
       projectsOpen: async value => {
         retryCalls.push({ actionId: 'projects.open', input: value });
@@ -405,7 +405,7 @@ it.each(['source', 'project'] as const)('resumes the exact created repository an
     webUrl: 'https://github.com/alice/bakery', cloneUrl: 'https://github.com/alice/bakery.git' };
   const source = { id: 'source-created-before-retry', revision: 1, name: 'bakery', repository: { provider: hostedRepository.provider,
     repository: { nameWithOwner: hostedRepository.nameWithOwner, webUrl: hostedRepository.webUrl, cloneUrl: hostedRepository.cloneUrl }, protocol: 'https' },
-    defaultRef: 'main', audience: [], createdByAccountId: 'alice' };
+    defaultRef: 'main', audience: [], createdByAccountId: 'alice', owner: { kind: 'account', accountId: 'alice' } };
   let shouldFail = true;
   const scmCalls: string[] = [];
   const sourceWrites: unknown[] = [];

@@ -8,6 +8,9 @@ import { buildSessionListRenderableFromSession } from '@/sync/domains/session/li
 import { clearPendingNavigationState, markSessionPendingAnswer, markSessionAttentionSettled, registerPendingNavigationRuntime } from '@/activity/source/pendingNavigationRuntime';
 import { PendingAttentionPill, PendingNavigationPill } from './PendingNavigationPill';
 import { t } from '@/text';
+import { ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { InboxSummaryProvider, useSharedInboxSummary, type InboxSummary } from '@/hooks/inbox/useInboxSummary';
@@ -89,6 +92,26 @@ describe('PendingNavigationPill', () => {
         expect(screen.findByTestId('pending-navigation-header-count')?.props.children).toBe('1 needs you');
         await screen.pressByTestIdAsync('pending-navigation-header');
         expect(navigate).toHaveBeenCalledWith({ excluding: address });
+    });
+
+    it.each([
+        { asked: 'in the Session on screen', sessionId: 'same', count: '1 needs you', next: null },
+        { asked: 'in another Session', sessionId: 'elsewhere', count: '2 need you', next: '2 need you' },
+    ])('goes past an approval asked $asked by its id', async ({ sessionId, count, next }) => {
+        const body = ApprovalRequestV1Schema.parse({ v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent', sessionId }, requestedSurface: 'agent', actionId: 'session.list', actionArgs: {}, summary: 'Delete session' });
+        const header = { ...buildApprovalRequestArtifactHeaderV1(body), serverId: 'home-a' };
+        const approval = { id: 'request-1', header, title: header.title, body: JSON.stringify(body),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: true } as DecryptedArtifact;
+        storage.getState().applyArtifacts([approval], {});
+        const screen = await renderScreen(<InboxSummaryProvider><PendingNavigationPill address={address} presentation="header" />
+            <PendingNavigationPill address={address} presentation="composer" /></InboxSummaryProvider>);
+        expect(screen.findByTestId('pending-navigation-header-count')?.props.children).toBe(count);
+        await act(async () => { markSessionPendingAnswer(address, 'question'); });
+        const label = screen.findByTestId('pending-navigation-composer')?.props.accessibilityLabel as string;
+        if (next) expect(label).toContain(next);
+        else expect(label).not.toContain('need you');
+        expect(label).not.toContain('Delete session');
     });
 
     it('yields to the session title in a tight header: the count alone, still the same Next', async () => {

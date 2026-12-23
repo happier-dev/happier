@@ -47,7 +47,7 @@ export function readBrowserHistoryIndex(history: Pick<History, 'state'>): number
 export function trackBrowserHistoryNavigation(
     history: Pick<History, 'state' | 'pushState' | 'replaceState'>,
     changed: () => void,
-    projectReplaceUrl?: (url: string | URL) => string | URL,
+    projectReplace?: (state: unknown, url?: string | URL) => Readonly<{ state: unknown; url?: string | URL }>,
 ): () => void {
     const originalPushState = history.pushState.bind(history);
     const originalReplaceState = history.replaceState.bind(history);
@@ -60,8 +60,8 @@ export function trackBrowserHistoryNavigation(
         changed();
     };
     history.replaceState = (state: unknown, unused: string, url?: string | URL | null) => {
-        originalReplaceState(attachHistoryPosition(state, readHistoryPosition(history) ?? DEFAULT_POSITION), unused,
-            url == null ? undefined : projectReplaceUrl?.(url) ?? url);
+        const projected = projectReplace?.(state, url ?? undefined) ?? { state, url: url ?? undefined };
+        originalReplaceState(attachHistoryPosition(projected.state, readHistoryPosition(history) ?? DEFAULT_POSITION), unused, projected.url);
         changed();
     };
     return () => {

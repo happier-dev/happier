@@ -8,17 +8,21 @@ import type { TranscriptRewindOutcome } from '@/components/sessions/transcript/t
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { resolveRewindScopePlan } from '@/sync/domains/sessionRollback/rewindScopeChoices';
 
-type SpecimenState =
-  | 'choose'
-  | 'files'
-  | 'checkpoint'
-  | 'inflight'
-  | 'refused'
-  | 'partial'
-  | 'unrecorded'
-  | 'unrecorded-files-restored'
-  | 'unrecorded-files-failed'
-  | 'unreachable';
+const SPECIMEN_STATES = [
+  'choose',
+  'files',
+  'checkpoint',
+  'inflight',
+  'refused',
+  'partial',
+  'conflict',
+  'checkpoint-refused',
+  'unrecorded',
+  'unrecorded-files-restored',
+  'unrecorded-files-failed',
+  'unreachable',
+] as const;
+type SpecimenState = (typeof SPECIMEN_STATES)[number];
 
 // What each Agent family publishes today: OpenCode and Qwen offer both scopes, the Claude SDK files only.
 const MODES: Readonly<
@@ -30,6 +34,8 @@ const MODES: Readonly<
 
 // What the daemon reports when the rewind ran but its range was not recorded: a code, never a message.
 const NOT_RECORDED = { code: 'session_rollback_range_not_recorded' } as const;
+// What OpenCode reports when it kept no file snapshot for the turn: a typed code, never prose.
+const OPENCODE_NO_SNAPSHOT = { scope: 'workspace', code: 'opencode_rollback_snapshot_unavailable' } as const;
 
 /** What pressing the primary returns in each state; `inflight` never settles. */
 function outcomeFor(state: SpecimenState): Promise<TranscriptRewindOutcome> {
@@ -37,15 +43,13 @@ function outcomeFor(state: SpecimenState): Promise<TranscriptRewindOutcome> {
     case 'inflight':
       return new Promise(() => undefined);
     case 'refused':
-      return Promise.resolve({
-        kind: 'refused',
-        message: 'The exact provider rewind point is unavailable.',
-      });
+      return Promise.resolve({ kind: 'refused', code: 'native_conversation_rollback_mode_unsupported' });
     case 'partial':
-      return Promise.resolve({
-        kind: 'partial',
-        message: 'OpenCode kept no file snapshot for that turn.',
-      });
+      return Promise.resolve({ kind: 'partial', workspaceFailure: OPENCODE_NO_SNAPSHOT });
+    case 'conflict':
+      return Promise.resolve({ kind: 'partial', checkpointStatus: 'conflict' });
+    case 'checkpoint-refused':
+      return Promise.resolve({ kind: 'refused', checkpointStatus: 'aborted' });
     case 'unrecorded':
     case 'unrecorded-files-restored':
       return Promise.resolve({
@@ -57,7 +61,7 @@ function outcomeFor(state: SpecimenState): Promise<TranscriptRewindOutcome> {
       return Promise.resolve({
         kind: 'partial',
         rangePublicationFailure: NOT_RECORDED,
-        message: 'OpenCode kept no file snapshot for that turn.',
+        workspaceFailure: OPENCODE_NO_SNAPSHOT,
       });
     case 'unreachable':
       return Promise.resolve({
@@ -74,27 +78,17 @@ function outcomeFor(state: SpecimenState): Promise<TranscriptRewindOutcome> {
 }
 
 /**
- * The transcript rewind sheet with fixture scopes (`?state=choose|files|checkpoint|inflight|refused|partial|unrecorded|
- * unrecorded-files-restored|unrecorded-files-failed|unreachable`):
+ * The transcript rewind sheet with fixture scopes (`?state=` one of `SPECIMEN_STATES`; `conflict` and
+ * `checkpoint-refused` settle through the Git checkpoint):
  * the real sheet and chrome; the primary settles the way the state names, without a Session.
  */
 export default function RewindSheetSpecimen() {
   const { state } = useLocalSearchParams<{ state?: string }>();
   const shown: SpecimenState =
-    state === 'files' ||
-    state === 'checkpoint' ||
-    state === 'inflight' ||
-    state === 'refused' ||
-    state === 'partial' ||
-    state === 'unrecorded' ||
-    state === 'unrecorded-files-restored' ||
-    state === 'unrecorded-files-failed' ||
-    state === 'unreachable'
-      ? state
-      : 'choose';
+    SPECIMEN_STATES.find((candidate) => candidate === state) ?? 'choose';
   const open = React.useCallback(() => {
     const plan = resolveRewindScopePlan(
-      shown === 'checkpoint'
+      shown === 'checkpoint' || shown === 'conflict' || shown === 'checkpoint-refused'
         ? {
             rollbackModes: ['conversation_only'],
             checkpoint: { conversationRollbackSupported: true },

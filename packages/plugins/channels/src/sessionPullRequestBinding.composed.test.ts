@@ -36,10 +36,16 @@ describe('registered Session PR URL attach', () => {
     const materializedAccounts: unknown[] = [];
     const credential = { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId: '99' };
     const requests: Array<Readonly<{ method?: string; url: string }>> = [];
+    let waitForRepositoryRead: (() => Promise<void>) | undefined;
     const http = createPluginHttpFixture({ request: async (request) => {
       requests.push(request);
       if (request.method !== undefined && request.method !== 'GET') throw new Error('Linking an existing PR must not write to GitHub');
       const path = new URL(request.url).pathname;
+      if (path === '/repos/acme/widgets' && waitForRepositoryRead) {
+        const wait = waitForRepositoryRead;
+        waitForRepositoryRead = undefined;
+        await wait();
+      }
       const body = path === '/repos/acme/widgets' ? { id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } }
         : path === '/user' ? viewer
         : path === '/repos/acme/widgets/issues/comments' ? []
@@ -233,14 +239,27 @@ describe('registered Session PR URL attach', () => {
       expect(await read()).toMatchObject({ kind: 'relations', links: [{ linkedAtMs }] });
       const retained = await state.get(result.bindingId);
       if (!retained) throw new Error('Missing attached binding');
-      const configured = await core.invokeAction('session-pull-request-watch-v1', {
-        kind: 'configure', sessionId: 'session-1', bindingId: result.bindingId, expectedRevision: retained.revision,
-        policy: { mode: 'notify', archiveAfterMerge: false },
-      }, { surface: 'ui' });
-      expect(configured).toMatchObject({ kind: 'updated', bindingId: result.bindingId });
-      expect(await core.invokeAction('session-pull-request-binding-v1', input, {
-        surface: 'mcp', services,
-      })).toEqual(result);
+      const setupStarted = Promise.withResolvers<void>();
+      const resumeSetup = Promise.withResolvers<void>();
+      waitForRepositoryRead = async () => {
+        setupStarted.resolve();
+        await resumeSetup.promise;
+      };
+      const reattach = core.invokeAction('session-pull-request-binding-v1', input, { surface: 'mcp', services });
+      try {
+        await Promise.race([
+          setupStarted.promise,
+          reattach.then(() => { throw new Error('Reattach completed without the provider setup read'); }),
+        ]);
+        const configured = await core.invokeAction('session-pull-request-watch-v1', {
+          kind: 'configure', sessionId: 'session-1', bindingId: result.bindingId, expectedRevision: retained.revision,
+          policy: { mode: 'notify', archiveAfterMerge: false },
+        }, { surface: 'ui' });
+        expect(configured).toMatchObject({ kind: 'updated', bindingId: result.bindingId });
+      } finally {
+        resumeSetup.resolve();
+      }
+      await expect(reattach).resolves.toEqual(result);
       expect(completions).toHaveLength(3);
       expect((await state.get(result.bindingId))?.value.payload).toMatchObject({ enabled: true,
         target: { pullRequestWatch: { policy: { mode: 'notify' } } } });
@@ -624,6 +643,151 @@ describe('registered Session PR URL attach', () => {
         kind: 'list', sessionId: 'session-1',
       }, { surface: 'mcp', services })).toEqual({ kind: 'links', sessionId: 'session-1', pullRequestLinks: [] });
     } finally { await core.dispose(); await provider.dispose(); }
+  });
+
+  const githubAccount = (accountId: string) => ({ service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId });
+  const triggerTarget = { automationId: '4981b786-5777-4d86-a618-423f85da2108', triggerId: 'trigger-1', triggerRevision: 0,
+    triggerKind: 'prComment', origin: 'automatic' } as const;
+
+  /**
+   * One invoking Account: the host hands each requester its own Account storage and its own
+   * Connected Accounts owner, so this fixture is built once per requester.
+   */
+  async function createRequesterPrAttach(requester: Readonly<{ ownAccountId: string; selectedDefaultAccountId: string }>) {
+    const selectedDefaults: unknown[] = [];
+    const materializedAccounts: unknown[] = [];
+    const http = createPluginHttpFixture({ request: async (request) => {
+      const path = new URL(request.url).pathname;
+      const body = path === '/repos/acme/widgets' ? { id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } }
+        : path === '/user' ? { id: 99, login: 'native-user' }
+        : path === '/repos/acme/widgets/issues/comments' ? []
+        : /^\/repos\/acme\/widgets\/issues\/[0-9]+$/.test(path) ? { id: 288 + Number(path.split('/').at(-1)), number: Number(path.split('/').at(-1)), title: 'Existing PR', pull_request: {} }
+        : path === '/search/users' ? { items: [{ id: 99, login: 'native-user', type: 'User' }] }
+        : undefined;
+      if (body === undefined) throw new Error(`Unexpected GitHub read ${path}`);
+      return { status: 200, headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify(body)) };
+    } });
+    const provider = await createPluginTestkit({ manifest: GITHUB_PLUGIN.manifest, module: GITHUB_PLUGIN,
+      resolveCurrentPluginMaterializationRef: () => ({ pluginId: GITHUB_PLUGIN.manifest.id,
+        machineId: 'machine-1', materializationId: 'github-native-provider' }),
+      services: { http: { ...http, async openWebSocket() { throw new Error('PR attach must not open a socket'); } }, connectedAccounts: {
+        // The requester's purpose default; the host never lists another Account's credentials.
+        getBinding: async (purpose: string) => {
+          selectedDefaults.push(purpose);
+          const account = githubAccount(requester.selectedDefaultAccountId);
+          return { purpose, account, service: account.service, target: { kind: 'account' as const, displayName: 'GitHub fixture' } };
+        },
+        materialize: async (...args: Parameters<PluginServices['connectedAccounts']['materialize']>) => {
+          const expected = args[2]?.expectedAccount;
+          if (expected !== undefined && expected.accountId !== requester.ownAccountId) {
+            throw new PluginError({ code: 'plugin_connected_account_binding_out_of_scope' });
+          }
+          materializedAccounts.push(expected);
+          return { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture-token' } };
+        },
+      // The Connected Account owner is the external secret boundary; it serves only the requester's own Accounts.
+      } as unknown as PluginServices['connectedAccounts'] },
+    });
+    const state = new MemoryCollection<Record<string, JsonValue>>();
+    const deliveries = new MemoryCollection<Record<string, JsonValue>>();
+    await state.put({ id: CHANNEL_STATE_FIXED_ROW_ID.connectionIdentityKey,
+      [CHANNEL_STATE_FIELD.recordKind]: CHANNEL_STATE_RECORD_KIND.connectionIdentityKey, v: 1,
+      payload: { connectionIdentityKey: 'A'.repeat(43) } }, { expectedRevision: 'absent' });
+    const execute = vi.fn(async (actionId: string, input: JsonValue) => {
+      const sessionId = input !== null && typeof input === 'object' && 'sessionId' in input ? input.sessionId : undefined;
+      // The host Automation owner verifies the trigger target before the binding write.
+      if (actionId === 'automation.conversation.target.verify') return { kind: 'verified' };
+      if (actionId === 'session.transcript.get') {
+        return { ok: true, projection: 'externalShareableV1', sessionId, items: [], scannedThroughSeq: 0, hasMore: false };
+      }
+      if (actionId === 'session.targets.resolve') return { coverage: 'complete', addresses: [{ serverId: 'srv_plugin_testkit', sessionId: 'session-1' }], error: null };
+      if (actionId === 'plugins.settings.list') return { ok: true, kind: 'plugins.settings.list', data: {
+        scope: { kind: 'account' }, target: { kind: 'account' }, revision: '1', fields: [],
+      } };
+      if (actionId === 'session.status.get') {
+        return { session: { id: sessionId }, acceptedWorkspace: {
+          checkout: { serverId: 'srv_plugin_testkit', workspaceId: 'workspace-1', machineId: 'machine-1', rootPath: '/accepted/repo' },
+          repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' },
+        } };
+      }
+      throw new Error(`Unexpected host Action ${actionId}`);
+    });
+    const core = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: CHANNELS_PLUGIN,
+      targetedContributionContributors: [provider],
+      resolveCurrentPluginMaterializationRef: () => ({ pluginId: PLUGIN_MANIFEST.id,
+        machineId: 'machine-1', materializationId: 'channels-native-core' }),
+      services: {
+        logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} },
+        storage: { account: { collection(definition: { id: string }) {
+          if (definition.id === CHANNEL_DELIVERIES_COLLECTION.id) return deliveries;
+          if (definition.id !== CHANNEL_STATE_COLLECTION.id) throw new Error('Unexpected Collection');
+          return state;
+        } } } as unknown as PluginServices['storage'],
+        settings: { forScope: () => ({
+          snapshot: async () => ({ scope: { kind: 'account' as const }, revision: '1', values: {} }),
+          get: async <T extends JsonValue>() => 3 as T,
+          describe: () => [],
+          watch: () => ({ dispose() {} }),
+          set: async () => { throw new Error('Attach must not mutate Settings'); },
+          reset: async () => { throw new Error('Attach must not mutate Settings'); },
+        }) },
+        actions: { execute } as unknown as PluginServices['actions'],
+      },
+    });
+    const services = { targetedContributions: channelsOperationOnlyTargetedContributionsFixture(core, CHANNELS_PROVIDER_POINT_REF, [GITHUB_PLUGIN.manifest]) };
+    const attach = (input: Record<string, JsonValue>) => core.invokeAction('session-pull-request-binding-v1', {
+      kind: 'attach', sessionId: 'session-1', pullRequest: { repository: 'acme/widgets', number: 31 }, ...input,
+    }, { surface: 'mcp', services }).then(result => ({ result }), (error: unknown) => ({ error }));
+    return { selectedDefaults, materializedAccounts, state, attach,
+      dispose: async () => { await core.dispose(); await provider.dispose(); } };
+  }
+
+  it('attaches a Session-scoped PR trigger through the credential of the Session’s existing PR link', async () => {
+    const requester = await createRequesterPrAttach({ ownAccountId: '99', selectedDefaultAccountId: '55' });
+    try {
+      const linked = await requester.attach({ credentialRef: githubAccount('99') });
+      expect(linked).not.toHaveProperty('error');
+      const link = SessionPullRequestBindingResultV1Schema.parse('result' in linked ? linked.result : null);
+      if (link.kind !== 'attached') throw new Error('Expected the Session PR link');
+      const linkConnectionId = requester.state.rows.get(link.bindingId)?.value[CHANNEL_STATE_FIELD.connectionId];
+      requester.selectedDefaults.length = 0;
+      requester.materializedAccounts.length = 0;
+      // Workflow trigger admission names the Session and PR, never a credential.
+      const outcome = await requester.attach({ target: triggerTarget });
+      expect(requester.selectedDefaults).toEqual([]);
+      expect(outcome).not.toHaveProperty('error');
+      const trigger = SessionPullRequestBindingResultV1Schema.parse('result' in outcome ? outcome.result : null);
+      if (trigger.kind !== 'attached') throw new Error('Expected the trigger binding');
+      expect(requester.materializedAccounts.length).toBeGreaterThan(0);
+      expect(requester.materializedAccounts.every(account => JSON.stringify(account) === JSON.stringify(githubAccount('99')))).toBe(true);
+      expect(requester.state.rows.get(trigger.bindingId)?.value[CHANNEL_STATE_FIELD.connectionId]).toBe(linkConnectionId);
+      expect(requester.state.rows.get(trigger.bindingId)?.value.payload).toMatchObject({ enabled: true, target: {
+        kind: 'automation', scopedTrigger: { sessionId: 'session-1', triggerId: 'trigger-1', pullRequest: { repository: 'acme/widgets', number: 31 } },
+      } });
+    } finally { await requester.dispose(); }
+  });
+
+  it('never authenticates a Team member’s PR trigger with the Account credential that linked the PR', async () => {
+    // Account A links the Session's PR through A's own Connected Account.
+    const accountA = await createRequesterPrAttach({ ownAccountId: 'account-a-github', selectedDefaultAccountId: 'account-a-github' });
+    try {
+      expect(await accountA.attach({ credentialRef: githubAccount('account-a-github') })).not.toHaveProperty('error');
+    } finally { await accountA.dispose(); }
+    // Team member B edits the same Session from B's own Account; one GitHub plugin generation is active at a time.
+    const memberB = await createRequesterPrAttach({ ownAccountId: 'member-b-github', selectedDefaultAccountId: 'member-b-github' });
+    try {
+      // B's credential-free trigger attach authenticates with B's own selection.
+      const credentialFree = await memberB.attach({ target: triggerTarget });
+      expect(credentialFree).not.toHaveProperty('error');
+      expect(memberB.materializedAccounts.length).toBeGreaterThan(0);
+      expect(memberB.materializedAccounts.every(account => account === undefined
+        || JSON.stringify(account) === JSON.stringify(githubAccount('member-b-github')))).toBe(true);
+      // Naming A's credential outright is refused with a typed cause, never authenticated.
+      const named = await memberB.attach({ target: { ...triggerTarget, triggerId: 'trigger-2' }, credentialRef: githubAccount('account-a-github') });
+      expect(named).toHaveProperty('error');
+      expect(typeof ('error' in named && named.error instanceof Error && 'code' in named.error ? named.error.code : undefined)).toBe('string');
+      expect(memberB.materializedAccounts.some(account => JSON.stringify(account) === JSON.stringify(githubAccount('account-a-github')))).toBe(false);
+    } finally { await memberB.dispose(); }
   });
 
   it('dispatches provider and transcript reads concurrently and defers session.status.get until after Session verification', async () => {

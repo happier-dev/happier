@@ -8,31 +8,48 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { captureExceptionIfEnabled } from '@/utils/system/sentry';
 
+import { publishAccountPqSelfEnrollment } from './accountPqSelfEnrollment';
 import type { CreatedAccountHome } from './enrollCreatedAccountPq';
 
-type EnrollmentTransport = Pick<CreatedAccountHome, 'runtimeOrigin' | 'homeCarrier'>;
+type EnrollmentTransport = Pick<CreatedAccountHome, 'runtimeOrigin' | 'homeCarrier' | 'certificateEndpoint'>;
 const ENROLLMENT_NOTICE_KEY = 'auth.createdAccountPqEnrollment';
+
+function readEnrollmentFailureCode(error: unknown): string | undefined {
+    if (error instanceof AccountPqModuleLoadError) return error.code;
+    if (error instanceof Error && 'code' in error && error.code === 'recipient_key_unavailable') return error.code;
+    return undefined;
+}
 
 export function scheduleCreatedAccountPqEnrollment(
     home: CreatedAccountHome,
     token: string,
     acquireTransport?: () => Promise<Readonly<{ transport: EnrollmentTransport; close: () => Promise<void> }>>,
 ): void {
+    // This device enrolls the Account by itself; a Session waiting on that setup reads it here.
+    publishAccountPqSelfEnrollment(home.serverId, { status: 'enrolling' });
     fireAndForget(whenLaunchUsable().then(async () => {
-        if (home.isCurrent?.() === false) return;
+        if (home.isCurrent?.() === false) {
+            publishAccountPqSelfEnrollment(home.serverId, null);
+            return;
+        }
         const { enrollCreatedAccountPq } = await import('./enrollCreatedAccountPq');
         const acquired = await acquireTransport?.();
         const isActiveHome = () => areServerProfileIdentifiersEquivalent(home.serverId, getActiveServerSnapshot().serverId);
         try {
-            if (await enrollCreatedAccountPq({ ...home, ...acquired?.transport }, token) && isActiveHome()) {
+            const enrolled = await enrollCreatedAccountPq({ ...home, ...acquired?.transport }, token);
+            publishAccountPqSelfEnrollment(home.serverId, enrolled ? { status: 'enrolled' } : null);
+            if (enrolled && isActiveHome()) {
                 retirePresentationNotice(ENROLLMENT_NOTICE_KEY);
             }
         } catch (error) {
-            if (error instanceof AccountPqModuleLoadError && isActiveHome()) {
+            const code = readEnrollmentFailureCode(error);
+            // A sign-in that changed meanwhile owns its own enrollment; this run no longer speaks for the device.
+            publishAccountPqSelfEnrollment(home.serverId, home.isCurrent?.() === false ? null : { status: 'failed' });
+            if (code && isActiveHome()) {
                 publishPresentationNotice({
                     key: ENROLLMENT_NOTICE_KEY,
                     severity: 'warning',
-                    code: error.code,
+                    code,
                     message: t('settingsAccount.accountEncryptionSetupModuleLoadFailed'),
                 });
             }
@@ -43,11 +60,7 @@ export function scheduleCreatedAccountPqEnrollment(
     }), {
         onError: (error) => {
             // Report only codes owned by enrollment. Transport errors may contain sensitive details.
-            const code = error instanceof AccountPqModuleLoadError
-                ? error.code
-                : error instanceof Error && 'code' in error && error.code === 'recipient_key_unavailable'
-                    ? error.code
-                    : 'account_pq_enrollment_failed';
+            const code = readEnrollmentFailureCode(error) ?? 'account_pq_enrollment_failed';
             console.info(`[fireAndForget] ${ENROLLMENT_NOTICE_KEY}`, code);
             captureExceptionIfEnabled(new Error('Account post-quantum enrollment failed'), {
                 tags: { operation: 'account_pq_enrollment', failure_code: code },

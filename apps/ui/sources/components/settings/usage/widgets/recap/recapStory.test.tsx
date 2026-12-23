@@ -12,6 +12,7 @@ import { executeCurrentUiContextAction } from '@/components/appShell/currentUiCo
 import { t } from '@/text';
 import { buildUsageAnalyticsViewModel, type UsageFilterState } from '@/sync/api/account/usageAnalytics';
 import type { UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { UsageRecapComposed } from '@happier-dev/protocol/usage/usageRecap';
 
 import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { buildRecapStorySlides } from '@/sync/domains/usage/recap/buildRecapStorySlides';
@@ -139,6 +140,25 @@ describe('recap story mode (L6 T4)', () => {
             expect(position()).toMatchObject({ 'aria-valuenow': 4 });
             expect(onDismiss).not.toHaveBeenCalled();
         } finally { vi.unstubAllGlobals(); }
+    });
+
+    it('speaks every Agent share it draws', async () => {
+        const viewModel = buildUsageAnalyticsViewModel(response, filters);
+        const periodEnd = 1_700_086_400_000;
+        const recap: UsageRecapComposed = {
+            kind: 'composed', v: 1, style: 'daybreak', format: 'story', selectedFields: ['agentMix'], unavailableFields: [],
+            period: { startMs: 1_700_000_000_000, endMs: periodEnd, timeZoneOffsetMinutes: 0 }, asOfMs: periodEnd,
+            coverage: { accounting: null, sourceCoverage: [], sourceStatuses: [], pending: false },
+            facts: { agentMix: [{ agentId: 'codex', tokens: 300, events: 1 }, { agentId: 'claude', tokens: 100, events: 1 }] },
+        };
+        const screen = await renderStory(<RecapStorySurface viewModel={viewModel} filters={filters} cacheSavings={null} recap={recap} />);
+        for (let turn = 0; turn < 10 && !screen.findByTestId('usage-recap-story-slide-agentMix'); turn += 1) {
+            await screen.pressByTestIdAsync('usage-recap-story-forward');
+        }
+        const label = screen.findByTestId('usage-recap-story-facts')?.props.accessibilityLabel;
+        expect(label).toMatch(/Codex 75%/);
+        expect(label).toMatch(/Claude[^,.]* 25%/);
+        expect(announcements.at(-1)).toContain(label);
     });
 
     it('applies the same private field selection before composing story slides', () => {

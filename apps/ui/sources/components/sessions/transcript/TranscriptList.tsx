@@ -74,6 +74,7 @@ const ListHeader = React.memo((props: { isLoading?: boolean }) => {
 });
 
 const ListFooter = React.memo((props: {
+    sessionId: string;
     bottomNotice?: TranscriptBottomNotice | null;
     externalSessionOperationPresentation:
         ExternalSessionOperationSharedPresentationV1 | null;
@@ -84,6 +85,7 @@ const ListFooter = React.memo((props: {
         <View>
             {props.externalSessionOperationPresentation ? (
                 <ExternalSessionOperationSharedCard
+                    sessionId={props.sessionId}
                     presentation={props.externalSessionOperationPresentation}
                     onDismiss={props.onDismissExternalSessionOperation}
                 />
@@ -252,6 +254,7 @@ export const TranscriptList = React.memo((props: {
         visualTopNode: <ListHeader isLoading={historyState.isLoaded === false} />,
         visualBottomNode: (
             <ListFooter
+                sessionId={sessionId}
                 bottomNotice={props.bottomNotice ?? null}
                 externalSessionOperationPresentation={
                     visibleExternalSessionOperationPresentation

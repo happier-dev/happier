@@ -16,9 +16,11 @@ const input = { v: 1, serverId: 'home', environmentId: 'environment', expectedRe
   providerEnvironment: { kind: 'native', selection: { kind: 'production' } } };
 // Derived UTF-8/frame mutation of the recorded official example and typed schema.
 const normalizedRow = { ...openApiTypedRuntimeLog, message: 'héllo' };
+// The live runtime stream used "function" for the current Function request.
+const functionRow = { ...normalizedRow, source: 'function' as const };
 const row = { ...normalizedRow, privateVendorField: 'omitted' };
 
-function expectRuntimePage(value: unknown, expectedRow: typeof normalizedRow): void {
+function expectRuntimePage(value: unknown, expectedRow: typeof normalizedRow | typeof functionRow): void {
   const result = DeploymentTargetLogsResultV1ProtocolSchema.parse(value);
   expect(result).toEqual({ kind: 'page', page: { sourceRevision: 'dpl_exact', rowId: expectedRow.rowId,
     text: expect.any(String), nextCursor: null, truncated: true } });
@@ -26,7 +28,7 @@ function expectRuntimePage(value: unknown, expectedRow: typeof normalizedRow): v
   expect(JSON.parse(result.page.text)).toEqual(expectedRow);
 }
 
-it.each([normalizedRow, { ...normalizedRow, rowId: '' }])('preserves every normalized runtime fact, including row identity %j', async expectedRow => {
+it.each([normalizedRow, { ...normalizedRow, rowId: '' }, functionRow])('preserves every normalized runtime fact, including row identity %j', async expectedRow => {
   const http = createPluginHttpFixture({ async request() { throw new Error('No buffered runtime HTTP'); },
     async requestStream(request) { return { status: 200, finalUrl: request.url, headers: {},
       chunks: (async function* () { yield new TextEncoder().encode(`${JSON.stringify({ ...expectedRow, privateVendorField: 'omitted' })}\n`); })(), async dispose() {} }; } });
@@ -113,7 +115,7 @@ it('retains a delivered finite runtime page when a later vendor frame is malform
   } finally { await kit.dispose(); }
 });
 
-/** Follow is the only streaming read: collect what it emits until it retires (EOF, delimiter or failure). */
+/** Collect the viewer's live pages until the stream retires (EOF, delimiter or failure). */
 async function follow(kit: Awaited<ReturnType<typeof createPluginTestkit>>) {
   const pages: unknown[] = [];
   let end!: (error?: unknown) => void;
@@ -138,6 +140,36 @@ it('answers a one-shot read at once as follow-only, without opening the live str
     expect(DeploymentTargetLogsResultV1ProtocolSchema.parse(await kit.invokeAction('runtime-logs-read', input)))
       .toEqual({ kind: 'unavailable', reason: 'follow_only' });
     expect(streams).toBe(0);
+  } finally { await kit.dispose(); }
+});
+
+it.each(['daemon-root', 'portable-account'] as const)('returns the next live row to explicit finite demand on %s', async target => {
+  let advanced = false;
+  const disposals: string[] = [];
+  const http = createPluginHttpFixture({
+    async request() { throw new Error('Runtime logs require streaming HTTP'); },
+    async requestStream(request) {
+      const path = new URL(request.url).pathname;
+      expect(path).toBe('/v1/projects/prj_exact/deployments/dpl_exact/runtime-logs');
+      return {
+        status: 200, finalUrl: request.url, headers: {},
+        chunks: (async function* () {
+          yield new TextEncoder().encode(`${JSON.stringify(functionRow)}\n`);
+          advanced = true;
+          yield new TextEncoder().encode('{"private-vendor-field": invalid}\n');
+        })(),
+        async dispose() { disposals.push(path); },
+      };
+    },
+  });
+  const kit = await createPluginTestkit({ manifest: entry.manifest,
+    module: target === 'daemon-root' ? entry : { ...entry, activateAccount }, services: { http } });
+  try {
+    const result = kit.invokeAction('runtime-logs-read', { ...input, follow: true });
+    await expect(result).resolves.toMatchObject({ kind: 'page' });
+    expectRuntimePage(await result, functionRow);
+    expect(advanced).toBe(false);
+    expect(disposals).toEqual(['/v1/projects/prj_exact/deployments/dpl_exact/runtime-logs']);
   } finally { await kit.dispose(); }
 });
 

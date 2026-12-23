@@ -775,7 +775,8 @@ it('reads admitted engines from their frozen source in Run Steps, including coll
     const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
     const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
     const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
-    const role = (name: string, modelId: string) => ({ roleId: 'reviewer', name, instructions: 'Review the changes',
+    const { roleInstructionsFromTextV1 } = await import('@happier-dev/protocol/prompts/roles/roleInstructionsV1');
+    const role = (name: string, modelId: string) => ({ roleId: 'reviewer', name, instructions: roleInstructionsFromTextV1('Review the changes'),
         runsAs: { kind: 'session' as const }, engine: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId } });
     const child = createWorkflowDefinitionFixture({ defaults: { roleId: 'reviewer' }, roles: [role('Frozen reviewer', 'accepted-child-model')] });
     const definition = createWorkflowDefinitionFixture({ defaults: { roleId: 'reviewer' }, roles: [role('Root reviewer', 'accepted-root-model')],

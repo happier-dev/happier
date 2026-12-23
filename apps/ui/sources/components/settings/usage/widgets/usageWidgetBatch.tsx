@@ -1,12 +1,12 @@
 import * as React from 'react';
-import { UsageWidgetBodyBatchContext, useUsageWidgetPageHasCoverageDetail } from './usageWidgetPageContext';
+import { UsageWidgetBodyBatchContext, UsageWidgetPageHeaderContext, useUsageWidgetPageHasCoverageDetail } from './usageWidgetPageContext';
 import { isUsageCoachGlance } from './usageWidgetFirstRead';
 export { isUsageCoachGlance, useUsageWidgetPageHasCoverageDetail };
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useWidgetPresentation, type PluginUiResourceSnapshot } from '@happier-dev/plugin-ui';
 import { WidgetFrameDemandContext, WidgetFrameInstanceIdContext, type WidgetFrameDemand } from '@/components/widgets/frame/widgetFrameDemand';
-import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readBuiltinWidgetDescriptorV1, proposeWidgetInputDefaultBindingsV1 } from '@happier-dev/protocol/widgets';
 import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import {
@@ -19,6 +19,7 @@ import {
   type UsageQuery,
 } from '@happier-dev/protocol/inputs/usageQuery';
 import { projectUsagePageCost, type UsagePageCostSelection } from '@happier-dev/protocol/usage/usageCostFacts';
+import { resolveUsageBucketBounds, resolveUsageCalendarDateStart } from '@happier-dev/protocol/usage/usageCalendar';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { useAuth } from '@/auth/context/AuthContext';
 import { decodeUsageQueryResource, type UsageQueryAccountContext } from '@/sync/api/account/usageQueryResource';
@@ -134,9 +135,11 @@ const UsageWidgetBatchContext = React.createContext<UsageWidgetBatch | null>(
 export function UsageWidgetBatchBoundary(props: Readonly<{ children: React.ReactNode }>) {
   return <UsageWidgetBatchContext.Provider value={null}>
     <UsageWidgetBodyBatchContext.Provider value={null}>
-      <UsageWidgetBodyResourceContext.Provider value={null}>
-        <UsageWidgetQueryDemandHostContext.Provider value={null}>{props.children}</UsageWidgetQueryDemandHostContext.Provider>
-      </UsageWidgetBodyResourceContext.Provider>
+      <UsageWidgetPageHeaderContext.Provider value={false}>
+        <UsageWidgetBodyResourceContext.Provider value={null}>
+          <UsageWidgetQueryDemandHostContext.Provider value={null}>{props.children}</UsageWidgetQueryDemandHostContext.Provider>
+        </UsageWidgetBodyResourceContext.Provider>
+      </UsageWidgetPageHeaderContext.Provider>
     </UsageWidgetBodyBatchContext.Provider>
   </UsageWidgetBatchContext.Provider>;
 }
@@ -181,6 +184,8 @@ export function UsageWidgetBatchProvider(
     queryWidgetIds?: readonly string[];
     /** A dependency-only frame can leave the grid while its admitted query remains a source of evidence. */
     retainedWidgetIds?: ReadonlySet<string>;
+    /** The Usage page: its header says the period's page-wide facts once, so its bodies don't repeat them. */
+    page?: boolean;
     children: React.ReactNode;
   }>,
 ) {
@@ -290,21 +295,23 @@ export function UsageWidgetBatchProvider(
   return (
     <UsageWidgetBatchContext.Provider value={value}>
       <UsageWidgetBodyBatchContext.Provider value={bodyBatch}>
-        <WidgetFrameDemandContext.Provider value={demand}>
-          <UsageWidgetQueryDemandHostContext.Provider value={UsageWidgetPageDemandHost}>
-            <UsageWidgetBodyPresentationReadyContext.Provider value={presentationReady}>
-              <UsageWidgetBodyResourceContext.Provider value={bodyResource}>
-                {props.children}
-              </UsageWidgetBodyResourceContext.Provider>
-            </UsageWidgetBodyPresentationReadyContext.Provider>
-          </UsageWidgetQueryDemandHostContext.Provider>
-        </WidgetFrameDemandContext.Provider>
+        <UsageWidgetPageHeaderContext.Provider value={props.page === true}>
+          <WidgetFrameDemandContext.Provider value={demand}>
+            <UsageWidgetQueryDemandHostContext.Provider value={UsageWidgetPageDemandHost}>
+              <UsageWidgetBodyPresentationReadyContext.Provider value={presentationReady}>
+                <UsageWidgetBodyResourceContext.Provider value={bodyResource}>
+                  {props.children}
+                </UsageWidgetBodyResourceContext.Provider>
+              </UsageWidgetBodyPresentationReadyContext.Provider>
+            </UsageWidgetQueryDemandHostContext.Provider>
+          </WidgetFrameDemandContext.Provider>
+        </UsageWidgetPageHeaderContext.Provider>
       </UsageWidgetBodyBatchContext.Provider>
     </UsageWidgetBatchContext.Provider>
   );
 }
 
-function readStandaloneClauses(): UsageWidgetQueryOverrides {
+export function readStandaloneUsageWidgetClauses(): UsageWidgetQueryOverrides {
   const query = resolveUsageWidgetPageInitialQuery({
     nowMs: Date.now(),
     timeZoneOffsetMinutes: -new Date().getTimezoneOffset(),
@@ -380,6 +387,12 @@ function readHasPrivatePriceOverrides({ profileScope, settingsScope, settings }:
   return Object.keys(usageModelPriceOverridesV1).length > 0;
 }
 
+function resolveUsageTimelineDayPeriod(day: string, timeZoneOffsetMinutes: number) {
+  const dayStart = resolveUsageCalendarDateStart(day, timeZoneOffsetMinutes);
+  const { bucketStartMs, bucketEndMs } = resolveUsageBucketBounds('day', dayStart, timeZoneOffsetMinutes);
+  return { startMs: bucketStartMs, endMs: bucketEndMs };
+}
+
 export function resolveUsageWidgetQuery(
   clauses: UsageWidgetBatchClauses,
   input: Readonly<Record<string, JsonValue>>,
@@ -404,7 +417,8 @@ export function resolveUsageWidgetQuery(
     for (const field of descriptor.inputs!.fields) if (field.contextMode === 'own' && !effective.has(field.path)) delete resolvedInput[field.path];
     const { metric, ...queryClauses } = clauses;
     if (metric !== undefined && effective.has('metric')) resolvedInput.metric = metric;
-    const { style, colourBy: _colourBy, day: _day, ...queryInput } = resolvedInput;
+    const { style, colourBy: _colourBy, day, ...queryInput } = resolvedInput;
+    const timeline = widgetId === 'usage_parallel' && style === 'timeline';
     // Widget demand owns activity resolution, irrespective of partial route read clauses.
     // Direct usage.query callers retain their explicit includeActivity/activityResolution semantics.
     const singleSession = typeof input.session === 'string' && input.session.length > 0
@@ -443,7 +457,7 @@ export function resolveUsageWidgetQuery(
         includeSessionEvidence: rhythmMetric !== 'tokens' && rhythmMetric !== 'cost',
         includeTranscriptEvidence: rhythmMetric === 'steering',
       } : {}),
-      ...(widgetId === 'usage_parallel' && style === 'timeline' ? { includeActivity: false } : {}),
+      ...(timeline ? { includeActivity: false } : {}),
       ...(widgetId === 'usage_recap' ? style === 'personalRecords'
         ? { includeInsights: false, includeLeaders: false, includeCoach: false, workProjection: 'summary' }
         // The report draws the period by Agent second (the stock Usage flow body, acceptance 78 N4): it reads the series.
@@ -453,8 +467,15 @@ export function resolveUsageWidgetQuery(
       ...(widgetId === 'usage_run_length' && style === 'galaxy' ? { includeActivity: true } : {}),
       ...(autopsy ? { includeWorkEvidence: true, includeSessionEvidence: true, includeTranscriptEvidence: true } : {}),
     };
+    const { period } = widgetQuery;
     const query = normalizeUsageQuery({
       ...widgetQuery,
+      // The Timeline draws one day: the chosen one, else today. A longer period would judge that day by other days' usage
+      // and call a quiet one unreadable. An exact range stays, because it can itself name a past day.
+      ...(timeline ? {
+        period: typeof day === 'string' && day ? resolveUsageTimelineDayPeriod(day, widgetQuery.timeZoneOffsetMinutes ?? 0)
+          : isJsonObject(period) && period.startMs !== undefined ? period : { relative: 'today' },
+      } : {}),
       // Compact cards can show their Session facts before a card needing transcripts mounts.
       deferUnconvertedTranscripts: widgetQuery.includeSessionEvidence && !widgetQuery.includeTranscriptEvidence && !widgetQuery.includeCoach
         ? true : widgetQuery.deferUnconvertedTranscripts,
@@ -476,6 +497,7 @@ export function resolveUsageWidgetQuery(
 export function useUsageWidgetDemand(
   input: Readonly<Record<string, JsonValue>>,
   widgetId: UsageQueryWidgetId,
+  coachGlance = false,
 ): Readonly<{
   id: string;
   registration: BoundRegistration | null;
@@ -484,7 +506,7 @@ export function useUsageWidgetDemand(
   const batch = React.useContext(UsageWidgetBodyBatchContext);
   const ownId = React.useId();
   const id = React.useContext(WidgetFrameInstanceIdContext) ?? ownId;
-  const [standaloneClauses] = React.useState(readStandaloneClauses);
+  const [standaloneClauses] = React.useState(() => batch?.clauses ?? readStandaloneUsageWidgetClauses());
   const clauses = batch?.clauses ?? standaloneClauses;
   const inputKey = JSON.stringify(input);
   const [exactReaders, setExactReaders] = React.useState(0);
@@ -493,8 +515,6 @@ export function useUsageWidgetDemand(
     return () => setExactReaders(value => value - 1);
   }, []);
   const includeQuotaExactHistory = exactReaders > 0;
-  const presentation = useWidgetPresentation();
-  const coachGlance = widgetId === 'usage_coach' && isUsageCoachGlance(presentation);
   const ownPrivatePriceOverrides = useStorage(batch ? noPrivatePriceOverrides : readHasPrivatePriceOverrides,
     batch ? undefined : PRICE_OVERRIDE_SETTINGS);
   const hasPrivatePriceOverrides = batch?.hasPrivatePriceOverrides ?? ownPrivatePriceOverrides;
@@ -510,8 +530,22 @@ export function useUsageWidgetDemand(
   return React.useMemo(() => ({ id, registration, acquireExactHistory }), [id, registration, acquireExactHistory]);
 }
 
+/** Coach changes query shape with size. Frame measurements belong to the renderers of other widgets. */
+export function UsageCoachGlanceDemand(props: Readonly<{ children: (coachGlance: boolean) => React.ReactElement }>) {
+  return props.children(isUsageCoachGlance(useWidgetPresentation()));
+}
+
 const UsageWidgetPageDemandHost = React.memo(function UsageWidgetPageDemandHost(props: UsageWidgetQueryDemandHostProps) {
-  const demand = useUsageWidgetDemand(props.input, props.id);
+  if (props.id === 'usage_coach') return (
+    <UsageCoachGlanceDemand>
+      {coachGlance => <UsageWidgetPageDemand {...props} coachGlance={coachGlance} />}
+    </UsageCoachGlanceDemand>
+  );
+  return <UsageWidgetPageDemand {...props} />;
+});
+
+const UsageWidgetPageDemand = React.memo(function UsageWidgetPageDemand(props: UsageWidgetQueryDemandHostProps & Readonly<{ coachGlance?: boolean }>) {
+  const demand = useUsageWidgetDemand(props.input, props.id, props.coachGlance);
   const presentationReady = React.useContext(UsageWidgetBodyPresentationReadyContext);
   return props.children(demand, presentationReady || !demand.registration?.query.includeAccounting);
 });
@@ -545,8 +579,8 @@ export function useUsageWidgetDemandModel(demand: UsageWidgetDemand): UsageWidge
 }
 
 /** Standalone or synchronously rendered bodies use the same registration and Resource. */
-export function useUsageWidgetModel(input: Readonly<Record<string, JsonValue>>, widgetId: UsageQueryWidgetId) {
-  const demand = useUsageWidgetDemand(input, widgetId);
+export function useUsageWidgetModel(input: Readonly<Record<string, JsonValue>>, widgetId: UsageQueryWidgetId, coachGlance?: boolean) {
+  const demand = useUsageWidgetDemand(input, widgetId, coachGlance);
   const model = useUsageWidgetDemandModel(demand);
   return { model, query: demand.registration?.query ?? null, acquireExactHistory: demand.acquireExactHistory };
 }
@@ -791,7 +825,7 @@ export function readUsagePageNothingRecorded(slices: readonly UsageQueryResultSl
 
 /** On the Usage page only: elsewhere (Home, a Project) a body keeps saying its own empty state. */
 export function useUsageWidgetPageNothingRecorded(): boolean {
-    const batch = React.useContext(UsageWidgetBatchContext);
+    const page = React.useContext(UsageWidgetPageHeaderContext);
     const nothing = useUsageWidgetBatchSelection(readUsagePageNothingRecorded, Object.is);
-    return batch !== null && nothing;
+    return page && nothing;
 }

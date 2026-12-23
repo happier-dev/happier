@@ -1,10 +1,12 @@
 import { readScopedTeamProjectSourcePresenceInTx } from '@/app/projects/sources/projectSourceQuery';
-import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
+import { normalizeTeamNameV1, NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
 import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, decodeTeamDirectoryCursorV1, encodeTeamDirectoryCursorV1, teamDirectoryQueryKeyV1, type TeamsListInputV1, type TeamsPageV1 } from '@happier-dev/protocol/teams/projections';
 
 import { readHomeGovernanceAccountInTx, resolveHomeGovernanceAuthority } from "@/app/home/governance/homeCapabilities";
 import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
 import type { Tx } from "@/storage/inTx";
+import { storageSql } from "@/storage/storageSql";
+import { SQLITE_UNICODE_LOWER_FUNCTION } from "@/storage/sqliteDriverAdapter";
 import { AccountStatus, TeamMembershipStatus, TeamRole } from "@/storage/enums.generated";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
@@ -81,14 +83,17 @@ export async function resolveGrantableTeamsForActorInTx(
         return false;
     });
     if (teamIds.length === 0) return grantableTeamIds;
-    const memberships = (await Promise.all(portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 2 }).map(ids => tx.teamMembership.findMany({
-        where: { accountId: input.actorAccountId, teamId: { in: [...ids] } },
-        select: {
-            status: true,
-            account: { select: { status: true } },
-            team: { select: { id: true, archivedAt: true } },
-        },
-    })))).flat();
+    const memberships = [];
+    for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        memberships.push(...await tx.teamMembership.findMany({
+            where: { accountId: input.actorAccountId, teamId: { in: [...ids] } },
+            select: {
+                status: true,
+                account: { select: { status: true } },
+                team: { select: { id: true, archivedAt: true } },
+            },
+        }));
+    }
     for (const membership of memberships) {
         if (isEffectiveTeamMembership({
             accountStatus: membership.account.status,
@@ -97,6 +102,49 @@ export async function resolveGrantableTeamsForActorInTx(
         })) grantableTeamIds.add(membership.team.id);
     }
     return grantableTeamIds;
+}
+
+/** Find the bounded window on the same archive, membership and keyset as Browse. */
+async function selectTeamDirectoryNameMatches(tx: Tx, input: Readonly<{
+    archived: boolean;
+    memberAccountId: string | null;
+    after: Readonly<{ name: string; id: string }> | null;
+    query: string;
+    limit: number;
+}>): Promise<string[]> {
+    const { sql, identifier, dialect } = storageSql();
+    const id = identifier("id");
+    const name = identifier("name");
+    // SQLite's built-in LOWER only folds ASCII. Use the same Unicode lowercase
+    // conversion as the client fallback through the runtime's SQLite binding.
+    const lower = sql.raw(dialect === "sqlite" ? SQLITE_UNICODE_LOWER_FUNCTION : "LOWER");
+    // Both sides fold through the database function: the stored name and the bound pattern.
+    const pattern = `%${input.query.replace(/[!%_]/g, character => `!${character}`)}%`;
+    const filters = [
+        input.archived ? sql.sql`t.${identifier("archivedAt")} IS NOT NULL` : sql.sql`t.${identifier("archivedAt")} IS NULL`,
+        sql.sql`${lower}(t.${name}) LIKE ${lower}(${pattern}) ESCAPE '!'`,
+    ];
+    const from = input.memberAccountId === null
+        ? sql.sql`${identifier("Team")} t`
+        // Drive member search from TeamMembership(accountId) (1:1 via @@unique([teamId, accountId]))
+        // so SQLite (CROSS JOIN) and PostgreSQL/MySQL (INNER JOIN) visit only the actor's Teams
+        // instead of scanning every Team row in the Home via Team(name, id).
+        : dialect === "sqlite"
+            ? sql.sql`${identifier("TeamMembership")} m CROSS JOIN ${identifier("Team")} t ON t.${id} = m.${identifier("teamId")}`
+            : sql.sql`${identifier("TeamMembership")} m INNER JOIN ${identifier("Team")} t ON t.${id} = m.${identifier("teamId")}`;
+    if (input.memberAccountId !== null) {
+        filters.unshift(sql.sql`m.${identifier("accountId")} = ${input.memberAccountId}`);
+    }
+    const after = input.after;
+    if (after) {
+        filters.push(sql.sql`(t.${name} > ${after.name} OR (t.${name} = ${after.name} AND t.${id} > ${after.id}))`);
+    }
+    const rows = await tx.$queryRaw<{ id: string }[]>(sql.sql`
+        SELECT t.${id} FROM ${from}
+        WHERE ${sql.join(filters, " AND ")}
+        ORDER BY t.${name} ASC, t.${id} ASC LIMIT ${input.limit + 1}
+    `);
+    return rows.map(({ id }) => id);
 }
 
 export async function listTeamsForActorInTx(
@@ -126,27 +174,19 @@ export async function listTeamsForActorInTx(
     }
 
     const limit = input.limit ?? TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1;
+    const query = normalizeTeamNameV1(input.query ?? "");
+    const archived = input.archived === "archived";
+    const memberAccountId = input.scope === "member" ? input.actorAccountId : null;
+    const matchedIds = query ? await selectTeamDirectoryNameMatches(tx, { archived, memberAccountId, after, query, limit }) : null;
+    if (matchedIds?.length === 0) return { ok: true, page: { items: [], nextCursor: null } };
     const rows = await tx.team.findMany({
-        where: {
-            archivedAt: input.archived === "archived" ? { not: null } : null,
-            ...(input.scope === "member"
-                ? {
-                    memberships: {
-                        some: { accountId: input.actorAccountId },
-                    },
-                }
-                : {}),
-            // The keyset predicate: strictly after `(name, id)` in the same order
-            // the query sorts by, so a rename moves a Team within the sequence
-            // instead of duplicating or skipping a page.
-            ...(after === null
-                ? {}
-                : {
-                    OR: [
-                        { name: { gt: after.name } },
-                        { name: after.name, id: { gt: after.id } },
-                    ],
-                }),
+        where: matchedIds ? { id: { in: matchedIds } } : {
+            archivedAt: archived ? { not: null } : null,
+            ...(memberAccountId === null ? {} : { memberships: { some: { accountId: memberAccountId } } }),
+            ...(after === null ? {} : { OR: [
+                { name: { gt: after.name } },
+                { name: after.name, id: { gt: after.id } },
+            ] }),
         },
         orderBy: [{ name: "asc" }, { id: "asc" }],
         take: limit + 1,
@@ -200,14 +240,12 @@ export async function listTeamsForActorInTx(
     const visibleContexts = contexts.filter(context => toTeamViewer(context) !== null);
     const items: TeamsPageV1["items"] = [];
     if (visibleContexts.length > 0) {
-        const [qualifications, counts, sources, homePolicy] = await Promise.all([
-            qualifyTeamProjectionReadAuthenticationsInTx(tx, { contexts: visibleContexts, ...input.authentication }),
-            readTeamSummaryCountsInTx(tx, visibleContexts.map(context => context.team.id)),
-            readScopedTeamProjectSourcePresenceInTx(tx, {
-                actorAccountId: input.actorAccountId, authentication: input.authentication, admittedTeamActors: visibleContexts,
-            }),
-            readHomeGovernancePolicyInTx(tx),
-        ]);
+        const qualifications = await qualifyTeamProjectionReadAuthenticationsInTx(tx, { contexts: visibleContexts, ...input.authentication });
+        const counts = await readTeamSummaryCountsInTx(tx, visibleContexts.map(context => context.team.id));
+        const sources = await readScopedTeamProjectSourcePresenceInTx(tx, {
+            actorAccountId: input.actorAccountId, authentication: input.authentication, admittedTeamActors: visibleContexts,
+        });
+        const homePolicy = await readHomeGovernancePolicyInTx(tx);
         const homeDefaults = homePolicy.sessionDefaults ?? null;
         const managedDefaultsGroupIds = await resolveEffectiveTeamGroupIdsForAccountInTeamsInTx(tx, {
             accountId: input.actorAccountId,

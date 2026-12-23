@@ -65,4 +65,5 @@ export function registerHostedAnalyticsRoutes(app: Fastify, env: NodeJS.ProcessE
     }, async (request, reply) => send(reply, await analytics.queryHostedAnalytics(
         request.userId, readTeamOperationAuthenticationFromRequest(request, env), request.body.operation, request.body.input,
     )));
+    return analytics;
 }

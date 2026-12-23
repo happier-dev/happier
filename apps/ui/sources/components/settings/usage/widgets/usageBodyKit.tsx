@@ -175,6 +175,9 @@ export function usagePeriodPhrase(query: Pick<UsageQuery, 'period' | 'timeZoneOf
 
 /** The cards whose lead money carries the basis chip (`UsageCostBasisChip`): a view with one says the basis there once. */
 export const USAGE_COST_BASIS_CHIP_WIDGETS: ReadonlySet<string> = new Set(['usage_cost_facts', 'usage_period_summary']);
+
+const UsagePageCostBasisKindContext = React.createContext<string | null>(null);
+
 /** Mounted by the Usage page around its cards. Home, boards and a share mount none, so their cards keep naming both. */
 export function UsagePageCaptionHost(props: Readonly<{
   layoutId?: string | null;
@@ -195,14 +198,16 @@ export function UsagePageCaptionHost(props: Readonly<{
   const costBasisKind = props.costBasisKind ?? null;
   const layoutId = props.layoutId ?? null;
   const allowance = props.allowance ?? null;
-  const value = React.useMemo(() => ({ layoutId, allowance, periodKey, session, metric: props.metric, basisSaid: props.basisSaid, costBasisKind }),
-    [layoutId, allowance, periodKey, session, props.metric, props.basisSaid, costBasisKind]);
-  return <UsagePageCaptionFactsContext.Provider value={value}>{props.children}</UsagePageCaptionFactsContext.Provider>;
+  const value = React.useMemo(() => ({ layoutId, allowance, periodKey, session, metric: props.metric, basisSaid: props.basisSaid }),
+    [layoutId, allowance, periodKey, session, props.metric, props.basisSaid]);
+  return <UsagePageCaptionFactsContext.Provider value={value}>
+    <UsagePageCostBasisKindContext.Provider value={costBasisKind}>{props.children}</UsagePageCostBasisKindContext.Provider>
+  </UsagePageCaptionFactsContext.Provider>;
 }
 
 /** The cost basis the Usage page's basis selector names; null off the page or where no selector shows. */
 export function useUsagePageCostBasisKind(): string | null {
-  return React.useContext(UsagePageCaptionFactsContext)?.costBasisKind ?? null;
+  return React.useContext(UsagePageCostBasisKindContext);
 }
 
 export function useUsagePageLayoutId(): string | null {
@@ -218,8 +223,8 @@ export function useUsagePageAllowance(): UsageRouteAllowance | null {
  * carries no basis chip and no basis caption. Off the page (Home, boards, a share) there is no selector, so the chip stays.
  */
 export function useUsageCostBasisChipRepeatsPage(kind: string | null, appCalls: boolean): boolean {
-  const page = React.useContext(UsagePageCaptionFactsContext);
-  return kind !== null && usageCostBasisChipRepeatsSelector(kind, appCalls, page?.costBasisKind ?? null);
+  const costBasisKind = useUsagePageCostBasisKind();
+  return kind !== null && usageCostBasisChipRepeatsSelector(kind, appCalls, costBasisKind);
 }
 
 /**
@@ -372,11 +377,11 @@ export function usageMachinePlace(ids: readonly string[], machineNames: Readonly
 
 /** The incumbent UI projection of A facts for this slice (A owns the numbers, this only shapes them). */
 export function useUsageAnalyticsView(
-  slice: UsageQueryResultSlice,
+  slice: UsageQueryResultSlice | null,
   query: UsageQuery,
   enabled = true,
 ): UsageBodyAnalyticsView | null {
-  const accounting = useUsageAnalyticsAccounting(enabled ? slice.accounting : undefined, query.timeZoneOffsetMinutes ?? 0);
+  const accounting = useUsageAnalyticsAccounting(enabled ? slice?.accounting : undefined, query.timeZoneOffsetMinutes ?? 0);
   const language = getPreferredLanguage();
   const key = `${query.metric}\u0000${query.costBasis}\u0000${query.timeZoneOffsetMinutes ?? 0}\u0000${language}`;
   const view = React.useMemo(() => {
@@ -498,8 +503,12 @@ export function isUsageAccountingUnread(slice: Pick<UsageQueryResultSlice, 'acco
 }
 
 /** The reads that decide whether an empty body is waiting, unread or short of data. */
+function usageReadWaitsOnAccounting(slice: Pick<UsageQueryResultSlice, 'accounting' | 'sources'>, source: string): boolean {
+  return source === 'how_you_work' && isUsageAccountingUnread(slice);
+}
+
 function usageReadDependencies(slice: UsageQueryResultSlice, sources: readonly string[]): readonly string[] {
-  return sources.includes('how_you_work') && !sources.includes('accounting') && isUsageAccountingUnread(slice)
+  return !sources.includes('accounting') && sources.some(source => usageReadWaitsOnAccounting(slice, source))
     ? [...sources, 'accounting'] : sources;
 }
 
@@ -518,24 +527,34 @@ export function UsageBodyNoUsage(props: Readonly<{
   onRetry: UsageRetryRead;
   /** The shape the body will take, so its first read holds that room. */
   readingShape?: React.ComponentProps<typeof UsageBodyReading>['shape'];
+  /** The scene a card with room draws for its own empty period; the Usage page keeps every empty card to one line. */
+  scene?: React.ComponentProps<typeof SurfaceStateCard>['scene'];
 }>) {
   if (isUsageReadOutstanding(props.slice, ['accounting']))
     return <UsageBodyReading testID={`${props.testID}.loading`} waitingOn={{ slice: props.slice, sources: USAGE_ACCOUNTING_SOURCES }} {...(props.readingShape ? { shape: props.readingShape } : {})} />;
   if (!props.slice.accounting)
     return <UsageBodyReadFailed slice={props.slice} sources={USAGE_ACCOUNTING_SOURCES} testID={props.testID} onRetry={props.onRetry} />;
-  return <UsageBodyNoUsageLine slice={props.slice} testID={props.testID} />;
+  return <UsageBodyNoUsageLine slice={props.slice} testID={props.testID} scene={props.scene} />;
 }
 
 /**
  * The settled "nothing recorded" line of an answered usage read. A body that keeps its drawing (the wide Daily chart's
  * flat days) lays it over that drawing (`replacesContent={false}`), so the card never stands wordless.
  */
-export function UsageBodyNoUsageLine(props: Readonly<{ slice: UsageQueryResultSlice; testID: string; replacesContent?: boolean }>) {
+export function UsageBodyNoUsageLine(props: Readonly<{
+  slice: UsageQueryResultSlice;
+  testID: string;
+  replacesContent?: boolean;
+  scene?: React.ComponentProps<typeof SurfaceStateCard>['scene'];
+}>) {
+  const onUsagePage = useUsageWidgetPageHasCoverageDetail();
   const reasonKey: TranslationKeyNoParams = readUsageAppCallsEnvironmentIds(props.slice.shownQuery.sources) !== null
     ? 'usage.board.page.noAppCallsReason'
     : 'usage.board.page.noUsageReason';
   // The page already said "No usage in this period" and its next step: this card only holds its quiet line.
   if (useUsageWidgetPageNothingRecorded()) return <UsageBodyNothingYet testID={props.testID} />;
+  if (props.scene && !onUsagePage) return <SurfaceStateCard testID={`${props.testID}.empty`} kind="empty" replacesContent scene={props.scene}
+    title={t('usage.board.page.noUsageTitle')} reason={t(reasonKey)} />;
   return (
     <UsageBodyInsufficient
       testID={`${props.testID}.empty`}
@@ -1011,10 +1030,12 @@ export function readUsagePageFailure(
   // (r226 #61), and the page's one Retry rereads it (ruling 11-25 00:15Z: the header is the one recovery surface).
   const workPartlyRead = readUsagePageWorkRetryable(slices);
   if (!scopeRefusal && !retryable.length && !ownershipUnproven && !workPartlyRead) return null;
-  // A failed accounting reread can still carry the retained answer. A pending sibling can still supply content.
+  // A failed accounting reread can still carry the retained answer. A pending sibling can still supply content. A How you
+  // work answer beside unread accounting fills no card (its bodies read accounting first), so it keeps no card (USAGE 346 N1).
   const pageUnread = retryable.length > 0 && !scopeRefusal && !ownershipUnproven && !workPartlyRead
     && !slices.some(slice => slice.accounting !== undefined || isUsageNoPlansAnswer(slice) || slice.sources.some(source => isUsagePageReadSource(source)
-      && (source.status === 'available' || source.status === 'partial' || source.status === 'stale' || source.status === 'pending')));
+      && (source.status === 'available' || source.status === 'partial' || source.status === 'stale' || source.status === 'pending')
+      && !usageReadWaitsOnAccounting(slice, usagePageReadFamily(source.source))));
   const quiet = !ownershipUnproven && retryable.every(source => source.source === 'work');
   const answeredQuota = new Set(slices.flatMap(slice => slice.sources.flatMap(source =>
     source.source !== 'quota' && usagePageReadFamily(source.source) === 'quota'

@@ -101,15 +101,11 @@ function sideQuestionRunner(screen: Screen) {
 }
 
 function sizeField(screen: Screen) {
-  const row = screen
-    .findAllByType(Item)
-    .find(
-      (node) =>
-        node.props?.rightElement?.props?.testID ===
-        'settings-session-sideQuestion-maxSeedChars-input',
-    );
-  if (!row) throw new Error('Missing the side question size field');
-  return row.props.rightElement.props;
+  const field = screen.findByTestId(
+    'settings-session-sideQuestion-maxSeedChars-input',
+  );
+  if (!field) throw new Error('Missing the side question size field');
+  return field.props;
 }
 
 beforeEach(() => {

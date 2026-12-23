@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema, lazyDefinition } from '../lazyZodSchema.js';
+import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { PluginJsonValueV2Schema } from '../plugins/contributions/publicTypes.js';
@@ -160,6 +161,7 @@ export const HealthCheckSourceConfigV1Schema = lazyZodSchema(() => z.union([
     HealthCheckSourceConfigV1BaseSchema.check(z.refine(hasConsistentChecks)), environmentNotificationSource,
 ]));
 export type HealthCheckSourceConfigV1 = z.infer<typeof HealthCheckSourceConfigV1Schema>;
+export const StoredHealthCheckSourceConfigV1Schema = createStoredReadSchema(HealthCheckSourceConfigV1Schema);
 export const HealthCheckSourceConfigV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(HealthCheckSourceConfigV1Schema));
 
 export const HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 = {
@@ -291,6 +293,7 @@ export const HealthCheckSetupPreviewResultV1ProtocolSchema = lazyDefinition(() =
 export const HealthCheckTransitionV1Schema = lazyZodSchema(() => z.strictObject({
     sourceInstanceId: z.string(), subject: HealthCheckSubjectV1Schema, checkId: z.string(),
     transition: z.enum(['failed', 'recovered']), observedAt: z.number().check(z.int(), z.minimum(0)),
+    failureStatus: z.optional(z.literal('degraded')),
     vantage: z.optional(HealthCheckProbeVantageV1Schema),
 }));
 export type HealthCheckTransitionV1 = z.infer<typeof HealthCheckTransitionV1Schema>;

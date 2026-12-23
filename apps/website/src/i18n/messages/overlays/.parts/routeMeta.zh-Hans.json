@@ -127,16 +127,16 @@
   },
   "/security": {
     "title": "Happier 端到端加密：relay 能看到什么",
-    "description": "会话内容在写下它的那台设备上就已封装。密钥在哪里、relay 在没有密钥时仍能读到哪些列，以及切换到明文存储策略后会变成什么样。",
-    "ogTitle": "端到端加密，密钥在你自己的设备上",
-    "ogDescription": "你的会话在制造它的设备上用一把每会话密钥加密，relay 拿到的是一份它无从打开的封装副本。它还能看到什么，这里逐项点名，不含糊。",
+    "description": "加密账户中受支持的会话内容受到端到端加密保护。你的 Home 可以读取以明文存储的内容。了解加密密钥如何共享。查看 relay 在同步过程中可以读取哪些数据。",
+    "ogTitle": "Happier 的端到端加密",
+    "ogDescription": "Happier 对加密账户中受支持的会话内容进行端到端加密。你的 Home 可以读取以明文存储的内容。",
     "ogImageAlt": "Happier 字标，下方写着：一个客户端，面向每一个 AI 编码智能体。"
   },
   "/enterprise": {
     "title": "面向团队的自托管 Happier：SSO、mTLS",
     "description": "自托管 Happier relay：GitHub 组织与 OIDC 群组门禁、mTLS、离职重新校验、存储策略、留存期、Docker/Postgres。",
     "ogTitle": "自托管 Happier 的 relay，放在你自己的 SSO 之后",
-    "ogDescription": "一个由你托管的 relay，锁定到你的 GitHub 组织或 OIDC 群组，带客户端证书、离职重新校验，以及由你选择的存储策略。全部 MIT 许可。",
+    "ogDescription": "一个由你托管的 relay，锁定到你的 GitHub 组织或 OIDC 群组，带客户端证书、离职重新校验，以及由你选择的存储策略。relay 的源代码按 FSL 许可公开。",
     "ogImageAlt": "Happier 字标，下方写着：一个客户端，面向每一个 AI 编码智能体。"
   },
   "/plans": {
@@ -147,10 +147,10 @@
     "ogImageAlt": "带有关于“用一个客户端连接所有 AI 编程智能体”英文标语的 Happier 文字标志。"
   },
   "/open": {
-    "title": "开源理念与财务透明 — Happier",
-    "description": "了解 Happier 为何全栈采用 MIT 许可证、如何在不设功能付费墙的前提下维持长期开发，以及我们每月公开收支明细的开源财务承诺与支持方式。",
+    "title": "开源理念 — Happier",
+    "description": "了解 Happier 为何采用 MIT 许可证、项目如何筹集资金持续开发，以及你可以通过哪些方式支持项目，让软件继续免费向所有人开放。",
     "ogTitle": "Happier 如何保持免费 — 开源理念",
-    "ogDescription": "没有企业版功能阉割的五项开源承诺、每月公开的成本与收入账目，以及通过托管服务、Supporter Pack 与 GitHub Sponsors 支持 Happier 的三种方式。",
+    "ogDescription": "了解 Happier 的五项开源承诺，以及通过托管服务、Supporter Pack 和 GitHub Sponsors 支持项目的三种方式。",
     "ogImageAlt": "带有关于“用一个客户端连接所有 AI 编程智能体”英文标语的 Happier 文字标志。"
   }
 }

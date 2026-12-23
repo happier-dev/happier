@@ -16,7 +16,7 @@ import { readPolarVoicePackOrders } from "@/app/voice/voicePacksConfig";
 import { isAccountIdForStorageKey } from "@happier-dev/protocol/auth/accountIdForStorageKey";
 import { eraseExpiredBackupVaultForAccount, reconcileVerifiedBackupVaultInTx, revokeBackupVaultKeysForAccount } from "@/app/backupVault/lifecycle";
 import { deliverDueBackupVaultLapseNotices } from "@/app/backupVault/lapseNotices";
-import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/plans/creditLedgerFacade";
+import { readKnownVoicePackOrderIdsByAccount, reconcileVoicePackOrdersInTx } from "@/app/plans/creditLedgerFacade";
 
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
@@ -32,7 +32,7 @@ import {
     schedulePolarReferralCreditsForRenewal,
     settlePolarCustomerReferralCreditsInTx,
 } from './customerReferralRewards';
-import { combineBillingFacts, deriveRevenueCatFacts, isMonthlyRevenueCatPlanProduct, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, qualifiesForSupporterPack } from "./billingFacts";
+import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isMonthlyRevenueCatPlanProduct, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, qualifiesForSupporterPack } from "./billingFacts";
 import { isOccupyingPolarSubscription, type SubscriberTerm } from "./subscriberIntake";
 import { acceptBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
 import { providerPlanProjectionSelect, readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
@@ -352,9 +352,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     const backupVaultConfig = backupVaultRead.config;
     const readClock = deps.now ?? (() => new Date());
     const now = readClock();
-    const knownPackOrders = new Map(await Promise.all(refs.map(async id => [id,
-        isAccountIdForStorageKey(id) && deps.polar ? await readKnownVoicePackOrderIds(id) : [],
-    ] as const)));
+    const knownPackOrders = deps.polar
+        ? await readKnownVoicePackOrderIdsByAccount(refs.filter(isAccountIdForStorageKey))
+        : new Map<string, readonly string[]>();
     const read = async (id: string) => {
         const addOnConfig = isAccountIdForStorageKey(id) ? table.config?.alwaysOn : undefined;
         const [polarRead, storeRead] = await Promise.all([
@@ -369,7 +369,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const subscriber = storeRead?.subscriber ?? null;
         const plans = table.config?.plans ?? [];
         const polar = deriveBillingFacts({ subscriptions, orders, plans });
-        const revenueCat = deriveRevenueCatFacts(subscriber, plans, now);
+        const revenueCat = deriveRevenueCatFacts(subscriber, plans, now, {
+            sandboxEarnsSupporter: readSandboxSupporterRefs(deps.env).has(id),
+        });
         const paidCheckout = deps.paidCheckout && id === refs[0] ? deps.paidCheckout : null;
         const checkoutOrder = paidCheckout ? findAccountPolarCheckoutOrder(paidCheckout, id, orders) : undefined;
         const knownOrderIds = knownPackOrders.get(id) ?? [];

@@ -108,14 +108,15 @@ describe('Recovery key native disclosure', () => {
         await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'settingsAccount.secretKeyCopyFailed'));
         expect(fs.files.size).toBe(0);
     });
-    it.each(['ios', 'android'] as const)('cleans the staging copy when the %s destination chooser is dismissed', async (os) => {
+    it.each(['ios', 'android'] as const)('cleans the staging copy quietly when the %s destination chooser is dismissed', async (os) => {
         platform.OS = os;
         sharing.canceled = true;
         await exportSyntheticKey();
         const handoff = os === 'android' ? sharing.saved : sharing.observed;
         expect(handoff, `${os} must reach the destination chooser before dismissing it`).toHaveBeenCalledOnce();
-        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'settingsAccount.secretKeyCopyFailed'));
-        expect(fs.files.size).toBe(0);
+        await vi.waitFor(() => expect(fs.files.size).toBe(0));
+        await flushHookEffects();
+        expect(Modal.alert).not.toHaveBeenCalled();
     });
     it('cleans an unavailable iOS disclosure and preserves the error UI', async () => {
         sharing.available = false;

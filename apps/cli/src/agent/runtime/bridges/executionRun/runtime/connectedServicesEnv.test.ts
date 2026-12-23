@@ -229,7 +229,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
             },
         });
         const input = projectActionWorkflowSelectionInputV1('review.start', {
-            sessionId: 's1', engineIds: ['codex'], instructions: 'Review.',
+            sessionId: 's1', reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review.',
         }, { connectedServices: selection });
         expect(await executor.execute('review.start', input, { surface: 'ui' })).toMatchObject({
             ok: true, result: { results: [{ ok: true }] },

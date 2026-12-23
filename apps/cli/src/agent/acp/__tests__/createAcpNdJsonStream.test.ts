@@ -5,7 +5,7 @@ import { createAcpFilteredStdoutReadable } from '../createAcpFilteredStdoutReada
 import { AcpNdJsonProtocolError, createAcpNdJsonStream } from '../createAcpNdJsonStream';
 import type { TransportHandler } from '@/agent/transport/TransportHandler';
 import { nodeToWebStreams } from '../nodeToWebStreams';
-import { getHolderReplayRange, setHolderReplayRange } from '@/subprocess/supervision/sessionHolderReplayPosition';
+import { getHolderReplayRange, setHolderReplayRange } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
 
 describe('createAcpNdJsonStream', () => {
   it('parses the final message even when the input ends without a trailing newline', async () => {

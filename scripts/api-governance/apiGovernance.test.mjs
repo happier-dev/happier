@@ -28,6 +28,42 @@ test('a competing API publisher cannot replace outputs without the publication l
   }, { lockPath: resolveWorkspaceBundleLockPath(root) });
 });
 
+test('Plugin SDK governance follows the browser target in the nearest package imports scope', async t => {
+  const root = await createEntrypointFixture('@happier-dev/plugin-sdk-fixture');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const runtimeRoot = join(root, 'node_modules/@fixture/runtime');
+  await writeFixtureFile(root, 'src/runtime.ts', [
+    '/** @moduleRealm browser */',
+    "import { engine } from '@fixture/runtime';",
+    'export const run = engine;',
+    '',
+  ].join('\n'));
+  await writeFixtureFile(runtimeRoot, 'package.json', JSON.stringify({
+    name: '@fixture/runtime',
+    type: 'module',
+    exports: { browser: './dist/browser.js', default: './dist/node.js' },
+    imports: { '#engine': './dist/node.js' },
+  }));
+  await writeFixtureFile(runtimeRoot, 'dist/package.json', JSON.stringify({
+    type: 'module',
+    imports: { '#engine': { browser: './engine.browser.js', default: './node.js' } },
+  }));
+  const unsafe = "export { readFileSync as engine } from 'node:fs';\n";
+  await writeFixtureFile(runtimeRoot, 'dist/browser.js', "export { engine } from '#engine';\n");
+  await writeFixtureFile(runtimeRoot, 'dist/engine.browser.js', unsafe);
+  await writeFixtureFile(runtimeRoot, 'dist/node.js', unsafe);
+
+  const cli = join(REPOSITORY_ROOT, 'packages/plugin-sdk/scripts/apiSurfaceCli.mjs');
+  const run = () => spawnSync(process.execPath, [cli, '--package-root', root, '--materialize-source'], { encoding: 'utf8' });
+  const rejected = run();
+  assert.equal(rejected.status, 1, rejected.stderr);
+  assert.match(rejected.stderr, /reaches Node builtin node:fs.*#engine \(@fixture\/runtime\/dist\/engine\.browser\.js\)/u);
+
+  await writeFixtureFile(runtimeRoot, 'dist/engine.browser.js', 'export const engine = 1;\n');
+  const accepted = run();
+  assert.equal(accepted.status, 0, accepted.stderr);
+});
+
 async function writeFixtureFile(root, relativePath, contents) {
   const path = join(root, relativePath);
   await mkdir(dirname(path), { recursive: true });

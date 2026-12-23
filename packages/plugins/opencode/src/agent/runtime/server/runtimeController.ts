@@ -239,13 +239,12 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   };
 
   const markServerReadinessUnavailableFallback = (error: unknown): void => {
-    const snapshot = params.readManagedServiceSnapshot?.();
-    if (!snapshot || snapshot.state !== 'healthy') return;
+    if (!params.readManagedServiceSnapshot) return;
     params.ctx.logger.debug('[OpenCodeServer] provider event subscription unavailable before server.connected; falling back to managed-server health readiness', {
       error,
     });
-    serverConnected = true;
-    wakeServerConnectedWaiters();
+    // Preserve the subscription outcome even if managed health has yet to recover.
+    markServerConnected();
   };
 
   const waitForServerConnectedBeforePrompt = async (turnId: string): Promise<boolean> => {
@@ -382,6 +381,12 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     const providerId = readNonBlankOpaqueIdentifier(info.providerID);
     const modelId = readNonBlankOpaqueIdentifier(info.modelID);
     return providerId && modelId ? `${providerId}/${modelId}` : null;
+  };
+  const observeAppliedProviderVariant = (model: OpenCodePromptModel | null, variant: string | null): void => {
+    if (!params.providerModelId || (model && readNativeModelId(model) !== params.providerModelId)
+      || modelCatalog.appliedProviderVariant === variant) return;
+    modelCatalog = { ...modelCatalog, appliedProviderVariant: variant };
+    publishRuntimeEvent({ kind: 'model-catalog-observed', ...projectOpenCodeRuntimeScope(params.scope), emittedAtMs: Date.now() });
   };
   const observeNativeSelection = (model: NonNullable<ReturnType<typeof readOpenCodeV2ModelRef>>, committed: boolean): void => {
     const currentModelId = `${model.providerID}/${model.modelID}`;
@@ -1378,6 +1383,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (pendingCancellation?.turnId === hostTurnId && !(error instanceof Error) && isOpenCodeNativeAbortError(error)) {
       return await settleCancelledTurn(hostTurnId);
     }
+    // OpenCode 2.6 ends a rejected permission by aborting the assistant message;
+    // the denial, not a provider failure, is that Turn's cause.
+    const permissionRejectionMessage = !(error instanceof Error) && isOpenCodeNativeAbortError(error)
+      ? currentTurnPermissionRejectionMessage
+      : null;
     const turnId = claimOpenCodeActiveTurnForTerminalEvent(state);
     if (!turnId) return false;
     const emittedAtMs = Date.now();
@@ -1388,7 +1398,12 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       scope: params.scope,
       turnId,
       emittedAtMs,
-      issue: buildOpenCodeProviderErrorIssue({
+      issue: permissionRejectionMessage !== null ? buildOpenCodeRuntimeIssue({
+        code: 'opencode_permission_denied',
+        source: 'permission_blocked',
+        message: permissionRejectionMessage,
+        occurredAt: emittedAtMs,
+      }) : buildOpenCodeProviderErrorIssue({
         code: 'opencode_provider_session_error',
         error,
         occurredAt: emittedAtMs,
@@ -1565,7 +1580,6 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     try {
       const result = await params.ctx.ui.askQuestions({
         kind: 'questions',
-        title: 'OpenCode question',
         questions: hostQuestions as [typeof hostQuestions[number], ...typeof hostQuestions[number][]],
       }, childAttention ? { lifetime: 'occurrence', signal: params.ctx.abort.compose([params.ctx.abort.signal, childAttention.signal]) } : undefined)
         .catch(() => undefined);
@@ -2090,6 +2104,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
 
     if (type === 'session.idle') {
       await handleStatus({ type: 'idle' }, { forceHistoryRefresh: true });
+      // OpenCode V2 can refuse an execution before any assistant message exists (an unavailable
+      // variant), so history has nothing to attribute: the execution's own failure settles the turn.
+      if (properties.executionOutcome === 'failed' && eventSessionId === state.providerSessionId) {
+        await failCurrentTurnForProviderSessionError(properties.error);
+      }
       return;
     }
 
@@ -2718,6 +2737,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
               ...(meta?.delivery ? { delivery: meta.delivery } : {}),
             })]);
             if (meta?.delivery !== 'steer') assertPromptTurnStillOwnsDispatch();
+            observeAppliedProviderVariant(modelForPrompt, variantForPrompt);
           } finally {
             messageHandlers.delete(retirePendingCallback);
             if (nativeCommandTurnId === turnId) nativeCommandResponsePending = false;
@@ -2788,6 +2808,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           if (pendingPromptAcceptance === awaitingResponse) pendingPromptAcceptance = null;
         }
         assertPromptTurnStillOwnsDispatch();
+        observeAppliedProviderVariant(modelForPrompt, variantForPrompt);
         void refreshCommandCatalog().catch((error: unknown) => params.ctx.logger.warn('opencode_command_catalog_read_failed', { error }));
         const admittedMessageId = committedProviderUserMessageId
           ?? readNonBlankOpaqueIdentifier(asRecord(promptSubmission)?.id);
@@ -3045,6 +3066,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       if (promptConfigUpdate.variant) {
         await client.sessionSetModel({ sessionId: providerSessionId, model: followsNativeSelection ? null : promptModel, variant: promptConfigUpdate.variant });
         state.promptVariant = promptConfigUpdate.variant;
+        if (params.dialect === 'v2') observeAppliedProviderVariant(promptModel, promptConfigUpdate.variant);
       }
       if (promptConfigUpdate.hasConfig) {
         state.promptConfig = promptConfigUpdate.config;
@@ -3153,7 +3175,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       resetServerConnectedReadiness();
     },
   };
+  const observeManagedServiceSnapshot: OpenCodeManagedServerTurnInterruptionSupervisor['observeManagedServiceSnapshot'] = (input) => {
+    if (input?.snapshot) wakeServerConnectedWaiters();
+    return managedServerTurnInterruptionSupervisor.observeManagedServiceSnapshot(input);
+  };
   return Object.assign(operations, {
-    observeManagedServiceSnapshot: managedServerTurnInterruptionSupervisor.observeManagedServiceSnapshot,
+    observeManagedServiceSnapshot,
   });
 }

@@ -17,6 +17,7 @@ import { SESSION_HOLDER_CHILD_TAG, SESSION_HOLDER_STREAM_PROCESS_TAG } from './s
 import { logger } from '@/ui/logger';
 import { measureSessionLaunchPhase, startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { isOwnerOnlyPath, resolveOwnerOnlySocketRoot } from '@/utils/ipc/ownerOnlyLocalEndpoint';
+import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
@@ -25,8 +26,9 @@ import { connectSessionTarget, createTargetHolderSocketPath, readSessionTargetPl
 import { PROCESS_TERMINATION_GRACE_MS } from './terminationPolicy';
 import { readManagedWorkspaceFailureCode } from '@/workspaces/source/managedWorkspaceFailure';
 import { resolveHolderWorkspaceCommand } from '@/workspaces/source/holderWorkspaceCommand';
-import { createWindowsJobCustodyName, resolveProcessCustodySupportExecutable, terminateProcessCustodyByJob } from './processCustody';
-import { setHolderReplayRange, type HolderReplayRange } from './sessionHolderReplayPosition';
+import { PROCESS_OWNER_ENV_KEY, parseProcessOwnerTag } from '@/processes/ownerTag';
+import { createWindowsJobCustodyName, parseProcessCustodyHandshakeLine, resolveProcessCustodySupportExecutable, terminateProcessCustodyByJob } from './processCustody';
+import { setHolderReplayRange, type HolderReplayRange } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
 
 /**
  * Client side of the per-Session holder (`happier-session-holder`, built and
@@ -165,27 +167,32 @@ class HolderFrameBuffer {
 }
 
 /**
- * Each Session's local Agent-tree roots, by the Session's hosted scope (one process can host
- * several Sessions): its holders, whose children are the Agents (each leads its own process group
- * under the holder), and the Session-owned managed service processes an Agent runs through (for
- * example an Agent server). The Session MCP endpoint admits only peers inside that tree.
+ * Local Agent-tree roots, indexed by pid so a connection can resolve the scopes that own its
+ * observed ancestry or process group without walking other Sessions. Only Agent and managed
+ * process roots can match a process group. Holder roots match ancestry only.
  */
-type SessionAgentTreeRoot = Readonly<{ holderPid?: number; pid?: number }>;
+type SessionAgentTreeRoot = Readonly<{ scope: object; groupLeader: boolean }>;
 const processHolderScope = {};
-const heldProcessesByScope = new WeakMap<object, Set<SessionAgentTreeRoot>>();
+const agentTreeRootsByPid = new Map<number, Set<SessionAgentTreeRoot>>();
 
-/** The current Session's key for `readSessionAgentTreeRoots` (the process itself outside a session host). */
+/** The current Session's custody scope (the process itself outside a session host). */
 export function currentSessionHolderScope(): object {
     return readHostedSessionScope() ?? processHolderScope;
 }
 
-/** Live local holder pids and Agent pids (process-group leaders) of one Session. */
-export function readSessionAgentTreeRoots(scope: object): Readonly<{ holderPids: readonly number[]; agentPids: readonly number[] }> {
-    const children = [...heldProcessesByScope.get(scope) ?? []];
-    return {
-        holderPids: children.flatMap(child => child.holderPid === undefined ? [] : [child.holderPid]),
-        agentPids: children.flatMap(child => child.pid === undefined ? [] : [child.pid]),
-    };
+export function readSessionAgentTreeScopes(
+    ancestors: readonly Readonly<{ pid: number }>[], processGroupId: number | undefined,
+): ReadonlySet<object> {
+    const scopes = new Set<object>();
+    for (const { pid } of ancestors) {
+        for (const root of agentTreeRootsByPid.get(pid) ?? []) scopes.add(root.scope);
+    }
+    if (processGroupId !== undefined) {
+        for (const root of agentTreeRootsByPid.get(processGroupId) ?? []) {
+            if (root.groupLeader) scopes.add(root.scope);
+        }
+    }
+    return scopes;
 }
 
 /**
@@ -194,23 +201,19 @@ export function readSessionAgentTreeRoots(scope: object): Readonly<{ holderPids:
  */
 export function trackSessionManagedProcess(child: Readonly<{ pid?: number }> & Pick<NodeJS.EventEmitter, 'once'>): void {
     if (child.pid === undefined) return;
-    trackSessionAgentTreeRoot(Object.freeze({ pid: child.pid }), child);
+    const forget = indexSessionAgentTreeRoot(child.pid, { scope: currentSessionHolderScope(), groupLeader: true });
+    child.once('exit', forget);
+    child.once('error', forget);
 }
 
-function trackSessionHeldProcess(child: SessionHolderChild): void {
-    // A target's pids are not this Machine's; its Agents cannot reach this endpoint.
-    if (child.target) return;
-    trackSessionAgentTreeRoot(child, child);
-}
-
-function trackSessionAgentTreeRoot(root: SessionAgentTreeRoot, lifetime: Pick<NodeJS.EventEmitter, 'once'>): void {
-    const scope = currentSessionHolderScope();
-    let children = heldProcessesByScope.get(scope);
-    if (!children) heldProcessesByScope.set(scope, children = new Set());
-    children.add(root);
-    const forget = () => { children.delete(root); };
-    lifetime.once('exit', forget);
-    lifetime.once('error', forget);
+function indexSessionAgentTreeRoot(pid: number, root: SessionAgentTreeRoot): () => void {
+    let roots = agentTreeRootsByPid.get(pid);
+    if (!roots) agentTreeRootsByPid.set(pid, roots = new Set());
+    const indexed = roots;
+    indexed.add(root);
+    return () => {
+        if (indexed.delete(root) && indexed.size === 0) agentTreeRootsByPid.delete(pid);
+    };
 }
 
 /**
@@ -298,8 +301,7 @@ export type SessionHolderTarget = Readonly<{
      * Awaits declared-file publication before launch; throws a typed refusal
      * for anything the launch step did not place there.
      */
-    prepareLaunch?(launch: Readonly<{ command: string; args: readonly string[]; cwd?: string; env?: NodeJS.ProcessEnv;
-        requiredFiles?: readonly string[]; providerEnvironmentKeys?: readonly string[]; signal?: AbortSignal }>): Readonly<{ command: string; args: readonly string[]; cwd?: string; env: Readonly<NodeJS.ProcessEnv> }>
+    prepareLaunch?(launch: Pick<SessionHolderLaunch, 'command' | 'args' | 'cwd' | 'env' | 'requiredFiles' | 'providerEnvironmentKeys' | 'signal'>): Readonly<{ command: string; args: readonly string[]; cwd?: string; env: Readonly<NodeJS.ProcessEnv> }>
         | Promise<Readonly<{ command: string; args: readonly string[]; cwd?: string; env: Readonly<NodeJS.ProcessEnv> }>>;
 }>;
 
@@ -314,7 +316,7 @@ export type SessionHolderLaunch = Readonly<{
     command: string;
     args: readonly string[];
     cwd?: string;
-    env?: NodeJS.ProcessEnv;
+    env?: ProcessEnvInput;
     requiredFiles?: readonly string[];
     /** Exact late Provider overlay names admitted for this native Agent launch. */
     providerEnvironmentKeys?: readonly string[];
@@ -755,6 +757,7 @@ export class SessionHolderChild extends HolderProcess {
     private nextReplyId = 1;
     /** The Session this client serves (its Session MCP endpoint takes the relays the holder carries). */
     private readonly holderScope = currentSessionHolderScope();
+    private releaseAgentTree: (() => void) | undefined;
     private holderInstanceId: string | undefined;
     /** The hello can report a terminal Agent before replay reaches its exit frame. */
     private exitedOnAttach = false;
@@ -772,7 +775,10 @@ export class SessionHolderChild extends HolderProcess {
         this.target = target;
         this.attached = new Promise(resolve => { this.resolveAttached = resolve; });
         // A holder that never said hello leaves nothing to wait for.
-        this.once('error', () => this.resolveAttached());
+        this.once('error', () => {
+            this.releaseAgentTree?.();
+            this.resolveAttached();
+        });
         const stdin = new Writable({
             write: (chunk: Buffer, _encoding, callback) => this.sendFrame('i', chunk, callback),
             final: (callback) => this.sendFrame('c', new Uint8Array(), callback),
@@ -781,6 +787,22 @@ export class SessionHolderChild extends HolderProcess {
         Object.defineProperty(this, 'stdout', { value: this.stdoutStream, writable: true, configurable: true });
         Object.defineProperty(this, 'stderr', { value: this.stderrStream, writable: true, configurable: true });
         Object.defineProperty(this, 'stdio', { value: [stdin, this.stdoutStream, this.stderrStream, undefined, undefined], configurable: true });
+    }
+
+    /** Publish the local roots when launch, readiness or adoption gives us their pids. */
+    trackAgentTree(): void {
+        this.releaseAgentTree?.();
+        // A target's pids are not local. A detached or exited holder cannot admit new peers.
+        if (this.target || this.closed || this.hasExitedAgent) return;
+        const releaseHolder = this.holderPid === undefined ? undefined
+            : indexSessionAgentTreeRoot(this.holderPid, { scope: this.holderScope, groupLeader: false });
+        const releaseAgent = this.pid === undefined ? undefined
+            : indexSessionAgentTreeRoot(this.pid, { scope: this.holderScope, groupLeader: true });
+        this.releaseAgentTree = () => {
+            releaseHolder?.();
+            releaseAgent?.();
+            this.releaseAgentTree = undefined;
+        };
     }
 
     /** Asks the holder to signal the Agent's process group (Windows: the Agent root). */
@@ -797,8 +819,7 @@ export class SessionHolderChild extends HolderProcess {
      */
     async terminateGroup(options: Readonly<{ graceMs: number; firstSignal?: 'SIGHUP' | 'SIGINT' | 'SIGTERM' | 'SIGKILL' }>): Promise<void> {
         if (this.windowsJob) {
-            // The launcher confirms ownership before exiting successfully. The
-            // holder's control channel may not have attached yet.
+            // The launcher confirms ownership before the holder's control channel attaches.
             if (!await this.windowsJob.launched) throw new Error('Held Agent Job ownership could not be verified');
             const outcome = await terminateProcessCustodyByJob(this.windowsJob);
             if (outcome !== 'absent') throw new Error('Held Agent Job termination could not be verified');
@@ -926,6 +947,7 @@ export class SessionHolderChild extends HolderProcess {
         if (!socket || socket.destroyed) return Promise.resolve();
         this.acknowledgeDelivered();
         this.closed = true;
+        this.releaseAgentTree?.();
         this.socket = null;
         return new Promise((resolve) => {
             socket.once('close', () => resolve());
@@ -941,6 +963,7 @@ export class SessionHolderChild extends HolderProcess {
     /** Leaves the Agent running and the holder holding it, for a later attach. */
     detach(): void {
         this.closed = true;
+        this.releaseAgentTree?.();
         this.socket?.destroy();
         this.socket = null;
     }
@@ -992,7 +1015,10 @@ export class SessionHolderChild extends HolderProcess {
         }
         socket.on('error', () => { /* `close` below owns the outcome. */ });
         socket.on('close', () => {
-            if (this.socket === socket) this.socket = null;
+            if (this.socket === socket) {
+                this.socket = null;
+                this.releaseAgentTree?.();
+            }
             if (!this.socket) attachedHolderClients.delete(this);
             const failure = this.workspaceChannelFailure(socket.errored);
             for (const [id, resolve] of this.pendingReplies) resolve({ id, ...failure });
@@ -1272,6 +1298,7 @@ export class SessionHolderChild extends HolderProcess {
     private observeExit(status: Readonly<{ code: number | null; signal: number | null }>): void {
         if (this.exitSeen) return;
         this.exitSeen = true;
+        this.releaseAgentTree?.();
         const signal = signalNumberToName(status.signal);
         Object.defineProperty(this, 'exitCode', { value: status.code, writable: true, configurable: true });
         Object.defineProperty(this, 'signalCode', { value: signal, writable: true, configurable: true });
@@ -1339,7 +1366,8 @@ export function spawnSessionHolderChild(
         ...(launch.windowsVerbatimArguments ? ['--windows-verbatim'] : []), ...holderTerminalArgs(launch), '--', launch.command, ...launch.args];
     // Windows: the holder outlives its runner as on Linux and macOS. The custody helper starts it
     // outside the runner's owner Job (whose cleanup terminates that Job), in a kill-on-close Job of
-    // its own, and exits; the holder's readiness line still arrives on this stdout.
+    // its own. Hosted Runs keep the launcher as the native ancestry witness for the
+    // held provider. The holder's readiness line still arrives on stdout.
     const heldLaunchHelper = process.platform === 'win32' ? resolveProcessCustodySupportExecutable('win32') : null;
     if (process.platform === 'win32' && !heldLaunchHelper) {
         throw new PluginError({ code: 'session_holder_unavailable', retryable: false,
@@ -1348,8 +1376,11 @@ export function spawnSessionHolderChild(
     const windowsJob = heldLaunchHelper && launch.role !== 'primary' ? {
         executablePath: heldLaunchHelper, jobName: createWindowsJobCustodyName(randomBytes(16).toString('hex')),
     } : undefined;
+    const retainRunLauncher = windowsJob !== undefined
+        && parseProcessOwnerTag(launch.env?.[PROCESS_OWNER_ENV_KEY])?.kind === 'run';
     const holder = heldLaunchHelper
-        ? spawn(heldLaunchHelper, ['held-launch', ...(windowsJob ? [`--job=${windowsJob.jobName}`] : []), '--', launch.executablePath, ...holderArgs], {
+        ? spawn(heldLaunchHelper, ['held-launch', ...(windowsJob ? [`--job=${windowsJob.jobName}`] : []),
+            ...(retainRunLauncher ? ['--wait-for-holder'] : []), '--', launch.executablePath, ...holderArgs], {
             ...spawnOptions,
             ...(launch.cwd ? { cwd: launch.cwd } : {}),
             ...(launch.env ? { env: launch.env } : {}),
@@ -1366,15 +1397,17 @@ export function spawnSessionHolderChild(
         stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true,
     });
+    let confirmJobLaunch: ((launched: boolean) => void) | undefined;
     const child = new SessionHolderChild(launch.socketPath, launch.role, undefined, windowsJob && {
         ...windowsJob,
         launched: new Promise<boolean>(resolve => {
-            holder.once('exit', code => resolve(code === 0));
+            if (retainRunLauncher) confirmJobLaunch = resolve;
+            else holder.once('exit', code => resolve(code === 0));
             holder.once('error', () => resolve(false));
         }),
     });
     child.holderPid = holder.pid;
-    trackSessionHeldProcess(child);
+    child.trackAgentTree();
     const sessionId = readHostedSessionScope()?.sessionId;
     let line = '';
     let settled = false;
@@ -1386,12 +1419,20 @@ export function spawnSessionHolderChild(
     };
     holder.once('error', fail);
     let launcherError = '';
-    holder.stderr?.setEncoding('utf8');
-    holder.stderr?.on('data', (chunk: string) => { if (launcherError.length < 4096) launcherError += chunk; });
+    if (holder.stderr) {
+        const diagnostics = createInterface({ input: holder.stderr });
+        diagnostics.on('line', line => {
+            if (retainRunLauncher && parseProcessCustodyHandshakeLine(line, windowsJob.jobName)) {
+                confirmJobLaunch?.(true);
+                return;
+            }
+            if (launcherError.length < 4096) launcherError += line + '\n';
+        });
+        diagnostics.once('close', () => confirmJobLaunch?.(false));
+    }
     const ended = () => fail(Object.assign(new Error(`Session holder ended before the Agent started${launcherError ? `: ${launcherError.trim()}` : ''}`), { code: 'session_holder_failed' }));
-    // The Windows launcher exits as soon as the holder runs; only its failure ends the start. The
-    // holder's own end shows as its stdout closing without a readiness line.
-    holder.once('exit', (code: number | null) => { if (!heldLaunchHelper || code !== 0) ended(); });
+    // Only the short-lived Windows launcher can exit successfully with the holder still starting.
+    holder.once('exit', (code: number | null) => { if (!heldLaunchHelper || retainRunLauncher || code !== 0) ended(); });
     // The holder closes its stdout after the readiness line; only an end without one is a failure.
     let readinessReceived = false;
     holder.stdout.once('end', () => { if (!readinessReceived) ended(); });
@@ -1410,13 +1451,16 @@ export function spawnSessionHolderChild(
         Object.defineProperty(child, 'pid', { value: ready.agentPid, writable: true, configurable: true });
         // The holder's own pid (the Windows launcher's pid is not the holder's).
         if (typeof ready.holderPid === 'number') child.holderPid = ready.holderPid;
+        child.trackAgentTree();
         connectHolder(child, () => {
             if (settled) return;
             settled = true;
             holder.removeAllListeners('exit');
             holder.stdout.removeAllListeners('end');
             holder.stdout.destroy();
-            holder.stderr?.destroy();
+            // The retained launcher closes stderr after publishing custody. The
+            // holder can report readiness before that independent acknowledgement.
+            if (!retainRunLauncher) holder.stderr?.destroy();
             // The Windows launcher could not take the holder out of an enclosing Job: the Agent
             // runs and is held, but ends with that Job (not observable anywhere else).
             if (launcherError.includes('held-launch:')) logger.warn('[SessionHolder] Held Agent stays in an enclosing Job', { detail: launcherError.trim() });
@@ -1544,7 +1588,7 @@ export function attachSessionHolderChild(socketPath: string, role: SessionHolder
             Object.defineProperty(child, 'pid', { value: hello.agentPid, writable: true, configurable: true });
             child.holderPid = hello.holderPid;
             child.adoptedMeta = hello.meta ?? null;
-            trackSessionHeldProcess(child);
+            child.trackAgentTree();
             resolve(child);
         }, reject, true);
     });
@@ -1718,7 +1762,7 @@ export function adoptSessionHolderChild(launch: Readonly<{ socketPath: string; r
         else Object.defineProperty(child, 'pid', { value: hello.agentPid, writable: true, configurable: true });
         child.holderPid = hello.holderPid;
         child.adoptedMeta = hello.meta ?? null;
-        trackSessionHeldProcess(child);
+        child.trackAgentTree();
         // Only an Agent that is really adopted carries the previous runner's turn.
         if (launch.turnId) environment[SESSION_HOLDER_ADOPTED_TURN_ENV_KEY] = launch.turnId;
         child.emit('spawn');

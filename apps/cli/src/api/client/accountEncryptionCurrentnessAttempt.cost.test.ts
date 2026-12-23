@@ -11,6 +11,7 @@ import {
 import { readAccountEncryptionModeFromCurrentness } from '@/api/client/accountEncryptionMode';
 import * as observationModule from '@/api/client/accountEncryptionCurrentnessObservation';
 import { resolveWorkflowAuthorizedSession } from '@/daemon/workflows/invocationRecoveryObserver';
+import { observeWorkflowSessionInputResult } from '@/daemon/workflows/stepExecution';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createSessionRecordFixture } from '@/testkit';
 
@@ -26,6 +27,7 @@ describe('account encryption currentness within-attempt reuse & security boundar
     const credentials = { token, encryption: null };
     const sessionId = 'c444444444444444444444444';
     let currentnessReads = 0;
+    let sessionReads = 0;
 
     const channel = await createRequesterCurrentnessSocketHarness();
     const server = createServer((req, res) => {
@@ -42,6 +44,7 @@ describe('account encryption currentness within-attempt reuse & security boundar
         return;
       }
       if (req.url === `/v2/sessions/${sessionId}`) {
+        sessionReads += 1;
         res.end(JSON.stringify({
           session: createSessionRecordFixture({
             id: sessionId,
@@ -76,6 +79,13 @@ describe('account encryption currentness within-attempt reuse & security boundar
           });
           expect(resolved?.machineId).toBe('m1');
         }
+        // Recovery observes the input through the Session it just authorized, not a second lookup.
+        const authorized = await resolveWorkflowAuthorizedSession({ credentials, sessionId, machineId: 'm1' });
+        if (!authorized) throw new Error('Expected the authorized Session');
+        const authorizedReads = sessionReads;
+        await observeWorkflowSessionInputResult({ credentials, sessionId, localId: 'input-1', snapshotAtMs: Date.now(),
+          resolvedSessionTarget: authorized.target }).catch(() => undefined);
+        expect(sessionReads).toBe(authorizedReads);
       });
 
       // Warm daemon Workflow tick must borrow the live observation (0 extra HTTP GETs, not 3).

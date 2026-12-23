@@ -15,7 +15,7 @@ import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/s
 import { createScopedBatchResolutionSingleFlight, createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { createNotAuthenticatedError, isAuthenticationResponseStatus } from '@/sync/runtime/connectivity/authErrors';
 import { HappyError } from '@/utils/errors/errors';
-import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import type { HomeTransportFields } from '@/sync/runtime/homeCarrier';
 import { createServerRequestForExplicitServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { createRpcCallError } from '@/sync/runtime/rpcErrors';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
@@ -64,11 +64,9 @@ function machineRowTimeoutError() {
 /** Legacy explicit transports already capture their physical URL/carrier/credential inputs.
  * Unlike an arbitrary request callback, these arguments establish a neutral pending read.
  * Production captured Account readers use the selected batch above. */
-export async function readExplicitMachineTransportRow(params: Readonly<{
+export async function readExplicitMachineTransportRow(params: HomeTransportFields & Readonly<{
     authorityKey: string;
     serverUrl: string;
-    runtimeOrigin?: string;
-    homeCarrier?: HomeCarrier;
     token: string;
     machineId: string;
     includeAccessClass?: boolean;
@@ -98,7 +96,7 @@ export async function readExplicitMachineTransportRow(params: Readonly<{
                     if (timeout.signal.aborted) throw Object.assign(machineRowTimeoutError(), { physicalMachineRowTimeout: true });
                     throw error;
                 } finally { clearTimeout(timer); merged.dispose(); }
-            }, { scope: params.homeCarrier ?? 'explicit-url', signal: params.signal });
+            }, { scope: params.homeCarrier ?? params.certificateEndpoint?.endpoint ?? 'explicit-url', signal: params.signal });
         } catch (error) {
             // A shorter incumbent physical attempt cannot spend a later reader's
             // remaining budget. Other transport/auth failures never trigger this retry.

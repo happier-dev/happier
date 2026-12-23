@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { parseQualifiedPluginActionId, SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { projectPluginActionRejectionV1, usePluginSurfaceActivity } from '@happier-dev/plugin-ui';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { seoSitesListRef } from '@happier-dev/seo-protocol/v1';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
 import { socialComposeLaunchInput, type SocialComposeMedia } from '../composeLaunch.js';
-import { attachment } from '../postRecords.js';
+import { attachment, type ScheduledCalendarRange } from '../postRecords.js';
+import { readSitePage, type SocialSeoSite } from '../siteSelection.js';
 import { hostedSecretPurpose, nativeProviders } from '../providerRegistry.js';
 import { postingAccountProfiles } from '../providerProtocol.js';
 import {
@@ -13,8 +16,11 @@ import {
 } from './model.js';
 import type { SocialScheduleProject } from './posts/SocialComposer.js';
 
-export function providerOperand(account: HistoryRow['account']) {
-  return { [account.service.pluginId === SOCIAL_PLUGIN_ID ? 'account' : 'contributedAccount']: account };
+type ProviderOperand = Readonly<{ account: HistoryRow['account'] }> | Readonly<{ contributedAccount: HistoryRow['account'] }>;
+
+/** Exactly one key is present, so the result is a plain JSON Action input. */
+export function providerOperand(account: HistoryRow['account']): ProviderOperand {
+  return account.service.pluginId === SOCIAL_PLUGIN_ID ? { account } : { contributedAccount: account };
 }
 
 export const socialRef = (localId: string) => ({ pluginId: SOCIAL_PLUGIN_ID, localId });
@@ -45,21 +51,36 @@ export type HistoryRow = Readonly<{
   contentHash?: string;
   campaign?: string;
   keywordListIds?: readonly string[];
+  publicToken?: string;
 }>;
 
-async function readHistory(host: PluginUiHostApi, signal: AbortSignal) {
+async function readScheduledPage(host: PluginUiHostApi, input: Record<string, JsonValue>, signal: AbortSignal) {
+  try {
+    return await host.executeAction(socialRef(SOCIAL_ACTIONS.scheduledList), input, { signal, machineAvailability: 'current' });
+  } catch (error) {
+    signal.throwIfAborted();
+    // The host presents its own Machine availability. Storage and execution failures still reach Social's retry UI.
+    if (isPluginError(error) && error.diagnostics?.some(({ code }) =>
+      code === 'plugin_surface_contributed_action_unavailable:binding_missing'
+      || code === 'plugin_surface_contributed_action_unavailable:interaction_disabled')) return undefined;
+    throw error;
+  }
+}
+
+async function readHistory(host: PluginUiHostApi, signal: AbortSignal, calendar?: ScheduledCalendarRange) {
   const rows: HistoryRow[] = [];
   let cursor: string | null = null;
   do {
     signal.throwIfAborted();
     const pageInput: Record<string, JsonValue> = {};
     if (cursor) pageInput.cursor = cursor;
-    const result: JsonValue = await host.executeAction(socialRef(SOCIAL_ACTIONS.scheduledList), pageInput, { signal });
+    if (calendar) pageInput.calendar = calendar;
+    const result = await readScheduledPage(host, pageInput, signal);
+    if (result === undefined) return rows;
     if (!result || typeof result !== 'object' || !('items' in result) || !('nextCursor' in result) || !Array.isArray(result.items)
       || (result.nextCursor !== null && typeof result.nextCursor !== 'string')) {
       throw new PluginError({ code: 'social_history_unavailable' });
     }
-    // This is the plugin's own Action result, built from its collection and the typed Automation projection.
     rows.push(...(result.items as readonly HistoryRow[]));
     cursor = result.nextCursor;
   } while (cursor);
@@ -68,7 +89,7 @@ async function readHistory(host: PluginUiHostApi, signal: AbortSignal) {
 
 export const NATIVE_PROVIDERS: readonly SocialProviderFacts[] = nativeProviders.map(provider => ({ ...provider, service: socialRef(provider.id) }));
 
-async function readProviders(host: PluginUiHostApi, signal: AbortSignal): Promise<readonly SocialProviderFacts[]> {
+export async function readProviders(host: PluginUiHostApi, signal: AbortSignal): Promise<readonly SocialProviderFacts[]> {
   try {
     const result = await host.executeAction(socialRef(SOCIAL_ACTIONS.providersList), {}, { signal, machineAvailability: 'current' });
     if (result && typeof result === 'object' && 'providers' in result && Array.isArray(result.providers)) {
@@ -78,14 +99,17 @@ async function readProviders(host: PluginUiHostApi, signal: AbortSignal): Promis
   return NATIVE_PROVIDERS;
 }
 
-async function readAccounts(host: PluginUiHostApi, signal: AbortSignal,
-  providers?: Promise<readonly SocialProviderFacts[]>): Promise<SocialAccountFacts[]> {
+export async function readConnectedAccounts(host: PluginUiHostApi, signal: AbortSignal) {
   const { accounts } = await host.executeAction('connectedServices.accounts.list', {}, { signal });
-  const external = accounts.some(({ account }) => account.ref.service.pluginId !== SOCIAL_PLUGIN_ID);
-  const contributedProviders = new Map<string, SocialProviderFacts>();
-  if (external) for (const provider of await (providers ?? readProviders(host, signal))) {
-    contributedProviders.set(JSON.stringify([provider.service.pluginId, provider.service.localId]), provider);
-  }
+  return accounts;
+}
+
+export function projectConnectedSocialAccounts(
+  accounts: Awaited<ReturnType<typeof readConnectedAccounts>>,
+  providers: readonly SocialProviderFacts[],
+): SocialAccountFacts[] {
+  const contributedProviders = new Map(providers.map(provider =>
+    [JSON.stringify([provider.service.pluginId, provider.service.localId]), provider]));
   return accounts.flatMap(({ account }) => {
     const { accountId, service } = account.ref;
     const network = service.localId;
@@ -101,14 +125,17 @@ async function readAccounts(host: PluginUiHostApi, signal: AbortSignal,
   });
 }
 
-export async function readSettingsAccounts(host: PluginUiHostApi, signal: AbortSignal) {
-  const catalog = readProviders(host, signal);
-  const [[accounts], providers] = await Promise.all([Promise.allSettled([readAccounts(host, signal, catalog)]), catalog]);
-  return { accounts, providers };
+async function readAccounts(host: PluginUiHostApi, signal: AbortSignal) {
+  const accounts = await readConnectedAccounts(host, signal);
+  const providers = accounts.some(({ account }) => account.ref.service.pluginId !== SOCIAL_PLUGIN_ID)
+    ? await readProviders(host, signal)
+    : [];
+  return projectConnectedSocialAccounts(accounts, providers);
 }
 
 export async function readScheduledAttention(host: PluginUiHostApi, signal: AbortSignal) {
-  const result = await host.executeAction(socialRef(SOCIAL_ACTIONS.scheduledList), { summary: true }, { signal });
+  const result = await readScheduledPage(host, { summary: true }, signal);
+  if (result === undefined) return undefined;
   if (!result || typeof result !== 'object' || !('needYou' in result) || typeof result.needYou !== 'number') {
     throw new PluginError({ code: 'social_history_unavailable' });
   }
@@ -186,11 +213,12 @@ export function useSocialRead<T>(
   read: ((host: PluginUiHostApi, signal: AbortSignal) => Promise<T>) | null,
   enabled = true,
 ) {
+  const { active } = usePluginSurfaceActivity();
   const [revision, setRevision] = useState(0);
   const [readResult, setReadResult] = useState<{ host: PluginUiHostApi; read: typeof read; result: PromiseSettledResult<T> }>();
   const reload = useCallback(() => setRevision(value => value + 1), []);
   useEffect(() => {
-    if (!enabled || !read) return;
+    if (!active || !enabled || !read) return;
     const controller = new AbortController();
     const { signal } = controller;
     void read(host, signal).then(
@@ -198,8 +226,18 @@ export function useSocialRead<T>(
       reason => { if (!signal.aborted) setReadResult({ host, read, result: { status: 'rejected', reason } }); },
     );
     return () => controller.abort();
-  }, [enabled, host, read, revision]);
+  }, [active, enabled, host, read, revision]);
   return [readResult?.host === host && readResult.read === read ? readResult.result : undefined, reload] as const;
+}
+
+/**
+ * A read the host refused with its own recovery, such as Add a machine on an Account with no Machine, is presented
+ * with that recovery rather than as a Social read failure to retry. Null for every other result.
+ */
+export function projectSocialReadRecovery(read: PromiseSettledResult<unknown> | undefined,
+  t: Parameters<typeof projectPluginActionRejectionV1>[1]) {
+  const error = read?.status === 'rejected' ? read.reason : undefined;
+  return isPluginError(error) && error.remediation?.kind === 'openSettings' ? projectPluginActionRejectionV1(error, t) : null;
 }
 
 /** Happier Design's home, where Design visual makes the image a post's Send to Social brings back. */
@@ -215,9 +253,12 @@ export function useComposeHandoff(host: PluginUiHostApi, launchInput: unknown) {
     if (!parsed.success) return null;
     const { media } = parsed.data.compose;
     return async (target: PluginUiHostApi, signal: AbortSignal) => {
-      const settled = await Promise.allSettled(media.map(async ({ designChecks, ...entry }): Promise<SocialComposeMedia> => {
+      const settled = await Promise.allSettled(media.map(async ({ designReport, ...entry }): Promise<SocialComposeMedia> => {
         const prepared = await target.executeAction(socialRef(SOCIAL_ACTIONS.mediaPrepare), entry, { signal });
-        return { ...attachment.parse(prepared), ...(designChecks === undefined ? {} : { designChecks }) };
+        const verified = attachment.parse(prepared);
+        if (designReport === undefined) return verified;
+        // Preparation verified the capture at this revision against its recorded Artifact body.
+        return { ...verified, artifactId: entry.artifactId, artifactRevision: entry.artifactRevision, designReport };
       }));
       const attached = settled.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
       // Each refused image keeps its hand-over position and the owner's typed rejection for the page to project.
@@ -237,10 +278,9 @@ export function useOptionalPlugins(host: PluginUiHostApi, enabled: boolean) {
   return read?.status === 'fulfilled' ? read.value : undefined;
 }
 
-export function useSocialData(host: PluginUiHostApi, enabled: boolean) {
-  const [accountsRead, reloadAccounts] = useSocialRead(host, readAccounts, enabled);
+export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
+  const [accountsRead, reloadAccounts] = useSocialRead(host, readAccounts);
   const qualifiedAccounts = accountsRead?.status === 'fulfilled' ? accountsRead.value : null;
-  const hasAccounts = qualifiedAccounts !== null && qualifiedAccounts.length > 0;
   const readProfiles = useMemo(() => {
     if (!qualifiedAccounts?.length) return null;
     return async (host: PluginUiHostApi, signal: AbortSignal) => ({
@@ -248,8 +288,8 @@ export function useSocialData(host: PluginUiHostApi, enabled: boolean) {
       profiles: await readPostingAccounts(host, signal, qualifiedAccounts),
     });
   }, [qualifiedAccounts]);
-  const [profilesRead] = useSocialRead(host, readProfiles, enabled);
-  const [historyRead, reloadHistory] = useSocialRead(host, hasAccounts ? readHistory : null, enabled);
+  const [profilesRead] = useSocialRead(host, readProfiles);
+  const [historyRead, reloadHistory] = useSocialRead(host, readHistory, historyEnabled);
   const retryFailedReads = useCallback(() => {
     if (historyRead?.status === 'rejected') reloadHistory();
     if (accountsRead?.status === 'rejected') reloadAccounts();
@@ -275,8 +315,8 @@ export function useSocialData(host: PluginUiHostApi, enabled: boolean) {
 }
 
 /** A row's Automation project as `post-schedule` and `social-auto-plug-schedule` take it (no Session placement). */
-export function rowProject(row: HistoryRow): SocialScheduleProject | undefined {
-  const project = row.automation?.project;
+export function automationProject(automation: Automation | null | undefined): SocialScheduleProject | undefined {
+  const project = automation?.project;
   if (!project) return undefined;
   return { machineId: project.machineId, directory: project.directory,
     ...(project.workspaceRefId === undefined ? {} : { workspaceRefId: project.workspaceRefId }) };
@@ -286,7 +326,7 @@ export function rowProject(row: HistoryRow): SocialScheduleProject | undefined {
 export function scheduleProjects(rows: readonly HistoryRow[]): readonly SocialScheduleProject[] {
   const seen = new Map<string, SocialScheduleProject>();
   for (const row of [...rows].sort((left, right) => right.scheduledAt - left.scheduledAt)) {
-    const project = rowProject(row);
+    const project = automationProject(row.automation);
     const key = project && JSON.stringify([project.machineId, project.directory]);
     if (project && key && !seen.has(key)) seen.set(key, project);
   }
@@ -295,8 +335,12 @@ export function scheduleProjects(rows: readonly HistoryRow[]): readonly SocialSc
 
 export type RepliesInboxPage = Readonly<{
   items: readonly SocialInboxEntry[];
+  publications?: readonly InboxPublication[];
   nextCursor: string | null;
 }>;
+
+type InboxPublication = Pick<HistoryRow, 'id' | 'account' | 'parts' | 'outcome' | 'scheduledAt'>
+  & Readonly<{ automationId: string | null }>;
 
 /** One page of `replies/inbox`: published posts and what their networks returned, with its continuation cursor. */
 export async function readRepliesInbox(
@@ -314,6 +358,7 @@ export async function readRepliesInbox(
     || typeof result !== 'object'
     || !('items' in result)
     || !Array.isArray(result.items)
+    || ('publications' in result && !Array.isArray(result.publications))
     || ('nextCursor' in result && result.nextCursor !== null && typeof result.nextCursor !== 'string')
   ) {
     throw new PluginError({ code: 'social_replies_unavailable' });
@@ -321,22 +366,15 @@ export async function readRepliesInbox(
   // The plugin's own Action result (`posting.ts` `repliesInbox`).
   return {
     items: result.items as unknown as readonly SocialInboxEntry[],
+    ...('publications' in result ? { publications: result.publications as unknown as readonly InboxPublication[] } : {}),
     nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null,
   };
 }
 
-const SEO_SITES_LIST = { pluginId: 'happier.seo', localId: 'sites/list' } as const;
-export type SocialSeoSite = Readonly<{ id?: string; displayName?: string; baseUrl: string; serverId: string; environmentId?: string | null }>;
+export type { SocialSeoSite } from '../siteSelection.js';
 
-/** Happier SEO's sites, which say which Analytics environment measures each site; read only when both plugins are present. */
+/** Read the Sites eligible for the requested composer operation. */
 export async function readSeoSites(host: PluginUiHostApi, signal: AbortSignal): Promise<readonly SocialSeoSite[]> {
-  const result: JsonValue = await host.executeAction(SEO_SITES_LIST, {}, { signal, machineAvailability: 'current' });
-  if (!result || typeof result !== 'object' || !('items' in result) || !Array.isArray(result.items)) return [];
-  return result.items.flatMap(item => item && typeof item === 'object' && !Array.isArray(item)
-    && typeof item.baseUrl === 'string' && typeof item.serverId === 'string'
-    ? [{ ...(typeof item.id === 'string' ? { id: item.id } : {}),
-        ...(typeof item.displayName === 'string' ? { displayName: item.displayName } : {}),
-        baseUrl: item.baseUrl, serverId: item.serverId,
-        environmentId: typeof item.environmentId === 'string' ? item.environmentId : null }]
-    : []);
+  const result = await host.executeAction(seoSitesListRef, {}, { signal, machineAvailability: 'current' });
+  return readSitePage(result).items;
 }

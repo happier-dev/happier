@@ -1,6 +1,6 @@
 import { AnyClientUpgradeRequiredV1Schema, CLIENT_UPGRADE_REQUIRED_ERROR_CODE, CLIENT_UPGRADE_REQUIRED_HTTP_STATUS } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { SESSION_ORGANIZATION_CURRENT_PROJECTION_VERSION, SESSION_ORGANIZATION_LEGACY_MAX_ATTENTION_STANDINGS } from '@happier-dev/protocol/sessions/organization/constants';
-import { CreateOrUpdateSessionOrganizationFolderRequestSchema, CreateOrUpdateSessionOrganizationFolderResponseSchema, CreateOrUpdateSessionOrganizationTagRequestSchema, CreateOrUpdateSessionOrganizationTagResponseSchema, DeleteSessionOrganizationLabelRequestSchema, DeleteSessionOrganizationLabelResponseSchema, DeleteSessionOrganizationFolderRequestSchema, DeleteSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationTagRequestSchema, DeleteSessionOrganizationTagResponseSchema, ImportLegacySessionOrganizationRequestSchema, ImportLegacySessionOrganizationResponseSchema, MoveSessionFolderAssignmentsRequestSchema, MoveSessionFolderAssignmentsResponseSchema, ReorderSessionOrganizationRequestSchema, ReorderSessionOrganizationResponseSchema, UpsertSessionOrganizationLabelRequestSchema, UpsertSessionOrganizationLabelResponseSchema } from '@happier-dev/protocol/sessions/organization/mutations';
+import { SessionOrganizationFolderWriteRequestSchema, CreateOrUpdateSessionOrganizationFolderResponseSchema, CreateOrUpdateSessionOrganizationTagRequestSchema, CreateOrUpdateSessionOrganizationTagResponseSchema, DeleteSessionOrganizationLabelRequestSchema, DeleteSessionOrganizationLabelResponseSchema, DeleteSessionOrganizationFolderRequestSchema, DeleteSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationTagRequestSchema, DeleteSessionOrganizationTagResponseSchema, ImportLegacySessionOrganizationRequestSchema, ImportLegacySessionOrganizationResponseSchema, MoveSessionFolderAssignmentsRequestSchema, MoveSessionFolderAssignmentsResponseSchema, ReorderSessionOrganizationRequestSchema, ReorderSessionOrganizationResponseSchema, UpsertSessionOrganizationLabelRequestSchema, UpsertSessionOrganizationLabelResponseSchema } from '@happier-dev/protocol/sessions/organization/mutations';
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionOrganizationSnapshotRequestSchema, SessionOrganizationSnapshotResponseSchema, sessionOrganizationSnapshotRequestFromQueryV1 } from '@happier-dev/protocol/sessions/organization/snapshot';
 
@@ -25,7 +25,7 @@ import { createServerFeatureGatedRouteApp, isServerFeatureEnabledForHome } from 
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { recordAssembledResponse } from '@/app/api/utils/enableSchemaValidation';
 import { makeHttpEntityTag, sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
-import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
+import { PRESENT_USER_REQUIRED_ERROR, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1, SessionOrganizationBatchRequestV1Schema, SessionOrganizationBatchResponseV1Schema } from '@happier-dev/protocol/sessions/organization/batch';
 import {
     deleteSessionOrganizationFolder,
@@ -34,6 +34,7 @@ import {
     importLegacySessionOrganization,
     moveSessionFolderAssignments,
     applySessionOrganizationBatch,
+    isWorkflowFolderFilingAdmitted,
     setSessionAppearance,
     upsertSessionOrganizationLabel,
     upsertSessionOrganizationTag,
@@ -259,7 +260,7 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
     folderRoutes.post("/v2/session-organization/folders", {
         preHandler: app.authenticate,
         schema: {
-            body: CreateOrUpdateSessionOrganizationFolderRequestSchema,
+            body: SessionOrganizationFolderWriteRequestSchema,
             response: {
                 200: CreateOrUpdateSessionOrganizationFolderResponseSchema,
                 400: z.object({ error: z.enum(["invalid-session-organization-folder", "invalid-parent-folder"]) }),
@@ -267,7 +268,7 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             },
         },
     }, async (request, reply) => {
-        const parsedBody = CreateOrUpdateSessionOrganizationFolderRequestSchema.safeParse(request.body);
+        const parsedBody = SessionOrganizationFolderWriteRequestSchema.safeParse(request.body);
         if (!parsedBody.success) {
             return reply.code(400).send({ error: "invalid-session-organization-folder" });
         }
@@ -502,9 +503,8 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
         if (op.kind === 'folder') {
             // Folders stay behind the Sessions feature gate that owns every other folder route.
             if (!await isServerFeatureEnabledForHome('sessions', { request })) return reply.code(404).send({ error: 'not_found' });
-            if (op.request.entityKind === 'workflow') {
-                await requirePresentUser(request, reply);
-                if (reply.sent) return reply;
+            if (op.request.entityKind === 'workflow' && !isWorkflowFolderFilingAdmitted(request)) {
+                return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
             }
         }
         // Each chunk's transaction decides access once, under the Account admission.

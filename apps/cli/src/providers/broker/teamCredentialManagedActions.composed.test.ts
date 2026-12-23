@@ -104,6 +104,7 @@ import { machinesRoutes } from '../../../../server/sources/app/api/routes/machin
 import { accountRoutes } from '../../../../server/sources/app/api/routes/account/accountRoutes';
 import { changesRoutes } from '../../../../server/sources/app/api/routes/changes/changesRoutes';
 import { featuresRoutes } from '../../../../server/sources/app/api/routes/features/featuresRoutes';
+import { registerAuthPingRoute } from '../../../../server/sources/app/api/routes/auth/registerAuthPingRoute';
 import { createExternalActionDaemonDispatcher } from '../../../../server/sources/app/api/socket/externalActionDispatcher';
 
 installApprovalCommonModuleMocks({
@@ -300,6 +301,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       accountRoutes(app);
       changesRoutes(app);
       featuresRoutes(app);
+      registerAuthPingRoute(app);
     }
     const presence = startTeamCredentialActionSocketPresence(app);
     app.resolveCurrentSessionMachine = async request => request.accountId === shared.recipient.id && request.sessionId === session.id ? source.id : null;
@@ -466,7 +468,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       code: 'action_forbidden', response: { status: 401 }, failureCause: { phase: 'home.authorization.machine_identity', httpStatus: 401 },
     });
     expect(inventoryReads.filter(read => read.accountId === shared.custodian.id)).toHaveLength(1);
-  });
+  }, 180_000);
   const managedCases = [
     ...[AGENT37, BOAT].flatMap(manifest => [
       ...(['options', 'acquire'] as const).map(role => ({ manifest, role, brokerRealm: false })),

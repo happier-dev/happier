@@ -83,6 +83,7 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   /** The platform's own Git app is the grant that is missing, so the platform is named, never "this project". */
   needsGit: (params: { platform: string }) => string;
   needsGitBody: string;
+  repositoryAccessUnobservable: (params: { platform: string }) => string;
   repositoryRequired: string;
   repositoryRequiredBody: string;
   grant: string;
@@ -127,6 +128,8 @@ export type DeploymentPlatformLinkCopy = Readonly<{
     withdrawBody: string;
     invalidPackage: string;
     nativeOnly: string;
+    grantConsent?: string;
+    grantPinUnavailable?: string;
     signerUnavailable: string;
     alreadyLinked: string;
     uncertain: string;
@@ -146,6 +149,17 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   homeTokenSaveFailed: string;
   homeTokensFailed: string;
   onPlatformBodyHome: string;
+  /** A hosted grant Link's withdrawal from any signed-in device (Permissions → Platform access). */
+  grantWithdraw: string;
+  grantWithdrawBody: (params: { platform: string }) => string;
+  grantWithdrawFailed: string;
+  /** The Broker did not acknowledge the close: the grant may still be open. The row's Retry is safe to press. */
+  grantWithdrawUnconfirmed: string;
+  grantWithdrawn: string;
+  grantWithdrawnBody: (params: { platform: string }) => string;
+  /** A removal whose Broker grant close the Home could not get acknowledged; the result offers Retry. */
+  grantClosePendingTitle: string;
+  grantClosePendingBody: string;
 }>;
 
 export const deploymentPlatformLinkTranslations = {
@@ -162,6 +176,8 @@ export const deploymentPlatformLinkTranslations = {
       withdrawBody: "The broker will stop accepting new checks with this token.",
       invalidPackage: "This enrollment package does not match this project and account.",
       nativeOnly: "Link this Vercel project from the Happier app on your phone or tablet. This browser can’t sign for the private Vercel enrollment.",
+      grantConsent: "This link lets permitted people and agents deploy the reviewed branch from this Environment. The private broker stores the token.",
+      grantPinUnavailable: "This app is missing the private broker key for this Home.",
       signerUnavailable: "This device cannot sign for this enrollment. Check the account, project source, and package with your operator.",
       alreadyLinked: "This Vercel project is already linked.",
       uncertain: "We couldn’t confirm the result. You can ask for the same result without starting another check.",
@@ -247,6 +263,7 @@ export const deploymentPlatformLinkTranslations = {
     ready: 'Ready to link',
     needsGit: ({ platform }) => `${platform} can’t see your repository yet`,
     needsGitBody: 'Give it access, then check again.',
+    repositoryAccessUnobservable: ({ platform }) => `Can’t verify ${platform} repository access before Create`,
     repositoryRequired: 'This Source needs a repository',
     repositoryRequiredBody: 'Connect a repository to this Source, then check again.',
     grant: 'Give access',
@@ -290,5 +307,13 @@ export const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: 'Couldn’t save this token',
     homeTokensFailed: 'Couldn’t read your saved tokens',
     onPlatformBodyHome: 'Pick the token, then a project that already exists.',
+    grantWithdraw: 'Withdraw access',
+    grantWithdrawBody: ({ platform }) => `Turns off this ${platform} access on every device, including one you lost. Deploys stop until you connect ${platform} again.`,
+    grantWithdrawFailed: 'Couldn’t withdraw access',
+    grantWithdrawUnconfirmed: 'Access may still be on.',
+    grantWithdrawn: 'Access withdrawn',
+    grantWithdrawnBody: ({ platform }) => `Deploys stop until you connect ${platform} again.`,
+    grantClosePendingTitle: 'Platform access isn’t withdrawn yet',
+    grantClosePendingBody: 'The removal finished, but its platform access is still open. Retry to turn it off.',
   },
 } satisfies Pick<Record<SupportedLanguage, DeploymentPlatformLinkCopy>, 'en'>;

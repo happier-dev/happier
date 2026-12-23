@@ -5,6 +5,7 @@ import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1
 import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
+import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { OpenedAccountDirectoryHomeEntryV1Schema, type OpenedAccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/openedAccountDirectoryHome';
@@ -27,6 +28,7 @@ import {
   type ProjectedAuthenticationCatalog,
 } from '@happier-dev/cli-common/authentication/authMethodCatalog';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, type HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
+import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import { createStepPrinter } from '@happier-dev/cli-common/output';
 
@@ -35,7 +37,7 @@ import { promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
 import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
-import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
+import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import { verifyTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
 import {
@@ -67,7 +69,7 @@ import {
   type CliAccountServiceRecoveryKey,
 } from './cliAccountServiceAuth';
 import { configuration } from '@/configuration';
-import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { assertOrganizationPolicyEndpointAllowed, getOrganizationPolicySignInMethodPreference } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { fetchCliHomeAuthEntry } from './cliAuthEntryClient';
 
 type CliHomeEnrollmentTransport = Extract<
@@ -167,8 +169,8 @@ function readCommittedMaterialStageError(error: unknown): Readonly<{
   };
 }
 
-async function jsonRequest(url: string, init: RequestInit): Promise<unknown> {
-  const response = await fetchWithCredentialRedirectRefusal(url, init);
+async function jsonRequest(url: string, init: RequestInit, fetchImpl?: typeof fetch): Promise<unknown> {
+  const response = await fetchWithCredentialRedirectRefusal(url, init, fetchImpl);
   if (!response.ok) throw new Error(`Request failed (${response.status})`);
   return await response.json();
 }
@@ -184,13 +186,14 @@ async function validateStoredAccountServiceCredential(input: Readonly<{
   requestOrigin: string;
   credential: Readonly<{ token: string }>;
   signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
 }>): Promise<StoredAccountServiceCredentialValidation> {
   if (input.signal?.aborted) return { kind: 'cancelled' };
   try {
     const response = await fetchWithCredentialRedirectRefusal(endpointUrl(input.requestOrigin, '/v1/account-directory/me'), {
       headers: { Authorization: `Bearer ${input.credential.token}` },
       signal: input.signal,
-    });
+    }, input.fetchImpl);
     if (response.ok) return { kind: 'valid' };
     if (response.status === 401 || response.status === 403) return { kind: 'rejected' };
     return { kind: 'account_service_unavailable' };
@@ -264,12 +267,15 @@ async function discoverService(
   input: CliAccountServiceSetupEntryInput & Readonly<{
     endpoint: string;
     requestOrigin: string;
+    fetchImpl: typeof fetch;
     selfTarget?: Awaited<ReturnType<typeof resolveCliHomeTarget>>;
     selfRuntime?: CliHomeEnrollmentTransport['runtime'];
   }>,
 ): Promise<CliAccountServiceDiscoveryResult> {
   const endpoint = input.endpoint.trim().replace(/\/+$/u, '');
-  const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: input.requestOrigin, signal: input.signal, timeoutMs: input.timeoutMs });
+  const snapshot = await fetchServerFeaturesSnapshot({
+    serverUrl: input.requestOrigin, signal: input.signal, timeoutMs: input.timeoutMs, fetchImpl: input.fetchImpl,
+  });
   if (snapshot.status !== 'ready') return { kind: 'account_service_unavailable' };
   if (input.selfTarget && input.selfRuntime) {
     try {
@@ -292,6 +298,7 @@ async function discoverService(
   const entry = await fetchCliHomeAuthEntry({
     serverUrl: input.requestOrigin,
     purpose: 'account_service',
+    fetchImpl: input.fetchImpl,
     signal: input.signal,
     timeoutMs: input.timeoutMs,
   });
@@ -322,6 +329,7 @@ async function chooseMethod(
     catalogOrder: readonly [number, number];
   }>[],
   input: CliAccountServiceSetupEntryInput,
+  preferredSignInMethod?: string,
 ): Promise<Readonly<{ method: CliAccountServiceRequestedMethod; key?: CliAccountServiceRecoveryKey }> | null> {
   const presentedMethods = [
     ...oauthMethods.map((method, index) => ({ kind: 'oauth' as const, method, displayIndex: index + 1 })),
@@ -347,15 +355,18 @@ async function chooseMethod(
   if (choices.length === 1) return null;
   const promptInputFn = input.promptInputFn;
   if (!promptInputFn) return null;
+  const preferenceLabel = (methodId: string): string => preferredSignInMethod === normalizeAuthMethodId(methodId)
+    ? ' (suggested by your organization)'
+    : '';
   const selected = await promptMultipleChoice(
     [
       'How would you like to find your Homes?',
       ...presentedMethods.map((entry) => entry.kind === 'oauth'
         ? entry.method.action === 'provision'
           ? `  ${entry.displayIndex}) New here? Continue with ${entry.method.displayName}`
-          : `  ${entry.displayIndex}) Continue with ${entry.method.displayName}`
+          : `  ${entry.displayIndex}) Continue with ${entry.method.displayName}${preferenceLabel(entry.method.providerId)}`
         : entry.method.action === 'login'
-          ? '  k) Use an account key'
+          ? `  k) Use an account key${preferenceLabel('key_challenge')}`
           : '  n) New here? Create an account key'),
       '  x) Cancel',
     ].join('\n'),
@@ -432,7 +443,7 @@ export async function runCliAccountServiceSetupEntry(
             : { kind: 'account_service_unavailable' };
         }
         selfTransport = acquired;
-        const snapshot = await fetchServerFeaturesSnapshot({
+        const snapshot = acquired.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
           serverUrl: acquired.runtime.runtimeOrigin,
           signal: input.signal,
           timeoutMs: input.timeoutMs,
@@ -532,8 +543,14 @@ export async function runCliAccountServiceSetupEntry(
         : { kind: 'home_unavailable' };
     }
   }
-  const requestOrigin = selfTransport?.runtime.runtimeOrigin
-    ?? (effectiveService.kind === 'self' ? selfTarget!.applicationUrl : effectiveService.endpoint);
+  const useHomeTransport = effectiveService.kind === 'self';
+  if (!useHomeTransport && selfTransport) {
+    await selfTransport.close();
+    selfTransport = null;
+  }
+  const requestOrigin = useHomeTransport ? selfTransport!.runtime.runtimeOrigin : effectiveService.endpoint;
+  const accountServiceFetch = createAccountServiceTransportFetch({ useHomeTransport });
+  const accountServiceRenewalFetch = createAccountServiceTransportFetch({ useHomeTransport, recheck: true });
   const canonicalEndpoint = effectiveService.kind === 'self'
     ? selfTarget!.canonicalAuthUrl
     : effectiveService.endpoint;
@@ -542,10 +559,12 @@ export async function runCliAccountServiceSetupEntry(
     ? selfTarget!.homeServerIdentityId ?? undefined
     : effectiveService.expectedServerIdentityId;
   try {
+    await prepareConfiguredManagedCertificateForUrl(requestOrigin, 'accountService', { signal: input.signal });
     const discovery = await discoverService({
       ...input,
       endpoint: canonicalEndpoint,
       requestOrigin,
+      fetchImpl: accountServiceFetch,
       ...(expectedServerIdentityId ? { expectedServerIdentityId } : {}),
       ...(selfTarget && selfTransport
         ? { selfTarget, selfRuntime: selfTransport.runtime }
@@ -566,6 +585,7 @@ export async function runCliAccountServiceSetupEntry(
     const renewal = await renewAccountServiceCredential({
       requestOrigin,
       credential: storedCredential,
+      fetchImpl: accountServiceRenewalFetch,
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
     });
@@ -582,6 +602,7 @@ export async function runCliAccountServiceSetupEntry(
         service,
         requestOrigin,
         credential: renewedCredential,
+        fetchImpl: accountServiceFetch,
         ...(input.signal ? { signal: input.signal } : {}),
       });
       if (validation.kind === 'valid') {
@@ -597,9 +618,10 @@ export async function runCliAccountServiceSetupEntry(
       }
     }
   }
+  const preferredSignInMethod = getOrganizationPolicySignInMethodPreference(organizationPolicy, 'accountService', service.endpoint);
   const selected = existingAuthentication
     ? null
-    : await chooseMethod(service, discovery.keyMethods, discovery.oauthMethods, input);
+    : await chooseMethod(service, discovery.keyMethods, discovery.oauthMethods, input, preferredSignInMethod);
   const authenticationInput = existingAuthentication
     ? { existingAuthentication } as const
     : selected
@@ -657,7 +679,8 @@ export async function runCliAccountServiceSetupEntry(
         const result = await authenticateCliAccountService(
           { service, method, ...(key ? { key } : {}), signal: authSignal, timeoutMs },
           {
-            request: async (path, init) => await fetchWithCredentialRedirectRefusal(endpointUrl(requestOrigin, path), init),
+            request: async (path, init) => await fetchWithCredentialRedirectRefusal(endpointUrl(requestOrigin, path), init, accountServiceFetch),
+            readPriorCredential: async () => storedCredential,
             write: announce,
           },
         );
@@ -669,6 +692,7 @@ export async function runCliAccountServiceSetupEntry(
         const renewal = await renewAccountServiceCredential({
           requestOrigin,
           credential: result.credential,
+          fetchImpl: accountServiceRenewalFetch,
           signal: authSignal,
           ...(timeoutMs ? { timeoutMs } : {}),
         });
@@ -678,7 +702,7 @@ export async function runCliAccountServiceSetupEntry(
     if (auth.kind !== 'authenticated') {
       if (auth.kind === 'timed_out') return { kind: 'timed_out' };
       if (auth.kind === 'cancelled') return { kind: 'cancelled' };
-      if (auth.error instanceof CredentialRequestRedirectError) throw auth.error;
+      if (auth.error instanceof CredentialRequestRedirectError || auth.error instanceof CliAccountModeDowngradeUnverifiedError) throw auth.error;
       const outcome = typeof auth.error === 'object' && auth.error !== null && 'outcome' in auth.error
         ? (auth.error as { outcome?: unknown }).outcome
         : null;
@@ -719,6 +743,7 @@ export async function runCliAccountServiceSetupEntry(
         const accountSubject = AccountDirectoryMeResponseV1Schema.parse(await jsonRequest(
           endpointUrl(requestOrigin, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1),
           { headers: { Authorization: `Bearer ${credential.token}` }, signal },
+          accountServiceFetch,
         ));
         const accountContentEncryptionMode = await admitCliReportedAccountMode(accountSubject.encryptionMode, {
           encryption: credential.accountContentPrivateKey ?? null,
@@ -729,6 +754,7 @@ export async function runCliAccountServiceSetupEntry(
         const rawDirectory = AccountDirectoryHomesResponseV1Schema.parse(await jsonRequest(
           endpointUrl(requestOrigin, ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1),
           { headers: { Authorization: `Bearer ${credential.token}` }, signal },
+          accountServiceFetch,
         ));
         const machineKey = credential.accountContentPrivateKey;
         const encryption = machineKey ? {
@@ -761,7 +787,7 @@ export async function runCliAccountServiceSetupEntry(
                 const response = await fetchWithCredentialRedirectRefusal(endpointUrl(inputValue.runtimeOrigin, '/v1/account/encryption'), {
                   headers: { Authorization: `Bearer ${inputValue.credential.token}` },
                   signal: inputValue.signal,
-                });
+                }, fetchWithConfiguredHomeTransport);
                 return { status: response.status, data: await response.json().catch(() => null) };
               },
             });
@@ -856,6 +882,7 @@ export async function runCliAccountServiceSetupEntry(
             requestAssertion: async ({ homeServerIdentityId, clientBoxPublicKeyBase64 }) => HomeLoginAssertionResponseV1Schema.parse(await jsonRequest(
               endpointUrl(requestOrigin, buildAccountDirectoryHomeLoginAssertionHttpPathV1(homeServerIdentityId)),
               { method: 'POST', headers: { Authorization: `Bearer ${credential.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ v: 1, homeServerIdentityId, clientBoxPublicKeyBase64 }), signal: operationSignal },
+              accountServiceFetch,
             )),
             openHomeTransport: async (home) => {
               const acquired = await acquireTerminalAuthEnrollmentRuntime(
@@ -867,7 +894,7 @@ export async function runCliAccountServiceSetupEntry(
               return { transport: acquired, authenticatedCredentialDestination: acquired.runtime.authenticatedCredentialDestination! };
             },
             observeHomeBeforeRedemption: async ({ transport, home }) => {
-              const observed = await fetchServerFeaturesSnapshot({ serverUrl: transport.runtime.runtimeOrigin, signal: operationSignal });
+              const observed = transport.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({ serverUrl: transport.runtime.runtimeOrigin, signal: operationSignal });
               if (observed.status !== 'ready' || !observed.features.homeConnectionDescriptor) throw new Error('Home observation unavailable');
               return {
                 homeServerIdentityId: observed.features.capabilities.serverIdentity.serverIdentityId!,
@@ -878,6 +905,7 @@ export async function runCliAccountServiceSetupEntry(
             redeemAssertion: async ({ transport, assertion, approvalId }) => HomeLoginRedemptionResultV1Schema.parse(await jsonRequest(
               endpointUrl(transport.runtime.runtimeOrigin, HOME_LOGIN_HTTP_PATH_V1),
               { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ v: 1, assertion, ...(approvalId ? { approvalId } : {}) }), signal: operationSignal },
+              fetchWithConfiguredHomeTransport,
             )),
             decodeHomeCredential: openDirectoryHomeLoginToken,
             observeAuthenticatedHome: async ({ transport, credential }) => {

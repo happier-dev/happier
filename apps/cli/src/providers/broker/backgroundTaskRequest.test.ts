@@ -51,6 +51,27 @@ describe('brokered background task generation', () => {
         });
     });
 
+    it('sends a declared Z.AI switch without inventing a reasoning tier', async () => {
+        const request = vi.fn(async (_path: string, _init: RequestInit) =>
+            Response.json({ choices: [{ message: { content: 'Task result' } }] }));
+        const binding = { protocol: 'openai-chat', modelId: 'glm-5.2', thinkingControl: 'thinking-type', request,
+            configOptions: { v: 1, updatedAt: 1, overrides: { reasoning_effort: { value: 'off', updatedAt: 1 } } },
+        } as const;
+        await expect(requestBackgroundTaskText(binding)).resolves.toBe('Task result');
+        const body = JSON.parse(String(request.mock.calls[0]?.[1].body));
+        expect(body).toMatchObject({ model: 'glm-5.2', thinking: { type: 'disabled' } });
+        expect(body).not.toHaveProperty('reasoning_effort');
+    });
+
+    it('refuses a switch on a Messages route before requesting generation', async () => {
+        const request = vi.fn(async () => Response.json({ content: [{ type: 'text', text: 'Task result' }] }));
+        const binding = { protocol: 'anthropic', modelId: 'glm-5.2', thinkingControl: 'thinking-type', request,
+            configOptions: { v: 1, updatedAt: 1, overrides: { reasoning_effort: { value: 'off', updatedAt: 1 } } },
+        } as const;
+        await expect(requestBackgroundTaskText(binding)).rejects.toMatchObject({ code: 'provider_model_config_option_unsupported' });
+        expect(request).not.toHaveBeenCalled();
+    });
+
     it('keeps broker authority refusals as their typed reason', async () => {
         const request = vi.fn(async () => new Response(null, { status: 403, headers: { 'x-happier-provider-broker-error-code': 'transport_identity_mismatch' } }));
         await expect(requestBackgroundTaskText({ protocol: 'openai-chat', modelId: 'selected-model', request }))

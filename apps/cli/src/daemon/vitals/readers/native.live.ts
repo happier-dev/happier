@@ -21,12 +21,20 @@ async function main() {
     const timings: number[] = [];
     const cpuMicros: number[] = [];
     let last;
-    for (const overviewExtras of [false, false, true, true, false]) {
+    // TA-20-6 retains a baseline for two always-on minutes, even at a faster cadence.
+    const reads = [
+        { overviewExtras: false, elapsedOffsetMs: 0, expectsCpuRate: false },
+        { overviewExtras: false, elapsedOffsetMs: 4_001, expectsCpuRate: true },
+        { overviewExtras: true, elapsedOffsetMs: 4_001, expectsCpuRate: true },
+        { overviewExtras: true, elapsedOffsetMs: 4_001, expectsCpuRate: true },
+        { overviewExtras: false, elapsedOffsetMs: 124_002, expectsCpuRate: false },
+    ];
+    for (const { overviewExtras, elapsedOffsetMs, expectsCpuRate } of reads) {
         const start = performance.now();
         const cpuBefore = process.cpuUsage();
         const before = spawns.length;
         const sampledAt = Date.now();
-        const result = await reader.read({ sampledAt, monotonicMs: start, intervalMs: 2000, overview: overviewExtras, overviewExtras });
+        const result = await reader.read({ sampledAt, monotonicMs: start + elapsedOffsetMs, intervalMs: 2000, overview: overviewExtras, overviewExtras });
         timings.push(performance.now() - start);
         const cpu = process.cpuUsage(cpuBefore);
         cpuMicros.push(cpu.user + cpu.system);
@@ -37,8 +45,7 @@ async function main() {
         assert(result.sample.memory.reported && result.sample.memory.availableBytes + result.sample.memory.usedBytes === result.sample.memory.totalBytes);
         if (process.platform === 'win32') assert.deepEqual(result.sample.memory.pressure, { level: 'not_reported', source: 'none' });
         assert(result.sample.network.reported);
-        if (!last || start - last.minuteCounters.monotonicMs > 4000) assert.equal(result.sample.cpu.busyPct, null);
-        else assert.notEqual(result.sample.cpu.busyPct, null);
+        assert.equal(result.sample.cpu.busyPct !== null, expectsCpuRate);
         assert(result.sample.disk.reported && result.sample.disk.volumes.length > 0);
         if (!overviewExtras) {
             assert(!result.sample.battery && !result.sample.gpu && !result.sample.thermal);

@@ -38,6 +38,45 @@ describe('native usage HTTP admission', () => {
 
     registerNativeUsageCoverageRouteTests();
 
+    it('deduplicates detached runtime usage for the authenticated requester and rejects a body-supplied Account', async () => {
+        const requester = await db.account.create({ data: { publicKey: 'finite-usage-requester' } });
+        const installed = await db.account.create({ data: { publicKey: 'finite-usage-installed' } });
+        const event = {
+            subject: { kind: 'account_runtime', v: 1 },
+            observedAt: 10, agentId: 'codex', source: 'deepsec-process', scope: 'turn_delta',
+            externalKey: 'measured-observation', isCumulative: false,
+            tokens: { input: 8, output: 4, reasoning: null, cacheRead: null, cacheWrite: null, total: null },
+            cost: { reportedUsd: 0.02, estimatedUsd: null, currency: 'USD' },
+        };
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const post = (payload: object) => app.inject({ method: 'POST', url: '/v2/usage-events',
+                headers: { 'x-test-user-id': requester.id }, payload });
+            const first = await post(event);
+            expect(first.statusCode).toBe(200);
+            const receipt = first.json();
+            expect(receipt).toEqual({ success: true, eventId: expect.any(String), createdAt: expect.any(Number) });
+            const replay = await post(event);
+            expect(replay.statusCode).toBe(200);
+            expect(replay.json()).toEqual(receipt);
+            const crossed = await post({ ...event, externalKey: 'crossed-observation',
+                subject: { ...event.subject, accountId: installed.id } });
+            expect(crossed.statusCode).toBe(400);
+            const query = async (accountId: string) => {
+                const response = await app.inject({ method: 'POST', url: '/v2/usage/query',
+                    headers: { 'x-test-user-id': accountId }, payload: {
+                        dateRange: { startMs: 0, endMs: 20 }, filters: { agentIds: ['codex'] },
+                    } });
+                expect(response.statusCode).toBe(200);
+                return UsageAnalyticsQueryResponseSchema.parse(response.json());
+            };
+            expect((await query(requester.id)).totals).toMatchObject({ eventCount: 1,
+                tokens: { input: 8, output: 4, reasoning: null } });
+            expect((await query(installed.id)).totals.eventCount).toBe(0);
+            expect(await db.usageEvent.findMany({ select: { accountId: true, sessionId: true } }))
+                .toEqual([{ accountId: requester.id, sessionId: null }]);
+        });
+    });
+
     it.each(['json', 'ndjson', 'compact-json', 'compact-ndjson'])('reports duration-only batch phases with unchanged %s results', async format => {
         const account = await db.account.create({ data: { publicKey: `usage-timing-${format}` } });
         const session = await db.session.create({ data: { accountId: account.id, tag: 'usage-timing', metadata: 'ciphertext' } });

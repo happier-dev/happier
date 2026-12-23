@@ -196,4 +196,10 @@ describe('daemon start graph in the single CLI graph', () => {
     expect(COLD_OWNERS.filter((owner) => !inputs[owner]), 'cold owners must stay bundled').toEqual([]);
     expect(COLD_OWNERS.filter((owner) => startGraph.has(owner))).toEqual([]);
   });
+
+  it('keeps the remote MCP client out of daemon startup', () => {
+    const remoteClient = 'apps/cli/src/mcp/bridges/connectRemoteMcpClient.ts';
+    expect(inputs[remoteClient], 'the remote MCP client must stay bundled').toBeDefined();
+    expect(startGraph.has(remoteClient), remoteClient).toBe(false);
+  });
 });

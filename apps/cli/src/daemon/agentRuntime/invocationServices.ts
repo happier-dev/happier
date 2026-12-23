@@ -58,8 +58,17 @@ import { ConnectedServiceRuntimeRegistry } from "@/daemon/connectedServices/runt
 
 import { readRunnerConnectedAccountBinding } from './runnerConnectedAccountBinding';
 import { readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
+import { readProviderOwnedEnvironmentKeys } from '@/plugins/runtime/providerBindings/invocationAccess';
 import { createExecutionRunNativeOperationOwner, type ExecutionRunLaunchInput, type ExecutionRunNativeOperationOwner } from './executionRunNativeOperation';
 import { isCurrentTrackedSession, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import { readTrackedRequester } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import type { CatalogAgentId } from '@/agent/catalog/ids';
+import type { RunnerDaemonProviderTransitionPreparationV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
+
+type RunnerProviderTransitionInput = NonNullable<Parameters<
+  Parameters<typeof createRunnerDaemonPluginServicesHost>[0]['createInvocation']
+>[0]['providerTransition']>;
 
 type OpenAccountConnectionProviderBrokerAccess = import('@/providers/broker/accountConnectionClient').OpenAccountConnectionProviderBrokerAccess;
 type ManagedProviderRequesterBrokerContext = Pick<RequesterSessionRuntimeContext, 'api' | 'bootstrap'>
@@ -70,7 +79,8 @@ export type OpenRunnerAccountConnectionProviderBrokerAccess = (
 ) => ReturnType<OpenAccountConnectionProviderBrokerAccess>;
 
 export function createDaemonRunnerInvocationServices({
-  managedProviderAccountAuthorityFor, createRequesterLaunchModelProjectionReader, params, findTrackedSessionByHappySessionId, runnerExecutionRunSnapshots, acquireDaemonPluginRuntimeRegistryLease, createSessionManagedProviderCustodyDispatch, createSessionManagedProviderCustodyClient, resolveSessionAccountContext, withSessionAccountHome, shutdownCancellationDomains, releaseSessionAccountContext, connectedServiceRuntimeRegistry, readSessionMetadata,
+  prepareProviderTransition,
+  managedProviderAccountAuthorityFor, createRequesterLaunchModelProjectionReader, params, runnerExecutionRunSnapshots, acquireDaemonPluginRuntimeRegistryLease, createSessionManagedProviderCustodyDispatch, createSessionManagedProviderCustodyClient, resolveSessionAccountContext, withSessionAccountHome, shutdownCancellationDomains, releaseSessionAccountContext, connectedServiceRuntimeRegistry, readSessionMetadata,
 }: Readonly<{
   params: Readonly<{
 agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
@@ -86,7 +96,14 @@ resolveCurrentMachineExecutionOriginContext?: (
 trackedSessionsByKey: TrackedSessionMap;
 getApiMachineForSessions: () => ApiMachineClient | null;
 }> & Pick<RequesterSessionRuntimeContextPorts, 'resolveRequesterSessionRuntimeContext'>;
-  findTrackedSessionByHappySessionId: (trackedSessions: Iterable<TrackedSession>, sessionIdRaw: string) => TrackedSession | null;
+  prepareProviderTransition: (input: RunnerProviderTransitionInput & Readonly<{
+    sessionId: string;
+    tracked: TrackedSession;
+    requester: RequesterSessionRuntimeContext | null;
+    agentId: CatalogAgentId;
+    lease: Awaited<ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease>>;
+    launchResourceScope: ReturnType<typeof createProviderLaunchResourceScope>;
+  }>) => Promise<RunnerDaemonProviderTransitionPreparationV1>;
   runnerExecutionRunSnapshots: ReturnType<typeof createRunnerExecutionRunSnapshots>;
   acquireDaemonPluginRuntimeRegistryLease: () => ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease>;
   createSessionManagedProviderCustodyDispatch: (scope: RunnerManagedProviderCustodyScopeV1) => Promise<RunnerManagedServicesCustodyDispatchV1>;
@@ -105,27 +122,25 @@ getApiMachineForSessions: () => ApiMachineClient | null;
   return createRunnerDaemonPluginServicesHost({
     createInvocation: async ({
       sessionId,
+      trackedSession: tracked,
       runner,
       retainedAgent,
       executionRunSnapshotId,
       runnerRetainedAgent,
-      invocationId,
+      correlationId,
       executionRunCwd,
       witness,
       managedProviderRetention,
+      providerTransition,
       signal,
     }) => {
       let preparationStage: RunnerDaemonPluginServicesPreparationCauseV1['stage'] = 'runner_authority';
       try {
-        const tracked = findTrackedSessionByHappySessionId(
-          params.trackedSessionsByKey.values(),
-          sessionId,
-        );
         const runSnapshot = executionRunSnapshotId && runnerRetainedAgent
           ? runnerExecutionRunSnapshots.read(executionRunSnapshotId, { sessionId, runner, retainedAgent: runnerRetainedAgent })
           : null;
         const admittedRunnerAgent = runSnapshot ? runnerRetainedAgent! : retainedAgent;
-        if (runSnapshot?.provider.request && runSnapshot.provider.request.runId !== invocationId) {
+        if (runSnapshot?.provider.request && runSnapshot.provider.request.runId !== correlationId) {
           throw new PluginError({ code: 'credential_scope_denied', retryable: false,
             message: 'Execution Run Provider material belongs to a different Run' });
         }
@@ -133,8 +148,11 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           throw new PluginError({ code: 'execution_run_contribution_snapshot_unavailable',
             message: 'Execution Run executable snapshot is unavailable' });
         }
+        // Preparation may have waited for a prior invocation to dispose. Keep the
+        // runner selected by the authenticated request and verify its tracking key.
         if (
-          !tracked || isActivatedExecutionRunFactoryBinding(admittedRunnerAgent) ||
+          !tracked || !isCurrentTrackedSession(params.trackedSessionsByKey, tracked)
+          || isActivatedExecutionRunFactoryBinding(admittedRunnerAgent) ||
           !authorizeTrackedRunnerAgentDaemonServiceOperation({
             tracked,
             sessionId,
@@ -180,20 +198,23 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             message: 'Runner PluginServices invocation context is unavailable',
           });
         }
+        const requesterAttribution = (providerTransition ? readTrackedRequester(tracked, params.serverId) : undefined)
+          ?? tracked.requesterWorkAttributionV1
+          ?? tracked.spawnOptions?.requesterWorkAttributionV1
+          ?? tracked.requesterSessionRuntimeContext?.bootstrap.attribution;
         const connectedAccountBinding = readRunnerConnectedAccountBinding({
           sessionId,
-          ...(runSnapshot ? { runKey: invocationId } : {}),
+          ...(runSnapshot ? { runKey: correlationId } : {}),
           connectedServiceRuntimeRegistry,
           requester: tracked.requesterSessionRuntimeContext,
-          requesterWorkAttribution: tracked.requesterWorkAttributionV1
-            ?? tracked.spawnOptions?.requesterWorkAttributionV1
-            ?? tracked.requesterSessionRuntimeContext?.bootstrap.attribution,
+          requesterWorkAttribution: requesterAttribution,
         });
         preparationStage = 'registry_acquisition';
         const lease = runSnapshot ? { ...runSnapshot.snapshot.runtimeRegistryLease, release: async () => {} }
           : await acquireDaemonPluginRuntimeRegistryLease();
         let releaseLease = true;
         let providerRequester: RequesterSessionRuntimeContext | null = null;
+        const providerTransitionScope = providerTransition ? createProviderLaunchResourceScope() : null;
         const supervisionLaunchAuthorities = new Map<
           string,
           RunnerManagedProviderServerLaunchAuthority
@@ -304,7 +325,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               allowIdleCurrentGeneration: runSnapshot ? true : options?.requireActiveTurn !== true,
               onRefused: options?.recordRefusal ? predicate => logger.debug(
                 '[PluginExec] Native launch runner authority refusal', { predicate, sessionId,
-                  ...(runSnapshot ? { executionRunId: invocationId } : {}) }) : undefined,
+                  ...(runSnapshot ? { executionRunId: correlationId } : {}) }) : undefined,
             });
           preparationStage = 'turn_authority';
           if (!authorizeOperation(witness)) {
@@ -313,13 +334,24 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               message: 'Runner PluginServices turn authority is unavailable',
             });
           }
-          preparationStage = 'managed_provider';
-          if (!runSnapshot && (managedProviderRetention
+          preparationStage = providerTransition ? 'invocation_projection' : 'managed_provider';
+          if (providerTransition) {
+            const incumbentDeployment = tracked.spawnOptions?.providerBindingMetadataV1?.runtimeBindingBasis?.deployment.kind;
+            if (runSnapshot || managedProviderRetention || !capturedAgentRegistration
+              || !isCapturedAgentRegistrationCurrent()
+              || (invocationContext.providerBindingActive && incumbentDeployment !== 'external')) {
+              throw createProviderErrorV1('provider_switch_unsupported');
+            }
+            providerRequester = await resolveSessionAccountContext(sessionId, requesterAttribution, providerTransition.signal);
+            if (tracked.scopedSessionRequester && !providerRequester) {
+              throw new PluginError({ code: 'requester_session_not_current', retryable: false });
+            }
+          } else if (!runSnapshot && (managedProviderRetention
             || tracked.spawnOptions?.providerBindingMetadataV1?.runtimeBindingBasis?.deployment.kind === 'managedLocal')) {
-            providerRequester = await resolveSessionAccountContext(sessionId, undefined, signal);
+            providerRequester = await resolveSessionAccountContext(sessionId, requesterAttribution, signal);
           }
           const requesterOrigin = providerRequester
-            ? await params.resolveCurrentMachineExecutionOriginContext?.(signal) : undefined;
+            ? await params.resolveCurrentMachineExecutionOriginContext?.(providerTransition?.signal ?? signal) : undefined;
           let brokerRequester: ManagedProviderRequesterBrokerContext | undefined;
           if (providerRequester) {
             if (!requesterOrigin || providerRequester.bootstrap.homeServerIdentityId !== requesterOrigin.serverIdentityId) {
@@ -331,6 +363,12 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               bootstrap: providerRequester.bootstrap,
             };
           }
+          const providerTransitionPreparation = providerTransition && providerTransitionScope
+            ? await prepareProviderTransition({
+              ...providerTransition, sessionId, tracked, requester: providerRequester,
+              agentId: retainedAgent.agentId, lease, launchResourceScope: providerTransitionScope,
+            }) : null;
+          preparationStage = 'managed_provider';
           const savedSecretOperationContext = providerRequester?.bootstrap.savedSecretOperationContext;
           const requireRequesterProviderAuthority = () => {
             if (!providerRequester) return undefined;
@@ -493,7 +531,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             cleanup: cleanupManagedProvider, readSupervisionLaunchAuthority,
             capturedAgentProviderBinding, isCapturedAgentRegistrationCurrent,
           });
-          const managedProvider = await (async () => {
+          const managedProvider = providerTransition ? null : await (async () => {
             // Snapshot-backed Runs prepare their own Provider binding through
             // execution_run.provider.prepare_v1. The tracked Session's binding
             // belongs to its parent and cannot supply a second Run authority.
@@ -1136,7 +1174,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 sourceCustodies: [],
                 qualifiedDependencyIds: [],
               },
-            correlationId: invocationId,
+            correlationId,
             cwd: invocationContext.cwd,
             environment: invocationContext.environment,
             ...(invocationContext.agentCliLaunch
@@ -1175,7 +1213,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   binding: retainedAgent,
                   runnerSnapshotIdentity: runner.snapshotIdentity,
                   sessionId,
-                  correlationId: invocationId,
+                  correlationId,
                   signal,
                   readActiveTurnAdmissionWitness: () => operationWitness ?? null,
                   isOccurrenceCurrent: () =>
@@ -1232,7 +1270,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                       binding: retainedAgent,
                       runnerSnapshotIdentity: runner.snapshotIdentity,
                       sessionId,
-                      correlationId: invocationId,
+                      correlationId,
                       signal,
                       isOccurrenceCurrent: () => authorizeOperation(undefined),
                     })
@@ -1260,7 +1298,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                       binding: retainedAgent,
                       runnerSnapshotIdentity: runner.snapshotIdentity,
                       sessionId,
-                      correlationId: invocationId,
+                      correlationId,
                       signal,
                       isOccurrenceCurrent: () => authorizeOperation(undefined),
                     })
@@ -1289,7 +1327,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                       binding: retainedAgent,
                       runnerSnapshotIdentity: runner.snapshotIdentity,
                       sessionId,
-                      correlationId: invocationId,
+                      correlationId,
                       signal,
                       isOccurrenceCurrent: () => authorizeOperation(undefined),
                     })
@@ -1370,7 +1408,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   binding: retainedAgent,
                   runnerSnapshotIdentity: runner.snapshotIdentity,
                   sessionId,
-                  correlationId: invocationId,
+                  correlationId,
                   signal,
                   isOccurrenceCurrent: () => authorizeOperation(undefined),
                 }),
@@ -1427,7 +1465,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                       binding: retainedAgent,
                       runnerSnapshotIdentity: runner.snapshotIdentity,
                       sessionId,
-                      correlationId: invocationId,
+                      correlationId,
                       signal,
                       isOccurrenceCurrent: () => authorizeOperation(undefined),
                     })
@@ -1487,7 +1525,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 );
               },
             });
-          const invocationRetainsRegistryLease = managedProvider !== null;
+          const invocationRetainsRegistryLease = managedProvider !== null || providerTransitionPreparation !== null;
           const nativeLaunchOperation = runSnapshot ? undefined : tracked.projectSetupOperation;
           let projectLaunchInvocation: ReturnType<typeof createRunnerAgentProjectLaunchInvocation> | undefined;
           const prepareAgentNativeLaunch: ReturnType<typeof createRunnerAgentProjectLaunchInvocation>['prepareAgentNativeLaunch'] = async (...args) => {
@@ -1496,7 +1534,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               // tracked runner. The existing Session resolver owns recovery;
               // demand it only when an actual native launch is authorized.
               const requester = params.resolveRequesterSessionRuntimeContext
-                ? await resolveSessionAccountContext(sessionId, undefined, args[0])
+                ? await resolveSessionAccountContext(sessionId, requesterAttribution, args[0])
                 : tracked.requesterSessionRuntimeContext;
               try {
                 signal.throwIfAborted();
@@ -1518,7 +1556,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   return await runWithServerHttpBaseUrl(account.serverHttpBaseUrl, async () => {
                     const controlSignal = shutdownCancellationDomains.daemonWorkSignal;
                     return await callSessionRpc({ token: credentials.token, sessionId, method: `${sessionId}:${method}`,
-                      request: { runId: invocationId }, signal: controlSignal, timeoutMs: null,
+                      request: { runId: correlationId }, signal: controlSignal, timeoutMs: null,
                       ...deferSessionRpcEncryption({ reason: 'session-control', credentials, idOrPrefix: sessionId, signal: controlSignal,
                         unavailable: () => new PluginError({
                           code: 'execution_run_target_unavailable', message: 'Run controller transport is unavailable' }) }) });
@@ -1526,7 +1564,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 };
                 projectLaunchInvocation ??= createRunnerAgentProjectLaunchInvocation({
                   cwd: invocationContext.cwd, signal, sessionId,
-                  ...(runSnapshot ? { executionRun: { runId: invocationId,
+                  ...(runSnapshot ? { executionRun: { runId: correlationId,
                     read: async () => ExecutionRunGetResponseSchema.parse(await callRunControl(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).run,
                     stop: async () => ExecutionRunStopResponseSchema.parse(await callRunControl(SESSION_RPC_METHODS.EXECUTION_RUN_STOP)),
                   } } : {}),
@@ -1575,7 +1613,6 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           // Account/Session custody is independent of whether this Machine has
           // an optional native isolation policy/transport port installed.
           const isolationOrigin = await params.resolveCurrentMachineExecutionOriginContext?.(signal) ?? null;
-          const isolationAttribution = tracked.requesterWorkAttributionV1 ?? tracked.spawnOptions?.requesterWorkAttributionV1;
           const { resolve: resolveIsolationIdentity, isCurrent: isolationStillCurrent, prefetch: prefetchIsolationIdentity } = createRunnerIsolationIdentity({
             signal, serverId: params.serverId, serverBaseUrl: params.serverBaseUrl, machineId: params.machineId,
             sessionId, credentials: params.credentials, custodianAccountId: params.externalActionAccountId,
@@ -1584,16 +1621,14 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             isCurrent: () => authorizeOperation(undefined) && isCurrentTrackedSession(params.trackedSessionsByKey, tracked)
               && tracked.reportMarkerCustody?.retiring !== true,
             ...(params.resolveRequesterSessionRuntimeContext ? { resolveRuntime: (requestSignal: AbortSignal) =>
-              resolveSessionAccountContext(sessionId, isolationAttribution, requestSignal) } : {}),
+              resolveSessionAccountContext(sessionId, requesterAttribution, requestSignal) } : {}),
             releaseRuntime: releaseSessionAccountContext,
           });
           // Every native launch of this invocation (the Agent at open, Git, tools) consumes it.
           prefetchIsolationIdentity();
           let runNativeOperation: ExecutionRunNativeOperationOwner | undefined;
-          const providerEnvironmentKeys = capturedAgentProviderBinding ? [
-            ...capturedAgentProviderBinding.support.authIsolation.ownedEnvKeys,
-            ...(capturedAgentProviderBinding.support.authIsolation.optionalOwnedEnvKeys ?? []),
-          ] : [];
+          const providerEnvironmentKeys = capturedAgentProviderBinding
+            ? readProviderOwnedEnvironmentKeys(capturedAgentProviderBinding.support.authIsolation) : [];
           const providerNativeHome = runSnapshot ? readLeasedAgentProviderNativeHome({ lease, agentId: retainedAgent.agentId }) : undefined;
           const runHasSelectedTarget = !!runSnapshot && connectedAccountBinding.target !== null;
           const prepareNativeOperation = runSnapshot ? async (nativeSignal: AbortSignal, cwd?: string,
@@ -1611,13 +1646,15 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 machine, agentIsolation: params.agentIsolation, ingress: { signal },
                 resolveRequesterIdentity: () => resolveIsolationIdentity(nativeSignal),
                 providerEnvironmentKeys,
+                sessionAccountId: (tracked.requesterWorkAttributionV1 ?? tracked.spawnOptions?.requesterWorkAttributionV1
+                  ?? tracked.scopedSessionRequester?.attribution)?.accountId ?? params.externalActionAccountId,
                 ...(runSnapshot.provider.preparation
                   ? { providerLaunch: { agentId: retainedAgent.agentId,
                       descriptor: providerNativeHome?.descriptor,
                       read: async () => await runSnapshot.provider.preparation } } : {}),
               });
             }
-            return await runNativeOperation.prepareNativeOperation(cwd ?? invocationContext.cwd, nativeSignal, invocationId, launch);
+            return await runNativeOperation.prepareNativeOperation(cwd ?? invocationContext.cwd, nativeSignal, correlationId, launch);
           } : undefined;
           const readMemberTranscriptFilesystem = runSnapshot ? async () => {
             const operation = await prepareNativeOperation?.(signal);
@@ -1672,6 +1709,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 : connectedServiceRuntimeRegistry.getBySessionId(sessionId))?.agentLaunchMaterials,
             }),
             ...(managedProvider ? { managedProvider } : {}),
+            ...(providerTransitionPreparation ? { providerTransition: providerTransitionPreparation } : {}),
             ...(bindHostEventsForAccount ? {
               // The bridge has authorized the open. Snapshot-backed Runs own their
               // requester independently of the parent runner's active Turn.
@@ -1692,6 +1730,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 () => projectLaunchInvocation?.disposeProjectAgentLaunch(),
                 () => runNativeOperation?.disposeNativeOperation(),
                 cleanupManagedProvider,
+                () => providerTransitionScope?.retire(),
                 () => invocationRetainsRegistryLease ? lease.release() : undefined,
                 () => releaseSessionAccountContext(providerRequester),
               ]) {
@@ -1703,7 +1742,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           };
         } catch (error) {
           const releaseAfterRefusal = async (
-            resource: 'managed_provider' | 'registry_lease' | 'requester_context',
+            resource: 'managed_provider' | 'provider_transition' | 'registry_lease' | 'requester_context',
             release: () => void | Promise<void>,
           ) => {
             try {
@@ -1716,12 +1755,14 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             }
           };
           await releaseAfterRefusal('managed_provider', cleanupManagedProvider);
+          if (providerTransitionScope) await releaseAfterRefusal('provider_transition', providerTransitionScope.retire);
           if (releaseLease) await releaseAfterRefusal('registry_lease', () => lease.release());
           await releaseAfterRefusal('requester_context', () => releaseSessionAccountContext(providerRequester));
           throw error;
         }
       } catch (error) {
-        throw createRunnerDaemonPluginServicesPreparationError(error, preparationStage);
+        throw createRunnerDaemonPluginServicesPreparationError(error, preparationStage,
+          providerTransition ? { preserveProviderError: true } : undefined);
       }
     },
   });

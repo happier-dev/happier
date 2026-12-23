@@ -10,5 +10,10 @@
   "channels.discord.setup.description": "確認する Discord Bot の接続済みアカウントを選択してください。",
   "channels.discord.setup.submit": "Bot を確認",
   "channels.discord.setup.credential": "Discord Bot アカウント",
-  "channels.discord.setup.credential.description": "既存の Discord Bot 接続済みアカウントを選択してください。Bot トークンをここで入力することはありません。"
+  "channels.discord.setup.credential.description": "既存の Discord Bot 接続済みアカウントを選択してください。Bot トークンをここで入力することはありません。",
+  "plugins.channel.discord.actions.notifications.setup": "Discord の通知先を選択",
+  "plugins.channel.discord.actions.discord.prepare-bot": "Discord Channels を設定",
+  "plugins.channel.discord.actions.discord.inspect-connection": "Discord への接続をテスト",
+  "plugins.channel.discord.actions.discord.choose-channel": "Discord の送信先を特定",
+  "plugins.channel.discord.actions.discord.resolve-user": "Discord のメンバーを特定"
 }

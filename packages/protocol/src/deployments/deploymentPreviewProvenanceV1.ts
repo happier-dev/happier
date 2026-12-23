@@ -71,6 +71,7 @@ export function projectDeploymentPreviewPublicationStatusV1(
 }
 
 export function applyDeploymentPreviewHeadV1(preview: Readonly<{
+  operation?: DeploymentReceiptHeaderV1['operation'];
   state: ReturnType<typeof projectDeploymentPreviewStateV1>;
   servingSha: string;
   targetUrl: string | null;
@@ -78,7 +79,8 @@ export function applyDeploymentPreviewHeadV1(preview: Readonly<{
   state: ReturnType<typeof projectDeploymentPreviewStateV1> | 'outdated';
   targetUrl: string | null;
 }> {
-  const state = deploymentPreviewHeadNeedsRedeployV1(preview.servingSha, headSha) ? 'outdated' : preview.state;
+  const state = preview.operation !== 'teardown' && deploymentPreviewHeadNeedsRedeployV1(preview.servingSha, headSha)
+    ? 'outdated' : preview.state;
   return { state, targetUrl: state === 'ready' ? preview.targetUrl : null };
 }
 

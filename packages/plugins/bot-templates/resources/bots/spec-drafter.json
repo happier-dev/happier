@@ -12,27 +12,50 @@
         "seed": "Spec drafter"
       }
     },
-    "instructions": {
-      "markdown": "Turn the request into an outcome, scope, observable acceptance criteria, and open questions. Read existing product behavior. Start a build Session after explicit approval."
+    "startsAs": {
+      "preset": {
+        "v": 3,
+        "id": "spec-drafter",
+        "name": "Spec drafter",
+        "createdAt": 0,
+        "updatedAt": 0
+      },
+      "role": {
+        "name": "Spec drafter",
+        "instructions": [
+          {
+            "kind": "inline",
+            "id": "inline",
+            "scope": "session",
+            "text": "Turn the request into an outcome, scope, observable acceptance criteria, and open questions. Read existing product behavior. Start a build Session after explicit approval."
+          }
+        ],
+        "runsAs": {
+          "kind": "session"
+        },
+        "workspaceWrites": "allow",
+        "secondOpinion": "off",
+        "enabled": true
+      },
+      "skills": [
+        {
+          "key": "spec-drafter",
+          "title": "Spec drafter guide",
+          "bundleSchemaId": "skills.skill_md_v1",
+          "entries": [
+            {
+              "path": "SKILL.md",
+              "contentKind": "utf8",
+              "contentBase64": "LS0tCm5hbWU6IHNwZWMtZHJhZnRlcgpkZXNjcmlwdGlvbjogU3BlYyBkcmFmdGVyIG9wZXJhdGluZyBndWlkZQotLS0KClR1cm4gdGhlIHJlcXVlc3QgaW50byBhbiBvdXRjb21lLCBzY29wZSwgb2JzZXJ2YWJsZSBhY2NlcHRhbmNlIGNyaXRlcmlhLCBhbmQgb3BlbiBxdWVzdGlvbnMuIFJlYWQgZXhpc3RpbmcgcHJvZHVjdCBiZWhhdmlvci4gU3RhcnQgYSBidWlsZCBTZXNzaW9uIGFmdGVyIGV4cGxpY2l0IGFwcHJvdmFsLgo="
+            }
+          ]
+        }
+      ]
     },
     "memoryRules": [
       {
         "key": "job-context",
         "text": "Keep confirmed product decisions with their rationale, separate from open questions."
-      }
-    ],
-    "skills": [
-      {
-        "key": "spec-drafter",
-        "title": "Spec drafter guide",
-        "bundleSchemaId": "skills.skill_md_v1",
-        "entries": [
-          {
-            "path": "SKILL.md",
-            "contentKind": "utf8",
-            "contentBase64": "LS0tCm5hbWU6IHNwZWMtZHJhZnRlcgpkZXNjcmlwdGlvbjogU3BlYyBkcmFmdGVyIG9wZXJhdGluZyBndWlkZQotLS0KClR1cm4gdGhlIHJlcXVlc3QgaW50byBhbiBvdXRjb21lLCBzY29wZSwgb2JzZXJ2YWJsZSBhY2NlcHRhbmNlIGNyaXRlcmlhLCBhbmQgb3BlbiBxdWVzdGlvbnMuIFJlYWQgZXhpc3RpbmcgcHJvZHVjdCBiZWhhdmlvci4gU3RhcnQgYSBidWlsZCBTZXNzaW9uIGFmdGVyIGV4cGxpY2l0IGFwcHJvdmFsLgo="
-          }
-        ]
       }
     ],
     "needs": {

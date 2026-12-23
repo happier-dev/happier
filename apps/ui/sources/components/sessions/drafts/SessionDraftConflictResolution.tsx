@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { SessionDraftAddressV2} from '@happier-dev/protocol/drafts/sessionDraftsV2';
-import type { JsonValue  as StrictJsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
@@ -18,6 +17,14 @@ import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { WarningActionBanner } from '@/components/sessions/shell/view/WarningActionBanner';
 import { Icon } from '@/components/ui/icons/Icon';
 import type { AgentInputStatusBadge } from '@/components/sessions/agentInput/agentInputContracts';
+import { AgentInputInlineReferenceChip } from '@/components/sessions/agentInput/components/AgentInputDocumentPreviewText';
+import { splitAgentInputDocumentPreviewText } from '@/components/sessions/agentInput/components/agentInputDocumentPreviewTypes';
+import {
+    readSessionDraftConflictFieldName,
+    readSessionDraftConflictValue,
+    showSessionDraftConflictDifference,
+    type SessionDraftConflictReading,
+} from './sessionDraftConflictReading';
 import { useComposerBannerCollapse } from '@/components/sessions/composerBanners/ComposerBannerCollapseProvider';
 import { buildCollapsedComposerBannerBadge, buildComposerBannerHideAction } from '@/components/sessions/composerBanners/composerBannerCollapse';
 
@@ -27,21 +34,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     value: { flexBasis: 180, flexGrow: 1, gap: 3 },
     valueLabel: { color: theme.colors.state.warning.textForeground, ...Typography.default('semiBold') },
     valueText: { color: theme.colors.text.primary },
+    valueNote: { color: theme.colors.text.secondary },
 }));
-
-function presentConflictValue(value: StrictJsonValue | null): string {
-    if (typeof value === 'string') return value;
-    if (value === null) return '';
-    try {
-        return JSON.stringify(value, null, 2);
-    } catch {
-        return String(value);
-    }
-}
 
 export function SessionDraftConflictComparison(props: Readonly<{
     draftLabel: string;
-    draftText: string;
+    draftText: React.ReactNode;
     otherLabel: string;
     otherText: React.ReactNode;
 }>) {
@@ -93,6 +91,16 @@ export function useSessionDraftConflictComposerBanner(conflict: SessionDraftConf
     return { collapsed: collapse.collapsed, statusBadge, hide: collapse.toggle };
 }
 
+function ConflictReading(props: Readonly<{ reading: SessionDraftConflictReading }>) {
+    if (props.reading.note) return <Text style={stylesheet.valueNote}>{props.reading.text}</Text>;
+    return splitAgentInputDocumentPreviewText(props.reading.text, props.reading.references).map((segment) => (
+        segment.kind === 'text' ? segment.text : (
+            <AgentInputInlineReferenceChip key={segment.reference.start} reference={segment.reference}
+                token={props.reading.text.slice(segment.reference.start, segment.reference.end)} />
+        )
+    ));
+}
+
 const SessionDraftConflictFieldView = React.memo(function SessionDraftConflictFieldView(props: Readonly<{
     scope: ServerAccountScope;
     address: SessionDraftAddressV2;
@@ -101,9 +109,13 @@ const SessionDraftConflictFieldView = React.memo(function SessionDraftConflictFi
 }>) {
     const [pendingAction, setPendingAction] = React.useState<'useSynced' | 'keepDevice' | null>(null);
     const [copied, setCopied] = React.useState(false);
-    const mine = presentConflictValue(props.field.mine);
+    const mine = readSessionDraftConflictValue(props.field.path, props.field.mine);
+    const synced = readSessionDraftConflictValue(props.field.path, props.field.synced);
+    const [shownMine, shownSynced] = showSessionDraftConflictDifference(mine, synced);
+    const fieldName = readSessionDraftConflictFieldName(props.field.path);
     const writeClipboard = useClipboardWrite(props.scope);
-    const synced = presentConflictValue(props.field.synced);
+    // A message keeps its chips when it is pasted back; anything else copies as it reads here.
+    const copyText = typeof props.field.mine === 'string' ? props.field.mine : mine.text;
 
     const resolve = React.useCallback(async (action: 'useSynced' | 'keepDevice') => {
         if (pendingAction) return;
@@ -123,22 +135,22 @@ const SessionDraftConflictFieldView = React.memo(function SessionDraftConflictFi
     }, [pendingAction, props.address, props.field.fieldId, props.scope]);
 
     const copyMine = React.useCallback(async () => {
-        const didCopy = await writeClipboard(mine);
+        const didCopy = await writeClipboard(copyText);
         setCopied(didCopy);
         if (!didCopy) Modal.alert(t('common.error'), t('sessionDrafts.conflict.copyFailed'));
-    }, [mine, writeClipboard]);
+    }, [copyText, writeClipboard]);
 
     return (
         <WarningActionBanner
             testID={`session-draft-conflict:${props.field.fieldId}`}
-            title={t('sessionDrafts.conflict.title')}
+            title={[t('sessionDrafts.conflict.title'), fieldName].filter(Boolean).join(' · ')}
             body={t('sessionDrafts.conflict.description')}
             actionsPlacement="title"
             content={<SessionDraftConflictComparison
                 draftLabel={t('sessionDrafts.conflict.mine')}
-                draftText={mine}
+                draftText={<ConflictReading reading={shownMine} />}
                 otherLabel={t('sessionDrafts.conflict.synced')}
-                otherText={synced}
+                otherText={<ConflictReading reading={shownSynced} />}
             />}
             actionTestID={`session-draft-conflict-action:${props.field.fieldId}:use-synced`}
             actionLabel={t('sessionDrafts.conflict.useSynced')}

@@ -81,7 +81,6 @@ async function measureList(width: number, rootStep: SelectionListStep) {
   );
   const layout = await measureWebLayout(host, {
     viewport: { width: width + 40, height: 900 },
-    texts: ['Use one you have option 1'],
     settle: (replay) => act(replay),
   });
   return {
@@ -99,7 +98,7 @@ it.each([560, 366])(
     const { layout, cleanup } = await measureList(width, step(1));
     try {
       const list = layout.rect('picker');
-      const lastRow = layout.textRects('Use one you have option 1')[0]!;
+      const lastRow = layout.rect('picker:root:option-wrapper:own-0');
       // The list ends just below its last row (the row's own bottom inset), not at the cap.
       expect(list.height).toBeLessThan(CAP / 2);
       expect(list.bottom - lastRow.bottom).toBeLessThan(40);

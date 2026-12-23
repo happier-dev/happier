@@ -4,6 +4,7 @@ import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlForm
 import type { UsageRecapComposed } from '@happier-dev/protocol/usage/usageRecap';
 import type { PlanetDotPose } from '@happier-dev/brand/planet';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { happierFocusRingStyle, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 
 import { StorySheetFrame, useStoryFrameSize } from '@/components/ui/storyDeck/StorySheetFrame';
@@ -30,8 +31,8 @@ import { buildRecapStorySlides, type RecapStorySlide, type RecapStorySlideId } f
 import { Icon } from '@/components/ui/icons/Icon';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { DotLattice, readDotFigure } from './DotFigure';
-import { MixBar, PlanetDots } from './UsageStatCard';
-import { buildUsageStatCardModel } from './usageStatCardModel';
+import { describeMixGroup, MixBar, PlanetDots } from './UsageStatCard';
+import { buildUsageStatCardModel, type UsageStatCardMixGroup } from './usageStatCardModel';
 import { fitUsageStatFigureSize, resolveUsageStatCardPalette, type UsageStatCardPalette, type UsageStatCardTone } from './usageStatCardStyles';
 
 /**
@@ -115,8 +116,6 @@ const styles = StyleSheet.create((theme) => ({
     rankRow: { gap: theme.space.s8 },
     rankRows: { gap: theme.space.s20 },
     tapZones: { flexDirection: 'row', zIndex: 1 },
-    tapZoneBack: { flex: 1 },
-    tapZoneForward: { flex: 2 },
     bottom: { position: 'absolute', zIndex: 3 },
     footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: FOOTER_HEIGHT },
     footerText: { ...Typography.variant('meta') },
@@ -169,13 +168,11 @@ function StoryFigure(props: DrawProps & Readonly<{ column: number }>) {
     return <Text allowFontScaling={false} style={style}>{name}</Text>;
 }
 
-function StoryVisual(props: DrawProps & Readonly<{ recap: UsageRecapComposed | undefined; timeZoneOffsetMinutes: number }>) {
-    const { slide, width, palette, tone } = props;
-    const mix = React.useMemo(() => slide.id === 'agentMix' && props.recap
-        ? buildUsageStatCardModel(props.recap).mixGroups.find(group => group.kind === 'agentMix') : undefined, [slide.id, props.recap]);
+function StoryVisual(props: DrawProps & Readonly<{ mix: UsageStatCardMixGroup | undefined; timeZoneOffsetMinutes: number }>) {
+    const { slide, width, palette, tone, mix } = props;
     const visual = slide.visual;
     const quiet = [styles.footerText, { color: palette.inkSecondary }];
-    if (mix && mix.rows.length > 0) return <MixBar group={mix} palette={palette} />;
+    if (mix) return <MixBar group={mix} palette={palette} />;
     if (visual?.kind === 'activityMatrix') {
         const days = readRecentDays(visual.activity, visual.squareCount);
         if (!days) return null;
@@ -222,11 +219,11 @@ function StoryVisual(props: DrawProps & Readonly<{ recap: UsageRecapComposed | u
 }
 
 /** What the frame says, in reading order: its label, its figure, its sentence, its evidence and its drawn values. */
-function describeSlide(slide: RecapStorySlide): string {
+function describeSlide(slide: RecapStorySlide, mix: UsageStatCardMixGroup | undefined): string {
     const figure = [slide.qualifier, formatIdentifierLabel(slide.value), slide.sentence].filter(Boolean).join(' ');
     const rows = slide.visual?.kind === 'rankBars' ? slide.visual.rows.map(row =>
         `${row.label}: ${row.value === null ? t('usage.board.plans.cellUnknown') : formatWithCachedNumberFormatter(row.value)}`) : [];
-    return [`${slide.label}: ${figure}`, slide.note, ...rows].filter(Boolean).join('. ');
+    return [`${slide.label}: ${figure}`, slide.note, ...rows, mix ? describeMixGroup(mix).join(', ') : null].filter(Boolean).join('. ');
 }
 
 export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactElement | null {
@@ -303,7 +300,9 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
         else turn();
     };
 
-    const spoken = slide ? describeSlide(slide) : null;
+    const mix = React.useMemo(() => slide?.id === 'agentMix' && props.recap
+        ? buildUsageStatCardModel(props.recap).mixGroups.find(group => group.kind === 'agentMix' && group.rows.length > 0) : undefined, [slide?.id, props.recap]);
+    const spoken = slide ? describeSlide(slide, mix) : null;
     React.useEffect(() => {
         if (spoken) announceAccessibilityMessage(t('releaseNotes.storyDeck.slideAnnouncement',
             { title: spoken, current: activeIndex + 1, total: slides.length }));
@@ -347,7 +346,7 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
                         <View style={[styles.body, { left: inset, width, top: bodyTop, bottom: horizon + (activity ? VALUES_HEIGHT : 0) }]}>
                             {/* Gives way first, so a short frame moves its words up instead of running under the footer. */}
                             <View style={{ flexShrink: 1, height: Math.max(0, size.height * scene.body - bodyTop) }} />
-                            <View testID="usage-recap-story-facts" accessible accessibilityRole="summary" accessibilityLabel={describeSlide(slide)}
+                            <View testID="usage-recap-story-facts" accessible accessibilityRole="summary" accessibilityLabel={describeSlide(slide, mix)}
                                 style={[styles.facts, short && styles.shortFacts]}>
                                 <View style={styles.sentenceGroup}>
                                     {slide.qualifier ? <Text style={[styles.qualifier, { color: palette.inkSecondary }]}>{slide.qualifier}</Text> : null}
@@ -357,18 +356,20 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
                                     <Text style={[styles.sentence, { color: palette.inkSecondary }]}>{slide.sentence}</Text>
                                     {slide.note ? <Text style={[styles.note, { color: palette.inkSecondary }]}>{slide.note}</Text> : null}
                                 </View>
-                                {short ? null : <StoryVisual {...draw} recap={props.recap} timeZoneOffsetMinutes={timeZoneOffsetMinutes} />}
+                                {short ? null : <StoryVisual {...draw} mix={mix} timeZoneOffsetMinutes={timeZoneOffsetMinutes} />}
                             </View>
                         </View>
                     </StoryEnter>
                 </View>
 
-                {/* Story tap zones: left third rewinds, right two-thirds advance. */}
+                {/* Story tap zones: left third rewinds, right two-thirds advance. The frame clips them, so the focus ring sits inside. */}
                 <View style={[styles.fill, styles.tapZones]}>
-                    <Pressable testID="usage-recap-story-back" accessibilityRole="button" accessibilityLabel={t('common.back')}
-                        style={styles.tapZoneBack} onPress={tap(back)} />
-                    <Pressable testID="usage-recap-story-forward" accessibilityRole="button" accessibilityLabel={t('common.continue')}
-                        style={styles.tapZoneForward} onPress={tap(forward)} />
+                    <HappierPressable testID="usage-recap-story-back" accessibilityRole="button" accessibilityLabel={t('common.back')}
+                        style={state => ({ flex: 1, ...happierFocusRingStyle({ visible: state.focused, color: theme.colors.border.focus, placement: 'inset' }) })}
+                        onPress={tap(back)} />
+                    <HappierPressable testID="usage-recap-story-forward" accessibilityRole="button" accessibilityLabel={t('common.continue')}
+                        style={state => ({ flex: 2, ...happierFocusRingStyle({ visible: state.focused, color: theme.colors.border.focus, placement: 'inset' }) })}
+                        onPress={tap(forward)} />
                 </View>
 
                 <View pointerEvents="box-none" style={[styles.top, { left: inset, width, top: topInset + 16 }]}>

@@ -3,10 +3,15 @@ import type { AuthCredentialLifecycleResult } from '@/auth/context/AuthContext';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import {
     getServerProfileById,
+    listServerProfiles,
     removeServerProfile,
     resolveServerProfileScopeId,
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
+import { resolveRetainedHomeAddresses } from '@/sync/domains/server/homeAddressSelection';
+import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
+import { forgetUnusedHomeClientCertificate } from '@/sync/runtime/homeClientCertificates/runtime';
+import { forgetSavedHomeCertificateSelection } from '@/hooks/home/useHomeClientCertificate';
 import { loadExpoPushTokensToUnregister } from '@/sync/domains/state/pushTokenRegistration';
 import { unregisterPushTokenForHomeBestEffort } from '@/sync/engine/account/syncAccount';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -95,7 +100,15 @@ async function forgetServerProfile(
         const removed =
             await TokenStorage.removeCredentialsForServerUrl(
                 serverUrl,
-                { serverId: profileScopeId },
+                {
+                    serverId: profileScopeId,
+                    commitProfileRemoval: async (authority) => {
+                        if (!await TokenStorage.clearHomeDeliberateSignOut({ serverUrl, serverId: profileScopeId })) {
+                            throw new Error('Failed to clear the retired Home sign-out intent');
+                        }
+                        if (getServerProfileById(profileId)) await removeServerProfile(profileId, authority);
+                    },
+                },
             );
         if (!removed) {
             throw new Error('Failed to remove server credentials');
@@ -104,6 +117,16 @@ async function forgetServerProfile(
 
     if (getServerProfileById(profileId)) {
         await removeServerProfile(profileId);
+    }
+    const addresses = profile ? resolveRetainedHomeAddresses(profile) : [serverUrl];
+    const origins = new Set(addresses.map(address => resolveHomeClientCertificateOrigin(address)).filter(origin => origin !== null));
+    if (origins.size > 0) {
+        const remainingOrigins = new Set(listServerProfiles().flatMap(remaining =>
+            resolveRetainedHomeAddresses(remaining).map(address => resolveHomeClientCertificateOrigin(address))));
+        await Promise.all([...origins].filter(origin => !remainingOrigins.has(origin)).map(origin => {
+            forgetSavedHomeCertificateSelection(origin);
+            return forgetUnusedHomeClientCertificate(origin);
+        }));
     }
     fireAndForget(Promise.allSettled(
         pushCleanupTargets.map(async (target) =>

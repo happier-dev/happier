@@ -1339,6 +1339,8 @@ export async function resolveStructuralSessionAccessForAccountsInTx(tx: SessionA
  */
 export async function resolveStructuralSessionAccessForSessionsInTx(tx: SessionAccessProjectionReader, input: {
     sessionIds: readonly string[]; accountIds: readonly string[];
+    /** A worklist can restrict projection to the pairs it actually holds. */
+    accountIdsBySession?: ReadonlyMap<string, ReadonlySet<string>>;
 }): Promise<ReadonlyMap<string, ReadonlyMap<string, EffectiveSessionAccess | null>>> {
     const result = new Map<string, Map<string, EffectiveSessionAccess | null>>();
     const accountIds = [...new Set(input.accountIds)];
@@ -1347,6 +1349,7 @@ export async function resolveStructuralSessionAccessForSessionsInTx(tx: SessionA
     const pgReader = getPostgresSessionAccessRawReader(tx);
     for (let accountOffset = 0; accountOffset < accountIds.length; accountOffset += 100) {
         const accountBatch = accountIds.slice(accountOffset, accountOffset + 100);
+        const accountBatchSet = input.accountIdsBySession ? new Set(accountBatch) : undefined;
         const projectionContext = pgReader ? {} : await readSessionAccessProjectionContextInTx(tx, accountBatch);
         for (let sessionOffset = 0; sessionOffset < sessionIds.length; sessionOffset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
             const sessionBatch = sessionIds.slice(sessionOffset, sessionOffset + SESSION_ACCESS_SESSION_BATCH_SIZE);
@@ -1358,9 +1361,14 @@ export async function resolveStructuralSessionAccessForSessionsInTx(tx: SessionA
                 }).then(decodeSessionStoredContent);
             for (const row of rows) {
                 const perAccount = result.get(row.id) ?? new Map<string, EffectiveSessionAccess | null>();
-                for (const accountId of accountBatch) perAccount.set(accountId, projectEffectiveSessionAccess(row, accountId, {
-                    includeCredentialRestrictedTeamEntitlements: true,
-                }));
+                const requested = accountBatchSet
+                    ? Array.from(input.accountIdsBySession?.get(row.id) ?? []).filter(id => accountBatchSet.has(id))
+                    : accountBatch;
+                for (const accountId of requested) {
+                    perAccount.set(accountId, projectEffectiveSessionAccess(row, accountId, {
+                        includeCredentialRestrictedTeamEntitlements: true,
+                    }));
+                }
                 result.set(row.id, perAccount);
             }
         }
@@ -1434,7 +1442,9 @@ export async function readSessionMachineDriveRefusalInTx(
         where: { id: input.sessionId },
         select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true },
     });
-    const target = session && readStoredCommittedSessionInputMachineTarget(session);
-    const targetMachineId = target?.machineId ?? await input.resolveCurrentSessionMachine?.(input) ?? input.targetMachineId ?? null;
+    const target = session ? readStoredCommittedSessionInputMachineTarget(session) : undefined;
+    const targetMachineId = target === undefined
+        ? await input.resolveCurrentSessionMachine?.(input) ?? input.targetMachineId ?? null
+        : target && 'machineId' in target ? target.machineId : null;
     return readMachineDriveRefusalInTx(reader, { callerMachineId: input.callerMachineId, targetMachineId, policy });
 }

@@ -10,15 +10,14 @@ import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import { prepareCanvasEditCandidate } from './designProposalActions.js';
 
 describe('inline Design scene', () => {
-    it('exposes person-only Design decisions on every caller surface without changing their authority', () => {
-        for (const id of [DESIGN_ACTION_IDS.proposalsDecide, DESIGN_ACTION_IDS.mixHandoff]) {
-            const action = manifest.contributes.actions.find(candidate => candidate.id === id);
-            expect(action, id).toBeDefined();
-            expect(action?.personOnly, id).toBe(true);
-            expect(action?.surfaces, id).toEqual(expect.arrayContaining(['ui', 'cli', 'agent', 'mcp', 'plugin']));
-        }
+    it('keeps deciding a Design proposal a present-person action', () => {
+        const action = manifest.contributes.actions.find(candidate => candidate.id === DESIGN_ACTION_IDS.proposalsDecide);
+        expect(action?.personOnly).toBe(true);
     });
-    it.each([DESIGN_ACTION_IDS.restore, DESIGN_ACTION_IDS.attach, DESIGN_ACTION_IDS.previewPublish, DESIGN_ACTION_IDS.mixApply])(
+    it.each([
+        DESIGN_ACTION_IDS.restore, DESIGN_ACTION_IDS.attach, DESIGN_ACTION_IDS.previewPublish, DESIGN_ACTION_IDS.mixApply,
+        DESIGN_ACTION_IDS.mixHandoff,
+    ])(
         'requires agent approval by default and respects the Account waiver for %s', async (id) => {
             const action = manifest.contributes.actions.find(candidate => candidate.id === id);
             if (!action) throw new Error(`Missing Design Action ${id}`);
@@ -36,8 +35,13 @@ describe('inline Design scene', () => {
                     : { status: 'deferred', artifactId: 'design-approval' },
             });
             const agent = { surface: 'agent', invocationSurface: 'agent', invocationAuthority: 'account_automation', input: {} } as const;
-            expect(await authorize().admit(agent)).toMatchObject({ status: 'deferred', artifactId: 'design-approval' });
-            expect(await authorize(false).admit(agent)).toMatchObject({ status: 'admitted' });
+            for (const surface of ['agent', 'plugin'] as const) {
+                if ([DESIGN_ACTION_IDS.attach, DESIGN_ACTION_IDS.previewPublish].some(localId => localId === id) && surface === 'plugin') continue;
+                expect(action.surfaces, id).toContain(surface);
+                const invocation = { ...agent, surface };
+                expect(await authorize().admit(invocation)).toMatchObject({ status: 'deferred', artifactId: 'design-approval' });
+                expect(await authorize(false).admit(invocation)).toMatchObject({ status: 'admitted' });
+            }
             expect(await authorize().admit({ ...agent, surface: 'ui', invocationSurface: 'ui', invocationAuthority: 'present_user' }))
                 .toMatchObject({ status: 'admitted', artifactId: 'design-approval' });
         },

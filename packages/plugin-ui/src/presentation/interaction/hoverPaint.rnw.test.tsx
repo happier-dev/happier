@@ -9,7 +9,7 @@ import {
 } from './pressFeedback.js';
 import { resolveHappierIconButtonFrame } from './iconButtonChrome.js';
 
-const fadeOut = `${HAPPIER_MOTION_V1.hoverMs}ms`;
+const fadeOut = `var(--happier-hover-fade-duration, ${HAPPIER_MOTION_V1.hoverMs}ms)`;
 
 describe('hover paint timing (instant in, eased out)', () => {
   it('paints a hover at once and lets it fade when the pointer leaves', () => {

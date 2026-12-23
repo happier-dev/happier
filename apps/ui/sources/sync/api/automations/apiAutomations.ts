@@ -1,15 +1,20 @@
+import type { z } from 'zod/v4';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema,
+import { AutomationSavedHealthWatchersRequestV1Schema, AutomationSavedHealthWatchersResponseV1Schema,
+    AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema,
     type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationSchedulePreviewResultSchema } from '@happier-dev/protocol/automations/automationSchedule';
 import { serverFetch } from '@/sync/http/client';
 import { automationOccurrenceRequest, type AutomationOccurrenceActionId, type AutomationOccurrenceInput } from '@happier-dev/protocol/automations/occurrenceActions';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import {
+    AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY,
     AutomationAssignmentUpdateRequestSchema,
     AutomationV3ClearRunHistoryResponseSchema,
     AutomationDeleteResponseSchema,
     AutomationDefinitionDetailSchema,
+    AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS,
+    AutomationDefinitionListItemSchema,
     AutomationDefinitionListResponseSchema,
     AutomationDefinitionListRequestSchema,
     AutomationDefinitionDetailsRequestSchema,
@@ -17,6 +22,9 @@ import {
     AutomationDefinitionCreateRequestSchema,
     AutomationDefinitionPatchRequestSchema,
     AutomationDefinitionReconcileRequestSchema,
+    AutomationTriggerDeleteRequestSchema,
+    AutomationTriggerPatchRequestSchema,
+    AutomationTriggerWithdrawalResponseSchema,
     AutomationV3RunDetailSchema,
     AutomationV3RunMutationResponseSchema,
     AutomationV3HostedEscrowSettingSchema,
@@ -48,15 +56,31 @@ import {
     type AutomationRequestContext,
     captureNativeAutomationRequestContext,
 } from './apiAutomationHttp';
+import type { AutomationDefinitionUnavailableRow } from '@/sync/domains/automations/automationTypes';
 
 export { AutomationApiError, isAutomationApiErrorCode } from './apiAutomationHttp';
 export type { AutomationRequestContext } from './apiAutomationHttp';
+
+const hostedWorkflowSiteQuery = `?${AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY}=1`;
 
 export type AutomationAssignmentInput = Readonly<{
     machineId: string;
     enabled?: boolean;
     priority?: number;
 }>;
+
+/** Read only the installed watcher operands admitted by the Environment owner. */
+export async function listEnvironmentSavedHealthWatchers(
+    credentials: AuthCredentials,
+    query: z.input<typeof AutomationSavedHealthWatchersRequestV1Schema>,
+    context: AutomationRequestContext,
+    signal?: AbortSignal,
+) {
+    return AutomationSavedHealthWatchersResponseV1Schema.parse(await readAutomationApiJson('/v3/automations/query', {
+        method: 'POST', headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
+        body: JSON.stringify(AutomationSavedHealthWatchersRequestV1Schema.parse(query)), signal,
+    }, { includeAuth: false }, context, context.request, credentials));
+}
 
 /** Read-only evaluation at the saved schedule's server owner. */
 export async function previewAutomationSchedule(credentials: AuthCredentials, proposedSchedule: unknown, context: AutomationRequestContext, signal?: AbortSignal) {
@@ -97,21 +121,87 @@ async function readAutomationMutationReceipt<T>(response: Promise<Response>, par
     }
 }
 
+/** Withdraw exactly the addressed peer attachment through the existing V3 route. */
+export function withdrawEnvironmentAutomationSchedule(
+    credentials: AuthCredentials,
+    context: AutomationRequestContext,
+    input: Readonly<{ automationId: string; triggerId: string; expectedRevision: number; operation: 'pause' | 'remove' }>,
+) {
+    const { automationId, triggerId, expectedRevision, operation } = input;
+    const exact = { triggerId, expectedRevision };
+    const body = operation === 'pause' ? AutomationTriggerPatchRequestSchema.parse({ ...exact, enabled: false })
+        : AutomationTriggerDeleteRequestSchema.parse(exact);
+    return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations/${encodeURIComponent(automationId)}/triggers`, {
+        method: operation === 'pause' ? 'PATCH' : 'DELETE',
+        headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
+        body: JSON.stringify(body),
+    }), raw => AutomationTriggerWithdrawalResponseSchema.parse(raw));
+}
+
+/** A definition page as read: its readable rows, plus each stored row this client could not read. */
+type AutomationRowsPage<P> = P & Readonly<{ unavailableAutomations?: readonly AutomationDefinitionUnavailableRow[] }>;
+export type AutomationDefinitionListPage = AutomationRowsPage<AutomationDefinitionListResponse>;
+export type AutomationDefinitionDetailsPage = AutomationRowsPage<AutomationDefinitionDetailsResponse>;
+
+type SafeParse<T> = (value: unknown) => Readonly<{ success: true; data: T }> | Readonly<{ success: false; error: Error }>;
+
+/**
+ * The one reader for Automation definition pages. One stored row this client cannot read (a trigger
+ * filter on a field the schema does not declare) must not blank the Account's whole list, so each row
+ * is read on its own while the page's own fields stay strict. A page that cannot be read at all is a
+ * settled, non-retryable failure: the same bytes answer every retry.
+ */
+function parseAutomationRowsPage<P extends { automations: unknown[] }>(
+    raw: unknown,
+    readPage: SafeParse<P>,
+    readRow: SafeParse<P['automations'][number]>,
+): AutomationRowsPage<P> {
+    const rows: unknown = raw !== null && typeof raw === 'object' ? Reflect.get(raw, 'automations') : undefined;
+    const page = Array.isArray(rows) && rows.length <= AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS
+        ? readPage({ ...(raw as Record<string, unknown>), automations: [] }) : readPage(raw);
+    if (!page.success) {
+        // The schema error stays the error (Action hosts map it to their own unavailable refusal); it
+        // carries the Home's stored-content cause and settles the read instead of retrying it.
+        throw Object.assign(page.error, { code: 'contentInvalid', retryable: false });
+    }
+    const automations: P['automations'][number][] = [];
+    const unavailableAutomations: AutomationDefinitionUnavailableRow[] = [];
+    for (const row of rows as unknown[]) {
+        const parsed = readRow(row);
+        if (parsed.success) {
+            automations.push(parsed.data);
+            continue;
+        }
+        const id = row !== null && typeof row === 'object' ? Reflect.get(row, 'id') : undefined;
+        unavailableAutomations.push({ id: typeof id === 'string' ? id : null, reason: 'contentInvalid' });
+    }
+    return unavailableAutomations.length > 0
+        ? { ...page.data, automations, unavailableAutomations }
+        : { ...page.data, automations };
+}
+
+/**
+ * For readers that must account for every stored row (cleanup over all of an Artifact's Automations, a
+ * Machine's reference census): an unreadable row refuses with the same settled cause instead of being skipped.
+ */
+export function requireEveryAutomationRow<P extends Readonly<{ unavailableAutomations?: readonly AutomationDefinitionUnavailableRow[] }>>(page: P): P {
+    if (page.unavailableAutomations?.length) {
+        throw Object.assign(new Error('An Automation on this page could not be read'), { code: 'contentInvalid', retryable: false });
+    }
+    return page;
+}
+
 // Coalesced in-flight callers receive the exact same parsed JSON object from readAutomationApiJson;
 // cache the validated schema projection per raw payload identity so N concurrent callers parse once.
-const parsedAutomationListResponses = new WeakMap<object, AutomationDefinitionListResponse>();
+const parsedAutomationListResponses = new WeakMap<object, AutomationDefinitionListPage>();
 
-function parseAutomationDefinitionListResponse(raw: unknown): AutomationDefinitionListResponse {
-    if (raw !== null && typeof raw === 'object') {
-        const cached = parsedAutomationListResponses.get(raw);
-        if (cached) {
-            return { ...cached, automations: [...cached.automations] };
-        }
-        const parsed = AutomationDefinitionListResponseSchema.parse(raw);
-        parsedAutomationListResponses.set(raw, parsed);
-        return { ...parsed, automations: [...parsed.automations] };
-    }
-    return AutomationDefinitionListResponseSchema.parse(raw);
+function parseAutomationDefinitionListResponse(raw: unknown): AutomationDefinitionListPage {
+    const cached = raw !== null && typeof raw === 'object' ? parsedAutomationListResponses.get(raw) : undefined;
+    const parsed = cached ?? parseAutomationRowsPage<AutomationDefinitionListResponse>(raw,
+        value => AutomationDefinitionListResponseSchema.safeParse(value),
+        value => AutomationDefinitionListItemSchema.safeParse(value));
+    if (!cached && raw !== null && typeof raw === 'object') parsedAutomationListResponses.set(raw, parsed);
+    return { ...parsed, automations: [...parsed.automations] };
 }
 
 /**
@@ -122,7 +212,7 @@ export async function listAutomationDefinitions(
     credentials: AuthCredentials,
     params: Readonly<Partial<AutomationDefinitionListRequest>> = {},
     context?: AutomationRequestContext,
-): Promise<AutomationDefinitionListResponse> {
+): Promise<AutomationDefinitionListPage> {
     const query = AutomationDefinitionListRequestSchema.parse(params);
     const search = new URLSearchParams({ limit: String(query.limit) });
     if (query.cursor) search.set('cursor', query.cursor);
@@ -153,13 +243,16 @@ export async function listAutomationDefinitionDetails(
     credentials: AuthCredentials,
     params: Readonly<Partial<AutomationDefinitionListRequest>> = {},
     context?: AutomationRequestContext,
-): Promise<AutomationDefinitionDetailsResponse> {
+    options?: Readonly<{ hostedWorkflowSite?: true }>,
+): Promise<AutomationDefinitionDetailsPage> {
     const query = AutomationDefinitionDetailsRequestSchema.parse({ ...params, details: true });
-    const raw = await readAutomationApiJson('/v3/automations/query', {
+    const raw = await readAutomationApiJson(`/v3/automations/query${options?.hostedWorkflowSite ? hostedWorkflowSiteQuery : ''}`, {
         method: 'POST', headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
         body: JSON.stringify(query),
     }, { includeAuth: false }, context, context?.request ?? serverFetch, credentials);
-    return AutomationDefinitionDetailsResponseSchema.parse(raw);
+    return parseAutomationRowsPage<AutomationDefinitionDetailsResponse>(raw,
+        value => AutomationDefinitionDetailsResponseSchema.safeParse(value),
+        value => AutomationDefinitionDetailSchema.safeParse(value));
 }
 
 /** Account-scoped settings are read through their strict owner, never inferred from definitions or runs. */
@@ -223,9 +316,13 @@ export async function getAutomationDefinition(
     credentials: AuthCredentials,
     automationId: string,
     context?: AutomationRequestContext,
-    options?: Readonly<{ dataViewReview: true }>,
+    options?: Readonly<{ dataViewReview?: true; hostedWorkflowSite?: true }>,
 ): Promise<AutomationDefinitionDetail> {
-    const query = options?.dataViewReview ? '?dataViewReview=1' : '';
+    const search = new URLSearchParams();
+    if (options?.dataViewReview) search.set('dataViewReview', '1');
+    if (options?.hostedWorkflowSite) search.set(AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, '1');
+    const encoded = search.toString();
+    const query = encoded ? `?${encoded}` : '';
     const raw = await readAutomationApiJson(`/v3/automations/${encodeURIComponent(automationId)}${query}`, {
         headers: getAutomationAuthHeaders(credentials),
     }, { includeAuth: false }, context, context?.request ?? serverFetch, credentials);
@@ -236,9 +333,10 @@ export async function createAutomationDefinition(
     credentials: AuthCredentials,
     input: AutomationDefinitionCreateRequest,
     context?: AutomationRequestContext,
+    options?: Readonly<{ hostedWorkflowSite?: true }>,
 ): Promise<AutomationDefinitionDetail> {
     const body = AutomationDefinitionCreateRequestSchema.parse(input);
-    return readAutomationMutationReceipt(requestAutomation(credentials, context, '/v3/automations', {
+    return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations${options?.hostedWorkflowSite ? hostedWorkflowSiteQuery : ''}`, {
         method: 'POST',
         headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
         body: JSON.stringify(body),
@@ -265,9 +363,10 @@ export async function reconcileAutomationDefinition(
     automationId: string,
     input: AutomationDefinitionReconcileRequest,
     context?: AutomationRequestContext,
+    options?: Readonly<{ hostedWorkflowSite?: true }>,
 ): Promise<AutomationDefinitionDetail> {
     const body = AutomationDefinitionReconcileRequestSchema.parse(input);
-    return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations/${encodeURIComponent(automationId)}`, {
+    return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations/${encodeURIComponent(automationId)}${options?.hostedWorkflowSite ? hostedWorkflowSiteQuery : ''}`, {
         method: 'PUT',
         headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
         body: JSON.stringify(body),

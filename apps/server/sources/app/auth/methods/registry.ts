@@ -22,15 +22,29 @@ export function resolveAuthMethodRegistry(_env: NodeJS.ProcessEnv): readonly Aut
     return staticAuthMethodModules;
 }
 
+function findAuthMethodByAccountIdentityProvider(
+    env: NodeJS.ProcessEnv,
+    accountIdentityProviderId: string,
+): AuthMethodModule | undefined {
+    const wanted = accountIdentityProviderId.trim().toLowerCase();
+    if (!wanted) return undefined;
+    return resolveAuthMethodRegistry(env).find((candidate) =>
+        candidate.accountIdentityProviderId?.trim().toLowerCase() === wanted);
+}
+
 export function resolveAuthMethodIdForAccountIdentityProvider(
     env: NodeJS.ProcessEnv,
     accountIdentityProviderId: string,
 ): string | null {
-    const wanted = accountIdentityProviderId.trim().toLowerCase();
-    if (!wanted) return null;
-    const module = resolveAuthMethodRegistry(env).find((candidate) =>
-        candidate.accountIdentityProviderId?.trim().toLowerCase() === wanted);
-    return module?.id.trim().toLowerCase() ?? null;
+    return findAuthMethodByAccountIdentityProvider(env, accountIdentityProviderId)?.id.trim().toLowerCase() ?? null;
+}
+
+export function canDisconnectThroughExternalIdentityRoute(
+    env: NodeJS.ProcessEnv,
+    accountIdentityProviderId: string,
+): boolean {
+    const method = findAuthMethodByAccountIdentityProvider(env, accountIdentityProviderId);
+    return method === undefined || method.allowsExternalIdentityDisconnect === true;
 }
 
 /**

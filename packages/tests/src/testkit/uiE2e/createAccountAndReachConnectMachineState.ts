@@ -229,6 +229,7 @@ export async function createAccountAndReachConnectMachineState(params: Readonly<
   page: CreateAccountAndReachConnectMachineStatePage;
   useFirstCreateButton?: boolean | undefined;
   requirePersistedAuthCredentials?: boolean | undefined;
+  waitForSignedAccount?: (() => Promise<void>) | undefined;
 }>): Promise<void> {
   const machineDraft = params.page.getByTestId('settings.machines.draft.form');
   const switchedToSessionsTabRef = { current: false };
@@ -268,20 +269,29 @@ export async function createAccountAndReachConnectMachineState(params: Readonly<
     }, { timeout: 60_000 })
     .toBe(true);
 
-  if (initialState === 'create-account') {
-    await clickCreateAccountButton(initialCreateButton);
+  const createAccount = initialState === 'create-account'
+    ? clickCreateAccountButton(initialCreateButton)
+    : Promise.resolve();
+  if (params.waitForSignedAccount) {
+    // The verified sign-up can finish while Chromium is still waiting for a
+    // Welcome control that the signed Home has already replaced.
+    const signedAccount = params.waitForSignedAccount();
+    await Promise.race([createAccount, signedAccount]);
+    await signedAccount;
+    await discardMachineAddDraftIfVisible({ page: params.page });
+    return;
   }
 
+  await createAccount;
   await expect
     .poll(async () => {
       if (await clickPreAuthProgressButtonIfPresent(params.page)) return false;
       const createAccountVisible = (await findVisibleCreateAccountButton(params)) !== null;
       if (await isVisible(machineDraft)) return true;
       if (createAccountVisible) return false;
-      if (await trySwitchToSessionsTab({ page: params.page, switchedRef: switchedToSessionsTabRef })) {
-        return false;
-      }
-      return isAuthenticatedSessionHomeVisible(params.page);
+      if (await isAuthenticatedSessionHomeVisible(params.page)) return true;
+      await trySwitchToSessionsTab({ page: params.page, switchedRef: switchedToSessionsTabRef });
+      return false;
     }, { timeout: 120_000 })
     .toBe(true);
 

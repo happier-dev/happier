@@ -115,6 +115,9 @@ export function registerNativeUsageCoverageRouteTests() {
             expect(readUsageStreak(complete.insights?.longestStreakDays, complete.coverage)).toMatchObject({ days: 1, bound: 'exact' });
             expect(contextGrowth(complete)).toBe('no_finding');
 
+            expect(await removeRange(day + 11, day + 11)).toBe(0);
+            expect(await incomplete(), 'a date range that removed no events must preserve source completion').toBe(false);
+
             expect(await send([late], { sequence: 1, status: 'partial' })).toEqual({ acknowledgedCount: 1 });
             expect(await incomplete(), 'older arrivals cannot replace producer-ordered completion').toBe(false);
             expect((await read()).totals.tokens.total).toBe(20);
@@ -123,7 +126,7 @@ export function registerNativeUsageCoverageRouteTests() {
             expect(await incomplete(), 'later valid backdated row carries real-gap evidence with the same high-water').toBe(true);
             expect(await send([], { sequence: 3, status: 'complete' })).toEqual({ acknowledgedCount: 0 });
             expect(await incomplete()).toBe(true);
-            expect(await removeRange(gap.observedAt + 1, gap.observedAt + 1)).toBe(0);
+            expect(await removeRange(terminal.observedAt, terminal.observedAt)).toBe(1);
             expect(await send([], { sequence: 3, status: 'complete' })).toEqual({ acknowledgedCount: 0 });
             expect(await incomplete(), 'retained newer rows reject old completion even after the fact was dropped').toBe(true);
             expect(await removeRange(gap.observedAt, gap.observedAt)).toBe(1);
@@ -141,7 +144,7 @@ export function registerNativeUsageCoverageRouteTests() {
             await revoke();
             expect(await incomplete(), 'Machine removal preserves the completeness of its counted history').toBe(false);
             expect((await read()).totals.tokens.total).toBe(30);
-            await expect(removeRange(0, nextDay + 10)).resolves.toBe(4);
+            await expect(removeRange(0, nextDay + 10)).resolves.toBe(3);
             expect((await read()).coverage?.sources).toEqual([]);
         });
     });

@@ -43,9 +43,6 @@ const KINDS: readonly Readonly<{ id: SetupKind; title: string; subtitle: string;
 ];
 const GATUS_BODY = '{"endpointGroup":"[ENDPOINT_GROUP]","endpointName":"[ENDPOINT_NAME]","status":"[ALERT_TRIGGERED_OR_RESOLVED]"}';
 const MINUTE = 60_000;
-const PERIODS = [[MINUTE, '1 minute'], [5 * MINUTE, '5 minutes'], [15 * MINUTE, '15 minutes'], [60 * MINUTE, '1 hour']] as const;
-const THRESHOLDS = [[1, 'The first failure'], [2, '2 failures in a row'], [3, '3 failures in a row'], [5, '5 failures in a row']] as const;
-const GRACE = [[0, 'No grace'], [MINUTE, '1 minute'], [5 * MINUTE, '5 minutes'], [15 * MINUTE, '15 minutes']] as const;
 const RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'NS', 'PTR', 'SRV', 'SOA', 'NAPTR', 'CAA'] as const;
 
 type Draft = Readonly<{
@@ -456,10 +453,23 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
             title: t(`${K}.loopback.refused.title`, 'This address means the Machine running the check'),
             description: t(`${K}.loopback.refused.description`,
                 'A check from another Machine would connect to itself, not to this service. Run the check on the service’s own Machine, or enter an address other Machines can reach.') }) : null;
+    const minuteOptions = [
+        [MINUTE, t(`${K}.duration.minute`, '1 minute')],
+        [5 * MINUTE, t(`${K}.duration.fiveMinutes`, '5 minutes')],
+        [15 * MINUTE, t(`${K}.duration.fifteenMinutes`, '15 minutes')],
+    ] as const;
+    const periodOptions = [...minuteOptions, [60 * MINUTE, t(`${K}.duration.hour`, '1 hour')]] as const;
+    const consecutiveFailureLabel = (count: number) => t(`${K}.failures.consecutive`, '{count} failures in a row', { count });
+    const thresholdOptions = [
+        [1, t(`${K}.failures.first`, 'The first failure')],
+        [2, consecutiveFailureLabel(2)],
+        [3, consecutiveFailureLabel(3)],
+        [5, t(`${K}.failures.five`, '5 failures in a row')],
+    ] as const;
     const cadence = [
         choice(draft.kind === 'heartbeat' ? t(`${K}.every.heartbeat`, 'Expect a ping every') : t(`${K}.every`, 'Every'),
-            draft.periodMs, PERIODS, periodMs => set({ periodMs }), 'health-setup-every'),
-        choice(t(`${K}.alertAfter`, 'Alert after'), draft.consecutiveFailuresBeforeAlerting, THRESHOLDS,
+            draft.periodMs, periodOptions, periodMs => set({ periodMs }), 'health-setup-every'),
+        choice(t(`${K}.alertAfter`, 'Alert after'), draft.consecutiveFailuresBeforeAlerting, thresholdOptions,
             consecutiveFailuresBeforeAlerting => set({ consecutiveFailuresBeforeAlerting }), 'health-setup-alert-after'),
     ];
     // A check opened to edit keeps its kind; a new one asks for it in one compact field before its address (lab
@@ -553,7 +563,9 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
         h(Text, { key: 'about', tone: 'secondary', value: t(`${K}.heartbeat.about`,
             'After you add the check, Happier gives your job an address to ping. A missed ping counts as a failure.') }),
         pair('target', kindField, cadence[0]!, 'compactStart'),
-        pair('grace', choice(t(`${K}.grace`, 'Grace'), draft.graceMs, GRACE, graceMs => set({ graceMs }), 'health-setup-grace'), cadence[1]!),
+        pair('grace', choice(t(`${K}.grace`, 'Grace'), draft.graceMs,
+            [[0, t(`${K}.duration.none`, 'No grace')], ...minuteOptions],
+            graceMs => set({ graceMs }), 'health-setup-grace'), cadence[1]!),
         ...(moreNameFields.length > 0 ? [more(...moreNameFields)] : []),
     ] : [
         editNameField,
@@ -594,7 +606,7 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
             onPress: async () => { if (savedCandidate.success && savedEditValid) await submit(savedCandidate.data); } });
     const primaryStatus = saving ? t(`${K}.saving`, 'Saving check…')
         : defaultsPending ? t(`${K}.alerts.loadingDefaults`, 'Loading alert defaults…')
-        : alerts !== undefined && !(savesChanges ? savedCandidate.success && savedEditValid : validAddition)
+        : !(savesChanges ? savedCandidate.success && savedEditValid : validAddition)
             && loopback?.refused !== true ? t(`${K}.requiredFields`, 'Fill in the required fields to add this check.')
         : null;
     const primary = savesChanges ? saveChanges('primary')
@@ -650,6 +662,7 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
                 title: t(`${K}.monitor.addressTitle.${kind}`, `Where ${monitorDefinitions[kind].title} sends its updates`) })];
         }),
         previewRefusal ? h(Action.Failure, { execution: previewRefusal, retryLabel: t(`${K}.previewRetry`, 'Retry alert defaults'),
+            readTimeoutMessage: t(`${K}.previewTimedOut`, 'Could not load the alert defaults.'),
             onRetry: () => setPreviewAttempt(value => value + 1) }) : null,
         h(SavedHealthAlertControls, {
             alerts,

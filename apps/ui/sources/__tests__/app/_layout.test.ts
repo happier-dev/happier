@@ -326,12 +326,6 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
     } });
 });
 
-vi.mock('@/auth/routing/authRouting', () => {
-    return {
-        isPublicRouteForUnauthenticated: () => false,
-    };
-});
-
 vi.mock('@/hooks/server/useActiveServerSnapshot', () => ({
     useActiveServerSnapshot: () => ({
         serverId: activeServerId,

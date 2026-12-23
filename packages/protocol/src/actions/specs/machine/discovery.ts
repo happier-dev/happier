@@ -59,7 +59,7 @@ function createMachineDiscoveryActionSpecs() {
     inputSchema: MachineDetailInputSchema, outputSchema: MachineDetailResultSchema,
     invocationServerIdForInput: actionInputServerId(MachineDetailInputSchema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'detail'], visibility: 'canonical' }] },
-    inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' },
+    inputHints: { description: 'See details about the selected Machine that are available to your Account.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' },
       { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   } satisfies PreNormalizedActionSpec,
   {
@@ -70,7 +70,7 @@ function createMachineDiscoveryActionSpecs() {
     bindings: { mcpToolName: 'machines_presence_read' },
     serverTransport: { method: 'GET', path: '/v1/machines/:machineId/presence' },
     inputSchema: MachinePresenceReadInputV1Schema, outputSchema: MachinePresenceReadResultV1Schema,
-    inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text', required: true },
+    inputHints: { description: 'See when the Machine was most recently observed online or offline.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text', required: true },
       { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   } satisfies PreNormalizedActionSpec,
   {
@@ -94,6 +94,7 @@ function createMachineDiscoveryActionSpecs() {
       rpc: false,
       },
     inputHints: {
+      description: 'List accessible machines on the qualified Home, including shared role, resource mode and current readiness. Offline and pending machines remain visible.',
       title: 'List machines',
       fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'limit', title: 'Limit', widget: 'text' },
         { path: 'refresh', title: 'Refresh machine inventory', widget: 'boolean' }],

@@ -11,7 +11,7 @@ import { applyAccountSettingsCompatibilityMigrations } from './accountSettingsCo
 describe('applyAccountSettingsCompatibilityMigrations', () => {
     it('projects retained legacy tmux overrides without losing known preferences or carrying retired fields', () => {
         const override = { useTmux: true, sessionName: 'retained', isolated: false, tmpDir: null };
-        const migrated = applyAccountSettingsCompatibilityMigrations({
+        const { settings: migrated } = applyAccountSettingsCompatibilityMigrations({
             input: { terminalTmuxByMachineId: { 'machine-1': { ...override, retired: { enabled: true } } } },
             settings: { ...settingsDefaults },
             inputSchemaVersion: 2,
@@ -35,7 +35,7 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
             credentialBindings: [{ ...binding, retired: true,
                 credentialBindings: { ...binding.credentialBindings, retired: { enabled: true } } }],
         } };
-        const migrated = applyAccountSettingsCompatibilityMigrations({
+        const { settings: migrated } = applyAccountSettingsCompatibilityMigrations({
             input,
             settings: { voice: {}, secrets: [] },
             inputSchemaVersion: 2,
@@ -85,7 +85,7 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
                 input, settings: sparseSettings,
                 inputSchemaVersion: sparseSettings.schemaVersion,
                 supportedSchemaVersion: sparseSettings.schemaVersion,
-            })).toMatchObject(expected);
+            }).settings).toMatchObject(expected);
             expect(settingsParse(input)).toMatchObject(expected);
         }
     });
@@ -130,7 +130,7 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
             'inbox.friends': true,
             'files.editor': false,
         };
-        const migrated = applyAccountSettingsCompatibilityMigrations({
+        const { settings: migrated } = applyAccountSettingsCompatibilityMigrations({
             input: {
                 schemaVersion: 2,
                 preferredLanguage: 'zh',
@@ -162,19 +162,19 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
     it('reads the 0.2 compact and picker aliases without overriding explicit current preferences', () => {
         // 0.2 account display registry: the two compact booleans and usePickerSearch.
         const predecessor = { compactSessionView: true, compactSessionViewMinimal: false, usePickerSearch: true };
-        const migrated = applyAccountSettingsCompatibilityMigrations({ input: predecessor,
+        const { settings: migrated } = applyAccountSettingsCompatibilityMigrations({ input: predecessor,
             settings: accountSettingsParse(predecessor), inputSchemaVersion: 8, supportedSchemaVersion: 8 });
         expect(migrated).toMatchObject({ collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'calm' } } }, useMachinePickerSearch: true, usePathPickerSearch: true });
         expect(migrated).not.toHaveProperty('compactSessionView');
         expect(migrated).not.toHaveProperty('compactSessionViewMinimal');
         const input = { ...predecessor, collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } }, useMachinePickerSearch: false, usePathPickerSearch: false };
-        const current = applyAccountSettingsCompatibilityMigrations({ input,
+        const { settings: current } = applyAccountSettingsCompatibilityMigrations({ input,
             settings: accountSettingsParse(input), inputSchemaVersion: 8, supportedSchemaVersion: 8 });
         expect(current).toMatchObject({ collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } }, useMachinePickerSearch: false, usePathPickerSearch: false });
     });
 
     it('carries the legacy tab-bar blur preference into the generalized glass surface keys', () => {
-        const migrated = applyAccountSettingsCompatibilityMigrations({
+        const { settings: migrated } = applyAccountSettingsCompatibilityMigrations({
             input: {
                 tabBarBlurEnabled: false,
                 tabBarBlurIntensity: 'strong',
@@ -191,7 +191,7 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
     });
 
     it('keeps the new glass blur preference when both legacy and new keys are present', () => {
-        const migrated = applyAccountSettingsCompatibilityMigrations({
+        const { settings: migrated } = applyAccountSettingsCompatibilityMigrations({
             input: {
                 tabBarBlurEnabled: false,
                 glassBlurEnabled: true,
@@ -207,27 +207,26 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
         expect(migrated.glassBlurEnabled).toBe(true);
     });
 
-    it('normalizes invalid server selection state to null', () => {
-        const migrated = applyAccountSettingsCompatibilityMigrations({
-            input: {
-                serverSelectionActiveTargetKind: 'group',
-                serverSelectionActiveTargetId: '   ',
-            },
-            settings: {
-                ...settingsDefaults,
-                serverSelectionActiveTargetKind: 'group',
-                serverSelectionActiveTargetId: '   ',
-            },
-            inputSchemaVersion: 6,
-            supportedSchemaVersion: 6,
+    it('normalizes invalid device-local server selection on a compatibility load', () => {
+        const input = {
+            schemaVersion: 6,
+            preferredLanguage: 'zh',
+            serverSelectionActiveTargetKind: 'group',
+            serverSelectionActiveTargetId: '   ',
+        };
+        expect(settingsParse(input)).toMatchObject({
+            preferredLanguage: 'zh-Hans',
+            serverSelectionActiveTargetKind: null,
+            serverSelectionActiveTargetId: null,
         });
-
-        expect(migrated.serverSelectionActiveTargetKind).toBeNull();
-        expect(migrated.serverSelectionActiveTargetId).toBeNull();
+        expect(settingsParse({ ...input, serverSelectionActiveTargetId: 'current-group' })).toMatchObject({
+            serverSelectionActiveTargetKind: 'group',
+            serverSelectionActiveTargetId: 'current-group',
+        });
     });
 
     it('skips invalid legacy permission modes while migrating per-agent defaults', () => {
-        const migrated = applyAccountSettingsCompatibilityMigrations({
+        const { settings: migrated } = applyAccountSettingsCompatibilityMigrations({
             input: {
                 sessionDefaultPermissionModeByAgent: {
                     codex: 'bogus-mode',
@@ -258,7 +257,7 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
                 invalid: 'ignored',
             },
         };
-        const migrated = applyAccountSettingsCompatibilityMigrations({
+        const { settings: migrated } = applyAccountSettingsCompatibilityMigrations({
             input,
             settings: accountSettingsParse(input),
             inputSchemaVersion: 6,
@@ -288,7 +287,7 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
                 'backend:codex': 'direct',
             },
         };
-        const migrated = applyAccountSettingsCompatibilityMigrations({
+        const { settings: migrated } = applyAccountSettingsCompatibilityMigrations({
             input,
             settings: accountSettingsParse(input),
             inputSchemaVersion: 6,

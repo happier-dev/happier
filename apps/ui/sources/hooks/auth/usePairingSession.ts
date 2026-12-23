@@ -132,6 +132,8 @@ export function usePairingSession(params: Readonly<{
                 await started.cancel();
                 return fail(execution, 403);
             }
+            // The Action refuses before it reaches the Home when this device holds no sign-in for it.
+            if (!started && !execution.ok && execution.errorCode === 'action_home_signed_out') return fail('signed_out');
             if (!started) return !execution.ok ? fail(execution, 403) : fail('unexpected', 500);
             if (started.kind === 'update_required') { setCompletionState('update_required'); return { ok: false, status: 426, reason: 'update_required' }; }
             if (started.kind === 'failed') {

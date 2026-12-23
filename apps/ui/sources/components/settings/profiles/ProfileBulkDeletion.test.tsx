@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { renderScreen } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -34,7 +35,7 @@ async function setup() {
     await loadSyncSingletonForTests();
     const initial = storage.getState();
     const rows = ['bulk-a', 'bulk-b', 'bulk-c'].map((id, index) => ({ id, revision: 1, content: { t: 'plain', v: ProfileRecordV1Schema.parse({
-        v: 1, id, enabled: true, definition: { kind: 'inline', profile: { v: 2, id, name: `Bulk ${index + 1}`,
+        v: 1, id, enabled: true, definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id, name: `Bulk ${index + 1}`,
             extraEnvironmentVariables: [], envVarRequirements: [], defaultPermissionModeByTargetKey: {},
             defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1 } },
         promptStack: [], secretBindings: {},

@@ -178,7 +178,7 @@ function statusOf(status: unknown, cancelling: boolean): DeploymentTargetRoleRes
     case 'INITIALIZING': case 'QUEUED': case 'WAITING': case 'NEEDS_APPROVAL': return 'queued';
     case 'BUILDING': case 'DEPLOYING': case 'REMOVING': return 'running';
     case 'SLEEPING': case 'SUCCESS': return 'succeeded';
-    case 'CRASHED': case 'FAILED': case 'SKIPPED': return 'failed';
+    case 'CRASHED': case 'FAILED': case 'SKIPPED': case 'REMOVED': return 'failed';
     default: return 'outcome_unknown';
   }
 }
@@ -186,8 +186,14 @@ function statusOf(status: unknown, cancelling: boolean): DeploymentTargetRoleRes
 function projectDeployment(deployment: Record<string, unknown>, deploymentId: string,
   options: Readonly<{ cancelling?: boolean; urls?: string[]; observedAtMs?: number }> = {}): DeploymentTargetRoleResultV1 {
   const builtSha = object(deployment.meta)?.commitHash;
+  const status = deployment.status;
+  const state = statusOf(status, options.cancelling === true);
   return {
-    v: 1, state: statusOf(deployment.status, options.cancelling === true),
+    v: 1, state,
+    ...(state === 'failed' && typeof status === 'string' ? { failureCause: {
+      phase: 'deployment.railway.observe', errorClass: 'Error', errorCode: 'deployment_failed',
+      httpStatus: null, nativeErrorCode: status,
+    } } : {}),
     providerDeploymentId: deploymentId, observedAtMs: options.observedAtMs ?? Date.now(),
     ...(typeof builtSha === 'string' && /^[0-9a-f]{40}$/i.test(builtSha) ? { builtSha } : {}),
     ...(options.urls?.length ? { urls: options.urls, builtInUrls: options.urls } : {}),

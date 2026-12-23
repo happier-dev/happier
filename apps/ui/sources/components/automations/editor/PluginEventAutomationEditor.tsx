@@ -144,6 +144,7 @@ export function InlinePluginEventEditor(props: Readonly<{
     onCancel: () => void;
     maxHeight?: number;
     presentation?: PluginEventEditorPresentation;
+    folderSetup?: boolean;
 }>) {
     const insideSheet = React.useContext(FloatingOverlaySheetContext);
     const { model, onComplete } = props;
@@ -173,11 +174,11 @@ export function InlinePluginEventEditor(props: Readonly<{
     </View>;
     // The sheet's header already names the step, so its section repeats no title (as a pushed page's).
     // In flow, the card already insets its content: the step's title, fields and footer stand on the card's edge.
-    const body = <ListPresentationProvider value="page" pageInsets={inFlow ? 'contained' : undefined}><ItemGroup surface="none" title={insideSheet ? undefined : t('workflows.triggers.popover.configureEvent')}
+    const body = <ListPresentationProvider value="page" pageInsets={inFlow ? 'contained' : undefined}><ItemGroup surface="none" title={insideSheet || props.folderSetup ? undefined : t('workflows.triggers.popover.configureEvent')}
         {...(inFlow ? { constrainToContentWidth: false, headerStyle: styles.inFlowHeader } : {})}>
         <ListPresentationProvider value="grouped" floating={insideSheet}>
             <View style={styles.sectionContent}>
-                <PluginEventAutomationComposerContent model={model} />
+                <PluginEventAutomationComposerContent model={model} folderSetup={props.folderSetup} />
                 {sampleTrigger && samplePayload !== null ? <TriggerEventDiagnostic testID="automation-plugin-event-test-sample"
                     kind="sample" sample={samplePayload} trigger={sampleTrigger} serverId={model.catalogServerId} /> : null}
             </View>
@@ -215,6 +216,7 @@ export function PluginEventAutomationEditor(props: Readonly<{
     onCancel: () => void;
     maxHeight?: number;
     presentation?: PluginEventEditorPresentation;
+    folderSetup?: boolean;
 }>) {
     const currentSeed = React.useMemo(() => {
         if (!props.value || !('sourceInstanceId' in props.value)) return props.seed;
@@ -347,6 +349,7 @@ export function PluginEventAutomationEditor(props: Readonly<{
             onCancel={props.onCancel}
             maxHeight={props.maxHeight}
             presentation={props.presentation}
+            folderSetup={props.folderSetup}
         />
     );
 }

@@ -90,9 +90,15 @@ else process.exitCode=19;
             if (discovered.kind !== 'snapshot' || discovered.candidates.length !== 1) throw new Error('Expected one native Compose project');
             const candidate = discovered.candidates[0]!;
             stage = 'watch and list';
+            const beforeWatch = (await readFile(callsPath, 'utf8')).length;
             expect(await runtime.execute({ actionId: 'machines.services.watch', context, input: { ...target,
                 candidateId: candidate.candidateId, expectedRevision: candidate.revision, lifecyclePurpose: 'deployment',
             } })).toMatchObject({ kind: 'applied' });
+            const watchCalls = (await readFile(callsPath, 'utf8')).slice(beforeWatch).trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as string[]);
+            // One admission scan supplies establishment; no second per-watch engine/container scan.
+            expect(watchCalls.filter(args => args[0] === 'info')).toHaveLength(1);
+            expect(watchCalls.filter(args => args[0] === 'ps')).toHaveLength(1);
+            expect(watchCalls.filter(args => args[0] === 'inspect')).toHaveLength(1);
             const listed = MachineServicesListResultV1Schema.parse(await runtime.execute({ actionId: 'machines.services.list', input: target, context }));
             expect(listed).toMatchObject({ kind: 'snapshot', services: [{ authority: 'machine',
                 capabilities: { start: true, stop: true, restart: true, logs: true }, native: { phase: 'running', displayName: native.project },

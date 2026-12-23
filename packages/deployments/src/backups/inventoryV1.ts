@@ -1,15 +1,16 @@
+import type { DeploymentBackupManifest } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { isResticSnapshotBoundToManifestV1, isResticSnapshotOwnedV1, readResticRepositoryConfigV1,
-    readResticSnapshotInventoryV1, readResticSourceIdsV1, type BackupManifestV1, type ResticSnapshotV1 } from './manifestV1.js';
+    readResticSnapshotInventoryV1, readResticSourceIdsV1, type ResticSnapshotV1 } from './manifestV1.js';
 import { backupOperationFailureV1, backupOperationStepV1, executeBackupOperationStepV1,
     type DeploymentBackupReadInputV1 } from './verificationV1.js';
 
 export type DeploymentBackupInventoryEntryV1 = Readonly<{
     snapshot: ResticSnapshotV1; sourceId: string; kind: 'dump' | 'volume';
-    totalBytesProcessed?: number; totalFilesProcessed?: number; verified: boolean; manifest?: BackupManifestV1;
+    totalBytesProcessed?: number; totalFilesProcessed?: number; verified: boolean; manifest?: DeploymentBackupManifest;
 }>;
 export type DeploymentBackupInventoryInputV1 = DeploymentBackupReadInputV1 & Readonly<{
-    configuration: DeploymentBackupConfigurationV1; verificationEvidence?: readonly BackupManifestV1[];
+    configuration: DeploymentBackupConfigurationV1; verificationEvidence?: readonly DeploymentBackupManifest[];
 }>;
 export type DeploymentBackupInventoryResultV1 = Readonly<{ kind: 'listed'; repositoryId: string; entries: readonly DeploymentBackupInventoryEntryV1[] }>;
 
@@ -26,7 +27,7 @@ export async function inventoryDeploymentBackupsV1(input: DeploymentBackupInvent
     if (snapshotsOutcome.status === 'rejected') throw snapshotsOutcome.reason;
     const result = snapshotsOutcome.value;
     const rows = await backupOperationStepV1('inventory', () => readResticSnapshotInventoryV1(result.stdout, result.exitCode, result.stdoutTruncated));
-    const manifests = new Map<string, BackupManifestV1>(input.verificationEvidence?.filter(manifest => manifest.repositoryId === repositoryId
+    const manifests = new Map<string, DeploymentBackupManifest>(input.verificationEvidence?.filter(manifest => manifest.repositoryId === repositoryId
         && manifest.environmentId === input.environmentId).map(manifest => [manifest.snapshot.snapshotId, manifest]));
     const entries = await backupOperationStepV1('inventory', () => rows.map<DeploymentBackupInventoryEntryV1>(row => {
         const { snapshot } = row;

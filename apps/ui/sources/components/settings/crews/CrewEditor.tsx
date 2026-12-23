@@ -1,0 +1,422 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import type { CrewArtifactV1, CrewRowV1 } from '@happier-dev/protocol/sessions';
+import type { CrewStoreCopyV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+
+import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
+import { CrewMark } from '@/agents/presentation/CrewMark';
+import { useMemoryOffline } from '@/components/memory/useMemoryOffline';
+import { CrewIconTiles } from '@/components/sessions/organization/CrewIconTiles';
+import { STORE_KIND_GLYPHS } from '@/components/store/catalog/StoreItemMark';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Icon } from '@/components/ui/icons/Icon';
+import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
+import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
+import { COLLECTION_LIST_SEARCH_THRESHOLD } from '@/components/ui/lists/collection/CollectionList';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { Text } from '@/components/ui/text/Text';
+import type { TreeInstruction } from '@/components/ui/treeDragDrop/treeDragDropTypes';
+import { useTeamsDirectoryRow } from '@/hooks/teams/useTeamsDirectoryRow';
+import { Modal } from '@/modal';
+import { randomUUID } from '@/platform/randomUUID';
+import { describeRolePurpose, roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
+import type { RoleCatalogState } from '@/components/roles/catalog/useRoleCatalog';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { t } from '@/text';
+
+import { CrewEditField } from './CrewEditField';
+import { authorCrewRowRole, copyCrewRowRole } from './crewRoleAuthoring';
+import { CrewRowAutomationSummary } from './CrewRowAutomationSummary';
+import { acceptsCrewRole, crewRoleProblem, CrewRosterRow, isCrewRoleUsed, type CrewRowSetupControl } from './CrewRosterRow';
+import { readCrewOwnership } from './crewOwnerGroups';
+import { crewRowTitle } from './crewRowPresentation';
+import { CrewSaveNotice } from './CrewSaveNotice';
+import { CrewSetupNeeds } from './CrewSetupNeeds';
+import { crewCopiesInUse } from './preparePortableCrewDraft';
+import type { CrewEditorActions } from './crewEditorActions';
+import { acceptsCrewChildren, crewBranch, deleteCrewBranch, moveCrewBranch, projectCrewRows, crewRowStarters } from './crewRows';
+import type { useCrewRowEngines } from './useCrewRowEngines';
+import { useCrewEditor, type CrewEditorInitial } from './useCrewEditor';
+import type { CrewRowDragContext } from './useCrewRowDrag';
+import { useCrewRowMove } from './useCrewRowMove';
+
+type AddRow = Readonly<({ kind: 'lead' } | { kind: 'member'; as: 'session' | 'subagent'; parentRowId?: string }) & {
+    /** A Role the crew already has: this row needs a name of its own first. */
+    roleId?: string;
+}>;
+const NO_ROLE = 'no-role';
+type CrewEditorProps = Readonly<{
+    initial: CrewEditorInitial;
+    scope?: ServerAccountScope | null;
+    mode?: 'default-subagents';
+    api: Pick<CrewEditorActions, 'get' | 'create' | 'update' | 'remove'>;
+    depthLimit: number;
+    roleEntries: readonly RoleCatalogEntry[];
+    /** Once `ready`, a Role the catalog does not list is really gone. */
+    rolesStatus: RoleCatalogState['status'];
+    /** What a row starts on; `starters` are the rows it hangs from (`crewRowStarters`). */
+    agentIdForRow?: ReturnType<typeof useCrewRowEngines>['agentIdForRow'];
+    engineLabelForRow?: ReturnType<typeof useCrewRowEngines>['engineLabelForRow'];
+    startEngineForRow?: ReturnType<typeof useCrewRowEngines>['startEngineForRow'];
+    setupProblemForRow?: ReturnType<typeof useCrewRowEngines>['setupProblemForRow'];
+    onCreated: (crewId: string) => void;
+    onClose: () => void;
+    onOpenRole?: (roleId: string) => void;
+    /** Opens the Store listing a copied crew came from. */
+    onOpenListing?: (source: CrewStoreCopyV1['lineage']['source']) => void;
+    /** A later version of that listing. This Crew keeps its own until the person makes the new one theirs. */
+    storeUpdate?: CrewStoreCopyV1['lineage']['source'] | null;
+    onStart?: (crewId: string) => void;
+    onShare?: (crewId: string, crew: CrewArtifactV1) => void;
+    onPublish?: (crewId: string) => void;
+    /** What starts this crew, after its rows. */
+    usedBy?: React.ReactNode;
+    createRole?: (role: RoleArtifactV1) => Promise<ActionExecuteResult>;
+    SetupControl?: CrewRowSetupControl;
+}>;
+
+export function CrewEditor(props: CrewEditorProps) {
+    const model = useCrewEditor(props.initial, props.api, props.onCreated, props.onClose);
+    const { crew, saved } = model.current;
+    const creating = saved === null;
+    // Without the Home nothing can be saved, so the page stays readable and says so once.
+    const { offline, since: offlineSince } = useMemoryOffline(props.scope?.serverId ?? '');
+    const editable = !offline && (creating || hasResourceAccessLevelV1(saved.access, 'edit'));
+    const editorId = React.useId();
+    const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(() => new Set());
+    // Adding a row chooses who does it, then asks for a name only when the Role does not give one.
+    const [choosing, setChoosing] = React.useState<AddRow | null>(null);
+    const [adding, setAdding] = React.useState<AddRow | null>(null);
+    const [focusJobRowId, setFocusJobRowId] = React.useState<string | null>(null);
+    const [iconOpen, setIconOpen] = React.useState(false);
+    const [needsLater, setNeedsLater] = React.useState(false);
+    const [moveError, setMoveError] = React.useState<string | null>(null);
+    const rows = React.useMemo(() => projectCrewRows(crew), [crew]);
+    const roles = React.useMemo(() => new Map(props.roleEntries.map(role => [role.roleId, role])), [props.roleEntries]);
+    const { agentIdForRow } = props;
+    // Without a lead, whichever Session uses this list starts its rows.
+    const startedBySession = crew.lead === undefined;
+    const agentIds = React.useMemo(() => agentIdForRow ? rows.ordered.map(({ row }) => agentIdForRow(row, crewRowStarters(rows, row), startedBySession)) : [],
+        [agentIdForRow, rows, startedBySession]);
+
+    const drop = async (rowId: string, instruction: TreeInstruction) => {
+        setMoveError(instruction.kind === 'blocked' && instruction.reason !== 'same-position'
+            ? instruction.reason === 'max-depth-exceeded' ? t('crews.depthExceeded') : t('crews.cannotMove') : null);
+        if (!editable || instruction.kind === 'idle' || instruction.kind === 'blocked') return null;
+        return model.commit(rowId, current => moveCrewBranch(current, rowId, instruction));
+    };
+    const move = useCrewRowMove(rows, props.depthLimit, (rowId, instruction) => { void drop(rowId, instruction); });
+    const stagedTarget = move.instruction && 'targetId' in move.instruction ? move.instruction : null;
+    const rowDrag: CrewRowDragContext = { scope: props.scope ?? null, editorId, rows, depthLimit: props.depthLimit, drop };
+    const defaultSubagents = props.mode === 'default-subagents';
+
+    function addRow(shape: AddRow, value: string) {
+        const label = value.trim() || undefined;
+        if (!label && !shape.roleId) return;
+        const rowId = randomUUID();
+        const row: CrewRowV1 = { rowId, as: shape.kind === 'lead' ? 'session' : shape.as, job: '',
+            ...(label ? { label } : {}), ...(shape.roleId ? { roleId: shape.roleId } : {}) };
+        setAdding(null);
+        void model.commit(shape.kind === 'lead' ? 'lead' : shape.parentRowId ?? 'roster', current => {
+            if (shape.kind === 'lead') return current.lead ? current : { ...current, lead: row };
+            const member = shape.parentRowId ? { ...row, parentRowId: shape.parentRowId } : row;
+            return { ...current, members: [...current.members, member] };
+        });
+        if (defaultSubagents && creating) void model.create();
+        setExpanded(previous => new Set([...previous, rowId]));
+        setFocusJobRowId(rowId);
+    }
+
+    const roleChoices = (shape: AddRow) => props.roleEntries.filter(entry => acceptsCrewRole(entry, shape.kind === 'lead' ? 'session' : shape.as));
+    function startAdding(shape: AddRow) {
+        if (roleChoices(shape).length > 0) setChoosing(shape);
+        else setAdding(shape);
+    }
+    function choose(shape: AddRow, choice: string) {
+        const role = roleChoices(shape).find(entry => entry.roleId === choice);
+        if (role && !isCrewRoleUsed(crew, role.roleId)) addRow({ ...shape, roleId: role.roleId }, '');
+        else setAdding(role ? { ...shape, roleId: role.roleId } : shape);
+    }
+
+    async function removeRow(rowId: string) {
+        const branch = crew.lead?.rowId === rowId ? rows.ordered.slice(0, 1) : crewBranch(rows, rowId);
+        const names = branch.map(({ row }) => crewRowTitle(row, row.roleId ? roles.get(row.roleId) : undefined, props.rolesStatus));
+        const title = names[0];
+        if (!title) return;
+        if (await Modal.confirm(t('crews.deleteRow', { name: title }),
+            names.length > 1 ? t('crews.deleteDescendants', { names: names.slice(1).join(', ') }) : '',
+            { destructive: true, confirmText: t('common.delete') })) {
+            void model.commit(rowId, current => deleteCrewBranch(current, rowId));
+        }
+    }
+
+    // `continues` carries, per ancestor level, whether that level's connector runs on past this branch.
+    const topSessions = (rows.children.get(undefined) ?? []).some(row => row.as === 'session');
+    // `inTree` rows hang from a row above them; a Subagent of the whole crew stands on its section's own edge.
+    const renderRows = (entries: readonly CrewRowV1[], inTree: boolean, continues: readonly boolean[] = [], closes = true): React.ReactNode => entries.map((row, index) => {
+        const depth = rows.byId.get(row.rowId)!.depth;
+        const children = rows.children.get(row.rowId) ?? [];
+        const role = row.roleId ? roles.get(row.roleId) : undefined;
+        const starters = crewRowStarters(rows, row);
+        const createRole = props.createRole;
+        const last = closes && index === entries.length - 1;
+        return <React.Fragment key={row.rowId}>
+            <CrewRosterRow key={model.reloaded?.location === row.rowId ? `${row.rowId}:${model.reloaded.serial}` : row.rowId}
+                row={row} role={role} rolesStatus={props.rolesStatus} roleProblem={crewRoleProblem(row, role, props.rolesStatus)} setupProblem={props.setupProblemForRow?.(row)} model={model} roleEntries={props.roleEntries}
+                agentId={agentIdForRow?.(row, starters, startedBySession)} engineLabel={props.engineLabelForRow?.(row, starters, startedBySession)}
+                inheritedEngine={props.startEngineForRow?.({ ...row, setup: undefined, roleId: undefined }, starters) ?? undefined} startedBySession={startedBySession} editable={editable} lead={row.rowId === crew.lead?.rowId}
+                treeGuide={inTree ? { continues, last } : undefined}
+                // Under the lead come its own rows, the crew's other Sessions and Add session.
+                treeHasChildren={children.length > 0 || (row.rowId === crew.lead?.rowId && (editable || topSessions))}
+                open={expanded.has(row.rowId)} focusJob={focusJobRowId === row.rowId} hasChildren={children.length > 0}
+                automations={row.as === 'session' ? <CrewRowAutomationSummary row={row}
+                    scope={props.scope ?? null} api={props.api} roles={roles} /> : undefined}
+                onOpen={() => setExpanded(previous => {
+                    const next = new Set(previous);
+                    if (next.has(row.rowId)) next.delete(row.rowId);
+                    else next.add(row.rowId);
+                    return next;
+                })}
+                onOpenRole={roleId => props.onOpenRole?.(roleId)}
+                onAddUnder={as => {
+                    if (depth >= props.depthLimit) { setMoveError(t('crews.depthExceeded')); return; }
+                    setExpanded(previous => new Set([...previous, row.rowId]));
+                    startAdding({ kind: 'member', as, parentRowId: row.rowId });
+                }}
+                onDelete={() => { void removeRow(row.rowId); }}
+                dragContext={rowDrag} defaultSubagents={defaultSubagents}
+                onKeyDown={event => move.onKeyDown(row.rowId, event)} dragging={move.staged?.rowId === row.rowId}
+                stagedPlace={stagedTarget?.targetId !== row.rowId ? null : stagedTarget.kind === 'nest-into' ? 'inside'
+                    : stagedTarget.kind === 'reorder-before' ? 'before' : 'after'}
+                onSaveRole={!creating && createRole ? () => { void model.prepareRow(row.rowId, latest => authorCrewRowRole(latest, role, createRole)); } : undefined}
+                onCopyRole={!creating && role && createRole ? () => { void model.prepareRow(row.rowId, () => copyCrewRowRole(role, createRole)); } : undefined}
+                onSaveBranch={!creating && acceptsCrewChildren(row) ? () => { void model.saveBranch(row.rowId); } : undefined}
+                SetupControl={props.SetupControl} />
+            {/* The roster always shows its whole tree (lab crewPage:a); opening a row edits it in place. */}
+            {/* What the lead starts shares one level with the crew's other Sessions, so its line runs on to them. */}
+            {renderRows(children, true, inTree ? [...continues, !last] : [], row.rowId !== crew.lead?.rowId || (!editable && !topSessions))}
+            {adding?.kind === 'member' && adding.parentRowId === row.rowId ? newRowField(adding)
+                : choosing?.kind === 'member' && choosing.parentRowId === row.rowId
+                    ? addRowControl(choosing, 'crew.add.under', t('crews.addUnder', { name: crewRowTitle(row, role, props.rolesStatus) })) : null}
+        </React.Fragment>;
+    });
+    const newRowField = (shape: AddRow) => <View style={styles.notice}>
+        <CrewEditField value="" autoFocus testID="crew.addRow.name"
+            label={t('crews.rowName')} onCommit={value => { if (value.trim()) addRow(shape, value); }} />
+        {shape.roleId ? <Text variant="meta">{t('crews.labelRepeatedRole')}</Text> : null}
+    </View>;
+    /** The Add row opens who can do it (lab create:adding): the Roles, then a row with instructions of its own. */
+    const addRowControl = (shape: AddRow, testID: string, title: string, inTree = false) => <DropdownMenu testID={`${testID}.choose`}
+        open={choosing !== null && sameAddPlace(choosing, shape)} onOpenChange={next => { if (next) startAdding(shape); else setChoosing(null); }}
+        search={roleChoices(shape).length > COLLECTION_LIST_SEARCH_THRESHOLD} searchPlaceholder={t('roles.rail.searchPlaceholder')} matchTriggerWidth={false}
+        items={[...roleChoices(shape).map(entry => {
+            const agentId = agentIdForRow?.({ rowId: entry.roleId, as: shape.kind === 'lead' ? 'session' : shape.as, roleId: entry.roleId, job: '' }, [], shape.kind !== 'lead' && startedBySession);
+            return { id: entry.roleId, title: roleDisplayName(entry.role), subtitle: describeRolePurpose(entry.role), subtitleLines: 1,
+                icon: agentId ? <AgentGlyphSlotMark agentId={agentId} slotPx={20} /> : undefined };
+        }), { id: NO_ROLE, title: t('crews.noRole'), subtitle: t('crews.noRoleHint') }]}
+        onSelect={choice => choose(shape, choice)}
+        trigger={() => <ItemAddRow testID={testID} title={title} onPress={() => startAdding(shape)}
+            treeGuide={inTree ? LAST_CHILD : undefined} />} />;
+    const sessionCount = (crew.lead ? 1 : 0) + crew.members.filter(row => row.as === 'session').length;
+    const subagentCount = crew.members.filter(row => row.as === 'subagent').length;
+    const renderSection = (as: 'session' | 'subagent') => {
+        const topLevel = (rows.children.get(undefined) ?? []).filter(row => row.as === as);
+        // The lead is the root of the Sessions tree (lab crewPage:a), not a section of its own; Add session closes that tree.
+        const inTree = as === 'session' && crew.lead !== undefined;
+        const title = as === 'session' ? t('crews.sessions') : t('crews.subagents');
+        const contents = <>
+            {as === 'session' && editable && !crew.lead ? adding?.kind === 'lead'
+                ? newRowField(adding)
+                : addRowControl({ kind: 'lead' }, 'crew.add.lead', t('crews.addLead')) : null}
+            {inTree && crew.lead ? renderRows([crew.lead], false) : null}
+            {renderRows(topLevel, inTree, [], !editable)}
+            {editable ? adding?.kind === 'member' && !adding.parentRowId && adding.as === as
+                ? newRowField(adding)
+                : addRowControl({ kind: 'member', as }, `crew.add.${as}`, t(as === 'session' ? 'crews.addSession' : 'crews.addSubagent'), inTree) : null}
+        </>;
+        return defaultSubagents ? contents : <ItemGroup title={title}
+            titleAccessory={<ManagedSectionCount count={as === 'session' ? sessionCount : subagentCount} />}
+            description={as === 'session' ? t('crews.sessionsDescription') : t('crews.subagentsDescription')}>{contents}</ItemGroup>;
+    };
+
+    const mark = <CrewMark icon={crew.icon} agentIds={agentIds} size={24} presentation="stack" />;
+    const iconLabel = t('crews.chooseIcon');
+    const start = !creating && crew.lead && props.onStart
+        ? {
+            // Only the lead's own missing Role or preset stops Start (owner Q8, 12 Dec); a member's is said on its row.
+            disabled: offline || Boolean(props.setupProblemForRow?.(crew.lead)) || crewRoleProblem(crew.lead, crew.lead.roleId ? roles.get(crew.lead.roleId) : undefined, props.rolesStatus) !== null,
+            onPress: () => props.onStart?.(saved.crewId) }
+        : undefined;
+    const ownership = saved && readCrewOwnership(saved);
+    const teamName = useTeamsDirectoryRow(props.scope, ownership?.teamId ?? '')?.name;
+    const menu = ownership?.canDelete ? <PageHeaderMenu testID="crew.menu" actions={[
+        { id: 'delete', title: t('crews.deleteCrew'), destructive: true, disabled: offline, onSelect: async () => {
+            if (await Modal.confirm(t('crews.deleteCrew'), crew.name, { destructive: true, confirmText: t('common.delete') })) await model.remove();
+        } },
+        ...(ownership.yours && props.onPublish ? [{ id: 'publish', title: t('crews.publish'), disabled: offline, onSelect: () => { if (saved) props.onPublish?.(saved.crewId); } }] : []),
+    ]} /> : undefined;
+    // Share stands beside Start session (lab crewPage:a); the rest stays in the ⋯.
+    const share = saved && ownership?.canShare && props.onShare ? <RoundButton testID="crew.share" size="small" display="secondary"
+        title={t('crews.share')} disabled={offline} onPress={() => props.onShare?.(saved.crewId, crew)} /> : undefined;
+
+    // Where a copied crew came from, as the listing read when it was copied.
+    const { storeCopy } = saved ?? model.current;
+    const listingFact = storeCopy?.title ? [{ key: 'listing', testID: 'crew.listing',
+        text: storeCopy.publisherName ? t('crews.fromListingBy', { title: storeCopy.title, name: storeCopy.publisherName })
+            : t('crews.fromListing', { title: storeCopy.title }),
+        onPress: props.onOpenListing && (() => props.onOpenListing?.(storeCopy.lineage.source)) },
+        ...(props.storeUpdate && props.onOpenListing ? [{ key: 'storeUpdate', testID: 'crew.storeUpdate', text: t('crews.newerInStore'),
+            onPress: () => { if (props.storeUpdate) props.onOpenListing?.(props.storeUpdate); } }] : []),
+    ] : [];
+    const { roles: copiedRoles = [], presets: copiedPresets = [] } = model.current;
+    const inUse = crewCopiesInUse(crew, copiedPresets);
+    const copied = creating ? [
+        ...copiedRoles.filter(({ roleId }) => inUse.roleIds.has(roleId)).map(({ roleId, role }) => {
+            const agentId = agentIdForRow?.({ rowId: roleId, as: 'subagent', roleId, job: '' });
+            return { id: roleId, title: roleDisplayName({ ...role, roleId }), kind: t('artifacts.browser.kindOne.role'),
+                icon: agentId ? <AgentGlyphSlotMark agentId={agentId} slotPx={20} /> : <Icon name={STORE_KIND_GLYPHS.role} /> };
+        }),
+        ...copiedPresets.filter(({ id }) => inUse.presetIds.has(id)).map(({ id, name: title }) => ({
+            id, title, kind: t('artifacts.browser.kindOne.launchProfile'), icon: <Icon name={STORE_KIND_GLYPHS.launchProfile} /> })),
+    ] : [];
+
+    const contents = <>
+        {defaultSubagents ? null : <CrewEditorHeader model={model} editable={editable} offline={offline}
+            meta={[...(saved ? [
+                { key: 'owner', text: ownership?.yours ? t('crews.factYours')
+                    : ownership?.teamId ? teamName ? t('crews.fromTeam', { name: teamName }) : t('crews.fromYourTeam') : t('crews.factShared') },
+                { key: 'sessions', text: t('crews.sessionCount', { count: sessionCount }) },
+                { key: 'subagents', text: t('crews.subagentCount', { count: subagentCount }) },
+            ] : [{ key: 'owner', text: t('crews.factYours') }, { key: 'draft', text: t('crews.notSavedYet') }]), ...listingFact]}
+            leading={editable ? <DropdownMenu items={[]} open={iconOpen} onOpenChange={setIconOpen} onSelect={() => {}}
+                matchTriggerWidth={false} trigger={({ toggle }) => <HappierPressable testID="crew.icon" onPress={toggle}
+                    accessibilityRole="button" accessibilityLabel={iconLabel} expanded={iconOpen} hasPopup="menu">{mark}</HappierPressable>}
+                renderContent={() => <CrewIconTiles value={crew.icon}
+                    defaultMark={<CrewMark agentIds={agentIds} size={24} />}
+                    defaultLabel={t('crews.rosterMark')} accessibilityLabel={iconLabel} testIDPrefix="crew"
+                    onChange={choice => {
+                        setIconOpen(false);
+                        const icon = choice ?? undefined;
+                        void model.commit('identity', current => current.icon === icon ? current : { ...current, icon });
+                    }} />} /> : mark}
+            actions={share} start={start} menu={menu} onClose={props.onClose} />}
+        {offline ? <SurfaceFreshnessLine testID="crew.offline" glyph="cloud-slash" asOf={offlineSince}
+            reason={t('memoryContext.memory.offlineHeld')} /> : null}
+        <View style={styles.notice}>
+            <CrewSaveNotice model={model} location="identity" testID="crew.identity.failure" />
+            <CrewSaveNotice model={model} location="lead" testID="crew.lead.failure" />
+            <CrewSaveNotice model={model} location="roster" testID="crew.roster.failure" />
+            {moveError ? <AttentionBanner testID="crew.move.failure" title={moveError} tone="danger" placement="inline" announce="alert" /> : null}
+            {move.instruction?.kind === 'blocked' && move.instruction.reason === 'max-depth-exceeded'
+                ? <Text variant="meta" accessibilityLiveRegion="polite">{t('crews.depthExceeded')}</Text> : null}
+        </View>
+        {/* A copied crew says what it works best with (lab share:got); saved, only the accounts still missing (share:saved). */}
+        {crew.needs && !defaultSubagents && !(creating && needsLater) ? <CrewSetupNeeds needs={crew.needs} scope={props.scope ?? null} testID="crew.needs" connect
+            missingOnly={!creating} onLater={creating ? () => setNeedsLater(true) : undefined} title={creating ? t('crews.worksBestWith') : t('botTemplates.finishSetup')}
+            description={creating ? t('crews.worksBestDraftHint') : undefined} /> : null}
+        {defaultSubagents ? null : renderSection('session')}
+        {renderSection('subagent')}
+        {creating || defaultSubagents ? null : props.usedBy}
+        {copied.length > 0 ? <ItemGroup title={t('crews.alsoCopied')} description={t('crews.alsoCopiedHint')}>
+            {copied.map(item => <Item key={item.id} testID={`crew.copied.${item.id}`} mode="info" showChevron={false}
+                title={item.title} subtitle={item.kind} icon={item.icon} />)}
+        </ItemGroup> : null}
+    </>;
+    return defaultSubagents ? contents : <ItemList testID="crew.editor">{contents}</ItemList>;
+}
+
+type HeaderDraft = Readonly<{ text: string; from: string }>;
+
+/**
+ * The page header with the name and description being typed. Their drafts live here, so a keystroke redraws the
+ * header and the draft row in the rail, never the roster under it.
+ */
+function CrewEditorHeader(props: Readonly<{
+    model: ReturnType<typeof useCrewEditor>;
+    editable: boolean;
+    offline: boolean;
+    meta: React.ComponentProps<typeof PageHeader>['meta'];
+    leading: React.ReactNode;
+    actions?: React.ReactNode;
+    menu?: React.ReactNode;
+    start?: Readonly<{ disabled: boolean; onPress: () => void }>;
+    onClose: () => void;
+}>) {
+    const { model, editable } = props;
+    const { crew, saved } = model.current;
+    const creating = saved === null;
+    // `from` is what the Crew said when typing began: a name saved elsewhere meanwhile is never overwritten unasked.
+    const [nameDraft, setNameDraft] = React.useState<HeaderDraft>();
+    const [descriptionDraft, setDescriptionDraft] = React.useState<HeaderDraft>();
+    const name = nameDraft?.text ?? crew.name;
+    const description = descriptionDraft?.text ?? crew.description ?? '';
+
+    // The rail's draft row shows the name as it is typed.
+    const { publish: publishDraftTitle } = useCollectionDraftTitle();
+    React.useEffect(() => { if (creating) publishDraftTitle(name); }, [creating, name, publishDraftTitle]);
+    React.useEffect(() => () => publishDraftTitle(''), [publishDraftTitle]);
+    React.useEffect(() => { setNameDraft(draft => draft?.text.trim() === crew.name ? undefined : draft); }, [crew.name]);
+    React.useEffect(() => { setDescriptionDraft(draft => draft?.text === (crew.description ?? '') ? undefined : draft); }, [crew.description]);
+    React.useEffect(() => {
+        if (model.reloaded?.location === 'identity') {
+            setNameDraft(undefined);
+            setDescriptionDraft(undefined);
+        }
+    }, [model.reloaded]);
+
+    const commitName = () => {
+        const value = name.trim();
+        if (value && value !== crew.name) void model.commit('identity', current => current.name === value ? current : { ...current, name: value },
+            current => current.name === (nameDraft?.from ?? crew.name));
+    };
+    const commitDescription = () => {
+        const value = description || undefined;
+        if (value !== crew.description) void model.commit('identity', current => current.description === value ? current : { ...current, description: value },
+            current => (current.description ?? '') === (descriptionDraft?.from ?? crew.description ?? ''));
+    };
+    const create = () => {
+        commitName();
+        commitDescription();
+        void model.create();
+    };
+    const primaryAction = creating
+        ? { testID: 'crew.create', title: t('crews.create'), disabled: props.offline || !name.trim() || model.pending === 'identity', onPress: create }
+        : props.start ? { testID: 'crew.start', title: t('crews.start'), ...props.start } : undefined;
+
+    return <PageHeader title={name || t('crews.newCrew')} alwaysShowTitle markSpan="title" actionsPlacement="page"
+        meta={props.meta} leading={props.leading}
+        titleEditor={editable ? { testID: 'crew.name', accessibilityLabel: t('crews.name'), placeholder: creating ? t('crews.namePlaceholder') : t('crews.name'),
+            value: name, onChangeText: text => setNameDraft(draft => ({ text, from: draft?.from ?? crew.name })), onCommit: commitName } : undefined}
+        description={editable ? undefined : crew.description}
+        descriptionEditor={editable ? { testID: 'crew.description', accessibilityLabel: t('crews.description'),
+            placeholder: t('crews.description'), value: description, onChangeText: text => setDescriptionDraft(draft => ({ text, from: draft?.from ?? crew.description ?? '' })),
+            onCommit: commitDescription } : undefined}
+        actions={props.actions} primaryAction={primaryAction} menu={props.menu}
+        cancelAction={creating ? { title: t('common.cancel'), onPress: props.onClose } : undefined}
+        status={model.pending === 'identity' ? <ActivitySpinner /> : undefined} />;
+}
+
+function sameAddPlace(left: AddRow, right: AddRow): boolean {
+    return left.kind === 'lead' || right.kind === 'lead' ? left.kind === right.kind
+        : left.as === right.as && left.parentRowId === right.parentRowId;
+}
+
+const LAST_CHILD = { continues: [], last: true } as const;
+
+const styles = StyleSheet.create(theme => ({
+    notice: { paddingInline: theme.space.s16, gap: theme.space.s4 },
+}));

@@ -38,8 +38,12 @@ export function SavedHealthAlertControls(props: Readonly<{
                 title: t('machineServices.healthSetup.alerts.test', 'Test'),
                 disabled: selecting || alerts !== preparedAlerts,
                 controller: {
-                    prepare: async () => alerts === preparedAlerts && props.testContext
-                        ? { input: { ...props.testContext, channelId: channel.channelId, channelIndex: index } } : null,
+                    prepare: async () => {
+                        if (alerts !== preparedAlerts || !props.testContext) return null;
+                        const { serverId, machineId, sourceInstanceId, expectedSourceRevision } = props.testContext;
+                        return { input: { serverId, machineId, sourceInstanceId, expectedSourceRevision,
+                            channelId: channel.channelId, channelIndex: index } };
+                    },
                     onSettled: execution => {
                         if (!execution.ok) {
                             setTestResult({ channel, message: execution.errorCode });

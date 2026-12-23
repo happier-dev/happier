@@ -29,7 +29,7 @@ import {
 import { createDeepSecTempFiles } from './tempFiles.js';
 import { prepareDeepSecModelAccess, DeepSecProviderHarnessMismatchError } from './modelAccess.js';
 import { isPluginError } from '@happier-dev/plugin-sdk';
-import { preflightDeepSecReviewScope } from './scopePreflight.js';
+import { DEEPSEC_SCOPE_FAILED, preflightDeepSecReviewScope } from './scopePreflight.js';
 import { buildDeepSecCostWarning } from './costWarning.js';
 
 type NormalizedDeepSecStart = Readonly<{
@@ -94,8 +94,7 @@ function normalizeReviewStartInput(params: Readonly<{
   const instructions = (readString(rawIntent.instructions) ?? params.fallbackInstructions.trim()) || 'Run DeepSec review.';
   return ReviewStartInputSchema.parse({
     ...rawIntent,
-    ...((rawIntent.reviewers === undefined || Array.isArray(rawIntent.reviewers) && rawIntent.reviewers.length === 0)
-      && rawIntent.engineIds === undefined
+    ...(rawIntent.reviewers === undefined || Array.isArray(rawIntent.reviewers) && rawIntent.reviewers.length === 0
       ? { reviewers: [{ kind: 'engine', engineId: 'deepsec' }] } : {}),
     instructions,
   }) as Record<string, unknown>;
@@ -220,6 +219,18 @@ function createOutput(params: Readonly<{
   const failureDiagnostics = params.runResult.status === 'failed'
     ? [params.runResult.diagnostic]
     : undefined;
+  const overviewMarkdown = readiness
+    ? `DeepSec cannot start until these prerequisites are available: ${readiness.missing.join(', ')}.`
+    : selectedScopeDiagnostics
+      ? 'DeepSec could not validate the selected file scope, so no scan was launched.'
+      : partialDiagnostics
+        ? `DeepSec reported ${count} security finding(s) before processing stopped early.`
+        : count > 0
+          ? `DeepSec reported ${count} security finding(s).`
+          : 'DeepSec review: no findings.';
+  const usageNotice = params.runResult.usageUnavailable === 'not_reported'
+    ? 'DeepSec did not report usage for this review.'
+    : params.runResult.usageUnavailable === 'unavailable' ? 'DeepSec usage was unavailable for this review.' : undefined;
   const output: ReviewFindingsV2 = {
     runRef: {
       runId: params.runId,
@@ -235,15 +246,7 @@ function createOutput(params: Readonly<{
         : partialDiagnostics
           ? `DeepSec review partially completed with ${count} finding(s).`
           : `DeepSec review: ${count} finding(s).`,
-    overviewMarkdown: readiness
-      ? `DeepSec cannot start until these prerequisites are available: ${readiness.missing.join(', ')}.`
-      : selectedScopeDiagnostics
-        ? 'DeepSec could not validate the selected file scope, so no scan was launched.'
-        : partialDiagnostics
-          ? `DeepSec reported ${count} security finding(s) before processing stopped early.`
-          : count > 0
-            ? `DeepSec reported ${count} security finding(s).`
-            : 'DeepSec review: no findings.',
+    overviewMarkdown: usageNotice ? `${overviewMarkdown}\n\n${usageNotice}` : overviewMarkdown,
     findings: [...params.findings],
     questions: [],
     assumptions: [],
@@ -276,7 +279,7 @@ function createOutput(params: Readonly<{
     ...(readiness
       ? { status: 'failed', error: { code: 'deepsec_readiness_failed' } }
       : selectedScopeDiagnostics
-        ? { status: 'failed', error: { code: 'deepsec_scope_failed' } }
+        ? { status: 'failed', error: { code: DEEPSEC_SCOPE_FAILED } }
         : failureDiagnostics
           ? { status: 'failed', error: { code: failureDiagnostics[0].code } }
           : {}),
@@ -381,19 +384,11 @@ function createRuntime(
         });
         return { status: 'failed' as const, diagnostic: { code: 'deepsec_confirmation_required', severity: 'error' as const } };
       }
-      const [mode, selectedScope] = await Promise.all([
-        preflightDeepSecReviewScope({ cwd: request.cwd, mode: startInput.mode,
-          scope: startInput.scmScope, actions: context.services.actions, signal }),
-        startInput.mode === 'selected_files' || startInput.mode === 'current_diff'
-          || Boolean(startInput.scmScope?.comparison || startInput.scmScope?.revisionRange)
-        ? resolveSelectedScopePaths({
-          context,
-          cwd: request.cwd,
-          scope: startInput.scmScope,
-          signal,
-        })
-        : null,
-      ]);
+      const mode = preflightDeepSecReviewScope({ mode: startInput.mode, scope: startInput.scmScope, signal });
+      const selectedScope = startInput.mode === 'selected_files' || startInput.mode === 'current_diff'
+        || Boolean(startInput.scmScope?.comparison || startInput.scmScope?.revisionRange)
+        ? await resolveSelectedScopePaths({ context, cwd: request.cwd, scope: startInput.scmScope, signal })
+        : null;
       if (selectedScope?.status === 'failed') {
         const runResult: DeepSecReviewRunResult = {
           status: 'selected_scope_failed',
@@ -405,7 +400,7 @@ function createRuntime(
           channel: 'assistant',
           text: createOutput({ runId: request.runId, findings: normalizeDeepSecFindings([]), runResult }),
         });
-        return { status: 'failed', diagnostic: { code: 'deepsec_scope_failed', severity: 'error' } };
+        return { status: 'failed', diagnostic: { code: DEEPSEC_SCOPE_FAILED, severity: 'error' } };
       }
       const modelAccess = prepareDeepSecModelAccess(request, startInput.agentCli);
       const agentCli = await resolveAgentCliReadiness({
@@ -436,6 +431,7 @@ function createRuntime(
           agentCli,
         },
         signal,
+        observeUsage: emit,
         onCleanupFailure: () => emit({ kind: 'output-delta', channel: 'reasoning',
           text: 'DeepSec temporary-file cleanup failed. The original review result is preserved.\n' }),
       });

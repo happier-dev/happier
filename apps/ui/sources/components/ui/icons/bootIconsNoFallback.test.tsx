@@ -334,16 +334,20 @@ describe('FO-5c boot icons never load the Phosphor fallback chunk', () => {
         }
     });
 
-    it('still lazy-loads iconRegistry.generated cleanly for non-boot Phosphor-only and non-rail filled icons', async () => {
+    it('loads fallback icons without committing an update to an already rendered boot icon', async () => {
         expect(fallbackLoaderState.loadCount).toBe(0);
 
         const container = document.createElement('div');
         document.body.appendChild(container);
         const root = createRoot(container);
+        const bootIconCommits: string[] = [];
         try {
             await act(async () => {
                 root.render(
                     <>
+                        <React.Profiler id="built-in-icon" onRender={(_, phase) => bootIconCommits.push(phase)}>
+                            <Icon name="gear" weight="fill" testID="boot-fill-gear" />
+                        </React.Profiler>
                         <Icon name="backspace" testID="phosphor-only-backspace" />
                         <Icon name="file" weight="fill" testID="non-boot-fill-file" />
                         <Icon name="star" weight="fill" testID="pinned-fill-star" />
@@ -359,6 +363,7 @@ describe('FO-5c boot icons never load the Phosphor fallback chunk', () => {
 
             expect(fallbackLoaderState.loadCount).toBe(1);
             expect(resolvePhosphorIconGlyph('backspace')).toBeDefined();
+            expect(container.querySelector('svg[data-testid="boot-fill-gear"]')).not.toBeNull();
 
             await vi.waitFor(() => {
                 for (const id of ['phosphor-only-backspace', 'non-boot-fill-file', 'pinned-fill-star']) {
@@ -368,6 +373,7 @@ describe('FO-5c boot icons never load the Phosphor fallback chunk', () => {
                     expect(svg?.querySelectorAll('path').length, id).toBeGreaterThan(0);
                 }
             }, { timeout: 10_000 });
+            expect(bootIconCommits).toEqual(['mount']);
         } finally {
             await act(async () => root.unmount());
         }

@@ -1,7 +1,8 @@
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import type { MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
-import type { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import type { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import type { SessionSecretGrantWithheldV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
@@ -15,10 +16,20 @@ export type RestrictedDaemonSessionConnectedServiceGrant = Readonly<{
   content: Extract<MachineSessionSecretGrantContentV1, { kind: 'connectedService' }>;
 }>;
 
-/** What a Restricted birth's own grants carry: Saved Secret values by name, and each picked connected account's credential by service. */
+type TeamDirectSelection = NonNullable<ReturnType<typeof readRestrictedSpawnTeamDirectSelectionV1>>[number];
+
+/** A member's direct Team pick on this Session with the material their own device opened and sealed to this Machine. */
+export type RestrictedDaemonSessionTeamGrant = Readonly<{
+  pick: TeamDirectSelection['pick'];
+  disclosedMember: TeamDirectSelection['disclosedMember'];
+  content: Extract<MachineSessionSecretGrantContentV1, { kind: 'teamCredential' }>;
+}>;
+
+/** What a Restricted birth's own grants carry: Saved Secret values by name, each picked connected account's credential by service, and each direct Team pick's material. */
 export type RestrictedDaemonSessionGrants = Readonly<{
   environment: Readonly<Record<string, string>>;
   connectedServices: ReadonlyMap<string, RestrictedDaemonSessionConnectedServiceGrant>;
+  teamCredentials: readonly RestrictedDaemonSessionTeamGrant[];
 }>;
 
 /** One read of the new Session's grants: every selected Saved Secret and connected account, or `null` when any is missing. */
@@ -30,14 +41,16 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   selection: NonNullable<ReturnType<typeof readRestrictedSpawnSavedSecretSelectionV1>>;
   /** The picked connected account per service, delivered as this Session's own grant. */
   connectedSelection: NonNullable<ReturnType<typeof readRestrictedSpawnConnectedServiceSelectionV1>>;
+  /** The member's direct Team picks, delivered as this Session's own grants. */
+  teamSelection: readonly TeamDirectSelection[];
   onReadiness?: ApiMachineClient['onRestrictedSessionBirthReadiness'];
   remainingStartupMs?: () => number;
   signal?: AbortSignal;
-}>): Promise<RestrictedDaemonSessionGrants | null> {
-  const { binding, token, authority, sessionId, selection, connectedSelection, signal } = input;
+}>): Promise<RestrictedDaemonSessionGrants | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }> | null> {
+  const { binding, token, authority, sessionId, selection, connectedSelection, teamSelection, signal } = input;
   const { custodianAccountId, machineId, installationId, serverIdentityId: homeId } = binding;
-  const credentials = [...selection, ...connectedSelection].map(({ credential }) => credential);
-  const readSelectedGrants = (grants: NonNullable<Awaited<ReturnType<typeof readInstalledRestrictedSessionGrants>>>): RestrictedDaemonSessionGrants | null => {
+  const credentials = [...selection, ...connectedSelection, ...teamSelection].map(({ credential }) => credential);
+  const readSelectedGrants = (grants: ReadonlyMap<string, MachineSessionSecretGrantContentV1>): RestrictedDaemonSessionGrants | null => {
     const open = (credential: (typeof credentials)[number]) =>
       grants.get(machineSecretGrantSubjectKey({ v: 1, kind: 'session', sessionId, machineId, installationId, credential }));
     const environment: Record<string, string> = {};
@@ -53,7 +66,13 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       connectedServices.set(serviceId, Object.freeze({
         account: Object.freeze({ service: credential.service, accountId: credential.accountId }), content }));
     }
-    return Object.freeze({ environment: Object.freeze(environment), connectedServices });
+    const teamCredentials: RestrictedDaemonSessionTeamGrant[] = [];
+    for (const { pick, disclosedMember, credential } of teamSelection) {
+      const content = open(credential);
+      if (content?.kind !== 'teamCredential') return null;
+      teamCredentials.push(Object.freeze({ pick, disclosedMember, content }));
+    }
+    return Object.freeze({ environment: Object.freeze(environment), connectedServices, teamCredentials: Object.freeze(teamCredentials) });
   };
   const confirmed = await readConfirmedRestrictedMachineInstallation({
     scope: { v: 1, homeId, machineId, installationId }, token, serverId: authority.projection.serverId,
@@ -86,6 +105,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
         installationXWingSeed: seed, credentials,
         authorizeRequest: request => authority.authorizeRequest(request, readSignal), signal: readSignal,
       });
+      if (grants && 'withheld' in grants) return grants;
       const selected = grants && readSelectedGrants(grants);
       if (selected || publicationBeforeRead || !canAwaitPublication) return selected;
       if (observed !== reading) continue;

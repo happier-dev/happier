@@ -1,7 +1,9 @@
-import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExternalSessionOperationActionErrorCodeV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 
 import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
+import { HappyError } from '@/utils/errors/errors';
 
 export type ExternalSessionOperationActionErrorTranslationKey =
     | 'externalSessions.operationActionErrorUpgradeRequired'
@@ -47,9 +49,30 @@ export function presentExternalSessionOperationActionError(
     return ERROR_TRANSLATION_KEYS[code];
 }
 
-export function tryAlertExternalSessionOperationActionFailure(error: unknown): boolean {
-    const failure = parseActionExecuteFailure(error);
+export type NativeImportMissingCliPresentation = Readonly<{
+    failure: ActionExecuteFailure;
+    message: string;
+}>;
+
+export function tryAlertExternalSessionOperationActionFailure(
+    error: unknown,
+    nativeImport?: Readonly<{
+        targetAgentLabel?: string;
+        sourceMachineLabel?: string;
+        onAgentCliMissing?: (presentation: NativeImportMissingCliPresentation) => void;
+    }>,
+): boolean {
+    const failure = parseActionExecuteFailure(error instanceof HappyError ? error.cause : error);
     if (!failure) return false;
+    if (failure.errorCode === 'agent_cli_missing' && nativeImport) {
+        const message = t('externalSessions.nativeImportCliMissing', {
+            agent: nativeImport.targetAgentLabel ?? t('newSession.wizardSection.agent'),
+            machine: nativeImport.sourceMachineLabel ?? t('chatFooter.takeoverThisMachine'),
+        });
+        if (nativeImport.onAgentCliMissing) nativeImport.onAgentCliMissing({ failure, message });
+        else alertActionExecutionFailure(failure, { fallbackMessage: message, closedCodesOnly: true });
+        return true;
+    }
     alertActionExecutionFailure(failure);
     return true;
 }

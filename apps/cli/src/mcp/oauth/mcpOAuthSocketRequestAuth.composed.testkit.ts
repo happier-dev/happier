@@ -6,11 +6,11 @@ import { join } from 'node:path';
 
 import { io, type Socket } from 'socket.io-client';
 import { expect, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { CallToolResultSchema, CallToolRequestSchema, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import { Server, ProtocolError } from "@modelcontextprotocol/server";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
 import {
   accountSettingsParse,
   ConnectedAccountAttemptResponseSchema,
@@ -172,14 +172,14 @@ export async function exerciseMcpOAuthSocketRequestAuth(options?: Readonly<{ tes
     }
     const server = new Server({ name: 'composed-oauth', version: '7.8.9' },
       { capabilities: { tools: {} }, instructions: 'Instructions from the authenticated upstream.' });
-    server.setRequestHandler(ListToolsRequestSchema, async request => {
-      if (failToolsDiscovery) throw new McpError(-32603, 'Fixture discovery failure');
+    server.setRequestHandler('tools/list', async request => {
+      if (failToolsDiscovery) throw new ProtocolError(-32603, 'Fixture discovery failure');
       return request.params?.cursor === 'second-page'
       ? { tools: [{ name: 'second_page_tool', title: 'Second page', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }] }
       : { tools: [{ name: 'ping', title: 'Ping upstream', inputSchema: { type: 'object' } }], nextCursor: 'second-page' };
     });
-    server.setRequestHandler(CallToolRequestSchema, async () => ({ content: [{ type: 'text', text: 'pong' }] }));
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    server.setRequestHandler('tools/call', async () => ({ content: [{ type: 'text', text: 'pong' }] }));
+    const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     response.once('close', () => { void transport.close(); void server.close(); });
     await server.connect(transport);
     await transport.handleRequest(request, response);

@@ -1,0 +1,16 @@
+{
+  "plugins.machine.upstash-box.actions.check": "检查 Upstash Box 访问权限",
+  "plugins.machine.upstash-box.actions.options": "选择 Upstash Box 规格",
+  "plugins.machine.upstash-box.actions.acquire": "创建 Upstash Box 沙盒",
+  "plugins.machine.upstash-box.actions.reconcile": "恢复 Upstash Box 沙盒",
+  "plugins.machine.upstash-box.actions.bootstrap": "准备 Upstash Box 客户机",
+  "plugins.machine.upstash-box.actions.inspect": "检查 Upstash Box 沙盒",
+  "plugins.machine.upstash-box.actions.power": "更改 Upstash Box 电源状态",
+  "plugins.machine.upstash-box.actions.destroy": "删除 Upstash Box 沙盒",
+  "plugins.machine.upstash-box.actions.observe-cleanup": "监控 Upstash Box 删除进度",
+  "plugins.machine.upstash-box.actions.prepare-build": "构建 Upstash Box 预置快照",
+  "plugins.machine.upstash-box.actions.prepare-inspect": "检查 Upstash Box 预置快照",
+  "plugins.machine.upstash-box.actions.prepare-destroy": "删除 Upstash Box 预置快照",
+  "plugins.machine.upstash-box.actions.exec": "在 Upstash Box 客户机中运行",
+  "plugins.machine.upstash-box.actions.put-file": "写入 Upstash Box 客户机文件"
+}

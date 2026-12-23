@@ -1349,6 +1349,7 @@ async function createSpawnedSessionInTransportScope(
           ...pickSessionCreateOriginFields(params),
           credentials: params.credentials,
           tag: params.sessionCreationTag,
+          retainedSessionId: existing.id,
           metadata: buildCommittedLaunchMetadata({ options: spawnRequest, directory: params.directory,
             ...(params.accountSettings ? { accountSettings: params.accountSettings } : {}),
           }),
@@ -1357,10 +1358,6 @@ async function createSpawnedSessionInTransportScope(
           ...(params.creationAuthorization ? { creationAuthorizationToken: params.creationAuthorization.token,
             prepareCreationAuthorizationProof: params.creationAuthorization.prepareRequestProof } : {}),
         });
-        if (current.session.id !== existing.id) {
-          throw createCodedError('Session tag rejoin changed its committed Session', 'creation_conflict',
-            { sessionId: existing.id });
-        }
         existing = current.session;
       }
       if (params.beforeLaunch) {
@@ -1836,7 +1833,7 @@ async function createSpawnedSessionInTransportScope(
   // through the one Message-owned admission owner only after the settled
   // candidate is authenticated, so the returned disposition is the exact
   // admission outcome, never a fabricated acceptance.
-  const submitInitialInput = (rejoinSession?: import('@/session/transport/http/sessionsHttp').RawSessionRecord) => submitSpawnInitialInput({
+  const submitInitialInput = (rejoinSession?: import('@/session/transport/http/sessionsHttp').RawSessionRecord, restrictedStart?: 'created' | 'rejoined') => submitSpawnInitialInput({
     credentials: params.credentials,
     serverIdentityId: params.serverIdentityId,
     ...(params.serverId ? { serverId: params.serverId } : {}),
@@ -1845,6 +1842,7 @@ async function createSpawnedSessionInTransportScope(
     initialInput: params.initialInput,
     localId: initialInputLocalId,
     ...(rejoinSession ? { rejoinSession } : {}),
+    ...(restrictedStart ? { restrictedStart } : {}),
     initialInputHandoff,
     callerInputAuthorization: params.initialInputAuthorization,
     machineAdmissionTransport: params.machineAdmissionTransport,
@@ -1857,7 +1855,7 @@ async function createSpawnedSessionInTransportScope(
   if (params.accountEncryptionCurrentness === null) {
     return { disposition: sessionCreationOutcome.disposition, sessionId,
       organizationPlacement: sessionCreationOutcome.organizationPlacement,
-      initialInput: await submitInitialInput() };
+      initialInput: await submitInitialInput(undefined, sessionCreationOutcome.disposition) };
   }
   const fetchTimeoutMs = resolvePositiveIntFromEnv('HAPPIER_SESSION_SPAWN_FETCH_TIMEOUT_MS', DEFAULT_SPAWNED_SESSION_FETCH_TIMEOUT_MS);
   const [visibility, accountEncryptionCurrentness] = await Promise.all([
@@ -1925,10 +1923,11 @@ async function createSpawnedSessionInTransportScope(
   const attestedContext = SessionAttestedContextV1Schema.safeParse(ownerMetadata?.attestedContext);
   const candidateValidation = validateExistingSessionCreationCandidate({
     ownerMetadata,
-    // An authenticated fresh-create result already proves the committed Session.
-    // Missing optional currentness is not contradictory recipe evidence; rejoin
-    // and source-recipe cases were rejected above before reaching this branch.
-    correspondence: accountEncryptionCurrentness ? params.sessionCreationCorrespondence : undefined,
+    // The Machine's authenticated fresh creation settles metadata-only requests.
+    // A rejoin must still authenticate its retained recipe with requester custody.
+    correspondence: accountEncryptionCurrentness
+      && (sessionCreationOutcome.disposition === 'rejoined' || !params.credentials.encryptionUnavailable)
+      ? params.sessionCreationCorrespondence : undefined,
     sourceRecipe: params.sourceContext,
     validateSourceRecipe: Boolean(params.sourceContext),
   });

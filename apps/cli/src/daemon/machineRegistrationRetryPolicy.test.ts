@@ -2,31 +2,31 @@ import { describe, expect, it } from 'vitest';
 
 import { MachineContentPublicKeyMismatchError } from '@/api/machine/machineRegistrationErrors';
 
-import { shouldRetryMachineRegistrationError } from './machineRegistrationRetryPolicy';
+import { readMachineRegistrationTerminalFailure } from './machineRegistrationRetryPolicy';
 
-describe('shouldRetryMachineRegistrationError', () => {
-  it('returns false for MachineContentPublicKeyMismatchError', () => {
+describe('readMachineRegistrationTerminalFailure', () => {
+  it('retains the Home reason for a terminal content-key mismatch', () => {
     const error = new MachineContentPublicKeyMismatchError('m1', 'content_public_key_mismatch');
-    expect(shouldRetryMachineRegistrationError(error)).toBe(false);
+    expect(readMachineRegistrationTerminalFailure(error)).toMatchObject({ reason: 'content_public_key_mismatch' });
   });
 
-  it('returns true for unknown errors', () => {
-    expect(shouldRetryMachineRegistrationError(new Error('network'))).toBe(true);
+  it('leaves unknown errors eligible for retry', () => {
+    expect(readMachineRegistrationTerminalFailure(new Error('network'))).toBeNull();
   });
 
-  it('returns false for 401 authentication errors', () => {
+  it('settles 401 authentication errors', () => {
     expect(
-      shouldRetryMachineRegistrationError({
+      readMachineRegistrationTerminalFailure({
         response: { status: 401 },
       }),
-    ).toBe(false);
+    ).not.toBeNull();
   });
 
-  it('returns false for 403 authentication errors', () => {
+  it('settles 403 authentication errors', () => {
     expect(
-      shouldRetryMachineRegistrationError({
+      readMachineRegistrationTerminalFailure({
         response: { status: 403 },
       }),
-    ).toBe(false);
+    ).not.toBeNull();
   });
 });

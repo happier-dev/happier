@@ -18,7 +18,7 @@ const {
   stopDaemonMock,
   stopAllDaemonsBestEffortMock,
 } = vi.hoisted(() => ({
-  clearCredentialsMock: vi.fn(async () => undefined),
+  clearCredentialsMock: vi.fn<typeof import('@/persistence').clearCredentials>(async () => undefined),
   isDaemonStopIncompleteErrorMock: vi.fn((error: unknown) => (
     typeof error === 'object'
     && error !== null
@@ -52,7 +52,7 @@ vi.mock('node:readline', async () => {
 
 vi.mock('@/persistence', async importOriginal => ({
   ...(await importOriginal<typeof import('@/persistence')>()),
-  clearCredentials: () => clearCredentialsMock(),
+  clearCredentials: (...args: Parameters<typeof clearCredentialsMock>) => clearCredentialsMock(...args),
   readStoredCredentials: () => readStoredCredentialsMock(),
 }));
 
@@ -60,6 +60,7 @@ vi.mock('@/configuration', () => ({
   configuration: {
     activeServerId: 'plain-server',
     apiServerUrl: 'https://home.test',
+    organizationPolicy: { status: 'absent' },
     buildDefaultProfile: {},
     get happyHomeDir() { return settingsFixture.homeDir; },
     get serversDir() { return join(settingsFixture.homeDir, 'servers'); },
@@ -271,7 +272,9 @@ describe('happier auth logout token-only authentication', () => {
       });
 
       expect(getActiveAccountSettingsSnapshot()).toBeNull();
-      expect(clearCredentialsMock).toHaveBeenCalled();
+      expect(clearCredentialsMock).toHaveBeenCalledWith(
+        expect.not.objectContaining({ deliberateSignOut: true }),
+      );
       expect(isDaemonStopIncompleteErrorMock).toHaveBeenCalled();
       expect(logSpy.mock.calls.flat().join(' ')).not.toContain('Successfully logged out');
     } finally {

@@ -5,7 +5,7 @@ import { AttributeAction, parse, SelectorType, type Selector } from 'css-what';
 import { Document, Element, Text, type AnyNode, type ChildNode } from 'domhandler';
 import postcss from 'postcss';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE, designHtmlVoidTags, type DesignLayerV1, type DesignStylesV1, type DesignLayerTreeV1 } from './designMarkup.js';
-import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designUnsplashCreditParts, readDesignUnsplashPhoto } from './designUnsplashPhoto.js';
+import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designMediaCreditParts, readDesignUnsplashPhoto } from './designUnsplashPhoto.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { projectDesignFrameReferenceScene, projectDesignReferences } from './designReferences.js';
 import { collectDesignLayerSubtree, type DesignFrameV1 } from './designWorkV1.js';
@@ -443,7 +443,8 @@ type DesignMarkupSerializer = Readonly<{
     text(value: string): string;
     start(layer: ElementLayer, id: string, attributes: Readonly<Record<string, string>>): string;
     end(layer: ElementLayer): string;
-    linkedPhoto(image: string, credit: ReturnType<typeof designUnsplashCreditParts>): string;
+    creditStart: string;
+    creditEnd(credit: ReturnType<typeof designMediaCreditParts>): string;
 }>;
 
 function designAssetResolver(assets: Media['assets']): (assetId: string) => string {
@@ -463,18 +464,21 @@ function serializeDesignLayers(
     tree: DesignLayerTreeV1,
     serializer: DesignMarkupSerializer,
     resolveAsset?: (id: string) => string,
+    rootsInSvg = false,
 ): string {
     const chunks: string[] = [];
-    const pending = tree.roots.slice().reverse().map(id => ({ id, close: false }));
+    const pending: ({ id: string; insideSvg: boolean } | { close: string })[] = tree.roots.slice().reverse()
+        .map(id => ({ id, insideSvg: rootsInSvg }));
     while (pending.length) {
-        const { id, close } = pending.pop()!;
+        const step = pending.pop()!;
+        if ('close' in step) {
+            chunks.push(step.close);
+            continue;
+        }
+        const { id, insideSvg } = step;
         const layer = tree.nodes[id]!;
         if (layer.kind === 'text') {
             chunks.push(serializer.text(layer.text));
-            continue;
-        }
-        if (close) {
-            chunks.push(serializer.end(layer));
             continue;
         }
         let attributes: Readonly<Record<string, string>> = layer.attributes;
@@ -490,14 +494,18 @@ function serializeDesignLayers(
             const attribute = layer.namespace === 'svg' && layer.tag === 'image' ? 'href' : 'src';
             attributes = { ...attributes, [attribute]: resolveAsset(layer.assetId) };
         }
-        const opening = serializer.start(layer, id, attributes);
-        const photo = readDesignUnsplashPhoto(layer);
-        chunks.push(photo ? serializer.linkedPhoto(opening, designUnsplashCreditParts(photo.credit)) : opening);
-        if (isVoid(layer) || layer.children.length === 0) chunks.push(serializer.end(layer));
+        let close = serializer.end(layer);
+        const credit = insideSvg ? [] : designMediaCreditParts(layer, readDesignUnsplashPhoto(layer));
+        if (credit.length > 0) {
+            chunks.push(serializer.creditStart);
+            close += serializer.creditEnd(credit);
+        }
+        chunks.push(serializer.start(layer, id, attributes));
+        if (isVoid(layer) || layer.children.length === 0) chunks.push(close);
         else {
-            pending.push({ id, close: true });
+            pending.push({ close });
             for (let index = layer.children.length - 1; index >= 0; index--) {
-                pending.push({ id: layer.children[index]!, close: false });
+                pending.push({ id: layer.children[index]!, insideSvg: layer.namespace === 'svg' });
             }
         }
     }
@@ -516,6 +524,8 @@ export const serializeDesignAttributes = (attributes: Readonly<Record<string, st
 export function serializeDesignMarkup(tree: DesignLayerTreeV1, options: Media & Readonly<{
     syntax?: 'xml' | 'template';
     layerIdAttribute?: string;
+    /** XML frame documents can host the scene inside an XHTML foreignObject. */
+    rootsInHtml?: boolean;
 }> = {}): string {
     const escape = options.syntax === 'xml'
         ? escapeDesignXmlText
@@ -537,10 +547,11 @@ export function serializeDesignMarkup(tree: DesignLayerTreeV1, options: Media & 
             return `<${layer.tag}${props}${end}`;
         },
         end: layer => isVoid(layer) ? '' : `</${layer.tag}>`,
-        linkedPhoto: (image, parts) => `<figure style="margin:0">${image}<figcaption>${parts.map(({ text, href }) => href === undefined
+        creditStart: '<figure style="margin:0">',
+        creditEnd: parts => `<figcaption>${parts.map(({ text, href }) => href === undefined
             ? escape(text)
             : `<a${serializeDesignAttributes({ href, target: '_blank', rel: 'noopener noreferrer' }, escape)}>${escape(text)}</a>`).join('')}</figcaption></figure>`,
-    }, designAssetResolver(options.assets));
+    }, designAssetResolver(options.assets), options.syntax === 'xml' && !options.rootsInHtml);
 }
 
 export function serializeDesignFontFaces(media: Media): string {
@@ -590,7 +601,8 @@ export function generateDesignCode(
             return `<${layer.tag}${props(inline?.get(id) ?? layer.styles, attributes)}${isVoid(layer) || layer.children.length === 0 ? ' />' : '>'}`;
         },
         end: layer => isVoid(layer) || layer.children.length === 0 ? '' : `</${layer.tag}>`,
-        linkedPhoto: (image, parts) => `<figure style={{ margin: 0 }}>${image}<figcaption>${parts.map(({ text, href }) => href === undefined
+        creditStart: '<figure style={{ margin: 0 }}>',
+        creditEnd: parts => `<figcaption>${parts.map(({ text, href }) => href === undefined
             ? `{${codeString(text)}}`
             : `<a href={${codeString(href)}} target="_blank" rel="noopener noreferrer">{${codeString(text)}}</a>`).join('')}</figcaption></figure>`,
     }, options && designAssetResolver(options.assets));

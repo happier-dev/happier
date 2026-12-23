@@ -822,11 +822,11 @@ async function readExactFollowWaitingTurnInTx(tx: Tx, delivery: SessionFollowInp
 }
 
 /**
- * Provider acceptance settles an original terminal Turn, Run cursor or exactly
- * witnessed manager waiting fact in the same transaction. Optional Follow ACK loss cannot
- * reoffer that accepted occurrence; stale attachments remain pending.
+ * Settle an admitted original in the transaction that accepts its provider input
+ * or withdraws the parent's already represented Run completion. Stale attachments
+ * remain pending, and a lost Follow ACK cannot reoffer the settled occurrence.
  */
-export async function settleAcceptedSessionFollowInputInTx(tx: Tx, input: Readonly<{
+export async function settleSessionFollowInputFromReceiptInTx(tx: Tx, input: Readonly<{
     destinationSessionId: string;
     receipt: SessionInputAdmissionReceiptV1;
 }>): Promise<void> {

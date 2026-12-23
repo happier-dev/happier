@@ -148,6 +148,52 @@ describe('demanded Review detail through the real Action and Account transport',
             expect(bodyBytes[1]).toBe(homeVersion === 'current' ? 0 : bodyBytes[0]);
         } finally { release(); }
     });
+    it('revalidates the retained content when a reopened Review already supplies its body', async () => {
+        const serverId = await homes.addHome({ serverUrl: 'https://review-reopen.example', name: 'Reopen Review', accountId: 'alice' });
+        await setActiveServerId(serverId, { scope: 'device' });
+        const scope = { serverId, accountId: 'alice' };
+        const key = reviewDetailKey(scope, 'reopened');
+        const stored = createPlainArtifactHttpFixture({
+            id: 'reopened', title: 'Reopened evidence', isDecrypted: true,
+            header: { kind: 'review.v1', v: 1, reviewId: 'reopened', title: 'Reopened evidence' },
+            body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+                reviewerIds: [], runs: [{ kind: 'workflow', runId: 'first-run' }] }] }),
+            ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1,
+            seq: 1, createdAt: 1, updatedAt: 2,
+        }, 'alice');
+        homes.artifacts(serverId).replaceStoredRow(stored);
+        const contentArtifact = ArtifactHttpReadV1Schema.parse(projectArtifactBoundaryReadRow(stored));
+        const tag = computeReviewContentArtifactTagV1(contentArtifact);
+        const validators: Array<string | null> = [];
+        let revision = 1;
+        homes.answer(serverId, 'POST /v1/reviews/get', { select: (_input, request) => {
+            const query = new URL(request.url).searchParams;
+            const validator = query.get('knownContentArtifactTag');
+            validators.push(validator);
+            const response = detail('reopened');
+            const verdict = { accountId: 'alice', roundOrdinal: 1, revision, verdict: 'comment' as const, submittedAt: revision };
+            const content = { t: 'plain' as const, v: { reviewId: 'reopened', accountId: 'alice', roundOrdinal: 1,
+                revision, body: `Decision ${revision}` } };
+            return { body: { ...response, human: { ...response.human, verdicts: [{ ...verdict, content }] },
+                ...(query.get('includeContentArtifact') !== 'true' ? {} : validator === tag
+                    ? { contentArtifactUnchanged: true } : { contentArtifact }) } };
+        } });
+        const initial = observeReviewDetail(scope, 'reopened', { includeRecord: true });
+        try {
+            await waitForHomeGovernance(() => expect(getReviewDetailSnapshot(key).data?.human.verdicts[0]?.body).toBe('Decision 1'));
+            expect(getReviewDetailSnapshot(key).data?.contentArtifactTag).toBe(tag);
+        } finally { initial(); }
+        const reopen = observeReviewDetail(scope, 'reopened');
+        try {
+            const start = homes.requests.length;
+            for (revision of [2, 3]) {
+                await refreshReviewDetail(scope, 'reopened');
+                expect(getReviewDetailSnapshot(key).data?.human.verdicts[0]?.body).toBe(`Decision ${revision}`);
+            }
+            expect(validators).toEqual([null, tag, tag]);
+            expect(homes.requests.slice(start).filter(request => request.path.startsWith('/v1/artifacts'))).toHaveLength(0);
+        } finally { reopen(); }
+    });
 
     it('opens completed pull-request round evidence with its host read instead of a serial Artifact read', async () => {
         const serverId = await homes.addHome({ serverUrl: 'https://review-resource-round.example', name: 'Review round', accountId: 'alice' });

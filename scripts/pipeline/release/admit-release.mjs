@@ -2,7 +2,12 @@
 import { getReleaseProduct } from './release-graph.mjs';
 // @ts-check
 
+import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { assertCleanWorktree } from '../git/ensure-clean-worktree.mjs';
+import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
+import { resolvePublicReleaseSourceRef } from './lib/public-release-rings.mjs';
+import { main as verifyExistingCi } from './verify-existing-ci.mjs';
 import { ALPHA_ROLLING_VERSION_PATTERN } from './lib/rolling-version-allocation.mjs';
 import { resolveRequiredSourceValidationGates } from './resolve-source-validation-plan.mjs';
 
@@ -235,6 +240,36 @@ export function admitRelease(input) {
   if (input.npmPublication) admitNpmPublication(input.npmPublication);
   if (input.publicSdkPublication) admitPublicSdkPublication(input.publicSdkPublication);
   return { admitted: true };
+}
+
+/**
+ * @param {{ repoRoot: string; sourceSha: string; ciRunId?: string }} input
+ */
+export async function admitLocalAlphaRehearsal({ repoRoot, sourceSha, ciRunId }) {
+  if (!FULL_COMMIT_SHA.test(sourceSha)) throw new Error('[release] --source-sha must be an exact lowercase commit SHA');
+  const git = (/** @type {string[]} */ args) => execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8' }).trim();
+  if (git(['rev-parse', 'HEAD']) !== sourceSha) {
+    throw new Error('[release] local rehearsal requires its exact source checked out as control');
+  }
+  assertCleanWorktree({ cwd: repoRoot, allowDirty: false });
+  const repository = 'happier-dev/happier';
+  const environment = /** @type {const} */ ('alpha');
+  const sourceBranch = resolvePublicReleaseSourceRef(environment);
+  const remote = await resolveAuthorizedReleaseSource({
+    repoRoot, remoteUrl: `https://github.com/${repository}.git`, sourceRef: `refs/heads/${sourceBranch}`,
+  });
+  if (remote.sha !== sourceSha) {
+    // The branch can advance while manual CI is running. Compare against the
+    // observed remote commit without writing refs or fetching into this checkout.
+    const relation = execFileSync('gh', ['api', `repos/${repository}/compare/${sourceSha}...${remote.sha}`, '--jq', '.status'],
+      { cwd: repoRoot, encoding: 'utf8' }).trim();
+    if (relation !== 'ahead') throw new Error(`[release] rehearsal source is outside origin/${sourceBranch}`);
+  }
+  const ci = await verifyExistingCi([
+    '--repository', repository, '--source-branch', sourceBranch, '--source-sha', sourceSha, '--source-profile', 'stable',
+    ...(ciRunId ? ['--run-id', ciRunId] : []),
+  ]);
+  return { sourceSha, controlSha: sourceSha, environment, rehearsal: true, selected: true, run: 'local', ciRunId: ci.runId };
 }
 
 /** @param {Record<string, string | undefined>} env */

@@ -92,7 +92,7 @@ export const ForegroundAgentRuntimeAdmissionRequestV1Schema = z.strictObject({
   profileRecordRevision: z.optional(ProfileRowRevisionV1Schema),
   accountSettingsScopeKey: z.optional(z.string().check(z.minLength(1), z.maxLength(1_024))),
   accountSettingsVersion: z.optional(z.number().check(z.int(), z.nonnegative())),
-  selection: z.optional(SessionModelSelectionSchema),
+  selection: z.optional(z.nullable(SessionModelSelectionSchema)),
   previousBinding: z.optional(z.nullable(SessionProviderBindingMetadataV1Schema)),
   connectedServices: ConnectedServicesBindingsIngressSchema,
   vendorResumeId: z.optional(BoundedIdSchema),
@@ -181,6 +181,7 @@ export const ForegroundAgentRuntimeAdmissionResponseV1Schema =
         attachFilePath: z.string().check(z.minLength(1), z.maxLength(32_768)),
       })),
       launchPolicy: z.strictObject({
+        modelSelection: z.optional(z.nullable(SessionModelSelectionSchema)),
         permissionMode: z.optional(z.enum(SESSION_PERMISSION_MODES)),
         permissionModeUpdatedAt: z.optional(z.number()),
         reservedEnvironmentVariableNames: z.array(BoundedIdSchema).check(z.maxLength(256)),

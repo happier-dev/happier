@@ -18,10 +18,11 @@ import { openPublicShareDataKeyV1 } from '../../crypto/publicShareEncryptedDataK
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '../../crypto/sessionDataKeyBundleWebCrypto.js';
 import { deriveMessageReactionEqualityTokenV1 } from '../../expressions/reactionEqualityV1.js';
 import { MessageReactionV1Schema, type ReactionFactV1 } from '../../expressions/reactionsV1.js';
-import { StoredContentPublicShareV1Schema } from '../../sharing/storedContentPublicShareV1.js';
+import { StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareV1Schema } from '../../sharing/storedContentPublicShareV1.js';
 import { artifactHtmlBundleFromBodyV1, ARTIFACT_HTML_BUNDLE_MIME_V1 } from '../../artifacts/artifactHtmlV1.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { ArtifactActionInputSchemasV1, ArtifactSignedInLinkJoinReadV1Schema } from '../../artifacts/artifactActionsV1.js';
+import { workflowPublicLinkCopyIdentityV1 } from './workflowPublicLinkCopy.js';
 
 const publicShare = StoredContentPublicShareV1Schema.parse({ id: 'share-1', subject: { kind: 'artifact', id: 'artifact-1' }, expiresAt: null,
   maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' });
@@ -42,6 +43,249 @@ async function enrolledRecipient(accountId: string, signingSecret: Uint8Array) {
 }
 
 describe('keyholding Artifact public-link Actions', () => {
+  it.each(['plain', 'e2ee'] as const)('never creates an anonymous link for live Workflow bytes (%s)', async encryptionMode => {
+    const artifactId = 'private-workflow';
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const resource = {
+      artifactId, revision, access: 'owner' as const, encryptionMode,
+      dataKey: encryptionMode === 'e2ee' ? new Uint8Array(32).fill(7) : null,
+      header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision, metadata: { title: 'Workflow' } },
+    };
+    const subjects: string[] = [];
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async () => resource,
+      randomBytes: length => new Uint8Array(length).fill(1),
+      request: async request => {
+        const subject = (request.body as { subject: { id: string } }).subject;
+        subjects.push(subject.id);
+        return { publicShare: { ...publicShare, subject }, viewerOrigin: 'https://share.example.test' };
+      },
+    });
+    await expect(execute({ actionId: 'artifact.public_link.create', input: { artifactId } }))
+      .rejects.toMatchObject({ code: 'action_unavailable' });
+    expect(subjects).toEqual([]);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('publishes the portable Workflow and preserves the active share across refresh (%s)', async encryptionMode => {
+    const artifactId = 'private-workflow';
+    const initialRevision = { headerVersion: 1, bodyVersion: 1 };
+    const sourceKey = encryptionMode === 'e2ee' ? new Uint8Array(32).fill(7) : null;
+    const copyKey = encryptionMode === 'e2ee' ? new Uint8Array(32).fill(17) : null;
+    const sourceAt = (revision: typeof initialRevision, text: string): ArtifactPublicLinkKeyholdingResourceV1 => ({
+      artifactId, revision, ownerAccountId: 'publisher', access: 'owner', encryptionMode, dataKey: sourceKey,
+      header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision, metadata: { title: 'Workflow' } },
+      body: JSON.stringify({ kind: 'workflow-definition.v1', definition: {
+        version: 1, defaults: { environmentVariables: { REGION: 'private-region-value' } }, inputs: [],
+        blocks: [{ kind: 'step', id: 'step-1', document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+      } }),
+    });
+    let source = sourceAt(initialRevision, 'first saved prompt');
+    let copy: ArtifactPublicLinkKeyholdingResourceV1 | null = null;
+    let active: typeof publicShare | null = null;
+    let requestBody: Record<string, unknown> | undefined;
+    let refuseUpdate = false;
+    let refuseIssuance = false;
+    let pendingCopy: ArtifactPublicLinkKeyholdingResourceV1 | undefined;
+    const issued: ArtifactPublicLinkIssuedV1[] = [];
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async id => id === artifactId ? source : copy?.artifactId === id ? copy : null,
+      randomBytes: length => new Uint8Array(length).fill(1),
+      onPublicLinkIssued: link => { issued.push(link); },
+      writeWorkflowPublicCopy: async write => {
+        if (refuseUpdate) throw Object.assign(new Error('version_mismatch'), { code: 'version_mismatch' });
+        expect(write.artifactId).not.toEqual(artifactId);
+        expect(write.expectedRevision).toEqual(copy?.revision);
+        const nextVersion = (copy?.revision?.bodyVersion ?? 0) + 1;
+        copy = { artifactId: write.artifactId, header: write.header, body: write.body, access: 'owner', encryptionMode, dataKey: copyKey,
+          revision: { headerVersion: nextVersion, bodyVersion: nextVersion } };
+      },
+      commitWorkflowPublicCopy: async (write, publish) => {
+        expect(write.expectedRevision).toEqual(copy?.revision);
+        const revision = { headerVersion: write.expectedRevision!.headerVersion + 1, bodyVersion: write.expectedRevision!.bodyVersion + 1 };
+        pendingCopy = { artifactId: write.artifactId, header: write.header, body: write.body, access: 'owner', encryptionMode, dataKey: copyKey, revision };
+        const { result } = await publish({ header: 'opaque header', body: 'opaque body',
+          expectedHeaderVersion: write.expectedRevision!.headerVersion, expectedBodyVersion: write.expectedRevision!.bodyVersion });
+        return result;
+      },
+      request: async request => {
+        if (request.method === 'GET') {
+          const artifactId = new URL(request.path, 'https://home.example.test').searchParams.get('subjectId');
+          return { publicShares: active?.subject.id === artifactId ? [active] : [] };
+        }
+        if (request.method === 'DELETE') {
+          expect(active?.id).toBe('share-1');
+          active = null;
+          return { ok: true };
+        }
+        expect(request.method).toBe('POST');
+        requestBody = request.body as Record<string, unknown>;
+        expect(requestBody.subject).toEqual({ kind: 'artifact', id: copy?.artifactId });
+        if (refuseIssuance) throw Object.assign(new Error('version_mismatch'), { code: 'version_mismatch' });
+        if (requestBody.workflowCopyMutation && pendingCopy) {
+          copy = pendingCopy;
+          pendingCopy = undefined;
+        }
+        active = { ...publicShare, subject: { kind: 'artifact', id: copy!.artifactId } };
+        return { publicShare: active, viewerOrigin: 'https://share.example.test',
+          ...(requestBody.workflowCopyMutation ? { workflowCopyRevision: copy!.revision } : {}) };
+      },
+    });
+    await expect(execute({ actionId: 'artifact.public_link.create', input: { artifactId } }))
+      .resolves.toMatchObject({ publicShare: { id: 'share-1' } });
+    const copied = () => copy as ArtifactPublicLinkKeyholdingResourceV1 | null;
+    expect(copied()?.body).toContain('first saved prompt');
+    expect(copied()?.body).not.toContain('private-region-value');
+    expect(copied()?.header).not.toHaveProperty('sourceArtifactId');
+    if (copyKey) {
+      expect(openPublicShareDataKeyV1({
+        encryptedDataKey: String(requestBody?.encryptedDataKey), secret: issued[0]!.secret,
+      })).toEqual(copyKey);
+    } else {
+      expect(requestBody).not.toHaveProperty('encryptedDataKey');
+    }
+
+    source = sourceAt({ headerVersion: 2, bodyVersion: 2 }, 'second saved prompt');
+    expect(copied()?.body).toContain('first saved prompt');
+    await expect(execute({ actionId: 'artifact.public_link.list', input: { artifactId } }))
+      .resolves.toEqual({ publicShares: [active] });
+    const refresh = { actionId: 'artifact.public_link.update', input: { artifactId, shareId: 'share-1', refreshContent: true } } as const;
+    refuseUpdate = true;
+    await expect(execute(refresh)).rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(copied()?.body).toContain('first saved prompt');
+    refuseUpdate = false;
+    await expect(execute(refresh)).resolves.toEqual({ publicShare: active });
+    expect(copied()?.body).toContain('second saved prompt');
+    expect(copied()?.dataKey).toEqual(copyKey);
+    expect(issued).toHaveLength(1);
+
+    source = sourceAt({ headerVersion: 3, bodyVersion: 3 }, 'replacement prompt without the earlier words');
+    refuseIssuance = true;
+    await expect(execute({ actionId: 'artifact.public_link.create', input: { artifactId } })).rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(copied()?.body).toContain('second saved prompt');
+    expect(issued).toHaveLength(1);
+    refuseIssuance = false;
+    await execute({ actionId: 'artifact.public_link.revoke', input: { artifactId: copied()!.artifactId, shareId: 'share-1' } });
+    await execute({ actionId: 'artifact.public_link.create', input: { artifactId } });
+    expect(copied()?.body).toContain('replacement prompt without the earlier words');
+    expect(copied()?.body).not.toContain('second saved prompt');
+    expect(issued).toHaveLength(2);
+  });
+
+  it('keeps a legacy Workflow link visible and revocable after the owner loses its fragment', async () => {
+    const artifactId = 'private-workflow';
+    const resource = {
+      artifactId, ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'e2ee' as const,
+      dataKey: new Uint8Array(32).fill(7),
+      header: { kind: 'workflow-definition.v1', definitionId: artifactId },
+    };
+    const legacy = { ...publicShare, subject: { kind: 'artifact' as const, id: artifactId } };
+    const requests: string[] = [];
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async id => id === artifactId ? resource : null,
+      randomBytes: length => new Uint8Array(length).fill(1),
+      resolveReviewLinkMaterial: async () => null,
+      request: async request => {
+        requests.push(request.method);
+        if (request.method === 'GET') return { publicShares: [legacy] };
+        expect(request.path).toBe('/v1/public-shares/share-1');
+        return { ok: true };
+      },
+    });
+    await expect(execute({ actionId: 'artifact.public_link.list', input: { artifactId } })).resolves.toEqual({
+      publicShares: [legacy], legacyWorkflowLink: { shareId: legacy.id, canConvert: false },
+    });
+    await expect(execute({ actionId: 'artifact.public_link.revoke', input: { artifactId, shareId: legacy.id } }))
+      .resolves.toMatchObject({ shareId: legacy.id, revoked: true });
+    expect(requests).toEqual(['GET', 'GET', 'DELETE']);
+  });
+
+  it('converts an older Workflow link with the same bearer and a separate content key', async () => {
+    const artifactId = 'private-workflow';
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const sourceKey = new Uint8Array(32).fill(7);
+    const copyKey = new Uint8Array(32).fill(17);
+    const resource = {
+      artifactId, revision, ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'e2ee' as const, dataKey: sourceKey,
+      header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision, metadata: { title: 'Workflow' } },
+      body: JSON.stringify({ kind: 'workflow-definition.v1', definition: {
+        version: 1, defaults: {}, inputs: [],
+        blocks: [{ kind: 'step', id: 'step-1', document: { text: 'Portable step', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+      } }),
+    };
+    const legacy = { ...publicShare, subject: { kind: 'artifact' as const, id: artifactId } };
+    const material = { lookupId: 'old-lookup', secret: 'a'.repeat(43) };
+    let copy: ArtifactPublicLinkKeyholdingResourceV1 | null = null;
+    let target = legacy;
+    const links: ArtifactPublicLinkIssuedV1[] = [];
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async id => id === artifactId ? resource : copy?.artifactId === id ? copy : null,
+      randomBytes: length => new Uint8Array(length).fill(1),
+      resolveReviewLinkMaterial: async input => input.artifactId === artifactId && input.shareId === legacy.id ? material : null,
+      onPublicLinkIssued: value => { links.push(value); },
+      writeWorkflowPublicCopy: async write => { copy = { ...resource, ...write, dataKey: copyKey }; },
+      request: async request => {
+        if (request.method === 'GET') return { publicShares: new URL(request.path, 'https://home.example.test').searchParams.get('subjectId')
+          === target.subject.id ? [target] : [] };
+        expect(request.method).toBe('POST');
+        const body = StoredContentPublicShareCreateRequestV1Schema.parse(request.body);
+        expect(body).toMatchObject({ lookupId: material.lookupId, previousWorkflowLink: { artifactId, shareId: legacy.id, preserveBearer: true } });
+        expect(openPublicShareDataKeyV1({ encryptedDataKey: body.encryptedDataKey!, secret: material.secret })).toEqual(copyKey);
+        target = { ...target, subject: { kind: 'artifact', id: copy!.artifactId } };
+        return { publicShare: target, viewerOrigin: 'https://share.example.test' };
+      },
+    });
+    const list = { actionId: 'artifact.public_link.list', input: { artifactId } } as const;
+    await expect(execute(list)).resolves.toMatchObject({ publicShares: [legacy], legacyWorkflowLink: { canConvert: true } });
+    await expect(execute({ actionId: 'artifact.public_link.update', input: { artifactId, shareId: legacy.id, convertLegacyWorkflow: true } }))
+      .resolves.toMatchObject({ publicShare: { id: legacy.id } });
+    expect(target.subject.id).not.toBe(artifactId);
+    expect(links).toEqual([{ ...material, shareId: legacy.id, audience: 'anonymous', url: `https://share.example.test/s/${material.lookupId}#k=${material.secret}` }]);
+    await expect(execute(list)).resolves.toEqual({ publicShares: [target] });
+  });
+
+  it('lists and revokes an older Workflow link alongside its frozen copy', async () => {
+    const artifactId = 'private-workflow';
+    const resource = {
+      artifactId, ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'e2ee' as const,
+      dataKey: new Uint8Array(32).fill(7), header: { kind: 'workflow-definition.v1', definitionId: artifactId },
+    };
+    const copyId = workflowPublicLinkCopyIdentityV1(resource).artifactId;
+    const copy = { ...resource, artifactId: copyId, dataKey: new Uint8Array(32).fill(17),
+      revision: { headerVersion: 1, bodyVersion: 1 }, header: { kind: 'workflow-definition.v1', publication: true, definitionId: copyId } };
+    const legacy = { ...publicShare, id: 'legacy', subject: { kind: 'artifact' as const, id: artifactId } };
+    const frozen = { ...publicShare, id: 'frozen', subject: { kind: 'artifact' as const, id: copyId } };
+    const links = new Map([[artifactId, legacy], [copyId, frozen]]);
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async id => id === artifactId ? resource : id === copyId ? copy : null,
+      randomBytes: length => new Uint8Array(length).fill(1),
+      request: async request => {
+        if (request.method === 'GET') {
+          const item = links.get(new URL(request.path, 'https://home.example.test').searchParams.get('subjectId') ?? '');
+          return { publicShares: item ? [item] : [] };
+        }
+        expect(request).toMatchObject({ method: 'DELETE', path: '/v1/public-shares/legacy' });
+        links.delete(artifactId);
+        return { ok: true };
+      },
+    });
+    const list = { actionId: 'artifact.public_link.list', input: { artifactId } } as const;
+    await expect(execute(list)).resolves.toEqual({ publicShares: [frozen, legacy],
+      legacyWorkflowLink: { shareId: legacy.id, canConvert: false } });
+    await execute({ actionId: 'artifact.public_link.revoke', input: { artifactId, shareId: legacy.id } });
+    await expect(execute(list)).resolves.toEqual({ publicShares: [frozen] });
+  });
+
+  it('rejects Workflow refresh on another Artifact kind with a typed cause', async () => {
+    const artifactId = 'document';
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async () => ({ artifactId, access: 'owner', encryptionMode: 'plain', dataKey: null, header: { kind: 'markdown' } }),
+      randomBytes: length => new Uint8Array(length),
+      request: async () => { throw new Error('Other kinds must not reach the Home for Workflow refresh'); },
+    });
+    await expect(execute({ actionId: 'artifact.public_link.update', input: { artifactId, shareId: 'share-1', refreshContent: true } }))
+      .rejects.toMatchObject({ code: 'invalid_parameters' });
+  });
+
   it('accepts a Cloud selector but refuses to route it through a Home public-link owner', async () => {
     const cloudDestination = { endpoint: 'https://cloud.example.test', serverIdentityId: 'srv_cloud', accountId: 'cloud-account' };
     const input = { artifactId: 'artifact-1', shareId: 'share-1', cloudDestination };
@@ -53,6 +297,25 @@ describe('keyholding Artifact public-link Actions', () => {
     expect(getActionSpec('artifact.public_link.comments.list').inputSchema.safeParse(input).success).toBe(true);
     await expect(execute({ actionId: 'artifact.public_link.comments.list', input }))
       .rejects.toMatchObject({ code: 'cloud_link_destination_unavailable' });
+    await expect(execute({ actionId: 'artifact.public_link.update', input: { ...input, refreshContent: true } }))
+      .rejects.toMatchObject({ code: 'cloud_link_destination_unavailable' });
+  });
+
+  it('keeps the native comment settings form while accepting a typed Cloud refresh', () => {
+    const action = getActionSpec('artifact.public_link.update');
+    const refresh = { artifactId: 'artifact-1', shareId: 'share-1', refreshContent: true,
+      cloudDestination: { endpoint: 'https://cloud.example.test', serverIdentityId: 'srv_cloud', accountId: 'cloud-account' } };
+    expect(action.inputSchema.safeParse(refresh)).toMatchObject({ success: true, data: refresh });
+    expect(action.inputHints?.fields.map(({ path, widget }) => [path, widget])).toEqual([
+      ['artifactId', 'text'],
+      ['commentMode', 'select'],
+      ['commentVisibility', 'select'],
+      ['activation', 'json'],
+      ['cloudDestination', 'json'],
+      ['shareId', 'text'],
+    ]);
+    expect(action.inputHints?.fields.find(({ path }) => path === 'commentMode')?.options)
+      .toContainEqual({ value: 'open', label: 'open' });
   });
 
   it('refuses Cloud publication inputs that address a signed-in link', () => {
@@ -68,6 +331,18 @@ describe('keyholding Artifact public-link Actions', () => {
       expect(schema.safeParse(input).success).toBe(true);
       expect(schema.safeParse({ ...input, audience: 'signed_in' }).success).toBe(false);
     }
+  });
+
+  it('lists the frozen Home revision belonging to the existing Design guest link', async () => {
+    const revision = { headerVersion: 4, bodyVersion: 11 };
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: { kind: 'design_preview.v1' },
+        encryptionMode: 'plain', dataKey: null, revision }),
+      randomBytes: length => new Uint8Array(length),
+      request: async () => ({ publicShares: [publicShare] }),
+    });
+    const result = await execute({ actionId: 'artifact.public_link.list', input: { artifactId: 'artifact-1' } });
+    expect(result).toMatchObject({ publicShares: [publicShare], publishedVersion: { kind: 'home', revision } });
   });
 
   it('passes anonymous review settings on create and updates the retained link without minting a new URL', async () => {

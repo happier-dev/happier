@@ -15,6 +15,7 @@ import { FEATURE_IDS } from './features/featureIds.js';
 import { resolveServerEnabledBitPath } from './features/serverEnabledBit.js';
 import { PluginDataCollectionsCapabilitiesSchema } from './features/payload/capabilities/pluginDataCollectionsCapabilities.js';
 import { PluginUiArtifactHostingCapabilityV1Schema } from './plugins/availability/v1.js';
+import { HOME_CERTIFICATE_DIRECTORY_ID_SOURCE } from './serverConfig/homeSettingsOwnership.js';
 import { SessionStateCapabilitiesV1Schema } from './sessions/state/capabilitySchema.js';
 
 function readRequiredPath(root: unknown, path: ReadonlyArray<string>): unknown {
@@ -40,6 +41,21 @@ function readOptionalPath(root: unknown, path: ReadonlyArray<string>): unknown {
 }
 
 describe('FeaturesResponseSchema', () => {
+  it('accepts the directory SID certificate identity source', () => {
+    const defaults = FeaturesResponseSchema.parse({ features: {}, capabilities: {} });
+    const parsed = FeaturesResponseSchema.parse({
+      features: defaults.features,
+      capabilities: {
+        auth: {
+          ...defaults.capabilities.auth,
+          mtls: { ...defaults.capabilities.auth.mtls, identitySource: HOME_CERTIFICATE_DIRECTORY_ID_SOURCE },
+        },
+      },
+    });
+
+    expect(parsed.capabilities.auth.mtls?.identitySource).toBe(HOME_CERTIFICATE_DIRECTORY_ID_SOURCE);
+  });
+
   it('strips unknown nested capability fields from older and newer servers', () => {
     const defaults = FeaturesResponseSchema.parse({ features: {}, capabilities: {} }).capabilities;
     const parsed = FeaturesResponseSchema.parse({

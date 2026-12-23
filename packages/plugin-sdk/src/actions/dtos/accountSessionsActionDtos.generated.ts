@@ -34,6 +34,7 @@ export type AccountSessionsActionResultById = {
         }[];
         legacySignIns: 'none' | 'possible' | 'sign_in_required';
         upgradeBlockingMachineIds?: string[] | undefined;
+        currentSignInMachineAccess?: 'full' | 'restricted' | undefined;
     };
     readonly "account.signIns.revoke": {
         status: 'signed_out';

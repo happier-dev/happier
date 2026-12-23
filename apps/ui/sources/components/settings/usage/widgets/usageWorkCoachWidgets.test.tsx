@@ -86,6 +86,10 @@ import { createProjectAccountRowsSync } from '@/sync/engine/projects/projectAcco
 import { WidgetFrameBodyCaptionContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { applyMcpServerCatalogSnapshot, resetMcpServerCatalogSnapshotsForTests } from '@/sync/store/settings/mcpServerCatalogSnapshot';
+import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
+import { resetMcpServerCatalogEngineForTests } from '@/sync/engine/settings/mcpServerCatalogEngine';
 
 let actionHome: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
 let CommandWrapper: React.ComponentType<React.PropsWithChildren>;
@@ -252,6 +256,57 @@ const model: UsageWidgetBodyModel = {
   refresh: async () => {},
 };
 const props = { model, slice, query, serverId: 'home' };
+
+describe('Home catalogue frame summaries', () => {
+  it.each(['cost', 'shipped', 'week'] as const)('lends admitted %s evidence to the summary and hairline', async card => {
+    const { WidgetFrame } = await import('@/components/widgets/frame/WidgetFrame');
+    const { UsageCostFactsWidget } = await import('./UsageCostFactsWidget');
+    const { formatUsageDurationCompact } = await import('./usageHowYouWorkPresentation');
+    const displayedQuery = normalizeUsageQuery({
+      ...query, period: { startMs: 0, endMs: 7_200_000 }, includeActivity: true, includeSessionEvidence: true,
+      includeWorkEvidence: true, workProjection: 'detail',
+    });
+    const witness = evidence('s1', 't1', 2493);
+    const [admitted] = resolveUsagePageAggregation({
+      queries: [displayedQuery], nowMs: 7_200_000,
+      accounting: [{ query: displayedQuery, status: 'available', value: slice.accounting! }],
+      work: [{ query: displayedQuery, status: 'available', asOfMs: 7_200_000, pullRequestReadSessions: ['s1', 's2'],
+        evidence: [{ ...witness, pullRequest: { ...witness.pullRequest, mergedAtMs: 6_000_000 } }] }],
+      howYouWork: [{ query: displayedQuery, asOfMs: 7_200_000, detail: { status: 'available', facts: [
+        { kind: 'busy', workId: 's1-t1', evidenceId: 't1', agentId: 'claude', machineId: 'machine', startMs: 0, endMs: 5_400_000 },
+      ] } }],
+    }, bundledUsageModelPriceCatalog).results;
+    if (!admitted) throw new Error('Expected the Usage aggregation owner to deliver the slice');
+    const [absent] = resolveUsagePageAggregation({ queries: [displayedQuery], nowMs: 7_200_000 }, bundledUsageModelPriceCatalog).results;
+    if (!absent) throw new Error('Expected the Usage aggregation owner to deliver the unanswered slice');
+    const common = { ...props, query: displayedQuery, testID: 'usage' };
+    const [renderBody, bodyTestId, expected] = ({
+      cost: [(result: UsageQueryResultSlice) => <UsageCostFactsWidget {...common} slice={result} id="usage_cost_facts" />,
+        'usage.costFacts', [formatUsageCost(9, 'USD'), usageCostKindPhrase('reported')]],
+      shipped: [(result: UsageQueryResultSlice) => <UsageOutcomesWidget {...common} slice={result} id="usage_outcomes" presentation={{ style: 'shipped' }} />,
+        'usage.shipped', ['1', t('usage.board.page.mergedPrsUnit', { count: 1 })]],
+      week: [(result: UsageQueryResultSlice) => <UsagePeriodSummaryWidget {...common} slice={result} id="usage_period_summary" />,
+        'usage.summary', [formatUsageDurationCompact(5_400_000), t('usage.board.page.agentTime')]],
+    } as const)[card];
+    const renderFrame = (placement: 'home' | 'board', result = admitted) => <WidgetFrame testID="catalogue" placement={placement} frameStyle="card"
+      title="Usage" body={{ kind: 'content', children: renderBody(result) }} />;
+    const screen = await renderScreen(renderFrame('home'));
+    expect(screen.findByTestId(bodyTestId)).toBeTruthy();
+    expect.soft(screen.findHostByTestId('catalogue.summary')).toBeTruthy();
+    expect.soft(screen.findHostByTestId('catalogue.summary.hairline')).toBeTruthy();
+    const reading = screen.findHostByTestId('catalogue.summary')?.findAll(node =>
+      typeof node.type === 'string' && typeof node.props.accessibilityLabel === 'string')
+      .map(node => node.props.accessibilityLabel as string).join(' ');
+    for (const phrase of expected) expect.soft(reading).toContain(phrase);
+    await screen.update(renderFrame('home', absent));
+    expect(screen.findByTestId(bodyTestId)).toBeFalsy();
+    expect(screen.findHostByTestId('catalogue.summary')).toBeNull();
+    expect(screen.findHostByTestId('catalogue.summary.hairline')).toBeNull();
+    await screen.update(renderFrame('board'));
+    expect(screen.findByTestId(bodyTestId)).toBeTruthy();
+    expect(screen.findHostByTestId('catalogue.summary')).toBeNull();
+  });
+});
 
 describe('Work and Coach widget bodies', () => {
   it('updates Work amounts when accounting corrects a contribution without changing the link', async () => {
@@ -589,6 +644,63 @@ describe('Work and Coach widget bodies', () => {
     } finally { setScreenSharingPrivacyActive(false); await screen.unmount(); storage.setState(previous, true); }
   });
 
+  it('leads the Today card with agent work and draws one labelled bar per Session, latest start on top', async () => {
+    const previous = storage.getState();
+    const server = actionHome!.homes.work!;
+    storage.getState().applyServerScopedSessionListRows(server.id, [
+      createSessionListRenderableSessionFixture({ id: 's1', metadata: { name: 'Morning summary', path: '/a', host: 'host', machineId: 'machine' } }),
+      createSessionListRenderableSessionFixture({ id: 's2', metadata: { name: 'Fix the redirect', path: '/b', host: 'host', machineId: 'machine' } }),
+    ], { source: 'rowOnly', mode: 'append' });
+    const minute = 60_000;
+    const period = { startMs: 5 * 60 * minute, endMs: 9 * 60 * minute };
+    const timelineQuery = normalizeUsageQuery({ ...query, period, timeZoneOffsetMinutes: 0 });
+    const busy = (session: string, from: number, to: number) => ({ workId: JSON.stringify([session, 't']), evidenceId: `${session}-t`,
+      agentId: 'claude', machineId: 'machine', kind: 'busy' as const, startMs: from * minute, endMs: to * minute });
+    const howYouWork = resolveUsageHowYouWork({ period, timeZoneOffsetMinutes: 0, nowMs: 8 * 60 * minute,
+      detail: { status: 'available', facts: [busy('s1', 5 * 60 + 10, 5 * 60 + 40), busy('s2', 6 * 60, 7 * 60)] } });
+    const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+    const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
+    const screen = await renderScreen(<WidgetFrameBodyRowsContext.Provider value={6}>
+      <UsageParallelWidget {...props} serverId={server.id} slice={{ ...slice, shownQuery: timelineQuery, howYouWork }}
+        presentation={{ style: 'timeline' }} id="usage_parallel" testID="today" />
+    </WidgetFrameBodyRowsContext.Provider>);
+    try {
+      await act(async () => {});
+      expect(screen.findAllByType(WidgetSummary).map(summary => summary.props)).toEqual([expect.objectContaining({
+        figure: '1 h 30 min', unit: t('usage.board.howYouWork.agentWorkToday') })]);
+      const timeline = screen.findAllByType(IntervalTimeline)[0]!.props;
+      expect(timeline.layout).toBe('lanes');
+      expect([...new Set(timeline.intervals.map((interval: { lane?: string }) => interval.lane))]).toEqual(['Fix the redirect', 'Morning summary']);
+      expect(screen.findAllByType(HappierDataMetric).filter(metric => metric.props.size === 'stat')).toHaveLength(0);
+    } finally { await screen.unmount(); storage.setState(previous, true); }
+  });
+
+  it('fits as many Session bars as a six-row Today card holds before its fold', async () => {
+    const previous = storage.getState();
+    const server = actionHome!.homes.work!;
+    const minute = 60_000;
+    const period = { startMs: 5 * 60 * minute, endMs: 9 * 60 * minute };
+    const timelineQuery = normalizeUsageQuery({ ...query, period, timeZoneOffsetMinutes: 0 });
+    const facts = Array.from({ length: 16 }, (_, index) => ({ workId: JSON.stringify([`s${index}`, 't']), evidenceId: `s${index}-t`,
+      agentId: 'claude', machineId: 'machine', kind: 'busy' as const,
+      startMs: (5 * 60 + index * 10) * minute, endMs: (5 * 60 + index * 10 + 8) * minute }));
+    const howYouWork = resolveUsageHowYouWork({ period, timeZoneOffsetMinutes: 0, nowMs: 8 * 60 * minute, detail: { status: 'available', facts } });
+    const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+    const screen = await renderScreen(<WidgetFrameBodyRowsContext.Provider value={6}>
+      <UsageParallelWidget {...props} serverId={server.id} slice={{ ...slice, shownQuery: timelineQuery, howYouWork }}
+        presentation={{ style: 'timeline' }} id="usage_parallel" testID="today" />
+    </WidgetFrameBodyRowsContext.Provider>);
+    try {
+      await act(async () => {});
+      const lanes = new Set(screen.findAllByType(IntervalTimeline)[0]!.props.intervals.map((interval: { lane?: string }) => interval.lane));
+      // Untitled Sessions keep a bar each (review 10.4), and a bar is a caption line, not a list row: six rows hold more
+      // bars than one per row (3 after the summary and the fold).
+      expect([...lanes].every(lane => String(lane).startsWith(t('usage.board.howYouWork.unnamedRun')))).toBe(true);
+      expect(lanes.size).toBeGreaterThan(3);
+      expect(lanes.size).toBeLessThan(16);
+    } finally { await screen.unmount(); storage.setState(previous, true); }
+  });
+
   it('reveals exact row money in its own basis when the ledger cannot share one numeric money column', async () => {
     const rows = ['USD', 'EUR'].map((currency, index) => ({ ...contribution(`money-${index}`, `session-${index}`, null),
       projectKey: `project-${index}`, cost: { reportedUsd: 1.23456, estimatedUsd: 0, currency } }));
@@ -601,6 +713,21 @@ describe('Work and Coach widget bodies', () => {
     expect(screen.findAllByType(ChartDatum).find(node => node.props.testID === 'ledger.projects-datum-1')?.props.datum.value).toContain('EUR 1.2346');
     await screen.pressByTestIdAsync('ledger.project.project-0.toggle');
     expect(screen.findByTestId('ledger.project.project-0.detail')).toBeTruthy();
+  });
+  it('says $0 when nothing is left unlinked, and keeps unpriced unlinked usage without a price', async () => {
+    const unlinkedMoney = async (rows: readonly UsageWorkContribution[]) => {
+      const work = allocateFixtureWork({ contributions: [...rows], evidence: [evidence('s1', 't1', 2493)] });
+      const hook = await renderHook(() => useUsageWork(withFixtureWorkAccounting({ ...slice, work }), query, 'home'));
+      try {
+        const { summary, format } = hook.getCurrent();
+        expect(summary!.allocated).toBe(3);
+        return format(summary!.unallocated, summary!.unallocatedBasis);
+      } finally { await hook.unmount(); }
+    };
+    const linked = contribution('linked', 's1', 't1');
+    const unpriced = { ...contribution('unpriced', 's2', 't2'), cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD', costSource: 'none' as const } };
+    expect(await unlinkedMoney([linked])).toBe(formatUsageCost(0, 'USD'));
+    expect(await unlinkedMoney([linked, unpriced])).toBe(t('usage.board.recap.money_unpriced'));
   });
   it('says an unread token amount is not measured, never that it has no API price (acceptance 1122 Session page)', async () => {
     const tokensQuery = normalizeUsageQuery({ ...query, metric: 'tokens' });
@@ -1191,6 +1318,10 @@ describe('Work and Coach widget bodies', () => {
     const band = screen.findAllByType(HappierDataMetric).filter(node => String(node.props.testID).startsWith('reading-coach.summary.'));
     expect(band.find(node => node.props.testID === 'reading-coach.summary.findings')).toBeUndefined();
     expect(band.map(node => node.props.value)).not.toContain('—');
+    // The checks' method line keeps its room while its reads are out, so the list under it never moves when they land.
+    await screen.pressByTestIdAsync('reading-coach.checks-header');
+    expect(screen.findByTestId('reading-coach.checks.list')).toBeTruthy();
+    expect(screen.findByTestId('reading-coach.checks.facts')).toBeTruthy();
   });
   it('never reassures a first-use Coach whose every check still needs evidence, and leads to a session (C3)', async () => {
     const settled = resolveUsagePageAggregation({ queries: [query],
@@ -2998,6 +3129,43 @@ describe('Work and Coach widget bodies', () => {
     expect(text).not.toContain('1 compactions');
   });
 
+  it('names the MCP server its remedy turns off, and never repeats the title as a count of one (lab ucoach-C)', async () => {
+    const scope = { serverId: actionHome!.homes.work!.id, accountId: 'work-account' };
+    const mcp = evaluateUsageCoach({ queryKey: key, period: { startMs: 0, endMs: 1000 }, asOfMs: 1000, currentness: 'current',
+      detail: { coverage: 'complete', mcpUsage: [{ v: 1, evidenceId: 'mcp', sessionId: 's', turnId: 't', observedAtMs: 20, window: { startMs: 10, endMs: 20 },
+        coverage: 'complete', bindings: [{ serverId: 'docs', serverRevision: 1, bindingId: 'binding', bindingRevision: 1, catalogRevision: 1, toolCallCount: 0, schemaBytes: null }] }] },
+    }, bundledUsageModelPriceCatalog);
+    const finding = mcp.findings.find(entry => entry.summaryCode === 'unused_mcp_binding_observed')!;
+    const remedied = { ...mcp, findings: [{ ...finding, remedy: { kind: 'mcp_binding' as const, bindingId: 'binding', serverId: 'docs',
+      target: { t: 'allMachines' as const }, enabled: false, expectedRevision: 1 } }] };
+    const catalog = McpServerCatalogV1Schema.parse({ v: 1, servers: [{ id: 'docs', name: 'docs', title: 'Company docs', transport: 'stdio',
+      stdio: { command: 'docs-mcp', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }], bindings: [] });
+    applyMcpServerCatalogSnapshot(scope, { status: 'ready', catalog, revision: 1, authority: 'active', diagnostics: [] }, true);
+    try {
+      const line = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findHostByTestId('coach.finding.mcp_overhead.meta')!.children.join('');
+      const count = `1 ${t('usage.board.coach.metric_unused_mcp_bindings', { count: 1 })}`;
+      // The catalog binds to its Home after mount. A sibling reader says when, so the line itself is checked once, not waited for.
+      const ready = createDeferred<void>();
+      const CatalogReady = () => {
+        const catalog = useMcpServerCatalogForServer(scope.serverId);
+        React.useEffect(() => { if (catalog.value) ready.resolve(); }, [catalog.value]);
+        return null;
+      };
+      const named = await renderScreen(<><UsageCoachWidget {...props} serverId={scope.serverId} slice={{ ...slice, coach: remedied }}
+        id="usage_coach" testID="coach" /><CatalogReady /></>);
+      await act(async () => { await ready.promise; });
+      expect(line(named)).toBe('Company docs');
+      await named.unmount();
+      // Without a readable name the measurement stays, so the finding never loses its line.
+      const unnamed = await renderScreen(<UsageCoachWidget {...props} slice={{ ...slice, coach: remedied }} id="usage_coach" testID="coach" />);
+      expect(line(unnamed)).toBe(count);
+      await unnamed.unmount();
+    } finally {
+      resetMcpServerCatalogEngineForTests();
+      resetMcpServerCatalogSnapshotsForTests();
+    }
+  });
+
   it('lists a finding\'s many observations behind Why as a led list with Show all, not a wall of lines', async () => {
     const first = coach.findings[0]!;
     const observation = first.evidence[0]!;
@@ -3138,7 +3306,7 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const { UsageWidgetBatchProvider } = await import('./usageWidgetBatch');
     const { readUsageWidgetQueryOverrides } = await import('../usageWidgetPageContext');
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
-      <UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(tokensQuery)} enabled={false}>
+      <UsageWidgetBatchProvider page clauses={readUsageWidgetQueryOverrides(tokensQuery)} enabled={false}>
         <UsageProjectLedgerWidget {...props} query={tokensQuery} slice={unreadSlice(source)} id="usage_project_ledger" testID="ledger" />
         <UsageOutcomesWidget {...props} query={tokensQuery} slice={unreadSlice(source)} id="usage_outcomes" testID="outcomes" />
       </UsageWidgetBatchProvider>
@@ -3165,12 +3333,32 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const { UsageWidgetBatchProvider } = await import('./usageWidgetBatch');
     const { readUsageWidgetQueryOverrides } = await import('../usageWidgetPageContext');
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
-      <UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(tokensQuery)} enabled={false}>
+      <UsageWidgetBatchProvider page clauses={readUsageWidgetQueryOverrides(tokensQuery)} enabled={false}>
         <UsageProjectLedgerWidget {...props} query={tokensQuery} slice={unreadSlice(source)} id="usage_project_ledger" testID="ledger" />
       </UsageWidgetBatchProvider>
     </InjectedAuthProvider>);
     expect(screen.findByTestId('ledger.conservation')?.props.accessibilityLabel).toContain(t('usage.board.charts.coveragePartialShort'));
     expect(screen.getTextContent()).not.toContain(t('usage.board.charts.coveragePartialShort'));
+  });
+
+  // USAGE 346 D6: the full-width table's total row read "All projects · Partial" under a header already saying Partial.
+  it.each(workStates.filter(entry => entry.state !== 'reading'))('the ledger table total on the Usage page leaves its $state state to the header', async ({ source }) => {
+    const { UsageWidgetBatchProvider } = await import('./usageWidgetBatch');
+    const { readUsageWidgetQueryOverrides } = await import('../usageWidgetPageContext');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+      <UsageWidgetBatchProvider page clauses={readUsageWidgetQueryOverrides(tokensQuery)} enabled={false}>
+        <WidgetPresentationProvider value={{ size: 'large',
+          footprint: { columns: 2, columnSpan: 2, rowSpan: 4, width: 'full', height: 'tall' }, geometry: { width: 1000, height: 800 } }}>
+          <UsageProjectLedgerWidget {...props} query={tokensQuery} slice={unreadSlice(source)} id="usage_project_ledger" testID="ledger" />
+        </WidgetPresentationProvider>
+      </UsageWidgetBatchProvider>
+    </InjectedAuthProvider>);
+    const total = screen.findHostByTestId('ledger.projects-total');
+    const titleCell = total?.findAll(node => typeof node.type === 'string' && node.props.role === 'cell')[0];
+    const titleText = titleCell?.findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string')
+      .map(node => node.props.children).join('');
+    expect(titleText).toBe(t('usage.board.work.allProjects'));
+    expect(screen.findByTestId('ledger.conservation')?.props.accessibilityLabel).toContain(t('usage.board.charts.coveragePartialShort'));
   });
 
   it('the ledger keeps its read state unchanged: the linked and not linked parts add back to the total', async () => {

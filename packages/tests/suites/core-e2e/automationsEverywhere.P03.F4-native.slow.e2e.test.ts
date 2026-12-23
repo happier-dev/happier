@@ -114,6 +114,6 @@ describe('Shared approval profiles: native Team default', () => {
     expect(accepted.result).toMatchObject({ stopped: true });
     expect(await fetchSessionV2(fixture.server.baseUrl, member.credentials.token, child.sessionId))
       .toMatchObject({ active: false });
-  }, 0);
+  });
 
 });

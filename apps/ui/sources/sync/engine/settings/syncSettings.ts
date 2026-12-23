@@ -25,7 +25,7 @@ import {
     type AccountSettingsScope,
 } from '@/sync/domains/settings/scope/accountSettingsScope';
 import {
-    getActiveServerHomeCarrier,
+    readActiveServerTransportFields,
     getActiveServerSnapshot,
 } from '@/sync/domains/server/serverRuntime';
 import {
@@ -36,6 +36,7 @@ import {
 import { storage } from '@/sync/domains/state/storageStore';
 import { loadPendingSettings } from '@/sync/domains/state/persistence';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { migrateFavoriteModelPresentationsFromSettings } from '@/sync/domains/state/favoriteModelPresentationUiState';
 import { getStorage as getSessionOrganizationStorage } from '@/sync/domains/state/storageStore';
 import {
     loadAccountSettings,
@@ -93,7 +94,7 @@ import {
 import { areAccountSettingsRawObjectsEqual } from './writeback/accountSettingsRawEquality';
 import { confirmAccountSettingsHead, readRetainedAccountSettingsRawSnapshot, retainAccountSettingsRawSnapshot } from './accountSettingsRawSnapshot';
 import { createRemoteAlertPolicyWriteback } from './writeback/remoteAlertPolicyWriteback';
-import { ACCOUNT_SETTINGS_WRITE_ATTEMPTS, postAccountSettingsV2 } from './writeback/postAccountSettingsV2';
+import { ACCOUNT_SETTINGS_WRITE_ATTEMPTS, accountSettingsDocumentRefused, isAccountSettingsDocumentRefused, postAccountSettingsV2 } from './writeback/postAccountSettingsV2';
 import { assertUiAccountEncryptionModeAllowed } from '@/sync/domains/settings/clientEncryptionRequirement';
 import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { composeProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -318,13 +319,9 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     // capabilities today. Never borrow them for another captured scope: a
     // non-active scope uses its canonical URL when reachable, otherwise its
     // pending delta remains scoped and retries when that Home becomes active.
-    const activeHomeCarrier = !requestContext && activeSnapshotMatches ? getActiveServerHomeCarrier() : null;
     const capturedRequest = requestContext?.request ?? createServerFetchAtEndpoint({
         endpointUrl: settingsEndpointUrl,
-        ...(activeSnapshotMatches && activeServerSnapshot?.runtimeOrigin
-            ? { runtimeOrigin: activeServerSnapshot.runtimeOrigin }
-            : {}),
-        ...(activeHomeCarrier ? { homeCarrier: activeHomeCarrier } : {}),
+        ...(activeSnapshotMatches ? readActiveServerTransportFields() : {}),
         credentials,
         serverId: settingsScope?.serverId ?? activeServerSnapshot?.serverId ?? '',
         signal: params.signal,
@@ -568,13 +565,18 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         };
     }
 
+    function migrateFavoritePresentationsForCapturedScope(raw: Record<string, unknown>): Record<string, unknown> {
+        if (!settingsScope) return raw;
+        return migrateFavoriteModelPresentationsFromSettings(settingsScope, raw) as Record<string, unknown>;
+    }
+
     function normalizeSettingsForLocalStorage(params: {
         raw: Record<string, unknown> | null;
         mode: 'plain' | 'e2ee';
     }): Settings {
         const localSettings = loadSettingsForCapturedScope().settings;
         return normalizeAccountSettingsForLocalStorage({
-            raw: params.raw,
+            raw: params.raw && migrateFavoritePresentationsForCapturedScope(params.raw),
             mode: params.mode,
             settingsSecretsKey,
             settingsSecretsReadKeys,
@@ -590,9 +592,10 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     }): { value: Record<string, unknown>; changed: boolean } {
         writeMaterial.assertCurrent();
         const strippedLocalOnly = stripLocalOnlyAccountSettings(params.raw) as Record<string, unknown>;
-        const stripped = stripMigratedSessionOrganizationSettingsForImportedScope(strippedLocalOnly);
+        const favoritesMigrated = migrateFavoritePresentationsForCapturedScope(strippedLocalOnly);
+        const stripped = stripMigratedSessionOrganizationSettingsForImportedScope(favoritesMigrated);
         const migratedOrganizationStripped = !areAccountSettingsRawObjectsEqual(
-            strippedLocalOnly,
+            favoritesMigrated,
             stripped,
         );
         // Enforce Voice persistence compatibility at the final write boundary.
@@ -605,7 +608,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             voiceNormalized as Record<string, unknown>,
         );
         const normalized = normalizeAccountSettingsForServerStorage({
-            raw: strippedLocalOnly,
+            raw: favoritesMigrated,
             mode: params.mode,
             settingsSecretsKey,
             settingsSecretsReadKeys,
@@ -618,7 +621,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         });
         return {
             value: normalized.value,
-            changed: migratedOrganizationStripped || voiceChanged || normalized.secretsChanged,
+            changed: favoritesMigrated !== strippedLocalOnly || migratedOrganizationStripped || voiceChanged || normalized.secretsChanged,
         };
     }
 
@@ -726,6 +729,16 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             : stripMigratedSessionOrganizationSettings(nextRawPendingSettings) as Partial<Settings>;
         clearPendingSettings(nextPendingSettings);
         return nextPendingSettings;
+    }
+
+    /** The Home's document is the current value again; a newer change of the same setting still waits its turn. */
+    function withdrawRefusedPendingSettings(raw: Record<string, unknown> | null, version: number): void {
+        const remaining = clearCommittedPendingSettings(pendingServerSettings, { preserveMigratedSessionOrganizationSettings: true });
+        if (settingsScope) retainAccountSettingsRawSnapshot(settingsScope, version, raw);
+        if (!isSettingsScopeActive()) return;
+        const held = normalizeSettingsForLocalStorage({ raw: raw ?? {}, mode: accountMode });
+        storage.getState().applySettingsLocal(Object.fromEntries(Object.keys(pendingServerSettings)
+            .filter(key => !(key in remaining)).map(key => [key, held[key as keyof Settings]])) as Partial<Settings>);
     }
 
     function shouldStripMigratedSessionOrganizationSettings(): boolean {
@@ -1026,6 +1039,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                     if (!oneShotWriteIssued) throw error;
                     return await recoverOneShotOutcomeUnknown(version);
                 }
+                if (isAccountSettingsDocumentRefused(error)) withdrawRefusedPendingSettings(baseline.raw, version);
                 throw error;
             }
 
@@ -1146,6 +1160,11 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 continue;
             }
 
+            // The Home says "too large" with a 200: for a waiting change that is a final refusal too.
+            if (data.error === 'invalid' && !params.oneShotServerSettingsMutation) {
+                withdrawRefusedPendingSettings(baseline.raw, version);
+                throw accountSettingsDocumentRefused(`Failed to sync settings: ${data.error}`);
+            }
             throw new Error(`Failed to sync settings: ${data.error}`);
         }
     } else if (Object.keys(pendingSettings).length > 0) {

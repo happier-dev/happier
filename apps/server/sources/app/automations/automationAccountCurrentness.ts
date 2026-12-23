@@ -24,8 +24,9 @@ type AutomationAccountCurrentnessRow = Prisma.AccountGetPayload<{
 }>;
 
 export function deriveAutomationAccountCurrentnessWitness(
-    account: AutomationAccountCurrentnessRow,
+    account: AutomationAccountCurrentnessRow | null,
 ): AutomationAccountCurrentnessWitnessV1 | null {
+    if (!account) return null;
     const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
     if (currentness.status !== "ready") return null;
 

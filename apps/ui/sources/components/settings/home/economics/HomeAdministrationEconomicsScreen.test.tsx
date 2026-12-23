@@ -262,6 +262,12 @@ describe('HomeAdministrationEconomicsScreen', () => {
       status: 409, body: { error: 'operator_cost_rate_version_conflict' },
     });
     await act(async () => screen.findByTestId(costField).props.onChangeText('4.5'));
+    const { Modal } = await import('@/modal');
+    vi.mocked(Modal.alert).mockImplementationOnce((_title, _message, buttons) => {
+      buttons?.find((button) => button.style === 'cancel')?.onPress?.();
+    });
+    await press(screen, 'home-economics-tab:overview');
+    expect(screen.findByTestId(costField)?.props.value).toBe('4.5');
     await press(screen, 'home-economics-rates-save');
     await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-economics-rates-reload'));
     let release!: () => void;

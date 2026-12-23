@@ -12,7 +12,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { fetchAccountProfile } from '@/api/accountProfile';
 import { readSessionOperationCredentialReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
 import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
-import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
+import { ConnectedAccountUiProjectionEntryV1Schema, matchesQualifiedConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { TeamCredentialResourceEntitledPageV1Schema, type TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { createCliConnectedAccountCatalogStore } from '@/settings/connectedAccounts/connectedAccountCatalogStore';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -206,7 +206,7 @@ export function createCliSessionStatusActionDeps(
               machineProvisionersById: described.projection.familiesById.machineProvisioners?.entriesById ?? {},
               accounts: profile?.connectedAccountsV4 ?? [], groups: profile?.connectedAccountGroupsV4 ?? [],
               now: Date.now(), teamResource: resource, readAuthentication: service => {
-                const matching = descriptors.filter(descriptor => descriptor.pluginId === service.pluginId && descriptor.serviceId === service.localId);
+                const matching = descriptors.filter(descriptor => matchesQualifiedConnectedAccountDescriptorV1(descriptor, service));
                 return matching.length === 1 ? matching[0]!.authentication : null;
               } });
           },

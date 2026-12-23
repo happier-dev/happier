@@ -1,4 +1,5 @@
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SCM_HOSTING_REPOSITORY_RESOLVE_ADDRESS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   ScmHostingRepositoryResolveAddressResponseV1Schema,
@@ -33,12 +34,12 @@ export type ProjectSourceAddressMachines = Readonly<{
 export type ProjectSourceAddressResolution =
   | Readonly<{ kind: 'idle' }>
   | Readonly<{ kind: 'waiting_for_machines'; address: string; preferredMachineId?: string | null }>
-  | Readonly<{ kind: 'resolving'; address: string; machineId: string }>
+  | Readonly<{ kind: 'resolving'; address: string; machineId?: string }>
   | Readonly<{ kind: 'no_reachable_machine'; address: string }>
   /** The Home's Machine list could not be read, or the asked Machine's check failed (then it is named). */
   | Readonly<{ kind: 'unavailable'; address: string; machineId?: string; errorCode?: string }>
   | (ScmHostingRepositoryResolveAddressResponseV1 &
-      Readonly<{ address: string; machineId: string }>);
+      Readonly<{ address: string; machineId?: string }>);
 /** Why an address cannot be used yet, as a translation key; null once it resolved. */
 export type ProjectSourceAddressRefusal =
   | 'projects.sources.addressNoMachine'
@@ -58,9 +59,8 @@ type Execute = (
 ) => Promise<ActionExecuteResult>;
 
 /**
- * The one reading of a typed repository address (a new Source, or a repository to clone in Open): an
- * online Machine's hosting owner says which repository it names (`scm.hostingRepository.resolveAddress`).
- * `onResolving` reports the Machine asked before the answer arrives. Resolves to null when aborted.
+ * Read a typed address through the SCM Action. An answering Machine can include forge metadata;
+ * the App can identify GitHub repositories without a Machine. Resolves to null when aborted.
  */
 export async function resolveProjectSourceAddress(
   params: Readonly<{
@@ -83,7 +83,7 @@ export async function resolveProjectSourceAddress(
   const address = params.text.trim();
   if (!address)
     return {
-      resolution: { success: true, kind: 'invalid', address, machineId: '' },
+      resolution: { success: true, kind: 'invalid', address },
       refusal: 'projects.sources.addressInvalid',
     };
   if (params.machines.inventoryStatus === 'loading')
@@ -106,22 +106,18 @@ export async function resolveProjectSourceAddress(
     reachable.find(
       (candidate) => candidate.id === params.machines.preferredMachineId,
     ) ?? reachable[0];
-  if (!machine)
-    return {
-      resolution: { kind: 'no_reachable_machine', address },
-      refusal: 'projects.sources.addressNoMachine',
-    };
-  params.onResolving?.({ kind: 'resolving', address, machineId: machine.id });
+  const placement = machine ? { machineId: machine.id } : {};
+  params.onResolving?.({ kind: 'resolving', address, ...placement });
   let failureCode = 'invalid_response';
   try {
     const outcome = await params.execute(
-      'scm.hostingRepository.resolveAddress',
+      SCM_HOSTING_REPOSITORY_RESOLVE_ADDRESS_ACTION_ID_V1,
       { address },
       {
         surface: 'ui',
         serverId: params.scope.serverId,
         expectedAccountId: params.scope.accountId,
-        externalActionTarget: { kind: 'machine', machineId: machine.id },
+        ...(machine ? { externalActionTarget: { kind: 'machine', machineId: machine.id } as const } : {}),
         signal: params.signal,
       },
     );
@@ -133,8 +129,11 @@ export async function resolveProjectSourceAddress(
     const result = ScmHostingRepositoryResolveAddressResponseV1Schema.parse(
       outcome.result,
     );
+    if (!machine && result.kind === 'unknown') {
+      return { resolution: { kind: 'no_reachable_machine', address }, refusal: 'projects.sources.addressNoMachine' };
+    }
     return {
-      resolution: { ...result, address, machineId: machine.id },
+      resolution: { ...result, address, ...placement },
       refusal:
         result.kind === 'resolved'
           ? null
@@ -148,7 +147,7 @@ export async function resolveProjectSourceAddress(
     if (params.signal.aborted) return null;
     // The Machine that was asked could not answer: say which one and why, never that the repository is unsupported.
     return {
-      resolution: { kind: 'unavailable', address, machineId: machine.id, errorCode: failureCode },
+      resolution: { kind: 'unavailable', address, ...placement, errorCode: failureCode },
       refusal: 'projects.sources.addressCheckFailed',
     };
   }
@@ -163,7 +162,8 @@ export function presentProjectSourceAddressReading(
   resolution: ProjectSourceAddressResolution,
   machineName: (machineId: string) => string,
 ): string | null {
-  return resolution.kind === 'resolving' ? t('projects.sources.addressResolving', { machine: machineName(resolution.machineId) }) : null;
+  if (resolution.kind !== 'resolving') return null;
+  return resolution.machineId ? t('projects.sources.addressResolving', { machine: machineName(resolution.machineId) }) : t('projects.sources.loading');
 }
 
 /** The refusal in words; a failed check names the Machine asked, and its cause reads from `presentProjectSourceAddressRefusalCause`. */

@@ -293,6 +293,7 @@ describe('FlowSheet in a hosted guest realm on a phone', () => {
       expect(title).toBeDefined();
       expect(scroll.contains(title)).toBe(true);
       expect(scroll.contains(close)).toBe(false);
+      expect(close?.textContent?.trim()).toBeTruthy();
     } finally { mount.unmount(); }
   });
 

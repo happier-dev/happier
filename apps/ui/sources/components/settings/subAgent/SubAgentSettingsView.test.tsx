@@ -54,7 +54,7 @@ installSettingsViewCommonModuleMocks({
                 if (key === 'approvalReviewerEnabled') return [approvalReviewerEnabledState, setApprovalReviewerEnabled];
                 return [null, vi.fn()];
             },
-            useSetting: () => ({
+            useSetting: (key: string) => key === 'defaultSubagentsCrewId' ? null : ({
                 v: 2,
                 backends: [{
                     id: 'custom-review',
@@ -171,12 +171,13 @@ describe('SubAgentSettingsView', () => {
         modalConfirm.mockImplementation(async () => false);
     });
 
-    it('orders the one Subagents page: Work depth, Report back, Approval reviewer, then Related', async () => {
+    it('puts Default subagents first and keeps the remaining Subagents settings in order', async () => {
         executionRunsEnabledState = true;
         const { SubAgentSettingsView } = await import('./SubAgentSettingsView');
 
         const screen = await renderSettingsView(React.createElement(SubAgentSettingsView));
         const order = [
+            'settings.subAgent.defaults',
             'settings.subAgent.ladder',
             'settings.subAgent.notifyParentOnCompletion',
             'settings.subAgent.approvalReviewerEnabled',

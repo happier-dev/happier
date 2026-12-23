@@ -47,6 +47,7 @@ import { isWorkflowInlineAccountReadWithoutResult } from './actionReadRecovery';
 import { parseQualifiedPluginActionId, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import { WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
+import { readWorkflowActionOutputRefusalV1 } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isSessionStopConfirmed } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -77,14 +78,19 @@ type RecoveryActionExecutor = Readonly<{
   ) => Promise<Readonly<{ ok: true; result: unknown }> | Readonly<{ ok: false; errorCode: string }>>;
 }>;
 
+type WorkflowSessionAuthorizationHeaders = NonNullable<Parameters<typeof resolveSessionTransportContext>[0]['resolveAuthorizationHeaders']>;
+
 export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   credentials: StoredCredentials; sessionId: string; machineId?: string; signal?: AbortSignal;
   sessionCreationTag?: SessionCreationTagV1;
+  /** A signed API-token requester reads through its signed Home requests, never a bearer. */
+  resolveAuthorizationHeaders?: WorkflowSessionAuthorizationHeaders;
   onUnavailable?: (details: WorkflowConversationUnavailableDetailsV1) => void;
 }>) {
   const target = await resolveSessionTransportContext({ reason: 'session-control',
     usage: 'read',
     credentials: params.credentials, idOrPrefix: params.sessionId,
+    ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   });
   if (!target.ok || target.sessionId !== params.sessionId || target.rawSession.id !== params.sessionId) {
@@ -165,6 +171,7 @@ export async function resolveWorkflowSessionConversation(params: Readonly<{
   sessionId: string;
   machineId?: string;
   signal?: AbortSignal;
+  resolveAuthorizationHeaders?: WorkflowSessionAuthorizationHeaders;
   onUnavailable?: (details: WorkflowConversationUnavailableDetailsV1) => void;
 }>): Promise<WorkflowSessionConversation | null> {
   const authorized = await resolveWorkflowAuthorizedSession(params);
@@ -280,10 +287,10 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
         return { activity: 'not_active', canReattach: false, canContinueConversation: false };
       }
       if (params.progress.blockKind === 'action' && execution.actionId === 'machines.command.run'
-        && reason?.code === 'command_failed' && params.progress.timing?.finishedAt !== undefined) {
+        && reason?.code === 'command_failed') {
         const command = WorkflowMachineCommandOutputV1Schema.safeParse(params.progress.result);
-        // A positive process exit is terminal. The -1 fallback also covers
-        // refusals without a process result, so it cannot establish inactivity.
+        // The retained positive exit proves the process ended even when
+        // progress timing is absent. A -1 dispatch refusal proves no such exit.
         if (command.success && command.data.exitCode > 0) {
           return { activity: 'not_active', canReattach: false, canContinueConversation: false };
         }
@@ -809,6 +816,10 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
             return snapshot ? readActionCompletionRunObservationV1(snapshot.native, run.observation)
               : { kind: 'outcome_uncertain', code: 'execution_run_correspondence_mismatch' };
           } });
+        if (completion.kind === 'completed') {
+          const refusal = readWorkflowActionOutputRefusalV1(execution.actionId, completion.value, execution.input);
+          if (refusal) return { kind: 'failed', ...refusal, result: completion.value };
+        }
         return completion.kind === 'completed' ? { kind: 'completed', result: completion.value }
           : { kind: completion.kind, code: completion.errorCode,
             ...(completion.kind === 'failed' && completion.error !== undefined ? { message: completion.error } : {}) };

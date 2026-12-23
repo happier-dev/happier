@@ -7,8 +7,7 @@ import { resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAgg
 import type { AgentUsageObservedPayloadV1 } from '@happier-dev/protocol/runtime/agentUsageObservedPayloadV1';
 import { describe, expect, it } from 'vitest';
 import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery } from '@happier-dev/protocol/usage/usageCost';
-import { foldScopedUsageContributions as foldHead } from './query/__fixtures__/headScopedUsageContributionFold';
-import { bySubject, headBatchRow, headPopulation } from './query/__fixtures__/headUsagePopulation';
+import { bySubject, foldHead, headBatchRow, headPopulation } from './query/__fixtures__/headUsagePopulation';
 import { foldScopedUsageContributions } from './query/scopedUsageContributionFold';
 import { normalizeUsageAnalyticsEvidenceRows, prepareUsageAnalyticsSnapshot, projectUsageAnalyticsPopulation } from './query/projectUsageAnalyticsPopulation';
 import { orderRuntimeObservations, usageAccountingSubjectKey } from './query/resolveScopedUsageContributions';
@@ -427,7 +426,7 @@ describe('accounting fold compatibility', () => {
     it('preserves Claude invocation-wide cost scope across midnight', async () => {
         const rows = claudeRuntimeStream(0, 1);
         const resultDay = projectUsageAnalytics(snapshot(rows), queries(1, 2)[0]!, catalog);
-        expect(resultDay.costFacts).toContainEqual(expect.objectContaining({ kind: 'reported', amountUsd: 1.25 }));
+        expect(resultDay.costFacts).toContainEqual(expect.objectContaining({ kind: 'api_equivalent', amountUsd: 1.25 }));
         expect(resultDay.costPresentation?.effectiveUsd ?? null).toBeNull();
         expect(resultDay.totals.tokens.total).toBeNull();
         await expectHeadBytes('Claude across midnight', rows);
@@ -454,7 +453,7 @@ describe('accounting fold compatibility', () => {
         const resultDay = projectUsageAnalytics(snapshot(rows), queries(1, 2)[0]!, catalog);
         expect(whole.totals.tokens.total).toBe(amount);
         expect(whole.costPresentation?.effectiveUsd).toBe(1.25);
-        expect(resultDay.costFacts).toContainEqual(expect.objectContaining({ kind: 'reported', amountUsd: 1.25 }));
+        expect(resultDay.costFacts).toContainEqual(expect.objectContaining({ kind: 'api_equivalent', amountUsd: 1.25 }));
         expect(resultDay.costPresentation?.effectiveUsd ?? null).toBeNull();
         expect(resultDay.totals.tokens.total).toBe(amount === 12 ? null : 3);
     });
@@ -498,7 +497,7 @@ describe('accounting fold compatibility', () => {
             }
         }
         const finalDay = projectUsageAnalytics(snapshot(rows), queries(1, 2)[0]!, catalog);
-        expect(finalDay.costFacts).toContainEqual(expect.objectContaining({ kind: 'reported', amountUsd: 1.25 }));
+        expect(finalDay.costFacts).toContainEqual(expect.objectContaining({ kind: 'api_equivalent', amountUsd: 1.25 }));
         expect(finalDay.costPresentation?.effectiveUsd ?? null).toBeNull();
         expect(projectUsageAnalytics(snapshot(rows), queries(0, 2)[0]!, catalog).costPresentation?.effectiveUsd).toBe(1.25);
     });

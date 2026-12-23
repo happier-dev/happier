@@ -28,11 +28,15 @@ import {
 } from '@/components/workflows/triggers/sessionTriggerForm';
 import { formatTriggerSummary, readSessionLifecycleKind } from '@/components/workflows/triggers/formatTriggerSummary';
 import { lowerTriggerSentenceStart } from '@/components/workflows/triggers/lowerTriggerSentenceStart';
-import { prepareWorkflowSentenceEditorEntry } from '@/components/workflows/authoring/workflowSentenceAuthoring';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { matchesPluginEventAutomationEditSeed, type PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 import { buildConfiguredPluginEventAutomationTriggerInput } from '@/components/automations/editor/pluginEventAutomationDraft';
+
+/** Native execution Events have their own title owner. */
+export function readWorkflowEventWorkflowRunId(fact: WorkflowActivityFact | undefined): string | null {
+  return fact?.kind === 'run' && !(fact.coverage === 'retained_cause' && fact.evidence.source.kind === 'execution_run')
+    ? fact.runId : null;
+}
 
 /** Selected Event facts from the private occurrence. Do not use the current source configuration to describe history. */
 export function readWorkflowPrivateEventFacts({ eventRef, payload }: AutomationPluginEventOccurrenceEvidenceV1) {
@@ -211,23 +215,8 @@ export function readWorkflowPluginEventDraftIntent(
 }
 
 /**
- * "Make a workflow from this": a new workflow in the ordinary editor that already starts on the fact (its trigger, or a
- * Machine fact's native seed on that Machine). The editor owns Save (`workflow.definition.create`).
- */
-export function prepareWorkflowEventEditorEntry(
-  fact: Parameters<typeof readWorkflowEventTrigger>[0],
-  name: string,
-  lifetime: ServerAccountScopeLifetime,
-  placement?: Parameters<typeof readWorkflowEventDraftIntent>[1],
-  match?: WorkflowEventMatch | null,
-): ReturnType<typeof prepareWorkflowSentenceEditorEntry> {
-  const seed = readWorkflowEventDraftIntent(fact, placement, match);
-  return seed === null ? null : prepareWorkflowSentenceEditorEntry({ name, ...seed }, lifetime);
-}
-
-/**
  * The start "Add to a workflow…" links to a saved workflow: a Session start, which the trigger editor offers as is.
- * A Run's exact source and a Machine's native setup are authored in the editor (Make a workflow), never linked blind.
+ * Event-seeded authoring handles a Run's exact source and a Machine's native setup.
  */
 export function readWorkflowEventLinkWhen(fact: WorkflowActivityFact, match?: WorkflowEventMatch | null): SessionLifecycleWhen | null {
   const when = readWorkflowEventWhen(fact, match);

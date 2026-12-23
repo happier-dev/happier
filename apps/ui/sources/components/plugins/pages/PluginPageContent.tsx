@@ -2,9 +2,11 @@ import * as React from 'react';
 import { DefaultBackButton } from '@/components/navigation/Header';
 import { ownChromeHeaderLeft, ownChromeHeaderRight } from '@/components/navigation/ownChromeHeaderItems';
 import { NavigationContext } from 'expo-router/build/react-navigation/native/index';
-import { PluginUiSetUnsavedChangesRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiOpenPageMachinePickerRequestV1Schema, PluginUiSetUnsavedChangesRequestV1Schema, type PluginUiOpenPageMachinePickerRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import { Platform, View } from 'react-native';
 import { Stack } from '@/components/appShell/workspace/destinationRoute';
+import { NativeDestinationIdentityContext, useDestinationInstanceIdentity, type OpenTemporaryWorkspacePage } from '@/components/appShell/workspace/destinationInstanceContext';
+import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import { useIsAppDestinationRootPath } from '@/components/appShell/destinations/useCompactAppDestinations';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 
@@ -13,15 +15,15 @@ const LazyPhoneMainTabLine = retryableLazy(
 );
 import { useDeviceType } from '@/utils/platform/responsive';
 import {
-    type DestinationScreenOptions, useDestinationFocus, useDestinationInstanceKey, useDestinationPageTitle,
-    useDestinationRouter, useDestinationVisibility,
+    type DestinationScreenOptions, useDestinationFocus, useDestinationInstanceKey, useDestinationNavigation,
+    useDestinationPageTitle, useDestinationRouter, useDestinationVisibility,
 } from '@/components/appShell/workspace/DestinationInstanceHost';
 
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { PluginPageBackStepProvider } from '@/components/plugins/shared/PluginPageBackStep';
 import {
-    PluginAppPageLoadingFrame, PluginPageColumnEdges, PluginPageIdentityHeaderProvider, pluginPageContentFrameStyle,
+    PluginAppPageLoadingFrame, PluginPageColumnEdges, PluginPageIdentityHeaderProvider, pluginCanvasPageFrameStyle, pluginPageContentFrameStyle,
 } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPagePickerState, type PluginOriginPagePicker } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
 import { NavigationLargeTitleProvider, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
@@ -38,7 +40,10 @@ import { isPluginSurfaceMachineBound, usePluginSurfaceExecutionOrigin } from '@/
 import { t } from '@/text';
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { usePluginDetailNavigation } from './pluginDetailNavigation';
-import { PluginPageNavigationContext } from './pluginPageNavigationContext';
+import { PluginPageCanvasChromeContext, PluginPageNavigationContext } from './pluginPageNavigationContext';
+import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
+import { PluginMachineExecutionChipFitContext, type PluginMachineExecutionCanvasChip } from '@/components/settings/machines/pluginMachineExecutionChipFit';
+import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import type { AppShellPluginUiPageProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -128,6 +133,7 @@ export function PluginPageContent(props: Readonly<{
     views?: readonly PluginPage[];
     projection: AppShellPluginUiPageProjection;
     routePathFor: (subPath: string, view: string | null) => string;
+    readBackLocation?: () => string | undefined;
     /** The declared view the route names (`?view=`): the chrome titles it from the first frame of a cold load. */
     initialView?: string | null;
     contextualExecutionTarget?: React.ComponentProps<typeof PluginSurfacePlacementHost>['contextualExecutionTarget'];
@@ -186,9 +192,8 @@ export function PluginPageContent(props: Readonly<{
         && props.isHostCurrent?.() !== false
     ), [accountLifetime, pageHeaderActionScope, props.isHostCurrent]);
     const appTargetBinding = usePluginSurfaceDestinationNavigationBinding();
-    // A page contributes no local resolver: every mounted surface delegates
-    // through the one app-target binding installed by the shell.
-    const openSurface = appTargetBinding?.openSurface;
+    const destinationInstance = useDestinationInstanceIdentity();
+    const nativeScene = React.useContext(NativeDestinationIdentityContext);
 
     // The page location owner decides when a detail needs a history entry.
     // Back and Forward traverse that history on every platform.
@@ -259,6 +264,7 @@ export function PluginPageContent(props: Readonly<{
         replaceLocation: (routePath) => {
             router.replace(routePath as Parameters<typeof router.replace>[0]);
         },
+        returnToLocation: routePath => router.returnTo?.(routePath as Parameters<typeof router.replace>[0]) === true,
         pushLocation: routePath => { router.push(routePath as Parameters<typeof router.push>[0]); },
         isCurrent: () => pageIsMountedRef.current && accountLifetime?.isCurrent() !== false,
         beforeReplace: options => requestDeparture(() => pageIsMountedRef.current
@@ -286,6 +292,21 @@ export function PluginPageContent(props: Readonly<{
         ...(pageLaunchInput === undefined ? {} : { launchInput: pageLaunchInput }), subPath: props.subPath,
         ...(props.reviewContext ? { review: props.reviewContext } : {}),
     }), [pageLaunchInput, props.subPath, props.reviewContext]);
+    const temporaryPageOwner = (destinationInstance ?? nativeScene)?.navigation?.openTemporaryPage;
+    const pageOpenFacts = React.useRef({ isFocused, isVisible, pageIsLive, temporaryPageOwner });
+    pageOpenFacts.current = { isFocused, isVisible, pageIsLive, temporaryPageOwner };
+    const openTemporaryPage = React.useCallback<OpenTemporaryWorkspacePage>((href, stage) => {
+        const facts = pageOpenFacts.current;
+        if (!facts.isFocused || !facts.isVisible || !facts.pageIsLive || !isPageHeaderActionCurrent()) return false;
+        return facts.temporaryPageOwner?.(href, stage) ?? false;
+    }, [isPageHeaderActionCurrent]);
+    // The App binding keeps the qualified resolver. This mount lends only its
+    // own runtime-local Workspace operation for a requested temporary page.
+    const appOpenSurface = appTargetBinding?.openSurface;
+    const openSurface = React.useMemo<PluginSurfaceOpenHandler | undefined>(() => appOpenSurface
+        ? (request, sourceAccount, openerRegion) => appOpenSurface(request, sourceAccount, openerRegion,
+            request.presentation === 'temporary' && pageOpenFacts.current.temporaryPageOwner ? openTemporaryPage : undefined)
+        : undefined, [appOpenSurface, openTemporaryPage]);
     const detailNavigation = usePluginDetailNavigation({ identity: `${props.pluginId}/${props.localId}`,
         lifetime: accountLifetime, scope: accountLifetime?.scope ?? null, live: pageIsLive,
         presented: isFocused && isVisible, title: page?.label ?? props.pluginId, openSurface, surfaceInput });
@@ -339,6 +360,36 @@ export function PluginPageContent(props: Readonly<{
         publishDirty(payload.data.isDirty);
         return {};
     }, [publishDirty]);
+    // A `canvas` page draws its whole header row, the host's Machine chip included: the host keeps that chip's
+    // presenter in the page body, hands the page its words (`page.machine`) and opens its picker where the page drew it.
+    const canvasPage = props.appChrome === true && page?.headerStyle === 'canvas';
+    const [canvasChip, setCanvasChip] = React.useState<PluginMachineExecutionCanvasChip | undefined>();
+    const canvasChipRef = React.useRef(canvasChip);
+    canvasChipRef.current = canvasChip;
+    const canvasAnchorRef = React.useRef<React.ElementRef<typeof View> | null>(null);
+    const [canvasAnchor, setCanvasAnchor] = React.useState<PluginUiOpenPageMachinePickerRequestV1['anchor'] | null>(null);
+    const canvasChipFit = React.useMemo(() => canvasPage
+        ? { canvas: true as const, anchor: canvasAnchorRef, publish: setCanvasChip } : undefined, [canvasPage]);
+    // The host's own way back for the page, as its header would take it; set below once the header's rule is known.
+    const canvasBackRef = React.useRef<(() => void) | null>(null);
+    const openPageMachinePicker = React.useCallback<PluginSurfaceHostApiMethodHandler>(request => {
+        const payload = PluginUiOpenPageMachinePickerRequestV1Schema.safeParse(request.payload);
+        if (!payload.success) return createPluginSurfaceHostApiError('invalid_payload', ['plugin_page_machine_picker_invalid']);
+        const chip = canvasChipRef.current;
+        if (!chip) return createPluginSurfaceHostApiError('unavailable', ['plugin_page_machine_picker_unavailable']);
+        setCanvasAnchor(payload.data.anchor ?? null);
+        chip.open();
+        return {};
+    }, []);
+    const returnToOpener = launch?.temporaryPage?.finish;
+    const pageBack = React.useCallback<PluginSurfaceHostApiMethodHandler>(async () => {
+        if (returnToOpener) return await returnToOpener() ? {}
+            : createPluginSurfaceHostApiError('unavailable', ['plugin_page_back_unavailable']);
+        const back = canvasBackRef.current;
+        if (!back) return createPluginSurfaceHostApiError('unavailable', ['plugin_page_back_unavailable']);
+        back();
+        return {};
+    }, [returnToOpener]);
     const binding = React.useMemo<BoundPluginSurfaceBinding>(() => ({
         ...(openSurface ? { openSurface } : {}),
         scopeActionOwner,
@@ -351,11 +402,14 @@ export function PluginPageContent(props: Readonly<{
                     replacePageLocation: locationOwner.handleReplaceRequest,
                     setUnsavedChanges,
                     setPageNavigation,
+                    ...(canvasPage ? { openPageMachinePicker } : {}),
+                    ...(canvasPage || returnToOpener ? { pageBack } : {}),
                 },
                 disposeMountedHostApiHandlers: detailNavigation.owner.clear,
             }
             : {}),
-    }), [locationOwner, openSurface, pageIsLive, setUnsavedChanges, setPageNavigation, detailNavigation.owner, scopeActionOwner]);
+    }), [locationOwner, openSurface, pageIsLive, setUnsavedChanges, setPageNavigation, detailNavigation.owner, scopeActionOwner,
+        canvasPage, openPageMachinePicker, pageBack, returnToOpener]);
     const recoveryAction = React.useMemo(() => ({
         label: t('settingsPlugins.managePlugin'),
         onPress: () => { router.push(buildPluginDetailRoute('settings', props.pluginId)); },
@@ -409,7 +463,7 @@ export function PluginPageContent(props: Readonly<{
         surfaceTarget={props.projectContext?.target}
         contextualExecutionTarget={props.contextualExecutionTarget}
         accountLifetime={accountLifetime}
-        headerActions={activePageForHeader && openSurface && pageHeaderActions.length > 0 ? {
+        headerActions={activePageForHeader && openSurface && pageHeaderActions.length > 0 && page?.headerStyle !== 'canvas' ? {
             actions: pageHeaderActions,
             page: activePageForHeader,
             projection: projection.pluginUiProjection,
@@ -442,16 +496,43 @@ export function PluginPageContent(props: Readonly<{
     const mainScreen = useIsAppDestinationRootPath(rootPath) && !pageBackStep && !phoneEntry;
     const hosted = useDestinationInstanceKey() !== null;
     const pageLabel = page?.label;
-    const headerFallbackLeft = React.useCallback(() => <DefaultBackButton label={pageLabel} onPress={() => {
+    const takeEntryBack = React.useCallback(() => {
         if (!consumePageBack()) router.replace(rootPath as Parameters<typeof router.replace>[0]);
-    }} />, [consumePageBack, pageLabel, rootPath, router]);
+    }, [consumePageBack, rootPath, router]);
+    const headerFallbackLeft = React.useCallback(() => <DefaultBackButton label={pageLabel} onPress={takeEntryBack} />,
+        [pageLabel, takeEntryBack]);
+    // A canvas page draws no host header, so it takes the Back that header would draw, from the same owner (the
+    // tab's navigation when hosted): an entry pushed on a phone takes its fallback step; otherwise the stack's Back,
+    // which a main screen hides because its tab bar is the way around. A phone canvas page claims the bottom and has
+    // no tab bar, so over another screen (a Project's Studio) it keeps that Back at its own place too.
+    const tabNavigation = useDestinationNavigation();
+    const subscribeStack = React.useCallback((onChange: () => void) => tabNavigation?.addListener('state', onChange) ?? (() => {}),
+        [tabNavigation]);
+    const stackBack = React.useSyncExternalStore(subscribeStack, () => tabNavigation?.canGoBack() ?? false, () => false);
+    const canvasBack = !canvasPage ? null : phoneEntry ? takeEntryBack
+        : stackBack && (phone || !mainScreen) ? () => tabNavigation?.goBack() : null;
+    canvasBackRef.current = canvasBack;
+    const hasCanvasBack = canvasBack !== null;
+    const launcherReservePx = useSideChatLauncherReservePx();
+    const canvasChrome = React.useMemo(() => {
+        if (!canvasPage) return null;
+        return {
+            ...(canvasChip ? { machine: { label: canvasChip.label, ...(canvasChip.note ? { note: canvasChip.note } : {}) } } : {}),
+            ...(hasCanvasBack ? { back: true as const } : {}),
+            // It draws its own header, so it keeps that header's trailing end clear of the phone Side Chat launcher,
+            // as every host header does.
+            ...(launcherReservePx > 0 ? { headerEndInsetPx: launcherReservePx } : {}),
+        };
+    }, [canvasChip, canvasPage, hasCanvasBack, launcherReservePx]);
     // The page's controls (a Machine picker, its actions) carry their own chrome: no iOS shared item glass under them.
     const headerOptions = React.useMemo<DestinationScreenOptions>(() => ({
+        // The tab's name until the page states its own (`useHappierPageName`), and again once it withdraws it.
+        title: chromeTitle ?? '',
         headerTitle,
         ...(mainScreen ? { headerBackVisible: false } : {}),
         ...(phoneEntry ? hosted ? { headerFallbackLeft } : ownChromeHeaderLeft(headerFallbackLeft) : {}),
         ...ownChromeHeaderRight(() => routeActions),
-    }), [headerFallbackLeft, headerTitle, hosted, mainScreen, phoneEntry, routeActions]);
+    }), [chromeTitle, headerFallbackLeft, headerTitle, hosted, mainScreen, phoneEntry, routeActions]);
     // A phone's top-level collection page (an app page whose header is its Collection toolbar) leads with its name as
     // its large title under the navigation row, as the Inbox tab does (lab `merged-list` 390, `phone-P4`); the bar then
     // carries Back and the page's controls only. Wide layouts keep the name in the toolbar row.
@@ -460,9 +541,11 @@ export function PluginPageContent(props: Readonly<{
     const largeTitle = toolbarPage && (phoneTitleChrome || mainScreenHead);
     // On a main screen it is that screen's whole head, as every phone main screen's (`MainScreenHeader`): the Home line,
     // then the title with the Machine, the magnifier and + on its line, and no bar above.
-    const pageHeaderOptions = React.useMemo(() => !largeTitle ? headerOptions
+    // A live canvas page is its own whole head: no bar above it, and no bar items it would draw a second time.
+    const pageHeaderOptions = React.useMemo(() => canvasPage && pageIsLive ? { title: headerOptions.title, headerShown: false }
+        : !largeTitle ? headerOptions
         : mainScreenHead ? { ...headerOptions, headerTitle: '', headerShown: false } : { ...headerOptions, headerTitle: '' },
-    [headerOptions, largeTitle, mainScreenHead]);
+    [canvasPage, headerOptions, largeTitle, mainScreenHead, pageIsLive]);
     // A settled App Shell catalog can still lack the exact declaration for this route.
     const renderPage = (body: React.ReactNode) => <PluginPagePresentation pluginId={props.pluginId} localId={props.localId} picker={pagePicker}
         accountScope={accountLifetime?.scope ?? null} visible={isVisible}
@@ -471,7 +554,7 @@ export function PluginPageContent(props: Readonly<{
             pluginId: props.pluginId, surface: page.placement, projection: projection.pluginUiProjection,
             contextualTarget: props.contextualExecutionTarget,
         })))}
-        actions={routeActions}>{body}</PluginPagePresentation>;
+        actions={canvasPage ? null : routeActions}>{body}</PluginPagePresentation>;
 
     const renderHostedContent = (body: React.ReactElement) => (
         <PluginSurfaceFocusEligibilityProvider
@@ -497,7 +580,7 @@ export function PluginPageContent(props: Readonly<{
         );
         return renderPage(
             <>
-                {props.appChrome ? <PluginPageRouteChrome title={null} options={headerOptions} /> : null}
+                {props.appChrome ? <Stack.Screen options={headerOptions} /> : null}
                 {props.entryDetail ? renderHostedContent(loading) : loading}
             </>
         );
@@ -544,16 +627,19 @@ export function PluginPageContent(props: Readonly<{
                         <LazyPhoneMainTabLine />
                     </React.Suspense>
                 ) : null}
-                <FloatingChromeClearedFrame testID="plugin-app-page-host" style={pluginPageContentFrameStyle}>
-                    <PluginPageColumnEdges>
-                    <PluginPageBackStepProvider owner={locationOwner}>
+                <FloatingChromeClearedFrame testID="plugin-app-page-host" style={canvasPage ? pluginCanvasPageFrameStyle : pluginPageContentFrameStyle}>
+                    <PluginPageColumnEdges canvas={canvasPage}>
+                    <PluginPageBackStepProvider owner={locationOwner} readBackLocation={props.readBackLocation}>
                     <NavigationLargeTitleProvider largeTitle={largeTitle}>
-                    <PluginPageIdentityHeaderProvider pluginId={props.pluginId} title={headerTitle} icon={page.icon} description={page.description} headerStyle={page.headerStyle}
+                    <PluginPageIdentityHeaderProvider pluginId={props.pluginId} title={headerTitle} icon={page.icon} description={page.description} headerStyle={page.headerStyle === 'toolbar' ? 'toolbar' : undefined}
                         largeTitle={largeTitle} entryDetail={props.entryDetail === true}
                         // A Machine or Project page is a tab under that host's own header (plan 30 §3.7): that header is its
                         // identity, so a page still loading draws no second title that leaves when it arrives.
                         identityOwner={page.target.kind === 'app' ? 'page' : 'host'}>
+                    {canvasPage ? <PluginCanvasPageChrome chipFit={canvasChipFit} routeActions={routeActions}
+                        anchorRef={canvasAnchorRef} anchor={canvasAnchor} /> : null}
                     <PluginPageNavigationContext.Provider value={detailNavigation.projection}>
+                    <PluginPageCanvasChromeContext.Provider value={canvasChrome}>
                     <PluginSurfacePlacementHost
                         placement={page.placement}
                         contextualExecutionTarget={props.contextualExecutionTarget}
@@ -579,6 +665,7 @@ export function PluginPageContent(props: Readonly<{
                         projectionInteractionEnabled={projection.phase === 'current'
                             && projection.interactionEnabled}
                     />
+                    </PluginPageCanvasChromeContext.Provider>
                     </PluginPageNavigationContext.Provider>
                     </PluginPageIdentityHeaderProvider>
                     </NavigationLargeTitleProvider>
@@ -590,16 +677,38 @@ export function PluginPageContent(props: Readonly<{
 
     return renderPage(
         <>
-            {props.appChrome ? <PluginPageRouteChrome title={chromeTitle} options={pageHeaderOptions} /> : null}
+            {props.appChrome ? <Stack.Screen options={pageHeaderOptions} /> : null}
             {renderHostedContent(pageContent)}
         </>
     );
 }
 
+/** Names the tab of a page that mounts no surface; a mounted page's tab takes its label from the screen options. */
 function PluginPageRouteChrome(props: Readonly<{
-    title: string | null;
+    title: string;
     options: React.ComponentProps<typeof Stack.Screen>['options'];
 }>): React.ReactElement {
     useDestinationPageTitle(props.title);
     return <Stack.Screen options={props.options} />;
+}
+
+/**
+ * A canvas page's host chrome: it takes the phone's bottom while the page is the one on screen (its own toolbar stands
+ * there), and keeps the Machine chip's presenter, whose picker opens at the rectangle the page reports.
+ */
+function PluginCanvasPageChrome(props: Readonly<{
+    chipFit: React.ContextType<typeof PluginMachineExecutionChipFitContext>;
+    routeActions: React.ReactNode;
+    anchorRef: React.RefObject<React.ElementRef<typeof View> | null>;
+    anchor: PluginUiOpenPageMachinePickerRequestV1['anchor'] | null;
+}>): React.ReactElement | null {
+    useClaimPhoneBottomForPageBar();
+    if (!props.chipFit) return null;
+    const anchor = props.anchor;
+    return <>
+        <View ref={props.anchorRef} pointerEvents="none" style={anchor
+            ? { position: 'absolute', left: anchor.x, top: anchor.y, width: anchor.width, height: anchor.height }
+            : { position: 'absolute', right: 0, top: 0, width: 0, height: 0 }} />
+        <PluginMachineExecutionChipFitContext.Provider value={props.chipFit}>{props.routeActions}</PluginMachineExecutionChipFitContext.Provider>
+    </>;
 }

@@ -4,6 +4,7 @@ import { describeApprovalActionFields, projectApprovalExecutionForObservation, p
 import { ApprovalRequestV1Schema, ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { ActionOperationCredentialUseV1Schema } from './actionExecutionResult.js';
 import { ActionSpecSchema, getActionSpec } from './actionSpecs.js';
+import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { readActionSchemaTopLevelFieldNames } from './actionCliProjection.js';
 import { MACHINE_PRESET_ACTION_IDS_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '../machines/managed/actionIdsV1.js';
@@ -140,8 +141,7 @@ describe('approval field presentation', () => {
     expect(readOperation({ kind: 'account_encryption_mode_convert', toMode: 'plain' })).toMatchObject({ technical: true,
       // Each value carries the mark too: the card drops the values of a row that is only marked itself.
       entries: [{ label: 'Kind', technical: true }, { label: 'To mode', value: expect.stringMatching(/plain/i), technical: true }] });
-    // Its summary only names the setting, so the direction stays in view.
-    expect(readOperation({ kind: 'account_encryption_mode_convert', toMode: 'e2ee' })).not.toHaveProperty('technical');
+    expect(readOperation({ kind: 'account_encryption_mode_convert', toMode: 'e2ee' })).toMatchObject({ technical: true });
     expect(readOperation({ kind: 'diagnostics_enabled', enabled: false })).not.toHaveProperty('technical');
   });
 
@@ -686,6 +686,50 @@ describe('approval field presentation', () => {
     expect(creation && 'entries' in creation ? creation.entries?.map(entry => entry.label) : null).toEqual(['Directory']);
   });
 
+  it('projects one readable Machine placement and names the selected approval Profile by reference', () => {
+    const target = { serverId: 'home', machineId: 'machine' };
+    const { rows } = describeApprovalActionFields({ actionId: 'session.spawn_new', actionArgs: {
+      executionTarget: target, directory: { kind: 'path', path: '/repo' },
+      sessionPlacement: { kind: 'machine', target }, approvalProfileId: 'selected-profile',
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    } });
+    expect(rows.filter(row => row.kind === 'value' && !row.technical && row.path.startsWith('sessionPlacement'))).toEqual([]);
+    expect(rows.find(row => row.path === 'executionTarget.machineId')).toMatchObject({
+      reference: { kind: 'machine', id: target.machineId },
+    });
+    expect(rows.find(row => row.path === 'approvalProfileId')).toMatchObject({
+      reference: { kind: 'approvalProfile', id: 'selected-profile' },
+    });
+  });
+
+  it.each(['selected-profile', null])('names the approval Profile a Session change selects (%s), never its schema text', approvalProfileId => {
+    const { rows } = describeApprovalActionFields({ actionId: 'session.approval_profile.set', actionArgs: {
+      sessionId: 'session', serverId: 'home', expectedMetadataRevision: 3, approvalProfileId } });
+    // A Session without its own profile goes back to the person's Account settings, not to "None".
+    expect(rows.find(row => row.path === 'approvalProfileId')).toMatchObject({
+      reference: { kind: 'approvalProfile', id: approvalProfileId, unset: 'accountSettings' },
+    });
+  });
+
+  it.each([
+    { actionId: 'projects.organization.update' as const, row: 'sessionDefaults', actionArgs: { projectRef: { serverId: 'home', projectKey: 'field-guide' },
+      expectedRevision: 'absent', sessionDefaults: { expectedRevision: 2, defaults: { approvalProfileId: null } } } },
+    { actionId: 'projects.sources.update' as const, row: 'patch', actionArgs: { serverId: 'home', sourceId: 'source', expectedRevision: 4,
+      patch: { sessionDefaults: { expectedRevision: 2, defaults: { approvalProfileId: null } } } } },
+  ])('names the approval profile a Project Session default clears, not a technical null: $actionId', ({ actionId, row, actionArgs }) => {
+    expect(getActionSpec(actionId).inputSchema.safeParse(actionArgs).success).toBe(true);
+    const { rows } = describeApprovalActionFields({ actionId, actionArgs });
+    const defaults = rows.find(candidate => candidate.path === row);
+    // VC p73: clearing a Project's profile read as "Approval profile id  null" under Technical details only.
+    expect(defaults).toMatchObject({ kind: 'value' });
+    expect(defaults?.kind === 'value' && defaults.technical).toBeFalsy();
+    expect(defaults?.kind === 'value' ? defaults.entries?.filter(entry => entry.reference?.kind === 'approvalProfile') : undefined)
+      .toMatchObject([{ reference: { kind: 'approvalProfile', id: null } }]);
+    if (actionId === 'projects.organization.update') {
+      expect(rows.find(candidate => candidate.path === 'projectRef')).toMatchObject({ reference: { kind: 'project', id: 'field-guide' } });
+    }
+  });
+
   it.each(['session.spawn_new', 'template.instantiate'] as const)('keeps raw launch environment and private connected references out of %s observations and review', actionId => {
     const creation = { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'managed' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
@@ -1034,7 +1078,7 @@ describe('approval field presentation', () => {
     }
   });
   it('reviews the full saved profile even when its observer preview deliberately contains only identity', () => {
-    const profile = { v: 2, id: 'profile-a', name: 'Payments release workspace', createdAt: 1, updatedAt: 2,
+    const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'profile-a', name: 'Payments release workspace', createdAt: 1, updatedAt: 2,
       placement: { fixed: { serverId: 'home-a', machineId: 'machine-a' }, directory: '/tmp/checkout-service' } };
     const actionArgs = { id: profile.id, expectedRevision: 'absent', profile };
     const spec = getActionSpec('launch_profiles.save');
@@ -1050,6 +1094,19 @@ describe('approval field presentation', () => {
       expect.objectContaining({ label: 'Name', value: profile.name }),
       expect.objectContaining({ label: 'Directory', value: '/tmp/checkout-service' }),
     ]) });
+  });
+
+  it('names the Team that gets a new item beside the item itself', () => {
+    const owner = { kind: 'team', teamId: 'release' };
+    const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'team-preset', name: 'Release preset', createdAt: 1, updatedAt: 1 };
+    for (const [actionId, content] of [['launch_profiles.create', { profile, expectedRevision: 'absent' }], ['roles.create', { role: { name: 'Release lead' } }],
+      ['crews.create', { crew: { name: 'Release crew' } }], ['workflow.definition.create', { definitionId: 'new', definition: { version: 1 } }]] as const) {
+      const { rows } = describeApprovalActionFields({ actionId, actionArgs: { ...content, owner } });
+      expect(rows, actionId).toEqual(expect.arrayContaining([
+        expect.objectContaining({ path: 'owner', reference: { kind: 'team', id: 'release' } }),
+        expect.objectContaining({ path: Object.keys(content).find(key => key !== 'definitionId') }),
+      ]));
+    }
   });
 
   it('presents supplied operands even when an Action has no form field hints', () => {

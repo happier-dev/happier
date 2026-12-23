@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { LaunchProfileV2Schema } from './schema.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from './schema.js';
 
 describe('LaunchProfileV2Schema', () => {
   it('accepts launch preferences and rejects provider routing environment keys', () => {
     expect(LaunchProfileV2Schema.safeParse({
-      v: 2,
+      v: SESSION_PRESET_BODY_VERSION,
       id: 'profile-v2',
       name: 'Focused',
       extraEnvironmentVariables: [{ name: 'MY_TEAM_FLAG', value: '1' }],
@@ -27,7 +27,7 @@ describe('LaunchProfileV2Schema', () => {
       'AZURE_OPENAI_API_VERSION',
     ]) {
       expect(LaunchProfileV2Schema.safeParse({
-        v: 2,
+        v: SESSION_PRESET_BODY_VERSION,
         id: `bad-${name}`,
         name: 'Bad routing owner',
         extraEnvironmentVariables: [{ name, value: 'must-not-survive' }],
@@ -47,7 +47,7 @@ describe('LaunchProfileV2Schema', () => {
       updatedAt: 1,
     };
     const base = {
-      v: 2 as const,
+      v: SESSION_PRESET_BODY_VERSION,
       id: 'preferred',
       name: 'Preferred',
       extraEnvironmentVariables: [],
@@ -64,7 +64,7 @@ describe('LaunchProfileV2Schema', () => {
 
   it('normalizes predecessor Oh My Pi profile keys to the qualified Agent identity', () => {
     expect(LaunchProfileV2Schema.parse({
-      v: 2,
+      v: SESSION_PRESET_BODY_VERSION,
       id: 'ohmypi-profile',
       name: 'Oh My Pi',
       extraEnvironmentVariables: [],
@@ -105,7 +105,7 @@ describe('LaunchProfileV2Schema', () => {
 
 describe('LaunchProfileV2 session placement and checkout preferences', () => {
   const base = {
-    v: 2 as const,
+    v: SESSION_PRESET_BODY_VERSION,
     id: 'placement',
     name: 'Placement',
     extraEnvironmentVariables: [],

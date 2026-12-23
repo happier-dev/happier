@@ -8,7 +8,7 @@ import { standardCleanup } from '@/dev/testkit';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
-import { LlmTaskRunnerConfigV1BackendModelPicker } from '@/components/settings/llmTasks/LlmTaskRunnerConfigV1BackendModelPicker';
+import { LlmTaskRunnerPicker } from '@/components/settings/llmTasks/LlmTaskRunnerPicker';
 import {
     installSessionSettingsEntryModuleMocks,
     resetSessionSettingsEntryState,
@@ -97,7 +97,7 @@ describe('Session resume settings (summary runner text-node guard)', () => {
             ...settingsState, experiments: true, featureToggles: { 'execution.runs': true },
         }), sharedEnabled: false });
         const screen = await renderBaseScreen(React.createElement(SessionResumeSettingsScreen));
-        expect(screen.findAllByType(LlmTaskRunnerConfigV1BackendModelPicker)).toHaveLength(1);
+        expect(screen.findAllByType(LlmTaskRunnerPicker).filter(picker => picker.props.task === 'session_replay_summary')).toHaveLength(1);
         const badNodes = collectUnexpectedRawTextNodes(screen.tree.toJSON());
         expect(badNodes).toEqual([]);
     });

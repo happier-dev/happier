@@ -1,19 +1,21 @@
 import { createHash } from 'node:crypto';
 import { posix, win32 } from 'node:path';
 import { gte, valid } from 'semver';
-import type { DeploymentSourceIntentV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentNativeComposeOriginV1, DeploymentSourceIntentV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentEnvironmentCopyReviewV1, DeploymentStoredDefinitionInputV1 } from '@happier-dev/protocol';
 import type { DeploymentMoveStorageFailureDetailsV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { WorkspaceManifestRelativePathSchema } from '@happier-dev/protocol/workspaces/manifestSchema';
 import { interpolationReferences } from './nativeComposeInterpolation';
 import { isNativeDefinitionRecord } from './nativePackageScripts';
 import { isHomeDirPath } from '@/utils/path/expandHomeDirPath';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseDeploymentComposeSourceV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 
 /** Source syntax only. Native Compose remains the effective-model/merge owner. */
 export const parseNativeComposeSource = parseDeploymentComposeSourceV1;
 
 export type StoredComposeDefinition = Extract<DeploymentSourceIntentV1, { kind: 'stored' }>;
+type StoredComposeAdmission = 'stored' | 'repository' | Readonly<{ nativeOrigin: DeploymentNativeComposeOriginV1 }>;
 
 const composeVolumeName = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/u;
 
@@ -184,7 +186,8 @@ export function storedComposeDefinitionDigest(source: Pick<StoredComposeDefiniti
 }
 
 /** Image creation is source normalization, not an alternate stored writer or native effect. */
-export async function normalizeStoredComposeDefinitionInput(input: DeploymentStoredDefinitionInputV1): Promise<StoredComposeDefinition> {
+export async function normalizeStoredComposeDefinitionInput(input: DeploymentStoredDefinitionInputV1,
+    nativeOrigin?: DeploymentNativeComposeOriginV1): Promise<StoredComposeDefinition> {
     const source = input.from === 'compose' ? input : {
         document: JSON.stringify({ services: { app: { image: input.image, expose: [String(input.port)] } } }),
         profiles: [], services: ['app'], primaryService: 'app',
@@ -194,7 +197,7 @@ export async function normalizeStoredComposeDefinitionInput(input: DeploymentSto
         profiles: source.profiles, services: source.services,
         ...('publicFiles' in source && source.publicFiles !== undefined ? { publicFiles: source.publicFiles } : {}),
         ...(source.primaryService === undefined ? {} : { primaryService: source.primaryService }),
-    });
+    }, nativeOrigin === undefined ? 'stored' : { nativeOrigin });
 }
 
 /** Docker introduced inline/environment-backed configs in Compose 2.23.1. */
@@ -204,17 +207,30 @@ export async function assertStoredComposeToolSupport(document: string, composeVe
     const source = await parseNativeComposeSource(document);
     if (isNativeDefinitionRecord(source.configs) && Object.values(source.configs).some(config =>
         isNativeDefinitionRecord(config) && (config.content !== undefined || config.environment !== undefined))) {
-        throw Object.assign(new Error('Update Docker Compose to use inline configs'), {
-            code: 'unsupported', details: { reason: 'compose_inline_config_unsupported', requiredVersion: '2.23.1' },
+        throw createActionExecuteFailureError({
+            ok: false,
+            errorCode: 'unsupported',
+            error: 'Update Docker Compose to use inline configs',
+            details: { reason: 'compose_inline_config_unsupported', requiredVersion: '2.23.1' },
         });
     }
 }
 
 function needsRepository(): never {
-    throw Object.assign(new Error('Move to a repository, then Prepare if needed'), { code: 'needs_repository' });
+    throw createActionExecuteFailureError({
+        ok: false,
+        errorCode: 'needs_repository',
+        error: 'Move to a repository, then Prepare if needed',
+    });
 }
 
-function assertStoredBind(source: string): void {
+function assertStoredBind(source: string, adopted: boolean): void {
+    // Compose resolves observed bind paths before they enter the stored definition.
+    if (adopted) {
+        const absolute = posix.isAbsolute(source) || win32.isAbsolute(source) && win32.parse(source).root.length > 1;
+        if (!absolute || source.includes('$')) needsRepository();
+        return;
+    }
     // Interpolation is native-owned. Its effective bind is checked against the
     // contained release by the runtime codec; do not interpret expressions here.
     if (source.includes('$')) return;
@@ -223,17 +239,28 @@ function assertStoredBind(source: string): void {
 
 /** The sole stored source-file policy, before native tools can read sidecars. */
 export async function admitStoredComposeDefinition(definition: StoredComposeDefinition,
-    destination: 'stored' | 'repository' = 'stored'): Promise<StoredComposeDefinition> {
+    admission: StoredComposeAdmission = 'stored'): Promise<StoredComposeDefinition> {
     if (storedComposeDefinitionDigest(definition) !== definition.composeDigest) {
-        throw Object.assign(new Error('Stored Compose source changed'), { code: 'approval_stale' });
+        throw createActionExecuteFailureError({
+            ok: false,
+            errorCode: 'approval_stale',
+            error: 'Stored Compose source changed',
+        });
     }
     const source = await parseNativeComposeSource(definition.document);
+    const adopted = typeof admission === 'object';
     const publicFiles = new Set(definition.publicFiles?.map(file => file.path));
     const admitFile = (file: unknown) => {
         if (typeof file !== 'string' || !publicFiles.has(file.replace(/^\.\//u, ''))) needsRepository();
     };
     if (source.include !== undefined) needsRepository();
-    if (!isNativeDefinitionRecord(source.services)) throw Object.assign(new Error('Compose services are required'), { code: 'invalid_request' });
+    if (!isNativeDefinitionRecord(source.services)) {
+        throw createActionExecuteFailureError({
+            ok: false,
+            errorCode: 'invalid_request',
+            error: 'Compose services are required',
+        });
+    }
     for (const service of Object.values(source.services)) {
         if (!isNativeDefinitionRecord(service)) continue; // Native validation owns other malformed declarations.
         if (service.build != null || service.extends != null) needsRepository();
@@ -243,13 +270,13 @@ export async function admitStoredComposeDefinition(definition: StoredComposeDefi
         }
         // Moving existing source copies the declaration into Git for review. Only
         // stored execution needs to confine it to Happier's captured folder.
-        for (const mount of destination === 'stored' && Array.isArray(service.volumes) ? service.volumes : []) {
-            if (isNativeDefinitionRecord(mount) && mount.type === 'bind' && typeof mount.source === 'string') assertStoredBind(mount.source);
+        for (const mount of admission !== 'repository' && Array.isArray(service.volumes) ? service.volumes : []) {
+            if (isNativeDefinitionRecord(mount) && mount.type === 'bind' && typeof mount.source === 'string') assertStoredBind(mount.source, adopted);
             if (typeof mount !== 'string') continue;
             const separator = shortComposeMountSeparator(mount);
             if (separator < 0) continue; // Anonymous container volume, not a host file.
             const path = mount.slice(0, separator);
-            if (!composeVolumeName.test(path)) assertStoredBind(path);
+            if (!composeVolumeName.test(path)) assertStoredBind(path, adopted);
         }
     }
     for (const family of [source.configs, source.secrets]) {

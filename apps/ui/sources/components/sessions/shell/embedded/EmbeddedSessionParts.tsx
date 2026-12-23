@@ -186,6 +186,15 @@ const STANDARD_PARTS: readonly SessionPartKind[] = ['transcript', 'composer'];
 const noop = () => {};
 
 /**
+ * The least height the arrangement keeps for a composer of this height: the conversation never gets less
+ * than the composer itself. A host that floats a Session (a Side Chat window) sizes its minimum from this
+ * same figure, so the factor lives here once.
+ */
+export function resolveEmbeddedSessionArrangedMinimum(composerHeight: number): number {
+    return Math.ceil(composerHeight * 2);
+}
+
+/**
  * The arrangement's one rule for a host with little room: the conversation never gets less height than the
  * composer you type into. A host that cannot hold both (a linked Session under a tall detail header in a short
  * window, 2026-11-13) used to give the composer every pixel and leave the transcript 0px tall, so a loaded
@@ -198,7 +207,7 @@ export function resolveEmbeddedSessionArrangedHeight(input: Readonly<{
 }>): number | null {
     const { roomHeight, composerHeight } = input;
     if (roomHeight === null || composerHeight === null || !(composerHeight > 0)) return null;
-    const minimum = Math.ceil(composerHeight * 2);
+    const minimum = resolveEmbeddedSessionArrangedMinimum(composerHeight);
     return roomHeight >= minimum ? null : minimum;
 }
 

@@ -3,6 +3,7 @@ import { parseHomeTargetInput, type HomeTargetInput } from '@happier-dev/cli-com
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { verifyTeamInvitationTargetBindingV1 } from '@happier-dev/protocol/teams';
 
+import { log } from '@/log';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
@@ -10,6 +11,10 @@ import {
     resolveServerProfileForPortableIdentity,
 } from '@/sync/domains/server/serverProfiles';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
+import { connectHomeAtAddress } from '@/sync/ops/home/connectHomeAtAddress';
+import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
+import type { HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
+import { cancelHomeClientCertificateAttempt } from '@/sync/runtime/homeClientCertificates/runtime';
 
 /**
  * Which Home issued an invitation link.
@@ -197,7 +202,11 @@ export type PortableHomeAcquisitionOutcome =
      * record the Home. In every case no profile exists and no bearer has left
      * this device, because acquisition runs before any bearer is presented.
      */
-    | Readonly<{ kind: 'rejected'; reason: 'identity_mismatch' | 'unreachable' | 'not_adopted' }>;
+    | Readonly<{
+        kind: 'rejected';
+        reason: 'identity_mismatch' | 'unreachable' | 'not_adopted';
+        certificateRepair?: HomeClientCertificateRepair;
+    }>;
 
 /**
  * Acquires the Home a current link named, proving its identity first.
@@ -223,17 +232,48 @@ export type PortableHomeAcquisitionOutcome =
  */
 export async function acquirePortableHomeLinkTarget(
     request: Extract<PortableHomeLinkTarget, { kind: 'acquisition_required' }>,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: Readonly<{ signal?: AbortSignal; certificateAttempt?: HomeCertificateAttempt }>,
 ): Promise<PortableHomeAcquisitionOutcome> {
-    const resolution = await resolveHomeEnrollmentTransport(request.descriptor);
+    const resolution = await resolveHomeEnrollmentTransport(request.descriptor, options?.certificateAttempt
+        ? { certificate: { attempt: options.certificateAttempt, signal: options.signal } } : undefined);
     if (!resolution.ok) {
         // No carrier exists yet, so nothing was asked of any endpoint and
         // nothing was recorded. That is the retryable state, not a verdict about
         // which Home answers there.
-        return { kind: 'rejected', reason: 'unreachable' };
+        return {
+            kind: 'rejected', reason: 'unreachable',
+            ...(resolution.certificateRepair ? { certificateRepair: resolution.certificateRepair } : {}),
+        };
     }
     const { transport } = resolution;
     try {
+        const destination = transport.authenticatedCredentialDestination;
+        if (destination?.kind === 'https') {
+            const result = await connectHomeAtAddress({
+                serverUrl: destination.applicationUrl,
+                source: 'url',
+                expectedServerIdentityId: request.homeServerIdentityId,
+                advisoryDescriptor: request.descriptor,
+                signal: options?.signal,
+                certificateAttempt: options?.certificateAttempt,
+                confirmInsecureHttp: async () => false,
+                confirmCanonicalUrl: async () => false,
+            });
+            if (result.kind !== 'connected') {
+                return {
+                    kind: 'rejected',
+                    reason: result.kind === 'identity_mismatch' ? 'identity_mismatch' : 'unreachable',
+                    ...(result.kind === 'unreachable' && result.certificateFailure
+                        ? { certificateRepair: { address: destination.applicationUrl, failure: result.certificateFailure } }
+                        : {}),
+                };
+            }
+            return {
+                kind: 'acquired',
+                serverId: result.profile.id,
+                target: { kind: 'saved_profile', profileRef: result.profile.id },
+            };
+        }
         const observation = await probeServerFeaturesAtUrl({
             // The canonical URL stays the request's stable audience; the carrier
             // supplies the transport it is actually reachable over.
@@ -294,6 +334,7 @@ export type PortableHomeLinkTargetState =
         canonicalServerUrl: string;
         reason: Extract<PortableHomeAcquisitionOutcome, { kind: 'rejected' }>['reason'];
         retry: () => void;
+        certificateRepair?: HomeClientCertificateRepair & Readonly<{ signal: AbortSignal; retryWithCertificate: (attempt: HomeCertificateAttempt) => Promise<void> }>;
     }>;
 
 /**
@@ -312,18 +353,19 @@ export function usePortableHomeLinkTarget(
     // adding the missing Home from the `unknown_home` recovery must re-resolve the
     // same link. The generation is the profiles owner's own change signal.
     const profilesGeneration = useServerProfilesGeneration();
-    const previousResolution = React.useRef<PortableHomeLinkTarget | null>(null);
+    const previousResolution = React.useRef<Readonly<{ carrier: typeof carrier; resolution: PortableHomeLinkTarget }> | null>(null);
     const resolution = React.useMemo(() => {
         const next = resolvePortableHomeLinkTarget(carrier);
         // An unchanged answer keeps its identity: this value keys the acquisition
         // effect and the outcome association below, so a fresh object for the same
         // answer would abort and restart an acquisition that is already in flight.
         const previous = previousResolution.current;
-        const stable = previous && isSamePortableHomeLinkTarget(previous, next) ? previous : next;
-        previousResolution.current = stable;
+        const stable = previous && previous.carrier === carrier && isSamePortableHomeLinkTarget(previous.resolution, next)
+            ? previous.resolution : next;
+        previousResolution.current = { carrier, resolution: stable };
         return stable;
     }, [carrier, profilesGeneration]);
-    const [attempt, setAttempt] = React.useState(0);
+    const inFlight = React.useRef<AbortController | null>(null);
     /**
      * The outcome is stored WITH the resolution it answered. `resolution` recomputes
      * synchronously when the carrier changes, while the reset below only runs after the
@@ -334,27 +376,45 @@ export function usePortableHomeLinkTarget(
     const [acquisition, setAcquisition] = React.useState<Readonly<{
         resolution: PortableHomeLinkTarget;
         outcome: PortableHomeAcquisitionOutcome;
+        signal: AbortSignal;
     }> | null>(null);
-    const retry = React.useCallback(() => setAttempt((current) => current + 1), []);
-
-    React.useEffect(() => {
+    const acquire = React.useCallback((selected?: Readonly<{ address: string; attempt: HomeCertificateAttempt }>) => {
+        if (resolution.kind !== 'acquisition_required') return;
+        inFlight.current?.abort();
+        const controller = new AbortController();
+        const { signal } = controller;
+        inFlight.current = controller;
         setAcquisition(null);
-        if (resolution.kind !== 'acquisition_required') return undefined;
-        let current = true;
-        const abortController = new AbortController();
         void (async () => {
-            const outcome = await acquirePortableHomeLinkTarget(resolution, {
-                signal: abortController.signal,
-            });
-            if (current) setAcquisition({ resolution, outcome });
+            try {
+                const outcome = await acquirePortableHomeLinkTarget(resolution, { signal, certificateAttempt: selected?.attempt });
+                if (!signal.aborted) setAcquisition({ resolution, signal, outcome });
+            } finally {
+                if (selected) {
+                    await cancelHomeClientCertificateAttempt(selected.address, selected.attempt).catch(() => {
+                        log.log('[homeClientCertificate] Could not release a Team certificate trial');
+                    });
+                }
+            }
         })().catch(() => {
-            if (current) setAcquisition({ resolution, outcome: { kind: 'rejected', reason: 'unreachable' } });
+            if (!signal.aborted) setAcquisition({ resolution, signal, outcome: { kind: 'rejected', reason: 'unreachable' } });
         });
-        return () => {
-            current = false;
-            abortController.abort();
-        };
-    }, [attempt, resolution]);
+    }, [resolution]);
+    React.useEffect(() => {
+        acquire();
+        return () => inFlight.current?.abort();
+    }, [acquire]);
+
+    const retry = React.useCallback(() => acquire(), [acquire]);
+    const retryWithCertificate = React.useCallback(async (address: string, attempt: HomeCertificateAttempt, signal: AbortSignal) => {
+        if (!signal.aborted && previousResolution.current?.resolution === resolution) {
+            acquire({ address, attempt });
+            return;
+        }
+        await cancelHomeClientCertificateAttempt(address, attempt).catch(() => {
+            log.log('[homeClientCertificate] Could not release a superseded Team certificate trial');
+        });
+    }, [acquire, resolution]);
 
     // Consumers key effects and requests off this value, so an unchanged state
     // must stay referentially identical across renders.
@@ -362,10 +422,19 @@ export function usePortableHomeLinkTarget(
         if (resolution.kind !== 'acquisition_required') return resolution;
         if (acquisition === null || acquisition.resolution !== resolution) return ACQUIRING;
         const outcome = acquisition.outcome;
-        return outcome.kind === 'acquired'
-            ? { kind: 'resolved', serverId: outcome.serverId, target: outcome.target }
-            : { kind: 'acquisition_failed', canonicalServerUrl: resolution.descriptor.canonicalServerUrl, reason: outcome.reason, retry };
-    }, [acquisition, resolution, retry]);
+        if (outcome.kind === 'acquired') return { kind: 'resolved', serverId: outcome.serverId, target: outcome.target };
+        const repair = outcome.certificateRepair;
+        return {
+            kind: 'acquisition_failed', canonicalServerUrl: resolution.descriptor.canonicalServerUrl, reason: outcome.reason, retry,
+            ...(repair ? {
+                certificateRepair: {
+                    ...repair,
+                    signal: acquisition.signal,
+                    retryWithCertificate: (candidate) => retryWithCertificate(repair.address, candidate, acquisition.signal),
+                },
+            } : {}),
+        };
+    }, [acquisition, resolution, retry, retryWithCertificate]);
 }
 
 const ACQUIRING: PortableHomeLinkTargetState = Object.freeze({ kind: 'acquiring' as const });

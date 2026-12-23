@@ -322,8 +322,8 @@ export async function executeSessionComposerResolution(args: Readonly<{
       defaultBackendId: args.agentId,
       instructions,
     });
-    if (!Array.isArray(input.engineIds) || input.engineIds.length === 0) {
-      input.engineIds = [args.agentId];
+    if (!Array.isArray(input.reviewers) || input.reviewers.length === 0) {
+      input.reviewers = [{ kind: 'engine', engineId: args.agentId }];
     }
 
     const started = await args.actionExecutor.execute(

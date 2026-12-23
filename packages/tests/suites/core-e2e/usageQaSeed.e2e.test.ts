@@ -42,6 +42,7 @@ import { fetchJson } from '../../src/testkit/http';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { startServerLight } from '../../src/testkit/process/serverLight';
 import { isUsageQaPreset, seedUsageQaAccount } from '../../src/testkit/usageAnalytics';
+import { provisionUsageQaSeedAccount } from '../../src/testkit/usageQa/provisionUsageQaSeedAccount';
 
 const preset = process.env.HAPPIER_E2E_USAGE_QA_PRESET ?? 'small';
 const census = preset === 'census';
@@ -130,7 +131,8 @@ it('seeds a fresh Account with coherent signed Usage views', async () => {
     expect(empty.results[0]).toMatchObject({ value: { totals: { eventCount: 0 } } });
 
     const seededAt = Date.now();
-    const fixture = await seedUsageQaAccount({ baseUrl, preset, nowMs: seededAt });
+    const account = await provisionUsageQaSeedAccount(baseUrl);
+    const fixture = await seedUsageQaAccount({ baseUrl, preset, nowMs: seededAt, ...account });
     if (profileDir) await profileCensusRequest(baseUrl, fixture.auth.token, seededAt, server.proc.child.pid);
     const batch = await read(fixture.auth.token, [
       full,

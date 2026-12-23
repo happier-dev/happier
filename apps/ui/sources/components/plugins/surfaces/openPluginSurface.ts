@@ -1,5 +1,6 @@
 import {
     PluginUiOpenSurfaceRequestV1Schema,
+    projectPluginUiOpenSurfaceFailureCauseV1,
     type PluginUiHostApiErrorCodeV1,
     type PluginUiHostApiRequestEnvelopeV1,
     type PluginUiJsonValueV1,
@@ -10,6 +11,7 @@ import {
     createPluginSurfaceHostApiError,
     type PluginSurfaceHostApiMethodHandler,
 } from './createPluginSurfaceHostApi';
+import type { OpenTemporaryWorkspacePage } from '@/components/appShell/workspace/destinationInstanceContext';
 import type { PaneRegion } from '@/components/appShell/panes/paneRegionContext';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
@@ -41,7 +43,14 @@ export type PluginSurfaceOpenHandler = (
     sourceAccount?: ServerAccountScope,
     /** Host-local presentation context; never accepted from a plugin payload. */
     openerRegion?: PaneRegion | null,
+    openTemporaryPage?: OpenTemporaryWorkspacePage,
 ) => PluginSurfaceOpenOutcome | Promise<PluginSurfaceOpenOutcome>;
+
+function createOpenSurfaceRefusal(code: PluginUiHostApiErrorCodeV1, reason: string): PluginUiJsonValueV1 {
+    return createPluginSurfaceHostApiError(code, [reason], undefined, {
+        failureCause: projectPluginUiOpenSurfaceFailureCauseV1(reason),
+    });
+}
 
 /**
  * The mounted `openSurface` handler parses the public envelope through the
@@ -62,7 +71,7 @@ export function createPluginSurfaceOpenSurfaceHandler(
         }
         const parsed = PluginUiOpenSurfaceRequestV1Schema.safeParse(request.payload);
         if (!parsed.success) {
-            return createPluginSurfaceHostApiError('invalid_payload', ['plugin_surface_open_payload_invalid']);
+            return createOpenSurfaceRefusal('invalid_payload', 'plugin_surface_open_payload_invalid');
         }
 
         // The placement's outcome is the authoritative settlement of work
@@ -75,6 +84,6 @@ export function createPluginSurfaceOpenSurfaceHandler(
         const outcome = await handler(parsed.data);
         return outcome.ok
             ? null
-            : createPluginSurfaceHostApiError(outcome.code, [outcome.reason]);
+            : createOpenSurfaceRefusal(outcome.code, outcome.reason);
     };
 }

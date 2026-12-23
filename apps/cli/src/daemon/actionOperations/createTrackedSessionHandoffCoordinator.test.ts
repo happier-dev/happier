@@ -40,7 +40,8 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import nacl from 'tweetnacl';
 import { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
-import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionMachineRpcExecutionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionMachineRpcExecutionV1Schema,
+  readExternalActionHandoffWorkspaceTargetAdmissionV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { resolveExternalActionRootInvocationAuthority } from '@/api/externalActionExecutionAuthorization';
 import { buildActionExecutorContextForRpc, projectWorkspaceSyncPhysicalContextFromActionContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -1323,6 +1324,94 @@ describe('createTrackedSessionHandoffCoordinator', () => {
     expect(result).toMatchObject({ ok: false, errorCode: 'workspace_sync_update_required' });
     expect(captures.at(-1)).toMatchObject({ operationId: 'operation-1', release: true });
     expect(captures).toHaveLength(2);
+  });
+
+  it('presents the TARGET preflight that authorized the actual capture on the native continuation', async () => {
+    const policyInput = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const action = { kind: 'copy_once' as const,
+      contentPolicy: { ...policyInput, policyDigest: computeWorkspaceSyncPolicyDigest(policyInput) } };
+    const prepared = { kind: 'copy_once' as const, operationId: 'operation-1', action };
+    const keys = nacl.sign.keyPair();
+    // The requester (guest-b) differs from both installed Accounts.
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'handoff-root-token', binding: {
+      accountId: 'guest-b', custodianAccountId: 'owner-a', admittedMachineRole: 'use',
+      authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+      serverIdentityId: 'server-1', machineId: 'source-1', installationId: 'source-installation',
+      actionId: 'session.handoff', requestId: 'operation-1', requestEnvelopeDigest: 'A'.repeat(43),
+      target: { kind: 'machine', machineId: 'source-1' },
+      handoffAdmission: { sessionId: 'session-1', sourceMachineId: 'source-1', sourceInstallationId: 'source-installation',
+        targetMachineId: 'target-1', targetInstallationId: 'target-installation' },
+    } });
+    const admitted = (accessClass: 'restricted' | 'full') => ({
+      machineAdmission: { actorAccountId: 'guest-b', custodianAccountId: 'owner-t', machineId: 'target-1',
+        installationId: 'target-installation', role: 'use' as const, encryptionMode: 'plain' as const, effectiveAccessClass: accessClass },
+      ownership: 'foreign' as const, accessClass,
+      destinationInstallation: { machineId: 'target-1', installationId: 'target-installation',
+        installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } });
+    const presented: unknown[] = [];
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      const child = { ...root.binding, machineId: 'target-1', custodianAccountId: 'owner-t', installationId: 'target-installation',
+        target: request.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) };
+      if (request.handoffPreflight) {
+        // Home admitted Full for the capability check and Restricted for the capture that followed.
+        const capture = JSON.stringify(request.envelope).includes('workspaceAction');
+        return { status: 200, data: { v: 1, token: capture ? 'capture-preflight' : 'capability-preflight', binding: { ...child,
+          handoffPreflight: { rootRequestId: root.binding.requestId, rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
+            workspaceTargetAdmission: admitted(capture ? 'restricted' : 'full') } } } };
+      }
+      const capture = request.handoffContinuation?.targetCapturePreflight;
+      presented.push(capture?.token);
+      return { status: 200, data: { v: 1, token: 'native-leaf', binding: { ...child,
+        actionId: decodeURIComponent(new URL(String(url)).pathname.split('/')[3]!),
+        handoffContinuation: { rootRequestId: root.binding.requestId, rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
+          handoffId: 'handoff-1', holdTarget: true,
+          ...(capture?.binding.handoffPreflight?.workspaceTargetAdmission
+            ? { workspaceTargetAdmission: capture.binding.handoffPreflight.workspaceTargetAdmission } : {}) } } } };
+    });
+    let leaf: ExternalActionExecutionAuthorizationV1 | undefined;
+    let prepareRequest: unknown;
+    const callMachine = vi.fn(async (input: MachineCallInput) => {
+      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) return transferCapability;
+      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3) {
+        const request = input.request as { input: { release?: true } };
+        return request.input.release ? { ok: true, capture: 'released' }
+          : { ok: true, capture: 'member', sourceWorkspaceRefId: 'source-ref',
+            targetRootPath: '/members/guest-b/workspace', targetWorkspaceRefId: 'workspace' };
+      }
+      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3) {
+        leaf = input.externalAction?.context.externalActionExecutionAuthorization;
+        prepareRequest = input.request;
+      }
+      throw Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' });
+    });
+    const coordinate = createTrackedSessionHandoffCoordinator({
+      expectedAccountServerId: 'server-1',
+      readCredentials: async () => ({ token: 'guest-b-token', encryption: null }),
+      resolveSource: async () => ({ ok: true, sourceMachineId: 'source-1', sourceRootPath: '/source/workspace', sessionStorageMode: 'persisted' }),
+      handoffAuthorization: {
+        sourceExportStore: { load: async () => ({ handoffId: 'handoff-1', sessionId: 'session-1', sourceMachineId: 'source-1',
+          targetMachineId: 'target-1', exportedAtMs: 1, acceptedHandoffAuthorization: root }) } as never,
+        serverHttpBaseUrl: 'https://home.test',
+        readSourceInstallation: () => ({ machineId: 'source-1', installationId: 'source-installation', privateKey: keys.secretKey }),
+      },
+      callMachine,
+      workspaceSyncAdapter: { prepareBetween: vi.fn(), prepare: vi.fn(async () => prepared), finalize: vi.fn(async () => prepared),
+        commit: vi.fn(async () => prepared), abort: vi.fn(async () => undefined) },
+    });
+    const start = vi.fn(async () => ({ ok: true as const, result: { handoffId: 'handoff-1', targetPath: '/members/guest-b/workspace',
+      endpointCandidates: [], status: { handoffId: 'handoff-1', sessionId: 'session-1', sourceMachineId: 'source-1',
+        targetMachineId: 'target-1', status: 'in_progress', phase: 'preparing', transportStrategy: 'server_routed_stream',
+        recoveryActions: [] } } }));
+    await coordinate({ operationId: 'operation-1', actionInput: { sessionId: 'session-1', targetMachineId: 'target-1',
+      targetPath: '/members/guest-b/workspace', accountServerId: 'server-1', workspaceAction: action },
+    start, signal: new AbortController().signal, publishOwnerUpdate: vi.fn(),
+    context: { surface: 'rpc', externalActionExecutionAuthorization: root } });
+    expect(presented).toEqual(['capture-preflight']);
+    expect(leaf && readExternalActionHandoffWorkspaceTargetAdmissionV1(leaf.binding)?.machineAdmission.effectiveAccessClass).toBe('restricted');
+    // The Restricted TARGET receives the plain prepare request, never the requester's sign-in.
+    expect(prepareRequest).toMatchObject({ handoffId: 'handoff-1', sessionId: 'session-1', targetMachineId: 'target-1' });
+    expect(prepareRequest).not.toHaveProperty('requesterBootstrap');
   });
 
   // HANDOFF-SYNC-CHILD-1124: workspace preparation observes the other endpoint with the admitted requester's

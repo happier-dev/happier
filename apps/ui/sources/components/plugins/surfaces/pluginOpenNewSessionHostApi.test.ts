@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { describe, expect, it, vi } from 'vitest';
 import { TriagePrepareReviewWorkspaceResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import type {
@@ -245,16 +246,21 @@ describe('openNewSession Host API producer', () => {
     });
 });
 
-it('waits for the exact Side Chat result and carries its refusal to the plugin', async () => {
-    const pending = Promise.withResolvers<{ status: 'unavailable'; reason: 'route_claim_refused' }>();
+it.each([
+    // The window is on screen; it offers to take over the page itself.
+    { reason: 'route_claim_refused', opened: true },
+    { reason: 'side_chat_target_unavailable', opened: false },
+] as const)('waits for the exact Side Chat result and carries only a failed open to the plugin ($reason)', async ({ reason, opened }) => {
+    const pending = createDeferred<{ status: 'unavailable'; reason: typeof reason }>();
     const handler = createPluginOpenSideChatHostApiHandler({
         ...triageCaller, accountLifetime, isCurrent: () => true, readRecordRef: () => undefined,
         sideChat: { serverId: accountLifetime.scope.serverId, open: () => pending.promise,
             openDraft: () => false, toggleSwitcher() {} },
     });
     const result = handler({ ...request({ kind: 'existing', serverId: 'server-a', sessionId: 'exact' }), method: 'openSideChat' });
-    pending.resolve({ status: 'unavailable', reason: 'route_claim_refused' });
-    expect(await result).toMatchObject({ code: 'unavailable', diagnostics: ['route_claim_refused'] });
+    pending.resolve({ status: 'unavailable', reason });
+    if (opened) expect(await result).toBeNull();
+    else expect(await result).toMatchObject({ code: 'unavailable', diagnostics: [reason] });
 });
 
 it('pins an explicit Work independently of the currently published record', async () => {

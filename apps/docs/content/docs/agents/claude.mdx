@@ -278,17 +278,13 @@ Important limits:
 
 ## Local session retention (development source)
 
-In unreleased 0.3 development source, open **Settings → Agents → Claude** and choose a local session retention period. You can keep existing settings, restore Claude's default, choose 365 days or 36,500 days (100 years), or enter a positive whole number of days. The app asks for confirmation before a change that could shorten retention.
+In unreleased 0.3 development source, open **Settings → Agents → Claude** and set a **Minimum local history** period. Happier extends shorter Claude retention periods and leaves longer ones in place. Choose one year, 100 years, or a positive whole number of days. **No Account minimum** clears the Account preference and preserves each Machine’s current period.
 
-This account preference applies to user-level Claude settings on connected machines, including native Claude and Connected Services profiles. Online daemons apply changes when they receive them; newly paired or offline machines apply the current preference when they connect. Profile creation and credential refresh preserve the selected period. Existing Claude processes may pick up a settings change later; the status confirms the configured file value, not a completed cleanup or an effective policy inside every running process.
+The minimum applies to user-level settings for native Claude and Connected Services profiles. Online daemons apply it when they receive it. Newly paired or reconnecting Machines apply the current minimum, and an isolated Claude launch applies it in that member’s native Claude directory. Update older daemons before changing the minimum. Machine status shows the last observed configured period, while existing Claude processes may read changes later. Expand a Machine’s status for native and profile results or settings errors.
 
-**Keep existing settings** stops Happier from managing retention and leaves previous edits in place. **Claude default** removes the user-level retention override. According to [Claude's settings reference](https://code.claude.com/docs/en/settings-reference#cleanupperioddays), the default is 30 days. Changing retention cannot restore deleted history, and the 100-year option is finite.
+To shorten a period, open **Machines → Storage → Agent sessions** for that Machine. Choose a period at or above the Account minimum and review the count of logs Claude may remove at its next start. That count includes kept logs. Happier updates reminders for those sessions when the period changes. The 100-year option is finite, and changing the period cannot recover expired history.
 
-Expand a machine's status to see native and profile results. Offline results are last confirmed values; a pending preference is not shown as applied. Older daemons must be updated to apply and report this setting. File errors are shown without replacing malformed settings.
-
-When Claude's local settings shorten retention, Happier brings forward review reminders for kept sessions on connected machines. Review the new dates in **Machines → Storage → Agent sessions**.
-
-Explicit launch settings, project settings, and organization policy can override these user-level settings. Happier warns when it detects a local managed retention declaration, but does not evaluate Claude's remote or MDM policy precedence; check `/status` inside Claude Code for the effective source. The setting also affects standalone Claude using the same configuration directory, and does not change retention of Happier's stored transcript.
+Happier leaves local Claude settings alone when it detects managed retention or cannot read the local managed declaration. Claude owns organization, project, and explicit launch precedence. Check `/status` inside Claude Code for its effective setting. The user-level setting also applies to standalone Claude using the same configuration directory. Happier’s hosted transcript has its own retention policy.
 
 ## Idle compaction (unreleased 0.3 development)
 

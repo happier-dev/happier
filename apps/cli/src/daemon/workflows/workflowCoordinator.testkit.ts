@@ -13,7 +13,8 @@ type FrozenCoordinatorFields = 'authoredDefinition' | 'materializedLeaves' | 'fr
 type CoordinatorRunInput = Parameters<ReturnType<typeof createWorkflowCoordinator>['run']>[0];
 
 /** Unit fixtures enter the real coordinator with the same frozen fields as production admission. */
-export function createTestWorkflowCoordinator(deps: Parameters<typeof createWorkflowCoordinator>[0]) {
+export function createTestWorkflowCoordinator(deps: Parameters<typeof createWorkflowCoordinator>[0],
+  roleSelection?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['roleSelection']) {
   const coordinator = createWorkflowCoordinator(deps);
   return { ...coordinator, run: async (input: Omit<CoordinatorRunInput, FrozenCoordinatorFields>
     & Partial<Pick<CoordinatorRunInput, FrozenCoordinatorFields>>) => {
@@ -22,6 +23,7 @@ export function createTestWorkflowCoordinator(deps: Parameters<typeof createWork
       frozenChildren: input.frozenChildren ?? {}, workDepth: input.workDepth ?? 0,
       materializedLeaves: input.materializedLeaves });
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: input.definition,
+      ...(roleSelection ? { roleSelection } : {}),
       context: { source: { kind: 'inline' }, inputs: { ...input.inputs }, machineId: 'machine-1',
         executionTarget: input.executionTarget,
         workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
@@ -138,6 +140,9 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
           attempt: String(record.attempt), logicalInvocationRecordId: record.logicalInvocationRecordId ?? record.recordId,
           ...(record.execution ? { execution: record.execution } : {}),
           ...(record.result !== undefined ? { result: record.result } : {}),
+          ...(record.reason === undefined ? {} : { reason: { code: record.reason,
+            ...(record.reasonMessage === undefined ? {} : { message: record.reasonMessage }),
+            ...(record.failureCause === undefined ? {} : { failureCause: record.failureCause }) } }),
           ...(record.replyOutcome ? { replyOutcome: record.replyOutcome } : {}),
           ...(record.discussionReplyTo ? { discussionReplyTo: record.discussionReplyTo } : {}),
           ...(record.previousAttemptRecordId ? { previousAttemptRecordId: record.previousAttemptRecordId } : {}),

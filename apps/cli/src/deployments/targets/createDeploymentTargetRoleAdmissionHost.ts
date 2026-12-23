@@ -3,7 +3,7 @@ import {
     DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
@@ -126,12 +126,13 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         } else if (!captured || !await captured.isCurrent()) return refuse('authorityChanged');
         current.signal?.throwIfAborted();
     };
-    const headers = async (current: ActionExecutorContext, _actionId: string,
+    const headers = async (current: ActionExecutorContext, actionId: string,
         request: Readonly<{ method: string; path: string; body?: unknown }>) => {
         await assertCurrent(current);
         if (projection) {
             const signed = await projection.createRequestHeaders({ ...request,
-                effectActionId: requesterOperation?.deploymentChild?.actionId ?? authorization!.binding.actionId,
+                effectActionId: actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 ? actionId
+                    : requesterOperation?.deploymentChild?.actionId ?? authorization!.binding.actionId,
                 ...(current.signal ? { signal: current.signal } : {}) });
             const mode = authorization?.requesterAccountProjection?.accountEncryptionMode
                 ?? projection.accountEncryptionMode
@@ -264,6 +265,7 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         resolveEnvironmentApprovalScope: deployment.resolveEnvironmentApprovalScope,
         ...(installationId ? { installationId } : {}),
         assertCurrent,
+        listEnvironmentInventory: (input, current) => storage(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, input, current),
         async readEnvironment(request) {
             type EnvironmentMetadata = Extract<ReturnType<typeof DeploymentEnvironmentGetResultV1Schema.parse>, { ok: true }>;
             let metadata: EnvironmentMetadata | undefined;

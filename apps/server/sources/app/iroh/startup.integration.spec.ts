@@ -20,7 +20,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { db } from '@/storage/db';
 import { classifyRequestIp } from '@/app/net/requestOrigin';
 import { shouldDenyPublicSignupProvisioningAction } from '@/app/integrations/publicUrl/publicSignupProvisioningPolicy';
-import { resolveMtlsIdentityFromForwardedHeaders } from '@/app/auth/providers/mtls/mtlsIdentity';
+import { readMtlsRequestEvidence } from '@/app/auth/providers/mtls/mtlsIdentity';
 import { createApiRateLimitKeyGenerator } from '@/app/api/utils/apiRateLimitPolicy';
 import { installHomeIrohIngress } from '@/app/api/irohIngress';
 import { registerMtlsAuthRoutes } from '@/app/auth/providers/mtls/registerMtlsAuthRoutes';
@@ -172,11 +172,11 @@ describe('Home Iroh startup through real publication, HTTP and persistence', () 
         registerMtlsAuthRoutes(app as AppFastify);
         const rateKey = createApiRateLimitKeyGenerator({}, { strategy: 'ip-only' });
         app.get('/ingress', async (request) => {
-            const identityInput = { env: process.env, headers: request.headers, request: request.raw };
+            const evidence = readMtlsRequestEvidence({ env: process.env, headers: request.headers, request: request.raw });
             return {
                 classification: classifyRequestIp(request.ip),
                 denied: shouldDenyPublicSignupProvisioningAction({ env: process.env, requestIp: request.ip, methodId: 'key_challenge', mode: 'keyed' }),
-                identity: resolveMtlsIdentityFromForwardedHeaders(identityInput)?.providerUserId ?? null,
+                identity: evidence.status === 'recognized' ? evidence.identity.providerUserId : null,
                 rateKey: await rateKey(request),
             };
         });

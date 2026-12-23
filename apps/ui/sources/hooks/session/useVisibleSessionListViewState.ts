@@ -21,7 +21,10 @@ import {
 } from '@/sync/domains/state/storage';
 import { computeVisibleSessionListIndex, computeVisibleSessionListProjection, keepVisibleSessionListProjectionForRowChanges, type SessionListWorkMembershipProjection, type VisibleSessionListProjection } from '@/sync/domains/session/listing/computeVisibleSessionListIndex';
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
+import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 import { buildSessionListQueryKey } from '@/sync/domains/session/listing/sessionListQueryKey';
+import { isSessionListQueryRowPlaceable, resolveSessionListQueryRowMembership } from '@/sync/domains/session/listing/sessionListQuerySelection';
+import { readSessionListRowPlacementFacts } from '@/sync/domains/session/listing/sessionListRowPlacement';
 import {
     isSessionListWorkingPlacementReason,
 } from '@/sync/domains/session/listing/sessionListAttentionPlacementTypes';
@@ -201,7 +204,12 @@ function resolveSessionRowFromState(
     return readSessionListRowForServerId(sessionRowStateByServerId, normalizedServerId, normalizedSessionId, resolveScopeId);
 }
 
-type VisibleSessionListProjectionInputs = Omit<Parameters<typeof buildVisibleSessionListIndex>[0], 'nowMs' | 'previousPresentedIndex' | 'previousMembership'>;
+type VisibleSessionListProjectionInputs = Omit<Parameters<typeof buildVisibleSessionListIndex>[0], 'nowMs' | 'previousPresentedIndex' | 'previousMembership'> & Readonly<{
+    inactiveQueryEvidence: Readonly<{
+        ordinaryRows: readonly SessionListIndexItem[];
+        queriesByHome: ReadonlyMap<string, Readonly<{ filtered: SessionListQueryV1; unfiltered: SessionListQueryV1 }>>;
+    }> | null;
+}>;
 
 type RetainedVisibleSessionListProjection = Readonly<{
     nonRowInputs: Omit<VisibleSessionListProjectionInputs, 'sessionRowStateByServerId'>;
@@ -393,6 +401,7 @@ function areNonRowProjectionInputsEqual(
         : right.sessionWorkspaceOrderV1;
     return areSessionListIndexesEqual(left.source, right.source)
         && areSessionListIndexesEqual(left.attentionSource ?? EMPTY_ATTENTION_SOURCE, right.attentionSource ?? EMPTY_ATTENTION_SOURCE)
+        && left.inactiveQueryEvidence === right.inactiveQueryEvidence
         && areSetsEqual(left.fixedTeamQueryServerIds, right.fixedTeamQueryServerIds)
         && (left.workFilter === right.workFilter || sameStrictJsonValue(left.workFilter, right.workFilter))
         && (left.spaceMembership === right.spaceMembership || sameStrictJsonValue(left.spaceMembership, right.spaceMembership))
@@ -833,6 +842,21 @@ export function useVisibleSessionListViewState(
         previousServerFilteredInactiveRef.current = next;
         return next;
     }, [queryHomes, query.active, queryStatesByServerId]);
+    const inactiveQueryEvidence = React.useMemo<VisibleSessionListProjectionInputs['inactiveQueryEvidence']>(() => {
+        if (!hideInactiveSessions || !query.active || !query.coverageComplete || !ordinarySourceIndex?.length) return null;
+        const resolveScopeId = captureServerProfileScopeResolver();
+        const queriesByHome = new Map<string, Readonly<{ filtered: SessionListQueryV1; unfiltered: SessionListQueryV1 }>>();
+        for (const home of queryHomes ?? []) {
+            const homeId = resolveScopeId(home.serverId) || home.serverId;
+            const state = queryStatesByServerId[homeId] ?? queryStatesByServerId[home.serverId];
+            if (home.query.includeInactive || !isSessionListQueryRowPlaceable(home.query)
+                || viewerBindings.get(homeId)?.isCurrent() !== true
+                || state?.appliedSourceKind !== 'query'
+                || state.appliedQueryKey !== buildSessionListQueryKey(home.serverId, home.query)) continue;
+            queriesByHome.set(homeId, { filtered: home.query, unfiltered: { ...home.query, includeInactive: true } });
+        }
+        return queriesByHome.size > 0 ? { ordinaryRows: ordinarySourceIndex, queriesByHome } : null;
+    }, [hideInactiveSessions, ordinarySourceIndex, query.active, query.coverageComplete, queryHomes, queryStatesByServerId, viewerBindings]);
     const savedSessionListLayoutChoice = useSessionListLayoutChoice();
     const sessionListLayoutChoice = options.layout ?? savedSessionListLayoutChoice;
     const backgroundWorkAttentionMode = normalizeSessionListBackgroundWorkAttentionMode(useSetting('sessionListBackgroundWorkAttentionModeV1'));
@@ -983,6 +1007,7 @@ export function useVisibleSessionListViewState(
 
     const projectionInputs = React.useMemo<Omit<VisibleSessionListProjectionInputs, 'sessionRowStateByServerId'>>(() => ({
         source: source ?? EMPTY_SOURCE_ITEMS,
+        inactiveQueryEvidence,
         attentionSource,
         includeNeedsYouEverywhere: options.includeNeedsYouEverywhere === true,
         fixedTeam: options.fixedTeam,
@@ -1025,6 +1050,7 @@ export function useVisibleSessionListViewState(
     }), [
         collapsedGroupKeysV1,
         hideInactiveSessions,
+        inactiveQueryEvidence,
         normalizedGroupOrder,
         normalizedWorkspaceOrder,
         options.corpusStorage,
@@ -1112,6 +1138,9 @@ export function useVisibleSessionListViewState(
                 && cachedProjection
                 && areSessionListRowSourcesEqual(cachedProjection.inputs.sessionRowStateByServerId, sessionRowStateByServerId, inputs.source, rowChanges)
                 && areSessionListRowSourcesEqual(cachedProjection.inputs.sessionRowStateByServerId, sessionRowStateByServerId, inputs.attentionSource ?? EMPTY_ATTENTION_SOURCE, rowChanges)
+                && (!inputs.inactiveQueryEvidence || previousIndex.some(item => item.type === 'session')
+                    || areSessionListRowSourcesEqual(cachedProjection.inputs.sessionRowStateByServerId, sessionRowStateByServerId,
+                        inputs.inactiveQueryEvidence.ordinaryRows, rowChanges))
             ) {
                 syncPerformanceTelemetry.count('sync.sessions.list.visible.retainedProjectionReused', {
                     items: previousIndex.length,
@@ -1213,10 +1242,29 @@ export function useVisibleSessionListViewState(
                     if (expiresAtMs !== null) nextAtMs = nextAtMs === null ? expiresAtMs : Math.min(nextAtMs, expiresAtMs);
                 }
             }
-            const hasHiddenInactiveSessions = Boolean(source && hideInactiveSessions
-                && countSessionItems(visibleSessionListIndex) === 0
-                && countSessionItems(buildVisibleSessionListIndex({ ...inputs, hideInactiveSessions: false,
-                    previousMembership: projection?.membership, nowMs: runtimeNowMs }).items) > 0);
+            let hasHiddenInactiveSessions = false;
+            if (source && hideInactiveSessions && countSessionItems(visibleSessionListIndex) === 0) {
+                // A strict query can omit rows before local filters run. Restore only rows
+                // that the applied Home query would admit with activity filtering lifted.
+                const evidence = inputs.inactiveQueryEvidence;
+                const omittedRows = evidence?.ordinaryRows.filter(item => {
+                    if (item.type !== 'session' || !item.serverId) return false;
+                    const home = evidence.queriesByHome.get(resolveScopeId(item.serverId) || item.serverId);
+                    if (!home) return false;
+                    const row = resolveSessionRowFromState(sessionRowStateByServerId, item.serverId, item.sessionId, resolveScopeId);
+                    const facts = row && readSessionListRowPlacementFacts(row);
+                    return facts !== null
+                        && resolveSessionListQueryRowMembership(home.filtered, facts) === false
+                        && resolveSessionListQueryRowMembership(home.unfiltered, facts) === true;
+                });
+                hasHiddenInactiveSessions = countSessionItems(buildVisibleSessionListIndex({
+                    ...inputs,
+                    source: omittedRows?.length ? [...source, ...omittedRows] : source,
+                    hideInactiveSessions: false,
+                    previousMembership: projection?.membership,
+                    nowMs: runtimeNowMs,
+                }).items) > 0;
+            }
             if (visibleSessionListIndex && projection) {
                 retainedVisibleSessionListProjections.set(visibleSessionListIndex, {
                     nonRowInputs: projectionInputs,

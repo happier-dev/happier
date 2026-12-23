@@ -1,12 +1,13 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PromptDocArtifactRefV1Schema } from '../prompts/library/promptArtifactRefsV1.js';
-import { ArtifactDocumentV1Schema, type ArtifactActionIdV1 } from './artifactActionsV1.js';
+import { ArtifactActionOutputSchemasV1, ArtifactDocumentV1Schema, type ArtifactActionIdV1 } from './artifactActionsV1.js';
+import type { ArtifactCoarseKindV1 } from './artifactKindV1.js';
 import { ArtifactRevisionV1Schema } from './artifactRevisionV1.js';
 import { CanvasArtifactRefV1Schema, CanvasEditProposalV1Schema, CanvasNodeRefV1Schema, DocEditProposalV1Schema, DocPassageRefV1Schema, type DocPassageRefV1 } from './artifactCollaborationV1.js';
 export { CanvasEditAcceptTransportInputV1Schema, type CanvasEditAcceptTransportInputV1 } from './artifactCollaborationV1.js';
 import { DiscussionAddressV1Schema, DiscussionLocalIdSchema, DiscussionMessageRefV1Schema } from '../discussions/references.js';
-import { DiscussionCanvasNodeCommentContentV1Schema, DiscussionIdSchema, DiscussionTextMessageContentV1Schema, DiscussionDocPassageCommentContentV1Schema,
+import { DiscussionCanvasEditProposalContentV1Schema, DiscussionCanvasNodeCommentContentV1Schema, DiscussionIdSchema, DiscussionTextMessageContentV1Schema, DiscussionDocPassageCommentContentV1Schema,
   DiscussionDocEditProposalContentV1Schema } from '../discussions/content.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionPostResultV1Schema, DiscussionPostInputV1Schema, DiscussionReplyInputV1Schema,
@@ -60,6 +61,15 @@ const canvasCommentFields = () => ({
   content: DiscussionTextMessageContentV1Schema,
 });
 
+/** Normalized accepted note; an absent pin stays anchored to the exact saved canvas revision. */
+export const CanvasDiscussionNoteV1Schema = lazyZodSchema(() => z.strictObject({
+  target: z.union([CanvasNodeRefV1Schema, z.strictObject({
+    v: z.literal(1), ref: CanvasArtifactRefV1Schema, baseRevision: ArtifactRevisionV1Schema,
+  })]),
+  content: DiscussionTextMessageContentV1Schema,
+}));
+export type CanvasDiscussionNoteV1 = z.infer<typeof CanvasDiscussionNoteV1Schema>;
+
 export const CanvasCommentReplyInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...canvasCommentFields(), parentMessageRef: z.optional(DiscussionMessageRefV1Schema),
 }));
@@ -69,8 +79,10 @@ export const CanvasCommentAskAgentInputV1Schema = lazyZodSchema(() => z.strictOb
 }));
 
 export const CanvasEditProposeInputV1Schema = lazyZodSchema(() => z.strictObject({
-  proposal: CanvasEditProposalV1Schema, parentMessageRef: DiscussionMessageRefV1Schema, localId: DiscussionLocalIdSchema,
-}).check(z.refine(value => value.proposal.target.ref.serverId === value.parentMessageRef.discussion.serverId,
+  ...z.omit(CanvasEditProposalV1Schema, { v: true }).shape,
+  parentMessageRef: z.optional(DiscussionMessageRefV1Schema),
+  localId: DiscussionLocalIdSchema,
+}).check(z.refine(value => value.parentMessageRef === undefined || value.target.ref.serverId === value.parentMessageRef.discussion.serverId,
   'Canvas and Discussion must belong to the same Home')));
 
 export const CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1 = {
@@ -90,32 +102,54 @@ export type PrepareCanvasEditCandidateV1 = (proposal: z.infer<typeof CanvasEditP
   revision: z.infer<typeof ArtifactRevisionV1Schema>;
 }>, bytes?: Uint8Array) => string | Readonly<{ bytes: Uint8Array; mime: string }>;
 
+/** The canvas root's existing semantic creation identity, shared with protected publication. */
+export function deriveCanvasCommentDiscussionCreationLocalIdV1(input: Readonly<{
+  ref: Readonly<{ serverId: string; artifactId: string }>;
+  localId: string;
+}>): string {
+  return computeCanonicalDomainSeparatedDigest('design.comment.discussion.v1',
+    [input.ref.serverId, input.ref.artifactId, input.localId]);
+}
+
 /** Prepare a single Discussion mutation. The Discussion owns recipients, retries and dispatch. */
 export function prepareCanvasDiscussionMutationV1(input: unknown, serverId: string, sessionId?: string):
   Readonly<{ actionId: 'discussion.create'; input: DiscussionCreateInputV1 }>
   | Readonly<{ actionId: 'discussion.reply'; input: z.infer<typeof DiscussionReplyInputV1Schema> }> {
-  const { target, localId, content, parentMessageRef } = CanvasCommentReplyInputV1Schema.parse(input);
+  const request = z.union([CanvasCommentReplyInputV1Schema, CanvasEditProposeInputV1Schema,
+    z.extend(CanvasDiscussionNoteV1Schema, { localId: z.optional(DiscussionLocalIdSchema) }),
+  ]).parse(input);
+  const { target, localId } = request;
+  const parentMessageRef = 'parentMessageRef' in request ? request.parentMessageRef : undefined;
   const { ref, baseRevision: revision } = target;
   if (ref.serverId !== serverId || (parentMessageRef && parentMessageRef.discussion.serverId !== serverId)) {
     throw Object.assign(new Error('Select a Design thread on this Home.'), { code: 'server_target_mismatch' });
   }
-  if (sessionId !== undefined && (!parentMessageRef || content.parts.some(part => part.t === 'mention' && part.participant.kind === 'session'))) {
+  if (sessionId !== undefined && (!parentMessageRef || !('content' in request)
+    || request.content.parts.some(part => part.t === 'mention' && part.participant.kind === 'session'))) {
     throw Object.assign(new Error('Choose a committed parent and one Session to address.'), { code: 'discussion_invalid_reply_target' });
   }
-  const authored = DiscussionCanvasNodeCommentContentV1Schema.parse({ kind: 'canvas_node_comment', node: target,
-    content: sessionId === undefined ? content : {
-      ...content, parts: [{ t: 'mention', participant: { kind: 'session', sessionId } }, ...content.parts],
-    },
-  });
+  const authored = 'operations' in request
+    ? DiscussionCanvasEditProposalContentV1Schema.parse({ kind: 'canvas_edit_proposal',
+      proposal: { v: 1, target, operations: request.operations,
+        ...(request.rationale === undefined ? {} : { rationale: request.rationale }) } })
+    : 'frameId' in target ? DiscussionCanvasNodeCommentContentV1Schema.parse({ kind: 'canvas_node_comment', node: target,
+      content: sessionId === undefined ? request.content : {
+        ...request.content, parts: [{ t: 'mention', participant: { kind: 'session', sessionId } }, ...request.content.parts],
+      },
+    }) : request.content;
   if (parentMessageRef) return { actionId: 'discussion.reply', input: DiscussionReplyInputV1Schema.parse({
     discussionId: parentMessageRef.discussion.discussionId, localId, content: authored,
     replyTarget: { kind: 'message', messageId: parentMessageRef.messageId },
     ...(sessionId === undefined ? {} : { mentionedSessionIds: [sessionId] }),
   }) };
   return { actionId: 'discussion.create', input: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse({
-    creationLocalId: computeCanonicalDomainSeparatedDigest('design.comment.discussion.v1', [ref.serverId, ref.artifactId, localId]),
-    anchor: { kind: 'canvas', canvas: { ref, revision } }, title: 'Design comments',
-    firstMessage: { localId, content: authored, replyTarget: { kind: 'canvas_node', canvas: { ref, revision } } },
+    ...(localId === undefined ? {} : { creationLocalId: deriveCanvasCommentDiscussionCreationLocalIdV1({ ref, localId }) }),
+    anchor: { kind: 'canvas', canvas: { ref, revision } }, title: 'kind' in authored && authored.kind === 'canvas_edit_proposal' ? 'Design proposal' : 'Design comments',
+    firstMessage: {
+      ...(localId === undefined ? {} : { localId }),
+      content: authored,
+      replyTarget: { kind: 'canvas_node', canvas: { ref, revision } },
+    },
   }) };
 }
 
@@ -191,13 +225,36 @@ export const DOC_EDIT_PROPOSAL_HTTP_PATHS_V1 = {
   decline: '/v1/artifacts/doc-edit-proposals/decline',
 } as const;
 
+/** A locked Team row exposes only its persisted structural kind to the keyholding host. */
+export function projectLockedTeamArtifactActionHeaderV1(kindHint: string | null | undefined,
+    kind: ArtifactCoarseKindV1 | null | undefined): z.output<typeof ArtifactDocumentV1Schema>['header'] {
+  if (kindHint) return { kind: kindHint };
+  return kind === 'other' ? { kind } : {};
+}
+
+export type ArtifactDeleteTargetV1 = Readonly<Pick<z.output<typeof ArtifactDocumentV1Schema>,
+  'artifactId' | 'owner' | 'header' | 'revision'>>;
+
+/** The mutation ports consume exactly the header addressed by the caller. */
+export function readArtifactDeleteHeaderV1(artifactId: string, value: unknown) {
+  const page = ArtifactActionOutputSchemasV1['artifact.list'].safeParse(value);
+  if (!page.success) return { ok: false as const, error: page.error };
+  const [header] = page.data.items;
+  if (page.data.items.length > 1 || (header && header.artifactId !== artifactId)) {
+    return { ok: false as const };
+  }
+  return { ok: true as const, header };
+}
+
 /** The incumbent Artifact host dispatch, with internal prepared decision intents rather than new public inputs. */
 export type ArtifactHostActionInvocationV1 = Readonly<{
   actionId: ArtifactActionIdV1;
   input: unknown;
   readOnly?: true;
-  /** Kind opened by the executor's Artifact deletion admission. */
-  admittedDeleteKind?: string;
+  /** Kind opened by the executor's Artifact deletion admission; null when the admitted document is untyped. */
+  admittedDeleteKind?: string | null;
+  deleteTarget?: ArtifactDeleteTargetV1;
+  crewMutation?: true;
 }>
   | Readonly<{ actionId: 'doc.edit.accept'; input: DocEditAcceptHostInputV1 }>
   | Readonly<{ actionId: 'doc.edit.decline'; input: DocEditDeclineInputV1 }>;

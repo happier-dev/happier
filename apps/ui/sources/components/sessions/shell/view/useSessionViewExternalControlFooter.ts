@@ -1,6 +1,7 @@
 import * as React from 'react';
-import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
-import { showExternalSessionTakeoverDialog } from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
+import type { ExternalSessionNativeImportTarget } from '@/agents/backendCatalog/currentAgentCapabilities';
+import type { NativeImportMissingCliPresentation } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
+import type { ExternalSessionTakeoverSourceIdentity } from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 
 import { useExternalSessionAgentCapabilities } from '@/components/sessions/model/useExternalSessionAgentCapabilities';
@@ -35,6 +36,7 @@ type ReplayForkLauncherParams = Parameters<
 export function useSessionViewExternalControlFooter(
   params: Readonly<{
     sessionId: string;
+    readContinuationDraftText: () => string;
     session: Session;
     hasWriteAccess: boolean;
     externalSessionRuntime: ReturnType<typeof useExternalSessionRuntime>;
@@ -58,6 +60,7 @@ export function useSessionViewExternalControlFooter(
       | 'takeoverPreflightInFlight'
       | 'requestTakeoverPreflight'
     >;
+    takeoverSourceIdentity?: ExternalSessionTakeoverSourceIdentity;
     isHiddenSystemSessionSession: boolean;
     sessionRouteServerId: string | null | undefined;
     machineId: string | null | undefined;
@@ -86,28 +89,36 @@ export function useSessionViewExternalControlFooter(
     hasWriteAccess,
     externalSessionRuntime,
   });
-  const requestImport = useEventCallback((targetAgent?: PluginContributionIdentityV1) =>
-    externalSessionMaterialize.requestMaterialize(targetAgent ? {
-      targetAgent,
+  const requestNativeImport = useEventCallback(async (target: ExternalSessionNativeImportTarget) => {
+    const receipt: { refusal?: NativeImportMissingCliPresentation } = {};
+    await externalSessionMaterialize.requestMaterialize({
+      targetAgent: target.agent,
+      targetAgentLabel: target.title,
+      sourceMachineLabel: params.takeoverSourceIdentity?.machineLabel ?? undefined,
+      onAgentCliMissing: refusal => { receipt.refusal = refusal; },
       openSession: convertedSessionId => params.router.push(buildScopedSessionRouteHref({
         sessionId: convertedSessionId, serverId: externalSessionRuntime.sessionServerId ?? sessionRouteServerId ?? null,
       }) as never),
-    } : undefined),
+    });
+    return receipt.refusal ?? null;
+  });
+  const requestExternalSessionMaterialize = useEventCallback(() =>
+    externalSessionMaterialize.requestMaterialize(),
   );
   // The sheet lists Import only when the session offers the existing Import into Happier.
   const requestExternalSessionTakeoverPreflight = useEventCallback(() =>
     externalSessionTakeover.requestTakeoverPreflight(importOnlyOffered
-      ? { importOnly: requestImport, ...(nativeImportTargets.length ? { nativeImportTargets } : {}) } : undefined),
-  );
-  const requestExternalSessionMaterialize = useEventCallback(() =>
-    externalSessionMaterialize.requestMaterialize(),
+      ? {
+        importOnly: requestExternalSessionMaterialize,
+        ...(nativeImportTargets.length ? { nativeImport: { targets: nativeImportTargets, execute: requestNativeImport } } : {}),
+      } : undefined),
   );
   const requestExternalSessionImport = useEventCallback(async () => {
-    if (nativeImportTargets.length === 0) return await requestImport();
-    const selection = await showExternalSessionTakeoverDialog({
-      canTakeOverDirect: false, canTakeOverPersist: false, canImportOnly: true, nativeImportTargets,
+    if (nativeImportTargets.length === 0) return await requestExternalSessionMaterialize();
+    await externalSessionTakeover.requestTakeoverPreflight({
+      importOnly: requestExternalSessionMaterialize,
+      nativeImport: { targets: nativeImportTargets, execute: requestNativeImport },
     });
-    if (selection.action === 'import') return await requestImport(selection.targetAgent);
     return null;
   });
   const openExternalSessionReplayFork = useSessionReplayForkLauncher({
@@ -118,6 +129,8 @@ export function useSessionViewExternalControlFooter(
     machineId: params.machineId ?? null,
     enabled: externalSessionRuntime.externalSessionLink !== null,
     executionRunsEnabled: params.executionRunsEnabled,
+    readDraftText: params.readContinuationDraftText,
+    draftAccountLifetime: params.sessionAccountLifetime,
     router: params.router,
   });
   const sessionReplayEnabled = useSetting('sessionReplayEnabled') === true;

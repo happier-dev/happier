@@ -11,15 +11,15 @@ export function databaseEngineName(engine: string, version?: string): string {
 }
 
 /** Where a database lives, as people name it: its admitted Environment when the origin names only the managed provider. */
-export function databaseOriginName(origin: Readonly<{ label: string; environmentName?: string }>): string {
-  return origin.environmentName ?? origin.label;
+export function databaseOriginName(origin: Readonly<{ label: string; environmentName?: string; projectName?: string }>): string {
+  return [origin.projectName, origin.environmentName ?? origin.label].filter(Boolean).join(' · ');
 }
 
 /**
  * One fact line under a database's name: its engine and where it lives. The page header, the rail tab's picker rows,
  * read setup and the Dev servers row all say it from here.
  */
-export function databaseFacts(descriptor: Readonly<{ engine: string; engineVersion?: string; origin: Readonly<{ label: string; environmentName?: string }> }>): string {
+export function databaseFacts(descriptor: Readonly<{ engine: string; engineVersion?: string; origin: Parameters<typeof databaseOriginName>[0] }>): string {
   return [databaseEngineName(descriptor.engine, descriptor.engineVersion), databaseOriginName(descriptor.origin)]
     .filter(Boolean)
     .join(' · ');

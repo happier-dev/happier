@@ -284,6 +284,7 @@ export function areSessionListIndexItemsEqual(
         && previous.subtitle === next.subtitle
         && (previous.folderId ?? null) === (next.folderId ?? null)
         && (previous.folderDepth ?? null) === (next.folderDepth ?? null)
+        && previous.folderBranchHeight === next.folderBranchHeight
         && (previousHint?.serverId ?? null) === (nextHint?.serverId ?? null)
         && (previousHint?.machineId ?? null) === (nextHint?.machineId ?? null)
         && (previousHint?.rootPath ?? null) === (nextHint?.rootPath ?? null)

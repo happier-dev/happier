@@ -3,7 +3,7 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 import type { BackendExecutionSurfaces } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { HostSessionRuntimeFactoryParams, HostSessionRuntimeHookRuntime } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 import type { HostSessionTerminalRemoteModeLoop } from '@/agent/runtime/session/loop/terminalRemoteModeRuntime';
-import type { RuntimeTurnOperations, RuntimeTurnDisposeReason, RuntimeTurnSessionOpenIntent } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeTurnOperations, RuntimeTurnDisposeReason, RuntimeTurnSessionOpenIntent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { logger } from '@/ui/logger';
 import type { HostTerminalOrchestration, HostTerminalRunResult, HostTerminalTranscriptFollowBindResult, HostTerminalTranscriptFollowBinding } from './contract';
 import { HostTerminalModelSelectionBlockedError, HostTerminalTranscriptFollowAdmissionError } from './contract';

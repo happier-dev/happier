@@ -9,6 +9,7 @@ import { projectSessionBoard } from '@/sync/domains/session/board';
 
 import { buildBoardWidgetAddContent, buildCompanionWidgetAddSections } from './widgetAddSections';
 import { buildAccountWidgetAddSections } from './accountWidgetAddSections';
+import { selectHostableWidgetCandidates } from '../surface/widgetSurfaceSetup';
 import { requireLocalWidgetSetup } from '@/dev/testkit/fixtures/widgetSetupFixtures';
 
 vi.mock('@/text', async () => {
@@ -362,7 +363,7 @@ describe('configurable widgets in the Add popovers', () => {
 describe('built-in widgets by host surface', () => {
     const labels = { count: (count: number) => `${count} here`, submit: 'Add' };
     const addSections = (ownerKind: 'home' | 'project') => buildAccountWidgetAddSections({
-        candidates: selectBuiltinWidgetCandidates(), instances: [], addInstance: vi.fn(), labels,
+        candidates: selectHostableWidgetCandidates(selectBuiltinWidgetCandidates(), ownerKind), instances: [], addInstance: vi.fn(), labels,
         scope: { serverId: 's', accountId: 'a', owner: ownerKind === 'home' ? { kind: 'home' } : { kind: 'project', projectId: 'p' } },
     });
     const builtIns = (ownerKind: 'home' | 'project') => addSections(ownerKind).find(section => section.id === 'builtins')!.entries.map(entry => entry.id);
@@ -376,12 +377,15 @@ describe('built-in widgets by host surface', () => {
         { name: 'Account Home', owner: { kind: 'home' } as const, families: ['machines', 'usage', 'projects', 'session'] },
         { name: 'no context', owner: null, families: ['machines', 'usage', 'projects', 'session'] },
     ])('ranks matching families first on $name and preserves the remaining catalog order', ({ owner, families }) => {
-        const candidates = selectBuiltinWidgetCandidates();
+        const allCandidates = selectBuiltinWidgetCandidates();
+        const candidates = owner ? selectHostableWidgetCandidates(allCandidates, owner.kind) : allCandidates;
         const sections = buildAccountWidgetAddSections({
             candidates, instances: [], addInstance: vi.fn(), labels,
             scope: owner ? { serverId: 's', accountId: 'a', owner } : null,
         });
-        expect(sections.map(section => section.id)).toEqual([...families.map(id => `builtins:${id}`), 'builtins']);
+        const familyIds = families.map(id => `builtins:${id}`);
+        expect(sections.map(section => section.id)).toEqual(owner?.kind === 'home'
+            ? ['builtins', ...familyIds] : [...familyIds, 'builtins']);
         const projects = sections.find(section => section.id === 'builtins:projects');
         const projectWidgetIds = owner === null || owner.kind === 'project'
             ? PROJECT_BUILTIN_WIDGET_IDS_V1
@@ -391,13 +395,14 @@ describe('built-in widgets by host surface', () => {
 
     it('offers the ten Machine widgets as one built-in Machines group, apart from the other built-ins (plan 60 AGW-14)', () => {
         const sections = buildAccountWidgetAddSections({
-            candidates: selectBuiltinWidgetCandidates(), instances: [], addInstance: vi.fn(), labels,
-            scope: { serverId: 's', accountId: 'a', owner: { kind: 'home' } },
+            candidates: selectHostableWidgetCandidates(selectBuiltinWidgetCandidates(), 'corePage'),
+            instances: [], addInstance: vi.fn(), labels,
+            scope: { serverId: 's', accountId: 'a', owner: { kind: 'corePage', pageId: 'machines', area: 'main' } },
         });
         const machines = sections.find(section => section.id === 'builtins:machines');
         expect(machines?.entries.map(entry => entry.id)).toEqual(MACHINE_BUILTIN_WIDGET_IDS_V1.map(id => `plugin-builtin:${id}`));
         expect(machines?.hint).toBeTruthy();
-        expect(builtIns('home').some(id => id.startsWith('plugin-builtin:machine_'))).toBe(false);
+        expect(builtIns('home').filter(id => id.startsWith('plugin-builtin:machine_'))).toEqual(['plugin-builtin:machine_fleet']);
         expect(sections.findIndex(section => section.id === 'builtins:machines')).toBeLessThan(sections.findIndex(section => section.id === 'builtins'));
     });
 
@@ -414,7 +419,7 @@ describe('built-in widgets by host surface', () => {
         expect(builtIns('home').some(id => id.startsWith('plugin-builtin:usage_'))).toBe(false);
         const onUsagePage = sectionIds({ kind: 'corePage', pageId: 'usage', area: 'main' });
         expect(onUsagePage[0]?.id).toBe('builtins:usage');
-        expect(home[0]?.id).toBe('builtins:machines');
+        expect(home[0]?.id).toBe('builtins');
     });
 
     it('offers the four Session-companion widgets as one built-in Companion group, apart from the other built-ins', () => {

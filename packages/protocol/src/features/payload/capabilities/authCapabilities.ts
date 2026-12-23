@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
+import { HOME_CERTIFICATE_IDENTITY_SOURCES } from '../../../serverConfig/homeSettingsOwnership.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
 const AuthMethodActionSchema = lazyZodSchema(() => z.object({
@@ -84,7 +85,7 @@ export const AuthCapabilitiesSchema = lazyZodSchema(() => z.object({
     .object({
       mode: z.enum(['forwarded', 'direct']),
       autoProvision: z.boolean(),
-      identitySource: z.enum(['san_email', 'san_upn', 'subject_cn', 'fingerprint']),
+      identitySource: z.enum(HOME_CERTIFICATE_IDENTITY_SOURCES),
       policy: z.optional(z
         .object({
           trustForwardedHeaders: z.boolean(),

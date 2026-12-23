@@ -5789,7 +5789,7 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
 
     it('rejects an invalid current list response without publishing an older endpoint response', async () => {
         onAgentRequest.mockReset();
-        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+        const request = vi.fn(async (input: RequestInfo | URL) => {
             if (String(input).includes('/v2/sessions')) {
                 return jsonResponse({ sessions: 'bad-shape', hasNext: false });
             }
@@ -5803,7 +5803,7 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
                     }),
                 ],
             });
-        }));
+        });
         const { encryption } = createEncryptionHarness();
         const appliedSessions: Array<Record<string, unknown>> = [];
 
@@ -5811,6 +5811,7 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
             credentials: { token: 't', secret: 's' },
             encryption,
             sessionDataKeys: new Map<string, Uint8Array>(),
+            request,
             applySessions: (sessions) => {
                 appliedSessions.push(...(sessions as unknown as Array<Record<string, unknown>>));
             },
@@ -5822,12 +5823,12 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
 
     it('reports the current endpoint parse failure even when an older endpoint also has malformed rows', async () => {
         onAgentRequest.mockReset();
-        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+        const request = vi.fn(async (input: RequestInfo | URL) => {
             if (String(input).includes('/v2/sessions')) {
                 return jsonResponse({ sessions: 'bad-shape', hasNext: false });
             }
             return jsonResponse({ sessions: [{ id: 'legacy_invalid' }] });
-        }));
+        });
         const { encryption } = createEncryptionHarness();
 
         await expect(
@@ -5835,6 +5836,7 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
                 credentials: { token: 't', secret: 's' },
                 encryption,
                 sessionDataKeys: new Map<string, Uint8Array>(),
+                request,
                 applySessions: () => {},
                 log: { log: () => {} },
             }),

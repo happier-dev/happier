@@ -3,7 +3,7 @@
  * its library, then Update all), and the Save to library sheet. Both read and write through the mount's library owner
  * (`DesignLibraryControls`); the editor only presents them.
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { Button, Field, FlowSheet, ModalCardFooterActions, Stack, TextField } from '@happier-dev/plugin-ui';
 
@@ -48,13 +48,32 @@ export type DesignLibrarySwapTarget = Readonly<{
   category?: string;
 }>;
 
+export type DesignLibraryInsertItem = Readonly<{ systemId: string }> & (Readonly<{ blockId: string }> | Readonly<{ assetId: string; alt: string }>);
+
+/** The placement a Layers press resolved, and the parameter its sub-element binds. */
+export type DesignLibraryParameterFocus = Readonly<{ frameId: string; nodeId: string; key: string }>;
+
+export type DesignLibraryImage = Readonly<{ assetId: string; title: string; preview?: ReactNode }>;
+
 type LibraryBlock = Readonly<{ id: string; title: string; category?: string; preview?: ReactNode }>;
+
+export type DesignLibraryContents = Readonly<{
+  blocks: readonly LibraryBlock[];
+  bodyVersion?: number;
+  readPreviews?(height: number | '100%'): Promise<ReadonlyMap<string, ReactNode>>;
+  readImages?(): Promise<readonly DesignLibraryImage[]>;
+}>;
+
+export type DesignLibraryDestinationPage = Readonly<{
+  destinations: readonly (DesignLibraryDestination & { artifactId: string })[];
+  next?(signal: AbortSignal): Promise<DesignLibraryDestinationPage>;
+}>;
 
 export type DesignLibraryControls = Readonly<{
   insert?: Readonly<{
-    destinations(signal: AbortSignal): Promise<readonly DesignLibraryDestination[]>;
-    blocks(destination: DesignLibraryDestination): Promise<readonly LibraryBlock[]>;
-    onInsert(target: DesignLayerInsertTarget, block: Readonly<{ systemId: string; blockId: string }>): Promise<boolean>;
+    destinations(signal: AbortSignal): Promise<DesignLibraryDestinationPage>;
+    open(artifactId: string): Promise<DesignLibraryContents>;
+    onInsert(target: DesignLayerInsertTarget, item: DesignLibraryInsertItem): Promise<boolean>;
   }>;
   behind: readonly DesignLibraryPlacement[];
   /** Every placed block instance in the Work (current and behind). */
@@ -73,8 +92,10 @@ export type DesignLibraryControls = Readonly<{
     target: Readonly<{ systemId: string; blockId: string }>,
   ): Promise<void>;
   /** Available replacement blocks for a placed instance's system (from the already-loaded library snapshot). */
-  swapTargets?(systemId: string): readonly DesignLibrarySwapTarget[];
-  readBlockPreviews?(systemId: string, height?: number | '100%'): Promise<readonly LibraryBlock[]>;
+  swapTargets?(systemId: string): Readonly<{
+    targets: readonly DesignLibrarySwapTarget[];
+    readPreviews: DesignLibraryContents['readPreviews'];
+  }> | undefined;
   save?: Readonly<{
     presentation: Pick<RenderContext, 'hostApi' | 'surface'>;
     /** The writable and readable System choices, read together when the sheet opens. */
@@ -298,89 +319,91 @@ export function DesignSaveToLibrary({
         </ModalCardFooterActions>
       }>
       <Stack>
-        <Field label="Save to">
-          {catalog === null && !failed ? (
-            <span className="dce-fbox quiet">
-              <i className="dce-spin" />
-              Reading your design systems…
-            </span>
-          ) : mode === 'existing' && destinations?.length ? (
-            <DesignMenu
-              label="Save to"
-              triggerLabel={`Save to: ${destination?.title ?? 'Choose…'}`}
-              role="dialog"
-              onOpen={() => setDestinationQuery('')}
-              triggerClassName="dce-fbox"
-              menuClassName="dce-libdest"
-              trigger={
-                <>
-                  <span className="v">
-                    {destination?.title ?? 'Choose…'}
-                    {destination?.context ? (
-                      <em> · {destination.context}</em>
-                    ) : null}
-                  </span>
-                  <DesignIcon name="chevD" size={12} />
-                </>
-              }
-            >
-              {(close) => (
-                <>
-                  <input
-                    type="search"
-                    className="dce-fbox"
-                    aria-label="Search libraries"
-                    placeholder="Search libraries"
-                    value={destinationQuery}
-                    autoFocus
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault();
-                        event.stopPropagation();
-                      }
-                    }}
-                    onChange={(event) => setDestinationQuery(event.currentTarget.value)}
-                  />
-                  <div role="radiogroup" aria-label="Design systems">
-                    {visibleDestinations.map((row) => (
-                      <button
-                        key={row.artifactId ?? row.title}
-                        type="button"
-                        role="radio"
-                        aria-checked={row.artifactId === destination?.artifactId}
-                        className="dce-mi2"
-                        onClick={() => {
-                          close();
-                          setDestination(row);
-                        }}
-                      >
-                        <span className="t">
-                          {row.title}
-                          {row.context ? <em> · {row.context}</em> : null}
-                        </span>
-                      </button>
-                    ))}
-                    {visibleDestinations.length === 0 ? <span role="status">No matching libraries</span> : null}
-                  </div>
-                </>
-              )}
-            </DesignMenu>
-          ) : null}
-          {catalog === null && failed ? <Button title="Retry" variant="secondary" onPress={() => setCatalogAttempt(attempt => attempt + 1)} /> : null}
-          {catalog ? (
-            <Stack gap="small">
-              {mode !== 'existing' ? (
-                <Button title="Use existing library" variant="secondary" disabled={saving} onPress={() => setMode('existing')} />
-              ) : null}
-              {mode !== 'new' ? (
-                <Button title="New library" variant="secondary" disabled={saving} onPress={() => setMode('new')} />
-              ) : null}
-              {mode !== 'fork' && catalog.forkSources.length > 0 ? (
-                <Button title="Fork a library" variant="secondary" disabled={saving} onPress={() => setMode('fork')} />
-              ) : null}
-            </Stack>
-          ) : null}
-        </Field>
+        <div className="dce-lib-destination">
+          <Field label="Save to">
+            {catalog === null && !failed ? (
+              <span className="dce-fbox quiet">
+                <i className="dce-spin" />
+                Reading your design systems…
+              </span>
+            ) : mode === 'existing' && destinations?.length ? (
+              <DesignMenu
+                label="Save to"
+                triggerLabel={`Save to: ${destination?.title ?? 'Choose…'}`}
+                role="dialog"
+                onOpen={() => setDestinationQuery('')}
+                triggerClassName="dce-fbox"
+                menuClassName="dce-libdest"
+                trigger={
+                  <>
+                    <span className="v">
+                      {destination?.title ?? 'Choose…'}
+                      {destination?.context ? (
+                        <em> · {destination.context}</em>
+                      ) : null}
+                    </span>
+                    <DesignIcon name="chevD" size={12} />
+                  </>
+                }
+              >
+                {(close) => (
+                  <>
+                    <input
+                      type="search"
+                      className="dce-fbox"
+                      aria-label="Search libraries"
+                      placeholder="Search libraries"
+                      value={destinationQuery}
+                      autoFocus
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          event.stopPropagation();
+                        }
+                      }}
+                      onChange={(event) => setDestinationQuery(event.currentTarget.value)}
+                    />
+                    <div role="radiogroup" aria-label="Design systems">
+                      {visibleDestinations.map((row) => (
+                        <button
+                          key={row.artifactId ?? row.title}
+                          type="button"
+                          role="radio"
+                          aria-checked={row.artifactId === destination?.artifactId}
+                          className="dce-mi2"
+                          onClick={() => {
+                            close();
+                            setDestination(row);
+                          }}
+                        >
+                          <span className="t">
+                            {row.title}
+                            {row.context ? <em> · {row.context}</em> : null}
+                          </span>
+                        </button>
+                      ))}
+                      {visibleDestinations.length === 0 ? <span role="status">No matching libraries</span> : null}
+                    </div>
+                  </>
+                )}
+              </DesignMenu>
+            ) : null}
+            {catalog === null && failed ? <Button title="Retry" variant="secondary" onPress={() => setCatalogAttempt(attempt => attempt + 1)} /> : null}
+            {catalog ? (
+              <Stack gap="small">
+                {mode !== 'existing' ? (
+                  <Button title="Use existing library" variant="secondary" disabled={saving} onPress={() => setMode('existing')} />
+                ) : null}
+                {mode !== 'new' ? (
+                  <Button title="New library" variant="secondary" disabled={saving} onPress={() => setMode('new')} />
+                ) : null}
+                {mode !== 'fork' && catalog.forkSources.length > 0 ? (
+                  <Button title="Fork a library" variant="secondary" disabled={saving} onPress={() => setMode('fork')} />
+                ) : null}
+              </Stack>
+            ) : null}
+          </Field>
+        </div>
         {mode === 'fork' ? (
           <Field label="Library to fork" required>
             <select aria-label="Library to fork" className="dce-fbox" value={forkFromId} required disabled={saving}
@@ -457,10 +480,13 @@ export function DesignLibraryBlockSection({
 }) {
   const [busy, setBusy] = useState<'update' | 'reset' | 'detach' | 'swap' | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [artwork, setArtwork] = useState<Readonly<{ systemId: string; blocks: ReadonlyMap<string, ReactNode> }>>();
+  const swap = useMemo(() => library.swapTargets?.(placement.systemId), [library, placement.systemId]);
+  const currentArtworkRead = useRef(swap?.readPreviews);
+  currentArtworkRead.current = swap?.readPreviews;
+  const [artwork, setArtwork] = useState<Readonly<{ read: DesignLibraryContents['readPreviews']; blocks: ReadonlyMap<string, ReactNode> }>>();
   const targets = useMemo(
-    () => (library.swapTargets?.(placement.systemId) ?? []).filter((candidate) => candidate.blockId !== placement.blockId),
-    [library, placement.blockId, placement.systemId],
+    () => (swap?.targets ?? []).filter((candidate) => candidate.blockId !== placement.blockId),
+    [swap, placement.blockId],
   );
   const runAction = (
     kind: 'update' | 'reset' | 'detach' | 'swap',
@@ -515,10 +541,9 @@ export function DesignLibraryBlockSection({
             triggerLabel="Swap block"
             role="menu"
             onOpen={() => {
-              const systemId = placement.systemId;
-              setArtwork(undefined);
-              void library.readBlockPreviews?.(systemId, 48).then(
-                blocks => setArtwork({ systemId, blocks: new Map(blocks.map(row => [row.id, row.preview])) }),
+              const read = swap?.readPreviews;
+              void read?.(48).then(
+                blocks => { if (currentArtworkRead.current === read) setArtwork({ read, blocks }); },
                 () => undefined,
               );
             }}
@@ -547,7 +572,7 @@ export function DesignLibraryBlockSection({
                     );
                   }}
                 >
-                  {artwork?.systemId === target.systemId && artwork.blocks.has(target.blockId) ? (
+                  {artwork && artwork.read === swap?.readPreviews && artwork.blocks.has(target.blockId) ? (
                     <span className="dce-libswap-art" aria-hidden>{artwork.blocks.get(target.blockId)}</span>
                   ) : null}
                   <span className="t">
@@ -575,13 +600,24 @@ export function DesignLibraryBlockSection({
   );
 }
 
-export function DesignLibraryBlockParameters({ work, placement, resolveAsset, onParameter }: {
+export function DesignLibraryBlockParameters({ work, placement, focus, onFocused, resolveAsset, onParameter }: {
   work: DesignWorkV1;
   placement: DesignLibraryPlacement;
+  /** A Layers press on one of this placement's sub-elements: its Parameter field takes focus once. */
+  focus?: DesignLibraryParameterFocus | null;
+  onFocused?: () => void;
   resolveAsset?: (assetId: string) => string | null;
   onParameter: (key: string, value: DesignParameterValue | File | undefined) => Promise<void>;
 }) {
   const { frameId, nodeId } = placement;
+  const region = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!focus || focus.frameId !== frameId || focus.nodeId !== nodeId) return;
+    const field = [...region.current?.querySelectorAll<HTMLElement>('[data-library-parameter]') ?? []]
+      .find(row => row.dataset.libraryParameter === focus.key);
+    field?.querySelector<HTMLElement>('input:not([type=hidden]),textarea,select,button')?.focus();
+    onFocused?.();
+  }, [focus, frameId, nodeId, onFocused]);
   const fields = useMemo(() => projectDesignPlacementParameters(work, frameId, nodeId), [work, frameId, nodeId]);
   const [failure, setFailure] = useState<{ key: string; message: string }>();
   if (!fields.length) return null;
@@ -593,7 +629,7 @@ export function DesignLibraryBlockParameters({ work, placement, resolveAsset, on
     }));
   };
   return (
-    <div className="dce-sec dce-libparams" role="region" aria-label="Parameters">
+    <div ref={region} className="dce-sec dce-libparams" role="region" aria-label="Parameters">
       <DesignStylesheet css={DESIGN_PARAMETER_FIELD_CSS} />
       <div className="dce-sh">
         <span className="t">Parameters</span>
@@ -601,7 +637,7 @@ export function DesignLibraryBlockParameters({ work, placement, resolveAsset, on
       </div>
       <p className="dce-hint">This placement only. Library updates keep these values.</p>
       {fields.map(({ parameter, value, edited: fieldEdited }) => (
-        <div key={parameter.key}>
+        <div key={parameter.key} data-library-parameter={parameter.key}>
           <DesignParameterField key={parameter.kind === 'text' && typeof value === 'string' ? value : undefined}
             parameter={parameter} work={work} value={value}
             error={failure?.key === parameter.key ? failure.message : undefined}
@@ -627,7 +663,8 @@ export const DESIGN_LIBRARY_CSS = `
 .dce-libparams > .dce-hint{margin:0}
 .dce-libpill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:999px;background:var(--dce-row-sel);font-size:var(--dce-label-size);font-weight:var(--dce-medium);white-space:nowrap}
 .dce-libpill:hover{background:color-mix(in srgb,var(--dce-text) 9%,transparent)}
-.dce-libpill i{width:6px;height:6px;border-radius:50%;background:var(--happier-plugin-color-orange,#E0890B);flex:none}
+.dce-libpill i,.dce-libdot{width:6px;height:6px;border-radius:50%;background:var(--happier-plugin-color-orange,#E0890B);flex:none}
+.dce-lr .dce-libdot{margin:0 6px}
 .dce-libpop{width:352px;padding:0;border-radius:14px;display:flex;flex-direction:column}
 .dce-libhead{display:flex;flex-direction:column;gap:2px;padding:14px 16px 8px}
 .dce-libhead b{font-weight:var(--dce-semi)}
@@ -657,6 +694,8 @@ export const DESIGN_LIBRARY_CSS = `
 .dce-fbox.quiet{color:var(--dce-text2)}
 .dce-fbox .v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dce-fbox em,.dce-libdest em{font-style:normal;color:var(--dce-text3)}
+/* The open picker needs to paint above its sibling fields in the hosted form. */
+.dce-lib-destination:has(.dce-libdest){position:relative;z-index:1}
 .dce-libdest{max-height:240px;overflow-y:auto;max-width:100%;width:var(--dce-menu-w,360px);padding:4px;border-radius:12px;display:flex;flex-direction:column;gap:1px}
 .dce-libdest .dce-mi2[aria-checked=true]{font-weight:var(--dce-medium);background:var(--dce-row-sel)}
 .dce-libparams{display:flex;flex-direction:column;padding:6px 14px;border-radius:12px;box-shadow:inset 0 0 0 1px var(--dce-divider)}

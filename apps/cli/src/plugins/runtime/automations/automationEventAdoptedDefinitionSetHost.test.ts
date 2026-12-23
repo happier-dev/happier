@@ -3,7 +3,7 @@ import { admitCheckpointedPluginEventObservationV1 } from '@happier-dev/plugin-s
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { AutomationEventAdmitInputV1Schema } from '@happier-dev/protocol/automations/event';
+import { AutomationEventAdmitInputV1Schema, AutomationEventSourceStatusReportV1Schema, type AutomationEventSourceStatusReportV1 } from '@happier-dev/protocol/automations/event';
 import { buildSep3415EventSourceInstanceIdV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1, SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -28,6 +28,7 @@ import {
   type PluginMachineMaterializationRefV1,
   type PluginWebhookInvocationReferenceV1,
   MAX_AUTOMATION_EVENT_PAYLOAD_UTF8_BYTES,
+  type AutomationEventSourcesListInputV1,
   MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE,
   SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
   readServerHttpRequestBodyUtf8ByteLengthV1,
@@ -54,6 +55,7 @@ import {
   readAutomationEventPreviewEnrollmentForHost,
 } from './automationEventAdoptedDefinitionSetHost';
 import { createAutomationEventActionExecutor } from './automationEventActionExecutor';
+import { createPluginInvocationActionsService } from '../invocation/services/actions';
 import { readAdoptedHealthCheckBatch } from '@/deployments/healthChecks/readAdoptedHealthCheckBatch';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -318,7 +320,7 @@ describe('Automation Event adopted-definition host factory', () => {
     ]);
     const pollOwner = createOwner(createDefinition({ kind: 'checkpointedPull', watcherMaterializationRef: materialization }, 'poll'));
     const matchedEvent = { eventId: 'delivery-matched', name: sourceConfig.eventName,
-      timestamp: new Date(15).toISOString(), data: { team: privateValue } };
+      timestamp: new Date(15).toISOString(), data: { team: privateValue, priority: 1e308 } };
     const pollRequest = Promise.withResolvers<AutomationEventAdmitHttpRequestV1>();
     const pollObserver = createSep3415EventObserverManager({
       resolveTransport: () => ({
@@ -352,15 +354,25 @@ describe('Automation Event adopted-definition host factory', () => {
     try {
       const handle = kit.registration('actions', SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1);
       if (!handle) throw new Error('Expected the subscribed MCP handler');
-      const context = {
-        signal: new AbortController().signal, caller: { kind: 'host', domain: 'ingress', originSurface: 'webhook' },
-        services: { actions: { execute: async (actionId: string, input: unknown) => {
+      const signal = new AbortController().signal;
+      const ingressCaller = { kind: 'host', domain: 'ingress', originSurface: 'webhook',
+        contribution: { id: SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1,
+          qualifiedId: `${pluginId}/${SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1}` } } as const;
+      const statuses: AutomationEventSourceStatusReportV1[] = [];
+      const actions = createPluginInvocationActionsService({
+        seed: { signal, caller: ingressCaller, surface: 'background', plugin: { id: pluginId, version: '1.0.0' },
+          contribution: { id: SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1,
+            qualifiedId: `${pluginId}/${SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1}` },
+          occurrenceId, sourceCustody, isOccurrenceCurrent: () => true,
+          resolveCurrentPluginMaterializationRef: () => materialization },
+        invokeContributedAction: async () => { throw new Error('Expected only host Actions'); },
+        actionExecutor: { execute: async (actionId, input) => {
           if (actionId === 'automation.event.sources.list') {
             const webhookInvocationReference = readCurrentPluginWebhookInvocationReferenceV1();
             if (!webhookInvocationReference) throw new Error('Expected the current delivery lease');
-            return owner.listPublicProjection({
+            return { ok: true, result: await owner.listPublicProjection({
               accountId: 'account-1', input: AutomationEventSourcesListInputV1Schema.parse(input), webhookInvocationReference,
-            });
+            }) };
           }
           if (actionId === 'automation.event.admit') {
             const requests = await collectPreparedAdmissionRequests(await owner.prepareAdmission({
@@ -368,32 +380,47 @@ describe('Automation Event adopted-definition host factory', () => {
               randomBytes: length => new Uint8Array(length).fill(5),
             }));
             sent.push(...requests);
-            return { results: requests.flatMap(request => request.hostEvidence.t === 'encrypted'
+            return { ok: true, result: { results: requests.flatMap(request => request.hostEvidence.t === 'encrypted'
               ? request.hostEvidence.definitions.map(({ outcome }) => outcome.kind === 'matched'
                 ? { kind: 'admitted', runId: 'run-1', checkpointSafe: true }
                 : { kind: 'skipped', reason: outcome.reason, checkpointSafe: true })
-              : []) };
+              : []) } };
           }
-          return {};
-        } } },
-      } as unknown as PluginInvocationContext;
+          if (actionId === 'automation.event.source.status.report') {
+            statuses.push(AutomationEventSourceStatusReportV1Schema.parse(input));
+            return { ok: true, result: {} };
+          }
+          throw new Error(`Unexpected host Action: ${actionId}`);
+        } },
+      });
+      // Only the unused SDK context fields are absent. Nested Actions use the actual daemon front door.
+      const context = { signal, caller: ingressCaller, surface: 'background', services: { actions } } as unknown as PluginInvocationContext;
+      const sendVerifiedDelivery = (deliveryId: string, rawBody: string) => {
+        const body = new TextEncoder().encode(rawBody);
+        const { lease, ...referenceWithoutLease } = reference;
+        return runWithPluginWebhookInvocationReferenceV1({
+          referenceWithoutLease: { ...referenceWithoutLease, deliveryId },
+          readLease: () => lease,
+          signal,
+        }, async () => handle({ v: 1, endpoint: { webhookEndpointId: endpoint.webhookEndpointId, sourceInstanceId,
+          webhookContribution: endpoint.webhookContribution },
+          delivery: { deliveryId, attempt: 1, replay: 0, receivedAtMs: 16, providerDeliveryId: deliveryId },
+          request: { contentType: 'application/json', headers: [], rawBodyBytes: body.byteLength, rawBodyBase64: encodeBase64(body, 'base64') },
+          verified: { verifier: 'standard_webhooks_v1' } }, context));
+      };
       for (const [deliveryId, event] of [
         ['delivery-rejected', { ...matchedEvent, eventId: 'event-rejected', data: { team: 'other' } }],
         ['delivery-matched', { ...matchedEvent, cursor: 'webhook-cursor' }],
         ['delivery-conflict', { ...matchedEvent, cursor: 'webhook-cursor', data: { team: privateValue, priority: 'urgent' } }],
       ] as const) {
-        const body = new TextEncoder().encode(JSON.stringify(event));
-        const { lease, ...referenceWithoutLease } = reference;
-        await expect(runWithPluginWebhookInvocationReferenceV1({
-          referenceWithoutLease: { ...referenceWithoutLease, deliveryId },
-          readLease: () => lease,
-          signal: context.signal,
-        }, () => handle({ v: 1, endpoint: { webhookEndpointId: endpoint.webhookEndpointId, sourceInstanceId,
-          webhookContribution: endpoint.webhookContribution },
-          delivery: { deliveryId, attempt: 1, replay: 0, receivedAtMs: 16, providerDeliveryId: deliveryId },
-          request: { contentType: 'application/json', headers: [], rawBodyBytes: body.byteLength, rawBodyBase64: encodeBase64(body, 'base64') },
-          verified: { verifier: 'standard_webhooks_v1' } }, context))).resolves.toEqual({ kind: 'settled', disposition: 'accepted' });
+        await expect(sendVerifiedDelivery(deliveryId, JSON.stringify(event))).resolves.toEqual({ kind: 'settled', disposition: 'accepted' });
       }
+      // Keep the overflow as a JSON number literal in the already-verified worker delivery.
+      const overflow = JSON.stringify({ ...matchedEvent, eventId: 'event-overflow' }).replace('"priority":1e+308', '"priority":1e309');
+      await expect(sendVerifiedDelivery('delivery-overflow', overflow))
+        .resolves.toEqual({ kind: 'retry', code: 'plugin_action_input_schema_invalid' });
+      expect(statuses.at(-1)).toMatchObject({ kind: 'source', ...selector, eventRef,
+        state: 'attention', code: 'plugin_action_input_schema_invalid', lastDispositionAt: null, admittedDelta: 0 });
       expect(sent.map(request => request.hostEvidence)).toMatchObject([
         { t: 'encrypted', webhookInvocationReference: { ...reference, deliveryId: 'delivery-rejected' },
           definitions: [{ outcome: { kind: 'skipped', reason: 'filtered' } }] },
@@ -406,6 +433,7 @@ describe('Automation Event adopted-definition host factory', () => {
         { ...endpoint, deliveryId: 'delivery-rejected' },
         { ...endpoint, deliveryId: 'delivery-matched' },
         { ...endpoint, deliveryId: 'delivery-conflict' },
+        { ...endpoint, deliveryId: 'delivery-overflow' },
       ]);
       await pollObserver.reconcileSubscriptions([{ ...sourceConfig, subscriptionId: triggerId, mode: 'poll' }]);
       const polled = await pollRequest.promise;
@@ -735,34 +763,36 @@ describe('Automation Event adopted-definition host factory', () => {
     expect(encryptedOwner.readPublicProjection()).toEqual({ kind: 'initializing' });
   });
 
-  it('reads one current checkpointed definition through the Action and the host recovery binding', async () => {
+  it.each([2, MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE + 1])('reads only the selected definition among %i rows without replacing the adopted catalog', async (catalogSize) => {
     let sourceStillCurrent = true;
     let callerCurrent = true;
+    let revision = '7';
+    const stored = [
+      { ...storedDefinition(), observationOnly: { kind: 'observationOnly' as const } },
+      ...Array.from({ length: catalogSize - 1 }, (_, index) => storedDefinition({
+        triggerId: AutomationTriggerIdSchema.parse(`other-trigger-${index}`),
+        sourceSelectorId: secondSourceSelectorId,
+      })),
+    ];
+    // Home's stored-definition boundary owns exact selection and pagination.
     const readStoredDefinitions = vi.fn(async ({ input }: Readonly<{
-      input: { knownRevision?: string };
+      input: AutomationEventSourcesListInputV1;
     }>) => {
-      if (input.knownRevision === '7') {
-        return sourceStillCurrent
-          ? { kind: 'unchanged' as const, revision: '7', eventDeclarationRelease }
-          : {
-            kind: 'page' as const,
-            revision: '8',
-            eventDeclarationRelease,
-            definitions: [],
-            nextCursor: null,
-          };
+      if (input.knownRevision === revision) {
+        return { kind: 'unchanged' as const, revision, eventDeclarationRelease };
       }
+      const selected = input.definition;
+      const rows = !sourceStillCurrent ? [] : selected === undefined ? stored : stored.filter(row =>
+        row.automationId === selected.automationId && row.triggerId === selected.triggerId
+        && row.triggerRevision === selected.triggerRevision && row.sourceSelectorId === selected.sourceSelectorId);
+      const start = Number(input.cursor ?? 0);
+      const end = Math.min(start + (input.pageSize ?? MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE), rows.length);
       return {
-        kind: 'page' as const,
-        revision: '7',
-        eventDeclarationRelease,
-        definitions: [
-          { ...storedDefinition(), observationOnly: { kind: 'observationOnly' as const } },
-          storedDefinition({ triggerId: AutomationTriggerIdSchema.parse('other-trigger'), sourceSelectorId: secondSourceSelectorId }),
-        ],
-        nextCursor: null,
+        kind: 'page' as const, revision, eventDeclarationRelease,
+        definitions: rows.slice(start, end), nextCursor: end < rows.length ? String(end) : null,
       };
     });
+    const definition = { automationId: 'automation-1', triggerId, triggerRevision, sourceSelectorId };
     const owner = createAutomationEventAdoptedDefinitionSetHostV1({
       credentials,
       caller,
@@ -778,6 +808,14 @@ describe('Automation Event adopted-definition host factory', () => {
       resolveAccountEncryptionMaterial: async () => null,
     });
 
+    // A finite requester owner starts without any adopted watcher catalog.
+    await expect(owner.readCurrentCheckpointedPullSource({ reset: definition })).resolves.toMatchObject(definition);
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(1);
+    expect(readStoredDefinitions).toHaveBeenLastCalledWith(expect.objectContaining({
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE, definition },
+    }));
+    expect(owner.readPublicProjection()).toEqual({ kind: 'initializing' });
+
     await expect(owner.refresh()).resolves.toEqual({ kind: 'adopted', revision: '7' });
     const send = createAutomationEventActionExecutor({
       credentials,
@@ -787,9 +825,8 @@ describe('Automation Event adopted-definition host factory', () => {
       resolveAdoptedDefinitionSet: () => owner,
     });
     const transport = { kind: 'checkpointedPull' } as const;
-    const definition = { automationId: 'automation-1', triggerId, triggerRevision, sourceSelectorId };
     const read = (
-      input: Extract<Parameters<typeof send>[0], { actionId: 'automation.event.sources.list' }>['input'],
+      input: unknown,
     ) => send({
       actionId: 'automation.event.sources.list', caller: { ...actionCaller, kind: 'plugin' }, input,
     });
@@ -804,7 +841,7 @@ describe('Automation Event adopted-definition host factory', () => {
     });
     expect(readStoredDefinitions).toHaveBeenCalledTimes(1);
     expect(readStoredDefinitions).toHaveBeenLastCalledWith(expect.objectContaining({
-      input: { transport, pageSize: 500, knownRevision: '7' },
+      input: { transport, pageSize: MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE, definition },
     }));
     await expect(read({ transport, definition, knownRevision: '7' })).resolves.toEqual({ kind: 'unchanged', revision: '7' });
     await expect(read({ transport, definition: { ...definition, triggerRevision: triggerRevision + 1 }, knownRevision: '7' }))
@@ -816,6 +853,9 @@ describe('Automation Event adopted-definition host factory', () => {
     await expect(read({ transport, definition })).resolves.toMatchObject({ ok: false });
     callerCurrent = true;
 
+    revision = '8';
+    owner.invalidate();
+    readStoredDefinitions.mockClear();
     await expect(owner.readCurrentCheckpointedPullSource({
       reset: {
         automationId: 'automation-1',
@@ -824,17 +864,24 @@ describe('Automation Event adopted-definition host factory', () => {
         sourceSelectorId,
       },
     })).resolves.toMatchObject({
-      automationId: 'automation-1',
-      triggerId,
-      triggerRevision,
-      sourceSelectorId,
+      ...definition,
       sourceConfig: { repositoryId: 42 },
       observationOnly: { kind: 'observationOnly' },
       observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller },
     });
     expect(readStoredDefinitions).toHaveBeenLastCalledWith(expect.objectContaining({
-      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, knownRevision: '7' },
+      input: { transport, pageSize: MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE, definition },
     }));
+
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(1);
+    expect(owner.readPublicProjection()).toMatchObject({
+      kind: 'available', revision: '7', definitions: stored.map(row => ({ triggerId: row.triggerId })),
+    });
+    // The exact read must not consume the pending full-catalog invalidation.
+    readStoredDefinitions.mockClear();
+    await expect(owner.reconcileCatalog()).resolves.toEqual({ kind: 'adopted', revision: '8' });
+    expect(readStoredDefinitions.mock.calls.every(([request]) => request.input.definition === undefined)).toBe(true);
+    expect(owner.readPublicProjection()).toMatchObject({ kind: 'available', revision: '8', definitions: stored.map(row => ({ triggerId: row.triggerId })) });
 
     await expect(owner.readCurrentCheckpointedPullSource({
       reset: {
@@ -844,6 +891,10 @@ describe('Automation Event adopted-definition host factory', () => {
         sourceSelectorId: secondSourceSelectorId,
       },
     })).resolves.toBeNull();
+
+    await expect(read({ transport, definition, knownRevision: '8' })).resolves.toEqual({ kind: 'unchanged', revision: '8' });
+    await expect(read({ transport, definition: { ...definition, triggerRevision: triggerRevision + 1 }, knownRevision: '8' }))
+      .resolves.toEqual({ kind: 'page', revision: '8', definitions: [], nextCursor: null });
 
     sourceStillCurrent = false;
     await expect(read({ transport, definition, knownRevision: '7' }))

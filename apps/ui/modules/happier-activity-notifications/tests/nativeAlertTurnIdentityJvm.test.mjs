@@ -485,6 +485,17 @@ fun main(args: Array<String>) {
   var requests = 0
   var expectedToken = "test-token"
   val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+  // Which Home answers at the plain-HTTP address, by its public identity.
+  var answeringHome = "home-identity"
+  var identityReads = 0
+  server.createContext("/v1/features") { exchange ->
+    identityReads += 1
+    check(exchange.requestHeaders.getFirst("Authorization") == null) { "the public identity read carried the sign-in" }
+    val bytes = if (scenario == "unreadable_home") "<html>router</html>".toByteArray()
+      else """{"features":{},"capabilities":{"serverIdentity":{"serverIdentityId":"$answeringHome"}}}""".toByteArray()
+    exchange.sendResponseHeaders(200, bytes.size.toLong())
+    exchange.responseBody.use { it.write(bytes) }
+  }
   server.createContext("/") { exchange ->
     requests += 1
     check(exchange.requestHeaders.getFirst("Authorization") == "Bearer $expectedToken") { "native read used a different Home or predecessor bearer" }
@@ -521,14 +532,17 @@ fun main(args: Array<String>) {
   server.start()
   fun machinePreparation(version: Int, home: String = "srv-1", name: String = "edge-1", predecessor: Boolean = false): String {
     val bearer = if (predecessor) """"token":"test-token",""" else ""
-    return """{"v":$version,"homes":[{"v":$version,"serverId":"$home","apiEndpoint":"http://127.0.0.1:\${server.address.port}","accountId":"acc-1","credential":{$bearer"encryptionMode":"$mode"},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview","remoteAlertsAllowed":true,"machineOfflineNames":{"machine-1":"$name"}}]}"""
+    val identity = if (scenario == "unknown_home" || predecessor && version == 1) "" else ""","homeServerIdentityId":"home-identity""" + '"'
+    return """{"v":$version,"homes":[{"v":$version,"serverId":"$home"$identity,"apiEndpoint":"http://127.0.0.1:\${server.address.port}","accountId":"acc-1","credential":{$bearer"encryptionMode":"$mode"},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview","remoteAlertsAllowed":true,"machineOfflineNames":{"machine-1":"$name"}}]}"""
   }
   try {
     check(ActivityPreviewCredential.update(context, "srv-1", "acc-1", expectedToken))
-    for (case in listOf("plain", "e2ee", "runner", "stale_account", "foreign_machine", "republished_metadata", "old_preparation", "network_failure", "revoked_preparation", "status_only", "recovered")) {
+    for (case in listOf("plain", "e2ee", "runner", "stale_account", "foreign_machine", "republished_metadata", "old_preparation", "network_failure", "revoked_preparation", "status_only", "recovered", "another_home", "unreadable_home", "unknown_home")) {
       scenario = case
       mode = if (case in listOf("e2ee", "republished_metadata")) "e2ee" else "plain"
       requests = 0
+      identityReads = 0
+      answeringHome = if (case == "another_home") "another-home" else "home-identity"
       if (case == "old_preparation") preparedFile.writeText(machinePreparation(1, predecessor = true))
       else check(ActivityPreparedContext.write(context, machinePreparation(2)))
       val phase = if (case == "recovered") "recovered" else "offline"
@@ -538,6 +552,7 @@ fun main(args: Array<String>) {
       val alert = MachineRemoteAlert.parse(message) ?: error("alert rejected")
       val enriched = ActivityNotificationPresenter.enrichedMessage(context, message, alert)
       println("$case|\${enriched.data["title"]}|\${enriched.data["message"]}|$requests")
+      if (case in listOf("another_home", "unreadable_home")) check(identityReads == 1) { "the address was not asked which Home answers" }
       if (case == "recovered") {
         ActivityNotificationPresenter.present(context, message, alert)
         check(ExpoPresentationDelegate.presented == 1)
@@ -554,6 +569,7 @@ fun main(args: Array<String>) {
         check(ExpoPresentationDelegate.notifications.isEmpty())
       }
     }
+    answeringHome = "home-identity"
     for (case in listOf("plain_collaborator", "legacy_collaborator", "other_collaborator", "self_collaborator", "legacy_owner", "rotated_owner")) {
       scenario = case
       mode = if (case == "plain_collaborator") "plain" else "e2ee"
@@ -564,7 +580,7 @@ fun main(args: Array<String>) {
         "rotated_owner", "other_collaborator", "self_collaborator" -> """, "sessionSelfWrappingKey":"$selfKey""""
         else -> """, "sessionLegacyEnvelopeKey":"CQ==""""
       }
-      check(ActivityPreparedContext.write(context, """{"v":2,"homes":[{"v":2,"serverId":"srv-1","apiEndpoint":"http://127.0.0.1:\${server.address.port}","accountId":"acc-1","credential":{"encryptionMode":"$mode"$keyMaterial},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview","remoteAlertsAllowed":true}]}"""))
+      check(ActivityPreparedContext.write(context, """{"v":2,"homes":[{"v":2,"serverId":"srv-1","homeServerIdentityId":"home-identity","apiEndpoint":"http://127.0.0.1:\${server.address.port}","accountId":"acc-1","credential":{"encryptionMode":"$mode"$keyMaterial},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview","remoteAlertsAllowed":true}]}"""))
       val body = """{"type":"activity_alert","v":2,"serverId":"srv-1","sessionId":"sess-1","accountId":"acc-1","event":{"type":"ready","sequenceDomain":"session_transcript","messageSeq":42},"previewBehavior":"title_only"}"""
       val message = RemoteMessage(mapOf("body" to body, "title" to "Happier", "message" to "Generic Session status"))
       val alert = ActivityRemoteAlert.parse(message) ?: error("Session alert rejected")
@@ -787,6 +803,9 @@ class FirebaseMessagingDelegate(val context: android.content.Context) {
       'network_failure|Happier|Generic machine status|1',
       'revoked_preparation|Happier|Generic machine status|2', 'status_only|Happier|Generic machine status|0',
       'recovered|Happier|Generic machine status|0',
+      // Another machine has the plain-HTTP address, or nobody can say which Home it is: no signed request, no preview.
+      'another_home|Happier|Generic machine status|0', 'unreadable_home|Happier|Generic machine status|0',
+      'unknown_home|Happier|Generic machine status|0',
       'plain_collaborator|Session title|Generic Session status|2',
       'legacy_collaborator|Session title|Generic Session status|2',
       'other_collaborator|Happier|Generic Session status|2',

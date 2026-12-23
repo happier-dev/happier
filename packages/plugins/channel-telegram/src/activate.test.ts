@@ -140,6 +140,27 @@ describe('Telegram Channel plugin activation', () => {
       .toEqual(PACKAGED_UI_TRANSLATION_BUNDLES.map(({ locale }) => locale).sort());
   });
 
+  it('translates every text of the Telegram setup form in each packaged locale', () => {
+    const setup = PLUGIN_MANIFEST.contributes.actions?.find(({ id }) => id === TELEGRAM_CHANNEL_ACTION_IDS.setup);
+    type Text = string | Readonly<{ key: string; fallback: string }>;
+    type Field = Readonly<{ path: string; title?: Text; description?: Text; placeholder?: Text;
+      options?: readonly Readonly<{ value: string; label: Text }>[] }>;
+    const hints = setup?.inputHints as Readonly<{ title?: Text; description?: Text; submitLabel?: Text; fields: readonly Field[] }>;
+    const texts: [string, Text | undefined][] = [['title', hints.title], ['description', hints.description],
+      ['submitLabel', hints.submitLabel], ...hints.fields.flatMap(field => [
+        [`${field.path}.title`, field.title], [`${field.path}.description`, field.description],
+        [`${field.path}.placeholder`, field.placeholder],
+        ...(field.options ?? []).map(option => [`${field.path}.${option.value}`, option.label]),
+      ] as [string, Text | undefined][])];
+    const untranslated = texts.flatMap(([where, text]) => {
+      if (text === undefined) return [];
+      if (typeof text === 'string') return [`${where}: plain text`];
+      const missing = PACKAGED_UI_TRANSLATION_BUNDLES.filter(({ messages }) => !messages[text.key]?.trim());
+      return missing.length ? [`${where}: ${missing.map(({ locale }) => locale).join(', ')}`] : [];
+    });
+    expect(untranslated).toEqual([]);
+  });
+
   it('declares remote Telegram delivery and setup remediation as writesRemote', () => {
     const action = (id: string) => PLUGIN_MANIFEST.contributes.actions?.find((candidate) => candidate.id === id);
 

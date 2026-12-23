@@ -103,7 +103,7 @@ export function isWorkspaceBundleLockActive(
 export function observeWorkspaceBundleLock(
   lockPath: string,
   options?: { staleAfterMs?: number; nowMs?: number },
-): { active: boolean; ownerId: string | null };
+): { active: boolean; ownerId: string | null; localOwnerPid: number | null };
 export function withWorkspaceBundleLock<T, TimeoutMs extends number | null = number>(
   fn: (context: WorkspaceBundleLockContext) => Promise<T> | T,
   options: WorkspaceBundleLockOptions<T, TimeoutMs> & { signal?: AbortSignal },

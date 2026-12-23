@@ -62,7 +62,7 @@ import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflow
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { SESSION_RPC_METHODS, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
-import { artifactViewRoute } from './artifactViewRoute';
+import { reviewViewRoute } from './artifactViewRoute';
 import { openReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
@@ -283,6 +283,8 @@ describe('Artifact composed view reads', () => {
             id, title: id, isDecrypted: true, header: { title: id, kind: 'markdown' }, body: body(id),
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         }, 'owner'));
+        // Restoring storage after disconnect can rearm a real-clock sweep in the preceding fixture's cleanup.
+        sync?.disconnectServer();
         const { served } = await setup('document', undefined, false, request => home.handle(request.path, {
             method: request.method,
             ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
@@ -463,7 +465,7 @@ describe('Artifact composed view reads', () => {
         }
     });
 
-    it('previews the accepted mixed Review New round roster and replays its Workflow once', async () => {
+    it('requires the addressed Profile consent on the retained Workflow New round', async () => {
         const reviewId = 'review-workflow-new-round';
         const nativeReads = installSessionActionRpcBoundary(request => {
             if (request.method.endsWith(RPC_METHODS.CAPABILITIES_DESCRIBE)) return EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
@@ -475,7 +477,9 @@ describe('Artifact composed view reads', () => {
             throw new Error(`A Workflow repeat must not replay its leaf RPC: ${request.method}`);
         });
         const runId = '11111111-1111-4111-8111-111111111111';
-        const selected = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review this repository.', reviewers: [
+        const profileId = 'plugin.review/paid';
+        const profileSourceCustody = { kind: 'development' as const, registeredRootId: 'selected-root' };
+        const selected = ReviewStartInputSchema.parse({ profileId, profileSourceCustody, scope: 'repository', instructions: 'Review this repository.', reviewers: [
             { kind: 'engine', engineId: 'codex' },
             { kind: 'session', session: { serverId: 'review-home', sessionId: 'existing-reviewer' } },
             { kind: 'person', principal: { kind: 'account', accountId: 'owner' }, required: false },
@@ -537,9 +541,16 @@ describe('Artifact composed view reads', () => {
             } });
         const inventoryHttp = await createExternalActionAccountHttpBoundary({ serverUrl: served.homes.owner!.serverUrl,
             serverIdentityId: 'srv_review_new_round_workflow', accountId: 'owner', machineId: 'review-machine',
-            actionId: 'review.engines.list', tokenEpoch: 0, requesterInvocation: 'none', execute() {
-                return ReviewEngineInventorySchema.parse({ items: [{ engineId: 'codex', value: 'codex', label: 'Codex',
-                    enabled: true, capabilities: { structuredNarration: false } }] });
+            actionId: 'review.engines.list', tokenEpoch: 0, requesterInvocation: 'none', execute(input) {
+                expect(input).toMatchObject({ profileSelections: [{ engineId: 'codex', profileId, profileSourceCustody }] });
+                const engine = { engineId: 'codex', value: 'codex', label: 'Codex',
+                    enabled: true, capabilities: { structuredNarration: false } };
+                return ReviewEngineInventorySchema.parse({ items: [engine], selectionItems: [
+                    { ...engine, profileId, profileSourceCustody: { kind: 'development', registeredRootId: 'stale-root' },
+                        enabled: false, available: false, unavailableCode: 'execution_run_profile_stale' },
+                    { ...engine, profileId, profileSourceCustody,
+                        costConsent: { optionKey: 'acceptCharge', title: 'Approve paid review' } },
+                ] });
             } });
         http = { handle: async (url, init) => await inventoryHttp.handle(url, init) ?? workflowHttp.handle(url, init) };
         const scope = captureActiveServerAccountScopeLifetime()?.scope;
@@ -568,9 +579,12 @@ describe('Artifact composed view reads', () => {
             expect(text).toContain('reviewWalkthrough.detail.continuesSession');
             expect(text).toContain('reviewWalkthrough.detail.askedAgain');
             expect(text).toContain('reviewWalkthrough.detail.optional');
+            expect(confirmation.findByTestId('review-start-cost-consent')).not.toBeNull();
             if (!chrome.current) throw new Error('Expected confirmation footer');
             const footer = await renderScreen(<>{chrome.current.footer}</>);
             try {
+                expect(footer.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(true);
+                await confirmation.pressByTestIdAsync('review-start-cost-consent');
                 await waitForHomeGovernance(async () => {
                     await footer.update(<>{chrome.current!.footer}</>);
                     expect(footer.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false);
@@ -1319,6 +1333,26 @@ describe('Artifact composed view reads', () => {
         }
     });
 
+    it('reserves the conversations action for a legacy Doc while its text is opening', async () => {
+        const pending = createDeferred<Response>();
+        const { served, head, row } = await setup('document', undefined, false,
+            request => request.path === '/v1/artifacts/document' ? pending.promise.then(response => response.clone()) : undefined, true);
+        const legacyHeader = { ...row.header!, kind: 'document' };
+        await act(async () => { getStorage().getState().addArtifact({ ...row, header: legacyHeader }); });
+        const screen = await renderScreen(<OpenView id="document" />);
+        try {
+            await vi.waitFor(() => expect(served.requests.some(request => request.path === '/v1/artifacts/document')).toBe(true));
+            expect(screen.findByTestId('artifact:comments')).not.toBeNull();
+            expect(served.requests.some(request => request.path.includes('anchorDocArtifactId=document'))).toBe(false);
+            await act(async () => { pending.resolve(Response.json({ ...head, header: encodePlainArtifactStoredContent(legacyHeader) })); });
+            await vi.waitFor(() => expect(screen.findByTestId('artifact:body')).not.toBeNull());
+            expect(screen.findByTestId('artifact:comments')).not.toBeNull();
+        } finally {
+            pending.resolve(Response.json(head));
+            await screen.unmount();
+        }
+    });
+
     it.each([false, true])('opens an unloaded own Doc with one exact read and no inventory read (edit=%s)', async edit => {
         const pending = createDeferred<Response>();
         const { served, head } = await setup('document', undefined, false,
@@ -1327,6 +1361,7 @@ describe('Artifact composed view reads', () => {
         try {
             expect(screen.findByTestId(edit ? 'artifact-editor:unavailable' : 'artifact:notFound') === null).toBe(true);
             expect(screen.findByTestId(edit ? 'artifact-editor:loading' : 'artifact:bodyLoading') !== null).toBe(true);
+            if (!edit) expect(screen.findByTestId('artifact:bodyLoading-loading-spinner')).not.toBeNull();
             await act(async () => { pending.resolve(Response.json(head)); });
             await vi.waitFor(() => expect(screen.findByTestId(edit ? 'artifact-editor:save' : 'artifact:body') !== null).toBe(true));
             if (edit) expect(screen.findByTestId('artifact-editor:body:source')?.props.value).toBe('The garden keeps one cedar tree.');
@@ -1414,17 +1449,24 @@ describe('Artifact composed view reads', () => {
         }
     });
 
-    it.each([{ status: 404, title: 'artifacts.notFound' }, { status: 403, title: 'artifacts.error' }] as const)('names the phone header by its state once a cold Artifact fails to open, never leaving it blank (G3b, HTTP $status)', async ({ status, title }) => {
+    it.each([{ status: 404, state: 'artifacts.notFound', tab: 'artifacts.notFound' }, { status: 403, state: 'artifacts.error', tab: 'artifacts.kind' }] as const)('names the phone header by its kind once a cold Artifact fails to open, and its tab by what settled, never blank (G3b, HTTP $status)', async ({ status, state, tab }) => {
         await setup('document', undefined, false,
             request => request.path === '/v1/artifacts/document'
                 ? Response.json({ error: status === 404 ? 'not_found' : 'forbidden' }, { status }) : undefined, true);
         const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
         const { t } = await import('@/text');
         const chromeTitles: (string | null | undefined)[] = [];
-        const publisher = { setTitle: (value: string | null | undefined) => { chromeTitles.push(value); } };
+        const pageTitles: (string | null | undefined)[] = [];
+        const publisher = {
+            setTitle: (value: string | null | undefined) => { chromeTitles.push(value); },
+            setPageTitle: (value: string | null | undefined) => { pageTitles.push(value); },
+        };
         const screen = await renderScreen(<NavigationTitleChromeProvider showsTitle publisher={publisher}><OpenView id="document" /></NavigationTitleChromeProvider>);
         try {
-            await vi.waitFor(() => expect(chromeTitles.at(-1)).toBe(t(title)));
+            await vi.waitFor(() => expect(chromeTitles.at(-1)).toBe(t('artifacts.kind')), { timeout: 10_000 });
+            expect(screen.getTextContent()).toContain(t(state));
+            // A desktop tab has no row or census to name a cold missing Artifact; the settled page names it (1440 blank tab).
+            expect(pageTitles.at(-1)).toBe(t(tab));
         } finally {
             await screen.unmount();
         }
@@ -1501,14 +1543,14 @@ describe('Artifact composed view reads', () => {
         await screen.unmount();
     });
     it.each(['pane', 'page'] as const)('never mounts cached approval custody as a Document in the %s', async presentation => {
-        const row: DecryptedArtifact = { id: 'approval', title: 'Review request', isDecrypted: true,
-            header: { kind: 'approval_request.v1', title: 'Review request', serverIdentityId: 'home' },
+        const row: DecryptedArtifact = { id: 'approval', sourceServerId: 'reading-home', title: 'Review request', isDecrypted: true,
+            header: { kind: 'approval_request.v1', title: 'Review request', serverIdentityId: 'unregistered-asking-home' },
             body: 'retained request envelope', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
         const screen = await renderScreen(<ArtifactView artifactId={row.id} artifact={row} presentation={presentation} />);
         // Keep even a failing privacy assertion from dumping the renderer's custody tree.
         expect(screen.findByTestId('artifact:body') !== null).toBe(false);
         expect(screen.findByTestId('artifact:actions') !== null).toBe(false);
-        expect(screen.tree.root.findByType('Redirect').props.href).toBe('/inbox?item=approval%3Ahome%3Aapproval');
+        expect(screen.tree.root.findByType('Redirect').props.href).toBe('/inbox?item=approval%3Areading-home%3Aapproval');
         await screen.unmount();
     });
     it('shows a saved widget as the widget itself, never its stored definition as a document', async () => {
@@ -1526,6 +1568,22 @@ describe('Artifact composed view reads', () => {
         expect(screen.findByTestId('artifact:history') !== null).toBe(true);
         await screen.unmount();
     });
+    it('tells a Team member without the key how an encrypted Team item opens, and keeps account recovery for their own item', async () => {
+        const { t } = await import('@/text');
+        const locked = { id: 'keyless', title: null, header: null, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            kind: 'other' as const, kindHint: null, isDecrypted: false as const, storageMode: 'e2ee' as const,
+            availability: { kind: 'locked' as const, reason: 'key_not_held' as const } };
+        for (const [artifact, title, body] of [
+            [{ ...locked, access: 'edit' as const, owner: { kind: 'team' as const, teamId: 'team-1' } }, t('artifacts.browser.locked.title'), t('artifacts.browser.locked.body')],
+            [{ ...locked, access: 'owner' as const, ownerAccountId: 'account' }, t('settingsAccount.restoreRequiredTitle'), t('settingsAccount.secretKeyMissing')],
+        ] as const) {
+            const screen = await renderScreen(<ArtifactView artifactId="keyless" artifact={artifact} presentation="page" />);
+            expect(screen.findByTestId('artifact:locked')).toBeTruthy();
+            expect(screen.getTextContent()).toContain(title);
+            expect(screen.getTextContent()).toContain(body);
+        }
+    });
+
     it('retains a known Review body read refusal and retries through its Artifact owner', async () => {
         let refused = true;
         const row: DecryptedArtifact = { id: 'document', title: 'Known Review', isDecrypted: true,
@@ -1928,7 +1986,7 @@ describe('Artifact composed view reads', () => {
             await waitForHomeGovernance(() => expect(screen.findByTestId('review-finding-seen-link:seen-root-0:earlier-root')).not.toBeNull());
             // The canonical Expo boundary renders Link as an inert native node; its href is the navigation contract.
             expect(screen.findByTestId('review-finding-seen-link:seen-root-0:earlier-root')?.props.href)
-                .toBe(artifactViewRoute('authorized-earlier', { thread: 'earlier-root' }));
+                .toBe(reviewViewRoute('authorized-earlier', { thread: 'earlier-root' }));
             expect(screen.findAll(node => typeof node.type === 'string'
                 && String(node.props.testID).startsWith('review-finding-seen-link:seen-root-0:'))).toHaveLength(3);
             // The external recycler retains the complete result; off-screen matches are not truncated.

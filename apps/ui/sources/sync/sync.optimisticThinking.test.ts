@@ -3,6 +3,8 @@ import React from 'react';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import type { RenderScreenResult } from '@/dev/testkit/render/renderScreen';
@@ -157,6 +159,37 @@ function currentPendingInputFeaturesResponse(): Response {
                 pendingInput: { protocolVersion: 1 },
             },
         },
+    });
+}
+
+function scopedPendingHomeRead(path: string): Response | null {
+    if (path === '/v1/features') return currentPendingInputFeaturesResponse();
+    if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+    if (path === '/health' || path === '/v1/auth/ping') return new Response(null, { status: 200 });
+    return null;
+}
+
+async function installScopedPendingOutboxHomeFixture(
+    accountIdsByOrigin: ReadonlyMap<string, string>,
+    pendingResponse: (path: string, init?: RequestInit) => Response,
+): Promise<void> {
+    vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (serverUrl) => {
+        const accountId = accountIdsByOrigin.get(new URL(serverUrl).origin);
+        if (!accountId) return null;
+        return { token: createAccountTokenForTests(accountId, {
+            expiresAtSeconds: Math.floor(Date.now() / 1000) + 3600,
+        }) };
+    });
+    const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    setRuntimeFetch(async (input) => {
+        const url = new URL(String(input));
+        if (!accountIdsByOrigin.has(url.origin)) return new Response(null, { status: 404 });
+        return scopedPendingHomeRead(url.pathname) ?? new Response(null, { status: 404 });
+    });
+    runtimeFetchWithServerReachabilityMock.mockImplementation(async ({ url, init }: { url: string; init?: RequestInit }) => {
+        const target = new URL(url);
+        if (!accountIdsByOrigin.has(target.origin)) return new Response(null, { status: 404 });
+        return scopedPendingHomeRead(target.pathname) ?? pendingResponse(target.pathname, init);
     });
 }
 
@@ -1024,11 +1057,18 @@ describe('sync.sendMessage optimistic thinking', () => {
             ...createSession({ sessionId }), serverId: scoped.id, encryptionMode: 'plain', pendingVersion: 1,
         }]);
         // Token-only plain Account: use the real scoped authority and transport resolution.
-        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token: tokenForSub('scoped-refresh-account') });
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({
+            token: createAccountTokenForTests('scoped-refresh-account', { expiresAtSeconds: Math.floor(Date.now() / 1000) + 3600 }),
+        });
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch(async (input) => scopedPendingHomeRead(new URL(String(input)).pathname) ?? new Response(null, { status: 404 }));
         let release!: () => void;
-        const gate = new Promise<void>(resolve => { release = resolve; });
+        const gate = new Promise<void>((resolve) => { release = resolve; });
         runtimeFetchWithServerReachabilityMock.mockImplementation(async ({ url }: { url: string }) => {
-            if (url.endsWith('/v1/features')) return currentPendingInputFeaturesResponse();
+            const path = new URL(url).pathname;
+            const homeRead = scopedPendingHomeRead(path);
+            if (homeRead) return homeRead;
+            if (path !== `/v2/sessions/${sessionId}/pending`) return new Response(null, { status: 404 });
             await gate;
             return Response.json({ pending: [] });
         });
@@ -1251,103 +1291,94 @@ describe('sync.sendMessage optimistic thinking', () => {
 
     it('replays identical scoped enqueue identities independently through the real Sync scheduler', async () => {
         vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
-        try {
-            const sessionId = 'same-session';
-            const localId = 'same-local';
-            const serverAUrl = 'https://pending-a.example.test';
-            const serverBUrl = 'https://pending-b.example.test';
-            const profileA = await upsertServerProfile({ serverUrl: serverAUrl, name: 'Pending A' });
-            const profileB = await upsertServerProfile({ serverUrl: serverBUrl, name: 'Pending B' });
-            const scopeA = { serverId: profileA.id, accountId: 'account-a' } as const;
-            const scopeB = { serverId: profileB.id, accountId: 'account-b' } as const;
-            storage.getState().applySessions([{ ...createSession({ sessionId }), encryptionMode: 'plain' }]);
-            (await savePendingOutboxMessage(pendingOutboxFixture({ sessionId, localId, text: 'scope A' }), scopeA));
-            (await savePendingOutboxMessage(pendingOutboxFixture({ sessionId, localId, text: 'scope B' }), scopeB));
+        const sessionId = 'same-session';
+        const localId = 'same-local';
+        const serverAUrl = 'https://pending-a.example.test';
+        const serverBUrl = 'https://pending-b.example.test';
+        const profileA = await upsertServerProfile({ serverUrl: serverAUrl, name: 'Pending A' });
+        const profileB = await upsertServerProfile({ serverUrl: serverBUrl, name: 'Pending B' });
+        const scopeA = { serverId: profileA.id, accountId: 'account-a' } as const;
+        const scopeB = { serverId: profileB.id, accountId: 'account-b' } as const;
+        storage.getState().applySessions([{ ...createSession({ sessionId }), encryptionMode: 'plain' }]);
+        (await savePendingOutboxMessage(pendingOutboxFixture({ sessionId, localId, text: 'scope A' }), scopeA));
+        (await savePendingOutboxMessage(pendingOutboxFixture({ sessionId, localId, text: 'scope B' }), scopeB));
 
-            vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (serverUrl) => ({
-                token: tokenForSub(serverUrl === serverAUrl ? 'account-a' : 'account-b'),
-                secret: Buffer.from(new Uint8Array(32).fill(serverUrl === serverAUrl ? 1 : 2)).toString('base64url'),
-            }));
-            runtimeFetchWithServerReachabilityMock.mockImplementation(async ({ url, init }: { url: string; init?: RequestInit }) =>
-                url.endsWith('/v1/features')
-                    ? currentPendingInputFeaturesResponse()
-                    : Response.json({
-                        pending: { localId: JSON.parse(String(init?.body ?? '{}')).localId },
-                        requestedAction: JSON.parse(String(init?.body ?? '{}')).requestedAction
-                            ?? { v: 1, kind: 'enqueue' },
-                    }));
+        await installScopedPendingOutboxHomeFixture(new Map([
+            [serverAUrl, scopeA.accountId],
+            [serverBUrl, scopeB.accountId],
+        ]), (path, init) => {
+            if (path !== `/v2/sessions/${sessionId}/pending` || init?.method !== 'POST') return new Response(null, { status: 404 });
+            const body = JSON.parse(String(init.body)) as { localId: string; requestedAction: unknown };
+            return Response.json({ pending: { localId: body.localId }, requestedAction: body.requestedAction ?? { v: 1, kind: 'enqueue' } });
+        });
 
-            const { sync } = await import('./sync');
-            // Replay A, then B, matching the order produced by a reload followed by a server switch.
-            for (const replayLocalId of (await replayPersistedPendingOutboxForSession(sessionId, scopeA))) {
-                (sync as any).schedulePendingOutboxOperationRetry({ sessionId, localId: replayLocalId, outboxScope: scopeA });
-            }
-            for (const replayLocalId of (await replayPersistedPendingOutboxForSession(sessionId, scopeB))) {
-                (sync as any).schedulePendingOutboxOperationRetry({ sessionId, localId: replayLocalId, outboxScope: scopeB });
-            }
-
-            await vi.advanceTimersByTimeAsync(1_000);
-            await vi.waitFor(async () => {
-                const posts = runtimeFetchWithServerReachabilityMock.mock.calls
-                    .map(([request]) => request as { serverUrl: string; init?: RequestInit })
-                    .filter((request) => request.init?.method === 'POST');
-                expect(posts).toHaveLength(2);
-                expect(posts.map((request) => request.serverUrl).sort()).toEqual([serverAUrl, serverBUrl].sort());
-                expect(posts.map((request) => String(request.init?.body)).sort()).toEqual([
-                    pendingOutboxFixture({ sessionId, localId, text: 'scope A' }).request.body,
-                    pendingOutboxFixture({ sessionId, localId, text: 'scope B' }).request.body,
-                ].sort());
-                expect((await loadPendingOutboxForSession(sessionId, scopeA))).toEqual([]);
-                expect((await loadPendingOutboxForSession(sessionId, scopeB))).toEqual([]);
-            });
-        } finally {
-            vi.useRealTimers();
+        const { sync } = await import('./sync');
+        // Replay A, then B, matching the order produced by a reload followed by a server switch.
+        for (const replayLocalId of (await replayPersistedPendingOutboxForSession(sessionId, scopeA))) {
+            sync.schedulePendingOutboxOperationRetry({ sessionId, localId: replayLocalId, outboxScope: scopeA });
         }
-    });
+        for (const replayLocalId of (await replayPersistedPendingOutboxForSession(sessionId, scopeB))) {
+            sync.schedulePendingOutboxOperationRetry({ sessionId, localId: replayLocalId, outboxScope: scopeB });
+        }
 
+        await vi.advanceTimersByTimeAsync(1_000);
+        await vi.waitFor(async () => {
+            const posts = runtimeFetchWithServerReachabilityMock.mock.calls
+                .map(([request]) => request as { serverUrl: string; init?: RequestInit })
+                .filter((request) => request.init?.method === 'POST');
+            expect(posts).toHaveLength(2);
+            expect(posts.map((request) => request.serverUrl).sort()).toEqual([serverAUrl, serverBUrl].sort());
+            expect(posts.map((request) => String(request.init?.body)).sort()).toEqual([
+                pendingOutboxFixture({ sessionId, localId, text: 'scope A' }).request.body,
+                pendingOutboxFixture({ sessionId, localId, text: 'scope B' }).request.body,
+            ].sort());
+            expect((await loadPendingOutboxForSession(sessionId, scopeA))).toEqual([]);
+            expect((await loadPendingOutboxForSession(sessionId, scopeB))).toEqual([]);
+        });
+    });
 
     it('replays identical scoped cancellations independently through the real Sync scheduler', async () => {
         vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
-        try {
-            const sessionId = 'same-cancel-session';
-            const localId = 'same-cancel-local';
-            const serverAUrl = 'https://cancel-a.example.test';
-            const serverBUrl = 'https://cancel-b.example.test';
-            const profileA = await upsertServerProfile({ serverUrl: serverAUrl, name: 'Cancel A' });
-            const profileB = await upsertServerProfile({ serverUrl: serverBUrl, name: 'Cancel B' });
-            const scopeA = { serverId: profileA.id, accountId: 'cancel-account-a' } as const;
-            const scopeB = { serverId: profileB.id, accountId: 'cancel-account-b' } as const;
-            storage.getState().applySessions([{ ...createSession({ sessionId }), encryptionMode: 'plain' }]);
-            (await savePendingOutboxMessage(pendingOutboxFixture({ sessionId, localId, text: 'cancel A', operation: 'cancel' }), scopeA));
-            (await savePendingOutboxMessage(pendingOutboxFixture({ sessionId, localId, text: 'cancel B', operation: 'cancel' }), scopeB));
+        const sessionId = 'same-cancel-session';
+        const localId = 'same-cancel-local';
+        const serverAUrl = 'https://cancel-a.example.test';
+        const serverBUrl = 'https://cancel-b.example.test';
+        const profileA = await upsertServerProfile({ serverUrl: serverAUrl, name: 'Cancel A' });
+        const profileB = await upsertServerProfile({ serverUrl: serverBUrl, name: 'Cancel B' });
+        const scopeA = { serverId: profileA.id, accountId: 'cancel-account-a' } as const;
+        const scopeB = { serverId: profileB.id, accountId: 'cancel-account-b' } as const;
+        storage.getState().applySessions([{ ...createSession({ sessionId }), encryptionMode: 'plain' }]);
+        (await savePendingOutboxMessage(pendingOutboxFixture({ sessionId, localId, text: 'cancel A', operation: 'cancel' }), scopeA));
+        (await savePendingOutboxMessage(pendingOutboxFixture({ sessionId, localId, text: 'cancel B', operation: 'cancel' }), scopeB));
 
-            vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (serverUrl) => ({
-                token: tokenForSub(serverUrl === serverAUrl ? 'cancel-account-a' : 'cancel-account-b'),
-            }));
+        await installScopedPendingOutboxHomeFixture(new Map([
+            [serverAUrl, scopeA.accountId],
+            [serverBUrl, scopeB.accountId],
+        ]), (path, init) =>
+            path === `/v2/sessions/${sessionId}/pending/${localId}` && init?.method === 'DELETE'
+                ? new Response(null, { status: 200 })
+                : new Response(null, { status: 404 }));
 
-            const { sync } = await import('./sync');
-            // Replay A, then B, matching the order produced by a reload followed by a server switch.
-            for (const replayLocalId of (await replayPersistedPendingOutboxForSession(sessionId, scopeA))) {
-                (sync as any).schedulePendingOutboxOperationRetry({ sessionId, localId: replayLocalId, outboxScope: scopeA });
-            }
-            for (const replayLocalId of (await replayPersistedPendingOutboxForSession(sessionId, scopeB))) {
-                (sync as any).schedulePendingOutboxOperationRetry({ sessionId, localId: replayLocalId, outboxScope: scopeB });
-            }
-
-            await vi.advanceTimersByTimeAsync(1_000);
-            await vi.waitFor(async () => {
-                const deletes = runtimeFetchWithServerReachabilityMock.mock.calls
-                    .map(([request]) => request as { serverUrl: string; url: string; init?: RequestInit })
-                    .filter((request) => request.init?.method === 'DELETE');
-                expect(deletes).toHaveLength(2);
-                expect(deletes.map((request) => request.serverUrl).sort()).toEqual([serverAUrl, serverBUrl].sort());
-                expect(deletes.every((request) => request.url.endsWith(`/v2/sessions/${sessionId}/pending/${localId}`))).toBe(true);
-                expect((await loadPendingOutboxForSession(sessionId, scopeA))).toEqual([]);
-                expect((await loadPendingOutboxForSession(sessionId, scopeB))).toEqual([]);
-            });
-        } finally {
-            vi.useRealTimers();
+        const { sync } = await import('./sync');
+        // Replay A, then B, matching the order produced by a reload followed by a server switch.
+        for (const replayLocalId of (await replayPersistedPendingOutboxForSession(sessionId, scopeA))) {
+            sync.schedulePendingOutboxOperationRetry({ sessionId, localId: replayLocalId, outboxScope: scopeA });
         }
+        for (const replayLocalId of (await replayPersistedPendingOutboxForSession(sessionId, scopeB))) {
+            sync.schedulePendingOutboxOperationRetry({ sessionId, localId: replayLocalId, outboxScope: scopeB });
+        }
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        await vi.waitFor(async () => {
+            const deletes = runtimeFetchWithServerReachabilityMock.mock.calls
+                .map(([request]) => request as { serverUrl: string; url: string; init?: RequestInit })
+                .filter((request) => request.init?.method === 'DELETE');
+            expect(deletes).toHaveLength(2);
+            expect(deletes.map((request) => request.serverUrl).sort()).toEqual([serverAUrl, serverBUrl].sort());
+            expect(deletes.every((request) => request.url.endsWith(`/v2/sessions/${sessionId}/pending/${localId}`))).toBe(true);
+            expect((await loadPendingOutboxForSession(sessionId, scopeA))).toEqual([]);
+            expect((await loadPendingOutboxForSession(sessionId, scopeB))).toEqual([]);
+        });
     });
 
     it.each([

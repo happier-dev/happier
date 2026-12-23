@@ -1,15 +1,30 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createPluginPagePlacementFixture } from '@/dev/testkit/fixtures/pluginPageProjectionFixture';
+import { resolvePluginPages } from '@/components/plugins/pages/pluginPages';
+import { AppShellPluginUiProjectionValueProvider, type AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
+import { usePluginDestinationRowRenderer } from './usePluginDestinationRowRenderer';
+import type { DesktopWindowTarget } from '@happier-dev/protocol/actions/actionSpecs';
+import { createWorkspaceNavigationAdapter } from './workspaceNavigationAdapter';
 import { createWorkspaceState } from './workspaceState';
 import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
-import { resolveCompactAppDestinations } from '../destinations/compactAppDestinationCatalog';
+import { resolveCompactAppDestinations, resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
+
+const frontDoorExecute = vi.hoisted(() => vi.fn(async (
+    _action: string, _input: { target?: DesktopWindowTarget }, _context: unknown,
+) => ({ ok: true as const, result: {} })));
 
 // Native host acquisition is the real external boundary; role selection and the menu stay real.
 vi.mock('@tauri-apps/api/core', () => ({ invoke: async () => ({
     activity: { kind: 'available' }, pet: { kind: 'available' }, windows: { kind: 'available' },
 }) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
+// The front-door executor crosses into the native Action effect; the row/menu and request construction stay real.
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', () => ({
+    createFrontDoorActionExecute: () => frontDoorExecute,
+}));
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -24,7 +39,7 @@ vi.mock('react-native-unistyles', async () => {
 import { readBrowserAppWindowRecord } from '@/desktop/window/appWindowBoot';
 import { resolveWorkspaceOpenModeFromPointer, useWorkspaceOpenActions } from './useWorkspaceOpenActions';
 
-afterEach(() => { standardCleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { standardCleanup(); vi.unstubAllGlobals(); frontDoorExecute.mockClear(); });
 
 describe('workspace Session window menu', () => {
     it('offers the native Session presentation through the shared row builder and keeps phone tabs ordinary', async () => {
@@ -103,6 +118,132 @@ describe('workspace Session window menu', () => {
                 .toEqual(['workspace.open.window']);
         });
     });
+
+    it('keeps ordinary existing-tab moves while sending an addressed Back route through the native window Action', async () => {
+        vi.stubGlobal('isTauri', true);
+        const state = createWorkspaceState({ id: 'retained', target: { kind: 'settings', params: { pageId: 'usage' } }, pinned: false, preview: false });
+        const workspace = {
+            active: true, state, canGoBack: false, canGoForward: false,
+            desktopPresentation: { serverId: 'home', accountId: 'account', layoutId: 'main' },
+            catalog: resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } }),
+            openHref: () => false, findOpenHref: () => ({ tabId: 'retained', groupId: 'group:1' }),
+            activateTab: () => {}, closeTab: () => {}, closeTabs: () => {}, dispatch: () => {},
+            navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+            registerBackStep: () => () => {}, back: () => {}, forward: () => {},
+        } satisfies WorkspaceNavigationContextValue;
+        function Probe(props: { backHref?: string }) {
+            return React.createElement('menu-probe', { actions: useWorkspaceOpenActions('/settings/usage', undefined,
+                props.backHref === undefined ? undefined : { addressedDestination: { backHref: props.backHref } }) });
+        }
+        const render = (backHref?: string) => <WorkspaceNavigationProvider value={workspace}><Probe {...(backHref === undefined ? {} : { backHref })} /></WorkspaceNavigationProvider>;
+        const screen = await renderScreen(render());
+        await vi.waitFor(() => expect(screen.root.findByType('menu-probe').props.actions.items.map((item: { id: string }) => item.id))
+            .toContain('workspace.open.window'));
+        expect(screen.root.findByType('menu-probe').props.actions.select('workspace.open.window')).toBe(true);
+        await vi.waitFor(() => expect(frontDoorExecute).toHaveBeenCalledOnce());
+        expect(frontDoorExecute).toHaveBeenLastCalledWith('desktop.windows.open', { target: {
+            kind: 'workspaceTab', serverId: 'home', accountId: 'account', layoutId: 'main', tabId: 'retained',
+        } }, expect.objectContaining({ surface: 'ui' }));
+        frontDoorExecute.mockClear();
+
+        await screen.update(render('/settings'));
+        expect(screen.root.findByType('menu-probe').props.actions.select('workspace.open.window')).toBe(true);
+        await vi.waitFor(() => expect(frontDoorExecute).toHaveBeenCalledOnce());
+        expect(frontDoorExecute).toHaveBeenLastCalledWith('desktop.windows.open', { target: {
+            kind: 'destination', serverId: 'home', accountId: 'account', layoutId: 'main', href: '/settings/usage', backHref: '/settings',
+        } }, expect.objectContaining({ surface: 'ui' }));
+    });
+
+    it.each(['browser', 'native'] as const)('opens a qualified Workbench row with or without Back in a %s window while its database root is open', async (host) => {
+        const openPopup = vi.fn<(href: string) => void>();
+        const popupWindow = { open: openPopup, location: { href: '' } };
+        if (host === 'browser') vi.stubGlobal('window', popupWindow);
+        else vi.stubGlobal('isTauri', true);
+        const destination = { pluginId: 'happier.database', localId: 'database-workbench' };
+        const placement = createPluginPagePlacementFixture({ ...destination, title: 'Database Workbench', targetKind: 'app' });
+        const projection = {
+            pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, surfacePlacementsById: { [placement.id]: placement } },
+            pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+            machineId: 'machine', serverId: 'home', platform: 'web', accountLifetime: null,
+            reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' },
+            reloadClientExecutables: () => {},
+        } satisfies AppShellPluginUiProjectionValue;
+        const catalog = resolveCompactAppDestinations({
+            builtins: { externalSessions: false, inbox: true, workflows: false, friends: false },
+            pages: resolvePluginPages({ target: { kind: 'app' }, placements: [placement] }),
+        });
+        const rootSubPath = '~run-on/home/machine/install/target/selector';
+        const tableSubPath = `${rootSubPath}/data/public/orders`;
+        const rootHref = `/plugins/happier.database/database-workbench/${rootSubPath}`;
+        const tableHref = `/plugins/happier.database/database-workbench/${tableSubPath}`;
+        const rootTarget = resolveDestinationRefFromHref(catalog, rootHref)!;
+        const tableTarget = resolveDestinationRefFromHref(catalog, tableHref)!;
+        const state = createWorkspaceState({ id: 'database-root', target: rootTarget, pinned: false, preview: false });
+        const adapter = createWorkspaceNavigationAdapter({
+            getState: () => state, getCatalog: () => catalog, dispatch: () => {}, transport: { commit: () => {} },
+            createId: () => 'new-tab', onChange: () => {},
+        });
+        expect(adapter.findOpenHref(tableHref)?.tabId).toBe('database-root');
+        const workspace = {
+            active: true, state, catalog, canGoBack: false, canGoForward: false,
+            desktopPresentation: { serverId: 'home', accountId: 'account', layoutId: 'main' },
+            openHref: adapter.openHref, findOpenHref: adapter.findOpenHref,
+            activateTab: () => {}, closeTab: () => {}, closeTabs: () => {}, dispatch: () => {},
+            navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+            registerBackStep: () => () => {}, back: () => {}, forward: () => {},
+        } satisfies WorkspaceNavigationContextValue;
+        function Probe({ row }: { row: 'ordinary' | 'withBack' | 'withoutBack' }) {
+            const renderDestinationRow = usePluginDestinationRowRenderer();
+            const renderWithSecondaryActions: Parameters<typeof renderDestinationRow>[0]['renderWithSecondaryActions'] =
+                ({ secondaryActions, onSecondaryAction }) => React.createElement('menu-probe', { secondaryActions, onSecondaryAction });
+            const props = { children: null, renderWithSecondaryActions };
+            return row === 'ordinary'
+                ? renderDestinationRow({ ...props, href: tableHref })
+                : renderDestinationRow({
+                    ...props, destination, subPath: tableSubPath,
+                    ...(row === 'withBack' ? { backLocation: rootSubPath } : {}),
+                });
+        }
+        const render = (row: Parameters<typeof Probe>[0]['row']) => (
+            <AppShellPluginUiProjectionValueProvider value={projection}>
+                <WorkspaceNavigationProvider value={workspace}><Probe row={row} /></WorkspaceNavigationProvider>
+            </AppShellPluginUiProjectionValueProvider>
+        );
+        const screen = await renderScreen(render('ordinary'));
+        const openWindow = async () => {
+            openPopup.mockClear();
+            frontDoorExecute.mockClear();
+            const menu = () => screen.root.findByType('menu-probe').props;
+            await vi.waitFor(() => expect(menu().secondaryActions).toContainEqual(expect.objectContaining({ id: 'workspace.open.window' })));
+            menu().onSecondaryAction('workspace.open.window');
+            if (host === 'browser') {
+                expect(openPopup).toHaveBeenCalledOnce();
+                popupWindow.location.href = new URL(openPopup.mock.calls[0]![0], 'https://happier.example').href;
+                const popup = readBrowserAppWindowRecord();
+                expect(popup).toMatchObject({ homeId: 'home', accountId: 'account' });
+                return popup?.selectedAddress;
+            }
+            await vi.waitFor(() => expect(frontDoorExecute).toHaveBeenCalledOnce());
+            const [action, input] = frontDoorExecute.mock.lastCall!;
+            expect(action).toBe('desktop.windows.open');
+            return input.target;
+        };
+        const nativeScope = { serverId: 'home', accountId: 'account', layoutId: 'main' };
+        expect(await openWindow()).toEqual(host === 'browser'
+            ? { kind: 'destination', target: rootTarget }
+            : { kind: 'workspaceTab', ...nativeScope, tabId: 'database-root' });
+
+        await screen.update(render('withBack'));
+        expect(await openWindow()).toEqual(host === 'browser'
+            ? { kind: 'destination', target: tableTarget }
+            : { kind: 'destination', ...nativeScope, href: tableHref, backHref: rootHref });
+
+        await screen.update(render('withoutBack'));
+        expect(await openWindow()).toEqual(host === 'browser'
+            ? { kind: 'destination', target: tableTarget }
+            : { kind: 'destination', ...nativeScope, href: tableHref });
+    });
+
     it('opens a browser Details tab synchronously without changing the source workspace', async () => {
         const openPopup = vi.fn();
         vi.stubGlobal('window', { open: openPopup });

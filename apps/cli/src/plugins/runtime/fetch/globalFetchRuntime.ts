@@ -9,6 +9,7 @@ import { createPluginWebSocketConnection } from './webSocket';
 import dns from 'node:dns';
 import { isIP } from 'node:net';
 import { loadUndici } from '@/utils/loadUndici';
+import { readTlsLeafFacts } from '@/utils/readTlsLeafFacts';
 import { snapshotPluginHttpStreamRequest, wrapPluginHttpStream } from './stream';
 
 let httpDispatcher: import('undici').Agent | undefined;
@@ -32,16 +33,6 @@ function createRequestAbortController(signal: AbortSignal | undefined): Readonly
     controller,
     dispose: () => signal.removeEventListener('abort', abort),
   };
-}
-
-/** Normalize native Node/Bun peer representations once; unavailable capture is not HTTP failure. */
-function readTlsPeer(url: string, fingerprint: unknown, validFrom: unknown, validTo: unknown): HttpResponse['tlsPeer'] {
-    if (typeof fingerprint !== 'string' || !/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/i.test(fingerprint)
-        || typeof validFrom !== 'string' || typeof validTo !== 'string') return;
-    const notBefore = Date.parse(validFrom);
-    const notAfter = Date.parse(validTo);
-    if (!Number.isFinite(notBefore) || !Number.isFinite(notAfter) || notAfter <= notBefore) return;
-    return Object.freeze({ url, fingerprint256: fingerprint, notBefore, notAfter });
 }
 
 /**
@@ -71,7 +62,8 @@ export function createGlobalFetchRuntime(runtimePolicy: Readonly<{
             if (request.observeTlsPeer && new URL(request.url).protocol === 'https:') {
                 const observe = (fingerprint: unknown, validFrom: unknown, validTo: unknown) => {
                     if (requestAbort.controller.signal.aborted) return;
-                    tlsPeer = readTlsPeer(request.url, fingerprint, validFrom, validTo);
+                    const leaf = readTlsLeafFacts(fingerprint, validFrom, validTo);
+                    tlsPeer = leaf && Object.freeze({ url: request.url, ...leaf });
                 };
                 if (process.versions.bun) {
                     const { checkServerIdentity } = await import('node:tls');

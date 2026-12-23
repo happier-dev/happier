@@ -9,11 +9,15 @@ import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, RegistryCopyLineageV1Schema, RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { decodeBase64, FileUploadSourceV1ProtocolSchema, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID, designCheckHint } from './designActionIds.js';
+import { designActionJsonSchema } from './designActionJsonSchema.js';
+import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID } from './designActionIds.js';
+import { settleDesignBulkWriteFailure } from './designBulkApplyResult.js';
+import { applyDesignFrameOperations, checkAfterEdit } from './designFrameEditing.js';
 import {
     decodeDesignRepoActionMedia, encodeDesignRepoActionMedia, fitDesignRepoActionMediaForEnvelope, resolveDesignRepoActionMedia,
-    DesignRepoActionMediaSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
+    DesignRepoActionMediaSchema, DesignRepoAddImageResultSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
     DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
+    DesignRepoFrameEditResultSchema,
     DesignRepoMarkupConfirmationSchema, DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
     type DesignRepoMarkupConfirmation, type DesignRepoRef, type DesignRepoSaveBasis,
 } from './designRepoContracts.js';
@@ -21,7 +25,7 @@ import { DesignPreferencesSchema, readOpenedDesignBreakpoints } from './designWo
 import { designId } from '../artifacts/designMarkup.js';
 import { decodeDesignImageAsset, DesignPickedImageV1Schema, DesignUploadedImageV1Schema, type DesignPickedImageV1 } from '../artifacts/designMediaImport.js';
 import { designWorkDocument, prepareDesignImageWork, prepareDesignRepoDraftCopy, type DesignWorkCreation } from '../artifacts/designWorkCreation.js';
-import { DESIGN_PACKAGE_MIME_V1, designPackageAssetIdFromSha256, encodeDesignPackageV1, includeDesignWorkAssetIds, mergeDesignWorkMedia, type DesignPackageReadOptionsV1 } from '../artifacts/designPackageV1.js';
+import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, mergeDesignWorkMedia, type DesignPackageReadOptionsV1 } from '../artifacts/designPackageV1.js';
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { openPinnedStoreDesign } from '../artifacts/publishedDesignContentV1.js';
 import { applyDesignParameters, DesignParameterBatchInputSchema, type DesignParameterMedia } from '../artifacts/designParameters.js';
@@ -32,7 +36,7 @@ import { decodeDesignSystemContent, openDesignSystemSnapshot } from '../artifact
 import {
     DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignPageNodeV1Schema, DesignViewportV1Schema,
     DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, designLayerEditUsesMode, editDesignWorkLayers, restoreDesignWork,
-    setDesignWorkModeTokens, type DesignFrameV1, type DesignLayerEditV1, type DesignWorkV1,
+    setDesignWorkModeTokens, setDesignWorkViewports, type DesignFrameV1, type DesignLayerEditV1, type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import {
     DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema,
@@ -61,18 +65,20 @@ export const designWorkMutation = { ref, expectedRevision: revision.optional(), 
     confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional() };
 const mutation = designWorkMutation;
 const frameAddress = { ref, frameId: designId };
+const readRenderTarget = z.strictObject({ frameId: designId });
 export const designCodeFrameAddress = { ...frameAddress, revision: z.optional(revision),
     viewportId: z.optional(designId), modeId: z.optional(designId), nodeId: z.optional(designId) };
 const frameMutation = { ...mutation, frameId: designId, expectedFrameRevision: positive };
 const settingsKey = 'design-preferences';
 const accountStorageId = 'design-account-storage';
 export { emptyWork } from '../artifacts/designWorkCreation.js';
+export { designActionJsonSchema } from './designActionJsonSchema.js';
 
 function fail(code: string, message: string, details?: JsonValue): never {
     throw new PluginError({ code, message, ...(details === undefined ? {} : { details }) });
 }
 
-export function completed<T>(result: T, approvalMessage = 'The Artifact operation needs approval.') {
+export function completed<T>(result: T, approvalMessage = 'This needs approval, so nothing was done. Allow the Action named in the details in the approval settings, then try again.') {
     if (isPluginActionApprovalRequestCreated(result)) {
         fail('design_artifact_approval_required', approvalMessage, result);
     }
@@ -98,7 +104,8 @@ async function executeRepoAction(context: WorkActionContext, localId: typeof ids
             { signal: context.signal, machineId, machineAvailability: 'current' }));
     } catch (error) {
         if (isPluginError(error) && (error.code === 'machine_offline' || error.code === 'machine_unreachable')) {
-            fail('source_unavailable', 'Open this Project on the Machine with this checkout.');
+            throw new PluginError({ ...error.data, code: 'source_unavailable',
+                message: 'Open this Project on the Machine with this checkout.' });
         }
         throw error;
     }
@@ -118,9 +125,14 @@ function readRepoAssetChunk(context: PluginAccountActionContext, ref: DesignRepo
     return executeRepoAction(context, ids.repoRead, ref.machineId, { ref, assetChunk }).then(DesignRepoAssetChunkResultSchema.parse);
 }
 
+async function closeRepoAssetTransfer(context: PluginAccountActionContext, ref: DesignRepoRef, assetTransferClose: string) {
+    await executeRepoAction(context, ids.repoRead, ref.machineId, { ref, assetTransferClose });
+}
+
 async function openRepoWork(context: PluginAccountActionContext, target: DesignRepoRef, options?: WorkReadOptions) {
     const { media, ...repo } = await openRepoWorkEnvelope(context, target, options);
-    return { ...repo, media: media && await resolveDesignRepoActionMedia(media, chunk => readRepoAssetChunk(context, target, chunk)) };
+    return { ...repo, media: media && await resolveDesignRepoActionMedia(media, chunk => readRepoAssetChunk(context, target, chunk),
+        id => closeRepoAssetTransfer(context, target, id)) };
 }
 
 export async function openRepoWorkOnDaemon(context: PluginInvocationContext, target: DesignRepoRef, repoSaveBasis: DesignRepoSaveBasis) {
@@ -148,21 +160,31 @@ export async function openDesignWorkContent(context: WorkActionContext, artifact
     return decodeDesignWorkContent(artifact, bytes, options);
 }
 
+async function readDesignArtifact(context: WorkActionContext, artifactId: string,
+    selected?: { bodyVersion: number; headerVersion?: number },
+    artifactBinaryTransfer?: import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']) {
+    const { artifact } = completed(await context.services.actions.execute('artifact.get', {
+        artifactId, ...(selected ? { revision: selected } : {}),
+    }, { signal: context.signal, ...(artifactBinaryTransfer ? { artifactBinaryTransfer } : {}) }));
+    if (!artifact) fail('design_content_unavailable', 'The Design Artifact could not be opened.');
+    return artifact;
+}
+
 export async function openDesignArtifact(context: WorkActionContext, artifactId: string,
     selected?: { bodyVersion: number; headerVersion?: number }, expectedHomeServerId?: string) {
     let bytes: Uint8Array | undefined;
-    const { artifact } = completed(await context.services.actions.execute('artifact.get', {
-        artifactId, ...(selected ? { revision: selected } : {}),
-    }, {
-        signal: context.signal,
-        artifactBinaryTransfer: { expectedHomeServerId, opened: (id, value) => { if (id === artifactId) bytes = value; } },
-    }));
-    if (!artifact) fail('design_content_unavailable', 'The Design Artifact could not be opened.');
+    const artifact = await readDesignArtifact(context, artifactId, selected, {
+        expectedHomeServerId, opened: (id, value) => { if (id === artifactId) bytes = value; },
+    });
     return { artifact, bytes };
 }
 
-function openDesignArtifactRef(context: PluginAccountActionContext, target: ArtifactRef, selected?: z.infer<typeof revision>) {
+function requireDesignArtifactHome(context: PluginAccountActionContext, target: ArtifactRef) {
     if (target.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');
+}
+
+function openDesignArtifactRef(context: PluginAccountActionContext, target: ArtifactRef, selected?: z.infer<typeof revision>) {
+    requireDesignArtifactHome(context, target);
     return openDesignArtifact(context, target.artifactId, selected);
 }
 
@@ -217,18 +239,24 @@ function encodeRepoMedia(media: DesignParameterMedia) {
     return encodeDesignRepoActionMedia({ assets: media.assets.values(), fontFaces: media.fontFaces });
 }
 
+export async function addRepoImage(context: PluginAccountActionContext, ref: DesignRepoRef,
+    repoSaveBasis: DesignRepoSaveBasis, image: ReturnType<typeof decodeDesignImageAsset>) {
+    return DesignRepoAddImageResultSchema.parse(await executeRepoAction(context, ids.repoSave, ref.machineId, {
+        ref, repoSaveBasis, image: encodeDesignRepoActionMedia({ assets: [image], fontFaces: [] }),
+    }));
+}
+
 type PickedImageUpload = Readonly<{
     source: z.infer<typeof DesignPickedFileSourceV1Schema>; pickedImage: DesignPickedImageV1;
 }>;
 
 async function saveRepo(context: PluginAccountActionContext, basis: RepoMutationBasis, work: DesignWorkV1,
-    title?: string, media?: DesignParameterMedia, upload?: PickedImageUpload) {
+    title?: string, media?: DesignParameterMedia) {
     const result = DesignRepoSaveResultSchema.parse(await executeRepoAction(context, ids.repoSave, basis.ref.machineId, {
         ref: basis.ref, repoSaveBasis: basis.expectedRepoSaveBasis, before: basis.work, work,
         ...(title === undefined ? {} : { title }),
         ...(basis.confirmUnsupportedMarkup ? { confirmUnsupportedMarkup: basis.confirmUnsupportedMarkup } : {}),
         ...(media ? { media: encodeRepoMedia(media) } : {}),
-        ...(upload ? { source: upload.source, pickedImage: upload.pickedImage } : {}),
     }));
     const frames = Object.fromEntries(Object.entries(work.frames).map(([id, frame]) =>
         [id, { ...frame, frameRevision: result.frameRevisions[id] ?? frame.frameRevision }]));
@@ -302,6 +330,20 @@ export function saveDesignSnapshotContent(context: PluginAccountActionContext, a
 type WorkMutation = z.infer<z.ZodObject<typeof mutation>>;
 type ArtifactMutation = z.infer<z.ZodObject<typeof artifactMutation>>;
 type RepoMutation = Omit<WorkMutation, 'ref'> & { ref: DesignRepoRef };
+function requireArtifactMutationRevision(input: WorkMutation) {
+    if (!input.expectedRevision || input.repoSaveBasis || input.confirmUnsupportedMarkup) {
+        fail('design_invalid_edit', 'Read the Artifact Work to get its revision.');
+    }
+    return input.expectedRevision;
+}
+
+function withDesignProject(header: OpenArtifactWork['artifact']['header'], projectKey: string | null, projectSourceId?: string) {
+    const { projectKey: _key, projectSourceId: _source, ...unplaced } = header;
+    return {
+        ...unplaced, ...(projectKey ? { projectKey, ...(projectSourceId ? { projectSourceId } : {}) } : {}),
+    };
+}
+
 export function readMutation(context: PluginAccountActionContext, input: ArtifactMutation, options?: WorkReadOptions): Promise<OpenArtifactWork>;
 export function readMutation(context: PluginAccountActionContext, input: RepoMutation, options?: WorkReadOptions): Promise<RepoMutationBasis>;
 export function readMutation(context: PluginAccountActionContext, input: WorkMutation, options?: WorkReadOptions): Promise<WorkMutationBasis>;
@@ -313,19 +355,10 @@ export async function readMutation(context: PluginAccountActionContext, input: W
             repoSaveBasis: expected, verifyAllObserved: options?.verifyAllObserved === true });
         return { ...basis, expectedRepoSaveBasis: expected, confirmUnsupportedMarkup: input.confirmUnsupportedMarkup };
     }
-    const expected = input.expectedRevision;
-    if (!expected || input.repoSaveBasis || input.confirmUnsupportedMarkup) fail('design_invalid_edit', 'Read the Artifact Work to get its revision.');
+    const expected = requireArtifactMutationRevision(input);
     const basis = await openWork(context, input.ref, options);
     if (!pluginJsonValuesEqual(basis.artifact.revision, expected)) conflict(expected, basis.artifact.revision);
     return basis;
-}
-
-function checkAfterEdit<T extends { ref: DesignWorkRefV1 }>(address: T, work: DesignWorkV1, frameId: string,
-    repoTokenModes?: OpenRepoWork['repoTokenModes']) {
-    const frameRevision = work.frames[frameId]!.frameRevision;
-    const scene = resolveDesignRenderScene(work, { frameId, frameRevision }, undefined, repoTokenModes);
-    if (!scene.ok) return undefined;
-    return designCheckHint({ ...address, frameId, frameRevision, viewportId: scene.viewportId, modeId: scene.modeId });
 }
 
 async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z.ZodObject<typeof frameMutation>>,
@@ -333,40 +366,19 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
     upload?: PickedImageUpload): Promise<Record<string, JsonValue>> {
     const target = input.ref;
     const expected = input.expectedRevision;
-    const asset = image && decodeDesignImageAsset(image);
-    if (upload && (target.kind !== 'repo' || asset)) fail('design_invalid_edit', 'Select a repository Work for the picked file.');
-    const assetId = upload ? designPackageAssetIdFromSha256(upload.pickedImage.mime, upload.source.sha256) : asset?.assetId;
-    const withAsset = (work: DesignWorkV1) => assetId ? includeDesignWorkAssetIds(work, [assetId]) : work;
-    const assertInsertedAssets = (work: DesignWorkV1) => {
-        let assetIds: Set<string> | undefined;
-        for (const edit of operations) {
-            if (edit.op !== 'insert_layers') continue;
-            for (const layer of Object.values(edit.layerTree.nodes)) {
-                if (layer.kind === 'element' && layer.assetId !== undefined) {
-                    assetIds ??= new Set(work.assets);
-                    if (!assetIds.has(layer.assetId)) {
-                        fail('design_invalid_edit', 'The updated work has invalid scene references.');
-                    }
-                }
-            }
-        }
-    };
-    const addedMedia = asset ? { assets: new Map([[asset.assetId, asset]]), fontFaces: [] } : undefined;
     if (target.kind === 'repo') {
-        const basis = await readMutation(context, { ...input, ref: target }, { includeAssets: false });
-        const frame = basis.work.frames[input.frameId];
-        if (frame?.frameRevision !== input.expectedFrameRevision) {
-            fail('version_mismatch', 'The repository Design frame changed. Refresh to open the current version.',
-                frame ? { frameRevision: frame.frameRevision } : undefined);
-        }
-        const workWithAsset = withAsset(basis.work);
-        assertInsertedAssets(workWithAsset);
-        const next = editDesignWorkLayers(workWithAsset, input.frameId, operations, 1, { allowLocked });
-        const saved = await saveRepo(context, basis, next.work, undefined, addedMedia, upload);
-        const designCheck = checkAfterEdit({ ref: target, repoSaveBasis: saved.repoSaveBasis }, saved.work, input.frameId, basis.repoTokenModes);
-        return { repoSaveBasis: saved.repoSaveBasis, frameRevision: saved.work.frames[input.frameId]!.frameRevision,
-            frameRevisions: saved.frameRevisions, result: { inverse: next.inverse }, rebased: false, ...(designCheck ? { designCheck } : {}) };
+        if (!input.repoSaveBasis || expected) fail('design_invalid_edit', 'Read the repository Work to get its save basis.');
+        const { frameId, expectedFrameRevision, repoSaveBasis, confirmUnsupportedMarkup } = input;
+        const saved = DesignRepoFrameEditResultSchema.parse(await executeRepoAction(context, ids.repoSave, target.machineId, {
+            ref: target, repoSaveBasis, edit: { frameId, expectedFrameRevision, operations: [...operations],
+                ...(allowLocked === undefined ? {} : { allowLocked }) },
+            ...(confirmUnsupportedMarkup === undefined ? {} : { confirmUnsupportedMarkup }),
+            ...(upload ? upload : image ? { image } : {}),
+        }));
+        return { ...saved, rebased: false };
     }
+    const asset = image && decodeDesignImageAsset(image);
+    const addedMedia = asset ? { assets: new Map([[asset.assetId, asset]]), fontFaces: [] } : undefined;
     if (!expected || input.repoSaveBasis || input.confirmUnsupportedMarkup) {
         fail('design_invalid_edit', 'Read the Artifact Work to get its revision.');
     }
@@ -381,9 +393,7 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
             || frame?.frameRevision !== input.expectedFrameRevision) {
             conflict(expectedRevision, artifact.revision, frame?.frameRevision);
         }
-        const workWithAsset = withAsset(work);
-        assertInsertedAssets(workWithAsset);
-        return editDesignWorkLayers(workWithAsset, input.frameId, operations, artifact.revision.bodyVersion + 1, { allowLocked });
+        return applyDesignFrameOperations(work, input.frameId, operations, artifact.revision.bodyVersion + 1, allowLocked, asset?.assetId);
     }
 
     const packageRead = asset ? undefined : { prepareSnapshotRewrite: true } as const;
@@ -446,23 +456,16 @@ export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof des
 
 const accountExecution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
 const userAndAgentSurfaces = ['ui', 'cli', 'mcp', 'agent'] as const;
+export const designAccountActionSurfaces = [...userAndAgentSurfaces, 'plugin'] as const;
 
 type DesignAccountAction = Extract<PluginActionDeclaration, { execution: { target: 'account' } }> & {
     run(value: JsonValue, context: PluginAccountActionContext): JsonValue | Promise<JsonValue>;
 };
 
-export function designActionJsonSchema(input: z.core.$ZodType): PluginJsonSchema {
-    return JSON.parse(JSON.stringify(z.toJSONSchema(input, { target: 'draft-07', io: 'input' }),
-        (_, value: unknown) => {
-            if (typeof value !== 'object' || value === null || !('type' in value) || !Array.isArray(value.type)) return value;
-            const { type: variants, ...schema } = value;
-            return { ...schema, anyOf: variants.map(type => ({ type })) };
-        }));
-}
-
-export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localId: string, title: string, input: Schema, write: boolean,
+export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localId: string, title: PluginActionDeclaration['title'], input: Schema, write: boolean,
     run: (input: z.output<Schema>, context: PluginAccountActionContext) => JsonValue | Promise<JsonValue>,
     options: {
+        invokingUi?: true;
         settings?: boolean;
         returnsContent?: DesignAccountAction['returnsContent'];
         personOnly?: boolean;
@@ -473,15 +476,17 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         confirmVerb?: DesignAccountAction['confirmVerb'];
     } = {}): DesignAccountAction {
     const surfaces: DesignAccountAction['surfaces'] = options.surfaces
-        ?? (options.confirmInUi ? [...userAndAgentSurfaces] : [...userAndAgentSurfaces, 'plugin']);
+        ?? (options.confirmInUi ? [...userAndAgentSurfaces] : [...designAccountActionSurfaces]);
     return {
-        title, execution: accountExecution, scopes: ['global'], readOnly: !write,
+        title,
+        execution: options.invokingUi ? { ...accountExecution, invokingUi: true } : accountExecution,
+        scopes: ['global'], readOnly: !write,
         dangerLevel: write ? 'writesRemote' : 'safe',
         ...(!write ? { returnsContent: options.returnsContent ?? 'none' } : {}),
         ...(surfaces.includes('cli') ? { cli: { path: ['design', ...localId.split('/')] } } : {}),
         surfaces,
         ...(write ? { confirmation: options.confirmation ?? {
-            title: `${title}?`,
+            title: `${typeof title === 'string' ? title : title.fallback}?`,
             body: 'Save these changes to your Home.',
             confirmLabel: 'Save',
         } } : {}),
@@ -526,24 +531,63 @@ export function createDesignSnapshotArtifact(context: PluginAccountActionContext
         return context.services.actions.execute('artifact.create', { artifactId, header, uploadHandle }, options).then(completed);
     }
     return context.services.actions.execute('artifact.create', { ...(id ? { artifactId: id } : {}), header, body: snapshot },
-        { signal: context.signal }).then(completed);
+        { signal: context.signal }).then(result => completed(result,
+        // Approving this request creates the design itself, so a second call would create a second one.
+        'The request to create this design is waiting for approval. Approving it saves the design, so do not send it again.'));
 }
 
 const workCreation = { title: z.string().min(1), projectKey: z.optional(designId), projectSourceId: z.optional(designId) };
 const imageUpload = DesignUploadedImageV1Schema.extend({ label: z.string().min(1) });
 
+const putDesignFrameInput = z.strictObject({
+    ...mutation, frame: DesignFrameV1Schema.omit({ frameRevision: true }), title: z.string(),
+    viewport: DesignViewportV1Schema.optional(),
+    parentId: z.union([designId, z.null()]).optional(),
+});
+
+export async function writeDesignFrame(input: z.output<typeof putDesignFrameInput>, context: PluginAccountActionContext) {
+    const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
+    const work = structuredClone(basis.work);
+    if (input.viewport) {
+        if (input.frame.viewportId !== input.viewport.id) fail('design_invalid_edit', 'Select the viewport for this frame.');
+        // Linked frames in a Work that inherited its sizes retain those sizes before the first fixed format is added.
+        if (!work.viewports.length && Object.values(work.frames).some(frame => frame.viewportId === undefined)) {
+            const { breakpoints } = await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis);
+            work.viewports = [...designViewports(work, { breakpoints, personalBreakpoints: [] })];
+        }
+        const previousViewport = work.viewports.find(viewport => viewport.id === input.viewport?.id);
+        if (previousViewport && !pluginJsonValuesEqual(previousViewport, input.viewport)) {
+            fail('design_invalid_edit', 'This viewport already has a different size or name.');
+        }
+        if (!previousViewport) work.viewports.push(input.viewport);
+    }
+    const id = input.frame.frameId;
+    const previous = work.nodes[id];
+    if (previous && previous.kind !== 'frame') fail('design_invalid_edit', 'The Design node is already used by another page.');
+    if (!previous) {
+        const parent = input.parentId == null ? null : work.nodes[input.parentId];
+        if (parent === undefined) fail('design_invalid_edit', 'The parent Design page is missing.');
+        (parent?.children ?? work.roots).push(id);
+    }
+    work.nodes[id] = { kind: 'frame', title: input.title, children: previous?.children ?? [] };
+    const frameRevision = Math.max(nextWorkRevision(basis), (work.frames[id]?.frameRevision ?? 0) + 1);
+    work.frames[id] = { ...input.frame, frameRevision };
+    if ('artifact' in basis) return { ...await save(context, basis, work), frameRevision };
+    return save(context, basis, work);
+}
+
 export const designActions = {
-    [ids.list]: action(ids.list, 'List Design work', z.strictObject({
+    [ids.list]: action(ids.list, { key: 'plugins.design.actions.work.list', fallback: 'List Design work' }, z.strictObject({
         projectKey: z.optional(designId), cursor: z.optional(designId),
     }), false, async ({ projectKey, cursor }, context) => completed(await context.services.actions.execute('artifact.list', {
         kind: DESIGN_WORK_ARTIFACT_KIND_V1, ...(projectKey ? { projectKey } : {}), ...(cursor ? { cursor } : {}),
-    }, { signal: context.signal }))),
-    [ids.systemList]: action(ids.systemList, 'List Design systems', z.strictObject({
+    }, { signal: context.signal })), { invokingUi: true }),
+    [ids.systemList]: action(ids.systemList, { key: 'plugins.design.actions.system.list', fallback: 'List Design systems' }, z.strictObject({
         cursor: z.optional(designId),
     }), false, async ({ cursor }, context) => completed(await context.services.actions.execute('artifact.list', {
         kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, ...(cursor ? { cursor } : {}),
-    }, { signal: context.signal }))),
-    [ids.create]: action(ids.create, 'Create Design work', z.union([
+    }, { signal: context.signal })), { invokingUi: true }),
+    [ids.create]: action(ids.create, { key: 'plugins.design.actions.work.create', fallback: 'Create Design work' }, z.union([
         z.strictObject({ ...workCreation, work: DesignWorkV1Schema.optional() }),
         z.strictObject({ ...workCreation, images: z.array(imageUpload).min(1) }),
     ]), true, (input, context) => {
@@ -552,8 +596,8 @@ export const designActions = {
         return createDesignWork(context, { ...placement,
             ...prepareDesignImageWork(placement.title, images.map(({ data, ...item }) => ({ ...item, bytes: decodeBase64(data) }))),
         });
-    }),
-    [ids.storeAdopt]: action(ids.storeAdopt, 'Use published Design', z.strictObject(storeDesign), true, async ({ kind, source }, context) => {
+    }, { invokingUi: true }),
+    [ids.storeAdopt]: action(ids.storeAdopt, { key: 'plugins.design.actions.store.adopt', fallback: 'Use published Design' }, z.strictObject(storeDesign), true, async ({ kind, source }, context) => {
         const result = completed(await context.services.actions.execute(REGISTRY_ITEMS_READ_ACTION_ID_V1, { kind, ...source },
             { signal: context.signal }));
         const { bytes, snapshot, media, title } = openPinnedStoreDesign(result, kind, source);
@@ -562,10 +606,10 @@ export const designActions = {
             title,
             storeLineage: { source, baseContentHash: computeSha256HexDigest(bytes) },
         }, snapshot, media);
-    }),
-    [ids.listRepo]: action(ids.listRepo, 'List repository Designs', DesignRepoCheckoutAddressSchema, false, async (input, context) =>
+    }, { invokingUi: true }),
+    [ids.listRepo]: action(ids.listRepo, { key: 'plugins.design.actions.work.list-repo', fallback: 'List repository Designs' }, DesignRepoCheckoutAddressSchema, false, async (input, context) =>
         DesignRepoListResultSchema.parse(await executeRepoAction(context, ids.repoList, input.machineId, input))),
-    [ids.copyToRepo]: action(ids.copyToRepo, 'Save Design copy to repository', z.strictObject({
+    [ids.copyToRepo]: action(ids.copyToRepo, { key: 'plugins.design.actions.work.copy-to-repo', fallback: 'Save Design copy to repository' }, z.strictObject({
         ref: designArtifactRef, target: designRepoWorkRef, title: z.string().min(1).optional(),
     }), true, async ({ ref, target, title }, context) => {
         if (ref.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');
@@ -573,8 +617,8 @@ export const designActions = {
             ref: target, source: ref, ...(title === undefined ? {} : { title }),
         }));
         return { ref: target, ...result };
-    }, { surfaces: [...userAndAgentSurfaces] }),
-    [ids.copyToAccount]: action(ids.copyToAccount, 'Save Design copy to Happier Home', z.union([
+    }),
+    [ids.copyToAccount]: action(ids.copyToAccount, { key: 'plugins.design.actions.work.copy-to-account', fallback: 'Save Design copy to Happier Home' }, z.union([
         z.strictObject({ ref: designRepoWorkRef, title: z.string().min(1).optional() }),
         z.strictObject({
             ref: designRepoWorkRef, title: z.string().min(1), draft: DesignWorkV1Schema,
@@ -585,7 +629,8 @@ export const designActions = {
         if (!serverId) fail('design_content_unavailable', 'Open Happier Home to save a Design copy.');
         let contents: Parameters<typeof createDesignWork>[1];
         if ('draft' in input) {
-            const media = input.media && await resolveDesignRepoActionMedia(input.media, chunk => readRepoAssetChunk(context, input.ref, chunk));
+            const media = input.media && await resolveDesignRepoActionMedia(input.media, chunk => readRepoAssetChunk(context, input.ref, chunk),
+                id => closeRepoAssetTransfer(context, input.ref, id));
             contents = prepareDesignRepoDraftCopy({ ...input, media });
         } else {
             const { header, work, media, repoTokenModes } = await openWork(context, input.ref);
@@ -593,12 +638,19 @@ export const designActions = {
         }
         const saved = await createDesignWork(context, contents);
         return { ...saved, ref: { serverId, artifactId: saved.artifactId } };
-    }, { surfaces: [...userAndAgentSurfaces] }),
+    }),
     [ids.read]: {
-        ...action(ids.read, 'Read Design work', z.strictObject({
+        ...action(ids.read, { key: 'plugins.design.actions.work.read', fallback: 'Read Design work' }, z.strictObject({
             ref, revision: revision.optional(), includeAssets: DesignRepoAssetDemandSchema.optional(),
             assetChunk: DesignRepoAssetChunkRequestSchema.optional(),
+            assetTransferClose: z.string().optional(),
+            renderTarget: readRenderTarget.optional(),
         }), false, async (input, context): Promise<JsonValue> => {
+            if (input.assetTransferClose) {
+                if (input.ref.kind !== 'repo') fail('design_invalid_edit', 'Asset transfer is only supported for repository Works.');
+                await closeRepoAssetTransfer(context, input.ref, input.assetTransferClose);
+                return { closed: true };
+            }
             if (input.assetChunk) {
                 if (input.ref.kind !== 'repo') fail('design_invalid_edit', 'Asset chunk transfer is only supported for repository Works.');
                 return readRepoAssetChunk(context, input.ref, input.assetChunk);
@@ -628,17 +680,39 @@ export const designActions = {
                 };
             }
             const { artifact } = basis;
+            const renderTarget = input.renderTarget && (() => {
+                const frame = work.frames[input.renderTarget.frameId];
+                if (!frame) fail('design_frame_not_found', 'The selected frame is unavailable.');
+                const scene = resolveDesignRenderScene(work, { frameId: frame.frameId, frameRevision: frame.frameRevision }, breakpointProjection);
+                if (!scene.ok) fail(scene.code, 'The selected frame cannot be rendered.');
+                return { ref: input.ref, revision: input.revision ?? artifact.revision,
+                    frameId: frame.frameId, frameRevision: frame.frameRevision, viewportId: scene.viewportId, modeId: scene.modeId };
+            })();
             return { artifactId: artifact.artifactId, revision: input.revision ?? artifact.revision, header: artifact.header, work,
-                breakpoints: mergedBreakpoints, breakpointProjection };
-        }, { settings: true, returnsContent: 'files' }),
+                breakpoints: mergedBreakpoints, breakpointProjection, ...(renderTarget ? { renderTarget } : {}) };
+        }, { invokingUi: true, settings: true, returnsContent: 'files' }),
         resultSchema: { type: 'object' } satisfies PluginJsonSchema,
     },
-    [ids.update]: action(ids.update, 'Update Design work', z.strictObject({
+    [ids.update]: action(ids.update, { key: 'plugins.design.actions.work.update', fallback: 'Update Design work' }, z.strictObject({
         ...mutation, title: z.string().min(1).optional(), breakpoints: z.optional(z.nullable(DesignBreakpointsV1Schema)),
         parameters: DesignParametersV1Schema.optional(),
         // The Work's Project, written the way `work/create` writes it; null unlinks the Work from its Project.
         projectKey: z.optional(z.nullable(designId)), projectSourceId: z.optional(designId),
     }), true, async (input, context) => {
+        if (input.ref.kind !== 'repo' && input.projectKey !== undefined
+            && input.title === undefined && input.breakpoints === undefined && input.parameters === undefined) {
+            const expected = requireArtifactMutationRevision(input);
+            requireDesignArtifactHome(context, input.ref);
+            const artifact = await readDesignArtifact(context, input.ref.artifactId);
+            if (artifact.header.kind !== DESIGN_WORK_ARTIFACT_KIND_V1) {
+                fail('design_content_unavailable', 'The selected Artifact is not a Design Work.');
+            }
+            if (!pluginJsonValuesEqual(artifact.revision, expected)) conflict(expected, artifact.revision);
+            return context.services.actions.execute('artifact.update', {
+                artifactId: artifact.artifactId, expectedRevision: expected,
+                header: withDesignProject(artifact.header, input.projectKey, input.projectSourceId),
+            }, { signal: context.signal });
+        }
         const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
         const { breakpoints: previous, ...rest } = basis.work;
         const breakpoints = input.breakpoints === undefined ? previous : input.breakpoints;
@@ -647,20 +721,17 @@ export const designActions = {
         }
         let placed = basis;
         if ('artifact' in basis && input.projectKey !== undefined) {
-            const { projectKey: _key, projectSourceId: _source, ...unplaced } = basis.artifact.header;
-            placed = { ...basis, artifact: { ...basis.artifact, header: {
-                ...unplaced, ...(input.projectKey ? { projectKey: input.projectKey,
-                    ...(input.projectSourceId ? { projectSourceId: input.projectSourceId } : {}) } : {}),
-            } } };
+            placed = { ...basis, artifact: { ...basis.artifact,
+                header: withDesignProject(basis.artifact.header, input.projectKey, input.projectSourceId) } };
         }
         return save(context, placed, { ...rest, ...(breakpoints ? { breakpoints } : {}),
             ...(input.parameters === undefined ? {} : { parameters: input.parameters }) }, input.title);
-    }),
-    [ids.templateApply]: action(ids.templateApply, 'Apply Design template', DesignParameterBatchInputSchema.extend({
+    }, { invokingUi: true }),
+    [ids.templateApply]: action(ids.templateApply, { key: 'plugins.design.actions.template.apply', fallback: 'Apply Design template' }, DesignParameterBatchInputSchema.extend({
         ref, revision: revision.optional(), repoSaveBasis: designRepoSaveBasis.optional(), title: z.string().min(1),
         confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional(),
         projectKey: z.optional(designId), projectSourceId: z.optional(designId),
-    }), true, async ({ ref, revision, repoSaveBasis, confirmUnsupportedMarkup, title, projectKey, projectSourceId, ...batch }, context) => {
+    }), true, async ({ ref, revision, repoSaveBasis, confirmUnsupportedMarkup, title, projectKey, projectSourceId, ...batch }, context): Promise<JsonValue> => {
         const basis = ref.kind === 'repo' ? await readMutation(context, { ref, repoSaveBasis, confirmUnsupportedMarkup, expectedRevision: revision }, { includeAssetMimes: true })
             : revision ? await openDesignWorkRevision(context, ref, revision) : await openWork(context, ref);
         const { work, media } = basis;
@@ -677,18 +748,26 @@ export const designActions = {
         }
         const { serverId } = context.accountScope ?? {};
         if (!serverId) fail('design_content_unavailable', 'Open Happier Home to save a Design copy.');
-        const works = await Promise.all(results.map(async (result, index) => {
-            const workTitle = batch.output === 'per-row'
-                ? result.title ?? (results.length === 1 ? title : `${title} — Item ${index + 1}`)
-                : title;
+        const create = async (result: typeof results[number], workTitle: string) => {
             const saved = await createDesignWork(context, { title: workTitle, projectKey, projectSourceId,
                 work: result.work, media: result.media });
             return { ref: { serverId, artifactId: saved.artifactId }, revision: saved.revision,
                 title: workTitle, frames: result.frames };
+        };
+        if (batch.output !== 'per-row') return { works: [await create(results[0]!, title)] };
+
+        const settled = await Promise.all(results.map(async (result, rowIndex) => {
+            const workTitle = result.title ?? (results.length === 1 ? title : `${title} — Item ${rowIndex + 1}`);
+            try {
+                const work = await create(result, workTitle);
+                return { work, outcome: { rowIndex, title: workTitle, status: 'created' as const, ref: work.ref, revision: work.revision } };
+            } catch (error) {
+                return { outcome: settleDesignBulkWriteFailure(rowIndex, workTitle, error) };
+            }
         }));
-        return { works };
-    }),
-    [ids.duplicate]: action(ids.duplicate, 'Duplicate Design work', z.strictObject({
+        return { works: settled.flatMap(row => row.work ? [row.work] : []), outcomes: settled.map(row => row.outcome) };
+    }, { invokingUi: true }),
+    [ids.duplicate]: action(ids.duplicate, { key: 'plugins.design.actions.work.duplicate', fallback: 'Duplicate Design work' }, z.strictObject({
         ref: designArtifactRef, title: z.string().min(1), revision: revision.optional(), destination: z.literal('personal').optional(),
     }), true, async (input, context) => {
         const { artifact, bytes } = await openDesignArtifactRef(context, input.ref, input.revision);
@@ -702,76 +781,40 @@ export const designActions = {
         return createDesignWork(context, { title: input.title, work, media,
             ...(typeof projectKey === 'string' ? { projectKey } : {}),
             ...(typeof projectSourceId === 'string' ? { projectSourceId } : {}) });
-    }),
-    [ids.pages]: action(ids.pages, 'Update Design pages', z.strictObject({
+    }, { invokingUi: true }),
+    [ids.pages]: action(ids.pages, { key: 'plugins.design.actions.pages.update', fallback: 'Update Design pages' }, z.strictObject({
         ...mutation, roots: z.array(designId), nodes: z.record(designId, DesignPageNodeV1Schema),
     }), true, async (input, context) => {
         const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
         const frames = Object.fromEntries(Object.entries(basis.work.frames).filter(([id]) => input.nodes[id]?.kind === 'frame'));
         return save(context, basis, { ...basis.work, roots: input.roots, nodes: input.nodes, frames });
-    }),
-    [ids.frame]: action(ids.frame, 'Put Design frame', z.union([
-        z.strictObject({
-            ...mutation, frame: DesignFrameV1Schema.omit({ frameRevision: true }), title: z.string(),
-            viewport: DesignViewportV1Schema.optional(),
-            parentId: z.union([designId, z.null()]).optional(),
-        }),
+    }, { invokingUi: true }),
+    [ids.frame]: action(ids.frame, { key: 'plugins.design.actions.frame.put', fallback: 'Put Design frame' }, z.union([
+        putDesignFrameInput,
         // Insert another Work as a template: its frames are copied with the media, tokens and fields they use.
         z.strictObject({
             ...mutation, fromWork: z.strictObject({ ref, frameIds: z.array(designId).min(1).optional() }),
             parentId: z.union([designId, z.null()]).optional(),
         }),
     ]), true, async (input, context) => {
-        const basis = await readMutation(context, input, 'fromWork' in input ? undefined : { prepareSnapshotRewrite: true });
-        if ('fromWork' in input) {
-            const source = await openWork(context, input.fromWork.ref);
-            const copied = copyDesignFrames(basis.work, source, {
-                frameIds: input.fromWork.frameIds, parentId: input.parentId, frameRevision: nextWorkRevision(basis),
-            });
-            return { ...await save(context, basis, copied.work, undefined, copied.media), frameIds: copied.frameIds };
-        }
-        const work = structuredClone(basis.work);
-        if (input.viewport) {
-            if (input.frame.viewportId !== input.viewport.id) fail('design_invalid_edit', 'Select the viewport for this frame.');
-            // Linked frames in a Work that inherited its sizes retain those sizes before the first fixed format is added.
-            if (!work.viewports.length && Object.values(work.frames).some(frame => frame.viewportId === undefined)) {
-                const { breakpoints } = await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis);
-                work.viewports = [...designViewports(work, { breakpoints, personalBreakpoints: [] })];
-            }
-            const previousViewport = work.viewports.find(viewport => viewport.id === input.viewport?.id);
-            if (previousViewport && !pluginJsonValuesEqual(previousViewport, input.viewport)) {
-                fail('design_invalid_edit', 'This viewport already has a different size or name.');
-            }
-            if (!previousViewport) work.viewports.push(input.viewport);
-        }
-        const id = input.frame.frameId;
-        const previous = work.nodes[id];
-        if (previous && previous.kind !== 'frame') fail('design_invalid_edit', 'The Design node is already used by another page.');
-        if (!previous) {
-            const parent = input.parentId == null ? null : work.nodes[input.parentId];
-            if (parent === undefined) fail('design_invalid_edit', 'The parent Design page is missing.');
-            (parent?.children ?? work.roots).push(id);
-        }
-        work.nodes[id] = { kind: 'frame', title: input.title, children: previous?.children ?? [] };
-        work.frames[id] = { ...input.frame, frameRevision: Math.max(nextWorkRevision(basis),
-            (work.frames[id]?.frameRevision ?? 0) + 1) };
-        return save(context, basis, work);
-    }, { settings: true }),
-    [ids.layout]: action(ids.layout, 'Update frame layout', z.strictObject({
+        if (!('fromWork' in input)) return writeDesignFrame(input, context);
+        const basis = await readMutation(context, input);
+        const source = await openWork(context, input.fromWork.ref);
+        const copied = copyDesignFrames(basis.work, source, {
+            frameIds: input.fromWork.frameIds, parentId: input.parentId, frameRevision: nextWorkRevision(basis),
+        });
+        return { ...await save(context, basis, copied.work, undefined, copied.media), frameIds: copied.frameIds };
+    }, { invokingUi: true, settings: true }),
+    [ids.layout]: action(ids.layout, { key: 'plugins.design.actions.layout.update', fallback: 'Update frame layout' }, z.strictObject({
         ...frameMutation, styles: z.record(z.string(), z.union([z.string(), z.null()])),
-    }), true, (input, context) => mutateFrame(context, input, [{ op: 'set_frame_styles', styles: input.styles }])),
-    [ids.viewports]: action(ids.viewports, 'Update Design viewports', z.strictObject({
+    }), true, (input, context) => mutateFrame(context, input, [{ op: 'set_frame_styles', styles: input.styles }]), { invokingUi: true }),
+    [ids.viewports]: action(ids.viewports, { key: 'plugins.design.actions.viewports.update', fallback: 'Update Design viewports' }, z.strictObject({
         ...mutation, viewports: z.array(DesignViewportV1Schema),
     }), true, async (input, context) => {
         const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
-        const previous = new Map(basis.work.viewports.map(viewport => [viewport.id, viewport]));
-        const changed = new Set(input.viewports.filter(viewport => !pluginJsonValuesEqual(viewport, previous.get(viewport.id)))
-            .map(viewport => viewport.id));
-        return save(context, basis, { ...advanceDesignFrameRevisions(basis.work, nextWorkRevision(basis),
-            frame => frame.viewportId !== undefined && changed.has(frame.viewportId)),
-            viewports: input.viewports });
-    }),
-    [ids.modes]: action(ids.modes, 'Update Design modes', z.strictObject({
+        return save(context, basis, setDesignWorkViewports(basis.work, input.viewports, nextWorkRevision(basis)));
+    }, { invokingUi: true }),
+    [ids.modes]: action(ids.modes, { key: 'plugins.design.actions.modes.update', fallback: 'Update Design modes' }, z.strictObject({
         ...mutation, themeModes: DesignTokenModesV1Schema,
     }), true, async (input, context) => {
         const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
@@ -780,12 +823,12 @@ export const designActions = {
         return save(context, basis, { ...advanceDesignFrameRevisions(basis.work, nextWorkRevision(basis),
             frame => frame.modeId !== undefined && changed.has(frame.modeId)),
             themeModes: input.themeModes });
-    }),
-    [ids.layers]: action(ids.layers, 'Read frame layers', z.strictObject(frameAddress), false, async (input, context) => {
+    }, { invokingUi: true }),
+    [ids.layers]: action(ids.layers, { key: 'plugins.design.actions.layers.read', fallback: 'Read frame layers' }, z.strictObject(frameAddress), false, async (input, context) => {
         const basis = await openWork(context, input.ref, { includeAssets: false });
         return { ...readSourceBasis(basis), frame: frameOf(basis.work, input.frameId) };
-    }, { returnsContent: 'files' }),
-    [ids.find]: action(ids.find, 'Find frame layers', z.strictObject({
+    }, { invokingUi: true, returnsContent: 'files' }),
+    [ids.find]: action(ids.find, { key: 'plugins.design.actions.layers.find', fallback: 'Find frame layers' }, z.strictObject({
         ...frameAddress, selector: z.string().min(1),
     }), false, async (input, context) => {
         const basis = await openWork(context, input.ref, { includeAssets: false });
@@ -794,8 +837,8 @@ export const designActions = {
         try { layerIds = findDesignLayers(frame.layerTree, input.selector); }
         catch { fail('design_invalid_edit', 'The layer selector is invalid or unsupported.'); }
         return { layerIds, ...readSourceBasis(basis), frameRevision: frame.frameRevision };
-    }),
-    [ids.edit]: action(ids.edit, 'Edit frame layers', z.union([
+    }, { invokingUi: true }),
+    [ids.edit]: action(ids.edit, { key: 'plugins.design.actions.layers.edit', fallback: 'Edit frame layers' }, z.union([
         z.strictObject({
             ...frameMutation, mutationId: designId, operations: DesignLayerEditBatchV1Schema, allowLocked: z.boolean().optional(),
             image: DesignUploadedImageV1Schema.optional(),
@@ -831,21 +874,21 @@ export const designActions = {
         return { ...await mutateFrame(context, input, input.operations, input.allowLocked, 'image' in input ? input.image : undefined,
             'source' in input ? { source: input.source, pickedImage: input.pickedImage } : undefined),
             mutationId: input.mutationId, verdict: 'committed' };
-    }, { confirmUnlock: true }),
-    [ids.selection]: action(ids.selection, 'Read selected layers', z.strictObject({
+    }, { invokingUi: true, confirmUnlock: true }),
+    [ids.selection]: action(ids.selection, { key: 'plugins.design.actions.selection.read', fallback: 'Read selected layers' }, z.strictObject({
         ...frameAddress, layerIds: z.array(designId),
     }), false, async (input, context) => {
         const basis = await openWork(context, input.ref, { includeAssets: false });
         const frame = frameOf(basis.work, input.frameId);
         return { ...readSourceBasis(basis), frameRevision: frame.frameRevision,
             layers: input.layerIds.flatMap(id => frame.layerTree.nodes[id] ? [{ id, layer: frame.layerTree.nodes[id]! }] : []) };
-    }, { returnsContent: 'files' }),
-    [ids.tokens]: action(ids.tokens, 'Read Design tokens', z.strictObject({ ref }), false, async (input, context) => {
+    }, { invokingUi: true, returnsContent: 'files' }),
+    [ids.tokens]: action(ids.tokens, { key: 'plugins.design.actions.tokens.read', fallback: 'Read Design tokens' }, z.strictObject({ ref }), false, async (input, context) => {
         const source = await openDesignExportSource(context, input.ref);
         const modes = source.kind === 'system' ? source.system.tokenModes : source.tokenModes;
         return { modes, css: projectDesignTokensCss(modes) };
-    }, { returnsContent: 'files' }),
-    [ids.setTokens]: action(ids.setTokens, 'Set Design tokens', z.strictObject({
+    }, { invokingUi: true, returnsContent: 'files' }),
+    [ids.setTokens]: action(ids.setTokens, { key: 'plugins.design.actions.tokens.set', fallback: 'Set Design tokens' }, z.strictObject({
         ...mutation, modeId: designId, tokens: DesignTokensV1Schema,
     }), true, async (input, context) => {
         if (input.ref.kind === 'repo') {
@@ -869,8 +912,8 @@ export const designActions = {
         }
         const basis = decodeDesignWorkContent(artifact, bytes, { prepareSnapshotRewrite: true });
         return save(context, basis, setDesignWorkModeTokens(basis.work, input.modeId, input.tokens, artifact.revision.bodyVersion + 1));
-    }),
-    [ids.code]: action(ids.code, 'Read Design code', z.union([
+    }, { invokingUi: true }),
+    [ids.code]: action(ids.code, { key: 'plugins.design.actions.code.read', fallback: 'Read Design code' }, z.union([
         z.strictObject({ ref, format: z.literal('design-md') }),
         z.strictObject({ ...designCodeFrameAddress, format: z.enum(['react-inline', 'react-tailwind']) }),
     ]), false, async (input, context) => {
@@ -881,10 +924,10 @@ export const designActions = {
         }
         const { format, code } = await readDesignFrameCode(input, context);
         return { format, code };
-    }, { settings: true, returnsContent: 'files' }),
-    [ids.settings]: action(ids.settings, 'Read Design preferences', z.strictObject({}), false,
-        async (_, context) => ({ preferences: await readDesignSettings(context) }), { settings: true }),
-    [ids.updateSettings]: action(ids.updateSettings, 'Save Design preferences', z.strictObject({
+    }, { invokingUi: true, settings: true, returnsContent: 'files' }),
+    [ids.settings]: action(ids.settings, { key: 'plugins.design.actions.settings.read', fallback: 'Read Design preferences' }, z.strictObject({}), false,
+        async (_, context) => ({ preferences: await readDesignSettings(context) }), { invokingUi: true, settings: true }),
+    [ids.updateSettings]: action(ids.updateSettings, { key: 'plugins.design.actions.settings.update', fallback: 'Save Design preferences' }, z.strictObject({
         breakpoints: z.optional(z.nullable(DesignBreakpointsV1Schema)), alwaysIncludePersonalBreakpoints: z.boolean().optional(),
         redesignSessionId: DesignPreferencesSchema.shape.redesignSessionId.unwrap().nullable().optional(),
     }), true, async (input, context) => storage(context).transaction(async tx => {
@@ -900,8 +943,8 @@ export const designActions = {
             await tx.set(settingsKey, preferences, { expectedVersion: entry?.version ?? 'absent', signal: context.signal });
         }
         return { preferences };
-    }, { signal: context.signal }), { settings: true }),
-    [ids.restore]: action(ids.restore, 'Restore Design version', z.union([
+    }, { signal: context.signal }), { invokingUi: true, settings: true }),
+    [ids.restore]: action(ids.restore, { key: 'plugins.design.actions.turn.restore', fallback: 'Restore Design version' }, z.union([
         z.strictObject({ ...artifactMutation, bodyVersion: positive }),
         z.strictObject({ ...artifactMutation, store: z.strictObject(storeDesign) }),
         z.strictObject({ ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema, draft: DesignWorkV1Schema,
@@ -942,7 +985,8 @@ export const designActions = {
         const restored = restoreDesignWork(basis.work, historical.work, basis.artifact.revision.bodyVersion + 1);
         return save(context, { ...basis, media: historical.media }, restored);
     }, {
-        confirmInUi: true,
+        invokingUi: true, confirmInUi: true,
+        surfaces: [...designAccountActionSurfaces],
         confirmVerb: 'Restore',
         confirmation: {
             title: 'Restore Design version?',

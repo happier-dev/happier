@@ -175,10 +175,12 @@ export const sherpaStreamingFinish = vi
 export const sherpaStreamingCancel = localVoiceSpeechOutputBoundary.nativeCancel;
 export const LOCAL_VOICE_STT_PACK_ID = 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17';
 export let localVoiceModelPackFilesystem = initialSpeechBoundary.filesystem;
-export const routerNavigate = vi.fn();
-export const localVoiceRouteState: { pathname: string; segments: string[]; params: Record<string, string | string[] | undefined> } = {
-    pathname: '/', segments: [], params: {},
-};
+const routerMock = vi.hoisted(() => ({
+    routerNavigate: vi.fn(),
+    localVoiceRouteState: { pathname: '/', segments: [] as string[], params: {} as Record<string, string | string[] | undefined> },
+}));
+export const routerNavigate = routerMock.routerNavigate;
+export const localVoiceRouteState = routerMock.localVoiceRouteState;
 
 let nextRecorderPrepareError: Error | null = null;
 let recorderUri: string | null = 'file:///tmp/rec.m4a';
@@ -494,7 +496,9 @@ export async function waitForLocalVoiceState(predicate: (state: LocalVoiceEngine
 export async function loadLocalVoiceEngineWithCompatState(): Promise<
     typeof import('./localVoiceEngine') & Readonly<{ getLocalVoiceState: () => LocalVoiceEngineCompatState }>
 > {
-    const localVoiceEngine = await import('./localVoiceEngine');
+    // Load through the runtime controller's loader, as production does, so its
+    // synchronous accessors (endpointing, automatic UI context) observe this engine.
+    const localVoiceEngine = await (await import('./localVoiceRuntimeController')).loadLocalVoiceEngine();
     // Mirror VoiceSessionRuntime startup with the real local-conversation
     // adapter. Import the engine first so per-test boundary overrides can still
     // be installed before this helper assembles the production adapter.
@@ -964,10 +968,10 @@ export async function installLocalVoiceActionHomeForTests() {
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     const expoRouterMock = createExpoRouterMock({
-        pathname: () => localVoiceRouteState.pathname,
-        segments: () => localVoiceRouteState.segments,
-        params: () => localVoiceRouteState.params,
-        router: { navigate: (...args: any[]) => routerNavigate(...args) },
+        pathname: () => routerMock.localVoiceRouteState.pathname,
+        segments: () => routerMock.localVoiceRouteState.segments,
+        params: () => routerMock.localVoiceRouteState.params,
+        router: { navigate: (...args: unknown[]) => routerMock.routerNavigate(...args) },
     });
     return expoRouterMock.module;
 });

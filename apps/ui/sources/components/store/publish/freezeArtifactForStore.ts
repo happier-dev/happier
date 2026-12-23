@@ -1,4 +1,8 @@
 import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { readCrewArtifactV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
+import { projectPortableCrewV1, readPortableCrewAccountPurposesV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
+import { readCrewPublicationSources } from './readCrewPublicationSources';
+import { portableSetupOmissionLabel } from '@/components/profiles/portableSetupOmissionLabel';
 import { freezeWave2StoreArtifactContentV1, getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import {
   projectBotTemplateArtifactHeaderV1,
@@ -19,6 +23,7 @@ import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1,
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { listWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerActions';
+import { accountWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerQuery';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { StorePublication } from './storePublication';
 
@@ -54,7 +59,8 @@ async function freezeWorkflow(account: LazyActionAccountContext, artifact: Decry
       members.push({ sourceRef: ref.artifactId, key, title: child.metadata.title, definition: child.definition });
     }
 
-    const sets = await listWorkflowTriggerSets({ workflow: artifactId }, { accountLifetime: account.accountLifetime, signal });
+    // A Session's rules are not part of the published Workflow.
+    const sets = accountWorkflowTriggerSets(await listWorkflowTriggerSets({ workflow: artifactId }, { accountLifetime: account.accountLifetime, signal }));
     const existing = workflow.metadata.storeCopy?.automations ?? [];
     if (sets.length === 0) {
       automations.push(...existing.map(recipe => ({ ...recipe, ...(memberKey ? { memberKey } : {}) })));
@@ -135,6 +141,8 @@ export async function freezeArtifactForStore(
     const { registryKind } = policy;
     const body = artifact.body;
     const version = String(artifact.bodyVersion);
+    let removed: StorePublication['removed'];
+    let crewFacts: StorePublication['crew'];
     let payload: StorePublication['payload'] | null;
     if (registryKind === 'workflow') {
       payload = await freezeWorkflow(account, artifact, version, signal);
@@ -190,8 +198,24 @@ export async function freezeArtifactForStore(
           candidate = { artifactId, header: projectBotTemplateArtifactHeaderV1(released), body: JSON.stringify(released) };
         }
       }
+      if (registryKind === 'crew') {
+        const crew = readCrewArtifactV1(candidate);
+        if (!crew) return null;
+        const { copy, removed: omissions, mcpServerIds } = await projectPortableCrewV1(crew, readCrewPublicationSources(scope, signal));
+        candidate = { ...candidate, body: JSON.stringify(copy) };
+        crewFacts = { crewId: artifactId, copy, omissions, authoredNeeds: crew.needs, accountPurposes: readPortableCrewAccountPurposesV1(copy), mcpServerIds,
+          roles: copy.roles.length, presets: copy.presets.length,
+          rows: copy.crew.members.length + Number(!!copy.crew.lead),
+          ...(copy.crew.needs ? { needs: copy.crew.needs } : {}) };
+      }
       const portable = freezeWave2StoreArtifactContentV1(registryKind, candidate);
-      payload = portable ? { kind: registryKind, version, artifactKind: header.kind, ...portable } : null;
+      if (portable) {
+        const { removed: omitted, ...content } = portable;
+        payload = { kind: registryKind, version, artifactKind: header.kind, ...content };
+        removed = (crewFacts?.omissions ?? omitted)?.map(field => ({ label: portableSetupOmissionLabel(field) }));
+      } else {
+        payload = null;
+      }
     } else {
       return null;
     }
@@ -199,7 +223,8 @@ export async function freezeArtifactForStore(
     const publishedAs = readArtifactPublishedAs(header);
     return payload ? {
       name: artifact.title ?? '',
-      publication: { registryKind, payload, ...(registryKind === 'asset' ? { removed: [] } : {}) },
+      publication: { registryKind, payload, ...(registryKind === 'asset' || removed ? { removed: removed ?? [] } : {}),
+        ...(crewFacts ? { crew: crewFacts } : {}) },
       ...(publishedAs ? { publishedAs } : {}),
     } : null;
   } finally { account.dispose(); }

@@ -1,5 +1,5 @@
 import type { RpcLocalActionContext } from '@/api/rpc/types';
-import type { ActionExecutorContext } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
 import type { UsageLimitContinuationResult } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
 import type { RequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
@@ -157,8 +157,10 @@ export type MachineServiceActionDirectTargetInvocation = Parameters<NonNullable<
 
 export type MachineActionDirectTargetTransport = Readonly<{
   machineId: string;
-  /** Private transport bound to a claimed Workflow Run. */
+  /** Private transport bound to an admitted Workflow Run. */
   workflowRunId?: string;
+  /** Whether the exact approval replay already opened this Run and Action's requester. */
+  hasWorkflowApprovalRequester?: (context: Pick<ActionExecutorContext, 'executionRunWorkflowRunId' | 'actionRequestId'>) => boolean;
   /** The installed custodian runs cleanup and Home deletion under the original operation. */
   sessionDelete?: (request: import('@/daemon/sessions/sessionDeleteAction').NativeSessionDeleteRequest) => Promise<unknown>;
   /** Exact receiving daemon's native setup leaf; composition stays at the Action owner. */
@@ -166,6 +168,8 @@ export type MachineActionDirectTargetTransport = Readonly<{
   /** Exact receiving daemon's declared-removal leaf. */
   machineSetupRemove?: NonNullable<ActionExecutorDeps['machineSetupRemove']>;
   machineSetupUpdatesApply?: NonNullable<ActionExecutorDeps['machineSetupUpdatesApply']>;
+  /** Same installed requester credential preparer used by SCM RPC and Project Open. */
+  prepareRequesterCredentials?: Parameters<typeof import('@/scm/accountScope').runWithScmRequesterCredentials>[0]['prepare'];
   /** Only the installed registered owner consumes an already Home-admitted Project root. */
   openProject?: NonNullable<ActionExecutorDeps['projectsOpen']>;
   workspaceSyncPreflightTarget?: NonNullable<import('@/api/machine/rpcHandlers.workspaceSync').MachineWorkspaceSyncRpcService['preflightRelationshipTarget']>;
@@ -219,6 +223,12 @@ export type CliActionExactHomeTarget =
   | Readonly<{ serverId: string; serverHttpBaseUrl: string }>;
 export type CliActionDepsParams = Readonly<{
   token: string;
+  /** The CLI presents this exact foreign Workflow Start; its signed owner retains the effect. */
+  requesterWorkflowStart?: Readonly<{
+    disclosure: ReturnType<typeof import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').projectRequesterSessionCredentialDisclosure>
+      & Readonly<{ effectiveAccessClass: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1 | undefined }>;
+    execute: (request: Readonly<{ input: unknown; context: ActionExecutorContext }>) => Promise<ActionExecuteResult>;
+  }>;
   /** The requester reviews the wake, and its signed controller owns the effect. */
   reviewManagedExecForRemoteDispatch?: true;
   /** Host-local read capability for the existing Workflow family. */
@@ -262,6 +272,9 @@ export type CliActionDepsParams = Readonly<{
   providerPreparedSavedSecret?: Parameters<typeof createCliProviderActionExecuteV1>[0]['preparedSavedSecret'];
   projectModelsForAccount?: Parameters<typeof createCliProviderActionExecuteV1>[0]['projectModelsForAccount'];
   executeProviderForAccount?: Parameters<typeof createCliProviderActionExecuteV1>[0]['executeProviderForAccount'];
+  describeProviderForRequester?: Parameters<typeof createCliProviderActionExecuteV1>[0]['describeProviderForRequester'];
+  /** This invocation uses only the admitted Describe projection, with no mounted Account role custody. */
+  requesterProviderDescribe?: true;
   /** Installed exact-target Project producer; absent hosts retain Trust-only behavior. */
   projectAction?: ActionExecutorDeps['projectAction'];
   /** Receiving daemon's storage carrier and admitted target executor. */
@@ -360,6 +373,8 @@ export type CliActionDepsParams = Readonly<{
       sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
       /** Effective private preset choice frozen by the accepted Workflow. */
       projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
+      /** The original startup operation's admitted requester owns attached Automation credentials. */
+      workflowRequesterCustody?: CliActionDepsParams['workflowRequesterCustody'];
       /** The original startup owner retains exact launch-retirement evidence. */
       projectCreationFailure?: (error: unknown) => import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1').SessionSpawnNewResultV1;
     }>;
@@ -383,6 +398,8 @@ export type CliActionDepsParams = Readonly<{
   resolveComposerAttachmentSendPreparation?: () => ComposerAttachmentSendPreparationRegistryV1 | null;
   /** Account runtimes qualify declarations locally and prepare through the target Session. */
   composerAttachmentPreparationTarget?: 'session';
+  /** The Session host's authenticated Home identity, for records that name this Home by it instead of its profile id. */
+  readServerIdentityId?: () => string | null | undefined;
   /** Reads the daemon's already-retained snapshot for this exact Home. */
   resolveServerFeaturesSnapshot?: (signal?: AbortSignal) =>
     | CliServerFeaturesSnapshot

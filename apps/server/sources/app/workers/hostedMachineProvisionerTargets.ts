@@ -8,6 +8,7 @@ import { hostedMachineProviderImports, type HostedMachineProviderModule } from '
 const localKey = z.string().regex(/^[a-z0-9][a-z0-9._-]*$/);
 const targetSchema = z.strictObject({
     aliases: z.array(localKey).optional(),
+    transport: z.enum(['native', 'ssh']).default('native'),
     networkAccess: localKey,
     purpose: localKey,
     credential: z.strictObject({ kind: z.enum(['token', 'json']), configuration: z.array(z.string().min(1)).optional() }),
@@ -20,6 +21,7 @@ type TargetDeclaration = z.infer<typeof targetSchema>;
 type Provider = Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'];
 type NetworkPolicy = Readonly<{ allowedOrigins: string[]; allowedHttpsHostSuffixes: string[]; allowedMethods: string[] }>;
 type HostedMachineProvisionerTarget = TargetDeclaration & Readonly<{
+    pluginId: string;
     localId: string;
     load: () => Promise<HostedMachineProviderModule>;
 }>;
@@ -37,7 +39,7 @@ function readBundledTargets(): Record<string, HostedMachineProvisionerTarget> {
         if (declarations.length === 0) throw new Error(`Missing hosted machine provider declarations in ${metadata.name}`);
         for (const [localId, declaration] of declarations) {
             const target: HostedMachineProvisionerTarget = {
-                ...declaration, localId,
+                ...declaration, pluginId, localId,
                 async load() {
                     try {
                         const { PLUGIN, ACCOUNT_ID, connectedAccountRuntime } = await load();
@@ -63,8 +65,8 @@ function readBundledTargets(): Record<string, HostedMachineProvisionerTarget> {
 
 export const hostedMachineProvisionerTargets = readBundledTargets();
 export const hostedMachineProviderPackageNames: readonly string[] = hostedMachineProviderImports.map(({ metadata }) => metadata.name);
-export function isHostedMachineProvider(id: string): boolean {
-    return hostedMachineProviderPackageNames.includes(`@happier-dev/plugins-machine-${id}`);
+export function isHostedSandboxProvider(id: string): boolean {
+    return Object.values(hostedMachineProvisionerTargets).some(target => target.transport === 'native' && target.pluginId === `happier.machine.${id}`);
 }
 export type HostedMachineProvisionerTargetKey = keyof typeof hostedMachineProvisionerTargets;
 
@@ -88,13 +90,13 @@ export function readHostedMachineNetworkPolicy(target: HostedMachineProvisionerT
     };
 }
 
-/** Adapts the admitted Saved Secret to the provider's ordinary account materializer. */
+/** Adapts the admitted credential to the provider's ordinary account materializer. */
 export function createHostedMachineMaterializer(
     target: HostedMachineProvisionerTarget,
     provider: HostedMachineProviderModule,
     secret: string,
     context: PluginInvocationContext,
-    savedSecret: Readonly<{ resourceId: string; resourceRevision: number }>,
+    selectedCredential: Readonly<{ resourceId: string; resourceRevision: number | string }>,
 ): PluginInvocationContext['services']['connectedAccounts']['materialize'] {
     let capture: Record<string, unknown> = { token: secret };
     if (target.credential.kind === 'json') {
@@ -108,13 +110,13 @@ export function createHostedMachineMaterializer(
         if (parsed.success) values[field] = parsed.data;
     }
     const account = { service: { pluginId: provider.PLUGIN.manifest.id, localId: provider.ACCOUNT_ID },
-        accountId: savedSecret.resourceId };
+        accountId: selectedCredential.resourceId };
     return async (purpose, request, options) => {
         if (purpose !== target.purpose) unavailable();
         return await provider.connectedAccountRuntime.materialize(request, {
             ...context, account,
             configuration: { target: { kind: 'account', account, modeId: 'token' },
-                revision: String(savedSecret.resourceRevision), values, async getSecret() { return null; } },
+                revision: String(selectedCredential.resourceRevision), values, async getSecret() { return null; } },
             credentials: { async get(key, options) {
                 context.signal.throwIfAborted();
                 options?.signal?.throwIfAborted();

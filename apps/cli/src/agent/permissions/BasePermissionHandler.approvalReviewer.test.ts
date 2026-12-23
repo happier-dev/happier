@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, ExecutionRunStartRequestSchema, type ExecutionRunGetResponse } from '@happier-dev/protocol';
 import type { AgentState, Metadata } from '@/api/types';
@@ -197,7 +198,7 @@ describe('BasePermissionHandler approval reviewer', () => {
                     roleId: 'approval_reviewer',
                     engine: { agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'review-model', effort: 'high' },
                     profileId: 'review-launch-profile',
-                    instructionsOverride: 'Review using the configured role instructions.',
+                    instructionsOverride: roleInstructionsFromTextV1('Review using the configured role instructions.'),
                 } } },
             }),
         });

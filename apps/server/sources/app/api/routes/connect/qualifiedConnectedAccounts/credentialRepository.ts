@@ -702,6 +702,34 @@ export async function resolveQualifiedConnectedAccountHostReferenceInTx(
         : Object.freeze({ status: "unavailable" as const });
 }
 
+/** Set-oriented companion to `resolveQualifiedConnectedAccountHostReferenceInTx`. */
+export async function resolveQualifiedConnectedAccountHostReferencesInTx(
+    tx: Pick<Tx, "serviceAccountToken">,
+    params: Readonly<{ accountId: string; targetIds: readonly string[] }>,
+): Promise<ReadonlyMap<string, Readonly<{ status: "available" }> | Readonly<{ status: "unavailable" }>>> {
+    const uniqueIds = [...new Set(params.targetIds)];
+    const results = new Map<string, Readonly<{ status: "available" }> | Readonly<{ status: "unavailable" }>>();
+    if (uniqueIds.length === 0) return results;
+
+    const available = Object.freeze({ status: "available" as const });
+    const unavailable = Object.freeze({ status: "unavailable" as const });
+    const foundIds = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const credentials = await tx.serviceAccountToken.findMany({
+            where: {
+                id: { in: [...chunk] },
+                accountId: params.accountId,
+            },
+            select: { id: true },
+        });
+        for (const credential of credentials) foundIds.add(credential.id);
+    }
+    for (const id of uniqueIds) {
+        results.set(id, foundIds.has(id) ? available : unavailable);
+    }
+    return results;
+}
+
 /** Reads the existing source lifetime without disclosing credential material. */
 export type QualifiedConnectedAccountSourceIdentity = Readonly<{
     incarnation: string;
@@ -3105,23 +3133,50 @@ export async function readQualifiedConnectedServiceCredentialsAccountEncryptionP
         }
     }
 
+    const missing = [...uniqueByDigest.entries()]
+        .filter(([digest]) => !rowByDigest.has(digest))
+        .map(([, entry]) => entry);
+    const fallbackCountByLookupKey = new Map<string, number>();
+    if (missing.length > 0) {
+        for (const chunk of portableQueryChunks({ values: missing, bindingsPerValue: 3, fixedBindings: 1 })) {
+            const fallbackRows = await tx.serviceAccountToken.findMany({
+                where: {
+                    accountId: params.accountId,
+                    OR: chunk.map((entry) => ({
+                        servicePluginId: entry.ref.service.pluginId,
+                        serviceLocalId: entry.ref.service.localId,
+                        connectedAccountId: entry.ref.accountId,
+                    })),
+                },
+                select: {
+                    servicePluginId: true,
+                    serviceLocalId: true,
+                    connectedAccountId: true,
+                },
+            });
+            for (const row of fallbackRows) {
+                const key = connectedAccountSourceLookupKey(params.accountId, {
+                    service: {
+                        pluginId: row.servicePluginId,
+                        localId: row.serviceLocalId,
+                    },
+                    accountId: row.connectedAccountId,
+                });
+                fallbackCountByLookupKey.set(key, (fallbackCountByLookupKey.get(key) ?? 0) + 1);
+            }
+        }
+    }
+
     for (const [digest, entry] of uniqueByDigest) {
         const current = rowByDigest.get(digest);
         if (!current) {
-            const candidates = await tx.serviceAccountToken.findMany({
-                where: {
-                    accountId: params.accountId,
-                    servicePluginId: entry.ref.service.pluginId,
-                    serviceLocalId: entry.ref.service.localId,
-                    connectedAccountId: entry.ref.accountId,
-                },
-                select: { id: true },
-                take: 2,
-            });
-            if (candidates.length > 1) {
+            const fallbackCount = fallbackCountByLookupKey.get(
+                connectedAccountSourceLookupKey(params.accountId, entry.ref),
+            ) ?? 0;
+            if (fallbackCount > 1) {
                 throw new Error("Ambiguous qualified Connected Account identity");
             }
-            if (candidates[0]) {
+            if (fallbackCount > 0) {
                 throw new Error("Qualified Connected Account digest mismatch");
             }
         } else if (

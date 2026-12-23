@@ -36,6 +36,7 @@ export {
 export { TriageActivityAgentProvider, TriageActivityAgentTail, useTriagePageRefresh, type TriageActivityAgentV1 } from './ui/activityAgent.js';
 export { TriageDetailInstance, TriageDetailPageScrollProvider, TriageDetailPanel, triageDetailPanelOwnsScrollerV1, useTriageDetailRequest } from './ui/detailPanel.js';
 export { TriageStatusRow, type TriageStatusRowProps } from './ui/statusRow.js';
+export { projectTriageDetailStateChangeV1 } from './ui/detailState.js';
 export { TriageSourcePartialReadBanner, TriageSourceReadFailureDetails } from './ui/readFailure.js';
 export {
   TriageDetailStory,

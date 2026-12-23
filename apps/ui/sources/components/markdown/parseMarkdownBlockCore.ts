@@ -1,5 +1,6 @@
 import type { MarkdownBlock, MarkdownTableAlignment } from "./markdownTypes";
 import { parseMarkdownSpans } from "./parseMarkdownSpansCore";
+import { continuesListItem } from './rendering/normalizeLooseListContinuations';
 import { portableMarkdownLinkPolicy, type MarkdownLinkPolicy } from './markdownLinkPolicyCore';
 
 const MIN_CODE_FENCE_LENGTH = 3;
@@ -459,7 +460,13 @@ export function parseMarkdownBlockContent(
                 while (index < lines.length) {
                     const nextLine = lines[index]!;
                     const nextMatch = NUMBERED_LIST_RE.exec(nextLine);
-                    if (!nextMatch) break;
+                    if (!nextMatch) {
+                        if (!continuesListItem(lines[index - 1]!, nextLine)) break;
+                        const last = allLines[allLines.length - 1]!;
+                        last.content = `${last.content} ${nextLine.trim()}`;
+                        index++;
+                        continue;
+                    }
                     allLines.push({
                         depth: Math.floor(nextMatch[1]!.length / 2),
                         number: parseInt(nextMatch[2]!, 10),
@@ -483,7 +490,13 @@ export function parseMarkdownBlockContent(
                 while (index < lines.length) {
                     const nextLine = lines[index]!;
                     const nextMatch = BULLET_LIST_RE.exec(nextLine);
-                    if (!nextMatch) break;
+                    if (!nextMatch) {
+                        if (!continuesListItem(lines[index - 1]!, nextLine)) break;
+                        const last = allLines[allLines.length - 1]!;
+                        last.content = `${last.content} ${nextLine.trim()}`;
+                        index++;
+                        continue;
+                    }
                     allLines.push({ depth: Math.floor(nextMatch[1]!.length / 2), content: nextMatch[2]! });
                     index++;
                 }

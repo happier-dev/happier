@@ -1,7 +1,7 @@
 {
   "v": 1,
   "contributionKey": "happier.provider.zai/zai",
-  "reviewedAt": "2026-12-14",
+  "reviewedAt": "2026-12-20",
   "sources": [
     { "id": "coding-faq", "kind": "official-doc", "url": "https://docs.z.ai/devpack/faq", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" },
     { "id": "chat-api", "kind": "official-doc", "url": "https://docs.z.ai/api-reference/llm/chat-completion", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" },
@@ -11,6 +11,8 @@
     { "id": "glm-5.3-flash", "kind": "official-doc", "url": "https://docs.z.ai/guides/vlm/glm-5.3-flash", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
     { "id": "glm-5.4", "kind": "official-doc", "url": "https://docs.z.ai/guides/llm/glm-5.4", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
     { "id": "chat-reasoning", "kind": "official-doc", "url": "https://docs.z.ai/api-reference/llm/chat-completion", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
+    { "id": "usage-query", "kind": "official-doc", "url": "https://docs.z.ai/devpack/extension/usage-query-plugin", "accessedAt": "2026-12-20", "revision": "current-2026-12-20" },
+    { "id": "quota-reference", "kind": "repository-history", "locator": ".project/reviews/2026-10-09-providers-audit/lanes/omniroute.md", "accessedAt": "2026-12-20", "revision": "GLM-z.ai-quota-row" },
     { "id": "cg-125", "kind": "repository-history", "locator": ".project/reviews/2026-10-09-providers-audit/lanes/cap-longtail-b-1209.md", "accessedAt": "2026-12-10", "revision": "CG-125-H63q-9e245006b6d" }
   ],
   "facts": [
@@ -22,6 +24,8 @@
     { "path": "credential.kind", "sourceIds": ["chat-api"], "status": "verified" },
     { "path": "credential.required", "sourceIds": ["chat-api"], "status": "verified" },
     { "path": "credential.transports.zai-http-bearer", "sourceIds": ["chat-api"], "status": "verified" },
+    { "path": "credential.transports.zai-usage-authorization", "sourceIds": ["usage-query", "quota-reference"], "status": "verified" },
+    { "path": "usageSources.coding-plan-quota", "sourceIds": ["usage-query", "quota-reference"], "status": "verified" },
     { "path": "endpointTemplates.zai-anthropic.baseUrl", "sourceIds": ["coding-faq"], "status": "verified" },
     { "path": "endpointTemplates.zai-anthropic.capabilities.streaming", "sourceIds": ["chat-api"], "status": "verified" },
     { "path": "endpointTemplates.zai-anthropic.capabilities.toolRoundTrips", "sourceIds": ["chat-api"], "status": "verified" },

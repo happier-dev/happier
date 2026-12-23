@@ -1,188 +1,263 @@
 #!/usr/bin/env bash
-# Controller-side launcher for exact-revision App-only QA on nl4.
+# Controller launcher for exact-revision App and Home QA seats.
 set -euo pipefail
 
+# Parse the whole launcher before SSH can block on admission. Keep the final
+# exit on the call line so Bash has nothing left to read after main returns.
+main() {
 fail() { printf '%s\n' "$*" >&2; exit 1; }
+usage() {
+  printf '%s\n' "Usage: $0 start --owner=LANE [--target=NAME] [--queue-first] [--only=home|app] [--home=URL|--app=URL] LABEL" \
+    "       App-only start accepts --home-stack=STACK to follow that Home's loaded source cut" \
+    "       $0 [app|home] [--target=NAME] [--owner=LANE] LABEL FULL_COMMIT PEER_ORIGIN" \
+    "       home also accepts --with-ui and peer origin self" \
+    "       Home seats accept --home-env=HAPPIER_FEATURE_NAME=VALUE or --home-env=HAPPIER_PUBLIC_SERVER_URL=URL" \
+    "       $0 list --owner=LANE [--target=NAME]" \
+    "       $0 stop --owner=LANE [--target=NAME] [--keep-checkout|--retire-legacy] LABEL" \
+    "       $0 reclaim-ports --target=NAME [--orphan-stack=LABEL] PORT..." \
+    "       $0 placement [--target=NAME] [--only=home|app]"
+}
+valid_label() { [[ $1 =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#1} -le 40 ]]; }
 
-worker() {
-  local label=$1 revision=$2 home_origin=$3 reuse_label=$4 home_wait=$5
-  local target_home="$HOME/.happier/dev-targets/nl4"
-  local seat="$target_home/app-seats/$label" checkout="$target_home/app-seats/$label/checkout"
-  local repo="$target_home/app-seats/source.git" stack="app-seat-$label"
-  local unit="app-seat-$label-metro.service" https_port metro_port cgroup pid found response
-  local report="$seat/install.log" status_route warning=none port_selected=false
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+placement="$here/app-seat-placement.mjs"
+worker=$(<"$here/app-seat-worker.sh")
+mode=app target_override= owner=
+case "${1-}" in
+  -h|--help) usage; exit 0 ;;
+  start|app|home|list|stop|placement|reclaim-ports) mode=$1; shift ;;
+esac
+args=()
+home_ui=false
+home_env=()
+http_origin='https?://[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?'
+orphan_stacks=()
+only=both home_peer= app_peer= home_stack= checkout_action= queue_first=
+while (($#)); do
+  case "$1" in
+    --target=*) target_override=${1#*=} ;;
+    --target) shift; [[ $# -gt 0 ]] || fail 'Missing target'; target_override=$1 ;;
+    --owner=*) owner=${1#*=} ;;
+    --owner) shift; [[ $# -gt 0 ]] || fail 'Missing owner'; owner=$1 ;;
+    --queue-first) [[ $mode == start ]] || fail 'Use --queue-first with start'; queue_first='HAPPIER_QA_SEAT_QUEUE_FIRST=1 ' ;;
+    --only=home|--only=app) [[ $mode == start || $mode == placement ]] || fail 'Use --only with start or placement'; only=${1#*=} ;;
+    --home=*) [[ $mode == start ]] || fail 'Use --home with start'; home_peer=${1#*=} ;;
+    --home-stack=*) [[ $mode == start ]] && valid_label "${1#*=}" || fail 'Pass a named Home Stack with --home-stack'; home_stack=${1#*=} ;;
+    --app=*) [[ $mode == start ]] || fail 'Use --app with start'; app_peer=${1#*=} ;;
+    --keep-checkout|--retire-legacy)
+      [[ $mode == stop && -z "$checkout_action" ]] || fail 'Choose one checkout option with stop'
+      checkout_action=$1 ;;
+    --with-ui) [[ $mode == home ]] || fail 'Only Home seats have --with-ui'; home_ui=true ;;
+    --orphan-stack=*)
+      [[ $mode == reclaim-ports ]] && valid_label "${1#*=}" || fail 'Pass a valid orphan Stack label with reclaim-ports'
+      orphan_stacks+=("${1#*=}") ;;
+    --home-env=*)
+      [[ $mode == home || $mode == start ]] || fail 'Only Home seats accept --home-env'
+      setting=${1#*=}
+      if [[ $setting == HAPPIER_PUBLIC_SERVER_URL=* ]]; then
+        [[ ${setting#*=} =~ ^${http_origin}$ ]] || fail 'Pass the HTTP(S) public Home origin without a path'
+      else
+        [[ $setting =~ ^HAPPIER_FEATURE_[A-Z0-9_]+=[a-zA-Z0-9_-]+$ ]] || fail 'Use --home-env=HAPPIER_FEATURE_NAME=VALUE or --home-env=HAPPIER_PUBLIC_SERVER_URL=URL'
+      fi
+      home_env+=("$setting")
+      ;;
+    --*) fail "Unknown option $1" ;;
+    *) args+=("$1") ;;
+  esac
+  shift
+done
+[[ -z "$target_override" || $target_override =~ ^[a-z0-9][a-z0-9._-]*$ ]] || fail 'Invalid target'
+set -- "${args[@]}"
 
-  if [[ $reuse_label == - ]]; then reuse_label=; fi
-  umask 077
-  export PATH="$target_home/cache/pnpm-toolchain/bin:$PATH"
-  export HAPPIER_STACK_STORAGE_DIR="$target_home/stack-state"
-  if [[ -f "$seat/source.bundle" ]]; then
-    git -C "$repo" -c gc.auto=0 fetch --no-tags "$seat/source.bundle" "refs/heads/seat:refs/app-seats/revisions/$revision"
-    rm "$seat/source.bundle"
-  fi
-  if [[ -n "$reuse_label" ]]; then
-    checkout="$target_home/app-seats/$reuse_label/checkout"
-    [[ -d "$checkout/node_modules/.pnpm" && $(git -C "$checkout" rev-parse HEAD) == "$revision" ]] ||
-      fail "Seat $reuse_label has no installed checkout at $revision"
-    warning="reused $reuse_label (see $target_home/app-seats/$reuse_label/install.log)"
-  else
-    git -C "$repo" worktree add --detach "$checkout" "$revision" >&2
-  fi
-  cd "$checkout"
-  local pinned_pnpm
-  pinned_pnpm=$(node -p "require('./package.json').packageManager.match(/^pnpm@([^+]+)\\+/)[1]")
-  if [[ $(cd / && pnpm --version) != "$pinned_pnpm" ]]; then
-    export npm_config_prefix="$seat/pnpm"
-    export PATH="$npm_config_prefix/bin:$PATH"
-    node scripts/ci/setup-pnpm.mjs >&2
-  fi
-
-  if [[ -n "$reuse_label" ]]; then
-    printf 'Using checkout and dependencies from %s\n' "$reuse_label" >&2
-  elif systemd-run --user --unit="app-seat-$label-install" --wait --pipe --collect \
-      -p "WorkingDirectory=$checkout" --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv=CI=1 \
-      --setenv=HAPPIER_INSTALL_SCOPE=agents,cli-common,connection-supervisor,model-packs,peer-mediation,plugin-sdk,protocol,release-runtime,session-core,transfers \
-      pnpm --filter '@happier-dev/app...' --filter '@happier-dev/stack...' install --frozen-lockfile \
-      2>&1 | tee "$report" >&2; then
-    :
-  else
-    local install_exit=$?
-    [[ -d node_modules/.pnpm ]] &&
-      node -e "for (const name of ['expo', 'react-native', 'react-dom']) require.resolve(name, { paths: ['./apps/ui'] })" &&
-      grep -Eq 'ELIFECYCLE|ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL|ERR_PNPM_EXECUTOR_LIFECYCLE_SCRIPT_FAILED' "$report" &&
-      ! grep -Eq 'ERR_PNPM_(FETCH|NO_MATCHING_VERSION|LOCKFILE|OUTDATED_LOCKFILE)|ENOSPC' "$report" ||
-      fail "Install failed before a usable App dependency tree was established (exit $install_exit). See $report."
-    warning="postinstall exit $install_exit ($report)"
-    printf 'Warning: %s\n' "$warning" >&2
-  fi
-
-  # PDFJS-GEN-DRIFT-1218: Stack preparation can regenerate this tracked output
-  # after the scoped install, so apply the exception before starting Stack.
-  local pdf_bundle=apps/ui/sources/components/ui/media/pdf/pdfjsWebViewBundle.generated.ts
-  if [[ -z "$reuse_label" ]] && git ls-files --error-unmatch -- "$pdf_bundle" >/dev/null 2>&1; then
-    git update-index --assume-unchanged -- "$pdf_bundle"
-  fi
-  [[ $(git rev-parse HEAD) == "$revision" && -z $(git status --porcelain) ]] ||
-    fail "App checkout must be clean at $revision"
-
-  # Hold the selected pair until Metro has bound and Serve has claimed HTTPS.
-  # Each lane can prepare independently and only contends for a candidate pair.
-  local serve_config
-  # The pair range is only an ingress namespace; each candidate is checked for a
-  # listener and an existing Serve claim, so a wider range cannot collide.
-  for https_port in {9480..9599}; do
-    metro_port=$((https_port + 10000))
-    exec 9>"$target_home/app-seats/port-$https_port.lock"
-    flock -n 9 || continue
-    [[ -z $(ss -ltnH "( sport = :$https_port or sport = :$metro_port )") ]] || continue
-    serve_config=$(sudo -n tailscale serve status --json)
-    if node -e 'const c = JSON.parse(process.argv[1]); process.exit(c?.TCP?.[process.argv[2]] ? 0 : 1)' "$serve_config" "$https_port"; then
-      continue
-    fi
-    port_selected=true
-    break
-  done
-  "$port_selected" || fail 'No free App seat port pair on nl4'
-
-  local hstack="$checkout/apps/stack/bin/hstack.mjs"
-  node "$hstack" stack new "$stack" --repo="$checkout" --server=happier-server-light --db-provider=sqlite --no-copy-auth --non-interactive >&2
-  node "$hstack" stack env "$stack" set HAPPIER_STACK_RUNTIME_MODE=source \
-    "HAPPIER_STACK_EXPO_PINNED_REVISION=$revision" "HAPPIER_STACK_EXPO_DEV_PORT=$metro_port" HAPPIER_STACK_EXPO_HOST=localhost >&2
-  if [[ $home_wait != default ]]; then
-    node "$hstack" stack env "$stack" set "HAPPIER_STACK_SERVER_READY_TIMEOUT_MS=$home_wait" >&2
-  fi
-  systemd-run --user --unit="$unit" -p KillMode=control-group -p "WorkingDirectory=$checkout" \
-    --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv="HAPPIER_STACK_STORAGE_DIR=$HAPPIER_STACK_STORAGE_DIR" \
-    "$(command -v node)" "$hstack" stack dev "$stack" --no-server "--server-url=$home_origin" \
-    --no-daemon --no-dev-targets --no-browser --no-watch >&2
-  printf 'Waiting for %s on port %s\n' "$unit" "$metro_port" >&2
-  status_route="http://127.0.0.1:$metro_port/status"
-  while :; do
-    systemctl --user is-active --quiet "$unit" ||
-      fail "Metro exited. On nl4 run journalctl --user -u $unit --invocation=0."
-    response=$(curl -fsS --max-time 2 "$status_route" 2>/dev/null || true)
-    if [[ $response == packager-status:running ]]; then break; fi
-    sleep 2
-  done
-  cgroup=$(systemctl --user show "$unit" --property=ControlGroup --value)
-  found=false
-  while read -r pid; do
-    [[ -n "$pid" ]] || continue
-    [[ -n "$cgroup" ]] && awk -F: -v unit="$cgroup" '$3 == unit || index($3, unit "/") == 1 { found = 1 } END { exit !found }' "/proc/$pid/cgroup" ||
-      fail "Listener PID $pid on port $metro_port is outside $unit"
-    found=true
-  done < <(ss -ltnpH "sport = :$metro_port" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u)
-  "$found" || fail "No listener PID identified on Metro port $metro_port"
-
-  sudo -n tailscale serve --bg "--https=$https_port" "http://127.0.0.1:$metro_port" >&2
-  printf 'https://nldw3-5-36-32.tailfce179.ts.net:%s\n%s\n' "$https_port" "$metro_port"
-  printf '%s\n' "$warning"
+shell_quote() {
+  local value=$1
+  printf "'%s'" "${value//\'/\'"\'"\'}"
 }
 
-[[ $# == 3 ]] || fail "Usage: $0 <label> <full commit> <home origin>"
+remote() {
+  local -a ssh_args=(-T -o BatchMode=yes -o ControlMaster=no -o ControlPath=none)
+  if [[ $ssh_config != - ]]; then ssh_args+=(-F "$ssh_config"); fi
+  local command arg program=$worker
+  if [[ $1 == start || $1 == stop ]]; then
+    printf -v program 'HAPPIER_QA_CHECKOUT_PATHNAMES=%s\nHAPPIER_QA_SEAT_CONSUMERS=%s\n%s' \
+      "$(shell_quote "$(<"$here/../utils/proc/process_pathnames.mjs")")" \
+      "$(shell_quote "$(<"$here/app-seat-consumers.mjs")")" "$worker"
+  fi
+  if [[ $1 == start ]]; then
+    local arrival_env=
+    if [[ -n ${HAPPIER_COMMIT_GATE_ARRIVED_AT-} ]]; then
+      arrival_env="HAPPIER_COMMIT_GATE_ARRIVED_AT=$(shell_quote "$HAPPIER_COMMIT_GATE_ARRIVED_AT") "
+    fi
+    command="${queue_first}${arrival_env}node --input-type=module -e $(shell_quote "$(<"$here/app-seat-admission.mjs")") -- $(shell_quote "$executor_dir") $(shell_quote "$disk_floor") $(shell_quote "$program")"
+    shift
+  else
+    ssh_args+=(-n)
+    command="bash -c $(shell_quote "$program") app-seat"
+    if [[ $1 == stop || $1 == reclaim-ports ]]; then
+      command="HAPPIER_QA_SEAT_STACK_REPO=$(shell_quote "$executor_dir") $command"
+    fi
+  fi
+  for arg; do command+=" $(shell_quote "$arg")"; done
+  ssh "${ssh_args[@]}" "$ssh_host" "$command"
+}
+
+start_at_source_cut() {
+  local expected=$1 selector=$2
+  shift 2
+  coproc SEAT_CUT { remote start "$@"; }
+  local worker_pid=$SEAT_CUT_PID reply=${SEAT_CUT[1]} output=${SEAT_CUT[0]} marker cut
+  if ! IFS= read -r -u "$output" marker || [[ $marker != "$expected" ]]; then
+    exec {reply}>&-
+    cat <&"$output" >/dev/null
+    wait "$worker_pid" || return
+    fail 'Seat worker did not request its source cut'
+  fi
+  if cut=$(node "$here/app-seat-home-cut.mjs" "$selector"); then
+    printf '%s\n' "$cut" >&"$reply"
+  fi
+  exec {reply}>&-
+  cat <&"$output"
+  wait "$worker_pid"
+}
+
+if [[ $mode == placement ]]; then
+  [[ $# == 0 ]] || fail 'placement takes no positional arguments'
+  selection=$(node "$placement" select "$target_override" - "$only")
+  printf '%s\n' "${selection%%$'\t'*}"
+  exit
+fi
+if [[ $mode == reclaim-ports ]]; then
+  [[ -n "$target_override" && -z "$owner" && $# -gt 0 ]] || fail 'Pass one target and the exact ingress ports to reclaim'
+  target=$(node "$placement" registered "$target_override")
+  IFS=$'\t' read -r target ssh_host ssh_config target_home executor_dir <<< "$target"
+  remote reclaim-ports "$target_home" "${orphan_stacks[@]}" -- "$@"
+  exit
+fi
+if [[ $mode == list || $mode == stop ]]; then
+  valid_label "$owner" || fail 'Pass your lane as --owner'
+  if [[ $mode == stop ]]; then
+    [[ $# == 1 ]] && valid_label "$1" || fail 'Pass one owned label'
+  else
+    [[ $# == 0 ]] || fail 'list takes no positional arguments'
+    printf 'TARGET\tLABEL\tKIND\tSTATE\tIDLE (JOURNAL)\tHOME\tAPP\n'
+  fi
+  targets=$(node "$placement" registered "$target_override")
+  [[ -n "$targets" ]] || fail 'No configured seat workers'
+  if [[ $mode == stop && -z "$target_override" ]]; then
+    found=
+    while IFS=$'\t' read -r target ssh_host ssh_config target_home executor_dir; do
+      output=$(remote list "$target_home" "$owner" "$1") || fail "Could not check $target. Retry with --target for a known seat."
+      [[ -n "$output" ]] || continue
+      [[ -z "$found" ]] || fail 'This lane has that label on multiple workers. Pass --target.'
+      found="$target"$'\t'"$ssh_host"$'\t'"$ssh_config"$'\t'"$target_home"$'\t'"$executor_dir"
+    done <<< "$targets"
+    [[ -n "$found" ]] || fail "No seat $1 owned by $owner"
+    targets=$found
+  fi
+  if [[ -n "$checkout_action" ]]; then set -- "$@" "$checkout_action"; fi
+  code=0
+  while IFS=$'\t' read -r target ssh_host ssh_config target_home executor_dir; do
+    if output=$(remote "$mode" "$target_home" "$owner" "$@"); then
+      if [[ -n "$output" ]]; then printf '%s\n' "$output" | sed "s/^/$target\t/"; fi
+    else
+      printf 'Seat %s failed on %s\n' "$mode" "$target" >&2
+      code=1
+    fi
+  done <<< "$targets"
+  exit "$code"
+fi
+
+current_source=false
+if [[ $mode == start ]]; then
+  [[ $# == 1 ]] && valid_label "$owner" || fail 'Use start --owner=LANE LABEL'
+  current_source=true
+  mode=$only
+  [[ -z "$home_stack" || $mode == app ]] || fail '--home-stack requires --only=app'
+  case "$mode" in
+    both)
+      [[ -z "$home_peer$app_peer" ]] || fail 'A paired bed supplies both origins'
+      home_origin=self ;;
+    home)
+      [[ -z "$home_peer" ]] || fail 'Use --app for a Home-only bed'
+      home_origin=${app_peer:-self} ;;
+    app)
+      [[ -n "$home_peer" && -z "$app_peer" && ${#home_env[@]} == 0 ]] || fail 'An App-only bed requires --home=URL'
+      home_origin=$home_peer ;;
+  esac
+  revision=current
+  if [[ -n "$home_stack" ]]; then revision=home-cut; fi
+else
+  [[ $# == 3 ]] || { usage >&2; exit 1; }
+  revision=$2
+  home_origin=$3
+fi
 label=$1
-revision=$2
-home_origin=$3
+owner=${owner:-$label}
 reuse_label=${HAPPIER_QA_APP_REUSE_LABEL:--}
 home_wait=${HAPPIER_STACK_SERVER_READY_TIMEOUT_MS:-default}
-[[ $label =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#label} -le 40 ]] || fail 'Use a fresh lowercase alphanumeric label with optional hyphens (up to 40 characters)'
-[[ $reuse_label == - || $reuse_label =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || fail 'Use the label of an existing App seat for reuse'
+valid_label "$label" && valid_label "$owner" || fail 'Use lowercase alphanumeric label and owner with optional hyphens (up to 40 characters)'
+[[ $reuse_label == - ]] || { [[ $mode == app ]] && valid_label "$reuse_label"; } || fail 'Reuse requires an existing App seat label'
 [[ $home_wait == default || $home_wait =~ ^[0-9]+$ ]] || fail 'Pass the Stack Home readiness timeout in milliseconds'
-[[ $revision =~ ^[0-9a-f]{40}$ && $(git cat-file -t "$revision") == commit ]] || fail 'Pass a full commit SHA present in this checkout'
-[[ $home_origin =~ ^https?://[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?$ ]] || fail 'Pass the HTTP(S) Home origin without a path'
-
-ssh_config="$HOME/.happier/stacks/repo-dev-a1cc5e0671/dev-target-ssh/nl4/ssh.config"
-target=happier-dev-target-nl4
-remote() { ssh -F "$ssh_config" -o BatchMode=yes -o ControlPath=none "$target" "$@"; }
-
-scratch=$(mktemp -d)
-trap 'rm -rf -- "$scratch"' EXIT
-base=$(remote bash -s -- "$label" "$revision" <<'REMOTE'
-set -euo pipefail
-umask 077
-state="$HOME/.happier/dev-targets/nl4/app-seats"
-repo="$state/source.git"
-git -C "$repo" rev-parse --is-bare-repository >/dev/null
-mkdir "$state/$1"
-if ! git -C "$repo" cat-file -e "$2^{commit}" 2>/dev/null; then
-  git -C "$repo" rev-parse refs/app-seats/base
+if [[ $current_source == false ]]; then
+  [[ $revision =~ ^[0-9a-f]{40}$ ]] || fail 'Expected a full commit SHA'
+  [[ $(git cat-file -t "$revision") == commit ]] || fail 'Pass a full commit SHA present in this checkout'
 fi
-REMOTE
-)
-if [[ -n "$base" ]]; then
-  # The merge base is a public prerequisite for lanes branched before the seed.
-  base=$(git merge-base "$base" "$revision")
-  remote bash -s -- "$base" <<'REMOTE'
-set -euo pipefail
-repo="$HOME/.happier/dev-targets/nl4/app-seats/source.git"
-# Shallow fetches update one shared shallow file. Serialize only that operation.
-flock "$repo/app-seat-shallow.lock" bash -c '
-  if ! git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null; then
-    GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
-      git -C "$1" -c credential.helper= fetch --no-tags --depth=1 \
-      https://github.com/happier-dev/happier.git "$2:refs/app-seats/bases/$2"
-  fi
-' bash "$repo" "$1"
-REMOTE
+[[ $home_origin =~ ^${http_origin}$ || ( $mode != app && $home_origin == self ) ]] || fail 'Pass the HTTP(S) peer origin without a path'
+
+placement_mode=$mode
+if [[ $home_ui == true ]]; then placement_mode=both; fi
+selection=$(node "$placement" select "$target_override" "$reuse_label" "$placement_mode")
+IFS=$'\t' read -r target ssh_host ssh_config target_home dns executor_dir disk_floor <<< "$selection"
+printf 'Seat %s owned by %s on %s\n' "$label" "$owner" "$target" >&2
+base=$revision
+bundle=
+if [[ $current_source == false ]]; then
+  scratch=$(mktemp -d)
+  trap 'rm -rf -- "$scratch"' EXIT
+  base=$(git merge-base refs/remotes/origin/v0.3 "$revision")
   if [[ $base != "$revision" ]]; then
     git init --quiet --bare "$scratch/source.git"
-    export GIT_ALTERNATE_OBJECT_DIRECTORIES
-    GIT_ALTERNATE_OBJECT_DIRECTORIES=$(git rev-parse --path-format=absolute --git-path objects)
-    git -C "$scratch/source.git" update-ref refs/heads/seat "$revision"
-    git -C "$scratch/source.git" bundle create "$scratch/source.bundle" refs/heads/seat "^$base"
-    printf 'Transferring source bundle (%s bytes) from %s\n' "$(wc -c < "$scratch/source.bundle")" "$base" >&2
-    remote "umask 077; cat >\"\$HOME/.happier/dev-targets/nl4/app-seats/$label/source.bundle\"" < "$scratch/source.bundle"
+    alternates=$(git rev-parse --path-format=absolute --git-path objects)
+    bundle="$scratch/source.bundle"
+    GIT_ALTERNATE_OBJECT_DIRECTORIES=$alternates git -C "$scratch/source.git" update-ref refs/heads/seat "$revision"
+    GIT_ALTERNATE_OBJECT_DIRECTORIES=$alternates git -C "$scratch/source.git" bundle create "$bundle" refs/heads/seat "^$base"
+    printf 'Source bundle ready (%s bytes) from %s\n' "$(wc -c < "$bundle")" "$base" >&2
   fi
 fi
-
-result=$(remote bash -s -- "$label" "$revision" "$home_origin" "$reuse_label" "$home_wait" < <(
-  declare -f fail worker
-  printf '%s\n' 'set -euo pipefail' 'worker "$@"'
-))
+start_args=("$target_home" "$owner" "$mode" "$label" "$revision" "$home_origin" "$reuse_label" "$home_wait" "$dns" "$home_ui" "$base" "${home_env[@]}")
+if [[ -n "$home_stack" ]]; then
+  result=$(start_at_source_cut HSTACK_SEAT_HOME_CUT "$home_stack" "${start_args[@]}")
+elif [[ $current_source == true ]]; then
+  result=$(start_at_source_cut HSTACK_SEAT_GENERATED_CUT --generated-current "${start_args[@]}")
+else
+  result=$(remote start "${start_args[@]}" < "${bundle:-/dev/null}")
+fi
 mapfile -t seat_result <<< "$result"
+if [[ $current_source == true ]]; then
+  read -r source_marker revision <<< "${seat_result[${#seat_result[@]}-1]}"
+  [[ $source_marker == SOURCE && $revision =~ ^[0-9a-f]{40}$ ]] || fail 'Seat worker returned no acquired revision'
+  if [[ $mode != app ]]; then
+    home_url=${seat_result[0]}
+    curl -fsS "$home_url/health" >/dev/null
+  fi
+  if [[ $mode != home ]]; then
+    app_url=${seat_result[0]}
+    if [[ $mode == both ]]; then app_url=${seat_result[3]}; fi
+    curl -fsS "$app_url/" >/dev/null
+  fi
+  if [[ $mode != app ]]; then printf 'HOME %s\n' "$home_url"; fi
+  if [[ $mode != home ]]; then printf 'APP %s\n' "$app_url"; fi
+  printf 'TARGET %s\nSOURCE %s overlay=none\n' "$target" "$revision"
+  exit
+fi
 app_url=${seat_result[0]}
 metro_port=${seat_result[1]}
 warning=${seat_result[2]}
+if [[ $mode == home ]]; then
+  curl -fsS "$app_url/health" >/dev/null
+  printf 'OWNED_HOME %s\nHOME_PORT %s\nHOME_REVISION %s overlay=none\nTARGET %s\n' "$app_url" "$metro_port" "$revision" "$target"
+  exit
+fi
 # Check the HTTPS route from the controller, including the actual web bundle.
 curl -fsS "$app_url/" -o "$scratch/index.html"
 bundle_route='/apps/ui/index.ts.bundle?platform=web&dev=true&hot=false&lazy=true&transform.engine=hermes&transform.routerRoot=.%2Fsources%2Fapp&unstable_transformProfile=hermes-stable'
@@ -192,5 +267,7 @@ metrics=$(curl -fsS "$app_url$bundle_route" -o "$scratch/app.js" -w 'HTTP %{http
 grep -aFq -- "$home_origin" "$scratch/app.js" || fail "Served bundle lacks configured Home: $home_origin"
 witness=${HAPPIER_QA_APP_WITNESS:-__d(}
 grep -aFq -- "$witness" "$scratch/app.js" || fail "Served bundle lacks witness: $witness"
-printf 'READY %s\nMetro port %s\nCommit %s\nHome %s\nBundle %s\nWitness %s\nInstall warning %s\n' \
-  "$app_url" "$metro_port" "$revision" "$home_origin" "$metrics" "$witness" "$warning"
+printf 'READY %s\nTarget %s\nMetro port %s\nCommit %s overlay=none\nHome %s\nBundle %s\nWitness %s\nInstall warning %s\n' \
+  "$app_url" "$target" "$metro_port" "$revision" "$home_origin" "$metrics" "$witness" "$warning"
+}
+main "$@"; exit

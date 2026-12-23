@@ -4,12 +4,14 @@ import type { AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentRuntime
 
 import { createDroidChildTaskUpdates } from '../acp/childTasks.js';
 import { DROID_ACP_HISTORY } from '../acp/fork.js';
+import { DROID_ACP_MANAGED_HOOK_FILES } from '../acp/managedHookFiles.js';
 import { DROID_ACP_COMMAND } from '../preflight.js';
 import { droidProviderModelDisplayName } from '../providerBinding/settings.js';
 import { DROID_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
 import { prepareDroidConnectedAccount, type DroidConnectedAccountLaunch } from './connectedAccount.js';
 import { openFactoryCloudSession, resolveFactoryCloudDescriptor } from './cloud.js';
 import { FACTORY_CLOUD_QUALIFIED_PURPOSE } from '../../connectedAccounts/cloudIdentity.js';
+import { prepareOpenedDroidTranscriptSource } from '../externalSessions/source.js';
 export { droidExternalSessionsContribution } from '../externalSessions/contribution.js';
 
 function launch<TRequest extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest>(request: TRequest, customModel?: DroidConnectedAccountLaunch<TRequest>['customModel']) {
@@ -18,6 +20,7 @@ function launch<TRequest extends AgentSessionOpenRequest | AgentExecutionRunOpen
     modelConfigOptionId: 'model',
     mcp: { policy: 'pass_through' },
     history: DROID_ACP_HISTORY,
+    managedHookFiles: DROID_ACP_MANAGED_HOOK_FILES,
     sessionUpdates: {
       ...createDroidChildTaskUpdates(),
     },
@@ -90,7 +93,10 @@ export const createDroidAgentRuntime: AgentRuntimeFactory = () => ({ surfaces: {
   resolveCloudSourceDescriptor: resolveFactoryCloudDescriptor,
   open(request, context) {
     if (request.runtimeDescriptorV1?.agent.source === 'cloud') return openFactoryCloudSession(request, context, request.runtimeDescriptorV1);
-    return openDroid(request, context, prepared => context.protocols.acp.open(prepared.request, prepared.options));
+    return openDroid(request, context, prepared => context.protocols.acp.open(prepared.request, {
+      ...prepared.options,
+      prepareExternalTranscriptSource: ({ environment }) => prepareOpenedDroidTranscriptSource(environment),
+    }));
   },
   executionRunContextV1: {
     openConversation(request, context) {

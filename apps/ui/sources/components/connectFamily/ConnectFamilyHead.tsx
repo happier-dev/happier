@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { PixelRatio, View } from 'react-native';
+import { PixelRatio, Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   createDotIconDots,
@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/brand/dot-icons';
 
 import { PlanetCanvas } from '@/components/atmosphere/PlanetCanvas';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { PlanetMarkDot } from '@/components/atmosphere/planetCanvasDots';
@@ -158,7 +159,12 @@ function buildHeadLayout(
 }
 
 /** What one of the picture's three ends does, said under it: you, Home, then the thing being connected. */
-export type ConnectFamilyCaption = Readonly<{ name: string; says: string }>;
+export type ConnectFamilyCaption = Readonly<{
+  name: string;
+  says: string;
+  /** One quiet way on under the line, such as "Not you?" under the person. */
+  action?: Readonly<{ label: string; onPress: () => void; testID?: string }>;
+}>;
 
 const stylesheet = StyleSheet.create((theme) => ({
   captioned: {
@@ -182,6 +188,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     ...Typography.variant('label', 'semiBold'),
     color: theme.colors.text.primary,
     textAlign: 'center',
+    // A name wider than its column ends in an ellipsis; it never breaks inside a word.
+    ...(Platform.OS === 'web' ? ({ overflowWrap: 'normal', wordBreak: 'normal' } as object) : null),
+  },
+  // The link centres under its line like the caption's text, not on the column's start edge.
+  captionAction: {
+    alignSelf: 'center',
   },
   captionSays: {
     ...Typography.variant('reading'),
@@ -201,11 +213,14 @@ export const ConnectFamilyHead = React.memo(function ConnectFamilyHead(
     phase: ConnectFamilyPhase;
     /** How it works: what each end does, read under the picture (the picture itself stays decorative). */
     captions?: readonly [ConnectFamilyCaption, ConnectFamilyCaption, ConnectFamilyCaption];
+    /** The host is as narrow as a phone's sheet: the picture takes the phone's span. */
+    compact?: boolean;
     testID?: string;
   }>,
 ) {
   const { theme } = useUnistyles();
-  const compact = useDeviceType() === 'phone';
+  const phone = useDeviceType() === 'phone';
+  const compact = phone || props.compact === true;
   const pixelRatio = PixelRatio.get();
   const layout = React.useMemo(
     () =>
@@ -240,10 +255,16 @@ export const ConnectFamilyHead = React.memo(function ConnectFamilyHead(
     <View style={stylesheet.captioned}>
       {picture}
       <View style={[stylesheet.captions, { maxWidth: 3 * span }]}>
-        {props.captions.map((caption) => (
-          <View key={caption.name} style={stylesheet.caption}>
-            <Text style={stylesheet.captionName}>{caption.name}</Text>
+        {props.captions.map((caption, end) => (
+          // The three ends stand in a fixed order; their names may repeat (a machine named like its Home).
+          <View key={end} style={stylesheet.caption}>
+            <Text style={stylesheet.captionName} numberOfLines={2}>{caption.name}</Text>
             <Text style={stylesheet.captionSays}>{caption.says}</Text>
+            {caption.action ? (
+              <View style={stylesheet.captionAction}>
+                <TextLinkButton testID={caption.action.testID} label={caption.action.label} onPress={caption.action.onPress} size="meta" />
+              </View>
+            ) : null}
           </View>
         ))}
       </View>

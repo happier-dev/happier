@@ -536,6 +536,8 @@
   "plugins.channels.surface.technicalDetails": "技術細節",
   "plugins.channels.surface.providerPluginId": "提供者插件ID",
   "plugins.channels.surface.selectedMachineId": "選定的機器ID",
+  "plugins.channels.surface.updateRequired": "請更新此機器上的 Happier 以管理它的連線。",
+  "plugins.channels.surface.contractConflict": "你的 Channels 資料仍已儲存，但另一個 Happier 版本以此版本無法讀取的格式儲存了它。需要修正後的 Happier 版本；僅更新這台機器可能無法解決。",
   "plugins.channels.surface.updateUnavailableTitle": "刪除期間無法編輯",
   "plugins.channels.surface.updateUnavailableDescription": "此連接正在協調其停止或刪除狀態。刷新其目前狀態。",
   "plugins.channels.surface.enabledPolicy": "啟用",
@@ -698,6 +700,8 @@
   "plugins.channels.settings.openChannels": "開啟頻道",
   "plugins.channels.surface.openInChannels": "在頻道中開啟",
   "plugins.channels.widget.loading": "正在載入對話",
+  "plugins.channels.widget.summaryOne": "個已連結的對話",
+  "plugins.channels.widget.summaryMany": "個已連結的對話",
   "plugins.channels.widget.noBotsAnyProvider": "連接機器人，即可在聊天、信箱、頻道或 issue 中與你的工作階段交流。",
   "plugins.channels.widget.noConversations": "把對話連結到工作階段。",
   "plugins.channels.widget.paused": "已暫停 · {provider}",
@@ -915,5 +919,14 @@
   "plugins.channels.settings.conversationsDescription": "連結到你的工作階段的聊天",
   "plugins.channels.settings.conversationsNoneYet": "連線後，在頻道中將其聊天和議題連結到工作階段。",
   "plugins.channels.surface.connectionFix": "修正",
-  "plugins.channels.settings.conversationsMore": "頻道中還有 {count} 個"
+  "plugins.channels.settings.conversationsMore": "頻道中還有 {count} 個",
+  "plugins.channels.actions.connection.list-v1": "列出對話連線",
+  "plugins.channels.actions.binding.list-v1": "列出對話綁定",
+  "plugins.channels.actions.ingress.attention-v1": "查看需要處理的傳入訊息",
+  "plugins.channels.actions.delivery.attention-v1": "查看待處理的訊息傳送",
+  "plugins.channels.actions.delivery.read-v1": "查看對話訊息傳送",
+  "plugins.channels.actions.connection.pairing-read-v1": "查看對話配對",
+  "plugins.channels.actions.session-pull-request-relations-v1": "查看工作階段的提取要求關聯",
+  "plugins.channels.actions.session-pull-request-binding-v1": "管理工作階段的提取要求綁定",
+  "plugins.channels.actions.session-pull-request-watch-v1": "管理提取要求追蹤"
 }

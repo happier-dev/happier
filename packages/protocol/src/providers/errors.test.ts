@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ProviderBindingCompatibilityV1Schema } from './compatibility/v1.js';
 import { createProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailure } from './errors.js';
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpError, projectExternalActionHttpFailureV1 } from '../actions/externalActionHttpError.js';
 import { ProfileRecordIdV1Schema } from '../profiles/v2/profileId.js';
 import { RPC_ERROR_CODES, RpcError } from '../rpc/errors.js';
 
@@ -28,6 +29,22 @@ describe('provider stable errors and compatibility envelopes', () => {
       code: 'provider_endpoint_unreachable', requestId: failure.requestId, connectionId: 'pc_a', machineId: 'machine-a', retryable: true,
     });
     expect(JSON.stringify(providerErrorFromRpcFailure(failure))).not.toContain(failure.error);
+  });
+
+  it.each([
+    ['requester_settings_changed', 'provider_authorization_changed', true, 'retry'],
+    ['effective_machine_access_class_unavailable', 'agent_error', false, 'review_connection'],
+  ] as const)('preserves %s through the daemon refusal and selects the corresponding Provider recovery', (reason, code, retryable, action) => {
+    const requestId = 'saved-provider-describe';
+    const errorCode = 'requester_account_material_unavailable';
+    const failureCause = { phase: 'execution_authorization', errorClass: 'Error', errorCode, httpStatus: null, nativeErrorReason: reason } as const;
+    const response = projectExternalActionHttpError(errorCode, requestId, undefined, undefined, undefined, undefined, failureCause, 'daemon');
+    const refusal = ExternalActionHttpErrorSchema.parse(JSON.parse(JSON.stringify(response.payload)));
+    const caught = createActionExecuteFailureError(projectExternalActionHttpFailureV1(refusal));
+    const mapped = providerErrorFromRpcFailure(caught);
+    expect(providerErrorFromRpcFailure(mapped, { connectionId: 'pc_actual', machineId: 'machine-a' })).toEqual({
+      v: 1, code, retryable, action, requestId, failureCause, connectionId: 'pc_actual', machineId: 'machine-a',
+    });
   });
 
   it('retains an Action request ID alongside the typed Provider detail and transport cause', () => {
@@ -360,15 +377,4 @@ describe('provider stable errors and compatibility envelopes', () => {
       v: 1, code: 'provider_endpoint_rate_limited', retryable: true, action: 'retry', retryAfterMs: 1,
     }).success).toBe(true);
   });
-});
-
-it.each([
-  ['home_unreachable', undefined, true], ['home_invalid', undefined, true], ['home_invalid', 200, true],
-  ['home_unknown', 408, true], ['home_unknown', 429, true], ['internal', 500, true], ['home_unknown', 503, true],
-  ['home_invalid', 400, false], ['not_authenticated', 401, false], ['forbidden', 403, false],
-  ['unsupported_action', 404, false], ['home_conflict', 409, false],
-  ['cancelled', undefined, false], ['action_failed', undefined, false],
-] as const)('decides whether a no-effect Home failure can be retried (%s, %s)', async (errorCode, httpStatus, retryable) => {
-  const { isRetryableProviderActionFailureV1 } = await import('./errors.js');
-  expect(isRetryableProviderActionFailureV1({ errorCode, ...(httpStatus === undefined ? {} : { details: { httpStatus } }) })).toBe(retryable);
 });

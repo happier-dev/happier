@@ -54,7 +54,7 @@ export function PostedExpressionList(props: Readonly<{
         if (expression.kind === 'linked_gif') {
           return (
             <View key={key} style={styles.gif}>
-              <LinkedGifView testID={testID} expression={expression} />
+              <LinkedGifView testID={testID} expression={expression} accountLifetime={props.accountLifetime ?? null} />
             </View>
           );
         }

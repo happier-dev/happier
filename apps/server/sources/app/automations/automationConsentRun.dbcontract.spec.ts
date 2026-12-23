@@ -184,7 +184,7 @@ describe('Consent Run admission (real database)', () => {
                     consentForAutomationId: randomUUID(), consentForTriggerId: randomUUID(),
                     consentedWorkflowRevision: 1 } } } : {}) } });
             const now = new Date();
-            return db.automationRun.create({ data: { id: randomUUID(), accountId: actor.id, automationId: automation.id,
+            return db.automationRun.create({ data: { id: randomUUID(), accountId: actor.id, linkedAccountId: actor.id, automationId: automation.id,
                 originKind: 'automation', causeKind: 'manual', causeOccurredAt: now, sourceArtifactId: artifact.id, workflowCustodyState: 'pending',
                 scheduledAt: now, dueAt: now } });
         };
@@ -218,7 +218,7 @@ describe('Consent Run admission (real database)', () => {
             }),
         }));
         const now = new Date();
-        const run = await db.automationRun.create({ data: { id: runId, accountId: actor.id, originKind: 'direct',
+        const run = await db.automationRun.create({ data: { id: runId, accountId: actor.id, linkedAccountId: actor.id, originKind: 'direct',
             causeKind: null, sourceArtifactId: artifact.id, visibleTeamId, workflowCustodyState: 'pending',
             workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
             scheduledAt: now, dueAt: now } });

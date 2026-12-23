@@ -20,6 +20,8 @@ export const RPC_ERROR_CODES = {
   OUTCOME_UNKNOWN: 'RPC_OUTCOME_UNKNOWN',
   FORBIDDEN: 'RPC_FORBIDDEN',
   MACHINE_REACH_DENIED: 'machine_reach_denied',
+  /** The Machine's published key is not the one its daemon keeps; the daemon takes no remote calls until it is. */
+  MACHINE_KEY_UNCONFIRMED: 'machine_key_unconfirmed',
   /** The Machine does not run the role that owns this method (its handlers are not registered). */
   MACHINE_ROLE_INACTIVE: 'machine_role_inactive',
   SESSION_MACHINE_CONTROL_UNAVAILABLE: 'RPC_SESSION_MACHINE_CONTROL_UNAVAILABLE',

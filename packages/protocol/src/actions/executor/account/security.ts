@@ -1,10 +1,11 @@
 import { AccountSignInsListInputSchema, AccountSignInsRevokeInputSchema } from '../../../auth/accountSignIns.js';
-import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 } from '../../actionIds.js';
+import { ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1, ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 } from '../../actionIds.js';
 import type { PluginAccountDataEraseActionInputV1Schema } from '../../../plugins/data/accountEraseV1.js';
 import { completeActionResult } from '../resultProjection.js';
 import { ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1, ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1 } from '../../actionIds.js';
 import { ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1 } from '../../actionIds.js';
-import type { AccountApiTokensCreateActionInputV1Schema, AccountApiTokensUpdateActionInputV1Schema } from '../../../auth/accountApiTokens.js';
+import { ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1, ACCOUNT_API_TOKENS_APPROVAL_PROFILE_RETRY_ACTION_ID_V1 } from '../../actionIds.js';
+import type { AccountApiTokenApprovalProfileActionInputV1, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensUpdateActionInputV1Schema } from '../../../auth/accountApiTokens.js';
 import type { AccountEmailChangeRequestV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordRemoveRequestV1Schema } from '../../../auth/accountSecurity.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
@@ -15,6 +16,17 @@ import type { AdmittedActionInputById } from '../../actionSpecs.js';
 
 export async function dispatchAccountSecurity(inv: Pick<CoreInvocation, 'actionId' | 'deps' | 'parsed' | 'ctx' | 'options'>): Promise<ActionExecuteResult | null> {
   const { actionId, deps, parsed, ctx, options } = inv;
+
+      if (actionId === ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1) {
+        if (!deps.accountPasswordRequestAction) {
+          return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+        }
+        return completeActionResult(await deps.accountPasswordRequestAction({
+          input: parsed.data as AdmittedActionInputById[typeof ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1],
+          context: ctx,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
+        }));
+      }
 
       if (actionId === ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1) {
         if (!deps.accountSignInsListAction) {
@@ -142,6 +154,18 @@ export async function dispatchAccountSecurity(inv: Pick<CoreInvocation, 'actionI
         }));
       }
 
+      if (actionId === ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1
+        || actionId === ACCOUNT_API_TOKENS_APPROVAL_PROFILE_RETRY_ACTION_ID_V1) {
+        if (!deps.accountApiTokenApprovalProfileAction) {
+          return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+        }
+        return completeActionResult(await deps.accountApiTokenApprovalProfileAction({
+          kind: actionId === ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1 ? 'bind' : 'retry',
+          input: parsed.data as AccountApiTokenApprovalProfileActionInputV1, context: ctx,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
+        }));
+      }
+
       if (actionId === 'account.apiTokens.update') {
         if (!deps.accountApiTokensUpdateAction) {
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
@@ -180,6 +204,17 @@ export async function dispatchAccountSecurity(inv: Pick<CoreInvocation, 'actionI
       // transport; the host below owns reachability to one exact Home/Account
       // while the Home transaction retains authentication, authorization,
       // validation, rate limits, encryption, and transaction ownership.
+      if (actionId === 'account.identity.connect') {
+        if (!deps.accountIdentityConnectAction) {
+          return { ok: false, errorCode: 'connection_required', error: 'Certificate connection requires a client with access to the verified Home and personal certificate.' };
+        }
+        return completeActionResult(await deps.accountIdentityConnectAction({
+          input: parsed.data as AdmittedActionInputById['account.identity.connect'],
+          context: ctx,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
+        }));
+      }
+
       if (actionId === 'account.security.get') {
         if (!deps.accountSecurityGetAction) {
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };

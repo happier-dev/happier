@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { prepareCliBinaryArtifactCodePayload } from '../../../packages/cli-common/src/componentArtifacts/buildCliBinaryArtifactPayload.ts';
+import { stageCliBinaryArtifactCodePayload } from '../../../packages/cli-common/src/componentArtifacts/buildCliBinaryArtifactPayload.ts';
 
 const { readCliDistBuildManifest } = createRequire(import.meta.url)('../../../packages/cli-common/cliDistBuildManifest.cjs');
 
@@ -16,7 +16,7 @@ test('release CLI code payload admits copied private plugin entries', async () =
   const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
   const payloadDir = await mkdtemp(join(tmpdir(), 'happier-cli-payload-test-'));
   try {
-    await prepareCliBinaryArtifactCodePayload({ repoRoot, payloadDir });
+    await stageCliBinaryArtifactCodePayload({ repoRoot, payloadDir });
     const manifest = readCliDistBuildManifest(join(payloadDir, 'package-dist', 'index.mjs'));
     assert.equal(manifest.ok, true, manifest.reason);
 

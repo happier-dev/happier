@@ -76,7 +76,7 @@ Happier Server supports two flavors that share the same API + internal logic. Fl
 
 For the complete runtime environment-variable reference (including advanced/internal toggles and legacy aliases), see:
 
-- `apps/docs/content/docs/deployment/env.mdx`
+- [Server environment variables](../docs/content/docs/self-hosting/env.mdx)
 - canonical template: `apps/server/.env.example`
 
 The full flavor expects these env vars to be set:
@@ -86,8 +86,8 @@ The full flavor expects these env vars to be set:
   - Postgres: `postgresql://user:pass@db.example.com:5432/happy?sslmode=require`
   - MySQL 8.0.17+: `mysql://user:pass@db.example.com:3306/happy`
 - `HANDY_MASTER_SECRET` (used to derive auth/encryption secrets). Keep it stable and
-  back it up with the database; the current server has no multi-key read or automatic
-  re-seal rotation path.
+  back it up with the database. For existing installs, follow the
+  [server key rotation guidance](../docs/content/docs/self-hosting/env.mdx#server-key-rotation).
 - Public file storage:
   - Choose a backend via `HAPPIER_FILES_BACKEND=local|s3` (default: `s3` in full flavor, `local` in light flavor)
   - If `HAPPIER_FILES_BACKEND=local` (filesystem-backed public files), the server stores files under `~/.happier/server-light/files` by default.
@@ -146,11 +146,20 @@ If `HAPPIER_BUG_REPORTS_SERVER_DIAGNOSTICS_ACCESS_MODE=owner` and `HAPPIER_SERVE
 
 ### Example `.env` (full flavor, production)
 
+For a new installation, create a private `.env` with a generated master secret.
+The command preserves any existing `.env` file.
+
 ```bash
+(umask 077; set -C; secret=$(openssl rand -hex 32) && printf 'HANDY_MASTER_SECRET=%s\n' "$secret" > .env)
+```
+
+Add the following to that file and fill in your deployment settings. Keep the
+same master secret across restarts and upgrades.
+
+```dotenv
 # Required: DB
 # HAPPIER_DB_PROVIDER=postgres  # default
 DATABASE_URL=postgresql://happy:happy@127.0.0.1:5432/happy?sslmode=require
-HANDY_MASTER_SECRET=change-me-to-a-long-random-string
 
 # Required: public file storage (S3 / Minio)
 HAPPIER_FILES_BACKEND=s3
@@ -205,8 +214,7 @@ HAPPIER_SERVER_LIGHT_DATA_DIR=/var/lib/happy/server-light
 PORT=3005
 METRICS_PORT=9090
 
-# Optional: you can set this for a stable secret (otherwise light will generate+persist one).
-# HANDY_MASTER_SECRET=change-me-to-a-long-random-string
+# Light generates and persists a master secret when HANDY_MASTER_SECRET is unset.
 ```
 
 ### TLS note (light flavor only)

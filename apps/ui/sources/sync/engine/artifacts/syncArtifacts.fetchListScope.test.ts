@@ -56,7 +56,141 @@ function plainHead(index: number): Artifact {
         headerVersion: 1, bodyVersion: 1, seq: index, createdAt: index, updatedAt: index };
 }
 
+/** A Team-owned row as the Home returns it: `owner` names the Team and there is no owner Account. */
+function teamOwnedHead(index: number) {
+    const { ownerAccountId: _owner, ...row } = plainHead(index);
+    return { ...row, owner: { kind: 'team', teamId: 'team-1' }, access: 'edit', canManageGrants: false, canDelete: false,
+        publicAudience: 'none', provenance: null, provenanceDataEncryptionKey: null };
+}
+
+/** A row that names two owners states no usable owner. */
+function unreadableHead(index: number) {
+    return { ...teamOwnedHead(index), ownerAccountId: 'owner' };
+}
+
+function openAsk(index: number) {
+    const request = ApprovalRequestV1Schema.parse({ v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'agent', sessionId: 's1' }, requestedSurface: 'agent', actionId: 'session.list', actionArgs: {}, summary: 'Read sessions' });
+    return { ...plainHead(index), publicAudience: 'none' as const, kindHint: 'approval_request.v1', approvalState: 'open', approvalSessionId: 's1',
+        header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(request)) };
+}
+
 describe('fetchAndApplyArtifactsList', () => {
+    it('keeps every readable row and the next page when a full page ends in an unreadable row', async () => {
+        const { approvalState: _state, approvalSessionId: _session, ...ask } = openAsk(400);
+        const pages = [
+            [...Array.from({ length: 499 }, (_, index) => 502 - index).map(index => index === 400 ? ask : plainHead(index)), unreadableHead(3)],
+            [plainHead(2), plainHead(1)],
+        ];
+        const cursors: Array<string | null> = [];
+        const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
+        const { fetchAndApplyArtifactsList } = await import('./syncArtifacts');
+        const { encodeArtifactListCursor } = await import('@/sync/api/artifacts/apiArtifacts');
+        await fetchAndApplyArtifactsList({ credentials: { token: 'unreadable-row' }, encryption: null, artifactDataKeys: new Map(),
+            request: async path => {
+                const cursor = new URL(path, 'https://unreadable-row.test').searchParams.get('cursor');
+                cursors.push(cursor);
+                return json(pages[cursor === null ? 0 : 1]);
+            },
+            applyArtifacts: (rows, source) => store.getState().applyArtifacts(rows, source === undefined ? undefined : {}, undefined, source) });
+        expect(cursors).toEqual([null, encodeArtifactListCursor({ artifactId: unreadableHead(3).id, updatedAt: 3 })]);
+        expect(Object.keys(store.getState().artifacts)).toHaveLength(501);
+        expect(store.getState().artifacts[ask.id]?.header?.approvalStatus).toBe('open');
+        expect(store.getState().artifacts[unreadableHead(3).id]).toBeUndefined();
+        expect(store.getState().artifactsLoaded).toBe(true);
+    });
+
+    it('shows open Asks from the Inbox read and from a live change that also names an unreadable row', async () => {
+        const { fetchAndApplyArtifactsList, fetchAndApplyArtifactChanges } = await import('./syncArtifacts');
+        const { isArtifactInventoryLoaded } = await import('@/sync/domains/artifacts/artifactInventory');
+        const listed = openAsk(1), { approvalState: _state, approvalSessionId: _session, ...arrived } = openAsk(2);
+        const unreadable = { ...unreadableHead(3), kindHint: 'approval_request.v1' };
+        const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
+        const request = async (path: string, init?: RequestInit) => {
+            const url = new URL(path, 'https://unreadable-ask.test');
+            // The strict batch fixture refuses this row, so its answer is framed here.
+            if (url.pathname === '/v1/artifacts/read') return json({ projection: 'headers', items:
+                JSON.parse(String(init?.body)).artifactIds.map((id: string) => ({ artifactId: id, ok: true, artifact: id === unreadable.id ? unreadable : arrived })) });
+            // Boundary fixture: this row is wider than this App's Artifact type.
+            return createArtifactListHttpResponse(url, [listed, { ...unreadable, approvalState: 'open' } as unknown as Artifact]);
+        };
+        await fetchAndApplyArtifactsList({ ...artifactInventorySelectionOptions('inboxOpen'), credentials: { token: 'unreadable-ask' }, encryption: null,
+            artifactDataKeys: new Map(), request, inventoryReadStartedWith: {}, inventorySelectionReadStartedWith: {},
+            applyArtifacts: (rows, source) => store.getState().applyArtifacts(rows, {}, 'inboxOpen', source) });
+        expect(Object.keys(store.getState().artifacts)).toEqual([listed.id]);
+        expect(isArtifactInventoryLoaded(store.getState(), 'inboxOpen')).toBe(true);
+        await fetchAndApplyArtifactChanges({ credentials: { token: 'unreadable-ask' }, encryption: null, artifactDataKeys: new Map(), request,
+            artifactIds: [unreadable.id, arrived.id], getCurrentArtifacts: () => store.getState().artifacts,
+            applyArtifacts: store.getState().applyArtifacts, deleteArtifact: store.getState().deleteArtifact });
+        expect(store.getState().artifacts[arrived.id]?.header?.approvalStatus).toBe('open');
+        expect(store.getState().artifacts[unreadable.id]).toBeUndefined();
+    });
+
+    it('opens Team-owned rows from the list and drops the owner Account when an Artifact moves to a Team', async () => {
+        const { fetchAndApplyArtifactsList, fetchAndApplyArtifactChanges } = await import('./syncArtifacts');
+        const { readArtifactAccessCapabilities } = await import('@/sync/domains/artifacts/artifactAccessCapabilities');
+        const personal = plainHead(1), team = teamOwnedHead(2);
+        const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
+        const params = { credentials: { token: 'team-row' }, encryption: null, artifactDataKeys: new Map() };
+        await fetchAndApplyArtifactsList({ ...params, request: async () => json([team, personal]),
+            applyArtifacts: (rows, source) => store.getState().applyArtifacts(rows, source === undefined ? undefined : {}, undefined, source) });
+        const listed = store.getState().artifacts[team.id];
+        expect(listed).toMatchObject({ title: 'Document 2', owner: { kind: 'team', teamId: 'team-1' }, access: 'edit' });
+        expect(listed).not.toHaveProperty('ownerAccountId');
+        expect(readArtifactAccessCapabilities(listed)).toEqual({ isOwner: false, canEdit: true, canManage: false, canShare: false });
+        expect(readArtifactAccessCapabilities({ ...listed!, access: 'admin', canManageGrants: true, canDelete: true }))
+            .toEqual({ isOwner: false, canEdit: true, canManage: true, canShare: true });
+        const { ownerAccountId: _owner, ...moved } = { ...personal, owner: { kind: 'team', teamId: 'team-1' }, access: 'admin',
+            canManageGrants: true, canDelete: true, publicAudience: 'none' };
+        await fetchAndApplyArtifactChanges({ ...params, artifactIds: [personal.id], getCurrentArtifacts: () => store.getState().artifacts,
+            request: async () => json({ projection: 'headers', items: [{ artifactId: personal.id, ok: true, artifact: moved }] }),
+            applyArtifacts: store.getState().applyArtifacts, deleteArtifact: store.getState().deleteArtifact });
+        expect(store.getState().artifacts[personal.id]).toMatchObject({ owner: { kind: 'team', teamId: 'team-1' }, canDelete: true });
+        expect(store.getState().artifacts[personal.id]).not.toHaveProperty('ownerAccountId');
+    });
+
+    it('keeps an encrypted Team item without a key as a locked row in every list and opens it when the key arrives', async () => {
+        const { fetchAndApplyArtifactsList, fetchAndApplyArtifactChanges } = await import('./syncArtifacts');
+        const { isArtifactInventoryLoaded } = await import('@/sync/domains/artifacts/artifactInventory');
+        const personal = plainHead(1);
+        const { header: _header, dataEncryptionKey: _key, provenance: _provenance, provenanceDataEncryptionKey: _provenanceKey, ...facts } = teamOwnedHead(2);
+        // The Home answers this row for a member whose key nobody has prepared yet.
+        const locked = { ...facts, kindHint: null, encryptionMode: 'e2ee', availability: { kind: 'locked', reason: 'encryption_material_unavailable' } };
+        const params = { credentials: { token: 'locked-row' }, encryption: null, artifactDataKeys: new Map() };
+        for (const selection of [undefined, 'browserListed'] as const) {
+            const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
+            await fetchAndApplyArtifactsList({ ...params, ...(selection ? { ...artifactInventorySelectionOptions(selection), inventoryReadStartedWith: {} } : {}),
+                request: async path => new URL(path, 'https://locked-row.test').searchParams.has('unclassified') || selection
+                    ? json({ items: [locked, personal], hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } }) : json([locked, personal]),
+                applyArtifacts: (rows, source) => store.getState().applyArtifacts(rows, source === undefined ? undefined : {}, selection, source) });
+            expect(store.getState().artifacts[locked.id]).toMatchObject({ isDecrypted: false, title: null, access: 'edit',
+                owner: { kind: 'team', teamId: 'team-1' }, availability: { kind: 'locked', reason: 'key_not_held' } });
+            expect(store.getState().artifacts[personal.id]?.title).toBe('Document 1');
+            expect(isArtifactInventoryLoaded(store.getState(), 'browserListed')).toBe(true);
+            const readable = { ...teamOwnedHead(2), seq: 3 };
+            for (const [artifact, title] of [[locked, null], [readable, 'Document 2']] as const) {
+                await fetchAndApplyArtifactChanges({ ...params, artifactIds: [locked.id], getCurrentArtifacts: () => store.getState().artifacts,
+                    request: async () => json({ projection: 'headers', items: [{ artifactId: locked.id, ok: true, artifact }] }),
+                    applyArtifacts: store.getState().applyArtifacts, deleteArtifact: store.getState().deleteArtifact });
+                expect(store.getState().artifacts[locked.id]).toMatchObject({ title, isDecrypted: title !== null });
+            }
+        }
+    });
+
+    it('opens an addressed encrypted item without a key as its locked row and keeps every other refusal', async () => {
+        const { fetchArtifactForViewFromApi } = await import('./syncArtifacts');
+        const { header: _header, dataEncryptionKey: _key, provenance: _provenance, provenanceDataEncryptionKey: _provenanceKey, ...facts } = teamOwnedHead(2);
+        const locked = { ...facts, kindHint: null, encryptionMode: 'e2ee', availability: { kind: 'locked', reason: 'encryption_material_unavailable' } };
+        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const refusal = { artifactId: locked.id, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false };
+        const open = (header: unknown) => fetchArtifactForViewFromApi({ credentials: { token: 'locked-open' }, artifactId: locked.id, encryption,
+            artifactDataKeys: new Map(), request: async (_path, init) => 'projection' in JSON.parse(String(init?.body))
+                ? json({ projection: 'headers', items: [header] }) : json({ items: [refusal] }) });
+        await expect(open({ artifactId: locked.id, ok: true, artifact: locked })).resolves.toMatchObject({ artifact: { id: locked.id,
+            isDecrypted: false, owner: { kind: 'team', teamId: 'team-1' }, availability: { kind: 'locked', reason: 'key_not_held' } } });
+        await expect(open(refusal)).rejects.toMatchObject({ code: 'artifact_content_unavailable' });
+    });
+
     it('preserves a concurrent Session receipt when a pending-state census observes settlement and proves true deletion by exact id', async () => {
         const { fetchAndApplyArtifactsList, decryptArtifactListItems } = await import('./syncArtifacts');
         const approval = ApprovalRequestV1Schema.parse({ v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,
@@ -566,6 +700,34 @@ describe('fetchAndApplyArtifactsList', () => {
         const [detail] = await fetchArtifactsWithBodiesFromApi({ ...bound, artifactIds: [head.id] });
         expect(detail).toMatchObject({ status: 'fulfilled', value: { body: JSON.stringify(approval) } });
         expect(origins).toEqual(['https://captured-artifact-home.test', 'https://captured-artifact-home.test']);
+    });
+
+    it('lets a Team member open and edit a sealed Team Artifact without the recipient census only its managers get', async () => {
+        const encryption = await Encryption.create(new Uint8Array(32).fill(31));
+        const key = new Uint8Array(32).fill(32), artifactEncryption = new ArtifactEncryption(key);
+        const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' }));
+        const sealed = { encryptionMode: 'e2ee' as const, dataEncryptionKey, header: await artifactEncryption.encryptHeader({ title: 'Sealed guide', kind: 'markdown' }),
+            body: await artifactEncryption.encryptBody({ body: 'Team only' }) };
+        const team = { ...teamOwnedHead(1), ...sealed };
+        const writes: Record<string, unknown>[] = [], paths: string[] = [];
+        const request = async (path: string, init?: RequestInit) => {
+            paths.push(path);
+            if (path === '/v1/artifacts/read') return json({ items: [{ artifactId: team.id, ok: true, artifact: team, recipientCensus: null }] });
+            if (path === `/v1/artifacts/${team.id}` && init?.method === 'POST') { writes.push(JSON.parse(String(init.body))); return json({ success: true, headerVersion: 2, bodyVersion: 2 }); }
+            if (path === `/v1/artifacts/${team.id}`) return json(team);
+            throw new Error(`Unexpected request ${path}`);
+        };
+        const { fetchArtifactsWithBodiesFromApi, updateArtifactWithHeaderViaApi } = await import('./syncArtifacts');
+        const params = { credentials: { token: 'token' }, encryption, artifactDataKeys: new Map(), request };
+        const [opened] = await fetchArtifactsWithBodiesFromApi({ ...params, artifactIds: [team.id] });
+        expect(opened).toMatchObject({ status: 'fulfilled', value: { title: 'Sealed guide', body: 'Team only', canManageGrants: false } });
+        const current = opened!.status === 'fulfilled' ? opened!.value! : null;
+        await updateArtifactWithHeaderViaApi({ ...params, artifactId: team.id, getArtifact: () => current ?? undefined, header: current!.rawHeader!, body: 'Edited by a member',
+            expectedRevision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'person', accountId: 'member' }, updateArtifact: () => {} });
+        expect(writes).toHaveLength(1);
+        expect(writes[0]).not.toHaveProperty('provenance');
+        expect(await artifactEncryption.decryptBody(String(writes[0]!.body))).toMatchObject({ body: 'Edited by a member' });
+        expect(paths.some(path => path.includes('/access/'))).toBe(false);
     });
 
     it('batches selected encrypted exact reads and rejects a changed caller key', async () => {

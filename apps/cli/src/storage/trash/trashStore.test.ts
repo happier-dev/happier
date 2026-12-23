@@ -51,6 +51,25 @@ describe('Trash with the real filesystem and native measurement', () => {
         await disposeNative?.();
         if (scratch) await rm(scratch, { recursive: true, force: true });
     });
+    it('observes an unreviewed source identity once at prepare and still refuses a replacement at commit', async () => {
+        const f = await fixture('prepare-identity-cost');
+        const actual = filesystem.lstat;
+        let sourceReads = 0;
+        const observation = vi.spyOn(filesystem, 'lstat').mockImplementation(async (...args: Parameters<typeof filesystem.lstat>) => {
+            if (String(args[0]) === f.source) sourceReads++;
+            return actual(...args);
+        });
+        try {
+            const prepared = await f.prepare();
+            expect(sourceReads).toBe(1);
+            await rename(f.source, `${f.source}-old`);
+            await mkdir(f.source);
+            await expect(prepared.commit()).rejects.toMatchObject({ code: 'changed_since_review' });
+            expect(await readFile(join(`${f.source}-old`, 'bytes'))).toEqual(Buffer.alloc(8192, 9));
+            expect(await f.store.list()).toEqual([]);
+        } finally { observation.mockRestore(); }
+    });
+
     it.skipIf(process.platform === 'win32')('excludes boot and EFI roots and refuses their descendants instead of falling back to the root volume', async () => {
         const f = await fixture('system-partitions');
         const store = createTrashStore({ ...f.deps, readVolumes: () => [{ id: 'root', mount: '/' },
@@ -440,6 +459,7 @@ describe('Trash with the real filesystem and native measurement', () => {
                     .toMatchObject({ freedBytes: bytes, outcomes: [{ status: 'deleted', reason: { code: 'operation_failed' } }] });
                 await expect(lstat(prepared.payloadPath)).rejects.toMatchObject({ code: 'ENOENT' });
             }
+            expect(await createTrashStore(f.deps).list()).toEqual([]);
         } finally { await unlink(log); await rename(retained, log); }
         await createTrashStore(f.deps).reconcile();
         const rows = (await f.activityLog.list({ range: 'today' })).entries;
@@ -677,6 +697,7 @@ describe('Trash with the real filesystem and native measurement', () => {
 
         await createTrashStore(deps).reconcile();
         expect((await store.read(entry.entryId))?.entryId).toBe(entry.entryId);
+        expect((await store.list({ entryIds: [entry.entryId] })).map(row => row.entryId)).toEqual([entry.entryId]);
         expect(await readFile(join(prepared.payloadPath, '0', 'companion'), 'utf8')).toBe('native sidecar');
     });
 

@@ -3,8 +3,8 @@ import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject } from
 import { connectedAccounts } from './accounts.js';
 import { SOCIAL_ACTIONS as ids, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE, SOCIAL_PURPOSE, SOCIAL_SETTINGS_PAGE } from './actionIds.js';
 import { part, parts, scheduledCalendarRange, scheduledPosts, providerOperand, sha256, text } from './postRecords.js';
-import { accountInfo, accountInfoList, listProviders, prepareContentHash, publishedMetrics, replies, repliesInbox, reply } from './posting.js';
-import { composeAccount } from './composePublication.js';
+import { accountInfo, accountInfoList, listProviders, prepareContentHash, previewPublication, publishedMetrics, replies, repliesInbox, reply } from './posting.js';
+import { composeAccount, previewPublicationInput } from './composePublication.js';
 import { prepareMedia, prepareMediaInput, previewImage, previewImageInput } from './media.js';
 import { draftOverrideFields } from './postDraft.js';
 import { BSKY_DEFAULT_SERVICE, BSKY_VIDEO_SERVICE } from './providers/bluesky.js';
@@ -16,9 +16,8 @@ import { registerSocialProviderPoint } from './contributedProviders.js';
 import { nativeProviders } from './providerRegistry.js';
 import { socialProviderProtocol } from './providerProtocol.js';
 import { autoPlugInput, creatorWorkflows, evergreenInput, learningInput, queueEvergreen, scheduleAutoPlug, weeklyLearning } from './workflows.js';
-import { tagGrowthLinks } from './utm.js';
 import { DEVTO_ORIGIN } from './providers/devto.js';
-import { INSTAGRAM_GRAPH, FACEBOOK_GRAPH, FACEBOOK_VIDEO, THREADS_GRAPH } from './providers/meta.js';
+import { INSTAGRAM_GRAPH, FACEBOOK_GRAPH, FACEBOOK_VIDEO, THREADS_GRAPH } from './providers/metaGraph.js';
 
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 const global = { scopes: ['global'] as const, surfaces, placementBindings: [] };
@@ -58,12 +57,7 @@ export const actions = {
     },
     [ids.preview]: {
         ...safe, title: 'Preview tracked links in a social draft',
-        inputSchema: defineProtocolObject({
-            parts, tracking: defineProtocolObject({ site: text, network: text, publicToken: text }, closed).optional(),
-        }, closed),
-        run: ({ parts: draft, tracking }: { parts: ReturnType<typeof parts.parse>; tracking?: Parameters<typeof tagGrowthLinks>[1] }) => ({
-            parts: tracking ? draft.map(part => ({ ...part, text: tagGrowthLinks(part.text, tracking) })) : draft,
-        }),
+        inputSchema: previewPublicationInput, run: previewPublication,
     },
     [ids.autoPlug]: {
         ...effect, hostAccess: [storage], title: 'Schedule a follow-up reply', inputSchema: autoPlugInput, run: scheduleAutoPlug,
@@ -75,6 +69,7 @@ export const actions = {
         ...safe, ...selected, hostAccess: [...selected.hostAccess, storage], title: 'Read published post metrics',
         inputSchema: defineProtocolObject({
             ...providerOperand, postId: text, scheduledPostId: text.optional(),
+            // Older callers still supply this field. The retained Site owns attribution.
             telemetry: defineProtocolObject({ serverId: text, environmentId: text }, closed).optional(),
         }, closed), run: publishedMetrics,
     },
@@ -210,10 +205,10 @@ export const plugin = definePlugin({
         } },
         { id: workspace, capability: 'filesystem', reason: 'Read selected post attachments in the workspace.',
             scope: { locations: [{ root: 'workspace' }], access: ['read'] } },
-    ], optional: [
+        // Required: Social is bundled, and a bundled plugin has no install review that could select optional access.
         { id: SOCIAL_PURPOSE, capability: 'connectedAccounts', reason: 'Use the selected social account.',
             scope: { serviceRefs: nativeProviders.map(provider => provider.id), operations: ['select', 'use'], materializationKinds: ['environment'] } },
-    ] },
+    ], optional: [] },
     contributionPoints: { providers: socialProviderProtocol.point() },
     connectedAccountDescriptors: connectedAccounts,
     accountCollections: { 'scheduled-posts': scheduledPosts },
@@ -228,7 +223,7 @@ export const plugin = definePlugin({
     ui: {
         translations,
         views: [{ id: SOCIAL_POSTS_PAGE, container: 'appPage', target: { kind: 'app' },
-            title: { key: 'plugins.social.posts.title', fallback: 'Posts' }, renderer: 'social-posts' }],
+            title: { key: 'plugins.social.title', fallback: 'Social' }, icon: 'send', renderer: 'social-posts' }],
         renderers: [
             { id: 'social-settings', kind: 'reactNative', artifact: 'social-settings-native',
                 requiredHostMethods: ['executeAction', 'openConnectedAccounts', 'openSurface', 'writeClipboard'] },

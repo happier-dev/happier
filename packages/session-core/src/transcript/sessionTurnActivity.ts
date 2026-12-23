@@ -171,12 +171,30 @@ export async function readSessionTranscriptTurnActivity(params: Readonly<{
     const applyRow = async (row: SessionMessageV1): Promise<boolean> => {
         params.assertReadActive();
         if (row.pendingOwnsTranscript === true) return false;
+        if (isSessionSidechainTranscriptRow(null, row.sidechainId)) return false;
         const decrypted = await params.openRow(row);
         return !isSessionSidechainTranscriptRow(decrypted, row.sidechainId) && applyDecryptedRow(decrypted);
     };
     let hasMaterialActivity = false;
+    const initialEligibleRows: SessionMessageV1[] = [];
     for (const row of orderedRows) {
-        hasMaterialActivity = await applyRow(row) || hasMaterialActivity;
+        params.assertReadActive();
+        if (row.pendingOwnsTranscript === true || isSessionSidechainTranscriptRow(null, row.sidechainId)) {
+            continue;
+        }
+        initialEligibleRows.push(row);
+    }
+    const openedInitialRows = await Promise.all(initialEligibleRows.map(async (row) => {
+        params.assertReadActive();
+        return await params.openRow(row);
+    }));
+    for (let index = 0; index < initialEligibleRows.length; index += 1) {
+        params.assertReadActive();
+        const row = initialEligibleRows[index]!;
+        const decrypted = openedInitialRows[index];
+        if (!isSessionSidechainTranscriptRow(decrypted, row.sidechainId) && applyDecryptedRow(decrypted)) {
+            hasMaterialActivity = true;
+        }
     }
 
     // Preserve the existing window reduction when it contains activity. A

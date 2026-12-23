@@ -25,6 +25,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('workflow final-panel certification', () => {
   it.each([
+    { last: 'F-b', expected: undefined, failedPanel: false, cancelled: false, withoutReview: true },
     { last: 'F-b', expected: 'F-b', failedPanel: false, cancelled: false },
     { last: 'F-b', expected: 'F-b', failedPanel: false, cancelled: false, extraStoredFields: true },
     { last: 'F-b', expected: undefined, failedPanel: false, cancelled: false, extraStoredFields: true, invalidEngineOutcome: true },
@@ -35,22 +36,23 @@ describe('workflow final-panel certification', () => {
     { last: 'F-b', expected: undefined, failedPanel: false, cancelled: false, materialization: { kind: 'partial', errorCode: 'write_failed' } },
     { last: 'F-b', expected: undefined, failedPanel: false, cancelled: false, materialization: { kind: 'failed', errorCode: 'write_failed' } },
     { last: 'F-b', expected: undefined, failedPanel: false, cancelled: false, materialization: null },
-  ])('persists only the final reviewed tree after restart ($last; failed panel $failedPanel; cancelled $cancelled; materialization $materialization; retained extras $extraStoredFields; invalid outcome $invalidEngineOutcome)', async ({ last, expected, failedPanel, cancelled, materialization, extraStoredFields, invalidEngineOutcome }) => {
+  ])('persists only the final reviewed tree after restart ($last; failed panel $failedPanel; cancelled $cancelled; materialization $materialization; without Review $withoutReview; retained extras $extraStoredFields; invalid outcome $invalidEngineOutcome)', async ({ last, expected, failedPanel, cancelled, materialization, extraStoredFields, invalidEngineOutcome, withoutReview }) => {
     // The current tree moved to F-d after the panel started. Closing the run
     // must use the persisted typed review values and never inspect that tree.
     const read = vi.spyOn(scm, 'readWorktreeChangeFingerprint').mockResolvedValue({ kind: 'available', fingerprint: 'F-d' });
+    const actionId = withoutReview ? 'notifications.notify_me' : 'review.start';
     const definition: WorkflowDefinitionV1 = { version: 1,
       inputs: [{ name: 'diffFingerprint', valueType: 'string', required: false }], defaults: {},
       blocks: [{ kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
         body: [{ kind: 'loop', id: 'panel', repetition: { kind: 'items', items: { kind: 'literal', value: ['a', 'b'] },
-          execution: 'parallel', failurePolicy: 'collect_outcomes' }, body: [{ kind: 'action', id: 'review', actionId: 'review.start', input: {} }] }] }] };
+          execution: 'parallel', failurePolicy: 'collect_outcomes' }, body: [{ kind: 'action', id: 'review', actionId, input: {} }] }] }] };
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: {
         definition, authoredDefinition: definition, startedBy: 'user', workDepth: 0, frozenChildren: {}, metadata: null,
         inputs: { diffFingerprint: 'F-a' }, machineId, executionTarget: { kind: 'session' },
         workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
         authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
-        materializedLeaves: [{ authoredWorkspace: { kind: 'inherit' as const }, sourceKey: '$root', blockId: 'review', kind: 'action', actionId: 'review.start',
+        materializedLeaves: [{ authoredWorkspace: { kind: 'inherit' as const }, sourceKey: '$root', blockId: 'review', kind: 'action', actionId,
           selection: {}, executionTarget: { kind: 'session' } }],
         source: { kind: 'automation', automationId: 'automation-1' }, origin: { kind: 'direct', originSessionId: 'origin' },
       } }));
@@ -86,7 +88,7 @@ describe('workflow final-panel certification', () => {
         frame: { ownerBlockId: 'panel', source: { kind: 'item', index: String(index % 2) } } });
       const failsBeforeLaunch = failedPanel && round === 1;
       await admitCompleted(id, itemId, '0', { kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: '0',
-            invocationPath: { blockId: 'review', scope }, ...(failsBeforeLaunch ? {} : { execution: { kind: 'action', actionId: 'review.start',
+            invocationPath: { blockId: 'review', scope }, ...(failsBeforeLaunch ? {} : { execution: { kind: 'action', actionId,
               localInputId: id, actionRequestId: id, input: {} }, result: { reviewedFingerprint: fingerprints[index]!,
               ...(extraStoredFields ? { retiredReviewField: true } : {}),
               commentIds: [], perEngineOutcome: [{ key: `engine-${index % 2}`, outcome: invalidEngineOutcome ? 'retired_outcome' : 'completed',
@@ -126,5 +128,9 @@ describe('workflow final-panel certification', () => {
         perEngineOutcome: [{ retiredEngineField: true, materialization: { retiredMaterializationField: true } }] } } });
     }
     expect(read).not.toHaveBeenCalled();
+    if (withoutReview) {
+      expect(boundary.calls.filter(call => call.operation === 'invocations.list'
+        && Array.isArray(call.lifecycles) && call.lifecycles.includes('completed'))).toHaveLength(0);
+    }
   });
 });

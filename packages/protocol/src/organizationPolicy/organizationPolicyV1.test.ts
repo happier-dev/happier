@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { ORGANIZATION_POLICY_CHECK_ACTION_ID } from '../actions/specs/organizationPolicyActionIdsV1.js';
+import { executeOrganizationPolicyAction } from './executeOrganizationPolicyAction.js';
 import * as organizationPolicy from './organizationPolicyV1.js';
 
 const { assertOrganizationPolicyActionAllowed, assertOrganizationPolicyEndpointAllowed, getOrganizationPolicyLock, getOrganizationPolicySessionDefaults, parseOrganizationPolicyV1 } = organizationPolicy;
@@ -24,6 +26,72 @@ describe('organization policy v1', () => {
     });
     const unlocked = parseOrganizationPolicyV1(JSON.stringify({ ...policy, sessionDefaults: { ...sessionDefaults, locked: false } }));
     expect(getOrganizationPolicySessionDefaults(unlocked)).toMatchObject({ locked: false, values: sessionDefaults.values });
+  });
+
+  it('reads a managed certificate selector for one HTTPS endpoint without disclosing its reference in policy diagnostics', () => {
+    const reference = 'managed-fixture-identity';
+    const policy = {
+      schemaVersion: 4,
+      organization: 'Example',
+      home: {
+        url: 'https://home.example.org/private',
+        locked: true,
+        signInMethod: 'mtls',
+        clientCertificate: { reference, locked: true },
+      },
+      accountService: { url: 'https://accounts.example.org', locked: false },
+    };
+    const raw = JSON.stringify(policy);
+    const installed = () => parseOrganizationPolicyV1(raw);
+    expect(installed()).toMatchObject({ status: 'loaded', policy });
+    const diagnostic = executeOrganizationPolicyAction(ORGANIZATION_POLICY_CHECK_ACTION_ID, {}, installed);
+    expect(diagnostic).toMatchObject({
+      status: 'loaded',
+      policy: {
+        schemaVersion: 4,
+        home: {
+          origin: 'https://home.example.org', locked: true, signInMethod: 'mtls',
+          clientCertificate: { locked: true },
+        },
+        accountService: { origin: 'https://accounts.example.org', locked: false },
+      },
+    });
+    expect(JSON.stringify(diagnostic)).not.toContain(reference);
+
+    const insecureHome = { ...policy.home, url: 'http://localhost:3000' };
+    expect(parseOrganizationPolicyV1(JSON.stringify({ ...policy, home: insecureHome }))).toMatchObject({ status: 'invalid' });
+  });
+
+  it.each(['android_managed', 'ios_managed'] as const)('uses the %s policy before selecting an exact-origin certificate', (kind) => {
+    const home = { url: 'https://home.example.org:8443/work', locked: true };
+    const homeSelector = { reference: 'home-managed-identity', locked: true };
+    const serviceSelector = { reference: 'service-managed-identity', locked: false };
+    const raw = JSON.stringify({
+      schemaVersion: 4,
+      organization: 'Example',
+      home: { ...home, clientCertificate: homeSelector },
+      accountService: { url: 'https://home.example.org:8443/accounts', locked: false, clientCertificate: serviceSelector },
+    });
+    const file = { status: 'present', raw: JSON.stringify({ schemaVersion: 1, organization: 'File' }) } as const;
+    const installed = organizationPolicy.resolveInstalledOrganizationPolicy({ file, mobileManaged: { kind, content: { status: 'present', raw } } });
+    expect(installed).toMatchObject({ status: 'loaded', source: { kind, shadowedFile: false }, policy: { organization: 'Example' } });
+    const select = organizationPolicy.getOrganizationPolicyClientCertificateSelector;
+    expect(select(installed, 'home', 'https://home.example.org:8443/work/v1/features')).toEqual(homeSelector);
+    expect(select(installed, 'accountService', 'https://home.example.org:8443/accounts/v1/features')).toEqual(serviceSelector);
+    expect(select(installed, 'home', 'wss://home.example.org:8443/work/v1/socket')).toEqual(homeSelector);
+    expect(select(installed, 'home', 'https://home.example.org/work')).toBeUndefined();
+    expect(select(installed, 'home', 'https://other.example.org:8443/work')).toBeUndefined();
+    expect(select(installed, 'home', 'http://home.example.org:8443/work')).toBeUndefined();
+    expect(select(installed, 'home', 'https://user@home.example.org:8443/work')).toBeUndefined();
+    const displayed = executeOrganizationPolicyAction(ORGANIZATION_POLICY_CHECK_ACTION_ID, {}, () => installed);
+    expect(displayed).toMatchObject({ status: 'loaded', source: { kind, shadowedFile: false } });
+    expect(JSON.stringify(displayed)).not.toContain('managed-identity');
+
+    const missing = organizationPolicy.resolveInstalledOrganizationPolicy({ file, mobileManaged: { kind, content: { status: 'absent' } } });
+    expect(missing).toEqual({ status: 'absent' });
+    const invalid = organizationPolicy.resolveInstalledOrganizationPolicy({ file, mobileManaged: { kind, content: { status: 'present', raw: '{' } } });
+    expect(invalid).toMatchObject({ status: 'invalid', source: { kind, shadowedFile: false }, error: { code: 'invalid_json' } });
+    expect(select(invalid, 'home', home.url)).toBeUndefined();
   });
 
   it('refuses invalid sources and unrepresentable or over-ceiling launches with actionable fields', () => {

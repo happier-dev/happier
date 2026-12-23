@@ -16,17 +16,19 @@ export type RegistryFormatV1 = z.infer<typeof RegistryFormatV1Schema>;
 const LEGACY_CATALOG_KINDS_V1 = ['skill', 'mcpServer', 'agent', 'plugin', 'app', 'browserExtension', 'theme', 'pet'] as const;
 export const WAVE2_COMMUNITY_ARTIFACT_KINDS_V1 = [
   'botTemplate', 'prompt', 'promptBundle', 'role', 'launchProfile',
-  'board', 'widget', 'approvalProfile', 'projectSetup',
+  'board', 'widget', 'approvalProfile', 'projectSetup', 'crew',
 ] as const;
 export type Wave2CommunityArtifactKindV1 = (typeof WAVE2_COMMUNITY_ARTIFACT_KINDS_V1)[number];
 const WAVE2_COMMUNITY_ARTIFACT_KIND_SET_V1: ReadonlySet<string> = new Set(WAVE2_COMMUNITY_ARTIFACT_KINDS_V1);
 export function isWave2CommunityArtifactKindV1(kind: string): kind is Wave2CommunityArtifactKindV1 {
   return WAVE2_COMMUNITY_ARTIFACT_KIND_SET_V1.has(kind);
 }
-const COMMUNITY_ARTIFACT_KINDS_V1 = [
+export const COMMUNITY_ARTIFACT_KINDS_V1 = [
   'designSystem', 'designTemplate', 'workflow', 'asset',
   ...WAVE2_COMMUNITY_ARTIFACT_KINDS_V1,
 ] as const;
+/** Every kind a Community Index publishes. */
+const COMMUNITY_INDEX_KINDS_V1: readonly RegistryKindV1[] = [...COMMUNITY_ARTIFACT_KINDS_V1, 'theme'];
 export const REGISTRY_KINDS_V1 = [...LEGACY_CATALOG_KINDS_V1, 'starter', ...COMMUNITY_ARTIFACT_KINDS_V1] as const;
 export const RegistryKindV1Schema = lazyZodSchema(() => z.enum(REGISTRY_KINDS_V1));
 export type RegistryKindV1 = z.infer<typeof RegistryKindV1Schema>;
@@ -99,8 +101,14 @@ export const RegistrySourceDescriptorV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type RegistrySourceDescriptorV1 = RegistryRemoteSourceDescriptorV1 | RegistryPackagedSourceDescriptorV1;
 /** Kind membership over every descriptor shape. */
-export function registrySourceSupportsKindV1(source: Readonly<{ kinds: readonly RegistryKindV1[] }>, kind: RegistryKindV1): boolean {
-  return source.kinds.includes(kind);
+export function registrySourceSupportsKindV1(
+  source: Readonly<{ kinds: readonly RegistryKindV1[]; format?: RegistryFormatV1; url?: string }>, kind: RegistryKindV1,
+): boolean {
+  if (source.kinds.includes(kind)) return true;
+  // A Community Index serves every kind it publishes. The kinds recorded when it was added only
+  // describe what it held then, so a kind it gains later needs no second add.
+  return source.format === 'happier-catalog' && source.url !== undefined && isCommunityIndexCatalogUrlV1(source.url)
+    && COMMUNITY_INDEX_KINDS_V1.includes(kind);
 }
 export const RegistrySourcesRecordV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(2),
   sources: z.array(RegistrySourceV1Schema), disabledSourceIds: z.array(z.string().check(z.minLength(1))),
@@ -126,7 +134,24 @@ export const HAPPIER_PICKS_SOURCE_ID = deriveMarketplaceSourceId(DEFAULT_CURATED
 export const HAPPIER_COMMUNITY_SOURCE_ID = 'builtin:happier-community';
 export const COMMUNITY_INDEX_HTTP_PATH_V1 = '/v1/community-index';
 export const COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1 = `${COMMUNITY_INDEX_HTTP_PATH_V1}/catalog.json`;
-export const HAPPIER_COMMUNITY_CATALOG_URL = `https://community.happier.dev${COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1}`;
+export function isCommunityIndexCatalogUrlV1(catalogUrl: string): boolean {
+  return new URL(catalogUrl).pathname === COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1;
+}
+export function communityIndexCatalogUrlV1(indexUrl: string): string {
+  return new URL(COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, indexUrl).href;
+}
+
+/** Resolves an Index to the enabled Registry source that can open its exact listings. */
+export function findCommunityIndexRegistrySourceV1(
+  sources: readonly RegistrySourceDescriptorV1[],
+  indexUrl: string,
+): RegistryRemoteSourceDescriptorV1 | undefined {
+  const catalogUrl = communityIndexCatalogUrlV1(indexUrl);
+  return sources.find((source): source is RegistryRemoteSourceDescriptorV1 =>
+    'url' in source && source.enabled && source.format === 'happier-catalog'
+      && (source.id === HAPPIER_COMMUNITY_SOURCE_ID || source.origin.kind === 'user')
+      && new URL(source.url).href === catalogUrl);
+}
 
 export type RegistrySourcesInventoryV1 = Readonly<{
   status: 'ready' | 'partial';
@@ -207,6 +232,24 @@ export const DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1 = {
 } satisfies Record<string, Pick<RegistrySourceV1, 'title' | 'format' | 'kinds' | 'url' | 'path'>>;
 
 // Other built-ins co-land with their format's first consuming unit.
+const BUILT_IN_APP_TEMPLATE_CATALOGS_V1: readonly Readonly<{
+  source: RegistryRemoteSourceDescriptorV1;
+  catalogTemplateLicense: string;
+}>[] = [
+  {
+    source: { id: 'builtin:compose-catalog', title: 'Service templates', format: 'coolify-templates', kinds: ['app'],
+      url: 'https://github.com/coollabsio/coolify', enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false },
+    // https://github.com/coollabsio/coolify/blob/c8fcfc5cb405fae365adeaa89f5955916aa64118/LICENSE
+    catalogTemplateLicense: 'Apache-2.0',
+  },
+  {
+    source: { id: 'builtin:dokploy-templates', title: 'Dokploy templates', format: 'dokploy-templates', kinds: ['app'],
+      url: 'https://templates.dokploy.com/meta.json', enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false },
+    // https://github.com/Dokploy/templates/blob/21888459532a1c8bec331ed902b108f6d85179da/LICENSE
+    catalogTemplateLicense: 'MIT',
+  },
+];
+
 export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistrySourceDescriptorV1[] = [{
   id: HAPPIER_PICKS_SOURCE_ID, title: DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, format: 'happier-catalog', kinds: [...LEGACY_CATALOG_KINDS_V1],
   url: DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
@@ -239,27 +282,26 @@ export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistrySourceDescriptorV1[]
   id: 'builtin:cursor-plugins', title: 'Cursor plugins', format: 'claude-marketplace', kinds: ['plugin'],
   url: 'https://raw.githubusercontent.com/cursor/plugins/HEAD/.cursor-plugin/marketplace.json', enabled: true,
   addedAt: 0, origin: { kind: 'built_in' }, removable: false,
-}, {
-  id: 'builtin:compose-catalog', title: 'Service templates', format: 'coolify-templates', kinds: ['app'],
-  url: 'https://github.com/coollabsio/coolify', enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
-}, {
-  id: 'builtin:dokploy-templates', title: 'Dokploy templates', format: 'dokploy-templates', kinds: ['app'],
-  url: 'https://templates.dokploy.com/meta.json', enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
-}, {
+}, ...BUILT_IN_APP_TEMPLATE_CATALOGS_V1.map(catalog => catalog.source), {
   id: 'builtin:codex-pets', title: 'codex-pets.net', format: 'codex-pets', kinds: ['pet'], url: 'https://codex-pets.net',
   enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
 }, {
   id: 'builtin:petdex', title: 'petdex.dev', format: 'petdex', kinds: ['pet'], url: 'https://petdex.dev',
   enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
-}, {
-  id: HAPPIER_COMMUNITY_SOURCE_ID, title: 'Happier Community', format: 'happier-catalog',
-  kinds: [...COMMUNITY_ARTIFACT_KINDS_V1, 'theme'], url: HAPPIER_COMMUNITY_CATALOG_URL,
-  enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
 }];
+
+export function createHappierCommunitySourceV1(indexUrl: string): RegistryRemoteSourceDescriptorV1 {
+  return {
+    id: HAPPIER_COMMUNITY_SOURCE_ID, title: 'Happier Community', format: 'happier-catalog',
+    kinds: [...COMMUNITY_INDEX_KINDS_V1], url: communityIndexCatalogUrlV1(indexUrl),
+    enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
+  };
+}
 
 /** Host-authored descriptor metadata and probes for existing catalog Domain keys. */
 export type RegistryAppTemplateHintsV1 = Pick<DeploymentTemplateV1, 'data' | 'loginFields' | 'firstRunSetup'> & Readonly<{
   domainHealthChecks?: Readonly<Record<string, DeploymentTemplateV1['domains'][number]['healthCheck']>>;
+  upstreamProjectLicense?: string;
 }>;
 const BUILT_IN_APP_TEMPLATE_HINTS_V1: Readonly<Record<string, Readonly<Record<string, RegistryAppTemplateHintsV1>>>> = {
   'builtin:compose-catalog': {
@@ -279,10 +321,14 @@ const BUILT_IN_APP_TEMPLATE_HINTS_V1: Readonly<Record<string, Readonly<Record<st
       // https://github.com/decolua/9router/blob/v0.5.65/src/app/api/health/route.js
       domainHealthChecks: { SERVICE_URL_9ROUTER_20128: { path: '/api/health', expectStatus: 200 } },
     },
-    'uptime-kuma': { firstRunSetup: true,
-    // Uptime Kuma 2.0.0 server/routers/api-router.js: public JSON entry-page endpoint.
-    domainHealthChecks: { SERVICE_URL_UPTIMEKUMA_3001: { path: '/api/entry-page', expectStatus: 200 } },
-  } },
+    'uptime-kuma': {
+      firstRunSetup: true,
+      // Uptime Kuma 2.0.0 server/routers/api-router.js: public JSON entry-page endpoint.
+      domainHealthChecks: { SERVICE_URL_UPTIMEKUMA_3001: { path: '/api/entry-page', expectStatus: 200 } },
+      // https://github.com/louislam/uptime-kuma/blob/master/LICENSE
+      upstreamProjectLicense: 'MIT',
+    },
+  },
   'builtin:dokploy-templates': {
     'uptime-kuma': { firstRunSetup: true,
       domainHealthChecks: { main_domain: { path: '/api/entry-page', expectStatus: 200 } },
@@ -297,17 +343,23 @@ const BUILT_IN_APP_TEMPLATE_HINTS_V1: Readonly<Record<string, Readonly<Record<st
   },
 };
 export function readBuiltInRegistryAppTemplateHintsV1(source: RegistryRemoteSourceDescriptorV1,
-  itemId: string): RegistryAppTemplateHintsV1 | undefined {
+  itemId: string): (RegistryAppTemplateHintsV1 & Readonly<{ catalogTemplateLicense: string }>) | undefined {
   if (source.origin.kind !== 'built_in') return undefined;
-  const builtin = BUILT_IN_REGISTRY_SOURCES_V1.find(candidate => candidate.id === source.id && !('packageContent' in candidate)
+  const builtin = BUILT_IN_APP_TEMPLATE_CATALOGS_V1.find(({ source: candidate }) => candidate.id === source.id
     && candidate.format === source.format && candidate.url === source.url
     && candidate.path === source.path && candidate.ref === source.ref);
-  return builtin && BUILT_IN_APP_TEMPLATE_HINTS_V1[builtin.id]?.[itemId];
+  return builtin && { ...BUILT_IN_APP_TEMPLATE_HINTS_V1[builtin.source.id]?.[itemId],
+    catalogTemplateLicense: builtin.catalogTemplateLicense };
 }
-export function listRegistrySourcesV1(input: Readonly<{ record: RegistrySourcesRecordV1; pluginSources: readonly RegistrySourceDescriptorV1[] }>): readonly RegistrySourceDescriptorV1[] {
+export function listRegistrySourcesV1(input: Readonly<{
+  record: RegistrySourcesRecordV1;
+  pluginSources: readonly RegistrySourceDescriptorV1[];
+  /** The distribution's built-in Community source, supplied by its host. */
+  communitySource?: RegistryRemoteSourceDescriptorV1;
+}>): readonly RegistrySourceDescriptorV1[] {
   const disabled = new Set(input.record.disabledSourceIds);
   const seen = new Set<string>();
-  return [...BUILT_IN_REGISTRY_SOURCES_V1, ...input.pluginSources,
+  return [...BUILT_IN_REGISTRY_SOURCES_V1, ...(input.communitySource ? [input.communitySource] : []), ...input.pluginSources,
     ...input.record.sources.map(source => ({ ...source, origin: { kind: 'user' as const }, removable: true }))]
     .filter(source => { if (seen.has(source.id)) return false; seen.add(source.id); return true; })
     // Existing plugin-only declarations also provide Agent plugin discovery.

@@ -27,8 +27,13 @@ vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
   return createTextModuleMock();
 });
-const { buildWidgetGroupActions, buildWidgetGroupMembershipActions } =
-  await import('./widgetGroupMenu');
+const {
+  buildWidgetGroupActions,
+  buildWidgetGroupMembershipActions,
+  describeWidgetGroupAmong,
+  resolveWidgetGroupCopyPositions,
+  resolveWidgetGroupNamesAmong,
+} = await import('./widgetGroupMenu');
 
 const instance = (id: string): WidgetInstanceV1 => ({
   v: 1,
@@ -225,5 +230,65 @@ describe('buildWidgetGroupMembershipActions', () => {
     expect(
       actions.some((action) => action.id.startsWith('groupWith-lone')),
     ).toBe(false);
+  });
+});
+
+describe('widget group copy-position and naming shared linear projection (FO-FR-10)', () => {
+  it('formats only the requested group copy label and preserves the batched order and names', async () => {
+    const groups: WidgetLayoutGroupV1[] = [
+      group('g1', 'full', [['small', 'c1']]),
+      group('g2', 'full', [['small', 'c2']]),
+      { ...group('g3', 'full', [['small', 'c3']]), title: 'Release' },
+      group('g4', 'full', [['small', 'c4']]),
+      { ...group('g5', 'full', [['small', 'c5']]), title: 'Release' },
+    ];
+    const titles: Record<string, string> = {
+      c1: 'Checks',
+      c2: 'Checks',
+      c3: 'Checks',
+      c4: 'Usage',
+      c5: 'Checks',
+    };
+
+    let batchNameCalls = 0;
+    const batchPositions = resolveWidgetGroupCopyPositions(groups, (entry) => {
+      batchNameCalls += 1;
+      return entry.title ?? titles[entry.children[0]!.instance.id]!;
+    });
+    expect(batchNameCalls).toBe(groups.length);
+    expect(batchPositions.get('g1')).toEqual({ index: 1, total: 2 });
+    expect(batchPositions.get('g2')).toEqual({ index: 2, total: 2 });
+    expect(batchPositions.get('g3')).toEqual({ index: 1, total: 2 });
+    expect(batchPositions.get('g4')).toBeNull();
+    expect(batchPositions.get('g5')).toEqual({ index: 2, total: 2 });
+
+    let scalarChildLookups = 0;
+    const text = await import('@/text');
+    const translate = vi.spyOn(text, 't');
+    let translatedCopyLabels: number;
+    let scalarAmong: string;
+    try {
+      scalarAmong = describeWidgetGroupAmong(groups, groups[1]!, (id) => {
+        scalarChildLookups += 1;
+        return titles[id]!;
+      });
+      translatedCopyLabels = translate.mock.calls.filter(([key]) => key === 'widgetFrame.groupNameCopyOf').length;
+    } finally {
+      translate.mockRestore();
+    }
+    // Only the 3 untitled groups invoke childTitle, once each (never G+2).
+    expect(scalarChildLookups).toBe(3);
+
+    let batchChildLookups = 0;
+    const batchNames = resolveWidgetGroupNamesAmong(groups, (id) => {
+      batchChildLookups += 1;
+      return titles[id]!;
+    });
+    expect(batchChildLookups).toBe(3);
+    expect(scalarAmong).toBe(batchNames.get('g2'));
+    expect(batchNames.get('g1')).not.toBe(batchNames.get('g2'));
+    expect(batchNames.get('g3')).not.toBe(batchNames.get('g5'));
+    expect(batchNames.get('g4')).toBe('Usage');
+    expect(translatedCopyLabels).toBe(1);
   });
 });

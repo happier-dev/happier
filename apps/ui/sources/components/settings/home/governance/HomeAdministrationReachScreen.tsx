@@ -5,7 +5,6 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { validateServerConfigText } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type {
     HomeReachabilityV1,
     HomeSettingEntryV1,
@@ -16,7 +15,6 @@ import type { SettingRef } from '@/components/settings/catalog/settingDeclaratio
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
@@ -30,17 +28,16 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useHomeSettingsWithCompanion } from '@/hooks/home/useHomeSettingsWithCompanion';
 import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
-import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { Modal } from '@/modal';
 import { homeReachabilityRead } from '@/sync/engine/home/governance/homeAdministrationReads';
 import {
-    setHomeIrohMode,
     setHomeSettings,
 } from '@/sync/ops/home/homeGovernanceOperations';
 import { t } from '@/text';
 
 import { HomeRelayManageSection } from './HomeRelayManageSection';
 import { HomeDeploymentFixedNote } from './HomeDeploymentFixedNote';
+import { HomeIrohModeRow } from './HomeIrohModeRow';
+import { HomeSettingsDraftBoundary, useHomeSettingsDraft } from './HomeSettingsDraftBoundary';
 import { HomeSettingFieldRow, type HomeSettingStage } from './HomeSettingFieldRow';
 import { buildHomeSettingWrite, type HomeSettingDraftValue } from './homeSettingDraft';
 import { HomeAdministrationSection } from './HomeAdministrationSection';
@@ -52,7 +49,6 @@ import {
     hostAccessMethodLabel,
     publicAddressCaption,
     reachAddressHost,
-    reachCanRetireIroh,
     resolveReachExposure,
     type ReachExposure,
 } from './homeReachPresentation';
@@ -101,24 +97,6 @@ function webAppCaption(reach: HomeReachabilityV1): string | undefined {
             return t('homeGovernance.reach.webAppServed');
         case 'default':
             return t('homeGovernance.reach.webAppDefault');
-    }
-}
-
-function irohStateCaption(reach: HomeReachabilityV1): string {
-    if (reach.iroh.availability === 'not_available') return t('homeGovernance.reach.irohNotAvailable');
-    if (reach.iroh.mode === 'disabled') return t('homeGovernance.reach.irohOff');
-    switch (reach.iroh.state) {
-        case 'active':
-            return t('homeGovernance.reach.irohActive');
-        case 'starting':
-        case 'not_composed':
-            return t('homeGovernance.reach.irohStarting');
-        case 'stopping':
-        case 'retired':
-            return t('homeGovernance.reach.irohOff');
-        case 'unavailable':
-        case 'failed':
-            return t('homeGovernance.reach.irohFailed');
     }
 }
 
@@ -196,11 +174,14 @@ const AddressRow = React.memo(function AddressRow(props: Readonly<{
     const { entry, onSave } = props;
     const editable = props.canEdit && entry !== undefined && !entry.fixed && entry.editable === 'home';
 
+    const currentText = typeof entry?.value === 'string' ? entry.value : '';
+    const discard = React.useCallback(() => setEditing(false), []);
+    useHomeSettingsDraft(editing && entry !== undefined && text.trim() !== currentText, discard);
     const open = React.useCallback(() => {
-        setText(typeof entry?.value === 'string' ? entry.value : '');
+        setText(currentText);
         setError(null);
         setEditing(true);
-    }, [entry]);
+    }, [currentText]);
     const save = React.useCallback(async () => {
         if (!entry) return;
         setSaving(true);
@@ -240,7 +221,7 @@ const AddressRow = React.memo(function AddressRow(props: Readonly<{
                                 onSubmitEditing={() => { void save(); }}
                                 style={styles.grow}
                             />
-                            <RoundButton testID={`${props.testID}-cancel`} size="small" display="inverted" title={t('common.cancel')} disabled={saving} onPress={() => setEditing(false)} />
+                            <RoundButton testID={`${props.testID}-cancel`} size="small" display="inverted" title={t('common.cancel')} disabled={saving} onPress={discard} />
                             <RoundButton testID={`${props.testID}-save`} size="small" title={t('common.save')} loading={saving} disabled={props.disabled} onPress={() => { void save(); }} />
                         </View>
                     )}
@@ -321,7 +302,6 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
     const reads = useHomeSettingsWithCompanion(context.scope, canView, homeReachabilityRead);
     const features = useServerFeaturesSnapshotForServerId(context.scope.serverId, { enabled: canView });
     const deploymentManaged = features.status === 'ready' && features.features.capabilities.serverRelease?.flavor === 'full';
-    const [irohBusy, setIrohBusy] = React.useState(false);
     const [publicLinksBusy, setPublicLinksBusy] = React.useState(false);
     const [publicLinksFailure, setPublicLinksFailure] = React.useState<string | null>(null);
     const publicLinksInFlight = React.useRef(false);
@@ -407,28 +387,6 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
         return await writeSetting(entry.key, validated.value);
     }, [writeSetting]);
 
-    const setIroh = React.useCallback(async (enabled: boolean) => {
-        const credential = context.credentialLifetime && readServerAccountScopeOwnerLifetime(context.credentialLifetime);
-        setIrohBusy(true);
-        try {
-            const outcome = await setHomeIrohMode({ scope: context.scope, mode: enabled ? 'enabled' : 'disabled' });
-            if (outcome.kind === 'succeeded') {
-                if (credential?.isCurrent()) reads.adoptCompanion(outcome.value);
-                return;
-            }
-            if (outcome.kind === 'approval_pending') {
-                context.requestApproval?.(outcome.artifactId);
-                return;
-            }
-            if (isActionApprovalDeclinedErrorCode(outcome.failure.code)) return;
-            const notice = homeGovernanceFailureNotice(outcome.failure);
-            await Modal.alertAsync(notice.title, notice.body);
-            reads.reload();
-        } finally {
-            setIrohBusy(false);
-        }
-    }, [context, reads]);
-
     if (!canView) {
         return (
             <ItemGroup>
@@ -472,10 +430,6 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
     const addressCaption = publicAddressCaption(reach);
     const exposure = resolveReachExposure(reach, context.projection);
     const irohAvailable = reach.iroh.availability === 'available';
-    const irohOn = reach.iroh.mode === 'enabled';
-    const irohLocked = !isOwner || reach.iroh.modeFixed || !irohAvailable;
-    // Only a running Iroh can be retired; an unavailable one has nothing to turn off.
-    const cannotRetire = irohAvailable && irohOn && !reachCanRetireIroh(reach);
     const relayCustomCount = Array.isArray(relayUrlsEntry?.value) ? relayUrlsEntry.value.length : 0;
     const relayPolicy = relayEntry?.value === 'disabled' ? 'disabled' : 'automatic';
     const relayPending = relayEntry?.applied?.pending === true;
@@ -571,28 +525,13 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
 
             <ItemGroup title={t('homeGovernance.reach.directConnections')} description={t('homeGovernance.reach.directConnectionsDescription')}>
                 <SettingAnchor setting={HOME_REACH_SETTINGS.settings.directConnections}>
-                    <Item
+                    <HomeIrohModeRow
                         testID="home-reach-iroh"
+                        context={context}
+                        reach={reach}
+                        adoptReach={reads.adoptCompanion}
+                        reload={reads.reload}
                         title={t('homeGovernance.reach.directConnectionsRow')}
-                        subtitle={reach.iroh.modeFixed
-                            ? irohStateCaption(reach)
-                            : cannotRetire && isOwner
-                                ? `${irohStateCaption(reach)} · ${t('homeGovernance.reach.irohNeedsAddressHint')}`
-                                : irohStateCaption(reach)}
-                        subtitleLines={0}
-                        subtitleAccessory={reach.iroh.modeFixed
-                            ? <HomeDeploymentFixedNote keys={[SERVER_CONFIG.HAPPIER_HOME_IROH_MODE.key]} testID="home-reach-iroh" />
-                            : undefined}
-                        showChevron={false}
-                        mode={irohAvailable ? undefined : 'info'}
-                        rightElement={irohAvailable ? (
-                            <Switch
-                                testID="home-reach-iroh-switch"
-                                value={irohOn}
-                                disabled={irohLocked || irohBusy || !context.mutationsAvailable || cannotRetire}
-                                onValueChange={(next) => { void setIroh(next); }}
-                            />
-                        ) : undefined}
                     />
                 </SettingAnchor>
                 {irohAvailable && relayEntry ? (
@@ -653,7 +592,11 @@ export const HomeAdministrationReachScreen = React.memo(function HomeAdministrat
             title={t('homeGovernance.reach.title')}
             description={t('homeGovernance.pages.reach')}
         >
-            {(context) => <ReachPage context={context} />}
+            {(context) => (
+                <HomeSettingsDraftBoundary tag="HomeAdministrationReachScreen.beforeRemove">
+                    <ReachPage context={context} />
+                </HomeSettingsDraftBoundary>
+            )}
         </HomeAdministrationSection>
     );
 });

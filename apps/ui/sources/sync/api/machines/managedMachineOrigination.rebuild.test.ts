@@ -58,6 +58,9 @@ describe('managed Machine rebuild origination', () => {
         expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, credentials)).toBe(true);
         const encryption = accountMode === 'e2ee' ? await createEncryptionFromAuthCredentials(credentials) : undefined;
         const material = encryption ? { type: 'dataKey' as const, machineKey: encryption.getContentPrivateKey() } : undefined;
+        // Bob's own Account key travels with his content key so Alice's Machine can seal his Ask to it.
+        const ownAccountXWingPublicKey = await encryption?.readOwnAccountXWingPublicKey();
+        if (encryption && !ownAccountXWingPublicKey) throw new Error('Expected Bob\'s own Account X-Wing key');
         const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
         const selectedController = { machineId: moving ? 'alice-destination' : 'alice-controller',
             installationId: moving ? 'alice-destination-installation' : 'alice-installation' };
@@ -120,7 +123,8 @@ describe('managed Machine rebuild origination', () => {
             expect(openExternalActionRequesterAccountContextV1({ authorization: carried.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: selectedController.machineId,
                 installationId: selectedController.installationId, serverIdentityId: homeId,
-                installationPrivateKey: installation.secretKey })).toEqual(serializeRequesterAccountCredentials(accountMode, credentials));
+                installationPrivateKey: installation.secretKey })).toEqual(serializeRequesterAccountCredentials(accountMode, credentials,
+                    { requesterAccountId: accountId, destinationOwnerAccountId: 'alice' }, ownAccountXWingPublicKey));
             effects.push(body);
             const envelope = ExternalActionRequestEnvelopeSchema.parse(carried.envelope);
             if (envelope.v === 2 && material) return Response.json(prepareExternalActionResponseV2({ binding, request: envelope,

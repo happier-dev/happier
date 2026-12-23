@@ -1,6 +1,7 @@
-import { resolveVisibleBuiltInAiLaunchProfilesV1 } from '@happier-dev/protocol/profiles/visibilityV1';
+import { listBuiltInSessionPresets, resolveVisibleBuiltInAiLaunchProfilesV1 } from '@happier-dev/protocol/profiles/visibilityV1';
 import type { AIBackendProfile } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import type { ProviderSettingsMigrationStateV1 } from '@happier-dev/protocol/providers/settings/v1';
+import { projectAiLaunchProfileForLegacyUi } from './aiLaunchProfileCollection';
 
 /** UI adapter over the protocol-owned post-demotion evidence policy. */
 export function resolveVisibleBuiltInLaunchProfiles(input: Readonly<{
@@ -10,7 +11,7 @@ export function resolveVisibleBuiltInLaunchProfiles(input: Readonly<{
     secretBindingsByProfileId: Readonly<Record<string, Readonly<Record<string, string>>>>;
     migration?: ProviderSettingsMigrationStateV1;
 }>): AIBackendProfile[] {
-    return resolveVisibleBuiltInAiLaunchProfilesV1({
+    const retained = resolveVisibleBuiltInAiLaunchProfilesV1({
         evidence: {
             lastUsedProfile: input.lastUsedProfile,
             favoriteProfileIds: input.favoriteProfileIds,
@@ -19,4 +20,5 @@ export function resolveVisibleBuiltInLaunchProfiles(input: Readonly<{
         },
         migration: input.migration,
     });
+    return [...listBuiltInSessionPresets().map(projectAiLaunchProfileForLegacyUi), ...retained];
 }

@@ -1,4 +1,5 @@
-import { isContributedActionRoot, isReviewInitialRunActionIdV1 } from './actionIds.js';
+import { isContributedActionRoot } from '../plugins/actions/qualifiedActionId.js';
+import { isReviewInitialRunActionIdV1 } from './actionIds.js';
 import { isScmDiffSummaryRunAction } from './scmGitActionSpecs.js';
 import { SESSION_RPC_METHODS } from '../rpc/methods.js';
 

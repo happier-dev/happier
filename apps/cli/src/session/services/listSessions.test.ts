@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred } from '@/testkit/async/deferred';
 import axios from 'axios';
 
@@ -12,7 +12,9 @@ import { evaluateFollowRulePreviewV1, type FollowRulePreviewCandidateV1 } from '
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS } from '@happier-dev/protocol/sessions/organization/constants';
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
+import { SESSION_LIST_PREVIEW_MESSAGE_ROLES } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { readCliSessionListOrganizationAssignmentsV1 } from '@/cli/output/session/sessionListFilterFacts';
+import { createReplayMessagesPage } from '@/session/replay/replayMessagesFixture.testkit';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -24,13 +26,12 @@ import {
   type SessionListQueryV1,
 } from '@happier-dev/protocol';
 
-const { bootstrapAccountSettingsContext, fetchAccountEncryptionCurrentness, fetchSessionById, fetchSessionsPage, fetchSessionsQueryPage, getSessionTranscript } = vi.hoisted(() => ({
+const { bootstrapAccountSettingsContext, fetchAccountEncryptionCurrentness, fetchSessionById, fetchSessionsPage, fetchSessionsQueryPage } = vi.hoisted(() => ({
   bootstrapAccountSettingsContext: vi.fn(),
   fetchAccountEncryptionCurrentness: vi.fn(),
   fetchSessionById: vi.fn(),
   fetchSessionsPage: vi.fn(),
   fetchSessionsQueryPage: vi.fn(),
-  getSessionTranscript: vi.fn(),
 }));
 
 vi.mock('@/settings/accountSettings/bootstrapAccountSettingsContext', () => ({
@@ -55,9 +56,14 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importActual) => ({
   fetchSessionsQueryPage,
 }));
 
-vi.mock('./getSessionTranscript', () => ({
-  getSessionTranscript,
-}));
+function observeSessionMessageRequests() {
+  const get = vi.spyOn(axios, 'get').mockResolvedValue({
+    status: 200,
+    data: createReplayMessagesPage({ messages: [], hasMore: false }),
+  });
+  onTestFinished(() => { get.mockRestore(); });
+  return () => get.mock.calls.map(([url]) => new URL(String(url)));
+}
 
 describe('listSessions', () => {
   it('refuses Account-owned folder and Project query arms for an admitted one-Session corpus', async () => {
@@ -99,7 +105,6 @@ describe('listSessions', () => {
     fetchSessionById.mockReset();
     fetchSessionsPage.mockReset();
     fetchSessionsQueryPage.mockReset();
-    getSessionTranscript.mockReset();
   });
 
   it('keeps a finite list fallback on its own Home and stops its Settings read on cancellation', async () => {
@@ -403,14 +408,7 @@ describe('listSessions', () => {
       id: 'admitted-session',
       metadata: encryptedMetadata({ summary: { text: 'Admitted' }, path: '/repo/admitted' }),
     }));
-    getSessionTranscript.mockResolvedValue({
-      ok: true,
-      sessionId: 'admitted-session',
-      items: [],
-      nextCursor: null,
-      hasMore: false,
-      diagnostics: { rawRowsScanned: 0, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 },
-    });
+    const messageRequests = observeSessionMessageRequests();
 
     const { listSessions } = await import('./listSessions');
     const result = await listSessions({
@@ -436,13 +434,31 @@ describe('listSessions', () => {
     expect(result.rows?.map((row) => row.id)).toEqual(['admitted-session']);
     expect(result.nextCursor).toBeNull();
     expect(result.hasNext).toBe(false);
-    expect(getSessionTranscript).toHaveBeenCalledTimes(1);
-    expect(getSessionTranscript).toHaveBeenCalledWith(expect.objectContaining({
-      idOrPrefix: 'admitted-session',
-      limit: 1,
-      roles: ['user', 'assistant'],
-      sessionListPreview: true,
-    }));
+    const requests = messageRequests();
+    expect(requests.map(url => url.pathname)).toEqual(['/v1/sessions/admitted-session/messages']);
+    expect(Object.fromEntries(requests[0]!.searchParams)).toEqual({
+      limit: '1', scope: 'main', roles: SESSION_LIST_PREVIEW_MESSAGE_ROLES.join(','),
+    });
+  });
+
+  it('cancels the optional message read with the list operation', async () => {
+    const id = 'c0000000000000000000000001';
+    const row = createSessionRecordFixture({ id, metadata: encryptedMetadata({ summary: { text: 'Admitted' } }) });
+    fetchSessionById.mockResolvedValue(row);
+    const controller = new AbortController();
+    const reason = new DOMException('Session list cancelled', 'AbortError');
+    const get = vi.spyOn(axios, 'get').mockImplementationOnce(async (_url, config) => {
+      controller.abort(reason);
+      expect.soft(config?.signal?.aborted).toBe(true);
+      return { status: 200, data: createReplayMessagesPage({ messages: [], hasMore: false }) };
+    });
+    onTestFinished(() => { get.mockRestore(); });
+
+    const { listSessions } = await import('./listSessions');
+    await expect(listSessions({ credentials, includeSystem: true, resumableOnly: false,
+      includeLastMessagePreview: true, allowedSessionIds: [id], signal: controller.signal,
+    })).rejects.toBe(reason);
+    expect(get).toHaveBeenCalledTimes(1);
   });
 
   it('answers a strict query for an admitted Session from the row facts it can prove and refuses the rest', async () => {
@@ -568,6 +584,7 @@ describe('listSessions', () => {
 
     const { createSessionListActionDeps } = await import('../actions/sessionListActionDependency');
     const { sessionList: list } = createSessionListActionDeps({ credentials });
+    const messageRequests = observeSessionMessageRequests();
     const result = await list({
       context: { surface: 'cli', authority: 'present_user' },
       view: 'awareness',
@@ -586,7 +603,7 @@ describe('listSessions', () => {
       query,
     }));
     expect(fetchSessionsPage).not.toHaveBeenCalled();
-    expect(getSessionTranscript).not.toHaveBeenCalled();
+    expect(messageRequests()).toEqual([]);
   });
 
   it('fills the requested visible limit from the page after an all-system page', async () => {
@@ -605,14 +622,7 @@ describe('listSessions', () => {
           metadata: encryptedMetadata({ summary: { text: 'Visible session' }, path: '/repo/visible' }),
         }),
       ], { nextCursor: 'cursor-after-visible', hasNext: true }));
-    getSessionTranscript.mockResolvedValue({
-      ok: true,
-      sessionId: 'sess',
-      items: [],
-      nextCursor: null,
-      hasMore: false,
-      diagnostics: { rawRowsScanned: 0, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 },
-    });
+    const messageRequests = observeSessionMessageRequests();
 
     const { listSessions } = await import('./listSessions');
     const result = await listSessions({
@@ -635,7 +645,7 @@ describe('listSessions', () => {
     expect(result.rows?.map((row) => row.id)).toEqual(['sess-visible']);
     expect(result.nextCursor).toBe('cursor-after-visible');
     expect(result.hasNext).toBe(true);
-    expect(getSessionTranscript).toHaveBeenCalledTimes(1);
+    expect(messageRequests().map(url => url.pathname)).toEqual(['/v1/sessions/sess-visible/messages']);
   });
 
   it('caps sessions and rows to the requested limit after server initial-page expansion', async () => {
@@ -657,14 +667,7 @@ describe('listSessions', () => {
         metadata: encryptedMetadata({ summary: { text: 'Session four' }, path: '/repo/four' }),
       }),
     ], { nextCursor: 'cursor-2', hasNext: true }));
-    getSessionTranscript.mockResolvedValue({
-      ok: true,
-      sessionId: 'sess',
-      items: [],
-      nextCursor: null,
-      hasMore: false,
-      diagnostics: { rawRowsScanned: 0, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 },
-    });
+    const messageRequests = observeSessionMessageRequests();
 
     const { listSessions } = await import('./listSessions');
     const result = await listSessions({
@@ -683,7 +686,9 @@ describe('listSessions', () => {
     expect(result.rows?.map((row) => row.id)).toEqual(['sess-1', 'sess-2']);
     expect(result.nextCursor).toBe('cursor-2');
     expect(result.hasNext).toBe(true);
-    expect(getSessionTranscript).toHaveBeenCalledTimes(2);
+    expect(messageRequests().map(url => url.pathname).sort()).toEqual([
+      '/v1/sessions/sess-1/messages', '/v1/sessions/sess-2/messages',
+    ]);
   });
 
   it('fills the requested visible limit after the resumable filter removes an initial page', async () => {

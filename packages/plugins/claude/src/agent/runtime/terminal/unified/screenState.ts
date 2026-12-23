@@ -199,10 +199,10 @@ const PERMISSION_PROMPT = /do you want to proceed\?/i;
 const PERMISSION_EDITOR = /\bpermission rules\b/i;
 const PERMISSION_EDITOR_HEADER = /\brecently denied\b[^\n]*\bdeny\b/i;
 const TRUST_FOLDER_PROMPT = /(?:do you trust the files in this folder\?|quick safety check:\s*is this a project you created or one you trust\?)/i;
-const TRUST_FOLDER_NUMBERED_CHOICES = new RegExp(
-  `(?:^|\\n)[^\\S\\n]*${OPTIONAL_SELECTION_FOCUS_PREFIX_SOURCE}1\\.[^\\S\\n]+Yes, I trust this folder[^\\S\\n]*(?:\\n)[^\\S\\n]*${OPTIONAL_SELECTION_FOCUS_PREFIX_SOURCE}2\\.[^\\S\\n]+No, exit[^\\S\\n]*(?:$|\\n)`,
-  'iu',
-);
+export const CLAUDE_WORKSPACE_TRUST_LABELS = {
+  accept: /^yes, (?:i trust this folder|proceed)$/iu,
+  reject: /^no, exit$/iu,
+};
 const WORK_PROMPT = /what would you like to work on\?/i;
 
 const ACCEPT_EDITS_MARKER = /\baccept edits on\b/i;
@@ -677,6 +677,12 @@ function resolveSafeguardPauseDialogOptions(
   ];
 }
 
+function isWorkspaceTrustSelection(options: readonly Readonly<{ label: string }>[]): boolean {
+  return options.length === 2
+    && options.some(({ label }) => CLAUDE_WORKSPACE_TRUST_LABELS.accept.test(label))
+    && options.some(({ label }) => CLAUDE_WORKSPACE_TRUST_LABELS.reject.test(label));
+}
+
 function resolveGenericNumberedDialog(
   text: string,
   minimumOptionCount = 2,
@@ -720,7 +726,7 @@ function resolveGenericNumberedDialog(
     .map((line) => line.trim())
     .filter(Boolean)
     .slice(-3);
-  if (context.length === 0 || context.some((line) => line.length > 160)) return null;
+  if ((context.length === 0 && !isWorkspaceTrustSelection(block)) || context.some((line) => line.length > 160)) return null;
   const signature = JSON.stringify({
     context,
     options: block.map((candidate) => ({ number: candidate.number, label: candidate.label })),
@@ -775,7 +781,6 @@ function resolveFocusedSelectionBlock(text: string): FocusedSelectionBlock | nul
   while (end + 1 < lines.length && (lines[end + 1] ?? '').trim().length > 0) end += 1;
   const block = lines.slice(start, end + 1);
   if (block.length < 2 || block.length > 9) return null;
-  if (!SELECTION_CONFIRM_HINT.test(text) && !isFooterlessChooserBlock(lines, start, end, focusedIndex)) return null;
   const options = block.map((line, index) => {
     const focused = start + index === focusedIndex;
     return {
@@ -788,6 +793,11 @@ function resolveFocusedSelectionBlock(text: string): FocusedSelectionBlock | nul
   if (options.some((option) => option.label.length < 1 || option.label.length > 120)) return null;
   const normalizedLabels = options.map((option) => option.label.toLocaleLowerCase());
   if (new Set(normalizedLabels).size !== normalizedLabels.length) return null;
+  // A cropped trust chooser can lose its heading and footer. Only its exact pair of choices
+  // can identify that chooser when focus is on either row and no newer prompt is visible.
+  const croppedTrust = isWorkspaceTrustSelection(options)
+    && !lines.slice(end + 1).some((line) => FOCUSED_SELECTION_LINE.test(line) || COMPOSER_LINE.test(line));
+  if (!SELECTION_CONFIRM_HINT.test(text) && !croppedTrust && !isFooterlessChooserBlock(lines, start, end, focusedIndex)) return null;
   return { start, options };
 }
 
@@ -898,7 +908,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     ? ((EFFORT_CHANGE_DIALOG_TARGET.exec(text)?.[1] ?? EFFORT_DEFAULT_NUDGE_DIALOG.exec(text)?.[1])?.toLowerCase() ?? null)
     : null;
   const trustFolderPromptVisible = !clippedWorkspaceTrustExit
-    && (TRUST_FOLDER_PROMPT.test(text) || TRUST_FOLDER_NUMBERED_CHOICES.test(text));
+    && (TRUST_FOLDER_PROMPT.test(selectionTail) || isWorkspaceTrustSelection(visibleDialogSelection?.options ?? []));
   const permissionPromptVisible = !trustFolderPromptVisible
     && (PERMISSION_PROMPT.test(text) || parseClaudeNativePermissionScreen(text) !== null);
   const permissionEditorOpen = PERMISSION_EDITOR.test(text) || PERMISSION_EDITOR_HEADER.test(text);

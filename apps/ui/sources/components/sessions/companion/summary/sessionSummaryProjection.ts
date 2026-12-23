@@ -1,5 +1,6 @@
 import type { SessionAwarenessProjectionV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import type { SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
+import type { UiSessionAwarenessContentFacts, UiSessionAwarenessProjection } from '@/sync/domains/session/awareness/sessionAwareness';
 import { selectOldestPendingRequest, type SessionPendingRequest } from '@happier-dev/session-core/pending';
 
 import {
@@ -81,7 +82,7 @@ export type SessionSummaryActivityFacts = Readonly<{
 }>;
 
 export type SessionSummaryInput = Readonly<{
-    awareness: SessionAwarenessProjectionV1;
+    awareness: UiSessionAwarenessProjection;
     viewer?: SessionViewerProjectionV1;
     /** From the existing Agent catalog presentation; never inferred from metadata here. */
     agentLabel: string | null;
@@ -142,6 +143,7 @@ export type SessionSummaryCardModel = Readonly<{
     availability: SessionAwarenessProjectionV1['availability'];
     /** Canonical content-readability reason; presentation owns only its label. */
     encryption: SessionAwarenessProjectionV1['encryption'];
+    contentReadFailure?: UiSessionAwarenessContentFacts['contentReadFailure'];
     identityDestination: 'sessionInfo';
     rows: readonly SessionSummaryRow[];
     needsYou: SessionSummaryNeedsYou | null;
@@ -266,6 +268,7 @@ export function projectSessionSummaryCard(input: SessionSummaryInput): SessionSu
             ? input.lastObservedAtMs : null,
         availability: input.awareness.availability,
         encryption: input.awareness.encryption,
+        contentReadFailure: input.awareness.contentReadFailure,
         identityDestination: 'sessionInfo',
         rows: Object.freeze(rows),
     });

@@ -31,5 +31,17 @@
   "machineLume.presentation.lume_http": "Połączenie niedostępne",
   "machineLume.presentation.lume_response": "Odpowiedź środowiska niedostępna",
 "machineLume.configure.keepPasswordLogin": "Zachowaj logowanie hasłem",
-"machineLume.configure.keepPasswordLoginDescription": "Zezwalaj na logowanie SSH hasłem obrazu. Wyłącz, aby używać wyłącznie kluczy SSH. Dotyczy gości macOS."
+"machineLume.configure.keepPasswordLoginDescription": "Zezwalaj na logowanie SSH hasłem obrazu. Wyłącz, aby używać wyłącznie kluczy SSH. Dotyczy gości macOS.",
+  "plugins.machine.lume.actions.prepare-build": "Przygotuj bazową maszynę wirtualną Lume",
+  "plugins.machine.lume.actions.prepare-inspect": "Sprawdź przygotowany obraz Lume",
+  "plugins.machine.lume.actions.prepare-destroy": "Usuń przygotowany obraz Lume",
+  "plugins.machine.lume.actions.install": "Zainstaluj Lume",
+  "plugins.machine.lume.actions.check": "Sprawdź dostępność Lume",
+  "plugins.machine.lume.actions.options": "Odczytaj opcje obrazów i pamięci masowej Lume",
+  "plugins.machine.lume.actions.acquire": "Utwórz system gościa Lume",
+  "plugins.machine.lume.actions.reconcile": "Odzyskaj wskazany przydział systemu gościa Lume",
+  "plugins.machine.lume.actions.bootstrap": "Ustal parametry zabezpieczonej inicjalizacji Lume przez SSH",
+  "plugins.machine.lume.actions.inspect": "Sprawdź wskazany system gościa Lume",
+  "plugins.machine.lume.actions.power": "Zmień stan zasilania systemu gościa Lume",
+  "plugins.machine.lume.actions.destroy": "Usuń wskazany system gościa Lume"
 }

@@ -699,7 +699,7 @@ describe('Machine native effect admission', () => {
         let effects = 0;
         await expect(owner.run({ operation: { operationId: 'unknown-deploy', kind: 'deploy' }, keys: [project('A')],
             settleNative: async () => { throw new Error('native_termination_unconfirmed'); } }, async () => { effects++; }))
-            .rejects.toThrow('native_termination_unconfirmed');
+            .resolves.toBeUndefined();
         await owner.reconcileUnknown({ keys: [project('A')], observeSettled: async () => false });
         await expect(owner.run({ operation: { operationId: 'fresh', kind: 'deploy' }, keys: [project('A')] }, async () => { effects++; }))
             .rejects.toMatchObject({ code: 'effect_in_progress', actionOperationId: 'unknown-deploy' });
@@ -742,6 +742,33 @@ describe('Machine native effect admission', () => {
                 operation: { ...f.input.operation, signal: otherSignal, actionRequestId: 'setup-fresh' } }))
                 .toMatchObject({ ok: true });
         } finally { for (const process of f.processes) process.exit(); await first; f.terminalSessions.dispose(); }
+    });
+
+    it('preserves the operation result and typed refusal when settleNative throws while keeping unknown custody', async () => {
+        const owner = createMachineNativeEffectAdmission();
+        const keys = [project('settle-native-fail')];
+        const ok = await owner.run(
+            { operation: { operationId: 'settle-ok', kind: 'deploy' }, keys,
+                async settleNative() { throw new Error('settle boundary refused'); } },
+            async () => 'proved-result',
+        );
+        expect(ok).toBe('proved-result');
+        await expect(owner.run(
+            { operation: { operationId: 'settle-contender', kind: 'deploy' }, keys },
+            async () => 'blocked',
+        )).rejects.toMatchObject({ code: 'effect_in_progress', actionOperationId: 'settle-ok' });
+        await owner.reconcileUnknown({ keys, async observeSettled() { return true; } });
+
+        const typedRefusal = Object.assign(new Error('typed_refusal'), { code: 'typed_refusal' });
+        await expect(owner.run(
+            { operation: { operationId: 'settle-refusal', kind: 'deploy' }, keys,
+                async settleNative() { throw new Error('settle boundary refused'); } },
+            async () => { throw typedRefusal; },
+        )).rejects.toBe(typedRefusal);
+        await expect(owner.run(
+            { operation: { operationId: 'settle-refusal-contender', kind: 'deploy' }, keys },
+            async () => 'blocked',
+        )).rejects.toMatchObject({ code: 'effect_in_progress', actionOperationId: 'settle-refusal' });
     });
 
 });

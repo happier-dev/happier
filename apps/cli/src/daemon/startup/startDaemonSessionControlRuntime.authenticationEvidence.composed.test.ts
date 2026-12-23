@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import axios from 'axios';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
@@ -71,8 +73,10 @@ it.each([
   const homeRead = vi.mocked(axios.get).getMockImplementation()!;
   const draft = BotTemplateDraftV1Schema.parse({ v: 1, state: 'draft',
     sourceSessionRef: { serverId: home, sessionId: h.sessionId }, releaseArtifactId: '7e23f798-230a-42f3-931f-e38b20736333',
-    content: { v: 1, identity: { name: 'Own draft', description: '' }, instructions: { markdown: '' },
-      memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
+    content: { v: 1, identity: { name: 'Own draft', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Own draft', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Own draft', instructions: roleInstructionsFromTextV1(''), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+      memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
     candidates: { memoryRules: [], skills: [] } });
   const rows = new Map<string, Record<string, unknown>>();
   rows.set('own-draft', { id: 'own-draft', ownerAccountId: 'requester', access: 'owner', encryptionMode: 'plain',

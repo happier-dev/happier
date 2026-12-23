@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -208,7 +209,7 @@ describe('Settings › Roles collection landing', () => {
         await act(async () => {
             applyPromptLibraryCatalogSnapshot({ serverId: 'server-1', accountId: 'account-1' }, {
                 catalog: { status: 'ready', rows: [{ record: { key: 'role-overrides', value: { v: 1, overrides: {
-                    orchestrator: { roleId: 'orchestrator', instructionsOverride: 'Lead, and run e2e before a pull request.' },
+                    orchestrator: { roleId: 'orchestrator', instructionsOverride: roleInstructionsFromTextV1('Lead, and run e2e before a pull request.') },
                 } } }, revision: 2 }], tombstones: [], diagnostics: [] },
                 rawSettings: {}, sourceSettingsVersion: 0,
             }, true);

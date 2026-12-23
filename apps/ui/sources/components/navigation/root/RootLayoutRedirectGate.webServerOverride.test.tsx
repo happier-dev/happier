@@ -7,6 +7,8 @@ import { renderScreen } from '@/dev/testkit';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createSignInServiceFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 
 installTokenStorageWebPlatformMocks();
@@ -84,6 +86,14 @@ describe('supplied Home admission before shell mount', () => {
         storage.restore();
         vi.unstubAllGlobals();
     });
+
+    // The probe reads the page's protocol from `location`, not `window.location`: an HTTP page must not keep the
+    // suite's HTTPS one, or its plain-HTTP Home is refused as mixed content.
+    function openPage(href: string): URL {
+        const page = new URL(href);
+        vi.stubGlobal('location', page);
+        return page;
+    }
 
     async function mountFor(address: string, onMount: (serverUrl: string) => void, withNavigation = false, historyState: unknown = null, fragment = '', source: 'location' | 'route' = 'location') {
         // Match the app entry: the real Sync runtime must be registered before
@@ -289,7 +299,7 @@ describe('supplied Home admission before shell mount', () => {
         profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
         const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
         resetServerFeaturesClientForTests();
-        const location = { href: `http://happier-entry.localhost:19364/?server=${encodeURIComponent(address)}` };
+        const location = openPage(`http://happier-entry.localhost:19364/?server=${encodeURIComponent(address)}`);
         vi.stubGlobal('window', { localStorage: globalThis.localStorage, location,
             history: { state: null, replaceState: (_state: unknown, _title: string, url: string) => {
                 location.href = new URL(url, location.href).href;
@@ -325,7 +335,12 @@ describe('supplied Home admission before shell mount', () => {
         }
     });
 
-    it.each([true, false])('sends no requests to the baked or advertised Home with analytics mounted before explicit URL confirmation (useCanonical=%s)', async (useCanonical) => {
+    // After Keep, every way to sign in asks the kept address; the address the person declined hears nothing.
+    it.each([
+        { useCanonical: true, surface: 'sign-in options' }, { useCanonical: false, surface: 'sign-in options' },
+        { useCanonical: false, surface: 'own sign-in service' }, { useCanonical: false, surface: 'QR code' },
+        { useCanonical: false, surface: 'provider reset' },
+    ] as const)('sends no requests to the baked or advertised Home with analytics mounted before explicit URL confirmation (useCanonical=$useCanonical, $surface)', async ({ useCanonical, surface }) => {
         const address = 'http://happier-qa.localhost:3033';
         const bakedDefault = 'https://baked-default.example.test';
         const previousDefault = process.env.EXPO_PUBLIC_HAPPY_SERVER_URL;
@@ -336,24 +351,43 @@ describe('supplied Home admission before shell mount', () => {
         profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
         const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
         resetServerFeaturesClientForTests();
-        const location = { href: `http://happier-qa.localhost:19364/?server=${encodeURIComponent(address)}` };
+        const location = openPage(`http://happier-qa.localhost:19364/?server=${encodeURIComponent(address)}`);
         vi.stubGlobal('window', {
             localStorage: globalThis.localStorage,
             location,
             history: { state: null, replaceState: vi.fn() },
         });
+        let features = createSignInServiceFeaturesResponse(bakedDefault);
+        if (surface === 'own sign-in service') features = { ...features, signInService: { v: 1, mode: 'self' } };
+        if (surface === 'QR code') {
+            tryWriteServerEnabledBitInPlace(features, 'auth.pairing.desktopQrMobileScan', true);
+            tryWriteServerEnabledBitInPlace(features, 'auth.pairing.boundQrV2', true);
+            features = { ...features, homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, revision: 1,
+                homeServerIdentityId: 'srv_accounts_entry', canonicalServerUrl: bakedDefault, endpoints: [{ kind: 'https', url: bakedDefault }] }) };
+        }
+        if (surface === 'provider reset') {
+            tryWriteServerEnabledBitInPlace(features, 'auth.recovery.providerReset', true);
+            features.capabilities.auth.recovery.providerReset.providers = ['github'];
+        }
         const { Modal } = await import('@/modal');
-        let confirmAddress!: (accepted: boolean) => void;
-        const confirmation = new Promise<boolean>((resolve) => { confirmAddress = resolve; });
-        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false).mockReturnValueOnce(confirmation);
+        vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        // The question is a card; answering it is the only thing the person does here.
+        type AddressQuestion = { props: { finish: (readChoice: () => 'entered' | 'suggested' | null) => void } };
+        const question = vi.spyOn(Modal, 'show').mockClear().mockReturnValue('home-address-question');
+        const answer = (choice: 'entered' | 'suggested' | null) => {
+            (question.mock.calls[0]?.[0] as unknown as AddressQuestion | undefined)?.props.finish(() => choice);
+        };
         runtimeFetch.mockImplementation(async (rawUrl) => {
             const url = new URL(String(rawUrl));
             if (url.pathname === '/health') return Response.json({ status: 'ok' });
             if (url.pathname === '/v1/auth/entry') return new Response('', { status: 404 });
-            return Response.json(createSignInServiceFeaturesResponse(bakedDefault));
+            if (url.pathname.startsWith('/v1/auth/external/github/params')) return Response.json({ url: 'https://github.com/login/oauth/authorize' });
+            return url.pathname.startsWith('/v1/features') ? Response.json(features) : new Response('{}', { status: 404 });
         });
         const { AuthProvider } = await import('@/auth/context/AuthContext');
-        const { useAuthEntryOptions } = await import('@/components/account/auth/useAuthEntryOptions');
+        const { useAuthEntryOptions, useWelcomeAuthEntryOptions } = await import('@/components/account/auth/useAuthEntryOptions');
+        const { RestoreQrView } = await import('@/components/account/restore/RestoreQrView');
+        const { LostAccessView } = await import('@/components/account/restore/LostAccessView');
         const { WebServerOverrideGate } = await import('./RootLayoutRedirectGate');
         const { AppPaneModalProvider } = await import('@/components/appShell/providers/AppPaneModalProvider');
         const { SettingsAnalyticsRuntime } = await import('@/track/settingsAnalytics/SettingsAnalyticsRuntime');
@@ -361,28 +395,50 @@ describe('supplied Home admission before shell mount', () => {
         const { tracking } = await import('@/track/tracking');
         expect(config.postHogKey).toBe('ph_home_entry_test');
         expect(tracking).not.toBeNull();
-        function SignIn(): null {
+        function SignInOptions(): null {
             useAuthEntryOptions();
             return null;
         }
+        function OwnSignInService(): null {
+            useWelcomeAuthEntryOptions();
+            return null;
+        }
+        function SignIn(): React.ReactElement {
+            if (surface === 'own sign-in service') return <OwnSignInService />;
+            if (surface === 'QR code') return <RestoreQrView embedded entryIntent="enter_home" targetProfileId={profiles.getActiveServerId()} />;
+            if (surface === 'provider reset') return <LostAccessView returnTo="/restore" />;
+            return <SignInOptions />;
+        }
+        /** The request that shows this way to sign in has reached its Home. */
+        const asked = (address: string) => runtimeFetch.mock.calls.filter(([url, init]) => {
+            const { origin, pathname } = new URL(String(url));
+            if (origin !== address) return false;
+            if (surface === 'QR code') return pathname === '/v2/auth/account/request';
+            if (surface === 'provider reset') return pathname === '/v1/auth/external/github/params';
+            return pathname === '/v1/auth/entry' && (surface !== 'own sign-in service'
+                || String((init as RequestInit | undefined)?.body).includes('account_service'));
+        });
         const screen = await renderScreen(<>
             {tracking ? <SettingsAnalyticsRuntime /> : null}
             <AuthProvider initialCredentials={null}><AppPaneModalProvider><WebServerOverrideGate><SignIn /></WebServerOverrideGate></AppPaneModalProvider></AuthProvider>
         </>);
         try {
-            await vi.waitFor(() => expect(confirm).toHaveBeenCalled());
+            await vi.waitFor(() => expect(question).toHaveBeenCalled());
             expect(runtimeFetch.mock.calls.map(([url]) => new URL(String(url)).origin)).not.toContain(bakedDefault);
             expect(runtimeFetch.mock.calls.some(([url]) => new URL(String(url)).origin === address)).toBe(true);
-            await act(async () => { confirmAddress(useCanonical); });
+            await act(async () => { answer(useCanonical ? 'suggested' : 'entered'); });
             const admittedAddress = useCanonical ? bakedDefault : address;
             await vi.waitFor(async () => {
                 await act(async () => {});
+                if (surface === 'provider reset' && asked(admittedAddress).length === 0 && screen.findByTestId('lost-access-provider-github')) {
+                    await screen.pressByTestIdAsync('lost-access-provider-github');
+                }
                 const urls = runtimeFetch.mock.calls.map(([url]) => String(url));
-                expect(urls, JSON.stringify({ urls, snapshot: profiles.getActiveServerSnapshot(), href: location.href })).toContain(`${admittedAddress}/v1/auth/entry`);
+                expect(urls, JSON.stringify({ urls, snapshot: profiles.getActiveServerSnapshot(), href: location.href })).toSatisfy(() => asked(admittedAddress).length > 0);
             });
             if (!useCanonical) expect(runtimeFetch.mock.calls.map(([url]) => new URL(String(url)).origin)).not.toContain(bakedDefault);
         } finally {
-            confirmAddress(true);
+            answer(null);
             await screen.unmount();
             if (previousDefault === undefined) delete process.env.EXPO_PUBLIC_HAPPY_SERVER_URL;
             else process.env.EXPO_PUBLIC_HAPPY_SERVER_URL = previousDefault;
@@ -418,9 +474,8 @@ describe('supplied Home admission before shell mount', () => {
             expect(replaceRelativeUrl).toHaveBeenCalledWith(null, '', '/?tab=work');
             expect(screen.findAllByTestId('home-unreachable')).toHaveLength(0);
             // Never sent back into the Home that did not answer: the route settles on the cleaned address.
-            const { router } = await import('expo-router');
-            await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith('/?tab=work'));
-            expect(vi.mocked(router.replace).mock.calls.map(([href]) => String(href)))
+            await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith('/?tab=work'));
+            expect(navigation.replace.mock.calls.map(([href]) => String(href)))
                 .not.toContainEqual(expect.stringContaining('failed-first-load'));
             expect(confirm).not.toHaveBeenCalled();
         } finally {
@@ -469,13 +524,10 @@ describe('supplied Home admission before shell mount', () => {
                 storage.getState().setSyncError({ kind: 'auth', message: 'Authentication required', retryable: false, at: 1, serverId: profiles.getActiveServerSnapshot().serverId });
                 dismiss();
             });
-            // The tracked router is the boundary: `vi.restoreAllMocks()` in earlier cases clears its
-            // delegate to `navigation`, so the navigation request itself is observed.
-            const { router } = await import('expo-router');
             const draft = '/settings/server/add?address=http%3A%2F%2Ffailed-session-home.example.test&source=url';
-            await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(draft));
+            await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith(draft));
             // Auth recovery never navigated ahead of the dismissed Home draft.
-            expect(router.replace).toHaveBeenNthCalledWith(1, draft);
+            expect(navigation.replace).toHaveBeenNthCalledWith(1, draft);
         } finally {
             dismiss();
             await screen.unmount();

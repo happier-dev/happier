@@ -8,6 +8,7 @@ import { encodeBase64, encrypt, getRandomBytes } from './encryption';
 import { runWithServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { readMachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { classifyDaemonServerWorkError } from '@/daemon/serverWork/classifyDaemonServerWorkError';
 
 const readableSetup = { version: 1, revision: 2, exclusions: [], sources: [{ kind: 'direct', setup: {} }] };
@@ -82,6 +83,9 @@ describe('ApiClient.getMachine capability authority', () => {
       daemonState: encodeBase64(encrypt(winnerKey, 'dataKey', daemonState)), daemonStateVersion: 3 };
     let firstRead = true;
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness?recipient=seal')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({
+        mode: 'e2ee', recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+      }) };
       if (!url.endsWith('/v1/machines/winning-machine')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
       if (firstRead) {
         firstRead = false;
@@ -144,6 +148,9 @@ describe('ApiClient.getMachine capability authority', () => {
       recipientPublicKey: publicKey, randomBytes: getRandomBytes })), metadata: encodeBase64(encrypt(resourceKey, 'dataKey', metadata)), metadataVersion: 1,
       daemonState: null, daemonStateVersion: 0 };
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness?recipient=seal')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({
+        mode: 'e2ee', recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+      }) };
       if (!url.endsWith('/v1/machines/target')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
       if (entry === 'registration') throw new axios.AxiosError('Not found', 'ERR_BAD_REQUEST', undefined, undefined, {
         status: 404, statusText: 'Not Found', data: {}, headers: {}, config: { headers: new axios.AxiosHeaders() },

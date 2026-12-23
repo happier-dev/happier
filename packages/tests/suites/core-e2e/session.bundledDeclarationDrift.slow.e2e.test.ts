@@ -80,4 +80,4 @@ it('starts source Sessions before and after rewriting a bundled Agent declaratio
   } finally {
     await fixture.stop();
   }
-}, 0);
+});

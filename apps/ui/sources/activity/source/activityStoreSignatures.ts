@@ -1,5 +1,5 @@
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
-import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type {
     OrdinarySessionMembershipChange,
@@ -149,7 +149,7 @@ export type ActivityStoreSignerOptions = Readonly<{
     /** Memberships fixed for the signer's lifetime whose rows are read besides ordinary membership. */
     fixedRowMemberships: readonly MembershipByServerId[];
     /** Transcripts of Sessions, ordinary members and these fixed members; `null` reads none. */
-    transcripts: null | Readonly<{ fixedMemberships: readonly MembershipByServerId[]; detailAddresses?: readonly SessionAddress[] }>;
+    transcripts: null | Readonly<{ fixedMemberships: readonly MembershipByServerId[] }>;
 }>;
 
 /** Which store collections moved since the signer's previous update. */
@@ -174,7 +174,6 @@ export function createActivityStoreSigner(options: ActivityStoreSignerOptions) {
     const rowTable = createActivitySignatureTable<SessionListRenderableSession | null>();
     const messageTable = createActivitySignatureTable<StoredSessionMessages | null>();
     const transcriptIds = new Set<string>();
-    let potentialSessionIds: readonly string[] = [];
     let movedTranscriptIds = new Set<string>();
 
     const isRowMember = (serverId: string, sessionId: string) => ordinary.has(serverId, sessionId)
@@ -273,22 +272,13 @@ export function createActivityStoreSigner(options: ActivityStoreSignerOptions) {
     }
 
     function signAllTranscripts(state: StorageState): boolean {
-        const detailAddresses = options.transcripts?.detailAddresses;
-        let live: Set<string>;
-        if (detailAddresses) {
-            potentialSessionIds = detailAddresses
-                .filter(address => state.sessions[address.sessionId]?.serverId === address.serverId)
-                .map(address => address.sessionId);
-            live = new Set(potentialSessionIds);
-        } else {
-            live = new Set<string>();
-            forEachRecordValue(state.sessions, (_session, id) => { live.add(id); });
-            for (const membershipByServerId of [state.ordinarySessionListMembershipByServerId ?? {}, ...(options.transcripts?.fixedMemberships ?? [])]) {
-                forEachRecordValue(membershipByServerId, (membership) => {
-                    if (!Array.isArray(membership)) return;
-                    for (const id of membership) if (id.trim()) live.add(id);
-                });
-            }
+        const live = new Set<string>();
+        forEachRecordValue(state.sessions, (_session, id) => { live.add(id); });
+        for (const membershipByServerId of [state.ordinarySessionListMembershipByServerId ?? {}, ...(options.transcripts?.fixedMemberships ?? [])]) {
+            forEachRecordValue(membershipByServerId, (membership) => {
+                if (!Array.isArray(membership)) return;
+                for (const id of membership) if (id.trim()) live.add(id);
+            });
         }
         let moved = false;
         for (const id of live) if (writeMessages(state, id)) moved = true;
@@ -331,15 +321,13 @@ export function createActivityStoreSigner(options: ActivityStoreSignerOptions) {
                 if (scope.complete ? signAllRows(state) : signRowsOf(state, scope.sessionIds)) signatureMoved = true;
             }
             if (options.transcripts && (moved.sessions || moved.membership || moved.transcripts)
-                && (scope.complete || options.transcripts.detailAddresses
+                && (scope.complete
                     ? signAllTranscripts(state)
                     : signTranscriptsOf(state, scope.sessionIds, moved.transcripts))) {
                 signatureMoved = true;
             }
             return signatureMoved;
         },
-        /** Detail mode: the demanded Sessions whose transcripts this signer reads. */
-        potentialSessionIds: () => potentialSessionIds,
         sessionSignature: (sessionId: string) => sessionTable.signature(sessionId),
         transcriptSignature: (sessionId: string) => messageTable.signature(sessionId),
         /** Sessions whose transcript pointer the last update observed moving (or entering/leaving). */
@@ -362,7 +350,7 @@ function readSignatureNumber(value: unknown): number | null {
  * The transcript facts Activity reads. The shared message reader accepts both the current normalized
  * store and the released array-shaped state, so the count reads either shape.
  */
-function buildTranscriptSignature(sessionMessages: StoredSessionMessages | null): string {
+export function buildTranscriptSignature(sessionMessages: StoredSessionMessages | null): string {
     if (!sessionMessages) return '';
     const stateLike = sessionMessages as Readonly<{ messageIdsOldestFirst?: unknown; messages?: unknown }>;
     const messageCount = Array.isArray(stateLike.messageIdsOldestFirst)

@@ -511,7 +511,7 @@ describe('createActionExecutor (review.start)', () => {
     expect(records.readMetadata(round.reviewId)).toMatchObject({ subjectKind: 'pull_request' });
     expect((await records.read(round.reviewId))?.rounds[0]?.comparisonId).toBe(composed ? comparisonId : undefined);
   });
-  it.each([false, true])('names a direct PR review from the captured change (composed: %s)', async composed => {
+  it.each([false, true])('names a direct PR review from its captured title and address (composed: %s)', async composed => {
     const records = createInMemoryReviewRecordPortV1();
     let binding: unknown;
     const source = { kind: 'pullRequest', locator: { providerId: 'github', repository: 'example/repository', number: 42 } } as const;
@@ -548,8 +548,9 @@ describe('createActionExecutor (review.start)', () => {
     }, { surface: 'ui' });
     expect(result, JSON.stringify(result)).toMatchObject(composed ? { ok: false, errorCode: 'content_unavailable' } : { ok: true });
     const round = ReviewRoundBindingV1Schema.parse(binding);
-    expect((await records.read(round.reviewId))?.title).toBe(title);
-    if (composed) expect(workflowTitle).toBe(title);
+    const expectedTitle = 'Fix reconciliation after reconnect · example/repository #42';
+    expect((await records.read(round.reviewId))?.title).toBe(expectedTitle);
+    if (composed) expect(workflowTitle).toBe(expectedTitle);
   });
 
   it.each(['roster', 'steps', 'people-only'] as const)('refuses an unavailable human request from %s before starting executable reviewers', async selectionSource => {
@@ -864,6 +865,29 @@ describe('createActionExecutor (review.start)', () => {
     }, { surface: 'ui' })).toMatchObject({ ok: true, result: { results: [{ ok: true }, { ok: true }] } });
     expect(requests.map(request => request.retentionPolicy)).toEqual(['resumable', 'ephemeral']);
   });
+  it('starts the implicit Review with the scope-compatible profile admitted by the inventory', async () => {
+    const requests: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
+    const profileId = 'installed-repository-review';
+    const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'repository-review', installSource: 'archive' } as const;
+    const records = createInMemoryReviewRecordPortV1();
+    const executor = createCoreActionExecutor({
+      reviewRecords: () => records,
+      reviewEnginesList: async ({ scope }) => ({ items: scope === 'repository'
+        ? [{ value: 'codex', label: 'Codex', enabled: true, profileId, profileSourceCustody }] : [] }),
+      executionRunStart: async (_sessionId, input) => {
+        requests.push(ExecutionRunStartRequestSchema.parse(input));
+        return { runId: 'repository-review', callId: 'call', sidechainId: 'call' };
+      },
+    } as ActionExecutorDeps);
+    const result = await executor.execute('review.start', {
+      sessionId: 's1', scope: 'repository', instructions: 'Review.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }],
+    }, { surface: 'ui' });
+    expect(result).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+    expect(requests.map(request => [request.profileId, request.profileSourceCustody]))
+      .toEqual([[profileId, profileSourceCustody]]);
+  });
+
   it.each([true, false])('admits only the explicitly selected profile availability with no default reviewer (enabled: %s)', async enabled => {
     const requests: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
     const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'authored-review', installSource: 'archive' } as const;
@@ -888,6 +912,33 @@ describe('createActionExecutor (review.start)', () => {
       : { ok: false, errorCode: 'review_engine_unavailable' }] } });
     expect(requests.map(request => ({ profileId: request.profileId, retentionPolicy: request.retentionPolicy })))
       .toEqual(enabled ? [{ profileId: 'authored-review', retentionPolicy: 'ephemeral' }] : []);
+  });
+  it.each([true, false])('keeps current and stale custodies of the same selected profile distinct (stale first: %s)', async staleFirst => {
+    const profileId = 'installed-review';
+    const currentCustody = { kind: 'managed', immutableGenerationId: 'generation-2', installSource: 'archive' } as const;
+    const staleCustody = { ...currentCustody, immutableGenerationId: 'generation-1' };
+    const current = { value: 'codex', label: 'Codex', profileId, profileSourceCustody: currentCustody, enabled: true };
+    const stale = { ...current, profileSourceCustody: staleCustody, enabled: false, unavailableCode: 'execution_run_profile_stale' };
+    const sources: unknown[] = [];
+    const records = createInMemoryReviewRecordPortV1();
+    const reviewRound = await admitNativeReviewRound(records);
+    const executor = createCoreActionExecutor({
+      reviewRecords: () => records,
+      reviewEnginesList: async () => ({ items: [], selectionItems: staleFirst ? [stale, current] : [current, stale] }),
+      executionRunStart: async (_sessionId, input) => {
+        sources.push(ExecutionRunStartRequestSchema.parse(input).profileSourceCustody);
+        return { runId: 'current-review', callId: 'call', sidechainId: 'call' };
+      },
+    } as ActionExecutorDeps);
+    const result = await executor.execute('review.start', {
+      sessionId: 's1', reviewRound, scope: 'repository', instructions: 'Review.',
+      reviewers: [currentCustody, staleCustody].map(profileSourceCustody =>
+        ({ kind: 'engine', engineId: 'codex', profileId, profileSourceCustody })),
+    }, { surface: 'ui' });
+    expect(result).toMatchObject({ ok: true, result: { results: [
+      { ok: true }, { ok: false, errorCode: 'execution_run_profile_stale' },
+    ] } });
+    expect(sources).toEqual([currentCustody]);
   });
   it('uses the explicitly selected profile retention instead of the same Agent default', async () => {
     const requests: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
@@ -1130,6 +1181,25 @@ describe('createActionExecutor (review.start)', () => {
       reviewRunIds: ['review-1'], comparisonId, narrator: { engineId: 'codex' },
       launchFailures: [{ engineId: 'claude', errorCode: 'engine_failed', error: 'Engine failed' }],
     } }]);
+  });
+  it('starts the requested narrator outside the findings-only reviewer roster', async () => {
+    const executionRunStart = vi.fn<ActionExecutorDeps['executionRunStart']>(async () => ({
+      runId: 'review-1', callId: 'call-1', sidechainId: 'call-1',
+    }));
+    const executionRunAction = vi.fn<ActionExecutorDeps['executionRunAction']>(async () => ({
+      runId: 'narrator-1', comparisonId, mode: 'seeded_narrator', state: 'collecting',
+    }));
+    const executor = createActionExecutor({ executionRunStart, executionRunAction,
+      reviewEnginesList: async ({ engineIds }) => ({ items: narrationInventory.items.filter(item =>
+        !engineIds || engineIds.includes(item.value)) }),
+    } satisfies ActionExecutorDeps);
+    expect(await executor.execute('review.start', { sessionId: 's1', comparisonId,
+      reviewers: [{ kind: 'engine', engineId: 'coderabbit' }], instructions: 'Review.',
+      outputs: ['walkthrough'], narrator: { engineId: 'codex' },
+    }, { surface: 'ui' })).toMatchObject({ ok: true, result: { narration: { runId: 'narrator-1' } } });
+    expect(executionRunStart.mock.calls[0]?.[1]).toMatchObject({ runClass: 'bounded' });
+    expect(executionRunAction.mock.calls[0]?.[1]).toMatchObject({ runId: 'review-1', actionId: 'review.walkthrough',
+      input: { comparisonId, narrator: { engineId: 'codex' } } });
   });
   it('preserves explicit narrator model selection without replacing the original reviewer model', async () => {
     const executionRunStart = vi.fn<ActionExecutorDeps['executionRunStart']>(async () => ({ runId: 'review-1', callId: 'call-1', sidechainId: 'call-1' }));
@@ -1382,7 +1452,7 @@ describe('createActionExecutor (review.start)', () => {
       intent: 'review', runClass: 'bounded',
       instructions: 'Review this.',
       backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-    }), { approvalProfileTeamOrGroupDerived: false });
+    }), expect.objectContaining({ approvalProfileTeamOrGroupDerived: false }));
   });
 
   it('passes the clamped agent permission mode to current-session review Runs', async () => {
@@ -1510,7 +1580,7 @@ describe('createActionExecutor (review.start)', () => {
         ioMode: 'streaming',
         intentInput: expect.objectContaining({ engineId: pluginAgentId }),
       }),
-      { approvalProfileTeamOrGroupDerived: false },
+      expect.objectContaining({ approvalProfileTeamOrGroupDerived: false }),
     );
   });
 
@@ -1535,7 +1605,7 @@ describe('createActionExecutor (review.start)', () => {
       backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' },
         definitionId: 'review-bot' },
       retentionPolicy: 'resumable',
-    }), { approvalProfileTeamOrGroupDerived: false });
+    }), expect.objectContaining({ approvalProfileTeamOrGroupDerived: false }));
   });
 
   it('marks malformed execution-run start payloads as failed fanout items', async () => {

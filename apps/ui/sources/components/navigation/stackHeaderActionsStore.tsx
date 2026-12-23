@@ -24,12 +24,17 @@ export type LentHeaderPrimary = Readonly<{ title: string; disabled?: boolean } &
     | { menu: readonly LentHeaderMenuRow[]; onPress?: undefined }
 )>;
 
-/** `claimants` in claim order: the first draws the actions, so two headers never both draw them. */
+type StackHeaderActionsClaimant = Readonly<{ yields: boolean }>;
+
+/**
+ * `claimants` in drawing order: the first draws the actions, so two headers never both draw them. Claim order decides
+ * between equals; a `yields` claimant always stands behind the others, so a remount never moves the actions to it.
+ */
 export type StackHeaderActionsEntry = Readonly<{
     render: () => React.ReactNode;
     menuRows: readonly LentHeaderMenuRow[] | null;
     primary?: LentHeaderPrimary | null;
-    claimants: readonly object[];
+    claimants: readonly StackHeaderActionsClaimant[];
 }>;
 
 type RouteIdentity = Readonly<{ key?: string }> | undefined;
@@ -146,6 +151,7 @@ export function HeaderActionsScope(props: Readonly<{ scopeKey: string | null; ch
 export function useClaimedStackHeaderActionsEntry(options?: Readonly<{
     scopeOnly?: boolean;
     release?: boolean;
+    yields?: boolean;
     claimKey?: string | null;
 }>): StackHeaderActionsEntry | null {
     const route = React.useContext(RouteContext);
@@ -155,15 +161,18 @@ export function useClaimedStackHeaderActionsEntry(options?: Readonly<{
     const routeKey = options?.release ? null : options?.claimKey !== undefined ? options.claimKey : scopeKey !== undefined
         ? scopeKey
         : hosted || options?.scopeOnly ? null : route?.key ?? null;
-    const [claimant] = React.useState(() => ({}));
+    const yields = options?.yields === true;
+    const claimant = React.useMemo<StackHeaderActionsClaimant>(() => ({ yields }), [yields]);
     useClaimEffect(() => {
         if (!routeKey) return undefined;
         const current = entries.get(routeKey);
+        const claimants = current?.claimants ?? [];
         entries.set(routeKey, {
             render: current?.render ?? NO_ACTIONS,
             menuRows: current?.menuRows ?? null,
             primary: current?.primary ?? null,
-            claimants: [...(current?.claimants ?? []), claimant],
+            claimants: yields ? [...claimants, claimant]
+                : [...claimants.filter(entry => !entry.yields), claimant, ...claimants.filter(entry => entry.yields)],
         });
         emit();
         return () => {
@@ -174,7 +183,7 @@ export function useClaimedStackHeaderActionsEntry(options?: Readonly<{
             else entries.set(routeKey, { ...latest, claimants });
             emit();
         };
-    }, [claimant, routeKey]);
+    }, [claimant, routeKey, yields]);
     return React.useSyncExternalStore(
         subscribe,
         () => {

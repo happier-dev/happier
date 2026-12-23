@@ -145,7 +145,7 @@ describe('UsageGlance', () => {
     const screen = await renderGlance(connectedCodexSession());
     const row = screen.findAllByType(Item).find(item => item.props.testID === 'usage.quota');
     expect.soft(row?.props.detail).toMatch(/60%.*reset/i);
-    expect.soft(row?.props.subtitle).toMatch(/reading is old.*as of/i);
+    expect.soft(row?.props.subtitle).toMatch(/usage\.board\.plans\.paceStale.*settingsOverview\.asOf/);
     expect(screen.findByTestId('usage.quota.retry')).toBeNull();
     await screen.unmount();
   });

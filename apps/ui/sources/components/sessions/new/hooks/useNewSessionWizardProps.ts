@@ -48,6 +48,12 @@ export function useNewSessionWizardProps(params: Readonly<{
 
     // Profiles section
     useProfiles: boolean;
+    startAsLabel?: NewSessionWizardProfilesProps['startAsLabel'];
+    roleSelection?: NewSessionWizardProfilesProps['roleSelection'];
+    crewSelection?: NewSessionWizardProfilesProps['crewSelection'];
+    useOwnAccountForThisStart?: NewSessionWizardProfilesProps['useOwnAccountForThisStart'];
+    openStartAs?: NewSessionWizardProfilesProps['openStartAs'];
+    closeStartAs?: NewSessionWizardProfilesProps['closeStartAs'];
     profiles: AIBackendProfile[];
     favoriteProfileIds: string[];
     setFavoriteProfileIds: (ids: string[]) => void | Promise<void>;
@@ -287,6 +293,12 @@ export function useNewSessionWizardProps(params: Readonly<{
     const wizardProfilesProps = React.useMemo((): NewSessionWizardProfilesProps => {
         return {
             useProfiles: params.useProfiles,
+            startAsLabel: params.startAsLabel,
+            roleSelection: params.roleSelection,
+            crewSelection: params.crewSelection,
+            useOwnAccountForThisStart: params.useOwnAccountForThisStart,
+            openStartAs: params.openStartAs,
+            closeStartAs: params.closeStartAs,
             profiles: params.profiles,
             favoriteProfileIds: params.favoriteProfileIds,
             setFavoriteProfileIds: params.setFavoriteProfileIds,
@@ -324,6 +336,12 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.selectedProfileId,
         params.setFavoriteProfileIds,
         params.suppressNextSecretAutoPromptKeyRef,
+        params.startAsLabel,
+        params.roleSelection,
+        params.crewSelection,
+        params.useOwnAccountForThisStart,
+        params.openStartAs,
+        params.closeStartAs,
         params.useProfiles,
         getSecretOverrideReady,
         getSecretSatisfactionForProfile,

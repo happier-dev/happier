@@ -1,5 +1,8 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 
+const castViewer = { extensions: ['.cast'], contentClasses: ['text'], defaultForExtensions: true } as const;
+const recordingView = { title: 'Asciinema', container: 'detailsTab', renderer: 'player', instancePolicy: 'singleton' } as const;
+
 export const { manifest, activate } = definePlugin({
     id: 'happier.asciinema',
     version: '0.1.0',
@@ -7,13 +10,14 @@ export const { manifest, activate } = definePlugin({
     displayName: 'Asciinema',
     description: 'Play terminal recordings from .cast files.',
     openableContentViewers: {
-        cast: { destination: 'recording', extensions: ['.cast'], contentClasses: ['text'] },
+        cast: { ...castViewer, destination: 'recording' },
+        'cast-project': { ...castViewer, destination: 'recording-project' },
     },
     ui: {
-        views: [{
-            id: 'recording', title: 'Asciinema', container: 'detailsTab', target: { kind: 'session' },
-            renderer: 'player', instancePolicy: 'singleton',
-        }],
+        views: [
+            { ...recordingView, id: 'recording', target: { kind: 'session' } },
+            { ...recordingView, id: 'recording-project', target: { kind: 'project' } },
+        ],
         renderers: [{
             id: 'player', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'player' },
             requiredHostMethods: ['context', 'statOpenableContent', 'readOpenableContent'],

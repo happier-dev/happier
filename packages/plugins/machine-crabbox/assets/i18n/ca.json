@@ -24,5 +24,6 @@
   "machineCrabbox.presentation.ready": "A punt",
   "machineCrabbox.presentation.unavailable": "Compte no disponible",
   "machineCrabbox.presentation.provider_unavailable": "Crabbox no està disponible en aquest ordinador",
-  "machineCrabbox.presentation.coordinatorDescription": "Servidors del teu coordinador"
+  "machineCrabbox.presentation.coordinatorDescription": "Servidors del teu coordinador",
+  "plugins.machine.crabbox.actions.install": "Instal·la Crabbox"
 }

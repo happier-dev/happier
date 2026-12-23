@@ -11,12 +11,9 @@ import type { GitlabKindId } from '../../triage/types.js';
  * the rendered surface follows rather than restating inline, and the facts a
  * test can check without mounting a device.
  *
- * Which tabs exist is a function of the entry KIND, not of a read. A merge
- * request has changes, pipelines and reviews; an issue has none of the three,
- * and an issue is not shown an empty Pipelines tab — an empty tab and an
- * inapplicable one must not look alike. `sources/SCM.md` §4.6 fixes both
- * compositions, and they are deliberately different tab sets rather than one
- * set with three disabled entries.
+ * The entry kind determines the provider tabs. Only a merge request has
+ * Changes, Pipelines and Reviews (`sources/SCM.md` §4.6). The saved Review
+ * tab also requires an admitted Review round in the launch input.
  */
 
 export type GitlabDetailTabIdV1 =
@@ -25,6 +22,7 @@ export type GitlabDetailTabIdV1 =
   | 'changes'
   | 'pipelines'
   | 'reviews'
+  | 'review'
   | 'comments'
   | 'work-sessions';
 
@@ -40,6 +38,8 @@ export type GitlabDetailTabReadPlaneV1 =
   | 'pipelines'
   /** The panel's own discussions walk and its separate approvals read. */
   | 'reviews'
+  /** The launch input's admitted Review round, read by the host's one Review changes owner. */
+  | 'admittedReview'
   /** The issue's own notes walk. */
   | 'comments'
   /** The bounded linked-Session projection the launch input carried. */
@@ -122,6 +122,18 @@ export const GITLAB_DETAIL_TABS_V1: readonly GitlabDetailTabDeclarationV1[] = Ob
     kinds: MERGE_REQUEST_ONLY,
   }),
   Object.freeze({
+    id: 'review' as const,
+    // The saved Review of this merge request: its round's walkthrough and changes, read by the host's one Review
+    // changes owner. Present only while the launch input binds an admitted Review (`gitlabVisibleDetailTabs`).
+    title: 'Review',
+    titleKey: 'plugins.gitlab.ui.tabs.review',
+    retention: 'retain' as const,
+    retainedState: 'the hosted Review changes view and its Walkthrough/Files choice; its reads are the host Review owner\'s',
+    readPlane: 'admittedReview' as const,
+    scrollOwner: 'list' as const,
+    kinds: MERGE_REQUEST_ONLY,
+  }),
+  Object.freeze({
     id: 'comments' as const,
     title: 'Comments',
     titleKey: 'plugins.gitlab.ui.tabs.comments',
@@ -170,8 +182,11 @@ export function gitlabDetailTabDeclaration(
  */
 export function gitlabVisibleDetailTabs(
   kindId: GitlabKindId,
+  /** Whether the launch input binds an admitted Review; without one the Review tab is absent, not empty. */
+  options?: Readonly<{ admittedReview?: boolean }>,
 ): readonly GitlabDetailTabDeclarationV1[] {
-  return GITLAB_DETAIL_TABS_V1.filter((tab) => tab.kinds.includes(kindId));
+  return GITLAB_DETAIL_TABS_V1.filter((tab) => tab.kinds.includes(kindId)
+    && (tab.readPlane !== 'admittedReview' || options?.admittedReview === true));
 }
 
 /** The tab a body opens on, and the one a removed selection falls back to. */

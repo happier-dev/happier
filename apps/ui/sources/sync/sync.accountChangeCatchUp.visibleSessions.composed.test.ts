@@ -26,7 +26,10 @@ describe('sync AccountChange catch-up projection · visible Sessions', () => {
             return path === '/v2/sessions' || path.startsWith('/v2/sessions/') && path !== '/v2/sessions/metadata-upgrades'
                 ? boundary(url, init) : undefined;
         } });
-        expect(batches).toEqual([]);
+        // Rows from before Sessions carried their display are read once per page, so the list knows which of them the
+        // person may see (7a8debc8b7a). The other 124 Sessions stay unread.
+        expect(batches).toEqual([page.map(row => row.id)]);
+        batches.length = 0;
         if (!account || !syncRuntime) throw new Error('Expected restored Sync');
         const visible = page.map(({ id }) => ({ serverId: account!.serverId, sessionId: id }));
         const release = retainVisibleSessionListSurfaces(visible);

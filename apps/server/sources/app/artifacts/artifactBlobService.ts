@@ -11,6 +11,9 @@ import { deletePrivateFile } from '@/storage/blob/files';
 import { normalizePrivateFileKey } from '@/storage/privateFiles/privateFileKeys';
 import { preparePrivateBinaryContent, openPrivateBinaryContent, type PrivateBinaryContentInput } from '@/storage/privateFiles/privateBinaryContent';
 import { projectPlainArtifactSharingResourceV1, readArtifactForCallerInTx } from './artifactAccessService';
+import { artifactStoragePath } from './artifactStoredContent';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { selectArtifactOrphanBlobs } from './artifactOrphanBlobs';
 import { artifactBlobRejectedUploadPrefix, artifactBlobWritingUploadPrefix,
     writeAccountPrivateFileCandidate, settleAccountPrivateFileUploadInTx,
@@ -26,23 +29,25 @@ export type PreparedArtifactBlobWrite = Readonly<{
 export type ArtifactBlobWriteInput = Omit<ArtifactBlobWriteV1, 'content'> & Readonly<{ content?: PrivateBinaryContentInput }>;
 export const artifactBlobRejectedUploadReuseKey = (artifactId: string) => `${artifactBlobRejectedUploadPrefix}${artifactId}`;
 
-const blobPath = (accountId: string, artifactId: string, blobId: string) => ['storage', 'artifact', accountId, artifactId, 'blob', blobId, 'v1'];
 export const artifactBlobCandidateStorageKey = (artifactId: string, blobId: string, uploadId: string) =>
     normalizePrivateFileKey(`artifacts/${artifactId}/${blobId}/${uploadId}`);
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
-export async function openArtifactBlobBytes(accountId: string, row: ArtifactBlobRow): Promise<Uint8Array> {
-    return openPrivateBinaryContent(blobPath(accountId, row.artifactId, row.id), row);
+export async function openArtifactBlobBytes(owner: ArtifactOwnerV1 | string, row: ArtifactBlobRow): Promise<Uint8Array> {
+    const principal = typeof owner === 'string' ? { accountId: owner } : { owner };
+    return openPrivateBinaryContent(artifactStoragePath(principal, row.artifactId, 'blob', row.id), row);
 }
 
 type ArtifactBlobCandidate = Readonly<{ prepared: PreparedArtifactBlobWrite; stored: PrivateFileWrite }>;
 
 /** Encode once so quota admission can use the stored size before private IO. */
 export function prepareArtifactBlobCandidate(input: Readonly<{
-    accountId: string; artifactId: string; blobId: string; content: PrivateBinaryContentInput;
+    accountId: string; owner?: ArtifactOwnerV1; artifactId: string; blobId: string; content: PrivateBinaryContentInput;
 }>): ArtifactBlobCandidate {
     const storageKey = artifactBlobCandidateStorageKey(input.artifactId, input.blobId, randomUUID());
-    const { stored, sizeBytes, contentSha256 } = preparePrivateBinaryContent(blobPath(input.accountId, input.artifactId, input.blobId), input.content);
+    const principal = input.owner ? { owner: input.owner } : { accountId: input.accountId };
+    const { stored, sizeBytes, contentSha256 } = preparePrivateBinaryContent(
+        artifactStoragePath(principal, input.artifactId, 'blob', input.blobId), input.content);
     const prepared: PreparedArtifactBlobWrite = { accountId: input.accountId,
         row: { id: input.blobId, artifactId: input.artifactId, storageKey,
         encryptionMode: input.content.t === 'plain' ? 'plain' : 'e2ee', storedSizeBytes: BigInt(stored.byteLength) },
@@ -61,13 +66,15 @@ export async function storeArtifactBlobCandidate({ prepared, stored }: ArtifactB
     return prepared;
 }
 
-export async function prepareArtifactBlobWrite(input: Readonly<{ accountId: string; artifactId: string; blob: ArtifactBlobWriteInput }>): Promise<PreparedArtifactBlobWrite | null> {
+export async function prepareArtifactBlobWrite(input: Readonly<{
+    accountId: string; owner?: ArtifactOwnerV1; artifactId: string; blob: ArtifactBlobWriteInput;
+}>): Promise<PreparedArtifactBlobWrite | null> {
     if (input.blob.content) {
         return storeArtifactBlobCandidate(prepareArtifactBlobCandidate({ ...input, blobId: input.blob.blobId, content: input.blob.content }));
     }
     const row = await db.artifactBlob.findFirst({ where: { id: input.blob.blobId, artifactId: input.artifactId } });
     if (!row) return null;
-    const bytes = await openArtifactBlobBytes(input.accountId, row);
+    const bytes = await openArtifactBlobBytes(input.owner ?? input.accountId, row);
     return { accountId: input.accountId, row, sizeBytes: bytes.byteLength, contentSha256: sha256(bytes), candidate: false };
 }
 
@@ -109,14 +116,15 @@ export async function admitArtifactBlobWriteInTx(tx: Tx, input: Readonly<{
     return input.currentBlobId === existing.id || Boolean(await tx.artifactRevision.findFirst({ where: { artifactId: input.artifactId, blobId: existing.id }, select: { bodyVersion: true } }));
 }
 
-type ArtifactBlobReadAddress = Readonly<{ actorAccountId: string; artifactId: string }> & (
+type ArtifactBlobReadContext = Readonly<{ actorAccountId: string; artifactId: string; authentication?: SessionAccessAuthentication }>;
+type ArtifactBlobReadAddress = ArtifactBlobReadContext & (
     | Readonly<{ blobId: string; bodyVersion?: number; plainKind?: never }>
     | Readonly<{ blobId?: never; bodyVersion: number; plainKind: string }>
 );
 
 async function readAdmittedArtifactBlob(input: ArtifactBlobReadAddress) {
     return captureReadSnapshot({ capture: async tx => {
-        let artifact: Readonly<{ id: string; encryptionMode: 'plain' | 'e2ee'; ownerAccountId: string }>;
+        let artifact: Readonly<{ id: string; encryptionMode: 'plain' | 'e2ee'; owner: ArtifactOwnerV1 }>;
         if (input.plainKind !== undefined) {
             const read = await readArtifactForCallerInTx(tx, input);
             if (!read.ok) return read;
@@ -144,16 +152,16 @@ async function readAdmittedArtifactBlob(input: ArtifactBlobReadAddress) {
         const row = await tx.artifactBlob.findFirst({ where: { id: blobId, artifactId: input.artifactId } });
         if (!row) return { ok: false as const, error: 'artifact_not_found' as const };
         if (row.encryptionMode !== artifact.encryptionMode) return { ok: false as const, error: 'artifact_content_unavailable' as const };
-        return { ok: true as const, row, ownerAccountId: artifact.ownerAccountId };
+        return { ok: true as const, row, owner: artifact.owner };
     }, materialize: async captured => {
         if (!captured.ok) return captured;
         // Private IO may be large/remote and must finish outside the database lock.
-        const bytes = await openArtifactBlobBytes(captured.ownerAccountId, captured.row);
+        const bytes = await openArtifactBlobBytes(captured.owner, captured.row);
         return { ...captured, bytes };
     } });
 }
 
-export async function readArtifactBlob(input: Readonly<{ actorAccountId: string; artifactId: string; blobId: string; bodyVersion?: number }>) {
+export async function readArtifactBlob(input: ArtifactBlobReadContext & Readonly<{ blobId: string; bodyVersion?: number }>) {
     const admitted = await readAdmittedArtifactBlob(input);
     if (!admitted.ok) return admitted;
     const bytes = privacyKit.encodeBase64(admitted.bytes);
@@ -162,8 +170,8 @@ export async function readArtifactBlob(input: Readonly<{ actorAccountId: string;
 }
 
 /** Use the Artifact's existing revision blob after ordinary owner or grant admission. */
-export async function readPlainArtifactRevisionBlob(input: Readonly<{
-    actorAccountId: string; artifactId: string; bodyVersion: number; plainKind: string;
+export async function readPlainArtifactRevisionBlob(input: ArtifactBlobReadContext & Readonly<{
+    bodyVersion: number; plainKind: string;
 }>): Promise<Uint8Array | null> {
     const admitted = await readAdmittedArtifactBlob(input);
     return admitted.ok ? admitted.bytes : null;

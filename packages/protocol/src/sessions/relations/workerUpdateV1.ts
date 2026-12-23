@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH, ExecutionRunCompletionV1Schema } from '../../execution/runs/completionInputV1.js';
+import { ExecutionRunResumeHandleSchema } from '../../execution/runs/startRequest.js';
 import { ExecutionRunTerminalStatusSchema } from '../../execution/runs/waitForTerminal.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import {
@@ -116,6 +117,13 @@ export const WorkerUpdateV1Schema = lazyZodSchema(() => z.discriminatedUnion('wo
     workerKind: z.literal('execution_run'),
     workerId: ExecutionRunIdSchema,
     ownerState: ExecutionRunTerminalStatusSchema,
+    executionRunOutcome: z.optional(z.strictObject({
+      error: z.optional(z.strictObject({
+        code: z.string().check(z.minLength(1)),
+        message: z.string().check(z.minLength(1)),
+      })),
+      resumeHandle: z.optional(ExecutionRunResumeHandleSchema),
+    })),
   }),
   z.extend(WorkerUpdateFieldsV1Schema, {
     workerKind: z.literal('workflow_run'),
@@ -152,7 +160,7 @@ export function composeExecutionRunWorkerUpdateV1(input: Readonly<{
   status: Extract<WorkerUpdateV1, { workerKind: 'execution_run' }>['ownerState'];
   canInspect: boolean;
 }> & Partial<Pick<Extract<WorkerUpdateV1, { workerKind: 'execution_run' }>,
-  'result' | 'deliverables' | 'deviations' | 'nextStep' | 'truncated' | 'engine' | 'runtimeIssueV1'>>): WorkerUpdateV1 {
+  'result' | 'deliverables' | 'deviations' | 'nextStep' | 'truncated' | 'engine' | 'runtimeIssueV1' | 'executionRunOutcome'>>): WorkerUpdateV1 {
   const { runId, sessionId, status, ...content } = input;
   return WorkerUpdateV1Schema.parse({ v: 1, workerKind: 'execution_run', workerId: runId,
     ownerState: status, wake: resolveWorkerUpdateWakeV1(classifyWorkerUpdateEventV1({ workerKind: 'execution_run', ownerState: status })!),

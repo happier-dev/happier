@@ -1,3 +1,4 @@
+import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -106,7 +107,8 @@ describe('Design system sources and the run', () => {
         } finally { await view.unmount(); }
     });
 
-    it('picks one window from Home on the chosen source Session\'s Machine and reads it through that Session', async () => {
+    it.each(['Home', 'Project'] as const)('picks one window from %s on the chosen source Session’s Machine and reads it through that Session', async (surface) => {
+        const project = surface === 'Project' ? { serverId: 'home', projectKey: 'checkout' } : undefined;
         const listed: unknown[] = [];
         const captures: unknown[] = [];
         // The mounted UI's session.list rows carry each Session's Machine (projectSessionSummaryV1); a Session the
@@ -114,9 +116,12 @@ describe('Design system sources and the run', () => {
         const row = (id: string, machineId?: string) => ({ id, serverId: 'home', title: id, active: true, presence: null, updatedAt: 1,
             ...(machineId ? { machineId } : {}) });
         const executeAction: ExecuteDesignAction = async (id, input, options) => {
-            if (id === 'session.list') return { sessions: [row('laptop-session', 'laptop'), row('cloud-session')], nextCursor: null };
+            if (id === 'session.list') {
+                expect(input).toEqual(project ? { project } : {});
+                return { sessions: [row('laptop-session', 'laptop'), row('cloud-session', project ? 'different-machine' : undefined)], nextCursor: null };
+            }
             if (id === 'computer.targets.list') {
-                listed.push(input);
+                listed.push({ input, address: options.sessionAddress });
                 return { targets: [{ target: { kind: 'window', displayId: 'display', pid: 7, windowId: 3 }, appName: 'Ledgerline' }] };
             }
             if (id === DESIGN_ACTION_IDS.extract) {
@@ -126,7 +131,7 @@ describe('Design system sources and the run', () => {
             if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
             throw new Error(id);
         };
-        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal}
+        const view = render(<DesignSystemCreate serverId="home" {...(project ? { project, machineId: 'laptop' } : {})} executeAction={executeAction} signal={new AbortController().signal}
             phone={false} onClose={() => undefined} onBlended={() => undefined} />);
         const choose = async (sessionId: string) => {
             const select = view.container.querySelector<HTMLSelectElement>('select[aria-label="Source Session"]')!;
@@ -144,7 +149,7 @@ describe('Design system sources and the run', () => {
             expect(listed).toEqual([]);
             expect(view.container.querySelector('[role="group"][aria-label="Open windows"]')).toBeNull();
             await choose('laptop-session');
-            expect(listed).toEqual([{ machineId: 'laptop' }]);
+            expect(listed).toEqual([{ input: { machineId: 'laptop' }, address: { serverId: 'home', sessionId: 'laptop-session' } }]);
             await act(async () => view.button('Ledgerline').click());
             await act(async () => view.button('Add').click());
             await act(async () => view.button('Extract').click());
@@ -356,7 +361,7 @@ describe('Design system sources and the run', () => {
         const evidence = [repoEvidence];
         const result = readBlendResult(blendDesignSystem({ evidence }));
         const outcome: DesignBlendOutcome = { result, evidence, references: [repoReference('happier-web')], evidenceOf: { 'repo-happier-web': repoEvidence.id } };
-        const onRefine = vi.fn(async () => 'Sent to your Session.');
+        const onRefine = vi.fn(async () => ({ delivered: true, outcome: 'Sent to your Session.' }));
         const view = render(<DesignSoulPreview outcome={outcome} executeAction={async () => undefined} signal={new AbortController().signal} title="happier-web design system"
             projectName="happier-web" phone={false} initialMode="light" saveLabel="Save to happier-web" onBack={() => undefined} onSave={async () => undefined} onRefine={onRefine} />);
         await view.render();
@@ -406,6 +411,73 @@ describe('Duplicate a read-only Design System', () => {
 });
 
 describe('ProjectDesignSystemFlow', () => {
+    it.each([
+        ['rejected', { status: 'rejected', code: 'session_input_target_unavailable' }, 'This Session could not accept the request.'],
+        ['outcomeUnknown', { status: 'outcomeUnknown', localId: 'refine-unknown', code: 'session_input_outcome_unknown' },
+            'Delivery could not be confirmed. Check your Session before retrying.'],
+        ['settled after admission', { status: 'failed', localId: 'refine-failed', code: 'session_input_turn_failed' }, 'Sent to your Session.'],
+    ] as const)('uses the real message admission for %s and keeps unaccepted refinement text', async (_label, result, outcome) => {
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: { id: 'src-1', revision: 1, attachments: [] } };
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === 'session.input.handoff') return { kind: 'sendResult', session: { serverId: 'home', sessionId: 'refine' }, result };
+            throw new Error(id);
+        };
+        const view = render(<ProjectDesignSystemFlow executeAction={executeAction} signal={new AbortController().signal}
+            serverId="home" project={project} flow="create-repo" initialRepoEvidence={repoEvidence}
+            phone={false} mode="light" onSaved={() => undefined} onLeave={() => undefined} />);
+        try {
+            await view.render(); await flush();
+            await act(async () => view.button('Warmer').click());
+            await act(async () => view.button('Send').click());
+            await flush();
+            expect(view.container.querySelector('.dss-ask [role="status"]')?.textContent).toBe(outcome);
+            expect(view.container.querySelector('.dss-ask input')).toHaveProperty('value', result.status === 'failed' ? '' : 'Warmer');
+        } finally { await view.unmount(); }
+    });
+
+    it('uses the configured Design destination through the real handoff and locks the submitted refinement', async () => {
+        let complete!: () => void;
+        const delivered = new Promise<void>(resolve => { complete = resolve; });
+        let submitted: string | undefined;
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: { id: 'src-1', revision: 1, attachments: [] } };
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: { redesignSessionId: 'preferred-design-session' } };
+            if (id === 'session.input.handoff') {
+                const handoff = SessionInputHandoffInputV1Schema.parse(input);
+                expect(handoff.defaults?.destination).toEqual({ kind: 'existing', session: 'preferred-design-session' });
+                return runSessionInputHandoffV1(handoff, {
+                compose: async (session, content) => {
+                    expect(session).toEqual({ serverId: 'home', sessionId: 'preferred-design-session' });
+                    submitted = content.text;
+                    await delivered;
+                    return { ok: true, result: 'composed' };
+                },
+                send: async () => { throw new Error('Configured compose must not send'); },
+            }, { resolvedSession: { serverId: 'home', sessionId: 'preferred-design-session' } });
+            }
+            throw new Error(id);
+        };
+        const view = render(<ProjectDesignSystemFlow executeAction={executeAction} signal={new AbortController().signal}
+            serverId="home" project={project} flow="create-repo" initialRepoEvidence={repoEvidence}
+            phone={false} mode="light" onSaved={() => undefined} onLeave={() => undefined} />);
+        try {
+            await view.render(); await flush();
+            await act(async () => view.button('Warmer').click());
+            await act(async () => view.button('Send').click()); await flush();
+            expect(submitted).toContain('Warmer');
+            expect(view.container.querySelector('.dss-ask input')).toHaveProperty('disabled', true);
+            expect(view.button('Softer corners').disabled).toBe(true);
+            await act(async () => view.button('Softer corners').click());
+            expect(view.container.querySelector('.dss-ask input')).toHaveProperty('value', 'Warmer');
+            await act(async () => { complete(); }); await flush();
+            expect(view.container.querySelector('.dss-ask input')).toHaveProperty('value', '');
+            expect(view.container.querySelector('.dss-ask [role="status"]')?.textContent).toContain('Ready in the composer');
+        } finally { complete(); await view.unmount(); }
+    });
+
     const checkout = { serverId: 'home', workspaceId: 'ws-1', machineId: 'm-1', rootPath: '/repo' };
     const project = { projectKey: 'landing', name: 'Landing', sourceId: 'src-1', checkout };
 
@@ -445,6 +517,7 @@ describe('ProjectDesignSystemFlow', () => {
             await flush();
             await act(async () => view.button('Extract').click());
             await flush();
+            expect(sourceReadAttempts).toBe(0);
             await act(async () => view.button('Save to Landing').click());
             await flush();
             expect(onSaved).not.toHaveBeenCalled();
@@ -455,7 +528,7 @@ describe('ProjectDesignSystemFlow', () => {
             allowSourceRead = true;
             await act(async () => view.button('Save to Landing').click());
             await flush();
-            expect(sourceReadAttempts).toBe(3);
+            expect(sourceReadAttempts).toBe(2);
             expect(calls.filter(id => id === 'artifact.create')).toHaveLength(1);
             expect(calls.filter(id => id === DESIGN_ACTION_IDS.attach)).toHaveLength(1);
             expect(onSaved.mock.calls.map(([artifactId]) => artifactId)).toEqual(['sys-1']);

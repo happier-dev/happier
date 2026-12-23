@@ -1,7 +1,8 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { loadOrganizationPolicy, loadOrganizationPolicyDraft } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
+import { loadOrganizationPolicyDraft } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
+import { loadCliOrganizationPolicy } from '@/configuration/organizationPolicy';
 import { executeOrganizationPolicyAction } from '@happier-dev/protocol/organizationPolicy/executeOrganizationPolicyAction';
 import type { OrganizationPolicyProjection } from '@happier-dev/protocol/organizationPolicy/organizationPolicyProjection';
 import {
@@ -109,7 +110,7 @@ export async function runOrganizationPolicyCli(argv: readonly string[]): Promise
   if (machineId !== undefined || (file !== undefined && draftJson !== undefined)) {
     return await fail({ code: 'invalid_arguments' });
   }
-  const result = executeOrganizationPolicyAction(actionId, { draftJson, format }, loadOrganizationPolicy,
+  const result = executeOrganizationPolicyAction(actionId, { draftJson, format }, loadCliOrganizationPolicy,
     file === undefined ? undefined : loadOrganizationPolicyDraft(file));
   if (result.status === 'invalid') {
     return await fail({ code: 'organization_policy_invalid', ...result.error, ...('source' in result ? { source: result.source } : {}) });

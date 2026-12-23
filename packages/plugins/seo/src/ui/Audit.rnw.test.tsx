@@ -10,7 +10,7 @@ import {
   type SeoIssue,
 } from './model.js';
 import { AUDIT, BOTS, CARD_PAGES, DIFF } from './fixtures.testSupport.js';
-import { mountSeo, type MountedSeo } from './mount.testSupport.js';
+import { mountSeo, type MountedSeo } from './mount.test-support.js';
 
 let mounted: MountedSeo | undefined;
 afterEach(async () => {

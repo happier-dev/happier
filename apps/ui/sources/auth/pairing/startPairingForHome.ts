@@ -36,6 +36,8 @@ export async function startPairingForHome(params: Readonly<{
         const snapshot = await getServerFeaturesSnapshot({ serverId, signal: params.signal });
         if (!isCurrent()) return { kind: 'cancelled' };
         if (snapshot.status === 'unsupported') return { kind: 'update_required' };
+        // The Home answered, but not as this device knows it: trying again cannot help.
+        if (snapshot.status === 'error' && snapshot.reason === 'identity_conflict') return failed('home_identity_unverified');
         if (snapshot.status !== 'ready') return failed('home_unreachable');
         const observedIdentity = String(snapshot.serverIdentityId ?? '').trim();
         if (!observedIdentity) return failed('home_identity_unverified');

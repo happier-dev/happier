@@ -31,6 +31,7 @@ import {
 } from '@/auth/directHomeQr/runCliDirectHomeQr';
 import { findAvailableLoopbackPort, isLoopbackPortAvailable } from '@/cloud/loopbackPort';
 import { configuration } from '@/configuration';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { readActiveServerFromSettingsFile, resolveServerSelection } from '@/configuration/serverSelection';
 import { readStoredCredentials } from '@/persistence';
 import { isServerIdFilesystemSafe } from '@/server/serverId';
@@ -665,7 +666,7 @@ function createLiveRemoteCliTransport(params: Readonly<{
       signal: request.signal ?? params.signal, timeoutMs: request.timeoutMs, onStdoutChunk: request.onStdoutChunk,
       includeStdoutInError: false });
   };
-  return systemTasks.createOpenSshRemoteCliTransport({ ...params, knownHostsPath, exec });
+  return systemTasks.createOpenSshRemoteCliTransport({ ...params, knownHostsPath, exec, homeFetchImpl: fetchWithConfiguredHomeTransport });
 }
 
 export function createLiveRemoteSshManageHostTaskKind() {
@@ -897,7 +898,7 @@ export function createLiveRemoteSshManageHostTaskKind() {
   });
 }
 
-export function createLiveRemoteSshBootstrapTaskKind(options: Pick<systemTasks.RemoteSshBootstrapMachineDeps, 'reviewedChild' | 'assertManagedEnrollmentCurrent' | 'onEnrollmentDeadline' | 'deliverAuthApproval' | 'resumeMachineId' | 'bootstrapRegistration'> & Readonly<{
+export function createLiveRemoteSshBootstrapTaskKind(options: Pick<systemTasks.RemoteSshBootstrapMachineDeps, 'approveAdmittedEnrollmentRequest' | 'reviewedChild' | 'assertManagedEnrollmentCurrent' | 'onEnrollmentDeadline' | 'deliverAuthApproval' | 'resumeMachineId' | 'bootstrapRegistration'> & Readonly<{
   approveLocalAuthRequest?: systemTasks.RemoteSshBootstrapMachineDeps['approveLocalAuthRequest'];
   preparedCliPath?: string;
   prepareDedicatedBootstrap?: (input: Readonly<{ binaryPath: string; exec: ManagedNativeBootstrapIO['exec'];

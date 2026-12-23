@@ -57,6 +57,8 @@ To remove automatic startup:
 happier service uninstall
 ```
 
+On Windows, if the Scheduled Task owns the active daemon, `happier service uninstall` stops its tracked Sessions before removing the task. If a Session stays active, uninstall leaves the task registered. Stop the blocking Session, then retry uninstall.
+
 ## What depends on the daemon
 
 ### Embedded terminal

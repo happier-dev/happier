@@ -2,7 +2,7 @@ import { z } from 'zod/mini';
 import { DatabaseTargetV1Schema } from './databaseTargets.js';
 import { DatabaseValueRangeV1Schema } from './databaseValues.js';
 import { DatabaseRowsContinuationV1Schema, DatabaseReadStatementDemandV1Schema,
-    DatabaseCellReadOperandV1Schema } from './databaseOperands.js';
+    DatabaseCellReadOperandV1Schema, DatabaseStatementProviderPageV1Schema } from './databaseOperands.js';
 
 const name = z.string().check(z.minLength(1));
 export const relationCatalogueCursorSchema = z.strictObject({ schema: name, name });
@@ -15,6 +15,7 @@ export const DatabaseContinuationV1Schema = z.union([
     // The caller retains SQL/parameters from the originating request. Copying them
     // into a reply can itself exceed the smaller response envelope.
     z.strictObject({ kind: z.literal('rerun'), snapshot: z.literal(false), input: z.literal('original'), demand: DatabaseReadStatementDemandV1Schema }),
+    z.strictObject({ kind: z.literal('provider'), input: z.literal('original'), request: DatabaseStatementProviderPageV1Schema }),
     z.strictObject({ kind: z.literal('cell'), input: DatabaseCellReadOperandV1Schema, range: DatabaseValueRangeV1Schema }),
     z.strictObject({ kind: z.literal('catalog'), operation: z.literal('schemas.list'),
         target: DatabaseTargetV1Schema, database: z.optional(name), search: z.optional(z.string()), after: name }),

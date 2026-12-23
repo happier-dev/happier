@@ -786,6 +786,62 @@ describe('deployment scoped read transport', () => {
         expect(await transport.listEnvironments(lifetime.scope, previewQuery, options)).toMatchObject({
             ok: true, value: { items: [{ liveAddress: 'https://app.example.test/' }] },
         });
+        respond({ items: [], currentDeployments: [], runtimeTargetLinks: [], servingDeployments: [], liveAddressDomains: [],
+            coverage: 'complete', nativePreviewAvailable: true });
+        const nativeQuery = { ...previewQuery, includeNativePreviewAvailability: true as const };
+        const providerOnly = await transport.listEnvironments(lifetime.scope, nativeQuery, options);
+        expect(providerOnly).toMatchObject({ ok: true, value: { items: [], nativePreviewAvailable: true } });
+        if (!providerOnly.ok) throw new Error(providerOnly.failure.code);
+        expect(DeploymentEnvironmentCollectionV1Schema.parse(providerOnly.value).nativePreviewAvailable).toBe(true);
+        homes.answer(serverId, root, { select: (_input, request) => {
+            const later = new URL(request.url).searchParams.has('cursor');
+            return { body: { ok: true, items: [], currentDeployments: [], runtimeTargetLinks: [], coverage: 'complete',
+                ...(later ? { nativePreviewAvailable: true } : {}), nextCursor: later ? null : 'native-later' } };
+        } });
+        const previewController = createDeploymentReadControllerV1({ scope: lifetime.scope, transport });
+        const previewLease = previewController.acquireCollection({ ...nativeQuery, allPages: true },
+            { mounted: true, visible: true, focused: true });
+        try {
+            await previewLease.refresh();
+            expect(previewLease.getSnapshot()).toMatchObject({ status: 'ready', value: {
+                items: [], coverage: 'complete', nativePreviewAvailable: true, hasNextPage: false,
+            } });
+        } finally { previewLease.release(); previewController.retire(); }
+        const legacyOptions: (string | null)[] = [];
+        homes.answer(serverId, root, { select: (_input, request) => {
+            const option = new URL(request.url).searchParams.get('includeNativePreviewAvailability');
+            legacyOptions.push(option);
+            return option === 'true' ? { status: 400, body: { ok: false, error: 'deployment_invalid' } }
+                : { body: base };
+        } });
+        expect(await transport.listEnvironments(lifetime.scope, nativeQuery, options))
+            .toMatchObject({ ok: true, value: { items: [{ environment: { id: detail.environment.id } }] } });
+        expect(legacyOptions).toEqual(['true', null]);
+        const nativePreviews = [{ environmentId: 'native-env', targetLinkId: 'native-link', result: { v: 1, kind: 'batch',
+            results: [{ key: '42', result: { v: 1, kind: 'matched', providerDeploymentId: 'native-preview', url: 'https://review.example.test/' } }],
+        } }];
+        const findPreview = { pullRequests: [{ key: '42', pullRequestNumber: 42, headBranch: 'feature', headSha: 'b'.repeat(40) }] };
+        const retainedPreview = createDeploymentEnvironmentHeaderV1({ ...detail.environment,
+            purpose: 'preview', previewPullRequestId: '42', previewRepositoryId: 'preview-repo',
+            previewTemplateEnvironmentId: 'preview-template', previewTargetLinkId: runtime.id });
+        const nativePages: Array<[string | null, string | null]> = [];
+        homes.answer(serverId, root, { select: (_input, request) => {
+            const params = new URL(request.url).searchParams;
+            nativePages.push([params.get('projection'), params.get('findPreview')]);
+            return params.has('cursor') ? { body: { ...base, items: [retainedPreview] } } : { body: { ...base,
+                items: [], currentDeployments: [], runtimeTargetLinks: [], servingDeployments: [], liveAddressDomains: [],
+                nativePreviews, nextCursor: 'second' } };
+        } });
+        const keyedCollection = createDeploymentReadControllerV1({ scope: lifetime.scope, transport });
+        const keyed = keyedCollection.acquireCollection({ ...previewQuery, findPreview, allPages: true },
+            { mounted: true, visible: true, focused: true });
+        try {
+            await keyed.refresh();
+            expect(nativePages).toEqual([['findPreview', JSON.stringify(findPreview)], [null, null]]);
+            expect(keyed.getSnapshot()).toMatchObject({ status: 'ready', value: {
+                nativePreviews, items: [{ environment: { id: retainedPreview.id, purpose: 'preview', previewPullRequestId: '42' } }],
+            } });
+        } finally { keyed.release(); keyedCollection.retire(); }
         respond({ currentDeployments: [active.deployment] });
         const servingBody = JSON.stringify(active.content);
         const parse = vi.spyOn(JSON, 'parse');
@@ -1158,15 +1214,15 @@ describe('deployment scoped read transport', () => {
         });
         for (const { environment, deployment } of rows) {
             await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
-                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environment.id }, body: '{}' });
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environment.id }, body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment }).content) });
             await account.createArtifactDocument({ artifactId: deployment.contentArtifactId ?? undefined,
-                header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: deployment.id }, body: '{}' });
+                header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: deployment.id }, body: JSON.stringify(createDeploymentReceiptDetailV1({ deployment }).content) });
         }
         homes.answer(serverId, '/v1/deployments/environments', { select: (_body, request) => {
             const later = new URL(request.url).searchParams.has('cursor');
             const page = later ? rows.slice(1) : rows.slice(0, 1);
             return { body: { ok: true, items: page.map(row => row.environment), currentDeployments: page.map(row => row.deployment),
-                nextCursor: later ? null : 'later' } };
+                coverage: 'complete', nextCursor: later ? null : 'later' } };
         } });
         const store = createPluginDeploymentCollectionHostReadStore({ lifetime: account.accountLifetime });
         const entry = store.getEntry({ hostRead: 'deployments.environments.list', input: { serverId } });
@@ -1174,12 +1230,15 @@ describe('deployment scoped read transport', () => {
         const value = () => JSON.parse(new TextDecoder().decode(entry.getSnapshot().value?.bytes)) as {
             items: { environment: { id: string }; currentDeployment: { state: string } | null }[];
             controllerAvailability: { machineId: string; state: string }[];
+            coverage?: 'complete' | 'partial';
+            hasNextPage: boolean;
         };
         const push = (environmentId: string, deploymentId: string) => publishHomeAccountChange(serverId,
             [buildDeploymentAccountChangeV1({ environmentId, deploymentId, revision: 2 }).entityId], { changeKinds: ['account'] });
         const reads = () => homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments').length;
         try {
             await entry.refresh();
+            expect(value()).toMatchObject({ coverage: 'complete', hasNextPage: false });
             expect(value().items.map(row => row.environment.id)).toEqual(['first', 'later', 'hosted']);
             const presence = vi.spyOn(await import('@/sync/domains/machines/reachability/machinePresence'), 'resolveMachinePresence');
             const rename = (scope: typeof machineScope, displayName: string) => {
@@ -1832,5 +1891,134 @@ describe('deployment scoped read transport', () => {
             expect(startedWhileFirstHeld).toBe(2);
             expect(maxConcurrent).toBe(2);
         } finally { parseSpy.mockRestore(); }
+    });
+
+    it('opens readEnvironment in 1 HTTP request when Home returns inline artifacts and falls back cleanly when omitted', async () => {
+        const serverId = await homes.addHome({ name: 'Env inline artifacts', serverUrl: 'https://env-inline.test',
+            accountId: 'account-env-inline', accountEncryptionMode: 'plain' });
+        const scope = { serverId, accountId: 'account-env-inline' };
+        const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const detail = createDeploymentEnvironmentDetailV1({
+            environment: createDeploymentEnvironmentHeaderV1({ id: 'env-inline', serverId, contentArtifactId: 'artifact-env-inline' }),
+            targetLinks: [],
+        });
+        const actionAccountContext = await import('@/sync/ops/actions/actionAccountContext');
+        const writer = await actionAccountContext.captureLazyActionAccountContext(serverId);
+        try {
+            await writer.createArtifactDocument({
+                artifactId: detail.environment.contentArtifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name },
+                body: JSON.stringify(detail.content),
+            });
+        } finally { writer.dispose(); }
+        const stored = homes.artifacts(serverId).read(detail.environment.contentArtifactId);
+        if (!stored) throw new Error('expected stored environment artifact');
+        const transport = createDeploymentReadTransport(lifetime);
+        const options = { signal: new AbortController().signal };
+
+        // 1) New Home returns inline artifacts -> 1 HTTP request total, 0 /v1/artifacts/read calls.
+        homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}`, { body: {
+            ok: true,
+            environment: detail.environment,
+            targetLinks: [],
+            artifacts: [projectArtifactBoundaryReadRow(stored)],
+        } });
+        const beforeInline = homes.requests.length;
+        const inlineResult = await transport.readEnvironment(scope, detail.environment.id, options);
+        expect(inlineResult).toEqual({ ok: true, value: {
+            environment: detail.environment,
+            content: detail.content,
+            targetLinks: [],
+        } });
+        const isDeploymentOrArtifact = (request: Readonly<{ path: string }>) =>
+            request.path.startsWith('/v1/deployments/') || request.path.startsWith('/v1/artifacts');
+        const inlineRequests = homes.requests.slice(beforeInline).filter(isDeploymentOrArtifact);
+        const envRequest = inlineRequests.find(request => request.path.startsWith(`/v1/deployments/environments/${detail.environment.id}`));
+        expect(new URL(envRequest?.path ?? '', 'https://env-inline.test').searchParams.get('includeArtifacts')).toBe('true');
+        expect(inlineRequests.filter(request => request.path === '/v1/artifacts/read')).toHaveLength(0);
+        expect(inlineRequests).toHaveLength(1);
+
+        // 2) Older Home omits artifacts -> falls back cleanly to /v1/artifacts/read (2 HTTP requests total).
+        homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}`, { body: {
+            ok: true,
+            environment: detail.environment,
+            targetLinks: [],
+        } });
+        const beforeFallback = homes.requests.length;
+        const fallbackResult = await transport.readEnvironment(scope, detail.environment.id, options);
+        expect(fallbackResult).toEqual({ ok: true, value: {
+            environment: detail.environment,
+            content: detail.content,
+            targetLinks: [],
+        } });
+        const fallbackRequests = homes.requests.slice(beforeFallback).filter(isDeploymentOrArtifact);
+        expect(fallbackRequests.filter(request => request.path === '/v1/artifacts/read')).toHaveLength(1);
+        expect(fallbackRequests).toHaveLength(2);
+    });
+
+    it('retries readEnvironment without includeArtifacts when an older Home rejects it with 400 deployment_invalid, and never retries 403/404/500', async () => {
+        const serverId = await homes.addHome({ name: 'Older Home env fallback', serverUrl: 'https://older-home-env.test',
+            accountId: 'account-older-home', accountEncryptionMode: 'plain' });
+        const scope = { serverId, accountId: 'account-older-home' };
+        const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const detail = createDeploymentEnvironmentDetailV1({
+            environment: createDeploymentEnvironmentHeaderV1({ id: 'env-older-home', serverId, contentArtifactId: 'artifact-env-older-home' }),
+            targetLinks: [],
+        });
+        const actionAccountContext = await import('@/sync/ops/actions/actionAccountContext');
+        const writer = await actionAccountContext.captureLazyActionAccountContext(serverId);
+        try {
+            await writer.createArtifactDocument({
+                artifactId: detail.environment.contentArtifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name },
+                body: JSON.stringify(detail.content),
+            });
+        } finally { writer.dispose(); }
+        const transport = createDeploymentReadTransport(lifetime);
+        const options = { signal: new AbortController().signal };
+        const envPath = `/v1/deployments/environments/${detail.environment.id}`;
+        const isDeploymentOrArtifact = (request: Readonly<{ path: string }>) =>
+            request.path.startsWith('/v1/deployments/') || request.path.startsWith('/v1/artifacts');
+
+        // 1) Older Home rejects ?includeArtifacts=true with 400 deployment_invalid (unrecognized_keys) -> retries once without includeArtifacts and opens artifact via /v1/artifacts/read.
+        homes.answer(serverId, envPath, { select: (_input, request) => {
+            if (new URL(request.url).searchParams.get('includeArtifacts') === 'true') {
+                return {
+                    status: 400,
+                    body: {
+                        ok: false,
+                        error: 'deployment_invalid',
+                        diagnostic: { step: 'target_link.environment_read', field: '$input', rule: 'unrecognized_keys' },
+                    },
+                };
+            }
+            return { body: { ok: true, environment: detail.environment, targetLinks: [] } };
+        } });
+        const beforeRetry = homes.requests.length;
+        const retried = await transport.readEnvironment(scope, detail.environment.id, options);
+        expect(retried).toEqual({ ok: true, value: {
+            environment: detail.environment,
+            content: detail.content,
+            targetLinks: [],
+        } });
+        const retryRequests = homes.requests.slice(beforeRetry).filter(isDeploymentOrArtifact);
+        const envGets = retryRequests.filter(request => request.path.startsWith(envPath));
+        expect(envGets.map(request => new URL(request.path, 'https://older-home-env.test').searchParams.get('includeArtifacts')))
+            .toEqual(['true', null]);
+        expect(retryRequests.filter(request => request.path === '/v1/artifacts/read')).toHaveLength(1);
+
+        // 2) Non-deployment_invalid failures (403, 404, 500) must NEVER retry and must preserve the typed failure.
+        for (const [status, error, expectedCode] of [
+            [403, 'deployment_access_denied', 'deployment_access_denied'],
+            [404, 'deployment_unavailable', 'deployment_unavailable'],
+            [500, 'internal_error', 'home_unknown'],
+        ] as const) {
+            homes.answer(serverId, envPath, { status, body: { ok: false, error } });
+            const beforeError = homes.requests.length;
+            const failed = await transport.readEnvironment(scope, detail.environment.id, options);
+            expect(failed).toMatchObject({ ok: false, failure: { code: expectedCode } });
+            const errorGets = homes.requests.slice(beforeError).filter(request => request.path.startsWith(envPath));
+            expect(errorGets).toHaveLength(1);
+        }
     });
 });

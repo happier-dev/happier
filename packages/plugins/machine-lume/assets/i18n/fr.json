@@ -31,5 +31,17 @@
   "machineLume.presentation.lume_http": "Connexion indisponible",
   "machineLume.presentation.lume_response": "Réponse de l’environnement indisponible",
 "machineLume.configure.keepPasswordLogin": "Conserver la connexion par mot de passe",
-"machineLume.configure.keepPasswordLoginDescription": "Autoriser la connexion SSH avec le mot de passe de l’image. Désactivez cette option pour utiliser uniquement des clés SSH. S’applique aux invités macOS."
+"machineLume.configure.keepPasswordLoginDescription": "Autoriser la connexion SSH avec le mot de passe de l’image. Désactivez cette option pour utiliser uniquement des clés SSH. S’applique aux invités macOS.",
+  "plugins.machine.lume.actions.prepare-build": "Préparer une VM de base Lume",
+  "plugins.machine.lume.actions.prepare-inspect": "Inspecter une image Lume préparée",
+  "plugins.machine.lume.actions.prepare-destroy": "Supprimer une image Lume préparée",
+  "plugins.machine.lume.actions.install": "Installer Lume",
+  "plugins.machine.lume.actions.check": "Vérifier la disponibilité de Lume",
+  "plugins.machine.lume.actions.options": "Consulter les options d’image et de stockage de Lume",
+  "plugins.machine.lume.actions.acquire": "Créer une instance invitée Lume",
+  "plugins.machine.lume.actions.reconcile": "Récupérer l’allocation de l’instance invitée Lume ciblée",
+  "plugins.machine.lume.actions.bootstrap": "Déterminer les paramètres d’initialisation SSH protégée de Lume",
+  "plugins.machine.lume.actions.inspect": "Inspecter l’instance invitée Lume ciblée",
+  "plugins.machine.lume.actions.power": "Gérer l’alimentation d’une instance invitée Lume",
+  "plugins.machine.lume.actions.destroy": "Supprimer l’instance invitée Lume ciblée"
 }

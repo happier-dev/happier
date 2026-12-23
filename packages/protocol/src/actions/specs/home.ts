@@ -31,6 +31,7 @@ import {
   HomeAccountRowV1Schema,
   HomeAccountSearchInputV1Schema,
   HomeAccountSearchResultV1Schema,
+  HomeAccountGetInputV1Schema,
   HomeAccountTargetInputV1Schema,
   HomeAccountDeleteInputV1Schema,
   HomePublicProfileHandleReclaimInputV1Schema,
@@ -62,6 +63,8 @@ import {
   HomeMailDeliveryReadinessV1Schema,
   HomeMailDeliveryTestInputV1Schema,
   HomeMailDeliveryTestResultV1Schema,
+  HomeMtlsTestInputV1Schema,
+  HomeMtlsTestResultV1Schema,
   HomeSettingsGetInputV1Schema,
   HomeSettingsProjectionV1Schema,
   HomeSettingsSetInputV1Schema,
@@ -95,7 +98,7 @@ import { HomePlansEditorReadInputV1Schema, HomePlansEditorReadV1Schema, HomePlan
   HomePlansEditorPreviewV1Schema, HomePlansEditorApplyInputV1Schema } from '../../home/governance/plansEditor.js';
 import { SERVER_CONFIG_REGISTRY_BASE } from '../../serverConfig/registry.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
-import { readDefaultsPlacementApprovalReference } from './governanceDefaultsApproval.js';
+import { readDefaultsPlacementApprovalReference, readDefaultsProfileApprovalReference, readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
 
 const ACCOUNT_ID_FIELD = approvalField('accountId', 'Account ID', { required: true });
 const HOME_ACCOUNT_APPROVAL = { referenceForField: homeAccountApprovalReferenceForField(ACCOUNT_ID_FIELD.path) };
@@ -145,7 +148,7 @@ function createHomeGovernanceActionSpecs() {
     path: '/v1/home/public-profiles/:accountId/restrict',
     inputSchema: HomePublicProfileModerationInputV1Schema,
     outputSchema: HomePublicProfileModerationResultV1Schema,
-    inputHints: { fields: [ACCOUNT_ID_FIELD, approvalField('reason', 'Reason', { required: true })] },
+    inputHints: { description: 'Remove a public profile from this Home and record the reason.', fields: [ACCOUNT_ID_FIELD, approvalField('reason', 'Reason', { required: true })] },
   }),
   homeDomainActionRow({
     id: 'home.public_profiles.restore', mcp: true, approval: { result: 'required', flow: 'deferred' },
@@ -157,7 +160,7 @@ function createHomeGovernanceActionSpecs() {
     path: '/v1/home/public-profiles/:accountId/restore',
     inputSchema: HomePublicProfileModerationInputV1Schema,
     outputSchema: HomePublicProfileModerationResultV1Schema,
-    inputHints: { fields: [ACCOUNT_ID_FIELD, approvalField('reason', 'Reason', { required: true })] },
+    inputHints: { description: 'Lift the selected profile restriction on this Home. Previously erased public information stays erased.', fields: [ACCOUNT_ID_FIELD, approvalField('reason', 'Reason', { required: true })] },
   }),
   homeDomainActionRow({
     id: 'home.public_profiles.handle_reclaim', mcp: true, approval: { result: 'required', flow: 'deferred' },
@@ -169,7 +172,7 @@ function createHomeGovernanceActionSpecs() {
     path: '/v1/home/public-profiles/:accountId/handle-reclaim',
     inputSchema: HomePublicProfileHandleReclaimInputV1Schema,
     outputSchema: HomePublicProfileHandleReclaimResultV1Schema,
-    inputHints: { fields: [ACCOUNT_ID_FIELD,
+    inputHints: { description: 'Reclaim the selected Account’s username, record the reason and notify its owner.', fields: [ACCOUNT_ID_FIELD,
       approvalField('username', 'Current username', { required: true }),
       approvalField('reason', 'Reason', { required: true }),
       approvalField('notice', 'Notice to the Account owner', { required: true }),
@@ -192,6 +195,7 @@ function createHomeGovernanceActionSpecs() {
     id: 'home.governance.get', approval: {result: 'required'},
     title: 'Get Home administration',
     description: 'Read this Home\'s governance projection for the authenticated Account.',
+    inputHints: { description: 'See this Home’s administration settings and your access to them.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['home', 'governance', 'get'],
@@ -207,6 +211,7 @@ function createHomeGovernanceActionSpecs() {
     id: 'home.governance.eligibility.get', approval: {result: 'required'},
     title: 'Get Home eligibility',
     description: 'Read only Teams availability and this Account\'s effective Team-creation eligibility.',
+    inputHints: { description: 'See whether Teams are available on this Home and whether you can create one.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['home', 'governance', 'eligibility', 'get'],
@@ -218,6 +223,7 @@ function createHomeGovernanceActionSpecs() {
     id: 'home.emptiness.get', approval: {result: 'required'},
     title: 'Check whether this Home is empty',
     description: 'Read whether this Home has any sessions, other people, Teams or invitations.',
+    inputHints: { description: 'Read whether this Home has any sessions, other people, Teams or invitations.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['home', 'emptiness', 'get'],
@@ -238,12 +244,13 @@ function createHomeGovernanceActionSpecs() {
     outputSchema: HomeGovernanceClaimResultV1Schema,
     projectObservationInput: redactObservationInputPaths('code'),
     approvalPresentation: { inputHints: { fields: [] } },
-    inputHints: { fields: [approvalField('code', 'Claim code', { required: true })] },
+    inputHints: { description: 'Become the first owner of this Home using its one-time claim code.', fields: [approvalField('code', 'Claim code', { required: true })] },
   }),
   homeDomainActionRow({
     id: 'home.accounts.list', approval: {result: 'required'},
     title: 'List Home Accounts',
     description: 'Page through the Home People list as a Home administrator.',
+    inputHints: { description: 'See the Accounts on this Home as an administrator.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['home', 'accounts', 'list'],
@@ -255,6 +262,7 @@ function createHomeGovernanceActionSpecs() {
     id: 'home.billing.people.list', approval: {result: 'required'},
     title: 'List Billing People',
     description: 'Page owner-visible people by their effective plan and source.',
+    inputHints: { description: 'See Accounts grouped by their current plan and where that plan came from.', fields: [], },
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'billing', 'people', 'list'],
     path: '/v1/home/billing/people/list',
@@ -264,6 +272,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.billing.people.get', approval: {result: 'required'},
     title: 'Get Billing Person', description: 'Read one person’s effective plan, verified payer facts and quota.',
+    inputHints: { description: 'Read one person’s effective plan, verified payer facts and quota.', fields: [], },
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'billing', 'people', 'get'], path: '/v1/home/billing/people/get',
     inputSchema: HomeBillingPersonGetInputV1Schema, outputSchema: HomeBillingPersonGetResultV1Schema,
@@ -272,14 +281,16 @@ function createHomeGovernanceActionSpecs() {
     id: HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, approval: { result: 'required' },
     title: 'Read Home Economics overview',
     description: 'Read Home-wide revenue and cost totals for a selected period as a Home owner.',
+    inputHints: { description: 'Read Home-wide revenue and cost totals for a selected period as a Home owner.', fields: [], },
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'economics', 'overview', 'read'], path: '/v1/home/economics/overview',
     inputSchema: HomeEconomicsOverviewInputV1Schema, outputSchema: HomeEconomicsOverviewV1Schema,
   }),
   homeDomainActionRow({
-    id: HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1, approval: { result: 'required' },
+    id: HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1, approval: { result: 'required' }, returnsContent: 'download',
     title: 'Export Home Economics CSV',
     description: 'Export the Home’s revenue and costs for a selected period as a Home owner.',
+    inputHints: { description: 'Export the Home’s revenue and costs for a selected period as a Home owner.', fields: [], },
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'economics', 'csv', 'export'], path: '/v1/home/economics/csv',
     inputSchema: HomeEconomicsCsvInputV1Schema, outputSchema: HomeEconomicsCsvV1Schema,
@@ -288,6 +299,7 @@ function createHomeGovernanceActionSpecs() {
     id: HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1, approval: { result: 'required' },
     title: 'Read Home Economics analysis',
     description: 'Read one period analysis as a Home owner: payer count, recorded plan, signup cohort, Account losses or alerts.',
+    inputHints: { description: 'See the Home’s paying Accounts, signups, Account losses or alerts for the selected period.', fields: [], },
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'economics', 'analysis', 'read'], path: '/v1/home/economics/analysis',
     inputSchema: HomeEconomicsAnalysisInputV1Schema, outputSchema: HomeEconomicsAnalysisV1Schema,
@@ -299,7 +311,7 @@ function createHomeGovernanceActionSpecs() {
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'economics', 'period', 'read'], path: '/v1/home/economics/period',
     inputSchema: HomeEconomicsPeriodInputV1Schema, outputSchema: HomeEconomicsPeriodV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Read owner-only revenue and cost totals for a selected period and optional Account. The Home checks owner access.', fields: [
       { path: 'fromDay', title: 'From day', widget: 'text', required: true },
       { path: 'toDay', title: 'To day', widget: 'text', required: true },
       { path: 'accountId', title: 'Account ID', widget: 'text' },
@@ -308,6 +320,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: HOME_ECONOMICS_RATES_READ_ACTION_ID_V1, approval: { result: 'required' },
     title: 'Read Home cost rates', description: 'Read the Home’s cost rate card and its previous versions.',
+    inputHints: { description: 'Read the Home’s cost rate card and its previous versions.', fields: [], },
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'economics', 'rates', 'read'], path: '/v1/home/economics/rates/read',
     inputSchema: HomeEconomicsRatesReadInputV1Schema, outputSchema: HomeEconomicsRatesV1Schema,
@@ -315,6 +328,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: HOME_ECONOMICS_RATES_APPLY_ACTION_ID_V1, approval: { result: 'required' },
     title: 'Save Home cost rates', description: 'Append a new cost rate card after checking its previous version.',
+    inputHints: { description: 'Append a new cost rate card after checking its previous version.', fields: [], },
     safety: 'danger', sideEffectClass: 'write',
     cliPath: ['home', 'economics', 'rates', 'apply'], path: '/v1/home/economics/rates/apply',
     inputSchema: HomeEconomicsRatesApplyInputV1Schema, outputSchema: HomeEconomicsRatesV1Schema,
@@ -322,6 +336,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: HOME_ECONOMICS_FIXED_COSTS_READ_ACTION_ID_V1, approval: { result: 'required' },
     title: 'Read Home fixed costs', description: 'Read editable fixed and acquisition costs for a selected month.',
+    inputHints: { description: 'Read editable fixed and acquisition costs for a selected month.', fields: [], },
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'economics', 'fixed-costs', 'read'], path: '/v1/home/economics/fixed-costs/read',
     inputSchema: HomeEconomicsFixedCostsReadInputV1Schema, outputSchema: HomeEconomicsFixedCostsV1Schema,
@@ -329,6 +344,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1, approval: { result: 'required' },
     title: 'Save Home fixed costs', description: 'Set or remove a fixed or acquisition cost by its entry ID.',
+    inputHints: { description: 'Save or remove the selected fixed or acquisition cost.', fields: [], },
     safety: 'danger', sideEffectClass: 'write',
     cliPath: ['home', 'economics', 'fixed-costs', 'apply'], path: '/v1/home/economics/fixed-costs/apply',
     inputSchema: HomeEconomicsFixedCostsApplyInputV1Schema, outputSchema: HomeEconomicsFixedCostsApplyResultV1Schema,
@@ -336,6 +352,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.plans.editor.read', approval: { result: 'required' },
     title: 'Read Home Plans editor', description: 'Read catalog defaults and live Home plan limits.',
+    inputHints: { description: 'Read catalog defaults and live Home plan limits.', fields: [], },
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'plans', 'editor', 'read'], path: '/v1/home/plans/editor/read',
     inputSchema: HomePlansEditorReadInputV1Schema, outputSchema: HomePlansEditorReadV1Schema,
@@ -343,6 +360,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.plans.editor.preview', approval: { result: 'required' },
     title: 'Preview Home Plans changes', description: 'Count affected Accounts and Always-On capacity before Apply.',
+    inputHints: { description: 'Count affected Accounts and Always-On capacity before Apply.', fields: [], },
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'plans', 'editor', 'preview'], path: '/v1/home/plans/editor/preview',
     inputSchema: HomePlansEditorPreviewInputV1Schema, outputSchema: HomePlansEditorPreviewV1Schema,
@@ -350,6 +368,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.plans.editor.apply', approval: { result: 'required' },
     title: 'Apply Home Plans changes', description: 'Set live or scheduled Home plan limits with revision safety.',
+    inputHints: { description: 'Save changes to current or scheduled Home plan limits.', fields: [], },
     safety: 'danger', sideEffectClass: 'write',
     cliPath: ['home', 'plans', 'editor', 'apply'], path: '/v1/home/plans/editor/apply',
     inputSchema: HomePlansEditorApplyInputV1Schema, outputSchema: HomePlansEditorReadV1Schema,
@@ -357,6 +376,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: HOME_BILLING_QUEUE_LIST_ACTION_ID_V1, approval: {result: 'required'},
     title: 'List Billing Queue', description: 'Review billing issues and provider recovery for Home Accounts.',
+    inputHints: { description: 'Review billing issues and provider recovery for Home Accounts.', fields: [], },
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'billing', 'queue', 'list'], path: '/v1/home/billing/queue/list',
     inputSchema: HomeBillingQueueListInputV1Schema, outputSchema: HomeBillingQueueListResultV1Schema,
@@ -364,6 +384,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.billing.plan.set', approval: {result: 'required'},
     title: 'Set Billing Plan', description: 'Change one person’s plan through its payer or a Home grant.',
+    inputHints: { description: 'Change one person’s plan through its payer or a Home grant.', fields: [], },
     safety: 'danger', sideEffectClass: 'write',
     cliPath: ['home', 'billing', 'plan', 'set'], path: '/v1/home/billing/plan/set',
     inputSchema: HomeBillingPlanSetInputV1Schema, outputSchema: HomeBillingPlanSetResultV1Schema,
@@ -371,6 +392,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: HOME_BILLING_PLAN_CANCEL_ACTION_ID_V1, approval: {result: 'required'},
     title: 'Cancel Billing Plan', description: 'Cancel one person’s Polar subscription or revoke a Home grant.',
+    inputHints: { description: 'Cancel one person’s Polar subscription or revoke a Home grant.', fields: [], },
     safety: 'danger', sideEffectClass: 'write',
     cliPath: ['home', 'billing', 'plan', 'cancel'], path: '/v1/home/billing/plan/cancel',
     inputSchema: HomeBillingPlanCancelInputV1Schema, outputSchema: HomeBillingPlanCancelResultV1Schema,
@@ -378,6 +400,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.billing.credits.adjust', approval: {result: 'required'},
     title: 'Adjust Purchased Credits', description: 'Correct one person’s purchased Voice or Sandbox balance.',
+    inputHints: { description: 'Correct one person’s purchased Voice or Sandbox balance.', fields: [], },
     safety: 'danger', sideEffectClass: 'write',
     cliPath: ['home', 'billing', 'credits', 'adjust'], path: '/v1/home/billing/credits/adjust',
     inputSchema: HomeBillingCreditsAdjustInputV1Schema, outputSchema: HomeBillingCreditsAdjustResultV1Schema,
@@ -385,6 +408,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: HOME_BILLING_RESYNC_ACTION_ID_V1, approval: {result: 'required'},
     title: 'Resync Billing', description: 'Refresh billing from configured providers for one Account or the provider issues in the Billing Queue.',
+    inputHints: { description: 'Refresh billing from configured providers for one Account or the provider issues in the Billing Queue.', fields: [], },
     safety: 'danger', sideEffectClass: 'write',
     cliPath: ['home', 'billing', 'resync'], path: '/v1/home/billing/resync',
     inputSchema: HomeBillingResyncActionInputV1Schema, outputSchema: HomeBillingResyncActionResultV1Schema,
@@ -392,6 +416,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.billing.reset.grant', approval: {result: 'required'},
     title: 'Grant Usage Reset', description: 'Extend one person’s current period allowance.',
+    inputHints: { description: 'Extend one person’s current period allowance.', fields: [], },
     safety: 'danger', sideEffectClass: 'write',
     cliPath: ['home', 'billing', 'reset', 'grant'], path: '/v1/home/billing/reset/grant',
     inputSchema: HomeBillingResetGrantInputV1Schema, outputSchema: HomeBillingResetGrantResultV1Schema,
@@ -399,6 +424,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.billing.reset.token.issue', approval: {result: 'required'},
     title: 'Issue Usage Reset Token', description: 'Issue a reset token for one person to redeem.',
+    inputHints: { description: 'Issue a reset token for one person to redeem.', fields: [], },
     safety: 'danger', sideEffectClass: 'write',
     cliPath: ['home', 'billing', 'reset', 'token', 'issue'], path: '/v1/home/billing/reset/token/issue',
     inputSchema: HomeBillingResetTokenIssueInputV1Schema, outputSchema: HomeBillingResetTokenIssueResultV1Schema,
@@ -406,6 +432,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.billing.bulk.preview', approval: {result: 'required'},
     title: 'Preview Billing Bulk Grant', description: 'Count everyone matching a billing filter.',
+    inputHints: { description: 'Count everyone matching a billing filter.', fields: [], },
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'billing', 'bulk', 'preview'], path: '/v1/home/billing/bulk/preview',
     inputSchema: HomeBillingBulkInputV1Schema, outputSchema: HomeBillingBulkPreviewResultV1Schema,
@@ -413,6 +440,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.billing.bulk.apply', approval: {result: 'required'},
     title: 'Apply Billing Bulk Grant', description: 'Grant allowance to the whole filtered selection.',
+    inputHints: { description: 'Grant an allowance to every Account matching the selected billing filter.', fields: [], },
     safety: 'danger', sideEffectClass: 'write',
     cliPath: ['home', 'billing', 'bulk', 'apply'], path: '/v1/home/billing/bulk/apply',
     inputSchema: HomeBillingBulkApplyInputV1Schema, outputSchema: HomeBillingBulkApplyResultV1Schema,
@@ -427,7 +455,7 @@ function createHomeGovernanceActionSpecs() {
     path: '/v1/home/accounts/search',
     inputSchema: HomeAccountSearchInputV1Schema,
     outputSchema: HomeAccountSearchResultV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Find people in the selected Home or Team.', fields: [
       approvalField('query', 'Search query', { required: true }),
       approvalField('scope.kind', 'Scope', { required: true }),
       approvalField('scope.teamId', 'Team ID'),
@@ -442,9 +470,10 @@ function createHomeGovernanceActionSpecs() {
     sideEffectClass: 'read',
     cliPath: ['home', 'accounts', 'get'],
     path: '/v1/home/accounts/get',
-    inputSchema: HomeAccountTargetInputV1Schema,
+    inputSchema: HomeAccountGetInputV1Schema,
     outputSchema: HomeAccountDetailV1Schema,
-    inputHints: { fields: [ACCOUNT_ID_FIELD] },
+    inputHints: { description: 'Read one person as Home administration sees them: role, status, sign-in facts, Teams, counts and recent administration events.', fields: [ACCOUNT_ID_FIELD,
+      approvalField('includeDisableImpact', 'Include encrypted Team items that disabling would lock', { widget: 'boolean' })] },
   }),
   homeDomainActionRow({
     id: 'home.accounts.role.set', approval: {result: 'required'},
@@ -458,7 +487,7 @@ function createHomeGovernanceActionSpecs() {
     path: '/v1/home/accounts/role/set',
     inputSchema: HomeAccountRoleSetInputV1Schema,
     outputSchema: HomeAccountRowV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Change an Account’s role on this Home while keeping at least one active owner.', fields: [
       ACCOUNT_ID_FIELD,
       approvalField('homeRole', 'Home role', { required: true }),
     ] },
@@ -475,7 +504,7 @@ function createHomeGovernanceActionSpecs() {
     path: '/v1/home/accounts/disable',
     inputSchema: HomeAccountTargetInputV1Schema,
     outputSchema: HomeAccountRowV1Schema,
-    inputHints: { fields: [ACCOUNT_ID_FIELD] },
+    inputHints: { description: 'Place one Account on a reversible hold, ending its access to this Home.', fields: [ACCOUNT_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: 'home.accounts.enable', approval: {result: 'required'},
@@ -489,7 +518,7 @@ function createHomeGovernanceActionSpecs() {
     path: '/v1/home/accounts/enable',
     inputSchema: HomeAccountTargetInputV1Schema,
     outputSchema: HomeAccountRowV1Schema,
-    inputHints: { fields: [ACCOUNT_ID_FIELD] },
+    inputHints: { description: 'Lift a reversible hold and restore one Account\'s access to this Home.', fields: [ACCOUNT_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: HOME_ACCOUNTS_DELETE_ACTION_ID_V1, approval: {result: 'required'},
@@ -503,7 +532,7 @@ function createHomeGovernanceActionSpecs() {
     inputSchema: HomeAccountDeleteInputV1Schema,
     outputSchema: HomeAccountDeleteResultV1Schema,
     accountAuthorityRetirementStatuses: ['deleted', 'disabled_pending_completion'],
-    inputHints: { fields: [ACCOUNT_ID_FIELD] },
+    inputHints: { description: 'Delete the selected Account from this Home.', fields: [ACCOUNT_ID_FIELD] },
     approvalPresentation: {
       summary: () => null,
       referenceForField: (path, value) => path === 'managedResourceDispositions.[].managedId' && typeof value === 'string'
@@ -527,7 +556,7 @@ function createHomeGovernanceActionSpecs() {
     path: '/v1/home/accounts/sign-out-everywhere',
     inputSchema: HomeAccountTargetInputV1Schema,
     outputSchema: HomeAccountRowV1Schema,
-    inputHints: { fields: [ACCOUNT_ID_FIELD] },
+    inputHints: { description: 'End every signed-in session of one Account. API tokens stay valid until the Account is disabled.', fields: [ACCOUNT_ID_FIELD] },
   }),
   homeDomainActionRow({
     id: 'home.policy.set', approval: {result: 'required'},
@@ -554,19 +583,22 @@ function createHomeGovernanceActionSpecs() {
     path: '/v1/home/policy/set',
     inputSchema: HomeGovernancePolicySetInputV1Schema,
     outputSchema: HomeGovernancePolicyProjectionV1Schema,
-    inputHints: { fields: HOME_POLICY_FIELDS },
+    inputHints: { description: 'Save the reviewed changes to this Home’s policies.', fields: HOME_POLICY_FIELDS },
     approvalPresentation: {
       summary: () => null,
+      clearInputPaths: ['sessionDefaults'],
+      // The save replaces the stored defaults, so what it leaves out goes.
+      absentInputPaths: ['sessionDefaults.approvalProfileId', 'sessionDefaults.[]'],
       inputHints: { fields: HOME_POLICY_FIELDS.map(field => {
+        if (field.path === 'sessionDefaults') return { ...field, title: 'settingsAgents.detailPage.sessionDefaultsTitle' };
         if (field.path !== TEAM_PROVIDER_KINDS_PATH) return field;
         const { listSeparator: _listSeparator, ...reviewField } = field;
         return { ...reviewField, widget: 'multiselect', options: Object.entries(MANAGED_IDENTITY_PROVIDER_KIND_LABELS)
           .map(([value, label]) => ({ value, label })) };
       }) },
       referenceForField: (path, value, _input, parent) => {
-        if (path === 'sessionDefaults.approvalProfileId' && (value === null || typeof value === 'string' && value.trim())) {
-          return { kind: 'approvalProfile', id: value };
-        }
+        if (path === 'sessionDefaults.approvalProfileId') return readDefaultsProfileApprovalReference(value, 'notSetForHome');
+        if (path === 'sessionDefaults.[]') return readReplacedDefaultsApprovalReference(value, parent);
         return readDefaultsPlacementApprovalReference(path, value, parent);
       },
     },
@@ -575,6 +607,7 @@ function createHomeGovernanceActionSpecs() {
     id: 'home.settings.get', returnsContent: 'none', mcp: true, approval: {result: 'required'},
     title: 'Get Home settings',
     description: 'Read the effective server configuration of this Home with each value\'s source. Secrets report presence only.',
+    inputHints: { description: 'Read the effective server configuration of this Home with each value\'s source. Secrets report presence only.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['home', 'settings', 'get'],
@@ -614,7 +647,7 @@ function createHomeGovernanceActionSpecs() {
       inputSchema: lazyZodSchema(() => z.omit(HomeSettingsSetInputV1Schema, { secrets: true })),
       projectInput: redactObservationInputPaths('secrets'),
     },
-    inputHints: { fields: [
+    inputHints: { description: 'Save the selected Home settings. Settings that require a restart apply on the next server start.', fields: [
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
       ...Object.values(SERVER_CONFIG_REGISTRY_BASE).filter(entry => entry.sensitivity === 'secret' && entry.editable === 'home')
         .map(entry => ({ path: `secrets.${entry.key}.replace`, title: entry.key, widget: 'secret' as const, required: true,
@@ -629,6 +662,7 @@ function createHomeGovernanceActionSpecs() {
     id: 'home.mailDelivery.get', approval: {result: 'required'},
     title: 'Get Home mail readiness',
     description: 'Read whether this Home can send mail: a configured transport and a buildable link.',
+    inputHints: { description: 'Check whether this Home has the mail configuration needed to send Account links.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['home', 'mail-delivery', 'get'],
@@ -640,6 +674,7 @@ function createHomeGovernanceActionSpecs() {
     id: 'home.mailDelivery.test', approval: {result: 'required'},
     confirmVerb: { key: 'common.send', fallback: 'Send' },
     approvalPolicy: { uiConfirmation: 'direct' },
+    titleKey: "homeGovernance.email.test",
     title: 'Send a test email',
     description: 'Send a fixed test message through this Home\'s mail settings. A failure reports its class only.',
     safety: 'danger',
@@ -648,12 +683,27 @@ function createHomeGovernanceActionSpecs() {
     path: '/v1/home/mail-delivery/test',
     inputSchema: HomeMailDeliveryTestInputV1Schema,
     outputSchema: HomeMailDeliveryTestResultV1Schema,
-    inputHints: { fields: [approvalField('to', 'Send to', { required: true })] },
+    inputHints: { description: 'Send a fixed test message through this Home\'s mail settings. A failure reports its class only.', fields: [approvalField('to', 'Send to', { required: true })] },
+  }),
+  homeDomainActionRow({
+    id: 'home.mtls.test',
+    mcp: true,
+    approval: { result: 'required' },
+    approvalPolicy: { agentDefault: 'authority' },
+    title: 'Test certificate sign-in',
+    description: 'Check the certificate presented on this connection against the saved Home setup.',
+    safety: 'safe',
+    sideEffectClass: 'read',
+    cliPath: ['home', 'mtls', 'test'],
+    path: '/v1/home/mtls/test',
+    inputSchema: HomeMtlsTestInputV1Schema,
+    outputSchema: HomeMtlsTestResultV1Schema,
   }),
   homeDomainActionRow({
     id: 'home.audit.list', returnsContent: 'none', approval: {result: 'required'},
     title: 'List Home administration activity',
     description: 'Page through this Home\'s administration events, newest first, optionally about one target.',
+    inputHints: { description: 'Page through this Home\'s administration events, newest first, optionally about one target.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['home', 'audit', 'list'],
@@ -667,6 +717,7 @@ function createHomeGovernanceActionSpecs() {
     id: 'home.reachability.get', approval: {result: 'required'},
     title: 'Get how this Home is reached',
     description: 'Read the effective public and web-app addresses with their sources, the hosting computer\'s access method when known, and the direct-connection state.',
+    inputHints: { description: 'Read the effective public and web-app addresses with their sources, the hosting computer\'s access method when known, and the direct-connection state.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['home', 'reachability', 'get'],
@@ -692,12 +743,13 @@ function createHomeGovernanceActionSpecs() {
     path: '/v1/home/reachability/iroh/set',
     inputSchema: HomeReachabilityIrohSetInputV1Schema,
     outputSchema: HomeReachabilityV1Schema,
-    inputHints: { fields: [approvalField('mode', 'Direct connections', { required: true })] },
+    inputHints: { description: 'Turning direct (Iroh) connections off retires the current direct-connection identity for good; turning them on creates a new one. Addresses and sign-ins stay the same.', fields: [approvalField('mode', 'Direct connections', { required: true })] },
   }),
   homeDomainActionRow({
     id: 'home.retention.dryRun', approval: {result: 'required'},
     title: 'Run a retention dry run',
     description: 'Run one retention sweep of this Home\'s current rules without deleting anything, and report what each domain would delete.',
+    inputHints: { description: 'Preview what the Home’s current retention rules would delete without applying them.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['home', 'retention', 'dry-run'],

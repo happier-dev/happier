@@ -22,7 +22,7 @@ import {
     type AccountEncryptionModeReadinessUnavailable,
 } from '@/sync/api/account/apiAccountEncryptionMode';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { useLocalSetting, usePersistedAccountSettingsValues, useSetting, useSettingsSelector } from '@/sync/store/settingsReadHooks';
+import { useLocalSetting, useScopedAccountSettingsValues, useSetting } from '@/sync/store/settingsReadHooks';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { getAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
@@ -38,15 +38,14 @@ import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getRes
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { readLastUsedBackendSelection, useLastUsedBackendSelectionForScope, type LastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
 import { readAccountSettingsForScope } from '@/sync/domains/state/accountSettingsPersistence';
-import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { readProjectRepositoryIdentityV1, type ProjectScmContextSnapshotV1, type ProjectSurfaceTargetV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { storage, useActiveServerAccountScopeLifetime, useSessionProjectScmSummarySnapshot } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { HappyError } from '@/utils/errors/errors';
-import { PluginCompanionOpenedFromContext, PluginPageNavigationContext } from '@/components/plugins/pages/pluginPageNavigationContext';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
+import { PluginCompanionOpenedFromContext, PluginPageCanvasChromeContext, PluginPageNavigationContext } from '@/components/plugins/pages/pluginPageNavigationContext';
 
 function freezeOwnedContext<T>(value: T): T {
     if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
@@ -80,6 +79,7 @@ export type PluginSurfaceEnvironment = Readonly<{
     columnVisible: boolean;
     sideChatDocked?: boolean;
     pageNavigation?: NonNullable<SurfaceContext['page']>['navigation'];
+    pageCanvas?: Pick<NonNullable<SurfaceContext['page']>, 'machine' | 'back' | 'headerEndInsetPx'>;
     /** Present only for a companion opened from its page's own item (`AppScopeRightSidebar`). */
     openedFrom?: SurfaceContext['openedFrom'];
 }>;
@@ -331,8 +331,10 @@ export function usePluginSurfaceEnvironment(
     const columnVisible = useAppShellColumn().columnVisible;
     const sideChatDocked = useSideChatDocked();
     const pageNavigation = React.useContext(PluginPageNavigationContext);
+    const pageCanvas = React.useContext(PluginPageCanvasChromeContext);
     const openedFrom = React.useContext(PluginCompanionOpenedFromContext);
     const locale = usePreferredLanguage();
+    const textScale = useResolvedUiTextScale();
     const resolvedPlatform = normalizePluginSurfacePlatform(platform);
     const spinnerStyle = useLocalSetting('loadingIndicatorStyle');
     const spinnerSpeed = useLocalSetting('loadingIndicatorSpeed');
@@ -349,7 +351,7 @@ export function usePluginSurfaceEnvironment(
         direction: rt.rtl ? 'rtl' as const : 'ltr' as const,
         colorScheme: theme.dark ? 'dark' as const : 'light' as const,
         contrast: highContrast ? 'high' as const : 'normal' as const,
-        textScale: rt.fontScale,
+        textScale,
         reducedMotion,
         screenReaderEnabled,
         safeAreaInsets: Object.freeze({
@@ -362,18 +364,20 @@ export function usePluginSurfaceEnvironment(
         columnVisible,
         ...(sideChatDocked ? { sideChatDocked: true } : {}),
         ...(pageNavigation ? { pageNavigation } : {}),
+        ...(pageCanvas ? { pageCanvas } : {}),
         ...(openedFrom ? { openedFrom } : {}),
     }), [
         columnVisible,
         sideChatDocked,
         pageNavigation,
+        pageCanvas,
         openedFrom,
         highContrast,
         locale,
         pluginTheme,
         reducedMotion,
         resolvedPlatform,
-        rt.fontScale,
+        textScale,
         rt.insets.bottom,
         rt.insets.left,
         rt.insets.right,
@@ -410,13 +414,8 @@ function readBackendEnablement(scope: ActiveServerAccountScopeLifetime['scope'])
 /** Consume the same Account catalog and remembered selection as New Session. */
 export function usePluginSurfacePreferredAgent(lifetime: PreferredAgentLifetime): PreferredAgent | null {
     const scope = lifetime?.isCurrent() === true ? lifetime.scope : null;
-    const focusedScope = useAccountSettingsScope();
-    const backgroundScope = areAccountSettingsScopesEqual(scope, focusedScope) ? null : scope;
-    const focused = scope !== null && backgroundScope === null;
-    const focusedEnablement = useSettingsSelector(settings => focused ? settings.backendEnabledByTargetKey : undefined,
-        focused ? ['backendEnabledByTargetKey'] : []);
-    const backgroundSettings = usePersistedAccountSettingsValues(backgroundScope, ['backendEnabledByTargetKey']);
-    const enablement = backgroundSettings?.backendEnabledByTargetKey ?? focusedEnablement;
+    const { settings } = useScopedAccountSettingsValues(scope, ['backendEnabledByTargetKey']);
+    const enablement = settings?.backendEnabledByTargetKey;
     const { snapshot } = useAcpCatalog(scope);
     const selection = useLastUsedBackendSelectionForScope(scope, scope !== null);
     return React.useMemo(() => scope ? projectPreferredAgent(selection, enablement, snapshot?.catalog) : null,
@@ -446,6 +445,7 @@ export function createPluginSurfaceContext(input: Readonly<{
     machineConnectionPending?: SurfaceContext['machineConnectionPending'];
     machineExecutionReady?: SurfaceContext['machineExecutionReady'];
     requesterExecutionReady?: SurfaceContext['requesterExecutionReady'];
+    postedGifRevision?: SurfaceContext['postedGifRevision'];
 }>): SurfaceContext {
     const scope = input.accountLifetime?.isCurrent() === true ? input.accountLifetime.scope : null;
     return freezeOwnedContext({
@@ -457,6 +457,9 @@ export function createPluginSurfaceContext(input: Readonly<{
             ? { page: Object.freeze({
                 columnVisible: input.environment.columnVisible,
                 ...(input.environment.pageNavigation ? { navigation: input.environment.pageNavigation } : {}),
+                ...(input.environment.pageCanvas?.machine ? { machine: input.environment.pageCanvas.machine } : {}),
+                ...(input.environment.pageCanvas?.back ? { back: true as const } : {}),
+                ...(input.environment.pageCanvas?.headerEndInsetPx ? { headerEndInsetPx: input.environment.pageCanvas.headerEndInsetPx } : {}),
                 ...(input.environment.sideChatDocked ? { sideChatDocked: true } : {}),
             }) }
             : {}),
@@ -481,6 +484,7 @@ export function createPluginSurfaceContext(input: Readonly<{
         ...(input.machineConnectionPending === undefined ? {} : { machineConnectionPending: input.machineConnectionPending }),
         ...(input.machineExecutionReady === undefined ? {} : { machineExecutionReady: input.machineExecutionReady }),
         ...(input.requesterExecutionReady === undefined ? {} : { requesterExecutionReady: input.requesterExecutionReady }),
+        ...(input.postedGifRevision === undefined ? {} : { postedGifRevision: input.postedGifRevision }),
     });
 }
 

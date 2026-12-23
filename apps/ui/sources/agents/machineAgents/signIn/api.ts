@@ -14,8 +14,8 @@ export async function prepareAgentSignInRpc(target: AgentSignInTarget, input: Ag
   }));
 }
 
-export async function checkAgentSignInRpc(target: AgentSignInTarget, agentId: string) {
-  const payload = AgentSignInStatusRequestSchema.parse({ agentId });
+export async function checkAgentSignInRpc(target: AgentSignInTarget, agentId: string, definitionId?: string) {
+  const payload = AgentSignInStatusRequestSchema.parse({ agentId, ...(definitionId === undefined ? {} : { definitionId }) });
   return AgentSignInStatusResponseSchema.parse(await machineRpcWithServerScope<unknown, typeof payload>({
     serverId: target.serverId, machineId: target.machineId, signal: target.signal,
     method: AGENT_SIGN_IN_STATUS_RPC_METHOD, payload,
@@ -49,8 +49,8 @@ export async function startAgentSignInRpc(
   return result;
 }
 
-export async function cancelAgentSignInRpc(target: AgentSignInTarget, agentId: string, terminalId: string) {
-  return await cancelMachineAgentSignIn({ machineId: target.machineId, agentId, terminalId }, {
+export async function cancelAgentSignInRpc(target: AgentSignInTarget, agentId: string, terminalId: string, definitionId?: string) {
+  return await cancelMachineAgentSignIn({ machineId: target.machineId, agentId, terminalId, definitionId }, {
     signal: target.signal,
     listTerminals: () => machineTerminalList(target.machineId, target),
     closeTerminal: (id) => machineTerminalClose(target.machineId, { terminalId: id }, target),

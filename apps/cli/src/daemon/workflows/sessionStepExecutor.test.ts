@@ -1,10 +1,14 @@
+import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import assert from 'node:assert/strict';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryReadResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 import { createAutomaticApprovalContinuation } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
+import { projectAutomationSubjectStructuralV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { artifactKindListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
@@ -13,6 +17,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import { buildPluginWorkflowMaterializationProjectionV2 } from '@/plugins/projection/registry/projection/v2';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import * as persistence from '@/persistence';
@@ -22,10 +27,12 @@ import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/cont
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { WorkflowSessionAuthoringSelectionSchema, type WorkflowActionLeafV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowDefinitionCreateRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
-import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { logger } from '@/ui/logger';
@@ -108,11 +115,26 @@ import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
 const spawnedSessionBirthMetadata = new Map<string, ReturnType<typeof buildCommittedLaunchMetadata>>();
 
-function installWorkflowRoleAccount(credentials: Readonly<{ token: string; encryption: null }>, settings = accountSettingsParse({})) {
+function workflowRoleOverridesResponse() {
+  const content = sealPromptLibraryContentV1({ mode: 'plain', material: null,
+    writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
+    record: { key: 'role-overrides', value: { v: 1, overrides: {} } },
+  });
+  return { status: 200, data: PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed',
+    rows: [{ key: 'role-overrides', revision: 1, content }],
+  }) };
+}
+
+/** A profile the person stored. The Home serves it; it is not bundled. */
+const STORED_APPROVAL_PROFILE: ReadableApprovalProfileV1 = { id: 'stored-approval-profile', access: 'owner',
+  profile: { id: 'stored-approval-profile', name: 'Stored approvals' }, revision: { headerVersion: 1, bodyVersion: 1 } };
+
+function installWorkflowRoleAccount(credentials: Readonly<{ token: string; encryption: null }>, settings = accountSettingsParse({}),
+  approvalProfileCatalog: readonly ReadableApprovalProfileV1[] = []) {
   resetActiveAccountSettingsSnapshotForTests();
   setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network',
     settings, rawSettings: {}, settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: Date.now(),
-    approvalProfileCatalog: [],
+    approvalProfileCatalog,
     promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
 }
 
@@ -131,6 +153,8 @@ function installWorkflowLaunchProfileAccount(
   readiness.get.mockImplementation(async (url: string) => {
     if (new URL(url).pathname === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, []) };
     if (url.endsWith(PROFILE_ROWS_ROUTE_V1)) return { status: 200, data: page };
+    if (url.endsWith(`${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`)) return { status: 200,
+      data: AuthoringMemoryReadResponseV1Schema.parse({ status: 'absent' }) };
     if (url.endsWith(PROFILE_REFERENCE_GUARD_ROUTE_V1)) return { status: 200, data: { status: 'ready', revision: 1 } };
     if (url.endsWith(PROFILE_TRANSFER_ROUTE_V1)) return { status: 200, data: { status: 'absent' } };
     if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
@@ -163,6 +187,7 @@ import {
   createProductionWorkflowSessionStepExecutor,
   createWorkflowSessionStepExecutor,
   renderWorkflowSessionStepInput,
+  type ProductionWorkflowConversationOwner,
   type WorkflowSessionConversation,
   type WorkflowSessionStartup,
 } from './sessionStepExecutor';
@@ -212,6 +237,8 @@ function installSessionCreationTransport(events?: string[], agentMissing = false
     const agentIds = [...readCurrentContributionRegistry().agentDefinitionsById.keys()];
     if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
       events?.push('inventory');
+      if (readRecord(request).selection === 'workflowMaterialization' || readRecord(request).selection === 'agents') return { protocolVersion: 1,
+        projection: buildPluginWorkflowMaterializationProjectionV2({ registry: readCurrentContributionRegistry(), generation: 1 }) };
       return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {},
         agentsById: Object.fromEntries(agentIds.map(id => [id, { id, title: id,
           capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }])) } };
@@ -451,6 +478,41 @@ describe('workflow Session step executor', () => {
     expect(await fs.readFile(guestFile, 'utf8')).toBe('guest edits');
   });
 
+  it.each([
+    { scenario: 'Home alias', machineHome: 'srv_workflow_home', sourceHome: 'srv_workflow_home' },
+    { scenario: 'folder on another Home', machineHome: 'srv_workflow_home', sourceHome: 'srv_other_home', refusal: 'server_scope_mismatch' },
+    { scenario: 'Machine on another Home', machineHome: 'srv_other_home', sourceHome: 'srv_workflow_home', refusal: 'target_unavailable' },
+    { scenario: 'unused folder', machineHome: 'srv_workflow_home', sourceHome: 'srv_other_home', noFiles: true },
+  ])('saved placement: $scenario', async ({ machineHome, sourceHome, refusal, noFiles }) => {
+    const launches = installSessionCreationTransport();
+    const credentials = { token: 'token', encryption: null };
+    installWorkflowRoleAccount(credentials);
+    const home = { serverId: 'server-1', serverIdentityId: 'srv_workflow_home' };
+    const placement = {
+      kind: 'machine' as const, target: { serverId: machineHome, machineId: 'machine-1' },
+      ...(noFiles ? { projectFiles: { kind: 'none' as const } } : {}),
+      projectFilesSource: { target: { serverId: sourceHome, machineId: 'machine-1' }, directory: '/repo' },
+    };
+    const create = createProductionFreshWorkflowSessionConversation({
+      ...home, credentials, machineId: 'machine-1', workDepth: 0, originRunId: 'saved-home-run',
+      sessionPlacement: placement, machineAdmissionTransport: vi.fn(),
+    });
+    const starting = create({
+      selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
+      creationKey: 'workflow:saved-home-run:step',
+    });
+    if (!refusal) {
+      await expect(starting).resolves.toMatchObject({ sessionId: 'new-session' });
+      expect(launches).toMatchObject([{ directory: '/repo' }]);
+    } else {
+      await expect(starting).rejects.toMatchObject({ code: refusal });
+      expect(launches).toHaveLength(0);
+    }
+    expect(placement.target.serverId).toBe(machineHome);
+    expect(placement.projectFilesSource.target.serverId).toBe(sourceHome);
+  });
+
   it('clones a private preset default for a Workflow leaf through the admitted target child', async () => {
     const launches = installSessionCreationTransport();
     const credentials = { token: 'token', encryption: null };
@@ -636,6 +698,17 @@ describe('workflow Session step executor', () => {
     expect(launches).toHaveLength(0);
   });
 
+  const conversationPreparation = {
+    runId: 'run-1',
+    step: { kind: 'step', id: 'work', document: { text: 'Work', references: [], attachments: [] },
+      input: [], result: { kind: 'text' } },
+    invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step',
+      invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: 'inv-1' },
+    execution: {},
+    executionTarget: { kind: 'session' },
+    authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+  } satisfies Parameters<ProductionWorkflowConversationOwner['prepare']>[0];
+
   it('refuses reuse when a workflow requests skills that the retained Session did not launch with', async () => {
     const conversations = createProductionWorkflowConversationOwner({
       machineId: 'machine-1', createFreshConversation: async () => { throw new Error('must not create'); },
@@ -646,7 +719,7 @@ describe('workflow Session step executor', () => {
     const execution = WorkflowSessionAuthoringSelectionSchema.parse({ capabilitySelection: {
       skills: { v: 1, forceIncludeSkillIds: ['lint'], forceExcludeSkillIds: [], excludeNativeSkillNames: [] },
     } });
-    await expect(conversations.prepare({ runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' }, execution } as never))
+    await expect(conversations.prepare({ ...conversationPreparation, execution }))
       .rejects.toMatchObject({ code: 'workflow_conversation_unavailable', details: { reason: 'capabilitySelection' } });
   });
   it.each(['allowedTools', 'unlistedTools', 'approvalProfileId'] as const)('rejects a conflicting %s recipe for an explicit retained Session', async (field) => {
@@ -656,10 +729,10 @@ describe('workflow Session step executor', () => {
       resolveExistingSessionConversation: async () => ({ sessionId: 'retained', machineId: 'machine-1', directory: '/repo',
         runtimeSelection: { allowedTools: ['mcp__wilson-brief__*'], unlistedTools: 'deny', approvalProfileId: 'profile:old' } }),
     });
-    await expect(conversations.prepare({ runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' }, execution: {
+    await expect(conversations.prepare({ ...conversationPreparation, execution: {
       conversation: { kind: 'existing_session', sessionId: 'retained', machineId: 'machine-1' },
       [field]: field === 'allowedTools' ? ['Read'] : field === 'approvalProfileId' ? 'profile:new' : 'ask',
-    } } as never)).rejects.toMatchObject({ code: 'workflow_conversation_unavailable', details: { reason: field } });
+    } })).rejects.toMatchObject({ code: 'workflow_conversation_unavailable', details: { reason: field } });
   });
 
   it.each(['profile:same', null] as const)('reuses a Session with the same approval reference %s without changing it', async approvalProfileId => {
@@ -670,9 +743,9 @@ describe('workflow Session step executor', () => {
       resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
       resolveExistingSessionConversation: async () => retained,
     });
-    await expect(conversations.prepare({ runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' }, execution: {
+    await expect(conversations.prepare({ ...conversationPreparation, execution: {
       conversation: { kind: 'existing_session', sessionId: 'retained', machineId: 'machine-1' }, approvalProfileId,
-    } } as never)).resolves.toMatchObject({ kind: 'workflow_session_conversation', existing: retained });
+    } })).resolves.toMatchObject({ kind: 'workflow_session_conversation', existing: retained });
   });
 
   const reuseSelection = WorkflowSessionAuthoringSelectionSchema.parse({
@@ -694,10 +767,9 @@ describe('workflow Session step executor', () => {
       resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
       resolveExistingSessionConversation: async () => retained,
     });
-    const prepared = await conversations.prepare({ runId: 'run-1',
-      invocation: { logicalInvocationRecordId: 'inv-1' }, execution: { ...reuseSelection,
+    const prepared = await conversations.prepare({ ...conversationPreparation, execution: { ...reuseSelection,
         conversation: { kind: 'existing_session', sessionId: 'retained', machineId: 'machine-1' },
-      } } as never);
+      } });
     expect(prepared.existing).toBe(retained);
     expect(retained.runtimeSelection).toEqual({});
   });
@@ -711,7 +783,7 @@ describe('workflow Session step executor', () => {
       resolveExistingSessionConversation: async () => ({ sessionId: 'retained', machineId: 'machine-1', directory: '/repo', runtimeSelection: {} }),
     });
     const execution = WorkflowSessionAuthoringSelectionSchema.parse({ [field]: reuseSelection[field as keyof typeof reuseSelection] });
-    const preparation = conversations.prepare({ runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' }, execution } as never);
+    const preparation = conversations.prepare({ ...conversationPreparation, execution });
     await expect(preparation)
       .rejects.toMatchObject({ code: 'workflow_conversation_unavailable', details: {
         reason: field, expected: expect.objectContaining({ kind: expect.any(String) }), observed: { kind: 'unset' },
@@ -748,10 +820,10 @@ describe('workflow Session step executor', () => {
       resolveExistingSessionConversation: async () => ({ sessionId: 'retained', machineId: 'machine-1', directory: '/repo',
         runtimeSelection: { modelSelection: null, permissionMode: 'read_only' } }),
     });
-    await expect(conversations.prepare({ runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' }, execution: {
+    await expect(conversations.prepare({ ...conversationPreparation, execution: {
       permissionMode: 'default', modelSelection: { v: 1, updatedAt: 1,
         ref: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'another-model' } },
-    } } as never)).resolves.toMatchObject({ existing: { sessionId: 'retained' } });
+    } })).resolves.toMatchObject({ existing: { sessionId: 'retained' } });
   });
   it('identifies absent retained delegation depth after the reuse resolver succeeds', async () => {
     const retained = { sessionId: 'retained', machineId: 'machine-1', directory: '/repo', origin: { kind: 'run_step' as const, runId: 'run-1' } };
@@ -793,8 +865,8 @@ describe('workflow Session step executor', () => {
         runtimeSelection: { sessionConfigOptionOverrides: { v: 1, updatedAt: 1,
           overrides: { reasoning: { value: 'OTHER_PRIVATE_VALUE', updatedAt: 1 } } } } }),
     });
-    const prepared = conversations.prepare({ runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' },
-      execution: { sessionConfigOptionOverrides: reuseSelection.sessionConfigOptionOverrides } } as never);
+    const prepared = conversations.prepare({ ...conversationPreparation,
+      execution: { sessionConfigOptionOverrides: reuseSelection.sessionConfigOptionOverrides } });
     await expect(prepared).rejects.toMatchObject({ details: { reason: 'sessionConfigOptionOverrides',
       expected: { kind: 'object', ids: ['reasoning'] }, observed: { kind: 'object', ids: ['reasoning'] } } });
     try { await prepared; } catch (error) { expect(JSON.stringify(error)).not.toContain('PRIVATE_VALUE'); }
@@ -809,10 +881,10 @@ describe('workflow Session step executor', () => {
       resolveSharedRunConversation: async () => retained, resolveProducerConversation: async () => null,
       resolveExistingSessionConversation: async () => reason === 'session_unavailable' ? null : retained,
     });
-    await expect(conversations.prepare({ runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' },
+    await expect(conversations.prepare({ ...conversationPreparation,
       execution: origin ? { conversation: { kind: 'origin_session' } } : {},
       originSessionId: origin ? 'expected-origin' : undefined, onOriginInputOffered: async () => {},
-    } as never)).rejects.toMatchObject({ code: 'workflow_conversation_unavailable', details: { reason } });
+    })).rejects.toMatchObject({ code: 'workflow_conversation_unavailable', details: { reason } });
   });
   it.each([
     ['workspace_mismatch', 'conversation_workspace_mismatch', { sessionId: 'retained', machineId: 'machine-1', directory: '/other' }, false],
@@ -983,6 +1055,7 @@ describe('workflow Session step executor', () => {
       observeOperation: (target, options) => operations.handlers.getV2({ operationId: target.operationId,
         ...(options.waitForTerminal ? { waitForTerminal: true } : {}) }),
       cancelOperation: async target => operations.runner.cancel(scope, target.operationId), cleanupOnFailure: async () => {},
+      readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
     } satisfies Parameters<typeof runObservedWorkflowSessionStartup>[1];
     const baseline = readCurrentContributionRegistry();
     onTestFinished(async () => {
@@ -1069,10 +1142,10 @@ describe('workflow Session step executor', () => {
     const roles = resolveRolesSnapshotV1({ defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } });
     for (let index = 0; index < 5; index++) {
       const roleId = `plugin:external.roles/role-${index}`;
-      roles[roleId] = { ...roles.builder!, roleId, instructions: `External Role ${index}`, workspaceWrites: 'deny' };
+      roles[roleId] = { ...roles.builder!, roleId, instructions: roleInstructionsFromTextV1(`External Role ${index}`), workspaceWrites: 'deny' };
     }
     const leadRoles = { ...snapshotSessionRolesAtSpawnV1({ leadSessionId: 'prior-lead', roles, notes: 'Lead notes' }),
-      overrides: { builder: { roleId: 'builder', instructionsOverride: 'Session-specific builder' } } };
+      overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Session-specific builder') } } };
     let roleCatalogReads = 0;
     const read = readiness.get.getMockImplementation()!;
     readiness.get.mockImplementation(async (url: string) => {
@@ -1081,6 +1154,7 @@ describe('workflow Session step executor', () => {
         metadata: JSON.stringify({ machineId: 'machine-1', path: '/repo', flavor: 'claude',
           runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, work: { sessionRolesV1: leadRoles } }),
       }) } };
+      if (new URL(url).pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1) return workflowRoleOverridesResponse();
       if (url.includes('/v1/artifacts')) {
         roleCatalogReads++;
         expect(new URL(url).searchParams.get('kinds')).toBe(JSON.stringify(['role.v1']));
@@ -1107,7 +1181,7 @@ describe('workflow Session step executor', () => {
         input: { text: '', references: [], attachments: [], values: [] },
         execution: { conversation: { kind: 'fresh' }, agentTarget: { kind: 'agent',
           identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, connectedServices: { v: 2, bindingsByServiceId: {} } },
-        ...(selected ? { role: { ...roles.builder!, instructions: 'Frozen Workflow pin', workspaceWrites: 'deny' } } : {}),
+        ...(selected ? { role: { ...roles.builder!, instructions: roleInstructionsFromTextV1('Frozen Workflow pin'), workspaceWrites: 'deny' } } : {}),
         executionTarget: { kind: 'session' }, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
         workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
         beforeInputAdmission: async () => {}, onInputAccepted: async () => { throw new Error('No input'); },
@@ -1124,7 +1198,7 @@ describe('workflow Session step executor', () => {
       expect(snapshot?.inheritedFrom).toBe('workflow-lead');
       expect(Object.keys(snapshot?.sessionRoles ?? {}).sort()).toEqual(Object.keys(roles).sort());
       expect(snapshot?.notes).toBe('Lead notes');
-      expect(snapshot?.sessionRoles.builder).toMatchObject({ instructions: selected ? 'Frozen Workflow pin' : 'Session-specific builder' });
+      expect(snapshot?.sessionRoles.builder).toMatchObject({ instructions: roleInstructionsFromTextV1(selected ? 'Frozen Workflow pin' : 'Session-specific builder') });
       expect(snapshot?.roleId).toBe(selected ? 'builder' : undefined);
       expect(roleCatalogReads).toBe(1);
       for (let index = 0; index < 5; index++) expect(snapshot?.sessionRoles[`plugin:external.roles/role-${index}`]).toMatchObject(roles[`plugin:external.roles/role-${index}`]!);
@@ -1239,13 +1313,7 @@ describe('workflow Session step executor', () => {
         data: AccountEncryptionModeResponseSchema.parse({ mode: 'plain', updatedAt: 1 }) };
       if (new URL(url).pathname === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, []) };
       if ('fromWebhook' in testCase && new URL(url).pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
-        const content = sealPromptLibraryContentV1({ mode: 'plain', material: null,
-          writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
-          record: { key: 'role-overrides', value: { v: 1, overrides: {} } },
-        });
-        return { status: 200, data: PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed',
-          rows: [{ key: 'role-overrides', revision: 1, content }],
-        }) };
+        return workflowRoleOverridesResponse();
       }
       if ('fromWebhook' in testCase && url.endsWith('/v2/sessions/origin-session')) {
         const session = createSessionRecordFixture({ id: 'origin-session', active: true,
@@ -1262,6 +1330,10 @@ describe('workflow Session step executor', () => {
       return originalRead(url);
     });
     readiness.post.mockImplementation(async (url: string, body: Record<string, unknown>) => {
+      // An approved step reads its accepted Run back from Home.
+      if (url.endsWith('/workflow-storage') && executeRunStorage) {
+        return { status: 200, data: await executeRunStorage(body as never) };
+      }
       if (url.endsWith('/v1/artifacts/read')) return artifactReadResponse(body, id => artifacts.get(id) ?? null);
       if (url.endsWith('/v1/artifacts')) {
         const id = String(body.id);
@@ -1386,6 +1458,7 @@ describe('workflow Session step executor', () => {
     const create = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1', machineId,
       workDepth: 0, originRunId: 'run-profile', machineAdmissionTransport: vi.fn(), action, sessionStartup: startup });
     const originOffers: unknown[] = [];
+    let executeRunStorage: ReturnType<typeof createWorkflowRunStorageTestkit>['execute'] | undefined;
     let readWebhookProgress: (() => unknown) | undefined;
     let replayWebhookRun: (() => Promise<void>) | undefined;
     const pending = 'fromWebhook' in testCase ? (async () => {
@@ -1411,6 +1484,7 @@ describe('workflow Session step executor', () => {
         evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } });
       const storage = createWorkflowRunStorageTestkit({ accountId: 'account-1', runId, machineId,
         origin: { kind: 'automation', automationId, cause: automationCause } });
+      executeRunStorage = operation => storage.execute(operation);
       readWebhookProgress = () => storage.rows().map(({ index, contentEnvelope }) => {
         const progress = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: {
           v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId, recordId: index.id,
@@ -1582,31 +1656,10 @@ describe('workflow Session step executor', () => {
           };
           const before = { launches: launches.length, artifacts: artifacts.size };
           const execute = () => replayExecutor.execute(actionId, input, context);
-          const result = caller === 'board' ? await (async () => {
-            const [{ act, renderHook }, { useSessionBoardHostActionBindings }] = await Promise.all([
-              import('../../../../ui/sources/dev/testkit/hooks/renderHook'),
-              import('../../../../ui/sources/components/sessions/board/useSessionBoardHostActionBindings'),
-            ]);
-            let admission: ReturnType<typeof execute> | undefined;
-            const board = await renderHook(() => useSessionBoardHostActionBindings({
-              serverId: 'server-1', sessionId: 'origin-session', enabled: true,
-              // Exercise the refusal where the Board's host context reaches the owner.
-              // The App's private Machine invocation currently drops this stamp.
-              execute: (buttonAction, buttonInput, buttonContext) => {
-                admission = replayExecutor.execute(buttonAction, buttonInput, { ...context, ...buttonContext,
-                  externalActionExecutionAuthorization: undefined });
-                return admission;
-              },
-            }));
-            try {
-              await act(async () => {
-                board.getCurrent()('run-again').invoke({ actionId, input });
-                await admission;
-              });
-              if (!admission) throw new Error('The Board button did not reach Run admission');
-              return await admission;
-            } finally { await board.unmount(); }
-          })() : await execute();
+          // `useSessionBoardHostActionBindings` stamps a Board press with this context; its App test covers that.
+          const result = caller === 'board' ? await replayExecutor.execute(actionId, input, { ...context,
+            serverId: 'server-1', defaultSessionId: 'origin-session', surface: 'ui', agentAuthoredContent: true,
+            externalActionExecutionAuthorization: undefined }) : await execute();
           const explanation = `${caller}, ${mode}, source ${sourceId}: ${result.ok ? 'ok' : result.errorCode}`;
           if ((caller === 'agent' || caller === 'board') && !startCause) {
             expect.soft(result, explanation).toMatchObject({ ok: false, errorCode: 'workflow_outside_replay_requires_person', effectAttempted: false });
@@ -1907,6 +1960,11 @@ describe('workflow Session step executor', () => {
             authenticatedStarterV1: { requester: { accountId: 'account-1' } } },
         } } : {}) });
       expect(launches).toHaveLength(0);
+      if (freshOnly && startCause === 'schedule') {
+        await vi.waitFor(() => expect(readWebhookProgress?.()).toContainEqual(expect.objectContaining({
+          block: 'launch', lifecycle: 'waiting_for_approval', reason: expect.objectContaining({ code: 'approval_required' }),
+        })));
+      }
       if ('tamper' in testCase) {
         const original = ApprovalRequestV2Schema.parse(request);
         const changed = ApprovalRequestV2Schema.parse(testCase.tamper === 'operand'
@@ -3054,10 +3112,8 @@ describe('workflow Session step executor', () => {
       resolveSharedRunConversation: async (params) => { selectedScope = params; return null; },
       resolveProducerConversation: async () => null, resolveExistingSessionConversation: async () => null,
     });
-    const conversationBinding = { kind: 'shared', scopeOwnerKey: 'item-a', targetClass: 'session' };
-    await conversations.prepare({
-      runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' }, execution: {}, conversationBinding,
-    } as never);
+    const conversationBinding = { kind: 'shared', scopeOwnerKey: 'item-a', targetClass: 'session' } as const;
+    await conversations.prepare({ ...conversationPreparation, conversationBinding });
     expect(selectedScope).toMatchObject({ conversationBinding });
   });
 
@@ -3073,16 +3129,16 @@ describe('workflow Session step executor', () => {
       }),
     });
     const params = {
-      runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' },
+      ...conversationPreparation,
       execution: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
-    };
-    await expect(conversations.prepare(params as never)).rejects.toMatchObject({ code: 'workflow_conversation_unavailable',
+    } satisfies Parameters<ProductionWorkflowConversationOwner['prepare']>[0];
+    await expect(conversations.prepare(params)).rejects.toMatchObject({ code: 'workflow_conversation_unavailable',
       details: { reason: 'agentTarget', expected: { kind: 'agent', ids: ['happier.agent.claude/claude'] },
         observed: { kind: 'agent', ids: ['happier.agent.codex/codex'] } } });
     await expect(conversations.prepare({
       ...params,
       execution: { ...params.execution, conversation: { kind: 'existing_session', sessionId: 'retained', machineId: 'machine-1' } },
-    } as never)).resolves.toMatchObject({ existing: { sessionId: 'retained' } });
+    })).resolves.toMatchObject({ existing: { sessionId: 'retained' } });
     expect(createFreshConversation).not.toHaveBeenCalled();
   });
 
@@ -3778,7 +3834,7 @@ describe('workflow Session step executor', () => {
       beforeInputAdmission: async () => {}, onInputAccepted: async () => { throw new Error('No accepted input'); },
       onSessionReady: async () => { throw new Error('No ready Session'); },
     });
-    expect(result).toMatchObject({ kind: 'failed', code: 'resume_failed',
+    expect(result).toMatchObject({ kind: 'failed', code,
       runtimeIssueV1: { code, failureCause: { phase, code } } });
     expect(JSON.stringify(result)).not.toContain('PRIVATE_NATIVE_PROSE');
   });
@@ -3830,22 +3886,23 @@ describe('workflow Session step executor', () => {
         directory: 'C:\\Users\\Alice\\repo\\packages\\app' }),
     });
 
-    const prepared = await conversations.prepare({
-      runId: 'run-1',
-      invocation: { logicalInvocationRecordId: 'inv-1' },
-      execution: { conversation: { kind: 'shared_run' } },
-    } as never);
+    const prepare = { ...conversationPreparation, execution: { conversation: { kind: 'shared_run' } } } as const;
+    const materialize = {
+      ...prepare,
+      input: { ...prepare.step.document, values: [] },
+      beforeInputAdmission: async () => {},
+      onInputAccepted: async () => {},
+    };
+    const prepared = await conversations.prepare(prepare);
     expect(prepared).toMatchObject({ existing: { sessionId: 'shared-session' } });
     await expect(conversations.materialize(prepared, {
-      runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' },
-      step: { kind: 'step', id: 'work', document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
-      execution: { conversation: { kind: 'shared_run' } },
+      ...materialize,
       workspace: {
         machineId: 'machine-1',
         directory: 'c:/users/alice/repo/packages/app',
         checkoutRootPath: 'c:/users/alice/repo',
       },
-    } as never)).resolves.toMatchObject({ sessionId: 'shared-session' });
+    })).resolves.toMatchObject({ sessionId: 'shared-session' });
 
     const sibling = createProductionWorkflowConversationOwner({
       machineId: 'machine-1', createFreshConversation: vi.fn(),
@@ -3857,18 +3914,14 @@ describe('workflow Session step executor', () => {
         sessionId, machineId, directory: 'C:\\Users\\Alice2\\repo\\packages\\app',
       }),
     });
-    const siblingPrepared = await sibling.prepare({
-      runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' },
-      execution: { conversation: { kind: 'shared_run' } },
-    } as never);
+    const siblingPrepared = await sibling.prepare(prepare);
     await expect(sibling.materialize(siblingPrepared, {
-      runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' },
-      execution: { conversation: { kind: 'shared_run' } },
+      ...materialize,
       workspace: {
         machineId: 'machine-1', directory: 'c:/users/alice/repo/packages/app',
         checkoutRootPath: 'c:/users/alice/repo',
       },
-    } as never)).rejects.toMatchObject({ code: 'conversation_workspace_mismatch', details: { reason: 'workspace_mismatch' } });
+    })).rejects.toMatchObject({ code: 'conversation_workspace_mismatch', details: { reason: 'workspace_mismatch' } });
   });
 
   it('rejects an existing Session with a new worktree during conversation preflight', async () => {
@@ -3906,7 +3959,8 @@ describe('workflow Session step executor', () => {
       'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'origin-non-default' },
     } };
     const read = readiness.get.getMockImplementation()!;
-    readiness.get.mockImplementation(async (url: string) => url.includes('/v1/artifacts')
+    readiness.get.mockImplementation(async (url: string) => new URL(url).pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1
+      ? workflowRoleOverridesResponse() : url.includes('/v1/artifacts')
       ? { status: 200, data: artifactKindListResponse([]) } : url.endsWith(`/v2/sessions/${originSessionId}`)
       ? { status: 200, data: { session: createSessionRecordFixture({ id: originSessionId, active: !pending, encryptionMode: 'plain', workDepth: 0,
         metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }), share: null,
@@ -4199,18 +4253,15 @@ describe('workflow Session step executor', () => {
           environmentVariables: { TMUX_SESSION_NAME: 'profile-terminal' } })).toEqual({ requested: 'plain' });
       }
     }
-    const { approvalProfileId: ordinaryApproval, ...ordinaryRecipe } = ordinary!.sessionCreationCorrespondence!.recipe;
-    const { approvalProfileId: workflowApproval, ...workflowRecipe } = workflow!.sessionCreationCorrespondence!.recipe;
-    // The Workflow Action host explicitly selects full trust; ordinary present-user admission resolves its own policy.
-    expect(ordinaryApproval).toBeNull();
-    expect(workflowApproval).toBe('builtin:full-trust');
-    expect(workflowRecipe).toEqual(ordinaryRecipe);
+    // Only the ordinary start writes out that it has no prompt overrides.
+    expect({ codingPromptBehaviorOverrides: {}, ...workflow!.sessionCreationCorrespondence!.recipe })
+      .toEqual(ordinary!.sessionCreationCorrespondence!.recipe);
   });
 
   it.each([false, true])('preserves the model recipe and applies the accepted read-only step restriction (%s)', async restricted => {
     const launches = installSessionCreationTransport();
     installWorkflowLaunchProfileAccount({ token: 'token', encryption: null }, LaunchProfileV2Schema.parse({
-      v: 2, id: 'chosen-profile', name: 'Chosen Profile', createdAt: 1, updatedAt: 1,
+      v: SESSION_PRESET_BODY_VERSION, id: 'chosen-profile', name: 'Chosen Profile', createdAt: 1, updatedAt: 1,
     }));
     const create = createProductionFreshWorkflowSessionConversation({
       credentials: { token: 'token', encryption: null }, serverId: 'server-1', machineId: 'machine-1',
@@ -4246,8 +4297,11 @@ describe('workflow Session step executor', () => {
 
   it('launches an authored Workflow step with every New Session choice the step or its defaults set', async () => {
     const launches = installSessionCreationTransport();
+    const credentials = { token: 'token', encryption: null };
+    // The test host supplies a built-in approval profile. Supply its Account catalog like the real host.
+    installWorkflowRoleAccount(credentials);
     const create = createProductionFreshWorkflowSessionConversation({
-      credentials: { token: 'token', encryption: null }, serverId: 'server-1', machineId: 'machine-1',
+      credentials, serverId: 'server-1', machineId: 'machine-1',
       workDepth: 0, originRunId: 'run-choices', machineAdmissionTransport: vi.fn(),
     });
     const choices = {
@@ -4267,20 +4321,29 @@ describe('workflow Session step executor', () => {
       sessionCreationCorrespondence: expect.objectContaining({ recipe: expect.objectContaining({ organization: organizationPlacement }) }) })]);
   });
 
-  it.fails('launches the Workflow step with its admitted Preset after that Preset is edited (Presets F7/F17, PC-SPINE U1/U2/U5)', async () => {
+  it('launches the Workflow step with its admitted Preset and Automation after edits (Presets F7/F10/F17)', async () => {
     const launches = installSessionCreationTransport();
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null };
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
-    const profile = LaunchProfileV2Schema.parse({ v: 2, id: 'release-review', name: 'Release review',
+    const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'memory-upkeep-in-session');
+    if (!starter) throw new Error('Memory upkeep Workflow is unavailable');
+    // The trigger is authored under the parent Workflow's read-only ceiling.
+    const afterTurn = SessionInitialTriggerV1Schema.parse({
+      target: { kind: 'inline', definition: { ...starter.definition,
+        defaults: { ...starter.definition.defaults, permissionMode: 'read-only' } } },
+      executionTarget: { kind: 'session' },
+      trigger: { kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } },
+    });
+    const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'release-review', name: 'Release review',
       defaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'read-only' },
-      createdAt: 1, updatedAt: 1 });
+      automations: [afterTurn], createdAt: 1, updatedAt: 1 });
     installWorkflowLaunchProfileAccount(credentials, profile);
     const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
     const materializationFor = createCredentialedWorkflowMaterializationHostV1({
       credentials, accountId: 'account-1', serverId: 'server-1',
       callMachineAction: request => readiness.callMachineRpc(request), readWorkflowDefinition: async () => null,
     });
-    const defaults = { agentTarget, presetId: profile.id };
+    const defaults = { agentTarget, profileId: profile.id };
     const definition = { version: 1, defaults, blocks: [{
         kind: 'step', id: 'release-review', document: { text: 'Review the release.', references: [], attachments: [] },
     }] } satisfies WorkflowDefinitionV1;
@@ -4292,9 +4355,10 @@ describe('workflow Session step executor', () => {
       admission: { kind: 'user' },
     } as const;
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ ...invocation, ...await materializationFor(workspace) });
-    if (!accepted.ok) throw new Error(`Workflow acceptance refused: ${accepted.error.code}`);
+    if (!accepted.ok) throw new Error(`Workflow acceptance refused: ${JSON.stringify(accepted.error)}`);
+    expect(accepted.snapshot.materializedLeaves[0]?.selection).toMatchObject({ profileId: profile.id, permissionMode: 'read-only' });
 
-    installWorkflowLaunchProfileAccount(credentials, LaunchProfileV2Schema.parse({ ...profile, updatedAt: 2,
+    installWorkflowLaunchProfileAccount(credentials, LaunchProfileV2Schema.parse({ ...profile, updatedAt: 2, automations: [],
       defaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'default' },
     }));
     readiness.get.mockClear();
@@ -4304,11 +4368,20 @@ describe('workflow Session step executor', () => {
     if (!replay.ok) throw new Error(`Workflow replay refused: ${replay.error.code}`);
     const selected = resolveWorkflowAcceptedStepSelectionV1(replay.snapshot.materializedLeaves[0]!,
       undefined, replay.snapshot.inputs);
-    const create = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1',
+    const create = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1', serverIdentityId: 'server-1',
       machineId: workspace.machineId, workDepth: 0, originRunId: 'run-preset', machineAdmissionTransport: vi.fn() });
     await expect(create({ selection: selected.selection, workspace,
+      admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1, initialTriggers: selected.initialTriggers,
+      startupAuthorization: replay.snapshot.authorization,
       creationKey: 'workflow:run-preset:release-review' })).resolves.toMatchObject({ sessionId: 'new-session' });
-    expect(launches).toEqual([expect.objectContaining({ permissionMode: 'read-only' })]);
+    const sessionId = launches[0]?.preparedFinalSessionId;
+    if (!sessionId) throw new Error('Workflow launch lost its prepared Session identity');
+    expect(launches).toEqual([expect.objectContaining({ permissionMode: 'read-only',
+      initialTriggers: [expect.objectContaining({ triggers: [expect.objectContaining({
+        trigger: expect.objectContaining({ kind: 'sessionLifecycle',
+          ...projectAutomationSubjectStructuralV1({ kind: 'session', serverId: 'server-1', sessionId }) }),
+      })] })],
+    })]);
     expect(readiness.get.mock.calls.filter(([url]) => url.endsWith(PROFILE_ROWS_ROUTE_V1))).toHaveLength(0);
   });
 
@@ -4334,12 +4407,21 @@ describe('workflow Session step executor', () => {
     { denied: false, boundSessionId: 'new-session', policy: 'composed-missing-starter', surface: 'agent' },
     { denied: false, boundSessionId: 'new-session', policy: 'composed-substituted-starter', surface: 'agent' },
     { denied: false, boundSessionId: 'new-session', policy: 'composed-replay-profile', surface: 'agent' },
+    { denied: false, boundSessionId: 'new-session', policy: 'composed-profile-reservation', surface: 'agent' },
   ] as const)('creates a selected Discussion model only after reserving its retained ordinary participant slot (%j)', async ({ denied, boundSessionId, policy, surface }) => {
     const launches = installSessionCreationTransport();
     const spawnAdmissions = observeSessionSpawnAdmissions();
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null };
+    const profile = policy === 'composed-profile-reservation' ? LaunchProfileV2Schema.parse({
+      v: SESSION_PRESET_BODY_VERSION, id: 'discussion-review-preset', name: 'Discussion review',
+      defaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'read-only' },
+      createdAt: 1, updatedAt: 1,
+    }) : undefined;
+    if (profile) installWorkflowLaunchProfileAccount(credentials, profile);
+    else installWorkflowRoleAccount(credentials, accountSettingsParse({}), [STORED_APPROVAL_PROFILE]);
     const frozenRole = policy === 'waive' && !denied && boundSessionId === 'new-session'
       ? { ...resolveRolesSnapshotV1({ defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } }).builder!,
-        roleId: 'plugin:external.roles/frozen-reviewer', instructions: 'Frozen Discussion review instructions', workspaceWrites: 'deny' as const }
+        roleId: 'plugin:external.roles/frozen-reviewer', instructions: roleInstructionsFromTextV1('Frozen Discussion review instructions'), workspaceWrites: 'deny' as const }
       : undefined;
     const externalAgent = policy === 'composed';
     if (externalAgent) {
@@ -4369,11 +4451,13 @@ describe('workflow Session step executor', () => {
         ? { pluginId: 'external.review-agent', localId: 'reviewer' }
         : { pluginId: 'happier.agent.claude', localId: 'claude' } },
       connectedServices: { v: 2 as const, bindingsByServiceId: {} },
-      ...(frozenRole ? { roleId: frozenRole.roleId, permissionMode: 'read-only' as const, approvalProfileId: 'builtin:full-trust' } : {}) };
+      ...(frozenRole ? { roleId: frozenRole.roleId, permissionMode: 'read-only' as const, approvalProfileId: STORED_APPROVAL_PROFILE.id } : {}),
+      ...(profile ? { profileId: profile.id } : {}) };
     const mixed = policy === 'composed-mixed';
     let creationKey = 'workflow:discussion-run:invocation-1';
     const discussionId = 'discussion-1';
     const reservations: unknown[] = [];
+    let reservedLaunch: typeof launch | undefined;
     const births: unknown[] = [];
     const originalPost = readiness.post.getMockImplementation()!;
     readiness.post.mockImplementation(async (url: string, body: { sharedMetadata: { ciphertext: string }; ownerMetadata: unknown }) => {
@@ -4408,21 +4492,22 @@ describe('workflow Session step executor', () => {
         capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
       } } };
       if (url.endsWith('/v1/discussions/discussion-1/participants/invite') && method === 'POST') {
-        reservations.push(JSON.parse(data!));
+        const request = JSON.parse(data!);
+        reservations.push(request);
+        if (profile) reservedLaunch = request.participant.launch;
         return denied ? { status: 403, data: { error: 'discussion_access_forbidden' } } : { status: 200, data: {
           discussionId, ownerAccountId: 'account-1', access: 'owner', grants: [], changed: reservations.length === 1,
-          modelParticipant: { participant: { kind: 'model', participantSlotId: creationKey }, launch,
+          modelParticipant: { participant: { kind: 'model', participantSlotId: creationKey }, launch: reservedLaunch ?? launch,
             sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 },
         } };
       }
       if (url.endsWith('/v1/discussions/discussion-1/participants') && method === 'GET') return { status: 200, data: {
         discussionId, ownerAccountId: 'account-1', access: 'owner', grants: [],
-        participants: [{ participant: { kind: 'model', participantSlotId: creationKey }, launch,
+        participants: [{ participant: { kind: 'model', participantSlotId: creationKey }, launch: reservedLaunch ?? launch,
           sessionId: boundSessionId, answerPolicy: 'when_addressed', createdAt: 1 }],
       } };
       return originalRequest({ url, method, data });
     });
-    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null };
     const resolveRoleContext = frozenRole ? createWorkflowActionContextResolver(createCredentialedWorkflowMaterializationHostV1({
       credentials, accountId: 'account-1', serverId: 'server-1', serverHttpBaseUrl: resolveServerHttpBaseUrl(),
       callMachineAction: request => readiness.callMachineRpc(request), readWorkflowDefinition: async () => null,
@@ -4457,6 +4542,11 @@ describe('workflow Session step executor', () => {
         if (!stored) throw new Error('missing approval');
         const transition = decideApprovalRequestTransition(stored, request);
         if (!transition.ok) return transition;
+        if (profile && request.status === 'executed') {
+          expect(reservations).toHaveLength(1);
+          expect(launches).toEqual([]);
+          expect(births).toEqual([]);
+        }
         stored = ApprovalRequestV2Schema.parse(request);
         return { ok: true };
       },
@@ -4505,6 +4595,7 @@ describe('workflow Session step executor', () => {
           actionPolicy: { surface: originSurface, authority: policy === 'composed-automation' ? 'account_automation' : 'present_user', actionsSettings: settings } },
         authorization: { principal: { kind: 'host' } } },
       admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+        ...(profile ? { readLaunchProfile: async () => profile } : {}),
         ...(mixed ? { resolveSessionTarget: async () => ({ address: existing, machineId: workspace.machineId }) } : {}) } });
       if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
       if (policy === 'composed-replay-profile') {
@@ -4512,7 +4603,7 @@ describe('workflow Session step executor', () => {
         // frozen model leaf, whose original selection had no profile reference.
         const previous = accepted.snapshot;
         const origin = { ...previous.origin!, actionPolicy: { ...previous.origin?.actionPolicy,
-          authority: 'present_user' as const, approvalProfileId: 'builtin:full-trust' } };
+          authority: 'present_user' as const, approvalProfileId: STORED_APPROVAL_PROFILE.id } };
         const replaySource = { ...previous, origin };
         accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: replaySource.authoredDefinition,
           replay: { snapshot: replaySource }, context: { source: replaySource.source, inputs: replaySource.inputs,
@@ -4522,7 +4613,7 @@ describe('workflow Session step executor', () => {
           admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
         if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
         expect(accepted.snapshot.materializedLeaves[0]?.selection.approvalProfileId).toBeUndefined();
-        expect(accepted.snapshot.origin?.actionPolicy?.approvalProfileId).toBe('builtin:full-trust');
+        expect(accepted.snapshot.origin?.actionPolicy?.approvalProfileId).toBe(STORED_APPROVAL_PROFILE.id);
       }
       const inputs: unknown[] = [];
       const conversations = createProductionWorkflowConversationOwner({ credentials, serverId: 'server-1', machineId: workspace.machineId,
@@ -4589,6 +4680,10 @@ describe('workflow Session step executor', () => {
         } });
         expect(reservations).toEqual([]); expect(launches).toEqual([]); expect(births).toEqual([]);
         expect(invitationCards).toBe(1);
+        if (profile) {
+          expect(stored?.actionArgs).toMatchObject({ participant: { launch: { profileId: profile.id } } });
+          expect(stored).not.toHaveProperty('launchProfile');
+        }
         if (policy === 'composed-stop') {
           await vi.waitFor(() => expect(approvalReads).toBeGreaterThan(0));
           lifetime.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
@@ -4650,8 +4745,9 @@ describe('workflow Session step executor', () => {
         else expect(await running).toMatchObject({ result: { state: 'succeeded' } });
         expect(store.list().find(row => row.blockId === 'review')).toMatchObject({ recordId: held?.recordId, lifecycle: 'completed' });
         expect(reservations).toHaveLength(1); expect(launches).toHaveLength(1); expect(births).toHaveLength(1);
+        if (profile) expect(launches[0]).toMatchObject({ profileId: profile.id, permissionMode: 'read-only' });
         if (policy === 'composed-replay-profile') expect(births[0]).toMatchObject({ ownerMetadata: {
-          v: { runtime: { approvalProfileId: 'builtin:full-trust' } },
+          v: { runtime: { approvalProfileId: STORED_APPROVAL_PROFILE.id } },
         } });
         expect(inputs).toEqual(mixed ? [addressed(existing.sessionId), addressed('new-session')] : [addressed('new-session')]);
         expect(invitationCards).toBe(1);
@@ -4668,7 +4764,7 @@ describe('workflow Session step executor', () => {
     }
     const invoke = () => create({ selection: {}, launch, creationKey, ...(frozenRole ? { frozenRole } : {}),
       origin: { kind: 'direct', actionPolicy: { surface, authority: policy === 'require' ? 'present_user' : 'account_automation',
-        actionsSettings: settings, ...(frozenRole ? { approvalProfileId: 'builtin:full-trust' } : {}) }, authenticatedStarterV1: {
+        actionsSettings: settings, ...(frozenRole ? { approvalProfileId: STORED_APPROVAL_PROFILE.id } : {}) }, authenticatedStarterV1: {
           requestRef: 'authenticated-start', requester: { serverId: 'srv_home', accountId: 'account-1' },
         } },
       ...(retainedInvitationApproval ? { retainedInvitationApproval } : {}),
@@ -4747,7 +4843,7 @@ describe('workflow Session step executor', () => {
     const launches = installSessionCreationTransport();
     const agentTarget = { kind: 'agent' as const,
       identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
-    const profile = LaunchProfileV2Schema.parse({ v: 2, id: 'role-profile', name: 'Role Profile',
+    const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'role-profile', name: 'Role Profile',
       extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {
         'agent:happier.agent.claude/claude': 'read-only',
       }, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {
@@ -4756,7 +4852,7 @@ describe('workflow Session step executor', () => {
     installWorkflowLaunchProfileAccount({ token: 'token', encryption: null }, profile);
     const offered = { kind: 'model' as const, launch: {
       executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
-      directory: { kind: 'path' as const, path: '/review' }, agentTarget, roleId: 'builder',
+      directory: { kind: 'path' as const, path: '/review' }, agentTarget, roleId: 'builder', profileId: profile.id,
       connectedServices: { v: 2 as const, bindingsByServiceId: {} },
       teamCredentialBindings: [{ v: 1 as const, slot: { kind: 'provider_model' as const },
         resourceId: 'credential-1', expectedResourceRevision: 7, deliveryMode: 'brokered' as const, teamId: 'team-1' }],
@@ -4771,8 +4867,7 @@ describe('workflow Session step executor', () => {
           directory: '/repo', checkoutRootPath: '/repo' } }, origin: { kind: 'direct' },
         authorization: { principal: { kind: 'host' } } }, admission: { kind: 'user' },
       roleSelection: { settingsOverrides: { builder: { roleId: 'builder',
-        engine: { agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'role-model', effort: 'high' },
-        profileId: 'role-profile' } } },
+        engine: { agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'role-model', effort: 'high' } } } },
       effects: { resolveTargetAvailability: async () => true, readLaunchProfile: async () => profile } });
     expect(accepted.ok).toBe(true);
     if (!accepted.ok) return;

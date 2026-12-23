@@ -95,14 +95,20 @@ export async function dispatchSessionAwareness(inv: Pick<CoreInvocation, 'action
                   ...(listRequest.cursor ? { cursor: listRequest.cursor } : {}),
                 })
             : listRequest.query;
+          // Choose the Voice view after admission so the published tool only
+          // needs to accept its paging arguments.
+          const defaultToAwareness = ctx.surface === 'voice' && ctx.voiceActionTransport === 'mounted_client'
+            && listRequest.view === undefined && listRequest.includeLastMessagePreview !== true;
+          const view = defaultToAwareness ? SESSION_LIST_AWARENESS_VIEW_V1 : listRequest.view;
           const res = await deps.sessionList({
             context: ctx,
             ...(listRequest.project ? { project: listRequest.project } : {}),
             ...(query !== undefined ? { query } : {}),
-            ...(listRequest.view !== undefined ? { view: listRequest.view } : {}),
+            ...(view !== undefined ? { view } : {}),
             ...(query === undefined && listRequest.limit !== undefined ? { limit: listRequest.limit } : {}),
             ...(query === undefined && hasOwn(data, 'cursor') ? { cursor: listRequest.cursor ?? null } : {}),
-            ...(listRequest.includeLastMessagePreview !== undefined ? { includeLastMessagePreview: listRequest.includeLastMessagePreview } : {}),
+            ...(!defaultToAwareness && listRequest.includeLastMessagePreview !== undefined
+              ? { includeLastMessagePreview: listRequest.includeLastMessagePreview } : {}),
             ...(query === undefined && listRequest.activeOnly !== undefined ? { activeOnly: listRequest.activeOnly } : {}),
             ...(query === undefined && listRequest.archivedOnly !== undefined ? { archivedOnly: listRequest.archivedOnly } : {}),
             ...(listRequest.includeSystem !== undefined ? { includeSystem: listRequest.includeSystem } : {}),
@@ -128,7 +134,7 @@ export async function dispatchSessionAwareness(inv: Pick<CoreInvocation, 'action
               error: SESSION_LIST_QUERY_UPDATE_REQUIRED_ERROR_CODE,
             };
           }
-          if (listRequest.view === SESSION_LIST_AWARENESS_VIEW_V1) {
+          if (view === SESSION_LIST_AWARENESS_VIEW_V1) {
             // A host that ignored `view` answers with an ordinary summary list. Refusing it here
             // is what stops an awareness caller from projecting a summary locally and reporting
             // success against an older host (AWI-09).

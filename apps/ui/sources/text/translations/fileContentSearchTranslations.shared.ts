@@ -18,6 +18,7 @@ export const fileContentSearchTranslationsEnglish = { "en": {
         invalidPattern: "The regular expression is invalid. Edit the pattern and try again.",
         unavailable: "Text search is unavailable. Check the machine connection.",
         noFolder: "Open a project or folder to search the text in its files.",
+        rootTooBroad: "This folder is too broad to search. Choose a project folder instead.",
         placeholder: "Search files, sessions, settings and more",
         matchCase: "Match case",
         regex: "Regular expression",

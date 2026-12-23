@@ -171,7 +171,9 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
     : noneLinked ? [t('usage.board.work.noneLinked'), linksNotice.cause, linksReadAt].filter(Boolean).join(' · ') : null;
   // One project's row already is the total, and the page header already says this read state: nothing is left to draw under
   // the row, so no rule or line either (VISUAL-344 D2). The spoken total still carries the state.
-  const totalSaidAbove = summary.projects.length === 1 && allocationStatus !== null && allocationStatus === pageState;
+  // Any total says no state the page header already says ("All projects · Partial" under "As of … · Partial", USAGE 346 D6).
+  const stateSaidAbove = allocationStatus !== null && allocationStatus === pageState;
+  const totalSaidAbove = summary.projects.length === 1 && stateSaidAbove;
   // A read set of links still says when it was read, in the total's one quiet line (J-A35).
   const totalNote = linksReadAt;
   const totalNoteText = totalNote ? `${totalNote.charAt(0).toLocaleUpperCase()}${totalNote.slice(1)}` : null;
@@ -444,7 +446,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
         ])}
         totalRow={table ? [
           // An unread or partly read set of links is said in the total's own row, never alone under it (78 N11).
-          allocationStatus ? `${t('usage.board.work.allProjects')} · ${allocationStatus}` : t('usage.board.work.allProjects'),
+          allocationStatus && !stateSaidAbove ? `${t('usage.board.work.allProjects')} · ${allocationStatus}` : t('usage.board.work.allProjects'),
           '',
           new Set(summary.projects.flatMap((row) => row.sessionIds)).size,
           ...(linkedColumns || projects.some((entry) => entry.outcomes.length > 0)
@@ -518,7 +520,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
               <View style={styles.line}>
                 <Text style={[styles.totalLabel, title, styles.totalLabelWithStatus]} numberOfLines={2}>
                   {t('usage.board.work.allProjects')}
-                  <Text style={[styles.reasonLabel, caption]}>{` · ${allocationStatus}`}</Text>
+                  {stateSaidAbove ? null : <Text style={[styles.reasonLabel, caption]}>{` · ${allocationStatus}`}</Text>}
                 </Text>
                 <Text style={[styles.totalValue, title]}>{format(summary.total)}</Text>
               </View>

@@ -1,3 +1,8 @@
+import tweetnacl from 'tweetnacl';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../externalActionExecutionAuthorization.js';
+import { createEmptyActionAutomationPortV1 } from './actionAutomationAdmission.testkit.js';
+import { decideApprovalRequestTransition } from '../../approvals/approvalRequestTransition.js';
+import { resolveApprovalExecutor } from '../../approvals/resolveApprovalExecutor.js';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '../../crypto/accountMlDsa65.js';
 import { RpcError } from '../../rpc/errors.js';
 import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
@@ -7,7 +12,7 @@ import { SessionInputAdmissionResultV1Schema } from '../../sessions/messages/ses
 import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
 import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '../../auth/hostedTermsAcceptance.js';
-import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema } from '../../automations/automationApiV3.js';
+import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, HomeMonitorStoredAutomationDefinitionV1Schema } from '../../automations/automationApiV3.js';
 import type { AutomationDefinitionDetail, AutomationDefinitionReconcileRequest, AutomationTriggerDetail, AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
 import { WorkflowDefinitionCreateRequestV1Schema } from '../../workflows/actionsV1.js';
@@ -51,7 +56,7 @@ import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphe
 import { isAvailableE2eeAutomationAccountEncryptionV1, type AdmittedAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
 import { AutomationSourceSelectorIdV1Schema } from '../../automations/automationOccurrenceV1.js';
 import { DeploymentEnvironmentHeaderV1Schema, DeploymentBackupRunInputV1Schema } from '../../deployments/deploymentActionsV1.js';
-import { HEALTH_CHECK_EVENT_REFS_V1 } from '../../deployments/healthCheckV1.js';
+import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '../../deployments/healthCheckV1.js';
 import { createSavedHealthTransitionSourceInstanceIdV1 } from '../../deployments/healthCheckSourceV1.js';
 
 import type { ArtifactRevisionProvenanceV1, ArtifactSavedByV1 } from '../../artifacts/artifactBinaryV1.js';
@@ -147,6 +152,38 @@ it('arms a Project schedule on definition creation, preserving Home refusal and 
     assignments: [{ machineId: project.machineId, enabled: true }],
     triggers: [{ id: triggerId, enabled: true, schedule: trigger.schedule }],
   }]);
+});
+
+it('schedules a Role step only when the Role or this Machine names an Agent for it', async () => {
+  const { deps, rows } = fixture();
+  const scout = WorkflowDefinitionV1Schema.parse({ ...definition, defaults: { roleId: 'scout' } });
+  const conditional = WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [definition.blocks[0], { kind: 'if', id: 'gate',
+    when: { kind: 'exists', value: { kind: 'literal', value: true } },
+    then: [{ ...definition.blocks[0], id: 'maybe', execution: { roleId: 'scout' } }], otherwise: [] }] });
+  const caller = { surface: 'ui' as const, authority: 'present_user' as const };
+  let defaultAgent: typeof definition.defaults.agentTarget;
+  let reads = 0;
+  const actions = createWorkflowTriggerActions({ ...deps, resolveMaterializer: async () => {
+    reads += 1;
+    return { effects: { resolveTargetAvailability: async () => true, readDefaultSessionAgentTarget: async () => defaultAgent } };
+  } });
+  const add = (source: typeof scout, extra: object = {}) => actions.add({ target: { kind: 'inline', definition: source }, project, trigger, ...extra }, caller);
+  await expect(add(scout)).rejects.toMatchObject({ code: 'target_unavailable',
+    details: { reason: 'engine_unavailable', roleId: 'scout', blockId: 'prompt' } });
+  await expect(actions.saveWorkflowSchedule({ definitionId: 'c0cc39e1-a511-4168-a533-ff1f4f28a473', definition: scout,
+    metadata: { title: 'Digest' }, project, triggers: [{ triggerId: '7dc5735c-2924-4a63-ae9a-bd025ab40fdd', trigger }] }, caller))
+    .rejects.toMatchObject({ code: 'target_unavailable', details: { reason: 'engine_unavailable' } });
+  expect(rows.size).toBe(0);
+  // A person can keep it switched off, and a step an If may skip is the Run's to refuse.
+  await add(scout, { trigger: { ...trigger, enabled: false } });
+  await add(conditional);
+  await add(scout, { roleOverrides: [{ roleId: 'scout', engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } }] });
+  defaultAgent = definition.defaults.agentTarget;
+  await add(scout);
+  expect(rows.size).toBe(4);
+  reads = 0;
+  await add(definition);
+  expect(reads).toBe(0);
 });
 
 it('retains the saved trigger identity when the Home refuses a webhook subscription', async () => {
@@ -308,6 +345,72 @@ it('keeps Cloud Social placement on the Automation while authoring from a Machin
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined);
 });
 
+it('keeps Cloud Learning schedules separate from Machine Workflows, rejects conflicting Sites and reopens the admitted Site for legacy inputs', async () => {
+  const f = fixture();
+  const automation = f.deps.automations;
+  const workflow = 'plugin:happier.seo/seo-deploy-impact-learning';
+  let machineOffline = false;
+  const actions = createWorkflowTriggerActions({
+    ...f.deps,
+    async resolveWorkflow(ref) {
+      if (machineOffline) throw Object.assign(new Error('Selected Machine is offline'), { code: 'source_unavailable' });
+      const resolved = await resolveWorkflowDefinitionRefV1(ref, {
+        readPluginWorkflows: async () => [{ workflow, pluginId: 'happier.seo', version: '1',
+          title: 'Deploy impact', definition }],
+      });
+      if (resolved) return resolved;
+      throw new Error('Unexpected Workflow source');
+    },
+    automations: { ...automation, async create(input, ...args) {
+      const saved = await automation.create(input, ...args);
+      if (input.cloudGrowth?.jobKind !== 'workflow_template') return saved;
+      const siteId = input.cloudGrowth.siteId;
+      const hosted = { ...saved, hostedWorkflow: true as const, ...(siteId == null ? {} : { hostedWorkflowSiteId: siteId }) };
+      f.rows.set(saved.id, hosted);
+      return hosted;
+    } },
+  });
+  const add = (siteId: string, authoringProject?: typeof project) => actions.add({ workflow,
+    ...(authoringProject ? { project: authoringProject } : {}), trigger, inputs: { siteId },
+    cloudGrowth: { jobKind: 'workflow_template', workflow, siteId } });
+  const first = await add('first-site', project);
+  const second = await add('second-site');
+  const conflict = { siteId: 'second-site' };
+  const expectedTarget = { jobKind: 'workflow_template' as const, workflow, siteId: 'first-site' };
+  await expect(actions.add({ workflow, project, trigger, inputs: conflict, cloudGrowth: expectedTarget }))
+    .rejects.toMatchObject({ code: 'invalid_input' });
+  await expect(actions.update({ automationId: first.set.automationId, expectedRevision: first.set.revision,
+    patch: { inputs: conflict } })).rejects.toMatchObject({ code: 'invalid_input' });
+  const machine = await actions.add({ workflow, project, trigger, inputs: { siteId: 'machine-site' } });
+  expect(new Set([first.set.automationId, second.set.automationId, machine.set.automationId]).size).toBe(3);
+  expect([...f.rows.values()].map(row => ({ assignments: row.assignments.map(a => a.machineId),
+    triggers: row.triggers.length }))).toEqual([
+    { assignments: [], triggers: 1 }, { assignments: [], triggers: 1 },
+    { assignments: [project.machineId], triggers: 1 },
+  ]);
+  const retained = f.rows.get(first.set.automationId)!;
+  const legacyMismatch = { ...retained, hostedWorkflowSiteId: 'second-site' };
+  f.rows.set(retained.id, legacyMismatch);
+  machineOffline = true;
+  const { sets } = await actions.list({ workflow });
+  expect(sets).toEqual(expect.arrayContaining([
+    expect.objectContaining({ automationId: first.set.automationId, hostedWorkflow: true, health: 'available',
+      context: expect.objectContaining({ inputs: conflict }), placements: [] }),
+    expect.objectContaining({ automationId: second.set.automationId, hostedWorkflow: true, health: 'available',
+      context: expect.objectContaining({ inputs: { siteId: 'second-site' } }), placements: [] }),
+    expect.objectContaining({ automationId: machine.set.automationId, health: 'source_unavailable' }),
+  ]));
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const paused = await actions.update({ automationId: first.set.automationId, expectedRevision: first.set.revision,
+    patch: { enabled: false } }, caller);
+  expect(paused.set).toMatchObject({ automationId: first.set.automationId, enabled: false, placements: [],
+    triggers: [expect.objectContaining({ id: first.triggerId })] });
+  const resumed = await actions.update({ automationId: first.set.automationId, expectedRevision: paused.set.revision,
+    patch: { enabled: true } }, caller);
+  expect(resumed.set).toMatchObject({ automationId: first.set.automationId, enabled: true, placements: [],
+    triggers: [expect.objectContaining({ id: first.triggerId })] });
+});
+
 it('preserves the typed placement refusal before saving a hosted trigger with a content-reading child', async () => {
   const child = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [
     { kind: 'action', id: 'private-status', actionId: 'session.status.get',
@@ -324,6 +427,37 @@ it('preserves the typed placement refusal before saving a hosted trigger with a 
   expect(result).toMatchObject({ ok: false, errorCode: 'placement_requires_session_machine',
     details: { blockId: 'private-status' } });
   expect(f.rows.size).toBe(0);
+});
+
+it.each(['create', 'rearm'] as const)('refuses to %s a Restricted Automation whose saved child needs a private Session Preset', async operation => {
+  const child = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: definition.defaults, blocks: [
+    { kind: 'step', id: 'private-start', document: { text: 'Review', references: [], attachments: [] },
+      execution: { executionTarget: { kind: 'session' }, profileId: 'private-session-preset' },
+      input: [], result: { kind: 'text' } },
+  ] });
+  const f = fixture(child);
+  const target = { kind: 'inline' as const, definition: WorkflowDefinitionV1Schema.parse({
+    version: 1, defaults: {}, blocks: [{ kind: 'workflow', id: 'child', workflowRef: workflow, input: {} }],
+  }) };
+  const draft = { target, project: { ...project, sessionPlacement: {
+    kind: 'preset' as const, homeId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z', presetId: 'hosted-machine-preset',
+  } }, trigger };
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const prepareArm = vi.fn<NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>>(async () => null);
+  const actions = createWorkflowTriggerActions({ ...f.deps, prepareArm });
+  const saved = operation === 'rearm' ? await actions.add(draft, caller) : undefined;
+  const before = [...f.rows.entries()];
+  const request = saved
+    ? actions.update({ automationId: saved.set.automationId, expectedRevision: saved.set.revision,
+      patch: {}, armingCustody: 'hosted' }, caller)
+    : actions.add({ ...draft, armingCustody: 'hosted' }, caller);
+
+  const refusal = await request.catch(error => normalizeWorkflowActionThrownError(error, undefined, true,
+    saved ? 'workflow.trigger.update' : 'workflow.trigger.add'));
+  expect(refusal).toMatchObject({ ok: false, errorCode: 'placement_cannot_read_private_session_preset',
+    details: { blockId: 'private-start' } });
+  expect(prepareArm).not.toHaveBeenCalled();
+  expect([...f.rows.entries()]).toEqual(before);
 });
 
 it('lets an Agent request a detached Cloud Social Run through server admission without a Machine assignment', async () => {
@@ -348,6 +482,81 @@ it('admits a Cloud Search Console interval without a Machine assignment', async 
     secret: { resourceId: 'saved-gsc', revision: 1 } } as const;
   await actions.add({ target: { kind: 'inline', definition }, project, cloudGrowth, trigger });
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined);
+});
+
+it.each(['move', 'pause and renew'] as const)('can %s an existing Search Console trigger without replacing its identity', async lifecycle => {
+  const f = fixture();
+  const legacyGrowth = { siteId: 'site-one', jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
+    connectedAccountId: 'gsc-one', secret: { resourceId: 'saved-gsc', revision: 1 } } as const;
+  const initial = await f.actions.add({ target: { kind: 'inline', definition }, project, cloudGrowth: legacyGrowth, trigger });
+  const triggerId = initial.set.triggers[0]!.id;
+  const cloudGrowth = { ...legacyGrowth, secret: { issuer: 'private_broker', resourceId: 'broker:test-gsc', revision: 2 } } as const;
+  const enrollment = { binding: { homeId: 'home', brokerId: 'broker', accountId: 'account-a', tenantId: 'tenant',
+    projectId: cloudGrowth.siteId, resourceId: cloudGrowth.secret.resourceId, resourceRevision: 2 }, property: cloudGrowth.gscProperty,
+    connectedAccountId: cloudGrowth.connectedAccountId, accountSigningPublicKey: 'A'.repeat(2603), proofLifetimeMs: 60_000 };
+  const startsAt = Date.now() + trigger.schedule.everyMs;
+  const preparePrivateGscSchedule = vi.fn(async () => ({ startsAt, enrollment }));
+  const withdrawPrivateGscSchedule = vi.fn(async () => {});
+  const reconcile = vi.fn<WorkflowTriggerActionsDependencies['automations']['reconcile']>(async (id, request) => {
+    const saved = await f.deps.automations.reconcile(id, request);
+    if (request.cloudGrowth?.jobKind !== 'gsc_sync') return saved;
+    const projected = { ...saved, cloudGscSchedule: { siteId: request.cloudGrowth.siteId,
+      property: request.cloudGrowth.gscProperty, issuer: request.cloudGrowth.secret.issuer ?? 'home' as const } };
+    f.rows.set(id, projected);
+    return projected;
+  });
+  const actions = createWorkflowTriggerActions({ ...f.deps, preparePrivateGscSchedule, withdrawPrivateGscSchedule,
+    automations: { ...f.deps.automations, reconcile } });
+  const input = { automationId: initial.set.automationId, triggerId, expectedRevision: initial.set.revision, patch: { cloudGrowth } };
+  const installed = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  await expect(actions.update(input, ownCaller)).rejects.toMatchObject({ code: 'present_user_required' });
+  expect(reconcile).not.toHaveBeenCalled();
+  const written = await actions.update(input, installed);
+  expect(written.triggerId).toBe(triggerId);
+  expect(written.set.automationId).toBe(initial.set.automationId);
+  expect(preparePrivateGscSchedule).toHaveBeenCalledWith({ cloudGrowth, automationId: initial.set.automationId, triggerId,
+    triggerRevision: 1, schedule: trigger.schedule }, undefined);
+  expect(reconcile).toHaveBeenCalledWith(initial.set.automationId, expect.objectContaining({
+    cloudGrowth, assignments: [], triggers: [expect.objectContaining({ triggerId, enabled: true,
+      trigger: { kind: 'schedule', schedule: trigger.schedule, advanceRevision: true }, intervalStartsAt: startsAt })],
+  }), expect.anything(), undefined, undefined);
+  if (lifecycle === 'move') return;
+
+  const paused = await actions.update({ automationId: written.set.automationId, triggerId,
+    expectedRevision: written.set.revision, patch: { enabled: false } }, installed);
+  expect(paused.set.triggers[0]).toMatchObject({ id: triggerId, enabled: false });
+  expect(withdrawPrivateGscSchedule).toHaveBeenCalledOnce();
+  const renew = { ...input, expectedRevision: paused.set.revision };
+  await expect(actions.update(renew, ownCaller)).rejects.toMatchObject({ code: 'present_user_required' });
+  await expect(actions.update(renew, installed)).resolves.toMatchObject({
+    set: { automationId: initial.set.automationId, enabled: true, triggers: [{ id: triggerId, enabled: true }] },
+  });
+});
+
+it('requires installed consent and preserves the exact first Search Console occurrence', async () => {
+  const f = fixture();
+  const firstOccurrence = Date.now() + trigger.schedule.everyMs;
+  const create = vi.fn(f.deps.automations.create);
+  const cloudGrowth = { siteId: 'site-one', jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com', connectedAccountId: 'gsc-one',
+    secret: { issuer: 'private_broker', resourceId: 'broker:test-gsc', revision: 1 } } as const;
+  const input = { target: { kind: 'inline' as const, definition }, project, cloudGrowth, trigger };
+  const installed = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const withoutProof = createWorkflowTriggerActions({ ...f.deps, automations: { ...f.deps.automations, create } });
+  await expect(withoutProof.add(input, installed)).rejects.toMatchObject({ code: 'broker_signer_unavailable' });
+  const enrollment = { binding: { homeId: 'home', brokerId: 'broker', accountId: 'account-a', tenantId: 'tenant',
+    projectId: cloudGrowth.siteId, resourceId: cloudGrowth.secret.resourceId, resourceRevision: 1 }, property: cloudGrowth.gscProperty,
+    connectedAccountId: cloudGrowth.connectedAccountId, accountSigningPublicKey: 'A'.repeat(2603), proofLifetimeMs: 60_000 };
+  const preparePrivateGscSchedule = vi.fn(async () => ({ startsAt: firstOccurrence, enrollment }));
+  const actions = createWorkflowTriggerActions({ ...f.deps, preparePrivateGscSchedule, automations: { ...f.deps.automations, create } });
+  await expect(actions.add(input, ownCaller)).rejects.toMatchObject({ code: 'present_user_required' });
+  expect(create).not.toHaveBeenCalled();
+  expect(preparePrivateGscSchedule).not.toHaveBeenCalled();
+  const written = await actions.add(input, installed);
+  const triggerId = written.set.triggers[0]?.id;
+  expect(preparePrivateGscSchedule).toHaveBeenCalledWith({ cloudGrowth, automationId: written.set.automationId,
+    triggerId, triggerRevision: 0, schedule: trigger.schedule }, undefined);
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [],
+    triggers: [{ triggerId, trigger, intervalStartsAt: firstOccurrence }] }), undefined, undefined);
 });
 
 it('accepts a Cloud SEO trigger for the same Environment that supplies the succeeded receipt', () => {
@@ -676,6 +885,76 @@ function fixture(savedDefinition = definition) {
   };
 }
 
+it.each(['rejects', 'succeeds'] as const)('keeps a signed Account schedule open if the deciding app closes as verification %s', async verification => {
+  const f = fixture();
+  const actionId = 'workflow.trigger.add';
+  const home = 'home-one';
+  const accountId = 'account-one';
+  const input = { workflow, project, trigger };
+  const target = { kind: 'machine', machineId: project.machineId, project } as const;
+  const originContext = { runtimeAccountId: accountId, serverId: home, serverIdentityId: home,
+    actionCaller: { kind: 'host' } } as const;
+  const signer = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+  const authorization = { v: 1, token: 'signed-schedule-request', binding: {
+    accountId, authentication: { kind: 'terminal', tokenEpoch: 0 }, serverIdentityId: home,
+    machineId: project.machineId, custodianAccountId: accountId, installationId: 'schedule-installation',
+    actionId, requestId: 'schedule-request', target, requestEnvelopeDigest: 'a'.repeat(43),
+  } } as const;
+  const closed = new AbortController();
+  let stored: ApprovalRequest | null = null;
+  const writes: ApprovalRequest['status'][] = [];
+  const executor = f.executor(f.actions, {
+    actionAutomations: createEmptyActionAutomationPortV1(accountId),
+    approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'schedule-approval' }; },
+    approvalsGet: async () => structuredClone(stored),
+    approvalsUpdate: async ({ request, expectedStatus }) => {
+      if (!stored) throw new Error('Missing approval');
+      const next = ApprovalRequestV2Schema.parse(request);
+      const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
+      if (transition.ok) {
+        stored = next;
+        writes.push(next.status);
+      }
+      return transition;
+    },
+    admitOpenApprovalDecision: ({ request }) => resolveApprovalExecutor(request).kind === 'app' ? { kind: 'local' } : null,
+    approvalRequestApprovedReplay: async () => null,
+    isApprovalExecutionOriginCurrent: async ({ origin, request, signal }) => {
+      if (signal === closed.signal) {
+        closed.abort();
+        if (verification === 'rejects') signal.throwIfAborted();
+      }
+      return Boolean(origin.target && verifyExternalActionApprovalInputV1({ authorizationToken: authorization.token,
+        actionId: request.actionId, input: request.actionArgs, target: origin.target,
+        publicKey: signer.publicKey, signature: origin.externalActionInputSignature ?? '' }));
+    },
+  });
+  const proposed = await executor.execute(actionId, input, { ...originContext, surface: 'cli', authority: 'present_user',
+    machineId: project.machineId, actionRequestId: authorization.binding.requestId, externalActionTarget: target,
+    externalActionExecutionAuthorization: authorization,
+    actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }),
+    signExternalActionApprovalInput: ({ actionId, input, target, authorization }) => signExternalActionApprovalInputV1({
+      actionId, input, target, authorizationToken: authorization.token, privateKey: signer.secretKey,
+    }),
+  });
+  expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+  expect(stored).toMatchObject({ status: 'open', automaticChecks: { phase: 'consent', selectionStatus: 'ready', selected: [] } });
+  const review = { artifactId: 'schedule-approval', decision: 'approve' } as const;
+  const app = { ...originContext, surface: 'ui', authority: 'present_user' } as const;
+  expect(await executor.execute('approval.request.decide', review, { ...app, signal: closed.signal })).toMatchObject({ ok: false });
+  expect(stored).toMatchObject({ status: 'open' });
+  expect(writes).toEqual([]);
+  expect(f.rows.size).toBe(0);
+  const approved = await executor.execute('approval.request.decide', review, app);
+  expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+  expect(f.rows.size).toBe(1);
+  expect(await executor.execute('approval.request.decide', review, app)).toMatchObject({ ok: true, result: { status: 'executed' } });
+  expect(f.rows.size).toBe(1);
+  expect(writes).toEqual(['executing', 'executed']);
+  expect(stored).toMatchObject({ automaticChecks: { phase: 'passed', selectionStatus: 'ready', selected: [],
+    humanDecision: { kind: 'approve', authority: 'present_user', decidingAccountId: accountId } } });
+});
+
 describe('server-owned Action subject reach', () => {
   it.each(['before', 'after'] as const)('writes an explicit Machine subject for %s without a host reach resolver', async phase => {
     const f = fixture();
@@ -828,6 +1107,27 @@ describe('profile subject mutation admission', () => {
       expect(actionId === 'workflow.trigger.update' ? f.rows.get(row.id)?.triggers[0]?.enabled
         : f.rows.get(row.id)?.triggers.length).toBe(actionId === 'workflow.trigger.update' ? false : 0);
     });
+
+  it('reports a saved trigger whose change lets outside events run under another choice than the restricted default', async () => {
+    const f = fixture();
+    const pullRequest = { repository: 'acme/app', number: 42 };
+    const pull = { kind: 'prComment' as const, pullRequest };
+    const { enabled: _enabled, ...schedule } = trigger;
+    const changes = async (choice: Record<string, unknown>, patch: Record<string, unknown>) => {
+      const saved = await f.actions.add({ workflow, project, trigger, ...choice } as Parameters<typeof f.actions.add>[0]);
+      const row = f.rows.get(saved.set.automationId)!;
+      const prepared = await f.actions.prepareMutation({ actionId: 'workflow.trigger.update', context: { surface: 'agent', approvalProfileId: 'custom:own' },
+        input: { automationId: row.id, triggerId: saved.triggerId!, expectedRevision: row.templateVersion, patch } } as Parameters<typeof f.actions.prepareMutation>[0]);
+      return prepared.workflowTriggerMutationAdmission?.changesProfile;
+    };
+    // The schedule's saved choice was harmless; a pull request comment would now start work with it.
+    expect(await changes({ approvalProfileId: 'custom:own' }, { trigger: pull })).toBe(true);
+    expect(await changes({ approvalProfileId: null }, { trigger: pull })).toBe(true);
+    expect(await changes({ approvalProfileId: 'builtin:external_restricted' }, { trigger: pull })).toBe(false);
+    expect(await changes({}, { trigger: pull })).toBe(false);
+    expect(await changes({ approvalProfileId: 'custom:own' }, { trigger: schedule })).toBe(false);
+    expect(await changes({ approvalProfileId: 'custom:own' }, { enabled: false })).toBe(false);
+  });
 
   it.each(['workflow.trigger.add', 'workflow.trigger.update'] as const)(
     'asks when %s introduces a profile subject and keeps ordinary schedule edits available', async actionId => {
@@ -1799,7 +2099,182 @@ const deploymentEventTrigger = { kind: 'pluginEvent' as const, enabled: true,
     machineId: project.machineId, materializationId: 'github-install', pluginId: 'happier.scm.forge.github' } },
   filter: null, maximumObservationAgeMs: null };
 
+it('keeps a paused Folder observation off when an MCP caller adds a disabled draft of the same source', async () => {
+  const f = fixture();
+  const creates = vi.fn(f.deps.automations.create);
+  const reconciles = vi.fn(f.deps.automations.reconcile);
+  const host = createAccountWorkflowTriggerActions({
+    automations: { ...f.deps.automations, create: creates, reconcile: reconciles,
+      listDetails: async input => {
+        const query = AutomationDefinitionDetailsRequestSchema.parse({ ...input, details: true });
+        return AutomationDefinitionDetailsResponseSchema.parse({
+          automations: [...f.rows.values()].filter(row => query.automationIds?.includes(row.id)), nextCursor: null,
+        });
+      },
+    },
+    resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+    randomBytes: length => new Uint8Array(length).fill(3), resolveWorkflow: f.deps.resolveWorkflow,
+    newId: () => crypto.randomUUID(),
+  });
+  const eventRef = { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' };
+  const input = {
+    observationOnly: { kind: 'observationOnly' as const,
+      deploymentEnvironment: { serverId: 'home', projectSourceId: 'project', environmentId: 'staging' } },
+    trigger: { ...deploymentEventTrigger, eventRef, sourceInstanceId: 'selected-inbox',
+      sourceConfig: { v: 1, machineId: project.machineId, directoryPath: '/files/inbox' },
+      observationTransport: { kind: 'checkpointedPull' as const,
+        watcherMaterializationRef: { pluginId: eventRef.pluginId, machineId: project.machineId, materializationId: 'services' } } },
+  };
+  const added = await host.add(input);
+  await host.update({ automationId: added.set.automationId, expectedRevision: added.set.revision, patch: { enabled: false } });
+  const paused = structuredClone(f.rows.get(added.set.automationId));
+  expect(paused?.enabled).toBe(false);
+  expect(paused?.triggers[0]?.enabled).toBe(true);
+  creates.mockClear();
+  reconciles.mockClear();
+  const result = await f.executor(host).execute('workflow.trigger.add', {
+    ...input, trigger: { ...input.trigger, enabled: false },
+  }, { surface: 'mcp', authority: 'account_automation', interactivePresentation: 'unavailable',
+    actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'workflow.trigger.add': ['mcp'] } }) });
+  expect(result).toMatchObject({ ok: true });
+  expect(f.rows.get(added.set.automationId)?.enabled).toBe(false);
+  expect(f.rows.get(added.set.automationId)).toEqual(paused);
+  expect(creates).not.toHaveBeenCalled();
+  expect(reconciles).not.toHaveBeenCalled();
+});
+
+it.each(['exact', 'folder', 'watcher', 'child-off'] as const)(
+  'applies an approved Folder Add to the exact paused source or refuses unchanged (%s)', async (variant) => {
+    const f = fixture();
+    const creates = vi.fn(f.deps.automations.create);
+    const reconciles = vi.fn(f.deps.automations.reconcile);
+    const host = createAccountWorkflowTriggerActions({
+      automations: { ...f.deps.automations, create: creates, reconcile: reconciles,
+        listDetails: async input => {
+          const query = AutomationDefinitionDetailsRequestSchema.parse({ ...input, details: true });
+          return AutomationDefinitionDetailsResponseSchema.parse({
+            automations: [...f.rows.values()].filter(row => query.automationIds?.includes(row.id)), nextCursor: null,
+          });
+        },
+      },
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      randomBytes: length => new Uint8Array(length).fill(3), resolveWorkflow: f.deps.resolveWorkflow,
+      newId: () => crypto.randomUUID(),
+    });
+    const eventRef = { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' };
+    const input = {
+      observationOnly: { kind: 'observationOnly' as const,
+        deploymentEnvironment: { serverId: 'home', projectSourceId: 'project', environmentId: 'staging' } },
+      trigger: { ...deploymentEventTrigger, eventRef, sourceInstanceId: 'selected-inbox',
+        sourceConfig: { v: 1, machineId: project.machineId, directoryPath: '/files/inbox' },
+        observationTransport: { kind: 'checkpointedPull' as const,
+          watcherMaterializationRef: { pluginId: eventRef.pluginId, machineId: project.machineId, materializationId: 'services' } } },
+    };
+    const added = await host.add(input);
+    if (variant === 'child-off') {
+      await host.update({ automationId: added.set.automationId, triggerId: added.triggerId,
+        expectedRevision: added.set.revision, patch: { enabled: false } });
+    }
+    const beforePause = f.rows.get(added.set.automationId)!;
+    await host.update({ automationId: added.set.automationId,
+      expectedRevision: beforePause.templateVersion, patch: { enabled: false } });
+    const paused = structuredClone(f.rows.get(added.set.automationId));
+    expect(paused?.enabled).toBe(false);
+    expect(paused?.triggers).toMatchObject([{ id: added.triggerId, enabled: variant !== 'child-off' }]);
+    creates.mockClear();
+    reconciles.mockClear();
+    let approval: ApprovalRequest | null = null;
+    const executor = f.executor(host, {
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { 'workflow.trigger.add': { approvalRequiredSurfaces: ['cli'] } } }),
+      approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'folder-review' }; },
+      approvalsGet: async () => approval,
+      approvalsUpdate: async ({ request }) => { approval = request; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    const request = { ...input, trigger: { ...input.trigger,
+      sourceConfig: { ...input.trigger.sourceConfig, directoryPath: variant === 'folder' ? '/files/other' : '/files/inbox' },
+      observationTransport: { ...input.trigger.observationTransport,
+        watcherMaterializationRef: { ...input.trigger.observationTransport.watcherMaterializationRef,
+          machineId: variant === 'watcher' ? 'other-machine' : project.machineId } },
+    } };
+    const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home',
+      runtimeAccountId: 'owner', actionRequestId: 'folder-add-review', actionCaller: { kind: 'host' as const } };
+    expect(await executor.execute('workflow.trigger.add', request, { ...context, surface: 'cli' }))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(f.rows.get(added.set.automationId)).toEqual(paused);
+    await executor.execute('approval.request.decide', { artifactId: 'folder-review', decision: 'approve' },
+      { ...context, actionRequestId: 'folder-add-decision' });
+    const terminal = ApprovalRequestV2Schema.parse(approval);
+    expect(terminal.execution?.ok).toBe(variant === 'exact');
+    if (variant === 'exact') {
+      if (!terminal.execution?.ok) throw new Error('Expected the exact Folder Add receipt');
+      const receipt = WorkflowTriggerWriteResultV1Schema.parse(terminal.execution.result);
+      expect(receipt).toMatchObject({ triggerId: added.triggerId, set: { automationId: added.set.automationId, enabled: true } });
+      expect(f.rows.get(added.set.automationId)?.triggers).toEqual(paused?.triggers);
+      expect(f.rows.get(added.set.automationId)?.triggers).toMatchObject([{ id: added.triggerId, enabled: true }]);
+      expect(reconciles).toHaveBeenCalledOnce();
+    } else {
+      expect(terminal.execution).toMatchObject({ ok: false, errorCode: 'invalid_input', details: { issues: [{
+        path: variant === 'folder' ? '/trigger/sourceConfig'
+          : variant === 'watcher' ? '/trigger/observationTransport' : '/trigger/enabled',
+      }] } });
+      expect(f.rows.get(added.set.automationId)).toEqual(paused);
+      expect(reconciles).not.toHaveBeenCalled();
+    }
+    expect(f.rows.size).toBe(1);
+    expect(creates).not.toHaveBeenCalled();
+  },
+);
+
 describe('Account source watcher assignment', () => {
+  it.each(['plain', 'e2ee'] as const)('adds a Machine Check beside a server-placed monitor in a %s Account', async mode => {
+    const f = fixture();
+    const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
+      ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
+      : { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+          material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
+    const host = createAccountWorkflowTriggerActions({ automations: f.deps.automations,
+      resolveEncryption: async () => encryption, randomBytes: length => new Uint8Array(length).fill(3),
+      resolveWorkflow: f.deps.resolveWorkflow, newId: () => crypto.randomUUID() });
+    const standalone = await host.add({ target: { kind: 'inline', definition }, project, trigger });
+    const row = f.rows.get(standalone.set.automationId)!;
+    // The Home placement route owns this persisted trigger shape, and retains the Account Workflow.
+    const monitor = AutomationDefinitionDetailSchema.parse({ ...row, enabled: false, triggers: [{
+      kind: 'pluginEvent', id: standalone.triggerId, revision: 1, enabled: true, createdAt: 1, updatedAt: 2,
+      eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor, sourceSelectorId: '00000000-0000-4000-8000-000000000001',
+      sourceContractVersion: 1, observation: { kind: 'checkpointedPull', watcher: null },
+      sourceStatus: null, sourceCatalogStatus: null,
+      triggerDefinitionEnvelope: JSON.stringify({
+        ...HomeMonitorStoredAutomationDefinitionV1Schema.parse({ v: 1, definition: { kind: 'http',
+          target: { endpoint: 'https://release.example/health', expectStatus: 200 }, intervalSeconds: 300,
+          timeoutMs: 1000, consecutiveFailuresBeforeAlerting: 1 } }),
+        consecutiveFailures: 0,
+      }),
+    }] });
+    f.rows.set(monitor.id, monitor);
+    const eventRef = HEALTH_CHECK_EVENT_REFS_V1.status;
+    const sourceConfig = { v: 1 as const, subject: { kind: 'environment' as const, environmentId: 'release' },
+      checks: [{ checkId: 'release-tcp', kind: { pluginId: eventRef.pluginId, localId: 'tcp' },
+        binding: { kind: 'healthCheck' }, config: { host: '127.0.0.1', port: 4050 },
+        periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 }] };
+    const savedCheck = host.add({
+      name: 'Release TCP', includeEventDefinition: true,
+      observationOnly: { kind: 'observationOnly',
+        deploymentEnvironment: { serverId: 'home', projectSourceId: 'project', environmentId: 'release' } },
+      trigger: { ...deploymentEventTrigger, eventRef, sourceInstanceId: 'release-check', sourceConfig, displayLabel: 'Release TCP',
+        observationTransport: { kind: 'checkpointedPull',
+          watcherMaterializationRef: { pluginId: eventRef.pluginId, machineId: project.machineId, materializationId: 'services' } } },
+    });
+    await expect(savedCheck).resolves.toMatchObject({
+      set: { enabled: true, triggers: [expect.objectContaining({ kind: 'pluginEvent', enabled: true, eventRef })] },
+      triggerDefinition: { definition: { sourceConfig } },
+    });
+    expect(f.rows.get(monitor.id)).toEqual(monitor);
+  });
+
   it.each(['profile:event', null] as const)('reopens a saved Event profile choice %s and marks an unavailable definition', async defaultApprovalProfileId => {
     const f = fixture();
     const encryption: AdmittedAutomationAccountEncryptionV1 = {
@@ -2067,18 +2542,20 @@ describe('Account source watcher assignment', () => {
     } });
     expect(environmentReads).toBe(1);
     const reloaded = createAccountWorkflowTriggerActions(previewParams);
-    const listed = WorkflowTriggerListResultV1Schema.parse(await reloaded.list({ scope: 'account_inline' }));
-    const incumbent = listed.sets.find(set => set.context?.deploymentPreview?.serverId === deploymentPreview.serverId
-      && set.context.deploymentPreview.environmentId === deploymentPreview.environmentId);
-    expect(incumbent).toMatchObject({ automationId: saved.set.automationId, context: { deploymentPreview } });
+    const selector = { deploymentPreviewEnrollment: deploymentPreview };
+    const listed = WorkflowTriggerListResultV1Schema.parse(await reloaded.list(selector));
+    const incumbent = listed.sets[0];
+    const reference = { ...deploymentPreview, projectSourceId: 'preview-source', previewRole: 'preview_admission' };
+    expect(incumbent).toMatchObject({ automationId: saved.set.automationId, deploymentEnvironment: reference });
+    expect(incumbent?.context?.deploymentPreview).toBeUndefined();
     if (!incumbent) throw new Error('Preview enrollment must find its saved Environment');
     await reloaded.update({ automationId: incumbent.automationId, expectedRevision: incumbent.revision,
       triggerId: saved.triggerId, patch: { project: { ...project, directory: '/changed' } } });
     expect(f.rows.get(saved.set.automationId)?.executionRecipe).toMatchObject({ deploymentEnvironment: {
       ...deploymentPreview, projectSourceId: 'preview-source', previewRole: 'preview_admission',
     } });
-    expect(await createAccountWorkflowTriggerActions(previewParams).list({ scope: 'account_inline' }))
-      .toMatchObject({ sets: [{ automationId: incumbent.automationId, context: { deploymentPreview } }] });
+    expect(await createAccountWorkflowTriggerActions(previewParams).list(selector))
+      .toMatchObject({ sets: [{ automationId: incumbent.automationId, deploymentEnvironment: reference }] });
     expect(environmentReads).toBe(1);
     expect(f.rows.size).toBe(1);
   });
@@ -3266,6 +3743,17 @@ describe('workflow trigger Automation composition', () => {
       .rejects.toMatchObject({ code: 'work_depth_exceeded' });
     expect(rows.size).toBe(0);
   });
+  it('refuses initial plugin Events before sealing Session birth', async () => {
+    const { deps, rows } = fixture();
+    // Forward the real fixture's sealing boundary so the refusal proves no birth effect is prepared.
+    const sealContext = vi.fn(deps.sealContext);
+    const actions = createWorkflowTriggerActions({ ...deps, sealContext });
+    await expect(actions.prepareSessionInitialTriggers({ preparedFinalSessionId: 'prepared-session', project,
+      initialTriggers: [{ target: { kind: 'inline', definition }, trigger: deploymentEventTrigger }],
+    })).rejects.toMatchObject({ code: 'target_unavailable' });
+    expect(sealContext).not.toHaveBeenCalled();
+    expect(rows.size).toBe(0);
+  });
   it('enables only the selected trigger of a disabled plural set in one revision transition', async () => {
     const { rows, actions } = fixture();
     const first = await actions.add({ workflow, project, trigger });
@@ -3506,6 +3994,45 @@ describe('workflow trigger Automation composition', () => {
     const afterRemoval = await actions.list({ lifetimeSession: { sessionId: 'session-one' } });
     expect(afterRemoval.sets.flatMap((set) => set.triggers)).toEqual([]);
     expect(afterRemoval.pullRequestLinks).toEqual([{ provider: 'github', ...selected, url: 'https://github.com/happier-dev/happier/pull/42' }]);
+  });
+
+  it('preserves the webhook removal warning when detaching the same set from a PR fails', async () => {
+    const { deps, rows, definitions } = fixture();
+    const detachFailure = Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+    const removeBinding = vi.fn(async () => { throw detachFailure; });
+    const actions = createWorkflowTriggerActions({ ...deps,
+      resolveSession: async () => ({ project, nativeGoalOwner: false }),
+      automations: { ...deps.automations,
+        delete: async (id) => ({ ...await deps.automations.delete(id),
+          removedRevision: 3, managedGithubRepositoryHookRemovalError: 'mcp_webhook_removal_unconfirmed' }),
+      },
+      pullRequests: { listLinks: async () => [], attach: async () => undefined, removeTrigger: removeBinding },
+    });
+    const setup = { lifetimeSession: { sessionId: 'session-one' }, target: { kind: 'workflow' as const, ref: workflow } };
+    const pluginId = 'happier.mcp.events';
+    const event = await actions.add({ ...setup, trigger: { ...deploymentEventTrigger,
+      eventRef: { pluginId, localId: 'mcp/fixture/ready' }, sourceInstanceId: 'fixture-ready',
+      sourceConfig: { serverId: 'fixture', eventName: 'ready', delivery: 'webhook' },
+      observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+        machineId: project.machineId, materializationId: 'events', pluginId,
+      } },
+    } });
+    const automationId = event.set.automationId;
+    const withPr = await actions.add({ ...setup, trigger: { kind: 'prComment', enabled: true,
+      pullRequest: { repository: 'happier-dev/happier', number: 42 },
+    } });
+    expect(withPr.set.automationId).toBe(automationId);
+    expect(rows.get(automationId)?.triggers.map(trigger => trigger.kind)).toEqual(['pluginEvent', 'prComment']);
+
+    const action = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, triggers: actions, definitions,
+      runs: { execute: async () => { throw new Error('Unexpected Run write'); } } });
+    const result = await action({ actionId: 'workflow.trigger.remove', input: { automationId }, context: {
+      surface: 'agent', actionCaller: { kind: 'session', sessionId: 'session-one' },
+    } });
+    expect(result).toMatchObject({ automationId, deleted: true, removedRevision: 3 });
+    expect(rows.has(automationId)).toBe(false);
+    expect(removeBinding).toHaveBeenCalledWith({ sessionId: 'session-one', automationId }, expect.anything());
+    expect(result).toMatchObject({ postWriteFailure: { ok: false, errorCode: 'mcp_webhook_removal_unconfirmed' } });
   });
 
   it.each(['binding', 'wrapped binding', 'uncoded binding', 'projection'] as const)('returns each committed PR revision when %s fails', async phase => {
@@ -4552,21 +5079,16 @@ describe('workflow trigger Automation composition', () => {
     await expect(actions.add({ lifetimeSession: { sessionId: 'session-one' }, target: { kind: 'workflow', ref: 'builtin:keep-going' }, trigger }))
       .rejects.toMatchObject({ code: 'target_unavailable' });
   });
-  it('refuses scoped Event updates without Channel permission evidence but permits removal', async () => {
+  it.each(['prComment', 'ciFailed'] as const)('refuses native scoped %s without the Channel binding owner', async kind => {
     const { deps, rows } = fixture();
-    const actions = createWorkflowTriggerActions({ ...deps, resolveSession: async () => ({ project, nativeGoalOwner: false }) });
-    const added = await actions.add({ lifetimeSession: { sessionId: 'session-one' }, target: { kind: 'inline', definition }, trigger });
-    const row = rows.get(added.set.automationId)!;
-    // Persisted network input may predate this Action's Channel-aware writer.
-    rows.set(row.id, { ...row, triggers: [{ id: added.triggerId!, revision: 0, enabled: false, createdAt: 1, updatedAt: 1,
-      kind: 'pluginEvent', eventRef: { pluginId: 'happier.channel.github', localId: 'pull-request-comment' }, sourceSelectorId: 'source',
-      sourceContractVersion: 1, observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null,
-      sourceCatalogStatus: null, triggerDefinitionEnvelope: '{}',
-    }] });
-    await expect(actions.update({ automationId: added.set.automationId, triggerId: added.triggerId!, expectedRevision: added.set.revision,
-      patch: { enabled: true } })).rejects.toMatchObject({ code: 'target_unavailable' });
-    expect(rows.get(row.id)?.triggers[0]?.enabled).toBe(false);
-    expect((await actions.remove({ automationId: added.set.automationId, triggerId: added.triggerId! })).set.triggers).toEqual([]);
+    const actions = createWorkflowTriggerActions({ ...deps, pullRequests: undefined,
+      resolveSession: async () => ({ project, nativeGoalOwner: false }) });
+    const selected = AutomationPullRequestTriggerSchema.parse({ kind,
+      pullRequest: { repository: 'happier-dev/happier', number: 42 } });
+    await expect(actions.add({ lifetimeSession: { sessionId: 'session-one' },
+      target: { kind: 'inline', definition }, trigger: { ...selected, enabled: true } }))
+      .rejects.toMatchObject({ code: 'target_unavailable' });
+    expect(rows.size).toBe(0);
   });
   it('admits direct own-session agent writes through ORC and denies unrelated Session writes', async () => {
     const { deps, rows, executor } = fixture();
@@ -4905,6 +5427,7 @@ describe('Round 12 Workflow trigger admission', () => {
     const second = await saveTurn('session-two', 'turn-two');
     const account = await owner.add({ workflow, project, trigger });
 
+    listDetails.mockClear();
     expect((await owner.list({ workflow })).sets).toEqual(expect.arrayContaining([
       expect.objectContaining({ automationId: first.set.automationId, scopeSessionId: 'session-one',
         triggers: [expect.objectContaining({ policy: { kind: 'currentTurn', sourceTurnId: 'turn-one' } })] }),

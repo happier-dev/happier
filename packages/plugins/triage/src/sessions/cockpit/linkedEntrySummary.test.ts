@@ -46,6 +46,20 @@ describe('source-declared session entry summaries', () => {
         }
     });
 
+    it.each([
+        ['github', '#2481', 'octocat'],
+        ['gitlab', '!88', 'Mara Lind'],
+    ])('says an entry\'s number, author and comments whichever source it comes from (%s)', (source, designation, authorLabel) => {
+        const observation = { ...testkitObservation({ outcome: testkitPresentOutcome({ snapshot: testkitSnapshot({
+            scopeLabel: 'northwind/storefront', designation, authorLabel,
+            facts: [{ id: `${source}/comments`, importance: 'supplementary', value: { kind: 'number', value: 6, format: 'compact' } }],
+        }) }) }), entryRef: testkitEntryRef({ kindId: 'pull-request' }) };
+        const window = foldTriageListWindow({ observations: [observation], lanes: [], activeSourceInstanceIds: [observation.sourceInstanceId],
+            configuredSourcesStatus: 'complete', lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: 10 });
+        expect(projectTriageSessionLinkedEntrySummary(window.rows[0]!, 'pullRequest')).toMatchObject({
+            designation, repository: 'storefront', comments: 6, author: { name: authorLabel } });
+    });
+
     it('recognizes a PR through its declared workflow subject rather than a forge kind-id spelling', () => {
         const observation = testkitObservation();
         if (observation.outcome.kind !== 'present') throw new Error('Expected a present fixture');

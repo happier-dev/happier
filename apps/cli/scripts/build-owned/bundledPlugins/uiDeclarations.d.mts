@@ -50,6 +50,7 @@ export declare function projectBundledPluginUiFirstPaintDeclaration(
 ): Promise<Omit<BundledPluginUiDeclaration, 'normalizedManifest' | 'artifactGraphs'> & {
   artifactGraphs?: BundledPluginUiDeclaration['artifactGraphs'];
   presentationManifest: PluginPortableReleaseManifestV1;
+  actionPlacements: readonly Pick<PluginActionContributionV2, 'scopes' | 'surfaces' | 'placementBindings'>[];
   healthCheckKindTitles?: readonly Readonly<{ id: string; title: string }>[];
   actionPresentations?: readonly Pick<PluginActionContributionV2,
     'id' | 'title' | 'dangerLevel' | 'inputHints' | 'confirmation' | 'confirmVerb' | 'irreversible'>[];

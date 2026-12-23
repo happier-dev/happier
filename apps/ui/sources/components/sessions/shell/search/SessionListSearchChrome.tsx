@@ -80,9 +80,12 @@ export const SessionListSearchChrome = React.memo(function SessionListSearchChro
     const phoneMainScreen = usePhoneTabNavRow() !== null && props.presentation !== 'runs';
     // While a touch list organizes, its Organize bar stands in for the phone's head, or under a column's title row.
     // One child of the list's row-laid frame, so the head stands over the rows and never beside them.
-    if (phoneMainScreen) return <View style={sessionListStyles.mainScreenStack}>
-        {props.organizeBar ?? <SessionListMainScreenHead {...props} />}{props.children}
-    </View>;
+    if (phoneMainScreen) {
+        return <View style={sessionListStyles.mainScreenStack}>
+            {props.organizeBar ?? <SessionListMainScreenHead {...props} />}
+            {props.children}
+        </View>;
+    }
     return <SessionListColumnHead {...props} />;
 });
 
@@ -214,48 +217,50 @@ const SessionListColumnHead = React.memo(function SessionListColumnHead(
                 </View>
             ) : null}
             {spaceChrome || runs ? props.filterTokens : null}
-            {searchScopeLabel && searching ? (
-                <View testID="session-list-search-scope" accessibilityLiveRegion="polite" style={styles.searchChromeScopeRow}>
-                    <Icon name="hard-drives" size={13} color={iconColor} />
-                    <Text style={styles.searchChromeScopeText}>{searchScopeLabel}</Text>
-                </View>
-            ) : null}
-            {searchStatus && searching ? (
-                <View
-                    testID="session-list-search-status"
-                    accessibilityLiveRegion="polite"
-                    role={Platform.OS === 'web' ? 'status' : undefined}
-                    style={styles.searchChromeStatusRow}
-                >
-                    <Text style={styles.searchChromeStatusText}>{searchStatus.message}</Text>
-                    {searchStatus.onRetry ? (
-                        <HappierPressable
-                            testID="session-list-search-retry"
-                            accessibilityRole="button"
-                            accessibilityLabel={t('common.retry')}
-                            onPress={handleRetrySearch}
-                            style={styles.searchChromeStatusRetry}
-                        >
-                            <Text style={styles.searchChromeStatusRetryText}>{t('common.retry')}</Text>
-                        </HappierPressable>
-                    ) : null}
-                </View>
-            ) : null}
-            {onSearchEverything && searching ? (
-                <HappierPressable
-                    testID="session-list-search-everything"
-                    accessibilityRole="button"
-                    accessibilityLabel={t('sessionsList.searchEverythingFor', { query: trimmedQuery })}
-                    onPress={handleSearchEverything}
-                    hitReach={{ top: 4, bottom: 4 }}
-                    style={styles.searchChromeEscalationRow}
-                >
-                    <Icon name="magnifying-glass" size={14} color={iconColor} />
-                    <Text style={styles.searchChromeEscalationText}>
-                        {t('sessionsList.searchEverythingFor', { query: trimmedQuery })}
-                    </Text>
-                </HappierPressable>
-            ) : null}
+            {searching ? <View style={styles.searchChromeColumnRows}>
+                {searchScopeLabel ? (
+                    <View testID="session-list-search-scope" accessibilityLiveRegion="polite" style={styles.searchChromeScopeRow}>
+                        <Icon name="hard-drives" size={14} color={iconColor} />
+                        <Text style={styles.searchChromeScopeText}>{searchScopeLabel}</Text>
+                    </View>
+                ) : null}
+                {searchStatus ? (
+                    <View
+                        testID="session-list-search-status"
+                        accessibilityLiveRegion="polite"
+                        role={Platform.OS === 'web' ? 'status' : undefined}
+                        style={styles.searchChromeStatusRow}
+                    >
+                        <Text style={styles.searchChromeStatusText}>{searchStatus.message}</Text>
+                        {searchStatus.onRetry ? (
+                            <HappierPressable
+                                testID="session-list-search-retry"
+                                accessibilityRole="button"
+                                accessibilityLabel={t('common.retry')}
+                                onPress={handleRetrySearch}
+                                style={styles.searchChromeStatusRetry}
+                            >
+                                <Text style={styles.searchChromeStatusRetryText}>{t('common.retry')}</Text>
+                            </HappierPressable>
+                        ) : null}
+                    </View>
+                ) : null}
+                {onSearchEverything ? (
+                    <HappierPressable
+                        testID="session-list-search-everything"
+                        accessibilityRole="button"
+                        accessibilityLabel={t('sessionsList.searchEverythingFor', { query: trimmedQuery })}
+                        onPress={handleSearchEverything}
+                        hitReach={{ top: 4, bottom: 4 }}
+                        style={styles.searchChromeEscalationRow}
+                    >
+                        <Icon name="magnifying-glass" size={14} color={iconColor} />
+                        <Text style={styles.searchChromeEscalationText}>
+                            {t('sessionsList.searchEverythingFor', { query: trimmedQuery })}
+                        </Text>
+                    </HappierPressable>
+                ) : null}
+            </View> : null}
         </>
     );
     const viewOptions = runs ? resetControl : (

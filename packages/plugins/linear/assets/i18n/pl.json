@@ -164,5 +164,6 @@
   "plugins.linear.activity.label": "Komentarze do tego zgłoszenia Linear",
   "plugins.linear.activity.empty.description": "Tutaj pojawiają się komentarze do tego zgłoszenia w Linear.",
   "plugins.linear.activity.more": "Pokaż więcej komentarzy",
-  "plugins.linear.activity.refresh": "Odczytaj ponownie komentarze z Linear"
+  "plugins.linear.activity.refresh": "Odczytaj ponownie komentarze z Linear",
+  "plugins.linear.actions.linear.list-issue-subjects": "Wyświetl tytuły zgłoszeń w Linearze"
 }

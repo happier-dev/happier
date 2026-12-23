@@ -45,4 +45,4 @@ it('builds the public example from workspace source without distribution prepara
   });
   expect((await stat(join(pluginRoot, 'dist/index.js'))).size).toBeGreaterThan(0);
   expect(await readdir(testDir)).toEqual(['code-defined']);
-}, 0);
+});

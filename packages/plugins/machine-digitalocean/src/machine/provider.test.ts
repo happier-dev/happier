@@ -83,6 +83,29 @@ describe('DigitalOcean provider admission', () => {
     expect(network.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
   });
 
+  it('keeps distribution image choices without paging through private snapshots', async () => {
+    const [sizes, regions] = optionResponses();
+    const distribution = { id: 1, slug: launch.imageId, name: 'Ubuntu', distribution: 'Ubuntu',
+      regions: ['nyc3'], status: 'available', type: 'base' };
+    const snapshots = Array.from({ length: 400 }, (_, index) => ({
+      ...distribution, id: index + 2, slug: null, type: 'snapshot',
+    }));
+    const network = vi.fn<typeof fetch>(async input => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v2/sizes') return sizes!;
+      if (url.pathname === '/v2/regions') return regions!;
+      const images = url.searchParams.get('type') === 'distribution' ? [distribution] : [...snapshots, distribution];
+      const page = Number(url.searchParams.get('page') ?? 1);
+      const perPage = Number(url.searchParams.get('per_page') ?? 20);
+      url.searchParams.set('page', String(page + 1));
+      return response({ images: images.slice((page - 1) * perPage, page * perPage),
+        links: page * perPage < images.length ? { pages: { next: url.href } } : {} });
+    });
+    const provider = createDigitalOceanProvider({ token: 'token', fetch: network });
+    expect((await provider.options()).dimensions.image).toMatchObject([{ id: '1' }]);
+    expect(network.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v2/images')).toHaveLength(1);
+  });
+
   it('leaves release architecture detection to the installer instead of inferring it from an image slug', async () => {
     const replies = optionResponses();
     replies[2] = response({ images: [{ id: 1, name: 'Ubuntu', distribution: 'Ubuntu', type: 'base', slug: 'ubuntu-latest', regions: ['nyc3'], status: 'available' }], links: {} });

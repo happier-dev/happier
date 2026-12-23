@@ -225,22 +225,30 @@ function selectsInstalledPack(packId: string, publishedPackId: string | null | u
     return ids === undefined || ids.has(packId) || (publishedPackId != null && ids.has(publishedPackId));
 }
 
+type AssetPackItemType = RegistryAssetPackPayloadV1['itemType'];
+
+function matchesPackType(held: AssetPackItemType | null, requested?: AssetPackItemType): boolean {
+    // Older packs can lack the header projection. Their body establishes the type.
+    return requested === undefined || held === null || requested === held;
+}
+
 /** The shortcode search presents held packs while the selected inventory and missing bodies load. */
 async function readForegroundInstalledAssetPacks(
     signal: AbortSignal | undefined,
     onLoading: ((held: readonly InstalledAssetPackEntry[]) => void) | undefined,
     packIds: ReadonlySet<string> | undefined,
     lifetime: ServerAccountScopeLifetime,
+    itemType?: AssetPackItemType,
 ): Promise<readonly InstalledAssetPackEntry[]> {
     if (!lifetime?.isCurrent() || signal?.aborted) return EMPTY_PACKS;
     const state = getStorage().getState();
     const selected = (artifacts: Readonly<Record<string, DecryptedArtifact>>) => selectAssetPackArtifacts(artifacts).filter(artifact => {
         const header = projectInstalledAssetPackHeader(artifact);
-        return selectsInstalledPack(header.packId, header.publication?.packId, packIds);
+        return matchesPackType(header.itemType, itemType) && selectsInstalledPack(header.packId, header.publication?.packId, packIds);
     });
     const read = (artifacts: Readonly<Record<string, DecryptedArtifact>>) => selected(artifacts).flatMap(artifact => {
         const parsed = parseInstalledAssetPackArtifact(artifact);
-        return parsed ? [parsed] : [];
+        return parsed && matchesPackType(parsed.pack.itemType, itemType) ? [parsed] : [];
     });
     const held = read(state.artifacts);
     if (!sync?.getCredentials()) return held;
@@ -266,15 +274,17 @@ export async function readInstalledAssetPacks(
     onLoading?: (held: readonly InstalledAssetPackEntry[]) => void,
     packId?: string | readonly string[],
     lifetime = captureActiveServerAccountScopeLifetime(),
+    itemType?: AssetPackItemType,
 ): Promise<readonly InstalledAssetPackEntry[]> {
     if (!lifetime?.isCurrent() || signal?.aborted) return EMPTY_PACKS;
     const ids = packId === undefined ? undefined : new Set(typeof packId === 'string' ? [packId] : packId);
     if (ids?.size === 0) return EMPTY_PACKS;
     if (lifetime === captureActiveServerAccountScopeLifetime()
         && areAccountSettingsScopesEqual(lifetime.scope, getStorage().getState().settingsScope)) {
-        return readForegroundInstalledAssetPacks(signal, onLoading, ids, lifetime);
+        return readForegroundInstalledAssetPacks(signal, onLoading, ids, lifetime, itemType);
     }
-    const held = readLoadedInstalledAssetPacks(lifetime).filter(entry => selectsInstalledPack(entry.packId, entry.publishedPackId, ids));
+    const held = readLoadedInstalledAssetPacks(lifetime).filter(entry =>
+        matchesPackType(entry.pack.itemType, itemType) && selectsInstalledPack(entry.packId, entry.publishedPackId, ids));
     onLoading?.(held);
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const account = await captureLazyActionAccountContext(lifetime.scope.serverId, signal, undefined, lifetime.scope);
@@ -283,7 +293,7 @@ export async function readInstalledAssetPacks(
         if (signal?.aborted || !lifetime.isCurrent()) return EMPTY_PACKS;
         const selected = headers.filter(artifact => {
             const header = projectInstalledAssetPackHeader(artifact);
-            return selectsInstalledPack(header.packId, header.publication?.packId, ids);
+            return matchesPackType(header.itemType, itemType) && selectsInstalledPack(header.packId, header.publication?.packId, ids);
         });
         if (selected.length === 0) return EMPTY_PACKS;
         const documents = await account.readArtifactContents(selected.map(header => header.id), { signal });
@@ -292,7 +302,7 @@ export async function readInstalledAssetPacks(
         for (const document of documents) {
             if (document.status !== 'fulfilled' || !document.value) continue;
             const parsed = parseInstalledAssetPackArtifact(document.value.artifact);
-            if (parsed) packs.push(parsed);
+            if (parsed && matchesPackType(parsed.pack.itemType, itemType)) packs.push(parsed);
         }
         return packs.length ? packs : EMPTY_PACKS;
     } finally { account.dispose(); }
@@ -316,7 +326,7 @@ function usePresentedInstalledAssetRows(enabled: boolean, includePackBodies: boo
 export function useInstalledAssetCopies(presented: boolean): readonly InstalledAssetRow[] {
     const { installed } = usePresentedInstalledAssetRows(presented, false);
     return React.useMemo(() => installed.rows.filter(row => row.publication !== null
-        && readArtifactAccessCapabilities(row.artifact.access).isOwner), [installed.rows]);
+        && readArtifactAccessCapabilities(row.artifact).isOwner), [installed.rows]);
 }
 
 type InstalledAssetCopyMatch = Readonly<{ copy: InstalledAssetRow | null; exact: boolean }>;
@@ -346,17 +356,19 @@ export function useInstalledAssetPacks(
     enabled: boolean,
     suppliedLifetime?: ServerAccountScopeLifetime | null,
     packIds?: readonly string[],
+    itemType?: AssetPackItemType,
 ): readonly InstalledAssetPackEntry[] {
     const hasDemand = packIds === undefined || packIds.length > 0;
     const activeLifetime = useActiveServerAccountScopeLifetime(enabled && hasDemand);
     const lifetime = suppliedLifetime === undefined ? activeLifetime : suppliedLifetime;
     const foreground = Boolean(lifetime?.isCurrent() && activeLifetime?.isCurrent()
         && areAccountSettingsScopesEqual(lifetime.scope, activeLifetime.scope));
-    const { installed, bodyScope } = usePresentedInstalledAssetRows(enabled && hasDemand && foreground, packIds === undefined);
-    const selection = JSON.stringify(packIds ?? null);
+    const { installed, bodyScope } = usePresentedInstalledAssetRows(enabled && hasDemand && foreground, false);
+    const selection = JSON.stringify([packIds ?? null, itemType ?? null]);
     const selectedIds = React.useMemo(() => packIds === undefined ? undefined : new Set(packIds), [selection]);
-    const rows = React.useMemo(() => selectedIds === undefined ? installed.rows : installed.rows.filter(row =>
-        selectsInstalledPack(row.packId, row.publication?.packId, selectedIds)), [installed.rows, selectedIds]);
+    const rows = React.useMemo(() => selectedIds === undefined && itemType === undefined ? installed.rows : installed.rows.filter(row =>
+        matchesPackType(row.itemType, itemType) && selectsInstalledPack(row.packId, row.publication?.packId, selectedIds)),
+    [installed.rows, itemType, selectedIds]);
     const bodyDemand = React.useRef<{
         lifetime: ServerAccountScopeLifetime;
         signal: AbortSignal;
@@ -377,16 +389,11 @@ export function useInstalledAssetPacks(
     const foregroundPacks = React.useMemo<readonly InstalledAssetPackEntry[]>(() => {
         const packs: InstalledAssetPackEntry[] = [];
         for (const row of rows) {
-            if (selectedIds) {
-                const entry = parseInstalledAssetPackArtifact(row.artifact);
-                if (entry) packs.push(entry);
-            } else if (row.pack) {
-                packs.push({ packId: row.packId, title: row.title, pack: row.pack,
-                    ...(row.publishedPackId ? { publishedPackId: row.publishedPackId } : {}) });
-            }
+            const entry = parseInstalledAssetPackArtifact(row.artifact);
+            if (entry && matchesPackType(entry.pack.itemType, itemType)) packs.push(entry);
         }
         return packs.length ? packs : EMPTY_PACKS;
-    }, [rows, selectedIds]);
+    }, [itemType, rows]);
     const presented = useLayoutPresentationActive() && enabled && hasDemand;
     const selectedIdsRef = React.useRef(packIds);
     selectedIdsRef.current = packIds;
@@ -402,7 +409,7 @@ export function useInstalledAssetPacks(
             controller?.abort();
             controller = new AbortController();
             const signal = controller.signal;
-            void readInstalledAssetPacks(signal, undefined, selectedIdsRef.current, lifetime).then(packs => {
+            void readInstalledAssetPacks(signal, undefined, selectedIdsRef.current, lifetime, itemType).then(packs => {
                 if (signal.aborted || !lifetime.isCurrent()) return;
                 setState(previous => {
                     const retained = retainDeep(previous.lifetime === lifetime && previous.selection === selection ? previous.packs : undefined, packs);
@@ -423,7 +430,7 @@ export function useInstalledAssetPacks(
             includeCatchUpPending: 'recovery', reconnect: 'refresh' });
         load();
         return () => { controller?.abort(); retirement.dispose(); unsubscribe(); };
-    }, [foreground, lifetime, presented, selection]);
+    }, [foreground, itemType, lifetime, presented, selection]);
     if (!enabled || !lifetime?.isCurrent()) return EMPTY_PACKS;
     return foreground ? foregroundPacks
         : state.lifetime === lifetime && state.selection === selection ? state.packs : EMPTY_PACKS;

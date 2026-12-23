@@ -11,7 +11,8 @@ import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
-import { buildSessionListRuntimePriorityRowKeys, resolveSessionListRuntimePriorityRowNextFreshnessAtMs } from '@/sync/domains/session/listing/sessionListRuntimePriorityRows';
+import { buildSessionListRuntimePriorityRowKeys } from '@/sync/domains/session/listing/sessionListRuntimePriorityRows';
+import { SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS } from '@/sync/domains/session/attention/runtimePresentation';
 import {
     buildSessionListRowScopeKey,
     buildSessionListServerScopedRowKey,
@@ -987,45 +988,73 @@ describe('session list row subscription cost across three Homes', () => {
 });
 
 describe('useSessionListRuntimePriorityRowKeysForItems', () => {
-    it('does not rederive unchanged rows on store notifications and still refreshes expired signals', async () => {
+    it('leaves its mounted reader asleep when observation and thinking expire without changing placement', async () => {
         vi.useFakeTimers();
-        vi.setSystemTime(1_000_000);
+        const now = 1_000_000;
+        vi.setSystemTime(now);
         const previousState = storage.getState();
+        const activeRow = buildActiveRenderable({ id: 'active', latestTurnStatus: null });
+        const detachedRow = buildActiveRenderable({
+            id: 'detached',
+            active: false,
+            presence: now - 5_000,
+            thinking: false,
+            latestTurnStatus: null,
+        });
         const items = [
-            { type: 'session', serverId: 'server-a', sessionId: 'thinking-row' },
+            { type: 'session', serverId: 'server-a', sessionId: 'active' },
+            { type: 'session', serverId: 'server-a', sessionId: 'detached' },
         ] satisfies ReadonlyArray<SessionListIndexItem>;
-        let runtimeReads = 0;
-        const row = {
-            ...buildActiveRenderable({ id: 'thinking-row', thinking: true, thinkingAt: 990_000 }),
-            get latestTurnStatus() {
-                runtimeReads += 1;
-                return null;
-            },
-        } satisfies SessionListRenderableSession;
+        const rows = { 'server-a': { active: activeRow, detached: detachedRow } };
         try {
-            storage.setState({ sessionListRowsByServerId: { 'server-a': { 'thinking-row': row } } });
+            storage.setState({ sessionListRowsByServerId: rows });
             const hook = await renderHook(() => useSessionListRuntimePriorityRowKeysForItems(items));
+            const commits = vi.fn();
+            hook.subscribe(commits);
             const first = hook.getCurrent();
-            expect(first).toEqual(new Set([buildSessionListRowScopeKey('server-a', 'thinking-row')]));
-            const initialReads = runtimeReads;
-            expect(initialReads).toBeGreaterThan(0);
+            expect(first).toEqual(new Set([buildSessionListRowScopeKey('server-a', 'active')]));
 
             await act(async () => {
-                storage.setState({ sessionListRowsByServerId: { 'server-a': { 'thinking-row': row } } });
+                storage.setState({ sessionListRowsByServerId: { ...rows } });
+                await vi.advanceTimersByTimeAsync(SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS + 1);
             });
             expect(hook.getCurrent()).toBe(first);
-            expect(runtimeReads).toBe(initialReads);
+            expect(commits).not.toHaveBeenCalled();
 
-            const deadline = resolveSessionListRuntimePriorityRowNextFreshnessAtMs(row, Date.now());
-            expect(deadline).not.toBeNull();
-            await act(async () => { await vi.advanceTimersByTimeAsync(deadline! - Date.now() + 1); });
-            expect(hook.getCurrent()).toEqual(first);
-            expect(runtimeReads).toBeGreaterThan(initialReads);
             await act(async () => {
                 storage.setState({ sessionListRowsByServerId: { 'server-a': {
-                    'thinking-row': { ...row, active: false, thinking: false },
+                    ...rows['server-a'], active: { ...activeRow, active: false, thinking: false },
                 } } });
             });
+            expect(hook.getCurrent()).toEqual(new Set());
+            await hook.unmount();
+        } finally {
+            standardCleanup();
+            storage.setState(previousState);
+        }
+    });
+
+    it('removes a Session when its last pending runtime wake expires without a store write', async () => {
+        vi.useFakeTimers();
+        const now = 1_000_000;
+        vi.setSystemTime(now);
+        const previousState = storage.getState();
+        const items = [
+            { type: 'session', serverId: 'server-a', sessionId: 'pending-wake' },
+        ] satisfies ReadonlyArray<SessionListIndexItem>;
+        try {
+            const row = buildActiveRenderable({
+                id: 'pending-wake',
+                active: false,
+                thinking: false,
+                latestTurnStatus: 'completed',
+                runtimeActivityScheduledWake: { pendingUntil: now + 5_000 },
+            });
+            storage.setState({ sessionListRowsByServerId: { 'server-a': { 'pending-wake': row } } });
+            const hook = await renderHook(() => useSessionListRuntimePriorityRowKeysForItems(items));
+            expect(hook.getCurrent()).toEqual(new Set([buildSessionListRowScopeKey('server-a', 'pending-wake')]));
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(5_001); });
             expect(hook.getCurrent()).toEqual(new Set());
             await hook.unmount();
         } finally {

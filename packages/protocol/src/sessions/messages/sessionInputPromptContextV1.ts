@@ -420,6 +420,9 @@ export function renderWorkerUpdatePromptBlockV1(input: WorkerUpdateV1): string {
   ];
   if (update.engine) lines.push(`engine=${encodeContextIdentifier(update.engine)}`);
   if (update.runtimeIssueV1) lines.push(`runtime_issue=${encodeContextIdentifier(update.runtimeIssueV1)}`);
+  if (update.workerKind === 'execution_run' && update.executionRunOutcome) {
+    lines.push(`execution_run_outcome=${encodeContextIdentifier(update.executionRunOutcome)}`);
+  }
   if (update.truncated !== undefined) lines.push(`truncated=${update.truncated}`);
   if (update.transcriptPointer) {
     lines.push(`transcript_pointer=${encodeContextIdentifier(update.transcriptPointer)}`);

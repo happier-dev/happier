@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/protocol/sessions/control/contract';
 import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createDeferred, createSessionFixture } from '@/dev/testkit';
+import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createVoiceSettingsAccountTestHarness } from '@/voice/settings/panels/voiceSettingsAccountTestHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -39,10 +40,20 @@ async function installProviderPersistence(seeds: readonly Readonly<{
       updatedAt: seed.updatedAt ?? Date.now() }),
   })]));
   const sessionHttp = createSessionMetadataHttpBoundary(() => sessions);
+  // The Home already keeps these Sessions in today's form, so a write is one PATCH and no upgrade precedes it.
+  for (const session of Object.values(sessions)) {
+    sessionHttp.replaceSession(session.id, createPlainSessionCurrentProjectionRecordFixture({
+      id: session.id, seq: session.seq, createdAt: session.createdAt, updatedAt: session.updatedAt,
+      active: session.active, activeAt: session.activeAt, metadataVersion: session.metadataVersion,
+      agentStateVersion: session.agentStateVersion, metadata: session.metadata,
+    }));
+  }
   const request = account.request.getMockImplementation();
   if (!request) throw new Error('Account HTTP boundary missing');
   const attempts: Array<readonly [string, string | null]> = [];
   const commits: Array<readonly [string, string | null]> = [];
+  // The carrier's own binding write can land at any time; only a write that changes the conversation counts here.
+  const kept = new Map(seeds.map(seed => [seed.sessionId, seed.conversationId ?? null]));
   let beforePatch: (() => Promise<void>) | null = null;
   let refuseClearFor: string | null = null;
   account.request.mockImplementation(createSessionReadBatchFetchBoundary(async (input, init) => {
@@ -65,26 +76,26 @@ async function installProviderPersistence(seeds: readonly Readonly<{
       const metadata = projectSessionOwnerCompatibilityViewV1({
         sharedMetadata: JSON.parse(target.sharedMetadata.ciphertext), ownerMetadata: target.ownerMetadata.v,
       });
-      attempted = [decodeURIComponent(url.pathname.slice('/v2/sessions/'.length)),
-        readVoiceProviderConversationMetadata(metadata, providerId)?.conversationId ?? null];
-      attempts.push(attempted);
-      if (attempted[0] === refuseClearFor && attempted[1] === null) {
-        refuseClearFor = null;
-        return Response.json({ error: 'Session metadata privacy upgrade required',
-          code: 'metadata_privacy_upgrade_required' }, { status: 409 });
+      const sessionId = decodeURIComponent(url.pathname.slice('/v2/sessions/'.length));
+      const conversationId = readVoiceProviderConversationMetadata(metadata, providerId)?.conversationId ?? null;
+      if (conversationId !== kept.get(sessionId)) {
+        attempted = [sessionId, conversationId];
+        attempts.push(attempted);
+        if (sessionId === refuseClearFor && conversationId === null) {
+          refuseClearFor = null;
+          return Response.json({ error: 'Session metadata privacy upgrade required',
+            code: 'metadata_privacy_upgrade_required' }, { status: 409 });
+        }
+        const barrier = beforePatch;
+        beforePatch = null;
+        await barrier?.();
       }
-      const barrier = beforePatch;
-      beforePatch = null;
-      await barrier?.();
     }
     const response = sessionHttp.handle(input, init) ?? await request(input, init);
-    if (attempted && response.ok) commits.push(attempted);
+    if (attempted && response.ok) { kept.set(...attempted); commits.push(attempted); }
     return response;
   }));
   storage.setState({ sessions });
-  // The HTTP boundary serves current owner tuples. Hydrate those tuples before
-  // observing provider mutations, so a legacy seed's privacy upgrade cannot
-  // consume the write barrier or the injected failure under test.
   const { sync } = await import('@/sync/syncEngine');
   for (const session of Object.values(sessions)) {
     await sync.ensureSessionVisibleForMessageRoute(session.id, {
@@ -100,10 +111,6 @@ async function installProviderPersistence(seeds: readonly Readonly<{
       requestedTargetSessionAddress: { serverId: account.scope.serverId, sessionId: session.id },
     });
   }
-  // Binding admission persists its own metadata before the tested provider
-  // attempt begins; measure mutations from that settled boundary.
-  attempts.length = 0;
-  commits.length = 0;
   const factory = getProviderConversationServiceFactory(lease.host, providerId);
   return {
     host: lease.host, factory, attempts, commits,

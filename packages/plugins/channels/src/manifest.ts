@@ -10,7 +10,7 @@ import { DISCUSSION_REPLY_DESTINATION_ACTION_ID_V1, DiscussionReplyDestinationIn
   DiscussionReplyDestinationResultV1Schema, NOTIFICATION_DESTINATION_INPUT_TYPE_V1,
   NotificationDestinationSelectionV1Schema } from '@happier-dev/channels-protocol/v1';
 import { readConversationDiscussionReplyDestinationForInvocation } from './discussionReplyDestination.js';
-import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
+import type { ActionHandler, InputPredicate, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import {
   MAX_PLUGIN_TRANSCRIPT_ACTIVITY_RESOURCE_BYTES_V1,
@@ -39,11 +39,13 @@ import {
   SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1,
   SESSION_PULL_REQUEST_LINKS_ACTION_ID_V1,
   SESSION_PULL_REQUEST_NATIVE_RELATIONS_ACTION_ID_V1,
+  SESSION_PULL_REQUEST_RELATION_WRITE_ACTION_ID_V1,
   SessionPullRequestBindingInputV1Schema,
   SessionPullRequestBindingResultV1Schema,
   SessionPullRequestLinksInputV1Schema,
   SessionPullRequestLinksResultV1Schema,
   SessionPullRequestRelationsInputV1Schema,
+  SessionPullRequestRelationWriteInputV1Schema,
   SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1,
   SessionPullRequestWatchInputV1Schema,
   SessionPullRequestWatchResultV1Schema,
@@ -53,7 +55,7 @@ import { deliverConversationAutomationResultForInvocation } from './automationRe
 import { startConversationForInvocation } from './conversationStart.js';
 import { listConversationConnectionsForInvocation, listConversationBindingsForInvocation,
   readConversationIngressAttentionForInvocation, readConversationDeliveryAttentionForInvocation,
-  readConversationDeliveryForInvocation } from './readActions.js';
+  readConversationDeliveryForInvocation, listConversationBindingAutomationTargetsForInvocation } from './readActions.js';
 import { BINDINGS_RESOURCE_RUNTIME } from './bindingsResource.js';
 import { createIngressSupervisor } from './checkpointedPollSupervisor.js';
 import {
@@ -140,6 +142,7 @@ import { manageSessionPullRequestWatchForInvocation, observeSessionPullRequestWa
 import { observeSessionPullRequestLinks, readSessionPullRequestLinksForInvocation } from './sessionPullRequestBindings.js';
 import { SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1, SESSION_PULL_REQUEST_RELATIONS_ACCOUNT_EXECUTION_V1,
   observeSessionPullRequestRelationsAction, readSessionPullRequestRelationsForInvocation } from './sessionPullRequestRelations.js';
+import { writeSessionPullRequestRelationForInvocation } from './sessionPullRequestRelationWrite.js';
 import { SESSION_PULL_REQUEST_NOTIFICATION_CATEGORY_ID } from './sessionPullRequestNotifications.js';
 import { SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION } from './sessionPullRequestWatchPolicy.js';
 import { CHANNEL_FILE_ATTACHMENT } from './channelAttachment.js';
@@ -151,6 +154,38 @@ import {
 } from './targetedContributions.js';
 
 export { CHANNELS_PROVIDER_POINT_ID } from './targetedContributions.js';
+
+/**
+ * A press on the owning plugin's own mounted page asks only when it widens who or what the Channel reaches.
+ * A predicate sees the Action's input, never the saved row, so these name the fields that can widen access and
+ * everything else is treated as narrowing: review them whenever one of these Actions gains a field.
+ * A binding is created disabled unless the input enables it, so a create widens only when it enables;
+ * enabling it later asks through set-enabled or update. A new connection and a finalized pairing always
+ * open the Channel to someone, so they always ask.
+ */
+const CHANNELS_ENABLES_INPUT: InputPredicate = { op: 'eq', path: 'enabled', value: true };
+const CHANNELS_BINDING_POLICY_WIDENS_INPUT: InputPredicate = {
+  op: 'or',
+  any: [
+    CHANNELS_ENABLES_INPUT,
+    { op: 'eq', path: 'allowBotSenders', value: true },
+    {
+      op: 'and',
+      all: [
+        { op: 'truthy', path: 'inputMode' },
+        { op: 'not', predicate: { op: 'eq', path: 'inputMode', value: 'directMentionsOnly' } },
+      ],
+    },
+    { op: 'truthy', path: 'target' },
+    { op: 'truthy', path: 'audienceSelection' },
+    // Replies to refused senders and provider link previews both reach people outside the Account.
+    { op: 'eq', path: 'senderFeedback', value: 'eligibleRefusals' },
+    { op: 'eq', path: 'linkPreviewPolicy', value: 'providerDefault' },
+    // Another approval profile can allow more without asking, and so can clearing one (explicit null).
+    { op: 'truthy', path: 'defaultApprovalProfileId' },
+    { op: 'eq', path: 'defaultApprovalProfileId', value: null },
+  ],
+};
 
 export { CHANNELS_PLUGIN_ID };
 export const CHANNELS_NATIVE_BUNDLE_ID = 'channels-app-native';
@@ -319,7 +354,7 @@ type ChannelsPluginActivationRuntime = Readonly<{
  */
 /** Named schema references retain exact Action payloads in portable declarations. */
 const sessionPullRequestRelationsRead = {
-  title: 'Read session pull request relationships',
+  title: { key: 'plugins.channels.actions.session-pull-request-relations-v1', fallback: 'Read session pull request relationships' },
   description: 'Reads retained pull request links for an entry or an admitted Session set.',
   inputSchema: SessionPullRequestRelationsInputV1Schema,
   resultSchema: SessionPullRequestBindingResultV1Schema,
@@ -346,6 +381,7 @@ type ChannelsActionSchemas = {
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionCreate;
   readonly [DISCUSSION_REPLY_DESTINATION_ACTION_ID_V1]: { readonly title: string; readonly inputSchema: typeof DiscussionReplyDestinationInputV1Schema; readonly resultSchema: typeof DiscussionReplyDestinationResultV1Schema; };
   readonly [SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1]: typeof sessionPullRequestRelationsRead;
+  readonly [SESSION_PULL_REQUEST_RELATION_WRITE_ACTION_ID_V1]: { readonly title: string; readonly inputSchema: typeof SessionPullRequestRelationWriteInputV1Schema; readonly resultSchema: typeof SessionPullRequestBindingResultV1Schema; };
   readonly [SESSION_PULL_REQUEST_NATIVE_RELATIONS_ACTION_ID_V1]: typeof sessionPullRequestRelationsRead;
   readonly [SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1]: { readonly title: string; readonly inputSchema: typeof SessionPullRequestBindingInputV1Schema; readonly resultSchema: typeof SessionPullRequestBindingResultV1Schema; };
   readonly [SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1]: { readonly title: string; readonly inputSchema: typeof SessionPullRequestWatchInputV1Schema; readonly resultSchema: typeof SessionPullRequestWatchResultV1Schema; };
@@ -361,6 +397,7 @@ type ChannelsActionSchemas = {
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingRead;
   readonly [CONVERSATION_BINDING_BATCH_READ_ACTION_ID]: { readonly inputSchema: typeof CONVERSATION_BINDING_BATCH_READ_INPUT_JSON_SCHEMA };
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingResolve;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingAutomationTargetsList;
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingCreate;
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingUpdate;
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingSetEnabled;
@@ -377,7 +414,7 @@ type ChannelsActionSchemas = {
 };
 
 type ChannelsActionDeclarations = {
-  readonly [TLocalId in keyof ChannelsActionSchemas]: ChannelsActionSchemas[TLocalId] & { readonly title: string };
+  readonly [TLocalId in keyof ChannelsActionSchemas]: Omit<ChannelsActionSchemas[TLocalId], 'title'> & { readonly title: PluginActionDefinition['title'] };
 };
 
 type ChannelsPlugin = DefinedPlugin<
@@ -659,27 +696,27 @@ function createChannelsPlugin(): ChannelsPlugin {
     actions: {
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionList]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionList,
-        title: 'List conversation connections', description: 'Reads a page of safe Account connection status and current revisions.',
+        title: { key: 'plugins.channels.actions.connection.list-v1', fallback: 'List conversation connections' }, description: 'Reads a page of safe Account connection status and current revisions.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: listConversationConnectionsForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingList]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingList,
-        title: 'List conversation bindings', description: 'Reads a page of bindings, including router children and current revisions.',
+        title: { key: 'plugins.channels.actions.binding.list-v1', fallback: 'List conversation bindings' }, description: 'Reads a page of bindings, including router children and current revisions.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: listConversationBindingsForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.ingressAttention]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.ingressAttention,
-        title: 'Read conversation ingress attention', description: 'Reads content-free ingress attention and retry revision witnesses.',
+        title: { key: 'plugins.channels.actions.ingress.attention-v1', fallback: 'Read conversation ingress attention' }, description: 'Reads content-free ingress attention and retry revision witnesses.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: readConversationIngressAttentionForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryAttention]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.deliveryAttention,
-        title: 'Read conversation delivery attention', description: 'Reads a page of current delivery recovery facts for a connection.',
+        title: { key: 'plugins.channels.actions.delivery.attention-v1', fallback: 'Read conversation delivery attention' }, description: 'Reads a page of current delivery recovery facts for a connection.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: readConversationDeliveryAttentionForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryRead]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.deliveryRead,
-        title: 'Read conversation delivery', description: 'Reads exact custody status and current recovery revision without message content.',
+        title: { key: 'plugins.channels.actions.delivery.read-v1', fallback: 'Read conversation delivery' }, description: 'Reads exact custody status and current recovery revision without message content.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: readConversationDeliveryForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.conversationStart]: {
@@ -693,7 +730,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingRead]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingRead,
-        title: 'Read conversation pairing',
+        title: { key: 'plugins.channels.actions.connection.pairing-read-v1', fallback: 'Read conversation pairing' },
         description: 'Reads the exact live challenge and authenticated proposal within the current Account.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         dangerLevel: 'safe',
@@ -723,6 +760,8 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
+        // The page's own confirm step (Link conversation, Create, Finalize pairing) is the person's approval
+        // (OWNER-RULINGS 2026-10-30, one confirmation in place); every other caller still gets the declared default.
         confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Finalize conversation pairing?',
@@ -756,6 +795,8 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
+        // The page's own confirm step (Link conversation, Create, Finalize pairing) is the person's approval
+        // (OWNER-RULINGS 2026-10-30, one confirmation in place); every other caller still gets the declared default.
         confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Create conversation connection?',
@@ -780,13 +821,25 @@ function createChannelsPlugin(): ChannelsPlugin {
         execution: SESSION_PULL_REQUEST_RELATIONS_ACCOUNT_EXECUTION_V1,
         surfaces: ['cli', 'ui', 'plugin', 'agent', 'mcp'],
       },
+      [SESSION_PULL_REQUEST_RELATION_WRITE_ACTION_ID_V1]: {
+        title: 'Update a Session pull request relationship',
+        execution: SESSION_PULL_REQUEST_RELATIONS_ACCOUNT_EXECUTION_V1,
+        inputSchema: SessionPullRequestRelationWriteInputV1Schema,
+        resultSchema: SessionPullRequestBindingResultV1Schema,
+        surfaces: ['plugin'],
+        placementBindings: [],
+        dangerLevel: 'writesLocal',
+        sessionTarget: { field: 'sessionId', cardinality: 'one' },
+        hostAccess: ['account-storage'],
+        run: writeSessionPullRequestRelationForInvocation,
+      },
       [SESSION_PULL_REQUEST_NATIVE_RELATIONS_ACTION_ID_V1]: {
         ...sessionPullRequestRelationsRead,
         execution: { target: 'daemon' },
         surfaces: ['plugin'],
       },
       [SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1]: {
-        title: 'Manage session pull request binding',
+        title: { key: 'plugins.channels.actions.session-pull-request-binding-v1', fallback: 'Manage session pull request binding' },
         description: 'Attaches native SCM PR links and scoped triggers through conversation bindings.',
         inputSchema: SessionPullRequestBindingInputV1Schema,
         resultSchema: SessionPullRequestBindingResultV1Schema,
@@ -858,7 +911,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         observeRead: observeSessionPullRequestLinks,
       },
       [SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1]: {
-        title: 'Manage pull request watch',
+        title: { key: 'plugins.channels.actions.session-pull-request-watch-v1', fallback: 'Manage pull request watch' },
         description: 'Reads linked pull requests, configures their Session response loop, or delivers a configured Fix request.',
         inputSchema: SessionPullRequestWatchInputV1Schema,
         resultSchema: SessionPullRequestWatchResultV1Schema,
@@ -939,7 +992,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
-        confirmationWhen: { presentUserUi: false },
+        confirmationWhen: { presentUserUi: CHANNELS_ENABLES_INPUT },
         confirmation: {
           title: 'Update conversation connection?',
           body: 'This saves the edited connection policy to this Happier Account.',
@@ -1023,6 +1076,14 @@ function createChannelsPlugin(): ChannelsPlugin {
         hostAccess: ['account-storage'],
         run: resolveConversationBindingForInvocation,
       },
+      [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList]: {
+        ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingAutomationTargetsList,
+        title: 'List Workflow binding targets',
+        description: 'Lists Account Workflows and their execution consequences for conversation binding selection.',
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
+        placementBindings: ['secondary'],
+        run: listConversationBindingAutomationTargetsForInvocation,
+      },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingCreate,
         title: 'Create conversation binding',
@@ -1030,6 +1091,8 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
+        // The page's own confirm step (Link conversation, Create, Finalize pairing) is the person's approval
+        // (OWNER-RULINGS 2026-10-30, one confirmation in place); every other caller still gets the declared default.
         confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Create conversation binding?',
@@ -1046,7 +1109,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
-        confirmationWhen: { presentUserUi: false },
+        confirmationWhen: { presentUserUi: CHANNELS_BINDING_POLICY_WIDENS_INPUT },
         confirmation: {
           title: 'Update conversation binding?',
           body: 'This saves the edited external conversation binding policy to this Happier Account.',
@@ -1062,7 +1125,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
-        confirmationWhen: { presentUserUi: false },
+        confirmationWhen: { presentUserUi: CHANNELS_ENABLES_INPUT },
         confirmation: {
           title: 'Change conversation binding enabled state?',
           body: 'This changes whether the binding may route eligible external messages to its saved target.',

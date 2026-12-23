@@ -14,6 +14,7 @@ import { createWidgetCatalogActionDepsV1 } from './widgetCatalogActionDeps';
 import { createWidgetInputActionDepsV1 } from './widgetInputActionDeps';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 // Match the application entry before Account restoration; real owner initialization belongs to collection.
 import '@/sync/syncEngine';
@@ -206,23 +207,27 @@ it('reuses one admitted placement for a copy configuration and reads fresh on th
 });
 
 it('admits local and portable Home identities through the widget Action owner without admitting another Home', async () => {
-    const connection = await restoreServerAccountForTest({ serverUrl: 'http://widget-identity.test',
-        serverIdentityId: 'srv_0123456789abcdefghijklmnopqrstuv', accountId: 'actor' });
+    const serverIdentityId = 'srv_0123456789abcdefghijklmnopqrstuv';
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+    let boundary: ReturnType<typeof createLayoutArtifactHttpBoundary<WidgetAreaLayoutV1>> | undefined;
+    const connection = await restoreServerAccountForTest({
+        serverUrl: 'http://widget-identity.test', serverIdentityId, accountId: 'actor',
+        request: async (url, init) => new URL(String(url)).pathname === '/v1/features'
+            ? Response.json(features) : await boundary?.request(url, init) ?? null,
+    });
     const account = await captureLazyActionAccountContext(connection.home.id);
     const surface = { serverId: connection.home.id, accountId: 'actor',
         owner: { kind: 'project' as const, projectId: 'identity-project' } };
-    const boundary = createLayoutArtifactHttpBoundary<WidgetAreaLayoutV1>('actor', {
+    boundary = createLayoutArtifactHttpBoundary<WidgetAreaLayoutV1>('actor', {
         artifactId: buildWidgetSurfaceArtifactIdV1(surface), kind: WIDGET_SURFACE_ARTIFACT_KIND_V1,
         defaultLayout: { v: 1, surface, items: [] }, parseLayout: value => WidgetAreaLayoutV1Schema.parse(value),
         buildHeader: value => buildWidgetSurfaceArtifactHeaderV1(value),
     });
-    const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
-    setRuntimeFetch(boundary.request);
     try {
         const area = createWidgetAreaActionDepsV1(account);
         const deps = createActionExecutorBoundaryFixture(area);
         const executor = createActionExecutor({ ...deps, ...createWidgetCatalogActionDepsV1(account, deps) });
-        const context = { surface: 'ui' as const, serverId: connection.home.id, serverIdentityId: 'srv_0123456789abcdefghijklmnopqrstuv' };
+        const context = { surface: 'ui' as const, serverId: connection.home.id, serverIdentityId };
         expect(await executor.execute('widgets.item.list', { surface }, context))
             .toMatchObject({ ok: true, result: { surface } });
         const portableSurface = { ...surface, serverId: context.serverIdentityId };

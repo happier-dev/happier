@@ -19,6 +19,8 @@ export type DetailsPaneContent = Readonly<{
     companion?: true;
     /** An item opened over the page (a Board's card): the page keeps its width, scroll and presses underneath. */
     overPage?: true;
+    /** A plugin page's item, which can gain a companion in the action rail (`AppPaneDestinationDetails`). */
+    hostsPluginNavigation?: true;
 }>;
 
 export type DetailsPaneHostProps = Readonly<{
@@ -100,6 +102,7 @@ export const DetailsPaneHost = React.memo(function DetailsPaneHost(props: Detail
         onClose,
         ...(details.companion ? { companion: true as const } : {}),
         ...(details.overPage ? { overPage: true as const } : {}),
+        ...(details.hostsPluginNavigation ? { hostsPluginNavigation: true as const } : {}),
     } : null), [details, onClose, testID]);
     return (
         <AppScopePaneHost

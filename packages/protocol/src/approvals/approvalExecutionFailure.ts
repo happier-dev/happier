@@ -7,7 +7,7 @@ import * as z from '../zodRuntimePolicy.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
 import { ActionIdSchema, WorkflowActionIdV1Schema, isPluginDevLoopActionIdV1, type ActionId } from '../actions/actionIds.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
-import { WorkflowActionFailureV1Schema } from '../workflows/workflowProgressV1.js';
+import { WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema } from '../workflows/workflowProgressV1.js';
 import { WorkflowMachineCommandOutputV1Schema, isAcceptedCommandExitCodeV1 } from '../workflows/commandOutputV1.js';
 import { isFilesystemActionId } from '../actions/filesystemActionFamily.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from '../actions/accountLifecycleActionIdsV1.js';
@@ -111,6 +111,10 @@ function parseStrictApprovalFailure(input: Readonly<{
   }>;
   failure: ActionExecuteFailure;
 }>, storedRead = false, admittedReceipt = false): ActionExecuteFailure | null {
+  // A start refusal keeps which start check refused, for direct and nested starts alike.
+  const startRefusal = input.failure.errorCode === 'target_unavailable'
+    ? WorkflowTargetUnavailableDetailsV1Schema.safeParse(input.failure.details) : null;
+  if (startRefusal?.success) return { ...input.failure, details: startRefusal.data };
   const workflowRefusal = readActionFailurePresentationV1(input.failure.errorCode, input.failure.details);
   if (workflowRefusal) return { ...input.failure,
     details: workflowRefusal.startRefusal ?? (workflowRefusal.message === null ? undefined : { message: workflowRefusal.message }) };

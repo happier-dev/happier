@@ -24,6 +24,7 @@ import {
 
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
 import { resolveUnavailableNativeSignInServiceIds } from '@/components/sessions/connectedServices/unavailableNativeSignInServiceIds';
+import { getPermissionModesWithinCeiling, restrictPermissionModeOptions } from '@/sync/domains/permissions/permissionModeOptions';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import type { CapabilityPreviewContext } from '@/sync/domains/capabilities/session/useNewSessionCapabilities';
 import type { SessionConfigOptionControl } from '@/sync/domains/sessionControl/configOptionsControl';
@@ -265,6 +266,8 @@ export type SessionAuthoringControlFacts = Readonly<{
     profilesUnavailableReason?: Extract<ProfileCatalogSnapshotV1, { status: 'unavailable' }>['reason'];
     /** The exact Machine these facts describe, by its display name: the repair line names it. */
     machineName?: string | null;
+    /** The organization's highest permission on that Machine; a mode above it isn't offered. */
+    permissionLimit?: Readonly<{ organization: string; ceiling: PermissionMode }>;
     /** The exact run target runs Windows, so its launch controls apply. */
     targetIsWindows?: boolean;
     windowsTerminalAvailable?: boolean;
@@ -543,12 +546,14 @@ export function resolveSessionAuthoringFieldControl(params: Readonly<{
 
         case 'permissionMode': {
             if (agentId === null) return unavailable(field, 'requires_agent_target');
-            if (controls.permissionModeOptions.length === 0) return unavailable(field, 'agent_has_no_options');
+            const permissionModeOptions = restrictPermissionModeOptions(controls.permissionModeOptions,
+                getPermissionModesWithinCeiling(facts.permissionLimit?.ceiling));
+            if (permissionModeOptions.length === 0) return unavailable(field, 'agent_has_no_options');
             return {
                 field,
                 kind: 'options',
                 title: fieldTitle,
-                options: controls.permissionModeOptions.map((option) => ({
+                options: permissionModeOptions.map((option) => ({
                     id: option.value,
                     label: option.label,
                     ...(option.description ? { subtitle: option.description } : {}),

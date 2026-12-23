@@ -170,6 +170,7 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
     ExternalSessionExternalLinkedTakeoverPhaseRunner | null;
   takeoverAdmission: ExternalSessionTakeoverAdmissionActionExecutor | null;
   accountAdmission?: ExternalSessionOperationAccountAdmission;
+  executionContext?: RpcActionExecutorContext;
 }>): Promise<ActionExecuteResult> {
   // Import continuations outlive their RPC, just like materialize Start. Only
   // the executor's committed running revision acknowledges admission; early
@@ -211,8 +212,8 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
       return {
         ok: true,
         result: input.actionId === 'sessions.external.operation.retry'
-          ? await input.takeoverAdmission.retry(input.raw, input.accountAdmission)
-          : await input.takeoverAdmission.resume(input.raw, input.accountAdmission),
+          ? await input.takeoverAdmission.retry(input.raw, input.accountAdmission, input.executionContext)
+          : await input.takeoverAdmission.resume(input.raw, input.accountAdmission, input.executionContext),
       };
     }
     if (input.actionId === 'sessions.external.operation.resume') {
@@ -417,22 +418,13 @@ export function createExternalSessionRpcActionExecutor(
           takeoverAdmission,
         });
       case 'sessions.external.operation.resume':
-        return await executeExternalSessionOperationContinuation({
-          actionId,
-          raw: input,
-          record: await readTakeoverOperation(input, accountAdmission) || null,
-          accountAdmission,
-          materialize,
-          takeoverPhaseRunner,
-          externalLinkedTakeoverPhaseRunner,
-          takeoverAdmission,
-        });
       case 'sessions.external.operation.retry':
         return await executeExternalSessionOperationContinuation({
           actionId,
           raw: input,
           record: await readTakeoverOperation(input, accountAdmission) || null,
           accountAdmission,
+          executionContext,
           materialize,
           takeoverPhaseRunner,
           externalLinkedTakeoverPhaseRunner,
@@ -451,6 +443,7 @@ export function createExternalSessionRpcActionExecutor(
           ? await sessionHooks.execute(
             actionId as PluginSessionHookManagementActionId,
             input,
+            { context: executionContext, signal: executionContext?.signal },
           )
           : unsupportedExternalSessionAction(actionId);
       default:
@@ -577,6 +570,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
   actionExecutor?: RpcActionExecutor;
   getServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
   machineId?: string;
+  predecessorDaemonPid?: number;
   executeExternalSessionHistoricalImportCommand?: Parameters<
     typeof createDefaultExternalSessionMaterializeActionExecutor
   >[0]['sendHistoricalCommand'];
@@ -750,6 +744,8 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
         const listener = startQualifiedExternalSessionHookListener({
           activeServerDir: configuration.activeServerDir,
           ingress,
+          predecessorPid: params.predecessorDaemonPid,
+          signal: sessionHookLifecycleStop.signal,
         });
         const host = createPluginSessionHookManagementHost({
           machineId: params.machineId!,
@@ -803,47 +799,49 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
     }
     return decision;
   };
+  const waitForSessionHookHost = (signal?: AbortSignal) =>
+    raceWithAbort(reconcileSessionHookLifecycle(), signal);
   const sessionHookHostProxy: PluginSessionHookManagementHost = {
-    status: async (target) => {
-      const host = await reconcileSessionHookLifecycle();
+    status: async (target, options) => {
+      const host = await waitForSessionHookHost(options?.signal);
       return host
-        ? await host.status(target)
+        ? await host.status(target, options)
         : {
             ok: false,
             diagnostic: { code: 'listener_unavailable', retryable: true },
           };
     },
-    install: async (target) => {
-      const host = await reconcileSessionHookLifecycle();
+    install: async (target, options) => {
+      const host = await waitForSessionHookHost(options?.signal);
       return host
-        ? await host.install(target)
+        ? await host.install(target, options)
         : {
             ok: false,
             diagnostic: { code: 'listener_unavailable', retryable: true },
           };
     },
-    disable: async (target) => {
-      const host = await reconcileSessionHookLifecycle();
+    disable: async (target, options) => {
+      const host = await waitForSessionHookHost(options?.signal);
       return host
-        ? await host.disable(target)
+        ? await host.disable(target, options)
         : {
             ok: false,
             diagnostic: { code: 'listener_unavailable', retryable: true },
           };
     },
-    enable: async (target) => {
-      const host = await reconcileSessionHookLifecycle();
+    enable: async (target, options) => {
+      const host = await waitForSessionHookHost(options?.signal);
       return host
-        ? await host.enable(target)
+        ? await host.enable(target, options)
         : {
             ok: false,
             diagnostic: { code: 'listener_unavailable', retryable: true },
           };
     },
-    uninstall: async (target) => {
-      const host = await reconcileSessionHookLifecycle();
+    uninstall: async (target, options) => {
+      const host = await waitForSessionHookHost(options?.signal);
       return host
-        ? await host.uninstall(target)
+        ? await host.uninstall(target, options)
         : {
             ok: false,
             diagnostic: { code: 'listener_unavailable', retryable: true },
@@ -1245,7 +1243,9 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
         ? { hookManagementAction: sessionHookActionExecutor.execute }
         : {}),
     },
-    ...(nativeUsage ? { requestNativeUsagePublication: nativeUsage.requestPendingPublication } : {}),
+    ...(nativeUsage ? {
+      requestNativeUsagePublication: () => nativeUsage.requestPendingPublication({ replayCoverage: false }),
+    } : {}),
     connectivityResource: {
       name: 'externalSessionPassiveFollow',
       pause: () => passiveObservation?.pause(),

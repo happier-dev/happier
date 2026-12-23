@@ -24,7 +24,8 @@ export type CodexConnectedServiceRuntimeFailureClassification = Readonly<{
   resetsAtMs: number | null;
   retryAfterMs: number | null;
   connectedServiceRecovery?: 'available';
-  quotaScope?: 'provider' | 'model';
+  providerAccessWithdrawn?: true;
+  quotaScope?: 'provider' | 'model' | 'account';
   providerLimitId?: string | null;
   planType: string | null;
   sourceProviderAccountId?: string | null;
@@ -116,15 +117,21 @@ function isStructuredUsageLimitCode(value: string | null): boolean {
   return evidence.category === 'usage_limit' && evidence.confidence === 'high';
 }
 
-function isStructuredAuthExpiredCode(value: string | null): boolean {
+function readStructuredAuthExpiry(value: string | null): 'withdrawn' | 'expired' | null {
   const normalized = value?.replace(/[_\-\s]/gu, '').toLowerCase() ?? null;
-  return normalized === 'tokeninvalidated'
-    || normalized === 'tokenrevoked'
+  if (normalized === 'tokenrevoked') return 'withdrawn';
+  const expired = normalized === 'tokeninvalidated'
     || normalized === 'invalidgrant'
     || normalized === 'refreshtokenexpired'
     || normalized === 'unauthenticated'
     || normalized === 'unauthorized'
     || normalized === 'authenticationrequired';
+  return expired ? 'expired' : null;
+}
+
+/** Codex's native errors have no code field: it ends the formatted message with the code OpenAI returned. */
+function readNativeAuthErrorCode(message: unknown): string | null {
+  return typeof message === 'string' ? /, auth error code: ([a-z0-9_]+)$/iu.exec(message.trim())?.[1] ?? null : null;
 }
 
 function isStructuredRefreshFailureCode(value: string | null): boolean {
@@ -163,6 +170,13 @@ function containsTemporaryThrottleMessage(text: string): boolean {
 function containsStableUsageLimitMessage(text: string): boolean {
   return /\byou(?:'ve|\s+have)\s+hit\s+your\s+usage\s+limit\b/iu.test(text)
     && /\btry\s+again\s+at\b/iu.test(text);
+}
+
+// Codex's unqualified reset notice is tied to the selected ChatGPT account.
+function readAccountUsageLimitScope(text: string): 'account' | undefined {
+  return /\byou(?:['\u2019]ve|\s+have)\s+hit\s+your\s+usage\s+limit\.\s+try\s+again\s+at\b/iu.test(text)
+    ? 'account'
+    : undefined;
 }
 
 function readResetAtMs(value: unknown): number | null {
@@ -320,12 +334,13 @@ export function classifyCodexConnectedServiceAuthFailure(
 ): CodexConnectedServiceRuntimeFailureClassification | null {
   const record = readErrorRecord(input.error);
   const codexErrorInfo = readString(record?.codexErrorInfo ?? record?.codex_error_info);
-  const structuredCode = readString(record?.code ?? record?.type ?? record?.reason);
+  const structuredCode = readString(record?.code ?? record?.type ?? record?.reason) ?? readNativeAuthErrorCode(record?.message);
   if (isStructuredUsageLimitCode(codexErrorInfo) || isStructuredUsageLimitCode(structuredCode)) {
     const text = readErrorText(input.error);
     return buildClassification(input, {
       kind: 'usage_limit',
       limitCategory: 'usage_limit',
+      quotaScope: readAccountUsageLimitScope(text),
       resetsAtMs:
         readProviderResetAtMs(record)
         ?? readStableRetryTimeResetAtMs(text, input.nowMs ?? Date.now()),
@@ -401,6 +416,7 @@ export function classifyCodexConnectedServiceAuthFailure(
     return buildClassification(input, {
       kind: 'usage_limit',
       limitCategory: 'usage_limit',
+      quotaScope: readAccountUsageLimitScope(text),
       resetsAtMs: readProviderResetAtMs(record)
         ?? readStableRetryTimeResetAtMs(text, input.nowMs ?? Date.now()),
       retryAfterMs: readRetryAfterMs(record),
@@ -425,12 +441,17 @@ export function classifyCodexConnectedServiceAuthFailure(
     });
   }
 
-  if (isStructuredAuthExpiredCode(codexErrorInfo) || isStructuredAuthExpiredCode(structuredCode) || containsOauthTokenInvalidatedMessage(text) || isCodexWorkspaceRoutingUnauthorizedFailure(input.error)) {
-    return buildClassification(input, {
+  const codexAuthExpiry = readStructuredAuthExpiry(codexErrorInfo);
+  const structuredAuthExpiry = readStructuredAuthExpiry(structuredCode);
+  if (codexAuthExpiry || structuredAuthExpiry || containsOauthTokenInvalidatedMessage(text) || isCodexWorkspaceRoutingUnauthorizedFailure(input.error)) {
+    const classification = buildClassification(input, {
       kind: 'auth_expired',
       limitCategory: 'auth_invalid',
       source: record ? 'structured_provider_error' : 'stable_provider_message',
     });
+    return codexAuthExpiry === 'withdrawn' || structuredAuthExpiry === 'withdrawn'
+      ? { ...classification, providerAccessWithdrawn: true }
+      : classification;
   }
 
   if (!input.providerErrorPath) return null;

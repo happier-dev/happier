@@ -38,7 +38,6 @@ import { t } from '@/text';
 
 import { prepareWorkflowSentenceEditorEntry, type WorkflowSentenceEditorIntent } from '../authoring/workflowSentenceAuthoring';
 import {
-  prepareWorkflowEventEditorEntry,
   readWorkflowEventAddsLine,
   readWorkflowEventDraftIntent,
   readWorkflowEventLinkWhen,
@@ -58,6 +57,7 @@ import { useWorkflowEventsFeed, type WorkflowEventsFeed } from './WorkflowEvents
 import { WorkflowEventMark } from './WorkflowEventMark';
 import { WorkflowEventActionBar, WorkflowEventMoreMenu, type WorkflowEventMenuItem } from './WorkflowEventActionBar';
 import { WorkflowEventStartedRuns } from './WorkflowEventStartedRuns';
+import { useSelectedWorkflowEventSourceTitle } from './useWorkflowEventSourceTitles';
 import { useWorkflowOccurrenceRunDetail } from '../run/useWorkflowOccurrenceRunDetail';
 import { WorkflowEventPayload } from '../run/WorkflowEventPayload';
 
@@ -227,10 +227,8 @@ export function useWorkflowEventMatch(
 /**
  * What a person can do with an observed event, shared by the Events page and the Live events companion, each also
  * published to Agents as a mounted command (`ui.current_context.command.invoke`):
- * - **Make a workflow from this**: a new workflow in the ordinary editor that already starts on the event; its Save
- *   is the editor's (`workflow.definition.create`).
+ * - **Automate this…**: event-seeded authoring, with Save in the ordinary editor.
  * - **Add to a workflow…**: the event's start on a saved workflow, through the trigger editor and `workflow.trigger.add`.
- * - **Automate this…**: the sentence builder with the event's trigger already chosen (S3).
  * Each reads the Account and Machines on the person's press, so an idle detail holds no subscription for them.
  */
 export function useWorkflowEventIntents(
@@ -239,23 +237,22 @@ export function useWorkflowEventIntents(
   /** `false` where the host has no Add to a workflow… control to anchor it (the companion adds to its own draft). */
   options?: Readonly<{ addTo?: boolean; match?: WorkflowEventMatch | null; scope?: ServerAccountScope | null }>,
 ): Readonly<{
-  anchorRef: React.RefObject<View | null>;
+  anchorRef: React.RefObject<React.ComponentRef<typeof View> | null>;
   /** The event's header: the builder opens below it, never over the event's subtitle. */
-  headerRef: React.RefObject<View | null>;
+  headerRef: React.RefObject<React.ComponentRef<typeof View> | null>;
   open: (() => void) | null;
   automatePluginEvent: (() => Promise<void>) | null;
-  make: (() => void) | null;
   addTo: (() => void) | null;
-  addToAnchorRef: React.RefObject<View | null>;
+  addToAnchorRef: React.RefObject<React.ComponentRef<typeof View> | null>;
   /** The open sentence builder, if any. */
   builder: React.ReactNode;
   /** The open Add to a workflow… trigger editor, if any. */
   addToEditor: React.ReactNode;
 }> {
   const router = useRouter();
-  const anchorRef = React.useRef<View | null>(null);
-  const headerRef = React.useRef<View | null>(null);
-  const addToAnchorRef = React.useRef<View | null>(null);
+  const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
+  const headerRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
+  const addToAnchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
   const [opening, setOpening] = React.useState<Readonly<{
     lifetime: ServerAccountScopeLifetime;
     key: number;
@@ -298,14 +295,6 @@ export function useWorkflowEventIntents(
     const intent: WorkflowSentenceEditorIntent = { name: title, ...seed };
     setOpening({ lifetime, key: keyRef.current, intent });
   }, [fact, title, readPlacement, match]);
-  const make = React.useCallback(() => {
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (lifetime === null || fact === null) return false;
-    const route = prepareWorkflowEventEditorEntry(fact, title, lifetime, readPlacement(), match);
-    if (route === null) return false;
-    router.push(route as never);
-    return true;
-  }, [fact, title, readPlacement, router, match]);
   const openPluginDraft = React.useCallback(async (signal?: AbortSignal) => {
     const presented = pluginPresentation.current;
     const lifetime = captureActiveServerAccountScopeLifetime();
@@ -351,7 +340,6 @@ export function useWorkflowEventIntents(
   useCurrentUiContextLocalCommands(pluginEvent ? [
     { key: 'automate', title: t('workflows.events.automatePluginEvent'), invoke: (_input, context) => openPluginDraft(context.signal) },
   ] : automatable ? [
-    { key: 'make-workflow', title: t('workflows.events.makeWorkflow'), invoke: make },
     ...(linkSource === null ? [] : [{ key: 'add-to-workflow', title: t('workflows.events.addToAWorkflowTitle'), invoke: addTo }]),
     { key: 'automate', title: t('workflows.events.automate'), invoke: open },
   ] : [], { contextKey: fact?.key });
@@ -381,7 +369,6 @@ export function useWorkflowEventIntents(
     anchorRef, headerRef, addToAnchorRef, builder, addToEditor,
     open: automatable ? open : null,
     automatePluginEvent: pluginEvent ? automatePluginEvent : null,
-    make: automatable ? () => { make(); } : null,
     addTo: automatable && linkSource !== null ? addTo : null,
   };
 }
@@ -435,17 +422,13 @@ const WorkflowEventDetailBody = React.memo(function WorkflowEventDetailBody(prop
     const event = privateEventDetail?.privateContent?.event;
     const eventName = event?.kind === 'available'
       ? readWorkflowPrivateEventFacts(event.evidence).find(field => field.key === 'event')?.value ?? null : null;
-    const presentation = useWorkflowEventPresentation(fact, scope, feed.retained?.runs, presented, true, eventName);
+    const sourceTitle = useSelectedWorkflowEventSourceTitle(fact, feed.retained?.runs, scope, presented);
+    const presentation = useWorkflowEventPresentation(fact, scope, feed.retained?.runs, presented, true, eventName, sourceTitle);
     const router = useRouter();
     const picked = useWorkflowEventMatch(presentation, scope);
     const automate = useWorkflowEventIntents(presentation, presented, { match: picked.match, scope });
-    // A phone keeps the event's actions in a foot bar (lab events:A:selected 390): Make, and the rest behind ⋯.
+    // On a phone the primary action lives in the footer and other actions are in its menu.
     const phone = useDeviceType() === 'phone';
-    // On a phone ⋯ is where Add to a workflow… and Automate this… hang from.
-    const moreAnchorRef = React.useCallback((node: View | null) => {
-      automate.anchorRef.current = node;
-      automate.addToAnchorRef.current = node;
-    }, [automate.anchorRef, automate.addToAnchorRef]);
     // A picked row the feed hasn't settled is waiting or unreachable, not gone: say that, with the feed's Retry.
     if (presentation === null && props.eventKey !== null && (fact !== undefined || feed.status !== 'live' || feed.retained === null || feed.historyError !== null)) {
       return (
@@ -497,12 +480,14 @@ const WorkflowEventDetailBody = React.memo(function WorkflowEventDetailBody(prop
     const primary = automate.automatePluginEvent ? (
       <WorkflowPluginEventAutomateButton key={presentation.fact.key} testID="workflow-events:detail:automate"
         size={primarySize} automate={automate.automatePluginEvent} />
-    ) : automate.make ? (
-      <RoundButton testID="workflow-events:detail:make" size={primarySize} title={t('workflows.events.makeWorkflow')} onPress={automate.make} />
+    ) : automate.open ? (
+      <View ref={automate.anchorRef} collapsable={false}>
+        <RoundButton testID="workflow-events:detail:automate" size={primarySize}
+          title={t('workflows.events.automate')} onPress={automate.open} />
+      </View>
     ) : null;
     const phoneMenu: WorkflowEventMenuItem[] = [
       ...(automate.addTo === null ? [] : [{ id: 'add-to', title: t('workflows.events.addToAWorkflow'), run: automate.addTo }]),
-      ...(automate.open === null ? [] : [{ id: 'automate', title: t('workflows.events.automate'), run: automate.open }]),
       ...(openTarget === null ? [] : [{ id: 'open', title: openTarget.label, run: () => router.push(openTarget.href as never) }]),
     ];
     const barred = phone && primary !== null;
@@ -530,15 +515,6 @@ const WorkflowEventDetailBody = React.memo(function WorkflowEventDetailBody(prop
                     display="secondary"
                     title={t('workflows.events.addToAWorkflow')}
                     onPress={automate.addTo}
-                  />
-                </View>
-              )}
-              {automate.open === null ? null : (
-                <View ref={automate.anchorRef} collapsable={false}>
-                  <SectionActionButton
-                    testID="workflow-events:detail:automate"
-                    title={t('workflows.events.automate')}
-                    onPress={automate.open}
                   />
                 </View>
               )}
@@ -572,7 +548,7 @@ const WorkflowEventDetailBody = React.memo(function WorkflowEventDetailBody(prop
       {barred ? (
         <WorkflowEventActionBar
           testID="workflow-events:detail:bar"
-          more={<WorkflowEventMoreMenu items={phoneMenu} hint={presentation.title} anchorRef={moreAnchorRef}
+          more={<WorkflowEventMoreMenu items={phoneMenu} hint={presentation.title} anchorRef={automate.addToAnchorRef}
             testID="workflow-events:detail:more" />}
           primary={primary}
         />

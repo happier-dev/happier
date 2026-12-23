@@ -38,9 +38,17 @@ throw new PluginError({
 });
 ```
 
+In 0.3 development source, a plain-text `description` is written for agents: it tells
+them when and how to call the Action. Search, menus and Settings don't show it. To show
+a line under the Action's title there, declare the description with a translation key,
+`{ key, fallback }`, and add the text to your translations. When a person is asked to
+approve the Action and it declares no confirmation text, Happier shows the description
+marked as coming from the plugin, so declare a `confirmation` that says what happens.
+
 In 0.3 development source, set `returnsContent` to describe what the Action hands
-back from a computer. Use `files`, `clipboard`, `download`, or `screen` when the
-result carries that content. A plugin Action must declare `returnsContent: 'none'` and
+back. Use `files`, `clipboard`, `download`, or `screen_capture` when the result
+carries that content, and `environment_values` when it can include environment or
+header values a person entered. A plugin Action must declare `returnsContent: 'none'` and
 be a safe read or have no effect to qualify for the built-in Read only profile.
 Account content uses its existing encryption rules. Never use `returnsContent`
 to decide decryption.
@@ -400,6 +408,13 @@ Secret-bearing Action inputs must declare each confidential path in
 `inputHints.fields` with `widget: 'secret'` and a readable `title`, including
 inputs exposed only to CLI, MCP or Agents. A top-level `secrets` declaration
 names stored secrets; it does not mark an Action input confidential.
+
+An Action can also list `secretInputPaths` for values without a form field, such
+as filter values. Approvals and diagnostics hide them, but a Workflow Run keeps
+them in its history with the step's other input. When a person approves a
+Workflow's steps up front, that approval also stores each step's input as it is,
+listed values included. A `secret` field is hidden in the Run's recorded input,
+and a step that carries one can't be approved up front.
 
 Plugins are [trusted code](/plugins/security/trust-model). In current development
 source, the host keeps declared-secret raw values out of approval Artifacts,
@@ -989,6 +1004,11 @@ Run admission. The separate `execution.run.send` host Action is only for a
 detached Run with `sessionId: null`; it must not be used as a shortcut around
 Session permissions, encryption, or target recovery.
 
+In 0.3 development, a `session.message.send` or `session.input.handoff` that your
+plugin's active mounted UI calls directly counts as sent by the person using that
+UI: the agent's turn names them as its requester, and their Send can restart a
+Session they stopped. Call it only in response to something they pressed.
+
 ### Answer a pending Session question (0.3 development source)
 
 In an invoked daemon plugin handler, take the question identity and the selected
@@ -1100,6 +1120,11 @@ have run; the host does not automatically retry it.
 CLI availability follows each Action's declared surfaces. An Action that enables
 CLI still needs an eligible connected app to reach its mounted or device-local
 owner.
+
+Replace or remove a device's Home client certificate in that device's app. The
+initiating app holds the private input for the change. To manage certificate
+files on a Machine, use `machines.homeClientCertificate.set`.
+
 Plugin-declared `execution: { target: 'client', ... }` Actions keep the separate
 artifact and plugin-lifecycle contract described above. The generated
 [host Action reference](/plugins/api/host-actions) identifies each Action's

@@ -32,6 +32,23 @@ export type SessionHooksState = Readonly<{
 const INITIAL: SessionHooksState = { hooks: null, failure: null, pendingHookId: null };
 const READ_FAILED: SessionHooksReadFailure = { kind: 'action', result: null };
 
+/** The row's own name, or the localized name of the Agent's single all-hooks setting. */
+export function sessionHookTitle(hook: ManagedSessionHookInventoryRowV1): string {
+    return hook.kind === 'all_hooks_setting' ? t('sessionHooks.allHooksSetting') : hook.name;
+}
+
+/** What the host says about a row it will not change here; `null` for a row it lets the person switch. */
+export function sessionHookReadOnlyFact(hook: ManagedSessionHookInventoryRowV1): string | null {
+    switch (hook.readOnlyReason) {
+        case 'policy': return t('sessionHooks.readOnlyReason.policy');
+        case 'unreadable': return t('sessionHooks.readOnlyReason.unreadable');
+        case 'all_hooks_setting': return t('sessionHooks.readOnlyReason.allHooksSetting');
+        case 'edit_in_file': return t('sessionHooks.readOnlyReason.editInFile');
+        case 'legacy_file': return t('sessionHooks.readOnlyReason.legacyFile');
+        case undefined: return hook.policyReadOnly || hook.enabled === null ? t('sessionHooks.readOnly') : null;
+    }
+}
+
 function describeRefusedChange(code: ManagedSessionHookFailureV1['diagnostic']['code']): string {
     switch (code) {
         case 'permission_denied': return t('sessionHooks.changeRefused');
@@ -61,7 +78,7 @@ export function useSessionHooks(sessionId: string, serverId: string): SessionHoo
             const request = ManagedSessionHookActionInputV1Schema.safeParse(input).data;
             if (request?.operation !== 'set_enabled') return await Modal.confirm(t('sessionHooks.title'), t('sessionHooks.description'), signal);
             const hook = hooksRef.current?.find(row => row.id === request.hookId);
-            const name = hook?.name ?? request.hookId;
+            const name = hook ? sessionHookTitle(hook) : request.hookId;
             return await Modal.confirm(
                 request.enabled ? t('sessionHooks.confirmOn', { hook: name }) : t('sessionHooks.confirmOff', { hook: name }),
                 t('sessionHooks.confirmBody'),
@@ -117,7 +134,7 @@ export function useSessionHooks(sessionId: string, serverId: string): SessionHoo
                 if (answer?.ok && answer.operation === 'set_enabled') {
                     setState(previous => ({ ...previous, hooks: previous.hooks?.map(row => row.id === answer.hookId
                         ? { ...row, enabled: answer.enabled, restartRequired: row.restartRequired || answer.restartRequired } : row) ?? null }));
-                    announceAccessibilityMessage(joinHappierFacts(hook.name, answer.enabled ? t('common.on') : t('common.off'),
+                    announceAccessibilityMessage(joinHappierFacts(sessionHookTitle(hook), answer.enabled ? t('common.on') : t('common.off'),
                         answer.restartRequired ? t('sessionHooks.restartToApply') : null));
                 } else {
                     const code = answer && !answer.ok ? answer.diagnostic.code : 'outcome_unknown';

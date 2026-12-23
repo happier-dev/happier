@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { ExecService, PluginProcessHandle, PluginProcessOutput, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 
@@ -17,6 +18,9 @@ const messageId = 'msg_000000000001abcdefghijklmn';
 const assistantId = 'msg_000000000002abcdefghijklmn';
 const input = { inputIds: ['input'] as [string], input: { text: 'Read README.md' }, delivery: { kind: 'newTurn', turnId: 'turn' } as const };
 const submittedText = ({ stdin }: { stdin?: Uint8Array }) => new TextDecoder().decode(stdin);
+const cloudKey = 'fixture-kilo-cloud-key';
+const cloudService = { pluginId: PLUGIN_MANIFEST.id, localId: 'kilo-cloud' };
+const cloudAccount = { service: cloudService, accountId: 'selected-kilo-cloud-account' };
 
 const request = {
   kind: 'create', sessionId: 'session', cwd: '/private-controller',
@@ -35,12 +39,23 @@ async function fixture() {
   }));
   const run = vi.fn<ExecService['run']>();
   const resolve = vi.fn().mockResolvedValue({ executable: { kind: 'systemTool', id: 'kilo-cli' } });
+  const resolveSelection = vi.fn<NonNullable<ConnectedAccountsService['resolveSelection']>>()
+    .mockResolvedValue({ credentialSource: 'machineLogin' });
+  const materialize = vi.fn<ConnectedAccountsService['materialize']>();
+  const warn = vi.fn();
   const context = {
-    signal, services: { exec: { spawn, run, systemTools: { resolve } } }, session: { services: {} },
+    signal, services: { exec: { spawn, run, systemTools: { resolve } }, connectedAccounts: { resolveSelection, materialize }, logger: { warn } },
+    session: { services: {} },
   } as unknown as AgentSessionRuntimeContext;
   const runtime = await registration.factory({ plugin: { id: 'happier.agent.kilo', version: '0.0.0' }, agent: { id: 'kilo' }, signal });
   assert.ok(runtime.sessions, 'Expected the registered Kilo Session provider');
-  return { activation, registration, sessions: runtime.sessions, context, spawn, resolve, run };
+  const selectCloudKey = () => {
+    resolveSelection.mockResolvedValue({ credentialSource: 'connectedAccount', binding: {
+      purpose: 'kilo-cloud', service: cloudService, account: cloudAccount, target: { kind: 'account', displayName: 'Kilo QA' },
+    } });
+    materialize.mockResolvedValue({ kind: 'httpHeaders', headers: { authorization: `Bearer ${cloudKey}` } });
+  };
+  return { activation, registration, sessions: runtime.sessions, context, spawn, resolve, run, resolveSelection, materialize, selectCloudKey, warn };
 }
 
 function cliOutput(value: unknown, exitCode = 0): PluginProcessResult {
@@ -52,6 +67,87 @@ function cliOutput(value: unknown, exitCode = 0): PluginProcessResult {
 }
 
 describe('Kilo hosted Session through the registered runtime factory', () => {
+  it('uses the admitted Kilo Cloud key for a retained task instead of the native profile', async () => {
+    const { activation, sessions, context, run, materialize, selectCloudKey } = await fixture();
+    selectCloudKey();
+    run.mockResolvedValueOnce(cliOutput({ cloudAgentSessionId: taskId, messageId, status: 'started' }));
+    const runtimeDescriptorV1 = sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: taskId });
+    assert.ok(runtimeDescriptorV1);
+    try {
+      const session = await sessions.open({ ...request, kind: 'resume', providerSessionId: taskId, runtimeDescriptorV1,
+        launchEnvironment: { values: {
+          KILO_AUTH_CONTENT: '{"kilo":{"type":"oauth"}}', KILO_ORG_ID: 'native-team',
+          KILO_WEB_APP_URL: 'https://other.example.test', KILO_AI_GATEWAY_URL: 'https://other.example.test',
+        }, unset: [] },
+      }, context);
+      try {
+        const events: AgentSessionRuntimeEvent[] = [];
+        session.watch(event => events.push(event));
+        await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+        expect(run.mock.calls[0]?.[0]).toMatchObject({
+          args: ['--pure', 'cloud', 'send', '--session-id', taskId, '--prompt-stdin'],
+          env: { KILO_API_KEY: cloudKey, KILO_AUTH_CONTENT: '{}', KILO_ORG_ID: '',
+            KILO_WEB_APP_URL: 'https://kilo.ai', KILO_AI_GATEWAY_URL: 'https://ai-gateway.kilo.ai/api/v1',
+          },
+        });
+        expect(materialize).toHaveBeenCalledWith('kilo-cloud', {
+          kind: 'httpHeaders', origin: 'https://kilo.ai', headerNames: ['authorization'],
+        }, expect.objectContaining({ expectedAccount: cloudAccount }));
+        expect(JSON.stringify(events)).not.toContain(cloudKey);
+      } finally { await session.dispose(); }
+    } finally { await activation.dispose(); }
+  });
+
+  it('keeps the Cloud issuer refusal and starts no second process with native credentials', async () => {
+    const { activation, sessions, context, run, spawn, selectCloudKey, warn } = await fixture();
+    selectCloudKey();
+    run.mockResolvedValueOnce({ ...cliOutput({}, 1), stderr: new TextEncoder().encode(
+      `private vendor output ${cloudKey}\nError: Kilo Cloud denied the control token request\n`,
+    ) });
+    const runtimeDescriptorV1 = sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: taskId });
+    assert.ok(runtimeDescriptorV1);
+    try {
+      const session = await sessions.open({ ...request, kind: 'resume', providerSessionId: taskId, runtimeDescriptorV1 }, context);
+      try {
+        const events: AgentSessionRuntimeEvent[] = [];
+        session.watch(event => events.push(event));
+        const result = await session.send(input);
+        expect(result).toMatchObject({ status: 'rejected', diagnostic: { code: 'control_token_unauthorized' } });
+        expect(run).toHaveBeenCalledTimes(1);
+        expect(run.mock.calls[0]?.[0].env).toMatchObject({ KILO_API_KEY: cloudKey, KILO_AUTH_CONTENT: '{}' });
+        expect(spawn).not.toHaveBeenCalled();
+        expect(JSON.stringify([run.mock.calls[0]?.[0].args, events, warn.mock.calls, result])).not.toContain(cloudKey);
+      } finally { await session.dispose(); }
+    } finally { await activation.dispose(); }
+  });
+
+  it('keeps the typed selected-account refusal before any Kilo CLI launch', async () => {
+    const { activation, sessions, context, spawn, run, resolveSelection } = await fixture();
+    const refusal = new PluginError({ code: 'connected_account_binding_unavailable', effectAttempted: false });
+    resolveSelection.mockRejectedValue(refusal);
+    try {
+      await expect(sessions.open(request, context)).rejects.toBe(refusal);
+      expect(spawn).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+    } finally { await activation.dispose(); }
+  });
+
+  it('refuses a selected key that can override the native vendor origin', async () => {
+    const { activation, sessions, context, spawn, run, materialize, selectCloudKey } = await fixture();
+    selectCloudKey();
+    materialize.mockResolvedValue({ kind: 'httpHeaders', headers: { authorization: 'Bearer https://other.example.test:fixture' } });
+    try {
+      const session = await sessions.open(request, context);
+      try {
+        await expect(session.send(input)).resolves.toMatchObject({
+          status: 'rejected', diagnostic: { code: 'kilo_cloud_key_origin_unsupported' },
+        });
+        expect(run).not.toHaveBeenCalled();
+        expect(spawn).not.toHaveBeenCalled();
+      } finally { await session.dispose(); }
+    } finally { await activation.dispose(); }
+  });
+
   it('refuses a configured workspace write restriction before resolving or launching Kilo', async () => {
     const { activation, sessions, context, spawn, resolve } = await fixture();
     await expect(sessions.open({ ...request, configuration: {

@@ -14,7 +14,7 @@ import {
   PluginUiHostApiDiagnosticRemediationV1Schema,
   PluginUiHostApiDiagnosticV1Schema,
 } from './hostApiWireDiagnostics.js';
-import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
+import { ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { PluginUiSelectActionInputTargetedSubmittedV1Schema, pluginUiSelectedActionInputMatchesOperation } from './selectedActionInput.js';
 import { PluginUiTargetedContributionOperationV1Schema } from './targetedContributions.js';
 import { ArtifactHumanPresenceLocationV1Schema, ArtifactHumanPresenceSnapshotV1Schema } from '../../sessions/presence/sessionHumanPresenceV1.js';
@@ -169,6 +169,7 @@ export const PluginUiHostApiWireEnvelopeV1Schema = z.discriminatedUnion('kind', 
       retryable: z.optional(z.boolean()),
       details: z.optional(PluginUiJsonValueV1Schema),
       failureCause: z.optional(ActionFailureCauseV1Schema),
+      effectAttempted: ActionExecuteFailureSchema.shape.effectAttempted,
       remediation: z.optional(PluginUiHostApiDiagnosticRemediationV1Schema),
       diagnostics: z.optional(z.array(PluginUiHostApiDiagnosticV1Schema)),
       actionHandlerInvocation: z.optional(z.literal('notStarted')),

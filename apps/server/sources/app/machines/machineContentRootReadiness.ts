@@ -1,6 +1,7 @@
 import { MachineContentRootUpgradeSlotV1Schema } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 import { isPlainMachineDataKeyMarker } from "@happier-dev/protocol/machines/machineStoredContent";
 import type { Tx } from "@/storage/inTx";
+import { getActivePrismaRuntime } from "@/storage/db";
 import { encodeCanonicalBase64Url } from "@happier-dev/protocol/machines/peer/mediation/strictBase64Url";
 
 type MachineContentRootReadinessRow = Readonly<{
@@ -37,6 +38,18 @@ export function isMachineContentRootUpgradeReady(
         && (!row.installationXWingPublicKey
             || request.xwingPk === encodeCanonicalBase64Url(row.installationXWingPublicKey))
         && request.installationEd25519Pk === encodeCanonicalBase64Url(row.installationPublicKey);
+}
+
+/** Machines still waiting for a trusted device. Their change row can be replaced before a device opens. */
+export async function listPendingMachineContentRootIdsInTx(tx: Tx, accountId: string): Promise<string[]> {
+    const rows = await tx.machine.findMany({
+        where: { accountId, revokedAt: null, contentRootUpgradeV1: { not: getActivePrismaRuntime().DbNull } },
+        select: { id: true, contentRootUpgradeV1: true },
+    });
+    return rows.flatMap(row => {
+        const slot = MachineContentRootUpgradeSlotV1Schema.safeParse(row.contentRootUpgradeV1);
+        return slot.success && slot.data.phase === "pending" ? [row.id] : [];
+    });
 }
 
 /** A legacy reconnect can retain its existing custody, but cannot restore an L-only reader after the switch. */

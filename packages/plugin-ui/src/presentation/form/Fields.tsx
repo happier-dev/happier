@@ -46,10 +46,10 @@ import type {
   HappierStyleProp,
   HappierTextSelection,
 } from '../portableTypes.js';
-import { HappierText } from '../text/Text.js';
+import { HappierText, useHappierTextPresentation } from '../text/Text.js';
 import { scaleTextStyleMetrics } from '../text/textStyleScale.js';
 import { useHappierTypeRoleStyle } from '../text/typeRole.js';
-import { resolveHappierTextScaleOwnership } from '../text/textScaleOwnership.js';
+import { resolveHappierLongTextDirection } from '../text/longText.js';
 import { HAPPIER_PRESS_FEEDBACK_V1 } from '../interaction/pressFeedback.js';
 import { HappierSwitch, HappierSwitchNative, type HappierSwitchProps } from './Switch.js';
 import { useHappierMaterialColorResolver } from '../layout/Surface.js';
@@ -253,6 +253,8 @@ export type HappierValidationMessageProps = Readonly<{
   nativeID?: string;
   /** The host or enclosing field owns when feedback is announced. */
   accessibilityLiveRegion?: HappierAccessibilityLiveRegion;
+  /** `center` where the message sits in a centred footer (a flow sheet's answer); fields keep the start edge. */
+  align?: 'start' | 'center';
 }>;
 
 export function HappierValidationMessage({
@@ -261,6 +263,7 @@ export function HappierValidationMessage({
   testID,
   nativeID,
   accessibilityLiveRegion,
+  align = 'start',
 }: HappierValidationMessageProps) {
   const captionStyle = useHappierTypeRoleStyle('micro', theme);
   return (
@@ -269,7 +272,7 @@ export function HappierValidationMessage({
       accessibilityLiveRegion={accessibilityLiveRegion}
       nativeID={nativeID}
       testID={testID}
-      style={{ ...captionStyle, color: theme.statusText?.danger ?? theme.colors.danger }}
+      style={{ ...captionStyle, color: theme.statusText?.danger ?? theme.colors.danger, ...(align === 'center' ? { textAlign: 'center' as const } : null) }}
     >
       {message}
     </HappierText>
@@ -652,11 +655,9 @@ export function HappierTextField(props: HappierTextFieldProps) {
   const paintColor = useHappierMaterialColorResolver();
   const palette = useOptionalHappierUiPalette(props.theme);
   const searchInputRef = useRef<HappierFocusable | null>(null);
-  const accessibility = useOptionalHappierUiAccessibility();
   const fieldIssue = useHappierFieldIssueSemantics();
-  const scaleOwnership = resolveHappierTextScaleOwnership({
-    ...(accessibility === null ? {} : { environmentTextScale: accessibility.textScale }),
-  });
+  // One text-scale owner: the field's words take `styleScale`, its boxes grow with `metricScale` (the drawn scale).
+  const scaleOwnership = useHappierTextPresentation({});
   const bodyStyle = useHappierTypeRoleStyle('meta', props.theme);
   const documentRole = props.appearance === 'document' ? props.documentRole ?? 'body' : null;
   const documentTypeStyle = useHappierTypeRoleStyle(props.documentRole === 'title' ? 'title' : 'reading', props.theme);
@@ -667,7 +668,7 @@ export function HappierTextField(props: HappierTextFieldProps) {
   // lines are minimum heights, so scaled text grows them instead of clipping.
   const fieldTextMetrics = (input: Parameters<typeof resolveHappierFieldTextInputMetrics>[0]) => {
     const metrics = resolveHappierFieldTextInputMetrics(input);
-    return { ...scaleTextStyleMetrics(metrics, scaleOwnership.metricScale),
+    return { ...scaleTextStyleMetrics(metrics, scaleOwnership.styleScale),
       ...(input.multiline ? { minHeight: metrics.minHeight * scaleOwnership.metricScale } : {}) };
   };
   // A field is a well on the control surface, like the host's own inputs and
@@ -680,7 +681,7 @@ export function HappierTextField(props: HappierTextFieldProps) {
     fontSize: bodyStyle.fontSize,
     lineHeight: bodyStyle.lineHeight,
     ...(bodyStyle.fontFamily === undefined ? {} : { fontFamily: bodyStyle.fontFamily }),
-  }, scaleOwnership.metricScale);
+  }, scaleOwnership.styleScale);
   const authorSelectionChange = props.onSelectionChange;
   const composingRef = useRef(false);
   const handleCompositionStart = useCallback(() => {
@@ -733,8 +734,9 @@ export function HappierTextField(props: HappierTextFieldProps) {
     const previous = compositionTargetRef.current;
     previous?.removeEventListener('compositionstart', handleCompositionStart);
     previous?.removeEventListener('compositionend', handleCompositionEnd);
-    const candidate = instance && typeof instance === 'object'
-      && 'addEventListener' in instance && 'removeEventListener' in instance
+    const candidate = Platform.OS === 'web' && instance && typeof instance === 'object'
+      && 'addEventListener' in instance && typeof instance.addEventListener === 'function'
+      && 'removeEventListener' in instance && typeof instance.removeEventListener === 'function'
       ? instance as typeof compositionTargetRef.current
       : null;
     compositionTargetRef.current = candidate;
@@ -765,8 +767,10 @@ export function HappierTextField(props: HappierTextFieldProps) {
   const documentTextStyle = documentRole === null ? null : scaleTextStyleMetrics({
     ...documentTypeStyle,
     color: props.theme.colors.text,
-  }, scaleOwnership.metricScale);
-  const documentLineHeight = typeof documentTextStyle?.lineHeight === 'number' ? documentTextStyle.lineHeight : 0;
+  }, scaleOwnership.styleScale);
+  const documentDrawnLineHeight = documentRole === null ? undefined
+    : scaleTextStyleMetrics({ lineHeight: documentTypeStyle.lineHeight }, scaleOwnership.metricScale).lineHeight;
+  const documentLineHeight = typeof documentDrawnLineHeight === 'number' ? documentDrawnLineHeight : 0;
   // A body leaves room for a few lines before anything is written (a comment box asks for one with `minLines`); a
   // title is one line until it wraps.
   const documentMinHeight = documentLineHeight * (documentRole === 'body' && props.multiline ? props.minLines ?? 3 : 1);
@@ -812,6 +816,7 @@ export function HappierTextField(props: HappierTextFieldProps) {
       {...({
         onCompositionStart: handleCompositionStart,
         onCompositionEnd: handleCompositionEnd,
+        ...(Platform.OS === 'web' && props.multiline ? { dir: resolveHappierLongTextDirection(props.value) } : {}),
         ...HAPPIER_TEXT_INPUT_WEB_MARKER,
         dataSet: { ...HAPPIER_TEXT_INPUT_WEB_MARKER.dataSet, ...textSurface.dataSet },
       } as Record<string, unknown>)}
@@ -837,7 +842,7 @@ export function HappierTextField(props: HappierTextFieldProps) {
             ...(props.monospace && props.value !== '' && props.theme.typography.code.fontFamily
               ? {
                   fontFamily: props.theme.typography.code.fontFamily,
-                  fontSize: fieldTextMetrics({ multiline: props.multiline }).fontSize - 0.5 * scaleOwnership.metricScale,
+                  fontSize: fieldTextMetrics({ multiline: props.multiline }).fontSize - 0.5 * scaleOwnership.styleScale,
                 }
               : {}),
             color: fieldAppearance.valueColor,
@@ -897,6 +902,7 @@ export function HappierTextField(props: HappierTextFieldProps) {
             accessibilityLiveRegion="polite"
             testID={props.testID ? `${props.testID}.error` : undefined}
             style={{
+              ...bodyStyle,
               fontSize: HAPPIER_FIELD_TEXT_METRICS.errorFontSizePx,
               lineHeight: HAPPIER_FIELD_TEXT_METRICS.errorLineHeightPx,
               color: fieldAppearance.errorTextColor ?? fieldAppearance.errorColor,

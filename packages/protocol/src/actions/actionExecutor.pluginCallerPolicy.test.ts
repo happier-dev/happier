@@ -138,6 +138,8 @@ describe('createActionExecutor plugin caller policy', () => {
       ok: false,
       errorCode: 'approvals_not_supported',
       error: 'approvals_not_supported',
+      failureCause: { phase: 'approval.artifact_create', errorClass: 'Error', errorCode: 'approvals_not_supported',
+        httpStatus: null, nativeErrorReason: 'request_creation_unavailable' },
     });
     expect(pluginsDevLoopAction).not.toHaveBeenCalled();
 

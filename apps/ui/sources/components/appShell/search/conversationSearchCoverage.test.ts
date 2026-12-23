@@ -14,6 +14,13 @@ const machine = (machineId: string, status: 'ok' | 'offline' | 'outdated' | 'par
     ({ machineId, status, standardSearchEnabled: true });
 
 describe('describeConversationSearchCoverage', () => {
+    it('uses the generic machine name when the only offline machine has no display name', () => {
+        expect(describeConversationSearchCoverage({
+            machines: [machine('missing-machine', 'offline')],
+            machineName: () => undefined,
+        })).toBe('conversationSearch.coverageOffline:{"machines":"machine.thisMachineInSentence"}');
+    });
+
     it('says nothing when every machine answered in full', () => {
         expect(describeConversationSearchCoverage({ machines: [machine('a', 'ok'), machine('b', 'ok')], homeStatus: 'ok', machineName })).toBe('');
     });

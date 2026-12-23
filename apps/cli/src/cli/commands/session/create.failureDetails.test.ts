@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import { expect, it } from 'vitest';
 import { projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -306,13 +307,24 @@ it.each([
   }
 });
 
-it.each(['provider', 'agent_signed_out', 'child_exit', 'admission', 'wait_admission', 'wait_timeout', 'team_authentication', 'default_agent_unavailable'] as const)('preserves the typed %s cause through public Action transport and JSON or thrown Session-create errors', async (kind) => {
+it.each(['provider', 'agent_signed_out', 'child_exit', 'content_root_pending', 'admission', 'wait_admission', 'wait_timeout', 'team_authentication', 'default_agent_unavailable'] as const)('preserves the typed %s cause through public Action transport and JSON or thrown Session-create errors', async (kind) => {
   const waitsAfterCreation = kind === 'wait_admission' || kind === 'wait_timeout';
   const sessionId = 'c123456789012345678901234';
   const providerError = createProviderErrorV1('provider_endpoint_unavailable', {
     connectionId: 'pc_gateway', machineId: 'machine-a',
   });
-  const result = kind === 'team_authentication'
+  const contentRootRefusal = {
+    kind: 'launch_error' as const,
+    code: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE,
+    message: 'Open the Happier app signed in to this Account, then try again.',
+  };
+  const result = kind === 'content_root_pending'
+    ? SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure({
+        errorCode: 'SPAWN_VALIDATION_FAILED',
+        errorMessage: contentRootRefusal.message,
+        errorDetail: contentRootRefusal,
+      }))
+    : kind === 'team_authentication'
     ? SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'session_access_authentication_required', retryable: false })
     : kind === 'provider'
     ? SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed',
@@ -373,6 +385,7 @@ it.each(['provider', 'agent_signed_out', 'child_exit', 'admission', 'wait_admiss
           : kind === 'default_agent_unavailable'
           ? { code: 'target_unavailable', details: { reason: 'agent_contribution_unavailable' }, effectAttempted: false }
           : kind === 'wait_timeout' ? { code: 'timeout', sessionId }
+          : kind === 'content_root_pending' ? { code: 'spawn_failed', launchError: contentRootRefusal }
           : kind === 'child_exit' ? { code: 'spawn_failed', launchError: {
             code: 'CHILD_EXITED_BEFORE_WEBHOOK', childExit: { code: 1, signal: null },
           } }
@@ -388,6 +401,7 @@ it.each(['provider', 'agent_signed_out', 'child_exit', 'admission', 'wait_admiss
           ...(kind === 'agent_signed_out' ? {
             message: expect.stringMatching(/select.*connected account profile.*configure.*default profile/i),
           } : kind === 'child_exit' ? { message: expect.stringContaining('module_not_found: nacl-fast.js') }
+          : kind === 'content_root_pending' ? { message: expect.stringContaining(contentRootRefusal.message) }
           : kind === 'team_authentication' ? { message: expect.stringMatching(/sign in.*method.*team/i) } : {}),
         });
         if (waitsAfterCreation) expect(thrown.message).toContain(sessionId);
@@ -398,9 +412,6 @@ it.each(['provider', 'agent_signed_out', 'child_exit', 'admission', 'wait_admiss
         }
         if (kind === 'admission') {
           expect(thrown).toMatchObject({ message: expect.stringContaining('requestId: ') });
-        }
-        if (kind === 'placement' || kind === 'placement_action') {
-          expect(thrown).toMatchObject({ message: expect.stringContaining('Reason: machine_sandbox_acquisition_unavailable') });
         }
         expect(requests).toEqual(waitsAfterCreation
           ? ['POST /v1/actions/session.spawn_new', 'POST /v1/actions/session.wait.idle',

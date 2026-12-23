@@ -177,5 +177,5 @@ describe('Team setup member-local vault references', () => {
 
     second.ui = await connect(second.account);
     await launchWithOwnVault(second, secondProfile, 'reference_forbidden');
-  }, 0);
+  });
 });

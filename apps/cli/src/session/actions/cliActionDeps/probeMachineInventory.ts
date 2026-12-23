@@ -1,8 +1,8 @@
 import type { ActionExecutorContext, ActionExecutorDeps, BackendTargetRefV2 } from '@happier-dev/protocol';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readCapabilityInvokeFailure } from '@happier-dev/protocol/capabilities';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1, type NativeInventoryCapabilityProbeV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { z } from 'zod/mini';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
@@ -11,11 +11,6 @@ import { projectObservedNativeModelCatalog } from '@/providers/modelManagement/n
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveModelProbeRuntimeTarget } from '@/capabilities/probes/resolveModelProbeRuntimeTarget';
 
-const inventoryActionByProbe = {
-  probeModels: 'agents.models.list',
-  probeModes: 'agents.session_modes.list',
-  probeConfigOptions: 'agents.config_options.list',
-} as const satisfies Record<string, ActionId>;
 
 /** The selected Machine owns native inventory. */
 export function createMachineInventoryProbe(params: Pick<Parameters<typeof createCliActionInventoryDeps>[0], 'callMachineAction' | 'serverId' | 'localMachineId'>) {
@@ -24,7 +19,7 @@ export function createMachineInventoryProbe(params: Pick<Parameters<typeof creat
     context?: ActionExecutorContext;
     agentId: string;
     backendTarget: BackendTargetRefV2 | null;
-    method: keyof typeof inventoryActionByProbe;
+    method: NativeInventoryCapabilityProbeV1;
     schema: z.ZodMiniType<T>;
   }>): Promise<T | ActionExecuteFailure | null> => {
     if (!input.args.machineId) return null;
@@ -89,7 +84,7 @@ export function createMachineInventoryProbe(params: Pick<Parameters<typeof creat
       const response = cloud ? await readHosted(cloud) : await callMachineAction?.({ machineId: input.args.machineId,
         serverId: input.args.serverId ?? input.context?.serverId ?? params.serverId, method: RPC_METHODS.CAPABILITIES_INVOKE,
         request: { id: `cli.${input.agentId}`, method: input.method, params: request }, context: input.context,
-        effectActionId: inventoryActionByProbe[input.method],
+        effectActionId: NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1[input.method],
         ...(signal ? { signal } : {}),
         ...(transportTimeoutMs === undefined ? {} : { timeoutMs: transportTimeoutMs }),
       });
@@ -105,7 +100,9 @@ export function createMachineInventoryProbe(params: Pick<Parameters<typeof creat
       return { ...observation.data, source: observation.data.source ?? 'dynamic' };
     } catch (error) {
       signal?.throwIfAborted();
-      return failed(error);
+      const failure = parseActionExecuteFailure(error)
+        ?? (error instanceof Error ? parseActionExecuteFailure(error.cause) : null);
+      return failure ?? failed(error);
     }
   };
 }

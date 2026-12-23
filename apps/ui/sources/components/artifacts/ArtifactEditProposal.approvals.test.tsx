@@ -96,6 +96,7 @@ async function addHome(approvalRequired = true): Promise<string> {
     name: 'Home One',
     serverUrl: 'https://doc-edit-approval.example',
     accountId: ACCOUNT_ID,
+    currentAccount: true,
   });
   const home = harness.findByServerUrl('https://doc-edit-approval.example');
   if (!home?.token) throw new Error('Expected the saved Home credential');
@@ -151,6 +152,9 @@ async function addHome(approvalRequired = true): Promise<string> {
       return { status: response.status, body: await response.json() };
     },
   });
+  harness.answer(serverId, 'GET /v1/artifacts/doc-1/revisions/14', { body: {
+    bodyVersion: 14, body: encodePlainArtifactStoredContent({ body: 'Two rows.!' }), createdAt: 1, sizeBytes: 10,
+  } });
   harness.answer(serverId, 'GET /v1/artifacts/doc-1/revisions', {
     select: () => ({ body: {
       revisions: [

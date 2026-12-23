@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { isHappierTextEntryTarget } from '@happier-dev/plugin-ui/presentation';
 
+import { isEnterPressTarget } from '@/keyboard/runtime';
 import { usePluginSurfaceFocusEligibilityStore } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 export type StoryDeckKeyboardShortcutsProps = Readonly<{
@@ -12,7 +13,7 @@ export type StoryDeckKeyboardShortcutsProps = Readonly<{
 
 /**
  * Web-only keyboard handler:
- *   - Right / Enter -> advance
+ *   - Right / Enter -> advance (Enter on a focused control presses that control instead)
  *   - Left          -> back
  *   - Escape        -> dismiss
  *
@@ -30,6 +31,7 @@ export function StoryDeckKeyboardShortcuts(props: StoryDeckKeyboardShortcutsProp
             if (event.isComposing === true) return;
             if (isHappierTextEntryTarget(event.target)) return;
             if (event.metaKey || event.ctrlKey || event.altKey) return;
+            if (event.key === 'Enter' && isEnterPressTarget(event.target)) return;
             switch (event.key) {
                 case 'ArrowRight':
                 case 'Enter':

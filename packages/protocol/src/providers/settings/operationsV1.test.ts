@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { serializeModelVisibilityRefV1 } from '../selection/v1.js';
 import {
   DEFAULT_PROVIDER_SETTINGS_V1,
@@ -66,6 +67,30 @@ function baseSettings() {
 }
 
 describe('personal experimental confirmation', () => {
+  it('uses retained bundled Agent consent for the exact qualified launch identity', () => {
+    const retained = {
+      connectionId: 'pc_a', agentTargetKey: 'backend:claude', modelId: 'deepseek-flash',
+      compatibilityFingerprint: 'compatibility:v1:claude-flash', confirmedAt: 2,
+    };
+    const providerSettings = setProviderExperimentalConfirmationV1(baseSettings(), retained);
+    const launchAgentTargetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' });
+    const launch = {
+      providerSettings, ...retained, agentTargetKey: launchAgentTargetKey,
+      confirmationScope: { kind: 'model' as const, modelId: retained.modelId },
+    };
+    expect(hasProviderExperimentalConfirmation(launch)).toBe(true);
+    expect(hasProviderExperimentalConfirmation({ ...launch, agentTargetKey: 'agent:acme.agent/claude' })).toBe(false);
+    expect(hasProviderExperimentalConfirmation({ ...launch, compatibilityFingerprint: 'compatibility:v1:changed' })).toBe(false);
+    expect(hasProviderExperimentalConfirmation({ ...launch, modelId: 'other-model' })).toBe(false);
+
+    const reviewedAgain = setProviderExperimentalConfirmationV1(providerSettings, {
+      ...retained, agentTargetKey: launchAgentTargetKey, compatibilityFingerprint: 'compatibility:v1:changed',
+    });
+    expect(hasProviderExperimentalConfirmation({ ...launch, providerSettings: reviewedAgain })).toBe(false);
+    expect(hasProviderExperimentalConfirmation({ ...launch, providerSettings: reviewedAgain,
+      compatibilityFingerprint: 'compatibility:v1:changed' })).toBe(true);
+  });
+
   it('accepts a model-only confirmation within a connection-wide offer without confirming a sibling', () => {
     const providerSettings = baseSettings();
     const offered = { providerSettings, connectionId: 'pc_a', agentTargetKey: 'agent:codex', modelId: 'model-a',

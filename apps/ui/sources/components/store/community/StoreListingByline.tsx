@@ -1,7 +1,7 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
+import type { CommunityIndexCreatorProfileV1, RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
 import { formatHappierCapabilityCount } from '@happier-dev/plugin-ui/presentation';
 
 import { Avatar } from '@/components/ui/avatar/Avatar';
@@ -9,6 +9,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { openExternalUrlWithFeedback } from '@/hooks/ui/useOpenExternalUrl';
 
 /**
  * One engagement toggle the listing's own Home answered for this viewer (Like, Follow). `onPress` returns the
@@ -39,6 +40,7 @@ const styles = StyleSheet.create(theme => ({
 export function StoreListingByline(props: Readonly<{
     summary: Pick<RegistryItemSummaryV1, 'publisher' | 'adoption'>;
     follow: StoreListingToggle | null;
+    creatorProfile?: CommunityIndexCreatorProfileV1;
     /** False while the Like button beside Use carries the count. */
     showLikes: boolean;
 }>): React.ReactElement | null {
@@ -50,20 +52,27 @@ export function StoreListingByline(props: Readonly<{
         t('capabilities.store.community.listing.followers', shownCount(adoption.followers)),
         ...(props.showLikes ? [t('capabilities.store.community.listing.likes', shownCount(adoption.likes))] : []),
     ].join(' · ') : null;
-    const { follow } = props;
+    const { creatorProfile, follow } = props;
+    const identity = publisher ? <>
+        <Avatar id={publisher.accountId ?? publisher.name} monogram={publisher.name} size={AVATAR_SIZE}
+            imageUrl={creatorProfile?.avatarUrl} />
+        <Text variant="body" emphasis="semiBold" numberOfLines={1}>{publisher.name}</Text>
+        {publisher.verification ? (
+            <View accessible accessibilityRole="image" accessibilityLabel={t('capabilities.store.community.listing.verified')}>
+                <Icon name="shield-check" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+            </View>
+        ) : null}
+    </> : null;
     return (
         <View style={styles.row} testID="store.listing.byline">
-            {publisher ? (
-                <View style={styles.identity} testID="store.listing.byline.identity">
-                    <Avatar id={publisher.accountId ?? publisher.name} monogram={publisher.name} size={AVATAR_SIZE} />
-                    <Text variant="body" emphasis="semiBold" numberOfLines={1}>{publisher.name}</Text>
-                    {publisher.verification ? (
-                        <View accessible accessibilityRole="image" accessibilityLabel={t('capabilities.store.community.listing.verified')}>
-                            <Icon name="shield-check" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
-                        </View>
-                    ) : null}
-                </View>
-            ) : null}
+            {identity ? <View testID="store.listing.byline.identity">
+                {creatorProfile ? (
+                    <Pressable style={styles.identity} accessibilityRole="link" testID="store.listing.byline.profile"
+                        onPress={() => { void openExternalUrlWithFeedback(creatorProfile.profileUrl); }}>
+                        {identity}
+                    </Pressable>
+                ) : <View style={styles.identity}>{identity}</View>}
+            </View> : null}
             {follow ? (
                 <RoundButton
                     testID="store.listing.follow"

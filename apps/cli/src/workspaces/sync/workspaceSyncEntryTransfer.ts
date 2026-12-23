@@ -11,8 +11,6 @@ import {
   createBufferTransferPayloadSource,
   createFileTransferPayloadSource,
   type TransferPayloadSource,
-  resolveTransferPayloadManifestHash,
-  resolveTransferPayloadSizeBytes,
 } from '@/machines/transfer/transferPayloadSource';
 import { observeWorkspaceSyncEntryAtRoot } from './workspaceSyncFileRead';
 
@@ -44,18 +42,40 @@ function blobTransferId(operationId: string, digest: string): string {
   return `${operationId}:entry-blob:${createHash('sha256').update(digest).digest('hex')}`;
 }
 
-async function hashFile(path: string): Promise<Readonly<{ digest: string; sizeBytes: number; executable: boolean }>> {
+type ScannedBlobEntry = Readonly<{
+  filePath: string;
+  sizeBytes: number;
+  manifestHash: string;
+  dev: number;
+  ino: number;
+  mtimeMs: number;
+  mode: number;
+}>;
+
+async function hashFile(path: string): Promise<Readonly<{
+  digest: string;
+  sizeBytes: number;
+  executable: boolean;
+  manifestHash: string;
+  dev: number;
+  ino: number;
+  mtimeMs: number;
+  mode: number;
+}>> {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const before = await handle.stat();
     if (!before.isFile()) throw Object.assign(new Error('Captured resolution material changed'), { code: 'conflict_changed' });
     const hash = createHash('sha1');
+    const manifestSha256 = createHash('sha256');
     const chunk = Buffer.allocUnsafe(64 * 1024);
     let offset = 0;
     while (true) {
       const { bytesRead } = await handle.read(chunk, 0, chunk.byteLength, offset);
       if (bytesRead === 0) break;
-      hash.update(chunk.subarray(0, bytesRead));
+      const view = chunk.subarray(0, bytesRead);
+      hash.update(view);
+      manifestSha256.update(view);
       offset += bytesRead;
     }
     const after = await handle.stat();
@@ -63,7 +83,16 @@ async function hashFile(path: string): Promise<Readonly<{ digest: string; sizeBy
       || before.mtimeMs !== after.mtimeMs || before.mode !== after.mode || offset !== after.size) {
       throw Object.assign(new Error('Captured resolution material changed during transfer preparation'), { code: 'conflict_changed' });
     }
-    return { digest: hash.digest('hex'), sizeBytes: offset, executable: (after.mode & 0o111) !== 0 };
+    return {
+      digest: hash.digest('hex'),
+      sizeBytes: offset,
+      executable: (after.mode & 0o111) !== 0,
+      manifestHash: `sha256:${manifestSha256.digest('hex')}`,
+      dev: after.dev,
+      ino: after.ino,
+      mtimeMs: after.mtimeMs,
+      mode: after.mode,
+    };
   } finally {
     await handle.close();
   }
@@ -71,10 +100,10 @@ async function hashFile(path: string): Promise<Readonly<{ digest: string; sizeBy
 
 async function scanCapturedMaterial(root: string): Promise<Readonly<{
   entries: readonly WorkspaceManifestEntry[];
-  blobPathByDigest: ReadonlyMap<string, string>;
+  blobByDigest: ReadonlyMap<string, ScannedBlobEntry>;
 }>> {
   const entries: WorkspaceManifestEntry[] = [];
-  const blobPathByDigest = new Map<string, string>();
+  const blobByDigest = new Map<string, ScannedBlobEntry>();
   const visit = async (absolutePath: string, relativePath: string): Promise<void> => {
     const stats = await lstat(absolutePath);
     if (stats.isSymbolicLink()) {
@@ -82,9 +111,9 @@ async function scanCapturedMaterial(root: string): Promise<Readonly<{
       return;
     }
     if (stats.isFile()) {
-      const observed = await hashFile(absolutePath);
-      entries.push({ relativePath, kind: 'file', ...observed });
-      blobPathByDigest.set(observed.digest, absolutePath);
+      const { digest, sizeBytes, executable, manifestHash, dev, ino, mtimeMs, mode } = await hashFile(absolutePath);
+      entries.push({ relativePath, kind: 'file', digest, sizeBytes, executable });
+      blobByDigest.set(digest, { filePath: absolutePath, sizeBytes, manifestHash, dev, ino, mtimeMs, mode });
       return;
     }
     if (!stats.isDirectory()) throw Object.assign(new Error('Captured resolution material is unsupported'), { code: 'conflict_resolution_unsupported' });
@@ -93,7 +122,7 @@ async function scanCapturedMaterial(root: string): Promise<Readonly<{
     for (const name of names) await visit(resolve(absolutePath, name), `${relativePath}/${name}`);
   };
   await visit(root, 'entry');
-  return { entries, blobPathByDigest };
+  return { entries, blobByDigest };
 }
 
 export async function createWorkspaceSyncEntryExport(input: Readonly<{
@@ -109,19 +138,16 @@ export async function createWorkspaceSyncEntryExport(input: Readonly<{
   }
   if (input.materialPath !== null) await assertMaterialMatchesExpectation(input.materialPath, expectation);
   const scanned = input.materialPath === null
-    ? { entries: [] as readonly WorkspaceManifestEntry[], blobPathByDigest: new Map<string, string>() }
+    ? { entries: [] as readonly WorkspaceManifestEntry[], blobByDigest: new Map<string, ScannedBlobEntry>() }
     : await scanCapturedMaterial(input.materialPath);
   for (const entry of scanned.entries) input.assertEntryAllowed?.(entry);
   if (input.materialPath !== null) await assertMaterialMatchesExpectation(input.materialPath, expectation);
-  const blobTransferIds = Object.fromEntries([...scanned.blobPathByDigest].map(([digest]) => [digest, blobTransferId(input.operationId, digest)]));
+  const blobTransferIds = Object.fromEntries([...scanned.blobByDigest].map(([digest]) => [digest, blobTransferId(input.operationId, digest)]));
   const digestByTransferId = new Map(Object.entries(blobTransferIds).map(([digest, transferId]) => [transferId, digest]));
   const envelope: WorkspaceSyncEntryTransferEnvelopeV1 = { v: 1, expectation, entries: scanned.entries, blobTransferIds };
-  const blobs: Array<Readonly<{ transferId: string; sizeBytes: number; manifestHash: string }>> = [];
-  for (const [digest, filePath] of scanned.blobPathByDigest) {
-    const source = createFileTransferPayloadSource({ filePath });
-    blobs.push({ transferId: blobTransferIds[digest]!, sizeBytes: await resolveTransferPayloadSizeBytes(source),
-      manifestHash: await resolveTransferPayloadManifestHash(source) });
-  }
+  const blobs: Array<Readonly<{ transferId: string; sizeBytes: number; manifestHash: string }>> = [...scanned.blobByDigest].map(
+    ([digest, blob]) => ({ transferId: blobTransferIds[digest]!, sizeBytes: blob.sizeBytes, manifestHash: blob.manifestHash }),
+  );
   return {
     blobs,
     payloadSource: createBufferTransferPayloadSource(Buffer.from(JSON.stringify(envelope), 'utf8')),
@@ -130,9 +156,27 @@ export async function createWorkspaceSyncEntryExport(input: Readonly<{
       maxResolvedTransfers: digestByTransferId.size,
       resolvePayloadSourceOnOpen: async ({ transferId }) => {
         const digest = digestByTransferId.get(transferId);
-        const filePath = digest ? scanned.blobPathByDigest.get(digest) : null;
-        if (!digest || !filePath) throw new Error('Workspace sync entry blob is not authorized');
-        return createFileTransferPayloadSource({ filePath });
+        const blob = digest ? scanned.blobByDigest.get(digest) : null;
+        if (!digest || !blob) throw new Error('Workspace sync entry blob is not authorized');
+        let current;
+        try {
+          current = await lstat(blob.filePath);
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException | null)?.code;
+          if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') {
+            throw changed('Captured resolution material changed before blob transfer');
+          }
+          throw error;
+        }
+        if (!current.isFile() || current.dev !== blob.dev || current.ino !== blob.ino
+          || current.size !== blob.sizeBytes || current.mtimeMs !== blob.mtimeMs || current.mode !== blob.mode) {
+          throw changed('Captured resolution material changed before blob transfer');
+        }
+        return createFileTransferPayloadSource({
+          filePath: blob.filePath,
+          sizeBytes: blob.sizeBytes,
+          manifestHash: blob.manifestHash,
+        });
       },
     },
   };

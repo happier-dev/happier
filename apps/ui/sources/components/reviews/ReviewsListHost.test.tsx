@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { Icon } from '@/components/ui/icons/Icon';
+import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { Dimensions, Platform, StyleSheet } from 'react-native';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
@@ -7,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkCollectionFilterValue, readCollectionFilterProperty, readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 import '@/sync/ops/actions/defaultActionExecutor';
 import { renderScreen as renderBareScreen } from '@/dev/testkit/render/renderScreen';
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -18,6 +21,7 @@ import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, 
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { getReviewListSnapshot, retireReviewList, reviewListKey } from '@/sync/store/domains/reviews/list';
+import { refreshReviewList } from '@/sync/engine/reviews/list';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createNearViewportTracker } from '@/components/widgets/nearViewport';
 import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
@@ -28,7 +32,7 @@ import { reviewRowFact, ReviewRowFactText } from './list/reviewRowFact';
 import { findHomeHubBuiltinSection } from '@/components/hub/homeHubSections';
 import { presentReadyHome } from '@/components/hub/homeArrival';
 import { HOME_HUB_BUILTIN_DEFINITIONS, getHomeHubDefaultLayoutV1, resolveHomeHubLayout } from '@/components/hub/layout/homeHubLayout';
-import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { formatShortRelativeTimeAt } from '@/utils/time/formatShortRelativeTime';
 import { t } from '@/text';
 import { createDefaultCollectionSpaceV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
@@ -170,38 +174,29 @@ describe('/reviews live host', () => {
             expectContent();
         } finally { await screen.unmount(); await connection.dispose(); }
     });
-    it('opens actionable Reviews after Home arrival without a second toolbar or automatic page drain', async () => {
+    /** Home's Reviews section mounted as Home mounts it, over the real Reviews list read for these items. */
+    /** `failedReads`: how many first list reads the server refuses before it answers with `items`. */
+    async function mountHomeReviews(serverUrl: string, items: ReviewListResponseV1['items'], cursor: string | null, failedReads = 0) {
         const section = findHomeHubBuiltinSection('reviews');
         expect(section, 'Home registers the Reviews consumer').not.toBeNull();
-        expect(resolveHomeHubLayout(getHomeHubDefaultLayoutV1(), HOME_HUB_BUILTIN_DEFINITIONS, []).sections)
-            .toContainEqual(expect.objectContaining({ id: 'reviews', hidden: false }));
-        const serverId = await homes.addHome({ serverUrl: 'https://home-reviews.example', name: 'Reviews', accountId: 'alice' });
+        const serverId = await homes.addHome({ serverUrl, name: 'Reviews', accountId: 'alice' });
         await setActiveServerId(serverId, { scope: 'device' });
         const previousScope = storage.getState().profileScope;
         const previousApplied = getAppliedActiveServerSnapshot();
         const previousAvailable = isAppliedActiveServerRuntimeAvailable();
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
         storage.setState({ profileScope: { serverId, accountId: 'alice' } });
-        const items: ReviewListResponseV1['items'] = ['needs', 'running', 'finished'].map(reviewId => ({
-            reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
-            state: reviewId === 'running' ? 'running' : 'completed', currentRoundOrdinal: 1,
-            startedAt: 1, finishedAt: reviewId === 'running' ? null : 2, createdAt: 1, updatedAt: 2,
-            // An aggregate pending count does not make a Review need this person's decision.
-            counts: { total: 8, needsDecision: 8 }, needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you',
-                needsYou: reviewId === 'needs', requestedVerdict: reviewId === 'needs', pendingDecisions: false,
-                canSubmitVerdict: reviewId === 'needs' },
-        }));
-        let reads = 0;
+        const state = { reads: 0 };
         homes.answer(serverId, 'POST /v1/reviews/list', { select: () => {
-            reads++;
-            return { body: { items, cursor: 'next-page' } };
+            state.reads++;
+            return state.reads <= failedReads ? { status: 500, body: { error: 'internal_error' } } : { body: { items, cursor } };
         } });
         for (const item of items) homes.artifacts(serverId).replaceStoredRow({ id: item.reviewId, ownerAccountId: 'alice', access: 'owner',
             publicAudience: 'none', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1,
             createdAt: 1, updatedAt: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: item.reviewId, title: `Exact ${item.reviewId}` }),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [] }) }) });
-        const connection = await restoreServerAccountForTest({ serverUrl: 'https://home-reviews.example', accountId: 'alice', request: homes.request });
+        const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
         await sync.awaitBootstrapForegroundAcquisition();
         const viewport = createNearViewportTracker({ quantum: PAGE_ROW_TOUCH_MIN_HEIGHT_PX, initialViewportHeight: Dimensions.get('window').height });
         // Test Renderer has no native coordinates; only the physical span measurement is stubbed.
@@ -211,32 +206,137 @@ describe('/reviews live host', () => {
                 viewport })}
         </PluginSurfaceFocusEligibilityProvider>);
         let withdrawHome: (() => void) | undefined;
+        return {
+            screen, state,
+            arrive: async () => { await act(async () => { withdrawHome = presentReadyHome(); }); },
+            dispose: async () => {
+                await screen.unmount();
+                withdrawHome?.();
+                await connection.dispose();
+                storage.setState({ profileScope: previousScope });
+                publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
+            },
+        };
+    }
+    it('opens actionable Reviews after Home arrival without a second toolbar or automatic page drain', async () => {
+        expect(resolveHomeHubLayout(getHomeHubDefaultLayoutV1(), HOME_HUB_BUILTIN_DEFINITIONS, []).sections)
+            .toContainEqual(expect.objectContaining({ id: 'reviews', hidden: false }));
+        const items: ReviewListResponseV1['items'] = ['needs', 'running', 'finished'].map(reviewId => ({
+            reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+            state: reviewId === 'running' ? 'running' : 'completed', currentRoundOrdinal: 1,
+            startedAt: 1, finishedAt: reviewId === 'running' ? null : 2, createdAt: 1, updatedAt: 2,
+            // An aggregate pending count does not make a Review need this person's decision.
+            counts: { total: 8, needsDecision: 8 }, needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you',
+                needsYou: reviewId === 'needs', requestedVerdict: reviewId === 'needs', pendingDecisions: false,
+                canSubmitVerdict: reviewId === 'needs' },
+        }));
+        const home = await mountHomeReviews('https://home-reviews.example', items, 'next-page');
+        const { screen, state } = home;
         try {
-            expect(reads).toBe(0);
+            expect(state.reads).toBe(0);
             expect(screen.findHostByTestId('reviews:home')).toBeNull();
-            await act(async () => { withdrawHome = presentReadyHome(); });
+            await home.arrive();
             await vi.waitFor(() => expect(screen.findByTestId('reviews:home')).not.toBeNull());
             await reportCollectionLayout(screen, 'reviews:home');
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:home:row:needs')).not.toBeNull());
             expect(screen.findHostByTestId('reviews:home:row:running')).not.toBeNull();
             expect(screen.findHostByTestId('reviews:home:row:finished')).toBeNull();
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Exact needs'));
+            const serverId = getActiveServerSnapshot().serverId;
+            const artifactReads = () => homes.requests.filter(request => request.path === '/v1/artifacts/read'
+                && request.serverId === serverId).map(request => request.input);
+            expect(artifactReads()).toEqual([{ artifactIds: ['needs', 'running'], projection: 'headers' }]);
+            const runningBodyReads = homes.requests.filter(request => request.serverId === serverId && (
+                request.path === '/v1/artifacts/running'
+                || (request.path === '/v1/artifacts/read'
+                    && (request.input as { projection?: string })?.projection !== 'headers'
+                    && (request.input as { artifactIds?: string[] })?.artifactIds?.includes('running'))
+            ));
+            expect(runningBodyReads).toHaveLength(0);
             // Home's section is one short list under its own title (U8 G2): no bands, the whole collection one press away.
+            expect(screen.getTextContent()).toContain(t('homeSettings.groups.reviews'));
             expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.collection.needsYourDecision'));
             expect(screen.findByTestId('reviews:scope-line')).toBeNull();
-            expect(reads).toBe(1);
+            expect(state.reads).toBe(1);
             await screen.pressByTestIdAsync('reviews:home:row:needs');
-            expect(routerPush).toHaveBeenCalledWith(artifactViewRoute('needs'));
+            expect(routerPush).toHaveBeenCalledWith(reviewViewRoute('needs'));
             expect(screen.findHostByTestId('reviews:home:continuation:all')?.props.accessibilityLabel)
                 .toBe(t('reviewWalkthrough.collection.showAll', { count: 2 }));
             await screen.pressByTestIdAsync('reviews:home:continuation:all');
             expect(routerPush).toHaveBeenLastCalledWith('/reviews');
-            expect(reads).toBe(1);
+            expect(state.reads).toBe(1);
+            // The Reviews list producer now marks the previously finished Review as needing this person's decision.
+            homes.answer(serverId, 'POST /v1/reviews/list', { body: { cursor: null, items: items.map(item =>
+                item.reviewId === 'finished' ? { ...item, needsYou: { ...item.needsYou, needsYou: true,
+                    requestedVerdict: true, canSubmitVerdict: true } } : item,
+            ) } });
+            await act(async () => publishHomeAccountChange(serverId, ['finished'], {
+                changeKinds: ['artifact'], artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })],
+            }));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Exact finished'));
+            expect(artifactReads()).toEqual([
+                { artifactIds: ['needs', 'running'], projection: 'headers' },
+                { artifactIds: ['finished'], projection: 'headers' },
+            ]);
         } finally {
-            await screen.unmount();
-            withdrawHome?.();
-            await connection.dispose();
-            storage.setState({ profileScope: previousScope });
-            publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
+            await home.dispose();
+        }
+    });
+    it('draws no Reviews section on Home for an Account with no Reviews: the invitation belongs to /reviews (U7b D-7)', async () => {
+        const home = await mountHomeReviews('https://home-reviews-empty.example', [], null);
+        const { screen, state } = home;
+        try {
+            await home.arrive();
+            await vi.waitFor(() => expect(state.reads).toBe(1));
+            await flushHookEffects();
+            expect(screen.findHostByTestId('reviews:home')).toBeNull();
+            expect(screen.getTextContent()).not.toContain(t('homeSettings.groups.reviews'));
+            expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.emptyTitle'));
+        } finally {
+            await home.dispose();
+        }
+    });
+    it('keeps the Home Reviews section when an empty page has a continuation', async () => {
+        const home = await mountHomeReviews('https://home-reviews-partial.example', [], 'next-page');
+        const { screen, state } = home;
+        try {
+            await home.arrive();
+            await vi.waitFor(() => expect(state.reads).toBe(1));
+            await flushHookEffects();
+            expect(screen.findHostByTestId('reviews:home')).not.toBeNull();
+            expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.emptyTitle'));
+            await screen.pressByTestIdAsync('reviews:home:continuation:all');
+            expect(routerPush).toHaveBeenLastCalledWith('/reviews');
+        } finally {
+            await home.dispose();
+        }
+    });
+    it('keeps the Reviews section on Home when its first read fails, with the failure and its Retry (U7b D-7 control)', async () => {
+        const items: ReviewListResponseV1['items'] = [{
+            reviewId: 'needs', projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+            state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
+            counts: { total: 1, needsDecision: 1 }, needsYou: { reviewId: 'needs', roundOrdinal: 1, reason: 'review_needs_you',
+                needsYou: true, requestedVerdict: true, pendingDecisions: false, canSubmitVerdict: true },
+        }];
+        const home = await mountHomeReviews('https://home-reviews-failed.example', items, null, 1);
+        const { screen, state } = home;
+        try {
+            await home.arrive();
+            await vi.waitFor(() => expect(state.reads).toBe(1));
+            await flushHookEffects();
+            // A failed read is not an empty Account: the section stays, says so, and offers Retry.
+            expect(screen.findHostByTestId('reviews:home')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('homeSettings.groups.reviews'));
+            expect(screen.getTextContent()).toContain(t('common.error'));
+            const retryLabel = t('common.retry');
+            const retry = screen.root.findAll(node => typeof node.props.onPress === 'function' && (node.props.accessibilityLabel === retryLabel
+                || node.findAll(child => child.children.includes(retryLabel)).length > 0)).at(-1);
+            expect(retry, 'the failure offers Retry').toBeDefined();
+            await act(async () => { await retry!.props.onPress(); });
+            await vi.waitFor(() => expect(state.reads).toBe(2));
+            await vi.waitFor(() => expect(screen.findHostByTestId('reviews:home:row:needs')).not.toBeNull());
+        } finally {
+            await home.dispose();
         }
     });
     it.each([true, false])('beside the column at 1440 opens the latest Review in place and keeps the view controls on the column (Reviews=%s)', async hasReviews => {
@@ -244,12 +344,13 @@ describe('/reviews live host', () => {
         const serverUrl = `https://reviews-latest-${hasReviews}.example`;
         const serverId = await homes.addHome({ serverUrl, name: 'Reviews latest', accountId: 'alice', currentAccount: true });
         const row = (reviewId: string): ReviewListResponseV1['items'][number] => ({
-            reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct', state: 'completed',
+            reviewId, projectSourceId: null, workflowId: null, subjectKind: reviewId === 'latest' ? 'pull_request' : 'comparison',
+            ...(reviewId === 'older' ? { sourceSessionId: 'review-session' } : {}), sourceKind: 'direct', state: 'completed',
             currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 },
             needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false, requestedVerdict: false,
                 pendingDecisions: false, canSubmitVerdict: false },
         });
-        const items = hasReviews ? [row('latest'), row('older')] : [];
+        const items = hasReviews ? [row('latest'), row('older'), row('branch'), row('commit')] : [];
         homes.answer(serverId, 'POST /v1/reviews/list', { body: { items, cursor: null } });
         const opened: string[] = [];
         const detailAnswer = (includeContentArtifact: boolean) => ({ select: (input: unknown) => {
@@ -266,7 +367,8 @@ describe('/reviews live host', () => {
         for (const item of items) homes.artifacts(serverId).replaceStoredRow({ id: item.reviewId, ownerAccountId: 'alice', access: 'owner',
             publicAudience: 'none', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1,
             createdAt: 1, updatedAt: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-            header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: item.reviewId, title: `Exact ${item.reviewId}` }),
+            header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: item.reviewId, title: `Exact ${item.reviewId}`,
+                ...((item.reviewId === 'branch' || item.reviewId === 'commit') ? { comparisonSubjectKind: item.reviewId } : {}) }),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [] }) }) });
         const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
         await sync.awaitBootstrapForegroundAcquisition();
@@ -303,12 +405,19 @@ describe('/reviews live host', () => {
             await waitForHomeGovernance(() => expect(screen.findByTestId('review-detail:header')).not.toBeNull());
             expect(inRegion('test:page', 'review-detail:header')).toBe(true);
             expect(textIn(region('test:page'))).toContain('Exact latest');
+            expect(region('test:page').findAllByType(PageHeaderMarkIcon).map(mark => mark.props.name))
+                .toContain('git-pull-request');
+            for (const [id, glyph] of [['latest', 'git-pull-request'], ['older', 'chat-circle'], ['branch', 'git-branch'], ['commit', 'git-commit']]) {
+                const row = screen.findHostByTestId(`reviews:column:row:${id}`);
+                expect(row?.findAllByType(Icon).map(icon => icon.props.name)).toContain(glyph);
+            }
             expect(screen.findByTestId('reviews:none-open')).toBeNull();
             expect(opened).toEqual(['latest']);
-            expect(homes.requests.filter(request => request.serverId === serverId && request.path === '/v1/artifacts/read')
-                .flatMap(request => (request.input as { artifactIds: string[] }).artifactIds)).toEqual(['older']);
-            expect(homes.requests.filter(request => request.serverId === serverId && request.path === '/v1/artifacts/read'
-                && (request.input as { projection?: string })?.projection !== 'headers')).toEqual([]);
+            const artifactReads = homes.requests.filter(request => request.serverId === serverId && request.path === '/v1/artifacts/read');
+            expect(artifactReads).toHaveLength(1);
+            const read = artifactReads[0]?.input as { artifactIds: string[]; projection: string };
+            expect(read.projection).toBe('headers');
+            expect([...read.artifactIds].sort()).toEqual(['branch', 'commit', 'older']);
             await screen.pressByTestIdAsync('review-detail:more.trigger');
             await waitForHomeGovernance(() => expect(screen.findByTestId('review-detail:share')).not.toBeNull());
             expect(screen.findByTestId('review-detail:edit-reviewers')).not.toBeNull();
@@ -436,8 +545,9 @@ describe('/reviews live host', () => {
             expect(input?.sourceIds?.slice().sort()).toEqual(sourceNames.map(([id]) => id).sort());
         } finally { await screen.unmount(); await connection.dispose(); }
     });
-    it.each([{ width: 390, round: 1 }, { width: 390, round: 3 }, { width: 1440, round: 3 }])(
-        'names and searches loaded Reviews from their exact Artifact headers and shows later rounds ($width, round $round)', async ({ width, round }) => {
+    it.each([{ width: 390, round: 1, state: 'completed' }, { width: 390, round: 3, state: 'completed' },
+        { width: 1440, round: 3, state: 'completed' }, { width: 390, round: 3, state: 'running' }] as const)(
+        'names and searches loaded Reviews from their exact Artifact headers and shows later rounds ($width, round $round, $state)', async ({ width, round, state }) => {
         vi.mocked(Dimensions.get).mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
         const serverUrl = 'https://review-titles.example';
         const serverId = await homes.addHome({ serverUrl, name: 'Review titles', accountId: 'alice', currentAccount: true });
@@ -448,8 +558,8 @@ describe('/reviews live host', () => {
             header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: 'Relay handshake' }),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [] }) }) });
         homes.answer(serverId, 'POST /v1/reviews/list', { body: { items: [{ reviewId, projectSourceId: null, workflowId: null,
-            subjectKind: 'repository', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: round,
-            startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 1, needsDecision: 0 },
+            subjectKind: 'repository', sourceKind: 'direct', state, currentRoundOrdinal: round,
+            startedAt: 1, finishedAt: state === 'running' ? null : 2, createdAt: 1, updatedAt: 2, counts: { total: 1, needsDecision: 0 },
             needsYou: { reviewId, roundOrdinal: round, reason: 'review_needs_you', needsYou: false,
                 requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } }], cursor: null } });
         const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
@@ -464,6 +574,14 @@ describe('/reviews live host', () => {
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('Relay handshake'));
             expect(screen.findHostByTestId(`reviews:row:${reviewId}`)?.props.accessibilityLabel).toContain('Relay handshake');
             const roundLabel = t('reviewWalkthrough.detail.round', { round });
+            if (state === 'running') {
+                // A running row has no fact: its visible byline leads with the state; the glyph shows the kind and only
+                // the row's accessible name says it (J5 D6).
+                expect(screen.getTextContent()).toContain(`${t('reviewWalkthrough.collection.stateRunning')} · ${roundLabel}`);
+                expect(screen.getTextContent()).not.toContain(`${t('reviewWalkthrough.collection.subjectRepository')} · `);
+                expect(screen.findHostByTestId(`reviews:row:${reviewId}`)?.props.accessibilityLabel)
+                    .toContain(t('reviewWalkthrough.collection.subjectRepository'));
+            }
             if (round > 1) {
                 expect(screen.getTextContent()).toContain(roundLabel);
                 expect(screen.findHostByTestId(`reviews:row:${reviewId}`)?.props.accessibilityLabel).toContain(roundLabel);
@@ -501,7 +619,11 @@ describe('/reviews live host', () => {
                 subjectKind: 'repository', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1,
                 startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 3, needsDecision: 1 },
                 needsYou: { reviewId: 'review-live', roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
-                    requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } }], cursor: 'next-page' } };
+                    requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
+                { reviewId: 'review-running', projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+                    state: 'running', currentRoundOrdinal: 1, startedAt: 1, finishedAt: null, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 },
+                    needsYou: { reviewId: 'review-running', roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                        requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } }], cursor: 'next-page' } };
         } });
         const page = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active} presentationActive={active}>
             <WorkspaceRouteBody />
@@ -515,6 +637,9 @@ describe('/reviews live host', () => {
             await waitForHomeGovernance(() => expect(getReviewListSnapshot(key).items?.[0]?.reviewId).toBe('review-live'));
             await reportCollectionLayout(screen, 'reviews:list');
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-live')).not.toBeNull());
+            // A Review still at work carries the shared live mark on its glyph; a settled one carries none (J5 D6).
+            expect(screen.findByTestId('reviews:row:review-running:glyph-badge')).not.toBeNull();
+            expect(screen.findByTestId('reviews:row:review-live:glyph-badge')).toBeNull();
             // Its sealed title hasn't opened yet: the title's place holds a skeleton bar, never the word "Review" (U8 R8 L3).
             expect(screen.findByTestId('reviews:row:review-live:title-pending')).not.toBeNull();
             // One fact: what needs the person, never the total beside it (U8 A2).
@@ -527,7 +652,7 @@ describe('/reviews live host', () => {
             // A loaded page with more behind it is never stated as the count: the phone sheet's way back is a plain Done.
             expect(readMountedCollectionFilter(screen.root, 'reviews-space-filter-open').doneLabel).toBe(t('sessionsList.filtersDone'));
             await screen.pressByTestIdAsync('reviews:row:review-live');
-            expect(routerPush).toHaveBeenCalledWith(artifactViewRoute('review-live'));
+            expect(routerPush).toHaveBeenCalledWith(reviewViewRoute('review-live'));
             await act(async () => { screen.update(page(false)); });
             publishHomeAccountChange(serverId, ['review-live'], { changeKinds: ['artifact'],
                 artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })] });
@@ -626,9 +751,13 @@ describe('/reviews live host', () => {
             homes.answer(serverId, `GET /v1/projects/sources/${source.id}`, { body: { ok: true, source, canManage: true } });
         }
         const queries: ReturnType<typeof ReviewListRequestV1Schema.parse>[] = [];
+        const review = { reviewId: 'review-project-reopen', projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+            state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 1, needsDecision: 0 },
+            needsYou: { reviewId: 'review-project-reopen', roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } } satisfies ReviewListResponseV1['items'][number];
         homes.answer(serverId, 'POST /v1/reviews/list', { select: input => {
             queries.push(ReviewListRequestV1Schema.parse(input));
-            return { body: { items: [], cursor: null } };
+            return { body: { items: [review], cursor: null } };
         } });
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl);
@@ -882,7 +1011,7 @@ describe('/reviews live host', () => {
         }
     });
 
-    it('keeps search behind its icon and narrows only the loaded rows, saying so', async () => {
+    it('keeps collection controls after search leaves the loaded Reviews empty', async () => {
         const serverId = await homes.addHome({ serverUrl: 'https://reviews-search.example', name: 'Reviews', accountId: 'alice' });
         await setActiveServerId(serverId, { scope: 'device' });
         const previousScope = storage.getState().profileScope;
@@ -895,20 +1024,39 @@ describe('/reviews live host', () => {
             startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 1, needsDecision: 0 },
             needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
                 requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } });
-        homes.answer(serverId, 'POST /v1/reviews/list', { select: () => ({ body: {
-            items: [row('review-repo', 'repository'), row('review-pr', 'pull_request')], cursor: null } }) });
+        const loadedItems = [row('review-repo', 'repository'), row('review-pr', 'pull_request')];
+        let serverItems = loadedItems;
+        homes.answer(serverId, 'POST /v1/reviews/list', { select: () => ({ body: { items: serverItems, cursor: null } }) });
         const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive>
             <WorkspaceRouteBody />
         </PluginSurfaceFocusEligibilityProvider>);
         try {
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-pr')).not.toBeNull());
             expect(searchFieldShown(screen)).toBe(false);
+            expect(screen.findByTestId('reviews-space-title')).not.toBeNull();
+            expect(screen.findByTestId('reviews:search:toggle')).not.toBeNull();
+            expect(screen.findByTestId('reviews:add')).not.toBeNull();
             await screen.pressByTestIdAsync('reviews:search:toggle');
-            await act(async () => { screen.changeTextByTestId('reviews:search', t('reviewWalkthrough.collection.subjectPullRequest')); });
+            await act(async () => { screen.changeTextByTestId('reviews:search', 'not in the loaded Reviews'); });
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-repo')).toBeNull());
-            await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-pr')).not.toBeNull());
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-pr')).toBeNull());
             expect(screen.findByTestId('reviews:search-scope')).not.toBeNull();
+            expect(screen.findByTestId('reviews-space-title')).not.toBeNull();
+            expect(screen.findByTestId('reviews:add')).not.toBeNull();
+            // An active local query remains a recovery path after the server refreshes the default view to empty.
+            serverItems = [];
+            const key = reviewListKey({ serverId, accountId: 'alice' }, { limit: 50 });
+            await act(async () => { await refreshReviewList({ serverId, accountId: 'alice' }, { limit: 50 }); });
+            await waitForHomeGovernance(() => expect(getReviewListSnapshot(key).items).toEqual([]));
+            expect(screen.findHostByTestId('reviews:search')?.props.value).toBe('not in the loaded Reviews');
+            expect(screen.findByTestId('reviews:search-scope')).not.toBeNull();
+            expect(screen.findByTestId('reviews-space-title')).not.toBeNull();
+            expect(screen.findByTestId('reviews:search:toggle')).not.toBeNull();
+            expect(screen.findByTestId('reviews:add')).not.toBeNull();
             // Closing the search takes its query with it.
+            serverItems = loadedItems;
+            await act(async () => { await refreshReviewList({ serverId, accountId: 'alice' }, { limit: 50 }); });
+            await waitForHomeGovernance(() => expect(getReviewListSnapshot(key).items?.[0]?.reviewId).toBe('review-repo'));
             await screen.pressByTestIdAsync('reviews:search:close');
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-repo')).not.toBeNull());
             expect(searchFieldShown(screen)).toBe(false);
@@ -920,7 +1068,51 @@ describe('/reviews live host', () => {
         }
     });
 
-    it('heads the phone page as every phone main screen: Home line, the saved view as the title with search and "+", its spaces under it', async () => {
+    it('keeps phone collection controls for an empty saved server view', async () => {
+        const serverId = await homes.addHome({ serverUrl: 'https://reviews-phone-saved-empty.example', name: 'Reviews', accountId: 'alice' });
+        await setActiveServerId(serverId, { scope: 'device' });
+        const previous = storage.getState();
+        const previousApplied = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+        const base = createDefaultCollectionSpaceV1('review');
+        const scope = { serverId, accountId: 'alice' };
+        storage.setState({ profileScope: scope, settingsScope: scope, settingsVersion: 1,
+            settings: settingsParse({ collectionSpacesEnabled: true, [COLLECTION_SPACE_ENABLEMENT_SETTING_KEYS_V1.review]: true,
+                collectionSpacesV1: { v: 1, spaces: [{ ...base, id: 'running', name: 'Running', filter: { state: 'running' } }] } }) });
+        const review = { reviewId: 'review-default', projectSourceId: null, workflowId: null,
+            subjectKind: 'repository', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1,
+            startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 },
+            needsYou: { reviewId: 'review-default', roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } } satisfies ReviewListResponseV1['items'][number];
+        const requests: ReturnType<typeof ReviewListRequestV1Schema.parse>[] = [];
+        homes.answer(serverId, 'POST /v1/reviews/list', { select: input => {
+            const request = ReviewListRequestV1Schema.parse(input);
+            requests.push(request);
+            return { body: { items: request.state === 'running' ? [] : [review], cursor: null } };
+        } });
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive><WorkspaceRouteBody /></PluginSurfaceFocusEligibilityProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-default')).not.toBeNull());
+            await screen.pressByTestIdAsync('reviews-space-strip:running');
+            await waitForHomeGovernance(() => expect(requests.at(-1)).toMatchObject({ state: 'running' }));
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-default')).toBeNull());
+            expect(screen.findByTestId('reviews-space-title')).not.toBeNull();
+            expect(screen.findByTestId('reviews:search:toggle')).not.toBeNull();
+            expect(screen.findByTestId('reviews:add')).not.toBeNull();
+            expect(screen.findByTestId('reviews-space-filter-open')).not.toBeNull();
+            expect(screen.findByTestId('reviews-space-strip:running')).not.toBeNull();
+        } finally {
+            await screen.unmount();
+            restorePopoverGlobals();
+            storage.setState({ profileScope: previous.profileScope, settingsScope: previous.settingsScope,
+                settingsVersion: previous.settingsVersion, settings: previous.settings });
+            publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
+        }
+    });
+
+    it('uses a plain phone header for the first Review, without duplicate collection controls', async () => {
         const serverId = await homes.addHome({ serverUrl: 'https://reviews-phone-head.example', name: 'Reviews', accountId: 'alice' });
         await setActiveServerId(serverId, { scope: 'device' });
         const previous = storage.getState();
@@ -936,20 +1128,17 @@ describe('/reviews live host', () => {
         const restorePopoverGlobals = withPopoverWebGlobals();
         const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive><WorkspaceRouteBody /></PluginSurfaceFocusEligibilityProvider>);
         try {
-            const inTitleRow = (testID: string) => screen.findHostByTestId('reviews:header')!
-                .findAll(node => node.props.testID === testID).length > 0;
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:header')).not.toBeNull());
-            expect(['reviews-space-title', 'reviews:search:toggle', 'reviews:add', 'reviews-space-filter-open', 'reviews-space-strip:release']
-                .filter(inTitleRow)).toEqual(['reviews-space-title', 'reviews:search:toggle', 'reviews:add']);
+            expect(screen.getTextContent()).toContain(t('homeSettings.groups.reviews'));
+            expect(screen.findByTestId('reviews:empty:start')).not.toBeNull();
+            expect(screen.findByTestId('reviews-space-title')).toBeNull();
+            expect(screen.findByTestId('reviews:search:toggle')).toBeNull();
+            expect(screen.findByTestId('reviews:add')).toBeNull();
+            expect(screen.findByTestId('reviews-space-filter-open')).toBeNull();
             expect(screen.findByTestId('reviews:scope-line')).toBeNull();
-            expect(screen.findByTestId('reviews-space-strip:release')).not.toBeNull();
+            expect(screen.findByTestId('reviews-space-strip:release')).toBeNull();
             // The shell's line is a lazy part of the shared head, so it arrives after the first paint.
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('main-header-home-line')).not.toBeNull());
-            // A condition states itself under the head until it is taken off.
-            const runningLabel = t('reviewWalkthrough.collection.stateRunning');
-            expect(screen.getTextContent()).not.toContain(runningLabel);
-            await checkCollectionFilterValue(screen.root, 'reviews-space-filter-open', 'state', 'running');
-            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(runningLabel));
         } finally {
             await screen.unmount();
             restorePopoverGlobals();
@@ -969,7 +1158,11 @@ describe('/reviews live host', () => {
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
         const scope = { serverId, accountId: 'alice' };
         storage.setState({ profileScope: scope, settingsScope: scope, settingsVersion: 1, settings: settingsParse({}) });
-        homes.answer(serverId, 'POST /v1/reviews/list', { select: () => ({ body: { items: [], cursor: null } }) });
+        const review = { reviewId: 'review-title-filter', projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+            state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 1, needsDecision: 0 },
+            needsYou: { reviewId: 'review-title-filter', roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } } satisfies ReviewListResponseV1['items'][number];
+        homes.answer(serverId, 'POST /v1/reviews/list', { select: () => ({ body: { items: [review], cursor: null } }) });
         const restorePopoverGlobals = withPopoverWebGlobals();
         const platformOS = Platform.OS;
         Platform.OS = 'ios';
@@ -1111,7 +1304,11 @@ describe('/reviews live host', () => {
         const previousAvailable = isAppliedActiveServerRuntimeAvailable();
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
         storage.setState({ profileScope: { serverId, accountId: 'alice' } });
-        homes.answer(serverId, 'POST /v1/reviews/list', { select: () => ({ body: { items: [], cursor: null } }) });
+        const review = { reviewId: 'review-import', projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+            state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 1, needsDecision: 0 },
+            needsYou: { reviewId: 'review-import', roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } } satisfies ReviewListResponseV1['items'][number];
+        homes.answer(serverId, 'POST /v1/reviews/list', { select: () => ({ body: { items: [review], cursor: null } }) });
         const connection = await restoreServerAccountForTest({ serverUrl: 'https://reviews-import.example', accountId: 'alice',
             credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) }, request: homes.request });
         await sync.awaitBootstrapForegroundAcquisition();
@@ -1179,7 +1376,7 @@ describe('/reviews live host', () => {
             expect(await form.submit()).toMatchObject({ kind: 'settled', outcome: { ok: true } });
             expect(received).toEqual([expect.objectContaining({ engineId: 'deepsec', document: draft.document,
                 machine: expect.objectContaining({ machineId: 'machine-1' }) }), expect.anything()]);
-            await waitForHomeGovernance(() => expect(routerPush).toHaveBeenCalledWith(artifactViewRoute('imported-review')));
+            await waitForHomeGovernance(() => expect(routerPush).toHaveBeenCalledWith(reviewViewRoute('imported-review')));
         } finally {
             await screen.unmount();
             await connection.dispose();

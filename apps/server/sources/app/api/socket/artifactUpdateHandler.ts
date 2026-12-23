@@ -7,6 +7,7 @@ import { Socket } from "socket.io";
 import * as privacyKit from "privacy-kit";
 import { createArtifact, deleteArtifact, updateArtifact } from "@/app/artifacts/artifactWriteService";
 import { readArtifactForCallerInTx } from "@/app/artifacts/artifactAccessService";
+import { projectArtifactHttpAuthority } from "@/app/artifacts/artifactHttpRead";
 import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/sessionAccessAuthentication";
 import { hasCurrentSocketCredential } from "./socketCredentialCurrentness";
 import { ArtifactStoredKindV1Schema } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -41,8 +42,13 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
                 return;
             }
 
-            const read = await inReadSnapshot(tx => readArtifactForCallerInTx(tx, { actorAccountId: userId, artifactId }));
+            const read = await inReadSnapshot(tx => readArtifactForCallerInTx(tx, { actorAccountId: userId, artifactId,
+                authentication: readSessionAccessAuthenticationFromSocket(socket) }));
             if (!read.ok) {
+                if (read.error === 'artifact_content_unavailable' && read.ownerAccountId === null) {
+                    callback?.({ result: 'error', error: read.error });
+                    return;
+                }
                 callback?.({ result: 'error', message: read.error === 'artifact_not_found' ? 'Artifact not found' : 'Internal error' });
                 return;
             }
@@ -64,8 +70,7 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
                     id: artifact.id,
                     kind: artifact.kind,
                     ...(artifact.kindHint === undefined ? {} : { kindHint: artifact.kindHint }),
-                    ownerAccountId: artifact.ownerAccountId,
-                    access: artifact.access,
+                    ...projectArtifactHttpAuthority(artifact),
                     encryptionMode: artifact.encryptionMode,
                     dataEncryptionKey: privacyKit.encodeBase64(artifact.dataEncryptionKey),
                     header: privacyKit.encodeBase64(artifact.header),
@@ -181,7 +186,7 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
                     callback?.({ result: 'error', error: result.error, budget: result.budget, limitBytes: result.limitBytes, usedBytes: result.usedBytes });
                     return;
                 }
-                if (result.error === 'artifact_access_forbidden') {
+                if (result.error === 'artifact_access_forbidden' || result.error === 'artifact_content_unavailable') {
                     callback?.({ result: 'error', error: result.error });
                     return;
                 }
@@ -411,9 +416,13 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
             const result = await deleteArtifact({
                 actorUserId: userId,
                 artifactId,
+                authentication: readSessionAccessAuthenticationFromSocket(socket),
             });
             if (!result.ok) {
-
+                if (result.error === 'artifact_access_forbidden') {
+                    callback?.({ result: 'error', error: result.error });
+                    return;
+                }
                 if (result.error === 'not-found') {
                     callback?.({ result: 'error', message: 'Artifact not found' });
                     return;

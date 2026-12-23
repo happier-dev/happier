@@ -72,7 +72,7 @@ import { createCliSourceLoader } from '../../../../packages/cli-common/cliSource
 import { resolveWorkspaceSource } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { readAgentNativeHomeEnvironmentKeys } from '../../src/plugins/authoring/agentNativeHomeEnvironmentKeys.ts';
 import { projectPackedSessionRunnerModulePath } from '../../src/plugins/authoring/projectPackedSessionRunnerModulePath.ts';
-import { parseBundledPluginPublicationFailures } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
+import { isPluginTestSupportPath, parseBundledPluginPublicationFailures } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import {
   resolveWorkspaceBundleLockPath,
   withWorkspaceBundleLock,
@@ -2199,9 +2199,14 @@ async function readBundledAgentRuntimeFacts(params: Readonly<{
     rootPath: params.packageRoot,
     // Publication shares the existing invocation-scoped source graph for the
     // activation entry and runner leaves, including workspace source exports.
-    loadModule: async (entryPath) => await importPluginAuthorRuntimeModules(async (sourceImport) => (
-      (await sourceImport(pathToFileURL(entryPath).href, import.meta.url)) as import('../../src/plugins/runtime/loadPluginModule').PluginModuleNamespace
-    )),
+    loadModule: async (entryPath) => {
+      if (isPluginTestSupportPath(relative(params.packageRoot, entryPath))) {
+        throw new Error('Bundled plugin runtime entries must not load test support modules.');
+      }
+      return importPluginAuthorRuntimeModules(async (sourceImport) => (
+        (await sourceImport(pathToFileURL(entryPath).href, import.meta.url)) as import('../../src/plugins/runtime/loadPluginModule').PluginModuleNamespace
+      ));
+    },
     authority: {
       kind: 'bundled_first_party',
       pluginId: params.manifest.id,
@@ -3827,7 +3832,7 @@ export async function publishBundledPluginSemanticProjection(
   // make a scoped publication depend on unrelated peers' current schema validity.
   const manifestAssetPackages = selectedPackageNames
     ? pluginPackages.filter(entry => selectedPackageNames.has(entry.packageName)) : pluginPackages;
-  const cliManifestAssetOutputs = [...renderCliBundledPluginManifestAssets({ pluginPackages: manifestAssetPackages }), ...renderCliBundledActionCliHelpAssets({ pluginPackages })].map((asset) => ({
+  const cliManifestAssetOutputs = [...renderCliBundledPluginManifestAssets({ pluginPackages: manifestAssetPackages, publishedManifestBaseline: options.publishedManifestBaseline }), ...renderCliBundledActionCliHelpAssets({ pluginPackages })].map((asset) => ({
     outPath: resolve(options.rootDir, 'apps/cli', asset.relativePath), out: asset.out,
   }));
   // Serialized declaration facts suffice for executable roots; never inspect
@@ -4555,7 +4560,7 @@ async function generateDaemonProjections(
   if (!options.daemonOutputRoot) assertNoBundledPluginPublicationFailures(failures, options.mode);
   if (scopedCheck) {
     const drift: string[] = [];
-    for (const asset of renderCliBundledPluginManifestAssets({ pluginPackages })) {
+    for (const asset of renderCliBundledPluginManifestAssets({ pluginPackages, publishedManifestBaseline: options.publishedManifestBaseline })) {
       const file = resolve(options.rootDir, 'apps/cli', asset.relativePath);
       try {
         assertGeneratedOutputMatches(file, asset.out);
@@ -4578,7 +4583,7 @@ async function generateDaemonProjections(
   const { cliManifestOutPath } = resolveGeneratorHostProjectionOutPaths(outputRoot);
   const emit = options.daemonOutputRoot ? writeFileAtomic : assertGeneratedOutputMatches;
   emit(cliManifestOutPath, renderCliBundledPluginManifestEntriesTs({ pluginPackages }));
-  for (const asset of [...renderCliBundledPluginManifestAssets({ pluginPackages }), ...renderCliBundledActionCliHelpAssets({ pluginPackages })]) {
+  for (const asset of [...renderCliBundledPluginManifestAssets({ pluginPackages, publishedManifestBaseline: options.publishedManifestBaseline }), ...renderCliBundledActionCliHelpAssets({ pluginPackages })]) {
     emit(resolve(outputRoot, 'apps/cli', asset.relativePath), asset.out);
   }
   if (options.daemonOutputRoot) {
@@ -4788,7 +4793,7 @@ async function generateBundledPluginEntries(
   const { renderCliBundledPluginManifestAssets } = await import('./bundledPlugins/manifestAssets.ts');
   const cliOut = renderCliBundledPluginEntriesTs({ pluginPackages });
   const cliManifestOut = renderCliBundledPluginManifestEntriesTs({ pluginPackages });
-  const cliManifestAssetOutputs = [...renderCliBundledPluginManifestAssets({ pluginPackages }), ...renderCliBundledActionCliHelpAssets({ pluginPackages })].map((asset) => ({
+  const cliManifestAssetOutputs = [...renderCliBundledPluginManifestAssets({ pluginPackages, publishedManifestBaseline: options.publishedManifestBaseline }), ...renderCliBundledActionCliHelpAssets({ pluginPackages })].map((asset) => ({
     outPath: resolve(options.rootDir, 'apps/cli', asset.relativePath), out: asset.out,
   }));
 

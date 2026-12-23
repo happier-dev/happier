@@ -31,7 +31,7 @@ export function WorkspaceRouteBody() {
             new URL(formatLocalServiceDeclarationPreviewLandingPathV1({ serverId, machineId, targetId }), 'https://route.invalid').href,
         );
     }, [serverId, machineId, targetId]);
-    if (!locator) return <SurfaceStateCard kind="unavailable" title={t('localServices.source.preview')}
+    if (!locator) return <SurfaceStateCard replacesContent kind="unavailable" title={t('localServices.source.preview')}
         reason={t('localServices.actions.failure.browserViewUnavailable')} />;
     return <PrivatePreviewLanding key={JSON.stringify(locator)} locator={locator} />;
 }
@@ -87,8 +87,9 @@ function PrivatePreviewLanding({ locator }: Readonly<{ locator: LocalServiceDecl
     const outcome = readLocalServiceActionOutcome(result);
     const refused = outcome.kind === 'failed' || outcome.kind === 'outcome_unknown' ? outcome : null;
     const failure = describeLocalServiceActionFailure(refused ?? { reasonCode: 'preview_target_unresolved' });
-    return <SurfaceStateCard testID={`${testID}-unavailable`} kind={failure.refusal ? 'denied' : 'unavailable'}
-        title={failure.title} reason={failure.body}
+    return <SurfaceStateCard replacesContent testID={`${testID}-unavailable`} kind={failure.refusal ? 'denied' : 'unavailable'}
+        title={refused?.reasonCode === 'plugin_managed_service_establishment_failed' ? failure.title : t('localServices.actions.failure.previewUnavailableTitle')}
+        reason={failure.body}
         diagnosticCode={refused?.reasonCode}
         diagnosticDetail={failure.details.filter(line => line !== refused?.reasonCode).join('\n')}
         action={{ label: t('common.retry'), testID: `${testID}-retry`, onPress: () => setAttempt(value => value + 1) }}

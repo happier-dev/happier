@@ -3,11 +3,11 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { PluginActionContributionV2Schema, pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol';
 import { GITHUB_HOSTING_OPERATION_ACTION_IDS_V1 } from '../actions/hostingActionIds.js';
 import { activate, activateAccount } from '../activate.js';
+import { activate as activateGithubAccountArtifact } from '../accountRuntime.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { ForgeReleaseActionResultSchemasV1 } from '@happier-dev/triage-protocol/releases/v1';
 import { createForgeReleaseV1Fixture } from '@happier-dev/triage-protocol/releases/testing/v1';
-import { GITHUB_RELEASE_ACTION_IDS_V1, GITHUB_RELEASE_ACTIONS_V1 } from './contribution.js';
-import type { GithubHttpInvocationContextV1 } from '../observations/githubHttpInvocation.js';
+import { GITHUB_RELEASE_ACTION_IDS_V1 } from './contribution.js';
 import { createStubGithubTransport, readRecordedJsonBody, GITHUB_TEST_ACCOUNT } from '../triage/testkit/githubTriage.test-support.js';
 
 const repository = { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' } as const;
@@ -65,25 +65,33 @@ describe('registered release Actions through real GitHub admission', () => {
       expect(paths).toEqual(['/repos/acme/widgets', '/repos/acme/widgets/releases/latest']);
     } finally { fetchMock.mockRestore(); await plugin.dispose(); }
   });
-  it('reads the selected Account release through the same HTTP owner without Machine services', async () => {
-    const transport = createStubGithubTransport({ respond: request => new URL(request.url).pathname === '/repos/acme/widgets'
-      ? { status: 200, body: { id: 42, full_name: 'acme/widgets', private: true } }
-      : { status: 200, body: release(7, { draft: false }) } });
-    const context = {
-      plugin: transport.context.plugin, signal: transport.context.signal, invokedAtMs: 0,
-      services: { http: transport.context.services.http, connectedAccounts: {
-        ...transport.context.services.connectedAccounts,
-        async materialize(_purpose, _request, options) {
-          expect(options?.expectedAccount).toEqual(GITHUB_TEST_ACCOUNT);
-          expect(options?.nativeService).toBeUndefined();
-          return { kind: 'httpHeaders', headers: { authorization: 'Bearer synthetic-account' } };
-        },
-      } },
-    } satisfies GithubHttpInvocationContextV1;
-    const result = await GITHUB_RELEASE_ACTIONS_V1[GITHUB_RELEASE_ACTION_IDS_V1.readLatestRelease].run({ repository }, context);
-    expect(ForgeReleaseActionResultSchemasV1.readLatestRelease.parse(result)).toMatchObject({ kind: 'value',
-      value: { repositoryId: '42', releaseId: '7', draft: false } });
-    expect(transport.requests).toHaveLength(2);
+  it('reads a release and saves a draft through the browser Account artifact without Machine services', async () => {
+    const transport = createStubGithubTransport({ respond: request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/repos/acme/widgets') return { status: 200, body: { id: 42, full_name: 'acme/widgets', private: true } };
+      if (path.endsWith('/releases/latest')) return { status: 200, body: release(7, { draft: false }) };
+      if (request.method === 'POST' && path.endsWith('/releases')) return { status: 201, body: release(8) };
+      return undefined;
+    } });
+    const plugin = await createPluginTestkit({
+      manifest: PLUGIN_MANIFEST,
+      module: { activate, activateAccount: activateGithubAccountArtifact },
+      resolveCurrentPluginMaterializationRef: () => null,
+      services: { http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts },
+    });
+    try {
+      await expect(plugin.invokeAction(GITHUB_RELEASE_ACTION_IDS_V1.readLatestRelease, { repository }, { surface: 'ui', authority: 'present_user' }))
+        .resolves.toMatchObject({ kind: 'value', value: { repositoryId: '42', releaseId: '7', draft: false } });
+      await expect(plugin.invokeAction(GITHUB_RELEASE_ACTION_IDS_V1.createReleaseDraft, {
+        ...target, tagName: 'v8', targetCommitish: 'main', name: 'Release 8', body: 'Notes', prerelease: false,
+      }, { surface: 'ui', authority: 'present_user' })).resolves.toMatchObject({ kind: 'confirmed',
+        release: { repositoryId: '42', releaseId: '8', draft: true } });
+      const writes = transport.requests.filter(request => request.method === 'POST');
+      expect(writes.map(readRecordedJsonBody)).toEqual([
+        { tag_name: 'v8', target_commitish: 'main', name: 'Release 8', body: 'Notes', prerelease: false, draft: true },
+      ]);
+      expect(transport.materializations.map(request => request.account)).toEqual([GITHUB_TEST_ACCOUNT, GITHUB_TEST_ACCOUNT]);
+    } finally { await plugin.dispose(); }
   });
   it('declares person-direct Save, irreversible Publish and dangerous automated writes', () => {
     const actions = new Map(PLUGIN_MANIFEST.contributes.actions?.map(action => [action.id, action]));

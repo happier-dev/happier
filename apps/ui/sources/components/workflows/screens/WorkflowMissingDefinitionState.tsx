@@ -24,7 +24,7 @@ export function WorkflowMissingDefinitionState(props: Readonly<{
     const draft = props.source === 'unsaved-copy';
     // The shared state composition owns layout, glyph and the live region; this keeps only its domain copy and way back.
     return (
-        <SurfaceStateCard
+        <SurfaceStateCard replacesContent
             testID={testID}
             kind="unavailable"
             title={t(draft ? 'workflows.empty.missingDraftTitle' : 'workflows.empty.missingTitle')}

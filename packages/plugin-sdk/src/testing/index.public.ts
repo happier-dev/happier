@@ -20,6 +20,7 @@ export type {
 } from './machineProvisionerConformance.js';
 export { createTestResourceInvocationContext } from './resourceInvocation.js';
 export { createPluginHttpFixture } from './http.js';
+export { createPluginHomeMediaFixture } from './homeMedia.js';
 export { createPluginActionHandlerUnavailableFixture } from './actionFailure.js';
 export { matchesTestCollectionNumericRange, parseTestCollectionQueryLimit } from './collectionQuery.js';
 export { createPluginClientTestkit } from './client.js';

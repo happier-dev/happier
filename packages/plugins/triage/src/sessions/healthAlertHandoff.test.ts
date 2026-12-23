@@ -273,8 +273,8 @@ describe('typed failure subjects through the existing investigation owner', () =
         expect(reads.some(read => /spawn|send|restart|rollback|exec$/.test(read.id))).toBe(false);
     });
 
-    it.each(['differentRun', 'foreignHome', 'mismatchedEvidence', 'cancelled'] as const)(
-        'does not turn an unbound Workflow Run reference into an investigation (%s)', async state => {
+    it.each(['differentRun', 'unassignedRun', 'missingWorkspace', 'foreignHome', 'mismatchedEvidence', 'cancelled'] as const)(
+        'does not turn an unbound or unplaced Workflow Run reference into an investigation (%s)', async state => {
         const subject = { kind: 'workflowRun', serverId: 'server-a', runId: 'failed-run' } as const;
         const reads: string[] = [];
         const cancellation = new AbortController();
@@ -283,7 +283,15 @@ describe('typed failure subjects through the existing investigation owner', () =
             context: async () => ({ accountScope: { serverId: state === 'foreignHome' ? 'other-home' : 'server-a', accountId: 'account-a' } }),
             executeAction: async (id: string) => {
                 reads.push(id);
-                if (id === 'workflow.run.get') return { run: { id: 'another-run', machineId: 'machine-a' } };
+                if (id === 'workflow.run.get') return {
+                    run: {
+                        id: state === 'differentRun' ? 'another-run' : subject.runId,
+                        machineId: state === 'unassignedRun' ? null : 'machine-a',
+                    },
+                    acceptedContext: { workspaceTarget: state === 'missingWorkspace' ? null : {
+                        project: { machineId: 'machine-a', workspaceRefId: 'workspace-a', directory: '/project' },
+                    } },
+                };
                 throw new Error(`Unexpected read ${id}`);
             },
         };
@@ -292,7 +300,9 @@ describe('typed failure subjects through the existing investigation owner', () =
             evidence: [{ kind: 'failure', subject: state === 'mismatchedEvidence' ? { ...subject, runId: 'injected-run' } : subject }],
             sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' }, delivery: 'configured' });
         expect(await readTriageHealthAlertHandoffV1(host, handoff, cancellation.signal)).toBeNull();
-        expect(reads).toEqual(state === 'differentRun' ? ['workflow.run.get'] : []);
+        expect(reads).toEqual(
+            state === 'differentRun' || state === 'unassignedRun' || state === 'missingWorkspace' ? ['workflow.run.get'] : [],
+        );
     });
 });
 

@@ -27,6 +27,8 @@ const kindNoun = (kind: Kind['kind'], plural: boolean): string => {
       return plural ? 'workflows' : 'workflow';
     case 'botTemplate':
       return plural ? 'bot templates' : 'bot template';
+    case 'crew':
+      return plural ? 'crews' : 'crew';
     case 'prompt':
       return plural ? 'prompts' : 'prompt';
     case 'promptBundle':
@@ -558,6 +560,7 @@ const caNouns = pairNouns({
   workflow: ["flux de treball", "fluxos de treball"],
   asset: ["paquet de recursos", "paquets de recursos"],
   botTemplate: ["plantilla de bot", "plantilles de bot"],
+  crew: ["equip d’agents", "equips d’agents"],
   prompt: ["prompt", "prompts"],
   promptBundle: ["paquet de prompts", "paquets de prompts"],
   role: ["rol", "rols"],
@@ -812,6 +815,7 @@ const deNouns = pairNouns({
   workflow: ["Workflow", "Workflows"],
   asset: ["Ressourcenpaket", "Ressourcenpakete"],
   botTemplate: ["Bot-Vorlage", "Bot-Vorlagen"],
+  crew: ["Agenten-Crew", "Agenten-Crews"],
   prompt: ["Prompt", "Prompts"],
   promptBundle: ["Prompt-Paket", "Prompt-Pakete"],
   role: ["Rolle", "Rollen"],
@@ -1075,6 +1079,7 @@ const esNouns = pairNouns({
   workflow: ["flujo de trabajo", "flujos de trabajo"],
   asset: ["paquete de recursos", "paquetes de recursos"],
   botTemplate: ["plantilla de bot", "plantillas de bot"],
+  crew: ["equipo de agentes", "equipos de agentes"],
   prompt: ["prompt", "prompts"],
   promptBundle: ["paquete de prompts", "paquetes de prompts"],
   role: ["rol", "roles"],
@@ -1331,6 +1336,7 @@ const frNouns = pairNouns(
     workflow: ["workflow", "workflows"],
     asset: ["lot de ressources", "lots de ressources"],
     botTemplate: ["modèle de bot", "modèles de bot"],
+    crew: ["équipe d’agents", "équipes d’agents"],
     prompt: ["prompt", "prompts"],
     promptBundle: ["lot de prompts", "lots de prompts"],
     role: ["rôle", "rôles"],
@@ -1590,6 +1596,7 @@ const itNouns = pairNouns({
   workflow: ["flusso di lavoro", "flussi di lavoro"],
   asset: ["pacchetto di risorse", "pacchetti di risorse"],
   botTemplate: ["modello di bot", "modelli di bot"],
+  crew: ["squadra di agenti", "squadre di agenti"],
   prompt: ["prompt", "prompt"],
   promptBundle: ["pacchetto di prompt", "pacchetti di prompt"],
   role: ["ruolo", "ruoli"],
@@ -1843,6 +1850,7 @@ const jaNouns = bareNouns({
   workflow: "ワークフロー",
   asset: "素材パック",
   botTemplate: "ボットテンプレート",
+  crew: "クルー",
   prompt: "プロンプト",
   promptBundle: "プロンプト集",
   role: "ロール",
@@ -2137,6 +2145,7 @@ const plNouns = slavicNouns(
     workflow: { one: "przepływ pracy", few: "przepływy pracy", many: "przepływów pracy", plural: "przepływy pracy", object: "przepływy pracy" },
     asset: { one: "pakiet zasobów", few: "pakiety zasobów", many: "pakietów zasobów", plural: "pakiety zasobów", object: "pakiety zasobów" },
     botTemplate: { one: "szablon bota", few: "szablony bota", many: "szablonów bota", plural: "szablony bota", object: "szablony bota" },
+    crew: { one: "załoga agentów", few: "załogi agentów", many: "załóg agentów", plural: "załogi agentów", object: "załogi agentów" },
     prompt: { one: "prompt", few: "prompty", many: "promptów", plural: "prompty", object: "prompty" },
     promptBundle: { one: "pakiet promptów", few: "pakiety promptów", many: "pakietów promptów", plural: "pakiety promptów", object: "pakiety promptów" },
     role: { one: "rola", few: "role", many: "ról", plural: "role", object: "role" },
@@ -2399,6 +2408,7 @@ const ptNouns = pairNouns({
   workflow: ["fluxo de trabalho", "fluxos de trabalho"],
   asset: ["pacote de recursos", "pacotes de recursos"],
   botTemplate: ["modelo de bot", "modelos de bot"],
+  crew: ["equipe de agentes", "equipes de agentes"],
   prompt: ["prompt", "prompts"],
   promptBundle: ["pacote de prompts", "pacotes de prompts"],
   role: ["função", "funções"],
@@ -2697,6 +2707,7 @@ const ruNouns = slavicNouns(
     workflow: { one: "рабочий процесс", few: "рабочих процесса", many: "рабочих процессов", plural: "рабочие процессы", object: "рабочих процессов" },
     asset: { one: "пакет ресурсов", few: "пакета ресурсов", many: "пакетов ресурсов", plural: "пакеты ресурсов", object: "пакетов ресурсов" },
     botTemplate: { one: "шаблон бота", few: "шаблона бота", many: "шаблонов бота", plural: "шаблоны бота", object: "шаблонов бота" },
+    crew: { one: "команда агентов", few: "команды агентов", many: "команд агентов", plural: "команды агентов", object: "команд агентов" },
     prompt: { one: "промпт", few: "промпта", many: "промптов", plural: "промпты", object: "промптов" },
     promptBundle: { one: "пакет промптов", few: "пакета промптов", many: "пакетов промптов", plural: "пакеты промптов", object: "пакетов промптов" },
     role: { one: "роль", few: "роли", many: "ролей", plural: "роли", object: "ролей" },
@@ -2975,6 +2986,7 @@ const zhHansNouns = bareNouns({
   workflow: "工作流",
   asset: "资源包",
   botTemplate: "机器人模板",
+  crew: "智能体小队",
   prompt: "提示词",
   promptBundle: "提示词包",
   role: "角色",
@@ -3218,6 +3230,7 @@ const zhHantNouns = bareNouns({
   workflow: "工作流程",
   asset: "資源包",
   botTemplate: "機器人範本",
+  crew: "代理程式小隊",
   prompt: "提示詞",
   promptBundle: "提示詞套件",
   role: "角色",

@@ -13,6 +13,7 @@ import {
   Row,
   Stack,
   Text,
+  useHappierPageName,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import { useDatabaseInsights, useWorkbenchInstance } from '../../hooks.js';
@@ -215,6 +216,8 @@ function StatementDetailsTab(props: Readonly<{ context: RenderContext; targetKey
       ) ?? null
     );
   }, [observation, change?.key, statementKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The tab says the statement as the rail's row does.
+  useHappierPageName(view ? statementTitle(view, translate) : undefined);
   if (observation?.status === 'unavailable')
     return <InsightsSetup observation={observation} size="details" descriptor={descriptor} onRetry={stats.refresh} />;
   if (stats.status === 'loading')

@@ -1,0 +1,14 @@
+{
+  "jobs": [
+    { "id": 3, "status": "queued", "agent": "codex", "job_type": "synthesis" }
+  ],
+  "waitStderr": "Waiting for review to complete... failed!\nError: review failed: all review agents failed or produced no usable output\nhint: run 'roborev job wait --help' for usage and examples\n",
+  "showStderr": {
+    "error": {
+      "code": "runtime",
+      "message": "job 3 has no review: it failed: all review agents failed or produced no usable output",
+      "hint": "run 'roborev job show --help' for usage and examples",
+      "exit_code": 1
+    }
+  }
+}

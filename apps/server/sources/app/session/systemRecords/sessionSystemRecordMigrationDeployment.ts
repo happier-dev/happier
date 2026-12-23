@@ -1,3 +1,5 @@
+import { hasFinishedPrismaMigration } from '@/migrations/readPrismaMigrationLedger';
+import type { DbProvider } from '@/storage/db';
 import {
     runBackfilledMigrationDeployment,
     type BackfilledMigrationStage,
@@ -23,4 +25,11 @@ export async function runSessionSystemRecordMigrationDeployment<T>(params: Reado
         expandMigration: SESSION_SYSTEM_RECORD_EXPAND_MIGRATION,
         contractMigration: SESSION_SYSTEM_RECORD_CONTRACT_MIGRATION,
     } });
+}
+
+export function hasSessionSystemRecordContractMigration(params: Readonly<{
+    provider: DbProvider;
+    databaseUrl?: string;
+}>): Promise<boolean> {
+    return hasFinishedPrismaMigration({ ...params, migrationName: SESSION_SYSTEM_RECORD_CONTRACT_MIGRATION });
 }

@@ -5,7 +5,12 @@ export type Copy = typeof en;
 
 
 export const en = {
+    encryptionModeDescription: "Encrypt your Account content before it’s sent to your Home.",
+    enableEncryptionConfirmTitle: "Turn on end-to-end encryption",
+    enableEncryptionConfirmSummary: "Your Account content will be encrypted. Keep your recovery key to open encrypted content on another device.",
+    enableEncryptionRecoveryKeyRequired: "Enter your recovery key to turn on end-to-end encryption. The key stays on this device.",
     rotatedE2eeReenableUnavailable: "You can't turn end-to-end encryption back on for this Account yet.",
+    encryptionUpdateRequired: "Update Happier on this device, then turn on end-to-end encryption again.",
     encryptionSetupRequiredForSharedReaders: "End-to-end encryption is on. Some people need to finish encryption setup before they can open shared content.",
     encryptionConversionLinksRetained: "Encryption was not changed. Revoke the links in each Artifact’s sharing controls, then try again. Your content is unchanged. Create new links after conversion.",
     recoverAutomationTemplates: 'Recover older triggers',
@@ -30,6 +35,7 @@ export const en = {
     keepEncryptionKeyAction: 'Keep keys and continue',
     keepEncryptionKeyFailed: 'Could not update this device. Try again.',
     rotateRecoveryKey: "Replace key",
+    rotateRecoveryKeyConsequence: "You’ll be signed out on every device, including this one. Your Machines need to be paired again, and your API tokens stop working.",
     rotateRecoveryKeyFailed: "Could not replace your recovery key.",
     rotateRecoveryKeyBackupInvalid: "Check the format of your current recovery key and try again.",
     rotateRecoveryKeyBackupStale: "Start again with the recovery key that currently signs you in.",
@@ -39,6 +45,7 @@ export const en = {
     rotateRecoveryKeyHistoryUnavailable: "Your encrypted recovery history could not be opened. Keep your current backup and try again.",
     rotateRecoveryKeyUnavailable: "This account’s recovery key can’t be replaced right now.",
     accountEncryptionSetupModuleLoadFailed: "Account encryption setup didn’t finish. Happier will try again next time you open it.",
+    keyAddedInAnotherTab: "Encryption was turned on in another tab, and this tab is still on the old sign-in. Copy your text, then reload this tab to save it.",
 };
 
 

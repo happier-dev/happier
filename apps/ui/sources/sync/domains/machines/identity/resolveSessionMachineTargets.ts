@@ -53,7 +53,7 @@ function resolveStableOriginMachineId(input: Readonly<{
     return normalizeKnownProjectMachineId(input.projectMachineId);
 }
 
-export function resolveSessionDisplayTarget(input: Readonly<{
+type SessionDisplayTargetInput = Readonly<{
     sessionActive?: boolean | null;
     sessionMachineId?: string | null;
     sessionPath?: string | null;
@@ -61,7 +61,10 @@ export function resolveSessionDisplayTarget(input: Readonly<{
     projectMachineId?: string | null;
     projectPath?: string | null;
     machines: MachineCollection<Machine>;
-}>): MachineTargetResolution | null {
+}>;
+
+export function resolveSessionDisplayBinding(input: SessionDisplayTargetInput):
+    (Omit<MachineTargetResolution, 'basePath'> & { basePath: string | null }) | null {
     const originMachineId = resolveStableOriginMachineId(input);
     if (!originMachineId) return null;
 
@@ -78,14 +81,12 @@ export function resolveSessionDisplayTarget(input: Readonly<{
         originMachineId,
         targetMachineId: machineId,
     });
-    if (!basePath) return null;
+    return { machineId, basePath, originMachineId, replaced: Boolean(canonical && canonical.machineId !== originMachineId) };
+}
 
-    return {
-        machineId,
-        basePath,
-        originMachineId,
-        replaced: Boolean(canonical && canonical.machineId !== originMachineId),
-    };
+export function resolveSessionDisplayTarget(input: SessionDisplayTargetInput): MachineTargetResolution | null {
+    const binding = resolveSessionDisplayBinding(input);
+    return binding?.basePath ? { ...binding, basePath: binding.basePath } : null;
 }
 
 export function resolveSessionRpcTarget(input: Readonly<{

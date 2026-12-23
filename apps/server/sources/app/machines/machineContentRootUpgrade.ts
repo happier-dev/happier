@@ -29,6 +29,7 @@ import {
     PluginInstallationPublisherProofError,
     verifyPluginInstallationPublisherHeader,
 } from "@/app/plugins/installations/publisherProof";
+import { publishRetainedWorkflowRunReadinessWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
 import type { Tx } from "@/storage/inTx";
 import { isMachineContentRootUpgradeReady } from "./machineContentRootReadiness";
 import { ownPersistentMachineContentReaderWhere, readCurrentMachinePredecessorInstallationInTx, readMachinePredecessorInstallationInTx } from "./machinePredecessorInstallations";
@@ -72,7 +73,7 @@ export async function machineContentRootUpgradeInTx(
     }
     const account = await tx.account.findUnique({
         where: { id: accountId, encryptionMode: "e2ee" },
-        select: { contentPublicKey: true, contentPublicKeySig: true, accountScopedWriteV2At: true },
+        select: { accountScopedWriteV2At: true },
     });
     if (!account) return forbidden;
     const machine = await tx.machine.findFirst({
@@ -134,11 +135,8 @@ export async function machineContentRootUpgradeInTx(
         if (slot && !isCurrentRequest) return forbidden;
         if (slot?.phase === "ready" && !isMachineContentRootUpgradeReady(machine, binding)) return forbidden;
         if (legacy && account.accountScopedWriteV2At !== null && slot?.phase !== "ready") return conflict;
-        const { contentPublicKey, contentPublicKeySig } = account;
         return { status: 200, state: {
             enrollment,
-            ...(contentPublicKey ? { legacyContentPublicKey: encodeCanonicalBase64Url(contentPublicKey) } : {}),
-            ...(contentPublicKeySig ? { legacyContentPublicKeySignature: encodeCanonicalBase64Url(contentPublicKeySig) } : {}),
             slot: installationRead || slot?.phase === "pending" ? slot : null,
         } };
     }
@@ -151,8 +149,13 @@ export async function machineContentRootUpgradeInTx(
 
     const write = async (value: MachineContentRootUpgradeSlotV1): Promise<Result> => {
         await tx.machine.update({ where: { id: machineId }, data: { contentRootUpgradeV1: value }, select: { id: true } });
-        await markAccountChanged(tx, { accountId, kind: "machine", entityId: machineId, hint: { contentRootUpgradePhase: value.phase } });
-        if (value.phase === "ready" && isInitialAccountPqBindingProof(enrollment)) await completeAccountContentRootUpgradeInTx(tx, accountId, enrollment);
+        const cursor = await markAccountChanged(tx, { accountId, kind: "machine", entityId: machineId, hint: { contentRootUpgradePhase: value.phase } });
+        if (value.phase === "ready") {
+            if (isInitialAccountPqBindingProof(enrollment)) await completeAccountContentRootUpgradeInTx(tx, accountId, enrollment);
+            await publishRetainedWorkflowRunReadinessWakesInTx(tx, {
+                accountId, machine: { machineId, installationId: installation.installationId }, cursor,
+            });
+        }
         return { status: 200, phase: value.phase };
     };
 
@@ -178,7 +181,10 @@ export async function machineContentRootUpgradeInTx(
 
     if (operation.op === "request") {
         if (account.accountScopedWriteV2At !== null) return conflict;
-        return slot ? { status: 200, phase: slot.phase } : write({ phase: "pending", request: proposed });
+        // The computer replaces its own waiting request when that one lacks its current key proof.
+        const replaces = slot?.phase === "pending" && proposed.accountKeyProof !== undefined
+            && proposed.accountKeyProof !== slot.request.accountKeyProof;
+        return slot && !replaces ? { status: 200, phase: slot.phase } : write({ phase: "pending", request: proposed });
     }
     if (!slot) return conflict;
     if (operation.op === "deliver") {

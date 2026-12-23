@@ -304,6 +304,38 @@ export function createPluginSubagentsService(params: Readonly<{
     });
     assertCurrent();
   };
+  const reconcileOne = async (id: string, parentSessionId: string, signal?: AbortSignal): Promise<void> => {
+    if (!params.durableCustody) return;
+    if (!params.durableCustody.get) {
+      await reconcile(signal);
+      return;
+    }
+    const existingRef = await params.store.get({ id, parentSessionId });
+    if (signal?.aborted) fail('plugin_operation_aborted');
+    assertCurrent();
+    const existingMetadata = existingRef && projectOwnedSummary(existingRef, ownIdentityKey)
+      ? readMetadata(existingRef)
+      : null;
+    const knownRevision = existingMetadata?.revision;
+    const summary = await params.durableCustody.get({
+      scope: ownIdentityKey,
+      subagentId: id,
+      ...(knownRevision === undefined ? {} : { knownRevision }),
+      signal,
+    });
+    if (signal?.aborted) fail('plugin_operation_aborted');
+    assertCurrent();
+    if (!summary) return;
+    if (knownRevision !== undefined && Number(knownRevision) >= Number(summary.revision)) return;
+    await withWriteLock(state, async () => {
+      if (signal?.aborted) fail('plugin_operation_aborted');
+      assertCurrent();
+      // A live observation may have settled while custody was being opened.
+      const existing = await params.store.get({ id: summary.id, parentSessionId: summary.parentSessionId });
+      await mirrorSummary(summary, summary.id, existing ? readMetadata(existing) : null);
+    });
+    assertCurrent();
+  };
   const availability = () => current()
     ? Object.freeze({ status: 'available' as const })
     : Object.freeze({ status: 'unavailable' as const, code: 'plugin_generation_retired' });
@@ -355,7 +387,7 @@ export function createPluginSubagentsService(params: Readonly<{
       assertCurrent();
       const parentSessionId = assertParent(options.parentSessionId);
       if (options.signal?.aborted) fail('plugin_operation_aborted');
-      await reconcile(options.signal);
+      await reconcileOne(id, parentSessionId, options.signal);
       const ref = await params.store.get({ id, parentSessionId });
       if (options.signal?.aborted) fail('plugin_operation_aborted');
       assertCurrent();
@@ -449,6 +481,7 @@ export type PluginSubagentDurableCustody = Readonly<{
   availability(): Readonly<{ status: 'available' } | { status: 'unavailable'; code: string }>;
   normalizeGroupId(groupId: string): string;
   list(options: Readonly<{ scope: string; reconstruct?: ReadonlyMap<string, string>; signal?: AbortSignal }>): Promise<readonly PluginSubagentDurableSummary[]>;
+  get?(options: Readonly<{ scope: string; subagentId: string; knownRevision?: string; signal?: AbortSignal }>): Promise<PluginSubagentDurableSummary | null>;
   mutate(input: Readonly<{
     scope: string;
     operationId: string;

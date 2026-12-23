@@ -26,6 +26,8 @@ import { resolveOAuthSecurityBinding } from "@/app/api/routes/connect/oauthExter
 import { resolveTeamAdmissionStartBinding } from "@/app/api/routes/connect/oauthExternal/teamAdmissionStartBinding";
 import { refreshTeamCredentialUsageCountersInTx } from "@/app/teams/credentials/teamCredentialUsageCounters";
 import { listTeamGroupsBatchForActorInTx } from "@/app/teams/groups/groupService";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { registerSessionDataKeyEnvelopeRoutes } from "@/app/api/routes/session/registerSessionDataKeyEnvelopeRoutes";
 import { publishSessionRecipientReadinessWake } from "@/app/session/encryption/sessionDataKeyEnvelopeService";
 import { admitTeamMemberInTx } from "@/app/teams/memberships/membershipService";
 import { db } from "@/storage/db";
@@ -578,5 +580,47 @@ describe("W88-SERVER-CONCURRENCY-100K-DEEP-P6 SQLite Cost Contracts", () => {
         const changeInserts = countTableVerb(summary!, "INSERT", "AccountChange");
         expect(accountUpdates, `W9b Account UPDATEs=${accountUpdates}`).toBeLessThanOrEqual(2);
         expect(changeInserts, `W9b AccountChange INSERTs=${changeInserts} total=${summary!.sqlCount}`).toBeLessThanOrEqual(2);
+    });
+
+    it("reads exact due Session deliveries at the same SQL shape for 2 and 20 grants", async () => {
+        await withAuthenticatedTestApp(registerSessionDataKeyEnvelopeRoutes, async app => {
+            const measure = async (count: number) => {
+                const { account: owner, content } = await createE2eeAccount();
+                const recipients: Awaited<ReturnType<typeof createRotatedE2eeAccount>>[] = [];
+                for (let index = 0; index < count; index += 1) recipients.push(await createRotatedE2eeAccount());
+                const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+                    purpose: "session", suite: "legacy", dataKey: tweetnacl.randomBytes(32),
+                    recipientPublicKey: content.publicKey, randomBytes: tweetnacl.randomBytes,
+                });
+                await db.userRelationship.createMany({ data: recipients.map(recipient => ({
+                    fromUserId: owner.id, toUserId: recipient.accountId, status: "friend",
+                })) });
+                const sessions = recipients.map(recipient => ({ id: randomUUID(), tag: randomUUID(), recipientId: recipient.accountId }));
+                const grants = sessions.map(session => ({ id: randomUUID(), sessionId: session.id, accountId: session.recipientId }));
+                await db.session.createMany({ data: sessions.map(({ id, tag }) => ({ id, tag, accountId: owner.id,
+                    encryptionMode: "e2ee", metadata: "{}", metadataLayoutVersion: 1 })) });
+                await db.sessionDataKeyEnvelope.createMany({ data: sessions.map(session => ({ sessionId: session.id,
+                    recipientAccountId: owner.id, encryptedDataKey: ownerEnvelope })) });
+                await db.sessionGrant.createMany({ data: grants.map(grant => ({ ...grant, createdByAccountId: owner.id,
+                    principalKind: "account", accessLevel: "view" })) });
+                const { result, summary } = await captureSqlTelemetry(() => app.inject({
+                    method: "GET", url: "/v2/sessions/data-key/envelopes/due", headers: { "x-test-user-id": owner.id },
+                }));
+                expect(result.statusCode, result.body).toBe(200);
+                const page = result.json();
+                expect(page.nextCursor).toBeNull();
+                expect(page.items).toHaveLength(count);
+                const actual = page.items.map((row: { sessionId: string; recipient: { directGrantId: string; accountId: string } }) =>
+                    [row.sessionId, row.recipient.directGrantId, row.recipient.accountId]);
+                expect(new Set(actual.map((tuple: string[]) => tuple.join('/'))))
+                    .toEqual(new Set(grants.map(grant => [grant.sessionId, grant.id, grant.accountId].join('/'))));
+                if (!summary?.sqlFingerprints) throw new Error("Missing SQL measurements");
+                expect(summary.sqlFingerprints.filter(query => ["INSERT", "UPDATE", "DELETE"].includes(query.verb))).toEqual([]);
+                return summary.sqlCount;
+            };
+            // The first request on a fresh SQLite connection also runs its connection PRAGMA.
+            await measure(2);
+            expect(await measure(20)).toBe(await measure(2));
+        });
     });
 });

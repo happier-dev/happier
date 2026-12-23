@@ -7,11 +7,12 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 
+import { withVerifiedHomeCertificateTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
-import type { ServerFetch, ServerFetchOptions } from '@/sync/http/client';
+import { createServerFetchAtEndpoint, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
 import { invalidateHomeAccountReadJoins } from '@/sync/runtime/orchestration/homeAccountChange';
 import { isLegacyHomeAccountToken, readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
 import {
@@ -20,6 +21,7 @@ import {
 import { teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
 import { createScopedBatchResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import { isAbortError } from '@/sync/http/abortError';
 
 /**
  * The Home family's client transport.
@@ -87,6 +89,7 @@ function failure<TCode extends string = HomeDomainErrorCode>(
     code: TCode | null = null,
     details?: unknown,
     httpStatus?: number,
+    metadata?: Pick<ActionExecuteFailure, 'requestId' | 'failureCause' | 'effectAttempted'>,
 ): HomeDomainResult<never, TCode> {
     return Object.freeze({
         ok: false as const,
@@ -96,6 +99,9 @@ function failure<TCode extends string = HomeDomainErrorCode>(
             code,
             ...(details === undefined ? {} : { details }),
             ...(httpStatus === undefined ? {} : { httpStatus }),
+            ...(metadata?.requestId === undefined ? {} : { requestId: metadata.requestId }),
+            ...(metadata?.failureCause === undefined ? {} : { failureCause: metadata.failureCause }),
+            ...(metadata?.effectAttempted === undefined ? {} : { effectAttempted: metadata.effectAttempted }),
         }),
     });
 }
@@ -142,7 +148,7 @@ function classifyAnswer<TCode extends string>(
     schema?: StrictDomainSchema<TCode>,
 ): HomeDomainResult<never, TCode | HomeDomainErrorCode> {
     const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(status, body);
-    if (scopeDenial) return failure('forbidden', false, scopeDenial.errorCode, undefined, status);
+    if (scopeDenial) return failure('forbidden', false, scopeDenial.errorCode, undefined, status, scopeDenial);
     const confirmedRollback = readHomeDomainConfirmedRollbackV1(status, body);
     if (confirmedRollback) {
         return failure(
@@ -219,6 +225,8 @@ export type HomeDomainRequestAuthority = Readonly<{
     requestWithResponse?: <T>(path: string, init: RequestInit, options: ServerFetchOptions,
         consume: (response: Response) => Promise<T>) => Promise<T>;
     credentials?: AuthCredentials;
+    expectedServerUrl?: string;
+    prepareRequest?: (path: string, init: RequestInit) => Promise<RequestInit | undefined>;
     readTransport?: CapturedServerReadTransport;
     isAccountCurrent?: () => boolean;
 }>;
@@ -237,6 +245,10 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
     errorSchema?: StrictDomainSchema<TCode>;
     /** The row/domain's side-effect class; required so response loss is never guessed. */
     effect: 'read' | 'write';
+    /** Optional request preference named by the called domain's own contract. */
+    preference?: Readonly<{ headerName: string; headerValue: string }>;
+    /** The operator's TLS connection supplies the evidence for this read. */
+    certificateEvidence?: true;
     /** An admitted UI teams.get read eligible for a negotiated physical batch. */
     batchableTeamId?: string;
     signal?: AbortSignal;
@@ -246,7 +258,13 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
     requestAuthority?: HomeDomainRequestAuthority;
 }>): Promise<HomeDomainResult<TValue, TCode | HomeDomainErrorCode>> {
     let issued = false;
+    const requestAuthority = params.requestAuthority;
+    const connectionRequired = (): HomeDomainResult<TValue, HomeDomainErrorCode> => {
+        const answer = params.schema.safeParse({ status: 'unavailable', reason: 'connection_required' });
+        return answer.success ? { ok: true, value: answer.data } : failure('invalid', false);
+    };
     try {
+        if (params.certificateEvidence && !requestAuthority) return connectionRequired();
         const carry = async (authority: Readonly<{ request: ServerFetch }>
             & Partial<Pick<ServerAccountRequestAuthority, 'context' | 'readTransport'>>) => {
             params.requestAuthority?.assertCurrent();
@@ -262,11 +280,14 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                     return parsed.success ? { ok: true as const, value: parsed.data } : failure('invalid', false);
                 }
             }
-            const ceilingHeader = params.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: params.authorityCeiling } : null;
+            const optionalHeaders = params.authorityCeiling || params.preference ? {
+                ...(params.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: params.authorityCeiling } : {}),
+                ...(params.preference ? { [params.preference.headerName]: params.preference.headerValue } : {}),
+            } : null;
             const init: RequestInit = {
                 method: params.method ?? 'POST',
-                ...(params.input === undefined ? (ceilingHeader ? { headers: ceilingHeader } : {}) : {
-                    headers: { 'content-type': 'application/json', ...ceilingHeader },
+                ...(params.input === undefined ? (optionalHeaders ? { headers: optionalHeaders } : {}) : {
+                    headers: { 'content-type': 'application/json', ...optionalHeaders },
                     body: JSON.stringify(params.input),
                 }),
                 ...(params.signal ? { signal: params.signal } : {}),
@@ -285,8 +306,31 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                 if (!response.ok) return classifyAnswer<TCode>(response.status, body, params.errorSchema);
                 const parsed = params.schema.safeParse(body);
                 return parsed.success ? Object.freeze({ ok: true as const, value: parsed.data })
-                    : failure('invalid', false, null, undefined, response.status);
+                    : failure<HomeDomainErrorCode>('invalid', false, null, undefined, response.status);
             };
+            if (params.certificateEvidence) {
+                if (!requestAuthority?.credentials) return connectionRequired();
+                const { credentials } = requestAuthority;
+                const result = await withVerifiedHomeCertificateTarget({
+                    serverId: params.scope.serverId, expectedServerUrl: requestAuthority.expectedServerUrl, signal: params.signal,
+                    reuseVerifiedHttps: true,
+                }, async (target, certificateEndpoint) => {
+                    requestAuthority.assertCurrent();
+                    const prepared = await requestAuthority.prepareRequest?.(params.path, init) ?? init;
+                    requestAuthority.assertCurrent();
+                    const request = createServerFetchAtEndpoint({
+                        endpointUrl: target.applicationUrl,
+                        serverId: target.serverIdentityId,
+                        credentials,
+                        ...(certificateEndpoint ? { certificateEndpoint } : {}),
+                        ...(params.signal ? { signal: params.signal } : {}),
+                        ...(requestAuthority.isAccountCurrent ? { isCurrent: requestAuthority.isAccountCurrent } : {}),
+                    });
+                    return await request(params.path, { ...prepared, redirect: 'error' }, { ...options, retry: 'none' }, consume);
+                });
+                if ('ok' in result) return result;
+                return result.reason === 'connection' ? failure<HomeDomainErrorCode>('unreachable', true) : connectionRequired();
+            }
             return params.requestAuthority?.requestWithResponse
                 ? await params.requestAuthority.requestWithResponse(params.path, init, options, consume)
                 : await consume(await authority.request(params.path, init, options));
@@ -302,7 +346,7 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
         }, carry);
     } catch (error) {
         // Cancellation is the caller's own supersession, not a Home failure.
-        if (params.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
+        if (params.signal?.aborted || isAbortError(error)) throw error;
         // Before `onIssued`, authority/carrier failure proves no mutation was
         // accepted. After dispatch, a write may have committed even if its
         // response was lost; reads remain safe to repeat. The account-match

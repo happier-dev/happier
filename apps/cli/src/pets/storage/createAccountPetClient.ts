@@ -5,6 +5,7 @@ import { validateAccountPetCreateRequestV1 } from '@happier-dev/protocol/pets/ac
 import { createAccountPetLibraryReaderV1, sealAccountPetPackageV1 } from '@happier-dev/protocol/pets/accountPetEncryptionV1';
 import type { AccountPetCreateRequestV1, AccountPetCreateResponseV1 } from '@happier-dev/protocol';
 
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveCliAccountContentStorageWithPredecessorHome } from '@/api/client/accountKvJsonTransport';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
@@ -53,7 +54,7 @@ export async function createAccountPetViaActiveServer(
   if (!credentials) {
     return failure('internal_error', 'Account credentials are unavailable.');
   }
-  const fetcher = deps.fetcher ?? fetch;
+  const fetcher = deps.fetcher ?? fetchWithConfiguredHomeTransport;
   const serverUrl = deps.serverUrl ?? resolveServerHttpBaseUrl();
   const headers = {
     ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),

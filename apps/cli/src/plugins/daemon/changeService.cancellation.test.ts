@@ -15,6 +15,8 @@ import { createDaemonPluginRegistryProjectionInvalidation } from '@/daemon/plugi
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { createDaemonPathPluginChangePreparer } from './pathChangePreparer';
 import { createDaemonPluginChangeService } from './changeService';
+import { decideUserPluginChange } from './changeClient';
+import { executePluginDevLoopAction } from '../devLoop/actions';
 
 const filesystemObservation = vi.hoisted((): { afterRealpath?: (path: unknown) => void } => ({}));
 // The filesystem is the external boundary; all source admission, candidate
@@ -53,6 +55,33 @@ async function createFixture(onRegistryApplied?: () => void) {
 }
 
 describe('plugin change cancellation through real path preparation', () => {
+    it('frees the plugin for another change once its review is declined', async () => {
+        const fixture = await createFixture();
+        try {
+            const request = { kind: 'installPath' as const, locator: fixture.pluginRoot };
+            const review = await fixture.service.requestPluginChange(request, { retainReview: true });
+            if (review.kind !== 'reviewRequired') throw new Error('Expected an installation review');
+            // Another change to the same plugin: here a newer candidate from the same source.
+            const manifestPath = join(fixture.pluginRoot, '.happier-plugin', 'plugin.json');
+            const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+            await fs.writeFile(manifestPath, JSON.stringify({ ...manifest, version: '1.1.0' }));
+            await expect(fixture.service.requestPluginChange(request, { retainReview: true })).resolves.toEqual({ kind: 'busy', pluginId: 'acme.cancellation' });
+            const decline = () => executePluginDevLoopAction({ actionId: 'plugins.change.decline',
+                input: { pendingChangeId: review.pendingChangeId }, happyHomeDir: fixture.happyHomeDir }, {
+                decideUserPluginChange: input => decideUserPluginChange(input, { ensureDaemon: async () => undefined,
+                    readStatus: fixture.service.statusPluginChange,
+                    decideChange: (decision, options) => fixture.service.decidePluginChange(decision, options?.signal) }),
+            });
+            await expect(decline()).resolves.toEqual({ ok: true, kind: 'plugins_change_decline' });
+            // A repeated answer finds the same released state.
+            await expect(decline()).resolves.toEqual({ ok: true, kind: 'plugins_change_decline' });
+            await expect(fixture.service.requestPluginChange(request, { retainReview: true }))
+                .resolves.toMatchObject({ kind: 'reviewRequired', review: { version: '1.1.0' } });
+        } finally {
+            await fixture.close();
+        }
+    });
+
     it.each([false, true])('recovers an interrupted Action review only for the same candidate (changed=%s)', async changed => {
         const fixture = await createFixture();
         try {

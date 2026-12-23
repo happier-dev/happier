@@ -191,7 +191,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Source owner p
         const owner = { kind: 'team' as const, teamId: survivingTeam.id };
         const shared = await create('Team Source', owner);
         if (!personal.ok || !shared.ok) throw new Error('Could not create the Source fixtures');
-        expect(await deleteAccountForErasure({ accountId: retiringCreator.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: retiringCreator.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.account.findUnique({ where: { id: retiringCreator.id } })).toBeNull();
         expect(await db.projectSource.count({ where: { id: { in: [migratedSource.id, personal.source.id] } } })).toBe(0);
         const address = { serverId: 'home', sourceId: shared.source.id };

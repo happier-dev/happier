@@ -4,6 +4,8 @@ import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import tweetnacl from 'tweetnacl';
 import {
@@ -29,7 +31,7 @@ import {
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSavedSecretMaterializerFromSnapshotV1 } from './savedSecretCatalog';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
-import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
+import { hydrateSavedSecretCatalog, readSavedSecretMaterializerForOperation } from "@/settings/secrets/savedSecretCatalogRead";
 import { refreshSavedSecretCatalogForOperation, refreshSavedSecretCatalogAdmissionForOperation } from "./hydrateSavedSecretCatalog";
 import * as savedSecretOperationOwner from './hydrateSavedSecretCatalog';
 import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -338,6 +340,23 @@ describe('Saved Secret catalog hydration', () => {
     expect(persistenceMocks.readStoredCredentials).not.toHaveBeenCalled();
     expect(vi.mocked(axios.get).mock.calls[0]?.[0]).toBe('https://bob-home.example/v1/account/saved-secrets/resources/materials');
     expect(vi.mocked(axios.get).mock.calls[0]?.[1]?.headers).toMatchObject({ Authorization: `Bearer ${bobToken}` });
+
+    if (mode === 'e2ee' && hasKey) {
+      const readOperation = () => readSavedSecretMaterializerForOperation({ expectedScopeKey: scopeKey,
+        references: [{ ref, revision: 3 }], operationContext: context });
+      const open = vi.spyOn(tweetnacl.secretbox, 'open');
+      try {
+        const { materializer } = await readOperation();
+        expect(materializer.resolve(ref)).toMatchObject({ status: 'ready', value: 'bob-private-material' });
+        const contentOpens = open.mock.calls.filter(([, , key]) => Buffer.from(key).equals(resourceDataKey)).length;
+
+        vi.mocked(axios.get).mockResolvedValueOnce({ status: 200, data: { resources: [] } });
+        await expect(readOperation()).rejects.toMatchObject({ reference: ref, reason: 'reference_forbidden' });
+        expect(contentOpens).toBe(1);
+      } finally {
+        open.mockRestore();
+      }
+    }
   });
 
   it('keeps personal requester material local and withdraws captured readers after Settings replacement or retirement', async () => {
@@ -754,13 +773,18 @@ describe('Saved Secret catalog hydration', () => {
     });
   });
 
-  it('keeps healthy rows usable when one recipient envelope cannot be opened', async () => {
+  it.each(['re_link_required', 'resource_encryption_material_unavailable'] as const)('preserves %s for the selected recipient row', async (errorCode) => {
     const token = 'account-token';
     const encryptedResourceId = 'resource-invalid-envelope';
     const plainResourceId = 'resource-healthy';
     const encryptedRef = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: encryptedResourceId });
     const plainRef = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: plainResourceId });
     const accountMachineKey = new Uint8Array(32).fill(7);
+    const resourceDataKey = new Uint8Array(32).fill(11);
+    // The current Home seals a recipient row to the Account's X-Wing key, from a
+    // content root this Machine's retained data-key credential does not hold.
+    const kem = await loadXWingDraft11();
+    const accountRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(new Uint8Array(32).fill(13)));
     persistenceMocks.readStoredCredentials.mockResolvedValue({
       token,
       encryption: {
@@ -777,7 +801,8 @@ describe('Saved Secret catalog hydration', () => {
       settingsSecretsReadKeys: [],
       scopeKey: resolveAccountSettingsScopeKeyForToken(token),
     });
-    vi.mocked(axios.get).mockResolvedValue({
+    // The operation read checks the Account's encryption currentness before the materials row.
+    const materials = {
       status: 200,
       data: {
         resources: [{
@@ -803,12 +828,21 @@ describe('Saved Secret catalog hydration', () => {
           storedContent: sealSavedSecretResourceStoredContentV1({
             resourceId: encryptedResourceId,
             mode: 'e2ee',
-            resourceDataKey: new Uint8Array(32).fill(11),
+            resourceDataKey,
             randomBytes: (length) => new Uint8Array(length).fill(12),
             content: { v: 1, name: 'Unavailable token', kind: 'token', value: 'must-not-open' },
           }),
           recipientEnvelope: {
-            encryptedDataKey: Buffer.alloc(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES).toString('base64'),
+            encryptedDataKey: errorCode === 're_link_required'
+              ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'saved-secret',
+                suite: 'other',
+                dataKey: resourceDataKey,
+                recipientPublicKey: accountRecipient.publicKey,
+                kem,
+                randomBytes: (length) => new Uint8Array(length).fill(14),
+              })).toString('base64')
+              : Buffer.alloc(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES).toString('base64'),
             recipientContentPublicKeyFingerprint: 'content-fingerprint',
           },
         }, {
@@ -839,18 +873,27 @@ describe('Saved Secret catalog hydration', () => {
           recipientEnvelope: null,
         }],
       },
-    });
+    };
+    vi.mocked(axios.get).mockImplementation(async url => String(url).endsWith('/v1/account/encryption/currentness')
+      ? { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) }
+      : materials);
 
     await hydrateSavedSecretCatalog({ token });
 
     const snapshot = getActiveAccountSettingsSnapshot();
     if (!snapshot) throw new Error('expected active Account snapshot');
     const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot);
-    expect(materializer.resolve(encryptedRef)).toEqual({ status: 'temporarily_unavailable' });
     expect(materializer.resolve(plainRef)).toMatchObject({
       status: 'ready',
       value: 'healthy-value',
       source: 'shared_resource',
+    });
+    await expect(readSavedSecretMaterializerForOperation({
+      expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      references: [{ ref: encryptedRef, revision: 2 }],
+    })).rejects.toMatchObject({
+      reason: 'reference_unavailable',
+      failureCause: { phase: 'saved_secret.resource_key_open', errorCode, httpStatus: null },
     });
   });
 

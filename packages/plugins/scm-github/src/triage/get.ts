@@ -33,6 +33,7 @@ import {
   readGithubEntryMetadataFields,
   projectGithubIssueOverview,
   projectGithubPullRequestOverview,
+  projectGithubPullRequestPreviewHead,
   readGithubNamedMembers,
   readGithubPullRequestReviewRevision,
   type GithubIssueOverviewV1,
@@ -601,6 +602,7 @@ export async function readGithubPullRequest(
   const facts = readGithubPullRequestFacts(record, view.nativeRevision, number);
   const overview = projectGithubPullRequestOverview(record);
   const branches = readGithubPullRequestBranches(overview);
+  const previewHead = facts.reviewRevision === null ? undefined : projectGithubPullRequestPreviewHead(number, overview.headBranch);
   // The same exact members the issue read carries: the Triage detail leads a PR with them, as it leads an issue.
   const labels = readGithubNamedMembers(record.labels, 'name', 'exact');
   const assignees = readGithubNamedMembers(record.assignees, 'login', 'exact');
@@ -614,11 +616,13 @@ export async function readGithubPullRequest(
       kind: 'present' as const,
       localRef: projection.localRef,
       locator: projection.locator,
-      snapshot: facts.reviewRevision === null && branches === null
+      snapshot: facts.reviewRevision === null && branches === null && facts.pullRequestId === null
         ? projection.snapshot
         : Object.freeze({
           ...projection.snapshot,
           ...(facts.reviewRevision === null ? {} : { reviewRevision: facts.reviewRevision }),
+          ...(facts.pullRequestId === null ? {} : { previewKey: facts.pullRequestId }),
+          ...(previewHead === undefined ? {} : { previewHead }),
           ...(branches === null ? {} : { branches: branches.value }),
           ...(branches?.truncated === true ? { projectionTruncated: true } : {}),
         }),

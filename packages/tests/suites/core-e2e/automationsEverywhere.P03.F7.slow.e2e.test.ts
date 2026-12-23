@@ -137,5 +137,5 @@ describe('Shared approval profiles: contributed target admission', () => {
     expect(disabled.ok).toBe(false);
     if (!disabled.ok) expect(['action_disabled', 'plugin_action_unavailable']).toContain(disabled.errorCode);
     expect(effects).toBe(4);
-  }, 0);
+  });
 });

@@ -37,19 +37,19 @@ function evaluatePreviewDisclosure(facts: Readonly<{
     return { ok: true };
 }
 
-async function sessionSourceReadinessInTx(tx: Tx, input: Actor & Readonly<{ sessionId: string; messageId: string }>) {
+async function isQuotedSessionSourceReadyInTx(tx: Tx, input: Actor & Readonly<{ sessionId: string; messageId: string }>) {
     const sessionId = input.sessionId;
     const access = await resolveEffectiveSessionAccess(tx, { accountId: input.actorAccountId, sessionId, authentication: input.authentication });
-    if (!access?.capabilities.readTranscript) return null;
+    if (!access?.capabilities.readTranscript) return false;
     const session = await tx.session.findUnique({ where: { id: sessionId }, select: withSessionContentSelect({
         ...createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: input.actorAccountId }),
         accountId: true, account: { select: RECIPIENT_READINESS_SELECT },
     }) }).then(decodeSessionStoredContent);
     const message = await tx.sessionMessage.findFirst({ where: { sessionId, id: input.messageId }, select: { contentBytes: true, content: true } }).then(row => decodeStoredSessionMessage(row));
-    if (!session || !message) return null;
+    if (!session || !message) return false;
     const envelope = SessionStoredMessageContentSchema.safeParse(message.content);
     const modeMatches = envelope.success && envelope.data.t === (session.encryptionMode === 'plain' ? 'plain' : 'encrypted');
-    return { ready: modeMatches && resolveViewerSessionContentReadAvailability(session, input.actorAccountId) };
+    return modeMatches && resolveViewerSessionContentReadAvailability(session, input.actorAccountId);
 }
 
 /** Content-free preview is read-only and uses G's complete current audience/custody policy for every selection. */
@@ -355,12 +355,27 @@ export function previewDiscussionSecondOpinion(input: Parameters<typeof previewD
 }
 
 /** A committed source-message anchor marks the quoted-source flow; a Session-only anchor stays a link. */
+function readQuotedSessionSource(anchor: unknown): Readonly<{ sessionId: string; messageId: string }> | null {
+    const parsed = DiscussionAnchorV1Schema.safeParse(anchor);
+    if (!parsed.success || parsed.data.kind !== 'session' || !parsed.data.messageId) return null;
+    return { sessionId: parsed.data.sessionId, messageId: parsed.data.messageId };
+}
+
 export async function admitDiscussionSecondOpinionSourceInTx(tx: Tx, input: Actor & Readonly<{
     anchor: unknown; destination: ContextDisclosureResource; allowMissingSource?: true;
 }>): Promise<DiscussionResult<void>> {
-    const anchor = DiscussionAnchorV1Schema.safeParse(input.anchor);
-    if (!anchor.success || anchor.data.kind !== 'session' || !anchor.data.messageId) return discussionSuccess(undefined);
-    return admitQuotedSessionSourceInTx(tx, input, { sessionId: anchor.data.sessionId, messageId: anchor.data.messageId });
+    const source = readQuotedSessionSource(input.anchor);
+    return source ? admitQuotedSessionSourceInTx(tx, input, source) : discussionSuccess(undefined);
+}
+
+/** Prepare the committed quote once before admitting it to the selected Sessions. */
+export async function readReadyDiscussionSecondOpinionSourceInTx(tx: Tx, input: Actor & Readonly<{
+    anchor: unknown;
+}>): Promise<DiscussionResult<Extract<ContextDisclosureResource, { kind: 'session' }> | null>> {
+    const source = readQuotedSessionSource(input.anchor);
+    if (!source) return discussionSuccess(null);
+    if (!await isQuotedSessionSourceReadyInTx(tx, { ...input, ...source })) return discussionFailure('discussion_content_unavailable');
+    return discussionSuccess({ kind: 'session', sessionId: source.sessionId });
 }
 
 async function admitQuotedSessionSourceInTx(tx: Tx, input: Actor & Readonly<{
@@ -372,8 +387,7 @@ async function admitQuotedSessionSourceInTx(tx: Tx, input: Actor & Readonly<{
     if (input.allowMissingSource && !await tx.sessionMessage.findFirst({
         where: { sessionId: source.sessionId, id: source.messageId }, select: { id: true },
     })) return discussionSuccess(undefined);
-    const facts = await sessionSourceReadinessInTx(tx, { ...input, ...source });
-    if (!facts?.ready) return discussionFailure('discussion_content_unavailable');
+    if (!await isQuotedSessionSourceReadyInTx(tx, { ...input, ...source })) return discussionFailure('discussion_content_unavailable');
     const disclosure = await mayInjectResourceContextInTx(tx, { configuringAccountId: input.actorAccountId,
         authentication: input.authentication, source: { kind: 'session', sessionId: source.sessionId }, destination: input.destination });
     return disclosure.ok ? discussionSuccess(undefined) : discussionFailure('discussion_access_forbidden');
@@ -384,8 +398,8 @@ export async function admitDiscussionSecondOpinionGrantInTx(tx: Tx, input: Actor
     discussionId: string; principal: PrincipalRefV1;
 }>): Promise<DiscussionResult<void>> {
     const row = await tx.discussion.findUnique({ where: { id: input.discussionId }, select: { anchorV1: true } });
-    const anchor = DiscussionAnchorV1Schema.safeParse(row?.anchorV1);
-    if (!anchor.success || anchor.data.kind !== 'session' || !anchor.data.messageId) return discussionSuccess(undefined);
+    const source = readQuotedSessionSource(row?.anchorV1);
+    if (!source) return discussionSuccess(undefined);
     const current = await discussionGrantStorageAdapter.readAccessFactsInTx(tx, input.discussionId);
     if (!current) return discussionFailure('discussion_not_found');
     const facts: ResourceGrantAccessFacts = { ...current };
@@ -415,5 +429,5 @@ export async function admitDiscussionSecondOpinionGrantInTx(tx: Tx, input: Actor
             async readAccessFactsInTx(tx, resourceId, actorAccountId) {
                 return (await this.readAccessFactsBatchInTx(tx, [resourceId], actorAccountId)).get(resourceId) ?? null;
             },
-        } } }, { sessionId: anchor.data.sessionId, messageId: anchor.data.messageId });
+        } } }, source);
 }

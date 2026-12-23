@@ -1,11 +1,11 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { useFirstSeen } from '../editor/useFirstSeen.js';
 import { designLibraryBlockDetail, designLibraryCategories } from '../designLibraryCategories.js';
-import type { readDesignSystemDocument } from '../designArtifactReads.js';
+import type { DesignSystemSnapshot } from '../../artifacts/projectDesignPrompt.js';
 import { designLibraryPreviews } from '../editor/designLibraryPreviews.js';
 
 export function DesignSystemLibrary({ document, mode }: Readonly<{
-    document: Awaited<ReturnType<typeof readDesignSystemDocument>>;
+    document: DesignSystemSnapshot;
     mode: 'light' | 'dark';
 }>) {
     const categories = useMemo(() => designLibraryCategories(designLibraryPreviews(document, 120, mode)), [document, mode]);

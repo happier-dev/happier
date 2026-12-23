@@ -40,7 +40,7 @@ type ResourceInput = Readonly<{
     accountId: string;
     connectionId: string;
     connectedAccountSource?: ProviderConnectedAccountUsageSourceV1;
-    machineId: string;
+    machineId: string | null;
     /** The canonical Action invocation; a mounted caller passes its Action client's bound method, which
      * owns approval continuation and Account retirement. */
     invoke: (input: Parameters<typeof refreshProviderConnectionUsage>[0],
@@ -120,10 +120,11 @@ export function createProviderConnectionUsageRefreshResource(input: ResourceInpu
             publish({ view, refreshing: true, failed: false, pendingApproval: null });
             reading = (async () => {
                 try {
-                    const selector = input.connectedAccountSource
-                        ? { connectedAccountSource: input.connectedAccountSource } : { connectionId: input.connectionId };
-                    const result = await input.invoke({ serverId: input.serverId, accountId: input.accountId, ...selector,
-                        machineId: input.machineId, signal: invocation.signal },
+                    const { machineId, connectedAccountSource, connectionId } = input;
+                    const target = machineId === null ? { scope: 'account' as const, connectionId }
+                        : connectedAccountSource ? { machineId, connectedAccountSource } : { machineId, connectionId };
+                    const result = await input.invoke({ serverId: input.serverId, accountId: input.accountId,
+                        ...target, signal: invocation.signal },
                     { signal: invocation.signal, retainInvocationSignal: invocation.signal,
                         ...(automatic ? { interactivePresentation: 'unavailable' as const } : {}),
                         onApprovalPending: registration => {

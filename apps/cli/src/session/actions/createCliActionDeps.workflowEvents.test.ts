@@ -1,6 +1,8 @@
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { describe, expect, it } from 'vitest';
 import { ActionIdSchema, createActionExecutor } from '@happier-dev/protocol';
+import { WorkflowEventsListOutputV1Schema } from '@happier-dev/protocol/actions/specs/workflowEvents';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 import { createCliActionDeps } from './createCliActionDeps';
 
@@ -50,10 +52,16 @@ describe('workflow eligible Event catalog through Actions', () => {
       return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {} },
         automationEligibleEvents: [event] };
     });
-    await expect(executor.execute(ActionIdSchema.parse('workflow.events.list'), { machineId: 'machine-1' },
-      { surface: 'mcp', authority: 'account_automation', signal })).resolves.toEqual({
-      ok: true, result: { machineId: 'machine-1', events: [event] },
-    });
+    const listed = await executor.execute(ActionIdSchema.parse('workflow.events.list'), { machineId: 'machine-1' },
+      { surface: 'mcp', authority: 'account_automation', signal });
+    if (!listed.ok) throw new Error(listed.error);
+    const result = WorkflowEventsListOutputV1Schema.parse(listed.result);
+    expect(result.machineId).toBe('machine-1');
+    expect(result.events).toHaveLength(1);
+    const setup = result.events[0]!.setupAction;
+    expect(parseQualifiedPluginActionId(setup.id), 'the listed setup Action ID must round-trip to its contribution identity')
+      .toEqual(event.setupAction.identity);
+    expect(result.events).toEqual([{ ...event, setupAction: { ...event.setupAction, id: setup.id } }]);
     expect(requests).toEqual([{ method: 'daemon.extensions.contributionRegistryProjection.describe', signal,
       request: { machineId: 'machine-1', supportedEventObservationBindingVersions: [1], automationEventsOnly: true } }]);
   });

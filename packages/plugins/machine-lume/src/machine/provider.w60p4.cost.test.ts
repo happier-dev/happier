@@ -63,7 +63,7 @@ describe("W60-P4 machine-lume cost contracts", () => {
 
     expect(result).toMatchObject({ kind: "bound", startPending: true });
     expect(preflightPeak).toBe(3);
-    expect(destinationInspects).toBe(2);
+    expect(destinationInspects).toBe(1);
   });
 
   it("overlaps selected catalog imageDiskBytes lookup with initial locations/inventory/catalog wave in options()", async () => {

@@ -96,7 +96,7 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
     const stale = firstState.kind === 'reading' && index !== null || projection?.kind === 'sourceChanged'
         || followUnavailable !== null || followed?.error !== undefined
         || followed?.freshness === 'stale' || followed?.subscription === 'reconnecting'
-        || resourceFirst && index !== null && followed?.subscription === 'ended';
+        || (resourceFirst || follow && followable) && index !== null && followed?.subscription === 'ended';
     React.useEffect(() => {
         if (authorityWithdrawal || baseline.current?.lifetime !== accountLifetime || !accountLifetime?.isCurrent())
             baseline.current = null;

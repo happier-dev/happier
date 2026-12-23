@@ -814,13 +814,9 @@ describe('NpmRegistryProfilesSection', () => {
                 allowPrivateNetwork: true,
             },
         }), expect.objectContaining({ serverId: homeA })));
-        // The new profile is checked by its owner at once, against the revision
-        // the add produced, so its availability is known rather than "unknown".
-        const added = mocks.mutate.mock.calls[0]?.[1] as Readonly<{ profileId: string }>;
-        await vi.waitFor(() => expect(mocks.mutate).toHaveBeenCalledTimes(2));
-        expect(mocks.mutate).toHaveBeenLastCalledWith('machine-a', expect.objectContaining({
-            action: 'test', profileId: added.profileId, expectedRevision: 3,
-        }), expect.objectContaining({ serverId: homeA }));
+        // The daemon's add settles availability itself; the section sends no second mutation.
+        await flush();
+        expect(mocks.mutate).toHaveBeenCalledTimes(1);
     });
 
     it('offers the registry a caller needs as the new profile the form starts from', async () => {

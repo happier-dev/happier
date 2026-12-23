@@ -1,0 +1,17 @@
+{
+  "plugins.machine.daytona.actions.check": "Verificar acesso ao Daytona",
+  "plugins.machine.daytona.actions.options": "Escolher snapshot do Daytona",
+  "plugins.machine.daytona.actions.acquire": "Criar sandbox no Daytona",
+  "plugins.machine.daytona.actions.reconcile": "Recuperar sandbox do Daytona",
+  "plugins.machine.daytona.actions.bootstrap": "Preparar sistema convidado do Daytona",
+  "plugins.machine.daytona.actions.inspect": "Inspecionar sandbox do Daytona",
+  "plugins.machine.daytona.actions.power": "Alterar estado de energia do sandbox do Daytona",
+  "plugins.machine.daytona.actions.renew": "Manter disponível um sandbox ativo do Daytona",
+  "plugins.machine.daytona.actions.destroy": "Excluir sandbox do Daytona",
+  "plugins.machine.daytona.actions.observe-cleanup": "Acompanhar exclusão do sandbox do Daytona",
+  "plugins.machine.daytona.actions.prepare-build": "Gerar snapshot pré-configurado do Daytona",
+  "plugins.machine.daytona.actions.prepare-inspect": "Inspecionar snapshot pré-configurado do Daytona",
+  "plugins.machine.daytona.actions.prepare-destroy": "Excluir snapshot pré-configurado do Daytona",
+  "plugins.machine.daytona.actions.exec": "Executar no sistema convidado do Daytona",
+  "plugins.machine.daytona.actions.put-file": "Gravar arquivo no sistema convidado do Daytona"
+}

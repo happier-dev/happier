@@ -30,7 +30,7 @@ export type RegistryShelfUnavailable = Readonly<{
 }>;
 
 export type RegistryShelfHost = Readonly<{
-  Section: React.ComponentType<Readonly<{ title: string; description?: string; surface: 'none'; action?: React.ReactNode; children?: React.ReactNode }>>;
+  Section: React.ComponentType<Readonly<{ title: string; description?: string; count?: number; surface: 'none'; action?: React.ReactNode; children?: React.ReactNode }>>;
   BrowseAll: React.ComponentType<Readonly<{ testID: string; title: string; destination: true; onPress: () => void }>>;
   Row: React.ComponentType<Readonly<{ rowRole: 'catalogRow'; testID: string; title: string; subtitle?: string; icon?: React.ReactNode; rightElement?: React.ReactNode; showChevron: false; onPress: () => void }>>;
   Scope: React.ComponentType<Readonly<{ renderPageScroller: (children: React.ReactNode) => React.ReactNode; children: React.ReactNode }>>;
@@ -41,6 +41,8 @@ export type RegistryShelfProps<Item> = Readonly<{
     testID: string;
     title: string;
     description?: string;
+    /** How many the section holds, beside its title (the same count every list section draws); a host without a count slot ignores it. */
+    count?: number;
     items: readonly Item[];
     projection: RegistryShelfProjection<Item>;
     loading: boolean;
@@ -131,6 +133,7 @@ export function HappierRegistryShelf<Item>(props: RegistryShelfProps<Item> & Rea
     <props.host.Section
       title={props.title}
       {...(props.description ? { description: props.description } : {})}
+      {...(props.count === undefined ? {} : { count: props.count })}
       surface="none"
       {...(props.browseAll
         ? {

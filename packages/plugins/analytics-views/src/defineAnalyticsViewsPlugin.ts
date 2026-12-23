@@ -26,14 +26,30 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
         entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
         actions: { ...createAnalyticsViewActions(queryReadAction, connectionReadAction),
             [ANALYTICS_VIEW_OPEN_ACTION_ID]: openAnalyticsViewAction },
-        ui: {
+        ui: { translations: [
+          { locale: 'en', resourceId: 'i18n-en' },
+          { locale: 'de', resourceId: 'i18n-de' },
+          { locale: 'es', resourceId: 'i18n-es' },
+          { locale: 'fr', resourceId: 'i18n-fr' },
+          { locale: 'it', resourceId: 'i18n-it' },
+          { locale: 'pt', resourceId: 'i18n-pt' },
+          { locale: 'ca', resourceId: 'i18n-ca' },
+          { locale: 'ru', resourceId: 'i18n-ru' },
+          { locale: 'pl', resourceId: 'i18n-pl' },
+          { locale: 'ja', resourceId: 'i18n-ja' },
+          { locale: 'zh-Hans', resourceId: 'i18n-zh-hans' },
+          { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
+        ],
             renderers: [{
                 id: renderer, kind: 'declarative',
                 root: { kind: 'stack', children: [] },
                 documentSource: { kind: 'resource', resourceId: ANALYTICS_VIEW_DOCUMENT_ID },
             }, {
                 id: ANALYTICS_VIEW_DETAIL_RENDERER_ID, kind: 'reactNative', artifact: ANALYTICS_VIEW_DETAIL_UI_ARTIFACT_ID,
-                requiredHostMethods: ['readResource', 'watchResource', 'openSideChat', 'publishCurrentUiContext'],
+                requiredHostMethods: [
+                    'readResource', 'watchResource', 'openSideChat', 'publishCurrentUiContext',
+                    'openSurface',
+                ],
             }],
             views: [{
                 id: ANALYTICS_VIEW_WIDGET_ID, container: 'widget', target: { kind: 'app' },
@@ -51,6 +67,19 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
             }],
         },
         resources: {
+          'i18n-en': { kind: 'asset', path: 'src/i18n/en.json', contentType: 'application/json' },
+          'i18n-de': { kind: 'asset', path: 'src/i18n/de.json', contentType: 'application/json' },
+          'i18n-es': { kind: 'asset', path: 'src/i18n/es.json', contentType: 'application/json' },
+          'i18n-fr': { kind: 'asset', path: 'src/i18n/fr.json', contentType: 'application/json' },
+          'i18n-it': { kind: 'asset', path: 'src/i18n/it.json', contentType: 'application/json' },
+          'i18n-pt': { kind: 'asset', path: 'src/i18n/pt.json', contentType: 'application/json' },
+          'i18n-ca': { kind: 'asset', path: 'src/i18n/ca.json', contentType: 'application/json' },
+          'i18n-ru': { kind: 'asset', path: 'src/i18n/ru.json', contentType: 'application/json' },
+          'i18n-pl': { kind: 'asset', path: 'src/i18n/pl.json', contentType: 'application/json' },
+          'i18n-ja': { kind: 'asset', path: 'src/i18n/ja.json', contentType: 'application/json' },
+          'i18n-zh-hans': { kind: 'asset', path: 'src/i18n/zh-Hans.json', contentType: 'application/json' },
+          'i18n-zh-hant': { kind: 'asset', path: 'src/i18n/zh-Hant.json', contentType: 'application/json' },
+
             [ANALYTICS_VIEW_DOCUMENT_ID]: analyticsViewDocumentResource,
             [ANALYTICS_VIEW_DETAIL_RESOURCE_ID]: analyticsViewDetailResource,
         },

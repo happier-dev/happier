@@ -12,27 +12,50 @@
         "seed": "Docs keeper"
       }
     },
-    "instructions": {
-      "markdown": "Compare claims and examples with their current implementation. Link every verified mismatch to its source, run the docs checks, and ask before opening a pull request."
+    "startsAs": {
+      "preset": {
+        "v": 3,
+        "id": "docs-keeper",
+        "name": "Docs keeper",
+        "createdAt": 0,
+        "updatedAt": 0
+      },
+      "role": {
+        "name": "Docs keeper",
+        "instructions": [
+          {
+            "kind": "inline",
+            "id": "inline",
+            "scope": "session",
+            "text": "Compare claims and examples with their current implementation. Link every verified mismatch to its source, run the docs checks, and ask before opening a pull request."
+          }
+        ],
+        "runsAs": {
+          "kind": "session"
+        },
+        "workspaceWrites": "allow",
+        "secondOpinion": "off",
+        "enabled": true
+      },
+      "skills": [
+        {
+          "key": "docs-keeper",
+          "title": "Docs keeper guide",
+          "bundleSchemaId": "skills.skill_md_v1",
+          "entries": [
+            {
+              "path": "SKILL.md",
+              "contentKind": "utf8",
+              "contentBase64": "LS0tCm5hbWU6IGRvY3Mta2VlcGVyCmRlc2NyaXB0aW9uOiBEb2NzIGtlZXBlciBvcGVyYXRpbmcgZ3VpZGUKLS0tCgpDb21wYXJlIGNsYWltcyBhbmQgZXhhbXBsZXMgd2l0aCB0aGVpciBjdXJyZW50IGltcGxlbWVudGF0aW9uLiBMaW5rIGV2ZXJ5IHZlcmlmaWVkIG1pc21hdGNoIHRvIGl0cyBzb3VyY2UsIHJ1biB0aGUgZG9jcyBjaGVja3MsIGFuZCBhc2sgYmVmb3JlIG9wZW5pbmcgYSBwdWxsIHJlcXVlc3QuCg=="
+            }
+          ]
+        }
+      ]
     },
     "memoryRules": [
       {
         "key": "job-context",
         "text": "Remember which sources own public commands, flags, and examples."
-      }
-    ],
-    "skills": [
-      {
-        "key": "docs-keeper",
-        "title": "Docs keeper guide",
-        "bundleSchemaId": "skills.skill_md_v1",
-        "entries": [
-          {
-            "path": "SKILL.md",
-            "contentKind": "utf8",
-            "contentBase64": "LS0tCm5hbWU6IGRvY3Mta2VlcGVyCmRlc2NyaXB0aW9uOiBEb2NzIGtlZXBlciBvcGVyYXRpbmcgZ3VpZGUKLS0tCgpDb21wYXJlIGNsYWltcyBhbmQgZXhhbXBsZXMgd2l0aCB0aGVpciBjdXJyZW50IGltcGxlbWVudGF0aW9uLiBMaW5rIGV2ZXJ5IHZlcmlmaWVkIG1pc21hdGNoIHRvIGl0cyBzb3VyY2UsIHJ1biB0aGUgZG9jcyBjaGVja3MsIGFuZCBhc2sgYmVmb3JlIG9wZW5pbmcgYSBwdWxsIHJlcXVlc3QuCg=="
-          }
-        ]
       }
     ],
     "needs": {

@@ -231,7 +231,7 @@ async function mountWorkspaceProposal(saved = savedResult(1, 'unknown'), renderP
     const home = await addHome('workspace-commit-plan');
     const machine = createMachineFixture({ id: 'machine:workspace-commit-plan', activeAt: Date.now() });
     const backendTarget = { kind: 'backend', backendId: 'codex' } as const;
-    const profile = buildScmDiffSummaryModelProfiles({ backendTarget, models: OFFERED_MODELS })[0];
+    const profile = buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget, models: OFFERED_MODELS })[0];
     if (!profile) throw new Error('The offered fixture model must name its backend target.');
     // The executing Machine's catalog is the only source of offered Summary models.
     (await createScmDiffSummaryModelCatalogHttpBoundary({ serverUrl: 'https://workspace-commit-plan.example.test',

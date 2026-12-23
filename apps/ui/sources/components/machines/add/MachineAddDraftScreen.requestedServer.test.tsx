@@ -57,6 +57,9 @@ vi.mock('./MachineAddForm', () => ({
   MachineAddFormWithFlow: () => null,
   useMachineAddPushesWays: () => false,
 }));
+vi.mock('./MachineAddFlowPage', () => ({
+  MachineAddFlowPage: () => null,
+}));
 
 installApprovalCommonModuleMocks({
   router: async () => ({

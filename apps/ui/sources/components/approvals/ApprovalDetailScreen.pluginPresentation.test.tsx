@@ -13,12 +13,17 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { act } from 'react-test-renderer';
 import { randomUUID } from '@/platform/randomUUID';
+import { DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 
 // Network, platform and navigation are boundaries; Artifact storage and presentation stay real.
 installApprovalCommonModuleMocks();
 const account = createProviderSettingsAccountHarness();
 const { storage } = await import('@/sync/domains/state/storage');
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+const { LocalServiceCaptureView } = await import('@/components/sessions/localServices/LocalServiceCaptureView');
+const { TelemetryCaptureFixtureProvider } = await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
+const { AppPresentationPlatformProvider } = await import('@/components/ui/presentation/AppPresentationPlatformProvider');
 // The first decision loads the Action executor graph; load it here so that import is not charged to the press.
 await import('@/sync/ops/actions/defaultActionExecutor');
 const decisionPath = `/v1/actions/${APPROVAL_REQUEST_DECIDE_ACTION_ID_V1}`;
@@ -76,6 +81,59 @@ async function storePluginApproval(request: ReturnType<typeof TargetActionApprov
         return artifactId;
     } finally { context.dispose(); }
 }
+
+it('restarts the selected Capture service once after the held Configure executes', async () => {
+    const { serverId, accountId } = await account.restore({ currentAccount: true, machines: [createMachineFixture({ id: 'machine-exact' })] });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the mounted Capture Account');
+    const project = { serverId, machineId: 'machine-exact', projectId: 'billing-api' };
+    const worktree = { ...project, workspaceId: 'checkout-main' };
+    const source = { kind: 'worktree', ...worktree };
+    const configure = TargetActionApprovalRequestV1Schema.parse({
+        v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'system' }, requestedSurface: 'ui',
+        qualifiedActionId: DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, input: { project, enabled: true },
+        secretInputPaths: [], inputFields: [], summary: 'Turn on Capture',
+        sourceCustody: { kind: 'development', registeredRootId: 'telemetry-root' },
+        policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
+        replayPlacement: { serverId, machineId: project.machineId },
+        executionOriginV1: { v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
+            serverId, accountId, machineId: project.machineId, actionId: 'action.invoke', requestId: 'capture-configure' },
+    });
+    const artifactId = await storePluginApproval(configure);
+    let enabled = false;
+    const run = vi.fn(async () => ({ status: 'succeeded' }));
+    const screen = await renderScreen(<AppPresentationPlatformProvider><TelemetryCaptureFixtureProvider invoke={async call => {
+        if (call.actionId === DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1) {
+            return { kind: 'approval_request_created', artifactId, actionId: call.actionId };
+        }
+        if (call.actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1) {
+            return { ok: true, source, coverage: { lostObservations: 0, reason: null }, enabled };
+        }
+        return { ok: true, source, items: [] };
+    }}>
+        <LocalServiceCaptureView lifetime={lifetime} worktree={worktree} view="logs" active machineName="Laptop" onShowServers={() => {}}
+            testID="capture" restartSelectedService={{ name: 'Billing API', run }} />
+    </TelemetryCaptureFixtureProvider></AppPresentationPlatformProvider>);
+    await vi.waitFor(() => expect(screen.findByTestId('capture-turn-on')).not.toBeNull());
+    await screen.pressByTestIdAsync('capture-turn-on');
+    await vi.waitFor(() => expect(screen.findByTestId('capture-approval')).not.toBeNull());
+    expect(run).not.toHaveBeenCalled();
+
+    const executed = TargetActionApprovalRequestV1Schema.parse({ ...configure,
+        status: 'executed', updatedAtMs: 3, decision: { kind: 'approve', decidedAtMs: 2 },
+        execution: { executedAtMs: 3, ok: true, result: { ok: true, enabled: true } },
+    });
+    // The remote daemon commits the effect. Publish its Artifact through the same sync store as a push.
+    enabled = true;
+    const approval = storage.getState().artifacts[artifactId];
+    if (!approval) throw new Error('Expected the open Configure Artifact');
+    await act(async () => storage.getState().updateArtifact({ ...approval, headerVersion: approval.headerVersion + 1,
+        bodyVersion: (approval.bodyVersion ?? 1) + 1, header: buildTargetActionApprovalArtifactHeaderV1(executed),
+        body: JSON.stringify(executed) }));
+    await vi.waitFor(() => expect(screen.findByTestId('capture-approval')).toBeNull());
+    expect(run).toHaveBeenCalledTimes(1);
+});
 
 it.each([undefined, 'srv_other_home'])('withholds plugin decisions when its replay Home is unresolved (%s)', async serverIdentityId => {
     await account.restore({ serverIdentityId: 'srv_plugin_home', machines: [createMachineFixture({ id: 'machine-exact' })] });
@@ -141,10 +199,63 @@ it.each(['refused', 'lost', 'settled-success'] as const)('shows the settled plug
         expect(screen.getTextContent()).toContain('approvals.status.executed');
     } else {
         const text = screen.getTextContent();
-        expect(text.split('approvals.status.failed')).toHaveLength(2);
+        // The receipt proves that nothing was attempted.
+        expect(text.split('approvals.status.notRun')).toHaveLength(2);
+        expect(text).not.toContain('approvals.status.failed');
         const { presentProviderError } = await import('@/providers/connection/errorPresentation');
         expect(text).toContain(presentProviderError('provider_connection_invalid').descriptionKey);
     }
+});
+
+it.each(['home unavailable', 'executing'] as const)('offers Retry only for an approved request that never ran (%s)', async scenario => {
+    const { accountId } = await account.restore({ currentAccount: true, serverIdentityId: 'srv_plugin_home',
+        machines: [createMachineFixture({ id: 'machine-exact' })] });
+    const read = (fields: Record<string, unknown>) => TargetActionApprovalRequestV1Schema.parse({
+        v: 1, kind: 'plugin_target_action', createdAtMs: 1, createdBy: { surface: 'agent' }, requestedSurface: 'agent',
+        qualifiedActionId: 'happier.design/actions/screenshot', input: {}, secretInputPaths: [], inputFields: [],
+        sourceCustody: { kind: 'development', registeredRootId: 'design-root' },
+        policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Capture Design',
+        replayPlacement: { serverId: 'capture-home', machineId: 'machine-exact' },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'capture-home',
+            serverIdentityId: 'srv_plugin_home', accountId, machineId: 'machine-exact', actionId: 'action.invoke',
+            requestId: 'judge/capture/0', caller: { kind: 'workflowRun', runId: 'judge',
+                authorization: { principal: { kind: 'api', accountId, principalId: accountId, credentialId: 'workflow-pat' },
+                    admittedPermissionCeiling: 'default' } } }, ...fields });
+    const decision = { kind: 'approve', decidedAtMs: 2 };
+    const artifactId = await storePluginApproval(scenario === 'executing' ? read({ status: 'executing', updatedAtMs: 2, decision })
+        : read({ status: 'open', updatedAtMs: 1 }));
+    let version = 1;
+    servePluginDecision(account.serverId, async request => {
+        // The first press is saved while the requester's Home does not answer; the second one runs.
+        const unavailable = version === 1;
+        const execution = { executedAtMs: 3, ok: true, result: { captured: true } };
+        const next = unavailable ? read({ status: 'approved', updatedAtMs: 2, decision })
+            : read({ status: 'executed', updatedAtMs: 3, decision, execution });
+        const committed = await account.home.artifacts(account.serverId).handle(`/v1/artifacts/${artifactId}`, {
+            method: 'POST', body: JSON.stringify({ expectedHeaderVersion: version, expectedBodyVersion: version,
+                header: encodePlainArtifactStoredContent(buildTargetActionApprovalArtifactHeaderV1(next)),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(next) }) }),
+        });
+        expect(await committed?.json()).toMatchObject({ success: true });
+        version += 1;
+        return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: decisionSpec.id, requestId: request.requestId,
+            execution: unavailable ? { ok: false, errorCode: 'project_requester_home_unavailable', error: 'project_requester_home_unavailable', effectAttempted: false }
+                : { ok: true, result: { ok: true, status: 'executed', execution } } }) };
+    });
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId={artifactId} />);
+    expect(screen.findByTestId('approvals.retry')).toBeNull();
+    if (scenario === 'executing') return;
+    await screen.pressByTestIdAsync('approvals.approve');
+    expect(screen.findByTestId('approvals.approve')).toBeNull();
+    expect(screen.getTextContent()).toContain('approvals.transientFailure');
+    await screen.unmount();
+
+    const reopened = await renderScreen(<ApprovalDetailScreen artifactId={artifactId} />);
+    await reopened.pressByTestIdAsync('approvals.retry');
+    expect(decisionRequests().map(({ input }) => input)).toEqual(Array(2).fill(
+        { artifactId, decision: 'approve', serverIdentityId: 'srv_plugin_home', originServerId: 'capture-home' }));
+    expect(reopened.getTextContent()).toContain('approvals.status.executed');
+    expect(reopened.findByTestId('approvals.retry')).toBeNull();
 });
 
 it.each(['approve', 'reject'] as const)('routes plugin %s from the creator profile through this device profile for the same Home', async decision => {

@@ -1,0 +1,15 @@
+{
+  "plugins.machine.e2b.actions.check": "E2B へのアクセスを確認",
+  "plugins.machine.e2b.actions.options": "E2B のサンドボックスの選択肢を表示",
+  "plugins.machine.e2b.actions.acquire": "E2B のサンドボックスを作成",
+  "plugins.machine.e2b.actions.reconcile": "E2B のサンドボックスを復旧",
+  "plugins.machine.e2b.actions.bootstrap": "E2B のゲスト環境を準備",
+  "plugins.machine.e2b.actions.inspect": "E2B のサンドボックスを確認",
+  "plugins.machine.e2b.actions.power": "E2B のサンドボックスを一時停止または再開",
+  "plugins.machine.e2b.actions.destroy": "E2B のサンドボックスを削除",
+  "plugins.machine.e2b.actions.prepare-build": "E2B の準備済みテンプレートを作成",
+  "plugins.machine.e2b.actions.prepare-inspect": "E2B の準備済みテンプレートを確認",
+  "plugins.machine.e2b.actions.prepare-destroy": "E2B の準備済みテンプレートを削除",
+  "plugins.machine.e2b.actions.exec": "E2B のゲスト環境でコマンドを実行",
+  "plugins.machine.e2b.actions.put-file": "E2B のゲスト環境にファイルを書き込む"
+}

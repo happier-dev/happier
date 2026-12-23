@@ -236,13 +236,22 @@ describe('scoped Account Automation arm preparation', () => {
                 grant: { armingDelegation: { delegate: { kind: 'teamController', accountId: ownerAccountId, ...controller } } },
             });
             const grant = prepared?.grant;
+            // Released builds arm only the person's own computers, and ask another member's for no signature.
+            vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', 'workflows.hostedEscrow');
+            if (kind === 'team-device') {
+                await expect(account.prepareAutomationArmingGrant(input)).rejects.toMatchObject({ code: 'automation_hosted_escrow_not_supported' });
+            } else {
+                await expect(account.prepareAutomationArmingGrant(input)).resolves.toMatchObject({ kind });
+                attestedScopes.pop();
+            }
+            vi.unstubAllEnvs();
             expect(attestedScopes).toEqual([expect.objectContaining({ ...authoring.material.scope,
                 sealedContentDigest: expect.stringMatching(/^[a-f0-9]{64}$/) })]);
             await expect(verifyRestrictedArmingDelegationV1({ delegation: grant?.armingDelegation,
                 accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk })).resolves.toBe(true);
             installationSecret = deriveEd25519KeyPair(new Uint8Array(32).fill(51)).secretKey;
             await expect(account.prepareAutomationArmingGrant(input)).resolves.toBeNull();
-        } finally { socket.dispose(); account.dispose(); }
+        } finally { vi.unstubAllEnvs(); socket.dispose(); account.dispose(); }
     });
 });
 

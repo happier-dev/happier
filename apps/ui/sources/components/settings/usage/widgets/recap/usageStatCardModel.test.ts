@@ -105,6 +105,8 @@ describe('private stat card model', () => {
     const streak = model.stats.find(stat => stat.id === 'streak');
     expect(streak?.qualifier).toBe(t('usage.board.page.atLeast'));
     expect(streak?.value).not.toContain(t('usage.board.page.atLeast'));
+    // One figure either way, as its neighbours are figures ("at least" · "1d", USAGE 346 D12).
+    expect(streak?.value).toBe(t('usage.board.recap.daysValue', { count: 1 }));
     expect(model.stats.find(stat => stat.id === 'activeDays')?.label).toBe(t('usage.board.recap.statActiveDay'));
     const many = buildUsageStatCardModel(composed(['activeDays'], { activeDays: 2 }));
     expect(many.stats.find(stat => stat.id === 'activeDays')?.label).toBe(t('usage.board.recap.statActiveDays'));

@@ -40,8 +40,8 @@ function createSupportedScmReviewScope(paths: readonly string[] = ['a.txt']): Re
 }
 
 describe('CodeRabbit review preflight', () => {
-  it('leaves native login and API-key readiness with the canonical Agent auth owner', async () => {
-    await expect(preflightCodeRabbitReviewScope({
+  it('leaves native login and API-key readiness with the canonical Agent auth owner', () => {
+    expect(preflightCodeRabbitReviewScope({
       cwd: '/workspace',
       reviewInput: reviewInput({
         reviewers: [{ kind: 'engine', engineId: 'coderabbit' }],
@@ -50,24 +50,24 @@ describe('CodeRabbit review preflight', () => {
         base: { kind: 'none' },
       }),
       scope: createSupportedScmReviewScope(),
-    })).resolves.toEqual({
+    })).toEqual({
       ok: true, eligibleFileCount: 1, changeType: 'uncommitted', base: null,
     });
   });
 
-  it('accepts committed scope from host-resolved review facts without probing git locally', async () => {
-    await expect(preflightCodeRabbitReviewScope({
+  it('accepts committed scope from host-resolved review facts without probing git locally', () => {
+    expect(preflightCodeRabbitReviewScope({
       cwd: '/not-a-local-git-worktree',
       reviewInput: reviewInput({
         changeType: 'committed',
         base: { kind: 'none' },
       }),
       scope: createSupportedScmReviewScope(['a.txt']),
-    })).resolves.toEqual({ ok: true, eligibleFileCount: 1, changeType: 'committed', base: { kind: 'branch', ref: 'origin/main' } });
+    })).toEqual({ ok: true, eligibleFileCount: 1, changeType: 'committed', base: { kind: 'branch', ref: 'origin/main' } });
   });
 
-  it('does not impose a local file ceiling before the vendor evaluates the scope (U3)', async () => {
-    await expect(preflightCodeRabbitReviewScope({
+  it('does not impose a local file ceiling before the vendor evaluates the scope (U3)', () => {
+    expect(preflightCodeRabbitReviewScope({
       cwd: '/not-a-local-git-worktree',
       reviewInput: reviewInput({
         reviewers: [{ kind: 'engine', engineId: 'coderabbit' }],
@@ -76,11 +76,11 @@ describe('CodeRabbit review preflight', () => {
         base: { kind: 'none' },
       }),
       scope: createSupportedScmReviewScope(['a.txt', 'b.txt']),
-    })).resolves.toEqual({ ok: true, eligibleFileCount: 2, changeType: 'committed', base: { kind: 'branch', ref: 'origin/main' } });
+    })).toEqual({ ok: true, eligibleFileCount: 2, changeType: 'committed', base: { kind: 'branch', ref: 'origin/main' } });
   });
 
-  it('rejects empty host-resolved session scopes without local fallback probing', async () => {
-    await expect(preflightCodeRabbitReviewScope({
+  it('rejects empty host-resolved session scopes without local fallback probing', () => {
+    expect(preflightCodeRabbitReviewScope({
       cwd: '/not-a-local-git-worktree',
       reviewInput: reviewInput({
         reviewers: [{ kind: 'engine', engineId: 'coderabbit' }],
@@ -89,14 +89,14 @@ describe('CodeRabbit review preflight', () => {
         base: { kind: 'none' },
       }),
       scope: createSupportedScmReviewScope([]),
-    })).resolves.toMatchObject({
+    })).toMatchObject({
       ok: false,
       error: expect.stringContaining('No reviewable files'),
     });
   });
 
-  it('refuses an explicit file selection that CodeRabbit cannot pass to its CLI', async () => {
-    await expect(preflightCodeRabbitReviewScope({
+  it('refuses an explicit file selection that CodeRabbit cannot pass to its CLI', () => {
+    expect(preflightCodeRabbitReviewScope({
       cwd: '/workspace',
       reviewInput: reviewInput({
         changeType: 'committed',
@@ -104,7 +104,7 @@ describe('CodeRabbit review preflight', () => {
         selectedPaths: ['a.txt'],
       }),
       scope: createSupportedScmReviewScope(['a.txt']),
-    })).resolves.toMatchObject({
+    })).toMatchObject({
       ok: false,
       error: expect.stringContaining('exact file paths'),
     });

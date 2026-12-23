@@ -200,10 +200,10 @@ class CodexAppServerTurnFailure extends Error {
       ? 'workspace_routing_unauthorized'
       : options.contextWindowExhaustionEvidence === 'structured'
         ? 'context_window_exceeded'
-        : options.isAuthAccountChanged
-          ? 'auth_account_changed'
-          : options.nativeAuthenticationRequired
-            ? 'authentication_required'
+        : options.nativeAuthenticationRequired
+          ? 'authentication_required'
+          : options.isAuthAccountChanged
+            ? 'auth_account_changed'
             : (CODEX_APP_SERVER_RUNTIME_AUTH_KIND_VALUES.find(
                 (kind) => kind === classification?.kind,
               ) ?? options.providerFailureReason ?? 'unclassified_provider_error');
@@ -480,11 +480,15 @@ export function sanitizeCodexAppServerRuntimeAuthClassification(
       ? { connectedServiceRecovery: 'available' }
       : {}),
     ...(classification.quotaScope === 'provider' ||
-    classification.quotaScope === 'model'
+    classification.quotaScope === 'model' ||
+    (classification.kind === 'usage_limit' && classification.quotaScope === 'account')
       ? { quotaScope: classification.quotaScope }
       : {}),
     ...(providerLimitId ? { providerLimitId } : {}),
     ...(planType ? { planType } : {}),
+    ...(kind === 'auth_expired' && classification.providerAccessWithdrawn === true
+      ? { providerAccessWithdrawn: true }
+      : {}),
     ...(sourceProviderAccountId ? { sourceProviderAccountId } : {}),
     ...(sourceAccountLabel ? { sourceAccountLabel } : {}),
     ...(failingAccessTokenFingerprint ? { failingAccessTokenFingerprint } : {}),
@@ -788,8 +792,12 @@ export function createCodexAppServerTurnFailure(
     : null;
   const nativeAuthenticationRequired =
     !params.providerConnectionId &&
-    payload?.httpStatus === 401 &&
-    runtimeAuthClassification?.kind === 'auth_expired' &&
+    // Codex's native Unauthorized enum carries no HTTP status on token refresh refusal.
+    ((payload?.httpStatus === 401 && runtimeAuthClassification?.kind === 'auth_expired') ||
+      (normalizeCodexErrorInfo(payload?.codexErrorInfo ?? null) === 'unauthorized' &&
+        (runtimeAuthClassification?.kind === 'auth_expired' ||
+          runtimeAuthClassification?.kind === 'account_changed' ||
+          runtimeAuthClassification?.kind === 'refresh_failed'))) &&
     !isCodexWorkspaceRoutingUnauthorizedFailure(params.value) &&
     !authContext.profileId &&
     !authContext.groupId;

@@ -1,3 +1,28 @@
+import type { ProviderErrorCodeV1 } from '../errors.js';
+
+export function readProviderProbeRetryAfterMs(value: string | undefined, now: number): number | undefined {
+  if (!value) return undefined;
+  const seconds = Number(value.trim());
+  const delay = Number.isFinite(seconds)
+    ? Math.max(0, Math.floor(seconds * 1_000))
+    : Math.max(0, Date.parse(value) - now);
+  return Number.isFinite(delay) ? delay : undefined;
+}
+
+export function classifyProviderProbeHttpStatus(status: number, input: Readonly<{
+  credentialSent: boolean;
+  authenticationFailureIsInvalid?: boolean;
+}>): ProviderErrorCodeV1 | null {
+  if (status >= 200 && status < 300) return null;
+  if (status === 401 || status === 403) {
+    if (input.authenticationFailureIsInvalid) return 'provider_probe_response_invalid';
+    return input.credentialSent ? 'provider_endpoint_unauthorized' : 'provider_endpoint_auth_required';
+  }
+  if (status === 429) return 'provider_endpoint_rate_limited';
+  if (status >= 500 && status <= 599) return 'provider_endpoint_unavailable';
+  return 'provider_probe_response_invalid';
+}
+
 export type ProviderProbeResponseEncoding = 'identity' | 'gzip' | 'deflate' | 'br';
 export type ProviderProbeResponseContentKind = 'json' | 'strict-json-compat';
 

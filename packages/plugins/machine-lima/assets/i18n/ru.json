@@ -8,5 +8,21 @@
   "machineLima.presentation.qemu_unavailable": "QEMU недоступен",
   "machineLima.presentation.qemu_driver_unavailable": "QEMU недоступен",
   "machineLima.presentation.vz_driver_unavailable": "Виртуализация недоступна",
-  "machineLima.presentation.agent_session_memory_too_small": "Недостаточно памяти для сессии агента. Выберите не менее {minimumGiB} ГиБ. Рекомендуем {recommendedGiB} ГиБ."
+  "machineLima.presentation.agent_session_memory_too_small": "Недостаточно памяти для сессии агента. Выберите не менее {minimumGiB} ГиБ. Рекомендуем {recommendedGiB} ГиБ.",
+  "plugins.machine.lima.actions.prepare-build": "Собрать базовый образ Lima",
+  "plugins.machine.lima.actions.prepare-inspect": "Проверить подготовленный базовый образ Lima",
+  "plugins.machine.lima.actions.prepare-destroy": "Удалить подготовленный базовый образ Lima",
+  "plugins.machine.lima.actions.install": "Установить Lima",
+  "plugins.machine.lima.actions.check": "Проверить доступность Lima",
+  "plugins.machine.lima.actions.options": "Прочитать параметры запуска Lima",
+  "plugins.machine.lima.actions.acquire": "Выделить гостевую систему Lima",
+  "plugins.machine.lima.actions.reconcile": "Восстановить указанную гостевую систему Lima",
+  "plugins.machine.lima.actions.bootstrap": "Определить закрытый канал начальной настройки Lima",
+  "plugins.machine.lima.actions.inspect": "Посмотреть сведения о гостевой системе Lima",
+  "plugins.machine.lima.actions.resize": "Изменить размер гостевой системы Lima",
+  "plugins.machine.lima.actions.power": "Изменить состояние питания гостевой системы Lima",
+  "plugins.machine.lima.actions.destroy": "Удалить указанную гостевую систему Lima",
+  "plugins.machine.lima.actions.exec": "Выполнить операции ввода-вывода для закрытой настройки Lima",
+  "plugins.machine.lima.actions.stream": "Открыть закрытый канал к гостевой системе Lima",
+  "plugins.machine.lima.actions.put-file": "Записать файл закрытой настройки Lima"
 }

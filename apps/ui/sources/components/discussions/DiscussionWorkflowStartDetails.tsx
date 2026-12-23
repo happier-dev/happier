@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DetailsSurfaceRenderInputV1 } from '@/components/appShell/panes/details/surfaces';
 import { DetailsSurfaceFallback } from '@/components/appShell/panes/details/surfaces/DetailsSurfaceFallback';
 import { WorkflowProjectTargetControl } from '@/components/workflows/editor/WorkflowProjectTargetControl';
@@ -83,17 +84,27 @@ function DiscussionWorkflowStartBody(props: Readonly<{
             && mutation.discussionId === discussionId && mutation.localId !== localId);
         const occupied = otherPosts.some(discussionMutationBlocksComposer);
         if (occupied || !thread?.summary?.capabilities.postMessages || thread.summary.archivedAt !== null) throw new Error('discussion_post_unavailable');
-        if (otherPosts.length > 0) {
-            draft.releaseSubmittedAttempt();
-            for (const refusal of otherPosts) repository.dismissFailure(refusal.localId);
-        }
         // This is ordinary unaddressed content. Workflow admission owns execution; ordinary Ask must not fan out too.
         const composerText = request.submittedDraft === null
             ? getSessionComposerDraftSnapshot(accountLifetime.scope, draftAddress)?.composer.text.value : undefined;
         const submittedDraft = request.submittedDraft ?? (typeof composerText === 'string' ? composerText : '');
+        const previousOrigin = request.previousOrigin;
+        const postedQuestion = previousOrigin?.kind === 'discussion'
+            ? thread.messages.find(message => message.id === previousOrigin.addressingMessageId
+                && message.authorAccountId === accountLifetime.scope.accountId) : undefined;
+        if (postedQuestion && !submittedDraft.trim()) {
+            return { kind: 'discussion', discussion, addressingMessageId: postedQuestion.id };
+        }
         let content: ReturnType<typeof buildDiscussionContent>;
         try { content = buildDiscussionContent(submittedDraft, []); }
         catch { throw new WorkflowActionError({ message: 'discussion_invalid_content', rawCode: 'discussion_invalid_content' }); }
+        if (postedQuestion && sameStrictJsonValue(content, postedQuestion.content)) {
+            return { kind: 'discussion', discussion, addressingMessageId: postedQuestion.id };
+        }
+        if (otherPosts.length > 0) {
+            draft.releaseSubmittedAttempt();
+            for (const refusal of otherPosts) repository.dismissFailure(refusal.localId);
+        }
         const draftSubmission = draft.captureSubmittedCurrentness({ kind: 'post', discussionId, localId },
             { content, ...(request.submittedDraft === null ? {} : { retainedCurrentness: retained.currentness }) });
         const outcome = await repository.post({ discussionId, localId, content, draftSubmission });

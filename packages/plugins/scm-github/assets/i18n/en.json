@@ -134,6 +134,10 @@
   "plugins.triage.detailStory.runningSoFar.few": "{count} running so far",
   "plugins.triage.detailStory.runningSoFar.many": "{count} running so far",
   "plugins.triage.detailStory.runningSoFar.other": "{count} running so far",
+  "plugins.github.hosting.repository.create.description": "Create a repository on GitHub with the selected owner, name, and visibility.",
+  "plugins.github.hosting.repository.create.title": "Create a GitHub repository",
+  "plugins.github.hosting.repository.get.description": "Read details for a GitHub repository by owner and name.",
+  "plugins.github.hosting.repository.get.title": "Get a GitHub repository",
   "plugins.github.ui.readFailed": "GitHub could not complete this read.",
   "plugins.github.ui.capabilities.archived": "This repository is archived.",
   "plugins.github.ui.capabilities.unsupported": "This repository does not support this change.",
@@ -428,6 +432,7 @@
   "plugins.github.ui.field.changed_files": "Files",
   "plugins.github.ui.tab.checks": "Checks",
   "plugins.github.ui.tab.feedback": "Feedback",
+  "plugins.github.ui.tab.review": "Review",
   "plugins.github.ui.tab.comments": "Comments",
   "plugins.github.ui.tab.workSessions": "Work Sessions",
   "plugins.github.ui.detailTabs": "GitHub entry detail",
@@ -1212,5 +1217,12 @@
   "plugins.github.actions.bulk.enable": "Enable selected",
   "plugins.github.actions.bulk.disable": "Disable selected",
   "plugins.github.actions.bulk.disableConfirm": "Disable {count} selected workflows?",
-  "plugins.github.releases.assets.downloadSelected": "Download selected"
+  "plugins.github.releases.assets.downloadSelected": "Download selected",
+  "plugins.scm.forge.github.actions.triage.list-github-scope-units": "List GitHub repository choices for PRs & Issues",
+  "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace": "Prepare a GitHub pull-request review workspace",
+  "plugins.scm.forge.github.actions.github.prepare-repository": "Set up GitHub Channels",
+  "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "Wait for GitHub pull request checks",
+  "plugins.scm.forge.github.actions.github.inspect-connection": "Test GitHub Channel connection",
+  "plugins.scm.forge.github.actions.github.choose-thread": "Resolve GitHub issue or pull request",
+  "plugins.scm.forge.github.actions.github.inspect-principal": "Resolve GitHub principal"
 }

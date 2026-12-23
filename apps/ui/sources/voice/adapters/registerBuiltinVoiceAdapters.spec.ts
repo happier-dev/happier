@@ -416,7 +416,11 @@ describe('createBuiltinVoiceAdapterAssembly', () => {
         },
       },
     }));
-    await expect(executeAction.execute({ actionId: 'machines.list', input: {} })).rejects.toThrow('voice_action_unavailable');
+    // Actions-settings enablement belongs to the canonical executor (e144ae204da),
+    // whose typed refusal reaches the Voice tool unchanged.
+    await expect(executeAction.execute({ actionId: 'machines.list', input: {} })).resolves.toMatchObject({
+      ok: false, errorCode: 'action_disabled', details: { reason: 'disabled_by_settings', surface: 'voice' },
+    });
 
     storage.setState((state) => ({
       ...state,

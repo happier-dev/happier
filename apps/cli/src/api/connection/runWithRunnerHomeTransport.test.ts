@@ -1,5 +1,7 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
+import { Writable } from 'node:stream';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol';
 import { createNodeIrohHomeTunnelSession, IrohError } from '@happier-dev/iroh-native/node';
 
@@ -14,6 +16,8 @@ import { readMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
+
+import { validateStoredAuthTokenAgainstActiveServer } from '@/auth/validateStoredAuthTokenAgainstActiveServer';
 
 import { runWithRunnerHomeTransport } from './runWithRunnerHomeTransport';
 
@@ -80,7 +84,7 @@ function createNativeBoundary() {
         if (request.url !== '/v1/features') { response.writeHead(404).end(); return; }
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ features: {}, capabilities: {
-          serverIdentity: { serverIdentityId: DESCRIPTOR.homeServerIdentityId },
+          ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: DESCRIPTOR.homeServerIdentityId },
         } }));
       });
       await new Promise<void>((resolve, reject) => {
@@ -265,6 +269,114 @@ describe('runWithRunnerHomeTransport', () => {
     expect(resolveServerHttpBaseUrl()).toBe(DESCRIPTOR.canonicalServerUrl);
     expect(boundary.listeners.size).toBe(0);
     expect(boundary.endpoints.size).toBe(0);
+  });
+
+  it('proves the selected Home on the configured application route before using it', async () => {
+    const observations: string[] = [];
+    const listen = async (label: string, homeId: string) => {
+      const server = createServer((request, response) => {
+        observations.push(`${label} ${request.url}`);
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeId } } }));
+      });
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected HTTP test address');
+      return { server, origin: `http://127.0.0.1:${address.port}` };
+    };
+    const advertised = await listen('advertised', 'srv_other_home');
+    const configured = await listen('configured', DESCRIPTOR.homeServerIdentityId);
+    const wrong = await listen('wrong', 'srv_other_home');
+    try {
+      const descriptor = HomeConnectionDescriptorV1Schema.parse({ ...DESCRIPTOR,
+        canonicalServerUrl: advertised.origin, endpoints: [{ kind: 'https', url: advertised.origin }] });
+      await updateSettings(settings => ({ ...settings, servers: { ...settings.servers, [SERVER_ID]: {
+        ...settings.servers![SERVER_ID], serverUrl: advertised.origin, homeConnectionDescriptor: descriptor,
+      } } }));
+      const select = (origin: string) => {
+        env.patch({ HAPPIER_SERVER_URL: advertised.origin, HAPPIER_PUBLIC_SERVER_URL: advertised.origin,
+          HAPPIER_LOCAL_SERVER_URL: origin });
+        reloadConfiguration();
+      };
+      select(configured.origin);
+      await expect(runWithRunnerHomeTransport(async () => resolveServerHttpBaseUrl())).resolves.toBe(configured.origin);
+      select(wrong.origin);
+      const run = vi.fn(async () => 'must-not-run');
+      await expect(runWithRunnerHomeTransport(run)).rejects.toMatchObject({ code: 'identity_mismatch' });
+      expect(run).not.toHaveBeenCalled();
+      expect(observations).toEqual(['configured /v1/features', 'wrong /v1/features']);
+    } finally {
+      for (const { server } of [advertised, configured, wrong]) {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => { server.close(() => resolve()); });
+      }
+    }
+  });
+
+  it('validates stored sign-in and requests enrollment through the configured authorized application route', async () => {
+    const authenticatedRoutes: string[] = [];
+    const enrollmentRoutes: string[] = [];
+    let descriptor: ReturnType<typeof HomeConnectionDescriptorV1Schema.parse>;
+    const listen = async (label: string, homeId: string) => {
+      const server = createServer((request, response) => {
+        if (request.headers.authorization) authenticatedRoutes.push(label);
+        response.setHeader('content-type', 'application/json');
+        if (request.method === 'POST' && request.url === '/v1/auth/request') {
+          enrollmentRoutes.push(label);
+          request.resume();
+          response.end('{}');
+          return;
+        }
+        if (request.url?.startsWith('/v1/account/profile')) {
+          response.end(JSON.stringify({ id: 'configured-account' }));
+          return;
+        }
+        response.end(JSON.stringify({ features: {}, homeConnectionDescriptor: descriptor,
+          capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeId } } }));
+      });
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected HTTP test address');
+      return { server, origin: `http://127.0.0.1:${address.port}` };
+    };
+    const advertised = await listen('advertised', 'srv_other_home');
+    const configured = await listen('configured', DESCRIPTOR.homeServerIdentityId);
+    try {
+      descriptor = HomeConnectionDescriptorV1Schema.parse({ ...DESCRIPTOR, canonicalServerUrl: advertised.origin,
+        endpoints: [{ kind: 'https', url: advertised.origin }, { kind: 'https', url: configured.origin }] });
+      await updateSettings(settings => ({ ...settings, servers: { ...settings.servers, [SERVER_ID]: {
+        ...settings.servers![SERVER_ID], serverUrl: advertised.origin, homeConnectionDescriptor: descriptor,
+      } } }));
+      env.patch({ HAPPIER_SERVER_URL: advertised.origin, HAPPIER_PUBLIC_SERVER_URL: advertised.origin,
+        HAPPIER_LOCAL_SERVER_URL: configured.origin });
+      reloadConfiguration();
+      await expect(validateStoredAuthTokenAgainstActiveServer('fixture-sign-in')).resolves.toMatchObject({
+        state: 'valid', accountId: 'configured-account',
+      });
+      expect(authenticatedRoutes).toEqual(['configured', 'configured']);
+
+      const { handleAuthRequest } = await import('@/cli/commands/auth/request');
+      const discardOutput = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(discardOutput.write.bind(discardOutput));
+      try {
+        await handleAuthRequest(['--json']);
+      } finally {
+        output.mockRestore();
+        discardOutput.end();
+      }
+      expect(enrollmentRoutes).toEqual(['configured']);
+    } finally {
+      for (const { server } of [advertised, configured]) {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => { server.close(() => resolve()); });
+      }
+    }
   });
 
   it('preserves a released URL-only profile without acquiring a native endpoint or probing features', async () => {

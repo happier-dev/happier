@@ -548,7 +548,7 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
   Controls without an insertion caret still require an explicit focus-visible
   treatment.
 - Use destructive confirmation only for meaningful irreversible consequences; prefer undo for recoverable actions.
-- A transient notice (toast) floats above every dialog, so an Undo or an error from inside it stays reachable. While a dialog or sheet is in front, the notice docks at the bottom of the window and never covers the dialog's title or Close; on a phone, where a bottom sheet or fullscreen page owns that edge and its footer carries the primary, the dock stands above that footer, never over its actions; with none open it rests under the page header. A notice announces only what the person did or what changed while they were here, never what their Account already had at sign-in.
+- A transient notice (toast) floats above every dialog, so an Undo or an error from inside it stays reachable. It always docks at the bottom of the window, so it never covers a page's identity or a dialog's title and Close. Where something already owns that edge and carries actions (a phone's bottom sheet or fullscreen page footer, the session composer, the tab bar), the dock stands above it, never over its actions. A notice announces only what the person did or what changed while they were here, never what their Account already had at sign-in.
 - Never use dark patterns, false urgency, hidden opt-outs, or visually deceptive action hierarchy.
 - Keep back, cancel, skip, later, replay, retry, and recovery behavior consistent with the consequence and flow.
 - Do not trap users in onboarding, setup, modal, authentication, or error states.

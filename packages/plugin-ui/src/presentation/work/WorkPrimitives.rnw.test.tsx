@@ -653,6 +653,24 @@ describe('Work primitives for plugin authors', () => {
     } finally { mounted.unmount(); }
   });
 
+  it('exposes the open node to assistive technology on the web', async () => {
+    const map = buildHappierWorkMap({ relationships: 'authored', nodes: [
+      { nodeId: 'review', label: 'Review', parentNodeId: null },
+      { nodeId: 'finish', label: 'Finish', parentNodeId: null },
+    ] });
+    const render = (selectedNodeId: string) => inSurface(
+      <HappierWorkMapView map={map} selectedNodeId={selectedNodeId} testIDPrefix="map"
+        accessibilityLabelForNode={node => node.label} onOpen={() => undefined} />);
+    const mounted = mountThroughReactNativeWeb(render('review'));
+    const current = () => ['review', 'finish'].map(id =>
+      mounted.container.querySelector(`[data-testid="map-node-${id}"]`)?.getAttribute('aria-current') ?? null);
+    try {
+      expect(current()).toEqual(['true', null]);
+      await mounted.render(render('finish'));
+      expect(current()).toEqual([null, 'true']);
+    } finally { mounted.unmount(); }
+  });
+
   it('draws a map without an open handler read-only: its cards are not buttons, and a muted card is quieter', () => {
     const map = buildHappierWorkMap({
       relationships: 'authored',

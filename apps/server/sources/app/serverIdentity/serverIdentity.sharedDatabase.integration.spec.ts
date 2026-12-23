@@ -61,7 +61,7 @@ async function startServerLifetime(env: NodeJS.ProcessEnv) {
 beforeEach(async () => {
     vi.resetModules();
     const kit = await import("@/testkit/lightSqliteHarness");
-    harness = await kit.createLightSqliteHarness({ tempDirPrefix: "happier-shared-db-identity-" });
+    harness = await kit.createLightSqliteHarness({ tempDirPrefix: "happier-shared-db-identity-", homeIdentity: false });
     await (await import("@/storage/prisma")).shutdownDbClient();
     consumerDataDir = await mkdtemp(join(tmpdir(), "happier-shared-db-consumer-"));
 }, 60_000);

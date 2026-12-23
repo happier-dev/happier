@@ -1,3 +1,12 @@
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    invalidateConditionalHttpCacheForScope,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
 import { loadPromptLibraryCatalogV1, readPromptLibraryCatalogRecordV1, type PromptLibraryCatalogSnapshotV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { applyRoleOverrideMutationV1, type RoleOverrideMutationV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema, PromptLibraryRowMutationV1Schema,
@@ -53,22 +62,85 @@ async function withAccount<T>(scope: ServerAccountScope, signal: AbortSignal | u
 function failure(error: unknown, signal?: AbortSignal): PromptLibraryCatalogSnapshotV1 {
     return { status: 'unavailable', reason: classifyAccountStorageReadFailure(error, signal) };
 }
+const PROMPT_LIBRARY_CACHE_NAMESPACE = 'prompt-library-v1';
+
+function resolvePromptLibraryConditionalScope(context: PromptLibraryAccountContext) {
+    return resolveHttpConditionalScope({
+        namespace: PROMPT_LIBRARY_CACHE_NAMESPACE,
+        token: context.credentials.token,
+        credentials: context.credentials,
+        accountId: context.accountId,
+        serverId: context.serverId,
+        endpointUrl: context.endpointUrl,
+        request: context.readTransport ?? context.request,
+    });
+}
+
 function readCatalogResource<T>(context: PromptLibraryAccountContext, path: string, parse: (value: unknown) => T,
     reads: ScopedResolutionSingleFlight<T>, signal?: AbortSignal): Promise<T> {
     return withActionAccountRequestSignal(context, signal, async signal => {
         context.assertCurrent();
         throwIfAborted(signal);
-        const consume = async (response: Response) => {
-            if (!response.ok) throw new PromptLibraryRowOperationError(response.status === 401 ? 'unauthorized'
-                : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
-            return parse(await response.json());
+        const scope = resolvePromptLibraryConditionalScope(context);
+        const cacheKey = buildHttpConditionalCacheKey(scope, path);
+        const runRequest = async (
+            sharedSignal: AbortSignal | undefined,
+            canWriteCache: () => boolean,
+            send: (init: RequestInit, consume: (response: Response) => Promise<T>) => Promise<T>,
+        ): Promise<T> => {
+            const cached = readConditionalHttpCache<T>(cacheKey);
+            const consume = async (response: Response): Promise<T> => {
+                if (response.status === 304) {
+                    if (cached) {
+                        const nextEtag = response.headers?.get?.('etag')?.trim() || cached.etag;
+                        if (canWriteCache() && nextEtag !== cached.etag) {
+                            writeConditionalHttpCache(scope, cacheKey, { etag: nextEtag, value: cached.value });
+                        }
+                        return cached.value;
+                    }
+                    deleteConditionalHttpCacheEntry(cacheKey);
+                    throw new PromptLibraryRowOperationError('unreachable');
+                }
+                if (!response.ok) {
+                    if (response.status === 401 || response.status === 403) {
+                        invalidateConditionalHttpCacheForScope(scope);
+                    } else if (canWriteCache() && response.status === 404) {
+                        writeConditionalHttpCache(scope, cacheKey, null);
+                    }
+                    throw new PromptLibraryRowOperationError(response.status === 401 ? 'unauthorized'
+                        : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+                }
+                const next = parse(await response.json());
+                if (canWriteCache()) {
+                    const etag = response.headers?.get?.('etag')?.trim();
+                    writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: next } : null);
+                }
+                return next;
+            };
+            const init: RequestInit = {
+                method: 'GET',
+                ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
+                signal: sharedSignal,
+            };
+            return await send(init, consume);
         };
         const transport = context.readTransport;
         const binding = transport?.key;
         const parsed = transport && binding
-            ? await reads.run(path, sharedSignal => transport.read(path, { method: 'GET', signal: sharedSignal }, { retry: 'none' }, consume),
-                { scope: transport.scope ? [transport.scope, binding] : binding, signal })
-            : await consume(await context.request(path, { method: 'GET', signal }, { retry: 'none' }));
+            ? await reads.run(path, sharedSignal => runCoalescedConditionalHttpRequest(
+                cacheKey,
+                (coalescedSignal, isRequestCurrent) => runRequest(
+                    coalescedSignal,
+                    isRequestCurrent,
+                    (init, consume) => transport.read(path, init, { retry: 'none' }, consume),
+                ),
+                sharedSignal,
+            ), { scope: transport.scope ? [transport.scope, binding] : binding, signal })
+            : await runCoalescedConditionalHttpRequest(cacheKey, (sharedSignal, isRequestCurrent) => runRequest(
+                sharedSignal,
+                isRequestCurrent,
+                async (init, consume) => consume(await context.request(path, init, { retry: 'none' })),
+            ), signal);
         throwIfAborted(signal);
         context.assertCurrent();
         return parsed;
@@ -235,6 +307,7 @@ export function preparePromptLibraryRecordMutationInContext(context: PromptLibra
 }
 /** A subsequent read must not join a pre-write request, even when the issued mutation's response is lost. */
 function invalidatePromptLibraryReads(context: PromptLibraryAccountContext): void {
+    invalidateConditionalHttpCacheForScope(resolvePromptLibraryConditionalScope(context));
     catalogAcquisitions.invalidate(context);
     const transport = context.readTransport;
     if (transport) {
@@ -257,6 +330,7 @@ async function initializePromptLibraryRecordsInContext(context: PromptLibraryAcc
         context.assertCurrent();
         return initialization;
     });
+    invalidatePromptLibraryReads(context);
     let response: Response;
     try {
         response = await context.request(PROMPT_LIBRARY_ROWS_ROUTE_V1, {
@@ -286,6 +360,7 @@ export function writePromptLibraryRecordInContext(context: PromptLibraryAccountC
                 throw new PromptLibraryRowOperationError(classified.reason, error);
             throw error;
         }
+        invalidatePromptLibraryReads(context);
         let response: Response;
         try {
             response = await context.request(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${encodeURIComponent(input.record.key)}`, {

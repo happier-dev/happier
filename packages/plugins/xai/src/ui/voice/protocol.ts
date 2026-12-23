@@ -13,6 +13,7 @@ import {
 import type {
   RealtimeVoiceProviderProtocol,
   VoiceRealtimeCanonicalEvent,
+  VoiceRealtimeToolCall,
   VoiceTranscriptLadderObservation,
   VoiceTurnControlAction,
 } from '@happier-dev/plugin-sdk/voice/client';
@@ -121,7 +122,7 @@ export function createXaiRealtimeProtocolAdapter(input: Readonly<{
   releasePrepared?: RealtimeVoiceProviderProtocol['releasePrepared'];
 }>): RealtimeVoiceProviderProtocol {
   const transcriptLadder = createVoiceTranscriptLadderMapper();
-  const pendingToolCalls = new Map<string, Map<string, NonNullable<ReturnType<typeof decodeOpenAiRealtimeToolCall>>>>();
+  const pendingToolCalls = new Map<string, Map<string, VoiceRealtimeToolCall> | null>();
   const activeOutputItems = new Set<string>();
   const turn = createOpenAiRealtimeTurnMapper({
     xai: {
@@ -157,6 +158,8 @@ export function createXaiRealtimeProtocolAdapter(input: Readonly<{
       if (!event || typeof event.type !== 'string') return [];
       const eventId = providerEventId(event.event_id);
       if (!eventId) return [];
+      if ((event.type === 'response.function_call_arguments.done' || event.type === 'response.done')
+        && !transcriptLadder.admitProviderEvent(eventId, false)) return [];
       const turnEvents = turn.decodeControl(event, eventId);
       if (turnEvents) return Object.freeze(turnEvents);
       const eventType = normalizeOpenAiRealtimeEventType(event.type);
@@ -208,17 +211,18 @@ export function createXaiRealtimeProtocolAdapter(input: Readonly<{
       }
       if (event.type === 'response.function_call_arguments.done') {
         const responseId = text(event.response_id);
-        const callId = text(event.call_id);
-        const toolName = text(event.name);
-        if (responseId && callId && toolName) {
-          const calls = pendingToolCalls.get(responseId) ?? new Map();
-          if (!calls.has(callId)) {
-            const order = typeof event.output_index === 'number' && Number.isInteger(event.output_index) && event.output_index >= 0
-              ? event.output_index
-              : calls.size;
-            const call = decodeOpenAiRealtimeToolCall(event, responseId, order, true);
-            if (call) calls.set(callId, call);
-          }
+        if (!responseId) return [];
+        const buffered = pendingToolCalls.get(responseId);
+        if (buffered === null) return [];
+        const calls = buffered ?? new Map<string, VoiceRealtimeToolCall>();
+        const order = typeof event.output_index === 'number' && Number.isInteger(event.output_index) && event.output_index >= 0
+          ? event.output_index
+          : calls.size;
+        const call = decodeOpenAiRealtimeToolCall(event, responseId, order, true);
+        if (!call || calls.has(call.callId)) {
+          pendingToolCalls.set(responseId, null);
+        } else {
+          calls.set(call.callId, call);
           pendingToolCalls.set(responseId, calls);
         }
       }

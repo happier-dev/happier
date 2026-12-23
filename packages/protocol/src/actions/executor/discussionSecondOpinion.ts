@@ -1,6 +1,6 @@
 import { DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionInviteResultV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema,
   type DiscussionCreateInputV1 } from '../../discussions/actions.js';
-import { DiscussionSecondOpinionStartInputV1Schema, type DiscussionSecondOpinionStartResultV1 } from '../../discussions/secondOpinionActions.js';
+import { DiscussionSecondOpinionStartInputV1Schema, readDiscussionSecondOpinionReviewerLaunchV1, type DiscussionSecondOpinionStartResultV1 } from '../../discussions/secondOpinionActions.js';
 import { DiscussionSecondOpinionPreviewResponseV1Schema, resolveDiscussionSecondOpinionSourceGrantsV1, type DiscussionSecondOpinionPreviewInputV1,
   type DiscussionSecondOpinionPreviewV1, type DiscussionSecondOpinionSourceV1 } from '../../discussions/secondOpinion.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
@@ -15,6 +15,7 @@ import { SessionTranscriptGetResultSchema } from '../actionSpecs.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
 import { WorkflowRunStartResultV1Schema } from '../../workflows/actionsV1.js';
+import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 
 type ExecuteChild = (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 function failure(errorCode: string): ActionExecuteResult { return { ok: false, errorCode, error: errorCode }; }
@@ -118,12 +119,14 @@ function matchesConfirmedPreview(current: DiscussionSecondOpinionPreviewV1, conf
 /** Composes existing admitted owners; it owns no grant, native turn, key, queue or retry ledger. */
 export async function executeDiscussionSecondOpinionV1(input: unknown, deps: ActionExecutorDeps,
   context: ActionExecutorContext, execute: ExecuteChild,
+  executeDraftChild: (actionId: ActionId, input: unknown, context: ActionExecutorContext, draftDigest: string) => Promise<ActionExecuteResult>,
   isSameHome: (serverId: string) => boolean): Promise<ActionExecuteResult> {
   const authored = DiscussionSecondOpinionStartInputV1Schema.parse(input);
   const actualPublisher = context.actionCaller?.kind === 'session' ? context.actionCaller.sessionId
     : context.surface === 'agent' ? context.defaultSessionId : undefined;
   if (authored.publisherSessionId !== undefined && authored.publisherSessionId !== actualPublisher) return failure('discussion_post_denied');
   const request = { ...authored, ...(actualPublisher ? { publisherSessionId: actualPublisher } : {}) };
+  const draftDigest = request.intent === 'ask' ? computeActionInputApprovalDigestV1('discussion.second_opinion.start', request) : null;
   const multiple = request.reviewers.length > 1;
   const workflowContext = request.project ? { ...context, externalActionTarget: { kind: 'machine' as const,
     machineId: request.project.machineId, project: request.project } } : context;
@@ -131,7 +134,8 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     || !workflowContext.externalActionTarget.project)) return failure('target_unavailable');
   const sourceServerId = request.source.kind === 'session' ? request.source.message.session.serverId : request.source.passage.ref.serverId;
   if (!sourceServerId || !isSameHome(sourceServerId) || request.reviewers.some(({ selection }) => !isSameHome(
-    selection.kind === 'session' ? selection.session.serverId : selection.launch.executionTarget.serverId))) return failure('server_target_mismatch');
+    selection.kind === 'session' ? selection.session.serverId
+      : selection.kind === 'agent' ? selection.placement.executionTarget.serverId : selection.launch.executionTarget.serverId))) return failure('server_target_mismatch');
   if (!deps.discussionAction) return failure('unsupported_action');
   const grantedAccountIds: string[] = [];
   let discussion: DiscussionAddressV1 | undefined;
@@ -139,6 +143,15 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
   const pending = (errorCode: string): ActionExecuteResult => ({ ok: true, result: {
     status: 'pending', stage, errorCode, grantedAccountIds, ...(discussion ? { discussion } : {}),
   } satisfies DiscussionSecondOpinionStartResultV1 });
+  // Every mutating child either settles or yields to its own approval; an
+  // approval request is never an output to parse or a step to skip.
+  const child: ExecuteChild = async (actionId, childInput, childContext) => {
+    const result = draftDigest
+      ? await executeDraftChild(actionId, childInput, childContext, draftDigest)
+      : await execute(actionId, childInput, childContext);
+    return result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success
+      ? failure('approval_required') : result;
+  };
   const preview = async () => {
     const raw = await deps.discussionAction!({ actionId: 'discussion.second_opinion.start',
       input: { ...request, intent: 'preview' }, context, ...(context.signal ? { signal: context.signal } : {}) });
@@ -177,16 +190,15 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     if (!grants.ok) return failure(grants.errorCode);
     for (const accountId of grants.accountIds) {
       const grant = request.source.kind === 'session'
-        ? await execute('session.access.grant.set', { sessionId: request.source.message.session.sessionId,
+        ? await child('session.access.grant.set', { sessionId: request.source.message.session.sessionId,
           subject: { kind: 'account', accountId }, accessLevel: 'view', canApprovePermissions: false }, context)
-        : await execute('artifact.access.grants.set', { artifactId: request.source.passage.ref.artifactId,
+        : await child('artifact.access.grants.set', { artifactId: request.source.passage.ref.artifactId,
           principal: { kind: 'account', accountId }, accessLevel: 'view' }, context);
       if (!grant.ok) return pending(grant.errorCode);
-      if (ActionApprovalRequestCreatedResultSchema.safeParse(grant.result).success) return pending('approval_required');
       grantedAccountIds.push(accountId);
     }
     stage = 'create';
-    const created = await execute('discussion.create', prepareAnchoredDiscussionCreateV1({ source: request.source,
+    const created = await child('discussion.create', prepareAnchoredDiscussionCreateV1({ source: request.source,
       title: request.title, quote, creationLocalId: request.retry.creationLocalId, quoteLocalId: request.retry.quoteLocalId,
       participants: request.participants }), context);
     if (!created.ok) return pending(created.errorCode);
@@ -195,17 +207,17 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     discussion = { serverId: resource.data.serverId, discussionId: resource.data.discussion.id };
     stage = 'invite';
     if (actualPublisher && !request.reviewers.some(selected => selected.selection.kind === 'session' && selected.selection.session.sessionId === actualPublisher)) {
-      const publisher = await execute('discussion.invite', { discussionId: discussion.discussionId,
+      const publisher = await child('discussion.invite', { discussionId: discussion.discussionId,
         participant: { kind: 'session', sessionId: actualPublisher }, answerPolicy: 'when_addressed' }, context);
       if (!publisher.ok) return pending(publisher.errorCode);
-      if (ActionApprovalRequestCreatedResultSchema.safeParse(publisher.result).success) return pending('approval_required');
     }
     const sessionIds: string[] = [];
     for (const selected of request.reviewers) {
-    const invited = await execute('discussion.invite', { discussionId: discussion.discussionId,
+    const invited = await child('discussion.invite', { discussionId: discussion.discussionId,
       participant: selected.selection.kind === 'session'
         ? { kind: 'session', sessionId: selected.selection.session.sessionId }
-        : { kind: 'model', participantSlotId: selected.participantSlotId, launch: selected.selection.launch },
+        : { ...selected.selection, ...(selected.selection.kind === 'model' ? { launch: readDiscussionSecondOpinionReviewerLaunchV1(selected.selection.launch) } : {}),
+          participantSlotId: selected.participantSlotId },
       answerPolicy: 'when_addressed' }, context);
     if (!invited.ok) return pending(invited.errorCode);
     let sessionId: string;
@@ -226,19 +238,18 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
       content: { v: 1, parts: [{ t: 'text', text: request.question }] }, replyTarget: { kind: 'message', messageId: resource.data.firstMessage.id } })
       : prepareSecondOpinionQuestionV1({ discussionId: discussion.discussionId,
         sessionId: sessionIds[0]!, question: request.question, questionLocalId: request.retry.questionLocalId, quoteMessageId: resource.data.firstMessage.id });
-    const asked = await execute('discussion.post', question, context);
+    const asked = await child('discussion.post', question, context);
     if (!asked.ok) return pending(asked.errorCode);
     const message = DiscussionPostResultV1Schema.safeParse(asked.result);
     if (!message.success || !sameStrictJsonValue(message.data.message.messageRef.discussion, discussion)) return pending('invalid_action_output');
     if (multiple) {
       stage = 'workflow';
       const runId = deriveWorkflowReplacementId(['discussion.second_opinion', discussion, request.retry.questionLocalId]);
-      const started = await execute('workflow.run.start', { runId, source: { kind: 'catalog', workflow: 'builtin:fresh-opinions' },
+      const started = await child('workflow.run.start', { runId, source: { kind: 'catalog', workflow: 'builtin:fresh-opinions' },
         inputs: { question: request.question, participants: sessionIds.map(sessionId => ({ kind: 'session', session: { serverId: discussion!.serverId, sessionId } })) },
         origin: { kind: 'discussion', discussion, addressingMessageId: message.data.message.id },
         onComplete: { kind: 'originating_discussion' } }, workflowContext);
       if (!started.ok) return pending(started.errorCode);
-      if (ActionApprovalRequestCreatedResultSchema.safeParse(started.result).success) return pending('approval_required');
       const result = WorkflowRunStartResultV1Schema.safeParse(started.result);
       if (!result.success || result.data.run.id !== runId) return pending('invalid_action_output');
       return { ok: true, result: { status: 'asked', mode: 'fresh_opinions', discussion,

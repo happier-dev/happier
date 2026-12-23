@@ -1,0 +1,10 @@
+{
+  "plugins.analytics-views.actions.create": "Utwórz widok analityczny",
+  "plugins.analytics-views.actions.list": "Wyświetl widoki analityczne",
+  "plugins.analytics-views.actions.read": "Odczytaj widok analityczny",
+  "plugins.analytics-views.actions.read-series": "Odczytaj serie danych widoku analitycznego",
+  "plugins.analytics-views.actions.update": "Zaktualizuj widok analityczny",
+  "plugins.analytics-views.actions.hosted-consent": "Zezwól na hostowanie widoku analitycznego",
+  "plugins.analytics-views.actions.board-place": "Dodaj widok analityczny do tablicy roboczej",
+  "plugins.analytics-views.actions.open-view": "Otwórz zapisany widok"
+}

@@ -49,6 +49,16 @@ export type VoicePresenceTranslation = Readonly<{
     recovery: Readonly<{ allow: string; setUp: string }>;
     /** Read-aloud (Say) outside a conversation: its status word and Stop. */
     readAloud: Readonly<{ preparing: string; speaking: string; stop: string }>;
+    nativeGuidance: Readonly<{ point: string; viewerFallback: string; localMacOnly: string }>;
+    runWatch: Readonly<{ start: string; stop: string; finished: string; unavailable: string }>;
+    /** The held computer picture's mode capsule (Interact · Point · Draw), Watch region and its result; `watch` is the phone's short word. */
+    heldPicture: Readonly<{ modes: string; interact: string; point: string; draw: string; watchRegion: string; watch: string; stopWatch: string; changed: string; unavailable: string }>;
+    browser: Readonly<{
+        chooseTab: string; noTabs: string; shareUnavailable: string;
+        shareDetails: (params: Readonly<{ processor: string }>) => string;
+        selector: string; waitSeconds: string; watch: string; stopWatch: string; watchUnavailable: string; matched: string;
+    }>;
+    reviewedSubmit: Readonly<{ title: string; message: string; submit: string; control: string; field: string; value: string }>;
     containerA11y: (params: Readonly<{ status: string }>) => string;
 }>;
 
@@ -95,5 +105,19 @@ export const voicePresenceTranslationsEnglish = { en: {
         captions: { thinkingInputUnavailable: "Wait for the reply before sending more.", connecting: "Opening the audio channel", listening: "Go ahead", listeningSend: "Talk, then press Send", transcribing: "Turning that into text", thinking: "Working out an answer", speaking: "You can interrupt any time", interrupted: "Go ahead", muted: "Voice can still speak", reconnecting: "Connection lost · trying again", blocked: "Allow microphone access to talk", failed: "Try again, or check Voice settings", needsYou: "Waiting for your decision" },
         recovery: { allow: "Allow", setUp: "Set up" },
         readAloud: { preparing: "Getting ready to read", speaking: "Reading aloud", stop: "Stop reading" },
+        nativeGuidance: { point: 'Point', viewerFallback: 'On-screen guidance is unavailable. Use the shared viewer.', localMacOnly: 'On-screen guidance needs Happier on the shared Mac. Use the shared viewer.' },
+        runWatch: { start: 'Watch Run with Voice', stop: 'Stop watching Run', finished: 'The Run finished.', unavailable: 'Could not watch this Run.' },
+        heldPicture: { modes: "Pointer", interact: "Interact", point: "Point", draw: "Draw", watchRegion: "Watch region", watch: "Watch", stopWatch: "Stop watching region", changed: "The region changed.", unavailable: "Could not watch this region." },
+        browser: {
+            chooseTab: 'Share Browser tab', noTabs: 'Open a managed Browser tab to share.', shareUnavailable: 'This tab changed. Choose it again to share it.',
+            shareDetails: ({ processor }) => `Voice can send page text, page structure and screenshots from this tab to ${processor}. Use allows field edits. Submitting a form requires your confirmation.`,
+            selector: 'CSS selector to wait for', waitSeconds: 'Wait time in seconds', watch: 'Watch for element',
+            stopWatch: 'Stop watching', watchUnavailable: 'Could not watch this tab.', matched: 'The element appeared.',
+        },
+        reviewedSubmit: {
+            title: 'Submit this browser form?',
+            message: 'Voice will submit only if the reviewed field still has this value.',
+            submit: 'Submit form', control: 'Submit control', field: 'Reviewed field', value: 'Reviewed value',
+        },
         containerA11y: ({ status }) => `Voice, ${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "en">;

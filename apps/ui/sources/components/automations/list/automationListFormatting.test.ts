@@ -243,6 +243,16 @@ describe('immutable Run cause presentation', () => {
         }))).toMatch(/\bPull request opened\b/i);
     });
 
+    it('names the pull request a Conversation start opened, and only the Conversation without its evidence', () => {
+        const cause = AutomationRunCauseSchema.parse({ kind: 'conversation', triggerId: 'pr-comment-trigger', occurrenceKey, occurredAt: 100 });
+        const conversationTrigger = { triggerKind: 'prComment' as const, pullRequest: { repository: 'acme/widgets', number: 7 } };
+        expect(formatAutomationRunCauseLabel(cause, { conversationTrigger }))
+            .toBe(formatTriggerSummary({ kind: 'prComment', pullRequest: conversationTrigger.pullRequest }));
+        expect(formatAutomationRunCauseLabel(cause, { conversationTrigger })).toContain('acme/widgets #7');
+        expect(formatAutomationRunCauseLabel(cause)).toBe(t('automations.detail.runMeta.cause.conversation'));
+        expect(formatAutomationRunCauseLabel(cause, { conversationTrigger: null })).toBe(t('automations.detail.runMeta.cause.conversation'));
+    });
+
     it.each(['before', 'after'] as const)('names an immutable %s Action cause without inventing its wait policy', phase => {
         // QA-LIVE/repodev-d14-check-run.json: this evidence retains no authored mode/onFailure.
         const cause = AutomationRunCauseSchema.parse({

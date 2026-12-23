@@ -1,0 +1,64 @@
+import axios from 'axios';
+import nacl from 'tweetnacl';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createHostApprovalOriginCurrentness } from './hostOriginCurrentness';
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+describe('createHostApprovalOriginCurrentness', () => {
+  it('keeps an approved host child step of a signed Account root current under its own Action and operands', async () => {
+    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+    const target = { kind: 'machine' as const, machineId: 'controller' };
+    // A signed HTTP Second opinion root; its discussion.create step needed its own approval.
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root-proof', binding: {
+      serverIdentityId: 'srv_home', accountId: 'account-1', custodianAccountId: 'account-1',
+      machineId: 'controller', installationId: 'controller-installation', actionId: 'discussion.second_opinion.start',
+      authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+      requestId: 'second-opinion-root', requestEnvelopeDigest: 'c'.repeat(43), target,
+    } });
+    const childInput = { title: 'Second opinion', localId: 'creation-1' };
+    const origin = buildApprovalExecutionOriginV1({ actionId: 'discussion.create', input: childInput, targetSessionId: null,
+      hostChild: true, context: {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home-profile',
+        serverIdentityId: 'srv_home', runtimeAccountId: 'account-1', actionRequestId: 'second-opinion-child',
+        externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+        signExternalActionApprovalInput: ({ actionId, input, target: signedTarget }) => signExternalActionApprovalInputV1({
+          authorizationToken: authorization.token, actionId, input, target: signedTarget, privateKey: keys.secretKey }),
+      } });
+    if (!origin) throw new Error('Signed host child approval origin was unavailable');
+    const approvedChild = (actionArgs: Readonly<Record<string, unknown>>) => ApprovalRequestV2Schema.parse({
+      v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'system' }, requestedSurface: 'ui',
+      actionId: 'discussion.create', actionArgs, summary: 'Create discussion',
+      decision: { kind: 'approve', decidedAtMs: 2 }, approval: { flow: 'deferred', result: 'optional' },
+      executionOriginV1: origin,
+    });
+    // Only the Home's installed-Machine publication is substituted; origin
+    // schema, installation signature and Account binding stay real.
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      expect(url).toBe('https://home.example/v1/machines/controller');
+      return { status: 200, data: { machine: { id: 'controller', managedMachineRef: null, active: true, revokedAt: null,
+        replacedByMachineId: null, kind: 'persistent', installationId: 'controller-installation',
+        installationPublicKey: encodeBase64(keys.publicKey, 'base64') } } };
+    });
+    const payload = Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url');
+    const stale: string[] = [];
+    const isCurrent = createHostApprovalOriginCurrentness({
+      credentials: { token: `e30.${payload}.sig`, encryption: { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7), publicKey: new Uint8Array(32).fill(8) } },
+      serverId: 'home-profile', serverApiUrl: 'https://home.example',
+      resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated',
+        features: { capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } } }) as never,
+    });
+    const check = (actionArgs: Readonly<Record<string, unknown>>) => isCurrent({
+      request: approvedChild(actionArgs), origin, reportStale: reason => { stale.push(reason); } });
+
+    await expect(check(childInput)).resolves.toBe(true);
+    // The installation signature binds the child's exact operands.
+    await expect(check({ ...childInput, title: 'Another discussion' })).resolves.toBe(false);
+    expect(stale).toEqual(['credential_changed']);
+  });
+});

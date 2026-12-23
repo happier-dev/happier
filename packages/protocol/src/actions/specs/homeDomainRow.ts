@@ -46,13 +46,14 @@ type HomeDomainActionRowInput<
   permissionChangingForInput?: PreNormalizedActionSpec['permissionChangingForInput'];
   approvalPresentation?: PreNormalizedActionSpec['approvalPresentation'];
   title: string;
+  titleKey?: PreNormalizedActionSpec['titleKey'];
   confirmVerb?: PreNormalizedActionSpec['confirmVerb'];
   irreversible?: PreNormalizedActionSpec['irreversible'];
   description: string;
   safety: 'safe' | 'danger';
   sideEffectClass: 'read' | 'write' | 'external' | 'danger';
   returnsContent?: PreNormalizedActionSpec['returnsContent'];
-  cliPath: readonly string[];
+  cliPath?: readonly string[];
   inputSchema: TInputSchema;
   /** Sealed effect grammar when the Action input describes authored plaintext. */
   wireInputSchema?: z.ZodMiniType;
@@ -81,7 +82,8 @@ type HomeDomainActionRowInput<
    */
   agent?: boolean;
   mcp?: boolean;
-  mcpToolName?: string;
+  /** null keeps the MCP Action surface available by Action ID without a named tool. */
+  mcpToolName?: string | null;
   voiceClientToolName?: string;
   inputHints?: PreNormalizedActionSpec['inputHints'];
   projectObservationInput?: PreNormalizedActionSpec['projectObservationInput'];
@@ -116,7 +118,7 @@ export function homeDomainActionRow<
 > {
   const isExternalMcpRead = spec.safety === 'safe' && spec.sideEffectClass === 'read'
     && HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_ID_SET_V1.has(spec.id);
-  const mcpToolName = spec.mcp === false ? undefined
+  const mcpToolName = spec.mcp === false || spec.mcpToolName === null ? undefined
     : spec.mcpToolName ?? (spec.mcp === true || isExternalMcpRead ? spec.id.replaceAll('.', '_') : undefined);
   // Authored fields describe the domain's safe approval reading. Schema
   // completion is input grammar, not a demand to disclose bearers, versions,
@@ -136,6 +138,7 @@ export function homeDomainActionRow<
     ...(spec.permissionChangingForInput ? { permissionChangingForInput: spec.permissionChangingForInput } : {}),
     ...(approvalPresentation ? { approvalPresentation } : {}),
     title: spec.title,
+    ...(spec.titleKey === undefined ? {} : { titleKey: spec.titleKey }),
     ...(spec.confirmVerb === undefined ? {} : { confirmVerb: spec.confirmVerb }),
     ...(spec.irreversible === undefined ? {} : { irreversible: spec.irreversible }),
     description: spec.description,
@@ -145,11 +148,11 @@ export function homeDomainActionRow<
     // holder of an Account bearer may perform it.
     requiredAuthority: 'account_automation',
     executionPlacement: 'account',
-    cli: {
+    ...(spec.cliPath ? { cli: {
       commands: [{ path: [...spec.cliPath], visibility: 'canonical' }],
       acceptsServerId: true,
       requiresServerId: true,
-    },
+    } } : {}),
     ...(spec.sdkMethod || spec.voiceClientToolName || mcpToolName ? { bindings: {
       ...(spec.sdkMethod ? { sdkMethod: spec.sdkMethod } : {}),
       ...(spec.voiceClientToolName ? { voiceClientToolName: spec.voiceClientToolName } : {}),
@@ -161,7 +164,7 @@ export function homeDomainActionRow<
       voice: Boolean(spec.voiceClientToolName),
       agent: spec.agent ?? true,
       mcp: spec.mcp ?? (mcpToolName !== undefined),
-      cli: true,
+      cli: spec.cliPath !== undefined,
       rpc: false,
     },
     sideEffectClass: spec.sideEffectClass,

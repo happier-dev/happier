@@ -520,28 +520,38 @@ describe('classifyCodexConnectedServiceAuthFailure', () => {
     });
   });
 
-  it('recognizes revoked compact oauth tokens as auth-expired failures', () => {
-    const result = classifyCodexConnectedServiceAuthFailure({
-      providerErrorPath: true,
-      error: {
-        turn: {
-          error: {
-            message:
-              'unexpected status 401 Unauthorized: Encountered invalidated oauth token for user, failing request',
-            code: 'token_revoked',
+  const unauthorized = 'unexpected status 401 Unauthorized: Encountered invalidated oauth token for user, failing request';
+
+  it.each([
+    ['code', { message: unauthorized, code: 'token_revoked' }],
+    ['codexErrorInfo', { message: unauthorized, codexErrorInfo: 'token_revoked' }],
+    // What codex-cli 0.177.3 sends: its TurnError has no code, and the formatted message ends with it.
+    ['the native message', {
+      message: `${unauthorized}, url: https://chatgpt.com/backend-api/codex/responses, request id: req-1, auth error code: token_revoked`,
+      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } },
+    }],
+  ] as const)(
+    'retains a compact OAuth withdrawal reported in %s',
+    (_field, error) => {
+      const result = classifyCodexConnectedServiceAuthFailure({
+        providerErrorPath: true,
+        error: {
+          turn: {
+            error,
           },
         },
-      },
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      groupId: 'pool',
-    });
+        serviceId: 'openai-codex',
+        profileId: 'work',
+        groupId: 'pool',
+      });
 
-    expect(result).toMatchObject({
-      kind: 'auth_expired',
-      limitCategory: 'auth_invalid',
-    });
-  });
+      expect(result).toMatchObject({
+        kind: 'auth_expired',
+        limitCategory: 'auth_invalid',
+        providerAccessWithdrawn: true,
+      });
+    },
+  );
 
   it('classifies Codex workspace routing discovery 401 as authentication failure', () => {
     const result = classifyCodexConnectedServiceAuthFailure({
@@ -564,6 +574,7 @@ describe('classifyCodexConnectedServiceAuthFailure', () => {
       limitCategory: 'auth_invalid',
       source: 'structured_provider_error',
     });
+    expect(result).not.toHaveProperty('providerAccessWithdrawn');
   });
 
   it('recognizes revoked refresh token wording observed from Codex app-server refresh failures', () => {
@@ -605,6 +616,7 @@ describe('classifyCodexConnectedServiceAuthFailure', () => {
         },
       },
       'sk-private-json-rpc',
+      true,
     ],
     [
       'unauthenticated application error',
@@ -615,6 +627,7 @@ describe('classifyCodexConnectedServiceAuthFailure', () => {
         },
       ),
       'sk-private-unauthenticated',
+      undefined,
     ],
     [
       'JSON-RPC data message envelope',
@@ -628,10 +641,11 @@ describe('classifyCodexConnectedServiceAuthFailure', () => {
         },
       }),
       'sk-private-data-message',
+      undefined,
     ],
   ] as const)(
     'classifies the canonical app-server auth input %s without retaining raw error material',
-    (_label, error, secret) => {
+    (_label, error, secret, withdrawal) => {
       const result = classifyCodexConnectedServiceAuthFailure({
         providerErrorPath: true,
         error,
@@ -645,6 +659,7 @@ describe('classifyCodexConnectedServiceAuthFailure', () => {
         limitCategory: 'auth_invalid',
         source: 'structured_provider_error',
       });
+      expect(result?.providerAccessWithdrawn).toBe(withdrawal);
       expect(JSON.stringify(result)).not.toContain(secret);
       expect(JSON.stringify(result)).not.toContain('Bearer');
     },

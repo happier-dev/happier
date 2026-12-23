@@ -28,13 +28,11 @@ export const ComposerExpressionRow = React.memo(
 
 function ComposerExpressionList(props: ComposerExpressionRowProps) {
   const { theme } = useUnistyles();
-  const homeServerId = props.expressions.some(({ expression }) => expression.kind === 'pack_asset')
-    ? resolveTranscriptMessageServerId(
-        props.sessionId,
-        props.serverId,
-        getAppliedActiveServerSnapshot().serverId,
-      )
-    : null;
+  const homeServerId = resolveTranscriptMessageServerId(
+    props.sessionId,
+    props.serverId,
+    getAppliedActiveServerSnapshot().serverId,
+  );
   const { binding } = useServerCredentialAccountScopeBinding(homeServerId);
   const expressions = React.useMemo(
     () =>

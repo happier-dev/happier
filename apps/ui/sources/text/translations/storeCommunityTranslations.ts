@@ -1,6 +1,8 @@
 // Store → Community: Publish to Store, My listings and a listing's report and restriction states (Plan B UB4).
 // Mounted under `capabilities.store.community`.
 
+import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
+
 type Name = Readonly<{ name: string }>;
 type Count = Readonly<{ count: number }>;
 /** A count and its compact display form ("1.2k"). */
@@ -30,9 +32,15 @@ export type StoreCommunityTranslation = Readonly<{
     categoryLabel: string;
     categoryHint: string;
     coverLabel: string;
-    coverHint: string;
     galleryLabel: string;
-    galleryHint: string;
+    addImages: string;
+    addImagesHint: string;
+    galleryImageTitle: (params: Readonly<{ index: number }>) => string;
+    makeCover: string;
+    moveImageEarlier: string;
+    imagePickFailed: string;
+    imageCaptureFailed: string;
+    imageCaptureUnavailable: string;
     licenceLabel: string;
     licenceHint: string;
     licences: Readonly<{
@@ -65,6 +73,7 @@ export type StoreCommunityTranslation = Readonly<{
     primary: string;
     liveTitle: (params: Name) => string;
     liveSubtitle: string;
+    openListing: string;
     openMyListings: string;
     sourceLinkFailed: string;
     errors: Readonly<{
@@ -72,9 +81,11 @@ export type StoreCommunityTranslation = Readonly<{
       version_exists: string;
       byline_changed: string;
       invalid_payload: string;
+      unknown_gallery_key: string;
       listing_unavailable: string;
       not_found: string;
       too_large: string;
+      home_not_linked: string;
       failed: string;
       quota_exceeded: (params: Quota) => string;
     }>;
@@ -172,10 +183,16 @@ const en: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Category',
     categoryHint: 'Optional category shown in the Store.',
-    coverLabel: 'Cover image key',
-    coverHint: 'Optional uploaded asset key for the listing cover.',
-    galleryLabel: 'Gallery keys',
-    galleryHint: 'Optional comma-separated asset keys shown in the listing gallery.',
+    coverLabel: "Cover",
+    galleryLabel: "Gallery",
+    addImages: "Add images",
+    addImagesHint: "PNG, JPEG, WebP, SVG or GIF",
+    galleryImageTitle: ({ index }) => `Image ${index}`,
+    makeCover: "Use as cover",
+    moveImageEarlier: "Move earlier",
+    imagePickFailed: "Some images couldn’t be opened.",
+    imageCaptureFailed: "Couldn’t create images from the Work. You can add images manually.",
+    imageCaptureUnavailable: "This device can’t capture images from the Work. You can add images manually.",
     licenceLabel: 'Licence',
     licenceHint:
       'What people may do with their copy. You can change it later in My listings.',
@@ -223,6 +240,7 @@ const en: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `“${name}” is live`,
     liveSubtitle:
       'Anyone can find, use and remix it. Change its details any time in My listings; changing the content publishes a new version.',
+    openListing: 'Open listing',
     openMyListings: 'Edit in My listings',
     sourceLinkFailed: 'The listing is live. The source item could not be linked to it.',
     errors: {
@@ -232,9 +250,12 @@ const en: StoreCommunityTranslation = {
       byline_changed:
         'Your public profile shows a different name. Use that name as the byline.',
       invalid_payload: 'The Store couldn’t accept this content.',
+      unknown_gallery_key: "An image no longer belongs to this listing.",
       listing_unavailable: 'This listing can’t take changes right now.',
       not_found: 'Publishing to the Store is off on this Home.',
       too_large: 'This is too large to publish.',
+      home_not_linked:
+        'This Home isn’t linked to the account you publish with. Link it in Settings, under Account, then try again.',
       failed: 'Publishing didn’t finish. Try again.',
       quota_exceeded: ({ used, limit }) =>
         `Publishing needs more storage than you have left (${used} of ${limit} used).`,
@@ -253,7 +274,7 @@ const en: StoreCommunityTranslation = {
     reports: ({ count }) => (count === 1 ? '1 report' : `${count} reports`),
     restrictedTitle: ({ name }) => `${name} is restricted`,
     restrictedBody: ({ reason }) =>
-      `${reason} Followers keep their copies. You can ask an operator to look again.`,
+      `${reason}\nFollowers keep their copies. You can ask an operator to look again.`,
     appeal: 'Submit appeal or counter-notice',
     appealTitle: 'Appeal this restriction',
     appealHint:
@@ -261,16 +282,16 @@ const en: StoreCommunityTranslation = {
     appealLabel: 'Your statement',
     appealSend: 'Send',
     appealSent: 'Sent. An operator will look again.',
-    detailsTitle: 'Details',
-    detailsHint: 'Saving details doesn’t publish a new version.',
+    detailsTitle: 'Listing details',
+    detailsHint: 'These save to the live listing without a new version; followers aren’t asked to update.',
     save: 'Save details',
     saved: 'Details saved',
     kindLabel: 'Kind',
     kindLocked:
       'Set when you first published. To publish another kind, publish a new listing.',
-    versionsTitle: 'Versions',
+    versionsTitle: 'Content and versions',
     versionsHint:
-      'Publishing changed content from the original adds a version here.',
+      'Publishing changed content from the original adds a version. Each version is frozen; followers see what changed and choose whether to apply it.',
     current: 'Current',
     withdraw: 'Withdraw listing…',
     withdrawTitle: ({ name }) => `Withdraw “${name}”?`,
@@ -278,7 +299,7 @@ const en: StoreCommunityTranslation = {
       'It leaves the Store. People who already use it keep their copies.',
     withdrawn: 'Withdrawn from the Store',
     versionLabel: ({ version }) => `v${version}`,
-    kinds: { designTemplate: 'Design template', workflow: 'Workflow' },
+    kinds: { designTemplate: REGISTRY_KIND_WORDS_EN.designTemplate, workflow: REGISTRY_KIND_WORDS_EN.workflow },
   },
   report: {
     entry: 'Report',
@@ -333,10 +354,16 @@ const ca: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Categoria',
     categoryHint: 'Categoria opcional mostrada a la Store.',
-    coverLabel: 'Clau de la portada',
-    coverHint: 'Clau d’actiu opcional per a la portada.',
-    galleryLabel: 'Claus de la galeria',
-    galleryHint: 'Claus d’actius opcionals separades per comes per a la galeria.',
+    coverLabel: "Portada",
+    galleryLabel: "Galeria",
+    addImages: "Afegeix imatges",
+    addImagesHint: "PNG, JPEG, WebP, SVG o GIF",
+    galleryImageTitle: ({ index }) => `Imatge ${index}`,
+    makeCover: "Utilitza com a portada",
+    moveImageEarlier: "Mou endavant",
+    imagePickFailed: "No s’han pogut obrir algunes imatges.",
+    imageCaptureFailed: "No s’han pogut crear imatges del treball. Pots afegir-ne manualment.",
+    imageCaptureUnavailable: "Aquest dispositiu no pot capturar imatges del treball. Pots afegir-ne manualment.",
     licenceLabel: 'Llicència',
     licenceHint:
       'Què pot fer la gent amb la seva còpia. Ho pots canviar més tard a Els meus anuncis.',
@@ -384,6 +411,7 @@ const ca: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `«${name}» ja és en línia`,
     liveSubtitle:
       'Tothom el pot trobar, fer servir i remesclar. Canvia’n els detalls quan vulguis a Els meus anuncis; si en canvies el contingut, es publica una versió nova.',
+    openListing: 'Obre l’anunci',
     openMyListings: 'Edita a Els meus anuncis',
     sourceLinkFailed: 'La publicació és activa. No s’ha pogut enllaçar l’element d’origen.',
     errors: {
@@ -393,9 +421,12 @@ const ca: StoreCommunityTranslation = {
       byline_changed:
         'El teu perfil públic mostra un altre nom. Fes servir aquest nom com a signatura.',
       invalid_payload: 'La Store no ha pogut acceptar aquest contingut.',
+      unknown_gallery_key: "Una imatge ja no pertany a aquest anunci.",
       listing_unavailable: 'Aquest anunci no pot rebre canvis ara mateix.',
       not_found: 'La publicació a la Store està desactivada en aquest Home.',
       too_large: 'És massa gran per publicar-lo.',
+      home_not_linked:
+        'Aquest Home no està enllaçat amb el compte amb què publiques. Enllaça’l a Configuració, a Compte, i torna-ho a provar.',
       failed: 'La publicació no s’ha completat. Torna-ho a provar.',
       quota_exceeded: ({ used, limit }) =>
         `Publicar necessita més espai del que et queda (${used} de ${limit} en ús).`,
@@ -413,7 +444,7 @@ const ca: StoreCommunityTranslation = {
     reports: ({ count }) => (count === 1 ? '1 informe' : `${count} informes`),
     restrictedTitle: ({ name }) => `${name} està restringit`,
     restrictedBody: ({ reason }) =>
-      `${reason} Els seguidors conserven les seves còpies. Pots demanar a un operador que ho revisi de nou.`,
+      `${reason}\nEls seguidors conserven les seves còpies. Pots demanar a un operador que ho revisi de nou.`,
     appeal: 'Envia una apel·lació o contranotificació',
     appealTitle: 'Apel·la aquesta restricció',
     appealHint:
@@ -493,10 +524,16 @@ const de: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Kategorie',
     categoryHint: 'Optionale Kategorie im Store.',
-    coverLabel: 'Titelbild-Schlüssel',
-    coverHint: 'Optionaler hochgeladener Asset-Schlüssel für das Titelbild.',
-    galleryLabel: 'Galerie-Schlüssel',
-    galleryHint: 'Optionale kommagetrennte Asset-Schlüssel für die Galerie.',
+    coverLabel: "Titelbild",
+    galleryLabel: "Galerie",
+    addImages: "Bilder hinzufügen",
+    addImagesHint: "PNG, JPEG, WebP, SVG oder GIF",
+    galleryImageTitle: ({ index }) => `Bild ${index}`,
+    makeCover: "Als Titelbild verwenden",
+    moveImageEarlier: "Nach vorne verschieben",
+    imagePickFailed: "Einige Bilder konnten nicht geöffnet werden.",
+    imageCaptureFailed: "Bilder aus der Arbeit konnten nicht erstellt werden. Du kannst Bilder manuell hinzufügen.",
+    imageCaptureUnavailable: "Dieses Gerät kann keine Bilder aus der Arbeit aufnehmen. Du kannst Bilder manuell hinzufügen.",
     licenceLabel: 'Lizenz',
     licenceHint:
       'Was andere mit ihrer Kopie tun dürfen. Du kannst sie später unter Meine Einträge ändern.',
@@ -544,6 +581,7 @@ const de: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `„${name}“ ist online`,
     liveSubtitle:
       'Jeder kann es finden, nutzen und remixen. Ändere die Details jederzeit unter Meine Einträge; ändert sich der Inhalt, wird eine neue Version veröffentlicht.',
+    openListing: 'Eintrag öffnen',
     openMyListings: 'Unter Meine Einträge bearbeiten',
     sourceLinkFailed: 'Der Eintrag ist online. Das Quellelement konnte nicht verknüpft werden.',
     errors: {
@@ -553,9 +591,12 @@ const de: StoreCommunityTranslation = {
       byline_changed:
         'Dein öffentliches Profil zeigt einen anderen Namen. Verwende diesen Namen als Autorennamen.',
       invalid_payload: 'Der Store konnte diesen Inhalt nicht annehmen.',
+      unknown_gallery_key: "Ein Bild gehört nicht mehr zu diesem Eintrag.",
       listing_unavailable: 'Dieser Eintrag kann gerade nicht geändert werden.',
       not_found: 'Das Veröffentlichen im Store ist in diesem Home deaktiviert.',
       too_large: 'Das ist zu groß zum Veröffentlichen.',
+      home_not_linked:
+        'Dieses Home ist nicht mit dem Konto verknüpft, mit dem du veröffentlichst. Verknüpfe es in den Einstellungen unter „Konto“ und versuche es erneut.',
       failed: 'Das Veröffentlichen wurde nicht abgeschlossen. Versuche es noch einmal.',
       quota_exceeded: ({ used, limit }) =>
         `Zum Veröffentlichen brauchst du mehr Speicher, als dir bleibt (${used} von ${limit} belegt).`,
@@ -573,7 +614,7 @@ const de: StoreCommunityTranslation = {
     reports: ({ count }) => (count === 1 ? '1 Meldung' : `${count} Meldungen`),
     restrictedTitle: ({ name }) => `${name} ist eingeschränkt`,
     restrictedBody: ({ reason }) =>
-      `${reason} Follower behalten ihre Kopien. Du kannst einen Operator bitten, noch einmal hinzusehen.`,
+      `${reason}\nFollower behalten ihre Kopien. Du kannst einen Operator bitten, noch einmal hinzusehen.`,
     appeal: 'Einspruch oder Gegendarstellung einreichen',
     appealTitle: 'Einspruch gegen diese Einschränkung',
     appealHint:
@@ -653,10 +694,16 @@ const es: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Categoría',
     categoryHint: 'Categoría opcional mostrada en la Store.',
-    coverLabel: 'Clave de portada',
-    coverHint: 'Clave de recurso opcional para la portada.',
-    galleryLabel: 'Claves de galería',
-    galleryHint: 'Claves de recursos opcionales separadas por comas para la galería.',
+    coverLabel: "Portada",
+    galleryLabel: "Galería",
+    addImages: "Añadir imágenes",
+    addImagesHint: "PNG, JPEG, WebP, SVG o GIF",
+    galleryImageTitle: ({ index }) => `Imagen ${index}`,
+    makeCover: "Usar como portada",
+    moveImageEarlier: "Mover antes",
+    imagePickFailed: "No se pudieron abrir algunas imágenes.",
+    imageCaptureFailed: "No se pudieron crear imágenes del trabajo. Puedes añadirlas manualmente.",
+    imageCaptureUnavailable: "Este dispositivo no puede capturar imágenes del trabajo. Puedes añadirlas manualmente.",
     licenceLabel: 'Licencia',
     licenceHint:
       'Lo que otras personas pueden hacer con su copia. Puedes cambiarla después en Mis publicaciones.',
@@ -704,6 +751,7 @@ const es: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `«${name}» ya está publicado`,
     liveSubtitle:
       'Cualquiera puede encontrarlo, usarlo y remezclarlo. Cambia sus detalles cuando quieras en Mis publicaciones; si cambias el contenido, se publica una versión nueva.',
+    openListing: 'Abrir publicación',
     openMyListings: 'Editar en Mis publicaciones',
     sourceLinkFailed: 'La publicación está activa. No se pudo vincular el elemento de origen.',
     errors: {
@@ -713,9 +761,12 @@ const es: StoreCommunityTranslation = {
       byline_changed:
         'Tu perfil público muestra otro nombre. Usa ese nombre como firma.',
       invalid_payload: 'La Store no ha podido aceptar este contenido.',
+      unknown_gallery_key: "Una imagen ya no pertenece a esta publicación.",
       listing_unavailable: 'Esta publicación no admite cambios ahora mismo.',
       not_found: 'Publicar en la Store está desactivado en este Home.',
       too_large: 'Es demasiado grande para publicarlo.',
+      home_not_linked:
+        'Este Home no está vinculado a la cuenta con la que publicas. Vincúlalo en Configuración, en Cuenta, y vuelve a intentarlo.',
       failed: 'La publicación no se completó. Inténtalo de nuevo.',
       quota_exceeded: ({ used, limit }) =>
         `Publicar necesita más espacio del que te queda (${used} de ${limit} en uso).`,
@@ -733,7 +784,7 @@ const es: StoreCommunityTranslation = {
     reports: ({ count }) => (count === 1 ? '1 denuncia' : `${count} denuncias`),
     restrictedTitle: ({ name }) => `${name} está restringido`,
     restrictedBody: ({ reason }) =>
-      `${reason} Quienes lo siguen conservan sus copias. Puedes pedir a un operador que lo revise de nuevo.`,
+      `${reason}\nQuienes lo siguen conservan sus copias. Puedes pedir a un operador que lo revise de nuevo.`,
     appeal: 'Enviar apelación o contranotificación',
     appealTitle: 'Apelar esta restricción',
     appealHint:
@@ -813,10 +864,16 @@ const fr: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Catégorie',
     categoryHint: 'Catégorie facultative affichée dans le Store.',
-    coverLabel: 'Clé de couverture',
-    coverHint: 'Clé de ressource facultative pour la couverture.',
-    galleryLabel: 'Clés de galerie',
-    galleryHint: 'Clés de ressources facultatives séparées par des virgules pour la galerie.',
+    coverLabel: "Couverture",
+    galleryLabel: "Galerie",
+    addImages: "Ajouter des images",
+    addImagesHint: "PNG, JPEG, WebP, SVG ou GIF",
+    galleryImageTitle: ({ index }) => `Image ${index}`,
+    makeCover: "Utiliser en couverture",
+    moveImageEarlier: "Avancer",
+    imagePickFailed: "Certaines images n’ont pas pu être ouvertes.",
+    imageCaptureFailed: "Impossible de créer des images du travail. Vous pouvez en ajouter manuellement.",
+    imageCaptureUnavailable: "Cet appareil ne peut pas capturer les images du travail. Vous pouvez en ajouter manuellement.",
     licenceLabel: 'Licence',
     licenceHint:
       'Ce que les gens peuvent faire de leur copie. Vous pourrez la modifier plus tard dans Mes fiches.',
@@ -864,6 +921,7 @@ const fr: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `« ${name} » est en ligne`,
     liveSubtitle:
       'Tout le monde peut le trouver, l’utiliser et le remixer. Modifiez ses détails à tout moment dans Mes fiches ; changer le contenu publie une nouvelle version.',
+    openListing: 'Ouvrir la fiche',
     openMyListings: 'Modifier dans Mes fiches',
     sourceLinkFailed: 'La fiche est en ligne. L’élément source n’a pas pu y être associé.',
     errors: {
@@ -873,9 +931,12 @@ const fr: StoreCommunityTranslation = {
       byline_changed:
         'Votre profil public affiche un autre nom. Utilisez ce nom comme signature.',
       invalid_payload: 'Le Store n’a pas pu accepter ce contenu.',
+      unknown_gallery_key: "Une image ne fait plus partie de cette fiche.",
       listing_unavailable: 'Cette fiche ne peut pas être modifiée pour le moment.',
       not_found: 'La publication dans le Store est désactivée sur ce Home.',
       too_large: 'C’est trop volumineux pour être publié.',
+      home_not_linked:
+        'Ce Home n’est pas lié au compte avec lequel tu publies. Lie-le dans Réglages, sous Compte, puis réessaie.',
       failed: 'La publication ne s’est pas terminée. Réessayez.',
       quota_exceeded: ({ used, limit }) =>
         `La publication demande plus d’espace qu’il ne vous en reste (${used} utilisés sur ${limit}).`,
@@ -893,7 +954,7 @@ const fr: StoreCommunityTranslation = {
     reports: ({ count }) => (count === 1 ? '1 signalement' : `${count} signalements`),
     restrictedTitle: ({ name }) => `${name} est restreint`,
     restrictedBody: ({ reason }) =>
-      `${reason} Les abonnés gardent leurs copies. Vous pouvez demander à un opérateur de réexaminer la fiche.`,
+      `${reason}\nLes abonnés gardent leurs copies. Vous pouvez demander à un opérateur de réexaminer la fiche.`,
     appeal: 'Envoyer un recours ou une contre-notification',
     appealTitle: 'Contester cette restriction',
     appealHint:
@@ -973,10 +1034,16 @@ const it: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Categoria',
     categoryHint: 'Categoria facoltativa mostrata nello Store.',
-    coverLabel: 'Chiave copertina',
-    coverHint: 'Chiave risorsa facoltativa per la copertina.',
-    galleryLabel: 'Chiavi galleria',
-    galleryHint: 'Chiavi risorse facoltative separate da virgole per la galleria.',
+    coverLabel: "Copertina",
+    galleryLabel: "Galleria",
+    addImages: "Aggiungi immagini",
+    addImagesHint: "PNG, JPEG, WebP, SVG o GIF",
+    galleryImageTitle: ({ index }) => `Immagine ${index}`,
+    makeCover: "Usa come copertina",
+    moveImageEarlier: "Sposta prima",
+    imagePickFailed: "Impossibile aprire alcune immagini.",
+    imageCaptureFailed: "Impossibile creare immagini dal lavoro. Puoi aggiungerle manualmente.",
+    imageCaptureUnavailable: "Questo dispositivo non può acquisire immagini del lavoro. Puoi aggiungerle manualmente.",
     licenceLabel: 'Licenza',
     licenceHint:
       'Cosa possono fare le persone con la loro copia. Puoi cambiarla più tardi in Le mie schede.',
@@ -1024,6 +1091,7 @@ const it: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `«${name}» è online`,
     liveSubtitle:
       'Chiunque può trovarlo, usarlo e remixarlo. Cambia i dettagli quando vuoi in Le mie schede; modificare il contenuto pubblica una nuova versione.',
+    openListing: 'Apri la scheda',
     openMyListings: 'Modifica in Le mie schede',
     sourceLinkFailed: 'La scheda è pubblicata. Impossibile collegare l’elemento di origine.',
     errors: {
@@ -1033,9 +1101,12 @@ const it: StoreCommunityTranslation = {
       byline_changed:
         'Il tuo profilo pubblico mostra un altro nome. Usa quel nome come firma.',
       invalid_payload: 'Lo Store non ha potuto accettare questo contenuto.',
+      unknown_gallery_key: "Un’immagine non appartiene più a questa scheda.",
       listing_unavailable: 'Questa scheda non può essere modificata in questo momento.',
       not_found: 'La pubblicazione nello Store è disattivata su questo Home.',
       too_large: 'È troppo grande per essere pubblicato.',
+      home_not_linked:
+        'Questo Home non è collegato all’account con cui pubblichi. Collegalo in Impostazioni, alla voce Account utente, poi riprova.',
       failed: 'La pubblicazione non è stata completata. Riprova.',
       quota_exceeded: ({ used, limit }) =>
         `Pubblicare richiede più spazio di quello che ti resta (${used} usati su ${limit}).`,
@@ -1053,7 +1124,7 @@ const it: StoreCommunityTranslation = {
     reports: ({ count }) => (count === 1 ? '1 segnalazione' : `${count} segnalazioni`),
     restrictedTitle: ({ name }) => `${name} è limitato`,
     restrictedBody: ({ reason }) =>
-      `${reason} Chi lo segue conserva le proprie copie. Puoi chiedere a un operatore di riesaminarlo.`,
+      `${reason}\nChi lo segue conserva le proprie copie. Puoi chiedere a un operatore di riesaminarlo.`,
     appeal: 'Invia ricorso o contronotifica',
     appealTitle: 'Contesta questa limitazione',
     appealHint:
@@ -1133,10 +1204,16 @@ const ja: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'カテゴリ',
     categoryHint: 'Store に表示される任意のカテゴリ。',
-    coverLabel: 'カバー画像キー',
-    coverHint: 'カバー画像用の任意のアセットキー。',
-    galleryLabel: 'ギャラリーキー',
-    galleryHint: 'ギャラリーに表示する任意のアセットキー（カンマ区切り）。',
+    coverLabel: "カバー",
+    galleryLabel: "ギャラリー",
+    addImages: "画像を追加",
+    addImagesHint: "PNG、JPEG、WebP、SVG、GIF",
+    galleryImageTitle: ({ index }) => `画像${index}`,
+    makeCover: "カバーに設定",
+    moveImageEarlier: "前へ移動",
+    imagePickFailed: "一部の画像を開けませんでした。",
+    imageCaptureFailed: "作品から画像を作成できませんでした。画像を手動で追加できます。",
+    imageCaptureUnavailable: "このデバイスでは作品の画像をキャプチャできません。画像を手動で追加できます。",
     licenceLabel: 'ライセンス',
     licenceHint:
       'コピーを受け取った人にできることです。あとから「自分の掲載」で変更できます。',
@@ -1184,6 +1261,7 @@ const ja: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `「${name}」を公開しました`,
     liveSubtitle:
       '誰でも見つけて、使って、リミックスできます。詳細は「自分の掲載」からいつでも変更できます。内容を変更すると新しいバージョンが公開されます。',
+    openListing: '掲載を開く',
     openMyListings: '「自分の掲載」で編集',
     sourceLinkFailed: '掲載は公開済みです。元の項目に掲載先を記録できませんでした。',
     errors: {
@@ -1193,9 +1271,12 @@ const ja: StoreCommunityTranslation = {
       byline_changed:
         '公開プロフィールに別の名前が表示されています。その名前を表記名にしてください。',
       invalid_payload: 'Store がこの内容を受け付けられませんでした。',
+      unknown_gallery_key: "この掲載に含まれなくなった画像があります。",
       listing_unavailable: 'この掲載は現在変更できません。',
       not_found: 'この Home では Store への公開がオフになっています。',
       too_large: 'サイズが大きすぎて公開できません。',
+      home_not_linked:
+        'このHomeは、公開に使うアカウントとリンクされていません。「設定」の「アカウント」でリンクしてから、もう一度お試しください。',
       failed: '公開が完了しませんでした。もう一度お試しください。',
       quota_exceeded: ({ used, limit }) =>
         `公開には残りの容量より多くのストレージが必要です（${limit} 中 ${used} 使用中）。`,
@@ -1213,7 +1294,7 @@ const ja: StoreCommunityTranslation = {
     reports: ({ count }) => `報告 ${count} 件`,
     restrictedTitle: ({ name }) => `${name} は制限されています`,
     restrictedBody: ({ reason }) =>
-      `${reason} フォロワーはコピーをそのまま使えます。運営者に再確認を依頼できます。`,
+      `${reason}\nフォロワーはコピーをそのまま使えます。運営者に再確認を依頼できます。`,
     appeal: '異議申し立てまたは反対通知を送る',
     appealTitle: 'この制限に異議を申し立てる',
     appealHint:
@@ -1293,10 +1374,16 @@ const pl: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Kategoria',
     categoryHint: 'Opcjonalna kategoria wyświetlana w Store.',
-    coverLabel: 'Klucz okładki',
-    coverHint: 'Opcjonalny klucz zasobu dla okładki.',
-    galleryLabel: 'Klucze galerii',
-    galleryHint: 'Opcjonalne klucze zasobów oddzielone przecinkami dla galerii.',
+    coverLabel: "Okładka",
+    galleryLabel: "Galeria",
+    addImages: "Dodaj obrazy",
+    addImagesHint: "PNG, JPEG, WebP, SVG lub GIF",
+    galleryImageTitle: ({ index }) => `Obraz ${index}`,
+    makeCover: "Ustaw jako okładkę",
+    moveImageEarlier: "Przesuń wcześniej",
+    imagePickFailed: "Nie udało się otworzyć niektórych obrazów.",
+    imageCaptureFailed: "Nie udało się utworzyć obrazów z pracy. Możesz dodać je ręcznie.",
+    imageCaptureUnavailable: "To urządzenie nie może przechwycić obrazów z pracy. Możesz dodać je ręcznie.",
     licenceLabel: 'Licencja',
     licenceHint:
       'Co inni mogą zrobić ze swoją kopią. Możesz ją zmienić później w Moich wpisach.',
@@ -1344,6 +1431,7 @@ const pl: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `„${name}” jest już opublikowane`,
     liveSubtitle:
       'Każdy może to znaleźć, używać i remiksować. Zmieniaj szczegóły w dowolnej chwili w Moich wpisach; zmiana treści publikuje nową wersję.',
+    openListing: 'Otwórz wpis',
     openMyListings: 'Edytuj w Moich wpisach',
     sourceLinkFailed: 'Wpis jest opublikowany. Nie udało się dodać do źródła odnośnika do wpisu.',
     errors: {
@@ -1353,9 +1441,12 @@ const pl: StoreCommunityTranslation = {
       byline_changed:
         'Twój profil publiczny pokazuje inną nazwę. Użyj jej jako podpisu.',
       invalid_payload: 'Store nie mógł przyjąć tej treści.',
+      unknown_gallery_key: "Jeden z obrazów nie należy już do tej oferty.",
       listing_unavailable: 'Ten wpis nie przyjmuje teraz zmian.',
       not_found: 'Publikowanie w Store jest wyłączone w tym Home.',
       too_large: 'To jest zbyt duże, by opublikować.',
+      home_not_linked:
+        'Ten Home nie jest połączony z kontem, z którego publikujesz. Połącz go w Ustawieniach, w sekcji Konto, i spróbuj ponownie.',
       failed: 'Publikowanie nie zakończyło się. Spróbuj ponownie.',
       quota_exceeded: ({ used, limit }) =>
         `Publikowanie wymaga więcej miejsca, niż Ci zostało (wykorzystano ${used} z ${limit}).`,
@@ -1380,7 +1471,7 @@ const pl: StoreCommunityTranslation = {
     },
     restrictedTitle: ({ name }) => `${name} jest ograniczony`,
     restrictedBody: ({ reason }) =>
-      `${reason} Obserwujący zachowują swoje kopie. Możesz poprosić operatora o ponowne sprawdzenie.`,
+      `${reason}\nObserwujący zachowują swoje kopie. Możesz poprosić operatora o ponowne sprawdzenie.`,
     appeal: 'Wyślij odwołanie lub sprzeciw',
     appealTitle: 'Odwołaj się od tego ograniczenia',
     appealHint:
@@ -1481,10 +1572,16 @@ const pt: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Categoria',
     categoryHint: 'Categoria opcional exibida na Store.',
-    coverLabel: 'Chave da capa',
-    coverHint: 'Chave de recurso opcional para a capa.',
-    galleryLabel: 'Chaves da galeria',
-    galleryHint: 'Chaves de recursos opcionais separadas por vírgulas para a galeria.',
+    coverLabel: "Capa",
+    galleryLabel: "Galeria",
+    addImages: "Adicionar imagens",
+    addImagesHint: "PNG, JPEG, WebP, SVG ou GIF",
+    galleryImageTitle: ({ index }) => `Imagem ${index}`,
+    makeCover: "Usar como capa",
+    moveImageEarlier: "Mover para antes",
+    imagePickFailed: "Não foi possível abrir algumas imagens.",
+    imageCaptureFailed: "Não foi possível criar imagens do trabalho. Você pode adicioná-las manualmente.",
+    imageCaptureUnavailable: "Este dispositivo não consegue capturar imagens do trabalho. Você pode adicioná-las manualmente.",
     licenceLabel: 'Licença',
     licenceHint:
       'O que as pessoas podem fazer com a cópia delas. Você pode mudar depois em Minhas listagens.',
@@ -1532,6 +1629,7 @@ const pt: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `“${name}” está no ar`,
     liveSubtitle:
       'Qualquer pessoa pode encontrar, usar e remixar. Altere os detalhes quando quiser em Minhas listagens; mudar o conteúdo publica uma nova versão.',
+    openListing: 'Abrir listagem',
     openMyListings: 'Editar em Minhas listagens',
     sourceLinkFailed: 'A listagem está publicada. Não foi possível vinculá-la ao item de origem.',
     errors: {
@@ -1541,9 +1639,12 @@ const pt: StoreCommunityTranslation = {
       byline_changed:
         'Seu perfil público mostra outro nome. Use esse nome como assinatura.',
       invalid_payload: 'A Store não conseguiu aceitar este conteúdo.',
+      unknown_gallery_key: "Uma imagem já não pertence a esta publicação.",
       listing_unavailable: 'Esta listagem não aceita alterações agora.',
       not_found: 'A publicação na Store está desativada neste Home.',
       too_large: 'É grande demais para publicar.',
+      home_not_linked:
+        'Este Home não está vinculado à conta com que você publica. Vincule-o em Configurações, em Conta, e tente de novo.',
       failed: 'A publicação não foi concluída. Tente de novo.',
       quota_exceeded: ({ used, limit }) =>
         `Publicar precisa de mais espaço do que o que resta (${used} de ${limit} em uso).`,
@@ -1561,7 +1662,7 @@ const pt: StoreCommunityTranslation = {
     reports: ({ count }) => (count === 1 ? '1 denúncia' : `${count} denúncias`),
     restrictedTitle: ({ name }) => `${name} está restrito`,
     restrictedBody: ({ reason }) =>
-      `${reason} Quem o segue mantém suas cópias. Você pode pedir a um operador que analise de novo.`,
+      `${reason}\nQuem o segue mantém suas cópias. Você pode pedir a um operador que analise de novo.`,
     appeal: 'Enviar recurso ou contranotificação',
     appealTitle: 'Recorrer desta restrição',
     appealHint:
@@ -1641,10 +1742,16 @@ const ru: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: 'Категория',
     categoryHint: 'Необязательная категория в Store.',
-    coverLabel: 'Ключ обложки',
-    coverHint: 'Необязательный ключ ресурса для обложки.',
-    galleryLabel: 'Ключи галереи',
-    galleryHint: 'Необязательные ключи ресурсов через запятую для галереи.',
+    coverLabel: "Обложка",
+    galleryLabel: "Галерея",
+    addImages: "Добавить изображения",
+    addImagesHint: "PNG, JPEG, WebP, SVG или GIF",
+    galleryImageTitle: ({ index }) => `Изображение ${index}`,
+    makeCover: "Использовать как обложку",
+    moveImageEarlier: "Переместить раньше",
+    imagePickFailed: "Не удалось открыть некоторые изображения.",
+    imageCaptureFailed: "Не удалось создать изображения работы. Их можно добавить вручную.",
+    imageCaptureUnavailable: "Это устройство не может сделать снимки работы. Их можно добавить вручную.",
     licenceLabel: 'Лицензия',
     licenceHint:
       'Что люди могут делать со своей копией. Позже её можно изменить в разделе «Мои публикации».',
@@ -1692,6 +1799,7 @@ const ru: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `«${name}» опубликовано`,
     liveSubtitle:
       'Каждый может найти, использовать и ремиксовать. Меняйте детали в любое время в разделе «Мои публикации»; изменение содержимого публикует новую версию.',
+    openListing: 'Открыть публикацию',
     openMyListings: 'Изменить в «Моих публикациях»',
     sourceLinkFailed: 'Публикация доступна. Не удалось связать её с исходным элементом.',
     errors: {
@@ -1701,9 +1809,12 @@ const ru: StoreCommunityTranslation = {
       byline_changed:
         'В вашем публичном профиле указано другое имя. Используйте его как подпись.',
       invalid_payload: 'Store не смог принять это содержимое.',
+      unknown_gallery_key: "Одно из изображений больше не относится к этой публикации.",
       listing_unavailable: 'Эту публикацию сейчас нельзя менять.',
       not_found: 'Публикация в Store отключена в этом Home.',
       too_large: 'Слишком большой объём для публикации.',
+      home_not_linked:
+        'Этот Home не связан с аккаунтом, от имени которого вы публикуете. Свяжите его в настройках, в разделе «Аккаунт», и попробуйте снова.',
       failed: 'Публикация не завершилась. Попробуйте ещё раз.',
       quota_exceeded: ({ used, limit }) =>
         `Для публикации нужно больше места, чем у вас осталось (использовано ${used} из ${limit}).`,
@@ -1727,7 +1838,7 @@ const ru: StoreCommunityTranslation = {
     },
     restrictedTitle: ({ name }) => `${name} ограничено`,
     restrictedBody: ({ reason }) =>
-      `${reason} У подписчиков остаются их копии. Вы можете попросить оператора посмотреть ещё раз.`,
+      `${reason}\nУ подписчиков остаются их копии. Вы можете попросить оператора посмотреть ещё раз.`,
     appeal: 'Отправить апелляцию или встречное уведомление',
     appealTitle: 'Оспорить это ограничение',
     appealHint:
@@ -1824,10 +1935,16 @@ const zhHans: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: '分类',
     categoryHint: '在 Store 中显示的可选分类。',
-    coverLabel: '封面资源键',
-    coverHint: '用于封面的可选已上传资源键。',
-    galleryLabel: '图库资源键',
-    galleryHint: '用于图库展示的可选资源键（逗号分隔）。',
+    coverLabel: "封面",
+    galleryLabel: "图库",
+    addImages: "添加图片",
+    addImagesHint: "PNG、JPEG、WebP、SVG 或 GIF",
+    galleryImageTitle: ({ index }) => `图片${index}`,
+    makeCover: "设为封面",
+    moveImageEarlier: "向前移动",
+    imagePickFailed: "部分图片无法打开。",
+    imageCaptureFailed: "无法从作品生成图片。你可以手动添加图片。",
+    imageCaptureUnavailable: "此设备无法截取作品图片。你可以手动添加图片。",
     licenceLabel: '许可证',
     licenceHint: '别人可以怎样使用他们的副本。之后可在“我的条目”中修改。',
     licences: {
@@ -1872,6 +1989,7 @@ const zhHans: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `「${name}」已上线`,
     liveSubtitle:
       '任何人都能找到、使用和二次创作。可随时在“我的条目”中修改详情；修改内容会发布新版本。',
+    openListing: '打开条目',
     openMyListings: '在“我的条目”中编辑',
     sourceLinkFailed: '条目已发布。无法将其关联到原始项目。',
     errors: {
@@ -1879,9 +1997,12 @@ const zhHans: StoreCommunityTranslation = {
       version_exists: '此版本已发布。',
       byline_changed: '你的公开资料显示的是另一个名字。请使用该名字作为署名。',
       invalid_payload: 'Store 无法接受此内容。',
+      unknown_gallery_key: "有一张图片已不属于此条目。",
       listing_unavailable: '此条目目前无法修改。',
       not_found: '此 Home 已关闭发布到 Store。',
       too_large: '内容太大，无法发布。',
+      home_not_linked:
+        '此 Home 尚未与你用于发布的账户关联。请在“设置”的“账户”中关联，然后重试。',
       failed: '发布未完成。请重试。',
       quota_exceeded: ({ used, limit }) =>
         `发布所需的存储空间超出了剩余额度（已用 ${used}，共 ${limit}）。`,
@@ -1898,7 +2019,7 @@ const zhHans: StoreCommunityTranslation = {
     reports: ({ count }) => `${count} 条举报`,
     restrictedTitle: ({ name }) => `${name} 已受限`,
     restrictedBody: ({ reason }) =>
-      `${reason} 关注者会保留他们的副本。你可以请运营人员再看一看。`,
+      `${reason}\n关注者会保留他们的副本。你可以请运营人员再看一看。`,
     appeal: '提交申诉或反通知',
     appealTitle: '对此限制提出申诉',
     appealHint:
@@ -1974,10 +2095,16 @@ const zhHant: StoreCommunityTranslation = {
     destinationAccountService: 'Happier Community',
     categoryLabel: '分類',
     categoryHint: '在 Store 中顯示的可選分類。',
-    coverLabel: '封面資源鍵',
-    coverHint: '用於封面的可選已上傳資源鍵。',
-    galleryLabel: '圖庫資源鍵',
-    galleryHint: '用於圖庫展示的可選資源鍵（逗號分隔）。',
+    coverLabel: "封面",
+    galleryLabel: "圖庫",
+    addImages: "新增圖片",
+    addImagesHint: "PNG、JPEG、WebP、SVG 或 GIF",
+    galleryImageTitle: ({ index }) => `圖片${index}`,
+    makeCover: "設為封面",
+    moveImageEarlier: "往前移動",
+    imagePickFailed: "部分圖片無法開啟。",
+    imageCaptureFailed: "無法從作品產生圖片。你可以手動新增圖片。",
+    imageCaptureUnavailable: "此裝置無法擷取作品圖片。你可以手動新增圖片。",
     licenceLabel: '授權條款',
     licenceHint: '別人可以如何使用他們的副本。之後可在「我的項目」中修改。',
     licences: {
@@ -2022,6 +2149,7 @@ const zhHant: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `「${name}」已上線`,
     liveSubtitle:
       '任何人都能找到、使用和二次創作。可隨時在「我的項目」中修改詳細資料；修改內容會發佈新版本。',
+    openListing: '開啟項目',
     openMyListings: '在「我的項目」中編輯',
     sourceLinkFailed: '項目已發布。無法將它連結至原始項目。',
     errors: {
@@ -2029,9 +2157,12 @@ const zhHant: StoreCommunityTranslation = {
       version_exists: '此版本已發佈。',
       byline_changed: '你的公開個人檔案顯示的是另一個名字。請使用該名字作為署名。',
       invalid_payload: 'Store 無法接受此內容。',
+      unknown_gallery_key: "有一張圖片已不屬於此項目。",
       listing_unavailable: '此項目目前無法修改。',
       not_found: '此 Home 已關閉發佈到 Store。',
       too_large: '內容太大，無法發佈。',
+      home_not_linked:
+        '此 Home 尚未與你用於發佈的帳戶連結。請在「設定」的「帳戶」中連結，然後再試一次。',
       failed: '發佈未完成。請再試一次。',
       quota_exceeded: ({ used, limit }) =>
         `發佈所需的儲存空間超出了剩餘額度（已用 ${used}，共 ${limit}）。`,
@@ -2048,7 +2179,7 @@ const zhHant: StoreCommunityTranslation = {
     reports: ({ count }) => `${count} 則檢舉`,
     restrictedTitle: ({ name }) => `${name} 已受限`,
     restrictedBody: ({ reason }) =>
-      `${reason} 追蹤者會保留他們的副本。你可以請營運人員再看一看。`,
+      `${reason}\n追蹤者會保留他們的副本。你可以請營運人員再看一看。`,
     appeal: '提交申訴或反通知',
     appealTitle: '對此限制提出申訴',
     appealHint:

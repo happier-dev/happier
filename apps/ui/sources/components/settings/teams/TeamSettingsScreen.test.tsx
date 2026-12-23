@@ -474,21 +474,52 @@ describe('TeamSettingsScreen', () => {
         const serverId = await addHomeWithTeam(teamSummaryFixture({
             viewerRole: 'member',
             capabilities: teamCapabilitiesFixture({}),
-            policy: teamPolicyFixture({ reviewCreationPolicy }),
+            policy: teamPolicyFixture({ reviewCreationPolicy, userBrowserExtension: 'capture_only' }),
         }));
 
         const screen = await renderSettings(serverId);
         await waitForTestId(screen, 'team-settings-read-only');
 
         const ids = collectRenderedTestIds(screen.tree.toJSON());
-        for (const row of ['team-settings-session-creation', 'team-settings-review-creation', 'team-settings-external-sharing', 'team-settings-history-default']) {
+        for (const row of ['team-settings-session-creation', 'team-settings-review-creation', 'team-settings-external-sharing',
+            'team-settings-history-default', 'team-settings-browser-extension']) {
             expect(ids).toContain(row);
             expect(ids.filter((id) => id.startsWith(`${row}:`))).toEqual([]);
         }
         expect(screen.getTextContent())
             .toContain(reviewCreationPolicy === undefined ? 'common.unknown' : 'teams.settings.option.alwaysShared');
+        expect(screen.getTextContent()).toContain('teams.settings.option.browserCaptureOnly');
         expect(ids).toContain('team-settings-name-fact');
         expect(ids).not.toContain('team-settings-archive');
+    });
+
+    it('sets only the personal-browser policy and shows the updated value when Team Settings reopens', async () => {
+        const team = teamSummaryFixture({
+            capabilities: teamCapabilitiesFixture({ managePolicy: true }),
+            policy: teamPolicyFixture({ userBrowserExtension: 'allow' }),
+        });
+        const serverId = await addHomeWithTeam(team);
+        const updated = { ...team, policy: { ...team.policy, userBrowserExtension: 'capture_only' } };
+        harness.answer(serverId, TEAM_POLICY_PATH, { body: updated });
+
+        const screen = await renderSettings(serverId);
+        await waitForTestId(screen, 'team-settings-session-creation');
+        expect(screen.findByTestId('team-settings-browser-extension:capture_only')).toBeTruthy();
+        expect(screen.findByTestId('team-settings-browser-extension:allow')?.props.accessibilityState)
+            .toMatchObject({ checked: true });
+        await screen.pressByTestIdAsync('team-settings-browser-extension:capture_only');
+        await vi.waitFor(() => expect(screen.findByTestId('team-settings-browser-extension:capture_only')?.props.accessibilityState)
+            .toMatchObject({ checked: true }));
+        expect(harness.requestsFor(TEAM_POLICY_PATH).map(request => request.input)).toEqual([
+            { v: 1, teamId: 'team-1', userBrowserExtension: 'capture_only' },
+        ]);
+
+        harness.answer(serverId, TEAM_GET_PATH, { body: updated });
+        await screen.unmount();
+        const reopened = await renderSettings(serverId);
+        await waitForTestId(reopened, 'team-settings-browser-extension:capture_only');
+        expect(reopened.findByTestId('team-settings-browser-extension:capture_only')?.props.accessibilityState)
+            .toMatchObject({ checked: true });
     });
 
     it('changes one policy field at a time against the Team it is showing', async () => {

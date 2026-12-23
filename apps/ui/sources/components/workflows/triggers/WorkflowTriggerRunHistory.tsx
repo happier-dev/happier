@@ -50,14 +50,14 @@ function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1, run:
     if (entry.disposition !== 'no_matching_event' || !entry.runId) return undefined;
     const reason = WorkflowSkippedReasonV1Schema.safeParse(entry.reasonCode);
     if (reason.success) return formatQuietSkippedRunRowSubtitle({ skippedReason: reason.data,
-        sessionPlacement: run?.where?.sessionPlacement, machineLabel });
+        observedAgentTurns: run?.observedAgentTurns, sessionPlacement: run?.where?.sessionPlacement, machineLabel });
 }
 
 /** One concise outcome per disposition, read down a fixed column (lab events-history). */
 function formatTriggerDispositionTitle(entry: AutomationTriggerDispositionEntryV1): string {
     switch (entry.disposition) {
         case 'source_unavailable':
-            return t('workflows.triggers.activity.history.sourceUnavailable');
+            return t(entry.reasonCode === 'observation_gap' ? 'workflows.triggers.activity.history.observationGap' : 'workflows.triggers.activity.history.sourceUnavailable');
         case 'filter_rejected':
             return t('workflows.triggers.activity.history.filterRejected');
         case 'no_matching_event':

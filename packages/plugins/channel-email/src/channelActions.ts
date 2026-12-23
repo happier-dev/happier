@@ -19,14 +19,14 @@ import {
   ConversationProviderSetupOutcomeV1Schema,
   type ConversationConnectionTestResultV1, type ConversationDeliveryResultV1,
   type ConversationEndpointResolveResultV1, type ConversationPrincipalResolveResultV1,
-  type ConversationPollResultV1, type ConversationProviderConnectionInputV1,
+  type ConversationPollInputV1, type ConversationPollResultV1, type ConversationProviderConnectionInputV1,
   type ConversationProviderFailureV1, type ConversationProviderSetupOutcomeV1,
   type ConversationAttachmentFetchResultV1,
   type ConversationResolvedEndpointV1,
 } from '@happier-dev/channels-protocol/v1';
 import { EMAIL_CONFIG_SCHEMA, EMAIL_SETUP_INPUT_SCHEMA, EMAIL_STORED_CONFIG_SCHEMA, type EmailConfig } from './config.js';
 import { normalizeEmailAddress } from './email/address.js';
-import { emailThreadKey, emptyParsedEmail, isEmailMessageParseError, parseEmail, prepareEmailForShaping, type ParsedEmail } from './email/parse.js';
+import { emailThreadKey, emptyParsedEmail, isEmailMessageParseError, parseEmail, type ParsedEmail } from './email/parse.js';
 import { classifyEmailActor, evaluateEmailTrust } from './email/trust.js';
 import { composeEmail, emailDeliveryMessageId } from './email/compose.js';
 import { readEmailTransport, type EmailTransportContribution } from './transportInvocation.js';
@@ -62,6 +62,15 @@ export async function fetchMail(ref: string, config: EmailConfig, request: Conve
   const execution = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
     transport.operations.fetchRaw, { ...transportInput(config, request), ref }, transportOptions(request, context));
   return execution.result;
+}
+
+export function inboundEmailContentOptions(config: EmailConfig, bindings: ConversationPollInputV1['bindings']): Parameters<typeof parseEmail>[1] {
+  return {
+    ...config,
+    knownThread: identity => bindings?.some(binding => binding.endpoint.kind === 'thread'
+      && binding.endpoint.id === emailThreadKey(identity) && binding.endpoint.parentId === config.mailbox
+      && (identity.messageId === null || !binding.excludedMessageIds?.includes(identity.messageId))) ?? false,
+  };
 }
 
 export async function parseProviderEmail(raw: Uint8Array, options: Parameters<typeof parseEmail>[1],
@@ -233,16 +242,13 @@ export async function pollEmailObservations(input: unknown, context: PluginInvoc
   const config = readEmailConnectionConfig(request);
   if ('kind' in config) return config;
   const transport = await readEmailTransport(config.transport, context);
+  const contentOptions = inboundEmailContentOptions(config, request.bindings);
   const observations: Array<Extract<ConversationPollResultV1, { kind: 'batch' }>['observations'][number]> = [];
   const missingMarkerSenders: Array<{ endpoint: ConversationResolvedEndpointV1; principalId: string }> = [];
   const processRawMessage = async (ref: string, rawBytes: Buffer, receivedAtMs: number): Promise<void> => {
     let mail: ParsedEmail;
     try {
-      const prepared = await prepareEmailForShaping(rawBytes);
-      const retainedThread = request.bindings?.some(binding => binding.endpoint.kind === 'thread'
-        && binding.endpoint.id === emailThreadKey(prepared.identity) && binding.endpoint.parentId === config.mailbox
-        && (prepared.identity.messageId === null || !binding.excludedMessageIds?.includes(prepared.identity.messageId))) ?? false;
-      mail = await prepared.shape({ ...config, knownThread: retainedThread });
+      mail = await parseEmail(rawBytes, contentOptions);
     } catch (error) {
       if (isEmailMessageParseError(error)) {
         context.services.logger?.warn('[Email] skipping broken email message in poll batch', { code: 'email_message_parse_failed' });

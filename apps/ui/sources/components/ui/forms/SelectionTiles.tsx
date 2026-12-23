@@ -47,6 +47,8 @@ export interface SelectionTile<T extends string> {
     mark?: React.ReactNode;
     disabled?: boolean;
     badge?: string;
+    /** Visual tiles: a word on the preview's upper-start corner that names this picture's role ("Cover"). */
+    previewBadge?: string;
     /** Card tiles: a quiet fact about the option right now ("Showing now"), one quiet line under its description. */
     status?: string;
     /** Card tiles: a quiet word at the end of the title line, before the selection mark ("Last used"). */

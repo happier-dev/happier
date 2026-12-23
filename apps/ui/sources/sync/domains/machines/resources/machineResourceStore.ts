@@ -63,11 +63,10 @@ function retainState<T extends object>(previous: T, next: T): T {
 
 function retainSample(previous: MachineVitalsSampleV1 | null, next: MachineVitalsSampleV1, retainDetails = false): MachineVitalsSampleV1 {
     if (!previous) return next;
-    if (retainDetails) next = {
-        ...previous, ...next,
-        ...(previous.limits?.inotify && !next.limits?.inotify
-            ? { limits: { ...next.limits, inotify: previous.limits.inotify } } : {}),
-    };
+    if (retainDetails) {
+        const { inotify: _inotify, ...heldLimits } = previous.limits ?? {};
+        next = { ...previous, ...next, limits: next.limits ?? (previous.limits ? heldLimits : undefined) };
+    }
     return retainDeep(previous, {
         ...next,
         cpu: retainDeep(previous.cpu, next.cpu),
@@ -185,17 +184,18 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
     const publishedHosts = new Map<string, MachineVitalsHostFactsV1>();
     const publishedAttentions = new Map<string, MachineResourceAttentionV1>();
     // These are live consumer/read demands, never retained snapshots or a second transport owner.
-    const views = new Map<string, { summary: number; overview: number; legacyWatch?: boolean }>();
+    type ViewDemand = Record<MachineVitalsView, number> & { legacyWatch?: boolean; legacyOverviewDetails?: boolean };
+    const views = new Map<string, ViewDemand>();
     const serviceHistoryDemands = new Map<string, Map<string, { input: HistoryInput; count: number }>>();
     function invalidateHistories(input: MachineResourceKey) {
         for (const range of ['1h', '24h', '7d'] as const) histories.invalidate({ ...input, range });
         for (const demand of serviceHistoryDemands.get(machineKey(input))?.values() ?? []) histories.invalidate(demand.input);
     }
-    const strongestView = (counts: { overview: number }): MachineVitalsView => counts.overview > 0 ? 'overview' : 'summary';
+    const strongestView = (counts: ViewDemand): MachineVitalsView => counts.overview_details > 0 ? 'overview_details' : counts.overview > 0 ? 'overview' : 'summary';
     function acquireView(input: MachineResourceStoreInput): () => void {
         const key = machineKey(input);
         const previous = views.get(key);
-        const counts = previous ?? { summary: 0, overview: 0 };
+        const counts = previous ?? { summary: 0, overview: 0, overview_details: 0 };
         const before = previous ? strongestView(previous) : undefined;
         counts[input.view]++;
         views.set(key, counts);
@@ -208,7 +208,7 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
             if (views.get(key) !== counts) return;
             const before = strongestView(counts);
             counts[input.view]--;
-            if (counts.summary === 0 && counts.overview === 0) { views.delete(key); return; }
+            if (counts.summary + counts.overview + counts.overview_details === 0) { views.delete(key); return; }
             const selected = strongestView(counts);
             if (before !== selected) store.reconfigure({ ...input, view: selected });
         };
@@ -264,7 +264,7 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
             if (update.kind !== 'samples') return;
             const previousAt = previous.snapshot?.sample?.sampledAt ?? 0;
             const newestAt = update.samples.reduce((latest, sample) => Math.max(latest, sample.sampledAt), previousAt);
-            if (input.view === 'overview' && Math.floor(newestAt / 60_000) > Math.floor(previousAt / 60_000)) {
+            if (input.view !== 'summary' && Math.floor(newestAt / 60_000) > Math.floor(previousAt / 60_000)) {
                 // History buckets and today totals are daemon-owned; only demanded ranges refresh.
                 invalidateHistories(input);
             }
@@ -299,9 +299,17 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
                     }
                     else result = projectMachineDaemonRpcFailure({ errorCode: stream.reasonCode });
                 }
-                result ??= await watchClient({ ...input,
-                    ...(getHeldState(input).snapshot?.sample ? { sinceSampledAt: getHeldState(input).snapshot!.sample!.sampledAt } : {}), signal, onDispatched: markDispatched })
-                    .catch(projectMachineDaemonRpcFailure);
+                const watchInput = { ...input,
+                    ...(getHeldState(input).snapshot?.sample ? { sinceSampledAt: getHeldState(input).snapshot!.sample!.sampledAt } : {}), signal, onDispatched: markDispatched };
+                const watch = (view: MachineVitalsView) => watchClient({ ...watchInput, view }).catch(projectMachineDaemonRpcFailure);
+                const wantsDetails = input.view === 'overview_details';
+                result ??= await watch(wantsDetails && activeViews?.legacyOverviewDetails ? 'overview' : input.view);
+                if (!result.ok && wantsDetails && activeViews && !activeViews.legacyOverviewDetails && !signal?.aborted
+                    && !result.errorCode && result.failureCause?.phase === 'rpc.handler' && result.failureCause.errorClass === '$ZodError') {
+                    // The preceding strict 0.3 request accepts only the base Overview selector.
+                    activeViews.legacyOverviewDetails = true;
+                    result = await watch('overview');
+                }
                 if (signal?.aborted) return { status: 'unavailable' };
                 if (!result.ok) {
                     if (result.reason === 'older_happier') {
@@ -427,7 +435,10 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
             daemonVersions.set(key, version);
             const wasUnsupported = unsupported.delete(key);
             const demand = views.get(key);
-            if (demand) delete demand.legacyWatch;
+            if (demand) {
+                delete demand.legacyWatch;
+                delete demand.legacyOverviewDetails;
+            }
             const state = store.getState({ ...input, view: 'summary' });
             if (wasUnsupported || state.status === 'error' || state.stale || state.snapshot?.state === 'unavailable') {
                 store.invalidate({ ...input, view: 'summary' });

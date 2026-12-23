@@ -38,7 +38,7 @@ import {
   useAgentCollection,
   useOpenAgentBrowse,
 } from './AgentCollectionList';
-import type { AgentCollectionRow } from './agentCollectionModel';
+import { resolveAgentNeedsPlaceholderCount, type AgentCollectionRow } from './agentCollectionModel';
 import {
   resolveAgentsMachineCandidateAvailability,
   type AgentAdministrationCatalog,
@@ -119,10 +119,7 @@ export const AgentSettingsHome = React.memo(function AgentSettingsHome(
   );
   // A sign-in the Machine last reported but has not re-verified yet is not asserted (the projection withholds it), yet its
   // place is known: Needs you holds it with its loading row so the rest of the page does not move when it is confirmed.
-  const pendingNeeds = React.useMemo(() => {
-    const unverified = collection.onMachine.filter((row) => row.status === 'needsSignIn' && !row.trouble).length;
-    return unverified > 0 ? unverified : detecting && needs.length === 0 ? 1 : 0;
-  }, [collection.onMachine, detecting, needs.length]);
+  const pendingNeeds = React.useMemo(() => resolveAgentNeedsPlaceholderCount(collection), [collection]);
   // Only agents this Machine reported it does not have: an unknown installation is never offered as new.
   const others = React.useMemo(
     () =>

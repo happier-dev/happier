@@ -327,29 +327,19 @@ function tryFastParseCleanSettings(input: unknown): Settings | null {
         return null;
     }
     const keys = Object.keys(raw);
+    const defaultsRecord = settingsDefaults as unknown as Record<string, unknown>;
+    // Finish route selection before parsing any field. Complex documents need
+    // Protocol's cross-field normalization and must enter that parser directly.
     for (const key of keys) {
         if (FAST_PATH_EXCLUDED_KEYS.has(key) || MIGRATED_SESSION_ORGANIZATION_ACCOUNT_SETTING_KEYS.has(key)) return null;
-        if (!PROTOCOL_SETTING_KEY_SET.has(key) && !LOCAL_ACCOUNT_SETTING_KEY_SET.has(key)) {
-            return null;
-        }
-    }
-    let overrides: Record<string, unknown> | null = null;
-    const defaultsRecord = settingsDefaults as unknown as Record<string, unknown>;
-    const protocolDefinitions = ACCOUNT_SETTING_ARTIFACTS.definitions as Record<string, { schema: { safeParse: (v: unknown) => { success: boolean; data?: unknown } } }>;
-    const localDefinitions = LOCAL_ACCOUNT_SETTING_DEFINITIONS as Record<string, { schema: { safeParse: (v: unknown) => { success: boolean; data?: unknown } } }>;
-    for (const key of keys) {
+        if (!PROTOCOL_SETTING_KEY_SET.has(key) && !LOCAL_ACCOUNT_SETTING_KEY_SET.has(key)) return null;
         const value = raw[key];
-        if (value === undefined) continue;
         if (key === 'preferredLanguage' && value === 'zh') return null;
         if (key === 'sessionBusySteerSendPolicy' && value === 'queue_for_review') return null;
+        if (value === undefined) continue;
         const defaultValue = defaultsRecord[key];
         if (Object.is(value, defaultValue)) continue;
-        // Complex object/array overrides (maps, target-keyed tables, nested policy envelopes)
-        // always route through the full Protocol parse/migration path so key rewrites and
-        // nested compatibility transforms cannot be bypassed.
-        if (typeof value === 'object' && value !== null) {
-            return null;
-        }
+        if (value !== null && typeof value === 'object') return null;
         // Fail closed to the full protocol recovery path on primitive type mismatches so
         // catch-wrapped stored schemas never silently bypass recovery semantics.
         if (
@@ -358,6 +348,15 @@ function tryFastParseCleanSettings(input: unknown): Settings | null {
         ) {
             return null;
         }
+    }
+    let overrides: Record<string, unknown> | null = null;
+    const protocolDefinitions = ACCOUNT_SETTING_ARTIFACTS.definitions as Record<string, { schema: { safeParse: (v: unknown) => { success: boolean; data?: unknown } } }>;
+    const localDefinitions = LOCAL_ACCOUNT_SETTING_DEFINITIONS as Record<string, { schema: { safeParse: (v: unknown) => { success: boolean; data?: unknown } } }>;
+    for (const key of keys) {
+        const value = raw[key];
+        if (value === undefined) continue;
+        const defaultValue = defaultsRecord[key];
+        if (Object.is(value, defaultValue)) continue;
         const definition = PROTOCOL_SETTING_KEY_SET.has(key)
             ? protocolDefinitions[key]
             : localDefinitions[key];
@@ -390,7 +389,7 @@ function tryFastParseCleanSettings(input: unknown): Settings | null {
 
 /**
  * Protocol parses every server-synced key and preserves forward-compatible unknown keys. UI
- * migrations translate predecessor shapes and reparse changed migration inputs; device-local
+ * migrations validate changed fields and retain the untouched Protocol parse; device-local
  * fields are projected separately and are never part of the Protocol persistence contract.
  */
 export function settingsParse(settings: unknown): Settings {
@@ -422,13 +421,17 @@ export function settingsParse(settings: unknown): Settings {
         ? raw.schemaVersion
         : SUPPORTED_SCHEMA_VERSION;
     const initial = parseProtocolAccountSettings(raw);
-    const migrated = applyAccountSettingsCompatibilityMigrations({
+    const { settings: migrated, needsLegacyVoiceRoundTrip } = applyAccountSettingsCompatibilityMigrations({
         input: raw,
         settings: initial,
         inputSchemaVersion,
         supportedSchemaVersion: SUPPORTED_SCHEMA_VERSION,
     });
-    const canonical = stripRetiredNewSessionSettings(migrated === initial ? initial : parseProtocolAccountSettings(migrated));
+    // Retain the full round trip for legacy Voice recovery, which can construct
+    // nested carriers. Ordinary migrations validate their changed fields in place.
+    const canonical = stripRetiredNewSessionSettings(
+        needsLegacyVoiceRoundTrip ? parseProtocolAccountSettings(migrated) : migrated,
+    );
     const local = parseLocalAccountSettings(raw);
     const merged = {
         ...canonical,
@@ -447,10 +450,7 @@ export function settingsParse(settings: unknown): Settings {
     const migrationInput = { ...projected } as Record<string, unknown>;
     const migratedLegacyChat = !isCurrentWriterPredecessorVoiceProjection(raw.voice)
         && migrateLegacyVoiceOpenAiChatProvider(raw, migrationInput);
-    // Compatibility ingress can retain nested Voice credential recovery
-    // carriers that need the existing Protocol/Voice round trip. Only the
-    // unchanged current-input path can reuse its already validated projection.
-    if (migrated === initial && !migratedLegacyChat) {
+    if (!needsLegacyVoiceRoundTrip && !migratedLegacyChat) {
         return projectRuntimeAccountSettings(projected) as Settings;
     }
     const migratedCanonical = stripRetiredNewSessionSettings(parseProtocolAccountSettings(migrationInput));

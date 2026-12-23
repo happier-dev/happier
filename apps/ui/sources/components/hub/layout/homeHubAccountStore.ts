@@ -1,7 +1,11 @@
-import { getHomeHubDefaultLayoutV1, HomeHubMutationErrorV1, createHomeHubArtifactPortV1, type HomeHubArtifactTransportV1,
-    type HomeHubLayoutIntent, type HomeHubLayoutValue } from '@happier-dev/protocol/home';
+import { getHomeHubDefaultLayoutV1, HomeHubMutationErrorV1,
+    createHomeHubArtifactPortV1, type HomeHubArtifactTransportV1, type HomeHubDefaultUsageBasisV1, type HomeHubLayoutIntent,
+    type HomeHubLayoutValue } from '@happier-dev/protocol/home';
+import type { WorkBoardArtifactRevisionV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { HomeHubLayoutWarmCache } from '@/sync/domains/state/warmCachePersistence';
+import { areSnapshotProjectionsEquivalent, retainIfEqual } from '@/sync/domains/state/structuralSharing';
 
 export type HomeHubReadState = Readonly<{
     layout: HomeHubLayoutValue;
@@ -15,22 +19,14 @@ export type HomeHubReadState = Readonly<{
     failedIntent?: HomeHubLayoutIntent;
 }>;
 
-/** A validated mutation receipt survived, but its subsequent projection read did not. */
-export class HomeHubAcknowledgedProjectionReadError extends Error {
-    readonly code: string;
-    constructor(error: unknown) {
-        super('Home layout projection unavailable after acknowledgement');
-        this.code = error instanceof Error && 'code' in error && typeof error.code === 'string'
-            ? error.code : 'home_hub_projection_unavailable';
-    }
-}
-
 /** A mounted projection of the Artifact owner. Only Actions admit and acknowledge edits. */
 export function createHomeHubAccountStore(input: Readonly<{
     accountId: string;
     transport: HomeHubArtifactTransportV1;
     isCurrent(): boolean;
-    execute(intent: HomeHubLayoutIntent): Promise<HomeHubLayoutValue>;
+    read?: () => Promise<HomeHubLayoutValue>;
+    defaultUsage?: Readonly<{ read(): HomeHubDefaultUsageBasisV1; subscribe(listener: () => void): () => void }>;
+    execute(intent: HomeHubLayoutIntent, onRevision: (revision: WorkBoardArtifactRevisionV1) => void): Promise<HomeHubLayoutValue | undefined>;
     initialProjection?: HomeHubLayoutWarmCache | null;
     readWarmProjection?(): Promise<HomeHubLayoutWarmCache | null>;
     persistProjection?(projection: HomeHubLayoutWarmCache | null): void;
@@ -38,7 +34,7 @@ export function createHomeHubAccountStore(input: Readonly<{
     let state: HomeHubReadState = input.initialProjection
         ? { layout: input.initialProjection.layout, status: 'ready', hasSnapshot: true, preview: true, isWriting: false, pendingIntents: [] }
         : { layout: getHomeHubDefaultLayoutV1(), status: 'loading', hasSnapshot: false, isWriting: false, pendingIntents: [] };
-    let heldRevision: Readonly<{ headerVersion: number; bodyVersion: number }> | null = null;
+    let heldRevision: WorkBoardArtifactRevisionV1 | null = null;
     let warmProjectionRead = false;
     let readCompleted = false;
     let writes = 0;
@@ -47,20 +43,53 @@ export function createHomeHubAccountStore(input: Readonly<{
     const listeners = new Set<() => void>();
     const set = (next: HomeHubReadState) => {
         if (!input.isCurrent()) return;
-        if (JSON.stringify(state) === JSON.stringify(next)) return;
-        if (JSON.stringify(state.layout) === JSON.stringify(next.layout)) next = { ...next, layout: state.layout };
-        state = next;
+        const layout = retainIfEqual(state.layout, next.layout);
+        const retained = layout === next.layout ? next : { ...next, layout };
+        if (layout === state.layout && areSnapshotProjectionsEquivalent(state, retained)) return;
+        state = retained;
         for (const listener of listeners) listener();
     };
-    let readRevision: Readonly<{ headerVersion: number; bodyVersion: number }> | null = null;
+    let readRevision: WorkBoardArtifactRevisionV1 | null = null;
+    let holdsAbsence = false;
+    let detachUsage: (() => void) | undefined;
+    const projectDefault = () => {
+        if (input.isCurrent() && holdsAbsence && input.defaultUsage) {
+            set({ ...state, layout: getHomeHubDefaultLayoutV1(input.defaultUsage.read()) });
+        }
+    };
+    const reconcileUsage = () => {
+        if (holdsAbsence && listeners.size && input.defaultUsage && input.isCurrent()) {
+            if (!detachUsage) {
+                detachUsage = input.defaultUsage.subscribe(projectDefault);
+                projectDefault();
+            }
+        } else {
+            detachUsage?.();
+            detachUsage = undefined;
+        }
+    };
     const reader = createHomeHubArtifactPortV1(input.transport, {
         accountId: input.accountId,
         shouldContinue: input.isCurrent,
+        readDefaultUsageBasis: input.defaultUsage?.read,
         onLayout: (_layout, revision) => {
             readRevision = revision ?? null;
         },
     });
-    const errorCode = (error: unknown) => error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'home_hub_unavailable';
+    const holdsRevision = (observed: Readonly<{ headerVersion: number; bodyVersion?: number }>): boolean => Boolean(
+        heldRevision && heldRevision.headerVersion >= observed.headerVersion
+        && (observed.bodyVersion === undefined || heldRevision.bodyVersion >= observed.bodyVersion),
+    );
+    function acceptArtifactLayout(layout: HomeHubLayoutValue, revision: WorkBoardArtifactRevisionV1) {
+        if (!input.isCurrent() || holdsRevision(revision)) return;
+        readCompleted = true;
+        heldRevision = revision;
+        input.persistProjection?.({ ...revision, layout });
+        holdsAbsence = false;
+        reconcileUsage();
+        set({ ...state, layout, status: state.failedIntent ? 'error' : 'ready', hasSnapshot: true, preview: undefined });
+    }
+    const errorCode = (error: unknown) => readActionErrorCodeV1(error) ?? 'home_hub_unavailable';
     const prepaint = async () => {
         if (warmProjectionRead || !input.readWarmProjection || state.hasSnapshot || !input.isCurrent()) return;
         warmProjectionRead = true;
@@ -77,22 +106,29 @@ export function createHomeHubAccountStore(input: Readonly<{
         if (!input.isCurrent()) return Promise.resolve();
         if (refreshing) return refreshing;
         const before = writes;
+        const beforeRevision = heldRevision;
         readRevision = null;
         void prepaint();
-        refreshing = reader.read().then(layout => {
+        refreshing = (input.read ?? reader.read)().then(layout => {
             readCompleted = true;
             const revision = readRevision;
-            if (before === writes) {
-                if (input.isCurrent() && revision
-                    && (!heldRevision || revision.headerVersion > heldRevision.headerVersion || revision.bodyVersion > heldRevision.bodyVersion)) {
-                    heldRevision = revision;
-                }
-                if (input.isCurrent()) input.persistProjection?.(revision ? { ...revision, layout } : null);
-                set({ layout, status: state.failedIntent ? 'error' : 'ready', hasSnapshot: true,
-                    isWriting: state.isWriting, pendingIntents: state.pendingIntents,
-                    ...(state.failedIntent ? { failedIntent: state.failedIntent, errorCode: state.errorCode } : {}) });
+            if (!input.isCurrent() || before !== writes) return;
+            if (revision) {
+                if (heldRevision && (heldRevision.headerVersion > revision.headerVersion || heldRevision.bodyVersion > revision.bodyVersion)) return;
+                acceptArtifactLayout(layout, revision);
+            } else {
+                if (beforeRevision !== heldRevision) return;
+                heldRevision = null;
+                input.persistProjection?.(null);
+                holdsAbsence = !input.read;
+                set({ ...state, layout, status: state.failedIntent ? 'error' : 'ready', hasSnapshot: true, preview: undefined,
+                    errorCode: state.failedIntent ? state.errorCode : undefined });
+                reconcileUsage();
             }
-        }, error => { if (before === writes) set({ ...state, status: 'error', errorCode: errorCode(error) }); })
+            if (state.status === 'error' && !state.failedIntent) set({ ...state, status: 'ready', errorCode: undefined });
+        }, error => {
+            if (before === writes && beforeRevision === heldRevision) set({ ...state, status: 'error', errorCode: errorCode(error) });
+        })
             .finally(() => { readRevision = null; refreshing = null; });
         return refreshing;
     };
@@ -110,16 +146,16 @@ export function createHomeHubAccountStore(input: Readonly<{
             }
             writes++;
             try {
-                const layout = await input.execute(queuedIntent);
-                set({ layout, status: 'ready', hasSnapshot: true, isWriting: state.isWriting, pendingIntents: state.pendingIntents });
+                let revision: WorkBoardArtifactRevisionV1 | undefined;
+                const committed = await input.execute(queuedIntent, observed => { revision = observed; });
+                if (!input.isCurrent()) return;
+                if (committed && revision) acceptArtifactLayout(committed, revision);
+                // Universal Actions publish the scoped Artifact; their receipt does not carry layout content.
+                const layout = committed && !revision ? committed : state.layout;
+                set({ layout, status: 'ready', hasSnapshot: state.hasSnapshot || committed !== undefined,
+                    isWriting: state.isWriting, pendingIntents: state.pendingIntents });
+                if (holdsAbsence) projectDefault();
             } catch (error) {
-                if (error instanceof HomeHubAcknowledgedProjectionReadError) {
-                    // The invoker keeps its actual ACK. Recovery rereads the projection,
-                    // never replays the mutation whose receipt was already validated.
-                    set({ layout: state.layout, status: 'error', hasSnapshot: state.hasSnapshot,
-                        isWriting: state.isWriting, pendingIntents: state.pendingIntents, errorCode: errorCode(error) });
-                    return;
-                }
                 set({ ...state, status: 'error', failedIntent: queuedIntent, errorCode: errorCode(error) });
                 if (options?.rethrow) throw error;
             }
@@ -135,13 +171,18 @@ export function createHomeHubAccountStore(input: Readonly<{
     };
     return {
         getSnapshot: () => state,
-        holdsRevision: (observed: Readonly<{ headerVersion: number; bodyVersion?: number }>): boolean => Boolean(
-            heldRevision && heldRevision.headerVersion >= observed.headerVersion
-            && (observed.bodyVersion === undefined || heldRevision.bodyVersion >= observed.bodyVersion),
-        ),
-        subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        holdsArtifact: (observed: Parameters<typeof holdsRevision>[0] | undefined) =>
+            observed ? holdsRevision(observed) : holdsAbsence,
+        acceptArtifactLayout,
+        subscribe(listener: () => void) {
+            listeners.add(listener);
+            reconcileUsage();
+            return () => { listeners.delete(listener); reconcileUsage(); };
+        },
         prepaint, refresh, dispatch,
         retire() {
+            holdsAbsence = false;
+            reconcileUsage();
             // Retirement publishes no new Account content; it only ends this old queue's busy presentation.
             if (!state.isWriting) return;
             state = { ...state, isWriting: false, pendingIntents: [] };

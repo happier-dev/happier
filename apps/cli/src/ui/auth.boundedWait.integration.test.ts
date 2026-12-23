@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,7 +14,7 @@ function pendingRelay({
     const app = fastify({ logger: false });
     app.get('/v1/features', async (_req, reply) => reply.send({
         features: {},
-        capabilities: { serverIdentity: { serverIdentityId: 'srv_auth_bounded_wait' } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_auth_bounded_wait' } },
     }));
     app.post('/v1/auth/request', async (_req, reply) => reply.send({
         state: 'requested',
@@ -135,7 +136,8 @@ describe('terminal auth wait bound', () => {
             await expect(doAuth()).resolves.toBeNull();
             const text = output.text();
             expect(text).toMatch(/https:\/\/happier\.dev\/appstore[^]*https:\/\/happier\.dev\/playstore[^]*Scan this QR code/u);
-            expect(text).toContain('- [|] Waiting for authentication');
+            expect(text).toContain('Waiting for authentication');
+            expect(text).not.toMatch(/\x1b\[\d*A|\x1b\[(?:[023])?J/u);
             expect(clear).not.toHaveBeenCalled();
         } finally {
             clear.mockRestore();

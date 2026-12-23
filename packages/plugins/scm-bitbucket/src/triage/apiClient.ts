@@ -69,9 +69,10 @@ export type BitbucketTriageApiClient = Readonly<{
     body?: unknown;
     signal?: AbortSignal;
   }>): Promise<BitbucketJsonResponse>;
-  /** Reads Bitbucket's one non-JSON success resource through its documented redirect. */
+  /** Reads a raw diff, following redirects only for the pull request resource. */
   requestRawDiff(input: Readonly<{
     url: string;
+    redirect: 'follow' | 'error';
     signal?: AbortSignal;
   }>): Promise<
     | Readonly<{ ok: true; kind: 'available'; text: string }>
@@ -229,32 +230,32 @@ export function createBitbucketTriageApiClient(
         return { ok: false, failure: classifyBitbucketTransportFailure(error) };
       }
 
-      let redirected: Awaited<ReturnType<HttpService['request']>>;
+      let response: Awaited<ReturnType<HttpService['request']>>;
       try {
         // The HTTP owner preserves same-origin credentials and strips them across
         // origins. Browser Fetch cannot expose a manual redirect's Location.
-        redirected = await input.http.request({
+        response = await input.http.request({
           url,
           method: 'GET',
           headers: { Accept: 'text/plain', ...headers },
-          redirect: 'follow',
+          redirect: request.redirect,
         }, { ...(request.signal === undefined ? {} : { signal: request.signal }) });
       } catch (error) {
         return { ok: false, failure: classifyBitbucketTransportFailure(error) };
       }
-      if (redirected.status === 555) return { ok: true, kind: 'tooLarge' };
-      if (redirected.status !== 200) {
+      if (response.status === 555) return { ok: true, kind: 'tooLarge' };
+      if (response.status !== 200) {
         return {
           ok: false,
           failure: classifyBitbucketHttpFailure({
-            status: redirected.status,
-            headers: redirected.headers,
+            status: response.status,
+            headers: response.headers,
             body: null,
             nowMs: input.now(),
           }),
         };
       }
-      return { ok: true, kind: 'available', text: new TextDecoder().decode(redirected.body) };
+      return { ok: true, kind: 'available', text: new TextDecoder().decode(response.body) };
     },
   };
 }

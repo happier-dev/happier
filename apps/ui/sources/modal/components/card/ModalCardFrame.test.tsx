@@ -506,6 +506,19 @@ describe('ModalCardFrame', () => {
         expect(withFooter - footerOnly).toBe(34);
     });
 
+    it('stands a menu sheet\'s footer on the menu text edge, with its band and rows (Visual Check p323)', async () => {
+        const { ModalCardFrame } = await import('./ModalCardFrame');
+        const { MENU_ROW_METRICS } = await import('@/components/ui/lists/itemDensityMetrics');
+        const screen = await renderScreen(React.createElement(ModalCardFrame, {
+            children: React.createElement('Child'), title: 'Export rows', presentation: 'sheet', headerInset: 'menu', testID: 'sheet',
+            footer: React.createElement('Footer'),
+        }));
+        const footer = screen.findAllHostsByTestId('modal-card-footer')[0]!;
+        const style = flattenStyle(footer.props.style);
+        expect(style.paddingLeft ?? style.paddingHorizontal).toBe(MENU_ROW_METRICS.paddingHorizontalPx);
+        expect(style.paddingRight ?? style.paddingHorizontal).toBe(MENU_ROW_METRICS.paddingHorizontalPx);
+    });
+
     it('renders a close button that calls onClose', async () => {
         const { ModalCardFrame } = await import('./ModalCardFrame');
 

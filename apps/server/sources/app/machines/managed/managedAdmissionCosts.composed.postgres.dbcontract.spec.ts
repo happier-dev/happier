@@ -192,7 +192,7 @@ it('shares a controller opening across Accounts while selecting only their eligi
         const automation = await db.automation.create({ data: { accountId, name: 'Fixture', templateVersion: 2,
             templateCiphertext: recipe.serialized } });
         const now = new Date();
-        const run = await db.automationRun.create({ data: { accountId, automationId: automation.id, causeKind: 'manual', causeOccurredAt: now, scheduledAt: now, dueAt: now } });
+        const run = await db.automationRun.create({ data: { accountId, linkedAccountId: accountId, automationId: automation.id, causeKind: 'manual', causeOccurredAt: now, scheduledAt: now, dueAt: now } });
         const delivery = await queueWebhook(accountId, presetId, controller.id);
         return [run.id, delivery.id];
     };

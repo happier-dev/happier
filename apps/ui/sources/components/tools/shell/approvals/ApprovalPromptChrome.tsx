@@ -4,6 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import {
   HappierApprovalPromptChrome,
   resolveHappierWorkStatusGlyphColor,
+  type HappierApprovalPromptChromeProps,
   type HappierApprovalPromptTextRender,
 } from '@happier-dev/plugin-ui/presentation';
 
@@ -26,8 +27,15 @@ const renderText: HappierApprovalPromptTextRender = (input) => (
 export type ApprovalPromptRoom = Readonly<{
   boundFor: (cardId: string) => number;
   report: (cardId: string, heights: ApprovalPromptCardHeights | null) => void;
+  /** The card's facts window while an input in it has the focus, so the room can scroll to it; `null` after. */
+  focusFacts?: (cardId: string, window: ApprovalPromptFactsWindow | null) => void;
 }>;
-export type ApprovalPromptCardHeights = Readonly<{ natural: number; minimum: number }>;
+export type ApprovalPromptFactsWindow = NonNullable<Parameters<NonNullable<HappierApprovalPromptChromeProps['onFocusedFacts']>>[0]>;
+/**
+ * `comfortable` (the minimum when omitted): what the room gives a card when it can grow to it. `floor` (the minimum
+ * when omitted): its head and decision, which it never gives up; below its minimum its kept first fact scrolls.
+ */
+export type ApprovalPromptCardHeights = Readonly<{ natural: number; minimum: number; comfortable?: number; floor?: number }>;
 export const ApprovalPromptRoomContext = React.createContext<ApprovalPromptRoom | null>(null);
 
 /**
@@ -42,6 +50,23 @@ export function shareApprovalPromptRoom(available: number,
   const bounds = new Map<string, number>();
   let spare = available;
   for (const [, card] of heights) spare -= card.minimum;
+  if (spare < 0) {
+    // The minimums keep each first fact in view; when they do not fit but every head and decision does, the
+    // decisions come first: each card keeps its floor, the room left goes to the cards that need least first,
+    // and a long first fact scrolls inside its card (J12: a Team defaults request put its buttons below the tray).
+    let floors = available;
+    for (const [, card] of heights) floors -= card.floor ?? card.minimum;
+    if (floors >= 0) {
+      const byNeed = [...heights].sort(([, a], [, b]) => (a.minimum - (a.floor ?? a.minimum)) - (b.minimum - (b.floor ?? b.minimum)));
+      byNeed.forEach(([cardId, card], index) => {
+        const floor = card.floor ?? card.minimum;
+        const give = Math.floor(Math.min(card.minimum - floor, floors / (byNeed.length - index)));
+        bounds.set(cardId, floor + give);
+        floors -= give;
+      });
+      return bounds;
+    }
+  }
   for (const [cardId, card] of heights) {
     bounds.set(cardId, spare <= 0 ? Math.max(card.minimum, Math.min(card.natural, available)) : card.minimum);
   }
@@ -58,7 +83,7 @@ export function shareApprovalPromptRoom(available: number,
 
 /**
  * How tall the tray of shared approval cards may be. It keeps its usual share of the composer, but grows to hold
- * every shown card's head and decision whole (`decisionsPx`, their measured minimums), so no action of the
+ * every shown card's head and decision whole (`decisionsPx`, their comfortable heights), so no action of the
  * decision sits under the input (R144-A: a 70 px command rule put Stop under the composer at 390). It never
  * grows past the room the rest of the composer leaves (`ceilingPx`); past that the tray scrolls. Until the cards
  * and the composer are measured it keeps its share.
@@ -100,6 +125,7 @@ export const ApprovalPromptChrome = React.memo(function ApprovalPromptChrome(
     children?: React.ReactNode;
     /** The decision row (or its settled outcome). */
     footer?: React.ReactNode;
+    decisionContext?: HappierApprovalPromptChromeProps['decisionContext'];
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -107,8 +133,11 @@ export const ApprovalPromptChrome = React.memo(function ApprovalPromptChrome(
   const room = React.useContext(ApprovalPromptRoomContext);
   const cardId = React.useId();
   const report = room?.report;
+  const focusFacts = room?.focusFacts;
   const onMeasure = React.useCallback((heights: ApprovalPromptCardHeights) => report?.(cardId, heights), [cardId, report]);
   React.useEffect(() => () => report?.(cardId, null), [cardId, report]);
+  const onFocusedFacts = React.useCallback((window: ApprovalPromptFactsWindow | null) => focusFacts?.(cardId, window), [cardId, focusFacts]);
+  React.useEffect(() => () => focusFacts?.(cardId, null), [cardId, focusFacts]);
   // Facts hidden by the card's bound fade into the card's own fill, or, for an inline prompt (only the composer's
   // attention tray bounds one), into the tray it sits on; never a hard cut, as deep as the shared chrome says.
   const traySurface = theme.colors.surface.tray;
@@ -120,6 +149,7 @@ export const ApprovalPromptChrome = React.memo(function ApprovalPromptChrome(
       {...props}
       maxHeight={room ? room.boundFor(cardId) : undefined}
       onMeasure={room ? onMeasure : undefined}
+      onFocusedFacts={focusFacts ? onFocusedFacts : undefined}
       renderFactsEdgeFade={renderFactsEdgeFade}
       cardRadius={theme.parts.approvalCard.radius}
       spacing={{ small: theme.space.s8, medium: theme.space.s12 }}

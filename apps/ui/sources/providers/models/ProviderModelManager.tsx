@@ -6,6 +6,7 @@ import { serializeModelVisibilityRefV1, type ModelVisibilityRefV1, type Provider
 import type {
     DaemonProviderModelProjectionGroupV1,
     DaemonProviderModelProjectionRowV1,
+    DaemonProviderModelRowV1,
 } from '@happier-dev/protocol/rpc';
 
 import { Switch } from '@/components/ui/forms/Switch';
@@ -43,6 +44,7 @@ type ProviderModelManagerRow = Readonly<{
     confidence?: DaemonProviderModelProjectionRowV1['confidence'];
     catalog: DaemonProviderModelProjectionRowV1['catalog'];
     loadState: DaemonProviderModelProjectionRowV1['loadState'];
+    unloadInstanceId?: DaemonProviderModelRowV1['unloadInstanceId'];
     visibility: DaemonProviderModelProjectionRowV1['visibility'];
 }>;
 
@@ -78,6 +80,7 @@ function ModelVisibilityAccessory(props: Readonly<{
     onEditGeneration?: () => void;
     onShowOnly?: () => void;
     onLoad?: () => void;
+    onUnload?: () => void | Promise<void>;
     onCancelLoad?: () => void;
     loading?: boolean;
 }>): React.ReactElement {
@@ -122,6 +125,12 @@ function ModelVisibilityAccessory(props: Readonly<{
             testID: 'provider-model-manager.edit-generation',
             title: t('settingsProviders.models.generationSettings'),
             onSelect: props.onEditGeneration,
+        }] : []),
+        ...(props.onUnload ? [{
+            id: 'unload',
+            testID: 'provider-model-manager.unload',
+            title: t('settingsProviders.models.unload'),
+            onSelect: props.onUnload,
         }] : []),
         ...(props.onRemove ? [{
             id: 'remove',
@@ -404,6 +413,7 @@ export function buildProviderModelManagerSections(input: Readonly<{
     onEditGenerationSettings?: (connectionId: string, modelId: string) => void;
     onShowOnly?: (ref: ModelVisibilityRefV1) => void;
     onLoadModel?: (connectionId: string, modelId: string) => void;
+    onUnloadModel?: (connectionId: string, instanceId: string) => void | Promise<void>;
     onCancelModelLoad?: () => void;
     onOpenConnection?: (connectionId: string) => void;
     loadingModelKey?: string | null;
@@ -519,6 +529,7 @@ export function buildProviderModelManagerSections(input: Readonly<{
                         : 'visible',
             });
             const loading = input.loadingModelKey === providerModelRowKey(group.connectionId, row.ref.modelId);
+            const unloadInstanceId = row.unloadInstanceId;
             if (collapsedSource) {
                 // The picker keeps a hidden source's favorites and default; nothing else is listed here.
                 const favorite = isFavorite(group.connectionId, row.ref.modelId);
@@ -582,6 +593,9 @@ export function buildProviderModelManagerSections(input: Readonly<{
                             && row.loadState === 'unloaded'
                             && input.onLoadModel
                             ? () => input.onLoadModel?.(group.connectionId, row.ref.modelId)
+                            : undefined}
+                        onUnload={!input.readOnly && unloadInstanceId !== undefined && input.onUnloadModel
+                            ? () => input.onUnloadModel?.(group.connectionId, unloadInstanceId)
                             : undefined}
                         onCancelLoad={loading ? input.onCancelModelLoad : undefined}
                         loading={loading}
@@ -677,6 +691,7 @@ export function ProviderModelManager(props: Readonly<{
     onEditGenerationSettings?: (connectionId: string, modelId: string) => void;
     onShowOnly?: (ref: ModelVisibilityRefV1) => void;
     onLoadModel?: (connectionId: string, modelId: string) => void;
+    onUnloadModel?: (connectionId: string, instanceId: string) => void | Promise<void>;
     onCancelModelLoad?: () => void;
     onOpenConnection?: (connectionId: string) => void;
     loadingModelKey?: string | null;
@@ -707,6 +722,7 @@ export function ProviderModelManager(props: Readonly<{
     const canEditGenerationSettings = props.onEditGenerationSettings !== undefined;
     const canShowOnly = props.onShowOnly !== undefined;
     const canLoadModel = props.onLoadModel !== undefined;
+    const canUnloadModel = props.onUnloadModel !== undefined;
     const canCancelModelLoad = props.onCancelModelLoad !== undefined;
     const canOpenConnection = props.onOpenConnection !== undefined;
     const onSetVisibility = useEventCallback((ref: ModelVisibilityRefV1, hidden: boolean) => {
@@ -727,6 +743,9 @@ export function ProviderModelManager(props: Readonly<{
     const onLoadModel = useEventCallback((connectionId: string, modelId: string) => {
         props.onLoadModel?.(connectionId, modelId);
     });
+    const onUnloadModel = useEventCallback((connectionId: string, instanceId: string) => (
+        props.onUnloadModel?.(connectionId, instanceId)
+    ));
     const onCancelModelLoad = useEventCallback(() => {
         props.onCancelModelLoad?.();
     });
@@ -745,6 +764,7 @@ export function ProviderModelManager(props: Readonly<{
         ...(canEditGenerationSettings ? { onEditGenerationSettings } : {}),
         ...(canShowOnly ? { onShowOnly } : {}),
         ...(canLoadModel ? { onLoadModel } : {}),
+        ...(canUnloadModel ? { onUnloadModel } : {}),
         ...(canCancelModelLoad ? { onCancelModelLoad } : {}),
         ...(canOpenConnection ? { onOpenConnection } : {}),
         loadingModelKey: props.loadingModelKey,
@@ -752,6 +772,7 @@ export function ProviderModelManager(props: Readonly<{
     }), [
         props.grouping,
         canLoadModel,
+        canUnloadModel,
         canCancelModelLoad,
         canOpenConnection,
         canRemoveManualModel,
@@ -764,6 +785,7 @@ export function ProviderModelManager(props: Readonly<{
         props.readOnly,
         nativeModels,
         onLoadModel,
+        onUnloadModel,
         onCancelModelLoad,
         onOpenConnection,
         onRemoveManualModel,

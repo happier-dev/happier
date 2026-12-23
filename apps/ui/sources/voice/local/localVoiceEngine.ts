@@ -19,6 +19,7 @@ import {
 } from '@/voice/runtime/input/recordedAudioTranscriptionController';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { voiceAgentSessions } from '@/voice/agent/voiceAgentSessions';
+import { beginLocalVoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { VoiceRunStopUnconfirmedError } from '@/voice/runtime/execution/voiceRunStopReconciliation';
 import { speakAssistantText } from '@/voice/output/speakAssistantText';
 import { localVoiceTtsController } from '@/voice/backends/tts/localVoiceTtsController';
@@ -96,6 +97,7 @@ import {
 } from '@/voice/context/voiceHooks';
 
 import { createNativeVoicePermissionInput, type NativeVoicePermissionInput } from './nativeVoicePermissionInput';
+import { isAbortError } from '@/sync/http/abortError';
 
 let activeNativePermissionInput: NativeVoicePermissionInput | null = null;
 let inFlight: Promise<void> | null = null;
@@ -284,6 +286,8 @@ function acquireCaptureAdmission(
     } : {}),
   };
   captureAdmission = nextAdmission;
+  const localDecisionLedger = beginLocalVoiceSpokenDecisionLedger();
+  nextAdmission.captureAbortController.signal.addEventListener('abort', localDecisionLedger.dispose, { once: true });
   if (currentUiContext) {
     nextAdmission.accountScopeCurrentness = captureActiveServerAccountScopeCurrentness();
     nextAdmission.accountLifetimeRetirementRegistration =
@@ -591,11 +595,17 @@ async function ensureLocalConversationBindingForSession(
       onAgentSelection,
       signal: preparationController.signal,
     });
-    await voiceAgentSessions.prepareAgentSelection(
-      controlSessionId,
-      preparationController.signal,
-      binding?.carrierPreparation,
-    );
+    // The Run's prompt preparation reads the carrier binding, and the Run starts
+    // after this returns: overlap the binding write with Agent selection, then
+    // finish only once that write has committed.
+    await Promise.all([
+      voiceAgentSessions.prepareAgentSelection(
+        controlSessionId,
+        preparationController.signal,
+        binding?.carrierPreparation,
+      ),
+      binding?.persistence,
+    ]);
   } catch (error) {
     if (!localVoicePreparationAttemptGuard.isCurrent(attempt)) {
       return false;
@@ -780,8 +790,7 @@ function isUnsupportedVoiceAgentPrewarmError(error: unknown): boolean {
 }
 
 function isAbortedVoiceTurnError(error: unknown): boolean {
-  if (typeof DOMException !== 'undefined' && error instanceof DOMException && error.name === 'AbortError') return true;
-  if (error instanceof Error && error.name === 'AbortError') return true;
+  if (isAbortError(error)) return true;
   return error instanceof Error && error.message === 'turn_aborted';
 }
 

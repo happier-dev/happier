@@ -2,6 +2,7 @@ import * as React from 'react';
 import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useShallow } from 'zustand/react/shallow';
 import type { ProviderErrorV1} from '@happier-dev/protocol/providers/errors';
+import { normalizeProviderExperimentalConfirmationAgentTargetKeyV1 } from '@happier-dev/protocol/providers/settings/v1';
 import type { SessionModelSelectionV1} from '@happier-dev/protocol/providers/selection/v1';
 import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import type { DaemonProviderBindingStatusResponseV1 } from '@happier-dev/protocol/rpc';
@@ -97,6 +98,9 @@ export function useProviderBindingStatus(input: Readonly<{
     const connectionId = input.launchBinding?.connectionId;
     const agentTargetKey = input.selection?.ref.agentTargetKey;
     const modelId = input.selection?.ref.modelId;
+    const confirmationAgentTargetKey = agentTargetKey
+        ? normalizeProviderExperimentalConfirmationAgentTargetKeyV1(agentTargetKey)
+        : undefined;
     // Observe only this binding's producer-owned facts. An unrelated catalog
     // publication is not a reason to repeat the daemon's full binding read.
     const bindingFacts = useProviderCatalogSelection(useShallow((snapshot: ProviderCatalogSnapshot | null) => {
@@ -109,10 +113,9 @@ export function useProviderBindingStatus(input: Readonly<{
             secrets?.account ?? null,
             input.machineId ? secrets?.byMachineId?.[input.machineId] ?? null : null,
             connectionId && modelId ? readProviderCatalogModel(snapshot?.scope, connectionId, modelId) : null,
-            catalog?.experimentalBindingConfirmations.find(row => row.connectionId === connectionId
-                && row.agentTargetKey === agentTargetKey && row.modelId === null) ?? null,
-            catalog?.experimentalBindingConfirmations.find(row => row.connectionId === connectionId
-                && row.agentTargetKey === agentTargetKey && row.modelId === modelId) ?? null,
+            ...(catalog?.experimentalBindingConfirmations.filter(row => row.connectionId === connectionId
+                && (row.modelId === null || row.modelId === modelId)
+                && normalizeProviderExperimentalConfirmationAgentTargetKeyV1(row.agentTargetKey) === confirmationAgentTargetKey) ?? []),
         ] as const;
     }), binding?.scope ?? null, { enabled: requestable });
     const contributionKey = bindingFacts[0]?.source.kind === 'contribution'

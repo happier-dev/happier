@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { useGlobalSearchParams } from '@/components/appShell/workspace/destinationRoute';
+import { useDestinationGlobalParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
@@ -22,8 +22,7 @@ export const DiscussionsColumn = React.memo(function DiscussionsColumn(
     surface?: 'plane' | 'page';
   }>,
 ) {
-  const params = useGlobalSearchParams<{ serverId?: string | string[] }>();
-  const routeServerId = readSessionRouteServerId(params);
+  const routeServerId = useDestinationGlobalParamsSelector(readSessionRouteServerId);
   const activeScope = useActiveServerAccountScope();
   const serverId = routeServerId ?? activeScope?.serverId ?? null;
   const requestedServerIds = React.useMemo(

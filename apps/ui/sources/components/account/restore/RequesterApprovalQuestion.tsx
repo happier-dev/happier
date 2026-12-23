@@ -10,7 +10,7 @@ export type RequesterApprovalStage =
     | Readonly<{ kind: 'checking' }>
     | Readonly<{ kind: 'ready' }>
     | Readonly<{ kind: 'adding' }>
-    | Readonly<{ kind: 'problem'; problem: RequesterApprovalProblem; reason: string }>;
+    | Readonly<{ kind: 'problem'; problem: RequesterApprovalProblem; reason: string; title?: string }>;
 
 const PHASES: Readonly<Record<RequesterApprovalStage['kind'], ConnectFamilyPhase>> = {
     checking: 'checking',
@@ -19,8 +19,15 @@ const PHASES: Readonly<Record<RequesterApprovalStage['kind'], ConnectFamilyPhase
     problem: 'problem',
 };
 
-/** "Marta’s phone wasn’t added" — the device's own name, or the unnamed sentence when the code carried none. */
+/** The sheet's title: "Marta’s phone wasn’t added" — the device's own name, or the unnamed words when the code carried none. */
 export function requesterDeviceNotAddedTitle(deviceLabel: string | null): string {
+    return deviceLabel
+        ? t('connect.requesterDeviceNotAddedTitleNamed', { device: deviceLabel })
+        : t('connect.requesterDeviceNotAddedTitleUnnamed');
+}
+
+/** The same fact as a sentence in a notice line ("Marta’s phone wasn’t added. Its code works until 9:22 PM."). */
+export function requesterDeviceNotAddedSentence(deviceLabel: string | null): string {
     return deviceLabel
         ? t('connect.requesterDeviceNotAddedNamed', { device: deviceLabel })
         : t('connect.requesterDeviceNotAddedUnnamed');
@@ -42,6 +49,8 @@ export function RequesterApprovalQuestion(props: Readonly<{
     /** The sheet's close; absent while the Home is committing the approval. */
     onClose?: () => void;
     onTryAgain: () => Promise<void> | void;
+    repairAction?: AuthRouteStepAction;
+    repairContent?: React.ReactNode;
     onScanAgain: () => void;
     onOpenDevices: () => void;
     onGoHome: () => void;
@@ -59,8 +68,9 @@ export function RequesterApprovalQuestion(props: Readonly<{
         title = undefined;
         subtitle = undefined;
     } else if (stage.kind === 'ready') {
+        // The primary names what the title asks about: the phone when the code named it, the device when it did not.
         // The press resolves when the approval settles, so the shared button carries its activity meanwhile.
-        primary = { testID: 'restore-enrollment-approve', label: t('connect.addRequesterDevice'), onPress: props.onAdd, iconName: null };
+        primary = { testID: 'restore-enrollment-approve', label: props.deviceLabel ? t('connect.addRequesterDevice') : t('connect.addRequesterDeviceUnnamed'), onPress: props.onAdd, iconName: null };
         secondary = { testID: 'restore-enrollment-cancel', label: t('connect.dontAddRequesterDevice'), onPress: props.onDontAdd };
     } else if (stage.kind === 'adding') {
         // Lab: the primary says Adding… and nothing else is offered until the Home answers.
@@ -99,6 +109,10 @@ export function RequesterApprovalQuestion(props: Readonly<{
                 subtitle = stage.reason;
                 break;
         }
+        if (stage.title) {
+            title = stage.title;
+            subtitle = stage.reason;
+        }
         const next: AuthRouteStepAction | undefined = problem.next === 'try_again'
             ? { testID: 'restore-enrollment-retry', label: t('surfaceState.tryAgain'), onPress: props.onTryAgain, iconName: null }
             : problem.next === 'scan_again'
@@ -106,8 +120,8 @@ export function RequesterApprovalQuestion(props: Readonly<{
                 : problem.next === 'open_devices'
                     ? { testID: 'restore-enrollment-open-devices', label: t('connect.openDevices'), onPress: props.onOpenDevices, iconName: null }
                     : undefined;
-        primary = next ?? { ...goHome, iconName: null };
-        secondary = next ? goHome : undefined;
+        primary = props.repairAction ?? next ?? { ...goHome, iconName: null };
+        secondary = props.repairAction || next ? goHome : undefined;
     }
     return (
         <ConnectFamilyFrame
@@ -120,6 +134,8 @@ export function RequesterApprovalQuestion(props: Readonly<{
             primary={primary}
             secondary={secondary}
             onBack={stage.kind === 'adding' ? undefined : props.onClose}
-        />
+        >
+            {props.repairContent}
+        </ConnectFamilyFrame>
     );
 }

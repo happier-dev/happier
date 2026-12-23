@@ -26,4 +26,4 @@ it('F18b delivers browser instrumentation setup as data to the selected Worktree
     } finally {
         try { await agent?.stop(); } finally { await fixture.stop(); }
     }
-}, 0);
+});

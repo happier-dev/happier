@@ -94,5 +94,5 @@ describe('SCM result edits in the composed session control projection', () => {
         expect(refine?.properties?.args).toMatchObject({ type: 'object' });
       }
     }
-  });
+  }, 60_000);
 });

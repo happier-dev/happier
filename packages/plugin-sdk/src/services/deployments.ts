@@ -1,10 +1,10 @@
 /** @moduleRealm daemon */
 import type { DeploymentTelemetryAssignmentsV1, DeploymentTelemetryCapabilitiesV1, DeploymentTelemetryFunnelV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type {
-    DatabaseAccessSummaryV1, DatabaseOperationClassV1, DatabaseOperationInputV1, DatabaseTargetsListInputV1, DatabaseTargetsListResultV1,
+    DatabaseAccessSummaryV1, DatabaseManagedDeploymentTargetV1, DatabaseOperationClassV1, DatabaseOperationInputV1, DatabaseTargetsListInputV1, DatabaseTargetsListResultV1,
 } from '../database/index.js';
 import type { DatabaseReadAccessAttachInputV1, DatabaseReadAccessCreateInputV1, DatabaseReadAccessSetupResultV1 } from '../database/readAccess.js';
-import type { DeploymentDatabaseResolutionV1 } from '../deploymentTargets.js';
+import type { DeploymentDatabaseEndpointV1, DeploymentDatabaseResolutionV1 } from '../deploymentTargets.js';
 import type { AutomationDatabaseFindingSubjectV1 } from '../events/databaseSubjects.js';
 
 /** Exact deployment admitted by the host's target-role invocation. No paths or source overrides. */
@@ -70,6 +70,8 @@ export interface DeploymentTelemetryServiceV1 {
 
 /** Uses the existing deployment selection, admission and connection-custody owner. */
 export interface DeploymentDatabasesServiceV1 {
+    /** The credential-free endpoint selected for an admitted, exact provider link. */
+    captureConnectionEndpoint?(target: DatabaseManagedDeploymentTargetV1): Promise<DeploymentDatabaseEndpointV1>;
     attachReadAccess?(input: DatabaseReadAccessAttachInputV1): Promise<Extract<DatabaseReadAccessSetupResultV1, { status: 'configured' }>>;
     createReadAccess?(input: DatabaseReadAccessCreateInputV1): Promise<DatabaseReadAccessSetupResultV1>;
     /** Raw collector reads use this invocation's Environment data authority and selected collector,
@@ -80,6 +82,8 @@ export interface DeploymentDatabasesServiceV1 {
         capabilities: DeploymentTelemetryCapabilitiesV1;
         /** For capture.status, whether Home has stamped the collector assignment. */
         assignmentStamped?: boolean;
+        /** The deployment serving from the admitted Environment's runtime Link. */
+        servingDeploymentId?: string | null;
         /** Resolves the selected observation's endpoint through this admitted Environment's collector. */
         readFindingWorkflowSubject?: (endpointKey: string) => Promise<AutomationDatabaseFindingSubjectV1 | undefined>;
         /** Opens the admitted Environment content with the requester's Artifact projection. */

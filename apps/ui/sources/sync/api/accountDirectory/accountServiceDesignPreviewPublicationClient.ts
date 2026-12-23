@@ -131,9 +131,12 @@ export function createAccountServiceDesignPreviewPublicationClient(target: Accou
             return request(CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, 'POST', CloudDesignPreviewPublicationV1Schema,
                 CloudDesignPreviewPublicationCreateV1Schema.parse(input), signal);
         },
-        async read(artifactId: string, signal?: AbortSignal) {
+        async read(artifactId: string, signal?: AbortSignal, options?: Readonly<{ includeBody: true } | { previewBodyVersion: number }>) {
+            const query = !options ? '' : 'previewBodyVersion' in options
+                ? `?previewBodyVersion=${options.previewBodyVersion}` : '?includeBody=true';
             try {
-                return await request(publicationPath(artifactId), 'GET', CloudDesignPreviewPublicationV1Schema, undefined, signal);
+                return await request(publicationPath(artifactId) + query,
+                    'GET', CloudDesignPreviewPublicationV1Schema, undefined, signal);
             } catch (error) {
                 if (typeof error === 'object' && error && Reflect.get(error, 'status') === 404) return null;
                 throw error;

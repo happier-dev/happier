@@ -25,5 +25,10 @@
   "channels.email.setup.authResultsDescription": "Confia en els resultats SPF, DKIM i DMARC que afegeix el teu servidor de recepció.",
   "channels.email.setup.domainsDescription": "Només les adreces d’aquests dominis poden unir-se a una conversa. Separa’ls amb comes; deixa-ho buit per permetre qualsevol domini.",
   "channels.email.setup.historyDescription": "Què cal conservar dels missatges anteriors citats en una resposta.",
-  "channels.email.setup.bodyFormatDescription": "Com s’escriuen les respostes. Markdown, tret que triïs text pla."
+  "channels.email.setup.bodyFormatDescription": "Com s’escriuen les respostes. Markdown, tret que triïs text pla.",
+  "plugins.channel.email.actions.notifications.setup": "Tria la destinació de les notificacions per correu",
+  "plugins.channel.email.actions.channel.setup-v1": "Configura els canals de correu",
+  "plugins.channel.email.actions.channel.connection-test-v1": "Prova la connexió de correu",
+  "plugins.channel.email.actions.channel.endpoint-resolve-v1": "Resol la bústia de destinació",
+  "plugins.channel.email.actions.channel.principal-resolve-v1": "Identifica el compte de correu"
 }

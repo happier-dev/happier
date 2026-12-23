@@ -5,7 +5,6 @@ import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vital
 
 import { createDeferred, renderHook } from '@/dev/testkit';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { MachineResourceClients } from './machineResourceStore';
 import type { MachineResourceRpcResult } from './machineRpc';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -30,7 +29,7 @@ await loadSyncSingletonForTests();
 const { machineResourceStore } = await import('./machineResourceStore');
 const { useMachineResourceRefreshing } = await import('./useMachineResourceSummary');
 
-it('ignores normal samples for 400 passive keys and shows retained-summary revalidation', async () => {
+it('stays quiet for live samples across 400 passive keys and shows retained-summary revalidation', async () => {
     const homes = await serveAccountHomes({ homes: [{ key: 'main', serverUrl: 'https://resource-refresh.test',
         accountId: 'owner', currentAccount: true }], route: () => undefined });
     const serverId = homes.homes.main!.id;
@@ -43,7 +42,7 @@ it('ignores normal samples for 400 passive keys and shows retained-summary reval
         machineId: `worker-${index}`, view: 'summary' as const }));
     const key = keys[399]!;
     const answer = { ok: true, value: snapshot } as const;
-    transport.snapshot.mockResolvedValue(answer).mockResolvedValueOnce({ ok: true, value: { ...snapshot, sample: null } });
+    transport.snapshot.mockResolvedValue(answer);
     type StreamRequest = Parameters<NonNullable<MachineResourceClients['streamClient']>>[0];
     const opened = createDeferred<StreamRequest>();
     transport.stream.mockImplementation(async (request: StreamRequest) => {
@@ -57,46 +56,43 @@ it('ignores normal samples for 400 passive keys and shows retained-summary reval
     const release = machineResourceStore.demand(key);
     const getState = vi.spyOn(machineResourceStore, 'getState');
     const pending = createDeferred<MachineResourceRpcResult<MachineVitalsSnapshotV1>>();
+    const retainedPending = createDeferred<MachineResourceRpcResult<MachineVitalsSnapshotV1>>();
     const anotherPending = createDeferred<MachineResourceRpcResult<MachineVitalsSnapshotV1>>();
-    let refresh: Promise<void> | undefined;
-    let anotherRefresh: Promise<void> | undefined;
+    const reads: Promise<void>[] = [];
     try {
+        // The live stream fills a demanded Machine by itself; that is no refresh of kept values.
         const stream = await opened.promise;
-        // A first sample can arrive by push while an explicit read is pending.
-        expect(hook.getCurrent()).toBe(false);
-        transport.snapshot.mockReturnValueOnce(pending.promise);
-        await act(async () => { refresh = machineResourceStore.read(key); });
-        expect(hook.getCurrent()).toBe(false);
-        await act(async () => stream.onUpdate({ v: 1, kind: 'sample', sample }));
-        await waitForHomeGovernance(() => expect(hook.getCurrent()).toBe(true));
-        await act(async () => { pending.resolve(answer); await refresh; });
+        await act(async () => stream.onUpdate({ v: 1, kind: 'snapshot', snapshot }));
+        expect(machineResourceStore.getState(key).summary?.sampledAt).toBe(sampledAt);
+        expect(transport.snapshot).not.toHaveBeenCalled();
         expect(hook.getCurrent()).toBe(false);
 
         getState.mockClear();
         const nextAt = sampledAt + 15_000;
         await act(async () => stream.onUpdate({ v: 1, kind: 'sample', sample: { ...sample, sampledAt: nextAt } }));
-        const sampleLookups = getState.mock.calls.length;
+        expect(getState).not.toHaveBeenCalled();
         expect(machineResourceStore.getState(key).summary?.sampledAt).toBe(nextAt);
+        await act(async () => release());
 
+        // A first read has nothing kept to refresh; a later one does.
         const other = keys[398]!;
-        await act(async () => machineResourceStore.read(other));
-        const retainedPending = createDeferred<MachineResourceRpcResult<MachineVitalsSnapshotV1>>();
-        try {
-            transport.snapshot.mockReturnValueOnce(retainedPending.promise).mockReturnValueOnce(anotherPending.promise);
-            await act(async () => { refresh = machineResourceStore.read(key); anotherRefresh = machineResourceStore.read(other); });
-            expect(hook.getCurrent()).toBe(true);
-            await act(async () => { retainedPending.resolve(answer); await refresh; });
-            expect(hook.getCurrent()).toBe(true);
-            await act(async () => { anotherPending.resolve(answer); await anotherRefresh; });
-            expect(hook.getCurrent()).toBe(false);
-        } finally {
-            retainedPending.resolve(answer);
-        }
-        expect(sampleLookups).toBe(0);
+        transport.snapshot.mockReturnValueOnce(pending.promise);
+        await act(async () => { reads.push(machineResourceStore.read(other)); });
+        expect(machineResourceStore.isRefreshing(other)).toBe(true);
+        expect(hook.getCurrent()).toBe(false);
+        await act(async () => { pending.resolve(answer); await reads[0]; });
+        expect(hook.getCurrent()).toBe(false);
+
+        transport.snapshot.mockReturnValueOnce(retainedPending.promise).mockReturnValueOnce(anotherPending.promise);
+        await act(async () => { reads.push(machineResourceStore.read(key), machineResourceStore.read(other)); });
+        expect(hook.getCurrent()).toBe(true);
+        await act(async () => { retainedPending.resolve(answer); await reads[1]; });
+        expect(hook.getCurrent()).toBe(true);
+        await act(async () => { anotherPending.resolve(answer); await reads[2]; });
+        expect(hook.getCurrent()).toBe(false);
     } finally {
-        pending.resolve(answer);
-        anotherPending.resolve(answer);
-        await Promise.all([refresh, anotherRefresh]);
+        for (const held of [pending, retainedPending, anotherPending]) held.resolve(answer);
+        await Promise.all(reads);
         getState.mockRestore();
         await hook.unmount();
         release();

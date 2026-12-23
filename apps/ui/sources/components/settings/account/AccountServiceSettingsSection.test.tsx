@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, renderScreen as renderBaseScreen } from '@/dev/testkit';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
@@ -96,21 +97,25 @@ describe('Account Service settings continuation composition', () => {
         expect(getPendingDirectoryHomeEnrollment()).toBeNull();
     });
 
-    it('shows a sign-in service fixed by organization policy as managed, with no way to change it', async () => {
+    it('loads the signed Directory for the managed service without offering a change', async () => {
         // Native startup hands the policy to the renderer through the web runtime config.
+        onTestFinished(installWebLockManagerMock().restore);
+        vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
         vi.stubGlobal('isTauri', true);
-        if (typeof document === 'undefined') vi.stubGlobal('document', {});
+        const browser = new JSDOM('');
+        onTestFinished(() => browser.window.close());
+        vi.stubGlobal('document', browser.window.document);
         if (typeof window === 'undefined') vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
         const runtime = window as unknown as { __HAPPIER_WEB_RUNTIME_CONFIG__?: unknown };
         runtime.__HAPPIER_WEB_RUNTIME_CONFIG__ = { organizationPolicyJson: JSON.stringify({ schemaVersion: 1, organization: 'Example Co',
             accountService: { url: fixture.service.endpointUrl, locked: true } }) };
         try {
+            expect(await TokenStorage.accountDirectoryAuthCredentials.set({
+                endpoint: fixture.service.endpointUrl,
+                serverIdentityId: fixture.service.serverIdentityId,
+            }, { token: fixture.directoryToken })).toBe(true);
             screen = await renderScreen(<ListPresentationProvider value="page"><AccountServiceSettingsSection /></ListPresentationProvider>);
-            // A desktop host keeps the saved sign-in in its secure storage, which this renderer test
-            // has no host for: the section settles on that trouble state, whose header and notice
-            // would otherwise both offer "Change service".
-            await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-custody')
-                ?? screen?.findByTestId('settings-account-service-identity')).not.toBeNull());
+            await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-home-srv_home_b')).not.toBeNull());
             expect(screen.findByTestId('organization-policy-accountService')).not.toBeNull();
             expect(screen.findByTestId('settings-account-service-change-service')).toBeNull();
             expect(screen.findByTestId('settings-account-service-notice-change')).toBeNull();

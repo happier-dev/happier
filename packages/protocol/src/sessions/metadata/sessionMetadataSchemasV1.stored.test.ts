@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  addSessionTeamsToShareStatementV1,
+  addSessionShareRecipientsV1,
   createSessionOwnerMetadataV1,
   projectSessionOwnerCompatibilityViewV1,
   projectSessionSharedMetadataV1,
   projectSessionObservedControlsV1,
   readSessionModesMetadata,
+  removeSessionShareAccountV1,
   SessionOwnerModeCatalogV1Schema,
   SessionOwnerModeCatalogV2Schema,
   SessionSharedMetadataV1Schema,
@@ -14,12 +15,12 @@ import {
 import { readSessionModelsMetadata } from './sessionControlMetadataAliases.js';
 import { SessionPermissionApprovalReviewerClaimV1Schema } from '../permissions/v1.js';
 
-describe('Team share statement', () => {
+describe('Session share statement', () => {
   it('survives the rewrite every metadata writer performs, and stays out of owner-private metadata', () => {
-    const metadata = addSessionTeamsToShareStatementV1(
-      addSessionTeamsToShareStatementV1({ path: '/work', host: 'holder' }, ['team-a']), ['team-b', 'team-a']);
+    const metadata = addSessionShareRecipientsV1({ path: '/work', host: 'holder' },
+      [{ kind: 'team', teamId: 'team-a' }, { kind: 'account', accountId: 'person' }]);
     const sharedMetadata = projectSessionSharedMetadataV1({ metadata });
-    expect(sharedMetadata.teamShareStatementV1).toEqual({ v: 1, teamIds: ['team-a', 'team-b'] });
+    expect(sharedMetadata.teamShareStatementV1).toEqual({ v: 1, teamIds: ['team-a'], accountIds: ['person'] });
     const owner = createSessionOwnerMetadataV1({ metadata });
     if (!owner.ok) throw new Error('Expected owner metadata');
     expect(JSON.stringify(owner.ownerMetadata)).not.toContain('team-a');
@@ -27,9 +28,11 @@ describe('Team share statement', () => {
     expect(projectSessionSharedMetadataV1({ metadata: rewritten }).teamShareStatementV1).toEqual(sharedMetadata.teamShareStatementV1);
   });
 
-  it('commits nothing when the Team is already stated', () => {
-    const metadata = addSessionTeamsToShareStatementV1({}, ['team-a']);
-    expect(addSessionTeamsToShareStatementV1(metadata, ['team-a'])).toBe(metadata);
+  it('commits nothing when the recipient is already stated, and leaves no empty statement behind', () => {
+    const person = [{ kind: 'account' as const, accountId: 'person' }];
+    const metadata = addSessionShareRecipientsV1({ path: '/work' }, person);
+    expect(addSessionShareRecipientsV1(metadata, person)).toBe(metadata);
+    expect(removeSessionShareAccountV1(metadata, 'person')).toEqual({ path: '/work' });
   });
 });
 
@@ -46,6 +49,30 @@ describe('retained metadata projection', () => {
       model: { id: 'native/legacy' },
     });
     expect(projectSessionObservedControlsV1(suppressed)).toBeUndefined();
+  });
+
+  it('reports the current native thought level from the selected model in Session Status', () => {
+    const thoughtLevel = {
+      id: 'thought_level',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: 'low',
+      options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
+    };
+    const catalog = {
+      currentModelId: 'gemini-4-hydrogen',
+      availableModels: [
+        { id: 'other-model', modelOptions: [{ ...thoughtLevel, currentValue: 'high' }] },
+        { id: 'gemini-4-hydrogen', modelOptions: [thoughtLevel] },
+      ],
+    };
+    expect(projectSessionObservedControlsV1({ sessionModelsV1: catalog })).toEqual({
+      model: { id: 'gemini-4-hydrogen', reasoningEffort: 'low' },
+    });
+    expect(projectSessionObservedControlsV1({ sessionModelsV1: {
+      ...catalog,
+      availableModels: [catalog.availableModels[0]],
+    } })).toEqual({ model: { id: 'gemini-4-hydrogen' } });
   });
 
   it('projects the hidden retained linked-session descriptor without losing its native Agent state', () => {

@@ -9,21 +9,25 @@ import { AUTOMATION_PREFERRED_SLOT_PATH_V1, AutomationPreferredSlotRequestV1Sche
     AutomationSchedulePreviewRequestSchema, AutomationSchedulePreviewResultSchema } from '@happier-dev/protocol/automations/automationSchedule';
 import { previewAutomationSchedule, previewPreferredAutomationSlot } from '@/app/automations/automationSchedulePreview';
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, AutomationTriggerWithdrawalResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
-import { AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, AutomationAssignmentUpdateRequestSchema, AutomationV3SettingsSchema, AutomationV3SettingsUpdateRequestSchema, AutomationV3WorkerClaimRequestSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerExecutionDispatchSettlementRequestSchema, AutomationV3WorkerFailRequestSchema, AutomationV3WorkerHeartbeatRequestSchema, AutomationV3WorkerHeartbeatResponseSchema, AutomationV3WorkerStartRequestSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerSucceedRequestSchema, AutomationV3ClearRunHistoryResponseSchema, AutomationDeleteResponseSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationTriggerCreateRequestSchema, AutomationTriggerDeleteRequestSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, AutomationAssignmentUpdateRequestSchema, AutomationV3SettingsSchema, AutomationV3SettingsUpdateRequestSchema, AutomationV3WorkerClaimRequestSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerExecutionDispatchSettlementRequestSchema, AutomationV3WorkerFailRequestSchema, AutomationV3WorkerHeartbeatRequestSchema, AutomationV3WorkerHeartbeatResponseSchema, AutomationV3WorkerStartRequestSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerSucceedRequestSchema, AutomationV3ClearRunHistoryResponseSchema, AutomationDeleteResponseSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationTriggerCreateRequestSchema, AutomationTriggerDeleteRequestSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationExecutionRunLifecycleReportRequestSchema, AutomationExecutionRunLifecycleSourcesResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { AutomationManualIdempotencyKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { type Fastify } from "../../types";
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { createScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
 import { failUninitializedWorkflowRunForPrivateRefusal, getWorkflowRun, readAutomationLastRunAtById } from '@/app/workflows/workflowRunService';
 import { prepareWorkflowRunLifecyclePoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
 import { loadAutomationScheduleOccurrences } from '@/app/automations/automationScheduleOccurrenceProjection';
 import { loadAutomationScheduleHolds } from '@/app/automations/automationRunQueueService';
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { AutomationSavedHealthWatchersRequestV1Schema, AutomationSavedHealthWatchersResponseV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
+import { listEnvironmentSavedHealthWatchersInTx } from '@/app/deployments/deploymentReadAuthorization';
 import { loadAutomationArmingReadbacks, readAutomationTriggerRecipientContextInTx, readHostedDataViewDeliveryReviewInTx } from '@/app/automations/automationArmingGrant';
 import { AccountScopedWritePolicyChangedError } from "@/app/encryption/accountScopedWritePolicy";
 import { admitExecutionRunLifecycleAutomationRunsTx, readExecutionRunLifecycleCandidateAutomationIds } from "@/app/automations/automationRunLifecycleAdmission";
@@ -166,11 +170,11 @@ function collectManagedWebhookRemovals(app: Fastify, accountId: string) {
                 consumers.set(consumer.webhookEndpointId, consumer);
             }
         },
-        async finish() {
+        async finish(automationAccountId = accountId) {
             let unavailable: string | undefined;
             for (const consumer of consumers.values()) {
                 const result = await removeUnusedManagedRepositoryWebhook({
-                    accountId, consumer, forward: app.forwardManagedPluginWebhookToMachine,
+                    accountId: automationAccountId, consumer, forward: app.forwardManagedPluginWebhookToMachine,
                 });
                 if (result.kind === 'unavailable') unavailable ??= result.code;
             }
@@ -193,6 +197,7 @@ async function loadHostedDataViewArtifactIds(accountId: string, rows: readonly A
 async function toAutomationDefinitionDetailWithCurrentEventStatus(
     automation: AutomationListItem,
     accountCurrentness: AutomationAccountCurrentnessWitnessV1,
+    includeHostedWorkflowSite = false,
 ) {
     const [eventProjections, lifecycleProjections, lastRunAt, scheduleOccurrences, scheduleHolds, hostedViewArtifactIds, armings] = await Promise.all([
         loadAutomationEventStatusProjections({ automations: [automation], includePayloadSchemas: true }),
@@ -211,6 +216,7 @@ async function toAutomationDefinitionDetailWithCurrentEventStatus(
         eventProjections,
         lifecycleProjections.get(automation.id),
         hostedViewArtifactIds,
+        includeHostedWorkflowSite,
     ), scheduleOccurrences: scheduleOccurrences.get(automation.id) ?? [], scheduleHolds: scheduleHolds.get(automation.id),
         ...(arming ? { arming } : {}) };
 }
@@ -234,9 +240,11 @@ const AutomationRunNowHeadersSchema = z.looseObject({
     "idempotency-key": z.optional(AutomationManualIdempotencyKeyV1Schema),
 });
 
+const hostedWorkflowSiteQuery = { [AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY]: z.optional(z.literal('1')) };
+
 const AutomationDefinitionQueryRequestSchema = z.union([
     AutomationDefinitionListRequestSchema, AutomationDefinitionDetailsRequestSchema, AutomationSchedulePreviewRequestSchema,
-    AutomationTriggerEventDeclarationsRequestSchema,
+    AutomationTriggerEventDeclarationsRequestSchema, AutomationSavedHealthWatchersRequestV1Schema,
 ]);
 
 async function submitProvisionArmRequest<T extends z.ZodMiniType>(reply: FastifyReply, body: unknown, schema: T) {
@@ -271,8 +279,15 @@ export function registerAutomationV3Routes(
         return submitProvisionArmRequest(reply, { withdrawal: request.body }, PrivateProvisionBrokerArmWithdrawalReceiptV1Schema);
     });
     const readDefinitions = async (accountId: string, query: z.infer<typeof AutomationDefinitionQueryRequestSchema>, reply: FastifyReply,
-        authentication: ReturnType<typeof readTeamOperationAuthenticationFromRequest>) => {
+        authentication: ReturnType<typeof readTeamOperationAuthenticationFromRequest>, includeHostedWorkflowSite = false) => {
         try {
+            if ('savedHealthWatchers' in query) {
+                const page = await inReadSnapshot(tx => listEnvironmentSavedHealthWatchersInTx(tx, {
+                    ...query.savedHealthWatchers, accountId, authentication, cursor: query.cursor,
+                }));
+                return page ? AutomationSavedHealthWatchersResponseV1Schema.parse(page)
+                    : reply.code(403).send({ error: 'source_access_denied', errorCode: 'source_access_denied' });
+            }
             if ('proposedSchedule' in query) return previewAutomationSchedule(query.proposedSchedule);
             if ('triggerEventDeclarations' in query) return await readAutomationTriggerEventDeclarations(accountId, query);
             if (!('details' in query) && query.workflowSummaries === true) {
@@ -302,6 +317,8 @@ export function registerAutomationV3Routes(
                 ...(query.includeUnindexedManagedTargets !== undefined ? { includeUnindexedManagedTargets: query.includeUnindexedManagedTargets } : {}),
                 ...(query.managedTargetUnindexed !== undefined ? { managedTargetUnindexed: query.managedTargetUnindexed } : {}),
                 ...(query.healthCheckSources !== undefined ? { healthCheckSources: query.healthCheckSources } : {}),
+                ...(query.deploymentPreviewEnrollment === undefined ? {} : { deploymentPreviewEnrollment: query.deploymentPreviewEnrollment }),
+                ...(query.retainedPreviewEnrollments === undefined ? {} : { retainedPreviewEnrollments: query.retainedPreviewEnrollments }),
                 ...(query.hostedDataViewArtifactId !== undefined ? { hostedDataViewArtifactId: query.hostedDataViewArtifactId } : {}),
                 ...('details' in query ? { details: true as const } : {}),
                 ...(query.legacySessionLifecycleSelections ? { legacySessionLifecycleSelections: true as const } : {}),
@@ -329,7 +346,7 @@ export function registerAutomationV3Routes(
             if ('details' in query) {
                 return {
                     automations: rows.map(row => ({ ...toAutomationDefinitionDetailApiDto(row, accountCurrentness, lastRunAt.get(row.id) ?? null,
-                        eventProjections, lifecycleProjections.get(row.id), hostedViewArtifactIds), scheduleOccurrences: scheduleOccurrences?.get(row.id) ?? [],
+                        eventProjections, lifecycleProjections.get(row.id), hostedViewArtifactIds, includeHostedWorkflowSite), scheduleOccurrences: scheduleOccurrences?.get(row.id) ?? [],
                         scheduleHolds: scheduleHolds?.get(row.id), ...(armings?.has(row.id) ? { arming: armings.get(row.id) } : {}) })),
                     nextCursor: page.nextCursor,
                 };
@@ -352,7 +369,59 @@ export function registerAutomationV3Routes(
             return reply.code(400).send({ error: automationDefinitionValidationMessage(error) });
         }
     };
+    const createAutomationEntityTagOnSend = (
+        namespace: string,
+        extraVaryHeaders: readonly string[] = [],
+    ) => createScopedHttpEntityTagOnSend({
+        varyHeaders: ['Authorization', ...extraVaryHeaders],
+        resolveScopeKey: (request) => {
+            const authRequest = request as {
+                url?: string;
+                userId?: string;
+                authTokenKind?: string;
+                authAuthority?: string;
+                authMachineId?: string | null;
+                apiTokenPrincipal?: { principalId?: string; credentialId?: string };
+                sessionRuntimePrincipal?: { sessionId?: string; machineId?: string };
+            };
+            if (!authRequest.userId) return null;
+            return JSON.stringify([
+                namespace,
+                authRequest.url ?? null,
+                authRequest.userId,
+                authRequest.authTokenKind ?? null,
+                authRequest.authAuthority ?? null,
+                authRequest.authMachineId ?? null,
+                authRequest.apiTokenPrincipal?.principalId ?? null,
+                authRequest.apiTokenPrincipal?.credentialId ?? null,
+                authRequest.sessionRuntimePrincipal?.sessionId ?? null,
+                authRequest.sessionRuntimePrincipal?.machineId ?? null,
+            ]);
+        },
+    });
+    const automationListEntityTagOnSend = createAutomationEntityTagOnSend('automations-list:v3');
+    const automationSettingsEntityTagOnSend = createAutomationEntityTagOnSend('automations-settings:v3');
+    const automationHostedEscrowEntityTagOnSend = createAutomationEntityTagOnSend('automations-hosted-escrow:v3');
+    const automationWorkerAssignmentsEntityTagOnSend = createAutomationEntityTagOnSend(
+        'automations-worker-assignments:v3',
+        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1],
+    );
+    const automationWorkerRunLifecycleEntityTagOnSend = createAutomationEntityTagOnSend(
+        'automations-worker-run-lifecycle:v3',
+        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1],
+    );
+    const automationTriggerRecipientContextEntityTagOnSend = createAutomationEntityTagOnSend(
+        'automations-trigger-recipient-context:v3',
+    );
+    const automationDetailEntityTagOnSend = createAutomationEntityTagOnSend('automations-detail:v3');
+    const automationRunsListEntityTagOnSend = createAutomationEntityTagOnSend('automations-runs-list:v3');
+    const automationRunsByAutomationEntityTagOnSend = createAutomationEntityTagOnSend(
+        'automations-runs-by-automation:v3',
+    );
+    const automationRunDetailEntityTagOnSend = createAutomationEntityTagOnSend('automations-run-detail:v3');
+
     app.get("/v3/automations", {
+        onSend: automationListEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
         schema: { querystring: AutomationDefinitionListRequestSchema },
     }, async (request, reply) => readDefinitions(request.userId, request.query, reply,
@@ -361,9 +430,9 @@ export function registerAutomationV3Routes(
     // retains the same list policy, projection and keyset owner as GET.
     app.post("/v3/automations/query", {
         preHandler: [app.authenticate, requirePresentUser],
-        schema: { body: AutomationDefinitionQueryRequestSchema },
+        schema: { body: AutomationDefinitionQueryRequestSchema, querystring: z.object(hostedWorkflowSiteQuery) },
     }, async (request, reply) => readDefinitions(request.userId, request.body, reply,
-        readTeamOperationAuthenticationFromRequest(request)));
+        readTeamOperationAuthenticationFromRequest(request), request.query[AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY] === '1'));
 
     app.post(AUTOMATION_PREFERRED_SLOT_PATH_V1, {
         preHandler: app.authenticate,
@@ -371,6 +440,7 @@ export function registerAutomationV3Routes(
     }, async request => previewPreferredAutomationSlot(request.body));
 
     app.get("/v3/automations/settings", {
+        onSend: automationSettingsEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
     }, async (request, reply) => {
         const settings = await getAutomationSettings({ accountId: request.userId });
@@ -391,6 +461,7 @@ export function registerAutomationV3Routes(
     });
 
     app.get("/v3/automations/settings/hosted-escrow", {
+        onSend: automationHostedEscrowEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
     }, async request => getAutomationHostedEscrowSetting(request.userId));
 
@@ -433,6 +504,7 @@ export function registerAutomationV3Routes(
     app.post("/v3/automations", {
         preHandler: [app.authenticate, preHandlerForAutomationArming],
         schema: {
+            querystring: z.object(hostedWorkflowSiteQuery),
             body: AutomationDefinitionCreateRequestSchema,
         },
     }, async (request, reply) => {
@@ -479,7 +551,8 @@ export function registerAutomationV3Routes(
                 request, publicBaseUrl, accountId: request.userId, accountMode: accountCurrentness.mode, automation, mutations: body.triggers,
                 forward: app.forwardManagedPluginWebhookToMachine,
             });
-            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(settled.automation, accountCurrentness);
+            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(settled.automation, accountCurrentness,
+                request.query[AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY] === '1');
             return reply.send({ ...detail, ...settled.webhookSaves });
         } catch (error) {
             if (error instanceof AccountScopedWritePolicyChangedError) {
@@ -533,6 +606,7 @@ export function registerAutomationV3Routes(
                 input,
                 expectedTemplateVersion: body.expectedTemplateVersion,
                 ...(body.sessionLifecycleMigrations !== undefined ? { sessionLifecycleMigrations: body.sessionLifecycleMigrations } : {}),
+                ...(body.retainedPreviewEnrollment === undefined ? {} : { retainedPreviewEnrollment: body.retainedPreviewEnrollment }),
                 ...(body.templateCiphertext !== undefined ? { retainedLegacyTemplateRecovery: true } : {}),
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
@@ -563,6 +637,7 @@ export function registerAutomationV3Routes(
         preHandler: [app.authenticate, preHandlerForAutomationArming],
         schema: {
             params: z.object({ id: z.string() }),
+            querystring: z.object(hostedWorkflowSiteQuery),
             body: AutomationDefinitionReconcileRequestSchema,
         },
     }, async (request, reply) => {
@@ -597,7 +672,8 @@ export function registerAutomationV3Routes(
                 forward: app.forwardManagedPluginWebhookToMachine,
             });
             const managedGithubRepositoryHookRemovalError = await hookRemoval.finish();
-            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(settled.automation, accountCurrentness);
+            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(settled.automation, accountCurrentness,
+                request.query[AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY] === '1');
             return reply.send({ ...detail,
                 ...settled.webhookSaves,
                 ...(managedGithubRepositoryHookRemovalError ? { managedGithubRepositoryHookRemovalError } : {}),
@@ -692,6 +768,7 @@ export function registerAutomationV3Routes(
                 io: app.machineDaemonPresence,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
+                allowEnvironmentWithdrawal: true,
                 triggerId: body.triggerId,
                 expectedRevision: body.expectedRevision,
                 ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
@@ -701,6 +778,11 @@ export function registerAutomationV3Routes(
                     : {}),
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
+            if ("withdrawn" in automation) {
+                const removalError = await hookRemoval.finish(automation.automationAccountId);
+                if (removalError) request.log.warn({ code: removalError }, "Managed repository hook removal failed");
+                return reply.send({ withdrawn: true } satisfies z.infer<typeof AutomationTriggerWithdrawalResponseSchema>);
+            }
             const settled = await settleManagedWebhookSaves({
                 request, publicBaseUrl, accountId: request.userId, accountMode: accountCurrentness.mode, automation, mutations: [body],
                 forward: app.forwardManagedPluginWebhookToMachine,
@@ -740,11 +822,17 @@ export function registerAutomationV3Routes(
                 accountId: request.userId,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
+                allowEnvironmentWithdrawal: true,
                 triggerId: body.triggerId,
                 expectedRevision: body.expectedRevision,
                 onDeletedWebhookConsumer: hookRemoval.onDeletedWebhookConsumer,
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
+            if ("withdrawn" in automation) {
+                const removalError = await hookRemoval.finish(automation.automationAccountId);
+                if (removalError) request.log.warn({ code: removalError }, "Managed repository hook removal failed");
+                return reply.send({ withdrawn: true } satisfies z.infer<typeof AutomationTriggerWithdrawalResponseSchema>);
+            }
             const managedGithubRepositoryHookRemovalError = await hookRemoval.finish();
             const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness);
             return reply.send({ ...detail, ...(managedGithubRepositoryHookRemovalError ? { managedGithubRepositoryHookRemovalError } : {}) });
@@ -912,6 +1000,7 @@ export function registerAutomationV3Routes(
     }
 
     app.get("/v3/automations/worker/assignments", {
+        onSend: automationWorkerAssignmentsEntityTagOnSend,
         preHandler: app.authenticate,
         schema: {
             querystring: z.object({
@@ -989,6 +1078,7 @@ export function registerAutomationV3Routes(
     });
 
     app.get("/v3/automations/worker/run-lifecycle", {
+        onSend: automationWorkerRunLifecycleEntityTagOnSend,
         preHandler: app.authenticate,
         schema: { querystring: z.object({ machineId: z.string().check(z.trim(), z.minLength(1)) }) },
     }, async (request, reply) => {
@@ -1249,7 +1339,7 @@ export function registerAutomationV3Routes(
         });
         if (!publisher) return reply.code(401).send(null);
         if (body.errorCode === 'automation_rearm_required' && body.errorDetailEnvelope === null
-            && body.producedSessionId == null && body.terminalState === undefined && body.attempt === 1) {
+            && body.producedSessionId == null && body.terminalState === undefined) {
             const runId = request.params.runId;
             const accountId = await readTeamArmedWorkflowRunRequester(runId, publisher);
             if (accountId && accountId !== request.userId) {
@@ -1344,6 +1434,7 @@ export function registerAutomationV3Routes(
     });
 
     app.get("/v3/automations/:id/trigger-recipient-context", {
+        onSend: automationTriggerRecipientContextEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
         schema: {
             params: z.object({ id: z.string() }),
@@ -1360,8 +1451,9 @@ export function registerAutomationV3Routes(
     });
 
     app.get("/v3/automations/:id", {
+        onSend: automationDetailEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
-        schema: { params: z.object({ id: z.string() }), querystring: z.object({ dataViewReview: z.optional(z.literal('1')) }) },
+        schema: { params: z.object({ id: z.string() }), querystring: z.object({ ...hostedWorkflowSiteQuery, dataViewReview: z.optional(z.literal('1')) }) },
     }, async (request, reply) => {
         const row = await getAutomation({
             accountId: request.userId,
@@ -1375,7 +1467,8 @@ export function registerAutomationV3Routes(
             return sendStoredContentFailure(reply);
         }
         try {
-            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(row, accountCurrentness);
+            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(row, accountCurrentness,
+                request.query[AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY] === '1');
             const { cloudDataViewId, cloudDataViewRevision } = row;
             const { observationOnly } = detail;
             if (!request.query.dataViewReview || !observationOnly || cloudDataViewId === null || cloudDataViewRevision === null) {
@@ -1395,6 +1488,7 @@ export function registerAutomationV3Routes(
     });
 
     app.get("/v3/automations/runs", {
+        onSend: automationRunsListEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
         schema: {
             querystring: z.strictObject({
@@ -1415,6 +1509,7 @@ export function registerAutomationV3Routes(
     });
 
     app.get("/v3/automations/:id/runs", {
+        onSend: automationRunsByAutomationEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
         schema: {
             params: z.object({ id: z.string() }),
@@ -1446,6 +1541,7 @@ export function registerAutomationV3Routes(
     });
 
     app.get("/v3/automations/:id/runs/:runId", {
+        onSend: automationRunDetailEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
         schema: {
             params: z.object({ id: z.string(), runId: z.string() }),
@@ -1459,12 +1555,11 @@ export function registerAutomationV3Routes(
         if (!run) {
             return reply.code(404).send({ error: "automation_run_not_found" });
         }
-        const accountCurrentness = await getCurrentAutomationAccountCurrentness(request.userId);
-        if (!accountCurrentness) {
+        if (run.accountMode === null) {
             return sendStoredContentFailure(reply);
         }
         try {
-            return reply.send(toAutomationRunV3DetailApiDto(run, accountCurrentness.mode));
+            return reply.send(toAutomationRunV3DetailApiDto(run, run.accountMode));
         } catch (error) {
             if (error instanceof AutomationStoredContentReadError) {
                 return sendStoredContentFailure(reply);

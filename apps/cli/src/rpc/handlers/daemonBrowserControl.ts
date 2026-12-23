@@ -2,6 +2,7 @@ import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { DaemonBrowserControlDispatchRequestV1Schema, DaemonBrowserControlDispatchResponseV1Schema, DaemonBrowserViewListRequestV1Schema, DaemonBrowserViewListResponseV1Schema, DaemonBrowserViewWatchRequestV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import type { DaemonBrowserControlDispatchResponseV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { BrowserBridgeStatusWatchRequestV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import { createBrowserProfilePasskeyImporter } from '@/daemon/browser/profiles/importPasskeys';
@@ -9,6 +10,7 @@ import { createBrowserProfileCookieImporter } from '@/daemon/browser/profiles/im
 import type { ReverseCaptureMachineRpcClient } from '@/daemon/browser/recording/reverseChannel/desktopReverseCaptureUiCall';
 import type { BrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
 import type { BrowserDaemonViewDiscovery } from '@/daemon/browser/control/viewDiscovery';
+import type { BrowserBridgeActionHandler } from '@/daemon/browser/extensionBridge/extensionBridgeActionHandler';
 import { browserCommandDispatchFailure, browserCommandScope } from '@/daemon/browser/control/types';
 import { resolveManagedBrowserSidecarCandidate } from '@/daemon/browser/sidecar/source';
 import { listBrowserCookieSources, readBrowserCookieSource } from '@/daemon/browser/profiles/cookieSources';
@@ -39,6 +41,7 @@ async function unavailableBrowserControl(): Promise<never> {
 // control and confidentiality decisions stay with the shared Browser owner.
 export type DaemonBrowserControlHandlerOptions = Readonly<{
     browserControl?: BrowserDaemonControlRoutes | null;
+    browserBridgeStatus?: Pick<BrowserBridgeActionHandler, 'watchStatus'>;
     getNativeClient?: () => ReverseCaptureMachineRpcClient | null | undefined;
 }>;
 
@@ -58,6 +61,13 @@ export function registerDaemonBrowserControlHandler(
     rpc: RpcHandlerRegistrar,
     options: DaemonBrowserControlHandlerOptions = {},
 ): void {
+    const bridgeStatus = options.browserBridgeStatus;
+    if (bridgeStatus) {
+        rpc.registerHandler(RPC_METHODS.DAEMON_BROWSER_BRIDGE_STATUS_WATCH, async (raw: unknown, context?: RpcHandlerContext) => {
+            const request = BrowserBridgeStatusWatchRequestV1Schema.parse(raw);
+            return await bridgeStatus.watchStatus(request, buildActionExecutorContextForRpc(context ?? {}));
+        });
+    }
     const importCookies = options.browserControl?.importCookies
         ?? createBrowserProfileCookieImporter(undefined, options.getNativeClient ? { getNativeClient: options.getNativeClient } : undefined);
     const importNativePasskeys = createBrowserProfilePasskeyImporter(undefined, { getNativeClient: options.getNativeClient });

@@ -293,5 +293,6 @@
   "plugins.bitbucket.ui.noFiles": "No hay archivos cambiados",
   "plugins.bitbucket.ui.noFiles.description": "Bitbucket informa que este pull request no cambia ninguno de los archivos.",
   "plugins.bitbucket.ui.fileDiffNone": "Bitbucket no tiene diff para este archivo.",
-  "plugins.bitbucket.ui.fileDiffShortened": "Este diff es demasiado largo para mostrarlo aquí. El resto está en Bitbucket."
+  "plugins.bitbucket.ui.fileDiffShortened": "Este diff es demasiado largo para mostrarlo aquí. El resto está en Bitbucket.",
+  "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace": "Preparar espacio de trabajo para revisar una solicitud de incorporación en Bitbucket Cloud"
 }

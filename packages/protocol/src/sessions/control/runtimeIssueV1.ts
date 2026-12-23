@@ -59,11 +59,13 @@ export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   native_adapter_invocation_unavailable: 'Agent native runtime invocation is unavailable',
   AGENT_RESUME_PROVIDER_STATE_MISSING: 'The native agent state needed to resume is missing. Start a new Session to continue.',
   agent_resume_session_in_use: 'This native Session is open in another process. Close it there, then resume here.',
+  cursor_workspace_trust_required: 'Cursor needs you to trust this folder first. On the machine, run cursor-agent in the folder and trust it, then start the session again.',
   codex_refresh_free_auth_unsupported: 'Agent startup authentication is unavailable',
   cloud_permission_policy_unsupported: 'This Cloud runtime cannot enforce the requested permission policy.',
   codex_cloud_github_origin_required: 'The Agent cannot use the selected checkout for Cloud startup.',
   plugin_services_managed_provider_authority_unavailable: 'Access to the shared provider is unavailable. Check the Gateway and its machine connection, then retry the session.',
   provider_endpoint_unavailable: 'The provider endpoint is unavailable. Check the Gateway and its machine connection, then retry the session.',
+  session_holder_unavailable: 'This Happier installation is missing its Session holder. Reinstall Happier on this machine, then retry the session.',
 } as const;
 export type AgentStartupFailureCode = keyof typeof AGENT_STARTUP_FAILURE_PREVIEWS;
 
@@ -425,6 +427,9 @@ export const SESSION_WORKSPACE_FAILURE_PREVIEWS = {
 } as const;
 export type SessionWorkspaceFailureCodeV1 = keyof typeof SESSION_WORKSPACE_FAILURE_PREVIEWS;
 
+/** The scoped launch has no credential selected for the requester. */
+export const REQUESTER_AGENT_CREDENTIAL_REQUIRED = 'requester_agent_credential_required';
+
 /** Failure diagnostics, never an authority/retry decision. Provider messages are redacted by their producer. */
 export const SessionRuntimeFailureCauseV1Schema = lazyZodSchema(() => z.strictObject({
   actionCause: z.optional(ActionFailureCauseV1Schema),
@@ -612,9 +617,18 @@ export function projectProviderSessionFailureCause(
   phase: NonNullable<SessionRuntimeIssueV1['failureCause']>['phase'],
   facts: Readonly<{ code?: string | null; diagnosticCode?: string; httpStatus?: number | null; retryable?: boolean; authenticationEvidence?: string }>,
 ): SessionRuntimeIssueV1['failureCause'] {
-  const retained = readSessionRuntimeFailureCause(error, phase)
+  const decoded = readSessionRuntimeFailureCause(error, phase)
     ?? (facts.code || facts.httpStatus != null || facts.retryable !== undefined
       ? projectSessionRuntimeFailureCause(error, phase, 'agent.turn') : undefined);
+  const requestId = NonBlankOpaqueIdentifierSchema.safeParse(readDataField(readDataField(error, 'details'), 'requestId')).data;
+  const classificationCode = facts.code ?? facts.diagnosticCode;
+  const retained = requestId === undefined || decoded?.requestId !== undefined ? decoded : {
+    ...(decoded ?? {
+      phase, failureReason: 'unclassified_provider_error' as const,
+      ...(classificationCode ? { providerErrorCode: classificationCode } : {}),
+    }),
+    requestId,
+  };
   if (retained && retained.failureReason !== 'unknown' && retained.failureReason !== 'unclassified_provider_error') return retained;
   // Native adapters already decoded these facts at their wire boundary. Keep
   // them even when they do not establish a classified refusal.
@@ -625,7 +639,6 @@ export function projectProviderSessionFailureCause(
     ...(facts.retryable === undefined || retained?.retryable !== undefined ? {} : { retryable: facts.retryable }),
   } : retained;
   // An outer runtime diagnostic code can classify a refusal, but is not a decoded vendor fact.
-  const classificationCode = facts.code ?? facts.diagnosticCode;
   const attestationDenied = classificationCode === 'client_attestation_denied';
   const codeAuthenticationFailure = Boolean(classificationCode && classifyProviderOutputFailure(classificationCode).authenticationError);
   if (attestationDenied || codeAuthenticationFailure || facts.httpStatus === 401 || facts.httpStatus === 403

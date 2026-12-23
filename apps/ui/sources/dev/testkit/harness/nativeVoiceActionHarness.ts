@@ -1,8 +1,7 @@
 import { createServer } from 'node:http';
 import { json } from 'node:stream/consumers';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node';
+import { Server } from '@modelcontextprotocol/server';
 import { VoiceAgentManager } from '../../../../../cli/src/agent/voice/agent/VoiceAgentManager';
 import { createNativeAgentSessionInteractionHostRuntime } from '../../../../../cli/src/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
 import { createLazyExecutionRunHostRuntime } from '../../../../../cli/src/agent/runtime/bridges/executionRun/hostRuntime/lazy';
@@ -22,8 +21,8 @@ export async function createNativeVoiceActionHarness(execute: (
     const server = createServer(async (request, response) => {
         if (request.headers.authorization !== `Bearer ${bearerToken}`) { response.writeHead(401).end(); return; }
         const mcp = new Server({ name: 'voice-client-boundary', version: '1' }, { capabilities: { tools: {} } });
-        mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [{ name: 'action_execute', inputSchema: { type: 'object' as const } }] }));
-        mcp.setRequestHandler(CallToolRequestSchema, async call => {
+        mcp.setRequestHandler('tools/list', async () => ({ tools: [{ name: 'action_execute', inputSchema: { type: 'object' as const } }] }));
+        mcp.setRequestHandler('tools/call', async call => {
             const actionId = ActionIdSchema.parse(call.params.arguments?.actionId);
             const callId = call.params._meta?.['happier/action-request-id'];
             if (call.params.name !== 'action_execute' || typeof callId !== 'string')
@@ -35,7 +34,7 @@ export async function createNativeVoiceActionHarness(execute: (
             });
             return { content: [{ type: 'text' as const, text: JSON.stringify(execution.ok ? execution.result : execution) }], isError: !execution.ok };
         });
-        const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+        const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
         response.once('close', () => { void transport.close(); void mcp.close(); });
         try {
             await mcp.connect(transport);

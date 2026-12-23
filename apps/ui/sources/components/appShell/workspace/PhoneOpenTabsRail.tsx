@@ -28,8 +28,6 @@ import { resolveWorkspaceDestinationEntityItem } from './workspaceEntitySource';
 
 export const PHONE_OPEN_TABS_RAIL_TEST_ID = 'phone-open-tabs-rail';
 
-/** The rail is a set the person chose to keep, so it appears once a second tab is open (lab R). */
-
 type RailItem = DocumentTabItem & Readonly<{
     icon: NonNullable<PhoneWorkspaceTab['icon']>;
     sessionId: string | null;

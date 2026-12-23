@@ -166,7 +166,8 @@ export function registerSessionPatchRoute(app: Fastify) {
                     authentication: readSessionAccessAuthenticationFromRequest(request),
                 }
                 : { ...tupleBody, actorUserId: userId, sessionId };
-            const tupleResult = await updateAdmittedSessionMetadataEnvelopeTuple(tupleInput, { publishCurrentView: true });
+            const tupleResult = await updateAdmittedSessionMetadataEnvelopeTuple(tupleInput, { publishCurrentView: true },
+                { io: app.machineDaemonPresence });
             if (!tupleResult.ok) {
                 if (tupleResult.error === "invalid-params") return reply.code(400).send({ error: "Invalid parameters" });
                 if (tupleResult.error === "forbidden") return reply.code(403).send({ error: "Forbidden" });

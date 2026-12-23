@@ -17,9 +17,12 @@ export type ActionSettingsFamilySection = Readonly<{
     family: ActionSettingsFamily;
     /** A contributing plugin's own name, which titles its section instead of `titleKey`. */
     title?: string;
+    pluginId?: string;
     titleKey: Extract<TranslationKey, `settingsActions.families.${string}.title`>;
     descriptionKey?: Extract<TranslationKey, `settingsActions.families.${string}.description`>;
     relatedActionIds?: readonly ActionId[];
+    /** What a related link says about why it is listed here. */
+    relatedSubtitleKey?: Extract<TranslationKey, `settingsActions.families.${string}`>;
     entries: readonly ActionSettingsEntry[];
 }>;
 
@@ -57,6 +60,7 @@ export function groupActionSettingsEntriesByFamily(
                         key: `${family}:${pluginId}`,
                         family,
                         titleKey: ACTION_SETTINGS_FAMILY_TITLE_KEYS[family],
+                        ...(pluginId ? { pluginId } : {}),
                         ...(title === undefined ? {} : { title }),
                         entries: pluginEntries,
                     };
@@ -85,7 +89,8 @@ export function groupActionSettingsEntriesByFamily(
                 family,
                 titleKey: `settingsActions.families.resources.${section}.title` as const,
                 descriptionKey: `settingsActions.families.resources.${section}.description` as const,
-                ...(section === 'changing' ? { relatedActionIds: ['session.stop', 'scm.worktree.remove'] as const } : {}),
+                ...(section === 'changing' ? { relatedActionIds: ['session.stop', 'scm.worktree.remove'] as const,
+                    relatedSubtitleKey: 'settingsActions.families.resources.related' as const } : {}),
                 entries: sectionEntries,
             }] : []);
         }

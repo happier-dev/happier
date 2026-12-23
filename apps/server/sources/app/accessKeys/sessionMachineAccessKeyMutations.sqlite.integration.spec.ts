@@ -550,7 +550,7 @@ describe("session/machine AccessKey mutations (SQLite integration)", () => {
             disconnectSockets: () => disconnectedRooms.push(...(Array.isArray(rooms) ? rooms : [rooms])),
         }) });
         await expect(deleteAccountForErasure({ accountId: erased === "requester" ? requester.id : custodian.id }))
-            .resolves.toEqual({ status: "deleted" });
+            .resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         await expect(db.accessKey.count({ where: { machineId: machine.id } })).resolves.toBe(0);
         await expect(db.machine.findUnique({ where: { id: otherMachine.id } })).resolves.toMatchObject({ accountId: otherCustodian.id });
         if (erased === "requester") {

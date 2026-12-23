@@ -8,5 +8,17 @@
   "machineHetzner.presentation.unavailable": "アカウント利用不可",
   "machineHetzner.network.ipv4": "IPv4 のみ",
   "machineHetzner.network.ipv6": "IPv6 のみ",
-  "machineHetzner.network.dual": "IPv4 と IPv6"
+  "machineHetzner.network.dual": "IPv4 と IPv6",
+  "plugins.machine.hetzner.actions.prepare-build": "Hetzner の準備済みイメージを作成",
+  "plugins.machine.hetzner.actions.prepare-inspect": "Hetzner の準備済みイメージを確認",
+  "plugins.machine.hetzner.actions.prepare-destroy": "Hetzner の準備済みイメージを削除",
+  "plugins.machine.hetzner.actions.snapshot": "Hetzner のサーバーディスクのスナップショットを作成",
+  "plugins.machine.hetzner.actions.reconcile": "指定の Hetzner リソースを復旧",
+  "plugins.machine.hetzner.actions.check": "Hetzner API へのアクセスを確認",
+  "plugins.machine.hetzner.actions.options": "Hetzner の利用可能なオプションを探す",
+  "plugins.machine.hetzner.actions.acquire": "Hetzner のリソースを確保",
+  "plugins.machine.hetzner.actions.bootstrap": "Hetzner の保護された初期化方法を特定",
+  "plugins.machine.hetzner.actions.inspect": "指定の Hetzner リソースを確認",
+  "plugins.machine.hetzner.actions.power": "Hetzner リソースの稼働状態を変更",
+  "plugins.machine.hetzner.actions.destroy": "指定の Hetzner リソースを削除"
 }

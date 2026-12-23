@@ -5,13 +5,13 @@ import { renderHook, standardCleanup } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { __resetQualifiedConnectedAccountQuotaSnapshotStore } from '@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore';
-import { createQualifiedQuotaTestHarness, quotaTestRef as ref, quotaTestResponse, quotaTestProviderUsageSnapshot } from './qualifiedConnectedAccountQuotaTestHarness';
+import { createQualifiedQuotaTestHarness, quotaTestRef as ref, quotaTestResponse, quotaTestProviderUsageResponse, quotaTestProviderUsageSnapshot } from './qualifiedConnectedAccountQuotaTestHarness';
 import { useQualifiedConnectedAccountQuota } from './useQualifiedConnectedAccountQuota';
-import { PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { ChangeEntrySchema, PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { buildProviderAccountUsageMaterialChangesV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import 'fake-indexeddb/auto';
 import type { Socket } from 'socket.io-client';
-import { ChangeEntrySchema } from '@happier-dev/protocol/changes';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { FeedResponseSchema } from '@/sync/domains/social/feedTypes';
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
@@ -19,8 +19,12 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/pr
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { SESSION_DRAFT_V2_ROUTE_LIST, SessionDraftListResponseV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { apiSocket } from '@/sync/api/session/apiSocket';
+import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -45,13 +49,24 @@ describe('mounted quota settlement through Home Account-change transport', () =>
         vi.restoreAllMocks();
     });
 
-    it.each([false, true])('settles a mounted pending refresh through real socket/HTTP catch-up after same-Home reconfiguration=%s', async reconfigure => {
+    it.each([
+        { scenario: 'after acceptance', reconfigure: false, duringPost: false },
+        { scenario: 'after acceptance and Home reconfiguration', reconfigure: true, duringPost: false },
+        { scenario: 'while the refresh POST is pending', reconfigure: false, duringPost: true },
+    ])('settles a mounted refresh through real socket/HTTP catch-up $scenario', async ({ reconfigure, duringPost }) => {
         const sockets: Socket[] = [];
         let terminal = false;
         let changesReads = 0;
+        const baselineAt = duringPost ? Date.now() - 1_000 : 1;
         const baseline = projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({
-            snapshot: quotaTestProviderUsageSnapshot(1), ref,
+            snapshot: quotaTestProviderUsageSnapshot(baselineAt), ref,
         });
+        const usage = quotaTestProviderUsageSnapshot(duringPost ? baselineAt + 1_000 : 11);
+        const settled = projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({ snapshot: usage, ref });
+        const changedRows = duringPost ? buildProviderAccountUsageMaterialChangesV1(usage.recordId)
+            : [{ kind: 'account', entityId: PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null }] as const;
+        const changes = changedRows.map((row, index) => ChangeEntrySchema.parse({ ...row,
+            cursor: index + 1, changedAt: usage.fetchedAtMs, hint: 'hint' in row ? row.hint : null }));
         boundary = await createQualifiedQuotaTestHarness({
             serverUrl: 'https://qualified-quota-settlement.test', serverIdentityId: 'srv_quota_settlement_fixture',
             snapshot: baseline,
@@ -74,10 +89,7 @@ describe('mounted quota settlement through Home Account-change transport', () =>
                 if (url.pathname === '/v1/feed') return Response.json(FeedResponseSchema.parse({ items: [], hasMore: false }));
                 if (url.pathname === '/v2/changes') {
                     changesReads++;
-                    return Response.json({ changes: terminal ? [ChangeEntrySchema.parse({
-                        cursor: 1, kind: 'account', entityId: PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1,
-                        changedAt: 11, hint: null,
-                    })] : [], nextCursor: terminal ? 1 : 0 });
+                    return Response.json({ changes: terminal ? changes : [], nextCursor: terminal ? changes.length : 0 });
                 }
                 return null;
             },
@@ -85,34 +97,67 @@ describe('mounted quota settlement through Home Account-change transport', () =>
         const hook = await renderHook(() => useQualifiedConnectedAccountQuota(ref), { wrapper: Wrapper });
         await vi.waitFor(() => expect(hook.getCurrent().snapshot).toEqual(baseline));
         await waitForHomeGovernance(() => expect(sockets.some(current => current.listenersAny().length > 0)).toBe(true));
-        boundary.refresh.mockImplementation(async () => {
-            boundary.read.mockImplementation(async () => Response.json(quotaTestResponse(baseline, 'ok', 10)));
-            return Response.json({ success: true });
-        });
-        await act(async () => { await hook.getCurrent().refresh(); });
+        const post = createDeferred<Response>();
+        let refresh: Promise<void> | undefined;
+        if (duringPost) {
+            boundary.read.mockClear();
+            boundary.refresh.mockReturnValueOnce(post.promise);
+            boundary.usageRead.mockImplementation(async () => Response.json({ ...quotaTestProviderUsageResponse(usage),
+                sources: [{ bindingKind: 'account', ref }] }));
+            await act(async () => { refresh = hook.getCurrent().refresh(); });
+            await waitForHomeGovernance(() => expect(boundary.refresh).toHaveBeenCalledOnce());
+        } else {
+            boundary.refresh.mockImplementation(async () => {
+                boundary.read.mockImplementation(async () => Response.json(quotaTestResponse(baseline, 'ok', 10)));
+                return Response.json({ success: true });
+            });
+            await act(async () => { await hook.getCurrent().refresh(); });
+        }
         expect(hook.getCurrent()).toMatchObject({ snapshot: baseline, refreshing: true, error: null });
         if (reconfigure) {
             // A same-Home authority application must retain delivery to mounted readers.
             // Exercise the public transport owner, never stub its event handlers.
             const current = boundary.context().serverBasis;
-            apiSocket.initialize({ endpoint: boundary.account.home.serverUrl, token: boundary.account.credentials.token,
-                serverId: current.serverId, generation: current.generation }, null);
+            const endpoint = boundary.account.home.serverUrl;
+            const credentials = boundary.account.credentials;
+            apiSocket.initialize({ endpoint, token: credentials.token, credentials,
+                serverId: current.serverId, generation: current.generation,
+                request: createServerFetchAtEndpoint({ endpointUrl: endpoint, serverId: current.serverId, credentials }),
+            }, null);
             // A server can publish to the replacement socket only after ingress is bound.
             await waitForHomeGovernance(() => expect(sockets.some(current => current.listenersAny().length > 0)).toBe(true));
         }
-        const settled = projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({
-            snapshot: quotaTestProviderUsageSnapshot(11), ref,
-        });
         boundary.read.mockImplementation(async () => Response.json(quotaTestResponse(settled)));
         terminal = true;
         const socket = [...sockets].reverse().find(current => current.listenersAny().length > 0);
-        expect(socket, 'the restored Home binds the production update ingress').toBeDefined();
-        await act(async () => {
-            for (const listener of socket!.listenersAny()) {
-                await listener('update', { id: 'quota-settled', seq: 1, createdAt: 11, body: { t: 'account-change' } });
-            }
+        let delivered = false;
+        const unsubscribe = subscribeHomeAccountChange(event => {
+            if (event.feedPageConsumed && event.providerAccountUsageRecordIds?.includes(usage.recordId)) delivered = true;
         });
-        await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ snapshot: settled, refreshing: false }));
+        try {
+            expect(socket, 'the restored Home binds the production update ingress').toBeDefined();
+            await act(async () => {
+                for (const listener of socket!.listenersAny()) {
+                    await listener('update', { id: 'quota-settled', seq: changes.length, createdAt: usage.fetchedAtMs, body: { t: 'account-change' } });
+                }
+            });
+            if (duringPost) {
+                await waitForHomeGovernance(() => expect(delivered).toBe(true));
+                expect(boundary.read).not.toHaveBeenCalled();
+                expect(boundary.usageRead).not.toHaveBeenCalled();
+                await act(async () => {
+                    post.resolve(Response.json({ success: true }));
+                    await refresh;
+                    await flushHookEffects({ cycles: 8, turns: 8 });
+                });
+                expect(boundary.read).toHaveBeenCalledOnce();
+                expect(boundary.usageRead).not.toHaveBeenCalled();
+            }
+            await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ snapshot: settled, refreshing: false }));
+        } finally {
+            unsubscribe();
+            post.resolve(Response.json({ success: true }));
+        }
         expect(changesReads).toBeGreaterThan(0);
         expect(boundary.refresh).toHaveBeenCalledOnce();
     });

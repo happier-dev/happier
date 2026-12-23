@@ -466,8 +466,8 @@ describe('pet protocol contract', () => {
     });
     expect(pets.AccountPetCreateResponseV1Schema.safeParse({
       ok: false,
-      errorCode: 'custom_pet_sync_unavailable',
-      error: 'custom_pet_sync_unavailable',
+      errorCode: 'unlisted_pet_error',
+      error: 'unlisted_pet_error',
     }).success).toBe(false);
 
     expect(pets.AccountPetListResponseV1Schema.parse({

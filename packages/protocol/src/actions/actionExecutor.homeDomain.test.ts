@@ -2,9 +2,11 @@ import { ActionIdSchema } from './actionIds.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
-import { decideApprovalRequestTransition, settleApprovalRequestActionArgs } from '../approvals/approvalRequestTransition.js';
+import { decideApprovalRequestTransition, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
+import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
 import { HomeAccountRowV1Schema } from '../home/governance/accounts.js';
 import { buildApprovalPreviewSummary, createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import type { ActionExecuteResult } from './actionExecutionResult.js';
 import { getActionSpec } from './actionSpecs.js';
 import { resolveApprovalRequestApproveAdmission } from './actionApprovalPresentation.js';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
@@ -43,9 +45,10 @@ it('requires the ordinary person confirmation before claiming Personal Home owne
  * owner both Artifact adapters consume, so a settlement the real stores would
  * refuse cannot pass here.
  */
-function transitionStoredApproval(stored: ApprovalRequest | null | undefined, request: ApprovalRequest) {
+function transitionStoredApproval(stored: ApprovalRequest | null | undefined, request: ApprovalRequest,
+  expectedStatus: ApprovalRequest['status'] | undefined) {
   if (!stored) return { ok: false as const, errorCode: 'not_found', error: 'artifact_not_found' };
-  return decideApprovalRequestTransition(stored, request);
+  return decideApprovalRequestTransition(stored, request, { expectedStatus });
 }
 
 function homeAccountRow() {
@@ -71,6 +74,44 @@ function homeAccountRow() {
 }
 
 describe('createActionExecutor (Home governance and Teams)', () => {
+  it('asks before an agent tests a personal certificate and carries no caller-supplied evidence', async () => {
+    const id = ActionIdSchema.parse('home.mtls.test');
+    const context = {
+      surface: 'agent', authority: 'account_automation', serverId: 'home-1', runtimeAccountId: 'account-1',
+      actionCaller: { kind: 'host' }, actionRequestId: 'home-certificate-test',
+    } as const;
+    const calls: unknown[] = [];
+    let approval: ApprovalRequest | null = null;
+    let settings = ActionsSettingsV1Schema.parse({ v: 1 });
+    const executor = createActionExecutor({
+      readActionsSettings: () => settings,
+      homeDomainAction: async request => {
+        calls.push(request.input);
+        return { status: 'unavailable', reason: 'connection_required' };
+      },
+      approvalsCreate: async ({ request }) => {
+        approval = ApprovalRequestV2Schema.parse(request);
+        return { artifactId: 'home-certificate-approval' };
+      },
+    });
+    const asked = await executor.execute(id, {}, context);
+    expect(asked).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(approval).toMatchObject({ actionId: id, actionArgs: {} });
+    expect(calls).toEqual([]);
+
+    settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { [id]: { disabledSurfaces: ['agent'] } } });
+    expect(await executor.execute(id, {}, context)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(calls).toEqual([]);
+
+    settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [id]: ['agent'] } });
+    expect(await executor.execute(id, { certificate: 'client-supplied' }, context)).toMatchObject({ ok: false });
+    expect(calls).toEqual([]);
+    expect(await executor.execute(id, {}, context)).toEqual({
+      ok: true, result: { status: 'unavailable', reason: 'connection_required' },
+    });
+    expect(calls).toEqual([{}]);
+  });
+
   it('reveals for the person in the app; an Agent/MCP request asks first and only the person\'s Allow displays it once, value-free', async () => {
     const displays: Array<Readonly<{ input: unknown; surface: unknown; authority: unknown }>> = [];
     let portResult: unknown = { status: 'displayed', historyEntryId: 'history-1' };
@@ -90,8 +131,8 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         return { artifactId };
       },
       approvalsGet: async ({ artifactId }) => approvals.get(artifactId) ?? null,
-      approvalsUpdate: async ({ artifactId, request }) => {
-        const transition = transitionStoredApproval(approvals.get(artifactId), request);
+      approvalsUpdate: async ({ artifactId, request, expectedStatus }) => {
+        const transition = transitionStoredApproval(approvals.get(artifactId), request, expectedStatus);
         if (!transition.ok) return transition;
         approvals.set(artifactId, ApprovalRequestV2Schema.parse(request));
         return { ok: true as const };
@@ -200,8 +241,8 @@ describe('createActionExecutor (Home governance and Teams)', () => {
           return { artifactId: 'team-lifecycle-approval' };
         },
         approvalsGet: async () => stored,
-        approvalsUpdate: async ({ request }) => {
-          const transition = transitionStoredApproval(stored, request);
+        approvalsUpdate: async ({ request, expectedStatus }) => {
+          const transition = transitionStoredApproval(stored, request, expectedStatus);
           if (!transition.ok) return transition;
           stored = ApprovalRequestV2Schema.parse(request);
           return { ok: true as const };
@@ -313,8 +354,8 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         return { artifactId: 'approval-secret-1' };
       },
       approvalsGet: async () => storedRequest,
-      approvalsUpdate: async ({ request }: { request: ApprovalRequest }) => {
-        const transition = transitionStoredApproval(storedRequest, request);
+      approvalsUpdate: async ({ request, expectedStatus }: { request: ApprovalRequest; expectedStatus?: ApprovalRequest['status'] }) => {
+        const transition = transitionStoredApproval(storedRequest, request, expectedStatus);
         if (!transition.ok) return transition;
         storedRequest = ApprovalRequestV2Schema.parse(request);
         return { ok: true as const };
@@ -411,8 +452,8 @@ describe('createActionExecutor (Home governance and Teams)', () => {
       const persisted: ApprovalRequest[] = [];
       let stored: ApprovalRequest | null = null;
       const homeDomainAction = vi.fn(async () => ({}));
-      const approvalsUpdate = async ({ request }: { request: ApprovalRequest }) => {
-        const transition = transitionStoredApproval(stored, request);
+      const approvalsUpdate = async ({ request, expectedStatus }: { request: ApprovalRequest; expectedStatus?: ApprovalRequest['status'] }) => {
+        const transition = transitionStoredApproval(stored, request, expectedStatus);
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         persisted.push(stored);
@@ -457,12 +498,13 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         })).toMatchObject({ ok: true, result: { status: 'rejected' } });
       } else {
         // Cancellation has no separate Action front door. The Artifact transition owner
-        // rejects a cancellation retaining raw input, then admits its canonical settlement.
+        // rejects a cancellation retaining raw input, then admits its canonical settlement,
+        // which also drops the preview and keeps only a digest of the input.
         const open = persisted[0];
         if (!open) throw new Error('Expected persisted GitHub approval');
         const canceled = { ...open, status: 'canceled' as const, updatedAtMs: open.updatedAtMs + 1 };
         expect(await approvalsUpdate({ request: canceled })).toMatchObject({ ok: false, errorCode: 'subject_mismatch' });
-        expect(await approvalsUpdate({ request: { ...canceled, actionArgs: settleApprovalRequestActionArgs(open) } }))
+        expect(await approvalsUpdate({ request: { ...settleApprovalRequestReplayInputs(open), status: canceled.status, updatedAtMs: canceled.updatedAtMs } }))
           .toMatchObject({ ok: true });
       }
       expect(homeDomainAction).not.toHaveBeenCalled();
@@ -513,8 +555,8 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         return { artifactId: 'approval-invitation-1' };
       },
       approvalsGet: async () => storedRequest,
-      approvalsUpdate: async ({ request }: { request: ApprovalRequest }) => {
-        const transition = transitionStoredApproval(storedRequest, request);
+      approvalsUpdate: async ({ request, expectedStatus }: { request: ApprovalRequest; expectedStatus?: ApprovalRequest['status'] }) => {
+        const transition = transitionStoredApproval(storedRequest, request, expectedStatus);
         if (!transition.ok) return transition;
         storedRequest = ApprovalRequestV2Schema.parse(request);
         return { ok: true as const };
@@ -758,8 +800,8 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         return { artifactId };
       },
       approvalsGet: async ({ artifactId }) => approvals.get(artifactId) ?? null,
-      approvalsUpdate: async ({ artifactId, request }) => {
-        const transition = transitionStoredApproval(approvals.get(artifactId), request);
+      approvalsUpdate: async ({ artifactId, request, expectedStatus }) => {
+        const transition = transitionStoredApproval(approvals.get(artifactId), request, expectedStatus);
         if (!transition.ok) return transition;
         approvals.set(artifactId, ApprovalRequestV2Schema.parse(request));
         return { ok: true as const };
@@ -803,8 +845,8 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         return { artifactId };
       },
       approvalsGet: async ({ artifactId }) => approvals.get(artifactId) ?? null,
-      approvalsUpdate: async ({ artifactId, request }) => {
-        const transition = transitionStoredApproval(approvals.get(artifactId), request);
+      approvalsUpdate: async ({ artifactId, request, expectedStatus }) => {
+        const transition = transitionStoredApproval(approvals.get(artifactId), request, expectedStatus);
         if (!transition.ok) return transition;
         approvals.set(artifactId, ApprovalRequestV2Schema.parse(request));
         return { ok: true as const };
@@ -992,15 +1034,17 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         return { artifactId: 'directory-removal-approval' };
       },
       approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }) => {
-        const transition = transitionStoredApproval(stored, request);
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        const transition = transitionStoredApproval(stored, request, expectedStatus);
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         return { ok: true };
       },
       isApprovalExecutionOriginCurrent: async () => true,
+      // An API effect needs the owner of before-Action checks; without it the call is refused.
+      ...(surface === 'api' ? { actionAutomations: createEmptyActionAutomationPortV1('account-1') } : {}),
     } satisfies Pick<ActionExecutorDeps, 'homeDomainAction' | 'approvalsCreate' | 'approvalsGet'
-      | 'approvalsUpdate' | 'isApprovalExecutionOriginCurrent'>;
+      | 'approvalsUpdate' | 'isApprovalExecutionOriginCurrent'> & Pick<ActionExecutorDeps, 'actionAutomations'>;
     const executor = createActionExecutor(deps as ActionExecutorDeps);
 
     await expect(executor.execute(actionId, input, {
@@ -1018,9 +1062,17 @@ describe('createActionExecutor (Home governance and Teams)', () => {
     expect(stored).toMatchObject({ actionId, actionArgs: input, approval: { flow: 'deferred', result: 'required' },
       executionOriginV1: { authority: 'account_automation', surface, accountId: 'account-1' } });
     if (!stored) throw new Error('Missing directory removal approval');
-    stored = ApprovalRequestV2Schema.parse({ ...stored, status: 'approved', updatedAtMs: 2,
-      decision: { kind: 'approve', decidedAtMs: 2 } });
-    await expect(executor.replayApprovedApprovalRequest({ artifactId: 'directory-removal-approval' }))
+    let settled: Promise<ActionExecuteResult>;
+    if (surface === 'api') {
+      // A signed request keeps its own principal when a person approves it.
+      settled = executor.execute('approval.request.decide', { artifactId: 'directory-removal-approval', decision: 'approve' }, {
+        surface: 'ui', authority: 'present_user', serverId: 'home-1', runtimeAccountId: 'account-1', actionCaller: { kind: 'host' } });
+    } else {
+      stored = ApprovalRequestV2Schema.parse({ ...stored, status: 'approved', updatedAtMs: 2,
+        decision: { kind: 'approve', decidedAtMs: 2 } });
+      settled = executor.replayApprovedApprovalRequest({ artifactId: 'directory-removal-approval' });
+    }
+    await expect(settled)
       .resolves.toMatchObject({ ok: true, result: { status: 'executed' } });
     expect(effectOrigins).toMatchObject([{ authority: 'account_automation', surface,
       runtimeAccountId: 'account-1', ...(surface === 'api' ? { externalActionExecutionAuthorization: authorization } : {}) }]);
@@ -1110,8 +1162,8 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         return { artifactId: 'invitation-approval' };
       },
       approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }: { request: ApprovalRequest }) => {
-        const transition = transitionStoredApproval(stored, request);
+      approvalsUpdate: async ({ request, expectedStatus }: { request: ApprovalRequest; expectedStatus?: ApprovalRequest['status'] }) => {
+        const transition = transitionStoredApproval(stored, request, expectedStatus);
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         persisted.push(stored);
@@ -1267,8 +1319,8 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         return { artifactId: `approval-${actionId}` };
       },
       approvalsGet: async () => storedRequest,
-      approvalsUpdate: async ({ request }: { request: ApprovalRequest }) => {
-        const transition = transitionStoredApproval(storedRequest, request);
+      approvalsUpdate: async ({ request, expectedStatus }: { request: ApprovalRequest; expectedStatus?: ApprovalRequest['status'] }) => {
+        const transition = transitionStoredApproval(storedRequest, request, expectedStatus);
         if (!transition.ok) return transition;
         storedRequest = ApprovalRequestV2Schema.parse(request);
         return { ok: true as const };
@@ -1313,8 +1365,8 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         return { artifactId: `approval-${scenario}` };
       },
       approvalsGet: async () => storedRequest,
-      approvalsUpdate: async ({ request }: { request: ApprovalRequest }) => {
-        const transition = transitionStoredApproval(storedRequest, request);
+      approvalsUpdate: async ({ request, expectedStatus }: { request: ApprovalRequest; expectedStatus?: ApprovalRequest['status'] }) => {
+        const transition = transitionStoredApproval(storedRequest, request, expectedStatus);
         if (!transition.ok) return transition;
         storedRequest = ApprovalRequestV2Schema.parse(request);
         return { ok: true as const };
@@ -1373,8 +1425,8 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         return { artifactId: `ui-live-only-${actionId}` };
       },
       approvalsGet: async () => persisted.at(-1) ?? null,
-      approvalsUpdate: async ({ request }: { request: ApprovalRequest }) => {
-        const transition = transitionStoredApproval(persisted.at(-1), request);
+      approvalsUpdate: async ({ request, expectedStatus }: { request: ApprovalRequest; expectedStatus?: ApprovalRequest['status'] }) => {
+        const transition = transitionStoredApproval(persisted.at(-1), request, expectedStatus);
         if (!transition.ok) return transition;
         persisted.push(ApprovalRequestV2Schema.parse(request));
         return { ok: true as const };
@@ -1423,8 +1475,8 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         return { artifactId: 'approval-secret-replace' };
       },
       approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }: { request: ApprovalRequest }) => {
-        const transition = transitionStoredApproval(stored, request);
+      approvalsUpdate: async ({ request, expectedStatus }: { request: ApprovalRequest; expectedStatus?: ApprovalRequest['status'] }) => {
+        const transition = transitionStoredApproval(stored, request, expectedStatus);
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         persisted.push(stored);

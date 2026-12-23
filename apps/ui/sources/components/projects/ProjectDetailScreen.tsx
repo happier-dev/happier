@@ -111,7 +111,9 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
     const workspaceRef = props.workspaceResolution.kind === 'resolved' ? props.workspaceResolution.ref : null;
     const destinationScopeId = useDestinationPaneScopeId(buildProjectPaneScopeId(props.workspaceRefId, workspaceRef?.serverId ?? props.serverId));
     const scopeId = props.paneScopeId ?? destinationScopeId;
+    const mainSurface = deviceType === 'phone' ? props.surface ?? props.page ?? 'overview' : props.page ?? 'overview';
     const pane = useAppPaneScope(scopeId, scope => ({
+        checkoutPaneOpen: scope?.right.isOpen === true || scope?.bottom.isOpen === true || scope?.details.overlay != null,
         bottomTerminalActive: scope?.bottom.isOpen === true && scope.bottom.activeTabId === 'terminal',
         rightTerminalActive: scope?.right.isOpen === true && scope.right.activeTabId === 'terminal',
         pluginPaneOpen: (scope?.right.isOpen === true && scope.right.selectedDestination?.kind === 'plugin')
@@ -350,10 +352,13 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
             serverId={workspaceRef.serverId} machineId={terminalWorkspace ? resolveWorkspaceSyncExecutionMachineIdV1(terminalWorkspace) : ''} rootPath={resolvedActiveRootPath}
             workspace={terminalWorkspace} presentation="bottom" /> : null,
     }), [resolvedActiveRootPath, scopeId, terminalWorkspace, workspaceRef]);
+    const announceCheckout = pane.scopeState.checkoutPaneOpen || (props.selection?.kind !== 'plugin'
+        && mainSurface !== 'memory' && mainSurface !== 'deployments' && mainSurface !== 'defaults');
     const wrapProjectScopeContent = React.useCallback((content: React.ReactNode) => (
         workspaceRef ? (
             <ProjectRightSidebarProvider
                 activePage={props.page ?? 'overview'}
+                announceCheckout={announceCheckout}
                 scopeId={scopeId}
                 workspaceRef={workspaceRef}
                 activeRootPath={resolvedActiveRootPath}
@@ -363,7 +368,7 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
                 {content}
             </ProjectRightSidebarProvider>
         ) : content
-    ), [handleSelectRootPath, props.page, resolvedActiveRootPath, resolvedActiveWorktreeId, scopeId, workspaceRef]);
+    ), [announceCheckout, handleSelectRootPath, props.page, resolvedActiveRootPath, resolvedActiveWorktreeId, scopeId, workspaceRef]);
 
     const selectedPage = React.useMemo<ProjectPageSelection>(() => props.selection
         ?? { kind: 'builtin', page: props.page ?? 'overview' }, [props.selection, props.page]);
@@ -372,7 +377,6 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
         return <ProjectOpenResolutionPage resolution={props.workspaceResolution} />;
     }
 
-    const mainSurface = deviceType === 'phone' ? props.surface ?? props.page ?? 'overview' : props.page ?? 'overview';
     const widePage = props.selection?.kind === 'plugin' || mainSurface === 'overview' || mainSurface === 'code';
 
     return (

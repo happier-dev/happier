@@ -11,6 +11,8 @@ import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testH
 import { updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
 import {
     adoptHomeProfile,
+    areServerProfileIdentifiersEquivalent,
+    getActiveServerSnapshot,
     getServerProfileById,
     removeServerProfile,
     resolveServerProfileScopeIdForIdentifier,
@@ -274,10 +276,13 @@ export type AddHomeOptions = Readonly<{
     plansEnabled?: boolean;
     /** Seeds the canonical `plans.paid` decision (a Home that sells a paid plan or Team seats) for that Home. */
     paidPlansEnabled?: boolean;
+    supporterEnabled?: boolean;
     /** Seeds the canonical `localServices` decision for that Home (the fixture default is off). */
     localServicesEnabled?: boolean;
     /** Seeds the canonical `sessions.following` decision for that Home (new Follow work needs it; the fixture default is off). */
     followingEnabled?: boolean;
+    /** Seeds the canonical `terminal.transport.byteStream` decision, with the embedded PTY it depends on (a shell needs both; the fixture default is off). */
+    terminalByteStreamEnabled?: boolean;
     /** Seeds `workflows.hostedEscrow` (this Home has a storage keyring); omission models a Home that publishes no such bit. */
     hostedEscrowEnabled?: boolean;
     /** Whether this Home becomes the active one. Defaults to true. */
@@ -300,12 +305,27 @@ const ACCOUNT_ENCRYPTION_PATH = '/v1/account/encryption';
 const ACCOUNT_SETTINGS_V2_PATH = '/v2/account/settings';
 const ARTIFACT_CREATE_PATH = '/v1/artifacts';
 
+async function sealAccountSettingsForTests(secret: string, settings: unknown) {
+    const { decodeBase64 } = await import('@/encryption/base64');
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const encryption = await Encryption.create(decodeBase64(secret, 'base64url'));
+    return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        kind: 'account_settings', material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() }, payload: settings,
+        // Synthetic boundary fixture only; no production keys or private data are used.
+        randomBytes: length => new Uint8Array(length).fill(17),
+    }) };
+}
+
 type HomeRecord = {
     serverId: string;
     serverUrl: string;
     /** The Account this device holds there, for Account-scoped policy writes. */
     accountId: string | null;
     token: string | null;
+    /** The switched-in Account's legacy secret, when a case supplied one; E2EE settings are sealed with it. */
+    secret?: string;
     answers: Map<string, HomeDomainAnswer>;
     /** This Home's Artifact rows for its Account; an explicit `answer` for a path wins. */
     artifacts: ArtifactStoreBoundary;
@@ -503,13 +523,16 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 record.answers.set(`POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture() });
             }
 
-            const features = createRootLayoutFeaturesResponse({ capabilities: {
-                serverIdentity: { serverIdentityId: options.serverIdentityId ?? null },
-                // Real Homes always advertise their guest artifact family. The
-                // general harness models a release Home; source-payload and
-                // missing-identity cases replace this HTTP response explicitly.
-                guestCli: { source: 'public-release', line: '0.3', channel: 'stable' },
-            } });
+            const features = createRootLayoutFeaturesResponse({
+                ...(options.supporterEnabled === undefined ? {} : { features: { supporter: { enabled: options.supporterEnabled } } }),
+                capabilities: {
+                    serverIdentity: { serverIdentityId: options.serverIdentityId ?? null },
+                    // Real Homes always advertise their guest artifact family. The
+                    // general harness models a release Home; source-payload and
+                    // missing-identity cases replace this HTTP response explicitly.
+                    guestCli: { source: 'public-release', line: '0.3', channel: 'stable' },
+                },
+            });
             if (options.hostedVoiceEnabled !== undefined
                 || options.teamsEnabled !== undefined
                 || options.credentialResourcesEnabled !== undefined
@@ -520,6 +543,7 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 || options.plansEnabled !== undefined
                 || options.paidPlansEnabled !== undefined
                 || options.localServicesEnabled !== undefined
+                || options.terminalByteStreamEnabled !== undefined
                 || options.followingEnabled !== undefined
                 || options.hostedEscrowEnabled !== undefined) {
                 if (options.hostedVoiceEnabled !== undefined
@@ -530,6 +554,11 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 if (options.localServicesEnabled !== undefined
                     && !tryWriteServerEnabledBitInPlace(features, 'localServices', options.localServicesEnabled)) {
                     throw new Error('The localServices feature bit could not be written by its own writer');
+                }
+                if (options.terminalByteStreamEnabled !== undefined
+                    && (!tryWriteServerEnabledBitInPlace(features, 'terminal.embeddedPty', options.terminalByteStreamEnabled)
+                        || !tryWriteServerEnabledBitInPlace(features, 'terminal.transport.byteStream', options.terminalByteStreamEnabled))) {
+                    throw new Error('The terminal feature bits could not be written by their own writer');
                 }
                 if (options.followingEnabled !== undefined
                     && !tryWriteServerEnabledBitInPlace(features, 'sessions.following', options.followingEnabled)) {
@@ -693,9 +722,12 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
             // policy at this Home's real settings boundary so the request still
             // observes the Account-owned decision instead of falling back to the
             // harness's empty baseline.
-            record.answers.set(ACCOUNT_SETTINGS_V2_PATH, {
-                body: { content: { t: 'plain', v: settings }, version },
-            });
+            // An E2EE Home stores Account settings sealed; the settings reader refuses a Plain body there.
+            const homeMode = (record.answers.get(ACCOUNT_ENCRYPTION_PATH)?.body as { mode?: unknown } | undefined)?.mode;
+            const content = homeMode === 'e2ee' && record.secret
+                ? await sealAccountSettingsForTests(record.secret, settings)
+                : { t: 'plain' as const, v: settings };
+            record.answers.set(ACCOUNT_SETTINGS_V2_PATH, { body: { content, version } });
             // The approval request itself crosses the Artifact write boundary,
             // which every Home already answers statefully (`artifacts`).
         },
@@ -719,11 +751,6 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 storage.getState().applySettingsLocal({ actionsSettingsV1: seededApprovalRequirement.policy });
                 seededApprovalRequirement = null;
             }
-            const { disconnectActiveServerConnection, restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
-            if (isAppliedHome) {
-                await loadSyncSingletonForTests();
-                await disconnectActiveServerConnection();
-            }
             const nextCredentials = options && 'token' in options ? options : { token: createAccountTokenForTests(accountId, options) };
             const write = await TokenStorage.setCredentialsForServerUrlWithRollback(
                 record.serverUrl,
@@ -734,7 +761,12 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
             credentialWrites.push(write);
             record.accountId = accountId;
             record.token = nextCredentials.token;
-            if (isAppliedHome) await restoreConnectionToActiveServer(nextCredentials);
+            record.secret = 'secret' in nextCredentials && typeof nextCredentials.secret === 'string' ? nextCredentials.secret : undefined;
+            if (isAppliedHome && areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, record.serverId)) {
+                await loadSyncSingletonForTests();
+                const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+                await switchConnectionToActiveServer();
+            }
         },
         async selectHomes(serverIds: readonly string[]): Promise<void> {
             const groupId = 'home-governance-test-group';

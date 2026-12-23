@@ -72,6 +72,18 @@ describe('Cursor Cloud environment inventory', () => {
     } finally { await kit.dispose(); }
   });
 
+  it('uses the shared typed refusal for the environment Action', async () => {
+    const { kit } = await fixture(() => ({ status: 403, body: { error: {
+      code: 'forbidden', message: 'Environment access denied', requestId: 'environment-request',
+    } } }));
+    try {
+      await expect(kit.invokeAction('cloud-environments', { credentialRef })).rejects.toMatchObject({
+        code: 'provider_endpoint_auth_required',
+        details: { httpStatus: 403, vendorCode: 'forbidden', requestId: 'environment-request' },
+      });
+    } finally { await kit.dispose(); }
+  });
+
   it.each([
     { title: 'HTTP auth refusal', response: () => ({ status: 403, body: {} }), code: 'provider_endpoint_auth_required' },
     { title: 'network failure', response: () => { throw new TypeError('fetch failed'); }, code: 'cursor_cloud_environment_network_unavailable' },

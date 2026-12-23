@@ -33,7 +33,7 @@ describe('managed identity-provider Action contracts', () => {
     ] as const) {
       const spec = getActionSpec(id);
       expect(spec.requiredAuthority).toBe('present_user');
-      expect(spec.surfaces).toMatchObject({ ui: true, cli: true, agent: true, mcp: true, api: false });
+      expect(spec.surfaces).toMatchObject({ ui: true, cli: true, agent: true, mcp: true, api: true });
     }
   });
 

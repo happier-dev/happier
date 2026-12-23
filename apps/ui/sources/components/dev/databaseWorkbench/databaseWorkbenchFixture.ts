@@ -103,9 +103,10 @@ const INVOICE_COLUMNS = [
   column('id', 'int8', 'integer'),
   column('customer_id', 'int8', 'integer'),
   column('number', 'text', 'text'),
-  column('status', 'invoice_status', 'text'),
+  { ...column('status', 'invoice_status', 'text'), allowedValues: ['draft', 'open', 'paid', 'uncollectible', 'void'] },
   column('amount_cents', 'int4', 'integer'),
-  column('currency', 'bpchar(3)', 'text'),
+  // A second enum column, so Filter's menu holds two value steps.
+  { ...column('currency', 'currency_code', 'text'), allowedValues: ['CHF', 'EUR', 'GBP', 'USD'] },
   column('due_at', 'timestamptz', 'temporal'),
   column('paid_at', 'timestamptz', 'temporal', true),
   column('memo', 'text', 'text', true),
@@ -413,3 +414,14 @@ export const CONSOLE_DRAFT = {
     { sql: 'SELECT * FROM invoice_lines WHERE invoice_id = 48210;' },
   ],
 };
+
+const statement = (key: string, shape: string, calls: string, totalTimeMs: number, rows: string) =>
+  ({ key, database: 'billing_dev', shape, calls, totalTimeMs, rows, nativeTimeUnit: 'milliseconds' as const });
+/** The lab's statements by total time (dbInsights-statements), then one too fast to measure in hundredths. */
+export const STATEMENT_STATS = [
+  statement('invoice-lookup', 'SELECT i.id, i.number, c.name, i.amount_cents FROM invoices i JOIN customers c ON c.id = i.customer_id WHERE i.number = $1', '18420', 758_904, '4236600'),
+  statement('invoice-lines', 'SELECT * FROM invoice_lines WHERE invoice_id = $1', '2100000', 441_000, '9240000'),
+  statement('update-seats', 'UPDATE subscriptions SET seats = $1, updated_at = now() WHERE id = $2', '96310', 279_299, '96310'),
+  statement('webhook-insert', 'INSERT INTO webhook_events (provider, kind, payload) VALUES ($1, $2, $3)', '1200000', 228_000, '1200000'),
+  statement('plan-names', 'SELECT name FROM plans WHERE id = $1', '46', 0.092, '46'),
+];

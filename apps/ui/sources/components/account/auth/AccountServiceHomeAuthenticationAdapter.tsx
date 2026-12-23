@@ -47,6 +47,7 @@ export function AccountServiceHomeAuthenticationAdapter(props: Readonly<{
         target={{ kind: 'saved_profile', profileRef: resolved.profile.id }}
         actions={catalog.actions}
         transport={catalog.transport ?? undefined}
+        verifiedServerFeatures={catalog.verifiedServerFeatures}
         keyChallengeV2Available={catalog.keyChallengeV2Available}
         returnTo={props.returnTo}
         accountContinuation={continuation}

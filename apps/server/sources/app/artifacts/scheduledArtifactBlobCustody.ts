@@ -71,7 +71,7 @@ export async function admitScheduledArtifactBlobInTx(tx: Tx, handoff: ScheduledA
     if (access.encryptionMode !== (plain ? 'plain' : 'e2ee')) return { ok: false, error: 'artifact_content_unavailable' };
     const row = await tx.artifact.findFirst({ where: { id: binding.artifactId, ...artifactVisibleWhere },
         select: { accountId: true, currentBlobId: true, bodyVersion: true, body: true, dataEncryptionKey: true } });
-    if (!row || row.currentBlobId !== binding.blobId || row.bodyVersion !== binding.revision) {
+    if (!row || row.accountId == null || row.currentBlobId !== binding.blobId || row.bodyVersion !== binding.revision) {
         return { ok: false, error: 'artifact_content_unavailable' };
     }
     const blob = await tx.artifactBlob.findFirst({ where: { id: binding.blobId, artifactId: binding.artifactId,

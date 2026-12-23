@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { projectPortableWorkflowDefinitionV1 } from '../registries/registryWorkflowPublicationV1.js';
-import { listWorkflowEnvironmentNamesV1 } from './workflowEnvironmentNamesV1.js';
+import { readWorkflowPublicationDisclosureV1 } from './workflowEnvironmentNamesV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 
 const step = (id: string, name: string) => ({
@@ -20,13 +20,13 @@ const definition = WorkflowDefinitionV1Schema.parse({
 
 describe('what a shared Workflow carries of its author', () => {
   it('names every environment value in the body once, wherever the step sits', () => {
-    expect([...listWorkflowEnvironmentNamesV1(definition)].sort())
+    expect(readWorkflowPublicationDisclosureV1(definition).environmentNames.sort())
       .toEqual(['BRANCH_TOKEN', 'CLEANUP_TOKEN', 'DEPLOY_TOKEN', 'RECOVERY_TOKEN', 'REGION']);
   });
 
   it('leaves none of them in the copy another person takes', () => {
     const portable = projectPortableWorkflowDefinitionV1(definition);
-    expect(listWorkflowEnvironmentNamesV1(portable)).toEqual([]);
+    expect(readWorkflowPublicationDisclosureV1(portable).environmentNames).toEqual([]);
     expect(JSON.stringify(portable)).not.toContain('-value');
     expect(portable.blocks.map(block => block.id)).toEqual(['draft', 'checks']);
   });

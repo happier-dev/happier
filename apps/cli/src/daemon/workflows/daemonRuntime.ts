@@ -297,6 +297,17 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     if (serverIdentityId) return candidateHomeId === serverIdentityId || (allowProfileId === true && candidateHomeId === serverId);
     return await isServerProfileHomeIdentity(serverId, candidateHomeId);
   };
+  const readWorkflowRequesterStamp = (input: Readonly<{
+    machineId: string;
+    serverIdentityId?: string;
+    requesterWorkAttributionV1?: RequesterWorkAttributionV1;
+  }>) => {
+    const parsed = RequesterWorkAttributionV1Schema.safeParse(input.requesterWorkAttributionV1);
+    if (!parsed.success) return undefined;
+    const stamp = parsed.data;
+    return (stamp.serverId === serverId || stamp.serverId === input.serverIdentityId)
+      && stamp.accountId === params.accountId && stamp.machineId === input.machineId ? Object.freeze(stamp) : undefined;
+  };
   const operationRpc = async (transport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport,
     operation: ActionCompletionOperation, kind: 'get' | 'cancel' | 'wait', signal?: AbortSignal,
     includeSetupReview?: true, serverIdentityId?: string) => {
@@ -336,10 +347,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       installationIdentity?: Readonly<{ installationId: string; privateKey: import('@/api/externalActionExecutionAuthorization').ExternalActionMachineRequestSigningKey }>;
       serverIdentityId?: string;
     }>) {
-      const parsedStamp = RequesterWorkAttributionV1Schema.safeParse(input.requesterWorkAttributionV1);
-      const stamp = parsedStamp.success ? Object.freeze(parsedStamp.data) : undefined;
-      const requesterWorkAttributionV1 = stamp?.serverId === serverId
-        && stamp.accountId === params.accountId && stamp.machineId === input.machineId ? stamp : undefined;
+      const requesterWorkAttributionV1 = readWorkflowRequesterStamp(input);
       const savedSecretOperationContext = input.savedSecretOperationContext;
       const fallbackActionSettingsProvider = savedSecretOperationContext
         ? null
@@ -405,6 +413,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             read: async input => {
               const result = await actionExecutor.execute('action.spec.get', input, {
                 surface: contributed ? 'agent' : 'cli', authority: 'account_automation',
+                workflowActionContractRead: true,
                 externalActionTarget: { kind: 'machine', machineId: target.machineId, project: { machineId: target.machineId, directory: target.directory } },
                 ...(target.signal ? { signal: target.signal } : {}),
               });
@@ -485,21 +494,29 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         isAcceptedAuthorizationCurrent,
         ...(admissionDrain ? { waitForNewWorkAdmission: (signal?: AbortSignal) =>
           waitForDaemonAdmission(admissionDrain, signal) } : {}),
-        resolveControllerContext: async ({ runId, accepted, signal }) => await resolveWorkflowActionContext({
-          runId, authorization: accepted.authorization, workspace: accepted.workspaceTarget.project,
-          workDepth: accepted.workDepth,
-          ...(accepted.origin ? { origin: accepted.origin } : {}),
-          ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}),
-          ...(signal ? { signal } : {}),
-        }),
+        resolveControllerContext: async ({ runId, accepted, signal }) => {
+          const context = await resolveWorkflowActionContext({
+            runId, source: accepted.source, authorization: accepted.authorization, workspace: accepted.workspaceTarget.project,
+            workDepth: accepted.workDepth,
+            ...(accepted.origin ? { origin: accepted.origin } : {}),
+            ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}),
+            ...(signal ? { signal } : {}),
+          });
+          const requesterSettings = savedSecretOperationContext?.readSnapshot();
+          const preference = savedSecretOperationContext
+            ? requesterSettings?.source === 'none' ? undefined : requesterSettings?.settings.paidAutomaticWorkV1
+            : fallbackActionSettingsProvider?.getAccountSettings()?.paidAutomaticWorkV1;
+          return { ...context, paidAutomaticWorkV1: preference ?? { mode: 'manual' } };
+        },
         resolveMaterializationHost,
         ...(openTarget ? { restoreManagedWorkspaceSource: (workspace, signal) =>
           ensureAcceptedManagedWorkspaceTarget({ workspace, requesterAccountId: params.accountId, openTarget, signal }) } : {}),
-        resolveDeploymentPreviewWorkflow: async ({ templateRef, event, sourceEnrollment, runId, signal }) => {
+        resolveDeploymentPreviewWorkflow: async ({ templateRef, event, sourceEnrollment, expectedHeadSha, runId, signal }) => {
           const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
           try {
             const serverHttpBaseUrl = resolveServerHttpBaseUrl();
             return await resolveDeploymentPreviewWorkflowSourceForHost({ templateRef, event, sourceEnrollment, occurrenceKey: runId,
+              ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
               executor: actionExecutor, credentials: params.credentials, serverHttpBaseUrl,
               readCurrentPullRequest: async request => (await readCurrentGithubPreviewSourceForHost({
                 credentials: params.credentials, serverHttpBaseUrl, templateRef: request.templateRef,
@@ -670,12 +687,17 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     },
     createRecoveryForMachine(input: Readonly<{
       machineId: string;
+      requesterWorkAttributionV1?: RequesterWorkAttributionV1;
       postWorkflowMessage?: import('./production').WorkflowProductionExecutionDeps['postWorkflowMessage'];
       machineAdmissionTransport: MachineAdmissionTransport;
       machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
       /** Home identity for recorded-approval observation; absent fails that observation closed. */
       serverIdentityId?: string;
     }>) {
+      const requesterWorkAttributionV1 = readWorkflowRequesterStamp(input);
+      if (input.requesterWorkAttributionV1 && !requesterWorkAttributionV1) {
+        throw Object.assign(new Error('project_requester_credentials_unavailable'), { code: 'project_requester_credentials_unavailable' });
+      }
       const storage = createWorkflowRunStorageClient({ token: params.credentials.token, machineId: input.machineId });
       const findNativeOperation = async (identity: Readonly<{ actionId: string; requestId: string; machineId: string; key: string }>,
         signal?: AbortSignal) => {
@@ -701,6 +723,9 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       };
       const actionExecutor = createCliActionExecutorFromCredentials({
         credentials: params.credentials,
+        serverId,
+        serverApiUrl: readBaseUrl(),
+        serverIdentityId: input.serverIdentityId,
         machineId: input.machineId,
         machineAdmissionTransport: input.machineAdmissionTransport,
         machineActionDirectTargetTransport: input.machineActionDirectTargetTransport,
@@ -710,6 +735,18 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         machineId: input.machineId,
         serverIdentityId: input.serverIdentityId,
         storage,
+        paidWorkActionExecutor: actionExecutor,
+        resolveReviewServices: async context => {
+          const caller = context?.actionCaller;
+          const hasAdmittedRequester = context?.externalActionExecutionAuthorization || context?.actionRequestAttributionV1
+            || (caller?.kind === 'workflowRun' && caller.authenticatedStarterV1);
+          // A recovered requester Review keeps its admitted Account custody.
+          if (!requesterWorkAttributionV1 && (params.machineOwnRuntime !== true || hasAdmittedRequester)) {
+            throw Object.assign(new Error('project_requester_credentials_unavailable'), { code: 'project_requester_credentials_unavailable' });
+          }
+          return await actionExecutor.resolveReviewServices?.(context) ?? {};
+        },
+        requesterWorkAttributionV1,
         onReviewEntered: createWorkflowRunReviewEntryNotificationHandler({
           secretSources: params.secretSources,
           expoPushSender: createWorkflowRunPushNotificationClient(params.credentials),
@@ -879,7 +916,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     { readMcpServersSettingsFromAccountSettings },
     { isMcpPluginItemIdV1 },
     { selectRequesterMcpEnvironment },
-    { createCliMcpServerStoreForOperation },
+    { readCurrentMcpServerCatalogForOperation },
     { selectHostRequesterExecutionIdentity },
   ] = await Promise.all([
     import('@/agent/tools/happierTools/customMcp/resolveCustomHappierToolsContext'),
@@ -901,10 +938,13 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   const requiresRequesterContext = params.context.externalActionExecutionAuthorization !== undefined
     || params.context.externalActionCredential !== undefined
     || (externalRequesterAccountId !== undefined && externalRequesterAccountId !== params.installedAccountId);
+  // The runtime can be reused by its own Account's claimed Run. The stamp
+  // determines whether this work already has a separate Machine admission.
+  const machineOwnWork = params.machineOwnRuntime === true && !requester && params.context.requesterWorkAttributionV1 === undefined;
   // A stored signed Run keeps no private requester context. On a claimed runtime the claim already prepared
   // that requester's custody (workflowMachineTransport.ts prepare); use it only for the same Account and Home.
   const signed = params.context.externalActionExecutionAuthorization?.binding;
-  const claimCustody = params.machineOwnRuntime !== true ? params.installedSavedSecretOperationContext : undefined;
+  const claimCustody = !machineOwnWork ? params.installedSavedSecretOperationContext : undefined;
   const signedClaim = !requester && signed !== undefined && claimCustody !== undefined
     && signed.accountId === params.installedAccountId && signed.accountId === claimCustody.machineAdmission?.actorAccountId
     && params.homeServerIdentityId !== undefined && signed.serverIdentityId === params.homeServerIdentityId;
@@ -938,17 +978,9 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
       serverHttpBaseUrl: resolveServerHttpBaseUrl(),
       isCurrent: async () => configuration.activeServerId === params.serverId,
     });
-  // A claimed Run's runtime holds its requester's credentials, so "installed" can be another person here.
-  // Only the Machine's own runtime, for work stamped with no requester, is the installed Account's own.
-  const machineOwnWork = params.machineOwnRuntime === true && !requester && params.context.requesterWorkAttributionV1 === undefined;
   const environment = await selectRequesterMcpEnvironment({ machineEnvironment: process.env,
     requester: machineOwnWork ? null : { accountId: requester?.authorization.binding.accountId ?? params.installedAccountId,
       machineAdmission: operationContext.machineAdmission } });
-  // Load the catalog with the loader the Session path uses (prepareAdmittedSessionMcp.ts), unless already observed.
-  if (!operationContext.readSnapshot()?.mcpServerCatalog) {
-    await createCliMcpServerStoreForOperation({ operationContext, signal: params.signal }).readCatalogForOperation();
-    accountSettingsSnapshot = operationContext.readSnapshot() ?? accountSettingsSnapshot;
-  }
   // A claimed Run executes as the admission its claim prepared, the same one that chose the environment above.
   // A different admission in the step context, or none at all, identifies no one.
   const installation = readInstallationIdentityIfExistsSync();
@@ -958,7 +990,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   // The step carries the claim's full Machine admission (role and encryption mode, decided for one Machine).
   // It must name the claim's actor and custodian, and this Machine and installation.
   const stepAdmission = params.context.machineAdmission ?? params.context.admittedHostWorkflowRequester;
-  const claimedRunSource = params.machineOwnRuntime !== true && !requester ? async () => {
+  const claimedRunSource = !machineOwnWork && !requester ? async () => {
     if (!claimed || !stepAdmission || !params.homeServerIdentityId || !installation
       || stepAdmission.machineId !== params.machineId || stepAdmission.installationId !== installation.installationId
       || !sameAdmission(params.context.machineAdmission) || !sameAdmission(params.context.admittedHostWorkflowRequester)) {
@@ -969,17 +1001,31 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
       hostHomeServerIdentityId: params.homeServerIdentityId,
       hostExecutionTarget: { machineId: params.machineId, installationId: installation.installationId } }) };
   } : undefined;
-  const customContext = await resolveCustomHappierToolsContext({
-    credentials: brokerCredentials,
-    accountSettingsSnapshot,
-    operationContext,
-    machineId: params.machineId,
-    directory: params.directory,
-    localWorkflow: !requiresRequesterContext,
-    ...(claimedRunSource ? { readExecutionSource: claimedRunSource } : {}),
-    processEnv: environment.env,
-    expansionEnv: environment.expansionEnv,
-    signal: params.signal,
+  const observation = operationContext.retainLaunchCatalogObservation?.();
+  const readCatalog = (signal: AbortSignal) => readCurrentMcpServerCatalogForOperation({
+    operationContext, serverId: params.serverId, signal, observation,
+  });
+  const customContext = await (async () => {
+    // Opening keeps the admitted catalog; FD1-3 places freshness at each later call's admission.
+    if (!operationContext.readSnapshot()?.mcpServerCatalog) {
+      await readCurrentMcpServerCatalogForOperation({ operationContext, serverId: params.serverId, signal: params.signal });
+      accountSettingsSnapshot = operationContext.readSnapshot() ?? accountSettingsSnapshot;
+    }
+    return await resolveCustomHappierToolsContext({
+      credentials: brokerCredentials,
+      accountSettingsSnapshot,
+      operationContext,
+      machineId: params.machineId,
+      directory: params.directory,
+      localWorkflow: machineOwnWork && !requiresRequesterContext,
+      ...(claimedRunSource ? { readExecutionSource: claimedRunSource } : {}),
+      processEnv: environment.env,
+      expansionEnv: environment.expansionEnv,
+      signal: params.signal,
+    });
+  })().catch((error: unknown) => {
+    observation?.release();
+    throw error;
   });
   const isBrokerCurrent = async (signal = params.signal): Promise<boolean> => {
     signal.throwIfAborted();
@@ -999,17 +1045,25 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
       connection: customContext.sessionConnections?.[source] ?? { kind: 'stdio' as const, config },
       settings: customContext.settingsByName?.[source],
     }]));
-  const readLiveServerSettings = (source: string) => {
-    const baseEntry = baseServers.get(source);
-    if (!baseEntry) return null;
-    const currentSnapshot = operationContext.readSnapshot();
+  const readPolicySnapshot = async (signal: AbortSignal) => {
+    if (observation) {
+      const catalog = await readCatalog(signal);
+      if (catalog.status !== 'ready') return null;
+    }
+    return operationContext.readSnapshot();
+  };
+  const readLiveSettings = async (signal: AbortSignal) => {
+    const currentSnapshot = await readPolicySnapshot(signal);
     if (!currentSnapshot) return null;
-    let currentSettings: ReturnType<typeof readMcpServersSettingsFromAccountSettings>;
     try {
-      currentSettings = readMcpServersSettingsFromAccountSettings(currentSnapshot);
+      return readMcpServersSettingsFromAccountSettings(currentSnapshot);
     } catch {
       return null;
     }
+  };
+  const selectLiveServerSettings = (source: string, currentSettings: NonNullable<Awaited<ReturnType<typeof readLiveSettings>>>) => {
+    const baseEntry = baseServers.get(source);
+    if (!baseEntry) return null;
     const baseSettings = baseEntry.settings;
     const serverId = baseSettings && 'id' in baseSettings && typeof baseSettings.id === 'string'
       ? baseSettings.id
@@ -1022,24 +1076,33 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
       : currentSettings.servers.find((candidate) => candidate.name === source);
     return liveServer ?? null;
   };
-  const readServers = () => {
-    const live = new Map<string, {
-      id: string;
-      source: string;
-      connection: typeof baseServers extends Map<string, infer V> ? V['connection'] : never;
-      settings?: ReturnType<typeof readLiveServerSettings> extends infer S ? Exclude<S, null> : never;
-    }>();
-    for (const [source, entry] of baseServers) {
-      const liveSettings = readLiveServerSettings(source);
-      live.set(source, {
-        ...entry,
-        ...(liveSettings ? { settings: liveSettings } : {}),
-      });
+  const projectServer = (source: string, currentSettings: NonNullable<Awaited<ReturnType<typeof readLiveSettings>>>) => {
+    const entry = baseServers.get(source);
+    if (!entry) return undefined;
+    const settings = selectLiveServerSettings(source, currentSettings);
+    return settings ? { ...entry, settings } : undefined;
+  };
+  const readServer = async (source: string, normalizedSource: string, signal: AbortSignal) => {
+    if (!baseServers.has(source) && !baseServers.has(normalizedSource)) return undefined;
+    const currentSettings = await readLiveSettings(signal);
+    if (!currentSettings) return undefined;
+    return projectServer(source, currentSettings)
+      ?? (source !== normalizedSource ? projectServer(normalizedSource, currentSettings) : undefined);
+  };
+  const readServers = async (signal: AbortSignal) => {
+    const live = new Map<string, NonNullable<ReturnType<typeof projectServer>>>();
+    if (baseServers.size === 0) return live;
+    const currentSettings = await readLiveSettings(signal);
+    if (!currentSettings) return live;
+    for (const source of baseServers.keys()) {
+      const server = projectServer(source, currentSettings);
+      if (server) live.set(source, server);
     }
     return live;
   };
   const bridge = createSessionMcpCustomToolsBridge({
     pool,
+    readServer,
     readServers,
     isConfined: () => false,
     authorize: async (callInput, callSignal) => {
@@ -1056,7 +1119,8 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
           return { ok: false, errorCode: 'requester_authority_unavailable', error: 'Workflow authorization is no longer current.' };
         }
       }
-      const liveSettings = readLiveServerSettings(callInput.source);
+      const currentSettings = await readLiveSettings(callSignal);
+      const liveSettings = currentSettings ? selectLiveServerSettings(callInput.source, currentSettings) : null;
       if (!liveSettings) {
         return { ok: false, errorCode: 'permission_denied', error: 'MCP server policy is unavailable.' };
       }
@@ -1083,8 +1147,13 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
           source: callInput.source,
           toolName: callInput.toolName,
           args: callInput.args,
-          summary: `Call MCP tool ${callInput.source}/${callInput.toolName}`,
           signal: callSignal,
+          execute: async () => {
+            const { projectSessionMcpToolCallResult } = await import('@/mcp/runtime/sessionToolActions');
+            const result = await callInput.execute();
+            if (!result.ok) return result;
+            return { ok: true, result: await projectSessionMcpToolCallResult(async () => result) };
+          },
         });
       }
       return { ok: true };
@@ -1093,6 +1162,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   return {
     bridge,
     close: async () => {
+      observation?.release();
       let poolError: unknown;
       let cleanupError: unknown;
       try {

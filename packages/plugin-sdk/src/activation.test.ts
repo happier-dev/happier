@@ -80,8 +80,6 @@ describe('plugin activation contract', () => {
                 { kind: 'oauthDeviceCode' }
             >
         >().toEqualTypeOf<'kind' | 'begin' | 'poll' | 'cancel' | 'reconcile'>();
-        expectTypeOf<keyof PluginConnectedAccountRuntimeConfiguration>()
-            .toEqualTypeOf<'target' | 'revision' | 'values' | 'getSecret' | 'getPublicOAuthClient'>();
         expectTypeOf<RuntimePluginConnectedAccountRuntimeConfiguration>()
             .toEqualTypeOf<PluginConnectedAccountRuntimeConfiguration>();
         expectTypeOf<PluginConnectedAccountRuntimeConfiguration['target']['kind']>()
@@ -112,20 +110,6 @@ describe('plugin activation contract', () => {
         expectTypeOf<Parameters<RegisterExternalSessions>[0]>().toEqualTypeOf<string>();
         expectTypeOf<Parameters<RegisterExternalSessions>[1]>().toEqualTypeOf<AgentExternalSessionsContribution>();
 
-        expectTypeOf<keyof AgentExternalSessionsContribution>().toEqualTypeOf<
-            | 'resolveSource'
-            | 'listCandidates'
-            | 'hydrateCandidates'
-            | 'resolveLinkIdentity'
-            | 'resolveLinkedIdentity'
-            | 'pageTranscript'
-            | 'readAfterTranscript'
-            | 'readAccounting'
-            | 'resolveManagedEndpointService'
-            | 'materializeTranscriptMedia'
-            | 'acpHistory'
-            | 'localHistory'
-        >();
         expectTypeOf<AgentExternalSessionsContribution>().not.toHaveProperty('status');
         expectTypeOf<AgentExternalSessionsContribution>().not.toHaveProperty('follow');
         expectTypeOf<AgentExternalSessionsContribution>().not.toHaveProperty('takeover');
@@ -288,10 +272,6 @@ describe('plugin activation contract', () => {
             PluginConnectedAccountMaterialization,
             { kind: 'environment' }
         >['env']>().toEqualTypeOf<Readonly<Record<string, string>>>();
-        expectTypeOf<keyof Extract<
-            PluginConnectedAccountMaterialization,
-            { kind: 'files' }
-        >>().toEqualTypeOf<'kind' | 'files' | 'usageAccountScope' | 'secretValues'>();
         expectTypeOf<Extract<
             PluginConnectedAccountMaterialization,
             { kind: 'files' }

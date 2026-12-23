@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
+
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { buildTriggerDefinition, type TriggerWhenValue } from './sessionTriggerForm';
@@ -256,24 +258,27 @@ describe('the sentence When clause as labelled rows (phone builder sheet)', () =
 });
 
 describe('an Event trigger set up in flow (Steps card)', () => {
-  it('replaces the trigger\'s rows with the setup step, drawn flat in the card, and comes back on Cancel', async () => {
-    const eventRef = { pluginId: 'acme.deploy', localId: 'released' };
+  it.each([
+    { name: 'a regular Event', eventRef: { pluginId: 'acme.deploy', localId: 'released' }, folderSetup: false },
+    { name: 'a new Folder Watch', eventRef: FOLDER_FILE_ARRIVED_EVENT_REF_V1, folderSetup: true },
+  ])('replaces the trigger rows with setup for $name, and restores them on Cancel', async ({ eventRef, folderSetup }) => {
     const screen = await renderScreen(
-      <WorkflowTriggerBlock testID="b" title="Released" when={{ kind: 'pluginEvent', value: null, eventRef }}
+      <WorkflowTriggerBlock testID="b" title="Event trigger" when={{ kind: 'pluginEvent', value: null, eventRef }}
         enabled incomplete startOptions={[]} onSelectStart={() => {}} onChangeWhen={() => {}} onRemove={() => {}}
-        machineId={null} serverId={null} />,
+        machineId={null} serverId={null} folderSetup={folderSetup} />,
     );
     try {
-      await screen.pressByTestIdAsync('b-configure-event');
-      expect(screen.findAllByType(TriggerPluginEventRows)[0]!.props.editing).toBe(true);
-      // One step: no trigger title or When above it, and no floating surface inside the in-flow card.
-      expect(screen.findByTestId('b')).not.toBeNull();
+      if (!folderSetup) await screen.pressByTestIdAsync('b-configure-event');
+      expect(screen.findByTestId('automation-plugin-event-cancel')).not.toBeNull();
       expect(screen.findByTestId('b-title')).toBeNull();
       expect(screen.findByTestId('b-starts')).toBeNull();
+      expect(screen.findByTestId('b-toggle')).toBeNull();
+      expect(screen.findByTestId('b-more')).toBeNull();
       expect(screen.findAllByType(FloatingOverlay)).toHaveLength(0);
       await screen.pressByTestIdAsync('automation-plugin-event-cancel');
       expect(screen.findByTestId('b-title')).not.toBeNull();
-      expect(screen.findAllByType(TriggerPluginEventRows)[0]!.props.editing).toBe(false);
+      expect(screen.findByTestId('b-more')).not.toBeNull();
+      expect(screen.findByTestId('b-configure-event')).not.toBeNull();
     } finally { await screen.unmount(); }
   });
 });

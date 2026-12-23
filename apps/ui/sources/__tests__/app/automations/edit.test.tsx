@@ -93,6 +93,8 @@ function AccountBoundary({ children }: React.PropsWithChildren) {
     if (!connection) throw new Error('Automation Account is not restored');
     return <InjectedAuthProvider credentials={connection.credentials}><ModalProvider><AppPaneProvider>{children}</AppPaneProvider></ModalProvider></InjectedAuthProvider>;
 }
+/** Automation requests also carry query facts about this App (hostedWorkflowSite). */
+function pathnameOf(request: Readonly<{ path: string }>) { return request.path.split('?', 1)[0]; }
 function renderRoute(element: React.ReactElement) {
     return renderScreen(element, { wrapper: AccountBoundary });
 }
@@ -418,7 +420,7 @@ describe('retired Automation routes', () => {
         const scheduled = detail.triggers[0];
         if (scheduled?.kind !== 'schedule') throw new Error('Expected a scheduled fixture');
         scheduled.schedule = { kind: 'cron', scheduleExpr: '0 19 * * *', everyMs: null, timezone: null };
-        const { executionRecipe: _recipe, triggers, ...listed } = detail;
+        const { executionRecipe: _recipe, scheduleOccurrences: _occurrences, triggers, ...listed } = detail;
         const list = AutomationDefinitionListItemSchema.parse({ ...listed,
             triggers: triggers.map(({ triggerDefinitionEnvelope: _envelope, ...trigger }) => trigger) });
         homes.answer(serverB, '/v3/automations', { body: { automations: [list], nextCursor: null } });
@@ -431,7 +433,8 @@ describe('retired Automation routes', () => {
         const { Switch } = await import('@/components/ui/forms/Switch');
         const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
         const { TriggerPopover } = await import('@/components/workflows/triggers/TriggerPopover');
-        const screen = await renderRoute(<AccountTriggersSection first />);
+        const screen = await renderRoute(<AccountTriggersSection first triggerLinkAnchor={{ current: null }} />);
+        // The Library host gives the addressed trigger its anchor, so its popover opens from the link.
         const toggleId = 'workflows-column:trigger:automation-42-switch';
         await waitForHomeGovernance(() => expect(screen.findByTestId(toggleId)).not.toBeNull());
         const timeField = () => screen.findAllByType(FieldValueItem).find(node => node.props.title === 'workflows.triggers.popover.at');
@@ -450,23 +453,23 @@ describe('retired Automation routes', () => {
         expect(binding.isCurrent()).toBe(true);
         expect(screen.findAllByType(TriggerPopover)[0]?.props.accountLifetime).toBe(binding);
         expect(timeField()?.props.value).toBe('21:37');
-        expect(homes.requests.filter(request => request.path === '/v3/automations/automation-42' && request.input !== null)).toEqual([]);
+        expect(homes.requests.filter(request => pathnameOf(request) === '/v3/automations/automation-42' && request.input !== null)).toEqual([]);
         await waitForHomeGovernance(() => expect(screen.findByTestId(toggleId)).not.toBeNull());
         await act(async () => { invokeTestInstanceHandler(screen.findAllByType(Switch).find(node => node.props.testID === toggleId), 'onValueChange', false); });
         // Native trigger updates default to direct in the declaration owner;
         // retained-content deletion defaults to policy confirmation.
         await waitForHomeGovernance(() => expect(homes.requests.some(request => request.serverId === serverB
-            && request.path === '/v3/automations/automation-42' && request.input !== null)).toBe(true));
+            && pathnameOf(request) === '/v3/automations/automation-42' && request.input !== null)).toBe(true));
         expect(screen.findByTestId('web-modal-confirm')).toBeNull();
         expect(homes.requests.filter(request => request.serverId === serverB
-            && request.path === '/v3/automations/automation-42' && request.input !== null)).toEqual([
+            && pathnameOf(request) === '/v3/automations/automation-42' && request.input !== null)).toEqual([
             expect.objectContaining({ method: 'PUT', input: expect.objectContaining({ expectedTemplateVersion: 1,
                 triggers: [expect.objectContaining({ kind: 'existing', triggerId: 'scheduled', enabled: false })] }) }),
         ]);
         expect(homes.requests.filter(request => request.serverId === serverA
-            && request.path === '/v3/automations/automation-42' && request.input !== null)).toEqual([]);
+            && pathnameOf(request) === '/v3/automations/automation-42' && request.input !== null)).toEqual([]);
         expect(storage.getState().workflowTriggerSetsById['automation-42']).toBeUndefined();
-        const writes = () => homes.requests.filter(request => request.path === '/v3/automations/automation-42' && request.input !== null);
+        const writes = () => homes.requests.filter(request => pathnameOf(request) === '/v3/automations/automation-42' && request.input !== null);
         const writesBeforeRetirement = writes().length;
         const credentialBoundary = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url, options) => {
             if (url === 'https://other-automation.test') { rechecking = true; await recheck.promise; }
@@ -566,8 +569,8 @@ describe('retired Automation routes', () => {
             })]));
             // Private detail pages, Run summaries and the Runs that write into this Session are reads carried by POST.
             expect(automationRequests.filter(request => request.method !== 'GET'
-                && !(request.method === 'POST' && (request.path === '/v3/automations/query'
-                    || (request.path === '/v3/automations/runs/workflow-storage' && request.input !== null
+                && !(request.method === 'POST' && (pathnameOf(request) === '/v3/automations/query'
+                    || (pathnameOf(request) === '/v3/automations/runs/workflow-storage' && request.input !== null
                         && typeof request.input === 'object' && 'operation' in request.input
                         && (request.input.operation === 'summaries' || request.input.operation === 'list')))))).toEqual([]);
             expect(rpcRequests.filter(request => /session\.trigger\.(add|update|remove)$/.test(request.method))).toEqual([]);

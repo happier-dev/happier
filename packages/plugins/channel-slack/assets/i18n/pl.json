@@ -1,0 +1,7 @@
+{
+  "plugins.channel.slack.actions.notifications.setup": "Wybierz miejsce dostarczania powiadomień w Slacku",
+  "plugins.channel.slack.actions.slack.prepare-bot": "Skonfiguruj kanały Slacka",
+  "plugins.channel.slack.actions.slack.inspect-connection": "Sprawdź połączenie ze Slackiem",
+  "plugins.channel.slack.actions.slack.choose-channel": "Znajdź rozmowę w Slacku",
+  "plugins.channel.slack.actions.slack.resolve-user": "Znajdź użytkownika Slacka"
+}

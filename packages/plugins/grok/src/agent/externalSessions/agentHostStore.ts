@@ -20,15 +20,16 @@ import type {
   AgentExternalSessionsReadAfterTranscriptRequest,
   AgentExternalSessionsReadAfterTranscriptResult,
 } from '@happier-dev/plugin-sdk/sessions/external';
+import { GROK_AGENT_HOST_DATABASE_FILE, GROK_AGENT_HOST_METADATA_FILE, GROK_AGENT_HOST_SESSIONS_PATH } from './agentHostPaths.js';
 import { encode, GrokSourceError, isSessionId, readGrokConfiguredHome, record } from './source.js';
 
 export type GrokHostSession = Readonly<{ id: string; dir: string }>;
 function hostSessionsRoot(legacyRoot: string): string {
-  return join(dirname(legacyRoot), 'agent-host', 'sessions');
+  return join(dirname(legacyRoot), GROK_AGENT_HOST_SESSIONS_PATH);
 }
 
 function grokHostDatabasePath(sessionDirectory: string): string {
-  return join(sessionDirectory, 'session.sqlite');
+  return join(sessionDirectory, GROK_AGENT_HOST_DATABASE_FILE);
 }
 
 export function prepareOpenedGrokTranscriptSource(env: NodeJS.ProcessEnv): AgentSessionRuntime['describeExternalTranscriptSource'] {
@@ -89,11 +90,11 @@ export async function findGrokHostSession(legacyRoot: string, id: string, signal
 
 export function grokHostWatchFiles(session: GrokHostSession): string[] {
   const database = grokHostDatabasePath(session.dir);
-  return [join(session.dir, 'meta.json'), database, database + '-wal'];
+  return [join(session.dir, GROK_AGENT_HOST_METADATA_FILE), database, database + '-wal'];
 }
 
 export async function readGrokHostSummary(session: GrokHostSession) {
-  const path = join(session.dir, 'meta.json');
+  const path = join(session.dir, GROK_AGENT_HOST_METADATA_FILE);
   const info = await lstat(path);
   if (!info.isFile() || info.isSymbolicLink()) throw new GrokSourceError('source_invalid');
   let meta: unknown;

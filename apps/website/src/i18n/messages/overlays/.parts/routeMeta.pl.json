@@ -127,16 +127,16 @@
   },
   "/security": {
     "title": "Szyfrowanie end-to-end w Happier — co widzi relay",
-    "description": "Treść sesji jest pieczętowana na urządzeniu, które ją zapisało. Klucze, kolumny, które relay wciąż odczyta, i co zmienia polityka jawnego tekstu.",
-    "ogTitle": "Szyfrowanie end-to-end, z kluczami na twoich własnych urządzeniach",
-    "ogDescription": "Twoja sesja jest szyfrowana kluczem sesji na urządzeniu, które ją stworzyło, a relay dostaje zapieczętowaną kopię, której nie ma czym otworzyć. Oto, co wciąż widzi — nazwane, nie zbyte.",
+    "description": "Szyfrowane konta chronią obsługiwaną zawartość sesji szyfrowaniem end-to-end. Twój Home może odczytać treści zapisane jawnym tekstem.",
+    "ogTitle": "Szyfrowanie end-to-end w Happier",
+    "ogDescription": "Happier szyfruje end-to-end obsługiwaną zawartość sesji na szyfrowanych kontach. Twój Home może odczytać treści zapisane jawnym tekstem.",
     "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego."
   },
   "/enterprise": {
     "title": "Happier dla zespołów — samohosting, SSO, mTLS, twoje dane",
     "description": "Prowadź relay Happier sam: bramkowanie po organizacji GitHub i grupach OIDC, przekazane mTLS, offboarding, polityka przechowywania, retencja, Docker.",
     "ogTitle": "Hostuj relay Happier u siebie: SSO, mTLS i twoja własna baza danych",
-    "ogDescription": "Relay, który hostujesz sam, zamknięty dla twojej organizacji GitHub albo grup OIDC, z certyfikatami klienta, ponownym sprawdzaniem przy offboardingu i polityką przechowywania, którą wybierasz. Wszystko na licencji MIT.",
+    "ogDescription": "Relay, który hostujesz sam, zamknięty dla twojej organizacji GitHub albo grup OIDC, z certyfikatami klienta, ponownym sprawdzaniem przy offboardingu i polityką przechowywania, którą wybierasz. Kod relay jest publicznie dostępny na licencji FSL.",
     "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego."
   },
   "/plans": {
@@ -147,10 +147,10 @@
     "ogImageAlt": "Znak słowny Happier z angielskim hasłem o jednym kliencie dla każdego agenta programistycznego AI."
   },
   "/open": {
-    "title": "Filozofia open source i finanse — Happier",
-    "description": "Dlaczego cały Happier działa na licencji MIT, jak finansujemy rozwój bez paywalla i na co co miesiąc trafiają środki.",
+    "title": "Filozofia otwartego oprogramowania — Happier",
+    "description": "Sprawdź, dlaczego Happier korzysta z licencji MIT, jak finansuje rozwój i jak możesz pomóc utrzymać bezpłatny dostęp do oprogramowania.",
     "ogTitle": "Jak Happier pozostaje darmowy — Open source",
-    "ogDescription": "Pięć obietnic chroniących otwarty kod bez edycji Enterprise, jawne miesięczne finanse oraz trzy sposoby wspierania Happier.",
+    "ogDescription": "Pięć zobowiązań dotyczących otwartego kodu i trzy sposoby wspierania Happier.",
     "ogImageAlt": "Znak słowny Happier z angielskim hasłem o jednym kliencie dla każdego agenta programistycznego AI."
   }
 }

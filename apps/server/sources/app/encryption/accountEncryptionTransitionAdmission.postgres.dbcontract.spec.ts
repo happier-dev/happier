@@ -54,7 +54,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
             await db.taskGrant.create({ data: { principalKind: 'account' as const, taskId: task.id, accountId: recipient.id,
                 accessLevel: "view", createdByAccountId: owner.id } });
         } else {
-            const run = await db.automationRun.create({ data: { accountId: owner.id, originKind: "direct", causeKind: null,
+            const run = await db.automationRun.create({ data: { accountId: owner.id, linkedAccountId: owner.id, originKind: "direct", causeKind: null,
                 scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "{}" } });
             const watcher = await db.automation.create({ data: { accountId: recipient.id, name: "Lifecycle watcher",
                 enabled: true, templateCiphertext: "{}", templateVersion: 1 } });

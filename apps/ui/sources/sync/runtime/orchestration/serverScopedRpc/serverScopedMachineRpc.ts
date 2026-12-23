@@ -36,6 +36,7 @@ import {
     resolveProductionMachineRpcDirectRoute,
 } from '@/sync/domains/machines/peer/mediation/rpc/productionRoute';
 import { resolveProductionMachineRpcRelayFallbackForServer } from '@/sync/domains/machines/peer/mediation/rpc/productionRelayFallback';
+import { isDevRouteEnabled } from '@/auth/routing/devRoutePolicy';
 import { recordMachineRpcPeerMediationReceipt } from '@/sync/domains/machines/peer/mediation/rpc/receiptLog';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS, resolveMachineRpcTimeoutMs } from './serverScopedRpcTypes';
 import type { ScopedSocketClient, ServerScopedMachineRpcParams } from './serverScopedRpcTypes';
@@ -62,6 +63,7 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { runAdmittedMachineRpcRead } from './machineRpcReadAdmission';
 import { prepareMachineRows, type PreparedMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 
 const SCOPED_MACHINE_RPC_SESSION_WRITE_METHODS = new Set<string>([
     RPC_METHODS.SPAWN_HAPPY_SESSION,
@@ -547,9 +549,8 @@ async function machineRpcWithServerTransport<R, A>(
                         await resolveScopedMachineTransport({
                         serverId: context.targetServerId,
                         serverUrl: context.targetServerUrl,
-                        ...(context.runtimeOrigin ? { runtimeOrigin: context.runtimeOrigin } : {}),
-                        ...(context.homeCarrier ? { homeCarrier: context.homeCarrier } : {}),
-                        token: context.token,
+                        ...homeTransportFields(context),
+                        credentials: credentials ?? { token: context.token },
                         machineId: context.machineId,
                         accountId: context.targetAccountId,
                         accountE2eeCustody: readAccountE2eeCustody(credentials ?? { token: context.token }),
@@ -563,7 +564,7 @@ async function machineRpcWithServerTransport<R, A>(
                                 serverUrl: context.targetServerUrl, token: context.token,
                                 serverId: context.targetServerId, credentials,
                                 accountEncryptionObservation: context.accountEncryptionObservation,
-                                runtimeOrigin: context.runtimeOrigin, homeCarrier: context.homeCarrier, timeoutMs,
+                                ...homeTransportFields(context), timeoutMs,
                             });
                             return (await fetchAccountEncryptionMode(credentials ?? { token: context.token }, {
                                 request, signal: setupCancellation.signal, usage: 'identity',
@@ -652,7 +653,7 @@ async function machineRpcWithServerTransport<R, A>(
                 signal: params.signal,
                 binding: {
                     key: JSON.stringify([context.targetServerId, context.targetServerUrl, context.runtimeOrigin ?? null,
-                        context.carrier ?? null, context.homeCarrier?.endpointId ?? null,
+                        context.carrier ?? null, context.homeCarrier?.endpointId ?? context.certificateEndpoint?.endpoint.leaseId ?? null,
                         resolveAuthCredentialsScopeKey(credentials ?? { token: context.token }),
                         context.readTransport?.key ?? null, machineTransport.mode,
                         machineTransport.installationId ?? null, machineTransport.installationPublicKey ?? null, ...bindingKey]),
@@ -877,7 +878,7 @@ export async function machineRpcWithServerScope<R, A>(params: ServerScopedMachin
                         );
                         return response;
                     },
-                    recordReceipt: recordMachineRpcPeerMediationReceipt,
+                    recordReceipt: isDevRouteEnabled() ? recordMachineRpcPeerMediationReceipt : undefined,
                     resolveRelayFallback: async (input) => await timeoutBudget.runWithinTimeout('scoped', async (timeoutMs) =>
                         await resolveProductionMachineRpcRelayFallbackForServer({
                             policy: input.policy,

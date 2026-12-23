@@ -65,6 +65,7 @@ export const KIMI_PLUGIN = definePlugin({
       declaration: {
         title: 'Kimi Code',
         capabilities: ['usage'],
+        accountQuota: true,
         ui: { iconResourceId: 'agent-mark' },
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
@@ -76,7 +77,7 @@ export const KIMI_PLUGIN = definePlugin({
             browserReachability: 'unreachable', outcomeReconciliation: 'none', scopes: [],
             configuration: regionConfiguration,
           }, {
-            id: 'api-key', browserReachability: 'unreachable', kind: 'manual', apiKey: true, title: 'API key', outcomeReconciliation: 'none',
+            id: 'api-key', kind: 'manual', apiKey: true, title: 'API key', outcomeReconciliation: 'none',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             credentialOrigin: 'authentication',
             fields: [{ id: 'token', title: 'API key', secret: true, schema: { type: 'string', minLength: 1 } }],
@@ -118,7 +119,7 @@ export const KIMI_PLUGIN = definePlugin({
           displayName: 'Kimi Code CLI',
           executable: {
             binaryName: 'kimi',
-            knownUserBinDirSuffixes: ['.local/bin'],
+            knownUserBinDirSuffixes: ['.local/bin', '.kimi-code/bin'],
             sourcePreference: 'system-first',
             systemCommandResolutionStrategy: 'path-first',
           },

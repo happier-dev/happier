@@ -1,3 +1,4 @@
+import { recordHostedAnalyticsEnvironmentErasureInTx } from './hostedAnalyticsService';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { AccountErasureDeploymentBlockerV1 } from '@happier-dev/protocol/home/governance';
@@ -12,7 +13,7 @@ import { deploymentInProgressStates } from './deploymentAcceptedExecution';
 import { readDeploymentTargetCleanupBlockerInTx } from './deploymentDispositionService';
 import { readDeploymentPendingContent } from './deploymentPendingService';
 import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
-import { readDeploymentTeardownInstallationsInTx, selectLatestDeploymentTeardownFromRows } from './deploymentTeardownProof';
+import { readDeploymentTeardownInstallationsInTx, selectLatestDeploymentTeardownFromRows, TEARDOWN_ATTEMPT_SELECT } from './deploymentTeardownProof';
 import { clearErasedAccountDeploymentEnvironmentReferencesInTx } from '@/app/automations/automationDeploymentEnvironment';
 
 /** Erasure disclosure opens only the deleting Account's shared Environment headers. */
@@ -120,7 +121,8 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         sources.push(...await tx.projectSource.findMany({ where: { id: { in: [...ids] } }, include: {
             deploymentDefaults: true,
             deploymentEnvironments: { include: { targetLinks: { include: { machines: true } },
-                deployments: true, domains: true, automations: { select: { accountId: true, deletedAt: true } } } },
+                deployments: { select: { ...TEARDOWN_ATTEMPT_SELECT, environmentId: true, requestedAt: true } },
+                domains: true, automations: { select: { accountId: true, deletedAt: true } } } },
         } }));
     }
     // Authorship of defaults can justify retiring those defaults, never another person's graph.
@@ -295,6 +297,9 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     await forIds(linkIds, ids => tx.deploymentTargetLinkMachine.deleteMany({ where: { targetLinkId: { in: ids } } }));
     await forIds(linkIds, ids => tx.deploymentTargetLink.deleteMany({ where: { id: { in: ids } } }));
     await forIds(environmentIds, ids => tx.deploymentEnvironmentDeployer.deleteMany({ where: { environmentId: { in: ids } } }));
+    for (const environment of admitted.retiringEnvironments) {
+        await recordHostedAnalyticsEnvironmentErasureInTx(tx, environment, process.env);
+    }
     await forIds(environmentIds, ids => tx.deploymentEnvironment.deleteMany({ where: { id: { in: ids } } }));
     await publishAutomationAssignmentResidencyChangesInTx(tx, retiringEnvironmentControllerIds.map(machineId =>
         ({ machineId, excludingAccountId: accountId })));

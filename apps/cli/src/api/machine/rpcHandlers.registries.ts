@@ -6,7 +6,7 @@ import type { RpcHandlerContext } from '../rpc/types';
 
 export function registerMachineRegistriesRpcHandlers(params:Readonly<{rpcHandlerManager:Pick<RpcHandlerManager,'registerHandler'>;
   createHost?:(signal?:AbortSignal,context?:RpcHandlerContext)=>ReturnType<typeof createRegistryHostV1>}>):void {
-  const createHost=params.createHost??((signal,context)=>createCliRegistryHostV1({signal,machineAdmission:context?.machineAdmission}));
+  const createHost=params.createHost??((signal,context)=>createCliRegistryHostV1({signal,rpcContext:context}));
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_REGISTRIES_FETCH,async(raw:unknown,context)=>{
     const parsed=RegistryFetchRequestV1Schema.safeParse(raw);
     if(!parsed.success)return {op:'error' as const,status:{state:'invalid_source' as const}};

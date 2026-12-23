@@ -278,5 +278,5 @@ describe('composed Machine content-key conversion', () => {
         try { await fixture?.stop(); } finally { await postgres.stop(); }
       }
     }
-  }, 0);
+  });
 });

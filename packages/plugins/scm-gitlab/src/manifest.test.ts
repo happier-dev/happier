@@ -38,6 +38,16 @@ function withScanBinding(binding: Readonly<{ path: string; purpose: string }>): 
 }
 
 describe('GitLab plugin manifest', () => {
+  it('ships a localized title for the merge request status Action in every packaged locale', () => {
+    const action = PLUGIN_MANIFEST.contributes.actions.find(({ id }) => id === GITLAB_TRIAGE_ACTION_IDS.readPullRequestStatus);
+    const title = action?.title;
+    if (!title || typeof title === 'string') throw new Error('Merge request status needs a localized title');
+    for (const [locale, messages] of Object.entries(PACKAGED_UI_TRANSLATIONS)) {
+      expect(messages[title.key], locale).toEqual(expect.any(String));
+      if (locale !== 'en') expect(messages[title.key], locale).not.toBe(title.fallback);
+    }
+  });
+
   it('makes authenticated push and merged-MR sources reachable through the existing Event setup Actions', () => {
     expect(ingestPluginManifestV2(PLUGIN_MANIFEST)).toMatchObject({ ok: true });
     for (const event of PLUGIN_MANIFEST.contributes.events) {
@@ -179,13 +189,16 @@ describe('GitLab plugin manifest', () => {
     const action = actions.get(GITLAB_TRIAGE_ACTION_IDS.prepareReviewWorkspace);
     const contribution = PLUGIN_MANIFEST.contributes.targetedPluginContributions[0];
 
-    // Review preparation uses the protocol role and its instructions UI; it is
-    // not exposed as an agent tool or a second SCM dispatch surface.
+    // Review preparation uses the same protocol role for the picker and an
+    // authorized agent supplying the structured account selection.
     expect(contribution?.operations?.prepareReviewWorkspace)
       .toBe(GITLAB_TRIAGE_ACTION_IDS.prepareReviewWorkspace);
     expect(action).toMatchObject({
       dangerLevel: 'writesLocal',
       surfaces: ['plugin', 'ui', 'agent'],
+      inputHints: { fields: [expect.objectContaining({
+        path: INSTANCE_ACCOUNT_BINDING.path, widget: 'select', required: true, connectedAccountOptions: true,
+      })] },
       hostAccess: [
         GITLAB_CLOUD_NETWORK_HOST_ACCESS_ID,
         GITLAB_ACCOUNT_NETWORK_HOST_ACCESS_ID,
@@ -361,6 +374,22 @@ describe('GitLab merge-request mutation Actions', () => {
         // A referenced-but-undefined key renders the fallback in one language
         // for everybody, which is the silent half of a missing translation.
         expect(messages?.[key as keyof typeof messages], `${locale}/${key}`).toBeTruthy();
+      }
+    }
+  });
+
+  it('localizes every GitLab Action declared for Search in every packaged locale', () => {
+    const actions = PLUGIN_MANIFEST.contributes.actions.filter(action =>
+      action.placementBindings?.includes('commandPalette'),
+    );
+    expect(actions.length).toBeGreaterThan(0);
+    for (const { id, title } of actions) {
+      if (typeof title === 'string') throw new Error(`Search Action ${id} needs a localized title`);
+      for (const [locale, messages] of Object.entries(PACKAGED_UI_TRANSLATIONS)) {
+        const label = messages[title.key];
+        expect(label, `${locale}: ${id}`).toEqual(expect.any(String));
+        expect(label.trim(), `${locale}: ${id}`).not.toBe('');
+        if (locale !== 'en') expect(label, `${locale}: ${id}`).not.toBe(title.fallback);
       }
     }
   });

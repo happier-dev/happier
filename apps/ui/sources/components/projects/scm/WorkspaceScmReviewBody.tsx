@@ -144,12 +144,13 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
     }, [activeKey, navigationKey, presented, presenterId]);
     useReviewFileRequest(activeKey, activeKey, props, presented);
     useReviewFileRequest(navigationKey, activeKey, props, presented);
-    const { onLayout, stacked, rail, visibleFileRowCount } = useScmComparisonLayout();
+    const hosted = props.hosted === true;
+    // A saved Review can start paging its capture before the host lays out its body.
+    const { onLayout, stacked, rail, visibleFileRowCount } = useScmComparisonLayout({ estimateInitialFileRowCount: hosted });
     React.useEffect(() => {
         if (presented && props.view === 'files' && visibleFileRowCount !== null) props.onVisibleFileRowCountChange?.(visibleFileRowCount);
     }, [presented, props.view, visibleFileRowCount, props.onVisibleFileRowCountChange]);
     const views = props.views ?? REVIEW_VIEWS;
-    const hosted = props.hosted === true;
     const reading = props.reading;
     const readingHeader = reading ?? props.readingSummary;
     const stopCount = reading?.stops.length ?? props.readingSummary?.stopCount ?? 0;

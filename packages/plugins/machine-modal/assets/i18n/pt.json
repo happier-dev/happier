@@ -9,5 +9,17 @@
   "machineModal.presentation.description": "Sandboxes na nuvem sob demanda",
   "machineModal.presentation.ready": "Conta conectada",
   "machineModal.presentation.unavailable": "Conta indisponível",
-  "machineModal.presentation.customSize": "Tamanho personalizado"
+  "machineModal.presentation.customSize": "Tamanho personalizado",
+  "plugins.machine.modal.actions.check": "Verificar disponibilidade do Modal",
+  "plugins.machine.modal.actions.options": "Consultar opções do Modal",
+  "plugins.machine.modal.actions.acquire": "Obter Modal Sandbox com duração limitada",
+  "plugins.machine.modal.actions.reconcile": "Recuperar Modal Sandbox mantido",
+  "plugins.machine.modal.actions.bootstrap": "Identificar canal de inicialização privada do Modal",
+  "plugins.machine.modal.actions.inspect": "Inspecionar Modal Sandbox mantido",
+  "plugins.machine.modal.actions.destroy": "Encerrar instância específica do Modal Sandbox",
+  "plugins.machine.modal.actions.prepare-build": "Preparar imagem do Modal",
+  "plugins.machine.modal.actions.prepare-inspect": "Inspecionar imagem preparada do Modal",
+  "plugins.machine.modal.actions.prepare-destroy": "Excluir imagem preparada do Modal",
+  "plugins.machine.modal.actions.exec": "Executar I/O de inicialização privada do Modal",
+  "plugins.machine.modal.actions.put-file": "Gravar arquivo de inicialização privada do Modal"
 }

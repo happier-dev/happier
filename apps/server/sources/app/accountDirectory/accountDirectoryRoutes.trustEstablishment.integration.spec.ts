@@ -156,6 +156,46 @@ describe("Account Directory Home trust route admission (integration)", () => {
         }
     });
 
+    it("returns only the authenticated Home Account's link to the requested issuer", async () => {
+        const [owner, other] = await Promise.all(["link-reader", "other-link-reader"].map(publicKey =>
+            db.account.create({ data: { publicKey }, select: { id: true } })));
+        const ownerToken = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
+            kind: "account", authority: "present_user",
+        });
+        const otherToken = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" },
+            kind: "account", authority: "present_user",
+        });
+        const body = linkBody();
+        await db.accountDirectoryLink.create({
+            data: {
+                accountId: owner.id,
+                issuerServerIdentityId: body.issuerServerIdentityId,
+                issuerSubjectId: body.issuerSubjectId,
+                issuerSigningKeyId: body.issuerSigningKeyId,
+                issuerSigningPublicKey: Buffer.from(body.issuerSigningPublicKeyBase64Url, "base64url"),
+            },
+        });
+        const app = createTestApp();
+        await app.ready();
+        const url = `/v1/account/directory-links/${ISSUER_SERVER_IDENTITY_ID}`;
+        const ownerHeaders = { authorization: `Bearer ${ownerToken}` };
+        try {
+            const linked = await app.inject({ method: "GET", url, headers: ownerHeaders });
+            expect(linked.statusCode).toBe(200);
+            expect(linked.json()).toEqual({ v: 1, issuerSubjectId: body.issuerSubjectId });
+
+            const foreign = await app.inject({ method: "GET", url, headers: { authorization: `Bearer ${otherToken}` } });
+            expect(foreign.statusCode).toBe(404);
+            expect(foreign.json()).toEqual({ error: "directory_link_not_found" });
+
+            const anonymous = await app.inject({ method: "GET", url });
+            expect(anonymous.statusCode).toBe(401);
+            expect(anonymous.json()).toEqual({ error: "invalid_token" });
+        } finally {
+            await app.close();
+        }
+    });
+
     it("accepts ordinary current and legacy full present-user Home credentials", async () => {
         const account = await db.account.create({
             data: { publicKey: "account-directory-trust-route-current" },

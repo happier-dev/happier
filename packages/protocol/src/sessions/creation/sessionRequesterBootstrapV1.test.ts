@@ -1,4 +1,6 @@
 import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
+import { DEFAULT_ACTIONS_SETTINGS_V1 } from '../../account/settings/accountSettings.js';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '../../providers/connections/connectionRowsV1.js';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '../../machines/managed/actionIdsV1.js';
 import { projectExternalActionMachineRuntimeDemandV1 } from '../../actions/actionSpecs.js';
 import { describe, expect, it } from 'vitest';
@@ -12,7 +14,7 @@ import { openBoxBundleWithSecretKey } from '../../crypto/boxBundle.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { ed25519 } from '@noble/curves/ed25519';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../../actions/externalActionExecutionAuthorization.js';
-import { sealExternalActionRequestV2, openExternalActionRequestV2 } from '../../actions/externalActionEncryption.js';
+import { sealExternalActionRequestV2, openExternalActionRequestV2, openExternalActionResponseV2, prepareExternalActionResponseV2 } from '../../actions/externalActionEncryption.js';
 import { WorkflowApprovedOperationParentV1Schema } from '../../actions/approvedOperationV1.js';
 import { DeploymentChildRpcV1Schema } from '../../deployments/deploymentChildRpcV1.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
@@ -46,6 +48,79 @@ const request = {
 } as const;
 
 describe('requester bootstrap installation confidentiality', () => {
+  it.each(['restricted', 'full', undefined] as const)('discloses the full sign-in except for Restricted access (%s)', effectiveAccessClass => {
+    expect(bootstrap.projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester',
+      accountId: 'requester', machineId: 'machine', effectiveAccessClass })).toMatchObject({
+      fullSignIn: effectiveAccessClass !== 'restricted', selectedPurposeRuntimeAuth: true, hostCanInspectLocalProcess: true,
+    });
+  });
+
+  it('carries a current-format API-token invocation and only its exact Session key to the pinned installation', () => {
+    const installed = tweetnacl.sign.keyPair();
+    const otherInstallation = tweetnacl.sign.keyPair();
+    const secret = tweetnacl.randomBytes(32);
+    const sessionDataKey = tweetnacl.randomBytes(32);
+    const material = { type: 'contentRoot' as const, contentRoot: secret };
+    const binding = {
+      serverIdentityId: 'srv_fixture_home', accountId: 'guest', credentialId: '11111111-1111-4111-8111-111111111111',
+      actionId: 'session.message.send' as const, requestId: 'request',
+      target: { kind: 'session' as const, sessionId: 'shared-session' },
+    };
+    const input = { sessionId: binding.target.sessionId, message: 'private input' };
+    const envelope = sealExternalActionRequestV2({
+      material, binding, input, randomBytes: tweetnacl.randomBytes,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'home-signed-token-root',
+      binding: { ...binding, principalId: 'automation', grant: API_TOKEN_FULL_GRANT_V1,
+        accountEncryptionMode: 'e2ee', custodianAccountId: 'custodian',
+        machineId: 'machine', installationId: 'installation',
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+    });
+    const executorKeyPin = { machineId: 'machine',
+      installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installed.publicKey) };
+    const seal = (root: typeof authorization, installationPublicKey = installed.publicKey, pin: typeof executorKeyPin | null = executorKeyPin) =>
+      bootstrap.sealExternalActionApiTokenInvocationV1({ authorization: root, executorKeyPin: pin, installationPublicKey,
+        invocationSecret: secret, sessionDataKey, randomBytes: tweetnacl.randomBytes });
+    expect(bootstrap.sealExternalActionApiTokenInvocationV1).toBeTypeOf('function');
+    const sealed = seal(authorization);
+    const recipient = { authorization: sealed, serverIdentityId: 'srv_fixture_home', machineId: 'machine',
+      installationId: 'installation', installationPrivateKey: installed.secretKey };
+    const opened = bootstrap.openExternalActionInvocationTransportKeyV1({ ...recipient, includeSessionMaterial: true });
+    expect(opened).toEqual({ material, sessionDataKey });
+    if (!opened) throw new Error('Expected the pinned token invocation');
+    expect(sealed.requesterAccountContext).toBeUndefined();
+    expect(openExternalActionRequestV2({ envelope, binding, material: opened.material,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).toMatchObject({ input });
+    const execution = { ok: true, result: { status: 'answered', text: 'private reply' } };
+    const { response } = prepareExternalActionResponseV2({ request: envelope, binding, executedMachineId: 'machine',
+      execution, material: opened.material, randomBytes: tweetnacl.randomBytes });
+    expect(openExternalActionResponseV2({ envelope: response, request: envelope, binding, material })).toEqual(execution);
+    expect(openExternalActionResponseV2({ envelope: response, request: envelope, binding,
+      material: { type: 'contentRoot', contentRoot: sessionDataKey } })).toBeNull();
+    for (const change of [{ credentialId: '22222222-2222-4222-8222-222222222222' }, { actionId: 'session.input.result.get' as const },
+      { target: { kind: 'session' as const, sessionId: 'another-session' } },
+      { requestId: 'another-request' }, { requestEnvelopeDigest: 'A'.repeat(43) }]) {
+      const moved = ExternalActionExecutionAuthorizationV1Schema.parse({
+        ...sealed, binding: { ...sealed.binding, ...change },
+      });
+      expect(bootstrap.openExternalActionInvocationTransportKeyV1({
+        ...recipient, authorization: moved, includeSessionMaterial: true,
+      })).toBeNull();
+    }
+    expect(bootstrap.openExternalActionInvocationTransportKeyV1({
+      ...recipient, installationPrivateKey: otherInstallation.secretKey, includeSessionMaterial: true,
+    })).toBeNull();
+    expect(() => seal(authorization, installed.publicKey, null)).toThrow(expect.objectContaining({
+      errorCode: 'installation_key_unbound',
+    }));
+    expect(() => seal(authorization, otherInstallation.publicKey)).toThrow(expect.objectContaining({
+      errorCode: 'installation_key_mismatch',
+    }));
+  });
+
   it('refuses a recovery secret in requester credentials', () => {
     const schema = bootstrap.SessionRequesterBootstrapCredentialsV1Schema;
     expect(schema.safeParse({ token: 'fixture-bearer' }).success).toBe(true);
@@ -61,8 +136,37 @@ describe('requester bootstrap installation confidentiality', () => {
     } }).success).toBe(false);
   });
 
+  it.each([true, false])(
+    'never seals the rotated content root to another person\'s installation (invocation transport: %s)', transport => {
+      const installation = tweetnacl.sign.keyPair();
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
+        accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
+        serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+        accountEncryptionMode: 'e2ee', actionId: 'agents.models.list', requestId: 'list',
+        requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+      } });
+      const contentRoot = encodeBase64(tweetnacl.randomBytes(32), 'base64');
+      const recoveryLocator = encodeBase64(tweetnacl.randomBytes(32), 'base64');
+      const transportMaterial = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
+      const purpose = { kind: 'external_action' } as const;
+      const seal = () => bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, purpose,
+        credentials: { token: 'fixture-bearer', rotatedContent: { contentRoot, recoveryLocator } },
+        ...(transport ? { transportMaterial } : {}),
+        installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      if (!transport) {
+        expect(seal).toThrow(expect.objectContaining({ code: 'requester_account_material_unavailable', effectAttempted: false }));
+        return;
+      }
+      expect(seal).not.toThrow();
+      const sealed = seal();
+      const recipient = { authorization: sealed, purpose, machineId: 'machine', installationId: 'installation',
+        serverIdentityId: 'home', installationPrivateKey: installation.secretKey };
+      expect(bootstrap.openExternalActionRequesterAccountContextV1(recipient)).toEqual({ token: 'fixture-bearer' });
+      expect(bootstrap.openExternalActionInvocationTransportKeyV1(recipient)).toEqual(transportMaterial);
+    },
+  );
+
   it.each([
-    { custodianAccountId: 'foreign', pin: 'matching', refusal: 're_link_required' },
     { custodianAccountId: 'requester', pin: 'missing', refusal: 'installation_key_unbound' },
     { custodianAccountId: 'requester', pin: 'mismatched', refusal: 'installation_key_mismatch' },
     { custodianAccountId: 'requester', pin: 'matching', refusal: null },
@@ -204,6 +308,70 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, credentials: { token: 'requester-fixture' },
       purpose: { kind: 'external_action' }, installationPublicKey: receiver.publicKey, randomBytes: tweetnacl.randomBytes }))
       .toThrow(expect.objectContaining({ code: 'requester_account_material_unavailable', effectAttempted: false }));
+  });
+
+  it('seals only the saved Describe operand and the selected Machine facts to a foreign installation', () => {
+    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const target = { kind: 'machine' as const, machineId: 'selected' };
+    const actionId = 'providers.connections.describe';
+    const requestId = 'describe-saved';
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admission', binding: {
+      accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: target.machineId, installationId: 'installation', accountEncryptionMode: 'e2ee',
+      actionId, requestId, requestEnvelopeDigest: 'a'.repeat(43), target,
+    } });
+    const connectionId = 'pc_requested';
+    const connection = { v: 1, id: connectionId, role: 'named', source: { kind: 'contribution', contributionKey: 'plugin/gateway' },
+      deployment: { kind: 'external' }, displayName: 'Requester', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 };
+    const selected = [{ endpointTemplateId: 'chat', baseUrl: 'https://selected.example/v1' }];
+    const accountGrant = { v: 1, connectionId, connectionSecurityFingerprint: 'connection', confirmedAt: 2 };
+    const machineGrant = { ...accountGrant, machineId: target.machineId, endpointSetFingerprint: 'endpoint' };
+    const providerDescribeCatalog = ProviderConnectionsCatalogV1Schema.parse({
+      ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+      connections: [{ ...connection, endpointOverridesByMachineId: { selected,
+        other: [{ endpointTemplateId: 'chat', baseUrl: 'https://other.example/v1' },
+          { endpointTemplateId: 'former', baseUrl: 'https://removed.example/v1' }],
+        another: [{ endpointTemplateId: 'former', baseUrl: 'https://elsewhere.example/v1' },
+          { endpointTemplateId: 'archive', baseUrl: 'https://archive.example/v1' }],
+      } }, { ...connection, id: 'pc_other' }],
+      accountGrants: [accountGrant], machineGrants: [machineGrant, { ...machineGrant, machineId: 'other' }],
+      secretBindingsByConnectionId: { [connectionId]: { account: { key: 'account-ref' },
+        byMachineId: { selected: { key: 'selected-ref' }, other: { key: 'other-ref' } } } },
+    });
+    const project = (input: unknown, root: string = actionId) => {
+      const requesterPolicy = { input, requestId, settings: DEFAULT_ACTIONS_SETTINGS_V1, settingsVersion: 1 };
+      const invocation = bootstrap.projectExternalActionRequesterInvocationV1({ actionId: root, target, requesterPolicy,
+        account: { accountId: 'requester', serverId: 'home' },
+        context: { actionCaller: { kind: 'host' }, authority: 'present_user', surface: 'cli' } });
+      const operand = bootstrap.savedProviderDescribeTargetV1({ actionId: root, target, input });
+      return operand && invocation && !('ok' in invocation)
+        ? bootstrap.attachSavedProviderDescribeV1(invocation, providerDescribeCatalog, operand) : invocation;
+    };
+    const input = { machineId: target.machineId, connectionId };
+    const invocation = project(input);
+    if (!invocation || 'ok' in invocation) throw new Error('Expected requester invocation');
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(5) };
+    const seal = { authorization, invocation, material, installationPublicKey: receiver.publicKey, randomBytes: tweetnacl.randomBytes };
+    const sealed = bootstrap.sealManagedControllerActionCodecV1(seal);
+    expect(sealed).not.toHaveProperty('invocationTransportKey');
+    expect(() => bootstrap.sealManagedControllerActionCodecV1({ ...seal, authorization: {
+      ...authorization, binding: { ...authorization.binding, restrictedTarget: true },
+    } })).toThrow(expect.objectContaining({ code: 'requester_account_material_unavailable', effectAttempted: false }));
+    const recipient = { authorization: sealed, machineId: target.machineId, installationId: 'installation',
+      serverIdentityId: 'home', installationPrivateKey: receiver.secretKey };
+    expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...recipient, purpose: { kind: 'external_action' } })).toBeNull();
+    const opened = bootstrap.openManagedControllerActionCodecV1({ ...recipient, includeInvocation: true });
+    expect(opened?.material).toEqual(material);
+    expect(opened?.invocation?.requesterPolicy).toHaveProperty('providerDescribe', {
+      connectionId, connection: { ...connection, endpointOverridesByMachineId: { selected } }, accountGrant, machineGrant,
+      additionalEndpointTemplateIds: ['archive', 'former'],
+      bindings: { account: { key: 'account-ref' }, byMachineId: { selected: { key: 'selected-ref' } } },
+    });
+    for (const other of [project({ machineId: 'other', connectionId }), project({ machineId: target.machineId }),
+      project({ ...input, authoringPreview: { connectionId, contributionKey: 'plugin/gateway', displayName: null, selectedCandidateId: null } }),
+      project(input, 'providers.probe')]) {
+      expect(other).not.toHaveProperty('requesterPolicy.providerDescribe');
+    }
   });
 
   it.each(['plain', 'e2ee'] as const)('retains one private Session defaults selection under its exact requester admission (%s)', accountEncryptionMode => {

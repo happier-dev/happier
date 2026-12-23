@@ -32,6 +32,7 @@ import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
+import { collectProviderConnectionDnsEvidence } from '@/providers/registry/dnsEvidence';
 import { readProviderSettingsForCli } from '@/providers/settings/read';
 import {
   createProviderConnectionBrokerSourceOpen,
@@ -48,10 +49,11 @@ import { createTeamCredentialBrokerSourceOwner } from './teamCredentialBrokerSou
 import { createPrivateProviderBrokerStreamLifetime } from './daemonProviderBrokerRuntime';
 import { createProviderConnectionHttpTransport, type ProviderConnectionHttpTransport } from './providerConnectionHttpTransport';
 import type { PinnedHttpStreamRequest } from '@/network/pinnedHttp';
-import { createBrokerProviderRegistry } from './providerBroker.testkit';
+import { createBrokerProviderRegistry, installBrokerSavedSecretHome } from './providerBroker.testkit';
 import { createDevelopmentPluginSourceCustody } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
 
 const key = new Uint8Array(32).fill(7);
+const brokerAccountToken = 'provider-broker-account';
 const connectionId = ProviderConnectionIdSchema.parse('pc_team_source');
 const contributionKey = 'acme.gateway/gateway';
 const definition = ProviderContributionV1Schema.parse({
@@ -171,7 +173,7 @@ function snapshotFromProviderSettings(providerSettings: ProviderSettingsV1): Act
     providerConnectionsCatalog: { status: 'ready', revision: 1, catalog },
     savedSecretResources: [providerSecret('source-secret')], savedSecretCatalogState: 'ready',
     settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-    scopeKey: resolveAccountSettingsScopeKeyForToken('provider-broker-account'),
+    scopeKey: resolveAccountSettingsScopeKeyForToken(brokerAccountToken),
   };
 }
 
@@ -199,6 +201,55 @@ function resourceSource(settings = accountSettings(), activeRegistry = registry)
 
 describe('Provider Connection Team broker source', () => {
   it.each([
+    ['public', '1.1.1.1'],
+    ['loopback', '127.0.0.1'],
+  ] as const)('uses the admitted network address for a resource Test after configuration-only grant resolution: %s', async (kind, address) => {
+    const settings = accountSettings();
+    installBrokerSavedSecretHome(brokerAccountToken, () => settings);
+    const providerSettings = readProviderSettingsForCli(settings).settings;
+    const source = resourceSource(settings);
+    const resolveAddresses = async () => [address];
+    const requests: PinnedHttpStreamRequest[] = [];
+    const transport = createProviderConnectionHttpTransport({ openHttp: async request => {
+      requests.push(request);
+      if (request.validatedAddresses.length === 0) throw new Error('pinned_http_validated_address_required');
+      return { status: 200, headers: {}, contentLength: null, read: async () => null, cancel() {} };
+    } });
+    const open = createProviderConnectionBrokerSourceOpen({ machineId: 'machine-a',
+      readResource: async () => ({ teamId: 'team-a', source, revision: 1, enabled: true,
+        brokerPlacement: { kind: 'machine', machineId: 'machine-a' } }),
+      withRegistry: async read => read(registry),
+      getAccountSettingsSnapshot: () => settings,
+      collectDnsEvidence: async ({ signal }) => collectProviderConnectionDnsEvidence({ connectionId,
+        machineId: 'machine-a', providerSettings, registry, resolveAddresses, lifetime: { signal, wallDeadlineAtMs: Infinity } }),
+      resolveAddresses,
+      openProviderConnectionTransport: transport.open,
+    });
+    const opening = open({ source, resourceId: 'team-resource', brokerMachineId: 'machine-a',
+      resourceRevision: 1, operation: { kind: 'resource_test', actorAccountId: 'member', requestId: 'test' },
+      application: { implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+        endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
+      signal: new AbortController().signal,
+    });
+    if (kind === 'loopback') {
+      await expect(opening).rejects.toMatchObject({ failure: { reasonCode: 'provider_authorization_changed' } });
+      expect(requests).toEqual([]);
+      return;
+    }
+    const outcome = await opening;
+    if (!outcome || !('projection' in outcome)) throw new Error('Expected the admitted broker source');
+    try {
+      const response = await outcome.projection.access.request({ method: 'POST', pathAndQuery: '/v1/responses',
+        body: new TextEncoder().encode('{}') });
+      expect(response.status).toBe(200);
+      expect(requests).toMatchObject([{ url: 'https://gateway.example/v1/responses', validatedAddresses: [address] }]);
+      await readProviderBrokerResponseBody(response.body);
+    } finally {
+      await outcome.retire();
+    }
+  });
+
+  it.each([
     ['ready', null],
     ['selection', 'source_selection_unavailable'],
     ['selectionTransport', 'source_currentness_unknown'],
@@ -220,6 +271,7 @@ describe('Provider Connection Team broker source', () => {
       providerActivationOccurrenceIdsByPluginId: scenario === 'activation' ? new Map<string, string>()
         : registry.providerActivationOccurrenceIdsByPluginId };
     const settings = accountSettings(chatRegistry);
+    installBrokerSavedSecretHome(brokerAccountToken, () => settings);
     const source = resourceSource(settings, chatRegistry);
     const application = { agentTargetKey: 'agent:happier.agent.opencode/opencode',
       implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
@@ -283,6 +335,7 @@ describe('Provider Connection Team broker source', () => {
 
   it('preserves the source secret refusal instead of returning an absent broker source', async () => {
     const settings = accountSettings();
+    installBrokerSavedSecretHome(brokerAccountToken, () => ({ ...settings, savedSecretResources: [] }));
     const source = resourceSource(settings);
     const open = createProviderConnectionBrokerSourceOpen({ machineId: 'machine-a',
       readResource: async () => ({ teamId: 'team-a', source, enabled: true, revision: 2,
@@ -339,6 +392,7 @@ describe('Provider Connection Team broker source', () => {
 
   it.each(['registry', 'transport'] as const)('retains a %s transport cause when establishing a broker source', async boundary => {
     const settings = accountSettings();
+    installBrokerSavedSecretHome(brokerAccountToken, () => settings);
     const source = resourceSource(settings);
     const failureCause = { phase: 'provider.registry', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
     const throwTransportFailure = async (): Promise<never> => { throw Object.assign(new Error('private runtime transport detail'), { failureCause }); };
@@ -470,6 +524,7 @@ describe('Provider Connection Team broker source', () => {
 
   it('opens the exact Provider source through its transport and leases current credential material per request', async () => {
     let settings = accountSettings();
+    installBrokerSavedSecretHome(brokerAccountToken, () => settings);
     const sourceBinding = resourceSource(settings);
     const credentialValues: string[] = [];
     // Records exactly what each hop sent, including an absent header map, so a
@@ -729,6 +784,7 @@ describe('Provider Connection Team broker source', () => {
 
   it.each(['gateway_stale', 'source_stale', 'source_unknown', 'selection_unknown'] as const)('settles the captured source join without repeating source admission: %s', async failure => {
     const settings = accountSettings();
+    installBrokerSavedSecretHome(brokerAccountToken, () => settings);
     const events: string[] = [];
     let joined = false;
     const retire = vi.fn(async () => { events.push('retire'); });
@@ -1120,6 +1176,7 @@ describe('Provider Connection Team broker source', () => {
     let settings = withPersonalSecret(snapshotFromProviderSettings({ ...providerSettings, secretBindingsByConnectionId: {
       [connectionId]: { account: { apiKey: ref } },
     } }), 'source-secret', 1);
+    installBrokerSavedSecretHome(brokerAccountToken, () => settings);
     const failureCause = { phase: 'provider.credential_resolution', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
     let snapshotFailure: Error | null = null;
     let snapshotReadsUntilFailure = 0;

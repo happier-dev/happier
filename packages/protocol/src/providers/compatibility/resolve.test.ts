@@ -1,3 +1,4 @@
+import { providerBindingIncompatibilityCodeV1 } from '../errors.js';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -115,6 +116,51 @@ describe('selectProviderRuntimeCredentialTransportV1', () => {
     expect(selectWith({ supportsNoAuth: false, apiKeyTransports: allNames, supportsAdditionalCredentials: true })).toEqual(candidate);
   });
 
+  it('keeps bounded and aggregate companion support consistent at admission and launch', () => {
+    const single = {
+      ...transport(),
+      additionalCredentials: [{
+        slotId: 'gatewayKey',
+        destination: { kind: 'httpHeader', name: 'x-gateway-key', format: 'raw' },
+      }],
+    } as const;
+    const multiple = {
+      ...single,
+      additionalCredentials: [...single.additionalCredentials, {
+        slotId: 'tenantKey',
+        destination: { kind: 'httpHeader', name: 'x-tenant-key', format: 'bearer' },
+      }],
+    } as const;
+    const aggregate = {
+      ...baseRequirements,
+      credentialSupport: {
+        ...baseRequirements.credentialSupport,
+        supportsAdditionalCredentials: true,
+        apiKeyTransports: [{ protocol: 'openai-responses',
+          destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['raw', 'bearer'] } }],
+      },
+    } as const;
+    const bounded = {
+      ...aggregate,
+      credentialSupport: { ...aggregate.credentialSupport, supportsAdditionalCredentials: 1 },
+    } as const;
+    const compatibility = (agent: typeof aggregate | typeof bounded, candidate: typeof single | typeof multiple) =>
+      resolveProviderBindingCompatibilityWithFingerprintV1({
+        agentTargetKey: 'agent:codex', adapterVersion: 1, endpoints: [baseEndpoint],
+        agent, model: { id: 'vendor-model', name: 'Vendor model' },
+        credential: { kind: 'apiKey', slotId: 'apiKey', required: true, transports: [candidate] },
+      });
+    const admission = { agent: bounded, protocol: 'openai-responses' } as const;
+
+    expect(compatibility(bounded, single)).toEqual(compatibility(aggregate, single));
+    const excess = compatibility(bounded, multiple).result;
+    if (excess.status !== 'incompatible') throw new Error('Expected companion capacity refusal');
+    expect(providerBindingIncompatibilityCodeV1(excess)).toBe('provider_credential_transport_unavailable');
+    expect(compatibility(aggregate, multiple).result).toMatchObject({ status: 'experimental' });
+    expect(selectProviderRuntimeCredentialTransportV1({ ...admission, transports: [single] })).toEqual(single);
+    expect(selectProviderRuntimeCredentialTransportV1({ ...admission, transports: [multiple] })).toBeNull();
+  });
+
   it('refuses a custom-only credential when native startup requires a declared auth destination', () => {
     const agent = { ...baseRequirements, credentialSupport: { supportsNoAuth: true,
       apiKeyTransports: [{ protocol: 'openai-responses' as const, destination: { kind: 'httpHeader' as const, names: 'anyValidated' as const, formats: ['raw', 'bearer'] as const } }],
@@ -186,8 +232,8 @@ describe('resolveProviderBindingCompatibilityWithFingerprintV1', () => {
       agent: baseRequirements,
       model: { id: 'model-a', name: 'A' },
     });
-    expect(result.status).toBe('incompatible');
-    expect(result.reasons).toContain('credential_transport_unavailable');
+    if (result.status !== 'incompatible') throw new Error('Expected credential transport refusal');
+    expect(providerBindingIncompatibilityCodeV1(result)).toBe('provider_credential_transport_unavailable');
   });
 
   it('chooses the first verified protocol even when an earlier candidate is experimental', () => {

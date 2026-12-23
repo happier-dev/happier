@@ -576,7 +576,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                     observeAcceptedEffect(localId: string, pendingSettlement?: Promise<void>): void;
                 }): (outcome: { type: 'input-accepted'; localId: string; userMessageSeq: number | null;
                     delivery: { kind: 'followUp'; turnId: string } }) => void;
-            }>('../../../../../cli/src/agent/runtime/session/input/providerInputOutcome');
+            }>('@happier-dev/agent-session-host/providerInputOutcome');
             const acceptNative = (prepared: PreparedContext, beforeSettlement = Promise.resolve()) => {
                 acceptedPrompts.push(renderSessionInputContextPromptV1({ transformedUserText: '',
                     sessionFollowUpdates: prepared.updates, workerUpdates: prepared.workerUpdates }));

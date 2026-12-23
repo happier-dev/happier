@@ -135,6 +135,10 @@ async function createActualLifecycle(input: Readonly<{ currentUiContext?: boolea
     const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
     const environment = await createOpenAiVoiceRuntimeEnvironment();
+    // External OpenAI Start requires the Account's hosted-processing acknowledgement (eb3c6205bd3).
+    const { acceptHostedVoiceProcessing } = await import('@happier-dev/protocol/voice/settings/providerSelection');
+    const { voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
+    await environment.configureVoice(acceptHostedVoiceProcessing(voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1)));
     let uiScreen: Awaited<ReturnType<typeof import('@/dev/testkit')['renderScreen']>> | null = null;
     const currentUiContext: { current: ReturnType<typeof import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort')['useCurrentUiContextVoiceToolPort']> } = { current: null };
     if (input.currentUiContext) {
@@ -1610,6 +1614,11 @@ describe('createVoiceSessionLifecycleController', () => {
                 const originalCreationKeys = [...creationKeys];
                 expect(originalCreationKeys).toHaveLength(1);
                 await controller.stop(VOICE_AGENT_GLOBAL_SESSION_ID);
+                // End retires the carrier's runner and presence reports it inactive;
+                // an active reachable carrier is reused without Resume (c3344333283).
+                const carrier = state.getState().sessions[binding.conversationSessionId]!;
+                state.getState().applySessions([{ ...carrier, active: false,
+                    updatedAt: Math.max(Date.now(), carrier.updatedAt + 1) }]);
 
                 await expect(controller.toggle(target, { kind: 'continue',
                     conversationSessionAddress: binding.conversationSessionAddress,

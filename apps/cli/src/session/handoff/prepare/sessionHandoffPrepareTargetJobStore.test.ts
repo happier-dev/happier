@@ -13,6 +13,43 @@ import {
 } from './sessionHandoffPrepareTargetJobStore';
 
 describe('sessionHandoffPrepareTargetJobStore', () => {
+  it.each([1, 2])('does not resurrect a cancelled Prepare written by a v%s job', async schemaVersion => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-job-cancelled-write-'));
+    const store = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+    const handoffId = 'handoff';
+    const jobId = 'prepare_handoff';
+    const status = { handoffId, jobId, status: 'pending' as const, phase: 'staging_target' as const, recoveryActions: [] };
+    const record = {
+      handoffId, jobId, createdAtMs: 1, updatedAtMs: 1, status,
+      prepareTargetRequest: {
+        handoffId, sourceMachineId: 'source', targetMachineId: 'target',
+        negotiatedTransportStrategy: 'direct_peer' as const, sourceSessionStorageMode: 'persisted' as const,
+        targetPath: '/repo', endpointCandidates: [],
+      },
+    };
+    try {
+      await store.write(record);
+      if (schemaVersion === 2) {
+        await store.hydrateInterrupted(jobId, 2);
+        await expect(store.acceptPrepareTargetResume({
+          handoffId, jobId, expectedRevision: 0, attemptId: 'resume', nowMs: 3,
+        })).resolves.toMatchObject({ ok: true, disposition: 'accepted' });
+      }
+      await expect(store.read(jobId)).resolves.toMatchObject({ schemaVersion, status });
+      const aborted = await store.update(jobId, current => ({
+        ...current, updatedAtMs: 4, cancelRequestedAtMs: 4, abortedAtMs: 4,
+        status: { ...current.status, status: 'aborted' },
+      }));
+      expect(aborted).toMatchObject({ status: { status: 'aborted' } });
+
+      // The prepare worker's progress and ready writes may arrive after Abort has settled.
+      await store.write({ ...record, updatedAtMs: 5 }, 'prepare');
+      expect.soft(await store.read(jobId)).toEqual(aborted);
+      await store.write({ ...record, updatedAtMs: 6, status: { ...status, status: 'ready_for_cutover' } }, 'prepare');
+      expect(await store.read(jobId)).toEqual(aborted);
+    } finally { await rm(activeServerDir, { recursive: true, force: true }); }
+  });
+
   it('keeps only closed target import diagnostics on write and retained read, and reads older jobs', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-job-diagnostics-'));
     const store = createSessionHandoffPrepareTargetJobStore({ activeServerDir });

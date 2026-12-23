@@ -78,6 +78,19 @@ export function createManagedConnectionSupervisor(
     });
   }
 
+  /**
+   * The step for the next failure. A connection that held at least as long as that step's pause was stable, so
+   * its outage starts from the first step again; one that keeps dropping sooner keeps getting longer pauses.
+   */
+  function nextRetryAttempt(previous: number): number {
+    const next = Math.max(1, previous + 1);
+    if (state.phase !== 'online' || state.lastConnectedAt === null) return next;
+    const pauseMs = computeManagedConnectionBackoffMs({
+      attempt: next, minMs: config.backoffMinMs, maxMs: config.backoffMaxMs, jitterRatio: 0,
+    });
+    return Date.now() - state.lastConnectedAt >= pauseMs ? 1 : next;
+  }
+
   function clearRetryTimer(): void {
     if (!retryTimer) return;
     clearTimeout(retryTimer);
@@ -350,6 +363,7 @@ export function createManagedConnectionSupervisor(
     if (state.phase !== 'online' && state.phase !== 'connecting' && state.phase !== 'offline') return;
     const localGeneration = ++generation;
     clearRetryTimer();
+    const nextAttempt = nextRetryAttempt(state.attempt);
     await cleanupTransport({ intentional: true });
     if (isStopped || localGeneration !== generation) {
       return;
@@ -367,7 +381,6 @@ export function createManagedConnectionSupervisor(
       return;
     }
 
-    const nextAttempt = Math.max(1, state.attempt + 1);
     const delayMs =
       readAnnouncedRetryDelayMs(probe)
       ?? (nextAttempt <= maxFastRetries
@@ -439,17 +452,18 @@ export function createManagedConnectionSupervisor(
     if (readAnnouncedRetryDelayMs(probe) !== null) waitingOnAnnouncedRetry = true;
     const now = Date.now();
     const failure = probe?.status === 'server_unreachable' ? probe.failure : undefined;
+    const terminal = failure?.retryable === false;
     publish({
       phase: 'offline',
       reason: deriveManagedConnectionReason({ probe }),
       attempt,
-      nextRetryAt: failure ? null : now + delayMs,
+      nextRetryAt: terminal ? null : now + delayMs,
       lastConnectedAt: state.lastConnectedAt,
       lastDisconnectedAt: state.lastDisconnectedAt,
       lastErrorMessage: readProbeErrorMessage(probe, state.lastErrorMessage),
       ...(failure ? { failure } : {}),
     });
-    if (failure) {
+    if (terminal) {
       void cleanupTransport({ intentional: true });
       return;
     }
@@ -461,9 +475,9 @@ export function createManagedConnectionSupervisor(
 
   async function handleDisconnect(event: TransportDisconnectEvent): Promise<void> {
     cancelVerification?.();
-    if (state.failure) return;
+    if (state.failure?.retryable === false) return;
     const disconnectGeneration = generation;
-    const attempt = reconnectAttempt + 1;
+    const attempt = nextRetryAttempt(reconnectAttempt);
     reconnectAttempt = attempt;
     const now = Date.now();
     publish({

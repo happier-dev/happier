@@ -1,10 +1,15 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { HOST_ADMISSION_ROOT } from '../proc/admission_socket.mjs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { getHappierTempRootForUid, isHappierTempRootForUid, readHappierTempDirOwnerForDirectory, readHappierTempDirOwnerLiveness } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
 import { removeOwnedDirectorySync } from '../fs/fs.mjs';
+import { linuxProcessPathnameTasks, visitLinuxProcessPathnameTask } from '../proc/process_pathnames.mjs';
 import { readSourceRevisionUploadCommandPaths } from './source_revision_upload_paths.mjs';
+import {
+  focusedIdleDirectories, focusedIdlePoolDirectory, publishFocusedWorktree, retireHistoricalFocusedWorktree,
+} from './focused_worktree_pool.mjs';
 
 // Approved historical sweep: legitimate builds run <=3h and watchers <=2h.
 // A full day is the explicit margin, not an admission or execution deadline.
@@ -72,7 +77,7 @@ function isSystemProcessSupervisor(processRoot, status, ownerUid) {
 }
 
 function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pathnamesOnly = false, processIds } = {}) {
-  const paths = [], identities = new Set();
+  const paths = new Set(), identities = new Set();
   // One census reads every same-UID process; most map the same runtime libraries many times. A path's
   // identity is observed once per census (descriptor links below still identify each opened inode).
   const observedPaths = new Set();
@@ -87,9 +92,10 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pa
       const uids = processUids(status);
       matchingOwnerUid = uids?.includes(ownerUid) === true;
       if (uids && !matchingOwnerUid) continue;
-      if (/^State:\s+Z/m.test(status) || /^Kthread:\s+1/m.test(status)) continue;
       const addPath = path => {
-        paths.push(path.replace(/ \(deleted\)$/, ''));
+        // Consumers need membership only. Keep the raw stat and descriptor
+        // observations separate: a deleted file can share its former name.
+        paths.add(path.replace(/ \(deleted\)$/, ''));
         // Sockets, pipes and anon inodes (`socket:[n]`) are kernel objects, never files in a temp root.
         if (bindingsOnly || pathnamesOnly || !path.startsWith('/') || observedPaths.has(path)) return;
         observedPaths.add(path);
@@ -105,35 +111,30 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pa
         catch (error) { if (error.code === 'ENOENT') return; throw error; }
         if (canonical !== path) addPath(canonical);
       };
-      // Detached children can retain scratch or served cache/asset graphs
-      // without keeping descriptors open. Observe explicit non-secret paths,
-      // never emit their environment or inventory contents.
-      for (const binding of pathnamesOnly ? [] : readFileSync(join(processRoot, 'environ'), 'utf8').split('\0')) {
-        for (const name of ['TMPDIR', 'HAPPIER_REMOTE_EXEC_COMMAND_TEMP', 'HAPPIER_STACK_REPO_DIR', 'HAPPIER_UI_METRO_CACHE_ROOT', 'HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY', 'HAPPIER_QA_BROWSER_PROFILE']) {
-          if (binding.startsWith(`${name}=/`)) addBinding(binding.slice(name.length + 1));
-        }
-        if (binding.startsWith('HAPPIER_TEST_TEMP_ROOTS=')) {
-          for (const path of binding.slice('HAPPIER_TEST_TEMP_ROOTS='.length).split('\n')) {
-            if (path.startsWith('/')) addBinding(path);
-          }
-        }
-      }
-      if (bindingsOnly) continue;
-      for (const path of readSourceRevisionUploadCommandPaths(readFileSync(join(processRoot, 'cmdline'), 'utf8').split('\0'))) addBinding(path);
-      for (const link of [join(processRoot, 'cwd'), ...readdirSync(join(processRoot, 'fd')).map(fd => join(processRoot, 'fd', fd))]) {
+      for (const taskRoot of linuxProcessPathnameTasks(processRoot, pid, status)) {
         try {
-          const target = readlinkSync(link);
-          addPath(target);
-          if (!pathnamesOnly && target.startsWith('/')) identities.add(identity(statSync(link)));
+          // Detached children can retain scratch or served cache/asset graphs
+          // without keeping descriptors open. Observe explicit non-secret paths,
+          // never emit their environment or inventory contents.
+          for (const binding of pathnamesOnly ? [] : readFileSync(join(taskRoot, 'environ'), 'utf8').split('\0')) {
+            for (const name of ['TMPDIR', 'HAPPIER_REMOTE_EXEC_COMMAND_TEMP', 'HAPPIER_STACK_REPO_DIR', 'HAPPIER_UI_METRO_CACHE_ROOT', 'HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY', 'HAPPIER_QA_BROWSER_PROFILE', '__UNSAFE_EXPO_HOME_DIRECTORY']) {
+              if (binding.startsWith(`${name}=/`)) addBinding(binding.slice(name.length + 1));
+            }
+            if (binding.startsWith('HAPPIER_TEST_TEMP_ROOTS=')) {
+              for (const path of binding.slice('HAPPIER_TEST_TEMP_ROOTS='.length).split('\n')) {
+                if (path.startsWith('/')) addBinding(path);
+              }
+            }
+          }
+          if (bindingsOnly) continue;
+          for (const path of readSourceRevisionUploadCommandPaths(readFileSync(join(taskRoot, 'cmdline'), 'utf8').split('\0'))) addBinding(path);
+          visitLinuxProcessPathnameTask(taskRoot, (target, link) => {
+            addPath(target);
+            if (link && !pathnamesOnly && target.startsWith('/')) identities.add(identity(statSync(link)));
+          }, taskRoot !== processRoot);
         } catch (error) {
-          // A descriptor may close during inspection. Missing cwd for a live
-          // userspace process is unknown, not proof that it owns no root.
-          if (error.code !== 'ENOENT' || link.endsWith('/cwd')) throw error;
+          if (error.code !== 'ESRCH' && existsSync(taskRoot)) throw error;
         }
-      }
-      for (const line of readFileSync(join(processRoot, 'maps'), 'utf8').split('\n')) {
-        const path = /^\S+(?:\s+\S+){4}\s+(\/.*)$/.exec(line)?.[1];
-        if (path) addPath(path.replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))));
       }
     } catch (error) {
       // Exiting tasks can retain /proc entries after losing their address
@@ -149,7 +150,7 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pa
       throw unavailable;
     }
   }
-  return { paths, identities };
+  return { paths: [...paths], identities };
 }
 
 // macOS has no procfs. lsof lists each same-UID process's cwd, open descriptors
@@ -269,9 +270,13 @@ export function isHistoricalTempPathReferenced(path, references) {
     || references.identities.has(identity(statSync(path)));
 }
 
+function removeHistoricalCandidate(directory, expected) {
+  if (!retireHistoricalFocusedWorktree(directory, expected)) removeOwnedDirectorySync(directory, { force: false });
+}
+
 export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
   candidateNames, ownerUid = process.getuid(), minimumAgeMs = historicalAgeMs, dryRun = false, retainCandidate, processIds, singleDevice = false,
-  registeredDirectories, bindingFree = false, removeCandidate = directory => removeOwnedDirectorySync(directory, { force: false }),
+  registeredDirectories, bindingFree = false, removeCandidate = removeHistoricalCandidate,
 } = {}) {
   const result = { reclaimedBytes: 0, reclaimedRoots: 0, retainedRoots: 0, observationUnavailable: null,
     reclaimableBytes: 0, reclaimableRoots: 0, reclaimedNames: [], reclaimedDirectories: [] };
@@ -295,27 +300,39 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
     throw new Error('historical cleanup candidate must be a direct child name');
   }
   const directories = registeredDirectories ?? names.filter(name => name !== 'happier-commit-tree').map(name => join(parent, name));
+  const focusedPool = focusedIdlePoolDirectory(parent, ownerUid);
+  const expandFocusedPool = focusedPool && !registeredDirectories && (!candidateNames || candidateNames.includes(basename(focusedPool)));
+  if (expandFocusedPool) {
+    for (const directory of focusedIdleDirectories(parent, ownerUid)) {
+      if (dirname(directory) === focusedPool) directories.push(directory);
+    }
+  }
   const commitTrees = join(parent, 'happier-commit-tree', 'trees');
   const expandCommitTrees = !registeredDirectories && (!candidateNames || candidateNames.includes('happier-commit-tree'));
   if (expandCommitTrees) {
     try {
-      const container = lstatSync(dirname(commitTrees)), trees = lstatSync(commitTrees);
-      if (container.isDirectory() && container.uid === ownerUid && trees.isDirectory() && trees.uid === ownerUid) {
-        for (const name of readdirSync(commitTrees)) {
-          if (isChildName(name) && name.startsWith('tree-')) directories.push(join(commitTrees, name));
+      const container = lstatSync(dirname(commitTrees));
+      if (container.isDirectory() && container.uid === ownerUid) {
+        const trees = lstatSync(commitTrees);
+        if (trees.isDirectory() && trees.uid === ownerUid) {
+          for (const name of readdirSync(commitTrees)) {
+            if (isChildName(name) && name.startsWith('tree-')) directories.push(join(commitTrees, name));
+          }
         }
       }
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
-  const namespace = registeredDirectories && getHappierTempRootForUid(parent, ownerUid);
+  const namespaces = [parent, registeredDirectories && getHappierTempRootForUid(parent, ownerUid)];
+  if (expandCommitTrees) namespaces.push(commitTrees);
+  if (focusedPool && (expandFocusedPool || registeredDirectories)) namespaces.push(focusedPool);
   for (const directory of directories) {
-    if (!isChildName(basename(directory)) || ![parent, namespace, ...(expandCommitTrees ? [commitTrees] : [])].includes(dirname(directory))) {
+    if (!isChildName(basename(directory)) || !namespaces.includes(dirname(directory))) {
       throw new Error('historical cleanup candidate must be a child of its owning parent or scratch namespace');
     }
     try {
       // A shared SDK namespace is never a historical job root. Its creators'
       // markers own lifetime, including live JS-only publication references.
-      if (isHappierTempRootForUid(directory, ownerUid) || serviceRoot.test(basename(directory))) {
+      if (directory === focusedPool || isHappierTempRootForUid(directory, ownerUid) || serviceRoot.test(basename(directory))) {
         result.retainedRoots++;
         continue;
       }
@@ -386,12 +403,17 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
       result.reclaimableRoots++;
       result.reclaimableBytes += current.bytes;
       if (dryRun) continue;
-      removeCandidate(directory);
+      const retainedCheckout = removeCandidate(directory, info) === true;
       result.reclaimedRoots++;
       result.reclaimedDirectories.push(directory);
       result.reclaimedNames.push(basename(directory));
-      result.reclaimedBytes += current.bytes;
-      console.error(`[preferred-execution] reclaimed historical temporary root ${directory} (${current.bytes} allocated bytes)`);
+      if (retainedCheckout) {
+        result.reclaimableBytes -= current.bytes;
+        console.error(`[preferred-execution] retired command temporary root ${directory}; retained focused checkout`);
+      } else {
+        result.reclaimedBytes += current.bytes;
+        console.error(`[preferred-execution] reclaimed historical temporary root ${directory} (${current.bytes} allocated bytes)`);
+      }
     } catch (error) {
       if (error.code === 'ENOENT') continue;
       result.retainedRoots++;
@@ -412,12 +434,25 @@ function readProcessCensus() {
   return processIds;
 }
 
-export function reapCompletedCommandTempRoot(directory) {
+export function reapCompletedCommandTempRoot(directory, { completedScope } = {}) {
   // Custody supplies the lifetime boundary. Build artifacts can preserve
   // future timestamps, so only historical discovery applies an age cutoff.
   if (!knownRoot.test(basename(directory))) throw new Error('Owned temporary root required');
   return reapHistoricalTempRoots(dirname(directory), '/proc', {
-    candidateNames: [basename(directory)], minimumAgeMs: null, processIds: readProcessCensus(),
+    candidateNames: [basename(directory)], minimumAgeMs: null,
+    // Focused source can be returned to a later command. Re-enumerate actual
+    // tasks on both passes so a new alien holder can retain that checkout.
+    processIds: completedScope && process.platform === 'linux' ? undefined : readProcessCensus(),
+    removeCandidate(candidate) {
+      let retainedCheckout;
+      try {
+        retainedCheckout = publishFocusedWorktree(candidate, completedScope, process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT || HOST_ADMISSION_ROOT);
+      } catch (error) {
+        console.error(`[preferred-execution] focused checkout publication unavailable (${error.code ?? error.name})`);
+      }
+      removeOwnedDirectorySync(candidate, { force: false });
+      return retainedCheckout;
+    },
     // macOS exposes no process environments. Custody has already proved the
     // command's process group gone; the lsof census still retains any cwd,
     // descriptor or mapping holder. A detached descendant holding only an

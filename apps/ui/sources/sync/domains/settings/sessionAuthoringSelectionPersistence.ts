@@ -1,6 +1,9 @@
 import type { AccountSettingsDefaults } from '@happier-dev/protocol/account/settings/accountSettings';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
-import { mergeCurrentFavoriteModelSelectionsIntoRaw } from '@happier-dev/protocol/providers/modelFavoritesV1';
+import {
+    mergeCurrentFavoriteModelSelectionsIntoRaw,
+    withoutFavoriteModelPresentation,
+} from '@happier-dev/protocol/providers/modelFavoritesV1';
 import { RememberedEngineSelectionsByScopeV1Schema as RetainedRememberedEngineSelectionsByScopeV1Schema, type RememberedEngineSelectionsByScopeV1 as RetainedRememberedEngineSelectionsByScopeV1 } from '@happier-dev/protocol/account/authoringMemory';
 
 import {
@@ -45,7 +48,7 @@ function readCurrentFavoriteModelSelections(
 ): readonly FavoriteModelSelectionV1[] {
     return value.flatMap((candidate) => {
         const parsed = StoredFavoriteModelSelectionV1Schema.safeParse(candidate);
-        return parsed.success ? [parsed.data] : [];
+        return parsed.success ? [withoutFavoriteModelPresentation(parsed.data)] : [];
     });
 }
 

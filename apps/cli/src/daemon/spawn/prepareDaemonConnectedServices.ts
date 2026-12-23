@@ -335,6 +335,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                     resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
                         agentId: input.catalogAgentId!,
                         bindings,
+                        sessionSource: options.runtimeDescriptorV1?.agent.source === 'cloud' ? 'cloud' : 'local',
                         teamCredentialBindings: options.teamCredentialBindings,
                         contributions: input.pluginRuntimeRegistry.contributes,
                         catalogEntry,
@@ -574,6 +575,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
         ? resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
             agentId: input.catalogAgentId,
             bindings: effectiveBindingsV1,
+            sessionSource: options.runtimeDescriptorV1?.agent.source === 'cloud' ? 'cloud' : 'local',
             teamCredentialBindings: options.teamCredentialBindings,
             contributions: input.pluginRuntimeRegistry.contributes,
             catalogEntry,

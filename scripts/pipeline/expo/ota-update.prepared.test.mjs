@@ -29,6 +29,38 @@ function writeExecutable(filePath, content) {
   fs.writeFileSync(filePath, content, { encoding: 'utf8', mode: 0o700 });
 }
 
+test('hosted OTA step shells prepare without a source manifest and pass it to the publisher', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-ota-step-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  writeExecutable(path.join(root, 'node'), '#!/usr/bin/env bash\nprintf "%s\\n" "$@"\n');
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/publish-ui-mobile-dev.yml'), 'utf8'));
+  const sourceManifest = path.join(root, 'exact source.json');
+  for (const phase of ['prepare', 'publish']) {
+    const steps = workflow.jobs[`${phase}_ota`].steps.filter((step) => step.run?.includes(`--phase ${phase}`));
+    assert.equal(steps.length, 2);
+    for (const [index, step] of steps.entries()) {
+      const env = {
+        PATH: `${root}${path.delimiter}${process.env.PATH ?? ''}`,
+        EAS_CLI_VERSION: '17.0.0',
+        MOBILE_RELEASE_ENVIRONMENT: 'alpha',
+        RELEASE_MESSAGE: 'synthetic update',
+        RUNNER_TEMP: root,
+        SOURCE_SHA: 'a'.repeat(40),
+        ...(phase === 'publish' ? { SOURCE_MANIFEST: sourceManifest } : {}),
+      };
+      const args = execFileSync('bash', ['-c', step.run], { cwd: root, env, encoding: 'utf8' }).trim().split('\n');
+      assert.equal(args[args.indexOf('--platform') + 1], ['android', 'ios'][index]);
+      assert.equal(args[args.indexOf('--phase') + 1], phase);
+      if (phase === 'publish') {
+        assert.ok(args.includes('--source-manifest'));
+        assert.equal(args[args.indexOf('--source-manifest') + 1], sourceManifest);
+      } else {
+        assert.ok(!args.includes('--source-manifest'));
+      }
+    }
+  }
+});
+
 function createStubBin(root) {
   const binDir = path.join(root, 'bin');
   const logPath = path.join(root, 'commands.log');
@@ -65,6 +97,9 @@ function createStubBin(root) {
   writeExecutable(path.join(binDir, 'npx'), [
     '#!/usr/bin/env bash',
     'set -euo pipefail',
+    'if [[ -n "${HAPPIER_TEST_CAPTURE_APP_RUNTIME:-}" ]]; then',
+    `  node -e 'require("node:fs").writeFileSync(process.env.HAPPIER_TEST_CAPTURE_APP_RUNTIME, require("expo/config").getConfig(process.cwd()).exp.runtimeVersion)'`,
+    'fi',
     `printf 'npx token=%q runtime=%q args=' "\${EXPO_TOKEN:-}" "\${HAPPIER_EXPO_RUNTIME_VERSION:-}" >> ${JSON.stringify(logPath)}`,
     `printf '%q ' "$@" >> ${JSON.stringify(logPath)}`,
     `printf '\n' >> ${JSON.stringify(logPath)}`,
@@ -76,9 +111,9 @@ function createStubBin(root) {
   return { binDir, logPath, sourceSha };
 }
 
-function run(args, env) {
+function run(args, env, cwd = repoRoot) {
   return execFileSync(process.execPath, [script, ...args], {
-    cwd: repoRoot,
+    cwd,
     env,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -97,13 +132,14 @@ test('prepared OTA publication never executes candidate commands with EXPO_TOKEN
       PATH: `${stub.binDir}:${process.env.PATH ?? ''}`,
       npm_execpath: path.join(stub.binDir, 'pnpm'),
       CI: 'true',
+      GITHUB_ACTIONS: '',
       EXPO_TOKEN: '',
       SENTRY_AUTH_TOKEN: '',
     };
 
     assert.throws(() => run([
       '--phase', 'prepare',
-      '--environment', 'internalpreview',
+      '--environment', 'alpha',
       '--platform', 'android',
       '--source-sha', 'b'.repeat(40),
       '--input-dir', preparedDir,
@@ -111,7 +147,7 @@ test('prepared OTA publication never executes candidate commands with EXPO_TOKEN
 
     run([
       '--phase', 'prepare',
-      '--environment', 'internalpreview',
+      '--environment', 'alpha',
       '--platform', 'android',
       '--source-sha', sourceSha,
       '--input-dir', preparedDir,
@@ -124,14 +160,14 @@ test('prepared OTA publication never executes candidate commands with EXPO_TOKEN
 
     const prepared = JSON.parse(fs.readFileSync(path.join(preparedDir, 'happier-ota-prepared.json'), 'utf8'));
     assert.equal(prepared.sourceSha, sourceSha);
-    assert.equal(prepared.environment, 'internalpreview');
+    assert.equal(prepared.environment, 'alpha');
     assert.equal(prepared.platform, 'android');
     assert.ok(Array.isArray(prepared.files) && prepared.files.length >= 2);
 
     const message = 'release $(touch /tmp/happier-ota-message-injection) `id`';
     run([
       '--phase', 'publish',
-      '--environment', 'internalpreview',
+      '--environment', 'alpha',
       '--platform', 'android',
       '--message', message,
       '--expected-source-sha', sourceSha,
@@ -154,7 +190,7 @@ test('prepared OTA publication never executes candidate commands with EXPO_TOKEN
     fs.appendFileSync(path.join(preparedDir, 'bundle.js'), 'tampered\n');
     assert.throws(() => run([
       '--phase', 'publish',
-      '--environment', 'internalpreview',
+      '--environment', 'alpha',
       '--platform', 'android',
       '--message', 'tamper test',
       '--expected-source-sha', sourceSha,
@@ -163,6 +199,34 @@ test('prepared OTA publication never executes candidate commands with EXPO_TOKEN
     ], publishEnv));
     const afterTamper = fs.readFileSync(stub.logPath, 'utf8');
     assert.equal((afterTamper.match(/^npx /gm) ?? []).length, 1, 'tampered bytes must be rejected before EAS executes');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('prepared alpha OTA publishes the candidate manifest runtime through trusted App config', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-ota-split-source-'));
+  try {
+    const stub = createStubBin(root);
+    const candidateUi = path.join(root, 'apps/ui');
+    const preparedDir = path.join(root, 'prepared');
+    fs.mkdirSync(candidateUi, { recursive: true });
+    fs.copyFileSync(path.join(repoRoot, 'apps/ui/eas.json'), path.join(candidateUi, 'eas.json'));
+    const candidateManifest = path.join(candidateUi, 'package.json');
+    const sourceRuntime = '991.2.3';
+    fs.writeFileSync(candidateManifest, JSON.stringify({ happierExpoRuntimeVersion: sourceRuntime }));
+    const env = { ...process.env, PATH: `${stub.binDir}:${process.env.PATH ?? ''}`, npm_execpath: path.join(stub.binDir, 'pnpm'),
+      CI: 'true', EXPO_TOKEN: '', SENTRY_AUTH_TOKEN: '' };
+    run(['--phase', 'prepare', '--environment', 'alpha', '--platform', 'ios', '--source-sha', stub.sourceSha,
+      '--input-dir', preparedDir], env, root);
+    const prepared = JSON.parse(fs.readFileSync(path.join(preparedDir, 'happier-ota-prepared.json'), 'utf8'));
+    assert.equal(prepared.runtimeVersion, `${sourceRuntime}-alpha`);
+
+    const capturedRuntime = path.join(root, 'effective-app-runtime');
+    run(['--phase', 'publish', '--environment', 'alpha', '--platform', 'ios', '--expected-source-sha', stub.sourceSha,
+      '--source-manifest', candidateManifest, '--input-dir', preparedDir, '--message', 'alpha runtime'],
+    { ...env, EXPO_TOKEN: 'publisher', HAPPIER_TEST_CAPTURE_APP_RUNTIME: capturedRuntime });
+    assert.equal(fs.readFileSync(capturedRuntime, 'utf8'), `${sourceRuntime}-alpha`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

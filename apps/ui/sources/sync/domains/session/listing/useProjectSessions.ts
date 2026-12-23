@@ -14,6 +14,7 @@ import { computeVisibleSessionListIndex } from './computeVisibleSessionListIndex
 import { useServerCredentialAccountScopes } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionListRenderableSession } from './sessionListRenderable';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 
@@ -44,7 +45,12 @@ export function useProjectSessions(project: QualifiedProjectKeyV1 | null, filter
         storage: 'active', includeInactive: true, mountedHomeServerIds: homeIds, projectFacet: 'query',
     }), [queryFilters, homeIds]);
     const projectQueriesByServerId = React.useMemo(() => new Map(projectHomes.map(home => [home.serverId, home.query])), [projectHomes]);
-    const projectSelectionSupport = useSessionListQueryHomeSupportByServerId(homeIds, homeIds.length > 0, projectQueriesByServerId);
+    const projectHomeId = project ? activeViewer?.serverId ?? resolveServerProfileScopeIdForIdentifier(project.serverId) : '';
+    const selectedProjectHomes = React.useMemo(() => projectHomeId ? [projectHomeId] : [], [projectHomeId]);
+    // Features can refuse before the active Account is available to read the roster.
+    const projectSelectionSupport = useSessionListQueryHomeSupportByServerId(
+        selectedProjectHomes, selectedProjectHomes.length > 0, projectQueriesByServerId,
+    );
     const homes = React.useMemo(() => projectHomes.map(home => {
         const query = { ...home.query };
         // Older strict readers cannot accept the selector. Preserve their existing
@@ -89,8 +95,10 @@ export function useProjectSessions(project: QualifiedProjectKeyV1 | null, filter
         : resolveSessionListQueryPresentation({ selectedServerIds: homeIds,
         statesByServerId: query.statesByServerId, coverageComplete: query.coverageComplete && roster.unavailableCount === 0,
         retainedRowCount: roster.items.length }), [seekingMatches, homeIds, query.statesByServerId, query.coverageComplete, roster]);
-    return React.useMemo(() => ({ ...roster, filters, presentation, query,
-        access: viewer && project ? 'available' as const : 'unavailable' as const }), [roster, filters, presentation, query, viewer, project?.serverId, project?.projectKey]);
+    const identityConflictServerId = projectSelectionSupport[projectHomeId] === 'identity_conflict'
+        || query.statesByServerId[projectHomeId]?.failureReason === 'identity_conflict' ? projectHomeId : null;
+    return React.useMemo(() => ({ ...roster, filters, presentation, query, identityConflictServerId,
+        access: viewer && project ? 'available' as const : 'unavailable' as const }), [roster, filters, presentation, query, identityConflictServerId, viewer, project?.serverId, project?.projectKey]);
 }
 
 export type ProjectSessionsState = ReturnType<typeof useProjectSessions>;

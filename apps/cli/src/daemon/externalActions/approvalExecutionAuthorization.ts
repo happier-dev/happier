@@ -1,4 +1,4 @@
-import { doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -11,6 +11,7 @@ import { readRequesterAccountActionContext, type RequesterAccountActionContext }
 import { isManagedEnrollmentPolicyChildAccountCustody, isOriginalOwnAccountActionCustody, readOriginalRequesterSessionCustodyId } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
+import { allowsApiTokenContentDelegation } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { openExternalActionRequestV2, type ExternalActionApiTokenContentAccessV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import type { PrepareExternalActionRequesterAccountContext, ResolveExternalActionEncryption } from './executeExternalAction';
 
@@ -22,6 +23,10 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
   resolveCurrentMachineExecutionOriginContext?: (signal?: AbortSignal) => Promise<CurrentMachineExecutionOriginContext | null>;
   requesterAccountContext?: RequesterAccountActionContext;
   prepareRequesterAccountContext?: PrepareExternalActionRequesterAccountContext;
+  /** Signed native Workflow custody already reopened by the exact approval origin. */
+  prepareWorkflowRequester?: (request: Parameters<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>[0]) =>
+    Pick<NonNullable<Awaited<ReturnType<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>>>,
+      'authorization' | 'actionsSettings'> | undefined;
   resolveEncryption?: ResolveExternalActionEncryption;
   /** Snapshot from this admitted requester's Account/Home owner, never the deciding caller's policy. */
   readAdmittedRequesterActionsSettings?: (request: Parameters<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>[0]) =>
@@ -71,18 +76,18 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         if (originalActionEnvelope?.v === 1) actionInput = originalActionEnvelope.input;
         else if (approvedAction?.actionId === binding.actionId) actionInput = approvedAction.actionArgs;
       }
-      const consumesContent = doesExternalActionConsumeRequesterAccountContentV1({
+      const contentDemand = readExternalActionRequesterAccountContentDemandV1({
         actionId: binding.actionId, input: actionInput, target: binding.target,
       });
-      // Preserve the plain PAT replay contract: metadata needs no content custody.
-      if (plain && !consumesContent) return { authorization: projected };
+      // The stored request may come from an older client; replay admits its access by the ingress rule.
+      if (!allowsApiTokenContentDelegation(contentDemand, binding.accountId === binding.custodianAccountId)) access = undefined;
       // Rebuild the ingress owner's projection from the stored binding. It owns
       // keyless metadata and typed content refusal as well as PAT content custody.
       projected = Object.defineProperties({ ...projected }, Object.getOwnPropertyDescriptors(projected));
       const releaseAccess = access ? retainApiTokenDeploymentContentAccess(projected, access, accessSource) : undefined;
       try {
         const content = await prepareApiTokenDeploymentAccountProjection(projected, signal,
-          { ...(consumesContent ? {} : { metadataOnly: true as const }), resolveEncryption: input.resolveEncryption });
+          { ...(contentDemand === true ? {} : { metadataOnly: true as const }), resolveEncryption: input.resolveEncryption });
         if (!content) {
           releaseAccess?.();
           return !plain && !access ? { authorization: projected } : null;
@@ -128,7 +133,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
       if (!sealed) return null;
       authorization = sealed;
     }
-    const prepared = await input.prepareRequesterAccountContext?.({ authorization,
+    const prepared = await input.prepareRequesterAccountContext?.({ authorization, approvedAskReplay: { actionId: authorization.binding.actionId, requestId: authorization.binding.requestId },
       ...(signal ? { signal } : {}) });
     if (!prepared) return null;
     const { actionsSettings, ...preparedContext } = prepared;
@@ -136,7 +141,8 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
     return { ...preparedContext, ...(actionsSettings == null ? {} : { actionsSettings }) };
   };
   return async request => {
-    const prepared = await prepareRequesterContext(request);
+    const workflowRequester = input.prepareWorkflowRequester?.(request);
+    const prepared: Awaited<ReturnType<typeof prepareRequesterContext>> = workflowRequester ?? await prepareRequesterContext(request);
     if (!prepared) return null;
     try {
       let authorization = prepared.authorization;
@@ -179,7 +185,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         await prepared.dispose?.();
         return null;
       }
-      const actionsSettings = authorization.invocationTransportKey ? undefined
+      const actionsSettings = workflowRequester ? workflowRequester.actionsSettings : authorization.invocationTransportKey ? undefined
         : readRequesterAccountActionContext(authorization)?.savedSecretOperationContext.readSnapshot()?.settings.actionsSettingsV1
           ?? prepared.actionsSettings ?? await input.readAdmittedRequesterActionsSettings?.({ ...request, authorization });
       return { ...prepared, ...(actionsSettings ? { actionsSettings } : {}),

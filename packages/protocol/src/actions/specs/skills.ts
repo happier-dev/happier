@@ -125,11 +125,16 @@ function machineSkillSpec<TId extends Exclude<SkillMachineActionIdV1, 'skills.fo
   return {
     id, title, approval: { result: 'required' },
     approvalPolicy: id === 'skills.machine.uninstall' ? { uiConfirmation: 'policy' } : { uiConfirmation: 'direct' },
+    approvalPresentation: { retainInputOnSettlement: true },
     safety: 'danger', sideEffectClass: 'write',
     requiredAuthority: 'account_automation', executionPlacement: 'machine', placements: [],
     surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_') },
-    inputSchema: machineInputs[id], outputSchema: machineOutputs[id], inputHints: { fields: [
+    inputSchema: machineInputs[id], outputSchema: machineOutputs[id], inputHints: {
+      description: id === 'skills.machine.install'
+        ? 'Copy this library Skill to the Agent’s native folders on the selected Machine.'
+        : 'Remove the copies of this library Skill that Happier installed on the selected Machine.',
+      fields: [
       { path: 'skillId', title: 'Skill', widget: 'text', required: true },
       { path: 'machineId', title: 'Machine', widget: 'text', required: true },
       ...(id === 'skills.machine.install' ? [{ path: 'agents', title: 'Agents', widget: 'text_list' as const, listSeparator: 'comma' as const }]
@@ -149,7 +154,7 @@ function createSkillActionSpecsV1() {
     requiredAuthority: 'account_automation', executionPlacement: 'machine', placements: [],
     surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },
     bindings: { rpcMethod: 'skills.found.list', mcpToolName: 'skills_found_list' },
-    inputSchema: machineInputs['skills.found.list'], outputSchema: machineOutputs['skills.found.list'], inputHints: { fields: [] },
+    inputSchema: machineInputs['skills.found.list'], outputSchema: machineOutputs['skills.found.list'], inputHints: { description: 'See the Agent skill folders Happier found on the Machine.', fields: [] },
     cli: { acceptsServerId: true, flagAliases: [{ path: 'machineId', aliases: ['--machine'] }, { path: 'directory', aliases: ['--dir'] }],
       commands: [{ path: ['skills', 'found', 'list'], visibility: 'canonical' }] } },
   { ...skillSpec('skills.found.read', 'Read a skill found on a machine',
@@ -193,7 +198,7 @@ function createSkillActionSpecsV1() {
     approval: { result: 'none' }, approvalPolicy: {}, safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'account', executionPlacements: ['account', 'session'],
     executionPlacementForInput: (raw: unknown) => SkillReadInputV1Schema.parse(raw).sessionId ? 'session' : 'account', placements: [],
     surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false }, bindings: { rpcMethod: 'skills.read', mcpToolName: 'skills_read' },
-    toolExposure: { cli: 'direct' }, inputSchema: SkillReadInputV1Schema, outputSchema: SkillReadResultV1Schema, inputHints: { fields: [] },
+    toolExposure: { cli: 'direct' }, inputSchema: SkillReadInputV1Schema, outputSchema: SkillReadResultV1Schema, inputHints: { description: 'Read the selected Skill and its instructions.', fields: [] },
     cli: { acceptsServerId: true, inputSchema: z.strictObject({ itemId: z.string(), file: z.optional(z.string()) }),
       bindInput: (raw: unknown) => { const input = readRecord(raw); return { skillId: input.itemId, ...(input.file ? { file: input.file } : {}) }; },
       commands: [{ path: ['skills', 'show'], positionals: ['itemId'], visibility: 'canonical' }, { path: ['skills', 'read'], visibility: 'alias' }] } },
@@ -212,14 +217,17 @@ function createSkillActionSpecsV1() {
   { ...skillSpec('skills.delete', 'Delete a skill',
     'Remove a skill from your library.'), cli: { acceptsServerId: true, inputSchema: itemCli, bindInput: itemCliBinding, commands: [{ path: ['skills', 'delete'], positionals: ['itemId'], visibility: 'canonical' }] } },
   { ...skillSpec('skills.install', 'Add a skill',
-    'Add a skill to your library from a registry, Git repository or uploaded files.'), cli: { acceptsServerId: true,
+    'Add a skill to your library from a registry, Git repository or uploaded files.'),
+    titleKey: 'capabilities.skills.addSkill',
+    safetyForInput: (raw: unknown) => readRecord(raw).dryRun === true ? 'safe' : 'danger',
+    cli: { acceptsServerId: true,
     inputSchema: z.strictObject({ source: z.string(), refs: SkillInstallSourceV1Schema._zod.def.options[1].shape.refs,
       path: z.optional(z.array(z.string())), dryRun: z.optional(z.boolean()), off: z.optional(z.boolean()) }),
     bindInput: (raw: unknown) => { const input = readRecord(raw); return { source: { kind: 'link', url: input.source, ...(input.refs ? { refs: input.refs } : {}) },
       ...(input.path ? { selectPaths: input.path } : {}), ...(input.dryRun ? { dryRun: true } : {}), ...(input.off ? { where: { kind: 'replace', rules: [] } } : {}) }; },
     commands: [{ path: ['skills', 'install'], positionals: ['source'], visibility: 'canonical' }] } },
   { ...skillSpec('skills.export', 'Export skills',
-    'Prepare selected library skills and their files for export.', true), cli: { acceptsServerId: true,
+    'Prepare selected library skills and their files for export.', true), returnsContent: 'download', cli: { acceptsServerId: true,
     inputSchema: z.strictObject({ names: z.array(z.string()).check(z.minLength(1)), out: z.string() }), bindInput: (raw: unknown) => ({ skillIds: readRecord(raw).names }),
     commands: [{ path: ['skills', 'export'], variadicPositional: 'names', visibility: 'canonical' }] } },
   { ...skillSpec('skills.updates.diff', 'Review a skill update',

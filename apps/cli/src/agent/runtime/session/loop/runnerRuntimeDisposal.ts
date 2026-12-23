@@ -1,5 +1,5 @@
 import type { RunnerTerminationEvent } from '@/agent/runtime/lifecycle/runnerTerminationOutcome';
-import type { RuntimeTurnDisposeReason } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeTurnDisposeReason } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 
 export function resolveRunnerRuntimeDisposalReason(
   event: RunnerTerminationEvent,

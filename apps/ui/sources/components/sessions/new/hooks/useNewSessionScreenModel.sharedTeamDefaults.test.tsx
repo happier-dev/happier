@@ -10,6 +10,8 @@ import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions
 import { ProjectSessionDefaultsRowV1Schema } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installNewSessionScreenModelCommonModuleMocks } from './newSessionScreenModelTestHelpers';
+import { CREW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { CrewArtifactHeaderV1Schema } from '@happier-dev/protocol/sessions';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import type { SessionAccessEditorProps } from '@/components/sessions/access/sessionAccessEditorTypes';
@@ -35,6 +37,7 @@ const { useSessionAccessTeamNames } = await import('@/components/sessions/access
 const { useTeamBinding } = await import('@/hooks/teams/useTeamBinding');
 const { useNewSessionScreenModel } = await import('./useNewSessionScreenModel');
 const { NewSessionMachineSelectionContent } = await import('../components/NewSessionMachineSelectionContent');
+const { SelectionList } = await import('@/components/ui/selectionList');
 const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
 const { applyTeamProjection, resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
 const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
@@ -153,6 +156,122 @@ describe('shared Team defaults through New Session', () => {
             sourceArrival.resolve();
             await model.unmount();
         }
+    });
+
+    it.each([
+        { presetId: 'builtin:work', label: 'Work' },
+        { presetId: 'preset-owned-by-mara', label: 'projects.sessionDefaults.notShared' },
+    ])('starts as the Project default $presetId, lists Project choices first and keeps the draft choice unauthored', async ({ presetId, label }) => {
+        const home = await network.addHome('https://project-start-as.test', 'member');
+        const scope = { serverId: home.id, accountId: 'member' };
+        const settings = { ...settingsDefaults, useEnhancedSessionWizard: false };
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'plain' });
+        const header = CrewArtifactHeaderV1Schema.parse({ kind: CREW_ARTIFACT_KIND_V1, v: 1, title: 'Web crew', startable: true, marks: [] });
+        artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: 'crew-web', isDecrypted: true, title: header.title,
+            header, rawHeader: header, body: '{}', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, scope.accountId));
+        const accountSettings = createAccountSettingsHttpBoundary({ serverUrl: home.serverUrl,
+            initialAccounts: [{ accountId: scope.accountId, snapshot: { content: { t: 'plain', v: settings }, version: 1 } }] });
+        const team = teamSummaryFixture({ viewerRole: 'member' });
+        const source = { id: 'shared-source', name: 'acme/web', revision: 1, owner: { kind: 'team', teamId: team.id },
+            audience: [], createdByAccountId: 'owner', attachments: ['crew-web', 'crew-not-shared']
+                .map(artifactId => ({ purpose: 'crew', ref: { kind: 'crew', artifactId } })) };
+        const checkout = { id: 'project-checkout', projectKey: 'project-anchor', serverId: home.id, machineId: 'machine-1',
+            rootPath: '/repo', createdAtMs: 1, source: { sourceId: source.id, revision: source.revision } };
+        network.setHttpResponder(async (input, init) => {
+            const response = accountSettings.handle(input, init) ?? await artifacts.handle(String(input), init);
+            if (response) return response;
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }));
+            if (path === '/v1/teams/list') return Response.json({ items: [team], nextCursor: null });
+            if (path === '/v1/teams/get') return Response.json(team);
+            if (path === `/v1/projects/sources/${source.id}`) return Response.json({ ok: true, source, canManage: false,
+                sessionDefaults: ProjectSessionDefaultsRowV1Schema.parse({ revision: 1, defaults: { startAsPresetId: presetId } }) });
+            if (path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [checkout] }));
+            if (path.endsWith('/profiles/reference-guard')) return Response.json({ status: 'ready', revision: 'absent' });
+            if (path.endsWith('/profiles/transfer')) return Response.json({ status: 'absent' });
+            if (path === '/v1/account/entity-rows/profiles') return Response.json({ status: 'listed', rows: [], nextCursor: null,
+                complete: true, diagnostics: [], referenceGuardRevision: 'absent', transferControl: { status: 'absent' } });
+            if (path === '/v1/account/project-rows/read') return Response.json({ status: 'absent' });
+            return null;
+        });
+        await upsertAndActivateServer({ serverUrl: home.serverUrl });
+        await restoreConnectionToActiveServer({ token: home.token });
+        await vi.waitFor(() => expect(storage.getState().profileScope).toEqual(scope));
+        storage.getState().applySettingsLocal(settings);
+        storage.getState().applyMachines([createMachineFixture({ id: 'machine-1', active: true, storageMode: 'plain' })], false,
+            { sourceServerId: home.id });
+        await vi.waitFor(() => expect(storage.getState().projectAccountRows?.workspaceRefs).toContainEqual(expect.objectContaining({ id: checkout.id })));
+        const { buildProjectNewSessionOrigin, admitProjectAuthoringOrigin } = await import('@/components/projects/detail/projectRouteState');
+        const { workspaceAddressFromRefV1 } = await import('@happier-dev/protocol/workspaces/workspaceRefResolutionV1');
+        const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
+        const origin = buildProjectNewSessionOrigin({ scope, workspace: workspaceAddressFromRefV1(checkout), page: 'defaults', routeParams: {} });
+        if (!origin) throw new Error('Expected a Project origin');
+        const opened = seedAndOpenNewSession({ scope, isCurrent: () => true,
+            admitOrigin: candidate => admitProjectAuthoringOrigin(candidate, scope),
+            seed: { origin, placement: { kind: 'exactTarget', serverId: checkout.serverId, machineId: checkout.machineId, directory: checkout.rootPath } },
+            navigateToNewSession: ({ draftId }) => router.setParams({ draftId }),
+        });
+        if (opened.kind !== 'opened') throw new Error(`Expected a seeded Project draft, got ${opened.kind}`);
+        const model = await renderHook(() => useNewSessionScreenModel({ draftId: opened.draftId }));
+        const simple = () => {
+            const current = model.getCurrent();
+            if (current.variant !== 'simple') throw new Error('Expected simple composer');
+            return current.simpleProps;
+        };
+        const savedPresetId = () => readNewSessionDraftFromRepository({ scope, draftId: opened.draftId })?.selectedProfileId ?? null;
+        try {
+            await act(async () => { await vi.waitFor(() => expect(simple().selectedProfileId).toBe(presetId), { timeout: 10_000 }); });
+            if (label !== 'Work') await act(async () => { await vi.waitFor(() => expect(simple().startAsLabel).toBe(label), { timeout: 10_000 }); });
+            await act(async () => simple().promptStore.setPrompt('Review the header'));
+            expect(savedPresetId()).toBeNull();
+
+            const render = simple().profilePopover?.renderContent;
+            if (typeof render !== 'function') throw new Error('Expected the Start as picker');
+            const requestClose = vi.fn();
+            const picker = await renderScreen(<>{render({ requestClose, maxHeight: 560 })}</>);
+            type StartAsSection = Readonly<{ title?: string; options: readonly { id: string; subtitle?: string; disabled?: boolean; onSelect: () => void }[] }>;
+            const sections = () => picker.tree.root.findByType(SelectionList).props.rootStep.sections as readonly StartAsSection[];
+            await act(async () => { await vi.waitFor(() => expect(sections()[0]!.options.map(option =>
+                [option.id, option.disabled === true])).toEqual([
+                [`preset:${presetId}`, label !== 'Work'], ['crew:crew-web', false], ['crew:crew-not-shared', true],
+            ]), { timeout: 10_000 }); });
+            expect(sections()[0]!.title).toBe('acme/web');
+            // The choice itself says it can't start, before Send refuses it.
+            expect([sections()[0]!.options[0]!.subtitle === label, simple().profilePopover?.selectionUnavailable === true])
+                .toEqual([label !== 'Work', label !== 'Work']);
+            expect(simple().profilePopover?.selectionAccessibilityLabel).toBe(label === 'Work' ? undefined
+                : 'newSession.wizardSection.startAs: newSession.wizardSection.profile, projects.sessionDefaults.notShared');
+            await act(async () => { await vi.waitFor(() => expect(sections()[0]!.options[2]!.subtitle).toBe('projects.sessionDefaults.notShared')); });
+            // Sections still loading have no rows yet.
+            const laterIds = () => sections().slice(1).flatMap(section => (section.options ?? []).map(option => option.id));
+            expect(laterIds()).not.toContain('crew:crew-web');
+
+            const code = sections().slice(1).flatMap(section => section.options ?? [])
+                .find(option => option.id === 'preset:builtin:code');
+            if (!code) throw new Error('Expected Code among the Presets');
+            await act(async () => code.onSelect());
+            expect(requestClose).toHaveBeenCalledTimes(1);
+            requestClose.mockClear();
+            await picker.unmount();
+            expect(simple().selectedProfileId).toBe('builtin:code');
+            await act(async () => { await vi.waitFor(() => expect(savedPresetId()).toBe('builtin:code')); });
+
+            // Choosing a Crew keeps the picker open on its own option, without moving the row.
+            const reopen = simple().profilePopover?.renderContent;
+            if (typeof reopen !== 'function') throw new Error('Expected the Start as picker');
+            const again = await renderScreen(<>{reopen({ requestClose, maxHeight: 560 })}</>);
+            const againSections = () => again.tree.root.findByType(SelectionList).props.rootStep.sections as readonly StartAsSection[];
+            await act(async () => { await vi.waitFor(() => expect(againSections()[0]!.options[1]!.id).toBe('crew:crew-web')); });
+            expect(again.findByTestId('new-session-crew-bot')).toBeNull();
+            await act(async () => againSections()[0]!.options[1]!.onSelect());
+            expect(requestClose).not.toHaveBeenCalled();
+            const withCrew = simple().profilePopover?.renderContent;
+            if (typeof withCrew !== 'function') throw new Error('Expected the Start as picker');
+            await again.update(<>{withCrew({ requestClose, maxHeight: 560 })}</>);
+            expect(again.findByTestId('new-session-crew-bot')).not.toBeNull();
+            expect(againSections()[0]!.options[1]!.id).toBe('crew:crew-web');
+            await again.unmount();
+        } finally { await model.unmount(); }
     });
 
     it.each([false, true])('captures effective Machine approval defaults with inherited placement=%s without rereading settings', async inherited => {

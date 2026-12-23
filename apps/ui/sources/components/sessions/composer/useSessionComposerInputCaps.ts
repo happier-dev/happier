@@ -54,9 +54,9 @@ export type SessionComposerInputExpansionState = Readonly<{
 const SESSION_COMPOSER_INPUT_FLOOR_LINES = 2;
 
 /**
- * How the composer column's room is shared (owner 2026-11-11): the input keeps a floor (its controls plus two text
- * lines); the cards stacked above it get what that leaves as a max height and scroll inside it; the panel gets the
- * rest. The column therefore never runs past its room, and no card is clipped mid-control.
+ * How the composer column's room is shared (owner 2026-11-11): the input keeps a floor (its controls plus the lines
+ * written in it, two at least and its resting height at most); the cards stacked above it get what that leaves as a
+ * max height and scroll inside it; the panel gets the rest. The column therefore never runs past its room, and no card is clipped mid-control.
  */
 export function resolveSessionComposerColumn(input: Readonly<{
     roomHeight: number;
@@ -73,12 +73,14 @@ export function resolveSessionComposerColumn(input: Readonly<{
  * The Session composer column's caps. They read the keyboard scaffold the composer is rendered inside, so they are
  * derived in the composer's own subtree: the Session's composer controller runs above that scaffold and saw no room
  * at all, so every cap fell back to the whole window (native 2026-11-11). `cardsContentHeight` is the measured
- * content of the card stack above the input; `textlessHeight` is the composer's measured height without its text.
+ * content of the card stack above the input; `textlessHeight` is the composer's measured height without its text,
+ * `textHeight` the natural height of that text, whatever cap it is shown under.
  */
 export function useSessionComposerInputCaps(
   input: Readonly<{
     cardsContentHeight: number;
     textlessHeight: number;
+    textHeight: number;
     expansion: SessionComposerInputExpansionState;
   }>,
 ) {
@@ -89,12 +91,28 @@ export function useSessionComposerInputCaps(
   const rawUiFontScale = useLocalSetting('uiFontScale');
   const lineHeight = Number(scaleTextStyle({ lineHeight: MULTI_TEXT_INPUT_BASE_LINE_HEIGHT },
     typeof rawUiFontScale === 'number' && rawUiFontScale > 0 ? rawUiFontScale : 1).lineHeight ?? MULTI_TEXT_INPUT_BASE_LINE_HEIGHT);
+  const { expanded, setExpanded } = input.expansion;
+  const textlessHeight = input.textlessHeight;
+  // The text's height at rest, as if no card stood above it: cards never make the composer smaller than this.
+  const collapsedMaxHeight = React.useMemo(
+    () =>
+      computeExistingSessionComposerInputMaxHeight({
+        availablePanelHeight,
+        reservedHeight: textlessHeight,
+        expanded: false,
+        keyboardHeight,
+        viewportHeight: windowHeight,
+      }),
+    [availablePanelHeight, keyboardHeight, textlessHeight, windowHeight],
+  );
   const { cardsMaxHeight, cardsHeight } = resolveSessionComposerColumn({
     roomHeight: availablePanelHeight,
     cardsContentHeight: input.cardsContentHeight,
-    inputFloorHeight: input.textlessHeight + SESSION_COMPOSER_INPUT_FLOOR_LINES * lineHeight,
+    inputFloorHeight: textlessHeight + Math.max(
+      SESSION_COMPOSER_INPUT_FLOOR_LINES * lineHeight,
+      Math.min(input.textHeight, collapsedMaxHeight ?? input.textHeight),
+    ),
   });
-  const { expanded, setExpanded } = input.expansion;
   const maxPanelHeight = React.useMemo(
     () =>
       computeExistingSessionComposerPanelMaxHeight({
@@ -104,27 +122,17 @@ export function useSessionComposerInputCaps(
       }),
     [availablePanelHeight, cardsHeight, windowHeight],
   );
-  const collapsedMaxHeight = React.useMemo(
+  // What the text may take now: the cards and the composer's own controls are already spent.
+  const inputMaxHeight = React.useMemo(
     () =>
       computeExistingSessionComposerInputMaxHeight({
         availablePanelHeight,
-        reservedHeight: cardsHeight,
-        expanded: false,
+        reservedHeight: cardsHeight + textlessHeight,
+        expanded,
         keyboardHeight,
         viewportHeight: windowHeight,
       }),
-    [availablePanelHeight, cardsHeight, keyboardHeight, windowHeight],
-  );
-  const expandedMaxHeight = React.useMemo(
-    () =>
-      computeExistingSessionComposerInputMaxHeight({
-        availablePanelHeight,
-        reservedHeight: cardsHeight,
-        expanded: true,
-        keyboardHeight,
-        viewportHeight: windowHeight,
-      }),
-    [availablePanelHeight, cardsHeight, keyboardHeight, windowHeight],
+    [availablePanelHeight, cardsHeight, expanded, keyboardHeight, textlessHeight, windowHeight],
   );
   const inputExpansion = React.useMemo(
     () => ({
@@ -138,7 +146,7 @@ export function useSessionComposerInputCaps(
   );
   return {
     maxPanelHeight,
-    inputMaxHeight: expanded ? expandedMaxHeight : collapsedMaxHeight,
+    inputMaxHeight,
     inputExpansion,
     cardsMaxHeight,
   };

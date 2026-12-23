@@ -1,5 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -35,6 +36,74 @@ describe('organization Account Service setup admission', () => {
       Object.defineProperty(configuration, 'organizationPolicy', { value: parseOrganizationPolicyV1(JSON.stringify({ schemaVersion: 1, organization: 'Example', accountService: { url: endpoint, locked } })) });
       expect(await runCliAccountServiceSetupEntry({})).toMatchObject({ kind: 'account_service_unavailable' });
       expect(requests).toContain('/v1/features');
+    });
+  });
+
+  it('suggests an advertised policy preference only at the configured Account Service', async () => {
+    await withTempDir('org-policy-account-method-', async (homeDir) => {
+      scope.patch({ HAPPIER_HOME_DIR: homeDir });
+      reloadConfiguration();
+      const requests: string[] = [];
+      let endpoint = '';
+      const defaults = FeaturesResponseSchema.parse({ features: {}, capabilities: {} }).capabilities;
+      server = createServer((request, response) => {
+        requests.push(request.url ?? '');
+        response.setHeader('content-type', 'application/json');
+        if (request.url !== '/v1/features' && request.url !== '/other/v1/features') {
+          response.writeHead(404).end('{}');
+          return;
+        }
+        response.end(JSON.stringify({
+          features: {},
+          capabilities: {
+            accountDirectory: {
+              version: 1, homeDirectory: true, homeEnrollment: true, deviceApproval: true,
+              homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+            },
+            server: { canonicalServerUrl: endpoint },
+            serverIdentity: { serverIdentityId: `srv_${'A'.repeat(43)}` },
+            auth: {
+              ...defaults.auth,
+              methods: [
+                { id: 'key_challenge', actions: [{ id: 'login', enabled: true, mode: 'keyed' }] },
+                { id: 'google', actions: [{ id: 'login', enabled: true, mode: 'keyless' }], ui: { displayName: 'Google Workspace' } },
+              ],
+              keyChallenge: { v2: true },
+            },
+            oauth: { providers: { google: { configured: true, enabled: true } } },
+          },
+        }));
+      });
+      await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected loopback TCP address');
+      endpoint = `http://127.0.0.1:${address.port}`;
+      const prompts: string[] = [];
+      const promptInputFn = async (prompt: string) => {
+        prompts.push(prompt);
+        return 'x';
+      };
+      const setPreference = (signInMethod: string) => {
+        const policy = parseOrganizationPolicyV1(JSON.stringify({
+          schemaVersion: 4, organization: 'Example',
+          accountService: { url: endpoint, locked: false, signInMethod },
+        }));
+        expect(policy.status).toBe('loaded');
+        Object.defineProperty(configuration, 'organizationPolicy', { value: policy });
+      };
+
+      setPreference('google');
+      expect(await runCliAccountServiceSetupEntry({ endpoint, promptInputFn })).toEqual({ kind: 'cancelled' });
+      expect(prompts.at(-1)).toMatch(/Google Workspace[^\n]*organization/i);
+      expect(prompts.at(-1)).toContain('Use an account key');
+
+      expect(await runCliAccountServiceSetupEntry({ endpoint: endpoint + '/other', promptInputFn })).toEqual({ kind: 'cancelled' });
+      expect(prompts.at(-1)).not.toMatch(/Google Workspace[^\n]*organization/i);
+
+      setPreference('mtls');
+      expect(await runCliAccountServiceSetupEntry({ endpoint, promptInputFn })).toEqual({ kind: 'cancelled' });
+      expect(prompts.at(-1)).not.toMatch(/organization|certificate/i);
+      expect(requests.every(path => path.includes('/features') || path.includes('/entry'))).toBe(true);
     });
   });
 

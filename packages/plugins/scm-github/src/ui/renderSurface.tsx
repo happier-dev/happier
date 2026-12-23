@@ -39,7 +39,7 @@
 import * as React from 'react';
 import { GITHUB_COMMENT_COUNT_FACT_ID_V1 } from '../triage/mapping/facts.js';
 import { GITHUB_RESPONSE_FAILURE_CODE } from '../observations/githubResponseFailure.js';
-import { formatUsageDurationCompact } from '@happier-dev/plugin-ui/components';
+import { formatUsageDurationCompact, HappierReviewRoundChanges } from '@happier-dev/plugin-ui/components';
 import { formatGithubNumber } from './githubIntlCache.js';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
@@ -171,6 +171,7 @@ import { GithubIssueOpeningDetailV1Schema, type GithubOverviewResultV1 } from '.
 import {
   GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1,
   GITHUB_TRIAGE_DETAIL_RENDERER_ID_V1,
+  GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1,
   readGithubTriageKindId,
 } from '../triage/contribution.js';
 import { GITHUB_PLUGIN_ID } from '../observations/githubProviderContracts.js';
@@ -298,6 +299,10 @@ import {
   githubTimelineHeadlineKey,
 } from './detail/vocabulary.js';
 
+
+const GITHUB_PULL_REQUEST_PANELS_WITHOUT_REVIEW: readonly string[] = Object.freeze(
+  GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1.kinds.find((kind) => kind.id === 'pull-request')?.detailTabs
+    ?.map((tab) => tab.id).filter((id) => id !== 'review') ?? []);
 
 /**
  * The sentence a walk owes its reader when it stopped without finishing.
@@ -1996,6 +2001,10 @@ function WritesSection({
 
 type GithubOverviewValueV1 = Extract<GithubOverviewResultV1, { kind: 'overview' }>;
 
+function readOverviewPullRequestId(overview: GithubOverviewValueV1 | null): string | null {
+  return overview?.kindId === 'pull-request' ? overview.pullRequestId ?? null : null;
+}
+
 function githubOverviewStatusLabel(
   input: TriageDetailSurfaceInputV1,
   overview: GithubOverviewValueV1 | null,
@@ -2276,7 +2285,8 @@ function OverviewPanel({
             </Row>
           </Stack>
         )}
-        {kindId === 'pull-request' ? <GithubPullRequestPreviewStep input={input} closed={exact?.state === 'closed'} /> : null}
+        {kindId === 'pull-request' ? <GithubPullRequestPreviewStep input={input} closed={exact?.state === 'closed'}
+          pullRequestId={readOverviewPullRequestId(exact)} /> : null}
         <WritesSection
           input={input}
           kindId={kindId}
@@ -4491,7 +4501,8 @@ function GithubStoryOverview({
         loading={exact === null && overview.failure === null && (ask === undefined || ask === null || ask.length === 0)}
         changes={kindId === 'pull-request' ? <GithubChangeStep overview={exact} onOpenFile={onOpenFile} /> : null}
         // Preview follows Checks in the story (DEPLOY-COMPOSE-1107 P15); the slot keeps their order.
-        checks={kindId === 'pull-request' ? <><GithubChecksStep /><GithubPullRequestPreviewStep input={input} closed={exact?.state === 'closed'} /></> : null}
+        checks={kindId === 'pull-request' ? <><GithubChecksStep /><GithubPullRequestPreviewStep input={input} closed={exact?.state === 'closed'}
+          pullRequestId={exact === null && overview.failure === null ? undefined : readOverviewPullRequestId(exact)} /></> : null}
         trailing={byline.length === 0 ? undefined : <Text variant="micro" tone="secondary" value={byline.join(' · ')} />}
         notice={readFailure === undefined ? undefined : (
           <Stack gap="small">
@@ -4645,7 +4656,8 @@ function GithubDetailBody({
     return () => { publishPrimaryStatus(null); };
   }, [publishesPrimaryWrite, primaryStatus, publishPrimaryStatus]);
   const body = React.useMemo(() => projectGithubDetailBody(input), [input]);
-  const visible = githubVisibleDetailTabs(kindId);
+  const admittedReview = kindId === 'pull-request' ? input.admittedReview : undefined;
+  const visible = githubVisibleDetailTabs(kindId, { admittedReview: admittedReview !== undefined });
   const tab = githubResolveSelectedTab(selected, visible);
   // Standalone Overview is retained and includes its own writes. A closed PR
   // has no review publication there, so only Feedback's replies need proposals.
@@ -4694,6 +4706,9 @@ function GithubDetailBody({
     ),
     comments: <CommentsPanel input={input} locale={locale} nowMs={nowMs} onObserved={onObserved} capabilities={capabilities} />,
     'work-sessions': <WorkSessionsPanel sessions={body.linkedSessions} />,
+    review: admittedReview ? <HappierReviewRoundChanges reviewId={admittedReview.reviewId}
+      roundOrdinal={admittedReview.roundOrdinal} observedHead={input.observation.snapshot.reviewRevision?.headSha}
+      testID="github-detail:review" /> : null,
   };
 
   // The Triage detail asked for exactly one panel (r0.42): its frame draws the
@@ -4708,9 +4723,11 @@ function GithubDetailBody({
         <TriageDetailPanel
           scrollOwner={input.panelScrollOwner}
           panel={input.panel}
+          {...(kindId === 'pull-request' && admittedReview === undefined
+            ? { visiblePanels: GITHUB_PULL_REQUEST_PANELS_WITHOUT_REVIEW } : {})}
           ariaLabel={text('plugins.github.ui.detailTabs', 'GitHub entry detail')}
           retention={Object.fromEntries(visible
-            .filter((declaration) => ['overview', 'timeline', 'files', 'checks'].includes(declaration.id))
+            .filter((declaration) => ['overview', 'timeline', 'files', 'checks', 'review'].includes(declaration.id))
             .map((declaration) => [declaration.id === 'timeline' ? 'activity' : declaration.id, declaration.retention]))}
           panels={{
             overview: <GithubStoryOverview input={input} kindId={kindId} locale={locale} nowMs={nowMs} overview={overview} refresh={primaryController.refresh}
@@ -4727,7 +4744,7 @@ function GithubDetailBody({
                 />
               )
               : <IssueActivityPanel input={input} locale={locale} nowMs={nowMs} onObserved={onObserved} capabilities={capabilities} />,
-            ...(kindId === 'pull-request' ? { files: panels.files, checks: panels.checks } : {}),
+            ...(kindId === 'pull-request' ? { files: panels.files, checks: panels.checks, review: panels.review } : {}),
             actions: (
               <GithubActionsPanel
                 input={input}

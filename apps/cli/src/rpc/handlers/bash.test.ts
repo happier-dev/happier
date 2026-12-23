@@ -60,6 +60,23 @@ async function settleWithin<T>(
 }
 
 describe('registerBashHandler', () => {
+    it('logs that a command was requested and its length, never its text or its failure message', async () => {
+        const { logger } = await import('@/ui/logger');
+        const logged: unknown[][] = [];
+        const spy = vi.spyOn(logger, 'debug').mockImplementation((...args: unknown[]) => { logged.push(args); });
+        try {
+            const { handlers, registrar } = createRegistrar();
+            registerBashHandler(registrar as never, process.cwd());
+            const secret = 'hunter2-api-token-value';
+            const ok = await handlers.get(RPC_METHODS.BASH)!({ command: `printf ${secret} >/dev/null` }, ownerContext());
+            expect(ok).toMatchObject({ success: true });
+            const failed = await handlers.get(RPC_METHODS.BASH)!({ command: `echo ${secret} >&2; exit 3` }, ownerContext());
+            expect(failed).toMatchObject({ success: false, exitCode: 3 });
+            expect(JSON.stringify(logged)).not.toContain(secret);
+            expect(logged.some(args => JSON.stringify(args).includes('commandLength'))).toBe(true);
+        } finally { spy.mockRestore(); }
+    });
+
     it.each(['', '{"value":"$(printf injected); 😀\\nnext line"}'])('delivers literal stdin bytes and EOF through argv capture (%j)', async stdin => {
         const { handlers, registrar } = createRegistrar();
         registerBashHandler(registrar as never, process.cwd());

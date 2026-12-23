@@ -360,6 +360,28 @@ describe('resolvePluginMachineExecutionOriginState', () => {
         expect(resolvePluginMachineExecutionOriginState({ ...params, autoPick: false,
             declaredDefaultOrigins: [composePluginMachineExecutionOriginV1(b.materialization)] })).toMatchObject({ kind: 'selectionRequired' });
     });
+    it('lets the most recently seen of same-named Machines stand for their name and keeps a running Auto choice', () => {
+        const a = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-a', materializationId: 'a' });
+        const b = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-b', materializationId: 'b' });
+        const c = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-c', materializationId: 'c' });
+        const target = (entry: typeof a) => ({ serverIdentityId: entry.materialization.serverIdentityId, machineId: entry.materialization.machineId });
+        const selected = (entry: typeof a) => ({ kind: 'selected', origin: composePluginMachineExecutionOriginV1(entry.materialization), selectionSource: 'auto' });
+        const params = { pluginId: 'acme.plugin', storedOrigin: null, candidates: [a, b, c], machineActivity: [
+            { ...target(a), activeAt: 100, name: 'Home 1' }, { ...target(b), activeAt: 200, name: 'Home 1' },
+            { ...target(c), activeAt: 50, name: 'Studio Mac' }] };
+        // The older "Home 1" no longer stands for that name, even where it was last used or is this device's Machine.
+        expect(resolvePluginMachineExecutionOriginState({ ...params, lastUsedTarget: target(a) })).toMatchObject(selected(b));
+        expect(resolvePluginMachineExecutionOriginState({ ...params, localMachineTarget: target(a) })).toMatchObject(selected(b));
+        // A differently named Machine keeps the ordinary preference.
+        expect(resolvePluginMachineExecutionOriginState({ ...params, lastUsedTarget: target(c) })).toMatchObject(selected(c));
+        // The mounted Auto choice stays put rather than flipping to its twin.
+        expect(resolvePluginMachineExecutionOriginState({ ...params,
+            automaticOrigin: composePluginMachineExecutionOriginV1(a.materialization) })).toMatchObject(selected(a));
+        // A same name on another Home is another Machine.
+        const elsewhere = candidate({ serverIdentityId: 'srv_two', machineId: 'machine-a', materializationId: 'a2' });
+        expect(resolvePluginMachineExecutionOriginState({ ...params, candidates: [elsewhere, b], lastUsedTarget: target(elsewhere),
+            machineActivity: [...params.machineActivity, { ...target(elsewhere), activeAt: 10, name: 'Home 1' }] })).toMatchObject(selected(elsewhere));
+    });
     it('retains an eligible automatic origin without overriding pins, compatibility or Ask', () => {
         const a = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-a', materializationId: 'a' });
         const b = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-b', materializationId: 'b' });

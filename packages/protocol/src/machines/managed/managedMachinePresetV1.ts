@@ -275,10 +275,14 @@ export const ManagedMachinePresetListInputV1Schema = lazyZodSchema(() => z.stric
   homeId: id(), owner: z.optional(ManagedMachinePresetOwnerV1Schema),
   sharedWithTeamId: z.optional(id()),
   projection: z.optional(z.enum(['revisions', 'count'])),
+  /** Exact attached-preset header demand; authorization remains access-scoped. */
+  ids: z.optional(z.array(id())),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(MANAGED_MACHINE_PRESET_PAGE_SIZE_V1))),
   includeArchived: z.optional(z.boolean()), cursor: z.optional(id()),
 }).check(z.refine(input => input.limit === undefined || (input.sharedWithTeamId !== undefined && input.projection === undefined),
   { message: 'A preset page limit requires a Team full-list request' }))
+  .check(z.refine(input => input.ids === undefined || input.projection === 'revisions',
+    { message: 'Preset ids filter the revision projection' }))
   .check(z.refine(input => input.projection !== 'count' || input.cursor === undefined,
     { message: 'A preset count covers the entire collection' })));
 export const ManagedMachinePresetUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -303,7 +307,8 @@ export const ManagedMachinePresetRefusedV1Schema = lazyZodSchema(() => z.strictO
   kind: z.literal('refused'), code: ManagedRefusalCodeV1Schema,
 }));
 export const PresetMutationResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('saved'), preset: ManagedMachinePresetV1Schema }),
+  z.strictObject({ kind: z.literal('saved'), preset: ManagedMachinePresetV1Schema,
+    skippedRecipientAccountIds: z.optional(z.array(id()).check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('conflict'), currentRevision: revision() }),
   ManagedMachinePresetRefusedV1Schema,
 ]));

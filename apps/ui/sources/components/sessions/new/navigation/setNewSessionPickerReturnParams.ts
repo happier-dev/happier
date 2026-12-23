@@ -29,9 +29,11 @@ type UnknownRouteParams = Record<string, unknown>;
 
 // Expo Router / React Navigation expose wide generic surface areas here.
 // Keep this helper boundary loose and validate only the fields we actually read/write.
+/** A page opened in a workspace tab can go back, but has no route stack to read or dispatch to. */
 type NavigationLike = Readonly<{
-    dispatch: (...args: any[]) => unknown;
-    getState: () => NavigationStateLike | undefined;
+    goBack?: () => unknown;
+    dispatch?: (...args: any[]) => unknown;
+    getState?: () => NavigationStateLike | undefined;
 }>;
 
 type RouterLike = Readonly<{
@@ -203,9 +205,9 @@ export function setNewSessionPickerReturnParams(params: Readonly<{
     if (isNonEmptyString(hostDraftId) && params.returnToHost?.(hostDraftId, routeParams)) {
         return 'dispatch';
     }
-    const navigationState = params.navigation.getState();
+    const navigationState = params.navigation.getState?.();
     const targetRouteKey = resolveNewSessionPickerReturnRouteKey(navigationState);
-    if (targetRouteKey) {
+    if (targetRouteKey && params.navigation.dispatch) {
         params.navigation.dispatch({
             type: 'SET_PARAMS',
             payload: { params: routeParams },
@@ -240,7 +242,7 @@ export function setNewSessionPickerReturnParams(params: Readonly<{
 export function completeNewSessionPickerReturn(params: Parameters<typeof setNewSessionPickerReturnParams>[0]): 'dispatch' | 'replace' {
     const result = setNewSessionPickerReturnParams(params);
     if (result !== 'dispatch') return result;
-    const state = params.navigation.getState();
+    const state = params.navigation.getState?.();
     const routes = state?.routes ?? [];
     const index = state?.index ?? routes.length - 1;
     const key = resolveNewSessionPickerReturnRouteKey(state);
@@ -249,7 +251,7 @@ export function completeNewSessionPickerReturn(params: Parameters<typeof setNewS
         const first = routes.findIndex(route => (route.params as UnknownRouteParams | undefined)?.newSessionHostDraftId === params.currentParams?.newSessionHostDraftId);
         target = first - 1;
     }
-    if (target >= 0 && index > target) params.navigation.dispatch({ type: 'POP', payload: { count: index - target } });
+    if (target >= 0 && index > target) params.navigation.dispatch?.({ type: 'POP', payload: { count: index - target } });
     // Opened from a docked composer, the picker was pushed into the pane that holds the page (ruling 14:10Z), not onto
     // a navigator stack: step that pane back to the page, where the composer already holds the choice.
     else if (target < 0 && isNonEmptyString(params.currentParams?.newSessionHostDraftId)) params.router.back?.();

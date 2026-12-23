@@ -1,4 +1,5 @@
 export {
+    ACTION_OPERATION_CANCEL_ACTION_ID_V1,
     PROJECT_SOURCE_READ_ACTION_ID_V1,
     PROJECT_SOURCE_UPDATE_ACTION_ID_V1,
     REGISTRY_ITEMS_LIST_ACTION_ID_V1,
@@ -6,25 +7,29 @@ export {
     REGISTRY_SOURCE_DETECT_ACTION_ID_V1,
     SESSION_BOARD_ACTION_IDS_V1,
     SESSION_INPUT_HANDOFF_ACTION_ID_V1,
+    SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1,
     SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1,
     SOCIAL_SCHEDULED_POST_ACTION_V1,
     AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1,
     WORKFLOW_RUN_GET_ACTION_ID_V1,
     WORKFLOW_RUN_START_ACTION_ID_V1,
 } from './hostActionIds.js';
+export { SIDE_CHAT_ACTION_IDS, SideChatListResultSchema } from './sideChat.js';
 export { measureApprovalPostLength, parseQualifiedPluginActionId } from './socialPosting.js';
 export { TEAM_LIST_ACTION_ID_V1, TeamsPageV1Schema } from './teamDirectory.js';
 export {
     CanvasCommentAskAgentInputV1Schema,
     CanvasCommentListInputV1Schema,
     CanvasCommentReplyInputV1Schema,
+    CanvasDiscussionNoteV1Schema,
     CanvasEditDecisionInputV1Schema,
     CanvasEditProposeInputV1Schema,
     DocEditDecisionResultV1Schema,
     prepareCanvasDiscussionMutationV1,
 } from './canvasCollaboration.js';
-export type { PrepareCanvasEditCandidateV1 } from './canvasCollaboration.js';
+export type { CanvasDiscussionNoteV1, PrepareCanvasEditCandidateV1 } from './canvasCollaboration.js';
 export {
+    DiscussionCreateInputV1Schema,
     DiscussionCreateResultV1Schema,
     DiscussionDetailsResultV1Schema,
     DiscussionListResultV1Schema,
@@ -40,18 +45,21 @@ export {
     readProjectDesignSystemAttachmentV1,
     ProjectSourceV1Schema,
     ProjectsListOutputV1Schema,
+    ProjectPagesListOutputV1Schema,
     WorkspaceAddressV1Schema,
 } from './projects.js';
 export type {
     ProjectDesignSystemAttachmentV1,
     ProjectSourceV1,
     ProjectsListOutputV1,
+    ProjectPagesListOutputV1,
     QualifiedProjectKeyV1,
     WorkspaceAddressV1,
 } from './projects.js';
-export { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from './registry.js';
+export { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from './registry.js';
 export { PersonalSavedSecretListResultV1Schema } from './savedSecrets.js';
 export {
+    WorkflowInvocationListResultV1Schema,
     WorkflowRunGetResultV1Schema,
     WorkflowRunWaitResultV1Schema,
 } from './workflowRuns.js';

@@ -567,10 +567,10 @@ const REMOTE_PLACE = sheet(
 /* ── Self-hosted ───────────────────────────────────────────────────────────────────────────────────────────────────── */
 
 const SH_MODE = sheet(
-  'Account encryption on a self-hosted Home: end-to-end encrypted, post-quantum by default. A phone paired by QR code moments ago appears under devices.',
+  'Account encryption on a self-hosted Home is set to end-to-end encrypted. A phone paired by QR code moments ago appears under devices.',
   'Encryption and devices',
   'Your Account on Home · acme-home',
-  `${group({ rows: [row({ g: 'lock', title: 'Account encryption', sub: 'End-to-end encrypted · post-quantum by default', meta: 'On' })] })}
+  `${group({ rows: [row({ g: 'lock', title: 'Account encryption', sub: 'End-to-end encrypted', meta: 'On' })] })}
   ${group({
     title: 'Devices',
     rows: [

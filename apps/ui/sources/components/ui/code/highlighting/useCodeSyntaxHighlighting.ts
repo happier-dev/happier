@@ -1,3 +1,4 @@
+import { CODE_HIGHLIGHTING_LIMITS } from './evaluateCodeHighlightingBudget';
 import * as React from 'react';
 import { Platform } from 'react-native';
 
@@ -21,9 +22,6 @@ export function useCodeSyntaxHighlighting(params: Readonly<{ filePath?: string |
     const advancedFeatureEnabled = useFeatureEnabled('files.syntaxHighlighting.advanced');
 
     const requestedMode = useSetting('filesDiffSyntaxHighlightingMode') as CodeLinesSyntaxHighlightingMode;
-    const maxBytes = useSetting('filesDiffTokenizationMaxBytes');
-    const maxLines = useSetting('filesDiffTokenizationMaxLines');
-    const maxLineLength = useSetting('filesDiffTokenizationMaxLineLength');
 
     const explicitLanguage = typeof params.language === 'string' && params.language.trim() ? params.language.trim() : null;
     const fileLanguage = params.filePath ? getFileLanguageFromPath(params.filePath) : null;
@@ -40,10 +38,8 @@ export function useCodeSyntaxHighlighting(params: Readonly<{ filePath?: string |
         () => ({
             mode,
             language,
-            maxBytes,
-            maxLines,
-            maxLineLength,
+            ...CODE_HIGHLIGHTING_LIMITS,
         }),
-        [language, maxBytes, maxLineLength, maxLines, mode],
+        [language, mode],
     );
 }

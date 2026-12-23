@@ -159,5 +159,10 @@
   "plugins.triage.sourceWrite.comment.label": "Commentaire",
   "plugins.triage.sourceWrite.comment.placeholder": "Répondre dans {source}…",
   "plugins.triage.sourceWrite.comment.publish": "Publier dans {source}",
-  "plugins.triage.sourceWrite.comment.published": "Commentaire publié"
+  "plugins.triage.sourceWrite.comment.published": "Commentaire publié",
+  "plugins.jira.actions.issues.list-subjects": "Lister les titres des tickets Jira",
+  "plugins.jira.actions.issues.create": "Créer un ticket Jira",
+  "plugins.jira.actions.issues.edit": "Modifier un ticket Jira",
+  "plugins.jira.actions.issues.transition": "Changer l’état d’un ticket Jira",
+  "plugins.jira.actions.issues.comment": "Commenter un ticket Jira"
 }

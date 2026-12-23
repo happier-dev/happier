@@ -9,6 +9,7 @@ export const SETTINGS_PAGE_IDS = {
     groupProfileAndAccount: 'groupProfileAndAccount',
     groupGeneral: 'groupGeneral',
     groupAiAndAgents: 'groupAiAndAgents',
+    groupSessionSetup: 'groupSessionSetup',
     groupToolsAndModels: 'groupToolsAndModels',
     groupSessionsBehavior: 'groupSessionsBehavior',
     groupFilesAndSourceControl: 'groupFilesAndSourceControl',
@@ -46,6 +47,7 @@ export const SETTINGS_PAGE_IDS = {
     subAgent: 'subAgent',
     profiles: 'profiles',
     roles: 'roles',
+    crews: 'crews',
     connectedServices: 'connectedServices',
     connectedServicesAgentSignIn: 'connectedServicesAgentSignIn',
     connectedServicesPools: 'connectedServicesPools',
@@ -159,8 +161,8 @@ export type ResolvedSettingsPageNode = Readonly<{
 export type SettingsPageSearchResult = Readonly<{
     id: SettingsPageId;
     route: string;
-    /** The matching description or explicit keyword, when the title/location does not explain the hit. */
-    matchText?: string;
+    /** Authored description of the matching page or setting. */
+    description?: string;
     /** Present when the result is an individual setting on page `id` rather than the page itself. */
     setting?: Readonly<{
         anchor: string;

@@ -9,6 +9,7 @@ import { measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executo
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { isProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { readSignedSessionActionRpcV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { createOriginDaemonApprovalOutcomePublisher } from './approvals/publishOutcome';
 import { timeApprovalPhase, withApprovalActionTrace } from '@/daemon/externalActions/webLatencyTrace';
 import { createSessionReadStateActionDeps } from '@/api/sessionReadStateActionDeps';
@@ -22,7 +23,7 @@ import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
 import { hasRetainedPlatformDeploymentObservationForInput } from '@/deployments/pendingDeploy';
-import { resolveRequesterDeploymentMachine } from '@/deployments/resolveRequesterDeploymentMachine';
+import { requesterDeploymentHomeStop, resolveRequesterDeploymentPlacement, type RequesterDeploymentPlacementContext } from '@/deployments/resolveRequesterDeploymentMachine';
 import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1, resolveDeploymentPreviewExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readApiTokenDeploymentController } from '@/deployments/readApiTokenDeploymentController';
@@ -82,7 +83,7 @@ import { readCliPluginActionDiscovery } from './cliPluginActionDiscoveryScope';
 import { awaitCliActionResult } from './awaitCliActionResult';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isActionSpecReadActionIdV1, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { hasApiTokenUsageAppCallsScopeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -139,7 +140,9 @@ import { createCredentialedWorkflowActionAdmissionReader, withWorkflowStepAdmiss
 import { readWorkflowActionPolicyAdmissionContext } from '@/daemon/workflows/workflowActionContext';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveActionOriginationPreferenceFailureV1 } from '@happier-dev/protocol/actions/executor/actionOriginationPreferences';
-import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { readWorkflowReviewVerifierRequester } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { matchesAdmittedReviewVerificationSuggestion } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveFilesystemTransferCustodyFailure } from './filesystemTransferCustody';
 import { ensureCliActionPolicySettings } from './ensureCliActionPolicySettings';
@@ -171,10 +174,13 @@ import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
 import { FilesystemPreparedCopyInputSchema, FilesystemTargetCopyInputSchema, FilesystemUploadOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema,
   type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { readExternalActionRequesterPolicy, resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
-import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
-import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readInitiatingActionCallerV1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
+import { MachineAccessGrantsListResultV1Schema, requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { projectRequesterSessionCredentialDisclosure, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { callExactMachineRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
@@ -191,10 +197,10 @@ import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/acti
 import { getServerProfile } from '@/server/serverProfiles';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
-import { SessionSpawnNewActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewMachineActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
+import { createInvocationSavedSecretOperationContextV1, createRequesterSettingsUnavailableError } from "@/settings/secrets/savedSecretOperationContext";
 import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
 import { readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, resolveApprovalExecutor, type ApprovalRequestV2, type StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { resolveCliApprovalDecisionPlacement } from './approvals/decisionPlacement';
@@ -465,6 +471,8 @@ function createCredentialSelectionReader(params: Readonly<{
 
 function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   credentials: StoredCredentials;
+  accountIdentityConnectAction?: ActionExecutorDeps['accountIdentityConnectAction'];
+  presentUserActionConfirmation?: ActionExecutorDeps['presentUserActionConfirmation'];
   happyHomeDir?: Parameters<typeof CreateCliActionExecutor>[0]['happyHomeDir'];
   admittedAccountEncryptionMode?: Parameters<typeof createCliActionDeps>[0]['admittedAccountEncryptionMode'];
   decisionApprovalStore?: Parameters<typeof createCliActionDeps>[0]['decisionApprovalStore'];
@@ -478,6 +486,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   providerPreparedSavedSecret?: Parameters<typeof createCliActionDeps>[0]['providerPreparedSavedSecret'];
   projectModelsForAccount?: Parameters<typeof createCliActionDeps>[0]['projectModelsForAccount'];
   executeProviderForAccount?: Parameters<typeof createCliActionDeps>[0]['executeProviderForAccount'];
+  describeProviderForRequester?: Parameters<typeof createCliActionDeps>[0]['describeProviderForRequester'];
   sessionMessageReplyPublisher?: Parameters<typeof createCliActionDeps>[0]['sessionMessageReplyPublisher'];
   postAgentDiscussionMessage?: Parameters<typeof createCliActionDeps>[0]['postAgentDiscussionMessage'];
   postWorkflowDiscussionMessage?: Parameters<typeof createCliActionDeps>[0]['postWorkflowDiscussionMessage'];
@@ -706,8 +715,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   const { resolveServerFeaturesSnapshotForCredentials, enrichApprovalRoutingContext, resolveInvocationRoutingContext } =
     createApprovalRoutingContext(params, fixedServerId, approvalServerApiUrl);
   const bindExecutorToActionServer = (source: CliActionExecutor): CliActionExecutor => ({
+    requestApprovalForAdmittedInvocation: args => runWithActionServer(() => source.requestApprovalForAdmittedInvocation(args)),
     admitContributedSessionReadSet: (...args) => runWithActionServer(() => source.admitContributedSessionReadSet(...args)),
     observeRecordedApprovalExecution: async args => await runWithActionServer(() => source.observeRecordedApprovalExecution(args)),
+    ...(source.quoteBoardDigest ? { quoteBoardDigest: (...args) => runWithActionServer(() => source.quoteBoardDigest!(...args)) } : {}),
     resolveReviewServices: async context => await runWithActionServer(async () =>
       await source.resolveReviewServices?.(context) ?? {}),
     prepare: async (...args) => {
@@ -779,30 +790,39 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       managedMachineAction: NonNullable<ActionExecutorDeps['managedMachineAction']>;
       onApprovalRequested?: typeof params.onApprovalRequested;
     }>,
+    requesterProviderDescribe = false,
+    verifierRequester?: ReturnType<typeof readWorkflowReviewVerifierRequester>,
+    requesterWorkflowStart?: Parameters<typeof CreateCliActionExecutor>[0]['requesterWorkflowStart'],
   ): CliActionExecutor => {
     const managedMachineAction = requesterManagedExec?.managedMachineAction ?? params.managedMachineAction;
     const onApprovalRequested = requesterManagedExec ? requesterManagedExec.onApprovalRequested : params.onApprovalRequested;
     const resolveServerFeaturesSnapshot = params.resolveServerFeaturesSnapshot
       ?? (async (signal?: AbortSignal) => await resolveServerFeaturesSnapshotForCredentials(credentials, signal));
     const cryptoContext = resolveSessionMetadataCryptoFromCredentials(credentials);
-    const snapshot = getActiveAccountSettingsSnapshot();
-    const snapshotLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
-    // Ordinary invocation bootstrap already admitted this exact Account. Its
-    // material readers must use the factory's credentials, not ambient disk.
-    // Explicit daemon custody and the admitted Session bootstrap retain their
-    // own holder; an ambient Account snapshot cannot replace either one.
-    // A call without the Account's keys cannot read its opened Settings either.
-    const savedSecretOperationContext = credentials.encryptionUnavailable
-      ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot: null, serverHttpBaseUrl: approvalServerApiUrl,
-          isCurrent: async () => !invocationSignal?.aborted })
-      : params.savedSecretOperationContext
-      ?? params.requesterSessionBootstrap?.savedSecretOperationContext
-      ?? (snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(credentials.token)
-        ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: approvalServerApiUrl,
-            isCurrent: async () => getActiveAccountSettingsSnapshotLifetimeToken() === snapshotLifetime
-              && getActiveAccountSettingsSnapshot()?.scopeKey === snapshot.scopeKey
-              && !invocationSignal?.aborted })
-        : undefined);
+    const actionsSettingsProvider: RuntimeActionSettingsProvider | undefined = requesterProviderDescribe
+      ? { getActionsSettings: () => { throw createRequesterSettingsUnavailableError('requester_actions_policy'); } }
+      : params.actionsSettingsProvider;
+    const savedSecretOperationContext = requesterProviderDescribe ? undefined : resolveSavedSecretOperationContext();
+    function resolveSavedSecretOperationContext() {
+      const snapshot = getActiveAccountSettingsSnapshot();
+      const snapshotLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+      // Ordinary invocation bootstrap already admitted this exact Account. Its
+      // material readers must use the factory's credentials, not ambient disk.
+      // Explicit daemon custody and the admitted Session bootstrap retain their
+      // own holder; an ambient Account snapshot cannot replace either one.
+      // A call without the Account's keys cannot read its opened Settings either.
+      return credentials.encryptionUnavailable
+        ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot: null, serverHttpBaseUrl: approvalServerApiUrl,
+            isCurrent: async () => !invocationSignal?.aborted })
+        : verifierRequester?.savedSecretOperationContext ?? params.savedSecretOperationContext
+        ?? params.requesterSessionBootstrap?.savedSecretOperationContext
+        ?? (snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(credentials.token)
+          ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: approvalServerApiUrl,
+              isCurrent: async () => getActiveAccountSettingsSnapshotLifetimeToken() === snapshotLifetime
+                && getActiveAccountSettingsSnapshot()?.scopeKey === snapshot.scopeKey
+                && !invocationSignal?.aborted })
+          : undefined);
+    }
 
     const isApprovalExecutionOriginCurrent = createHostApprovalOriginCurrentness({
       credentials, serverId: approvalServerId, serverApiUrl: approvalServerApiUrl, resolveServerFeaturesSnapshot,
@@ -907,6 +927,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     return createCliActionExecutor({
       ...cryptoContext,
       ...(onApprovalRequested ? { onApprovalRequested } : {}),
+      ...(requesterWorkflowStart ? { requesterWorkflowStart } : {}),
       ...(credentials.encryptionUnavailable ? { approvalCustodyCredentials: params.credentials } : {}),
       ...(!requesterManagedExec && params.onPublicLinkIssued ? { onPublicLinkIssued: params.onPublicLinkIssued } : {}),
       ...(requesterManagedExec ? { reviewManagedExecForRemoteDispatch: true } : {}),
@@ -947,7 +968,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.resolveExactSessionEncryptionMaterial
         ? { resolveExactSessionEncryptionMaterial: params.resolveExactSessionEncryptionMaterial }
         : {}),
-      ...(params.actionsSettingsProvider ? { actionsSettingsProvider: params.actionsSettingsProvider } : {}),
+      ...(verifierRequester ? { actionsSettingsProvider: createSnapshotActionSettingsProvider(() => {
+        const snapshot = verifierRequester.savedSecretOperationContext.readSnapshot();
+        if (!snapshot) throw new Error('source_unavailable');
+        return snapshot;
+      }, verifierRequester.savedSecretOperationContext) }
+        : actionsSettingsProvider ? { actionsSettingsProvider } : {}),
       ...(params.pluginChangeService ? { pluginChangeService: params.pluginChangeService } : {}),
       ...(managedMachineAction ? { managedMachineAction } : {}),
       ...(params.machinePresetPrepare ? { machinePresetPrepare: params.machinePresetPrepare } : {}),
@@ -1007,12 +1033,17 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           ? { externalActionMachineInstallationId: params.externalActionMachineInstallationId }
           : {}),
       }),
-      accountServerActionDeps,
+      ...(params.presentUserActionConfirmation ? { presentUserActionConfirmation: params.presentUserActionConfirmation } : {}),
+      accountServerActionDeps: {
+        ...accountServerActionDeps,
+        ...(params.accountIdentityConnectAction ? { accountIdentityConnectAction: params.accountIdentityConnectAction } : {}),
+      },
       token: credentials.token,
       credentials,
       ...(params.readOwnedMachine && sameStoredCredentials(credentials, params.credentials)
         ? { readOwnedMachine: params.readOwnedMachine } : {}),
-      ...(params.readCredentials ? { isCredentialCurrent: async () => {
+      ...(verifierRequester ? { isCredentialCurrent: () => verifierRequester.isCurrent(invocationSignal) }
+        : !requesterProviderDescribe && params.readCredentials ? { isCredentialCurrent: async () => {
         const current = await readCurrentCredentials();
         return credentials.encryptionUnavailable ? current?.token === credentials.token : sameStoredCredentials(credentials, current);
       } } : {}),
@@ -1025,6 +1056,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.providerPreparedSavedSecret ? { providerPreparedSavedSecret: params.providerPreparedSavedSecret } : {}),
       ...(params.projectModelsForAccount ? { projectModelsForAccount: params.projectModelsForAccount } : {}),
       ...(params.executeProviderForAccount ? { executeProviderForAccount: params.executeProviderForAccount } : {}),
+      ...(params.describeProviderForRequester ? { describeProviderForRequester: params.describeProviderForRequester } : {}),
+      ...(requesterProviderDescribe ? { requesterProviderDescribe: true as const } : {}),
       resolveServerFeaturesSnapshot,
       ...(params.resolvePluginNotifications ? { resolvePluginNotifications: params.resolvePluginNotifications } : {}),
       ...(params.readPluginVoiceProviders ? { readPluginVoiceProviders: params.readPluginVoiceProviders } : {}),
@@ -1336,6 +1369,15 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     const routingFailure = (actionId: string, result: ActionExecuteResult): ActionExecuteResult =>
       actionId === 'execution.run.start' && !result.ok
         ? { ...result, details: withExecutionRunStartFailureDetails(result.details, 'noRunCreated') } : result;
+    const resolveBoundCliWorkflowTarget = (context: ActionExecutorContext, credentials: StoredCredentials, boundSessionId: string) =>
+      resolveCliActionCallerWorkflowTarget({ context, credentials, boundSessionId,
+        resolveTransportForSession: async (sessionId, signal) => {
+          const serverFeaturesSnapshot = await resolveServerFeaturesSnapshotForCredentials(credentials);
+          return await resolveSessionTransportContext({ reason: 'session-action', credentials, idOrPrefix: sessionId,
+            ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}), ...(signal ? { signal } : {}) });
+        },
+        ...(context.externalActionTarget ? { target: context.externalActionTarget } : {}),
+      });
     const routeHostChildAction = (credentials: StoredCredentials): NonNullable<ActionExecutorDeps['routeHostChildAction']> =>
       async ({ actionId, input, context }) => {
         const root = context.externalActionExecutionAuthorization?.binding;
@@ -1364,6 +1406,21 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           const { tryAcquireAuthoritativePluginRuntimeRegistryLease } = await import('@/plugins/runtime/reload/runtimeLease');
           const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
           if (lease) { await lease.release(); return null; }
+          // Without a daemon-applied registry this process has no Machine runtime
+          // (a standalone CLI's Account plugin runtime). A plugin's Machine-placed
+          // child, such as Panel Approaches' Workflow Start, goes to its Machine
+          // through Home like a Machine-hosted SDK caller's.
+          const machineTarget = context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget : null;
+          const boundWorkflowSession = actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+            ? readCliActionBoundSessionId(context.defaultSessionId ?? '') : null;
+          if ((machineTarget || boundWorkflowSession) && await isPluginMachineChildAdmittedAtHome(actionId, input, context, false)) {
+            // A linked SDK Session selects its own workspace before the new
+            // signed root. The CLI's ambient Machine cannot supply that route.
+            const target = boundWorkflowSession && !machineTarget?.project
+              ? await resolveBoundCliWorkflowTarget(context, credentials, boundWorkflowSession) : machineTarget;
+            return target ? await prepareHomeAdmittedPluginChild(actionId, input, context, credentials, target).invocation.run()
+              : routingFailure(actionId, actionFailure('target_unavailable'));
+          }
         }
         if (!isOriginalCliActionContext(context)) {
           // A receiving RPC already owns its host-stamped route. Keep its
@@ -1424,7 +1481,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     let fixedExecutorServerIdentityId = params.serverIdentityId;
     const resolveExecutor = async (credentials: StoredCredentials, sessionMemoryEnabled?: boolean,
       routing?: Pick<ActionExecutorContext, 'serverIdentityId'> & Pick<ActionExecutorDeps, 'prepareApprovalExecutionOriginContext'>,
-      installedCredentials = !params.readCredentials) => {
+      installedCredentials = !params.readCredentials, requesterProviderDescribe = false,
+      verifierRequester?: ReturnType<typeof readWorkflowReviewVerifierRequester>) => {
       // A call without the Account's keys never shares an executor with one that has them.
       const usesFixedCredentials = installedCredentials && !credentials.encryptionUnavailable;
       // Resolve at the invocation boundary, not during synchronous composition.
@@ -1432,11 +1490,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       const serverIdentityId = routing ? routing.serverIdentityId : params.serverIdentityId
         ?? (await enrichApprovalRoutingContext(undefined, credentials)).serverIdentityId;
       const { createCliActionExecutor } = await import('./createCliActionExecutor');
-      if (routing?.prepareApprovalExecutionOriginContext) {
-        // The deferred or unavailable Home fact belongs to this invocation,
-        // not an executor reused by another Action.
+      if (requesterProviderDescribe || verifierRequester || routing?.prepareApprovalExecutionOriginContext) {
+        // The scoped custody or deferred Home fact belongs to this invocation.
         return createExecutor(createCliActionExecutor, credentials, invocationSignal, transcriptFollowLeaseRegistry, sessionMemoryEnabled, serverIdentityId,
-          readInputTypeOptions(credentials), approvalLifetime, routeHostChildAction(credentials), routing.prepareApprovalExecutionOriginContext);
+          readInputTypeOptions(credentials), approvalLifetime, routeHostChildAction(credentials),
+          routing?.prepareApprovalExecutionOriginContext, undefined, requesterProviderDescribe, verifierRequester);
       }
       if (!usesFixedCredentials || !fixedExecutor || sessionMemoryEnabled !== undefined) {
         const executor = createExecutor(createCliActionExecutor, credentials, invocationSignal, transcriptFollowLeaseRegistry, sessionMemoryEnabled, serverIdentityId, readInputTypeOptions(credentials), approvalLifetime, routeHostChildAction(credentials));
@@ -1463,20 +1521,16 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         managedMachineCreationEnabled: provider.getAccountSettings?.()?.managedMachineCreationEnabled,
       });
     };
-    const prepareOriginalCliActionInvocationCore = async (actionId: string, input: unknown,
-      context: ActionExecutorContext, credentials: StoredCredentials, requireDaemonIngress = false) => {
-      // A Machine-hosted SDK caller defaults to its own host. Retain the plugin
-      // invocation in Home admission, just as an explicitly placed CLI root does.
-      // Signed children already belong to their receiving execution owner.
-      if (context.surface === 'plugin' && context.actionCaller?.kind === 'plugin'
-        && !context.externalActionExecutionAuthorization && params.machineId
-        && (params.pluginActionExecutionOwner !== 'current_process'
-          || isDeploymentReceiptObservationActionIdV1(actionId) && !hasRetainedPlatformDeploymentObservationForInput(input, context.actionCaller))
-        && !isPluginActionExecutionDispatchId(actionId)
-        && resolveActionExecutionPlacementForInput(await loadActionSpec(ActionIdSchema.parse(actionId)), input, context.actionCaller, context.surface) === 'machine') {
-        const invocation = readExternalActionRequesterInvocation(context);
+    // A Machine-hosted SDK caller defaults to its own host. Retain the plugin
+    // invocation in Home admission, just as an explicitly placed CLI root does.
+    // Signed children already belong to their receiving execution owner.
+    const prepareHomeAdmittedPluginChild = (actionId: string, input: unknown, context: ActionExecutorContext,
+      credentials: StoredCredentials, originalTarget: NonNullable<ActionExecutorContext['externalActionTarget']>) => {
+        // The plugin stays the caller. Its Workflow Start also says that a person began it.
+        const invocation = readExternalActionRequesterInvocation(actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+          && context.actionCaller?.kind === 'plugin' && readInitiatingActionCallerV1(context.actionCaller)?.kind === 'host'
+          ? { ...context, actionCaller: { ...context.actionCaller, startedBy: 'user' } } : context);
         const serverIdentityId = context.serverIdentityId ?? params.serverIdentityId;
-        const originalTarget = context.externalActionTarget ?? { kind: 'machine' as const, machineId: params.machineId };
         return { context, invocation: createOneShotPatInvocation(async () => {
           if (!invocation || !serverIdentityId) return actionFailure('admission_unavailable');
           const serverHttpBaseUrl = resolveActionServerApiUrl();
@@ -1547,6 +1601,20 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             authority: invocation.authority, invocation,
             ...(context.signal ? { signal: context.signal } : {}) });
         }) };
+    };
+    const isPluginMachineChildAdmittedAtHome = async (actionId: string, input: unknown, context: ActionExecutorContext,
+      ownsMachineRuntime = params.pluginActionExecutionOwner === 'current_process') =>
+      context.surface === 'plugin' && context.actionCaller?.kind === 'plugin'
+        && !context.externalActionExecutionAuthorization
+        && (!ownsMachineRuntime
+          || isDeploymentReceiptObservationActionIdV1(actionId) && !hasRetainedPlatformDeploymentObservationForInput(input, context.actionCaller))
+        && !isPluginActionExecutionDispatchId(actionId)
+        && resolveActionExecutionPlacementForInput(await loadActionSpec(ActionIdSchema.parse(actionId)), input, context.actionCaller, context.surface) === 'machine';
+    const prepareOriginalCliActionInvocationCore = async (actionId: string, input: unknown,
+      context: ActionExecutorContext, credentials: StoredCredentials, requireDaemonIngress = false) => {
+      if (params.machineId && await isPluginMachineChildAdmittedAtHome(actionId, input, context)) {
+        return prepareHomeAdmittedPluginChild(actionId, input, context, credentials,
+          context.externalActionTarget ?? { kind: 'machine' as const, machineId: params.machineId });
       }
       // Use the approval credential owner before issuing a person-start root.
       // Private Session custody authenticates the Account, never a present person.
@@ -1685,15 +1753,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       const boundWorkflowSession = originalCliCaller && (actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || repositoryWorkflow)
         ? readCliActionBoundSessionId(context.defaultSessionId ?? '') : null;
       if (boundWorkflowSession && !(context.externalActionTarget?.kind === 'machine' && context.externalActionTarget.project)) {
-        const target = await resolveCliActionCallerWorkflowTarget({ context, credentials,
-          boundSessionId: boundWorkflowSession,
-          resolveTransportForSession: async (sessionId, signal) => {
-            const serverFeaturesSnapshot = await resolveServerFeaturesSnapshotForCredentials(credentials);
-            return await resolveSessionTransportContext({ reason: 'session-action', credentials, idOrPrefix: sessionId,
-              ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}), ...(signal ? { signal } : {}) });
-          },
-          ...(context.externalActionTarget ? { target: context.externalActionTarget } : {}),
-        });
+        const target = await resolveBoundCliWorkflowTarget(context, credentials, boundWorkflowSession);
         if (!target) return { context,
           invocation: createOneShotPatInvocation(async () => actionFailure('target_unavailable')) };
         context = { ...context, externalActionTarget: target };
@@ -1709,7 +1769,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       // another selected Machine uses Home's named Session-start admission.
       // Both retain terminal policy and exact Machine admission.
       const pairedSessionCreation = actionId === 'session.spawn_new' && provenance?.provenance.kind === 'terminal'
-        ? SessionSpawnNewActionInputV2Schema.safeParse(input) : null;
+        ? SessionSpawnNewMachineActionInputV2Schema.safeParse(input) : null;
       // A standalone CLI has no UI reverse-dispatch connection. The own daemon
       // already owns client placement, Account binding and terminal policy.
       const settingsAction = isSettingsDeclarationActionIdV1(actionId);
@@ -1727,7 +1787,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       }
       if (originalCliCaller && actionId === 'session.spawn_new' && !context.sessionCreationDefaults
         && hasStoredSessionCredentialProvenance(credentials)) {
-        const authored = SessionSpawnNewActionInputV2Schema.safeParse(admittedInput);
+        const authored = SessionSpawnNewMachineActionInputV2Schema.safeParse(admittedInput);
         if (authored.success) {
           // Defaults and saved profiles belong to the requester. A signed Machine root
           // bypasses the local executor, so use its existing preparation owner
@@ -1743,7 +1803,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               const prepared = await prepare(authored.data, signal ? { ...context, signal } : context);
               preparedSessionInput = prepared.input;
               admittedInput = preparedSessionInput;
-              context = { ...context, sessionCreationDefaults: prepared.defaults };
+              context = { ...prepared.context, sessionCreationDefaults: prepared.defaults };
             }
           } catch (error) {
             const failure = { ok: false as const,
@@ -1786,6 +1846,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       const placement = resolveOriginalAccountActionPlacement(spec, admittedInput, context);
       if (!placement.ok) return { context, invocation: createOneShotPatInvocation(async () => placement) };
       const executionPlacement = placement.placement;
+      // A certificate chosen at this terminal must keep its review and proof in that process.
+      if (originalCliCaller && !requireDaemonIngress && !params.machineId && !context.externalActionTarget
+        && params.presentUserActionConfirmation && params.accountIdentityConnectAction
+        && (actionId === ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1 || actionId === ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1)) {
+        return { context, invocation: null };
+      }
       // This invocation owns native answering-client custody; retain ordinary Action admission locally.
       if (originalCliCaller && params.externalActionClient && isMachineManagedInstallationActionIdV1(actionId)
         && executionPlacement === 'client') return { context, invocation: null };
@@ -1876,10 +1942,14 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         ? resolveSelectedExternalActionMachineTarget({ actionId: spec.id, rawInput: admittedInput,
           target: context.externalActionTarget ?? controlControllerTarget ?? undefined, fallbackMachineId: selectedMachineHint, context }) : null;
       if (environmentPlacement && !selectedOriginalMachine) {
-        const selected = await resolveRequesterDeploymentMachine({ actionId, input: admittedInput, credentials,
+        const selected = await resolveRequesterDeploymentPlacement({ actionId, input: admittedInput, credentials,
           serverApiUrl: resolveActionServerApiUrl(), serverId: approvalServerId,
           context: { ...context, signal: combineInvocationSignals(invocationSignal, context.signal) } });
         if (!selected.ok) return { context, invocation: createOneShotPatInvocation(async () => selected) };
+        if (selected.machineId === null) {
+          const homeContext: RequesterDeploymentPlacementContext = { ...context, [requesterDeploymentHomeStop]: selected };
+          return { context: homeContext };
+        }
         selectedOriginalMachine = { kind: 'ready', machineId: selected.machineId };
       }
       if (selectedOriginalMachine && (selectedOriginalMachine.kind === 'rejected'
@@ -1941,7 +2011,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           && !params.machineId && context.externalActionTarget?.kind !== 'machine') {
           const send = SessionSendMessageInputSchema.safeParse(admittedInput);
           if (send.success && 'message' in send.data && supportsAccountPendingForCliSessionInput({
-            ...send.data, request, cliSession: { role: readSessionAccessProjectionRoleV1(transport.rawSession), pairedTerminal },
+            ...send.data, request, cliSession: { role: readSessionAccessProjectionRoleV1(transport.rawSession), pairedTerminal: pairedTerminal || ordinary },
           })) {
             // Home Pending admits the Account and exact Session placement before accepting input.
             return { context: { ...context, accountPendingSessionId: transport.sessionId } };
@@ -2085,9 +2155,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           ?? (workspaceMachineId ? { kind: 'machine' as const, machineId: workspaceMachineId } : undefined);
         if (sessionDispatch) {
           // Message input uses its live publisher or the Machine enqueue/resume
-          // path. Board write proofs and placement-only Actions bind the Session before signing.
+          // path. Retained Session effects bind the exact Session before signing.
           target = reconciliation.kind === 'ready' && (reconciliation.sessionPlacementFromTarget
-            || spec.originalExecution?.nativePurpose === 'session_board_write' || actionId === SESSION_ROLLBACK_ACTION_ID_V1)
+            || spec.originalExecution?.nativePurpose === 'session_board_write'
+            || readSignedSessionActionRpcV1(actionId) !== undefined)
             ? { kind: 'session', sessionId: sessionDispatch.sessionId }
             : actionId === 'session.message.send' ? resolveProtectedSessionInputActionTarget(sessionDispatch)
               : { kind: 'machine', machineId: sessionDispatch.machineId };
@@ -2193,21 +2264,21 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                 }
                 const requestId = context.actionRequestId ?? randomUUID();
                 const requesterTarget = target;
-                const invocation = accountId ? projectExternalActionRequesterInvocationV1({
+                const requesterContext = { ...originalContext, actionRequestId: requestId,
+                  sessionCreationDefaults: context.sessionCreationDefaults, actionCaller: { kind: 'host' as const },
+                  surface: 'cli' as const, authority: originalContext.authority ?? resolveInvocationAuthority({ credential: 'terminal', surface: 'cli' }),
+                  externalActionTarget: requesterTarget, ...(signal ? { signal } : {}) };
+                const projectRequesterInvocation = (requester: ActionExecutorContext) => accountId ? projectExternalActionRequesterInvocationV1({
                   actionId: parsedActionId.data,
-                  context: { ...originalContext, sessionCreationDefaults: context.sessionCreationDefaults,
-                    actionCaller: { kind: 'host' }, surface: 'cli',
-                    // Stored CLI credentials establish presence before sealing;
-                    // the canonical projector retains their exact host review.
-                    authority: originalContext.authority ?? resolveInvocationAuthority({ credential: 'terminal', surface: 'cli' }) },
+                  context: requester,
                   account: { accountId, serverId: approvalServerId,
                     ...(context.serverIdentityId ? { serverIdentityId: context.serverIdentityId } : {}) },
                   target: requesterTarget, authentication: { kind: pairedTerminal ? 'terminal' : 'account' },
                 }) : null;
-                if (!invocation) return actionFailure('admission_unavailable');
                 const requesterPresenter = params.onApprovalRequested;
                 const observesRequesterApproval = Boolean(requesterPresenter && accountId && context.serverIdentityId);
-                const run = (requestSignal?: AbortSignal) => dispatchOriginalAccountAction({ actionId: parsedActionId.data, input: admittedInput,
+                const run = (invocation: NonNullable<ReturnType<typeof projectRequesterInvocation>>, input: unknown,
+                  requestSignal?: AbortSignal) => dispatchOriginalAccountAction({ actionId: parsedActionId.data, input,
                   requestId, target: requesterTarget, credentials,
                   serverHttpBaseUrl: resolveActionServerApiUrl(), serverIdentityId: context.serverIdentityId,
                   invocation,
@@ -2261,6 +2332,50 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   ...(ordinary && localPublication && !localPublication.accountId ? { foreignTargetOnly: true as const } : {}),
                   ...(originalContext.authority ? { authority: originalContext.authority } : {}),
                   ...(requestSignal ? { signal: requestSignal } : {}) });
+                if (parsedActionId.data === WORKFLOW_RUN_START_ACTION_ID_V1 && originalCliCaller && !ownLocal
+                  && accountId && (ordinary || pairedTerminal) && requesterContext.authority === 'present_user'
+                  && !originalContext.presentUserApproval && !originalContext.presentUserConfirmation) {
+                  const access = await createAccountServerActionDeps({ credentials, token: credentials.token,
+                    serverId: approvalServerId, serverHttpBaseUrl: resolveActionServerApiUrl(),
+                  }).machineAccessAction!({ actionId: 'machines.access.grants.list',
+                    input: { serverId: approvalServerId, machineId: requesterTarget.machineId, includeAccessClass: true },
+                    context: requesterContext, ...(signal ? { signal } : {}) });
+                  const accessFailure = readActionFailureEnvelope(access);
+                  if (accessFailure) return accessFailure;
+                  const selected = MachineAccessGrantsListResultV1Schema.safeParse(access);
+                  if (!selected.success || 'kind' in selected.data || selected.data.machineId !== requesterTarget.machineId) {
+                    return actionFailure('target_unavailable');
+                  }
+                  const { access: machineAccess, custodian } = selected.data;
+                  if (custodian.accountId !== accountId) {
+                    if (machineAccess.accessState !== 'ready') {
+                      return actionFailure(machineAccess.accessState === 'key_pending' ? 'session_data_key_unavailable' : 'permission_denied');
+                    }
+                    const effectiveAccessClass = machineAccess.effectiveAccessClass;
+                    requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountId,
+                      machine: { access: machineAccess, accessClass: effectiveAccessClass } });
+                    if (!params.actionsSettingsProvider) await ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl());
+                    const disclosure = { ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester',
+                      accountId, custodian, machineId: requesterTarget.machineId, effectiveAccessClass }), effectiveAccessClass };
+                    const { createCliActionExecutor } = await import('./createCliActionExecutor');
+                    const executor = createExecutor(createCliActionExecutor, credentials, signal, transcriptFollowLeaseRegistry,
+                      undefined, context.serverIdentityId, readInputTypeOptions(credentials), undefined, undefined, undefined, undefined,
+                      false, undefined, {
+                        disclosure,
+                        execute: async ({ input, context: reviewed }) => {
+                          const invocation = projectRequesterInvocation(reviewed);
+                          if (!invocation?.presentUserConfirmation) return actionFailure('approval_context_unavailable');
+                          return await consumeMachineApproval(await run(invocation, input, reviewed.signal ?? signal), requestId);
+                        },
+                      });
+                    return await executor.execute(WORKFLOW_RUN_START_ACTION_ID_V1, admittedInput, {
+                      ...requesterContext, requesterReviewRequired: true, runtimeAccountId: accountId,
+                    });
+                  }
+                }
+                const invocation = projectRequesterInvocation(requesterContext);
+                if (!invocation) return actionFailure('admission_unavailable');
+                const dispatch = (requestSignal?: AbortSignal) => run(invocation, admittedInput, requestSignal);
                 // Deferred proposals return immediately and are consumed below;
                 // only action.invoke (dynamic plugin custody/child ops), live-only custody, or explicit blocking flow
                 // can hold the initial HTTP invocation open for a live Ask.
@@ -2274,8 +2389,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                     token: credentials.token, serverHttpBaseUrl: resolveActionServerApiUrl(),
                     onApprovalRequested: params.onApprovalRequested,
                     execute: executeApprovalAction,
-                    context: signal ? { ...context, signal } : context, run })
-                  : await run(signal);
+                    context: signal ? { ...context, signal } : context, run: dispatch })
+                  : await dispatch(signal);
                 if (requester) return await consumeMachineApproval(requester, requestId);
               } catch (error) {
                 return projectRoutingDispatchException(actionId, error, signal);
@@ -2359,6 +2474,18 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       };
     };
     return bindExecutorToActionServer({
+      requestApprovalForAdmittedInvocation: async args => {
+        const requester = readRequesterAccountActionContext(args.context.externalActionExecutionAuthorization);
+        const credentials = requester?.credentials ?? await readCurrentCredentials();
+        if (!credentials) return actionFailure('not_authenticated');
+        const routing = await resolveInvocationRoutingContext(args.context, credentials, args.actionId);
+        const signal = combineInvocationSignals(invocationSignal, routing.context?.signal);
+        const executor = requester
+          ? createExecutor((await import('./createCliActionExecutor')).createCliActionExecutor,
+            credentials, signal, transcriptFollowLeaseRegistry, undefined, routing.serverIdentityId)
+          : await resolveExecutor(credentials, undefined, routing);
+        return await executor.requestApprovalForAdmittedInvocation({ ...args, context: { ...routing.context, signal } });
+      },
       admitContributedSessionReadSet: async (declaration, input, rawContext) => {
         const requester = readRequesterAccountActionContext(rawContext.externalActionExecutionAuthorization);
         const selected = requester?.credentials ?? await readCurrentCredentials();
@@ -2372,12 +2499,28 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           : await resolveExecutor(credentials, undefined, routing);
         return executor.admitContributedSessionReadSet(declaration, input, { ...routing.context, signal });
       },
+      quoteBoardDigest: async (input, context, budget) => {
+        const authorization = context.externalActionExecutionAuthorization;
+        const requester = readRequesterAccountActionContext(authorization);
+        const selected = requester?.credentials ?? await readCurrentCredentials();
+        if (!selected) return actionFailure('not_authenticated');
+        const credentials = projectInstalledCredentialsForCall(selected, authorization);
+        const routing = await resolveInvocationRoutingContext(context, credentials);
+        const signal = combineInvocationSignals(invocationSignal, routing.context?.signal);
+        const executor = await resolveExecutor(credentials, undefined, routing, !requester && !params.readCredentials);
+        const quote = executor.quoteBoardDigest;
+        return quote ? await quote(input, { ...routing.context, ...(signal ? { signal } : {}) }, budget)
+          : actionFailure('source_unavailable');
+      },
       resolveReviewServices: async rawContext => {
-        const credentials = await readCurrentCredentials();
-        if (!credentials) return {};
+        const authorization = rawContext?.externalActionExecutionAuthorization;
+        const requester = readRequesterAccountActionContext(authorization);
+        const selected = requester?.credentials ?? await readCurrentCredentials();
+        if (!selected) return {};
+        const credentials = projectInstalledCredentialsForCall(selected, authorization);
         const routing = await resolveInvocationRoutingContext(rawContext, credentials);
         const signal = combineInvocationSignals(invocationSignal, routing.context?.signal);
-        const executor = await resolveExecutor(credentials, undefined, routing);
+        const executor = await resolveExecutor(credentials, undefined, routing, !requester && !params.readCredentials);
         return await executor.resolveReviewServices?.(signal ? { ...routing.context, signal } : routing.context) ?? {};
       },
       observeRecordedApprovalExecution: async args => {
@@ -2399,14 +2542,19 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const selection = args[0] === 'approval.request.decide'
           ? await readApprovalReplayCredentials(args[2]?.runtimeAccountId) : null;
         if (selection && !selection.ok) return { kind: 'settled' as const, result: selection };
-        const selected = selection?.ok ? selection.credentials : await readCurrentCredentials();
+        const [actionId, input, rawContext, options] = args;
+        const verificationSuggestion = matchesAdmittedReviewVerificationSuggestion(rawContext?.reviewVerification, actionId, input);
+        const verifierRequester = verificationSuggestion ? readWorkflowReviewVerifierRequester(rawContext) : undefined;
+        if (verificationSuggestion && !verifierRequester) {
+          return { kind: 'settled' as const, result: actionFailure('review_comment_account_custody_denied') };
+        }
+        const selected = verifierRequester?.credentials ?? (selection?.ok ? selection.credentials : await readCurrentCredentials());
         if (!selected) {
           return {
             kind: 'settled' as const,
             result: { ok: false as const, errorCode: 'not_authenticated', error: 'not_authenticated' },
           };
         }
-        const [actionId, input, rawContext, options] = args;
         const credentials = projectInstalledCredentialsForCall(selected, rawContext?.externalActionExecutionAuthorization);
         const credentialRefusal = readRequesterActionCredentialRefusal(credentials, actionId, input);
         if (credentialRefusal) return { kind: 'settled' as const, result: credentialRefusal };
@@ -2458,7 +2606,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         // principal's policy authority. Do not widen it by bootstrapping
         // ambient Account settings before execution.
         if (
-          !params.actionsSettingsProvider
+          !verifierRequester && !params.actionsSettingsProvider
           && !context?.externalActionExecutionAuthorization
           && actionId !== 'machines.managed.acquire'
         ) {
@@ -2466,7 +2614,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             () => runTracedExternalActionInnerStage('cli.account_settings',
               () => ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl())));
         }
-        const executor = await resolveExecutor(credentials, undefined, routing);
+        const executor = await resolveExecutor(credentials, undefined, routing, undefined, false, verifierRequester);
         return await executor.prepare(actionId, prepared.preparedSessionInput ?? input, context, options);
       },
       execute: async (...args) => withApprovalActionTrace(args[0], () => timeApprovalPhase<ActionExecuteResult>('approval.execute', async () => {
@@ -2480,13 +2628,24 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const selection = actionId === 'approval.request.decide'
           ? await trace('cli.credentials', () => readApprovalReplayCredentials(rawContext?.runtimeAccountId)) : null;
         if (selection && !selection.ok) return selection;
-        const usesInstalledAccount = !selection && params.installedAccountActionSignal !== undefined
-          && rawContext?.signal === params.installedAccountActionSignal;
-        const current = selection?.ok || usesInstalledAccount ? null : await trace('cli.credentials', readCredentialSelection);
+        const verificationSuggestion = matchesAdmittedReviewVerificationSuggestion(rawContext?.reviewVerification, actionId, input);
+        const verifierRequester = verificationSuggestion ? readWorkflowReviewVerifierRequester(rawContext) : undefined;
+        if (verificationSuggestion && !verifierRequester) return actionFailure('review_comment_account_custody_denied');
+        const requesterProviderDescribe = actionId === PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1
+          && readExternalActionRequesterPolicy(actionId, rawContext)?.providerDescribe !== undefined;
+        // Bind the live upload's existing Approval store and notification port
+        // to the admitted Account, including on a Machine another Account owns.
+        const uploadRequester = approvalLifetime && 'actionId' in approvalLifetime && 'signedInvocation' in approvalLifetime
+          && approvalLifetime.signedInvocation === true && rawContext?.signal === approvalLifetime.signal
+          ? readRequesterAccountActionContext(rawContext.externalActionExecutionAuthorization) : null;
+        const usesInstalledAccount = !verifierRequester && !uploadRequester && !selection && (requesterProviderDescribe
+          || (params.installedAccountActionSignal !== undefined && rawContext?.signal === params.installedAccountActionSignal));
+        const current = verifierRequester || uploadRequester || selection?.ok || usesInstalledAccount ? null : await trace('cli.credentials', readCredentialSelection);
         if (current?.accountChanged) {
           return { ok: false, errorCode: 'provider_authorization_changed', error: 'requester_not_current' };
         }
-        const selected = usesInstalledAccount ? params.credentials : selection?.ok ? selection.credentials : current?.credentials;
+        const selected = verifierRequester?.credentials ?? uploadRequester?.credentials
+          ?? (usesInstalledAccount ? params.credentials : selection?.ok ? selection.credentials : current?.credentials);
         if (!selected) {
           return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
         }
@@ -2532,34 +2691,40 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           // That Machine runs the Session without this sign-in. What the CLI does itself, over the Home and the
           // Session's own channel, continues below; work declared for the Machine stays refused.
           const spec = isActionRefusedWithoutRequesterSignInV1(result) ? await loadActionSpec(ActionIdSchema.parse(actionId)) : null;
-          if (spec?.executionPlacement !== 'session' || spec.originalExecution?.machineAdmission
-            || spec.originalExecution?.accountRoot) return result;
+          const machineAdmission = spec?.originalExecution?.machineAdmission;
+          if (spec?.executionPlacement !== 'session' || machineAdmission === 'requester_own_work'
+            || machineAdmission === 'custodian_only' || spec.originalExecution?.accountRoot) return result;
         }
         const signal = combineInvocationSignals(invocationSignal, context?.signal);
         let sessionMemoryEnabled: boolean | undefined;
         const catalogSessionId = readNonEmptyString(context?.defaultSessionId);
         if (params.pluginActionExecutionOwner === 'current_process' && context?.surface === 'agent'
-          && catalogSessionId && (actionId === 'action.spec.get' || actionId === 'action.spec.search')) {
-          const { createCliBoundSessionMetadataReader } = await import('./resolveCliActionCallerSession');
-          // A reader belongs to one invocation: its preparation-local cache must
-          // never turn a daemon's long-lived catalog into a stale Session policy.
-          const readMetadata = createCliBoundSessionMetadataReader({
-            credentials, token: credentials.token, sessionId: catalogSessionId,
-            ...resolveSessionMetadataCryptoFromCredentials(credentials),
-            resolveTransportForSession: async (sessionId) => resolveSessionTransportContext({
-              reason: 'session-action',
-              credentials, idOrPrefix: sessionId,
-              serverFeaturesSnapshot: await resolveServerFeaturesSnapshotForCredentials(credentials),
-              ...(signal ? { signal } : {}),
-            }),
-          });
-          const metadata = await readMetadata();
+          && catalogSessionId && isActionSpecReadActionIdV1(actionId)) {
+          const localContext: RpcActionExecutorContext = context;
+          if (typeof localContext.readAdmittedSessionMemoryEnabled === 'function' && !credentials.encryptionUnavailable
+            && sameStoredCredentials(credentials, params.credentials)) {
+            sessionMemoryEnabled = localContext.readAdmittedSessionMemoryEnabled(catalogSessionId, context.actionRequestId);
+          }
+          if (sessionMemoryEnabled === undefined) {
+            const { createCliBoundSessionMetadataReader } = await import('./resolveCliActionCallerSession');
+            const readMetadata = createCliBoundSessionMetadataReader({
+              credentials, token: credentials.token, sessionId: catalogSessionId,
+              ...resolveSessionMetadataCryptoFromCredentials(credentials),
+              resolveTransportForSession: async (sessionId) => resolveSessionTransportContext({
+                reason: 'session-action',
+                credentials, idOrPrefix: sessionId,
+                serverFeaturesSnapshot: await resolveServerFeaturesSnapshotForCredentials(credentials),
+                ...(signal ? { signal } : {}),
+              }),
+            });
+            const metadata = await readMetadata();
+            if (!metadata) return actionFailure(signal?.aborted ? 'cancelled' : 'target_unavailable');
+            sessionMemoryEnabled = readSessionMemoryEnabledV1(metadata);
+          }
           if (signal?.aborted) return actionFailure('cancelled');
-          if (!metadata) return actionFailure('target_unavailable');
-          sessionMemoryEnabled = readSessionMemoryEnabledV1(metadata);
         }
         if (
-          !usesInstalledAccount
+          !verifierRequester && !usesInstalledAccount
           && !params.actionsSettingsProvider
           && !context?.externalActionExecutionAuthorization
           && actionId !== 'machines.managed.acquire'
@@ -2578,7 +2743,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const executeWithFullExecutor = async () => {
           const executor = await timeApprovalPhase('approval.cli.credentialed_factory', () =>
             measureActionStartPhaseV1(originalContext, 'credentialed_factory',
-              () => resolveExecutor(credentials, sessionMemoryEnabled, routing, usesInstalledAccount || !params.readCredentials)));
+              () => resolveExecutor(credentials, sessionMemoryEnabled, routing,
+                usesInstalledAccount || !params.readCredentials, requesterProviderDescribe, verifierRequester)));
           return await executor.execute(actionId, targetInput, executorContext);
         };
         const scope = params.externalActionClient && !params.pluginActionExecutionOwner && !params.actionsSettingsProvider

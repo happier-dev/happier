@@ -146,6 +146,7 @@ describe("migrate.sqlite.deploy.ts", () => {
             return applySqliteMigrationsIfNeeded({ env: { ...env, HAPPIER_SQLITE_AUTO_MIGRATE: '1', HAPPIER_SQLITE_MIGRATIONS_DIR: migrationsDir,
                 HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY: 'personal-home-update-record-v1' }, dataDir: lightDataDir });
         };
+        const migrationSetup = entry === 'script' ? {} : { usesSampleMasterSecret: false };
         const deployed = await deploy();
         expect(deployed.applied).toEqual([PLUGIN_COLLECTION_USAGE_EXPAND_MIGRATION, PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION]);
         const verify = await createDbMaintenanceClient('sqlite', databaseUrl);
@@ -157,12 +158,12 @@ describe("migrate.sqlite.deploy.ts", () => {
             expect(await verify.pluginCollectionContractUsage.findMany({ select: { contractId: true, rows: true } })).toEqual([{ contractId, rows: 1n }]);
             expect(await verify.account.findUniqueOrThrow({ where: { id: 'empty' }, select: { pluginCollectionRows: true, pluginCollectionEncodedBytes: true } }))
                 .toEqual({ pluginCollectionRows: 0n, pluginCollectionEncodedBytes: 0n });
-            await expect(deploy()).resolves.toEqual({ applied: [] });
+            await expect(deploy()).resolves.toEqual({ applied: [], ...migrationSetup });
             await verify.pluginCollectionRow.update({ where: { accountId_pluginId_collectionId_rowId: { accountId: 'retained', pluginId: 'example.backfill', collectionId: 'rows', rowId: 'live' } }, data: { contentEnvelope: { t: 'plain', v: { body: 'old writer changed this' } } } });
             // A process interrupted after EXPAND/backfill has no completion ledger row.
             await verify.$executeRawUnsafe('DELETE FROM _prisma_migrations WHERE migration_name = ?', PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION);
             await expect(deploy())
-                .resolves.toEqual({ applied: [PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION] });
+                .resolves.toEqual({ applied: [PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION], ...migrationSetup });
             const repaired = await verify.account.findUniqueOrThrow({ where: { id: 'retained' }, select: { pluginCollectionRows: true, pluginCollectionEncodedBytes: true } });
             expect(repaired.pluginCollectionRows).toBe(1n);
             expect(repaired.pluginCollectionEncodedBytes).not.toBe(bytes);

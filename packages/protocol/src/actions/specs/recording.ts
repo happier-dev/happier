@@ -5,6 +5,8 @@ import { BrowserRecordingOutcomeReasonV1Schema, DaemonBrowserRecordingUnavailabl
   DaemonBrowserRecordingCleanupResultV1Schema } from '../../browser/recording/v1.js';
 
 type Operation = 'start' | 'stop' | 'cancel' | 'status' | 'list' | 'discard' | 'cleanupExpired' | 'attachToComposer';
+export const RecordingAttachResultV1Schema = lazyZodSchema(() =>
+  z.strictObject({ ok: z.literal(true), attachmentId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)) }));
 function byId<const I extends Record<Operation, string>, const V extends Record<Operation, unknown>>(ids: I, values: V) {
   return Object.fromEntries(Object.entries(ids).map(([operation, id]) => [id, values[operation as Operation]])) as {
     readonly [K in Operation as I[K]]: V[K];
@@ -25,7 +27,7 @@ export function createRecordingActionSpecFamily<const I extends Record<Operation
       status: lazyZodSchema(() => z.nullable(input.session)),
       list: lazyZodSchema(() => z.array(input.session)),
       cleanupExpired: DaemonBrowserRecordingCleanupResultV1Schema,
-      attachToComposer: lazyZodSchema(() => z.strictObject({ ok: z.literal(true), attachmentId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)) })),
+      attachToComposer: RecordingAttachResultV1Schema,
     }),
     titles: byId(input.ids, {
       start: `Start ${input.subject} recording`, stop: `Stop ${input.subject} recording`, cancel: `Cancel ${input.subject} recording`,

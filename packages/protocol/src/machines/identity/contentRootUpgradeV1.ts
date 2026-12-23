@@ -1,4 +1,5 @@
 import { AccountPqCurrentBindingProofSchema } from '../../crypto/accountPqCurrentBinding.js';
+import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
@@ -49,6 +50,8 @@ export const MachineContentRootUpgradeRequestOperationV1Schema = lazyZodSchema((
     op: z.literal('request'),
     request: MachineContentRootUpgradeRequestV1Schema,
     installationSignature: canonicalBytes(ED25519_SIGNATURE_BYTES),
+    /** Shows a waiting computer holds the Account's 0.2 content key. The Home stores it but can't check or make one. */
+    accountKeyProof: z.optional(canonicalBytes(digestBytes)),
 }));
 export type MachineContentRootUpgradeRequestOperationV1 = z.infer<typeof MachineContentRootUpgradeRequestOperationV1Schema>;
 
@@ -77,6 +80,8 @@ export const MachineContentRootUpgradeSealedDeliveryV1Schema = lazyZodSchema(() 
     delivery: MachineContentRootUpgradeDeliveryV1Schema,
     deliverySignature: canonicalBytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES),
     capsule: capsuleSchema,
+    /** Shows the sender holds the Account's 0.2 content key, so the root isn't one the Home made up. The Home can't check it. */
+    accountKeyProof: canonicalBytes(digestBytes),
 }));
 
 export const MachineContentRootUpgradeOperationV1Schema = lazyZodSchema(() => z.union([
@@ -118,8 +123,6 @@ export type MachineContentRootUpgradeSlotV1 = z.infer<typeof MachineContentRootU
 
 export const MachineContentRootUpgradeStateV1Schema = lazyZodSchema(() => z.strictObject({
     enrollment: AccountPqCurrentBindingProofSchema,
-    legacyContentPublicKey: z.optional(canonicalBytes(32)),
-    legacyContentPublicKeySignature: z.optional(canonicalBytes(ED25519_SIGNATURE_BYTES)),
     slot: z.nullable(MachineContentRootUpgradeSlotV1Schema),
 }));
 
@@ -156,6 +159,28 @@ export function createMachineContentRootDirectAcknowledgementInputV1(ack: Machin
 
 export function signMachineContentRootRequestV1(request: MachineContentRootUpgradeRequestV1, installationSecretKey: Uint8Array): string {
     return encodeCanonicalBase64Url(signEd25519Message(createMachineContentRootRequestInputV1(request), installationSecretKey));
+}
+
+/** A MAC under the Account's 0.2 content key, which every 0.2 computer and trusted device has and the Home never had. */
+function createAccountKeyProof(domain: string, message: Uint8Array, accountContentKey: Uint8Array): string {
+    const macKey = hmac(sha256, accountContentKey, utf8.encode(domain));
+    try {
+        return encodeCanonicalBase64Url(hmac(sha256, macKey, message));
+    } finally {
+        macKey.fill(0);
+    }
+}
+
+/** The waiting computer's proof over its exact request. */
+export function createMachineContentRootAccountKeyProofV1(request: MachineContentRootUpgradeRequestV1, accountContentKey: Uint8Array): string {
+    return createAccountKeyProof('happier:machine-content-root-account-key-proof:v1',
+        createMachineContentRootRequestInputV1(request), accountContentKey);
+}
+
+/** The trusted device's proof over its exact delivery: the request, the Account's X-Wing key and the capsule. */
+export function createMachineContentRootDeliveryAccountKeyProofV1(delivery: MachineContentRootUpgradeDeliveryV1, accountContentKey: Uint8Array): string {
+    return createAccountKeyProof('happier:machine-content-root-delivery-account-key-proof:v1',
+        createMachineContentRootDeliveryInputV1(delivery), accountContentKey);
 }
 
 export function verifyMachineContentRootRequestV1(

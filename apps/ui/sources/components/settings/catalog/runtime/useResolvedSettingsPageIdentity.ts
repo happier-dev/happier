@@ -162,10 +162,3 @@ export function useResolvedSettingsPageNavigation(): ResolvedSettingsPageIdentit
     const { tree, activePageId } = useResolvedSettingsPageTree(true);
     return { tree, activePageId };
 }
-
-/** Current navigation identity does not demand Settings search or another route's admission. */
-export function useResolvedSettingsPageIdentity(): ResolvedSettingsPageIdentity {
-    const pathname = usePathname();
-    const { tree, activePageId } = useResolvedSettingsPageTree(pathnameIsAtOrBelowRoute(pathname ?? '/', SETTINGS_ROUTES.general));
-    return { tree, activePageId };
-}

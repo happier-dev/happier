@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { ConnectedServiceUxDiagnosticV1Schema } from '../../connect/connectedServiceUxDiagnostics.js';
 import { MultiProviderPoolRecoveryV1Schema } from '../../connect/multiProviderPoolV1.js';
+import { RPC_ERROR_CODES } from '../../rpc/errorIdentity.js';
 
 export const SESSION_USAGE_LIMIT_RECOVERY_OPERATION_RESULT_OK_STATUSES_V1 = [
   'ready',
@@ -27,6 +28,7 @@ export const SESSION_USAGE_LIMIT_RECOVERY_OPERATION_RESULT_ERROR_STATUSES_V1 = [
   'generation_apply_failed',
   'group_conflict',
   'not_found',
+  'outcome_unknown',
 ] as const;
 
 export const SessionUsageLimitRecoveryOperationResultOkStatusV1Schema = lazyZodSchema(() => z.enum(
@@ -171,6 +173,7 @@ function buildOkResult(
   }
   const uxDiagnostic = readUxDiagnostic(raw, extra?.uxDiagnosticSource ?? null);
   const pool = MultiProviderPoolRecoveryV1Schema.safeParse(raw?.multiProviderPoolRecoveryV1);
+  const diagnostics = OperationResultDiagnosticsV1Schema.safeParse(raw?.diagnostics);
 
   return SessionUsageLimitRecoveryOperationResultV1Schema.parse({
     ok: true,
@@ -181,6 +184,7 @@ function buildOkResult(
     ...(resumePromptMode ? { resumePromptMode } : {}),
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
     ...(pool.success ? { multiProviderPoolRecoveryV1: pool.data } : {}),
+    ...(diagnostics.success ? { diagnostics: diagnostics.data } : {}),
   });
 }
 
@@ -237,6 +241,7 @@ function inheritRawContext(
 }
 
 function statusFromErrorCode(errorCode: string): SessionUsageLimitRecoveryOperationResultErrorStatusV1 {
+  if (isOutcomeUnknownErrorCode(errorCode)) return 'outcome_unknown';
   const normalized = errorCode.trim().toLowerCase();
   if (normalized.includes('invalid_parameters') || normalized.includes('malformed')) return 'malformed_response';
   if (normalized.includes('rate_limited') || normalized.includes('rate-limit')) return 'rate_limited';
@@ -270,6 +275,10 @@ function statusFromErrorCode(errorCode: string): SessionUsageLimitRecoveryOperat
     return 'session_unreachable';
   }
   return 'unsupported';
+}
+
+function isOutcomeUnknownErrorCode(errorCode: string): boolean {
+  return errorCode === 'outcome_unknown' || errorCode === RPC_ERROR_CODES.OUTCOME_UNKNOWN;
 }
 
 function readNestedRecoveryStatus(raw: Record<string, unknown>): string | null {
@@ -374,7 +383,12 @@ function normalizeRawRecord(
   depth: number,
 ): SessionUsageLimitRecoveryOperationResultV1 {
   const direct = SessionUsageLimitRecoveryOperationResultV1Schema.safeParse(raw);
-  if (direct.success) return direct.data;
+  if (direct.success) {
+    const result = direct.data;
+    return !result.ok && isOutcomeUnknownErrorCode(result.errorCode)
+      ? { ...result, status: 'outcome_unknown' }
+      : result;
+  }
 
   if (depth <= 2 && raw.ok === true) {
     const nested = readRecord(raw.result);
@@ -390,12 +404,16 @@ function normalizeRawRecord(
   const switchAttempt = normalizeSwitchAttemptResult(raw, options);
   if (switchAttempt) return switchAttempt;
 
+  const errorCode = readString(raw.errorCode) ?? readString(raw.error);
+  if (raw.ok === false && errorCode && isOutcomeUnknownErrorCode(errorCode)) {
+    return buildErrorResult('outcome_unknown', errorCode, raw, options);
+  }
+
   const status = readString(raw.status) ?? readNestedRecoveryStatus(raw);
   if (status) {
     return normalizeKnownStatus(status, raw, options);
   }
 
-  const errorCode = readString(raw.errorCode) ?? readString(raw.error);
   if (raw.ok === false || errorCode) {
     const stableErrorCode = errorCode ?? 'malformed_session_usage_limit_recovery_operation_result';
     return buildErrorResult(statusFromErrorCode(stableErrorCode), stableErrorCode, raw, options);
@@ -413,9 +431,6 @@ export function normalizeSessionUsageLimitRecoveryOperationResultV1(
   value: unknown,
   options: NormalizeSessionUsageLimitRecoveryOperationResultV1Options = {},
 ): SessionUsageLimitRecoveryOperationResultV1 {
-  const direct = SessionUsageLimitRecoveryOperationResultV1Schema.safeParse(value);
-  if (direct.success) return direct.data;
-
   const raw = readRecord(value);
   if (!raw) {
     return {

@@ -8,6 +8,7 @@ import { readWorkflowOriginSessionBindingsInTx } from '@/app/workflows/workflowR
 import { AnyClientUpgradeRequiredV1Schema } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { OperationUpdateRequiredV1Schema } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { ACCOUNT_DISPLAY_PROFILE_SELECT, postgresAccountDisplayProfileJsonSql } from "@/app/account/profile/accountDisplayProfile";
 import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { SESSION_RECORD_HISTORY_PATH_V1, SessionRecordHistoryRequestV1Schema, SessionRecordHistoryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { SESSION_DETAIL_FINISHED_TURN_PROJECTION, SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, V2SessionByIdNotFoundSchema, V2SessionByIdResponseSchema, V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
@@ -16,7 +17,13 @@ import { readAdmittedSessionBrowserPolicyInTx } from '@/app/session/access/sessi
 import { encodeSessionTeamCredentialSlotKeyV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { ExecutionRunIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { SESSION_DETAIL_EMBED_RECIPIENT_HEADER } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
+import { needsSessionEmbedRecipientEnvelope, readSessionEmbedRecipientEnvelopeInTx } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { SESSION_EMBED_KEY_PENDING_ERROR } from '@happier-dev/protocol/auth/accountApiTokens';
+import { auth } from '@/app/auth/auth';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
@@ -48,6 +55,7 @@ import {
     createV2SessionDetailWithoutViewerSelect,
     omitSessionListProjectionFallbackColumns,
     mapV2SessionListRow,
+    readSessionResponsibilitySupporterDecision,
     type V2SessionListRow,
 } from "@/app/session/listing/rows";
 import { readSessionListOtherNamedCollaboratorFacts, readSessionListViewerDiscussionFacts } from "@/app/session/listing/page";
@@ -55,6 +63,7 @@ import {
     runWithSessionListProjectionFallback,
     V2_ACTIVE_SESSION_LIST_ROW_LIMIT,
 } from "@/app/session/listing/page";
+import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { listSessionsForAccount, SessionListInvalidCursorError } from "@/app/session/listing/service";
 import { loadSessionLatestFailureSequencesInTx } from "@/app/session/personal/projection";
 import { loadSessionRuleReadStatesInTx, type SessionRuleReadBoundary } from "@/app/session/personal/readState";
@@ -379,12 +388,7 @@ type PostgresSessionDetailRawRow = Readonly<{
     viewer_encryptionMode: string | null;
     viewer_contentPublicKey: Uint8Array | Buffer | null;
     viewer_contentPublicKeySig: Uint8Array | Buffer | null;
-    resp_id: string | null;
-    resp_name: string | null;
-    resp_firstName: string | null;
-    resp_lastName: string | null;
-    resp_username: string | null;
-    resp_avatar: Prisma.JsonValue | null;
+    responsibleAccount: Prisma.AccountGetPayload<{ select: typeof ACCOUNT_DISPLAY_PROFILE_SELECT }> | null;
     vg_id: string | null;
     vg_effectiveAt: Date | string | null;
     vg_accessLevel: SessionAccessProjectionRow['grants'][number]['accessLevel'] | null;
@@ -505,12 +509,7 @@ const POSTGRES_SESSION_DETAIL_BATCH_SQL = `SELECT
     viewer_acc."encryptionMode" AS "viewer_encryptionMode",
     viewer_acc."contentPublicKey" AS "viewer_contentPublicKey",
     viewer_acc."contentPublicKeySig" AS "viewer_contentPublicKeySig",
-    resp_acc."id" AS "resp_id",
-    resp_acc."name" AS "resp_name",
-    resp_acc."firstName" AS "resp_firstName",
-    resp_acc."lastName" AS "resp_lastName",
-    resp_acc."username" AS "resp_username",
-    resp_acc."avatar" AS "resp_avatar",
+    CASE WHEN resp_acc."id" IS NOT NULL THEN ${postgresAccountDisplayProfileJsonSql("resp_acc")} END AS "responsibleAccount",
     vg."id" AS "vg_id",
     vg."effectiveAt" AS "vg_effectiveAt",
     CAST(vg."accessLevel" AS TEXT) AS "vg_accessLevel",
@@ -794,14 +793,7 @@ function hydratePostgresSessionDetailRow(raw: PostgresSessionDetailRawRow, userI
         pendingActivationFailureCode: raw.pendingActivationFailureCode,
         pendingActivationManagedTarget: raw.pendingActivationManagedTarget,
         responsibleAccountId: raw.responsibleAccountId,
-        responsibleAccount: raw.resp_id !== null ? {
-            id: raw.resp_id,
-            name: raw.resp_name,
-            firstName: raw.resp_firstName,
-            lastName: raw.resp_lastName,
-            username: raw.resp_username,
-            avatar: raw.resp_avatar,
-        } : null,
+        responsibleAccount: raw.responsibleAccount,
         active: raw.active,
         lastActiveAt: toPgDate(raw.lastActiveAt),
         account: {
@@ -969,7 +961,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
             || (raw.accountId === userId && raw.pendingActivationStatus !== null)
             || (raw.accountId === userId && raw.has_team_credential_binding)
             || (raw.accountId !== userId && Number(raw.metadataLayoutVersion) === 1 && raw.runtimeMachineTarget !== null)
-            || (raw.responsibleAccountId !== null && raw.resp_id === null)
+            || (raw.responsibleAccountId !== null && raw.responsibleAccount === null)
         ) {
             return null;
         }
@@ -1043,6 +1035,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
 
     const ownerModes = new Map<string, ReturnType<typeof deriveSessionMetadataOwnerAccountMode>>();
     const includeReceivedRuleCount = input.includePrivateRuleProjection !== false && ruleReceiverCounts !== null;
+    const supporterEnabled = await readSessionResponsibilitySupporterDecision(candidates, { tx: snapshot?.tx });
 
     for (const session of candidates) {
         try {
@@ -1056,6 +1049,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
                 || (isSessionTranscriptShareable(session) && raw.has_other_direct_share);
             const mapped = mapV2SessionListRow({
                 row: session,
+                supporterEnabled,
                 userId,
                 ownerAccountMode: ownerModes.get(session.accountId),
                 discussionFacts,
@@ -1063,6 +1057,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
                 hasOtherNamedCollaborator,
                 effectiveAccess: admission.access,
                 omitViewer: input.ownerMetadataOnly,
+                includeRuntimePlacement: !input.ownerMetadataOnly,
             });
             if (input.ownerMetadataOnly) {
                 result.set(session.id, { kind: 'found', session: assembleSessionOwnerMetadataDetail(mapped), observationCursor });
@@ -1302,6 +1297,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                 const otherNamed = runtimeManagedSubtree || input.runtimeSnapshot || input.ownerMetadataOnly
                     ? undefined : await readSessionListOtherNamedCollaboratorFacts(candidates, userId, tx);
                 const ownerModes = new Map<string, ReturnType<typeof deriveSessionMetadataOwnerAccountMode>>();
+                const supporterEnabled = await readSessionResponsibilitySupporterDecision(candidates, { tx });
                 const mapped = candidates.flatMap(session => {
                     try {
                         const admission = admissions.get(session.id)!;
@@ -1309,10 +1305,11 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                         if (requiresSessionMetadataOwnerAccountMode({ session }) && !ownerModes.has(session.accountId)) {
                             ownerModes.set(session.accountId, deriveSessionMetadataOwnerAccountMode(session.account));
                         }
-                        return [mapV2SessionListRow({ row: session, userId,
+                        return [mapV2SessionListRow({ row: session, userId, supporterEnabled,
                             ownerAccountMode: ownerModes.get(session.accountId),
                             discussionFacts, latestFailureSequences, ruleReadStates,
                             hasOtherNamedCollaborator: otherNamed?.get(session.id), effectiveAccess: admission.access, omitViewer,
+                            includeRuntimePlacement: !input.ownerMetadataOnly && !input.runtimeSnapshot,
                             ...(input.usageProjection ? { onMetadataDocumentProjection: descriptor =>
                                 input.onUsageStateAdmission?.(session.id, descriptor.agentStateDocument === 'omitted') } : {}) })];
                     } catch (error) { result.set(session.id, sessionDetailFailure(error)); return []; }
@@ -1680,6 +1677,7 @@ export function registerSessionListingRoutes(app: Fastify) {
                 userId: request.userId,
                 authentication: readSessionAccessAuthenticationFromRequest(request),
                 source: { kind: "legacy", storage: "active", ...request.query },
+                retentionEnv: await readRequestHomeEnv(request),
                 timing,
                 rowRepresentabilityWhere: createSessionMetadataListRepresentabilityWhere(
                     readAccountStoredContentCompatibilityForHttpRequest(request),
@@ -1728,6 +1726,7 @@ export function registerSessionListingRoutes(app: Fastify) {
                 userId: request.userId,
                 authentication: readSessionAccessAuthenticationFromRequest(request),
                 source: { kind: "legacy", storage: "archived", ...request.query },
+                retentionEnv: await readRequestHomeEnv(request),
                 timing,
                 rowRepresentabilityWhere: createSessionMetadataListRepresentabilityWhere(
                     readAccountStoredContentCompatibilityForHttpRequest(request),
@@ -1784,7 +1783,10 @@ export function registerSessionListingRoutes(app: Fastify) {
                     z.strictObject({ error: z.literal("credential_scope_denied") }),
                 ]),
                 404: V2SessionByIdNotFoundSchema,
-                409: SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_RESPONSE_SCHEMA,
+                409: z.union([
+                    SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_RESPONSE_SCHEMA,
+                    z.strictObject({ error: z.literal(SESSION_EMBED_KEY_PENDING_ERROR) }),
+                ]),
                 426: z.union([
                     OperationUpdateRequiredV1Schema,
                     AnyClientUpgradeRequiredV1Schema,
@@ -1866,6 +1868,41 @@ export function registerSessionListingRoutes(app: Fastify) {
                 return sendJsonWithHttpEntityTag(request, reply, statusResult.body);
             }
             return reply.code(statusResult.status).send(statusResult.body);
+        }
+        if (request.headers[SESSION_DETAIL_EMBED_RECIPIENT_HEADER] === '1') {
+            const principal = request.apiTokenPrincipal;
+            if (!principal || principal.parentTokenId !== null || !principal.embedConfig || !isApiTokenGrantRestrictedV1(principal.grant)) {
+                return reply.code(403).send({ error: "credential_scope_denied" });
+            }
+            const result = await captureReadSnapshot(async tx => {
+                const detail = await readSessionDetail({ ...input, userId: request.userId }, tx);
+                if (detail.status !== 200 || detail.body.session.encryptionMode !== 'e2ee') return detail;
+                const { dataEncryptionKey } = detail.body.session;
+                if (dataEncryptionKey === null || !needsSessionEmbedRecipientEnvelope(decodeBase64(dataEncryptionKey))) return detail;
+                const envelope = await readSessionEmbedRecipientEnvelopeInTx(tx, {
+                    sessionId: input.sessionId, embedTokenId: principal.credentialId,
+                });
+                if (!envelope) {
+                    const recipient = await auth.readApiTokenEmbedParentRecipientInTx(tx, {
+                        accountId: request.userId, tokenId: principal.credentialId, serverIdentityId: await getOrCreateServerIdentityId(),
+                    });
+                    return recipient ? { status: 409, body: { error: SESSION_EMBED_KEY_PENDING_ERROR } } as const : detail;
+                }
+                // The exact key handoff carries the shared view of the admitted Session.
+                // Keeping the owner projection role here would require its owner envelope.
+                const { id, seq, createdAt, updatedAt, active, activeAt, encryptionMode,
+                    metadata, metadataVersion, metadataLayoutVersion, agentStateVersion } = detail.body.session;
+                return { status: 200 as const, body: { session: {
+                    id, seq, createdAt, updatedAt, active, activeAt, encryptionMode,
+                    metadata, metadataVersion, metadataLayoutVersion, agentStateVersion,
+                    agentState: null,
+                    share: { accessLevel: 'view' as const, canApprovePermissions: false },
+                    dataEncryptionKey: encodeBase64(envelope),
+                } } };
+            });
+            if (result.status !== 200) return reply.code(result.status).send(result.body);
+            return sendJsonWithHttpEntityTag(request, reply,
+                projectSessionTurnWaitingCompatibility(result.body, input.storedContentCompatibility));
         }
         const result = await readSessionDetail({ ...input, userId: request.userId,
             ...(request.query?.projection === SESSION_DETAIL_FINISHED_TURN_PROJECTION

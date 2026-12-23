@@ -63,6 +63,7 @@ import { registerSessionHandlers } from '@/rpc/handlers/registerSessionHandlers'
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { registerSessionRoleConfigurationHandler } from '@/rpc/handlers/sessionRoleConfiguration';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
+import { CREW_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { ROLE_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { createRoleSourceReader, type RoleSourceReader } from '@/session/roles/roleSources';
 import type { RoleWorkspaceWritesPolicyPreparer } from '@/session/actions/roleActions';
@@ -554,7 +555,7 @@ export function registerSessionClientRuntimeHandlers(
         })(input);
     };
     const readCodingPromptBehavior = () => disposed ? null : params.sessionRuntimeControls?.readCodingPromptBehavior?.() ?? null;
-    const readAppliedChildSelection = async (options?: Readonly<{ waitForReady?: boolean }>) => {
+    const readAppliedChildSelection = async (options?: Readonly<{ waitForReady?: boolean; signal?: AbortSignal }>) => {
         if (options?.waitForReady && !params.sessionRuntimeControls?.readAppliedChildSelection && !disposed) {
             await params.waitForAppliedChildSelectionReader?.(runtimeControlsLifetime.signal);
         }
@@ -567,7 +568,7 @@ export function registerSessionClientRuntimeHandlers(
             });
             return { status: 'unavailable' as const };
         }
-        const selection = await reader();
+        const selection = await reader(options);
         return disposed || params.sessionRuntimeControls?.readAppliedChildSelection !== reader
             ? { status: 'unavailable' as const } : selection ?? { status: 'unavailable' as const };
     };
@@ -871,6 +872,12 @@ export function registerSessionClientRuntimeHandlers(
                         && await runAccountOperationContext.isCurrent(request.signal),
                 }) : null;
                 if (runSkills) await publishRunnerSkillNotice(parentSessionForTools, runSkills);
+                const skillDelivery = runSkills?.delivery;
+                const recordAdmittedSkillUse = admittedSkills?.delivery && readAdmittedFacts
+                    ? async (skillIds: readonly string[]) => {
+                        await readAdmittedFacts({ kind: 'record_skill_use', skillIds: [...skillIds] }, request.signal);
+                    }
+                    : undefined;
                 const inheritedProject = admittedSkills ? admittedSkills.inheritedProject : runSkills?.reach?.inheritedProject;
                 const skillIndex = runSkills?.plan.plan === 'index'
                     ? renderSkillIndexV1(runSkills.indexItems, params.sessionId) : '';
@@ -898,14 +905,19 @@ export function registerSessionClientRuntimeHandlers(
                             return unsubscribe;
                         },
                     } : {}),
-                    ...(runSkills?.delivery ? { skills: runSkills.delivery } : {}),
-                    ...(runSkills?.delivery && runAccountOperationContext && runtimeAccountId ? {
+                    ...(skillDelivery ? { skills: skillDelivery } : {}),
+                    ...(skillDelivery && (recordAdmittedSkillUse || runAccountOperationContext && runtimeAccountId) ? {
                         observeSkillUse: async (event: Extract<import('@happier-dev/protocol').AgentSessionRuntimeEvent, { kind: 'skill-usage' }>) => {
-                            if (!request.isCurrent() || request.signal.aborted || !runSkills?.delivery
-                                || !await runAccountOperationContext.isCurrent(request.signal)) return;
-                            await projectRuntimeTranscriptEvent({ session: { sessionId: params.sessionId }, event,
-                                skillDelivery: runSkills.delivery,
-                                usageAccount: { accountId: runtimeAccountId, serverHttpBaseUrl: approvalServerApiUrl } });
+                            if (!request.isCurrent() || request.signal.aborted) return;
+                            if (recordAdmittedSkillUse) {
+                                await projectRuntimeTranscriptEvent({ session: { sessionId: params.sessionId }, event,
+                                    skillDelivery, recordAdmittedSkillUse });
+                            } else if (runAccountOperationContext && runtimeAccountId
+                                && await runAccountOperationContext.isCurrent(request.signal)) {
+                                await projectRuntimeTranscriptEvent({ session: { sessionId: params.sessionId }, event,
+                                    skillDelivery, usageAccount: { accountId: runtimeAccountId, serverId: params.serverId,
+                                        serverHttpBaseUrl: approvalServerApiUrl } });
+                            }
                         },
                     } : {}),
                     ...(skillIndex ? { skillIndex } : {}),
@@ -1021,6 +1033,8 @@ export function registerSessionClientRuntimeHandlers(
     const sessionActionParams = {
         token: params.token,
         serverId: approvalServerId,
+        // Approval records name this Home by its portable identity; the Session runs under a profile id.
+        readServerIdentityId: () => params.session?.getServerIdentityId?.(),
         serverHttpBaseUrl: approvalServerApiUrl,
         ...(params.getServerFeaturesSnapshot
             ? { resolveServerFeaturesSnapshot: params.getServerFeaturesSnapshot }
@@ -1174,6 +1188,21 @@ export function registerSessionClientRuntimeHandlers(
                     execute: async () => ({ ok: false as const, errorCode: 'catalog_unavailable', error: 'catalog_unavailable' }),
                 };
             }
+            if (actionId === CREW_UPDATE_ACTION_ID_V1) {
+                const authorization = ingress?.authorization;
+                const caller = ingress?.callerInputAuthorization;
+                const credentials = await readOwnerAccountCredentials();
+                if (authorization?.kind !== 'session.write' || authorization.authority !== 'sessionOwner'
+                    || authorization.sessionId !== params.sessionId || !credentials || !runtimeAccountId
+                    || readAccountIdFromToken(credentials.token) !== runtimeAccountId
+                    || caller && caller.binding.accountId !== runtimeAccountId) {
+                    return { execute: async () => ({ ok: false as const, errorCode: 'session_target_unavailable',
+                        error: 'session_target_unavailable', effectAttempted: false }) };
+                }
+                return createCliActionExecutor({ ...sessionActionParams, token: credentials.token, credentials,
+                    // The daemon that forwards a confirmed Update already records its operation; this Session only runs it.
+                    runActionOperation: async operation => operation.execute(operation.context) });
+            }
             const roleParams = await resolveCredentialedRoleParams(ingress?.signal);
             return roleParams ? createCliActionExecutor(roleParams) : {
                 execute: async () => ({
@@ -1185,7 +1214,7 @@ export function registerSessionClientRuntimeHandlers(
         },
         mapRequestForMethod: ({ actionId, input }) => actionId === 'session.update.post'
             ? mapSessionUpdatePostRpcRequest(input) : { accepted: true, input },
-        actionIds: [...ROLE_ACTION_IDS_V1.filter((actionId) => actionId.startsWith('session.')), 'skills.read', 'session.update.post', 'session.message.reply'],
+        actionIds: [...ROLE_ACTION_IDS_V1.filter((actionId) => actionId.startsWith('session.')), 'skills.read', 'session.update.post', 'session.message.reply', CREW_UPDATE_ACTION_ID_V1],
     });
     registerSessionRoleConfigurationHandler({
         rpcHandlerManager: params.rpcHandlerManager,

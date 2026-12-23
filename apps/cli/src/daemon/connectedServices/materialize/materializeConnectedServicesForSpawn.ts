@@ -59,7 +59,7 @@ import { normalizeMaterializationKeyForPath } from './normalizeMaterializationKe
 import { resolveMaterializedStoreRoot } from '@/daemon/sessionEncryption/requesterSessionRuntimeDirectories';
 import { copyConnectedServiceHomeEntry } from '../stateSharing/connectedServiceHomeEntrySync';
 import { readConnectedServiceStateSharingManifest, writeConnectedServiceStateSharingManifest, type TeamCredentialNativeHomeDelivery } from '../stateSharing/connectedServiceStateSharingManifest';
-import { importConnectedServiceSessionFiles, type ConnectedServiceSessionFileImportRoot } from '../stateSharing/importConnectedServiceSessionFiles';
+import { importConnectedServiceSessionFiles, withPreparedConnectedServiceSessionImports, type ConnectedServiceSessionFileImportRoot } from '../stateSharing/importConnectedServiceSessionFiles';
 import { verifyResumeReachableThroughCatalog } from '../catalogHooks';
 import { replaceDirectoryAtomically } from '@/utils/fs/replaceDirectoryAtomically';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
@@ -469,19 +469,19 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
     }
     const diagnostics: ConnectedServicesMaterializationDiagnostic[] = [];
     let materializedStateObservationBinding: ConnectedServiceMaterializedStateObservationBinding | undefined;
+    let modelContextWindows: Readonly<Record<string, number>> | undefined;
     const mergeSharedStateFile = await catalogEntry?.getConnectedServiceSharedStateFileMerge?.() ?? undefined;
     // The operation directory only becomes a native home when the Agent's
     // native-home projection uses it. Keep the exact v0.2.1 layout intact.
     let targetMaterializedRoot: string | null = params.legacyV021 ? params.rootDir : null;
+    // Requester isolation is separate from sharing state with the Machine's native Agent.
     const nativeHome = stateSharingDescriptor?.nativeHome;
-    if (params.nativeHomeOnly && (!stateSharingDescriptor?.nativeHome
-      || stateSharingDescriptor.providerSupportStatus !== 'supported')) {
+    const supportsNativeHome = stateSharingDescriptor?.providerSupportStatus === 'supported'
+      || (params.allowNativeAccountState === false && nativeHome?.requesterEnvironment !== undefined);
+    if (params.nativeHomeOnly && (!supportsNativeHome || !nativeHome)) {
       throw new Error('agent_native_home_unavailable');
     }
-    if (
-      stateSharingDescriptor?.providerSupportStatus === 'supported'
-      && nativeHome
-    ) {
+    if (stateSharingDescriptor && nativeHome && supportsNativeHome) {
       const homesRoot = join(params.activeServerDir, 'daemon', 'connected-services', 'homes');
       const homesRootIsOwned = await isCanonicalConnectedServiceMaterializedRoot({
         baseDir: params.activeServerDir, rootDir: homesRoot, allowMissing: true,
@@ -600,7 +600,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
               resumeIds.add(record.state.resumeHandle.providerSessionId);
             }
           }
-          const selectedFilesByRoot = new Map<string, Set<string>>();
+          const selectedFilesByRoot = new Map<string, { includePaths: Set<string>; sqliteSnapshotPaths: Set<string> }>();
           for (const sourceRoot of sourceRoots) {
             // An already-private durable home owns these files in place. Only
             // detaching borrowed state needs rediscovery within that same home.
@@ -628,17 +628,19 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
                     if (!resumedPath || resumedPath.startsWith('..') || isAbsolute(resumedPath)) continue;
                     const normalizedPath = resumedPath.split(sep).join('/');
                     const rootKey = JSON.stringify([declaredRoot, entry.path]);
-                    const selectedFiles = selectedFilesByRoot.get(rootKey);
-                    if (selectedFiles) { selectedFiles.add(normalizedPath); break; }
-                    const files = new Set([normalizedPath]);
-                    selectedFilesByRoot.set(rootKey, files);
-                    isolatedImportRoots.push({
-                      sourceRoot: declaredRoot, destinationRoot: join(nativeRoot, entry.path),
-                      includePaths: files,
-                      ...(mergeSharedStateFile ? { mergeSharedStateFile: file => mergeSharedStateFile({
-                        ...file, entryPath: `${entry.path}/${file.entryPath}`,
-                      }) } : {}),
-                    });
+                    let selection = selectedFilesByRoot.get(rootKey);
+                    if (!selection) {
+                      selection = { includePaths: new Set(), sqliteSnapshotPaths: new Set() };
+                      selectedFilesByRoot.set(rootKey, selection);
+                      isolatedImportRoots.push({
+                        sourceRoot: declaredRoot, destinationRoot: join(nativeRoot, entry.path), ...selection,
+                        ...(mergeSharedStateFile ? { mergeSharedStateFile: file => mergeSharedStateFile({
+                          ...file, entryPath: `${entry.path}/${file.entryPath}`,
+                        }) } : {}),
+                      });
+                    }
+                    selection.includePaths.add(normalizedPath);
+                    if (resumed.sqliteSnapshotPaths?.includes(resolvedPath)) selection.sqliteSnapshotPaths.add(normalizedPath);
                     break;
                   }
                 }
@@ -652,7 +654,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
         }
         // Catalog reachability is read preparation, not an artifact write.
         // Cancellation cleanup must not wait for a plugin/catalog lookup.
-        return async () => {
+        return () => withPreparedConnectedServiceSessionImports(isolatedImportRoots, async preparedImportRoots => {
           signalController.signal.throwIfAborted();
           await observeConnectedServiceMaterializationPhase(params, 'native_home_prepare',
             () => ensurePrivateConnectedServiceMaterializedRoot(nativeRoot));
@@ -706,10 +708,10 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             };
           }
 
-          if (isolatedImportRoots) {
+          if (preparedImportRoots) {
             signalController.signal.throwIfAborted();
             await observeConnectedServiceMaterializationPhase(params, 'native_home_import', () => importConnectedServiceSessionFiles({
-              roots: isolatedImportRoots,
+              roots: preparedImportRoots,
             }));
           } else if (params.previousMaterializedRoot && params.probePurpose !== 'probe') {
             signalController.signal.throwIfAborted();
@@ -741,7 +743,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
           await observeConnectedServiceMaterializationPhase(params, 'native_home_manifest',
             () => writeConnectedServiceStateSharingManifest(nativeRoot, stateSharing.manifest, undefined, existingManifest));
           lastPreparedStateSharingManifest = stateSharing.manifest;
-        };
+        });
       };
       let lastPreparedStateSharingManifest: Awaited<ReturnType<typeof readConnectedServiceStateSharingManifest>> | undefined;
 
@@ -810,6 +812,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
               })
             : Object.freeze({});
           const nativeHomeFiles: Record<string, Uint8Array> = Object.create(null);
+          let nativeModelContextWindows: Record<string, number> | undefined;
           const teamCredentialDeliveries: TeamCredentialNativeHomeDelivery[] = [];
           const preparedScopes = nativePurposes.map(scope => {
             if (!connectedAccountsOwner) throw new Error('Connected Account launch authority is unavailable');
@@ -867,6 +870,10 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
               continue;
             }
             producedPurposeKeys.add(qualifiedPurposeKey(scope.purpose));
+            if (params.probePurpose === 'probe' && materialization.modelContextWindows) {
+              nativeModelContextWindows ??= Object.create(null);
+              Object.assign(nativeModelContextWindows, materialization.modelContextWindows);
+            }
             for (const [fileId, contents] of Object.entries(materialization.files)) {
               if (Object.prototype.hasOwnProperty.call(nativeHomeFiles, fileId)) {
                 throw new Error(
@@ -916,6 +923,9 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             // sign-in's empty set. Vendor refreshes keep this admission's ownership.
             await writeConnectedServiceStateSharingManifest(nativeRoot, { ...manifest, teamCredentialDeliveries }, undefined, manifest);
           }));
+          if (nativeModelContextWindows && Object.keys(nativeModelContextWindows).length > 0) {
+            modelContextWindows = Object.freeze(nativeModelContextWindows);
+          }
           const agentNativeHome = params.agentLaunchTarget
             && resolveAgentLaunchNativeHome(params.agentLaunchTarget.runtimeHome, stateSharingDescriptor);
           if (agentNativeHome) {
@@ -965,6 +975,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
       && pluginSourceCustodyV1Equal(currentRuntime.sourceCustody, sourceCustody);
     return {
       env,
+      ...(modelContextWindows ? { modelContextWindows } : {}),
       producedConnectedAccountPurposes: [...new Set((snapshot?.bindings ?? [])
         .filter(binding => identity
           && resolveAgentContributionQualifiedId(binding.purpose.consumer) === resolveAgentContributionQualifiedId(identity)
@@ -1268,7 +1279,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
       )
       : null;
   const serializedSelections = serializeConnectedServiceChildSelections(params.selectionsByServiceId);
-  const serializedMaterializedEnvKeys = serializeConnectedServiceMaterializedEnvKeys(materializedEnv);
+  const serializedMaterializedEnvKeys = serializeConnectedServiceMaterializedEnvKeys(Object.keys(materializedEnv));
   const targetMaterializedRoot = materialized.targetMaterializedRoot === null ? null : explicitTargetMaterializedRoot
     ?? resolveConnectedServiceTargetMaterializedRoot({
       agentId: params.agentId,

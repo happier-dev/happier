@@ -1,15 +1,18 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { DeploymentEnvironmentCreateResultV1Schema } from '@happier-dev/protocol';
+import { projectDeploymentReceiptCancellableV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentEnvironmentCreateResultV1Schema, hasDeploymentReceiptContentV1 } from '@happier-dev/protocol';
 import { DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 
 import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { readDeploymentReceiptInTx } from '@/app/deployments/deploymentReadService';
 import { readHostedProviderPendingPage, readHostedRecoveryCandidates, readNextHostedProviderObservationAt,
     readNextHostedRecoveryStartAfter, requestCancelDeploymentInTx } from '@/app/deployments/deploymentService';
 import { readHostedDeploymentReceipt } from '@/app/deployments/deploymentHostedOperation';
+import { readPlainDeploymentReceiptContentInTx } from '@/app/deployments/deploymentStoredContent';
 import { createBrokerTestAccount } from '@/app/deployments/privateBroker/privateBroker.testFixture';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
@@ -736,7 +739,8 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
 
                 let queueReads = 0;
                 const stop = observeSqliteRequests({ before: request => {
-                    if (request.model === 'Deployment' && request.action === 'findFirst'
+                    if (request.model === 'Deployment'
+                        && (request.action === 'findFirst' || request.action === 'findMany')
                         && (request.args as { where?: { state?: string } }).where?.state === 'queued') queueReads++;
                 } });
                 try {
@@ -758,10 +762,12 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
 
     async function withBrokerlessHostedEnvironments(
         verify: (ctx: Readonly<{
+            accountId: string;
             createBrokerlessEnv: (name: string) => Promise<Readonly<{
                 environmentId: string;
                 deploy: () => Promise<string>;
             }>>;
+            revokeCredential: () => Promise<void>;
         }>) => Promise<void>,
     ) {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -873,7 +879,13 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                 return { environmentId: env.environmentId, deploy };
             }
 
-            await verify({ createBrokerlessEnv });
+            await verify({
+                accountId: account.id,
+                createBrokerlessEnv,
+                revokeCredential: async () => {
+                    await db.savedSecretResource.deleteMany({ where: { id: resourceId, ownerAccountId: account.id } });
+                },
+            });
         }, { authentication: 'real' });
     }
 
@@ -1032,6 +1044,618 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                 });
             } finally {
                 await worker.stop();
+            }
+        });
+    });
+
+    it('settles accepted Brokerless builds as failed on provider rejection and outcome_unknown when observation access is lost', async () => {
+        await withBrokerlessHostedEnvironments(async ({ createBrokerlessEnv, revokeCredential }) => {
+            const envProviderRejected = await createBrokerlessEnv('env-obs-provider-rejected');
+            const envLostHttpAccess = await createBrokerlessEnv('env-obs-lost-403');
+            const envLostCredential = await createBrokerlessEnv('env-obs-lost-cred');
+
+            const providerFetch = vi.fn<typeof fetch>(async (url, init) => {
+                const { pathname } = new URL(String(url));
+                if (init?.method === 'POST' && pathname === '/v13/deployments') {
+                    const body = JSON.parse(new TextDecoder().decode(init.body as Uint8Array)) as { project: string };
+                    const id = `dpl_${body.project}`;
+                    return Response.json({
+                        id, projectId: body.project, name: body.project, target: 'production', readyState: 'BUILDING',
+                    });
+                }
+                if (pathname === '/v13/deployments/dpl_prj_env-obs-provider-rejected') {
+                    return Response.json({
+                        id: 'dpl_prj_env-obs-provider-rejected', projectId: 'prj_env-obs-provider-rejected',
+                        name: 'env-obs-provider-rejected', target: 'production', readyState: 'ERROR',
+                        errorCode: 'BUILD_FAILED', errorMessage: 'Build failed',
+                    });
+                }
+                if (pathname === '/v13/deployments/dpl_prj_env-obs-lost-403') {
+                    return Response.json(
+                        { error: { code: 'forbidden', message: 'Token revoked' } },
+                        { status: 403 },
+                    );
+                }
+                throw new Error(`Unexpected provider request: ${init?.method ?? 'GET'} ${pathname}`);
+            });
+            vi.stubGlobal('fetch', providerFetch);
+
+            const worker = startDeploymentWorker({ concurrency: 1 });
+            try {
+                // 1) Provider authoritatively rejects the accepted build -> failed.
+                const depRejected = await envProviderRejected.deploy();
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: depRejected } })).resolves.toMatchObject({
+                        state: 'failed',
+                        settledAt: expect.any(Date),
+                        acceptedHostedOperation: {
+                            outcome: { result: { state: 'failed', providerDeploymentId: 'dpl_prj_env-obs-provider-rejected' } },
+                        },
+                    });
+                }, { timeout: 5_000 });
+
+                // 2) Provider refuses status read (403) on an accepted build -> outcome_unknown (NOT failed).
+                const depLost403 = await envLostHttpAccess.deploy();
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: depLost403 } })).resolves.toMatchObject({
+                        state: 'outcome_unknown',
+                        settledAt: null,
+                        acceptedHostedOperation: {
+                            outcome: { error: 'deployment_access_denied', failureCause: { httpStatus: 403 } },
+                        },
+                    });
+                }, { timeout: 5_000 });
+
+                // 3) Saved credential becomes unavailable before observation runs on an accepted build -> outcome_unknown (NOT failed).
+                const depLostCred = await envLostCredential.deploy();
+                await vi.waitFor(async () => {
+                    const row = await db.deployment.findUniqueOrThrow({ where: { id: depLostCred } });
+                    const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+                    expect(receipt?.pendingAtProvider?.providerDeploymentId).toBe('dpl_prj_env-obs-lost-cred');
+                }, { timeout: 5_000 });
+                await revokeCredential();
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: depLostCred } })).resolves.toMatchObject({
+                        state: 'outcome_unknown',
+                        settledAt: null,
+                        acceptedHostedOperation: { outcome: { error: expect.any(String) } },
+                    });
+                }, { timeout: 5_000 });
+            } finally {
+                await worker.stop();
+            }
+        });
+    });
+
+    it('settles accepted Broker builds as failed on provider rejection and outcome_unknown when observation access is lost', async () => {
+        await withHostedEnvironments(async ({ createHostedEnv }) => {
+            const envProviderRejected = await createHostedEnv('env-broker-obs-rejected');
+            const envLostAccess = await createHostedEnv('env-broker-obs-lost-403');
+
+            const brokerFetch = vi.fn<typeof fetch>(async (url, init) => {
+                const body = JSON.parse(String(init?.body ?? '{}'));
+                if (String(url).endsWith(DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1)) {
+                    const envId = body.request.environmentId as string;
+                    return Response.json({
+                        ok: true,
+                        environmentId: envId,
+                        result: { v: 1, state: 'running', providerDeploymentId: `dpl_${envId}`, observedAtMs: Date.now() },
+                    });
+                }
+                if (String(url).endsWith(DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1)) {
+                    const envId = body.effect.environmentId as string;
+                    if (envId === envProviderRejected.environmentId) {
+                        return Response.json({
+                            ok: true,
+                            environmentId: envId,
+                            result: { v: 1, state: 'failed', providerDeploymentId: `dpl_${envId}`, observedAtMs: Date.now() },
+                        });
+                    }
+                    return Response.json({
+                        ok: false,
+                        errorCode: 'deployment_access_denied',
+                        error: 'deployment_access_denied',
+                        failureCause: {
+                            phase: 'deployment.vercel.broker',
+                            errorClass: 'Error',
+                            errorCode: 'deployment_access_denied',
+                            httpStatus: 403,
+                        },
+                    });
+                }
+                throw new Error(`Unexpected broker request: ${String(url)}`);
+            });
+            vi.stubGlobal('fetch', brokerFetch);
+
+            const worker = startDeploymentWorker({ concurrency: 1 });
+            try {
+                const depRejected = await envProviderRejected.deploy();
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: depRejected } })).resolves.toMatchObject({
+                        state: 'failed',
+                        settledAt: expect.any(Date),
+                        acceptedHostedOperation: {
+                            outcome: { result: { state: 'failed', providerDeploymentId: `dpl_${envProviderRejected.environmentId}` } },
+                        },
+                    });
+                }, { timeout: 5_000 });
+
+                const depLost403 = await envLostAccess.deploy();
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: depLost403 } })).resolves.toMatchObject({
+                        state: 'outcome_unknown',
+                        settledAt: null,
+                        acceptedHostedOperation: {
+                            outcome: { error: 'deployment_access_denied', failureCause: { httpStatus: 403 } },
+                        },
+                    });
+                }, { timeout: 5_000 });
+            } finally {
+                await worker.stop();
+            }
+        });
+    });
+
+    it('defers accepted Broker observation instead of settling outcome_unknown when broker reports retryable failure', async () => {
+        await withHostedEnvironments(async ({ createHostedEnv }) => {
+            const envRetryable = await createHostedEnv('env-broker-obs-retryable');
+            const envBarrier = await createHostedEnv('env-broker-obs-barrier');
+            let observeAttempts = 0;
+
+            const brokerFetch = vi.fn<typeof fetch>(async (url, init) => {
+                const body = JSON.parse(String(init?.body ?? '{}'));
+                if (String(url).endsWith(DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1)) {
+                    const envId = body.request.environmentId as string;
+                    return Response.json({
+                        ok: true,
+                        environmentId: envId,
+                        result: {
+                            v: 1,
+                            state: envId === envBarrier.environmentId ? 'succeeded' : 'running',
+                            providerDeploymentId: `dpl_${envId}`,
+                            observedAtMs: Date.now(),
+                        },
+                    });
+                }
+                if (String(url).endsWith(DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1)) {
+                    observeAttempts += 1;
+                    return Response.json({
+                        ok: false,
+                        errorCode: 'deployment_unavailable',
+                        error: 'deployment_unavailable',
+                        details: { retryable: true },
+                    });
+                }
+                throw new Error(`Unexpected broker request: ${String(url)}`);
+            });
+            vi.stubGlobal('fetch', brokerFetch);
+
+            const worker = startDeploymentWorker({ concurrency: 1 });
+            try {
+                const depId = await envRetryable.deploy();
+                await vi.waitFor(() => {
+                    expect(observeAttempts).toBeGreaterThanOrEqual(1);
+                }, { timeout: 5_000 });
+                // With concurrency: 1, this follow-up deploy only settles after the observation turn has completed.
+                const barrierDepId = await envBarrier.deploy();
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: barrierDepId } })).resolves.toMatchObject({
+                        state: 'succeeded',
+                    });
+                }, { timeout: 5_000 });
+                // On a retryable broker failure, the deployment must stay running (not settle as outcome_unknown).
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: depId } })).resolves.toMatchObject({
+                    state: 'running',
+                    settledAt: null,
+                });
+            } finally {
+                await worker.stop();
+            }
+        });
+    });
+
+    it('cancels a brokerless running Vercel deployment at the provider and settles to cancelled or reconciled failed, while late Stop is a no-op', async () => {
+        await withBrokerlessHostedEnvironments(async ({ accountId, createBrokerlessEnv }) => {
+            const envCancelOk = await createBrokerlessEnv('env-running-stop-ok');
+            const envCancelError = await createBrokerlessEnv('env-running-stop-err');
+            const calls: Array<{ method: string; url: string }> = [];
+
+            const providerFetch = vi.fn<typeof fetch>(async (url, init) => {
+                const method = String(init?.method ?? 'GET').toUpperCase();
+                const urlString = String(url);
+                calls.push({ method, url: urlString });
+
+                if (method === 'POST' && urlString.includes('/v13/deployments')) {
+                    const body = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)) as { project: string };
+                    const id = body.project === 'prj_env-running-stop-ok' ? 'dpl_stop_ok' : 'dpl_stop_err';
+                    return Response.json({
+                        id,
+                        projectId: body.project,
+                        name: body.project,
+                        readyState: 'BUILDING',
+                        target: 'production',
+                    });
+                }
+                if (method === 'PATCH' && urlString.includes('/v12/deployments/dpl_stop_ok/cancel')) {
+                    return Response.json({
+                        id: 'dpl_stop_ok',
+                        projectId: 'prj_env-running-stop-ok',
+                        name: 'env-running-stop-ok',
+                        readyState: 'CANCELED',
+                        target: 'production',
+                    });
+                }
+                if (method === 'PATCH' && urlString.includes('/v12/deployments/dpl_stop_err/cancel')) {
+                    // Vercel returns 400 when the deployment already settled ERROR before cancel arrived.
+                    return Response.json(
+                        { error: { code: 'deployment_not_running', message: 'Deployment is already terminal' } },
+                        { status: 400 },
+                    );
+                }
+                if (method === 'GET' && urlString.includes('/v13/deployments/dpl_stop_err')) {
+                    return Response.json({
+                        id: 'dpl_stop_err',
+                        projectId: 'prj_env-running-stop-err',
+                        name: 'env-running-stop-err',
+                        readyState: 'ERROR',
+                        errorCode: 'STATIC_BUILD_NO_OUT_DIR',
+                        errorMessage: 'No Output Directory named "public" found',
+                        target: 'production',
+                    });
+                }
+                throw new Error(`Unexpected provider request: ${method} ${urlString}`);
+            });
+            vi.stubGlobal('fetch', providerFetch);
+
+            const worker = startDeploymentWorker({ concurrency: 2 });
+            try {
+                // Case 1: Accepted running Vercel deployment -> Stop -> PATCH /cancel -> CANCELED -> settled cancelled.
+                const depOk = await envCancelOk.deploy();
+                await vi.waitFor(async () => {
+                    const row = await db.deployment.findUniqueOrThrow({ where: { id: depOk } });
+                    const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+                    expect(row.state).toBe('running');
+                    expect(receipt?.pendingAtProvider?.providerDeploymentId).toBe('dpl_stop_ok');
+                }, { timeout: 5_000 });
+
+                const runningOk = await db.deployment.findUniqueOrThrow({ where: { id: depOk } });
+                const mountedReceipt = await inTx(async tx => {
+                    const receipt = await readDeploymentReceiptInTx(tx, accountId, {
+                        serverId, environmentId: envCancelOk.environmentId, deploymentId: depOk,
+                    });
+                    expect(receipt).toMatchObject({ ok: true, deployment: { state: 'running' }, cancellable: true });
+                    if (!receipt.ok) throw new Error(receipt.error);
+                    if (!hasDeploymentReceiptContentV1(receipt.deployment)) throw new Error('Running deployment receipt has no artifact');
+                    const opened = await readPlainDeploymentReceiptContentInTx(tx, accountId, { kind: 'account', accountId }, receipt.deployment);
+                    expect(opened).toMatchObject({ ok: true, content: { platform: expect.any(Object) } });
+                    if (!opened.ok || !opened.content) throw new Error('Running deployment receipt content is unavailable');
+                    return {
+                        observation: opened.content.platform?.observation,
+                        cancellable: projectDeploymentReceiptCancellableV1({ deployment: receipt.deployment, content: opened.content }, receipt.cancellable),
+                    };
+                });
+                expect(mountedReceipt).toMatchObject({
+                    observation: { state: 'running', providerDeploymentId: 'dpl_stop_ok' }, cancellable: true,
+                });
+                const stopOk = await inTx(tx => requestCancelDeploymentInTx(tx, accountId, {
+                    serverId,
+                    environmentId: envCancelOk.environmentId,
+                    deploymentId: depOk,
+                    expectedReceiptRevision: runningOk.revision,
+                }));
+                expect(stopOk.ok).toBe(true);
+
+                await vi.waitFor(async () => {
+                    const settled = await db.deployment.findUniqueOrThrow({ where: { id: depOk } });
+                    expect(settled.state).toBe('cancelled');
+                    expect(settled.settledAt).not.toBeNull();
+                    expect(readHostedDeploymentReceipt(settled.acceptedHostedOperation)?.pendingAtProvider).toBeUndefined();
+                }, { timeout: 5_000 });
+                expect(calls.some(call => call.method === 'PATCH' && call.url.includes('/v12/deployments/dpl_stop_ok/cancel'))).toBe(true);
+
+                // Late Stop on already-settled cancelled receipt must be a no-op keeping revision unchanged.
+                const settledOk = await db.deployment.findUniqueOrThrow({ where: { id: depOk } });
+                const lateOk = await inTx(tx => requestCancelDeploymentInTx(tx, accountId, {
+                    serverId,
+                    environmentId: envCancelOk.environmentId,
+                    deploymentId: depOk,
+                    expectedReceiptRevision: settledOk.revision,
+                }));
+                expect(lateOk).toMatchObject({ ok: true, state: 'cancelled', deploymentRevision: settledOk.revision });
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: depOk } })).resolves.toMatchObject({
+                    state: 'cancelled',
+                    revision: settledOk.revision,
+                });
+
+                // Case 2: Exact NO-MACHINE-PARITY-1218 case — Vercel settled ERROR / STATIC_BUILD_NO_OUT_DIR before cancel took effect.
+                const depErr = await envCancelError.deploy();
+                await vi.waitFor(async () => {
+                    const row = await db.deployment.findUniqueOrThrow({ where: { id: depErr } });
+                    const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+                    expect(row.state).toBe('running');
+                    expect(receipt?.pendingAtProvider?.providerDeploymentId).toBe('dpl_stop_err');
+                }, { timeout: 5_000 });
+
+                const runningErr = await db.deployment.findUniqueOrThrow({ where: { id: depErr } });
+                const stopErr = await inTx(tx => requestCancelDeploymentInTx(tx, accountId, {
+                    serverId,
+                    environmentId: envCancelError.environmentId,
+                    deploymentId: depErr,
+                    expectedReceiptRevision: runningErr.revision,
+                }));
+                expect(stopErr.ok).toBe(true);
+
+                await vi.waitFor(async () => {
+                    const settled = await db.deployment.findUniqueOrThrow({ where: { id: depErr } });
+                    expect(settled.state).toBe('failed');
+                    expect(settled.settledAt).not.toBeNull();
+                    expect(readHostedDeploymentReceipt(settled.acceptedHostedOperation)?.pendingAtProvider).toBeUndefined();
+                }, { timeout: 5_000 });
+                expect(calls.some(call => call.method === 'PATCH' && call.url.includes('/v12/deployments/dpl_stop_err/cancel'))).toBe(true);
+                expect(calls.some(call => call.method === 'GET' && call.url.includes('/v13/deployments/dpl_stop_err'))).toBe(true);
+
+                // Late Stop on already-settled failed receipt must leave revision unchanged.
+                const settledErr = await db.deployment.findUniqueOrThrow({ where: { id: depErr } });
+                const lateErr = await inTx(tx => requestCancelDeploymentInTx(tx, accountId, {
+                    serverId,
+                    environmentId: envCancelError.environmentId,
+                    deploymentId: depErr,
+                    expectedReceiptRevision: settledErr.revision,
+                }));
+                expect(lateErr).toMatchObject({ ok: true, state: 'failed', deploymentRevision: settledErr.revision });
+            } finally {
+                await worker.stop();
+            }
+        });
+    });
+
+    it('dispatches private-broker cancel once on running Stop and continues observing until terminal without repeating cancel', async () => {
+        await withHostedEnvironments(async ({ accountId, createHostedEnv }) => {
+            const envBrokerStop = await createHostedEnv('env-broker-running-stop');
+            let cancelCalls = 0;
+            let observeCalls = 0;
+
+            const brokerFetch = vi.fn<typeof fetch>(async (url, init) => {
+                const urlString = String(url);
+                const body = JSON.parse(String(init?.body ?? '{}'));
+                if (urlString.endsWith(DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1)) {
+                    return Response.json({
+                        ok: true,
+                        environmentId: body.request.environmentId,
+                        result: {
+                            v: 1,
+                            state: 'running',
+                            providerDeploymentId: 'dpl_broker_stop',
+                            observedAtMs: Date.now(),
+                        },
+                    });
+                }
+                if (urlString.endsWith('/v1/private/deployments/cancel')) {
+                    cancelCalls += 1;
+                    // Provider accepted cancel asynchronously; deployment is still running.
+                    return Response.json({
+                        ok: true,
+                        environmentId: envBrokerStop.environmentId,
+                        result: {
+                            v: 1,
+                            state: 'running',
+                            providerDeploymentId: 'dpl_broker_stop',
+                            observedAtMs: Date.now(),
+                        },
+                    });
+                }
+                if (urlString.endsWith(DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1)) {
+                    observeCalls += 1;
+                    return Response.json({
+                        ok: true,
+                        environmentId: envBrokerStop.environmentId,
+                        result: {
+                            v: 1,
+                            state: 'cancelled',
+                            providerDeploymentId: 'dpl_broker_stop',
+                            observedAtMs: Date.now(),
+                        },
+                    });
+                }
+                throw new Error(`Unexpected broker request: ${urlString}`);
+            });
+            vi.stubGlobal('fetch', brokerFetch);
+
+            const worker = startDeploymentWorker({ concurrency: 1 });
+            try {
+                const depId = await envBrokerStop.deploy();
+                await vi.waitFor(async () => {
+                    const row = await db.deployment.findUniqueOrThrow({ where: { id: depId } });
+                    const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+                    expect(row.state).toBe('running');
+                    expect(receipt?.pendingAtProvider?.providerDeploymentId).toBe('dpl_broker_stop');
+                }, { timeout: 5_000 });
+
+                const running = await db.deployment.findUniqueOrThrow({ where: { id: depId } });
+                const cancelled = await inTx(tx => requestCancelDeploymentInTx(tx, accountId, {
+                    serverId,
+                    environmentId: envBrokerStop.environmentId,
+                    deploymentId: depId,
+                    expectedReceiptRevision: running.revision,
+                }));
+                expect(cancelled.ok).toBe(true);
+
+                // First wake dispatches provider cancel once (returns still running).
+                await vi.waitFor(() => {
+                    expect(cancelCalls).toBe(1);
+                }, { timeout: 5_000 });
+
+                // Fast-forward nextObservationAtMs so the follow-up observation tick runs immediately.
+                const afterCancel = await db.deployment.findUniqueOrThrow({ where: { id: depId } });
+                const pendingReceipt = readHostedDeploymentReceipt(afterCancel.acceptedHostedOperation);
+                expect(pendingReceipt?.pendingAtProvider).toBeDefined();
+                if (pendingReceipt?.pendingAtProvider) {
+                    await db.deployment.update({
+                        where: { id: depId },
+                        data: {
+                            acceptedHostedOperation: {
+                                ...pendingReceipt,
+                                pendingAtProvider: { ...pendingReceipt.pendingAtProvider, nextObservationAtMs: Date.now() - 1 },
+                            },
+                        },
+                    });
+                }
+                publishHomeWorkerWake('deployment');
+
+                await vi.waitFor(async () => {
+                    const settled = await db.deployment.findUniqueOrThrow({ where: { id: depId } });
+                    expect(settled.state).toBe('cancelled');
+                    expect(settled.settledAt).not.toBeNull();
+                }, { timeout: 5_000 });
+                expect(cancelCalls).toBe(1);
+                expect(observeCalls).toBeGreaterThanOrEqual(1);
+            } finally {
+                await worker.stop();
+            }
+        });
+    });
+
+    it('fetches up to concurrency distinct-environment queued candidates in one findMany query per drain wave', async () => {
+        await withHostedEnvironments(async ({ createHostedEnv }) => {
+            const envs = await Promise.all([
+                createHostedEnv('env-batch-1'),
+                createHostedEnv('env-batch-2'),
+                createHostedEnv('env-batch-3'),
+                createHostedEnv('env-batch-4'),
+                createHostedEnv('env-batch-5'),
+            ]);
+            const queued: Array<{ deploymentId: string; operationId: string; environmentId: string }> = [];
+            for (let i = 0; i < envs.length; i += 1) {
+                const operationId = `0000001${i + 1}-0000-4000-8000-00000000000${i + 1}`;
+                const deploymentId = await envs[i]!.deploy(operationId);
+                queued.push({ deploymentId, operationId, environmentId: envs[i]!.environmentId });
+            }
+            const ordered = [...queued].sort((a, b) => (a.deploymentId < b.deploymentId ? -1 : a.deploymentId > b.deploymentId ? 1 : 0));
+
+            const fourStarted = deferred();
+            const releaseFirstWave = deferred();
+            const startedOperationIds: string[] = [];
+            let inFlight = 0;
+            let maxInFlight = 0;
+
+            vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_url, init) => {
+                const parsed = JSON.parse(String(init?.body ?? '{}')) as { request: { environmentId: string; operationId: string } };
+                startedOperationIds.push(parsed.request.operationId);
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                if (startedOperationIds.length === 4) fourStarted.resolve();
+                try {
+                    if (startedOperationIds.length <= 4) {
+                        await releaseFirstWave.promise;
+                    }
+                    return Response.json({
+                        ok: true,
+                        environmentId: parsed.request.environmentId,
+                        result: { v: 1, state: 'succeeded', providerDeploymentId: `dpl_${parsed.request.operationId}`, observedAtMs: Date.now() },
+                    });
+                } finally {
+                    inFlight -= 1;
+                }
+            }));
+
+            let findFirstCount = 0;
+            let findManyCount = 0;
+            const stopObserving = observeSqliteRequests({
+                before: request => {
+                    if (request.model !== 'Deployment') return;
+                    if ((request.args as { where?: { state?: string } }).where?.state !== 'queued') return;
+                    if (request.action === 'findFirst') findFirstCount += 1;
+                    if (request.action === 'findMany') findManyCount += 1;
+                },
+            });
+
+            const worker = startDeploymentWorker({ concurrency: 4 });
+            try {
+                await withTimeout(fourStarted.promise, 4_000, 'first wave of 4 concurrent deployments');
+                await new Promise(resolve => setTimeout(resolve, 25));
+
+                expect(findFirstCount).toBe(0);
+                expect(findManyCount).toBe(1);
+                expect(maxInFlight).toBe(4);
+                expect(startedOperationIds).toEqual(ordered.slice(0, 4).map(entry => entry.operationId));
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: ordered[4]!.deploymentId } })).resolves.toMatchObject({ state: 'queued' });
+
+                releaseFirstWave.resolve();
+                await worker.settled();
+
+                expect(findFirstCount).toBe(0);
+                expect(maxInFlight).toBe(4);
+                for (const entry of ordered) {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: entry.deploymentId } })).resolves.toMatchObject({ state: 'succeeded' });
+                }
+            } finally {
+                releaseFirstWave.resolve();
+                await worker.stop();
+                stopObserving();
+            }
+        });
+    });
+
+    it('continues claiming remaining batched candidates when an earlier candidate loses a claim race', async () => {
+        await withHostedEnvironments(async ({ createHostedEnv }) => {
+            const env1 = await createHostedEnv('env-race-1');
+            const env2 = await createHostedEnv('env-race-2');
+            const env3 = await createHostedEnv('env-race-3');
+            const entries = [
+                { operationId: '00000021-0000-4000-8000-000000000001', deploymentId: await env1.deploy('00000021-0000-4000-8000-000000000001') },
+                { operationId: '00000022-0000-4000-8000-000000000002', deploymentId: await env2.deploy('00000022-0000-4000-8000-000000000002') },
+                { operationId: '00000023-0000-4000-8000-000000000003', deploymentId: await env3.deploy('00000023-0000-4000-8000-000000000003') },
+            ].sort((a, b) => (a.deploymentId < b.deploymentId ? -1 : a.deploymentId > b.deploymentId ? 1 : 0));
+            const [first, second, third] = entries as [typeof entries[0], typeof entries[0], typeof entries[0]];
+
+            const completedOperationIds: string[] = [];
+            vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_url, init) => {
+                const parsed = JSON.parse(String(init?.body ?? '{}')) as { request: { environmentId: string; operationId: string } };
+                completedOperationIds.push(parsed.request.operationId);
+                return Response.json({
+                    ok: true,
+                    environmentId: parsed.request.environmentId,
+                    result: { v: 1, state: 'succeeded', providerDeploymentId: `dpl_${parsed.request.operationId}`, observedAtMs: Date.now() },
+                });
+            }));
+
+            let findFirstCount = 0;
+            let findManyCount = 0;
+            let raceInjected = false;
+            const stopObserving = observeSqliteRequests({
+                before: request => {
+                    if (request.model !== 'Deployment') return;
+                    if ((request.args as { where?: { state?: string } }).where?.state !== 'queued') return;
+                    if (request.action === 'findFirst') findFirstCount += 1;
+                    if (request.action === 'findMany') findManyCount += 1;
+                },
+                after: async request => {
+                    if (raceInjected || request.model !== 'Deployment') return;
+                    if (request.action !== 'findFirst' && request.action !== 'findMany') return;
+                    if ((request.args as { where?: { state?: string } }).where?.state !== 'queued') return;
+                    raceInjected = true;
+                    // Simulate another worker claiming the earliest candidate right after the batch query returns.
+                    await db.deployment.update({
+                        where: { id: first.deploymentId },
+                        data: { state: 'running', startedAt: new Date() },
+                    });
+                },
+            });
+
+            const worker = startDeploymentWorker({ concurrency: 4 });
+            try {
+                await worker.settled();
+
+                expect(raceInjected).toBe(true);
+                expect(findFirstCount).toBe(0);
+                expect(findManyCount).toBeGreaterThanOrEqual(1);
+                expect(completedOperationIds).toEqual([second.operationId, third.operationId]);
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: first.deploymentId } })).resolves.toMatchObject({ state: 'running' });
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: second.deploymentId } })).resolves.toMatchObject({ state: 'succeeded' });
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: third.deploymentId } })).resolves.toMatchObject({ state: 'succeeded' });
+            } finally {
+                await worker.stop();
+                stopObserving();
             }
         });
     });

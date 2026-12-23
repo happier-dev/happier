@@ -1,0 +1,171 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { Server } from 'socket.io';
+import { expect, it, vi } from 'vitest';
+
+import credentialAxios from '@/api/client/credentialAxios';
+import { createMachineSocketTransport } from '@/api/machine/connection/createMachineSocketTransport';
+import { configuration } from '@/configuration';
+import { prepareDaemonHomeIrohTransport } from '@/daemon/peer/iroh/daemonHomeIrohTransport';
+import { probeServerVersion } from '@/server/serverTest';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import {
+  fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport, prepareHomeCertificateTrial, resolveConfiguredHomeTransportForUrl,
+} from './resolveHomeTransportForUrl';
+
+const native = vi.hoisted(() => ({
+  prepareManagedHomeHttps: vi.fn(),
+  stopManagedHomeHttps: vi.fn(),
+}));
+// Replace the operating-system signer/listener boundary. Axios, fetch, polling and upgrade are real.
+vi.mock('@happier-dev/iroh-native/node', async importOriginal => ({
+  ...await importOriginal<typeof import('@happier-dev/iroh-native/node')>(),
+  loadIrohNodeNative: () => ({ available: true, native }),
+}));
+
+const admissionHeader = 'x-happier-home-client-certificate-admission';
+
+it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSocket connection', async () => {
+  const origin = 'https://managed-home.invalid:8443';
+  const endpoint = `${origin}/home`;
+  const capabilities = new Map([['home-admission', 'home'], ['account-admission', 'account'], ['renewed-admission', 'renewed']]);
+  let homeHandle = 'home';
+  let homeCapability = 'home-admission';
+  const seen: string[] = [];
+  const http = createServer((request, response) => {
+    const capability = request.headers[admissionHeader];
+    const binding = typeof capability === 'string' ? capabilities.get(capability) : undefined;
+    if (!binding) {
+      response.writeHead(403).end();
+      return;
+    }
+    seen.push(request.url ?? '');
+    if (request.url === '/home/redirect') {
+      response.writeHead(502, { 'x-happier-home-client-certificate-status': '307', location: '/home/v1/machines' }).end();
+      return;
+    }
+    if (request.url === '/home/off-origin') {
+      response.writeHead(502, { 'x-happier-home-client-certificate-status': '307', location: 'https://other.invalid:8443' }).end();
+      return;
+    }
+    if (request.url === '/home/expired') {
+      response.writeHead(502, { 'x-happier-home-client-certificate-failure': 'client_certificate_expired' }).end();
+      return;
+    }
+    if (request.url === '/home/stream') {
+      response.writeHead(200).write('partial');
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ path: request.url, binding }));
+  });
+  const socketServer = new Server(http, {
+    path: '/home/v1/updates/',
+    allowRequest: (request, callback) => callback(null, request.headers[admissionHeader] === homeCapability),
+  });
+  socketServer.engine.on('headers', (_headers, request) => {
+    if (request.headers[admissionHeader] === homeCapability) seen.push(request.url ?? '');
+  });
+  let upgraded: string | undefined;
+  socketServer.engine.on('connection', socket => {
+    socket.once('upgrade', (transport: typeof socket.transport) => { upgraded = transport.name; });
+  });
+  http.listen(0, '127.0.0.1');
+  await once(http, 'listening');
+  const port = (http.address() as AddressInfo).port;
+  native.prepareManagedHomeHttps.mockImplementation(async ({ reference }: { reference: string }) => reference === 'organization-managed-identity'
+    ? { handle: homeHandle, port, capability: homeCapability }
+    : { handle: 'account', port, capability: 'account-admission' });
+  native.stopManagedHomeHttps.mockResolvedValue(undefined);
+  const policy = (locked: boolean) => resolveInstalledOrganizationPolicy({ file: { status: 'present', raw: JSON.stringify({
+    schemaVersion: 4, organization: 'Example',
+    home: { url: endpoint, locked: true, clientCertificate: { reference: 'organization-managed-identity', locked } },
+    accountService: { url: `${origin}/account`, locked: true, clientCertificate: { reference: 'managed-account-identity', locked: true } },
+  }) } });
+  const originalPolicy = configuration.organizationPolicy;
+  const env = createEnvKeyScope(['NO_PROXY', 'no_proxy', 'HTTPS_PROXY', 'HAPPIER_DAEMON_STARTUP_SOURCE', 'HAPPIER_DAEMON_SERVICE_LABEL']);
+  env.patch({ NO_PROXY: 'managed-home.invalid:8443', HTTPS_PROXY: 'https://user:test%40password@proxy.invalid',
+    HAPPIER_DAEMON_STARTUP_SOURCE: 'manual', HAPPIER_DAEMON_SERVICE_LABEL: undefined });
+  Object.defineProperty(configuration, 'organizationPolicy', { value: policy(true) });
+  const { transport } = createMachineSocketTransport({
+    serverUrl: endpoint, token: 'fixture-token', machineId: 'fixture-machine', transports: ['polling', 'websocket'], env: process.env,
+  });
+  try {
+    homeHandle = 'trial';
+    const savedFiles = { origin, certificatePath: 'stale-certificate', keyPath: 'stale-key' };
+    await expect(prepareHomeCertificateTrial(endpoint, savedFiles)).rejects.toMatchObject({ code: 'client_certificate_unavailable' });
+    const trial = await prepareHomeCertificateTrial(endpoint, savedFiles, { savedFiles: true });
+    expect(await probeServerVersion(endpoint, trial?.fetch)).toEqual({ ok: true, url: `${endpoint}/health`, version: null });
+    await trial?.close();
+    expect(native.stopManagedHomeHttps).toHaveBeenCalledWith('trial');
+    homeHandle = 'home';
+    const discovery = await fetchWithConfiguredHomeTransport(`${endpoint}/v1/features?view=full`);
+    expect(discovery.clone().url).toBe(`${endpoint}/v1/features?view=full`);
+    expect(await discovery.json()).toEqual({ path: '/home/v1/features?view=full', binding: 'home' });
+    const redirected = await credentialAxios.get(`${endpoint}/redirect`);
+    expect(redirected.data).toEqual({ path: '/home/v1/machines', binding: 'home' });
+    expect(redirected.request).toBeUndefined();
+    expect(redirected.config.httpsAgent).toBeUndefined();
+    const stream = await credentialAxios.get<NodeJS.ReadableStream>(`${endpoint}/v1/machines`, { responseType: 'stream' });
+    expect(stream.data).not.toHaveProperty('req');
+    let payload = '';
+    for await (const chunk of stream.data) payload += String(chunk);
+    expect(JSON.parse(payload)).toEqual({ path: '/home/v1/machines', binding: 'home' });
+    const streamController = new AbortController();
+    const { data: openStream } = await credentialAxios.get<NodeJS.ReadableStream>(`${endpoint}/stream`, {
+      responseType: 'stream', signal: streamController.signal,
+    });
+    const streamError = once(openStream, 'error');
+    streamController.abort();
+    const [cancelled] = await streamError;
+    expect(cancelled).toMatchObject({ code: 'ERR_CANCELED' });
+    expect(Object.hasOwn(cancelled, 'request')).toBe(false);
+    expect(Object.hasOwn(cancelled, 'config')).toBe(false);
+    await expect(credentialAxios.get(`${endpoint}/off-origin`)).rejects.toMatchObject({ code: 'client_certificate_unavailable' });
+    const refusedRedirect = await fetchWithConfiguredHomeTransport(`${endpoint}/off-origin`, { redirect: 'manual' });
+    expect(refusedRedirect.status).toBe(307);
+    await expect(fetchWithConfiguredHomeTransport(`${endpoint}/off-origin`, { redirect: 'error' })).rejects.toThrow();
+    await expect(credentialAxios.get(`${endpoint}/expired`)).rejects.toMatchObject({ code: 'client_certificate_unavailable', reason: 'expired' });
+    const { createAccountServiceTransportFetch } = await import('./resolveHomeTransportForUrl');
+    const accountFetch = createAccountServiceTransportFetch();
+    expect(await (await accountFetch(`${origin}/account/v1/features`)).json())
+      .toEqual({ path: '/account/v1/features', binding: 'account' });
+    expect(await resolveConfiguredHomeTransportForUrl('https://managed-home.invalid:8444/home/v1/features')).toBeUndefined();
+    const daemonHome = await prepareDaemonHomeIrohTransport({ runtime: null, profile: { serverUrl: endpoint } });
+    await daemonHome.release();
+    expect(daemonHome.carrier).toBe('standard');
+    await transport.connect();
+    await expect.poll(() => upgraded).toBe('websocket');
+    expect(seen).toContainEqual(expect.stringContaining('transport=polling'));
+    expect(seen).toContainEqual(expect.stringContaining('transport=websocket'));
+    homeHandle = 'renewed';
+    homeCapability = 'renewed-admission';
+    expect(await (await fetchWithRecheckedHomeTransport(`${endpoint}/v1/features`)).json())
+      .toEqual({ path: '/home/v1/features', binding: 'renewed' });
+    expect(native.stopManagedHomeHttps).toHaveBeenCalledWith('home');
+    expect(native.prepareManagedHomeHttps).toHaveBeenLastCalledWith(expect.objectContaining({
+      origin, reference: 'organization-managed-identity', proxy: null, previousHandle: 'home',
+    }));
+    env.patch({ NO_PROXY: 'unrelated.invalid' });
+    homeHandle = 'proxy';
+    await fetchWithRecheckedHomeTransport(`${endpoint}/v1/features`).then(response => response.body?.cancel());
+    expect(native.prepareManagedHomeHttps).toHaveBeenLastCalledWith({
+      origin,
+      reference: 'organization-managed-identity',
+      proxy: { url: 'https://proxy.invalid/', authorization: 'Basic dXNlcjp0ZXN0QHBhc3N3b3Jk' },
+    });
+    Object.defineProperty(configuration, 'organizationPolicy', { value: policy(false) });
+    expect(await resolveConfiguredHomeTransportForUrl(`${endpoint}/v1/features`)).toBeDefined();
+    expect(await (await fetchWithRecheckedHomeTransport(`${endpoint}/v1/features`)).json())
+      .toEqual({ path: '/home/v1/features', binding: 'renewed' });
+  } finally {
+    await transport.destroy();
+    Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy });
+    env.restore();
+    const { prepareConfiguredManagedCertificateForUrl } = await import('./resolveHomeTransportForUrl');
+    prepareConfiguredManagedCertificateForUrl?.('https://unrelated.invalid', 'home');
+    prepareConfiguredManagedCertificateForUrl?.('https://unrelated.invalid', 'accountService');
+    await socketServer.close();
+  }
+});

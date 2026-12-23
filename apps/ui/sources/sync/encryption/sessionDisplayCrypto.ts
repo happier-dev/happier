@@ -1,6 +1,6 @@
 import {
     createSessionOwnerDisplayOpenerV1,
-    createSessionOwnerMetadataOpenerV1,
+    createSessionOwnerMetadataResultOpenerV1,
     openSessionOwnerDisplayEnvelopeV1,
     openSessionSharedDisplayEnvelopeV1,
     sealSessionOwnerDisplayEnvelopeV1,
@@ -28,8 +28,6 @@ import type { Encryption } from './encryption';
 export type SessionOwnerWriteContent = Readonly<{
     material: AccountScopedContentCryptoMaterial | null;
     writePolicy: AdmittedAccountWritePolicy;
-    /** The Account's recovery key was replaced: only the current root opens a new Session key. */
-    recoveryRotated?: true;
 }>;
 
 export async function resolveSessionOwnerContentForWrite(params: Readonly<{
@@ -58,8 +56,7 @@ export async function resolveSessionOwnerContentForWrite(params: Readonly<{
             accountCurrentness: { mode: identity.mode, contentKeyFingerprint: identity.contentKeyFingerprint ?? null },
             serverId: params.serverId, includeContentRoot: true })?.material.contentRoot?.slice();
     if (!root) throw new AccountScopedContentRootRequiredError();
-    return { material: { type: 'contentRoot', contentRoot: root }, writePolicy, release: () => root.fill(0),
-        ...(identity.rotatedContentKeyFingerprint ? { recoveryRotated: true as const } : {}) };
+    return { material: { type: 'contentRoot', contentRoot: root }, writePolicy, release: () => root.fill(0) };
 }
 
 export type SessionDisplayCipher = Readonly<{
@@ -88,9 +85,9 @@ export function createSessionListOwnerContentReader(params: Readonly<{
     let readMaterial: ReturnType<typeof createCurrentAccountMaterialReader> | undefined;
     let rotatedMaterial: AccountScopedContentCryptoMaterial | null = null;
     let openDisplay: ReturnType<typeof createSessionOwnerDisplayOpenerV1> | undefined;
-    let openMetadata: ReturnType<typeof createSessionOwnerMetadataOpenerV1> | undefined;
+    let openMetadata: ReturnType<typeof createSessionOwnerMetadataResultOpenerV1> | undefined;
     let history: ReturnType<typeof createAccountScopedStoredContentHistoryReader> | undefined;
-    const preparedMetadata = new Map<string, ReturnType<ReturnType<typeof createSessionOwnerMetadataOpenerV1>>>();
+    const preparedMetadata = new Map<string, ReturnType<ReturnType<typeof createSessionOwnerMetadataResultOpenerV1>>>();
     const disposeHistory = () => {
         history?.dispose();
         history = undefined;
@@ -106,7 +103,7 @@ export function createSessionListOwnerContentReader(params: Readonly<{
         openMetadata = undefined;
     };
     const openCurrentMetadata = (material: AccountScopedContentCryptoMaterial, ciphertext: string) =>
-        (openMetadata ??= createSessionOwnerMetadataOpenerV1(material))(ciphertext);
+        (openMetadata ??= createSessionOwnerMetadataResultOpenerV1(material))(ciphertext);
     return {
         setCurrentness: syncCurrentness,
         disposeHistory,
@@ -135,22 +132,21 @@ export function createSessionListOwnerContentReader(params: Readonly<{
             const material = rotatedMaterial;
             if (!history || !material || preparedMetadata.has(ciphertext)) return;
             const current = openCurrentMetadata(material, ciphertext);
-            if (current) {
+            if (current.ok || current.reason !== 'invalid_ciphertext') {
                 preparedMetadata.set(ciphertext, current);
                 return;
             }
             const opened = await history.open({ kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND, mode: 'e2ee',
                 content: { t: 'encrypted', c: ciphertext } }, predecessorHistory => {
-                const metadata = predecessorHistory
-                    ? createSessionOwnerMetadataOpenerV1(material, predecessorHistory)(ciphertext) : null;
-                return { status: metadata ? 'available' : 'unavailable', metadata };
+                const result = predecessorHistory
+                    ? createSessionOwnerMetadataResultOpenerV1(material, predecessorHistory)(ciphertext) : current;
+                return { status: result.ok || result.reason !== 'invalid_ciphertext' ? 'settled' : 'unavailable', result };
             });
-            if (captured === identity) preparedMetadata.set(ciphertext, opened.metadata);
+            if (captured === identity) preparedMetadata.set(ciphertext, opened.result);
         },
         openAccountOwnerMetadata(material: AccountScopedContentCryptoMaterial, ciphertext: string) {
             // The caller validated the envelope and read this operation's current material above.
-            return preparedMetadata.has(ciphertext) ? preparedMetadata.get(ciphertext) ?? null
-                : openCurrentMetadata(material, ciphertext);
+            return preparedMetadata.get(ciphertext) ?? openCurrentMetadata(material, ciphertext);
         },
         openOwnerDisplay(envelope: unknown) {
             if (!identity) return { ok: false as const, reason: 'crypto_unavailable' as const };

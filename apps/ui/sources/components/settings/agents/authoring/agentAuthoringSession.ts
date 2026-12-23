@@ -17,11 +17,14 @@ export type AgentAuthoringIntent =
     /** Configure one custom ACP agent through the `agents.acp.backends.*` actions. */
     | 'configureAcpBackend'
     /** Add a new agent, choosing between an ACP backend and a plugin. */
-    | 'addAgent';
+    | 'addAgent'
+    /** Draft a Crew with the user and create it through the ordinary Crew Action. */
+    | 'createCrew';
 
 const PROMPT_KEY = {
     configureAcpBackend: 'settingsAgents.authoring.configureAcpBackendPrompt',
     addAgent: 'settingsAgents.authoring.addAgentPrompt',
+    createCrew: 'crews.describePrompt',
 } as const satisfies Record<AgentAuthoringIntent, string>;
 
 /**

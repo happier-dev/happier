@@ -391,24 +391,50 @@ export async function settlePolarCustomerReferralCreditsInTx(
 }
 
 const availablePolarCredit = { state: 'qualified', appleCodeDigest: null, playDeferralEndsAt: null } as const;
+const REFERRAL_CREDIT_MAX_CONCURRENCY = 6;
 
-/** One earned credit can cover one invoice across the eligible monthly products. */
-export async function preparePolarCustomerReferralCredit(
+type AvailablePolarReferralReward = Readonly<{
+    firstOrderId: string;
+    friendAmountMinor: number;
+    polarDiscountId: string | null;
+}>;
+
+async function runBoundedReferralCreditWorkers<T>(
+    items: readonly T[],
+    work: (item: T) => Promise<void>,
+): Promise<void> {
+    const maxConcurrency = Math.min(REFERRAL_CREDIT_MAX_CONCURRENCY, items.length);
+    if (maxConcurrency === 0) return;
+    let nextIndex = 0;
+    let workerFailed = false;
+    const worker = async (): Promise<void> => {
+        while (!workerFailed && nextIndex < items.length) {
+            const item = items[nextIndex++]!;
+            try {
+                await work(item);
+            } catch (error) {
+                workerFailed = true;
+                throw error;
+            }
+        }
+    };
+    const settled = await Promise.allSettled(Array.from({ length: maxConcurrency }, () => worker()));
+    const rejected = settled.find((item): item is PromiseRejectedResult => item.status === 'rejected');
+    if (rejected) throw rejected.reason;
+}
+
+async function preparePolarCustomerReferralCreditWithReward(
     polar: Pick<PolarReferralDiscountClient, 'createReferralDiscount'>,
     accountId: string,
     productId: string,
     config: PlansConfigV1,
+    loadReward: () => Promise<AvailablePolarReferralReward | null>,
 ): Promise<string | null> {
     const prices = config.plans.flatMap(({ prices }) => prices).flatMap(price =>
         price.interval === 'month' && price.currency.toLowerCase() === 'usd' && price.amountMinor > 0 && price.polarProductId
             ? [{ productId: price.polarProductId, amountMinor: price.amountMinor }] : []);
     if (!prices.some(price => price.productId === productId)) return null;
-    const availableCredit = { ...availablePolarCredit, referrerId: accountId };
-    const reward = await db.customerReferralReward.findFirst({
-        where: availableCredit,
-        orderBy: [{ earnedAt: 'asc' }, { firstOrderId: 'asc' }],
-        select: { firstOrderId: true, friendAmountMinor: true, polarDiscountId: true },
-    });
+    const reward = await loadReward();
     if (!reward) return null;
     if (reward.polarDiscountId) return reward.polarDiscountId;
     // Polar bounds a fixed discount by the invoice subtotal, including on a cheaper plan.
@@ -416,6 +442,7 @@ export async function preparePolarCustomerReferralCredit(
     if (amount <= 0) return null;
     const products = [...new Set(prices.map(price => price.productId))];
     const created = await polar.createReferralDiscount(products, amount, 'reward');
+    const availableCredit = { ...availablePolarCredit, referrerId: accountId };
     const { count } = await db.customerReferralReward.updateMany({
         where: { ...availableCredit, firstOrderId: reward.firstOrderId, polarDiscountId: null },
         data: { polarDiscountId: created },
@@ -428,12 +455,29 @@ export async function preparePolarCustomerReferralCredit(
     return winner?.polarDiscountId ?? null;
 }
 
+/** One earned credit can cover one invoice across the eligible monthly products. */
+export async function preparePolarCustomerReferralCredit(
+    polar: Pick<PolarReferralDiscountClient, 'createReferralDiscount'>,
+    accountId: string,
+    productId: string,
+    config: PlansConfigV1,
+): Promise<string | null> {
+    return preparePolarCustomerReferralCreditWithReward(polar, accountId, productId, config, () =>
+        db.customerReferralReward.findFirst({
+            where: { ...availablePolarCredit, referrerId: accountId },
+            orderBy: [{ earnedAt: 'asc' }, { firstOrderId: 'asc' }],
+            select: { firstOrderId: true, friendAmountMinor: true, polarDiscountId: true },
+        }),
+    );
+}
+
 async function preparePolarReferralCreditForRenewal(
     polar: PolarReferralDiscountClient,
     accountId: string,
     config: PlansConfigV1,
     subscriptions: readonly PolarSubscription[],
     env: NodeJS.ProcessEnv,
+    preloadedReward: AvailablePolarReferralReward,
 ): Promise<void> {
     const match = selectPolarAccountPlanSubscription(subscriptions, config, env);
     if (match.status !== 'single') return;
@@ -441,7 +485,13 @@ async function preparePolarReferralCreditForRenewal(
     const productId = subscription.product_id;
     if (!isMonthlySubscription(subscription) || subscription.status !== 'active' || subscription.cancel_at_period_end !== false
         || subscription.discount_id !== null || !productId || subscription.currency?.toLowerCase() !== 'usd') return;
-    const discountId = await preparePolarCustomerReferralCredit(polar, accountId, productId, config);
+    const discountId = await preparePolarCustomerReferralCreditWithReward(
+        polar,
+        accountId,
+        productId,
+        config,
+        async () => preloadedReward,
+    );
     if (discountId) await polar.setReferralDiscount(subscription.id, discountId);
 }
 
@@ -451,31 +501,37 @@ export async function schedulePolarReferralCreditsForRenewal(
     referrers: ReadonlyMap<string, readonly PolarSubscription[] | null>,
     env: NodeJS.ProcessEnv,
 ): Promise<void> {
-    if (!polar.listSubscriptionsForRef || !polar.createReferralDiscount || !polar.setReferralDiscount) return;
+    const listSubscriptionsForRef = polar.listSubscriptionsForRef;
+    if (!listSubscriptionsForRef || !polar.createReferralDiscount || !polar.setReferralDiscount || referrers.size === 0) return;
     const discountClient = {
         createReferralDiscount: polar.createReferralDiscount,
         setReferralDiscount: polar.setReferralDiscount,
     };
-    const needsSubscriptions = Array.from(referrers).flatMap(([accountId, subscriptions]) =>
-        subscriptions === null ? [accountId] : []);
-    const accountsWithCredits = new Set<string>();
-    for (const accountIds of portableQueryChunks({ values: needsSubscriptions, bindingsPerValue: 1, fixedBindings: 3 })) {
-        const eligible = await db.customerReferralReward.groupBy({
-            by: ['referrerId'],
-            where: { ...availablePolarCredit, referrerId: { in: [...accountIds] } },
+    const earliestRewardByReferrer = new Map<string, AvailablePolarReferralReward>();
+    for (const referrerIds of portableQueryChunks({ values: [...referrers.keys()], bindingsPerValue: 1, fixedBindings: 3 })) {
+        const rows = await db.customerReferralReward.findMany({
+            where: { ...availablePolarCredit, referrerId: { in: [...referrerIds] } },
+            orderBy: [{ earnedAt: 'asc' }, { firstOrderId: 'asc' }],
+            select: { referrerId: true, firstOrderId: true, friendAmountMinor: true, polarDiscountId: true },
         });
-        for (const { referrerId } of eligible) accountsWithCredits.add(referrerId);
+        for (const row of rows) {
+            if (!earliestRewardByReferrer.has(row.referrerId)) {
+                earliestRewardByReferrer.set(row.referrerId, row);
+            }
+        }
     }
-    for (const [accountId, knownSubscriptions] of referrers) {
-        if (knownSubscriptions === null && !accountsWithCredits.has(accountId)) continue;
+    const referrerEntries = [...referrers.entries()].filter(([accountId]) => earliestRewardByReferrer.has(accountId));
+    await runBoundedReferralCreditWorkers(referrerEntries, async ([accountId, knownSubscriptions]) => {
+        const reward = earliestRewardByReferrer.get(accountId);
+        if (!reward) return;
         try {
-            const subscriptions = knownSubscriptions ?? await polar.listSubscriptionsForRef(accountId);
-            await preparePolarReferralCreditForRenewal(discountClient, accountId, config, subscriptions, env);
+            const subscriptions = knownSubscriptions ?? await listSubscriptionsForRef(accountId);
+            await preparePolarReferralCreditForRenewal(discountClient, accountId, config, subscriptions, env, reward);
         } catch (error) {
             if (!(error instanceof PolarRequestError)) throw error;
             log({ module: 'billing', level: 'warn' }, 'Polar referral credit remains available for a later invoice');
         }
-    }
+    });
 }
 
 export async function schedulePlayReferralCredits(
@@ -505,61 +561,47 @@ export async function schedulePlayReferralCredits(
         }
     }
     const referrerEntries = [...referrers.entries()].filter(([referrerId]) => earliestRewardByReferrer.has(referrerId));
-    const maxConcurrency = Math.min(6, referrerEntries.length);
-    let nextIndex = 0;
-    let workerFailed = false;
-    const worker = async (): Promise<void> => {
-        while (!workerFailed && nextIndex < referrerEntries.length) {
-            const [referrerId, knownSubscriber] = referrerEntries[nextIndex++]!;
-            const reward = earliestRewardByReferrer.get(referrerId);
-            if (!reward) continue;
-            try {
-                const subscriber = knownSubscriber ?? await revenueCat.readSubscriber(referrerId);
-                const { plan } = deriveRevenueCatFacts(subscriber, config.plans, now);
-                if (plan?.source !== 'play' || !plan.renews || plan.voiceBillingBlocked || !plan.endsAt) continue;
-                const productId = subscriber?.entitlements[plan.planId]?.product_identifier;
-                const subscription = productId === undefined ? undefined : subscriber?.subscriptions[productId];
-                const price = config.plans.find(({ id }) => id === plan.planId)?.prices.find(price =>
-                    readPlanStoreProductId(price, 'play_store') === productId && price.interval === 'month' && price.currency.toLowerCase() === 'usd');
-                if (!productId || !subscription || subscription.ownership_type === 'FAMILY_SHARED' || !price || price.amountMinor <= 0) continue;
-                const currentExpiry = plan.endsAt.getTime();
-                const days = Math.floor(30 * customerReferralRewardValue(price.amountMinor, reward.friendAmountMinor) / price.amountMinor);
-                if (days < 1) continue;
-                let expiry = reward.playDeferralEndsAt;
-                if (expiry) {
-                    if (reward.playDeferralProductId !== productId || currentExpiry > expiry.getTime()) continue;
-                } else {
-                    expiry = new Date(currentExpiry + days * MILLIS_PER_DAY);
-                    const { count } = await db.customerReferralReward.updateMany({
-                        where: { firstOrderId: reward.firstOrderId, state: 'qualified', appleCodeDigest: null, polarDiscountId: null, playDeferralEndsAt: null },
-                        data: { playDeferralProductId: productId, playDeferralEndsAt: expiry },
-                    });
-                    if (count === 0) continue;
-                }
-                // Retry the same absolute expiry. A provider response lost after
-                // application is acknowledged by the next verified subscriber read.
-                if (currentExpiry < expiry.getTime()) {
-                    const updated = await deferPlaySubscription(referrerId, productId, expiry.getTime());
-                    if (Date.parse(updated.subscriptions[productId]?.expires_date ?? '') !== expiry.getTime()) continue;
-                }
-                await db.customerReferralReward.updateMany({
-                    where: { firstOrderId: reward.firstOrderId, state: 'qualified', playDeferralEndsAt: expiry },
-                    data: { state: 'applied', deliveredAt: now },
+    await runBoundedReferralCreditWorkers(referrerEntries, async ([referrerId, knownSubscriber]) => {
+        const reward = earliestRewardByReferrer.get(referrerId);
+        if (!reward) return;
+        try {
+            const subscriber = knownSubscriber ?? await revenueCat.readSubscriber(referrerId);
+            const { plan } = deriveRevenueCatFacts(subscriber, config.plans, now);
+            if (plan?.source !== 'play' || !plan.renews || plan.voiceBillingBlocked || !plan.endsAt) return;
+            const productId = subscriber?.entitlements[plan.planId]?.product_identifier;
+            const subscription = productId === undefined ? undefined : subscriber?.subscriptions[productId];
+            const price = config.plans.find(({ id }) => id === plan.planId)?.prices.find(price =>
+                readPlanStoreProductId(price, 'play_store') === productId && price.interval === 'month' && price.currency.toLowerCase() === 'usd');
+            if (!productId || !subscription || subscription.ownership_type === 'FAMILY_SHARED' || !price || price.amountMinor <= 0) return;
+            const currentExpiry = plan.endsAt.getTime();
+            const days = Math.floor(30 * customerReferralRewardValue(price.amountMinor, reward.friendAmountMinor) / price.amountMinor);
+            if (days < 1) return;
+            let expiry = reward.playDeferralEndsAt;
+            if (expiry) {
+                if (reward.playDeferralProductId !== productId || currentExpiry > expiry.getTime()) return;
+            } else {
+                expiry = new Date(currentExpiry + days * MILLIS_PER_DAY);
+                const { count } = await db.customerReferralReward.updateMany({
+                    where: { firstOrderId: reward.firstOrderId, state: 'qualified', appleCodeDigest: null, polarDiscountId: null, playDeferralEndsAt: null },
+                    data: { playDeferralProductId: productId, playDeferralEndsAt: expiry },
                 });
-            } catch (error) {
-                if (!(error instanceof RevenueCatRequestError)) {
-                    workerFailed = true;
-                    throw error;
-                }
-                log({ module: 'billing', level: 'warn' }, 'Play referral credit remains available for a later renewal');
+                if (count === 0) return;
             }
+            // Retry the same absolute expiry. A provider response lost after
+            // application is acknowledged by the next verified subscriber read.
+            if (currentExpiry < expiry.getTime()) {
+                const updated = await deferPlaySubscription(referrerId, productId, expiry.getTime());
+                if (Date.parse(updated.subscriptions[productId]?.expires_date ?? '') !== expiry.getTime()) return;
+            }
+            await db.customerReferralReward.updateMany({
+                where: { firstOrderId: reward.firstOrderId, state: 'qualified', playDeferralEndsAt: expiry },
+                data: { state: 'applied', deliveredAt: now },
+            });
+        } catch (error) {
+            if (!(error instanceof RevenueCatRequestError)) throw error;
+            log({ module: 'billing', level: 'warn' }, 'Play referral credit remains available for a later renewal');
         }
-    };
-    if (maxConcurrency > 0) {
-        const settled = await Promise.allSettled(Array.from({ length: maxConcurrency }, () => worker()));
-        const rejected = settled.find((item): item is PromiseRejectedResult => item.status === 'rejected');
-        if (rejected) throw rejected.reason;
-    }
+    });
 }
 
 /** Replayed webhooks can finish provider removal after the ledger has committed. */
@@ -571,25 +613,9 @@ export async function removeRevokedPolarReferralCredits(
         where: { state: 'revoked', polarDiscountId: { not: null }, OR: [{ firstOrderId: orderId }, { renewalOrderId: orderId }] },
         select: { referrerId: true, polarDiscountId: true },
     });
-    const maxConcurrency = Math.min(6, rewards.length);
-    let nextIndex = 0;
-    let workerFailed = false;
-    const worker = async (): Promise<void> => {
-        while (!workerFailed && nextIndex < rewards.length) {
-            const { referrerId, polarDiscountId } = rewards[nextIndex++]!;
-            try {
-                const subscriptions = await polar.listSubscriptionsForRef(referrerId);
-                const applied = subscriptions.find(subscription => subscription.discount_id === polarDiscountId);
-                if (applied) await polar.setReferralDiscount(applied.id, null);
-            } catch (error) {
-                workerFailed = true;
-                throw error;
-            }
-        }
-    };
-    if (maxConcurrency > 0) {
-        const settled = await Promise.allSettled(Array.from({ length: maxConcurrency }, () => worker()));
-        const rejected = settled.find((item): item is PromiseRejectedResult => item.status === 'rejected');
-        if (rejected) throw rejected.reason;
-    }
+    await runBoundedReferralCreditWorkers(rewards, async ({ referrerId, polarDiscountId }) => {
+        const subscriptions = await polar.listSubscriptionsForRef(referrerId);
+        const applied = subscriptions.find(subscription => subscription.discount_id === polarDiscountId);
+        if (applied) await polar.setReferralDiscount(applied.id, null);
+    });
 }

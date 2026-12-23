@@ -2,7 +2,8 @@ import { expect, it } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 
-import { canUseLocalRuntimeAccount, canUseLocalRuntimeReviewAccount, isRequesterLaunchAdmissionCurrent } from './requesterWorkAttribution';
+import { canUseLocalRuntimeAccount, canUseLocalRuntimeReviewAccount, isRequesterLaunchAdmissionCurrent,
+  readAdmittedActionRequesterAccountId } from './requesterWorkAttribution';
 
 it('retains independent API credential and caller scope alongside original own Account custody', async () => {
   const binding = {
@@ -152,4 +153,36 @@ it('allows an admitted own-Account Workflow approval replay bootstrap to use loc
   // Revoked Machine admission fails closed.
   current = false;
   expect(await canUseLocalRuntimeAccount(workflowReplayContext, 'owner', 'home')).toBe(false);
+});
+
+type AdmittedContext = NonNullable<Parameters<typeof readAdmittedActionRequesterAccountId>[0]>;
+const carried = { serverId: 'home', accountId: 'account-b', machineId: 'machine', installationId: 'installation' };
+const admission = { actorAccountId: 'account-b', custodianAccountId: 'account-a', machineId: 'machine',
+  installationId: 'installation', role: 'use' as const, encryptionMode: 'plain' as const };
+const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-home-root', binding: {
+  accountId: 'account-b', custodianAccountId: 'account-a', serverIdentityId: 'home', machineId: 'machine',
+  installationId: 'installation', actionId: 'action.invoke', requestId: 'request', requestEnvelopeDigest: 'a'.repeat(43),
+  target: { kind: 'machine', machineId: 'machine' }, accountEncryptionMode: 'plain', admittedMachineRole: 'use',
+  authentication: { kind: 'account', tokenEpoch: 1 } } });
+
+it.each([
+  ['a Machine admission', { machineAdmission: admission }, 'account-b'],
+  ['a signed caller authorization', { callerInputAuthorization: signed }, 'account-b'],
+  ['a signed Action authorization', { externalActionExecutionAuthorization: signed }, 'account-b'],
+  ['a requester bootstrap', { requesterSessionBootstrap: { attribution: carried } }, 'account-b'],
+  ['an inherited attribution', { requesterWorkAttributionV1: carried }, 'account-b'],
+  ['a Workflow requester', { admittedHostWorkflowRequester: admission }, 'account-b'],
+  ['a local sign-in', { authenticatedLocalRootCustody: { ...carried, serverIdentityId: 'home' } }, 'account-b'],
+  ['a saved health check', { admittedSavedHealthCheck: { accountId: 'account-b' } }, 'account-b'],
+  ['an API credential', { externalActionCredential: { accountId: 'account-b' } }, undefined],
+  ['a Session origin', { sessionActionOrigin: { sessionId: 'session' } }, undefined],
+  ['a Session receipt', { rpcSessionAuthorization: { kind: 'session.write', sessionId: 'session' } }, undefined],
+])('reads the requester from %s instead of the installed Account', (_kind, authority, expected) => {
+  const context = { runtimeAccountId: 'account-a', serverId: 'home', ...authority } as unknown as AdmittedContext;
+  expect(readAdmittedActionRequesterAccountId(context)).toBe(expected);
+});
+
+it('reads the installed Account when a call carries no other authority', () => {
+  expect(readAdmittedActionRequesterAccountId({ runtimeAccountId: 'account-a' })).toBe('account-a');
+  expect(readAdmittedActionRequesterAccountId({})).toBeUndefined();
 });

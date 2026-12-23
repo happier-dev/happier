@@ -16,8 +16,10 @@ import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/libra
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { logger } from '@/ui/logger';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { deriveExecutionRunWorkerUpdateLocalId } from '@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate';
 import { classifyHomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
 import { renderRunFollowNotice } from './sessionFollowNotice';
+import { isExecutionRunTerminalDeliveredToParent } from '@/daemon/executionRunRegistry';
 
 export type SessionFollowQueuedDelivery = Readonly<{
   delivery: SessionFollowInputV1;
@@ -122,6 +124,16 @@ export type SessionFollowReconciledContext = SessionFollowPreparedContext & Read
   recheckAdmission: (signal: AbortSignal) => Promise<boolean>;
 }>;
 
+type SessionFollowReconcileOptions = Readonly<{
+  signal: AbortSignal;
+  maxFollowContextUtf8Bytes?: number | null;
+  deliveryIntent?: 'natural' | 'wake';
+  executionRunId?: string;
+  followDeliveries?: readonly SessionFollowQueuedDelivery[];
+  /** Parent reports already fitted to this turn, keyed by their completion identity. */
+  preparedExecutionRunReports?: ReadonlyMap<string, WorkerUpdateV1>;
+}>;
+
 type SessionFollowAdmissionObservationEntry = SessionFollowPendingObservationV1 & Readonly<{
   voiceExpected?: SessionFollowPendingObservationV1['delivered'] | null;
   voicePolicySelected?: boolean;
@@ -183,13 +195,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
   intakeDiscussionObservation?: (input: Readonly<{ observation: SessionFollowDiscussionPendingObservationV1; signal: AbortSignal }>) => Promise<boolean>;
   /** Evidence-backed allowance from the final provider-context owner; null/absent disables optional Follow. */
   maxFollowContextUtf8Bytes?: number | null;
-}>): (options: Readonly<{
-  signal: AbortSignal;
-  maxFollowContextUtf8Bytes?: number | null;
-  deliveryIntent?: 'natural' | 'wake';
-  executionRunId?: string;
-  followDeliveries?: readonly SessionFollowQueuedDelivery[];
-}>) => Promise<SessionFollowReconciledContext | null> {
+}>): (options: SessionFollowReconcileOptions) => Promise<SessionFollowReconciledContext | null> {
   // Retain unsettled acceptance requests through typed retryable refusals.
   // The durable edge remains authoritative after success or a terminal refusal.
   type PendingAcknowledgement = Readonly<{
@@ -203,8 +209,6 @@ export function createSessionFollowContextReconciler(input: Readonly<{
     !('kind' in observation) && observation.observed.turn !== null
     && update !== undefined
     && update.wake !== 'published' && !(update.workerKind === 'session' && update.ownerState === 'needs_input');
-  type Options = Readonly<{ signal: AbortSignal; maxFollowContextUtf8Bytes?: number | null;
-    deliveryIntent?: 'natural' | 'wake'; executionRunId?: string; followDeliveries?: readonly SessionFollowQueuedDelivery[] }>;
   const pendingRunAcknowledgements = new Set<() => Promise<void>>();
   const isUnsettledOriginalAcknowledgement = (error: string) => error === 'retryable'
     || error === 'stale_publisher_generation' || error === 'provider_acceptance_unverified';
@@ -217,7 +221,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
       && sameStrictJsonValue(observation.delivery, delivery))) return null;
     return current.publisherGeneration;
   };
-  const reconcileSessions = async ({ signal, maxFollowContextUtf8Bytes: invocationAllowance, deliveryIntent = 'natural', executionRunId, followDeliveries = [] }: Options,
+  const reconcileSessions = async ({ signal, maxFollowContextUtf8Bytes: invocationAllowance, deliveryIntent = 'natural', executionRunId, followDeliveries = [] }: SessionFollowReconcileOptions,
     withdrawnFollowLocalInputIds: string[]): Promise<SessionFollowReconciledContext | null> => {
     if (signal.aborted) return null;
     // Reuse the host's next preparation boundary; no rearm/timer or second
@@ -963,26 +967,44 @@ export function createSessionFollowContextReconciler(input: Readonly<{
         && observation.destinationSessionId === input.session.sessionId ? [[observation.localInputId, observation] as const] : []));
     const observedRuns = indexRuns(observed.observations);
     const runWorkerEvents: NonNullable<SessionFollowPreparedContext['workerUpdateEvents']>[number][] = [];
+    const observedOutcomesByInput = new Map<string, WorkerUpdateV1>();
     let remainingBytes = Math.max(0, (options.maxFollowContextUtf8Bytes ?? input.maxFollowContextUtf8Bytes ?? 0)
       - measureSessionFollowUtf8Bytes(renderSessionInputContextPromptV1({ sessionFollowUpdates: sessions?.updates,
         workerUpdates: sessions?.workerUpdates, transformedUserText: '' })));
+    // One completion, one parent Turn: a Follow of this Session's own Run attempt whose direct report already
+    // reached the provider is withdrawn through the existing pre-dispatch path instead of delivered again.
+    const deliveredDirectly = new Set((await Promise.all(queued.map(async entry => {
+      const original = entry.delivery.original;
+      return 'terminalEventId' in original && 'sessionId' in original.source
+        && original.source.sessionId === input.session.sessionId && observedRuns.has(entry.localInputId)
+        && await isExecutionRunTerminalDeliveredToParent({ runId: original.source.runId,
+          sessionId: original.source.sessionId, terminalEventId: original.terminalEventId }) ? [entry.localInputId] : [];
+    }))).flat());
     const admitted = queued.filter(entry => {
       const observation = observedRuns.get(entry.localInputId);
       if (!observation || observation.disposition === 'withdrawn' || !selectsRunIntake(observation.effectiveDelivery)
         || !sameStrictJsonValue(observation.delivery, entry.delivery)) return false;
       if (!('terminalEventId' in entry.delivery.original && 'sessionId' in entry.delivery.original.source)) return true;
+      if (deliveredDirectly.has(entry.localInputId)) {
+        if (!withdrawnFollowLocalInputIds.includes(entry.localInputId)) withdrawnFollowLocalInputIds.push(entry.localInputId);
+        return false;
+      }
       const update = observation.workerUpdate;
       // A terminal notice cannot consume its original before the typed outcome
       // reaches the provider. Missing material and budget omissions stay pending.
       if (!update) return false;
-      const cost = measureSessionFollowUtf8Bytes(`${renderWorkerUpdatePromptBlockV1(update)}\n\n${renderRunFollowNotice(entry.delivery)}\n`);
+      const localId = deriveExecutionRunWorkerUpdateLocalId(entry.delivery.original.terminalEventId);
+      const preparedReport = options.preparedExecutionRunReports?.get(localId);
+      const notice = renderRunFollowNotice(entry.delivery);
+      const cost = measureSessionFollowUtf8Bytes(preparedReport ? `${notice}\n`
+        : `${renderWorkerUpdatePromptBlockV1(update)}\n\n${notice}\n`);
       if (cost > remainingBytes) return false;
       remainingBytes -= cost;
-      runWorkerEvents.push({ localId: `execution-run-worker-update:${entry.delivery.original.terminalEventId}`,
-        update, followInputLocalId: entry.localInputId, ...(entry.followMatches ? { followMatches: entry.followMatches } : {}) });
+      observedOutcomesByInput.set(entry.localInputId, update);
+      runWorkerEvents.push({ localId, update: preparedReport ?? update, followInputLocalId: entry.localInputId,
+        ...(entry.followMatches ? { followMatches: entry.followMatches } : {}) });
       return true;
     });
-    const runWorkersByInput = new Map(runWorkerEvents.map(event => [event.followInputLocalId, event.update]));
     if (!admitted.length && !withdrawnFollowLocalInputIds.length) return sessions;
     return {
       updates: sessions?.updates ?? [],
@@ -1003,7 +1025,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
         return !signal.aborted && !options.signal.aborted && current?.ok === true && current.publisherGeneration === observed.publisherGeneration
           && admitted.every(entry => {
             const observation = currentRuns?.get(entry.localInputId);
-            const worker = runWorkersByInput.get(entry.localInputId);
+            const worker = observedOutcomesByInput.get(entry.localInputId);
             return observation !== undefined && observation.disposition !== 'withdrawn'
               && selectsRunIntake(observation.effectiveDelivery) && sameStrictJsonValue(observation.delivery, entry.delivery)
               && (!worker || sameStrictJsonValue(observation.workerUpdate, worker));

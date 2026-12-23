@@ -1319,4 +1319,41 @@ describe("Session listing predicate composition (SQLite)", () => {
             expect(page3?.hasNext).toBe(false);
         } finally { stop(); }
     });
+
+    it("reuses pageRows for on-page pinned sessions without issuing a redundant Session query", async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const s1 = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), metadata: '{"v":1}', encryptionMode: "plain",
+            metadataLayoutVersion: 1, ownerMetadata: '{"t":"plain","v":{"v":1}}',
+            createdAt: new Date(2_000), meaningfulActivityAt: new Date(2_000),
+        } });
+        const s2 = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), metadata: '{"v":1}', encryptionMode: "plain",
+            metadataLayoutVersion: 1, ownerMetadata: '{"t":"plain","v":{"v":1}}',
+            createdAt: new Date(1_000), meaningfulActivityAt: new Date(1_000),
+        } });
+        const where = { accountId: owner.id, archivedAt: null };
+        const pageRows = await findV2SessionListRows({ authentication, userId: owner.id, where, orderBy: V2_SESSION_LIST_ORDER_BY, take: 5 });
+        let sessionFindManyCount = 0;
+        const stop = observeSqliteRequests({ before: (request) => {
+            if (request.model === "Session" && request.action === "findMany") sessionFindManyCount += 1;
+        } });
+        try {
+            const page = await createV2SessionListInitialPage({
+                authentication,
+                userId: owner.id,
+                where,
+                pageRows,
+                limit: 5,
+                pinnedSessionIds: [s2.id, s1.id],
+                includeAttentionRows: false,
+                includeActiveRows: false,
+                readOwnerAccountModes: (ids) => readSessionMetadataOwnerAccountModes(db, ids),
+                readViewerDiscussionFacts: (rows) => readSessionListViewerDiscussionFacts(rows, owner.id),
+                readLatestFailureSequences: rows => loadSessionLatestFailureSequencesInTx(db, rows),
+            });
+            expect(page?.sessions.map(row => row.id)).toEqual([s2.id, s1.id]);
+            expect(sessionFindManyCount).toBe(0);
+        } finally { stop(); }
+    });
 });

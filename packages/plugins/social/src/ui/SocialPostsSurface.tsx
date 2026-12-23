@@ -2,14 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import {
-  Button, defineUiSurface, ErrorState, LoadingState, Text,
+  Action, Button, defineUiSurface, ErrorState, isPluginActionConfirmationDeclined, LoadingState, Text,
   projectPluginActionRejectionV1, useExecutePluginAction, usePluginSurfaceActivity, usePluginTranslation, usePublishCurrentUiContext, useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import { SOCIAL_ACTIONS, SOCIAL_SETTINGS_PAGE } from '../actionIds.js';
 import { draftInput, findUnboundMedia, resolveDraft } from '../postDraft.js';
-import { nextSlotResult, publishComposeResult, scheduleComposeResult } from '../composePublication.js';
-import { recordedPublicationTime } from '../postRecords.js';
-import { accountKey, projectSocialPublished, socialTelemetrySource, type SocialInboxEntry, type SocialQueuedPost } from './model.js';
+import { exactComposeAccount, nextSlotResult, publishComposeInput, publishComposeResult, scheduleComposeResult, type PublishComposeInput } from '../composePublication.js';
+import { accountKey, projectSocialPublished, type SocialInboxEntry, type SocialQueuedPost } from './model.js';
 import { PublishedMetrics } from './posts/PublishedMetrics.js';
 import { renderNetworkMark } from './posts/postWords.js';
 import {
@@ -17,16 +16,18 @@ import {
 } from './posts/SocialComposer.js';
 import { PublishedReplies } from './posts/PublishedReplies.js';
 import { SOCIAL_POSTS_TABS, SocialPostsPage, type SocialPostsTab } from './posts/SocialPostsPage.js';
-import { scheduledCopyUpdateReceipt, type StoredAttachment } from '../postRecords.js';
+import { recordedPublicationTime, scheduledCopyUpdateReceipt, type StoredAttachment } from '../postRecords.js';
 import {
-  DESIGN_HOME_SURFACE, providerOperand, readHostedCredentials, readRepliesInbox, readSeoSites, rowProject, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialRead,
-  type HistoryRow, type HostedCredentialChoice,
+  DESIGN_HOME_SURFACE, automationProject, projectSocialReadRecovery, providerOperand, readHostedCredentials, readRepliesInbox, readSeoSites, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialRead,
+  type HistoryRow, type HostedCredentialChoice, type RepliesInboxPage,
 } from './surfaceData.js';
 
 const NO_CREDENTIALS = async (): Promise<Readonly<Record<string, readonly HostedCredentialChoice[]>>> => ({});
 const EMPTY_CLOUD_CREDENTIALS: Readonly<Record<string, readonly HostedCredentialChoice[]>> = Object.freeze({});
 const INITIAL_INBOX_STATE = {
   items: [] as readonly SocialInboxEntry[],
+  publications: [] as NonNullable<RepliesInboxPage['publications']>,
+  needsHistory: false,
   nextCursor: null as string | null,
   loading: false,
   error: null as unknown | null,
@@ -42,6 +43,7 @@ function ScheduledPostContext({ hostApi, row, reload, undo }: Readonly<{
   undo: (receipt: ScheduledCopyReceipt) => Promise<boolean>;
 }>) {
   const t = usePluginTranslation();
+  const { active } = usePluginSurfaceActivity();
   const { id, account, revision, outcome } = row;
   const label = t('plugins.social.detail.scheduledPost', 'Scheduled post');
   const editLabel = t('plugins.social.action.edit', 'Edit post…');
@@ -51,15 +53,16 @@ function ScheduledPostContext({ hostApi, row, reload, undo }: Readonly<{
   const enrichment = useMemo<PluginUiContextEnrichmentV1>(() => ({
     recordRef: { kind: 'scheduled-post', id },
     entity: { kind: 'scheduled-post', label, reference: { scheduledPostId: id } },
-    ...(revision !== undefined && outcome === null && watchedHost === hostApi ? { commands: [{
+    ...(active && revision !== undefined && outcome === null && watchedHost === hostApi ? { commands: [{
       title: editLabel,
       actionInputKeys: ['parts'],
       command: { kind: 'executeAction', action: SOCIAL_ACTIONS.scheduledUpdate,
         input: { ...providerOperand(account), scheduledPostId: id, expectedRevision: revision } },
     }] } : {}),
-  }), [account, editLabel, hostApi, id, label, outcome, revision, watchedHost]);
+  }), [account, active, editLabel, hostApi, id, label, outcome, revision, watchedHost]);
   usePublishCurrentUiContext(hostApi, enrichment);
   useEffect(() => {
+    if (!active) return;
     const controller = new AbortController();
     const { signal } = controller;
     let subscription: { dispose(): void } | undefined;
@@ -77,8 +80,8 @@ function ScheduledPostContext({ hostApi, row, reload, undo }: Readonly<{
         setWatchedHost(hostApi);
       }
     }).catch(() => { /* The mounted watch can retire when its host closes. */ });
-    return () => { controller.abort(); subscription?.dispose(); };
-  }, [hostApi, id, reload]);
+    return () => { controller.abort(); subscription?.dispose(); setWatchedHost(null); };
+  }, [active, hostApi, id, reload]);
   if (receipt === null || receipt.revision !== revision || outcome !== null) return null;
   return <Button title={t('plugins.social.edit.undoAgentEdit', 'Undo agent edit')}
     testID="social.detail.undoAgentEdit" variant="secondary" disabled={undoing}
@@ -100,18 +103,19 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const t = usePluginTranslation();
   const { locale, accountScope } = useSurfaceContext();
   const { active } = usePluginSurfaceActivity();
-  const initialTab = launchTab(launchInput);
+  const publicationKey = launchInput && typeof launchInput === 'object' && 'publicationKey' in launchInput
+    && typeof launchInput.publicationKey === 'string' ? launchInput.publicationKey : undefined;
+  const initialTab = publicationKey ? 'published' : launchTab(launchInput);
   const [activeTab, setActiveTab] = useState(initialTab);
-  const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory } =
-    useSocialData(hostApi, active);
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [inbox, setInbox] = useState(INITIAL_INBOX_STATE);
   // Happier Design's Send to Social: the Composer opens with the handed-over images.
   const handoff = useComposeHandoff(hostApi, launchInput);
-  const plugins = useOptionalPlugins(hostApi, active && (accounts.length > 0 || handoff !== null));
+  const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory } =
+    useSocialData(hostApi, activeTab !== 'replies' || composerOpen || handoff !== null || inbox.needsHistory);
+  const plugins = useOptionalPlugins(hostApi, accounts.length > 0 || handoff !== null);
   const resolvedHandoff = handoff === 'preparing' ? null : handoff;
   const analytics = plugins?.analytics ?? 'unavailable';
-  const hasPublished = rows.some(row => row.outcome && 'posts' in row.outcome && row.outcome.posts?.length);
-  const [repliesOpened, setRepliesOpened] = useState(initialTab === 'replies');
-  const [inbox, setInbox] = useState(INITIAL_INBOX_STATE);
   const inboxControllerRef = useRef<AbortController | null>(null);
   const inboxLoadingRef = useRef(false);
 
@@ -128,6 +132,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         inboxLoadingRef.current = false;
         setInbox(current => ({
           items: append ? [...current.items, ...page.items] : page.items,
+          publications: append ? [...current.publications, ...(page.publications ?? [])] : page.publications ?? [],
+          needsHistory: (append && current.needsHistory) || (page.publications === undefined && page.items.length > 0),
           nextCursor: page.nextCursor,
           loading: false,
           error: null,
@@ -142,12 +148,19 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     );
   }, [hostApi]);
 
-  useEffect(() => () => { inboxControllerRef.current?.abort(); }, []);
+  useEffect(() => {
+    if ((!active || activeTab !== 'replies') && inboxLoadingRef.current) {
+      inboxControllerRef.current?.abort();
+      inboxLoadingRef.current = false;
+      setInbox(current => ({ ...current, loading: false }));
+    }
+    return () => { inboxControllerRef.current?.abort(); };
+  }, [active, activeTab]);
 
   useEffect(() => {
-    if (!active || !repliesOpened || !hasPublished || inbox.loaded || inbox.loading || inbox.error !== null) return;
+    if (!active || activeTab !== 'replies' || inbox.loaded || inbox.loading || inbox.error !== null) return;
     loadInboxPage(null, false);
-  }, [active, hasPublished, inbox.error, inbox.loaded, inbox.loading, loadInboxPage, repliesOpened]);
+  }, [active, activeTab, inbox.error, inbox.loaded, inbox.loading, loadInboxPage]);
 
   const loadMoreInbox = useCallback(() => {
     if (!inbox.nextCursor || inbox.loading) return;
@@ -155,25 +168,31 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   }, [inbox.loading, inbox.nextCursor, loadInboxPage]);
 
   const retryInbox = useCallback(() => {
-    if (!hasPublished) return;
     if (inbox.loaded && inbox.nextCursor) loadInboxPage(inbox.nextCursor, true);
     else loadInboxPage(null, false);
-  }, [hasPublished, inbox.loaded, inbox.nextCursor, loadInboxPage]);
+  }, [inbox.loaded, inbox.nextCursor, loadInboxPage]);
 
   const [scheduleSitesRequested, setScheduleSitesRequested] = useState(false);
-  const metricsNeedSites = plugins?.seo === 'available' && analytics === 'available' && hasPublished
-    && (activeTab === 'published' || activeTab === 'calendar' || activeTab === 'replies');
-  const needSites = plugins?.seo === 'available' && (metricsNeedSites || scheduleSitesRequested);
-  const [sitesRead] = useSocialRead(hostApi, needSites ? readSeoSites : null, active);
+  const needSites = plugins?.seo === 'available' && scheduleSitesRequested;
+  const [sitesRead] = useSocialRead(hostApi, needSites ? readSeoSites : null);
   const sites = sitesRead?.status === 'fulfilled' ? sitesRead.value : [];
   const [cloudCredentialsRequested, setCloudCredentialsRequested] = useState(false);
   const credentialReader = useCallback((host: typeof hostApi, signal: AbortSignal) => readHostedCredentials(host, signal, accounts), [accounts]);
-  const [credentialsRead] = useSocialRead(hostApi, cloudCredentialsRequested ? credentialReader : NO_CREDENTIALS, active);
+  const [credentialsRead] = useSocialRead(hostApi, cloudCredentialsRequested ? credentialReader : NO_CREDENTIALS);
   const replies = inbox.loaded ? inbox.items : undefined;
   const published = useMemo(() => projectSocialPublished({
     posts: activeTab === 'calendar' ? rows.filter(row => recordedPublicationTime(row.outcome) !== undefined) : rows,
     accounts, analytics, ...(replies ? { replies } : {}),
   }), [activeTab, rows, accounts, analytics, replies]);
+  const inboxPublications = useMemo(() => {
+    let posts: Parameters<typeof projectSocialPublished>[0]['posts'] = inbox.publications;
+    if (inbox.needsHistory) {
+      const provided = new Set(posts.map(post => post.id));
+      const missing = new Set(inbox.items.map(item => item.scheduledPostId).filter(id => !provided.has(id)));
+      posts = [...posts, ...rows.filter(row => missing.has(row.id))];
+    }
+    return projectSocialPublished({ posts, accounts, analytics, replies: inbox.items });
+  }, [accounts, analytics, inbox.items, inbox.needsHistory, inbox.publications, rows]);
   const projects = useMemo(() => scheduleProjects(rows), [rows]);
   const rowsById = useMemo(() => new Map(rows.map(row => [row.id, row])), [rows]);
   const clock = useMemo(() => ({ now, timeZone, locale }), [now, timeZone, locale]);
@@ -184,6 +203,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const cloudCredentials = credentialsRead?.status === 'fulfilled' ? credentialsRead.value : EMPTY_CLOUD_CREDENTIALS;
   const publish = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.publish));
   const composerPublish = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.publish));
+  const composerPreview = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.preview));
   const composerSchedule = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.schedule));
   const slot = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.nextSlot));
   const prepare = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.mediaPrepare));
@@ -202,10 +222,20 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     return parsed.success ? parsed.data.scheduledAt : null;
   }
 
-  // A page has no Machine or workspace, so work that needs a project (scheduling, follow-ups, files) runs in a
-  // Session placed at the post's saved project when there is one.
-  const openAgent = (task: string, post?: Readonly<{ id: string }>) => {
-    const project = (post ? rowsById.get(post.id) : rows.find(row => row.automation?.project))?.automation?.project;
+  const projectForPost = async (id: string) => {
+    const row = rowsById.get(id);
+    if (row) return automationProject(row.automation);
+    const automationId = inbox.publications.find(publication => publication.id === id)?.automationId;
+    if (!automationId) return undefined;
+    const result = await hostApi.executeAction('workflow.trigger.list', { automationId }, {});
+    return 'sets' in result ? automationProject(result.sets.find(set => set.automationId === automationId)) : undefined;
+  };
+
+  // A page has no workspace. An Agent can work from the post's saved project in a Session.
+  const openAgent = async (task: string, post?: Readonly<{ id: string }>) => {
+    const project = post
+      ? accountScope && await projectForPost(post.id)
+      : rows.find(row => row.automation?.project)?.automation?.project;
     return hostApi.openSideChat({ kind: 'seed', seed: {
       prompt: `Use the social-posting skill. ${task}${post ? ` Scheduled post ID: ${post.id}.` : ''}`,
       ...(project && accountScope ? { placement: {
@@ -236,17 +266,26 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     if (result.status === 'success' || result.status === 'error') reloadHistory();
   };
 
-  const draftFacts = (draft: SocialComposerDraft) => JSON.stringify({
-    text: draft.text,
-    accounts: draft.accounts,
-    ...(draft.campaign ? { campaign: draft.campaign } : {}),
-    ...(draft.keywordListIds?.length ? { keywordListIds: draft.keywordListIds } : {}),
-    ...(draft.media?.length ? { media: draft.media } : {}),
-    ...(draft.overridesByNetwork ? { overridesByNetwork: draft.overridesByNetwork } : {}),
-    ...(draft.scheduledAt === null ? {} : { scheduledAt: new Date(draft.scheduledAt).toISOString() }),
-  });
 
-  const submitDraft = async (draft: SocialComposerDraft): Promise<SocialComposerSubmission> => {
+  async function previewDraft(draft: SocialComposerDraft, keys: ReadonlyMap<string, string>) {
+    if (draft.attributionSiteId === undefined) return null;
+    const parts = socialComposerParts(draft);
+    const result = await composerPreview.execute({
+      siteId: draft.attributionSiteId,
+      ...(draft.campaign ? { campaign: draft.campaign } : {}),
+      ...(draft.keywordListIds?.length ? { keywordListIds: draft.keywordListIds } : {}),
+      targets: draft.accounts.map(account => {
+        const publicToken = keys.get(accountKey(account.accountId, account.service.localId, account.service.pluginId));
+        return { ...providerOperand(account), parts: resolveDraft(parts, draft, account),
+          ...(publicToken === undefined ? {} : { publicToken }) };
+      }),
+    });
+    if (result.status !== 'success') return null;
+    const parsed = publishComposeInput.safeParse(result.result);
+    return parsed.success ? parsed.data : null;
+  }
+
+  const submitDraft = async (draft: SocialComposerDraft, tracked?: PublishComposeInput): Promise<SocialComposerSubmission> => {
     const settled = new Map<string, TargetSettlement>();
     const { scheduledAt, project } = draft;
     const parts = socialComposerParts(draft);
@@ -257,7 +296,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     const keyOf = ({ accountId, service }: SocialComposerDraft['accounts'][number]) =>
       accountKey(accountId, service.localId, service.pluginId);
     if (scheduledAt === null) {
-      const result = await composerPublish.execute({ ...metadata, targets: draft.accounts.map(account => ({
+      const result = await composerPublish.execute(tracked ?? { ...metadata, targets: draft.accounts.map(account => ({
         ...providerOperand(account), parts: resolveDraft(parts, draft, account),
       })) });
       if (result.status === 'success' || result.status === 'outcomeUnknown') {
@@ -277,18 +316,24 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       const complete = result.status === 'success' && [...settled.values()].every(value => typeof value === 'string');
       return { complete, settled };
     }
+    const scheduleDraft = tracked ?? { ...metadata, targets: draft.accounts.map(account => ({
+      ...providerOperand(account), parts: resolveDraft(parts, draft, account),
+    })) };
     if (!project) {
-      // post-schedule needs a project on the chosen Machine, and no Automation here names one yet. The Session
-      // schedules it; until then nothing is queued, so the composer stays open and says so.
-      await openAgent(`Schedule these posts with one post-schedule call using its targets list, from this project: ${draftFacts(draft)}`);
+      // The Session supplies a project to the same one-Automation schedule request.
+      await openAgent(`Schedule these posts with one post-schedule call using its targets list, from this project: ${JSON.stringify({
+        ...scheduleDraft, scheduledAt, ...(draft.siteId === undefined ? {} : {
+          siteId: draft.siteId, cloudDisclosureAccepted: draft.cloudDisclosureAccepted,
+        }),
+      })}`);
       return { complete: false, settled, handoff: 'session' };
     }
-    const result = await composerSchedule.execute({ ...metadata, scheduledAt, project,
+    const result = await composerSchedule.execute({ ...scheduleDraft, scheduledAt, project,
       ...(draft.siteId === undefined ? {} : { siteId: draft.siteId, cloudDisclosureAccepted: draft.cloudDisclosureAccepted }),
-      targets: draft.accounts.map(account => {
+      targets: scheduleDraft.targets.map(target => {
+        const account = exactComposeAccount(target);
         const cloudCredential = draft.cloudCredentials?.[keyOf(account)];
-        return { ...providerOperand(account), parts: resolveDraft(parts, draft, account),
-          ...(cloudCredential === undefined ? {} : { cloudCredential }) };
+        return { ...target, ...(cloudCredential === undefined ? {} : { cloudCredential }) };
       }),
     });
     if (result.status === 'success' || result.status === 'outcomeUnknown') {
@@ -317,18 +362,15 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       ? result.result as unknown as StoredAttachment : null;
   };
 
-  const telemetryFor = useCallback((post: Readonly<{ parts: readonly Readonly<{ text: string }>[] }>) =>
-    socialTelemetrySource(post.parts, sites), [sites]);
+  const historyRecovery = useMemo(() => projectSocialReadRecovery(historyRead, t), [historyRead, t]);
 
-  if (accountsRead?.status === 'rejected') {
-    return <ErrorState title={t('plugins.social.readFailed', 'Social posts could not be loaded')} onRetry={retryFailedReads} />;
-  }
-  if (!accountsRead || handoff === 'preparing') {
+  if (handoff === 'preparing') {
     return <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
   }
-  const historyFailed = historyRead?.status === 'rejected';
+  const historyFailed = historyRead?.status === 'rejected' && historyRecovery === null;
   const historyReady = historyRead?.status === 'fulfilled';
-  const historyState = accounts.length === 0 || historyReady ? null
+  const historyState = historyReady ? null
+    : historyRecovery ? <Action.Failure execution={historyRecovery} kind="unavailable" />
     : historyFailed
       ? <ErrorState title={t('plugins.social.readFailed', 'Social posts could not be loaded')} onRetry={retryFailedReads} />
       : <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
@@ -338,17 +380,22 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const cleanupFailed = cancelled && typeof cancelled === 'object' && 'automationError' in cancelled;
   return <SocialPostsPage
     accounts={accounts}
+    accountsUnavailable={accountsRead?.status !== 'fulfilled'}
     queue={queue}
     published={published}
+    replyPublications={inboxPublications}
+    onComposerChange={setComposerOpen}
     clock={clock}
     networkMark={renderNetworkMark}
     {...(initialTab ? { initialTab } : {})}
+    {...(publicationKey ? { initialPublicationKey: publicationKey } : {})}
     onTabChange={next => {
       setActiveTab(next);
-      if (next === 'replies') setRepliesOpened(true);
     }}
     historyState={historyState}
-    repliesPaging={{ hasMore: inbox.nextCursor !== null, loading: inbox.loading, loadMore: loadMoreInbox }}
+    repliesPaging={{ hasMore: inbox.nextCursor !== null,
+      loading: inbox.loading || (!inbox.loaded && inbox.error === null) || (inbox.needsHistory && historyRead === undefined),
+      loadMore: loadMoreInbox }}
     renderScheduledContext={post => {
       const row = rowsById.get(post.id);
       if (!row) return null;
@@ -370,8 +417,10 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     {...(plugins ? { plugins } : {})}
     {...(resolvedHandoff ? { initialCompose: true, initialComposeMedia: resolvedHandoff.attached,
       ...(resolvedHandoff.text ? { initialComposeText: resolvedHandoff.text } : {}) } : {})}
+    composerContextHost={hostApi}
     composer={{
       submit: submitDraft,
+      previewLinks: previewDraft,
       nextSlot: readNextSlot,
       requestScheduledSites: () => setScheduleSitesRequested(true),
       requestCloudCredentials: () => setCloudCredentialsRequested(true),
@@ -386,20 +435,25 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       draftForCampaign: campaign => openAgent(`Draft a social post for my review in campaign ${JSON.stringify(campaign.tag)}${campaign.keywordListIds.length ? `, using Keyword Lists ${JSON.stringify(campaign.keywordListIds)} from Happier SEO` : ''}.`),
     }}
     feedback={<>
-      {[publish.execution, cancel.execution, reconcile.execution, update.execution, evergreen.execution, autoPlug.execution,
-        composerSchedule.execution].map((execution, index) =>
-        execution.status === 'error' || execution.status === 'outcomeUnknown'
-          ? <ErrorState key={index} layout="line" title={execution.message} details={execution.code} /> : null)}
-      {[composerPublish.execution, prepare.execution, slot.execution].map((execution, index) => execution.status === 'error'
-        ? <ErrorState key={`composer:${index}`} layout="line" title={execution.message} details={execution.code} /> : null)}
+      {!accountsRead && historyReady ? <LoadingState layout="line" title={t('plugins.social.loadingAccounts', 'Reading connected accounts')} /> : null}
+      {accountsRead?.status === 'rejected'
+        ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')}
+          {...(historyFailed ? {} : { onRetry: retryFailedReads })} /> : null}
+      {!isPluginActionConfirmationDeclined(update.execution) && <Action.Failure execution={update.execution} />}
+      {[publish.execution, cancel.execution, reconcile.execution, evergreen.execution, autoPlug.execution,
+        composerSchedule.execution].map((execution, index) => <Action.Failure key={index} execution={execution} />)}
+      {[composerPublish.execution, composerPreview.execution, prepare.execution, slot.execution].map((execution, index) => execution.status === 'error'
+        ? <Action.Failure key={`composer:${index}`} execution={execution} /> : null)}
       {resolvedHandoff?.refused.map(({ position, reason }) => {
         const refusal = projectPluginActionRejectionV1(reason, t);
         return <Text key={`handoff:${position}`} tone="warning" testID={`social.compose.handoffRefused.${position}`}
           value={t('plugins.social.compose.handoffRefusedImage', 'Image {position} from Design could not be attached: {reason} Send it again from Design.',
             { position: position + 1, reason: 'message' in refusal ? refusal.message : '' })} />;
       })}
-      {inbox.error !== null
+      {activeTab === 'replies' && inbox.error !== null
         ? <ErrorState layout="line" title={t('plugins.social.replies.inboxFailed', 'Replies could not be loaded')} onRetry={retryInbox} /> : null}
+      {activeTab === 'replies' && inbox.needsHistory && historyFailed
+        ? <ErrorState layout="line" title={t('plugins.social.readFailed', 'Social posts could not be loaded')} onRetry={retryFailedReads} /> : null}
       {unconfirmed ? <Text tone="warning" value={t('plugins.social.publish.unconfirmed', 'The network did not confirm the post. Check the profile before trying again.')} /> : null}
       {cleanupFailed ? <Text tone="warning" value={t('plugins.social.cancel.cleanup', 'Post cancelled. The schedule could not be disabled in Automations.')} /> : null}
     </>}
@@ -452,20 +506,14 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       },
       verifyOnProfile: post => post.attention?.kind === 'notConfirmed' && post.attention.profileUrl && hostApi.openExternalLink(post.attention.profileUrl),
       openLink: url => hostApi.openExternalLink(url),
-      replyWithAgent: (reply, post) => openAgent(`Draft a reply to ${reply.id} on post ${post.id} for my review.`),
-      renderPublishedMetrics: (post, narrow) => {
-        if (metricsNeedSites && !sitesRead) return <LoadingState title={t('plugins.social.detail.performance', 'Performance')} layout="line" />;
-        const telemetry = telemetryFor(post);
-        return <PublishedMetrics key={`${post.account.network}:${post.account.id}:${post.id}`}
-          host={hostApi} post={post} clock={clock} narrow={narrow}
-          {...(telemetry ? { telemetry } : {})}
-          {...(analytics === 'available' ? {} : { onAddAnalytics: () => openAgent('Set up Happier Analytics for my site so Social posts show site clicks and sign-ups.') })} />;
-      },
+      replyWithAgent: (reply, post) => openAgent(`Draft a reply to ${reply.id} on post ${reply.postId} for my review.`, { id: post.recordId }),
+      renderPublishedMetrics: (post, narrow) => <PublishedMetrics key={`${post.account.network}:${post.account.id}:${post.id}`}
+        host={hostApi} post={post} clock={clock} narrow={narrow}
+        {...(analytics === 'available' ? {} : { onAddAnalytics: () => openAgent('Set up Happier Analytics for my site so Social posts show site clicks and sign-ups.') })} />,
       addAnalytics: () => openAgent('Set up Happier Analytics for my site so Social posts show site clicks and sign-ups.'),
       scheduleAutoPlug: async (post, plug) => {
         // The follow-up is an Automation on a project: the post's own, else the one the queue last scheduled from.
-        const row = rowsById.get(post.recordId);
-        const project = (row && rowProject(row)) ?? projects[0];
+        const project = (await projectForPost(post.recordId)) ?? projects[0];
         if (!project) {
           // No project is known here, so a Session in one schedules it; the page claims nothing until it does.
           await openAgent(`Schedule a follow-up reply with social-auto-plug-schedule, ${plug.delayMinutes} minutes after the post went out, from this post's project. Reply text: ${JSON.stringify(plug.text)}.`, { id: post.recordId });

@@ -8,8 +8,9 @@ import {
   type WorkMapProjectionNodeV1,
 } from '@happier-dev/protocol/workflows/workMapProjectionV1';
 import { t } from '@/text';
-import { formatWorkflowConditionSentence, resolveWorkflowConditionHeadline } from '@/components/workflows/presentation/workflowConditionPresentation';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { resolveWorkflowConditionHeadline } from '@/components/workflows/presentation/workflowConditionPresentation';
+import { formatWorkflowLoopSentence } from '../presentation/workflowContainerSentences';
+import { workflowBlockCardName, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { buildHappierWorkMap, type HappierWorkMap, type HappierWorkMapPlaced } from '@happier-dev/plugin-ui/presentation';
 
 /**
@@ -62,16 +63,28 @@ export function projectWorkflowFlow(
   definition: WorkflowDefinitionV1,
   frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>> = {},
   blockLabels: Readonly<Record<string, string>> = {},
-  options: Pick<NonNullable<Parameters<typeof projectWorkMapV1>[2]>, 'presentation' | 'editableLists'> = {},
+  { cardNames, ...options }: Pick<NonNullable<Parameters<typeof projectWorkMapV1>[2]>, 'presentation' | 'editableLists'>
+    /** The editor's map: an unnamed step takes the name its List card shows. */
+    & Readonly<{ cardNames?: boolean }> = {},
 ): WorkflowFlowProjection {
+  const promptNamed = new Set<string>();
+  const repeatDetails = new Map<string, string>();
   const labels: WorkMapProjectionLabelsV1 = {
-    block: workflowBlockReferenceLabel,
+    block: (block, fallbackLabel, nodeId) => {
+      const reference = workflowBlockReferenceLabel(block, fallbackLabel);
+      if (cardNames !== true) return reference;
+      if (block.kind === 'loop' && nodeId === block.id) repeatDetails.set(nodeId, formatWorkflowLoopSentence(definition, block));
+      const name = workflowBlockCardName(block, fallbackLabel);
+      if (name !== reference) promptNamed.add(nodeId);
+      return name;
+    },
     condition: (block, context) => {
-      const runHeadline = options.presentation === 'run' ? resolveWorkflowConditionHeadline(context, block.when, 'run') : null;
+      const presentation = options.presentation === 'run' ? 'run' : 'authoring';
       const named = Boolean(block.name?.trim());
       // A Run with a named condition keeps the expression in Steps. Authoring carries it on the map.
-      if (named && runHeadline !== null) return undefined;
-      const condition = runHeadline?.sentence ?? formatWorkflowConditionSentence(context, block.when);
+      if (named && presentation === 'run') return undefined;
+      // The card says the condition as its heading does: a compound one as its first arm and how many more.
+      const condition = resolveWorkflowConditionHeadline(context, block.when, presentation).sentence;
       return named ? t('workflows.page.inspector.ifSentence', { condition }) : condition;
     },
     laneCount: (count) => t('workflows.page.inspector.laneCount', { count }),
@@ -90,8 +103,12 @@ export function projectWorkflowFlow(
     alwaysAtEnd: t('workflows.map.alwaysAtEndSub'),
   } : {};
   const nodes = projectWorkMapV1(definition, labels, { frozenChildren, blockLabels, ...options })
-    .map(node => declareFlowNode({ ...node, observed: false,
-      ...(closingLists[node.kind] === undefined ? {} : { labelDetail: closingLists[node.kind] }) }));
+    .map(node => {
+      const detail = repeatDetails.get(node.nodeId) ?? closingLists[node.kind];
+      return declareFlowNode({ ...node, observed: false,
+      ...(promptNamed.has(node.nodeId) ? { labelLines: 1 as const } : {}),
+        ...(detail === undefined ? {} : { labelDetail: detail }) });
+    });
   return { source: 'definition', ...buildHappierWorkMap({ relationships: 'authored', nodes }) };
 }
 
@@ -209,15 +226,16 @@ export function listWorkflowFlowNotTakenNodeIds(
   projection: WorkflowFlowProjection,
   runStates: ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]> | undefined,
   /** The Run succeeded: a failure-only block it never ran was a path it did not take. */
-  options: Readonly<{ runSucceeded?: boolean }> = {},
+  options: Readonly<{ runSucceeded?: boolean; reusedNodes?: ReadonlySet<string> }> = {},
 ): ReadonlySet<string> {
   const notTaken = new Set<string>();
-  if (runStates === undefined || runStates.size === 0) return notTaken;
+  if (!runStates?.size && !options.reusedNodes?.size) return notTaken;
   const ranCache = new Map<string, boolean>();
   const ran = (nodeId: string): boolean => {
     const cached = ranCache.get(nodeId);
     if (cached !== undefined) return cached;
-    const direct = runStates.get(nodeId)?.some((state) => state.lifecycle !== 'skipped') === true;
+    const direct = options.reusedNodes?.has(nodeId) === true
+      || runStates?.get(nodeId)?.some((state) => state.lifecycle !== 'skipped') === true;
     const result = direct || projection.nodesById.get(nodeId)?.childNodeIds.some(ran) === true;
     ranCache.set(nodeId, result);
     return result;
@@ -239,7 +257,7 @@ export function listWorkflowFlowNotTakenNodeIds(
     }
     if (taken.length > 0) {
       for (const branch of untaken) markAll(branch);
-    } else if (runStates.get(node.nodeId)?.some((state) => state.lifecycle === 'skipped') === true) {
+    } else if (runStates?.get(node.nodeId)?.some((state) => state.lifecycle === 'skipped') === true) {
       for (const branch of untaken) markAll(branch);
     }
   }

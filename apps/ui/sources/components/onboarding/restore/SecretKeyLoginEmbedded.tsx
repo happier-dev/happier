@@ -5,7 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { VerifiedHomeServerFeaturesObservation } from '@/sync/api/capabilities/serverFeaturesClient';
 
 import { SecretKeyLoginForm } from '@/components/account/restore/SecretKeyLoginForm';
-import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
+import { resolveWizardAuthReturnToRoute, WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { t } from '@/text';
 
 const leaveArrivalToRootGate = () => {};
@@ -23,6 +23,7 @@ export const SecretKeyLoginEmbedded = React.memo(function SecretKeyLoginEmbedded
             <SecretKeyLoginForm
                 embedded
                 verifiedServerFeatures={props.verifiedServerFeatures}
+                returnTo={rootAuthReturn ? undefined : resolveWizardAuthReturnToRoute()}
                 // The auth commit wakes the root gate that owns this attempt's destination.
                 onSuccess={rootAuthReturn ? leaveArrivalToRootGate : undefined}
                 secondaryAction={props.onLostKey

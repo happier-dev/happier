@@ -1,12 +1,16 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
-import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
+import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AccountApiTokenSummaryV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
-import { createMachineFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
 const tokenId = '11111111-1111-4111-8111-111111111111';
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
 installSettingsViewCommonModuleMocks({ storage: 'real', router: async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ params: { tokenId } }).module;
@@ -27,6 +31,7 @@ afterEach(async () => {
 
 async function seedSessions(serverId: string) {
     const { storage } = await import('@/sync/domains/state/storageStore');
+    const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
     const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
     const hidden = createSessionFixture({ id: 'private-target', metadata: {
         ...createSessionFixture().metadata!, name: 'Confidential acquisition', path: '/secret/acquisition', machineId: 'private-machine',
@@ -38,7 +43,9 @@ async function seedSessions(serverId: string) {
         storage.getState().applyMachines([createMachineFixture({ id: 'private-machine', metadata: {
             ...createMachineFixture().metadata!, displayName: 'Confidential laptop',
         } })]);
-        storage.getState().applySessions([hidden, ordinary]);
+        storage.getState().applyServerScopedSessionListRows(serverId, [hidden, ordinary].map(session => buildSessionListRenderableFromSession(session)), { source: 'query', mode: 'append' });
+        const foreign = createSessionFixture({ id: 'foreign-target' });
+        storage.getState().applyServerScopedSessionListRows('other-home', [buildSessionListRenderableFromSession(foreign)], { source: 'query', mode: 'append' });
         storage.setState({ settings: { ...storage.getState().settings,
             sessionListHiddenTagIdsWhileRecording: { [serverId]: ['private'] } },
         sessionOrganizationTagAssignmentsBySessionKey: {
@@ -57,6 +64,7 @@ describe('API token target recording privacy', () => {
         const grant = { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [] as string[], machines: [] } };
         const screen = await renderScreen(<ApiTokenGrantTargetsPicker value={grant}
             onChange={next => changes.push(next.targets?.sessions ?? [])} />);
+        expect(screen.findByTestId('api-token-grant-session:foreign-target')).toBeNull();
         expect(screen.getTextContent()).toContain('Confidential acquisition');
         expect(screen.getTextContent()).toContain('Confidential laptop');
         await React.act(async () => setScreenSharingPrivacyActive(true));
@@ -96,6 +104,157 @@ describe('API token target recording privacy', () => {
         expect(harness.controller.getState().tokens[0]?.grant.targets?.sessions).toEqual(['private-target']);
         await React.act(async () => setScreenSharingPrivacyActive(false));
         expect(screen.getTextContent()).toContain('Confidential acquisition');
+    });
+});
+
+describe('API token consent write traffic', () => {
+    it.each([[undefined, 0, null], ['unsupported', 0, 'unsupported'], ['lost-response', 1, 'outcome_unknown']] as const)(
+        'reconciles an encrypted-content update with Home outcome %s', async (updateFailure, listCount, errorCode) => {
+            const token = apiTokenReadWireFixture({ tokenId, label: 'Assistant', displayPrefix: 'hap_v1_11111111',
+                createdAt: '2026-09-06T00:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: false,
+                hasUnattendedTeamAccess: false, grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp', encryptedContent: 'via_home' } },
+                parentTokenId: null, activeChildCount: 0, embedConfig: null });
+            const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain', rows: [token], updateFailure });
+            await harness.controller.refresh();
+            expect(harness.controller.getState().tokens[0]?.grant.oauth?.encryptedContent).toBe('via_home');
+            const before = harness.requests.length;
+            const { useEncryptedContentConsentWrite } = await import('./encryptedContent/useEncryptedContentConsentWrite');
+            const consent = await renderHook(() => useEncryptedContentConsentWrite(harness.controller, tokenId, harness.scope));
+            await React.act(async () => { await consent.getCurrent().write(false); });
+            expect(consent.getCurrent()).toMatchObject({ pending: false, failure: errorCode ? { ok: false, errorCode } : null });
+            expect(harness.controller.getState().tokens[0]?.grant.oauth?.encryptedContent).toBe(updateFailure === 'unsupported' ? 'via_home' : undefined);
+            expect(harness.requests.slice(before).filter(({ path }) => path === '/v1/auth/api-tokens/update')).toHaveLength(1);
+            expect(harness.requests.slice(before).filter(({ path }) => path === '/v1/auth/api-tokens/list')).toHaveLength(listCount);
+        });
+
+    it('shows the Home refusal when lending encrypted content is unavailable', async () => {
+        const token = apiTokenReadWireFixture({ tokenId, label: 'Assistant', displayPrefix: 'hap_v1_11111111',
+            createdAt: '2026-09-06T00:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: false,
+            hasUnattendedTeamAccess: false, grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp' } },
+            parentTokenId: null, activeChildCount: 0, embedConfig: null });
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'e2ee', rows: [token], updateFailure: 'encryption-unavailable' });
+        const { InjectedAuthProvider, getCurrentAuth } = await import('@/auth/context/AuthContext');
+        const { ApiTokenSettingsScope } = await import('./collection/ApiTokenSettingsScope');
+        const { ApiTokenDetailScreen } = await import('./ApiTokenDetailScreen');
+        const screen = await renderScreen(
+            <InjectedAuthProvider credentials={getCurrentAuth()?.credentials ?? null}>
+                <ApiTokenSettingsScope controller={harness.controller}><ApiTokenDetailScreen /></ApiTokenSettingsScope>
+            </InjectedAuthProvider>,
+        );
+        await React.act(async () => { await harness.controller.refresh(); });
+        const row = 'settings-api-token-detail-encrypted-content';
+        await vi.waitFor(() => { expect(screen.findByTestId(`${row}:switch`)).not.toBeNull(); });
+        const before = harness.requests.length;
+        await React.act(async () => { screen.findByTestId(`${row}:switch`)!.props.onValueChange(true); });
+        await vi.waitFor(() => { expect(screen.findByTestId(`${row}:failed`)).not.toBeNull(); });
+        expect(harness.requests.slice(before).filter(({ path }) => path === '/v1/auth/api-tokens/update')).toHaveLength(1);
+        expect(harness.requests.slice(before).filter(({ path }) => path === '/v1/auth/api-tokens/list')).toHaveLength(0);
+        expect(screen.findByTestId(`${row}:switch`)!.props.value).toBe(false);
+        expect(screen.getTextContent()).toContain('settingsApiTokens.encryption.unknown');
+    });
+});
+
+describe('what a key bound to a profile is called', () => {
+    const readOnly = 'settingsApiTokens.detail.readOnlyActions';
+    const profileId = 'saved-release-profile';
+    const profileName = 'Release operator';
+    const listed = { unlistedDefault: 'off' as const, actions: { 'artifact.create': { enabled: true } } };
+    const inheriting = { actions: { 'session.stop': { enabled: false } } };
+
+    /** The consent sheet's own materialization of a profile the Account really holds. */
+    async function setup(rules: typeof listed | typeof inheriting | null, held = true) {
+        const grant: ApiTokenGrantV1 = rules === null
+            ? { ...API_TOKEN_FULL_GRANT_V1, approvalProfile: { profileId: READ_ONLY_APPROVAL_PROFILE_ID } }
+            : materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, { id: profileId,
+                profile: { id: profileId, name: profileName, ...rules }, revision: { headerVersion: 1, bodyVersion: 1 } });
+        const row = AccountApiTokenSummaryV1Schema.parse(apiTokenReadWireFixture({ tokenId, label: 'Assistant',
+            displayPrefix: 'hap_v1_11111111', createdAt: '2026-09-06T00:00:00.000Z', lastUsedAt: null,
+            expiresAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false, grant,
+            parentTokenId: null, activeChildCount: 0, embedConfig: null }));
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain', rows: [row] });
+        if (rules && held) {
+            const header = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, name: profileName, title: profileName };
+            harness.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: profileId, isDecrypted: true, title: profileName,
+                header, rawHeader: header, body: JSON.stringify({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: profileName, ...rules } }),
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, harness.scope.accountId));
+        }
+        return { grant: row.grant, harness };
+    }
+    async function renderDetail(harness: Awaited<ReturnType<typeof setup>>['harness']) {
+        const { ApiTokenSettingsScope } = await import('./collection/ApiTokenSettingsScope');
+        const { ApiTokenDetailScreen } = await import('./ApiTokenDetailScreen');
+        const screen = await renderScreen(<ApiTokenSettingsScope controller={harness.controller}><ApiTokenDetailScreen /></ApiTokenSettingsScope>);
+        await React.act(async () => { await harness.controller.refresh(); });
+        return screen;
+    }
+    async function renderEditor(grant: ApiTokenGrantV1, picker: 'actions' | null) {
+        const { ApiTokenGrantEditor } = await import('./grant/ApiTokenGrantEditor');
+        return renderScreen(<ApiTokenGrantEditor value={grant} onChange={() => {}} picker={picker} onPickerChange={() => {}}
+            label="Assistant" expiresAt={null} />);
+    }
+
+    it.each([['lists a write', listed], ['inherits unlisted Actions', inheriting]] as const)(
+        'shows the name of a saved profile that %s on the key page, never Read only or every Action', async (_case, rules) => {
+            const { harness } = await setup(rules);
+            const screen = await renderDetail(harness);
+            expect(screen.getTextContent()).not.toContain(readOnly);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(profileName));
+            expect(screen.getTextContent()).not.toContain('settingsApiTokens.summary.full');
+        });
+
+    it.each([['lists a write', listed], ['inherits unlisted Actions', inheriting]] as const)(
+        'shows the name of a saved profile that %s in the editor, never Read only or every Action', async (_case, rules) => {
+            const { grant } = await setup(rules);
+            const summary = await renderEditor(grant, null);
+            expect(summary.getTextContent()).not.toContain(readOnly);
+            await vi.waitFor(() => expect(summary.getTextContent()).toContain(profileName));
+            for (const all of ['grant.actions.all', 'summary.allActions', 'summary.full']) {
+                expect(summary.getTextContent()).not.toContain(`settingsApiTokens.${all}`);
+            }
+            const picker = await renderEditor(grant, 'actions');
+            await vi.waitFor(() => expect(picker.getTextContent()).toContain(profileName));
+            const checked = (id: string) => picker.findByTestId(`api-token-grant-actions-choice:${id}`)?.props.accessibilityState?.checked;
+            expect(checked('all')).not.toBe(true);
+            expect(checked('readOnly')).not.toBe(true);
+        });
+
+    it('subscribes only when a grant binds a saved profile', async () => {
+        const { grant: savedGrant } = await setup(inheriting);
+        const catalog = await import('@/sync/engine/settings/approvalProfileCatalog');
+        const settings = await import('@/sync/ops/account/scopedAccountSettings');
+        const subscribeCatalog = vi.spyOn(catalog, 'subscribeApprovalProfileCatalog');
+        const subscribeSettings = vi.spyOn(settings, 'subscribeScopedAccountSettings');
+        const { useApiTokenGrantProfileName, useApiTokenGrantProfileNames } = await import('./grant/useApiTokenGrantCatalogs');
+        const readOnlyGrant = { ...API_TOKEN_FULL_GRANT_V1, approvalProfile: { profileId: READ_ONLY_APPROVAL_PROFILE_ID } };
+        try {
+            const unused = await renderHook(() => [useApiTokenGrantProfileName(readOnlyGrant),
+                useApiTokenGrantProfileNames([API_TOKEN_FULL_GRANT_V1, readOnlyGrant])(readOnlyGrant)]);
+            expect(unused.getCurrent()).toEqual([null, null]);
+            expect(subscribeCatalog).toHaveBeenCalledTimes(0);
+            expect(subscribeSettings).toHaveBeenCalledTimes(0);
+            const bound = await renderHook(() => [useApiTokenGrantProfileName(savedGrant),
+                useApiTokenGrantProfileNames([savedGrant, readOnlyGrant])(savedGrant)]);
+            await vi.waitFor(() => expect(bound.getCurrent()).toEqual([profileName, profileName]));
+            expect(subscribeCatalog).toHaveBeenCalledTimes(2);
+            expect(subscribeSettings).toHaveBeenCalledTimes(2);
+        } finally {
+            subscribeCatalog.mockRestore();
+            subscribeSettings.mockRestore();
+        }
+    });
+
+    it('says Limited when the saved profile cannot be read', async () => {
+        const { harness } = await setup(inheriting, false);
+        const screen = await renderDetail(harness);
+        expect(screen.getTextContent()).toContain('settingsApiTokens.create.accessLimited');
+        expect(screen.getTextContent()).not.toContain(readOnly);
+    });
+
+    it('still calls the built-in Read only profile Read only', async () => {
+        const { grant, harness } = await setup(null);
+        expect((await renderDetail(harness)).getTextContent()).toContain(readOnly);
+        expect((await renderEditor(grant, null)).getTextContent()).toContain(readOnly);
+        expect((await renderEditor(grant, 'actions')).getTextContent()).toContain(readOnly);
     });
 });
 

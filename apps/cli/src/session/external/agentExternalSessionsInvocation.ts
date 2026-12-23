@@ -81,11 +81,16 @@ type ContributionIdentity = Readonly<{
     sourceCustody: PluginSourceCustodyV1;
 }>;
 
+/** The host resolves this from a retained row's admitted materialization. */
+export type RetainedExternalSessionNativeHome = Readonly<{ environmentKey: string; root: string }>;
+
 export type AgentExternalSessionsManagedEndpointReadHost = (
     input: Readonly<{
         identity: ContributionIdentity;
         source: AgentExternalSessionSource;
         signal: AbortSignal;
+        retainCleanup?: RetainExternalSessionsOperationCleanup;
+        nativeHome?: RetainedExternalSessionNativeHome;
     }>,
 ) => Promise<AgentExternalSessionsManagedEndpointRead>;
 
@@ -236,6 +241,7 @@ export async function bindAgentExternalSessionsManagedEndpointRead(input: Readon
     isCurrent(): boolean;
     retirementSignal: AbortSignal;
     host?: AgentExternalSessionsManagedEndpointReadHost;
+    retainCleanup?: RetainExternalSessionsOperationCleanup;
     connectedAccount?: boolean;
     maxResponseBytes?: number;
 }>): Promise<AgentExternalSessionsManagedEndpointRead> {
@@ -255,6 +261,7 @@ export async function bindAgentExternalSessionsManagedEndpointRead(input: Readon
                 identity: input.identity,
                 source: input.source,
                 signal: input.signal,
+                ...(input.retainCleanup ? { retainCleanup: input.retainCleanup } : {}),
             });
         } catch (error) {
             if (parseActionExecuteFailure(error)) throw error;
@@ -1303,6 +1310,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
     const bindManagedEndpointRead = async (
         source: AgentExternalSessionSource,
         signal: AbortSignal,
+        retainCleanup: RetainExternalSessionsOperationCleanup,
     ): Promise<AgentExternalSessionsManagedEndpointRead> =>
         await bindAgentExternalSessionsManagedEndpointRead({
             identity: params.identity,
@@ -1311,6 +1319,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
             isCurrent: params.isCurrent,
             retirementSignal: params.retirementSignal,
             host: params.managedEndpointRead,
+            retainCleanup,
             connectedAccount: params.managedEndpointReadUsesConnectedAccount,
         });
     const bindInvocationContext = async (
@@ -1319,7 +1328,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
         maxSerializedBytes: number | undefined,
         retainCleanup: RetainExternalSessionsOperationCleanup,
     ) => {
-        const managedEndpointRead = await bindManagedEndpointRead(source, signal);
+        const managedEndpointRead = await bindManagedEndpointRead(source, signal, retainCleanup);
         signal.throwIfAborted();
         const exec = await params.createInvocationExec(signal, retainCleanup);
         signal.throwIfAborted();

@@ -111,8 +111,6 @@ export type StartSessionHookServerOptions = Readonly<{
 
 const DEFAULT_PERMISSION_REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
 const HOOK_REQUEST_READ_TIMEOUT_MS = 5_000;
-const PERSISTED_PORT_TAKEOVER_RETRY_DELAY_MS = 100;
-const PERSISTED_PORT_TAKEOVER_MAX_RETRIES = 20;
 const MAX_HOOK_REQUEST_BODY_BYTES = 1024 * 1024;
 const MAX_QUALIFIED_EXTERNAL_SESSION_HOOK_REQUEST_BODY_BYTES =
     AGENT_EXTERNAL_SESSION_HOOK_LIMITS.maxJsonUtf8Bytes;
@@ -696,7 +694,7 @@ export async function startSessionHookServer(
         });
 
         server.on('error', (error) => {
-            logger.debug('[sessionHookServer] Server error');
+            logger.debug('[sessionHookServer] Server error', { code: (error as NodeJS.ErrnoException).code });
             reject(error);
         });
     });
@@ -706,34 +704,36 @@ function isAddressInUseError(error: unknown): boolean {
     return (error as NodeJS.ErrnoException)?.code === 'EADDRINUSE';
 }
 
-async function waitForPersistedPortRelease(): Promise<void> {
-    await new Promise<void>((resolveDelay) => {
-        setTimeout(resolveDelay, PERSISTED_PORT_TAKEOVER_RETRY_DELAY_MS);
-    });
-}
-
-/**
- * Allows a bounded predecessor handoff only when a caller deliberately reuses
- * a persisted port. Ephemeral listeners and all other failures keep the base
- * server's immediate-failure contract.
- */
+/** A retained endpoint can wait only for the daemon already handing off this scope. */
 export async function startSessionHookServerWithPersistedPortTakeover(
     options: StartSessionHookServerOptions,
+    handover: Readonly<{ predecessorPid?: number; signal?: AbortSignal }>,
 ): Promise<SessionHookServerHandle> {
-    let attempt = 0;
-    while (true) {
-        try {
-            return await startSessionHookServer(options);
-        } catch (error) {
-            if (
-                options.requestedPort === undefined
-                || !isAddressInUseError(error)
-                || attempt >= PERSISTED_PORT_TAKEOVER_MAX_RETRIES
-            ) {
-                throw error;
-            }
-            attempt += 1;
-            await waitForPersistedPortRelease();
+    const { requestedPort } = options;
+    const { predecessorPid, signal } = handover;
+    signal?.throwIfAborted();
+    try {
+        return await startSessionHookServer(options);
+    } catch (error) {
+        if (requestedPort === undefined || predecessorPid === undefined || !isAddressInUseError(error)) {
+            throw error;
         }
+        const { scanPlatformLocalServices } = await import('@/daemon/local/services/inventory/platform/scan');
+        const socketFacts = await scanPlatformLocalServices({
+            includeProcessFacts: false,
+            listenerOwnerPids: [predecessorPid],
+        }).catch(() => null);
+        if (socketFacts?.listeners.some(({ pid, port, address }) => (
+            pid === predecessorPid && port === requestedPort && address === '127.0.0.1'
+        ))) {
+            // Self-restart leaves this listener in the predecessor until process exit.
+            // Use the daemon lifecycle's exit observation without a second deadline.
+            const { waitForProcessDeath } = await import('@/daemon/controlClientCore');
+            await waitForProcessDeath(predecessorPid, null, undefined, signal);
+        }
+        signal?.throwIfAborted();
+        // The socket may have closed during attribution. A persistent collision
+        // still rejects with the native EADDRINUSE, including a foreign owner.
+        return await startSessionHookServer(options);
     }
 }

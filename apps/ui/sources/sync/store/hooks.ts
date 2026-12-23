@@ -2,6 +2,7 @@ import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import { readSessionArchivePending, readSessionArchiveOperationsForServers, projectSessionArchiveRow, projectSessionArchiveRowsByServerId } from '../domains/session/listing/sessionArchiveState';
 import { resolveSessionRpcAvailabilityState } from '../domains/session/sessionRpcAvailability';
 import React from 'react';
+import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { retainAutomationCatalogDemand, retainAutomationRunHistoryDemand } from '../domains/automations/automationReadDemand';
 import { readDeferredWorkflowRunIds, retainWorkflowRunReadDemand } from '../domains/workflows/workflowRunReadDemand';
 import { areServerAccountScopesEqual } from '../domains/scope/serverAccountScope';
@@ -59,9 +60,12 @@ import {
 } from '@/sync/store/domains/workflowRuns';
 import { isSessionRetiredForServer, resolveSessionListMachineDisplaysForServer } from '@/sync/store/domains/sessions';
 import { buildSessionListIndexWithServerScope } from './sessionListIndex/buildSessionListIndexWithServerScope';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { normalizeSessionAddress, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { listSessionAddressesForSessionIdFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
+import {
+  listSessionAddressesForSessionIdFromLocalState,
+  resolveSessionAddressFromLocalState,
+} from '@/sync/domains/session/resolveSessionAddressFromLocalState';
 
 import type {
   AutomationDefinition,
@@ -178,8 +182,9 @@ import {
 } from '../domains/session/listing/sessionListKeyNormalization';
 import {
   buildSessionListRuntimePriorityRowKeys,
-  resolveSessionListRuntimePriorityRowNextFreshnessAtMs,
+  resolveSessionListRuntimePriorityRowNextChangeAtMs,
 } from '../domains/session/listing/sessionListRuntimePriorityRows';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope, selectActiveServerAccountScopeForServer, type ActiveServerAccountScopeLifetime } from '../domains/scope/activeServerAccountScope';
@@ -191,7 +196,6 @@ import {
   areServerProfileIdentifiersEquivalent,
   captureServerProfileScopeResolver,
   getServerProfileById,
-  getServerProfileLegacyServerIds,
   getServerProfilesGeneration,
   resolveServerProfileScopeIdForIdentifier,
 } from '../domains/server/serverProfiles';
@@ -241,7 +245,6 @@ export { readSessionMessagesSnapshot } from './sessionMessagesSnapshot';
 import type { ForkedTranscriptSnapshot } from '../domains/sessionFork/forkedTranscriptSnapshot';
 import { getForkedTranscriptSnapshotCached } from '../domains/sessionFork/forkedTranscriptSnapshot';
 import {
-  findSessionListLookupSession,
   resolveSessionListLookupSessionServerScopeFromState,
   resolveSessionListPreferredSessionMetadataFromState,
   type SessionMetadataLike,
@@ -251,8 +254,7 @@ import { areMachineLaunchInputsEqual } from './domains/areStoredMachinesEqual';
 import { readManagedControllerCandidateIds } from './domains/machines/machineInventory';
 import { machineInventoryPresentation, type MachineInventoryPresentationPurpose } from './machineInventoryPresentation';
 import { linkMachineActivity } from '@/sync/domains/machines/machineActivity';
-import { isMachineVisibleForSelection, isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
-import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
+import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import type { SessionsDomainSlice, StorageState } from './types';
 import { retainDeep } from '../domains/state/structuralSharing';
 import { createFriendRequestCountSelector } from './friendRequestCount';
@@ -354,12 +356,105 @@ export type SessionDisplayNameSource = Readonly<Pick<
 > & { metadata: Session['metadata'] | SessionListRenderableSession['metadata'] }>;
 
 const EMPTY_SESSION_DISPLAY_NAME_SCOPE: StorageSubscriptionScope = Object.freeze({});
+const EMPTY_STORAGE_PATHS: readonly (readonly PropertyKey[])[] = Object.freeze([]);
+const NOOP_STORAGE_PATHS_UNSUBSCRIBE = () => {};
+
+function areStorageSubscriptionPathsEqual(
+  left: readonly (readonly PropertyKey[])[],
+  right: readonly (readonly PropertyKey[])[],
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]!;
+    const b = right[i]!;
+    if (a === b) continue;
+    if (a.length !== b.length) return false;
+    for (let j = 0; j < a.length; j += 1) {
+      if (a[j] !== b[j]) return false;
+    }
+  }
+  return true;
+}
+
+/** Subscribe directly to exact storage leaf paths without waking on sibling keys in the same Home or map. */
+export function useStoragePathsSelector<T>(
+  paths: readonly (readonly PropertyKey[])[],
+  select: (state: StorageState) => T,
+  equal?: (previous: T, next: T) => boolean,
+): T {
+  const stablePathsRef = React.useRef<readonly (readonly PropertyKey[])[]>(EMPTY_STORAGE_PATHS);
+  if (!areStorageSubscriptionPathsEqual(stablePathsRef.current, paths)) {
+    stablePathsRef.current = paths.length === 0 ? EMPTY_STORAGE_PATHS : paths;
+  }
+  const stablePaths = stablePathsRef.current;
+  const source = React.useMemo(() => {
+    const store = getStorage();
+    return {
+      getState: store.getState,
+      getInitialState: store.getInitialState,
+      subscribe: (listener: () => void) => (
+        stablePaths.length === 0
+          ? NOOP_STORAGE_PATHS_UNSUBSCRIBE
+          : subscribeStoragePaths(stablePaths, event => {
+            if (event.kind === 'state') listener();
+          })
+      ),
+    };
+  }, [stablePaths]);
+  return useStoreWithEqualityFn(source, select, equal);
+}
+
+/** Exact depth-4 leaf paths for Home-qualified session list rows (and optionally their archive operations). */
+export function buildSessionListRowLeafSubscriptionPaths(
+  itemKeys: readonly Readonly<{ serverId: string; sessionId: string }>[],
+  resolveScopeId?: ReturnType<typeof captureServerProfileScopeResolver>,
+  includeArchiveOperations = true,
+): readonly (readonly PropertyKey[])[] {
+  if (itemKeys.length === 0) return EMPTY_STORAGE_PATHS;
+  const homeKeysByServerId = new Map<string, readonly string[]>();
+  const seenLeafKeys = itemKeys.length > 1 ? new Set<string>() : null;
+  const paths: (readonly PropertyKey[])[] = [];
+  for (const itemKey of itemKeys) {
+    const serverId = normalizeTrimmedString(itemKey.serverId);
+    const sessionId = normalizeSessionId(itemKey.sessionId);
+    if (!serverId || !sessionId) continue;
+    let homeKeys = homeKeysByServerId.get(serverId);
+    if (!homeKeys) {
+      homeKeys = resolveSessionListHomeSubscriptionKeys(serverId, resolveScopeId);
+      homeKeysByServerId.set(serverId, homeKeys);
+    }
+    for (const homeKey of homeKeys) {
+      if (seenLeafKeys) {
+        const dedupeKey = `${homeKey.length}:${homeKey}:${sessionId}`;
+        if (seenLeafKeys.has(dedupeKey)) continue;
+        seenLeafKeys.add(dedupeKey);
+      }
+      paths.push(['state', 'sessionListRowsByServerId', homeKey, sessionId]);
+      if (includeArchiveOperations) paths.push(['state', 'sessionArchiveOperations', homeKey, sessionId]);
+    }
+  }
+  return paths.length > 0 ? paths : EMPTY_STORAGE_PATHS;
+}
+
+function buildSessionArchiveOperationLeafSubscriptionPaths(
+  serverId: string,
+  sessionId: string,
+  resolveScopeId?: ReturnType<typeof captureServerProfileScopeResolver>,
+): readonly (readonly PropertyKey[])[] {
+  const normalizedServerId = normalizeTrimmedString(serverId);
+  const normalizedSessionId = normalizeSessionId(sessionId);
+  if (!normalizedServerId || !normalizedSessionId) return EMPTY_STORAGE_PATHS;
+  const homeKeys = resolveSessionListHomeSubscriptionKeys(normalizedServerId, resolveScopeId);
+  if (homeKeys.length === 0) return EMPTY_STORAGE_PATHS;
+  return homeKeys.map((homeKey) => ['state', 'sessionArchiveOperations', homeKey, normalizedSessionId] as const);
+}
 
 /**
  * Canonical subscription scope matching every slice {@link selectSessionDisplayNameSource} reads:
- * Home-scoped list caches when `serverId` is known, and the full list-cache maps plus membership
- * when `serverId` is omitted so unqualified title updates never go stale while unrelated slices
- * (and unrelated `sessions[otherId]` writes) trigger 0 wakes.
+ * Home-scoped list rows when `serverId` is known, and list rows plus membership when `serverId`
+ * is omitted so unqualified title updates never go stale while unrelated slices (and unrelated
+ * `sessions[otherId]` writes) trigger 0 wakes.
  */
 export function buildSessionDisplayNameSubscriptionScope(
   sessionIds: readonly string[],
@@ -373,8 +468,6 @@ export function buildSessionDisplayNameSubscriptionScope(
       return {
         sessions: sessionIds,
         sessionListRowsByServerId: homeKeys,
-        sessionListIndexByServerId: homeKeys,
-        concurrentSessionListCacheByServerId: homeKeys,
       };
     }
   }
@@ -382,27 +475,45 @@ export function buildSessionDisplayNameSubscriptionScope(
     sessions: sessionIds,
     ordinarySessionListMembershipByServerId: true,
     sessionListRowsByServerId: true,
-    sessionListIndexByServerId: true,
-    concurrentSessionListCacheByServerId: true,
   };
 }
 
 export function useSessionDisplayNameSource(sessionId: string, serverId?: string | null): SessionDisplayNameSource | null {
+  const profilesGeneration = useServerProfilesGeneration();
+  const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profilesGeneration]);
   const normalizedSessionId = normalizeSessionId(sessionId);
   const normalizedServerId = normalizeTrimmedString(serverId);
-  const subscriptionScope = React.useMemo<StorageSubscriptionScope>(
-    () => (normalizedSessionId
-      ? buildSessionDisplayNameSubscriptionScope([normalizedSessionId], normalizedServerId)
-      : EMPTY_SESSION_DISPLAY_NAME_SCOPE),
+  const inferredServerPaths = React.useMemo<readonly (readonly PropertyKey[])[]>(
+    () => (!normalizedServerId && normalizedSessionId
+      ? [['state', 'sessions', normalizedSessionId], ['state', 'ordinarySessionListMembershipByServerId']]
+      : EMPTY_STORAGE_PATHS),
     [normalizedServerId, normalizedSessionId],
   );
-  return useStorage(
-    useShallow((state) => (
-      normalizedSessionId
-        ? selectSessionDisplayNameSource(state, normalizedSessionId, normalizedServerId)
-        : null
-    )),
-    subscriptionScope,
+  const inferredServerId = useStoragePathsSelector(
+    inferredServerPaths,
+    (state) => (!normalizedServerId && normalizedSessionId
+      ? resolveSessionAddressFromLocalState(state, normalizedSessionId)?.serverId ?? null
+      : null),
+  );
+  const effectiveServerId = normalizedServerId || inferredServerId || '';
+  const subscriptionPaths = React.useMemo<readonly (readonly PropertyKey[])[]>(() => {
+    if (!normalizedSessionId) return EMPTY_STORAGE_PATHS;
+    const paths: (readonly PropertyKey[])[] = [['state', 'sessions', normalizedSessionId]];
+    if (effectiveServerId) {
+      paths.push(...buildSessionListRowLeafSubscriptionPaths(
+        [{ serverId: effectiveServerId, sessionId: normalizedSessionId }],
+        resolveScopeId,
+        false,
+      ));
+    }
+    return paths;
+  }, [effectiveServerId, normalizedSessionId, resolveScopeId]);
+  return useStoragePathsSelector(
+    subscriptionPaths,
+    (state) => (normalizedSessionId
+      ? selectSessionDisplayNameSource(state, normalizedSessionId, normalizedServerId, resolveScopeId)
+      : null),
+    shallow,
   );
 }
 
@@ -415,13 +526,24 @@ export function selectSessionDisplayNameSource(
   state: StorageState,
   sessionId: string,
   serverId?: string | null,
+  resolveScopeId?: ReturnType<typeof captureServerProfileScopeResolver>,
 ): SessionDisplayNameSource | null {
   const normalizedSessionId = normalizeSessionId(sessionId);
+  if (!normalizedSessionId) return null;
   const normalizedServerId = normalizeTrimmedString(serverId);
   const directSession = state.sessions[normalizedSessionId];
-  const session = findSessionListLookupSession(state, normalizedServerId
-    ? { serverId: normalizedServerId, sessionId: normalizedSessionId } : normalizedSessionId)?.session
-    ?? (!normalizedServerId || areServerProfileIdentifiersEquivalent(directSession?.serverId, normalizedServerId)
+  const resolvedAddress = normalizedServerId
+    ? { serverId: normalizedServerId, sessionId: normalizedSessionId }
+    : resolveSessionAddressFromLocalState(state, normalizedSessionId);
+  const session = (resolvedAddress
+    ? readSessionListRowForServerId(
+        state.sessionListRowsByServerId,
+        resolvedAddress.serverId,
+        resolvedAddress.sessionId,
+        resolveScopeId,
+      )
+    : null)
+    ?? (!normalizedServerId || areServerProfileIdentifiersEquivalent(directSession?.serverId, normalizedServerId, resolveScopeId)
       ? directSession : undefined);
   if (!session) return null;
   return {
@@ -449,9 +571,53 @@ export function useSessionDisplayNameProjections<T>(
   addresses: ReadonlyArray<Readonly<{ sessionId: string; serverId?: string | null }>>,
   project: (source: SessionDisplayNameSource | null) => T,
 ): readonly T[] {
-  return useStorage(
-    useShallow((state) => addresses.map((address) => project(selectSessionDisplayNameSource(state, address.sessionId, address.serverId)))),
-    { sessions: addresses.map(address => normalizeSessionId(address.sessionId)) },
+  const profilesGeneration = useServerProfilesGeneration();
+  const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profilesGeneration]);
+  const normalizedAddresses = addresses.map((address) => ({
+    sessionId: normalizeSessionId(address.sessionId),
+    serverId: normalizeTrimmedString(address.serverId),
+  }));
+  const unqualifiedIds: string[] = [];
+  for (const address of normalizedAddresses) {
+    if (address.sessionId && !address.serverId) unqualifiedIds.push(address.sessionId);
+  }
+  const inferredServerPaths: (readonly PropertyKey[])[] = unqualifiedIds.length > 0
+    ? [
+        ...unqualifiedIds.map((sessionId) => ['state', 'sessions', sessionId] as const),
+        ['state', 'ordinarySessionListMembershipByServerId'],
+      ]
+    : [];
+  const inferredServerIds = useStoragePathsSelector(
+    inferredServerPaths,
+    (state) => (unqualifiedIds.length > 0
+      ? unqualifiedIds.map((sessionId) => resolveSessionAddressFromLocalState(state, sessionId)?.serverId ?? '')
+      : (EMPTY_STORAGE_PATHS as unknown as readonly string[])),
+    shallow,
+  );
+  const subscriptionPaths: (readonly PropertyKey[])[] = [];
+  const rowTargets: { serverId: string; sessionId: string }[] = [];
+  const seenSessionIds = new Set<string>();
+  let unqualifiedIndex = 0;
+  for (const address of normalizedAddresses) {
+    if (!address.sessionId) continue;
+    if (!seenSessionIds.has(address.sessionId)) {
+      seenSessionIds.add(address.sessionId);
+      subscriptionPaths.push(['state', 'sessions', address.sessionId]);
+    }
+    const effectiveServerId = address.serverId || (inferredServerIds[unqualifiedIndex++] ?? '');
+    if (effectiveServerId) {
+      rowTargets.push({ serverId: effectiveServerId, sessionId: address.sessionId });
+    }
+  }
+  if (rowTargets.length > 0) {
+    subscriptionPaths.push(...buildSessionListRowLeafSubscriptionPaths(rowTargets, resolveScopeId, false));
+  }
+  return useStoragePathsSelector(
+    subscriptionPaths,
+    (state) => (addresses.length === 0
+      ? (EMPTY_STORAGE_PATHS as unknown as readonly T[])
+      : addresses.map((address) => project(selectSessionDisplayNameSource(state, address.sessionId, address.serverId, resolveScopeId)))),
+    shallow,
   );
 }
 
@@ -498,10 +664,33 @@ export function useSessionReferenceTarget(
   sessionId: string,
   serverId?: string | null,
 ): SessionReferenceTarget {
+  const profilesGeneration = useServerProfilesGeneration();
+  const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profilesGeneration]);
+  const normalizedSessionId = normalizeSessionId(sessionId);
   const normalizedServerId = normalizeTrimmedString(serverId);
   const activeServerId = useActiveServerSnapshot(!normalizedServerId).serverId;
-  return useStorage(
-    useShallow((state) => selectSessionReferenceTarget(state, sessionId, serverId, activeServerId)),
+  const lookupServerId = normalizedServerId || normalizeTrimmedString(activeServerId);
+  const subscriptionPaths = React.useMemo<readonly (readonly PropertyKey[])[]>(() => {
+    if (!normalizedSessionId) return EMPTY_STORAGE_PATHS;
+    const paths: (readonly PropertyKey[])[] = [
+      ['state', 'deletedSessionIds', normalizedSessionId],
+    ];
+    if (lookupServerId) {
+      paths.push(...buildSessionListRowLeafSubscriptionPaths(
+        [{ serverId: lookupServerId, sessionId: normalizedSessionId }],
+        resolveScopeId,
+        false,
+      ));
+    }
+    if (!normalizedServerId) {
+      paths.push(['state', 'sessions', normalizedSessionId]);
+    }
+    return paths;
+  }, [lookupServerId, normalizedServerId, normalizedSessionId, resolveScopeId]);
+  return useStoragePathsSelector(
+    subscriptionPaths,
+    (state) => selectSessionReferenceTarget(state, sessionId, serverId, activeServerId),
+    shallow,
   );
 }
 
@@ -519,10 +708,7 @@ export function selectSessionReferenceTarget(
   const normalizedServerId = normalizeTrimmedString(serverId);
   const lookupServerId = normalizedServerId || normalizeTrimmedString(activeServerId);
   const exactRow = lookupServerId && normalizedSessionId
-    ? findSessionListLookupSession(state, {
-        serverId: lookupServerId,
-        sessionId: normalizedSessionId,
-      })?.session ?? null
+    ? readSessionListRowForServerId(state.sessionListRowsByServerId, lookupServerId, normalizedSessionId)
     : null;
   return {
     // A current exact row is positive evidence that this Home's target exists,
@@ -545,26 +731,43 @@ export function useSessionForkSupportSource(
   sessionId: string | null,
   serverId?: string | null,
 ): SessionForkSupportSource | null {
+  const profilesGeneration = useServerProfilesGeneration();
+  const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profilesGeneration]);
+  const normalizedSessionId = normalizeSessionId(sessionId);
+  const normalizedServerId = normalizeTrimmedString(serverId);
   // Previous metadata is useful only to this mounted target. An address-keyed
   // process cache outlived both deleted Sessions and retired Homes.
   const cache = React.useMemo(() => ({ current: null as SessionForkSupportSourceCacheEntry | null }),
     [sessionId, serverId]);
-  return useStorage(
-    useShallow((state) => {
-      const normalizedSessionId = normalizeSessionId(sessionId);
-      const normalizedServerId = normalizeTrimmedString(serverId);
+  const subscriptionPaths = React.useMemo<readonly (readonly PropertyKey[])[]>(() => {
+    if (!normalizedSessionId) return EMPTY_STORAGE_PATHS;
+    const paths: (readonly PropertyKey[])[] = [['state', 'sessions', normalizedSessionId]];
+    if (normalizedServerId) {
+      paths.push(...buildSessionListRowLeafSubscriptionPaths(
+        [{ serverId: normalizedServerId, sessionId: normalizedSessionId }],
+        resolveScopeId,
+        false,
+      ));
+    }
+    return paths;
+  }, [normalizedServerId, normalizedSessionId, resolveScopeId]);
+  return useStoragePathsSelector(
+    subscriptionPaths,
+    (state) => {
       if (!normalizedSessionId) {
         cache.current = null;
         return null;
       }
       const directSession = state.sessions[normalizedSessionId] ?? null;
       const session = normalizedServerId
-        ? directSession && areServerProfileIdentifiersEquivalent(directSession.serverId, normalizedServerId)
+        ? directSession && areServerProfileIdentifiersEquivalent(directSession.serverId, normalizedServerId, resolveScopeId)
           ? directSession
-          : findSessionListLookupSession(state, {
-              serverId: normalizedServerId,
-              sessionId: normalizedSessionId,
-            })?.session ?? null
+          : readSessionListRowForServerId(
+              state.sessionListRowsByServerId,
+              normalizedServerId,
+              normalizedSessionId,
+              resolveScopeId,
+            )
         : directSession;
       if (!session) {
         cache.current = null;
@@ -597,7 +800,8 @@ export function useSessionForkSupportSource(
       };
       cache.current = { signature, value };
       return value;
-    })
+    },
+    shallow,
   );
 }
 
@@ -717,8 +921,15 @@ export function useSessionInteractionSource(
   serverId?: string | null,
 ): SessionInteractionSource | null {
   const normalizedServerId = normalizeTrimmedString(serverId);
-  return useStorage(
-    useShallow((state) => {
+  const subscriptionPaths = React.useMemo<readonly (readonly PropertyKey[])[]>(() => {
+    if (!sessionId) return EMPTY_STORAGE_PATHS;
+    return normalizedServerId
+      ? [['state', 'sessionListRowsByServerId', normalizedServerId, sessionId]]
+      : [['state', 'sessions', sessionId]];
+  }, [normalizedServerId, sessionId]);
+  return useStoragePathsSelector(
+    subscriptionPaths,
+    (state) => {
       const session = normalizedServerId
         ? state.sessionListRowsByServerId[normalizedServerId]?.[sessionId]
         : state.sessions[sessionId];
@@ -727,33 +938,85 @@ export function useSessionInteractionSource(
         access: session.access,
         active: session.active,
       };
-    }),
-    normalizedServerId
-      ? { sessionListRowsByServerId: [normalizedServerId] }
-      : { sessions: sessionId ? [sessionId] : [] },
+    },
+    shallow,
   );
 }
 
 export function useSessionListPreferredMetadata(
   target: SessionAddress | string | null | undefined,
 ): SessionMetadataLike {
+  const profilesGeneration = useServerProfilesGeneration();
+  const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profilesGeneration]);
   const normalizedTarget = typeof target === 'object' && target !== null
     ? normalizeSessionAddress(target.serverId, target.sessionId)
     : normalizeSessionId(target);
-  return useStorage(useShallow((state) =>
-    resolveSessionListPreferredSessionMetadataFromState(state, normalizedTarget ?? '')));
+  const targetServerId = typeof normalizedTarget === 'object' && normalizedTarget !== null
+    ? normalizedTarget.serverId
+    : '';
+  const targetSessionId = typeof normalizedTarget === 'object' && normalizedTarget !== null
+    ? normalizedTarget.sessionId
+    : (normalizedTarget ?? '');
+  const inferredServerPaths = React.useMemo<readonly (readonly PropertyKey[])[]>(
+    () => (!targetServerId && targetSessionId
+      ? [['state', 'sessions', targetSessionId], ['state', 'ordinarySessionListMembershipByServerId']]
+      : EMPTY_STORAGE_PATHS),
+    [targetServerId, targetSessionId],
+  );
+  const inferredServerId = useStoragePathsSelector(
+    inferredServerPaths,
+    (state) => (!targetServerId && targetSessionId
+      ? resolveSessionAddressFromLocalState(state, targetSessionId)?.serverId ?? null
+      : null),
+  );
+  const effectiveServerId = targetServerId || inferredServerId || '';
+  const subscriptionPaths = React.useMemo<readonly (readonly PropertyKey[])[]>(() => {
+    if (!targetSessionId) return EMPTY_STORAGE_PATHS;
+    const paths: (readonly PropertyKey[])[] = [['state', 'sessions', targetSessionId]];
+    if (effectiveServerId) {
+      paths.push(...buildSessionListRowLeafSubscriptionPaths(
+        [{ serverId: effectiveServerId, sessionId: targetSessionId }],
+        resolveScopeId,
+        false,
+      ));
+    }
+    return paths;
+  }, [effectiveServerId, resolveScopeId, targetSessionId]);
+  return useStoragePathsSelector(
+    subscriptionPaths,
+    (state) => (targetSessionId
+      ? resolveSessionListPreferredSessionMetadataFromState(
+          state,
+          targetServerId ? { serverId: targetServerId, sessionId: targetSessionId } : targetSessionId,
+        )
+      : null),
+    shallow,
+  );
 }
 
 
 export function useSessionListRenderable(id: string): SessionListRenderableSession | null {
+  const profilesGeneration = useServerProfilesGeneration();
+  const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profilesGeneration]);
+  const normalizedSessionId = normalizeSessionId(id);
   const activeServerId = normalizeTrimmedString(useActiveServerSnapshot().serverId);
-  const scope = React.useMemo<StorageSubscriptionScope>(
-    () => ({ sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(activeServerId) }),
-    [activeServerId],
+  const subscriptionPaths = React.useMemo<readonly (readonly PropertyKey[])[]>(
+    () => (activeServerId && normalizedSessionId
+      ? buildSessionListRowLeafSubscriptionPaths(
+          [{ serverId: activeServerId, sessionId: normalizedSessionId }],
+          resolveScopeId,
+          false,
+        )
+      : EMPTY_STORAGE_PATHS),
+    [activeServerId, normalizedSessionId, resolveScopeId],
   );
-  return useStorage(useShallow((state) => (
-    readSessionListRowForServerId(state.sessionListRowsByServerId, activeServerId, id)
-  )), scope);
+  return useStoragePathsSelector(
+    subscriptionPaths,
+    (state) => (normalizedSessionId
+      ? readSessionListRowForServerId(state.sessionListRowsByServerId, activeServerId, normalizedSessionId, resolveScopeId)
+      : null),
+    shallow,
+  );
 }
 
 const ROW_PROGRESS_RENDERABLE_MIN_UPDATE_INTERVAL_MS = 30_000;
@@ -902,7 +1165,7 @@ export function useSessionListRenderableWithServerScope(
   // not to unrelated row-store notifications. A real profile publication
   // replaces these selectors with a fresh captured resolver.
   const profilesGeneration = useServerProfilesGeneration();
-  const resolveScopeId = captureServerProfileScopeResolver();
+  const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profilesGeneration]);
   const normalizedSessionId = normalizeSessionId(sessionId);
   const normalizedServerId = normalizeTrimmedString(serverId);
   const activeServerId = normalizeTrimmedString(useActiveServerSnapshot().serverId);
@@ -915,41 +1178,52 @@ export function useSessionListRenderableWithServerScope(
   }, [effectiveServerId, normalizedSessionId]);
   const projectSessionListRowRenderable = React.useMemo(createSessionListRowRenderableProjector, [projectionScopeKey]);
 
-  const rowScope = React.useMemo<StorageSubscriptionScope>(
-    () => (normalizedSessionId
-      ? { sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(effectiveServerId, resolveScopeId) }
-      : EMPTY_STORAGE_SCOPE),
-    [effectiveServerId, normalizedSessionId, profilesGeneration],
+  const rowPaths = React.useMemo<readonly (readonly PropertyKey[])[]>(
+    () => (effectiveServerId && normalizedSessionId
+      ? buildSessionListRowLeafSubscriptionPaths(
+          [{ serverId: effectiveServerId, sessionId: normalizedSessionId }],
+          resolveScopeId,
+          false,
+        )
+      : EMPTY_STORAGE_PATHS),
+    [effectiveServerId, normalizedSessionId, resolveScopeId],
   );
-  const row = useStorage(useShallow((state) => {
-    if (!normalizedSessionId) {
-      return projectSessionListRowRenderable(null);
-    }
-
-    if (normalizedServerId) {
-      const scoped = readSessionListRowsForServerId(state.sessionListRowsByServerId, normalizedServerId, resolveScopeId);
-      if (scoped && typeof scoped === 'object') {
-        return projectSessionListRowRenderable(
-          scoped[normalizedSessionId],
-        );
+  const row = useStoragePathsSelector(
+    rowPaths,
+    (state) => {
+      if (!normalizedSessionId) {
+        return projectSessionListRowRenderable(null);
       }
 
-      return projectSessionListRowRenderable(null);
-    }
+      if (normalizedServerId) {
+        const scoped = readSessionListRowsForServerId(state.sessionListRowsByServerId, normalizedServerId, resolveScopeId);
+        if (scoped && typeof scoped === 'object') {
+          return projectSessionListRowRenderable(
+            scoped[normalizedSessionId],
+          );
+        }
 
-    return projectSessionListRowRenderable(
-      readSessionListRowForServerId(state.sessionListRowsByServerId, activeServerId, normalizedSessionId, resolveScopeId),
-    );
-  }), rowScope);
-  const targetServerId = normalizedServerId ?? activeServerId;
-  const archivePendingScope = React.useMemo<StorageSubscriptionScope>(
-    () => (targetServerId && normalizedSessionId
-      ? { sessionArchiveOperations: resolveSessionListHomeSubscriptionKeys(targetServerId, resolveScopeId) }
-      : EMPTY_STORAGE_SCOPE),
-    [normalizedSessionId, profilesGeneration, targetServerId],
+        return projectSessionListRowRenderable(null);
+      }
+
+      return projectSessionListRowRenderable(
+        readSessionListRowForServerId(state.sessionListRowsByServerId, activeServerId, normalizedSessionId, resolveScopeId),
+      );
+    },
+    shallow,
   );
-  const pending = useStorage(state => Boolean(targetServerId && normalizedSessionId
-    && readSessionArchivePending(state, { serverId: targetServerId, sessionId: normalizedSessionId }, resolveScopeId)), archivePendingScope);
+  const targetServerId = normalizedServerId ?? activeServerId;
+  const archivePendingPaths = React.useMemo<readonly (readonly PropertyKey[])[]>(
+    () => (targetServerId && normalizedSessionId
+      ? buildSessionArchiveOperationLeafSubscriptionPaths(targetServerId, normalizedSessionId, resolveScopeId)
+      : EMPTY_STORAGE_PATHS),
+    [normalizedSessionId, resolveScopeId, targetServerId],
+  );
+  const pending = useStoragePathsSelector(
+    archivePendingPaths,
+    (state) => Boolean(targetServerId && normalizedSessionId
+      && readSessionArchivePending(state, { serverId: targetServerId, sessionId: normalizedSessionId }, resolveScopeId)),
+  );
   return projectSessionArchiveRow(row, pending);
 }
 
@@ -959,17 +1233,41 @@ export function useSessionListRowSelector<T>(
   sessionId: string,
   select: (row: SessionListRenderableSession | null) => T,
 ): T {
-  const profilesGeneration = useServerProfilesGeneration();
-  const resolveScopeId = captureServerProfileScopeResolver();
-  const scope = React.useMemo<StorageSubscriptionScope>(
-    () => (normalizeSessionId(sessionId)
-      ? { sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(serverId, resolveScopeId) }
-      : EMPTY_STORAGE_SCOPE),
-    [profilesGeneration, serverId, sessionId],
-  );
-  return useStorage((state) => select(
+  return useSessionListRowStorageSelector(serverId, sessionId, (state, resolveScopeId) => select(
     readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId, resolveScopeId),
-  ), scope);
+  ), false);
+}
+
+/** Projects the direct Session and its Home-qualified list row under the same store revision. */
+export function useSessionListRowAndDetailSelector<T>(
+  serverId: string,
+  sessionId: string,
+  select: (state: StorageState) => T,
+  equal: (previous: T, next: T) => boolean,
+): T {
+  return useSessionListRowStorageSelector(serverId, sessionId, select, true, equal);
+}
+
+function useSessionListRowStorageSelector<T>(
+  serverId: string | null | undefined,
+  sessionId: string,
+  select: (state: StorageState, resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>) => T,
+  includeDetail: boolean,
+  equal?: (previous: T, next: T) => boolean,
+): T {
+  const profileGeneration = useServerProfilesGeneration();
+  const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profileGeneration]);
+  const subscriptionPaths = React.useMemo<readonly (readonly PropertyKey[])[]>(() => {
+    const home = normalizeTrimmedString(serverId);
+    const id = normalizeSessionId(sessionId);
+    const paths = home && id ? buildSessionListRowLeafSubscriptionPaths([{ serverId: home, sessionId: id }], resolveScopeId, false) : EMPTY_STORAGE_PATHS;
+    // Legacy callers without a Home still project the result of local address lookup.
+    return includeDetail && id
+      ? home ? [...paths, ['state', 'sessions', id]] : [['state']]
+      : paths;
+  }, [includeDetail, resolveScopeId, serverId, sessionId]);
+  const read = React.useCallback((state: StorageState) => select(state, resolveScopeId), [resolveScopeId, select]);
+  return useStoragePathsSelector(subscriptionPaths, read, equal);
 }
 
 const EMPTY_SESSION_LIST_RENDERABLES_BY_ID: Record<string, SessionListRenderableSession> = {};
@@ -1077,6 +1375,7 @@ export function useArchivedSessionListMembershipByServerId(): SessionsDomainSlic
   return useStorage(useShallow((state) => state.archivedSessionListMembershipByServerId ?? {}));
 }
 
+const SESSION_LIST_RUNTIME_PRIORITY_SCOPE: StorageSubscriptionScope = Object.freeze({ sessionListRowsByServerId: true });
 const emptySessionListRuntimePriorityRowKeys = new Set<string>() as ReadonlySet<string>;
 
 function areSessionListRuntimePriorityKeySetsEqual(
@@ -1101,7 +1400,7 @@ function createSessionListRuntimePriorityRowKeysSelector(
     const nextRaw = buildSessionListRuntimePriorityRowKeys(
       stableItems,
       state.sessionListRowsByServerId,
-      nowMs,
+      Math.max(nowMs, Date.now()),
     );
     const next = nextRaw.size === 0 ? emptySessionListRuntimePriorityRowKeys : nextRaw;
     if (areSessionListRuntimePriorityKeySetsEqual(previousOutput, next)) {
@@ -1113,7 +1412,7 @@ function createSessionListRuntimePriorityRowKeysSelector(
   };
 }
 
-function resolveNextSessionListRuntimePriorityFreshnessAtMs(
+function resolveNextSessionListRuntimePriorityChangeAtMs(
   items: ReadonlyArray<SessionListIndexItem> | null | undefined,
   rowStateByServerId: StorageState['sessionListRowsByServerId'],
   nowMs: number,
@@ -1124,12 +1423,12 @@ function resolveNextSessionListRuntimePriorityFreshnessAtMs(
     const serverId = typeof item.serverId === 'string' ? item.serverId.trim() : '';
     const sessionId = typeof item.sessionId === 'string' ? item.sessionId.trim() : '';
     if (!serverId || !sessionId) continue;
-    const freshnessAt = resolveSessionListRuntimePriorityRowNextFreshnessAtMs(
+    const changesAt = resolveSessionListRuntimePriorityRowNextChangeAtMs(
       rowStateByServerId[serverId]?.[sessionId],
       nowMs,
     );
-    if (freshnessAt === null) continue;
-    nextAt = nextAt === null ? freshnessAt : Math.min(nextAt, freshnessAt);
+    if (changesAt === null) continue;
+    nextAt = nextAt === null ? changesAt : Math.min(nextAt, changesAt);
   }
   return nextAt;
 }
@@ -1137,28 +1436,14 @@ function resolveNextSessionListRuntimePriorityFreshnessAtMs(
 function useSessionListRuntimePriorityNowMs(
   items: ReadonlyArray<SessionListIndexItem> | null | undefined,
 ): number {
-  const [runtimeNowMs, setRuntimeNowMs] = React.useState(() => Date.now());
-  const nextFreshnessAtMs = useStorage(
-    React.useMemo(
-      () => (state: StorageState) => resolveNextSessionListRuntimePriorityFreshnessAtMs(
-        items,
-        state.sessionListRowsByServerId,
-        runtimeNowMs,
-      ),
-      [items, runtimeNowMs],
-    ),
-  );
-
-  React.useEffect(() => {
-    if (nextFreshnessAtMs === null) return undefined;
-    const delayMs = Math.max(0, nextFreshnessAtMs - Date.now() + 1);
-    const timeoutId = setTimeout(() => {
-      setRuntimeNowMs(Date.now());
-    }, delayMs);
-    return () => clearTimeout(timeoutId);
-  }, [nextFreshnessAtMs]);
-
-  return runtimeNowMs;
+  const store = getStorage();
+  const readDeadline = React.useCallback((nowMs: number) => (
+    resolveNextSessionListRuntimePriorityChangeAtMs(items, store.getState().sessionListRowsByServerId, nowMs)
+  ), [items, store]);
+  const subscribeDeadlines = React.useCallback((listener: () => void) => (
+    store.subscribe(listener, SESSION_LIST_RUNTIME_PRIORITY_SCOPE)
+  ), [store]);
+  return useSessionListRuntimeDeadlineNowMs(readDeadline, Boolean(items?.length), undefined, subscribeDeadlines);
 }
 
 export function useSessionListRuntimePriorityRowKeysForItems(
@@ -1171,7 +1456,7 @@ export function useSessionListRuntimePriorityRowKeysForItems(
     () => createSessionListRuntimePriorityRowKeysSelector(activeItems, runtimeNowMs),
     [activeItems, runtimeNowMs],
   );
-  return useStorage(selector);
+  return useStorage(selector, activeItems?.length ? SESSION_LIST_RUNTIME_PRIORITY_SCOPE : EMPTY_STORAGE_SCOPE);
 }
 
 type SessionListReachabilityMetadata = Pick<NonNullable<SessionListRenderableSession['metadata']>,
@@ -1290,31 +1575,6 @@ export function useSessionListReachabilityRenderablesForItems(
 
 const emptySessionListRowRenderablesByKey =
   new Map<string, SessionListRenderableSession>() as ReadonlyMap<string, SessionListRenderableSession>;
-
-function buildSessionListRowLeafSubscriptionPaths(
-  itemKeys: readonly SessionListReachabilityItemKey[],
-  resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>,
-): readonly (readonly PropertyKey[])[] {
-  if (itemKeys.length === 0) return emptyArray as readonly (readonly PropertyKey[])[];
-  const homeKeysByServerId = new Map<string, readonly string[]>();
-  const paths: (readonly PropertyKey[])[] = [];
-  for (const itemKey of itemKeys) {
-    let homeKeys = homeKeysByServerId.get(itemKey.serverId);
-    if (!homeKeys) {
-      homeKeys = [...new Set([
-        itemKey.serverId,
-        resolveScopeId(itemKey.serverId),
-        ...getServerProfileLegacyServerIds(itemKey.serverId),
-      ])];
-      homeKeysByServerId.set(itemKey.serverId, homeKeys);
-    }
-    for (const homeKey of homeKeys) {
-      paths.push(['state', 'sessionListRowsByServerId', homeKey, itemKey.sessionId]);
-      paths.push(['state', 'sessionArchiveOperations', homeKey, itemKey.sessionId]);
-    }
-  }
-  return paths;
-}
 
 export function useSessionListRowRenderablesForItems(
   items: ReadonlyArray<SessionListIndexItem> | null | undefined,
@@ -1436,6 +1696,117 @@ function normalizeSelectedSessionListServerIds(serverIds: ReadonlyArray<string> 
   return out;
 }
 
+function selectSelectedSessionListIndexSource(
+  indexByServerId: Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>>,
+  selectedServerIds: ReadonlyArray<string> | null,
+  resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>,
+): Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>> {
+  if (selectedServerIds === null) return indexByServerId;
+  if (selectedServerIds.length === 0) return EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID;
+  const selected: Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined> = {};
+  for (const serverId of selectedServerIds) {
+    const resolvedServerId = resolveSessionListHomeKey(indexByServerId, serverId, resolveScopeId);
+    if (!resolvedServerId) continue;
+    selected[resolvedServerId] = indexByServerId[resolvedServerId] ?? null;
+  }
+  return Object.keys(selected).length > 0 ? selected : EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID;
+}
+
+function mergeRetainedSessionArchiveRowsIntoIndex(params: Readonly<{
+  state: StorageState;
+  source: Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>>;
+  retained: readonly Readonly<{ serverId: string; sessionId: string }>[];
+  retainedRows: readonly (SessionListRenderableSession | null)[];
+  layoutV1: StorageState['settings']['sessionListLayoutV1'];
+  resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>;
+}>): Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>> {
+  const { state, source, retained, retainedRows, layoutV1, resolveScopeId } = params;
+  if (retained.length === 0) return source;
+  const retainedByServerId = new Map<string, SessionListRenderableSession[]>();
+  for (let index = 0; index < retained.length; index += 1) {
+    const operation = retained[index]!;
+    const retainedRow = retainedRows[index];
+    if (!retainedRow) continue;
+    const serverId = resolveSessionListHomeKey(source, operation.serverId, resolveScopeId)
+      ?? resolveScopeId(operation.serverId);
+    const previousIndex = source[serverId] ?? [];
+    if (previousIndex.some(item => item.type === 'session' && item.sessionId === operation.sessionId)) continue;
+    const rows = retainedByServerId.get(serverId) ?? [];
+    rows.push(retainedRow);
+    retainedByServerId.set(serverId, rows);
+  }
+  if (retainedByServerId.size === 0) return source;
+  const result = { ...source };
+  for (const [serverId, rows] of retainedByServerId) {
+    const previousIndex = source[serverId] ?? [];
+    const candidates: Record<string, SessionListRenderableSession> = {};
+    for (const item of previousIndex) {
+      if (item.type !== 'session') continue;
+      const row = readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, item.sessionId, resolveScopeId);
+      if (row) candidates[item.sessionId] = row;
+    }
+    for (const row of rows) candidates[row.id] = projectSessionArchiveRow(row, true)!;
+    const machineKey = resolveSessionListHomeKey(state.machineListByServerId, serverId, resolveScopeId) ?? serverId;
+    result[serverId] = buildSessionListIndexWithServerScope({
+      sessions: candidates,
+      machines: resolveSessionListMachineDisplaysForServer(state, machineKey),
+      layoutV1, previousIndex,
+      serverScope: { serverId, serverName: resolveHomeListDisplayLabel(getServerProfileById(serverId), serverId) },
+    });
+  }
+  return result;
+}
+
+function selectMissingRetainedSessionArchiveOperations(
+  state: StorageState,
+  source: Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>>,
+  selectedServerIds: ReadonlyArray<string> | null,
+  resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>,
+) {
+  return readSessionArchiveOperationsForServers(state, selectedServerIds, resolveScopeId).filter(operation => {
+    const key = resolveSessionListHomeKey(source, operation.serverId, resolveScopeId);
+    return !key || !source[key]?.some(item => item.type === 'session' && item.sessionId === operation.sessionId);
+  });
+}
+
+function readRetainedSessionArchiveRows(
+  state: StorageState,
+  retained: readonly Readonly<{ serverId: string; sessionId: string }>[],
+  resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>,
+): (SessionListRenderableSession | null)[] {
+  return retained.map(operation => readSessionListRowForServerId(
+    state.sessionListRowsByServerId, operation.serverId, operation.sessionId, resolveScopeId));
+}
+
+/**
+ * Project the selected Homes' session list index including any retained pending
+ * archive/restore rows that the list still displays. Shared by the list hook and
+ * scalar summary selectors so they never disagree.
+ */
+export function selectSessionListIndexByServerId(
+  state: StorageState,
+  serverIds?: ReadonlyArray<string>,
+): Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>> {
+  const resolveScopeId = captureServerProfileScopeResolver();
+  const selectedServerIds = Array.isArray(serverIds) ? normalizeSelectedSessionListServerIds(serverIds) : null;
+  const source = selectSelectedSessionListIndexSource(
+    state.sessionListIndexByServerId ?? EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID,
+    selectedServerIds,
+    resolveScopeId,
+  );
+  const retained = selectMissingRetainedSessionArchiveOperations(state, source, selectedServerIds, resolveScopeId);
+  if (retained.length === 0) return source;
+  const retainedRows = readRetainedSessionArchiveRows(state, retained, resolveScopeId);
+  return mergeRetainedSessionArchiveRowsIntoIndex({
+    state,
+    source,
+    retained,
+    retainedRows,
+    layoutV1: state.settings.sessionListLayoutV1,
+    resolveScopeId,
+  });
+}
+
 export function useSessionListIndexByServerId(
   serverIds?: ReadonlyArray<string>,
 ): Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>> {
@@ -1446,33 +1817,17 @@ export function useSessionListIndexByServerId(
     [hasExplicitServerSelection, serverIds, serverIdsKey],
   );
 
-  const source = useStorage(useShallow((state) => {
-    const indexByServerId = state.sessionListIndexByServerId ?? EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID;
-    if (!hasExplicitServerSelection) return indexByServerId;
-    if (selectedServerIds.length === 0) return EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID;
-    const resolveScopeId = captureServerProfileScopeResolver();
-    const selected: Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined> = {};
-    for (const serverId of selectedServerIds) {
-      const resolvedServerId = resolveSessionListHomeKey(indexByServerId, serverId, resolveScopeId);
-      if (!resolvedServerId) continue;
-      selected[resolvedServerId] = indexByServerId[resolvedServerId] ?? null;
-    }
-    return Object.keys(selected).length > 0 ? selected : EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID;
-  }));
-  const retained = useStorage(useShallow(state => {
-    const resolveScopeId = captureServerProfileScopeResolver();
-    return readSessionArchiveOperationsForServers(
-      state, hasExplicitServerSelection ? selectedServerIds : null, resolveScopeId,
-    ).filter(operation => {
-      const key = resolveSessionListHomeKey(source, operation.serverId, resolveScopeId);
-      return !key || !source[key]?.some(item => item.type === 'session' && item.sessionId === operation.sessionId);
-    });
-  }));
-  const retainedRows = useStorage(useShallow(state => {
-    const resolveScopeId = captureServerProfileScopeResolver();
-    return retained.map(operation => readSessionListRowForServerId(
-      state.sessionListRowsByServerId, operation.serverId, operation.sessionId, resolveScopeId));
-  }));
+  const source = useStorage(useShallow((state) => selectSelectedSessionListIndexSource(
+    state.sessionListIndexByServerId ?? EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID,
+    hasExplicitServerSelection ? selectedServerIds : null,
+    captureServerProfileScopeResolver(),
+  )));
+  const retained = useStorage(useShallow(state => selectMissingRetainedSessionArchiveOperations(
+    state, source, hasExplicitServerSelection ? selectedServerIds : null, captureServerProfileScopeResolver(),
+  )));
+  const retainedRows = useStorage(useShallow(state => readRetainedSessionArchiveRows(
+    state, retained, captureServerProfileScopeResolver(),
+  )));
   const retainedMachines = useStorage(useShallow(state => {
     const resolveScopeId = captureServerProfileScopeResolver();
     return retained.map(operation => {
@@ -1482,51 +1837,30 @@ export function useSessionListIndexByServerId(
   }));
   const layoutV1 = useSetting('sessionListLayoutV1');
   return React.useMemo(() => {
-    if (retained.length === 0) return source;
-    const resolveScopeId = captureServerProfileScopeResolver();
-    const state = getStorage().getState();
-    const retainedByServerId = new Map<string, SessionListRenderableSession[]>();
-    for (let index = 0; index < retained.length; index += 1) {
-      const operation = retained[index];
-      const retainedRow = retainedRows[index];
-      if (!retainedRow) continue;
-      const serverId = resolveSessionListHomeKey(source, operation.serverId, resolveScopeId)
-        ?? resolveScopeId(operation.serverId);
-      const previousIndex = source[serverId] ?? [];
-      if (previousIndex.some(item => item.type === 'session' && item.sessionId === operation.sessionId)) continue;
-      const rows = retainedByServerId.get(serverId) ?? [];
-      rows.push(retainedRow);
-      retainedByServerId.set(serverId, rows);
-    }
-    if (retainedByServerId.size === 0) return source;
-    const result = { ...source };
-    for (const [serverId, rows] of retainedByServerId) {
-      const previousIndex = source[serverId] ?? [];
-      const candidates: Record<string, SessionListRenderableSession> = {};
-      for (const item of previousIndex) {
-        if (item.type !== 'session') continue;
-        const row = readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, item.sessionId, resolveScopeId);
-        if (row) candidates[item.sessionId] = row;
-      }
-      for (const row of rows) candidates[row.id] = projectSessionArchiveRow(row, true)!;
-      const machineKey = resolveSessionListHomeKey(state.machineListByServerId, serverId, resolveScopeId) ?? serverId;
-      result[serverId] = buildSessionListIndexWithServerScope({
-        sessions: candidates,
-        machines: resolveSessionListMachineDisplaysForServer(state, machineKey),
-        layoutV1, previousIndex,
-        serverScope: { serverId, serverName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId) },
-      });
-    }
-    return result;
+    void retainedMachines;
+    return mergeRetainedSessionArchiveRowsIntoIndex({
+      state: getStorage().getState(),
+      source,
+      retained,
+      retainedRows,
+      layoutV1,
+      resolveScopeId: captureServerProfileScopeResolver(),
+    });
     // Raw index changes own ordinary structural invalidation. Retained rows and
     // Home machine inputs add only the missing pending candidates above.
   }, [source, retained, retainedRows, retainedMachines, layoutV1]);
 }
 
 export function useSessionFolderAssignment(serverId: string | null | undefined, sessionId: string): string | null {
-  return useStorage(useShallow((state) => (
-    state.sessionOrganizationFolderAssignmentsBySessionKey[buildSessionFolderAssignmentKey(serverId, sessionId)]?.folderId ?? null
-  )));
+  const assignmentKey = buildSessionFolderAssignmentKey(serverId, sessionId);
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => ({ sessionOrganizationFolderAssignmentsBySessionKey: [assignmentKey] }),
+    [assignmentKey],
+  );
+  return useStorage(
+    (state) => state.sessionOrganizationFolderAssignmentsBySessionKey[assignmentKey]?.folderId ?? null,
+    scope,
+  );
 }
 
 const sessionFolderAssignmentsProjectionCache = new WeakMap<
@@ -1653,6 +1987,7 @@ export function useSessionOrganizationSnapshotVersions(serverId: string | null |
 }
 
 const EMPTY_MACHINE_DISPLAY_BY_ID: Record<string, MachineDisplayRenderable> = {};
+const EMPTY_MACHINE_DISPLAYS_BY_SERVER_ID: Readonly<Record<string, Record<string, MachineDisplayRenderable>>> = Object.freeze({});
 const EMPTY_MACHINE_DISPLAY_NAMES: Readonly<Record<string, string>> = Object.freeze({});
 const MACHINE_DISPLAY_SCOPE: StorageSubscriptionScope = Object.freeze({ machineDisplayById: true });
 const MACHINE_INVENTORY_SCOPE: StorageSubscriptionScope = Object.freeze({
@@ -1670,7 +2005,12 @@ const HIDDEN_MACHINE_INVENTORY_SCOPE: StorageSubscriptionScope = Object.freeze({
   profileScope: true,
 });
 const MACHINES_ONLY_SCOPE: StorageSubscriptionScope = Object.freeze({ machines: true });
+const SESSION_ROW_FACTS_SCOPE: StorageSubscriptionScope = Object.freeze({ sessions: true, isDataReady: true });
 const MACHINE_LIST_BY_SERVER_SCOPE: StorageSubscriptionScope = Object.freeze({ machineListByServerId: true });
+const MACHINE_LIST_BY_SERVER_PRESENTED_SCOPE: StorageSubscriptionScope = Object.freeze({
+  machineListByServerId: true,
+  profileScope: true,
+});
 const EMPTY_SERVER_SCOPED_MACHINE_TARGETS: readonly ServerScopedMachineRecordTarget[] = Object.freeze([]);
 const readEmptyMachineDisplayNames = (): Readonly<Record<string, string>> => EMPTY_MACHINE_DISPLAY_NAMES;
 
@@ -1696,6 +2036,24 @@ export function useMachineDisplayById<T>(
  */
 export function useMachineDisplaysByServerId(serverIds: readonly string[], options?: Readonly<{ machineIds?: readonly string[] }>): Readonly<Record<string, Record<string, MachineDisplayRenderable>>> {
   const onlyKey = options?.machineIds ? [...new Set(options.machineIds)].sort().join('\n') : null;
+  const serverIdsCount = serverIds.length;
+  const serverIdsKey = serverIdsCount > 0 ? serverIds.join('\u0000') : '';
+  const profilesGeneration = useServerProfilesGeneration(serverIdsCount > 0);
+  const homeKeys = React.useMemo<readonly string[]>(() => {
+    if (serverIdsCount === 0) return emptyArray as readonly string[];
+    const keys = new Set<string>();
+    for (const serverId of serverIdsKey.split('\u0000')) {
+      for (const key of resolveSessionListHomeSubscriptionKeys(serverId)) {
+        keys.add(key);
+      }
+    }
+    return keys.size > 0 ? [...keys] : emptyArray as readonly string[];
+  }, [profilesGeneration, serverIdsCount, serverIdsKey]);
+  const hasHomeKeys = homeKeys.length > 0;
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => (hasHomeKeys ? { profileScope: true, machineListByServerId: homeKeys } : EMPTY_STORAGE_SCOPE),
+    [hasHomeKeys, homeKeys],
+  );
   const select = React.useMemo(() => {
     const only = onlyKey === null ? null : new Set(onlyKey ? onlyKey.split('\n') : []);
     const heldByServer = new Map<string, Readonly<{
@@ -1703,6 +2061,12 @@ export function useMachineDisplaysByServerId(serverIds: readonly string[], optio
       displays: Record<string, MachineDisplayRenderable>;
     }>>();
     return (state: StorageState) => {
+      if (serverIds.length === 0) return EMPTY_MACHINE_DISPLAYS_BY_SERVER_ID;
+      if (!hasHomeKeys) {
+        const next: Record<string, Record<string, MachineDisplayRenderable>> = {};
+        for (const serverId of serverIds) next[serverId] = EMPTY_MACHINE_DISPLAY_BY_ID;
+        return next;
+      }
       const next: Record<string, Record<string, MachineDisplayRenderable>> = {};
       for (const serverId of serverIds) {
         const machines = readMachineListForServer(state, serverId);
@@ -1727,8 +2091,8 @@ export function useMachineDisplaysByServerId(serverIds: readonly string[], optio
       }
       return next;
     };
-  }, [serverIds, onlyKey]);
-  return usePresentedMachineInventory(select, true);
+  }, [hasHomeKeys, serverIds, onlyKey]);
+  return usePresentedMachineInventory(select, true, undefined, scope);
 }
 
 /** The display names of an already-bounded machine set, read once from a store snapshot. */
@@ -2136,13 +2500,34 @@ export function useUserMessageHistorySessionServerIds(enabled: boolean): Readonl
 /** User-only producer facts; null selects the applied Account's loaded corpus. */
 export function useSessionUserMessageHistory(sessionId: string | null, enabled = true): SessionUserMessageHistory {
   const normalizedSessionId = sessionId === null ? null : normalizeSessionId(sessionId);
-  const local = useStorage((state) => enabled && normalizedSessionId !== null
-    ? state.sessionUserMessageHistory?.[normalizedSessionId] ?? EMPTY_USER_MESSAGE_HISTORY : EMPTY_USER_MESSAGE_HISTORY);
-  const global = useStorage(useShallow((state) => enabled && normalizedSessionId === null
-    ? Object.fromEntries(Object.entries(state.sessionUserMessageHistory ?? EMPTY_SESSION_USER_MESSAGE_HISTORY)
-      .filter(([, rows]) => rows !== EMPTY_USER_MESSAGE_HISTORY)) : EMPTY_SESSION_USER_MESSAGE_HISTORY));
-  return React.useMemo(() => normalizedSessionId === null ? global
-    : { [normalizedSessionId]: local }, [global, local, normalizedSessionId]);
+  const localScope = React.useMemo<StorageSubscriptionScope>(
+    () => ({
+      sessionUserMessageHistory: enabled && normalizedSessionId !== null ? [normalizedSessionId] : [],
+    }),
+    [enabled, normalizedSessionId],
+  );
+  const local = useStorage(
+    (state) => (enabled && normalizedSessionId !== null
+      ? state.sessionUserMessageHistory?.[normalizedSessionId] ?? EMPTY_USER_MESSAGE_HISTORY
+      : EMPTY_USER_MESSAGE_HISTORY),
+    localScope,
+  );
+  const globalScope = React.useMemo<StorageSubscriptionScope>(
+    () => ({
+      sessionUserMessageHistory: enabled && normalizedSessionId === null ? true : [],
+    }),
+    [enabled, normalizedSessionId],
+  );
+  const global = useStorage(
+    (state) => (enabled && normalizedSessionId === null
+      ? Object.fromEntries(Object.entries(state.sessionUserMessageHistory ?? EMPTY_SESSION_USER_MESSAGE_HISTORY)
+        .filter(([, rows]) => rows !== EMPTY_USER_MESSAGE_HISTORY))
+      : EMPTY_SESSION_USER_MESSAGE_HISTORY),
+    globalScope,
+    shallow,
+  );
+  return React.useMemo(() => (normalizedSessionId === null ? global
+    : { [normalizedSessionId]: local }), [global, local, normalizedSessionId]);
 }
 
 export function useSessionMessagesById(sessionId: string, enabled: boolean = true, options?: Readonly<{ textUpdates?: boolean }>): Record<string, Message> {
@@ -2674,23 +3059,46 @@ export function useSessionUsage(sessionId: string, exactScope?: ExactSessionUsag
   );
   const activeHomeMatches = exactSessionMatches
     && areServerProfileIdentifiersEquivalent(activeServerId, targetServerId);
+  const hasExactScope = Boolean(exactScope);
+  const subscriptionScope = React.useMemo<StorageSubscriptionScope>(() => {
+    if (!normalizedSessionId || (hasExactScope && !exactSessionMatches)) {
+      return EMPTY_STORAGE_SCOPE;
+    }
+    if (hasExactScope) {
+      return activeHomeMatches
+        ? {
+            sessions: [normalizedSessionId],
+            sessionMessages: [normalizedSessionId],
+            sessionLocalStateScope: true,
+          }
+        : {
+            sessions: [normalizedSessionId],
+            sessionLocalStateScope: true,
+          };
+    }
+    return {
+      sessions: [normalizedSessionId],
+      sessionMessages: [normalizedSessionId],
+    };
+  }, [activeHomeMatches, exactSessionMatches, hasExactScope, normalizedSessionId]);
 
   return useStorage(
     useShallow((state) => {
-      if (exactScope && !exactSessionMatches) return null;
-      const sessionMessages = activeHomeMatches || !exactScope
+      if (!normalizedSessionId || (hasExactScope && !exactSessionMatches)) return null;
+      const sessionMessages = activeHomeMatches || !hasExactScope
         ? state.sessionMessages?.[normalizedSessionId]
         : undefined;
       // A mounted surface's supplied Session can be held across usage-only writes (the Session shell
       // does not follow latestUsage), so the exact Home's live carrier wins over it when present.
       return sessionMessages?.reducerState?.latestUsage
-        ?? (exactScope
+        ?? (hasExactScope
           ? (exactSessionMatches
             ? selectHomeQualifiedSession(state, normalizedSessionId, targetServerId, activeServerId)?.latestUsage
             : undefined) ?? suppliedSession?.latestUsage
           : state.sessions?.[normalizedSessionId]?.latestUsage)
         ?? null;
-    })
+    }),
+    subscriptionScope,
   );
 }
 
@@ -2836,26 +3244,6 @@ export function useAllMachines(select?: (machines: Machine[]) => unknown) {
   return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-/** Whether this Home has any machine at all, online or offline; a boolean, so presence churn stays quiet. */
-export function useHomeHasMachines(): boolean {
-  const scope = useActiveServerAccountScope();
-  return useStorage(
-    (state) => resolveVisibleMachinesForActiveServerFromState(state, { serverId: scope?.serverId })
-      .some(isMachineVisibleForLaunchSelection),
-    MACHINE_INVENTORY_SCOPE,
-  );
-}
-
-/** Whether a visible machine of this Home may be online; an unanswered presence is not offline. */
-export function useHomeHasOnlineMachine(): boolean {
-  const scope = useActiveServerAccountScope();
-  return useStorage(
-    (state) => resolveVisibleMachinesForActiveServerFromState(state, { serverId: scope?.serverId })
-      .some((machine) => isMachineVisibleForLaunchSelection(machine) && isMachineOnline(machine) !== false),
-    MACHINE_INVENTORY_SCOPE,
-  );
-}
-
 /** Park presentation-only inventory while retaining the draft's selection.
  * Account withdrawal/replacement still refreshes the snapshot while hidden.
  */
@@ -2879,15 +3267,39 @@ function usePresentedMachineInventory<T>(
   reconcile?: (previous: T | undefined, next: T, state: StorageState) => T,
   scope?: StorageSubscriptionScope,
 ): T {
-  const selector = React.useMemo(() => createPresentedMachineInventorySelector(select, presented, reconcile), [presented, select, reconcile]);
-  return useStorage(useShallow(selector), presented ? scope : (scope === EMPTY_STORAGE_SCOPE ? EMPTY_STORAGE_SCOPE : HIDDEN_MACHINE_INVENTORY_SCOPE));
+  const disabled = scope === EMPTY_STORAGE_SCOPE;
+  const selector = React.useMemo(
+    () => (disabled ? select : createPresentedMachineInventorySelector(select, presented, reconcile)),
+    [disabled, presented, select, reconcile],
+  );
+  return useStorage(
+    useShallow(selector),
+    disabled ? EMPTY_STORAGE_SCOPE : (presented ? scope : HIDDEN_MACHINE_INVENTORY_SCOPE),
+  );
+}
+
+function useActiveHomeMachineInventoryScope(enabled: boolean): StorageSubscriptionScope {
+  const activeServerId = normalizeTrimmedString(useActiveServerSnapshot(enabled).serverId);
+  const profilesGeneration = useServerProfilesGeneration(enabled && activeServerId.length > 0);
+  return React.useMemo<StorageSubscriptionScope>(() => {
+    if (!enabled) return EMPTY_STORAGE_SCOPE;
+    if (!activeServerId) return MACHINE_INVENTORY_SCOPE;
+    const homeKeys = resolveSessionListHomeSubscriptionKeys(activeServerId);
+    return {
+      machines: true,
+      machineListByServerId: homeKeys,
+      machineListStatusByServerId: homeKeys,
+      profileScope: true,
+    };
+  }, [activeServerId, enabled, profilesGeneration]);
 }
 
 export function useLaunchSelectionMachines(presented = true, enabled = true): Machine[] {
+  const scope = useActiveHomeMachineInventoryScope(enabled);
   const owner = machineInventoryPresentation(getStorage());
   const select = React.useCallback((state: StorageState) => enabled
     ? owner.active(state, 'launch') : emptyArray as Machine[], [enabled, owner]);
-  return usePresentedMachineInventory(select, presented || !enabled);
+  return usePresentedMachineInventory(select, presented || !enabled, undefined, scope);
 }
 
 function createLaunchSelectionReconciler() {
@@ -2946,7 +3358,12 @@ export function useMachineListByServerId(presented = true, purpose: 'facts' | 'l
   const owner = machineInventoryPresentation(getStorage());
   const select = React.useCallback((state: StorageState) => enabled
     ? owner.lists(state, purpose) : EMPTY_MACHINE_LIST_BY_SERVER_ID, [enabled, owner, purpose]);
-  return usePresentedMachineInventory(select, presented || !enabled);
+  return usePresentedMachineInventory(
+    select,
+    presented || !enabled,
+    undefined,
+    enabled ? MACHINE_LIST_BY_SERVER_PRESENTED_SCOPE : EMPTY_STORAGE_SCOPE,
+  );
 }
 
 /**
@@ -2970,17 +3387,29 @@ export function useManagedControllerCandidateIds(serverId: string): ReadonlySet<
 
 /** One Home's visible list, with the facts semantics and presentation hold of `useMachineListByServerId`. */
 export function useMachineListForServer(serverId: string, enabled = true, presented = true, purpose: MachineInventoryPresentationPurpose = 'facts'): Machine[] | null {
+  const hasServerId = enabled && normalizeTrimmedString(serverId).length > 0;
+  const profilesGeneration = useServerProfilesGeneration(hasServerId);
+  const homeKeys = React.useMemo(
+    () => (hasServerId ? resolveSessionListHomeSubscriptionKeys(serverId) : emptyArray as readonly string[]),
+    [hasServerId, profilesGeneration, serverId],
+  );
+  const active = hasServerId && homeKeys.length > 0;
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => (active ? { profileScope: true, machineListByServerId: homeKeys } : EMPTY_STORAGE_SCOPE),
+    [active, homeKeys],
+  );
   const owner = machineInventoryPresentation(getStorage());
-  const select = React.useCallback((state: StorageState) => enabled ? owner.home(state, serverId, purpose) : null, [enabled, owner, purpose, serverId]);
-  return usePresentedMachineInventory(select, presented || !enabled);
+  const select = React.useCallback((state: StorageState) => (active ? owner.home(state, serverId, purpose) : null), [active, owner, purpose, serverId]);
+  return usePresentedMachineInventory(select, presented || !active, undefined, scope);
 }
 
 /** `presented: false` holds the last presented facts while a retained surface is hidden (see `usePresentedMachineInventory`). */
 export function useActiveMachineFacts(enabled = true, presented = true): Machine[] {
+  const scope = useActiveHomeMachineInventoryScope(enabled);
   const owner = machineInventoryPresentation(getStorage());
   const select = React.useCallback((state: StorageState) => enabled
     ? owner.active(state, 'facts') : emptyArray as Machine[], [enabled, owner]);
-  return usePresentedMachineInventory(select, presented || !enabled);
+  return usePresentedMachineInventory(select, presented || !enabled, undefined, scope);
 }
 
 /** Active Home inventory held stable until inputs to Machine display naming change. */
@@ -2989,6 +3418,12 @@ export function useActiveMachineNameInventory(enabled = true): readonly Machine[
   const select = React.useCallback((state: StorageState) => enabled
     ? owner.active(state, 'name') : emptyArray as readonly Machine[], [enabled, owner]);
   return useStorage(select, enabled ? MACHINE_INVENTORY_SCOPE : EMPTY_STORAGE_SCOPE);
+}
+
+export function useScopedMachineNameInventories(serverIds: readonly string[]): Readonly<Record<string, readonly Machine[] | null>> {
+  const owner = machineInventoryPresentation(getStorage());
+  const select = React.useCallback((state: StorageState) => owner.scopedNames(state, serverIds), [owner, serverIds]);
+  return useStorage(useShallow(select), serverIds.length ? MACHINE_INVENTORY_SCOPE : EMPTY_STORAGE_SCOPE);
 }
 
 /**
@@ -3009,6 +3444,13 @@ export function useMachineListForServerSelection<T>(serverId: string | null, sel
 ): T {
   const store = getStorage();
   const owner = machineInventoryPresentation(store);
+  const hasHomeSubscription = serverId !== null && !demand && normalizeTrimmedString(serverId).length > 0;
+  const profilesGeneration = useServerProfilesGeneration(hasHomeSubscription);
+  const homeScope = React.useMemo<StorageSubscriptionScope | null>(() => {
+    if (!hasHomeSubscription || serverId === null) return null;
+    const homeKeys = resolveSessionListHomeSubscriptionKeys(serverId);
+    return homeKeys.length > 0 ? { machineListByServerId: homeKeys } : null;
+  }, [hasHomeSubscription, profilesGeneration, serverId]);
   const selector = React.useMemo(() => {
     let last: { list: Machine[] | null; value: T } | null = null;
     return (state: StorageState, refresh = false): T => {
@@ -3026,13 +3468,13 @@ export function useMachineListForServerSelection<T>(serverId: string | null, sel
   const getSnapshot = React.useCallback(() => selector(store.getState()), [selector, store]);
   const subscribe = React.useCallback((listener: () => void) => {
     if (serverId === null) return () => {};
-    if (!demand) return store.subscribe(listener, { machineListByServerId: true });
+    if (!demand) return homeScope ? store.subscribe(listener, homeScope) : () => {};
     const refresh = () => { selector(store.getState(), true); listener(); };
     const stop = subscribeMachineFields(store, { ...demand, serverId }, refresh);
     // Observe any relevant change between the first render and installing the subscription.
     refresh();
     return stop;
-  }, [demand, selector, serverId, store]);
+  }, [demand, homeScope, selector, serverId, store]);
   return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
@@ -3117,7 +3559,28 @@ export function useMachineListStatusForServer(serverId: string): 'idle' | 'loadi
   });
 }
 
-const EMPTY_MACHINE_POOL_LIST_BY_SERVER_ID: Record<string, MachinePoolViewV1[] | null> = {};
+const EMPTY_MACHINE_POOL_LIST_BY_SERVER_ID: Record<string, MachinePoolViewV1[] | null> = Object.freeze({});
+const EMPTY_MACHINE_POOL_LIST_STATUS_BY_SERVER_ID: Record<string, 'idle' | 'loading' | 'signedOut' | 'error'> = Object.freeze({});
+const EMPTY_MACHINE_POOL_ACCOUNT_ID_BY_SERVER_ID: Record<string, string> = Object.freeze({});
+
+export type MachinePoolStateForServers = Readonly<{
+  listByServerId: Readonly<Record<string, MachinePoolViewV1[] | null>>;
+  statusByServerId: Readonly<Record<string, 'idle' | 'loading' | 'signedOut' | 'error'>>;
+  accountIdByServerId: Readonly<Record<string, string>>;
+}>;
+
+const EMPTY_MACHINE_POOL_STATE_FOR_SERVERS: MachinePoolStateForServers = Object.freeze({
+  listByServerId: EMPTY_MACHINE_POOL_LIST_BY_SERVER_ID,
+  statusByServerId: EMPTY_MACHINE_POOL_LIST_STATUS_BY_SERVER_ID,
+  accountIdByServerId: EMPTY_MACHINE_POOL_ACCOUNT_ID_BY_SERVER_ID,
+});
+
+function areMachinePoolStatesEqual(left: MachinePoolStateForServers, right: MachinePoolStateForServers): boolean {
+  return left === right
+    || (shallow(left.listByServerId, right.listByServerId)
+      && shallow(left.statusByServerId, right.statusByServerId)
+      && shallow(left.accountIdByServerId, right.accountIdByServerId));
+}
 
 export function useMachinePoolListByServerId(): Record<string, MachinePoolViewV1[] | null> {
   return useStorage((state) => state.machinePoolListByServerId ?? EMPTY_MACHINE_POOL_LIST_BY_SERVER_ID);
@@ -3131,11 +3594,59 @@ export function useMachinePoolListForServer(serverId: string): MachinePoolViewV1
 }
 
 export function useMachinePoolListStatusByServerId(): Record<string, 'idle' | 'loading' | 'signedOut' | 'error'> {
-  return useStorage((state) => state.machinePoolListStatusByServerId ?? {});
+  return useStorage((state) => state.machinePoolListStatusByServerId ?? EMPTY_MACHINE_POOL_LIST_STATUS_BY_SERVER_ID);
 }
 
 export function useMachinePoolAccountIdByServerId(): Record<string, string> {
-  return useStorage((state) => state.machinePoolAccountIdByServerId ?? {});
+  return useStorage((state) => state.machinePoolAccountIdByServerId ?? EMPTY_MACHINE_POOL_ACCOUNT_ID_BY_SERVER_ID);
+}
+
+export function useMachinePoolStateForServers(serverIds: readonly string[]): MachinePoolStateForServers {
+  let uniqueServerIdsKey = '';
+  if (serverIds.length === 1) {
+    uniqueServerIdsKey = serverIds[0] ?? '';
+  } else if (serverIds.length > 1) {
+    const seen = new Set<string>();
+    for (const serverId of serverIds) {
+      if (serverId) seen.add(serverId);
+    }
+    if (seen.size > 0) uniqueServerIdsKey = [...seen].join('\u0000');
+  }
+  const uniqueServerIds = React.useMemo<readonly string[]>(
+    () => (uniqueServerIdsKey.length > 0 ? uniqueServerIdsKey.split('\u0000') : emptyArray as readonly string[]),
+    [uniqueServerIdsKey],
+  );
+  const scope = React.useMemo<StorageSubscriptionScope>(() => (
+    uniqueServerIds.length > 0
+      ? {
+          machinePoolListByServerId: uniqueServerIds,
+          machinePoolListStatusByServerId: uniqueServerIds,
+          machinePoolAccountIdByServerId: uniqueServerIds,
+        }
+      : EMPTY_STORAGE_SCOPE
+  ), [uniqueServerIds]);
+  const select = React.useCallback((state: StorageState): MachinePoolStateForServers => {
+    if (uniqueServerIds.length === 0) return EMPTY_MACHINE_POOL_STATE_FOR_SERVERS;
+    const lists = state.machinePoolListByServerId ?? EMPTY_MACHINE_POOL_LIST_BY_SERVER_ID;
+    const statuses = state.machinePoolListStatusByServerId ?? EMPTY_MACHINE_POOL_LIST_STATUS_BY_SERVER_ID;
+    const accounts = state.machinePoolAccountIdByServerId ?? EMPTY_MACHINE_POOL_ACCOUNT_ID_BY_SERVER_ID;
+    const listByServerId: Record<string, MachinePoolViewV1[] | null> = {};
+    const statusByServerId: Record<string, 'idle' | 'loading' | 'signedOut' | 'error'> = {};
+    const accountIdByServerId: Record<string, string> = {};
+    for (const serverId of uniqueServerIds) {
+      if (Object.prototype.hasOwnProperty.call(lists, serverId)) {
+        listByServerId[serverId] = lists[serverId]!;
+      }
+      if (Object.prototype.hasOwnProperty.call(statuses, serverId)) {
+        statusByServerId[serverId] = statuses[serverId]!;
+      }
+      if (Object.prototype.hasOwnProperty.call(accounts, serverId)) {
+        accountIdByServerId[serverId] = accounts[serverId]!;
+      }
+    }
+    return { listByServerId, statusByServerId, accountIdByServerId };
+  }, [uniqueServerIds]);
+  return useStorage(select, scope, areMachinePoolStatesEqual);
 }
 
 const noopMachineSubscribe = () => () => {};
@@ -3555,6 +4066,7 @@ export function useSessionRowFacts<Row extends readonly unknown[]>(
   project: (session: Session) => Row | null,
   enabled = true,
 ): readonly Row[] {
+  // Subscribed to the Sessions alone, and not at all while off: no other store change re-sorts or re-projects them.
   const flat = useStorage(
     useShallow((state) => {
       if (!enabled || !state.isDataReady) return NO_SESSION_ROW_FACTS;
@@ -3564,7 +4076,8 @@ export function useSessionRowFacts<Row extends readonly unknown[]>(
         if (row) out.push(row.length, ...row);
       }
       return out;
-    })
+    }),
+    enabled ? SESSION_ROW_FACTS_SCOPE : EMPTY_STORAGE_SCOPE,
   );
   return React.useMemo(() => {
     const rows: Row[] = [];
@@ -3728,30 +4241,72 @@ export function useProjectForSession(sessionId: string | null, serverId?: string
  * default `Object.is` snapshot check is already exact for a primitive.
  */
 export function useSessionWorkspacePath(sessionId: string | null, serverId?: string | null): string | null {
-  const activeServerId = normalizeTrimmedString(useActiveServerSnapshot().serverId);
+  const profilesGeneration = useServerProfilesGeneration();
+  const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profilesGeneration]);
+  useActiveServerSnapshot();
+  const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
   const exactServerId = normalizeTrimmedString(serverId);
-  return useStorage((state) => {
-    const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
-    if (!normalizedSessionId) return null;
-    return resolveWorkspaceTargetForSessionFromState({
-      sessions: state.sessions,
-      sessionListRowsByServerId: state.sessionListRowsByServerId,
-      ordinarySessionListMembershipByServerId: state.ordinarySessionListMembershipByServerId,
-      machines: state.machines,
-      sessionListIndexByServerId: state.sessionListIndexByServerId,
-      getProjectForSession: createProjectForSessionResolver(state.sessions),
-      // A qualified caller names the Home; only an unqualified one may fall back to
-      // same-id cache discovery, which cannot separate two Homes hosting one Session id.
-    }, exactServerId ? { sessionId: normalizedSessionId, serverId: exactServerId } : normalizedSessionId)?.rootPath ?? null;
-  });
+  const inferredServerPaths = React.useMemo<readonly (readonly PropertyKey[])[]>(
+    () => (!exactServerId && normalizedSessionId
+      ? [['state', 'sessions', normalizedSessionId], ['state', 'ordinarySessionListMembershipByServerId']]
+      : EMPTY_STORAGE_PATHS),
+    [exactServerId, normalizedSessionId],
+  );
+  const inferredServerId = useStoragePathsSelector(
+    inferredServerPaths,
+    (state) => (!exactServerId && normalizedSessionId
+      ? resolveSessionAddressFromLocalState(state, normalizedSessionId)?.serverId ?? null
+      : null),
+  );
+  const effectiveServerId = exactServerId || inferredServerId || '';
+  const subscriptionPaths = React.useMemo<readonly (readonly PropertyKey[])[]>(() => {
+    if (!normalizedSessionId) return EMPTY_STORAGE_PATHS;
+    const paths: (readonly PropertyKey[])[] = [
+      ['state', 'sessions', normalizedSessionId],
+      ['state', 'machines'],
+    ];
+    if (effectiveServerId) {
+      paths.push(...buildSessionListRowLeafSubscriptionPaths(
+        [{ serverId: effectiveServerId, sessionId: normalizedSessionId }],
+        resolveScopeId,
+        false,
+      ));
+    }
+    return paths;
+  }, [effectiveServerId, normalizedSessionId, resolveScopeId]);
+  return useStoragePathsSelector(
+    subscriptionPaths,
+    (state) => {
+      if (!normalizedSessionId) return null;
+      return resolveWorkspaceTargetForSessionFromState({
+        sessions: state.sessions,
+        sessionListRowsByServerId: state.sessionListRowsByServerId,
+        ordinarySessionListMembershipByServerId: state.ordinarySessionListMembershipByServerId,
+        machines: state.machines,
+        sessionListIndexByServerId: state.sessionListIndexByServerId,
+        getProjectForSession: createProjectForSessionResolver(state.sessions),
+        // A qualified caller names the Home; only an unqualified one may fall back to
+        // same-id cache discovery, which cannot separate two Homes hosting one Session id.
+      }, exactServerId ? { sessionId: normalizedSessionId, serverId: exactServerId } : normalizedSessionId)?.rootPath ?? null;
+    },
+  );
 }
 
 export function useSessionRpcAvailabilityState(sessionId: string | null, serverId?: string | null): Readonly<{
   sessionExists: boolean;
   sessionRpcAvailable: boolean;
 }> {
-  return useStorage(
-    useShallow((state) => resolveSessionRpcAvailabilityState(state, sessionId, serverId))
+  const normalizedServerId = normalizeTrimmedString(serverId);
+  const subscriptionPaths = React.useMemo<readonly (readonly PropertyKey[])[]>(() => {
+    if (!sessionId) return EMPTY_STORAGE_PATHS;
+    return normalizedServerId
+      ? [['state', 'sessionListRowsByServerId', normalizedServerId, sessionId]]
+      : [['state', 'sessions', sessionId]];
+  }, [normalizedServerId, sessionId]);
+  return useStoragePathsSelector(
+    subscriptionPaths,
+    (state) => resolveSessionRpcAvailabilityState(state, sessionId, serverId),
+    shallow,
   );
 }
 
@@ -4043,6 +4598,14 @@ export function useOpenApprovalArtifactsForSession(
   return useSessionApprovalArtifacts(target, null, 'open');
 }
 
+/** The same open approvals, by id, for a reader outside React. */
+export function readOpenApprovalIdsForSession(state: StorageState, target: SessionAddress): ReadonlySet<string> {
+  const rows = state.isDataReady ? state.artifactApprovalArtifactsBySessionId[target.sessionId] : undefined;
+  return new Set(rows ? listOpenApprovalArtifactsForSession(Object.values(rows), target, {
+    knownSessionAddresses: listSessionAddressesForSessionIdFromLocalState(state, target.sessionId),
+  }).map(entry => entry.artifact.id) : []);
+}
+
 /**
  * A mounted approval row reads its own body (quick actions, requester, review). The Inbox list itself
  * groups and counts from header facts, so only rows a person can see read bodies.
@@ -4261,7 +4824,7 @@ function useSessionApprovalArtifacts(
   const rows = useStorage(state => targetSessionId
     ? state.artifactApprovalArtifactsBySessionId[targetSessionId] ?? EMPTY_ARTIFACT_ROWS : EMPTY_ARTIFACT_ROWS, approvalScope);
   const ready = useStorage(state => state.isDataReady);
-  const membership = useStorage(state => state.ordinarySessionListMembershipByServerId);
+  const membership = useStorage(state => targetSessionId ? state.ordinarySessionListMembershipByServerId : null);
   const sessionServerId = useStorage(state => targetSessionId ? state.sessions[targetSessionId]?.serverId : undefined, sessionScope);
   return React.useMemo(() => {
     if (!targetServerId || !targetSessionId || !ready) return emptyOpenApprovalArtifactsForSession;
@@ -4393,16 +4956,31 @@ export function useAutomation(
  * The shallow comparison keeps the identity of an unchanged window stable, so
  * a refresh that restates the same revisions does not rerender the history.
  */
+const EMPTY_AUTOMATION_RUN_IDS: readonly string[] = Object.freeze([]);
+
 export function useAutomationRuns(automationId: string): AutomationDefinitionRun[] {
   const lifetime = useActiveServerAccountScopeLifetime();
   React.useEffect(() => retainAutomationRunHistoryDemand(lifetime, [automationId]), [automationId, lifetime]);
-  return useStorage(
-    useShallow((state) => {
-      const runIds = state.automationRunIdsByAutomationId[automationId];
-      if (!runIds || runIds.length === 0) return emptyArray as AutomationDefinitionRun[];
-      return resolveAutomationRunProjections(state.workflowRunsById, runIds, getActiveServerAccountScope());
-    })
-  ) as AutomationDefinitionRun[];
+  const runIdsScope = React.useMemo<StorageSubscriptionScope>(
+    () => ({ automationRunIdsByAutomationId: [automationId] }),
+    [automationId],
+  );
+  const runIds = useStorage(
+    (state) => state.automationRunIdsByAutomationId[automationId] ?? EMPTY_AUTOMATION_RUN_IDS,
+    runIdsScope,
+  );
+  const rowScope = lifetime?.scope ?? null;
+  const runsScope = React.useMemo<StorageSubscriptionScope>(
+    () => ({ workflowRunsById: runIds.map((id) => workflowRunStoreKey(id, rowScope)) }),
+    [runIds, rowScope],
+  );
+  const selectRuns = React.useCallback(
+    (state: StorageState) => (runIds.length === 0
+      ? emptyArray as AutomationDefinitionRun[]
+      : resolveAutomationRunProjections(state.workflowRunsById, runIds, rowScope)),
+    [runIds, rowScope],
+  );
+  return useStorage(selectRuns, runsScope, shallow) as AutomationDefinitionRun[];
 }
 
 const inFlightDeferredWorkflowRuns = new WeakMap<ActiveServerAccountScopeLifetime, Set<string>>();
@@ -4498,7 +5076,13 @@ export function useWorkflowRunRows(
  * resolves, so the two cannot render divergent copies.
  */
 export function useAutomationRunById(runId: string | null | undefined): AutomationDefinitionRun | null {
-  return useStorage((state) => (runId ? state.workflowRunsById[workflowRunStoreKey(runId)]?.automation ?? null : null));
+  const activeLifetime = useActiveServerAccountScopeLifetime(Boolean(runId));
+  const key = runId ? workflowRunStoreKey(runId, activeLifetime?.scope ?? null) : null;
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => ({ workflowRunsById: key === null ? [] : [key] }),
+    [key],
+  );
+  return useStorage((state) => (key === null ? null : state.workflowRunsById[key]?.automation ?? null), scope);
 }
 
 export function useAutomationRunNextCursor(automationId: string): string | null {
@@ -4702,8 +5286,9 @@ export function useRetainArtifactBodies(
  * draws and reads those at once; a launch otherwise reads them after its destination has painted
  * (`sync.acquireAccountInventories`).
  */
-export function useAccountInventoryDemand(inventories: readonly AccountInventory[], active = true): void {
-  const lifetime = useActiveServerAccountScopeLifetime(active);
+export function useAccountInventoryDemand(inventories: readonly AccountInventory[], active = true, scope?: ServerAccountScope | null): void {
+  const activeLifetime = useActiveServerAccountScopeLifetime(active && scope !== null);
+  const lifetime = scope === undefined || areServerAccountScopesEqual(activeLifetime?.scope, scope) ? activeLifetime : null;
   const named = React.useRef(inventories);
   named.current = inventories;
   const key = inventories.join();

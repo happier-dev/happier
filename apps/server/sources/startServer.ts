@@ -3,6 +3,11 @@ import { enableDatabaseRecordCountsOnScrape, setSocketAdapterModeInfo } from '@/
 import { activityCache } from '@/app/presence/sessionCache';
 import { initEncrypt } from '@/modules/encrypt';
 import { readServerKeyrings } from '@/modules/serverKeyring';
+import {
+    assertSampleMasterSecretHasAccounts,
+    SERVER_SAMPLE_MASTER_SECRET_CODE,
+    usesPublishedSampleMasterSecret,
+} from '@/modules/serverMasterSecretSetup';
 import { isHappierCloudDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { loadFiles, initFilesLocalFromEnv, initFilesS3FromEnv } from '@/storage/blob/files';
 import {
@@ -197,6 +202,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
     // later write path.
     readPluginsFeatureEnv(process.env);
 
+    let sqliteMigrationUsesSampleMasterSecret: boolean | undefined;
     if (dbProvider === 'postgres') {
         // initDbPostgres is synchronous (unlike other provider initializers).
         initDbPostgres();
@@ -214,7 +220,8 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         }
         if (dataDir) {
             const { applySqliteMigrationsIfNeeded } = await import('@/flavors/light/sqliteMigrations');
-            await applySqliteMigrationsIfNeeded({ env: process.env, dataDir });
+            ({ usesSampleMasterSecret: sqliteMigrationUsesSampleMasterSecret } =
+                await applySqliteMigrationsIfNeeded({ env: process.env, dataDir }));
         }
         await warnIfSqliteDatabaseFilesExceedThreshold(process.env);
         await initDbSqlite();
@@ -227,12 +234,13 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
     // Running it here reuses the one provider dispatch above instead of giving
     // the operator command a second, subtly different way to open the Home, and
     // returns before any listener, file backend, or worker opens.
+    const closeDb = () => dbProvider === 'pglite' ? shutdownDbPglite() : shutdownDbClient();
     if (options?.claimHomeOwner) {
         const { runHomeOwnerClaimCommand } = await import('@/app/home/governance/claimHomeOwnerCommand');
         const claim = await runHomeOwnerClaimCommand(options.claimHomeOwner);
         process.stdout.write(`${JSON.stringify(claim.output)}\n`);
         process.exitCode = claim.exitCode;
-        await shutdownDbClient();
+        await closeDb();
         return;
     }
     if (options?.printHomeClaimCode) {
@@ -240,7 +248,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         const printed = await runPrintHomeClaimCodeCommand();
         process.stdout.write(`${JSON.stringify(printed.output)}\n`);
         process.exitCode = printed.exitCode;
-        await shutdownDbClient();
+        await closeDb();
         return;
     }
 
@@ -314,6 +322,16 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         // Storage
         await db.$connect();
         dbConnected = true;
+
+        if (sqliteMigrationUsesSampleMasterSecret ?? usesPublishedSampleMasterSecret(process.env)) {
+            if (sqliteMigrationUsesSampleMasterSecret === undefined) {
+                await assertSampleMasterSecretHasAccounts(db);
+            }
+            log(
+                { module: 'server-keyring', level: 'warn', code: SERVER_SAMPLE_MASTER_SECRET_CODE },
+                'HANDY_MASTER_SECRET uses the published sample. Follow Server key rotation in the self-hosting environment reference to secure this Home and preserve stored data.',
+            );
+        }
 
         // Home settings startup overlay (plan 2026-09-26-home-owner-console §3.14): stored
         // `apply: 'restart'` values fill the keys the deployment left unset, once, before any reader

@@ -314,7 +314,7 @@ async function seedUnsupportedV2Automation(params: Readonly<{
     const runInput = (suffix: string) => ({
         id: `${params.causeKind}-${suffix}`,
         automationId: automation.id,
-        accountId: params.accountId,
+        accountId: params.accountId, linkedAccountId: params.accountId,
         triggerId: isConversationRun ? null : triggerId,
         causeKind: isConversationRun ? "conversation" as const : "trigger" as const,
         causeTriggerKind: isConversationRun ? null : "pluginEvent" as const,
@@ -471,7 +471,7 @@ describe("automation daemon routes (integration)", () => {
         const enqueue = (dueAt: Date) => db.automationRun.create({
             data: {
                 automationId: automation.id,
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 state: "queued",
                 ...scheduleRunCause({ triggerId, scheduledFor: dueAt }),
                 scheduledAt: dueAt,
@@ -569,7 +569,7 @@ describe("automation daemon routes (integration)", () => {
         } });
         const scheduledFor = new Date(Date.now() - 60_000);
         const run = await db.automationRun.create({ data: {
-            accountId: account.id, automationId: automation.id,
+            accountId: account.id, linkedAccountId: account.id, automationId: automation.id,
             ...scheduleRunCause({ triggerId, scheduledFor }),
             state: "claimed", claimedByMachineId: machineId, attempt: 1,
             claimedAt: scheduledFor, scheduledAt: scheduledFor, dueAt: scheduledFor,
@@ -641,7 +641,7 @@ describe("automation daemon routes (integration)", () => {
         const seedRun = (offset: number) => {
             const scheduledFor = new Date(now - offset);
             return db.automationRun.create({ data: {
-                accountId: account.id, automationId: automation.id, ...scheduleRunCause({ triggerId, scheduledFor }),
+                accountId: account.id, linkedAccountId: account.id, automationId: automation.id, ...scheduleRunCause({ triggerId, scheduledFor }),
                 state: "running", claimedByMachineId: machineId, attempt: 1,
                 claimedAt: scheduledFor, scheduledAt: scheduledFor, dueAt: scheduledFor,
                 leaseExpiresAt: new Date(now + 60_000),
@@ -737,7 +737,7 @@ describe("automation daemon routes (integration)", () => {
             return await db.automationRun.create({
                 data: {
                     automationId: automation.id,
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     ...scheduleRunCause({ triggerId, scheduledFor }),
                     state,
                     scheduledAt: scheduledFor,
@@ -847,7 +847,7 @@ describe("automation daemon routes (integration)", () => {
         const run = await db.automationRun.create({
             data: {
                 automationId: automation.id,
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 state: "claimed",
                 ...scheduleRunCause({
                     triggerId,

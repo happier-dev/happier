@@ -1,9 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { clearTimeout, setTimeout } from 'node:timers';
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { startPluginHostedMcpLoopbackServer } from './startPluginHostedMcpLoopbackServer';
 
 async function withTimeout<T>(promise: Promise<T>, label: string, timeoutMs = 3_000): Promise<T> {

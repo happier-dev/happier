@@ -24,5 +24,6 @@
   "machineCrabbox.presentation.ready": "Pronto",
   "machineCrabbox.presentation.unavailable": "Conta indisponível",
   "machineCrabbox.presentation.provider_unavailable": "Crabbox indisponível neste computador",
-  "machineCrabbox.presentation.coordinatorDescription": "Servidores do seu coordenador"
+  "machineCrabbox.presentation.coordinatorDescription": "Servidores do seu coordenador",
+  "plugins.machine.crabbox.actions.install": "Instalar Crabbox"
 }

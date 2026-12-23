@@ -224,6 +224,13 @@ function resolveServiceIdentity(label: string, definition: ServiceDefinition): D
     return resolveDaemonIdentity(label, definition) ?? resolveSelfHostIdentity(label, definition) ?? resolveStackIdentity(label);
 }
 
+function canMatchServiceIdentityLabel(label: string): boolean {
+    return readDaemonLabel(label) !== null
+        || label.startsWith(SELF_HOST_LAUNCHD_LABEL_PREFIX)
+        || label.startsWith(STACK_LABEL_PREFIX)
+        || isKnownHappierLabel(label);
+}
+
 function basenameForAnyPlatform(pathValue: string): string {
     const text = String(pathValue ?? '').trim();
     if (!text) return '';
@@ -288,6 +295,7 @@ function resolveInstalledAndRunning(params: Readonly<{
     definitionPath: string;
     runner: DiscoverCommandRunner;
     uid: number | null;
+    launchdDisabledByDomain: Map<string, string | null>;
 }>): Readonly<{ installed: boolean; running: boolean | null; enabled: boolean | null }> {
     const rawRun = params.runner.run;
     const run = rawRun ? (input: Readonly<{ cmd: string; args: readonly string[] }>) => {
@@ -308,9 +316,15 @@ function resolveInstalledAndRunning(params: Readonly<{
         const output = run({ cmd: 'launchctl', args: ['list', params.label] });
         const status = readLaunchdLoadedStatus({ output: output ?? '' });
         const domain = params.scope === 'system' ? 'system' : params.uid !== null ? `gui/${params.uid}` : null;
-        const enabled = domain
-            ? readLaunchdServiceEnabled({ output: run({ cmd: 'launchctl', args: ['print-disabled', domain] }), label: params.label })
-            : null;
+        let enabled: boolean | null = null;
+        if (domain) {
+            let disabledOutput = params.launchdDisabledByDomain.get(domain);
+            if (disabledOutput === undefined) {
+                disabledOutput = run({ cmd: 'launchctl', args: ['print-disabled', domain] });
+                params.launchdDisabledByDomain.set(domain, disabledOutput);
+            }
+            enabled = readLaunchdServiceEnabled({ output: disabledOutput, label: params.label });
+        }
         return { installed: true, running: status.state === 'unknown' ? null : status.pid !== null || status.state === 'loaded', enabled };
     }
 
@@ -468,12 +482,16 @@ function syntheticTaskDefinition(file: ServiceDefinitionFile): ParsedWindowsSche
 async function parseServiceDefinition(params: Readonly<{
     definitionFile: ServiceDefinitionFile;
     fsApi: DiscoverFs;
-}>): Promise<ServiceDefinition | null> {
+}>): Promise<ServiceDefinition | 'owner-only' | null> {
     const contents = await (params.fsApi.readFile ?? readFile)(params.definitionFile.path, 'utf8').catch((cause: unknown) => {
-        if (!isKnownHappierLabel(params.definitionFile.label) || (cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ENOENT')) return null;
+        const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : null;
+        if (!isKnownHappierLabel(params.definitionFile.label) || code === 'ENOENT') return null;
+        // Only an administrator can read a system Server's definition. Its installed name still identifies it.
+        if ((code === 'EACCES' || code === 'EPERM') && params.definitionFile.scope === 'system'
+            && params.definitionFile.label.startsWith(SELF_HOST_LAUNCHD_LABEL_PREFIX)) return 'owner-only';
         throw inventoryUnavailable(`${params.definitionFile.label} at ${params.definitionFile.path}`, cause);
     });
-    if (typeof contents !== 'string') return null;
+    if (contents === 'owner-only' || typeof contents !== 'string') return contents === 'owner-only' ? contents : null;
 
     if (params.definitionFile.kind === 'launchd-plist') {
         return parseLaunchdPlist({ contents, sourcePath: params.definitionFile.path });
@@ -527,17 +545,36 @@ export async function discoverHappierServices(params: Readonly<{
         ? params.windowsLauncher ?? resolvePackagedWindowsServiceLauncherInstallSpec()
         : null;
     const services: HappierService[] = [];
+    const fsApi = params.fs ?? {};
+    const launchdDisabledByDomain = new Map<string, string | null>();
 
     for (const definitionFile of definitionFiles) {
-        const isScheduledTask = scheduledPaths.has(definitionFile.path.replaceAll('\\', '/').toLowerCase());
-        const definition = await parseServiceDefinition({ definitionFile, fsApi: params.fs ?? {} })
-            ?? (isScheduledTask ? syntheticTaskDefinition(definitionFile) : null);
+        const pathKey = definitionFile.path.replaceAll('\\', '/').toLowerCase();
+        const isScheduledTask = scheduledPaths.has(pathKey);
+        // Systemd units and Windows wrapper scripts derive their label directly from the filename,
+        // so unrelated OS unit files can be skipped without reading or parsing their contents.
+        if (
+            definitionFile.kind !== 'launchd-plist'
+            && !isScheduledTask
+            && !canMatchServiceIdentityLabel(definitionFile.label)
+        ) {
+            continue;
+        }
+        const parsedDefinition = await parseServiceDefinition({ definitionFile, fsApi });
+        const definition = parsedDefinition === 'owner-only' ? syntheticTaskDefinition(definitionFile)
+            : parsedDefinition ?? (isScheduledTask ? syntheticTaskDefinition(definitionFile) : null);
         if (!definition) continue;
 
         const identity = resolveServiceIdentity(definition.label, definition);
         if (!identity) continue;
 
         const executablePath = resolveExecutablePath(definition.programArgs);
+        const verification = parsedDefinition === 'owner-only' ? 'verified'
+            : resolveVerification({ identity, definition, executablePath, expectedLabel: definitionFile.label });
+        if (verification === 'candidate' && params.deep !== true && !isScheduledTask) {
+            continue;
+        }
+
         const backend = resolveBackend({ platform, definitionFile });
         const status = resolveInstalledAndRunning({
             platform,
@@ -547,9 +584,10 @@ export async function discoverHappierServices(params: Readonly<{
             definitionPath: definitionFile.path,
             runner,
             uid,
+            launchdDisabledByDomain,
         });
 
-        const registeredDefinition = scheduledDefinitions.get(definitionFile.path.replaceAll('\\', '/').toLowerCase());
+        const registeredDefinition = scheduledDefinitions.get(pathKey);
         const service: HappierService = {
             id: `${backend}:${definition.label}`,
             serviceType: identity.serviceType,
@@ -557,7 +595,7 @@ export async function discoverHappierServices(params: Readonly<{
             backend,
             label: definition.label,
             targetMode: identity.targetMode,
-            verification: resolveVerification({ identity, definition, executablePath, expectedLabel: definitionFile.label }),
+            verification,
             ring: identity.ring,
             instanceId: identity.instanceId,
             activeServerId: String(definition.env.HAPPIER_ACTIVE_SERVER_ID ?? '').trim() || null,
@@ -575,9 +613,6 @@ export async function discoverHappierServices(params: Readonly<{
             running: status.running,
             enabled: status.enabled,
         };
-        if (service.verification === 'candidate' && params.deep !== true && !isScheduledTask) {
-            continue;
-        }
         services.push(service);
     }
 

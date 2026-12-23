@@ -161,7 +161,7 @@ describe('core e2e: Codex app-server native review', () => {
         ioMode: 'request_response',
         intentInput: {
           engineId: 'codex',
-          engineIds: ['codex'],
+          reviewers: [{ kind: 'engine', engineId: 'codex' }],
           instructions,
           changeType: 'committed',
           base: { kind: 'none' },

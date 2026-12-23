@@ -4,7 +4,7 @@ import type { TerminalGuardResource, TerminalPtySessionManager } from '@/termina
 import type { createProcessOwnershipRuntime } from '../processes/ownership/processOwnershipRuntime';
 import type { ActivityLog } from './activityLog';
 import type { GuardPolicyWork } from './guardRuntime';
-import type { GuardTerminalPreview, GuardViewRequester } from './view/guardWatch';
+import type { GuardTerminalPreview, GuardViewRequester, GuardWatchInput } from './view/guardWatch';
 import type { GuardOwnership } from './guardPlanner';
 import { equalProcessStart } from '../processes/ownership/types';
 import { waitForChangeOrDeadline } from '../lifecycle/waitForChangeOrDeadline';
@@ -22,6 +22,19 @@ export type IdleTerminalPolicyInput = Readonly<{
 
 type TerminalPlan = Readonly<{ terminal: TerminalGuardResource; preview: GuardTerminalPreview;
   nextAt?: number; due?: 'warning' | 'close' }>;
+
+const isOnTarget = (terminal: TerminalGuardResource, target: ReturnType<IdleTerminalPolicyInput['readTarget']>) =>
+  !terminal.custody || (terminal.custody.serverId === target.serverId
+    && terminal.custody.machineId === target.machineId && terminal.custody.installationId === target.installationId);
+const readCurrentWarning = (terminal: TerminalGuardResource, policy: MachineGuardPolicyV1['idleTerminals']) => {
+  const warning = terminal.guardWarning;
+  return policy.enabled && warning?.timing.afterMs === policy.afterMs
+    && warning.timing.warnBeforeMs === policy.warnBeforeMs ? warning : undefined;
+};
+const readAttribution = (terminal: TerminalGuardResource) => terminal.custody ? {
+  serverId: terminal.custody.serverId, accountId: terminal.custody.requesterAccountId,
+  machineId: terminal.custody.machineId, installationId: terminal.custody.installationId,
+} : { kind: 'unknown' as const };
 
 /** One eligibility projection serves private preview and the due actuator. */
 export function planIdleTerminals(input: Readonly<{
@@ -106,8 +119,7 @@ export function planIdleTerminals(input: Readonly<{
   }
   return activeTerminals.map(terminal => {
     const reasons: GuardTerminalPreview['reasons'][number][] = [];
-    if (terminal.custody && (terminal.custody.serverId !== input.target.serverId
-      || terminal.custody.machineId !== input.target.machineId || terminal.custody.installationId !== input.target.installationId)) reasons.push('wrong_target');
+    if (!isOnTarget(terminal, input.target)) reasons.push('wrong_target');
     const root = terminalRootByKey.get(`${terminal.pid}:${terminal.terminalId}`);
     const native = nativeByPid.get(terminal.pid);
     const owned = root !== undefined && native !== undefined && equalProcessStart(root.start, native.start);
@@ -122,9 +134,9 @@ export function planIdleTerminals(input: Readonly<{
     else if (commandRunning === null) reasons.push('foreground_unknown');
     if (terminal.finiteHold) reasons.push('finite_work');
     if (terminal.stopPending || terminal.stopUnconfirmed || root?.state === 'stopping') reasons.push('stop_pending');
-    if (commandRunning && terminal.guardWarningFailedPolicy?.afterMs === input.policy.afterMs
-      && terminal.guardWarningFailedPolicy.warnBeforeMs === input.policy.warnBeforeMs) reasons.push('warning_unavailable');
-    const warning = terminal.terminalGuardStateV1;
+    const currentWarning = readCurrentWarning(terminal, input.policy);
+    if (commandRunning && currentWarning?.kind === 'unavailable') reasons.push('warning_unavailable');
+    const warning = currentWarning?.kind === 'pending' ? currentWarning.state : undefined;
     const idleDeadline = terminal.lastActivityAtMs + input.policy.afterMs;
     const stopAt = warning?.stopAt ?? idleDeadline;
     const warnAt = idleDeadline - input.policy.warnBeforeMs;
@@ -135,26 +147,24 @@ export function planIdleTerminals(input: Readonly<{
       if (input.now >= nextAt) due = commandRunning && !warning ? 'warning' : 'close';
     }
     if (!due && !warning && reasons.length === 0) reasons.push('not_yet');
-    const attribution = terminal.custody ? { serverId: terminal.custody.serverId,
-      accountId: terminal.custody.requesterAccountId, machineId: terminal.custody.machineId,
-      installationId: terminal.custody.installationId } : { kind: 'unknown' as const };
     return { terminal, nextAt, due, preview: { terminalId: terminal.terminalId, terminalKey: terminal.terminalKey,
       label: terminal.terminalKey, idleMs: Math.max(0, input.now - terminal.lastActivityAtMs), commandRunning,
       eligible: due === 'close', status: warning && reasons.length === 0 ? 'stops_at' : due === 'close' ? 'eligible' : 'not_yet',
-      ...(warning && reasons.length === 0 ? { stopAt } : {}), reasons, attribution } };
+      ...(warning && reasons.length === 0 ? { stopAt } : {}), reasons, attribution: readAttribution(terminal) } };
   });
 }
 
 export function createIdleTerminalPolicy(input: IdleTerminalPolicyInput): GuardPolicyWork & {
   keepRunning(target: Readonly<{ terminalId: string }>, requester: GuardViewRequester, signal?: AbortSignal): Promise<Readonly<{ status: 'kept' | 'not_pending' }>>;
-  terminalState: Readonly<{ readPreview(input: Readonly<{ ownership: GuardOwnership; policy: MachineGuardPolicyV1; now: number }>): readonly GuardTerminalPreview[] | undefined }>;
+  terminalState: NonNullable<GuardWatchInput['terminalState']>;
   refreshOnTick(): void; deactivate(): void; stop(): void;
 } {
   const now = input.nowMs ?? Date.now;
   const resources = (terminals: TerminalPtySessionManager) => terminals.readGuardResources();
+  const subscribe = (listener: () => void) => input.getTerminals()?.getLiveWorkProducer().subscribe(listener) ?? (() => {});
   const clear = () => {
     const terminals = input.getTerminals();
-    for (const terminal of terminals?.readGuardResources() ?? []) if (terminal.terminalGuardStateV1 || terminal.guardWarningFailedPolicy)
+    for (const terminal of terminals?.readGuardResources() ?? []) if (terminal.guardWarning)
       terminals?.setGuardState({ terminalId: terminal.terminalId, expectedLastActivityAtMs: terminal.lastActivityAtMs });
   };
   const read = async (terminals: TerminalPtySessionManager, signal: AbortSignal) => {
@@ -186,12 +196,28 @@ export function createIdleTerminalPolicy(input: IdleTerminalPolicyInput): GuardP
   };
   return {
     enabled: policy => policy.idleTerminals.enabled,
-    subscribe: listener => input.getTerminals()?.getLiveWorkProducer().subscribe(listener) ?? (() => {}),
-    terminalState: { readPreview: request => {
-      const terminals = input.getTerminals();
-      return terminals ? planIdleTerminals({ terminals: resources(terminals), ownership: request.ownership,
-        policy: request.policy.idleTerminals, now: request.now, target: input.readTarget() }).map(item => item.preview) : undefined;
-    } },
+    subscribe,
+    terminalState: {
+      readPreview: request => {
+        const terminals = input.getTerminals();
+        return terminals ? planIdleTerminals({ terminals: resources(terminals), ownership: request.ownership,
+          policy: request.policy.idleTerminals, now: request.now, target: input.readTarget() }).map(item => item.preview) : undefined;
+      },
+      readWarnings: () => {
+        const policy = input.readPolicy().idleTerminals;
+        const terminals = input.getTerminals();
+        if (!terminals || !policy.enabled) return [];
+        const target = input.readTarget();
+        return resources(terminals).flatMap(terminal => {
+          if (terminal.ended || !isOnTarget(terminal, target)) return [];
+          const warning = readCurrentWarning(terminal, policy);
+          return warning?.kind !== 'pending' ? [] : [{ rule: 'idle_terminals' as const,
+            terminalId: terminal.terminalId, terminalKey: terminal.terminalKey, label: terminal.terminalKey,
+            stopAt: warning.state.stopAt, attribution: readAttribution(terminal) }];
+        });
+      },
+      subscribe,
+    },
     refreshOnTick: () => input.getTerminals()?.clearGuardWarningFailures(),
     deactivate: clear, stop: clear,
     readPlan: async request => {
@@ -204,7 +230,7 @@ export function createIdleTerminalPolicy(input: IdleTerminalPolicyInput): GuardP
       if (readSignal.aborted || request.signal.aborted) return {};
       for (const item of plan) {
         if (readSignal.aborted || request.signal.aborted) return {};
-        if (item.terminal.terminalGuardStateV1 && item.preview.status !== 'stops_at')
+        if (item.terminal.guardWarning?.kind === 'pending' && item.preview.status !== 'stops_at')
           terminals.setGuardState({ terminalId: item.terminal.terminalId, expectedLastActivityAtMs: item.terminal.lastActivityAtMs });
       }
       if (readSignal.aborted || request.signal.aborted) return {};
@@ -221,12 +247,13 @@ export function createIdleTerminalPolicy(input: IdleTerminalPolicyInput): GuardP
         if (current.due === 'warning') {
           const policy = input.readPolicy().idleTerminals;
           const stopAt = Math.max(current.terminal.lastActivityAtMs + policy.afterMs, now() + policy.warnBeforeMs);
+          const timing = { afterMs: policy.afterMs, warnBeforeMs: policy.warnBeforeMs };
           if (!terminals.setGuardState({ terminalId: current.terminal.terminalId, expectedLastActivityAtMs: current.terminal.lastActivityAtMs,
-            state: { v: 1, kind: 'stopping', rule: 'idle_terminals', stopAt } })) return;
+            warning: { kind: 'pending', timing, state: { v: 1, kind: 'stopping', rule: 'idle_terminals', stopAt } } })) return;
           try { await input.notifyWarning({ terminal: current.terminal, stopAt, idleMs: current.preview.idleMs, signal: request.signal }); }
           catch (error) {
             if (!request.signal.aborted) terminals.setGuardState({ terminalId: current.terminal.terminalId, expectedLastActivityAtMs: current.terminal.lastActivityAtMs,
-              failedPolicy: { afterMs: policy.afterMs, warnBeforeMs: policy.warnBeforeMs } });
+              warning: { kind: 'unavailable', timing } });
             throw error;
           }
           return;
@@ -243,7 +270,7 @@ export function createIdleTerminalPolicy(input: IdleTerminalPolicyInput): GuardP
       const terminals = input.getTerminals(); const machine = input.readTarget();
       if (!terminals || requester.serverId !== machine.serverId || requester.machineId !== machine.machineId
         || requester.installationId !== machine.installationId) return { status: 'not_pending' };
-      const matches = resources(terminals).filter(terminal => terminal.terminalId === target.terminalId && terminal.terminalGuardStateV1
+      const matches = resources(terminals).filter(terminal => terminal.terminalId === target.terminalId && terminal.guardWarning?.kind === 'pending'
         && (!terminal.custody || terminal.custody.serverId === machine.serverId && terminal.custody.machineId === machine.machineId
           && terminal.custody.installationId === machine.installationId)
         && (requester.isCustodian || terminal.custody?.requesterAccountId === requester.accountId));

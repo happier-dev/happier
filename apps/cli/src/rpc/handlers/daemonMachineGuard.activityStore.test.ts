@@ -40,7 +40,8 @@ describe('Guard Activity store through daemon routes', () => {
     const target = { serverId: 'home', machineId: 'machine', installationId: 'install', custodianAccountId: 'owner' };
     registerDaemonMachineGuardRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } } satisfies RpcHandlerRegistrar, {
       target: () => target, activity,
-      guard: { readView: async () => { throw new Error('Activity must not read Guard'); }, watch: async () => { throw new Error('Activity must not watch Guard'); } },
+      guard: { readView: async () => { throw new Error('Activity must not read Guard'); }, watch: async () => { throw new Error('Activity must not watch Guard'); },
+        watchWarnings: async () => { throw new Error('Activity must not watch Guard warnings'); } },
       keepRunning: async () => ({ status: 'not_pending' }),
     });
     const row = (id: string, accountId: string): MachineGuardActivityEntryV1 => ({ v: 1, id, at: now,

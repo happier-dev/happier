@@ -118,9 +118,9 @@ vi.mock('@/sync/sync', async () => {
             readLatestAutomationRuns: async (_lifetime: ServerAccountScopeLifetime, limit: number) => {
                 server.runReads.push(limit);
                 if (server.fail) throw new Error('offline');
-                return (Object.values(server.runsByAutomationId).flat() as AutomationDefinitionRun[])
-                    .sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id))
-                    .slice(0, limit);
+                const runs = (Object.values(server.runsByAutomationId).flat() as AutomationDefinitionRun[])
+                    .sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id));
+                return { runs: runs.slice(0, limit), nextCursor: runs.length > limit ? 'next' : null };
             },
         },
     };
@@ -228,15 +228,17 @@ describe('Automations · Latest runs on Home', () => {
         expect(screen.findByTestId('home-automations.run.t2')).toBeTruthy();
     });
     it('draws a done Run quietly in the ink, a failed one (glyph and line) in rose, one to look at in attention amber', async () => {
-        const { LatestRunRow } = await import('./AutomationsLatestRunsSection');
-        const { automationRunTone } = await import('./latestAutomationRuns');
+        const { LatestRunsBody } = await import('./AutomationsLatestRunsSection');
+        const { projectLatestAutomationRuns } = await import('./latestAutomationRuns');
         const { lightTheme } = await import('@/theme');
         const glyphOf = async (state: AutomationDefinitionRun['state'], glyph: string) => {
+            const rows = projectLatestAutomationRuns({
+                automations: [{ id: 'triage', name: 'Morning triage', targetType: 'newSession' }],
+                runs: [run(state, 'triage', 1_000, state)],
+                count: 1,
+            });
             const screen = await renderScreen(
-                <LatestRunRow
-                    row={{ run: run(state, 'triage', 1_000, state), automationName: 'Morning triage', targetType: 'newSession', at: 1_000, tone: automationRunTone(state) }}
-                    onOpen={() => {}}
-                />,
+                <LatestRunsBody rows={rows} historyComplete onOpen={() => {}} />,
             );
             const icon = screen.tree.root.findAll((node) => node.props.name === glyph)[0];
             const item = screen.tree.root.findAll((node) => node.props.testID === `home-automations.run.${state}` && 'subtitle' in node.props)[0];
@@ -252,6 +254,48 @@ describe('Automations · Latest runs on Home', () => {
         expect((await glyphOf('outcome_uncertain', 'warning-circle')).color).toBe(lightTheme.colors.state.attention.foreground);
     });
 
+    it('keeps the Small Run summary and ribbon in the default row of three Home cards', async () => {
+        const { LatestRunsBody } = await import('./AutomationsLatestRunsSection');
+        const { projectLatestAutomationRuns } = await import('./latestAutomationRuns');
+        const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
+        const { TickRibbon } = await import('@happier-dev/plugin-ui/presentation');
+        const { WidgetPresentationProvider } = await import('@happier-dev/plugin-ui');
+        const { resolveHomeHubCardPresentation } = await import('@/components/hub/HomeHubSectionList');
+        const now = Date.now();
+        const timed = (id: string, state: AutomationDefinitionRun['state'], startedAt: number, ms: number) =>
+            ({ ...run(id, 'triage', startedAt, state), startedAt, finishedAt: startedAt + ms });
+        const rows = projectLatestAutomationRuns({
+            automations: [{ id: 'triage', name: 'Morning triage', targetType: 'newSession' }],
+            runs: [timed('a', 'succeeded', now - 60_000, 720_000), timed('b', 'failed', now - 120_000, 60_000)],
+            count: 4,
+        });
+        const draw = (size: 'small' | 'medium', inRowOfThree: boolean) => renderScreen(
+            <WidgetPresentationProvider value={resolveHomeHubCardPresentation(size, { ownsRow: false, inRowOfThree, leads: false })}>
+                <LatestRunsBody rows={rows} historyComplete onOpen={() => {}} />
+            </WidgetPresentationProvider>,
+        );
+        const small = await draw('small', true);
+        const summary = small.findAllByType(WidgetSummary)[0]?.props;
+        expect(summary?.figure).toBe(t('homeWidgets.latestRunsSummaryOf', { succeeded: 1, total: 2 }));
+        expect(summary?.unit).toBe(t('homeWidgets.latestRunsWentWell', { period: 'today', total: 2 }));
+        const { formatElapsedDuration } = await import('@/components/machines/durationWords');
+        expect(summary?.sentence).toBe(t('homeWidgets.latestRunsLongest', { duration: formatElapsedDuration(720_000) }));
+        expect(small.findAllByType(TickRibbon)[0]?.props.ticks).toHaveLength(2);
+        expect(small.findByTestId('home-automations.run.a')).toBeNull();
+        await small.unmount();
+        // The list keeps four Runs; the count speaks for every Run the card has read.
+        const many = Array.from({ length: 6 }, (_, index) => timed(`m${index}`, 'succeeded', now - (index + 1) * 60_000, 60_000));
+        const counted = await renderScreen(
+            <WidgetPresentationProvider value={resolveHomeHubCardPresentation('small', { ownsRow: false, inRowOfThree: true, leads: false })}>
+                <LatestRunsBody rows={rows} countedRows={projectLatestAutomationRuns({ automations: [], runs: many, count: many.length })} historyComplete onOpen={() => {}} />
+            </WidgetPresentationProvider>);
+        expect(counted.findAllByType(WidgetSummary)[0]?.props.figure).toBe(t('homeWidgets.latestRunsSummaryOf', { succeeded: 6, total: 6 }));
+        await counted.unmount();
+        const medium = await draw('medium', false);
+        expect(medium.findAllByType(WidgetSummary)).toHaveLength(0);
+        expect(medium.findByTestId('home-automations.run.a')).toBeTruthy();
+        await medium.unmount();
+    });
     it('keeps run times short and relative, in the rows\' meta column rather than inside the state line', async () => {
         const now = Date.now();
         vi.spyOn(Date, 'now').mockReturnValue(now);
@@ -312,7 +356,7 @@ describe('Automations · Latest runs on Home', () => {
         })] };
         const screen = await renderSection();
         screen.pressByTestId('home-automations.run.managed-run');
-        expect(server.pushed).toEqual(['/workflows/runs/managed-run']);
+        expect(server.pushed).toEqual(['/workflows/runs/managed-run?target=occurrence&automationId=triage']);
     });
 
     it('reserves its rows until the first read answers, then says what will appear when nothing has run', async () => {
@@ -381,6 +425,43 @@ describe('Automations · Latest runs on Home', () => {
         expect(screen.findByTestId('home-automations.empty')).toBeTruthy();
     });
 
+    it('draws today\'s next scheduled run after Now, and none that is off, past or on another day', async () => {
+        const { resolveNextRunToday } = await import('./latestAutomationRuns');
+        const now = new Date(2026, 11, 23, 11, 0).getTime();
+        const hour = 3_600_000;
+        const schedule = (id: string, nextRunAt: number | null, options: { on?: boolean; triggerOn?: boolean } = {}) => ({
+            enabled: options.on ?? true, triggers: [{ kind: 'schedule' as const, id, enabled: options.triggerOn ?? true, nextRunAt }],
+        });
+        expect(resolveNextRunToday([schedule('a', now + 9 * hour), schedule('b', now + 4 * hour)], now)).toBe(now + 4 * hour);
+        expect(resolveNextRunToday([schedule('off', now + hour, { on: false }), schedule('paused', now + hour, { triggerOn: false }),
+            schedule('past', now - hour), schedule('none', null), schedule('tomorrow', now + 20 * hour), { enabled: true, triggers: [{ kind: 'pluginEvent' as const }] }], now)).toBeNull();
+
+        const { LatestRunsBody } = await import('./AutomationsLatestRunsSection');
+        const { projectLatestAutomationRuns } = await import('./latestAutomationRuns');
+        const { resolveHomeHubCardPresentation } = await import('@/components/hub/HomeHubSectionList');
+        const { TickRibbon } = await import('@happier-dev/plugin-ui/presentation');
+        const { WidgetPresentationProvider } = await import('@happier-dev/plugin-ui');
+        const at = Date.now();
+        const rows = projectLatestAutomationRuns({ automations: [], count: 4,
+            runs: [{ ...run('a', 'triage', at - 60_000, 'succeeded'), startedAt: at - 60_000, finishedAt: at - 30_000 }] });
+        const ribbon = async (nextRunAt: number | null) => {
+            const screen = await renderScreen(
+                <WidgetPresentationProvider value={resolveHomeHubCardPresentation('small', { ownsRow: false, inRowOfThree: true, leads: false })}>
+                    <LatestRunsBody rows={rows} nextRunAt={nextRunAt} historyComplete onOpen={() => {}} />
+                </WidgetPresentationProvider>);
+            const props = screen.findAllByType(TickRibbon)[0]!.props;
+            await screen.unmount();
+            return props;
+        };
+        const next = await ribbon(at + hour);
+        expect(next.domain.end).toBe(at + hour);
+        expect(next.ticks.at(-1)).toMatchObject({ at: at + hour, outlined: true });
+        expect(next.guides).toMatchObject([{ label: t('homeWidgets.latestRunsNow') }]);
+        const without = await ribbon(null);
+        expect(without.endLabel).toBe(t('homeWidgets.latestRunsNow'));
+        expect(without.ticks).toHaveLength(1);
+    });
+
     it('presented in Home\'s row of smalls, holds the same body room as a small widget there, empty or not (owner 24(2))', async () => {
         const { getWidgetSizeFootprintV1 } = await import('@happier-dev/protocol/widgets');
         const { readHomeHubCardSizeV1 } = await import('@happier-dev/protocol/home');
@@ -391,7 +472,9 @@ describe('Automations · Latest runs on Home', () => {
         const declared = readHomeHubCardSizeV1({ kind: 'builtin', id: 'automations', hidden: false, hideable: true });
         expect(declared).toBe('small');
         const presentation = resolveHomeHubCardPresentation(declared!, placement);
-        expect(presentation.footprint).toEqual(getWidgetSizeFootprintV1('home', presentation.size));
+        // One row, one footprint: a built-in card and a Small widget there both take the row's regular height.
+        expect(presentation.footprint).toEqual(resolveHomeHubCardPresentation('small', placement, { sizes: ['small', 'medium'], defaultSize: 'small' }).footprint);
+        expect(presentation.footprint).toEqual(getWidgetSizeFootprintV1('home', 'medium'));
         const room = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) => {
             const style = StyleSheet.flatten(screen.findByTestId(`${id}.viewport`)?.props.style);
             return style?.height ?? style?.minHeight ?? null;
@@ -415,7 +498,7 @@ describe('Automations · Latest runs on Home', () => {
         serveTwoAutomations();
         const withRuns = await renderScreen(<AutomationsLatestRunsSection widgetPresentation={presentation} />);
         await flushHookEffects({ cycles: 4 });
-        expect(withRuns.findByTestId('home-automations.run.t2')).toBeTruthy();
+        expect(withRuns.findByTestId('home-automations.summary')).toBeTruthy();
         expect(room(withRuns, 'home-automations')).toBe(widgetRoom);
     });
 

@@ -47,8 +47,10 @@ function isTruthy(value) {
   return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on';
 }
 
-function resolveSkiaArtifactConfig(packageJson, env = process.env) {
+function resolveSkiaArtifactConfig(packageJson, env = process.env, nativePackage) {
   const graphite = isTruthy(env.SK_GRAPHITE);
+  // The pinned Ganesh build lets its podspec and Gradle integration load these dependencies.
+  if (!graphite && nativePackage && packageJson.dependencies?.[nativePackage]) return null;
   const field = graphite ? 'skia-graphite' : 'skia';
   const prefix = graphite ? 'skia-graphite' : 'skia';
   const version = packageJson?.[field]?.version ?? packageJson?.skiaVersion;
@@ -282,10 +284,11 @@ export async function ensureReactNativeSkiaIosBinaries({
   }
 
   const packageJson = await readSkiaPackageJson(packageDir);
-  const { prefix } = resolveSkiaArtifactConfig(packageJson, env);
+  const config = resolveSkiaArtifactConfig(packageJson, env, 'react-native-skia-apple-ios');
+  if (config === null) return { repaired: false, packageDir };
   await installSkiaArtifact({
     packageDir,
-    artifactName: `${prefix}-apple-ios-xcframeworks`,
+    artifactName: `${config.prefix}-apple-ios-xcframeworks`,
     sourceSubdir: 'ios',
     destinationDir: join(packageDir, 'libs', 'apple', 'ios'),
     env,
@@ -307,9 +310,11 @@ export async function ensureReactNativeSkiaAndroidBinaries({
   }
 
   const packageJson = await readSkiaPackageJson(packageDir);
-  const { graphite, prefix } = resolveSkiaArtifactConfig(packageJson, env);
-  let repaired = false;
   const requestedArchitectures = normalizeAndroidArchitectures(architectures);
+  const config = resolveSkiaArtifactConfig(packageJson, env, 'react-native-skia-android');
+  if (config === null) return { repaired: false, packageDir, architectures: requestedArchitectures };
+  const { graphite, prefix } = config;
+  let repaired = false;
 
   for (const architecture of requestedArchitectures) {
     if (await hasAndroidArchitectureBinaries(packageDir, architecture)) {

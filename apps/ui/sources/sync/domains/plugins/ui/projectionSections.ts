@@ -1,4 +1,4 @@
-import { DAEMON_PROJECTION_PLUGIN_SELECTABLE_SECTIONS, DAEMON_PROJECTION_SESSION_PLUGINS,
+import { DAEMON_PROJECTION_LIST_EXTENSIONS, DAEMON_PROJECTION_PLUGIN_SELECTABLE_SECTIONS, DAEMON_PROJECTION_SESSION_PLUGINS,
     daemonProjectionPluginSectionId } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import type { PluginUiProjectionModel } from './projection';
@@ -14,6 +14,7 @@ export const APP_SHELL_PRESENTATION_FIELDS_BY_SECTION = {
     'familiesById.pluginUi': ['translationsByPluginId', 'sessionHeaderActionsById', 'searchProvidersById', 'mediaSourcesById',
         'hostedWebById', 'reactNativeBundlesById', 'surfacePlacementsById', 'openableContentViewersById', 'settingsGroupsById', 'settingsPagesById',
         'listExtensionsById', 'unknownEntriesById'],
+    [DAEMON_PROJECTION_LIST_EXTENSIONS]: ['listExtensionsById'],
 } as const satisfies Record<string, readonly (keyof PluginUiProjectionModel)[]>;
 
 export type AppShellPresentationSection = keyof typeof APP_SHELL_PRESENTATION_FIELDS_BY_SECTION;
@@ -27,14 +28,10 @@ export const APP_SHELL_PRESENTATION_SECTIONS = Object.freeze(
 export const CONNECTED_ACCOUNT_PROJECTION_SECTIONS = ['familiesById.connectedAccounts'] as const;
 export const VOICE_PROVIDER_PROJECTION_SECTIONS = ['familiesById.voiceProviders'] as const;
 // Collection extensions describe columns and row details without invoking Actions or Resources.
-export const LIST_EXTENSION_PROJECTION_SECTIONS = ['familiesById.pluginUi'] as const;
+export const LIST_EXTENSION_PROJECTION_SECTIONS = [DAEMON_PROJECTION_LIST_EXTENSIONS] as const;
 export const THEME_PROJECTION_SECTIONS = ['familiesById.themes'] as const;
 export const SKILL_PROJECTION_SECTIONS = ['familiesById.skills'] as const;
-// A connected-account purpose declaration resolves through its consumer's Actions/Resources,
-// hosting providers, managed provisioners and authentication descriptors (`readDeclaredConnectedAccountPurposeV1`).
-export const CONNECTED_ACCOUNT_PURPOSE_DECLARATION_SECTIONS = ['actionsById', 'resourcesById',
-    ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS, 'familiesById.scmHostingProviders', 'familiesById.machineProvisioners'] as const;
-export const PLUGIN_UI_SECTIONS = ['actionsById', ...LIST_EXTENSION_PROJECTION_SECTIONS, 'familiesById.pluginBrowser',
+export const PLUGIN_UI_SECTIONS = ['actionsById', 'familiesById.pluginUi', 'familiesById.pluginBrowser',
     ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS, 'familiesById.inputTypes', ...VOICE_PROVIDER_PROJECTION_SECTIONS,
     'familiesById.subjectKinds', 'familiesById.storeKinds', 'familiesById.registrySources', ...THEME_PROJECTION_SECTIONS, 'familiesById.backupDestinations', 'resourcesById'] as const;
 /**
@@ -53,9 +50,9 @@ const SESSION_SLICES: Readonly<Record<string, string>> = Object.fromEntries(DAEM
 function sessionSlices(sections: readonly string[]): readonly string[] {
     return Object.freeze(sections.map(section => SESSION_SLICES[section] ?? section));
 }
-/** One plugin's slice of every selectable section. */
+/** One plugin's Actions, Resources and client UI presentation slices. */
 export function pluginSliceSections(pluginId: string): readonly string[] {
-    return DAEMON_PROJECTION_PLUGIN_SELECTABLE_SECTIONS.map(section => daemonProjectionPluginSectionId(section, pluginId));
+    return slicePluginSections(['actionsById', 'resourcesById', 'familiesById.pluginUi'], pluginId);
 }
 /** A demand's selectable sections narrowed to one plugin's slices; other sections are kept whole. */
 export function slicePluginSections(sections: readonly string[], pluginId: string): readonly string[] {
@@ -74,8 +71,13 @@ export function pluginUiSections(pluginId: string): readonly string[] {
     }
     return sections;
 }
+/**
+ * One plugin's Actions and UI present once these are answered: global Search reads exactly these, and
+ * the AppShell admits the plugin's slices by them. Approval subjects settle by their own whole section.
+ */
+export const PRESENTED_PLUGIN_SLICE_SECTIONS = ['actionsById', 'familiesById.pluginUi', 'familiesById.inputTypes', 'resourcesById'] as const;
 /** UI renderer and translation Resources; input types and approval subjects can reference other plugins. */
-export const MOUNTED_PLUGIN_UI_SECTIONS = ['actionsById', ...LIST_EXTENSION_PROJECTION_SECTIONS,
+export const MOUNTED_PLUGIN_UI_SECTIONS = ['actionsById', 'familiesById.pluginUi',
     'familiesById.inputTypes', 'familiesById.subjectKinds', 'resourcesById'] as const;
 const mountedPluginUiSectionsByPluginId = new Map<string, readonly string[]>();
 export function mountedPluginUiSections(pluginId: string): readonly string[] {

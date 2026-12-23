@@ -486,7 +486,7 @@ export type OpenNewSessionOptions = PluginCancellationOptions & Readonly<{
  * normalized into some other location.
  */
 export type OpenSurfaceOptions = PluginCancellationOptions & Readonly<{
-    /** Open in a supported desktop window; unsupported hosts reject the request. */
+    /** Open a desktop window, or a temporary App Page whose Back completes it and returns to its opener. */
     presentation?: import('@happier-dev/protocol/plugins/ui/client').PluginUiOpenSurfaceRequestV1['presentation'];
     subPath?: string;
     /**
@@ -624,6 +624,11 @@ export interface PluginUiHostApi {
         request: import('@happier-dev/protocol/discussions/actions').DiscussionReactionMutationInputV1,
         options?: PluginCancellationOptions,
     ): Promise<import('@happier-dev/protocol/discussions/actions').DiscussionReactionMutationResultV1>;
+    /** Searches shortcodes at the caret using this mount's installed expressions. */
+    suggestExpressions?(
+        request: import('@happier-dev/protocol/plugins/ui/client').PluginUiSuggestExpressionsRequestV1,
+        options?: PluginCancellationOptions,
+    ): Promise<import('@happier-dev/protocol/plugins/ui/client').PluginUiSuggestExpressionsResultV1>;
     /** Resolves a previously selected expression within this mount's Account and the viewer's consent policy. */
     resolveExpression?(
         request: import('@happier-dev/protocol/plugins/ui/client').PluginUiResolveExpressionRequestV1,
@@ -637,6 +642,16 @@ export interface PluginUiHostApi {
         request: TRequest,
         options?: PluginCancellationOptions,
     ): Promise<import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiBrowseMediaResultV1<TRequest['op']>>;
+    /**
+     * A `canvas` page opens the host's Machine picker from the Machine chip it draws from `context().page.machine`.
+     * `anchor` is the chip's rectangle in the page's viewport. Advertised only while the host has a chip to offer.
+     */
+    openPageMachinePicker?(
+        request: import('@happier-dev/protocol/plugins/ui/client').PluginUiOpenPageMachinePickerRequestV1,
+        options?: PluginCancellationOptions,
+    ): Promise<void>;
+    /** Take the host's Back step. On a temporary App Page, retire the page and return to its admitted opener. */
+    pageBack?(options?: PluginCancellationOptions): Promise<void>;
     /** Open Event authoring or the requested source setup form. The person still submits any change. */
     openAutomationEvent(request: OpenAutomationEventRequest, options?: PluginCancellationOptions): Promise<void>;
     /** Settle this exact ephemeral mount once with strict input or cancellation. */
@@ -896,6 +911,8 @@ export interface PluginUiHostApi {
     readSession(sessionId: string, options?: PluginCancellationOptions & Readonly<{
         /** False omits latestActivity and avoids acquiring transcript-tail activity. Defaults to true. */
         includeActivity?: boolean;
+        /** Adds `modelSelection`: the model and connection this Session runs on, when the viewer owns that choice. */
+        includeModelSelection?: boolean;
     }>): Promise<SessionStateV1 | null>;
     /** Read a visible Machine's display name in this mounted Account; another Home or unknown id is unavailable. */
     readMachineDisplayName(request: ReadMachineDisplayNameRequest, options?: PluginCancellationOptions): Promise<ReadMachineDisplayNameResult>;
@@ -992,6 +1009,8 @@ export interface RenderContext {
         size?: WidgetSizeV1;
         footprint: WidgetSizeFootprintV1;
         geometry?: Readonly<{ width: number; height: number }>;
+        /** Declared fitting room for bounded bodies, including before the viewport is measured. */
+        bodyAllowance?: number;
     }>;
     /**
      * The bounded, immutable input the opener passed to

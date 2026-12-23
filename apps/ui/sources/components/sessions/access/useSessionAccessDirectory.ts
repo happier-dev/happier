@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { SessionAccessPrincipalSummaryV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
-import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, teamDirectoryQueryKeyV1, type TeamExternalSharingPolicyV1, type TeamMembershipV1, type TeamPolicyV1, type TeamSessionCreationPolicyV1, type TeamSummaryV1, type TeamsListInputV1 } from '@happier-dev/protocol/teams';
+import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, normalizeTeamNameV1, teamDirectoryQueryKeyV1, type TeamExternalSharingPolicyV1, type TeamMembershipV1, type TeamPolicyV1, type TeamSessionCreationPolicyV1, type TeamSummaryV1, type TeamsListInputV1 } from '@happier-dev/protocol/teams';
 
 import type { SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
 import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
@@ -83,7 +83,6 @@ type GroupDirectoryPage = Readonly<{
 const IDLE_OPERATION: SessionAccessGrantOperationModel = Object.freeze({ kind: 'idle' });
 const EMPTY_PAGE: Page = Object.freeze({ rows: [], nextCursor: null, failed: false });
 const ACTIVE_TEAMS = { v: 1, scope: 'member', archived: 'active', limit: TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1 } satisfies TeamsListInputV1;
-const ACTIVE_TEAMS_KEY = teamDirectoryQueryKeyV1(ACTIVE_TEAMS);
 const EMPTY_TEAM_CONTEXTS: readonly SessionAccessDirectoryTeamContext[] = Object.freeze([]);
 const ALL_DIRECTORY_KINDS: readonly SessionAccessDirectoryKind[] = Object.freeze(['account', 'team', 'group']);
 const EMPTY_GROUP_PAGE: GroupDirectoryPage = Object.freeze({
@@ -131,6 +130,100 @@ function activeTeamPage(snapshot: ReturnType<typeof getTeamsDirectorySnapshot>, 
         failed: snapshot.status === 'error',
         ...(snapshot.error ? { failure: homeDomainFailureFromSnapshotError(snapshot.error) } : {}),
     };
+}
+
+async function readActiveTeamPage(scope: ServerAccountScope, input: TeamsListInputV1, signal?: AbortSignal): Promise<Page | undefined> {
+    const key = teamDirectoryQueryKeyV1(input);
+    const snapshot = getTeamsDirectorySnapshot(scope, key);
+    if (!snapshot || snapshot.status === 'loading' || snapshot.status === 'refreshing') {
+        // Demand may arrive before the view's effect starts observing this exact
+        // query. Hold observation while it settles so both readers join one load.
+        const release = input.query ? observeTeamsDirectory(scope, input) : undefined;
+        try {
+            await refreshTeamsDirectory(scope, input, signal);
+            return activeTeamPage(getTeamsDirectorySnapshot(scope, key));
+        } finally {
+            release?.();
+        }
+    }
+    return activeTeamPage(snapshot);
+}
+
+function isUnsupportedTeamSearch(page: Page | undefined): boolean {
+    return page?.failure?.code === 'invalid_team_input';
+}
+
+function matchingTeamNames(rows: readonly DirectoryCandidateRow[], query: string): readonly DirectoryCandidateRow[] {
+    const needle = query.toLowerCase();
+    return rows.filter(row => row.principal.displayName.toLowerCase().includes(needle));
+}
+
+/** Binds one query to the directory engine's snapshots, continuation and retry. */
+function usePagedActiveTeams(scope: ServerAccountScope | null, input: TeamsListInputV1) {
+    const queryKey = teamDirectoryQueryKeyV1(input);
+    const getSnapshot = React.useCallback(() => scope
+        ? getTeamsDirectorySnapshot(scope, queryKey)
+        : null, [queryKey, scope]);
+    const subscribe = React.useCallback((listener: () => void) => scope
+        ? subscribeTeamsSnapshots(listener, { scopes: [scope], slices: ['directory'] })
+        : () => {}, [scope]);
+    const teamSnapshot = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+    const teamStatus = teamSnapshot?.status;
+    const teamObservedAt = teamSnapshot?.lastObservedAt;
+    const teamData = teamSnapshot?.data;
+    const projectedTeams = React.useMemo(() => teamData ? projectActiveTeams(teamData) : undefined, [teamData]);
+    const [continuation, setContinuation] = React.useState<Readonly<{
+        scope: ServerAccountScope;
+        queryKey: string;
+        loading: boolean;
+        failedPage?: NonNullable<typeof teamSnapshot>;
+    }> | null>(null);
+    const localContinuation = continuation?.scope === scope && continuation.queryKey === queryKey ? continuation : null;
+    const loadingMoreTeams = localContinuation?.loading ?? false;
+    const continuationFailed = teamSnapshot !== null && localContinuation?.failedPage === teamSnapshot;
+    const page = React.useMemo(() => {
+        const page = activeTeamPage(teamSnapshot, projectedTeams);
+        return continuationFailed && page ? { ...page, failed: true } : page;
+    }, [continuationFailed, projectedTeams, teamSnapshot]);
+
+    React.useEffect(() => {
+        if (scope) return observeTeamsDirectory(scope, input);
+    }, [input, scope]);
+
+    const read = React.useCallback(async (retry = false): Promise<Page | undefined> => {
+        if (!scope) return undefined;
+        const previous = getSnapshot();
+        if (retry && previous?.status === 'error' && !previous.nextCursor) {
+            await refreshTeamsDirectory(scope, input);
+            return activeTeamPage(getSnapshot());
+        }
+        return await readActiveTeamPage(scope, input);
+    }, [getSnapshot, input, scope]);
+
+    const loadMore = React.useCallback(async (): Promise<Page | undefined> => {
+        if (!scope) return undefined;
+        const loading = { scope, queryKey, loading: true };
+        setContinuation(loading);
+        let failedPage: NonNullable<ReturnType<typeof getSnapshot>> | undefined;
+        try {
+            await loadMoreTeamsDirectory(scope, input);
+            return activeTeamPage(getSnapshot());
+        } catch (error) {
+            failedPage = getSnapshot() ?? undefined;
+            throw error;
+        } finally {
+            setContinuation((current) => current === loading ? (failedPage ? {
+                scope, queryKey, loading: false, failedPage,
+            } : null) : current);
+        }
+    }, [getSnapshot, input, queryKey, scope]);
+    const retry = React.useCallback(() => {
+        if (page?.nextCursor) void loadMore().catch(() => {});
+        else if (scope) void refreshTeamsDirectory(scope, input).catch(() => {});
+    }, [input, loadMore, page?.nextCursor, scope]);
+    return React.useMemo(() => ({
+        page, read, loadMore, retry, loadingMore: loadingMoreTeams, status: teamStatus, observedAt: teamObservedAt,
+    }), [page, read, loadMore, retry, loadingMoreTeams, teamStatus, teamObservedAt]);
 }
 
 /**
@@ -232,10 +325,9 @@ export type SessionAccessDirectory = Readonly<{
  * person is the Home's: Accounts through the collaboration-eligible projection of
  * the Account name/username directory, and Team members through the roster's own
  * bounded `teams.members.list` query, so one matcher decides who matches and a
- * member on an unread page is found exactly like one on the first. The Team and
- * Group directory intents still declare no query contract
- * (`TeamsListInputV1Schema`, `TeamGroupsListInputV1Schema`), so those bounded
- * pages are narrowed locally rather than by inventing a search API. No cursor is
+ * member on an unread page is found exactly like one on the first. Team names
+ * use the same Home-owned paging pattern. Groups narrow the loaded pages from
+ * their separate Team-scoped directories. No cursor is
  * merged, nothing is re-ranked across kinds, and identity is always the
  * kind-qualified subject reference — never a display name.
  *
@@ -273,6 +365,8 @@ export function useSessionAccessDirectory(input: Readonly<{
     // and its cursor continues that answer. Holding the query anywhere else would give the
     // section two pagers — one describing the matches, one paging the unqueried roster.
     const [teamMemberQuery, setTeamMemberQuery] = React.useState('');
+    const [teamLookup, setTeamLookup] = React.useState({ scopeKey, query: '' });
+    const teamQuery = teamLookup.scopeKey === scopeKey ? teamLookup.query : '';
     const teamMembers = useTeamMembersRoster({ scope, address: teamAddress, filter: 'all', query: teamMemberQuery, enabled: enabled && teamAddress !== null && allowsAccounts });
     const teamGroups = useTeamGroups({ scope, address: teamAddress, archived: 'active', enabled: enabled && teamAddress !== null && allowsGroups });
     const contextTeamKey = contextTeams.map((team) => team.teamId).sort().join(',');
@@ -403,60 +497,14 @@ export function useSessionAccessDirectory(input: Readonly<{
         if (!enabled || (!allowsTeams && !allowsGroups) || teamAddress || availability !== 'available' || !scope) return null;
         return { serverId: scope.serverId, accountId: scope.accountId };
     }, [allowsGroups, allowsTeams, availability, enabled, scope?.accountId, scope?.serverId, teamAddress]);
-    const getActiveTeams = React.useCallback(() => activeTeamScope
-        ? getTeamsDirectorySnapshot(activeTeamScope, ACTIVE_TEAMS_KEY)
-        : null, [activeTeamScope]);
-    const subscribeActiveTeams = React.useCallback((listener: () => void) => activeTeamScope
-        ? subscribeTeamsSnapshots(listener, { scopes: [activeTeamScope], slices: ['directory'] })
-        : () => {}, [activeTeamScope]);
-    const teamSnapshot = React.useSyncExternalStore(subscribeActiveTeams, getActiveTeams, getActiveTeams);
-    const teamStatus = teamSnapshot?.status;
-    const teamObservedAt = teamSnapshot?.lastObservedAt;
-    const teamData = teamSnapshot?.data;
-    const projectedTeams = React.useMemo(() => teamData ? projectActiveTeams(teamData) : undefined, [teamData]);
-    const [continuation, setContinuation] = React.useState<Readonly<{
-        scope: ServerAccountScope;
-        loading: boolean;
-        failedPage?: NonNullable<typeof teamSnapshot>;
-    }> | null>(null);
-    const localContinuation = continuation?.scope === activeTeamScope ? continuation : null;
-    const loadingMoreTeams = localContinuation?.loading ?? false;
-    const continuationFailed = teamSnapshot !== null && localContinuation?.failedPage === teamSnapshot;
-    const sharedTeamPage = React.useMemo(() => {
-        const page = activeTeamPage(teamSnapshot, projectedTeams);
-        return continuationFailed && page ? { ...page, failed: true } : page;
-    }, [continuationFailed, projectedTeams, teamSnapshot]);
-
-    React.useEffect(() => {
-        if (activeTeamScope) return observeTeamsDirectory(activeTeamScope, ACTIVE_TEAMS);
-    }, [activeTeamScope]);
-
-    const readTeamPage = React.useCallback(async (retry = false): Promise<Page | undefined> => {
-        if (!activeTeamScope) return undefined;
-        const previous = getActiveTeams();
-        if (!previous || previous.status === 'loading' || (retry && previous.status === 'error' && !previous.nextCursor)) {
-            await refreshTeamsDirectory(activeTeamScope, ACTIVE_TEAMS);
-        }
-        return activeTeamPage(getActiveTeams());
-    }, [activeTeamScope, getActiveTeams]);
-
-    const continueTeams = React.useCallback(async (): Promise<Page | undefined> => {
-        if (!activeTeamScope) return undefined;
-        const loading = { scope: activeTeamScope, loading: true };
-        setContinuation(loading);
-        let failedPage: NonNullable<ReturnType<typeof getActiveTeams>> | undefined;
-        try {
-            await loadMoreTeamsDirectory(activeTeamScope, ACTIVE_TEAMS);
-            return activeTeamPage(getActiveTeams());
-        } catch (error) {
-            failedPage = getActiveTeams() ?? undefined;
-            throw error;
-        } finally {
-            setContinuation((current) => current === loading ? (failedPage ? {
-                scope: activeTeamScope, loading: false, failedPage,
-            } : null) : current);
-        }
-    }, [activeTeamScope, getActiveTeams]);
+    const teamInventory = usePagedActiveTeams(activeTeamScope, ACTIVE_TEAMS);
+    const { page: sharedTeamPage, read: readTeamPage, loadMore: continueTeams } = teamInventory;
+    const searchInput = React.useMemo(() => ({ ...ACTIVE_TEAMS, query: teamQuery }), [teamQuery]);
+    const search = usePagedActiveTeams(teamQuery && allowsTeams ? activeTeamScope : null, searchInput);
+    // Earlier strict 0.3 readers reject the optional field. Browse the already
+    // observed member directory, using its cursor until its full answer is known.
+    const usesInventory = !teamQuery || isUnsupportedTeamSearch(search.page);
+    const teamSource = usesInventory ? teamInventory : search;
 
     const projectGroupSourceOutcome = React.useCallback((
         source: GroupTeamPage,
@@ -699,20 +747,46 @@ export function useSessionAccessDirectory(input: Readonly<{
         return teamSignInRefusals(teams, groups);
     }, [advanceGroups, allowsGroups, teamAddress, teamSignInRefusals]);
 
-    const resolvePaged = React.useCallback(async (
-        kind: 'team' | 'group',
+    const resolveGroups = React.useCallback(async (
         query: string,
     ): Promise<readonly SessionAccessCandidateRowModel[]> => {
-        if (kind === 'group') {
-            const page = await resolveGroupAnswer();
-            if (!page || currentScope.current !== scopeKey) return [];
-            return applyOperations(narrow(groupRows(page), query));
-        }
-        const page = sharedTeamPage ?? await readTeamPage();
+        const page = await resolveGroupAnswer();
         if (!page || currentScope.current !== scopeKey) return [];
+        return applyOperations(narrow(groupRows(page), query));
+    }, [applyOperations, resolveGroupAnswer, scopeKey]);
+
+    const resolveTeams = React.useCallback(async (
+        query: string,
+        signal: AbortSignal,
+        reportIncomplete?: () => void,
+    ): Promise<readonly SessionAccessCandidateRowModel[]> => {
+        const name = normalizeTeamNameV1(query);
+        if (!activeTeamScope || signal.aborted || currentScope.current !== scopeKey) {
+            reportIncomplete?.();
+            return [];
+        }
+        setTeamLookup(current => current.scopeKey === scopeKey && current.query === name ? current : { scopeKey, query: name });
+        const read = async (input: TeamsListInputV1) => {
+            try { return await readActiveTeamPage(activeTeamScope, input, signal); }
+            catch { return undefined; }
+        };
+        let page = await read(name ? { ...ACTIVE_TEAMS, query: name } : ACTIVE_TEAMS);
+        const useInventory = !!name && isUnsupportedTeamSearch(page);
+        if (useInventory) page = await read(ACTIVE_TEAMS);
+
+        if (!page || page.failed || page.nextCursor !== null) reportIncomplete?.();
+        if (!page || signal.aborted || currentScope.current !== scopeKey) {
+            reportIncomplete?.();
+            return [];
+        }
         const refusals = await resolveTeamRefusals(page);
-        return applyOperations(withTeamSignInRefusals(narrow(page.rows, query), refusals));
-    }, [applyOperations, readTeamPage, resolveGroupAnswer, resolveTeamRefusals, scopeKey, sharedTeamPage]);
+        if (signal.aborted || currentScope.current !== scopeKey) {
+            reportIncomplete?.();
+            return [];
+        }
+        const rows = useInventory ? matchingTeamNames(page.rows, name) : page.rows;
+        return applyOperations(withTeamSignInRefusals(rows, refusals));
+    }, [activeTeamScope, applyOperations, resolveTeamRefusals, scopeKey]);
 
     const loadMore = React.useCallback((kind: SessionAccessDirectoryKind) => {
         if (!scope) return;
@@ -769,9 +843,9 @@ export function useSessionAccessDirectory(input: Readonly<{
             void advanceGroups('more');
             return;
         }
-        if (!sharedTeamPage?.nextCursor || loadingMoreTeams) return;
-        void continueTeams().catch(() => {});
-    }, [advanceGroups, availability, continueTeams, loadingMoreTeams, scope, scopeKey, sessionId, sharedTeamPage?.nextCursor, teamAddress, teamGroups, teamMembers, viewer]);
+        if (!teamSource.page?.nextCursor || teamSource.loadingMore) return;
+        void teamSource.loadMore().catch(() => {});
+    }, [advanceGroups, availability, scope, scopeKey, teamAddress, teamGroups, teamMembers, teamSource, viewer]);
 
     const retry = React.useCallback((kind: SessionAccessDirectoryKind) => {
         if (teamAddress) {
@@ -800,12 +874,13 @@ export function useSessionAccessDirectory(input: Readonly<{
             void advanceGroups('retry');
             return;
         }
-        if (sharedTeamPage?.nextCursor) loadMore('team');
-        else if (activeTeamScope) void refreshTeamsDirectory(activeTeamScope, ACTIVE_TEAMS).catch(() => {});
-    }, [activeTeamScope, advanceGroups, loadMore, sharedTeamPage?.nextCursor, teamAddress, teamGroups, teamMembers]);
+        teamSource.retry();
+    }, [advanceGroups, loadMore, teamAddress, teamGroups, teamMembers, teamSource]);
 
     const listedTeams = sharedTeamPage?.teamContexts ?? EMPTY_TEAM_CONTEXTS;
-    const teamRefusals = React.useMemo(() => teamSignInRefusals(listedTeams, groupPage), [groupPage, listedTeams, teamSignInRefusals]);
+    const searchTeams = search.page?.teamContexts ?? EMPTY_TEAM_CONTEXTS;
+    const displayedTeams = usesInventory ? listedTeams : searchTeams;
+    const teamRefusals = React.useMemo(() => teamSignInRefusals(displayedTeams, groupPage), [displayedTeams, groupPage, teamSignInRefusals]);
     const sections = React.useMemo(() => {
         if (!enabled) return [];
         const accountPage = pages.account ?? EMPTY_PAGE;
@@ -860,29 +935,29 @@ export function useSessionAccessDirectory(input: Readonly<{
         }];
         // Team and Group grants exist only where the Home shares Sessions.
         if (availability !== 'available') return built.filter((section) => principalKinds.includes(section.kind));
-        const teamPage = sharedTeamPage ?? EMPTY_PAGE;
+        const teamPage = teamSource.page ?? EMPTY_PAGE;
         const refusedTeamsKey = [...teamRefusals.keys()].join(',');
         built.push({
             kind: 'team',
             title: t('session.access.teams'),
-            candidates: applyOperations(withTeamSignInRefusals(teamPage.rows, teamRefusals)),
-            resolved: sharedTeamPage !== undefined,
-            status: teamPage.failed ? 'error' : loadingMoreTeams || teamStatus === 'refreshing'
-                ? 'refreshing' : sharedTeamPage ? 'idle' : 'loading',
+            candidates: applyOperations(withTeamSignInRefusals(usesInventory && teamQuery ? matchingTeamNames(teamPage.rows, teamQuery) : teamPage.rows, teamRefusals)),
+            resolved: !teamQuery && teamSource.page !== undefined,
+            status: teamPage.failed ? 'error' : teamSource.loadingMore || teamSource.status === 'refreshing'
+                ? 'refreshing' : teamSource.page ? 'idle' : 'loading',
             ...(teamPage.failed ? { error: teamDirectoryError(teamPage.failure, 'team', navigateTo) } : {}),
             cursor: teamPage.nextCursor,
             hasMore: teamPage.nextCursor !== null,
-            loadingMore: loadingMoreTeams,
-            resolverKey: `${scopeKey}:team:${revision}:${teamObservedAt ?? ''}:${teamPage.rows.length}:${teamPage.failed}:${operationsKey}:${refusedTeamsKey}`,
-            resolveCandidates: (query) => resolvePaged('team', query),
+            loadingMore: teamSource.loadingMore,
+            resolverKey: `${scopeKey}:team:${revision}:${teamQuery}:${teamSource.observedAt ?? ''}:${teamPage.rows.length}:${teamPage.failed}:${operationsKey}:${refusedTeamsKey}`,
+            resolveCandidates: resolveTeams,
         });
         const currentGroupPage = groupPage ?? EMPTY_GROUP_PAGE;
         const groupSources = Object.values(currentGroupPage.byTeam);
         const hasUninitializedKnownTeam = hasUnreadGroupSources(currentGroupPage, [...contextTeams, ...listedTeams]);
         // Groups are discovered through the member-Team directory, so a settled refusal of that read
         // is already the Group directory's answer before anyone browses it.
-        const teamRefusal = groupPage === null && teamPage.failed && teamPage.failure?.retryable === false
-            ? teamPage.failure : undefined;
+        const teamRefusal = groupPage === null && sharedTeamPage?.failed && sharedTeamPage.failure?.retryable === false
+            ? sharedTeamPage.failure : undefined;
         // A Team refusing its Groups for its sign-in rule leaves the other Teams' Groups usable: that Team's
         // Groups are left out and its own row says why, so the section says nothing about it. Another refusal
         // is the directory's answer only when no Team could answer; a retryable failure still offers Retry.
@@ -892,7 +967,7 @@ export function useSessionAccessDirectory(input: Readonly<{
         const groupFailed = teamRefusal !== undefined || currentGroupPage.teamDiscoveryFailed || sourceFailure !== undefined;
         const groupHasMore = groupFailed
             || hasUninitializedKnownTeam
-            || teamPage.nextCursor !== null
+            || Boolean(sharedTeamPage?.nextCursor)
             || groupSources.some((source) => !source.initialized || source.nextCursor !== null);
         built.push({
             kind: 'group',
@@ -908,17 +983,17 @@ export function useSessionAccessDirectory(input: Readonly<{
             hasMore: groupHasMore,
             loadingMore: currentGroupPage.loadingMore,
             resolverKey: `${scopeKey}:group:${revision}:${contextTeamKey}:${currentGroupPage.revision}:${groupRows(currentGroupPage).length}:${groupFailed}:${operationsKey}:${groupDisplayNamesKey}`,
-            resolveCandidates: (query) => resolvePaged('group', query),
+            resolveCandidates: resolveGroups,
         });
         return built.filter((section) => principalKinds.includes(section.kind));
-    }, [applyOperations, availability, contextTeamKey, teamRefusals, contextTeams, enabled, groupDisplayNamesKey, groupPage, listedTeams, openedGroupDisplayNames, operationsKey, pages, principalKinds, resolveAccount, resolvePaged, resolveTeamMember, revision, scopeKey, sharedTeamPage, loadingMoreTeams, teamObservedAt, teamStatus, teamAddress, teamGroups.hasMore, teamGroups.rows, teamGroups.status, teamMemberQuery, teamMembers.hasMore, teamMembers.rows, teamMembers.status, viewer, viewerPresentationKey]);
+    }, [applyOperations, availability, contextTeamKey, teamRefusals, contextTeams, enabled, groupDisplayNamesKey, groupPage, listedTeams, openedGroupDisplayNames, operationsKey, pages, principalKinds, resolveAccount, resolveGroups, resolveTeams, resolveTeamMember, revision, scopeKey, sharedTeamPage, teamSource, teamQuery, usesInventory, teamAddress, teamGroups.hasMore, teamGroups.rows, teamGroups.status, teamMemberQuery, teamMembers.hasMore, teamMembers.rows, teamMembers.status, viewer, viewerPresentationKey]);
 
     const teamContexts = React.useMemo(() => {
-        const discovered = listedTeams;
         const byId = new Map(contextTeams.map((team) => [team.teamId, team]));
-        for (const team of discovered) byId.set(team.teamId, team);
+        for (const team of listedTeams) byId.set(team.teamId, team);
+        for (const team of searchTeams) byId.set(team.teamId, team);
         return [...byId.values()];
-    }, [contextTeams, listedTeams]);
+    }, [contextTeams, listedTeams, searchTeams]);
 
     const activeTeamContexts = listedTeams;
     const teamDirectoryStatus = !sharedTeamPage ? 'loading' as const

@@ -6,15 +6,21 @@ import {
     matchTaskAccountEncryptionMigrationKeysInTx,
 } from "./accountEncryptionMigration";
 
+
+// test-policy-boundary: Supply the generated Prisma sentinel for a synthetic transaction with no active database.
+vi.mock("@/storage/prisma", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("@/storage/prisma")>();
+    return { ...actual, getActivePrismaRuntime: () => actual.prismaRuntime };
+});
+
 const enc = new TextEncoder();
 const plainTaskBytes = (id: string) =>
     enc.encode(JSON.stringify({ t: "plain", v: { id, title: `Task ${id}`, done: false, createdAt: 1, updatedAt: 1 } }));
 
 describe("W80 Corridor 1 — Todos migration perf cost contracts", () => {
-    it("batches managed task recipient census in O(1) queries instead of N+1 per task", async () => {
+    it.each([2, 20])("batches the recipient census for %i managed Tasks", async (taskCount) => {
         const accountId = "acc-owner";
         const recipientId = "acc-peer";
-        const taskCount = 20;
         const rows = Array.from({ length: taskCount }, (_, i) => ({
             id: `kv-${i}`,
             accountId,
@@ -44,6 +50,9 @@ describe("W80 Corridor 1 — Todos migration perf cost contracts", () => {
         };
 
         const tx = {
+            simpleCache: {
+                findUnique: vi.fn(async () => ({ value: "srv_todo_migration_cost" })),
+            },
             userKVStore: {
                 findMany: vi.fn(async () => {
                     counts.userKVFindMany += 1;
@@ -81,8 +90,10 @@ describe("W80 Corridor 1 — Todos migration perf cost contracts", () => {
         // Cost contract: O(1) batched queries, zero per-task findFirst/account/envelope N+1.
         expect(counts.userKVFindFirst).toBe(0);
         expect(counts.userKVFindMany).toBeLessThanOrEqual(2);
-        expect(counts.accountFindMany).toBeLessThanOrEqual(1);
+        // Account readiness and current recipient admission each read the batch once.
+        expect(counts.accountFindMany).toBeLessThanOrEqual(2);
         expect(counts.envelopeFindMany).toBeLessThanOrEqual(1);
+        expect(tx.simpleCache.findUnique.mock.calls.length).toBeLessThanOrEqual(1);
     });
 
     it("batches task key envelope writes with createMany instead of N serial upserts", async () => {

@@ -7,7 +7,7 @@ import type { Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { resourceGrantRelationsSelect, projectResourceGrantRows, resolveResourceGrantAudienceInTx, resolveResourceGrantAudienceFromFacts,
     projectResourceRecipientEnvelope, type ResourceGrantAccessFacts, type ResourceGrantStorageAdapter,
-    type ResourceRecipientEnvelopeStorageAdapter } from '@/app/teams/resourceGrantAccess';
+    type ResourceRecipientEnvelopeStorageAdapter, type ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness, type AccountRecipientEnvelopeReadinessRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
@@ -335,10 +335,11 @@ export const collectionRecipientEnvelopeStorageAdapter: ResourceRecipientEnvelop
     },
 };
 
-/** One bounded lookup supplies the owner's verified recipient wraps for an ordinary get/query page. */
+/** One bounded lookup supplies the selected recipient wraps for a Collection page. */
 export async function readCollectionRecipientKeysInTx(tx: Tx, input: Readonly<{
     ownerAccountId: string; actorAccountId: string; pluginId: string; collectionId: string; rowIds: readonly string[];
     recipient?: Readonly<{ account: AccountRecipientEnvelopeReadinessRow; readiness: AccountRecipientEnvelopeReadiness }>;
+    recipientEnvelopeUse?: ResourceRecipientEnvelopeUse;
 }>) {
     if (!input.rowIds.length) return new Map<string, string>();
     const uniqueRowIds = [...new Set(input.rowIds)];
@@ -374,7 +375,7 @@ export async function readCollectionRecipientKeysInTx(tx: Tx, input: Readonly<{
     const currentRecipient = envelopes.some(envelope => envelope.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG)
         ? (await readCurrentAccountResourceRecipientsInTx(tx, [input.actorAccountId])).get(input.actorAccountId) : undefined;
     return new Map(envelopes.flatMap(envelope => {
-        const key = projectResourceRecipientEnvelope(account, envelope, readiness, currentRecipient);
+        const key = projectResourceRecipientEnvelope(account, envelope, readiness, currentRecipient, input.recipientEnvelopeUse);
         return key ? [[envelope.row.rowId, privacyKit.encodeBase64(key)] as const] : [];
     }));
 }

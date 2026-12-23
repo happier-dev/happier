@@ -142,6 +142,25 @@ export function createTrashStore(deps: TrashStoreDeps) {
         return { root, directory, manifest, payloadPath: join(directory, 'payload') };
     }
     type Record = Awaited<ReturnType<typeof load>>;
+    async function listObservedEntries(observed: readonly Record[], visible?: (entry: TrashEntryV1, ownerData?: JsonValue) => Promise<boolean>,
+        onPermissionDenied?: () => void): Promise<TrashEntryV1[]> {
+        const entries: TrashEntryV1[] = [];
+        for (const { manifest, payloadPath } of observed) {
+            if (manifest.phase === 'prepared' || (visible && !await visible(manifest.entry, manifest.ownerData))) continue;
+            if (manifest.phase !== 'moved') {
+                // A completed effect can leave its manifest until Activity receipt recovery succeeds.
+                try {
+                    if (!await present(payloadPath)) continue;
+                } catch (error) {
+                    if (!onPermissionDenied || !isPermissionError(error)) throw error;
+                    onPermissionDenied();
+                    continue;
+                }
+            }
+            entries.push(manifest.entry);
+        }
+        return entries;
+    }
     async function records(selection: TrashSelection = {}, onPermissionDenied?: () => void): Promise<Record[]> {
         await deps.refreshVolumes?.();
         const selectedEntryIds = selection.entryIds ? new Set(selection.entryIds) : null;
@@ -273,13 +292,17 @@ export function createTrashStore(deps: TrashStoreDeps) {
         refreshRetention(days: number | null, input: Readonly<{ beforeEffect?: () => Promise<void> }> = {}) {
             return serialize(async () => {
                 let changed = false;
-                for (const record of await records()) {
+                const observed = await records();
+                for (const record of observed) {
                     const entry = record.manifest.entry;
                     const emptiesAt = scheduledEmptyAt(entry, days);
                     if (entry.emptiesAt === emptiesAt) continue;
                     await input.beforeEffect?.(); entry.emptiesAt = emptiesAt; await save(record); changed = true;
                 }
                 if (changed) notify();
+                const entries = await listObservedEntries(observed);
+                // A prepared move can commit after this scan with a deadline already due.
+                return activePreparations.size === 0 ? entries : undefined;
             });
         },
         async availability(path: string) {
@@ -292,7 +315,8 @@ export function createTrashStore(deps: TrashStoreDeps) {
             const sourcePath = await physicalStoragePathWithoutFollowingLeaf(storageAbsolutePath(input.path));
             const root = await rootFor(sourcePath);
             const identity = input.identity ?? await readStoragePathIdentity(sourcePath);
-            await assertStoragePathIdentity(sourcePath, identity);
+            // A supplied identity needs comparison; a newly read identity is already this observation.
+            if (input.identity) await assertStoragePathIdentity(sourcePath, identity);
             if ((await readStoragePathIdentity(root.path)).dev !== identity.dev || contains(root.path, sourcePath)) {
                 throw Object.assign(new Error('Item cannot move into this Trash root'), { code: 'trash_volume_mismatch' });
             }
@@ -332,11 +356,7 @@ export function createTrashStore(deps: TrashStoreDeps) {
         },
         async list(selection: TrashSelection = {}, visible?: (entry: TrashEntryV1, ownerData?: JsonValue) => Promise<boolean>,
             onPermissionDenied?: () => void): Promise<TrashEntryV1[]> {
-            const entries: TrashEntryV1[] = [];
-            for (const { manifest } of await records(selection, onPermissionDenied)) {
-                if (manifest.phase !== 'prepared' && (!visible || await visible(manifest.entry, manifest.ownerData))) entries.push(manifest.entry);
-            }
-            return entries;
+            return listObservedEntries(await records(selection, onPermissionDenied), visible, onPermissionDenied);
         },
         async read(entryId: string): Promise<TrashEntryV1 | null> { return (await records({ entryIds: [entryId] }))[0]?.manifest.entry ?? null; },
         restore(selection: TrashSelection, input: Readonly<{ beside?: boolean; actorAccountId: string; custodianAccountId?: string; assertCurrentAuthority?: () => Promise<void>; assertEntryAuthority?: TrashEntryAuthorityCheck }>) {

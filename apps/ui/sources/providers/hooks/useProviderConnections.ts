@@ -8,7 +8,8 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { providerErrorFromRpcFailure } from '@/providers/actions/client';
 import { useProviderActionClient, type ProviderPendingApproval } from '@/providers/actions/useProviderActionClient';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
-import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, readAccountProviderDeclarations, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
+import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, isAccountProviderDeclarationDisabled, readAccountProviderDeclarations, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
+import { useAccountProviderDeclarationContext } from './useAccountProviderDeclarationContext';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import {
     captureActiveServerAccountScopeLifetime,
@@ -53,18 +54,21 @@ export function useProviderConnections(input: Readonly<{
     machineId: string | null;
     serverId: string | null;
     connectionId?: string;
+    machineConnectionChecks?: boolean;
 }>): ProviderConnectionsQuery {
     // A missing addressed Home must not use the Action client's omitted-target
     // fallback to the active Home. Account reads may omit a Machine, not a Home.
     const { describeProviderConnections, ready, retryReadiness, pendingApproval, accountScope: { resolution, binding } } = useProviderActionClient(input.serverId ?? []);
     const active = input.active ?? true;
+    const connectionChecksMachineId = input.machineConnectionChecks === false ? null : input.machineId;
     const declarations = useDaemonMergedProjectionInputs({ machineId: input.machineId, serverId: input.serverId,
         enabled: input.enabled && active && Boolean(input.machineId), sections: PROVIDER_DECLARATION_CONTEXT_SECTIONS });
     const declarationProjection = declarations.phase === 'ready' ? declarations.inputs?.pluginProjectionV2 ?? null : null;
     // These readers present Account configuration; optional Machine declarations
     // augment it without making saved counts or preferences depend on that Machine.
-    const declarationContext = React.useMemo<ProviderDeclarationContext>(() => ({ kind: 'account', projection: declarationProjection }),
-        [declarationProjection]);
+    const declarationContext = useAccountProviderDeclarationContext(
+        input.enabled ? binding?.scope ?? null : null, active && input.enabled, declarationProjection,
+    );
     const declarationsStatus = !input.machineId || declarations.phase === 'ready' ? 'ready'
         : declarations.phase === 'error' || declarations.phase === 'unsupported' ? 'unavailable' : 'loading';
     const declarationsRef = React.useRef<Readonly<{ context: ProviderDeclarationContext; status: typeof declarationsStatus }>>({ context: declarationContext, status: declarationsStatus });
@@ -91,7 +95,7 @@ export function useProviderConnections(input: Readonly<{
     currentAccountLifetimeRef.current = accountLifetime;
     const scopeKey = JSON.stringify([
         input.enabled,
-        input.machineId,
+        connectionChecksMachineId,
         input.serverId,
         input.connectionId ?? null,
         resolution.kind === 'bound' ? serverAccountScopeKeySuffix(resolution.scope) : null,
@@ -100,7 +104,8 @@ export function useProviderConnections(input: Readonly<{
         resolution.kind === 'bound' ? serverAccountScopeKeySuffix(resolution.scope) : null]);
     const stateMatchesScope = state.scopeKey === scopeKey
         && state.accountLifetime === accountLifetime;
-    const machineQueryKey = input.machineId ? providerConnectionCheckQueryKey(input.machineId, input.connectionId) : null;
+    const machineQueryKey = connectionChecksMachineId
+        ? providerConnectionCheckQueryKey(connectionChecksMachineId, input.connectionId) : null;
     const readMachineSnapshot = React.useCallback(() => input.enabled && machineQueryKey && binding?.credentialKey
         && binding.isCurrent() && (accountLifetime?.isCurrent() ?? true)
         ? getProviderConnectionCheckSnapshot(binding.scope, binding.credentialKey, machineQueryKey) : null,
@@ -138,7 +143,7 @@ export function useProviderConnections(input: Readonly<{
         const connections = baseData.connections.map(row => {
             const checked = checks.get(row.connectionId);
             checks.delete(row.connectionId);
-            if (!checked) return row;
+            if (!checked || isAccountProviderDeclarationDisabled(row.contributionKey, declarationContext)) return row;
             return checked.revision === row.revision && checked.displayName === row.displayName
                 && checked.displayNameMode === row.displayNameMode ? checked
                 : { ...checked, revision: row.revision, displayName: row.displayName, displayNameMode: row.displayNameMode };
@@ -147,15 +152,18 @@ export function useProviderConnections(input: Readonly<{
         const machineBasis = stateMatchesScope && state.accountAnswered ? state.data : cachedMachine;
         for (const row of machineBasis?.connections ?? []) {
             const checked = checks.get(row.connectionId);
-            if (!checked || deletedConnectionIds.has(row.connectionId)) continue;
+            if (!checked || deletedConnectionIds.has(row.connectionId)
+                || isAccountProviderDeclarationDisabled(row.contributionKey, declarationContext)) continue;
             connections.push(row.runtime === checked.runtime && row.probeObservationIdentity === checked.probeObservationIdentity
                 ? row : { ...row, runtime: checked.runtime, probeObservationIdentity: checked.probeObservationIdentity });
         }
         const deletedConnection = baseData.deletedConnection
             ?? (connections.length === 0 ? cachedMachine?.deletedConnection ?? null : null);
-        return { ...(cachedMachine ?? baseData), connections,
+        const available = cachedMachine?.available.filter(row => !isAccountProviderDeclarationDisabled(row.contributionKey, declarationContext))
+            ?? baseData.available;
+        return { ...(cachedMachine ?? baseData), connections, available,
             ...(input.connectionId !== undefined ? { deletedConnection } : {}) };
-    }, [baseData, cachedMachine, deletedConnectionIds, input.connectionId, state.accountAnswered, state.data, stateMatchesScope]);
+    }, [baseData, cachedMachine, declarationContext, deletedConnectionIds, input.connectionId, state.accountAnswered, state.data, stateMatchesScope]);
     const error = resolution.kind === 'unavailable' ? createProviderErrorV1('provider_authorization_changed')
         : stateMatchesScope ? state.error : null;
     const machineError = stateMatchesScope ? state.machineError ?? null : null;
@@ -193,7 +201,7 @@ export function useProviderConnections(input: Readonly<{
         pendingRead.current?.abort();
         const controller = new AbortController();
         pendingRead.current = controller;
-        const machineId = input.machineId;
+        const machineId = connectionChecksMachineId;
         const serverId = input.serverId;
         setState((current) => current.scopeKey === scopeKey
             && current.accountLifetime === accountLifetime
@@ -247,7 +255,7 @@ export function useProviderConnections(input: Readonly<{
                 const previousRows = new Map(readMachineSnapshot()?.connections.map(row => [row.connectionId, row]));
                 const connections = accountResult.connections.map(row => {
                     const previousRow = previousRows.get(row.connectionId);
-                    if (!previousRow) return row;
+                    if (!previousRow || isAccountProviderDeclarationDisabled(row.contributionKey, declarationsRef.current.context)) return row;
                     if (previousRow.displayName === row.displayName && previousRow.displayNameMode === row.displayNameMode
                         && previousRow.revision === row.revision) return previousRow;
                     return { ...previousRow, displayName: row.displayName, displayNameMode: row.displayNameMode, revision: row.revision };
@@ -270,14 +278,19 @@ export function useProviderConnections(input: Readonly<{
             if (requestGeneration !== generation.current || !requestStillCurrent()) return;
             if (result.status === 'success') {
                 publishMachine?.(result);
-                const connections = new Map(result.connections.map(connection => [connection.connectionId, connection]));
+                const currentDeclarationContext = declarationsRef.current.context;
+                const connections = new Map(result.connections
+                    .filter(connection => !isAccountProviderDeclarationDisabled(connection.contributionKey, currentDeclarationContext))
+                    .map(connection => [connection.connectionId, connection]));
                 for (const connection of accountData.connections) {
                     const machineConnection = connections.get(connection.connectionId);
                     if (!machineConnection || machineConnection.revision !== connection.revision) {
                         connections.set(connection.connectionId, connection);
                     }
                 }
-                const augmented = { ...result, connections: [...connections.values()] };
+                const augmented = { ...result, connections: [...connections.values()],
+                    available: result.available.filter(row => !isAccountProviderDeclarationDisabled(row.contributionKey, currentDeclarationContext)),
+                };
                 setState({ scopeKey, accountScopeKey, accountLifetime, data: augmented, accountData, catalog,
                     error: null, machineError: null, accountAnswered: true, loading: true });
                 return augmented;
@@ -304,7 +317,7 @@ export function useProviderConnections(input: Readonly<{
                     : current);
             }
         }
-    }, [accountLifetime, binding, resolution.kind, accountScopeKey, describeProviderConnections, ready, input.connectionId, input.enabled, input.machineId, input.serverId, machineQueryKey, readCatalogAdmission, readMachineSnapshot, scopeKey]);
+    }, [accountLifetime, binding, resolution.kind, accountScopeKey, connectionChecksMachineId, describeProviderConnections, ready, input.connectionId, input.enabled, input.serverId, machineQueryKey, readCatalogAdmission, readMachineSnapshot, scopeKey]);
 
     React.useEffect(() => {
         if (active && input.enabled && binding?.isCurrent() && binding.credentialKey && machineQueryKey

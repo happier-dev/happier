@@ -74,6 +74,42 @@ function usePurposeTargetProfile(
   })), { profile: profileKeys });
 }
 
+function usePurposeTargetAccountTransport() {
+  const profileId = useStorage(state => state.profile.id, { profile: ['id'] });
+  const serverFeatures = useServerFeaturesRuntimeSnapshot({ enabled: true });
+  const accountTransport = resolveConnectedAccountUiNegotiation(serverFeatures);
+  const activeAccountScope = useActiveServerAccountScope();
+  // The feature bit identifies the transport. The matching profile identifies whose targets it contains.
+  const profileHydrated = typeof profileId === 'string'
+    && Boolean(activeAccountScope?.accountId)
+    && profileId.trim() === activeAccountScope?.accountId;
+  return accountTransport === 'advertised-v4' && !profileHydrated ? 'indeterminate' : accountTransport;
+}
+
+/** Project a draft's starting choice across its available purposes using the same options as their menus. */
+export function useSoleConnectedAccountPurposeTarget(
+  declarations: readonly Readonly<{ purpose: string; service: PluginContributionIdentityV1; required?: boolean }>[],
+  registry: ConnectedServiceRegistrySnapshot,
+) {
+  const transport = usePurposeTargetAccountTransport();
+  const profile = usePurposeTargetProfile(transport);
+  return React.useMemo(() => {
+    if (transport !== 'advertised-v4') return undefined;
+    const choices = declarations.flatMap(declaration => buildConnectedAccountPurposeTargetChoices({
+      ...profile,
+      declaration: { ...declaration, required: declaration.required === true },
+      selectedTarget: null,
+      serviceTitle: '',
+      labelsByKey: {},
+      sourceNegotiation: transport,
+      descriptorsLoading: registry.status === 'loading',
+      resolveAuthentication: service => getConnectedAccountAuthentication(service, registry),
+    }).map(choice => ({ declaration, choice })));
+    const sole = findSoleEligibleOption(choices, ({ choice }) => choice.selectable && choice.target !== null);
+    return sole?.choice.target ? { declaration: sole.declaration, target: sole.choice.target } : undefined;
+  }, [declarations, profile, registry, transport]);
+}
+
 const signsInAgain = (choice: Readonly<{ selectable: boolean; target: QualifiedConnectedAccountPurposeBindingTargetV1 | null;
   presentation: Readonly<{ unavailableReasonCode?: string }> }>): boolean =>
   !choice.selectable && choice.target?.kind === 'account' && choice.presentation.unavailableReasonCode === 'accountReconnect';
@@ -146,7 +182,6 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
    */
   teamResourcesOnly?: boolean;
 }>) {
-  const profileId = useStorage(state => state.profile.id, { profile: ['id'] });
   const { present } = useConnectedAccountIdentityPrivacy();
   const locale = getPreferredLanguage();
   const focusedRegistry = useProjectedConnectedServicesRegistry();
@@ -156,21 +191,9 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
   const reloadConnectedAccountProjection = useAppShellPluginUiProjection(value => value.reloadConnectedAccountProjection);
   const reloadDescriptors = props.registry ? undefined : reloadConnectedAccountProjection;
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
-  const serverFeatures = useServerFeaturesRuntimeSnapshot({ enabled: true });
-  const accountTransport = resolveConnectedAccountUiNegotiation(serverFeatures);
-  const activeAccountScope = useActiveServerAccountScope();
+  const effectiveAccountTransport = usePurposeTargetAccountTransport();
   const activeServer = useActiveServerSnapshot();
   const metadataScope = useActiveServerAccountScope(activeServer.serverId);
-  // A feature bit only proves the transport is understood. The profile owner
-  // proves whether the qualified target arrays belong to the current Account;
-  // its default empty profile must remain indeterminate until that owner has
-  // hydrated (or a cached profile is demonstrably for the active Account).
-  const profileHydrated = typeof profileId === 'string'
-    && Boolean(activeAccountScope?.accountId)
-    && profileId.trim() === activeAccountScope?.accountId;
-  const effectiveAccountTransport = accountTransport === 'advertised-v4' && !profileHydrated
-    ? 'indeterminate'
-    : accountTransport;
   const [open, setOpen] = React.useState(false);
   const [reloading, setReloading] = React.useState(false);
   const reloadingRef = React.useRef(false);

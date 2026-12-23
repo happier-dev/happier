@@ -3,9 +3,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createServerAccountConnectionProbeHttpResponse, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { AddHomeAvailabilityInput } from './addHomeFlowModel';
 
 installTokenStorageWebPlatformMocks();
+installDisconnectedServerSocketBoundary();
 
 // Load the real owner graph during collection, before the behavior deadline starts.
 await import('./useAddHomeFlow');
@@ -67,6 +72,22 @@ describe('Add a Home focus at entry', () => {
                 import('@/auth/storage/tokenStorage'),
                 import('./useAddHomeFlow'),
             ]);
+            const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+            setRuntimeFetch(async (input) => {
+                const url = new URL(String(input));
+                if (url.pathname === '/v1/features') {
+                    return Response.json(createRootLayoutFeaturesResponse({
+                        capabilities: { server: { canonicalServerUrl: url.origin } },
+                    }));
+                }
+                if (url.pathname === '/v1/account/encryption/currentness') {
+                    return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                }
+                if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+                return createServerAccountConnectionProbeHttpResponse(url.pathname) ?? new Response(null, { status: 404 });
+            });
+            await loadSyncSingletonForTests();
             profiles.resetServerProfilesRuntimeForTests();
             const existing = await profiles.upsertServerProfile({ serverUrl: 'https://existing-home.example.test', name: 'Existing' });
             await profiles.setActiveServerId(existing.id, { scope: 'device' });
@@ -120,8 +141,19 @@ describe('Add a Home focus at entry', () => {
                 },
                 usableServerIds: projection.readUsableHomeServerIds(),
             }).serverIds).toEqual([existing.id, added.id]);
+            await renderer.act(async () => { await next.getCurrent().openConnectedHome(added); });
+            expect(profiles.getActiveServerId()).toBe(added.id);
+            expect(selection.loadEffectiveHomeViewState()).toMatchObject({
+                activeTargetKind: 'server', activeTargetId: added.id,
+            });
             await next.unmount();
         } finally {
+            const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+            const { stopAllEndpointSupervisorsForTests } = await import('@/sync/runtime/connectivity/endpointSupervisorPool');
+            const { resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+            await disconnectActiveServerConnection();
+            await stopAllEndpointSupervisorsForTests();
+            resetRuntimeFetch();
             locks.restore();
             storage.restore();
             browser.restore();

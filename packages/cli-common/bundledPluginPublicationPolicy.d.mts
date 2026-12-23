@@ -1,3 +1,4 @@
+export declare function isPluginTestSupportPath(specifier: string): boolean;
 export declare const REQUIRED_BUNDLED_PLUGIN_PACKAGES: readonly string[];
 export declare const BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH: '.project/tmp/bundled-plugin-publication/failures.json';
 export declare const BUNDLED_PLUGIN_PUBLICATION_DIAGNOSTIC_CODES: readonly [

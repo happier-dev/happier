@@ -30,7 +30,7 @@ describe('template draft commands', () => {
         let commands: ReturnType<typeof useCurrentUiContextComposedCommands> = [];
         function Draft() {
             useBotTemplateDraftCommands({ kind: 'setup', isCurrent,
-                read: () => ({ suggestedAgent: { agentId: 'codex', modelId: undefined }, firstTask: undefined,
+                read: () => ({ engine: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: undefined }, firstTask: undefined,
                     selections: { software: [], accounts: [], mcpServers: [] } }), patch: () => false });
             return null;
         }
@@ -47,7 +47,7 @@ describe('template draft commands', () => {
             expect(result.ok).toBe(true);
             if (!result.ok) throw new Error('Expected the draft read to succeed');
             expect(StrictJsonValueSchema.safeParse(result.result).success).toBe(true);
-            expect(result.result).toEqual({ suggestedAgent: { agentId: 'codex' },
+            expect(result.result).toEqual({ engine: { agentTargetKey: 'agent:happier.agent.codex/codex' },
                 selections: { software: [], accounts: [], mcpServers: [] } });
         } finally {
             await screen.unmount();

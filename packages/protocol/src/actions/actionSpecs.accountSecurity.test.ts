@@ -7,8 +7,11 @@ import {
   type ActionId,
 } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
+import { bindHomeDomainActionHttpRequestV1, readHomeDomainActionErrorV1 } from './homeDomainActionFamily.js';
 import { resolveActionSurfaceAvailability } from './actionSurfaceAvailability.js';
 import { isActionDiscoverableOnToolSurface } from './actionToolExposure.js';
+import { normalizeActionsSettingsV1 } from './actionSettings.js';
+import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { resolveCredentialActionAdmissionV1 } from './decisionAuthority.js';
 
 const operations = [
@@ -20,6 +23,20 @@ const operations = [
 ] as const;
 
 describe('Account Security Action admission', () => {
+  it.each(['connect', 'replace'] as const)('applies the selected approval policy to certificate %s', (intent) => {
+    const actionId = 'account.identity.connect';
+    expect(ACTION_ID_FAMILIES_V1.account_security).toContain(actionId);
+    const spec = getActionSpec(actionId);
+    for (const surface of ['agent', 'mcp'] as const) {
+      expect(isActionDiscoverableOnToolSurface(spec, surface)).toBe(true);
+      const invocation = { actionId, spec, input: { provider: 'mtls', intent },
+        context: { surface, authority: 'account_automation' as const } };
+      expect(resolveActionApprovalRouting({ ...invocation, settings: normalizeActionsSettingsV1({ v: 1 }) }).required).toBe(true);
+      const allowed = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } });
+      expect(resolveActionApprovalRouting({ ...invocation, settings: allowed }).required).toBe(false);
+    }
+  });
+
   // PLAN 2026-11-27 §Actions opens list, single sign-out and Sign out everywhere to agents; the older-sign-ins group stays the person's.
   it.each(ACTION_ID_FAMILIES_V1.account_sessions)('lets a signed Session discover %s on its tool surfaces only as the plan names it', (id) => {
     const spec = getActionSpec(id);
@@ -82,5 +99,27 @@ describe('Account Security Action admission', () => {
     const projected = spec.projectObservationInput?.(input);
     expect(projected).toEqual({ v: 1, kind: 'plain', expectedCredentialRevision: 7 });
     expect(JSON.stringify(projected)).not.toContain('secret');
+  });
+
+  it('uses ordinary Account approval preferences for certificate disconnect', () => {
+    const actionId = 'account.identity.disconnect';
+    expect(ACTION_ID_FAMILIES_V1.account_security).toContain(actionId);
+    const input = { provider: 'mtls' } as const;
+    const spec = getActionSpec(actionId);
+    for (const surface of ['agent', 'mcp'] as const) {
+      expect(isActionDiscoverableOnToolSurface(spec, surface)).toBe(true);
+      const execution = { actionId, spec, input, context: { surface, authority: 'account_automation' as const } };
+      expect(resolveActionApprovalRouting({ ...execution, settings: normalizeActionsSettingsV1({ v: 1 }) }).required).toBe(true);
+      const allowed = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } });
+      expect(resolveActionApprovalRouting({ ...execution, settings: allowed }).required).toBe(false);
+    }
+  });
+
+  it('carries a refused certificate disconnect back through the Home Action', () => {
+    expect(bindHomeDomainActionHttpRequestV1('account.identity.disconnect', { provider: 'mtls' })).toEqual({
+      method: 'DELETE', path: '/v1/connect/external/mtls', body: {},
+    });
+    const refusal = { error: 'identity-management-denied', reason: 'last_login_method' };
+    expect(readHomeDomainActionErrorV1(refusal)).toEqual({ code: 'last_login_method', details: refusal });
   });
 });

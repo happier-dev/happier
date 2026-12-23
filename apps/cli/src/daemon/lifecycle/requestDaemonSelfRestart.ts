@@ -1,5 +1,6 @@
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { omitServerOnlyEnv } from '@happier-dev/cli-common/daemonEnvironment';
 import type { DaemonLocallyPersistedState } from '@/persistence';
 import { readDaemonState } from '@/persistence';
 import { logger } from '@/ui/logger';
@@ -243,6 +244,12 @@ export async function requestDaemonSelfRestart(params: Readonly<{
   pollMs: number;
   postConfirmationOverlapMs?: number;
   onReplacementConfirmed?: () => Promise<void>;
+  /**
+   * Retires what this process owns and the successor cannot adopt (plugin runtimes and their
+   * daemon-custody services), which would otherwise keep running detached with no owner.
+   * Session runners are not owned here and keep running.
+   */
+  retireOwnedRuntimeBeforeExit?: () => Promise<void>;
   /** Present when the successor connects to this daemon's server, so the socket can be handed over. */
   observeMachineConnectionOnline?: ObserveMachineConnectionOnline;
   takeover?: boolean;
@@ -267,7 +274,8 @@ export async function requestDaemonSelfRestart(params: Readonly<{
 
   const runtimeId = typeof params.runtimeId === 'string' ? params.runtimeId.trim() : '';
   const restartEnv: Record<string, string | undefined> = {
-    ...env,
+    // Only a daemon with a Stack context carries this kind. Other people's own variables pass unchanged.
+    ...(env.HAPPIER_STACK_PROCESS_KIND === 'daemon' ? omitServerOnlyEnv(env) : env),
     HAPPIER_DAEMON_STARTUP_SOURCE: 'self-restart',
     ...(runtimeId ? { HAPPIER_DAEMON_RUNTIME_ID: runtimeId } : {}),
     ...(takeover ? { HAPPIER_DAEMON_TAKEOVER: '1' } : {}),
@@ -320,6 +328,10 @@ export async function requestDaemonSelfRestart(params: Readonly<{
     : 'not_connected';
   // Once the server moved the socket, exit before this daemon's reconnect could claim it back.
   if (handover !== 'handed_over') await delay(postConfirmationOverlapMs);
+  // The successor already serves; a failed retirement must not keep this incumbent alive.
+  await params.retireOwnedRuntimeBeforeExit?.().catch((error: unknown) => {
+    logger.warn('[DAEMON RUN] Owned runtime retirement failed before self-restart exit', { error });
+  });
   logger.debug('[DAEMON RUN] Exiting current daemon process after self-restart handover.', { handover });
   exitProcess(0);
   return { status: 'exited' };

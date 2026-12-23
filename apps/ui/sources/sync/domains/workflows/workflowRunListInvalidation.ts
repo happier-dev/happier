@@ -63,7 +63,11 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
     runId?: string;
     runIds?: readonly string[];
     triggerId?: string;
-    occurrence?: Readonly<{ automationId: string; readNotCurrent: () => boolean }>;
+    occurrence?: Readonly<{
+        automationId: string;
+        readNotCurrent: () => boolean;
+        getHeldMachineId?: () => string | undefined;
+    }>;
     /** Exact source whose live grants determine this demanded Run's access. */
     sourceArtifactId?: string | null;
     /** Sources currently demanded by the query owner, including exact Run-set windows. */
@@ -125,13 +129,18 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
             if (!matchedRun) return;
         }
         const occurrence = params.occurrence;
-        const occurrenceChanged = occurrence !== undefined && params.runId !== undefined && event.entityIds?.some(id =>
-            // The old coalescing key is still readable from retained change feeds.
-            id === buildAutomationRunSummaryChangeEntityIdV1(occurrence.automationId, params.runId)
-            || id === buildAutomationRunSummaryChangeEntityIdV1(occurrence.automationId)
-            // Clearing history or deleting the Automation can remove this occurrence.
-            || (id === occurrence.automationId && event.changeKinds?.includes('automation') === true)
-            || isAccountCurrentnessEntityIdV1(id)) === true;
+        const heldMachineId = event.source !== 'catch-up-pending' && event.changeKinds?.includes('machine') === true
+            ? occurrence?.getHeldMachineId?.() : undefined;
+        const occurrenceChanged = occurrence !== undefined && params.runId !== undefined && (
+            (heldMachineId !== undefined && entityIdSet?.has(heldMachineId) === true)
+            || event.entityIds?.some(id =>
+                // The old coalescing key is still readable from retained change feeds.
+                id === buildAutomationRunSummaryChangeEntityIdV1(occurrence.automationId, params.runId)
+                || id === buildAutomationRunSummaryChangeEntityIdV1(occurrence.automationId)
+                // Clearing history or deleting the Automation can remove this occurrence.
+                || (id === occurrence.automationId && event.changeKinds?.includes('automation') === true)
+                || isAccountCurrentnessEntityIdV1(id)) === true
+        );
         const triggerChanged = triggerEntityId !== undefined && (entityIdSet?.has(triggerEntityId) === true
             || (event.workflowRunChanges !== undefined && Array.from(event.workflowRunChanges.values()).some(
                 change => change.summary?.triggerId === params.triggerId,

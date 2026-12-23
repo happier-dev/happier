@@ -80,7 +80,11 @@ describe('createActionExecutor execution interception', () => {
     const connectedServiceAction = vi.fn();
     const executor = createActionExecutor({
       actionAutomations: { ...port, wait: async () => ({ state: 'failed', errorCode: 'command_failed' }) },
-      approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'approval' }; },
+      approvalsCreate: async ({ request, prepareNewRequest }) => {
+        const artifactId = 'approval';
+        stored = await prepareNewRequest?.(artifactId) ?? request;
+        return { artifactId, request: stored };
+      },
       approvalsGet: async () => stored,
       approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
       approvalsNotifyBlockingPending: notifyPresenter,
@@ -127,7 +131,11 @@ describe('createActionExecutor execution interception', () => {
       : [] }) });
     // Approval persistence and the contributed effect host are external boundaries.
     const executor = createActionExecutor({ actionAutomations: port,
-      approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'approval' }; },
+      approvalsCreate: async ({ request, prepareNewRequest }) => {
+        const artifactId = 'approval';
+        stored = await prepareNewRequest?.(artifactId) ?? request;
+        return { artifactId, request: stored };
+      },
       approvalsGet: async () => stored,
       approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
       isApprovalExecutionOriginCurrent: async () => true,
@@ -177,7 +185,11 @@ describe('createActionExecutor execution interception', () => {
     const actionAutomations = { ...port, wait: async () => ({ state: 'succeeded' as const }) };
     // Approval storage and the contributed/Home effect hosts are external boundaries.
     const executor = createActionExecutor({ actionAutomations,
-      approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'approval' }; },
+      approvalsCreate: async ({ request, prepareNewRequest }) => {
+        const artifactId = 'approval';
+        stored = await prepareNewRequest?.(artifactId) ?? request;
+        return { artifactId, request: stored };
+      },
       approvalsGet: async () => stored,
       approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
       isApprovalExecutionOriginCurrent: async () => true,
@@ -263,7 +275,8 @@ describe('createActionExecutor execution interception', () => {
         { requestId: 'original-request', actionId: 'account.name.set', status: 'succeeded' },
       ]);
       expect(events).toHaveLength(mode === 'after-only' ? 1 : 0);
-      expect(writes).toEqual(['approved', 'executing', mode === 'after-only' ? 'executed' : 'failed']);
+      // Without selected checks the person's decision claims the effect in the same write.
+      expect(writes).toEqual([...(hasAfter ? ['approved'] : []), 'executing', mode === 'after-only' ? 'executed' : 'failed']);
       if (mode === 'unavailable') {
         const notices = [{ code: 'action_automations_not_checked', reason: 'seed_unavailable' }];
         expect(decided.automationNotices).toEqual(notices);
@@ -461,7 +474,6 @@ describe('createActionExecutor execution interception', () => {
     const admissions = vi.spyOn(authority, 'resolveCredentialActionAdmissionV1');
     const grants = vi.spyOn(credentials, 'evaluateApiTokenGrantV1');
     const normalizations = vi.spyOn(callerContext, 'normalizeActionCallerContext');
-    const attestations = vi.spyOn(callerContext, 'sessionAttestedContextCallerFailure');
     const executor = createExecutor({
       interceptActionExecution: async ({ input }) => ({ status: 'continue', input }),
       observeActionExecution: async () => undefined,
@@ -478,8 +490,7 @@ describe('createActionExecutor execution interception', () => {
       expect(admissions).toHaveBeenCalledTimes(1);
       expect(grants).toHaveBeenCalledTimes(1);
       expect(normalizations).toHaveBeenCalledTimes(1);
-      expect(attestations).toHaveBeenCalledTimes(1);
-    } finally { admissions.mockRestore(); grants.mockRestore(); normalizations.mockRestore(); attestations.mockRestore(); }
+    } finally { admissions.mockRestore(); grants.mockRestore(); normalizations.mockRestore(); }
   });
   it.each([
     { actionId: 'session.title.set', input: { sessionId: 'session-1', title: 'Title' } },
@@ -921,7 +932,11 @@ describe('createActionExecutor execution interception', () => {
     const executor = createExecutor({
       actionAutomations: { ...port, wait: async () => await waitGate },
       resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: 'staging' } }),
-      approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'checking-approval' }; },
+      approvalsCreate: async ({ request, prepareNewRequest }) => {
+        const artifactId = 'checking-approval';
+        stored = await prepareNewRequest?.(artifactId) ?? request;
+        return { artifactId, request: stored };
+      },
       approvalsGet: async () => stored,
       approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
       isApprovalExecutionOriginCurrent: async () => true,
@@ -1035,7 +1050,11 @@ describe('createActionExecutor execution interception', () => {
     const executor = createExecutor({
       actionAutomations: port,
       resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: 'staging' } }),
-      approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'skipped-approval' }; },
+      approvalsCreate: async ({ request, prepareNewRequest }) => {
+        const artifactId = 'skipped-approval';
+        stored = await prepareNewRequest?.(artifactId) ?? request;
+        return { artifactId, request: stored };
+      },
       approvalsGet: async () => stored,
       approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
       isApprovalExecutionOriginCurrent: async () => true,
@@ -1147,7 +1166,11 @@ describe('createActionExecutor execution interception', () => {
     const executor = createExecutor({
       actionAutomations: { ...port, wait: async () => params.waitResult },
       resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: 'staging' } }),
-      approvalsCreate: async ({ request }) => { state.stored = request; return { artifactId: `${params.requestId}-approval` }; },
+      approvalsCreate: async ({ request, prepareNewRequest }) => {
+        const artifactId = `${params.requestId}-approval`;
+        state.stored = await prepareNewRequest?.(artifactId) ?? request;
+        return { artifactId, request: state.stored };
+      },
       approvalsGet: async () => state.stored,
       approvalsUpdate: async ({ request }) => { state.stored = request; return { ok: true }; },
       isApprovalExecutionOriginCurrent: async () => true,

@@ -100,6 +100,11 @@ export function readProjectBaselineRef(workspaceRefs: readonly WorkspaceRefV1[],
     return baseline;
 }
 
+/** A Project without its own label is named by its baseline checkout: the checkout's label, else its folder. */
+export function projectBaselineTitle(ref: WorkspaceRefV1): string | null {
+    return ref.label ?? resolveWorkspacePathBasenameV1(ref.rootPath);
+}
+
 /** Reachability, list order and activity never elect the baseline or name its Project. */
 export function buildProjectGroupDisplayIndex(
     workspaceRefs: readonly WorkspaceRefV1[],
@@ -113,7 +118,7 @@ export function buildProjectGroupDisplayIndex(
         const key = resolveKey(project);
         const previous = result.get(key)?.baseline;
         if (previous && !isEarlierProjectBaselineRefV1(ref, previous)) continue;
-        const title = ref.label ?? resolveWorkspacePathBasenameV1(ref.rootPath);
+        const title = projectBaselineTitle(ref);
         result.set(key, { project, baseline: ref, title, hasCustomLabel: false });
     }
     for (const row of organizations) {

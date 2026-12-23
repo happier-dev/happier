@@ -11,21 +11,24 @@ export function appendBrowserDiagnostics(error: unknown, diagnostics: string): E
   return error;
 }
 
-export function collectBrowserDiagnostics(params: Readonly<{ page: Page }>): () => string {
+export function collectBrowserDiagnostics(params: Readonly<{ page: Page; metadataOnly?: boolean }>): () => string {
   const pageConsole: string[] = [];
   const pageErrors: string[] = [];
   const requestFailures: string[] = [];
   const responseErrors: string[] = [];
 
-  params.page.on('console', (message) => pageConsole.push(`[${message.type()}] ${message.text()}`));
-  params.page.on('pageerror', (error) => pageErrors.push(error.stack ?? String(error)));
+  const describeUrl = (url: string) => params.metadataOnly ? new URL(url).pathname : url;
+  if (!params.metadataOnly) {
+    params.page.on('console', (message) => pageConsole.push(`[${message.type()}] ${message.text()}`));
+  }
+  params.page.on('pageerror', (error) => pageErrors.push(params.metadataOnly ? error.name : error.stack ?? String(error)));
   params.page.on('requestfailed', (request) => {
-    const failure = request.failure();
-    requestFailures.push(`${request.method()} ${request.url()} ${failure ? `-> ${failure.errorText}` : ''}`.trim());
+    const failure = params.metadataOnly ? undefined : request.failure();
+    requestFailures.push(`${request.method()} ${describeUrl(request.url())} ${failure ? `-> ${failure.errorText}` : ''}`.trim());
   });
   params.page.on('response', (response) => {
     const status = response.status();
-    if (status >= 400) responseErrors.push(`${status} ${response.request().method()} ${response.url()}`);
+    if (status >= 400) responseErrors.push(`${status} ${response.request().method()} ${describeUrl(response.url())}`);
   });
 
   return () =>

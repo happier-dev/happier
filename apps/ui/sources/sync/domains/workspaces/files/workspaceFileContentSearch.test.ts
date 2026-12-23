@@ -69,6 +69,10 @@ describe('searchWorkspaceFileContents', () => {
         await expect(searchWorkspaceFileContents(input)).resolves.toMatchObject({ coverage: 'unavailable', error: 'invalid_pattern' });
         rpc.call.mockResolvedValueOnce({ ok: false, code: 'root_not_found' });
         await expect(searchWorkspaceFileContents(input)).resolves.toMatchObject({ coverage: 'unavailable', error: 'root_not_found' });
+        rpc.call.mockResolvedValueOnce({ ok: false, code: 'root_too_broad', message: 'Choose a project folder' });
+        await expect(searchWorkspaceFileContents(input)).resolves.toMatchObject({ coverage: 'unavailable', error: 'root_too_broad' });
+        rpc.call.mockResolvedValueOnce({ ok: true, files: [], hasMore: false, coverage: 'complete', binaryFilesSkipped: true });
+        await expect(searchWorkspaceFileContents(input)).resolves.toEqual({ items: [], hasMore: false, coverage: 'complete', binaryFilesSkipped: true });
         rpc.call.mockRejectedValueOnce(new Error('disconnected'));
         await expect(searchWorkspaceFileContents(input)).resolves.toMatchObject({ coverage: 'unavailable', error: 'transport_failed' });
         rpc.call.mockResolvedValueOnce({ ok: true, files: [], hasMore: false });

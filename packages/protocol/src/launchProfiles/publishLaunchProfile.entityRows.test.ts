@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { createLaunchProfilePublisherV1 } from './publishLaunchProfile.js';
 import { ProfileRecordV1Schema } from '../profiles/profileRecordV1.js';
 import { readLaunchProfileArtifactV1 } from './launchProfileArtifactV1.js';
@@ -7,7 +8,7 @@ import { readAiLaunchProfileRecords } from '../profiles/read.js';
 describe('entity-row launch profile publication', () => {
   it('uses the row revision and preserves private stack and secret attachments', async () => {
     let record = ProfileRecordV1Schema.parse({ v: 1, id: 'work', definition: { kind: 'inline', profile: {
-      v: 2, id: 'work', name: 'Work', createdAt: 1, updatedAt: 1, extraEnvironmentVariables: [],
+      v: SESSION_PRESET_BODY_VERSION, id: 'work', name: 'Work', createdAt: 1, updatedAt: 1, extraEnvironmentVariables: [],
       envVarRequirements: [{ name: 'DEPLOY_TOKEN', kind: 'secret', required: true }],
     } }, enabled: false,
       promptStack: [{ id: 'private-entry', ref: { kind: 'doc', artifactId: 'private-doc' }, enabled: true, placement: 'system_append' }],
@@ -43,7 +44,7 @@ describe('entity-row launch profile publication', () => {
     const id = ` retained-${'identity'.repeat(180)} `;
     const name = ` Retained ${'name'.repeat(20)} `;
     let record = ProfileRecordV1Schema.parse({ v: 1, id, definition: { kind: 'inline', profile: {
-      v: 2, id, name, createdAt: 1, updatedAt: 2, extraEnvironmentVariables: [],
+      v: SESSION_PRESET_BODY_VERSION, id, name, createdAt: 1, updatedAt: 2, extraEnvironmentVariables: [],
       envVarRequirements: [{ name: 'DEPLOY_TOKEN', kind: 'secret', required: true }],
     } }, enabled: false, secretBindings: { DEPLOY_TOKEN: 'private-secret' },
       promptStack: [{ id: 'private-entry', ref: { kind: 'doc', artifactId: 'private-doc' }, enabled: true, placement: 'system_append' }] });

@@ -214,6 +214,7 @@ export type BackendExecutionSurfaces = Readonly<{
     ) => Readonly<{
         descriptor: NonNullable<ReturnType<NonNullable<AgentSessionRuntimeFactory['resolveCloudSourceDescriptor']>>>;
         cloudCredentialPurpose?: AgentSessionRuntimeFactory['cloudCredentialPurpose'];
+        cloudCliCredentialPurpose?: AgentSessionRuntimeFactory['cloudCliCredentialPurpose'];
     }> | null;
     resolveTerminalPresentation?: (
         selection: Parameters<NonNullable<AgentSessionRuntimeFactory['resolveTerminalPresentation']>>[0],
@@ -264,6 +265,7 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
     backendId: string;
     backendTarget?: BackendTargetRefV2Input;
     runnerAgentTarget?: import('@happier-dev/protocol').AgentExecutionTargetV1;
+    resolveRunnerExecutable?: import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunOpenRequest['resolveRunnerExecutable'];
     runnerConnectedAccountPurposes?: import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunOpenRequest['runnerConnectedAccountPurposes'];
     runnerConnectedAccountMaterialization?: import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunOpenRequest['runnerConnectedAccountMaterialization'];
     modelId?: string;
@@ -283,6 +285,7 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
     workspaceWrites?: 'allow' | 'deny';
     /** Host-only active-turn authority; never a public backend request field. */
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+    reviewVerification?: import('@happier-dev/protocol/reviews/reviewRoundBindingV1').ReviewVerificationScopeV1;
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     accountSettings?: AccountSettings | null;
     resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;
@@ -314,6 +317,7 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
         input: string;
         /** Called after the failed native occurrence has released its state. */
         prepareResume(): Promise<AgentLaunchEnvironment | undefined>;
+        onResumed?(): void;
     }> | Readonly<{ status: 'failed' }>>;
 }>;
 

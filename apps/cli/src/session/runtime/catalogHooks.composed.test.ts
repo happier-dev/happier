@@ -14,7 +14,7 @@ import { withHostSessionRuntimeIdentityPublication } from '@/agent/runtime/ident
 import { createNativeAgentHostSessionRuntimePlan } from '@/plugins/runtime/runtimeCore/plugin/session';
 import { projectEngineRuntimeContributionFromAgent } from '@/agent/runtime/registry/engineRegistry/contributions';
 import { readRegistryCatalogHook } from '@/agent/catalog/runtimeEntry';
-import type { RuntimeTurnOperations } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { resolveCapabilityApplyTimingV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import { buildCodexAgentRuntimeDescriptorV1 } from '../../../../../packages/plugins/codex/src/protocol/runtimeDescriptorV1';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';

@@ -4,18 +4,27 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { openInstallationSealedDataKey } from '@/api/machine/openMachineInstallationDataKey';
 import { readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { buildExistingSessionAttachContext } from '@/daemon/sessionEncryption/resolveExistingSessionAttachContext';
-import { resolveSessionTransportContextFromMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
-import { fetchRestrictedSessionAttachDetail } from '@/session/transport/http/sessionsHttp';
+import { resolveSessionTransportContextFromMaterial, type SessionTransportEncryptionMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
+import { fetchRestrictedSessionAttachDetail, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 
 import type { readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
 
-export async function resolveRestrictedDaemonSessionAttach(input: Readonly<{
+type RestrictedDaemonSessionRead = Readonly<{
   sessionId: string;
   binding: ExternalActionExecutionAuthorizationBindingV1;
   authority: NonNullable<ReturnType<typeof readRestrictedSessionHttpAuthority>>;
   token: string;
   signal?: AbortSignal;
-}>) {
+}>;
+
+/**
+ * Reads the Session another person's signed Start created on this Machine, with the key their device
+ * sealed to this installation. The Machine owner's Account keys never take part. The caller clears the key.
+ */
+export async function openRestrictedDaemonSession(input: RestrictedDaemonSessionRead): Promise<Readonly<{
+  rawSession: RawSessionRecord;
+  material: SessionTransportEncryptionMaterial;
+}> | null> {
   const { sessionId, binding, authority, token, signal } = input;
   const { machineId, installationId, serverIdentityId: homeId } = binding;
   const path = `/v2/sessions/${encodeURIComponent(sessionId)}`;
@@ -36,8 +45,7 @@ export async function resolveRestrictedDaemonSessionAttach(input: Readonly<{
     if (!detail?.runtimeAdmitted || detail.session.id !== sessionId || detail.session.encryptionMode !== binding.accountEncryptionMode) return null;
     const rawSession = detail.session;
     if (binding.accountEncryptionMode === 'plain' && detail.machineEnvelope === null) {
-      return await buildExistingSessionAttachContext({ rawSession, credentials: null, accountEncryptionMode: 'plain',
-        restrictedRuntimeAdmission: true });
+      return { rawSession, material: { mode: 'plain' } };
     }
     if (binding.accountEncryptionMode !== 'e2ee' || !detail.machineEnvelope) return null;
     const recipientResult = recipientPromise ? await recipientPromise : null;
@@ -46,15 +54,26 @@ export async function resolveRestrictedDaemonSessionAttach(input: Readonly<{
     if (!recipient || recipient.accountId !== binding.custodianAccountId) return null;
     const key = await openInstallationSealedDataKey({ envelope: detail.machineEnvelope, scope: { purpose: 'session', sessionId },
       homeServerIdentityId: homeId, machineId, ...recipient });
-    if (!key) return null;
-    try {
-      const material = resolveSessionTransportContextFromMaterial({ rawSession, material: { mode: 'e2ee', dataEncryptionKey: key } });
-      if (!material.ok || material.mode !== 'e2ee') return null;
-      return await buildExistingSessionAttachContext({ rawSession, credentials: null, sessionCrypto: material.ctx,
-        restrictedRuntimeAdmission: true });
-    } finally { key.fill(0); }
+    return key ? { rawSession, material: { mode: 'e2ee', dataEncryptionKey: key } } : null;
   } catch {
     signal?.throwIfAborted();
     return null;
+  }
+}
+
+export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaemonSessionRead) {
+  const opened = await openRestrictedDaemonSession(input);
+  if (!opened) return null;
+  const { rawSession, material } = opened;
+  try {
+    const crypto = resolveSessionTransportContextFromMaterial({ rawSession, material });
+    if (!crypto.ok) return null;
+    return await buildExistingSessionAttachContext({ rawSession, credentials: null, restrictedRuntimeAdmission: true,
+      ...(crypto.mode === 'plain' ? { accountEncryptionMode: 'plain' as const } : { sessionCrypto: crypto.ctx }) });
+  } catch {
+    input.signal?.throwIfAborted();
+    return null;
+  } finally {
+    if (material.mode === 'e2ee') material.dataEncryptionKey.fill(0);
   }
 }

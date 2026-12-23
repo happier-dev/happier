@@ -110,10 +110,11 @@ export function SecretKeyBackupModal(props: Props) {
                 mimeType: 'text/plain',
                 action: 'save',
             }, sink => sink.writeBytes(new TextEncoder().encode(contents)));
-            if (result.status !== 'shared') throw new Error('sharing_unavailable');
+            if (result.status === 'shared' || result.status === 'canceled') return;
         } catch {
-            Modal.alert(t('common.error'), t('settingsAccount.secretKeyCopyFailed'));
+            // A native provider can reject delivery after opening the picker.
         }
+        Modal.alert(t('common.error'), t('settingsAccount.secretKeyCopyFailed'));
     }, [formattedSecret]);
 
     const finish = React.useCallback(async (kind: 'saved' | 'later') => {

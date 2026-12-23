@@ -27,6 +27,7 @@ import type {
 export type TriageUserMarksDepsV1 = Readonly<{
     /** The `user-marks` Collection. It is the only Collection these Actions touch. */
     collections: Pick<CorpusCollectionsV1, 'userMarks'>;
+    viewerAccountId?: string | undefined;
     nowMs: () => number;
     signal?: AbortSignal;
 }>;
@@ -37,11 +38,8 @@ export async function setTriageEntryPinned(
 ): Promise<TriageSetEntryPinnedResultV1> {
     const common = {
         collections: deps.collections,
-        // Passed through exactly as the caller's projection produced it. The
-        // mark's address is derived from this reference alone, so a reference
-        // this Action rebuilt or normalized could address a second row for one
-        // entry — the duplicate pin a second device would then show.
         entryRef: input.entryRef,
+        viewerAccountId: deps.viewerAccountId,
         nowMs: deps.nowMs(),
         ...(deps.signal ? { signal: deps.signal } : {}),
     };
@@ -83,6 +81,7 @@ export function createTriageSetEntryPinnedActionHandler(): TriageDataActionHandl
 > {
     return async (input, context: TriageDataActionContext) => await setTriageEntryPinned(input, {
         collections: bindCorpusCollections(requireTriageAccountStorage(context)),
+        viewerAccountId: context.accountScope?.accountId,
         nowMs: () => Date.now(),
         signal: context.signal,
     });

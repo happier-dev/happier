@@ -5,9 +5,8 @@
  * Each body is placed, never copied: the phone sheet shows the same Layers, Tokens and Style bodies as the rails.
  */
 import {
-  createContext,
-  useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -20,11 +19,8 @@ import type { DesignCanvasStore } from '../../render/designCanvasStore.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
 import {
   designFoldCrumbs,
-  designMixCounts,
-  designMixPartKey,
   type DesignLevel,
   type DesignLevelNav,
-  type DesignMixPart,
 } from './designNavigation.js';
 import {
   designColorLabel,
@@ -38,7 +34,6 @@ export function DesignLevelBar(props: {
   nav: DesignLevelNav;
   compact: boolean;
   showAll: boolean;
-  mixParts: readonly DesignMixPart[];
   onLevel: (nodeId: string) => void;
   onVariant: (variantId: string | 'all') => void;
   onStep: (delta: -1 | 1) => void;
@@ -47,7 +42,6 @@ export function DesignLevelBar(props: {
 }) {
   const { nav } = props;
   const [open, setOpen] = useState<string | null>(null);
-  const counts = designMixCounts(props.mixParts);
   // Variants beyond what the row holds fold into one More menu; the variant in view always stays inline.
   const maxInline = props.compact ? 2 : 4;
   const inlineVariants = nav.variants.length <= maxInline ? nav.variants : (() => {
@@ -71,9 +65,6 @@ export function DesignLevelBar(props: {
             onClick={() => props.onVariant(variant.id)}
           >
             #{variant.index} {variant.title}
-            {counts.get(variant.index) ? (
-              <em className="dce-count">{counts.get(variant.index)}</em>
-            ) : null}
           </button>
         ))}
         {overflowVariants.length ? (
@@ -86,7 +77,6 @@ export function DesignLevelBar(props: {
                 {overflowVariants.map((variant) => (
                   <button key={variant.id} type="button" role="menuitem" className="dce-mi2" onClick={() => { setOpen(null); props.onVariant(variant.id); }}>
                     <span className="t">#{variant.index} {variant.title}</span>
-                    {counts.get(variant.index) ? <em className="dce-count">{counts.get(variant.index)}</em> : null}
                   </button>
                 ))}
               </div>
@@ -243,58 +233,6 @@ export function DesignLevelBar(props: {
   );
 }
 
-/** Retain the panel's picks while its mounted editor switches between exact variants. */
-export const DesignMixDraftObserver = createContext<((parts: readonly DesignMixPart[], prompt: string) => void) | null>(null);
-
-/** Targeted Mix: picked parts as chips, an optional prompt, Cancel and zero-typing Mix selected. */
-export function DesignMixBar(props: {
-  parts: readonly DesignMixPart[];
-  prompt: string;
-  onPrompt: (prompt: string) => void;
-  onRemove: (part: DesignMixPart) => void;
-  onCancel: () => void;
-  onMix: () => void;
-}) {
-  const updateDraft = useContext(DesignMixDraftObserver);
-  const { parts, prompt } = props;
-  useEffect(() => { updateDraft?.(parts, prompt); }, [updateDraft, parts, prompt]);
-  return (
-    <div className="dce-mixbar" role="region" aria-label="Mix">
-      {props.parts.length === 0 ? (
-        <span className="hint">
-          Click parts of each variant to mix them, or Mix selected for whole
-          variants
-        </span>
-      ) : null}
-      {props.parts.map((part) => (
-        <span key={designMixPartKey(part)} className="dce-chip">
-          {part.label}
-          <button
-            type="button"
-            aria-label={`Remove ${part.label}`}
-            onClick={() => props.onRemove(part)}
-          >
-            <DesignIcon name="x" size={11} />
-          </button>
-        </span>
-      ))}
-      <input
-        className="dce-prompt"
-        value={props.prompt}
-        placeholder="What to keep (optional)"
-        onChange={(event) => props.onPrompt(event.target.value)}
-      />
-      <button type="button" className="dce-btn ghost" onClick={() => { updateDraft?.([], ''); props.onCancel(); }}>
-        Cancel
-      </button>
-      <button type="button" className="dce-btn primary" onClick={props.onMix}>
-        <DesignIcon name="mix" />
-        Mix selected
-      </button>
-    </div>
-  );
-}
-
 /* ───────── phone (390): top bar, quick bar, pill, sheet ───────── */
 
 export function DesignTouchTopBar(props: {
@@ -305,19 +243,21 @@ export function DesignTouchTopBar(props: {
   /** A control in place of the title (Fill | Design on a parameterised Work). */
   center?: ReactNode;
   onBack?: () => void;
+  backLabel?: string;
   onShare?: () => void;
+  onHistory?: () => void;
   onMore?: () => void;
 }) {
   return (
     <div className="dce-ttop">
-      <button
+      {props.onBack ? <button
         type="button"
         className="dce-flt dce-tcirc"
-        aria-label="Back"
+        aria-label={props.backLabel ?? 'Back'}
         onClick={props.onBack}
       >
         <DesignIcon name="back" size={20} />
-      </button>
+      </button> : null}
       {props.center ? (
         <div className="dce-flt dce-tcenter">{props.center}</div>
       ) : (
@@ -326,6 +266,7 @@ export function DesignTouchTopBar(props: {
           {props.subtitle ? <span>{props.subtitle}</span> : null}
         </div>
       )}
+      {props.onHistory ? <button type="button" className="dce-flt dce-btn ghost" onClick={props.onHistory}>History</button> : null}
       {props.onMore || props.onShare ? (
         <button type="button" className="dce-flt dce-tcirc" aria-label={props.onMore ? 'More' : 'Share'} onClick={props.onMore ?? props.onShare}>
           <DesignIcon name={props.onMore ? 'more' : 'share'} size={20} />
@@ -401,19 +342,22 @@ export function DesignTouchPill(props: {
 /** The shared phone sheet: medium detent by default, the canvas stays live above it. */
 export function DesignSheet(props: {
   label: string;
+  title?: string;
   /** fit: the sheet hugs its content up to the large height (a comment thread); medium and large are fixed. */
   detent: 'fit' | 'medium' | 'large';
   children: ReactNode;
   /** Absent for a sheet that is the surface itself (the Fill form): its grabber only marks the edge. */
   onClose?: () => void;
 }) {
+  const titleId = useId();
   return (
     <div
       className={`dce-sheet ${props.detent}`}
       role={props.onClose ? 'dialog' : 'region'}
       aria-label={props.label}
+      aria-labelledby={props.title ? titleId : undefined}
     >
-      {props.onClose ? (
+      {props.onClose && !props.title ? (
         <button
           type="button"
           className="grab"
@@ -425,7 +369,13 @@ export function DesignSheet(props: {
       ) : (
         <span className="grab" aria-hidden="true"><i /></span>
       )}
-      <div className="sbody">{props.children}</div>
+      <div className="sbody">
+        {props.title ? <div className="dce-sheethead">
+          <h2 id={titleId}>{props.title}</h2>
+          {props.onClose ? <button type="button" className="dce-ib" aria-label="Close" onClick={props.onClose}><DesignIcon name="x" /></button> : null}
+        </div> : null}
+        {props.children}
+      </div>
     </div>
   );
 }
@@ -1143,6 +1093,9 @@ export function DesignMarkupLayer(props: {
       svg.removeEventListener('pointermove', move);
       svg.removeEventListener('pointerup', up);
       svg.removeEventListener('pointercancel', up);
+      live?.halo.remove();
+      live?.line.remove();
+      live = null;
     };
   }, [props.active, props.store, props.onStroke]);
   return (
@@ -1187,11 +1140,13 @@ export function DesignMarkupLayer(props: {
 
 export function DesignMarkupBar(props: {
   count: number;
-  target: string;
   note: string;
   onNote: (note: string) => void;
   onClear: () => void;
   onSend?: () => void;
+  pending?: boolean;
+  failure?: string | null;
+  waitingForApproval?: boolean;
 }) {
   return (
     <div className="dce-flt dce-markbar" role="region" aria-label="Markup">
@@ -1202,16 +1157,19 @@ export function DesignMarkupBar(props: {
       <input
         className="dce-prompt"
         value={props.note}
+        disabled={props.pending || props.waitingForApproval}
         placeholder="Say what to change…"
         onChange={(event) => props.onNote(event.target.value)}
       />
-      <button type="button" className="dce-btn ghost" onClick={props.onClear}>
+      <button type="button" className="dce-btn ghost" disabled={props.pending} onClick={props.onClear}>
         Clear
       </button>
-      <button type="button" className="dce-btn primary" disabled={!props.onSend} onClick={props.onSend}>
+      <button type="button" className="dce-btn primary" disabled={!props.onSend || props.pending || props.waitingForApproval} onClick={props.onSend}>
         <DesignIcon name="arrowUp" />
-        Send to {props.target}
+        {props.pending ? 'Sending…' : props.waitingForApproval ? 'Waiting for approval' : props.failure ? 'Retry' : 'Tell the agent'}
       </button>
+      {props.failure ? <span role="alert">{props.failure}</span> : null}
+      {props.waitingForApproval ? <span role="status">Waiting for approval before it is sent.</span> : null}
     </div>
   );
 }
@@ -1291,15 +1249,8 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-crumb.last{color:var(--dce-text);font-weight:var(--dce-semi)}
 .dce-sep{display:grid;place-items:center;color:var(--dce-text3);width:14px}
 .dce-pos{font-size:var(--dce-body-size);color:var(--dce-text2);font-variant-numeric:tabular-nums;margin-right:4px}
-.dce-mixbar{display:flex;align-items:center;gap:8px;height:56px;padding:0 12px;border-top:1px solid var(--dce-divider);flex:none;background:var(--dce-base)}
-.dce-mixbar .hint{color:var(--dce-text3);font-size:var(--dce-body-size);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dce-chip{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 6px 0 10px;border-radius:8px;background:color-mix(in srgb,var(--dce-sel) 12%,transparent);color:var(--dce-sel);font-size:var(--dce-body-size);font-weight:var(--dce-semi);white-space:nowrap;flex:none}
-.dce-chip button{width:18px;height:18px;display:grid;place-items:center;color:color-mix(in srgb,var(--dce-sel) 70%,transparent)}
 .dce-prompt{flex:1;min-width:120px;height:32px;padding:0 10px;border-radius:8px;border:1px solid var(--dce-border);background:var(--dce-base);color:var(--dce-text);font:inherit;outline:0;user-select:text}
 .dce-prompt:focus{border-color:var(--dce-sel)}
-.dce-mixring{position:absolute;border:1.5px solid var(--dce-sel);border-radius:6px;box-shadow:0 0 0 3px color-mix(in srgb,var(--dce-sel) 18%,transparent);pointer-events:none}
-.dce-mixbadge{position:absolute;transform:translate(-100%,-50%);display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px;border-radius:10px;background:var(--dce-sel);color:#fff;font-size:var(--dce-micro-size);font-weight:var(--dce-semi);white-space:nowrap;pointer-events:none;box-shadow:0 0 0 2px var(--dce-base)}
-.dce-canvas[data-tool=mix]{cursor:crosshair}
 .dce-dfoot{display:flex;align-items:center;gap:4px;height:56px;padding:0 12px;border-top:1px solid var(--dce-divider);flex:none;background:var(--dce-base)}
 .dce-dfoot .sp{flex:1}
 .dce-lr .eye{display:none;margin-left:auto;width:20px;place-items:center;color:var(--dce-text3)}
@@ -1310,7 +1261,7 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-lr.hid .g,.dce-lr.hid .t{opacity:.55}
 /* phone */
 .dce-touch .dce-canvas{position:absolute;inset:0}
-.dce-ttop{position:absolute;left:12px;right:12px;top:12px;display:flex;align-items:center;gap:8px;z-index:25;pointer-events:none}
+.dce-ttop{position:absolute;left:12px;right:calc(12px + var(--dce-ttop-end,0px));top:12px;display:flex;align-items:center;gap:8px;z-index:25;pointer-events:none}
 .dce-ttop > *{pointer-events:auto;position:relative}
 .dce-tcirc{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;color:var(--dce-text);flex:none}
 .dce-ttop > .dce-tcenter{position:absolute;left:50%;top:0;transform:translateX(-50%);height:44px;padding:0 4px;border-radius:22px;display:flex;align-items:center}
@@ -1338,7 +1289,9 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 /* The sheet body already owns the 16 px gutter; the Inspector body inside it adds none */
 .dce-sheet .dce-ibody{padding:0 0 16px}
 .dce-sheethead{display:flex;align-items:center;gap:8px;height:40px;flex:none}
-.dce-sheethead b{flex:1;font-size:17px;line-height:22px;font-weight:var(--dce-semi)}
+.dce-sheethead :is(b,h2){flex:1;font-size:17px;line-height:22px;font-weight:var(--dce-semi)}
+.dce-sheethead h2{margin:0;min-width:0;overflow-wrap:anywhere}
+.dce-sheethead:has(h2){height:auto;min-height:40px}
 .dce-pagepick{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:16px;background:var(--dce-field);font-size:var(--dce-label-size);font-weight:var(--dce-semi)}
 .dce-pagepick svg{color:var(--dce-text3)}
 /* 30 pt visual rows; the chevron and the eye extend an invisible 44 × 44 target past the row */
@@ -1412,4 +1365,14 @@ input[type=range].dce-range::-moz-range-thumb{box-sizing:border-box;width:var(--
 .dce-markbar .cnt i{width:8px;height:8px;border-radius:4px;background:#FF3B30}
 .dce-markbar .dce-btn{height:36px;border-radius:18px}
 .dce-touch .dce-markbar{bottom:92px}
+/* Phone: the bar becomes a footer (lab draw:*): the note on its own line, Tell the agent full width, Clear quiet under it. */
+@media (max-width:520px){
+.dce-markbar{flex-wrap:wrap;width:calc(100% - 16px);height:auto;border-radius:16px;gap:8px;padding:10px}
+.dce-markbar .dce-prompt{flex:1 1 0;min-width:0}
+.dce-markbar .dce-btn.primary{order:1;flex:1 0 100%;height:44px;border-radius:12px;justify-content:center}
+.dce-markbar .dce-btn.ghost{order:2;flex:1 0 100%;height:32px;justify-content:center}
+.dce-markbar>[role]{order:3}
+.dce-penpill{top:64px}
+.dce-penpill .lbl,.dce-penpill .lbl+.dce-dv{display:none}
+}
 `;

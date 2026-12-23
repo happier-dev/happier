@@ -1,4 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/plugin-sdk/protocol';
 import {
     isPluginActionApprovalRequestCreated,
     type ActionApprovalRequestCreatedResult,
@@ -40,7 +41,7 @@ export async function saveTriageActionDefaultProfileV1(input: Readonly<{
     if (selectedId === null) {
         requireProfileUpdate('launch_profiles.create', await deps.actions.execute('launch_profiles.create', {
             expectedRevision: 'absent', profile: {
-                v: 2, id: profileId, name, extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {},
+                v: SESSION_PRESET_BODY_VERSION, id: profileId, name, extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {},
                 defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
                 placement: input.placement, checkout: input.checkout, createdAt: now, updatedAt: now,
             },

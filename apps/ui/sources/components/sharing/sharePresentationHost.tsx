@@ -5,11 +5,12 @@ import { t } from '@/text';
 import type { ShareGrantRowPresentation } from '@happier-dev/plugin-ui/components';
 import * as React from 'react';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { HappierShareChoiceProps, HappierShareHost, HappierShareTextProps, HappierShareSheetButtonProps } from '@happier-dev/plugin-ui/presentation';
+import type { HappierShareChoiceProps, HappierShareHost, HappierShareLinkProps, HappierShareTextProps, HappierShareSheetButtonProps } from '@happier-dev/plugin-ui/presentation';
 import { Text } from '@/components/ui/text/Text';
 import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 
 const styles = StyleSheet.create(theme => ({
     primary: { color: theme.colors.text.primary },
@@ -17,6 +18,7 @@ const styles = StyleSheet.create(theme => ({
     selected: { color: theme.colors.text.link },
     strong: { color: theme.colors.text.primary, fontWeight: '600' },
     destructive: { color: theme.colors.state.danger.textForeground },
+    buttonSecondary: { backgroundColor: theme.colors.button.secondary.background },
 }));
 
 function ShareText({ tone = 'primary', variant, ...props }: HappierShareTextProps) {
@@ -34,16 +36,21 @@ function ShareLevelChoice(props: HappierShareChoiceProps) {
         onSelectTab={id => { const choice = props.choices.find(entry => entry.id === id); if (choice && !choice.selected) void choice.onPress(); }} />;
 }
 
+/** An action that ends a row's sentence, in the app's one text-link treatment. */
+function ShareLink(props: HappierShareLinkProps) {
+    return <TextLinkButton {...props} />;
+}
+
 /** Theme/typography only; sharing authority and interaction state stay in the app controllers. */
 export function useSharePresentationHost(): HappierShareHost {
     const { theme } = useUnistyles();
-    return { Text: ShareText, Choice: ShareLevelChoice, focusColor: theme.colors.border.focus, borderColor: theme.colors.border.subtle,
+    return { Text: ShareText, Choice: ShareLevelChoice, Link: ShareLink, focusColor: theme.colors.border.focus, borderColor: theme.colors.border.subtle,
         noteColor: theme.colors.surface.elevated };
 }
 
 export function ShareSheetButton({ label, emphasis, leading, style, ...props }: HappierShareSheetButtonProps & Readonly<{ loading?: boolean }>) {
     return <RoundButton {...props} title={label} size="small" display={emphasis === 'secondary' ? 'secondary' : undefined}
-        leading={leading} style={style} titleNumberOfLines="complete" />;
+        leading={leading} style={emphasis === 'secondary' ? [styles.buttonSecondary, style] : style} titleNumberOfLines="complete" />;
 }
 
 export function useShareGrantRowPresentation(): ShareGrantRowPresentation {

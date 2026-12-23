@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_0812ae71a217b97a, ActionDtoShape_09f37c5c79ff72ba, ActionDtoShape_0bb4e311ac3b0b4a, ActionDtoShape_10fab732fb908174, ActionDtoShape_14d50a2d324f7ad6, ActionDtoShape_16fb9acc9411fc89, ActionDtoShape_1e00cda677c8e326, ActionDtoShape_1eafb77fe1af6783, ActionDtoShape_203f9f5493740f9c, ActionDtoShape_262715741bc59b33, ActionDtoShape_2983a694706de750, ActionDtoShape_2aaf97781d2cdb34, ActionDtoShape_2be191103b117fe3, ActionDtoShape_2e09d0f13b0b9a4d, ActionDtoShape_2e835d0637e6fa6e, ActionDtoShape_50e29c3fc3ec535f, ActionDtoShape_671c104ae894c7b3, ActionDtoShape_67a511c17c683b6d, ActionDtoShape_6b88f77fbe370482, ActionDtoShape_867615f406d9aa68, ActionDtoShape_86847a7011a05f99, ActionDtoShape_86a72727ea6bcd5e, ActionDtoShape_8cd57edc7896dbe8, ActionDtoShape_945bcd99afe89436, ActionDtoShape_a54f914c5d980d2a, ActionDtoShape_ad706cffa5fda518, ActionDtoShape_b096c57da1710da6, ActionDtoShape_baebcdda3c2ee712, ActionDtoShape_bc97deaba32aec09, ActionDtoShape_ca15d2ccdd1fb1e4, ActionDtoShape_d4eae54b9b1320d0, ActionDtoShape_f316f72ef76315dd, ActionDtoShape_fdb9a9e112dcfd08 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0812ae71a217b97a, ActionDtoShape_09f37c5c79ff72ba, ActionDtoShape_0bb4e311ac3b0b4a, ActionDtoShape_10fab732fb908174, ActionDtoShape_14d50a2d324f7ad6, ActionDtoShape_16fb9acc9411fc89, ActionDtoShape_1e00cda677c8e326, ActionDtoShape_1eafb77fe1af6783, ActionDtoShape_203f9f5493740f9c, ActionDtoShape_2983a694706de750, ActionDtoShape_2aaf97781d2cdb34, ActionDtoShape_2be191103b117fe3, ActionDtoShape_2e835d0637e6fa6e, ActionDtoShape_4eaa2f8c900a5821, ActionDtoShape_50e29c3fc3ec535f, ActionDtoShape_62b64d6387dc090b, ActionDtoShape_671c104ae894c7b3, ActionDtoShape_67a511c17c683b6d, ActionDtoShape_6b88f77fbe370482, ActionDtoShape_867615f406d9aa68, ActionDtoShape_86847a7011a05f99, ActionDtoShape_86a72727ea6bcd5e, ActionDtoShape_945bcd99afe89436, ActionDtoShape_a54f914c5d980d2a, ActionDtoShape_b096c57da1710da6, ActionDtoShape_baebcdda3c2ee712, ActionDtoShape_bc97deaba32aec09, ActionDtoShape_ca15d2ccdd1fb1e4, ActionDtoShape_d4eae54b9b1320d0, ActionDtoShape_d682c12c647c73f3, ActionDtoShape_ed0758c5c2f05338, ActionDtoShape_ef685019b947addc, ActionDtoShape_fdb9a9e112dcfd08 } from './pluginActionDtoShapes.generated.js';
 
 export type MachineConnectionActionInputById = {
     readonly "machines.terminal.open": {
@@ -13,7 +13,7 @@ export type MachineConnectionActionInputById = {
         workspace?: ActionDtoShape_10fab732fb908174;
         cols?: number | undefined;
         rows?: number | undefined;
-        launch?: ActionDtoShape_ad706cffa5fda518;
+        launch?: ActionDtoShape_d682c12c647c73f3;
         initialCommand?: string | undefined;
         sessionId?: string | undefined;
     };
@@ -82,7 +82,7 @@ export type MachineConnectionActionInputById = {
         workspace?: ActionDtoShape_10fab732fb908174;
         cols?: number | undefined;
         rows?: number | undefined;
-        launch?: ActionDtoShape_ad706cffa5fda518;
+        launch?: ActionDtoShape_d682c12c647c73f3;
         initialCommand?: string | undefined;
         sessionId?: string | undefined;
         recordedTerminalId?: string | undefined;
@@ -121,6 +121,14 @@ export type MachineConnectionActionInputById = {
         serverId?: string | undefined;
     } & {
         clientId?: string | undefined;
+    };
+    readonly "machines.homeClientCertificate.set": {
+        credential: null | {
+            certificatePath: string;
+            keyPath: string;
+        };
+        machineId: string;
+        serverId?: string | undefined;
     };
     readonly "machines.daemon.stop": ActionDtoShape_09f37c5c79ff72ba;
     readonly "machines.remove": ActionDtoShape_09f37c5c79ff72ba;
@@ -308,7 +316,7 @@ export type MachineConnectionActionResultById = {
         ok: true;
     } | ActionDtoShape_2aaf97781d2cdb34;
     readonly "machines.terminal.restart": ActionDtoShape_50e29c3fc3ec535f;
-    readonly "machines.security.inspect": ActionDtoShape_f316f72ef76315dd;
+    readonly "machines.security.inspect": ActionDtoShape_ef685019b947addc;
     readonly "machines.doctor.snapshot": {
         capturedAt: string;
         daemon: null | {
@@ -363,6 +371,21 @@ export type MachineConnectionActionResultById = {
                     startupSource?: string | undefined;
                     serviceManaged?: boolean | null | undefined;
                     serviceLabel?: null | string | undefined;
+                    homeRoute?: undefined | {
+                        carrier: 'iroh';
+                        certificateReason?: 'missing' | undefined;
+                    } | {
+                        carrier: 'standard';
+                    } | {
+                        carrier: null;
+                        certificateReason: 'expired' | 'handshake_closed' | 'invalid_chain' | 'invalid_configuration' | 'invalid_key' | 'key_mismatch' | 'managed_identity_unavailable' | 'missing' | 'rejected' | 'unreadable';
+                    } | {
+                        carrier: null;
+                        proxyReason: 'invalid_home_proxy_configuration';
+                    } | {
+                        carrier: null;
+                        waitingReason: 'home_identity_mismatch' | 'home_unreachable';
+                    };
                 };
                 service: {
                     installed: boolean;
@@ -539,12 +562,12 @@ export type MachineConnectionActionResultById = {
     readonly "machines.activity.list": {
         items: readonly ({
             kind: 'operation';
-            operation: ActionDtoShape_262715741bc59b33;
+            operation: ActionDtoShape_62b64d6387dc090b;
             requestedAtMs: number;
             id: string;
         } | {
             kind: 'receipt';
-            environment: ActionDtoShape_2e09d0f13b0b9a4d;
+            environment: ActionDtoShape_4eaa2f8c900a5821;
             receipt: {
                 v: 1;
                 id: string;
@@ -637,7 +660,7 @@ export type MachineConnectionActionResultById = {
             retentionPolicy?: 'ephemeral' | 'resumable' | undefined;
             notifyParentOnCompletion?: boolean | undefined;
             processCommandHash?: string | undefined;
-            launchOrigin?: ActionDtoShape_8cd57edc7896dbe8;
+            launchOrigin?: ActionDtoShape_ed0758c5c2f05338;
             requestedConfiguration?: ActionDtoShape_2e835d0637e6fa6e;
             process?: undefined | {
                 [x: string]: unknown;
@@ -651,6 +674,9 @@ export type MachineConnectionActionResultById = {
     };
     readonly "machines.metadata.update": {
         version: number;
+    };
+    readonly "machines.homeClientCertificate.set": {
+        status: 'bound' | 'removed';
     };
     readonly "machines.daemon.stop": {
         message: string;

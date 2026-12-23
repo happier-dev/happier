@@ -9,13 +9,15 @@ import {
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
 } from '@happier-dev/protocol';
 import { ActionExecuteResultSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { SessionStatusResultSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionManagerSetResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionNeedsYouRaiseOutputV1Schema } from '@happier-dev/protocol/sessions/permissions/questionV1';
 
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
-import { upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
+import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { startActivityWebhookCaptureServer, type CapturedActivityWebhookRequest } from '../../src/testkit/activityWebhookCapture';
 import { buildCanonicalWebhookAccountSettings } from '../../src/testkit/activityWebhookSettings';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
@@ -63,10 +65,12 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     fixture = home;
     const account = await home.createAccount('work-loop-parent-child');
     const webhook = alerts = await startActivityWebhookCaptureServer();
+    const accountSettings = { baseUrl: home.server.baseUrl, token: account.auth.token };
     await upsertEncryptedAccountSettingsV2({
-      baseUrl: home.server.baseUrl,
-      token: account.auth.token,
-      material: { type: 'dataKey', machineKey: account.auth.accountMachineKey },
+      ...accountSettings,
+      writePolicy: await readEncryptedAccountWritePolicy(accountSettings),
+      material: { type: 'dataKey', machineKey: account.auth.accountMachineKey,
+        contentRoot: deriveAccountContentRootV2(account.auth.accountSigningSeed) },
       settings: buildParentChildWebhookSettings(webhook.url),
     });
 
@@ -81,10 +85,13 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     const machine = await home.enrollDaemon(account, {
       env: { HAPPIER_CLAUDE_PATH: native.executablePath },
     });
-    const { sessionId: parentSessionId } = await home.assertKnownGoodSessionControl(account, machine);
+    const { sessionId: parentSessionId } = await home.assertKnownGoodSessionControl(account, machine, {
+      permissionMode: 'default',
+    });
+    const executeSessionControl = await home.resolveSessionControlExecute(account, machine);
 
     const executeControl = async (id: ActionId, input: unknown, defaultSessionId = parentSessionId) => {
-      const response = await account.execute(id, input, {
+      const response = await executeSessionControl(id, input, {
         defaultSessionId,
         presentUserConfirmation: { actionId: id },
       });
@@ -114,21 +121,21 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     };
 
     // Establish Parent process identity and confirm the control turn + Finished alert.
-    checkpoint = 'run Parent control turn';
+    checkpoint = 'admit the Parent control message';
     const parentControl = 'Work Loop parent control: confirm lead session.';
     SessionMessageSendResultV1Schema.parse(await executeControl('session.message.send', {
-      sessionId: parentSessionId, message: parentControl,
+      sessionId: parentSessionId, message: parentControl, reply: 'none',
     }));
+    checkpoint = 'observe the Parent control message at the Claude vendor boundary';
     await waitForFakeClaudeUserText(vendorLog, text => text.includes(parentControl), { timeoutMs: nativeTurnWaitMs });
     const parentProcess = (await readFakeClaudeLogEvents(vendorLog)).find(event =>
       event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.includes(parentControl))?.invocationId;
     if (typeof parentProcess !== 'string') throw new Error('Parent control turn did not identify its provider process');
+    checkpoint = 'observe the completed Parent control Turn';
     await waitFor(async () => (await fetchSessionV2(home.server.baseUrl, account.auth.token, parentSessionId))?.latestTurnStatus === 'completed',
       { context: 'Parent control turn commits', timeoutMs: nativeTurnWaitMs });
+    checkpoint = 'observe the Parent control Ready';
     expect((await webhook.nextPayload()).payload).toMatchObject({ topic: 'ready', navigation: { sessionId: parentSessionId } });
-    await executeControl('session.permission_mode.set', {
-      sessionId: parentSessionId, permissionMode: 'default', applyTiming: 'immediate',
-    });
 
     // Spawn the separate Child (Worker) Session and assign it to the Parent Session.
     checkpoint = 'spawn Child (Worker) Session and assign Parent manager';
@@ -178,7 +185,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
       },
     })}`;
     SessionMessageSendResultV1Schema.parse(await executeControl('session.message.send', {
-      sessionId: childSessionId, message: q1Message,
+      sessionId: childSessionId, message: q1Message, reply: 'none',
     }, childSessionId));
 
     const q1RaisedOutcome = await waitForMcpActionResult(q1McpId, 'Child session.needs_you.raise completes');
@@ -187,6 +194,19 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     const q1Raised = SessionNeedsYouRaiseOutputV1Schema.parse(q1RaisedOutcome.result);
     if ('withdrawn' in q1Raised) throw new Error('Expected active question requestId');
     const q1RequestId = q1Raised.requestId;
+
+    checkpoint = 'Scenario A: Child source turn ends as waiting with the exact question';
+    await waitFor(async () => (await fetchSessionV2(home.server.baseUrl, account.auth.token, childSessionId)).latestTurnStatus === 'waiting',
+      { context: 'Claude yields the asking turn', timeoutMs: nativeTurnWaitMs });
+    const waitingChild = await account.readSessionCrypto(childSessionId, { includeAgentState: true });
+    const sourceTurnId = waitingChild.sessionBefore.latestTurnId;
+    expect(typeof sourceTurnId).toBe('string');
+    const expectedPending = { requestId: q1RequestId, turnId: sourceTurnId, kind: 'user_action' };
+    const waitingStatus = SessionStatusResultSchema.parse(await executeControl('session.status.get', { sessionId: childSessionId }));
+    expect(waitingStatus.pendingRequests).toContainEqual(expect.objectContaining(expectedPending));
+    expect(waitingChild.agentState).toMatchObject({
+      requests: { [q1RequestId]: { turnId: sourceTurnId, questionV1: { mode: 'wait' } } },
+    });
 
     const childProcess = (await readFakeClaudeLogEvents(vendorLog)).find(event =>
       event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.includes(q1McpId))?.invocationId;
@@ -215,6 +235,11 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     }
 
     checkpoint = 'Scenario A: Parent answers the Child question via session.user_action.answer';
+    const retainedChild = await account.readSessionCrypto(childSessionId, { includeAgentState: true });
+    expect(retainedChild.sessionBefore).toMatchObject({ latestTurnId: sourceTurnId, latestTurnStatus: 'waiting' });
+    expect(retainedChild.agentState).toMatchObject({ requests: { [q1RequestId]: { turnId: sourceTurnId } } });
+    const retainedStatus = SessionStatusResultSchema.parse(await executeControl('session.status.get', { sessionId: childSessionId }));
+    expect(retainedStatus.pendingRequests).toContainEqual(expect.objectContaining(expectedPending));
     const parentStdinsBeforeAnswer = (await readFakeClaudeLogEvents(vendorLog)).filter(
       event => event.type === 'sdk_stdin' && event.invocationId === parentProcess,
     ).length;
@@ -230,7 +255,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
       },
     })}`;
     SessionMessageSendResultV1Schema.parse(await executeControl('session.message.send', {
-      sessionId: parentSessionId, message: parentAnswerMessage,
+      sessionId: parentSessionId, message: parentAnswerMessage, reply: 'none',
     }));
 
     const parentAnswerOutcome = await waitForMcpActionResult(parentAnswerMcpId, 'Parent session.user_action.answer completes');
@@ -244,6 +269,9 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     );
     await waitFor(async () => (await fetchSessionV2(home.server.baseUrl, account.auth.token, childSessionId))?.latestTurnStatus === 'completed',
       { context: 'Child completes its resumed turn after Parent answer', timeoutMs: nativeTurnWaitMs });
+    const answeredChild = await account.readSessionCrypto(childSessionId, { includeAgentState: true });
+    expect(answeredChild.sessionBefore.latestTurnId).not.toBe(sourceTurnId);
+    expect(answeredChild.agentState).not.toHaveProperty(['requests', q1RequestId]);
     // Wait for Follow to deliver Child's resumed-turn finish to Parent and for Parent to settle before Scenario B.
     await waitFor(async () => {
       const parentStdins = (await readFakeClaudeLogEvents(vendorLog)).filter(
@@ -278,7 +306,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
 
     const childTaskB = `Work Loop child task B: worker report ${randomUUID()}.`;
     SessionMessageSendResultV1Schema.parse(await executeControl('session.message.send', {
-      sessionId: childSessionId, message: childTaskB,
+      sessionId: childSessionId, message: childTaskB, reply: 'none',
     }, childSessionId));
 
     await waitForFakeClaudeUserText(vendorLog, text => text.includes(childTaskB), {
@@ -333,7 +361,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
       },
     })}`;
     SessionMessageSendResultV1Schema.parse(await executeControl('session.message.send', {
-      sessionId: childSessionId, message: q2Message,
+      sessionId: childSessionId, message: q2Message, reply: 'none',
     }, childSessionId));
 
     const q2RaisedOutcome = await waitForMcpActionResult(q2McpId, 'Child Q2 session.needs_you.raise completes');
@@ -427,11 +455,32 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
       request: { requestId: q2RequestId, kind: 'user_action' },
     });
 
-    checkpoint = 'Scenario C: human answers escalated Q2 and Child finishes with offline-lead ready escalation';
-    const childBeforeC2Raw = await fetchJson<any>(`${home.server.baseUrl}/v2/sessions/${childSessionId}`, {
-      headers: compatHeaders,
+    checkpoint = 'Scenario C: Child emits Ready on a later turn while Q2 is unanswered';
+    const q2WaitingChild = await account.readSessionCrypto(childSessionId, { includeAgentState: true });
+    expect(q2WaitingChild.sessionBefore.latestTurnStatus).toBe('waiting');
+    const q2SourceTurnId = q2WaitingChild.sessionBefore.latestTurnId;
+    expect(typeof q2SourceTurnId).toBe('string');
+    expect(q2WaitingChild.agentState).toMatchObject({ requests: { [q2RequestId]: { turnId: q2SourceTurnId } } });
+    const childReadyTask = `Child task while the rollback decision is pending: ${randomUUID()}.`;
+    SessionMessageSendResultV1Schema.parse(await executeControl('session.message.send', {
+      sessionId: childSessionId, message: childReadyTask, reply: 'none',
+    }, childSessionId));
+    await waitForFakeClaudeUserText(vendorLog, text => text.includes(childReadyTask), {
+      invocationId: childProcess, timeoutMs: nativeTurnWaitMs,
     });
-    const childBeforeC2TurnId = childBeforeC2Raw.data?.session?.latestTurnId ?? null;
+    const childReadyWhilePending = await webhook.nextPayload(nativeTurnWaitMs);
+    expect(childReadyWhilePending.payload).toMatchObject({ topic: 'ready', navigation: { sessionId: childSessionId } });
+    const q2RetainedChild = await account.readSessionCrypto(childSessionId, { includeAgentState: true });
+    expect(q2RetainedChild.sessionBefore.latestTurnStatus).toBe('completed');
+    const childBeforeC2TurnId = q2RetainedChild.sessionBefore.latestTurnId;
+    expect(childBeforeC2TurnId).not.toBe(q2SourceTurnId);
+    expect(q2RetainedChild.agentState).toMatchObject({ requests: { [q2RequestId]: { turnId: q2SourceTurnId } } });
+    const q2RetainedStatus = SessionStatusResultSchema.parse(await executeControl('session.status.get', { sessionId: childSessionId }));
+    expect(q2RetainedStatus.pendingRequests).toContainEqual(expect.objectContaining({
+      requestId: q2RequestId, turnId: q2SourceTurnId, kind: 'user_action',
+    }));
+
+    checkpoint = 'Scenario C: human answers escalated Q2 and Child finishes with offline-lead ready escalation';
     const q2AnswerValue = 'keep-snapshot';
     expect(await executeControl('session.user_action.answer', {
       sessionId: childSessionId,

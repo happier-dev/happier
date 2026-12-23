@@ -17,8 +17,9 @@ import { resolveVoiceMintRouteRateLimit } from "./voiceMintRateLimit";
 import { voiceSessionCorrelationIdSchema } from "./voiceSessionLifecycleSchemas";
 import { type Fastify } from "../../types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
-import { readDailyHostedVoiceUsage, readHostedVoiceProviderDollarCapSeconds, readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
+import { readDailyHostedVoiceUsage, readDailyHostedVoiceUsagePair, readHostedVoiceProviderDollarCapSeconds, readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 import { hostedVoiceBilledSeconds, hostedVoiceMaxDurationSeconds } from "@/app/voice/hostedVoiceBillingSeconds";
+import { hostedVoiceImageInputBindingRef } from "@/app/voice/hostedVoiceLeaseLifecycle";
 
 type VoiceDenyReason =
     | "voice_disabled"
@@ -173,8 +174,13 @@ export function registerVoiceMintRoute(
                     return { ok: false as const, statusCode: 403 as const, reason: reason satisfies VoiceDenyReason };
                 }
 
-                const dailyRemainingSeconds = admissionSeconds > 0 && maxMinutesPerDay > 0
-                    ? maxMinutesPerDay * 60 - await readDailyHostedVoiceUsage(tx, now, userId)
+                const checkAccountDaily = admissionSeconds > 0 && maxMinutesPerDay > 0;
+                const checkGlobalDaily = Number.isFinite(globalCapSeconds);
+                const dailyPair = checkAccountDaily && checkGlobalDaily && !atConcurrencyLimit
+                    ? await readDailyHostedVoiceUsagePair(tx, now, userId)
+                    : null;
+                const dailyRemainingSeconds = checkAccountDaily
+                    ? maxMinutesPerDay * 60 - (dailyPair ? dailyPair.accountUsed : await readDailyHostedVoiceUsage(tx, now, userId))
                     : Infinity;
                 if (dailyRemainingSeconds <= 0) {
                     return { ok: false as const, statusCode: 403 as const, reason: "voice_daily_cap_reached" satisfies VoiceDenyReason };
@@ -187,8 +193,8 @@ export function registerVoiceMintRoute(
                 // Serializable admission makes this census and its new reservation one
                 // operation across accounts. Settlement transfers usage under the same isolation.
                 const creditDurationSeconds = hostedVoiceMaxDurationSeconds(admissionSeconds, purpose);
-                const globalRemainingSeconds = Number.isFinite(globalCapSeconds)
-                    ? globalCapSeconds - await readDailyHostedVoiceUsage(tx, now)
+                const globalRemainingSeconds = checkGlobalDaily
+                    ? globalCapSeconds - (dailyPair ? dailyPair.globalUsed : await readDailyHostedVoiceUsage(tx, now))
                     : Infinity;
                 const reservedSeconds = Math.min(maxSessionSeconds, creditDurationSeconds, dailyRemainingSeconds, globalRemainingSeconds);
                 if (reservedSeconds <= 0) {
@@ -214,6 +220,8 @@ export function registerVoiceMintRoute(
                         grantedBy: billedSeconds === packReservedSeconds ? "pack" : quota.grantedBy,
                         providerId: hostedRealtimeBridgeProviderId,
                         providerBindingNonce: bindingNonce,
+                        ...(quota.selfHosted && purpose === "conversation" && packReservedSeconds === 0
+                            ? { providerBindingRef: hostedVoiceImageInputBindingRef } : {}),
                         reservedSeconds,
                         purpose,
                         packReservedSeconds,

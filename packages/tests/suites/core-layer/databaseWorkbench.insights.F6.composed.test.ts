@@ -380,4 +380,4 @@ it('P4-F6-known-good-stats', async () => {
   } finally {
     await fixture.stop();
   }
-}, 0);
+});

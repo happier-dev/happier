@@ -222,7 +222,7 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
             : 'switching';
         if (currentSwitchStatus === 'failed') {
             return (
-                <SurfaceStateCard
+                <SurfaceStateCard replacesContent
                     testID="settings-account-security-home-switch-failed"
                     kind="unavailable"
                     title={t('errors.operationFailed')}

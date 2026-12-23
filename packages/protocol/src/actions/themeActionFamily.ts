@@ -163,19 +163,26 @@ export type ThemeActionOutput<Id extends ThemeActionId = ThemeActionId> = DeepRe
 export type ThemeActionRequest = { [Id in ThemeActionId]: Readonly<{
   actionId: Id; input: ThemeActionInput<Id>; context: ActionExecutorContext;
 }> }[ThemeActionId];
-const titles = {
-  [THEME_ACTION_IDS.list]: 'List themes', [THEME_ACTION_IDS.get]: 'Read a theme',
-  [THEME_ACTION_IDS.tryOn]: 'Try on a theme', [THEME_ACTION_IDS.revert]: 'Revert a theme preview',
-  [THEME_ACTION_IDS.keep]: 'Keep the current theme preview', [THEME_ACTION_IDS.save]: 'Save a theme',
-  [THEME_ACTION_IDS.duplicate]: 'Duplicate a theme', [THEME_ACTION_IDS.apply]: 'Apply a theme',
-  [THEME_ACTION_IDS.undo]: 'Undo the last theme operation', [THEME_ACTION_IDS.delete]: 'Delete a theme',
-  [THEME_ACTION_IDS.storeGet]: 'Read a Store theme', [THEME_ACTION_IDS.install]: 'Install a Store theme',
-  [THEME_ACTION_IDS.uninstall]: 'Uninstall a Store theme',
-  [THEME_ACTION_IDS.import]: 'Import a theme file', [THEME_ACTION_IDS.export]: 'Export a theme file',
-  [THEME_ACTION_IDS.sharePlugin]: 'Share themes as a plugin',
-  [THEME_ACTION_IDS.getCustomCss]: 'Read personal Custom CSS',
-  [THEME_ACTION_IDS.setCustomCss]: 'Change personal Custom CSS',
-} satisfies Record<ThemeActionId, string>;
+const themeActionCopy = {
+  [THEME_ACTION_IDS.list]: ['List themes', 'See the available themes in this app’s library.'],
+  [THEME_ACTION_IDS.get]: ['Read a theme', 'Read the colours, styles and other settings in a selected theme.'],
+  [THEME_ACTION_IDS.tryOn]: ['Try on a theme', 'Preview a theme in this app before deciding whether to keep it.'],
+  [THEME_ACTION_IDS.revert]: ['Revert a theme preview', 'End the current theme preview and return to the previous appearance.'],
+  [THEME_ACTION_IDS.keep]: ['Keep the current theme preview', 'Apply the theme you are currently previewing.'],
+  [THEME_ACTION_IDS.save]: ['Save a theme', 'Save edits to a theme in your library. Duplicate built-in or locked themes before editing.'],
+  [THEME_ACTION_IDS.duplicate]: ['Duplicate a theme', 'Make an editable copy of an existing theme.'],
+  [THEME_ACTION_IDS.apply]: ['Apply a theme', 'Switch the app’s appearance to a theme from your library.'],
+  [THEME_ACTION_IDS.undo]: ['Undo the last theme operation', 'Undo the latest theme operation when it is still available.'],
+  [THEME_ACTION_IDS.delete]: ['Delete a theme', 'Remove the selected editable theme from your library.'],
+  [THEME_ACTION_IDS.storeGet]: ['Read a Store theme', 'See a selected Store theme before installing it.'],
+  [THEME_ACTION_IDS.install]: ['Install a Store theme', 'Add a Store theme to your theme library.'],
+  [THEME_ACTION_IDS.uninstall]: ['Uninstall a Store theme', 'Remove an installed Store theme from your library.'],
+  [THEME_ACTION_IDS.import]: ['Import a theme file', 'Add a theme from a file to your library.'],
+  [THEME_ACTION_IDS.export]: ['Export a theme file', 'Create a file containing the selected theme.'],
+  [THEME_ACTION_IDS.sharePlugin]: ['Share themes as a plugin', 'Package selected themes in a plugin you can share.'],
+  [THEME_ACTION_IDS.getCustomCss]: ['Read personal Custom CSS', 'Read the personal stylesheet saved for your Account.'],
+  [THEME_ACTION_IDS.setCustomCss]: ['Change personal Custom CSS', 'Change the personal stylesheet that follows your Account across devices.'],
+} as const satisfies Record<ThemeActionId, readonly [title: string, description: string]>;
 export const THEME_SHARE_PLUGIN_CHILD_ROLES = { scaffold: 'theme.share.scaffold', pack: 'theme.share.pack' } as const;
 /** One builder supplies both the reviewed scopes and concrete child operands. */
 export function themeSharePluginChildInputs(input: ThemeActionInput<typeof THEME_ACTION_IDS.sharePlugin>) {
@@ -212,7 +219,7 @@ function themeImportCarriesCss(input: unknown): boolean {
 function createThemeActionSpecs() {
   return THEME_ACTION_ID_LIST.map((id): Omit<PreNormalizedActionSpec, 'id'> & { id: ThemeActionId } => ({
     returnsContent: 'none',
-    id, title: titles[id], description: id === THEME_ACTION_IDS.getCustomCss || id === THEME_ACTION_IDS.setCustomCss
+    id, title: themeActionCopy[id][0], description: id === THEME_ACTION_IDS.getCustomCss || id === THEME_ACTION_IDS.setCustomCss
       ? 'Read or change the personal stylesheet that follows this account across devices.'
       : 'Use the answering client’s shared theme library and temporary preview owner. Try on before Keep; immutable themes must be duplicated before editing. Connected client routing never queues offline effects.',
     approval: { result: 'required' },
@@ -235,7 +242,7 @@ function createThemeActionSpecs() {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     cli: { acceptsServerId: true, commands: [] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
-    inputSchema: ThemeActionInputSchemas[id], outputSchema: ThemeActionOutputSchemas[id], inputHints: { fields: [] },
+    inputSchema: ThemeActionInputSchemas[id], outputSchema: ThemeActionOutputSchemas[id], inputHints: { description: themeActionCopy[id][1], fields: [] },
   }));
 }
 export const THEME_ACTION_SPECS: ReturnType<typeof createThemeActionSpecs> = lazyActionSpecArray(createThemeActionSpecs);

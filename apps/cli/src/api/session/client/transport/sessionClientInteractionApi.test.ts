@@ -928,7 +928,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       getSocket: () => socket as never,
       getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) } as never),
       getPendingQueueState: () => ({ known: true as const, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 6 }),
-      readPendingCustodyLocalIdsForClaim: () => ['held-blocked', 'held-archived', 'held-absent'],
+      readPendingClaimCustody: () => ({ custodyLocalIds: ['held-blocked', 'held-archived', 'held-absent'] }),
       applyPendingCustodyDeliveryStatuses,
     });
 

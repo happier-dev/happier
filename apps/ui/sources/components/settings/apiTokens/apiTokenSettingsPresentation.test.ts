@@ -1,9 +1,10 @@
-import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, materializeApiTokenApprovalProfileGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { describe, expect, it } from 'vitest';
 
 import {
     buildApiTokenAccessSummaryParts,
     buildApiTokenRowPresentation,
+    formatApiTokenAccessSummary,
     resolveApiTokenListPresentation,
     resolveApiTokenOperationErrorMessageKey,
 } from './apiTokenSettingsPresentation';
@@ -16,6 +17,22 @@ it('reports a Read-only token together with its separate approval power', () => 
         token: { grant, expiresAt: null, hasEncryptionAccess: false }, nowMs: NOW,
         names: { actionName: () => null, familyName: () => null, automationName: () => null, modelName: () => null },
     })).toEqual([{ kind: 'readOnlyActions' }, { kind: 'approve' }, { kind: 'expiry', state: 'never', at: null }]);
+});
+
+it.each([
+    ['lists a write', { unlistedDefault: 'off' as const, actions: { 'artifact.create': { enabled: true } } }],
+    ['inherits every unlisted Action', { actions: { 'session.stop': { enabled: false } } }],
+])('never summarizes a saved profile that %s as Read-only or as every Action', (_case, rules) => {
+    const id = 'saved-profile';
+    const grant = ApiTokenGrantV1Schema.parse(materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1,
+        { id, profile: { id, name: 'Release operator', ...rules }, revision: { headerVersion: 1, bodyVersion: 1 } }));
+    const names = { actionName: () => null, familyName: () => null, automationName: () => null, modelName: () => null };
+    const summarize = (approvalProfileName?: string) => buildApiTokenAccessSummaryParts({
+        token: { grant, expiresAt: null, hasEncryptionAccess: false }, nowMs: NOW, names: { ...names, approvalProfileName } });
+    const scope = summarize()[0]!;
+    expect(['readOnlyActions', 'allActions', 'full']).not.toContain(scope.kind);
+    expect(formatApiTokenAccessSummary([scope])).not.toBe('');
+    expect(formatApiTokenAccessSummary(summarize('Release operator'))).toContain('Release operator');
 });
 
 describe('API-token Settings presentation', () => {
@@ -158,6 +175,7 @@ describe('API-token Settings presentation', () => {
         expect(resolveApiTokenOperationErrorMessageKey('api_token_encryption_not_ready')).toBe('settingsApiTokens.encryption.notReady');
         expect(resolveApiTokenOperationErrorMessageKey('api_token_encryption_stale')).toBe('settingsApiTokens.encryption.stale');
         expect(resolveApiTokenOperationErrorMessageKey('api_token_id_conflict')).toBe('settingsApiTokens.encryption.idConflict');
+        expect(resolveApiTokenOperationErrorMessageKey('api_token_required')).toBe('approvalProfileConnections.failure.connectionGone');
         expect(resolveApiTokenOperationErrorMessageKey('outcome_unknown')).toBe('settingsApiTokens.encryption.outcomeUnknown');
         expect(resolveApiTokenOperationErrorMessageKey('present_user_required')).toBe('settingsApiTokens.errors.presentUserRequired');
         expect(resolveApiTokenOperationErrorMessageKey('invalid_request')).toBe('settingsApiTokens.errors.unavailable');

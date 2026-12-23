@@ -52,6 +52,7 @@ function describeStarterChildren(input: unknown): HostReviewedChildrenPlanV1['ch
 export const PROJECT_STARTER_ACTION_SPECS_V1 = lazyActionSpecArray(() => [{
   id: PROJECT_STARTER_CREATE_ACTION_ID_V1, executionPlacement: 'account', originalExecution: { accountRoot: 'allowed', terminalRoot: 'host' },
   approval: { result: 'optional', flow: 'deferred' }, approvalPolicy: { uiConfirmation: 'direct' },
+  operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } },
   hostReviewedChildren: describeStarterChildren,
   title: 'Create a Project from a starter or scratch',
   description: 'Create an empty repository or resolve the current starter release or default branch, publish on the selected forge, save its Source and open the Project. Return the description for a new Session.',
@@ -61,7 +62,7 @@ export const PROJECT_STARTER_ACTION_SPECS_V1 = lazyActionSpecArray(() => [{
   cli: { acceptsServerId: true, commands: [{ path: ['projects', 'starters', 'create'], visibility: 'canonical' }] },
   inputSchema: ProjectStarterCreateInputV1Schema, outputSchema: ProjectStarterCreateOutputV1Schema,
   invocationServerIdForInput: actionInputServerId(ProjectStarterCreateInputV1Schema, input => input.serverId),
-  inputHints: { fields: [
+  inputHints: { description: 'Create a repository from a selected starter or from scratch and open it as a Project.', fields: [
     { path: 'source', title: 'Starter or scratch source', widget: 'json', required: false },
     { path: 'starterId', title: 'Starter', widget: 'text', required: false },
     { path: 'description', title: 'What should the agent build?', widget: 'textarea', required: true },

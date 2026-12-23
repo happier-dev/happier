@@ -1,12 +1,14 @@
-import { DatabaseConnectionRefV1Schema, DatabaseStatementV1Schema, DatabaseValueV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseConnectionRefV1Schema, DatabaseStatementAdmissionPricingV1ProtocolSchema, DatabaseStatementCostV1ProtocolSchema,
+    DatabaseStatementV1Schema, DatabaseValueV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
     HAPPIER_CLOUD_TERMS_VERSION, HostedDataViewDeliveryBindingV1ProtocolSchema, HostedDataViewPublishInputV1ProtocolSchema,
     type ProtocolComposableSchema, type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
-import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, type ArtifactDocumentV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ARTIFACT_KIND_V1, type ArtifactDocumentV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 
+import { DATABASE_PLUGIN_ID_V1 } from '../actionIdsDatabaseV1.js';
 import { SavedDatabaseQueryRefV1Schema, type SavedDatabaseQueryTrustStatusV1 } from '../savedDatabaseQueryV1.js';
 
 const closed = { policy: 'closed' } as const;
@@ -48,13 +50,24 @@ export const AnalyticsViewSeriesMappingV1Schema = defineProtocolObject({
 }, closed);
 export type AnalyticsViewSeriesMappingV1 = ProtocolSchemaOutput<typeof AnalyticsViewSeriesMappingV1Schema>;
 
+const analyticsViewChartPointFields = {
+    value: defineProtocolNumber(),
+    partial: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),
+};
+const chartHasMore = defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]);
 export const AnalyticsViewChartPreviewV1Schema = defineProtocolObject({
     style: defineProtocolLiteral('line'),
-    rows: defineProtocolArray(defineProtocolObject({
-        key: id, value: defineProtocolNumber(), partial: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),
-    }, closed)),
-    hasMore: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),
+    rows: defineProtocolArray(defineProtocolObject({ key: id, ...analyticsViewChartPointFields }, closed)),
+    hasMore: chartHasMore,
 }, closed);
+export const AnalyticsViewReadChartV1Schema = defineProtocolUnion([
+    AnalyticsViewChartPreviewV1Schema,
+    defineProtocolObject({
+        style: defineProtocolLiteral('bar'),
+        rows: defineProtocolArray(defineProtocolObject({ key: defineProtocolString(), ...analyticsViewChartPointFields }, closed)),
+        hasMore: chartHasMore,
+    }, closed),
+]);
 export type AnalyticsViewChartPreviewV1 = ProtocolSchemaOutput<typeof AnalyticsViewChartPreviewV1Schema>;
 
 const DatabaseTablePresentationV1Schema = defineProtocolObject({
@@ -181,12 +194,39 @@ const viewRef = defineProtocolObject({ artifactId: id, revision: artifactRevisio
 
 const rangeInstant = defineProtocolNumber({ integer: true, minimum: 0 });
 export const AnalyticsViewRangeV1Schema = defineProtocolObject({ from: rangeInstant, to: rangeInstant }, closed);
+export const AnalyticsViewArtifactIdV1Schema = id;
+
+export const DATABASE_WORKBENCH_CHART_EDITOR_V1 = { pluginId: DATABASE_PLUGIN_ID_V1, localId: 'saved-query-chart-editor' } as const;
+export const ANALYTICS_VIEW_DETAIL_SURFACE_V1 = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: 'saved-view-detail' } as const;
+export const DatabaseWorkbenchChartEditLaunchV1Schema = defineProtocolObject({
+    editChartArtifactId: AnalyticsViewArtifactIdV1Schema,
+}, closed);
+export const analyticsViewInputFields = {
+    artifactId: AnalyticsViewArtifactIdV1Schema,
+    parameters: AnalyticsViewParametersV1Schema.optional(),
+    range: AnalyticsViewRangeV1Schema.optional(),
+};
+const analyticsViewReadOptions = {
+    range: analyticsViewInputFields.range,
+    includeTrust: defineProtocolLiteral(true).optional(),
+    pricing: DatabaseStatementAdmissionPricingV1ProtocolSchema.optional(),
+};
+export const AnalyticsViewReadInputV1Schema = defineProtocolUnion([
+    defineProtocolObject({ ...analyticsViewInputFields, ...analyticsViewReadOptions }, closed),
+    defineProtocolObject({ definition: AnalyticsViewDefinitionInputV1Schema, ...analyticsViewReadOptions }, closed),
+]);
+
 export const AnalyticsViewSeriesInputV1Schema = defineProtocolObject({
     viewRef,
     range: AnalyticsViewRangeV1Schema,
+    pricing: DatabaseStatementAdmissionPricingV1ProtocolSchema.optional(),
 }, closed);
 export type AnalyticsViewSeriesInputV1 = ProtocolSchemaOutput<typeof AnalyticsViewSeriesInputV1Schema>;
 
+export const AnalyticsViewSourceEstimateV1Schema = defineProtocolObject({
+    kind: defineProtocolLiteral('source-estimate'), cost: DatabaseStatementCostV1ProtocolSchema.optional(),
+}, closed);
+export type AnalyticsViewSourceEstimateV1 = ProtocolSchemaOutput<typeof AnalyticsViewSourceEstimateV1Schema>;
 const consentFlag = defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]);
 const brokerCredential = defineProtocolObject({ resourceId: id, revision: artifactVersion }, closed);
 export const AnalyticsViewHostedDatabaseSourceV1Schema = defineProtocolObject({

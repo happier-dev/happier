@@ -18,8 +18,12 @@ import { createTargetActionCurrentIntentAdapter } from './targetActionCurrentInt
 afterEach(() => getSharedBlockingApprovalCoordinator().dispose());
 
 it.each([
-  { custody: 'absent', status: 'open' }, { custody: 'absent', status: 'approved' }, { custody: 'present', status: 'open' },
-] as const)('a $status live-only CLI approval with $custody local custody advances or settles a named refusal', async ({ custody, status }) => {
+  { custody: 'absent', status: 'open', decision: 'approve' },
+  { custody: 'absent', status: 'approved', decision: 'approve' },
+  { custody: 'present', status: 'open', decision: 'approve' },
+  { custody: 'present', status: 'open', decision: 'reject' },
+  { custody: 'present', status: 'open', decision: 'cancel' },
+] as const)('a $status live-only CLI approval with $custody local custody settles $decision', async ({ custody, status, decision }) => {
   const artifactId = `live-target-${custody}`;
   const intent = {
     action: { qualifiedId: 'acme.tunnel/actions/configure', pluginId: 'acme.tunnel', localId: 'configure', occurrenceId: 'tunnel',
@@ -60,13 +64,20 @@ it.each([
   if (pending) await created;
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
     targetActionApprovalReplay: createTargetActionApprovalDecision({ read, update }) });
-  const decided = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+  const decided = await executor.execute('approval.request.decide', { artifactId, decision },
     { surface: 'cli', authority: 'present_user', runtimeAccountId: 'owner' });
   if (custody === 'absent') {
     expect(stored, JSON.stringify(decided)).toMatchObject({ status: 'failed', execution: {
       ok: false, effectAttempted: false, errorCode: 'approval_origin_unavailable', details: { reason: 'live_invocation_unavailable' } } });
     expect(decided).toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable' });
     expect(await adapter(intent)).toMatchObject({ status: 'unavailable', code: 'approval_origin_unavailable' });
+  } else if (decision !== 'approve') {
+    const status = decision === 'cancel' ? 'canceled' : 'rejected';
+    const code = decision === 'cancel' ? 'approval_canceled' : 'plugin_action_current_intent_rejected';
+    expect(decided).toMatchObject({ ok: true, result: { status } });
+    expect(stored).toMatchObject({ status });
+    expect(stored).not.toHaveProperty('execution');
+    expect(await pending).toEqual({ status: 'rejected', code });
   } else {
     const admitted = await pending;
     expect(admitted).toMatchObject({ status: 'approved' });

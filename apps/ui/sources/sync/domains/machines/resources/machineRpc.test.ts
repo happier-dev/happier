@@ -91,6 +91,8 @@ it.each([true, false])('recovers demanded Vitals after consecutive transport dea
         expect(store.getState(input)).not.toHaveProperty('errorCode');
         const count = pending.length;
         release();
+        // The shared store ends the watch after the current commit, so a page that takes over the demand keeps it.
+        await vi.advanceTimersByTimeAsync(0);
         expect(pending.at(-1)?.signal?.aborted).toBe(true);
         await vi.advanceTimersByTimeAsync(120_000);
         expect(pending).toHaveLength(count);

@@ -155,6 +155,29 @@ describe('pendingQueueV2 optimistic thinking', () => {
         expect(storage.getState().sessionPending[sessionId]?.messages[0]).toMatchObject({ text: 'approved prompt', rawRecord });
     });
 
+    it.each(['plain', 'e2ee'] as const)('queues an approval answer in a %s Session as host input without showing the Session at work', async (encryptionMode) => {
+        const { buildTrustedHostSessionInputAdmissionV1, readSessionMessageProvenance } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
+        const sessionId = `approval-answer-${encryptionMode}`;
+        storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode, permissionMode: 'yolo' } })]);
+        const encryption = encryptionMode === 'e2ee' ? await createPendingQueueEncryption({ sessionId }) : null;
+        const thinking: unknown[] = [];
+        const unsubscribe = storage.subscribe(state => { thinking.push(state.sessions[sessionId]?.optimisticThinkingAt ?? null); });
+        const request = vi.fn(async (_path: string, init?: RequestInit) => currentPendingEnqueueAck(init));
+        await enqueuePendingMessageV2Impl({
+            sessionId, text: 'the answer', localId: 'approval-result:artifact-1', encryption, outboxScope: testOutboxScope,
+            serverWireMode: 'pending_input_v3', requestedAction: { v: 1, kind: 'enqueue' },
+            hostAdmissionOrigin: { kind: 'action', admission: buildTrustedHostSessionInputAdmissionV1('mcp') }, request,
+        });
+        unsubscribe();
+        expect(new Set(thinking)).toEqual(new Set([null]));
+        const body = JSON.parse(String(request.mock.calls[0]?.[1]?.body));
+        const record = encryptionMode === 'plain' ? body.content.v
+            : await encryption!.getSessionEncryption(sessionId)!.decryptRaw(body.content?.c ?? body.ciphertext);
+        expect(readSessionMessageProvenance(record.meta, 'stored')).toMatchObject({ kind: 'host', producer: 'happierMcp' });
+        expect(record.meta.happierInputRequestV1).toMatchObject({ caller: { kind: 'host' }, permission: {} });
+        expect(JSON.stringify(record.meta)).not.toContain('actionRequestAttributionV1');
+    });
+
     it.each(['plain', 'e2ee'] as const)('refuses an initial envelope incompatible with %s before projection', async (encryptionMode) => {
         const sessionId = `initial-mismatch-${encryptionMode}`;
         storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode } })]);

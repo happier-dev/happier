@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { TelemetryKeyFlowConfigV1, TelemetryMetricsReadResultV1 } from '@happier-dev/database-protocol';
 
 import { MonitoringBody } from '@/components/monitoring/MonitoringScreen';
+import type { ServiceCheckSelection } from '@/components/projects/deployments/ServiceCheckList';
 import { ServiceCheckPageBody } from '@/components/projects/deployments/ServiceCheckPage';
 import {
   ServiceCheckCollectorTrendReaderContext,
@@ -150,7 +151,7 @@ export function ServiceCheckKeyFlowSpecimen(props: Readonly<{ state: State; view
     httpRow('n8n.acme.dev'), httpRow('billing.acme.dev/health')], [props.state]);
   const shown = rows.find((row) => row.native.name === name)!;
   const [selectedKey, setSelectedKey] = React.useState<string | null>(null);
-  const selection = React.useMemo(() => ({ selectedKey, onSelect: (row: ManagedConfiguredCheckRow) => setSelectedKey(row.key),
+  const selection = React.useMemo<ServiceCheckSelection>(() => ({ selectedKey, onSelect: (row) => setSelectedKey(row.key),
     onSelectedRow: () => {} }), [selectedKey]);
   return (
     <ServiceCheckCollectorTrendReaderContext.Provider value={reader}>

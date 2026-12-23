@@ -99,6 +99,7 @@ import { verifyCurrentMaterializedRunnerPrincipalInTx } from "@/app/ephemeralRun
 import {
     fenceExactCurrentPublisherAuthorityInTx,
     hasExactCurrentPublisherAuthorityInTx,
+    type HomeSessionPublisherAuthority,
 } from "./pending/hasExactCurrentPublisherAuthorityInTx";
 import {
     compareSessionMessageContentAndRole,
@@ -1639,7 +1640,7 @@ type CreateSessionMessageParamsBase = Readonly<{
     messageRole?: unknown;
     trustedSessionEventType?: "ready";
     trustedAttentionImpact?: SessionMessageAttentionImpact;
-    publisherAuthority?: CurrentSessionPublisherAuthority;
+    publisherAuthority?: CurrentSessionPublisherAuthority | HomeSessionPublisherAuthority;
     /** A reserved transcript-only operation admitted by the active publisher. */
     transitionPublisher?: SessionMetadataPublisherPreconditionV1;
     runtimeComposition?: SubmitSessionActivityRemoteAlertsParams['runtimeComposition'];
@@ -1708,7 +1709,6 @@ async function reconcileExistingTrustedLocalIdInTx(params: Readonly<{
     content: PrismaJson.SessionMessageContent;
     suppliedRole: unknown;
     trustedAttentionImpact?: SessionMessageAttentionImpact;
-    publisherAuthority?: CurrentSessionPublisherAuthority;
     sourceCreatedAt: Date;
     sourceUpdatedAt: Date;
     usageTimingV1?: UsageTimingBoundsV1 | null;
@@ -1717,19 +1717,6 @@ async function reconcileExistingTrustedLocalIdInTx(params: Readonly<{
     toolOutputPart?: StrictSessionStoredMessageContentEnvelope;
     storagePolicy: SessionTranscriptStoragePolicy;
 }>): Promise<TrustedLocalIdReconciliation> {
-    if (
-        !params.publisherAuthority
-        || !await fenceExactCurrentPublisherAuthorityInTx(
-            params.tx,
-            params.publisherAuthority,
-            params.actorUserId,
-            params.sessionId,
-            { admittedWork: true },
-        )
-    ) {
-        return { status: "reconciled", result: { ok: false, error: "forbidden" } };
-    }
-
     const accessStartedAt = Date.now();
     const access = await loadSessionOwnerMutationContextInTx(params.tx, {
         actorUserId: params.actorUserId,
@@ -2034,6 +2021,20 @@ async function createSessionMessageAttempt(
     const sidechainId = parsedSidechainId.sidechainId;
     const sourceTimestamps = params.trustedSourceTimestamps;
     const hasTrustedProvenance = params.trustedTranscriptObservationProvenance !== undefined;
+    const publisher = params.publisherAuthority;
+    const isHomePublisher = publisher !== undefined && "kind" in publisher;
+    if (isHomePublisher && (params.inputAdmission !== "transcriptOnly" || params.transitionPublisher)) {
+        return { ok: false, error: "invalid-params" };
+    }
+    const requiresPublisherFence = isHomePublisher || hasTrustedProvenance;
+    const readPublisherRefusal = async (tx: Tx) => {
+        if (publisher && await fenceExactCurrentPublisherAuthorityInTx(tx, publisher, actorUserId, sessionId, { admittedWork: true })) {
+            return null;
+        }
+        return isHomePublisher
+            ? { ok: false, error: "forbidden", code: "session_publisher_authority_lost" } as const
+            : { ok: false, error: "forbidden" } as const;
+    };
     if ((params.trustedSurfaceItemReference !== undefined && !hasTrustedProvenance)
         || (params.trustedToolOutputPart !== undefined && (!hasTrustedProvenance || !localId))) {
         return { ok: false, error: 'invalid-params' };
@@ -2099,6 +2100,10 @@ async function createSessionMessageAttempt(
                 });
                 if (denied) return { ok: false, error: "forbidden", code: denied.code, details: denied.details };
             }
+            if (requiresPublisherFence) {
+                const publisherRefusal = await readPublisherRefusal(tx);
+                if (publisherRefusal) return publisherRefusal;
+            }
             let access: SuccessfulSessionEditAccess;
             let resolvedRole: SessionMessageRole | null;
             let attentionImpact: SessionMessageAttentionImpact;
@@ -2119,7 +2124,6 @@ async function createSessionMessageAttempt(
                     content,
                     suppliedRole: params.messageRole,
                     trustedAttentionImpact: params.trustedAttentionImpact,
-                    publisherAuthority: params.publisherAuthority,
                     sourceCreatedAt,
                     sourceUpdatedAt,
                     usageTimingV1: params.usageTimingV1,
@@ -2147,12 +2151,6 @@ async function createSessionMessageAttempt(
                     publisherGeneration: BigInt(params.transitionPublisher.publisherGeneration),
                 }, actorUserId, sessionId)) {
                     return { ok: false, error: "forbidden", code: "session_publisher_authority_lost" };
-                }
-                if (hasTrustedProvenance && (
-                    !params.publisherAuthority
-                    || !await fenceExactCurrentPublisherAuthorityInTx(tx, params.publisherAuthority, actorUserId, sessionId, { admittedWork: true })
-                )) {
-                    return { ok: false, error: "forbidden" };
                 }
                 const accessStartedAt = Date.now();
                 const accessResult = params.inputAdmission === "authenticatedAccount"
@@ -2238,11 +2236,10 @@ async function createSessionMessageAttempt(
             const originalFollowEvent = resolvedRole === 'event' && sidechainId === null
                 && actorUserId === access.sessionOwnerId
                 && !isRecoveredHistoryTranscriptObservationProvenance(params.trustedTranscriptObservationProvenance)
-                && params.publisherAuthority
-                // Both trusted branches above already fenced this publisher in
-                // this transaction; only an unfenced write reads it here.
-                && (hasTrustedProvenance
-                    || await hasExactCurrentPublisherAuthorityInTx(tx, params.publisherAuthority, actorUserId, sessionId,
+                && publisher
+                // A trusted observation or a Home write already fenced its publisher in this transaction.
+                && (isHomePublisher || hasTrustedProvenance
+                    || await hasExactCurrentPublisherAuthorityInTx(tx, publisher, actorUserId, sessionId,
                         undefined, { admittedWork: true }))
                 ? readPublishedOriginalFollowEvent(content, localId, readPlainRecord) : undefined;
             if (params.inputAdmission === "authenticatedAccount" && resolvedRole === "user") {
@@ -2395,6 +2392,10 @@ async function createSessionMessageAttempt(
                         ) {
                             return { ok: false, error: "invalid-params" };
                         }
+                        if (requiresPublisherFence) {
+                            const publisherRefusal = await readPublisherRefusal(tx);
+                            if (publisherRefusal) return publisherRefusal;
+                        }
                         const reconciliation = await reconcileExistingTrustedLocalIdInTx({
                             tx,
                             actorUserId,
@@ -2404,7 +2405,6 @@ async function createSessionMessageAttempt(
                             content,
                             suppliedRole: params.messageRole,
                             trustedAttentionImpact: params.trustedAttentionImpact,
-                            publisherAuthority: params.publisherAuthority,
                             sourceCreatedAt,
                             sourceUpdatedAt,
                             usageTimingV1: params.usageTimingV1,
@@ -2432,6 +2432,10 @@ async function createSessionMessageAttempt(
             }
             try {
                 return await inTx(async (tx): Promise<SessionWriteInTxResult<CreateSessionMessageResult>> => {
+                    if (requiresPublisherFence) {
+                        const publisherRefusal = await readPublisherRefusal(tx);
+                        if (publisherRefusal) return publisherRefusal;
+                    }
                     const accessStartedAt = Date.now();
                     const access = params.inputAdmission === "authenticatedAccount"
                         ? await loadSessionInputWriteContextInTx(tx, {
@@ -3307,7 +3311,8 @@ export async function updateSessionAgentState(params: {
         const admittedAccess = params.poolTransport && parsedUserActionRequiredOccurrences.data.length > 0
             ? await preflightOwnerSessionLifecycleAccess(actorUserId, sessionId) : undefined;
         const presetPoolSelections = params.poolTransport && parsedUserActionRequiredOccurrences.data.length > 0 && admittedAccess
-            ? await prepareSessionLifecyclePoolSelections({ sessionId, event: 'userActionRequired', transport: params.poolTransport })
+            ? await prepareSessionLifecyclePoolSelections({ sessionId, event: 'userActionRequired',
+                requests: parsedUserActionRequiredOccurrences.data, transport: params.poolTransport })
             : undefined;
         return await inTx(async (tx): Promise<SessionWriteInTxResult<UpdateSessionAgentStateResult>> => {
             if (parsedUserActionRequiredOccurrences.data.length > 0) {
@@ -3425,6 +3430,7 @@ export type ApplySessionTurnMutationResult =
         reason?: ApplySessionTurnMutationNoOpReason;
         receipt: SessionTurnMutationReceiptV1;
         latestTurnId: string | null;
+        latestTurnAuthorityInput?: import('@happier-dev/protocol/sessions/turns/sessionTurnV1').SessionTurnAuthorityInputV1;
         latestTurnStatus: PrimaryTurnStatusV1 | null;
         latestTurnStatusObservedAt: number | null;
         lastRuntimeIssue: SessionRuntimeIssueV1 | null;
@@ -3448,6 +3454,7 @@ export type ApplySessionTurnMutationResult =
         limit?: number;
         current?: number;
       }
+    | { ok: false; error: "forbidden"; code: "session_publisher_authority_lost" }
     | { ok: false; error: "forbidden" | "session-not-found" | "internal" };
 
 type SessionTurnApplicationRow = Readonly<{
@@ -3594,15 +3601,17 @@ function sessionTurnRowRuntimeIssue(row: SessionTurnApplicationRow | null): Sess
 }
 
 function buildTranscriptAnchorsJson(mutation: SessionTurnMutationV1): string | undefined {
-    if (
-        mutation.action !== "begin"
-        && mutation.action !== "append_transcript_anchors"
-        && mutation.action !== "mark_rollback_eligible"
-        && mutation.action !== "complete"
-    ) {
-        return undefined;
-    }
-    return mutation.transcriptAnchors ? JSON.stringify(mutation.transcriptAnchors) : undefined;
+    const authorityInputId = mutation.action === "begin" || mutation.action === "touch_active"
+        ? mutation.currentAuthorityInputId : undefined;
+    const transcriptAnchors = "transcriptAnchors" in mutation ? mutation.transcriptAnchors : undefined;
+    if (!transcriptAnchors && authorityInputId === undefined) return undefined;
+    const anchors: Record<string, unknown> = { ...transcriptAnchors };
+    // Only the closed host mutation can supply the current admitted source.
+    delete anchors.admittedAuthorityInput;
+    if (authorityInputId !== undefined && "turnId" in mutation) anchors.admittedAuthorityInput = {
+        turnId: mutation.turnId, localId: authorityInputId, observedAt: mutation.observedAt,
+    };
+    return JSON.stringify(anchors);
 }
 
 function parseTranscriptAnchorsJson(value: string | null | undefined): Record<string, unknown> {
@@ -3630,17 +3639,16 @@ function mergeTranscriptAnchorsJson(
     currentJson: string | null | undefined,
     mutation: SessionTurnMutationV1,
 ): string | undefined {
-    if (
-        mutation.action !== "begin"
-        && mutation.action !== "append_transcript_anchors"
-        && mutation.action !== "mark_rollback_eligible"
-        && mutation.action !== "complete"
-    ) {
-        return undefined;
-    }
-    if (!mutation.transcriptAnchors) return undefined;
+    const authorityInputId = mutation.action === "begin" || mutation.action === "touch_active"
+        ? mutation.currentAuthorityInputId : undefined;
+    const transcriptAnchors = "transcriptAnchors" in mutation ? mutation.transcriptAnchors : undefined;
+    if (!transcriptAnchors && authorityInputId === undefined) return undefined;
     const existing = parseTranscriptAnchorsJson(currentJson);
-    const incoming = mutation.transcriptAnchors as Record<string, unknown>;
+    const incoming: Record<string, unknown> = { ...transcriptAnchors };
+    delete incoming.admittedAuthorityInput;
+    if (authorityInputId !== undefined && "turnId" in mutation) incoming.admittedAuthorityInput = {
+        turnId: mutation.turnId, localId: authorityInputId, observedAt: mutation.observedAt,
+    };
     const merged: Record<string, unknown> = { ...existing, ...incoming };
     const existingSeqs = Array.isArray(existing.userMessageSeqs) ? existing.userMessageSeqs : [];
     const incomingSeqs = Array.isArray(incoming.userMessageSeqs) ? incoming.userMessageSeqs : [];
@@ -3886,20 +3894,23 @@ function createSessionTurnAppliedResult(params: {
     mutation: SessionTurnMutationV1;
     turn: SessionTurnApplicationRow;
     receipt: SessionTurnMutationReceiptV1;
+    latestTurnStatusObservedAt: number | null;
     state?: ReturnType<typeof materializedSessionTurnState>;
     recipientCursors: SessionRecipientPublication[];
     badgeAttentionChanged: boolean;
     rollbackEligibleTurnStarts?: number[];
     recipientProjection: SessionTranscriptPublicationRecipientProjectionRow;
     deliveryAccess: SessionDeliveryAccess;
+    latestTurnAuthorityInput?: import('@happier-dev/protocol/sessions/turns/sessionTurnV1').SessionTurnAuthorityInputV1;
 }): SessionWriteInTxResult<Extract<ApplySessionTurnMutationResult, { ok: true }>> {
     const result = {
         ok: true,
         didApply: true,
         receipt: params.receipt,
         latestTurnId: params.state?.latestTurnId ?? params.turn.turnId,
+        ...(params.latestTurnAuthorityInput ? { latestTurnAuthorityInput: params.latestTurnAuthorityInput } : {}),
         latestTurnStatus: params.state?.latestTurnStatus ?? sessionTurnRowStatus(params.turn),
-        latestTurnStatusObservedAt: params.state?.latestTurnStatusObservedAt ?? params.mutation.observedAt,
+        latestTurnStatusObservedAt: params.state?.latestTurnStatusObservedAt ?? params.latestTurnStatusObservedAt,
         lastRuntimeIssue: params.state?.lastRuntimeIssue ?? sessionTurnRowRuntimeIssue(params.turn),
         recipientCursors: params.recipientCursors,
         badgeAttentionChanged: params.badgeAttentionChanged,
@@ -4026,7 +4037,12 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
     markParticipants: boolean;
     principal:
         | Readonly<{ kind: "credential"; authentication: SessionAccessAuthentication }>
-        | Readonly<{ kind: "session_owner_runtime" }>;
+        | Readonly<{ kind: "session_owner_runtime" }>
+        | Readonly<{
+            kind: "home_publisher";
+            authority: HomeSessionPublisherAuthority;
+            turnRequester?: HomeTurnRequester;
+        }>;
     runtimeComposition?: SubmitSessionActivityRemoteAlertsParams["runtimeComposition"];
     presetPoolSelections?: SessionLifecyclePoolSelections;
     admittedAccess?: EffectiveSessionAccess;
@@ -4046,6 +4062,11 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
             includeLifecyclePublications: producesAutomationSessionLifecycleOccurrence(params.turnMutation.action),
             ...(createsTopLevelTurn ? { intent: "exclusive" as const } : {}),
         });
+    }
+    if (params.principal.kind === "home_publisher" && !await fenceExactCurrentPublisherAuthorityInTx(
+        tx, params.principal.authority, params.actorUserId, sessionId, { admittedWork: true },
+    )) {
+        return { ok: false, error: "forbidden", code: "session_publisher_authority_lost" };
     }
     const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
     if (dialect !== "sqlite") {
@@ -4231,14 +4252,19 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
 
         let teamCredentialWitness: Awaited<ReturnType<typeof resolveSessionTurnTeamCredentialWitnessInTx>> | null = null;
         if (!currentTurn && params.turnMutation.action === "begin") {
-            if (params.principal.kind !== "credential") {
+            // Home writes under the current publisher fence. Credential accounting still belongs
+            // to the admitted input requester, even when the Session belongs to another Account.
+            const turnRequester = params.principal.kind === "credential"
+                ? { accountId: params.actorUserId, authentication: params.principal.authentication }
+                : params.principal.kind === "home_publisher" ? params.principal.turnRequester : undefined;
+            if (!turnRequester) {
                 throw new SessionTurnTeamCredentialBindingCurrentnessError("authentication_unavailable", { stage: "publisher_principal" });
             }
             teamCredentialWitness = await resolveSessionTurnTeamCredentialWitnessInTx({
                 tx,
                 sessionId: params.turnMutation.sessionId,
-                actorAccountId: params.actorUserId,
-                authentication: params.principal.authentication,
+                actorAccountId: turnRequester.accountId,
+                authentication: turnRequester.authentication,
             });
         }
         let appliedTurn: SessionTurnApplicationRow;
@@ -4419,17 +4445,20 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         // Non-current settlements and annotations still change stored Turn facts.
         // The update returns this Session's publication fields for the recipient fanout below and its
         // recipient projection for the after-commit push (no re-read).
+        // A touch changes activity/input presentation, not the current status's clock.
+        const statusObservedAt = params.turnMutation.action === "touch_active"
+            ? session.latestTurnStatusObservedAt : observedAt;
         const publication = await tx.session.update({
             where: { id: params.turnMutation.sessionId },
             select: SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
             data: shouldMaterialize ? {
                 latestTurnId: targetTurnId,
                 latestTurnStatus: appliedTurn.status,
-                latestTurnStatusObservedAt: observedAt,
+                latestTurnStatusObservedAt: statusObservedAt,
                 lastRuntimeIssue: appliedTurn.lastRuntimeIssueJson ?? null,
                 ...buildLegacyThinkingProjectionWriteData({
                     latestTurnStatus: appliedTurn.status,
-                    latestTurnStatusObservedAt: observedAt,
+                    latestTurnStatusObservedAt: statusObservedAt,
                 }),
             } : { updatedAt: new Date() },
         });
@@ -4460,7 +4489,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                 sessionId: params.turnMutation.sessionId,
                 recipientAccountIds: access.recipientAccountIds,
                 publication,
-                hint: { latestTurnStatusObservedAt: params.turnMutation.observedAt },
+                hint: params.turnMutation.action === "touch_active" ? {} : { latestTurnStatusObservedAt: params.turnMutation.observedAt },
                 usageAccountingChanged: false,
                 // Turn rows and the latest-status projection: no transcript seq, metadata or archive change.
                 memoryInputsChanged: false,
@@ -4479,7 +4508,14 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
             mutation: params.turnMutation,
             turn: appliedTurn,
             receipt,
+            latestTurnStatusObservedAt: toObservedAtNumber(statusObservedAt),
             ...(!shouldMaterialize ? { state: materializedSessionTurnState(session) } : {}),
+            ...(shouldMaterialize && appliedTurn.status === "in_progress"
+                && (params.turnMutation.action === "begin" || params.turnMutation.action === "touch_active")
+                && params.turnMutation.currentAuthorityInputId
+                ? { latestTurnAuthorityInput: { turnId: appliedTurn.turnId, localId: params.turnMutation.currentAuthorityInputId,
+                    observedAt: params.turnMutation.observedAt } }
+                : {}),
             recipientCursors,
             badgeAttentionChanged,
             recipientProjection: publication,
@@ -4603,28 +4639,63 @@ export async function applyLatestSessionTurnEndInTx(params: Readonly<{
     return result;
 }
 
-export async function applySessionTurnMutation(params: {
-    actorUserId: string;
-    mutation: unknown;
+type HomeTurnRequester = Readonly<{
+    accountId: string;
     authentication: SessionAccessAuthentication;
+}>;
+
+export async function applySessionTurnMutation(params: {
+    mutation: unknown;
     runtimeComposition?: SubmitSessionActivityRemoteAlertsParams["runtimeComposition"];
-    poolTransport?: SessionLifecyclePoolTransport;
-}): Promise<ApplySessionTurnMutationResult> {
-    const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
+} & (
+    | {
+        actorUserId: string;
+        authentication: SessionAccessAuthentication;
+        poolTransport?: SessionLifecyclePoolTransport;
+        homePublisher?: never;
+        homeTurnRequester?: never;
+    }
+    | {
+        homePublisher: HomeSessionPublisherAuthority;
+        homeTurnRequester?: HomeTurnRequester;
+        actorUserId?: never;
+        authentication?: never;
+        poolTransport?: never;
+    }
+)): Promise<ApplySessionTurnMutationResult> {
+    const actorUserId = params.homePublisher?.accountId
+        ?? (typeof params.actorUserId === "string" ? params.actorUserId : "");
     const mutation = SessionTurnMutationV1Schema.safeParse(params.mutation);
     if (!actorUserId || !mutation.success) {
         return { ok: false, error: "invalid-params" };
     }
     const turnMutation = mutation.data;
 
-    try {
-        return await applySessionTurnMutationWithOwnerAccess({
+    const apply = () => {
+        if (params.homePublisher) {
+            const authority = params.homePublisher;
+            const operation = () => inTx(tx => applySessionTurnMutationWithOwnerAccessInTx({
+                tx,
+                actorUserId,
+                turnMutation,
+                markParticipants: true,
+                principal: { kind: "home_publisher", authority, turnRequester: params.homeTurnRequester },
+                runtimeComposition: params.runtimeComposition,
+            }));
+            return producesAutomationSessionLifecycleOccurrence(turnMutation.action)
+                ? rejoinAutomationOccurrenceInsertRace(operation)
+                : operation();
+        }
+        return applySessionTurnMutationWithOwnerAccess({
             actorUserId,
             turnMutation,
             authentication: params.authentication,
             ...(params.runtimeComposition ? { runtimeComposition: params.runtimeComposition } : {}),
             ...(params.poolTransport ? { poolTransport: params.poolTransport } : {}),
         });
+    };
+    try {
+        return await apply();
     } catch (error) {
         if (error instanceof InvalidSessionTurnCompletionAnchorError) {
             return { ok: false, error: "invalid-params" };
@@ -4643,13 +4714,7 @@ export async function applySessionTurnMutation(params: {
         }
         if (isDuplicateSessionTurnMutationRace(error)) {
             try {
-                return await applySessionTurnMutationWithOwnerAccess({
-                    actorUserId,
-                    turnMutation,
-                    authentication: params.authentication,
-                    ...(params.runtimeComposition ? { runtimeComposition: params.runtimeComposition } : {}),
-                    ...(params.poolTransport ? { poolTransport: params.poolTransport } : {}),
-                });
+                return await apply();
             } catch (retryError) {
                 if (retryError instanceof SessionTurnTeamCredentialBindingCurrentnessError) {
                     return projectTurnBindingRefusal(retryError);
@@ -4728,6 +4793,8 @@ export type PatchSessionResult =
  */
 export type SessionMetadataWritePreconditionsV1 = Readonly<{
     requireUnarchivedSession?: boolean;
+    /** Internal authority from Home's active publisher, distinct from a Machine wire precondition. */
+    homePublisher?: HomeSessionPublisherAuthority;
     /**
      * An owner-mode write from a Session-key holder that is not the owner (a
      * restricted Session process): the owner metadata envelope and the owner
@@ -5309,9 +5376,11 @@ function validatePlainOwnerMigrationProjection(
     };
 }
 
-function sessionMetadataTuplePublishesRequestOccurrences(params: UpdateSessionMetadataEnvelopeTupleInput): boolean {
-    return (params.mode === 'owner' || params.mode === 'owner_migration')
-        && (params.activitySummaryV1?.newUserActionRequiredOccurrences?.length ?? 0) > 0;
+function sessionMetadataTupleRequestOccurrences(
+    params: UpdateSessionMetadataEnvelopeTupleInput,
+): readonly SessionUserActionRequiredOccurrenceV1[] {
+    return params.mode === 'owner' || params.mode === 'owner_migration'
+        ? params.activitySummaryV1?.newUserActionRequiredOccurrences ?? [] : [];
 }
 
 /**
@@ -5345,7 +5414,7 @@ export async function updateSessionMetadataEnvelopeTupleInTx(
     } else {
         await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId], [params.actorUserId],
             { includeLifecyclePublications: params.mode === 'owner_team_credential_binding'
-                || sessionMetadataTuplePublishesRequestOccurrences(params) });
+                || sessionMetadataTupleRequestOccurrences(params).length > 0 });
     }
     return updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(tx, params, preconditions, publication, presetPoolSelections);
 }
@@ -5358,6 +5427,10 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
     presetPoolSelections?: SessionLifecyclePoolSelections,
     admittedAccess?: EffectiveSessionAccess,
 ): Promise<SessionWriteInTxResult<UpdateSessionMetadataEnvelopeTupleResult>> {
+    const homePublisher = preconditions?.homePublisher;
+    if (homePublisher && (params.mode !== "owner" || params.publisherPrecondition)) {
+        return { ok: false, error: "invalid-params" };
+    }
     // Publish the same normalized facts this tuple commits. Native requests use
     // this HTTP writer rather than the legacy update-state socket writer.
     const pendingSummary = normalizePendingRequestActivitySummary(
@@ -5591,7 +5664,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             sessionId: params.sessionId, ownerAccountId: access.sessionOwnerId, source: current,
             sourceSession: { ...access.sessionState, id: params.sessionId }, recipientAccountIds: access.recipientAccountIds,
             agentStateVersion: nextAgentStateVersion,
-            occurrences: params.activitySummaryV1?.newUserActionRequiredOccurrences ?? [],
+            occurrences: sessionMetadataTupleRequestOccurrences(params),
             presetPoolSelections,
         });
         const recipientCursors =
@@ -5650,22 +5723,17 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         return { ok: false, error: "invalid-params" };
     }
 
-    if (
-        (params.mode === "owner" || params.mode === "owner_team_credential_binding")
-        && params.publisherPrecondition
-        && !await fenceExactCurrentPublisherAuthorityInTx(
-            tx,
-            {
-                accountId: params.actorUserId,
-                machineId: params.publisherPrecondition.machineId,
-                sessionId: params.sessionId,
-                publisherGeneration: BigInt(params.publisherPrecondition.publisherGeneration),
-            },
-            params.actorUserId,
-            params.sessionId,
-            { admittedWork: true },
-        )
-    ) {
+    const machinePublisher = (params.mode === "owner" || params.mode === "owner_team_credential_binding")
+        && params.publisherPrecondition;
+    const publisher = homePublisher ?? (machinePublisher ? {
+        accountId: params.actorUserId,
+        machineId: machinePublisher.machineId,
+        sessionId: params.sessionId,
+        publisherGeneration: BigInt(machinePublisher.publisherGeneration),
+    } : undefined);
+    if (publisher && !await fenceExactCurrentPublisherAuthorityInTx(
+        tx, publisher, params.actorUserId, params.sessionId, { admittedWork: true },
+    )) {
         return { ok: false, error: "publisher-superseded" };
     }
 
@@ -5952,7 +6020,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         sessionId: params.sessionId, ownerAccountId: access.sessionOwnerId, source: current,
         sourceSession: { ...access.sessionState, id: params.sessionId }, recipientAccountIds: access.recipientAccountIds,
         agentStateVersion: nextAgentStateVersion,
-        occurrences: params.activitySummaryV1?.newUserActionRequiredOccurrences ?? [],
+        occurrences: sessionMetadataTupleRequestOccurrences(params),
         presetPoolSelections,
     });
     const recipientCursors = await markSessionProjectionRecipientsChanged({
@@ -5998,11 +6066,12 @@ export async function updateAdmittedSessionMetadataEnvelopeTuple(
     preconditions?: SessionMetadataWritePreconditionsV1,
 ): Promise<UpdateSessionMetadataEnvelopeTupleResult> {
     try {
-        const admittedAccess = poolTransport && sessionMetadataTuplePublishesRequestOccurrences(params)
+        const requests = sessionMetadataTupleRequestOccurrences(params);
+        const admittedAccess = poolTransport && requests.length > 0
             ? await preflightOwnerSessionLifecycleAccess(params.actorUserId, params.sessionId) : undefined;
         const presetPoolSelections = poolTransport && admittedAccess
             ? await prepareSessionLifecyclePoolSelections({ sessionId: params.sessionId,
-                event: 'userActionRequired', transport: poolTransport }) : undefined;
+                event: 'userActionRequired', requests, transport: poolTransport }) : undefined;
         const consent = params.mode === "owner_team_credential_binding" ? params.teamVisibilityGrantConsent : undefined;
         return await inTx(async (tx) =>
             updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(tx, params, preconditions, publication,
@@ -6017,7 +6086,7 @@ export async function updateAdmittedSessionMetadataEnvelopeTuple(
                         }), includeLifecyclePublications: true }); }
                     : () => prepareSessionAccountCursorLocks([params.sessionId], [params.actorUserId],
                         { includeLifecyclePublications: params.mode === 'owner_team_credential_binding'
-                            || sessionMetadataTuplePublishesRequestOccurrences(params) }),
+                            || requests.length > 0 }),
             });
     } catch (error) {
         if (error instanceof SessionTeamCredentialBindingMutationError) {

@@ -1,15 +1,25 @@
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
+import { ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
 import type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsStore, AnalyticsWindow } from './types.js';
 import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
-import { pageview, projectReferralChannels, referralChannelSql, type ReferralChannelRow } from './attribution.js';
+import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql,
+    type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
 import { projectWebVitalsPage, selectWebVitalSamples, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
 
 const minute = 60_000;
 const liveMinutes = 30;
+
+function liveWindow(until: number) {
+    const end = Math.ceil(until / minute) * minute;
+    return { since: Math.max(0, end - liveMinutes * minute), end };
+}
 // Match the official ClickHouse HTTP client's default request timeout.
 const requestTimeoutMs = 30_000;
 const millisecond = 'toUnixTimestamp64Milli(at)';
+const referrerHostname = `lower(trim(TRAILING '.' FROM domain(if(position(referrer, '://') > 0,
+    referrer, concat('https://', referrer)))))`;
 const eventColumns = {
     partition: 'LowCardinality(String)',
     id: 'String',
@@ -130,6 +140,8 @@ export function createClickHouseAnalyticsStore(options: {
     publish?: (partition: string) => void;
     fetch?: typeof globalThis.fetch;
 }): Omit<AnalyticsStore, 'ingest'> & {
+    queryLivePartitionCounts(partitions: readonly string[], until: number): Promise<
+        readonly { partition: string; events: number; pageviews: number }[]>;
     existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>>;
     ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string, writeBefore?: number): Promise<{ accepted: number }>;
     hasQuiescentInserts(inserts: readonly InsertObservation[]): Promise<boolean> } {
@@ -238,6 +250,7 @@ export function createClickHouseAnalyticsStore(options: {
     const breakdown: AnalyticsStore['queryBreakdown'] = async input => {
         const { where, params } = selection(input);
         const dimension = input.dimension;
+        const typedProperty = dimension.kind === 'property' && dimension.scalarValues === true;
         let source: string;
         if (dimension.kind === 'entry' || dimension.kind === 'exit') {
             const endpointPath = dimension.kind === 'entry' ? 'argMin' : 'argMax';
@@ -246,11 +259,11 @@ export function createClickHouseAnalyticsStore(options: {
                 GROUP BY actor_id`;
         } else if (dimension.kind === 'property') {
             params.dimensionKey = dimension.key;
-            // Decode text for display. SQLite's JSON scalar projection exposes booleans as 0/1.
             const raw = storedProperty('dimensionKey');
-            source = `WITH ${raw} AS value
-                SELECT multiIf(startsWith(value, '"'), JSONExtractString(value), value = 'true', '1',
-                value = 'false', '0', value) AS key, actor_id
+            // Preserve the JSON scalar for filter choices. The display dimension keeps SQLite's existing 0/1 convention.
+            const key = typedProperty ? 'value' : `multiIf(startsWith(value, '"'), JSONExtractString(value),
+                value = 'true', '1', value = 'false', '0', value)`;
+            source = `WITH ${raw} AS value SELECT ${key} AS key, actor_id
                 FROM analytics_events FINAL WHERE ${where} AND value != ''`;
         } else {
             source = `SELECT ${columnByDimension[dimension.kind]} AS key, actor_id FROM analytics_events FINAL WHERE ${where}`;
@@ -260,8 +273,10 @@ export function createClickHouseAnalyticsStore(options: {
             GROUP BY key ORDER BY events DESC, key
             LIMIT {limit:UInt64} OFFSET {offset:UInt64}`,
         { ...params, limit: input.limit + 1, offset: input.offset ?? 0 }, input.signal);
-        return { rows: rows.slice(0, input.limit).map(({ key, events, actors }) => ({ key, events, uniqueActors: actors || null })),
-            hasMore: rows.length > input.limit };
+        return { rows: rows.slice(0, input.limit).map(({ key, events, actors }) => ({
+            key, events, uniqueActors: actors || null,
+            ...(typedProperty ? { propertyValue: TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.propertyValue.parse(JSON.parse(key)) } : {}),
+        })), hasMore: rows.length > input.limit };
     };
 
     async function listCatalog(input: CatalogWindow & { kind: 'names' }): Promise<CatalogNames>;
@@ -380,18 +395,139 @@ export function createClickHouseAnalyticsStore(options: {
             return projectWebVitalsPage(rows, limit);
         },
         async queryReferralChannels(input) {
+            const { attribution } = input;
+            if (attribution) {
+                const { where, params } = selection(input);
+                const source = `SELECT name, at AS observedAt, position AS observedOrder, id AS observedId,
+                    actor_id AS actor, utm_medium, ${referrerHostname} AS host,
+                    if(name = '${pageview}', JSONExtractString(properties['${ANALYTICS_PUBLICATION_CAMPAIGN_KEY}']), '') AS landingKey
+                    FROM analytics_events FINAL WHERE ${where} AND (name = '${pageview}' OR has({goalEvents:Array(String)}, name))`;
+                const { postKeys, goalEvents } = attribution;
+                const rows = await query<ReferralAttributionRow>(referralAttributionSql(source,
+                    "uniqExact(nullIf(actor, ''))", postKeys
+                        ? { predicate: 'has({postKeys:Array(String)}, attributedKey)' }
+                        : discoveredReferralPostLimit(attribution)),
+                { ...params, ...(postKeys ? { postKeys } : {}), goalEvents }, input.signal);
+                return projectReferralAttribution({ ...input, attribution }, rows);
+            }
             const { where, params } = selection({ ...input, event: pageview });
             const rows = await query<ReferralChannelRow>(`
                 SELECT channel, count() AS entries FROM (
                     SELECT ${referralChannelSql} AS channel FROM (
-                        SELECT utm_medium, lower(trim(TRAILING '.' FROM domain(if(position(referrer, '://') > 0,
-                            referrer, concat('https://', referrer))))) AS host
+                        SELECT utm_medium, ${referrerHostname} AS host
                         FROM analytics_events FINAL WHERE ${where}
                     )
                 ) WHERE channel != '' GROUP BY channel`, params, input.signal);
             return projectReferralChannels(rows);
         },
         queryBreakdown: breakdown,
+        async queryOverviewTrends(input) {
+            const { where, params } = selection({ ...input, since: input.previousSince });
+            const cur = `${millisecond} >= {currentSince:Int64}`;
+            const prev = `${millisecond} < {currentSince:Int64}`;
+            const pv = `name = '${pageview}'`;
+            const rows = await query<{
+                bucket: number; isTotal: number;
+                curEvents: number; curActors: number;
+                prevEvents: number; prevActors: number;
+                curPvEvents: number; curPvActors: number;
+                prevPvEvents: number; prevPvActors: number;
+            }>(`
+                SELECT intDiv(${millisecond}, {bucketMs:Int64}) * {bucketMs:Int64} AS bucket,
+                    grouping(bucket) AS isTotal,
+                    toUInt64(countIf(${cur})) AS curEvents,
+                    toUInt64(uniqExactIf(nullIf(actor_id, ''), ${cur})) AS curActors,
+                    toUInt64(countIf(${prev})) AS prevEvents,
+                    toUInt64(uniqExactIf(nullIf(actor_id, ''), ${prev})) AS prevActors,
+                    toUInt64(countIf(${cur} AND ${pv})) AS curPvEvents,
+                    toUInt64(uniqExactIf(nullIf(actor_id, ''), ${cur} AND ${pv})) AS curPvActors,
+                    toUInt64(countIf(${prev} AND ${pv})) AS prevPvEvents,
+                    toUInt64(uniqExactIf(nullIf(actor_id, ''), ${prev} AND ${pv})) AS prevPvActors
+                FROM analytics_events FINAL WHERE ${where}
+                GROUP BY GROUPING SETS ((bucket), ()) ORDER BY bucket`,
+            { ...params, currentSince: input.since, bucketMs: input.bucketMs }, input.signal);
+            const total = rows.find(row => row.isTotal);
+            const bucketRows = rows.filter(row => !row.isTotal);
+            const project = (
+                totalEvents: number,
+                totalActors: number,
+                pickEvents: (row: typeof bucketRows[number]) => number,
+                pickActors: (row: typeof bucketRows[number]) => number,
+            ) => ({
+                totalEvents,
+                uniqueActors: totalActors || null,
+                buckets: bucketRows
+                    .filter(row => pickEvents(row) > 0)
+                    .map(row => ({ at: row.bucket, events: pickEvents(row), uniqueActors: pickActors(row) || null })),
+            });
+            return {
+                trend: project(total?.curEvents ?? 0, total?.curActors ?? 0, row => row.curEvents, row => row.curActors),
+                previous: project(total?.prevEvents ?? 0, total?.prevActors ?? 0, row => row.prevEvents, row => row.prevActors),
+                pageviews: project(total?.curPvEvents ?? 0, total?.curPvActors ?? 0, row => row.curPvEvents, row => row.curPvActors),
+                previousPageviews: project(total?.prevPvEvents ?? 0, total?.prevPvActors ?? 0, row => row.prevPvEvents, row => row.prevPvActors),
+            };
+        },
+        async queryOverviewBreakdowns(input) {
+            const { where, params } = selection(input);
+            const dimExprs = input.kinds.map(kind => `('${kind}', ${columnByDimension[kind]})`).join(', ');
+            const rows = await query<{ dim: string; key: string; events: number; actors: number }>(`
+                SELECT dim, key, ${counts}
+                FROM (
+                    SELECT arrayJoin([${dimExprs}]) AS pair, pair.1 AS dim, pair.2 AS key, actor_id
+                    FROM analytics_events FINAL WHERE ${where}
+                )
+                WHERE key IS NOT NULL
+                GROUP BY dim, key
+                ORDER BY dim ASC, events DESC, key ASC
+                LIMIT {limit:UInt64} BY dim`,
+            { ...params, limit: input.limit + 1 }, input.signal);
+            const byDim = new Map<string, Array<{ key: string; events: number; actors: number }>>();
+            for (const row of rows) {
+                const list = byDim.get(row.dim) ?? [];
+                list.push(row);
+                byDim.set(row.dim, list);
+            }
+            return Object.fromEntries(input.kinds.map(kind => {
+                const list = byDim.get(kind) ?? [];
+                return [kind, {
+                    rows: list.slice(0, input.limit).map(({ key, events, actors }) => ({
+                        key, events, uniqueActors: actors || null,
+                    })),
+                    hasMore: list.length > input.limit,
+                }];
+            }));
+        },
+        async queryOverviewVisits(input) {
+            const { where, params } = selection({ ...visitPageviewWindow({ ...input, since: input.previousSince }), event: pageview });
+            const inactivityMs = 30 * 60_000;
+            const rows = await query<{ period: 'current' | 'previous'; at: number; visits: number; bounces: number }>(`
+                SELECT
+                    if(sampledAt >= {currentSince:Int64}, 'current', 'previous') AS period,
+                    intDiv(sampledAt, {bucketMs:Int64}) * {bucketMs:Int64} AS at,
+                    COUNT(*) AS visits,
+                    SUM(CASE WHEN effectiveNextAt IS NULL OR effectiveNextAt - sampledAt >= ${inactivityMs} THEN 1 ELSE 0 END) AS bounces
+                FROM (
+                    SELECT
+                        sampledAt,
+                        previousAt,
+                        if(sampledAt < {currentSince:Int64} AND nextAt >= {currentSince:Int64}, NULL, nextAt) AS effectiveNextAt
+                    FROM (
+                        SELECT ${millisecond} AS sampledAt,
+                            lagInFrame(toNullable(sampledAt)) OVER pages AS previousAt,
+                            leadInFrame(toNullable(sampledAt)) OVER pages AS nextAt
+                        FROM analytics_events FINAL WHERE ${where} AND actor_id != ''
+                        WINDOW pages AS (PARTITION BY actor_id ORDER BY sampledAt, inserted_at, position
+                            ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+                    )
+                )
+                WHERE sampledAt >= {previousSince:Int64} AND (previousAt IS NULL OR sampledAt - previousAt >= ${inactivityMs})
+                GROUP BY period, at ORDER BY period, at`,
+            { ...params, previousSince: input.previousSince, currentSince: input.since, bucketMs: input.bucketMs }, input.signal);
+            return {
+                current: projectVisits(rows.filter(row => row.period === 'current').map(({ at, visits, bounces }) => ({ at, visits, bounces }))),
+                previous: projectVisits(rows.filter(row => row.period === 'previous').map(({ at, visits, bounces }) => ({ at, visits, bounces }))),
+            };
+        },
         async queryRetention(input) {
             const { where, params } = selection(input);
             const retention = retentionQuery(input, {
@@ -488,9 +624,16 @@ export function createClickHouseAnalyticsStore(options: {
                     medianSecondsFromPrevious: byStep.get(index)?.median ?? null };
             }), medianSecondsToConvert: byStep.get(input.steps.length - 1)?.conversionMedian ?? null };
         },
+        queryLivePartitionCounts(partitions, until) {
+            const { since } = liveWindow(until);
+            return query<{ partition: string; events: number; pageviews: number }>(`
+                SELECT partition, count() AS events, countIf(name = '${pageview}') AS pageviews
+                FROM analytics_events FINAL WHERE partition IN {partitions:Array(String)}
+                    AND at >= fromUnixTimestamp64Milli({since:Int64}) AND at < fromUnixTimestamp64Milli({until:Int64})
+                GROUP BY partition`, { partitions, since, until });
+        },
         async queryLive({ partition, until }) {
-            const end = Math.ceil(until / minute) * minute;
-            const since = Math.max(0, end - liveMinutes * minute);
+            const { since, end } = liveWindow(until);
             const window = { partition, since, until };
             const { where, params } = selection(window);
             const [{ buckets }, { rows: activePages }, recentEvents] = await Promise.all([

@@ -1,0 +1,301 @@
+import type {
+    VoiceVisualBrowserActionDispatch,
+    VoiceVisualBrowserPickerInput,
+    VoiceVisualComputerBinding,
+    VoiceVisualFeatureHost,
+    VoiceVisualFeatureModule,
+    VoiceVisualRefusal,
+    VoiceVisualSelection,
+} from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+
+import { readBrowserVoiceActionBindingV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+
+import { bindVoiceBrowserActions, mountVoiceBrowserPicker } from './browserPicker.js';
+import { computerCaptureReceipt, createComputerShareDisclosure, createVoicePictureMarks, executeComputerAnnotation, presentComputerCapture } from './computerSharing.js';
+import { showDesktopGuidance } from './desktopGuidance.js';
+import { createGlanceController } from './glanceController.js';
+import { createVisualHandoff } from './handoff.js';
+import { createMultimodalClient, prepareMountedVoiceVisualTurn } from './multimodalClient.js';
+import { createOrderedWorkflow, executeVoiceCodeModeOperation } from './orderedWorkflow.js';
+import { createBrowserWatchSource, createComputerRegionWatchSource, createRegionWatchSource, createRunWatchSource, createVoiceWatch } from './watch.js';
+
+export type { VoiceVisualFeatureModule } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+export { connectDesktopGuidancePresenter, presentDesktopGuidance } from './desktopGuidancePresentation.js';
+
+const PAGE_DATA = ['page_text', 'page_structure', 'screenshots'] as const;
+
+function refuse(code: VoiceVisualRefusal['errorCode']): VoiceVisualRefusal {
+    return { ok: false, errorCode: code, error: code };
+}
+
+export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVisualFeatureModule {
+    type Selection = Readonly<
+        | { kind: 'browser'; binding: VoiceVisualSelection; platform: NonNullable<ReturnType<VoiceVisualBrowserPickerInput['readView']>>['platform']; release(): void }
+        | { kind: 'computer'; binding: VoiceVisualComputerBinding; release(): void }
+    > | null;
+    let selected: Selection = null;
+    const computerShareListeners = new Set<() => void>();
+    const readComputerShare = () => selected?.kind === 'computer' ? selected.binding : null;
+    function setSelected(next: Selection): void {
+        const previousComputerShare = readComputerShare();
+        selected = next;
+        if (previousComputerShare !== readComputerShare()) {
+            for (const listener of computerShareListeners) listener();
+        }
+    }
+
+    function clearVoiceVisualTarget(selection: VoiceVisualSelection): void {
+        if (selected?.binding === selection) selected.release();
+    }
+
+    host.signal.addEventListener('abort', () => selected?.release(), { once: true });
+
+    function canShare(input: Pick<VoiceVisualBrowserPickerInput, 'accountLifetime'>): boolean {
+        return !host.signal.aborted && input.accountLifetime.isCurrent()
+            && host.accountScopesEqual(host.readAccountScope(), input.accountLifetime.scope);
+    }
+
+    function selectVoiceVisualTarget(
+        input: VoiceVisualBrowserPickerInput,
+        view: Readonly<{ target: VoiceVisualSelection['target']; row: NonNullable<VoiceVisualSelection['source']> }>,
+        access: VoiceVisualSelection['access'],
+        platform: NonNullable<ReturnType<VoiceVisualBrowserPickerInput['readView']>>['platform'],
+    ): boolean {
+        const previous = selected;
+        const controller = new AbortController();
+        const binding: VoiceVisualSelection = {
+            attemptId: host.attemptId, accountScope: input.accountLifetime.scope,
+            target: view.target, source: view.row, machineId: input.machineId, access, signal: controller.signal,
+        };
+        let retirement: ReturnType<typeof input.accountLifetime.onRetire> | undefined;
+        setSelected({
+            kind: 'browser',
+            binding,
+            platform,
+            release: () => {
+                if (selected?.binding === binding) setSelected(null);
+                retirement?.dispose();
+                controller.abort();
+            },
+        });
+        retirement = input.accountLifetime.onRetire(() => clearVoiceVisualTarget(binding));
+        if (controller.signal.aborted) retirement.dispose();
+        previous?.release();
+        return !controller.signal.aborted;
+    }
+
+    const feature: VoiceVisualFeatureModule = {
+        available: true,
+        mountVoiceBrowserPicker: (input, signal) => mountVoiceBrowserPicker(feature, input, signal),
+        bindVoiceBrowserActions: execute => bindVoiceBrowserActions(feature, host.attemptId, execute),
+        createGlanceController(ports, surfaceSignal) {
+            return createGlanceController(ports, host.mergeSignals([host.signal, surfaceSignal]).signal);
+        },
+        createComputerShareDisclosure(proposal, selectionSignal, admit) {
+            return createComputerShareDisclosure(proposal, selectionSignal, async (share, signal) => {
+                const lifetime = host.mergeSignals([host.signal, signal]);
+                try {
+                    if (lifetime.signal.aborted) return refuse('tool_cancelled');
+                    return await admit(share, lifetime.signal);
+                } finally {
+                    lifetime.dispose();
+                }
+            });
+        },
+        createVoicePictureMarks(selectionSignal) {
+            return createVoicePictureMarks(host.mergeSignals([host.signal, selectionSignal]).signal);
+        },
+        reviewComputerShare(proposal, input) {
+            return createComputerShareDisclosure(proposal, input.signal, async share => {
+                if (!canShare(input) || !input.sourceId.trim()) return refuse('target_unavailable');
+                const controller = new AbortController();
+                const previous = selected;
+                let retirement: ReturnType<typeof input.accountLifetime.onRetire> | undefined;
+                const binding: VoiceVisualComputerBinding = {
+                    ...share, sourceId: input.sourceId, accountScope: input.accountLifetime.scope, signal: controller.signal,
+                    marks: createVoicePictureMarks(controller.signal),
+                    release() {
+                        if (selected?.binding === binding) setSelected(null);
+                        retirement?.dispose();
+                        controller.abort();
+                    },
+                };
+                setSelected({ kind: 'computer', binding, release: binding.release });
+                retirement = input.accountLifetime.onRetire(binding.release);
+                if (controller.signal.aborted) retirement.dispose();
+                previous?.release();
+                return controller.signal.aborted ? refuse('tool_cancelled') : binding;
+            });
+        },
+        readComputerShare,
+        subscribeComputerShare(listener) {
+            computerShareListeners.add(listener);
+            return () => { computerShareListeners.delete(listener); };
+        },
+        async executeComputerAction(actionId, operands, scope, dispatch, signal, share = readComputerShare()) {
+            if (!share || !host.accountScopesEqual(share.accountScope, scope)) return refuse('target_unavailable');
+            if (actionId === 'computer.input' && share.access !== 'use') return refuse('access_denied');
+            const lifetime = host.mergeSignals([share.signal, signal]);
+            try {
+                if (lifetime.signal.aborted) return refuse('tool_cancelled');
+                const held = share.marks.read();
+                if (actionId === 'computer.capture' && held?.picture.geometry && (held.person.marks.length || held.voice.marks.length)) {
+                    const receipt = computerCaptureReceipt(held.picture.id, held.picture.geometry);
+                    const annotation = executeComputerAnnotation(share.marks, { actionId: 'media.annotation.read', input: {
+                        scope, target: receipt.target,
+                    } });
+                    if ('image' in annotation) return { ok: true, result: receipt };
+                    return refuse('target_unavailable');
+                }
+                const result = await dispatch({ ...operands, ...share.source, sourceId: share.sourceId }, {
+                    account: share.accountScope, machineId: share.source.machineId, signal: lifetime.signal,
+                });
+                if (actionId === 'computer.input') return result;
+                if (lifetime.signal.aborted) return refuse('tool_cancelled');
+                return actionId === 'computer.capture' ? presentComputerCapture(share, result) : result;
+            } catch (error) {
+                if (lifetime.signal.aborted) return refuse('tool_cancelled');
+                throw error;
+            } finally {
+                lifetime.dispose();
+            }
+        },
+        executeComputerAnnotation(request) {
+            const binding = selected?.kind === 'computer' ? selected.binding : null;
+            return executeComputerAnnotation(binding && host.accountScopesEqual(binding.accountScope, request.input.scope)
+                ? binding.marks : undefined, request);
+        },
+        presentComputerCapture,
+        createVisualHandoff: (ports, reviewSignal = host.signal) => createVisualHandoff(reviewSignal, ports),
+        createMultimodalClient(ports) {
+            const scope = host.readAccountScope();
+            if (!scope || host.signal.aborted) return null;
+            return createMultimodalClient({ signal: host.signal, mergeSignals: host.mergeSignals, send: ports.send }, scope, ports.readRoute);
+        },
+        prepareMountedTurn: (input, ports) => prepareMountedVoiceVisualTurn(host, input, ports),
+        createOrderedWorkflow,
+        async executeVoiceCodeModeOperation(request, execute, surfaceSignal) {
+            const lifetime = host.mergeSignals([host.signal, surfaceSignal]);
+            try {
+                return await executeVoiceCodeModeOperation(request, execute, lifetime.signal);
+            } finally {
+                lifetime.dispose();
+            }
+        },
+        createVoiceWatch: createVoiceWatch(host.signal),
+        createRunWatchSource,
+        createRegionWatchSource,
+        createComputerRegionWatchSource,
+        createBrowserWatchSource,
+        async showDesktopGuidance(invoke, source, presentation) {
+            const lifetime = host.mergeSignals([host.signal, source.signal]);
+            const result = await showDesktopGuidance(invoke, { ...source, signal: lifetime.signal }, presentation)
+                .catch(error => {
+                    lifetime.dispose();
+                    throw error;
+                });
+            if (result.ok) {
+                void result.done.then(lifetime.dispose, lifetime.dispose);
+            } else {
+                lifetime.dispose();
+            }
+            return result;
+        },
+        readVoiceBrowserPicker(input) {
+            if (!canShare(input) || !input.processingDestination.trim()) return null;
+
+            // Keep the presented row and navigation together. Share only resolves that exact view.
+            const views = new Map(input.listViews().map(view => [view.key, {
+                row: { key: view.key, title: view.title, url: view.url },
+                target: { browserSessionId: view.browserSessionId, viewId: view.viewId,
+                    navigationGeneration: view.navigationGeneration },
+            }]));
+            return {
+                rows: Array.from(views.values(), view => view.row),
+                disclose({ key, access }) {
+                    const view = views.get(key);
+                    if (!view) return null;
+                    let shared = false;
+                    return {
+                        disclosure: { source: view.row, processingDestination: input.processingDestination, data: PAGE_DATA, access },
+                        share() {
+                            if (shared || !canShare(input)) return false;
+
+                            const current = input.readView(key);
+                            const target = view.target;
+                            if (!current || current.browserSessionId !== target.browserSessionId
+                                || current.viewId !== target.viewId || current.navigationGeneration !== target.navigationGeneration) return false;
+
+                            shared = true;
+                            return selectVoiceVisualTarget(input, view, access, current.platform);
+                        },
+                    };
+                },
+            };
+        },
+        readVoiceVisualSelection(attemptId) {
+            return attemptId === host.attemptId && selected?.kind === 'browser' ? selected.binding : null;
+        },
+        clearVoiceVisualTarget,
+        async executeBrowserAction(call, execute) {
+            const { selection, actionId, actionRequestId, operands } = call;
+            if (!selection) return refuse('target_unavailable');
+            if (selected?.kind !== 'browser' || selection !== selected.binding || call.signal?.aborted) return refuse('tool_cancelled');
+
+            const action = readBrowserVoiceActionBindingV1(actionId);
+            if (!action) return refuse('target_unavailable');
+            const { kind, access } = action;
+            if (access === 'use' && selection.access !== 'use') return refuse('access_denied');
+            if (kind === 'click' && !('reviewedClick' in operands)) return refuse('invalid_tool_call');
+
+            if (!actionRequestId.trim() || 'browserSessionId' in operands || 'viewId' in operands || 'navigationGeneration' in operands) {
+                return refuse('invalid_tool_call');
+            }
+
+            const { timeoutMs, ...payload } = operands;
+            const { browserSessionId, viewId } = selection.target;
+            let request: Parameters<VoiceVisualBrowserActionDispatch<unknown>>[1];
+            switch (kind) {
+                case 'listViews':
+                    request = { browserSessionId };
+                    break;
+                case 'focusView':
+                    request = { kind, commandId: actionRequestId, browserSessionId, viewId };
+                    break;
+                case 'openView': {
+                    if (typeof payload.url !== 'string') return refuse('invalid_tool_call');
+                    if (!selected.platform) return refuse('target_unavailable');
+                    const newViewId = host.createBrowserViewId();
+                    request = {
+                        kind, commandId: actionRequestId, browserSessionId, viewId: newViewId, openerViewId: viewId,
+                        target: { kind: 'externalUrl', targetId: newViewId, url: payload.url },
+                        platform: selected.platform, engineOverride: 'managed', focus: true,
+                    };
+                    break;
+                }
+                case 'cancelActive':
+                    request = { browserSessionId, viewId };
+                    break;
+                default:
+                    request = {
+                        v: 1, ...selection.target, actionKind: kind, payload, timeoutMs,
+                        automationRequestId: actionRequestId, requestedBy: 'agent',
+                        requesterRef: { kind: 'account', id: selection.accountScope.accountId },
+                    };
+            }
+            const merged = host.mergeSignals([selection.signal, call.signal]);
+            try {
+                const result = await execute(action.id as Parameters<VoiceVisualBrowserActionDispatch<unknown>>[0], request, {
+                    surface: 'voice', authority: 'account_automation', voiceActionTransport: 'mounted_client',
+                    serverId: selection.accountScope.serverId, expectedAccountId: selection.accountScope.accountId,
+                    externalActionTarget: { kind: 'machine', machineId: selection.machineId },
+                    defaultSessionId: null, actionRequestId, signal: merged.signal,
+                });
+                return merged.signal.aborted && access === 'see' && result.ok ? refuse('tool_cancelled') : result;
+            } finally {
+                merged.dispose();
+            }
+        },
+    };
+    return feature;
+}

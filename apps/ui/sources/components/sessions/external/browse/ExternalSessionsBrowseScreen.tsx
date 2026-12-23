@@ -674,7 +674,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         return candidate ? readMachineAdministrationCandidateName(candidate) : null;
     }, [administrationTargetSelection, lockScope, lockedMachineLabel]);
     const contentCoverageLabel = contentResults.result && !contentFailure ? describeConversationSearchCoverage({
-        machines: contentResults.result.machines, machineName: () => selectedMachineLabel ?? effectiveSelectedMachineId ?? '',
+        machines: contentResults.result.machines, machineName: () => selectedMachineLabel,
     }) : '';
     const selectedMachineHomeDir = selectedMachinePresence.homeDir;
 
@@ -1129,6 +1129,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
                     ? 'ready'
                     : daemonMergedProjection.phase}
                 projectionFailureReason={daemonMergedProjection.failureReason}
+                projectionDiagnostic={daemonMergedProjection}
                 browseCapabilityAvailable={browseProviderIds.length > 0}
                 scope={browseScope}
                 filters={filters}

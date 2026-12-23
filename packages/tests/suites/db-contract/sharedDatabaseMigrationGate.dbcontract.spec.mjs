@@ -30,7 +30,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('shared DB launc
     assert.equal(executed, true, 'the exact native provider-agreement case must execute without a skip');
     // The native journey owns its build-admission lifecycle; this bridge must
     // not cut that operation off at the DB suite's unrelated default timeout.
-  }, 0);
+  });
 
   it('admits equal/source-ahead, refuses consumer-ahead, and fails closed for absent/empty ledgers', async () => {
     assert.ok(process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID, 'requires the ephemeral Docker contract runner');

@@ -85,8 +85,12 @@ export function resolveSessionListRowTitleTextMetrics(params: Readonly<{
 export function resolveSessionListRowIdentityMetrics(params: Readonly<{
     density: SessionListRowDensity;
     readableNativePhoneMinimal: boolean;
+    /** Rows that draw the mark in their own slot pass the text scale; a Session row's slot grows its mark itself. */
+    uiFontScale?: number;
+    hostFontScale?: number;
 }>): Readonly<{ slotSize: number; agentLogoSize: number }> {
-    return identityOf(resolveHappierCollectionRowIdentityMetrics(COLLECTION_ROW_DENSITY[params.density], params.readableNativePhoneMinimal));
+    return identityOf(resolveHappierCollectionRowIdentityMetrics(COLLECTION_ROW_DENSITY[params.density], params.readableNativePhoneMinimal,
+        resolveHappierRowTextGrowth(params.uiFontScale, params.hostFontScale)));
 }
 
 export type SessionListDensityViewState = Readonly<{

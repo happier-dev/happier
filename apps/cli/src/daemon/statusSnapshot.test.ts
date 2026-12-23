@@ -22,6 +22,7 @@ const {
         controlToken?: string;
         lastHeartbeatAt?: number;
         machineControlReady?: boolean;
+        homeRoute?: { carrier: 'standard' | 'iroh' | null; certificateReason?: string };
     }>> => ({
         pid: process.pid,
         httpPort: 53288,
@@ -49,7 +50,8 @@ vi.mock('@/configuration', async (importOriginal) => {
     } };
 });
 
-vi.mock('@/persistence', () => ({
+vi.mock('@/persistence', async importOriginal => ({
+    ...await importOriginal<typeof import('@/persistence')>(),
     readCredentials: () => readCredentialsMock(),
     readStoredCredentials: () => readStoredCredentialsMock(),
     readDaemonState: () => readDaemonStateMock(),
@@ -61,6 +63,21 @@ vi.mock('@/daemon/service/cli', () => ({
 }));
 
 describe('readDaemonStatusSnapshot', () => {
+    it('reports the daemon route and its published certificate reason without probing a Home', async () => {
+        const { readDaemonStatusSnapshot } = await import('./statusSnapshot');
+        for (const homeRoute of [
+            { carrier: 'iroh', certificateReason: 'missing' },
+            { carrier: null, certificateReason: 'expired' },
+            { carrier: 'standard' },
+        ] as const) {
+            readDaemonStateMock.mockResolvedValueOnce({
+                pid: process.pid, httpPort: 0, startupSource: 'background-service',
+                serviceLabel: 'com.happier.cli.daemon.default', homeRoute,
+            });
+            expect((await readDaemonStatusSnapshot()).daemon.homeRoute).toEqual(homeRoute);
+        }
+    });
+
     afterEach(async () => {
         readCredentialsMock.mockClear();
         readStoredCredentialsMock.mockClear();

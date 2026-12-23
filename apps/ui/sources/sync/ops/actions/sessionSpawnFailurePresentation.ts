@@ -9,6 +9,7 @@ import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approva
 import { WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { SessionCreationCurrentnessFailureV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 
+import { readTeamCredentialRefusalCodeV1, TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 
 import { presentSessionStartupFailureCause, presentSessionStartupFailureCauseFromRedactedText, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -18,6 +19,8 @@ import { connectedServicePoolExclusionCountsText } from '@/components/sessions/c
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { resolveConnectedServiceUxDiagnosticPresentation } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import { resolveRequesterAccountMaterialCauseCopy, resolveMachineUnsupportedOperationReasonCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { readSessionStartOwnAccountRecoveryV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
+import { SessionTeamCredentialBindingRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { t } from '@/text';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import type { SessionSpawnNewActionResult } from './sessionSpawnNewAction';
@@ -134,7 +137,7 @@ export function resolveSessionSpawnNewResultFailureMessageKey(
         : 'newSession.failedToStart';
 }
 
-type SessionSpawnFailureCodePlacement = 'inline' | 'details';
+export type SessionSpawnFailureCodePlacement = 'inline' | 'details';
 
 function formatSessionSpawnFailureCode(message: string, code: string, placement: SessionSpawnFailureCodePlacement): string {
     return placement === 'details' ? message : t('errors.errorWithCode', { message, code });
@@ -152,6 +155,23 @@ export function resolveSessionSpawnNewActionFailureMessage(
     if (machineUnsupported) return machineUnsupported;
     const refusal = readSessionSpawnNewFailure(result);
     if (refusal) return resolveSessionSpawnNewResultFailureMessage(refusal, result.requestId, codePlacement);
+
+    // Home accepted this start, then refused the person's Team credential for it: the Session exists.
+    const cause = result.failureCause;
+    if (cause && !('kind' in cause) && cause.phase === 'external_action.session_birth.publish'
+        && cause.errorCode?.startsWith(TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1)) {
+        const reason = readTeamCredentialRefusalCodeV1(cause.errorCode);
+        return [t('session.startFailure.teamCredentialSessionCreated'),
+            reason ? presentSessionTeamCredentialBindingRejection(reason) : t('session.startFailure.teamCredentialTryAgain')].join(' ');
+    }
+
+    const unavailable = presentStartSelectionUnavailable(result);
+    if (unavailable) return unavailable;
+    if (readSessionStartOwnAccountRecoveryV1(result.details)) {
+        const reason = SessionTeamCredentialBindingRejectionV1Schema.safeParse(result.errorCode);
+        return reason.success ? presentSessionTeamCredentialBindingRejection(reason.data)
+            : t('session.startFailure.cause.teamCredential');
+    }
 
     const key = resolveSessionSpawnNewActionFailureMessageKey(result);
     const message = presentSessionCreationRefusal(result.errorCode) ?? t(key);
@@ -211,8 +231,39 @@ export function resolvePendingDeliveryFailureMessage(failure: PendingDeliveryFai
     return diagnostic ? label + '\n' + (presentSessionStartupFailureCause(diagnostic.code) ?? t(diagnostic.bodyKey)) : label;
 }
 
-function presentSessionCreationRefusal(code: string): string | null {
+/** Why a row of a Session's crew could not start, for a Session and for a Subagent alike; null for any other code. */
+export function describeCrewRowStartRefusal(code: string): string | null {
     switch (code) {
+        case 'crew_row_unavailable':
+            return t('crews.memberGone');
+        case 'role_target_unavailable':
+            return t('crews.memberRoleGone');
+        default:
+            return null;
+    }
+}
+
+/** The start decision names which choice is gone, so the person knows which one to change. */
+function presentStartSelectionUnavailable(result: Readonly<{ errorCode: string; details?: unknown }>): string | null {
+    if (result.errorCode === 'role_target_unavailable') return t('newSession.startRoleUnavailable');
+    if (result.errorCode !== 'target_unavailable') return null;
+    switch (WorkflowTargetUnavailableDetailsV1Schema.safeParse(result.details).data?.reason) {
+        case 'selection_unavailable':
+        case 'engine_unavailable':
+            return t('newSession.startAgentUnavailable');
+        case 'profile_unavailable':
+            return t('newSession.startPresetUnavailable');
+        default:
+            return null;
+    }
+}
+
+function presentSessionCreationRefusal(code: string): string | null {
+    const crewRow = describeCrewRowStartRefusal(code);
+    if (crewRow) return crewRow;
+    switch (code) {
+        case SPAWN_SESSION_ERROR_CODES.AUTOMATIONS_UNSUPPORTED_ON_RESTRICTED_MACHINE:
+            return t('newSession.automationsUnsupportedOnRestrictedMachine');
         case 'session_team_credential_binding_rejected':
             return t('session.startFailure.cause.teamCredential');
         // The account a member picked for a start on another person's Machine (the export owner's refusals).

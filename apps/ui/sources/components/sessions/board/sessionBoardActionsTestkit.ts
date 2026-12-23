@@ -42,7 +42,8 @@ export function realBoardActions(
     return createSessionBoardActionsPort({
         ...session,
         execute: (actionId, input, context) => executor.execute(actionId, input, {
-            ...context, authority: 'present_user', runtimeAccountId: 'alice', actionRequestId: 'request-one',
+            // A present person confirms "Ask first" in place; an approval is stored for everyone else.
+            ...context, ...(approvalsCreate ? {} : { authority: 'present_user' as const }), runtimeAccountId: 'alice', actionRequestId: 'request-one',
         }),
     });
 }

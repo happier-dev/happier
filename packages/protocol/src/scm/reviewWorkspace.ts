@@ -1,5 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 import { ScmOperationErrorCodeSchema } from './operationError.js';
 import { ScmHostingProviderKindSchema } from './pullRequests.js';
@@ -53,13 +55,17 @@ export type ScmReviewWorkspaceCurrentness = z.infer<typeof ScmReviewWorkspaceCur
 
 /**
  * The source-neutral request to materialize an already selected local
- * workspace. Provider/account/ref authority stays with the source plugin; this
- * owner receives only the exact root and prepared checkout facts.
+ * workspace. Provider/account/ref selection stays with the source plugin.
  */
 export const ScmReviewWorkspaceMaterializePreparedRequestSchema = lazyZodSchema(() => z.strictObject({
   cwd: z.string().check(z.minLength(1)),
   displayName: z.string().check(z.minLength(1)),
   sourceTip: ScmReviewWorkspaceSourceTipSchema,
+  /** Exact source selection for the fetch. The host opens it for this operation. */
+  connectedAccount: z.optional(z.strictObject({
+    providerId: z.string().check(z.minLength(1)),
+    account: asProtocolZod(QualifiedConnectedAccountRefSchema),
+  })),
   /**
    * Read-only final verification of an earlier materialization. The selected
    * source plugin supplies the path it previously received; the SCM backend

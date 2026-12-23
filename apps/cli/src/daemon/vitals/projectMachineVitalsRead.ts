@@ -1,21 +1,24 @@
 import { appendMachineVitalsSeriesV1, type MachineResourceAttentionV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
-import type { MachineVitalsSnapshotV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
+import type { MachineVitalsSnapshotV1, MachineVitalsWatchView } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
 import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import type { MachineVitalsSampler } from './createMachineVitalsSampler';
 
+export function omitMachineVitalsInotify(sample: MachineVitalsSampleV1): MachineVitalsSampleV1 {
+    if (!sample.limits?.inotify) return sample;
+    const { inotify: _inotify, ...limits } = sample.limits;
+    return { ...sample, limits };
+}
+
 /** Independent Overview extras are filtered; a memory observation stays whole. */
-export function projectMachineVitalsSample(sample: MachineVitalsSampleV1, view: 'summary' | 'overview'): MachineVitalsSampleV1 {
-    if (view === 'overview') return sample;
+export function projectMachineVitalsSample(sample: MachineVitalsSampleV1, view: MachineVitalsWatchView): MachineVitalsSampleV1 {
+    if (view === 'overview_details') return sample;
+    if (view === 'overview') return omitMachineVitalsInotify(sample);
     const { gpu: _gpu, battery: _battery, thermal: _thermal, sharedMemory: _sharedMemory, ...base } = sample;
-    const limits = base.limits ? (() => {
-        const { inotify: _inotify, ...limits } = base.limits;
-        return limits;
-    })() : undefined;
-    return { ...base, ...(limits ? { limits } : {}) };
+    return omitMachineVitalsInotify(base);
 }
 
 export function projectMachineVitalsSnapshot(
-    sampler: MachineVitalsSampler, view: 'summary' | 'overview', attention?: MachineResourceAttentionV1,
+    sampler: MachineVitalsSampler, view: MachineVitalsWatchView, attention?: MachineResourceAttentionV1,
 ): MachineVitalsSnapshotV1 {
     const latest = sampler.latest();
     const end = latest?.sampledAt ?? Date.now();
@@ -24,7 +27,7 @@ export function projectMachineVitalsSnapshot(
     const firstLive = live[0]?.sampledAt ?? end + 1;
     const memoryTotal = latest?.memory.reported ? latest.memory.totalBytes : sampler.host()?.memoryTotalBytes;
     const series: MachineVitalsSnapshotV1['series5m'] = { cpu: [], memory: [], networkRx: [], networkTx: [] };
-    if (latest || sampler.minutes(0).length) {
+    if (latest || sampler.hasMinutes()) {
         const minutes = new Map(sampler.minutes(start).map(record => [record.t, record]));
         for (let at = (Math.floor(start / 60_000) + 1) * 60_000; at < firstLive && at <= end; at += 60_000) {
             const minute = minutes.get(at);

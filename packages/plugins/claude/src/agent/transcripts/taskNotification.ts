@@ -254,10 +254,12 @@ export function projectClaudeTaskLifecycleToolResult(value: unknown, correlatedT
 
 /** Conversation correlation only; activity admission remains with the native lifecycle owner. */
 export function createClaudeTaskNotificationToolResultProjector() {
-  const tasks = new Map<string, { toolUseId?: string; sidechainId?: string; unroutedNotification?: unknown; report?: string; settled?: true }>();
+  const tasks = new Map<string, { toolUseId?: string; sidechainId?: string;
+    unroutedNotification?: Readonly<{ row: unknown; historicalProviderSessionId?: string }>; report?: string; settled?: true }>();
   return {
     clear: () => tasks.clear(),
-    project(value: unknown, observedSidechain?: Readonly<{ sidechainId: string }>): Readonly<{ message: RawJSONLines | null }> | null {
+    project(value: unknown, observedSidechain?: Readonly<{ sidechainId: string }>, historicalProviderSessionId?: string):
+      Readonly<{ message: RawJSONLines | null; historicalProviderSessionId?: string }> | null {
       const row = readRecord(value);
       const fact = readClaudeTaskLifecycleEnvelope(value);
       if (!row || !fact) return null;
@@ -287,12 +289,13 @@ export function createClaudeTaskNotificationToolResultProjector() {
         const pending = task.unroutedNotification;
         delete task.unroutedNotification;
         if (!pending) return null;
-        const message = projectClaudeTaskLifecycleToolResult(pending, fact.toolUseId, observedSidechain, task.report);
+        const message = projectClaudeTaskLifecycleToolResult(pending.row, fact.toolUseId, observedSidechain, task.report);
         if (message) {
           task.settled = true;
           delete task.report;
         }
-        return { message };
+        return { message, ...(pending.historicalProviderSessionId
+          ? { historicalProviderSessionId: pending.historicalProviderSessionId } : {}) };
       }
       if (fact.subtype === 'handback') {
         const report = task?.toolUseId && !task.settled ? readClaudeNativePeerMessage(row)?.text : null;
@@ -315,7 +318,7 @@ export function createClaudeTaskNotificationToolResultProjector() {
       const projected = projectClaudeTaskLifecycleToolResult(value, correlatedTask?.toolUseId, scope, correlatedTask?.report);
       if (!projected && fact.taskId && !fact.toolUseId && task && readString(row.uuid)
         && ['complete', 'failed', 'cancelled'].includes(fact.status)) {
-        task.unroutedNotification = value;
+        task.unroutedNotification = { row: value, ...(historicalProviderSessionId ? { historicalProviderSessionId } : {}) };
         tasks.set(fact.taskId, task);
       }
       if (projected && fact.taskId && correlatedTask) {
@@ -323,7 +326,8 @@ export function createClaudeTaskNotificationToolResultProjector() {
         delete correlatedTask.report;
       }
       // A SendMessage response remains visible when its child's launch is not known.
-      return projected || row.type !== 'user' || fact.subtype === 'task_notification' ? { message: projected } : null;
+      return projected || row.type !== 'user' || fact.subtype === 'task_notification'
+        ? { message: projected, ...(historicalProviderSessionId ? { historicalProviderSessionId } : {}) } : null;
     },
   };
 }

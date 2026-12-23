@@ -1,0 +1,15 @@
+{
+  "plugins.machine.e2b.actions.check": "Comprova l'accés a E2B",
+  "plugins.machine.e2b.actions.options": "Opcions d'entorns aïllats d'E2B",
+  "plugins.machine.e2b.actions.acquire": "Crea un entorn aïllat d'E2B",
+  "plugins.machine.e2b.actions.reconcile": "Recupera l'entorn aïllat d'E2B",
+  "plugins.machine.e2b.actions.bootstrap": "Prepara la instància convidada d'E2B",
+  "plugins.machine.e2b.actions.inspect": "Inspecciona l'entorn aïllat d'E2B",
+  "plugins.machine.e2b.actions.power": "Posa en pausa o reprèn l'entorn aïllat d'E2B",
+  "plugins.machine.e2b.actions.destroy": "Suprimeix l'entorn aïllat d'E2B",
+  "plugins.machine.e2b.actions.prepare-build": "Genera una plantilla preparada d'E2B",
+  "plugins.machine.e2b.actions.prepare-inspect": "Inspecciona la plantilla preparada d'E2B",
+  "plugins.machine.e2b.actions.prepare-destroy": "Suprimeix la plantilla preparada d'E2B",
+  "plugins.machine.e2b.actions.exec": "Executa una ordre a la instància convidada d'E2B",
+  "plugins.machine.e2b.actions.put-file": "Escriu un fitxer a la instància convidada d'E2B"
+}

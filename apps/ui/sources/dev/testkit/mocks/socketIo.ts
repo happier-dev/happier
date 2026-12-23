@@ -9,11 +9,14 @@ export function resolveSocketIoBoundaryHomeUrl(dialUrl: string): string {
 type SocketListener = (...args: unknown[]) => void;
 
 export interface SocketIoManagerBoundary {
+    /** Manager options; Home socket creation reads and sets its agent and transports. */
+    opts: { agent?: unknown; transports?: unknown };
     timeout(): number | false;
     timeout(value: number | false): SocketIoManagerBoundary;
 }
 
 class SocketIoManagerBoundaryStub implements SocketIoManagerBoundary {
+    opts: { agent?: unknown; transports?: unknown } = {};
     // socket.io-client's Manager defaults to 20 seconds before caller configuration.
     private timeoutMs: number | false = 20_000;
 

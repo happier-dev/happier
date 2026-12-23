@@ -70,6 +70,16 @@
       "types": "./dist/presentation/layout/pageMetrics.d.ts",
       "default": "./dist/presentation/layout/pageMetrics.js"
     },
+    "./presentation/viewportClass": {
+      "happier-source": "./src/presentation/layout/viewportClass.ts",
+      "types": "./dist/presentation/layout/viewportClass.d.ts",
+      "default": "./dist/presentation/layout/viewportClass.js"
+    },
+    "./presentation/webFocusableElements": {
+      "happier-source": "./src/presentation/interaction/webFocusableElements.ts",
+      "types": "./dist/presentation/interaction/webFocusableElements.d.ts",
+      "default": "./dist/presentation/interaction/webFocusableElements.js"
+    },
     "./presentation/controlMetrics": {
       "happier-source": "./src/presentation/controlMetrics.ts",
       "types": "./dist/presentation/controlMetrics.d.ts",
@@ -139,8 +149,12 @@
     "api-declarations": "pnpm --silent run api-governance",
     "check:api-declarations": "pnpm --silent run check:api-governance"
   },
+  "bundledDependencies": [
+    "@happier-dev/protocol"
+  ],
   "dependencies": {
-    "@happier-dev/plugin-sdk": "0.0.0"
+    "@happier-dev/plugin-sdk": "0.0.0",
+    "@happier-dev/protocol": "0.0.0"
   },
   "peerDependencies": {
     "react": "^19.2.0",
@@ -160,7 +174,6 @@
     }
   },
   "devDependencies": {
-    "@happier-dev/protocol": "0.0.0",
     "@types/react": "~19.3.0",
     "@types/react-dom": "~19.3.0",
     "@types/react-test-renderer": "^19.1.0",

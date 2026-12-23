@@ -26,7 +26,7 @@ const disposeActionExecutorLoader = await installRealActionExecutorModuleLoader(
 afterAll(disposeActionExecutorLoader);
 /** Doctor snapshot reads as the machine receives them over the socket RPC wire. */
 function diagnosticsReads() {
-    return network.requests.filter(request => request.method === RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS);
+    return network.requests.filter(request => request.method === RPC_METHODS.MACHINES_DOCTOR_SNAPSHOT);
 }
 let home: Awaited<ReturnType<typeof arrangeMachineDetailsHomeForTests>> | null = null;
 let otherHome: Awaited<ReturnType<typeof network.addHome>>;
@@ -181,7 +181,7 @@ beforeEach(async () => {
         });
     network.setRpcResponder(async request => {
         const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, request.payload, 'rpc');
-        const response = request.method === RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS
+        const response = request.method === RPC_METHODS.MACHINES_DOCTOR_SNAPSHOT
             ? await diagnosticsResponder(request.targetId, { serverId: request.serverUrl === home!.home.serverUrl ? home!.home.id : otherHome.id })
             : {};
         return await socketRpcCodec.encodeResponse({ mode: 'plain' }, response, decoded.callId);
@@ -300,9 +300,9 @@ describe('MachineDetailScreen runtime inventory', () => {
             const screen = await home!.render(MachineDetailScreen);
 
             await flushHookEffects({ cycles: 2, turns: 2 });
+            // Until that Home answers, its page shows what this device last knew of it and asks no Machine.
             expect(diagnosticsReads()).toEqual([]);
-            expect(screen.getTextContent()).not.toContain('machine.runtimeInventory');
-            expect(screen.getTextContent()).not.toContain('SERVER_B_ONLY_WARNING');
+            expect(screen.getTextContent()).toContain('SERVER_B_ONLY_WARNING');
 
             await act(async () => {
                 blockedSwitch!.resolve();
@@ -320,7 +320,7 @@ describe('MachineDetailScreen runtime inventory', () => {
             const screen = await home!.render(MachinePageScreen);
             await flushHookEffects({ cycles: 2, turns: 2 });
 
-            expect(screen.findByTestId('machine-page-row-doctor')).toBeTruthy();
+            expect(screen.findByTestId('machine-page-tabs')).toBeTruthy();
             expect(diagnosticsReads()).toEqual([]);
             expect(screen.getTextContent()).not.toContain('machine.runtimeInventory');
         });

@@ -1,4 +1,5 @@
 import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -107,7 +108,7 @@ function createEncryptionFixture() {
                 new TextEncoder().encode(`sealed:${key ? [...key].join(',') : 'legacy'}:${JSON.stringify(value)}`),
             ]),
         })),
-        encryptEncryptionKey: vi.fn(async (key: Uint8Array) =>
+        sealOwnResourceDataKey: vi.fn(async (key: Uint8Array) =>
             new Uint8Array([...key].reverse())),
     };
 }
@@ -360,7 +361,7 @@ describe('createHostedSystemSessionEnsurer', () => {
         })).resolves.toEqual({ sessionId: 'history-plain' });
 
         expect(encryption.openEncryption).not.toHaveBeenCalled();
-        expect(encryption.encryptEncryptionKey).not.toHaveBeenCalled();
+        expect(encryption.sealOwnResourceDataKey).not.toHaveBeenCalled();
         expect(hydrate).toHaveBeenCalledWith(
             'history-plain',
             ACCOUNT_A_AUTHORITY,
@@ -372,7 +373,7 @@ describe('createHostedSystemSessionEnsurer', () => {
         const credentials = createDataKeyCredentials();
         const request = vi.fn(async (_path: string, init?: RequestInit) => {
             const body = JSON.parse(String(init?.body));
-            const dataKey = encryption.encryptEncryptionKey.mock.calls[0]?.[0];
+            const dataKey = encryption.sealOwnResourceDataKey.mock.calls[0]?.[0];
             expect(dataKey).toBeInstanceOf(Uint8Array);
             if (!dataKey) throw new Error('Expected canonical resource data key');
             expect(body.encryptionMode).toBe('e2ee');
@@ -428,7 +429,7 @@ describe('createHostedSystemSessionEnsurer', () => {
             },
         })).resolves.toEqual({ sessionId: 'history-race-winner' });
 
-        const dataKey = encryption.encryptEncryptionKey.mock.calls[0]?.[0];
+        const dataKey = encryption.sealOwnResourceDataKey.mock.calls[0]?.[0];
         expect(dataKey).toBeInstanceOf(Uint8Array);
         expect(encryption.openEncryption).toHaveBeenCalledWith(dataKey);
         expect(hydrate).toHaveBeenCalledWith(
@@ -446,7 +447,7 @@ describe('createHostedSystemSessionEnsurer', () => {
             expect(body.encryptionMode).toBe('e2ee');
             expect(body.dataEncryptionKey).toEqual(expect.any(String));
             const openedDataKey = await restoredEncryption.decryptEncryptionKey(
-                body.dataEncryptionKey,
+                body.dataEncryptionKey, { dataKeyPurpose: undefined },
             );
             expect(openedDataKey).toBeInstanceOf(Uint8Array);
             expect(openedDataKey).toHaveLength(32);
@@ -509,7 +510,7 @@ describe('createHostedSystemSessionEnsurer', () => {
     it('does not create an E2EE hosted session when the owner envelope cannot be sealed', async () => {
         const encryption = {
             ...createEncryptionFixture(),
-            encryptEncryptionKey: vi.fn(async () => null),
+            sealOwnResourceDataKey: vi.fn(async () => null),
         };
         const request = vi.fn();
 
@@ -787,7 +788,7 @@ it.each([{ accountMode: 'plain', recipientReady: false }, { accountMode: 'e2ee',
             if (recipientReady) {
                 const key = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(body.initialAccess.grants[0].accountEnvelopeInput.encryptedDataKey, 'base64'),
                     recipientSecretKeyOrSeed: recipient.secretKey });
-                expect(key).toEqual(await encryption!.decryptEncryptionKey(body.dataEncryptionKey));
+                expect(key).toEqual(await encryption!.decryptEncryptionKey(body.dataEncryptionKey, { dataKeyPurpose: undefined }));
                 const codec = await encryption!.openEncryption(key);
                 const [shared] = await codec.decrypt([decodeBase64(body.sharedMetadata.ciphertext, 'base64')]);
                 expect(shared).toMatchObject({ teamShareStatementV1: { v: 1, teamIds: ['team'] } });
@@ -806,31 +807,44 @@ describe('hosted system Session key format', () => {
     /** Ensures the Voice history Session through the real owner-content resolver; Home's HTTP is the boundary. */
     async function ensureHistorySession(input: Readonly<{
         credentials: AuthCredentials;
+        homeIdentityId?: string;
         encryption: Awaited<ReturnType<typeof createEncryptionFromAuthCredentials>>;
         currentness: Pick<AccountEncryptionIdentity, 'mode'> & Partial<AccountEncryptionIdentity>;
-    }>): Promise<Readonly<{ dataEncryptionKey: string; launchHeader: string | null }>> {
-        let posted: Readonly<{ dataEncryptionKey: string; launchHeader: string | null }> | undefined;
+        retainedEnvelope?: string;
+        refuseFresh?: true;
+    }>): Promise<Readonly<{ dataEncryptionKey: string; launchHeader: string | null; ownerMetadata: unknown }>> {
+        let posted: Readonly<{ dataEncryptionKey: string; launchHeader: string | null; ownerMetadata: unknown }> | undefined;
         const ensurer = createHostedSystemSessionEnsurer({
             fetchAccountEncryptionCurrentness: async () => input.currentness,
             randomBytes: tweetnacl.randomBytes,
             request: async (_path, init) => {
                 const body = JSON.parse(String(init.body));
-                posted = { dataEncryptionKey: body.dataEncryptionKey,
+                posted = { dataEncryptionKey: body.dataEncryptionKey, ownerMetadata: body.ownerMetadata,
                     launchHeader: new Headers(init.headers).get(SESSION_LAUNCH_HEADER_V1) };
-                return sessionResponse({ id: 'voice-history', metadata: body.sharedMetadata.ciphertext,
-                    ownerMetadata: body.ownerMetadata, encryptionMode: 'e2ee', dataEncryptionKey: body.dataEncryptionKey });
+                if (input.refuseFresh) return Response.json({
+                    error: 'The Session owner metadata format is unavailable', code: 'metadata_privacy_upgrade_required',
+                }, { status: 409 });
+                return sessionResponse({ id: input.retainedEnvelope ? 'retained-voice-history' : 'voice-history',
+                    metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata, encryptionMode: 'e2ee',
+                    dataEncryptionKey: input.retainedEnvelope ?? body.dataEncryptionKey, created: input.retainedEnvelope === undefined });
             },
             hydrate: async sessionId => ({ kind: 'available' as const, sessionId }),
             isScopeCurrent: () => true,
         });
-        await expect(ensurer.ensure({ scopeKey: 'server-a/account-a', credentials: input.credentials, encryption: input.encryption,
-            serverBasis: SERVER_BASIS, authority: ACCOUNT_A_AUTHORITY, tag: 'system:voice-transcript-history:v1',
-            metadata: HISTORY_METADATA })).resolves.toEqual({ sessionId: 'voice-history' });
+        const result = ensurer.ensure({ scopeKey: 'server-a/account-a', credentials: input.credentials, encryption: input.encryption,
+            serverBasis: SERVER_BASIS, authority: ACCOUNT_A_AUTHORITY, ...(input.homeIdentityId ? { homeIdentityId: input.homeIdentityId } : {}),
+            tag: 'system:voice-transcript-history:v1',
+            metadata: HISTORY_METADATA });
+        if (input.refuseFresh) {
+            await expect(result).rejects.toMatchObject({ status: 409, code: 'metadata_privacy_upgrade_required' });
+        } else {
+            await expect(result).resolves.toEqual({ sessionId: input.retainedEnvelope ? 'retained-voice-history' : 'voice-history' });
+        }
         if (!posted) throw new Error('Expected one Session birth request');
         return posted;
     }
 
-    it('writes the current format after the recovery key was replaced, which the owner\'s other device opens', async () => {
+    it('writes Voice history from a content-only linked device after recovery rotation', async () => {
         const secret = new Uint8Array(32).fill(17);
         const locator = new Uint8Array(32).fill(29);
         const rotatedRoot = deriveAccountContentRootV2(secret);
@@ -840,7 +854,7 @@ describe('hosted system Session key format', () => {
         const admission = { signingKeyFingerprint, contentKeyFingerprint: rotatedContentKeyFingerprint,
             readHistory: { readContent: async () => { throw new Error('A new Session needs no recovery history'); } } };
         const token = createServedHomeAccountToken('rotated-account', true);
-        const credentials = { token, secret: encodeBase64(secret, 'base64url'), recoveryLocator: encodeBase64(locator, 'base64url') };
+        const credentials = { token, rotatedContent: { contentRoot: encodeBase64(rotatedRoot), recoveryLocator: encodeBase64(locator) } };
         const encryption = await createEncryptionFromAuthCredentials(credentials, admission);
         const pairedKeys = tweetnacl.box.keyPair();
         const otherDevice = await createEncryptionFromAuthCredentials({ token, encryption: {
@@ -865,14 +879,62 @@ describe('hosted system Session key format', () => {
         }
     });
 
-    it('keeps the older format while the recovery key is still current', async () => {
-        const credentials = createDataKeyCredentials();
+    it('uses the enrolled root for Voice history while its owner metadata still uses the predecessor policy', async () => {
+        const recoverySecret = new Uint8Array(32).fill(41);
+        const accountId = 'account-a';
+        const homeId = 'srv_hosted_history';
+        const token = createServedHomeAccountToken(accountId, true);
+        const root = deriveAccountContentRootV2(recoverySecret);
+        const accountCredentials = createDataKeyCredentials(token);
+        if (!('encryption' in accountCredentials) || !accountCredentials.encryption) throw new Error('Expected paired credentials');
+        const credentials = { token, encryption: { ...accountCredentials.encryption, contentRoot: encodeBase64(root) } };
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+            homeId, accountId, recoverySecret, randomBytes: tweetnacl.randomBytes,
+        });
+        try {
+            const posted = await ensureHistorySession({ credentials, encryption, homeIdentityId: homeId, currentness: {
+                mode: 'e2ee', accountScopedWriteV2At: null, pqEnrollmentAvailable: true,
+                contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(decodeBase64(credentials.encryption.publicKey, 'base64')),
+                signedXWingRecipient: enrollment,
+            } });
+            expect(posted.launchHeader).toBeNull();
+            const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(posted.dataEncryptionKey);
+            expect(envelope && readEncryptedDataKeyEnvelopeV1Tag(envelope)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+            expect(envelope && openEncryptedDataKeyEnvelopeV1({ envelope, contentRoot: root, purpose: 'session' }) !== null).toBe(true);
+            expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: posted.ownerMetadata,
+                material: { type: 'dataKey', machineKey: decodeBase64(credentials.encryption.machineKey, 'base64') },
+            })).toMatchObject({ ok: true, ownerMetadata: { system: { systemSessionV1: HISTORY_METADATA.systemSessionV1 } } });
+        } finally {
+            encryption.retireAccountMaterial();
+        }
+    });
+
+    it('keeps the predecessor format until enrollment and rejoins retained Voice history on a predecessor-only device', async () => {
+        const accountId = 'account-a';
+        const homeId = 'srv_hosted_history';
+        const credentials = createDataKeyCredentials(createServedHomeAccountToken(accountId, true));
         const encryption = await createEncryptionFromAuthCredentials(credentials);
         try {
             const posted = await ensureHistorySession({ credentials, encryption, currentness: { mode: 'e2ee' } });
             expect(posted.launchHeader).toBeNull();
             const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(posted.dataEncryptionKey);
             expect(envelope && readEncryptedDataKeyEnvelopeV1Tag(envelope)).toBe(ENCRYPTED_DATA_KEY_LEGACY_TAG);
+            if (!('encryption' in credentials) || !credentials.encryption) throw new Error('Expected paired credentials');
+            const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+                homeId, accountId, recoverySecret: new Uint8Array(32).fill(41), randomBytes: tweetnacl.randomBytes,
+            });
+            const enrolledInput = {
+                credentials, encryption, homeIdentityId: homeId,
+                currentness: {
+                    mode: 'e2ee' as const, accountScopedWriteV2At: null, pqEnrollmentAvailable: true,
+                    contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(decodeBase64(credentials.encryption.publicKey, 'base64')),
+                    signedXWingRecipient: enrollment,
+                },
+            };
+            const candidate = await ensureHistorySession({ ...enrolledInput, retainedEnvelope: posted.dataEncryptionKey });
+            expect(candidate.dataEncryptionKey !== posted.dataEncryptionKey).toBe(true);
+            await ensureHistorySession({ ...enrolledInput, refuseFresh: true });
         } finally {
             encryption.retireAccountMaterial();
         }

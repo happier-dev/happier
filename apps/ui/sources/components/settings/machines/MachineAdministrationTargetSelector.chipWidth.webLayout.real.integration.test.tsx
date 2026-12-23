@@ -25,6 +25,9 @@ vi.mock('react-native', async () => ({
     addEventListener: () => ({ remove() {} }),
   },
 }));
+vi.mock('@shopify/react-native-skia', async () =>
+    (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaWebHostsMock(),
+);
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );

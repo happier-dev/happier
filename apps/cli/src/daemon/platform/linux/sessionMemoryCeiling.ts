@@ -14,7 +14,7 @@ import { watch } from 'node:fs';
 import { readFile, unlink } from 'node:fs/promises';
 import { posix } from 'node:path';
 import { equalProcessStart } from '../../processes/ownership/types';
-import { HAPPIER_JOBS_SLICE_NAME, setGuardSessionMemoryHigh, sessionScopeExitEvidencePath } from './systemdUserResourceGovernor';
+import { isManagedSessionSlice, setGuardSessionMemoryHigh, sessionScopeExitEvidencePath } from './systemdUserResourceGovernor';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readGuardSessionTitle } from '../../guard/readGuardSessionTitle';
@@ -153,7 +153,7 @@ export function createSessionMemoryCeiling(input: SessionMemoryCeilingInput) {
       || !prefix?.startsWith('/') || prefix.split('/').some(part => part === '..' || part === '.')) return null;
     // The root owner joins physical launch custody to this Session and runner generation.
     // A fresh launch unit need not encode the subsequently accepted Session identity.
-    if (posix.basename(posix.dirname(prefix)) !== HAPPIER_JOBS_SLICE_NAME) return null;
+    if (!isManagedSessionSlice(posix.basename(posix.dirname(prefix)))) return null;
     return { path: posix.join(native.cgroupRoot ?? '/sys/fs/cgroup', prefix), unit: posix.basename(prefix) };
   };
   const same = (a: SessionMemoryCeilingIdentity, b: SessionMemoryCeilingIdentity) => a.tracked === b.tracked

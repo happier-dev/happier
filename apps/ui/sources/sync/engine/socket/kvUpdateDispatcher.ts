@@ -2,6 +2,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { invalidateAccountKvBulkReads } from '@/sync/api/account/apiKv';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { REQUESTER_MACHINE_NOTICE_PREFIX } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
+import { INSTALLED_BACKUP_OUTCOMES_KV_PREFIX_V1 } from '@happier-dev/protocol/deployments/installedBackupOutcomesV1';
 import { SCM_REVIEWED_MARKS_KV_PREFIX } from '@happier-dev/protocol/scm/reviewedMarks';
 import { isUsageSourceDismissalsKvKey } from '@happier-dev/protocol/usage/usageSources';
 import { handleTodoKvBatchUpdate } from '@/sync/engine/social/syncFeed';
@@ -58,6 +59,7 @@ const SELF_CONTAINED_PUSHED_KV_EXACT_KEYS = new Set<string>([
 const SELF_CONTAINED_PUSHED_KV_PREFIXES = [
     'workspace:handoff-tabs:v1:',
     REQUESTER_MACHINE_NOTICE_PREFIX,
+    INSTALLED_BACKUP_OUTCOMES_KV_PREFIX_V1,
     SCM_REVIEWED_MARKS_KV_PREFIX,
 ] as const;
 

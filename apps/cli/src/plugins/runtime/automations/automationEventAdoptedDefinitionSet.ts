@@ -636,12 +636,14 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
   }
 
   function listInput(paramsForPage: Readonly<{
+    definition?: AutomationEventSourcesListInputV1['definition'];
     cursor?: string;
     knownRevision?: string;
     checkpointRetirementCandidates?: readonly AutomationEventCheckpointRetirementCandidateV1[];
   }>): AutomationEventSourcesListInputV1 {
     return AutomationEventSourcesListInputV1Schema.parse({
       transport: params.transport,
+      ...(paramsForPage.definition === undefined ? {} : { definition: paramsForPage.definition }),
       pageSize,
       ...(paramsForPage.cursor === undefined ? {} : { cursor: paramsForPage.cursor }),
       ...(paramsForPage.knownRevision === undefined ? {} : { knownRevision: paramsForPage.knownRevision }),
@@ -706,13 +708,21 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
 
   async function readSnapshot(
     callerSignal = createEmptySignal(),
-  ): Promise<AutomationEventAdoptedDefinitionSetRefreshResultV1> {
+    definition?: NonNullable<AutomationEventSourcesListInputV1['definition']>,
+  ): Promise<
+    | Exclude<AutomationEventAdoptedDefinitionSetRefreshResultV1, Readonly<{ kind: 'adopted'; revision: string }>>
+    | Readonly<{ kind: 'snapshot'; snapshot: AdoptedSnapshot }>
+  > {
     const signal = AbortSignal.any([params.occurrenceSignal, callerSignal]);
     if (!await isCallerCurrent(signal)) return { kind: 'discarded', reason: 'notCurrent' };
     // Consume the pending push at read admission. A push during the read stays
     // dirty for the next consumer instead of being erased by its completion.
-    catalogInvalidated = false;
-    catalogRefreshConflictCode = null;
+    if (definition === undefined) {
+      catalogInvalidated = false;
+      catalogRefreshConflictCode = null;
+    }
+    // Exact reads share the canonical opener and validator, but neither consume
+    // invalidations nor replace the occurrence's complete adopted catalog.
     // Resolve material only when changed rows need opening. One immutable
     // snapshot covers every page; nothing becomes observable before the final
     // fresh Account check admits the complete candidate.
@@ -739,7 +749,8 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         const raw = await params.readStoredDefinitions({
           caller: params.caller,
           input: listInput({
-            ...(cursor === undefined && adopted !== null && !useAuthoritativeRead
+            ...(definition === undefined ? {} : { definition }),
+            ...(cursor === undefined && definition === undefined && adopted !== null && !useAuthoritativeRead
               ? { knownRevision: adopted.revision }
               : {}),
             ...(cursor === undefined ? {} : { cursor }),
@@ -755,7 +766,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         if (signal.aborted) return { kind: 'discarded', reason: 'notCurrent' };
         const conflictCode = readStoredDefinitionsConflictCode(error);
         if (conflictCode !== null) {
-          if (!catalogInvalidated) {
+          if (definition === undefined && !catalogInvalidated) {
             if (catalogRefreshConflictCode === null) {
               logger.warnLocalFile('Automation Event stored definitions read conflict; parking until invalidation', {
                 conflictCode,
@@ -777,7 +788,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           : { kind: 'discarded', reason: 'invalidPage' };
       }
       if (result.kind === 'unchanged') {
-        if (!firstPage || adopted === null || result.revision !== adopted.revision
+        if (!firstPage || definition !== undefined || adopted === null || result.revision !== adopted.revision
           || !isCanonicalUnsignedRevision(result.revision)) {
           return { kind: 'discarded', reason: 'invalidPage' };
         }
@@ -915,17 +926,16 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           candidate,
         );
         if (snapshot === null) return { kind: 'discarded', reason: 'invalidPage' };
-        if (
-          adopted !== null
-          && compareCanonicalUnsignedRevisions(expectedRevision, adopted.revision) < 0
-        ) {
-          return { kind: 'discarded', reason: 'cursorStale' };
+        if (definition === undefined) {
+          if (adopted !== null && compareCanonicalUnsignedRevisions(expectedRevision, adopted.revision) < 0) {
+            return { kind: 'discarded', reason: 'cursorStale' };
+          }
+          adopted = snapshot;
+          catalogRefreshFailed = false;
+          catalogRefreshConflictCode = null;
+          params.onAdopted?.();
         }
-        adopted = snapshot;
-        catalogRefreshFailed = false;
-        catalogRefreshConflictCode = null;
-        params.onAdopted?.();
-        return { kind: 'adopted', revision: expectedRevision };
+        return { kind: 'snapshot', snapshot };
       }
       if (seenCursors.has(result.nextCursor)) {
         return { kind: 'discarded', reason: 'invalidPage' };
@@ -1024,7 +1034,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
   async function refresh(signal = createEmptySignal()): Promise<AutomationEventAdoptedDefinitionSetRefreshResultV1> {
     const result = await readSnapshot(signal);
     catalogRefreshFailed = result.kind === 'discarded' && result.reason !== 'notCurrent';
-    return result;
+    return result.kind === 'snapshot' ? { kind: 'adopted', revision: result.snapshot.revision } : result;
   }
 
   function acquireAdoptedSnapshotRefresh(intent?: AutomationEventSourcesListInputV1['catalogRefresh']): AdoptedSnapshotRefresh {
@@ -1159,21 +1169,23 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     knownRevision?: string,
   ): Promise<AutomationEventAdoptedDefinitionPublicProjectionResultV1> {
     if (params.transport.kind === 'durablePush') return { kind: 'unavailable' };
-    const refreshed = await joinAdoptedSnapshotRefresh(signal);
+    // A conditional Home read can answer unchanged before selecting the row.
+    // Read the exact definition, then confirm a caller revision only if it exists.
+    const refreshed = await readSnapshot(signal, selector);
     if (refreshed.kind === 'discarded') {
       return refreshed.reason === 'conflict'
         ? { kind: 'unavailable', retryable: false, conflictCode: refreshed.conflictCode }
         : { kind: 'unavailable' };
     }
-    const snapshot = adopted;
-    if (snapshot === null) return { kind: 'unavailable' };
+    if (refreshed.kind !== 'snapshot') return { kind: 'unavailable' };
+    const snapshot = refreshed.snapshot;
 
     const { definition } = snapshot.definitionsByAdmissionKey.get(admissionKey(selector)) ?? {};
     const transport = definition?.observationTransport;
     const selected = definition !== undefined && transport?.kind === params.transport.kind
       && sameMaterialization(transport.watcherMaterializationRef, params.caller) ? definition : undefined;
     if (!await isCurrent(signal, snapshot.accountCurrentness)) return { kind: 'unavailable' };
-    if (selected !== undefined && knownRevision === snapshot.revision && refreshed.kind === 'unchanged') {
+    if (selected !== undefined && knownRevision === snapshot.revision) {
       return { kind: 'unchanged', revision: snapshot.revision };
     }
     return {

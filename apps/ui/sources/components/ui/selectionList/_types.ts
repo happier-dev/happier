@@ -223,6 +223,8 @@ export type SelectionListFilter = Readonly<{
      * what the filter covers is incomplete (a source still being read). Omitted: no dot.
      */
     presence?: 'online' | 'offline' | 'attention';
+    /** What the dot means, in the chip's accessible name: the dot itself is drawn, never read. */
+    presenceLabel?: string;
     /**
      * One quiet word after the value that says how it came to be the value ("Studio Mac  Auto": picked for
      * the viewer, not chosen by them). Never a count or a state; omit it for a value the viewer chose.
@@ -257,6 +259,10 @@ export type SelectionListFilter = Readonly<{
     /** The value is a placeholder ("Choose a machine") rather than a choice. */
     muted?: boolean;
     options?: ReadonlyArray<SelectionListFilterOption>;
+    /** A search field in the shared options list. Omit for short, one-tap choices. */
+    searchPlaceholder?: string;
+    /** Open the shared chooser as a sheet at the phone breakpoint. */
+    phonePresentation?: 'sheet';
     /** Status shown beneath the choice list. */
     resultHint?: string;
     selectedId?: string | null;
@@ -379,12 +385,13 @@ export type SelectionListProps = Readonly<{
      * same input — one query, one ref, one `aria-controls`/`aria-activedescendant`
      * relationship, one scroll owner — beneath the results, for keyboard-seated
      * surfaces where the field must stay directly above the software keyboard.
+     * 'body' scrolls the input after the body header and before the rows.
      * `'field'` keeps it above the rows
      * as a bordered field on the rows' edge, with `inputAside` beside it (an
      * add field and its Invite). No placement creates a second TextInput or a
      * second query state.
      */
-    inputPlacement?: 'top' | 'bottom' | 'field';
+    inputPlacement?: 'top' | 'bottom' | 'field' | 'body';
     /** With `inputPlacement: 'field'`: the one control beside the field, outside its border. */
     inputAside?: React.ReactNode;
     /**
@@ -473,8 +480,11 @@ export type SelectionListProps = Readonly<{
      * Receives the current input string.
      */
     onCommitInputValue?: (input: string) => void;
-    /** Called when the user explicitly closes (Escape after stack drains). */
-    onRequestClose: (context?: ActionExecutorContext) => void;
+    /**
+     * Called when the user explicitly closes (Escape after stack drains). Omit it for a list embedded in a surface
+     * that owns its own dismissal: the list then offers no Close of its own, to people or agents.
+     */
+    onRequestClose?: (context?: ActionExecutorContext) => void;
     /** Render keyboard hints only with a detected hardware keyboard; false opts out even on desktop. */
     keyboardHintsEnabled?: boolean;
     /**

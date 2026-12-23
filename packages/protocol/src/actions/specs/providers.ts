@@ -2,10 +2,10 @@ import type { ApprovalActionReference } from '../actionApprovalPresentation.js';
 import { readApprovalConnectedAccountTarget, readApprovalAgentReference } from '../actionApprovalValueReferences.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1 as inputs, PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 as outputs,
-  isProviderActionMachineRequiredV1, resolveProviderActionExecutionPlacementsV1, parseProviderActionRequestV1, type ProviderActionIdV1 } from '../../providers/providerActionsV1.js';
+  isProviderActionMachineRequiredV1, resolveProviderActionExecutionPlacementsV1, readRequesterProviderMachineCatalogDemandV1, readProviderMachineActionAdmissionV1, parseProviderActionRequestV1, type ProviderActionIdV1 } from '../../providers/providerActionsV1.js';
 import type { ActionInputFieldHint, PreNormalizedActionSpec } from '../actionSpecs.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { isProviderBatchActionIdV1, PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 as batchAction } from '../../providers/providerActionIdsV1.js';
+import { isProviderBatchActionIdV1, PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 as batchAction, selectedProviderConnectionInputKeyV1 } from '../../providers/providerActionIdsV1.js';
 import { ProviderEndpointUrlSyntaxSchema } from '../../providers/endpointUrlSchema.js';
 import { ProviderPublicHeadersV1Schema } from '../../providers/publicHeadersSchema.js';
 import { ProviderEndpointOverrideV1Schema } from '../../providers/connections/v1.js';
@@ -169,7 +169,10 @@ function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[]
     ...(id === batchAction.results ? [{ path: 'batch.cursor', title: 'Next results page', widget: 'text' }] as const : []),
   ];
   if (id === 'providers.binding.status') return [
-    { path: 'machineId', title: 'Computer', widget: 'text', required: true },
+    { path: 'machineId', title: 'Computer', widget: 'text' },
+    { path: 'scope', title: 'Account scope', widget: 'text' },
+    { path: 'connectionId', title: 'Saved Provider connection', widget: 'text' },
+    { path: 'modelId', title: 'Model', widget: 'text' },
     { path: 'sessionId', title: 'Owned Session', widget: 'text' },
     { path: 'agentTargetKey', title: 'Agent for an explicit pairing', widget: 'text' },
     { path: 'selection', title: 'Explicit model selection', widget: 'json' },
@@ -226,15 +229,12 @@ function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[]
 type ProviderActionSpec<Id extends ProviderActionIdV1> = PreNormalizedActionSpec & Readonly<{
   id: Id; inputSchema: (typeof inputs)[Id]; outputSchema: (typeof outputs)[Id];
 }>;
-const machineProviderCatalogContentDemand: NonNullable<PreNormalizedActionSpec['requesterAccountContentDemandForInput']> = (input, context) => {
-  const target = context.externalActionTarget;
-  return target?.kind === 'machine' && input !== null && typeof input === 'object'
-    && 'machineId' in input && input.machineId === target.machineId ? 'own-account' : false;
-};
 function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summary: string, options: Readonly<{
-  danger?: boolean; read?: boolean; external?: boolean; confirm?: boolean; machineAccountCatalog?: true;
+  danger?: boolean; read?: boolean; external?: boolean; confirm?: boolean;
 }>): ProviderActionSpec<Id> {
   const inputHints = { description: summary, fields: providerFields(id) };
+  const machineAdmission = readProviderMachineActionAdmissionV1(id);
+  const selectedConnectionInputKey = selectedProviderConnectionInputKeyV1(id);
   return {
     id, approvalPolicy: { uiConfirmation: options.confirm ? 'policy' : 'direct',
       ...(id === 'providers.models.experimental.confirm' ? { retainUiFieldIntent: true } : {}),
@@ -247,7 +247,15 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
     } } : {}),
     returnsContent: 'none',
     sideEffectClass: options.external ? 'external' : options.read ? 'read' : 'write',
-    ...(options.machineAccountCatalog ? { requesterAccountContentDemandForInput: machineProviderCatalogContentDemand } : {}),
+    // Home, CLI and UI read the generic declaration; the Provider Action owner decides it.
+    ...(machineAdmission || selectedConnectionInputKey ? { originalExecution: {
+      ...(machineAdmission ? { machineAdmission } : {}),
+      ...(selectedConnectionInputKey ? { selectedProviderConnectionInputKey: selectedConnectionInputKey } : {}),
+    } } : {}),
+    requesterAccountContentDemandForInput: (input, context) => {
+      const target = context.externalActionTarget;
+      return target?.kind === 'machine' && readRequesterProviderMachineCatalogDemandV1(id, input, target.machineId);
+    },
     requiredAuthority: 'account_automation', executionPlacement: isProviderActionMachineRequiredV1({ actionId: id }) ? 'machine' : 'account', placements: [],
     executionPlacementForInput: input => isProviderActionMachineRequiredV1(parseProviderActionRequestV1(id, input)) ? 'machine' : 'account',
     executionPlacements: resolveProviderActionExecutionPlacementsV1(id),
@@ -280,7 +288,7 @@ function createProviderActionSpecsV1() {
   providerSpec('providers.gateways.choose', 'Choose a gateway contribution',
     'Choose an admitted gateway contribution without creating a connection. Several candidates require an explicit qualified contribution key.', { read: true }),
   providerSpec('providers.connections.describe', 'List Provider connections',
-    'See saved Account Providers, with optional setup and readiness on a machine.', { read: true, machineAccountCatalog: true }),
+    'See saved Account Providers, with optional setup and readiness on a machine.', { read: true }),
   providerSpec('providers.connections.create_contribution', 'Add Provider from a plugin',
     'Connect a Provider that an installed plugin offers.', { danger: true }),
   providerSpec('providers.connections.create_custom', 'Add custom Provider',
@@ -302,9 +310,9 @@ function createProviderActionSpecsV1() {
   providerSpec('providers.connections.secrets.bind', 'Choose Provider credential',
     'Choose which saved secret a Provider connection signs in with.', { danger: true }),
   providerSpec('providers.models.list', 'List Provider models',
-    'See the models a Provider connection offers.', { read: true, machineAccountCatalog: true }),
+    'See the models a Provider connection offers.', { read: true }),
   providerSpec('providers.models.projection', 'Read models in the model picker',
-    'See the models the model picker shows for an agent, across its Providers.', { read: true, machineAccountCatalog: true }),
+    'See the models the model picker shows for an agent, across its Providers.', { read: true }),
   providerSpec('providers.models.refresh', 'Refresh Provider models',
     'Ask a Provider for its current list of models.', { danger: true, external: true }),
   providerSpec('providers.models.manual.add', 'Add Provider models by name',
@@ -330,9 +338,9 @@ function createProviderActionSpecsV1() {
   providerSpec('providers.probe', 'Test Provider connection',
     'Check that a Provider connection, saved or still being set up, can be reached and signs in.', { danger: true, external: true }),
   providerSpec('providers.usage.refresh', 'Refresh Provider usage',
-    'Read current spend and credits for a saved Provider connection or a selected personal connected account source.', { read: true }),
+    'Read current spend and credits for a saved Provider connection or a selected personal connected account source. Use Account scope for a saved connection with Account credentials.', { read: true }),
   providerSpec('providers.binding.status', 'Check agent and Provider pairing',
-    'Check the Provider pairing. Supply machineId and sessionId to read the owned Session pairing and, when changed, receive the exact providerBindingSecurityChangeConfirmationV1 for session.runtime.refresh.', { read: true }),
+    'Check compatibility for a saved Account connection, or provide a Machine and owned Session to check the exact launch pairing and obtain its runtime refresh confirmation if changed.', { read: true }),
   providerSpec('providers.legacy.prepare', 'Prepare credentials from an earlier version',
     'Get the credentials of a profile from an earlier version of Happier ready to become a Provider connection.', { danger: true }),
   providerSpec('providers.defaults.set', 'Set default Provider model',

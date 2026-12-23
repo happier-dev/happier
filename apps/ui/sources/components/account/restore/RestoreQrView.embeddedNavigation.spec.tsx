@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import type { IModal } from '@/modal';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
@@ -18,6 +19,7 @@ import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppR
 import { createServerAccountConnectionProbeHttpResponse } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
 import { t } from '@/text';
+import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 
 installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('restore_requester_navigation', { preserveGenerations: true });
@@ -48,6 +50,7 @@ vi.mock('react-native-reanimated', async () => {
 });
 
 await initializeRealAppRuntimeForTests();
+const enrolledHomeOpening = await import('@/auth/pairing/openEnrolledHome');
 const profiles = await import('@/sync/domains/server/serverProfiles');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -98,9 +101,14 @@ function setPairingFeatures(connection: typeof descriptor) {
     tryWriteServerEnabledBitInPlace(features, 'auth.pairing.boundQrV2', true);
 }
 
-async function mount(props: Partial<React.ComponentProps<typeof RestoreQrView>> = {}) {
+async function mount(
+    props: Partial<React.ComponentProps<typeof RestoreQrView>> = {},
+    returnTo?: string,
+) {
     const screen = await renderScreen(<AuthProvider initialCredentials={null}>
-        <RestoreQrView embedded entryIntent="enter_home" targetProfileId={profileId} {...props} />
+        <WizardAuthReturnRouteContext.Provider value={returnTo ? { returnTo, abandon: vi.fn() } : null}>
+            <RestoreQrView embedded entryIntent="enter_home" targetProfileId={profileId} {...props} />
+        </WizardAuthReturnRouteContext.Provider>
     </AuthProvider>);
     await vi.waitFor(() => expect(screen.findByTestId('restore-requester-qr')).not.toBeNull());
     link = readRenderedQrLink(screen) ?? '';
@@ -302,6 +310,35 @@ describe('RestoreQrView known-target requester QR', () => {
         await seedHome();
     });
 
+    function focusedFeatureReads(): number {
+        return homes.requests.filter(request => request.serverId === focusedProfileId
+            && (request.path === '/v1/features' || request.path === '/v1/features/authenticated')).length;
+    }
+
+    it('reads the focused Home features for the standalone recovery footer', async () => {
+        resetServerFeaturesClientForTests();
+        const recoveryFeatures = createRootLayoutFeaturesResponse();
+        tryWriteServerEnabledBitInPlace(recoveryFeatures, 'auth.recovery.providerReset', true);
+        homes.answer(focusedProfileId, '/v1/features', { body: recoveryFeatures });
+        homes.answer(focusedProfileId, '/v1/features/authenticated', { body: recoveryFeatures });
+        const before = focusedFeatureReads();
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}>
+            <RestoreQrView entryIntent="enter_home" />
+        </AuthProvider>);
+        await vi.waitFor(() => expect(screen.findHostByTestId('restore-open-lost-access')).not.toBeNull());
+        expect(focusedFeatureReads() - before).toBe(1);
+    });
+
+    it('registers the embedded requester QR without a focused Home features read', async () => {
+        resetServerFeaturesClientForTests();
+        const before = focusedFeatureReads();
+        const screen = await mount();
+        expect(parseHomeQrInviteDeepLink(link)?.invite.home).toEqual(descriptor);
+        expect(registeredPublicKey).toBeTruthy();
+        expect(screen.findHostByTestId('restore-open-lost-access')).toBeNull();
+        expect(focusedFeatureReads() - before).toBe(0);
+    });
+
     it('keeps the pairing-link way in the row before the invite arrives and cannot open it early', async () => {
         const codeStart = createDeferred<Response>();
         pendingCodeStart = codeStart.promise;
@@ -338,6 +375,9 @@ describe('RestoreQrView known-target requester QR', () => {
         await act(async () => details?.props.onPress());
         expect(screen.getTextContent()).toContain(t('connect.pairingLinkSecurityWarning'));
         expect(screen.findByTestId('restore-requester-link-value')?.props.value).toBe(link);
+        // PQ row 58: the step column runs over the planet, so the opened link stands on the column's glass.
+        expect(screen.findAllByType(GlassSurface).some((surface) =>
+            surface.findAll((node) => node.props.testID === 'restore-requester-link').length > 0)).toBe(true);
         await screen.pressByTestIdAsync('restore-requester-link-copy');
         expect(boundary.copy).toHaveBeenCalledWith(link);
     });
@@ -384,7 +424,7 @@ describe('RestoreQrView known-target requester QR', () => {
             }],
         };
         let reloadCatalog: () => void = () => {};
-        const Ways = ({ leading, approvalVisible }: { leading: React.ReactNode; approvalVisible?: boolean }) => {
+        const Ways = ({ leading, approvalVisible }: { leading?: React.ComponentProps<typeof WelcomeDecisionPanel>['waysLeading']; approvalVisible?: boolean }) => {
             const [reloading, setReloading] = React.useState(false);
             reloadCatalog = () => setReloading(true);
             return <WelcomeDecisionPanel showGreeting={false} restoreWays restoreApprovalVisible={approvalVisible} waysLeading={leading}
@@ -515,6 +555,23 @@ describe('RestoreQrView known-target requester QR', () => {
         expect(boundary.preventRemove).toHaveBeenLastCalledWith(false);
         expect(boundary.preventRemove.mock.invocationCallOrder.at(-1)!).toBeLessThan(boundary.replace.mock.invocationCallOrder[0]!);
     });
+    it('leaves the root-owned protected destination available after the approved QR signs in', async () => {
+        // RootLayoutRedirectGate provides this return entry when opening a protected page.
+        const returnTo = '/?' + new URLSearchParams({
+            onboardingDestination: JSON.stringify(['/settings/account', profiles.resolveServerProfileScopeIdForIdentifier(profileId), false, 'known-home-account']),
+        });
+        browser.reconfigureUrl('https://app.happier.dev' + returnTo);
+        boundary.replace.mockImplementationOnce((href: string) => browser.window.history.replaceState(null, '', href));
+        const openOwner = vi.spyOn(enrolledHomeOpening, 'openEnrolledHomeOrReturnToShell');
+        onTestFinished(() => { openOwner.mockRestore(); });
+        await mount({}, returnTo);
+        await act(async () => poll.resolve(await authorized()));
+        await vi.waitFor(() => expect(openOwner).toHaveBeenCalledOnce());
+        await act(async () => { expect(await openOwner.mock.results[0]!.value).toBe('opened'); });
+        await flushHookEffects();
+        expect(browser.window.location.pathname + browser.window.location.search).toBe(returnTo);
+    });
+
     it('retries the exact retained profile when opening enter_home is initially blocked', async () => {
         await mount();
         const setItem = browser.window.Storage.prototype.setItem;

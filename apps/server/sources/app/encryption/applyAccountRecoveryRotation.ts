@@ -15,6 +15,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { auth } from '@/app/auth/auth';
+import { TeamArtifactKeyHandoffRequiredError, withdrawAccountTeamArtifactRecipientsInTx } from '@/app/artifacts/artifactTeamCustody';
 import { issueKeyChallengeV2, readAccountContinuationProof } from '@/app/auth/keyChallengeV2';
 import { PasswordHashOverloadedError } from '@/app/auth/password/passwordHashAdmission';
 import {
@@ -75,7 +76,12 @@ export async function applyAccountRecoveryRotation(
             throw error;
         }
     }
-    return await inTx(tx => applyAccountRecoveryRotationInTx(tx, principal, request, env, verifiedPasswordDigest));
+    try {
+        return await inTx(tx => applyAccountRecoveryRotationInTx(tx, principal, request, env, verifiedPasswordDigest));
+    } catch (error) {
+        if (error instanceof TeamArtifactKeyHandoffRequiredError) return { status: error.code };
+        throw error;
+    }
 }
 
 async function applyAccountRecoveryRotationInTx(
@@ -155,6 +161,9 @@ async function applyAccountRecoveryRotationInTx(
     if (!await proof.verify(decodeBase64(mlDsa65Pk, 'base64url'))
         || !await verifyAccountRecoveryRotationBindingV1({ binding: facts, possessionSignature }, { homeId, accountId, ed25519Pk: locator })
         || !await proof.consumeInTx(tx)) return { status: 'invalid_proof' };
+
+    // A handoff refusal rolls back challenge consumption together with the mutation.
+    await withdrawAccountTeamArtifactRecipientsInTx(tx, accountId);
 
     if (passwordEnvelope !== null && password.revision !== null
         && !await replacePasswordEnvelopeForRecoveryRotationInTx(tx, { accountId, password, envelope: passwordEnvelope })) {

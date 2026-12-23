@@ -27,6 +27,13 @@ export function readExecutionRunWorkflowReviewContext(controller?: ExecutionRunB
   };
 }
 
+export function readReviewFindingsMaterializationError(
+  materialization: ReviewRunMaterialization | undefined,
+): ExecutionRunState['error'] {
+  if (!materialization || materialization.status === 'materialized') return undefined;
+  return { code: 'review_comment_materialization_failed', message: 'Review findings could not all be persisted' };
+}
+
 /** Both bounded completion and retained turns persist through the incumbent ReviewComment owner. */
 export async function materializeReviewFindings(args: Readonly<{
   run: ExecutionRunState;

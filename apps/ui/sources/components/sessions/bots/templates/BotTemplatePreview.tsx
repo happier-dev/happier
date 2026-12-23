@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { BotTemplateContentV1, BotTemplateSkillV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
@@ -32,13 +33,17 @@ export type BotTemplatePreviewProps = Readonly<{
 type SkillFile = BotTemplateSkillV1['entries'][number];
 
 /** Instructions and carried files share one closed-by-default inspection control. */
-function BotTemplateDisclosure(props: Readonly<{
-    children: React.ReactNode; title: string; description?: string; testID: string; icon?: React.ReactNode;
+/** A row that opens its content in place; the closed row carries its summary and detail. */
+export function BotTemplateDisclosure(props: Readonly<{
+    children: React.ReactNode; title: string; description?: string; detail?: string; testID: string; icon?: React.ReactNode; belowHeader?: React.ReactNode;
 }>) {
     const [expanded, setExpanded] = React.useState(false);
     return <ExpandableItem expanded={expanded} onExpandedChange={setExpanded} testID={`${props.testID}:disclosure`}
-        header={({ headerProps }) => <Item {...headerProps} testID={props.testID}
-            title={props.title} subtitle={props.description} icon={props.icon} showChevron={false} />}>
+        header={({ headerProps }) => <>
+            <Item {...headerProps} testID={props.testID}
+                title={props.title} subtitle={props.description} detail={props.detail} icon={props.icon} showChevron={false} />
+            {props.belowHeader}
+        </>}>
         {expanded ? props.children : null}
     </ExpandableItem>;
 }
@@ -139,7 +144,7 @@ export function BotTemplateExampleRows({ example, identity, pet }: Readonly<{
         </View>
     </ItemGroup>;
 }
-const NEED_KINDS = [
+export const SETUP_NEED_KINDS = [
     { kind: 'software', icon: 'terminal', label: 'botTemplates.kindSoftware' },
     { kind: 'connectedAccounts', icon: 'user-circle', label: 'botTemplates.kindAccount' },
     { kind: 'mcpServers', icon: 'plug', label: 'botTemplates.kindMcp' },
@@ -163,7 +168,7 @@ export function botTemplateNeedLine(need: Need) {
  * anything is created (MCP definitions stay visible, never folded).
  */
 export function BotTemplatePreview({ content, onDownloadFile, showNeeds = true }: BotTemplatePreviewProps) {
-    const needs = NEED_KINDS.flatMap(({ kind, icon, label }) => content.needs[kind].map((need: Need) => ({ kind, icon, label, need })));
+    const needs = SETUP_NEED_KINDS.flatMap(({ kind, icon, label }) => content.needs[kind].map((need: Need) => ({ kind, icon, label, need })));
     const channels = content.needs.channels ?? [];
     return <>
         <BotTemplateExampleRows example={content.workedExample} identity={content.identity} pet={content.pet} />
@@ -189,13 +194,13 @@ export function BotTemplatePreview({ content, onDownloadFile, showNeeds = true }
         </ItemGroup> : null}
         <BotTemplateSuggestedAutomationRows workflows={content.pausedWorkflows} />
         <BotTemplateInstructions>
-            <SectionContentRow><MarkdownView testID="bot-template-instructions-document" markdown={content.instructions.markdown} selectable /></SectionContentRow>
+            <SectionContentRow><MarkdownView testID="bot-template-instructions-document" markdown={readRoleInlineInstructionsV1(content.startsAs.role.instructions)} selectable /></SectionContentRow>
         </BotTemplateInstructions>
         {content.memoryRules.length > 0 ? <ItemGroup title={t('botTemplateRecipient.memoryRules')}>
             {content.memoryRules.map(rule => <Item key={rule.key} title={rule.text} subtitle={rule.topic} icon={<Icon name="brain" />} showChevron={false} />)}
         </ItemGroup> : null}
-        {content.skills.length > 0 ? <ItemGroup title={t('botTemplateRecipient.skills')}>
-            {content.skills.map(skill => <PreviewSkill key={skill.key} skill={skill} onDownloadFile={onDownloadFile} />)}
+        {content.startsAs.skills.length > 0 ? <ItemGroup title={t('botTemplateRecipient.skills')}>
+            {content.startsAs.skills.map(skill => <PreviewSkill key={skill.key} skill={skill} onDownloadFile={onDownloadFile} />)}
         </ItemGroup> : null}
     </>;
 }

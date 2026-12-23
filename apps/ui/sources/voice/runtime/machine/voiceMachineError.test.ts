@@ -330,6 +330,7 @@ describe('classifyRealtimeProviderFailure', () => {
         ['agent_signed_out', 'authentication_required', 'connect_agent'],
         ['credential_unavailable', 'provider_auth_invalid', 'review_credentials'],
         ['credential_access_review_required', 'provider_auth_invalid', 'review_credentials'],
+        ['plugin_voice_credential_access_unavailable', 'provider_auth_invalid', 'review_credentials'],
         ['realtime_agent_update_required', 'provider_setup_required', 'open_settings'],
         ['update_required', 'update_required', 'update_agent_runtime'],
     ])('shares the canonical recovery for %s', (code, kind, recoveryAction) => {

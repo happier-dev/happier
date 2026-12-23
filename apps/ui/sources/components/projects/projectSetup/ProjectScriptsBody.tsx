@@ -68,6 +68,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useProjectSetupShareEntry } from './ProjectSetupShareSheet';
 import { parseProjectSourceSetupLink, projectSourceRoute } from '@/components/projects/sources/projectSourceNavigation';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
@@ -544,6 +545,9 @@ export function ProjectScriptsContent(
   );
 }
 
+const selectMachineSentenceName = (machine: Machine | null): string | null =>
+  machine ? getMachineSentenceName(machine) : null;
+
 /** Declared scripts in declaration order, Setup first because it gates the rest (lab PAGE / RAIL). */
 function DeclaredScripts(
   props: Readonly<{
@@ -571,13 +575,12 @@ function DeclaredScripts(
     children?: React.ReactNode;
   }>,
 ) {
-  const machine = useServerScopedMachine(
-    props.workspace.serverId,
-    props.workspace.machineId,
-  );
   const machineName =
-    (machine ? getMachineSentenceName(machine) : null) ??
-    props.workspace.machineId;
+    useServerScopedMachine(
+      props.workspace.serverId,
+      props.workspace.machineId,
+      selectMachineSentenceName,
+    ) ?? props.workspace.machineId;
   const scripts = Object.entries(props.manifest.scripts ?? {});
   const hasPortable = scripts.some(([, declaration]) => declaration.execution === 'portable');
   // One read of the checkout's worker preference serves the Workers row and every Run on check.

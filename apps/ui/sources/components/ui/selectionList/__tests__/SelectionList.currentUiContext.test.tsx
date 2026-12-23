@@ -111,6 +111,32 @@ describe('SelectionList mounted commands', () => {
         expect(close).toHaveBeenCalledOnce();
     });
 
+    it('offers no Close for a list embedded in a surface that owns its own dismissal', async () => {
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://selection-embedded.test', accountId: 'account-a' }],
+            route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const rootStep: SelectionListStep = { id: 'root', inputPlaceholder: 'Search', sections: [{ kind: 'static', id: 'who', options: [
+            { id: 'codex', label: 'Codex' },
+        ] }] };
+        const cancel = vi.fn();
+        function Sheet() {
+            useCurrentUiContextLocalCommands([{ key: 'sheet.cancel', title: 'Cancel', description: 'sheet.cancel', invoke: cancel }]);
+            return <SelectionList rootStep={rootStep} onSelect={() => {}} currentUiContextCommandScope="embedded.who" disableTransitions />;
+        }
+        await renderMountedCurrentUiContext(<Sheet />);
+        const commands = readCurrentUiContextActionReader({ surface: 'agent' })!.readCurrentUiContext()!.commands;
+        const descriptions = commands.map(command => command.description ?? '');
+        expect(descriptions.some(description => description.startsWith('embedded.who.activate'))).toBe(true);
+        expect(descriptions.some(description => description.startsWith('embedded.who.close'))).toBe(false);
+        // The way out is the sheet's own: its Cancel stays offered and works.
+        const executor = createDefaultActionExecutor();
+        const way = commands.find(command => command.description === 'sheet.cancel')!;
+        await act(async () => { expect(await executor.execute(ACTION_ID_FAMILIES_V1.current_ui_context[1],
+            { commandId: way.id }, { surface: 'agent' })).toMatchObject({ ok: true }); });
+        expect(cancel).toHaveBeenCalledOnce();
+    });
+
     it('opens the opted-in filter chip from an agent and retires choices when UI closes it', async () => {
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://filter-command.test', accountId: 'account-a' }],
             route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });

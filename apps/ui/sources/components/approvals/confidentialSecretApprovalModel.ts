@@ -9,6 +9,7 @@ import { ComputerSecretFillRequestV1Schema, SecretFillSettlementV1Schema, type S
 import { resolvePermissionDisabledMessage } from '@/components/tools/shell/permissions/permissionDisabledMessage';
 import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageReadFailure';
 import { t } from '@/text';
+import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 
 type Binding<T> = T extends PrivateSecretContinuationV1
@@ -63,7 +64,7 @@ function readDeclaredInputTitle(actionId: string, path: string): string | null {
     const id = ActionIdSchema.safeParse(actionId);
     if (!id.success) return null;
     const title: unknown = getActionSpec(id.data).inputHints?.fields?.find(field => field.path === path)?.title;
-    if (typeof title === 'string') return title;
+    if (typeof title === 'string') return localizeBuiltinInputFieldTitle(title);
     const fallback = title && typeof title === 'object' ? Reflect.get(title, 'fallback') : null;
     return typeof fallback === 'string' ? fallback : null;
 }

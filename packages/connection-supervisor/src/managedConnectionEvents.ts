@@ -1,7 +1,7 @@
 import type { ManagedConnectionFailure, ManagedConnectionReason, ManagedConnectionState, ReadinessProbeResult, TransportDisconnectEvent } from './managedConnectionTypes.js';
 
 export function readManagedConnectionFailureError(state: ManagedConnectionState): (Error & ManagedConnectionFailure) | null {
-  return state.phase === 'offline' && state.failure
+  return state.phase === 'offline' && state.failure?.retryable === false
     ? Object.assign(new Error('Connection failed'), state.failure)
     : null;
 }

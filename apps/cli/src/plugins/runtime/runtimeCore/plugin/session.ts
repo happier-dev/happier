@@ -24,7 +24,7 @@ import type {
     RuntimeTurnPromptMeta,
     RuntimeTurnSessionOpenIntent,
     RuntimeRollbackBoundaryObservation,
-} from '@/agent/runtime/turns/runtimeTurnOperations';
+} from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import {
     normalizeBuiltInAgentId,
     resolveContributionCatalogAgentId,
@@ -44,6 +44,7 @@ import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendi
 import { isSessionModelRefSourceBound, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { SessionModelSelectionResolutionError, SessionModelSelectionV1Schema, resolveSessionModelSelectionInputRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
+import { projectAgentSessionModelsSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import type {
   AgentSessionConfigurationSnapshot,
@@ -148,6 +149,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     initialRuntime: NativeAgentSessionRuntimeCreation;
     recreateOperations?: (
         intent: RuntimeTurnSessionOpenIntent,
+        selection: HostSessionRuntimeFactoryParams['replacementPersonalModelSelection'],
     ) => Promise<NativeAgentSessionRuntimeCreation>;
 }>): PluginRuntimeHookOperations & Readonly<{
     setRuntimeReplacementLifecycle?: (lifecycle: HostRuntimeReplacementLifecycle) => void;
@@ -204,12 +206,13 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     const bindCatalog = <Snapshot,>(readSource: () => Readonly<{
         read(): Snapshot;
         subscribe(handler: (snapshot: Snapshot) => void): Readonly<{ dispose(): void | Promise<void> }>;
-    }> | undefined, empty: Snapshot, project: (snapshot: Snapshot) => Snapshot = (next) => next) => {
-        let snapshot = empty;
+    }> | undefined, empty: Snapshot, project: (snapshot: Snapshot) => Snapshot = (next) => Object.freeze({ ...next })) => {
+        const emptySnapshot = Object.freeze(empty);
+        let snapshot = emptySnapshot;
         const subscribers = new Set<(snapshot: Snapshot) => void>();
         let subscription: Readonly<{ dispose(): void | Promise<void> }> | null = null;
         const publish = (next: Snapshot): void => {
-            snapshot = Object.freeze({ ...next });
+            snapshot = next;
             for (const subscriber of Array.from(subscribers)) subscriber(snapshot);
         };
         const detach = (): void => {
@@ -220,7 +223,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         const attach = (): void => {
             detach();
             const source = readSource();
-            if (!source) { publish(empty); return; }
+            if (!source) { publish(emptySnapshot); return; }
             const bindingEpoch = runtimeBindingEpoch;
             const apply = (next: Snapshot): void => {
                 if (!runtimeClosed && bindingEpoch === runtimeBindingEpoch) publish(project(next));
@@ -237,12 +240,9 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
             },
         }) : undefined;
         if (source) attach();
-        return { source, attach, detach, clear: () => publish(empty) };
+        return { source, attach, detach, clear: () => publish(emptySnapshot) };
     };
-    const models = bindCatalog<AgentSessionModelsSnapshot>(() => currentOperations.models, { models: null }, (snapshot) => ({
-        models: snapshot.models,
-        ...(snapshot.currentModelId === undefined ? {} : { currentModelId: snapshot.currentModelId }),
-    }));
+    const models = bindCatalog<AgentSessionModelsSnapshot>(() => currentOperations.models, { models: null }, projectAgentSessionModelsSnapshot);
     const modes = bindCatalog<AgentSessionModesSnapshot>(() => currentOperations.modes, { modes: null });
     const stableModels: AgentSessionModelsSource | undefined = models.source;
     const stableModes: AgentSessionModesSource | undefined = modes.source;
@@ -311,7 +311,9 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
 
     const recreateClosedRuntime = async (intent: RuntimeTurnSessionOpenIntent): Promise<boolean> => {
         if (!runtimeClosed) return false;
-        const nextRuntime = await params.recreateOperations?.(intent);
+        const nextRuntime = await params.recreateOperations?.(
+            intent, replacementLifecycle?.readPersonalModelSelection?.(),
+        );
         if (!nextRuntime) return false;
         const nextOperations = nextRuntime.operations;
         try {
@@ -1190,11 +1192,12 @@ export async function createNativeAgentHostSessionRuntimePlan(params: Readonly<{
                     );
                     const operations = bindReplaceableNativeAgentSessionOperations({
                         initialRuntime,
-                        recreateOperations: async (intent) => {
+                        recreateOperations: async (intent, replacementPersonalModelSelection) => {
                             return normalizeNativeAgentSessionRuntimeCreation(
                                 await params.createSessionRuntime(
                                     Object.freeze({ ...intent }),
-                                    { ...runtimeParams, metadata: runtimeParams.session.getMetadataSnapshot() ?? runtimeParams.metadata },
+                                    { ...runtimeParams, replacementPersonalModelSelection,
+                                        metadata: runtimeParams.session.getMetadataSnapshot() ?? runtimeParams.metadata },
                                 ),
                             );
                         },

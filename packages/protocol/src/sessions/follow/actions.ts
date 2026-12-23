@@ -5,7 +5,8 @@ import { GetSessionFollowResponseSchema, SetSessionFollowResponseSchema, RemoveS
 import { SetSessionFollowSourceResponseSchema } from './sessionFollowSourcesApi.js';
 import { FollowReceiverRefV1Schema, ChangeDeliveryMuteRequestV1Schema, ChangeDeliveryMuteResponseV1Schema, ListDeliveryMutesResponseV1Schema } from './sessionDeliveryMuteV1.js';
 import { FollowSourceRefV1Schema } from './sessionDeliveryMuteV1.js';
-import { SessionFollowRuleDefinitionV1Schema, SessionFollowRuleDefinitionStoredReadV1Schema, SessionFollowRuleIdV1Schema, SessionFollowRuleV1Schema, SetSessionFollowRuleRequestV1Schema, RemoveSessionFollowRuleRequestV1Schema, RemoveSessionFollowRuleResponseV1Schema } from './sessionFollowRuleV1.js';
+import { SessionFollowRuleIdV1Schema } from './sessionFollowRuleIdV1.js';
+import { SessionFollowRuleDefinitionV1Schema, SessionFollowRuleDefinitionStoredReadV1Schema, SessionFollowRuleV1Schema, SetSessionFollowRuleRequestV1Schema, RemoveSessionFollowRuleRequestV1Schema, RemoveSessionFollowRuleResponseV1Schema } from './sessionFollowRuleV1.js';
 import { FollowPolicyV1Schema } from './sessionFollowPolicyV1.js';
 import { PersonalFollowOnceV1Schema, PersonalRunFollowOnceSetV1Schema, AccountFollowRelationV1Schema } from './accountFollow.js';
 import { FollowSourceRelationV1Schema } from './sessionFollowSourcesApi.js';

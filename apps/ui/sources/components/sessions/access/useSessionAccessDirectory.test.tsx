@@ -32,6 +32,7 @@ function Probe(props: Readonly<{
     operations?: Readonly<Record<string, SessionAccessGrantOperationModel>>;
     teamId?: string;
     serverId?: string;
+    principalKinds?: Parameters<typeof useSessionAccessDirectory>[0]['principalKinds'];
 }>) {
     const value = useSessionAccessDirectory({
         scope: props.serverId ? { ...scope, serverId: props.serverId } : scope,
@@ -40,6 +41,7 @@ function Probe(props: Readonly<{
         operations: props.operations ?? NO_OPERATIONS,
         revision: 1,
         enabled: true,
+        principalKinds: props.principalKinds,
         ...(props.teamId ? { teamAddress: { serverId: scope.serverId, teamId: props.teamId } } : {}),
     });
     props.onValue(value);
@@ -165,6 +167,40 @@ describe('useSessionAccessDirectory', () => {
         expect(pendingRows[1]).toBe(idleRows[1]);
     });
 
+    it.each(['searchable', 'strict older'] as const)('finds a Team beyond the first page with a %s Home', async (home) => {
+        const firstPage = Array.from({ length: 50 }, (_, index) => team(`Ahead ${index}`));
+        const match = team('Yellow Horizon');
+        vi.mocked(runTeamAction).mockImplementation(async ({ input }) => {
+            const request = input as { query?: string; cursor?: string | null };
+            if (request.query && home === 'strict older') {
+                return { kind: 'failed', failure: { kind: 'invalid', code: 'invalid_team_input', retryable: false } };
+            }
+            const later = Boolean(request.query || request.cursor);
+            return { kind: 'succeeded', value: { items: later ? [match] : firstPage, nextCursor: later ? null : 'next' } } as never;
+        });
+        let latest!: SessionAccessDirectory;
+        const screen = await renderScreen(<Probe serverId={`team-search-${home}`} principalKinds={['team']}
+            onValue={(value) => { latest = value; }} />);
+        const source = () => latest.sections.find(section => section.kind === 'team')!;
+        const resolve = () => source().resolveCandidates!('Horizon', new AbortController().signal);
+        try {
+            await vi.waitFor(() => expect(source().candidates).toHaveLength(50));
+            let matches: readonly SessionAccessCandidateRowModel[] = [];
+            await act(async () => { matches = await resolve(); });
+            if (home === 'strict older') {
+                expect(matches).toEqual([]);
+                expect(source()).toMatchObject({ status: 'idle', hasMore: true });
+                await act(async () => latest.loadMore('team'));
+                await vi.waitFor(() => expect(source()).toMatchObject({ status: 'idle', hasMore: false }));
+                await act(async () => { matches = await resolve(); });
+            }
+            expect(matches.map(row => row.principal.displayName)).toEqual(['Yellow Horizon']);
+            expect(source().hasMore).toBe(false);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('keeps usable Groups when one Team fails, then retries that Team and loads another Group page', async () => {
         vi.mocked(runTeamAction).mockResolvedValue({
             kind: 'succeeded', value: { items: [team('team-a'), team('team-b')], nextCursor: null },
@@ -233,7 +269,7 @@ describe('useSessionAccessDirectory', () => {
             } as never);
 
         let latest!: SessionAccessDirectory;
-        await renderScreen(<Probe onValue={(value) => { latest = value; }} />);
+        await renderScreen(<Probe serverId="team-page-retry-home" onValue={(value) => { latest = value; }} />);
         await vi.waitFor(() => expect(latest.teamDirectoryStatus).toBe('ready'));
 
         await act(async () => {
@@ -266,7 +302,7 @@ describe('useSessionAccessDirectory', () => {
             counts: { members: 6, suspendedMembers: 0, groups: null, waitingInvitations: null },
         }], nextCursor: null } } as never);
         let latest!: SessionAccessDirectory;
-        await renderScreen(<Probe onValue={(value) => { latest = value; }} />);
+        await renderScreen(<Probe serverId="team-row-summary-home" onValue={(value) => { latest = value; }} />);
         await vi.waitFor(() => expect(latest.teamDirectoryStatus).toBe('ready'));
         const rows = await latest.sections.find((section) => section.kind === 'team')!
             .resolveCandidates!('', new AbortController().signal);

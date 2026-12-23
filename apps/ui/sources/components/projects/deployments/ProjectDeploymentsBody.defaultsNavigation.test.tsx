@@ -4,6 +4,10 @@ import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { AccountNoticeInvestigationBoundary } from '@/hooks/inbox/AccountNoticeInvestigationProvider';
+import {
+  readDeploymentProposedServiceEditDraft,
+  storeDeploymentProposedServiceEditDraft,
+} from './deploymentNavigation';
 
 const viewport = vi.hoisted(() => ({
   width: 1440,
@@ -102,6 +106,106 @@ describe('Project deployment defaults navigation', () => {
         ).not.toBeNull(),
       );
       expect(screen.findByTestId('project-deployments.environment.settings.lead')).toBeNull();
+    } finally {
+      await screen.unmount();
+      controller.retire();
+      router.resetParams();
+    }
+  });
+
+  it('consumes a pending proposed service edit draft when switching to a different Environment', async () => {
+    const detailA = createDeploymentEnvironmentDetailV1();
+    const detailB = createDeploymentEnvironmentDetailV1({
+      environment: { ...detailA.environment, id: 'env-other-b' },
+      content: { ...detailA.content, name: 'Staging' },
+    });
+    const scope = {
+      serverId: 'home',
+      accountId: 'account-owner',
+      projectSourceId: 'source-app',
+    };
+    const draftId = storeDeploymentProposedServiceEditDraft({
+      serverId: scope.serverId,
+      environmentId: detailA.environment.id,
+      proposedServiceEdit: {
+        expectedRevision: detailA.environment.revision,
+        edit: {
+          service: 'database',
+          change: { kind: 'postgresSharedPreloadLibraries', add: ['pg_stat_statements'] },
+        },
+        redeploy: true,
+      },
+    });
+    router.spies.setParams({
+      deploymentSettings: undefined,
+      deploymentEnvironment: detailA.environment.id,
+      deploymentServiceEditDraftId: draftId,
+    });
+
+    const controller = createDeploymentReadControllerV1({
+      scope,
+      transport: {
+        listEnvironments: async () => ({
+          ok: true,
+          value: {
+            items: [
+              { environment: detailA.environment, title: 'Production' },
+              { environment: detailB.environment, title: 'Staging' },
+            ],
+            nextCursor: null,
+          },
+        }),
+        readEnvironment: async (environmentId) => ({
+          ok: true,
+          value: environmentId === detailB.environment.id ? detailB : detailA,
+        }),
+        listHistory: async () => ({
+          ok: true,
+          value: { ok: true, items: [], nextCursor: null },
+        }),
+        readReceipt: async () => ({
+          ok: true,
+          value: createDeploymentReceiptDetailV1(),
+        }),
+      },
+    });
+    const lifetime = {
+      scope,
+      isCurrent: () => true,
+      onRetire: () => ({ dispose() {} }),
+    };
+    const screen = await renderScreen(
+      <AccountNoticeInvestigationBoundary>
+        <ProjectDeploymentsView
+          controller={controller}
+          demand={{ mounted: true, visible: true, focused: true }}
+          lifetime={lifetime}
+          serverId={scope.serverId}
+          accountId={scope.accountId}
+          sourceId={scope.projectSourceId}
+        />
+      </AccountNoticeInvestigationBoundary>,
+    );
+    try {
+      const otherRow = `project-deployments.rail.row.${detailB.environment.id}`;
+      await vi.waitFor(() => expect(screen.findByTestId(otherRow)).not.toBeNull());
+      expect(
+        readDeploymentProposedServiceEditDraft({
+          draftId,
+          serverId: scope.serverId,
+          environmentId: detailA.environment.id,
+        }),
+      ).not.toBeNull();
+
+      await screen.pressByTestIdAsync(otherRow);
+
+      expect(
+        readDeploymentProposedServiceEditDraft({
+          draftId,
+          serverId: scope.serverId,
+          environmentId: detailA.environment.id,
+        }),
+      ).toBeNull();
     } finally {
       await screen.unmount();
       controller.retire();

@@ -14,7 +14,11 @@ describe('workflow deletion trigger custody', () => {
       delete: async () => { effects.push('artifact'); return { ok: true }; },
     };
     const params = { artifactStore: store, encodeListCursor: () => '', assertDefinitionWriteAllowed: () => {},
-      removeWorkflowTriggers: async () => { effects.push('triggers'); if (retirementFails) throw new Error('offline'); } };
+      removeWorkflowTriggers: async () => {
+        effects.push('triggers');
+        if (retirementFails) throw new Error('offline');
+        return undefined;
+      } };
     const actions = createWorkflowDefinitionActions(params);
     await expect(actions.delete({ definitionId })).rejects.toThrow('offline');
     expect(effects).toEqual(['triggers']);

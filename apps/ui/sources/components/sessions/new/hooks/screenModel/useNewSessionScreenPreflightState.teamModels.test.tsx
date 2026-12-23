@@ -4,6 +4,7 @@ import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 
 import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
+import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { installNewSessionPreflightHarness, type PreflightCapabilityResponder } from '@/dev/testkit/harness/newSessionPreflightHarness';
 
 const capabilityRpc = vi.fn<PreflightCapabilityResponder>();
@@ -82,7 +83,7 @@ describe('new Session model source authority', () => {
         'uses the Team catalog for %s and resumes native/Account probing when the source changes', async (source) => {
             const agentTargetKey = 'agent:happier.agent.codex/codex';
             const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
-                id: 'resource-1', teamId: 'team-1', displayName: 'Team models', resourceRevision: 3,
+                id: 'resource-1', teamId: 'team-1', displayName: teamCredentialDisplayNameFixture('Team models'), resourceRevision: 3,
                 readiness: { kind: 'available' }, recoveryAction: null,
                 mayBroker: true, mayReceiveDirect: true, directMaterialState: 'never_delivered',
                 sessionUsePolicy: 'personal_allowed',

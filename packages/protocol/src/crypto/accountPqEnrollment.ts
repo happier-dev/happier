@@ -64,8 +64,10 @@ export type AccountPqEnrollmentMutationRequestV1 = z.infer<typeof AccountPqEnrol
 
 export const ROTATED_E2EE_REENABLE_UNAVAILABLE = 'rotated_e2ee_reenable_unavailable';
 
+const ACCOUNT_PQ_ENROLLMENT_CONFLICT = 'account_pq_enrollment_conflict';
+
 export const AccountPqEnrollmentConflictResponseSchema = lazyZodSchema(() => z.strictObject({
-  error: z.literal('account_pq_enrollment_conflict'),
+  error: z.literal(ACCOUNT_PQ_ENROLLMENT_CONFLICT),
   reason: z.optional(z.literal(ROTATED_E2EE_REENABLE_UNAVAILABLE)),
 }));
 
@@ -208,7 +210,11 @@ export async function enrollAccountFromRecoverySecretV1(input: AccountPqEnrollme
   if (!await credentialIsCurrent()) return;
   const prepare = async () => {
     const response = await mutate({ operation: 'prepare_pq_enrollment' });
-    if (!response) throw new Error('Account proof enrollment could not prepare');
+    if (response === null) {
+      throw Object.assign(new Error('Account proof enrollment could not prepare'), {
+        code: ACCOUNT_PQ_ENROLLMENT_CONFLICT,
+      });
+    }
     return response;
   };
   const prepared = await prepare();
@@ -238,7 +244,12 @@ export async function enrollAccountFromRecoverySecretV1(input: AccountPqEnrollme
       else if (changed) result = await submit(predecessorInstallations);
     }
     if (result === 'retired') return;
-    const admitted = result?.status === 'enrolled' && await verifyAccountPqEnrollmentV1(result.enrollment, expected);
+    if (result === null) {
+      throw Object.assign(new Error('Account proof enrollment did not admit the derived verification and recipient keys'), {
+        code: ACCOUNT_PQ_ENROLLMENT_CONFLICT,
+      });
+    }
+    const admitted = result.status === 'enrolled' && await verifyAccountPqEnrollmentV1(result.enrollment, expected);
     if (!admitted || admitted.binding.mlDsa65Pk !== keys.mlDsa65Pk || admitted.binding.xWingDraft11Pk !== keys.xWingDraft11Pk) {
       throw new Error('Account proof enrollment did not admit the derived verification and recipient keys');
     }

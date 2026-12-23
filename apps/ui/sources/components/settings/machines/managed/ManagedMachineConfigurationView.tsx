@@ -100,7 +100,7 @@ import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/
 import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
 import { createManagedConfiguratorDraft, refreshManagedConfiguratorOptions, refreshManagedConfiguratorProvisioner, beginManagedConfiguratorRead, settleManagedConfiguratorRead,
     managedConfiguratorFacts, managedConfiguratorPresetLaunch, managedConfiguratorProjection, managedConfiguratorMissingDimension, managedConfiguratorOneOffSelection, managedConfiguratorAcquireInput, resolveManagedConfiguratorAcquireDraft, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, setManagedConfiguratorCredentials, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities,
-    managedConfiguratorRefusedSelectorPath, type ManagedConfiguratorDraft } from './managedConfiguratorModel';
+    managedConfiguratorRefusedSelectorPath, isBlankInput, type ManagedConfiguratorDraft } from './managedConfiguratorModel';
 import { describeKeepCosts, describeRetentionConsequence } from './managedRetentionPresentation';
 import { useAgentSignInTargets } from '@/components/settings/connectedServices/defaults/useAgentSignInTargets';
 import { countryName } from './managedMachineDisplay';
@@ -259,8 +259,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const compact = useViewportClass() === 'compact';
     const machineListSettled = useIsMachineListSettled(props.serverId);
     const [draft, setDraft] = React.useState<ManagedConfiguratorDraft | null>(null);
-    // A setup-only preset (no creation part) is edited in this same editor: only its name and setup, no provider.
-    const setupOnlyEdit = props.presetOnly === true && !!props.presetId && !props.provisioner;
+    // A setup-only preset uses this editor for its name and setup, with no provider.
+    const setupOnlyEdit = props.presetOnly === true && !props.provisioner && (!!props.presetId || !!props.presetContinuation);
+    const createsSetupOnly = setupOnlyEdit && !props.presetId;
     const [setupOnlyDraft, setSetupOnlyDraft] = React.useState<MachinePresetEditDraft | null>(null);
     const [preset, setPreset] = React.useState<OpenedManagedMachinePresetV1 | null>(null);
     const creationPreset = hasOpenedManagedMachinePresetCreationV1(preset) ? preset : undefined;
@@ -305,7 +306,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const catalog = useManagedConfigurationProvisioners({ serverId: props.serverId, provisionerKey: props.provisioner,
         catalogContributionKey: props.provisioner, onApprovalPending,
         presetOnly: props.presetOnly === true, standalone: !props.presetOnly && !props.presetId, pooled: pooledDraft,
-        enabled: !setupOnlyEdit && (!delegatedPreset || props.presetOnly === true) && (!props.presetId || !!creationPreset),
+        enabled: !setupOnlyEdit && !delegatedPreset && (!props.presetId || !!creationPreset),
         controllerCandidate, controllerIsNamed: scope.controllerIsNamed });
     const { accountAcquire, accountHost, hostAvailability, requestedController, catalogController, catalogPlacementAvailable,
         provisioner: catalogProvisioner } = catalog;
@@ -651,6 +652,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
 
     React.useEffect(() => {
         if (teamDenied) return;
+        if (createsSetupOnly) {
+            if (continuationSetup?.ok) setSetupOnlyDraft(current => current ?? continuationSetup.draft);
+            else if (continuationSetup?.ok === false) setError('machine_setup_conflict', 'save');
+            return;
+        }
         const row = presetQuery.state.value;
         if (row) {
             const creationRow = hasOpenedManagedMachinePresetCreationV1(row) ? row : undefined;
@@ -676,7 +682,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 preset: { ...current.preset, revision: row.revision, name: row.name } } : current);
         }
         if (presetQuery.state.error) setError(presetQuery.state.error);
-    }, [presetQuery.state.value, presetQuery.state.error, props.provisioner, teamDenied, continuation, continuationSeed, continuationSetup, setError]);
+    }, [presetQuery.state.value, presetQuery.state.error, props.provisioner, teamDenied, createsSetupOnly, continuation, continuationSeed, continuationSetup, setError]);
 
     const readOptions = React.useCallback(() => {
         optionsAbort.current?.abort();
@@ -899,8 +905,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : launchRefusal ? blockedCreation('launchRefused', localized(catalogProvisioner.contribution.pluginId, launchRefusal.status))
         : refusedLaunchField ? blockedCreation('launchFieldRefused', t('managedMachines.options.fieldNotOffered', { field: refusedLaunchField.title, provider: title }))
         : error?.during === 'read' && error.reason ? blockedCreation('readFailed', error.reason)
-        : !facts ? missingLaunchField ? blockedCreation('launchFieldRequired', t('session.actionsDraft.validation.requiredField', { field: missingLaunchField.title }))
-            : missingDimension ? blockedCreation('dimensionRequired', t('session.actionsDraft.validation.requiredField', {
+        : missingLaunchField ? blockedCreation('launchFieldRequired', t('session.actionsDraft.validation.requiredField', { field: missingLaunchField.title }))
+        : !facts ? missingDimension ? blockedCreation('dimensionRequired', t('session.actionsDraft.validation.requiredField', {
                 field: missingDimension === 'duration' ? t('managedRetention.ends') : t(`managedMachines.config.${missingDimension}`),
             }))
             : draft?.optionStatus === 'loading' || launchPresentationPending
@@ -993,14 +999,15 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         try {
         const result = await presetClient.saveDraft({ draft: saveDraft, ...(props.presetOnly && preset ? {
             preset: { ...preset, id: preset.id,
-                revision: continuation?.preset?.id === preset.id ? draft?.preset?.revision ?? preset.revision : preset.revision },
+                // A continued draft keeps the revision of the content it was composed from.
+                revision: continuation?.preset?.id === preset.id ? continuation.preset.revision : preset.revision },
         } : { id: randomUUID(), owner: teamId ? { kind: 'team' as const, teamId }
             : { kind: 'account' as const, accountId: activeBinding.accountId } }) }, callbacks);
         if (!abort.signal.aborted) { if (result.kind === 'succeeded') { completedSave(result.value); return true; } else if (result.kind === 'failed') failed(result.code, 'save', result.diagnosticDetail); }
         } catch { if (!abort.signal.aborted) failed('unavailable', 'save'); }
         return false;
     };
-    const maySaveSetupOnly = !!setupOnlyDraft && !!preset && preset.archivedAt === undefined && !!presetClient
+    const maySaveSetupOnly = !!setupOnlyDraft?.name.trim() && (createsSetupOnly || !!preset && preset.archivedAt === undefined) && !!presetClient
         && teamWritable && !!activeBinding?.isCurrent() && !busy;
     const completeCreation = (managedId: string) => {
         if (!activeBinding?.isCurrent()) return;
@@ -1368,7 +1375,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             const name = await Modal.prompt(t('managedMachines.receipt.rename'), undefined, { defaultValue: setupOnlyDraft.name });
             if (name?.trim() && activeBinding.isCurrent()) setSetupOnlyDraft(current => current ? { ...current, name: name.trim() } : current);
         };
-        const name = setupOnlyDraft?.name ?? preset?.name ?? t('machinePresets.title');
+        const name = setupOnlyDraft?.name || preset?.name || t('machinePresets.title');
         const setupMark = preset ? (size: number) => <ManagedPresetMark serverId={props.serverId} preset={preset} size={size} /> : () => null;
         return <ManagedMachineConfigurator title={name} description={t('machinePresets.setupOnlyEditNote')}
             mark={setupMark(MANAGED_PROVISIONER_MARK_SIZE.header)} compact={compact} testID="managed-config"
@@ -2232,9 +2239,4 @@ function ManagedConfigurationApprovalNotice(props: Readonly<{ approvalId: string
     useCurrentUiContextLocalCommands([{ key: 'managed-config.approval', title: t('approvals.details'), invoke: openApproval }]);
     return <AttentionBanner testID="managed-config.approval" title={t('approvals.title')} description={t('approvals.status.open')}
         action={{ label: t('approvals.details'), onPress: openApproval }} />;
-}
-
-/** A required field is blank when its value is absent or empty text. The launch schema validates supplied values. */
-function isBlankInput(value: unknown): boolean {
-    return value === undefined || value === null || value === '';
 }

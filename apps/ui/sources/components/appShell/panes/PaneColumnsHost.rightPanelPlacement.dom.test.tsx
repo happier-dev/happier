@@ -243,23 +243,22 @@ it('gives a vacant rail no column only where its More has a home in the title st
 
 // UI refinements 2026-11-18 23:07Z: one decision per open. Details docks whenever its minimum fits beside main once
 // the rail is reserved, clamped to that budget (1440 with the Sessions sidebar open leaves this host 1120 px:
-// 1120 − 44 rail − 420 main = 656, so a stored 680 docks at 656, the DESIGN-LIVE-225 split). It overlays only
-// where even its minimum doesn't fit (760 − 44 − 420 = 296 < 320), and the late companion moves neither.
+// 1120 − rail − main minimum, so a stored 680 docks at the budget, the DESIGN-LIVE-225 split). It overlays only
+// where even its minimum doesn't fit (760 − rail − main minimum < the Details minimum), and the late companion moves neither.
 it.each([
-    { hostWidth: 1120, storedWidth: 680, placement: 'docked', dockedWidth: 656 },
+    { hostWidth: 1120, storedWidth: 680, placement: 'docked', dockedWidth: 'budget' as const },
     { hostWidth: 1120, storedWidth: 640, placement: 'docked', dockedWidth: 640 },
     { hostWidth: 760, storedWidth: 520, placement: 'overlay', dockedWidth: null },
-])('keeps Details $placement when a late companion fills the action rail (host $hostWidth, stored $storedWidth)', async ({
+])('keeps a plugin Details $placement when a late companion fills the action rail (host $hostWidth, stored $storedWidth)', async ({
     hostWidth, storedWidth, placement, dockedWidth,
 }) => {
     const { container, root } = mountRoot();
-    const { getStorage } = await import('@/sync/domains/state/storage');
+    const { readPaneGeometry, writePaneGeometry } = await import('@/sync/domains/state/paneGeometryUiState');
     const { PaneActionRailContext, PANE_ACTION_RAIL_WIDTH } = await import('./PaneActionRailContext');
     const { AppShellTitleMoreSlot } = await import('@/components/navigation/shell/appShellTail');
-    const storage = getStorage();
-    const previousSettings = storage.getState().localSettings;
-    storage.setState({ localSettings: { ...previousSettings, detailsPaneWidthPx: storedWidth } });
-    cleanups.push(async () => { storage.setState({ localSettings: previousSettings }); });
+    const previousWidth = readPaneGeometry('detailsPaneWidthPx');
+    writePaneGeometry('detailsPaneWidthPx', storedWidth);
+    cleanups.push(async () => { writePaneGeometry('detailsPaneWidthPx', previousWidth); });
 
     function Rail({ companion }: Readonly<{ companion: boolean }>) {
         const report = React.useContext(PaneActionRailContext)?.onVacantChange;
@@ -269,7 +268,7 @@ it.each([
     const render = (open: boolean, companion: boolean) => act(async () => root.render(
         <AppShellMaterialFrame showChrome dragEnabled={false} leftOffsetPx={0} sidebarWidth={320}
             titleStrip={<AppShellTitleMoreSlot />} rail={null} column={<div />} peek={null}>
-            <PaneColumnsHost testID="details-columns" main={<div />} destinationOwnsDetails
+            <PaneColumnsHost testID="details-columns" main={<div />} destinationOwnsDetails detailsHostPluginNavigation={open}
                 detailsPane={open ? <input data-testid="triage-details" /> : null}
                 actionRail={<Rail companion={companion} />} />
         </AppShellMaterialFrame>,
@@ -285,7 +284,7 @@ it.each([
     expect(getComputedStyle(rail).display).not.toBe('none');
     const reservedWidth = getComputedStyle(rail).width;
     expect(parseFloat(reservedWidth)).toBe(PANE_ACTION_RAIL_WIDTH);
-    const readPlacement = () => query('triage-details')?.closest('[data-testid^="multi-pane-details-"]')?.dataset.testid;
+    const readPlacement = () => query('triage-details')?.closest<HTMLElement>('[data-testid^="multi-pane-details-"]')?.dataset.testid;
     const beforeCompanion = readPlacement();
     const detail = query('triage-details');
 
@@ -300,8 +299,46 @@ it.each([
     expect(query('triage-details')).toBe(detail);
     if (dockedWidth !== null) {
         const column = query('triage-details')!.closest<HTMLElement>('[data-testid="multi-pane-details-docked"]')!;
-        expect(parseFloat(column.style.width || getComputedStyle(column).width)).toBe(dockedWidth);
+        const { PANE_SIZING_DEFAULTS } = await import('./layout/paneSizing');
+        const expected = dockedWidth === 'budget' ? hostWidth - PANE_ACTION_RAIL_WIDTH - PANE_SIZING_DEFAULTS.mainMinPx : dockedWidth;
+        expect(parseFloat(column.style.width || getComputedStyle(column).width)).toBe(expected);
     }
+});
+
+// Owner 2026-12-20: only a plugin detail can gain a companion after its first paint, so a native detail (a Store
+// listing, a Board card) never holds a vacant rail's slot: it ends on the page's edge, with the same frame open or closed.
+it('gives a native Details the whole page beside a vacant rail', async () => {
+    const { container, root } = mountRoot();
+    const { readPaneGeometry, writePaneGeometry } = await import('@/sync/domains/state/paneGeometryUiState');
+    const { PaneActionRailContext } = await import('./PaneActionRailContext');
+    const { AppShellTitleMoreSlot } = await import('@/components/navigation/shell/appShellTail');
+    const previousWidth = readPaneGeometry('detailsPaneWidthPx');
+    writePaneGeometry('detailsPaneWidthPx', 680);
+    cleanups.push(async () => { writePaneGeometry('detailsPaneWidthPx', previousWidth); });
+    function VacantRail() {
+        const report = React.useContext(PaneActionRailContext)?.onVacantChange;
+        React.useLayoutEffect(() => { report?.(true); }, [report]);
+        return null;
+    }
+    const render = (open: boolean) => act(async () => root.render(
+        <AppShellMaterialFrame showChrome dragEnabled={false} leftOffsetPx={0} sidebarWidth={320}
+            titleStrip={<AppShellTitleMoreSlot />} rail={null} column={<div />} peek={null}>
+            <PaneColumnsHost testID="native-columns" main={<div />} destinationOwnsDetails
+                detailsPane={open ? <input data-testid="store-listing" /> : null} actionRail={<VacantRail />} />
+        </AppShellMaterialFrame>,
+    ));
+    await render(false);
+    const host = container.querySelector('[data-testid="native-columns"]') as HTMLElement & {
+        __reactLayoutHandler: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
+    };
+    await act(async () => host.__reactLayoutHandler({ nativeEvent: { layout: { width: 1120, height: viewport.height } } }));
+    const rail = document.querySelector<HTMLElement>('[data-testid="pane-action-rail-column"]')!;
+    expect(getComputedStyle(rail).display).toBe('none');
+    await render(true);
+    expect(getComputedStyle(rail).display).toBe('none');
+    // 1120 − 420 main leaves 700: the stored 680 docks whole, where a reserved rail would clamp it.
+    const column = container.querySelector('[data-testid="store-listing"]')!.closest<HTMLElement>('[data-testid="multi-pane-details-docked"]')!;
+    expect(parseFloat(column.style.width || getComputedStyle(column).width)).toBe(680);
 });
 
 // Owner 2026-11-11 (desktop #25a): the right rail stands on the chrome coat like the app rail, never on a content plate.

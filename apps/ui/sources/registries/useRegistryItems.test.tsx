@@ -4,6 +4,7 @@ import { describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { MarketplaceIndexSourceSnapshotV1Schema, deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
 import { HAPPIER_PICKS_SOURCE_ID, registryMarketplaceSourceV1, createRegistryHostV1,
     REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, projectPluginRegistrySourceDeclarationV1, type RegistrySourceV1 } from '@happier-dev/protocol/registries';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL } from '@happier-dev/protocol/marketplace';
 import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -210,6 +211,88 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         expect(hook.getCurrent().items).toContainEqual(expect.objectContaining({ itemId: 'sample.plugin', version: '1.2.3' }));
         expect(hook.getCurrent().sourceFailures).toEqual([expect.objectContaining({ sourceId: unavailableId,
             status: expect.objectContaining({ state: 'unreachable' }), message: expect.any(String) })]);
+    });
+
+    it('settles a selected MCP refusal when its source is disabled while another Machine owes its sources', async () => {
+        const { StoreListingBody } = await import('@/components/store/StoreListing');
+        const sourceId = 'builtin:mcp-registry';
+        const itemId = 'io.github.microsoft/playwright-mcp';
+        const version = '0.0.86';
+        const reference = { type: 'registryItem', kind: 'mcpServer', sourceId, itemId, version } as const;
+        let bodyReads = 0;
+        const externalPaths: string[] = [];
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-selected-disabled.test', {
+            key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
+        }, 'updated', { handleExternalRequest: async url => {
+            if (url === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL) return new Response(null, { status: 503 });
+            const { hostname, pathname } = new URL(url);
+            const path = decodeURIComponent(pathname);
+            externalPaths.push(`${hostname}${path}`);
+            if (hostname !== 'registry.modelcontextprotocol.io' || !path.endsWith(`/servers/${itemId}/versions/${version}`)) return null;
+            const read = ++bodyReads;
+            if (read === 1) await held;
+            return Response.json({ server: { name: itemId, version, title: read === 1 ? 'Retired result' : 'Current result',
+                description: 'QA MCP listing', packages: [{ registryType: 'npm', identifier: '@playwright/mcp', version, transport: { type: 'stdio' } }] } });
+        } });
+        onTestFinished(async () => { release(); await standardCleanup(); await fixture.dispose(); });
+        let shell: ShellValue = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null,
+            phase: 'current', hasEstablishingMembers: false, registrySourcesPending: false, interactionEnabled: true,
+            machineId: null, serverId: null, platform: 'web', accountLifetime: null,
+            reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {} };
+        const wrapper = ({ children }: React.PropsWithChildren) => <AppShellPluginUiProjectionValueProvider value={shell}>
+            <StoreListingBody reference={reference} presentation="page" onClose={() => {}} />
+            {children}
+        </AppShellPluginUiProjectionValueProvider>;
+        const hook = await renderHook(() => ({
+            selected: useRegistryItem({ kind: 'mcpServer', sourceId, itemId, version }),
+            source: useRegistrySourceDescriptor(sourceId),
+            mutations: useRegistrySourceMutations(),
+        }), { wrapper });
+        const detailTitles = () => hook.tree.root.findAll(node => typeof node.type === 'string'
+            && node.props.testID === 'mcp.add.detail.header').flatMap(header => header.findAll(node =>
+            typeof node.type === 'string' && node.props.accessibilityRole === 'header' && node.props['aria-level'] === 1)
+            .map(node => node.children.filter(child => typeof child === 'string').join('')));
+        const retryControls = () => hook.tree.root.findAll(node => typeof node.type === 'string'
+            && node.props.testID === 'mcp.add.detail.retry');
+        onTestFailed(() => {
+            const { selected, source } = hook.getCurrent();
+            console.error('Selected Registry fixture receipt:', JSON.stringify({ externalPaths, bodyReads,
+                sourceEnabled: source?.enabled, loading: selected.loading, status: selected.status, error: selected.error }));
+        });
+
+        await waitForHomeGovernance(() => expect(detailTitles()).toContain(itemId));
+        await waitForHomeGovernance(() => expect(bodyReads).toBe(1));
+        shell = { ...shell, hasEstablishingMembers: true, registrySourcesPending: true };
+        await hook.rerender();
+        const initialRevision = fixture.read().revision;
+        await act(async () => {
+            await expect(hook.getCurrent().mutations.update({ sourceId, enabled: false }))
+                .resolves.toMatchObject({ source: { id: sourceId, enabled: false } });
+        });
+        expect(fixture.read()).toMatchObject({ revision: initialRevision + 1,
+            record: { value: { disabledSourceIds: [sourceId] } } });
+        await act(async () => { release(); });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().selected).toMatchObject({
+            loading: false, item: null, status: { state: 'invalid_source' }, error: expect.any(String),
+        }));
+        await waitForHomeGovernance(() => expect(retryControls().length).toBeGreaterThan(0));
+        expect(detailTitles()).not.toContain('Retired result');
+        expect(bodyReads).toBe(1);
+
+        await act(async () => {
+            await expect(hook.getCurrent().mutations.update({ sourceId, enabled: true }))
+                .resolves.toMatchObject({ source: { id: sourceId, enabled: true } });
+        });
+        expect(fixture.read()).toMatchObject({ revision: initialRevision + 2,
+            record: { value: { disabledSourceIds: [] } } });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().source?.enabled).toBe(true));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().selected).toMatchObject({
+            loading: false, status: null, error: null, item: { summary: { sourceId, itemId, version, title: 'Current result' } },
+        }));
+        await waitForHomeGovernance(() => expect(detailTitles()).toContain('Current result'));
+        expect(bodyReads).toBe(2);
     });
 
     it('never reads as settled before a demanded read has answered', async () => {
@@ -513,8 +596,10 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         await waitForHomeGovernance(() => expect(hook.getCurrent().loading).toBe(false));
         const ids = kind === 'mcpServer' ? ['retained/server0', 'retained/server1', 'retained/server2'] : packages.map(item => item.name);
         expect(hook.getCurrent().items.map(item => item.itemId)).toEqual(ids.slice(0, 1));
+        const firstRow = hook.getCurrent().items[0];
         await act(async () => { await hook.getCurrent().nextPage(); });
         expect(hook.getCurrent().items.map(item => item.itemId)).toEqual(ids.slice(0, 2));
+        expect(hook.getCurrent().items[0]).toBe(firstRow);
         const beforeHide = requests.length;
         await hook.rerender(false);
         await flushHookEffects();
@@ -534,8 +619,10 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         expect(hook.getCurrent().items.map(item => item.itemId)).toEqual(ids.slice(0, 2));
         expect(hook.getCurrent().pages.find(page => page.sourceId === sourceId)?.nextCursor).toBe('2');
         const beforeNext = requests.length;
+        const loadedRows = [...hook.getCurrent().items];
         await act(async () => { await hook.getCurrent().nextPage(); });
         expect(hook.getCurrent().items.map(item => item.itemId)).toEqual(ids);
+        for (const [index, row] of loadedRows.entries()) expect(hook.getCurrent().items[index]).toBe(row);
         expect(hook.getCurrent().hasNextPage).toBe(false);
         const listRequests = requests.slice(beforeNext).filter(url => new URL(url).pathname ===
             (kind === 'mcpServer' ? '/v0.1/servers' : '/-/v1/search'));
@@ -597,6 +684,8 @@ describe('registry item last-known reads through the Account and HTTP owners', (
 
     it('opens the scoped Store through the Project menu Action and changes, clears and withdraws scope through the real route', async () => {
         const { fixture } = await setupHome('project-store-scope');
+        // The App always runs its Sync; the opened Project picker asks it for the Account's Projects.
+        await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
         const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
         const { WorkspaceRefV1WriteSchema } = await import('@happier-dev/protocol/workspaces/workspaceRefV1');
         const { projectWorkspaceRefV1 } = await import('@happier-dev/protocol/workspaces/workspaceRefResolutionV1');
@@ -687,7 +776,7 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         expect(selected!.project).toBeNull();
         expect(fixture.requests).toHaveLength(requests);
     });
-    it('cancels a hidden finite read and reopens it through a fresh demand lifetime', async () => {
+    it('shares one finite read between views and cancels it once no view shows it', async () => {
         const { createDeferred } = await import('@/dev/testkit');
         const sourceUrl = 'https://registry-demand-cancel.test/catalog.json';
         const sourceId = deriveMarketplaceSourceId(sourceUrl);
@@ -706,14 +795,18 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         onTestFinished(async () => { held.resolve(Response.json(catalog)); await standardCleanup(); await fixture.dispose(); });
         const hook = await renderHook(({ presented }: { presented: boolean }) =>
             useRegistryItems({ kind: 'plugin', sourceIds: [sourceId] }, presented), { initialProps: { presented: true } });
-        await waitForHomeGovernance(() => expect(signals.length).toBeGreaterThan(0));
-        expect(signals.at(-1)?.aborted).toBe(false);
-        const firstSignals = [...signals];
+        await waitForHomeGovernance(() => expect(signals).toHaveLength(1));
+        await hook.rerender({ presented: false });
+        // The only view left: its unfinished read stops, and showing the list again starts a new one.
+        await waitForHomeGovernance(() => expect(signals[0]?.aborted).toBe(true));
+        await hook.rerender({ presented: true });
+        await waitForHomeGovernance(() => expect(signals).toHaveLength(2));
         const remaining = await renderHook(() => useRegistryItems({ kind: 'plugin', sourceIds: [sourceId] }));
-        await waitForHomeGovernance(() => expect(signals.length).toBeGreaterThan(firstSignals.length));
+        await flushHookEffects();
+        expect(signals).toHaveLength(2);
         const remainingSignal = signals.at(-1);
         await hook.rerender({ presented: false });
-        expect(firstSignals.every(signal => signal?.aborted)).toBe(true);
+        await flushHookEffects();
         expect(remainingSignal?.aborted).toBe(false);
         released = true;
         held.resolve(Response.json(catalog));
@@ -1619,26 +1712,35 @@ describe('registry item last-known reads through the Account and HTTP owners', (
 });
 
 
-it('retains a refused next-page Action as typed presenter input after its view retires', async () => {
+it('keeps a refused next-page Action as typed presenter input, and loads nothing once its view retires', async () => {
+    const pageReads: string[] = [];
     const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-next-page-refusal.test', {
         key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
-    }, 'updated', { handleExternalRequest: async url => new URL(url).pathname === '/v0.1/servers'
-        ? Response.json({ servers: [{ server: { name: 'page/first', description: 'Remote server', version: '1.0.0' } }],
-            metadata: { count: 1, nextCursor: 'second' } }) : null });
+    }, 'updated', { handleExternalRequest: async url => {
+        if (new URL(url).pathname !== '/v0.1/servers') return null;
+        pageReads.push(url);
+        return Response.json({ servers: [{ server: { name: 'page/first', description: 'Remote server', version: '1.0.0' } }],
+            metadata: { count: 1, nextCursor: 'second' } });
+    } });
     onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
     const hook = await renderHook(() => useRegistryItems({ kind: 'mcpServer', sourceIds: ['builtin:mcp-registry'] }));
     await waitForHomeGovernance(() => expect(hook.getCurrent().loading).toBe(false));
     expect(hook.getCurrent().hasNextPage).toBe(true);
-    const nextPage = hook.getCurrent().nextPage;
-    await hook.unmount();
+    const firstReads = pageReads.length;
+    storage.getState().applySettingsLocal({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
+        actions: { 'registries.items.list': { enabled: false } } }) });
     const { RegistryActionFailure } = await import('./registryActionFailure');
     const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
-    const failure = await nextPage().catch((error: unknown) => error);
+    const failure = await hook.getCurrent().nextPage().catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(RegistryActionFailure);
     if (!(failure instanceof RegistryActionFailure)) throw new Error('Expected typed registry refusal');
-    expect(failure.result).toMatchObject({ ok: false, errorCode: 'action_account_scope_changed', requestId: expect.any(String),
-        details: { reason: 'client_account_scope_changed' } });
+    expect(failure.result).toMatchObject({ ok: false, errorCode: 'action_disabled', requestId: expect.any(String) });
     expect(presentActionExecutionFailure(failure.result).technicalDetails).toEqual(expect.arrayContaining([
         expect.objectContaining({ key: 'requestId', value: failure.result.requestId }),
     ]));
+    storage.getState().applySettingsLocal({ actionsSettingsV1: { v: 1, actions: {} } });
+    const { nextPage } = hook.getCurrent();
+    await hook.unmount();
+    await expect(nextPage()).resolves.toBeUndefined();
+    expect(pageReads).toHaveLength(firstReads);
 });

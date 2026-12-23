@@ -30,17 +30,17 @@ function hasProtectedSignInDestination(params: Parameters<typeof readProtectedSi
     return Boolean(readProtectedSignInDestinationParam(params));
 }
 
-function selectWebSignInWorkspaceBypass(pathname: string): boolean {
+function selectSignInWorkspaceBypass(pathname: string): boolean {
     // The root gate must finish applying the sign-in destination before the workspace can restore.
-    return (Platform.OS === 'web' && pathname === '/') || selectWebWorkspaceBypass(pathname);
+    return pathname === '/' || selectWebWorkspaceBypass(pathname);
 }
 
 export function useWorkspacePresentation(): 'shell' | 'destination' | 'phone' | 'entry' | null {
     const auth = useAuth();
-    // Subscribe only to the web standalone-entry bypass boolean so authenticated navigations
-    // across workspace routes never re-render the root sidebar navigator or shell wrapper.
+    // Subscribe only to the entry decisions so authenticated navigations across workspace
+    // routes never re-render the root sidebar navigator or shell wrapper.
     const returningToDestination = useCurrentRouteParamsSelector(hasProtectedSignInDestination);
-    const bypass = useCurrentRoutePathnameSelector(returningToDestination ? selectWebSignInWorkspaceBypass : selectWebWorkspaceBypass);
+    const bypass = useCurrentRoutePathnameSelector(returningToDestination ? selectSignInWorkspaceBypass : selectWebWorkspaceBypass);
     const isTablet = useIsTablet();
     const windowContext = resolveDesktopWindowContext();
     if (!auth.isAuthenticated || windowContext.role === 'presenter') return null;

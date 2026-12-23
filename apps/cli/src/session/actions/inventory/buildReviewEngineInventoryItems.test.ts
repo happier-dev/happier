@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, buildBackendTargetKeyV2, PluginAgentContributionV2Schema, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { AcpCatalogRecordV1Schema, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 
 import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
 import { readReviewNarratorOptions } from '@happier-dev/protocol/inputs/inputOptions';
@@ -14,13 +15,8 @@ import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/
 import { resolveMuseModelCapabilities } from '../../../../../../packages/plugins/muse/src/modelFacts';
 
 const registryMocks = vi.hoisted(() => ({
-  getResolvedContributionRegistry: vi.fn(),
   getReloadState: vi.fn<() => { activeRegistry: object | null }>(() => ({ activeRegistry: null })),
   isRuntimeRegistryCurrent: vi.fn(() => true),
-}));
-
-vi.mock('@/plugins/projection/registry/builtIn/snapshot', () => ({
-  getResolvedContributionRegistry: registryMocks.getResolvedContributionRegistry,
 }));
 
 vi.mock('@/plugins/runtime/reload/singleton', () => ({
@@ -36,12 +32,17 @@ const buildReviewEngineInventoryItems = (params: Parameters<typeof buildReviewIn
   acpCatalogSnapshot: emptyCatalog, ...params,
 });
 
-function runCapableDefinition(definition: Record<string, unknown>) {
-  return {
-    ...definition,
-    primary: 'executionRuns',
-    capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } },
-  };
+function runCapableAgent(id: 'claude' | 'codex' | 'coderabbit' | 'deepsec') {
+  const { pluginId, localId } = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[id];
+  return projectManifestAgentContribution({
+    pluginId, provenance: 'first_party', source: { kind: 'bundled' },
+    definition: PluginAgentContributionV2Schema.parse({ id: localId, title: id, primary: 'executionRuns',
+      runtime: { kind: 'custom' }, capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } } }),
+  });
+}
+
+function reviewRegistry(agents: readonly ReturnType<typeof projectManifestAgentContribution>[]) {
+  return { agentDefinitionsById: new Map(agents.map(agent => [agent.id, agent])), executionRunProfiles: [] };
 }
 
 describe('buildReviewEngineInventoryItems', () => {
@@ -270,6 +271,19 @@ describe('buildReviewEngineInventoryItems', () => {
       selectionItems: [{ profileId: 'acme.review/text-review', capabilities: { sessionTranscript: true } }],
     } });
     expect(action.result).not.toHaveProperty('selectionItems.0.capabilities.savedReviewImport');
+    const stale = { engineId: agent.id, profileId: 'acme.review/text-review',
+      profileSourceCustody: { ...profileSourceCustody, immutableGenerationId: 'previous-generation' } };
+    const mixed = await executor.execute('review.engines.list', {
+      sessionId: 'review-session', includeDisabled: true,
+      profileSelections: [stale, ...inventoryInput.profileSelections],
+    }, { surface: 'cli', authority: 'present_user' });
+    expect(mixed).toMatchObject({ ok: true, result: {
+      items: [{ profileId: 'acme.review/native-cli', enabled: true }],
+      selectionItems: [
+        { ...stale, enabled: false, unavailableCode: 'execution_run_profile_stale' },
+        { ...inventoryInput.profileSelections[0], enabled: true },
+      ],
+    } });
     const scopedInventory = await buildReviewEngineInventory({
       acpCatalogSnapshot: emptyCatalog, scope: 'paths', profileCatalog,
       registrySnapshot: { agentDefinitionsById: new Map([[agent.id, agent]]), executionRunProfiles: [] },
@@ -280,66 +294,73 @@ describe('buildReviewEngineInventoryItems', () => {
       reviewScopes: ['worktree', 'paths', 'repository'] })]);
   });
 
-  it('retains every executable reviewer while consuming one Machine readiness projection and setup reason', async () => {
+  it.each([false, true])('reports actual Machine prerequisites and distinguishes an unreadable observation (%s)', async unreadable => {
     const agents = ['ready-agent', 'setup-agent'].map(id => projectManifestAgentContribution({
       pluginId: 'acme.review', provenance: 'external', source: { kind: 'path' },
       definition: PluginAgentContributionV2Schema.parse({ id, title: id, primary: 'sessions', runtime: { kind: 'custom' },
         capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }),
     }));
-    const machinesAgentsList = vi.fn<NonNullable<ActionExecutorDeps['machinesAgentsList']>>(async () => ({ items: agents.map((agent, index) => ({
-      agentId: agent.id, title: agent.id, installed: index === 0, version: null, latestVersion: null,
-      update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' },
-      platform: { supported: true }, install: { available: true, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
-    })) }));
-    const items = await buildReviewEngineInventoryItems({
-      registrySnapshot: { agentDefinitionsById: new Map(agents.map(agent => [agent.id, agent])), executionRunProfiles: [] },
-      readReadiness: targets => readAgentTargetReadinessV1({ machinesAgentsList }, 'machine-1', targets.map(parseBackendTargetKeyV2), {}),
+    const machinesAgentsList = vi.fn<NonNullable<ActionExecutorDeps['machinesAgentsList']>>(async () => {
+      if (unreadable) throw new Error('Machine readiness reply unavailable');
+      return { items: agents.map((agent, index) => ({
+        agentId: agent.id, title: agent.id, installed: index === 0, version: null, latestVersion: null,
+        update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' },
+        platform: { supported: true }, install: { available: true, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
+      })) };
     });
-    expect(items).toEqual([
+    const inventoryInput = {
+      registrySnapshot: { agentDefinitionsById: new Map(agents.map(agent => [agent.id, agent])), executionRunProfiles: [] },
+      readReadiness: (targets: readonly string[]) => readAgentTargetReadinessV1({ machinesAgentsList }, 'machine-1', targets.map(parseBackendTargetKeyV2), {}),
+    };
+    const executor = createActionExecutor({ reviewEnginesList: args => buildReviewEngineInventory({ ...inventoryInput, ...args }) });
+    const context = { surface: 'cli', authority: 'present_user' } as const;
+    const result = await executor.execute('review.engines.list', { sessionId: 'review-session', includeDisabled: true }, context);
+    expect(result).toMatchObject({ ok: true, result: { items: unreadable ? agents.map(agent => ({
+      engineId: agent.id, enabled: false, available: false, readiness: 'unknown', unavailableCode: 'unknown',
+    })) : [
       expect.objectContaining({ engineId: agents[0]!.id, available: true, readiness: 'ready' }),
       expect.objectContaining({ engineId: agents[1]!.id, available: false, readiness: 'notInstalled', unavailableCode: 'notInstalled' }),
-    ]);
+    ] } });
+    const decoderInventory = await executor.execute('review.engines.list', {
+      sessionId: 'review-session', requireNativeStartReadiness: false,
+    }, context);
+    expect(decoderInventory).toMatchObject({ ok: true, result: { items: agents.map(agent => ({ engineId: agent.id, enabled: true })) } });
     expect(machinesAgentsList).toHaveBeenCalledTimes(1);
   });
 
   it('projects the Account model resolved by the Run launch owner and omits the bare Agent default', async () => {
-    registryMocks.getResolvedContributionRegistry.mockReturnValue({
-      agentDefinitionsById: new Map(['claude', 'codex'].map(id => [id, {
-        id, definition: { id, title: id }, richDefinition: { definition: runCapableDefinition({ id, title: id }) },
-      }])), executionRunProfiles: [],
-    });
+    const claude = runCapableAgent('claude');
+    const codex = runCapableAgent('codex');
+    const claudeTarget = buildBackendTargetKeyV2({ kind: 'agent', identity: claude.identity! });
     const accountSettings = AccountSettingsSchema.parse({ providerDefaultModelSelectionsByAgentTargetKeyV1: {
-      'agent:happier.agent.claude/claude': { v: 1, updatedAt: 1, ref: {
-        agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'account-review-model',
+      [claudeTarget]: { v: 1, updatedAt: 1, ref: {
+        agentTargetKey: claudeTarget, providerConnectionId: null, modelId: 'account-review-model',
       } },
     } });
-    const items = await buildReviewEngineInventoryItems({ accountSettings });
+    const items = await buildReviewEngineInventoryItems({ registrySnapshot: reviewRegistry([claude, codex]), accountSettings });
     expect(items.find(item => item.engineId === 'claude')).toMatchObject({ launchModelId: 'account-review-model' });
     expect(items.find(item => item.engineId === 'codex')).not.toHaveProperty('launchModelId');
-    expect(items.find(item => item.engineId === 'codex')?.value).toBe(buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' }));
+    expect(items.find(item => item.engineId === 'codex')?.value).toBe(buildBackendTargetKeyV2({ kind: 'agent', identity: codex.identity! }));
   });
 
   it.each([undefined, false])('reads the native narration catalog only when requested (%s)', async includeNarrationCapabilities => {
-    registryMocks.getResolvedContributionRegistry.mockReturnValue({
-      agentDefinitionsById: new Map([['codex', {
-        id: 'codex', definition: { id: 'codex', title: 'Codex' },
-        richDefinition: { definition: runCapableDefinition({ id: 'codex', title: 'Codex' }) },
-      }]]), executionRunProfiles: [],
-    });
+    const registrySnapshot = reviewRegistry([runCapableAgent('codex')]);
     const probe = vi.fn(async ({ modelId }: { modelId: string }) => modelId === 'default'
       ? { id: modelId, name: 'Default', capabilities: { structuredOutput: 'supported' as const } } : undefined);
-    const items = await buildReviewEngineInventoryItems({ includeNarrationCapabilities, readNativeOfferedModel: probe });
+    const items = await buildReviewEngineInventoryItems({ registrySnapshot, includeNarrationCapabilities, readNativeOfferedModel: probe });
     expect(probe).toHaveBeenCalledTimes(includeNarrationCapabilities === false ? 0 : 1);
     expect(items).toMatchObject([{ engineId: 'codex', capabilities: { structuredNarration: includeNarrationCapabilities !== false } }]);
     expect(items[0]).not.toHaveProperty('launchModelId');
   });
 
   it.each([
-    ['muse-spark-1.3-contributor', null, true],
-    ['muse-spark-1.3', null, false],
-    ['muse-spark-1.3-contributor', 'pc_fixture', true],
-    ['muse-spark-1.3', 'pc_fixture', false],
-  ] as const)('offers narration for selected model %s on connection %s', async (modelId, providerConnectionId, structuredNarration) => {
+    ['muse-spark-1.3-contributor', null, null, true],
+    ['muse-spark-1.3', null, null, false],
+    ['muse-spark-1.3-contributor', 'pc_fixture', null, true],
+    ['muse-spark-1.3', 'pc_fixture', null, false],
+    ['responses-only', 'pc_fixture', 'openai-chat', false],
+    ['responses-only', 'pc_fixture', 'openai-responses', true],
+  ] as const)('offers narration for selected model %s on connection %s and protocol %s', async (modelId, providerConnectionId, protocol, structuredNarration) => {
     const agent = projectManifestAgentContribution({
       pluginId: 'happier.agent.muse', provenance: 'first_party', source: { kind: 'bundled' },
       definition: PluginAgentContributionV2Schema.parse({
@@ -349,7 +370,9 @@ describe('buildReviewEngineInventoryItems', () => {
     });
     const targetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: agent.identity! });
     const offeredModel = (offeredId: string) => ({
-      id: offeredId, name: offeredId, capabilities: resolveMuseModelCapabilities(offeredId),
+      id: offeredId, name: offeredId,
+      ...(protocol ? { apiCapabilities: { openaiResponses: { structuredOutput: 'supported' as const } } }
+        : { capabilities: resolveMuseModelCapabilities(offeredId) }),
     });
     const input = {
       accountSettings: AccountSettingsSchema.parse({ providerDefaultModelSelectionsByAgentTargetKeyV1: {
@@ -358,7 +381,8 @@ describe('buildReviewEngineInventoryItems', () => {
       registrySnapshot: { agentDefinitionsById: new Map([[agent.id, agent]]), executionRunProfiles: [] },
       readNativeOfferedModel: vi.fn(async ({ modelId: offeredId }: { modelId: string }) => offeredModel(offeredId)),
       readProviderOfferedModel: vi.fn(async (ref: { providerConnectionId: string | null; modelId: string }) =>
-        ref.providerConnectionId === 'pc_fixture' ? offeredModel(ref.modelId) : undefined),
+        ref.providerConnectionId === 'pc_fixture'
+          ? { model: offeredModel(ref.modelId), endpointProtocol: protocol ?? 'openai-chat' } : undefined),
     };
     const executor = createActionExecutor({
       reviewEnginesList: async args => buildReviewEngineInventory({ acpCatalogSnapshot: emptyCatalog, ...input, ...args }),
@@ -380,85 +404,40 @@ describe('buildReviewEngineInventoryItems', () => {
     expect(input.readProviderOfferedModel).not.toHaveBeenCalled();
   });
 
-  it('projects review engines from cold manifest Agents and profiles without executable runtimes', async () => {
-    registryMocks.getResolvedContributionRegistry.mockReturnValue({
-            agentDefinitionsById: new Map([
-        ['coderabbit', {
-          id: 'coderabbit',
-          definition: { id: 'coderabbit', title: 'CodeRabbit' },
-          richDefinition: { definition: runCapableDefinition({ id: 'coderabbit', title: 'CodeRabbit' }) },
-        }],
-        ['deepsec', {
-          id: 'deepsec',
-          definition: { id: 'deepsec', title: 'DeepSec' },
-          richDefinition: { definition: runCapableDefinition({ id: 'deepsec', title: 'DeepSec' }) },
-        }],
-      ]),
-      executionRunProfiles: [
-        { definition: { id: 'review', intent: 'review', compatibleAgents: ['coderabbit'] } },
-        { definition: { id: 'security', intent: 'review', compatibleAgents: ['deepsec'] } },
-      ],
-    });
-
-    expect(await buildReviewEngineInventoryItems({})).toEqual([
-      expect.objectContaining({ engineId: 'coderabbit', value: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'coderabbit' }), label: 'CodeRabbit' }),
-      expect.objectContaining({ engineId: 'deepsec', value: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'deepsec' }), label: 'DeepSec' }),
+  it('projects review engines from cold bundled Agent manifests without executable runtimes', async () => {
+    expect(await buildReviewEngineInventoryItems({ engineIds: ['coderabbit', 'deepsec'] })).toEqual([
+      expect.objectContaining({ engineId: 'coderabbit', value: buildBackendTargetKeyV2({
+        kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.coderabbit,
+      }), label: 'CodeRabbit' }),
+      expect.objectContaining({ engineId: 'deepsec', value: buildBackendTargetKeyV2({
+        kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.deepsec,
+      }), label: 'DeepSec' }),
     ]);
   });
 
   it('admits enabled Agents with execution-run create support regardless of provenance or primary runtime', async () => {
-    type AgentDefinitionFixture = Readonly<{
-      id: string;
-      provenance: string;
-      richDefinition: Readonly<{ definition: Readonly<Record<string, unknown>> }>;
-    }>;
-    const sessionAgent = (id: string): AgentDefinitionFixture => ({
-      id,
-      provenance: 'first_party',
-      richDefinition: {
-        definition: {
-          id,
-          title: id,
-          primary: 'sessions',
-          capabilities: { sessions: { open: ['create'], cancel: true } },
-        },
-      },
+    const sessions = (['claude', 'codex', 'opencode'] as const).map(id => projectManifestAgentContribution({
+      pluginId: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[id].pluginId,
+      provenance: 'first_party', source: { kind: 'bundled' },
+      definition: PluginAgentContributionV2Schema.parse({ id, title: id, primary: 'sessions',
+        runtime: { kind: 'custom' }, capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }),
+    }));
+    const external = (id: string, open: 'create' | 'resume') => projectManifestAgentContribution({
+      pluginId: 'acme.review', provenance: 'external', source: { kind: 'path' },
+      definition: PluginAgentContributionV2Schema.parse({ id, title: id, primary: 'executionRuns',
+        runtime: { kind: 'custom' }, capabilities: { executionRuns: { open: [open], checkpoint: open === 'resume', stop: true } } }),
     });
-    registryMocks.getResolvedContributionRegistry.mockReturnValue({
-      agentDefinitionsById: new Map<string, AgentDefinitionFixture>([
-        ['claude', sessionAgent('claude')],
-        ['codex', sessionAgent('codex')],
-        ['opencode', sessionAgent('opencode')],
-        ['plugin-reviewer', {
-          id: 'plugin-reviewer',
-          provenance: 'external',
-          richDefinition: { definition: {
-            id: 'plugin-reviewer', title: 'Plugin Reviewer', primary: 'executionRuns',
-            capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } },
-          } },
-        }],
-        ['resume-only', {
-          id: 'resume-only',
-          provenance: 'external',
-          richDefinition: { definition: {
-            id: 'resume-only', title: 'Resume only', primary: 'executionRuns',
-            capabilities: { executionRuns: { open: ['resume'], checkpoint: true, stop: true } },
-          } },
-        }],
-      ]),
-      executionRunProfiles: [
-        { definition: { id: 'resume-review', intent: 'review', compatibleAgents: ['resume-only'] } },
-      ],
-    });
-
-    expect((await buildReviewEngineInventoryItems({})).map((item) => item.engineId)).toEqual([
-      'claude', 'codex', 'opencode', 'plugin-reviewer',
+    const reviewer = external('plugin-reviewer', 'create');
+    const registrySnapshot = reviewRegistry([...sessions, reviewer, external('resume-only', 'resume')]);
+    expect((await buildReviewEngineInventoryItems({ registrySnapshot })).map((item) => item.engineId)).toEqual([
+      'claude', 'codex', 'opencode', reviewer.id,
     ]);
     expect((await buildReviewEngineInventoryItems({
+      registrySnapshot,
       accountSettings: AccountSettingsSchema.parse({
         backendEnabledByTargetKey: {
-          'agent:happier.agent.codex/codex': false,
-          'backend:plugin-reviewer': false,
+          [buildBackendTargetKeyV2({ kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex })]: false,
+          [buildBackendTargetKeyV2({ kind: 'backend', backendId: reviewer.id })]: false,
         },
       }),
     })).map((item) => item.engineId)).toEqual(['claude', 'opencode']);
@@ -531,65 +510,40 @@ describe('buildReviewEngineInventoryItems', () => {
       definition: PluginAgentContributionV2Schema.parse({ id: 'reviewer', title: 'Acme Reviewer', primary: 'sessions',
         runtime: { kind: 'custom' }, capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }),
     });
-    registryMocks.getResolvedContributionRegistry.mockReturnValue({
-      agentDefinitionsById: new Map([[contribution.id, contribution]]), executionRunProfiles: [],
-    });
+    const registrySnapshot = reviewRegistry([contribution]);
     const targetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: contribution.identity! });
     const accountSettings = AccountSettingsSchema.parse({ providerDefaultModelSelectionsByAgentTargetKeyV1: {
       [targetKey]: { v: 1, updatedAt: 1, ref: { agentTargetKey: targetKey, providerConnectionId: null, modelId: 'external-review-model' } },
     } });
-    expect(await buildReviewEngineInventoryItems({ accountSettings })).toEqual([
+    expect(await buildReviewEngineInventoryItems({ registrySnapshot, accountSettings })).toEqual([
       expect.objectContaining({ engineId: 'acme.review/reviewer', label: 'Acme Reviewer', launchModelId: 'external-review-model' }),
     ]);
   });
 
   it('projects an external review Agent that only the current runtime registry knows about', async () => {
-    registryMocks.getResolvedContributionRegistry.mockReturnValue({
-      agentDefinitionsById: new Map(),
-      catalogEntriesById: {},
-      executionRunProfiles: [],
+    const contribution = projectManifestAgentContribution({ pluginId: 'acme.review', provenance: 'external', source: { kind: 'path' },
+      definition: PluginAgentContributionV2Schema.parse({ id: 'reviewer', title: 'Acme Reviewer', primary: 'executionRuns',
+        runtime: { kind: 'custom' }, capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } } }),
     });
     registryMocks.getReloadState.mockReturnValue({
-      activeRegistry: {
-        contributes: {
-          agentDefinitionsById: new Map([
-            ['acme.reviewer', {
-              id: 'acme.reviewer',
-              identity: { pluginId: 'acme.review', localId: 'reviewer' },
-              definition: { id: 'acme.reviewer' },
-              richDefinition: { definition: runCapableDefinition({ id: 'acme.reviewer', title: 'Acme Reviewer' }) },
-            }],
-          ]),
-          catalogEntriesById: { 'acme.reviewer': { id: 'acme.reviewer' } },
-          executionRunProfiles: [
-            { pluginId: 'acme.review', definition: { id: 'review', intent: 'review', compatibleAgents: ['reviewer'] } },
-          ],
-        },
-      },
+      activeRegistry: { contributes: reviewRegistry([contribution]) },
     });
 
     expect(await buildReviewEngineInventoryItems({})).toEqual([
-      expect.objectContaining({ engineId: 'acme.reviewer', label: 'Acme Reviewer' }),
+      expect.objectContaining({ engineId: contribution.id, label: 'Acme Reviewer' }),
     ]);
   });
 
-  it('falls back to the declared manifest title when an external Agent ships no CLI descriptor title', async () => {
-    registryMocks.getResolvedContributionRegistry.mockReturnValue({
-      agentDefinitionsById: new Map([
-        ['acme.reviewer', {
-          id: 'acme.reviewer',
-          definition: { id: 'acme.reviewer' },
-          runtimeSpec: { id: 'acme.reviewer', title: 'Acme Reviewer CLI' },
-          richDefinition: { definition: runCapableDefinition({ id: 'acme.reviewer' }) },
-        }],
-      ]),
-      executionRunProfiles: [
-        { definition: { id: 'review', intent: 'review', compatibleAgents: ['acme.reviewer'] } },
-      ],
+  it('keeps the manifest Agent title when the CLI tool declares its own name', async () => {
+    const contribution = projectManifestAgentContribution({ pluginId: 'acme.review', provenance: 'external', source: { kind: 'path' },
+      definition: PluginAgentContributionV2Schema.parse({ id: 'reviewer', title: 'Acme Reviewer', primary: 'executionRuns',
+        runtime: { kind: 'custom' }, capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } },
+        cli: { displayName: 'Acme Reviewer CLI', executable: { binaryName: 'acme-reviewer', sourcePreference: 'system-first' },
+          install: { managed: null, manual: { kind: 'none' } }, auth: { support: 'unsupported', loginLaunches: [] } },
+      }),
     });
-
-    expect(await buildReviewEngineInventoryItems({})).toEqual([
-      expect.objectContaining({ engineId: 'acme.reviewer', label: 'Acme Reviewer CLI' }),
+    expect(await buildReviewEngineInventoryItems({ registrySnapshot: reviewRegistry([contribution]) })).toEqual([
+      expect.objectContaining({ engineId: contribution.id, label: 'Acme Reviewer' }),
     ]);
   });
 
@@ -600,22 +554,9 @@ describe('buildReviewEngineInventoryItems', () => {
       { id: 'paths-review', intent: 'review', title: 'Paths review', promptAsset: 'prompt', compatibleAgents: ['coderabbit'],
         metadata: { reviewScopes: ['worktree', 'paths'] }, defaults: { retention: 'resumable', runClass: 'bounded', io: 'requestResponse' } },
     ]);
+    const registrySnapshot = reviewRegistry([runCapableAgent('coderabbit'), runCapableAgent('deepsec')]);
     const buildSelectedInventory = (params: Parameters<typeof buildReviewEngineInventoryItems>[0] = {}) =>
-      buildReviewEngineInventoryItems({ profileCatalog, ...params });
-    registryMocks.getResolvedContributionRegistry.mockReturnValue({
-      agentDefinitionsById: new Map([
-        ['coderabbit', { id: 'coderabbit', definition: { id: 'coderabbit', title: 'CodeRabbit' }, richDefinition: { definition: runCapableDefinition({ id: 'coderabbit' }) } }],
-        ['deepsec', { id: 'deepsec', definition: { id: 'deepsec', title: 'DeepSec' }, richDefinition: { definition: runCapableDefinition({ id: 'deepsec' }) } }],
-      ]),
-      executionRunProfiles: [
-        { definition: {
-          id: 'review', intent: 'review', compatibleAgents: ['coderabbit'],
-          metadata: { reviewScopes: ['worktree'] },
-          defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'requestResponse' },
-        } },
-        { definition: { id: 'security', intent: 'review', compatibleAgents: ['deepsec'] } },
-      ],
-    });
+      buildReviewEngineInventoryItems({ profileCatalog, registrySnapshot, ...params });
 
     expect((await buildSelectedInventory({ scope: 'paths' })).map((item) => item.engineId)).toEqual(['deepsec']);
     expect((await buildSelectedInventory()).map((item) => item.engineId)).toEqual(['coderabbit', 'deepsec']);

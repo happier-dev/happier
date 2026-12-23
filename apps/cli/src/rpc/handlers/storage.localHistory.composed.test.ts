@@ -3,8 +3,10 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
-import { LOCAL_HISTORY_NOTICE_DAYS, LocalHistorySessionsListResultV1Schema, LocalHistoryStatusResultV1Schema } from '@happier-dev/protocol/storage/localHistoryV1';
+import { LOCAL_HISTORY_NOTICE_DAYS, LocalHistoryDueListResultV1Schema, LocalHistorySessionsListResultV1Schema, LocalHistoryStatusResultV1Schema } from '@happier-dev/protocol/storage/localHistoryV1';
 import type { RpcHandlerContext, RpcHandlerMap } from '@/api/rpc/types';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createStoragePolicyFixture } from '@/storage/storagePolicy.testkit';
@@ -16,6 +18,37 @@ const context = (): RpcHandlerContext => ({
     machineAdmission: { ...identity, actorAccountId: 'owner', role: 'manage', encryptionMode: 'plain' },
     callerAuthority: 'present_user',
     verifyMachineAdmissionCurrent: async () => true,
+});
+
+it('reads targeted Local History due rows for Manage and refuses Can use', async () => {
+    const { createLocalHistoryService } = await import('@/storage/agentSessions/localHistoryService');
+    const root = await mkdtemp(join(tmpdir(), 'happier-targeted-local-history-'));
+    const history = createLocalHistoryService({ machineId: identity.machineId, serverId: identity.serverId,
+        activeServerDir: root, readCredentials: async () => null, publishKeptDueAtMs: () => {} });
+    const routes = createDaemonStorageRoutes({ target: () => identity, readOwnSessionIds: () => new Set(), deps: async () => ({
+        resourcesPolicy: await createStoragePolicyFixture(),
+        catalog: { happyHomeDir: root, activeServerDir: root, tempRoot: join(root, 'tmp') },
+        readVolumes: () => [], localHistory: async () => history,
+    }) });
+    try {
+        const handlers: RpcHandlerMap = new Map();
+        registerDaemonStorageRpcHandlers({ registerHandler(method, handler) { handlers.set(method, handler); } }, routes);
+        const read = handlers.get(LOCAL_HISTORY_ACTION.due)!;
+        const request = { machineId: identity.machineId, serverId: identity.serverId };
+        const control = LocalHistoryDueListResultV1Schema.parse(await read(request, context()));
+        expect(control).toEqual({ rows: [] });
+        const targeted = createTargetedActionRpcRequestV1(request, { kind: 'machine', machineId: identity.machineId });
+        const requester = (role: 'manage' | 'use'): RpcHandlerContext => ({
+            ...context(), callerAuthority: 'account_automation',
+            machineAdmission: { ...identity, actorAccountId: 'agent-requester', role, encryptionMode: 'plain' },
+        });
+        await expect(read(targeted, requester('manage'))).resolves.toEqual(control);
+        await expect(read(targeted, requester('use'))).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
+    } finally {
+        routes.dispose();
+        history.dispose();
+        await rm(root, { force: true, recursive: true });
+    }
 });
 
 it('discovers the Account-configured OpenCode endpoint and fails closed when its settings become unreadable', async () => {

@@ -139,7 +139,7 @@ export const WorkspaceFileSearchFileV1Schema = lazyZodSchema(() => z.strictObjec
   matches: z.array(WorkspaceFileSearchMatchV1Schema),
 }));
 export const DaemonWorkspaceFileSearchErrorCodeSchema = lazyZodSchema(() => z.enum([
-  'invalid_pattern', 'root_not_allowed', 'root_not_found', 'ripgrep_unavailable', 'ripgrep_failed', 'filesystem_identity_custody_unavailable',
+  'invalid_pattern', 'root_not_allowed', 'root_too_broad', 'root_not_found', 'ripgrep_unavailable', 'ripgrep_failed', 'filesystem_identity_custody_unavailable',
 ]));
 const WorkspaceFileSearchFailureSchema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(false), code: DaemonWorkspaceFileSearchErrorCodeSchema,
@@ -151,6 +151,7 @@ export const DaemonWorkspaceFileSearchResponseSchema = lazyZodSchema(() => z.dis
     files: z.array(WorkspaceFileSearchFileV1Schema),
     hasMore: z.boolean(),
     coverage: z.enum(['complete', 'partial']),
+    binaryFilesSkipped: z.optional(z.boolean()),
   }),
   WorkspaceFileSearchFailureSchema,
 ]).check(z.superRefine((value, context) => {
@@ -205,6 +206,7 @@ export const DaemonWorkspaceFileReplacePreviewResponseSchema = lazyZodSchema(() 
     })),
     skipped: z.strictObject({ notText: z.number().check(z.int(), z.nonnegative()) }),
     hasMore: z.boolean(), coverage: z.enum(['complete', 'partial']),
+    binaryFilesSkipped: z.optional(z.boolean()),
     cursor: z.optional(WorkspaceFileReplaceCursorSchema),
   }),
   WorkspaceFileSearchFailureSchema,

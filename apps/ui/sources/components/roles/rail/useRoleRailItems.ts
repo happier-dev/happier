@@ -8,6 +8,7 @@ import type { RoleRailItem } from './rolesRailTypes';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { WorkflowRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type { SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 /** The reader's enabled roles as rail rows, read when the rail opens. */
 export function useRoleRailItems(
@@ -34,12 +35,14 @@ export function useRoleRailCatalog(
     serverId?: string | null,
     sessionRoles?: SessionRolesV1,
     forSession = false,
+    addressed?: ServerAccountScopeLifetime,
+    active = true,
 ): Readonly<{
     items: ReadonlyArray<RoleRailItem>;
     status: RoleCatalogState['status'];
     refresh: RoleCatalogState['refresh'];
 }> {
-    const catalog = useRoleCatalog(serverId);
+    const catalog = useRoleCatalog(serverId, addressed, active);
     const presentEngine = useRoleEnginePresentation(serverId);
     const items = React.useMemo(() => [...new Set([
         ...catalog.entries.map(entry => entry.roleId),
@@ -66,6 +69,7 @@ export function useRoleRailCatalog(
                 roleId,
                 name: roleDisplayName(role),
                 purpose: describeRolePurpose(role),
+                runsAs: role.runsAs.kind,
                 ...(engine.label ? { engineLabel: engine.label } : {}),
                 ...(engine.icon ? { engineIcon: engine.icon } : {}),
                 ...(role.engine ? { agentTargetKey: role.engine.agentTargetKey } : {}),

@@ -1,4 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
 
 import type {
   WorkflowBlock,
@@ -8,8 +9,9 @@ import type {
 } from './workflowV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
 
-import { WorkflowDocumentV1Schema, type WorkflowDocumentV1 } from './workflowDocumentSchemasV1.js';
-export { WorkflowDocumentV1Schema, WorkflowDocumentParseFailureV1Schema, type WorkflowDocumentV1 } from './workflowDocumentSchemasV1.js';
+import { readWorkflowDocumentAuthoredDetailsV1, WorkflowDocumentAuthoredDetailsV1Schema, type WorkflowDocumentV1, type WorkflowDocumentYamlLocationV1 } from './workflowDocumentSchemasV1.js';
+export { WorkflowDocumentV1Schema, WorkflowDocumentParseFailureV1Schema, readWorkflowDocumentAuthoredDetailsV1,
+  type WorkflowDocumentAuthoredDetailsV1, type WorkflowDocumentV1, type WorkflowDocumentYamlLocationV1 } from './workflowDocumentSchemasV1.js';
 
 export type WorkflowDocumentParseErrorCodeV1 =
   | 'workflow_document_invalid_json'
@@ -24,6 +26,9 @@ export type WorkflowDocumentParseResultV1 =
     ok: false;
     code: WorkflowDocumentParseErrorCodeV1;
     issues: readonly WorkflowValidationIssue[];
+    yamlLocation?: WorkflowDocumentYamlLocationV1;
+    title?: string;
+    description?: string;
     normalizedDefinition?: WorkflowDefinitionV1;
     version?: unknown;
   }>;
@@ -42,11 +47,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const WorkflowDocumentIngressEnvelopeV1Schema = z.strictObject({
+const WorkflowDocumentIngressEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('happier.workflow'),
   version: z.literal(1),
+  ...WorkflowDocumentAuthoredDetailsV1Schema.shape,
   definition: z.unknown(),
-});
+}));
 
 /**
  * Canonical ingress-aware document owner. It classifies the wrapper, delegates
@@ -83,6 +89,7 @@ export function parseWorkflowDocumentIngressV1(
     return {
       ok: false,
       code: 'workflow_document_invalid_definition',
+      ...readWorkflowDocumentAuthoredDetailsV1(envelope.data),
       issues: validation.issues,
       ...(validation.normalizedDefinition === undefined
         ? {}
@@ -92,8 +99,7 @@ export function parseWorkflowDocumentIngressV1(
   return {
     ok: true,
     document: {
-      kind: 'happier.workflow',
-      version: 1,
+      ...envelope.data,
       definition: validation.normalizedDefinition,
     },
   };
@@ -114,11 +120,17 @@ export function parseWorkflowDocumentJsonIngressV1(
 
 /** Declarative YAML uses the same ingress as JSON, without aliases, custom tags or merges. */
 export async function parseWorkflowDocumentYamlIngressV1(yaml: string, context?: WorkflowIngressContextV1): Promise<WorkflowDocumentParseResultV1> {
-  const { parseDocument } = await import('yaml');
+  const { LineCounter, parseDocument } = await import('yaml');
   let value: unknown;
   try {
-    const parsed = parseDocument(yaml, { strict: true, uniqueKeys: true, merge: false });
-    if (parsed.errors.length || parsed.warnings.length) return { ok: false, code: 'workflow_document_invalid_yaml', issues: [] };
+    const lineCounter = new LineCounter();
+    const parsed = parseDocument(yaml, { strict: true, uniqueKeys: true, merge: false, lineCounter, prettyErrors: false });
+    const diagnostic = parsed.errors[0] ?? parsed.warnings[0];
+    if (diagnostic) {
+      const { line, col: column } = lineCounter.linePos(diagnostic.pos[0]);
+      return { ok: false, code: 'workflow_document_invalid_yaml', issues: [],
+        ...(line > 0 ? { yamlLocation: { line, column } } : {}) };
+    }
     value = parsed.toJS({ maxAliasCount: 0 });
   } catch {
     return { ok: false, code: 'workflow_document_invalid_yaml', issues: [] };

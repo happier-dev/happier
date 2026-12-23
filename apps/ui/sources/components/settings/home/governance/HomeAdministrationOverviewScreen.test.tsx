@@ -323,6 +323,32 @@ describe('Home console Overview (A)', () => {
         expect(ids(screen)).not.toContain('home-overview-attention-loading');
     });
 
+    it('puts the sample master secret first while the Home reports it, and drops it once a read no longer does', async () => {
+        const home = await addHome();
+        harness.answer(home, SETTINGS_PATH, { body: homeSettingsProjectionFixture({
+            entries: [homeSettingEntryFixture('HAPPIER_SERVER_UI_DIR', {
+                source: 'home', value: '/srv/ui', apply: 'restart', applied: { value: null, pending: true },
+            })],
+            configurationWarning: 'server_sample_master_secret',
+        }) });
+
+        const screen = await renderOverview(home);
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-overview-attention:sampleSecret'));
+        expect(inOrder(screen, 'home-overview-attention:')).toEqual(['sampleSecret', 'pending']);
+        // The rotation guidance lives on Runtime, beside the server it concerns.
+        await act(async () => screen.pressByTestId('home-overview-attention:sampleSecret.action'));
+        expect(routerPush).toHaveBeenLastCalledWith(`/settings/home/${home}/runtime`);
+
+        // Overview's one settings read serves the row; a later read without the field drops it.
+        expect(harness.requestsFor(SETTINGS_PATH)).toHaveLength(1);
+        harness.answer(home, SETTINGS_PATH, { body: homeSettingsProjectionFixture({ entries: [] }) });
+        const { refreshHomeSettings } = await import('@/sync/engine/home/governance/homeSettingsEngine');
+        await act(async () => { await refreshHomeSettings({ serverId: home, accountId: 'account-ada' }); });
+        await waitForHomeGovernance(() => expect(ids(screen)).not.toContain('home-overview-attention:sampleSecret'));
+        expect(harness.requestsFor(SETTINGS_PATH)).toHaveLength(2);
+        expect(inOrder(screen, 'home-overview-attention:')).toEqual([]);
+    });
+
     it('names the viewer "Your account" when they have no name, never "Unnamed account"', async () => {
         const home = await addHome();
         const unnamed = { name: null, firstName: null, lastName: null, username: null, avatarUrl: null };
@@ -452,6 +478,14 @@ describe('Home console Overview (A)', () => {
         await act(async () => screen.pressByTestId('home-overview-name.rename'));
         expect(harness.requestsFor(SETTINGS_SET_PATH)).toHaveLength(0);
         await act(async () => screen.changeTextByTestId('home-overview-name.input', 'Studio'));
+        const { runGuardedNavigation } = await import('@/utils/navigation/runGuardedNavigation');
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockImplementationOnce((_title, _message, buttons) => {
+            buttons?.find((button) => button.style === 'cancel')?.onPress?.();
+        });
+        const leave = vi.fn();
+        await act(async () => { await runGuardedNavigation(leave); });
+        expect(leave).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync('home-overview-name.save');
 
         await waitForHomeGovernance(() => {

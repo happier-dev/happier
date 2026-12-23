@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import {
@@ -9,8 +9,11 @@ import {
 } from '../surfaceFixture.testSupport.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 import { Tree, type TreeItem } from './Tree.js';
+import { Icon } from './Icon.js';
 import { HappierTreeRow } from '../presentation/navigation/TreeRow.js';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '../presentation/collection/CollectionList.js';
 import { HAPPIER_COLLECTION_ROW_METRICS } from '../presentation/collection/CollectionRowContent.js';
+import { HappierListDetailLayout } from '../presentation/collection/ListDetailLayout.js';
 import { HappierMaterialRoleProvider } from '../presentation/layout/Surface.js';
 import { createListMultiSelectionStore } from './ListMultiSelection.js';
 
@@ -151,6 +154,43 @@ describe('Tree', () => {
       const row = view.container.querySelector<HTMLElement>('[data-testid="phone-row"]')!;
       expect(Number.parseFloat(getComputedStyle(row).minHeight)).toBe(HAPPIER_COLLECTION_ROW_METRICS.height.touchCompact);
       view.unmount();
+    }
+  });
+
+  it('aligns the folder mark with list-pane rows in split and stacked layouts while preserving the touch row pitch', () => {
+    const context = createSurfaceContext();
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get');
+    try {
+      for (const stacked of [false, true]) {
+        width.mockReturnValue(stacked ? 390 : 1024);
+        const view = mountThroughReactNativeWeb(
+          <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+            <HappierListDetailLayout
+              minListWidth={260} minDetailWidth={320} preferredListRatio={0.4}
+              detail={<span>Work</span>} stackedPane="list"
+              list={<HappierTreeRow
+                node={{ key: 'folders', parentKey: null, depth: 0, kind: 'leaf', expanded: false }}
+                title="Folders" mark={<Icon name="folder" size="large" testID="folder-mark" />}
+                touch={stacked} tabStop theme={context.theme}
+                onActivate={() => {}} onFocus={() => {}} onKeyDown={() => false} controlRef={() => {}}
+                testID="folder-row"
+              />}
+            />
+          </PluginUiProvider>,
+        );
+        try {
+          const row = view.container.querySelector<HTMLElement>('[data-testid="folder-row"]')!;
+          const mark = view.container.querySelector<HTMLElement>('[data-testid="folder-mark"]')!;
+          expect(Number.parseFloat(getComputedStyle(row).minHeight)).toBe(stacked
+            ? HAPPIER_COLLECTION_ROW_METRICS.height.touchCompact
+            : HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight);
+          expect(Number.parseFloat(getComputedStyle(mark).width)).toBe(HAPPIER_COLLECTION_LIST_METRICS.rowGlyph);
+        } finally {
+          view.unmount();
+        }
+      }
+    } finally {
+      width.mockRestore();
     }
   });
 

@@ -313,8 +313,8 @@ export type AgentInputExtraActionChip = Readonly<{
         title: string;
         label?: string | null;
         /**
-         * The value alone ("ChatGPT · Work"), for a field select that names its field apart from it; `label` keeps the
-         * chip's whole phrase ("Runs through ChatGPT · Work"). Absent: the select shows `label`.
+         * The value alone ("ChatGPT · Work"), for a field select or a + menu row that names its field apart from it;
+         * `label` keeps the chip's whole phrase ("Runs through ChatGPT · Work"). Absent: they read `label`.
          */
         fieldValue?: string;
         /** Optional menu-row name when its visible fallback label is not descriptive enough. */
@@ -378,6 +378,7 @@ export type AgentInputAttachment = Readonly<{
     error?: string;
     errorCode?: string;
     onRemove?: () => void;
+    removeAccessibilityLabel?: string;
 }>;
 
 /** The one presentational input model for `AgentInputAttachmentsRow`. */
@@ -402,6 +403,7 @@ function createAgentInputAttachmentRowItemBase(
         ...(attachment.error === undefined ? {} : { error: attachment.error }),
         ...(attachment.errorCode === undefined ? {} : { errorCode: attachment.errorCode }),
         ...(attachment.onRemove === undefined ? {} : { onRemove: attachment.onRemove }),
+        ...(attachment.removeAccessibilityLabel === undefined ? {} : { removeAccessibilityLabel: attachment.removeAccessibilityLabel }),
         ...(attachment.onRemove === undefined ? {} : { removeTestID: `agent-input-attachment-remove:${attachment.key}` }),
     };
 }

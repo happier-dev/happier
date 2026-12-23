@@ -19,6 +19,7 @@ const { useTranscriptSessionCommon } = await import('./transcriptSessionCommon')
 const { MessageView } = await import('./MessageView');
 const { ChatListMessageRow } = await import('./ChatListRows');
 const { CommittedMessageActions } = await import('./messageActions/CommittedMessageActions');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { TranscriptMessageSelectionProvider, TranscriptMessageSelectionBoundary } = await import('./messageSelection/TranscriptMessageSelectionContext');
 const { PluginMessageActionHostProvider } = await import('./messageActions/PluginMessageActions');
 const { useChatListRootState } = await import('./useChatListRootState');
@@ -107,7 +108,9 @@ describe('transcript inline reference arrival costs', () => {
         expect(counts.committedActions).toBe(0);
         expect(counts.committedActionRows).toBe(0);
         expect(counts.committedJumpAttention).toBe(0);
-        expect(actionRenders.mock.calls.at(-1)?.[0].copyText).toBe('Streaming answer 5');
+        // Copy reads the newest answer when pressed; the row is not handed the text on every delta (38d4bd9230a).
+        expect(screen.tree.root.findAll(node => node.props.message?.localId === 'reveal-stream'
+            && typeof node.props.readCopyText === 'function')[0]?.props.readCopyText()).toBe('Streaming answer 5');
         actionRenders.mockClear();
         await act(async () => { storage.getState().applySettingsLocal({ transcriptMessageCopyActionEnabled: false }); });
         const changedCommittedActions = actionRenders.mock.calls.filter(([props]) => props.message.localId !== 'reveal-stream');
@@ -121,9 +124,9 @@ describe('transcript inline reference arrival costs', () => {
             ? { kind, id: 'action-identity', localId: null, createdAt: 1, text: 'Committed answer', isThinking: false }
             : { kind, id: 'action-identity', localId: null, createdAt: 1, text: 'Committed prompt' };
         storage.getState().applySettingsLocal({ transcriptMessageSelectionEnabled: true });
-        const element = (current: typeof message) => <TranscriptMessageSelectionProvider sessionId="s1" eligibleMessageIdsInOrder={[message.id]}>
+        const element = (current: typeof message) => <InjectedAuthProvider credentials={null}><TranscriptMessageSelectionProvider sessionId="s1" eligibleMessageIdsInOrder={[message.id]}>
             <MessageView sessionId="s1" metadata={null} message={current} />
-        </TranscriptMessageSelectionProvider>;
+        </TranscriptMessageSelectionProvider></InjectedAuthProvider>;
         const screen = await renderWithSessionTranscriptSource(element(message));
         await flushHookEffects({ cycles: 5, turns: 2 });
         const readActions = () => screen.tree.root.findByType(CommittedMessageActions).props as React.ComponentProps<typeof CommittedMessageActions>;
@@ -304,6 +307,6 @@ describe('transcript inline reference arrival costs', () => {
         expect(historicalCommits).toBe(0);
         const streamingActions = screen.tree.root.findAllByType(CommittedMessageActions)
             .find(node => node.props.message.localId === 'stream-segment');
-        expect(streamingActions?.props.copyText).toBe('Streaming answer 4');
+        expect(streamingActions?.props.readCopyText()).toBe('Streaming answer 4');
     });
 });

@@ -5,6 +5,7 @@ import {
     HAPPIER_STATE_SIZE_METRICS,
     HappierInfoState,
     HappierStateLine,
+    HappierSurfaceStateFit,
     resolveHappierScene,
     resolveHappierSceneArtSize,
     type HappierSceneInput,
@@ -28,6 +29,8 @@ import { SceneArt } from '@/components/ui/surfaces/SceneArt';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useDeviceType } from '@/utils/platform/responsive';
+
+type SceneArtSize = React.ComponentProps<typeof SceneArt>['size'];
 
 
 /** The one thing to do about an empty page: create the first item, connect, sign in. */
@@ -172,6 +175,7 @@ export const EmptyState = React.memo((props: EmptyStateProps) => {
     const inPageColumn = useListPresentation() === 'page' && !inSection;
     // A phone page stretches its ways forward to the column, as every phone state does (the phone size step).
     const phone = useDeviceType() === 'phone';
+    const compactRoom = React.useContext(HappierSurfaceStateFit) === 'compact';
 
     if (props.layout === 'line') {
         // In a list line the ways forward are quiet inline links, never buttons: the rows around it
@@ -221,7 +225,9 @@ export const EmptyState = React.memo((props: EmptyStateProps) => {
     }
 
     const sizeMetrics = props.size ? HAPPIER_STATE_SIZE_METRICS[props.size] : null;
-    const sceneSize = props.scene ? resolveHappierSceneArtSize({ size: props.size, layout: props.layout ?? 'centered' }) : null;
+    const roomySceneSize = props.scene ? resolveHappierSceneArtSize({ size: props.size, layout: props.layout ?? 'centered' }) : null;
+    // A card holding one row of body has room for the scene's preview size beside its words, not a pane's.
+    const sceneSize: SceneArtSize | null = roomySceneSize && compactRoom ? 'thumb' : roomySceneSize;
     const glyph = sceneSize && props.scene ? (
         <EmptyStateScene
             scene={props.scene}
@@ -348,7 +354,7 @@ EmptyState.displayName = 'EmptyState';
 /** The scene in the state's mark slot; resolved once per scene, drawn by the app's scene renderer. */
 const EmptyStateScene = React.memo(function EmptyStateScene(props: Readonly<{
     scene: HappierSceneInput;
-    size: HappierStateSize;
+    size: SceneArtSize;
     still: boolean;
     testID?: string;
 }>) {

@@ -33,6 +33,7 @@ export type WorkspaceSyncWorkerAdmittedRouteSnapshot = Readonly<{
   workspaceRefs: readonly WorkspaceRefV1[];
   relationships: readonly WorkspaceSyncRelationshipV1[];
   childMachines: readonly WorkspaceSyncChildMachineFacts[];
+  topology?: WorkspaceSyncTopology;
 }>;
 
 /** Graph observations also serve exact routes already selected before approval. */
@@ -77,13 +78,28 @@ export async function readWorkspaceSyncWorkerTargetSnapshot(input: Parameters<ty
   const endpoint = resolveWorkspaceSyncEndpoint({ ...snapshot, workspace: source.ref });
   if (!endpoint.ok) return { ...snapshot, relationshipStatuses: [] };
   const topology = deriveWorkspaceSyncTopology({ ...snapshot, serverId: input.serverId });
+  if (topology.issues.some(issue => issue.workspaceRefIds.includes(source.ref.id))) {
+    return { ...snapshot, topology, relationshipStatuses: [] };
+  }
   const component = topology.sets.find(set =>
     set.relationships.some(relationship => relationship.alphaWorkspaceRefId === endpoint.endpoint.id
       || relationship.betaWorkspaceRefId === endpoint.endpoint.id));
-  if (!component?.controllerMachineId
-    || !component.relationships.some(relationship => getWorkspaceSyncWorkerCopyV1(relationship))) {
+  if (!component?.controllerMachineId) {
     return { ...snapshot, topology, relationshipStatuses: [] };
   }
+  const targetCopyEndpointIds = new Set(component.relationships.flatMap(relationship => {
+    const targetRefId = getWorkspaceSyncWorkerCopyV1(relationship)?.targetWorkspaceRefId;
+    return targetRefId ? [targetRefId] : [];
+  }));
+  const hasTargetMachineCopy = targetCopyEndpointIds.size > 0 && snapshot.workspaceRefs.some(ref => {
+    if (ref.serverId !== input.serverId || ref.machineId !== input.targetMachineId) return false;
+    const resolved = resolveWorkspaceSyncEndpoint({ ...snapshot, workspace: ref });
+    return resolved.ok && targetCopyEndpointIds.has(resolved.endpoint.id);
+  });
+  if (!hasTargetMachineCopy) {
+    return { ...snapshot, topology, relationshipStatuses: [] };
+  }
+  input.signal?.throwIfAborted();
   const controller = component.controllerMachineId;
   const readStatuses = input.readRelationshipStatuses ?? (async (machineId: string) => {
     const { callMachineRpc } = await import('@/session/transport/rpc/machineRpc');
@@ -113,7 +129,7 @@ export function createWorkspaceSyncWorkerPreparation(input: Readonly<{
   ): Promise<WorkspaceSyncPrepareBetweenResultV1>;
 }>) {
   const fail = (code: string): never => { throw Object.assign(new Error(code), { code }); };
-  const resolvedSnapshots = new WeakMap<WorkspaceSyncWorkerTargetBasis, Awaited<ReturnType<typeof readWorkspaceSyncWorkerRouteSnapshot>>>();
+  const resolvedSnapshots = new WeakMap<WorkspaceSyncWorkerTargetBasis, Awaited<ReturnType<typeof readWorkspaceSyncWorkerTargetSnapshot>>>();
   const assertHomeIdentity = async (source: WorkspaceRefV1) => {
     if (!await isServerProfileHomeIdentity(input.serverId, source.serverId)) fail('target_mismatch');
   };
@@ -155,19 +171,22 @@ export function createWorkspaceSyncWorkerPreparation(input: Readonly<{
         resolvedSnapshots.delete(basis);
         let current: Awaited<ReturnType<typeof readWorkspaceSyncWorkerRouteSnapshot>>;
         let reusedAdmittedRoute: WorkspaceSyncWorkerAdmittedRouteSnapshot | undefined;
+        let reusedTopology: WorkspaceSyncTopology | undefined;
         if (!recheckCurrent && cached) {
           await assertHomeIdentity(basis.source);
           current = cached;
+          reusedTopology = cached.topology;
           reusedAdmittedRoute = {
             serverId: basis.source.serverId,
             workspaceRefs: cached.workspaceRefs.filter(ref => ref.serverId === basis.source.serverId),
             relationships: cached.relationships,
             childMachines: cached.childMachines,
+            ...(cached.topology ? { topology: cached.topology } : {}),
           };
         } else {
           current = await readRouteSnapshot(signal, basis.source);
         }
-        assertWorkspaceSyncWorkerTargetCurrent(basis, { ...current, serverId: basis.source.serverId });
+        assertWorkspaceSyncWorkerTargetCurrent(basis, { ...current, serverId: basis.source.serverId }, reusedTopology);
         await readWorkspaceSyncRootObjectIdentity(basis.target.rootPath);
         const prepared = await input.prepareBetween(
           { sourceWorkspaceRefId: basis.source.id, targetWorkspaceRefId: basis.target.id },
@@ -277,7 +296,7 @@ export function assertWorkspaceSyncWorkerTargetCurrent(basis: WorkspaceSyncWorke
   workspaceRefs: readonly WorkspaceRefV1[];
   relationships: readonly WorkspaceSyncRelationshipV1[];
   childMachines?: readonly WorkspaceSyncChildMachineFacts[];
-}>): void {
+}>, computedTopology?: WorkspaceSyncTopology): void {
   const fail = (code: string): never => { throw Object.assign(new Error(code), { code }); };
   for (const accepted of basis.childMachines ?? []) {
     const matches = current.childMachines?.filter(fact => fact.serverId === accepted.serverId && fact.machineId === accepted.machineId) ?? [];
@@ -290,7 +309,7 @@ export function assertWorkspaceSyncWorkerTargetCurrent(basis: WorkspaceSyncWorke
       || ref.ref.rootPath !== accepted.rootPath || ref.ref.projectKey !== accepted.projectKey) fail('workspace_ref_changed');
   }
   const route = resolveWorkspaceSyncTransferRoute({ ...current,
-    sourceWorkspaceRefId: basis.source.id, targetWorkspaceRefId: basis.target.id });
+    sourceWorkspaceRefId: basis.source.id, targetWorkspaceRefId: basis.target.id }, computedTopology);
   if (!route.ok && route.code === 'workspace_sync_child_unavailable') fail(route.code);
   if (!route.ok || route.relationships.length !== basis.relationships.length
     || route.relationships.some((relationship, index) => {
@@ -374,6 +393,7 @@ type WorkspaceSyncPreparationSnapshot = Readonly<{
   workspaceRefs: readonly WorkspaceRefV1[];
   relationships: readonly WorkspaceSyncRelationshipV1[];
   childMachines?: readonly WorkspaceSyncChildMachineFacts[];
+  topology?: WorkspaceSyncTopology;
 }>;
 
 /** Ordered, ephemeral pair/star barrier. Execute the admitted route and endpoints;
@@ -394,7 +414,7 @@ export async function prepareWorkspaceSyncBetween(input: Readonly<{
     serverId: input.serverId,
     sourceWorkspaceRefId: input.sourceWorkspaceRefId,
     targetWorkspaceRefId: input.targetWorkspaceRefId,
-  });
+  }, initial.topology);
   if (!route.ok) return { ok: false, errorCode: route.code, completed: [], ...('relationshipId' in route ? { blockedRelationshipId: route.relationshipId } : {}) };
   if (route.kind === 'same_workspace') return { ok: true, traversed: [] };
 

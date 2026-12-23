@@ -14,8 +14,10 @@ import { DeploymentEnvironmentListInputV1Schema } from '../../deployments/deploy
 import { ReviewGetRequestV1Schema } from '../../reviews/reviewListV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundBindingV1.js';
 import { ArtifactActionInputSchemasV1 } from '../../artifacts/artifactActionsV1.js';
+import { WorkflowRunIdV1Schema } from '../../workflows/workflowIdsV1.js';
 import type { ActionId } from '../../actions/actionIds.js';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { ActionApprovalRequestCreatedResultSchema } from '../../actions/actionExecutionResult.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '../../actions/actionIds.js';
 export { PluginUiMachineServiceLogsReadReferenceV1Schema } from '../../daemon/machineServiceLogsResource.js';
 
 /** Closed, invocation-qualified authority observation; it never returns credential material. */
@@ -29,11 +31,18 @@ export const PluginUiReadAuthorityReferenceV1Schema = lazyZodSchema(() => z.stri
 export type PluginUiReadAuthorityReferenceV1 = z.infer<typeof PluginUiReadAuthorityReferenceV1Schema>;
 
 export const PluginUiHostReadReferenceV1Schema = lazyZodSchema(() => z.union([z.strictObject({
-  hostRead: z.enum(['usage.query', 'connectedServices.quota.get', 'connectedServices.pools.selection.get', 'discussion.get', 'action.operations.get']),
+  hostRead: z.enum(['usage.query', 'connectedServices.quota.get', 'connectedServices.pools.selection.get', 'discussion.get', 'discussion.list', 'action.operations.get']),
   input: PluginUiJsonValueV1Schema,
 }), z.strictObject({
   hostRead: z.literal('artifact.get'),
   input: z.strictObject({ artifactId: ArtifactActionInputSchemasV1['artifact.get'].shape.artifactId }),
+}), z.strictObject({
+  // The App observes this exact receipt in the originating plugin's Home and Account.
+  hostRead: z.literal('approval.result'),
+  input: z.strictObject({
+    artifactId: ActionApprovalRequestCreatedResultSchema.shape.artifactId,
+    actionId: ActionIdSchema,
+  }),
 }), z.strictObject({
   hostRead: z.literal('review.get'),
   input: z.extend(ReviewGetRequestV1Schema, {
@@ -51,6 +60,9 @@ export const PluginUiHostReadReferenceV1Schema = lazyZodSchema(() => z.union([z.
   hostRead: z.literal('machines.managed.list'),
   // This observation borrows the canonical active inventory, not a second query/selector owner.
   input: z.strictObject({ homeId: ManagedListInputV1Schema.shape.homeId }),
+}), z.strictObject({
+  hostRead: z.literal('workflow.run.invocations.list'),
+  input: z.strictObject({ runId: WorkflowRunIdV1Schema, includeContent: z.literal(true) }),
 }), PluginUiMachineServiceReadReferenceV1Schema]));
 export type PluginUiHostReadReferenceV1 = z.infer<typeof PluginUiHostReadReferenceV1Schema>;
 
@@ -60,6 +72,7 @@ export function resolvePluginUiHostReadActionIdV1(hostRead: PluginUiHostReadRefe
     case 'database.connection':
     case 'database.insightSource':
     case 'telemetry.capture': return ACTION_INVOKE_ACTION_ID_V1;
+    case 'approval.result': return APPROVAL_REQUEST_GET_ACTION_ID_V1;
     case 'machines.services.logs': return 'machines.services.logs.read';
     case 'deployments.logs': return 'deployments.logs.read';
     case 'deployments.health.edge': return 'deployments.health.current';

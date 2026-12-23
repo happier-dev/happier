@@ -6,7 +6,7 @@ import { PluginWebhookEndpointIdV1Schema, type PluginWebhookEndpointIdV1 } from 
 import { AUTOMATION_TRIGGER_DEFINITION_ACCOUNT_SCOPED_BLOB_KIND_V1, openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createAccountScopedStoredContentHistoryReader, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { HomeMonitorStoredAutomationDefinitionV1Schema, type AutomationRunCause, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import { readHomeMonitorStoredAutomationDefinitionV1, type AutomationRunCause, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import { AutomationPluginEventDefinitionTriggerSchema, type AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -216,9 +216,9 @@ export function readHealthCheckMonitorPlacementEditSeed(
         automationId: definition.id, triggerId: trigger.id, expectedRevision: trigger.revision, enabled: trigger.enabled,
     };
     if (isHomeMonitorEventSourceV1(trigger)) {
-        const parsed = HomeMonitorStoredAutomationDefinitionV1Schema.safeParse(parseStoredEnvelope(trigger.triggerDefinitionEnvelope));
-        if (!parsed.success) return null;
-        const { definition: monitor, machineTrigger } = parsed.data;
+        const stored = readHomeMonitorStoredAutomationDefinitionV1(trigger.triggerDefinitionEnvelope);
+        if (!stored) return null;
+        const { definition: monitor, machineTrigger } = stored;
         return { ...identity, placement: 'home', definition: monitor, ...(machineTrigger && { machineTrigger }) };
     }
     // The placement Action can move a Machine source to Home only for a plain Account.

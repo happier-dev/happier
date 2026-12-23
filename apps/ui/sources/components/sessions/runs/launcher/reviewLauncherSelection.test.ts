@@ -1,11 +1,32 @@
 import { describe, expect, it } from 'vitest';
 import { ReviewStartInputSchema, type ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { applyExecutionRunChildSelection, selectReviewLauncherRunner } from './executionRunChildChoice';
-import { compileReviewLauncherInput, updateReviewLauncherEngineConfiguration, updateReviewLauncherStepInput, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember, selectReviewLauncherEngines } from './reviewLauncherSelection';
+import { compileReviewLauncherInput, readReviewLauncherCostConsents, updateReviewLauncherEngineConfiguration, updateReviewLauncherStepInput, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember, selectReviewLauncherEngines } from './reviewLauncherSelection';
 import { resolveExecutionRunLauncherBackendChoices } from './resolveExecutionRunLauncherBackendChoices';
 
 describe('review launcher submission', () => {
-    it('defaults a new engine to the first supported existing member runner, independent of standalone reviewers', () => {
+    it('uses the Account preference for an omitted paid consent and preserves an explicit choice', () => {
+        const choices = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: ['claude'], executionRunsBackends: {},
+            reviewEngines: [{ engineId: 'claude', value: 'agent:happier.agent.claude/claude', label: 'Claude', enabled: true,
+                capabilities: { structuredNarration: false }, costConsent: { optionKey: 'acceptCharge', title: 'Accept charge' } }] });
+        const makeDraft = (explicit?: boolean) => ({ reviewers: [{ kind: 'engine', engineId: 'claude',
+            ...(explicit === undefined ? {} : { options: { acceptCharge: explicit } }) }] });
+        const preferenceCases = [
+            { mode: 'unlimited' }, { mode: 'bounded', perRunUsd: 2 }, { mode: 'manual' },
+        ] as const;
+        for (const preference of preferenceCases) {
+            for (const explicit of [undefined, false, true]) {
+                const input = makeDraft(explicit);
+                const expected = explicit ?? (preference.mode === 'unlimited');
+                const [cost] = readReviewLauncherCostConsents(input, choices, undefined, preference);
+                expect(cost?.accepted).toBe(expected);
+                const compiled = compileReviewLauncherInput(input, 'Inspect', null, { choices, preference });
+                expect(ReviewStartInputSchema.parse(compiled).reviewers).toMatchObject([{ options: { acceptCharge: expected } }]);
+            }
+        }
+    });
+
+    it("uses the new engine's Machine login while preserving other and explicitly selected reviewer routes", () => {
         const codex = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
         const claude = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
         const choices = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: ['codex', 'claude'], executionRunsBackends: {},
@@ -17,18 +38,16 @@ describe('review launcher submission', () => {
                 ] },
             ] });
         const member = { kind: 'engine', engineId: 'roborev', runnerAgentTarget: claude };
+        const native = { kind: 'engine', engineId: 'deepsec', modelSelection: null, connectedServices: null };
+        const explicit = { kind: 'engine', engineId: 'deepsec', runnerAgentTarget: codex };
         expect(selectReviewLauncherEngines({ reviewers: [member] }, ['roborev', 'deepsec'], choices).reviewers)
-            .toEqual([member, { kind: 'engine', engineId: 'deepsec', runnerAgentTarget: claude }]);
-        expect(selectReviewLauncherEngines({ reviewers: [] }, ['deepsec'], choices.map(choice => choice.backendId === 'codex'
-            ? { ...choice, disabled: true } : choice)).reviewers)
-            .toEqual([{ kind: 'engine', engineId: 'deepsec', runnerAgentTarget: codex }]);
-        expect(selectReviewLauncherEngines({ reviewers: [] }, ['deepsec'], choices.filter(choice => choice.backendId === 'deepsec')).reviewers)
-            .toEqual([{ kind: 'engine', engineId: 'deepsec', runnerAgentTarget: codex }]);
-        expect(selectReviewLauncherEngines({ reviewers: [{ kind: 'engine', engineId: 'deepsec' }] }, ['deepsec'], choices).reviewers)
-            .toEqual([{ kind: 'engine', engineId: 'deepsec', runnerAgentTarget: codex }]);
-        expect(selectReviewLauncherEngines({ reviewers: [member] }, ['roborev', 'deepsec'], choices.filter(choice => choice.backendId === 'deepsec')).reviewers)
-            .toEqual([member, { kind: 'engine', engineId: 'deepsec', runnerAgentTarget: claude }]);
+            .toEqual([member, native]);
+        expect(selectReviewLauncherEngines({ reviewers: [explicit] }, ['deepsec'], choices).reviewers)
+            .toEqual([explicit]);
+        expect(selectReviewLauncherEngines({ reviewers: [] }, ['codex'], choices).reviewers)
+            .toEqual([{ kind: 'engine', engineId: 'codex' }]);
     });
+
     it('changes the runner without carrying the previous Agent account or model into the next invocation', () => {
         const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
         const changed = selectReviewLauncherRunner({ roleId: 'reviewer', modelId: 'sonnet',

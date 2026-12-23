@@ -21,7 +21,7 @@ import { deploymentChildEffectActionIdForRootV1, isDeploymentDomainRemoveActionI
     DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from './deploymentActionIdsV1.js';
 import { DeploymentDomainAddInputV1Schema, DeploymentDomainAddPreparedInputV1Schema, DeploymentDomainRemoveInputV1Schema, DeploymentDomainAttachedVerifyInputV1Schema, DeploymentDomainPreviewInputV1Schema,
     DeploymentDomainPlacementV1Schema, DeploymentDomainProviderPlacementV1Schema, DeploymentDomainTopologyV1Schema, DeploymentDomainTelemetryAppV1Schema } from './deploymentDomainV1.js';
-import { DeploymentDomainNativeTargetV1Schema, readDeploymentDomainTemporaryMachineIdV1 } from './deploymentDomainContentV1.js';
+import { DeploymentDomainNativeTargetV1Schema, DeploymentDomainUrlFactsV1Schema, readDeploymentDomainTemporaryMachineIdV1 } from './deploymentDomainContentV1.js';
 import { AccessProviderRefV1Schema, accessProviderRefsEqualV1 } from '../plugins/contributions/accessProviderSelection.js';
 import { DeploymentDomainTemporaryStopReasonV1Schema } from './deploymentDomainProviderResultV1.js';
 import type { DeploymentPreparationAdmissionV1 } from './deploymentPreparationAdmissionV1.js';
@@ -67,10 +67,13 @@ export const DeploymentDomainChildRoutingV1Schema = lazyZodSchema(() => z.strict
     ...placement, kind: z.literal('domain'), actionId: z.enum(['deployments.domains.add', 'deployments.domains.remove', 'deployments.domains.verify']),
     input: z.strictObject({ serverId: id, environmentId: id, domainId: id }), expectedDomainRevision: revision,
     capture: DeploymentDomainPlacementV1Schema, actionOperationId: z.optional(id),
+    projection: z.optional(z.literal('certificateRenewal')),
     /** Read-only native topology for this admitted launch, never Domain setup. */
     observeTopology: z.optional(z.strictObject({ environmentId: id, deploymentId: id, actionOperationId: id })),
 }).check(z.refine(value => (value.actionId === 'deployments.domains.verify' || value.actionOperationId !== undefined)
     && (value.observeTopology === undefined || value.actionId === 'deployments.domains.verify' && value.capture.desired)
+    && (value.projection === undefined || value.actionId === 'deployments.domains.verify' && value.capture.desired
+        && value.capture.listener === 'public' && value.observeTopology === undefined)
     && value.input.serverId === value.capture.placement.serverId && value.input.environmentId === value.capture.placement.environmentId
     && value.input.domainId === value.capture.placement.domainId && value.machineId === value.capture.placement.machineId
     && value.installationId === value.capture.placement.installationId
@@ -173,7 +176,7 @@ export const DeploymentChildRpcV1Schema = lazyZodSchema(() => z.union([
         step: DeploymentTeardownStepV1Schema, mode: z.enum(['observe', 'execute']) }),
     z.strictObject({ ...placement, kind: z.literal('prepare'), actionId: z.literal('deployments.deploy'),
         input: z.safeExtend(DeploymentDeployIntentInputV1Schema, { targetLinkId: id }), expectedRevision: revision, expectedTargetLinkRevision: revision,
-        previewDomain: z.optional(DeploymentPreviewDomainFactV1Schema) }),
+        previewDomain: z.optional(DeploymentPreviewDomainFactV1Schema), domainUrlFacts: z.optional(DeploymentDomainUrlFactsV1Schema) }),
     ...job._zod.def.options.map(shape => z.union(root._zod.def.options.map(action => z.strictObject({ ...shape.shape, ...action.shape })))),
 ]).check(z.refine(value => value.kind !== 'member' || value.phase !== 'cleanup' || value.selectedDeploymentId === value.deploymentId)));
 export type DeploymentChildRpcV1 = z.infer<typeof DeploymentChildRpcV1Schema>;
@@ -357,6 +360,7 @@ export function doesDeploymentChildInputMatchRootV1(input: Readonly<{
         const original = schema.safeParse(input.rootInput);
         return input.rootActionId === child.actionId && original.success && original.data.serverId === child.input.serverId
             && original.data.environmentId === child.input.environmentId && original.data.domainId === child.input.domainId
+            && child.projection === ('projection' in original.data ? original.data.projection : undefined)
             && child.expectedDomainRevision === (child.actionId === 'deployments.domains.verify'
                 ? original.data.expectedDomainRevision : (original.data.expectedDomainRevision ?? 0) + 1);
     }

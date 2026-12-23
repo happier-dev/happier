@@ -20,7 +20,7 @@ test('suite joins Home completions and daemon phases inside the observed flow wi
   });
   const pretty = record => `[00:00:00.015] INFO: INFO request completed | [${record.time}] ${JSON.stringify({ res: record.res, responseTime: record.responseTime })}`;
   await writeFile(log, [
-    completion('daemon', 5), completion('runner', 130, 50), completion('ui', 12),
+    completion('daemon', 5), completion('cli', 130, 50), completion('ui', 12),
     pretty(completion('cli', 15)),
     { time: startMs + 50, module: 'websocket-rpc', event: 'rpc-call-completed', method: 'private-target:other',
       durationMs: 20, requestBytes: 18, responseBytes: 23, requestOrigin: completion('daemon', 5).res.requestOrigin },
@@ -40,7 +40,7 @@ test('suite joins Home completions and daemon phases inside the observed flow wi
   assert.doesNotMatch(bytes, /never-export-this|private-target|secret-operation/u);
   const row = JSON.parse(bytes).flows.coldEmpty;
   assert.equal(row.requests, 5);
-  assert.deepEqual(row.requestDetails.map(request => request.process), ['daemon', 'ui', 'cli', 'daemon', 'session-host', 'runner']);
+  assert.deepEqual(row.requestDetails.map(request => request.process), ['daemon', 'ui', 'cli', 'daemon', 'session-host', 'cli']);
   assert.equal(row.requestDetails[0].sqlStatements, 0);
   assert.equal(row.requestDetails[3].responseBytes, 23);
   assert.equal(row.daemonTimeline.spans[0].durationMs, 198);

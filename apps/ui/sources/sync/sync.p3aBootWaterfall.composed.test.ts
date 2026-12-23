@@ -9,10 +9,27 @@ import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionO
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { InitialChangesCursor } from './runtime/orchestration/initialChangesCursor';
 
+const protectedHomeOrigin = 'https://p3a-protected-home.example.test';
+const protectedLoopbackOrigin = 'http://127.0.0.1:49151';
+const loopbackAdmission = 'test-loopback-admission';
+
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
 });
+
+// Only substitute the OS certificate store and native listener. The connection
+// manager and endpoint supervisor acquire and publish the real scoped endpoint.
+vi.mock('./runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        async prepareBinding(origin: string) {
+            return origin === protectedHomeOrigin ? { status: 'ready', bindingId: 'approved' } : { status: 'unbound' };
+        },
+        async startEndpoint() { return { handle: 'protected-home-listener', port: 49_151, capability: loopbackAdmission }; },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+    },
+}));
 
 const initialNetwork = await installSessionOpsNetworkBoundary();
 await loadSyncSingletonForTests();
@@ -23,6 +40,52 @@ const makeCredentials = (token: string) => ({ token, secret: legacySecret, custo
 
 describe('P3a (cursor-only): parallel /v2/cursor prefetch, strict cursor <= snapshot ordering, and owner-bound cancellation', () => {
     beforeEach(() => vi.resetModules());
+
+    it('sends the first cold Account cursor read through the admitted certificate endpoint', async () => {
+        const network = await installSessionOpsNetworkBoundary();
+        const home = await network.addHome(protectedHomeOrigin, 'p3a-protected-account');
+        const currentnessGate = createDeferred<void>();
+        let firstCursor: { origin: string; admission: string | null; authenticated: boolean } | undefined;
+        network.setHttpResponder(async (input, init) => {
+            const url = new URL(String(input));
+            const headers = new Headers(init?.headers);
+            if (url.pathname === '/v2/cursor') {
+                const admission = headers.get('x-happier-home-client-certificate-admission');
+                const authenticated = headers.get('authorization') === `Bearer ${home.token}`;
+                firstCursor ??= { origin: url.origin, admission, authenticated };
+                if (url.origin !== protectedLoopbackOrigin || admission !== loopbackAdmission || !authenticated) {
+                    return new Response(null, { status: 400 });
+                }
+                return Response.json({ cursor: 42, changesFloor: 0 });
+            }
+            if (url.pathname === '/v1/account/encryption/currentness') {
+                await currentnessGate.promise;
+                return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            }
+            if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+                return Response.json(createRootLayoutFeaturesResponse());
+            }
+            if (url.origin !== protectedLoopbackOrigin) return null;
+            if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
+            return new Response(null, { status: 404 });
+        });
+
+        await loadSyncSingletonForTests();
+        const { setActiveServer } = await import('./domains/server/serverRuntime');
+        const { disconnectActiveServerConnection, restoreConnectionToActiveServer } = await import('./runtime/orchestration/connectionManager');
+        let restore: Promise<void> | undefined;
+        try {
+            await setActiveServer({ serverId: home.id });
+            restore = restoreConnectionToActiveServer({ token: home.token });
+            await vi.waitFor(() => expect(firstCursor).toBeDefined(), { timeout: 5_000 });
+            expect(firstCursor).toEqual({ origin: protectedLoopbackOrigin, admission: loopbackAdmission, authenticated: true });
+        } finally {
+            currentnessGate.resolve();
+            await restore?.catch(() => undefined);
+            await disconnectActiveServerConnection();
+            await network.dispose();
+        }
+    }, 60_000);
 
     it('overlaps /v2/cursor with /v1/account/encryption/currentness while keeping profile/settings/sessions/machines strictly after /v2/cursor', async () => {
         const network = await installSessionOpsNetworkBoundary();

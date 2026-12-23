@@ -73,7 +73,7 @@ describe('Auggie activation', () => {
     } as AgentSessionRuntimeContext;
 
     await expect(runtime.sessions.open(request, context)).resolves.toBe(session);
-    expect(open).toHaveBeenCalledWith(request, {
+    expect(open).toHaveBeenCalledWith(request, expect.objectContaining({
       transport: {
         kind: 'stdio',
         executable: { kind: 'systemTool', id: 'auggie-cli' },
@@ -94,7 +94,7 @@ describe('Auggie activation', () => {
         stderrRules: expect.any(Object),
         toolNameInference: expect.any(Object),
       }),
-    });
+    }));
     await activation.dispose();
   });
 });

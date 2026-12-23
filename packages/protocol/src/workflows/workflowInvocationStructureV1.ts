@@ -5,7 +5,7 @@ import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1 } from '.
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { readWorkflowValuePathV1 } from './workflowReferenceV1.js';
-import type { WorkflowResolvedInputsV1 } from './workflowDefinitionV1.js';
+import type { WorkflowResolvedInputsV1, WorkflowRunExecutionSeedV1 } from './workflowDefinitionV1.js';
 
 /** Reconstructed interpreter context; never persisted as a second scope stack. */
 export type WorkflowScopeFrameV1 = {
@@ -75,6 +75,7 @@ type WorkflowInvocationStructureV1<TBlock extends WorkflowBlock> = Readonly<{
   frame: WorkflowScopeFrameV1;
   inheritedConversationOwnerRecordId: string;
   rootConversationOwnerRecordId: string;
+  rootConversationOwnerWorkspace: WorkflowProgressEnvelopeV1['workspace'];
   inputs: WorkflowResolvedInputsV1;
 }>;
 
@@ -107,7 +108,7 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
   let definition = params.definition;
   let sourceKey = '$root';
   let inheritedConversationOwnerRecordId = root.index.id;
-  let rootConversationOwnerRecordId = root.index.id;
+  let rootConversationOwner = root;
   let bodyOwner: Extract<WorkflowBlock, { kind: 'loop' | 'parallel' }> | undefined;
   let bodyOwnerKey: string | undefined;
   let itemValues: readonly JsonValue[] | undefined;
@@ -141,7 +142,8 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
           : source.kind !== 'item' && frame.item ? { item: frame.item } : {}) };
       if (workflowBodyOwnsConversation(bodyOwner)) inheritedConversationOwnerRecordId = index.id;
       if (params.includeStructuralFrames && position === ancestry.length - 1) {
-        return { leaf: bodyOwner, definition, sourceKey, frame, inheritedConversationOwnerRecordId, rootConversationOwnerRecordId, inputs };
+        return { leaf: bodyOwner, definition, sourceKey, frame, inheritedConversationOwnerRecordId,
+          rootConversationOwnerRecordId: rootConversationOwner.index.id, rootConversationOwnerWorkspace: rootConversationOwner.progress.workspace, inputs };
       }
       bodyOwner = undefined;
       bodyOwnerKey = undefined;
@@ -153,7 +155,8 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
     if (!block || block.kind !== progress.blockKind || block.id !== progress.invocationPath.blockId) return undefined;
     if (position === ancestry.length - 1) return params.includeStructuralFrames
       || block.kind === 'step' || block.kind === 'action' || block.kind === 'wait' || block.kind === 'workflow' || block.kind === 'code' || block.kind === 'finish'
-      ? { leaf: block, definition, sourceKey, frame, inheritedConversationOwnerRecordId, rootConversationOwnerRecordId, inputs } : undefined;
+      ? { leaf: block, definition, sourceKey, frame, inheritedConversationOwnerRecordId,
+          rootConversationOwnerRecordId: rootConversationOwner.index.id, rootConversationOwnerWorkspace: rootConversationOwner.progress.workspace, inputs } : undefined;
     const next = ancestry[position + 1]!;
     const handler = 'onFailure' in block ? block.onFailure?.steps : undefined;
     if (handler?.[Number(next.index.memberOrdinal)]?.id === next.progress.invocationPath.blockId
@@ -193,7 +196,7 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
       frame = { structuralKey: params.keyOfInvocation(ancestry[position]!), blocks: workflowDefinitionInvocationBlocksV1(child),
         scope: [...progress.invocationPath.scope, { kind: 'workflow', blockId: block.id }] };
       inheritedConversationOwnerRecordId = index.id;
-      rootConversationOwnerRecordId = index.id;
+      rootConversationOwner = ancestry[position]!;
     } else return undefined;
   }
   return undefined;
@@ -238,6 +241,28 @@ export function compareWorkflowReplayOccurrenceV1(input: Readonly<{
     break;
   }
   return compareWorkflowAuthoredOccurrenceOrderV1(order, cutOrder);
+}
+
+/** Failure handlers run only after a new destination failure. They cannot be selected as the cut. */
+export function resolveWorkflowExecutionSeedTargetV1(
+  locate: (path: Address) => WorkflowAuthoredOccurrenceV1 | undefined,
+  path: Address,
+  kind: WorkflowRunExecutionSeedV1['kind'],
+): WorkflowAuthoredOccurrenceV1 | undefined {
+  const target = locate(path);
+  if (!target || kind === 'test_step' && (
+    target.block.kind === 'parallel' || target.block.kind === 'loop'
+    || target.block.kind === 'if' || target.block.kind === 'group'
+  )) return undefined;
+  for (let occurrence = target, currentPath = path; ;) {
+    if (occurrence.definition.onRunFailure?.some(block => block.id === occurrence.block.id)) return undefined;
+    const parent = locate(occurrence.parent);
+    if (!parent) return target;
+    if (currentPath.scope.length === occurrence.parent.scope.length && 'onFailure' in parent.block
+      && parent.block.onFailure?.steps?.some(block => block.id === occurrence.block.id)) return undefined;
+    currentPath = occurrence.parent;
+    occurrence = parent;
+  }
 }
 
 const rootPath: Address = { blockId: '$root', scope: [] };

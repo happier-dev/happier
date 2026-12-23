@@ -181,6 +181,9 @@ export type CaptureHttpSpanSummary = Readonly<{
 
 type CaptureHttpSpanSelection = Pick<CaptureListInput, 'worktree' | 'serviceName' | 'serviceVersion' | 'endpoints' | 'excludeServiceNames'>
  & Readonly<{ since: number; until: number }>;
+const keyFlowSpanFields = ['id', 'at', 'kind', 'spanKind', 'serviceName', 'durationMs', 'outcome', 'endpointMethod',
+ 'endpointRoute', 'httpStatusCode'] as const satisfies readonly (keyof CaptureSummary)[];
+export type CaptureKeyFlowSpan = Pick<CaptureSummary, typeof keyFlowSpanFields[number]>;
 
 export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) {
  const metricStore = createMetricStore(queryPage);
@@ -235,14 +238,10 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
   return { predicates, params };
  }
  const excludedServices = 'NOT EXISTS (SELECT 1 FROM json_each(?) excluded WHERE excluded.value IS captureSummaries.serviceName)';
- async function listPage(input: CaptureListInput): Promise<{
-  items: readonly CaptureSummary[]; nextCursor: CaptureListInput['before'];
- }> {
+ async function readSummaryPage<T extends Pick<CaptureSummary, 'id' | 'at'>>(input: CaptureListInput,
+  fields: readonly string[], includeLogs: boolean): Promise<{ items: readonly T[]; nextCursor: CaptureListInput['before'] }> {
   const { predicates, params } = captureSummarySelection(input);
   const requested = Math.min(input.limit, limits.maximumResultRows);
-  const includeLogs = (input.kind === undefined || input.kind === 'log')
-   && input.spanKind === undefined;
-  const fields = input.appLlmCalls ? [...summaryFields, 'serviceVersion', 'genAi'] : summaryFields;
   // Look ahead one summary within this read, without projecting its body.
   const statementFor = (excludeServices: boolean) => {
   const pageLimit = `?${params.length + (excludeServices ? 2 : 1)}`;
@@ -295,9 +294,17 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
    ? (await queryPage(statement, params, requested, prefixLength)).rows
    : await db.query(statement, [...params, requested, limits.maximumResultBytes]);
   // The table is produced only by this store; SQLite scalar decoding is the genuine boundary.
-  const summaries = page.map(({ hasOlder: _hasOlder, ...summary }) => summary) as unknown as readonly CaptureSummary[];
-  const last = summaries.at(-1);
+  const items = page.map(({ hasOlder: _hasOlder, ...summary }) => summary) as unknown as readonly T[];
+  const last = items.at(-1);
   const nextCursor = last && page[0]?.hasOlder === 1 ? { at: last.at, id: last.id } : undefined;
+  return { items, nextCursor };
+ }
+ async function listPage(input: CaptureListInput): Promise<{
+  items: readonly CaptureSummary[]; nextCursor: CaptureListInput['before'];
+ }> {
+  const includeLogs = (input.kind === undefined || input.kind === 'log') && input.spanKind === undefined;
+  const fields = input.appLlmCalls ? [...summaryFields, 'serviceVersion', 'genAi'] : summaryFields;
+  const { items: summaries, nextCursor } = await readSummaryPage<CaptureSummary>(input, fields, includeLogs);
   if (input.appLlmCalls) {
    const calls = summaries as unknown as readonly (Omit<CaptureSummary, 'genAi'> & { genAi: string })[];
    return { items: calls.map(call => ({ ...call, genAi: JSON.parse(call.genAi) as DatabaseCaptureCostMetadataV1 })), nextCursor };
@@ -491,6 +498,10 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
    return [...(changedTraceIds ?? [])];
   },
   listPage,
+  listKeyFlowSpansPage(input: CaptureHttpSpanSelection & Pick<CaptureListInput, 'before'>) {
+   return readSummaryPage<CaptureKeyFlowSpan>({ ...input, kind: 'span', spanKind: 2, limit: limits.maximumResultRows },
+    keyFlowSpanFields, false);
+  },
   async summarizeHttpSpans(input: CaptureHttpSpanSelection): Promise<CaptureHttpSpanSummary | null | undefined> {
    const { predicates, params } = captureSummarySelection({ ...input, kind: 'span', spanKind: 2 });
    predicates.push('durationMs IS NOT NULL');

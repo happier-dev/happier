@@ -10,6 +10,7 @@ import type {
     WorkflowStep,
 } from '@happier-dev/protocol/workflows/workflowV1';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import { WorkflowBlockOptions } from './WorkflowBlockOptions';
 import { WorkflowStepIoOutputPane } from './stepIo/WorkflowStepIoOutputPane';
 import { createWorkflowEditorReadable } from './workflowEditorDraftStore';
@@ -74,6 +75,66 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
         expect(onChange).toHaveBeenCalledTimes(1);
         expect(onChange.mock.calls[0]![0].blocks).toEqual([action]);
         await ownScreen.unmount();
+    });
+
+    it('inserts a guarded Notify Action immediately after the Agent in the same list', async () => {
+        const agent = stepBlock('review');
+        const following = stepBlock('publish');
+        const group: Extract<WorkflowBlock, { kind: 'group' }> = {
+            kind: 'group', id: 'release', body: [agent, following],
+        };
+        const draft = createWorkflowEditorDraft({
+            draftId: 'd-notify', name: 'Release', blocks: [group],
+            defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+        });
+        expect(validateWorkflowEditorDraft(draft).issues).not.toContainEqual(expect.objectContaining({ severity: 'error' }));
+        const onChange = vi.fn<(next: typeof draft) => void>();
+        const screen = await renderScreen(<WorkflowBlockOptions draft={draft} block={agent}
+            subject={{ kind: 'block', blockId: agent.id }} presentation="pane"
+            onChange={onChange} testIDPrefix="opts" />);
+        await screen.pressByTestIdAsync('opts-insert-notify');
+
+        expect(onChange).toHaveBeenCalledTimes(1);
+        const next = onChange.mock.calls[0]![0];
+        const report = { kind: 'result', producer: { blockId: agent.id, scope: { kind: 'current' } }, path: [] };
+        expect(next.blocks).toEqual([{ ...group, body: [agent, expect.objectContaining({
+            kind: 'action',
+            actionId: 'notifications.notify_me',
+            input: { message: report },
+            onlyWhen: { kind: 'compare', operator: 'neq', left: report, right: { kind: 'literal', value: '' } },
+        }), following] }]);
+        expect(validateWorkflowEditorDraft(next).issues).not.toContainEqual(expect.objectContaining({ severity: 'error' }));
+        await screen.update(<WorkflowBlockOptions draft={next} block={agent}
+            subject={{ kind: 'block', blockId: agent.id }} presentation="pane"
+            onChange={onChange} testIDPrefix="opts" />);
+        expect(screen.findAllByTestId('opts-insert-notify')).toHaveLength(0);
+    });
+
+    it('omits the Notify shortcut when an Agent returns a structured decision', async () => {
+        const agent: WorkflowStep = { ...stepBlock('review'), decisionMode: { kind: 'yesno' } };
+        const draft = createWorkflowEditorDraft({ draftId: 'd-decision', name: 'Release', blocks: [agent] });
+        const screen = await renderScreen(<WorkflowBlockOptions draft={draft} block={agent}
+            subject={{ kind: 'block', blockId: agent.id }} presentation="pane"
+            onChange={() => {}} testIDPrefix="opts" />);
+        expect(screen.findAllByTestId('opts-insert-notify')).toHaveLength(0);
+    });
+
+    it('shows the validator warning in Settings for a cleanup step that reads a body result', async () => {
+        const cleanup: WorkflowStep = {
+            ...stepBlock('release'),
+            input: [{ kind: 'result', producer: { blockId: 'prepare', scope: { kind: 'current' } }, path: [] }],
+        };
+        const draft = createWorkflowEditorDraft({ draftId: 'd-cleanup', name: 'Cleanup', blocks: [{
+            kind: 'group', id: 'temporary', body: [stepBlock('prepare')], always: [cleanup],
+        }] });
+        const validation = validateWorkflowEditorDraft(draft);
+        expect(validation.issues).toContainEqual(expect.objectContaining({
+            blockId: cleanup.id, code: 'referenced_step_did_not_run', severity: 'warning',
+        }));
+        const screen = await renderScreen(<WorkflowBlockOptions draft={draft} block={cleanup} validation={validation}
+            subject={{ kind: 'block', blockId: cleanup.id }} presentation="pane" onChange={() => {}} testIDPrefix="opts" />);
+        expect(screen.findByTestId('opts-unrun-reference-warning').props.children)
+            .toBe('workflows.issue.referenced_step_did_not_run');
     });
 
     it('renders non-blank settings for group blocks including Only run when', async () => {
@@ -162,6 +223,7 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
         const draftStore = createWorkflowEditorReadable(draft);
         const screen = await renderScreen(
             <WorkflowStepIoOutputPane
+                format="result" onSelectFormat={() => {}}
                 draftStore={draftStore}
                 blockId="check"
                 editable

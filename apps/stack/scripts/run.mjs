@@ -1,3 +1,4 @@
+import { resolveStackDefaultUiBuildDir } from './runtime/shared/runtime_paths.mjs';
 import { assertStackTestLifecycleScope } from './utils/stack/test_lifecycle_scope.mjs';
 import './utils/env/env.mjs';
 import { emitSourceReloadRefusal, formatSourceReloadRefusal } from './runtime/shared/source_reload_refusal.mjs';
@@ -8,7 +9,7 @@ import { getComponentDir, getDefaultAutostartPaths, getRepoDir, getRootDir } fro
 import { killPortListeners, observeTcpPortAvailability } from './utils/net/ports.mjs';
 import { fetchHappierHealth, getServerComponentName, isHappierServerRunning, resolveServerReadyTimeoutMs, waitForServerReady } from './utils/server/server.mjs';
 import { resolveServerShutdownGraceMs } from './utils/server/shutdown_grace.mjs';
-import { prepareStackRelay } from './utils/server/infra/iroh/runtime.mjs';
+import { createStackRelayStartup } from './utils/server/infra/iroh/runtime.mjs';
 import { createCommandDependencyAdmission, requireDir } from './utils/proc/pm.mjs';
 import { dirname, join } from 'node:path';
 import { statSync } from 'node:fs';
@@ -216,6 +217,15 @@ async function main() {
   }
   delete process.env.HAPPIER_STACK_RUNNER_LOG_PATH;
   const requestedRuntimeMode = resolveStackRuntimeMode({ argv, env: process.env }).mode;
+  const daemonRequested = resolveStackDaemonStartRequested({ env: process.env, noDaemon: flags.has('--no-daemon') });
+  let controlledPlacement = requestedRuntimeMode !== 'source'
+    && !flags.has('--no-dev-targets')
+    ? await resolveControlledRuntimePlacement({ stackName: autostart.stackName, stackBaseDir: autostart.baseDir,
+      sourceDir: process.env.HAPPIER_STACK_REPO_DIR, env: process.env, serverRequested })
+    : null;
+  const requiredComponents = process.env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK ? ['server'] : undefined;
+  let runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv, env: process.env,
+    target: controlledPlacement?.runtimeTarget, requiredComponents, purpose: 'deployment', placement: controlledPlacement });
   const pendingSourceStart = !json && requestedRuntimeMode === 'source-snapshot'
     ? await beginPendingSourceStart({ stackBaseDir: autostart.baseDir,
       requestId: kv.get('--source-start-request-id'),
@@ -233,16 +243,6 @@ async function main() {
       json,
     });
   }
-  const daemonRequested = resolveStackDaemonStartRequested({ env: process.env, noDaemon: flags.has('--no-daemon') });
-  let controlledPlacement = requestedRuntimeMode !== 'source'
-    && !flags.has('--no-dev-targets')
-    ? await resolveControlledRuntimePlacement({ stackName: autostart.stackName, stackBaseDir: autostart.baseDir,
-      sourceDir: process.env.HAPPIER_STACK_REPO_DIR, runtimeMode: requestedRuntimeMode,
-      daemonLaunchRequested: daemonRequested, env: process.env })
-    : null;
-  const requiredComponents = process.env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK ? ['server'] : undefined;
-  let runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv, env: process.env,
-    target: controlledPlacement?.runtimeTarget, requiredComponents, purpose: 'deployment', placement: controlledPlacement });
   pendingSourceStart?.signal.throwIfAborted();
   let runtimeSnapshot = runtimeLaunchContext.snapshot;
   const sourceSnapshot = runtimeLaunchContext.runtimeMode.mode === 'source-snapshot';
@@ -290,8 +290,8 @@ async function main() {
       unavailableTargets.push(controlledPlacement.target.name);
       console.warn(`[dev-targets] QA target ${controlledPlacement.target.name} became unavailable before dispatch; selecting another runtime host`);
       controlledPlacement = await resolveControlledRuntimePlacement({ stackName: autostart.stackName,
-        stackBaseDir: autostart.baseDir, sourceDir: getRepoDir(rootDir), daemonLaunchRequested: daemonRequested,
-        runtimeMode: requestedRuntimeMode, env: process.env, excludeTargetNames: unavailableTargets });
+        stackBaseDir: autostart.baseDir, sourceDir: getRepoDir(rootDir),
+        env: process.env, excludeTargetNames: unavailableTargets, serverRequested });
       runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv, env: process.env,
         target: controlledPlacement.runtimeTarget, requiredComponents, purpose: 'deployment', placement: controlledPlacement });
       runtimeSnapshot = runtimeLaunchContext.snapshot;
@@ -425,7 +425,7 @@ async function main() {
     ? join(runtimeSnapshot.launchPath ?? runtimeSnapshot.snapshotPath, 'ui')
     : process.env.HAPPIER_STACK_UI_BUILD_DIR?.trim()
       ? process.env.HAPPIER_STACK_UI_BUILD_DIR.trim()
-      : join(autostart.baseDir, 'ui'));
+      : resolveStackDefaultUiBuildDir(autostart.baseDir));
 
   const enableTailscaleServe = (process.env.HAPPIER_STACK_TAILSCALE_SERVE ?? '0') === '1';
 
@@ -517,8 +517,10 @@ async function main() {
     let shutdown = null;
     let pendingShutdownSignal = null;
     let shutdownDispatchStarted = false;
+    const relayAbort = new AbortController();
     const dispatchShutdown = (signal) => {
       if (shutdownDispatchStarted) return;
+      relayAbort.abort();
       if (!shutdown) {
         pendingShutdownSignal = signal;
         for (const child of children.filter((candidate) => candidate?.exitCode == null)) {
@@ -619,6 +621,7 @@ async function main() {
     serverRequested,
     serverTopology,
     serverTopologyReason: serverTopologyObservation.reason,
+    serverTopologyFailure: serverTopologyObservation.failure,
     daemonRequested: startDaemon,
     // Explicit source starts select new code. Transport recovery keeps the
     // selection and adopts only a ping-healthy daemon through its existing owner.
@@ -746,9 +749,11 @@ async function main() {
       ] : [],
       sourceUi,
       sourceUiLaunch: sourceUiLaunch ? { uiDir: sourceUiLaunch.uiDir, exportDir: sourceUiLaunch.exportDir } : null,
-      ...(sourceSnapshot ? { placement: { server: serverRequested ? 'local' : 'external',
+      placement: {
+        ...(sourceSnapshot ? { server: serverRequested ? 'local' : 'external',
+          expo: borrowedExpo ? 'borrowed' : 'disabled' } : {}),
         daemon: remoteSourceDaemonRequested ? remoteSourceDaemonPlan.target.name : localDaemonRequested ? 'local' : 'disabled',
-        expo: borrowedExpo ? 'borrowed' : 'disabled' } } : {}),
+      },
       serveUi,
     }, { continueOwner: true });
     const startedRuntime = pendingSourceStart
@@ -768,8 +773,10 @@ async function main() {
   // One readiness budget for a server this runner starts, the same owner remote
   // placement and dev use: a cold source-tree server needs minutes on a loaded host.
   const serverStartReadyTimeoutMs = resolveServerReadyTimeoutMs({ serverComponentName, env: baseEnv });
-  baseEnv = (await prepareStackRelay({ repoDir: getRepoDir(rootDir, baseEnv), env: baseEnv,
-    runtimeStatePath, signal: pendingSourceStart?.signal })).env;
+  const relayStartup = await createStackRelayStartup({ repoDir: getRepoDir(rootDir, baseEnv), env: baseEnv,
+    runtimeStatePath, signal: pendingSourceStart
+      ? AbortSignal.any([relayAbort.signal, pendingSourceStart.signal]) : relayAbort.signal });
+  baseEnv = relayStartup.env;
   daemonScopeEnv = await getDaemonEnv({
     baseEnv: { ...baseEnv, ...sourceRuntimeEnv }, cliHomeDir, stackName, cliIdentity: 'default',
     internalServerUrl, publicServerUrl,
@@ -969,6 +976,8 @@ async function main() {
       console.log(`${green('✓')} server: already running at ${cyan(internalServerUrl)}`);
     }
   }
+
+  relayStartup.prepare();
 
   if (enableTailscaleServe) {
     try {
@@ -1460,9 +1469,7 @@ async function runControlledRemoteStack({ rootDir, flags, json, autostart, runti
     ? await pendingSourceStart.publishPreparation(publishRuntimeStart) : await publishRuntimeStart();
   const ownerDeathWatchdog = spawnStackOwnerDeathWatchdog({ rootDir, stackName: context.stackName, baseDir: autostart.baseDir,
     envPath: context.envPath, runtimeStatePath: context.runtimeStatePath, ownerPid: process.pid, ownerStartedAt: started.startedAt, env });
-  env = (await prepareStackRelay({ repoDir: getRepoDir(rootDir, env), env,
-    runtimeStatePath: context.runtimeStatePath, signal: pendingSourceStart?.signal,
-    serverTarget: placement.target, stackBaseDir: placement.authority.producerStackBaseDir })).env;
+  const relayAbort = new AbortController();
   let controller;
   let daemonAutostarter;
   let daemonReconciler;
@@ -1470,11 +1477,16 @@ async function runControlledRemoteStack({ rootDir, flags, json, autostart, runti
   const internalServerUrl = `http://127.0.0.1:${serverPort}`;
   let resolveStop;
   const stopRequested = new Promise(resolve => { resolveStop = resolve; });
-  const onSignal = () => { shuttingDown = true; resolveStop(); };
+  const onSignal = () => { shuttingDown = true; relayAbort.abort(); resolveStop(); };
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
   process.on('SIGHUP', onSignal);
   try {
+    const relayStartup = await createStackRelayStartup({ repoDir: getRepoDir(rootDir, env), env,
+      runtimeStatePath: context.runtimeStatePath, signal: pendingSourceStart
+        ? AbortSignal.any([relayAbort.signal, pendingSourceStart.signal]) : relayAbort.signal,
+      serverTarget: placement.target, stackBaseDir: placement.authority.producerStackBaseDir });
+    env = relayStartup.env;
     controller = await startStackDevTargets({ stackName: context.stackName, stackBaseDir: autostart.baseDir,
       syncStackBaseDir: placement.authority.producerStackBaseDir,
       sourceDir: getRepoDir(rootDir, env), localServerPort: serverPort,
@@ -1509,6 +1521,7 @@ async function runControlledRemoteStack({ rootDir, flags, json, autostart, runti
         }
       }, env,
     });
+    if (!controller.isSuperseded) relayStartup.prepare();
     if (localCli && !controller.isSuperseded) {
       const daemonOptions = { cliBin: join(localCli.cliDir, 'bin/happier.mjs'), cliEntrypoint: localCli.entrypoint,
         cliNodeEntrypoint: localCli.nodeEntrypoint, cliCommand: localCli.command, cliCommandArgs: localCli.args,
@@ -1542,6 +1555,7 @@ async function runControlledRemoteStack({ rootDir, flags, json, autostart, runti
     await Promise.race([stopRequested, controller.superseded]);
   } finally {
     shuttingDown = true;
+    relayAbort.abort();
     // This watchdog belongs to this controller. Its owner-death sweep must not
     // retire a native runtime that explicitly superseded our source request.
     if (controller?.isSuperseded && ownerDeathWatchdog) await killProcessTree(ownerDeathWatchdog, 'SIGTERM');

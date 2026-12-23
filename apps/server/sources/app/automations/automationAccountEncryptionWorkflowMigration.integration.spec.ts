@@ -122,7 +122,7 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         const targetProgress = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
             ...mode, binding: invocationBinding, progress,
         }));
-        await db.automationRun.create({ data: { id: runId, accountId: account.id,
+        await db.automationRun.create({ data: { id: runId, accountId: account.id, linkedAccountId: account.id,
             originKind: "direct", causeKind: null, state: "running", scheduledAt: new Date(), dueAt: new Date(),
             workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: sourceAccepted,
             executionInputEnvelope: sourceAccepted,
@@ -328,8 +328,13 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         expect(await db.workflowRunDataKeyEnvelope.count({ where: { runId: f.runId } })).toBe(0);
     });
 
-    it("moves a current E2EE run to plain without retaining client data keys", async () => {
+    it.each([
+        ["linked", true],
+        // An older Server on the migrated database leaves the link out.
+        ["unlinked", false],
+    ] as const)("moves a current E2EE %s run to plain without retaining client data keys", async (_kind, linked) => {
         const f = await fixture();
+        if (!linked) await db.automationRun.update({ where: { id: f.runId }, data: { linkedAccountId: null } });
         const item = f.directive.runs[0]!;
         const workflow = item.workflow;
         const plainAccepted = workflow.sourceAcceptedSnapshotEnvelope;

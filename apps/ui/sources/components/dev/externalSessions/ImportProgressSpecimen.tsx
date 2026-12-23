@@ -41,6 +41,9 @@ function shared(input: Readonly<{ status: 'completed' | 'cancelled' | 'failed' |
     });
 }
 
+/** No such Session: the cards show their own operation only. */
+const SPECIMEN_SESSION_ID = 'specimen-session';
+
 /**
  * `?frame=awaiting|running|partial`: the progress card's live states (W6.05).
  * `?frame=complete|cancelled|failed|discarded|read-failed`: the shared card a session shows once only the pushed status is known.
@@ -49,16 +52,17 @@ const FRAMES: Record<string, () => React.ReactElement> = {
     awaiting: () => <ProgressFrame progress={progress({ status: 'awaiting_user_resume', phase: 'staging', retryTargetPhase: 'staging' })} />,
     running: () => <ProgressFrame progress={progress({ status: 'running', phase: 'staging' })} />,
     partial: () => <ProgressFrame progress={progress({ status: 'awaiting_user_resume', phase: 'importing', retryTargetPhase: 'importing', imported: 96, estimate: 130 })} />,
-    complete: () => <ExternalSessionOperationSharedCard presentation={shared({ status: 'completed', phase: 'publishing' })} onDismiss={noopSync} />,
-    cancelled: () => <ExternalSessionOperationSharedCard presentation={shared({ status: 'cancelled', phase: 'importing' })} onDismiss={noopSync} />,
-    failed: () => <ExternalSessionOperationSharedCard presentation={shared({ status: 'failed', phase: 'publishing' })} />,
-    discarded: () => <ExternalSessionOperationSharedCard presentation={shared({ status: 'discarded', phase: 'importing' })} onDismiss={noopSync} />,
-    'read-failed': () => <ExternalSessionOperationSharedCard presentation={shared({ status: 'running', phase: 'importing' })} onCheckAgain={noopSync} />,
+    complete: () => <ExternalSessionOperationSharedCard sessionId={SPECIMEN_SESSION_ID} presentation={shared({ status: 'completed', phase: 'publishing' })} onDismiss={noopSync} />,
+    cancelled: () => <ExternalSessionOperationSharedCard sessionId={SPECIMEN_SESSION_ID} presentation={shared({ status: 'cancelled', phase: 'importing' })} onDismiss={noopSync} />,
+    failed: () => <ExternalSessionOperationSharedCard sessionId={SPECIMEN_SESSION_ID} presentation={shared({ status: 'failed', phase: 'publishing' })} />,
+    discarded: () => <ExternalSessionOperationSharedCard sessionId={SPECIMEN_SESSION_ID} presentation={shared({ status: 'discarded', phase: 'importing' })} onDismiss={noopSync} />,
+    'read-failed': () => <ExternalSessionOperationSharedCard sessionId={SPECIMEN_SESSION_ID} presentation={shared({ status: 'running', phase: 'importing' })} onCheckAgain={noopSync} />,
 };
 
 function ProgressFrame(props: Readonly<{ progress: ExternalSessionOperationProgressV1 }>) {
     return (
         <ExternalImportProgressCard
+            sessionId={SPECIMEN_SESSION_ID}
             progress={props.progress}
             observationContext="hydrated"
             originAvailability="online"

@@ -3,9 +3,9 @@ import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings
 import type { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import type { ensureMachineIdForCredentials } from '@/ui/auth';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { attachDualMcpProtocolBoundary } from '@/mcp/sdk/protocolBoundary';
+import type { McpServerFactory } from "@/mcp/sdk/server";
+import { StdioServerTransport } from "@/mcp/sdk/serverStdio";
+import { serveMcpStdio } from '@/mcp/sdk/protocolBoundary';
 import type { readDaemonPluginCatalog } from '@/daemon/controlClient';
 import type { resolveLiveDaemonControlTargetForServer } from '@/daemon/multiDaemon';
 import type {
@@ -23,7 +23,7 @@ export type McpCommandDeps = Readonly<{
   resolveLiveDaemonControlTargetForServer?: typeof resolveLiveDaemonControlTargetForServer;
   fetchServerFeaturesSnapshot?: typeof fetchServerFeaturesSnapshot;
   observeServerFeaturesSnapshot?: typeof observeServerFeaturesSnapshot;
-  connectMcpStdio: (server: Pick<McpServer, 'connect'>) => Promise<void>;
+  connectMcpStdio: (factory: McpServerFactory) => Promise<void>;
 }>;
 
 export function resolveMcpCommandDeps(overrides?: Partial<McpCommandDeps>): McpCommandDeps {
@@ -56,20 +56,20 @@ export function resolveMcpCommandDeps(overrides?: Partial<McpCommandDeps>): McpC
         await import('@/features/serverFeaturesClient')
       ).observeServerFeaturesSnapshot(...args)),
     connectMcpStdio: overrides?.connectMcpStdio
-      ?? (async (server) => await connectMcpStdioTransport(server, new StdioServerTransport())),
+      ?? (async (factory) => await connectMcpStdioTransport(factory, new StdioServerTransport())),
   };
 }
 
 export async function connectMcpStdioTransport(
-  server: Pick<McpServer, 'connect'> & Partial<Pick<McpServer, 'server'>>,
+  factory: McpServerFactory,
   transport: StdioServerTransport,
 ): Promise<void> {
-  if (server.server) {
-    attachDualMcpProtocolBoundary(server as McpServer);
-  }
-  await server.connect(transport);
-  // stdin events fire outside dispatch's invocation context; every message keeps
-  // the API Token this `mcp serve` invocation admitted (its local secret included).
-  const onmessage = transport.onmessage;
-  if (onmessage) transport.onmessage = AsyncLocalStorage.bind(onmessage);
+  // Native entry starts the wire synchronously; bind delivery to the invocation
+  // that admitted this command, including its API Token and local secret.
+  const start = transport.start.bind(transport);
+  transport.start = async () => {
+    if (transport.onmessage) transport.onmessage = AsyncLocalStorage.bind(transport.onmessage);
+    await start();
+  };
+  serveMcpStdio(factory, { transport });
 }

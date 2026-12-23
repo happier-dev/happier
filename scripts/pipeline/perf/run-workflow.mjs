@@ -115,16 +115,32 @@ async function main() {
   const candidate = git(['rev-parse', 'HEAD']);
   const isPr = !release && eventName === 'pull_request';
   const isProducer = !release && eventName === 'push';
-  const baseline = isPr ? event.pull_request.base.sha : isProducer ? candidate
-    : git(['describe', '--tags', '--abbrev=0', '--match', '*-v[0-9]*', `${candidate}^`]);
+  let baseline = isPr ? event.pull_request.base.sha : isProducer ? candidate
+    : release && process.env.PERF_RELEASE_BASELINE
+      ? process.env.PERF_RELEASE_BASELINE
+      : git(['describe', ...(release ? ['--always'] : []), '--tags', '--abbrev=0', '--match', '*-v[0-9]*', `${candidate}^`]);
+  // git describe falls back to the commit ID when no matching tag is reachable.
+  if (release && /^[0-9a-f]+$/u.test(baseline)) baseline = '';
+  const noReleaseBaseline = release && !baseline;
   const diffBase = isPr ? git(['merge-base', baseline, candidate]) : baseline;
-  const changedPaths = git(['diff', '--name-only', '-z', diffBase, candidate]).split('\0').filter(Boolean);
-  const selected = shouldRunPerformance({ eventName, event, changedPaths, release });
+  const changedPaths = release ? [] : git(['diff', '--name-only', '-z', diffBase, candidate]).split('\0').filter(Boolean);
+  const selected = !noReleaseBaseline && shouldRunPerformance({ eventName, event, changedPaths, release });
+  if (noReleaseBaseline) {
+    const message = 'SKIPPED: no reachable release tag for a performance baseline.';
+    if (!values.plan) console.log(message);
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Performance comparison\n\n${message}\n`);
+    }
+  }
   if (values.plan) {
-    if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `selected=${selected}\n`);
+    if (process.env.GITHUB_OUTPUT) {
+      const result = release ? `selected=${selected}\nbaseline=${baseline}\n` : `selected=${selected}\n`;
+      fs.appendFileSync(process.env.GITHUB_OUTPUT, result);
+    }
     console.log(JSON.stringify({ selected, baseline, candidate }));
     return;
   }
+  if (noReleaseBaseline) return;
   if (!selected) {
     console.log('Performance comparison not selected: no performance label or hot-path changes.');
     return;

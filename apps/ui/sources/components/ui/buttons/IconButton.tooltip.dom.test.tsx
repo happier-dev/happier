@@ -201,6 +201,7 @@ it('keeps help text away after a press while focus moves on, until the pointer o
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 1500)); });
         expect(tooltip()).toBeNull();
         // Keyboard focus brings it back although the pointer never moved; so does the pointer leaving and returning.
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
         await act(async () => { host.querySelector('button')!.focus(); });
         await vi.waitFor(() => expect(tooltip()).not.toBeNull(), { timeout: 10000 });
         await act(async () => { container.querySelector('input')!.focus(); });

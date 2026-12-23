@@ -134,6 +134,10 @@
   "plugins.triage.detailStory.runningSoFar.few": "Dotąd w toku: {count}",
   "plugins.triage.detailStory.runningSoFar.many": "Dotąd w toku: {count}",
   "plugins.triage.detailStory.runningSoFar.other": "Dotąd w toku: {count}",
+  "plugins.github.hosting.repository.create.description": "Utwórz repozytorium w GitHubie z wybranym właścicielem, nazwą i widocznością.",
+  "plugins.github.hosting.repository.create.title": "Utwórz repozytorium GitHub",
+  "plugins.github.hosting.repository.get.description": "Odczytaj szczegóły repozytorium GitHub według właściciela i nazwy.",
+  "plugins.github.hosting.repository.get.title": "Pobierz repozytorium GitHub",
   "plugins.github.ui.readFailed": "GitHub nie zdołał ukończyć odczytu.",
   "plugins.github.ui.capabilities.archived": "To repozytorium jest zarchiwizowane.",
   "plugins.github.ui.capabilities.unsupported": "To repozytorium nie obsługuje tej zmiany.",
@@ -427,6 +431,7 @@
   "plugins.github.ui.field.changed_files": "Pliki",
   "plugins.github.ui.tab.checks": "Sprawdziany",
   "plugins.github.ui.tab.feedback": "Opinie",
+  "plugins.github.ui.tab.review": "Przegląd",
   "plugins.github.ui.tab.comments": "Komentarze",
   "plugins.github.ui.tab.workSessions": "Sesje pracy",
   "plugins.github.ui.detailTabs": "Szczegóły wpisu GitHub",
@@ -1212,5 +1217,12 @@
   "plugins.github.actions.bulk.enable": "Włącz wybrane",
   "plugins.github.actions.bulk.disable": "Wyłącz wybrane",
   "plugins.github.actions.bulk.disableConfirm": "Wyłączyć wybrane przepływy pracy ({count})?",
-  "plugins.github.releases.assets.downloadSelected": "Pobierz wybrane"
+  "plugins.github.releases.assets.downloadSelected": "Pobierz wybrane",
+  "plugins.scm.forge.github.actions.triage.list-github-scope-units": "Wyświetl repozytoria GitHub dostępne dla pull requestów i zgłoszeń",
+  "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace": "Przygotuj obszar roboczy do przeglądu pull requesta w GitHubie",
+  "plugins.scm.forge.github.actions.github.prepare-repository": "Skonfiguruj kanały GitHuba",
+  "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "Poczekaj na wyniki kontroli pull requesta w GitHubie",
+  "plugins.scm.forge.github.actions.github.inspect-connection": "Sprawdź połączenie kanału GitHuba",
+  "plugins.scm.forge.github.actions.github.choose-thread": "Znajdź zgłoszenie lub pull request w GitHubie",
+  "plugins.scm.forge.github.actions.github.inspect-principal": "Ustal konto GitHub"
 }

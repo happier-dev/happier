@@ -455,6 +455,35 @@ describe('optional runtime installation through capabilities', () => {
     }
   });
 
+  it('projects passive local inference readiness before and after signed runtime acquisition', async () => {
+    const { createLocalInferenceService } = await import('@/daemon/inference/createLocalInferenceService');
+    const { createVoiceInferenceWorkerLifecycle } = await import('@/daemon/voiceInference/voiceInferenceWorker.lifecycle');
+    const { BIREFNET_LITE_MODEL_PACK_ID, getModelPackCatalogEntry } = await import('@happier-dev/protocol/modelPacks/catalog');
+    const worker = createVoiceInferenceWorkerLifecycle();
+    const service = createLocalInferenceService(() => worker);
+    const request = { task: 'background-removal' } as const;
+    const pack = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID);
+    if (pack?.runtimeFamily !== 'transformers_onnx') throw new Error('expected a built-in Vision pack');
+    try {
+      await expect(createLocalInferenceService(() => null).status(request)).resolves.toEqual({ state: 'unavailable' });
+      await expect(service.status({ ...request, model: 'not-a-model-pack' })).resolves.toEqual({ state: 'unavailable' });
+      await expect(service.status(request)).resolves.toMatchObject({ state: 'needs_runtime',
+        model: { packId: BIREFNET_LITE_MODEL_PACK_ID, displayName: pack.displayName } });
+      expect(boundary.requests).toEqual([]);
+      expect(await resolveInstalledOptionalRuntime(INSTALLABLE_KEYS.LOCAL_EMBEDDINGS)).toBeNull();
+
+      publishAccountSettings();
+      await ensureOptionalRuntime(INSTALLABLE_KEYS.LOCAL_EMBEDDINGS);
+      const acquisitionRequests = [...boundary.requests];
+      expect(acquisitionRequests).toHaveLength(1);
+      boundary.offline = true;
+      await expect(service.status(request)).resolves.toMatchObject({ state: 'needs_download' });
+      expect(boundary.requests).toEqual(acquisitionRequests);
+    } finally {
+      await worker.stop();
+    }
+  });
+
   it('avoids redundant within-run optional-runtime probes on cold local inference acquisition and reports signed archive bytes', async () => {
     const { createLocalInferenceService } = await import('@/daemon/inference/createLocalInferenceService');
     const { createVoiceInferenceWorkerLifecycle } = await import('@/daemon/voiceInference/voiceInferenceWorker.lifecycle');

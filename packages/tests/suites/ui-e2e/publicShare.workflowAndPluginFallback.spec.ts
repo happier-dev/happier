@@ -118,7 +118,8 @@ async function verifyIssuedArtifact(
             page.reload({ waitUntil: 'domcontentloaded' }),
         ]);
         expect(revoked.status()).toBe(404);
-        await expect(page.getByText(/this link has expired.*or been revoked/iu)).toBeVisible();
+        await expect(page.getByText(/link is no longer available/iu)).toBeVisible();
+        await expect(page.getByRole('heading', { name: header.title, exact: true })).toHaveCount(0);
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const sanitized = new Error(message.replaceAll(fragmentSecret, '[redacted]'));

@@ -41,7 +41,10 @@ vi.mock('react-native-keyboard-controller', async () => {
 const { ModalProvider } = await import('@/modal/ModalProvider');
 const { Modal } = await import('@/modal/ModalManager');
 const { motionTokens } = await import('@/components/ui/motion/motionTokens');
+const { ModalCardFrame } = await import('@/modal/components/card/ModalCardFrame');
 const { PresentationNoticeHost } = await import('./PresentationNoticeHost');
+const { SessionCockpitChromeRegistryProvider, useReportSessionCockpitComposerChromeHeight } =
+  await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
 const { publishPresentationNotice, retirePresentationNotice } =
   await import('./presentationNotices');
 
@@ -55,11 +58,10 @@ afterEach(() => {
 });
 
 /**
- * A dialog's title and Close sit at its top edge, and the notice floats above every dialog so its Undo stays
- * reachable. The notice therefore docks at the bottom of the window while a dialog is in front, and returns to
- * its resting place under the header when the dialog has gone.
+ * A notice docks at the bottom of the window in every case: a page's identity and a dialog's title and Close keep the top
+ * edge, and the notice floats above every dialog so its Undo stays reachable.
  */
-it('docks at the bottom while a dialog is open, keeps its Undo reachable, and returns to the top when the dialog closes', async () => {
+it('docks at the bottom with or without a dialog in front and keeps its Undo reachable above one', async () => {
   vi.useFakeTimers();
   const container = document.createElement('div');
   document.body.append(container);
@@ -89,8 +91,8 @@ it('docks at the bottom while a dialog is open, keeps its Undo reachable, and re
       });
     });
     expect(stack(), 'the notice is shown').not.toBeNull();
-    expect(stack()?.style.top, 'resting place without a dialog').not.toBe('');
-    expect(stack()?.style.bottom).toBe('');
+    expect(stack()?.style.bottom, 'docked without a dialog').not.toBe('');
+    expect(stack()?.style.top).toBe('');
 
     let dialogId = '';
     await act(async () => {
@@ -123,7 +125,7 @@ it('docks at the bottom while a dialog is open, keeps its Undo reachable, and re
     await act(async () => {
       vi.advanceTimersByTime(motionTokens.overlay.modal.exitMs);
     });
-    // The Undo above replaced the first notice; a new one rests under the header again.
+    // The Undo above replaced the first notice; a new one docks at the bottom again.
     await act(async () => {
       publishPresentationNotice({
         key: 'later',
@@ -132,14 +134,49 @@ it('docks at the bottom while a dialog is open, keeps its Undo reachable, and re
         sticky: true,
       });
     });
-    expect(stack()?.style.top, 'back under the header once the dialog is gone').not.toBe('');
-    expect(stack()?.style.bottom).toBe('');
+    expect(stack()?.style.bottom, 'still docked once the dialog is gone').not.toBe('');
+    expect(stack()?.style.top).toBe('');
   } finally {
     await act(async () => {
       retirePresentationNotice();
       root.unmount();
     });
     vi.useRealTimers();
+    container.remove();
+  }
+});
+
+/**
+ * The session composer owns the bottom edge of a session and carries its actions, so the docked notice stands above the
+ * composer band's top (reported in window space through the cockpit chrome registry) instead of over it.
+ */
+it('stands above the session composer instead of over it', async () => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  function Composer({ topFromBottom }: Readonly<{ topFromBottom: number }>) {
+    const report = useReportSessionCockpitComposerChromeHeight(true);
+    React.useLayoutEffect(() => { report(96, topFromBottom); }, [report, topFromBottom]);
+    return null;
+  }
+  try {
+    await act(async () => root.render(
+      <SessionCockpitChromeRegistryProvider>
+        <ModalProvider>
+          <Composer topFromBottom={140} />
+          <PresentationNoticeHost />
+        </ModalProvider>
+      </SessionCockpitChromeRegistryProvider>,
+    ));
+    await act(async () => {
+      publishPresentationNotice({ key: 'sent', message: 'Message queued', severity: 'info', sticky: true });
+    });
+    expect(Number.parseFloat(stack()?.style.bottom ?? ''), 'above the composer band').toBeGreaterThan(140);
+  } finally {
+    await act(async () => {
+      retirePresentationNotice();
+      root.unmount();
+    });
     container.remove();
   }
 });

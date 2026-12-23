@@ -1,3 +1,4 @@
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
 import { describe, expect, it } from 'vitest';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
@@ -250,5 +251,25 @@ describe('admitted scoped Actions approval', () => {
       settings: settings(), context: { surface: 'cli' }, approvalScope: scope,
       defaultConfirmation: true, requiredByPolicy: true }).required).toBe(true);
   });
+  it('keeps credential Ask when the Account allowed the exact Environment', () => {
+    const actionId = 'deployments.deploy';
+    const scope = { kind: 'environment', environmentId: 'staging' } as const;
+    const settings = setScopedActionApprovalPreference({
+      settings: normalizeActionsSettingsV1({ v: 1 }), actionId, scope, surface: 'mcp', mode: 'waived',
+    });
+    const grant = ApiTokenGrantV1Schema.parse({
+      ...API_TOKEN_FULL_GRANT_V1, actionPolicy: { [actionId]: { approvalRequiredSurfaces: ['mcp'] } },
+    });
+    const credential = { accountId: 'account', principalId: 'assistant', credentialId: 'key', grant };
+    const input = {
+      actionId, spec: getActionSpec(actionId), settings, approvalScope: scope,
+      requiredByPolicy: false, context: { surface: 'mcp' as const },
+    };
+    expect(resolveActionApprovalRouting(input).required).toBe(false);
+    const connected = { ...input, context: { ...input.context, externalActionCredential: credential } };
+    expect(resolveActionApprovalRouting(connected).required).toBe(true);
+    expect(resolveActionApprovalRouting({ ...connected, reviewAdmitted: true }).required).toBe(false);
+  });
+
 });
 

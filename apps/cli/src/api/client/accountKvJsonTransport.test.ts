@@ -2,9 +2,17 @@ import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createCliAccountKvJsonCollectionTransport, createCliAccountKvJsonTransport, resolveCliAccountContentStorageContext } from './accountKvJsonTransport';
 import { createCliTaskResourceOptions } from './taskResourceTransport';
+import { createCliTasksActionDeps } from '@/session/actions/cliActionDeps/tasks';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
+import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
-import { deriveAccountMachineKeyFromRecoverySecret, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountKvCipher } from '@happier-dev/protocol/crypto/accountKvCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -13,7 +21,7 @@ import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1
 import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { legacyAccountKvVectors } from '../../../../../packages/protocol/src/crypto/fixtures/accountKvLegacyV0';
-import { decryptResult, decodeBase64, encrypt, encodeBase64 } from '@/api/encryption';
+import { decryptResult, decodeBase64, encrypt, encodeBase64, getRandomBytes } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
 import tweetnacl from 'tweetnacl';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -334,6 +342,164 @@ it('round trips a Task through a re-paired terminal using only rotated Account c
     const sealed = await crypto.sealAccount(task);
     expect(sealed).toMatch(/^pqc2:/);
     expect(await crypto.openAccount(sealed)).toEqual({ value: task });
+});
+
+it('reads retained Task resources with one history borrow per Action and keeps edit custody current', async () => {
+    const homeId = 'srv_task_recovery';
+    const accountId = 'task-recovery-account';
+    const serverBaseUrl = 'https://task-recovery.test';
+    const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId });
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`;
+    const credentials = { token, encryption: { type: 'rotatedContent', contentRoot: account.contentRoot,
+        recoveryLocator: account.locator } } as const satisfies StoredCredentials;
+    const predecessor = { token, encryption: { type: 'legacy', secret: account.original } } as const;
+    const { crypto } = createCliTaskResourceOptions({
+        credentials, accountId, serverBaseUrl, requireCurrent: () => undefined,
+        resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${token}` }),
+    });
+    const task = async (id: string, dataKey: Uint8Array, encryptedDataKey: string) => {
+        const todo = createTodoItemV1({ id, title: `Title of ${id}` }, 1);
+        return TaskResourceV1Schema.parse({ ownerAccountId: accountId, taskId: id, version: 1, access: 'owner',
+            encryptionMode: 'e2ee', encryptedDataKey,
+            content: { t: 'encrypted', k: 'task', c: await crypto.seal(todo, dataKey) } });
+    };
+    const recipient = await resolveVerifiedResourceRecipientV1({ ...account.currentness, homeId, accountId });
+    const oldRecipient = await resolveVerifiedResourceRecipientV1({ ...account.originalCurrentness, homeId, accountId });
+    if (!recipient || !oldRecipient) throw new Error('Expected the signed Task recipients');
+    const currentKey = getRandomBytes(32);
+    const envelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient },
+        purpose: 'task', dataKey: currentKey, randomBytes: getRandomBytes });
+    const current = await task('current', currentKey, envelope.encryptedDataKey);
+    const oldBox = await createResourceDataKey({ credentials: predecessor, mode: 'e2ee', suite: 'legacy', purpose: 'task' });
+    if (oldBox.mode !== 'e2ee') throw new Error('Expected the retained BOX Task key');
+    const retained = [await task('retained-box', oldBox.dataKey, oldBox.dataEncryptionKey),
+        ...await Promise.all(Array.from({ length: 19 }, async (_, index) => {
+            const dataKey = getRandomBytes(32);
+            const oldEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: oldRecipient },
+                purpose: 'task', dataKey, randomBytes: getRandomBytes });
+            return task(`retained-other-${index}`, dataKey, oldEnvelope.encryptedDataKey);
+        }))];
+    const ownerOnlyWriter = createAccountKvCipher({
+        mode: 'e2ee', material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(account.original) },
+        writePolicy: admitAccountWritePolicy(account.originalCurrentness),
+        dataKeyCipher: key => ({
+            seal: async value => encodeBase64(encrypt(key, 'dataKey', value)),
+            open: async encoded => decryptResult(key, 'dataKey', decodeBase64(encoded)),
+        }),
+    });
+    const ownerOnly = await Promise.all(['retained-owner-1', 'retained-owner-2'].map(async taskId =>
+        TaskResourceV1Schema.parse({
+            ownerAccountId: accountId, taskId, version: 1, access: 'owner', encryptionMode: 'e2ee', encryptedDataKey: null,
+            content: { t: 'encrypted', c: await ownerOnlyWriter.sealEncrypted(createTodoItemV1({ id: taskId, title: `Title of ${taskId}` }, 1)) },
+        })));
+    const taskRows = [current, ...retained, ...ownerOnly];
+    const { post } = accountKvHttp([], account.currentness);
+    let historyUnavailable = false;
+    post.mockImplementation(async (url, body, options) => {
+        expect(url).toBe(serverBaseUrl + ACCOUNT_RECOVERY_HISTORY_PATH_V1);
+        expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+        expect(body).toEqual({ homeId, accountId, locator: account.history.binding.ed25519Pk });
+        return historyUnavailable ? { status: 503, data: { error: 'service_unavailable' } } : { status: 200, data: account.history };
+    });
+    const authenticatedHome = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+        expect(String(url)).toBe(serverBaseUrl + '/v1/features/authenticated');
+        expect(new Headers(options?.headers).get('authorization')).toBe(`Bearer ${token}`);
+        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+    });
+    let count = 2;
+    const request = vi.spyOn(axios, 'request').mockImplementation(async ({ method, url }) => {
+        expect(method).toBe('GET');
+        const path = new URL(url!).pathname;
+        if (path === '/v1/tasks') return { status: 200, data: { tasks: retained.slice(0, count), selectionApplied: true } };
+        return { status: 200, data: taskRows.find(row => path.endsWith(`/${row.taskId}`)) };
+    });
+    const deps = (requestCredentials: StoredCredentials) => createCliTasksActionDeps({
+        credentials: requestCredentials, serverId: homeId,
+    }, { homeAccountId: accountId, actionHomeId: homeId, todoHomeBaseUrl: serverBaseUrl, todoHomeServerId: homeId,
+        resolveServerRequestHeaders: () => ({ Authorization: `Bearer ${requestCredentials.token}` }),
+    }).internalTaskAction!;
+    const read = deps(credentials);
+    const context = { surface: 'cli', authority: 'present_user', serverId: homeId } as const;
+    const readInput = { ownerAccountId: accountId, taskId: 'retained-other-0' };
+    await expect(read({ context, actionId: 'tasks.internal.read', input: { ...readInput, taskId: 'current' } }))
+        .resolves.toMatchObject({ status: 'applied', todo: { title: 'Title of current' } });
+    expect(authenticatedHome).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+
+    await expect(read({ context, actionId: 'tasks.internal.read', input: readInput }))
+        .resolves.toMatchObject({ status: 'applied', todo: { title: 'Title of retained-other-0' } });
+    expect(post).toHaveBeenCalledTimes(1);
+    for (count of [2, 20]) {
+        post.mockClear();
+        const tasks = retained.slice(0, count).map(({ ownerAccountId, taskId }) => ({ ownerAccountId, taskId }));
+        await expect(read({ context, actionId: 'tasks.internal.list', input: { selection: { kind: 'ids', tasks } } }))
+            .resolves.toMatchObject({ status: 'ok', todos: tasks.map(({ taskId }) => ({ id: taskId, title: `Title of ${taskId}` })) });
+        expect(post).toHaveBeenCalledTimes(1);
+    }
+
+    const historical = retained[1]!;
+    const invalid = TaskResourceV1Schema.parse({ ...current, taskId: 'invalid' });
+    post.mockClear();
+    await expect(read({ context, actionId: 'tasks.internal.read', input: { ...readInput, taskId: ownerOnly[0]!.taskId } }))
+        .resolves.toMatchObject({ status: 'applied', todo: { title: 'Title of retained-owner-1' } });
+    expect(post).toHaveBeenCalledTimes(1);
+
+    const mixed = [current, historical, ...ownerOnly, invalid];
+    const mixedInput = { selection: { kind: 'ids',
+        tasks: mixed.map(({ ownerAccountId, taskId }) => ({ ownerAccountId, taskId })) } };
+    const listMixed = (signal?: AbortSignal) => {
+        request.mockResolvedValueOnce({ status: 200, data: { tasks: mixed, selectionApplied: true } });
+        post.mockClear();
+        return read({ context, actionId: 'tasks.internal.list', input: mixedInput, signal });
+    };
+    historyUnavailable = true;
+    const mixedResult = await listMixed();
+    expect.soft(InternalTaskListOutputSchema.parse(mixedResult)).toMatchObject({
+        status: 'ok', todos: [{ id: current.taskId, title: 'Title of current' }],
+        unavailableTasks: [
+            ...[historical, ...ownerOnly].map(({ taskId }) => ({ ownerAccountId: accountId, taskId,
+                error: 'task_content_unavailable', reason: 'resource_encryption_material_unavailable' })),
+            { ownerAccountId: accountId, taskId: invalid.taskId, error: 'task_content_unavailable',
+                reason: 'task_content_invalid' },
+        ],
+    });
+    expect.soft(post).toHaveBeenCalledTimes(1);
+
+    historyUnavailable = false;
+    await expect(listMixed()).resolves.toMatchObject({
+        status: 'ok', todos: [current, historical, ...ownerOnly].map(({ taskId }) => ({ id: taskId, title: `Title of ${taskId}` })),
+        unavailableTasks: [{ taskId: invalid.taskId, reason: 'task_content_invalid' }],
+    });
+    expect.soft(post).toHaveBeenCalledTimes(1);
+
+    const releaseHistory = createDeferred();
+    const historyRequested = createDeferred();
+    const controller = new AbortController();
+    post.mockImplementationOnce(async (_url, _body, options) => {
+        expect(options?.signal).toBe(controller.signal);
+        historyRequested.resolve();
+        await releaseHistory.promise;
+        return { status: 503, data: { error: 'service_unavailable' } };
+    });
+    const retired = listMixed(controller.signal);
+    try {
+        expect(await Promise.race([historyRequested.promise.then(() => 'requested'), retired.then(() => 'settled')])).toBe('requested');
+        controller.abort();
+    } finally { releaseHistory.resolve(); }
+    await expect(retired).resolves.toMatchObject({ status: 'failed', reason: 'task_scope_mismatch' });
+
+    post.mockClear();
+    request.mockClear();
+    await expect(read({ context, actionId: 'tasks.internal.edit', input: { ...readInput, expectedVersion: 1, fields: { title: 'New title' } } }))
+        .resolves.toMatchObject({ status: 'failed', reason: 'resource_encryption_material_unavailable' });
+    await expect(read({ context, actionId: 'tasks.internal.edit',
+        input: { ...readInput, taskId: ownerOnly[0]!.taskId, expectedVersion: 1, fields: { title: 'New title' } } }))
+        .resolves.toMatchObject({ status: 'failed', reason: 'account_kv_content_unreadable' });
+    const scoped = deps({ ...credentials, credentialProvenance: 'api_token' });
+    await expect(scoped({ context, actionId: 'tasks.internal.read', input: readInput }))
+        .resolves.toMatchObject({ status: 'failed', reason: 'resource_encryption_material_unavailable' });
+    expect(post).not.toHaveBeenCalled();
+    expect(request.mock.calls.every(([call]) => call.method === 'GET')).toBe(true);
 });
 
 it('writes from recovery-secret credentials using the data key', async () => {

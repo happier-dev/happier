@@ -6,13 +6,19 @@ export type MachineSharingCopy = Readonly<{
     recipientTrustLead: string; recipientTrustDetail: string; manageHelp: string; recipientEncryptionIncompatible: string;
     loading: string; readError: string; offline: string; offlineRecipient: string; asleep: string; asleepRecipient: string; approvalPending: string; denied: string; use: string; manage: string;
     allMembers: string; pending: string; incompatible: string; incompatibleHelp: string; plain: string;
+    /** An encrypted Account whose original key can't receive a Machine key until its own first-use upgrade. */
+    keyUpgradePending: string;
     saved: string; yourAccess: string;
     /** What a machine is, as the share sheet's identity line names it ("Machine · Linux · End-to-end encrypted"). */
     kind: string; ownHistory: string; through: string; leave: string; inherited: string; unavailable: string; saveFailed: string;
+    /** A refused or unsent change: the access that was there still holds. */
+    removeFailed: string; changeFailed: string;
     unsupportedOperation: string; outcomeUnknown: string;
     effectiveLoss: string; removalWork: string; leaveLoss: string; overlap: string; custodianProtected: string; revoked: string;
     unpublished: string; custodianOnly: string; upgradeRequired: string; unpublishedTag: string; unpublishedMember: string;
-    destinations: Readonly<{ yours: string; created: string; shared: string; sharedWithoutOwner: string; owner: string; ownerOnly: string; pendingKey: string; sharedPurposeUnsupported: string }>;
+    destinations: Readonly<{ yours: string; created: string; shared: string; sharedWithoutOwner: string; owner: string; ownerOnly: string; pendingKey: string; sharedPurposeUnsupported: string;
+        /** A Restricted Machine in the person's own Account (a hosted guest) that serves only its admitted Run. */
+        runOnly: string }>;
     /** Machine grant access class: Full lets whoever controls the Machine read a recipient's Account; Restricted never sends it. */
     accessClass: Readonly<{ full: string; restricted: string; grantLabel: string; fullDetail: string; restrictedDetail: string;
         restrictedForMe: string; restrictedForMeDetail: string; reasonMachine: string; reasonSource: string; reasonDirect: string; reasonRestricted: string;
@@ -22,7 +28,9 @@ export type MachineSharingCopy = Readonly<{
     /** Guest execution without separate users: the people added run as the owner. */
     fallback: Readonly<{ lead: string;
         /** Said to the owner when sharing a Machine whose isolation is off: the people added work as them. */
-        ownerLead: string; detail: string; offer: string; turnOn: string; previewing: string;
+        ownerLead: string;
+        /** Follows `ownerLead` when this Machine also runs the owner's Home. */
+        ownerHome: string; detail: string; offer: string; turnOn: string; previewing: string;
         reviewUsers: string; reviewFolders: string; reviewSessions: string; reviewAdmin: string; confirm: string;
         applying: string; alreadyOn: string; changed: string; reviewAgain: string; failed: string; locked: string;
         unknown: string; unavailable: string; approval: string;
@@ -50,12 +58,14 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
         use: copy.use, manage: copy.manage, allMembers: copy.allMembers, pending: machine(copy.pending),
         incompatible: (parameters: Readonly<{ machine: string; person: string }>) => format(copy.incompatible, parameters),
         incompatibleHelp: (parameters: Readonly<{ person: string }>) => format(copy.incompatibleHelp, parameters),
+        keyUpgradePending: (parameters: Readonly<{ machine: string; person: string }>) => format(copy.keyUpgradePending, parameters),
         plain: copy.plain, saved: copy.saved, yourAccess: copy.yourAccess, kind: copy.kind, ownHistory: machine(copy.ownHistory),
         through: (parameters: Readonly<{ audience: string }>) => format(copy.through, parameters),
         leave: copy.leave, inherited: (parameters: Readonly<{ audience: string }>) => format(copy.inherited, parameters),
         unavailable: machine(copy.unavailable),
         unsupportedOperation: copy.unsupportedOperation, outcomeUnknown: copy.outcomeUnknown,
         saveFailed: (parameters: Readonly<{ person: string; draft: string; current: string }>) => format(copy.saveFailed, parameters),
+        removeFailed: (parameters: Readonly<{ person: string; machine: string }>) => format(copy.removeFailed, parameters), changeFailed: copy.changeFailed,
         effectiveLoss: (parameters: Readonly<{ people: string; machine: string }>) => format(copy.effectiveLoss, parameters),
         removalWork: (parameters: Readonly<{ person: string; work: string; machine: string }>) => format(copy.removalWork, parameters),
         leaveLoss: machine(copy.leaveLoss), overlap: copy.overlap,
@@ -82,7 +92,7 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
             scopedStartContinue: copy.accessClass.scopedStartContinue,
         },
         fallback: {
-            lead: machine(copy.fallback.lead), ownerLead: machine(copy.fallback.ownerLead), detail: machine(copy.fallback.detail), offer: machine(copy.fallback.offer),
+            lead: machine(copy.fallback.lead), ownerLead: machine(copy.fallback.ownerLead), ownerHome: copy.fallback.ownerHome, detail: machine(copy.fallback.detail), offer: machine(copy.fallback.offer),
             turnOn: copy.fallback.turnOn, previewing: machine(copy.fallback.previewing), reviewUsers: machine(copy.fallback.reviewUsers),
             reviewFolders: copy.fallback.reviewFolders, reviewSessions: machine(copy.fallback.reviewSessions),
             reviewAdmin: machine(copy.fallback.reviewAdmin), confirm: copy.fallback.confirm, applying: machine(copy.fallback.applying),
@@ -101,6 +111,7 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
         owner: (parameters: Readonly<{ owner: string; platform: string }>) => format(copy.destinations.owner, parameters),
         ownerOnly: (parameters: Readonly<{ owner: string }>) => format(copy.destinations.ownerOnly, parameters),
         pendingKey: copy.destinations.pendingKey, sharedPurposeUnsupported: copy.destinations.sharedPurposeUnsupported,
+        runOnly: copy.destinations.runOnly,
     }, terminals: {
         projectEmpty: copy.terminals.projectEmpty, opening: copy.terminals.opening, sharedOsLead: machine(copy.terminals.sharedOsLead), sharedOsDetail: machine(copy.terminals.sharedOsDetail),
         denied: copy.terminals.denied, rootDenied: copy.terminals.rootDenied, offline: copy.terminals.offline,

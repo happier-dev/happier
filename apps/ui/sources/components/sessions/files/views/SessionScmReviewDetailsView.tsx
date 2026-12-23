@@ -1,5 +1,6 @@
+import { SCM_VISIBLE_FILES_REFRESH_INTERVAL_MS, SCM_VISIBLE_FILES_REFRESH_MAX_INTERVAL_MS } from '@/scm/scmStatusSync';
 import * as React from 'react';
-import { useScmReviewLimits } from '@/scm/review/useScmReviewLimits';
+import { SCM_REVIEW_LIMITS } from '@/scm/review/scmReviewLimits';
 import { InputTypePickerHostProvider } from '@/components/sessions/actions/InputTypePickerHostProvider';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -74,7 +75,6 @@ import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { ScrollEdgeIndicators } from '@/components/ui/scroll/ScrollEdgeIndicators';
 import { scmDiffCache } from '@/scm/diffCache/scmDiffCacheSingleton';
-import { useScmDiffCacheLimits } from '@/scm/diffCache/useScmDiffCacheLimits';
 import { useScmSessionAutoRefresh } from '@/scm/refresh/useScmSessionAutoRefresh';
 import { deferOnWeb } from '@/utils/platform/deferOnWeb';
 import { createSessionPaneDetailsTab } from '@/components/sessions/panes/url/sessionPaneUrlState';
@@ -235,7 +235,7 @@ const SessionWorkingScmReviewDetailsView = React.memo(
       props.sessionId,
       props.serverId,
     );
-    const { maxFiles, maxChangedLines } = useScmReviewLimits();
+    const { maxFiles, maxChangedLines } = SCM_REVIEW_LIMITS;
     const scmCommitStrategySetting = useSetting('scmCommitStrategy');
     const scmCommitStrategy: ScmCommitStrategy = React.useMemo(() => {
       if (typeof scmCommitStrategySetting !== 'string') return 'atomic';
@@ -285,23 +285,8 @@ const SessionWorkingScmReviewDetailsView = React.memo(
     const { executeValue: frontDoorActionExecutor } = useMountedActionExecution(accountScope);
     const [diffRefreshToken, setDiffRefreshToken] = React.useState(0);
 
-    useScmDiffCacheLimits(scmDiffCache);
-
-    const autoRefreshIntervalSetting = useSetting(
-      'scmFilesAutoRefreshIntervalMs',
-    );
-    const maxIntervalMs = React.useMemo(() => {
-      const raw =
-        typeof autoRefreshIntervalSetting === 'number' &&
-        Number.isFinite(autoRefreshIntervalSetting)
-          ? autoRefreshIntervalSetting
-          : 60_000;
-      return Math.max(0, raw);
-    }, [autoRefreshIntervalSetting]);
-    const baseIntervalMs = React.useMemo(
-      () => Math.max(0, Math.min(10_000, maxIntervalMs)),
-      [maxIntervalMs],
-    );
+    const maxIntervalMs = SCM_VISIBLE_FILES_REFRESH_MAX_INTERVAL_MS;
+    const baseIntervalMs = SCM_VISIBLE_FILES_REFRESH_INTERVAL_MS;
 
     const {
       latestTurnId,

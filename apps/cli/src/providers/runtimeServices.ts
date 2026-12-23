@@ -1,5 +1,5 @@
 import { DaemonProviderBindingStatusRequestV1Schema, DaemonProviderBindingStatusResponseV1Schema, DaemonProviderConnectionMutationRequestV1Schema, DaemonProviderConnectionMutationResponseV1Schema, DaemonProviderConnectionsDescribeRequestV1Schema, DaemonProviderConnectionsDescribeResponseV1Schema, DaemonProviderModelLoadRequestV1Schema, DaemonProviderModelLoadResponseV1Schema, DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema, DaemonProviderModelsRequestV1Schema, DaemonProviderModelsResponseV1Schema, DaemonProviderModelSettingsMutationRequestV1Schema, DaemonProviderModelSettingsMutationResponseV1Schema, DaemonProviderProbeRequestV1Schema, DaemonProviderProbeResponseV1Schema, DaemonProviderProfileMigrationConfirmRequestV1Schema, DaemonProviderProfileMigrationConfirmResponseV1Schema, DaemonProviderProfileMigrationConflictConfirmRequestV1Schema, DaemonProviderProfileMigrationConflictConfirmResponseV1Schema, DaemonProviderProfileMigrationPreviewRequestV1Schema, DaemonProviderProfileMigrationPreviewResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
-import type { DaemonProviderBindingStatusRequestV1, DaemonProviderModelLoadResponseV1, DaemonProviderProbeRequestV1 } from '@happier-dev/protocol/rpc/providers';
+import type { DaemonProviderBindingStatusRequestV1, DaemonProviderModelLoadResponseV1, DaemonProviderProbeRequestV1, DaemonProviderUsageRefreshRequestV1, DaemonProviderUsageRefreshResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import { DaemonProviderUsageRefreshRequestV1Schema, DaemonProviderUsageRefreshResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import type { ProviderErrorV1 } from '@happier-dev/protocol';
@@ -27,13 +27,16 @@ import type { RuntimeProviderModelManagementServices } from '@/providers/modelMa
 import type { RuntimeProviderAccountModelProjectionContext } from '@/providers/modelManagement/runtimeServices';
 import { PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1, parseProviderActionRequestV1, type ProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { ProviderBatchRequestV1Schema, ProviderBatchResultV1Schema } from '@happier-dev/protocol/providers/contributions';
-import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1, resolveProviderActionRpcRouteV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1, PROVIDER_USAGE_REFRESH_ACTION_ID_V1, resolveProviderActionRpcRouteV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import type { ProviderDescribeProjectionV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { verifySavedProviderConnectionV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
 
 export type RuntimeProviderAccountActionRequest = Extract<ProviderActionRequestV1,
   { actionId: import('@happier-dev/protocol/providers/providerActionIdsV1').ProviderBatchActionIdV1
+    | import('@happier-dev/protocol/providers/providerActionIdsV1').ProviderModelLoadActionIdV1
     | 'providers.connections.describe' | 'providers.connections.enabled.set' | 'providers.models.list' }>
   | Readonly<{ actionId: 'providers.probe'; input: Extract<DaemonProviderProbeRequestV1, { connectionId: string }> }>
+  | Readonly<{ actionId: typeof PROVIDER_USAGE_REFRESH_ACTION_ID_V1; input: Extract<DaemonProviderUsageRefreshRequestV1, { connectionId: string }> }>
   | Readonly<{ actionId: 'providers.binding.status'; input: DaemonProviderBindingStatusRequestV1 }>
   | Readonly<{ actionId: 'providers.models.refresh'; input: Extract<
     Extract<ProviderActionRequestV1, { actionId: 'providers.models.refresh' }>['input'], { connectionId: string }> }>;
@@ -44,8 +47,14 @@ export type RuntimeProviderAccountAction = (request: RuntimeProviderAccountActio
     | import('@happier-dev/protocol/rpc/providers').DaemonProviderConnectionMutationResponseV1
     | import('@happier-dev/protocol/rpc/providers').DaemonProviderProbeResponseV1
     | import('@happier-dev/protocol/rpc/providers').DaemonProviderBindingStatusResponseV1
+    | DaemonProviderModelLoadResponseV1
+    | DaemonProviderUsageRefreshResponseV1
     | Awaited<ReturnType<RuntimeProviderModelManagementServices['batchForAccount']>>
     | Awaited<ReturnType<RuntimeProviderModelManagementServices['models']>>>;
+
+/** Describe only the saved operand carried by the admitted requester's installation codec. */
+export type RuntimeRequesterProviderDescribe = (machineId: string, projection: ProviderDescribeProjectionV1,
+  signal?: AbortSignal) => Promise<import('@happier-dev/protocol/rpc/providers').DaemonProviderConnectionsDescribeResponseV1>;
 
 type RuntimeProviderOperationsMachineServices = MachineProviderRpcServices & Pick<
   RuntimeProviderModelManagementServices,
@@ -60,6 +69,7 @@ export type RuntimeProviderOperationsBinding = Readonly<{
 export type RuntimeProviderOperationsProducer = Readonly<{
   machineServices: RuntimeProviderOperationsMachineServices;
   executeForAccount: RuntimeProviderAccountAction;
+  describeForRequester?: RuntimeRequesterProviderDescribe;
   bind(binding: RuntimeProviderOperationsBinding): ProvidersService;
 }>;
 
@@ -287,9 +297,11 @@ export function createRuntimeProviderOperationsProducer(input: Readonly<{
   machineServices: RuntimeProviderOperationsMachineServices;
   featureGate: RuntimeProviderOperationsFeatureGate;
   executeForAccount?: RuntimeProviderAccountAction;
+  describeForRequester?: RuntimeRequesterProviderDescribe;
 }>): RuntimeProviderOperationsProducer {
   return Object.freeze({
     machineServices: input.machineServices,
+    ...(input.describeForRequester ? { describeForRequester: input.describeForRequester } : {}),
     executeForAccount: input.executeForAccount ?? (async () => ({ status: 'error', error: createProviderErrorV1('provider_catalog_unavailable') })),
     bind(binding: RuntimeProviderOperationsBinding): ProvidersService {
       return Object.freeze({

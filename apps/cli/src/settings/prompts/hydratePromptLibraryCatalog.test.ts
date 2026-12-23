@@ -104,7 +104,7 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
     await expect(createCliPromptLibraryStore({ credentials: launchCredentials }).readCatalog(undefined, 'coding')).resolves.toMatchObject({
       catalog: { status: 'ready', diagnostics: [] },
     });
-    const childCredentials = persistence.decodeStoredCredentials(persistence.encodeRequesterCredentials(rootedCredentials));
+    const childCredentials = persistence.decodeStoredCredentials(await persistence.encodeRequesterCredentials(rootedCredentials));
     if (!childCredentials) throw new Error('Requester custody fixture is invalid');
     const rootlessLaunch = buildPluginHostSessionRuntimeOptions(buildPluginSessionBindingInput({ credentials: childCredentials })).credentials;
     await expect(createCliPromptLibraryStore({ credentials: rootlessLaunch }).readCatalog(undefined, 'coding')).resolves.toEqual({ catalog: refusal });

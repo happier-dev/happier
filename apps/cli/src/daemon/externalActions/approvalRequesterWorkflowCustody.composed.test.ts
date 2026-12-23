@@ -1,3 +1,4 @@
+import { createRequesterHopAccount, createRequesterHopFixture } from '@/testkit/auth/requesterHop';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
@@ -23,7 +24,7 @@ import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { admitRequesterAccountActionContext, prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { decodeStoredCredentials, encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
+import { decodeStoredCredentials, encodeRequesterCredentials, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -37,6 +38,11 @@ import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionE
 import { isHostRequesterUnrestrictedOwner, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { acquireWorkflowApprovalRequester, retainWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
 import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccessRead.testkit';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 it.each([
   { sealed: false, mode: 'plain' as const, workflow: true },
@@ -57,7 +63,7 @@ it.each([
     const homeId = 'srv_workflow';
     const machineId = 'workflow-machine';
     const encryption = mode === 'plain' ? null : { type: 'legacy' as const, secret: nacl.randomBytes(32) };
-    const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption };
+    const credentials: StoredCredentials = createRequesterHopAccount({ accountId, encryption }).credentials;
     const features = registerAccountHomeHttp(app, { accountId, serverId: homeId, settings: {}, encryptionMode: mode });
     let settingsVersion = 1;
     let guestSettings = {};
@@ -138,7 +144,7 @@ it.each([
       if (switchedForeign && (!invocation || 'ok' in invocation)) throw new Error('Requester policy was not admitted');
       const settingsReadsBeforeInvocation = requests.filter(url => url === '/v2/account/settings').length;
       const carried = sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
-        credentials: encodeRequesterCredentials(credentials, { requesterAccountId: accountId, targetOwnerAccountId: decidingAccountId }),
+        credentials: await encodeRequesterCredentials(credentials, { requesterAccountId: accountId, targetOwnerAccountId: decidingAccountId }),
         ...(transportMaterial ? { transportMaterial } : {}),
         ...(invocation && !('ok' in invocation) ? { invocation } : {}),
         installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
@@ -178,7 +184,7 @@ it.each([
       if (sealed && workflow && !switchedForeign) expect(prepared?.authorization.requesterAccountContext).toEqual(carried.requesterAccountContext);
       else expect(prepared?.authorization.requesterAccountContext).toBeUndefined();
       if (!switchedForeign) {
-        const expected = decodeStoredCredentials(encodeRequesterCredentials(credentials))!;
+        const expected = decodeStoredCredentials(await encodeRequesterCredentials(credentials))!;
         expect(readRequesterAccountActionContext(prepared?.authorization)?.credentials)
           .toMatchObject({ token: expected.token, encryption: expected.encryption });
       } else expect(readRequesterAccountActionContext(prepared?.authorization)).toBeNull();
@@ -228,7 +234,7 @@ it.each([
 
         if (!transportMaterial) throw new Error('Expected the guest Machine transport');
         const installedCredentials: StoredCredentials = {
-          token: `header.${Buffer.from(JSON.stringify({ sub: decidingAccountId })).toString('base64url')}.signature`,
+          token: createRequesterHopAccount({ accountId: decidingAccountId }).credentials.token,
           encryption: null,
         };
         const installedSettings = createInvocationSavedSecretOperationContextV1({
@@ -280,7 +286,7 @@ it.each([
             if (!invocation || 'ok' in invocation) throw new Error('Expected guest binding invocation');
             const sealedBinding = sealExternalActionRequesterAccountContextV1({
               authorization: root, purpose: { kind: 'external_action' },
-              credentials: encodeRequesterCredentials(credentials, { requesterAccountId: accountId, targetOwnerAccountId: decidingAccountId }),
+              credentials: await encodeRequesterCredentials(credentials, { requesterAccountId: accountId, targetOwnerAccountId: decidingAccountId }),
               transportMaterial, invocation,
               installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes,
             });
@@ -347,10 +353,14 @@ it.each(['session', 'host'] as const)('replays a guest %s-principal Workflow Ask
     const channel = await createRequesterCurrentnessSocketHarness();
     const homeId = 'srv_workflow';
     const machineId = 'shared-machine';
+    const identities = createRequesterHopFixture({
+      installed: { accountId: 'owner' }, requester: { accountId: 'guest' },
+      foreign: { accountId: 'mallory' }, sessionId: 'guest-session',
+    });
     // HTTP is the only boundary: the Run's retained custody belongs to the guest.
-    registerAccountHomeHttp(app, { accountId: 'guest', serverId: homeId });
+    registerAccountHomeHttp(app, { accountId: identities.requester.accountId, serverId: homeId });
     app.get('/v1/machines/:machineId/access', async () => createMachineAccessReadFixture({
-      machineId, custodianAccountId: 'owner', effectiveAccessClass: 'full' }));
+      machineId, custodianAccountId: identities.installed.accountId, effectiveAccessClass: 'full' }));
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async resource => {
       const url = new URL(resource instanceof Request ? resource.url : String(resource));
       if (url.origin !== endpoint) throw new Error('Unexpected Home');
@@ -359,10 +369,8 @@ it.each(['session', 'host'] as const)('replays a guest %s-principal Workflow Ask
     });
     const installation = await readOrCreateInstallationIdentity();
     const runId = 'guest-workflow-run';
-    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId,
+    const attribution = { serverId: configuration.activeServerId, accountId: identities.requester.accountId, machineId,
       installationId: installation.installationId };
-    const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`,
-      encryption: null };
     const admitted = (accountId: string) => ({ serverId: configuration.activeServerId, homeServerIdentityId: homeId,
       accountId, machineId, runId, requestId: 'guest-request', principal: principalKind === 'host' ? 'host' as const : 'requester' as const });
     const acquire = (accountId: string) => runWithServerHttpBaseUrl(endpoint, () => acquireWorkflowApprovalRequester({
@@ -371,16 +379,16 @@ it.each(['session', 'host'] as const)('replays a guest %s-principal Workflow Ask
     let replay: Awaited<ReturnType<typeof acquireWorkflowApprovalRequester>> = null;
     try {
       await app.ready();
-      await retainWorkflowRequesterCredentials({ scopeId: runId, credentials, attribution, happyHomeDir: configuration.happyHomeDir,
+      await retainWorkflowRequesterCredentials({ scopeId: runId, credentials: identities.requester.credentials, attribution, happyHomeDir: configuration.happyHomeDir,
         homeServerIdentityId: homeId, fromRunClaim: true,
-        machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner', role: 'use' } });
+        machineAdmission: { actorAccountId: identities.requester.accountId, custodianAccountId: identities.installed.accountId, role: 'use' } });
       // Cross-person refusal: neither the installed owner nor another person can reopen the guest's Run custody.
-      expect(await acquire('owner')).toBeNull();
-      expect(await acquire('mallory')).toBeNull();
+      expect(await acquire(identities.installed.accountId)).toBeNull();
+      expect(await acquire(identities.foreign.accountId)).toBeNull();
 
-      replay = await acquire('guest');
+      replay = await acquire(identities.atHop.accountId);
       expect(replay?.context).toMatchObject({ executionRunWorkflowRunId: runId, actionRequestId: 'guest-request',
-        machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner', role: 'use', machineId,
+        machineAdmission: { actorAccountId: identities.requester.accountId, custodianAccountId: identities.installed.accountId, role: 'use', machineId,
           installationId: installation.installationId },
         requesterWorkAttributionV1: attribution });
       expect(replay?.context.requesterSessionBootstrap).toBeDefined();
@@ -393,11 +401,88 @@ it.each(['session', 'host'] as const)('replays a guest %s-principal Workflow Ask
         verifyMachineAdmissionCurrent: replay.context.verifyMachineAdmissionCurrent,
         localActionContext: { authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId,
           authorization: { admittedPermissionCeiling: 'read-only', principal: principalKind === 'host'
-            ? { kind: 'host' } : { kind: 'session', sessionId: 'guest-session' } } } } },
-        hostHomeServerIdentityId: homeId, hostCustodianAccountId: 'owner',
+            ? { kind: 'host' } : identities.agentSession } } } },
+        hostHomeServerIdentityId: homeId, hostCustodianAccountId: identities.installed.accountId,
         hostExecutionTarget: { machineId, installationId: installation.installationId } });
-      expect(identity).toMatchObject({ kind: 'isolated', requester: { accountId: 'guest' }, separationRequired: true });
+      expect(identity).toMatchObject({ kind: 'isolated', requester: { accountId: identities.requester.accountId }, separationRequired: true });
       expect(isHostRequesterUnrestrictedOwner(identity)).toBe(false);
+      // A Run started by this approval keeps the guest's access after the approval ends, and gives it up when it ends.
+      const requester = replay.context.requesterSessionBootstrap;
+      const endRun = requester.retain?.();
+      await replay.release();
+      expect(await requester.isCurrent()).toBe(true);
+      expect(requester.savedSecretOperationContext.readSnapshot()).not.toBeNull();
+      await endRun?.();
+      expect(await requester.isCurrent()).toBe(false);
+      expect(requester.savedSecretOperationContext.readSnapshot()).toBeNull();
+    } finally { await replay?.release(); await channel.close(); fetchBoundary.mockRestore(); restore(); await app.close(); }
+  });
+});
+
+it.each([
+  { requesterId: 'owner', opens: true },
+  { requesterId: 'guest', opens: false },
+])('opens the containing encrypted Session for an approved Workflow step of $requesterId: $opens', async ({ requesterId, opens }) => {
+  await withConfiguredDaemonTestHome({ prefix: 'workflow-approval-session-open-' }, async () => {
+    const app = fastify();
+    const endpoint = 'http://workflow-approval-session-open.test';
+    const restore = installAxiosFastifyAdapter({ app, origin: endpoint });
+    const channel = await createRequesterCurrentnessSocketHarness();
+    const homeId = 'srv_workflow';
+    const machineId = 'owner-machine';
+    const runId = 'approved-run';
+    const sessionId = 'c123456789012345678901234';
+    const encryption = { type: 'legacy' as const, secret: nacl.randomBytes(32) };
+    const requester = createRequesterHopAccount({ accountId: requesterId, kind: 'terminal', tokenEpoch: 1, encryption });
+    // The owner's sign-in on this Machine has rotated its bearer since the Run started.
+    const installed = createRequesterHopAccount({ accountId: 'owner', kind: 'terminal', tokenEpoch: 2,
+      encryption: opens ? encryption : { type: 'legacy' as const, secret: nacl.randomBytes(32) } });
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+    const features = registerAccountHomeHttp(app, { accountId: requesterId, serverId: homeId, encryptionMode: 'e2ee',
+      settingsContent: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy, kind: 'account_settings',
+        material: encryption, payload: {}, randomBytes: nacl.randomBytes }) } });
+    app.get('/v1/features', async () => features);
+    app.get('/v1/machines/:machineId/access', async () => createMachineAccessReadFixture({
+      machineId, custodianAccountId: 'owner', effectiveAccessClass: 'full' }));
+    const key = await createResourceDataKey({ credentials: requester.credentials, mode: 'e2ee', purpose: 'session', suite: 'self' });
+    if (key.mode !== 'e2ee') throw new Error('Expected a sealed Session key');
+    const fields = buildSessionMetadataEnvelopeFields({ credentials: requester.credentials, writePolicy,
+      accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee', encryptionKey: key.dataKey, encryptionVariant: 'dataKey',
+      metadata: { machineId, path: '/work/pull-request' }, agentState: null });
+    app.get(`/v2/sessions/${sessionId}`, async () => ({ session: createSessionRecordFixture({ id: sessionId, machineId,
+      encryptionMode: 'e2ee', metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext,
+      ownerMetadata: fields.ownerMetadata, agentState: fields.agentState, dataEncryptionKey: key.dataEncryptionKey, share: null }) }));
+    const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async resource => {
+      const url = new URL(resource instanceof Request ? resource.url : String(resource));
+      if (url.origin !== endpoint) throw new Error('Unexpected Home');
+      const response = await app.inject({ method: 'GET', url: `${url.pathname}${url.search}` });
+      return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
+    });
+    const installation = await readOrCreateInstallationIdentity();
+    const serverId = configuration.activeServerId;
+    let replay: Awaited<ReturnType<typeof acquireWorkflowApprovalRequester>> = null;
+    try {
+      await app.ready();
+      await writeStoredCredentialsForServerId(serverId, installed.credentials);
+      await retainWorkflowRequesterCredentials({ scopeId: runId, credentials: requester.credentials,
+        attribution: { serverId, accountId: requesterId, machineId, installationId: installation.installationId },
+        happyHomeDir: configuration.happyHomeDir, homeServerIdentityId: homeId, fromRunClaim: true,
+        machineAdmission: { actorAccountId: requesterId, custodianAccountId: 'owner', role: opens ? 'manage' : 'use' } });
+      replay = await runWithServerHttpBaseUrl(endpoint, () => acquireWorkflowApprovalRequester({
+        requester: { serverId, homeServerIdentityId: homeId, accountId: requesterId, machineId, runId,
+          requestId: 'approved-step', principal: 'requester' },
+        serverHttpBaseUrl: endpoint, happyHomeDir: configuration.happyHomeDir, installationId: installation.installationId }));
+      const operation = replay?.context.requesterSessionBootstrap.savedSecretOperationContext;
+      if (!operation) throw new Error('Expected the approved Run requester');
+      expect(operation.credentials.token).toBe(requester.credentials.token);
+      // The Account host prepares each nested Action's approval origin from its containing Session.
+      const deps = createCliActionDeps({ token: operation.credentials.token, credentials: operation.credentials, sessionId: '',
+        ...resolveSessionMetadataCryptoFromCredentials(operation.credentials), serverId, serverIdentityId: homeId,
+        serverHttpBaseUrl: endpoint, savedSecretOperationContext: operation });
+      const origin = deps.prepareApprovalExecutionOriginContext!({ targetSessionId: sessionId });
+      if (opens) await expect(origin).resolves.toMatchObject({ defaultSessionMachineId: machineId });
+      // The Machine owner's key never opens another person's Session.
+      else await expect(origin).rejects.toMatchObject({ code: 're_link_required' });
     } finally { await replay?.release(); await channel.close(); fetchBoundary.mockRestore(); restore(); await app.close(); }
   });
 });

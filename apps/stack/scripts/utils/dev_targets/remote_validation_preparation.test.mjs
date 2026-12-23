@@ -20,12 +20,14 @@ import { resolveTypeScriptCliInvocation } from '../../../../../scripts/workspace
 import { prepareWorkspaceTypecheckDeclarations } from '../../../../../scripts/workspaces/prepareReferencedTypecheckDeclarations.mjs';
 import { runWorkspaceBuildAdmission } from '../proc/workspace_build_admission.mjs';
 import { runAdmissionCommand } from '../proc/admission_client.mjs';
-import { buildRemoteExecCommand, resolveHeavyweightMemoryFloorKiB, resolveRemoteCommandPolicy } from './remote_commands.mjs';
+import { buildRemoteExecCommand, renderCommandReplicaOwner, resolveHeavyweightMemoryFloorKiB, resolveRemoteCommandPolicy } from './remote_commands.mjs';
+import { revisionInstallDir } from '../../build/source_revision_install.mjs';
+import { basisTreesRoot } from '../../build/source_revision_install_disk.mjs';
 
 import { prepareRemoteValidationWorkspace } from './remote_validation_preparation.mjs';
 import { sourceTestNativeScope } from './compiler_test_suites.mjs';
 import { resolveCliBundledWorkspacePackageNames } from '../../../../cli/scripts/buildSharedDeps.mjs';
-import { resolveDependencyRefreshLockPath, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
+import { inspectDependencyInputs, resolveDependencyRefreshLockPath, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
 import { dependencyWriterEnv } from '../proc/dependency_consumption.mjs';
 
 const declarationFixtureBuild = `node ${JSON.stringify(fileURLToPath(new URL('../../../../../scripts/workspaces/buildTypeScriptPackageDist.mjs', import.meta.url)))} -p tsconfig.json`;
@@ -642,6 +644,9 @@ while [ "$#" -gt 0 ]; do
 done
 cat '${nativeSource}' > "$output"
 printf 'compiled\\n' >> '${buildRecord}'
+if [ -n "$HSTACK_NATIVE_SLOT_RECORD" ]; then
+  printf '%s\\n' "$HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT" >> "$HSTACK_NATIVE_SLOT_RECORD"
+fi
 ` });
   // This real admission path fits the measured native class, but cannot
   // admit the unrelated six-GiB package-dist envelope.
@@ -683,6 +688,8 @@ esac
     new Set([source.runtimeTarget, source.setupTarget].map(value => pathToFileURL(value).href)),
     'the selected checkout owns both the source loader and native staging implementation');
   assert.equal(readFileSync(join(cliDir, 'tools/unpacked/happier-process-custody'), 'utf8'), 'native-custody');
+  assert.equal(readFileSync(join(repoDir, `packages/iroh-native/native/happier-session-holder.linux-${process.arch}`), 'utf8'),
+    'compiled session holder', 'the same preparation stages the required Session holder');
   assert.throws(() => readFileSync(join(repoDir, '.project/tmp/cli-dist-build.lock')), { code: 'ENOENT' });
   assert.throws(() => readFileSync(join(cliDir, 'dist/index.mjs')), { code: 'ENOENT' });
   // Mutagen may replace inputs after the public preparation returns, while the test waits.
@@ -734,16 +741,90 @@ esac
     assert.equal(countCargoBuilds(), before + 1);
   });
 
+  await t.test('borrowed required-Go validation stages native work under its own validation grant', async t => {
+    const scratch = await createTempFixture(t, { parentDir: '/var/tmp', prefix: 'hstack-' });
+    const workerRepoDir = root;
+    const nativeSlot = scratch.path('native-slot');
+    const payloadSlot = scratch.path('payload-slot');
+    const borrowedEnv = { ...env, HAPPIER_STACK_STORAGE_DIR: scratch.path('storage'),
+      HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch.root, HAPPIER_PREPARED_VALIDATION_REPLICA: repoDir,
+      HSTACK_NATIVE_SLOT_RECORD: nativeSlot };
+    mkdirSync(join(repoDir, '.happier'), { recursive: true });
+    writeFileSync(join(repoDir, '.happier/command-replica.json'), renderCommandReplicaOwner({ repoDir, executorRepoDir: workerRepoDir }));
+    const { installIdentity } = await inspectDependencyInputs({ installDir: repoDir });
+    const basis = revisionInstallDir(basisTreesRoot(borrowedEnv), installIdentity);
+    mkdirSync(join(basis, 'node_modules'), { recursive: true });
+    writeFileSync(join(basis, 'node_modules/selected-install'), installIdentity);
+    writeFileSync(join(basis, '.happier-revision-tree.json'), JSON.stringify({ installIdentity, binPaths: [], workspaceLinks: {} }));
+    writeFileSync(nativeSource, 'native-custody-from-borrowed-validation');
+    const installLock = resolveDependencyRefreshLockPath(repoDir, borrowedEnv);
+    const admission = {
+      root: native.admissionRoot, repoDir: workerRepoDir, env: borrowedEnv, className: 'validation',
+      floorKiB: resolveHeavyweightMemoryFloorKiB('validation'), machine: 'fixture', signal: t.signal,
+      locks: [{ kind: 'dependency-input-writer', installDir: repoDir, path: installLock }],
+      validationPreparation: { ...preparation, componentRelativeDir: 'packages/tests' },
+    };
+    const status = await runAdmissionCommand({
+      ...admission,
+      command: process.execPath, args: ['--input-type=module', '--eval', `
+        import { readFileSync, writeFileSync } from 'node:fs';
+        import assert from 'node:assert/strict';
+        assert.equal(readFileSync(${JSON.stringify(join(repoDir, 'node_modules/selected-install'))}, 'utf8'), ${JSON.stringify(installIdentity)});
+        assert.equal(readFileSync(${JSON.stringify(join(cliDir, 'tools/unpacked/happier-process-custody'))}, 'utf8'), 'native-custody-from-borrowed-validation');
+        writeFileSync(${JSON.stringify(payloadSlot)}, process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT + '\\n');
+      `],
+    });
+    assert.equal(status, 0);
+    assert.equal(readFileSync(nativeSlot, 'utf8'), readFileSync(payloadSlot, 'utf8'),
+      'the stale compiler leaves and validator consume one and the same grant');
+    assert.equal(existsSync(installLock), false);
+    assert.equal(existsSync(join(repoDir, 'node_modules/selected-install')), false);
+
+    await t.test('cancellation during admitted setup unwinds the view and grant', async t => {
+      unlinkSync(payloadSlot);
+      const controller = new AbortController();
+      const ready = Promise.withResolvers();
+      const watcher = watch(scratch.root, (_event, file) => {
+        if (file === 'setup-started') ready.resolve(true);
+      });
+      const run = runAdmissionCommand({
+        ...admission, signal: AbortSignal.any([controller.signal, t.signal]),
+        env: { ...borrowedEnv, HAPPIER_PREPARED_VALIDATION: JSON.stringify({ installIdentity, setup: [
+          process.execPath, '--input-type=module', '--eval', `
+            import { writeFileSync } from 'node:fs';
+            writeFileSync(${JSON.stringify(scratch.path('setup-started'))}, '');
+            setInterval(() => {}, 60_000);
+          `,
+        ] }) },
+        command: process.execPath, args: ['--eval', `require('node:fs').writeFileSync(${JSON.stringify(payloadSlot)}, '');`],
+      });
+      try {
+        assert.equal(await Promise.race([ready.promise, run]), true, 'setup starts while holding the grant');
+        assert.equal(existsSync(join(repoDir, 'node_modules/selected-install')), true);
+      } finally {
+        watcher.close();
+        controller.abort();
+      }
+      assert.equal(await run, 130);
+      assert.equal(existsSync(payloadSlot), false);
+      assert.equal(existsSync(installLock), false);
+      assert.equal(existsSync(join(repoDir, 'node_modules/selected-install')), false);
+      await assertNativeAdmissionIdle(native);
+    });
+  });
+
+  const previousBuilds = readFileSync(buildRecord, 'utf8');
   writeFileSync(nativeSource, 'native-custody-current-source');
   await prepare();
   assert.equal(readFileSync(join(cliDir, 'tools/unpacked/happier-process-custody'), 'utf8'), 'native-custody-current-source',
     'an existing binary is not proof that the public preparation consumed current Go source');
-  assert.equal(readFileSync(buildRecord, 'utf8'), 'compiled\ncompiled\n');
+  assert.equal(readFileSync(buildRecord, 'utf8'), previousBuilds + 'compiled\n');
   assert.throws(() => readFileSync(join(repoDir, '.project/tmp/cli-dist-build.lock')), { code: 'ENOENT' });
 
   // A prior test may still be executing the published helper. Replacing its
   // path must preserve that process and publish complete new bytes atomically.
-  writeFileSync(nativeSource, readFileSync('/bin/sleep'));
+  const sleeper = '#!/bin/sh\nexec /bin/sleep "$@"\n';
+  writeFileSync(nativeSource, sleeper);
   await prepare();
   const executable = join(cliDir, 'tools/unpacked/happier-process-custody');
   const incumbent = spawn(executable, ['60'], { stdio: 'ignore' });
@@ -752,7 +833,7 @@ esac
   try {
     await prepare();
     assert.equal(incumbent.exitCode, null, 'publication must not retire an executing helper');
-    assert.deepEqual(readFileSync(executable), readFileSync('/bin/sleep'));
+    assert.equal(readFileSync(executable, 'utf8'), sleeper);
   } finally {
     incumbent.kill('SIGTERM');
     await closed;
@@ -761,10 +842,11 @@ esac
   await t.test('a finite live publisher releases one waiting preparation without refusal or rebuild', { timeout: 30_000 }, async t => {
     const acquired = Promise.withResolvers();
     const release = Promise.withResolvers();
-    const lockPath = join(repoDir, '.project/tmp/cli-dist-build.lock');
+    const publicationDir = join(cliDir, '.project/tmp');
+    const lockPath = join(publicationDir, 'process-custody-publication.lock');
     const waiting = Promise.withResolvers();
-    mkdirSync(join(repoDir, '.project/tmp'), { recursive: true });
-    const watcher = watch(join(repoDir, '.project/tmp'), () => {
+    mkdirSync(publicationDir, { recursive: true });
+    const watcher = watch(publicationDir, () => {
       if (existsSync(`${lockPath}.priority-claim`)) waiting.resolve();
     });
     const holder = withWorkspaceBundleLock(async () => {
@@ -1334,6 +1416,27 @@ export async function prepareSourceUiAssets(options) {
   await assertNativeAdmissionIdle(native);
 });
 
+test('proved CLI source-only preparation leaves UI asset producers untouched', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-cli-source-only-' });
+  const native = await installWorkspaceAdmissionProcessFixture(t, fixture.root);
+  const cli = fixture.path('apps/cli');
+  const producer = fixture.path('apps/ui/scripts/prepareUiBrowserBundles.mjs');
+  const observed = fixture.path('browser-bundles-prepared');
+  mkdirSync(cli, { recursive: true });
+  writeFileSync(join(cli, 'vitest.source.integration.config.ts'), "import { hooks } from '../tests/vitest.uiProductionHooks';");
+  mkdirSync(dirname(producer), { recursive: true });
+  writeFileSync(producer, `import { writeFileSync } from 'node:fs';
+export async function prepareUiBrowserBundles() { writeFileSync(${JSON.stringify(observed)}, 'prepared'); }
+`);
+  const base = { repoDir: fixture.root, componentRelativeDir: 'apps/cli', validationKind: 'source-test',
+    focusedTest: true, vitestConfig: 'vitest.inMemory.config.ts', env: native.env };
+  const result = await prepareRemoteValidationWorkspace({ ...base, preparationScope: 'cli-source-only' });
+  assert.equal(result.ok, true);
+  assert.equal(existsSync(observed), false);
+  await prepareRemoteValidationWorkspace(base);
+  assert.equal(readFileSync(observed, 'utf8'), 'prepared');
+});
+
 test('source-test readers leave cold, current and stale outputs to their producers', async (t) => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-source-preparation-' });
   const native = await installWorkspaceAdmissionProcessFixture(t, root);
@@ -1637,4 +1740,24 @@ export async function prepareSourceUiAssets(options) { appendFileSync(${JSON.str
   }
   assert.deepEqual(readFileSync(observed, 'utf8').trim().split('\n'), Array(2).fill(JSON.stringify(fixture.path('apps/ui'))),
     'packages/tests prepares once per validation kind; a component without UI source consumers does not');
+});
+
+test('a named App test that loads Server source gets the generated Server clients', { skip: process.platform !== 'linux' }, async t => {
+  const { withRemoteValidationDependencies } = await import('./remote_validation_dependency_view.mjs');
+  const { FOCUSED_PREPARATION_NEEDS_BUILD } = await import('./exact_test_start.mjs');
+  const { root } = await createTempFixture(t, { prefix: 'hstack-', parentDir: '/var/tmp' });
+  const repoDir = join(root, 'checkout');
+  const files = { 'package.json': '{"private":true,"packageManager":"pnpm@12.14.0"}', 'pnpm-workspace.yaml': 'packages:\n  - apps/*\n', 'pnpm-lock.yaml': '',
+    'apps/ui/package.json': '{"name":"@happier-dev/app"}',
+    'apps/ui/sources/server.test.ts': "import '../../server/sources/app.ts';\n", 'apps/ui/sources/plain.composed.test.ts': "import './plain';\n" };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(repoDir, path)), { recursive: true });
+    writeFileSync(join(repoDir, path), text);
+  }
+  // A prepared checkout has no writer for the clients, so needing them is a typed refusal before any install work.
+  const failure = file => withRemoteValidationDependencies({ repoDir, componentRelativeDir: 'apps/ui', prepared: true, unitFiles: [file],
+    env: { ...process.env, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: root, HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks') },
+    signal: AbortSignal.timeout(20_000), log: () => {} }, async () => {}).then(() => undefined, error => error.code ?? error.message);
+  assert.equal(await failure('sources/server.test.ts'), FOCUSED_PREPARATION_NEEDS_BUILD);
+  assert.notEqual(await failure('sources/plain.composed.test.ts'), FOCUSED_PREPARATION_NEEDS_BUILD);
 });

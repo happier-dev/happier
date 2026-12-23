@@ -1,0 +1,21 @@
+{
+  "plugins.devcontainer.actions.prepare-build": "Preparar imagem de contêiner",
+  "plugins.devcontainer.actions.prepare-inspect": "Inspecionar imagem de contêiner preparada",
+  "plugins.devcontainer.actions.prepare-destroy": "Excluir imagem de contêiner própria já preparada",
+  "plugins.devcontainer.actions.install-runtime": "Instalar runtime de contêineres",
+  "plugins.devcontainer.actions.runtime-install-docs": "Instalar um runtime de contêineres",
+  "plugins.devcontainer.actions.install-cli": "Instalar CLI do Dev Containers",
+  "plugins.devcontainer.actions.options": "Revisar efeitos do Devcontainer",
+  "plugins.devcontainer.actions.check": "Verificar disponibilidade do Devcontainer",
+  "plugins.devcontainer.actions.acquire": "Provisionar instância filha do Devcontainer",
+  "plugins.devcontainer.actions.bootstrap": "Identificar canal privado de registro da instância filha",
+  "plugins.devcontainer.actions.inspect": "Inspecionar Devcontainer mantido",
+  "plugins.devcontainer.actions.resize": "Redimensionar contêiner",
+  "plugins.devcontainer.actions.power": "Alterar estado de energia do Devcontainer",
+  "plugins.devcontainer.actions.destroy": "Excluir instalação específica do Devcontainer",
+  "plugins.devcontainer.actions.rebuild": "Reconstruir instalação específica do Devcontainer",
+  "plugins.devcontainer.actions.reconcile": "Acompanhar substituição do Devcontainer",
+  "plugins.devcontainer.actions.exec": "Executar I/O de inicialização privada da instância filha",
+  "plugins.devcontainer.actions.stream": "Abrir canal privado da instância filha",
+  "plugins.devcontainer.actions.put-file": "Gravar dados de inicialização privada da instância filha"
+}

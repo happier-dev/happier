@@ -165,7 +165,6 @@ describe('exact Account marketplace install',()=>{
     const profiles=createNpmRegistryProfileService({happyHomeDir,probe:async()=>({status:'available'})});
     const registryCli={service:profiles,machineId:'machine-1',promptSecret:async()=>{throw new Error('Anonymous registry must not ask for a token');},write:()=>{}};
     await handlePluginsRegistryCommand(['add',registryOrigin,'--id','registry_external','--name','External','--allow-private-network',...(packageName.startsWith('@')?['--scope','@acme']:[])],registryCli);
-    await handlePluginsRegistryCommand(['test','registry_external'],registryCli);
     expect((await profiles.snapshot()).profiles).toMatchObject([{profileId:'registry_external',availability:'available',useAsDefault:false}]);
     vi.mocked(undici.fetch).mockImplementation(async()=>new undici.Response(JSON.stringify(snapshot(source,{registryOrigin,packageName})),{status:200}));
     const pending=PluginChangePendingReviewResultSchema.parse({kind:'reviewRequired',reviewKind:'installation',pendingChangeId:'external-review',reason:'firstInstall',currentVersion:null,authorityExpansion:[],

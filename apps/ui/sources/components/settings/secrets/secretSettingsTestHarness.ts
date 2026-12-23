@@ -1,10 +1,7 @@
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { vi, type Mock } from 'vitest';
-import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
-import {
-    PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
-    PrivateLabelRecipientCensusRequestV1Schema,
-    PrivateLabelRecipientCensusResponseV1Schema,
-} from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import {
     AccountSettingsStoredContentEnvelopeSchema} from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import {
@@ -56,6 +53,7 @@ import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happie
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { REMOTE_HOST_ROWS_ROUTE_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { retainAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { createArtifactStoreBoundary, type ArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createConnectedPurposeCatalogHttpBoundary, type ConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import type { ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -68,6 +66,7 @@ import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machine
 import { ChangesResponseSchema, CurrentCursorResponseSchema } from '@happier-dev/protocol/changes';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema,
     PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { createOwnerRecipientCensusBoundary } from '@/dev/testkit/harness/ownerRecipientCensusBoundary';
 import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 
@@ -119,6 +118,8 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     settingsVersion?: number;
     /** Retained/future HTTP source bodies are intentionally wider than the UI projection. */
     rawSettings?: Readonly<Record<string, unknown>>;
+    /** The Home's stored document exactly as another version wrote it; it replaces the sealed `settings`. */
+    storedSettings?: ReturnType<typeof AccountSettingsStoredContentEnvelopeSchema.parse>;
     rejectSettingsWrites?: boolean;
     approvalRequired?: boolean;
     connectedPurposes?: ConnectedPurposeCatalogV1;
@@ -155,7 +156,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     // Seed the synthetic Home's incoming document. Client write admission runs
     // only after restoration has established this device's real local custody.
     const raw = options.rawSettings ?? normalizeVoiceSettingsServerDelta(stripLocalOnlyAccountSettings(settings));
-    let settingsContent = AccountSettingsStoredContentEnvelopeSchema.parse(encryption ? {
+    let settingsContent = options.storedSettings ?? AccountSettingsStoredContentEnvelopeSchema.parse(encryption ? {
         t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
             material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() },
             payload: raw, randomBytes: getRandomBytes }),
@@ -177,7 +178,9 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: mode });
     const listeners = new Set<() => void>();
     const notify = () => { for (const listener of listeners) listener(); };
-    let recipientProof: ReturnType<typeof createFirstAccountPqEnrollmentFromRecoverySecretV1> | undefined;
+    const ownerRecipientCensus = recoverySecret ? createOwnerRecipientCensusBoundary({
+        homeId: serverIdentityId, accountId, recoverySecret,
+    }) : null;
     const handleRequest = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
         const url = new URL(String(input));
         const path = url.pathname;
@@ -217,23 +220,8 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
         if (path.startsWith('/v1/account/authoring-memory/')) return Response.json({ status: 'absent' });
         if (path === '/v1/account/project-rows/list') return Response.json({ status: 'listed', rows: [], coverage: 'complete' });
         if (`${path}${url.search}` === PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH && init?.method === 'POST') {
-            const { owner } = PrivateLabelRecipientCensusRequestV1Schema.parse(JSON.parse(String(init.body)));
-            if (owner.kind !== 'account' || owner.accountId !== accountId || !recoverySecret || !encryption) {
-                return Response.json({ error: 'private_label_unavailable' }, { status: 403 });
-            }
-            recipientProof ??= createFirstAccountPqEnrollmentFromRecoverySecretV1({
-                homeId: serverIdentityId, accountId, recoverySecret, randomBytes: getRandomBytes,
-            });
-            const signedXWingRecipient = await recipientProof;
-            return Response.json(PrivateLabelRecipientCensusResponseV1Schema.parse({
-                contentEncryptionMode: mode,
-                recipients: [{
-                    account: { kind: 'account', accountId, firstName: null, lastName: null, username: null, avatarUrl: null },
-                    readiness: { status: 'available', contentPublicKey: encodeBase64(encryption.contentDataKey, 'base64'),
-                        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) },
-                    envelopeStatus: 'missing', recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk, signedXWingRecipient,
-                }],
-            }));
+            return ownerRecipientCensus ? ownerRecipientCensus(init)
+                : Response.json({ error: 'private_label_unavailable' }, { status: 403 });
         }
         if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 1 });
         if (path === '/v1/account/encryption/currentness') return Response.json({ mode, version: 1, updatedAt: 1,
@@ -242,6 +230,9 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
             signingKeyFingerprint: encryption ? 'signing' : null,
             contentKeyFingerprint: encryption ? computeAccountEncryptionMigrateKeyFingerprintV1(encryption.contentDataKey) : null,
             recipientEnvelopeReadiness: encryption ? { status: 'available' } : { status: 'unavailable', reason: 'plain_account' },
+            // A write that seals to its own Account asks for the signed recipient.
+            ...(recoverySecret && `${path}${url.search}` === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1
+                ? (await makeSignedAccountResourceRecipient({ homeId: serverIdentityId, accountId, recoverySecret })).projection : {}),
         });
         if (path === '/v2/account/settings/history' && init?.method === 'GET') {
             // This fresh Home fixture retains no history snapshots. The real
@@ -298,19 +289,24 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
         }
         if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) {
             const input = SharedSavedSecretPromoteInputV1Schema.parse(JSON.parse(String(init?.body)));
-            if (mode !== 'plain' || input.nextSettings?.t !== 'plain') throw new Error('Full-save fixture requires Plain Settings');
+            if (input.encryptionMode !== mode || input.nextSettings?.t !== (mode === 'plain' ? 'plain' : 'encrypted')) {
+                throw new Error('The saved document and its secret must match the Account mode');
+            }
             if (rejectSettingsWrites || input.expectedSettingsVersion !== settingsVersion) {
                 return Response.json({ error: 'settings_conflict' }, { status: 409 });
             }
             for (const resource of [input, ...(input.additionalSavedSecretResources ?? [])]) {
-                const content = openSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId,
-                    mode: 'plain', storedContent: resource.storedContent });
-                if (!content) throw new Error('Expected canonical resource content');
+                // The Home stores encrypted content and its owner envelope unopened; only Plain content is readable here.
+                if (mode === 'plain' && !openSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId,
+                    mode: 'plain', storedContent: resource.storedContent })) throw new Error('Expected canonical resource content');
+                const envelope = resource.keyEnvelopes?.find(candidate => candidate.recipientAccountId === accountId);
                 resources.push(SavedSecretResourceMaterialV1Schema.parse({ resourceId: resource.resourceId,
-                    encryptionMode: 'plain', storedContent: resource.storedContent, recipientEnvelope: null,
+                    encryptionMode: mode, storedContent: resource.storedContent,
+                    recipientEnvelope: envelope ? { encryptedDataKey: envelope.encryptedDataKey,
+                        recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } : null,
                     entry: { ref: `happier:shared-secret:v1:${resource.resourceId}`, source: 'shared_resource',
-                        relationship: 'owner', ownerAccountId: accountId, name: content.name, kind: content.kind,
-                        encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
+                        relationship: 'owner', ownerAccountId: accountId, name: resource.displayName, kind: resource.kind,
+                        encryptionMode: mode, revision: 1, materialStatus: 'ready',
                         audience: { accounts: [], teams: [], groups: [] },
                         capabilities: { use: true, reveal: true, rename: true, rotate: true, manageAccess: true, delete: true } },
                 }));
@@ -424,6 +420,9 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
                     // Retain same-version fixture setup; it is not server ingress.
                     storage.setState({ settings: localSettings(next), settingsVersion, settingsScope: scope });
                 }
+                // The Home's push hands the App this version together with its document.
+                retainAccountSettingsRawSnapshot(scope, settingsVersion,
+                    openAccountSettingsStoredContent({ content: settingsContent, encryption, expectedMode: mode }).raw);
             }
             notify();
         },

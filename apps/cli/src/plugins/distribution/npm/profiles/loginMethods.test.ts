@@ -23,20 +23,24 @@ describe('npm registry sign-in methods', () => {
     await chmod(nodePath, 0o755);
     const seen: RequestOptions[] = [];
     const destroyed: Error[] = [];
+    responses.unshift(npmHttpResponse({})); // Anonymous Add ping, before the scripted sign-in responses.
     const http = { request: npmHttpRequestBoundary({ responses, seen, destroyed }), lookup: async () => [{ address: '93.184.216.34', family: 4 as const }] };
     const config = { homeDir, cwd: projectDir, execPath: nodePath, platform: 'linux' as const, env: { TOKEN: 'fixture-project-token', PATH: join(prefix, 'bin') } };
     const service = createNpmRegistryProfileService({ happyHomeDir: join(root, 'happier'), npmConfig: config, http,
       probe: createNpmRegistryProfileProbe({ ...http }),
     });
-    await service.mutate({ action: 'add', machineId: 'm1', expectedRevision: 0, mutationId: 'add', profileId: 'npm',
+    const added = await service.mutate({ action: 'add', machineId: 'm1', expectedRevision: 0, mutationId: 'add', profileId: 'npm',
       profile: { displayName: 'npm', origin: 'https://registry.example.test', scopes: [], useAsDefault: true, allowPrivateNetwork: false } });
-    return { root, homeDir, projectDir, prefix, service, seen, http, config, destroyed };
+    if (added.status !== 'success') throw new Error('Expected the registry profile to be saved');
+    expect(added.snapshot.profiles[0]?.availability).toBe('available');
+    const login = { action: 'login' as const, machineId: 'm1', profileId: 'npm', expectedRevision: added.snapshot.revision, mutationId: 'login' };
+    seen.length = 0;
+    return { root, homeDir, projectDir, prefix, service, seen, http, config, destroyed, login };
   }
-  const login = { action: 'login' as const, machineId: 'm1', profileId: 'npm', expectedRevision: 1, mutationId: 'login' };
 
   it('reports a missing Machine login without requiring an npm executable or contacting the registry', async () => {
     const h = await fixture([]);
-    await expect(h.service.mutate({ ...login, credential: { kind: 'machine', projectDir: h.projectDir } }))
+    await expect(h.service.mutate({ ...h.login, credential: { kind: 'machine', projectDir: h.projectDir } }))
       .resolves.toEqual({ status: 'error', code: 'authentication_required', retryable: false });
     expect(h.seen).toHaveLength(0);
     expect((await h.service.snapshot()).profiles[0]?.hasCredentials).toBe(false);
@@ -48,7 +52,7 @@ describe('npm registry sign-in methods', () => {
     await writeFile(join(h.homeDir, '.npmrc'), '//registry.example.test/:_authToken=user-token\n//other.test/:_authToken=wrong-registry\n');
     await writeFile(join(h.projectDir, 'package.json'), '{}');
     await writeFile(join(h.projectDir, '.npmrc'), '//registry.example.test/:_authToken=${TOKEN}\n');
-    const result = await h.service.mutate({ ...login, credential: { kind: 'machine', projectDir: h.projectDir } });
+    const result = await h.service.mutate({ ...h.login, credential: { kind: 'machine', projectDir: h.projectDir } });
     expect(result).toMatchObject({ status: 'success', snapshot: { profiles: [{ hasCredentials: true, availability: 'available' }] } });
     expect(h.seen[0]?.headers).toMatchObject({ authorization: 'Bearer fixture-project-token' });
     const profileBytes = await readFile(join(h.root, 'happier/plugins/plugins/state/npm-registry-profiles.v1.json'), 'utf8');
@@ -68,10 +72,10 @@ describe('npm registry sign-in methods', () => {
       npmHttpResponse({}, { statusCode: 202, headers: { 'content-type': 'application/json', 'retry-after': '0' } }),
       npmHttpResponse({ token: 'browser-private-token' }), npmHttpResponse({}),
     ]);
-    const start = await h.service.mutate({ ...login, credential: { kind: 'browser', step: 'start' } });
+    const start = await h.service.mutate({ ...h.login, credential: { kind: 'browser', step: 'start' } });
     expect(start).toMatchObject({ status: 'browser_login_required', loginUrl: 'https://www.npmjs.com/login?next=fixture', loginId: expect.any(String) });
     if (start.status !== 'browser_login_required') throw new Error('Expected browser login');
-    const completed = await h.service.mutate({ ...login, mutationId: 'complete', credential: { kind: 'browser', step: 'complete', loginId: start.loginId } });
+    const completed = await h.service.mutate({ ...h.login, mutationId: 'complete', credential: { kind: 'browser', step: 'complete', loginId: start.loginId } });
     expect(completed).toMatchObject({ status: 'success', snapshot: { profiles: [{ hasCredentials: true, availability: 'available' }] } });
     expect(h.seen.map(({ method, hostname, path }) => ({ method, hostname, path }))).toEqual([
       { method: 'POST', hostname: 'registry.example.test', path: '/-/v1/login' },
@@ -92,25 +96,25 @@ describe('npm registry sign-in methods', () => {
       npmHttpResponse({ loginUrl: 'https://www.npmjs.com/login', doneUrl: 'https://registry.example.test/-/v1/done/private-session' }),
       () => reached(),
     ]);
-    const start = await h.service.mutate({ ...login, credential: { kind: 'browser', step: 'start' } });
+    const start = await h.service.mutate({ ...h.login, credential: { kind: 'browser', step: 'start' } });
     if (start.status !== 'browser_login_required') throw new Error('Expected browser login');
-    const complete = h.service.mutate({ ...login, mutationId: 'complete', credential: { kind: 'browser', step: 'complete', loginId: start.loginId } });
+    const complete = h.service.mutate({ ...h.login, mutationId: 'complete', credential: { kind: 'browser', step: 'complete', loginId: start.loginId } });
     await polling;
-    await expect(h.service.mutate({ ...login, mutationId: 'cancel', credential: { kind: 'browser', step: 'cancel', loginId: start.loginId } })).resolves.toEqual({ status: 'cancelled' });
+    await expect(h.service.mutate({ ...h.login, mutationId: 'cancel', credential: { kind: 'browser', step: 'cancel', loginId: start.loginId } })).resolves.toEqual({ status: 'cancelled' });
     await expect(complete).resolves.toEqual({ status: 'cancelled' });
     expect((await h.service.snapshot()).profiles[0]).toMatchObject({ hasCredentials: false });
   });
 
   it('keeps unsupported web login and invalid completion data private', async () => {
     const unsupported = await fixture([npmHttpResponse({ error: 'private-response' }, { statusCode: 404 })]);
-    await expect(unsupported.service.mutate({ ...login, credential: { kind: 'browser', step: 'start' } })).resolves.toEqual({ status: 'error', code: 'web_login_unsupported', retryable: false });
+    await expect(unsupported.service.mutate({ ...unsupported.login, credential: { kind: 'browser', step: 'start' } })).resolves.toEqual({ status: 'error', code: 'web_login_unsupported', retryable: false });
     const invalid = await fixture([
       npmHttpResponse({ loginUrl: 'https://www.npmjs.com/login', doneUrl: 'https://registry.example.test/-/v1/done/private-session' }),
       npmHttpResponse({ privateData: 'must-not-project' }),
     ]);
-    const start = await invalid.service.mutate({ ...login, credential: { kind: 'browser', step: 'start' } });
+    const start = await invalid.service.mutate({ ...invalid.login, credential: { kind: 'browser', step: 'start' } });
     if (start.status !== 'browser_login_required') throw new Error('Expected browser login');
-    const result = await invalid.service.mutate({ ...login, mutationId: 'complete', credential: { kind: 'browser', step: 'complete', loginId: start.loginId } });
+    const result = await invalid.service.mutate({ ...invalid.login, mutationId: 'complete', credential: { kind: 'browser', step: 'complete', loginId: start.loginId } });
     expect(result).toEqual({ status: 'error', code: 'unavailable', retryable: true });
     expect(JSON.stringify(result)).not.toContain('must-not-project');
     expect((await invalid.service.snapshot()).profiles[0]?.hasCredentials).toBe(false);
@@ -125,7 +129,7 @@ describe('npm registry sign-in methods', () => {
     await writeFile(userconfig, '//other.test/:_authToken=wrong-registry\n');
     await writeFile(join(h.projectDir, 'package.json'), '{}');
     Object.assign(h.config.env, { NPM_CONFIG_USERCONFIG: userconfig, PREFIX: prefix });
-    await expect(h.service.mutate({ ...login, credential: { kind: 'machine', projectDir: h.projectDir } })).resolves.toMatchObject({ status: 'success' });
+    await expect(h.service.mutate({ ...h.login, credential: { kind: 'machine', projectDir: h.projectDir } })).resolves.toMatchObject({ status: 'success' });
     expect(h.seen[0]?.headers).toMatchObject({ authorization: 'Bearer prefix-token' });
   });
 
@@ -137,7 +141,7 @@ describe('npm registry sign-in methods', () => {
     h.config.env.PATH = shims;
     h.config.execPath = join(h.root, 'happier-bin', 'happier');
     await writeFile(join(h.prefix, 'etc', 'npmrc'), '//registry.example.test/:_authToken=machine-node-token\n');
-    await expect(h.service.mutate({ ...login, credential: { kind: 'machine', projectDir: h.projectDir } })).resolves.toMatchObject({ status: 'success' });
+    await expect(h.service.mutate({ ...h.login, credential: { kind: 'machine', projectDir: h.projectDir } })).resolves.toMatchObject({ status: 'success' });
     expect(h.seen[0]?.headers).toMatchObject({ authorization: 'Bearer machine-node-token' });
   });
 
@@ -147,15 +151,15 @@ describe('npm registry sign-in methods', () => {
     const writer = createNpmRegistryProfileService({ happyHomeDir: join(h.root, 'happier') });
     // Genuine streamed HTTP response delays token acquisition while another profile mutation commits.
     const tokenResponse = Readable.from((async function* () {
-      await writer.mutate({ action: 'update', machineId: 'm1', expectedRevision: 1, mutationId: 'change-origin', profileId: 'npm',
+      await writer.mutate({ action: 'update', machineId: 'm1', expectedRevision: h.login.expectedRevision, mutationId: 'change-origin', profileId: 'npm',
         profile: { displayName: 'Changed', origin: 'https://changed.example.test', scopes: [], useAsDefault: true, allowPrivateNetwork: false } });
       yield JSON.stringify({ token: 'origin-bound-token' });
     })());
     Object.assign(tokenResponse, { statusCode: 200, headers: { 'content-type': 'application/json' } });
     responses.push(tokenResponse as unknown as IncomingMessage, npmHttpResponse({}));
-    const start = await h.service.mutate({ ...login, credential: { kind: 'browser', step: 'start' } });
+    const start = await h.service.mutate({ ...h.login, credential: { kind: 'browser', step: 'start' } });
     if (start.status !== 'browser_login_required') throw new Error('Expected browser login');
-    const result = await h.service.mutate({ ...login, mutationId: 'complete', credential: { kind: 'browser', step: 'complete', loginId: start.loginId } });
+    const result = await h.service.mutate({ ...h.login, mutationId: 'complete', credential: { kind: 'browser', step: 'complete', loginId: start.loginId } });
     expect(h.seen.filter(({ hostname, headers }) => hostname === 'changed.example.test' && headers && 'authorization' in headers)).toEqual([]);
     expect(result).toMatchObject({ status: 'error', code: 'revision_conflict' });
     expect((await h.service.snapshot()).profiles[0]?.hasCredentials).toBe(false);
@@ -169,11 +173,11 @@ describe('npm registry sign-in methods', () => {
       npmHttpResponse({ token: 'browser-token' }),
       (callback) => { respond = callback; reached(); },
     ]);
-    const start = await h.service.mutate({ ...login, credential: { kind: 'browser', step: 'start' } });
+    const start = await h.service.mutate({ ...h.login, credential: { kind: 'browser', step: 'start' } });
     if (start.status !== 'browser_login_required') throw new Error('Expected browser login');
-    const completing = h.service.mutate({ ...login, mutationId: 'complete', credential: { kind: 'browser', step: 'complete', loginId: start.loginId } });
+    const completing = h.service.mutate({ ...h.login, mutationId: 'complete', credential: { kind: 'browser', step: 'complete', loginId: start.loginId } });
     await probing;
-    await h.service.mutate({ ...login, mutationId: 'cancel', credential: { kind: 'browser', step: 'cancel', loginId: start.loginId } });
+    await h.service.mutate({ ...h.login, mutationId: 'cancel', credential: { kind: 'browser', step: 'cancel', loginId: start.loginId } });
     try { expect(h.destroyed).toHaveLength(1); }
     finally { respond(npmHttpResponse({})); await expect(completing).resolves.toEqual({ status: 'cancelled' }); }
     expect((await h.service.snapshot()).profiles[0]?.hasCredentials).toBe(false);

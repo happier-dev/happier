@@ -38,7 +38,7 @@ export function selectLatestDeploymentTeardownFromRows(
     return { teardown: projectLatestTeardown(latest), hasEarlierNonSkipped: nonSkippedCount > 1 };
 }
 
-const TEARDOWN_ATTEMPT_SELECT = {
+export const TEARDOWN_ATTEMPT_SELECT = {
     id: true,
     targetLinkId: true,
     operation: true,

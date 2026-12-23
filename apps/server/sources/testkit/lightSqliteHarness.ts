@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -63,6 +64,8 @@ export type LightSqliteHarnessOptions = Readonly<{
     tempDirBase?: string;
     sqliteConnectionLimit?: number;
     initAuth?: boolean;
+    /** Defaults to a persisted Home identity, as a started Home has. Identity lifecycle specs opt out. */
+    homeIdentity?: false;
     initEncrypt?: boolean;
     initFiles?: boolean;
     env?: EnvValues;
@@ -152,6 +155,13 @@ export async function createLightSqliteHarness(options: LightSqliteHarnessOption
         options.observeSetup?.('sqlite_prisma_connect_started');
         await db.$connect();
         options.observeSetup?.('sqlite_prisma_connect_returned');
+        if (options.homeIdentity !== false) {
+            // startServer.ts establishes the Home identity before routes run. Persist it without
+            // warming the process cache, so a case's later identity pin keeps its precedence.
+            const identity = await import("@/app/serverIdentity/serverIdentity");
+            await db.simpleCache.create({ data: { key: identity.SERVER_IDENTITY_CACHE_KEY,
+                value: identity.readPinnedServerIdentityId(process.env) ?? `srv_${randomUUID().replaceAll('-', '')}` } });
+        }
 
         if (options.initAuth) {
             options.observeSetup?.('sqlite_auth_init_started');

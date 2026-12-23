@@ -32,7 +32,7 @@ import { resolveSessionOwnerContentForWrite } from '@/sync/encryption/sessionDis
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { createEnvelopeTransport } from '@/sync/api/session/sessionDataKeyEnvelopeTransport';
 import { prepareCurrentSessionDataKeyEnvelopes } from '@/sync/encryption/prepareCurrentSessionDataKeyEnvelopes';
-import { readTransferableSessionDataKey } from '@/sync/encryption/readTransferableSessionDataKey';
+import { readTransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
@@ -42,7 +42,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { buildRequesterSessionCreationContext } from './requesterSessionSpawnPreparation';
+import { buildRequesterSessionCreationContext, readRequesterAccountXWingPublicKey } from './requesterSessionSpawnPreparation';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
 type SpawnArgs = Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0];
@@ -64,7 +64,7 @@ async function resolvePreparedBirthNativeSandbox(
         const cryptoScope = { accountId: account.accountId, serverId: account.serverId, signal: scopedSignal,
             shouldContinue: account.accountLifetime.isCurrent };
         const transport = await resolveScopedMachineTransport({ machineId: machine.id, accountId: account.accountId,
-            serverId: account.serverId, serverUrl: account.endpointUrl, token: account.credentials.token,
+            serverId: account.serverId, serverUrl: account.endpointUrl, credentials: account.credentials,
             accountE2eeCustody: readAccountE2eeCustody(account.credentials), expectedAccountMode: accountMode,
             expectedRunnerBinding: trust?.expectedRunnerBinding, trustedMachineKind: trust?.trustedMachineKind,
             observedMachine: machine, signal: scopedSignal,
@@ -150,11 +150,14 @@ export async function createUiPreparedSessionBirthV1(
         recordAssociationKey: input.recordAssociationKey,
         approvalProfileId: input.approvalProfileId, identity: input.identity, memoryEnabled: input.memoryEnabled,
         promptStack: input.promptStack, secretReferenceOverlay: input.secretReferenceOverlay,
+        ...(args.context?.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: args.context.admittedPresetSecretBindingsV1 } : {}),
         requestedPermissionMode: input.permissionMode ?? null, agentModeId: input.agentModeId ?? null,
         configuration: input.configuration ?? null, connectedServices: input.connectedServices ?? null,
         capabilitySelection: input.capabilitySelection ?? null, transcriptStorage: input.transcriptStorage ?? null,
         terminal: input.terminal ?? null, allowedTools: input.allowedTools, unlistedTools: input.unlistedTools,
         ...(input.initialToolCalls ? { initialToolCalls: input.initialToolCalls } : {}),
+        ...(input.codingPromptBehaviorOverrides ? { codingPromptBehaviorOverrides: input.codingPromptBehaviorOverrides } : {}),
+        ...(input.projectContext ? { projectContext: input.projectContext } : {}),
         ...(input.initialVoiceConversation ? {
             initialVoiceConversation: input.initialVoiceConversation,
             ...(input.agentSessionStartupInstructionsV1 ? { agentSessionStartupInstructionsMarkerV1: {
@@ -232,7 +235,7 @@ export async function createUiPreparedSessionBirthV1(
             if (accountMode === 'e2ee' && (input.primaryTeamId
                 || input.initialAccess?.grants.some(grant => grant.subject.kind !== 'account'))) {
                 const capturedEncryptionScope = encryption?.getCurrentEncryptionGenerationScope({ serverId: account.serverId, sessionId: birth.sessionId });
-                const sessionDataKey = await readTransferableSessionDataKey({ session: birth.value, encryption });
+                const sessionKey = await readTransferableSessionKey({ session: birth.value, encryption });
                 const prepared = await withActionAccountRequestSignal(account, args.signal, async signal => {
                     // A captured Account lifetime always supplies the merged cancellation signal.
                     const guard = { signal: signal!, check: account.assertCurrent,
@@ -240,7 +243,9 @@ export async function createUiPreparedSessionBirthV1(
                     return prepareCurrentSessionDataKeyEnvelopes({ sessionEncryptionMode: accountMode,
                         scope: { session: { serverId: account.serverId, sessionId: birth.sessionId } },
                         transport: createEnvelopeTransport({ authority: account, guard, sessionId: birth.sessionId }),
-                        sessionDataKey, encryption: encryption ?? undefined, capturedEncryptionScope,
+                        sessionDataKey: sessionKey?.dataKey ?? null,
+                        shareStatement: sessionKey?.sharedMetadata.teamShareStatementV1,
+                        encryption: encryption ?? undefined, capturedEncryptionScope,
                         isHostScopeCurrent: guard.isCurrent });
                 });
                 account.assertCurrent();
@@ -290,13 +295,17 @@ export async function createUiPreparedSessionBirthV1(
                 tag: sessionEncryption.deriveInputEqualityTagV1(serializeSessionInputRequestEqualityIntentV1({
                     requestEnvelope: { v: 1, kind: 'sessionInputRequest', localId, content: { t: 'plain', v: record } }, requestedAction,
                 })) } : undefined;
+            const ownAccountXWingPublicKey = usesOwnRoot ? undefined : await readRequesterAccountXWingPublicKey(account, args.signal);
+            account.assertCurrent();
             const requesterBootstrap = usesOwnRoot
                 ? { v: 1 as const, kind: 'own_content_root_v1' as const, installationId }
                 : (() => {
                     requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, machine });
                     return sealSessionRequesterBootstrapRpcRequestV1({ request: {
                         kind: 'requester_session_bootstrap_v1', input: { ...input, teamCredentialBindings },
-                        requesterBootstrap: { ...buildRequesterSessionCreationContext(accountMode, account.credentials),
+                        requesterBootstrap: { ...buildRequesterSessionCreationContext(accountMode, account.credentials,
+                            { requesterAccountId: account.accountId, destinationOwnerAccountId: machine?.access?.custodian.accountId },
+                            ownAccountXWingPublicKey),
                             sessionId: birth.sessionId, sessionCreationDisposition: birth.disposition },
                     }, installationId, installationPublicKey, randomBytes }).requesterBootstrap;
                 })();

@@ -118,7 +118,7 @@ export const publicAuthoringDefinition: PublicAuthoringDefinition = {
     roles: {
         'security-reviewer': {
             name: 'Security reviewer',
-            instructions: 'Review security boundaries and report evidence. Do not edit files.',
+            instructions: [{ kind: 'inline', id: 'inline', scope: 'session', text: 'Review security boundaries and report evidence. Do not edit files.' }],
             runsAs: { kind: 'background_run', intent: 'review' },
             workspaceWrites: 'deny', secondOpinion: 'off', enabled: true,
         },
@@ -164,6 +164,12 @@ export const publicAuthoringDefinition: PublicAuthoringDefinition = {
                 capability: 'storage.account',
                 reason: 'Read the declared Account review status for the current Session.',
                 scope: { enabled: true },
+            },
+            {
+                id: 'agent-context-companion-record',
+                capability: 'sessions',
+                reason: 'Read and update the Companion review cursor in the Agent Session.',
+                scope: { access: ['read', 'write'] },
             },
             {
                 id: 'external-session-read',
@@ -419,6 +425,7 @@ export const publicAuthoringDefinition: PublicAuthoringDefinition = {
             declaration: {
                 on: 'agent.composition.resolve',
                 priority: 50,
+                hostAccess: ['agent-context-companion-record'],
             },
             handler: resolveAgentContextCompanionComposition,
         },

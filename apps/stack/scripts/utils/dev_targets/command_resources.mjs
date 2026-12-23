@@ -1,9 +1,21 @@
 // Admission resource metadata shared by command policy and pre-bootstrap disk checks.
+// Nearest-rank p95 of 63,482 successful targeted-validation wrapper durations
+// (2026-11-13 provenance census; includes preparation/admission). Give backfills
+// this measured opportunity window, then accumulate releases for the old head.
+export const HEAD_RESERVATION_DELAY_MS = 1_344_000;
+
+export const isAdmissionOverdue = ({ arrivedAt }, now) => now - arrivedAt >= HEAD_RESERVATION_DELAY_MS;
+
 export const PREPARATION_ADMISSION_CLASSES = new Set(['native-custody', 'package-dist', 'source-asset', 'dependency-install']);
 export const LEGACY_VALIDATION_ADMISSION_CLASSES = Object.freeze(['targeted-validation', 'full-validation']);
 export const SOURCE_WEB_EXPORT_ADMISSION_CLASS = 'source-web-export';
-const PLAYWRIGHT_UI_ADMISSION_CLASS = 'playwright-ui';
+export const VITEST_HEARTBEAT_RUNNER = 'packages/tests/scripts/run-vitest-with-heartbeat.mjs';
+export const PLAYWRIGHT_UI_ADMISSION_CLASS = 'playwright-ui';
+export const QA_BROWSER_ADMISSION_CLASS = 'qa-browser';
 const PLAYWRIGHT_UI_MEMORY_KIB = 8 * 1024 * 1024;
+// 2026-12-20 nl1, one managed Chromium tab: loaded cut11 App at 2,237,493,248 bytes
+// cgroup memory.peak, zero swap. Round the browser-only peak to whole GiB.
+const QA_BROWSER_MEMORY_KIB = 3 * 1024 * 1024;
 
 // These browser configurations can start their own Expo web process tree.
 export function resolvePlaywrightUiAdmissionClass(repositoryConfig) {
@@ -16,6 +28,11 @@ export const COMMIT_TYPE_COHERENCE_ADMISSION_CLASS = 'gate-type-coherence';
 export const COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS = 4;
 // Qualifies the reservation without changing the historical project identity.
 export const COMMIT_TYPE_COHERENCE_SCOPED_PROJECT = '@scoped';
+
+export function coherenceAdmissionProjects(projects, { scope, compilerClass }) {
+  return scope === 'scoped' && compilerClass === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS
+    ? [COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, ...projects] : projects;
+}
 // 2026-10-23 nl1 Linux x64 cold exports: one thread's conservative live-tree
 // VmHWM sum was 8,236,000 KiB; 47 threads' concurrent RSS peak was 32,907,788
 // KiB. At eight threads the larger warm-run RSS was 12,711,296 KiB. Piecewise
@@ -108,10 +125,15 @@ export const HEAVYWEIGHT_COMMAND_RESOURCES = Object.freeze({
   // with no blanket margin. Three loaded deployment-protocol suite runs
   // peaked at 1,825,056 KiB; validation-floor-sizing-1104/measurements.json.
   validation: { memoryKiB: 2 * 1024 * 1024, cpuCores: 3, diskClass: 'validation' },
-  // S1b 2026-12-17 02:01Z: UI Playwright with its own Expo needs at least
-  // 8 GiB. Keep that demand through startup and learn larger scoped peaks.
+  // Browser-owned Expo reserves at least 8 GiB at admission. On nl4 an
+  // inherited compiler drove the outer slot to 102 GiB, above its 12.5 GiB
+  // learned estimate. Use the broker's successful class peak when available.
   [PLAYWRIGHT_UI_ADMISSION_CLASS]: { memoryKiB: PLAYWRIGHT_UI_MEMORY_KIB,
-    minimumMemoryKiB: PLAYWRIGHT_UI_MEMORY_KIB, cpuCores: 3, diskClass: 'validation', reservesSetupMemory: true },
+    minimumMemoryKiB: PLAYWRIGHT_UI_MEMORY_KIB, cpuCores: 3, diskClass: 'validation',
+    reservesMeasuredClassPeak: true },
+  [QA_BROWSER_ADMISSION_CLASS]: { memoryKiB: QA_BROWSER_MEMORY_KIB,
+    minimumMemoryKiB: QA_BROWSER_MEMORY_KIB, cpuCores: 3, diskClass: 'validation',
+    reservesMeasuredClassPeak: true },
   // 2026-11-04 loaded Linux workers, focused UI/CLI/server/package files:
   // largest successful sampled tree RSS 779,072 KiB, rounded without margin.
   // validation-floor-sizing-1104/measurements.json retains all run peaks.
@@ -191,7 +213,10 @@ export const HEAVYWEIGHT_COMMAND_RESOURCES = Object.freeze({
     cpuCores: 17, diskClass: 'compilation', coldMemoryRequiresExactIdentity: true,
   },
   'compilation-cli': { memoryKiB: 15 * 1024 * 1024, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation', coldMemoryRequiresExactIdentity: true },
-  'compilation-server': { memoryKiB: 16 * 1024 * 1024, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation', coldMemoryRequiresExactIdentity: true },
+  // mac3-linux U11, 2026-12-20 22:59 UTC. The Home compiler scope hit
+  // 20,447,236 KiB at OOM. Round that lower bound up to whole GiB.
+  // The broker adds the ordinary compiler headroom when sizing MemoryMax.
+  'compilation-server': { memoryKiB: 20 * 1024 * 1024, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation', coldMemoryRequiresExactIdentity: true },
 });
 
 export function resolveNodeOldSpaceMiB(className, memoryLimitBytes = Infinity) {
@@ -218,12 +243,44 @@ const UNKNOWN_ADMISSION_CPU_CORES = COLD_ADMISSION_CPU_CORES['package-dist'];
 export const FOCUSED_TEST_ADMISSION_CLASSES = Object.freeze(Object.keys(HEAVYWEIGHT_COMMAND_RESOURCES)
   .filter(className => HEAVYWEIGHT_COMMAND_RESOURCES[className].focusedTest));
 
+export function supportsFocusedTestTools(component, requiredTools) {
+  return !requiredTools || (component === 'apps/cli' && requiredTools === 'go');
+}
+
 // A host broker outlives catalog edits, so the client resolves the disk shape
 // from its current catalog and sends that on the wire; the broker's own
 // catalog then only has to know the stable disk shapes.
 export function resolveAdmissionDiskClass(className) {
   return HEAVYWEIGHT_COMMAND_RESOURCES[className]?.diskClass
     ?? (LEGACY_VALIDATION_ADMISSION_CLASSES.includes(className) ? 'validation' : className);
+}
+
+// Largest of five active exact validation phases sampled on nl3 (2026-12-19).
+// This includes the materialized checkout and preparation outputs.
+const measuredValidationScratchBytes = 2_352_234_496;
+// Full-tree entry-load extraction on the loaded 0.3 worker, 2026-12-13.
+const measuredEntryLoadScratchBytes = 1_400_000_000;
+
+export function workerDiskAdditionalBytes(commandClass, requiredAdditionalBytes = 0, resourceClass = commandClass) {
+  const diskClass = resolveAdmissionDiskClass(commandClass);
+  if (diskClass === 'gate-entry-loads') return Math.max(requiredAdditionalBytes, measuredEntryLoadScratchBytes);
+  // Interactive Chromium uses an installed worker, without extracting a test tree.
+  if (diskClass === 'validation' && resourceClass !== QA_BROWSER_ADMISSION_CLASS) {
+    return Math.max(requiredAdditionalBytes, measuredValidationScratchBytes);
+  }
+  return requiredAdditionalBytes;
+}
+
+export function focusedCheckoutSeedDiskBytes(count) {
+  if (!Number.isSafeInteger(count) || count < 1) return;
+  const bytes = count * workerDiskAdditionalBytes('validation');
+  if (Number.isSafeInteger(bytes)) return bytes;
+}
+
+export function requiresAdmissionDiskWrite(commandClass, requiredAdditionalBytes, resourceClass) {
+  const diskClass = resolveAdmissionDiskClass(commandClass);
+  return diskClass === 'dependency-install' || diskClass === 'source-replica'
+    || workerDiskAdditionalBytes(diskClass, requiredAdditionalBytes, resourceClass) > 0;
 }
 
 // Consume the compiler resolver's decision, never infer it from flags or host.

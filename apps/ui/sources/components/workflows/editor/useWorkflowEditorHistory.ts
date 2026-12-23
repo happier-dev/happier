@@ -42,6 +42,17 @@ export function useWorkflowEditorHistoryLabels(controls: WorkflowEditorHistoryCo
     return { undoLabel, redoLabel };
 }
 
+/** Whether Undo and Redo can act: it changes far less often than their labels, so a menu can hold both as rows. */
+export function useWorkflowEditorHistoryAvailability(controls: WorkflowEditorHistoryControls | undefined): Readonly<{ canUndo: boolean; canRedo: boolean }> {
+    const subscribe = controls?.subscribe ?? NO_HISTORY_CHANGES;
+    const readUndo = () => (controls?.undoLabel ?? null) !== null;
+    const readRedo = () => (controls?.redoLabel ?? null) !== null;
+    return {
+        canUndo: React.useSyncExternalStore(subscribe, readUndo, readUndo),
+        canRedo: React.useSyncExternalStore(subscribe, readRedo, readRedo),
+    };
+}
+
 type Change<T> = Readonly<{ before: T; after: T; label: string }>;
 type PendingChange<T> = Change<T> & Readonly<{ hasChanges: boolean }>;
 

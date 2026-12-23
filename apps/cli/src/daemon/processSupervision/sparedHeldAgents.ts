@@ -44,6 +44,8 @@ export function createSparedHeldAgentCustody(input: Readonly<{
      * exact-turn end), once the spared Agent is ended instead of adopted.
      */
     endTurn: (tracked: Pick<TrackedSession, 'pid' | 'sessionRunnerPid' | 'happySessionId' | 'activeTurnId'>) => Promise<void>;
+    /** Keeps an accepted runner's handed-over Agent on record across a daemon restart. */
+    persistHeldAgents?: (runner: TrackedSession) => void;
     probe?: typeof probeAdoptableSessionHolder;
     /**
      * A Session placed on a target (`managedTargetPlacement`): its holder and
@@ -118,14 +120,19 @@ export function createSparedHeldAgentCustody(input: Readonly<{
         async spare(tracked: TrackedSession): Promise<SparedHeldAgentTransaction | null> {
             // A crashed runner's restored relay ends with it; a respawn places the Session anew.
             releaseRelay(tracked);
-            const held = tracked.heldAgentsV1?.find(agent => agent.role === 'primary');
             const sessionId = tracked.happySessionId?.trim();
+            const own = tracked.heldAgentsV1?.find(agent => agent.role === 'primary');
+            // A replacement that ends before it was accepted never owned the Agent: the respawn
+            // cycle still does, and its next replacement takes the same Agent over.
+            const pending = own || !sessionId ? undefined : spared.get(sessionId);
+            const held = own ?? pending?.held;
             const placed = sessionAgentRunsInManagedTarget(tracked);
             if (!held || !sessionId) return null;
             const canRecover = placed
                 ? await isHeldAgentAlive(tracked, held)
                 : await probe(held, { acceptExitedTail: true });
             if (!canRecover) return null;
+            if (pending) return Object.freeze({ held, turnId: pending.activeTurnId ?? null, handOff: () => undefined, abandon: async () => undefined });
             const evidence = resolveTrackedSessionExitSettlementEvidence(tracked);
             spared.set(sessionId, { pid: evidence.pid, sessionRunnerPid: evidence.sessionRunnerPid,
                 happySessionId: sessionId, activeTurnId: evidence.activeTurnId, held, placedOwner: placed ? tracked : null });
@@ -142,8 +149,20 @@ export function createSparedHeldAgentCustody(input: Readonly<{
                 },
             });
         },
-        handOver(sessionId: string): void {
+        /**
+         * The respawn's new runner was accepted. The Agent is on its record from here, also before
+         * the runner reports it: if it ends without taking the Agent over, its exit spares the
+         * Agent again and a Stop ends it.
+         */
+        handOver(sessionId: string, runner: TrackedSession | null): void {
+            const entry = spared.get(sessionId);
+            if (!entry || !runner) return;
             spared.delete(sessionId);
+            if (runner.heldAgentsV1?.length) return;
+            // The previous placement's relay ended with its runner.
+            const { relaySocketPath: _relaySocketPath, ...held } = entry.held;
+            runner.heldAgentsV1 = [held];
+            input.persistHeldAgents?.(runner);
         },
         /**
          * A final runner exit with no spare releases any surviving local primary Agent.

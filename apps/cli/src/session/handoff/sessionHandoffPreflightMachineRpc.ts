@@ -5,6 +5,7 @@ import type { SessionHandoffWorkspaceCaptureRequestV3 } from '@happier-dev/proto
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createRpcCallError, isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
 
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareExternalActionHandoffPreflightAuthorization, type ExternalActionHandoffAuthorizationRefusalReason,
   type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -22,6 +23,8 @@ type PreflightMachineRpcInput = Readonly<{
   machineId: string;
   context?: RpcActionExecutorContext;
   signal?: AbortSignal;
+  /** Receives the Home-issued preflight that authorizes this call, before the call is sent. */
+  onAuthorized?: (authorization: ExternalActionExecutionAuthorizationV1) => void;
 }> & (Readonly<{
   method: typeof RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET | typeof RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3;
   request: SessionHandoffExistingStateCheckRequestV3;
@@ -55,19 +58,13 @@ export function createSessionHandoffPreflightMachineRpc(deps: Readonly<{
         serverHttpBaseUrl: deps.authorization?.serverHttpBaseUrl };
       let request: unknown = input.request;
       if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3) {
-        const prepared = prepareSessionHandoffRequesterBootstrap({
+        request = SessionRequesterHandoffPreflightBootstrapRpcRequestV1Schema.parse(await prepareSessionHandoffRequesterBootstrap({
           ...bootstrapContext, request: { kind: 'requester_session_handoff_preflight_bootstrap_v1', input: input.request },
-        });
-        request = SessionRequesterHandoffPreflightBootstrapRpcRequestV1Schema.parse(
-          prepared instanceof Promise ? await prepared : prepared,
-        );
+        }));
       } else if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3) {
-        const prepared = prepareSessionHandoffRequesterBootstrap({
+        request = SessionRequesterHandoffWorkspaceCaptureRpcRequestV1Schema.parse(await prepareSessionHandoffRequesterBootstrap({
           ...bootstrapContext, request: { kind: 'requester_session_handoff_workspace_capture_v1', input: input.request },
-        });
-        request = SessionRequesterHandoffWorkspaceCaptureRpcRequestV1Schema.parse(
-          prepared instanceof Promise ? await prepared : prepared,
-        );
+        }));
       }
       let externalAction: Parameters<MachineCall>[0]['externalAction'];
       if (root) {
@@ -95,6 +92,7 @@ export function createSessionHandoffPreflightMachineRpc(deps: Readonly<{
         const currentSigner = boundary.readSourceInstallation();
         if (!currentSigner || currentSigner.machineId !== signer.machineId
           || currentSigner.installationId !== signer.installationId) return sessionControlUnavailable('session.handoff.preflight.signer');
+        input.onAuthorized?.(child);
         externalAction = { context: { ...input.context, authority: 'account_automation',
           defaultSessionMachineId: signer.machineId, externalActionTarget: authorization.binding.target,
           externalActionExecutionAuthorization: authorization }, effectActionId: 'session.handoff',

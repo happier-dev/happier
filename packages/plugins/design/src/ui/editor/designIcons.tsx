@@ -71,6 +71,9 @@ const PATHS = {
     '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M11 8v6M8 11h6"/>',
   zoomOut: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M8 11h6"/>',
   arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  /** A comparison: the two drawings beside each other, or one drawing under a divider. */
+  split: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M12 5v14"/>',
+  slider: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M12 3v18"/><circle cx="12" cy="12" r="2" fill="currentColor"/>',
   mix: '<circle cx="9" cy="12" r="5.5"/><circle cx="15" cy="12" r="5.5"/>',
   sparkle: '<path d="M12 3.5 13.8 10.2 20.5 12l-6.7 1.8L12 20.5l-1.8-6.7L3.5 12l6.7-1.8L12 3.5Z"/>',
   sliders: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
@@ -102,6 +105,16 @@ const PATHS = {
   pen: '<path d="m4 20 1-4L16 5l3 3L8 19l-4 1Z"/>',
   bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15L6 16Z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
   lock: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
+  unlock: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 7.6-1.7"/>',
+  /** Explore: another direction for the same brief. */
+  compass: '<circle cx="12" cy="12" r="8.5"/><path d="m15.5 8.5-2 5-5 2 2-5 5-2Z"/>',
+  /** Select parts: the dashed outline a picked part gets. */
+  parts: '<rect x="5" y="5" width="14" height="14" rx="2.5" stroke-dasharray="3 2.4"/>',
+  history: '<path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.5"/><path d="M4 4v4.5h4.5M12 8v4.5l3 1.8"/>',
+  checkCircle: '<circle cx="12" cy="12" r="8.5"/><path d="m8.4 12.3 2.5 2.5 4.8-5.2"/>',
+  stop: '<rect x="7" y="7" width="10" height="10" rx="2"/>',
+  // Keep improving: a rising loop.
+  improve: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.8 4.2v3.6h-3.6"/><path d="M12 15.5v-6M9.4 11.9 12 9.3l2.6 2.6"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
   redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>',
   circle: '<circle cx="12" cy="12" r="7.5"/>',
@@ -147,6 +160,11 @@ const PATHS = {
 } as const;
 
 export type DesignIconName = keyof typeof PATHS;
+
+/** The same icon as markup, for overlays the editor paints outside React (comment pins). */
+export function designIconMarkup(name: DesignIconName, size: number): string {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PATHS[name]}</svg>`;
+}
 
 export function DesignIcon({
   name,

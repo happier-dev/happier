@@ -49,6 +49,7 @@ function fixture(encryption: AdmittedAutomationAccountEncryptionV1 = plain) {
     listDetails: async input => {
       lists.push(input);
       if (input.legacySessionLifecycleSelections) return { automations: [], legacySessionLifecycleSelections: [], nextCursor: null };
+      if (input.retainedPreviewEnrollments) return { automations: [], nextCursor: null };
       return { automations: [...rows.values()].filter(row => !input.managedTargetUnindexed || row.managedTarget === undefined), nextCursor: null };
     },
     list: async input => {
@@ -115,8 +116,8 @@ describe('Automation managed-target migration', () => {
     expect(await backfillAutomationManagedTargetsV1(f.params)).toEqual({ updated: 0, unresolved: 0 });
     expect(f.writes).toHaveLength(2);
     expect(f.reads).toHaveLength(0);
-    expect(f.lists).toEqual([{ legacySessionLifecycleSelections: true }, { managedTargetUnindexed: true },
-      { legacySessionLifecycleSelections: true }, { managedTargetUnindexed: true }]);
+    expect(f.lists).toEqual([{ legacySessionLifecycleSelections: true }, { retainedPreviewEnrollments: true }, { managedTargetUnindexed: true },
+      { legacySessionLifecycleSelections: true }, { retainedPreviewEnrollments: true }, { managedTargetUnindexed: true }]);
     const recipe = f.rows.get('old-managed')!.executionRecipe!;
     if (recipe.v !== 2) throw new Error('Current recipe required');
     expect(recipe.managedTarget).toEqual(target);

@@ -10,6 +10,7 @@ import { ProviderConnectionIdSchema, ProviderContributionKeySchema, ProviderLoca
 import { CustomProviderTemplateV1Schema } from './customTemplateV1.js';
 import { ProviderEndpointUrlSyntaxSchema } from '../endpointUrlSchema.js';
 import { ProviderPublicHeadersV1Schema } from '../publicHeadersSchema.js';
+import { ProviderRequestRoutingSettingsV1Schema } from '../requestRoutingV1.js';
 export { resolveEffectiveProviderEndpointV1, patchProviderEndpointOverrideV1 } from './effectiveEndpointV1.js';
 export type { EffectiveProviderEndpointV1 } from './effectiveEndpointV1.js';
 export { prepareProviderEndpointPolicyReviewV1, prepareProviderEndpointPolicyReviewFromViewV1, summarizeProviderEndpointPolicyReviewV1 } from './endpointPolicyReviewV1.js';
@@ -69,6 +70,7 @@ function uniqueOverrides(overrides: readonly ProviderEndpointOverrideV1[], ctx: 
 export const ProviderModelGenerationSettingsV1Schema = lazyZodSchema(() => z.strictObject({
   temperature: z.optional(z.nullable(z.number().check(z.minimum(0), z.maximum(2)))),
   maxTokens: z.optional(z.nullable(z.number().check(z.int()))),
+  requestRouting: z.optional(z.nullable(ProviderRequestRoutingSettingsV1Schema)),
 }));
 
 /** A per-model patch; null removes that model's overrides. Omitted fields retain intent. */

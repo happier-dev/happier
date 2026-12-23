@@ -417,6 +417,9 @@ it.each([
     { id: 'channel-state', version: 24, sourceDigest: '5EY3qVdZqSlCS_M08QWkvHIIhCYdvSvT437gTs6KSQY' },
     { id: 'channel-state', version: 25, sourceDigest: 'EZyGXIly0PceYly_04z5X8YSFZoSnHBm2hTnvA0M1KM' },
     { id: 'channel-state', version: 27, sourceDigest: 'bkg1yytSkIddrEhcXZpxgh5AbhKchGTDbx1b-tslGb4' },
+    // A second V35 digest shipped from 2453183059b, so an Account holding this one
+    // is served only by a later schemaVersion.
+    { id: 'channel-state', version: 35, sourceDigest: '-usJb89CwB_XgVXXsBvxBfetKgHL7uCFwOUfFA-C7b8' },
 ])('promotes a stored V$version $id row on Collection demand', async ({ id, version, sourceDigest }) => {
     const bundled = PluginManifestV2Schema.parse(readIndexedBundledDeclarationManifest(new URL('../../../../assets/bundled-plugin-manifests/channels.json', import.meta.url)));
     const manifest = PluginManifestV2Schema.parse(CHANNELS_MANIFEST);
@@ -832,7 +835,7 @@ describe('Account Data Collection candidate preparation', () => {
         expect(requests.filter(url => url.includes('/candidate-preparation/'))).toHaveLength(preparationsBeforeSettlement);
     });
 
-    it.each(['transient', 'terminal'] as const)('resumes a transiently failed writer upgrade while retaining terminal cleanup (%s)', async failureKind => {
+    it.each(['transient', 'source-changed'] as const)('resumes an interrupted writer upgrade with the copies it already staged (%s)', async failureKind => {
         vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
         const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
         try {
@@ -907,16 +910,12 @@ describe('Account Data Collection candidate preparation', () => {
         await host.claimReleaseLessDeclaration(lifecycle);
         expect(failed).toBe(true);
         expect(migrated).toEqual(['task-first', 'task-second']);
-        expect({ staged: [...staged], retirements }).toEqual(failureKind === 'transient'
-            ? { staged: ['task-first'], retirements: 0 }
-            : { staged: [], retirements: 1 });
+        expect({ staged: [...staged], retirements }).toEqual({ staged: ['task-first'], retirements: 0 });
         const definition = { ...targetContribution, migrations: [{ ...targetContribution.migrations[0]!,
             migrate: (value: Readonly<Record<string, JsonValue>>) => ({ ...value, status: 'open' }),
         }] };
         await account.collection(definition).get('task-first');
-        const resumedMigrations = failureKind === 'transient'
-            ? ['task-first', 'task-second', 'task-second']
-            : ['task-first', 'task-second', 'task-first', 'task-second'];
+        const resumedMigrations = ['task-first', 'task-second', 'task-second'];
         expect(migrated).toEqual(resumedMigrations);
         expect(staged).toEqual(new Set(['task-first', 'task-second']));
         expect(sourcePages).toBe(4);
@@ -924,7 +923,7 @@ describe('Account Data Collection candidate preparation', () => {
         await account.collection(definition).get('task-first');
         expect(migrated).toEqual(resumedMigrations);
         expect(sourcePages).toBe(4);
-        expect(retirements).toBe(failureKind === 'transient' ? 0 : 1);
+        expect(retirements).toBe(0);
         const spans = log.mock.calls.filter(([, value]) => value && typeof value === 'object'
             && 'stage' in value && value.stage === 'collection.http.candidate.begin');
         expect(spans).toEqual(expect.arrayContaining([
@@ -938,6 +937,91 @@ describe('Account Data Collection candidate preparation', () => {
             log.mockRestore();
             vi.unstubAllEnvs();
         }
+    });
+
+    it.each([
+        ['a row written before the switch', false],
+        ['a row its migration rejects', true],
+    ] as const)('keeps staged copies only while another attempt can use them: %s', async (_case, rejectsRow) => {
+        const manifest = PluginManifestV2Schema.parse({
+            schemaVersion: 2, id: pluginId, version: '2.0.0', displayName: 'Contended Collection',
+            engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
+            contributes: { accountCollections: [targetContribution] },
+        });
+        const ref = (contract: typeof sourceContract) => ({ pluginId, collectionId,
+            schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest });
+        // The Server keeps one copy per row and drops it when that row is written again.
+        const revisions = new Map([['task-first', 1], ['task-second', 1]]);
+        const staged = new Map<string, number>();
+        const migrated: string[] = [];
+        let changedDuringSwitch = false;
+        let switched = false;
+        const host = createAccountPluginDataStorageHost({
+            contracts: [targetContract], readCredentials: async () => credentials, isCurrentAccount: () => true,
+            resolveAccountScopeKey: () => 'contended-collections', resolveBaseUrl: () => 'https://data.example.test',
+            resolveAccountEncryptionCurrentness: currentEncryption,
+            resolveReleaseLessDeclaration: id => id === pluginId ? manifest : null,
+            resolveReleaseLessCollectionMigrations: async () => ({ tasks: [{ ...targetContribution.migrations[0]!,
+                migrate: value => {
+                    if (rejectsRow && value.id === 'task-second') throw new Error('unsupported row');
+                    migrated.push(String(value.id));
+                    return { ...value, status: 'open' };
+                },
+            }] }),
+            http: { get: async () => { throw new Error('Unexpected GET'); }, post: async (url, encoded) => {
+                const request = JSON.parse(encoded);
+                if (url.endsWith('/collection-writers/claim')) {
+                    if (request.prepare) return { status: 200, data: {
+                        intent: { pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled',
+                            writableCollections: [ref(sourceContract)], revision: '0' },
+                        preparation: [{ source: sourceContribution, binding: {
+                            source: ref(sourceContract), target: ref(targetContract), candidate: {
+                                releaseVersion: manifest.version, artifactDigest: `sha256:${'a'.repeat(64)}`,
+                                releaseLessManifest: manifest,
+                            },
+                        } }],
+                    } };
+                    if (staged.size === 2 && !changedDuringSwitch) {
+                        changedDuringSwitch = true;
+                        revisions.set('task-first', 2);
+                        staged.delete('task-first');
+                    }
+                    switched ||= staged.size === 2;
+                    return switched ? { status: 200, data: {} }
+                        : { status: 409, data: { error: 'plugin_intent_writable_collections_not_ready' } };
+                }
+                if (url.endsWith('/source-page')) return { status: 200, data: {
+                    rows: [...revisions].map(([rowId, revision]) => sourceRow(rowId, revision, 'Retained', staged.get(rowId) === revision)),
+                } };
+                if (url.endsWith('/stage')) {
+                    const stage = PluginCollectionCandidatePreparationStageRequestV1Schema.parse(request);
+                    for (const item of stage.items) staged.set(item.source.rowId, item.source.revision);
+                    return { status: 200, data: { results: stage.items.map(() => ({ status: 'staged' })) } };
+                }
+                if (url.endsWith('/retire')) {
+                    staged.clear();
+                    return { status: 200, data: { status: 'retired' } };
+                }
+                return { status: 200, data: { row: null, absenceEpoch: 0 } };
+            } },
+        });
+        if (rejectsRow) staged.set('task-first', 1);
+        const account = host.bind({ pluginId, occurrenceId: 'contended-upgrade',
+            signal: new AbortController().signal, isOccurrenceCurrent: () => true });
+        if (!account) throw new Error('Expected bound Collection');
+        const collection = account.collection({ ...targetContribution, migrations: [{ ...targetContribution.migrations[0]!,
+            migrate: (value: Readonly<Record<string, JsonValue>>) => ({ ...value, status: 'open' }),
+        }] });
+        await collection.get('task-first');
+        expect(switched).toBe(false);
+        if (rejectsRow) {
+            expect(staged.size).toBe(0);
+            return;
+        }
+        expect([...staged]).toEqual([['task-second', 1]]);
+        await collection.get('task-first');
+        expect(switched).toBe(true);
+        expect(migrated).toEqual(['task-first', 'task-second', 'task-first']);
     });
 
     it('admits encryption for the source page and final stage, rather than issuing currentness reads per retained row', async () => {

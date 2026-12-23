@@ -22,6 +22,7 @@ export const RIGHT_SIDEBAR_DESTINATION_METADATA = [
     { id: 'connections', titleKey: 'sessionWork.connections.title', title: 'Connections' },
     { id: 'navigation', titleKey: 'session.transcriptNavigation.title', title: 'Navigation' },
     { id: 'terminal', titleKey: 'settings.terminal', title: 'Terminal' },
+    { id: 'resources', titleKey: 'session.rightPanel.tabs.resources', title: 'Resources' },
     { id: 'browser', titleKey: 'browserSurface.title', title: 'Browser' },
     { id: 'services', titleKey: 'localServices.inventory.title', title: 'Services' },
     { id: 'board', titleKey: 'sessionBoard.title', title: 'Board' },

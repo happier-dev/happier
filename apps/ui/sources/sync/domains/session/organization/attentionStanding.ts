@@ -94,13 +94,20 @@ export function resolveSessionAttentionStandingSource(
     sessionKey: string,
     nowMs: number = Date.now(),
 ): SessionAttentionStandingSource {
-    const override = policy.overridesBySessionKey[sessionKey];
+    return resolveSessionAttentionStandingSourceFromOverride(policy.defaultStanding, policy.overridesBySessionKey[sessionKey], nowMs);
+}
+
+export function resolveSessionAttentionStandingSourceFromOverride(
+    defaultStanding: boolean,
+    override: boolean | SessionAttentionIntentRecord | undefined,
+    nowMs: number,
+): SessionAttentionStandingSource {
     if (override !== undefined) {
         if (typeof override === 'boolean') return override ? 'override' : 'none';
         const intent = resolveSessionAttentionIntent(override, nowMs);
         return intent === 'keep' || intent === 'due' ? 'override' : 'none';
     }
-    return policy.defaultStanding ? 'default' : 'none';
+    return defaultStanding ? 'default' : 'none';
 }
 
 export function resolveSessionAttentionStanding(

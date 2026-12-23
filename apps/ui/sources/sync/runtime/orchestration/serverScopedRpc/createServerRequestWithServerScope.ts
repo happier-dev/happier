@@ -11,6 +11,7 @@ import { createServerFetchAtEndpoint, type ServerFetchOptions, type ServerRespon
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/connectionManager';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
@@ -60,12 +61,14 @@ export function createServerRequestForExplicitServerScope(params: Readonly<{
      * identity, audience and logging exactly as it does for every other carrier.
      */
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
 }>): ServerAccountResponseRequest {
     const credentials = params.credentials ?? { token: params.token };
     const endpointRequest = createServerFetchAtEndpoint({
         endpointUrl: params.serverUrl,
         ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
         ...(params.homeCarrier ? { homeCarrier: params.homeCarrier } : {}),
+        ...(params.certificateEndpoint ? { certificateEndpoint: params.certificateEndpoint } : {}),
         serverId: params.serverId,
         credentials,
         accountEncryptionObservation: params.accountEncryptionObservation,
@@ -75,7 +78,7 @@ export function createServerRequestForExplicitServerScope(params: Readonly<{
     async function request<T>(path: string, init?: RequestInit, options?: ServerAccountRequestOptions, consumeResponse?: (response: Response) => Promise<T>): Promise<Response | T> {
         const headers = new Headers(init?.headers);
         headers.set('Authorization', `Bearer ${params.token}`);
-        if (params.homeCarrier || options?.retry === 'none') {
+        if (params.homeCarrier || params.certificateEndpoint || options?.retry === 'none') {
             // The canonical HTTP owner composes semantic carriers and explicit
             // no-retry requests. Supply its scoped credential and request policy
             // here instead of parking user Retry on passive reachability.
@@ -143,6 +146,7 @@ export function createServerRequestForResolvedServerScope(params: Readonly<{
             // dropping its carrier here would send every account-scoped request
             // to an origin an ingress-less Home does not have.
             ...(params.context.homeCarrier ? { homeCarrier: params.context.homeCarrier } : {}),
+            ...(params.context.certificateEndpoint ? { certificateEndpoint: params.context.certificateEndpoint } : {}),
     });
 }
 

@@ -127,16 +127,16 @@
   },
   "/security": {
     "title": "Chiffrement de bout en bout — ce que voit le relay",
-    "description": "Le contenu des sessions est scellé sur l’appareil qui l’a écrit. Les clés, les colonnes qu’un relay peut encore lire, et l’effet d’un stockage en clair.",
-    "ogTitle": "Chiffrement de bout en bout, les clés sur tes appareils",
-    "ogDescription": "Ta session est chiffrée sous une clé propre à la session, sur l’appareil qui l’a créée, et le relay reçoit une copie scellée qu’il n’a rien pour ouvrir. Voici ce qu’il voit encore, nommé sans détour.",
+    "description": "Les comptes chiffrés protègent de bout en bout le contenu pris en charge des sessions. Ton Home peut lire le contenu stocké en clair.",
+    "ogTitle": "Chiffrement de bout en bout dans Happier",
+    "ogDescription": "Happier chiffre de bout en bout le contenu pris en charge des sessions sur les comptes chiffrés. Ton Home peut lire le contenu stocké en clair.",
     "ogImageAlt": "Le logo Happier au-dessus des mots : un seul client pour tous les agents de code IA."
   },
   "/enterprise": {
     "title": "Happier auto-hébergé pour les équipes — SSO, mTLS",
     "description": "Héberge le relay Happier toi-même : filtrage par org GitHub et groupes OIDC, mTLS transmis, re-vérifs d’offboarding, rétention, Docker avec Postgres.",
     "ogTitle": "Auto-héberge le relay Happier derrière ton propre SSO",
-    "ogDescription": "Un relay que tu héberges, verrouillé sur ton org GitHub ou tes groupes OIDC, avec certificats clients, re-vérifications d’offboarding et une politique de stockage que tu choisis. Licence MIT, intégralement.",
+    "ogDescription": "Un relay que tu héberges, verrouillé sur ton org GitHub ou tes groupes OIDC, avec certificats clients, re-vérifications d’offboarding et une politique de stockage que tu choisis. Le code du relay est public sous licence FSL.",
     "ogImageAlt": "Le logo Happier au-dessus des mots : un seul client pour tous les agents de code IA."
   },
   "/plans": {
@@ -147,10 +147,10 @@
     "ogImageAlt": "Logotype Happier accompagné du slogan en anglais sur un client unique pour chaque agent de code IA."
   },
   "/open": {
-    "title": "Philosophie open source et finances — Happier",
-    "description": "Pourquoi Happier est entièrement sous licence MIT, comment le projet se finance sans paywall et où va l’argent chaque mois, en toute transparence.",
+    "title": "Philosophie du logiciel libre — Happier",
+    "description": "Découvrez pourquoi Happier utilise la licence MIT, comment son développement est financé et comment vous pouvez l’aider à rester gratuit.",
     "ogTitle": "Comment Happier reste gratuit — Open source",
-    "ogDescription": "Cinq promesses pour un logiciel libre sans édition Enterprise, des finances publiées chaque mois et trois façons de soutenir Happier.",
+    "ogDescription": "Cinq engagements pour le logiciel libre et trois façons de soutenir Happier.",
     "ogImageAlt": "Logotype Happier accompagné du slogan en anglais sur un client unique pour chaque agent de code IA."
   }
 }

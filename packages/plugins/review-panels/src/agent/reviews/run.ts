@@ -6,6 +6,20 @@ import { normalizeRoborevReview, RoborevReviewError, type RoborevReviewResult } 
 const ROBOREV_UTF8_ENCODER = new TextEncoder();
 const ROBOREV_UTF8_DECODER = new TextDecoder();
 
+function reportsNoUsablePanelOutput(result: PluginProcessResult, jobId: number): boolean {
+  if (result.stderrTruncated) return false;
+  let response: unknown;
+  try { response = JSON.parse(ROBOREV_UTF8_DECODER.decode(result.stderr)); }
+  catch { return false; }
+  if (!response || typeof response !== 'object' || !('error' in response)) return false;
+  const { error } = response;
+  // v0.79.0 reports the failed synthesis here because there is no review document.
+  return Boolean(error && typeof error === 'object'
+    && 'code' in error && error.code === 'runtime'
+    && 'message' in error
+    && error.message === `job ${jobId} has no review: it failed: all review agents failed or produced no usable output`);
+}
+
 export type RoborevReviewRunInput = Readonly<{
   /** Host-issued unique create-run identity; this adapter does not resume runs. */
   runId: string;
@@ -39,6 +53,7 @@ export async function runRoborevReview(
     env: { ...input.env, ROBOREV_DATA_DIR: dataDirectory, ROBOREV_TELEMETRY_ENABLED: '0', NO_COLOR: '1' },
     unsetEnvKeys: input.unsetEnvKeys,
   };
+  let jobId: number | null = null;
   const command = async (
     phase: Exclude<RoborevReviewError['phase'], 'document'>,
     args: readonly string[],
@@ -50,11 +65,12 @@ export async function runRoborevReview(
     // Native wait uses 1 for either a completed FAIL verdict or a job failure.
     // The selected stored document, never this exit code, supplies the result.
     if (observed.kind !== 'exit' || (observed.exitCode !== 0 && !(phase === 'wait' && observed.exitCode === 1))) {
-      throw new RoborevReviewError('roborev_native_process_failed', phase, observed.kind === 'exit' ? observed.exitCode : undefined, result.termination);
+      const code = phase === 'show' && jobId !== null && observed.kind === 'exit' && observed.exitCode === 1
+        && reportsNoUsablePanelOutput(result, jobId) ? 'roborev_panel_no_usable_output' : 'roborev_native_process_failed';
+      throw new RoborevReviewError(code, phase, observed.kind === 'exit' ? observed.exitCode : undefined, result.termination);
     }
     return result;
   };
-  let jobId: number | null = null;
   let waitSettled = false;
   try {
     // Native start/enqueue/list acquire daemon/job custody. Complete these short

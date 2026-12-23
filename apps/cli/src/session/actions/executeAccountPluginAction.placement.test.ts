@@ -450,7 +450,9 @@ it('sends a matching Session Agent Account Action to the invoking App and refuse
     const action = { pluginId: authored.pluginId, localId: 'echo' };
     const caller = { kind: 'session', sessionId: 'invoking-session', starterDepth: 1, turnDepth: 2 } as const;
     const context = { surface: 'agent', authority: 'account_automation', actionCaller: caller,
-        runtimeAccountId: accountId, actionRequestId: 'compose-request' } as const;
+        runtimeAccountId: accountId, actionRequestId: 'compose-request',
+        actionRequestAttributionV1: { requestRef: 'owner-turn', requester: { serverId, accountId },
+            persona: { serverId, sessionId: caller.sessionId }, origin: null } } as const;
     const runtime = createRetainedAccountExecutionRuntime(() => ({ happyHomeDir,
         accountExecution: { credentials, serverUrl: serverHttpBaseUrl, serverId, isCurrent: () => true } }));
     const { createClientActionMachineRpcExecutor } = await import('@/plugins/runtime/invocation/actions/clientActionMachineRpc');
@@ -469,6 +471,11 @@ it('sends a matching Session Agent Account Action to the invoking App and refuse
             expect.objectContaining({ action, actionRequestId: context.actionRequestId, input: { key: 'compose' },
                 invokingAccountAction: { accountId, caller } }),
             expect.objectContaining({ principalAccountId: accountId }));
+        const contributor = await executeAccountPluginAction({ host, deps, accountRuntime: runtime,
+            actionId: 'action.invoke', input: { action, input: { key: 'compose' } },
+            context: { ...context, actionRequestAttributionV1: { ...context.actionRequestAttributionV1,
+                requester: { serverId, accountId: 'shared-session-contributor' } } } });
+        expect(contributor).toMatchObject({ matched: true, result: { ok: false, errorCode: 'client_not_available', effectAttempted: false } });
         appReachable = false;
         expect(await invoke('compose')).toMatchObject({ matched: true, result: { ok: false, errorCode: 'plugin_action_client_target_unavailable' } });
         expect(await invoke('direct')).not.toMatchObject({ result: { errorCode: 'plugin_action_client_target_unavailable' } });
@@ -1002,8 +1009,9 @@ it('replays a same-Account Workflow policy approval for an Account-target contri
         );
         expect(crossAccount).toEqual({
             matched: true,
-            result: { ok: false, errorCode: 'authorityChanged', error: 'authorityChanged' },
+            result: { ok: false, errorCode: 'authorityChanged', error: expect.stringMatching(/sign-in no longer matches/u) },
         });
+        expect((crossAccount.result as { error?: string }).error).not.toBe('authorityChanged');
     } finally {
         restore();
         await app.close();

@@ -8,6 +8,7 @@ import {
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { readDiscussionMessagePreview, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel } from '@/components/discussions/discussionTimelineProjection';
 import type { ArtifactAudience } from '@/sync/domains/artifacts/artifactAudience';
+import { projectArtifactOwnerFacts } from '@/sync/domains/artifacts/artifactOwnerAccess';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveAccountActorName } from '@/sync/domains/account/accountActorPresentation';
@@ -82,22 +83,27 @@ export type DocCollaboration = Readonly<{
  * being read, the header's comment count and accepted-edit line, and the margin's thread cards.
  * `null` for anything that is not a prose Doc read at a known version.
  */
-export function useDocCollaboration(artifact: DecryptedArtifact | null, canRestore: boolean, addressedScope?: ServerAccountScope): DocCollaboration | null {
+export function useDocCollaboration(
+  artifact: DecryptedArtifact | null, canRestore: boolean, addressedScope?: ServerAccountScope, bodyLoading = false,
+): DocCollaboration | null {
   const commandBridge = useCurrentUiContextCommandBridge();
   const activeScope = useActiveServerAccountScope();
   const scope = addressedScope ?? activeScope;
   const openedProse = artifact !== null && typeof artifact.body === 'string';
   const knownDocIdentity = artifact !== null && artifact.body === undefined
     && (artifact.rawHeader ?? artifact.header)?.kind === 'markdown';
-  const candidate =
+  const eligible =
     artifact !== null &&
     artifact.isDecrypted !== false &&
-    (openedProse || knownDocIdentity) &&
     !isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header) &&
     !readArtifactCodeLanguage(artifact) &&
     isArtifactTextDocument(artifact)
       ? artifact
       : null;
+  const candidate = openedProse || knownDocIdentity ? eligible : null;
+  // Reserve the action for legacy text headers during the body read. Only known Markdown or
+  // opened prose starts membership, so an ambiguous header never triggers an extra read.
+  const provisional = bodyLoading && eligible !== null && eligible.body === undefined;
   const prose = candidate !== null && openedProse
     && candidate.bodyVersion !== undefined ? candidate : null;
   const revisionKey = prose
@@ -111,7 +117,7 @@ export function useDocCollaboration(artifact: DecryptedArtifact | null, canResto
   const audience = useArtifactAudience(prose ? {
     artifactId: prose.id,
     header: prose.rawHeader ?? {},
-    ownerAccountId: prose.ownerAccountId,
+    ...projectArtifactOwnerFacts(prose),
     access: prose.access,
     publicAudience: prose.publicAudience,
   } : null, scope?.serverId);
@@ -155,7 +161,7 @@ export function useDocCollaboration(artifact: DecryptedArtifact | null, canResto
     // The list can establish membership while the parallel body read is still pending.
     if (!prose || !scope || prose.bodyVersion === undefined) return { status: 'loading' };
     return { status: 'ready', value: { ref: { kind: 'doc', serverId: scope.serverId, artifactId: prose.id },
-      artifact: ArtifactDocumentV1Schema.parse({ artifactId: prose.id, ownerAccountId: prose.ownerAccountId, access: prose.access,
+      artifact: ArtifactDocumentV1Schema.parse({ artifactId: prose.id, ...projectArtifactOwnerFacts(prose), access: prose.access,
         publicAudience: prose.publicAudience, header: prose.rawHeader ?? {}, body: prose.body, provenance: prose.provenance,
         seq: prose.seq, createdAt: prose.createdAt, updatedAt: prose.updatedAt,
         revision: { headerVersion: prose.headerVersion, bodyVersion: prose.bodyVersion } }), openCommentCount: membership.count } };
@@ -422,11 +428,11 @@ export function useDocCollaboration(artifact: DecryptedArtifact | null, canResto
     }),
     [attach, focusedId, open, paint, passages, renderCard, reportShown, startComment],
   );
-  if (!candidate || !scope) return null;
+  if ((!candidate && !provisional) || !scope) return null;
   return {
     openCommentCount: membership.count,
-    commentCountStatus: membership.status,
-    version: membership.status === 'ready' ? candidate.bodyVersion ?? null : null,
+    commentCountStatus: candidate ? membership.status : 'loading',
+    version: membership.status === 'ready' ? candidate?.bodyVersion ?? null : null,
     audience,
     threads: list,
     selectThread,

@@ -1,4 +1,8 @@
-//! Main-window reveal intent. Geometry and a loaded HTML document do not establish rendered content.
+//! Main-window reveal intent and the first-content handoff.
+
+// An unmapped GTK window can report a zero- or one-pixel WebKit viewport.
+// Map the requested opaque work window before waiting for its content layout.
+pub(crate) const MAP_WORK_WINDOW_BEFORE_CONTENT: bool = cfg!(target_os = "linux");
 
 /// Who asked for the main window. `User`: the Dock, the app icon or launching it again, a tray or
 /// menu item, a shortcut, a notification click. `App`: the app itself (its launch reveal, which a
@@ -18,16 +22,28 @@ pub(crate) fn reveal_takes_focus(request: MainWindowRevealRequest, app_active: b
 
 #[derive(Default)]
 pub(crate) struct MainWindowPresentation {
+    maps_before_content: bool,
     rendered: bool,
     requested: bool,
     user_requested: bool,
 }
 
 impl MainWindowPresentation {
-    /// The window can be revealed now (its content is rendered): returns who asked.
+    pub(crate) fn for_host() -> Self {
+        Self {
+            maps_before_content: MAP_WORK_WINDOW_BEFORE_CONTENT,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn maps_before_content(&self) -> bool {
+        self.maps_before_content
+    }
+
+    /// Returns who asked when the window can be mapped without waiting for layout.
     pub(crate) fn request_show(&mut self, request: MainWindowRevealRequest) -> Option<MainWindowRevealRequest> {
         self.requested = true;
-        if self.rendered {
+        if self.rendered || self.maps_before_content {
             self.user_requested = false;
             return Some(request);
         }
@@ -47,9 +63,11 @@ impl MainWindowPresentation {
         Some(if by_user { MainWindowRevealRequest::User } else { MainWindowRevealRequest::App })
     }
 
-    pub(crate) fn loading(&mut self, visible: bool) {
+    /// Returns whether the native host should hide the window for this load.
+    pub(crate) fn loading(&mut self, visible: bool) -> bool {
         self.requested = if self.rendered { visible } else { self.requested || visible };
         self.rendered = false;
+        !self.maps_before_content
     }
 }
 
@@ -58,6 +76,19 @@ mod tests {
     use super::*;
 
     use MainWindowRevealRequest::{App, User};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_maps_the_requested_window_before_webkit_content_layout() {
+        let mut presentation = MainWindowPresentation::for_host();
+        assert_eq!(presentation.content_rendered(), None, "a hidden startup has no reveal request");
+        assert!(!presentation.loading(false));
+        assert_eq!(presentation.request_show(App), Some(App));
+        assert!(!presentation.loading(true), "navigating must leave the WebKit view mapped");
+        assert_eq!(presentation.request_show(User), Some(User));
+        assert_eq!(presentation.content_rendered(), Some(App));
+        assert_eq!(presentation.content_rendered(), None);
+    }
 
     #[test]
     fn startup_and_reopen_wait_for_content_then_reveal_once() {

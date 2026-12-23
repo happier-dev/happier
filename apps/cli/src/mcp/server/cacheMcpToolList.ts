@@ -1,5 +1,5 @@
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema } from "@/mcp/sdk/core";
+import type { McpServer } from "@/mcp/sdk/server";
 import { sessionMcpCustomToolsHandler, type SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
 import { unknownBuiltInHappierToolFailure } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
 import { formatHappierMcpToolFailure } from './registerHappierMcpBuiltInTools';
@@ -24,7 +24,7 @@ export function cacheMcpToolList(server: McpServer, options?: Readonly<{
   beforeCallTool?: () => boolean | void;
 }>): void {
   // The SDK's generic handler signature cannot be re-declared by a wrapper; it is typed at this boundary only.
-  const setRequestHandler = server.server.setRequestHandler.bind(server.server) as (schema: unknown, handler: McpRequestHandler) => void;
+  const setRequestHandler = server.server.setRequestHandler.bind(server.server) as (schema: unknown, handler: McpRequestHandler, customHandler?: McpRequestHandler) => void;
   let cachedNamesSource: readonly string[] | undefined;
   let cachedNamesSet: ReadonlySet<string> | undefined;
   let invalidateList = () => {};
@@ -33,9 +33,13 @@ export function cacheMcpToolList(server: McpServer, options?: Readonly<{
     cachedNamesSource = undefined;
     cachedNamesSet = undefined;
   };
-  server.server.setRequestHandler = ((schema: unknown, handler: McpRequestHandler) => {
+  server.server.setRequestHandler = ((schema: unknown, handler: McpRequestHandler, customHandler?: McpRequestHandler) => {
+    if (customHandler) {
+      setRequestHandler(schema, handler, customHandler);
+      return;
+    }
     const register = (native: McpRequestHandler) => {
-      const registered = schema === CallToolRequestSchema && (options?.getRegisteredToolNames || options?.beforeCallTool)
+      const registered = schema === 'tools/call' && (options?.getRegisteredToolNames || options?.beforeCallTool)
         ? (request: unknown, extra: unknown) => {
           if (options?.beforeCallTool?.() === true) invalidate();
           if (options?.getRegisteredToolNames) {
@@ -55,13 +59,13 @@ export function cacheMcpToolList(server: McpServer, options?: Readonly<{
         ? sessionMcpCustomToolsHandler({ schema, native: registered, bridge: options.sessionToolsBridge,
           executionSignal: options.executionSignal, toolCallIdMetaKey: options.toolCallIdMetaKey }) : registered);
     };
-    if (schema !== ListToolsRequestSchema) {
+    if (schema !== 'tools/list') {
       register(handler);
       return;
     }
     let cached: unknown;
     invalidateList = () => { cached = undefined; };
-    // SDK 1.25.3 projects its live registered tools synchronously here. A
+    // The SDK projects its live registered tools synchronously here. A
     // failed projection throws before assignment and is not cached.
     register((request, extra) => {
       if (options?.beforeListTools?.() === true) invalidate();

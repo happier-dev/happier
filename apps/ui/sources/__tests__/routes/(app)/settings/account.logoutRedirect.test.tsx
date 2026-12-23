@@ -15,6 +15,8 @@ import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1, AccountSignInsRevokeInputSchema, type AccountSignIn, type LegacySignInsStatus } from '@happier-dev/protocol/auth/accountSignIns';
@@ -56,6 +58,7 @@ const { readActionFailureDetails } = await import('@/dev/testkit/fixtures/action
 const restoreExecutor = await installRealActionExecutorModuleLoader();
 await import('@/components/approvals/ActionConfirmationReview');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
+const { deriveRecoveryContentKey } = await import('@/auth/storage/tokenStorage');
 const { default: AccountScreen } = await import('@/app/(app)/settings/account');
 afterAll(restoreExecutor);
 
@@ -63,15 +66,21 @@ let homes: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 let restoreStorage: (() => void) | undefined;
 const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
+const accountSecret = new Uint8Array(32).fill(7);
+const recoveryKeySignIn = { ...credentials, secret: Buffer.from(accountSecret).toString('base64url') };
+// A device paired from another one keeps the Account's content key without the recovery key it comes from.
+const pairedSignIn = { ...credentials, encryption: deriveRecoveryContentKey(accountSecret) };
 
 async function mount(waiveDeletion = false, refuseDeletion = false,
     erase?: () => Promise<Response>, retireRoute = false,
     signOut?: () => Promise<Response>, signIns: readonly AccountSignIn[] = [],
-    legacySignIns: LegacySignInsStatus = 'none') {
+    legacySignIns: LegacySignInsStatus = 'none', signedInWith: AuthCredentials = credentials) {
     let remainingSignIns = signIns;
     homes = await serveAccountHomes({ homes: [
         { key: 'other', serverUrl: 'https://other-home.test', accountId: 'account-other', currentAccount: true },
-        { key: 'focused', serverUrl: 'https://studio-home.test', accountId: 'account-a', credentials,
+        { key: 'focused', serverUrl: 'https://studio-home.test', accountId: 'account-a', credentials: signedInWith,
+            ...(signedInWith === credentials ? {} : { accountMode: 'e2ee' as const,
+                encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret: accountSecret }) }),
             settings: { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
                 ...(waiveDeletion ? { approvalWaivedSurfaces: { 'account.delete': ['ui'] } } : {}) }) } },
     ], route: request => {
@@ -92,7 +101,7 @@ async function mount(waiveDeletion = false, refuseDeletion = false,
         if (request.path === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) return signOut ? signOut() : Response.json({ status: 'signed_out' });
         if (request.path === '/v1/auth/account/delete') return erase ? erase() : refuseDeletion
             ? Response.json({ error: 'account_erasure_transition_cleanup_pending' }, { status: 409 })
-            : Response.json({ status: 'deleted' });
+            : Response.json({ status: 'deleted', unconfirmedExternalSteps: [] });
         return undefined;
     } });
     const { storage } = await import('@/sync/domains/state/storage');
@@ -105,7 +114,7 @@ async function mount(waiveDeletion = false, refuseDeletion = false,
         leaveAccountRoute = () => setVisible(false);
         return visible ? <AccountScreen /> : null;
     }
-    screen = await renderScreen(<AuthProvider initialCredentials={credentials}>
+    screen = await renderScreen(<AuthProvider initialCredentials={signedInWith}>
         {retireRoute ? <AccountRoute /> : <AccountScreen />}
     </AuthProvider>);
     if (retireRoute) replace.mockImplementation(() => leaveAccountRoute());
@@ -135,11 +144,11 @@ describe('Settings → Account logout redirect', () => {
         update.mockReset();
         reviewAnswers.length = 0;
         const { Modal } = await import('@/modal');
-        vi.mocked(Modal.confirm).mockImplementation(confirm);
-        vi.mocked(Modal.prompt).mockImplementation(prompt);
-        vi.mocked(Modal.alertAsync).mockImplementation(alertAsync);
-        vi.mocked(Modal.show).mockImplementation(show);
-        vi.mocked(Modal.update).mockImplementation(update);
+        if (Modal.confirm !== confirm) vi.mocked(Modal.confirm).mockImplementation(confirm);
+        if (Modal.prompt !== prompt) vi.mocked(Modal.prompt).mockImplementation(prompt);
+        if (Modal.alertAsync !== alertAsync) vi.mocked(Modal.alertAsync).mockImplementation(alertAsync);
+        if (Modal.show !== show) vi.mocked(Modal.show).mockImplementation(show);
+        if (Modal.update !== update) vi.mocked(Modal.update).mockImplementation(update);
     });
     afterEach(async () => {
         await screen?.unmount(); screen = undefined;
@@ -218,6 +227,25 @@ describe('Settings → Account logout redirect', () => {
             expect(alertAsync).not.toHaveBeenCalled();
         });
 
+    it.each([
+        { signIn: 'its recovery key', signedInWith: recoveryKeySignIn, keyLoss: 'settingsAccount.deviceSignIns.logoutRemovesRecoveryKey' },
+        { signIn: 'a paired device key', signedInWith: pairedSignIn, keyLoss: 'settingsAccount.deviceSignIns.logoutRemovesDeviceKey' },
+        { signIn: 'no Account key', signedInWith: credentials, keyLoss: null },
+    ])('says that leaving removes the key when this device holds $signIn, for this Home and for all', async ({ signedInWith, keyLoss }) => {
+        const { screen } = await mount(false, false, undefined, false, undefined, [], 'none', signedInWith);
+        for (const [button, actionId] of [['settings-account-logout', 'account.signOut'],
+            ['settings-account-forget-all-credentials', 'account.credentials.forgetAll']] as const) {
+            show.mockClear();
+            reviewAnswers.push(false);
+            await screen.pressByTestIdAsync(button);
+            await waitForHomeGovernance(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({
+                props: expect.objectContaining({ actionId }) })));
+            const said = String((show.mock.lastCall![0] as { chrome?: { subtitle?: unknown } }).chrome?.subtitle ?? '');
+            expect(said.match(/settingsAccount\.deviceSignIns\.logoutRemoves\w+/g), actionId).toEqual(keyLoss ? [keyLoss] : null);
+        }
+        expect(await storedCredential('focused')).toEqual(signedInWith);
+    });
+
     it('completes local logout while reporting an unconfirmed Home sign-out', async () => {
         const { screen } = await mount(false, false, undefined, false, async () => new Response(null, { status: 503 }));
         await screen.pressByTestIdAsync('settings-account-logout');
@@ -226,18 +254,45 @@ describe('Settings → Account logout redirect', () => {
         expect(await storedCredential('other')).not.toBeNull();
     });
 
-    it('routes after custody authorization and before tearing down auth state', async () => {
-        const { screen } = await mount();
+    it('replaces the app root before removing the focused credential with a phone workspace mounted', async () => {
+        const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+        const { registerMountedWorkspaceAction } = await import('@/components/appShell/workspace/workspaceActionRuntime');
+        const { createWorkspaceActionAdapter } = await import('@/components/appShell/workspace/workspaceActions');
+        const { createWorkspaceNavigationAdapter } = await import('@/components/appShell/workspace/workspaceNavigationAdapter');
+        const { resolvePhoneWorkspaceTabHref } = await import('@/components/appShell/workspace/workspacePhoneProjection');
+        const { createWorkspaceEmptyTab, createWorkspaceState, reduceWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
+        const current = { id: 'here', kind: 'account', method: 'email_password', label: 'My phone',
+            createdAt: 1_700_000_000_000, lastSeenAt: null, machineId: null, current: true } satisfies AccountSignIn;
+        const { screen } = await mount(false, false, undefined, false, undefined, [current]);
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: true, workflows: false, friends: false,
+        } });
+        let state = createWorkspaceState(createWorkspaceEmptyTab('initial'));
+        const getState = () => state;
+        const createId = () => 'next';
+        const navigation = createWorkspaceNavigationAdapter({
+            getState, getCatalog: () => catalog, createId,
+            dispatch: action => { state = reduceWorkspaceState(state, action); },
+            transport: { commit: href => replace(href) }, onChange: () => {},
+            resolveOpenHref: href => resolvePhoneWorkspaceTabHref(catalog, href),
+        });
+        const execute = createWorkspaceActionAdapter({ getState, navigation, readCanvas: () => null, createId, phone: true });
+        const unregister = registerMountedWorkspaceAction(async request => await execute(request.actionId, request.input, request.context));
         const beforeRemoval = createDeferred<unknown>();
         replace.mockImplementation(() => {
-            // Observe custody at the navigation boundary with real Auth lifecycle.
             void storedCredential('focused').then(beforeRemoval.resolve);
         });
-        await screen.pressByTestIdAsync('settings-account-logout');
-        await waitForHomeGovernance(() => expect(replace).toHaveBeenCalledWith('/'));
-        expect(await beforeRemoval.promise).toEqual(credentials);
-        await waitForHomeGovernance(async () => expect(await storedCredential('focused')).toBeNull());
-        expect(await storedCredential('other')).not.toBeNull();
+        try {
+            const signOut = 'settings-account-device-action:here';
+            await waitForHomeGovernance(() => expect(screen.findAllByTestId(signOut).length).toBeGreaterThan(0));
+            await screen.pressByTestIdAsync(signOut);
+            await waitForHomeGovernance(() => expect(replace).toHaveBeenCalledWith('/'));
+            expect(await beforeRemoval.promise).toEqual(credentials);
+            await waitForHomeGovernance(async () => expect(await storedCredential('focused')).toBeNull());
+            expect(await storedCredential('other')).not.toBeNull();
+        } finally {
+            unregister();
+        }
     });
 
     it('offers a separately confirmed action that forgets every local credential', async () => {

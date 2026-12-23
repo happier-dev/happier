@@ -1,8 +1,11 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import childProcess, { execFile, execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { STALL_CPU_SAMPLE_MS, STALL_CPU_WINDOW_MS } from '../../apps/stack/scripts/utils/proc/admission_stall_policy.mjs';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -85,14 +88,20 @@ test('post-commit verification catches a changed bundled manifest input with the
   const unrelated = 'apps/cli/assets/bundled-plugin-manifests/deploy-cloudflare.json';
   const dirtyBase = c.packet({ [unrelated]: 'fixture stale unrelated asset\n' }, base);
   const sameManifest = c.packet({ [input]: `${source}\n// A source-only comment.\n` }, dirtyBase);
-  const accepted = await runCommitGate({ repo: c.dir, phase: 'post-commit', base: dirtyBase, tree: sameManifest });
-  assert.equal(accepted.verdict, 'pass', JSON.stringify(accepted));
+  // Exercise the post-commit freshness owner directly for clean projections.
+  // The temporary repository has no compiler workers. The bundled plugin
+  // compilation contract is covered in checkCommitTypeCoherence.test.mjs.
+  const { checkRollingGeneratedFreshness } = await import('./commitTreeEntryLoads.mjs');
+  assert.equal(await checkRollingGeneratedFreshness({
+    repo: c.dir, base: dirtyBase, tree: sameManifest, paths: [input], env: process.env,
+  }), undefined);
 
   // Claude's daemon projection loads apps/cli modules whose own workspace dependencies no plugin declares.
   const claude = 'packages/plugins/claude/src/manifest.ts';
   const daemonProjection = c.packet({ [claude]: `${c.git(['show', `${c.head}:${claude}`])}\n// A source-only comment.\n` });
-  const projected = await runCommitGate({ repo: c.dir, phase: 'post-commit', base: c.head, tree: daemonProjection });
-  assert.equal(projected.verdict, 'pass', JSON.stringify(projected));
+  assert.equal(await checkRollingGeneratedFreshness({
+    repo: c.dir, base: c.head, tree: daemonProjection, paths: [claude], env: process.env,
+  }), undefined);
 });
 
 test('rolling freshness checks prepare the exact candidate once for both generators', async t => {
@@ -411,6 +420,110 @@ test('Action replay accepts only writes declared by the frozen renderer', async 
       assert.equal(fs.readFileSync(path.join(repo, metadataOutput), 'utf8'), 'old');
     }
   }
+});
+
+test('bundled regeneration allows quiet CPU work but stops an idle renderer and its inspection child', { skip: process.platform === 'win32' }, async t => {
+  const server = createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const asset = 'apps/cli/assets/bundled-plugin-manifests/devcontainer.json';
+  const { repo, tree } = miniatureRevision(t, {
+    ...cliToolFiles(),
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': `
+      export const EMBEDDED_FEATURE_POLICIES_OUTPUT = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
+      export function writeEmbeddedFeaturePolicies() {}
+    `,
+    [asset]: '{}',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      import { spawn } from 'node:child_process';
+      import { writeBundledPluginPublicationFailures } from '${pathToFileURL(path.join(real, 'scripts/workspaces/bundledPluginPublicationFailure.mjs')).href}';
+      writeBundledPluginPublicationFailures(process.argv[process.argv.indexOf('--daemon-output-root') + 1], []);
+      if (process.env.TEST_EXIT_RENDERER) process.kill(process.pid, 'SIGKILL');
+      const worker = \`
+        const socket = require('node:net').connect(${server.address().port}, '127.0.0.1');
+        socket.write(JSON.stringify([process.pid, process.ppid, \${process.ppid}]));
+        const finish = () => socket.end('finished');
+        socket.once('data', command => {
+          if (String(command) !== 'exit') return finish();
+          socket.once('data', finish);
+          process.send('exit');
+        });
+      \`;
+      spawn(process.execPath, ['-e', worker], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] })
+        .once('message', () => process.exit(23));
+    `,
+  });
+  let now = Math.floor(performance.now());
+  let cpuTicks = 0;
+  let procUnavailable = false;
+  let workerPid, rendererPid, custodyPid;
+  const original = execFileSync;
+  const ps = t.mock.method(childProcess, 'execFileSync', (command, args, ...rest) => {
+    if (command === 'getconf' && args[0] === 'CLK_TCK') return '100\n';
+    if (command !== 'ps' || !args.includes('pid=,ppid=,time=')) return original(command, args, ...rest);
+    const cpu = process.platform === 'linux' ? Math.floor(cpuTicks / 100) : cpuTicks / 100;
+    return `${rendererPid} ${custodyPid} 00:00:00\n${workerPid} ${rendererPid} 00:00:${cpu}\n`;
+  });
+  const readFile = fs.readFileSync;
+  const proc = t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    if (path !== `/proc/${workerPid}/stat` && path !== `/proc/${rendererPid}/stat`) return readFile(path, ...args);
+    if (procUnavailable) throw Object.assign(new Error('process counters unavailable'), { code: 'EACCES' });
+    const bytes = readFile(path, ...args);
+    const end = bytes.lastIndexOf(')') + 2;
+    const fields = bytes.slice(end).split(' ');
+    fields[11] = path === `/proc/${workerPid}/stat` ? String(cpuTicks) : '0';
+    fields[12] = '0';
+    return bytes.slice(0, end) + fields.join(' ');
+  });
+  let custodyExit;
+  const fork = childProcess.fork;
+  const observeExit = t.mock.method(childProcess, 'fork', (...args) => {
+    const child = fork(...args);
+    custodyExit = once(child, 'exit');
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { ps.mock.restore(); proc.mock.restore(); observeExit.mock.restore(); syncBuiltinESMExports(); });
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const tick = () => { now += STALL_CPU_SAMPLE_MS; t.mock.timers.tick(STALL_CPU_SAMPLE_MS); };
+  for (const outcome of ['healthy', 'stalled', 'exited']) {
+    cpuTicks = 0;
+    procUnavailable = outcome === 'healthy';
+    const connected = once(server, 'connection');
+    const rendered = regenerateCommitOutputs({ repo, tree, outputs: [asset], env: process.env });
+    const [socket] = await Promise.race([connected, rendered]);
+    [workerPid, rendererPid, custodyPid] = JSON.parse(String((await once(socket, 'data'))[0]));
+    let finished = false;
+    socket.once('data', () => { finished = true; });
+    const closed = new Promise(resolve => socket.once('close', resolve));
+    socket.on('error', error => { if (!['EPIPE', 'ECONNRESET'].includes(error.code)) throw error; });
+    for (let ms = 0; ms <= STALL_CPU_WINDOW_MS; ms += STALL_CPU_SAMPLE_MS) { cpuTicks += 100; tick(); }
+    // esbuild pings consume about four ticks a minute. Linux ps reports a
+    // whole second on rollover even though no sample reached 1% of a core.
+    if (outcome === 'stalled') for (let ms = 0; ms < STALL_CPU_WINDOW_MS; ms += STALL_CPU_SAMPLE_MS) {
+      cpuTicks += 4;
+      tick();
+    }
+    if (outcome === 'exited') {
+      socket.write('exit');
+      await custodyExit;
+    }
+    // Let a surviving worker release stderr even on the failing implementation.
+    if (!socket.destroyed) socket.end('finish');
+    if (outcome === 'stalled') await assert.rejects(rendered, { code: 'commit_renderer_stalled' });
+    else if (outcome === 'exited') await assert.rejects(rendered, /failed \(23\)/);
+    else await rendered;
+    await closed;
+    assert.equal(finished, outcome === 'healthy', `inspection child survived ${outcome} renderer`);
+  }
+  await assert.rejects(regenerateCommitOutputs({ repo, tree, outputs: [asset],
+    env: { ...process.env, TEST_EXIT_RENDERER: '1' } }), /SIGKILL/);
 });
 
 test('bundled manifest regeneration reports the failure from its private projection root', async t => {
@@ -734,6 +847,7 @@ test('Action DTO publication skips SDK implementation edits but keeps additions 
   assert.equal(await publicationRenderScope(options), 'none');
   assert.deepEqual((await renderRegisteredProductOutputs(options)).entries, []);
   assert.equal(await publicationRenderScope({ ...options, tree: support }), 'full');
+  assert.equal((await renderRegisteredProductOutputs({ ...options, tree: support, scopedOnly: true })).requiresFullPreparation, true);
   assert.equal(await publicationRenderScope({ ...options, base: support }), 'full');
   assert.equal(await publicationRenderScope({ ...options, paths: [sdk, 'packages/protocol/src/actions/actionSpecs.ts'] }), 'full');
   assert.equal(await publicationRenderScope({ ...options, paths: [sdk, 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts'] }), 'full');
@@ -763,7 +877,7 @@ test('SDK support changes publish real DTO aliases', async t => {
 test('an SDK edit still renders Protocol exports without running the unrelated Action compiler', async t => {
   const sdk = 'packages/plugin-sdk/src/deploymentTargets.ts';
   const output = 'packages/protocol/src/plugins/ui/hostProvidedProtocolModules.generated.ts';
-  const { repo, tree: base, write } = miniatureRevision(t, {
+  const { repo, tree: base, write, git } = miniatureRevision(t, {
     'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
     'packages/cli-common/registerSourceRuntime.mjs': '',
     'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
@@ -771,23 +885,152 @@ test('an SDK edit still renders Protocol exports without running the unrelated A
     'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': 'throw Error("unnecessary Action derivation");',
     'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
     'packages/protocol/scripts/hostProvidedModules.mjs': "export const HOST_PROVIDED_MODULES_FILE = 'src/plugins/ui/hostProvidedProtocolModules.generated.ts';",
-    'packages/protocol/scripts/generate-exports.mjs': `import { writeFileSync } from 'node:fs'; writeFileSync('${output}', 'projected');`,
+    'packages/protocol/scripts/generate-exports.mjs': `import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+      appendFileSync(process.env.PROTOCOL_EXPORT_TEST_RUNS, 'run\\n');
+      if (readFileSync('${output}', 'utf8') !== 'projected') writeFileSync('${output}', 'projected');`,
     [output]: 'old',
     [sdk]: 'export const deployment = true;',
   });
   write(sdk, 'export const deployment = false;');
   execFileSync('git', ['add', sdk], { cwd: repo });
   const tree = execFileSync('git', ['write-tree'], { cwd: repo, encoding: 'utf8' }).trim();
-  const options = { repo, base, tree, paths: [sdk], env: process.env };
+  const runs = path.join(repo, 'runs');
+  const options = { repo, base, tree, paths: [sdk], env: { ...process.env, PROTOCOL_EXPORT_TEST_RUNS: runs } };
   assert.equal(await publicationRenderScope(options), 'full');
-  const { entries, inputs } = await renderRegisteredProductOutputs(options);
+  const { publishDependencyRefreshMarker } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+  await publishDependencyRefreshMarker({ installDir: repo, identity: 'initial' });
+  const previous = await renderRegisteredProductOutputs(options);
+  assert.deepEqual(previous.generatedModuleTables, new Set([output]));
+  const { entries, inputs } = previous;
   assert.deepEqual(entries, [[output, { mode: '100644', content: Buffer.from('projected').toString('base64') }]]);
+  // A new parent can force the bundled renderer to run again without changing the host projection.
+  let last = previous;
+  const replay = async (file, content) => {
+    write(file, content);
+    git('add', file);
+    last = await renderRegisteredProductOutputs({ ...options, tree: git('write-tree') }, last);
+    return last;
+  };
+  assert.deepEqual((await replay('apps/cli/src/session.ts', 'export const session = true;')).entries, entries);
+  assert.deepEqual((await replay('apps/stack/scripts/utils/proc/admission_client.mjs', 'export const admission = true;')).entries, entries);
+  assert.equal(fs.readFileSync(runs, 'utf8'), 'run\n');
+  assert.deepEqual((await replay('apps/cli/package.json', '{"name":"@happier-dev/cli"}')).entries, entries);
+  assert.equal(fs.readFileSync(runs, 'utf8'), 'run\nrun\n');
+  await replay('pnpm-lock.yaml', 'lockfileVersion: 9');
+  assert.equal(fs.readFileSync(runs, 'utf8'), 'run\nrun\nrun\n');
+  await publishDependencyRefreshMarker({ installDir: repo, identity: 'replacement' });
+  assert.deepEqual((await replay('apps/cli/src/session.ts', 'export const session = false;')).entries, entries);
+  assert.equal(fs.readFileSync(runs, 'utf8'), 'run\nrun\nrun\nrun\n');
+  assert.deepEqual((await replay(output, 'projected')).entries, []);
   const { runtimeGeneratedInputsChanged } = await import('./commitTreeEntryLoads.mjs');
   const rerender = path => runtimeGeneratedInputsChanged({ ...options, inputs, paths: [path] });
   assert.equal(rerender('scripts/workspaces/commitPackageTypecheck.mjs'), false);
   assert.equal(rerender('scripts/workspaces/workspacePackageBuildLock.mjs'), true);
   assert.equal(rerender('packages/protocol/scripts/generate-exports.mjs'), true);
   assert.equal(rerender('apps/cli/package.json'), true);
+});
+
+test('Protocol and plugin UI edits render scoped exports but escalate multi-plugin work before rendering', async t => {
+  const protocol = 'packages/protocol/src/usage/coach.ts';
+  const action = 'packages/protocol/src/actions/executor/workflowAccountActions.ts';
+  const consumers = ['apps/ui/sources/compose.ts', 'apps/server/sources/run.ts', 'apps/cli/src/send.ts'];
+  const sdkEntry = 'packages/sdk/scripts/generateActions.ts';
+  const sdkOutput = 'packages/sdk/src/actions/generated.ts';
+  const markdown = 'packages/protocol/src/messages/markdownPlainText.ts';
+  const routes = ['actionSpecFamilies', 'actionSpecFamiliesAsync', 'actionRpcRegistrations']
+    .map(name => 'packages/protocol/src/actions/' + name + '.generated.ts');
+  const approval = 'packages/protocol/src/tools/autoApprovedNames.generated.ts';
+  const ui = 'packages/plugin-ui/src/ShareSheet.tsx';
+  const output = 'packages/protocol/src/plugins/ui/hostProvidedProtocolModules.generated.ts';
+  const props = 'export type Props = { note: string };\n';
+  const component = 'export const Sheet = () => <></>;\n';
+  const { repo, tree: base, write, git } = miniatureRevision(t, {
+    'apps/cli/package.json': '{"name":"@happier-dev/cli"}',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      import '../../../../${protocol}';
+      import '../../../../${ui}';
+      throw Error('unexpected bundled render');`,
+    'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts': '',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': '',
+    'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+    'packages/plugins/peer/package.json': '{"name":"@happier-dev/plugins-peer"}',
+    'packages/plugin-ui/package.json': '{"name":"@happier-dev/plugin-ui"}',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'packages/protocol/scripts/hostProvidedModules.mjs': "export const HOST_PROVIDED_MODULES_FILE = 'src/plugins/ui/hostProvidedProtocolModules.generated.ts';",
+    'packages/protocol/scripts/generate-exports.mjs': `import { writeFileSync } from 'node:fs'; writeFileSync('${output}', 'projected');`,
+    'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
+    'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': 'throw Error("unexpected rolling writer")',
+    'packages/plugin-sdk/scripts/projectCatalogMetadata.mjs': `
+      export function projectCatalogMetadata({repoRoot}) {
+        return {outputs:new Map([[repoRoot + '/${approval}', 'approved']])};
+      }`,
+    'packages/protocol/scripts/generateActionSpecFamilies.mjs': `
+      import { fileURLToPath } from 'node:url';
+      export function renderCatalogOutputs() {
+        return new Map(${JSON.stringify(routes)}.map(path => [fileURLToPath(new URL('../../../' + path, import.meta.url)), 'route']));
+      }`,
+    ...Object.fromEntries(routes.map(path => [path, 'old'])),
+    [approval]: 'old',
+    [action]: props,
+    ...Object.fromEntries(consumers.map(path => [path, 'export {};'])),
+    [sdkEntry]: `import { copyFileSync } from 'node:fs'; copyFileSync('${action}', '${sdkOutput}');`,
+    [sdkOutput]: 'old',
+    [protocol]: props,
+    [markdown]: 'export const limit = 1;',
+    [ui]: props + component,
+    [output]: 'old',
+  });
+  const { publishDependencyRefreshMarker } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+  const { renderBundledProductOutputs, renderRuntimeGeneratedOutputs } = await import('./commitTreeEntryLoads.mjs');
+  await publishDependencyRefreshMarker({ installDir: repo, identity: 'initial' });
+  const change = (path, content) => {
+    write(path, content);
+    git('add', path);
+    return { repo, base, tree: git('write-tree'), paths: [path], env: process.env, rollingOwnsOutputs: true };
+  };
+  const revised = props.replace('string', 'string | number');
+  const actionPacket = change(action, revised);
+  assert.equal(await publicationRenderScope(actionPacket), 'scoped');
+  for (const path of consumers) write(path, 'export const send = true;');
+  git('add', ...consumers);
+  const mixed = { ...actionPacket, tree: git('write-tree'), paths: [action, ...consumers] };
+  assert.equal(await publicationRenderScope(mixed), 'scoped');
+  assert.deepEqual((await renderBundledProductOutputs({ ...mixed, scopedOnly: true })).files, []);
+  const actionRender = await renderRuntimeGeneratedOutputs({ ...mixed, scopedOnly: true });
+  assert.deepEqual(actionRender.files, [...routes.map(key => [key, 'route']), [approval, 'approved'], [sdkOutput, revised]]);
+  assert.equal(await publicationRenderScope({ ...mixed, paths: [...mixed.paths, 'pnpm-lock.yaml'] }), 'full');
+  assert.equal(await publicationRenderScope({ ...actionPacket, paths: [action, sdkEntry] }), 'full');
+  for (const path of consumers) change(path, 'export {};');
+  change(action, props);
+  const isolated = change(markdown, 'export const limit = 2;');
+  assert.equal(await publicationRenderScope(isolated), 'scoped');
+  assert.deepEqual((await renderBundledProductOutputs({ ...isolated, scopedOnly: true })).files, []);
+  assert.deepEqual((await renderRegisteredProductOutputs({ ...isolated, scopedOnly: true })).entries.map(([key]) => key), [output]);
+  change(markdown, 'export const limit = 1;');
+  for (const [path, runtime] of [[protocol, ''], [ui, component]]) {
+    const typeEdit = change(path, props.replace('string', 'string | number') + runtime);
+    assert.equal(await publicationRenderScope(typeEdit), 'scoped', path);
+    const testEdit = change(path.replace(/\.tsx?$/, '.test.ts'), 'export {};\n');
+    const packet = { ...testEdit, paths: [path, ...testEdit.paths] };
+    assert.equal(await publicationRenderScope(packet), 'scoped', path);
+    if (path === protocol) {
+      const inline = await renderRuntimeGeneratedOutputs({ ...packet, scopedOnly: true });
+      assert.deepEqual(inline.files, [...routes.map(key => [key, 'route']), [approval, 'approved']]);
+      assert.equal((await renderRegisteredProductOutputs({ ...packet, rollingOwnsOutputs: false, scopedOnly: true })).requiresFullPreparation, true);
+    }
+    assert.deepEqual((await renderRegisteredProductOutputs({ ...packet, scopedOnly: true })).entries.map(([key]) => key), [output]);
+    assert.deepEqual((await renderBundledProductOutputs({ ...typeEdit, scopedOnly: true })).files, []);
+    const rendered = await renderRegisteredProductOutputs({ ...typeEdit, scopedOnly: true });
+    assert.deepEqual(rendered.entries, [[output, { mode: '100644', content: Buffer.from('projected').toString('base64') }]]);
+    const valueEdit = change(path, props + runtime + 'export const value = true;\n');
+    assert.equal(await publicationRenderScope(valueEdit), path === protocol ? 'scoped' : 'full', path);
+    assert.equal((await renderBundledProductOutputs({ ...valueEdit, scopedOnly: true })).requiresFullPreparation, true);
+    change(path, props + runtime);
+  }
+  const jsxRuntimeEdit = change(ui, '/** @jsxRuntime classic */\n' + props + component);
+  assert.equal(await publicationRenderScope(jsxRuntimeEdit), 'full');
 });
 
 test('revision bundles resolve candidate-only entry points and never load primary workspace dist', async t => {
@@ -1458,21 +1701,135 @@ test('the Settings English projection prepares embedded feature policy on a Sett
   assert.deepEqual(result.files, [[output, 'prepared']]);
 });
 
+test('a hosted Artifact guest source edit renders and verifies its JSON from the candidate', async t => {
+  const producer = 'packages/protocol/scripts/generate-artifact-html-guest.mjs';
+  const input = 'packages/protocol/src/artifacts/artifactHtmlFrameAdmissionV1.ts';
+  const output = 'packages/protocol/src/artifacts/artifactHtmlGuest.generated.json';
+  const { repo, tree } = miniatureRevision(t, {
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    [producer]: `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      writeFileSync(${JSON.stringify(output)}, JSON.stringify(readFileSync(${JSON.stringify(input)}, 'utf8')));
+    `,
+    [input]: 'export const guestScript = "candidate";',
+    [output]: '"stale"',
+  });
+  const { renderRuntimeGeneratedOutputs } = await import('./commitTreeEntryLoads.mjs');
+  const rendered = await renderRuntimeGeneratedOutputs({ repo, base: tree, tree, paths: [input], env: process.env });
+  assert.deepEqual(rendered.files, [[output, JSON.stringify('export const guestScript = "candidate";')]]);
+  assert.equal(rendered.verified(output), true);
+});
+
+test('a Website route metadata edit renders the English and localized outputs from the candidate', async t => {
+  const producer = 'apps/website/scripts/i18n-dump-route-meta.mjs';
+  const authored = 'apps/website/src/i18n/messages/overlays/.parts/routeMeta.ca.json';
+  const english = 'apps/website/src/i18n/generated/routeMeta.en.json';
+  const localized = 'apps/website/src/data/routeMetaI18n.ts';
+  const { repo, tree } = miniatureRevision(t, {
+    'apps/website/package.json': '{"name":"@fixture/website","type":"module"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    [producer]: `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      if (!process.argv.includes('--write-locales')) throw Error('missing locale render');
+      writeFileSync(${JSON.stringify(english)}, 'current English output');
+      writeFileSync(${JSON.stringify(localized)}, readFileSync(${JSON.stringify(authored)}));
+    `,
+    [authored]: 'new localized copy',
+    [english]: 'old English output',
+    [localized]: 'old localized copy',
+  });
+  const { renderRuntimeGeneratedOutputs } = await import('./commitTreeEntryLoads.mjs');
+  const rendered = await renderRuntimeGeneratedOutputs({
+    repo, base: tree, tree, paths: [authored], env: process.env,
+  });
+  assert.deepEqual(rendered.files, [[english, 'current English output'], [localized, 'new localized copy']]);
+  assert.equal(rendered.verified(english), true);
+  assert.equal(rendered.verified(localized), true);
+});
+
+for (const partial of [false, true]) test((partial ? 'partial' : 'empty')
+  + ' plugin selection skips unrelated edits but follows a newly connected CLI importer', async t => {
+  const shared = 'packages/shared/src/feature.ts';
+  const bridge = 'apps/cli/src/bridge.ts';
+  const unrelated = 'packages/protocol/src/other.ts';
+  const { repo, tree: base, write, git } = miniatureRevision(t, {
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': 'export {};',
+    'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts': '',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'packages/shared/package.json': '{"name":"@happier-dev/shared"}',
+    'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+    'packages/plugins/design/src/manifest.ts': partial
+      ? 'export * from "../../../shared/src/feature.ts";'
+      : 'export * from "../../../../apps/cli/src/bridge.ts";',
+    'packages/plugins/peer/package.json': '{"name":"@happier-dev/plugins-peer"}',
+    'packages/plugins/peer/src/manifest.ts': 'export * from "../../../../apps/cli/src/bridge.ts";',
+    [shared]: 'export const value = 0;',
+    [bridge]: 'export {};',
+    [unrelated]: 'export {};',
+  });
+  const { renderBundledProductOutputs, recordedGeneratedInputsChanged } = await import('./commitTreeEntryLoads.mjs');
+  const render = async (path, contents, previous) => {
+    write(path, contents);
+    git('add', path);
+    return renderBundledProductOutputs({ repo, base, tree: git('write-tree'), paths: [shared], env: process.env, scopedOnly: true, previous });
+  };
+  const initial = await render(shared, 'export const value = 1;');
+  assert.deepEqual(initial.files, []);
+  assert.deepEqual([...initial.selected], partial ? ['plugins-design'] : []);
+  // The peer still reads this bridge. Refresh the walk, then reuse it on
+  // further parent moves until the bridge actually connects to our feature.
+  const refreshed = await render(bridge, 'export const peer = 1;', initial);
+  assert.deepEqual([...refreshed.selected], [...initial.selected]);
+  const trace = path.join(repo, 'trace');
+  const prior = process.env.GIT_TRACE2_EVENT;
+  let next;
+  try {
+    process.env.GIT_TRACE2_EVENT = trace;
+    next = await render(unrelated, 'export const other = 1;', refreshed);
+    next = await render(unrelated, 'export const other = 2;', next);
+  } finally {
+    if (prior === undefined) delete process.env.GIT_TRACE2_EVENT;
+    else process.env.GIT_TRACE2_EVENT = prior;
+  }
+  const reads = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    .filter(event => event.event === 'start' && event.argv[1] === 'cat-file');
+  assert.equal(reads.length, 0, 'unrelated edits should not repeat a completed selection walk');
+  assert.equal(recordedGeneratedInputsChanged(next.inputs, [bridge]), true);
+  const linked = await render(bridge, 'export * from "../../../packages/shared/src/feature.ts";', next);
+  assert.equal(linked.requiresFullPreparation, true);
+});
+
 for (const boardReplay of [false, true]) test(boardReplay
   ? 'a bundled product render skips unrelated board scripts but follows imports and literal reads'
   : 'a bundled product render keeps full-only native outputs on retry after a clean full pass', async t => {
   const shared = 'packages/protocol/src/shared.ts';
   const board = 'scripts/board/watchBoard.mjs';
+  const tool = 'scripts/workspaces/laneWorktree.mjs';
+  const message = 'packages/protocol/src/messages/unrelated.ts';
   const cli = 'apps/cli/src/pluginTitle.ts';
   const design = 'packages/plugins/design/src/manifest.ts';
   const output = 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts';
   const native = 'packages/protocol/src/agents/codex/nativeHomePolicy.ts';
   const log = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-selection-')), 'runs');
   t.after(() => fs.rmSync(path.dirname(log), { recursive: true, force: true }));
-  const suite = 'packages/tests/suites/core-e2e/server.slow.e2e.test.ts';
+  const suite = 'packages/tests/suites/core-e2e/accountSignOut.sharedWork.live.mjs';
+  const placement = 'packages/protocol/src/actions/clientRoutedActionIds.generated.ts';
+  const harness = 'packages/tests/scripts/run-extended-db-docker.mjs';
+  const helper = 'packages/tests/src/testkit/auth.ts';
   const { repo, tree: base, write, git } = miniatureRevision(t, {
     'packages/tests/package.json': '{"name":"@happier-dev/tests","type":"module"}',
     [suite]: 'export const title = "initial";',
+    [placement]: 'export type Id = "initial";',
+    [harness]: 'export const title = "initial";',
+    [helper]: 'export const title = "initial";',
     'apps/cli/package.json': '{"name":"@fixture/cli","type":"module"}',
     'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common","devDependencies":{"@happier-dev/tests":"workspace:*"}}',
     'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
@@ -1481,12 +1838,20 @@ for (const boardReplay of [false, true]) test(boardReplay
     ...Object.fromEntries(['design', 'reader', 'peer'].map(id =>
       ['packages/plugins/' + id + '/package.json', JSON.stringify({ name: '@happier-dev/plugins-' + id })])),
     [board]: 'export const title = "initial";',
+    [tool]: 'export const title = "initial";',
+    [message]: 'export const unrelated = 0;',
+    'pnpm-lock.yaml': 'lockfileVersion: "9.0"',
     'scripts/board/banner.mjs': '',
     [shared]: 'export const value = 0;',
     'apps/cli/src/unrelated.ts': 'export const unrelated = 0;',
     'apps/cli/src/banner.ts': '',
     [cli]: 'export const title = "initial";',
-    [design]: 'export { title } from "../../../../apps/cli/src/pluginTitle.ts";',
+    'packages/plugins/design/src/fixture.test-support.ts': 'import "../../../../apps/cli/src/unrelated.ts";',
+    'packages/plugins/design/src/ui/mount.testSupport.tsx': 'import "../../../../../apps/cli/src/unrelated.ts";',
+    'packages/plugins/design/src/platform/fixtures/team.ts': 'import "../../../../../../apps/cli/src/unrelated.ts";',
+    'packages/plugins/design/src/title.test-support.ts': 'export { title } from "../../../../apps/cli/src/pluginTitle.ts";',
+    'packages/plugins/design/src/fixtures/linked.ts': 'export { title } from "../title.test-support.ts";',
+    [design]: 'export { title } from "./fixtures/linked.ts";',
     'packages/plugins/reader/src/manifest.ts': 'export { title } from "../../design/src/manifest.ts";',
     'packages/plugins/peer/src/manifest.ts': 'export const title = "peer";',
     [output]: 'initial',
@@ -1495,7 +1860,9 @@ for (const boardReplay of [false, true]) test(boardReplay
       import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
       import '../../../../packages/protocol/src/shared.ts';
       import { title as label } from '../../../../packages/plugins/reader/src/manifest.ts';
+      import { getCompileCacheDir } from 'node:module';
       const title = label + readFileSync('apps/cli/src/banner.ts', 'utf8');
+      writeFileSync(${JSON.stringify(log + '.cache')}, getCompileCacheDir() ?? '');
       const selected = process.argv.filter((_, i) => process.argv[i - 1] === '--workspace');
       appendFileSync(${JSON.stringify(log)}, selected.sort().join(',') + '\\n');
       // Only a full publication writes the Protocol native-home projection.
@@ -1511,12 +1878,16 @@ for (const boardReplay of [false, true]) test(boardReplay
     write(file, source);
     git('add', file);
     return await renderBundledProductOutputs({
-      repo, base, tree: git('write-tree'), paths: [shared], env: process.env, previous,
+      repo, base, tree: git('write-tree'), paths: [shared], previous,
+      env: { ...process.env, NODE_DISABLE_COMPILE_CACHE: undefined, NODE_COMPILE_CACHE: undefined },
     });
   };
   const expected = title => new Map([output, native].map(file => [file, Buffer.from(title).toString('base64')]));
   if (boardReplay) {
-    const initial = await render(shared, 'export const value = 1;');
+    const typeEdit = await render(shared, 'export const value: number = 0;');
+    assert.deepEqual(typeEdit.files, []);
+    assert.equal(fs.existsSync(log), false, 'type-only Protocol input must not run the bundled writer');
+    const initial = await render(shared, 'export const value = 1;', typeEdit);
     const unrelated = await render(board, 'export const title = "unrelated";', initial);
     assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1,
       'an unreferenced board edit must not repeat the bundled writer');
@@ -1534,12 +1905,41 @@ for (const boardReplay of [false, true]) test(boardReplay
     assert.deepEqual(new Map(removed.files), expected('local'));
     const afterRemoval = await render(cli, 'export const title = "new local";', removed);
     assert.deepEqual(new Map(afterRemoval.files), expected('new local'));
+    const runs = () => fs.readFileSync(log, 'utf8').trim().split('\n').length;
+    const before = runs();
+    const moved = await render(message, 'export const unrelated = 2;', afterRemoval);
+    assert.equal(runs(), before, 'unread Protocol source must reuse the bundled writer result');
+    const spec = 'packages/plugins/design/src/view.test.ts';
+    const testOnly = await render(spec, 'export const title = "fixture";', moved);
+    assert.equal(runs(), before, 'a new plugin test outside the runtime graph must not repeat all inspectors');
+    const workspace = await render(tool, 'export const title = "changed";', testOnly);
+    assert.equal(runs(), before, 'unread workspace tooling must not repeat the bundled writer');
+    const annotated = await render(shared, 'export const value: number = 1;', workspace);
+    assert.equal(runs(), before, 'a type annotation on an imported Protocol input preserves its runtime');
+    const changedTitle = await render(cli, 'export const title = "runtime change";', annotated);
+    assert.deepEqual(new Map(changedTitle.files), expected('runtime change'));
+    const imported = await render(shared, 'export const value = 2;', changedTitle);
+    assert.equal(runs(), before + 2, 'a generator import must invalidate the result');
+    const manifest = await render(design, 'export const title = "updated";', imported);
+    assert.deepEqual(new Map(manifest.files), expected('updated'));
+    assert.equal(runs(), before + 3);
+    await render('pnpm-lock.yaml', 'lockfileVersion: "9.0"\n# changed', manifest);
+    assert.equal(runs(), before + 4, 'a dependency lock change must invalidate the result');
+    const linkedSpec = await render(design, 'export { title } from "./view.test.ts";', manifest);
+    assert.deepEqual(new Map(linkedSpec.files), expected('fixture'));
+    const consumed = await render(spec, 'export const title = "consumed";', linkedSpec);
+    assert.deepEqual(new Map(consumed.files), expected('consumed'));
     return;
   }
   const initial = await render(shared, 'export const value = 1;');
   assert.deepEqual(initial.files, []);
+  const cache = fs.readFileSync(log + '.cache', 'utf8');
+  assert.ok(cache, 'multi-plugin inspectors should share compiled code for the render');
+  assert.equal(fs.existsSync(cache), false, 'the completed render must release its compile cache');
   const first = await render('apps/cli/src/unrelated.ts', 'export const unrelated = 1;', initial);
   assert.deepEqual(first.files, []);
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1,
+    'a CLI import used only by a standalone test helper must not repeat the bundled writer');
   const trace = log + '.trace';
   const originalTrace = process.env.GIT_TRACE2_EVENT;
   const unrelatedRetry = async (previous, value) => {
@@ -1574,18 +1974,36 @@ for (const boardReplay of [false, true]) test(boardReplay
   assert.deepEqual(new Map(next.files), expected('next'));
   assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'),
     Array(5).fill('plugins-design,plugins-peer,plugins-reader'));
-  const unrelated = await render(suite, 'export const title = "unrelated";', next);
+  const declaration = await render(placement, 'export type Id = "updated";', next);
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 5,
+    'a rolling Protocol declaration outside the import graph must not repeat the bundled writer');
+  const unrelated = await render(suite, 'export const title = "unrelated";', declaration);
   assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 5,
     'a captured E2E suite outside the import graph must not repeat the bundled writer');
-  const reader = await render(design, 'export { title } from "../../../tests/suites/core-e2e/server.slow.e2e.test.ts";', unrelated);
+  const harnessChange = await render(harness, 'export const title = "from harness";', unrelated);
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 5,
+    'editing the unrelated test launcher must not repeat the bundled writer');
+  const helperChange = await render(helper, 'export const title = "from helper";', harnessChange);
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 5,
+    'an unreferenced test helper must not repeat the bundled writer');
+  const reader = await render(design, 'export { title } from "../../../tests/suites/core-e2e/accountSignOut.sharedWork.live.mjs";', helperChange);
   assert.deepEqual(new Map(reader.files), expected('unrelated'));
   const reached = await render(suite, 'export const title = "imported";', reader);
   assert.deepEqual(new Map(reached.files), expected('imported'));
+  const linked = await render(suite, 'export { title } from "../../scripts/run-extended-db-docker.mjs";', reached);
+  assert.deepEqual(new Map(linked.files), expected('from harness'));
+  const updated = await render(harness, 'export const title = "updated harness";', linked);
+  assert.deepEqual(new Map(updated.files), expected('updated harness'));
+  const usingHelper = await render(harness, 'export { title } from "../src/testkit/auth.ts";', updated);
+  assert.deepEqual(new Map(usingHelper.files), expected('from helper'));
+  const changedHelper = await render(helper, 'export const title = "new helper";', usingHelper);
+  assert.deepEqual(new Map(changedHelper.files), expected('new helper'));
 });
 
-test('a bundled product render refusal reports the plugin failure record', async t => {
+test('bundled product render cleanup preserves the renderer verdict', async t => {
   const input = 'packages/plugins/design/src/manifest.ts';
   const output = 'apps/cli/assets/bundled-plugin-manifests/design.json';
+  const peer = 'packages/plugins/peer/src/manifest.ts';
   const { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } =
     await import('../../packages/cli-common/bundledPluginPublicationPolicy.mjs');
   const failurePath = 'apps/cli/' + BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH;
@@ -1600,23 +2018,55 @@ test('a bundled product render refusal reports the plugin failure record', async
     'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts': 'export {};',
     [input]: 'export {};',
     [output]: '{}',
+    'packages/plugins/peer/package.json': '{"name":"@happier-dev/plugins-peer"}',
+    'apps/cli/assets/bundled-plugin-manifests/peer.json': '{}',
+    [peer]: 'export {};',
     'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
       ${checkCapturedCliTools()}
       import { mkdirSync, writeFileSync } from 'node:fs';
       import { dirname } from 'node:path';
-      const failurePath = ${JSON.stringify(failurePath)};
-      mkdirSync(dirname(failurePath), { recursive: true });
-      writeFileSync(failurePath, JSON.stringify([{
-        packageName: '@happier-dev/plugins-design', pluginId: 'happier.design',
-        diagnostic: { code: 'plugin_manifest_invalid', message: 'A capability is missing' },
-      }]));
-      console.error('ExperimentalWarning: stripTypeScriptTypes');
-      process.exitCode = 1;
+      writeFileSync(process.env.RENDER_TEST_SCRATCH, dirname(process.env.NODE_COMPILE_CACHE));
+      if (process.env.RENDER_TEST_REFUSAL !== '1') {
+        writeFileSync(${JSON.stringify(output)}, '{"projected":true}');
+      } else {
+        const failurePath = ${JSON.stringify(failurePath)};
+        mkdirSync(dirname(failurePath), { recursive: true });
+        writeFileSync(failurePath, JSON.stringify([{
+          packageName: '@happier-dev/plugins-design', pluginId: 'happier.design',
+          diagnostic: { code: 'plugin_manifest_invalid', message: 'A capability is missing' },
+        }]));
+        console.error('ExperimentalWarning: stripTypeScriptTypes');
+        process.exitCode = 1;
+      }
     `,
   });
-  const { renderBundledProductOutputs } = await import('./commitTreeEntryLoads.mjs');
-  await assert.rejects(renderBundledProductOutputs({ repo, base: tree, tree, paths: [input], env: process.env }),
+  const { renderBundledProductOutputs, recordedGeneratedInputsChanged } = await import('./commitTreeEntryLoads.mjs');
+  const scratchMarker = path.join(repo, 'render-scratch');
+  const remove = fs.promises.rm;
+  const cleanup = t.mock.method(fs.promises, 'rm', async (directory, options) => {
+    if (fs.existsSync(scratchMarker) && directory === fs.readFileSync(scratchMarker, 'utf8')) {
+      throw Object.assign(new Error('fixture bytecode directory still contains a cache write'), { code: 'ENOTEMPTY' });
+    }
+    return await remove(directory, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { cleanup.mock.restore(); syncBuiltinESMExports(); });
+  const warnings = t.mock.method(console, 'error');
+  let inputs;
+  const render = refusal => renderBundledProductOutputs({ repo, base: tree, tree, paths: [input, peer],
+    env: { ...process.env, P03_COMMIT_TREE_WORK_DIR: repo, RENDER_TEST_SCRATCH: scratchMarker, RENDER_TEST_REFUSAL: refusal ? '1' : '0' },
+    recordRefusedInputs: paths => { inputs = paths; } });
+  let result;
+  await assert.doesNotReject(async () => { result = await render(false); });
+  const projected = new Map(result.files).get(output);
+  assert.deepEqual(JSON.parse(Buffer.from(projected, 'base64').toString('utf8')), { projected: true });
+  await assert.rejects(render(true),
     /@happier-dev\/plugins-design \(plugin_manifest_invalid\): A capability is missing/u);
+  assert.equal(warnings.mock.calls.filter(({ arguments: [message] }) =>
+    String(message).includes('fixture bytecode directory still contains a cache write')).length, 2);
+  assert.ok(inputs?.length, 'a repeated plugin refusal can settle across an unrelated parent move');
+  assert.equal(recordedGeneratedInputsChanged(inputs, [input]), true);
+  assert.equal(recordedGeneratedInputsChanged(inputs, ['apps/docs/content/docs/plugins/ui/react-native.mdx']), false);
 });
 
 test('standalone bundled translations retain CLI sources without copying release archives', async t => {

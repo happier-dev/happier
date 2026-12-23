@@ -8,12 +8,13 @@ import {
     type SessionSurfaceItemV1,
 } from '@happier-dev/protocol/sessions/board';
 
-import { HAPPIER_WIDGET_FRAME_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_WIDGET_FRAME_METRICS, HappierDataChart } from '@happier-dev/plugin-ui/presentation';
 import { findGestureByKind } from '@/dev/testkit/mocks/gestureHandler';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { projectSessionBoard, type SessionBoardItemProjection } from '@/sync/domains/session/board';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop';
 import type { SessionSurfaceEntityBinding } from './SessionSurfaceEntityDrag';
+import { SESSION_BOARD_SEMANTIC_HEIGHTS } from './sessionBoardItemHeight';
 import { resolveSessionBoardEntityDrop } from './sessionSurfaceEntityDrop';
 
 import {
@@ -214,6 +215,31 @@ describe('SessionWidgetHost chrome', () => {
             (measured!.props as { onLayout: (event: unknown) => void }).onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 140 } } });
         });
         expect(bodyHeight()).toBe(140);
+    });
+
+    it('gives a chart that fills an auto-height card the declared room, never the height it was just measured at', async () => {
+        const screen = await renderCard({ item: noteItem({ source: { kind: 'declarative', document: { version: 1, root: { kind: 'chart', label: 'Stations', style: 'bar', rows: [],
+            data: { kind: 'value', value: [{ x: 'One', y: 731 }, { x: 'Two', y: 28 }] },
+            x: { path: ['x'], type: 'string' }, y: { path: ['y'], type: 'number' } } } } as SessionSurfaceItemV1['source'] }) });
+        const measured = () => screen.tree.root.findAll(
+            (node) => typeof node.type === 'string' && typeof (node.props as { onLayout?: unknown }).onLayout === 'function'
+                && node.findAll((child) => child.props.testID === 'widget-declarative').length > 0
+                && node.props.testID !== 'widget-body',
+        );
+        const layout = async (height: number) => {
+            // A layout can replace the nodes around it, so read each one again.
+            for (let index = 0; index < measured().length; index += 1) {
+                await act(async () => {
+                    (measured()[index]!.props as { onLayout: (event: unknown) => void }).onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 300, height } } });
+                });
+            }
+        };
+        await layout(280);
+        const filled = screen.tree.root.findByType(HappierDataChart).props.fitHeight;
+        expect(filled).toBe(SESSION_BOARD_SEMANTIC_HEIGHTS.regular);
+        // The snapshot note and the axis stand under the plot, so what is drawn is taller than what the chart was given.
+        await layout(320);
+        expect(screen.tree.root.findByType(HappierDataChart).props.fitHeight).toBe(filled);
     });
 
     it('names the reorder handle after the item it reorders', async () => {

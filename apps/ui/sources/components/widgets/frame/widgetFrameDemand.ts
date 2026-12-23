@@ -7,3 +7,9 @@ export type WidgetFrameDemand = Readonly<{
 }>;
 export const WidgetFrameDemandContext = React.createContext<WidgetFrameDemand | null>(null);
 export const WidgetFrameInstanceIdContext = React.createContext<string | null>(null);
+
+/** Report the frame's measured presentation with its saved instance identity. */
+export function useWidgetFramePlacementDemand(id: string, builtinId: string | undefined, visible: boolean | null): void {
+    const demand = React.useContext(WidgetFrameDemandContext);
+    React.useLayoutEffect(() => demand?.place(id, builtinId, visible), [demand, id, builtinId, visible]);
+}

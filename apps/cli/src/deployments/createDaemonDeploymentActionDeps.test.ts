@@ -1590,7 +1590,7 @@ describe('installed deployment storage and target composition', () => {
             }]);
         } finally { await requester.dispose(); }
     });
-    it.each(['controller build failure', 'controller build success', 'controller build log write failure', 'provider teardown Cloudflare absence', 'provider teardown Vercel absence', 'provider teardown changed identity', 'provider teardown preview', 'provider teardown linked default', 'provider teardown created default', 'provider teardown explicit unlink', 'provider teardown', 'provider teardown wrong controller', 'provider teardown wrong key', 'provider teardown stale receipt', 'provider teardown ambiguous', 'provider teardown ambiguous unverified', 'provider teardown Home refusal', 'provider teardown recovery', 'provider teardown queued observation', 'provider teardown review', 'provider teardown confirm re-entry', 'provider teardown with reviewed assigned Domain', 'provider teardown with assigned Domain attached after review', 'provider teardown denied', 'promote retained platform', 'rollback retained platform', 'provider Domain add', 'provider Domain Vercel active add', 'provider Domain verify', 'provider Domain remove', 'provider Domain assigned add', 'provider Domain assigned verify', 'provider Domain retained native teardown', 'variable telemetry remote endpoint', 'variable telemetry managed header cleanup', 'variable Vercel telemetry off', 'variable Vercel telemetry acknowledged', 'variable Vercel telemetry provider refused', 'variable Worker destination off', 'variable Worker destination activate', 'variable Worker destination activation refused', 'variable Worker activation custody refused with saved revision', 'variable Worker destination CAS refused', 'variable synchronization', 'variable metadata', 'variable sync storage conflict', 'variable sync storage rollback', 'variable sync transport failure', 'leased target preparation', 'explicit failure policy', 'build logs', 'runtime logs', 'runtime logs follow only', 'teardown without role', 'teardown without role, descriptor unavailable', 'teardown without role, remove Environment', 'teardown with data target', 'compact repository missing SCM provider', 'reviewed child', 'upload source', 'retained receipt observe', 'background receipt observe', 'settlement observation refused', 'uncertain receipt observe', 'SDK background receipt observe', 'settlement pointer changed', 'provider failure', 'Home source read refusal', 'source admission failure', 'root source custodian', 'root source approval custodian', 'root source approval missing Home', 'root source foreign', 'root source missing proof', 'confirmed repository upload', 'requester revoked', 'receipt Home unavailable', 'receipt source differs', 'admission cause retained approval', 'child policy requires approval', 'qualified child policy requires approval'] as const)(
+    it.each(['controller build failure', 'controller build success', 'controller build log write failure', 'provider teardown Cloudflare absence', 'provider teardown Vercel absence', 'provider teardown changed identity', 'provider teardown preview', 'provider teardown linked default', 'provider teardown created default', 'provider teardown explicit unlink', 'provider teardown', 'provider teardown wrong controller', 'provider teardown wrong key', 'provider teardown stale receipt', 'provider teardown ambiguous', 'provider teardown ambiguous unverified', 'provider teardown Home refusal', 'provider teardown recovery', 'provider teardown queued observation', 'provider teardown review', 'provider teardown confirm re-entry', 'provider teardown with reviewed assigned Domain', 'provider teardown with assigned Domain attached after review', 'provider teardown denied', 'promote retained platform', 'rollback retained platform', 'provider Domain add', 'provider Domain Vercel active add', 'provider Domain verify', 'provider Domain remove', 'provider Domain assigned add', 'provider Domain assigned verify', 'provider Domain retained native teardown', 'variable telemetry remote endpoint', 'variable telemetry managed header cleanup', 'variable Vercel telemetry off', 'variable Vercel telemetry acknowledged', 'variable Vercel telemetry provider refused', 'variable Worker destination off', 'variable Worker destination activate', 'variable Worker destination activation refused', 'variable Worker activation custody refused with saved revision', 'variable Worker destination CAS refused', 'variable synchronization', 'variable metadata', 'variable sync storage conflict', 'variable sync storage rollback', 'variable sync transport failure', 'leased target preparation', 'explicit failure policy', 'build logs', 'runtime logs', 'runtime logs follow only', 'teardown without role', 'teardown without role, descriptor unavailable', 'teardown without role, remove Environment', 'teardown with data target', 'compact repository missing SCM provider', 'reviewed child', 'upload source', 'retained receipt observe', 'background receipt observe', 'settlement observation refused', 'uncertain receipt observe', 'terminal provider receipt observe', 'SDK background receipt observe', 'settlement pointer changed', 'provider failure', 'Home source read refusal', 'source admission failure', 'root source custodian', 'root source approval custodian', 'root source approval missing Home', 'root source foreign', 'root source missing proof', 'confirmed repository upload', 'requester revoked', 'receipt Home unavailable', 'receipt source differs', 'admission cause retained approval', 'child policy requires approval', 'qualified child policy requires approval'] as const)(
     'admits the declared platform target without native history, a builder or an app-host Machine (%s)', async scenario => {
         const pluginId = 'example.platform';
         const receiptId = `platform-receipt-${scenario.replaceAll(' ', '-')}`;
@@ -1685,6 +1685,7 @@ describe('installed deployment storage and target composition', () => {
         const sdkBackgroundObservation = scenario === 'SDK background receipt observe';
         const settlementObservationRefused = scenario === 'settlement observation refused';
         const backgroundObservation = scenario === 'background receipt observe' || scenario === 'uncertain receipt observe'
+            || scenario === 'terminal provider receipt observe'
             || sdkBackgroundObservation || settlementObservationRefused;
         const settlementPointerChanged = scenario === 'settlement pointer changed';
         {
@@ -1933,10 +1934,16 @@ describe('installed deployment storage and target composition', () => {
                     return { kind: 'page', page: { sourceRevision: input.providerDeploymentId, text: 'Build complete\\n', nextCursor: null, truncated: false } };` : ''}
                     ${role === 'logs.runtime' ? `if (input.providerDeploymentId !== 'existing-provider-deployment' || input.service) throw new Error('Wrong retained platform receipt');
                     observationCount++;
+                    if (input.follow === true) return { kind: 'page', page: {
+                        sourceRevision: input.providerDeploymentId, text: 'Next live line\\n', nextCursor: null, truncated: true } };
                     return ${followOnly ? `{ kind: 'unavailable', reason: 'follow_only' }` : `{ kind: 'page', page: {
                         sourceRevision: input.providerDeploymentId, text: 'Runtime ready\\n', truncated: true, nextCursor: null } }`};` : ''}
                     ${backgroundObservation && role === 'observe' ? `if (++observationCount === 1) return {
                         v: 1, state: 'queued', providerDeploymentId: 'existing-provider-deployment', observedAtMs: 2 };` : ''}
+                    ${scenario === 'terminal provider receipt observe' && role === 'observe' ? `return {
+                        v: 1, state: 'failed', providerDeploymentId: 'existing-provider-deployment', observedAtMs: 3,
+                        failureCause: { phase: 'deployment.railway.observe', errorClass: 'Error',
+                            errorCode: 'deployment_failed', httpStatus: null, nativeErrorCode: 'FAILED' } };` : ''}
                     ${rootApproval && role === 'uploadDeploy' ? `
                     await context.services.deploymentSource.materialize({ environmentId: input.environmentId, deploymentId: input.deploymentId });
                     ` : ''}
@@ -3391,6 +3398,13 @@ describe('installed deployment storage and target composition', () => {
                     deploymentId: receipt.id, kind: 'runtime' },
                 context);
                 expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, kind: 'runtime', logs: finiteLogs } });
+                if (followOnly) {
+                    await expect(executor.execute('deployments.logs.read', { serverId: 'home', environmentId: receipt.environmentId,
+                        deploymentId: receipt.id, kind: 'runtime', follow: true }, context))
+                        .resolves.toMatchObject({ ok: true, result: { ok: true, kind: 'runtime', logs: {
+                            kind: 'page', page: { sourceRevision: 'existing-provider-deployment', text: 'Next live line\n', truncated: true },
+                        } } });
+                }
                 receipt.acceptedExecution = acceptedExecution;
                 const hostRead = createDaemonHostResourceRead({ readAccountId: () => 'owner', resolveActionExecutor: async () => executor });
                 const reference = { hostRead: 'deployments.logs' as const, sourceRevision: 'existing-provider-deployment', input: {
@@ -3416,7 +3430,7 @@ describe('installed deployment storage and target composition', () => {
                     const module = runtime.modulesByPluginId.get(pluginId);
                     if (typeof module?.readObservationCount !== 'function' || typeof module?.readRuntimeWatchCounts !== 'function')
                         throw new Error('Expected authored runtime counters');
-                    expect(module.readObservationCount()).toBe(2); // Direct Action + finite Resource read, none per followed page.
+                    expect(module.readObservationCount()).toBe(followOnly ? 3 : 2);
                     expect(module.readRuntimeWatchCounts()).toEqual({ opened: 1, disposed: 1 });
                 } finally { watches.retire(); }
                 // RECEIPT-SETTLE-1115: a compact platform log Resource names no Machine; the answering Machine serves it,
@@ -3753,6 +3767,18 @@ describe('installed deployment storage and target composition', () => {
                     return;
                 }
                 const observationContext = context;
+                if (scenario === 'terminal provider receipt observe') {
+                    await expect(executor.execute('deployments.receipts.observe', input, observationContext))
+                        .resolves.toMatchObject({ ok: true, result: { state: 'queued' } });
+                    await expect(executor.execute('deployments.receipts.observe', input, observationContext))
+                        .resolves.toMatchObject({ ok: true, result: { state: 'failed' } });
+                    expect(receipt.state).toBe('failed');
+                    const stored = decodePlainArtifactStoredContent(String(documents.get(receipt.contentArtifactId)!.body));
+                    const content = DeploymentPlatformContentV1Schema.parse(JSON.parse(z.object({ body: z.string() }).parse(stored).body));
+                    expect(content.failure).toMatchObject({ failureCause: { phase: 'deployment.railway.observe', nativeErrorCode: 'FAILED' } });
+                    expect(providerSends).toBe(0);
+                    return;
+                }
                 if (settlementObservationRefused) {
                     await expect(executor.execute('deployments.receipts.observe', input, observationContext))
                         .resolves.toMatchObject({ ok: true, result: { state: 'queued' } });
@@ -5431,9 +5457,10 @@ describe('installed deployment storage and target composition', () => {
         expect(writes).toHaveLength(3);
         expect(acquisitions).toBe(0);
     });
-    it.each(['template install', 'template install artifact failure', 'template install native failure', 'template install docker access denied', 'template install preparation failure', 'template install failed receipt', 'template install pending receipt', 'stored preparation cost', 'stored preparation forwarded', 'stored preparation stale held', 'stored preparation failure reason', 'stored preparation removed required binding', 'stored preparation missing tool', 'machine Use stored definition', 'machine Use Team receipt history', 'machine Use pending stored definition', 'configured ref', 'stale Team grant', 'approved exact SHA', 'native tool version changes', 'compact exact SHA', 'pending exact SHA', 'retained rollback', 'retained rollback intent', 'retained rollback intent e2ee', 'trigger claim consent', 'trigger claim consent merge', 'missing native builder'] as const)('retains native review from %s without rewriting either Artifact', async selection => {
+    it.each(['template install', 'template install artifact failure', 'template install native failure', 'template install docker access denied', 'template install preparation failure', 'template install failed receipt', 'template install pending receipt', 'stored preparation cost', 'stored preparation exact Domain URL', 'stored preparation forwarded', 'stored preparation stale held', 'stored preparation failure reason', 'stored preparation removed required binding', 'stored preparation missing tool', 'machine Use stored definition', 'machine Use Team receipt history', 'machine Use pending stored definition', 'configured ref', 'stale Team grant', 'approved exact SHA', 'native tool version changes', 'compact exact SHA', 'pending exact SHA', 'retained rollback', 'retained rollback intent', 'retained rollback intent e2ee', 'trigger claim consent', 'trigger claim consent merge', 'missing native builder'] as const)('retains native review from %s without rewriting either Artifact', async selection => {
         const triggerConsentSelection = selection === 'trigger claim consent' || selection === 'trigger claim consent merge';
         const storedPreparation = selection.startsWith('stored preparation');
+        const ownDomainUrl = selection === 'stored preparation exact Domain URL';
         const teamReceiptHistory = selection === 'machine Use Team receipt history';
         const mode = selection === 'retained rollback intent e2ee' ? 'e2ee' : 'plain';
         const homeServerIdentityId = mode === 'e2ee' ? 'srv_preparation_home' : 'home';
@@ -5524,6 +5551,12 @@ describe('installed deployment storage and target composition', () => {
                 ...environment.targetLinks[0].targetLink, id: 'retained-target-link',
                 activeDeploymentId: receipt.deployment.id, detachedAtMs: 1,
             } };
+            const domain = ownDomainUrl ? DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'app-domain',
+                environmentId: environment.environment.id, targetLinkId: currentTargetLinkId, revision: 1,
+                state: 'pending', contentArtifactId: 'app-domain-content', contentHeaderVersion: 1, contentBodyVersion: 1,
+                createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1 }) : null;
+            if (domain) environment.content.bindings.push(createDeploymentVariableBindingV1({ phase: 'runtime', name: 'APP_URL',
+                source: { kind: 'deploymentFact', fact: 'domainUrl', domainId: domain.id } }));
             receipt.deployment.targetLinkId = retainedTarget.targetLink.id;
             environment.targetLinks.push(retainedTarget);
             delete environment.targetLinks[0].targetLink.activeDeploymentId;
@@ -5581,6 +5614,12 @@ describe('installed deployment storage and target composition', () => {
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
                 installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
                 privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+            const domainBindings = domain ? await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer,
+                environmentId: environment.environment.id, bindings: environment.content.bindings, previousBindings: [],
+                runtimeInstallations: [{ machineId: 'machine-a', installationId: 'installation-a', publicKey: keys.publicKey,
+                    xWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey }],
+                existingGrants: [], assertCurrent: async () => {},
+            }) : null;
             const workspaceRow = createPlainProjectAccountRefRow({ id: 'checkout', serverId: homeServerIdentityId, machineId: 'machine-a',
                 rootPath: repository, source: { sourceId: 'source-app', revision: 1 }, createdAtMs: 1 });
             if (mode === 'e2ee' && workspaceRow.content?.t === 'plain') workspaceRow.content = createProjectAccountRowCipherV1({
@@ -5594,6 +5633,8 @@ describe('installed deployment storage and target composition', () => {
                     ? DeploymentEnvironmentContentV1Schema.parse(content).name : 'Staging' }), body: encode({ body: JSON.stringify(content) }),
                 headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
             put(environment.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, environment.content);
+            if (domain) put(domain.contentArtifactId, 'deployment-domain.v1', { hostname: 'app.example.test',
+                target: { service: 'app', containerPort: 8080, path: '/app' } });
             put(environment.targetLinks[0].targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, {});
             put(receipt.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, { ...receipt.content,
                 sourceIntent: { ...receipt.content.sourceIntent, sha: git('rev-parse', 'HEAD') }, images: [previousImage] });
@@ -5699,9 +5740,13 @@ describe('installed deployment storage and target composition', () => {
                     source: { id: 'source-app', revision: 1, name: 'Source', owner: environment.environment.owner, audience: [], createdByAccountId: 'owner',
                         repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                             repository: { nameWithOwner: 'owner/source', cloneUrl: 'https://github.com/owner/source.git' }, protocol: 'https' } } } };
+                if (domain && path === `/v1/deployments/environments/${environment.environment.id}/domains/${domain.id}`) {
+                    return { status: 200, data: { ok: true, environmentId: environment.environment.id,
+                        revision: environment.environment.revision, domain } };
+                }
                 if (path.endsWith('/secret-launch-admission')) {
                     preparationReads.secretPhases.push(isRecord(request.data) ? request.data.phase : undefined);
-                    return { status: 200, data: { ok: true, grants: [] } };
+                    return { status: 200, data: { ok: true, grants: domainBindings?.grants ?? [] } };
                 }
                 if (path === `/v1/deployments/environments/${environment.environment.id}/deployments`) {
                     const inProgressOnly = new URL(request.url!).searchParams.get('inProgressOnly') === 'true';
@@ -6051,6 +6096,7 @@ describe('installed deployment storage and target composition', () => {
                     ...(selection === 'stored preparation removed required binding'
                         ? { environment: { PASSWORD: '${DB_PASSWORD:?private-runtime-required-sentinel}',
                             PASSWORD_COPY: '${DB_PASSWORD}' } } : {}),
+                    ...(domain ? { environment: { APP_URL: '${APP_URL:?exact app Domain required}' } } : {}),
                 } } });
                 environment.content.definition = { kind: 'stored', contentRevision: 1, document,
                     composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: ['app'] };
@@ -6152,6 +6198,29 @@ describe('installed deployment storage and target composition', () => {
                     vi.stubEnv('PATH', emptyPath);
                 }
                 const preparedCost = await deps.prepareDeploymentAction({ actionId: 'deployments.deploy', input, context });
+                if (domain) {
+                    expect(preparedCost).toMatchObject({ input: { environmentId: environment.environment.id,
+                        targetLinkId: currentTargetLinkId }, preview: { environment: { id: environment.environment.id } } });
+                    if (!('input' in preparedCost)) throw new Error('Expected the prepared Deploy input');
+                    const prepared = documents.get(preparedCost.input.contentArtifactId);
+                    const { body } = z.object({ body: z.string() }).parse(decodePlainArtifactStoredContent(String(prepared?.body)));
+                    expect(DeploymentOwnServerContentV1Schema.parse(JSON.parse(body)).domainUrlFacts).toEqual({
+                        domains: [{ domainId: domain.id, revision: domain.revision, url: 'https://app.example.test/app' }],
+                    });
+                    const domainReads = () => vi.mocked(axios.request).mock.calls.filter(([request]) =>
+                        new URL(request.url!).pathname === `/v1/deployments/environments/${environment.environment.id}/domains/${domain.id}`).length;
+                    expect(domainReads()).toBe(1);
+
+                    const nativeBeforeReplay = await docker.readInvocations();
+                    const replay = await deps.prepareDeploymentAction({ actionId: 'deployments.deploy', input: preparedCost.input,
+                        context: { ...context, approvedActionReplay: { artifactId: 'exact-domain-approval',
+                            deploymentReview: PluginJsonValueV2Schema.parse(preparedCost.preview) } } });
+                    expect(replay).toMatchObject({ input: preparedCost.input, preview: preparedCost.preview });
+                    expect(documents.get(preparedCost.input.contentArtifactId)).toEqual(prepared);
+                    expect(domainReads()).toBe(1);
+                    expect(await docker.readInvocations()).toEqual(nativeBeforeReplay);
+                    return;
+                }
                 if (selection === 'stored preparation missing tool') {
                     expect(preparedCost).toMatchObject({ ok: false, errorCode: 'plugin_exec_system_tool_unavailable',
                         details: { kind: 'systemToolUnavailable', toolId: 'docker', remedy: 'install_on_machine_and_add_to_daemon_path' } });

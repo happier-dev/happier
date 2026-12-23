@@ -11,6 +11,7 @@ import { ArtifactRestoreHttpSuccessV1Schema } from '@happier-dev/protocol/artifa
 import { MemoryDecisionSourceErrorCodeV1Schema } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { backoff } from '@/utils/timing/time';
+import { ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { Artifact, ArtifactCreateRequest, ArtifactUpdateRequest, ArtifactUpdateResponse, type ArtifactListItem } from '@/sync/domains/artifacts/artifactTypes';
 import { HappyError } from '@/utils/errors/errors';
 import { createServerFetchForActiveServer, serverFetch, type ServerFetch } from '@/sync/http/client';
@@ -18,14 +19,14 @@ import { encodeBase64 } from '@/encryption/base64';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, iterateArtifactUploadFrameV1,
     type ArtifactUploadDestinationV1 } from '@happier-dev/transfers';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
-import { ArtifactAccessErrorCodeV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactOwedRecipientCensusPageV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, type ArtifactAccessGrantsListInputV1, type ArtifactAccessGrantSetInputV1, type ArtifactAccessGrantRemoveInputV1, type ArtifactRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1, TeamArtifactCreateRecipientsResponseV1Schema, ArtifactAccessErrorCodeV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactOwedRecipientCensusPageV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, type ArtifactAccessGrantsListInputV1, type ArtifactAccessGrantSetInputV1, type ArtifactAccessGrantRemoveInputV1, type ArtifactRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { ArtifactPublicAudienceV1ReadSchema, ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionTrimResultV1Schema, ArtifactQuotaExceededV1Schema,
     createStorageInventoryQueryV1, parseStorageInventoryResultV1, readArtifactRevisionTrimHttpFailureV1, readStorageInventoryHttpRefusalV1, storageInventoryAcceptV1,
     type StorageInventoryInputV1, type ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBlobReadResponseV1Schema, ArtifactBlobAccountEncryptionStageV1Schema, type ArtifactBlobStoredContentV1, type ArtifactBlobAccountEncryptionStageV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactStoredSizeBytesV1Schema,
+import { ArtifactBinaryBodyPresenceV1Schema, ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactStoredSizeBytesV1Schema,
     ArtifactReadHeadersBatchResponseV1Schema, type ArtifactReadBatchResponseV1,
     type ArtifactReadHeadersBatchResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
@@ -33,6 +34,7 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createScopedBatchResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { log } from '@/log';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import type { ProjectSourcePublicationPatchV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -117,27 +119,34 @@ async function readWriteRefusal(response: Response, fallback: string): Promise<H
     }
     const code = sourceError.success ? sourceError.data
         : response.status === 403 && message === 'artifact_access_forbidden' ? message : undefined;
+    // Every Action that saves a document shows this refusal, not only the generic document Actions.
+    const cause = code === 'artifact_access_forbidden' ? { ok: false as const, errorCode: code, error: code, effectAttempted: false } : undefined;
     return new HappyError(response.status >= 500 && !code ? fallback : message,
         response.status === 408 || response.status === 429 || response.status >= 500,
-        { status: response.status, ...(code ? { code } : {}) });
+        { status: response.status, ...(code ? { code } : {}), ...(cause ? { cause } : {}) });
 }
 
 const artifactCreationProjectionSchema = pick(ArtifactCreateHttpResponseV1Schema, { created: true });
 
-const artifactAuthorityProjectionSchema = pick(ArtifactAccessRecipientCensusResponseV1Schema, {
-    ownerAccountId: true, access: true, encryptionMode: true,
+const artifactAuthorityProjectionSchema = pick(ArtifactHttpReadV1Schema, {
+    ownerAccountId: true, owner: true, access: true, canManageGrants: true, canDelete: true, encryptionMode: true,
 });
+
+/** Released Homes send the owner Account alone. A second owner fact must agree with it, never replace it. */
+function hasOneArtifactOwner({ owner, ownerAccountId }: Pick<Artifact, 'owner' | 'ownerAccountId'>): boolean {
+    if (owner?.kind === 'team') return ownerAccountId === undefined;
+    return ownerAccountId !== undefined && (owner === undefined || owner.accountId === ownerAccountId);
+}
 
 function readArtifactResponse(value: unknown): Artifact {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
         throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
     }
-    const projection = artifactAuthorityProjectionSchema.safeParse({
-        ownerAccountId: Reflect.get(value, 'ownerAccountId'),
-        access: Reflect.get(value, 'access'),
-        encryptionMode: Reflect.get(value, 'encryptionMode'),
-    });
-    if (!projection.success) {
+    // Copy only what the Home sent. A fact it leaves out must stay absent, or the Review content tag can't be computed.
+    const projection = artifactAuthorityProjectionSchema.safeParse(Object.fromEntries(
+        Object.keys(artifactAuthorityProjectionSchema.shape).filter(key => Object.hasOwn(value, key))
+            .map(key => [key, Reflect.get(value, key)])));
+    if (!projection.success || !hasOneArtifactOwner(projection.data)) {
         throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
     }
     if ((projection.data.encryptionMode === 'plain') !== isPlainArtifactDataKeyMarker(Reflect.get(value, 'dataEncryptionKey'))) {
@@ -145,15 +154,21 @@ function readArtifactResponse(value: unknown): Artifact {
     }
     return { ...value as Artifact, ...projection.data,
         ...(Object.hasOwn(value, 'storedSizeBytes') ? { storedSizeBytes: ArtifactStoredSizeBytesV1Schema.parse(Reflect.get(value, 'storedSizeBytes')) } : {}),
-        ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName.parse(Reflect.get(value, 'ownerDisplayName')),
-        sharedWithTeamScope: ArtifactHttpReadV1Schema.shape.sharedWithTeamScope.parse(Reflect.get(value, 'sharedWithTeamScope')),
+        ...(Object.hasOwn(value, 'hasBinaryBody') ? { hasBinaryBody: ArtifactBinaryBodyPresenceV1Schema.parse(Reflect.get(value, 'hasBinaryBody')) } : {}),
+        ...(Object.hasOwn(value, 'ownerDisplayName') ? { ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName.parse(Reflect.get(value, 'ownerDisplayName')) } : {}),
+        ...(Object.hasOwn(value, 'sharedWithTeamScope') ? { sharedWithTeamScope: ArtifactHttpReadV1Schema.shape.sharedWithTeamScope.parse(Reflect.get(value, 'sharedWithTeamScope')) } : {}),
         publicAudience: ArtifactPublicAudienceV1ReadSchema.parse(Reflect.get(value, 'publicAudience')) };
+}
+
+/** One row this App cannot read never fails its neighbours. The log names no content. */
+function reportSkippedArtifactRows(source: 'list' | 'batch', skippedRows: number, rows: number): void {
+    if (skippedRows > 0) log.log(`📦 Artifacts: skipped ${skippedRows} of ${rows} ${source} rows this App cannot read`);
 }
 
 function readArtifactListItem(value: unknown): ArtifactListItem {
     if (value && typeof value === 'object' && Object.hasOwn(value, 'availability')) {
         const locked = ArtifactHttpLockedListItemV1Schema.safeParse(value);
-        if (!locked.success) throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
+        if (!locked.success || !hasOneArtifactOwner(locked.data)) throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
         return locked.data;
     }
     return readArtifactResponse(value);
@@ -173,6 +188,7 @@ export type ArtifactApiOptions = Readonly<{
     /** Owner-only legacy header repair, mutually exclusive with kind selectors. */
     unclassified?: boolean | 'coarse' | 'approval';
     includeBody?: boolean;
+    includeBinaryBodyPresence?: true;
     includeStoredSize?: boolean;
     retry?: 'default' | 'none';
     request?: ServerFetch;
@@ -197,7 +213,11 @@ type ArtifactSharedFolderListApiOptions = ArtifactApiOptions & Readonly<{ shared
 type ArtifactReadBatchItem = ArtifactReadBatchResponseV1['items'][number] | ArtifactReadHeadersBatchResponseV1['items'][number];
 type ArtifactReadBatchOptions = Pick<ArtifactApiOptions, 'request' | 'signal' | 'readTransport' | 'fresh'>;
 type PreparedArtifactReadBatch<T> = Readonly<{ release: () => void; read: (artifactIds: readonly string[]) => Promise<T> }>;
-type ArtifactListPage<T = Artifact> = Readonly<{ items: T[]; hasUnclassified?: boolean; kindCoverage?: ArtifactKindCoverageV1 }>;
+type ArtifactListPage = Readonly<{ items: ArtifactListItem[]; hasUnclassified?: boolean; kindCoverage?: ArtifactKindCoverageV1;
+    /** Follows the rows the Home returned, so a skipped row cannot end or repeat the list. */
+    nextCursor?: string;
+    /** This App could not read one or more rows of the page. */
+    skippedRows?: number }>;
 const artifactDetailReads = createScopedBatchResolutionSingleFlight<ArtifactReadBatchItem>();
 
 const ARTIFACTS_LIST_CACHE_NAMESPACE = 'artifacts-list';
@@ -291,7 +311,7 @@ async function artifactHttpReadError(response: Response, fallback: string, code?
             const { error, reason } = refusal.data;
             return new HappyError(error, false, { code: error, status: response.status, details: { reason } });
         }
-        if (errorCode === PROJECT_SETUP_REVIEW_UNAVAILABLE_V1) {
+        if (errorCode === 'artifact_content_unavailable' || errorCode === PROJECT_SETUP_REVIEW_UNAVAILABLE_V1) {
             return new HappyError(errorCode, false, { code: errorCode, status: response.status });
         }
     }
@@ -300,6 +320,9 @@ async function artifactHttpReadError(response: Response, fallback: string, code?
         const refusal = projectConfirmedActionHttpRefusal(
             { ok: false as const, errorCode: transient.code, error: transient.code }, response.status, payload);
         return new HappyError(refusal.error, true, { ...refusal, code: refusal.errorCode, status: response.status });
+    }
+    if (response.status === 503 && errorCode === 'artifact_content_unavailable') {
+        return new HappyError(errorCode, true, { status: response.status, code: errorCode });
     }
     if (response.status === 403) {
         const refusal = ArtifactAccessErrorCodeV1Schema.safeParse(payload && typeof payload === 'object' ? Reflect.get(payload, 'error') : undefined);
@@ -317,7 +340,10 @@ async function artifactHttpReadError(response: Response, fallback: string, code?
         return new HappyError(message, false, { status: response.status,
             ...(code ? { code } : response.status === 401 || response.status === 403 ? { code: 'content_unavailable' } : {}) });
     }
-    return new HappyError(`${fallback}: ${response.status}`, true, { status: response.status, ...(code ? { code } : {}) });
+    return new HappyError(`${fallback}: ${response.status}`, true, {
+        status: response.status,
+        code: code && response.status >= 500 ? 'service_unavailable' : code,
+    });
 }
 
 /** Selected headers and details share one acquisition owner, with separate projection demand. */
@@ -368,8 +394,17 @@ export function prepareArtifactReadBatch(credentials: AuthCredentials,
                                 || parsed.data.items.some((item, index) => item.artifactId !== ids[index])) {
                                 throw new HappyError('Artifact detail inventory is incomplete', false, { code: 'artifact_content_unavailable' });
                             }
-                            for (const item of parsed.data.items) if (item.ok) readArtifactResponse(item.artifact);
-                            return parsed.data.items;
+                            let skippedRows = 0;
+                            const read = parsed.data.items.map((item): ArtifactReadBatchItem => {
+                                if (!item.ok) return item;
+                                try { readArtifactListItem(item.artifact); return item; }
+                                catch {
+                                    skippedRows += 1;
+                                    return { artifactId: item.artifactId, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false };
+                                }
+                            });
+                            reportSkippedArtifactRows('batch', skippedRows, read.length);
+                            return read;
                         };
                         const init = { method: 'POST', headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
                             body: JSON.stringify({ ...inputShell, artifactIds: ids }), signal: sharedSignal };
@@ -631,17 +666,27 @@ export function createArtifactAccessApi(credentials: AuthCredentials, opts: Pick
                 if (opts.projectSourcePatch) sourceQuery.set('projectSourcePatch', JSON.stringify(opts.projectSourcePatch));
             }
             const base = artifactId === null ? '/v1/artifacts' : `/v1/artifacts/${encodeURIComponent(artifactId)}`;
-            const issue = () => request(`${base}/access/${leaf}${sourceQuery.size ? `?${sourceQuery}` : ''}`, {
+            const path = `${base}/access/${leaf}${sourceQuery.size ? `?${sourceQuery}` : ''}`;
+            const conditional = !method && leaf === 'grants'
+                ? buildArtifactConditionalKey(ARTIFACTS_DETAIL_CACHE_NAMESPACE, credentials, mutationOptions, path)
+                : undefined;
+            const cached = conditional ? readConditionalHttpCache<T>(conditional.cacheKey) : undefined;
+            const issue = () => request(path, {
                 ...(method ? { method } : {}),
-                headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
+                headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json',
+                    ...(cached ? { 'If-None-Match': cached.etag } : {}) },
                 ...(input === undefined ? {} : { body: JSON.stringify(input) }),
                 ...(signal ? { signal } : {}),
             }, { includeAuth: false, retry: 'none' });
             const response = leaf === 'key-envelopes' ? await publishRecipientKeyEnvelopes(issue, signal) : await issue();
             throwIfAborted(signal);
+            if (response.status === 304 && cached) return cached.value;
             const value: unknown = await response.json().catch(() => null);
             throwIfAborted(signal);
             if (!response.ok) {
+                if (conditional && (response.status === 401 || response.status === 403 || response.status === 404)) {
+                    deleteConditionalHttpCacheEntry(conditional.cacheKey);
+                }
                 const known = ArtifactAccessErrorCodeV1Schema.safeParse(value && typeof value === 'object' ? Reflect.get(value, 'error') : undefined);
                 const transient = readTransientAvailabilityFailure(value && typeof value === 'object' ? Reflect.get(value, 'error') : undefined);
                 if (transient) {
@@ -653,7 +698,12 @@ export function createArtifactAccessApi(credentials: AuthCredentials, opts: Pick
                     : response.status === 404 || response.status === 405 ? 'artifact_access_unavailable' : 'artifact_access_failed';
                 throw Object.assign(new Error(code), { code, status: response.status });
             }
-            return schema.parse(value);
+            const parsed = schema.parse(value);
+            if (conditional) {
+                const etag = response.headers?.get?.('etag')?.trim();
+                writeConditionalHttpCache(conditional.scope, conditional.cacheKey, etag ? { etag, value: parsed } : null);
+            }
+            return parsed;
         };
         return method && leaf !== 'accepted-version' ? artifactMutationAttempt(credentials, mutationOptions, run) : run();
     };
@@ -686,14 +736,12 @@ export function createArtifactAccessApi(credentials: AuthCredentials, opts: Pick
 export async function fetchArtifacts(
     credentials: AuthCredentials,
     opts: ArtifactApiOptions = {},
-): Promise<Artifact[]> {
+): Promise<ArtifactListItem[]> {
     return (await fetchArtifactListPage(credentials, opts)).items;
 }
 
-export function fetchArtifactListPage(credentials: AuthCredentials, opts: ArtifactTeamListApiOptions | ArtifactSharedFolderListApiOptions): Promise<ArtifactListPage<ArtifactListItem>>;
-export function fetchArtifactListPage(credentials: AuthCredentials, opts?: ArtifactApiOptions): Promise<ArtifactListPage>;
 export async function fetchArtifactListPage(credentials: AuthCredentials,
-    opts: ArtifactApiOptions & Partial<Pick<ArtifactTeamListApiOptions, 'sharedWithTeamId' | 'teamResourceKind'> & Pick<ArtifactSharedFolderListApiOptions, 'sharedFolderId'>> = {}): Promise<ArtifactListPage<ArtifactListItem>> {
+    opts: ArtifactApiOptions & Partial<Pick<ArtifactTeamListApiOptions, 'sharedWithTeamId' | 'teamResourceKind'> & Pick<ArtifactSharedFolderListApiOptions, 'sharedFolderId'>> = {}): Promise<ArtifactListPage> {
     throwIfAborted(opts.signal);
     const binding = captureArtifactReadBinding(opts);
     const approvalSelected = opts.approvalStates !== undefined || opts.approvalSessionIds !== undefined;
@@ -708,6 +756,7 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
     if (opts.sharedFolderId !== undefined) query.set('sharedFolderId', opts.sharedFolderId);
     if (opts.teamResourceKind !== undefined) query.set('teamResourceKind', opts.teamResourceKind);
     if (opts.includeBody) query.set('includeBody', 'true');
+    if (opts.includeBinaryBodyPresence) query.set('includeBinaryBodyPresence', 'true');
     if (opts.includeStoredSize) query.set('includeStoredSize', 'true');
     if (opts.coarseKind) query.set('kind', opts.coarseKind);
     if (opts.kinds !== undefined) query.set('kinds', JSON.stringify(opts.kinds));
@@ -725,7 +774,7 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
         const run = () => {
             throwIfAborted(sharedSignal);
             const cached = conditional
-                ? readConditionalHttpCache<ArtifactListPage<ArtifactListItem>>(conditional.cacheKey)
+                ? readConditionalHttpCache<ArtifactListPage>(conditional.cacheKey)
                 : undefined;
             return binding.read(path, {
                 ...(sharedSignal ? { signal: sharedSignal } : {}),
@@ -742,12 +791,6 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
                 if (!response.ok) {
                     if (conditional && (response.status === 401 || response.status === 403 || response.status === 404)) {
                         deleteConditionalHttpCacheEntry(conditional.cacheKey);
-                    }
-                    if (response.status === 503) {
-                        const payload: unknown = await response.clone().json().catch(() => null);
-                        if (payload && typeof payload === 'object' && Reflect.get(payload, 'error') === 'artifact_content_unavailable') {
-                            throw await artifactHttpReadError(response, 'Failed to fetch artifacts', 'artifact_content_unavailable');
-                        }
                     }
                     if (response.status === 400 || response.status === 404) {
                         let message = 'Failed to fetch artifacts';
@@ -770,11 +813,27 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
                 if (!Array.isArray(items) || (filtered && typeof hasUnclassified !== 'boolean')) {
                     throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
                 }
-                const data = items.map(scopeSelected ? readArtifactListItem : readArtifactResponse);
-                const page: ArtifactListPage<ArtifactListItem> = {
+                const data: ArtifactListItem[] = [];
+                let last: Readonly<{ artifactId: string; updatedAt: number }> | undefined;
+                for (const row of items as readonly unknown[]) {
+                    const id: unknown = row && typeof row === 'object' ? Reflect.get(row, 'id') : undefined;
+                    const updatedAt: unknown = row && typeof row === 'object' ? Reflect.get(row, 'updatedAt') : undefined;
+                    if (typeof id === 'string' && typeof updatedAt === 'number') last = { artifactId: id, updatedAt };
+                    try { data.push(readArtifactListItem(row)); }
+                    catch { /* Counted and reported below. */ }
+                }
+                const skippedRows = items.length - data.length;
+                // One unreadable row is skipped. A page where no row states the caller's access comes from a Home that predates it.
+                if (data.length === 0 && skippedRows > 0 && !items.some((row: unknown) => row && typeof row === 'object' && 'access' in row)) {
+                    throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
+                }
+                reportSkippedArtifactRows('list', skippedRows, items.length);
+                const page: ArtifactListPage = {
                     items: opts.ownerAccountId === undefined ? data : data.filter(artifact => artifact.ownerAccountId === opts.ownerAccountId),
                     ...(filtered ? { hasUnclassified: hasUnclassified as boolean } : {}),
                     ...(kindCoverage ? { kindCoverage } : {}),
+                    ...(last && items.length === opts.limit ? { nextCursor: encodeArtifactListCursor(last) } : {}),
+                    ...(skippedRows > 0 ? { skippedRows } : {}),
                 };
                 if (conditional) {
                     const responseEtag = response.headers?.get?.('etag')?.trim();
@@ -860,6 +919,17 @@ export async function fetchArtifact(
 /**
  * Create a new artifact
  */
+/** The members who should hold the key of a new encrypted Team item from the start. */
+export async function fetchTeamArtifactCreateRecipients(credentials: AuthCredentials, teamId: string,
+    opts: Readonly<{ request: ServerFetch; signal?: AbortSignal }>) {
+    const response = await opts.request(`${TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1}?${new URLSearchParams({ teamId })}`,
+        { headers: { Authorization: `Bearer ${credentials.token}` }, signal: opts.signal }, { includeAuth: false, retry: 'none' });
+    if (!response.ok) throw await readWriteRefusal(response, 'Artifact recipients are unavailable');
+    const census = TeamArtifactCreateRecipientsResponseV1Schema.parse(await response.json());
+    if (census.teamId !== teamId) throw new HappyError('Artifact recipients are unavailable', false, { code: 'artifact_content_unavailable' });
+    return census.recipients;
+}
+
 export async function createArtifact(
     credentials: AuthCredentials, 
     request: ArtifactCreateRequest,
@@ -883,6 +953,7 @@ export async function createArtifact(
                 ...(request.kind ? { artifactKind: request.kind } : {}),
                 header: request.header, body: request.body, dataEncryptionKey: request.dataEncryptionKey,
                 provenance: request.provenance, provenanceDataEncryptionKey: request.provenanceDataEncryptionKey,
+                ...(request.owner ? { owner: request.owner } : {}), ...(request.recipientKeyEnvelopes ? { recipientKeyEnvelopes: request.recipientKeyEnvelopes } : {}),
                 expectedOwnerContentPublicKeyFingerprint: request.expectedOwnerContentPublicKeyFingerprint }, request.blob.content, scopedOptions)
             : await artifactRequest(path, {
             method: 'POST',
@@ -934,7 +1005,7 @@ let keepaliveBodyBytesInFlight = 0;
 /**
  * Update an existing artifact
  */
-type ArtifactWriteAuthorityOptions = Readonly<{ authorityCeiling?: 'account_automation' }>;
+type ArtifactWriteAuthorityOptions = Readonly<{ authorityCeiling?: 'account_automation'; approvalProfileRulesUnchanged?: true }>;
 
 export async function updateArtifact(
     credentials: AuthCredentials,
@@ -956,7 +1027,8 @@ export async function updateArtifact(
     let writeAttempts = 0;
     const run = async () => {
         const path = `/v1/artifacts/${encodeURIComponent(artifactId)}${request.memoryDecisionSource ? '/memory-decision'
-            : request.blob !== undefined ? '/content/binary' : ''}`;
+            : request.blob !== undefined ? '/content/binary'
+            : opts.approvalProfileRulesUnchanged ? `?${ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1}=true` : ''}`;
         if (request.blob?.content && (request.body === undefined || request.expectedBodyVersion === undefined)) {
             throw new HappyError('Artifact binary update requires its body revision', false, { status: 400 });
         }

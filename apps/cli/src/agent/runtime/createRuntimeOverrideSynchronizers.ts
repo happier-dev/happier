@@ -13,7 +13,7 @@ import { createSessionConfigOptionOverrideSynchronizer } from './sessionConfigOp
 import { createSessionModeOverrideSynchronizer } from './sessionModeOverrideSync';
 import { createModelTransitionMetadataObserver } from './modelTransitionMetadataObserver';
 import { resolvePermissionIntentFromMetadataSnapshot, type AdmittedPermissionModeMetadata } from './permissions/modeFromMetadata';
-import type { RuntimeTurnOperations } from './turns/runtimeTurnOperations';
+import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createCapabilitySelectionSynchronizer, type CapabilitySelectionSynchronizerInput } from './capabilitySelectionSynchronizer';
 
 export type RuntimeOverrideTarget = Readonly<{

@@ -2,16 +2,32 @@ import { describe, expect, it } from 'vitest';
 
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { projectApprovalReviewInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
-import { t } from '@/text';
-import { readActionApprovalSubject } from './actionApprovalPresentation';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
+import { presentActionApproval, readActionApprovalSubject } from './actionApprovalPresentation';
 import { readActionApprovalReview } from './actionApprovalReview';
 import { resolveApprovalRequestTitle } from './approvalRequestTitle';
 
 describe('resolveApprovalRequestTitle', () => {
+    it('localizes a generated private-entry title retained from a Session request', async () => {
+        await preloadTranslations('de');
+        const language = getPreferredLanguage();
+        setPreferredLanguageFromSettings('de');
+        try {
+            const spec = getActionSpec(SECRET_REQUEST_ACTION_ID_V1);
+            const actionArgs = { purpose: 'Build service access', delivery: { kind: 'session_commands', variable: 'BUILD_TOKEN' } };
+            const storedTitle = buildApprovalPreviewSummary(spec, actionArgs);
+            const result = resolveApprovalRequestTitle({ actionId: spec.id, actionArgs, storedTitle });
+            expect(result).toMatchObject({ title: 'Geheimnis anfordern', actionTitle: null });
+        } finally {
+            setPreferredLanguageFromSettings(language);
+        }
+    });
     it('identifies incoming Channel messages by public provenance without revealing routing or message content', () => {
         const actionArgs = { discussionId: 'private-discussion-id', localId: 'private-binding-delivery-id',
             content: { v: 1, parts: [{ t: 'text', text: 'Private incoming body' }],
@@ -122,6 +138,10 @@ describe('resolveApprovalRequestTitle', () => {
         expect(readActionApprovalReview(update).approveVerb).toBe('Update');
         expect(titleOf(install)).toBe('Install plugin · Acme Storage');
         expect(readActionApprovalReview(install).approveVerb).toBe('Install');
+        // The review opened where Update was pressed says the same as the retained request.
+        const confirm = ({ actionId, actionArgs, preview }: typeof update) => presentActionApproval({ actionId, actionArgs, preview, kind: 'confirmation' });
+        expect(confirm(update)).toMatchObject({ title: 'Update plugin', summary: null, confirmLabel: 'Update' });
+        expect(confirm(install)).toMatchObject({ title: 'Install plugin', summary: null, confirmLabel: 'Install' });
     });
 
     it('does not name the subject by the value the request sets', () => {

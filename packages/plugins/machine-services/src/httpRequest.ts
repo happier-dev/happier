@@ -29,7 +29,7 @@ export const httpRequestResult = defineProtocolObject({
 /** Workflow Action leaves and direct callers share the same finite SDK request. */
 export const httpRequestActions = {
     'http/request': {
-        title: 'Send an HTTP request',
+        title: { key: 'plugins.machine.services.actions.http.request', fallback: 'Send an HTTP request' },
         description: 'Send to the explicit destination using Saved Secrets for header values. Returns status, the HTTP-service-bounded response text and elapsed milliseconds; non-2xx responses fail. Redirects are not followed.',
         execution: { target: 'daemon' as const }, scopes: ['global', 'machine'] as const,
         surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'] as const, dangerLevel: 'writesRemote' as const,

@@ -62,6 +62,15 @@ describe('neutral stacked series geometry', () => {
     expect(flat.yAt(5)).toBe(7);
     expect(model.buildHappierSeriesPath([])).toBe('');
   });
+  it('rests an area on the plot floor when its fixed domain starts above zero', () => {
+    // A rate compared around a change reads on a fixed domain (97% to 100%); the fill still starts from a stack of zero.
+    const geometry = model.resolveHappierSeriesGeometry([{ id: 'after', label: 'After', points: [
+      { id: 'a', x: 0, y: 98 }, { id: 'b', x: 1, y: 99 },
+    ] }], { width: 100, height: 60, variant: 'area', domain: { min: 97, max: 100 } });
+    expect(geometry.buckets.map((bucket) => geometry.yAt(bucket.values[0]!.lower))).toEqual([60, 60]);
+    expect(geometry.yAt(101)).toBe(0);
+    expect(geometry.yAt(98)).toBeCloseTo(40);
+  });
   it('aligns semantic buckets, stacks real values and leaves unknown values as gaps', () => {
     const geometry = model.resolveHappierSeriesGeometry([
       { id: 'north', label: 'North', points: [{ id: 'mon', x: 'Mon', y: 3 }, { id: 'tue', x: 'Tue', y: null }] },

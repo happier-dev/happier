@@ -1,3 +1,4 @@
+import { createRequesterHopAccount } from '@/testkit/auth/requesterHop';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { ApiMachineClient, type ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
@@ -153,8 +154,10 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   const targetResourceMode = options.targetResourceMode ?? 'plain';
   const targetSecret = tweetnacl.randomBytes(32);
   const installedOwnerE2ee = targetCustodianAccountId === sourceCustodianAccountId && targetResourceMode === 'e2ee';
-  const installedCredentials: StoredCredentials = options.installedCredentials ?? { token: `e30.${Buffer.from(JSON.stringify({ sub: sourceCustodianAccountId })).toString('base64url')}.signature`,
-    encryption: installedOwnerE2ee ? { type: 'legacy', secret: targetSecret } : null };
+  const installedCredentials = options.installedCredentials ?? createRequesterHopAccount({
+    accountId: sourceCustodianAccountId,
+    encryption: installedOwnerE2ee ? { type: 'legacy' as const, secret: targetSecret } : null,
+  }).credentials;
   const sourceResourceMode = installedOwnerE2ee ? 'e2ee' as const : 'plain' as const;
   const sourceMaterial = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(targetSecret) };
   const sourcePublicKey = tweetnacl.box.keyPair.fromSecretKey(sourceMaterial.machineKey).publicKey;
@@ -243,13 +246,16 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   const requesterRoots = new Map<string, NonNullable<RpcHandlerContext['callerInputAuthorization']>>();
   const approvalArtifacts = new Map<string, Readonly<{ id: string }> & Record<string, unknown>>();
   const secret = installedOwnerE2ee ? targetSecret : tweetnacl.randomBytes(32);
-  const credentials: StoredCredentials = options.requesterCredentials ?? { token: `e30.${Buffer.from(JSON.stringify({ sub: 'member-a',
-    ...(options.originalActionHomeHttp ? { tokenEpoch: 0, provenance: { v: 1, kind: 'account', authority: 'present_user' } } : {}) })).toString('base64url')}.signature`,
-    encryption: accountMode === 'e2ee' ? { type: 'legacy', secret } : null };
-  const targetCredentials: StoredCredentials = targetCustodianAccountId === 'member-a' ? credentials
-    : targetCustodianAccountId === sourceCustodianAccountId ? installed.bootstrap.credentials : {
-    token: `e30.${Buffer.from(JSON.stringify({ sub: targetCustodianAccountId })).toString('base64url')}.signature`,
-    encryption: targetResourceMode === 'e2ee' ? { type: 'legacy', secret: targetSecret } : null };
+  const credentials = options.requesterCredentials ?? createRequesterHopAccount({
+    accountId: 'member-a',
+    ...(options.originalActionHomeHttp ? { tokenEpoch: 0, kind: 'account' as const } : {}),
+    encryption: accountMode === 'e2ee' ? { type: 'legacy' as const, secret } : null,
+  }).credentials;
+  const targetCredentials = targetCustodianAccountId === 'member-a' ? credentials
+    : targetCustodianAccountId === sourceCustodianAccountId ? installed.bootstrap.credentials : createRequesterHopAccount({
+      accountId: targetCustodianAccountId,
+      encryption: targetResourceMode === 'e2ee' ? { type: 'legacy' as const, secret: targetSecret } : null,
+    }).credentials;
   const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
   const targetMaterial = targetCustodianAccountId === 'member-a' ? material
     : { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(targetSecret) };
@@ -817,7 +823,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: wire,
       invocation: hostInvocation,
       purpose: { kind: 'machine_rpc', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE, params: invocation },
-      credentials: encodeRequesterCredentials(credentials), installationPublicKey: Buffer.from(installed.installation.publicKey, 'base64url'),
+      credentials: await encodeRequesterCredentials(credentials), installationPublicKey: Buffer.from(installed.installation.publicKey, 'base64url'),
       randomBytes: tweetnacl.randomBytes });
     const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: sealed,
       serverId: installed.serverId, serverIdentityId: installed.homeServerIdentityId, serverHttpBaseUrl: installed.serverHttpBaseUrl,

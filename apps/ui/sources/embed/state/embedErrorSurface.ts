@@ -35,6 +35,9 @@ export function resolveEmbedErrorSurface(code: EmbedSurfaceErrorCode): EmbedErro
         case 'session_key_invalid':
         case 'session_key_not_transferable':
             return { kind: 'unavailable', titleKey: 'embed.errors.encrypted', reasonKey: null, iconName: 'lock', diagnosticCode: code };
+        case 'session_key_pending':
+            // Only the account's owner can end this, so it never reads as progress.
+            return { kind: 'unavailable', titleKey: 'embed.errors.sessionKeyPending', reasonKey: null, iconName: 'lock', diagnosticCode: code };
         case 'create_not_granted':
             return { kind: 'denied', titleKey: 'embed.errors.createNotGranted', reasonKey: null, iconName: 'chat-circle', diagnosticCode: code };
         case 'unsupported_bridge_version':

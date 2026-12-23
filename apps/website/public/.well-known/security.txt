@@ -43,13 +43,8 @@ Acknowledgments: https://github.com/happier-dev/happier/security/advisories
 # SCOPE NOTES FOR RESEARCHERS
 # ---------------------------------------------------------------------------
 #
-# Source (MIT):        https://github.com/happier-dev/happier
 # Encryption design:   https://docs.happier.dev/security/encryption
 # Self-hosting:        https://docs.happier.dev/deployment/self-host-runtime
-#
-# Happier is end-to-end encrypted and self-hostable. Reports about the relay
-# being able to read session content, about key handling, or about the installer
-# signature chain are the highest-value findings here.
 #
 # ---------------------------------------------------------------------------
 # OPTIONAL HARDENING

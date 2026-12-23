@@ -130,6 +130,7 @@ describe('Session-control RPC write classification', () => {
         method,
         authority: 'submitAgentInput',
         machineScope: true,
+        startsAgentWork: true,
         routeToSessionOwnerDaemon: true,
       });
     }

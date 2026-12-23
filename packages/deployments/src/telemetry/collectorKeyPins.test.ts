@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
-import { readTelemetryCollectorKeyPinsV1 } from './export.js';
+import { readSavedHealthWatcherKeyPinV1, readTelemetryCollectorKeyPinsV1 } from './export.js';
 
 // The Home header read and the Account Artifact opener are the reader's genuine boundaries.
 function environment(
@@ -12,6 +13,7 @@ function environment(
     machineId: string;
     installationKeyFingerprint: string;
   },
+  savedHealthWatcherPins?: { machineId: string; installationId: string; installationKeyFingerprint: string }[],
 ) {
   const detail = createDeploymentEnvironmentDetailV1();
   const header = {
@@ -28,6 +30,7 @@ function environment(
     body: JSON.stringify({
       ...detail.content,
       ...(telemetryCollector ? { telemetryCollector } : {}),
+      ...(savedHealthWatcherPins ? { savedHealthWatcherPins } : {}),
     }),
     revision: {
       headerVersion: header.contentHeaderVersion,
@@ -45,6 +48,43 @@ const pin = {
 };
 
 describe('Environment collector key pins', () => {
+  it('opens the saved watcher installation pin independently of the collector and a prior watcher installation', async () => {
+    const watcher = { machineId: 'watcher', installationId: 'current', installationKeyFingerprint: 'a'.repeat(43) };
+    const row = environment('pinned', pin, [watcher]);
+    const ports = {
+      listEnvironments: async () => [row.header],
+      readArtifacts: async () => [row.artifact],
+    };
+    await expect(readSavedHealthWatcherKeyPinV1({ environmentId: 'pinned', ...watcher }, ports))
+      .resolves.toEqual({ environmentId: 'pinned', watcher });
+    await expect(readSavedHealthWatcherKeyPinV1({ environmentId: 'pinned', ...watcher, installationId: 'old' }, ports))
+      .resolves.toBeUndefined();
+    await expect(readSavedHealthWatcherKeyPinV1({ environmentId: 'pinned', machineId: pin.machineId, installationId: 'current' }, ports))
+      .resolves.toBeUndefined();
+  });
+
+  it('opens the Source grant for a different Account without opening the Environment', async () => {
+    const row = environment('pinned', pin);
+    const sourceId = row.header.projectSourceId;
+    const reference = { contentArtifactId: 'source-pins', contentHeaderVersion: 1, contentBodyVersion: 1 };
+    const grant = {
+      ...row.artifact, artifactId: reference.contentArtifactId, ownerAccountId: 'granter',
+      access: 'read' as const, revision: { headerVersion: 1, bodyVersion: 1 },
+      header: { kind: SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1, title: 'Telemetry collector pins' },
+      body: JSON.stringify({ projectSourceId: sourceId, pins: [{ environmentId: row.header.id, collector: pin }] }),
+    };
+    const readFor = (requester: string) => readTelemetryCollectorKeyPinsV1([row.header.id], {
+      listEnvironments: async () => [{ ...row.header, telemetryCollectorGrant: reference }],
+      readArtifacts: async ids => ids.map(() => null),
+      readSourceGrantArtifact: async (id: string, projectSourceId: string) =>
+        id === grant.artifactId && projectSourceId === sourceId && requester === 'recipient' ? grant : null,
+    });
+    await expect(readFor('recipient')).resolves.toEqual([{ environmentId: row.header.id, collector: pin }]);
+    await expect(readFor('outsider').catch(parseActionExecuteFailure)).resolves.toMatchObject({
+      ok: false, errorCode: 'deployment_content_unavailable',
+    });
+  });
+
   it('uses the admitted Artifact revision and carries only its key without listing Environments', async () => {
     const row = environment('pinned', pin);
     const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = row.header;

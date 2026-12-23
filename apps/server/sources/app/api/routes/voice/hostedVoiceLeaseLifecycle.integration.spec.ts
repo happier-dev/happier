@@ -69,14 +69,18 @@ it("fences reconnects and preserves cumulative provider usage only inside the re
             headers: { authorization: "Bearer fixture-internal-secret" }, payload,
         });
         const initialTime = Date.now();
-        const providerUsage = { inputTokens: 100, outputTokens: 20, cachedInputTokens: 30,
+        const legacyUsage = { inputTokens: 100, outputTokens: 20, cachedInputTokens: 30,
             sttAudioBytes: 6400, ttsCharacters: 40, llmUsageIncomplete: false };
+        const modalityUsage = { textInputTokens: 45, imageInputTokens: 30, audioInputTokens: 10,
+            cachedTextInputTokens: 15, cachedImageInputTokens: 8, cachedAudioInputTokens: 2 };
+        const providerUsage = { ...legacyUsage, ...modalityUsage };
         expect((await post("claim", { sessionId: "first" })).statusCode).toBe(200);
         expect((await post("claim", { sessionId: "competing" })).statusCode).toBe(409);
         vi.setSystemTime(initialTime + 15_000);
         expect((await post("heartbeat", { sessionId: "first", durationSeconds: 15, providerUsage })).statusCode).toBe(200);
         wakeSweeper.mockClear();
-        const close = { sessionId: "first", durationSeconds: 15, providerUsage, startedAtMs: initialTime, endedAtMs: Date.now() };
+        const close = { sessionId: "first", durationSeconds: 15, providerUsage: legacyUsage,
+            startedAtMs: initialTime, endedAtMs: Date.now() };
         expect((await post("close", close)).statusCode).toBe(200);
         expect(wakeSweeper).toHaveBeenCalledOnce();
         expect((await post("close", close)).statusCode).toBe(200);
@@ -92,18 +96,76 @@ it("fences reconnects and preserves cumulative provider usage only inside the re
             providerUsage: { ...providerUsage, outputTokens: 999 }, startedAtMs: initialTime, endedAtMs: Date.now() });
         expect(await db.voiceSessionLease.findUniqueOrThrow({ where: { id: lease.id } }))
             .toMatchObject({ providerConversationId: sessionId, endedAt: null, attestedDurationSeconds: 15 });
-        await post("heartbeat", { sessionId, durationSeconds: 15,
-            providerUsage: { ...providerUsage, outputTokens: 25, llmUsageIncomplete: true } });
-        // A delayed report cannot regress counters or erase a known incomplete LLM usage record.
-        await post("heartbeat", { sessionId, durationSeconds: 15, providerUsage });
+        const invalidImageUsage = { ...providerUsage, inputTokens: 140, cachedInputTokens: 70,
+            imageInputTokens: 10, cachedImageInputTokens: 50, outputTokens: 22 };
+        expect((await post("heartbeat", { sessionId, durationSeconds: 15, providerUsage: invalidImageUsage })).statusCode).toBe(200);
+        const retainedUsage = { ...providerUsage, inputTokens: 140, cachedInputTokens: 70, outputTokens: 22, llmUsageIncomplete: true };
         expect(await db.voiceSessionLease.findUniqueOrThrow({ where: { id: lease.id } }))
-            .toMatchObject({ providerUsage: { ...providerUsage, outputTokens: 25, llmUsageIncomplete: true } });
-        await post("close", { sessionId, durationSeconds: 16, providerUsage,
-            startedAtMs: initialTime + 16_000, endedAtMs: Date.now() });
+            .toMatchObject({ providerUsage: retainedUsage });
+        const invalidAudioUsage = { ...providerUsage, inputTokens: 140, cachedInputTokens: 70,
+            audioInputTokens: 5, cachedAudioInputTokens: 40 };
+        expect((await post("heartbeat", { sessionId, durationSeconds: 15, providerUsage: invalidAudioUsage })).statusCode).toBe(200);
+        expect(await db.voiceSessionLease.findUniqueOrThrow({ where: { id: lease.id } }))
+            .toMatchObject({ providerUsage: retainedUsage });
+        const resumedUsage = { ...providerUsage, inputTokens: 110, imageInputTokens: 40, outputTokens: 25, llmUsageIncomplete: true };
+        expect((await post("heartbeat", { sessionId, durationSeconds: 15, providerUsage: resumedUsage })).statusCode).toBe(200);
+        // A delayed report cannot regress counters or erase a known incomplete LLM usage record.
+        expect((await post("heartbeat", { sessionId, durationSeconds: 15, providerUsage })).statusCode).toBe(200);
+        expect(await db.voiceSessionLease.findUniqueOrThrow({ where: { id: lease.id } }))
+            .toMatchObject({ providerUsage: { ...retainedUsage, imageInputTokens: 40, outputTokens: 25 } });
+        expect((await post("close", { sessionId, durationSeconds: 16,
+            startedAtMs: initialTime + 16_000, endedAtMs: Date.now() })).statusCode).toBe(200);
+        expect(await db.voiceSessionLease.findUniqueOrThrow({ where: { id: lease.id } }))
+            .toMatchObject({ providerUsage: { ...retainedUsage, imageInputTokens: 40, outputTokens: 25 } });
         vi.setSystemTime(Date.now() + 30_000);
         expect((await post("claim", { sessionId: "too-late" })).statusCode).toBe(404);
     } finally {
         vi.useRealTimers();
+        await app.close();
+        await harness.close();
+    }
+});
+
+it.each([true, false])("keeps the admitted image offer when the catalog changes (managed at mint: %s)", async (managed) => {
+    const internalSecret = "fixture-internal-secret";
+    const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-image-admission-", env: {
+        HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        HAPPIER_PLANS__CONFIG: managed ? "cloud" : undefined,
+        VOICE_FREE_MINUTES_PER_MONTH: "2",
+        VOICE_BRIDGE_WS_URL: "ws://localhost:9999/v1/realtime",
+        VOICE_BRIDGE_SIGNING_SECRET: "fixture-signing-secret",
+        VOICE_BRIDGE_INTERNAL_SECRET: internalSecret,
+        VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: "10",
+        VOICE_PROVIDER_USD_PER_MINUTE: "0.1",
+    } });
+    const app = createAuthenticatedTestApp();
+    app.register(fastifyRateLimit, { global: false });
+    voiceRoutes(app, () => true);
+    registerVoiceBridgeLeaseRoutes(app);
+    try {
+        const account = await db.account.create({ data: {
+            encryptionMode: "plain", ...(managed ? { plan: "plus", planSource: "manual" } : {}),
+        } });
+        const minted = await app.inject({ method: "POST", url: "/v1/voice/token",
+            headers: { "x-test-user-id": account.id }, payload: {} });
+        expect(minted.statusCode, minted.body).toBe(200);
+        const { leaseId } = minted.json();
+        const post = (action: string, payload: object) => app.inject({ method: "POST",
+            url: `/internal/voice/leases/${leaseId}/${action}`,
+            headers: { authorization: `Bearer ${internalSecret}` }, payload,
+        });
+        const changeCatalog = () => harness.resetEnv({ HAPPIER_PLANS__CONFIG: managed ? undefined : "cloud" });
+        if (!managed) changeCatalog();
+        const first = await post("claim", { sessionId: "first" });
+        expect(first.statusCode, first.body).toBe(200);
+        expect(first.json().supportsImageInput).toBe(managed ? undefined : true);
+        const now = Date.now();
+        expect((await post("close", { sessionId: "first", durationSeconds: 1, startedAtMs: now - 1_000, endedAtMs: now })).statusCode).toBe(200);
+        if (managed) changeCatalog();
+        const resumed = await post("claim", { sessionId: "resumed" });
+        expect(resumed.statusCode, resumed.body).toBe(200);
+        expect(resumed.json().supportsImageInput).toBe(managed ? undefined : true);
+    } finally {
         await app.close();
         await harness.close();
     }

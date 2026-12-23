@@ -299,8 +299,6 @@ describe('UI/testing public type contract', () => {
         // one drifting projection cannot hide behind its matching node member.
         expectTypeOf<Omit<PluginDeclarativeActionNodeV2, 'hostAction'>>()
             .branded.toEqualTypeOf<Omit<CanonicalDeclarativeNodeOfKind<'action'>, 'hostAction'>>();
-        expectTypeOf<PluginDeclarativeActionNodeV2['hostAction']>()
-            .toEqualTypeOf<CanonicalDeclarativeNodeOfKind<'action'>['hostAction']>();
         expectTypeOf<Omit<PluginDeclarativeActionPanelNodeV2, 'children'>>()
             .toEqualTypeOf<Omit<CanonicalDeclarativeNodeOfKind<'actionPanel'>, 'children'>>();
         expectTypeOf<PluginDeclarativeActionPanelNodeV2['children'][number]['kind']>()

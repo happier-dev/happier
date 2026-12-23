@@ -10,6 +10,7 @@ import {
 
 const ways: NonNullable<WelcomeEntryViewModel['ways']> = [
   {
+    id: 'email-login',
     index: 0,
     submit: 'Sign in with email',
     note: 'Your current Home won’t change',
@@ -21,6 +22,7 @@ const ways: NonNullable<WelcomeEntryViewModel['ways']> = [
     },
   },
   {
+    id: 'create-account',
     index: 1,
     submit: 'Create account',
     note: 'Nothing is created yet',
@@ -54,7 +56,7 @@ describe('WelcomeEntryView as one Home’s ways list', () => {
       <WelcomeEntryView
         model={model}
         compact={false}
-        chosenWay={{ index: 0 }}
+        chosenWay={{ id: ways[0]!.id }}
         interaction={{
           admission: {
             pendingActionId: 'welcome-way-email',

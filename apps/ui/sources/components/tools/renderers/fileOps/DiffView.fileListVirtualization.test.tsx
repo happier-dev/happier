@@ -22,7 +22,6 @@ installFileOpsRendererCommonModuleMocks({
             useSetting: (key: string) => {
                 if (key === 'showLineNumbersInToolViews') return false;
                 if (key === 'wrapLinesInDiffs') return true;
-                if (key === 'filesDiffFileListVirtualizationMinFiles') return 1;
                 return undefined;
             },
             useSessionReviewCommentsDrafts: () => [],
@@ -49,10 +48,10 @@ vi.mock('@/components/ui/code/diff/DiffFilesListView', () => ({
 
 vi.mock('@/components/ui/code/model/diff/diffViewModel', () => ({
     buildDiffBlocks: () => [],
-    buildDiffFileEntries: () => ([
-        { key: 'a', filePath: 'a.ts', added: 2, removed: 1, unifiedDiff: null, oldText: null, newText: null, kind: null },
-        { key: 'b', filePath: 'b.ts', added: 1, removed: 0, unifiedDiff: null, oldText: null, newText: null, kind: null },
-    ]),
+    buildDiffFileEntries: () => Array.from({ length: 20 }, (_, index) => ({
+        key: String(index), filePath: `file-${index}.ts`, added: 2, removed: 1,
+        unifiedDiff: null, oldText: null, newText: null, kind: null,
+    })),
 }));
 
 vi.mock('@/sync/domains/settings/settings', async (importOriginal) => {

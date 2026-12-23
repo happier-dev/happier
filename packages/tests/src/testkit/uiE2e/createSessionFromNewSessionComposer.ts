@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 
-import { gotoDomContentLoadedWithPathFallback, gotoDomContentLoadedWithRetries } from './pageNavigation';
+import { gotoDomContentLoadedWithPathFallback, gotoDomContentLoadedWithRetries, type NavigationOptions } from './pageNavigation';
 import { selectNewSessionAgent } from './selectNewSessionAgent';
 
 export type CreateSessionFromNewSessionComposerReadiness = 'route' | 'first-turn-reload-safe';
@@ -10,13 +10,15 @@ export type CreatedSessionFromNewSessionComposer = Readonly<{
   sessionHref: string;
 }>;
 
-type CreateSessionFromNewSessionComposerParams = Readonly<{
+type CreateSessionFromNewSessionComposerParams = NavigationOptions & Readonly<{
   page: Page;
   uiBaseUrl: string;
   machineId: string;
   prompt: string;
   agentId?: string;
   readiness?: CreateSessionFromNewSessionComposerReadiness;
+  newSessionUrl?: string;
+  confirmStart?: () => Promise<void>;
 }>;
 
 type MachineSelectionOpenResult = 'picker_open' | 'returned_to_new';
@@ -110,7 +112,7 @@ export async function selectCurrentPathCheckoutIfPresent(page: Page): Promise<vo
 }
 
 export async function openNewSessionMachineSelection(
-  params: Readonly<{
+  params: NavigationOptions & Readonly<{
     page: Page;
     uiBaseUrl: string;
     popoverWaitMs?: number;
@@ -146,6 +148,7 @@ export async function openNewSessionMachineSelection(
     pickerUrl.toString(),
     '/new/pick/machine',
     routeFallbackWaitMs,
+    params,
   );
 
   const startedAt = Date.now();
@@ -166,7 +169,7 @@ export async function openNewSessionMachineSelection(
 }
 
 export async function openNewSessionPathSelection(
-  params: Readonly<{
+  params: NavigationOptions & Readonly<{
     page: Page;
     uiBaseUrl: string;
     popoverWaitMs?: number;
@@ -193,6 +196,7 @@ export async function openNewSessionPathSelection(
     `${params.uiBaseUrl}/new/pick/path`,
     '/new/pick/path',
     routeFallbackWaitMs,
+    params,
   );
   await expect(pathInput).toHaveCount(1, { timeout: routeFallbackWaitMs });
 }
@@ -200,10 +204,16 @@ export async function openNewSessionPathSelection(
 export async function createSessionFromNewSessionComposer(
   params: CreateSessionFromNewSessionComposerParams,
 ): Promise<CreatedSessionFromNewSessionComposer> {
-  const { page, uiBaseUrl, machineId, prompt } = params;
+  const { page, uiBaseUrl, machineId, prompt, exactOrigin } = params;
 
-  await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}/new`, '/new');
-  const machineSelectionResult = await openNewSessionMachineSelection({ page, uiBaseUrl });
+  if (params.newSessionUrl) {
+    // Desktop docks this composer on Home, so the mounted control proves readiness, not the pathname.
+    await page.goto(params.newSessionUrl, { waitUntil: 'load', timeout: 120_000 });
+    await expect(visibleNewSessionComposer(page)).toHaveCount(1, { timeout: 120_000 });
+  } else {
+    await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}/new`, '/new', undefined, params);
+  }
+  const machineSelectionResult = await openNewSessionMachineSelection({ page, uiBaseUrl, ...(exactOrigin && { exactOrigin }) });
   const pickDeadlineMs = Date.now() + 120_000;
   while (true) {
     const clickResult = await clickFirstMachineMatch(page, machineId);
@@ -229,7 +239,7 @@ export async function createSessionFromNewSessionComposer(
     await page.waitForTimeout(250);
   }
 
-  await page.waitForURL((url) => url.pathname.endsWith('/new'), { timeout: 60_000 });
+  // The selected Machine can return to the docked composer on its host screen.
   const newSessionComposer = visibleNewSessionComposer(page);
   await expect(newSessionComposer).toHaveCount(1, { timeout: 60_000 });
   await selectCurrentPathCheckoutIfPresent(page);
@@ -238,6 +248,7 @@ export async function createSessionFromNewSessionComposer(
   await newSessionComposer.fill(prompt);
   await expect(page.getByTestId('new-session-composer-send')).toHaveCount(1, { timeout: 60_000 });
   await page.getByTestId('new-session-composer-send').click();
+  await params.confirmStart?.();
 
   const sessionComposerTextarea = page.locator('textarea[data-testid="session-composer-input"]:visible');
   const sessionComposer = page.getByTestId('session-composer-input');

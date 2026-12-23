@@ -39,7 +39,7 @@ it('completes an admitted person-only Review without mistaking its empty executa
   expect(prepare(unadmitted)).toEqual({ kind: 'failed', errorCode: 'action_failed' });
   const failedReviewer = { key: 'reviewer-2', ok: false, errorCode: 'engine_unavailable',
     details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
-  expect(prepare({ ...receipt, results: [failedReviewer] })).toEqual({ kind: 'failed', errorCode: 'engine_unavailable', noRunsLaunched: true });
+  expect(prepare({ ...receipt, results: [failedReviewer] })).toEqual({ kind: 'failed', errorCode: 'engine_unavailable', value: failedReviewer.details, noRunsLaunched: true });
 
   const partial = prepare({ ...receipt, results: [{ key: 'reviewer-1', ok: true, result: { runId: 'native-review' } }, failedReviewer] });
   expect(partial).toMatchObject({ kind: 'awaiting', state: { awaitedRuns: [{ key: 'reviewer-1', runId: 'native-review' }] } });
@@ -55,11 +55,11 @@ it('completes an admitted person-only Review without mistaking its empty executa
 it('retains the failed launch beside the exact completed detached Plan after a receipt round-trip', async () => {
   const completion = getActionSpec('subagents.plan.start').completion;
   if (!completion) throw new Error('Expected Plan completion declaration');
+  const details = withExecutionRunStartFailureDetails(undefined, 'noRunCreated');
   const receipt = {
     intent: 'plan', sessionId: null, results: [
       { key: 'eligible', ok: true, result: { runId: 'native-plan' } },
-      { key: 'unavailable', ok: false, errorCode: 'engine_unavailable',
-        details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') },
+      { key: 'unavailable', ok: false, errorCode: 'engine_unavailable', details },
     ],
   };
   const prepared = prepareActionCompletionV1(completion, { ok: true, result: receipt });
@@ -78,7 +78,7 @@ it('retains the failed launch beside the exact completed detached Plan after a r
     plans: [{ key: 'eligible', runId: 'native-plan', value: 'keep this Plan' }],
     perEngineOutcome: [
       { key: 'eligible', runId: 'native-plan', outcome: 'completed' },
-      { key: 'unavailable', outcome: 'launch_failed', errorCode: 'engine_unavailable' },
+      { key: 'unavailable', outcome: 'launch_failed', errorCode: 'engine_unavailable', details },
     ],
   } });
 });

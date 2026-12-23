@@ -166,5 +166,5 @@ describe('AE.P02.F8 shared child consent (BUILT-H1)', () => {
       && typeof event.userText === 'string' && event.userText.includes(editedPrompt))).toEqual([]);
     expect(await actor.executeAsPerson('approval.request.decide', { artifactId: reask.artifactId, decision: 'reject' }))
       .toMatchObject({ ok: true });
-  }, 0);
+  });
 });

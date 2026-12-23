@@ -133,6 +133,7 @@ function toLocalOnlyEntry(entry: AgentActivityLocalEntry): AgentActivityEntry {
         runId: entry.runId,
         sidechainId: entry.sidechainId,
         subagentId: entry.subagentId ?? entry.id,
+        ...(entry.crewRowId ? { crewRowId: entry.crewRowId } : {}),
         attentionKinds: entry.attentionKinds,
     };
 }
@@ -160,6 +161,7 @@ function toMergedEntry(
         runId: local.runId ?? headline.runId,
         sidechainId: local.sidechainId ?? headline.sidechainId,
         subagentId: local.subagentId ?? local.id,
+        ...(local.crewRowId ? { crewRowId: local.crewRowId } : {}),
         // Tied to the RESOLVED status, not to the local observation alone. `resolveMergedStatus`
         // already refuses to let a local `waiting` overrule a terminal headline; carrying the
         // attention through anyway would leave a finished row still asking someone to answer.

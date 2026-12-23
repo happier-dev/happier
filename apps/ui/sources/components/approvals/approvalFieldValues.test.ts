@@ -4,12 +4,62 @@ import { describeApprovalActionFields, describeApprovalRequestFields, projectApp
 import { resolveAcknowledgedActionInverse } from './actionResultFacts';
 import { readApprovalPreviewSummary } from './actionApprovalPresentation';
 import { readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatHappierDataBytes, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { resolveApprovalRequestTitle } from './approvalRequestTitle';
+import { resolveTargetApprovalDisplayStatus } from './approvalStatusLabel';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { t } from '@/text';
+import { resolveActionTitleKey } from '@/text/translations/actionTitleKeys';
+
+it('names the Action, who uses it and the answer when a rule change asks for approval', () => {
+    const rows = (actionArgs: Record<string, unknown>) => describeApprovalActionFields({ actionId: 'actions.policy.set', actionArgs }).rows
+        .map(row => row.kind === 'value' ? [row.path, row.title, row.value, ...(row.technical ? ['technical'] : [])] : [row.path]);
+    expect(rows({ actionId: 'review.start', audience: 'cli', mode: 'ask_first' })).toEqual([
+        ['actionId', t('actionPicker.actionId'), t(resolveActionTitleKey('review.start')!)],
+        ['actionId.exact', t('actionPicker.actionId'), 'review.start', 'technical'],
+        ['audience', 'Used by', t('settingsActions.targets.cli.title')],
+        ['mode', 'Rule', t('settingsActions.modes.askFirst')],
+    ]);
+    // An installed plugin's Action has no host title: its exact id stays.
+    expect(rows({ actionId: 'acme.tools/deploy', audience: 'agent', mode: 'allowed' })[0]).toEqual(
+        ['actionId', t('actionPicker.actionId'), 'acme.tools/deploy']);
+    // Two Actions share a name: the card still tells them apart.
+    const [view, workspace] = ['browser.view.open', 'browser.workspace.open'].map(actionId => rows({ actionId, audience: 'agent', mode: 'allowed' }));
+    expect(view![0]).toEqual(workspace![0]);
+    expect(view![1]![2]).toBe('browser.view.open');
+    expect(workspace![1]![2]).toBe('browser.workspace.open');
+});
+
+it('names the App a contributed Action runs in, and reads as Not run when nothing started', () => {
+    const request = { kind: 'plugin_target_action' as const, input: {}, secretInputPaths: [] };
+    const app = (deviceLabel: string | null) => describeApprovalRequestFields({ ...request, answeringApp: { id: 'socket-1', deviceLabel } }).rows
+        .find(row => row.path === 'answeringApp');
+    expect(app('Studio Mac')).toEqual({ kind: 'value', path: 'answeringApp', title: t('settingsKeyboard.groupApp'), value: 'Studio Mac' });
+    expect(app(null)).toMatchObject({ value: t('common.unknown') });
+    expect(describeApprovalRequestFields(request).rows.some(row => row.path === 'answeringApp')).toBe(false);
+    const failed = { executedAtMs: 1, ok: false, errorCode: 'client_not_available', error: 'client_not_available' };
+    expect(resolveTargetApprovalDisplayStatus({ status: 'failed', execution: { ...failed, effectAttempted: false } })).toBe('not_run');
+    expect(resolveTargetApprovalDisplayStatus({ status: 'failed', execution: failed })).toBe('failed');
+});
+
+it('names the app\'s own audience, and what the default is only where the request can tell', () => {
+    const read = (actionArgs: Record<string, unknown>, path: string) => {
+        const row = describeApprovalActionFields({ actionId: 'actions.policy.set', actionArgs }).rows.find(entry => entry.path === path);
+        return row?.kind === 'value' ? row.value : null;
+    };
+    const useDefault = t('settingsActions.modes.useDefault');
+    expect(read({ actionId: 'review.start', audience: 'ui', mode: 'allowed' }, 'audience')).toBe('In the app');
+    // A read is allowed and changing an Action rule asks: each default names its own answer.
+    expect(read({ actionId: 'actions.policy.get', audience: 'cli', mode: 'default' }, 'mode')).toBe(joinHappierFacts(useDefault, t('settingsActions.modes.allowed')));
+    expect(read({ actionId: 'actions.policy.set', audience: 'cli', mode: 'default' }, 'mode')).toBe(joinHappierFacts(useDefault, t('settingsActions.modes.askFirst')));
+    // A Session rule inherits the Account's answer, and a plugin's Action or an unnamed audience has none here.
+    expect(read({ actionId: 'actions.policy.get', audience: 'cli', mode: 'default', session: { sessionId: 's1' } }, 'mode')).toBe(useDefault);
+    expect(read({ actionId: 'acme.tools/deploy', audience: 'cli', mode: 'default' }, 'mode')).toBe(useDefault);
+    expect(read({ actionId: 'review.start', audience: 'rpc', mode: 'default' }, 'mode')).toBe(useDefault);
+});
 
 it('names the plugin Event and its check in approval details and the generated Inbox title', () => {
     const actionId = WORKFLOW_TRIGGER_ADD_ACTION_ID;

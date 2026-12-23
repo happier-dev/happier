@@ -108,8 +108,9 @@ export type MarkdownCodeEditorFieldProps = Readonly<{
     modeControl?: HappierMarkdownEditorModeControl;
 }>;
 
-const TOOLBAR_SLOT_STYLE = { flex: 1, minWidth: 0, overflow: 'hidden' } as const;
-const MODE_MENU_SLOT_STYLE = { flexShrink: 0 } as const;
+const TOOLBAR_SLOT_STYLE = { flex: 1, minWidth: 0 } as const;
+// One key tall, so the switch stands centred on the toolbar's last line however many lines it wraps to.
+const MODE_MENU_SLOT_STYLE = { flexShrink: 0, minHeight: EDITOR_ACCESSORY_KEY_SIZE, justifyContent: 'center' } as const;
 const TOOLBAR_SPACER_STYLE = { flex: 1, minHeight: EDITOR_ACCESSORY_KEY_SIZE } as const;
 
 export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
@@ -252,9 +253,9 @@ export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
                     testID={props.testID ? `${props.testID}:header` : undefined}
                     style={{
                         flexDirection: 'row',
-                        alignItems: 'center',
-                        // Toolbar takes the leftmost flexible space; dropdown stays
-                        // pinned to the right and visible at any container width.
+                        // The toolbar wraps in the leftmost flexible space; the switch stays pinned to the
+                        // right, on the toolbar's last line, at any container width.
+                        alignItems: 'flex-end',
                         justifyContent: 'flex-end',
                         gap: 8,
                         // On the canvas the toggle keeps the text's edge; inside a section it keeps the box's inset.
@@ -278,7 +279,7 @@ export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
                         // tall so the header height holds across mode switches.
                         <View style={TOOLBAR_SPACER_STYLE} />
                     )}
-                    {/* The mode menu keeps its width; the chips scroll (and clip) beside it on a narrow column. */}
+                    {/* The mode menu keeps its width; on a narrow column the keys wrap beside it. */}
                     {modeMenuInHeader ? (
                         <View style={MODE_MENU_SLOT_STYLE}>
                             <MarkdownEditModeMenu

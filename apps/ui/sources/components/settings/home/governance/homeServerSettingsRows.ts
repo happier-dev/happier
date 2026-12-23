@@ -61,7 +61,7 @@ export function isHomeServerSettingsEntry(entry: HomeSettingEntryV1): boolean {
     if (entry.editable !== 'home') return false;
     const declaration = entry.declaration;
     if (!declaration) return false;
-    if (isHomeSignInPlatformSetting(declaration)) return false;
+    if (isHomeSignInPlatformSetting({ group: declaration.group, key: entry.key })) return false;
     switch (declaration.section) {
         case 'server':
         case 'runtime':

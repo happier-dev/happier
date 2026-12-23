@@ -169,10 +169,10 @@ Full guide: [Model and agent selection](/agents/model-and-engine-selection).
 
 It has two doors that open the same page:
 
-- select **Machines** in the desktop or web rail to open the page beside the machine list. The icon stays selected while you are there. Hover over the pinned icon to preview the fleet.
-- **Settings → Machines** opens the same machine list and the same machine page beside the Settings column
+- Select **Machines** in the desktop or web rail to open the page beside the list of machine names and their status. The icon stays selected while you are there. Hover over the pinned icon to preview the fleet.
+- **Settings → Machines** opens the same machine page beside the Settings column. The list includes labelled readings for machines that report resources.
 
-Nothing else differs between the two doors, and links inside the page stay in the door you came through. Pages that set machines up — adding a machine, machine defaults, this computer, machine pools and machine recipes — live only in Settings. Machine links from elsewhere in the app (Boards, System status, a session's details, runs, Home) open the rail door. The command palette also has a **Machines** command.
+Links inside the page stay in the door you came through. Pages that set machines up — adding a machine, machine defaults, this computer, machine pools and machine recipes — live only in Settings. Machine links from elsewhere in the app (Boards, System status, a session's details, runs, Home) open the rail door. The command palette also has a **Machines** command.
 
 A machine's page opens on what it is doing — its project work, runs and recent sessions — followed by **This machine**: **Sharing**, **Agents**, **Terminal**, **Connection**, **Tools**, **Doctor** and **Details** each open their own page with a back arrow, in either door. Old `/machine/<id>` links open the same machine through the rail door.
 
@@ -189,7 +189,7 @@ On a machine running Happier 0.3, its page opens with live resources while you l
 
 When a machine is short on memory, open its Vitals to **Review processes**. If you can manage the machine and its Memory Guard is off, you can also turn it on there. A disk that needs attention offers **Free up space** for that volume.
 
-Choose **1 h**, **24 h** or **7 d** of history; the machine keeps seven days itself and nothing is stored on the server. **Using the most** lists the four things Happier started that use the most memory — a session, a terminal, a service — then **Happier in total** and **Everything else** on the machine; it and its count open the **Processes** tab. **More from** lists the battery, GPU, thermal state and system limits the machine reports, and nothing it cannot report. When the machine stops answering, its last figures stay with **As of** and **Retry**; offline, the page shows what it last reported.
+Choose **1 h**, **24 h** or **7 d** of history. The machine retains seven days locally. **Using the most** lists the four things Happier started that use the most memory — a session, a terminal, a service — then **Happier in total** and **Everything else** on the machine. Select it or its count to open the **Processes** tab. Open **More from** to see the battery, GPU, thermal state and system limits the machine reports. On Linux, file watch usage is measured while this section is open. When the machine stops answering, its last figures stay with **As of** and **Retry**. Offline, the page shows what it last reported.
 
 **Alerts** holds the machine's rules — short on memory, disk nearly full, CPU busy for a long time — each off until you turn it on, with how long a state must hold before it counts. Alert rules are saved on the machine. When a state holds, you get one notification and one line in the Inbox under **Machines** that opens the right tab (Processes for memory and CPU, Storage for a disk); when it recovers, one quiet line says so. **Tell me when &lt;machine&gt; goes offline** is a setting of your account, off by default; on a machine someone shares with you, offline alerts go to its owner.
 
@@ -236,7 +236,7 @@ The **Guard** tab controls which idle work Happier may stop on the machine. Slee
 
 The first row of the machine list, **Overview**, compares every machine as a **List** (a table) or a **Grid** (one card per machine). The choice is remembered on this device and is also the searchable setting **All machines view**.
 
-Each online machine that reports its resources shows a **Machine summary**: CPU in use, and the memory and disk it has free, as **Sparklines** (the default: the last five minutes of CPU and memory, plus a disk level), **Bars**, **Numbers** or **Rings**. A metric that needs you takes its colour; healthy figures stay plain. Hover or focus an instrument for its exact reading. Choose the style and which metrics show — CPU, Memory, Disk, Network, or none for names only — from the popover's **⋯ → Customize summary** or **Settings → Appearance → Machine summary**. The choice is saved on this device and applies to the popover, the machine list and All machines at once. Figures are live only while one of those surfaces is open. A machine running an older Happier says so instead of showing figures.
+Each online machine that reports resources can show a **Machine summary**. In the popover and the **Settings → Machines** list, short meters show how much CPU, memory and disk the machine is using. The desktop rail list shows machine names and status. In All machines, choose **Sparklines** (the default), **Bars**, **Numbers** or **Rings**. Hover or focus a meter or figure for its exact reading. Use the popover's **⋯ → Customize summary** or **Settings → Appearance → Machine summary** to choose which metrics show. The device remembers your choices. Readings update while the surface displaying them is open.
 
 ## Machine installables
 

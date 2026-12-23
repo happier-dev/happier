@@ -204,6 +204,7 @@
   "plugins.sentry.ui.lastObservation": "Letzte Beobachtung wird angezeigt",
   "plugins.sentry.ui.sentryNow": "Sentry jetzt",
   "plugins.sentry.ui.spread.users": "Betroffene Benutzer",
+  "plugins.sentry.ui.spread.issueLifetime": "Seit dem ersten Auftreten",
   "plugins.sentry.ui.spread.trend": "Ereignisse pro Stunde",
   "plugins.sentry.ui.spread.window": "Letzte 24 Stunden",
   "plugins.sentry.ui.noTagValues.description": "Sentry hat für diesen Tag bei diesem Problem keine Werte aufgezeichnet.",

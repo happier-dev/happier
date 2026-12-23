@@ -8,7 +8,7 @@ import type { HappierLayoutChangeEvent, HappierStyleProp } from '../portableType
 import {
   HappierCollectionDetailWidthContext,
   HappierCollectionLayoutContext,
-  HappierListPanePushesContext,
+  HappierListPaneContext,
   resolveHappierCollectionLayoutState,
 } from './collectionLayout.js';
 import {
@@ -137,6 +137,8 @@ export function HappierListDetailLayout({
   const listVisible = !detailActive || split !== null || stackedPane === 'list';
   const detailVisible = idle || (detailActive && (split !== null || stackedPane === 'detail'));
   const detailIsPage = layout?.mode === 'stacked' && detailVisible && !listVisible;
+  const pushes = layout?.mode === 'stacked';
+  const listPane = useMemo(() => ({ pushes }), [pushes]);
   const listPaneRef = useRef<View>(null);
   const detailPaneRef = useRef<View>(null);
   useStackedBackFocusReturn(listPaneRef, detailPaneRef, listVisible);
@@ -153,9 +155,9 @@ export function HappierListDetailLayout({
           style={[fillStyle, listStyle, { flex: split?.listRatio ?? 1 }, !listVisible && hiddenStyle]}
         >
           {/* Each pane is the frame its own bottom bar floats over (a rail's selection bar stands under the rail). */}
-          <HappierListPanePushesContext.Provider value={layout?.mode === 'stacked'}><HappierPageBarFrameProvider>
+          <HappierListPaneContext.Provider value={listPane}><HappierPageBarFrameProvider>
             {typeof list === 'function' ? list(layout) : list}
-          </HappierPageBarFrameProvider></HappierListPanePushesContext.Provider>
+          </HappierPageBarFrameProvider></HappierListPaneContext.Provider>
         </View>
         {split && resize.canResize && labels && availableWidth !== null ? <HappierResizeHandle
           // It resizes the list's trailing edge and its target reaches past that seam over the detail, so it sits in this

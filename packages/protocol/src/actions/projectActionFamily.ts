@@ -23,7 +23,8 @@ import {
 import { ProjectComputeExecEnvV1Schema } from '../workspaces/projectComputeEnvV1.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { ProjectComputeExecResultV1Schema, ProjectSetupConsentRequiredV1Schema, type ProjectSetupConsentRequiredV1 } from './projectComputeExecResultV1.js';
+export { ProjectSetupConsentRequiredV1Schema, type ProjectSetupConsentRequiredV1 } from './projectComputeExecResultV1.js';
 export { ProjectSetupConsentFailureDetailsV1Schema, ProjectSetupConsentScopeV1Schema,
   type ProjectSetupConsentFailureDetailsV1, type ProjectSetupConsentScopeV1 } from './projectSetupConsentFailure.js';
 import { PROJECT_ACTION_IDS_V1, PROJECT_FINITE_ACTION_RPC_METHODS_V1, isProjectFiniteActionIdV1, type ProjectActionIdV1 } from './projectActionIdsV1.js';
@@ -39,11 +40,6 @@ export function isRequesterProjectExecutionActionV1(actionId: string): actionId 
 
 const nonempty = lazyZodSchema(() => z.string().check(z.minLength(1)));
 const workspace = lazyZodSchema(() => WorkspaceAddressV1Schema);
-export const ProjectSetupConsentRequiredV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('pendingApproval'), code: z.enum(['project_setup_consent_required', 'project_setup_effect_changed']), reviewedEffectDigest: nonempty,
-  consentScope: z.optional(ProjectSetupConsentScopeV1Schema),
-}));
-export type ProjectSetupConsentRequiredV1 = z.infer<typeof ProjectSetupConsentRequiredV1Schema>;
 export type ProjectSetupConsentFailureV1 = Readonly<{
   ok: false;
   errorCode: ProjectSetupConsentFailureDetailsV1['code'];
@@ -276,10 +272,6 @@ function bindProjectComputeExecCliInput(raw: unknown): Record<string, unknown> {
   if (input.memoryDemand !== undefined) result.memoryDemand = input.memoryDemand;
   return result;
 }
-// Refusal and pre-launch failure use the incumbent ActionExecuteFailure envelope;
-// they cannot masquerade as successful launch evidence for generic completion.
-const finiteResult = lazyZodSchema(() => z.union([ProjectCommandActionOutputV1Schema, ProjectSetupConsentRequiredV1Schema]));
-export const ProjectComputeExecResultV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(finiteResult));
 export const PROJECT_ACTION_OUTPUT_SCHEMAS_V1: Readonly<{
     'projects.pages.list': typeof ProjectPagesListOutputV1Schema;
     'projects.trust.list': z.ZodMiniObject<{
@@ -294,8 +286,8 @@ export const PROJECT_ACTION_OUTPUT_SCHEMAS_V1: Readonly<{
         status: z.ZodMiniEnum<{ "removed": "removed"; "notFound": "notFound"; "conflict": "conflict"; "refused": "refused" }>;
     }, z.core.$strict>;
     'projects.prepare': typeof ProjectPrepareResultV1Schema;
-    'projects.script.run': typeof finiteResult;
-    'projects.compute.exec': typeof finiteResult;
+    'projects.script.run': typeof ProjectComputeExecResultV1Schema;
+    'projects.compute.exec': typeof ProjectComputeExecResultV1Schema;
 }> = {
   'projects.pages.list': ProjectPagesListOutputV1Schema,
   'projects.trust.list': lazyZodSchema(() => z.strictObject({ trust: z.array(z.strictObject({
@@ -303,8 +295,9 @@ export const PROJECT_ACTION_OUTPUT_SCHEMAS_V1: Readonly<{
   })) })),
   'projects.trust.revoke': lazyZodSchema(() => z.strictObject({ project: QualifiedProjectTrustProjectV1Schema, status: z.enum(['removed', 'notFound', 'conflict', 'refused']) })),
   'projects.prepare': ProjectPrepareResultV1Schema,
-  'projects.script.run': finiteResult,
-  'projects.compute.exec': finiteResult,
+  // Deferred: this family can load while the completion schemas below that result are still initializing.
+  'projects.script.run': lazyZodSchema(() => ProjectComputeExecResultV1Schema),
+  'projects.compute.exec': lazyZodSchema(() => ProjectComputeExecResultV1Schema),
 } as const;
 
 // What a person reads in Settings, approvals and the form. Agents read `description`.
@@ -380,8 +373,7 @@ function row<const Id extends ProjectActionIdV1>(id: Id) {
       executionPlacementForInput: (input: unknown) => isProjectSetupTrustRequestV1(id, input) ? 'account' as const : 'machine' as const } : {}),
     ...(id === 'projects.compute.exec' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     ...(id === 'projects.script.run' ? {
-      approvalPolicy: { requesterAppReview: (input: unknown, caller: Readonly<{ kind: string }> | undefined) => {
-        if (caller?.kind !== 'session') return false;
+      approvalPolicy: { requesterAppReview: (input: unknown) => {
         const script = PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.script.run'].safeParse(input);
         if (!script.success) return false;
         const { workspace, selection, choice } = script.data;
@@ -389,7 +381,9 @@ function row<const Id extends ProjectActionIdV1>(id: Id) {
           && choice.destination.machineId !== workspace.machineId;
       } },
     } : {}),
-    originalExecution: { accountRoot: 'allowed' }, title: PROJECT_ACTION_COPY[id][0],
+    originalExecution: { accountRoot: 'allowed',
+      ...(isRequesterProjectExecutionActionV1(id) ? { machineAdmission: 'requester_use' as const } : {}) },
+    title: PROJECT_ACTION_COPY[id][0],
     approvalPresentation: {
       ...(id === 'projects.script.run' || id === 'projects.compute.exec' ? { referenceForField: (path: string, value: unknown, input: unknown) => {
         if (typeof value !== 'string') return undefined;

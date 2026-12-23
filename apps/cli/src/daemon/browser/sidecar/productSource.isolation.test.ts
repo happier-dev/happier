@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { BrowserCommandV1, BrowserEventV1, MachineVitalsSampleV1 } from '@happier-dev/protocol';
+import type { BrowserCommandV1, BrowserEventV1 } from '@happier-dev/protocol';
 import { describe, expect, it } from 'vitest';
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
 
@@ -91,9 +91,7 @@ describe('product browser session isolation', () => {
             },
         });
         try {
-            const factoryInput = { machineId: 'machine', readMachineMemory: (): MachineVitalsSampleV1['memory'] => ({ reported: true,
-                totalBytes: 8 * 1024 ** 3, availableBytes: 8 * 1024 ** 3, usedBytes: 0,
-                pressure: { level: 'calm', source: 'none' } }) };
+            const factoryInput = { machineId: 'machine' };
             const result = await factory(factoryInput);
             expect(result.ok).toBe(true);
             if (!result.ok) return;

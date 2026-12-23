@@ -11,6 +11,8 @@ import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/
 import { agentColumnFacts } from './agentColumnAdapter';
 
 import {
+    resolveAgentCollectionGroups,
+    resolveAgentNeedsPlaceholderCount,
     buildAgentCollection,
     isCommandAgentDefinition,
     resolveAgentRowAttention,
@@ -109,6 +111,53 @@ describe('buildAgentCollection', () => {
         expect(collection.onMachine.map((row) => row.status)).toEqual(['unknown', 'unknown']);
     });
 
+    it('lists no unchecked Agent as on the machine while its check runs, keeping the open Agent named', () => {
+        const collection = buildAgentCollection({
+            entries: [entry('claude'), entry('codex'), entry('gemini')],
+            agents: [agent('codex', 'checking', { installed: true })],
+            inventoryStatus: 'loading',
+            selectedAgentId: 'claude',
+            query: '',
+        });
+        // Codex is published as installed; Gemini has no answer yet; Claude is the open Agent.
+        expect(collection.onMachine.map((row) => row.key)).toEqual(['claude', 'codex']);
+        expect(collection.waiting.map((row) => row.key)).toEqual(['gemini']);
+        expect(collection.available).toEqual([]);
+    });
+
+    it.each(['ready', 'offline', 'error'] as const)('stops waiting once the inventory settles as %s', (inventoryStatus) => {
+        const collection = buildAgentCollection({ entries: [entry('gemini')], agents: [], inventoryStatus, query: '' });
+        expect(collection.waiting).toEqual([]);
+        expect(collection.onMachine.map((row) => row.status)).toEqual(['unknown']);
+    });
+
+    it('gives every layout one waiting group while unchecked Agents wait, never listing them as on the machine', () => {
+        const waitingCollection = buildAgentCollection({
+            entries: [entry('claude'), entry('codex'), entry('gemini')],
+            agents: [agent('codex', 'checking', { installed: true })],
+            inventoryStatus: 'loading', selectedAgentId: 'claude', query: '',
+        });
+        const groups = resolveAgentCollectionGroups(waitingCollection, 'devbox');
+        expect(groups.map((group) => [group.key, group.rows.map((row) => row.key)])).toEqual([
+            ['onMachine', ['claude', 'codex']], ['available', []], ['waiting', ['gemini']],
+        ]);
+        // Without a Machine the page groups by enablement, and the unchecked Agent still waits rather than vanishing.
+        expect(resolveAgentCollectionGroups(waitingCollection, null).find((group) => group.key === 'waiting')?.rows.map((row) => row.key))
+            .toEqual(['gemini']);
+        for (const inventoryStatus of ['offline', 'error'] as const) {
+            const settled = buildAgentCollection({ entries: [entry('gemini')], agents: [], inventoryStatus, query: '' });
+            expect(resolveAgentCollectionGroups(settled, 'devbox').map((group) => [group.key, group.rows.length]))
+                .toEqual([['onMachine', 1], ['available', 0], ['waiting', 0]]);
+        }
+    });
+
+    it('holds a Needs you placeholder only for sign-ins already known to be unverified, never on a guess', () => {
+        const healthy = buildAgentCollection({ entries: [entry('codex')], agents: [agent('codex', 'ready')], inventoryStatus: 'loading', query: '' });
+        expect(resolveAgentNeedsPlaceholderCount(healthy)).toBe(0);
+        const unverified = buildAgentCollection({ entries: [entry('codex')], agents: [agent('codex', 'needsSignIn', { signInTrouble: undefined })], query: '' });
+        expect(resolveAgentNeedsPlaceholderCount(unverified)).toBe(1);
+    });
+
     it('filters both groups by name without changing the total', () => {
         const collection = buildAgentCollection({
             entries: [entry('claude'), entry('cursor'), entry('codex')],
@@ -176,6 +225,17 @@ describe('buildAgentCollection · registry definitions', () => {
         expect(collection.onMachine.map((row) => [row.key, row.status])).toEqual([['claude', 'ready'], [`definition:${goose.id}`, 'needsSignIn']]);
         expect(collection.available.map((row) => [row.entry.title, row.status, row.definition?.id])).toEqual([['Mistral Vibe', 'installsOnFirstUse', vibe.id]]);
         expect(collection.total).toBe(3);
+    });
+
+    it('holds an unanswered registry agent as waiting while the check runs, then lands it once', () => {
+        const goose = registry('goose', 'goose');
+        const definitions = [{ definition: goose, entry: definitionEntry('goose') }];
+        const waiting = buildAgentCollection({ entries: [], agents: [], definitions, inventoryStatus: 'loading', query: '' });
+        expect(waiting.waiting.map((row) => row.key)).toEqual([`definition:${goose.id}`]);
+        expect([...waiting.onMachine, ...waiting.available]).toEqual([]);
+        const settled = buildAgentCollection({ entries: [], agents: [], definitions, inventoryStatus: 'ready', query: '' });
+        expect(settled.waiting).toEqual([]);
+        expect(settled.available.map((row) => [row.key, row.status])).toEqual([[`definition:${goose.id}`, 'installsOnFirstUse']]);
     });
 
     it('keeps "Custom agents" to agents started from a command', () => {

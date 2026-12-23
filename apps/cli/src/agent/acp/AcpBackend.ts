@@ -96,7 +96,7 @@ import type { AcpPermissionHandler } from './permissions/acpPermissionHandler';
 import { AcpReplayCapture, type AcpReplayEvent } from './history/acpReplayCapture';
 import { createAcpFilteredStdoutReadable, type DroppedStdoutLine } from './createAcpFilteredStdoutReadable';
 import { createAcpNdJsonStream } from './createAcpNdJsonStream';
-import { bindHolderReplayRecord, carryHolderReplayRange, getHolderReplayRange, getHolderReplayRecord } from '@/subprocess/supervision/sessionHolderReplayPosition';
+import { bindHolderReplayRecord, carryHolderReplayRange, getHolderReplayRange, getHolderReplayRecord } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
 import { createEventShapeLoggerForLog } from '@/diagnostics/eventShapeForLog';
 import { buildTokenCountAgentMessageFromUsageObservation } from '@/usage/legacy/legacyUsageTransport';
 import {
@@ -109,6 +109,7 @@ import {
   createAcpClientFsMethods,
   isAcpFsEnabled,
 } from './fs/acpClientFsMethods';
+import { buildAcpModelPickerMetadata } from './connection/acpModelPickerMetadata';
 import {
   makeAbortError,
   resolveIdleWithoutAssistantMessageTimeoutMs,
@@ -1691,12 +1692,11 @@ export class AcpBackend implements CatalogAcpBackend {
       // timeout, disconnect, or transport failure is therefore ambiguous and must not trigger
       // another request on this connection. The existing catch path cleans up the ambiguous
       // connection/process before a caller may explicitly choose a fresh start attempt.
+      const pickerMetadata = buildAcpModelPickerMetadata(this.options.parameterizedModelPicker);
       const newSessionRequest: NewSessionRequest = {
         cwd: this.options.cwd,
         mcpServers: this.buildAcpMcpServersForSessionRequest(),
-        ...(typeof this.options.parameterizedModelPicker === 'boolean'
-          ? { _meta: { parameterizedModelPicker: this.options.parameterizedModelPicker } }
-          : {}),
+        ...(pickerMetadata ? { _meta: pickerMetadata } : {}),
       };
 
       logger.debug(`[AcpBackend] Creating new session...`);
@@ -3723,6 +3723,7 @@ export class AcpBackend implements CatalogAcpBackend {
       ? await this.options.prepareSessionModels(response)
       : readSessionModelStateFromSessionResponse(response, this.options.projectModel);
     const observedCatalog = returnedState !== null;
+    let fromLegacyAcknowledgement = false;
     // Legacy ACP set_model acknowledges success with an object containing only
     // optional metadata. It does not have to repeat the session/new catalog.
     if (
@@ -3735,6 +3736,7 @@ export class AcpBackend implements CatalogAcpBackend {
       && !('models' in response)
       && this.sessionModelState?.availableModels.some((model) => model.id === normalizedModelId)
     ) {
+      fromLegacyAcknowledgement = true;
       returnedState = { ...this.sessionModelState, currentModelId: normalizedModelId };
     }
     if (
@@ -3777,7 +3779,9 @@ export class AcpBackend implements CatalogAcpBackend {
       throw new Error('ACP session/set_model returned a different current model');
     }
     const catalogChanged = returnedState.availableModels !== this.sessionModelState?.availableModels;
-    this.sessionModelState = returnedState;
+    this.sessionModelState = fromLegacyAcknowledgement
+      ? { ...returnedState, currentModelEvidence: 'request_ack' }
+      : returnedState;
     this.emit(observedCatalog
       ? { type: 'event', name: 'session_models_state', payload: returnedState }
       : { type: 'event', name: 'current_model_update', payload: {

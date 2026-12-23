@@ -1,5 +1,6 @@
 import { replacePersistentUiStateForTest, PersistedPaneScopesSchema } from '@/dev/testkit/harness/persistentUiState';
 import { paneUiState } from '@/sync/domains/state/filePaneUiState';
+import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,6 +21,8 @@ import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers'
 
 installDisconnectedServerSocketBoundary();
 let pathname = '/session/s1';
+let urlParams: Record<string, string> = {};
+let resetRouterParams = () => {};
 const setParams = vi.fn();
 const pendingRequests: string[] = [];
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
@@ -32,7 +35,9 @@ installSessionShellCommonModuleMocks({
     },
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        return createExpoRouterMock({ pathname: () => pathname, router: { push: vi.fn(), back: vi.fn(), replace: vi.fn(), setParams } }).module;
+        const router = createExpoRouterMock({ pathname: () => pathname, params: () => urlParams, router: { push: vi.fn(), back: vi.fn(), replace: vi.fn(), setParams } });
+        resetRouterParams = router.resetParams;
+        return router.module;
     },
     storage: async importOriginal => importOriginal(),
 });
@@ -70,6 +75,7 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
 const { SessionView } = await import('./SessionView');
 let pane: ReturnType<typeof useAppPaneScope>;
 
@@ -82,16 +88,21 @@ function Wrapper({ children }: React.PropsWithChildren) {
     return <InjectedAuthProvider credentials={account.credentials}><AppPaneProvider><PaneProbe />{children}</AppPaneProvider></InjectedAuthProvider>;
 }
 
-async function renderSessionView(paneUrlState?: React.ComponentProps<typeof SessionView>['paneUrlState']) {
-    return renderScreen(<SessionView id="s1" routeServerId={account.home.id} paneUrlState={paneUrlState} />, { wrapper: Wrapper });
+async function renderSessionView() {
+    return renderScreen(<SessionView id="s1" routeServerId={account.home.id} />, { wrapper: Wrapper });
 }
 
 describe('SessionView (right pane auto-open)', () => {
     beforeEach(async () => {
         pathname = '/session/s1';
+        urlParams = {};
+        // The router keeps the params a Session wrote to its address.
+        resetRouterParams();
         setParams.mockClear();
         pendingRequests.length = 0;
         previousStorage = storage.getState();
+        // The web App loads its saved drafts before it restores the Account.
+        await prepareSessionDraftPersistenceStorage();
         await loadSyncSingletonForTests();
         account = await restoreServerAccountForTest({ serverUrl: 'https://session-right-pane.test', accountId: 'pane-account', request: async (url, init) => {
             const path = new URL(String(url)).pathname;
@@ -150,13 +161,15 @@ describe('SessionView (right pane auto-open)', () => {
         const { uiMultiPanePanelsEnabled: _removed, ...saved } = storage.getState().localSettings;
         const { localSettingsParse } = await import('@/sync/domains/settings/localSettings');
         storage.setState({ localSettings: localSettingsParse(saved) });
-        await renderSessionView({ rightTabId: 'git' });
+        urlParams = { right: 'git' };
+        await renderSessionView();
         expect(pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'git' });
     });
 
     it('disables URL pane sync while the browser is on the details route', async () => {
         pathname = '/session/s1/details';
-        await renderSessionView({ rightTabId: 'git' });
+        urlParams = { right: 'git' };
+        await renderSessionView();
         expect(pane.scopeState?.right?.isOpen ?? false).toBe(false);
         expect(setParams).not.toHaveBeenCalled();
     });

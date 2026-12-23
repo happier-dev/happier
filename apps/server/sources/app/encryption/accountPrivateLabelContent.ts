@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import {
     parsePrivateLabelStoredV1,
@@ -7,6 +8,9 @@ import {
     type PrivateLabelReadV1,
     type PrivateLabelStoredV1,
 } from "@happier-dev/protocol";
+import { sealSavedSecretResourceRecipientEnvelopesV1 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
+import { AccountRecipientKeyUnavailableError } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
+import { sealPrivateLabelV1 } from "@happier-dev/protocol/crypto/privateLabelV1";
 import { decodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { type AccountEncryptionMigratePrivateLabelsDirectiveV1,
     type AccountEncryptionMigratePrivateLabelSourceV1,
@@ -14,11 +18,13 @@ import { type AccountEncryptionMigratePrivateLabelsDirectiveV1,
 import { isDeepStrictEqual } from "node:util";
 
 import {
+    readPrivateLabelRecipientEnvelopeCensusInTx,
     readRequiredResourceRecipientEnvelopeRejectionV1,
     readSavedSecretAudienceRecipientAccountsInTx,
     readTargetOwnerRecipientEnvelopeRejectionV1,
     type ResourceRecipientEnvelopeRow,
 } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
+import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
@@ -105,6 +111,53 @@ export async function admitAccountPrivateLabelWriteInTx(
     return rejection === null ? validated : { kind: "recipient_envelope_rejected" };
 }
 
+/** Mint the Home's own label from the current owner binding in the caller's write transaction. */
+export async function sealGeneratedAccountPrivateLabelInTx(tx: Tx, params: Readonly<{
+    accountId: string;
+    mode: AccountPrivateLabelModeV1;
+    binding: Parameters<typeof sealPrivateLabelV1>[0]["binding"];
+    value: string;
+}>): Promise<PrivateLabelStoredV1 | null> {
+    const { accountId, mode, binding, value } = params;
+    if (mode === "plain") return sealPrivateLabelV1({ mode, binding, value });
+    const recipients = await readPrivateLabelRecipientEnvelopeCensusInTx(tx, { ownerAccountId: accountId, purpose: 'seal' });
+    if (recipients.length === 0) return null;
+    const homeId = await readCurrentServerIdentityId(process.env, tx);
+    const random = (length: number) => new Uint8Array(randomBytes(length));
+    const dataKey = random(32);
+    try {
+        const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
+            recipients,
+            resourceDataKey: dataKey,
+            purpose: "private-label",
+            randomBytes: random,
+            homeId,
+            actor: null,
+            freshKey: true,
+        });
+        if (prepared.length !== recipients.length) return null;
+        return sealPrivateLabelV1({
+            mode,
+            binding,
+            value,
+            dataKey,
+            recipients: prepared.map(recipient => ({
+                accountId: recipient.recipientAccountId,
+                envelope: {
+                    encryptedDataKey: recipient.encryptedDataKey,
+                    recipientContentPublicKeyFingerprint: recipient.recipientContentPublicKeyFingerprint,
+                },
+            })),
+            randomBytes: random,
+        });
+    } catch (error) {
+        if (error instanceof AccountRecipientKeyUnavailableError) return null;
+        throw error;
+    } finally {
+        dataKey.fill(0);
+    }
+}
+
 export type AccountPrivateLabelMigrationResultV1 = Readonly<{
     status: "applied" | "migration_incomplete" | "invalid_content";
 }>;
@@ -126,20 +179,18 @@ async function readAccountPrivateLabelMigrationRowsInTx(
     tx: Tx,
     accountId: string,
 ): Promise<readonly AccountPrivateLabelMigrationSourceRowV1[]> {
-    const [apiTokens, homes, personalPools] = await Promise.all([
-        tx.accountApiToken.findMany({
-            where: { accountId },
-            select: { id: true, label: true },
-        }),
-        tx.accountHomeDirectoryEntry.findMany({
-            where: { accountId },
-            select: { homeServerIdentityId: true, label: true },
-        }),
-        tx.machinePool.findMany({
-            where: { accountId, teamId: null },
-            select: { id: true, name: true, description: true },
-        }),
-    ]);
+    const apiTokens = await tx.accountApiToken.findMany({
+        where: { accountId },
+        select: { id: true, label: true },
+    });
+    const homes = await tx.accountHomeDirectoryEntry.findMany({
+        where: { accountId },
+        select: { homeServerIdentityId: true, label: true },
+    });
+    const personalPools = await tx.machinePool.findMany({
+        where: { accountId, teamId: null },
+        select: { id: true, name: true, description: true },
+    });
     const poolRows = personalPools.flatMap((pool): AccountPrivateLabelMigrationSourceRowV1[] => {
         const rows: AccountPrivateLabelMigrationSourceRowV1[] = [];
         {

@@ -31,5 +31,17 @@
   "machineLume.presentation.lume_http": "Connessione non disponibile",
   "machineLume.presentation.lume_response": "Risposta dell’ambiente non disponibile",
 "machineLume.configure.keepPasswordLogin": "Mantieni l’accesso con password",
-"machineLume.configure.keepPasswordLoginDescription": "Consenti l’accesso SSH con la password dell’immagine. Lascia disattivato per usare solo le chiavi SSH. Si applica agli ospiti macOS."
+"machineLume.configure.keepPasswordLoginDescription": "Consenti l’accesso SSH con la password dell’immagine. Lascia disattivato per usare solo le chiavi SSH. Si applica agli ospiti macOS.",
+  "plugins.machine.lume.actions.prepare-build": "Prepara una VM di base Lume",
+  "plugins.machine.lume.actions.prepare-inspect": "Ispeziona un’immagine Lume preparata",
+  "plugins.machine.lume.actions.prepare-destroy": "Elimina un’immagine Lume preparata",
+  "plugins.machine.lume.actions.install": "Installa Lume",
+  "plugins.machine.lume.actions.check": "Verifica la disponibilità di Lume",
+  "plugins.machine.lume.actions.options": "Consulta le opzioni di immagine e archiviazione di Lume",
+  "plugins.machine.lume.actions.acquire": "Crea un’istanza guest Lume",
+  "plugins.machine.lume.actions.reconcile": "Recupera l’allocazione dell’istanza guest Lume specifica",
+  "plugins.machine.lume.actions.bootstrap": "Individua i parametri di bootstrap SSH protetto di Lume",
+  "plugins.machine.lume.actions.inspect": "Ispeziona l’istanza guest Lume specifica",
+  "plugins.machine.lume.actions.power": "Gestisci l’alimentazione di un’istanza guest Lume",
+  "plugins.machine.lume.actions.destroy": "Elimina l’istanza guest Lume specifica"
 }

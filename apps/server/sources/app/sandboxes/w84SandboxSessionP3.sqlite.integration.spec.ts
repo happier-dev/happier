@@ -13,7 +13,6 @@ import {
     beginHostedSandboxLeaseInTx,
     recordSandboxCreditEntryInTx,
     reserveHostedSandboxLease,
-    settleErasedHostedSandboxLeasesInTx,
 } from "@/app/sandboxes/sandboxLedger";
 import { settleActiveHostedSandboxLeaseForMachineInTx } from "@/app/machines/managed/hostedMachineCleanup";
 
@@ -184,7 +183,7 @@ describe("W84-P3 Server cold/warm session create, ephemeral runner & cloud sandb
         expect(await inTx((tx) => verifyCurrentMaterializedRunnerPrincipalInTx(tx, principal))).toBeNull();
     });
 
-    it("S3: reserveHostedSandboxLease uses 1 HostedSandboxLease + 1 SandboxCreditEntry SELECT; settle cuts 3->1 and 11->1", async () => {
+    it("S3: reserveHostedSandboxLease uses 1 HostedSandboxLease + 1 SandboxCreditEntry SELECT; active settlement reads once", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const now = new Date("2026-12-10T12:00:00.000Z");
         await inTx((tx) => recordSandboxCreditEntryInTx(tx, {
@@ -245,56 +244,5 @@ describe("W84-P3 Server cold/warm session create, ephemeral runner & cloud sandb
             stopSettleActive();
         }
         expect(settleActiveLeaseFinds).toBe(1);
-
-        const N = 5;
-        for (let i = 0; i < N; i += 1) {
-            const mmId = `mm_erase_${i}_${randomUUID().slice(0, 8)}`;
-            await db.managedMachine.create({
-                data: {
-                    id: mmId,
-                    homeId,
-                    custodianAccountId: account.id,
-                    admittedActionRequestId: `req_${mmId}`, desired: "delete", retention: {}, wakeOnAcceptedMessage: false,
-                    allocation: "confirmed-absent",
-                    launch: {},
-                    admittedInput: {},
-                },
-            });
-            const l = await reserveHostedSandboxLease({
-                funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
-                accountId: account.id,
-                managedMachineId: mmId,
-                provider: "e2b",
-                resourceTier: "standard_2vcpu_4gb",
-                now: new Date(now.getTime() + 120_000),
-                maxLeaseSeconds: 300,
-                globalDailyLimitUsd: 50,
-                providerRates,
-            });
-            await inTx((tx) => beginHostedSandboxLeaseInTx(tx, {
-                leaseId: l.id,
-                fenceToken: l.fenceToken,
-                providerResourceId: `sbx_e_${i}`,
-                resource: { id: `sbx_e_${i}` },
-                startedAt: new Date(now.getTime() + 121_000),
-            }));
-        }
-
-        let eraseLeaseFinds = 0;
-        let eraseCreditCreates = 0;
-        const stopErase = observeSqliteRequests({
-            before: (req) => {
-                if (req.model === "HostedSandboxLease" && req.action.startsWith("find")) eraseLeaseFinds += 1;
-                if (req.model === "SandboxCreditEntry" && req.action.startsWith("create")) eraseCreditCreates += 1;
-            },
-        });
-        try {
-            const done = await inTx((tx) => settleErasedHostedSandboxLeasesInTx(tx, account.id, new Date(now.getTime() + 181_000)));
-            expect(done).toBe(true);
-        } finally {
-            stopErase();
-        }
-        expect(eraseLeaseFinds).toBe(1);
-        expect(eraseCreditCreates).toBe(1);
     });
 });

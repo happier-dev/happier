@@ -7,9 +7,13 @@ import {
     type WorkflowTriggerApprovalLabels,
     resolveApprovalRequestApproveAdmission as resolveProtocolApprovalRequestApproveAdmission,
     type ApprovalRequestApproveAdmission,
+    type ApprovalActionFieldsPresentation,
 } from '@happier-dev/protocol/actions';
-import type { ApprovalPresentationContext } from '@happier-dev/protocol/actions/actionSpecs';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { TARGET_ACTION_ANSWERING_APP_FIELD_PATH } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { findActionSpec, type ApprovalPresentationContext } from '@happier-dev/protocol/actions/actionSpecs';
+import { isActionPolicyActionId } from '@happier-dev/protocol/actions/actionPolicyActionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -20,22 +24,39 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { HealthCheckSourceConfigV1Schema } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { readActionPolicyAudienceTarget } from '@/components/settings/actions/actionSettingsTargetDefinitions';
+import { getActionTargetApprovalPolicy } from '@/components/settings/actions/actionSettingsTargetApproval';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { getTranslationValue, t } from '@/text';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { resolveActionTitleKey } from '@/text/translations/actionTitleKeys';
+import { formatHappierDataBytes, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
-import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
-import { isPermissionMode } from '@/sync/domains/permissions/permissionTypes';
+import { describePermissionChoice, type PermissionChoiceDescription } from '@/sync/domains/permissions/permissionModeOptions';
+import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
+
+/** The argument a request keeps its permission mode in, whichever Action carries it. */
+export function isPermissionModeFieldPath(path: string): boolean {
+    const key = path.split('.').at(-1);
+    return key === 'permissionMode' || key === 'permissionIntent' || key === 'permissionModeOverride';
+}
+
+/** What a request lets the agent do: its permission mode, or the approval profile it runs under (read by its name). */
+export function isPermissionFieldPath(path: string): boolean {
+    return isPermissionModeFieldPath(path) || path.split('.').at(-1) === 'approvalProfileId';
+}
 
 /** Review choices read exactly as the controls that author them, across every Action. */
-function formatFieldChoice(key: string, value: unknown): string | null {
-    if (typeof value === 'boolean') return t(value ? 'common.yes' : 'common.no');
-    if ((key === 'permissionMode' || key === 'permissionIntent' || key === 'permissionModeOverride') && isPermissionMode(value)) {
-        return getPermissionModeLabel(value);
-    }
+function formatFieldChoice(key: string, value: unknown): PermissionChoiceDescription | null {
+    if (typeof value === 'boolean') return { label: t(value ? 'common.yes' : 'common.no') };
+    if (isPermissionModeFieldPath(key)) return describePermissionChoice(value);
     if (key === 'transcriptStorage' || key === 'sessionStorageMode' || key === 'targetSessionStorageMode') {
-        if (value === 'persisted') return t('sessionsList.storagePersistedTab');
-        if (value === 'direct') return t('sessionsList.storageDirectTab');
+        if (value === 'persisted') return { label: t('sessionsList.storagePersistedTab') };
+        if (value === 'direct') return { label: t('sessionsList.storageDirectTab') };
+    }
+    // The worktree picker's own words for the checkout a new Session starts in.
+    if (key === 'preferredLocalCheckout') {
+        if (value === 'own_worktree') return { label: t('newSession.checkout.useOwnWorktree') };
+        if (value === 'same_folder') return { label: t('newSession.checkout.noWorktree') };
     }
     return null;
 }
@@ -98,12 +119,82 @@ export function presentTriggerUpdateAutomationName(
     ] };
 }
 
+const ACTION_POLICY_MODE_KEYS = {
+    allowed: 'settingsActions.modes.allowed',
+    ask_first: 'settingsActions.modes.askFirst',
+    off: 'settingsActions.modes.off',
+    default: 'settingsActions.modes.useDefault',
+} as const;
+
+/** An Action rule reads as Settings shows it: the Action, who uses it and the answer. A value Settings has no name for stays as written. */
+function readActionPolicyFieldValue(path: string, value: string): string {
+    if (path === 'actionId') {
+        const key = resolveActionTitleKey(value);
+        return key ? t(key) : value;
+    }
+    if (path === 'audience') {
+        // Settings names this target by where it shows. Here it covers a person's press and a plugin's own screen alike.
+        if (value === 'ui') return t('approvals.ruleAudienceApp');
+        const target = readActionPolicyAudienceTarget(value);
+        return target ? t(target.titleKey) : value;
+    }
+    return path === 'mode' && Object.hasOwn(ACTION_POLICY_MODE_KEYS, value)
+        ? t(ACTION_POLICY_MODE_KEYS[value as keyof typeof ACTION_POLICY_MODE_KEYS]) : value;
+}
+
+/**
+ * What "Use default" comes to, where the request alone can tell: an Account-wide rule of a built-in Action whose
+ * default is one fixed answer. A scope, a Session, a plugin's Action or a default that depends on the input or on
+ * the Source Control preference stays unsaid.
+ */
+function readActionPolicyDefaultAnswer(presentation: ApprovalActionFieldsPresentation): string | null {
+    const valueOf = (path: string) => {
+        const row = presentation.rows.find(entry => entry.path === path);
+        return row?.kind === 'value' ? row.value : null;
+    };
+    if (valueOf('mode') !== 'default' || presentation.rows.some(row => !['actionId', 'audience', 'mode'].includes(row.path))) return null;
+    const actionId = ActionIdSchema.safeParse(valueOf('actionId'));
+    const target = readActionPolicyAudienceTarget(valueOf('audience') ?? '');
+    if (!actionId.success || !target) return null;
+    const policy = getActionTargetApprovalPolicy({ settings: normalizeActionsSettingsV1({}), actionId: actionId.data, targetId: target.id, target });
+    if (policy.approvalAskedForInput || policy.approvalAskedBySourceControl) return null;
+    return t(policy.approvalRequiredByPolicy ? 'settingsActions.modes.askFirst' : 'settingsActions.modes.allowed');
+}
+
+/** Keep domain-authored review labels and contributed fields. Only localize the host form's declared titles and an Action rule's values. */
+function localizeHostApprovalFieldTitles(actionId: string, presentation: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
+    if (actionId === ACTION_INVOKE_ACTION_ID_V1 || presentation.rows.length === 0) return presentation;
+    const fields = findActionSpec(actionId)?.inputHints?.fields;
+    if (!fields?.length) return presentation;
+    const byPath = new Map(fields.map(field => [field.path, field.title]));
+    const defaultAnswer = actionId === 'actions.policy.set' ? readActionPolicyDefaultAnswer(presentation) : null;
+    const rows = presentation.rows.flatMap((row): ApprovalActionFieldsPresentation['rows'] => {
+        if (byPath.get(row.path) !== row.title) return [row];
+        const title = localizeBuiltinInputFieldTitle(row.title);
+        const named = row.kind === 'value' && isActionPolicyActionId(actionId) ? readActionPolicyFieldValue(row.path, row.value) : null;
+        const value = named !== null && row.path === 'mode' && defaultAnswer ? joinHappierFacts(named, defaultAnswer) : named;
+        if (value !== null && row.kind === 'value' && value !== row.value) return [{ ...row, title, value },
+            // Two Actions can share a name: the exact one stays readable.
+            ...(row.path === 'actionId' ? [{ ...row, path: 'actionId.exact', title, technical: true as const }] : [])];
+        return [title === row.title ? row : { ...row, title }];
+    });
+    return rows.some((row, index) => row !== presentation.rows[index]) ? { ...presentation, rows } : presentation;
+}
+
+/** A contributed Action's App row: the host's own word, and a device that gave no name is said to be unknown. */
+function localizeAnsweringApp(presentation: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
+    return presentation.rows.some(row => row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH) ? { ...presentation,
+        rows: presentation.rows.map(row => row.kind === 'value' && row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH
+            ? { ...row, title: t('settingsKeyboard.groupApp'), value: row.value || t('common.unknown') } : row) } : presentation;
+}
+
 /** All UI readings use the program's quantity formatter; Protocol still owns the fields. */
 export function describeApprovalActionFields(input: Parameters<typeof describeProtocolApprovalActionFields>[0]) {
-    return describeProtocolApprovalActionFields({ ...input, context: { ...input.context,
+    const presentation = describeProtocolApprovalActionFields({ ...input, context: { ...input.context,
         formatFieldChoice,
         readSettingDeclaration: readVoiceSettingsDeclaration,
         formatDataBytes: formatHappierDataBytes, workflowTriggerLabels: workflowTriggerLabels() } });
+    return localizeHostApprovalFieldTitles(input.actionId, presentation);
 }
 
 /** Immediate and retained reviews disclose the same evaluated facts with the UI's quantity formatter. */
@@ -116,7 +207,10 @@ export function describeApprovalRequestFields(input: Parameters<typeof describeP
         readSettingDeclaration: readVoiceSettingsDeclaration,
         formatDataBytes: formatHappierDataBytes, workflowTriggerLabels: workflowTriggerLabels(environmentName),
     });
-    return presentTriggerUpdateAutomationName(presentation, automationName);
+    const localized = 'actionId' in input && typeof input.actionId === 'string'
+        ? localizeHostApprovalFieldTitles(input.actionId, presentation)
+        : localizeAnsweringApp(presentation);
+    return presentTriggerUpdateAutomationName(localized, automationName);
 }
 
 /** Keep Protocol's admission decision and adapt its disclosure through the same UI presenter. */
@@ -126,10 +220,13 @@ export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest 
     ReturnType<typeof resolveProtocolApprovalRequestApproveAdmission>;
 export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest | TargetActionApprovalRequestV1,
     targetActionFieldPresentation?: ApprovalPresentationContext['targetActionFieldPresentation']) {
-    return resolveProtocolApprovalRequestApproveAdmission(request, {
+    const admission = resolveProtocolApprovalRequestApproveAdmission(request, {
         formatFieldChoice,
         resolvePluginConfirmationText, targetActionFieldPresentation,
         readSettingDeclaration: readVoiceSettingsDeclaration, workflowTriggerLabels: workflowTriggerLabels() });
+    if (!('actionId' in request)) return { ...admission, presentation: localizeAnsweringApp(admission.presentation) };
+    const presentation = localizeHostApprovalFieldTitles(request.actionId, admission.presentation);
+    return presentation === admission.presentation ? admission : { ...admission, presentation };
 }
 
 export {

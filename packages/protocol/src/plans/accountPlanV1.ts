@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { hostedVoiceBalanceSchema, voicePackExpirySchema } from '../voice/hostedVoice.js';
+import { hostedVoiceBalanceSchema, hostedVoicePackOfferSchema, voicePackExpirySchema } from '../voice/hostedVoice.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 import { SupporterCodeStatusV1Schema, SupporterKindV1Schema } from './supporterV1.js';
 
@@ -119,15 +119,16 @@ export const BillingCheckoutOpenResultV1Schema = lazyZodSchema(() => z.strictObj
   opened: z.literal(true),
   checkoutId: z.optional(BillingCheckoutIdV1Schema),
   storePurchaseCompleted: z.optional(z.literal(true)),
+  storeRedemptionPending: z.optional(z.literal(true)),
 }));
 
 export const BillingRestoreResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('restored', [
   z.strictObject({ restored: z.literal(true) }),
   z.strictObject({
     restored: z.literal(false),
-    supporterCodeStatus: lazyZodSchema(() => z.enum(
+    supporterCodeStatus: z.optional(lazyZodSchema(() => z.enum(
       SupporterCodeStatusV1Schema.options.filter(status => status !== 'applied'),
-    )),
+    ))),
   }),
 ]));
 
@@ -572,7 +573,7 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     /** Epoch ms of the paid period end; null = no end (manual grant). */
     endsAt: z.nullable(z.int()),
     renews: z.boolean(),
-    /** Set only once `endsAt` has passed: limits stay on this plan until this date. */
+    /** Set only once `endsAt` has passed: history limits stay on this plan until this date. See `resolveAccountPlanStandingV1`. */
     graceEndsAt: z.nullable(z.int()),
     /** Derived: `renews && endsAt < now`. A lost renewal webhook reads the same. */
     overdue: z.boolean(),
@@ -626,7 +627,7 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   offers: z.optional(z.object({
     /** The base tier (no plan), so a plan ladder can show it to people on a plan. Null with `plans` off. */
     baseLimits: z.nullable(AccountLimitsV1Schema),
-    /** Days limits stay on a plan after its paid period ends. 0 when no plans are configured. */
+    /** Days history limits stay on a plan after its paid period ends. 0 when no plans are configured. */
     graceDays: z.int().check(z.minimum(0)),
     plans: z.array(PlanDefinitionV1Schema),
     teams: z.nullable(z.object({
@@ -642,6 +643,8 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     alwaysOn: z.optional(AlwaysOnOfferV1Schema),
     /** Deployment credential custody on this Home. Older Homes omit this offer fact. */
     deploymentCredentialCustody: z.optional(DeploymentCredentialCustodyV1Schema),
+    /** Purchasable Packs for this Account. An empty list means no offer; older Homes omit it. */
+    voicePacks: z.optional(z.array(hostedVoicePackOfferSchema)),
     backupVault: z.optional(z.array(z.object({
       offerId: z.string().check(z.minLength(1)),
       storageBytes: z.int().check(z.positive()),
@@ -653,6 +656,38 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   })),
 }));
 export type AccountPlanResponseV1 = z.infer<typeof AccountPlanResponseV1Schema>;
+
+type AccountPlanV1 = NonNullable<AccountPlanResponseV1['plan']>;
+
+/**
+ * Where an Account stands with its Plan. `ended` is a refunded or lapsed Plan inside its history grace: its status and
+ * perks are over and only its history limits stay, until `historyLimitsUntil`.
+ */
+export type AccountPlanStandingV1<Plan extends AccountPlanV1 = AccountPlanV1> =
+  | Readonly<{ state: 'free' }>
+  | Readonly<{ state: 'current'; plan: Plan }>
+  | Readonly<{ state: 'ended'; plan: Plan; historyLimitsUntil: number }>;
+
+/**
+ * The one reading of whether an Account holds a Plan now. A present `plan` is not enough: the Home keeps sending it
+ * through the grace. A Plan that still renews (`overdue`) has not ended; its last payment is only unconfirmed.
+ */
+export function resolveAccountPlanStandingV1<Plan extends AccountPlanV1>(plan: Plan | null): AccountPlanStandingV1<Plan> {
+  if (plan === null) return { state: 'free' };
+  return !plan.renews && plan.graceEndsAt !== null
+    ? { state: 'ended', plan, historyLimitsUntil: plan.graceEndsAt }
+    : { state: 'current', plan };
+}
+
+/** Keep measured Voice usage and purchased grants when the hosted allowance is disabled. */
+export function withoutHostedVoiceQuotaAllowance(quota: AccountPlanQuotaV1): AccountPlanQuotaV1 {
+  return {
+    ...quota,
+    meters: quota.meters.map((meter) => meter.metric === 'voice_seconds'
+      ? { ...meter, baseLimit: 0, limit: meter.granted, remaining: Math.max(0, meter.granted - meter.used) }
+      : meter),
+  };
+}
 
 /** Remove the hosted Voice allowance while retaining measured usage and purchased grants. */
 export function withoutHostedVoiceAllowance(plan: AccountPlanResponseV1): AccountPlanResponseV1 {
@@ -668,17 +703,11 @@ export function withoutHostedVoiceAllowance(plan: AccountPlanResponseV1): Accoun
   return {
     ...plan,
     limits: withoutVoice(plan.limits),
-    ...(plan.quota ? {
-      quota: {
-        ...plan.quota,
-        meters: plan.quota.meters.map((meter) => meter.metric === 'voice_seconds'
-          ? { ...meter, baseLimit: 0, limit: meter.granted, remaining: Math.max(0, meter.granted - meter.used) }
-          : meter),
-      },
-    } : {}),
+    ...(plan.quota && { quota: withoutHostedVoiceQuotaAllowance(plan.quota) }),
     ...(plan.offers ? {
       offers: {
         ...plan.offers,
+        ...(plan.offers.voicePacks !== undefined && { voicePacks: [] }),
         baseLimits: plan.offers.baseLimits ? withoutVoice(plan.offers.baseLimits) : null,
         plans: plan.offers.plans.map((offer) => ({ ...offer, limits: withoutVoice(offer.limits) })),
       },

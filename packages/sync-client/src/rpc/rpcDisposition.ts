@@ -1,3 +1,5 @@
+import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+
 /** notSent includes an explicit pre-execution refusal; outcomeUnknown cannot prove whether effects occurred. */
 export type RpcRequestDisposition = 'notSent' | 'outcomeUnknown';
 const RPC_REQUEST_DISPOSITION = Symbol('rpcRequestDisposition');
@@ -14,4 +16,9 @@ export function readRpcRequestDisposition(error: unknown): RpcRequestDisposition
   if ((typeof error !== 'object' || error === null) && typeof error !== 'function') return null;
   const disposition = (error as { [RPC_REQUEST_DISPOSITION]?: unknown })[RPC_REQUEST_DISPOSITION];
   return disposition === 'notSent' || disposition === 'outcomeUnknown' ? disposition : null;
+}
+
+export function isRpcRequestOutcomeUnknown(error: unknown): boolean {
+  return readRpcRequestDisposition(error) === 'outcomeUnknown'
+    || readRpcErrorCode(error) === RPC_ERROR_CODES.OUTCOME_UNKNOWN;
 }

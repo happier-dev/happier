@@ -277,6 +277,18 @@ describe('HomeAdministrationAccountScreen', () => {
         expect(ids).toContain('home-account-activity-all');
     });
 
+    it('identifies the Account by its whole ID and the day it was created', async () => {
+        const accountId = 'c3770489-b2a9-43a4-ab3b-e1609d10ddf5';
+        const home = await addAdministeredHome({ detail: homeAccountDetailFixture(accountId, { createdAt: Date.UTC(2024, 2, 9, 12) }) });
+
+        const screen = await renderAccount(home, accountId);
+
+        const text = screen.getTextContent();
+        expect(text).toContain(accountId);
+        expect(text).toContain('homeGovernance.person.created');
+        expect(text).toContain('2024');
+    });
+
     it('signs the person out everywhere through the exact Home after an explicit confirmation', async () => {
         const home = await addAdministeredHome();
         harness.answer(home, SIGN_OUT_PATH, { body: homeAccountRowFixture('ada') });
@@ -453,6 +465,10 @@ describe('HomeAdministrationAccountScreen', () => {
         await waitForHomeGovernance(() => {
             expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-account-unavailable');
         });
+        // Gone is one fact: no second sentence may suggest the person will come back.
+        const said = screen.getTextContent().split('homeGovernance.errorAccountNotFound');
+        expect(said).toHaveLength(2);
+        expect(said[1]).toBe('');
     });
 
     it.each([
@@ -494,6 +510,26 @@ describe('HomeAdministrationAccountScreen', () => {
         const [request] = harness.requestsFor(DISABLE_PATH);
         expect(request?.serverId).toBe(home);
         expect(request?.input).toEqual({ accountId: 'ada' });
+    });
+
+    it('says which encrypted Team items lock before disabling their last managing keyholder, and waits for the answer', async () => {
+        const home = await addAdministeredHome();
+        harness.answer(home, DISABLE_PATH, { body: disabledAccountRow() });
+        const screen = await renderAccount(home);
+        const team = { teamId: 'team-1', name: 'Studio', role: 'admin' as const, status: 'active' as const, archived: false };
+        const items = [{ artifactId: 'artifact-1', teamId: 'team-1', kind: null }];
+        // Home adds the items only to a read that asks what disabling would lock.
+        harness.answer(home, GET_PATH, { select: input => ({ body: { ...homeAccountDetailFixture('ada'), teams: [team],
+            ...((input as { includeDisableImpact?: boolean }).includeDisableImpact ? { teamArtifactCustodyLoss: items } : {}) } }) });
+
+        for (const confirmed of [false, true]) {
+            modalState.confirms = [];
+            modalState.confirmResult = confirmed;
+            await screen.pressByTestIdAsync('home-account-disable');
+            await waitForHomeGovernance(() => expect(modalState.confirms).toHaveLength(1));
+            expect(modalState.confirms[0]?.body).toContain('homeGovernance.teamItemsLockAfter(count=1,team=Studio');
+            await waitForHomeGovernance(() => expect(harness.requestsFor(DISABLE_PATH)).toHaveLength(confirmed ? 1 : 0));
+        }
     });
 
     it('exposes the exact pending lifecycle action as busy and prevents a duplicate submission', async () => {
@@ -538,7 +574,7 @@ describe('HomeAdministrationAccountScreen', () => {
 
     it('changes nothing and stays quiet when the shared destructive confirmation is declined', async () => {
         const home = await addAdministeredHome();
-        harness.answer(home, DELETE_PATH, { body: { status: 'deleted' } });
+        harness.answer(home, DELETE_PATH, { body: { status: 'deleted', unconfirmedExternalSteps: [] } });
         modalState.confirmResult = false;
 
         const screen = await renderAccount(home);
@@ -577,11 +613,17 @@ describe('HomeAdministrationAccountScreen', () => {
         const retiredScreen = await renderAccount(retired);
         expect(collectRenderedTestIds(retiredScreen.tree.toJSON())).not.toContain('home-account-enable');
         expect(collectRenderedTestIds(retiredScreen.tree.toJSON())).toContain('home-account-delete');
+        // The Home doesn't say whether a deletion is running, so the page must not claim one.
+        expect(retiredScreen.getTextContent()).toContain('homeGovernance.person.retiredFootnote');
+        expect(retiredScreen.getTextContent()).not.toContain('homeGovernance.deleteIncompleteBody');
+        expect(retiredScreen.getTextContent()).not.toContain('homeGovernance.person.dangerFootnote');
     });
 
     it('reports an unfinished deletion as unfinished and keeps the page open', async () => {
         const home = await addAdministeredHome();
-        harness.answer(home, DELETE_PATH, { body: { status: 'disabled_pending_completion' } });
+        harness.answer(home, DELETE_PATH, { body: {
+            status: 'disabled_pending_completion', unconfirmedMachines: [{ managedId: 'pending-managed-machine' }],
+        } });
 
         const screen = await renderAccount(home);
         await screen.pressByTestIdAsync('home-account-delete');
@@ -589,6 +631,8 @@ describe('HomeAdministrationAccountScreen', () => {
         // The page read, the confirmation's own read naming the person, and one refresh after the change.
         await waitForHomeGovernance(() => {
             expect(modalState.alerts).toHaveLength(1);
+            expect(modalState.alerts[0]?.body).toContain('homeGovernance.deleteIncompleteBody');
+            expect(modalState.alerts[0]?.body).toContain('pending-managed-machine');
             expect(harness.requestsFor(GET_PATH)).toHaveLength(3);
         });
         expect(routerBack).not.toHaveBeenCalled();
@@ -603,7 +647,7 @@ describe('HomeAdministrationAccountScreen', () => {
             const auth = (await import('@/auth/context/currentAuth')).getCurrentAuth();
             if (!auth) throw new Error('Expected real authenticated Home owner');
             await auth.logout();
-            return { body: { status } };
+            return { body: status === 'deleted' ? { status, unconfirmedExternalSteps: [] } : { status } };
         } });
         const screen = await renderScreen(<AuthProvider initialCredentials={{ token: createAccountTokenForTests('account-admin', { currentAccount: true }) }}>
             <HomeAdministrationAccountScreen serverId={home} accountId="account-admin" />
@@ -622,9 +666,34 @@ describe('HomeAdministrationAccountScreen', () => {
         expect(harness.requestsFor(GET_PATH)).toHaveLength(2);
     });
 
+    it('reports a leftover shared-cloud Machine and the pending Vault as it leaves the deleted Account page', async () => {
+        const home = await addAdministeredHome();
+        harness.answer(home, DELETE_PATH, { body: {
+            status: 'deleted',
+            unconfirmedExternalSteps: ['backup_vault'],
+            unconfirmedMachines: [
+                { managedId: 'shared-cloud-machine', name: 'Shared Build Machine', provider: { pluginId: 'happier.machine.e2b', localId: 'sandbox' }, providerName: 'E2B' },
+                { managedId: 'unreadable-foreign-machine' },
+            ],
+        } });
+        const screen = await renderAccount(home);
+        await screen.pressByTestIdAsync('home-account-delete');
+        await waitForHomeGovernance(() => {
+            expect(modalState.alerts).toContainEqual({
+                title: 'settingsAccount.deleteAccountDeletedTitle', body: expect.stringContaining('accountErasureExternalStepBackupVault'),
+            });
+            expect(modalState.alerts).toContainEqual({
+                title: 'settingsAccount.deleteAccountDeletedTitle', body: expect.stringContaining('Shared Build Machine'),
+            });
+            expect(modalState.alerts[0]?.body).toContain('E2B');
+            expect(modalState.alerts[0]?.body).toContain('unreadable-foreign-machine');
+            expect(routerBack).toHaveBeenCalled();
+        });
+    });
+
     it('leaves the person page once a deletion actually completed', async () => {
         const home = await addAdministeredHome();
-        harness.answer(home, DELETE_PATH, { body: { status: 'deleted' } });
+        harness.answer(home, DELETE_PATH, { body: { status: 'deleted', unconfirmedExternalSteps: [] } });
 
         const screen = await renderAccount(home);
         await screen.pressByTestIdAsync('home-account-delete');
@@ -638,7 +707,7 @@ describe('HomeAdministrationAccountScreen', () => {
         let attempts = 0;
         harness.answer(home, DELETE_PATH, { select: () => attempts++ < 2
             ? { status: 409, body: { error: 'account_erasure_managed_resources_review_required', resources: [resources[attempts - 1]] } }
-            : { body: { status: 'deleted' } } });
+            : { body: { status: 'deleted', unconfirmedExternalSteps: [] } } });
         const screen = await renderAccount(home);
         // Focusing a different saved Home while reviewing cannot retarget an administrator's captured person.
         modalState.confirmWith = async () => {
@@ -689,7 +758,7 @@ describe('HomeAdministrationAccountScreen', () => {
         let attempts = 0;
         harness.answer(home, DELETE_PATH, { select: () => attempts++ === 0
             ? { status: 409, body: { error: 'account_erasure_managed_resources_review_required', resources: [resource] } }
-            : { body: { status: 'deleted' } } });
+            : { body: { status: 'deleted', unconfirmedExternalSteps: [] } } });
         await harness.requireUiApproval(home, 'home.accounts.delete');
         const focused = await harness.addHome({ name: 'Focused Home', serverUrl: 'https://focused-delete.example', accountId: 'focused-account', currentAccount: true });
         for (const serverId of [home, focused]) harness.answer(serverId, '/v1/auth/ping', { body: {} });
@@ -750,7 +819,8 @@ describe('HomeAdministrationAccountScreen', () => {
 
         await waitForHomeGovernance(() => {
             expect(modalState.alerts).toHaveLength(1);
-            expect(harness.requestsFor(GET_PATH)).toHaveLength(2);
+            // The refusal reads the person again. The read of what disabling would lock is separate.
+            expect(harness.requestsFor(GET_PATH).filter(({ input }) => !(input as { includeDisableImpact?: boolean }).includeDisableImpact)).toHaveLength(2);
         });
         expect(modalState.alerts[0]?.body).toContain('errorOwnerTransferRequired');
     });

@@ -13,6 +13,7 @@ function remotePolicy() {
     permission_request: { enabled: true },
     user_action_request: { enabled: true },
     follow_update: { enabled: true },
+    service_health: { enabled: true },
   };
   return {
     v: 1,

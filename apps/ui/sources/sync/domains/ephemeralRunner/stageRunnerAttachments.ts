@@ -11,6 +11,7 @@ import {
     removeRunnerArtifactAcquisitionCustody,
     type RunnerArtifactAcquisitionCustodyHandle,
 } from './package/runnerArtifactAcquisitionSink';
+import { isAbortError } from '@/sync/http/abortError';
 
 export class RunnerAttachmentStagingError extends Error {
     readonly code: 'runner_attachment_unavailable' | 'runner_attachment_too_large';
@@ -166,7 +167,7 @@ export async function stageRunnerAttachments(
         if (error instanceof RunnerAttachmentStagingError) throw error;
         // Cancellation is not an unavailable attachment: keep the exact abort
         // reason so the launch owner reports a canceled attempt, not a failure.
-        if (signal?.aborted === true || (error instanceof Error && error.name === 'AbortError')) throw error;
+        if (signal?.aborted === true || isAbortError(error)) throw error;
         throw new RunnerAttachmentStagingError('runner_attachment_unavailable');
     }
 }

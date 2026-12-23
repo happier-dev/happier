@@ -359,13 +359,15 @@ describe('target action current-intent adapter', () => {
         dangerLevel: 'safe', scopes: ['global'], surfaces: ['cli'], hostAccess: [], input: { x: 1 },
         policyFingerprint: 'b'.repeat(64), approvalRequiredByActionSettings: true,
         secretInputPaths: ['credential'],
+        title: 'Run it\nThis part would read as the App speaking.',
       },
       fingerprint: 'a'.repeat(64), surface: 'cli',
     })).resolves.toEqual({ status: 'deferred', artifactId: 'approval-settings-required-1' });
 
     expect(stored).toMatchObject({
       qualifiedActionId: 'acme.alpha/actions/run',
-      summary: 'Action approval required',
+      // One line: Inbox and page would read a second line as an unmarked description.
+      summary: 'Run it This part would read as the App speaking.',
     });
     expect(stored).not.toHaveProperty('detail');
   });

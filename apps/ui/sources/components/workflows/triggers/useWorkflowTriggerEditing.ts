@@ -1,7 +1,6 @@
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowIntendedTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import * as React from 'react';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -9,9 +8,8 @@ import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { publishWorkflowPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { AutomationTriggerId} from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationTriggerDefinition } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { WorkflowProjectTargetV1} from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -43,7 +41,7 @@ import {
 import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
 import type { WorkflowActionCallerContext, WorkflowActionOperation } from '@/sync/domains/workflows/callWorkflowAction';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { matchesWorkflowTriggerQuery, workflowTriggerQueryKey } from '@/sync/domains/workflows/workflowTriggerQuery';
+import { accountWorkflowTriggerSets, matchesWorkflowTriggerQuery, workflowTriggerQueryKey } from '@/sync/domains/workflows/workflowTriggerQuery';
 
 /** A trigger Save that did not land: the words the save status shows, cause included. */
 export type WorkflowTriggerSaveFailure = Readonly<{ kind: 'failed'; message: string; code?: string; approval?: ActionApprovalRequestCreatedResult }>;
@@ -132,7 +130,8 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     // A Session-lifetime page can contain other workflows and Account destinations,
     // so select this workflow within the admitted lifetime when one was supplied.
     const workflowQueryKey = params.definitionId === null ? null : workflowTriggerQueryKey({ workflow: params.definitionId });
-    const listedSet = workflowQueryKey === null ? null : lifetimeSessionId === undefined ? sets[0] ?? null
+    const listedSet = workflowQueryKey === null ? null : lifetimeSessionId === undefined
+        ? accountWorkflowTriggerSets(sets)[0] ?? null
         : sets.find(candidate => candidate.scopeSessionId === lifetimeSessionId
             && matchesWorkflowTriggerQuery(workflowQueryKey, candidate) === true) ?? null;
     const set = params.definitionId === null && acknowledgedSetRef.current.identity === identity ? acknowledgedSetRef.current.set : listedSet;
@@ -284,22 +283,10 @@ export function useWorkflowTriggerEditing(params: Readonly<{
                     return { ...latest, draft: restoreWorkflowTriggerSnapshot(acknowledgedSet,
                         { ...snapshot, inputs }, acknowledgedDefinitions) };
                 });
-                if (postWriteFailure) {
-                    const failure = WorkflowActionFailureV1Schema.safeParse(postWriteFailure).data;
-                    const workflowError = new WorkflowActionError({
-                        message: postWriteFailure.error,
-                        rawCode: postWriteFailure.errorCode,
-                        rawDetails: postWriteFailure.details,
-                        ...(failure ? { failure } : {}),
-                    });
-                    publishPresentationNotice({
-                        key: `workflow-trigger-follow-up:${acknowledgedSet?.automationId ?? workflow}:${acknowledgedSet?.revision ?? ''}`,
-                        severity: 'warning',
-                        message: failure
-                            ? formatWorkflowProblemMessage(workflowError)
-                            : resolveActionExecutionErrorMessage(postWriteFailure, formatWorkflowProblemMessage(workflowError), { closedCodesOnly: true }),
-                    });
-                }
+                publishWorkflowPostWriteFailure(
+                    `workflow-trigger-follow-up:${acknowledgedSet?.automationId ?? workflow}:${acknowledgedSet?.revision ?? ''}`,
+                    postWriteFailure,
+                );
             },
         }).finally(() => { if (pendingSave.current === pending) pendingSave.current = null; });
         if (!current()) return 'stale';

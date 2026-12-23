@@ -1,3 +1,9 @@
+import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { createAccountRoleActionExecutorV1 } from '../../prompts/roles/accountRoleActions.js';
+import { createProfileOperations } from '../../profiles/profileOperations.js';
+import { createProfileActionExecuteV1 } from '../../profiles/profileActionsV1.js';
+import type { ProfileRecordV1 } from '../../profiles/profileRecordV1.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import { PET_IMPORT_ACTION_ID_V1 } from '../../actions/actionIdsPetsV1.js';
 import { PET_PACKAGE_FORMAT_CODEX_ATLAS_V1 } from '../../pets/constants.js';
 import { describe, expect, it } from 'vitest';
@@ -29,30 +35,31 @@ import type { McpServerCatalogV1 } from '../../mcp/servers/serverRowsV1.js';
 import type { SessionBotFaceV1 } from '../../sessions/identity/sessionBotFaceV1.js';
 import { ActionOperationGetV1ResponseSchema } from '../../actions/operations/v1.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
-import { createProfileActionExecuteV1 } from '../../profiles/profileActionsV1.js';
-import { createProfileOperations } from '../../profiles/profileOperations.js';
-import { ProfileRecordV1Schema } from '../../profiles/profileRecordSchemaV1.js';
 
 const releaseId = '84a6bc9c-0418-44f6-a593-8a751bde13e0';
 const baseId = '7e23f798-230a-42f3-931f-e38b20736333';
 const sessionId = 'cm00000000000000000000001';
 const release: BotTemplateReleaseV1 = { v: 1, version: '1.0.0', changelog: '', releasedAtMs: 1,
-  content: { v: 1, identity: { name: 'Helper', description: 'Reusable helper' }, instructions: { markdown: 'Help with work.' },
-    memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] }, firstTask: 'Review my change' } };
+  content: { v: 1, identity: { name: 'Helper', description: 'Reusable helper' }, startsAs: {
+    preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'authors-preset', name: 'Helper setup', createdAt: 1, updatedAt: 1 }),
+    role: { name: 'Helper role', instructions: [{ kind: 'inline', id: 'intro', scope: 'session', text: 'Help with work.' }],
+      runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true },
+    skills: [],
+  }, memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] }, firstTask: 'Review my change' } };
 
 function fixture(carried = false, operations = false, observeCommit = false, failSkillWrite: boolean | 'typed' = false, setup = false, report = false, awaiting = false,
   executionContext: Partial<ActionExecutorContext> = {},
   copy?: { catalog: { value: McpServerCatalogV1; revision: number }; baseId: string; sessionId: string },
   softwareAuthorizationUnavailable = false,
-  softwareBoundary: Pick<ActionExecutorDeps, 'machineSetupApply' | 'actionOperationAction' | 'presentUserActionConfirmation' | 'clientActionExecute' | 'profileActionExecute'> = {}, authored?: { content: unknown; memoryUpkeepEnabled: boolean }) {
+  softwareBoundary: Pick<ActionExecutorDeps, 'machineSetupApply' | 'actionOperationAction' | 'presentUserActionConfirmation' | 'clientActionExecute' | 'profileActionExecute' | 'readSessionStartAgentRouting'> = {}, authored?: { content: unknown; memoryUpkeepEnabled: boolean }) {
   const instanceBaseId = copy?.baseId ?? baseId;
   const instanceSessionId = copy?.sessionId ?? sessionId;
   let selectedRelease: BotTemplateReleaseV1 = carried ? { ...release, content: { ...release.content,
     memoryRules: [{ key: 'style', text: 'Prefer small changes.' }],
-    skills: [{ key: 'guide', title: 'Guide', bundleSchemaId: 'skills.skill_md_v1', entries: [
+    startsAs: { ...release.content.startsAs, skills: [{ key: 'guide', title: 'Guide', bundleSchemaId: 'skills.skill_md_v1', entries: [
       { path: 'SKILL.md', contentBase64: 'LS0tCm5hbWU6IGd1aWRlCmRlc2NyaXB0aW9uOiBndWlkZQotLS0KSGVscC4=', contentKind: 'utf8' },
       { path: 'images/example.bin', contentBase64: 'AAH//g==', contentKind: 'binary', unixMode: 0o755 },
-    ] }],
+    ] }] },
   } } : release;
   if (setup) selectedRelease = { ...selectedRelease, content: { ...selectedRelease.content, needs: {
     software: [{ key: 'git', requirement: 'required', name: 'Git', purpose: 'Review changes', skipConsequence: '', recipe: { pluginId: 'test.tools', recipeId: 'git', revision: '1' } }],
@@ -68,11 +75,17 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
   const envelope = { v: 1 as const, state: 'released' as const, release: selectedRelease };
   boundary.rows.set(releaseId, { artifactId: releaseId, header: projectBotTemplateArtifactHeaderV1(envelope),
     body: JSON.stringify(envelope), revision: { headerVersion: 1, bodyVersion: 1 }, access: 'view', shared: true });
+  const localArtifacts = boundary.forAccount('recipient');
+  const roleArtifactId = 'c5dbb2a7-6d3e-4e8d-a6bf-165ca6a3d8d1';
+  let installedRoleId: string | null = null;
+  const presetRows = new Map<string, { record: ProfileRecordV1; revision: number }>();
+  const removedPresetRevisions = new Map<string, number>();
   const docs = new Map<string, PromptLibraryStoredArtifact>();
   let metadata: Record<string, unknown> = {};
   let revision = 0;
   let births = 0;
   let launches = 0;
+  let refuseNextBirth = false;
   let spawnContext: ActionExecutorContext | undefined;
   let birthInput: unknown;
   let admittedWorkflows: SessionInitialTriggerAdmissionV1[] = [];
@@ -114,7 +127,46 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
       } } : {}),
     },
   });
+  const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+  const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
   const executor = createActionExecutor({ botTemplateAction: execute,
+    readSessionStartAgentRouting: key => key === agentTargetKey ? { target: agentTarget, key: agentTargetKey } : undefined,
+    roleActionExecute: createAccountRoleActionExecutorV1({
+      generateId: () => roleArtifactId,
+      artifactStore: {
+        ...boundary.transport,
+        read: localArtifacts.read,
+        list: async () => ({ items: [] }),
+        create: async input => {
+          if (boundary.rows.has(input.artifactId)) throw Object.assign(new Error('Artifact already exists'), { code: 'conflict' });
+          const created = await localArtifacts.create(input);
+          installedRoleId = created.artifactId;
+          events.push('role-created');
+          return { artifactId: created.artifactId, revision: created.revision };
+        },
+      },
+    }),
+    profileActionExecute: createProfileActionExecuteV1({ operations: createProfileOperations({
+      readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'active', controlRevision: 1,
+        control: { revision: 1, record: { v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 0, inventory: [] } },
+        records: [...presetRows.values()], diagnostics: [], referenceGuardRevision: 0 }),
+      agentIds: ['claude'],
+      writeRecord: async ({ record, expectedRevision }) => {
+        if (expectedRevision !== 'absent' || presetRows.has(record.id)) throw new Error('Unexpected Preset overwrite');
+        const deletedRevision = removedPresetRevisions.get(record.id);
+        if (deletedRevision !== undefined) return { status: 'conflict', id: record.id, revision: deletedRevision };
+        presetRows.set(record.id, { record, revision: 1 });
+        events.push('preset-created');
+        return { status: 'updated', id: record.id, revision: 1 };
+      },
+      deleteRecord: async ({ id, expectedRevision }) => {
+        const row = presetRows.get(id);
+        if (!row || row.revision !== expectedRevision) throw new Error('Unexpected Preset delete');
+        presetRows.delete(id);
+        removedPresetRevisions.set(id, row.revision + 1);
+        return { status: 'updated', id, revision: row.revision + 1 };
+      },
+    }) }),
     actionAutomations: createActionAutomationPortV1({
       accountId: 'recipient',
       seed: async () => ({ v: 1, rows: [] }),
@@ -188,6 +240,10 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
       spawnContext = input.context;
       birthInput = input;
       onboarding = continuation?.hostOnboarding;
+      if (refuseNextBirth) {
+        refuseNextBirth = false;
+        return { type: 'error', code: 'permission_denied', retryable: false, effectAttempted: false };
+      }
       if (setup) {
         expect(continuation?.machineSetup).toBeUndefined();
         expect(continuation?.machineSetupPlanInput).toBeUndefined();
@@ -243,37 +299,126 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
       executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'managed' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, permissionMode: 'default' } };
   // The designed Create dispatch records the exact completed native confirmation.
-  const executionContextFor = (confirmed = true) => ({ surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'recipient',
-    actionCaller: { kind: 'host' }, actionRequestId: 'copy-request', ...(confirmed ? { presentUserConfirmation: {
-      actionId: 'template.instantiate', inputDigest: computeActionInputApprovalDigestV1('template.instantiate', actionInput),
-      accountId: 'recipient', serverId: 'home', requestId: 'copy-request', target: null,
+  const executionContextFor = (confirmed = true, input: unknown = actionInput, requestId = 'copy-request') => ({ surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'recipient',
+    actionCaller: { kind: 'host' }, actionRequestId: requestId, ...(confirmed ? { presentUserConfirmation: {
+      actionId: 'template.instantiate', inputDigest: computeActionInputApprovalDigestV1('template.instantiate', input),
+      accountId: 'recipient', serverId: 'home', requestId, target: null,
     } } : {}),
     actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
       ...(!confirmed ? { actions: { 'template.instantiate': { approvalRequiredSurfaces: ['ui'] } } } : {}) }), ...executionContext } satisfies ActionExecutorContext);
-  const run = (confirmed = true, prepared = false) => {
-    const context = executionContextFor(confirmed);
-    return prepared ? executor.prepare('template.instantiate', actionInput, context).then(result => result.kind === 'ready'
-      ? result.invocation.run() : result.result) : executor.execute('template.instantiate', actionInput, context);
+  const run = (confirmed = true, prepared = false, input: unknown = actionInput, requestId = 'copy-request') => {
+    const context = executionContextFor(confirmed, input, requestId);
+    return prepared ? executor.prepare('template.instantiate', input, context).then(result => result.kind === 'ready'
+      ? result.invocation.run() : result.result) : executor.execute('template.instantiate', input, context);
   };
   const decide = (decision: 'approve' | 'reject') => executor.execute('approval.request.decide', { artifactId: 'copy-approval', decision }, {
     surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'home',
     runtimeAccountId: 'recipient', actionRequestId: 'reject-copy', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
   });
-  return { run, prepare: () => execute.prepareInstantiation({ input: actionInput, context: executionContextFor(),
+  const removeSavedRole = (roleId: string, expectedRevision: { headerVersion: number; bodyVersion: number }) =>
+    executor.execute('roles.delete', { roleId, expectedRevision }, executionContextFor(false, undefined, 'delete-copy-role'));
+  const removeSavedPreset = (id: string, expectedRevision: number) => executor.execute('launch_profiles.delete',
+    { id, expectedRevision }, executionContextFor(false, undefined, 'delete-copy-preset'));
+  return { run, removeSavedRole, removeSavedPreset, refuseNextBirth: () => { refuseNextBirth = true; },
+    prepare: () => execute.prepareInstantiation({ input: actionInput, context: executionContextFor(),
     invokeChild: child => {
       if (typeof child.action !== 'string') throw new Error('Unexpected contributed preparation');
       return executor.execute(child.action, child.input, executionContextFor());
     } }), reject: () => decide('reject'), approve: () => decide('approve'),
-    approval: () => approval, confirmations, selectedRelease, input: actionInput, events, docs, boundary, catalog: () => catalogState.value, metadata: () => metadata, counts: () => ({ births, launches }), spawnContext: () => spawnContext, birthInput: () => birthInput, onboarding: () => onboarding, admittedWorkflows: () => admittedWorkflows };
+    approval: () => approval, confirmations, selectedRelease, input: actionInput, events, docs, boundary, get roleArtifactId() { if (!installedRoleId) throw new Error('Role was not installed'); return installedRoleId; }, presetRows, catalog: () => catalogState.value, metadata: () => metadata, counts: () => ({ births, launches }), spawnContext: () => spawnContext, birthInput: () => birthInput, onboarding: () => onboarding, admittedWorkflows: () => admittedWorkflows };
 }
 
 describe('template instantiation through ordinary creation', () => {
-  it.fails('starts the recipient Bot without writing a persona Instructions document (Presets and Crews U6, F8)', async () => {
+  it('starts the recipient Bot from its own Role and Preset without a persona document (Presets and Crews U6, F8)', async () => {
     const f = fixture();
     const created = await f.run();
     expect(created).toMatchObject({ ok: true });
     expect(f.counts()).toEqual({ births: 1, launches: 1 });
     expect(f.docs.size).toBe(0);
+    const [preset] = [...f.presetRows.values()];
+    expect(f.presetRows.size).toBe(1);
+    expect(preset?.record.definition).toMatchObject({ kind: 'inline', profile: {
+      startsAs: { kind: 'role', roleId: f.roleArtifactId },
+    } });
+    expect(f.birthInput()).toMatchObject({ profileId: preset?.record.id });
+    const role = f.boundary.rows.get(f.roleArtifactId);
+    expect(role?.ownerAccountId).toBe('recipient');
+    expect(JSON.parse(String(role?.body))).toEqual(release.content.startsAs.role);
+    expect(f.events).toEqual(['role-created', 'preset-created', 'birth', 'instance-written', 'launch']);
+  });
+
+  it('reports the saved setup on birth refusal and reuses it on a new launch attempt', async () => {
+    const f = fixture();
+    f.refuseNextBirth();
+    const refused = await f.run();
+    const [profileId] = f.presetRows.keys();
+    expect(f.counts()).toEqual({ births: 0, launches: 0 });
+    expect(f.events).toEqual(['role-created', 'preset-created']);
+    expect(f.boundary.rows.get(f.roleArtifactId)).toMatchObject({ ownerAccountId: 'recipient' });
+    expect(refused).toMatchObject({ ok: false, errorCode: 'permission_denied', effectAttempted: true,
+      details: { savedSetup: { roleId: f.roleArtifactId, presetId: profileId },
+        refusal: { type: 'error', code: 'permission_denied', retryable: false, effectAttempted: false } } });
+    if (refused.ok) throw new Error('Expected the Home to refuse birth');
+
+    const retry = await f.run(true, false, { ...f.input, savedSetup: readRecord(refused.details).savedSetup,
+      creation: { ...f.input.creation, creationKey: 'template-copy-2' } }, 'copy-retry');
+    expect(retry).toMatchObject({ ok: true, result: { type: 'success', disposition: 'created', sessionId } });
+    expect(f.birthInput()).toMatchObject({ creationKey: 'template-copy-2', profileId });
+    expect(f.presetRows.size).toBe(1);
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+    expect(f.events).toEqual(['role-created', 'preset-created', 'birth', 'instance-written', 'launch']);
+  });
+
+  it.each(['Role', 'Preset'] as const)('replaces a deleted %s when a refused Bot copy is tried again', async deleted => {
+    const f = fixture();
+    f.refuseNextBirth();
+    const refused = await f.run();
+    if (refused.ok) throw new Error('Expected the Home to refuse birth');
+    const savedSetup = readRecord(refused.details).savedSetup;
+    const roleId = f.roleArtifactId;
+    const role = f.boundary.rows.get(roleId)!;
+    const [preset] = [...f.presetRows.values()];
+    if (!preset) throw new Error('Expected the saved Preset');
+    expect(savedSetup).toEqual({ roleId, presetId: preset.record.id });
+    if (deleted === 'Role') {
+      expect(await f.removeSavedRole(roleId, role.revision)).toMatchObject({ ok: true, result: { deleted: true } });
+      expect(f.boundary.rows.has(roleId)).toBe(false);
+    } else {
+      expect(await f.removeSavedPreset(preset.record.id, preset.revision)).toMatchObject({ ok: true, result: { status: 'updated' } });
+      expect(f.presetRows.has(preset.record.id)).toBe(false);
+    }
+
+    const retry = await f.run(true, false, { ...f.input, savedSetup,
+      creation: { ...f.input.creation, creationKey: 'template-copy-2' } }, 'copy-retry');
+    expect(retry).toMatchObject({ ok: true, result: { type: 'success', disposition: 'created', sessionId } });
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+    const [savedPreset] = [...f.presetRows.values()];
+    if (!savedPreset) throw new Error('Expected only the replacement setup');
+    expect(f.presetRows.size).toBe(1);
+    expect(savedPreset.record.definition).toMatchObject({ kind: 'inline', profile: { startsAs: { kind: 'role', roleId: f.roleArtifactId } } });
+    expect(f.birthInput()).toMatchObject({ creationKey: 'template-copy-2', profileId: savedPreset.record.id });
+    if (deleted === 'Role') {
+      expect(savedPreset).toEqual(preset);
+      expect(f.boundary.rows.get(f.roleArtifactId)).toMatchObject({ ownerAccountId: 'recipient', body: role.body });
+    } else {
+      expect(savedPreset.record.id).not.toBe(preset.record.id);
+      expect(f.boundary.rows.get(roleId)).toEqual(role);
+      expect(f.roleArtifactId).toBe(roleId);
+    }
+  });
+
+  it('rejoins a Bot copy with the same installed Role and Preset', async () => {
+    const f = fixture();
+    const first = await f.run();
+    expect(first).toMatchObject({ ok: true, result: { type: 'success', disposition: 'created', sessionId } });
+    const installed = f.birthInput();
+    const retry = await f.run();
+    expect(retry, JSON.stringify(retry)).toMatchObject({ ok: true, result: { type: 'success', disposition: 'rejoined', sessionId } });
+    expect(f.birthInput()).toMatchObject({ profileId: readRecord(installed).profileId });
+    expect(f.counts().births).toBe(1);
+    expect(f.presetRows.size).toBe(1);
+    expect(f.events.filter(event => event === 'role-created' || event === 'preset-created'))
+      .toEqual(['role-created', 'preset-created']);
   });
 
   it.each([undefined, 'authored-copy-key'])('keeps an agent Copy creation identity through approval and replay (%s)', async creationKey => {
@@ -303,11 +448,8 @@ describe('template instantiation through ordinary creation', () => {
     expect(f.counts()).toEqual({ births: 1, launches: 1 });
   });
 
-  it('holds an approved Copy to the Profile version its request showed', async () => {
+  it('refuses an agent Copy when the embedded setup changes before the person decides', async () => {
     const caller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
-    const profile = { v: 2, id: 'bot-profile', name: 'Bot Profile', createdAt: 1, updatedAt: 1 };
-    const row = { revision: 1, record: ProfileRecordV1Schema.parse({ v: 1, id: profile.id, definition: { kind: 'inline', profile },
-      enabled: true, promptStack: [], secretBindings: {}, skillSeeds: [] }) };
     const f = fixture(false, false, false, false, false, false, false, {
       surface: 'agent', authority: 'account_automation', actionCaller: caller, defaultSessionId: 'parent',
       callerPermissionMode: 'default',
@@ -316,22 +458,28 @@ describe('template instantiation through ordinary creation', () => {
       agentStartContext: { caller, baseline: { machineId: 'machine', directory: '~', configuration: {
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       } }, roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' },
-    }, undefined, false, { profileActionExecute: createProfileActionExecuteV1({ operations: createProfileOperations({
-      // Account catalog persistence is the boundary; the Profile reader stays real.
-      readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'inactive', control: null,
-        controlRevision: 'absent', records: [{ ...row }], diagnostics: [], referenceGuardRevision: 1 }),
-      writeRecord: async () => { throw new Error('A Copy must not change the Profile'); },
-      deleteRecord: async () => { throw new Error('A Copy must not delete the Profile'); },
-    }) }) });
-    Object.assign(f.input.creation, { directory: { kind: 'path', path: '~' }, profileId: profile.id });
-    const result = await f.run(false);
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-    expect(f.approval()).toMatchObject({ launchProfile: { profileId: profile.id, revision: { record: 1 } } });
-    // The Profile changes while the person has not decided yet.
-    row.revision = 2;
+    });
+    Reflect.deleteProperty(f.input, 'expectedRevision');
+    Object.assign(f.input.creation, { directory: { kind: 'path', path: '~' } });
+    const requested = await f.run(false);
+    expect(requested, JSON.stringify(requested)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(f.approval()).toMatchObject({ actionArgs: { expectedRevision: { headerVersion: 1, bodyVersion: 1 } } });
+
+    // The artifact boundary now serves a later release with different setup.
+    const stored = f.boundary.rows.get(releaseId);
+    if (!stored) throw new Error('Expected the published Bot template');
+    const changedRelease: BotTemplateReleaseV1 = { ...f.selectedRelease, version: '1.0.1', content: { ...f.selectedRelease.content,
+      startsAs: { ...f.selectedRelease.content.startsAs,
+        preset: { ...f.selectedRelease.content.startsAs.preset, toolCalls: 'shown' } } } };
+    const envelope = { v: 1 as const, state: 'released' as const, release: changedRelease };
+    f.boundary.rows.set(releaseId, { ...stored, revision: { headerVersion: 2, bodyVersion: 2 },
+      header: projectBotTemplateArtifactHeaderV1(envelope), body: JSON.stringify(envelope) });
+
     await f.approve();
-    expect(f.birthInput(), JSON.stringify(f.approval()?.execution)).toMatchObject({
-      admittedInput: { profileId: profile.id, profileRevision: { record: 1 } } });
+    expect(f.approval()).toMatchObject({ status: 'failed', execution: { ok: false, errorCode: 'version_mismatch' } });
+    expect(f.counts()).toEqual({ births: 0, launches: 0 });
+    expect(f.presetRows.size).toBe(0);
+    expect(f.events).not.toContain('role-created');
   });
 
   it('accepts native review of an unchanged received release after the host binds its omitted revision', async () => {
@@ -349,7 +497,8 @@ describe('template instantiation through ordinary creation', () => {
         const stored = f.boundary.rows.get(releaseId)!;
         f.boundary.rows.set(releaseId, { ...stored, revision: { headerVersion: 2, bodyVersion: 2 },
           body: JSON.stringify({ v: 1, state: 'released', release: { ...f.selectedRelease,
-            content: { ...f.selectedRelease.content, instructions: { markdown: 'Changed after review.' } } } }) });
+            content: { ...f.selectedRelease.content, startsAs: { ...f.selectedRelease.content.startsAs,
+              role: { ...f.selectedRelease.content.startsAs.role, instructions: [] } } } } }) });
         return true;
       },
     });
@@ -357,7 +506,7 @@ describe('template instantiation through ordinary creation', () => {
     const result = await f.run(false);
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
     expect(f.counts()).toEqual({ births: 1, launches: 1 });
-    expect(JSON.parse(f.docs.get('doc-1')!.body!)).toMatchObject({ markdown: release.content.instructions.markdown });
+    expect(JSON.parse(String(f.boundary.rows.get(f.roleArtifactId)?.body))).toEqual(release.content.startsAs.role);
     expect(f.metadata()).toMatchObject({ work: { templateInstance: {
       acceptedVersion: release.version, acceptedBase: { serverId: 'home', artifactId: baseId },
     } } });
@@ -446,7 +595,8 @@ describe('template instantiation through ordinary creation', () => {
     const row = f.boundary.rows.get(releaseId);
     if (!row) throw new Error('Missing template release fixture');
     const artifact = { v: 1 as const, state: 'released' as const, release: { ...release, content: {
-      ...release.content, toolCalls: 'shown' as const,
+      ...release.content, startsAs: { ...release.content.startsAs,
+        preset: { ...release.content.startsAs.preset, toolCalls: 'shown' as const } },
     } } };
     f.boundary.rows.set(releaseId, { ...row, header: projectBotTemplateArtifactHeaderV1(artifact), body: JSON.stringify(artifact) });
     expect(await f.run()).toMatchObject({ ok: true });
@@ -593,7 +743,6 @@ describe('template instantiation through ordinary creation', () => {
     const pending = f.run();
     await Promise.race([entered, pending.then(result => { throw new Error(`Copy settled before setup: ${JSON.stringify(result)}`); })]);
     expect(f.counts()).toEqual({ births: 1, launches: 0 });
-    expect(f.docs.size).toBe(1);
     expect(f.metadata()).not.toHaveProperty('work.templateInstance');
     expect(f.boundary.rows.has(baseId)).toBe(false);
     settle!(outcome);
@@ -615,7 +764,7 @@ describe('template instantiation through ordinary creation', () => {
     }
     expect(await pending).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
     expect(f.counts()).toEqual({ births: 1, launches: 1 });
-    expect(f.events.indexOf('software-apply')).toBeGreaterThan(f.events.indexOf('instructions-attached'));
+    expect(f.events.indexOf('software-apply')).toBeGreaterThan(f.events.indexOf('birth'));
     expect(f.events.indexOf('software-apply')).toBeLessThan(f.events.indexOf('instance-written'));
   });
   it('carries the recipient Connect selection through ordinary creation', async () => {
@@ -639,19 +788,18 @@ describe('template instantiation through ordinary creation', () => {
     const result = await f.run();
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
     expect(f.counts()).toEqual({ births: 1, launches: 1 });
-    expect(f.metadata()).toMatchObject({ work: { templateInstance: { skillIds: { guide: 'doc-3' }, follow: true } } });
-    expect(f.docs.get('doc-2')?.body).toContain('Prefer small changes.');
-    expect(f.docs.get('doc-3')).toMatchObject({ savedBy: { kind: 'person', accountId: 'recipient' } });
-    expect(JSON.parse(f.docs.get('doc-3')!.body!)).toMatchObject({ entries: [
+    expect(f.metadata()).toMatchObject({ work: { templateInstance: { skillIds: { guide: 'doc-2' }, follow: true } } });
+    expect(f.docs.get('doc-1')?.body).toContain('Prefer small changes.');
+    expect(f.docs.get('doc-2')).toMatchObject({ savedBy: { kind: 'person', accountId: 'recipient' } });
+    expect(JSON.parse(f.docs.get('doc-2')!.body!)).toMatchObject({ entries: [
       { path: 'SKILL.md', contentBase64: 'LS0tCm5hbWU6IGd1aWRlCmRlc2NyaXB0aW9uOiBndWlkZQotLS0KSGVscC4=' },
       { path: 'images/example.bin', contentBase64: 'AAH//g==', contentKind: 'binary', unixMode: 0o755 },
     ] });
-    expect(readSessionCapabilitySelectionFromMetadataV1(f.metadata()).skills.forceIncludeSkillIds).toEqual(['doc-3']);
+    expect(readSessionCapabilitySelectionFromMetadataV1(f.metadata()).skills.forceIncludeSkillIds).toEqual(['doc-2']);
     expect(f.metadata()).toMatchObject({ work: { promptStack: [
-      { id: 'session.instructions', ref: { artifactId: 'doc-1' } },
-      { id: 'session.memory', ref: { artifactId: 'doc-2' } },
+      { id: 'session.memory', ref: { artifactId: 'doc-1' } },
     ] } });
-    expect(f.boundary.reads).toEqual([releaseId]);
+    expect(f.boundary.reads.filter(id => id === releaseId)).toEqual([releaseId]);
   });
   it('runs the captured composition under the existing parent operation before its first birth effect', async () => {
     const f = fixture(false, true);
@@ -668,9 +816,9 @@ describe('template instantiation through ordinary creation', () => {
   it.each([true, 'typed'] as const)('preserves the Session inclusion cause before launch (failure=%s)', async failure => {
     const f = fixture(true, false, false, failure);
     expect(await f.run()).toMatchObject({ ok: false, errorCode: failure === 'typed' ? 'session_unavailable' : 'conflict',
-      details: { sessionId, resourceIds: failure === 'typed' ? ['doc-1', 'doc-2'] : ['doc-1', 'doc-2', 'doc-3'] } });
+      details: { sessionId, resourceIds: [f.roleArtifactId, [...f.presetRows.keys()][0], 'doc-1', ...(failure === 'typed' ? [] : ['doc-2'])] } });
     expect(f.counts()).toEqual({ births: 1, launches: 0 });
-    expect(f.docs.has('doc-3')).toBe(true);
+    expect(f.docs.has('doc-2')).toBe(true);
     expect(f.metadata()).not.toHaveProperty('work.templateInstance');
     expect(f.boundary.rows.has(baseId)).toBe(false);
   });
@@ -678,9 +826,10 @@ describe('template instantiation through ordinary creation', () => {
     const f = fixture();
     expect(await f.run()).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
     expect(f.counts()).toEqual({ births: 1, launches: 1 });
-    expect(f.boundary.reads).toEqual([releaseId]);
-    expect(f.events).toEqual(['birth', 'instructions-created', 'instructions-attached', 'instance-written', 'launch']);
-    expect(JSON.parse(f.docs.get('doc-1')!.body!)).toMatchObject({ markdown: release.content.instructions.markdown });
+    // The source is admitted once; the new Role is then read for its Preset.
+    expect(f.boundary.reads).toEqual([releaseId, f.roleArtifactId]);
+    expect(f.events).toEqual(['role-created', 'preset-created', 'birth', 'instance-written', 'launch']);
+    expect(JSON.parse(String(f.boundary.rows.get(f.roleArtifactId)?.body))).toEqual(release.content.startsAs.role);
     expect(JSON.parse(f.boundary.rows.get(baseId)!.body!)).toEqual({ v: 1, state: 'released', release });
   });
   it('rejects a changed release before birth or content writes', async () => {

@@ -30,7 +30,7 @@ export async function startPluginHostedMcpLoopbackServer(params: Readonly<{
     toolNameSource?: 'mcpServer';
 }>): Promise<PluginHostedMcpLoopbackServer> {
     const [{ McpServer }, { prepareHostedMcpToolHandlers, registerPreparedHostedMcpHandlers }] = await Promise.all([
-        import('@modelcontextprotocol/sdk/server/mcp.js'),
+        import('@/mcp/sdk/server'),
         import('./handlers'),
     ]);
     const preparedHandlers = prepareHostedMcpToolHandlers(params);

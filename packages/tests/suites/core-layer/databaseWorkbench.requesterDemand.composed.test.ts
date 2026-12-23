@@ -91,4 +91,4 @@ it('reuses one native connection for its requester, refuses a second requester, 
       } finally { watch.dispose(); }
     } finally { await ui.close(); }
   } finally { await fixture.stop(); }
-}, 0);
+});

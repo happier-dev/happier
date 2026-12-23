@@ -1,24 +1,26 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync } from 'node:fs';
-import { lstat, readFile, realpath, rmdir, writeFile } from 'node:fs/promises';
+import { lstatSync, readFileSync } from 'node:fs';
+import { lstat, readFile, realpath, rmdir, stat, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { constants, tmpdir, userInfo } from 'node:os';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
-import { isInAdmissionJobsSlice, readLinuxHostAvailableMemoryKiB, readOwnJobScopeMemoryMax, readOwnJobScopeMemoryMeasurement, readProcessJobScopeCpuUsageUsec, readProcessJobScopeOomCount, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
-import { getCanonicalHomeDirFromEnv } from '../paths/canonical_home.mjs';
+import { HOST_MEMORY_EMERGENCY_KIB, isInAdmissionJobsSlice, readLinuxHostAvailableMemoryKiB, readOwnJobScopeMemoryMax, readOwnJobScopeMemoryMeasurement, readProcessJobScopeCpuUsageUsec, readProcessJobScopeOomCount, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
+import { expandHome, getCanonicalHomeDirFromEnv } from '../paths/canonical_home.mjs';
 import { brokerAddress, HOST_ADMISSION_ROOT } from './admission_socket.mjs';
 import { resolveReleasedUserService } from './released_spawn.mjs';
-import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, PREPARATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveHeavyweightMemoryFloorKiB, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
+import { exactTestStartStdio, inheritExactTestStart } from '../dev_targets/exact_test_start.mjs';
+import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, PREPARATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, VITEST_HEARTBEAT_RUNNER, focusedCheckoutSeedDiskBytes, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveHeavyweightMemoryFloorKiB, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
 
 const execFileAsync = promisify(execFile);
 const localBrokerPath = fileURLToPath(new URL('./admission_broker.mjs', import.meta.url));
 const launcherPath = fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url));
 const exactScopePath = fileURLToPath(new URL('../dev_targets/exact_admission_scope.mjs', import.meta.url));
+const exactTreePath = fileURLToPath(new URL('../../../../../scripts/testing/runExactTree.mjs', import.meta.url));
 const brokerDisconnected = error => ['ECONNRESET', 'EPIPE', 'ECONNREFUSED', 'ENOENT'].includes(error.code);
 
 function connect(root) {
@@ -142,6 +144,8 @@ export async function connectAdmissionBroker(root, { queuedSignal } = {}) {
   }
 }
 
+const brokerResponseFailure = Symbol('broker response failure');
+
 async function* brokerResponses(socket, request, signal) {
   const lines = createInterface({ input: socket, signal });
   try {
@@ -150,7 +154,10 @@ async function* brokerResponses(socket, request, signal) {
   } catch (error) {
     // A lost transport has the same meaning as EOF. Malformed replies and
     // explicit broker refusals remain terminal at their existing consumers.
-    if (!brokerDisconnected(error)) throw error;
+    if (!brokerDisconnected(error)) {
+      error[brokerResponseFailure] = true;
+      throw error;
+    }
   } finally { lines.close(); }
 }
 
@@ -195,29 +202,59 @@ export async function setCommitAdmissionDiskIdle(env, idle) {
   const response = await requestAdmissionSample(env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT,
     { kind: 'slot-disk-phase', address, idle });
   if (response.kind !== 'admitted') {
-    throw new AdmissionRefusal(response.reason, response.cause);
+    throw new AdmissionRefusal(response.reason, response.cause, { fromBroker: true });
   }
+}
+
+export function readAdmissionNextServiceClass(value) {
+  return value === 'focused' || value === 'aged' ? value : undefined;
 }
 
 /** The broker pushes admission/release and deadline crossings on the existing
  * control transport. Reconnection uses the same succession owner as samples. */
-export async function* watchAdmissionSamples(root, { signal, capacity = false, onCapacityHeadDrop } = {}) {
+export async function* watchAdmissionSamples(root, { signal, capacity = false, placement = false, onCapacityHeadDrop,
+  onCapacityMemoryOffer } = {}) {
+  const { basisInstallDiskDemand } = onCapacityMemoryOffer ? await import('../../build/source_revision_install_disk.mjs') : {};
+  const address = brokerAddress(root);
+  let established = false;
   while (!signal?.aborted) {
-    const socket = await connectAdmissionBroker(root);
+    const previousEndpoint = readBrokerSocketIdentity(address);
+    const socket = await connectAdmissionBroker(root, { queuedSignal: established ? signal : undefined });
+    const endpoint = previousEndpoint ?? readBrokerSocketIdentity(address);
     const abort = () => socket.destroy();
     signal?.addEventListener('abort', abort, { once: true });
     try {
       if (capacity) onCapacityHeadDrop?.(capacityHeadId => {
         if (socket.writable) socket.write(JSON.stringify({ kind: 'drop-capacity-head', capacityHeadId }) + '\n');
       });
-      for await (const response of brokerResponses(socket, { kind: 'watch', ...(capacity ? { capacity: true } : {}) }, signal)) {
-        if (response.kind !== 'sample') {
-          throw Object.assign(new Error('Admission broker watch requires succession'), { code: 'HSTACK_ADMISSION_WATCH_UNAVAILABLE' });
+      if (capacity) onCapacityMemoryOffer?.((frame, placement) => {
+        if (!socket.writable) return false;
+        const offer = exactMemoryOffer(frame, placement, basisInstallDiskDemand);
+        if (!offer) return false;
+        socket.write(JSON.stringify({ ...offer, kind: 'watch-memory' }) + '\n');
+        return true;
+      });
+      for await (const response of brokerResponses(socket, { kind: 'watch', ...(capacity ? { capacity: true } : {}),
+        ...(placement ? { placement: true } : {}) }, signal)) {
+        if (response.kind === 'sample') {
+          if (capacity) established = true;
+          yield response;
+          continue;
         }
-        yield response;
+        // A replaced endpoint already has a successor. Discard its predecessor's
+        // reply through the same disconnect path as EOF.
+        if (endpoint && endpoint !== readBrokerSocketIdentity(address)) break;
+        // Earlier brokers can send a retained head's disk wait on the watch.
+        // Leave the head attached until this watch delivers its capacity edge.
+        if (capacity && response.kind === 'capacity-wait' && response.resource === 'disk') continue;
+        if (response.kind === 'refused' && typeof response.reason === 'string' && response.reason) {
+          throw new AdmissionRefusal(response.reason, response.cause, { fromBroker: true });
+        }
+        throw Object.assign(new Error('Unexpected admission watch response'), { code: 'HSTACK_ADMISSION_WATCH_UNAVAILABLE' });
       }
     } finally {
       if (capacity) onCapacityHeadDrop?.(undefined);
+      if (capacity) onCapacityMemoryOffer?.(undefined);
       signal?.removeEventListener('abort', abort);
       socket.destroy();
     }
@@ -225,12 +262,34 @@ export async function* watchAdmissionSamples(root, { signal, capacity = false, o
   }
 }
 
-function failure(reason, failureId, cause, { refusal, exact, payloadStarted } = {}) {
+function admissionDiagnosticCode(code) {
+  if (typeof code === 'string' && (Object.hasOwn(constants.errno, code)
+    || /^(?:(?:HSTACK|HAPPIER|ERR)_[A-Z0-9_]+|PROTECTED_TURN)$/u.test(code))) return code;
+}
+
+// Parser messages can quote the frame, and filesystem errors can name private
+// inputs. Keep only the client's own source coordinates, never the stack text.
+function admissionErrorSummary(error, phase) {
+  const site = typeof error.stack === 'string'
+    ? error.stack.match(/^\s+at .*[\\/]admission_client\.mjs:(\d+:\d+)\)?$/mu)?.[1] : undefined;
+  const context = error[brokerResponseFailure] ? 'broker-response' : phase;
+  const code = admissionDiagnosticCode(error.code) ?? (error instanceof Error ? error.constructor.name : 'Error');
+  return `(${code}) phase=${context}${site ? ` at admission_client.mjs:${site}` : ''}`;
+}
+
+function failure(code, failureId, cause, { refusal, exact, payloadStarted, className } = {}) {
+  const reason = admissionDiagnosticCode(code) ?? 'unavailable';
   const label = { HSTACK_MEMORY_BUSY: 'BUSY', HSTACK_CPU_BUSY: 'BUSY', HSTACK_WORKSPACE_RESOURCE_BUSY: 'BUSY',
     HSTACK_HOST_MEMORY_FLOOR: 'BUSY',
     HSTACK_MEMORY_CAPACITY: 'CAPACITY', HSTACK_CPU_CAPACITY: 'CAPACITY', HSTACK_DISK_UNAVAILABLE: 'DISK' }[reason] ?? 'UNAVAILABLE';
-  console.error(`[preferred-execution] heavyweight admission refused (${reason}${cause ? `: ${cause}` : ''})`);
-  if (failureId && exact && !payloadStarted && refusal?.preGrant) {
+  const detail = refusal?.diagnosticCause ?? admissionDiagnosticCode(cause);
+  const preGrant = failureId && exact && !payloadStarted && refusal?.preGrant;
+  // An armed exact watch is still pending. Its marker already carries the
+  // code. Sending a second copy as output wakes the managed submitter.
+  if (!preGrant || !refusal.capacityReason || detail) {
+    console.error(`[preferred-execution] ${exact ? className : 'heavyweight'} admission refused (${reason}${detail ? `: ${detail}` : ''})`);
+  }
+  if (preGrant) {
     const { blockingOfferSlotId } = refusal;
     const blocker = blockingOfferSlotId ? `:blocker=${blockingOfferSlotId}` : '';
     const watch = refusal.capacityReason
@@ -242,17 +301,6 @@ function failure(reason, failureId, cause, { refusal, exact, payloadStarted } = 
   }
   if (failureId && !exact) console.error(`HSTACK_ADMISSION_${label}:${failureId}`);
   return 75;
-}
-
-export function assertPinnedHostMemoryFloor(floorKiB, { machine, availableMemoryKiB } = {}) {
-  const floor = Number(floorKiB ?? 0);
-  if (!(floor > 0)) return;
-  const available = availableMemoryKiB ?? readLinuxHostAvailableMemoryKiB();
-  if (available >= floor) return;
-  const host = machine ? ` on ${machine}` : '';
-  const observed = Number.isFinite(available) ? `${available} KiB available` : 'available memory unknown';
-  throw new AdmissionRefusal('HSTACK_HOST_MEMORY_FLOOR',
-    `host below memory floor${host} (${observed}, ${floor} KiB required), retry or pick another host`);
 }
 
 const COMPILER_MEASUREMENT_MEMORY_KIB = Object.freeze({
@@ -270,41 +318,34 @@ function compilerMeasurementFloorKiB(className, projects, { measureFullCoherence
   return COMPILER_MEASUREMENT_MEMORY_KIB[expectedClass];
 }
 
-function resolveWorkerCompilerScopeBudget(className, hostFloorKiB, measurementKiB) {
-  const scope = readOwnJobScopeMemoryMax();
-  // Retained brokers use the existing catalog cap and combined host floor.
-  const ceiling = (measurementKiB ?? HEAVYWEIGHT_COMMAND_RESOURCES[className].memoryKiB) * 1024;
-  const bytes = scope ? Math.min(scope.bytes, ceiling) : ceiling;
-  if (measurementKiB && (!scope || bytes !== ceiling)) {
-    throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT',
-      `compiler measurement requires a jobs scope that can hold ${measurementKiB} KiB`);
-  }
-  return { bytes, requiredHostMemoryFloorKiB: hostFloorKiB + Math.ceil(bytes / 1024),
-    ...(Number.isFinite(scope?.bytes) ? { scopeLimitKiB: Math.floor(scope.bytes / 1024) } : {}) };
-}
-
-async function limitWorkerCompilerScope(budget, { env, machine, signal, hostMemoryFloorChecked }) {
+function workerCompilerScope(measurementKiB) {
   const scope = readOwnJobScopeMemoryMax();
   if (!scope) {
     throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', 'worker compiler requires a dedicated user-systemd jobs scope with memory.max');
   }
-  const bytes = Math.min(scope.bytes, budget.bytes);
-  // A retained broker can grant without rechecking the host at the ready handshake.
-  if (!hostMemoryFloorChecked) assertPinnedHostMemoryFloor(budget.requiredHostMemoryFloorKiB, { machine });
+  if (measurementKiB && scope.bytes < measurementKiB * 1024) {
+    throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT',
+      `compiler measurement requires a jobs scope that can hold ${measurementKiB} KiB`);
+  }
+  return scope;
+}
+
+async function limitCompilerMeasurement(scope, measurementKiB, { env, signal }) {
+  const bytes = measurementKiB * 1024;
   if (scope.bytes > bytes) {
     try {
       const { buildSystemdUserRuntimePropertiesArgs } = await import('../../../../../packages/cli-common/src/service/systemd.ts');
       await execFileAsync('systemctl', buildSystemdUserRuntimePropertiesArgs(scope.unit, [`MemoryMax=${bytes}`]),
         { env, signal });
-    } catch (error) {
+    } catch {
       signal.throwIfAborted();
       throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT',
-        `could not set compiler MemoryMax for ${scope.unit}: ${error.stderr?.trim() || error.message}`);
+        `could not set compiler MemoryMax to ${measurementKiB} KiB`);
     }
   }
   const applied = readOwnJobScopeMemoryMax();
-  if (!applied || applied.unit !== scope.unit || applied.bytes > bytes) {
-    throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', `compiler MemoryMax was not applied to ${scope.unit}`);
+  if (!applied || applied.unit !== scope.unit || applied.bytes !== bytes) {
+    throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', `compiler MemoryMax of ${measurementKiB} KiB was not applied`);
   }
   return applied;
 }
@@ -332,10 +373,11 @@ export async function receiveExactLaunch(attemptId, env, signal) {
   } finally { input.close(); }
 }
 
-async function runPayload({ command, args, env, signal, onProgress, ignoreStdin = false }) {
+async function runPayload({ command, args, env, signal, onProgress, ignoreStdin = false, testStart }) {
   const { getForegroundCommandResult, spawnForegroundCommand } = await import('./proc.mjs');
   return await new Promise((resolveResult, reject) => {
-    const stdio = [ignoreStdin ? 'ignore' : 'inherit', ...(onProgress ? ['pipe', 'pipe'] : ['inherit', 'inherit'])];
+    const stdio = exactTestStartStdio([ignoreStdin ? 'ignore' : 'inherit', ...(onProgress ? ['pipe', 'pipe'] : ['inherit', 'inherit'])],
+      testStart && 'inherit');
     const child = spawnForegroundCommand(command, args, { env, signal, stdio, ownedProcessGroup: true });
     if (onProgress) {
       for (const [source, destination] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
@@ -371,9 +413,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   locks = [], noWait = false, queueFirst = false, requireInherited = false, failureId, repoDir = process.cwd(),
   cpuCost = resolveAdmissionCpuCost(className), projects, component, entry, exactPreparationScope, readJobPeakKiB,
   treeIds = [], selectedFiles = [], commandArgs = process.argv, measureFullCoherenceMemory = false, measureCompilerMemory = false,
-  exactAdmission, capacityWatchId, capacityHeadId,
-  cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, env = process.env, signal,
-  settleStalledPayload = false, deferStallSettlement = false } = {}, action) {
+  exactAdmission, legacyExactBuildCheckout = false, legacyRevisionInstall, capacityWatchId, capacityHeadId, focusedWorktree,
+  cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, outputRoot, env = process.env, signal,
+  settleStalledPayload = false, deferStallSettlement = false, appSeatUnit, handleProcessSignals = true } = {}, action) {
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
   // The explicitly prioritized run carries its priority through its own
   // finite preparation. A nested command of another class queues normally.
@@ -398,6 +440,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   // travels in the environment under the packet's historical name.
   const runArrivedAt = admissionArrival(env);
   env = { ...env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(runArrivedAt) };
+  delete env.HAPPIER_EXACT_FOCUSED_SEED_COUNT;
   // Acquire the selected host-global coherence slot jointly with memory. A queued
   // checkout holds neither resource. A nested API must inherit the same lease.
   const coherence = className === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS
@@ -457,7 +500,11 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     }
     cancellation.abort();
   };
-  for (const name of ['SIGHUP', 'SIGINT', 'SIGTERM']) process.on(name, interrupt);
+  // A lifecycle owner can translate process signals into queue cancellation
+  // before admission and graceful teardown under the grant afterwards.
+  if (handleProcessSignals) {
+    for (const name of ['SIGHUP', 'SIGINT', 'SIGTERM']) process.on(name, interrupt);
+  }
   const closeSlot = async releasePeer => {
     const server = slotServer;
     slotServer = null;
@@ -510,7 +557,10 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
           { code: 'HSTACK_ADMISSION_INHERITANCE_REQUIRED' });
       }
     }
-    if (inherited) {
+    if (legacyIdentity && inherited && requiredAdditionalBytes > 0) {
+      throw new AdmissionRefusal('HSTACK_DISK_UNAVAILABLE', 'legacy inherited admission cannot reserve this write window');
+    }
+    if (inherited && !requiredAdditionalBytes) {
       // A compiler leaf is a phase of the admitted workload. Its standalone
       // class does not replace the parent's reservation or require admission
       // again (for example, a UI typecheck's declaration/compiler phases).
@@ -518,8 +568,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     }
     // Live nested reservations need a value-free discriminator here:
     // args and cgroups cannot show which inherited field was lost.
-    process.stderr.write(`[admission] inheritance unavailable: ROOT=${!env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT ? 'absent' : env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT === root ? 'matched' : 'mismatched'} MACHINE=${!env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE ? 'absent' : env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE === machine ? 'matched' : 'mismatched'} SLOT=${env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT ? 'present' : 'absent'}\n`);
-    if (requireInherited) {
+    // Exact offers always require their own reservation and cannot inherit.
+    if (!exactAdmission && !inherited) process.stderr.write(`[admission] inheritance unavailable: ROOT=${!env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT ? 'absent' : env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT === root ? 'matched' : 'mismatched'} MACHINE=${!env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE ? 'absent' : env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE === machine ? 'matched' : 'mismatched'} SLOT=${env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT ? 'present' : 'absent'}\n`);
+    if (requireInherited && !inherited) {
       throw Object.assign(new Error('producer requires inherited native admission'),
         { code: 'HSTACK_ADMISSION_INHERITANCE_REQUIRED' });
     }
@@ -540,35 +591,73 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const arrivedAt = runArrivedAt;
     const ownsScope = !env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT && !env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
     const ownsWorkerScope = ownsScope && process.platform === 'linux' && env.HAPPIER_DEV_TARGET_EXECUTION === '1';
-    const pinnedHostFloorKiB = process.platform === 'linux'
-      ? Number(env.HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB ?? 0) : 0;
-    const hostFloorKiB = Math.max(pinnedHostFloorKiB, Number(env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB ?? 0));
-    const compilerScopeBudget = ownsWorkerScope && isTypeScriptCompilationClass(resourceClass)
-      ? resolveWorkerCompilerScopeBudget(resourceClass, hostFloorKiB, measurementKiB) : null;
-    const autoHostMemoryFloorKiB = compilerScopeBudget?.requiredHostMemoryFloorKiB ?? hostFloorKiB;
-    const diskFloor = env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES;
+    const dispatchScope = ownsWorkerScope && isTypeScriptCompilationClass(resourceClass)
+      ? workerCompilerScope(measurementKiB) : null;
+    const diskFloor = admissionDiskFloor(env);
     const commandScratch = env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
     const effectiveScratch = env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR;
-    const diskScratch = commandScratch && effectiveScratch === commandScratch ? commandScratch : undefined;
+    // A caller naming a separate staging root can write outside command
+    // scratch. Its reservation must not be credited for the parent's scratch.
+    const exactCheckout = exactAdmission || legacyRevisionInstall;
+    const diskScratch = !scratchRoot && commandScratch && (exactCheckout || effectiveScratch === commandScratch)
+      ? commandScratch : undefined;
+    const seedCount = exactAdmission?.seedFocusedCheckoutCount;
+    const seedBytes = seedCount === undefined ? undefined : focusedCheckoutSeedDiskBytes(seedCount);
+    let seedDevice;
+    if (seedCount !== undefined) {
+      if (!seedBytes || !diskScratch || !cacheBaseDir) {
+        throw new AdmissionRefusal('HSTACK_DISK_UNAVAILABLE', 'checkout seed batch requires measurable command scratch');
+      }
+      seedDevice = String((await stat(diskScratch)).dev);
+      requiredAdditionalBytes = Math.max(requiredAdditionalBytes ?? 0, seedBytes);
+    }
     const requireDiskFloor = resourceClass === 'gate-entry-loads' && env.HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR === '1';
     // Keep the legacy validation shape on the wire until the retained broker
     // has succeeded. The new broker uses resourceClass for the gate footprint.
-    const diskClass = resourceClass === 'gate-entry-loads' ? 'validation' : resolveAdmissionDiskClass(className);
+    // Exact builds write a checkout before the payload. Reserve its writer
+    // through cold dependency preparation while retaining the build's compute class.
+    const diskClass = resourceClass === 'gate-entry-loads' || legacyExactBuildCheckout
+      ? 'validation' : resolveAdmissionDiskClass(className);
+    let revisionInstall;
+    let paired = false;
+    if (exactCheckout && diskScratch && cacheBaseDir && seedCount === undefined) {
+      const { basisInstallDiskDemand, estimateBasisInstallDisk } = await import('../../build/source_revision_install_disk.mjs');
+      // Keep the ABI-selected identity through READY. Only the broker observes
+      // whether this installation is still published alongside the checkout.
+      revisionInstall = exactAdmission?.requiredFocusedSourceRepo || exactAdmission?.focusedSourceRepo
+        ? basisInstallDiskDemand(exactAdmission.revisionInstall, env)
+        : await estimateBasisInstallDisk(exactAdmission?.revisionInstall ?? legacyRevisionInstall, env);
+      if (exactAdmission?.requiredFocusedSourceRepo && revisionInstall) revisionInstall.requirePublished = true;
+      paired = exactAdmission?.pairedJudgmentTreeId !== undefined && revisionInstall === undefined;
+    }
+    if (exactAdmission?.requiredFocusedSourceRepo && !revisionInstall) {
+      throw new AdmissionRefusal('HSTACK_REVISION_INSTALL_UNAVAILABLE', undefined, { preGrant: true });
+    }
     const request = { kind: 'acquire', className: diskClass, resourceClass, floorKiB,
+      ...(revisionInstall ? { revisionInstall } : {}),
+      ...(exactAdmission?.requiredFocusedSourceRepo
+        ? { requiredFocusedSourceRepo: expandHome(`~/${exactAdmission.requiredFocusedSourceRepo}`, env) } : {}),
+      ...(exactAdmission?.focusedSourceRepo ? { focusedSourceRepo: expandHome(`~/${exactAdmission.focusedSourceRepo}`, env) } : {}),
+      ...(focusedWorktree === true ? { focusedWorktree: true } : {}),
       ...(exactAdmission && capacityWatchId ? { capacityWatchId, ...(capacityHeadId ? { capacityHeadId } : {}),
         ...(exactAdmission.capacityOfferId ? { capacityOfferId: exactAdmission.capacityOfferId } : {}) } : {}),
-      ...(measurementKiB ? { compilerMemoryMeasurement: true } : compilerScopeBudget ? {
-        compilerBudget: { reserveKiB: hostFloorKiB, scopeLimitKiB: compilerScopeBudget.scopeLimitKiB },
+      ...(measurementKiB ? { compilerMemoryMeasurement: true } : dispatchScope ? {
+        compilerBudget: { reserveKiB: 0, scopeLimitKiB: Number.isFinite(dispatchScope.bytes) ? Math.floor(dispatchScope.bytes / 1024) : undefined },
       } : {}),
       ...(queueFirst ? { queueFirst: true } : {}),
       ...(durationClass && Number.isFinite(p99DurationMs) && p99DurationMs > 0 ? { durationClass, p99DurationMs } : {}),
       cpuCost,
-      ...(autoHostMemoryFloorKiB > 0 ? { autoHostMemoryFloorKiB } : {}),
-      ...(diskFloor !== undefined ? { minimumFreeBytes: /^\d+$/u.test(diskFloor) ? Number(diskFloor) : null } : {}),
+      ...(diskFloor !== undefined ? { minimumFreeBytes: diskFloor } : {}),
+      ...(requiredAdditionalBytes !== undefined ? { requiredAdditionalBytes } : {}),
       ...(diskScratch ? { diskScratch } : {}),
-      ...(requireDiskFloor ? { requireDiskFloor, scratchRoot: resolve(env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR || tmpdir()) } : {}),
+      ...(outputRoot ? { outputRoot } : {}),
+      ...(requireDiskFloor ? { requireDiskFloor, scratchRoot: resolve(env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR || tmpdir()) }
+        : scratchRoot ? { scratchRoot } : {}),
+      ...(modernInherited && requiredAdditionalBytes > 0 ? { inheritedDiskSlot: Number(modernInherited) } : {}),
+      ...(appSeatUnit ? { appSeatUnit } : {}),
       pid: process.pid, arrivedAt,
-      repoDir, cacheBaseDir, noWait, locks, projects, judgment, acceptsInheritedGrant: true,
+      repoDir, cacheBaseDir, noWait, locks, projects, acceptsInheritedGrant: true,
+      judgment: paired ? { ...judgment, treeIds: [...judgment.treeIds, exactAdmission.pairedJudgmentTreeId] } : judgment,
       ...(typeof entry === 'string' && typeof component === 'string' ? { component, entry, exactPreparationScope } : {}),
       // The routed run this preparation step belongs to; the broker ranks a preparation class by it.
       ...(env.HAPPIER_ADMISSION_PREPARES_CLASS ? { preparesClass: env.HAPPIER_ADMISSION_PREPARES_CLASS } : {}) };
@@ -578,14 +667,13 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       request.publicationScopeId = priorityScope.id;
     }
     let selectedFloorKiB = floorKiB;
-    let selectedCompilerScopeBudget = compilerScopeBudget;
     let selectedWorkers;
     let selectedCpuCores;
     let releaseAddress;
     let diskSlotAddress;
     const address = brokerAddress(root);
     let unansweredEndpoint;
-    let lastQueuePosition;
+    let lastQueueNotice;
     let wasQueued = false;
     while (!cancellation.signal.aborted) {
       const socketIdentity = readBrokerSocketIdentity(address);
@@ -600,6 +688,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
           answered = true;
           if (response.kind === 'refused') {
             throw new AdmissionRefusal(response.reason, response.cause, {
+              fromBroker: true,
               preGrant: noWait && response.preGrant === true,
               blockingOfferSlotId: response.blockingOfferSlotId,
               capacityWatchArmed: response.capacityWatchArmed,
@@ -618,12 +707,17 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             wasQueued = true;
             // Keep the first broker's order for waiters sharing an arrival millisecond.
             if (Number.isSafeInteger(response.queueOrder) && response.queueOrder > 0) request.queueOrder ??= response.queueOrder;
-          }
-          if (response.kind === 'queued' && (response.queuePosition ?? null) !== lastQueuePosition) {
-            lastQueuePosition = response.queuePosition ?? null;
-            const position = lastQueuePosition === null ? ''
-              : `, position=${lastQueuePosition}, ahead=${response.countAhead}`;
-            console.error(`[preferred-execution] waiting for admission (class=${className}, floorKiB=${response.floorKiB ?? floorKiB}${position}, waiting=${response.waitingCount})`);
+            const { queuePosition, waitCheck, publicationHolders } = response;
+            const notice = JSON.stringify([queuePosition, waitCheck, publicationHolders]);
+            if (notice !== lastQueueNotice) {
+              lastQueueNotice = notice;
+              const position = queuePosition == null ? '' : `, position=${queuePosition}, ahead=${response.countAhead}`;
+              const reason = waitCheck ? `, waitCheck=${waitCheck}` : '';
+              const holders = publicationHolders?.map(({ pid, unit }) => `, holderPid=${pid}, holderUnit=${unit ?? 'unknown'}`).join('') ?? '';
+              const estimate = Number.isFinite(response.expectedStartMs) && response.expectedStartMs >= 0
+                ? `${Math.ceil(response.expectedStartMs / 1000)}s` : 'unknown';
+              console.error(`[preferred-execution] waiting for admission (class=${className}, floorKiB=${response.floorKiB ?? floorKiB}${position}${reason}${holders}, waiting=${response.waitingCount}, estimated start in=${estimate})`);
+            }
           }
           if (response.kind === 'capacity-wait') {
             if (response.releasedReservation === true) {
@@ -639,21 +733,28 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
           // The releases this waiter holds as the overdue head; resent if the broker is succeeded.
           if (response.kind === 'held') Object.assign(request, { heldKiB: response.memoryKiB, heldCpuCores: response.cpuCores });
           if (response.kind === 'reserved') {
+            if (requiredAdditionalBytes > 0 && !response.diskReservations?.length) {
+              throw new AdmissionRefusal('HSTACK_DISK_UNAVAILABLE', 'broker did not reserve the requested disk');
+            }
+            if (seedBytes && !response.diskReservations.some(reservation => reservation.device === seedDevice
+              && Number.isSafeInteger(reservation.bytes) && reservation.bytes >= seedBytes)) {
+              throw new AdmissionRefusal('HSTACK_DISK_UNAVAILABLE', 'broker did not reserve enough checkout seed space');
+            }
             if (response.backfill) {
               console.error(`[preferred-execution] admitted as a backfill (class=${className}, floorKiB=${response.floorKiB}, borrowedKiB=${response.backfill.borrowedKiB}, headStartInMs=${response.backfill.headStartInMs})`);
             }
             selectedFloorKiB = response.floorKiB;
             const managedCompilerBudget = request.compilerBudget && response.compilerBudget === true;
-            selectedCompilerScopeBudget = managedCompilerBudget
-              ? { bytes: selectedFloorKiB * 1024, requiredHostMemoryFloorKiB: hostFloorKiB + selectedFloorKiB }
-              : compilerScopeBudget;
             if (measurementKiB && (selectedFloorKiB !== measurementKiB
               || (measureCompilerMemory && response.compilerMemoryMeasurement !== true))) {
               throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT',
                 `broker must reserve ${measurementKiB} KiB for the compiler measurement`);
             }
+            if (appSeatUnit && response.appSeatUnit !== appSeatUnit) {
+              throw new AdmissionRefusal('HSTACK_ADMISSION_INHERITANCE_REQUIRED', 'broker did not bind the App Seat startup grant');
+            }
             selectedWorkers = response.workers;
-            if (className === SOURCE_WEB_EXPORT_ADMISSION_CLASS
+            if (className === SOURCE_WEB_EXPORT_ADMISSION_CLASS && response.diskParentSlot === undefined
               && (!Number.isSafeInteger(selectedWorkers) || selectedWorkers < 1 || selectedWorkers !== response.cpuCores)) {
               throw new Error('Source web export admission requires matching worker and CPU grants');
             }
@@ -685,8 +786,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               if (admittedDuration) socket.write(JSON.stringify(admittedDuration) + '\n');
               if (response.diskReservations) socket.write(JSON.stringify({
                 kind: 'slot-disk-reservations', reservations: response.diskReservations,
-                ...(diskScratch ? { request: { repoDir, cacheBaseDir, className: diskClass, resourceClass, diskScratch,
-                  minimumFreeBytes: request.minimumFreeBytes, scratchRoot: request.scratchRoot } } : {}),
+                ...(diskScratch || scratchRoot || outputRoot ? { request: { repoDir, cacheBaseDir, className: diskClass, resourceClass, diskScratch, outputRoot,
+                  minimumFreeBytes: request.minimumFreeBytes, scratchRoot: request.scratchRoot, revisionInstall,
+                  ...(seedBytes ? { requiredAdditionalBytes } : {}) } } : {}),
               }) + '\n');
               if (settleStalledPayload || releaseAddress) {
                 const lines = createInterface({ input: socket });
@@ -720,7 +822,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
                 });
               }
               // A successor can use this identity's local duration and peak history.
-              if (request.entry !== undefined || measurementKiB || managedCompilerBudget) socket.write(JSON.stringify({ kind: 'slot-identity', className: request.className,
+              if (request.entry !== undefined || request.resourceClass !== undefined || measurementKiB || managedCompilerBudget) socket.write(JSON.stringify({ kind: 'slot-identity', className: request.className,
                 resourceClass: request.resourceClass, projects: request.projects, component: request.component, entry: request.entry,
                 exactPreparationScope: request.exactPreparationScope,
                 ...(settleStalledPayload && !deferStallSettlement ? { canSettleStall: true } : {}),
@@ -734,10 +836,16 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               slotServer.listen(response.slotAddress, ready);
             });
             readySent = true;
-            control.write(JSON.stringify({ kind: 'ready', reportsPayloadStart: true,
-              ...(compilerScopeBudget || pinnedHostFloorKiB > 0 ? { recheckHostMemoryFloor: true } : {}) }) + '\n');
+            control.write(JSON.stringify({ kind: 'ready', reportsPayloadStart: true }) + '\n');
+          }
+          // A retained broker can grant compute without recognizing the required checkout.
+          if (response.kind === 'admitted' && request.requiredFocusedSourceRepo && response.focusedSourceClaimed !== true) {
+            throw new AdmissionRefusal('HSTACK_FOCUSED_CHECKOUT_UNAVAILABLE', undefined, { preGrant: true });
           }
           if (response.kind === 'admitted' && response.inheritedSlot !== undefined) {
+            if (requiredAdditionalBytes > 0 && (className !== 'dependency-install' || response.coveredInstallBytes !== requiredAdditionalBytes)) {
+              throw new AdmissionRefusal('HSTACK_DISK_UNAVAILABLE', 'broker inherited compute capacity without reserving the requested disk');
+            }
             if (measurementKiB) {
               throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', 'compiler measurement requires its own reservation');
             }
@@ -755,7 +863,14 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
           }
           if (response.kind === 'admitted' && !payload) {
             if (response.slotId && response.admittedAt !== undefined) {
-              if (exactAdmission && failureId) console.error(`HSTACK_ADMISSION_GRANT:${failureId}:${response.slotId}:${response.admittedAt}`);
+              if (exactAdmission && failureId) {
+                const { capacityWatchSequence } = response;
+                const nextServiceClass = readAdmissionNextServiceClass(response.nextServiceClass);
+                const watch = capacityWatchId && response.capacityWatchId === capacityWatchId
+                  && Number.isSafeInteger(capacityWatchSequence) && capacityWatchSequence >= 0
+                  ? `:seq=${capacityWatchSequence}${nextServiceClass ? `:next=${nextServiceClass}` : ''}` : '';
+                console.error(`HSTACK_ADMISSION_GRANT:${failureId}:${response.slotId}:${response.admittedAt}${paired ? ':pair' : ''}${watch}`);
+              }
               admittedDuration = { kind: 'slot-duration', slotId: response.slotId, admittedAt: response.admittedAt,
                 className: request.className, durationClass: request.durationClass, p99DurationMs: request.p99DurationMs };
             }
@@ -765,8 +880,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             delete payloadEnv.HAPPIER_ADMISSION_DURATION_P99_MS;
             const acquiredEnv = { ...payloadEnv, HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: root,
               HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: machine,
-              HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: String(process.pid),
-              HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB: String(selectedFloorKiB),
+              HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: String(response.diskParentSlot ?? process.pid),
+              HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB: String(response.diskParentFloorKiB ?? selectedFloorKiB),
               HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '0' };
             delete acquiredEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_RELEASE_ADDRESS;
             if (releaseAddress) acquiredEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_RELEASE_ADDRESS = releaseAddress;
@@ -774,9 +889,12 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               acquiredEnv.HAPPIER_ADMISSION_PROGRESS_ADDRESS = slotServer.address();
             } else delete acquiredEnv.HAPPIER_ADMISSION_PROGRESS_ADDRESS;
             delete acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT;
+            delete acquiredEnv.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED;
+            if (response.focusedSourceClaimed === true) acquiredEnv.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED = revisionInstall.identity;
+            if (seedBytes) acquiredEnv.HAPPIER_EXACT_FOCUSED_SEED_COUNT = String(seedCount);
             if (diskSlotAddress) acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT = diskSlotAddress;
             const workers = selectedWorkers ?? selectedCpuCores;
-            if (workers !== undefined) {
+            if (workers !== undefined && (response.diskParentSlot === undefined || (!modernInherited && selectedWorkers > 0))) {
               applyWorkerLimit(acquiredEnv, workers, className,
                 { explicitVitestArg: exactAdmission?.explicitVitestArg ?? hasExplicitVitestWorkerFlag(commandArgs) });
             }
@@ -784,14 +902,10 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             // closes. The broker combines it with its in-flight observations.
             const report = line => Promise.all([...slotConnections].map(socket =>
               new Promise(done => socket.write(JSON.stringify(line) + '\n', () => done()))));
-            const compilerScope = selectedCompilerScopeBudget
-              ? await limitWorkerCompilerScope(selectedCompilerScopeBudget, { env: acquiredEnv, machine, signal: cancellation.signal,
-                hostMemoryFloorChecked: response.hostMemoryFloorChecked === true })
-              : null;
-            if (measurementKiB && compilerScope.bytes !== compilerScopeBudget.bytes) {
-              throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT',
-                `effective compiler measurement cap is below ${measurementKiB} KiB`);
-            }
+            // A reservation prices admission. Only a deliberate measurement constrains the payload.
+            const compilerScope = measurementKiB
+              ? await limitCompilerMeasurement(workerCompilerScope(measurementKiB), measurementKiB, { env: acquiredEnv, signal: cancellation.signal })
+              : dispatchScope;
             if (ownsWorkerScope) {
               const jobScope = compilerScope ?? readOwnJobScopeMemoryMax();
               // Size the heap only under a real cgroup ceiling; a class envelope alone is a reservation.
@@ -809,14 +923,14 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               payloadSettled = true;
               if (cancellation.signal.reason instanceof StalledAdmission) throw cancellation.signal.reason;
               if (initialOomCount !== null && readProcessJobScopeOomCount() > initialOomCount) {
-                console.error(`[preferred-execution] HSTACK_COMPILER_MEMORY_LIMIT: ${compilerScope.unit} hit MemoryMax=${compilerScope.bytes}`);
+                console.error(`[preferred-execution] HSTACK_COMPILER_MEMORY_LIMIT: ${compilerScope.unit} reported an OOM kill`);
                 result = 137;
               }
               if (measurementKiB) {
                 const event = measureFullCoherenceMemory ? 'HSTACK_COHERENCE_MEMORY_MEASUREMENT' : 'HSTACK_COMPILER_MEMORY_MEASUREMENT';
                 console.error(event + ' ' + JSON.stringify({
                   unit: compilerScope.unit, capBytes: compilerScope.bytes, reservedKiB: selectedFloorKiB,
-                  hostRequiredKiB: autoHostMemoryFloorKiB, treeIds, status: result, ...readOwnJobScopeMemoryMeasurement(),
+                  hostRequiredKiB: (response.hostEmergencyKiB ?? HOST_MEMORY_EMERGENCY_KIB) + selectedFloorKiB, treeIds, status: result, ...readOwnJobScopeMemoryMeasurement(),
                 }));
               }
               if (result === 134 && isTypeScriptCompilationClass(className)) {
@@ -839,7 +953,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               payloadSettled = true;
               // Only the outermost admission owns its jobs scope. A client nested in
               // another admitted payload shares that scope with its parent.
-              if (!ownsScope) return;
+              if (!ownsScope || response.diskParentSlot !== undefined) return;
               const peakKiB = await (readJobPeakKiB ?? readProcessJobScopeWorkingSetKiB)();
               if (!Number.isSafeInteger(peakKiB) || peakKiB <= 0) return;
               await report({ kind: 'slot-working-set', peakKiB, className: request.className,
@@ -877,16 +991,21 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     await closeSlot();
     await resources?.release?.();
     priorityScope?.dispose();
-    for (const name of ['SIGHUP', 'SIGINT', 'SIGTERM']) process.off(name, interrupt);
+    if (handleProcessSignals) {
+      for (const name of ['SIGHUP', 'SIGINT', 'SIGTERM']) process.off(name, interrupt);
+    }
   }
 }
 
 class AdmissionRefusal extends Error {
   constructor(reason, cause, { preGrant = false, blockingOfferSlotId, capacityWatchArmed, capacityReason, capacityWatchSequence,
-    capacityHeadHeld } = {}) {
+    capacityHeadHeld, fromBroker = false } = {}) {
     super(cause ?? 'Host admission refused the task');
     this.code = reason;
     this.cause = cause;
+    // The disk budget's public refusal carries the required byte count.
+    // Other broker failures can contain backend messages instead of codes.
+    this.diagnosticCause = fromBroker && reason !== 'HSTACK_DISK_UNAVAILABLE' ? admissionDiagnosticCode(cause) : cause;
     this.preGrant = preGrant;
     this.blockingOfferSlotId = preGrant && typeof blockingOfferSlotId === 'string'
       && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(blockingOfferSlotId) ? blockingOfferSlotId : undefined;
@@ -916,7 +1035,7 @@ function admissionExecutableName(token) {
   return String(token ?? '').split(/[/\\]/u).at(-1).replace(/\.(?:cmd|exe)$/iu, '');
 }
 
-function admissionPayloadArgv(commandArgs) {
+function admissionPayloadArgv(commandArgs, prepared) {
   let tokens = commandArgs;
   // Environment and package-manager launchers only start the admitted payload.
   for (;;) {
@@ -925,13 +1044,34 @@ function admissionPayloadArgv(commandArgs) {
       tokens = tokens.slice(1);
       while (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[0] ?? '')) tokens = tokens.slice(1);
     } else if (['corepack', 'npx', 'bunx'].includes(executable)) {
+      if (prepared) return tokens;
       tokens = tokens.slice(1);
     } else if (['pnpm', 'npm', 'yarn'].includes(executable)) {
       let index = 1;
       while (/^(?:--(?:dir|cwd|filter|prefix)|-[CF])(?:=|$)/u.test(tokens[index] ?? '')) {
         index += tokens[index].includes('=') ? 1 : 2;
       }
-      if (!['exec', 'x', 'dlx'].includes(tokens[index])) return tokens;
+      if (prepared && executable === 'pnpm' && tokens[index] === 'run') {
+        // Only a literal Vitest script in the prepared package can hand off here.
+        // A selector, lifecycle hook or composite script can still write after setup.
+        const { repoDir, componentRelativeDir } = prepared;
+        if (!repoDir || !componentRelativeDir || (index !== 1
+          && !(index === 3 && tokens[1] === '--dir' && tokens[2] === componentRelativeDir))) return tokens;
+        const script = index + (tokens[index + 1] === '--silent' ? 2 : 1);
+        const name = tokens[script];
+        if (!name || name.startsWith('-')) return tokens;
+        try {
+          const { scripts } = JSON.parse(readFileSync(join(repoDir, componentRelativeDir, 'package.json'), 'utf8'));
+          if (!scripts || Object.hasOwn(scripts, 'pre' + name) || Object.hasOwn(scripts, 'post' + name)) return tokens;
+          const body = scripts[name];
+          if (body === 'vitest' || body === 'vitest run') return [...body.split(' '), ...tokens.slice(script + 1)];
+        } catch {
+          // Leave diagnosis of a missing or invalid manifest to pnpm.
+        }
+        return tokens;
+      }
+      if (prepared ? executable !== 'pnpm' || tokens[index] !== 'exec'
+        : !['exec', 'x', 'dlx'].includes(tokens[index])) return tokens;
       tokens = tokens.slice(index + 1);
     } else {
       return tokens;
@@ -939,8 +1079,7 @@ function admissionPayloadArgv(commandArgs) {
   }
 }
 
-function isFiniteDirectVitestCommand(commandArgs) {
-  const [executable, ...args] = admissionPayloadArgv(commandArgs);
+function isFiniteDirectVitestPayload([executable, ...args], forDiskHandoff = false) {
   const program = admissionExecutableName(executable);
   let vitestArgs = args;
   if (program !== 'vitest') {
@@ -948,14 +1087,75 @@ function isFiniteDirectVitestCommand(commandArgs) {
     if (!['node', 'nodejs'].includes(program) || admissionExecutableName(args[0]) !== 'vitest.mjs') return false;
     vitestArgs = args.slice(1);
   }
+  return finiteVitestArgs(vitestArgs, forDiskHandoff);
+}
+
+function finiteVitestHeartbeat([program, entry, ...args], component) {
+  return ['node', 'nodejs'].includes(admissionExecutableName(program))
+    && posix.normalize(`${component}/${entry}`) === VITEST_HEARTBEAT_RUNNER
+    && finiteVitestArgs(['run', ...args], true);
+}
+
+export function isReadOnlyFiniteVitestCommand(command, component) {
+  const payload = admissionPayloadArgv(command, {});
+  const [runner, entry] = payload;
+  if (runner === 'vitest') return isFiniteDirectVitestPayload(payload, true);
+  // Only the prepared workspace's Vitest entry travels to the worker.
+  return ['node', 'nodejs'].includes(runner) && entry && !posix.isAbsolute(entry)
+    && posix.normalize(posix.join(component, entry)) === 'node_modules/vitest/vitest.mjs'
+    && isFiniteDirectVitestPayload(payload, true);
+}
+
+export function isFiniteVitestHeartbeatCommand(command, component) {
+  return finiteVitestHeartbeat(admissionPayloadArgv(command, {}), component);
+}
+
+function finiteVitestArgs(vitestArgs, forDiskHandoff) {
   const [subcommand] = vitestArgs;
   if (subcommand === 'watch' || subcommand === 'dev') return false;
   let finite = subcommand === 'run';
   for (const arg of vitestArgs) {
+    if (forDiskHandoff && (/^-[^-:=]*[uw][^=]*(?:=|$)/u.test(arg)
+      || /^--(?:update|coverage|outputFile|output-file|browser)(?:[.=]|$)/u.test(arg))) return false;
     if (['--run', '--run=true', '--watch=false', '--no-watch'].includes(arg)) finite = true;
     else if (/^(?:--watch(?:=|$)|--no-run$|--run=)/u.test(arg)) return false;
   }
   return finite;
+}
+
+// A prepared Vitest command can yield before execution. Wrappers with their
+// own setup yield at the first test module or shard, after their final build.
+export async function handOffPreparedVitestWriter(env, authoredArgs, prepared, localVitest) {
+  if (!env.HAPPIER_ADMISSION_DISK_SLOT) return;
+  const payload = admissionPayloadArgv(authoredArgs, prepared);
+  if (localVitest || isFiniteDirectVitestPayload(payload, true)) {
+    await setCommitAdmissionDiskIdle(env, true);
+    return;
+  }
+  const program = admissionExecutableName(payload[0]);
+  const component = prepared.componentRelativeDir;
+  const shards = component === 'apps/ui' && program === 'pnpm' && payload[1] === 'run'
+    && payload[2] === '--silent' && payload[3] === 'test:unit:local';
+  if (finiteVitestHeartbeat(payload, component) || (shards && finiteVitestArgs(['run', ...payload.slice(4)], true))) {
+    env.HAPPIER_VITEST_YIELD_AFTER_SETUP = '1';
+  }
+}
+
+async function resolveRoutedLocalVitest(continuation, { repoDir, componentRelativeDir }) {
+  const [shell, flag, , caller, command, tool, subcommand] = continuation;
+  if (shell !== 'bash' || flag !== '-c' || caller !== 'hstack-routed-vitest'
+    || command !== 'npx' || tool !== 'vitest' || subcommand !== 'run'
+    || componentRelativeDir !== 'apps/ui' || !repoDir) return null;
+  const vitestArgs = continuation.slice(6);
+  if (!finiteVitestArgs(vitestArgs, true)) return null;
+  // The dispatcher frames this command only from the prepared UI package cwd.
+  // Use its installed bin first, then the workspace root's pin, as npm exec does.
+  for (const dir of [join(repoDir, componentRelativeDir), repoDir]) {
+    const executable = join(dir, 'node_modules', '.bin', 'vitest');
+    const entry = await stat(executable).catch(() => null);
+    if (entry?.isFile() && (entry.mode & 0o111) !== 0) return [executable, ...vitestArgs];
+  }
+  return null;
 }
 
 export function admissionCommandIdentity({ repoDir = process.cwd(), cwd = process.cwd(), command, args = [],
@@ -992,6 +1192,16 @@ export function admissionCommandIdentity({ repoDir = process.cwd(), cwd = proces
       if (forExactOffer) return null;
       if (forPlacement) break;
       continue;
+    }
+    // A package can invoke a sibling's runner (e.g. Server → PostgreSQL).
+    // Only the scheduling identity is repo-relative. Keep the actual argv
+    // in the judgment and payload, and reject paths outside the checkout.
+    if (node && token.startsWith('../')) {
+      const script = relative(repoDir, resolve(cwd, token)).replaceAll('\\', '/');
+      if (isSafeIdentityToken(script) && !isAbsolute(script)) {
+        entry.push(`@repo/${script}`);
+        break;
+      }
     }
     if (forExactOffer && !isSafeIdentityToken(token)) return null;
     entry.push(token);
@@ -1045,32 +1255,82 @@ export async function projectExactAdmission({ repoDir, request, phase }) {
   if (!identity) return null;
   const judgment = await admissionJudgment({ repoDir, component, commandArgs: command,
     selectedFiles: tests.map(file => join(component, file)), treeIds: [tree], projects });
+  const preparationScope = request.cliTestPreparations?.[tree]?.scope;
   return { ...identity, className, projects, judgment, requiredTools,
-    exactPreparationScope: request.cliTestPreparations?.[tree]?.scope,
+    ...(request.focusedWorktree === true ? { focusedWorktree: true } : {}),
+    ...(request.seedFocusedCheckoutCount !== undefined ? { seedFocusedCheckoutCount: request.seedFocusedCheckoutCount } : {}),
+    ...(request.focusedTestTrees?.includes(tree) ? { focusedPair: true } : {}),
+    ...(request.revisionInstalls?.[tree] ? { revisionInstall: request.revisionInstalls[tree] } : {}),
+    exactPreparationScope: preparationScope === 'host-native' ? preparationScope : undefined,
     cpuCost: resolveAdmissionCpuCost(className, command),
     measureCompilerMemory: measureCliCompilerMemory === true,
     explicitVitestArg: hasExplicitVitestWorkerFlag(command),
-    finiteDirectVitest: isFiniteDirectVitestCommand(command) };
+    finiteDirectVitest: isFiniteDirectVitestPayload(admissionPayloadArgv(command)) };
 }
 
-function readExactAdmission(encoded, { className, requiredTools, failureId, capacityWatchId }) {
-  const facts = JSON.parse(encoded);
+function admissionDiskFloor(env) {
+  const value = env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES;
+  return value === undefined ? undefined : /^\d+$/u.test(value) ? Number(value) : null;
+}
+
+// The catalog floor is only a hint to ask. The broker owns learned
+// identity prices and arms a named wait before we report a refusal.
+function exactMemoryOffer(frame, placement, basisInstallDiskDemand) {
+  const { admission, attemptId, arrivedAt, capacityHeadId, capacityOfferId, capacityWatchId } = frame;
+  const { className: resourceClass } = admission;
+  if (!basisInstallDiskDemand || !process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP
+    || capacityOfferId !== attemptId || frame.queueFirst || admission.requiredTools || admission.measureCompilerMemory
+    || admission.seedFocusedCheckoutCount !== undefined
+    || !FOCUSED_TEST_ADMISSION_CLASSES.includes(resourceClass)) return;
+  const floorKiB = resolveHeavyweightMemoryFloorKiB(resourceClass);
+  if (!(placement?.unreservedMemoryKiB < floorKiB)) return;
+  let facts;
+  try {
+    facts = readExactAdmission(admission, { className: resourceClass, failureId: attemptId, capacityWatchId });
+  } catch {
+    // Let the launcher return its normal invalid-envelope verdict.
+    return;
+  }
+  const { component, entry, projects, cpuCost, exactPreparationScope, judgment, focusedWorktree } = facts;
+  return { capacityWatchId, capacityHeadId, capacityOfferId, arrivedAt, resourceClass,
+    className: resolveAdmissionDiskClass(resourceClass), floorKiB, cpuCost, component, entry, projects,
+    exactPreparationScope, focusedWorktree, judgment, repoDir: process.cwd(), cacheBaseDir: process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR,
+    // The carrier and its attempts use sibling command scratch on this device.
+    diskScratch: process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP,
+    revisionInstall: { ...basisInstallDiskDemand(facts.revisionInstall, process.env),
+      ...(facts.requiredFocusedSourceRepo && { requirePublished: true }) },
+    minimumFreeBytes: frame.hostDiskFloorBytes ?? admissionDiskFloor(process.env) };
+}
+
+function readExactAdmission(facts, { className, requiredTools, failureId, capacityWatchId }) {
   const { component, entry, projects, cpuCost, judgment, measureCompilerMemory, explicitVitestArg, finiteDirectVitest,
-    exactPreparationScope, capacityOfferId } = facts ?? {};
+    exactPreparationScope, capacityOfferId, pairedJudgmentTreeId, focusedWorktree, focusedSourceRepo, seedFocusedCheckoutCount } = facts ?? {};
   if (facts?.className !== className || facts?.requiredTools !== requiredTools
     || typeof component !== 'string' || !component || isAbsolute(component) || component.split('/').includes('..')
     || typeof entry !== 'string' || (entry && !entry.split(' ').every(isSafeIdentityToken))
     || (exactPreparationScope !== undefined && exactPreparationScope !== 'host-native')
     || (capacityOfferId !== undefined && (!capacityWatchId || capacityOfferId !== failureId))
+    || (focusedWorktree !== undefined && focusedWorktree !== true)
+    || (seedFocusedCheckoutCount !== undefined && (!focusedCheckoutSeedDiskBytes(seedFocusedCheckoutCount)
+      || focusedWorktree !== true || focusedSourceRepo !== undefined || pairedJudgmentTreeId !== undefined))
+    || [focusedSourceRepo, facts.requiredFocusedSourceRepo].some(repo => repo !== undefined
+      && (typeof repo !== 'string' || !repo || isAbsolute(repo) || repo.split('/').includes('..')))
     || !Array.isArray(projects) || projects.length !== 1 || projects[0] !== '.'
     || !Number.isSafeInteger(cpuCost) || cpuCost < 1
     || !Array.isArray(judgment?.treeIds) || judgment.treeIds.length !== 1 || !GIT_TREE_ID.test(judgment.treeIds[0] ?? '')
+    || (pairedJudgmentTreeId !== undefined && !GIT_TREE_ID.test(pairedJudgmentTreeId))
     || typeof judgment.commandDigest !== 'string' || !/^[0-9a-f]{64}$/u.test(judgment.commandDigest)
     || typeof measureCompilerMemory !== 'boolean' || typeof explicitVitestArg !== 'boolean' || typeof finiteDirectVitest !== 'boolean') {
     throw new Error('Invalid exact admission envelope');
   }
   return { component, entry, projects, cpuCost, measureCompilerMemory, explicitVitestArg, finiteDirectVitest, exactPreparationScope,
+    ...(facts.revisionInstall ? { revisionInstall: facts.revisionInstall } : {}),
+    ...(facts.requiredFocusedSourceRepo ? { requiredFocusedSourceRepo: facts.requiredFocusedSourceRepo } : {}),
     ...(capacityOfferId !== undefined ? { capacityOfferId } : {}),
+    ...(focusedWorktree === true ? { focusedWorktree } : {}),
+    ...(seedFocusedCheckoutCount !== undefined ? { seedFocusedCheckoutCount } : {}),
+    ...(focusedSourceRepo ? { focusedSourceRepo } : {}),
+    pairedJudgmentTreeId,
     judgment: { treeIds: judgment.treeIds, commandDigest: judgment.commandDigest } };
 }
 
@@ -1142,7 +1402,8 @@ function applyWorkerLimitToArgs(command, args, env) {
   return bounded;
 }
 
-export async function runAdmissionCommand({ command, args = [], authoredArgs, validationPreparation, arrivedAt, exactAdmission, ...options } = {}) {
+export async function runAdmissionCommand({ command, args = [], authoredArgs, validationPreparation, arrivedAt, exactAdmission,
+  requirePreparedSetup = false, ...options } = {}) {
   // This command's first arrival also covers its native preparation and readmission.
   const runEnv = options.env ?? process.env;
   if (arrivedAt !== undefined || !runEnv.HAPPIER_COMMIT_GATE_ARRIVED_AT) {
@@ -1150,56 +1411,126 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
   }
   let payloadStarted = false;
   let payloadStartedAt;
+  let phase = 'prepared-validation';
   try {
+    const preparedReplica = runEnv.HAPPIER_PREPARED_VALIDATION_REPLICA;
+    const preparedValidation = preparedReplica && runEnv.HAPPIER_PREPARED_VALIDATION
+      ? JSON.parse(runEnv.HAPPIER_PREPARED_VALIDATION) : {};
+    const preparedSetup = preparedValidation.setup;
+    if ((requirePreparedSetup || preparedSetup !== undefined) && (!Array.isArray(preparedSetup) || !preparedSetup[0]
+      || preparedSetup.some(arg => typeof arg !== 'string'))) {
+      throw Object.assign(new Error('Worker validation requires a valid admitted preparation command'), { code: 'HSTACK_INVALID_ADMISSION' });
+    }
+    phase = 'admission-request';
     const identity = exactAdmission || options.entry !== undefined ? {} : admissionCommandIdentity({ repoDir: options.repoDir, command, args });
     const commandArgs = authoredArgs ?? commandArgv(command, args);
     const settleStalledPayload = !process.stdout.isTTY && !process.stderr.isTTY
       && (FOCUSED_TEST_ADMISSION_CLASSES.includes(options.className)
-        || (options.className === 'validation' && (exactAdmission?.finiteDirectVitest ?? isFiniteDirectVitestCommand(commandArgs)))
+        || (options.className === 'validation' && (exactAdmission?.finiteDirectVitest ?? isFiniteDirectVitestPayload(admissionPayloadArgv(commandArgs))))
         || (options.className === 'gate-entry-loads' && options.locks?.length > 0
           && (options.env ?? process.env).HAPPIER_COMMIT_GATE_COMPILE !== '1'));
     const nativeReentry = command === launcherPath && args[0] === '--heavyweight-admitted-exec' && args[1] === '--';
-    const continuation = exactAdmission && (nativeReentry ? args.slice(2) : [command, ...args]);
-    const waitsForExactLaunch = continuation?.[0] === process.execPath && continuation[1] === exactScopePath
+    const continuation = nativeReentry ? args.slice(2) : [command, ...args];
+    const waitsForExactLaunch = exactAdmission && continuation[0] === process.execPath && continuation[1] === exactScopePath
       && continuation[2] === '--admitted' && continuation[3] === options.failureId;
-    const admission = { ...identity, ...options, ...exactAdmission, commandArgs, settleStalledPayload, exactAdmission,
-      deferStallSettlement: waitsForExactLaunch,
+    const legacyExact = continuation[0] === process.execPath && continuation[1] === exactTreePath
+      && continuation[2] === '--admitted';
+    const legacyExactBuildCheckout = legacyExact
+      && (isTypeScriptCompilationClass(options.className) || options.className === 'runtime-build');
+    // Older paired launches and already parked controller offers lack hints.
+    // They still need a cold reservation on their next worker admission.
+    const legacyRequest = legacyExact && runEnv.HAPPIER_GIT_WORKER_REQUEST
+      ? JSON.parse(await readFile(runEnv.HAPPIER_GIT_WORKER_REQUEST, 'utf8'))
+      : undefined;
+    const legacyRevisionInstall = legacyRequest === undefined ? undefined : legacyRequest.revisionInstalls?.[continuation[4]] ?? {};
+    const admission = { ...identity, ...options, ...exactAdmission, commandArgs, settleStalledPayload,
+      exactAdmission: !waitsForExactLaunch && exactAdmission?.focusedSourceRepo
+        ? { ...exactAdmission, focusedSourceRepo: undefined } : exactAdmission,
+      legacyExactBuildCheckout, legacyRevisionInstall, deferStallSettlement: waitsForExactLaunch || Boolean(preparedSetup),
+      focusedWorktree: (exactAdmission ?? legacyRequest)?.focusedWorktree,
       cpuCost: exactAdmission?.cpuCost ?? resolveAdmissionCpuCost(options.className, authoredArgs ?? args),
     };
-    const launch = async (env, signal, onProgress, beginStallSettlement) => {
-      payloadStartedAt = Date.now();
+    const runPrepared = async (env, signal, onProgress, beginStallSettlement) => {
+      phase = 'payload-preparation';
       let payloadCommand = command;
       let payloadArgs = args;
+      // Routed validation has finished checkout, dependency and native setup.
+      // Yield just this invocation's write turn, keeping its byte and compute
+      // reservations. Exact-tree and inherited phases retain their own owner.
+      const ownsPreparedValidation = !exactAdmission && !options.requireInherited && !runEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT
+        && !runEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN && validationPreparation?.validationKind === 'source-test'
+        && (FOCUSED_TEST_ADMISSION_CLASSES.includes(options.className) || options.className === 'validation')
+        && authoredArgs;
+      const localVitest = ownsPreparedValidation && await resolveRoutedLocalVitest(continuation, validationPreparation);
+      if (localVitest) {
+        const launchArgs = [...continuation.slice(0, 4), ...localVitest];
+        payloadArgs = nativeReentry ? [...args.slice(0, 2), ...launchArgs] : launchArgs.slice(1);
+      }
+      if (ownsPreparedValidation && env.HAPPIER_ADMISSION_DISK_SLOT !== runEnv.HAPPIER_ADMISSION_DISK_SLOT) {
+        await handOffPreparedVitestWriter(env, authoredArgs, validationPreparation, localVitest);
+      }
+      payloadStartedAt = Date.now();
       if (waitsForExactLaunch) {
+        phase = 'exact-launch';
         const path = await receiveExactLaunch(options.failureId, env, signal);
         if (!path) return 130;
         if (nativeReentry) payloadArgs = [...args.slice(0, 2), 'bash', path];
         else { payloadCommand = 'bash'; payloadArgs = [path]; }
-        beginStallSettlement?.();
       }
       payloadStarted = true;
+      phase = 'payload';
+      beginStallSettlement?.();
       const boundedArgs = applyWorkerLimitToArgs(payloadCommand, payloadArgs, env);
-      const payloadOptions = { env, signal, onProgress, ignoreStdin: waitsForExactLaunch };
+      const startEnv = waitsForExactLaunch && inheritExactTestStart(env);
+      const payloadOptions = { env: startEnv || env, signal, onProgress, ignoreStdin: waitsForExactLaunch, testStart: Boolean(startEnv) };
       // The launcher would only exec this known binary in the inherited jobs slice.
       if (nativeReentry && (waitsForExactLaunch || boundedArgs[2] === process.execPath) && isInAdmissionJobsSlice(process.pid)) {
         return runPayload({ ...payloadOptions, command: boundedArgs[2], args: boundedArgs.slice(3) });
       }
       return runPayload({ ...payloadOptions, command: payloadCommand, args: boundedArgs });
     };
-    const nativeCustody = validationPreparation
+    const withPreparedReplica = action => preparedReplica ? async (env, signal, ...rest) => {
+      phase = 'dependency-view';
+      // The grant brings the replica writer before remounting the pinned install.
+      const { withRemoteValidationDependencies } = await import('../dev_targets/remote_validation_dependency_view.mjs');
+      const payloadEnv = { ...env };
+      delete payloadEnv.HAPPIER_PREPARED_VALIDATION_REPLICA;
+      delete payloadEnv.HAPPIER_PREPARED_VALIDATION;
+      return withRemoteValidationDependencies({
+        repoDir: preparedReplica, workerRepoDir: options.repoDir, componentRelativeDir: validationPreparation?.componentRelativeDir,
+        prepared: true, expectedInstallIdentity: preparedValidation.installIdentity, env: payloadEnv, signal,
+      }, packet => action({ ...packet.env, HAPPIER_ROUTED_VALIDATION_BORROWED: packet.borrowed ? '1' : '0' }, signal, ...rest));
+    } : action;
+    const prepareAndRun = async (env, signal, onProgress, ...rest) => {
+      phase = 'validation-setup';
+      const [command, ...args] = preparedSetup;
+      const status = await runPayload({ command, args, env, signal, onProgress });
+      return status === 0 ? await runPrepared(env, signal, onProgress, ...rest) : status;
+    };
+    const nativeCustody = validationPreparation && !preparedSetup
       ? await import('../dev_targets/native_custody_preparation.mjs')
       : undefined;
     const nativeOptions = nativeCustody?.resolveCliNativeCustodyOptions(validationPreparation);
     const nativeRepoDir = validationPreparation?.repoDir ?? options.repoDir ?? process.cwd();
     const stale = Symbol('stale native custody');
     let priorityPreparation = {};
-    let status = await runAdmittedTask(admission, nativeOptions ? async (env, signal, onProgress) => {
+    const checkAndRun = async (env, signal, ...rest) => {
+      phase = 'native-preparation';
       if (env.HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST === '1') {
         priorityPreparation = { HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1' };
       }
       const current = await nativeCustody.isCliSourceNativeCustodyCurrent(nativeRepoDir, env, { ...nativeOptions, signal });
-      return current ? await launch(env, signal, onProgress) : stale;
-    } : launch);
+      if (!current) {
+        if (!preparedReplica) return stale;
+        // This grant acquired the writer needed by the remounted dependency
+        // view. Native compiler leaves inherit its capacity and disk custody.
+        await nativeCustody.prepareCliSourceNativeCustody(nativeRepoDir, env, { ...nativeOptions, signal });
+      }
+      return await runPrepared(env, signal, ...rest);
+    };
+    const validate = preparedSetup ? prepareAndRun : nativeOptions ? checkAndRun : runPrepared;
+    phase = 'admission';
+    let status = await runAdmittedTask(admission, withPreparedReplica(validate));
     if (status === stale) {
       // Release the first reservation before waiting for native-build capacity.
       // On readmission the payload's existing setup check owns the verdict.
@@ -1210,11 +1541,12 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
         HAPPIER_ADMISSION_PREPARES_CLASS: options.className,
       }, { ...nativeOptions, signal: options.signal });
       console.error('[native-custody] readmitting validation after native preparation');
-      status = await runAdmittedTask(admission, launch);
+      phase = 'readmission';
+      status = await runAdmittedTask(admission, withPreparedReplica(runPrepared));
     }
     // The dispatcher's wall clock includes queue wait. Report the admitted run
     // time on this host's clock for its duration projection (overrun p99).
-    if (options.failureId) console.error(`HSTACK_ADMISSION_RUN_MS:${options.failureId}:${Date.now() - payloadStartedAt}`);
+    if (options.failureId && payloadStartedAt !== undefined) console.error(`HSTACK_ADMISSION_RUN_MS:${options.failureId}:${Date.now() - payloadStartedAt}`);
     return status;
   } catch (error) {
     if (error instanceof StalledAdmission || error.cause instanceof StalledAdmission) return 124;
@@ -1226,23 +1558,23 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       if (refusal.preGrant && !payloadStarted && runEnv.HAPPIER_REMOTE_EXEC_RESERVED_TEMP) {
         await rmdir(runEnv.HAPPIER_REMOTE_EXEC_RESERVED_TEMP).catch(() => {});
       }
-      return failure(refusal.code, options.failureId, refusal.cause, { refusal, exact: true, payloadStarted });
+      return failure(refusal.code, options.failureId, refusal.cause, { refusal, exact: true, payloadStarted, className: options.className });
     }
     if (refusal?.code === 'HSTACK_ADMISSION_INHERITANCE_REQUIRED') {
       console.error(`[preferred-execution] ${error.code}: nested command must inherit its parent’s admission grant`);
       return 1;
     }
     const env = options.env ?? process.env;
-    if (options.requireInherited || env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT
-      || env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN) {
-      console.error(error instanceof Error ? error.message : String(error));
-      return 1;
+    const inherited = options.requireInherited || env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT
+      || env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
+    if (inherited || !refusal) {
+      const detail = refusal?.diagnosticCause;
+      console.error(`[preferred-execution] admission client failed ${admissionErrorSummary(error, phase)}${detail ? `: ${detail}` : ''}`);
     }
-    if (!refusal) {
-      console.error(`[preferred-execution] admission client failed (${error.code ?? error.name})`);
-    }
-    return failure(refusal?.code ?? 'unavailable', options.failureId, error.cause,
-      { refusal, exact: Boolean(exactAdmission), payloadStarted });
+    if (inherited) return 1;
+    const preparedFailureCode = requirePreparedSetup || runEnv.HAPPIER_PREPARED_VALIDATION_REPLICA ? error.code : undefined;
+    return failure(refusal?.code ?? preparedFailureCode, options.failureId, error.cause,
+      { refusal, exact: Boolean(exactAdmission), payloadStarted, className: options.className });
   }
 }
 
@@ -1268,14 +1600,16 @@ export async function resolveNativeHostAdmissionContext(env, signal) {
 
 /** In-process mutation shares the native command's reservation and lifecycle. */
 export async function runHostAdmittedTask({ className, repoDir = process.cwd(), locks = [],
-  env = process.env, signal, requireInherited } = {}, action) {
+  env = process.env, cacheBaseDir = env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, outputRoot, signal,
+  requireInherited, queueFirst, appSeatUnit, handleProcessSignals } = {}, action) {
   if (process.platform !== 'linux') return await action(env, signal);
   const hostIdentity = env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT
     && env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE;
   const context = hostIdentity ? { root: env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT,
     machine: env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE } : await resolveNativeHostAdmissionContext(env, signal);
   const floorKiB = resolveHeavyweightMemoryFloorKiB(className);
-  return await runAdmittedTask({ ...context, className, floorKiB, repoDir, locks, env, signal, requireInherited }, action);
+  return await runAdmittedTask({ ...context, className, floorKiB, repoDir, cacheBaseDir, requiredAdditionalBytes, scratchRoot, outputRoot,
+    locks, env, signal, requireInherited, queueFirst, appSeatUnit, handleProcessSignals }, action);
 }
 
 export async function runAdmissionClient(argv = process.argv.slice(2)) {
@@ -1303,10 +1637,10 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
   const measureCompilerMemory = options.includes('--measure-cli-compiler-memory');
   if (options.some(option => ['--sample', '--queue-snapshot', '--active-count', '--waiting-count', '--unreserved-memory', '--check'].includes(option))) {
     const resourceClass = value('class');
-    const reserveKiB = Number(process.env.HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB ?? NaN);
-    const workerMemoryPolicy = Number.isSafeInteger(reserveKiB) && reserveKiB >= 0
-      ? isTypeScriptCompilationClass(resourceClass) ? { compilerBudget: { reserveKiB } } : { autoHostMemoryFloorKiB: reserveKiB }
-      : {};
+    // Retained brokers recognize a named placement probe by this field.
+    // Zero asks for an offer projection without adding a host reserve.
+    const workerMemoryPolicy = process.env.HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB === undefined ? {}
+      : isTypeScriptCompilationClass(resourceClass) ? { compilerBudget: { reserveKiB: 0 } } : { autoHostMemoryFloorKiB: 0 };
     const sample = await requestAdmissionSample(root, options.includes('--check')
       ? { kind: 'check', className: value('class'), floorKiB: Number(value('floor-kib')),
         cpuCost: resolveAdmissionCpuCost(value('class')) }
@@ -1329,7 +1663,12 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
     }
     return;
   }
-  if (!options.includes('--run') || delimiter < 0 || !argv[delimiter + 1]) throw new Error('admission requires a command');
+  // Older admission clients accept only --run. The required setup operation
+  // must use its own entry so an older client cannot ignore the preparation.
+  const requirePreparedSetup = options.includes('--run-prepared-validation');
+  if ((!options.includes('--run') && !requirePreparedSetup) || delimiter < 0 || !argv[delimiter + 1]) {
+    throw new Error('admission requires a command');
+  }
   const validationKind = value('validation-kind');
   const validationPreparation = validationKind && {
     validationKind,
@@ -1363,10 +1702,10 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
       || value('judged-trees') !== undefined || measureFullCoherenceMemory || measureCompilerMemory) {
       throw new Error('Invalid exact admission invocation');
     }
-    exactAdmission = readExactAdmission(exactEnvelope, { className: value('class'), requiredTools: value('required-tools'),
+    exactAdmission = readExactAdmission(JSON.parse(exactEnvelope), { className: value('class'), requiredTools: value('required-tools'),
       failureId, capacityWatchId });
   }
-  process.exitCode = await runAdmissionCommand({ ...identity, root, className: value('class'), validationPreparation,
+  process.exitCode = await runAdmissionCommand({ ...identity, root, className: value('class'), validationPreparation, requirePreparedSetup,
     exactAdmission, capacityWatchId, capacityHeadId, exactPreparationScope,
     floorKiB: Number(value('floor-kib')), machine: value('machine'),
     projects, treeIds: exactAdmission?.judgment.treeIds ?? value('judged-trees')?.split(','),
@@ -1382,7 +1721,7 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   runAdmissionClient().catch(error => {
-    console.error(`[preferred-execution] admission client unavailable (${error.code ?? error.name})`);
+    console.error(`[preferred-execution] admission client unavailable ${admissionErrorSummary(error, 'client-input')}`);
     process.exitCode = 1;
   });
 }

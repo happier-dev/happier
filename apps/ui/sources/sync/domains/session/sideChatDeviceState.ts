@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SideChatPlacementSchema, type SideChatPlacement } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { serverAccountScopedStorageKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { FrameRect } from '@happier-dev/plugin-ui/presentation';
@@ -6,7 +7,7 @@ import type { SessionAddress } from './sessionAddress';
 
 export type SideChatDeviceState = Readonly<{
     recents: readonly SessionAddress[];
-    placement?: z.infer<typeof sideChatPlacementSchema>;
+    placement?: SideChatPlacement;
     rects: Readonly<Record<string, FrameRect>>;
     dockWidth?: number;
 }>;
@@ -15,10 +16,9 @@ export const EMPTY_SIDE_CHAT_DEVICE: SideChatDeviceState = { recents: [], rects:
 
 // One device-local view projection. Session history and record associations belong to Sessions.
 const localKey = (scope: ServerAccountScope) => serverAccountScopedStorageKey('side-chat-presentation-v1', scope);
-const sideChatPlacementSchema = z.enum(['docked', 'floating']);
 const savedStateSchema = z.object({
     recents: z.array(z.object({ serverId: z.string(), sessionId: z.string().min(1) })),
-    placement: sideChatPlacementSchema.optional(),
+    placement: z.optional(SideChatPlacementSchema),
     rects: z.record(z.string(), z.object({
         x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive(),
     })),

@@ -61,6 +61,8 @@ export const PromptDocSelectionGroup = React.memo(function PromptDocSelectionGro
                 selectedId={props.selectedArtifactId}
                 onSelect={(id) => props.onSelect(String(id))}
                 itemTrigger={{
+                    // The group's rows share one icon gutter; a row without a mark leaves its title indented.
+                    icon: <Icon name="file-text" />,
                     title: t('promptLibrary.templateTargetPromptLabel'),
                     subtitle: selectedPrompt?.title ?? t('promptLibrary.templateTargetPromptPlaceholder'),
                 }}

@@ -202,7 +202,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("f
                 expect(peerCommits).toBeGreaterThan(0);
                 expect(result.statusCode, result.body).toBe(200);
                 expect((actor === "self" ? AccountErasureResponseV1Schema : HomeAccountDeleteResultV1Schema).parse(result.json()))
-                    .toEqual({ status: "deleted" });
+                    .toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
                 expect(await db.account.findUnique({ where: { id: f.target.id } })).toBeNull();
                 expect(await db.accountChange.findUnique({ where: { accountId_kind_entityId: {
                     accountId: f.foreign.id, kind: "account", entityId: "self",
@@ -222,7 +222,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("f
                 run: () => app.inject({ method: "POST", url: "/v1/auth/account/delete",
                     headers: { "x-test-user-id": f.target.id }, payload: { confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 } }) });
             expect(outcome.result.statusCode, outcome.result.body).toBe(200);
-            expect(AccountErasureResponseV1Schema.parse(outcome.result.json())).toEqual({ status: "deleted" });
+            expect(AccountErasureResponseV1Schema.parse(outcome.result.json())).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
             expect(outcome.measurements.length).toBeGreaterThan(0);
             expect(await db.account.findUnique({ where: { id: f.target.id } })).toBeNull();
         });
@@ -238,7 +238,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("f
             const result = await app.inject({ method: "POST", url: "/v1/home/accounts/delete",
                 headers: { "x-test-user-id": f.actor.id }, payload: { accountId: f.target.id } });
             expect(result.statusCode, result.body).toBe(200);
-            expect(HomeAccountDeleteResultV1Schema.parse(result.json())).toEqual({ status: "deleted" });
+            expect(HomeAccountDeleteResultV1Schema.parse(result.json())).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         });
         expect(await db.sessionGrant.findUnique({ where: { principalKind: 'account', id: authored.id } })).toMatchObject({
             sessionId: f.session.id, accountId: f.foreign.id,
@@ -287,7 +287,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("f
                     const peer = await app.inject({ method: "POST", url: "/v1/auth/account/delete",
                         headers: { "x-test-user-id": f.foreign.id }, payload: { confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 } });
                     expect(peer.statusCode, peer.body).toBe(200);
-                    expect(AccountErasureResponseV1Schema.parse(peer.json())).toEqual({ status: "deleted" });
+                    expect(AccountErasureResponseV1Schema.parse(peer.json())).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
                 };
                 const result = await app.inject({ method: "POST", url: "/v1/auth/account/delete",
                     headers: { "x-test-user-id": f.target.id }, payload: { confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 } });
@@ -296,7 +296,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("f
                 expect(peerDeleted).toBe(true);
                 expect(await db.account.findUnique({ where: { id: f.foreign.id } })).toBeNull();
                 expect(result.statusCode, result.body).toBe(200);
-                expect(AccountErasureResponseV1Schema.parse(result.json())).toEqual({ status: "deleted" });
+                expect(AccountErasureResponseV1Schema.parse(result.json())).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
                 expect(await db.account.findUnique({ where: { id: f.target.id } })).toBeNull();
             });
         } finally { db.$transaction = transaction; }
@@ -338,7 +338,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("f
                     headers: { "x-test-user-id": f.actor.id }, payload: { accountId: f.target.id } });
                 expect(removed).toBe(true);
                 expect(result.statusCode, result.body).toBe(200);
-                expect(HomeAccountDeleteResultV1Schema.parse(result.json())).toEqual({ status: "deleted" });
+                expect(HomeAccountDeleteResultV1Schema.parse(result.json())).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
                 expect(await db.account.findUnique({ where: { id: f.target.id } })).toBeNull();
                 expect(await db.session.findUnique({ where: { id: f.session.id }, select: { accountId: true } })).toEqual({ accountId: f.actor.id });
             });

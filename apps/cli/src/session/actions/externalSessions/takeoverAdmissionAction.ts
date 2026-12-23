@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 
 import { ExternalSessionOperationResumeInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { isRetryablePersistedTakeoverAdmissionFailureV1, projectExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
-import type { ExternalSessionOperationActionResponseV1, ExternalSessionOperationRecordV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext, ExternalSessionOperationActionResponseV1, ExternalSessionOperationRecordV1 } from '@happier-dev/protocol';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
+import { resolveSessionResumeControlIntent } from '@/session/services/sessionExplicitStopIntent';
 import type { ExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
 import type {
   SpawnSessionOptions,
@@ -74,7 +75,7 @@ type TakeoverAdmissionActionDependencies = Readonly<{
     resolved: ResolvedExternalTakeoverSpawn;
     options: Pick<
       SpawnSessionOptions,
-      'transcriptStorage' | 'persistedTakeoverAdmission'
+      'transcriptStorage' | 'persistedTakeoverAdmission' | 'executionAuthorization'
     >;
     signal?: AbortSignal;
     spawnSession(options: SpawnSessionOptions): Promise<SpawnSessionResult>;
@@ -96,9 +97,17 @@ type TakeoverAdmissionActionDependencies = Readonly<{
   nowMs?: () => number;
 }>;
 
+type TakeoverAdmissionExecutionContext = ActionExecutorContext & Readonly<{ requestStartedAtMs?: number }>;
+
+type ContinuePersistedTakeover = (
+  input: unknown,
+  admission?: ExternalSessionOperationAccountAdmission,
+  executionContext?: TakeoverAdmissionExecutionContext,
+) => Promise<ExternalSessionOperationActionResponseV1>;
+
 export type ExternalSessionTakeoverAdmissionActionExecutor = Readonly<{
-  resume(input: unknown, admission?: ExternalSessionOperationAccountAdmission): Promise<ExternalSessionOperationActionResponseV1>;
-  retry(input: unknown, admission?: ExternalSessionOperationAccountAdmission): Promise<ExternalSessionOperationActionResponseV1>;
+  resume: ContinuePersistedTakeover;
+  retry: ContinuePersistedTakeover;
 }>;
 
 function failure(
@@ -217,6 +226,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
     // the waiter and releases the claim on the way out, so only its proof that
     // the exact attempt left `running`/`admitting` may be reported as an
     // outcome; anything else leaves the operation stranded.
+    preflightRefusal ??= outcome?.status === 'failed' ? outcome.preflightRefusal : undefined;
     const sourceRefusal = readTakeoverSourceRefusal(preflightRefusal);
     const admissionRefusal = sourceRefusal === undefined ? preflightRefusal : undefined;
     const recovery = await recoverExternalSessionTakeoverPrecommitAdmission({
@@ -232,8 +242,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
       ...(launchRefusal ? { failureCause: launchRefusal.failureCause } : {}),
       ...(sourceRefusal === undefined ? {} : { sourceRefusal }),
       ...(admissionRefusal === undefined ? {} : { resumeAfterRefusal: true }),
-      ...(preflightRefusal instanceof ExternalSessionPersistedTakeoverSourceAdvancedError
-        || (outcome?.status === 'failed' && outcome.sourceAdvanced) ? { sourceAdvanced: true } : {}),
+      ...(preflightRefusal instanceof ExternalSessionPersistedTakeoverSourceAdvancedError ? { sourceAdvanced: true } : {}),
       nowMs: nowMs(),
     });
     if (
@@ -256,6 +265,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
     raw: unknown,
     intent: 'resume' | 'retry',
     admission?: ExternalSessionOperationAccountAdmission,
+    executionContext?: TakeoverAdmissionExecutionContext,
   ): Promise<ExternalSessionOperationActionResponseV1> => {
       const parsed = ExternalSessionOperationResumeInputV1Schema.safeParse(raw);
       if (!parsed.success) {
@@ -439,17 +449,33 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
         admissionStage = 'prepare_spawn';
         const preparedSpawn = await dependencies.prepareSpawn(activeRecord, undefined, context);
         context = preparedSpawn.admissionContext ?? context;
+        const linked = context.linked;
+        const requestId = executionContext?.actionRequestId;
+        const requestedAt = executionContext?.requestStartedAtMs;
+        const actorAccountId = executionContext?.runtimeAccountId;
+        // Forward the current person’s dated intent to the existing Stop/Resume
+        // owner. The new launch must still reject a Stop after this request.
+        const executionAuthorization = linked?.rawSession.id === activeRecord.request.sessionId
+          && requestId && requestedAt !== undefined
+          && (actorAccountId === undefined || actorAccountId === context.accountScope?.accountSubject)
+          && resolveSessionResumeControlIntent({
+            rawSession: linked.rawSession, metadata: linked.metadata, actionContext: executionContext,
+          }) === 'person'
+          ? { provenance: 'user_request' as const, requestId, requestedAt }
+          : undefined;
         admissionStage = 'register_wait';
-        admissionWait = dependencies.admissionWaiter.register({
+        const exactWait = dependencies.admissionWaiter.register({
           mode: 'persisted',
           operationId: activeRecord.operationId,
           attemptId,
         }, { context });
+        admissionWait = exactWait;
         admissionStage = 'spawn';
         const fencedSpawn = await dependencies.spawnResolvedTakeoverSession({
           resolved: preparedSpawn,
           options: {
             transcriptStorage: 'persisted',
+            ...(executionAuthorization ? { executionAuthorization } : {}),
             persistedTakeoverAdmission: {
               mode: 'persisted',
               operationId: activeRecord.operationId,
@@ -480,10 +506,10 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
           return await recoverPrecommitAdmissionFailure(activeRecord, context);
         }
         const spawnResult = fencedSpawn.value;
-        let admissionOutcome: PersistedTakeoverAdmissionOutcome | undefined;
+        let admissionOutcome: PersistedTakeoverAdmissionOutcome | null;
         if (spawnResult.type === 'success') {
           admissionStage = 'await_admission';
-          admissionOutcome = await admissionWait!.outcome;
+          admissionOutcome = await exactWait.outcome;
           if (admissionOutcome.status === 'committed') {
             const committedRecord = await readExternalSessionOperationRecord(
               dependencies.activeServerDir,
@@ -504,12 +530,18 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
             new Error(),
           );
         } else {
+          // A refused admission can itself settle the spawn as a generic failure.
+          admissionOutcome = exactWait.readOutcome();
           logExternalSessionsInternalError(
             spawnResult.type === 'error'
               ? 'external_session.takeover_admission.spawn'
               : 'external_session.takeover_admission.spawn.directory_approval_required',
             spawnResult,
           );
+        }
+        if (admissionOutcome?.status === 'failed') {
+          // The spawn result is generic; the admission owner's code names the cause.
+          logExternalSessionsInternalError(`external_session.takeover_admission.outcome.${admissionOutcome.errorCode}`, new Error());
         }
         cancelAdmissionWait();
         admissionStage = 'reconcile_runtime';
@@ -576,7 +608,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
     };
 
   return Object.freeze({
-    resume: async (raw, admission) => await execute(raw, 'resume', admission),
-    retry: async (raw, admission) => await execute(raw, 'retry', admission),
+    resume: async (raw, admission, context) => await execute(raw, 'resume', admission, context),
+    retry: async (raw, admission, context) => await execute(raw, 'retry', admission, context),
   });
 }

@@ -131,7 +131,7 @@ describe('health.checks.saved options', () => {
     });
   });
 
-  it('is the source of the Check widget’s one input, an address the widget schema admits', () => {
+  it('is the source of the Check widget’s one input, an optional address the widget schema admits', () => {
     const descriptor = readBuiltinWidgetDescriptorV1({
       kind: 'builtin',
       id: 'service_check',
@@ -142,14 +142,14 @@ describe('health.checks.saved options', () => {
         fields: [
           {
             path: 'check',
-            required: true,
             optionsSourceId: SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1,
           },
         ],
       },
     });
+    // With no Check chosen, the widget covers every saved Check.
+    expect(descriptor?.inputSchema).not.toHaveProperty('required');
     expect(descriptor?.inputSchema).toMatchObject({
-      required: ['check'],
       properties: {
         check: {
           required: ['serverId', 'automationId', 'triggerId'],

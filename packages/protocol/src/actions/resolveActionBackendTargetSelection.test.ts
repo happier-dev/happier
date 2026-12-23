@@ -334,7 +334,7 @@ describe('execution target option identity', () => {
     expect(buildAvailableExecutionBackendOptionKeys({ items: [{ engineId: 'codex', label: 'Codex', enabled: true }] }).has(key)).toBe(true);
     for (const engineId of ['codex', key, 'backend:codex']) {
       const resolved = resolveActionAgentStartRequestsV1({ actionId: 'review.start',
-        input: { engineIds: [engineId], instructions: 'Review changes', sessionId: 'session' }, context: {} });
+        input: { reviewers: [{ kind: 'engine', engineId }], instructions: 'Review changes', sessionId: 'session' }, context: {} });
       expect(resolved).toMatchObject({ ok: true, requests: [{ facts: { agentTarget: { kind: 'agent',
         identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } }] });
     }

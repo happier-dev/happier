@@ -10,6 +10,7 @@ import type { ProviderDeclarationDetail } from '@/providers/catalog/providerDecl
 import { presentProviderDeclarationModels } from '@/providers/catalog/providerDeclarationModelPresentation';
 import { knownEndpointProtocolLabel } from '@/providers/connection/endpointProtocolLabel';
 import { t } from '@/text';
+import { ProviderExternalLinkItem } from '../ProviderExternalLinkItem';
 
 /**
  * A catalog Provider's details under its identity and Connect (lab `m:provider`): what it needs, which agents it
@@ -147,16 +148,12 @@ export function ProviderAddDetailSections(
               ? 'settingsProvidersCollection.addDetail.sourceBuiltIn'
               : 'settingsProvidersCollection.addDetail.sourcePlugin',
           )}
-          subtitle={[
-            t(
-              source.provenance === 'first_party'
-                ? 'settingsProvidersCollection.addDetail.sourceBuiltInBody'
-                : 'settingsProvidersCollection.addDetail.sourcePluginBody',
-            ),
-            source.websiteUrl ? hostOf(source.websiteUrl) : null,
-          ]
-            .filter(Boolean)
-            .join(' · ')}
+          // The website is said once, by its own link row below.
+          subtitle={t(
+            source.provenance === 'first_party'
+              ? 'settingsProvidersCollection.addDetail.sourceBuiltInBody'
+              : 'settingsProvidersCollection.addDetail.sourcePluginBody',
+          )}
           icon={glyph(
             source.provenance === 'first_party'
               ? 'shield-check'
@@ -164,6 +161,7 @@ export function ProviderAddDetailSections(
           )}
           showChevron={false}
         />
+        {source.websiteUrl ? <ProviderExternalLinkItem kind="providerWebsite" url={source.websiteUrl} /> : null}
       </ItemGroup>
     </View>
   );

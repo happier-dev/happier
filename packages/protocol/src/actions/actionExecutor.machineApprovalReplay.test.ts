@@ -164,6 +164,8 @@ describe('Machine approval replay composition', () => {
     let nativeEffects = 0;
     const policies: (ReturnType<typeof prepareHostReviewedChildPolicyV1>)[] = [];
     const executor = createActionExecutor({
+      actionAutomations: createActionAutomationPortV1({ accountId: 'owner',
+        seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
       // Artifact storage, Home admission restoration and the native Session host
       // are process boundaries; the signed origin, replay and child policy stay real.
       approvalsGet: async () => stored,

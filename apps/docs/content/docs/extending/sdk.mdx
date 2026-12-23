@@ -137,6 +137,8 @@ Closing the root client also closes its controllers.
 For Session discovery, `client.sessions.list({ folderIds, tagIds })` matches
 any supplied folder and any supplied tag, combining the two selectors with AND.
 Folders match exact membership, without including descendants.
+If an encrypted Session Action read with an Account API token returns `client_required`,
+use a keyed Happier client such as the signed-in CLI or daemon, or an Agent in a Session.
 
 These additions are development-only, not an already published SDK contract.
 Keep broad parent credentials on your backend; browser views need an allowed
@@ -830,6 +832,14 @@ send if support is absent; the fluent SDK performs this check for you.
 `reply: 'wait'` observes this exact admitted input, not Session idle or a Run's
 lifetime. Inspect the typed result before
 assuming the turn completed; a lost response does not justify a fresh message ID.
+With an API token, the reply arrives when the Session's turn ends, including
+a stopped or failed turn. If Home blocks the queued message, for example
+because the target machine is unavailable, you get the same blocked result as
+without a token. If the Session is archived or Home shuts down
+while you wait, the result is `ok: false` with `errorCode: 'result_read_failed'`.
+Check `failureCause.errorCode` for `session_archived` or `server_shutdown`.
+Use the accepted `localId` in `details.admission` to read the result later
+with `session.input.result.get`.
 
 4. POST to `/v1/actions/session.transcript.get` to read the opened history:
 
@@ -949,6 +959,13 @@ with that machine's own published content key instead of the Account key. A sess
 target is also valid when Happier can establish one exact current machine for
 that Session. A server Action that needs a machine returns `target_required`
 when you omit its target.
+
+On matching unreleased 0.3 SDK and Home builds, call
+`happier.actions.workflow.run.summaries({ sourceArtifactIds, recent: 3 })`
+without a target to read the saved Workflows’ Run summaries. This also works
+on end-to-end encrypted Accounts when the token grants the summary Action and
+has Account scope. Raw HTTP callers can send the same input without a
+`target` in the v1 envelope.
 
 In unreleased 0.3, Home serves Deployment Environment, receipt and domain reads
 and the data-service page directly for Plain Accounts. Call

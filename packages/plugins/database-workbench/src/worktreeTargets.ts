@@ -1,3 +1,4 @@
+import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createCanonicalJsonSigningInput, isPluginError, PluginError, type DatabaseEnginesServiceV1, type PluginServices,
     type PluginServiceLaunchEnvironmentInputV1, type PluginServiceLaunchEnvironmentRuntimeV1 } from '@happier-dev/plugin-sdk';
@@ -24,7 +25,7 @@ type LevelStore = Pick<StorageService['daemon'], 'get' | 'set'>;
 type Request = Readonly<{ identity: Partial<DatabaseManualIdentity>; requester: DatabaseRequesterKindV1 | undefined;
     storage: LevelStore | undefined; databaseEngines?: DatabaseEnginesServiceV1;
     worktreeEnvironment?: PluginServices['worktreeEnvironment']; signal?: AbortSignal }>;
-type ListRequest = Request & Readonly<{ input: { scope: WorktreeListScope };
+type ListRequest = Request & Readonly<{ input: Pick<DatabaseTargetsListInputV1, 'include'> & { scope: WorktreeListScope };
     storage: (LevelStore & Pick<StorageService['daemon'], 'getMany'>) | undefined }>;
 type AdmissionRequest = Request & Readonly<{ input: DatabaseOperationInputV1; access: DatabaseOperationClassV1 }>;
 
@@ -153,7 +154,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             : source.path;
         const machine = workspace.kind === 'managed' ? workspace.controller : workspace;
         // A database is named by itself (lab dbFind/devservers "billing_dev"); where it was found reads under the name.
-        const label = source.kind === 'sqlite_file' ? source.path : selected.databaseName ?? `${origin} · ${source.variable}`;
+        const label = source.kind === 'sqlite_file' ? basename(source.path) : selected.databaseName ?? `${origin} · ${source.variable}`;
         return { target, label, ...selected, capabilities: [...selected.capabilities],
             origin: { label: origin, environment: 'development' },
             placement: { serverId: workspace.serverId, accountId: target.accountId,
@@ -257,7 +258,8 @@ export function createWorktreeDatabaseTargets(): Readonly<{
                     completeness: { complete: false as const, reason: 'transport_unproven' as const },
                     dotenvUnavailable: [...dotenvScan.unavailable],
                 } : { completeness: { complete: true as const } }),
-                ...(dotenvScan?.filesRead.length ? { dotenvFilesRead: [...dotenvScan.filesRead] } : {}) };
+                ...(dotenvScan?.filesRead.length ? { dotenvFilesRead: [...dotenvScan.filesRead] } : {}),
+                ...(request.input.include === 'dotenvDiscovery' && dotenvScan?.discovery ? { dotenvDiscovery: dotenvScan.discovery } : {}) };
         },
         async admit(request) {
             const { access } = await admitOperation(request, false);

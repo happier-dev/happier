@@ -4,7 +4,7 @@ import tweetnacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 
 import { encodeBase64 } from '../../crypto/base64.js';
-import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_OTHER_TAG } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '../../server/http/requestBodyBoundsV1.js';
 import {
@@ -16,6 +16,8 @@ import {
   SESSION_DATA_KEY_ENVELOPE_RECIPIENT_ACCOUNT_ID_MAX_LENGTH_V1,
   SessionDataKeyEnvelopeBytesV1Schema,
   SessionDataKeyEnvelopeErrorCodeV1Schema,
+  SessionDataKeyEnvelopeDuePageV1Schema,
+  SessionDataKeyEnvelopeDueQueryV1Schema,
   SessionDataKeyEnvelopePageQueryV1Schema,
   SessionDataKeyEnvelopePageV1Schema,
   SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
@@ -23,6 +25,8 @@ import {
   classifySessionDataKeyEnvelopeItemV1,
   decodeSessionDataKeyEnvelopeCursorV1,
   encodeSessionDataKeyEnvelopeCursorV1,
+  decodeSessionEmbedEnvelopeDueCursorV1,
+  encodeSessionEmbedEnvelopeDueCursorV1,
 } from './sessionDataKeyEnvelopes.js';
 
 const signingKeyPair = tweetnacl.sign.keyPair();
@@ -446,5 +450,37 @@ describe('SessionDataKeyEnvelopeErrorCodeV1 grant composition', () => {
   it('names the omitted-envelope case distinctly from a malformed one', () => {
     expect(SessionDataKeyEnvelopeErrorCodeV1Schema.safeParse('recipient_envelope_required').success)
       .toBe(true);
+  });
+});
+
+describe('Session key envelope due delivery', () => {
+  it('resumes an Embed due page at the exact Session and rejects a malformed Session ID', () => {
+    const embedTokenId = 'c5703750-47e5-4bdd-9544-797d65b47845';
+    const sessionId = 'session-with-pending-delivery';
+    const cursor = { embedTokenId, afterSessionId: sessionId };
+    const nextCursor = encodeSessionEmbedEnvelopeDueCursorV1(cursor);
+    expect(decodeSessionEmbedEnvelopeDueCursorV1(nextCursor)).toEqual(cursor);
+    expect(SessionDataKeyEnvelopeDueQueryV1Schema.safeParse({ limit: 1, cursor: nextCursor }).success).toBe(true);
+    const first = { embedTokenId, afterSessionId: null };
+    expect(decodeSessionEmbedEnvelopeDueCursorV1(encodeSessionEmbedEnvelopeDueCursorV1(first))).toEqual(first);
+
+    const recipient = {
+      kind: 'embed',
+      embedTokenId,
+      recipientPublicKey: encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), 'base64url'),
+    };
+    expect(SessionDataKeyEnvelopeDuePageV1Schema.safeParse({
+      items: [{ sessionId, recipient }], embeds: [],
+      nextCursor,
+    }).success).toBe(true);
+    const invalidSessionId = ' ' + sessionId;
+    expect(decodeSessionEmbedEnvelopeDueCursorV1(encodeSessionEmbedEnvelopeDueCursorV1({
+      embedTokenId,
+      afterSessionId: invalidSessionId,
+    }))).toBeNull();
+    expect(SessionDataKeyEnvelopeDuePageV1Schema.safeParse({
+      items: [{ sessionId: invalidSessionId, recipient }], embeds: [],
+      nextCursor: null,
+    }).success).toBe(false);
   });
 });

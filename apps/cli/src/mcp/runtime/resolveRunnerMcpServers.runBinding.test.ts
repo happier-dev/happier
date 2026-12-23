@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import {
   accountSettingsParse,
   createActionExecutor,
@@ -244,6 +243,7 @@ describe('Session-owned Run MCP binding', () => {
             } });
             if (!profile.sessionMcpContext) throw new Error('Missing Run MCP context');
             callRunMcp = await connectSessionMcpClient(profile.sessionMcpContext);
+
             const services = createNativeAgentSessionServices({ permissionHandler: runPermission.handler,
               pluginId: 'happier.agent.claude', contributionId: 'claude', runtimeId: runId,
               sessionId, occurrenceId, signal, isCurrent: () => !signal.aborted, readActiveTurnAdmissionWitness });

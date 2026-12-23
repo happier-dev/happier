@@ -9,7 +9,7 @@ export type WorkflowRunWorkStatusFacts = Extract<WorkStatusInput, { kind: 'workf
 
 export type WorkflowRunWorkStatusContext = Pick<WorkflowRunWorkStatusFacts,
     'machineReachable' | 'machineName' | 'machineStatus' | 'cancelRequested' | 'inAttentionWindow' | 'outcome' | 'workflowCustodyState' | 'viewerCanAct'>
-    & Readonly<{ word?: string; machineNamePending?: boolean }>;
+    & Readonly<{ word?: string; machineNamePending?: boolean; approvalOnly?: boolean }>;
 
 /** Render a worker-reported capacity wait or the queued Run's known offline Machine. */
 export function presentWorkflowRunMachineWait(state: WorkflowRunWorkStatusSummary['state'],
@@ -29,12 +29,13 @@ export function readWorkflowRunWorkStatusFacts(
     context: WorkflowRunWorkStatusContext = {},
 ): WorkflowRunWorkStatusFacts {
     const { state } = summary;
-    const inAttentionWindow = context.inAttentionWindow ?? summary.attentionRequired;
+    const inAttentionWindow = context.inAttentionWindow ?? (context.approvalOnly === true || summary.attentionRequired);
     // Running work in the attention window names the hold. Terminal and explicitly
     // interrupted Runs keep the outcome word, even when there is still a decision.
     const needsYou = state === 'waiting_for_review' || (inAttentionWindow === true && !isTerminalWorkflowRunState(state)
         && state !== 'interrupted' && state !== 'paused' && state !== 'pause_requested');
     const attentionWord = needsYou ? (summary.heldStep?.kind === 'child_session_permission' ? t('status.permissionRequired')
+        : context.approvalOnly ? t('approvals.waitingForYou')
         : state === 'waiting_for_review' || summary.heldStep
             ? t('workflows.runState.waiting_for_review') : t('workStatus.buckets.needs_you')) : undefined;
     return {

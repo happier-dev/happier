@@ -2,14 +2,14 @@ import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, ScmH
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import { TriagePullRequestReviewTargetV1Schema } from '@happier-dev/triage-protocol/v1';
-import { BITBUCKET_PLUGIN_ID, BITBUCKET_TRIAGE_CONTRIBUTION_ID, BITBUCKET_SCM_HOSTING_PROVIDER_LOCAL_ID } from './bitbucketContracts.js';
-import { readBitbucketBracedUuid, readBitbucketRepositoryKey, readBitbucketEntryId,
+import { BITBUCKET_PLUGIN_ID, BITBUCKET_EVENT_LOCAL_ID, BITBUCKET_TRIAGE_CONTRIBUTION_ID, BITBUCKET_SCM_HOSTING_PROVIDER_LOCAL_ID } from './bitbucketContracts.js';
+import { readBitbucketBracedUuid, readBitbucketRepositoryKey, readBitbucketEntryId, readBitbucketCommitOid, readBitbucketCommitPrefix,
   buildBitbucketCollisionScope, BITBUCKET_TRIAGE_DEPLOYMENT_BASE_URL_V1 } from './triage/identity.js';
 import { BITBUCKET_PULL_REQUEST_KIND_ID } from './triage/source/descriptor.js';
 import { buildBitbucketEntryLocator } from './triage/source/observations.js';
 
 export const BITBUCKET_WEBHOOK_CONTRIBUTION_ID = 'bitbucket-events';
-export const BITBUCKET_EVENT_LOCAL_ID = 'automation/pull-request-lifecycle-v1';
+export { BITBUCKET_EVENT_LOCAL_ID } from './bitbucketContracts.js';
 export const BitbucketEventRepositorySchema = defineProtocolObject({
   repositoryId: defineProtocolString({ minLength: 1 }), nameWithOwner: defineProtocolString({ minLength: 3 }),
 }, { policy: 'closed' });
@@ -52,8 +52,7 @@ function identity(name: string) {
 }
 
 /** Native PR push, rather than generic updated, is the provider's code-change fact. */
-export function normalizeBitbucketWebhookDelivery(input: Readonly<{ eventType?: string; providerDeliveryId: string;
-  receivedAtMs: number; rawBody: Uint8Array }>) {
+export function decodeBitbucketWebhookDelivery(input: Readonly<{ eventType?: string; rawBody: Uint8Array }>) {
   const action = input.eventType === 'pullrequest:created' ? 'opened'
     : input.eventType === 'pullrequest:push' ? 'synchronize'
       : input.eventType === 'pullrequest:fulfilled' ? 'merged'
@@ -74,13 +73,24 @@ export function normalizeBitbucketWebhookDelivery(input: Readonly<{ eventType?: 
   const authorId = typeof author.account_id === 'string' && author.account_id.length > 0 ? author.account_id : readBitbucketBracedUuid(author.uuid);
   const entryId = readBitbucketEntryId(pr.id);
   if (!authorId || !entryId) throw new TypeError('bitbucket_payload_invalid');
+  const headRevision = readBitbucketCommitPrefix(record(source.commit).hash);
+  if (headRevision === null) throw new TypeError('bitbucket_payload_invalid');
+  const baseRevision = destination.commit === undefined ? null : readBitbucketCommitPrefix(record(destination.commit).hash);
+  return { target, base, head, headRevision, baseRevision, entryId, authorId, action,
+    headRef: record(source.branch).name, baseRef: record(destination.branch).name };
+}
+
+export function projectBitbucketWebhookEvent(input: Readonly<{ delivery: NonNullable<ReturnType<typeof decodeBitbucketWebhookDelivery>>;
+  providerDeliveryId: string; receivedAtMs: number; baseOid: string | null; headOid: string }>) {
+  const { target, base, head, entryId, action, authorId, headRef, baseRef } = input.delivery;
+  const { headOid, baseOid } = input;
   const number = Number(entryId);
   return { eventRef: { pluginId: BITBUCKET_PLUGIN_ID, localId: BITBUCKET_EVENT_LOCAL_ID },
     sourceInstanceId: bitbucketRepositoryEventSourceId(target.repositoryId), occurrenceId: input.providerDeliveryId,
     occurredAtMs: input.receivedAtMs,
     payload: BitbucketLifecyclePayloadSchema.parse({ repository: target, pullRequest: {
-      id: entryId, number, action, headSha: record(source.commit).hash,
-      headRef: record(source.branch).name, baseRef: record(destination.branch).name,
+      id: entryId, number, action, headSha: headOid,
+      headRef, baseRef,
       baseRepository: identity(base.nameWithOwner), headRepository: head ? identity(head.nameWithOwner) : null,
       // Bitbucket's public nickname is display text, not an account login.
       author: { id: authorId, login: null, kind: 'unsupported' }, authorAssociation: 'unknown',
@@ -88,8 +98,18 @@ export function normalizeBitbucketWebhookDelivery(input: Readonly<{ eventType?: 
       source: { pluginId: BITBUCKET_PLUGIN_ID, localId: BITBUCKET_TRIAGE_CONTRIBUTION_ID },
       kindId: BITBUCKET_PULL_REQUEST_KIND_ID, collisionScope: buildBitbucketCollisionScope(target.repositoryId), entryId,
     }, lastKnownLocator: buildBitbucketEntryLocator({ webUrl: null, repository: { repositoryKey: target.nameWithOwner } }),
+    ...(baseOid === null || head === null ? {} : { occurrenceNativeRevision: headOid }),
     comparisonSource: { kind: 'pullRequest', locator: { providerId: BITBUCKET_SCM_HOSTING_PROVIDER_LOCAL_ID,
-      repository: target.nameWithOwner, number, headOid: record(source.commit).hash } },
+      repository: target.nameWithOwner, number, headOid, ...(baseOid === null ? {} : { baseOid }) } },
     } }),
   };
+}
+
+export function normalizeBitbucketWebhookDelivery(input: Readonly<{ eventType?: string; providerDeliveryId: string;
+  receivedAtMs: number; rawBody: Uint8Array }>) {
+  const delivery = decodeBitbucketWebhookDelivery(input);
+  if (delivery === null) return null;
+  const headOid = readBitbucketCommitOid(delivery.headRevision);
+  if (headOid === null) throw new TypeError('bitbucket_payload_invalid');
+  return projectBitbucketWebhookEvent({ ...input, delivery, headOid, baseOid: readBitbucketCommitOid(delivery.baseRevision) });
 }

@@ -28,10 +28,14 @@ import { executionRunKindForIntent } from '../../execution/runs/startRequest.js'
 import { EXECUTION_RUN_INTENT_OPTIONS, EXECUTION_RUN_INTENT_POLICY_MATRIX } from '../../execution/runs/intentPolicyMatrix.js';
 import {
   EXECUTION_RUN_ACTION_PERMISSION_INPUTS,
+  PERMISSION_INTENT_LIMITS_DESCRIPTION,
   ExecutionRunActionPermissionModeSchema,
   defaultExecutionRunPermissionMode,
 } from '../executionRunActionPermissionMode.js';
 import { actionCliDerivedDefault, type ActionCliProjection } from '../actionCliProjection.js';
+import { actionInputRefinementMessage } from '../executor/actionInputValidation.js';
+
+import { CrewRowV1Schema } from '../../sessions/crews/crewArtifactV1.js';
 
 const SessionSelectorSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const RunIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
@@ -88,15 +92,16 @@ export function readExecutionRunCliBackendTarget(raw: string): BackendTargetRefV
   }
 }
 
-const ExecutionRunCliAgentSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.refine((value) => readExecutionRunCliBackendTarget(value) !== null, { message: 'Agent must identify one concrete execution target' })));
+const ExecutionRunCliAgentSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.refine((value) => readExecutionRunCliBackendTarget(value) !== null, actionInputRefinementMessage('Agent must identify one concrete execution target'))));
 
-const ExecutionRunCliPermissionModeSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.refine((value) => ExecutionRunActionPermissionModeSchema.safeParse(value).success, { message: 'Invalid execution run permission mode' })));
+const ExecutionRunCliPermissionModeSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.refine((value) => ExecutionRunActionPermissionModeSchema.safeParse(value).success, actionInputRefinementMessage('Invalid execution run permission mode'))));
 
 export const ExecutionRunStartCliInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.optional(z.nullable(SessionSelectorSchema)),
   cwd: z.optional(z.string().check(z.trim(), z.minLength(1))),
   intent: ExecutionRunIntentSchema,
-  agent: ExecutionRunCliAgentSchema,
+  agent: z.optional(ExecutionRunCliAgentSchema),
+  crewRowId: z.optional(CrewRowV1Schema.shape.rowId),
   instructions: z.optional(z.string()),
   permissionMode: z.optional(ExecutionRunCliPermissionModeSchema),
   retention: z.optional(ExecutionRunRetentionPolicySchema),
@@ -107,6 +112,7 @@ export type ExecutionRunStartCliInput = z.infer<typeof ExecutionRunStartCliInput
 
 export function bindExecutionRunStartCliInput(
   input: Readonly<Partial<ExecutionRunStartCliInput>>,
+  canonicalInput?: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
   // Over canonical whole-input JSON the caller shape reaches this binder as an
   // overlay, so a field the caller did not type is absent. Every projection
@@ -125,10 +131,13 @@ export function bindExecutionRunStartCliInput(
     ...(input.agent === undefined
       ? {}
       : { backendTarget: readExecutionRunCliBackendTarget(input.agent)! }),
+    ...(input.crewRowId === undefined ? {} : { crewRowId: input.crewRowId }),
     ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
     ...(input.permissionMode !== undefined
       ? { permissionMode: ExecutionRunActionPermissionModeSchema.parse(input.permissionMode) }
-      : intent === undefined ? {} : { permissionMode: actionCliDerivedDefault(defaultExecutionRunPermissionMode(intent)) }),
+      : intent === undefined || canonicalInput?.presetId !== undefined
+        ? {}
+        : { permissionMode: actionCliDerivedDefault(defaultExecutionRunPermissionMode(intent)) }),
     ...(input.retention !== undefined
       ? { retentionPolicy: input.retention }
       : intent === undefined ? {} : { retentionPolicy: actionCliDerivedDefault(defaultExecutionRunRetention(intent)) }),
@@ -165,13 +174,14 @@ export const EXECUTION_RUN_START_CLI_PROJECTION: ActionCliProjection = lazyActio
         path: 'agent',
         title: 'Agent id or canonical target key',
         widget: 'text',
-        required: true,
         optionsSourceId: 'execution.backends.enabled',
       },
+      { path: 'crewRowId', title: 'Crew row in the attached Session', widget: 'text' },
       { path: 'instructions', title: 'Initial instructions', widget: 'textarea' },
       {
         path: 'permissionMode',
         title: 'Permission mode',
+        description: PERMISSION_INTENT_LIMITS_DESCRIPTION,
         widget: 'select',
         options: EXECUTION_RUN_ACTION_PERMISSION_INPUTS.map((value) => ({ value, label: value })),
       },
@@ -195,7 +205,7 @@ export const EXECUTION_RUN_START_CLI_PROJECTION: ActionCliProjection = lazyActio
       },
     ],
   },
-  bindInput: (value) => bindExecutionRunStartCliInput(value as Partial<ExecutionRunStartCliInput>),
+  bindInput: (value, context) => bindExecutionRunStartCliInput(value as Partial<ExecutionRunStartCliInput>, context.canonicalInput),
 }));
 
 export const ExecutionRunListCliInputSchema = lazyZodSchema(() => z.strictObject({

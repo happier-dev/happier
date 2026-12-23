@@ -1694,10 +1694,19 @@ function LegendListTranscriptRendererInner<TItem>(
     // and rows), so tail alignment and end maintenance keep every row where it was (owner 12-02, "Nothing moves").
     // Native scrollers measure their content, so there the room stays a spacer after the visual bottom slot.
     const endRoomPx = props.endRoomPx !== undefined && props.endRoomPx > 0 ? props.endRoomPx : 0;
-    const legendContentContainerStyle = React.useMemo(
-        () => isWebFrame && endRoomPx > 0 ? { marginBottom: endRoomPx } : undefined,
-        [endRoomPx, isWebFrame],
-    );
+    // Room already there when the list mounts (a phone's companion pet) is layout: as padding Legend counts it, so the
+    // list opens, and follows, with its last row clear of what floats there. It stays for this list, whatever leaves
+    // later; only room that comes later is the margin.
+    const [openingEndRoomPx] = React.useState(endRoomPx);
+    const legendContentContainerStyle = React.useMemo(() => {
+        if (!isWebFrame) return undefined;
+        const laterEndRoomPx = Math.max(0, endRoomPx - openingEndRoomPx);
+        if (openingEndRoomPx === 0 && laterEndRoomPx === 0) return undefined;
+        return {
+            ...(openingEndRoomPx > 0 ? { paddingBottom: openingEndRoomPx } : {}),
+            ...(laterEndRoomPx > 0 ? { marginBottom: laterEndRoomPx } : {}),
+        };
+    }, [endRoomPx, isWebFrame, openingEndRoomPx]);
     const nativeEndRoomPx = isWebFrame ? 0 : endRoomPx;
     const legendVisualBottomSlot = React.useMemo<LegendListProps<TItem>['ListFooterComponent']>(() => (
         visualBottomSlot || nativeEndRoomPx > 0 ? (

@@ -674,9 +674,21 @@ cancellation and erasure cleanup remain available to their admitted owners.
 For mTLS browser handoff, `/v1/auth/mtls/complete` redirects a valid certificate
 for an inactive Account to the allowlisted callback with `error=account-disabled`
 and no claim code. The callback retains the Home captured when authentication
-started. `/v1/auth/mtls/claim` consumes a valid claim once and returns the same
-403 error if its Account became inactive; invalid or consumed codes remain
-`401 { error: 'invalid-code' }`.
+started. In 0.3, `/v1/auth/mtls/claim` requires the initiating proof alongside
+the code. Malformed requests return `400 { error: 'invalid-code' }`. An invalid
+proof or an invalid or consumed code returns `401 { error: 'invalid-code' }`.
+A valid claim is consumed once and returns the same 403 error if its Account
+became inactive.
+
+In 0.3 development, signed-in certificate Connect and Replace also use this
+handoff. The authenticated `POST /v1/auth/mtls/start` binds the Account, link
+intent, current link, initiating proof hash, Home and allowlisted return URL.
+The gateway verifies the certificate during browser completion and returns
+the bound code to the originating tab. The signed-in tab sends the code and
+proof to `POST /v1/auth/mtls` to read the verified identity for review. This
+read leaves the link and claim intact. After Action confirmation,
+`POST /v1/auth/mtls/claim` applies the link only for the initiating Account
+and intent, and only while the captured link still matches.
 
 #### Account erasure responses
 
@@ -693,13 +705,28 @@ the transaction outcome, check whether the credential can still read the
 profile before deciding how to recover.
 
 HTTP 200 with `status: "disabled_pending_completion"` means retirement
-committed and the server's retention worker will retry the admitted erasure.
-A profile read with the old credential confirms access withdrawal when it
-returns HTTP 401. Physical deletion is confirmed by `status: "deleted"`.
-The retired credential cannot poll for completion. An authorized Home
-administrator can check the Home account roster or retry through
-`home.accounts.delete`, which also returns `deleted` when the Account is
-already gone.
+committed and the Home is still deleting. It continues by itself at Server
+start and on each retention sweep (hourly by default), and nobody else can open
+the Account's content meanwhile. A profile read
+with the old credential returns HTTP 401 after revocation. When present,
+`unconfirmedMachines` names cloud Machines that may still run and incur
+charges. The Home retries deletion for Machines it can access during the
+next cleanup. A cloud account owner can remove the Machine at the provider.
+
+`status: "deleted"` confirms that the Account and its content were deleted
+from the Home. `unconfirmedExternalSteps` lists outside actions the Home
+could not confirm. The retention sweep retries steps that still have a
+service with any of its settings still present. When all the service's
+settings have been removed, the Home reports the step as unconfirmed and
+drops its retry. The result can also
+include `unconfirmedMachines` for Machines the Home could not confirm
+deleted. When an administrator erases someone else's Account, the response
+contains only each affected Machine's ID. The Home does not keep a cloud
+sign-in to pursue those Machines.
+
+The retired credential cannot poll. An authorized Home administrator can
+check the Home account roster or retry through `home.accounts.delete`,
+which returns `deleted` when the Account is already gone.
 
 ### Key-challenge login (v2)
 
@@ -808,11 +835,11 @@ failure does not trigger a v1 downgrade.
   - Current development CLIs cap pairing crypto validity by this deadline. `auth request --json` reports the effective `expiresAtMs` and `expiryNotice`; if the server omits expiry, `expiresAtMs` is `null` and the notice advises prompt approval and rerunning after failure. The nested `pairing.expiresAtMs` remains the crypto binding deadline, not a promise of server acceptance.
 
 - `GET /v1/auth/request/status?publicKey=...`
-  - Response: `{ status: "not_found" | "pending" | "authorized", supportsV2 }`.
+  - Response: `{ status: "not_found" | "pending" | "authorized", supportsV2, installationBindingCandidate? }`. The candidate is relayed from the pairing transcript unverified.
 
 - `POST /v1/auth/response`
-  - Requires a present-user bearer. The current request body is `{ response, publicKey, responseKind, authorizeUnattendedTeamAccess? }`.
-  - The response is `{ success: true }`. When unattended Team access was requested and the approving credential provided no current sign-in evidence, the success response includes `unattendedTeamAccess: "authentication_evidence_unavailable"`. The terminal connects and can do independently authorized work. Teams that require a specific sign-in still evaluate the terminal credential against their own policy.
+  - Requires a present-user bearer. The current request body is `{ response, publicKey, responseKind, authorizeUnattendedTeamAccess?, accessClass?, installationBinding? }`. Admission runs inside the completing transaction; an approver that is not a present user receives 403 `present_user_required`.
+  - The response is `{ success: true }`. When the request stored a verified installation binding, it also includes `installationBinding: "stored"` and the bound `machineId`, so the approving client can follow that Machine without guessing from the list. When unattended Team access was requested and the approving credential provided no current sign-in evidence, the success response includes `unattendedTeamAccess: "authentication_evidence_unavailable"`. The terminal connects and can do independently authorized work. Teams that require a specific sign-in still evaluate the terminal credential against their own policy.
 
 - `POST /v1/auth/account/request`
   - Body: `{ publicKey }`
@@ -942,6 +969,8 @@ The direct Account-server routes behind Settings and daemon verification are:
   `403 credential_scope_denied`. The HTTP route also accepts
   `oauthEncryptedContent: 'via_home' | null`, which gives or withdraws a remote
   assistant's encrypted-content consent. The Action input has no such field.
+  A token that no longer exists and another Account's token both return
+  `403 api_token_required`; `401` always means the caller's own sign-in failed.
 - `POST /v1/auth/api-tokens/children/create` — parent API-token bearer; strict
   `{tokenId, label, expiresAt, grant, requireCreatedByChildTokenId?}`. The expiry
   is required, future and no later than the parent's, with no additional TTL
@@ -1052,6 +1081,26 @@ admission within that documented bound. The current source contains this SDK,
 Home-relay, and daemon implementation with focused automated coverage. A loaded
 end-to-end direct/relay journey has not yet run, so this is development contract
 and implementation status rather than activation or release evidence.
+
+For an exact retained Session on another Account's Machine, protected Session
+Send with reply waiting and protected input-result reads use an installation-bound
+invocation. The SDK asks the existing Action authorization endpoint to select
+the installation for the exact encrypted request. It checks the selected key
+against the pin in the requester's granted encrypted Machine metadata, then seals
+the invocation secret and, when available, the exact Session's data key to that
+installation. The signed binding ties this material to the token, Action, Session,
+request and installation. The request and response use current encrypted frames.
+The Account content root stays with the caller. A token without Session content
+material receives the existing `client_required` refusal when the operation
+needs protected content. This path can Ask an active Session while leaving its
+permission mode and model in place. An inactive Session returns `client_required`
+before the write because waking it needs private owner metadata. Protected
+write-only Send continues to require the client. Before a protected guest Send,
+the receiving installation signs an exact Action selection request to Home.
+When Workflows are enabled, Home selects against the requester's Action
+Automation index and the signed Session. An empty selection admits the Send. A candidate requiring
+private matching or consent returns `client_required` before any Send effect.
+Home gives the installation only that decision.
 
 Current development source also supports protected delivery to a restricted
 Runner by its Machine or exact activated Session. The SDK resolves the Runner's
@@ -3292,10 +3341,18 @@ Artifact bytes and grants. See the
   closed V1 input is `{artifactIds: string[]}` with unique identities. It returns
   `items` in request order: `{artifactId,ok:true,artifact,recipientCensus}` or
   `{artifactId,ok:false,error,status,retryable}`. Each successful `artifact` has the exact-read
-  shape, including its authenticated public-audience fact. E2EE results include
-  the current authorized recipient census; Plain results carry `null` and need
-  no client keys. The read uses the existing access, Account-mode and recipient
-  owners in a read-only transaction. Key holders still verify bindings and use
+  shape, including its authenticated public-audience fact. Full reads of indexed
+  Board Views, widget surfaces and definitions, and bot templates also include
+  `audience: { shared, othersCanWrite }` on the successful item. Home computes
+  it from the same admitted snapshot as the document. An explicit grant-roster
+  request supplies principal and display information for sharing controls.
+  Match the App and Home for the closed 0.3 development response. Earlier
+  App readers reject the optional audience field. The current App uses the
+  roster when a Home response omits it.
+  E2EE results include the current authorized recipient census. Plain results
+  carry `null` and need no client keys. The read uses the existing access,
+  Account-mode and recipient owners in a read-only transaction.
+  Key holders still verify bindings and use
   the existing fenced envelope commit when preparation is needed.
   Startup publishes the complete header inventory first, then uses this read
   for missing bodies of open approvals and Account notices. Launch Profiles
@@ -3317,9 +3374,8 @@ Artifact bytes and grants. See the
   For `bot_template.v1`, the Artifact kind policy limits full grant inspection
   to the owner. Nonowner selected-detail and exact reads carry only the caller's
   recipient/envelope census; grant listing returns only the caller's direct
-  grant, or an empty list when access is Team-only. Content authorization and
-  response shapes are unchanged. Ordinary document grant inspection retains its
-  existing policy.
+  grant, or an empty list when access is Team-only. The same content authorization
+  applies. Ordinary document grant inspection retains its existing policy.
   Current 0.3 client and server update together;
   this is not a released or mixed-component availability claim.
 - `GET /v1/artifacts/:id`, authenticated lists and selected-detail reads return the same

@@ -21,7 +21,7 @@ import { useSessionWidgetSurface } from '@/components/widgets/surface/useWidgetI
 import { SESSION_BOARD_OVERVIEW_VIEW_ID } from '@/sync/domains/session/board';
 
 import { WidgetAddSurface } from './WidgetAddSurface';
-import { useYourWidgetPendingSections } from './accountWidgetAddSections';
+import { useSessionPluginPendingSections, useYourWidgetPendingSections } from './accountWidgetAddSections';
 import { buildBoardWidgetAddContent } from './widgetAddSections';
 import type { WidgetSetupDraft, WidgetSetupSubmitResult } from './widgetSetupModel';
 
@@ -71,7 +71,9 @@ function OpenBoardWidgetAddPopover(props: React.ComponentProps<typeof BoardWidge
     const { scope, context } = useSessionWidgetSurface({ owner: 'sessionBoard', serverId, sessionId, session: session ?? null });
     const canPublish = scope !== null && controller.supports('item.addWidget');
     const { candidates: yours, status, retry } = useYourWidgetCandidatesState(canPublish ? scope : null, pluginRuntime?.pluginUiProjection ?? pluginUiProjection);
-    const pendingSections = useYourWidgetPendingSections(status, retry);
+    const pendingPlugins = useSessionPluginPendingSections(pluginRuntime);
+    const pendingYours = useYourWidgetPendingSections(status, retry);
+    const pendingSections = React.useMemo(() => [...pendingPlugins, ...pendingYours], [pendingPlugins, pendingYours]);
     const allCandidates = React.useMemo(() => yours.length ? [...localizedCandidates, ...yours] : localizedCandidates, [localizedCandidates, yours]);
     const content = React.useMemo(() => buildBoardWidgetAddContent({
         intents,

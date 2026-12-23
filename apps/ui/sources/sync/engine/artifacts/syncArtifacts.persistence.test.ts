@@ -523,6 +523,51 @@ describe('device-persisted Artifact inventory through the real writer and store'
         expect(paths.every(path => path === '/v2/cursor' || path.startsWith('/v2/changes?after=10&'))).toBe(true);
     });
 
+    it('refreshes changed neighbours of an unreadable row and leaves the checkpoint for an App that can read it', async () => {
+        await seed();
+        const afters: string[] = [];
+        const request = async (path: string) => {
+            if (path === '/v2/cursor') return currentCursor(12);
+            if (path.startsWith('/v2/changes?')) {
+                afters.push(new URL(path, 'https://inventory.test').searchParams.get('after')!);
+                return json(ChangesResponseSchema.parse({ changes: [
+                    { kind: 'artifact', entityId: 'unreadable', cursor: 11, changedAt: 1 },
+                    { kind: 'artifact', entityId: 'retained', cursor: 12, changedAt: 1 },
+                ], nextCursor: 12 }));
+            }
+            expect(path).toBe('/v1/artifacts/read');
+            return json({ projection: 'headers', items: [
+                { artifactId: 'unreadable', ok: true, artifact: { ...head('unreadable'), owner: { kind: 'team', teamId: 'team-1' },
+                    access: 'edit', canManageGrants: false, canDelete: false } },
+                { artifactId: 'retained', ok: true, artifact: head('retained', 2) },
+            ] });
+        };
+        const first = await load(request);
+        await first.completion;
+        expect(first.store.getState().artifacts.retained?.headerVersion).toBe(2);
+        expect(first.store.getState().artifacts['unreadable']).toBeUndefined();
+        expect(first.store.getState().artifactsLoaded).toBe(true);
+        vi.resetModules();
+        await (await load(request)).completion;
+        expect(afters).toEqual(['10', '10']);
+    });
+
+    it('restores a Team-owned row with its Team and rights from the saved checkpoint', async () => {
+        const { ownerAccountId: _owner, ...row } = head('team-owned');
+        const first = await load(async path => path === '/v2/cursor' ? currentCursor(10) : json([{ ...row,
+            owner: { kind: 'team', teamId: 'team-1' }, access: 'admin', canManageGrants: true, canDelete: true }]));
+        await first.completion;
+        vi.resetModules();
+        const reloaded = await load(async path => {
+            expect(path).toBe('/v2/cursor');
+            return currentCursor(10);
+        });
+        await reloaded.completion;
+        expect(reloaded.store.getState().artifacts['team-owned']).toMatchObject({ title: 'team-owned',
+            owner: { kind: 'team', teamId: 'team-1' }, access: 'admin', canManageGrants: true, canDelete: true });
+        expect(reloaded.store.getState().artifacts['team-owned']?.ownerAccountId).toBeUndefined();
+    });
+
     it('does not checkpoint a changed header refusal or replace the retained row with absence', async () => {
         await seed();
         const afters: string[] = [];

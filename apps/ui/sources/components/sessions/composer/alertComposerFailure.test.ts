@@ -14,6 +14,7 @@ vi.mock('@/text', async () => {
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
+import { stopSessionAndRunAction } from '@/components/sessions/sessionStopArchiveFlow';
 import {
     alertComposerActionResultFailure,
     alertComposerError,
@@ -45,6 +46,51 @@ function openedAlert() {
 }
 
 describe('the composer failure presenter', () => {
+    it('retries the same Stop after a Machine refusal only while the original Session is current', async () => {
+        const requestId = 'stop-session-refusal';
+        let current = true;
+        const stopSession = vi.fn(async () => ({ success: false, code: 'RPC_FORBIDDEN', message: 'Forbidden', requestId,
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'RpcError', errorCode: 'machine_unavailable', httpStatus: 403 },
+            effectAttempted: false }));
+        const stop = async (): Promise<void> => {
+            try {
+                await stopSessionAndRunAction({ stopSession, stopErrorMessage: 'Stop failed' });
+            } catch (error) {
+                alertComposerError(error, { onRetry: () => { void stop(); }, shouldContinue: () => current });
+            }
+        };
+        await stop();
+        const retry = vi.mocked(Modal.alert).mock.lastCall?.[2]?.find(button => button.text === t('common.retry'))?.onPress;
+        expect(openedAlert()).toMatchObject({
+            title: t('errors.daemonUnavailableTitle'),
+            message: [
+                `${t('errors.sessionStopNotApplied')} ${t('errors.daemonUnavailableBody')}`,
+                t('errors.machineStatusUnknown'),
+            ].join('\n\n'),
+            disclosed: { code: 'RPC_FORBIDDEN', causeCode: 'machine_unavailable', requestId, effectAttempted: 'false' },
+        });
+        expect(retry).toBeTypeOf('function');
+        retry?.();
+        await vi.waitFor(() => expect(stopSession).toHaveBeenCalledTimes(2));
+        current = false;
+        retry?.();
+        expect(stopSession).toHaveBeenCalledTimes(2);
+    });
+
+    it('points to Keep stopped in the open Session when Stop succeeded and its hold could not be saved', async () => {
+        const code = 'session_metadata_update_failed';
+        await stopSessionAndRunAction({
+            stopSession: async () => ({ success: false, code, holdFailure: code, stopped: true }),
+            stopErrorMessage: 'Stop failed',
+        }).catch(alertComposerError);
+
+        expect(openedAlert()).toMatchObject({
+            title: t('sessionInfo.stopSessionHoldFailedTitle'),
+            message: 'sessionInfo.stopSessionHoldFailedInSession',
+            disclosed: { code },
+        });
+    });
+
     it.each(['approval_canceled', 'approval_rejected'])('stays quiet when the person declined the confirmation (%s)', code => {
         // A choice the person made is not a failure: nothing ran and nothing is wrong.
         alertComposerError(new HappyError(code, false, { code }));

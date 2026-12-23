@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { createExternalActionHomeProcessForTests } from '../../../../server/sources/testkit/externalActionExecution.testkit.mjs';
@@ -272,7 +274,9 @@ it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester
   try {
     const result = await runtime.executeTool({ toolName: 'action_execute', toolCallId: 'draft-tool', args: { actionId: 'template.draft', input: {
       sourceSessionRef: { serverId, sessionId }, content: { v: 1, identity: { name: 'Helper', description: 'Reusable helper' },
-        instructions: { markdown: 'Help with work.' }, memoryRules: [], skills: [],
+        startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Helper', instructions: roleInstructionsFromTextV1('Help with work.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
         needs: { software: [], connectedAccounts: [], mcpServers: [] } },
     } } });
     expect(result, JSON.stringify({ result, homeObservation })).toMatchObject({ ok: true, result: { draftArtifactId: expect.any(String) } });
@@ -284,7 +288,9 @@ it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester
     expect(daemon.actionRequestCount).toBe(1);
     const incumbentId = [...artifacts.keys()][0]!;
     const refreshedContent = { v: 1, identity: { name: 'Updated helper', description: 'Reusable helper' },
-      instructions: { markdown: 'Help with the next task.' }, memoryRules: [], skills: [],
+      startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Updated helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Updated helper', instructions: roleInstructionsFromTextV1('Help with the next task.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
       needs: { software: [], connectedAccounts: [], mcpServers: [] } };
     // The same ordinary agent request updates its pre-existing draft without
     // knowing its Artifact id or revision. The current revision belongs to the host.

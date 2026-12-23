@@ -12,6 +12,7 @@ import {
   ConversationProviderConnectionReconciliationSnapshotV1JsonSchema,
   ConversationProviderConnectionReconciliationSnapshotV1Schema,
 } from '@happier-dev/channels-protocol/v1';
+import { slackAccountAuthentication } from './auth/account.js';
 import { slackConnectedAccountRuntime } from './auth/connectedAccountRuntime.js';
 import {
   setupSlackChannels, testSlackConnection, resolveSlackEndpoint, resolveSlackPrincipal, deliverSlackMessage, fetchSlackAttachments, updateSlackSessionStatus,
@@ -51,11 +52,38 @@ function createSlackPlugin() {
     return supervisor;
   }
   return definePlugin({
+    ui: { translations: [
+      { locale: 'en', resourceId: 'i18n-en' },
+      { locale: 'de', resourceId: 'i18n-de' },
+      { locale: 'es', resourceId: 'i18n-es' },
+      { locale: 'fr', resourceId: 'i18n-fr' },
+      { locale: 'it', resourceId: 'i18n-it' },
+      { locale: 'pt', resourceId: 'i18n-pt' },
+      { locale: 'ca', resourceId: 'i18n-ca' },
+      { locale: 'ru', resourceId: 'i18n-ru' },
+      { locale: 'pl', resourceId: 'i18n-pl' },
+      { locale: 'ja', resourceId: 'i18n-ja' },
+      { locale: 'zh-Hans', resourceId: 'i18n-zh-hans' },
+      { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
+    ] },
     id: SLACK_PLUGIN_ID, version: '0.0.0', displayName: 'Slack Channels',
     description: 'Connects Slack conversations to Happier Channels.',
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     brand: { iconResourceId: SLACK_BRAND_RESOURCE_ID },
-    resources: { [SLACK_BRAND_RESOURCE_ID]: { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' } },
+    resources: {
+      'i18n-en': { kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' },
+      'i18n-de': { kind: 'asset', path: 'assets/i18n/de.json', contentType: 'application/json' },
+      'i18n-es': { kind: 'asset', path: 'assets/i18n/es.json', contentType: 'application/json' },
+      'i18n-fr': { kind: 'asset', path: 'assets/i18n/fr.json', contentType: 'application/json' },
+      'i18n-it': { kind: 'asset', path: 'assets/i18n/it.json', contentType: 'application/json' },
+      'i18n-pt': { kind: 'asset', path: 'assets/i18n/pt.json', contentType: 'application/json' },
+      'i18n-ca': { kind: 'asset', path: 'assets/i18n/ca.json', contentType: 'application/json' },
+      'i18n-ru': { kind: 'asset', path: 'assets/i18n/ru.json', contentType: 'application/json' },
+      'i18n-pl': { kind: 'asset', path: 'assets/i18n/pl.json', contentType: 'application/json' },
+      'i18n-ja': { kind: 'asset', path: 'assets/i18n/ja.json', contentType: 'application/json' },
+      'i18n-zh-hans': { kind: 'asset', path: 'assets/i18n/zh-Hans.json', contentType: 'application/json' },
+      'i18n-zh-hant': { kind: 'asset', path: 'assets/i18n/zh-Hant.json', contentType: 'application/json' },
+     [SLACK_BRAND_RESOURCE_ID]: { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' } },
     activation: { events: [], configuration: { accountCollections: [{ pluginId: 'happier.channels', collectionId: 'channel-state' }] } },
     hostAccess: { required: [
       { id: 'slack-web-api', capability: 'network', reason: 'Verify Slack identities and conversations and send messages through the Web API.',
@@ -69,7 +97,7 @@ function createSlackPlugin() {
       [SLACK_CONNECTED_ACCOUNT_ID]: {
         declaration: {
           title: 'Slack bot', description: 'Credentials for a Slack bot using Socket Mode or the Events API.',
-          authentication: { defaultModeId: 'bot-tokens', modes: [{ id: 'bot-tokens', kind: 'manual',
+          authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'bot-tokens', modes: [{ id: 'bot-tokens', kind: 'manual', browserReachability: 'unreachable',
             setup: {
               url: 'https://api.slack.com/apps',
               checklist: ['Create or select your [Slack app], add the bot scopes and event subscriptions you need, and install it to your workspace.', 'Copy its Bot User OAuth Token from OAuth & Permissions.', 'Enable Socket Mode and generate an app-level token with connections:write for the same app, then paste both tokens here.'],
@@ -85,13 +113,14 @@ function createSlackPlugin() {
                 schema: { type: 'string', minLength: 1 }, secret: true },
             ],
           }, {
-            id: 'events-api-bot-token', kind: 'manual', title: 'Events API bot token', outcomeReconciliation: 'none',
+            id: 'events-api-bot-token', kind: 'manual', browserReachability: 'unreachable', title: 'Events API bot token', outcomeReconciliation: 'none',
             credentialOrigin: 'authentication',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             fields: [{ id: 'botToken', title: 'Bot token', description: 'The bot token for the Slack app installed in this workspace.',
               schema: { type: 'string', minLength: 1 }, secret: true }],
           }] },
         }, runtime: slackConnectedAccountRuntime,
+        accountRuntime: slackAccountAuthentication,
       },
     },
     notificationChannels: { alerts: { declaration: { title: 'Slack', kind: 'plugin', metadata: { destinationSetup: { pluginId: SLACK_PLUGIN_ID, localId: SLACK_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: sendSlackNotification } },
@@ -128,7 +157,7 @@ function createSlackPlugin() {
         resultSchema: roles.automationEventAdmit.declaration.resultSchema.jsonSchema, run: admitSlackAutomationEvent,
       },
       [SLACK_CHANNEL_ACTION_IDS.notificationSetup]: {
-        title: 'Choose Slack notification destination',
+        title: { key: 'plugins.channel.slack.actions.notifications.setup', fallback: 'Choose Slack notification destination' },
         surfaces: roles.notificationDestinationSetup.declaration.surfaces,
         dangerLevel: roles.notificationDestinationSetup.declaration.dangerLevel,
         inputSchema: roles.notificationDestinationSetup.declaration.input.schema.jsonSchema,
@@ -147,7 +176,7 @@ function createSlackPlugin() {
         hostAccess: webAccess, connectedAccountPurposeBindings: credentialBindings, run: fetchSlackAttachments,
       },
       [SLACK_CHANNEL_ACTION_IDS.setup]: {
-        title: 'Set up Slack Channels', description: 'Verify the selected Slack bot for Socket Mode or the Events API.',
+        title: { key: 'plugins.channel.slack.actions.slack.prepare-bot', fallback: 'Set up Slack Channels' }, description: 'Verify the selected Slack bot for Socket Mode or the Events API.',
         surfaces: roles.setup.declaration.surfaces, dangerLevel: roles.setup.declaration.dangerLevel,
         inputSchema: SLACK_SETUP_INPUT_PROTOCOL_SCHEMA.jsonSchema, resultSchema: roles.setup.declaration.resultSchema.jsonSchema,
         hostAccess: socketAccess, connectedAccountPurposeBindings: credentialBindings,
@@ -157,19 +186,19 @@ function createSlackPlugin() {
         run: setupSlackChannels,
       },
       [SLACK_CHANNEL_ACTION_IDS.connectionTest]: {
-        title: 'Test Slack connection', description: 'Verify the current Slack bot and its configured transport.',
+        title: { key: 'plugins.channel.slack.actions.slack.inspect-connection', fallback: 'Test Slack connection' }, description: 'Verify the current Slack bot and its configured transport.',
         surfaces: roles.connectionTest.declaration.surfaces, dangerLevel: roles.connectionTest.declaration.dangerLevel,
         inputSchema: roles.connectionTest.declaration.input.schema.jsonSchema, resultSchema: roles.connectionTest.declaration.resultSchema.jsonSchema,
         hostAccess: socketAccess, connectedAccountPurposeBindings: credentialBindings, run: testSlackConnection,
       },
       [SLACK_CHANNEL_ACTION_IDS.endpointResolve]: {
-        title: 'Resolve Slack conversation', description: 'Resolve a channel ID or workspace-qualified Channel thread ID.',
+        title: { key: 'plugins.channel.slack.actions.slack.choose-channel', fallback: 'Resolve Slack conversation' }, description: 'Resolve a channel ID or workspace-qualified Channel thread ID.',
         surfaces: roles.endpointResolve.declaration.surfaces, dangerLevel: roles.endpointResolve.declaration.dangerLevel,
         inputSchema: roles.endpointResolve.declaration.input.schema.jsonSchema, resultSchema: roles.endpointResolve.declaration.resultSchema.jsonSchema,
         hostAccess: webAccess, connectedAccountPurposeBindings: credentialBindings, run: resolveSlackEndpoint,
       },
       [SLACK_CHANNEL_ACTION_IDS.principalResolve]: {
-        title: 'Resolve Slack user', description: 'Resolve an exact Slack user ID through the authenticated workspace API.',
+        title: { key: 'plugins.channel.slack.actions.slack.resolve-user', fallback: 'Resolve Slack user' }, description: 'Resolve an exact Slack user ID through the authenticated workspace API.',
         surfaces: roles.principalResolve.declaration.surfaces, dangerLevel: roles.principalResolve.declaration.dangerLevel,
         inputSchema: roles.principalResolve.declaration.input.schema.jsonSchema, resultSchema: roles.principalResolve.declaration.resultSchema.jsonSchema,
         hostAccess: webAccess, connectedAccountPurposeBindings: credentialBindings, run: resolveSlackPrincipal,

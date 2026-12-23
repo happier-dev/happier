@@ -2,6 +2,15 @@ import { expect, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 
 import {
+  buildAccountStoredContentCompatibilityHttpHeadersV1,
+  createPlainSessionOwnerMetadataEnvelopeV1,
+  createSessionOwnerMetadataV1,
+  CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+  projectSessionSharedMetadataV1,
+  SESSION_METADATA_LAYOUT_VERSION_V1,
+} from '@happier-dev/protocol';
+
+import {
   SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1,
   type SessionOrganizationBatchResponseV1,
 } from '@happier-dev/protocol/sessions/organization/batch';
@@ -225,24 +234,29 @@ export async function createPlainSession(params: Readonly<{
   tagPrefix: string;
 }>): Promise<string> {
   const tag = `${params.tagPrefix}-${randomUUID()}`;
+  const metadata = {
+    name: params.title,
+    path: params.rootPath,
+    homeDir: params.rootPath.split('/').slice(0, -1).join('/') || '/',
+    host: params.machineId,
+    machineId: params.machineId,
+    version: '0.0.0',
+    flavor: 'claude',
+  };
+  const owner = createSessionOwnerMetadataV1({ metadata });
+  if (!owner.ok) throw new Error('Invalid seeded Session metadata');
   const res = await fetchJson<SessionCreateResponse>(`${params.baseUrl}/v1/sessions`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${params.token}`,
       'Content-Type': 'application/json',
+      ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
     },
     body: JSON.stringify({
       tag,
-      metadata: JSON.stringify({
-        v: 1,
-        name: params.title,
-        path: params.rootPath,
-        homeDir: params.rootPath.split('/').slice(0, -1).join('/') || '/',
-        host: params.machineId,
-        machineId: params.machineId,
-        version: '0.0.0',
-        flavor: 'claude',
-      }),
+      metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+      sharedMetadata: { ciphertext: JSON.stringify(projectSessionSharedMetadataV1({ metadata, agentState: null })) },
+      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
       agentState: null,
       dataEncryptionKey: null,
       encryptionMode: 'plain',

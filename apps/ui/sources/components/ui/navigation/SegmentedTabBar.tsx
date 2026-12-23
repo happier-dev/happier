@@ -1,4 +1,4 @@
-import { HAPPIER_READ_ONLY_WEB_CURSOR_STYLE, resolveThemeSurfaceState, useHappierFieldReadOnly, useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_READ_ONLY_WEB_CURSOR_STYLE, HAPPIER_TYPE_SCALE, resolveThemeSurfaceState, useHappierFieldReadOnly, useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { themeSurfaceDataSet, type SurfaceAddress } from '@happier-dev/plugin-ui';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
@@ -126,6 +126,8 @@ export type SegmentedTab<T extends string = string> = Readonly<{
     disabled?: boolean;
     /** Why this disabled option cannot be chosen, announced with its name. */
     unavailableReason?: string;
+    /** What choosing this option means, announced with its name; the owner draws it where the row explains itself. */
+    description?: string;
     /**
      * A formatted count after the label ("Changes 14"), in the quieter tertiary ink so the label stays
      * the name. Announced with the label.
@@ -183,6 +185,11 @@ export type SegmentedTabBarProps<T extends string = string> = Readonly<{
      * All keep the same selection and keyboard semantics.
      */
     presentation?: 'segmented' | 'pills' | 'plain';
+    /**
+     * `plain` only. `'compact'`: a narrow column's filter words (My work's Kinds, lab `shell-top.css` `.kinds`), on the
+     * meta type with tighter padding, so the column holds every word whole.
+     */
+    plainDensity?: 'default' | 'compact';
     /**
      * Fit the row to its measured width instead of scrolling or squeezing (D44): glyphs drop first,
      * then the trailing tabs that no longer fit move behind one More menu. The selected tab never
@@ -337,6 +344,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     tabScroller: { flexGrow: 0, flexShrink: 1, minWidth: 0, marginVertical: -SEGMENT_TRACK_PADDING_PX },
     tabRowScrolled: { marginVertical: 0 },
     tabRowPlain: { gap: HAPPIER_SEGMENTED_METRICS.plain.gapPx, marginVertical: 0, paddingVertical: 0 },
+    // A compact plain row is a narrow column's filter words (My work's Kinds, lab `shell-top.css` `.kinds`):
+    // 24-tall words on the meta type, 6 to each side and 1 apart, so the default column holds all five (the lab's 8 is
+    // drawn in a narrower face; at 8 the live row overruns the column by 5 px).
+    tabRowPlainCompact: { gap: 1 },
     tabRowPills: { gap: HAPPIER_SEGMENTED_METRICS.pills.gapPx, flexWrap: 'wrap' },
     glassTrack: {
         borderRadius: HAPPIER_SEGMENTED_METRICS.trackRadiusPx.default,
@@ -387,6 +398,14 @@ const stylesheet = StyleSheet.create((theme) => ({
     plainLabel: {
         fontSize: HAPPIER_SEGMENTED_METRICS.plain.labelFontSizePx,
         lineHeight: HAPPIER_SEGMENTED_METRICS.plain.labelSlotPx,
+    },
+    plainSurfaceCompact: {
+        paddingHorizontal: theme.space.s6,
+        paddingVertical: (24 - HAPPIER_TYPE_SCALE.meta.lineHeight) / 2,
+    },
+    plainLabelCompact: {
+        fontSize: HAPPIER_TYPE_SCALE.meta.fontSize,
+        lineHeight: HAPPIER_TYPE_SCALE.meta.lineHeight,
     },
     plainThumb: {
         top: 0,
@@ -705,6 +724,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
     // A glass track (the project header over art) keeps the glass under its chosen segment (owner 11-11 #11).
     const glassThumb = props.glassTrack === true && !pills && !plain;
     const compact = pills || plain ? false : props.compact;
+    const plainCompact = plain && props.plainDensity === 'compact';
     const iconGlyphPx = props.iconGlyphPx;
     const iconGlyphStyles = React.useMemo(() => {
         if (iconGlyphPx === undefined) return null;
@@ -901,14 +921,14 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                         return (
                             <React.Fragment key={tab.id}>
                                 <View onLayout={(event) => recordMeasure(`i:${tab.id}`, event)}>
-                                    <PlainTabCaption surfaceState={surfaceStateFor(tab)} tab={tab} icon active={active} measuring segmented={!plain} compact={compact} tight={equalRow} />
+                                    <PlainTabCaption surfaceState={surfaceStateFor(tab)} tab={tab} icon active={active} measuring segmented={!plain} compact={compact} plainCompact={plainCompact} tight={equalRow} />
                                 </View>
                                 <View onLayout={(event) => recordMeasure(`l:${tab.id}`, event)}>
-                                    <PlainTabCaption surfaceState={surfaceStateFor(tab)} tab={tab} icon={false} active={active} measuring segmented={!plain} compact={compact} tight={equalRow} />
+                                    <PlainTabCaption surfaceState={surfaceStateFor(tab)} tab={tab} icon={false} active={active} measuring segmented={!plain} compact={compact} plainCompact={plainCompact} tight={equalRow} />
                                 </View>
                                 {tab.count ? (
                                     <View onLayout={(event) => recordMeasure(`b:${tab.id}`, event)}>
-                                        <PlainTabCaption surfaceState={surfaceStateFor(tab)} tab={tab} icon={false} count={false} active={active} measuring segmented={!plain} compact={compact} tight={equalRow} />
+                                        <PlainTabCaption surfaceState={surfaceStateFor(tab)} tab={tab} icon={false} count={false} active={active} measuring segmented={!plain} compact={compact} plainCompact={plainCompact} tight={equalRow} />
                                     </View>
                                 ) : null}
                             </React.Fragment>
@@ -957,6 +977,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                         styles.tabRow,
                         contentSized ? styles.tabRowContent : null,
                         plain ? styles.tabRowPlain : null,
+                        plainCompact ? styles.tabRowPlainCompact : null,
                         pills ? styles.tabRowPills : null,
                         scrolls ? styles.tabRowScrolled : null,
                     ]}
@@ -985,6 +1006,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                     const baseName = [tab.label, tab.summary?.value, tab.summary?.qualifier, tab.count, tab.shortcut, tab.badge].filter(Boolean).join(' ');
                     const tabName = active && inherited ? `${baseName}, ${t('capabilities.detail.inheritedValue')}` : baseName;
                     const unavailableReason = tab.disabled === true ? tab.unavailableReason : undefined;
+                    const pointerTitle = iconOnly || glyphOnly ? tab.label : !fit.counts && tab.count ? baseName : undefined;
                     const webKeyDownProps = Platform.OS === 'web'
                         ? ({ onKeyDown: (event: any) => handleTabKeyDown(tabIndex, event) } as Record<string, unknown>)
                         : {};
@@ -997,6 +1019,11 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                             ref={(node) => {
                                 if (node) tabRefs.current.set(tab.id, node);
                                 else tabRefs.current.delete(tab.id);
+                                // React Native Web filters title props before rendering the host press target.
+                                if (Platform.OS === 'web' && typeof HTMLElement !== 'undefined' && node instanceof HTMLElement) {
+                                    if (pointerTitle === undefined) node.removeAttribute('title');
+                                    else node.title = pointerTitle;
+                                }
                             }}
                             testID={tab.testID ?? (props.testIDPrefix ? `${props.testIDPrefix}:${tab.id}` : undefined)}
                             preserveFocusOnPress={props.preserveFocusOnPress}
@@ -1028,9 +1055,8 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                 HAPPIER_FOCUS_RING_DELEGATED_STYLE,
                                 readOnly && Platform.OS === 'web' ? HAPPIER_READ_ONLY_WEB_CURSOR_STYLE : null,
                             ]}
-                            {...(iconOnly || glyphOnly ? ({ title: tab.label } as object) : !fit.counts && tab.count ? ({ title: baseName } as object) : {})}
                             accessibilityRole={valueChoice ? 'radio' : 'tab'}
-                            accessibilityLabel={unavailableReason ? `${tabName}, ${unavailableReason}` : tabName}
+                            accessibilityLabel={[tabName, unavailableReason ?? tab.description].filter(Boolean).join(', ')}
                             accessibilityState={valueChoice
                                 ? { checked: active, disabled: tabDisabled }
                                 : { selected: active, disabled: tabDisabled }}
@@ -1053,6 +1079,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                     showOwnActiveSurface && !pills && !plain ? (inherited ? styles.thumbOutlined : styles.tabActive) : null,
                                     showOwnActiveSurface && !pills && !plain && !inherited && !glassThumb ? resolveThemeControlRimStyle(theme) : null,
                                     plain ? styles.plainSurface : null,
+                                    plainCompact ? styles.plainSurfaceCompact : null,
                                     plain && showOwnActiveSurface ? styles.plainActive : null,
                                     pills ? styles.pillSurface : null,
                                     pills && active ? styles.pillActive : null,
@@ -1073,7 +1100,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                     />
                                 ) : null}
                                 {plain ? (
-                                    <PlainTabCaption surfaceState={surfaceStateFor(tab)} tab={tab} icon={showIcons} count={fit.counts || tab.countTone !== undefined} active={active} label={!glyphOnly} />
+                                    <PlainTabCaption surfaceState={surfaceStateFor(tab)} tab={tab} icon={showIcons} count={fit.counts || tab.countTone !== undefined} active={active} label={!glyphOnly} plainCompact={plainCompact} />
                                 ) : summarized ? (
                                     <View style={styles.summaryCaption}>
                                         <View style={styles.tabCaption}>
@@ -1111,6 +1138,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                         style={[
                                             styles.tabLabel,
                                             compact ? styles.tabLabelCompact : null,
+                                            plainCompact ? styles.plainLabelCompact : null,
                                             props.labelSize === 'field' ? styles.tabLabelField : null,
                                             pills ? styles.pillLabel : null,
                                             active ? styles.tabLabelActive : null,
@@ -1366,6 +1394,8 @@ function PlainTabCaption(props: Readonly<{
     segmented?: boolean;
     /** Measure at the compact label size the row draws: measured larger, a compact row that fits reads as too wide. */
     compact?: boolean;
+    /** A compact plain row's words, measured at the size they draw. */
+    plainCompact?: boolean;
     /** Measure at the tight padding: a track that spreads its segments never needs the roomy one. */
     tight?: boolean;
     more?: boolean;
@@ -1391,7 +1421,7 @@ function PlainTabCaption(props: Readonly<{
             {/* The overflow trigger is the glyph alone everywhere; its word is the accessible name. */}
             {props.label === false || props.more ? null : (
                 <Text {...{ dataSet: themeSurfaceDataSet('tab-bar', 'label', surfaceState) }}
-                    numberOfLines={1} style={[styles.tabLabel, props.segmented ? null : styles.plainLabel, props.compact ? styles.tabLabelCompact : null, props.active ? styles.tabLabelActive : null,
+                    numberOfLines={1} style={[styles.tabLabel, props.segmented ? null : styles.plainLabel, props.compact ? styles.tabLabelCompact : null, props.plainCompact ? styles.plainLabelCompact : null, props.active ? styles.tabLabelActive : null,
                         themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'label', state: surfaceState } : undefined)]}>
                     {props.tab.label}
                     {props.tab.count && props.count !== false ? <TabCount tab={props.tab} /> : null}
@@ -1403,7 +1433,8 @@ function PlainTabCaption(props: Readonly<{
         </View>
     );
     return props.measuring
-        ? <View style={[styles.tabSurface, props.tight ? styles.tabSurfaceTight : props.segmented ? styles.tabSurfaceContent : styles.plainSurface]}>{caption}</View>
+        ? <View style={[styles.tabSurface, props.tight ? styles.tabSurfaceTight : props.segmented ? styles.tabSurfaceContent : styles.plainSurface,
+            props.plainCompact ? styles.plainSurfaceCompact : null]}>{caption}</View>
         : caption;
 }
 

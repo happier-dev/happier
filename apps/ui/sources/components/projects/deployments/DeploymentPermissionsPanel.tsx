@@ -22,10 +22,11 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ActionScopedApprovalRow, type ActionScopedApprovalMode } from '@/components/settings/actions/ActionScopedApprovalRow';
 import { normalizeActionsSettings } from '@/components/settings/actions/normalizeActionsSettings';
 import { resolveActionSettingsTargetControlState } from '@/components/settings/actions/resolveActionSettingsControlState';
-import { useActionPolicyWriter } from '@/components/settings/actions/useActionPolicyWriter';
+import { executeActionPolicyWrite } from '@/components/settings/actions/useActionPolicyWriter';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { useSetting } from '@/sync/domains/state/storage';
+import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
@@ -142,9 +143,11 @@ export const DeploymentPermissionsPanel = React.memo(
             mode="info"
           />
         </ItemGroup>
-        <DeploymentPlatformAccess detail={props.detail} scope={accountScope} lifetime={props.lifetime ?? null} />
+        <DeploymentPlatformAccess detail={props.detail} scope={accountScope} lifetime={props.lifetime ?? null}
+          withdrawBrokerGrant={editing?.actions.withdrawBrokerGrant ?? null} />
         <DeploymentTargetLinkSharing detail={props.detail} scope={linkShareScope} lifetime={props.lifetime ?? null} machineName={props.machineName} />
-        <EnvironmentApprovals environment={environment} environmentName={props.detail.content?.name ?? environment.id} />
+        <EnvironmentApprovals environment={environment} environmentName={props.detail.content?.name ?? environment.id}
+          accountScope={accountScope} accountLifetime={props.lifetime ?? undefined} />
       </>
     );
   },
@@ -195,10 +198,16 @@ export function EnvironmentAgentPowerNoticeView(props: Readonly<{
  * shared scoped approval row and `actions.policy.set`. Approvals are each person's own Account preference, so the
  * description says a deployer can change theirs; an Allowed permission change reads the one shared warning (R23).
  */
-function EnvironmentApprovals(props: Readonly<{ environment: DeploymentEnvironmentReadDetailV1['environment']; environmentName: string }>) {
-  const rawSettings = useSetting('actionsSettingsV1');
+function EnvironmentApprovals(props: Readonly<{
+  environment: DeploymentEnvironmentReadDetailV1['environment'];
+  environmentName: string;
+  accountScope: ServerAccountScope | null;
+  accountLifetime?: ServerAccountScopeLifetime;
+}>) {
+  const { settings: accountSettings } = useScopedAccountSettingsValues(props.accountScope, ['actionsSettingsV1']);
+  const rawSettings = accountSettings?.actionsSettingsV1;
   const settings = React.useMemo(() => normalizeActionsSettings(rawSettings), [rawSettings]);
-  const writePolicy = useActionPolicyWriter();
+  const { execute } = useMountedActionExecution(props.accountScope, { accountLifetime: props.accountLifetime });
   const { scope, approvalScope, admitted } = React.useMemo(() => environmentApprovalScopes(props.environment), [props.environment]);
   const prefix = 'project-deployments.environment.permissions.approvals';
   const rows = React.useMemo(() => ENVIRONMENT_APPROVAL_ACTION_IDS.map((actionId) => {
@@ -237,7 +246,7 @@ function EnvironmentApprovals(props: Readonly<{ environment: DeploymentEnvironme
           subtitle={row.label.hint}
           value={row.fixed ? 'ask_first' : row.value}
           disabled={row.fixed}
-          onChange={(mode) => { void writePolicy({ actionId: row.actionId, audience: AUDIENCE, scope, mode }); }}
+          onChange={(mode) => { void executeActionPolicyWrite(execute, { actionId: row.actionId, audience: AUDIENCE, scope, mode }); }}
         />
       ))}
     </ItemGroup>

@@ -52,7 +52,7 @@ import { resolveWorkspaceRootTreeRowId, treeRowId } from './drop-resolution/tree
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { useHeaderControlMetrics } from '@/components/ui/icons/iconButtonGlyphSize';
-import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
+import { CollectionListGroupLabel, CollectionShellColumnSurfaceContext } from '@/components/ui/lists/collection/CollectionList';
 import { useSessionListViewOptionWriter } from './useSessionListViewOptionWriter';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import type { CollectionGroupRollup } from '@happier-dev/plugin-ui/components';
@@ -75,8 +75,11 @@ import type { SessionListProjectHeaderMachineDetail } from './sessionListProject
  * takes over, so it reaches no further right.
  */
 const GROUP_ACTION_HIT_TARGET = HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE;
-function groupActionHitReach(gapPx: number): Readonly<{ menu: { left: number; right: number }; create: { left: number; right: number } }> {
-    return { menu: { left: GROUP_ACTION_HIT_TARGET, right: 0 }, create: { left: gapPx, right: 0 } };
+function groupActionHitReach(actionMarginPx: number): Readonly<{ menu: { left: number; right: number }; create: { left: number; right: number } }> {
+    return {
+        menu: { left: GROUP_ACTION_HIT_TARGET, right: 0 },
+        create: { left: actionMarginPx + HAPPIER_COLLECTION_LIST_METRICS.groupLabelActionGap, right: 0 },
+    };
 }
 
 export function stopPressEventPropagation(event: unknown): void {
@@ -375,8 +378,10 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
     onRegisterDropTarget?: RegisterSessionFolderDropTarget;
     onMoveUp?: () => void;
     onMoveDown?: () => void;
-    /** The column's first group sits closer to the header. */
+    /** This Project opens the list, before any section group. */
     first?: boolean;
+    /** This Project follows its section's label directly. */
+    firstInSection?: boolean;
     /**
      * The header VM's accepted baseline (P5): `null` means no baseline, so no favicon is asked for.
      * Only a header drawn without a VM falls back to the item's own scope.
@@ -390,6 +395,7 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
     /** The canonical writer for this project's colour; absent hides Set color. */
     onSetColor?: (color: SessionAppearanceColor | null) => void;
 }>) {
+    const inShellColumn = React.useContext(CollectionShellColumnSurfaceContext) === 'plane';
     const styles = sessionListStyles;
     const { theme } = useUnistyles();
     const { item, displayTitle, hasCustomLabel, canOpenProject, workspaceFaviconsEnabled = false, newSessionEnabled = true, onOpenProject, onCreateSession, onAddFolder, onRename, onReset, collapsed, onToggleCollapse } = props;
@@ -569,10 +575,10 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
             <CollectionListGroupLabel
                 testID={headerTestId}
                 title={displayTitle}
-                level="subgroup"
+                level={inShellColumn && props.first ? undefined : 'subgroup'}
                 {...(props.machineDetail?.name ? { detail: props.machineDetail.name } : {})}
                 {...(props.machineDetail?.end ? { detailEnd: props.machineDetail.end } : {})}
-                first={props.first}
+                first={props.first || props.firstInSection}
                 rollup={<WorkStatusRollup rollup={props.item.rollup} testID={`${headerTestId}:rollup`} />}
                 mark={markWithColor}
                 disclosure={{ expanded: !collapsed, onToggle: onToggleCollapse }}
@@ -640,7 +646,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
     /** Complete assignment membership; omitted while it is not proven (unknown is not zero). */
     memberCount?: number;
     /** Whether this view draws any of its members; a counted section with none says where they are. */
-    hasRowsInView?: boolean;
+    outsideViewCount?: number | null;
     /** A Run in this subtree makes the Session-only badge incomplete for the current view. */
     hasVisibleRun?: boolean;
     /** It holds folders, so its emptiness is not a place to drag into: no "Drag sessions here" under it. */
@@ -734,7 +740,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
             <CollectionListGroupLabel
                 testID={headerTestId}
                 title={displayTitle}
-                count={props.hasVisibleRun ? undefined : props.memberCount}
+                count={props.hasVisibleRun || props.memberCount === 0 ? undefined : props.memberCount}
                 // A folder is one block with its rows; a person's section heads its rows like every section label.
                 {...(treeIndentPx > 0 ? { level: 'subgroup' as const } : {})}
                 first={props.first}
@@ -746,7 +752,6 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                     expanded: !props.collapsed,
                     onToggle: props.onToggleCollapse,
                     alwaysShowChevron: isFolder,
-                    toggleAccessibilityLabel: props.collapsed ? t('common.expand') : t('common.collapse'),
                     accessibilityActions: sectionAccessibilityActions,
                     onAccessibilityAction: sectionAccessibilityActions.length > 0 ? handleSectionAccessibilityAction : undefined,
                     disabled: actionsDisabled,
@@ -815,10 +820,10 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                     </Text>
                 </View>
             ) : null}
-            {(props.memberCount ?? 0) > 0 && props.hasRowsInView === false && !props.collapsed && !displayLocked ? (
+            {props.outsideViewCount != null && !props.collapsed && !displayLocked ? (
                 <View style={styles.sectionQuietHint} testID={`${headerTestId}:outside-view`}>
                     <Text variant="meta" style={styles.sectionDropHintText} numberOfLines={1}>
-                        {t('sessionsList.sectionMembersOutsideView', { count: props.memberCount ?? 0 })}
+                        {t('sessionsList.sectionMembersOutsideView', { count: props.outsideViewCount })}
                     </Text>
                 </View>
             ) : null}

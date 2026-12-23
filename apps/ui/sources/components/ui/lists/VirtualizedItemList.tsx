@@ -71,7 +71,7 @@ function VirtualizedItemListInner<T>(props: VirtualizedItemListProps<T>, ref: Re
         else if (ref) ref.current = node;
     }, [ref]);
     const { onWheel: pageOnWheel, ...handlers } = page.handlers;
-    const bottom = (presentation === 'page' ? HAPPIER_PAGE_METRICS.pagePaddingBottomPx : BASE_CONTENT_PADDING_BOTTOM) + page.bottomChromeHeight + (bottomOverlay ? overlayHeight : 0);
+    const bottom = (presentation === 'page' ? HAPPIER_PAGE_METRICS.pagePaddingBottomPx : BASE_CONTENT_PADDING_BOTTOM) + page.bottomRoomHeight + (bottomOverlay ? overlayHeight : 0);
     const listStyle = React.useMemo(() => [FILL, ...page.style], [page.style]);
     const groupedSheetInset = page.contained && presentation === 'grouped';
     const mergedContentContainerStyle = React.useMemo(() => [

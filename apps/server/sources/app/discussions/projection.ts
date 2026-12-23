@@ -1,6 +1,6 @@
 import { DISCUSSION_RECENT_AUTHOR_AVATAR_STACK_V1, DiscussionRoundOutcomeV1StoredSchema, DocEditProposalDispositionV1Schema, type DiscussionCapabilitiesV1, type DiscussionMessageV1, type DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
 import { DiscussionMessageContentV1Schema, DiscussionProducerV1StoredSchema, DiscussionTitleV1Schema } from '@happier-dev/protocol/discussions/content';
-import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { StoredDiscussionMessageAddressingSchema } from './discussionMessageAddressingStorage';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { type SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 
@@ -115,12 +115,16 @@ export function admitDiscussionStoredMessage(row: DiscussionMessageRow, storageM
     if (disposition && !disposition.success) return discussionFailure('discussion_invalid_content');
     const reply = row.replyTargetV1 == null ? null : DiscussionReplyTargetV1Schema.safeParse(row.replyTargetV1);
     if (reply && !reply.success) return discussionFailure('discussion_invalid_content');
-    const addressing = row.addressingV1 == null ? null : DiscussionMessageAddressingV1Schema.safeParse(row.addressingV1);
+    const addressing = row.addressingV1 == null ? null : StoredDiscussionMessageAddressingSchema.safeParse(row.addressingV1);
     if (addressing && (!addressing.success || addressing.data.throughSeq !== row.seq)) return discussionFailure('discussion_invalid_content');
+
     const producer = row.producerV1 == null ? null : admitDiscussionStoredProducer(row.producerV1);
     if (producer && !producer.success) return discussionFailure('discussion_invalid_content');
     const value: AdmittedDiscussionMessageRow = { ...row, content: content.value, producerV1: producer?.data ?? null,
-        replyTargetV1: reply?.data ?? null, addressingV1: addressing?.data ?? null,
+        replyTargetV1: reply?.data ?? null, addressingV1: addressing ? {
+            throughSeq: addressing.data.throughSeq, participantSessionIds: addressing.data.participantSessionIds,
+            ...(addressing.data.watcherSessionIds ? { watcherSessionIds: addressing.data.watcherSessionIds } : {}),
+        } : null,
         docEditProposalDispositionV1: disposition?.data };
     admissions?.set(row.id, value);
     return discussionSuccess(value);
@@ -315,6 +319,7 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
     messageAdmissions?: ReadonlyMap<string, AdmittedDiscussionMessageRow>;
     // Complete private cursor rows for these Discussions in this read snapshot.
     readCursors?: readonly DiscussionCursorRow[];
+    contexts?: ReadonlyMap<string, Pick<DiscussionContext, 'explicitGrantFacts'>>;
 }>): Promise<ReadonlyMap<string, DiscussionViewerFacts>> {
     const facts = new Map<string, DiscussionViewerFacts>();
     if (params.discussions.length === 0) return facts;
@@ -332,10 +337,29 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
         return row === undefined;
     });
 
-    // Match the explicit roster's disclosure boundary. Collective grants do not
-    // disclose membership; only Accounts already disclosed by content join the roster.
-    const accountGrants = await tx.discussionGrant.findMany({ where: { principalKind: 'account', discussionId: { in: discussionIds } },
-        select: { discussionId: true, accountId: true }, orderBy: { accountId: 'asc' } });
+    // Collective grants do not disclose membership. Add direct grants in the
+    // snapshot's roster order, including a complete empty set from admission.
+    const missingGrantFacts: string[] = [];
+    const accountSubjectsByDiscussion = new Map(params.discussions.map(discussion => {
+        const subjects = new Map<string, DiscussionAccountActorSubject>();
+        const discussionId = discussion.id;
+        addDiscussionAccountActorSubject(subjects, { discussionId, accountId: discussion.ownerAccountId });
+        const grantFacts = params.contexts?.get(discussionId)?.explicitGrantFacts;
+        if (grantFacts) {
+            for (const { accountId } of grantFacts.accountGrants) addDiscussionAccountActorSubject(subjects, { discussionId, accountId });
+        } else {
+            missingGrantFacts.push(discussionId);
+        }
+        return [discussionId, subjects] as const;
+    }));
+    for (const ids of portableQueryChunks({ values: missingGrantFacts, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const grants = await tx.discussionGrant.findMany({ where: { principalKind: 'account', discussionId: { in: ids } },
+            select: { discussionId: true, accountId: true }, orderBy: { accountId: 'asc' } });
+        for (const grant of grants) {
+            const subjects = accountSubjectsByDiscussion.get(grant.discussionId);
+            if (subjects) addDiscussionAccountActorSubject(subjects, { discussionId: grant.discussionId, accountId: grant.accountId! });
+        }
+    }
     const participants = await tx.discussionParticipant.findMany({ where: { discussionId: { in: discussionIds }, removedAt: null, sessionId: { not: null } },
         select: { discussionId: true, sessionId: true }, orderBy: { participantSlotId: 'asc' } });
     const knownActors = await loadDiscussionKnownAccountActorFactsInTx(tx, discussionIds, params.messageAdmissions);
@@ -349,15 +373,6 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
         })
         : [];
     summaryMessages.push(...missingMessages);
-    const accountSubjectsByDiscussion = new Map(params.discussions.map(discussion => {
-        const subjects = new Map<string, DiscussionAccountActorSubject>();
-        addDiscussionAccountActorSubject(subjects, { discussionId: discussion.id, accountId: discussion.ownerAccountId });
-        return [discussion.id, subjects] as const;
-    }));
-    for (const grant of accountGrants) {
-        const subjects = accountSubjectsByDiscussion.get(grant.discussionId);
-        if (subjects) addDiscussionAccountActorSubject(subjects, { discussionId: grant.discussionId, accountId: grant.accountId! });
-    }
     for (const [discussionId, known] of knownActors.subjectsByDiscussion) {
         const subjects = accountSubjectsByDiscussion.get(discussionId);
         if (subjects) for (const subject of known) addDiscussionAccountActorSubject(subjects, subject);
@@ -377,7 +392,8 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
 
     const cursorByDiscussion = new Map(cursors.map((row) => [row.discussionId, row.lastReadSeq]));
 
-    const unreadByDiscussion = await countUnreadSummaryInTx(tx, params.viewerAccountId, cursors);
+    const unreadByDiscussion = await countUnreadSummaryInTx(tx, params.viewerAccountId,
+        cursors.filter(cursor => isDiscussionCursorBehind(cursor, latestSeqByDiscussion)));
 
     for (const discussion of params.discussions) {
         const latestMessage = latestByDiscussion.get(discussion.id);
@@ -398,6 +414,11 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
 }
 
 export type DiscussionCursorRow = Readonly<{ discussionId: string; lastReadSeq: number }>;
+
+/** Only cursors behind the Discussion's head can contribute unread messages. */
+export function isDiscussionCursorBehind(cursor: DiscussionCursorRow, latestSeqByDiscussion: ReadonlyMap<string, number>): boolean {
+    return cursor.lastReadSeq < (latestSeqByDiscussion.get(cursor.discussionId) ?? 0);
+}
 
 /** Exclude the viewer's direct posts while retaining Agent posts and erased authors. */
 export function discussionUnreadMessageAuthorSql(viewerAccountId: string | Prisma.Sql): Prisma.Sql {

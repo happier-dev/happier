@@ -46,6 +46,7 @@ const encryptedDataKeyPurposes = [
   'session',
   'machine',
   'machine-installation-key-binding',
+  'embed-session-recipient-binding',
   'artifact',
   'artifact-provenance',
   'discussion',

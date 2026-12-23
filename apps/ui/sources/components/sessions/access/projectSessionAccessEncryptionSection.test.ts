@@ -1,4 +1,5 @@
 import type { SessionDataKeyEnvelopeItemV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
+import type { ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import { describe, expect, it } from 'vitest';
 
 import type {
@@ -23,8 +24,9 @@ function project(
     preparation: SessionAccessEncryptionPreparation,
     recipients: SessionAccessEncryptionRecipientsState = COLLAPSED,
     displayNameForAccount: (accountId: string) => string | undefined = () => undefined,
+    shareStatement?: ShareStatementV1 | null,
 ) {
-    return projectSessionAccessEncryptionSection({ preparation, recipients, displayNameForAccount });
+    return projectSessionAccessEncryptionSection({ preparation, recipients, displayNameForAccount, shareStatement });
 }
 
 function item(overrides: Partial<SessionDataKeyEnvelopeItemV1> & Pick<SessionDataKeyEnvelopeItemV1, 'recipientAccountId'>): SessionDataKeyEnvelopeItemV1 {
@@ -147,6 +149,25 @@ describe('projectSessionAccessEncryptionSection', () => {
             ['invalid', 'Prepare again'],
             ['encryption_setup_required', undefined],
         ]);
+    });
+
+    it('offers a share, not a preparation, for someone the Session was never shared with', () => {
+        const rows = [
+            item({ recipientAccountId: 'named', envelopeState: 'missing' }),
+            item({ recipientAccountId: 'not-chosen', envelopeState: 'missing' }),
+        ];
+        const projectListed = (listed: typeof rows, statement: ShareStatementV1 | null) => project(
+            settled('incomplete', { pending: listed.length }), { ...COLLAPSED, rows: listed }, undefined, statement);
+        const mixed = projectListed(rows, { v: 1, teamIds: [], accountIds: ['named'] });
+        expect(mixed?.actionLabel).toBe('Prepare now');
+        expect(mixed?.recipients?.rows.map(row => [row.state, row.stateLabel, row.actionLabel])).toEqual([
+            ['pending', 'Encrypted access pending', 'Prepare now'],
+            ['not_shared', 'Waiting for you to share', 'Share with not-chosen'],
+        ]);
+        // Preparing would reach nobody here, so only the rows act.
+        expect(projectListed(rows, null)?.actionLabel).toBeUndefined();
+        // A shared Team covers the members the Home lists for it.
+        expect(projectListed(rows, { v: 1, teamIds: ['team'] })?.recipients?.rows.map(row => row.state)).toEqual(['pending', 'pending']);
     });
 
     it('lists discovered exceptions beneath the aggregate without opening the all-people view', () => {

@@ -39,9 +39,36 @@ export const MACHINE_PROVISIONER = {
 } satisfies MachineProvisionerAuthorDefinitionV1;
 
 export const PLUGIN = definePlugin({
+  ui: { translations: [
+    { locale: 'en', resourceId: 'i18n-en' },
+    { locale: 'de', resourceId: 'i18n-de' },
+    { locale: 'es', resourceId: 'i18n-es' },
+    { locale: 'fr', resourceId: 'i18n-fr' },
+    { locale: 'it', resourceId: 'i18n-it' },
+    { locale: 'pt', resourceId: 'i18n-pt' },
+    { locale: 'ca', resourceId: 'i18n-ca' },
+    { locale: 'ru', resourceId: 'i18n-ru' },
+    { locale: 'pl', resourceId: 'i18n-pl' },
+    { locale: 'ja', resourceId: 'i18n-ja' },
+    { locale: 'zh-Hans', resourceId: 'i18n-zh-hans' },
+    { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
+  ] },
   id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: 'E2B Machines' satisfies PluginLocalizedStringV2, description: MACHINE_PROVISIONER.description,
   brand: { iconResourceId: 'brand-icon', monochrome: true },
-  resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' } },
+  resources: {
+    'i18n-en': { kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' },
+    'i18n-de': { kind: 'asset', path: 'assets/i18n/de.json', contentType: 'application/json' },
+    'i18n-es': { kind: 'asset', path: 'assets/i18n/es.json', contentType: 'application/json' },
+    'i18n-fr': { kind: 'asset', path: 'assets/i18n/fr.json', contentType: 'application/json' },
+    'i18n-it': { kind: 'asset', path: 'assets/i18n/it.json', contentType: 'application/json' },
+    'i18n-pt': { kind: 'asset', path: 'assets/i18n/pt.json', contentType: 'application/json' },
+    'i18n-ca': { kind: 'asset', path: 'assets/i18n/ca.json', contentType: 'application/json' },
+    'i18n-ru': { kind: 'asset', path: 'assets/i18n/ru.json', contentType: 'application/json' },
+    'i18n-pl': { kind: 'asset', path: 'assets/i18n/pl.json', contentType: 'application/json' },
+    'i18n-ja': { kind: 'asset', path: 'assets/i18n/ja.json', contentType: 'application/json' },
+    'i18n-zh-hans': { kind: 'asset', path: 'assets/i18n/zh-Hans.json', contentType: 'application/json' },
+    'i18n-zh-hant': { kind: 'asset', path: 'assets/i18n/zh-Hant.json', contentType: 'application/json' },
+   'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' } },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [
     { id: 'native-api', capability: 'network', reason: 'Manage E2B sandboxes and install the portable guest runtime.',
@@ -52,7 +79,7 @@ export const PLUGIN = definePlugin({
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
     declaration: { title: 'E2B', ui: { category: 'cloud-machines' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
-        id: 'token', browserReachability: 'unreachable', title: 'API key', kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
+        id: 'token', title: 'API key', kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         setup: { url: 'https://console.e2b.dev/?tab=keys', createKeyTitle: 'Open E2B API keys',
           checklist: ['Open the [API keys tab in the E2B dashboard] for the team that will own your sandboxes.', 'Copy an API key and paste it here.'],
           shapeHint: 'E2B API keys start with e2b_.' },
@@ -63,10 +90,10 @@ export const PLUGIN = definePlugin({
   } },
   machineProvisioners: { [CONTRIBUTION.localId]: MACHINE_PROVISIONER },
   actions: {
-    check: { ...defaults, title: 'Check E2B access', dangerLevel: 'safe', inputSchema: ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerCheckResultV1Schema,
+    check: { ...defaults, title: { key: 'plugins.machine.e2b.actions.check', fallback: 'Check E2B access' }, dangerLevel: 'safe', inputSchema: ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerCheckResultV1Schema,
       async run(_input, context) { try { return await runtime(context).check(); }
         catch (error) { return projectE2bNativeFailure(error, () => ({ available: false, code: errorCode(error), status: 'E2B unavailable' })); } } },
-    options: { ...defaults, title: 'E2B sandbox options', dangerLevel: 'safe', inputSchema: E2bOptionsSchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
+    options: { ...defaults, title: { key: 'plugins.machine.e2b.actions.options', fallback: 'E2B sandbox options' }, dangerLevel: 'safe', inputSchema: E2bOptionsSchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
       inputHints: { fields: [
         { path: 'templateId', title: 'Template ID or alias', widget: 'text', required: true, defaultValue: 'base' },
         { path: 'timeoutSeconds', title: 'Running duration (seconds)', widget: 'integer', required: true, defaultValue: 300,
@@ -82,41 +109,41 @@ export const PLUGIN = definePlugin({
           duration: [{ id: String(launch.timeoutSeconds), title: `${launch.timeoutSeconds} s`, assignments: [], nativeFacts: { duration: { id: String(launch.timeoutSeconds), title: `${launch.timeoutSeconds} s`, afterMs: launch.timeoutSeconds * 1000 } } }],
         } };
       } },
-    acquire: { ...defaults, title: 'Create E2B sandbox', dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
+    acquire: { ...defaults, title: { key: 'plugins.machine.e2b.actions.acquire', fallback: 'Create E2B sandbox' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
       async run(input, context) { if (!input.managedId) return { kind: 'rejected', code: 'invalid_request' };
         return runtime(context).acquire(input.launch, input.managedId); } },
-    reconcile: { ...defaults, title: 'Recover E2B sandbox', dangerLevel: 'safe', inputSchema: RECONCILIATION.input, resultSchema: RECONCILIATION.result,
+    reconcile: { ...defaults, title: { key: 'plugins.machine.e2b.actions.reconcile', fallback: 'Recover E2B sandbox' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.input, resultSchema: RECONCILIATION.result,
       async run(input, context) { return runtime(context).recover('nativeOperation' in input ? input.nativeOperation
         : { kind: 'acquire', managedId: input.correlation.managedId, launch: input.correlation.launch }); } },
-    bootstrap: { ...defaults, title: 'Prepare E2B guest', dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
+    bootstrap: { ...defaults, title: { key: 'plugins.machine.e2b.actions.bootstrap', fallback: 'Prepare E2B guest' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context) { return runtime(context).bootstrap(input.resource); } },
-    inspect: { ...defaults, title: 'Inspect E2B sandbox', dangerLevel: 'safe', inputSchema: ROLE_SCHEMAS.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
+    inspect: { ...defaults, title: { key: 'plugins.machine.e2b.actions.inspect', fallback: 'Inspect E2B sandbox' }, dangerLevel: 'safe', inputSchema: ROLE_SCHEMAS.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
       async run(input, context) { try { return await runtime(context).inspect(input.resource); }
         catch (error) { return projectE2bNativeFailure(error, () => observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'unknown', reason: errorCode(error) })); } } },
-    power: { ...defaults, title: 'Pause or resume E2B sandbox', dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
+    power: { ...defaults, title: { key: 'plugins.machine.e2b.actions.power', fallback: 'Pause or resume E2B sandbox' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { try { return await runtime(context).power(input.resource, input.intent); }
         catch (error) { return projectE2bNativeFailure(error, () => ({ kind: 'unknown', code: errorCode(error) })); } } },
-    destroy: { ...defaults, title: 'Delete E2B sandbox', dangerLevel: 'destructive', confirmation, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
+    destroy: { ...defaults, title: { key: 'plugins.machine.e2b.actions.destroy', fallback: 'Delete E2B sandbox' }, dangerLevel: 'destructive', confirmation, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { try { return await runtime(context).destroy(input); }
         catch (error) { return projectE2bNativeFailure(error, () => ({ kind: 'unknown', code: errorCode(error) })); } } },
-    'prepare-build': { ...defaults, title: 'Build E2B prepared template', dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: { key: 'plugins.machine.e2b.actions.prepare-build', fallback: 'Build E2B prepared template' }, dangerLevel: 'writesRemote',
       confirmation: { title: 'Build this E2B template?', body: 'Provider charges apply for build, storage, and runtime. See https://e2b.dev/pricing for current pricing.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input); } },
-    'prepare-inspect': { ...defaults, title: 'Inspect E2B prepared template', dangerLevel: 'safe',
+    'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.e2b.actions.prepare-inspect', fallback: 'Inspect E2B prepared template' }, dangerLevel: 'safe',
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input
         ? { nativeOperation: input.nativeOperation.value } : input); } },
-    'prepare-destroy': { ...defaults, title: 'Delete E2B prepared template', dangerLevel: 'destructive',
+    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.e2b.actions.prepare-destroy', fallback: 'Delete E2B prepared template' }, dangerLevel: 'destructive',
       confirmation: { title: 'Delete this E2B template?', body: 'Deleting the template permanently removes this prepared image. E2B requires its running and paused sandboxes to be deleted first.' },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return preparationRuntime(context).destroy({
         ...(input.artifact === undefined ? {} : { artifact: input.artifact.value }),
         ...(input.nativeOperation === undefined ? {} : { nativeOperation: input.nativeOperation.value }),
       }); } },
-    exec: { ...defaults, title: 'Execute E2B guest command', dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.execInput, resultSchema: MachineProvisionerNativeExecResultV1Schema,
+    exec: { ...defaults, title: { key: 'plugins.machine.e2b.actions.exec', fallback: 'Execute E2B guest command' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.execInput, resultSchema: MachineProvisionerNativeExecResultV1Schema,
       async run(input, context) { return runtime(context).exec(input); } },
-    'put-file': { ...defaults, title: 'Write E2B guest file', dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
+    'put-file': { ...defaults, title: { key: 'plugins.machine.e2b.actions.put-file', fallback: 'Write E2B guest file' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
       async run(input, context) { return runtime(context).putFile(input); } },
   },
 });

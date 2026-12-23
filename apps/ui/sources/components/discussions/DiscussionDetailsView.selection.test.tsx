@@ -25,6 +25,7 @@ import {
 } from './discussionComposerDocument';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { t } from '@/text';
 import type { SessionDiscussionDraftMutationAttempt } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { SessionDraftMutateRequestV2Schema, SessionDraftMutateResponseV2Schema, type SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -175,11 +176,12 @@ function openedMessage(
 ): DiscussionOpenedMessageV1 {
   if (message.content === null)
     throw new Error('The committed fixture requires opened content');
+  const { reactions: _openedReactions, ...committed } = message;
   return {
     ...message,
     messageRef: createDiscussionMessageRefV1(
       { serverId, discussionId: message.discussionId },
-      { ...message, content: { t: 'plain', v: message.content } },
+      { ...committed, content: { t: 'plain', v: message.content } },
     ),
   };
 }
@@ -234,6 +236,13 @@ const snapshot = {
         unreadCount: 1,
         unreadMentionCount: 0,
         recentAuthorAccountIds: ['alice'],
+        // The Home names the people of a Discussion in its summary; the roster is read only on demand.
+        participantAccounts: [SessionMessageAccountActorV1Schema.parse({
+          v: 1,
+          accountId: 'mention-private-456',
+          profile: { name: 'Bob', firstName: 'Bob', lastName: null, username: null, avatarUrl: null },
+          accessibility: 'current',
+        })],
         archivedAt: null as number | null,
         capabilities: {
           postMessages: true,
@@ -942,6 +951,31 @@ describe('DiscussionDetailsView selection', () => {
     },
   );
 
+  it.each(['doc', 'canvas'] as const)('opens a %s Discussion anchor on its Home', async (kind) => {
+    deviceType.current = 'phone';
+    const ref = { serverId: 'srv_discussion_selection_a', artifactId: 'design-work' };
+    const revision = { headerVersion: 1, bodyVersion: 2 };
+    snapshot.threads['discussion-a'].summary.anchor = kind === 'doc'
+      ? { kind, doc: { ref: { kind: 'doc', ...ref }, revision } }
+      : { kind, canvas: { ref, revision } };
+    const screen = await renderScreen(
+      <SurfaceStateSizeProvider size="phone">
+        <DiscussionDetailsView
+          target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }}
+          active
+          standaloneSurface
+        />
+      </SurfaceStateSizeProvider>,
+    );
+    expect(screen.getTextContent()).toContain('Check this');
+    const openAnchor: (() => void) | undefined = screen.findAll((node) =>
+      node.props.triggerTestID === 'session-discussion-actions-menu' && Array.isArray(node.props.actions),
+    )[0]?.props.actions.find((action: { id: string }) => action.id === 'open-anchor')?.onSelect;
+    if (!openAnchor) throw new Error('Expected the mounted Discussion source action');
+    await act(async () => { openAnchor(); });
+    expect(routerPush).toHaveBeenCalledWith('/artifacts/design-work?serverId=srv_discussion_selection_a');
+  });
+
   it('shows a private Task source and reply as unavailable without guessing a configured connection or exposing raw ids', async () => {
     const task = {
       kind: 'task' as const,
@@ -1174,7 +1208,7 @@ describe('DiscussionDetailsView selection', () => {
     draftState.setPassage.mockClear();
     routerPush.mockClear();
     await act(async () => { badge.onPress?.(); });
-    expect(routerPush).toHaveBeenCalledWith('/artifacts/runbook');
+    expect(routerPush).toHaveBeenCalledWith('/artifacts/runbook?serverId=srv_discussion_selection_a');
     await act(async () => { badge.onRemove?.(); });
     expect(draftState.setPassage).toHaveBeenCalledWith(null);
   });
@@ -1200,6 +1234,8 @@ describe('DiscussionDetailsView selection', () => {
     expect(screen.findByTestId('discussion-draft-passage-quote')).toBeNull();
     const badge = readComposerBadge('discussion-composer-passage');
     expect(badge.label).toBe(draftState.passage.quote);
+    await act(async () => { badge.onPress?.(); });
+    expect(routerPush).toHaveBeenCalledWith('/artifacts/runbook?serverId=srv_discussion_selection_a');
     await act(async () => { badge.onRemove?.(); });
     expect(draftState.setPassage).toHaveBeenCalledWith(null);
   });
@@ -1239,6 +1275,8 @@ describe('DiscussionDetailsView selection', () => {
         },
       }),
     };
+    const anchor = snapshot.threads['discussion-a'].summary.anchor;
+    snapshot.threads['discussion-a'].summary.anchor = { kind: 'doc', doc: { ref, revision: passage.revision } };
     try {
       const screen = await renderScreen(
         <DiscussionDetailsView
@@ -1254,6 +1292,8 @@ describe('DiscussionDetailsView selection', () => {
         screen.findByTestId(`discussion-reply-quote-${first.id}.text`)?.props
           .children,
       ).toBe(passage.quote);
+      await press(screen, `discussion-reply-quote-${first.id}`);
+      expect(routerPush).toHaveBeenCalledWith('/artifacts/runbook?thread=discussion-a&serverId=srv_discussion_selection_a');
       expect(
         screen.findByTestId(`discussion-reply-quote-${second.id}`),
       ).toBeNull();
@@ -1261,6 +1301,7 @@ describe('DiscussionDetailsView selection', () => {
         screen.findByTestId(`discussion-proposal-${second.id}`),
       ).not.toBeNull();
     } finally {
+      snapshot.threads['discussion-a'].summary.anchor = anchor;
       messages[0] = first;
       messages[1] = second;
     }
@@ -1503,10 +1544,13 @@ describe('DiscussionDetailsView selection', () => {
   });
 
   it('presents recent authors, quiet lifecycle actions, producer-aware groups, and accessible timestamps', async () => {
+    const { sessionListRuntimeClock } = await import('@/hooks/session/sessionListRuntimeClock');
     const messages = snapshot.threads['discussion-a']
       .messages as unknown as Array<
       (typeof snapshot.threads)['discussion-a']['messages'][number]
     >;
+    const firstMessage = messages[0]!;
+    messages[0] = { ...firstMessage, createdAt: sessionListRuntimeClock.getNowMs() - 270_000 };
     messages.push({
       ...messages[1]!,
       id: 'message-agent-followup',
@@ -1555,9 +1599,8 @@ describe('DiscussionDetailsView selection', () => {
         'session-discussion-message-timestamp-message-a',
       );
       expect(timestamp?.props.accessibilityRole).toBe('text');
-      expect(timestamp?.props.accessibilityLabel).toBe(
-        new Date(1).toLocaleString(),
-      );
+      expect(timestamp?.props.children).toBe('4m');
+      expect(timestamp?.props.accessibilityLabel).toBe('4 minutes ago');
 
       expect(
         screen.findByTestId('session-discussion-actions-menu'),
@@ -1592,6 +1635,7 @@ describe('DiscussionDetailsView selection', () => {
       expect(repositoryArchive).toHaveBeenCalledWith('discussion-a');
     } finally {
       messages.pop();
+      messages[0] = firstMessage;
     }
   });
 
@@ -2391,9 +2435,7 @@ describe('DiscussionDetailsView selection', () => {
     expect(pane.closeDetails).not.toHaveBeenCalled();
     expect(routerReplace).not.toHaveBeenCalled();
     expect(focusComposer).not.toHaveBeenCalled();
-    expect(
-      screen.findByTestId('transcript-selection-toolbar-count')?.props.children,
-    ).toBe('1 message selected');
+    expect(screen.getTextContent()).toContain('1 message selected');
     const announcements = screen.root.findAll(
       (node) =>
         typeof node.type === 'string' &&
@@ -2414,7 +2456,7 @@ describe('DiscussionDetailsView selection', () => {
     getStorage().getState().applySettingsLocal({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }) });
     await press(screen, 'session-discussion-selection-handoff-retry');
 
-    expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Former member');
+    expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Bob');
     expect(pane.closeDetails).toHaveBeenCalledTimes(1);
     expect(focusComposer).toHaveBeenCalledTimes(1);
     expect(routerReplace).not.toHaveBeenCalled();
@@ -2555,7 +2597,7 @@ describe('DiscussionDetailsView selection', () => {
     const { serverId, scope, owner, served, mountComposer } = await prepareSelectionDraftHome();
     mountComposer();
     const expectCommittedDraft = () => {
-      expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Former member');
+      expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Bob');
       const draft = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'session-a' });
       expect(readSessionDiscussionSelectionSourceFromDraft(draft?.document)).toEqual({
         kind: 'discussion', serverId, discussionId: 'discussion-a', messageIds: ['message-a'],
@@ -2608,9 +2650,9 @@ describe('DiscussionDetailsView selection', () => {
 
     await selectMessage(screen, 'message-a');
     await chooseMenuItem('send');
-    await act(async () => { await vi.waitFor(() => expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Former member')); });
+    await act(async () => { await vi.waitFor(() => expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Bob')); });
 
-    expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Former member');
+    expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Bob');
     expect(routerReplace).toHaveBeenCalledWith(
       `/session/session%2Fa?serverId=${encodeURIComponent(serverId)}`,
     );
@@ -3352,11 +3394,8 @@ describe('DiscussionDetailsView selection', () => {
             'Refused opener [Collaborator](happier-ref:account:mention-private-456)',
         ),
     ).toBe(true);
-    expect(
-      screen.findByTestId(
-        'session-discussion-message-status-create-message-failed',
-      )?.props.children,
-    ).toBe('You can no longer post in this Session.');
+    const failure = screen.findAllByType(SurfaceStateCard).find((node) => node.props.testID === 'session-discussion-create-failure');
+    expect(failure?.props.title).toBe('You can no longer post in this Session.');
     expect(screen.findByTestId('session-discussion-mutation-retry')).toBeNull();
 
     await press(screen, 'session-discussion-mutation-dismiss');
@@ -3364,13 +3403,26 @@ describe('DiscussionDetailsView selection', () => {
     expect(repositoryDismiss).toHaveBeenCalledWith('create-local-failed');
   });
 
-  it('keeps a retryable conversation creation failure in the composer banner seat', async () => {
+  it.each([
+    {
+      status: 'failed',
+      errorCode: 'offline',
+      message: t('session.collaboration.discussion.offline'),
+    },
+    {
+      status: 'outcome_unknown',
+      errorCode: 'outcome_unknown',
+      failureCause: { phase: 'discussion.create', errorClass: 'TypeError', errorCode: null, httpStatus: null },
+      message: t('session.collaboration.discussion.deliveryUnknown'),
+    },
+  ])('shows a retryable $status creation once, beside the retained draft', async ({ status, errorCode, failureCause, message }) => {
     (snapshot.mutations as Record<string, unknown>)['create-local-retry'] = {
       kind: 'create',
       localId: 'create-local-retry',
       messageLocalId: 'create-message-retry',
-      status: 'failed',
-      errorCode: 'offline',
+      status,
+      errorCode,
+      failureCause,
       recovery: 'retry',
       content: { v: 1, parts: [{ t: 'text', text: 'Keep this opener' }] },
       mentionedAccountIds: [],
@@ -3389,7 +3441,10 @@ describe('DiscussionDetailsView selection', () => {
     );
 
     const failure = screen.findAllByType(SurfaceStateCard).find((node) => node.props.testID === 'session-discussion-create-failure');
-    expect(failure?.props.title.toLowerCase()).toContain('offline');
+    expect(failure?.props.title).toBe(message);
+    expect(failure?.props.diagnosticCode).toBe(errorCode);
+    if (failureCause) expect(failure?.props.diagnosticDetail).toContain(failureCause.phase);
+    expect(screen.findByTestId('session-discussion-message-status-create-message-retry')).toBeNull();
     expect(screen.findByTestId('session-discussion-create-retry')).not.toBeNull();
     expect((composerProps.current?.value as { text: string }).text).toBe('Keep this opener');
   });

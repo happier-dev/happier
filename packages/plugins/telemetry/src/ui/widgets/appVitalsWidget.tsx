@@ -11,6 +11,7 @@ import {
   Row,
   Stack,
   Text,
+  WidgetSummary,
   defineUiSurface,
   usePluginTranslation,
   useSurfaceContext,
@@ -21,6 +22,7 @@ import type { TelemetryMetricsReadResultV1 } from '@happier-dev/database-protoco
 import {
   TELEMETRY_WIDGET_RANGE_MS,
   formatTelemetryMetric,
+  formatWorkedShare,
   intervalErrorRate,
   intervalP95,
   intervalRequestRate,
@@ -108,6 +110,8 @@ export function TelemetryAppVitalsWidget(
     () => (state.kind === 'ready' ? readVitals(state.data, text) : null),
     [state, text],
   );
+  // The card leads with the share of requests that worked (Home widgets r5); the rows below keep each number.
+  const errorRate = state.kind === 'ready' ? readErrorRate(state.data) : null;
   return (
     <Stack testID={TEST_ID} gap="small" grow>
       <PaneHeaderContent
@@ -117,6 +121,11 @@ export function TelemetryAppVitalsWidget(
       {state.kind !== 'ready' ? <TelemetryWidgetState state={state} retry={retry} testID={TEST_ID} /> : (
         <>
           <TelemetryWidgetStale state={state} retry={retry} testID={TEST_ID} />
+          {errorRate === null ? null : (
+            <WidgetSummary testID={`${TEST_ID}.summary`} hairline={false}
+              figure={formatWorkedShare(errorRate, locale)}
+              unit={text('plugins.telemetry.widgets.requestsWorked', 'of requests worked')} />
+          )}
           <Stack gap="small">
             {(vitals ?? []).map(vital => (
               <Row key={vital.id} testID={`${TEST_ID}.${vital.id}`} gap="medium" align="center">

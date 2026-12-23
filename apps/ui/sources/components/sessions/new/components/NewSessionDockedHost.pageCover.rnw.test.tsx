@@ -27,6 +27,8 @@ vi.hoisted(() => {
   }
   (globalThis as { ResizeObserver?: unknown }).ResizeObserver =
     ImmediateResizeObserver;
+  // The composer's reading anchor measures text ranges, which jsdom leaves out.
+  Range.prototype.getBoundingClientRect ??= () => document.body.getBoundingClientRect();
 });
 
 vi.mock('react-native', async () => ({
@@ -90,6 +92,7 @@ const { SessionCockpitChromeRegistryProvider } =
 const { KeyboardShortcutProvider } =
   await import('@/keyboard/KeyboardShortcutProvider');
 const { ItemList } = await import('@/components/ui/lists/ItemList');
+const { PagePinnedBar } = await import('@/components/ui/layout/PagePinnedBar');
 await import('../NewSessionScreen');
 
 afterEach(async () => {
@@ -173,5 +176,90 @@ it('lets a scrolling page under the open dock scroll its last row clear of the d
     host.remove();
     offsetHeight.mockRestore();
     shell = null;
+  }
+});
+
+async function renderDockedPage(page: React.ReactNode) {
+  await account.restore({
+    settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' },
+  });
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const render = (body: React.ReactNode) => React.act(async () => root.render(
+    <NavigationContext.Provider value={createNavigationPropMock()}>
+      <HeaderHeightContext.Provider value={0}>
+        <KeyboardShortcutProvider handlers={{}}>
+          <NewSessionShellHostProvider>
+            <SessionCockpitChromeRegistryProvider>
+              <NewSessionDockedHost><HomeLikePage />{body}</NewSessionDockedHost>
+            </SessionCockpitChromeRegistryProvider>
+          </NewSessionShellHostProvider>
+        </KeyboardShortcutProvider>
+      </HeaderHeightContext.Provider>
+    </NavigationContext.Provider>,
+  ));
+  await render(page);
+  return { host, render, close: async () => {
+    await React.act(async () => root.unmount());
+    host.remove();
+    shell = null;
+  } };
+}
+
+it('keeps the frost of the open dock off the bottom bar the page shows above it', async () => {
+  // VC p298 (repo-dev, 390 and 1440): New App's footer cleared the card but stood in the card's 240 px frost,
+  // so Continue read as a blurred smudge.
+  const page = await renderDockedPage(null);
+  try {
+    await React.act(async () => page.host.querySelector<HTMLElement>('[data-testid="open-dock"]')!.click());
+    const bandTop = () => Number.parseFloat(
+      page.host.querySelector<HTMLElement>('[data-testid="new-session-docked-band"]')!.style.top);
+    await vi.waitFor(() => expect(page.host.querySelector('[data-testid="new-session-docked-band"]')).not.toBeNull());
+    const tops = [bandTop()];
+    await page.render(<PagePinnedBar testID="page-bar"><Text>Continue</Text></PagePinnedBar>);
+    tops.push(bandTop());
+    await page.render(null);
+    tops.push(bandTop());
+    // Over a page that scrolls to its end the frost dissolves upward past the dock; under a page's own bar it starts at
+    // the dock's top edge, where that bar ends.
+    expect(tops.map(Math.sign)).toEqual([-1, 0, -1]);
+  } finally {
+    await page.close();
+  }
+});
+
+it('lets the last row scroll clear of the dock and its frost, and holds that room while the page is scrolled into it', async () => {
+  const heights: Record<string, number> = { 'new-session-docked-host': DOCK_HEIGHT, 'home-page': 700 };
+  const offsetHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return heights[this.dataset.testid ?? ''] ?? 0;
+  });
+  const page = await renderDockedPage(null);
+  const scroller = page.host.querySelector<HTMLElement>('[data-testid="home-page"]')!;
+  Object.defineProperty(scroller, 'scrollHeight', { value: 1_600 });
+  const scrollTo = async (top: number) => {
+    scroller.scrollTop = top;
+    // The web scroller reports the end of a scroll a moment after its last event.
+    await React.act(async () => {
+      scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 200));
+    });
+  };
+  try {
+    const closed = bottomPadding(page.host);
+    await React.act(async () => page.host.querySelector<HTMLElement>('[data-testid="open-dock"]')!.click());
+    await vi.waitFor(() => expect(bottomPadding(page.host)).toBeGreaterThan(DOCK_HEIGHT));
+    const frost = -Number.parseFloat(page.host.querySelector<HTMLElement>('[data-testid="new-session-docked-band"]')!.style.top);
+    expect(bottomPadding(page.host) - closed).toBeGreaterThanOrEqual(DOCK_HEIGHT + frost);
+    // At the page's end, closing the card leaves the rows where they are; the room goes once the page is scrolled up.
+    const open = bottomPadding(page.host);
+    await scrollTo(900);
+    await React.act(async () => shell!.close());
+    expect(bottomPadding(page.host)).toBe(open);
+    await scrollTo(100);
+    expect(bottomPadding(page.host)).toBe(closed);
+  } finally {
+    await page.close();
+    offsetHeight.mockRestore();
   }
 });

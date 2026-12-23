@@ -13,11 +13,13 @@ import { SessionFollowPublisherGenerationV1Schema, SessionFollowSourceMessageV1S
 import { SessionFollowSelectedDeliveryV1Schema } from './sessionFollowSelectedDeliveryV1.js';
 import { ExecutionRunFollowOriginalV1Schema, WorkflowRunFollowOriginalV1Schema } from './sessionFollowInputV1.js';
 import { DiscussionMessageRefV1Schema } from '../../discussions/messageRefs.js';
+import { SessionFollowRuleIdV1Schema } from './sessionFollowRuleIdV1.js';
+
+export { SessionFollowRuleIdV1Schema } from './sessionFollowRuleIdV1.js';
 
 export const SESSION_FOLLOW_RULES_ROUTE_V1 = '/v2/account/session-follow-rules' as const;
 export const SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1 = '@happier/account/session-follow-rules/v1/' as const;
 export const SESSION_FOLLOW_RULE_CIPHER_KIND_V1 = 'account_session_follow_rule' as const;
-export const SessionFollowRuleIdV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1)));
 const version = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)));
 export const SessionFollowRuleWitnessV1Schema = lazyZodSchema(() => z.strictObject({
   ruleId: SessionFollowRuleIdV1Schema, ruleVersion: version,

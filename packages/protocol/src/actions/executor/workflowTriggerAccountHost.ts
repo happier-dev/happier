@@ -4,6 +4,7 @@ import { WORKFLOW_TRIGGER_SET_STORAGE_NAME } from '../../workflows/workflowStepL
 import type {
   AutomationDefinitionCreateRequest,
   AutomationDefinitionDetail,
+  AutomationDefinitionListItem,
   AutomationDefinitionPatchRequest,
   AutomationDefinitionReconcileRequest,
   AutomationTriggerReconcileExistingItem,
@@ -16,6 +17,7 @@ import {
   type AdmittedAutomationAccountEncryptionV1,
 } from '../../automations/automationAccountCurrentnessV1.js';
 import { AutomationSourceSelectorIdV1Schema } from '../../automations/automationEventJsonBoundsV1.js';
+import { isFolderFileArrivedEventRefV1 } from '../../plugins/events/machineServiceObservationV1.js';
 import { pluginJsonValuesEqual } from '../../plugins/contributions/jsonSchemaValues.js';
 import { arePluginMachineMaterializationRefsEqual } from '../../machines/administration/pluginMachineExecutionOriginV1.js';
 import type { PluginMachineMaterializationRefV1 } from '../../plugins/availability/materializationRefV1.js';
@@ -37,6 +39,8 @@ import {
   type AutomationTriggerDefinition,
   type AutomationTriggerDefinitionInput,
 } from '../../automations/automationTriggerDefinition.js';
+import { isDeploymentReceiptChangedEventV1, readDeploymentPreviewReceiptTemplateV1 } from '../../deployments/deploymentReceiptEventsV1.js';
+import type { AutomationPluginEventTrigger } from '../../automations/automationTriggerProjectionV1.js';
 import { automationScheduleFields } from '../../automations/automationSchedule.js';
 import { projectAutomationPullRequestTriggerDefinitionV1 } from '../../automations/pullRequestTrigger.js';
 import {
@@ -72,10 +76,12 @@ import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealH
 import { sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import { readTriggerTargetV1 } from '../../workflows/triggers/triggerTargetV1.js';
+import { readSavedCheckPresenceV1 } from '../../deployments/savedCheckPresenceV1.js';
 import {
   createWorkflowTriggerActions,
   readManagedMachineTriggerAction,
   readSavedHealthCheckSourceSnapshotV1,
+  readSavedEnvironmentHealthCheckDefinitionsV1,
   type WorkflowTriggerActionsDependencies,
   type WorkflowTriggerAutomationOperations,
   type WorkflowTriggerActions,
@@ -89,6 +95,7 @@ import { HEALTH_CHECK_EVENT_REFS_V1 } from '../../deployments/healthCheckV1.js';
 import {
   createSavedHealthTransitionSourceInstanceIdV1,
   HealthCheckSourceConfigV1Schema,
+  isHomeMonitorEventSourceV1,
   isMachineHealthCheckEventSourceV1,
   SavedHealthTransitionSourceV1Schema,
 } from '../../deployments/healthCheckSourceV1.js';
@@ -160,7 +167,42 @@ export type WorkflowTriggerAccountHostParams = Readonly<{
   resolveRetainedSession?: (sessionId: string) => Promise<AutomationTemplateRetainedSessionV1 | null>;
   randomBytes: (length: number) => Uint8Array;
   newId: () => string;
-}> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'nativeAccount' | 'deploymentAction' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
+}> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'nativeAccount' | 'deploymentAction' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
+
+type RequesterScopeTrigger = Readonly<{
+  id: string;
+  enabled: boolean;
+  definition: AutomationTriggerDefinitionInput | AutomationDefinitionListItem['triggers'][number];
+}>;
+
+type WorkflowRequesterScopeTarget = Readonly<{
+  scopeId: string;
+  machineId: string;
+  automationId: string;
+  machineInstallationId?: string;
+}>;
+
+/** A deployment health observer uses its saved watcher, while Workflows use their execution assignments. */
+export function projectWorkflowRequesterScopeTargets(row: Pick<AutomationDefinitionListItem, 'id' | 'enabled' | 'observationOnly'> & Readonly<{
+  assignments?: readonly Readonly<{ machineId: string; enabled?: boolean }>[];
+  triggers: readonly RequesterScopeTrigger[];
+}>): WorkflowRequesterScopeTarget[] {
+  if (!row.enabled) return [];
+  const enabled = row.triggers.filter(trigger => trigger.enabled);
+  if (!row.observationOnly?.deploymentEnvironment) return (row.assignments ?? []).filter(assignment => assignment.enabled !== false)
+    .flatMap(assignment => enabled.map(trigger => ({ scopeId: trigger.id, machineId: assignment.machineId, automationId: row.id })));
+  return enabled.flatMap(({ id, definition }) => {
+    if (definition.kind !== 'pluginEvent' || !isMachineHealthCheckEventSourceV1(definition)) return [];
+    if ('observationTransport' in definition) {
+      const transport = definition.observationTransport;
+      return transport.kind === 'checkpointedPull'
+        ? [{ scopeId: id, machineId: transport.watcherMaterializationRef.machineId, automationId: row.id }] : [];
+    }
+    const watcher = definition.observation.kind === 'checkpointedPull' ? definition.observation.watcher : null;
+    return watcher ? [{ scopeId: id, machineId: watcher.machineId, machineInstallationId: watcher.machineInstallationId,
+      automationId: row.id }] : [];
+  });
+}
 
 type WorkflowCodecParams = Pick<WorkflowTriggerAccountHostParams, 'resolveEncryption' | 'randomBytes' | 'deploymentAction'>;
 
@@ -177,9 +219,9 @@ async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: R
   caller?: ActionExecutorContext;
   deploymentEnvironment?: AutomationStoredWorkflowDefinitionRecipeV2['deploymentEnvironment'];
 }>) {
-  const payload = AutomationStoredWorkflowDefinitionV2Schema.parse(input.context);
+  // An older authoring client can still submit the old operand. Only the Home attachment is written.
+  const { deploymentPreview: preview, ...payload } = AutomationStoredWorkflowDefinitionV2Schema.parse(input.context);
   let deploymentEnvironment = input.deploymentEnvironment;
-  const preview = payload.deploymentPreview;
   if (preview && (!deploymentEnvironment || deploymentEnvironment.serverId !== preview.serverId
     || deploymentEnvironment.environmentId !== preview.environmentId || deploymentEnvironment.previewRole !== 'preview_admission')) {
     if (!input.caller || !params.deploymentAction) unavailable('target_unavailable');
@@ -274,6 +316,50 @@ export async function backfillAutomationManagedTargetsV1(params: WorkflowCodecPa
     }
     legacyCursor = page.nextCursor ?? undefined;
   } while (legacyCursor);
+  let previewCursor: string | undefined;
+  do {
+    assertCurrent();
+    const page = await params.automations.listDetails({ retainedPreviewEnrollments: true, ...(previewCursor ? { cursor: previewCursor } : {}) });
+    for (const row of page.automations) {
+      assertCurrent();
+      const recipe = row.executionRecipe;
+      if (row.deploymentEnvironment || recipe?.v !== 2 || row.triggers.length !== 1) continue;
+      const [trigger] = row.triggers;
+      if (!trigger || trigger.kind !== 'pluginEvent') continue;
+      try {
+        const encryption = await params.resolveEncryption();
+        const reference = await withRetainedAccountHistory(async readHistory => {
+          const context = await openRetainedAccountDefinition(readHistory, encryption,
+            history => AutomationStoredWorkflowDefinitionV2ReadSchema.parse(openWorkflowEnvelope(recipe.workflow, encryption, history)));
+          if (context.deploymentPreview) return { ...context.deploymentPreview, kind: 'admission' as const };
+          if (!isDeploymentReceiptChangedEventV1(trigger) || context.inlineDefinition?.blocks.length !== 1) return null;
+          const block = context.inlineDefinition.blocks[0];
+          if (block?.kind !== 'action' || block.id !== 'preview-status') return null;
+          const definition = await openRetainedAccountDefinition(readHistory, encryption,
+            history => readAccountStoredPluginEventTriggerV1(row, trigger.id, encryption, history));
+          const address = readDeploymentPreviewReceiptTemplateV1(definition.definition.sourceConfig);
+          const server = block.input.serverId;
+          const template = block.input.templateEnvironmentId;
+          return address && server?.kind === 'literal' && server.value === address.serverId
+            && template?.kind === 'literal' && template.value === address.environmentId ? { ...address, kind: 'receipt' as const } : null;
+        });
+        if (!reference) continue;
+        const beforeWrite = async () => {
+          assertCurrent();
+          assertSameAccountEncryption(encryption, await params.resolveEncryption());
+          assertCurrent();
+        };
+        await params.automations.patch(row.id, { expectedTemplateVersion: row.templateVersion,
+          retainedPreviewEnrollment: { ...reference, triggerId: trigger.id, expectedRevision: trigger.revision },
+        }, beforeWrite);
+        updated++;
+      } catch {
+        assertCurrent();
+        unresolved++;
+      }
+    }
+    previewCursor = page.nextCursor ?? undefined;
+  } while (previewCursor);
   let cursor: string | undefined;
   do {
     assertCurrent();
@@ -694,6 +780,9 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     current: AvailableAutomationAccountEncryptionV1, reuse?: (row: AutomationDefinitionDetail,
       definition: Pick<ConfiguredEvent, 'sourceInstanceId' | 'sourceConfig'>) => boolean) => {
     if (!candidates.length) return;
+    // The Home worker retains server-placed monitor state outside the Account Event definition format.
+    const matchesRetainedSource = (trigger: Pick<AutomationPluginEventTrigger, 'eventRef' | 'sourceContractVersion'>) =>
+      !isHomeMonitorEventSourceV1(trigger) && candidates.some(candidate => sameSourcePlugin(candidate.eventRef, trigger.eventRef));
     const retained: ConfiguredEvent[] = [];
     let reusable: AutomationDefinitionDetail | undefined;
     let cursor: string | undefined;
@@ -705,7 +794,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
       const matchingIds: string[] = [];
       for (const summary of page.automations) {
         if (summary.id === automationId || !summary.triggers.some(trigger => trigger.kind === 'pluginEvent'
-          && candidates.some(candidate => sameSourcePlugin(candidate.eventRef, trigger.eventRef)))) continue;
+          && matchesRetainedSource(trigger))) continue;
         matchingIds.push(summary.id);
       }
       for (let offset = 0; offset < matchingIds.length; offset += AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS) {
@@ -719,7 +808,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
           // the private display when it reconciles the retained definition.
           const row = await materializePrivateDisplay(raw, current);
           for (const trigger of row.triggers) {
-            if (trigger.kind !== 'pluginEvent' || !candidates.some(candidate => sameSourcePlugin(candidate.eventRef, trigger.eventRef))) continue;
+            if (trigger.kind !== 'pluginEvent' || !matchesRetainedSource(trigger)) continue;
             const { definition } = await storedEvent(row, trigger.id, current);
             retained.push({ ...definition, eventRef: trigger.eventRef, watcher: retainedWatcher(trigger) });
             if (!reusable && reuse?.(row, definition)) reusable = row;
@@ -730,7 +819,8 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     } while (cursor);
     // Automatic Environment enrollment replays retain its admitted baseline.
     // Explicit source edits still pass the shared configuration consistency owner.
-    if (reusable) return reusable;
+    // Folder Add must apply the source and watcher the person reviewed, including on reuse.
+    if (reusable && !candidates.some(candidate => isFolderFileArrivedEventRefV1(candidate.eventRef))) return reusable;
     for (const candidate of candidates) {
       for (const existing of retained) {
         if (!sameSourcePlugin(existing.eventRef, candidate.eventRef)
@@ -750,6 +840,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
       // replacement against its own old revision or ignoring retained siblings.
       retained.push(candidate);
     }
+    return reusable;
   };
   const openPullRequest = (binding: AutomationTriggerDefinitionBindingV1, envelope: unknown,
     current: AvailableAutomationAccountEncryptionV1, storedRead = false, predecessorHistory?: RecoverySelectedResealHistory) => {
@@ -967,15 +1058,9 @@ if (trigger.kind === 'sessionLifecycle') {
     return pluginJsonValuesEqual((await storedEvent(row, retained.id, current)).definition,
       createAutomationPluginEventTriggerDefinitionV1(requested));
   };
-  const requesterScopes = (row: Readonly<{
-    id: string;
-    enabled: boolean;
-    assignments?: readonly Readonly<{ machineId: string; enabled?: boolean }>[];
-    triggers: readonly Readonly<{ id: string; enabled: boolean }>[];
-  }>) => row.enabled ? (row.assignments ?? []).filter(item => item.enabled !== false).flatMap(assignment =>
-    row.triggers.filter(trigger => trigger.enabled).map(trigger => ({
-      scopeId: trigger.id, machineId: assignment.machineId, automationId: row.id,
-    }))) : [];
+  const requesterScopes = (row: Pick<AutomationDefinitionListItem, 'id' | 'enabled' | 'observationOnly' | 'assignments' | 'triggers'>) => projectWorkflowRequesterScopeTargets({ ...row,
+    triggers: row.triggers.map(definition => ({ id: definition.id, enabled: definition.enabled, definition })),
+  });
   const requesterScopeKey = ({ scopeId, machineId }: ReturnType<typeof requesterScopes>[number]) =>
     JSON.stringify([scopeId, machineId]);
   const retireRequesterScopes = async (previous: ReturnType<typeof requesterScopes>, next: ReturnType<typeof requesterScopes>,
@@ -1019,8 +1104,8 @@ if (trigger.kind === 'sessionLifecycle') {
         const page = await listDefinitionDetails(input);
         return { ...page, automations: await Promise.all(page.automations.map(materializePrivateDetail)) };
       },
-      get: async (automationId) => {
-        const row = await params.automations.get(automationId);
+      get: async (automationId, options) => {
+        const row = await params.automations.get(automationId, options);
         return row ? materializePrivateDetail(row) : null;
       },
       create: async (input, beforeWrite, signal) => {
@@ -1055,7 +1140,17 @@ if (trigger.kind === 'sessionLifecycle') {
             const source = requestedEvent(input.automationId, item.triggerId, 0, item.trigger, current);
             return source ? [source] : [];
           }), current, reuse) : undefined;
-        if (existing?.enabled) return existing;
+        if (existing && requested?.kind === 'pluginEvent' && requested.enabled !== false
+          && isFolderFileArrivedEventRefV1(requested.eventRef) && !existing.triggers[0]?.enabled) {
+          unavailable('invalid_input', { issues: [{ code: 'invalid_input', path: '/trigger/enabled', severity: 'error',
+            message: 'This saved Folder Watch is off. Edit the saved trigger to turn it on.',
+          }] });
+        }
+        if (existing && (existing.enabled || requested?.enabled === false)) {
+          if (!existing.enabled || !savedHealthCheck || !environment) return existing;
+          const scopes = requesterScopes(existing);
+          return commitRequesterScopes(scopes, scopes, async () => existing, undefined, signal);
+        }
         if (existing) {
           const nextScopes = requesterScopes({ ...existing, enabled: true });
           return commitRequesterScopes(requesterScopes(existing), nextScopes, async () => materializePrivateDetail(
@@ -1066,8 +1161,8 @@ if (trigger.kind === 'sessionLifecycle') {
               })),
             }, existing), existing)), beforeWrite, signal);
         }
-        const nextScopes = requesterScopes({ ...input, id: input.automationId,
-          triggers: input.triggers.map(item => ({ id: item.triggerId, enabled: item.trigger.enabled })) });
+        const nextScopes = projectWorkflowRequesterScopeTargets({ ...input, id: input.automationId,
+          triggers: triggers.map(({ triggerId, trigger }) => ({ id: triggerId, enabled: trigger.enabled, definition: trigger })) });
         const privateTriggers = await Promise.all(triggers.map(async item => current ? { ...item,
           trigger: await preparePrivateTrigger(input.automationId, item.triggerId, 0, item.trigger, current, undefined,
             input.workflowDefinitionId) } : item));
@@ -1222,9 +1317,15 @@ if (trigger.kind === 'sessionLifecycle') {
               randomBytes: params.randomBytes, binding: { ...previous.binding, triggerRevision: item.expectedRevision + 1 },
               definition: previous.definition })) };
         }));
-        const nextScopes = requesterScopes({ ...input, id: automationId,
-          triggers: input.triggers.map(item => ({ id: item.triggerId,
-            enabled: item.kind === 'new' ? item.trigger.enabled : item.enabled ?? row.triggers.find(trigger => trigger.id === item.triggerId)!.enabled })) });
+        const nextScopes = projectWorkflowRequesterScopeTargets({ ...input, id: automationId,
+          observationOnly: row.observationOnly,
+          triggers: input.triggers.map(item => {
+            if (item.kind === 'new') return { id: item.triggerId, enabled: item.trigger.enabled, definition: item.trigger };
+            const previous = row.triggers.find(trigger => trigger.id === item.triggerId);
+            if (!previous) return unavailable('currentness_conflict');
+            const enabled = item.enabled ?? previous.enabled;
+            return { id: item.triggerId, enabled, definition: item.trigger === undefined ? previous : { ...item.trigger, enabled } };
+          }) });
         const reconciled: AutomationDefinitionReconcileRequest = { ...input, triggers };
         return commitRequesterScopes(requesterScopes(row), nextScopes, async () => materializePrivateDetail(
           await params.automations.reconcile(automationId,
@@ -1242,6 +1343,8 @@ if (trigger.kind === 'sessionLifecycle') {
     },
     newId: () => params.newId(),
     ...(params.prepareArm ? { prepareArm: params.prepareArm } : {}),
+    ...(params.preparePrivateGscSchedule ? { preparePrivateGscSchedule: params.preparePrivateGscSchedule } : {}),
+    ...(params.withdrawPrivateGscSchedule ? { withdrawPrivateGscSchedule: params.withdrawPrivateGscSchedule } : {}),
     ...(params.nativeAccount ? { nativeAccount: params.nativeAccount } : {}),
     ...(params.listContributedActionDefinitions ? { listContributedActionDefinitions: params.listContributedActionDefinitions } : {}),
     ...(params.deploymentAction ? { deploymentAction: params.deploymentAction } : {}),
@@ -1313,6 +1416,34 @@ function assertSameAccountEncryption(opened: AvailableAutomationAccountEncryptio
   if (!sameAvailableAutomationAccountContentIdentityV1(opened, current)) unavailable();
 }
 
+export function createAccountSavedCheckPresenceReaderV1(params: HealthCheckSourceReaderParams) {
+  return (signal?: AbortSignal) => withRetainedAccountHistory(async readHistory => {
+    let encryption: Promise<AvailableAutomationAccountEncryptionV1> | undefined;
+    async function* definitions() {
+      let cursor: string | null = null;
+      do {
+        signal?.throwIfAborted();
+        const page = await params.automations.listDetails({
+          healthCheckSources: { includeHomeMonitors: true },
+          ...(cursor ? { cursor } : { limit: 1 }),
+        });
+        yield* page.automations;
+        cursor = page.nextCursor;
+      } while (cursor);
+    }
+    const presence = await readSavedCheckPresenceV1(definitions(), async (definition, trigger) => {
+      const current = await (encryption ??= params.resolveEncryption());
+      return (await openRetainedAccountDefinition(readHistory, current,
+        history => readAccountStoredPluginEventTriggerV1(definition, trigger.id, current, history))).definition;
+    }, signal);
+    if (presence === 'present' && encryption) {
+      const opened = await encryption.catch(() => null);
+      if (opened) await assertAccountDisclosureCurrent(opened, params.resolveEncryption);
+    }
+    return presence;
+  });
+}
+
 async function assertAccountDisclosureCurrent(opened: AvailableAutomationAccountEncryptionV1,
   resolveEncryption: WorkflowTriggerAccountHostParams['resolveEncryption']) {
   const current = await resolveEncryption();
@@ -1320,10 +1451,11 @@ async function assertAccountDisclosureCurrent(opened: AvailableAutomationAccount
 }
 
 /** Internal assembly consumers borrow the same decoded census before public selection. */
-export function createAccountHealthCheckSourceSnapshotReaderV1(params: HealthCheckSourceReaderParams) {
-  return () => withRetainedAccountHistory(async readHistory => {
+function readWithHealthCheckSourceOwner<Result>(params: HealthCheckSourceReaderParams,
+  read: (deps: Parameters<typeof readSavedHealthCheckSourceSnapshotV1>[0]) => Promise<Result>) {
+  return withRetainedAccountHistory(async readHistory => {
     const current = await params.resolveEncryption();
-    const sources = await readSavedHealthCheckSourceSnapshotV1({
+    const sources = await read({
       automations: params.automations,
       openPluginEventTrigger: async (row, trigger) => (await openRetainedAccountDefinition(readHistory, current,
         history => readAccountStoredPluginEventTriggerV1(row, trigger.id, current, history))).definition,
@@ -1331,6 +1463,15 @@ export function createAccountHealthCheckSourceSnapshotReaderV1(params: HealthChe
     await assertAccountDisclosureCurrent(current, params.resolveEncryption);
     return sources;
   });
+}
+
+export function createAccountHealthCheckSourceSnapshotReaderV1(params: HealthCheckSourceReaderParams) {
+  return () => readWithHealthCheckSourceOwner(params, readSavedHealthCheckSourceSnapshotV1);
+}
+
+export function createAccountSavedEnvironmentHealthCheckDefinitionsReaderV1(params: HealthCheckSourceReaderParams) {
+  return (selection: Parameters<typeof readSavedEnvironmentHealthCheckDefinitionsV1>[1]) =>
+    readWithHealthCheckSourceOwner(params, deps => readSavedEnvironmentHealthCheckDefinitionsV1(deps, selection));
 }
 
 export function createAccountHealthCheckSourcesReaderV1(params: HealthCheckSourceReaderParams) {

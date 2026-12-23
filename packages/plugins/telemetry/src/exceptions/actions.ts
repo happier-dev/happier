@@ -4,8 +4,9 @@ import {
   type ProtocolActionSchemaInput,
 } from '@happier-dev/plugin-sdk';
 import type { ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
-import { TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1, TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1, TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
+import { environmentIssuesInputSchema, environmentIssuesResultSchema, type ExceptionIssueRecord } from './issueRecord.js';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { localCaptureBackground } from '../background.js';
 import { readKeyFlowWindow } from '../health.js';
@@ -34,6 +35,7 @@ export {
 
 type Id =
   | typeof TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1
+  | typeof TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1
   | typeof TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1
   | typeof TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1;
 function metadata(id: Id) {
@@ -129,7 +131,29 @@ async function readFixVerification(
   };
 }
 
+function projectEnvironmentIssue({ fingerprint: _fingerprint, teamGrantFailure: _teamGrantFailure, ...record }: ExceptionIssueRecord) {
+  return record;
+}
+
 export const exceptionActions = {
+  [databaseActionLocalIdV1(TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1)]: {
+    ...metadata(TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1),
+    inputSchema: environmentIssuesInputSchema,
+    resultSchema: environmentIssuesResultSchema,
+    async run(input: ProtocolActionSchemaInput<typeof environmentIssuesInputSchema>, context: PluginInvocationContext):
+      Promise<ProtocolSchemaOutput<typeof environmentIssuesResultSchema>> {
+      const { admitted, environment } = await admit(input, context);
+      if (admitted.capabilities.exceptions !== true) return { kind: 'disabled' };
+      if (input.selection === 'exact') {
+        const row = await writer().readEnvironmentIssue(environment, input.issueId, context.signal);
+        return row ? { kind: 'present', item: projectEnvironmentIssue(row.value) } : { kind: 'absent' };
+      }
+      const { rows, nextCursor, changeCursor } = await writer().readEnvironmentIssuePage(environment, input.limit, input.cursor, context.signal);
+      return { kind: 'page', items: rows.map(row => projectEnvironmentIssue(row.value)),
+        ...(nextCursor === undefined ? {} : { nextCursor }),
+        ...(changeCursor === undefined ? {} : { changeCursor }) };
+    },
+  },
   [databaseActionLocalIdV1(TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1)]:
     {
       ...metadata(TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1),

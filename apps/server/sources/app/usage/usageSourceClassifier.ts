@@ -1,3 +1,4 @@
+export const PAID_AUTOMATIC_WORK_USAGE_SOURCE = "paid_automatic_work";
 export const TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE = "team_credential_admission";
 export const TEAM_CREDENTIAL_EXTERNAL_TERMINAL_USAGE_SOURCE = "team_credential_external_terminal";
 

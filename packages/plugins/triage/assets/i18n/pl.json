@@ -282,7 +282,11 @@
   "plugins.triage.sessionLinks.empty.inviteDescription": "Połącz pull request lub zgłoszenie albo rozpocznij od niego sesję. Zostanie tutaj ze stanem i komentarzami, jedno dotknięcie od szczegółów.",
   "plugins.triage.sessionLinks.browse": "Przeglądaj PRs & Issues",
   "plugins.triage.widget.needYou": "{count} wymaga ciebie",
+  "plugins.triage.widget.summary.needsYou": "wymaga ciebie",
+  "plugins.triage.widget.summary.needYou": "wymagają ciebie",
   "plugins.triage.widget.latest": "Nowości dla Ciebie",
+  "plugins.triage.widget.more": "Jeszcze {count}",
+  "plugins.triage.widget.byRepository": "Według repozytorium",
   "plugins.triage.widget.loading": "Wczytywanie najnowszych wpisów",
   "plugins.triage.widget.empty": "Na razie nic nowego",
   "plugins.triage.widget.empty.description": "Pull requesty, zgłoszenia i alerty pojawiają się tutaj, gdy tylko dotrą.",
@@ -335,6 +339,7 @@
   "plugins.triage.surface.row.state.active": "Aktywne",
   "plugins.triage.surface.row.state.resolved": "Rozwiązane",
   "plugins.triage.surface.row.state.closed": "Zamknięte",
+  "plugins.triage.surface.row.state.ignored": "Ignorowane",
   "plugins.triage.surface.row.state.suppressed": "Wyciszone",
   "plugins.triage.surface.row.state.unknown": "Stan nieznany",
   "plugins.triage.surface.row.stale": "Nieaktualne",
@@ -1097,5 +1102,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "Czyszczenie podglądu zatrzymane",
   "plugins.triage.preview.badge.removed": "Podgląd usunięty",
   "plugins.triage.preview.badge.outdated": "Podgląd nieaktualny",
-  "plugins.triage.preview.badge.unavailable": "Podgląd niedostępny"
+  "plugins.triage.preview.badge.unavailable": "Podgląd niedostępny",
+  "plugins.triage.surface.detail.taskDeleted": "To zadanie zostało usunięte."
 }

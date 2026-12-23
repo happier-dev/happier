@@ -1,3 +1,4 @@
+import type { WorkflowRunReplayV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import * as React from 'react';
 import { useRetainedPlacement } from '@/modal/components/RetainedModalFrame';
 import { useWorkflowNavigation, selectWorkflowNavigationItem } from '../navigation/workflowNavigation';
@@ -178,14 +179,19 @@ export type WorkflowRunContentProps = Readonly<{
     mapUnavailable?: boolean;
     /** Occurrence-owned delivery recovery and immutable cause/history, within this page's scroll owner. */
     occurrenceDetails?: React.ReactNode;
+    /** The pull request start the occurrence's opened evidence names, for the origin fact. */
+    originConversationTrigger?: Parameters<typeof formatWorkflowRunOriginLabel>[1];
     active?: boolean;
     serverId?: string | null;
     /** Exact Session resolved by the canonical conversation owner, including shared conversations. */
     selectedSessionId?: string | null;
     /** Phone's exact invocation route, pushed by the route owner. */
     invocationPage?: boolean;
+    reviewOffersRunStop?: boolean;
     renderReviewCard?: (onDiscuss?: () => void, placement?: Readonly<{ compact: boolean; title: string; subtitle: string | null; belowResult?: React.ReactNode }>) => React.ReactNode;
     run: WorkflowRunSummaryV1;
+    replay?: WorkflowRunReplayV1;
+    onOpenSourceRun?: (runId: string) => void;
     /** Frozen Account-private title; null means explicitly unavailable. */
     title?: string | null;
     /** The Run's name is still being read: the title holds its loading bar, never a fallback word. */
@@ -738,8 +744,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             if (invocation.id === permissionHold?.invocationId) continue;
             const nodeId = derivedStructure.get(invocation.id)?.nodeId ?? null;
             const repeated = occurrenceOf(invocation).some((coordinate) => coordinate.kind === 'item' || coordinate.kind === 'iteration');
-            // Distinct approval decisions each keep their exact Open request entry.
-            const repeatedNodeId = nodeId !== null && repeated && !approvalPresentation.byInvocationId.has(invocation.id) ? nodeId : null;
+            // Each held approval has its own decision, even while the request is loading.
+            const repeatedNodeId = repeated && invocation.lifecycle !== 'waiting_for_approval' ? nodeId : null;
             const existing = repeatedNodeId === null ? undefined : byNode.get(repeatedNodeId);
             if (existing) {
                 existing.members.push(invocation);
@@ -755,7 +761,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             row.invocation = row.members[0] ?? row.invocation;
         }
         return rows;
-    }, [attentionRows, derivedStructure, approvalPresentation.byInvocationId, permissionHold?.invocationId]);
+    }, [attentionRows, derivedStructure, permissionHold?.invocationId]);
     const [waitKindSelection, setWaitKindSelection] = React.useState<{ runId: string; kind: string | null } | null>(null);
     const attentionByKind = React.useMemo(() => {
         const counts = new Map<string, number>();
@@ -795,7 +801,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         runState: props.run.state,
         cancelRequested: props.cancelRequested,
         knownFailure: props.firstFailedInvocationId != null,
-    }), [derivedStructure, props.firstFailedInvocationId, props.invocationHistoryComplete, props.invocations, props.invocationsLoaded, props.run.state, props.cancelRequested]);
+        permissionInvocationId: permissionHold?.invocationId,
+    }), [derivedStructure, permissionHold?.invocationId, props.firstFailedInvocationId, props.invocationHistoryComplete, props.invocations, props.invocationsLoaded, props.run.state, props.cancelRequested]);
 
     /**
      * Row identity comes from the authored definition, not from whether the
@@ -911,8 +918,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
      */
     const stopPending = isWorkflowRunStopPending({ ...props.run, cancelRequested: props.cancelRequested });
     const canResume = canResumeWorkflowRunBoundary({ run: props.run, canEdit: props.onResume !== undefined });
-    const setupMachine = React.useMemo(() => (props.machineName ? { id: props.run.machineId, name: props.machineName } : null),
-        [props.machineName, props.run.machineId]);
+    const machineLabel = props.machineName ?? props.run.machineId;
+    const setupMachine = React.useMemo(() => (props.run.machineId && props.machineName
+        ? { id: props.run.machineId, name: props.machineName } : null), [props.machineName, props.run.machineId]);
     const invocationStatusContext = React.useMemo(() => ({ runStopPending: stopPending,
         machineReachable: props.machineReachable, machineName: props.machineName ?? props.run.machineId }),
     [stopPending, props.machineReachable, props.machineName, props.run.machineId]);
@@ -1005,12 +1013,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             recoveryAvailability: failureInvocation?.id === props.selectedInvocationId ? props.selectedInvocationRecoveryAvailability : null,
             structure: derivedStructure, projection: flowProjection,
             machineHomeDirectory: props.workspaceHomeDirectory ?? null,
-            ...(props.machineReachable === undefined ? {} : { machine: { name: props.machineName ?? props.run.machineId,
+            ...(machineLabel === null || props.machineReachable === undefined ? {} : { machine: { name: machineLabel,
                 reachable: props.machineReachable, lastSeenAt: props.machineLastSeenAt ?? null } }),
             invocations: props.invocations, invocationHistoryComplete: props.invocationHistoryComplete,
         }), [props.failurePresentation, props.run, failureInvocation, structureProgressById, props.selectedInvocationId,
             props.selectedInvocationRecoveryAvailability, derivedStructure, flowProjection, props.workspaceHomeDirectory,
-            props.machineReachable, props.machineName, props.machineLastSeenAt, props.invocations, props.invocationHistoryComplete]);
+            props.machineReachable, machineLabel, props.machineLastSeenAt, props.invocations, props.invocationHistoryComplete]);
     // One dominant action per state (UX §1, §3.3): the lifecycle owner resolves it, every other eligible
     // action stays secondary. A failed Run leads with Run again next to its failure, or with the Machine
     // setting its typed refusal names when running again unchanged would fail the same way.
@@ -1109,9 +1117,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         machineReachable: props.machineReachable,
         machineName: props.machineName ?? props.run.machineId,
         machineStatus: props.machineStatus,
+        approvalOnly: props.run.state === 'running' && coverage.approvalOnly,
         // A live Run whose own outcome is not a hold keeps its calm mark even when a separate item asks for attention.
         inAttentionWindow: isTerminalWorkflowRunState(props.run.state) ? props.run.attentionRequired : workflowRunOutcomeIsAttention({
-            ...props.run, cancelRequested: props.cancelRequested,
+            ...props.run, cancelRequested: props.cancelRequested, coverage,
             inAttentionWindow: props.run.attentionRequired === true || attentionRows.length > 0,
         }),
         outcome: props.run.state === 'succeeded' && coverage.knownFailure ? 'completed_with_failures' : undefined,
@@ -1157,9 +1166,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     ? attentionRows.reduce((count, row) => count + (row.lifecycle === 'waiting_for_review' && !attentionWaitsForYou(row) ? 1 : 0), 0)
                     : undefined,
             },
-            ...(props.machineReachable === undefined && props.machineName == null ? {} : {
+            ...(machineLabel === null || (props.machineReachable === undefined && props.machineName == null) ? {} : {
                 machine: {
-                    name: props.machineName ?? props.run.machineId,
+                    name: machineLabel,
                     reachable: props.machineReachable,
                     status: props.machineStatus,
                 },
@@ -1208,7 +1217,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // Only the server's own terminal-transition instant ends the range; `updatedAt` also moves for
     // later custody and delivery bookkeeping, so it never stands in for a finish.
     const finishedAtMs = props.run.finishedAt == null ? Number.NaN : Date.parse(props.run.finishedAt);
-    const originLabel = formatWorkflowRunOriginLabel(props.run.origin);
+    const replay = props.replay;
+    const isReplay = replay !== undefined;
+    const onOpenSourceRun = props.onOpenSourceRun;
+    const openReplaySource = React.useMemo(() => replay === undefined || onOpenSourceRun === undefined
+        ? undefined : () => onOpenSourceRun(replay.sourceRunId), [replay, onOpenSourceRun]);
+    const originLabel = formatWorkflowRunOriginLabel(props.run.origin, props.originConversationTrigger);
     const sourceSessionId = props.run.origin.kind === 'direct'
         ? props.run.origin.originSessionId ?? null
         : null;
@@ -1217,6 +1231,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const openOrigin = React.useMemo(() => sourceSessionId === null || onOpenSession === undefined ? undefined
         : () => onOpenSession(sourceSessionId), [onOpenSession, sourceSessionId]);
     const headerMeta = React.useMemo((): PageHeaderMetaFact[] => [
+        ...(isReplay ? [{ key: 'replay', text: t('workflows.map.replayed'), testID: `${testIDPrefix}-replayed`,
+            ...(openReplaySource === undefined ? {} : { onPress: openReplaySource }) }] : []),
         // A Run you started yourself is the default and says nothing; a schedule or a session is
         // the distinguishing fact. "Started directly · … · Started 12:00" said "started" twice.
         ...(props.run.origin.kind === 'direct' && !props.run.origin.originSessionId ? []
@@ -1230,7 +1246,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             ? [{ key: 'time', text: t('workflows.run.timeRange', { start: formatAsOfTime(startedAtMs), end: formatAsOfTime(finishedAtMs, startedAtMs) }) }]
             : [{ key: 'time', text: t('workflows.run.startedAt', { time: formatAsOfTime(startedAtMs) }) }]),
         ...(props.rolesChangedForRun ? [{ key: 'roles', text: t('workflows.run.rolesChangedForRun') }] : []),
-    ], [finishedAtMs, openOrigin, originLabel, props.machineName, props.machineNamePending, props.rolesChangedForRun, startedAtMs, testIDPrefix]);
+    ], [finishedAtMs, isReplay, openReplaySource, openOrigin, originLabel, props.machineName, props.machineNamePending, props.rolesChangedForRun, startedAtMs, testIDPrefix]);
     const embeddedHeaderMeta = React.useMemo(
         () => headerMeta.filter(fact => !fact.pending).map((fact) => ({ key: fact.key, text: fact.text, ...(fact.testID === undefined ? {} : { testID: fact.testID }) })),
         [headerMeta],
@@ -1252,8 +1268,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             invocation: selectedInvocation,
             progress: props.selectedInvocationProgress ?? null,
             recoveryAvailability: props.selectedInvocationRecoveryAvailability ?? null,
-            ...(props.machineReachable === undefined ? {} : { machine: {
-                name: props.machineName ?? props.run.machineId, reachable: props.machineReachable,
+            ...(machineLabel === null || props.machineReachable === undefined ? {} : { machine: {
+                name: machineLabel, reachable: props.machineReachable,
                 lastSeenAt: props.machineLastSeenAt ?? null,
             } }),
             machineHomeDirectory: props.workspaceHomeDirectory ?? null,
@@ -1263,7 +1279,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         return props.preparedRecovery === undefined || props.preparedRecovery === projected.preparedRecovery
             ? projected
             : { ...projected, preparedRecovery: props.preparedRecovery };
-    }, [failurePresentation, props.invocationHistoryComplete, props.invocations, props.machineLastSeenAt, props.machineName, props.machineReachable, props.preparedRecovery, props.run, selectedInvocation, props.selectedInvocationProgress, props.selectedInvocationRecoveryAvailability, props.workspaceHomeDirectory]);
+    }, [failurePresentation, props.invocationHistoryComplete, props.invocations, props.machineLastSeenAt, machineLabel, props.machineReachable, props.preparedRecovery, props.run, selectedInvocation, props.selectedInvocationProgress, props.selectedInvocationRecoveryAvailability, props.workspaceHomeDirectory]);
     const selectedWorkspace = recovery.workspace;
     const workspaceSourceBlockLabel = selectedWorkspace?.sourceBlockId === null
         || selectedWorkspace?.sourceBlockId === undefined
@@ -1391,24 +1407,28 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const compactActions = phonePage || (detailsPaneAvailable && props.selectedInvocationId !== null);
     // Run workflow again never folds where the state shows it as its action (07 §6.1, M15): a failed Run (the
     // way forward beside the failure) and, on a phone page's own row, a Completed one with a result to open.
-    // Beside an open details pane the header keeps one action slot on the title's line in every state, so the
-    // completion moment never moves it (FIN-DESIGN-ACCEPT-2 F2): there Run workflow again and Pause at boundary
-    // are `⋯` entries, never both, and Open result or Stop holds the slot.
     const besidePane = compactActions && !phonePage;
     const runAgainIsStateAction = primaryAction === 'run_again' || props.run.state === 'failed'
         || (terminalOutcome?.kind === 'open_result' && !besidePane);
     const runAgainFolded = compactActions && runAgainAction !== null && !runAgainIsStateAction;
     const anotherRoundFolded = compactActions && anotherRoundAction !== null;
-    const pauseFolded = besidePane && props.run.availability.pause && props.onPause !== undefined;
     const secondaryElements = [resumeAction, runAgainFolded ? null : runAgainAction, anotherRoundFolded ? null : anotherRoundAction, outcomeAction,
         remedyAction]
         .filter((element) => element !== null && element !== primaryElement);
     const sourceFolded = phonePage;
-    // The open Wait-for-you card offers Stop beside Continue, so the run's own Stop waits in ⋯ meanwhile: the page
-    // shows Stop once (U8 R5 A6). With no card open the header keeps it.
+    const dockStep = activeAttentionIndexRows[0]?.invocation;
+    const dockRequest = dockStep && approvalPresentation.byInvocationId.get(dockStep.id);
+    const opensPermissionSession = visiblePermissionHold !== null && props.onOpenSession !== undefined;
+    // The phone's dock already opens this Hold when it has no separate Session or approval to open.
+    const dockOpensCurrentWork = phoneDock && currentWork?.id === dockStep?.id
+        && !opensPermissionSession && !(dockRequest && props.onOpenPublicationRequest);
+    const showCurrentWork = !isTerminalWorkflowRunState(props.run.state)
+        && (!sourceFolded || (currentWork !== null && !dockOpensCurrentWork));
+    const showViewActions = !sourceFolded || showCurrentWork;
+    const showViewSwitch = navigationShown || showViewActions;
     const stopAvailable = props.run.availability.cancel && props.onCancel !== undefined;
-    const stopFolded = stopAvailable && props.renderReviewCard !== undefined && selectedInvocation != null
-        && selectedInvocation.lifecycle === 'waiting_for_review' && attentionWaitsForYou(selectedInvocation);
+    // The Wait card owns the paired Stop while it can act. During an exact read the Run header keeps Stop.
+    const stopInReview = stopAvailable && props.reviewOffersRunStop === true;
     const stopLabel = props.pendingControl === 'cancel' ? t('workflows.run.stopping')
         : props.cancelRequested === true ? t('workflows.run.stopAgain') : t('workflows.run.stop');
     const stateMenuActions: ItemAction[] = [
@@ -1416,9 +1436,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             icon: 'play' as const, onPress: onRunAgain }] : []),
         ...(anotherRoundFolded && onAnotherRound ? [{ id: `${testIDPrefix}-another-round`, title: t('workflows.start.anotherRound'),
             icon: 'arrows-clockwise' as const, disabled: operationPending, onPress: onAnotherRound }] : []),
-        ...(pauseFolded && props.onPause ? [{ id: `${testIDPrefix}-pause`, title: t('workflows.run.pauseAtBoundary'),
-            icon: 'pause-circle' as const, disabled: operationPending, onPress: props.onPause }] : []),
-        ...(stopFolded && props.onCancel ? [{ id: `${testIDPrefix}-cancel`, title: stopLabel, icon: 'stop' as const,
+        ...(stopInReview && props.onCancel ? [{ id: `${testIDPrefix}-cancel`, title: stopLabel, icon: 'stop' as const,
             destructive: true, disabled: operationPending, onPress: props.onCancel }] : []),
         ...(sourceFolded && props.sourceAction ? [{ id: `${testIDPrefix}-${props.sourceAction.kind}-workflow`,
             title: props.sourceAction.kind === 'edit' ? t('workflows.run.editWorkflow') : t('workflows.run.openWorkflow'),
@@ -1433,7 +1451,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         <>{phonePage ? [primaryElement, ...secondaryElements] : [...secondaryElements, primaryElement]}</>
     );
 
-    const stopControl = stopAvailable && !stopFolded ? (
+    const stopControl = stopAvailable && !stopInReview ? (
         // Stop is bordered and neutral: a healthy run is never tinted (07 §3).
         <ToolbarButton
             key="stop"
@@ -1449,14 +1467,14 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             size="md"
         />
     ) : null;
-    // A phone page's controls start at the row's leading edge, so Stop leads them there: Pause at boundary
-    // and Resume differ in width and would otherwise push Stop across the spot just tapped. The header's
-    // controls end at its trailing edge, where Stop is last.
+    // Keep Stop fixed on an active phone Run when Pause at boundary changes to Resume.
+    // A resumable interruption starts with its primary Continue action.
+    const stopLeads = phonePage && !(props.run.state === 'interrupted' && primaryAction === 'resume');
     const stateControls = (
         <>
-            {phonePage ? stopControl : null}
+            {stopLeads ? stopControl : null}
             {outcomeActions}
-            {props.run.availability.pause && props.onPause !== undefined && !pauseFolded ? (
+            {props.run.availability.pause && props.onPause !== undefined ? (
                 // Pause is the quiet one beside the bordered Stop (lab run-A): two outlines side by side would
                 // say the two are equals. It reads what it does, "Pause at boundary" (07 §2.3 item 6).
                 <SectionActionButton
@@ -1468,7 +1486,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     title={t('workflows.run.pauseAtBoundary')}
                 />
             ) : null}
-            {phonePage ? null : stopControl}
+            {stopLeads ? null : stopControl}
         </>
     );
     const overflowControl = menuActions.length === 0 ? null : (
@@ -1486,7 +1504,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         || (onRunAgain !== undefined && !runAgainFolded) || (onAnotherRound !== undefined && !anotherRoundFolded)
         || (terminalOutcome !== null && (terminalOutcome.kind !== 'result_absent' || props.view !== 'steps' || resultIsReview))
         || (props.run.availability.pause && props.onPause !== undefined)
-        || (stopAvailable && !stopFolded);
+        || (stopAvailable && !stopInReview);
     const pageStateControls = phone && props.embedded !== true && hasStateControls;
     const runControls = (
         <View style={[styles.headerControls, outcomeUndecided ? styles.headerControlsHeld : null]}>
@@ -1633,6 +1651,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                             {formatQuietSkippedRunRowSubtitle({
                                 skippedReason: props.run.skippedReason ?? props.run.errorCode,
                                 skippedSummary: resolvedSkippedSummary,
+                                observedAgentTurns: props.run.observedAgentTurns,
                                 sessionPlacement: props.sessionPlacement,
                                 machineLabel: props.machineName,
                             })}
@@ -1664,10 +1683,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 {props.runAgainStatus}
                 {/* The durable receipt, so the request survives its own
                     transport and names what it is waiting on. */}
-                {props.cancelRequested === true && !isTerminalWorkflowRunState(props.run.state) ? (
+                {machineLabel !== null && props.cancelRequested === true && !isTerminalWorkflowRunState(props.run.state) ? (
                     <Text testID={`${testIDPrefix}-cancel-requested`} style={styles.provenance}>
                         {t('workflows.run.stopRequested', {
-                            machine: props.machineName ?? props.run.machineId,
+                            machine: machineLabel,
                         })}
                     </Text>
                 ) : null}
@@ -1765,17 +1784,6 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                             ) : null}
                             {activeAttentionIndexRows.map(({ invocation, members, waitKind }) => {
                                 const request = approvalPresentation.byInvocationId.get(invocation.id);
-                                if (request && props.onOpenPublicationRequest) return (
-                                    <WorkflowRunPublicationRequestRow
-                                        key={invocation.id}
-                                        testID={`${testIDPrefix}-needs-you-request-${request.artifactId}`}
-                                        artifactId={request.artifactId}
-                                        serverId={props.serverId}
-                                        // Two invitations share one Action title; the item each belongs to tells them apart.
-                                        context={formatMapOccurrence(derivedStructure.get(invocation.id)?.occurrence ?? [])}
-                                        onOpen={() => props.onOpenPublicationRequest?.(request.href)}
-                                    />
-                                );
                                 const step = invocationLabel(invocation) ?? t('workflows.contentUnavailable');
                                 const reviewing = members.some((member) => member.id === props.selectedInvocationId);
                                 const entry = derivedStructure.get(invocation.id);
@@ -1788,6 +1796,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                                 return (
                                     <Item
                                         key={invocation.id}
+                                        testID={`${testIDPrefix}-needs-you-step-${invocation.id}`}
                                         // Under "Needs you" a Wait for you is named by its step: the heading already says it waits for
                                         // the person (U8 R4 A1). A held result still says it waits for a review.
                                         title={invocation.lifecycle !== 'waiting_for_review' || attentionWaitsForYou(invocation) ? step
@@ -1797,7 +1806,15 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                                         icon={<Icon name="hand" size={ICON_SIZE.sm} color={theme.colors.state.warning.foreground} />}
                                         showChevron={false}
                                         selected={reviewing}
-                                        rightElement={reviewing
+                                        rightElement={request && props.onOpenPublicationRequest ? (
+                                            <ToolbarButton
+                                                testID={`${testIDPrefix}-needs-you-${invocation.id}`}
+                                                onPress={() => props.onOpenPublicationRequest?.(request.href)}
+                                                label={t('inbox.work.detail.openApproval')}
+                                                accessibilityLabel={`${t('inbox.work.detail.openApproval')}: ${step}`}
+                                                size="md"
+                                            />
+                                        ) : reviewing
                                             // The open review is a state of the selected row, not a second button (lab 1105 R1).
                                             ? <Text testID={`${testIDPrefix}-needs-you-${invocation.id}`} variant="body"
                                                 style={{ color: theme.colors.text.secondary }}>{t('workflows.run.reviewing')}</Text>
@@ -1837,13 +1854,13 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 workflowFailureCode={props.run.errorCode}
                 openedFromHeader={resultIsReview}
                 testID={`${testIDPrefix}-review`} style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge,
-                    phone && !navigationShown && sourceFolded && isTerminalWorkflowRunState(props.run.state) ? styles.sectionBeforeView : null]} /> : null}
+                    phone && !showViewSwitch ? styles.sectionBeforeView : null]} /> : null}
 
             {/* The view switch: Map · Steps · Activity (07 §2.1, §3 control table). `flow` stays the
                 route's view id; the person reads the one map as Map. */}
             {/* A phone keeps its pages in the bottom bar and folds a settled Run's source action into ⋯: with neither
                 here, the row is absent rather than an empty band above the view. */}
-            {!navigationShown && sourceFolded && isTerminalWorkflowRunState(props.run.state) ? null : (
+            {showViewSwitch ? (
             <View testID={`${testIDPrefix}-view-switch`} style={[styles.viewSwitch, phone ? styles.viewSwitchPhone : styles.viewSwitchOnMark]}>
                 {/* A phone's pages usually live in the bottom bar; no wrapper, so an absent strip leaves no gap. */}
                 {phone ? <WorkflowPageNavigation navigation={navigation} phone
@@ -1854,12 +1871,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                         onSelect={selectNavigation} />
                 </View>}
                 {/* A phone folds the source action into ⋯, so a settled Run's phone page has no row here to reserve. */}
-                {sourceFolded && isTerminalWorkflowRunState(props.run.state) ? null : <View style={[styles.viewActions, phone ? styles.viewActionsPhone : styles.viewActionsTrailing]}>
+                {showViewActions ? <View style={[styles.viewActions, phone ? styles.viewActionsPhone : styles.viewActionsTrailing]}>
                     {/* A quiet way back to what is happening now; the source action stays the bordered one (lab run-A). */}
-                    {isTerminalWorkflowRunState(props.run.state) ? null : <SectionActionButton testID={`${testIDPrefix}-show-current-work`}
+                    {showCurrentWork ? <SectionActionButton testID={`${testIDPrefix}-show-current-work`}
                         title={t('workflows.run.showCurrentWork')} icon="target"
                         disabled={currentWork === null}
-                        onPress={(event) => { if (currentWork !== null) selectInvocation(currentWork.id, event); }} />}
+                        onPress={(event) => { if (currentWork !== null) selectInvocation(currentWork.id, event); }} /> : null}
                     {sourceFolded ? null : props.sourceAction ? <ToolbarButton
                         testID={`${testIDPrefix}-${props.sourceAction.kind}-workflow`}
                         label={props.sourceAction.kind === 'edit' ? t('workflows.run.editWorkflow') : t('workflows.run.openWorkflow')}
@@ -1875,9 +1892,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                         onPress={props.onSaveAsWorkflow} disabled={props.saveAsWorkflowPending === true}
                         busy={props.saveAsWorkflowPending === true}
                     /> : null}
-                </View>}
+                </View> : null}
             </View>
-            )}
+            ) : null}
         </View>
     );
 
@@ -1955,8 +1972,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             waitPrompt: selectedDetail.waitPrompt,
             workspaceSourceLabel,
             cause: selectedInvocationCause,
-            machine: props.machineReachable === undefined ? null : {
-                name: props.machineName ?? props.run.machineId,
+            machine: machineLabel === null || props.machineReachable === undefined ? null : {
+                name: machineLabel,
                 reachable: props.machineReachable,
             },
             operationPending,
@@ -2055,11 +2072,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         selectedDetail.waitPrompt,
         selectedInvocation?.lifecycle,
         selectedInvocationCause,
-        props.machineName,
+        machineLabel,
         props.machineReachable,
         props.serverId,
         props.run.id,
-        props.run.machineId,
         selectInvocation,
         testIDPrefix,
         workspaceSourceLabel,
@@ -2152,14 +2168,16 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                                 </Text>
                             </View>
                         )}
-                        <View style={styles.detailRow}>
-                            <Text style={styles.detailKey}>{t('workflows.run.technical.machine')}</Text>
-                            <Text testID={`${testIDPrefix}-machine`} style={styles.detailValue} numberOfLines={1} selectable>
-                                {props.machineName ?? props.run.machineId}
-                            </Text>
-                        </View>
+                        {props.run.machineId === null ? null : (
+                            <View style={styles.detailRow}>
+                                <Text style={styles.detailKey}>{t('workflows.run.technical.machine')}</Text>
+                                <Text testID={`${testIDPrefix}-machine`} style={styles.detailValue} numberOfLines={1} selectable>
+                                    {machineLabel}
+                                </Text>
+                            </View>
+                        )}
                         {/* The name identifies; the exact id still distinguishes. */}
-                        {props.machineName === undefined
+                        {props.run.machineId === null || props.machineName === undefined
                             || props.machineName === null
                             || props.machineName === props.run.machineId ? null : (
                             <View style={styles.detailRow}>
@@ -2223,6 +2241,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 reviewerStatuses={reviewerStatuses}
                 invocationStatusContext={invocationStatusContext}
                 notStartedLabel={notStartedLabel}
+                {...(replay === undefined ? {} : { reusedInvocations: replay.reused })}
                 definition={props.definition} invocations={props.invocations} structure={derivedStructure}
                 flowProjection={flowProjection ?? undefined} flowRunStates={flowRunStates}
                 progressById={structureProgressById}
@@ -2307,6 +2326,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     agentMarkForNode={agentMarkForNode}
                     {...(notStartedLabel === undefined ? {} : { notStartedLabel })}
                     {...(flowRunStates === undefined ? {} : { runStates: flowRunStates })}
+                    {...(replay === undefined ? {} : { reusedInvocations: replay.reused })}
                     runSucceeded={props.run.state === 'succeeded' && props.invocationHistoryComplete === true}
                 /></View>
             </> : <WorkflowInvocationLoading testID={`${testIDPrefix}-invocations-loading`} rowInsetStyle={invocationRowInset} />}
@@ -2331,8 +2351,6 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         },
     }), [hideWorkflowLabel, showWorkflowLabel, runMarkColor, runName, runPaneState]);
 
-    const dockStep = activeAttentionIndexRows[0]?.invocation;
-    const opensPermissionSession = visiblePermissionHold !== null && props.onOpenSession !== undefined;
     const dockProgress = phoneDock && !opensPermissionSession && dockStep?.lifecycle === 'waiting_for_review'
         ? structureProgressById?.get(dockStep.id) : undefined;
     const dockWait = dockStep && dockProgress?.wait ? projectWorkflowWaitV1({ index: dockStep, progress: dockProgress }) : null;
@@ -2345,6 +2363,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             actionLabel={opensPermissionSession ? t('runs.openSession') : undefined}
             onReview={(event) => {
                 if (visiblePermissionHold !== null && props.onOpenSession) props.onOpenSession(visiblePermissionHold.sessionId);
+                else if (dockRequest && props.onOpenPublicationRequest) props.onOpenPublicationRequest(dockRequest.href);
                 else if (dockStep) selectInvocation(dockStep.id, event);
             }} onHeight={setDockHeightPx} primary={primaryAction === null} /> : null}
     </View>;

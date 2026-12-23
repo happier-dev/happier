@@ -1,4 +1,5 @@
 {
+  "plugins.gitlab.actions.readMergeRequestStatus": "Read GitLab merge request status",
   "plugins.triage.sourceSettings.failure.authentication": "The connected account is no longer authorized. Reconnect it in Connected Accounts.",
   "plugins.triage.sourceSettings.failure.permission": "The connected account cannot see this scope. Grant it access at the provider.",
   "plugins.triage.sourceSettings.failure.rateLimit": "The provider is rate limiting this account. Try again shortly.",
@@ -260,6 +261,7 @@
   "plugins.gitlab.ui.tabs.overview": "Overview",
   "plugins.gitlab.ui.tabs.pipelines": "Pipelines",
   "plugins.gitlab.ui.tabs.reviews": "Reviews",
+  "plugins.gitlab.ui.tabs.review": "Review",
   "plugins.gitlab.ui.tabs.workSessions": "Work Sessions",
   "plugins.gitlab.ui.publication.loading": "Reading proposed review comments…",
   "plugins.gitlab.ui.publication.proposalsFailed": "Proposed review comments are unavailable",
@@ -399,5 +401,17 @@
   "plugins.triage.reviewSkip.authors.bot": "bots",
   "plugins.triage.reviewSkip.authors.unsupported": "other accounts",
   "plugins.triage.reviewSkip.reviewAnyway": "Review anyway",
-  "plugins.triage.reviewSkip.editAutomation": "Edit the automation"
+  "plugins.triage.reviewSkip.editAutomation": "Edit the automation",
+  "plugins.gitlab.actions.listProjects": "List GitLab projects",
+  "plugins.gitlab.actions.listDeployments": "List GitLab deployments",
+  "plugins.gitlab.actions.readMergeRequestOrIssue": "Read one GitLab merge request or issue",
+  "plugins.gitlab.actions.listNotes": "Read a GitLab note page",
+  "plugins.gitlab.actions.refreshOverview": "Refresh a GitLab overview",
+  "plugins.gitlab.actions.listActivityEvents": "Read a GitLab activity event page",
+  "plugins.gitlab.actions.listDiscussions": "Read a GitLab discussion page",
+  "plugins.gitlab.actions.readApprovals": "Read the GitLab approvals of a merge request",
+  "plugins.gitlab.actions.listPipelines": "Read a GitLab pipeline page",
+  "plugins.gitlab.actions.listChangedFiles": "Read a GitLab changed-file page",
+  "plugins.gitlab.actions.readRawDiff": "Read a GitLab raw diff",
+  "plugins.gitlab.actions.prepareReviewWorkspace": "Prepare a GitLab merge-request review workspace"
 }

@@ -24,8 +24,8 @@ import {
     type UiSurfaceNetworkOriginV1,
 } from '@happier-dev/protocol/plugins/ui';
 import { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
-import { COPIED_STOCK_MEDIA_V1, UNSPLASH_PHOTO_IMAGE_ORIGIN_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
-import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/render-actions';
+import { COPIED_STOCK_MEDIA_V1, KLIPY_GIF_IMAGE_ORIGINS_V1, UNSPLASH_PHOTO_IMAGE_ORIGIN_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
+import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 
 import type { PluginSurfaceTarget, SurfaceContext, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -53,6 +53,7 @@ import { BrowserFrameLoading } from '@/components/browser/frame/BrowserFrameLoad
 import type { SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { createInlineHostedHtmlSecurityPolicy } from '@/components/browser/adapters/HostedPluginTargetSecurity';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import {
     createPluginSurfaceContext,
@@ -96,8 +97,10 @@ const INLINE_DOCUMENT_SANDBOX: PluginHostedWebSandboxPolicy = Object.freeze({
     scripts: true, sameOrigin: false, popups: false, topNavigation: false, mixedContent: false,
 });
 const INLINE_DOCUMENT_MESSAGES = Object.freeze(['ready', 'error', 'heightChanged', 'hostApi']);
+const POSTED_GIF_PRIVACY_KEYS = ['askBeforeLoadingExternalGifs'] as const;
 const DESIGN_GENERATED_IMAGE_ORIGINS = Object.freeze([
     UNSPLASH_PHOTO_IMAGE_ORIGIN_V1,
+    ...KLIPY_GIF_IMAGE_ORIGINS_V1,
     ...Object.values(COPIED_STOCK_MEDIA_V1).flatMap(source => source.previewOrigins),
 ]);
 
@@ -466,6 +469,8 @@ export function PluginHostedWebPane(props: Readonly<{
         machineConnectionPending?: SurfaceContext['machineConnectionPending'];
         machineExecutionReady?: SurfaceContext['machineExecutionReady'];
         requesterExecutionReady?: SurfaceContext['requesterExecutionReady'];
+        /** Identity of the mounted media source readiness projection. */
+        postedGifMediaRevision?: object;
     }>;
     /**
      * The mounted host's single Account-scoped Data bridge factory. The pane
@@ -610,6 +615,7 @@ export function PluginHostedWebPane(props: Readonly<{
     const isPreparing = React.useCallback(() => artifactCandidatePreparingRef.current === true, []);
     const isCurrentRef = React.useRef(props.isCurrent);
     isCurrentRef.current = props.isCurrent;
+    const followsIntrinsicHeight = props.onIntrinsicHeightChange !== undefined;
     const onIntrinsicHeightChangeRef = React.useRef(props.onIntrinsicHeightChange);
     onIntrinsicHeightChangeRef.current = props.onIntrinsicHeightChange;
     const artifactCurrentnessRef = React.useRef<PluginHostedWebArtifactCurrentness | null>(null);
@@ -624,6 +630,17 @@ export function PluginHostedWebPane(props: Readonly<{
     }, [rendererMount.isCurrent]);
     const surfaceEnvironment = usePluginSurfaceEnvironment(platform);
     const preferredAgent = usePluginSurfacePreferredAgent(props.accountLifetime);
+    const mediaRevision = props.canonicalHostApi?.postedGifMediaRevision;
+    const postedGifScope = mediaRevision && props.accountLifetime?.isCurrent() ? props.accountLifetime.scope : null;
+    const { settings: postedGifPrivacy } = useScopedAccountSettingsValues(postedGifScope, POSTED_GIF_PRIVACY_KEYS,
+        { requireAccepted: true });
+    const postedGifInputs = React.useMemo(() => ({ mediaRevision, scope: postedGifScope, privacy: postedGifPrivacy }),
+        [mediaRevision, postedGifScope, postedGifPrivacy]);
+    const [postedGifContext, setPostedGifContext] = React.useState(() => ({ inputs: postedGifInputs, revision: 0 }));
+    if (postedGifContext.inputs !== postedGifInputs) {
+        setPostedGifContext({ inputs: postedGifInputs, revision: postedGifContext.revision + 1 });
+    }
+    const postedGifRevision = postedGifScope ? postedGifContext.revision : undefined;
     const policyContext = React.useMemo(() => createPluginUiPolicyEvaluationContext(
         props.policyContext,
         {
@@ -665,33 +682,22 @@ export function PluginHostedWebPane(props: Readonly<{
     const [nativeArtifactGoBackCommand, setNativeArtifactGoBackCommand] = React.useState<BrowserFrameNavigationCommand | null>(null);
     const nativeArtifactAdapterUnavailable = nativeArtifactHandle !== null
         && nativeArtifactAdapterUnavailableHandle === nativeArtifactHandle;
+    const nativeArtifactMountInstanceKey = nativeArtifactHandle ? props.mountInstanceKey : undefined;
     React.useLayoutEffect(() => {
-        const adoption = artifactAdoption;
-        const handle = adoption?.handle ?? null;
         setArtifactFrameEnabled(false);
         setNativeArtifactAdapterUnavailableHandle(null);
         setNativeArtifactFrameLoadStateForHandle({ handle: nativeArtifactHandle, state: 'loading' });
         setNativeArtifactHistoryStateForHandle({ handle: nativeArtifactHandle, canGoBack: false });
         setNativeArtifactGoBackCommand(null);
-        if (!handle) return;
+        if (!artifactAdoption?.handle.isCurrent()) return;
 
-        let disposedForTarget = false;
-        const disposeForTarget = () => {
-            if (disposedForTarget) return;
-            disposedForTarget = true;
-            adoption?.dispose();
-        };
-        if (!handle.isCurrent()) {
-            return;
-        }
         setArtifactFrameEnabled(true);
-        return () => {
-            // Target/occurrence replacement owns the consumed handle's normal
-            // teardown. This executes in layout cleanup before a replacement
-            // frame is committed, so stale bytes cannot remain mounted.
-            disposeForTarget();
-        };
-    }, [artifactAdoption, nativeArtifactHandle, occurrenceId, props.mountInstanceKey]);
+        // Hiding a retained tab disconnects its layout effects. The browser
+        // byte lease remains with the parent Artifact adoption owner.
+        if (!nativeArtifactAdoption) return;
+        // The native target releases its attached handle before replacement.
+        return () => nativeArtifactAdoption.dispose();
+    }, [artifactAdoption, nativeArtifactAdoption, nativeArtifactHandle, occurrenceId, nativeArtifactMountInstanceKey]);
     const hasBrowserArtifactSource = browserArtifactHandle?.isCurrent() ?? false;
     const browserArtifactActivationPending = hasBrowserArtifactSource && !artifactFrameEnabled;
     const browserArtifactDocument = browserArtifactHandle && hasBrowserArtifactSource && artifactFrameEnabled
@@ -844,6 +850,7 @@ export function PluginHostedWebPane(props: Readonly<{
                 machineConnectionPending: binding.machineConnectionPending,
                 machineExecutionReady: binding.machineExecutionReady,
                 requesterExecutionReady: binding.requesterExecutionReady,
+                postedGifRevision,
             }),
         });
     }, [
@@ -856,6 +863,7 @@ export function PluginHostedWebPane(props: Readonly<{
         surfaceEnvironment,
         props.accountLifetime,
         preferredAgent,
+        postedGifRevision,
     ]);
     // Collection UI-query messages are meaningful only once the canonical
     // hosted bootstrap exists. A descriptor cannot expose Data by declaring a
@@ -989,6 +997,7 @@ export function PluginHostedWebPane(props: Readonly<{
         occurrenceId,
         handleRequestInstalled,
         accountDataBridgeAllowed,
+        followsIntrinsicHeight,
         surfaceIdentity: bridgeSurfaceIdentityKey,
     }), [
         bridgeNonce,
@@ -1002,6 +1011,7 @@ export function PluginHostedWebPane(props: Readonly<{
         occurrenceId,
         handleRequestInstalled,
         accountDataBridgeAllowed,
+        followsIntrinsicHeight,
         bridgeSurfaceIdentityKey,
     ]);
     const heightReporter = React.useMemo(() => createHostedFrameIntrinsicHeightReporter({
@@ -1063,9 +1073,7 @@ export function PluginHostedWebPane(props: Readonly<{
                 if (state.state === 'ready') lifecycle.markReady();
             },
             onGuestError: () => lifecycle.fail('guest_error'),
-            onHeightChanged: (height) => {
-                if (onIntrinsicHeightChangeRef.current) heightReporter.report(height);
-            },
+            ...(followsIntrinsicHeight ? { onHeightChanged: heightReporter.report } : {}),
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the canonical
         // surface is read through a ref on purpose; the push effect below is its
@@ -1081,6 +1089,7 @@ export function PluginHostedWebPane(props: Readonly<{
         mountedRenderDeclared,
         isPreparing,
         createAccountDataBridge,
+        followsIntrinsicHeight,
         heightReporter,
         isSurfaceCurrent,
         props.accountLifetime,

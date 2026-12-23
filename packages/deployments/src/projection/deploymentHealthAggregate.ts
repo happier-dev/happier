@@ -53,6 +53,14 @@ type Member = Readonly<Pick<DeploymentHealthMemberV1, 'machineId' | 'installatio
 type RankedHealthEvidence = Readonly<Pick<DeploymentHealthRoleEvidenceV1, 'status' | 'reason'>>;
 const key = (machineId: string, role: DeploymentHealthRoleV1) => JSON.stringify([machineId, role]);
 const rank: Record<DeploymentHealthStatusV1, number> = { up: 0, degraded: 2, unknown: 3, down: 4 };
+
+export function readPrimaryDeploymentSavedCheckV1(checks: readonly DeploymentSavedCheckSummaryV1[]) {
+    let primary: DeploymentSavedCheckSummaryV1 | undefined;
+    for (const check of checks) {
+        if (!primary || rank[check.status] > rank[primary.status]) primary = check;
+    }
+    return primary;
+}
 export const DEPLOYMENT_RUNNING_UNVERIFIED_REASON_V1 = 'running_unverified';
 
 /** Current native liveness with no reported readiness check. */
@@ -65,6 +73,7 @@ export function isProductionPrivateProbeUnknownV1(protection: DeploymentEnvironm
     status: DeploymentHealthStatusV1, reason: string | undefined): boolean {
     return protection === 'production' && status === 'unknown' && reason !== undefined
         && reason !== 'coverage_unavailable' && reason !== 'failure_threshold_pending'
+        && reason !== 'private_health_observation_unfinished'
         && reason !== 'private_health_response_denied' && reason !== 'private_health_binding_unavailable';
 }
 
@@ -149,9 +158,10 @@ function roleEvidence(role: DeploymentHealthRoleV1, observation: Observation | u
 
 type ProjectionInput = Readonly<{
     environment: DeploymentEnvironmentHeaderV1;
-    targetLink: DeploymentTargetLinkHeaderV1;
+    targetLink: DeploymentTargetLinkHeaderV1 | null;
     observations: readonly Observation[];
     savedChecks?: readonly DeploymentSavedCheckObservationV1[];
+    savedChecksUnavailable?: boolean;
 }>;
 
 export function projectDeploymentHealthAggregateV1(input: ProjectionInput,
@@ -171,27 +181,28 @@ export function deploymentHealthSavedCheckCauseV1(aggregate: DeploymentEnvironme
  * finite re-observation before it can recover, whereas order/carrier edits
  * preserve the same admitted member facts.
  */
-export function projectDeploymentHealthFactsV1({ environment, targetLink, observations, savedChecks }: ProjectionInput,
+export function projectDeploymentHealthFactsV1({ environment, targetLink, observations, savedChecks, savedChecksUnavailable }: ProjectionInput,
     previous?: DeploymentEnvironmentHealthAggregateV1): Readonly<{
         aggregate: DeploymentEnvironmentHealthAggregateV1;
         leadingCause: DeploymentHealthLeadingCauseV1 | null;
     }> {
-    if (targetLink.environmentId !== environment.id || targetLink.id !== environment.runtimeTargetLinkId) {
+    const targetLinkId = targetLink?.id ?? null;
+    if ((targetLink && targetLink.environmentId !== environment.id) || targetLinkId !== (environment.runtimeTargetLinkId ?? null)) {
         throw new Error('deployment_health_target_mismatch');
     }
     const selected = new Map<string, Member>();
-    for (const member of targetLink.members) {
+    for (const member of targetLink?.members ?? []) {
         if (member.state === 'active') selected.set(member.machineId, {
             machineId: member.machineId, installationId: member.installationId, roles: ['runtime'],
         });
     }
-    if (environment.ingress?.kind === 'edgeCaddy') {
+    if (targetLink && environment.ingress?.kind === 'edgeCaddy') {
         const machineId = environment.ingress.edgeMachineId;
         const runtime = selected.get(machineId);
         selected.set(machineId, runtime ? { ...runtime, roles: ['runtime', 'edge'] } : { machineId, roles: ['edge'] });
     }
     const members = [...selected.values()].sort((a, b) => a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0);
-    const prior = previous?.environmentId === environment.id && previous.targetLinkId === targetLink.id ? previous : undefined;
+    const prior = previous?.environmentId === environment.id && previous.targetLinkId === targetLinkId ? previous : undefined;
     const priorMembers = new Map(prior?.members.map(member => [member.machineId, member]));
     const sameMembership = prior !== undefined && prior.members.length === members.length
         && members.every((member, index) => sameMember(member, prior.members[index]));
@@ -202,7 +213,7 @@ export function projectDeploymentHealthFactsV1({ environment, targetLink, observ
         const identity = key(observation.machineId, observation.role);
         supplied.add(identity);
         const member = selected.get(observation.machineId);
-        if (!member || observation.environmentId !== environment.id || observation.targetLinkId !== targetLink.id
+        if (!targetLink || !member || observation.environmentId !== environment.id || observation.targetLinkId !== targetLink.id
             || observation.targetLinkRevision !== targetLink.revision || !member.roles.includes(observation.role)
             || (member.installationId !== undefined && observation.installationId !== member.installationId)) continue;
         if (!('services' in observation) && observation.source.kind === 'privateProbe'
@@ -275,12 +286,7 @@ export function projectDeploymentHealthFactsV1({ environment, targetLink, observ
             : down > 0 || degraded > 0 || expectedStop ? 'degraded' : unknown > 0 ? 'unknown' : 'up';
     const environmentSavedChecks = savedChecks?.flatMap(({ environmentId, ...check }): DeploymentSavedCheckSummaryV1[] =>
         environmentId === environment.id ? [check] : []);
-    let primarySavedCheck: DeploymentSavedCheckSummaryV1 | undefined;
-    for (const check of environmentSavedChecks ?? []) {
-        if (!primarySavedCheck || rank[check.status] > rank[primarySavedCheck.status]) {
-            primarySavedCheck = check;
-        }
-    }
+    let primarySavedCheck = readPrimaryDeploymentSavedCheckV1(environmentSavedChecks ?? []);
     const priorPrimary = prior?.primarySavedCheck;
     const samePrimary = priorPrimary === primarySavedCheck || Boolean(priorPrimary && primarySavedCheck
         && priorPrimary.sourceInstanceId === primarySavedCheck.sourceInstanceId
@@ -302,16 +308,19 @@ export function projectDeploymentHealthFactsV1({ environment, targetLink, observ
                 && check.name === other.name && check.status === other.status;
         }));
     // A subject check proves a failure for the Environment, not for any particular Machine.
-    const status = failingSavedChecks && runtimeStatus !== 'down' ? 'degraded' : runtimeStatus;
+    const observedStatus = !targetLink && primarySavedCheck ? primarySavedCheck.status : runtimeStatus;
+    const status = failingSavedChecks && runtimeStatus !== 'down' ? 'degraded'
+        : observedStatus === 'up' && savedChecksUnavailable ? 'unknown' : observedStatus;
     const aggregate = prior && prior.protection === environment.protection && prior.status === status && prior.down === down
-        && samePrimary && sameFailures
+        && samePrimary && sameFailures && prior.savedChecksUnavailable === (savedChecksUnavailable || undefined)
         && rows.length === prior.members.length && rows.every((member, index) => member === prior.members[index]) ? prior : {
-        v: 1, environmentId: environment.id, targetLinkId: targetLink.id, protection: environment.protection,
+        v: 1, environmentId: environment.id, targetLinkId, protection: environment.protection,
         status, n, down, degraded, unknown, members: rows,
         ...(expectedStop ? { expectedDown: 'stop' } : {}),
         ...(primarySavedCheck ? { primarySavedCheck: samePrimary ? priorPrimary : primarySavedCheck } : {}),
         ...(failingSavedChecks ? { failingSavedChecks: sameFailures ? before : failingSavedChecks } : {}),
         affectedMachineIds: rows.filter(member => member.status !== 'up').map(member => member.machineId),
+        ...(savedChecksUnavailable === true ? { savedChecksUnavailable: true } : {}),
         edgeUnreachable, authoritativeRecovery: status === 'up',
     } satisfies DeploymentEnvironmentHealthAggregateV1;
     // The workload's own admitted service evidence leads before a saved endpoint check.

@@ -103,9 +103,10 @@ export type FieldTextInputProps = Readonly<{
     leading?: React.ReactNode;
     /**
      * `document`: long prose edited in place (a role's instructions) as a soft filled card at reading
-     * size that grows with its text. Default `field`: the bordered box of a row's control.
+     * size that grows with its text. `inline`: a short value typed inside a sentence (a time), as a pill like the
+     * sentence's choices. Default `field`: the bordered box of a row's control.
      */
-    presentation?: 'field' | 'document';
+    presentation?: 'field' | 'document' | 'inline';
 }>;
 
 /**
@@ -224,16 +225,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                 </View> : props.trailing}
                 // App callers pass React Native layout styles; the shared box keeps its anatomy under them.
                 style={props.style as HappierFieldTextBoxProps['style']}
-                error={error ? (
-                    <Text
-                        testID={props.testID ? `${props.testID}.error` : undefined}
-                        accessibilityRole="alert"
-                        accessibilityLiveRegion="polite"
-                        style={styles.error}
-                    >
-                        {error}
-                    </Text>
-                ) : undefined}
+                error={error ? <FieldErrorText testID={props.testID ? `${props.testID}.error` : undefined}>{error}</FieldErrorText> : undefined}
             >
                 <TextInput
                     {...{ dataSet: themeSurfaceDataSet('input', 'text', surfaceState) }}
@@ -274,6 +266,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                     {...(grows ? { onContentSizeChange: handleContentSizeChange, scrollEnabled: false } : {})}
                     style={[
                         styles.input,
+                        presentation === 'inline' ? styles.inputInline : null,
                         // The input's text box inside the field box is the shared owner's.
                         inputMetrics,
                         // The mono face is for what is typed (a path, a command); an empty field's placeholder is
@@ -299,6 +292,15 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
     },
 ));
 
+/** A field's refusal: beneath its box, or (a row's field) beneath the row. One look and one live-region announcement. */
+export function FieldErrorText(props: Readonly<{ testID?: string; nativeID?: string; children: React.ReactNode }>) {
+    return (
+        <Text testID={props.testID} nativeID={props.nativeID} accessibilityRole="alert" accessibilityLiveRegion="polite" style={stylesheet.error}>
+            {props.children}
+        </Text>
+    );
+}
+
 /** RN-web passes `textOverflow` to the DOM input; React Native's TextStyle has no such field. */
 const WEB_ONE_LINE_OVERFLOW: Pick<TextStyle, 'color'> & Readonly<{ textOverflow: 'ellipsis' }> = { textOverflow: 'ellipsis' };
 
@@ -307,6 +309,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     dropPlaceholder: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, alignItems: 'center', justifyContent: 'center', gap: theme.space.s4 },
     input: {
         ...Typography.default(),
+    },
+    inputInline: {
+        ...Typography.variant('reading', 'medium'),
     },
     inputMono: {
         ...Typography.mono(),

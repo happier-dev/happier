@@ -1,6 +1,9 @@
 import { z } from '../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '../artifacts/deploymentArtifactKindsV1.js';
 import { DeploymentTargetLinkProviderContentV1Schema } from '../plugins/contributions/deploymentTargetRolesV1.js';
+import { DeploymentTargetLinkMetadataV1Schema } from './deploymentTargetLinkHeaderV1.js';
+import { deploymentStoredContentV1Schema } from './deploymentStoredContentV1.js';
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
 import { readDeploymentArtifactContentV1, type DeploymentArtifactContentReferenceV1,
     type DeploymentArtifactDocumentV1, type DeploymentArtifactReadResultV1 } from './deploymentArtifactContentReferenceV1.js';
@@ -29,3 +32,10 @@ export type DeploymentTargetLinkContentV1 = z.infer<typeof DeploymentTargetLinkC
 export function readDeploymentTargetLinkArtifactV1(reference: DeploymentArtifactContentReferenceV1, artifact: DeploymentArtifactDocumentV1 | null): DeploymentArtifactReadResultV1<z.infer<typeof DeploymentTargetLinkContentV1Schema>> {
     return readDeploymentArtifactContentV1(reference, artifact, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DeploymentTargetLinkContentV1Schema);
 }
+
+export const DeploymentTargetLinkStoredContentV1Schema = lazyZodSchema(() => deploymentStoredContentV1Schema(DeploymentTargetLinkContentV1Schema));
+export type DeploymentTargetLinkStoredContentV1 = z.infer<typeof DeploymentTargetLinkStoredContentV1Schema>;
+export const DeploymentTargetLinkV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetLinkMetadataV1Schema, {
+    content: DeploymentTargetLinkStoredContentV1Schema,
+}));
+export type DeploymentTargetLinkV1 = z.infer<typeof DeploymentTargetLinkV1Schema>;

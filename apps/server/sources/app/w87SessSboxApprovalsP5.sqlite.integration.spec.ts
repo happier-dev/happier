@@ -19,10 +19,10 @@ import { createSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedS
 import { machineSecretGrantStorageKey } from "@/app/deployments/environmentSecretGrantRepository";
 import { encodeSensitiveContentForAtRestStorage } from "@/app/encryption/sensitiveContentAtRestStorage";
 import {
-    eraseHostedMachinesForAccount,
     sealHostedTeardownCopyDataKey,
 } from "@/app/machines/managed/hostedMachineCleanup";
 import { storeOpaquePresetLaunch } from "@/app/machines/managed/managedRows";
+import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { accessSessionSecretGrantsInTx } from "@/app/session/secretGrants/sessionSecretGrants";
 import { writeHistoricalSessionMessageBatchInTx } from "@/app/session/sessionTranscriptWrite";
 import { deriveSessionSystemRecordAddressKeys } from "@/app/session/systemRecords/sessionSystemRecordAddressKeys";
@@ -320,9 +320,9 @@ describe("W87 Server Session Create, Sandbox & Approvals P5 cost contracts", () 
         expect(lastSelectCount).toBe(1);
     });
 
-    it("W8: fans out eraseHostedMachinesForAccount teardown across N=5 hosted sandboxes concurrently while preserving partial-failure pending semantics", async () => {
+    it("W8: fans out Account erasure teardown across N=5 hosted sandboxes concurrently while preserving partial-failure pending semantics", async () => {
         const seedAccountWithSandboxes = async (count: number) => {
-            const account = await db.account.create({ data: { encryptionMode: "plain", status: "disabled" } });
+            const account = await db.account.create({ data: { encryptionMode: "plain" } });
             const secretResourceId = randomUUID();
             await db.savedSecretResource.create({
                 data: {
@@ -330,7 +330,7 @@ describe("W87 Server Session Create, Sandbox & Approvals P5 cost contracts", () 
                     kind: "token", encryptionMode: "plain", revision: 1,
                     storedContent: encodeSensitiveContentForAtRestStorage({
                         contentMode: "plain",
-                        keyPath: ["saved-secret", account.id, secretResourceId],
+                        keyPath: ["storage", "saved_secret_resource", secretResourceId, "v1"],
                         contentSchema: SavedSecretResourceStoredContentV1Schema,
                         content: {
                             t: "plain",
@@ -426,7 +426,7 @@ describe("W87 Server Session Create, Sandbox & Approvals P5 cost contracts", () 
             }) as typeof fetch;
             try {
                 const t0 = performance.now();
-                const settled = await eraseHostedMachinesForAccount(account.id, { HAPPIER_SERVER_IDENTITY_ID: homeId });
+                const settled = (await deleteAccountForErasure({ accountId: account.id })).status === "deleted";
                 return { settled, elapsed: performance.now() - t0, maxInFlight, deletedCount: deleted.size };
             } finally {
                 globalThis.fetch = originalFetch;

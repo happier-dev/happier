@@ -606,7 +606,7 @@ describe('useNewSessionAgentPickerControls', () => {
             const [backendTarget, setBackendTarget] = React.useState<PersistedBackendTargetRefV2>(codex.backendTarget);
             const authoring = useNewSessionAgentAuthoringOptionsState({ agentType: 'codex', backendTargetKey: codex.backendTargetKey,
                 hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,
-                implicitProfileModelSelection: nativeSelection });
+                inheritedStartModel: nativeSelection });
             const picker = useNewSessionAgentPickerControls({
                 useProfiles: false, projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
                 resolvedBackendEntries: [codex, claude], getCompatibleProfileBackendEntries: () => [],

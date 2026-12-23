@@ -173,6 +173,14 @@ RUN pnpm --filter @happier-dev/app run postinstall:real
 COPY apps/cli/src ./apps/cli/src
 COPY apps/cli/assets/bundled-plugin-manifests ./apps/cli/assets/bundled-plugin-manifests
 RUN node apps/ui/scripts/prepareUiBrowserBundles.mjs
+# Use the finite source UI compiler to generate Metro's inventory and locale maps.
+COPY apps/cli/tsconfig.json ./apps/cli/tsconfig.json
+COPY apps/server/scripts/prismaInstallLayout.mjs ./apps/server/scripts/prismaInstallLayout.mjs
+ENV HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY=/repo/apps/ui/.expo/hstack/docker-source-inputs/inputs/inventory.js
+RUN node --conditions=happier-source --import=./packages/cli-common/registerSourceRuntime.mjs \
+    apps/stack/scripts/build/build_source_web_ui.mjs \
+    "{\"repoDir\":\"/repo\",\"outputDir\":\"/repo/apps/ui/.expo/hstack/docker-source-inputs\",\"inventoryPath\":\"$HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY\"}"
+COPY apps/browser-extension/tabGroupStatus.js ./apps/browser-extension/tabGroupStatus.js
 RUN rm -rf apps/ui/dist
 RUN pnpm --filter @happier-dev/app exec expo export --platform web --output-dir dist --max-workers 1
 RUN node apps/ui/tools/voice/webVadAssets.cjs apps/ui/dist
@@ -479,6 +487,7 @@ ENV SENTRY_RELEASE=$SENTRY_RELEASE
 ENV HAPPIER_RELEASE_SOURCE_SHA=$SENTRY_RELEASE
 COPY --from=server-runtime --chown=node:node /repo/node_modules /repo/node_modules
 COPY --from=server-runtime --chown=node:node /repo/scripts/workspaces /repo/scripts/workspaces
+COPY --from=server-runtime --chown=node:node /repo/packages/agent-session-host /repo/packages/agent-session-host
 COPY --from=server-runtime --chown=node:node /repo/packages/analytics /repo/packages/analytics
 COPY --from=server-runtime --chown=node:node /repo/packages/cli-common/windowsCommandInvocation.mjs /repo/packages/cli-common/windowsCommandInvocation.mjs
 COPY --from=server-runtime --chown=node:node /repo/apps/server /repo/apps/server
@@ -501,16 +510,23 @@ COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-disc
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-slack /repo/packages/plugins/channel-slack
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-telegram /repo/packages/plugins/channel-telegram
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channels /repo/packages/plugins/channels
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/cursor /repo/packages/plugins/cursor
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/database-workbench /repo/packages/plugins/database-workbench
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/deploy-cloudflare /repo/packages/plugins/deploy-cloudflare
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/deploy-railway /repo/packages/plugins/deploy-railway
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/deploy-vercel /repo/packages/plugins/deploy-vercel
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/design /repo/packages/plugins/design
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/devin /repo/packages/plugins/devin
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/droid /repo/packages/plugins/droid
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/kiro /repo/packages/plugins/kiro
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/klipy /repo/packages/plugins/klipy
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-agent37 /repo/packages/plugins/machine-agent37
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-daytona /repo/packages/plugins/machine-daytona
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-digitalocean /repo/packages/plugins/machine-digitalocean
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-e2b /repo/packages/plugins/machine-e2b
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-fly /repo/packages/plugins/machine-fly
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-freestyle /repo/packages/plugins/machine-freestyle
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-hetzner /repo/packages/plugins/machine-hetzner
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-maritime /repo/packages/plugins/machine-maritime
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-railway /repo/packages/plugins/machine-railway
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-superserve /repo/packages/plugins/machine-superserve

@@ -113,6 +113,16 @@ describe('useNewSessionCapabilities', () => {
         expect(SpawnCapabilitiesPreviewOutputV1Schema.safeParse(hook.getCurrent().preview).success).toBe(true);
         expect(transport.mock.calls.some(([input]) => isPreviewRequest(input))).toBe(false);
     });
+    it('offers a setup that can start anywhere what the Account carries, and asks no Machine', async () => {
+        await seedPortableCatalogs();
+        const { useSessionAuthoringCapabilitiesChip } = await import('@/components/sessions/authoring/controls/SessionAuthoringCapabilitiesField');
+        const hook = await renderHook(() => useSessionAuthoringCapabilitiesChip({ agentId: 'codex', portableOnly: true,
+            context: { serverId, machineId: null, machineName: null, directory: '' }, value: undefined, onChange: () => {} }));
+        await act(async () => { hook.getCurrent().onIntent?.(); });
+        // Until a list is read the chip only says "Capabilities"; its count means the Account's own list was offered.
+        await vi.waitFor(() => expect(hook.getCurrent().collapsedContentPopover?.label).toMatch(/[1-9]\d* skills? · 1 MCP/));
+        expect(transport.mock.calls.some(([input]) => isPreviewRequest(input))).toBe(false);
+    });
     it('offers only capabilities common to the draft policy contexts on their owning Machines', async () => {
         const policyContexts = [
             { machineId: 'first', directory: '/repo', agentId: 'muse', targetServerId: serverId },
@@ -325,6 +335,32 @@ describe('useNewSessionCapabilities', () => {
         }, { serverId, surface: 'ui', authority: 'present_user' });
         const reason = failure === 'unreachable' ? 'machine_unreachable' : 'invalid_input';
         expect(result).toMatchObject({ ok: false, errorCode: reason, details: { ok: false, reason } });
+    });
+
+    it('refreshes the Machine preview when the draft moves the Agent onto the Controller', async () => {
+        const workspace = { v: 2, kind: 'managed', serverId, workspaceId: 'checkout', managedId: 'guest',
+            controller: { machineId: 'machine-1', installationId: 'installation-1' }, rootPath: '/guest/project' } as const;
+        const detected = { key: 'detected:claude:linear', name: 'linear', transport: 'stdio', authMode: 'none',
+            selected: true, selectable: false, availability: 'readOnly', sourceKind: 'detected', scopeKind: 'providerUser',
+            provider: 'claude', enabled: true, envKeyCount: 0, headerKeyCount: 0, sourcePath: '/home/owner/.claude.json' };
+        transport.mockImplementation(async input => {
+            if (!isPreviewRequest(input)) return previewResponse;
+            const request = DaemonMcpServersPreviewRequestSchema.parse(input.payload);
+            const controller = 'sessionPlacement' in request && request.sessionPlacement !== undefined;
+            return { ...previewResponse, mcp: { ...previewResponse.mcp, detected: controller ? [] : [detected] } };
+        });
+        const { useNewSessionCapabilities } = await import('./useNewSessionCapabilities');
+        const hook = await renderHook(() => {
+            const [selection, setSelection] = React.useState<SessionCapabilitySelectionV1>({});
+            const [onController, setOnController] = React.useState(false);
+            const sessionPlacement = onController ? { kind: 'in_place' as const, workspace, agent: 'controller' as const } : undefined;
+            return { ...useNewSessionCapabilities({ machineId: 'machine-1', directory: '/repo', agentId: 'claude',
+                targetServerId: serverId, sessionPlacement, selection, setSelection }), setOnController };
+        });
+        await act(async () => { hook.getCurrent().demandPreview(); await flushHookEffects(); });
+        expect(hook.getCurrent().preview?.mcp.detected).toMatchObject([{ name: 'linear' }]);
+        await act(async () => { hook.getCurrent().setOnController(true); await flushHookEffects(); });
+        expect(hook.getCurrent().preview?.mcp.detected).toEqual([]);
     });
 
     it('shows pending Project association through the mounted preview Action', async () => {

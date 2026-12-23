@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import * as ReactNative from 'react-native';
 import { router } from 'expo-router';
@@ -32,7 +34,9 @@ async function seedDraft(access: 'owner' | 'view', options: Readonly<{ releasedV
         handleRequest: async path => path === '/v2/account/settings' ? Response.json({ content: { t: 'plain', v: {} }, version: 1 }) : null });
     const draft = { v: 1 as const, state: 'draft' as const, sourceSessionRef: { serverId: home.home.id, sessionId: 'source' },
         releaseArtifactId: 'f77c79f3-beb6-4e4b-8e89-5f3957a48580', content: { v: 1 as const, identity: { name: 'Garden', description: 'Plant care' },
-            instructions: { markdown: 'Grow herbs' }, skills: [], memoryRules: [],
+            startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
             needs: { software: [], connectedAccounts: [], mcpServers: [] } }, candidates: { skills: [], memoryRules: [] } };
     home.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id: draftId, title: 'Garden', isDecrypted: true,
         header: projectBotTemplateArtifactHeaderV1(draft), body: JSON.stringify(draft), access, publicAudience: 'none',

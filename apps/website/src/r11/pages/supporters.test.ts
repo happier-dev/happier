@@ -29,7 +29,7 @@ async function renderWall(response: Response, search = '', pathname = '/supporte
     vi.stubGlobal('fetch', vi.fn(async () => response));
     await import('./supporters.js');
     await vi.waitFor(() => expect(select('[data-wall]')?.innerHTML).toBeTruthy());
-    return { wall: select('[data-wall]'), rows: nodes.get('[data-rows]'), tools: select('[data-wall-tools]'), hero: select('[data-hero-copy]') };
+    return { wall: select('[data-wall]'), rows: nodes.get('[data-rows]'), tools: select('[data-wall-tools]'), hero: select('[data-hero-copy]'), caption: select('[data-wp-cap]') };
 }
 
 it('lists names from the published wall even when the address contains an old sample option', async () => {
@@ -48,11 +48,22 @@ it('says no one has added a name yet when supporters exist but none chose to sho
     expect(more.innerHTML).not.toContain('matches');
 });
 
-it('leaves the list unavailable when the public wall cannot be fetched', async () => {
-    const { wall, rows, tools } = await renderWall(new Response(null, { status: 503 }));
+it.each([
+    ['/supporters', () => new Response(null, { status: 503 })],
+    ['/s/42', () => Response.json({ schemaVersion: 1, total: 'unknown', entries: [] })],
+] as const)('leaves the wall and planet unavailable on %s', async (path, response) => {
+    const { wall, rows, tools, caption } = await renderWall(response(), '', path);
     expect(wall?.innerHTML).toContain('unavailable');
     expect(rows).toBeUndefined();
     expect(tools?.innerHTML).toBe('');
+    expect(caption?.innerHTML).toContain('unavailable');
+    expect(caption?.innerHTML).not.toContain('the first waits');
+});
+
+it('invites the first supporter when the published count really is zero', async () => {
+    const { wall, caption } = await renderWall(Response.json({ schemaVersion: 1, total: 0, entries: [] }));
+    expect(wall?.innerHTML).toContain('number one');
+    expect(caption?.innerHTML).toContain('the first waits');
 });
 
 it('shows individual supporter names without external links in the wall and on a scanned pass', async () => {

@@ -94,10 +94,16 @@ export const ProviderModelUpstreamRefV1Schema = z.strictObject({
 });
 
 const ProviderModelApiCapabilitiesV1Schema = z.strictObject({
-  anthropic: z.optional(z.strictObject({
-    systemPromptUpdate: z.enum(['leading-only', 'in-history']),
-    toolUpdate: z.enum(['leading-only', 'addition-only']),
-  })),
+  // Catalog evidence applies to this wire protocol even when the descriptor is shared by other templates.
+  openaiResponses: z.optional(z.strictObject({ structuredOutput: z.literal('supported') })),
+  anthropic: z.optional(z.union([
+    z.strictObject({
+      systemPromptUpdate: z.enum(['leading-only', 'in-history']),
+      toolUpdate: z.enum(['leading-only', 'addition-only']),
+      structuredOutput: z.optional(z.literal('supported')),
+    }),
+    z.strictObject({ structuredOutput: z.literal('supported') }),
+  ])),
 });
 
 export type ProviderModelDescriptorV1 = Readonly<{
@@ -120,6 +126,8 @@ export type ProviderModelDescriptorV1 = Readonly<{
   /** Request formats advertised by the model's catalog source. */
   requestProtocols?: readonly ProviderWireProtocol[];
   modelOptions?: readonly AgentModelOption[];
+  /** How the model's binary thinking choice is serialized on Chat Completions. */
+  thinkingControl?: 'thinking-type' | 'reasoning-enabled';
   capabilities?: Readonly<{
     imageInput?: z.infer<typeof CapabilitySupportSchema>;
     toolRoundTrips?: z.infer<typeof CapabilitySupportSchema>;
@@ -146,6 +154,7 @@ export const ProviderModelSourceDescriptorV1Schema = z.strictObject({
   extendedContextModelId: z.optional(ProviderModelIdSchema),
   requestProtocols: z.optional(z.array(ProviderWireProtocolSchema)),
   modelOptions: z.optional(z.array(AgentModelOptionSchema)),
+  thinkingControl: z.optional(z.enum(['thinking-type', 'reasoning-enabled'])),
   capabilities: z.optional(z.strictObject({
     imageInput: z.optional(CapabilitySupportSchema),
     toolRoundTrips: z.optional(CapabilitySupportSchema),
@@ -267,11 +276,16 @@ export function resolveModelDisplayName(
  * This describes JSON publication with host validation/repair, not native schema enforcement.
  */
 export function resolveModelStructuredOutputSupport(params: Readonly<{
-  model?: Pick<ProviderModelDescriptorV1, 'capabilities'> | null;
+  model?: Pick<ProviderModelDescriptorV1, 'capabilities' | 'apiCapabilities'> | null;
+  endpointProtocol: string | null;
   catalogModel: boolean;
   agentFormats?: readonly string[] | null;
 }>): z.infer<typeof CapabilitySupportSchema> {
-  const explicit = params.model?.capabilities?.structuredOutput;
+  const apiCapabilities = params.model?.apiCapabilities;
+  const protocolSupport = params.endpointProtocol === 'openai-responses'
+    ? apiCapabilities?.openaiResponses?.structuredOutput
+    : params.endpointProtocol === 'anthropic' ? apiCapabilities?.anthropic?.structuredOutput : undefined;
+  const explicit = protocolSupport ?? params.model?.capabilities?.structuredOutput;
   if (explicit !== undefined) return explicit;
   return params.catalogModel && params.agentFormats?.includes('json') === true ? 'supported' : 'unknown';
 }

@@ -69,6 +69,9 @@ export function resolveHappierCollectionComposition(input: Readonly<{
   return 'split';
 }
 
+/** The narrowest grid card: one column at a 390 pt phone, two beside a wide page's column. */
+export const HAPPIER_COLLECTION_GRID_MIN_CARD_WIDTH_PX = 280;
+
 /**
  * The grid's columns: as many as the minimum card width allows beside the gutters, sharing the width equally, and
  * never fewer than one (a phone is one column of full-width cards).

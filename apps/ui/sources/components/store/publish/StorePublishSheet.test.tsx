@@ -1,5 +1,7 @@
 import * as React from 'react';
+import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AccountDirectoryLinkReadResponseV1Schema, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { freezeRegistryWorkflowV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -8,6 +10,8 @@ import {
   type ServedHomeRequest,
 } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { t } from '@/text';
+import type { StorePublication } from './storePublication';
+import { chooseGalleryImageAction, galleryCoverState, galleryImageAction, galleryOrder } from './storeGallery.testSupport';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -16,6 +20,10 @@ vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
   return createModalModuleMock({ renderCustomModals: true }).module;
 });
+
+const pickGalleryImages = vi.hoisted(() => vi.fn());
+// The only substituted boundary is the device photo picker.
+vi.mock('@/utils/files/nativePickImages', () => ({ nativePickImages: pickGalleryImages }));
 
 const { Modal, ModalProvider } = await import('@/modal');
 const { showStorePublishSheet } = await import('./showStorePublishSheet');
@@ -38,15 +46,16 @@ const pack: RegistryAssetPackPayloadV1 = {
 let served: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
 afterEach(async () => {
   Modal.hideAll();
+  pickGalleryImages.mockReset();
   await served?.dispose();
   served = null;
   await standardCleanup();
 });
 
-async function open(answer: (request: ServedHomeRequest) => Response, onPublished?: () => Promise<boolean>, publicByline: string | null = null) {
+async function open(answer: (request: ServedHomeRequest) => Response, onPublished?: () => Promise<boolean>, publicByline: string | null = null, publication: StorePublication = { registryKind: 'asset', payload: pack, removed: [] }, homeUrl = 'https://home.example.test') {
   const posts: ServedHomeRequest[] = [];
   served = await serveActionHomes({
-    homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true, profile: { name: 'Private Home Name' } }],
+    homes: [{ key: 'home', serverUrl: homeUrl, accountId, currentAccount: true, profile: { name: 'Private Home Name' } }],
     route: (request) => {
       if (request.path === '/v1/community-index/publisher-preview') return Response.json({ publicByline });
       if (request.path !== '/v1/community-index/listings') return undefined;
@@ -57,7 +66,7 @@ async function open(answer: (request: ServedHomeRequest) => Response, onPublishe
   showStorePublishSheet({
     scope: { serverId: served.homes.home!.id, accountId },
     name: 'Line icons',
-    publication: { registryKind: 'asset', payload: pack, removed: [] },
+    publication,
     onPublished,
   });
   const screen = await renderScreen(<ModalProvider />);
@@ -75,6 +84,29 @@ async function fillAndConsent(
 }
 
 describe('Publish to Store', () => {
+  it('opens the returned official listing at the existing website address', async () => {
+    const { APP_HAPPIER_COMMUNITY_SOURCE } = await import('@/registries/appRegistrySources');
+    const home = new URL(APP_HAPPIER_COMMUNITY_SOURCE.url).origin;
+    const openWebsite = vi.fn();
+    vi.stubGlobal('open', openWebsite);
+    try {
+      const { screen } = await open(() => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }),
+        undefined, null, undefined, home);
+      try {
+        await fillAndConsent(screen);
+        await screen.pressByTestIdAsync('store.publish.primary');
+        await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
+        expect(screen.findByTestId('store.publish.openListing')).not.toBeNull();
+        await screen.pressByTestIdAsync('store.publish.openListing');
+        expect(openWebsite).toHaveBeenCalledWith('https://happier.dev/store#page-community-line-icons', '_blank', 'noopener,noreferrer');
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('refreshes a conflicting Workflow version and requires consent before publishing to the new head', async () => {
     const listingId = 'release-notes';
     const indexUrl = 'https://home.example.test';
@@ -126,6 +158,121 @@ describe('Publish to Store', () => {
       expect(screen.getTextContent()).toContain('v6');
     } finally {
       await screen.unmount();
+    }
+  });
+
+  it('submits the added gallery images in the displayed order with a chosen cover', async () => {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=', 'base64');
+    const sand = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4sKABAARkAgEV0Nz7AAAAAElFTkSuQmCC', 'base64');
+    const key = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+    pickGalleryImages.mockResolvedValue([
+      { kind: 'web', file: new File([new Uint8Array(png)], 'wave.png', { type: 'image/png' }) },
+      { kind: 'web', file: new File([new Uint8Array(sand)], 'sand.png', { type: 'image/png' }) },
+    ]);
+    const { screen, posts } = await open(
+      () => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }), undefined, 'Public Creator',
+    );
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Public Creator'));
+      expect(screen.findByTestId('store.gallery.add')).not.toBeNull();
+      await screen.pressByTestIdAsync('store.gallery.add');
+      await vi.waitFor(() => expect(galleryOrder(screen)).toEqual([key(png), key(sand)]));
+      // Two-up picture tiles: the first image is the chosen cover and says so on its picture; Add images is a tile.
+      const coverWord = t('capabilities.store.community.publish.coverLabel');
+      expect(galleryCoverState(screen, key(png))).toEqual({ chosen: true, label: expect.stringContaining(coverWord) });
+      expect(galleryCoverState(screen, key(sand)).chosen).toBe(false);
+      expect(galleryImageAction(screen, key(png), 'move-earlier')).toBeNull();
+      await chooseGalleryImageAction(screen, key(sand), 'move-earlier');
+      expect(galleryOrder(screen)).toEqual([key(sand), key(png)]);
+      // Choosing the other picture moves the cover to it.
+      await screen.pressByTestIdAsync(`store.gallery.tile.${key(sand)}`);
+      expect(galleryCoverState(screen, key(sand)).chosen).toBe(true);
+      await screen.pressByTestIdAsync(`store.gallery.tile.${key(png)}`);
+      expect(galleryCoverState(screen, key(png))).toEqual({ chosen: true, label: expect.stringContaining(coverWord) });
+      expect(screen.findByTestId('store.publish.preview.cover')?.props.source).toEqual({
+        uri: `data:image/png;base64,${png.toString('base64')}`,
+      });
+      await screen.pressByTestIdAsync('store.publish.consent');
+      await screen.pressByTestIdAsync('store.publish.primary');
+      await vi.waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]?.body).toMatchObject({ galleryKeys: [key(sand), key(png)], cover: key(png),
+        galleryMedia: expect.arrayContaining([png, sand].map(bytes => ({ key: key(bytes), mediaType: 'image/png',
+          contentBase64: bytes.toString('base64') }))),
+      });
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
+      expect(screen.findByTestId('store.publish.preview.cover')?.props.source).toEqual({
+        uri: `data:image/png;base64,${png.toString('base64')}`,
+      });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('publishes ordered PNG candidates from the frozen Work and chooses its first frame as cover', async () => {
+    const { freezePublishedDesignArtifactV1 } = await import('@happier-dev/plugins-design/published-content');
+    const frame = (frameId: string, text: string) => ({
+      frameId, frameRevision: 1, stylesheet: '', styles: {},
+      layerTree: { roots: ['title'], nodes: { title: { kind: 'text', text } } },
+    });
+    const work = {
+      v: 1, kind: 'design_work.v1', roots: ['second', 'first'],
+      nodes: {
+        first: { kind: 'frame', title: 'First frame', children: [] },
+        second: { kind: 'frame', title: 'Second frame', children: [] },
+      },
+      frames: { first: frame('first', 'Amber palette'), second: frame('second', 'Ocean palette') },
+      viewports: [], themeModes: [], assets: [],
+    };
+    const payload = {
+      kind: 'designTemplate' as const, version: '3',
+      contentBase64: Buffer.from(freezePublishedDesignArtifactV1('designTemplate', {
+        header: { kind: work.kind }, body: JSON.stringify(work),
+      })).toString('base64'),
+    };
+    const amber = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4sKABAARkAgEV0Nz7AAAAAElFTkSuQmCC', 'base64');
+    const ocean = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOwyJgBAAIUATmAQ8BqAAAAAElFTkSuQmCC', 'base64');
+    // The test runner has no browser canvas. The fake encodes each fixture based on the real compiled frame it receives.
+    const styles = new Map<string, { id: string; textContent: string }>();
+    vi.stubGlobal('document', {
+      getElementById: (id: string) => styles.get(id) ?? null,
+      head: { appendChild: (style: { id: string; textContent: string }) => styles.set(style.id, style) },
+      createElement(tag: string) {
+        if (tag === 'style') return { id: '', textContent: '' };
+        if (tag === 'img') return { src: '', decode: async () => undefined };
+        if (tag !== 'canvas') throw new Error(`Unexpected raster element ${tag}`);
+        let image: Buffer | undefined;
+        return {
+          getContext: () => ({ drawImage: (source: { src: string }) => {
+            const svg = decodeURIComponent(source.src);
+            image = svg.includes('Ocean palette') ? ocean : svg.includes('Amber palette') ? amber : undefined;
+          } }),
+          toBlob: (callback: (png: Blob | null) => void) => callback(image ? new Blob([new Uint8Array(image)], { type: 'image/png' }) : null),
+        };
+      },
+    });
+    try {
+      const { screen, posts } = await open(
+        () => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }), undefined, 'Public Creator',
+        { registryKind: payload.kind, payload },
+      );
+      try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Public Creator'));
+        expect(screen.findByTestId('store.payload.preview')).toBeNull();
+        await screen.pressByTestIdAsync('store.payload.exact');
+        await vi.waitFor(() => expect(screen.findByTestId('store.payload.preview')).not.toBeNull());
+        await screen.pressByTestIdAsync('store.publish.consent');
+        await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('store.publish.primary');
+        await vi.waitFor(() => expect(posts).toHaveLength(1));
+        const galleryMedia = [ocean, amber].map(bytes => ({ key: createHash('sha256').update(bytes).digest('hex'),
+          mediaType: 'image/png', contentBase64: bytes.toString('base64') }));
+        expect(posts[0]?.body).toMatchObject({ payload, cover: galleryMedia[0]!.key,
+          galleryKeys: galleryMedia.map(({ key }) => key), galleryMedia });
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 
@@ -199,6 +346,9 @@ describe('Publish to Store', () => {
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
       expect(screen.getTextContent()).toContain('line-icons');
       expect(screen.findByTestId('store.publish.primary')).toBeNull();
+      expect(screen.findByTestId('store.publish.mine')).not.toBeNull();
+      expect(screen.findByTestId('store.publish.openListing')).toBeNull();
+      expect(screen.findByTestId('store.publish.copyLink')).toBeNull();
     } finally {
       await screen.unmount();
     }
@@ -298,7 +448,11 @@ describe('Publish to Store', () => {
     }
   });
 
-  it.each([false, true])('publishes from a self-hosted Home to the selected or recorded Account Service (republish: %s)', async (republish) => {
+  it.each([
+    { republish: false, linked: true },
+    { republish: true, linked: true },
+    { republish: true, linked: false },
+  ])('publishes from a self-hosted Home to the selected or recorded Account Service (republish: $republish, linked: $linked)', async ({ republish, linked }) => {
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     const cloudEndpoint = 'https://cloud.example.test';
     const cloudIdentityId = 'srv_cloud_community';
@@ -333,6 +487,11 @@ describe('Publish to Store', () => {
             return Response.json({ slug: 'line-icons', version: '3' }, { status: 201 });
           }
           return undefined;
+        }
+        // Signing in to the Account Service linked this Home to that identity; publishing reads the link back.
+        if (request.path === buildAccountDirectoryLinkHttpPathV1(cloudIdentityId)) {
+          return linked ? Response.json(AccountDirectoryLinkReadResponseV1Schema.parse({ v: 1, issuerSubjectId: accountId }))
+            : Response.json({ error: 'not_found' }, { status: 404 });
         }
         if (request.path === '/v1/community-index/publisher-preview') {
           return Response.json({ publicByline: 'Home Creator' });
@@ -369,6 +528,15 @@ describe('Publish to Store', () => {
     });
     const screen = await renderScreen(<ModalProvider />);
     try {
+      if (!linked) {
+        // The listing belongs to an identity this Home isn't linked to, so opening it already says so; trying again
+        // cannot help until the Home is linked. Nothing is read from the Index or published.
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('capabilities.store.community.publish.errors.home_not_linked')));
+        expect(screen.getTextContent()).not.toContain('Original Byline');
+        expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
+        expect(cloudRequests).toEqual([]);
+        return;
+      }
       if (republish) {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Original Byline'));
         expect(screen.getTextContent()).toContain('The original Store listing');

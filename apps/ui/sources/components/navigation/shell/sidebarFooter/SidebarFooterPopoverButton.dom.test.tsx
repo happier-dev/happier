@@ -9,6 +9,7 @@ import { installPopoverCommonModuleMocks } from '@/components/ui/popover/popover
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 installPopoverCommonModuleMocks({ reactNative: async () => await vi.importActual('react-native-web') });
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 
 const { SidebarFooterPopoverButton } = await import('./SidebarFooterPopoverButton');
 const { motionTokens } = await import('@/components/ui/motion');

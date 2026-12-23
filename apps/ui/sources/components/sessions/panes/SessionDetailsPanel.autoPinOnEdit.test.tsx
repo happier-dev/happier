@@ -14,7 +14,7 @@ function panel() {
 }
 async function openPreview() {
     await act(async () => runtime.pane.openDetailsTab({
-        key: 'file:a', kind: 'file', title: 'a.txt', resource: { kind: 'file', path: 'a.txt' },
+        key: 'file:a.txt', kind: 'file', title: 'a.txt', resource: { kind: 'file', path: 'a.txt' },
     }, { intent: 'preview' }));
 }
 
@@ -50,10 +50,10 @@ describe('SessionDetailsPanel (auto pin on edit)', () => {
         await openPreview();
         const views = screen.tree.findAllByType(SessionFileDetailsView);
         expect(views).toHaveLength(1);
-        expect(runtime.pane.scopeState?.details.tabs[0]).toMatchObject({ key: 'file:a', isPreview: true, isPinned: false });
+        expect(runtime.pane.scopeState?.details.tabs[0]).toMatchObject({ key: 'file:a.txt', isPreview: true, isPinned: false });
         expect(typeof views[0].props.onStartEditingFile).toBe('function');
         await act(async () => views[0].props.onStartEditingFile());
-        expect(runtime.pane.scopeState?.details.tabs[0]).toMatchObject({ key: 'file:a', isPreview: false, isPinned: true });
+        expect(runtime.pane.scopeState?.details.tabs[0]).toMatchObject({ key: 'file:a.txt', isPreview: false, isPinned: true });
     });
 
     it('keeps the file edit callback stable across unchanged panel rerenders', async () => {
@@ -66,6 +66,6 @@ describe('SessionDetailsPanel (auto pin on edit)', () => {
         expect(screen.tree.findByType(SessionFileDetailsView).props.onStartEditingFile).toBe(firstCallback);
         // The retained callback remains connected to the live reducer after the rerender.
         await act(async () => firstCallback());
-        expect(runtime.pane.scopeState?.details.tabs[0]).toMatchObject({ key: 'file:a', isPinned: true, isPreview: false });
+        expect(runtime.pane.scopeState?.details.tabs[0]).toMatchObject({ key: 'file:a.txt', isPinned: true, isPreview: false });
     });
 });

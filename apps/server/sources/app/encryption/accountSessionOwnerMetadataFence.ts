@@ -1,4 +1,4 @@
-import { getTransactionContext, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { getTransactionContext, readPostgresTransactionSqlState, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { formatPostgresTransactionApplicationName } from "@/storage/postgresApplicationName";
 import { getDbProviderFromEnv } from "@/storage/prisma";
@@ -282,6 +282,8 @@ export async function acquireAccountSessionOwnerMetadataFencesInTx(
     intent: AccountAdmissionIntent,
     provider: DbProvider = getDbProviderFromEnv(process.env, "postgres"),
     serializingAccountIds?: ReadonlySet<string>,
+    /** PostgreSQL: roll back and replay through inTx instead of waiting with a pooled connection. */
+    replayWhenBusy = false,
 ): Promise<readonly string[]> {
     const ids = [...new Set(accountIds)].sort();
     if (ids.length === 0) return [];
@@ -338,6 +340,18 @@ export async function acquireAccountSessionOwnerMetadataFencesInTx(
     }
     // Visit the one sorted cohort once. A recipient can require cursor writes
     // without requiring exclusion of its independent Session content writers.
+    const lockAccounts = async (sql: string) => {
+        try {
+            return await tx.$queryRawUnsafe<Array<{ id: string }>>(
+                sql, ...(dialect === "mysql" || ids.length === 1 ? ids : [ids]),
+            );
+        } catch (error) {
+            if (replayWhenBusy && readPostgresTransactionSqlState(error) === "55P03") {
+                throw new TransactionReplayRequiredError("transaction-account-busy");
+            }
+            throw error;
+        }
+    };
     const rows = serializing
         ? await tx.$queryRawUnsafe<Array<{ id: string }>>(
             `WITH candidates AS MATERIALIZED (
@@ -356,10 +370,7 @@ export async function acquireAccountSessionOwnerMetadataFencesInTx(
             WHERE authority."id" IS NOT NULL OR publication."id" IS NOT NULL`,
             ids, [...serializing],
         )
-        : await tx.$queryRawUnsafe<Array<{ id: string }>>(
-            query,
-            ...(dialect === "mysql" || ids.length === 1 ? ids : [ids]),
-        );
+        : await lockAccounts(dialect === "postgres" && replayWhenBusy ? `${query} NOWAIT` : query);
     const present = rows.map(row => row.id);
     if (new Set(present).size !== present.length) {
         throw new Error(`Account Session owner-metadata fence requires exactly one Account row for ${ids.join(", ")}`);

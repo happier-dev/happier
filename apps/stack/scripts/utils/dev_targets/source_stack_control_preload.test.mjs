@@ -87,6 +87,42 @@ test('a pinned preparation worker loads the committed entry and preload before r
   assert.equal(launched.stdout.trim(), mirror);
 });
 
+test('placed tooling refusal keeps the dependency error ahead of the Node footer', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-source-control-refusal-' });
+  const git = (...args) => execFileAsync('git', args, { cwd: fixture.root });
+  await git('init', '--quiet');
+  await git('-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet',
+    '--allow-empty', '-m', 'fixture');
+  const revision = (await git('rev-parse', 'HEAD')).stdout.trim();
+  const target = { name: 'loopback', platform: 'posix', ssh: 'loopback', repoDir: fixture.path('mirror'),
+    cliHomeDir: fixture.path('state') };
+  const secret = 'fixture-secret-value';
+  const env = { ...process.env, HAPPIER_FIXTURE_TOKEN: secret };
+  const preparation = stackControl.createRemoteStackControlPreparation({
+    repoDir: fixture.root, stackBaseDir: fixture.path('controller'), stackName: 'disposable', revision, env,
+    signal: new AbortController().signal,
+  }, {
+    async runProcess() { return { code: 0 }; },
+    async transferFile() {},
+    spawnProcess(options) {
+      return defaultSpawnProcess({
+        ...options,
+        command: process.execPath,
+        args: ['--eval', `throw Object.assign(new Error(
+          '[local] dependencies need refresh (unfinished-installation) ' + process.env.HAPPIER_FIXTURE_TOKEN
+        ), { code: 'HAPPIER_DEPENDENCIES_NEED_REFRESH' });`],
+        persistOutput: false,
+      });
+    },
+  });
+  t.after(() => preparation.close());
+  await assert.rejects(preparation.forTarget(target), error => {
+    assert.match(error.message, /Error: \[local\] dependencies need refresh \(unfinished-installation\)/);
+    assert.ok(!error.message.includes(secret));
+    return true;
+  });
+});
+
 test('placed tooling publishes a missing dependency identity once and retains the prepared control',
   { skip: process.platform === 'win32' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-control-install-' });
@@ -200,7 +236,8 @@ test('placed tooling publishes a missing dependency identity once and retains th
     await releasePendingSourceSelection({ stackBaseDir, reclaim: false });
     assert.ok((await reclaim(false)).sharedRoots.includes(retained.root));
     await assert.rejects(stat(retained.root), { code: 'ENOENT' });
-    assert.equal(readPlacedStackControl({ stackBaseDir, component: 'daemon' }, { readFileSync, existsSync, join }), null);
+    assert.equal(readPlacedStackControl({ sourceRoot: join(stackBaseDir, 'source-runtime'), component: 'daemon' },
+      { readFileSync, existsSync, join }), null);
   }
 });
 
@@ -241,6 +278,11 @@ test('placed activation, rollback and named daemon commands use the runtime’s 
           assert.equal(runner.stdout.trim(), process.cwd(), 'named runner must inherit the worker-selected tooling');
         } });
       }
+      if (process.argv[3] === 'auth') {
+        const { outputSource } = await import('@happier-dev/cli-common/output');
+        assert.equal(globalThis.fixtureControlSourceLoaded, true);
+        console.log(outputSource + ' ' + process.argv.slice(3).join(' '));
+      }
       if (['start','daemon'].includes(process.argv[3])) console.log(${JSON.stringify(witness)} + ' ' + process.argv.slice(3).join(' '));
     `);
     await writeFile(observer, '');
@@ -248,6 +290,13 @@ test('placed activation, rollback and named daemon commands use the runtime’s 
     await mkdir(dirname(database), { recursive: true });
     await mkdir(dirname(dotenv), { recursive: true });
     await writeFile(sourceBootstrap, 'globalThis.fixtureControlSourceLoaded = true;');
+    // Model the worker's workspace link without emitting the default export.
+    const outputPackage = join(root, 'node_modules/@happier-dev/cli-common');
+    await mkdir(join(outputPackage, 'src'), { recursive: true });
+    await writeFile(join(outputPackage, 'package.json'), JSON.stringify({ type: 'module', exports: {
+      './output': { 'happier-source': './src/output.js', import: './dist/output.js' },
+    } }));
+    await writeFile(join(outputPackage, 'src/output.js'), `export const outputSource = ${JSON.stringify(witness)};`);
     await writeFile(dotenv, 'export const parseEnvToObject = () => ({});');
     await writeFile(join(dirname(dotenv), 'env_file.mjs'),
       `export { ensureEnvFileMutated } from ${JSON.stringify(new URL('../env/env_file.mjs', import.meta.url).href)};\n`);
@@ -278,6 +327,8 @@ test('placed activation, rollback and named daemon commands use the runtime’s 
   assert.match((await run(buildRemoteStackCommand(target, options))).stdout, /replacement start disposable/);
   assert.match((await run(buildRemoteStackCommand(target, { ...options, sourceSelectionRollback: true }))).stdout, /incumbent start disposable/);
   await restoreSourceSelectionRollback({ stackBaseDir });
+  assert.match((await run(buildRemoteStackOperationCommand(target, { ...options, operation: 'auth',
+    passthrough: ['login', '--identity=owner'] }))).stdout, /incumbent auth disposable login --identity=owner/);
   assert.match((await run(buildRemoteStackOperationCommand(target, { ...options, operation: 'daemon',
     passthrough: ['start', '--identity=participant'] }))).stdout, /incumbent daemon disposable start --identity=participant/);
   assert.deepEqual(JSON.parse((await run(buildRemoteStackDatabaseIdentityCommand(target, options))).stdout),

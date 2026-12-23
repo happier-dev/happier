@@ -1,4 +1,5 @@
 import { DISCORD_INVITE_URL } from '../data/community';
+import { LICENSE_URL } from '../data/downloads';
 import { NAMED_AGENTS } from './agentRoster';
 /**
  * Canonical navigation and route-locale classification for the Happier 0.3 website.
@@ -186,7 +187,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
 /** How many feature pages the menu lists: every count on the site reads this, never a literal. */
 export const FEATURE_COUNT = FEATURE_GROUPS.reduce((n, group) => n + group.items.length, 0);
 
-export const r11MegaDoors = (plusPrice: string): MegaDoor[] => [
+export const r11MegaDoors = (plusPrice: string | null): MegaDoor[] => [
     {
         slug: 'features',
         href: '/features',
@@ -229,7 +230,7 @@ export const r11MegaDoors = (plusPrice: string): MegaDoor[] => [
         icon: 'homes',
         iconSize: 26,
         label: 'Self-hosting & plans',
-        body: `Self-host free, or Cloud Plus at ${plusPrice}/mo`,
+        body: plusPrice === null ? 'Self-host free, or explore Happier Cloud plans' : `Self-host free, or Cloud Plus at ${plusPrice}/mo`,
         tint: '#58c99a',
     },
 ];
@@ -280,7 +281,7 @@ export const R11_FOOTER_COLUMNS = [
             { label: 'Free SEO & GEO tools', href: '/tools' },
             { label: 'GitHub', href: 'https://github.com/happier-dev/happier', external: true },
             { label: 'Discord', href: DISCORD_INVITE_URL, external: true },
-            { label: 'Licensing', href: 'https://github.com/happier-dev/happier/blob/main/legal/LICENSING.md', external: true },
+            { label: 'Licensing', href: LICENSE_URL, external: true },
         ],
     },
 ] as const;

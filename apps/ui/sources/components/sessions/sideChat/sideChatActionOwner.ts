@@ -7,6 +7,8 @@ import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccoun
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
+import { loadRecordSessionHistory } from '@/sync/domains/session/listing/recordHistory';
 import { storage } from '@/sync/domains/state/storage';
 import { hasSessionAgentInputAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { seedNewSessionDraftV1 } from '@/components/sessions/new/newSessionDraftSeed';
@@ -19,15 +21,24 @@ import {
     subscribeComposerPresentationTarget,
 } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 
-import { isSideChatBodyVisible, isSideChatOpenPresented, type SideChat, type SideChatOpenResult, type SideChatPresentation } from './sideChatPresentation';
+import { isSideChatBodyVisible, isSideChatOpenPresented, type SideChat, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
 
 type MountedSideChatOwner = Readonly<{
     lifetime: ServerAccountScopeLifetime;
     presentation: SideChatPresentation;
     isWindowPresented: (chat: SideChat) => boolean;
-    open: (target: SessionAddress, recordRef?: undefined, isCurrent?: () => boolean) => Promise<SideChatOpenResult>;
-    openDraft?: (options: Readonly<{ draftId: string; prompt?: string }>) => boolean;
+    open: (target: SessionAddress, recordRef?: CurrentUiContextRecordRef, isCurrent?: () => boolean) => Promise<SideChatOpenResult>;
+    openDraft?: (options: Readonly<{ draftId: string; recordRef?: CurrentUiContextRecordRef }>) => boolean;
+    placeDraft?: (placement: SideChatPlacement) => boolean;
+    setDraftCollapsed?: (collapsed: boolean) => boolean;
     close: (sessionId: string) => void;
+}>;
+
+type SideChatSwitchInput = ReturnType<(typeof AppShellActionInputSchemas)[typeof SIDE_CHAT_ACTION_IDS.switch]['parse']>;
+type SideChatWindowInput = Readonly<{
+    target: SideChatSwitchInput['target'];
+    placement?: SideChatPlacement;
+    minimize?: true;
 }>;
 
 // Each renderer holds the mounted shell's port. The presentation remains the
@@ -114,6 +125,15 @@ export function invokeSideChatAction(actionId: SideChatActionId, input: unknown,
         || !owner.lifetime.isCurrent()) return { status: 'unavailable' as const };
 
     if (actionId === SIDE_CHAT_ACTION_IDS.list) {
+        const parsed = AppShellActionInputSchemas[SIDE_CHAT_ACTION_IDS.list].parse(input);
+        if ('record' in parsed) {
+            if (!areServerProfileIdentifiersEquivalent(parsed.serverId, owner.lifetime.scope.serverId)) {
+                return { status: 'unavailable' as const };
+            }
+            return loadRecordSessionHistory({
+                scope: owner.lifetime.scope, record: parsed.record, cursor: parsed.cursor, signal: context.signal,
+            }).then(page => ({ status: 'ready' as const, ...page }));
+        }
         const chats = owner.presentation.read();
         return { status: 'ready' as const, chats: chats.map((chat, index) => ({
             target: chat.address, collapsed: chat.collapsed,
@@ -124,33 +144,56 @@ export function invokeSideChatAction(actionId: SideChatActionId, input: unknown,
     if (actionId === SIDE_CHAT_ACTION_IDS.open) {
         const parsed = AppShellActionInputSchemas[SIDE_CHAT_ACTION_IDS.open].parse(input);
         if ('fresh' in parsed) {
+            if ('record' in parsed && !areServerProfileIdentifiersEquivalent(parsed.serverId, owner.lifetime.scope.serverId)) {
+                return { status: 'unavailable' as const, reason: 'side_chat_target_unavailable' };
+            }
             if (!owner.openDraft) return { status: 'unavailable' as const, reason: 'side_chat_draft_unavailable' };
             const draftId = randomUUID();
+            const prompt = 'prompt' in parsed ? parsed.prompt : undefined;
             const browserAttachment = 'browserContext' in parsed
                 ? buildBrowserCaptureComposerAttachment(parsed.browserContext, randomUUID(), t('browserSurface.title')) : undefined;
-            if (!owner.openDraft({ draftId, ...('prompt' in parsed && parsed.prompt ? { prompt: parsed.prompt } : {}) })) {
+            if (!owner.openDraft({
+                draftId,
+                ...('record' in parsed ? { recordRef: parsed.record } : {}),
+            })) {
                 return { status: 'unavailable' as const, reason: 'side_chat_scope_retired' };
             }
-            if (browserAttachment) {
-                seedNewSessionDraftV1({ seed: {}, scope: owner.lifetime.scope, createDraftId: () => draftId,
-                    hostAttachments: [browserAttachment] });
+            if (prompt || browserAttachment) {
+                seedNewSessionDraftV1({
+                    seed: prompt ? { prompt: { text: prompt, mode: 'replace' } } : {},
+                    scope: owner.lifetime.scope,
+                    createDraftId: () => draftId,
+                    ...(browserAttachment ? { hostAttachments: [browserAttachment] } : {}),
+                });
             }
             return { status: 'applied' as const };
         }
         if (!areServerProfileIdentifiersEquivalent(parsed.target.serverId, owner.lifetime.scope.serverId)) {
             return { status: 'unavailable' as const };
         }
-        return owner.open(parsed.target, undefined, () => !context.signal?.aborted);
+        return owner.open(parsed.target, parsed.record, () => !context.signal?.aborted);
     }
 
-    const { target } = AppShellActionInputSchemas[actionId].parse(input);
+    const { target, placement, minimize }: SideChatWindowInput = AppShellActionInputSchemas[actionId].parse(input);
     if (!areServerProfileIdentifiersEquivalent(target.serverId, owner.lifetime.scope.serverId)) {
         return { status: 'unavailable' as const };
     }
 
+    if ('draft' in target) {
+        const applied = placement ? owner.placeDraft?.(placement) : owner.setDraftCollapsed?.(minimize === true);
+        return { status: applied ? 'applied' as const : 'unavailable' as const };
+    }
     const chat = owner.presentation.read().find(row => row.address.sessionId === target.sessionId);
     if (!chat) return { status: 'unavailable' as const };
     if (actionId === SIDE_CHAT_ACTION_IDS.switch) {
+        if (minimize) {
+            owner.presentation.collapse(chat.address.sessionId);
+            return { status: 'applied' as const };
+        }
+        if (placement) {
+            return owner.presentation.place(chat.address.sessionId, placement, { remember: false })
+                ? { status: 'applied' as const } : { status: 'unavailable' as const };
+        }
         return owner.open(chat.address, undefined, () => !context.signal?.aborted);
     }
     if (actionId === SIDE_CHAT_ACTION_IDS.close) owner.close(chat.address.sessionId);

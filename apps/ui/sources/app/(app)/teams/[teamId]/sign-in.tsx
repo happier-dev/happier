@@ -28,6 +28,8 @@ import type { IconName } from '@/components/ui/icons/Icon';
 import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { openAddHome } from '@/components/homes/add/openAddHome';
+import { createHomeCertificateRepairAction } from '@/components/homes/add/homeCertificateRepairAction';
+import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
 
 function TeamSignInStateShell(props: Readonly<{
     children: React.ReactNode;
@@ -216,15 +218,18 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
         );
     }
     if (home.kind === 'acquisition_failed') {
+        const repair = home.certificateRepair;
+        const problem = repair ? describeHomeCertificateFailure(repair.failure.code) : null;
+        const repairAction = createHomeCertificateRepairAction(repair, 'team-sign-in-use-client-certificate');
         return (
             <TeamSignInStateStep
                 stepId="unreachable-home"
                 testID="team-sign-in-unreachable-home"
-                title={t('teams.join.unknownHomeTitle')}
-                subtitle={t('teams.join.unknownHomeBody')}
+                title={problem?.title ?? t('teams.join.unknownHomeTitle')}
+                subtitle={repair ? `${repair.address}\n${problem?.body ?? t('teams.join.unknownHomeBody')}` : t('teams.join.unknownHomeBody')}
                 glyph="house"
                 onBack={goBackHome}
-                primary={{ testID: 'team-sign-in-unreachable-home-action', label: t('common.retry'), onPress: home.retry }}
+                primary={repairAction ?? { testID: 'team-sign-in-unreachable-home-action', label: t('common.retry'), onPress: home.retry }}
                 secondary={{ testID: 'team-sign-in-unreachable-home-secondary-action', label: t('server.addServerTitle'), onPress: () => openAddHome(router) }}
             />
         );

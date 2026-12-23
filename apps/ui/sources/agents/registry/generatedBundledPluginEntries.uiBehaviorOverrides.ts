@@ -853,6 +853,7 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
       "recovery": "connectedAccounts",
       "unavailableKey": "common.unavailable"
     },
+    "textOnlyKey": "newSession.factoryCloud.textOnly",
     "vendorLink": {
       "copyIdKey": "sessionInfo.copyProviderSessionId",
       "labelKey": "newSession.factoryCloud.open",
@@ -923,8 +924,7 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
       }
     },
     "payer": {
-      "controllerLabelKey": "newSession.kiloCloud.controllerConsequence",
-      "labelKey": "newSession.kiloCloud.consequence",
+      "labelKey": "newSession.kiloCloud.executionConsequence",
       "scopes": {
         "organization": "newSession.kiloCloud.organization",
         "personal": "newSession.kiloCloud.personal",
@@ -932,6 +932,20 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
       }
     },
     "readiness": {
+      "credential": {
+        "checkingKey": "newSession.cloudWhere.checking",
+        "missingKey": "newSession.kiloCloud.selectedKeyUnavailable",
+        "purpose": {
+          "consumer": {
+            "localId": "kilo",
+            "pluginId": "happier.agent.kilo"
+          },
+          "purpose": "kilo-cloud"
+        },
+        "readyKey": "newSession.kiloCloud.selectedKeyReady",
+        "recovery": "connectedAccounts",
+        "unavailableKey": "newSession.cloudWhere.readinessUnknown"
+      },
       "installKey": "newSession.kiloCloud.installRequired",
       "kind": "native",
       "readyKey": "newSession.kiloCloud.ready",

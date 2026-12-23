@@ -151,6 +151,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
         replaceLocation: (route) => {
             router.replace(route as Parameters<typeof router.replace>[0]);
         },
+        returnToLocation: route => router.returnTo?.(route as Parameters<typeof router.replace>[0]) === true,
         pushLocation: route => { router.push(route as Parameters<typeof router.push>[0]); },
         isCurrent: () => screenIsMountedRef.current,
     }), [props.pageId, props.pluginId, router]);

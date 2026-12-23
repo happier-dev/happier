@@ -254,6 +254,14 @@ describe('Review metadata demand', () => {
             expect(ordinary.items.map(row => row.reviewId)).toEqual([current, passive, stale, settled, separate, owned]);
             expect(ordinary.items.find(row => row.reviewId === settled)?.needsYou.requestedVerdict).toBe(false);
 
+            const attention = { scope: 'needsYou', limit: 1, projectSourceId };
+            const firstDebt = await read(attention);
+            expect(firstDebt.items.map(row => row.reviewId)).toEqual([current]);
+            expect(firstDebt.cursor).toEqual(expect.any(String));
+            const nextDebt = await read({ ...attention, cursor: firstDebt.cursor });
+            expect(nextDebt.items.map(row => row.reviewId)).toEqual([separate]);
+            expect(nextDebt.cursor).toBeNull();
+
             const input = { scope: 'myWork', limit: 1, projectSourceId };
             const captureFirst = async () => {
                 const joins: { rows: number; bytes: number }[] = [];
@@ -423,6 +431,11 @@ describe('Review metadata demand', () => {
         expect(second.items.map(row => ({ id: row.reviewId, counts: row.counts })))
             .toEqual([{ id: matches[1], counts: { total: 1, needsDecision: 1, findingsBySeverity: {}, blockingCount: 0 } }]);
         expect(second.cursor).toBeNull();
+        const debt = await inTx(tx => listReviewsInTx(tx, {
+            actorAccountId: owner.id, projectSourceId, scope: 'needsYou', limit: 10,
+        }));
+        expect(debt.items.map(row => row.reviewId)).toEqual(matches);
+        expect(debt.cursor).toBeNull();
     });
 
     it('groups only authorized workflow history and never imports a decision from another Review', async () => {
@@ -574,5 +587,43 @@ describe('Review metadata demand', () => {
         const [accountReview, ...memberReviews] = expected;
         expect(await admitDetail(accountReview!)).toMatchObject({ level: 'view' });
         for (const reviewId of memberReviews) expect(await admitDetail(reviewId)).toBeNull();
+    });
+
+    it('projects Artifact and ReviewMetadata columns in one candidate query without a second findMany round-trip', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const projectSourceId = randomUUID();
+        const kind = encodeArtifactKindV1({ kind: 'other', kindHint: REVIEW_ARTIFACT_KIND_V1 });
+        const startedAt = new Date(1_700_000_000_000);
+        const createdIds: string[] = [];
+        for (let index = 0; index < 3; index += 1) {
+            const id = randomUUID();
+            createdIds.push(id);
+            const at = new Date(1_700_000_000_000 + index * 1000);
+            await db.artifact.create({ data: {
+                id, accountId: owner.id, kind, header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(),
+                createdAt: at, updatedAt: at,
+                reviewMetadata: { create: {
+                    projectSourceId, subjectKind: 'comparison', sourceKind: 'direct', state: 'completed',
+                    currentRoundOrdinal: index + 1, startedAt, finishedAt: at, sourceSessionId: `sess-${index}`, sourceSessionSeq: index + 10,
+                } },
+            } });
+        }
+        let artifactFindManyCalls = 0;
+        const stop = observePrismaRequests(db, { before: ({ model, action }) => {
+            if (model === 'Artifact' && action === 'findMany') artifactFindManyCalls += 1;
+        } });
+        let page;
+        try {
+            page = await inTx(tx => listReviewsInTx(tx, { actorAccountId: owner.id, projectSourceId, limit: 2 }));
+        } finally {
+            stop();
+        }
+        expect(page.items.map(item => item.reviewId)).toEqual([createdIds[2], createdIds[1]]);
+        expect(page.items[0]).toMatchObject({
+            projectSourceId, subjectKind: 'comparison', sourceKind: 'direct', state: 'completed',
+            currentRoundOrdinal: 3, sourceSessionId: 'sess-2', sourceSessionSeq: 12,
+        });
+        expect(page.cursor).toBeTruthy();
+        expect(artifactFindManyCalls).toBe(0);
     });
 });

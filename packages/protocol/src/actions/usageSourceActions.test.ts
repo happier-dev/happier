@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ActionIdSchema } from './actionIds.js';
-import { getActionSpec } from './actionSpecs.js';
+import { getActionSpec, readExternalActionRequesterAccountContentDemandV1 } from './actionSpecs.js';
 import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { createActionExecutor } from './actionExecutor.js';
@@ -8,9 +8,22 @@ import { ApprovalRequestV2Schema, type ApprovalRequest, type ApprovalRequestV2 }
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import { createUsageSourceActionPort } from './executor/usageSourceActions.js';
 import type { UsageSourceV1 } from '../usage/usageSources.js';
+import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
 import { describeApprovalRequestFields, projectApprovalRequestForPublicRead } from './actionApprovalPresentation.js';
 
 describe('Usage source Action admission', () => {
+  it('demands Account content only for valid disposition writes and broad Sources reads', () => {
+    const inventory = { serverId: 'home', machineId: 'machine' };
+    const exact = { ...inventory, sourceId: 'source' };
+    const demand = (actionId: string, input: unknown) => readExternalActionRequesterAccountContentDemandV1({ actionId, input });
+
+    expect(demand(USAGE_SOURCE_DISCOVER_ACTION_ID, inventory)).toBe(true);
+    expect(demand(USAGE_SOURCE_GET_ACTION_ID, inventory)).toBe(true);
+    expect(demand(USAGE_SOURCE_GET_ACTION_ID, exact)).toBe(false);
+    expect(demand(USAGE_SOURCE_DISMISS_ACTION_ID, { ...exact, dismissed: false })).toBe(true);
+    expect(demand(USAGE_SOURCE_GET_ACTION_ID, { ...inventory, sourceId: 7 })).toBe(false);
+  });
+
   it('keeps grouped source status and pending counts with exact selector recovery', async () => {
     const first: UsageSourceV1 = { serverId: 'home', machineId: 'machine', sourceId: 'first',
       agent: { pluginId: 'happier.agent.claude', localId: 'claude' }, root: { kind: 'default', path: '/private/source' },
@@ -139,7 +152,7 @@ describe('Usage source Action admission', () => {
   it('does not project private roots into Action observations', () => {
     const spec = getActionSpec(ActionIdSchema.parse('usage.sources.root.set'));
     expect(spec.projectObservationInput?.({ serverId: 'home', machineId: 'machine', sourceId: 'opaque-root', root: '/private/source' }))
-      .toEqual({ serverId: 'home', machineId: 'machine', sourceId: 'opaque-root' });
+      .toEqual({ serverId: 'home', machineId: 'machine', sourceId: 'opaque-root', folder: 'named' });
     expect(spec.projectObservationOutput?.({ source: { root: { path: '/private/source' } } })).toEqual({});
   });
 
@@ -188,10 +201,20 @@ describe('Usage source Action admission', () => {
     expect(projectApprovalRequestForPublicRead(open)).toMatchObject({ actionArgs: observation });
     if (actionId === 'usage.sources.root.set') {
       expect(describeApprovalRequestFields(open).rows).toContainEqual(expect.objectContaining({
-        path: 'sourceId', value: 'old-root',
+        path: 'sourceId', value: 'old-root', reference: { kind: 'usageSource', id: 'old-root', machineId: 'machine' },
       }));
+      // The stored request says a folder was named and what changing it does; the path stays with the live invocation.
+      for (const request of [open, persisted.at(-1)!]) {
+        const described = describeApprovalRequestFields(request);
+        expect(described.unrepresentable).toBeNull();
+        expect(described.rows.flatMap(row => row.kind === 'value' && !row.technical ? [[row.path, row.value]] : [])).toEqual([
+          ['sourceId', 'old-root'], ['machineId', 'machine'],
+          ['folder', 'A folder named in the request. Its path isn’t kept here, so check it with whoever asked.'],
+          ['collection', 'Stops until you allow it again'],
+        ]);
+      }
       expect(projectApprovalRequestForPublicRead(open)).toMatchObject({
-        actionArgs: { serverId: 'home', machineId: 'machine', sourceId: 'old-root' },
+        actionArgs: { serverId: 'home', machineId: 'machine', sourceId: 'old-root', folder: 'named' },
       });
     }
     expect(persisted.at(-1)?.status).toBe('executed');

@@ -3,6 +3,9 @@ import * as approvalAdmission from '@happier-dev/protocol/approvals/approvalArti
 import * as serverProfiles from '@/sync/domains/server/serverProfiles';
 import { ApprovalRequestV1Schema, ApprovalRequestV2Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
+import { SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import type { DecryptedArtifact } from './artifactTypes';
 import { readOpenApprovalInboxEntry } from './approvalArtifactAdmission';
@@ -11,6 +14,7 @@ import {
     isOpenApprovalInboxArtifact,
     listOpenApprovalInboxArtifactHydrationRequests,
     readOpenApprovalDiscussionAttention,
+    listComposerApprovalArtifactsForSession,
     listOpenApprovalArtifactsForSession,
     listApprovalArtifactIdsNeedingHydrationForSession,
     listTranscriptApprovalArtifactsForSession,
@@ -705,6 +709,96 @@ describe('collectOpenApprovalSessionReferences', () => {
             { serverId: 'home-a', sessionId: 'same' },
             { serverId: 'home-b', sessionId: 'same' },
         ])]).toEqual([]);
+    });
+});
+
+describe('composer Pending approval history', () => {
+    const target = { serverId: 'server-a', sessionId: 's1' };
+    const options = { settledPresentations: COMPOSER_SETTLED_APPROVAL_PRESENTATIONS };
+    const actionId = SESSION_PENDING_SEND_NOW_ACTION_ID_V1;
+
+    function request(id: string, createdAtMs: number, localId = 'queued-one', sessionId = target.sessionId,
+        serverId = target.serverId) {
+        const base = durableApprovalBody(sessionId);
+        return ApprovalRequestV2Schema.parse({ ...base, createdAtMs, updatedAtMs: createdAtMs, actionId,
+            actionArgs: { sessionId, localId, deliveryIntent: 'deliver_and_resume' },
+            executionOriginV1: { ...base.executionOriginV1, requestId: id, actionId, serverId },
+        });
+    }
+
+    function stored(id: string, approval: ReturnType<typeof request>) {
+        return artifact(id, buildApprovalRequestArtifactHeaderV1(approval), approval);
+    }
+
+    function settledPending(id: string, createdAtMs: number, status: 'failed' | 'executed' | 'retry_scheduled' | 'stale',
+        localId?: string, sessionId?: string, serverId?: string, serverIdentityId?: string) {
+        const base = request(id, createdAtMs, localId, sessionId, serverId);
+        const approval = serverIdentityId ? ApprovalRequestV2Schema.parse({
+            ...base, executionOriginV1: { ...base.executionOriginV1, serverIdentityId },
+        }) : base;
+        const executedAtMs = createdAtMs + 2;
+        const execution = status === 'executed' || status === 'retry_scheduled'
+            ? { executedAtMs, effectAttempted: true, ok: true,
+                result: status === 'executed' ? { type: 'committed', persistence: 'transcript_committed' }
+                    : { type: 'retry_scheduled' } } as const
+            : { executedAtMs, effectAttempted: false, ...(status === 'stale' ? buildApprovalOriginFailure('session_changed') : {
+                ok: false, errorCode: 'session_runner_unavailable', error: 'session_runner_unavailable',
+            } as const) };
+        return stored(id, ApprovalRequestV2Schema.parse({
+            ...settleApprovalRequestReplayInputs(approval, execution), status: execution.ok ? 'executed' : 'failed', updatedAtMs: executedAtMs,
+            decision: { kind: 'approve', decidedAtMs: createdAtMs + 1 }, execution,
+        }));
+    }
+
+    it('drops a failed card after a later matching execution, including a cold projection in reverse arrival order', () => {
+        const claimed = [settledPending('failed', 10, 'failed'), settledPending('earlier-success', 4, 'executed'),
+            settledPending('unrelated-pending', 15, 'executed', 'queued-two'),
+            settledPending('other-session', 15, 'executed', 'queued-one', 's2'),
+            settledPending('other-home', 15, 'executed', 'queued-one', 's1', 'server-b'),
+            settledPending('scheduled-retry', 17, 'retry_scheduled'),
+            settledPending('refused-retry', 20, 'failed'),
+            stored('waiting-retry', request('waiting-retry', 25))];
+        const ids = (rows: readonly DecryptedArtifact[]) =>
+            listComposerApprovalArtifactsForSession(rows, target, options).map(entry => entry.artifact.id);
+        expect(ids(claimed)).toEqual(['failed', 'refused-retry', 'waiting-retry']);
+        const successfulRetry = settledPending('executed-retry', 16, 'executed');
+        expect(ids([successfulRetry, ...claimed])).toEqual(['refused-retry', 'waiting-retry']);
+    });
+
+    it('matches a portable Home and keeps stale refusals, rejections and the transcript history', async () => {
+        const serverUrl = 'https://pending-approval-cross-device.test';
+        const profile = await upsertServerProfile({ serverUrl });
+        const identity = 'srv_pending_approval_cross_device';
+        await setServerProfileIdentityForUrl(serverUrl, identity);
+        const address = { serverId: profile.id, sessionId: 's1' };
+        const rejected = stored('rejected', ApprovalRequestV2Schema.parse({
+            ...settleApprovalRequestReplayInputs(request('rejected', 12, 'queued-one', 's1', profile.id)),
+            status: 'rejected', decision: { kind: 'reject', decidedAtMs: 13 }, updatedAtMs: 13,
+        }));
+        const first = [
+            settledPending('failed', 10, 'failed', 'queued-one', 's1', profile.id),
+            settledPending('stale', 11, 'stale', 'queued-one', 's1', profile.id),
+            rejected,
+        ];
+        const execution = settledPending('committed', 16, 'executed', 'queued-one', 's1', 'daemon-local-profile', identity);
+        const acceptsRejections: typeof COMPOSER_SETTLED_APPROVAL_PRESENTATIONS[number] = approval => approval.status === 'rejected';
+        const composerOptions = { settledPresentations: [...options.settledPresentations, acceptsRejections] };
+        expect(listComposerApprovalArtifactsForSession([...first, execution], address, composerOptions)
+            .map(entry => entry.artifact.id)).toEqual(['stale', 'rejected']);
+        expect(listTranscriptApprovalArtifactsForSession([...first, execution], address, {
+            settledPresentations: [() => true],
+        }).map(entry => entry.artifact.id)).toEqual(['failed', 'stale', 'rejected', 'committed']);
+    });
+
+    it('omits a discarded Session operand from settled history and keeps a supplied reference in a waiting review', () => {
+        const [failure] = listComposerApprovalArtifactsForSession(
+            [settledPending('failed', 10, 'failed')], target, options);
+        expect(describeApprovalRequestFields(failure!.approval).rows.map(row => row.path)).not.toContain('sessionId');
+        expect(describeApprovalRequestFields(request('waiting', 20)).rows).toContainEqual(
+            expect.objectContaining({ path: 'sessionId', kind: 'value', reference: { kind: 'session', id: 's1' } }),
+        );
+        expect(describeApprovalRequestFields({ actionId, actionArgs: {}, status: 'open' }).unrepresentable)
+            .toMatchObject({ path: 'sessionId', reason: 'missing_required_context' });
     });
 });
 

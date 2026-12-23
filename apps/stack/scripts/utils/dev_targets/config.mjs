@@ -200,6 +200,15 @@ function normalizeTarget(raw, index, version) {
   }
   const cliHomeDir = requireNonEmptyString(raw.cliHomeDir, `target ${name} cliHomeDir`);
   const remotePath = normalizeRemotePath(raw.remotePath, platform, name);
+  if (raw.watchPrimarySource !== undefined && typeof raw.watchPrimarySource !== 'boolean') {
+    throw new Error(`[dev-targets] target ${name}: watchPrimarySource must be a boolean`);
+  }
+  if (raw.focusedPrimary !== undefined && typeof raw.focusedPrimary !== 'boolean') {
+    throw new Error(`[dev-targets] target ${name}: focusedPrimary must be a boolean`);
+  }
+  if (raw.focusedSlots !== undefined && (!Number.isSafeInteger(raw.focusedSlots) || raw.focusedSlots < 1)) {
+    throw new Error(`[dev-targets] target ${name}: focusedSlots must be a positive integer`);
+  }
   const autoResourceClasses = normalizeTargetAutoResourceClasses(raw.autoResourceClasses, name);
   const autoHostMemoryFloorKiB = raw.autoHostMemoryFloorKiB;
   if (autoHostMemoryFloorKiB !== undefined && (!Number.isSafeInteger(autoHostMemoryFloorKiB) || autoHostMemoryFloorKiB < 0)) {
@@ -231,6 +240,9 @@ function normalizeTarget(raw, index, version) {
     ...(raw.executorRepoDir ? { executorRepoDir: requireNonEmptyString(raw.executorRepoDir, `target ${name} executorRepoDir`) } : {}),
     cliHomeDir,
     ...(remotePath.length ? { remotePath } : {}),
+    ...(raw.watchPrimarySource === true ? { watchPrimarySource: true } : {}),
+    ...(raw.focusedPrimary ? { focusedPrimary: true } : {}),
+    ...(raw.focusedSlots ? { focusedSlots: raw.focusedSlots } : {}),
     ...(autoResourceClasses !== undefined ? { autoResourceClasses } : {}),
     ...(autoHostMemoryFloorKiB !== undefined ? { autoHostMemoryFloorKiB } : {}),
     ...(hostDiskFloorBytes !== undefined ? { hostDiskFloorBytes } : {}),
@@ -442,6 +454,9 @@ export function parseDevTargetsConfig(raw) {
     throw new Error('[dev-targets] targets must be an array');
   }
   const targets = raw.targets.map((target, index) => normalizeTarget(target, index, raw.version));
+  if (targets.filter(target => target.focusedPrimary).length > 1) {
+    throw new Error('[dev-targets] only one target can be the focused primary');
+  }
   const seen = new Set();
   for (const target of targets) {
     if (seen.has(target.name)) {
@@ -494,7 +509,7 @@ export function upgradeDevTargetsConfigToVersion3(config) {
 
 export function resolveDevTargetExecutionPolicy(
   config,
-  { targetsEnabled = true, serverRequested = false } = {},
+  { targetsEnabled = true, serverRequested = false, targetsDisabledBy = '--no-dev-targets' } = {},
 ) {
   let policy;
   if (config?.version === 1) {
@@ -522,10 +537,10 @@ export function resolveDevTargetExecutionPolicy(
   }
   if (targetsEnabled !== false) return policy;
   if (serverRequested && policy.server.mode === 'prefer-target') {
-    throw new Error(
-      '[dev-targets] --no-dev-targets cannot bypass persisted remote server placement; '
-      + 'keep target execution enabled or set runtimePlacement.server to local',
-    );
+    throw Object.assign(new Error(
+      `[dev-targets] ${targetsDisabledBy} cannot bypass persisted remote server placement on ${policy.server.target}. `
+      + 'Enable target execution or explicitly set runtimePlacement.server to local.',
+    ), { code: 'server_placement_unavailable' });
   }
   return {
     server: { mode: 'local' },
@@ -533,6 +548,11 @@ export function resolveDevTargetExecutionPolicy(
     daemons: { mode: 'local' },
     commands: { mode: 'local' },
   };
+}
+
+export function commandExecutionUsesTarget(commands, targetName) {
+  if (commands.mode === 'prefer-target') return commands.target === targetName;
+  return commands.mode === 'auto' && commands.targets.includes(targetName);
 }
 
 export function resolveDevTargetsConfigPath({ stackName, env = process.env,

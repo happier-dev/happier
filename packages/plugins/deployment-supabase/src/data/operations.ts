@@ -189,10 +189,23 @@ function sessionPooler(candidates: readonly Pooler[], branchRef: string): Pooler
   if (shared.port !== 6543 || !shared.host.endsWith('.pooler.supabase.com') || shared.user !== projectLogin) return undefined;
   return { ...shared, port: 5432, mode: 'session' };
 }
-function poolerAddress(endpoint: Pooler): URL {
+function poolerAddress(endpoint: Pick<Pooler, 'host' | 'port' | 'database'>): URL {
   const url = new URL(`postgresql://${endpoint.host}:${endpoint.port}`);
   url.pathname = `/${encode(endpoint.database)}`;
   return url;
+}
+async function readSupersededDirectAddress(input: Scope, database: string, context: Context): Promise<string> {
+  const { projectRef, branchRef } = resource(input);
+  if (branchRef === projectRef) {
+    const selected = await request(context, `/v1/projects/${encode(projectRef)}`);
+    project(selected, account(input), projectRef);
+    if (!object(selected) || !object(selected.database) || !text(selected.database.host)) return failure('database_connection_unavailable');
+    return poolerAddress({ host: selected.database.host, port: 5432, database }).href;
+  }
+  const config = await request(context, `/v1/branches/${encode(branchRef)}`);
+  if (!object(config) || config.ref !== branchRef || !text(config.db_host) || typeof config.db_port !== 'number'
+    || !Number.isInteger(config.db_port) || config.db_port < 1 || config.db_port > 65535) return failure('provider_response_invalid');
+  return poolerAddress({ host: config.db_host, port: config.db_port, database }).href;
 }
 /** Native Workbench access uses the same published session route as DIRECT_URL. */
 export async function readSupabaseSessionPooler(input: Scope, database: string, context: Context) {
@@ -202,7 +215,8 @@ export async function readSupabaseSessionPooler(input: Scope, database: string, 
   if (!endpoint) throw new PluginError({ code: 'database_connection_unavailable',
     message: 'Supabase did not provide a session pooler for this database. Check the linked project and its session pooler in Supabase, then try again.' });
   return { connectionString: poolerAddress(endpoint).href, loginUsernameSuffix: `.${branchRef}`,
-    trust: 'verified' as const, ca: SUPABASE_DATABASE_ROOT_CA };
+    trust: 'verified' as const, ca: SUPABASE_DATABASE_ROOT_CA,
+    readSupersededConnectionString: () => readSupersededDirectAddress(input, database, context) };
 }
 function uri(endpoint: Pooler, password: string) {
   const url = poolerAddress(endpoint);

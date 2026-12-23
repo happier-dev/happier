@@ -70,6 +70,8 @@ pub struct AppWindowRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_tab_id: Option<String>,
     pub selected_address: SelectedAddress,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_target: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -221,6 +223,7 @@ fn readiness_after_record_update(
             previous.account_id == next.account_id
                 && previous.home_id == next.home_id
                 && previous.selected_address == next.selected_address
+                && previous.back_target == next.back_target
         })
 }
 
@@ -520,13 +523,17 @@ pub fn desktop_app_window_open(
         .title("Happier")
         .resizable(true)
         .transparent(cfg!(any(target_os = "macos", target_os = "windows")))
-        .visible(false)
+        .visible(crate::window_chrome::MAP_WORK_WINDOW_BEFORE_CONTENT)
         .focused(false)
         .build()
         .map_err(|error| error.to_string())
         .and_then(|window| {
             if let Err(error) = crate::desktop_panel::prepare_first_paint(&window)
-                .and_then(|_| crate::window_sizing::configure_app_window(&window, frame))
+                .and_then(|_| crate::window_sizing::configure_app_window(
+                    &window,
+                    frame,
+                    record.chrome == Some(AppWindowChrome::Full),
+                ))
             {
                 let _ = window.destroy();
                 return Err(error);

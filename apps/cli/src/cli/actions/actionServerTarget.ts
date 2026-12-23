@@ -1,3 +1,4 @@
+import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import type { StoredCredentials } from '@/persistence';
 import { resolveServerProfileHomeIdentityId, type getServerProfile } from '@/server/serverProfiles';
 import { observeAuthenticatedHomeConnection, observeServerProfileHomeConnection } from '@/server/profileObservation';
@@ -122,13 +123,11 @@ export async function resolveActionCliCredentialTarget(params: Readonly<{
     }
     return { credentials, fixedServer: null, serverIdentityId };
   }
-  const serverApiUrl = resolveServerProfileApiUrl({
-    serverUrl: selectedProfile.serverUrl,
-    localServerUrl: selectedProfile.localServerUrl,
-    homeConnectionDescriptor: selectedProfile.homeConnectionDescriptorAuthority === 'exact'
-      ? selectedProfile.homeConnectionDescriptor
-      : undefined,
-  });
+  const exactDescriptor = selectedProfile.homeConnectionDescriptorAuthority === 'exact'
+    ? selectedProfile.homeConnectionDescriptor : undefined;
+  const serverApiUrl = resolveServerProfileApiUrl(selectedProfile, exactDescriptor
+    ? resolveHomeTargetFromDescriptor({ descriptor: exactDescriptor, authority: 'saved_profile', profile: selectedProfile })
+    : undefined);
   const credentials = await renewCredentials(
     selectedProfile.id, serverApiUrl, await params.deps.readCredentialsForServerIdFn(selectedProfile.id),
   );

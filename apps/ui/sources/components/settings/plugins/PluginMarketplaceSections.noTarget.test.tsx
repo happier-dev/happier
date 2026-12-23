@@ -40,6 +40,16 @@ describe('Plugins page without a chosen machine', () => {
         expect(text).not.toContain('settingsPlugins.discover.status.empty');
     });
 
+    it('says what the Home needs instead of asking to choose when it has no Machine', async () => {
+        const { DiscoverStatusSummary } = await import('./PluginMarketplaceSections');
+        const screen = await renderScreen(<DiscoverStatusSummary loading={false} error={null} stale={false} entryCount={0}
+            sourceStatuses={[]} diagnostics={[]} nonInstallable={[]} selectedSourceTitle={null} noTarget
+            noTargetMessage="settingsPlugins.targetSelection.noMachine" />);
+        const text = screen.getTextContent();
+        expect(text).toContain('settingsPlugins.targetSelection.noMachine');
+        expect(text).not.toContain('settingsPlugins.surfaces.chooseMachineBrowse');
+    });
+
     it('asks for a machine instead of rendering an empty Installed list', async () => {
         const { InstalledPluginsSection } = await import('./PluginMarketplaceSections');
         const screen = await renderScreen(<InstalledPluginsSection collectionState="noTarget" installedPlugins={[]}
@@ -53,14 +63,35 @@ describe('Plugins page without a chosen machine', () => {
     it('asks for a machine instead of saying the machine reported no development sources', async () => {
         const { DevelopmentPluginsSection } = await import('./PluginMarketplaceSections');
         const noop = () => {};
-        const screen = await renderScreen(<DevelopmentPluginsSection developmentPlugins={[]} noTarget
+        const screen = await renderScreen(<DevelopmentPluginsSection developmentPlugins={[]} targetNeed={{ kind: 'choose' }}
             createAvailable={false} sourceInstallAvailable={false} canRunActions={false} createdPlugin={null}
             operationSettlement={null} isPluginActionInFlight={() => false} onCreate={noop} onCreateWithAgent={noop}
             onStartCreatedDevelopment={noop} onCreateWithAgentFromCreated={noop} onDevelopSourceRoot={noop}
             onEditWithAgent={noop} onRunAction={noop} />);
         const text = screen.getTextContent();
-        expect(text).toContain('settingsPlugins.surfaces.chooseMachineInstalled');
+        // Development says what choosing a machine lets you do here, not the installed list's copy.
+        expect(text).toContain('settingsPlugins.surfaces.chooseMachineDevelopment');
         expect(text).not.toContain('settingsPlugins.developmentEmpty');
+    });
+
+    it('leaves out the development list when the Home has no Machine, and says none only for a chosen one', async () => {
+        const { DevelopmentPluginsSection } = await import('./PluginMarketplaceSections');
+        const noop = () => {};
+        const view = (targetNeed: { kind: 'noMachine' } | null) => (
+            <DevelopmentPluginsSection developmentPlugins={[]} targetNeed={targetNeed}
+                createAvailable={false} sourceInstallAvailable={false} canRunActions={false} createdPlugin={null}
+                operationSettlement={null} isPluginActionInFlight={() => false} onCreate={noop} onCreateWithAgent={noop}
+                onStartCreatedDevelopment={noop} onCreateWithAgentFromCreated={noop} onDevelopSourceRoot={noop}
+                onEditWithAgent={noop} onRunAction={noop} />
+        );
+        const screen = await renderScreen(view({ kind: 'noMachine' }));
+        // No list can exist, so neither its heading nor its "reported by this machine" description stands over nothing.
+        expect(screen.getTextContent()).not.toContain('settingsPlugins.surfaces.developmentSourcesTitle');
+        expect(screen.getTextContent()).not.toContain('settingsPlugins.developmentFooter');
+        expect(screen.findByTestId('settings.plugins.management.development.action.create')).not.toBeNull();
+        await screen.update(view(null));
+        expect(screen.getTextContent()).toContain('settingsPlugins.surfaces.developmentSourcesTitle');
+        expect(screen.findByTestId('settings.plugins.management.development.empty')).not.toBeNull();
     });
 
     it('keeps visible loading rows until the machine answers about development sources', async () => {

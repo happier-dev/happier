@@ -22,12 +22,14 @@ import { ConnectedServiceSetupFlowActions, ConnectedServiceSetupFooterSlot } fro
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { FIELD_INLINE_ACTION_SIZE_PX, FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text } from '@/components/ui/text/Text';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { createSavedSecretResource } from '@/sync/ops/settings/savedSecretResourceOperations';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { createSavedSecretResource, projectSavedSecretResourceOperationError } from '@/sync/ops/settings/savedSecretResourceOperations';
+import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { t } from '@/text';
+import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
 
 import {
     createEmptySavedSecretGrantDraft,
@@ -197,7 +199,7 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
             if (!approvalDeclined) setFailure(t('secrets.catalog.operationFailed'));
         } catch (cause) {
             if (currentScopeKey.current !== scopeKey) return;
-            setFailure(resolveActionExecutionErrorMessage(cause, t('secrets.catalog.operationFailed')));
+            setFailure(resolveActionExecutionErrorMessage(cause, t('secrets.catalog.operationFailed')), cause);
         }
         operationInFlight.current = false;
         setSubmitting(false);
@@ -219,12 +221,12 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                 const first = outcome.value.secrets[0]?.secretRef;
                 if (first) { await finishCreated(first, scopeKey, 'personal'); return; }
             } else {
-                setFailure(savedSecretVaultRepairCopy(linkedSource?.title ?? '', outcome.failure, t('secretsSettings.vaultLinkFailed')));
+                setFailure(savedSecretVaultRepairCopy(linkedSource?.title ?? '', outcome.failure, t('secretsSettings.vaultLinkFailed')), homeDomainActionFailureFromDomainFailure('secrets', outcome.failure));
             }
         } catch (cause) {
             if (currentScopeKey.current !== scopeKey) return;
             if (isTeamActionApprovalPendingError(cause)) { props.requestApproval(cause.registration); return; }
-            setFailure(savedSecretVaultRepairCopy(linkedSource?.title ?? '', cause, t('secretsSettings.vaultLinkFailed')));
+            setFailure(savedSecretVaultRepairCopy(linkedSource?.title ?? '', cause, t('secretsSettings.vaultLinkFailed')), cause);
         }
         operationInFlight.current = false;
         setSubmitting(false);
@@ -260,11 +262,11 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                 ...(source ? { source } : { value }),
                 ...savedSecretGrantInputs(grants),
                 onApprovalSucceeded: ({ resourceRef }) => finishCreated(resourceRef, scopeKey, 'shared'),
-                onApprovalFailed: (code) => {
+                onApprovalFailed: (code, actionFailure) => {
                     if (currentScopeKey.current !== scopeKey) return;
                     operationInFlight.current = false;
                     setSubmitting(false);
-                    setFailure(resolveActionExecutionErrorMessage({ code }, t('secrets.catalog.approvalDeclined')));
+                    setFailure(resolveActionExecutionErrorMessage(actionFailure ?? { code }, t('secrets.catalog.approvalDeclined')), actionFailure);
                 },
             });
             if (currentScopeKey.current !== scopeKey) return;
@@ -274,7 +276,7 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                 setSubmitting(false);
                 setFailure(result.reason === 'outcome_unknown'
                     ? t('secrets.catalog.outcomeUnknown')
-                    : resolveActionExecutionErrorMessage(result.failure, t('secrets.catalog.operationFailed')));
+                    : resolveActionExecutionErrorMessage(result.failure, t('secrets.catalog.operationFailed')), result.failure);
             }
         } catch (cause) {
             if (currentScopeKey.current !== scopeKey) return;
@@ -284,7 +286,7 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
             }
             operationInFlight.current = false;
             setSubmitting(false);
-            setFailure(resolveActionExecutionErrorMessage(cause, t('secrets.catalog.operationFailed')));
+            setFailure(resolveActionExecutionErrorMessage(cause, t('secrets.catalog.operationFailed')), cause);
         }
     }, [finishCreated, grants, kind, linkAccount, linkReference, linkedSource, props.requestApproval, props.scope, scopeKey, value]);
 
@@ -300,7 +302,7 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                 if (!confirmed || currentScopeKey.current !== scopeKey) return;
             } catch (cause) {
                 if (currentScopeKey.current === scopeKey) {
-                    setFailure(resolveActionExecutionErrorMessage(cause, t('secrets.catalog.operationFailed')));
+                    setFailure(resolveActionExecutionErrorMessage(cause, t('secrets.catalog.operationFailed')), cause);
                 }
                 return;
             } finally {
@@ -315,6 +317,10 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
         else await submitShared(trimmedName);
     }, [effectiveName, linkedSource, material, named, props.approvalPending, props.confirmTypedValueStorage,
         scopeKey, storage, submitLink, submitPersonal, submitShared, vaultMode]);
+
+    const actionFailure = failure?.cause ? projectSavedSecretResourceOperationError(failure.cause).failure?.actionFailure : undefined;
+    const failureDetail = actionFailure ? presentActionExecutionFailure(actionFailure).technicalDetails
+        .map(line => `${line.label}: ${line.value}`).join('\n') : undefined;
 
     const busy = submitting || props.approvalPending;
     const connectionAccount = (vaultMode ? vaultChoice.account : linkAccount).trim();
@@ -513,14 +519,8 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                 </HappierField>
             ) : null}
             {failure ? (
-                <Text
-                    testID="saved-secret-create-failure"
-                    accessibilityRole="alert"
-                    accessibilityLiveRegion="polite"
-                    style={[styles.notice, { color: theme.colors.state.danger.textForeground }]}
-                >
-                    {failure}
-                </Text>
+                <SurfaceStateCard testID="saved-secret-create-failure" size="line" kind="error"
+                    title={failure.reason} accessibilitySemantics="alert" diagnosticDetail={failureDetail} />
             ) : null}
             {props.approvalId && props.onOpenApproval ? (
                 <ActionApprovalPendingNotice testID="saved-secret-create-approval"

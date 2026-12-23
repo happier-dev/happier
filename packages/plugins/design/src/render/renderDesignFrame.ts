@@ -17,7 +17,9 @@ import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { designStylesheetDataUri } from '../ui/DesignStylesheet.js';
 import type { DesignLayerV1 } from '../artifacts/designMarkup.js';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE, DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
-import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designUnsplashCreditParts, readDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
+import {
+  DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designMediaAttributionChanged, designMediaCreditParts, readDesignUnsplashPhoto,
+} from '../artifacts/designUnsplashPhoto.js';
 import type { DesignFrameV1 } from '../artifacts/designWorkV1.js';
 import { projectDesignFrameReferences } from '../artifacts/designCode.js';
 
@@ -93,8 +95,10 @@ export function designFrameQueryCss(stylesheet: string): string {
   return stylesheet.replace(SIZE_MEDIA, (_rule, condition: string) => `@container ${condition.trim()} {`);
 }
 
+// `all: initial` leaves `color-scheme: normal`, which follows the app's `light dark` meta: in a dark app a design's
+// uncoloured text would inherit white ink on the white paper. The paper is light in either appearance, so is its ink.
 export const DESIGN_FRAME_ISOLATION_CSS = [
-  ':host { all: initial; display: block; position: relative; contain: strict; overflow: clip; container-type: size; }',
+  ':host { all: initial; color-scheme: light; display: block; position: relative; contain: strict; overflow: clip; container-type: size; }',
   '[data-sc-frame] { position: relative; overflow: clip; box-sizing: border-box; }',
   '[data-sc-frame] *, [data-sc-frame] *::before, [data-sc-frame] *::after { box-sizing: border-box; }',
 ].join('\n');
@@ -237,11 +241,13 @@ export function attachDesignFrameRenderer(
       node.style.setProperty(property, value);
     const photo = readDesignUnsplashPhoto(layer);
     let figure: HTMLElement | undefined;
-    if (photo) {
+    // Keep editable SVG layers inside their SVG tree. The surrounding HTML can caption an entire image or SVG.
+    const credit = (parent instanceof Element && parent.namespaceURI === SVG_NS) ? [] : designMediaCreditParts(layer, photo);
+    if (credit.length > 0) {
       figure = doc.createElement('figure');
       figure.style.margin = '0';
       const caption = doc.createElement('figcaption');
-      for (const { text, href } of designUnsplashCreditParts(photo.credit)) {
+      for (const { text, href } of credit) {
         if (href === undefined) caption.append(text);
         else {
           const link = doc.createElement('a');
@@ -286,9 +292,7 @@ export function attachDesignFrameRenderer(
     )
       return false;
     const before = entry.layer;
-    const beforePhoto = before.attributes[DESIGN_UNSPLASH_PHOTO_ATTRIBUTE];
-    const nextPhoto = next.attributes[DESIGN_UNSPLASH_PHOTO_ATTRIBUTE];
-    if (beforePhoto !== nextPhoto || (nextPhoto !== undefined && before.assetId !== next.assetId)) return false;
+    if (designMediaAttributionChanged(before, next)) return false;
     const node = entry.node;
     patchRecord(
       before.attributes,

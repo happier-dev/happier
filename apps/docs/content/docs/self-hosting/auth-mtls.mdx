@@ -18,32 +18,37 @@ Important:
 
 ## When to choose mTLS vs OIDC
 
-- Choose **mTLS** when your enterprise already distributes device certificates (MDM) and wants “login with device certificate”.
+- Choose **mTLS** when a managed device must present a certificate to your gateway. Use a personal certificate identity if the certificate also signs the person in to Happier.
 - Choose **OIDC** (Okta/Azure AD/Auth0/Keycloak) when you want identity provider UX, group-based policies, or SSO workflows in the browser.
 
-## Two deployment modes
+## Forwarded mTLS
 
-Happier supports both modes; operators choose using environment variables.
+The self-hosted server accepts certificate sign-in in forwarded mode. Your
+gateway terminates HTTPS, verifies the client certificate, and forwards the
+verified identity to Happier. This keeps the certificate authority and TLS
+configuration at the gateway.
 
-### Mode A: Forwarded mTLS (recommended)
+Restrict access to the Happier listener so only the trusted gateway can send
+identity assertions. Configure the gateway to strip client-supplied identity
+headers and to set its own only after client certificate verification succeeds.
 
-In this mode, a reverse proxy / load balancer terminates TLS, enforces client certificates, and forwards a **trusted identity** to Happier (for example, a certificate fingerprint or a user principal).
+A device certificate can give a managed device access through the gateway while
+the person signs in to Happier with an existing method. To use certificates for
+account sign-in, your certificate authority must issue a personal identifier
+that remains unique to the same person. Keep another working administrator
+sign-in route before requiring certificates at the gateway.
 
-Why this is recommended:
+### Managed computer certificates (0.3 development)
 
-- centralizes TLS policy at the edge,
-- avoids running the app server with HTTPS configuration,
-- matches how many production setups already work.
+For 0.3 development clients with a native managed certificate provider, configure
+the identity for the exact HTTPS address your organization has approved. A Home
+and a separate Account Service each need their own certificate selection. The
+operating system or local managed provider signs without exporting the key.
 
-Security note:
-
-- forwarded identity headers must be **stripped and overwritten at the edge** so clients cannot spoof them.
-
-### Mode B: Direct mTLS (app server terminates TLS)
-
-In this mode, the Happier API itself listens on HTTPS and verifies the client certificate chain against a configured CA bundle.
-
-This is appropriate when you want a single-node deployment without a separate proxy, or when your platform makes it easy to manage TLS materials directly on the app server.
+When a required identity is unavailable, unlock the certificate provider or ask
+IT to restore your access. The unattended daemon needs a certificate it can use
+under its own service account. An interactive certificate selection belongs to
+the signed-in person.
 
 ## Stable identity mapping (multi-device behavior)
 
@@ -61,16 +66,23 @@ Recommendation:
 
 ## Auto-provisioning
 
-Auto-provisioning means:
+With auto-provisioning enabled, a verified personal certificate can start setup
+for an unlinked identity when Home admission allows it. A known identity returns
+to the Account already linked to it. When auto-provisioning is disabled, an
+unlinked identity needs another permitted Account setup method.
 
-1. The client presents a valid certificate.
-2. Happier derives the stable identity id (see above).
-3. If no existing account is linked to that identity, Happier creates a new account and links the identity.
-4. Happier returns a standard bearer token, and all subsequent requests use `Authorization: Bearer ...`.
+### Encrypted Account setup (0.3 development)
 
-If auto-provisioning is disabled:
+A Home can offer certificate-assisted setup for an encrypted Account with
+keyless login disabled. Enable trusted forwarded certificate sign-in and
+certificate auto-provisioning, allow this person to create an Account, and keep
+Device key login available. Completing setup requires the App's Account key
+proof before the server creates the Account and links the certificate. Save the
+recovery key so you can also unlock from another device.
 
-- unknown certificates are rejected (operators can pre-provision accounts / identities via an admin process).
+When the certificate is already linked to an encrypted Account, the App opens
+the existing recovery flow. Use your independent Account recovery key to unlock
+existing data. Continue any separate Team invitation or Join step when prompted.
 
 ## Keyless behavior contract (activation pending)
 
@@ -106,11 +118,15 @@ Note: switching encryption mode does not retroactively decrypt or re-encrypt his
 ### Enable mTLS
 
 - `HAPPIER_FEATURE_AUTH_MTLS__ENABLED` (`0`/`1`)
-- `HAPPIER_FEATURE_AUTH_MTLS__MODE` (`forwarded` | `direct`)
+- `HAPPIER_FEATURE_AUTH_MTLS__MODE=forwarded`
 - `HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION` (`0`/`1`)
 
 ### Identity mapping
 
+In 0.3 development builds, `ad_sid` selects Directory ID from the personal
+certificate's Active Directory SID extension when you use whole-certificate
+input. Configure your CA and gateway to
+verify that certificates are issued to people in your intended directory.
 - `HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE` (`san_email` | `san_upn` | `subject_cn` | `fingerprint`)
 - `HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS` (CSV; recommended with `san_email` / `san_upn`)
 - `HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS` (recommended; supports CN or exact DN matching)
@@ -125,6 +141,31 @@ Notes:
 
 ### Forwarded-header configuration (forwarded mode only)
 
+In 0.3 development builds, set `HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT`
+to match the header your gateway sends after verifying the client certificate.
+
+- `legacy_headers` is the default and uses the configured identity headers below.
+- `nginx_escaped_pem` uses the percent-escaped verified leaf in
+  `X-Happier-Client-Cert`. At nginx use
+  `proxy_set_header X-Happier-Client-Cert $ssl_client_escaped_cert;`.
+- `rfc9440_client_cert` uses the verified leaf's DER bytes in the
+  `Client-Cert` structured byte sequence.
+
+Have the gateway remove client-supplied certificate and identity headers.
+Restrict upstream access to the gateway. The gateway must verify client TLS
+before it forwards certificate evidence.
+
+When the deployment sets a non-default identity source or forwarding format on
+a fresh Home, the first certificate link records both active values. On an
+upgraded Home with existing certificate links and no recorded mapping, save the
+original mapping before admitting new certificate Accounts under an override.
+
+Keep independent operator access when changing the mapping. If deployment
+variables lock the old mapping, first record the same values in Home settings
+with the overrides removed, then use **Sign-in providers → Certificate** to
+review and save the proposed rule. Resolve the listed links before confirming.
+Avoid deploying a different rule over the saved values.
+
 - `HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS` (`0`/`1`)
 - `HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_EMAIL_HEADER` (default `x-happier-client-cert-email`)
 - `HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_UPN_HEADER` (default `x-happier-client-cert-upn`)
@@ -134,13 +175,21 @@ Notes:
 
 ### Native app handoff
 
-On iOS and Android, the system browser can present a client certificate during sign-in. The mobile app cannot present one on its own HTTPS and WebSocket connections to the Home. If your gateway requires a certificate on every connection, serve the Happier web app and API from the same HTTPS origin and open the web app in a browser configured with the certificate. With separate origins, a browser's CORS preflight can fail before the API request reaches Happier.
+In 0.3 development builds, the native iOS and Android apps can use a certificate selected for the Home's HTTPS origin. Development tests reached a certificate-enforcing gateway from both apps over HTTPS, including Socket.IO polling and WebSocket upgrade. Android also passed tests with a personal certificate over explicit CONNECT and Wi-Fi PAC. The iOS development certificate transport was verified on a direct route and currently refuses a connection when the system requires a proxy. Enrolled phones, production builds, and managed proxy routes still need separate validation. See [managed phone policy](/self-hosting/organization-policy#managed-phones).
 
-The CLI and daemon also cannot present client certificates to the relay. If your network policy allows private access, set `HAPPIER_LOCAL_SERVER_URL` on those machines to a private address for the same relay. Keep the public address for pairing links.
+Use **Remove** on the saved Home's device certificate card to clear its certificate association. When signed in, your Action policy controls approval. When signed out, the App asks before removing the certificate.
+
+On releases that use the system browser for certificate sign-in, the browser presents its own certificate. If the gateway requires a certificate on every connection, serve the Happier web app and API from the same HTTPS origin and open the web app in a browser configured with the certificate. With separate origins, a browser's CORS preflight can fail before the API request reaches Happier.
+
+For CLI and daemon releases that use the ordinary Home route, set `HAPPIER_LOCAL_SERVER_URL` to the private API address for the same Home if your policy permits private access. Keep the public address for pairing links. On a 0.3 development CLI or daemon, provision certificate files on the computer that needs to reach the gateway. See [CLI Home certificate setup](/apps/cli#try-a-client-certificate-for-a-home-03-development).
 
 To test a certificate requirement with nginx, use `ssl_verify_client on` with the trusted client CA. Check that a request without a certificate fails. With `optional`, nginx accepts requests without a certificate unless you add a separate access rule.
 
-A Home reached over [Iroh](/self-hosting/iroh-relay) does not pass through your HTTPS gateway. If all Home connections must pass through that gateway, set `HAPPIER_HOME_IROH_MODE=disabled` on the server and keep the CLI and daemon on an approved route.
+For a **gateway-only Home**, set `HAPPIER_HOME_IROH_MODE=disabled` on the Home server and restrict alternate listeners so all Home traffic reaches the enforcing gateway. A Machine service uses a dedicated certificate chain and key readable by its service account.
+
+For a **mixed HTTPS and Iroh Home**, publish the HTTPS gateway and use the Home's [Iroh reachability control](/self-hosting/iroh-relay#point-your-home-server-at-the-relay) for ordinary traffic. Keep the HTTPS gateway reachable whenever someone needs to prove certificate identity, including after a session expires. The development daemon's automatic route selection can use a permitted, verified Iroh peer when its HTTPS certificate is missing before it selects a route. Standard only and an explicitly selected HTTPS address require HTTPS. A refused, expired or mismatched certificate stops route selection.
+
+For an **Iroh-only Home** with no HTTPS gateway, configure another supported sign-in method. The Iroh path cannot provide HTTPS certificate proof.
 
 - `HAPPIER_FEATURE_AUTH_MTLS__RETURN_TO_ALLOW_PREFIXES` (CSV; defaults to `happier://` and `HAPPIER_WEBAPP_URL`)
 - `HAPPIER_FEATURE_AUTH_MTLS__CLAIM_TTL_SECONDS` (default `60`)
@@ -149,17 +198,21 @@ Notes:
 
 - For `http://` / `https://` entries, Happier validates `returnTo` by **origin** (scheme + host + port), with an optional path-prefix constraint if you include a path in the allowlist entry. This prevents “prefix” open-redirect bypasses like `https://app.example.com.evil.com/...`.
 - For deep links, use a scheme prefix like `happier://` (or a more specific prefix like `happier:///mtls`).
-- In the 0.3 Tauri desktop app, choosing certificate sign-in for a Home opens the system browser. The app shows a wait step and completes sign-in when the browser returns through the registered app scheme.
+- The 0.3 Tauri development app can start certificate sign-in on the approved HTTPS route when the Home has an available managed identity. An unconfigured Home can use the system browser. The app shows a wait step for browser sign-in and completes it when the browser returns through the registered app scheme.
+
+The 0.3 app shows when it is checking the certificate and distinguishes an unavailable Home from one that refused sign-in. For an unavailable Home, have the person retry once they can reach it. For a refusal, check that the client presented a valid certificate for the selected Home and that the deployment admits the identity it carries. See [Sign in with a company certificate](/getting-started/sign-in#sign-in-with-a-company-certificate).
 
 ### Auto-redirect (skip the connection screen)
 
-If mTLS is the only supported login flow for your deployment, you can enable auto-redirect so users don’t have to tap “Sign in with certificate”.
+If certificate sign-in is the only login method for your deployment, you can configure the Home to offer it as the automatic entry. The client can still show **Sign in with certificate** when it needs you to choose a certificate or confirm how to continue.
+
+A working session opens the Home directly. In the 0.3 development builds, signing out deliberately keeps that Home signed out in the current app, browser or CLI profile until you sign in again.
 
 - `HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED=1`
 - `HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID=mtls`
 - Disable anonymous signup: `AUTH_ANONYMOUS_SIGNUP_ENABLED=0`
 
-On mobile, this will open the system browser to start the certificate-authenticated flow.
+The 0.3 development app can start certificate sign-in over HTTPS when an approved device certificate is available for that Home. When the method names a certificate, choose **Use a certificate in your browser** if you need to present a different certificate and your organization's policy allows it.
 
 For the full canonical list, see [Deployment → Environment variables](/self-hosting/env).
 
@@ -172,17 +225,35 @@ For the full canonical list, see [Deployment → Environment variables](/self-ho
 3. Ensure the proxy strips any incoming identity headers from the public internet and overwrites them with verified values.
 4. Enable forwarded mode in Happier and enable auto-provisioning if desired.
 
-### Direct mode
+## Managing a linked certificate in 0.3 development
 
-1. Ensure you have:
-   - server certificate + private key (for HTTPS),
-   - a CA bundle that issued your client certificates.
-2. Configure the Happier server to listen on HTTPS with:
-   - client cert verification required,
-   - CA chain configured for verification.
-3. Enable direct mode in Happier and confirm the API rejects requests without a valid client cert.
+Open **Settings → Account → Security** while signed into the Account you want
+to keep. Choose **Connect** or **Replace certificate**. When the web app and
+the certificate gateway use different origins, choose **Open in your browser**
+and select your certificate in the browser window. The signed-in app still
+needs its ordinary connection to the Home, and the gateway must allow the
+app's return URL. Back in the originating tab, review the verified name and
+approve the change. Canceling a replacement keeps your existing link. A
+certificate already linked to another Account must be disconnected from that
+Account first.
 
-Note: Direct mode is not implemented yet in the self-hosted server; use forwarded mode for now.
+**Disconnect** removes certificate sign-in for the Account on every device.
+Keep another usable sign-in method first. The device certificate can still
+open the gateway. If the Home allows automatic enrollment, presenting that
+certificate again can create a new Account.
+
+### Revoke a lost device's access
+
+Revoke the device's certificate at the gateway and close its established
+connections. Certificate revocation applies to new connections once the
+gateway enforces it. A WebSocket already open through the gateway can remain
+connected, and Happier credentials remain subject to their own lifecycle.
+
+End the lost device's Happier sign-in and revoke its Machine authorization
+separately. For offboarding, disable the person's Account in **People** and
+revoke the gateway certificate. For device replacement, restore gateway access
+first, then have the person recover the same Account and unlock encrypted
+history. See [Account Security](/accounts/account-security#if-you-lose-a-device-that-uses-a-certificate).
 
 ## Troubleshooting
 

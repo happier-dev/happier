@@ -11,6 +11,7 @@ import {
     type HomeConnectionDescriptorContinuityStore,
 } from '@/app/features/homeConnectionDescriptorContinuity';
 import { resetHomeConnectionDescriptorRevisionOwnerForTests } from '@/app/features/homeConnectionDescriptorPublication';
+import { featuresSchema } from '@/app/features/types';
 
 import { applyEnvValues, createEnvReset } from "../../testkit/env";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -276,6 +277,20 @@ describe("featuresRoutes", () => {
         expect(ready.payload.capabilities.homeSearch).toEqual({ enabled: true });
     });
 
+    it('declares committed Account sign-in changes to public and signed-in Home discovery', async () => {
+        const { featuresRoutes } = await import('./featuresRoutes');
+        await withAuthenticatedTestApp((app) => featuresRoutes(app), async (app) => {
+            for (const [url, headers] of [
+                ['/v1/features', {}],
+                ['/v1/features/authenticated', { 'x-test-user-id': 'account_1' }],
+            ] as const) {
+                const response = await app.inject({ method: 'GET', url, headers });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ features: { account: { signInsChangeFeed: { enabled: true } } } });
+            }
+        });
+    });
+
     it("publishes the persisted Home name across devices without presenting it as an Account Service", async () => {
         await db.homeSettings.create({
             data: { id: "home", revision: 1, values: { HAPPIER_HOME_DISPLAY_NAME: "Studio" } },
@@ -348,6 +363,42 @@ describe("featuresRoutes", () => {
             expect(auth.methods.find((method: { id: string }) => method.id === 'email_password')
                 ?.actions.find((action: { id: string }) => action.id === 'login'))
                 .toMatchObject({ id: 'login', enabled: true });
+        });
+    });
+
+    it('publishes the keyed-only certificate method admitted by the Home without a keyless misconfiguration', async () => {
+        delete process.env.HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED;
+        delete process.env.HAPPIER_FEATURE_AUTH_MTLS__ENABLED;
+        process.env.AUTH_ANONYMOUS_SIGNUP_ENABLED = '0';
+        process.env.HAPPIER_FEATURE_AUTH_MTLS__MODE = 'forwarded';
+        process.env.HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS = '1';
+        process.env.HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION = '1';
+        process.env.HAPPIER_SERVER_TRUST_PROXY = '192.0.2.10';
+        process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = 'required_e2ee';
+        process.env.HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED = '0';
+        const { featuresRoutes } = await import('./featuresRoutes');
+        await withAuthenticatedTestApp((app) => featuresRoutes(app), async (app) => {
+            await db.homeGovernancePolicy.create({
+                data: {
+                    id: 'home',
+                    authenticationPolicy: {
+                        v: 1,
+                        enabledMethodIds: ['key_challenge', 'mtls'],
+                        permittedAccountModes: ['e2ee'],
+                        admission: 'self_service',
+                    },
+                },
+            });
+            const response = await app.inject({ method: 'GET', url: '/v1/features' });
+            expect(response.statusCode, response.body).toBe(200);
+            const auth = featuresSchema.parse(response.json()).capabilities.auth;
+            const certificate = auth?.methods?.find(method => method.id === 'mtls');
+            const deviceKey = auth?.methods?.find(method => method.id === 'key_challenge');
+            expect(certificate?.actions.filter(action => action.id === 'provision' && action.enabled))
+                .toEqual([{ id: 'provision', mode: 'keyed', enabled: true }]);
+            expect(certificate?.actions).toContainEqual({ id: 'login', mode: 'keyless', enabled: false });
+            expect(deviceKey?.actions.some(action => action.id === 'login' && action.enabled)).toBe(true);
+            expect(auth?.misconfig ?? []).not.toContainEqual(expect.objectContaining({ code: 'auth_mtls_keyless_unavailable' }));
         });
     });
 
@@ -1052,6 +1103,7 @@ describe("featuresRoutes", () => {
                 HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
                 HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
                 HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+                HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1",
                 HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS: "CN=Example Root CA\ncn=Example Intermediate CA",
                 HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS: "example.com, example.org",
             });

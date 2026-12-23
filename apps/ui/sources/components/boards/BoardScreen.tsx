@@ -150,7 +150,7 @@ const MissingBoard = React.memo(function MissingBoard(props: Readonly<{ boardId:
         );
     }
     if (summary) {
-        return <SurfaceStateCard testID="board-unreadable" kind="error"
+        return <SurfaceStateCard replacesContent testID="board-unreadable" kind="error"
             title={t('surfaceState.couldNotOpen', { name: summary.name })}
             action={{ label: t('surfaceState.tryAgain'), onPress: retryRead }} accessibilitySemantics="alert" />;
     }

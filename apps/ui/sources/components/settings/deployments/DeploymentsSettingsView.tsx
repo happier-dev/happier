@@ -51,8 +51,11 @@ function DeploymentDefaultsEditor({ binding, serverId, homeLabel }: Readonly<{
     const openAccountSettings = (href: Href) => openAccountSettingsRoute(serverId, () => router.push(href));
     const [draft, setDraft] = React.useState<DeploymentCreationDefaultsV1 | null>(null);
     const saving = React.useRef<{ preferences: DeploymentCreationDefaultsV1 } | null>(null);
+    // An opened editor keeps the callback of an earlier render; it still edits what the page shows now.
+    const shown = React.useRef(defaults.preferences);
+    shown.current = defaults.preferences;
     const save = async (edit: React.SetStateAction<DeploymentCreationDefaultsV1>) => {
-        const previous = saving.current?.preferences ?? defaults.preferences;
+        const previous = saving.current?.preferences ?? shown.current;
         if (!previous) return;
         const preferences = typeof edit === 'function' ? edit(previous) : edit;
         if (retainIfEqual(previous, preferences) === previous) return;
@@ -66,6 +69,7 @@ function DeploymentDefaultsEditor({ binding, serverId, homeLabel }: Readonly<{
                 const result = await execution.execute('settings.set', { anchor: DEPLOYMENTS_SETTINGS.settings.creationDefaults.anchor, value: sent });
                 if (!result.ok) { presentSettingWriteFailure(result); break; }
                 defaults.accept(sent);
+                shown.current = sent;
                 if (!execution.isCurrent() || retainIfEqual(sent, pending.preferences) === sent) break;
             }
         } catch (error) { presentSettingWriteFailure(error); }

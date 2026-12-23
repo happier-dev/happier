@@ -1,6 +1,7 @@
 import type {
   AgentExecutionRunConversationEventV1,
   AgentExecutionRunConversationRuntimeV1,
+  AgentSessionInputFilesService,
   AgentSessionSendRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentInputImageUnavailableError } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -26,6 +27,7 @@ function readOutputLimitFailure(event: Extract<OpenCodeRuntimeEvent, { kind: 'tu
 export function createOpenCodeExecutionRunConversation(params: Readonly<{
   operations: OpenCodeRuntimeTurnOperations;
   executionRunId: string;
+  inputFiles?: AgentSessionInputFilesService;
   disposeOperations(): Promise<void>;
 }>): AgentExecutionRunConversationRuntimeV1 {
   const listeners = new Set<(event: AgentExecutionRunConversationEventV1) => void>();
@@ -125,6 +127,8 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
         const promptProjection = buildOpenCodePromptParts({
           text: request.input.text,
           structuredInput: request.input.structuredInput,
+          ...(params.inputFiles ? { inputFiles: params.inputFiles } : {}),
+          ...(options?.signal ? { signal: options.signal } : {}),
         });
         const promptParts = Array.isArray(promptProjection)
           ? promptProjection

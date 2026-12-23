@@ -81,6 +81,16 @@ const builtinTypes: Readonly<Record<number, readonly [string, DatabaseSemanticTy
     1083: ['time', 'temporal'], 1114: ['timestamp', 'temporal'], 1184: ['timestamptz', 'temporal'],
     1186: ['interval', 'temporal'], 1266: ['timetz', 'temporal'], 1700: ['numeric', 'decimal'],
     2950: ['uuid', 'text'], 3802: ['jsonb', 'json'],
+    // Keep the catalogue's display names and text decoding for built-in arrays.
+    199: ['json[]', 'unknown'],
+    1000: ['boolean[]', 'unknown'], 1001: ['bytea[]', 'unknown'], 1002: ['"char"[]', 'unknown'],
+    1003: ['name[]', 'unknown'], 1005: ['smallint[]', 'unknown'], 1007: ['integer[]', 'unknown'], 1009: ['text[]', 'unknown'],
+    1014: ['character[]', 'unknown'], 1015: ['character varying[]', 'unknown'], 1016: ['bigint[]', 'unknown'],
+    1021: ['real[]', 'unknown'], 1022: ['double precision[]', 'unknown'], 1028: ['oid[]', 'unknown'],
+    1115: ['timestamp without time zone[]', 'unknown'], 1182: ['date[]', 'unknown'],
+    1183: ['time without time zone[]', 'unknown'], 1185: ['timestamp with time zone[]', 'unknown'],
+    1187: ['interval[]', 'unknown'], 1231: ['numeric[]', 'unknown'], 1270: ['time with time zone[]', 'unknown'],
+    2951: ['uuid[]', 'unknown'], 3807: ['jsonb[]', 'unknown'],
 };
 
 function qualified(relation: DatabaseRelationV1): string {

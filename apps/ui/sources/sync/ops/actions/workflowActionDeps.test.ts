@@ -1,3 +1,6 @@
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
@@ -65,6 +68,7 @@ import {
 import {
     type AvailableAutomationAccountEncryptionV1} from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import {
+    AutomationDefinitionReconcileRequestSchema,
     type AutomationDefinitionCreateRequest,
     type AutomationDefinitionDetail,
     type AutomationDefinitionListItem,
@@ -394,7 +398,8 @@ async function installPullRequestProjection(h: Awaited<ReturnType<typeof createH
         setSessionProjection: (next: typeof sessionProjection) => { sessionProjection = next; } };
 }
 
-async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly<{ workflowResult?: boolean; renewal?: Readonly<{ initial: string; renewed: string }>; malformed?: boolean; locked?: boolean; identity?: boolean; historicalSecret?: Uint8Array; credentialKind?: 'account' | 'account_directory' | 'ephemeral_session_runner'; automations?: readonly AutomationDefinitionListItem[]; cleanupFailure?: boolean; beforeAutomationDeleteResponse?: () => Promise<void>; beforeAutomationListResponse?: () => Promise<void>; featureReadFailure?: boolean; featureReadStatus?: number; automationsEnabled?: boolean; sharedMachine?: boolean; custodyAccessClass?: 'full' | 'restricted' | 'unknown'; missingMachine?: boolean; automationCreateRefusal?: string }> = {}) {
+const claudeAgent: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly<{ workflowResult?: boolean; renewal?: Readonly<{ initial: string; renewed: string }>; malformed?: boolean; locked?: boolean; identity?: boolean; historicalSecret?: Uint8Array; credentialKind?: 'account' | 'account_directory' | 'ephemeral_session_runner'; automations?: readonly AutomationDefinitionListItem[]; cleanupFailure?: boolean; beforeAutomationDeleteResponse?: () => Promise<void>; beforeAutomationListResponse?: () => Promise<void>; featureReadFailure?: boolean; featureReadStatus?: number; automationsEnabled?: boolean; sharedMachine?: boolean; custodyAccessClass?: 'full' | 'restricted' | 'unknown'; missingMachine?: boolean; automationCreateRefusal?: string; readDefaultAgent?: () => AgentExecutionTargetV1 | undefined }> = {}) {
     const home = await upsertAndActivateServer({ serverUrl: `https://workflow-${mode}-${crypto.randomUUID()}.test`, scope: 'tab' });
     const homeId = options.identity || mode === 'e2ee' ? `srv_workflow-${crypto.randomUUID()}` : null;
     if (homeId) await setServerProfileIdentityForUrl(home.serverUrl, homeId);
@@ -486,6 +491,8 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
         if (target.pathname === '/v1/account/encryption') return json({ mode, updatedAt: 0 });
         if (target.pathname === '/v1/account/profile') return json({ ...profileDefaults, id: accountId });
         if (target.pathname === '/v1/account/authoring-memory') return json({ rows: [] });
+        if (target.pathname === '/v1/account/entity-rows/prompt-library' && mode === 'plain') return json({ status: 'listed',
+            rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })) });
         if (target.pathname === '/v2/changes') return json({ changes: [], nextCursor: 0 });
         if (target.pathname === '/v2/sessions' || target.pathname === '/v2/sessions/active') {
             return json({ sessions: [], nextCursor: null, hasNext: false });
@@ -616,7 +623,8 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
     const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
     // The mounted family's captured lifetime is real; the default factory still
     // owns settings policy, approval and every other Action dependency.
-    let execute = createFrontDoorActionExecute(createDefaultActionExecutor({ workflowAction: createUiWorkflowAction({ account, transport }) }));
+    let execute = createFrontDoorActionExecute(createDefaultActionExecutor({ workflowAction: createUiWorkflowAction({ account, transport,
+        resolveDefaultAgentTarget: async () => (options.readDefaultAgent ?? (() => claudeAgent))() }) }));
     const executeDefault = createFrontDoorActionExecute(createDefaultActionExecutor());
     const context = { surface: 'ui' as const, serverId: account.serverId, runtimeAccountId: accountId,
         authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
@@ -628,7 +636,8 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
         const connection = await restoreServerAccountForTest({ serverUrl: home.serverUrl, accountId, credentials, request });
         runtimeFetch.mockImplementation(request);
         account = await captureLazyActionAccountContext(home.id);
-        execute = createFrontDoorActionExecute(createDefaultActionExecutor({ workflowAction: createUiWorkflowAction({ account, transport }) }));
+        execute = createFrontDoorActionExecute(createDefaultActionExecutor({ workflowAction: createUiWorkflowAction({ account, transport,
+        resolveDefaultAgentTarget: async () => (options.readDefaultAgent ?? (() => claudeAgent))() }) }));
         return connection;
     };
     return { get account() { return account; }, get execute() { return execute; }, restoreAccount,
@@ -1383,7 +1392,8 @@ describe('UI Workflow Action front door', () => {
         const previous = storage.getState();
         const previousApplied = getAppliedActiveServerSnapshot();
         const previousAvailable = isAppliedActiveServerRuntimeAvailable();
-        const h = await createHarness();
+        let defaultAgent: AgentExecutionTargetV1 | undefined;
+        const h = await createHarness('plain', { readDefaultAgent: () => defaultAgent });
         let controller: ReturnType<typeof createUsageCoachController> | null = null;
         let screen: Awaited<ReturnType<typeof renderScreen>> | null = null;
         let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
@@ -1422,6 +1432,11 @@ describe('UI Workflow Action front door', () => {
             expect(screen.findByTestId('digest.digest.editor-submit')?.props.disabled).toBe(true);
             expect(h.automationWrites).toEqual([]);
             const suggestion = slice.coach!.digestSuggestion!;
+            // Its Scout has no Agent and this Machine has no default: say so now, not at every scheduled Run.
+            expect(await controller.createDigest(suggestion, { machineId: 'machine-a', directory: '/repo' }, scheduleTrigger))
+                .toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'engine_unavailable', roleId: 'scout' } });
+            expect(h.automationWrites).toEqual([]);
+            defaultAgent = claudeAgent;
             const created = await controller.createDigest(suggestion, { machineId: 'machine-a', directory: '/repo' }, scheduleTrigger);
             expect(created, JSON.stringify(created)).toMatchObject({ ok: true });
             const receipt = controller.getSnapshot().digest;
@@ -1792,6 +1807,87 @@ describe('UI Workflow Action front door', () => {
                 inlineDefinition: { defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                     permissionMode: 'default', conversation: { kind: 'existing_session', sessionId: 'session-old', machineId: 'machine-a' } } } } }] } });
         } finally { h.account.dispose(); await connection?.dispose(); storage.setState(previousState); }
+    });
+    it('signs the same Search Console cadence when an approved move retries after a Home save refusal', async () => {
+        const h = await createHarness('e2ee', { identity: true });
+        const { Platform } = await import('react-native');
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        try {
+            const ordinary = { siteId: 'growth-site', jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.test',
+                connectedAccountId: 'legacy-gsc', secret: { resourceId: 'old-credential', revision: 1 } } as const;
+            const scheduled = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition },
+                project: { machineId: 'machine-a', directory: '/repo' }, cloudGrowth: ordinary,
+                trigger: { kind: 'schedule', enabled: true,
+                    schedule: { kind: 'interval', everyMs: 86_400_000, scheduleExpr: null, timezone: null } },
+            }, h.context);
+            if (!scheduled.ok) throw new Error(`Expected the existing Search Console Automation: ${scheduled.errorCode}`);
+            const saved = WorkflowTriggerWriteResultV1Schema.parse(scheduled.result);
+            if (!saved.triggerId || !h.account.serverIdentityId) throw new Error('Expected a saved trigger on an identified Home');
+            const { deriveAccountMlDsa65PublicKey, verifyAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+            const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+            const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+            const {
+                HOSTED_GSC_BROKER_CONSENT_PATH, SignedPrivateGscOAuthIntentSchema, createPrivateGscOAuthSigningInput,
+            } = await import('@happier-dev/protocol/growth/privateGscOAuth');
+            const publicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(new Uint8Array(32).fill(24)));
+            const enrolled = { ...ordinary, connectedAccountId: 'new-gsc',
+                secret: { issuer: 'private_broker', resourceId: 'broker:gsc', revision: 1 } } as const;
+            const enrollment = { binding: { homeId: h.account.serverIdentityId, brokerId: 'broker', accountId,
+                tenantId: accountId, projectId: enrolled.siteId, resourceId: enrolled.secret.resourceId, resourceRevision: 1 },
+                property: enrolled.gscProperty, connectedAccountId: enrolled.connectedAccountId,
+                accountSigningPublicKey: encodeBase64(publicKey, 'base64url'), proofLifetimeMs: 60_000 };
+            const transport = runtimeFetch.getMockImplementation();
+            if (!transport) throw new Error('Expected the real Action at the Home network boundary');
+            const proposedStarts: number[] = [];
+            const savedStarts: number[] = [];
+            runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+                const target = new URL(String(url));
+                if (target.pathname === HOSTED_GSC_BROKER_CONSENT_PATH) {
+                    const proof = SignedPrivateGscOAuthIntentSchema.parse(JSON.parse(String(init?.body)));
+                    if (proof.request.operation !== 'gsc.arm') throw new Error('Expected schedule consent');
+                    expect(proof.request).toMatchObject({ automationId: saved.set.automationId, triggerId: saved.triggerId });
+                    expect(await verifyAccountMlDsa65(createPrivateGscOAuthSigningInput(proof.request),
+                        decodeBase64(proof.signature, 'base64url'), publicKey)).toBe(true);
+                    proposedStarts.push(proof.request.startsAt);
+                    return json({ ok: true, startsAt: proposedStarts[0] });
+                }
+                if (target.pathname === `/v3/automations/${encodeURIComponent(saved.set.automationId)}`
+                    && init?.method === 'PUT') {
+                    const write = AutomationDefinitionReconcileRequestSchema.parse(JSON.parse(String(init.body)));
+                    const item = write.triggers.find(candidate => candidate.triggerId === saved.triggerId);
+                    if (item?.kind !== 'existing' || item.intervalStartsAt === undefined) {
+                        throw new Error('Expected the signed first Search Console occurrence at the Home write');
+                    }
+                    savedStarts.push(item.intervalStartsAt);
+                    if (savedStarts.length === 1) return json({ error: 'currentness_conflict' }, 409);
+                }
+                return transport(url, init);
+            });
+            const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+            const interactive = createFrontDoorActionExecute(createDefaultActionExecutor({
+                workflowAction: h.createUiWorkflowAction({ account: h.account, transport: h.transport }),
+                presentUserActionConfirmation: async () => true,
+            }));
+            const move = { automationId: saved.set.automationId, triggerId: saved.triggerId, expectedRevision: saved.set.revision,
+                privateGscEnrollment: enrollment, patch: { cloudGrowth: enrolled } };
+            const now = Date.now();
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(now);
+            const first = await interactive('workflow.trigger.update', move, h.context);
+            expect(first, JSON.stringify(first)).toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+            expect(proposedStarts).toHaveLength(1);
+            expect(savedStarts).toEqual([proposedStarts[0]]);
+            vi.setSystemTime(now + 4_000);
+            const retry = await interactive('workflow.trigger.update', move, h.context);
+            expect(retry).toMatchObject({ ok: true, result: { triggerId: saved.triggerId } });
+            expect(proposedStarts).toEqual([now + 86_400_000, now + 86_404_000]);
+            expect(savedStarts).toEqual([proposedStarts[0], proposedStarts[0]]);
+        } finally {
+            vi.useRealTimers();
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+            h.account.dispose();
+        }
     });
     it('settles mounted active Session Habits through installed Account Channels while its Machine never acknowledges', async () => {
         const previousState = storage.getState();

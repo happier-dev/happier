@@ -87,4 +87,4 @@ it('P01.F3 server presence admits one ordinary Run without a daemon observer', a
   }, 'The committed server presence transition admits an ordinary diagnosis Run');
   expect((await runs())[0]!.cause).toMatchObject({ kind: 'trigger', triggerKind: 'pluginEvent',
     triggerId: trigger.triggerId, evidence: { eventRef: event.event.identity } });
-}, 0);
+});

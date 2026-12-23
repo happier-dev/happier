@@ -16,7 +16,7 @@ describe("claim-reply custody delivery statuses on SQLite", () => {
     });
 
     it("reports a claiming host's held localIds exactly as the Pending list does", async () => {
-        const { readPendingCustodyDeliveryStatusesInTx } = await import("./pendingMessageService");
+        const { readPendingCustodyDeliveryStatusesInTx } = await import("./pendingQueueVisibility");
         const account = await db.account.create({ data: { publicKey: "pk-pending-custody" }, select: { id: true } });
         const createSession = (tag: string) => db.session.create({ data: { accountId: account.id, tag, encryptionMode: "plain",
             metadata: "{}", metadataVersion: 1, agentState: null, agentStateVersion: 0, seq: 0, pendingVersion: 0, pendingCount: 0,

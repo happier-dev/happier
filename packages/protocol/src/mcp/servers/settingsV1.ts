@@ -8,8 +8,8 @@ import { ReachPlaceV1Schema } from '../../reach/reachPlaceV1.js';
 import { ReachRuleV1Schema } from '../../reach/reachRuleV1.js';
 import { reachRuleKeyV1 } from '../../reach/reachRulesChangeV1.js';
 import { ValueRefV1Schema } from '../../valueRefs/valueRefV1.js';
-import { RegistryProvenanceV1Schema } from '../../registries/registryItemsV1.js';
-import { RegistryUpstreamV1Schema } from '../../registries/registryUpstreamV1.js';
+import { RegistryProvenanceV1Schema } from '../../registries/registryProvenanceV1.js';
+import { RegistryUpstreamV1Schema } from '../../registries/registryUpstreamStateV1.js';
 import type { PluginMcpServerContributionV1 } from '../../plugins/contributions/mcp.js';
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 import { McpToolVisibilityV1Schema } from './tools/mcpToolVisibilityV1.js';
@@ -56,6 +56,15 @@ export const McpServerToolPolicyV1Schema = lazyZodSchema(() => z.strictObject({
 export type McpServerToolPolicyV1 = z.infer<typeof McpServerToolPolicyV1Schema>;
 export function resolveMcpToolLoadingV1(policy: McpServerToolPolicyV1 | undefined): McpToolLoadingV1 {
   return policy?.loading ?? 'every_turn';
+}
+
+/** Project the per-turn charge and savings from the same before-deferral estimate. */
+export function projectMcpToolPromptDeliveryV1(loading: McpToolLoadingV1, baselineTokens: number | null) {
+  return {
+    loading,
+    effectivePromptTokens: loading === 'on_demand' ? 0 : baselineTokens,
+    savedPromptTokens: loading === 'on_demand' ? baselineTokens : 0,
+  };
 }
 
 export const McpServerToolSettingsPatchV1Schema = lazyZodSchema(() => z.strictObject({

@@ -5,7 +5,7 @@ import { Modal } from '@/modal';
 import type { PopoverAnchor } from '@/components/ui/popover';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 
-import type { CustomModalInjectedProps } from '@/modal/types';
+import type { CustomModalInjectedProps, ModalCommandBridgeProps } from '@/modal/types';
 
 import type { ReviewInputSelection, ReviewInputSelectionProjection } from './useReviewExecutionRunLaunchOptions';
 import { SessionInteractiveExecutionRunDraftView } from './SessionInteractiveExecutionRunDraftView';
@@ -15,10 +15,12 @@ import { createReviewStartSheetChrome } from './reviewStartSheetChrome';
 type LaunchSelection = ReviewInputSelection;
 export type ReviewInputSelectionRequest = Readonly<{
     anchor?: PopoverAnchor;
+    commandBridge?: React.ComponentType<ModalCommandBridgeProps>;
     sessionId: string | null;
     serverId: string;
     workspace?: React.ComponentProps<typeof SessionInteractiveExecutionRunDraftView>['workspace'];
     draft: Readonly<Record<string, unknown>>;
+    capturedSubjectLabel?: string | undefined;
     /** Omitting a projection starts the authored Review; projections return input without invoking it. */
     projection?: ReviewInputSelectionProjection;
     isCurrent: () => boolean;
@@ -39,7 +41,7 @@ export function ReviewExecutionRunLaunchSelectionModal(props: CustomModalInjecte
     useModalCardChrome(setChrome, React.useMemo(() => ({ ...createReviewStartSheetChrome(props.anchor), footer }), [footer, props.anchor]));
     return <View testID="review-execution-run-launch-selection">
         <SessionInteractiveExecutionRunDraftView sessionId={props.sessionId} serverId={props.serverId} workspace={props.workspace}
-            intent="review" initialActionInput={initialActionInput}
+            intent="review" initialActionInput={initialActionInput} capturedSubjectLabel={props.capturedSubjectLabel}
             reviewSelectionProjection={props.projection} selectionIsCurrent={props.isCurrent} onLaunchSelection={onResolve}
             onStartAccepted={cancel} onRunStarted={cancel} sheet={sheet} />
     </View>;
@@ -63,6 +65,7 @@ export function presentReviewExecutionRunLaunchSelection(request: ReviewInputSel
     modalId = Modal.show({
         component: ReviewExecutionRunLaunchSelectionModal,
         props: { ...request, onResolve: settle },
+        commandBridge: request.commandBridge,
         onRequestClose: close,
         onHostUnmount: close,
         closeOnBackdrop: true,

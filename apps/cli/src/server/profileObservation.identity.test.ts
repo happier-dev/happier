@@ -133,6 +133,43 @@ describe('authenticated Home profile identity reuse', () => {
     });
   });
 
+  it('accepts the same Home at a second address after its network addresses moved, and still refuses another endpoint', async () => {
+    await withTempDir('happier-profile-moved-addresses-', async homeDir => {
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
+      reloadConfiguration();
+      const ownerUrl = 'https://owner.example.test';
+      const selectedUrl = 'http://127.0.0.1:3012';
+      const iroh = { kind: 'iroh' as const, endpointId: 'b'.repeat(64),
+        relayUrls: ['https://relay.example.test/'], directAddresses: ['192.0.2.10:4000'] };
+      const descriptor = { v: 1 as const, homeServerIdentityId: 'srv_fixture', canonicalServerUrl: ownerUrl,
+        revision: 1, endpoints: [{ kind: 'https' as const, url: ownerUrl }, iroh] };
+      await setServerProfileEndpointsById({ id: 'owner', serverUrl: ownerUrl, webappUrl: ownerUrl });
+      await setServerProfileEndpointsById({ id: 'selected', serverUrl: selectedUrl, webappUrl: ownerUrl });
+      await adoptServerProfileHomeConnectionDescriptor({ descriptor, expectedProfileId: 'owner', observation: 'exact' });
+      const before = await readSettings();
+      const observedAtSelected = async (endpoint: typeof iroh) => {
+        vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({ features: {},
+          capabilities: { serverIdentity: { serverIdentityId: 'srv_fixture' } },
+          homeConnectionDescriptor: { ...descriptor, revision: 2, endpoints: [descriptor.endpoints[0], endpoint] } })));
+        return await observeServerProfileHomeConnection({ profileId: 'selected', serverUrl: selectedUrl, token: 'fake-selected-token' });
+      };
+      for (const other of [{ ...iroh, endpointId: 'c'.repeat(64) }, { ...iroh, relayUrls: ['https://other-relay.example.test/'] }]) {
+        await expect(observedAtSelected(other)).rejects.toMatchObject({ code: 'identity_mismatch' });
+      }
+
+      const moved = { ...iroh, directAddresses: ['198.51.100.20:4000'] };
+      expect((await observedAtSelected(moved)).profile.id).toBe('owner');
+      expect(await readSettings()).toEqual(before);
+
+      // The owner's own observation still learns the addresses published at that same revision.
+      const ownerUpdate = { ...descriptor, revision: 2, endpoints: [descriptor.endpoints[0]!, moved] };
+      const refreshed = await adoptServerProfileHomeConnectionDescriptor({ descriptor: ownerUpdate,
+        expectedProfileId: 'owner', observation: 'exact' });
+      expect(refreshed.profile.homeConnectionDescriptor).toEqual(ownerUpdate);
+    });
+  });
+
   it.each(['localServerUrl', 'descriptor'] as const)('allows reuse at a known %s URL', async knownRoute => {
     await withTempDir('happier-profile-known-route-', async homeDir => {
       env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined,
@@ -172,6 +209,39 @@ describe('authenticated Home profile identity reuse', () => {
       await expect(adoptServerProfileHomeConnectionDescriptor({ descriptor, expectedProfileId: 'selected',
         observation: scenario === 'advisory' ? 'advisory' : 'exact' })).rejects.toMatchObject({ code: 'identity_mismatch' });
       expect(await readSettings()).toEqual(before);
+    });
+  });
+
+  it.each([
+    { refusal: 'a Home saved under another entry', entry: 'selected', claims: 'srv_owner', help: ['--server owner'], not: ['server remove'] },
+    { refusal: 'a replaced Home', entry: 'selected', saved: 'srv_before', claims: 'srv_after', help: ['server remove selected'], not: [] },
+    { refusal: 'a replaced Happier Cloud', entry: 'cloud', saved: 'srv_before', claims: 'srv_after', help: [], not: ['server remove'] },
+    { refusal: 'a Stack identity owned by another entry', entry: 'selected', saved: 'srv_before', claims: 'srv_owner', replaces: 'srv_before',
+      help: [], not: ['--server', 'server remove'] },
+  ])('gives the help that fits $refusal', async ({ entry, saved, claims, replaces, help, not }) => {
+    await withTempDir('happier-profile-refusal-help-', async homeDir => {
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
+      reloadConfiguration();
+      const publishedAt = (serverUrl: string, homeServerIdentityId: string) => ({ v: 1 as const, homeServerIdentityId,
+        canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https' as const, url: serverUrl }] });
+      const ownerUrl = 'https://owner.example.test';
+      await setServerProfileEndpointsById({ id: 'owner', serverUrl: ownerUrl, webappUrl: ownerUrl });
+      await adoptServerProfileHomeConnectionDescriptor({ descriptor: publishedAt(ownerUrl, 'srv_owner'),
+        expectedProfileId: 'owner', observation: 'exact' });
+      if (entry !== 'cloud') {
+        await setServerProfileEndpointsById({ id: entry, serverUrl: 'https://selected.example.test', webappUrl: 'https://selected.example.test' });
+      }
+      const serverUrl = entry === 'cloud' ? 'https://cloud.example.test' : (await getServerProfile(entry)).serverUrl;
+      if (saved) await adoptServerProfileHomeConnectionDescriptor({ descriptor: publishedAt(serverUrl, saved),
+        expectedProfileId: entry, createIfMissing: true, observation: 'exact' });
+
+      const refusal = await adoptServerProfileHomeConnectionDescriptor({ descriptor: publishedAt(serverUrl, claims), expectedProfileId: entry,
+        observation: 'exact', ...(replaces ? { replacesHomeServerIdentityId: replaces } : {}) }).then(() => null, (error: unknown) => error);
+
+      expect(refusal).toMatchObject({ code: 'identity_mismatch' });
+      for (const advice of help) expect((refusal as Error).message).toContain(advice);
+      for (const advice of not) expect((refusal as Error).message).not.toContain(advice);
     });
   });
 

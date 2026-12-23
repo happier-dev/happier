@@ -1,3 +1,4 @@
+import { DISCUSSION_CREATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -15,7 +16,9 @@ import {
 import { PortableRuntimeDescriptorV1Schema } from '../sessions/metadata/runtimeDescriptorV1.js';
 import { WorkflowStepComposerDocumentSchema } from './workflowComposerDocumentV1.js';
 import { WorkflowRetryV1Schema } from './workflowRetryV1.js';
-import { WorkflowActionTextDocumentV1Schema } from './workflowActionTextV1.js';
+import { WorkflowActionFieldBindingV1Schema, type WorkflowActionFieldBindingV1 } from './workflowActionFieldBindingV1.js';
+export { WorkflowActionFieldBindingV1Schema, WorkflowActionValueReferenceV1Schema,
+  type WorkflowActionFieldBindingV1, type WorkflowActionValueReferenceV1 } from './workflowActionFieldBindingV1.js';
 import type { WorkflowValidationIssue } from './workflowValidationIssueV1.js';
 import {
   WorkflowAuthoredProducerRefSchema,
@@ -211,6 +214,8 @@ export const WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS = Object.freeze(
 );
 
 export const WorkflowStepExecutionSelectionSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowSessionAuthoringSelectionSchema, {
+  initialToolCalls: SessionSpawnNewSelectionV2BaseSchema.shape.initialToolCalls,
+  codingPromptBehaviorOverrides: SessionSpawnNewSelectionV2BaseSchema.shape.codingPromptBehaviorOverrides,
   /** Incoming runtime intent; arbitration remains at the Session runtime snapshot owner. */
   permissionModeUpdatedAt: z.optional(z.number().check(z.int())),
   /** Execution-only launch environment in the Session spawn vocabulary, composed by the Session spawn owner. */
@@ -456,8 +461,12 @@ const workflowStepFields = lazyZodSchema(() => z.strictObject({
   inputMode: z.optional(z.literal('none')),
   /** Optional typed tool-free decision mode (`yesno` | `choice` | `score`). */
   decisionMode: z.optional(WorkflowDecisionModeV1Schema),
+  /** Prepared round producer for a compiled Review verification leaf. */
+  reviewVerification: z.optional(WorkflowAuthoredResultReferenceSchema),
   execution: z.optional(WorkflowStepSelectionV1Schema),
   input: z._default(z.array(WorkflowValueReferenceSchema), []),
+  /** Previous results carrying Artifact images, separate from the prompt text. */
+  imageInputs: z.optional(z.array(WorkflowAuthoredResultReferenceSchema)),
   /** Publish this leaf as a reply to the exact producer's committed Discussion result. */
   discussionReplyTo: z.optional(WorkflowAuthoredProducerRefSchema),
   result: zMini._default(WorkflowResultContractSchema, { kind: 'text' }),
@@ -471,6 +480,8 @@ const workflowStepFields = lazyZodSchema(() => z.strictObject({
 
 export const WorkflowStepSchema = lazyZodSchema(() => workflowStepFields.check(z.refine((step) => step.inputMode === 'none' || step.document.text.length > 0, {
   path: ['document', 'text'], message: 'An Agent step needs a prompt or explicit inputless creation',
+}), z.refine((step) => !step.imageInputs?.length || step.inputMode !== 'none', {
+  path: ['imageInputs'], message: 'Image inputs require a step with a prompt',
 }), z.refine((step) => step.decisionMode === undefined || !RAW_TEMPLATE_INTERPOLATION_PATTERN.test(step.document.text), {
   path: ['document', 'text'],
   message: 'decisionMode prompts cannot use raw {{...}} template interpolation; pass dynamic data via structured input references',
@@ -479,21 +490,11 @@ export type WorkflowStep = z.infer<typeof WorkflowStepSchema>;
 
 export const WorkflowAgentLeafV1Schema = WorkflowStepSchema;
 export type WorkflowAgentLeafV1 = WorkflowStep;
-export const WorkflowActionValueReferenceV1Schema = lazyZodSchema(() => z.union([
-  WorkflowValueReferenceSchema,
-  z.strictObject({ kind: z.literal('origin_session_id') }),
-]));
-export type WorkflowActionValueReferenceV1 = z.infer<typeof WorkflowActionValueReferenceV1Schema>;
-export const WorkflowActionFieldBindingV1Schema = lazyZodSchema(() => z.union([
-  WorkflowActionValueReferenceV1Schema,
-  z.strictObject({ kind: z.literal('list'), items: z.array(WorkflowActionValueReferenceV1Schema) }),
-  z.strictObject({ kind: z.literal('object'), fields: z.record(z.string(), WorkflowActionValueReferenceV1Schema) }),
-  /** Workflow values inside the field's text, substituted at run time by the field's declared type. */
-  z.strictObject({ kind: z.literal('text'), document: WorkflowActionTextDocumentV1Schema, input: z.array(WorkflowActionValueReferenceV1Schema) }),
-]));
-export type WorkflowActionFieldBindingV1 = z.infer<typeof WorkflowActionFieldBindingV1Schema>;
 const workflowLeafFields = { id: WorkflowBlockIdSchema, name: WorkflowBlockNameV1Schema, execution: zMini.optional(WorkflowStepSelectionV1Schema), onlyWhen: zMini.optional(WorkflowConditionSchema), runWhen: zMini.optional(WorkflowRunWhenV1Schema) };
-function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input: Record<string, WorkflowActionFieldBindingV1> }>, context: z.core.$RefinementCtx) {
+function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input: Record<string, WorkflowActionFieldBindingV1>; canvasDiscussionPublication?: unknown }>, context: z.core.$RefinementCtx) {
+  if (value.canvasDiscussionPublication && value.actionId !== DISCUSSION_CREATE_ACTION_ID_V1) {
+    context.addIssue({ code: 'custom', path: ['canvasDiscussionPublication'], message: 'Canvas publication requires the Discussion create Action' });
+  }
   for (const [field, binding] of Object.entries(value.input)) {
     if (!isWorkflowActionLiteralFieldV1(value.actionId, field)) continue;
     const literal = binding.kind === 'literal'
@@ -505,11 +506,15 @@ function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input:
 }
 export const WorkflowActionLeafV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowLeafFields, kind: z.literal('action'),
+  reviewVerification: z.optional(WorkflowAuthoredResultReferenceSchema),
   ...canonicalFailureFields(),
   retry: z.optional(WorkflowRetryV1Schema),
   actionId: z.string().check(z.minLength(1), z.refine((id) => !id.startsWith('workflow.run.')
     || isWorkflowRunSummaryActionIdV1(id), 'Workflow composition uses a Workflow leaf')),
   input: z._default(z.record(z.string().check(z.minLength(1)), WorkflowActionFieldBindingV1Schema), {}),
+  canvasDiscussionPublication: z.optional(z.strictObject({
+    result: WorkflowAuthoredProducerRefSchema,
+  })),
   timeoutMs: z.optional(z.number().check(z.int(), z.positive(), z.int())),
   pauseForReview: z.optional(z.boolean()),
 }).check(z.superRefine(refineWorkflowActionBindings), z.overwrite(omitEmptyWorkflowBlockName)));
@@ -968,6 +973,18 @@ export function workflowDefinitionInvocationBlocksV1(definition: Readonly<{
 
 export function workflowGroupInvocationBlocksV1(group: Extract<WorkflowBlock, { kind: 'group' }>): readonly WorkflowBlock[] {
   return group.always?.length ? [...group.body, ...group.always] : group.body;
+}
+
+export function workflowRootHandlerStartV1(
+  definition: Pick<WorkflowDefinitionV1, 'blocks' | 'onRunFailure'>,
+  handler: 'onRunFailure' | 'alwaysAtEnd',
+): number {
+  return definition.blocks.length + (handler === 'alwaysAtEnd' ? definition.onRunFailure?.length ?? 0 : 0);
+}
+
+/** An end handler can start before earlier invocation slots have run. */
+export function workflowProducerMayNotHaveRunV1(position: number | undefined, handlerStart: number | undefined): boolean {
+  return position !== undefined && handlerStart !== undefined && position < handlerStart;
 }
 
 /**

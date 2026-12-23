@@ -13,6 +13,7 @@ import {
   getAppliedActiveServerSnapshot,
   isAppliedActiveServerRuntimeAvailable,
 } from '@/sync/runtime/orchestration/connectionManager';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { parseToken } from '@/utils/auth/parseToken';
 import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
@@ -55,6 +56,7 @@ export type ResolvedServerAccountRequestContext =
       carrier?: 'https' | 'iroh';
       /** Semantic carrier for a Home with no reachable URL origin (browser Iroh). */
       homeCarrier?: HomeCarrier;
+      certificateEndpoint?: PreparedHomeCertificateEndpoint;
       readTransport?: CapturedServerReadTransport;
       accountEncryptionObservation?: AccountEncryptionObservationBinding;
       release?: () => Promise<void>;
@@ -108,6 +110,7 @@ async function buildScopedContext(params: Readonly<{
     runtimeOrigin: transport.runtimeOrigin,
     carrier: transport.carrier,
     ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+    ...(transport.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
     release: transport.release,
   };
 }

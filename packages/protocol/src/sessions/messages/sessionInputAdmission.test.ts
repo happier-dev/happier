@@ -17,6 +17,23 @@ import {
 const protocol = { ...sessionInputAdmission, SessionMessageMetaSchema };
 
 describe('session input admission metadata', () => {
+  it('carries a Workflow verifier decision scope only under Machine admission for its turn', () => {
+    const reviewVerification = { reviewId: 'review', verify: true as const };
+    const request = protocol.SessionInputRequestV2Schema.parse({
+      v: 2, producer: 'workflow', caller: { kind: 'host' },
+      workflow: { purpose: 'invocation', runId: 'run', invocationRecordId: 'verify-step' },
+      permission: { requestedPermissionCeiling: 'read-only' }, reviewVerification,
+    });
+    const machine = { v: 1, issuer: 'authenticatedMachine' } as const;
+    const account = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'person', sessionRelationship: 'owner' } as const;
+    const authority = protocol.settleSessionInputRequestV2({ request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt: machine });
+    const meta = { happierInputAuthorityV1: authority };
+    expect(protocol.readSessionInputCausalPermissionAuthorityV1(meta, 'stored', machine)).toMatchObject({
+      admittedPermissionCeiling: 'read-only', reviewVerification,
+    });
+    expect(protocol.readSessionInputCausalPermissionAuthorityV1(meta, 'stored', account)).not.toHaveProperty('reviewVerification');
+    expect(() => protocol.settleSessionInputRequestV2({ request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt: account })).toThrow();
+  });
   it('retains the typed runtime cause in a failed completion wait wire result', () => {
     const runtimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', code: 'auth_error',
       source: 'auth_error', occurredAt: 5,

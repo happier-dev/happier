@@ -45,6 +45,7 @@ import { computeHasUnreadActivity } from "@happier-dev/session-core/messages";
 import type { Message } from "@happier-dev/session-core/messages";
 import { deriveExternalSessionAttentionHasUnread, type ExternalSessionAttention } from '@/sync/domains/session/external/readExternalSessionAttention';
 import { readExternalSessionLink, type ExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
+import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import {
     deriveLatestPendingRequestObservedAtFromSession,
     derivePendingRequestFlagsFromSession,
@@ -92,7 +93,8 @@ import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/se
 import { createCollectionSessionRequestIdentity, areCollectionSessionRequestIdentitiesEqual,
     type CollectionSessionRequestIdentity } from '@/components/ui/lists/collection/collectionRequestRef';
 import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
-import { SESSION_LIST_DOCUMENT_ADMISSION, areSessionListDocumentAdmissionsEqual, hasNewerObservedSessionMetadata,
+import { SESSION_LIST_DOCUMENT_ADMISSION, SESSION_LIST_OPENED_OWNER_DISPLAY, admitOpenedSessionListDisplayProjection,
+    areSessionListDocumentAdmissionsEqual, hasNewerObservedSessionMetadata, readCurrentSessionListOpenedOwnerDisplay,
     type SessionListDocumentAdmission } from '../sessionDocumentAdmission';
 export { SESSION_LIST_DOCUMENT_ADMISSION, areSessionListDocumentAdmissionsEqual,
     type SessionListDocumentAdmission } from '../sessionDocumentAdmission';
@@ -218,6 +220,7 @@ export interface SessionListRenderableSession {
     activeAt: number;
     archivedAt?: number | null;
     currentStorageState?: Session['currentStorageState'];
+    cloudCopyLeavesAt?: number;
     pendingVersion?: number;
     pendingCount?: number;
     pendingBlockedCount?: number;
@@ -577,6 +580,7 @@ function shouldPreserveSessionListRenderablePendingBlockedCount(
  * than unavailable, and the projection the previous row holds for the same layout is kept.
  */
 export type SessionListRenderableSource = Session & Readonly<{
+    metadataUnavailable?: boolean;
     metadataUndecided?: true;
     [SESSION_LIST_DOCUMENT_ADMISSION]?: SessionListDocumentAdmission;
 }>;
@@ -696,6 +700,24 @@ export function buildSessionListRenderableFromSession(
         ownerProjection
         && !metadataUndecided
         && renderableSourceMetadata == null && display === undefined;
+    let displayAdmission = session[SESSION_LIST_DOCUMENT_ADMISSION];
+    let retainsCompactMetadata = false;
+    if (layout1OwnerMetadataUnavailable && displayAdmission && previous?.metadata && previous.metadataUnavailable === false) {
+        const previousAdmission = previous[SESSION_LIST_DOCUMENT_ADMISSION];
+        const previousOwnerDisplay = readCurrentSessionListOpenedOwnerDisplay(previousAdmission);
+        // A full-document lock does not revoke a separately opened compact display. Do not
+        // carry a full owner view, a cached title, or a display for a different tuple.
+        if (previousOwnerDisplay && previous[SESSION_OWNER_METADATA_PROJECTION] == null
+            && previousOwnerDisplay.sourceMetadataVersion === session.metadataVersion
+            && areSessionListDocumentAdmissionsEqual(previousAdmission, displayAdmission)
+            && !hasNewerObservedSessionMetadata(session)) {
+            displayAdmission = { ...displayAdmission, [SESSION_LIST_OPENED_OWNER_DISPLAY]: previousOwnerDisplay };
+            if (previousAdmission?.openedMetadataVersion === session.metadataVersion) {
+                displayAdmission = admitOpenedSessionListDisplayProjection(displayAdmission, session.metadataVersion);
+            }
+            retainsCompactMetadata = true;
+        }
+    }
     const preserveMetadata =
         display === undefined && !layout1OwnerMetadataUnavailable
         // A settled layout-1 lock retains only the store's safe title, not old metadata fields.
@@ -757,7 +779,7 @@ export function buildSessionListRenderableFromSession(
         : readSessionListRenderableMetadataComparison(renderableSourceMetadata, previousMetadata, admittedLinkedSession);
     // An undecided Session can still carry proved owner visibility. Preserve readable
     // row details until shared content is demanded, while applying current owner identity/visibility.
-    const nextMetadata: ReturnType<typeof readSessionListRenderableMetadataComparisonFromRenderable> = preserveMetadata
+    const nextMetadata = retainsCompactMetadata ? previousMetadata : preserveMetadata
         ? ownerProjection && metadataUndecided && currentMetadata && previousMetadata
             ? { ...previousMetadata, name: currentMetadata.name, hiddenSystemSession: currentMetadata.hiddenSystemSession,
                 systemSessionKind: currentMetadata.systemSessionKind }
@@ -837,8 +859,7 @@ export function buildSessionListRenderableFromSession(
             ? previousTargetCurrent ? previous?.agentTargetKey : undefined
             : agentTarget ? buildBackendTargetKeyV2(agentTarget) : null;
     const next: SessionListRenderableSession = {
-        ...(session[SESSION_LIST_DOCUMENT_ADMISSION]
-            ? { [SESSION_LIST_DOCUMENT_ADMISSION]: session[SESSION_LIST_DOCUMENT_ADMISSION] } : {}),
+        ...(displayAdmission ? { [SESSION_LIST_DOCUMENT_ADMISSION]: displayAdmission } : {}),
         forkV1: display ? display.owner?.forkV1 : renderableSourceMetadata?.forkV1,
         agentTargetKey,
         imageInputAvailability: display
@@ -877,6 +898,7 @@ export function buildSessionListRenderableFromSession(
         activeAt: session.activeAt,
         archivedAt: session.archivedAt ?? null,
         currentStorageState: session.currentStorageState,
+        cloudCopyLeavesAt: session.cloudCopyLeavesAt,
         pendingVersion: session.pendingVersion,
         pendingCount: session.pendingCount,
         pendingBlockedCount: session.pendingBlockedCount,
@@ -957,8 +979,8 @@ export function buildSessionListRenderableFromSession(
         metadataUnavailable: ownerProjection
             ? metadataUndecided
                 ? display || preserveMetadata || renderableSourceMetadata != null ? false : undefined
-                : layout1OwnerMetadataUnavailable
-            : undefined,
+                : layout1OwnerMetadataUnavailable && !retainsCompactMetadata
+            : !metadataUndecided && session.metadataUnavailable === true ? projectedMetadata == null : undefined,
     };
 
     const withPendingProjection = preserveSessionListRenderablePendingFlags(previous, next);
@@ -1216,6 +1238,11 @@ export function areSessionListRenderablesEqual(
     if (!areSessionListDocumentAdmissionsEqual(previous[SESSION_LIST_DOCUMENT_ADMISSION], next[SESSION_LIST_DOCUMENT_ADMISSION])) return false;
     if (previous[SESSION_LIST_DOCUMENT_ADMISSION]?.openedMetadataVersion !== next[SESSION_LIST_DOCUMENT_ADMISSION]?.openedMetadataVersion) return false;
     if (previous[SESSION_LIST_DOCUMENT_ADMISSION]?.openedAgentStateVersion !== next[SESSION_LIST_DOCUMENT_ADMISSION]?.openedAgentStateVersion) return false;
+    const previousOwnerDisplay = readCurrentSessionListOpenedOwnerDisplay(previous[SESSION_LIST_DOCUMENT_ADMISSION]);
+    const nextOwnerDisplay = readCurrentSessionListOpenedOwnerDisplay(next[SESSION_LIST_DOCUMENT_ADMISSION]);
+    if (previousOwnerDisplay !== nextOwnerDisplay
+        && (previousOwnerDisplay?.sourceMetadataVersion !== nextOwnerDisplay?.sourceMetadataVersion
+            || resolveSessionMachineId(previousOwnerDisplay?.display) !== resolveSessionMachineId(nextOwnerDisplay?.display))) return false;
     if (previous[SESSION_LIST_DOCUMENT_ADMISSION]?.observedMetadataVersion !== next[SESSION_LIST_DOCUMENT_ADMISSION]?.observedMetadataVersion) return false;
     if (previous[SESSION_LIST_DOCUMENT_ADMISSION]?.observedMetadataLayoutVersion !== next[SESSION_LIST_DOCUMENT_ADMISSION]?.observedMetadataLayoutVersion) return false;
     if (previous[SESSION_LIST_DOCUMENT_ADMISSION]?.observedAgentStateVersion !== next[SESSION_LIST_DOCUMENT_ADMISSION]?.observedAgentStateVersion) return false;
@@ -1248,6 +1275,7 @@ export function areSessionListRenderablesEqual(
         && previous.activeAt === next.activeAt
         && (previous.archivedAt ?? null) === (next.archivedAt ?? null)
         && previous.currentStorageState === next.currentStorageState
+        && previous.cloudCopyLeavesAt === next.cloudCopyLeavesAt
         && (previous.pendingVersion ?? null) === (next.pendingVersion ?? null)
         && (previous.pendingCount ?? null) === (next.pendingCount ?? null)
         && (previous.pendingBlockedCount ?? null) === (next.pendingBlockedCount ?? null)
@@ -1364,7 +1392,7 @@ export function didSessionListRenderableStructuralFieldsChange(
     if (previous.active !== next.active) return true;
     if (previous.createdAt !== next.createdAt) return true;
     if ((previous.archivedAt ?? null) !== (next.archivedAt ?? null)) return true;
-    if (previous.currentStorageState !== next.currentStorageState) return true;
+    if (previous.currentStorageState !== next.currentStorageState || previous.cloudCopyLeavesAt !== next.cloudCopyLeavesAt) return true;
     if ((previous.keepVisibleWhenInactive === true) !== (next.keepVisibleWhenInactive === true)) return true;
 
     const prevMeta = previous.metadata;
@@ -1514,7 +1542,7 @@ export function isSessionListRenderableWarmCacheProgressOnlyChange(
     if (previous.presence !== next.presence) return false;
     if (previous.thinking !== next.thinking) return false;
     if ((previous.archivedAt ?? null) !== (next.archivedAt ?? null)) return false;
-    if (previous.currentStorageState !== next.currentStorageState) return false;
+    if (previous.currentStorageState !== next.currentStorageState || previous.cloudCopyLeavesAt !== next.cloudCopyLeavesAt) return false;
     if ((previous.pendingCount ?? null) !== (next.pendingCount ?? null)) return false;
     if ((previous.pendingBlockedCount ?? null) !== (next.pendingBlockedCount ?? null)) return false;
     if ((previous.pendingVersion ?? null) !== (next.pendingVersion ?? null)) return false;

@@ -90,6 +90,7 @@ describe('Channels V1 public management barrel', () => {
             connectionPairingFinalize: management.ConversationPairingFinalizeManagementActionDeclarationV1,
             connectionPairingCancel: management.ConversationPairingCancelManagementActionDeclarationV1,
             bindingResolve: management.ConversationBindingResolveManagementActionDeclarationV1,
+            bindingAutomationTargetsList: management.ConversationBindingAutomationTargetsListManagementActionDeclarationV1,
             bindingRead: management.ConversationBindingReadManagementActionDeclarationV1,
             bindingCreate: management.ConversationBindingCreateManagementActionDeclarationV1,
             bindingUpdate: management.ConversationBindingUpdateManagementActionDeclarationV1,

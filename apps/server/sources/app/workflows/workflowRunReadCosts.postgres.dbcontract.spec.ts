@@ -30,6 +30,7 @@ import { inTx } from '@/storage/inTx';
 import { resolveWorkflowRunAdmissionVisibilityInTx } from "./workflowRunAccess";
 import { tryClaimAutomationRunInTx } from '@/app/automations/automationRunClaim';
 import { admitWorkflowInvocations, commitWorkflowInvocationFact, completeWorkflowInvocationReview, listWorkflowRunInvocations, listWorkflowRuns, listWorkflowRunsForRecovery, recordWorkflowRequesterCustodyUnavailable, summarizeWorkflowRuns } from "./workflowRunService";
+import { listStoredWorkflowRuns } from "./runs/listStorage";
 import { createDbMaintenanceClient, onDbClientQuery, type PrismaClientType } from "@/storage/prisma";
 
 describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow reads and publication costs (PostgreSQL)", () => {
@@ -70,7 +71,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
         children = Array.from({ length: 500 }, () => randomUUID());
         latestId = randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: ownerId, metadata: "{}" } });
-        await db.automationRun.create({ data: { id: runId, accountId: ownerId, originKind: "direct", causeKind: null,
+        await db.automationRun.create({ data: { id: runId, accountId: ownerId, linkedAccountId: ownerId, originKind: "direct", causeKind: null,
             state: "running", workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "unopened-accepted",
             claimedByMachineId: machineId, attempt: 1, scheduledAt: new Date(), dueAt: new Date(),
             assignments: { create: { machineId, priority: 0 } } } });
@@ -197,7 +198,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
         const selectedRunId = randomUUID();
         const queuedRunId = randomUUID();
         for (const id of [selectedRunId, queuedRunId]) await db.automationRun.create({ data: {
-            id, accountId: guest.id, originKind: 'direct', causeKind: null, state: 'queued',
+            id, accountId: guest.id, linkedAccountId: guest.id, originKind: 'direct', causeKind: null, state: 'queued',
             workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: 'private accepted content',
             scheduledAt: new Date(), dueAt: new Date(), assignments: { create: [
                 { machineId, admittedMachineInstallationId: installationId },
@@ -246,7 +247,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             [randomUUID(), 'succeeded', 'settled', installationId],
             [randomUUID(), 'succeeded', 'pending', 'different-installation'],
         ] as const) await db.automationRun.create({ data: {
-            id, accountId: guest.id, originKind: 'direct', causeKind: null, state,
+            id, accountId: guest.id, linkedAccountId: guest.id, originKind: 'direct', causeKind: null, state,
             workflowCustodyState: custody, workflowAcceptedSnapshotEnvelope: 'private accepted content',
             scheduledAt: new Date(), dueAt: new Date(), assignments: { create: {
                 machineId, admittedMachineInstallationId: installation,
@@ -282,7 +283,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
         await db.automationRun.createMany({ data: runIds.map((id, index) => {
             const selectedTriggerId = [triggerId, siblingTriggerId, triggerId, null][index];
             const occurredAt = Date.UTC(2026, 10, 1, 0, 0, index);
-            return { id, accountId: ownerId, automationId: automation.id, originKind: "automation", state: "failed",
+            return { id, accountId: ownerId, linkedAccountId: ownerId, automationId: automation.id, originKind: "automation", state: "failed",
                 ...encodeAutomationRunCause(selectedTriggerId ? { kind: "trigger", triggerId: selectedTriggerId,
                     triggerKind: "schedule", triggerRevision: 0, occurredAt,
                     occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: selectedTriggerId,
@@ -313,6 +314,71 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
         } finally {
             await db.automationRun.deleteMany({ where: { id: { in: runIds } } });
             await db.automation.delete({ where: { id: automation.id } });
+        }
+    });
+
+    it("pages only custody-blocking Automation Runs after settlement and preserves exact retirement visibility", async () => {
+        const automation = await db.automation.create({ data: { accountId: ownerId, name: "Custody history",
+            targetType: null, templateCiphertext: "{}" } });
+        const stranger = await db.account.create({ data: { encryptionMode: "plain" } });
+        const app = createAuthenticatedTestApp();
+        registerWorkflowRunStorageRoutes(app);
+        await app.ready();
+        const activeId = randomUUID();
+        const terminalPendingId = randomUUID();
+        const settledIds = Array.from({ length: 160 }, () => randomUUID());
+        const runIds = [activeId, terminalPendingId, ...settledIds];
+        try {
+            await db.automationRun.createMany({ data: runIds.map((id, index) => {
+                const timestamp = new Date(Date.UTC(2026, 10, 1, 0, index));
+                return { id, accountId: ownerId, linkedAccountId: ownerId, automationId: automation.id, originKind: "automation",
+                    ...encodeAutomationRunCause({ kind: "manual", invokedAt: timestamp.getTime() }),
+                    state: id === activeId ? "queued" : "succeeded",
+                    workflowCustodyState: id === activeId || id === terminalPendingId ? "pending" : "settled",
+                    createdAt: timestamp, scheduledAt: timestamp, dueAt: timestamp,
+                    workflowAcceptedSnapshotEnvelope: "unopened retained content" };
+            }) });
+            await db.automationRunAssignment.createMany({ data: runIds.map(runId => ({ runId, machineId, priority: 0 })) });
+            const operation = { operation: "list", request: { automationId: automation.id, machineId,
+                projection: "membership", limit: 2 }, activeOrPendingCustody: true, pageByteLimit: 1_000_000 } as const;
+
+            const selected = await listStoredWorkflowRuns(ownerId, operation);
+            expect(selected.runs.map(run => run.id)).toEqual([terminalPendingId, activeId]);
+            expect(selected).not.toHaveProperty("nextCursor");
+
+            const read = (accountId: string) => app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage",
+                headers: { "x-test-user-id": accountId }, payload: operation });
+            const response = await read(ownerId);
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ runs: [{ id: terminalPendingId }, { id: activeId }] });
+            const refusedScope = await read(stranger.id);
+            expect(refusedScope.statusCode).toBe(200);
+            expect(refusedScope.json()).toMatchObject({ runs: [] });
+
+            // Existing inventory still exposes the newer settled rows.
+            const { activeOrPendingCustody: _retirementOnly, ...plainList } = operation;
+            const inventory = await listStoredWorkflowRuns(ownerId, plainList);
+            expect(inventory.runs.map(run => run.id)).toEqual(settledIds.slice(-2).reverse());
+            const inventoryCursor = "nextCursor" in inventory ? inventory.nextCursor : undefined;
+            expect(inventoryCursor).toBeTypeOf("string");
+            await expect(listStoredWorkflowRuns(ownerId, { ...operation,
+                request: { ...operation.request, cursor: inventoryCursor } }))
+                .rejects.toMatchObject({ code: "invalid_input" });
+
+            const oneBlocker = { ...operation, request: { ...operation.request, limit: 1 } };
+            const first = await listStoredWorkflowRuns(ownerId, oneBlocker);
+            expect(first.runs.map(run => run.id)).toEqual([terminalPendingId]);
+            const firstCursor = "nextCursor" in first ? first.nextCursor : undefined;
+            expect(firstCursor).toBeTypeOf("string");
+            const second = await listStoredWorkflowRuns(ownerId, { ...oneBlocker,
+                request: { ...oneBlocker.request, cursor: firstCursor } });
+            expect(second.runs.map(run => run.id)).toEqual([activeId]);
+            expect(second).not.toHaveProperty("nextCursor");
+        } finally {
+            await app.close();
+            await db.automationRun.deleteMany({ where: { id: { in: runIds } } });
+            await db.automation.delete({ where: { id: automation.id } });
+            await db.account.delete({ where: { id: stranger.id } });
         }
     });
 
@@ -518,9 +584,10 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             statements.length = 0;
             const admission = await admitWorkflowInvocations({ accountId: ownerId, runId, machineId, parentAttempt: 1,
                 expectedRevision: changed.parentRevision, accountCurrentness: input.accountCurrentness, checkpointEnvelope,
-                invocations: [{ id: nextId, sequence: 502n, parentRecordId: rootId, memberOrdinal: 500n, contentEnvelope: nextEnvelope }] });
+                invocations: [{ id: nextId, sequence: 502n, parentRecordId: rootId, memberOrdinal: 500n,
+                    lifecycle: "admitting", contentEnvelope: nextEnvelope }] });
             const admissionCosts = costs();
-            expect(admission.disposition).toBe("created");
+            expect(admission).toMatchObject({ disposition: "created", invocations: [{ id: nextId, lifecycle: "admitting" }] });
             statements.length = 0;
             const resolved = await completeWorkflowInvocationReview({ ...input,
                 expectedContentRevision: BigInt(changed.contentRevision), mode: "use_result" });
@@ -533,13 +600,15 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             expect(recovery.candidates.map(candidate => candidate.run.id)).toEqual([runId]);
             console.info("WORKFLOW_STORAGE_PHASE_SQL", JSON.stringify({ historyRows: 502, admission: admissionCosts,
                 holdResolution: resolutionCosts, recoveryEnumeration: recoveryCosts }));
+            // The held sibling does not require an attention lookup for this no-origin allocation.
+            expect(admissionCosts.invocationSelects).toBeLessThanOrEqual(2);
         } finally { publication.mockRestore(); }
     });
 
     it("selects exact recovery custody before reading a fleet of pending Runs", async () => {
         const ids = Array.from({ length: 1_000 }, () => randomUUID());
         const createdAt = new Date();
-        await db.automationRun.createMany({ data: ids.map(id => ({ id, accountId: ownerId, originKind: "direct", causeKind: null,
+        await db.automationRun.createMany({ data: ids.map(id => ({ id, accountId: ownerId, linkedAccountId: ownerId, originKind: "direct", causeKind: null,
             state: "succeeded", workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "unopened-accepted",
             claimedByMachineId: machineId, attempt: 3, scheduledAt: createdAt, dueAt: createdAt, createdAt })) });
         await db.automationRunAssignment.createMany({ data: ids.map(runId => ({ runId, machineId, priority: 0 })) });
@@ -974,7 +1043,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             await db.automationRun.createMany({ data: [
                 { id: startedId, state: AutomationRunState.failed, createdAt, startedAt },
                 { id: unstartedId, state: AutomationRunState.cancelled, createdAt: new Date(startedAt.getTime() + 1_000), startedAt: null },
-            ].map(row => ({ ...row, accountId: ownerId, automationId, sourceArtifactId: sourceId,
+            ].map(row => ({ ...row, accountId: ownerId, linkedAccountId: ownerId, automationId, sourceArtifactId: sourceId,
                 originKind: "automation", causeKind: "manual", causeOccurredAt: createdAt, scheduledAt: createdAt, dueAt: createdAt,
                 workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: "unopened private content" })) });
             statements.length = 0;

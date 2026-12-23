@@ -169,6 +169,12 @@ export const PluginChangeStatusActionInputSchema = lazyZodSchema(() => z.strictO
   pendingChangeId: z.string().check(z.trim(), z.minLength(1)),
 }));
 
+/** The person's "no" to one daemon-issued review; it can only release that prepared change. */
+export const PluginChangeDeclineActionInputSchema = lazyZodSchema(() => z.strictObject({
+  pendingChangeId: z.string().check(z.trim(), z.minLength(1)),
+  machineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}));
+
 /**
  * One bounded page of one plugin's structured invocation records on one exact
  * Machine. The query is the daemon log reader's own query; `cursor`/`logId`
@@ -205,6 +211,7 @@ export const PluginDevLoopActionInputSchemas = {
   'plugins.reload': PluginReloadActionInputSchema,
   'plugins.list': PluginListActionInputSchema,
   'plugins.change.status': PluginChangeStatusActionInputSchema,
+  'plugins.change.decline': PluginChangeDeclineActionInputSchema,
   'plugins.logs.read': PluginLogsReadActionInputSchema,
 } as const satisfies Readonly<Record<PluginDevLoopActionIdV1, z.ZodMiniType>>;
 
@@ -228,6 +235,7 @@ export const PluginDevLoopActionResultKindSchema = lazyZodSchema(() => z.enum([
   'plugins_reload',
   'plugins_list',
   'plugins_change_status',
+  'plugins_change_decline',
   'plugins_logs_read',
 ]));
 
@@ -300,35 +308,37 @@ export const PluginDevLoopActionOutputSchemas = {
   'plugins.reload': PluginDevLoopActionOutputSchema,
   'plugins.list': PluginDevLoopActionOutputSchema,
   'plugins.change.status': PluginDevLoopActionOutputSchema,
+  'plugins.change.decline': PluginDevLoopActionOutputSchema,
   'plugins.logs.read': PluginDevLoopActionOutputSchema,
 } as const satisfies Readonly<Record<PluginDevLoopActionIdV1, z.ZodMiniType>>;
 
-export const PLUGIN_DEV_LOOP_ACTION_TITLES: Readonly<Record<PluginDevLoopActionIdV1, string>> = Object.freeze({
-  'plugins.scaffold': 'Scaffold plugin',
-  'plugins.install': 'Install plugin',
-  'plugins.git.preview': 'Preview a Git plugin',
-  'plugins.uninstall': 'Uninstall plugin',
-  'plugins.enable': 'Enable plugin',
-  'plugins.disable': 'Disable plugin',
-  'plugins.rollback': 'Roll back plugin',
-  'plugins.trust.forget': 'Forget plugin trust',
-  'plugins.update_policy.set': 'Set plugin update policy',
-  'plugins.dev.submit': 'Start plugin development',
-  'plugins.dev.unregister': 'Stop plugin development',
-  'plugins.dev.install': 'Install plugin dependencies',
-  'plugins.dev.typecheck': 'Typecheck plugin',
-  'plugins.dev.build': 'Build plugin',
-  'plugins.dev.test': 'Test plugin',
-  'plugins.dev.publication.inspect': 'Inspect plugin publication',
-  'plugins.dev.publication.prepare': 'Prepare plugin publication',
-  'plugins.dev.publish': 'Publish plugin',
-  'plugins.dev.publication.status': 'Check plugin publication',
-  'plugins.doctor': 'Diagnose plugin',
-  'plugins.pack': 'Pack plugin',
-  'plugins.reload': 'Reload plugin',
-  'plugins.list': 'List plugins',
-  'plugins.change.status': 'Get plugin change status',
-  'plugins.logs.read': 'Read plugin logs',
+const PLUGIN_DEV_LOOP_ACTION_PRESENTATION: Readonly<Record<PluginDevLoopActionIdV1, Readonly<{ title: string; titleKey?: string }>>> = Object.freeze({
+  'plugins.scaffold': { title: 'Scaffold plugin' },
+  'plugins.install': { title: 'Install plugin' },
+  'plugins.git.preview': { title: 'Preview a Git plugin' },
+  'plugins.uninstall': { title: 'Uninstall plugin' },
+  'plugins.enable': { title: 'Enable plugin' },
+  'plugins.disable': { title: 'Disable plugin' },
+  'plugins.rollback': { title: 'Roll back plugin' },
+  'plugins.trust.forget': { title: 'Forget plugin trust' },
+  'plugins.update_policy.set': { title: 'Set plugin update policy' },
+  'plugins.dev.submit': { title: 'Start plugin development' },
+  'plugins.dev.unregister': { title: 'Stop plugin development' },
+  'plugins.dev.install': { title: 'Install plugin dependencies' },
+  'plugins.dev.typecheck': { title: 'Typecheck plugin' },
+  'plugins.dev.build': { title: 'Build plugin' },
+  'plugins.dev.test': { title: 'Test plugin', titleKey: 'settingsPlugins.developmentTest' },
+  'plugins.dev.publication.inspect': { title: 'Inspect plugin publication' },
+  'plugins.dev.publication.prepare': { title: 'Prepare plugin publication' },
+  'plugins.dev.publish': { title: 'Publish plugin' },
+  'plugins.dev.publication.status': { title: 'Check plugin publication' },
+  'plugins.doctor': { title: 'Diagnose plugin' },
+  'plugins.pack': { title: 'Pack plugin', titleKey: 'settingsPlugins.developmentPack' },
+  'plugins.reload': { title: 'Reload plugin' },
+  'plugins.list': { title: 'List plugins' },
+  'plugins.change.status': { title: 'Get plugin change status' },
+  'plugins.change.decline': { title: 'Decline plugin change' },
+  'plugins.logs.read': { title: 'Read plugin logs' },
 });
 
 export const PLUGIN_DEV_LOOP_ACTION_DESCRIPTIONS: Readonly<Record<PluginDevLoopActionIdV1, string>> = Object.freeze({
@@ -356,6 +366,7 @@ export const PLUGIN_DEV_LOOP_ACTION_DESCRIPTIONS: Readonly<Record<PluginDevLoopA
   'plugins.reload': 'Load a plugin you are developing again, so your latest changes take effect.',
   'plugins.list': 'List installed plugins plus daemon-owned pending changes with the issued ids needed to rejoin them. Pass projection "summary" to omit each plugin\'s per-contribution detail.',
   'plugins.change.status': 'Read one daemon-issued pending plugin change without creating or deciding it.',
+  'plugins.change.decline': 'Answer no to one daemon-issued plugin review, releasing its prepared change without applying it.',
   'plugins.logs.read': 'Read one page of a plugin\'s structured invocation logs on one Machine, optionally narrowed to one invocation or correlation id. Pass the returned cursor and logId to read the next page.',
 });
 
@@ -390,12 +401,39 @@ export function readPluginDevLoopApprovalSubject(input: unknown): string | null 
   return null;
 }
 
+const personDescriptions: Partial<Record<PluginDevLoopActionIdV1, string>> = {
+  'plugins.change.status': 'Check the current state of a pending plugin change.',
+  'plugins.change.decline': 'Turn down a plugin install or update you were asked to review.',
+  'plugins.dev.build': 'Build the selected plugin’s source into its development output.',
+  'plugins.dev.publication.inspect': 'See the plugin project’s registry choices and published version history.',
+  'plugins.dev.publication.prepare': 'Prepare the reviewed plugin archive and its metadata for publishing.',
+  'plugins.dev.publication.status': 'Check whether the selected version was published and whether its archive matches.',
+  'plugins.dev.publish': 'Publish the reviewed plugin archive publicly to npm and apply any selected GitHub changes.',
+  'plugins.dev.test': 'Run the selected plugin author’s test command.',
+  'plugins.dev.typecheck': 'Check the selected plugin source for TypeScript errors.',
+  'plugins.disable': 'Disable the installed plugin for your Account or selected Machine while keeping its data.',
+  'plugins.doctor': 'Check the plugin source and report problems that affect development.',
+  'plugins.enable': 'Enable the installed plugin for your Account or the selected Machine.',
+  'plugins.git.preview': 'See the exact Git revision and plugin contents on the selected Machine before installing.',
+  'plugins.install': 'Review and request installation of the selected marketplace or local plugin.',
+  'plugins.list': 'See installed plugins and any pending changes on the selected Machine.',
+  'plugins.logs.read': 'Read the selected Machine’s plugin logs, optionally for a specific invocation.',
+  'plugins.pack': 'Validate a local plugin and create an installable archive.',
+  'plugins.reload': 'Reload the development plugin to use its latest available code.',
+  'plugins.rollback': 'Restore the previous installed version of the selected plugin.',
+  'plugins.scaffold': 'Create starter files for a plugin on the selected Machine.',
+  'plugins.trust.forget': 'Remove this Machine’s saved trust decision for the selected plugin.',
+  'plugins.update_policy.set': 'Change whether the installed plugin can receive explicit updates.',
+};
+
 export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1): PreNormalizedActionSpec {
   const describeApproval = PLUGIN_DEV_LOOP_APPROVAL_SUMMARIES[actionId];
   const isRead = actionId === 'plugins.list' || actionId === 'plugins.change.status' || actionId === 'plugins.logs.read' || actionId === 'plugins.git.preview'
     || actionId === 'plugins.dev.publication.inspect' || actionId === 'plugins.dev.publication.status';
   const isPublication = actionId === 'plugins.dev.publish' || actionId.startsWith('plugins.dev.publication.');
   const isPreparation = actionId === 'plugins.dev.publication.prepare';
+  // Only the App that showed a review answers it: no Agent, MCP, CLI or API caller decides for the person.
+  const isDecline = actionId === 'plugins.change.decline';
   const isLifecycle = actionId === 'plugins.enable' || actionId === 'plugins.disable' || actionId === 'plugins.rollback'
     || actionId === 'plugins.trust.forget' || actionId === 'plugins.update_policy.set';
   const isInspectorUiAction = actionId === 'plugins.list'
@@ -406,6 +444,7 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
     || actionId === 'plugins.git.preview'
     || actionId === 'plugins.reload'
     || actionId === 'plugins.change.status'
+    || isDecline
     || actionId === 'plugins.dev.submit'
     || actionId === 'plugins.dev.unregister'
     || actionId === 'plugins.dev.test'
@@ -424,16 +463,18 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
     approval: isRead
       ? { result: 'required' }
       : { result: 'optional', flow: 'deferred' },
-    title: PLUGIN_DEV_LOOP_ACTION_TITLES[actionId],
+    ...PLUGIN_DEV_LOOP_ACTION_PRESENTATION[actionId],
     ...(actionId === 'plugins.uninstall' ? { confirmVerb: { key: 'settingsPlugins.uninstall', fallback: 'Uninstall' }, irreversible: true as const }
       : actionId === 'plugins.trust.forget' ? { confirmVerb: { key: 'settingsPlugins.forgetTrust', fallback: 'Forget trust' }, irreversible: true as const }
-        : actionId === 'plugins.install' ? { confirmVerb: { key: 'common.install', fallback: 'Install' } } : {}),
+        : actionId === 'plugins.install' ? { confirmVerb: { key: 'common.install', fallback: 'Install' },
+          // A finished request still names the source and Machine the person reviewed.
+          approvalPresentation: { retainInputOnSettlement: true as const } } : {}),
     description: PLUGIN_DEV_LOOP_ACTION_DESCRIPTIONS[actionId],
     ...(describeApproval ? { approvalPresentation: { summary: (input: unknown) => {
       const subject = readPluginDevLoopApprovalSubject(input);
       return subject ? describeApproval(subject) : null;
     } } } : {}),
-    safety: isRead || isPreparation ? 'safe' : 'danger',
+    safety: isRead || isPreparation || isDecline ? 'safe' : 'danger',
     placements: [],
     bindings: {
       mcpToolName: actionId.replaceAll('.', '_'),
@@ -441,14 +482,15 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
     surfaces: {
       ui: isInspectorUiAction,
       voice: false,
-      agent: true,
-      mcp: true,
-      cli: true,
+      agent: !isDecline,
+      mcp: !isDecline,
+      cli: !isDecline,
       rpc: false,
+      ...(isDecline ? { api: false as const } : {}),
     },
     returnsContent: actionId === 'plugins.dev.publication.inspect' ? 'files' : 'none',
     sideEffectClass: actionId === 'plugins.uninstall' || actionId === 'plugins.trust.forget' ? 'danger' : isRead ? 'read' : 'write',
-    ...(isPreparation ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
+    ...(isPreparation || isDecline ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     ...(actionId === 'plugins.dev.publish' ? { approvalPolicy: { agentDefault: 'egress' as const, uiConfirmation: 'policy' as const }, irreversible: true as const } : {}),
     ...(actionId === 'plugins.dev.publish' ? { hostReviewedChildren: pluginPublicationReviewedChildren } : {}),
     ...(actionId === 'plugins.reload' || actionId === 'plugins.scaffold' || isLifecycle && actionId !== 'plugins.trust.forget'
@@ -524,6 +566,6 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
     } : {}),
     outputSchema: PluginDevLoopActionOutputSchemas[actionId],
     inputSchema,
-    inputHints: { fields: PLUGIN_DEVELOPMENT_INPUT_FIELDS[actionId] },
+    inputHints: { description: personDescriptions[actionId], fields: PLUGIN_DEVELOPMENT_INPUT_FIELDS[actionId] },
   };
 }

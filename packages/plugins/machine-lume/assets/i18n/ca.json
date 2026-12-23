@@ -31,5 +31,17 @@
   "machineLume.presentation.lume_http": "Connexió no disponible",
   "machineLume.presentation.lume_response": "Resposta de l’entorn no disponible",
 "machineLume.configure.keepPasswordLogin": "Mantenir l’inici de sessió amb contrasenya",
-"machineLume.configure.keepPasswordLoginDescription": "Permet l’accés SSH amb la contrasenya de la imatge. Deixa-ho desactivat per utilitzar només claus SSH. S’aplica als convidats macOS."
+"machineLume.configure.keepPasswordLoginDescription": "Permet l’accés SSH amb la contrasenya de la imatge. Deixa-ho desactivat per utilitzar només claus SSH. S’aplica als convidats macOS.",
+  "plugins.machine.lume.actions.prepare-build": "Prepara una màquina virtual base de Lume",
+  "plugins.machine.lume.actions.prepare-inspect": "Inspecciona la imatge preparada de Lume",
+  "plugins.machine.lume.actions.prepare-destroy": "Suprimeix la imatge preparada de Lume",
+  "plugins.machine.lume.actions.install": "Instal·la Lume",
+  "plugins.machine.lume.actions.check": "Comprova la disponibilitat de Lume",
+  "plugins.machine.lume.actions.options": "Consulta les opcions d'imatge i d'emmagatzematge de Lume",
+  "plugins.machine.lume.actions.acquire": "Crea una instància convidada de Lume",
+  "plugins.machine.lume.actions.reconcile": "Recupera l'aprovisionament concret de la instància convidada de Lume",
+  "plugins.machine.lume.actions.bootstrap": "Resol l'arrencada protegida per SSH de Lume",
+  "plugins.machine.lume.actions.inspect": "Inspecciona la instància convidada concreta de Lume",
+  "plugins.machine.lume.actions.power": "Canvia l'estat d'engegada de la instància convidada de Lume",
+  "plugins.machine.lume.actions.destroy": "Suprimeix la instància convidada concreta de Lume"
 }

@@ -1,8 +1,15 @@
-import { artifactPluginCollectionHostReferenceAdapter } from "@/app/artifacts/artifactHostReference";
+import {
+    artifactPluginCollectionHostReferenceAdapter,
+    resolveArtifactHostReferencesInTx,
+} from "@/app/artifacts/artifactHostReference";
 import {
     connectedAccountPluginCollectionHostReferenceAdapter,
+    resolveConnectedAccountHostReferencesInTx,
 } from "@/app/api/routes/connect/qualifiedConnectedAccounts/pluginCollectionHostReferenceAdapter";
-import { machinePluginCollectionHostReferenceAdapter } from "@/app/machines/pluginCollectionHostReferenceAdapter";
+import {
+    machinePluginCollectionHostReferenceAdapter,
+    resolveMachineHostReferencesInTx,
+} from "@/app/machines/pluginCollectionHostReferenceAdapter";
 import {
     messagePluginCollectionHostReferenceAdapter,
     resolveMessageHostReferencesInTx,
@@ -86,6 +93,33 @@ export async function resolvePluginCollectionHostReferencesForAuthenticationInTx
             }
         } else if (hostKind === "message") {
             const resolved = await resolveMessageHostReferencesInTx({
+                tx: input.tx,
+                accountId: input.accountId,
+                targetIds,
+            });
+            for (const targetId of targetIds) {
+                results.set(keyOf(hostKind, targetId), resolved.get(targetId) ?? { status: "unavailable" });
+            }
+        } else if (hostKind === "artifact") {
+            const resolved = await resolveArtifactHostReferencesInTx({
+                tx: input.tx,
+                accountId: input.accountId,
+                targetIds,
+            });
+            for (const targetId of targetIds) {
+                results.set(keyOf(hostKind, targetId), resolved.get(targetId) ?? { status: "unavailable" });
+            }
+        } else if (hostKind === "machine") {
+            const resolved = await resolveMachineHostReferencesInTx({
+                tx: input.tx,
+                accountId: input.accountId,
+                targetIds,
+            });
+            for (const targetId of targetIds) {
+                results.set(keyOf(hostKind, targetId), resolved.get(targetId) ?? { status: "unavailable" });
+            }
+        } else if (hostKind === "connectedAccount") {
+            const resolved = await resolveConnectedAccountHostReferencesInTx({
                 tx: input.tx,
                 accountId: input.accountId,
                 targetIds,

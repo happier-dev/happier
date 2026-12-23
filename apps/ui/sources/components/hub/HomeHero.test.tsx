@@ -5,6 +5,7 @@ import { View } from 'react-native';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { HomeHero, useHomeHeroFrame } from './HomeHero';
+import { setHomeArrivalMotionPending } from './homeArrival';
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { atmosphereStageStore } from '@/components/atmosphere/atmosphereStage';
 
@@ -41,6 +42,67 @@ it('reports an excluded visible unfocused Home without a headline, and withdraws
         await screen.update(scene(false));
         expect(atmosphereStageStore.get().excludedPanes).toHaveLength(0);
     } finally { await screen.unmount(); }
+});
+
+it('ends a phone Rise hero so its lead stands whole at the fold, measured from the hero column’s own end', async () => {
+    const boxes: Record<string, { y: number; height: number }> = {
+        pane: { y: 0, height: 844 }, 'home-hero.column': { y: 200, height: 300 }, lead: { y: 700, height: 120 },
+    };
+    function Home() {
+        const frame = useHomeHeroFrame({ active: true, focused: true, phone: true });
+        return <View testID="pane" ref={frame.paneRef} onLayout={frame.measure}>
+            <HomeHero title="Good evening" phone paneHeight={frame.pane.height} rise suggestions="none" showComposer={false} frame={frame} />
+            <View testID="lead" ref={frame.foldLeadRef} />
+        </View>;
+    }
+    // Native measurement is the boundary. The column goes on below its last measured line (the composer's own padding).
+    const screen = await renderScreen(<Home />, { createNodeMock: element => {
+        const box = boxes[(element.props as { testID?: string }).testID ?? ''] ?? { y: 200, height: 40 };
+        return { measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(0, box.y, 390, box.height) };
+    } });
+    try {
+        await act(async () => { screen.findHostByTestId('pane')!.props.onLayout(); });
+        // Column end 500 + foot + lead 120 leaves the hero's 20 px above the pane's foot (no bar covers it here).
+        expect(screen.findHostByTestId('home-hero')?.props.style).toMatchObject({ paddingBottom: 844 - 500 - 120 - 20 });
+    } finally { await screen.unmount(); }
+});
+
+it('returns to Home at its last placement instead of measuring its way there again', async () => {
+    const seen: unknown[] = [];
+    function Home() {
+        const frame = useHomeHeroFrame({ active: true, focused: true, phone: false });
+        seen.push(frame.hero);
+        return <View testID="pane" ref={frame.paneRef} onLayout={frame.measure}>
+            <HomeHero title="Good evening" phone={false} paneHeight={frame.pane.height} rise suggestions="none" showComposer={false} frame={frame} />
+            <View testID="next" ref={frame.nextRef} />
+        </View>;
+    }
+    const boxes: Record<string, { y: number; height: number }> = { pane: { y: 0, height: 852 }, next: { y: 746, height: 80 } };
+    const visit = async () => {
+        seen.length = 0;
+        const screen = await renderScreen(<Home />, { createNodeMock: element => {
+            const box = boxes[(element.props as { testID?: string }).testID ?? ''] ?? { y: 502, height: 40 };
+            return { measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(0, box.y, 1112, box.height) };
+        } });
+        const foot = () => (screen.findHostByTestId('home-hero')!.props.style as { paddingBottom: number }).paddingBottom;
+        const first = foot();
+        await act(async () => { screen.findHostByTestId('pane')!.props.onLayout(); });
+        const settled = foot();
+        const poses = new Set(seen).size;
+        await screen.unmount();
+        return { first, settled, poses };
+    };
+    const { settled } = await visit();
+    // The planet paints once per pose, so one pose is one painted frame.
+    expect(await visit()).toEqual({ first: settled, settled, poses: 1 });
+    // A pane that changed while away is measured and placed as before.
+    boxes.pane = { y: 0, height: 760 };
+    const resized = await visit();
+    expect(resized.first).toBe(settled);
+    expect(resized.settled).toBeLessThan(settled);
+    // Arriving from Welcome never starts from an earlier Home's placement.
+    setHomeArrivalMotionPending(true);
+    try { expect((await visit()).poses).toBe(2); } finally { setHomeArrivalMotionPending(false); }
 });
 
 describe('Home atmosphere geometry while the composer is focused', () => {

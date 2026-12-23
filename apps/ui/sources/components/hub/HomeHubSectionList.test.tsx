@@ -15,8 +15,10 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 afterEach(() => standardCleanup());
 
 // The first import loads the page graph; keep that cold load outside every test's deadline.
-const { HomeHubSectionList } = await import('./HomeHubSectionList');
-const { PageColumnProvider, usePageColumn } = await import('@/components/ui/lists/listPresentation');
+const { HomeHubSectionList, resolveHomeHubCardPresentation, resolveHomeHubFirstRunLeadId } = await import('./HomeHubSectionList');
+const { PageColumnProvider, useDeclaredPageColumn, usePageColumn } = await import('@/components/ui/lists/listPresentation');
+const { useLayoutMaxWidth } = await import('@/components/ui/layout/layout');
+const { PAGE_COLUMN_MAX_WIDTH_PX } = await import('@/components/ui/layout/contentWidthMode');
 
 const builtin = (id: string) => ({ kind: 'builtin' as const, id, hidden: false, hideable: true });
 const widget = (id: string, size: WidgetSizeV1 = 'medium') => ({
@@ -165,6 +167,28 @@ describe('HomeHubSectionList (the column contract)', () => {
         ]);
     });
 
+    it('keeps the Small body at the regular height in a desktop trio and in the phone stack', async () => {
+        const gridId = 'home-hub.cards:root';
+        const screen = await renderScreen(
+            <HomeHubSectionList
+                sections={[builtin('automations'), widget('your-home', 'small'), widget('services', 'small')]}
+                renderSection={(section, _index, placement) => {
+                    if (section.id !== 'your-home') return null;
+                    const { size, footprint } = resolveHomeHubCardPresentation('small', placement);
+                    return `${size}:${footprint.height}`;
+                }}
+            />,
+        );
+        const measure = async (width: number) => {
+            const grid = screen.findAll(node => node.props?.testID === gridId && typeof node.props.onLayout === 'function')[0]!;
+            await act(async () => grid.props.onLayout({ nativeEvent: { layout: { width, height: 844 } } }));
+        };
+        await measure(1440);
+        expect(screen.getTextContent()).toBe('small:regular');
+        await measure(390);
+        expect(screen.getTextContent()).toBe('small:regular');
+    });
+
     it('lets the lead card (Machines with no machine yet, 58d AF1) lead the cards on its own row, Get set up after them; the rest keep their order', async () => {
         const sections = [builtin('start'), builtin('setup'), widget('capacity'), widget('triage'), widget('machines', 'small'),
             widget('services', 'small'), builtin('automations')];
@@ -176,14 +200,13 @@ describe('HomeHubSectionList (the column contract)', () => {
                 renderSection={(section, _index, placement) => `block:${section.id}${placement.leads ? ':leads' : ''}${placement.inRowOfThree ? ':regular' : ''}`}
             />,
         );
-        // The small it left behind (Local services) keeps the regular height a row of smalls takes.
-        // Composer, then where agents run, then the cards; what Get set up still asks waits below them.
-        expect(screen.getTextContent()).toBe('block:start block:machines:leads block:capacity block:triage block:services:regular block:automations:regular block:setup');
         // Machines owns its row; the two smalls left behind are no row of three, so everything after pairs up two-up.
         expect(await cardWidths(screen, 'home-hub.cards:after:start')).toEqual([
             ['block:machines:leads', '100%'],
             ...['capacity', 'triage', 'services:regular', 'automations:regular'].map(id => [`block:${id}`, '50%']),
         ]);
+        // Composer, then where agents run, then the cards; what Get set up still asks waits below them.
+        expect(screen.getTextContent()).toBe('block:start block:machines:leads block:capacity block:triage block:services:regular block:automations:regular block:setup');
         expect(JSON.stringify(sections)).toBe(saved);
         // Without a lead (a machine exists) the saved order and rows return unchanged.
         const plain = await renderList(sections);
@@ -191,7 +214,6 @@ describe('HomeHubSectionList (the column contract)', () => {
     });
 
     it('names the shown Machines widget as the first-run lead, and nothing when it is hidden', async () => {
-        const { resolveHomeHubFirstRunLeadId } = await import('./HomeHubSectionList');
         const machines = { ...widget('default:builtin:machine_fleet', 'small'),
             instance: { v: 1 as const, id: 'default:builtin:machine_fleet', definition: { kind: 'builtin' as const, id: 'machine_fleet' }, bindings: {} } };
         expect(resolveHomeHubFirstRunLeadId([builtin('start'), widget('capacity'), machines])).toBe('default:builtin:machine_fleet');
@@ -251,21 +273,94 @@ describe('HomeHubSectionList (the column contract)', () => {
         expect(screen.getTextContent()).toBe('attention@reading start@reading setup@reading w1@dashboard w2@dashboard');
     });
 
-    it('lets Get set up take the cards\' dashboard column when it follows them (no machine yet, D1 C4)', async () => {
+    it.each(['reading', null] as const)('inherits the containing column declaration (%s) when setup follows the cards', async column => {
         function ColumnProbe(props: Readonly<{ id: string }>) {
+            return <>{`${props.id}@${useDeclaredPageColumn()}`}</>;
+        }
+        const list = <HomeHubSectionList
+            sections={[builtin('setup'), widget('w1'), widget('w2')]}
+            leadCardId="w2"
+            renderSection={section => <ColumnProbe id={section.id} />}
+        />;
+        const screen = await renderScreen(column === null ? list : <PageColumnProvider value={column}>{list}</PageColumnProvider>);
+        expect(screen.getTextContent()).toBe(`w2@${column} w1@${column} setup@${column}`);
+    });
+
+    it.each([1440, 390])('moves visible setup without restarting its state or subscription at width %s', async width => {
+        const listeners = new Set<() => void>();
+        let publishedValue = 0;
+        let mounts = 0;
+        let subscriptions = 0;
+        let releases = 0;
+        const subscribe = (listener: () => void) => {
+            subscriptions++;
+            listeners.add(listener);
+            return () => { releases++; listeners.delete(listener); };
+        };
+        function SetupProbe() {
+            const [opened, setOpened] = React.useState(false);
+            const value = React.useSyncExternalStore(subscribe, () => publishedValue);
+            const maxWidth = useLayoutMaxWidth();
+            React.useEffect(() => { mounts++; }, []);
+            return <Pressable testID="setup-probe" onPress={() => setOpened(true)}>
+                <Text>{`setup:${maxWidth}:${opened ? 'open' : 'closed'}:${value}`}</Text>
+            </Pressable>;
+        }
+        function CardProbe(props: Readonly<{ id: string }>) {
             return <>{`${props.id}@${usePageColumn()}`}</>;
         }
-        const sections = [builtin('attention'), builtin('start'), builtin('setup'), widget('w1'), widget('w2')];
-        const render = (leadCardId: string | null) => (
+
+        const setup = builtin('setup');
+        const machines = { ...widget('machines', 'small'), instance: {
+            v: 1 as const, id: 'machines', definition: { kind: 'builtin' as const, id: 'machine_fleet' }, bindings: {},
+        } };
+        const cards = [widget('w1'), machines];
+        const sections = [builtin('attention'), builtin('start'), setup, ...cards];
+        const render = (leadCardId: string | null, hidden = false) => (
             <PageColumnProvider value="dashboard">
-                <HomeHubSectionList sections={sections} leadCardId={leadCardId} renderSection={(section) => <ColumnProbe id={section.id} />} />
+                <HomeHubSectionList
+                    sections={hidden ? [sections[0], sections[1], { ...setup, hidden: true }, ...cards] : sections}
+                    leadCardId={leadCardId}
+                    renderSection={section => section.id === setup.id ? <SetupProbe /> : <CardProbe id={section.id} />}
+                />
             </PageColumnProvider>
         );
-        // Below the band it reads at the band's width rather than stepping back to the composer's.
-        const firstRun = await renderScreen(render('w2'));
-        expect(firstRun.getTextContent()).toBe('attention@reading start@reading w2@dashboard w1@dashboard setup@dashboard');
-        // Once a machine exists it returns to its saved place on the reading column.
-        const withMachine = await renderScreen(render(null));
-        expect(withMachine.getTextContent()).toBe('attention@reading start@reading setup@reading w1@dashboard w2@dashboard');
+        const leadCardId = resolveHomeHubFirstRunLeadId(sections);
+        expect(leadCardId).toBe(machines.id);
+        const screen = await renderScreen(render(null));
+        const measureCards = async (after: string) => {
+            const testID = `home-hub.cards:after:${after}`;
+            const measured = screen.findAll(node => node.props?.testID === testID && typeof node.props.onLayout === 'function')[0]!;
+            await act(async () => measured.props.onLayout({ nativeEvent: { layout: { width, height: 800 } } }));
+        };
+        const publish = async () => {
+            await act(async () => {
+                publishedValue++;
+                for (const listener of listeners) listener();
+            });
+        };
+        const { reading, dashboard } = PAGE_COLUMN_MAX_WIDTH_PX;
+        await measureCards('setup');
+        expect(screen.getTextContent()).toBe(`attention@reading start@reading setup:${reading}:closed:0 w1@dashboard machines@dashboard`);
+        await act(async () => screen.findByTestId('setup-probe')!.props.onPress());
+
+        await screen.update(render(leadCardId));
+        await measureCards('start');
+        await publish();
+        expect.soft(screen.getTextContent()).toBe(`attention@reading start@reading machines@dashboard w1@dashboard setup:${dashboard}:open:1`);
+        expect.soft({ mounts, subscriptions, releases }).toEqual({ mounts: 1, subscriptions: 1, releases: 0 });
+
+        await screen.update(render(null));
+        await measureCards('setup');
+        await publish();
+        expect.soft(screen.getTextContent()).toBe(`attention@reading start@reading setup:${reading}:open:2 w1@dashboard machines@dashboard`);
+        expect.soft({ mounts, subscriptions, releases }).toEqual({ mounts: 1, subscriptions: 1, releases: 0 });
+
+        await screen.update(render(null, true));
+        expect(screen.getTextContent()).toBe('attention@reading start@reading w1@dashboard machines@dashboard');
+        expect(listeners.size).toBe(0);
+        await screen.update(render(leadCardId, true));
+        expect(screen.getTextContent()).toBe('attention@reading start@reading machines@dashboard w1@dashboard');
+        expect(listeners.size).toBe(0);
     });
 });

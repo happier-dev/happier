@@ -199,4 +199,4 @@ undici.fetch = (input, init) => {
       .some(item => item.role === 'assistant' && item.text === 'PEBBLE');
   }).toBe(true);
   expect((await readMuseMspProcessAudit(auditPath)).earlyTurnCount).toBe(0);
-}, 0);
+});

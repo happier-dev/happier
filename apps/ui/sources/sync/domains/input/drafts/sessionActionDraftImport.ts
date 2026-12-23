@@ -6,6 +6,7 @@ import { executionRunLauncherDraftKey } from '@/components/sessions/agents/launc
 import { EXECUTION_RUN_LAUNCH_INTENTS, resolveExecutionRunLauncherActionId, type ExecutionRunIntent } from '@/components/sessions/runs/launcher/executionRunLauncherModel';
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { decodeLegacyReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
 import { randomUUID } from '@/platform/randomUUID';
 
 /** Retired cards feed the ordinary Session launcher, never an active transcript store. */
@@ -34,6 +35,8 @@ export async function importSessionActionDrafts(
             // Preserve every collision's instructions. An interrupted source retirement can leave
             // a visible, editable duplicate on retry; the original source remains recoverable.
             const text = [existing, instructions].filter(Boolean).join('\n\n');
+            const importedInput = intent === 'review'
+                ? decodeLegacyReviewStartInput(imported[0]!.input) as Record<string, unknown> : imported[0]!.input;
             sessionDraftRepository.writeExistingSessionDraft({ scope, sessionId, materializationIntent: 'seeded',
                 patch: { executionRunLauncher: { key, patch: { text,
                     ...(!selection ? { selection: StrictJsonValueSchema.parse({
@@ -42,7 +45,7 @@ export async function importSessionActionDrafts(
                             actionId: resolveExecutionRunLauncherActionId(intent),
                             sessionId,
                             instructions: '',
-                            extra: { ...imported[0]!.input, sessionId, instructions: '' },
+                            extra: { ...importedInput, sessionId, instructions: '' },
                         }),
                     }) } : {}),
                 } } },

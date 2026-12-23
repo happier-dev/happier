@@ -116,29 +116,36 @@ const shared = { safety: 'safe', requiredAuthority: 'account_automation', execut
 function createInternalTaskActionSpecs() {
   return [
   { ...shared, id: 'tasks.internal.labels.setColor', title: 'Set personal task label colour', description: 'Choose a theme colour for this Account’s task label without changing task records.',
+    inputHints: { description: 'Choose the colour for a task label in your Account without editing the tasks.', fields: [], },
     sideEffectClass: 'write', approval: { result: 'required' }, inputSchema: InternalTaskLabelSetColorInputSchema, outputSchema: InternalTaskLabelColorOutputSchema,
     bindings: { mcpToolName: 'tasks_internal_labels_set_color' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'labels', 'set-color'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.labels.clearColor', title: 'Clear personal task label colour', description: 'Return this Account’s task label to the neutral theme colour.',
+    inputHints: { description: 'Return the selected task label to your theme’s neutral colour.', fields: [], },
     sideEffectClass: 'write', approval: { result: 'required' }, inputSchema: InternalTaskLabelClearColorInputSchema, outputSchema: InternalTaskLabelColorOutputSchema,
     bindings: { mcpToolName: 'tasks_internal_labels_clear_color' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'labels', 'clear-color'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.read', title: 'Read Happier task', description: 'Read one owner-qualified task through its resource authority.',
+    inputHints: { description: 'Open the saved details of a task you can access.', fields: [], },
     sideEffectClass: 'read', approval: { result: 'none' }, inputSchema: InternalTaskReadInputSchema, outputSchema: InternalTaskReadOutputSchema,
     bindings: { mcpToolName: 'tasks_internal_read' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'read'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.share', title: 'Share Happier task', description: 'Grant explicit task access, including notes, links and stored linked Session titles. Sharing grants no access to the linked resources.',
+    inputHints: { description: 'Share the task’s notes, links and saved Session titles. Access to linked resources stays separate.', fields: [], },
     sideEffectClass: 'write', approval: { result: 'required' }, inputSchema: InternalTaskShareInputSchema, outputSchema: InternalTaskMutationOutputSchema,
     bindings: { mcpToolName: 'tasks_internal_share' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'share'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.unshare', title: 'Revoke Happier task access', description: 'Remove an explicit task grant; withdrawal takes effect at the next request.',
+    inputHints: { description: 'Remove a person’s direct access to the task from their next request.', fields: [], },
     sideEffectClass: 'write', approval: { result: 'required' }, inputSchema: InternalTaskUnshareInputSchema, outputSchema: InternalTaskAccessOutputSchema,
     bindings: { mcpToolName: 'tasks_internal_unshare' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'unshare'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.grants', title: 'Read Happier task access', description: 'Read the admitted task grant roster.',
+    inputHints: { description: 'See who the selected task is shared with and what access they have.', fields: [], },
     sideEffectClass: 'read', approval: { result: 'none' }, inputSchema: InternalTaskGrantsInputSchema, outputSchema: InternalTaskAccessOutputSchema,
     bindings: { mcpToolName: 'tasks_internal_grants' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'grants'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.prepare', title: 'Prepare Happier task recipient keys', description: 'Prepare encrypted task keys for currently admitted recipients through verified Account bindings.',
+    inputHints: { description: 'Prepare encrypted access keys for the people who can receive this task.', fields: [], },
     sideEffectClass: 'write', approval: { result: 'required' }, inputSchema: InternalTaskPrepareInputSchema, outputSchema: InternalTaskPrepareOutputSchema,
     bindings: { mcpToolName: 'tasks_internal_prepare' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'prepare'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.list', title: 'List Happier tasks', description: 'Read personal and explicitly shared task records, with private personal ordering.',
     sideEffectClass: 'read', approval: { result: 'none' }, inputSchema: InternalTaskListInputSchema, outputSchema: InternalTaskListOutputSchema,
-    inputHints: { fields: [
+    inputHints: { description: 'See your own and shared tasks in your private task order.', fields: [
       { path: 'state', title: 'State', widget: 'text' },
       { path: 'owner', title: 'Assignee', widget: 'text' },
       { path: 'label', title: 'Label', widget: 'text' },
@@ -147,13 +154,13 @@ function createInternalTaskActionSpecs() {
     bindings: { mcpToolName: 'tasks_internal_list' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'list'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.create', title: 'Create personal Happier task', description: 'Create a task or adopt a structured plan’s task graph in the authenticated Account.',
     sideEffectClass: 'write', approval: { result: 'required' }, inputSchema: InternalTaskCreateInputSchema, outputSchema: InternalTaskCreateOutputSchema,
-    inputHints: { fields: [
+    inputHints: { description: 'Create a personal task or add tasks from a structured plan.', fields: [
       { path: 'fields', title: 'Task fields', widget: 'json', required: true },
     ] },
     bindings: { mcpToolName: 'tasks_internal_create' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'create'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.edit', title: 'Edit Happier task', description: 'Apply supported fields to the addressed task, preserving concurrent fields and Session links.',
     sideEffectClass: 'write', approval: { result: 'required' }, inputSchema: InternalTaskEditInputSchema, outputSchema: InternalTaskMutationOutputSchema,
-    inputHints: { fields: [
+    inputHints: { description: 'Change the task details while keeping its existing Session links.', fields: [
       { path: 'scope', title: 'Task Home and Account', widget: 'json' },
       { path: 'taskId', title: 'Task', widget: 'text', required: true },
       { path: 'expectedVersion', title: 'Task revision', widget: 'number' },
@@ -162,7 +169,7 @@ function createInternalTaskActionSpecs() {
     bindings: { mcpToolName: 'tasks_internal_edit' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'edit'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.transition', title: 'Change Happier task state', description: 'Apply the task state through its canonical completion and personal ordering owner.',
     sideEffectClass: 'write', approval: { result: 'required' }, inputSchema: InternalTaskTransitionInputSchema, outputSchema: InternalTaskMutationOutputSchema,
-    inputHints: { fields: [
+    inputHints: { description: 'Change the task’s completion state and update its place in your personal task order.', fields: [
       { path: 'scope', title: 'Task Home and Account', widget: 'json' },
       { path: 'taskId', title: 'Task', widget: 'text', required: true },
       { path: 'expectedVersion', title: 'Task revision', widget: 'number' },
@@ -171,6 +178,7 @@ function createInternalTaskActionSpecs() {
     ] },
     bindings: { mcpToolName: 'tasks_internal_transition' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'transition'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.delete', title: 'Delete Happier task', description: 'Delete a task you own and retire its sharing grants.',
+    inputHints: { description: 'Delete a task you own and remove its sharing grants.', fields: [], },
     safety: 'danger', sideEffectClass: 'write', approval: { result: 'required' },
     inputSchema: InternalTaskDeleteInputSchema, outputSchema: InternalTaskDeleteOutputSchema,
     bindings: { mcpToolName: 'tasks_internal_delete' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'delete'], visibility: 'canonical' }] } },

@@ -328,6 +328,9 @@ describe('listExecutionRuns', () => {
             pid: process.pid, updatedAtMs: 4, happySessionId: sessionId, requesterWorkAttributionV1: requester('run-requester') });
         await registry.writeExecutionRunMarker({ ...createMarker({ runId: 'run-list-unattributed', status: 'succeeded', startedAtMs: 4 }),
             pid: process.pid, updatedAtMs: 5, happySessionId: sessionId });
+        // The Machine owner's own Run beside the requester's: a fallback to the installed Account would show it.
+        await registry.writeExecutionRunMarker({ ...createMarker({ runId: 'run-list-owner', status: 'succeeded', startedAtMs: 5 }),
+            pid: process.pid, updatedAtMs: 6, happySessionId: sessionId, requesterWorkAttributionV1: requester('machine-owner') });
         listExecutionRunMarkers.mockImplementation(registry.listExecutionRunMarkers);
         readRawSessionHistoryRows.mockResolvedValue([]);
         const list = async (requesterAccountId: string) => {
@@ -344,6 +347,8 @@ describe('listExecutionRuns', () => {
 
         expect(await list('other-requester')).toEqual([]);
         expect(await list('run-requester')).toEqual(['run-list-retained', 'run-list-marker']);
+        expect(await list('machine-owner')).toEqual(['run-list-owner']);
+        expect(await get('run-requester', 'run-list-owner')).not.toBe('run-list-owner');
         expect(await get('run-requester', 'run-list-marker')).toBe('run-list-marker');
         expect(await get('other-requester', 'run-list-marker')).not.toBe('run-list-marker');
         expect(await get('run-requester', 'run-list-unattributed')).not.toBe('run-list-unattributed');
@@ -1654,6 +1659,31 @@ describe('effectful execution-run controls', () => {
     beforeEach(() => {
         callSessionRpc.mockReset();
         callSessionRpc.mockResolvedValue({ ok: true });
+    });
+
+    it('preserves the typed start refusal from a Session run action', async () => {
+        const executionRunStart = {
+            v: 1,
+            runCreation: 'noRunCreated',
+            refusal: { code: 'engine_unavailable', phase: 'agent_start_context' },
+        } as const;
+        callSessionRpc.mockResolvedValueOnce({
+            ok: false,
+            errorCode: 'target_unavailable',
+            details: { executionRunStart, ignored: 'unrecognized detail' },
+        });
+
+        await expect(executeExecutionRunAction({
+            token: 'token',
+            sessionId: 'sess-1',
+            mode: 'plain',
+            ctx: null,
+            request: { runId: 'run-1' },
+        })).resolves.toEqual({
+            ok: false,
+            code: 'target_unavailable',
+            details: { executionRunStart },
+        });
     });
 
     it('preserves the admitted child choice when rowless ensure-or-start refuses to create a run', async () => {

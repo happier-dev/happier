@@ -36,8 +36,14 @@ export type MachineBuiltinWidgetIdV1 = (typeof MACHINE_BUILTIN_WIDGET_IDS_V1)[nu
 export const HOME_BUILTIN_WIDGET_IDS_V1 = ['your_home', 'local_services_app'] as const;
 export type HomeBuiltinWidgetIdV1 = (typeof HOME_BUILTIN_WIDGET_IDS_V1)[number];
 /** One saved Check, drawn by the Check owners (D32 key flows and every other kind). */
-export const HEALTH_BUILTIN_WIDGET_IDS_V1 = ['service_check'] as const;
+export const DEPLOYMENT_STATUS_WIDGET_ID_V1 = 'deployment_status';
+export const HEALTH_BUILTIN_WIDGET_IDS_V1 = ['service_check', DEPLOYMENT_STATUS_WIDGET_ID_V1] as const;
 export type HealthBuiltinWidgetIdV1 = (typeof HEALTH_BUILTIN_WIDGET_IDS_V1)[number];
+
+/** Discovery only. Existing copies resolve through the ordinary descriptor and placement owners. */
+export function widgetOfferRequiresSavedCheckV1(definition: WidgetDefinitionRefV1): boolean {
+    return definition.kind === 'builtin' && definition.id === DEPLOYMENT_STATUS_WIDGET_ID_V1;
+}
 /** Creator's published Community Store listings, admitted onto public profiles through widgetPublicProfileAdmissionV1. */
 export const STORE_BUILTIN_WIDGET_IDS_V1 = ['store_published'] as const;
 export type StoreBuiltinWidgetIdV1 = (typeof STORE_BUILTIN_WIDGET_IDS_V1)[number];
@@ -153,7 +159,7 @@ const nativeMetadata = {
     usage_outcomes: { title: 'Outcomes', titleKey: 'usage.widgets.usage_outcomes', descriptionKey: 'usage.board.page.purposeOutcomes', icon: 'git-pull-request' },
     usage_coach: { title: 'Coach', titleKey: 'usage.widgets.usage_coach', descriptionKey: 'usage.board.page.purposeCoach', icon: 'sparkle' },
     usage_rhythm: { title: 'Rhythm', titleKey: 'usage.widgets.usage_rhythm', descriptionKey: 'usage.board.page.purposeRhythm', icon: 'clock' },
-    usage_parallel: { title: 'Parallel work', titleKey: 'usage.widgets.usage_parallel', descriptionKey: 'usage.board.page.purposeParallel', icon: 'stack-simple' },
+    usage_parallel: { title: 'Today', titleKey: 'usage.widgets.usage_parallel', descriptionKey: 'usage.board.page.purposeParallel', icon: 'stack-simple' },
     usage_human_loop: { title: 'Human loop', titleKey: 'usage.widgets.usage_human_loop', descriptionKey: 'usage.board.page.purposeHumanLoop', icon: 'hand' },
     usage_night_shift: { title: 'Night shift', titleKey: 'usage.widgets.usage_night_shift', descriptionKey: 'usage.board.page.purposeNightShift', icon: 'moon' },
     usage_recap: { title: 'Recap', titleKey: 'usage.widgets.usage_recap', descriptionKey: 'usage.board.page.purposeRecap', icon: 'sparkle' },
@@ -181,6 +187,7 @@ const nativeMetadata = {
     machine_cleanup_suggestion: { title: 'Suggestion', titleKey: 'machines.widgets.machine_cleanup_suggestion', descriptionKey: 'machines.widgets.body.purpose.machine_cleanup_suggestion', icon: 'sparkle' },
     your_home: { title: 'Your Home', titleKey: 'homeWidgets.yourHomeTitle', descriptionKey: 'homeWidgets.yourHomeDescription', icon: 'house' },
     service_check: { title: 'Check', titleKey: 'projects.deployments.monitoring.widgetTitle', descriptionKey: 'projects.deployments.monitoring.widgetDescription', icon: 'pulse' },
+    [DEPLOYMENT_STATUS_WIDGET_ID_V1]: { title: 'Status', titleKey: 'projects.deployments.monitoring.statusWidgetTitle', icon: 'pulse' },
     store_published: { title: 'Published in Store', titleKey: 'capabilities.store.publishedInStore', icon: 'storefront' },
 } as const;
 
@@ -325,12 +332,12 @@ function machineWidgetContract(id: MachineBuiltinWidgetIdV1): WidgetInputDescrip
         sizeDeclaration: { sizes: fourSizes ? ['small', 'medium', 'wide', 'full'] : nativeSizeDeclaration.sizes, defaultSize } };
 }
 
-/** The Check widget names one saved Check by its address; its name, rule and results stay in the viewer's own reads. */
+/** A bound Check names one saved Check by address. With no binding, the viewer reads all saved Checks. */
 const serviceCheckInputs: WidgetInputDescriptorV1 = {
-    inputs: { fields: [{ path: 'check', title: 'Check', prompt: 'Which check?', widget: 'select', contextMode: 'own', required: true,
+    inputs: { fields: [{ path: 'check', title: 'Check', prompt: 'Which check?', widget: 'select', contextMode: 'own',
         optionsSourceId: SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1 }] },
     inputSchema: lazyDefinition(() => PluginJsonSchemaV2Schema.parse(zodSchemaToJsonSchemaObject(z.strictObject({
-        check: SavedHealthCheckRefV1Schema,
+        check: z.optional(SavedHealthCheckRefV1Schema),
     }), { target: 'draft-7' }))),
 };
 
@@ -370,9 +377,9 @@ export const BUILTIN_WIDGET_DESCRIPTORS_V1 = lazyDefinition(() => Object.freeze(
     sizeDeclaration: { sizes: ['small', 'medium', 'wide', 'full'], defaultSize: 'medium' } satisfies WidgetSizeDeclarationV1,
     key: `builtin:${id}`, target: 'app', homeDefault: 'available', availability: 'available',
 })), ...HEALTH_BUILTIN_WIDGET_IDS_V1.map((id): NativeDescriptor => Object.freeze({
-    ...serviceCheckInputs, ...nativeMetadata[id], definition: { kind: 'builtin' as const, id },
-    // A glance at one Check (state, latest value, recent bars): a card, never a page-wide block.
-    sizeDeclaration: { sizes: ['small', 'medium', 'wide'], defaultSize: 'medium' } satisfies WidgetSizeDeclarationV1,
+    ...(id === 'service_check' ? serviceCheckInputs : {}), ...nativeMetadata[id], definition: { kind: 'builtin' as const, id },
+    sizeDeclaration: id === DEPLOYMENT_STATUS_WIDGET_ID_V1
+        ? { sizes: ['small', 'wide', 'medium', 'full'], defaultSize: 'medium' } satisfies WidgetSizeDeclarationV1 : nativeSizeDeclaration,
     key: `builtin:${id}`, target: 'app', homeDefault: 'available', availability: 'available',
 })), ...STORE_BUILTIN_WIDGET_IDS_V1.map((id): NativeDescriptor => Object.freeze({
     ...nativeMetadata[id], definition: { kind: 'builtin' as const, id },

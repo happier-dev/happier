@@ -192,8 +192,17 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
         }
         if (options.sessionGuardSql) await race(client.query(options.sessionGuardSql), openingSignal);
         signal?.throwIfAborted();
-    } catch (error) { await close(); throw error; }
-    finally { signal?.removeEventListener('abort', onConnectAbort); }
+    } catch (error) {
+        await close().catch(() => {});
+        signal?.throwIfAborted();
+        const cause = mysqlFailureCause(error);
+        if (cause.code === 'HANDSHAKE_SSL_ERROR') {
+            const reason = 'The MySQL TLS peer could not be authenticated.';
+            throw new MysqlOperationError({ ok: false, status: 'failed', code: 'database_connection_unavailable', reason,
+                cause: { source: cause.source, code: cause.code, message: reason } });
+        }
+        throw error;
+    } finally { signal?.removeEventListener('abort', onConnectAbort); }
 
     const execute = async (input: DatabaseOperationInputV1, operationSignal?: AbortSignal): Promise<DatabaseOperationResultV1> => {
         if (operationSignal?.aborted) return { ok: false, status: 'cancelled', code: 'database_cancelled' };

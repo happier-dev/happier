@@ -396,6 +396,7 @@ model Team {
     machinePools MachinePool[]
     managedMachinePresets ManagedMachinePreset[]
     machineGrants MachineGrant[]
+    ownedArtifacts Artifact[]
     artifactGrants ArtifactGrant[]
     artifactSharedFolderGrants ArtifactSharedFolderGrant[]
     taskGrants TaskGrant[]
@@ -808,6 +809,7 @@ model TeamCredentialResource {
     usageLimits      TeamCredentialUsageLimit[]
     directRecipientMaterials TeamCredentialRecipientMaterial[]
     borrowedPoolMembers ConnectedServiceAuthGroupMember[]
+    machineSessionGrants MachineSecretGrant[]
 
     @@index([teamId, enabled, updatedAt])
     @@index([custodianAccountId, updatedAt])
@@ -1275,6 +1277,7 @@ model AccountApiToken {
     parent        AccountApiToken? @relation("ApiTokenChildren", fields: [parentTokenId], references: [id], onDelete: Cascade)
     children      AccountApiToken[] @relation("ApiTokenChildren")
     createdSessions Session[] @relation("ApiTokenCreatedSessions")
+    sessionKeyEnvelopes SessionEmbedDataKeyEnvelope[]
     label         String @db.LongText
     createdAt     DateTime @default(now())
     lastUsedAt    DateTime?
@@ -1886,6 +1889,8 @@ model AccountChange {
     @@index([accountId, cursor])
     @@index([changedAt, accountId, cursor])
     @@index([sessionId])
+    @@index([machineId])
+    @@index([artifactId])
 }
 
 model TerminalAuthRequest {
@@ -2150,6 +2155,7 @@ model Session {
     accessKeys        AccessKey[]
     grants SessionGrant[]
     dataKeyEnvelopes   SessionDataKeyEnvelope[]
+    embedDataKeyEnvelopes SessionEmbedDataKeyEnvelope[]
 
     publicShare       PublicSessionShare?
     sessionFolderAssignments SessionFolderAssignment[]
@@ -2205,6 +2211,19 @@ model SessionDataKeyEnvelope {
 
     @@id([sessionId, recipientAccountId])
     @@index([recipientAccountId, sessionId])
+}
+
+/// An explicitly shared Session key, sealed to one restricted Embed parent.
+model SessionEmbedDataKeyEnvelope {
+    sessionId        String
+    embedTokenId     String
+    encryptedDataKey Bytes?
+
+    session Session         @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+    token   AccountApiToken @relation(fields: [embedTokenId], references: [id], onDelete: Cascade)
+
+    @@id([sessionId, embedTokenId])
+    @@index([embedTokenId])
 }
 
 model SessionTurn {
@@ -3207,6 +3226,11 @@ model UsageEvent {
     @@index([teamCredentialResourceId, observedAt])
     @@index([teamCredentialResourceId, teamCredentialActorAccountId, observedAt], map: "UsageEvent_resource_actor_observed_idx")
     @@index([teamCredentialExternalApiKeyId, observedAt])
+    // Native UsageEvent accounting lookup indexes live in 20261221000000_usage_event_accounting_lookup_indexes:
+    // UsageEvent_account_retention_boundary_idx: (accountId, observedAt) WHERE scope = 'retention_boundary' on PG;
+    // full-key counterpart (accountId, scope, observedAt) on SQLite/MySQL.
+    // PG-only expression/partial indexes: UsageEvent_account_native_subject_idx,
+    // UsageEvent_account_producer_key_idx, UsageEvent_account_string_metadata_idx.
 }
 
 model UsageEventTeamCredentialGroupAttribution {
@@ -3852,6 +3876,9 @@ model AutomationTriggerDisposition {
     disposition    String?
     reasonCode     String?
     filterRuleIndex Int?
+    /// Captured only on newly admitted evaluations without a Run.
+    sourceMachineId String?
+    sourceTeamId    String?
     runId          String?
     run            AutomationRun? @relation(fields: [runId], references: [id], onDelete: SetNull)
 
@@ -3903,8 +3930,13 @@ model AutomationRun {
     originDeliveryAckRevision Int?
     /// Owner acknowledgement of the failed terminal occurrence, independent of operational revision.
     attentionSeenFailureAt DateTime?
+    /// Immutable admitted owner and encryption binding. It outlives the Account, so it is not a foreign key.
     accountId          String
-    account            Account            @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    /// Carries the Account cascade. Equal to accountId until erasure detaches a Team-owned Workflow's receipt.
+    linkedAccountId    String?
+    account            Account?           @relation(fields: [linkedAccountId], references: [id], onDelete: Cascade)
+    /// The erased owner's last AutomationAccountCurrentnessWitnessV1. Only a detached receipt has one.
+    detachedOwnerCurrentness Json?
     state              AutomationRunState @default(queued)
     triggerId          String?
     causeKind          AutomationRunCauseKind? @default(trigger)
@@ -3985,6 +4017,7 @@ model AutomationRun {
     accountFollows AccountSessionFollow[] @relation("AccountFollowWorkflowRunSource")
     sessionFollowEdges SessionFollowEdge[] @relation("WorkflowRunFollowSource")
 
+    @@index([linkedAccountId])
     @@index([accountId, state, dueAt])
     @@index([cloudJobKind, state, dueAt], map: "AutomationRun_cloud_due_idx")
     @@index([cloudJobKind, state, leaseExpiresAt], map: "AutomationRun_cloud_lease_idx")
@@ -4551,13 +4584,17 @@ model Artifact {
     grants ArtifactGrant[]
     keyEnvelopes ArtifactKeyEnvelope[]
     id                String   @id // UUID provided by client
-    accountId         String
+    /// Exactly one owner is selected. Team mode belongs to the item for its lifetime.
+    accountId         String?
+    ownerTeamId       String?
+    teamEncryptionMode String?
     kind              String?
     approvalState     String?
     approvalSessionId String?
     /// Native receipt correspondence and applied visual association; never approval decision authority.
     transcriptVisualPublication Json?
-    account           Account  @relation(fields: [accountId], references: [id])
+    account           Account? @relation(fields: [accountId], references: [id], onDelete: Restrict)
+    ownerTeam         Team?    @relation(fields: [ownerTeamId], references: [id], onDelete: Restrict)
     header            Bytes @db.LongBlob // Encrypted header (can contain JSON)
     headerVersion     Int      @default(0)
     lastUpdateOperation String?
@@ -4582,6 +4619,7 @@ model Artifact {
     @@index([accountId, kind])
     @@index([accountId, kind, approvalState, updatedAt, id])
     @@index([accountId, approvalSessionId, updatedAt, id])
+    @@index([ownerTeamId, kind, updatedAt, id])
     @@index([sharedFolderId])
 }
 
@@ -4983,14 +5021,14 @@ model ArtifactGrant {
     teamId             String?
     teamGroupId        String?
     accessLevel        ShareAccessLevel
-    createdByAccountId String
+    createdByAccountId String?
     createdAt          DateTime @default(now())
 
     artifact Artifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
     account   Account? @relation("ArtifactGrantRecipient", fields: [accountId], references: [id], onDelete: Cascade)
     team      Team? @relation(fields: [teamId], references: [id], onDelete: Cascade)
     teamGroup TeamGroup? @relation(fields: [teamGroupId], references: [id], onDelete: Cascade)
-    createdBy Account @relation("ArtifactGrantCreator", fields: [createdByAccountId], references: [id], onDelete: Cascade)
+    createdBy Account? @relation("ArtifactGrantCreator", fields: [createdByAccountId], references: [id], onDelete: SetNull)
 
     @@unique([artifactId, accountId])
     @@unique([artifactId, teamId])
@@ -5130,6 +5168,8 @@ model PluginMachineMaterialization {
 /// Server-owned public-route custody. Account-owned routes point at their one endpoint;
 /// shared routes instead carry the operator-qualified contribution allowed to use them.
 model PluginWebhookRoute {
+    /// A signed private verifier has exclusive custody for this route after cutover, including after withdrawal.
+    privateBrokerCredential       Json?
     id                            String @db.VarChar(25)   @id @default(cuid())
     opaqueRouteId                 String @db.VarChar(128)   @unique
     verifierKind                  String @db.VarChar(64)
@@ -6044,9 +6084,14 @@ model PublicSessionShare {
     sealedDiscussionKey Bytes?
     /// Set only for a Directory-hosted Design publication. A false source key fact hides guest email.
     cloudDesignSourceHasContentKey Boolean?
+    /// Original isolation scope when the same Workflow link moves to a frozen copy.
+    viewerOriginArtifactId String?
+    /// A frozen Workflow publication is withdrawn when its live source is retired.
+    workflowSourceArtifactId String?
     accessLogs        PublicShareAccessLog[]
     guestGrants       PublicShareGuestGrant[]
 
+    @@index([workflowSourceArtifactId])
 }
 
 /// Browser continuation outlives the independently retained access audit.
@@ -6113,16 +6158,22 @@ model MachineSecretGrant {
     /// Refresh write-back (R6): the refreshed credential sealed write-only to the
     /// Account X-Wing key, pending import by a trusted device; never Machine-readable.
     accountRefreshEnvelope String? @db.LongText
+    /// Session Team credential grants: the Team and the direct-delivery resource
+    /// revision (in resourceRevision) the member was admitted to for this Session.
+    teamId String?
+    teamCredentialResourceId String?
 
     machine Machine @relation(fields: [machineId], references: [id], onDelete: Cascade)
     environment DeploymentEnvironment? @relation(fields: [environmentId], references: [id], onDelete: Cascade)
     resource SavedSecretResource? @relation(fields: [resourceId], references: [id], onDelete: Cascade)
     session Session? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+    teamCredentialResource TeamCredentialResource? @relation(fields: [teamCredentialResourceId], references: [id], onDelete: Cascade)
 
     @@index([environmentId, machineId, installationId], map: "MSG_environment_installation_idx")
     @@index([machineId, installationId], map: "MSG_installation_idx")
     @@index([resourceId], map: "MSG_resource_idx")
     @@index([sessionId, machineId, installationId], map: "MSG_session_installation_idx")
+    @@index([teamCredentialResourceId], map: "MSG_team_credential_resource_idx")
 }
 
 model EphemeralRunnerActivation {
@@ -6180,12 +6231,24 @@ model CommunityIndexListing {
     createdAt           DateTime  @default(now())
     updatedAt           DateTime  @updatedAt
     versions            CommunityIndexVersion[]
+    media               CommunityIndexListingMedia[]
     reports             CommunityIndexReport[]
     uses                CommunityIndexUse[]
     likes               CommunityIndexLike[]
 
     @@index([publisherAccountId, updatedAt, id], map: "community_listing_publisher_order")
     @@index([status, slug], map: "community_listing_discovery")
+}
+
+model CommunityIndexListingMedia {
+    listingId    String
+    listing      CommunityIndexListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+    key          String
+    mediaType    String
+    contentBytes Bytes @db.LongBlob
+    byteSize     BigInt
+
+    @@id([listingId, key])
 }
 
 model CommunityIndexVersion {

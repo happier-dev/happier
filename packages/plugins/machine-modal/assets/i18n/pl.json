@@ -9,5 +9,17 @@
   "machineModal.presentation.description": "Piaskownice w chmurze na żądanie",
   "machineModal.presentation.ready": "Konto połączone",
   "machineModal.presentation.unavailable": "Konto niedostępne",
-  "machineModal.presentation.customSize": "Własny rozmiar"
+  "machineModal.presentation.customSize": "Własny rozmiar",
+  "plugins.machine.modal.actions.check": "Sprawdź dostępność Modal",
+  "plugins.machine.modal.actions.options": "Odczytaj dostępne opcje Modal",
+  "plugins.machine.modal.actions.acquire": "Przydziel piaskownicę Modal na ograniczony czas",
+  "plugins.machine.modal.actions.reconcile": "Odzyskaj zachowaną piaskownicę Modal",
+  "plugins.machine.modal.actions.bootstrap": "Ustal prywatny kanał inicjalizacji Modal",
+  "plugins.machine.modal.actions.inspect": "Sprawdź zachowaną piaskownicę Modal",
+  "plugins.machine.modal.actions.destroy": "Zakończ działanie wskazanej piaskownicy Modal",
+  "plugins.machine.modal.actions.prepare-build": "Przygotuj obraz Modal",
+  "plugins.machine.modal.actions.prepare-inspect": "Sprawdź przygotowany obraz Modal",
+  "plugins.machine.modal.actions.prepare-destroy": "Usuń przygotowany obraz Modal",
+  "plugins.machine.modal.actions.exec": "Wykonaj operacje wejścia i wyjścia prywatnej inicjalizacji Modal",
+  "plugins.machine.modal.actions.put-file": "Zapisz plik prywatnej inicjalizacji Modal"
 }

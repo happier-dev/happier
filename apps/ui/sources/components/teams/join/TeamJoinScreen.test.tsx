@@ -29,6 +29,19 @@ vi.mock('expo-router', async () => {
     }).module;
 });
 
+const PROTECTED_HOME = 'https://certificate-home.example';
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    HomeClientCertificatePasswordInput: null,
+    homeClientCertificateNative: {
+        async prepareBinding(address: string) {
+            return address === 'https://certificate-home.example' ? { status: 'ready', bindingId: 'join-certificate' } : { status: 'unbound' };
+        },
+        async startEndpoint() { return { handle: 'join-listener', port: 49181, capability: 'join-admission' }; },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+    },
+}));
+
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
@@ -58,7 +71,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
 import { MMKV } from 'react-native-mmkv';
-import { Platform } from 'react-native';
+import { AppState, Platform, type AppStateStatus } from 'react-native';
 import { teamSetupPath } from '@/components/settings/teams/teamsRoutes';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
@@ -69,6 +82,11 @@ import { NativeEmailPasswordProvisionResponseV1Schema } from '@happier-dev/proto
 
 installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('team-join-screen', { preserveGenerations: true });
+const appStateListeners = new Set<(state: AppStateStatus) => void>();
+AppState.addEventListener = ((_event: string, listener: (state: AppStateStatus) => void) => {
+    appStateListeners.add(listener);
+    return { remove: () => { appStateListeners.delete(listener); } };
+}) as typeof AppState.addEventListener;
 const homeBoundary = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homeBoundary);
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -186,7 +204,7 @@ beforeEach(() => {
                 accountId: home.accountId, teamId: 'team-1' }));
         }
         if (url.pathname === '/v1/auth/entry' || url.pathname.startsWith('/v1/team-invitations/')
-            || url.pathname === '/v1/features' && !homeBoundary.findByServerUrl(url.origin)) {
+            || (url.pathname === '/v1/features' || url.pathname === '/health') && !homeBoundary.findByServerUrl(url.origin)) {
             return runtimeFetchMock(String(input), init);
         }
         return homeBoundary.request(input, init);
@@ -205,6 +223,55 @@ afterEach(async () => {
     restoreWebLockManager = null;
     resetServerFeaturesClientForTests();
     vi.clearAllMocks();
+});
+
+it('describes the invitation and its sign-in ways through the certificate its Home requires', async () => {
+    await addCapableHome('Protected', PROTECTED_HOME);
+    await setServerProfileIdentityForUrl(PROTECTED_HOME, 'srv_certificate_home');
+    await clearHomeCredentials();
+    const requests: Array<Readonly<{ origin: string; path: string; certificate: string | null }>> = [];
+    runtimeFetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+        const { origin, pathname } = new URL(input);
+        const certificate = new Headers(init?.headers).get('x-happier-home-client-certificate-admission');
+        requests.push({ origin, path: pathname, certificate });
+        if (certificate !== 'join-admission') return new Response(null, { status: 400 });
+        if (pathname.endsWith('/preview')) return Response.json(TeamInvitationPreviewResultV1Schema.parse({
+            outcome: 'ok', preview: teamInvitationPreviewFixture(),
+        }));
+        return Response.json(AuthEntryProjectionV1Schema.parse({
+            v: 1, state: 'admission_required', scope: { kind: 'invitation' },
+            home: { serverId: 'srv_certificate_home', displayName: 'Protected', storageMode: null },
+            team: { teamId: 'team-1', name: 'Protected Team', logo: null },
+            invitationEmailVerificationRequired: false,
+            actions: [{ kind: 'authenticate', methodId: 'email_password', action: 'login', mode: 'either', origin: 'home',
+                presentation: { displayName: 'Email' } }],
+            autoRedirect: null,
+        }));
+    });
+    const screen = await renderScreen(<TeamJoinScreen token={TOKEN} homeTarget="srv_certificate_home" />);
+    await waitForTestId(screen, 'team-auth-entry-action:email_password');
+    const read = (path: string) => requests.filter((request) => request.path === path);
+    const admitted = { origin: 'http://127.0.0.1:49181', certificate: 'join-admission' };
+    expect(read('/v1/auth/entry')).toEqual([{ ...admitted, path: '/v1/auth/entry' }]);
+    expect(read('/v1/team-invitations/preview')).toEqual([{ ...admitted, path: '/v1/team-invitations/preview' }]);
+});
+
+it('reads a signed-in invitation once the app its link opened becomes active', async () => {
+    await addCapableHome('Acme', 'https://acme-home.example');
+    await setServerProfileIdentityForUrl('https://acme-home.example', 'srv_acme_home');
+    const previous = AppState.currentState;
+    AppState.currentState = 'inactive';
+    try {
+        await renderScreen(<TeamJoinScreen token={TOKEN} homeTarget="srv_acme_home" />);
+        await settle();
+        const entries = () => runtimeFetchMock.mock.calls.filter(([url]) => String(url).endsWith('/v1/auth/entry'));
+        expect(entries()).toHaveLength(0);
+        AppState.currentState = 'active';
+        await act(async () => { for (const listener of [...appStateListeners]) listener('active'); });
+        await waitForHomeGovernance(() => expect(entries()).toHaveLength(1));
+    } finally {
+        AppState.currentState = previous;
+    }
 });
 
 describe('the exact Home contextual entry refusal', () => {
@@ -810,6 +877,7 @@ describe('TeamJoinScreen', () => {
     function freshHomeJoinFetch(observedIdentity: string) {
         return async (input: string | Readonly<{ url: string }>) => {
             const path = typeof input === 'string' ? input : input.url;
+            if (path.endsWith('/health')) return Response.json({});
             if (path.includes('/v1/features')) return featureProbeResponse(observedIdentity);
             if (path.includes('/v1/team-invitations/preview')) return new Response(JSON.stringify(TeamInvitationPreviewResultV1Schema.parse({
                 outcome: 'ok',
@@ -904,6 +972,8 @@ describe('TeamJoinScreen', () => {
 
         await waitForTestId(rendered, 'team-join-unreachable-home');
         expect(rendered.getTextContent()).toContain('https://fresh-home.example');
+        // The Home answered and named itself; only that made it the wrong one.
+        expect(runtimeFetchMock.mock.calls.map(([url]) => String(url))).toContain('https://fresh-home.example/v1/features');
         // Only the unauthenticated identity probe was made; the bearer stayed here.
         for (const call of runtimeFetchMock.mock.calls) {
             expect(String(call[0])).not.toContain('/v1/team-invitations');

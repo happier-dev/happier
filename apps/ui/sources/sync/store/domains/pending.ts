@@ -6,6 +6,7 @@ import { isPendingMessageForRecipient } from '../../domains/pending/pendingMessa
 import { areServerAccountScopesEqual, type ServerAccountScope } from '../../domains/scope/serverAccountScope';
 
 import type { StoreGet, StoreSet } from './_shared';
+import { markChangedStorageKeys } from '../../domains/state/storageSubscriptions';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 export type SessionPending = {
@@ -41,6 +42,10 @@ type PendingDomainDependencies = {
     sessionMessages?: Record<string, {
         messagesById?: Record<string, Message>;
         messagesMap?: Record<string, Message>;
+        reducerState?: {
+            localIds?: ReadonlyMap<string, string>;
+            messages?: ReadonlyMap<string, unknown>;
+        };
     } | undefined>;
 };
 
@@ -48,29 +53,102 @@ type PendingDomainState = PendingDomainDependencies & {
     sessionPending?: Record<string, SessionPending | undefined>;
 };
 
+const EMPTY_COMMITTED_LOCAL_IDS: ReadonlySet<string> = new Set();
+
+function isCommittedUserMessageForLocalId(
+    message: Message | undefined,
+    expectedLocalId?: string,
+): string | null {
+    if (
+        message?.kind !== 'user-text'
+        || isRecoveredHistoryTranscriptObservation(message)
+    ) {
+        return null;
+    }
+    const localId = typeof message.localId === 'string' ? message.localId : '';
+    if (!localId) return null;
+    if (expectedLocalId !== undefined && localId !== expectedLocalId) return null;
+    return localId;
+}
+
 function collectCommittedUserLocalIds<S extends PendingDomainDependencies>(
     state: S,
     sessionId: string,
     candidateLocalIds: ReadonlySet<string>,
-): Set<string> {
-    if (candidateLocalIds.size === 0) return new Set();
+): ReadonlySet<string> {
+    if (candidateLocalIds.size === 0) return EMPTY_COMMITTED_LOCAL_IDS;
 
     const sessionMessages = state.sessionMessages?.[sessionId];
     const messagesById = sessionMessages?.messagesById ?? sessionMessages?.messagesMap;
-    if (!messagesById) return new Set();
+    if (!messagesById) return EMPTY_COMMITTED_LOCAL_IDS;
+
+    const reducerState = sessionMessages?.reducerState;
+    const reducerLocalIds = reducerState?.localIds;
+    const reducerMessages = reducerState?.messages;
+    if (reducerLocalIds && reducerMessages && reducerMessages.size > 0) {
+        const committed = new Set<string>();
+        for (const localId of candidateLocalIds) {
+            const messageId = reducerLocalIds.get(localId);
+            if (messageId === undefined) continue;
+            if (isCommittedUserMessageForLocalId(messagesById[messageId], localId) !== null) {
+                committed.add(localId);
+            }
+        }
+        return committed;
+    }
 
     const committed = new Set<string>();
-    for (const message of Object.values(messagesById)) {
-        if (
-            message?.kind !== 'user-text'
-            || isRecoveredHistoryTranscriptObservation(message)
-        ) continue;
-        const localId = typeof message.localId === 'string' ? message.localId : '';
+    for (const id in messagesById) {
+        if (!Object.prototype.hasOwnProperty.call(messagesById, id)) continue;
+        const localId = isCommittedUserMessageForLocalId(messagesById[id]);
         if (localId && candidateLocalIds.has(localId)) {
             committed.add(localId);
+            if (committed.size === candidateLocalIds.size) break;
         }
     }
     return committed;
+}
+
+function hasCommittedUserLocalId<S extends PendingDomainDependencies>(
+    state: S,
+    sessionId: string,
+    localId: string,
+): boolean {
+    if (!localId) return false;
+
+    const sessionMessages = state.sessionMessages?.[sessionId];
+    const messagesById = sessionMessages?.messagesById ?? sessionMessages?.messagesMap;
+    if (!messagesById) return false;
+
+    const reducerState = sessionMessages?.reducerState;
+    const reducerLocalIds = reducerState?.localIds;
+    const reducerMessages = reducerState?.messages;
+    if (reducerLocalIds && reducerMessages && reducerMessages.size > 0) {
+        const messageId = reducerLocalIds.get(localId);
+        return messageId !== undefined
+            && isCommittedUserMessageForLocalId(messagesById[messageId], localId) !== null;
+    }
+
+    for (const id in messagesById) {
+        if (!Object.prototype.hasOwnProperty.call(messagesById, id)) continue;
+        if (isCommittedUserMessageForLocalId(messagesById[id], localId) !== null) return true;
+    }
+    return false;
+}
+
+function withSessionPendingBucket(
+    previous: Record<string, SessionPending>,
+    sessionId: string,
+    bucket: SessionPending,
+): Record<string, SessionPending> {
+    return markChangedStorageKeys(
+        {
+            ...previous,
+            [sessionId]: bucket,
+        },
+        previous,
+        [sessionId],
+    );
 }
 
 function filterUncommittedPendingMessages<S extends PendingDomainDependencies>(
@@ -118,15 +196,34 @@ function retainLocallyOwnedOutboundProjections<S extends PendingDomain & Pending
 
     const serverKnownIds = new Set<string>();
     const serverKnownLocalIds = new Set<string>();
-    for (const message of [...nextMessages, ...nextDiscarded]) {
+    for (const message of nextMessages) {
         serverKnownIds.add(message.id);
         serverKnownLocalIds.add(message.localId ?? message.id);
     }
-    const retained = existing.filter((message) => (
-        !serverKnownIds.has(message.id)
-        && !serverKnownLocalIds.has(message.localId ?? message.id)
-        && isLocallyOwnedUncommittedOutboundProjection(state, sessionId, message)
-    ));
+    for (const message of nextDiscarded) {
+        serverKnownIds.add(message.id);
+        serverKnownLocalIds.add(message.localId ?? message.id);
+    }
+    const candidates: Array<{ message: PendingMessage; localId: string }> = [];
+    const candidateLocalIds = new Set<string>();
+    for (const message of existing) {
+        if (serverKnownIds.has(message.id) || serverKnownLocalIds.has(message.localId ?? message.id)) {
+            continue;
+        }
+        const localId = getLocallyOwnedOutboundLocalId(message);
+        if (localId === null) continue;
+        candidates.push({ message, localId });
+        candidateLocalIds.add(localId);
+    }
+    if (candidates.length === 0) return nextMessages;
+
+    const committedLocalIds = collectCommittedUserLocalIds(state, sessionId, candidateLocalIds);
+    const retained: PendingMessage[] = [];
+    for (const candidate of candidates) {
+        if (!committedLocalIds.has(candidate.localId)) {
+            retained.push(candidate.message);
+        }
+    }
     if (retained.length === 0) return nextMessages;
     return [...nextMessages, ...retained];
 }
@@ -138,7 +235,7 @@ function isPendingMessageAlreadyCommitted<S extends PendingDomainDependencies>(
 ): boolean {
     if (!message.localId) return false;
     if (shouldPreservePendingProjectionAfterCommittedUserLocalId(message)) return false;
-    return collectCommittedUserLocalIds(state, sessionId, new Set([message.localId])).size > 0;
+    return hasCommittedUserLocalId(state, sessionId, message.localId);
 }
 
 /**
@@ -167,17 +264,12 @@ function isPendingMessageAlreadyCommitted<S extends PendingDomainDependencies>(
  * owner-driven retirement (cancel, discard, delete, send failure) still removes it immediately
  * through `removePendingMessage`.
  */
-function isLocallyOwnedUncommittedOutboundProjection<S extends PendingDomainDependencies>(
-    state: S,
-    sessionId: string,
-    message: PendingMessage,
-): boolean {
-    if (message.source !== 'local_outbound') return false;
-    if (message.pendingOutboxScope !== undefined) return false;
-    if (message.pendingDeliveryStatus !== undefined) return false;
+function getLocallyOwnedOutboundLocalId(message: PendingMessage): string | null {
+    if (message.source !== 'local_outbound') return null;
+    if (message.pendingOutboxScope !== undefined) return null;
+    if (message.pendingDeliveryStatus !== undefined) return null;
     const localId = message.localId ?? message.id;
-    if (!localId) return false;
-    return collectCommittedUserLocalIds(state, sessionId, new Set([localId])).size === 0;
+    return localId || null;
 }
 
 /**
@@ -189,8 +281,16 @@ export function hasUncommittedLocalOutboundProjection(
     state: PendingDomainState,
     sessionId: string,
 ): boolean {
-    return (state.sessionPending?.[sessionId]?.messages ?? []).some((message) =>
-        isLocallyOwnedUncommittedOutboundProjection(state, sessionId, message));
+    const messages = state.sessionPending?.[sessionId]?.messages;
+    if (!messages || messages.length === 0) return false;
+    const candidateLocalIds = new Set<string>();
+    for (const message of messages) {
+        const localId = getLocallyOwnedOutboundLocalId(message);
+        if (localId !== null) candidateLocalIds.add(localId);
+    }
+    if (candidateLocalIds.size === 0) return false;
+    const committedLocalIds = collectCommittedUserLocalIds(state, sessionId, candidateLocalIds);
+    return committedLocalIds.size < candidateLocalIds.size;
 }
 
 function reconcilePendingMessages<T extends { id: string }>(previous: T[], incoming: T[]): T[] {
@@ -231,16 +331,13 @@ function replacePendingBucket<S extends PendingDomain & PendingDomainDependencie
     }
     return {
         ...state,
-        sessionPending: {
-            ...state.sessionPending,
-            [sessionId]: {
-                messages: nextMessages,
-                discarded: nextDiscarded,
-                isLoaded: snapshot.isLoaded,
-                ...(mainSnapshot ? { mainSnapshot } : {}),
-                ...(!snapshot.isLoaded && existing?.readState ? { readState: existing.readState } : {}),
-            },
-        },
+        sessionPending: withSessionPendingBucket(state.sessionPending, sessionId, {
+            messages: nextMessages,
+            discarded: nextDiscarded,
+            isLoaded: snapshot.isLoaded,
+            ...(mainSnapshot ? { mainSnapshot } : {}),
+            ...(!snapshot.isLoaded && existing?.readState ? { readState: existing.readState } : {}),
+        }),
     };
 }
 
@@ -256,19 +353,23 @@ export function createPendingDomain<S extends PendingDomain & PendingDomainDepen
         setPendingReadState: (sessionId, readState) => set(state => {
             const existing = state.sessionPending[sessionId];
             if (existing?.isLoaded || existing?.readState === readState) return state;
-            return { ...state, sessionPending: { ...state.sessionPending, [sessionId]: {
-                ...(existing ?? { messages: [], discarded: [], isLoaded: false }), readState,
-            } } };
+            return {
+                ...state,
+                sessionPending: withSessionPendingBucket(state.sessionPending, sessionId, {
+                    ...(existing ?? { messages: [], discarded: [], isLoaded: false }),
+                    readState,
+                }),
+            };
         }),
         invalidatePendingMainSnapshot: (sessionId, scope) => set(state => {
             const existing = state.sessionPending[sessionId];
             if (!existing?.mainSnapshot || !areServerAccountScopesEqual(existing.mainSnapshot.scope, scope)) return state;
             return {
                 ...state,
-                sessionPending: {
-                    ...state.sessionPending,
-                    [sessionId]: { ...existing, mainSnapshot: undefined },
-                },
+                sessionPending: withSessionPendingBucket(state.sessionPending, sessionId, {
+                    ...existing,
+                    mainSnapshot: undefined,
+                }),
             };
         }),
         applyPendingLoaded: (sessionId: string) => set((state) => {
@@ -276,14 +377,11 @@ export function createPendingDomain<S extends PendingDomain & PendingDomainDepen
             if (existing?.isLoaded === true) return state;
             return {
                 ...state,
-                sessionPending: {
-                    ...state.sessionPending,
-                    [sessionId]: {
-                        messages: existing?.messages ?? [],
-                        discarded: existing?.discarded ?? [],
-                        isLoaded: true,
-                    }
-                }
+                sessionPending: withSessionPendingBucket(state.sessionPending, sessionId, {
+                    messages: existing?.messages ?? [],
+                    discarded: existing?.discarded ?? [],
+                    isLoaded: true,
+                }),
             };
         }),
         applyPendingSnapshot: (sessionId, snapshot) => set((state) => replacePendingBucket(state, sessionId, {
@@ -303,6 +401,13 @@ export function createPendingDomain<S extends PendingDomain & PendingDomainDepen
         pruneServerPendingMessages: (sessionId: string) => set((state) => {
             const existing = state.sessionPending[sessionId];
             if (!existing || existing.messages.length === 0) return state;
+            const localOwnedCandidateIds = new Set<string>();
+            for (const message of existing.messages) {
+                if (!isPendingMessageForRecipient(message, undefined) || message.source === 'server_pending') continue;
+                const localId = getLocallyOwnedOutboundLocalId(message);
+                if (localId !== null) localOwnedCandidateIds.add(localId);
+            }
+            const committedLocalIds = collectCommittedUserLocalIds(state, sessionId, localOwnedCandidateIds);
             const nextMessages = existing.messages.filter((message) => {
                 // `pendingCount` counts the MAIN queue only (server pending state I08); a Run-scoped
                 // enqueue on a Session whose main queue is empty publishes `pendingCount: 0`. The
@@ -313,7 +418,8 @@ export function createPendingDomain<S extends PendingDomain & PendingDomainDepen
                 if (message.source === 'server_pending') return false;
                 // The server pending queue never spoke for this row, so a queue-empty notice is not
                 // a receipt for it. Retiring it here is the "neither row" frame.
-                if (isLocallyOwnedUncommittedOutboundProjection(state, sessionId, message)) return true;
+                const localId = getLocallyOwnedOutboundLocalId(message);
+                if (localId !== null && !committedLocalIds.has(localId)) return true;
                 const acceptedOrdinaryServerProjection =
                     message.source === 'local_outbound'
                     && message.deliveryStatus === 'accepted'
@@ -328,13 +434,10 @@ export function createPendingDomain<S extends PendingDomain & PendingDomainDepen
             if (nextMessages.length === existing.messages.length) return state;
             return {
                 ...state,
-                sessionPending: {
-                    ...state.sessionPending,
-                    [sessionId]: {
-                        ...existing,
-                        messages: nextMessages,
-                    },
-                },
+                sessionPending: withSessionPendingBucket(state.sessionPending, sessionId, {
+                    ...existing,
+                    messages: nextMessages,
+                }),
             };
         }),
         upsertPendingMessage: (sessionId: string, message: PendingMessage) => set((state) => {
@@ -351,15 +454,12 @@ export function createPendingDomain<S extends PendingDomain & PendingDomainDepen
                 : [...existing.messages, message];
             return {
                 ...state,
-                sessionPending: {
-                    ...state.sessionPending,
-                    [sessionId]: {
-                        ...existing,
-                        messages: next,
-                        discarded: existing.discarded,
-                        isLoaded: existing.isLoaded
-                    }
-                }
+                sessionPending: withSessionPendingBucket(state.sessionPending, sessionId, {
+                    ...existing,
+                    messages: next,
+                    discarded: existing.discarded,
+                    isLoaded: existing.isLoaded,
+                }),
             };
         }),
         removePendingMessage: (sessionId: string, pendingId: string) => set((state) => {
@@ -368,13 +468,10 @@ export function createPendingDomain<S extends PendingDomain & PendingDomainDepen
             if (!existing.messages.some((message) => message.id === pendingId)) return state;
             return {
                 ...state,
-                sessionPending: {
-                    ...state.sessionPending,
-                    [sessionId]: {
-                        ...existing,
-                        messages: existing.messages.filter((m) => m.id !== pendingId)
-                    }
-                }
+                sessionPending: withSessionPendingBucket(state.sessionPending, sessionId, {
+                    ...existing,
+                    messages: existing.messages.filter((m) => m.id !== pendingId),
+                }),
             };
         }),
     };

@@ -217,6 +217,7 @@ export const BITBUCKET_PLUGIN = definePlugin({
     [BITBUCKET_EVENT_ACTION_IDS.receive]: {
       title: 'Receive Bitbucket webhook', description: 'Admits one host-authenticated Bitbucket delivery.',
       surfaces: ['plugin'], dangerLevel: 'safe', inputSchema: PluginWebhookActionInputSchema.jsonSchema,
+      hostAccess: READ_HOST_ACCESS,
       resultSchema: PluginWebhookActionResultSchema.jsonSchema, run: receiveBitbucketWebhook,
     },
     [BITBUCKET_EVENT_ACTION_IDS.resetHistoryGap]: {
@@ -228,7 +229,7 @@ export const BITBUCKET_PLUGIN = definePlugin({
     ...BITBUCKET_HOSTING_OPERATION_ACTIONS_V1,
     ...BITBUCKET_ACCOUNT_ACTIONS,
     [BITBUCKET_TRIAGE_ACTION_IDS.prepareReviewWorkspace]: {
-      title: 'Prepare a Bitbucket Cloud pull-request review workspace',
+      title: { key: 'plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace', fallback: 'Prepare a Bitbucket Cloud pull-request review workspace' },
       description: 'Reauthorizes and rereads one Bitbucket Cloud pull request before preparing its selected local workspace.',
       surfaces: sources.operations.prepareReviewWorkspace.declaration.surfaces,
       dangerLevel: sources.operations.prepareReviewWorkspace.declaration.dangerLevel,
@@ -300,7 +301,6 @@ export const BITBUCKET_PLUGIN = definePlugin({
           defaultModeId: 'manual',
           modes: [{
             id: 'manual',
-            browserReachability: 'unreachable',
             kind: 'manual',
             setup: {
               url: 'https://id.atlassian.com/manage-profile/security/api-tokens',

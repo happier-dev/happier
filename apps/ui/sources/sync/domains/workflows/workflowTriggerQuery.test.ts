@@ -9,6 +9,14 @@ describe('trigger query identity', () => {
         expect(workflowTriggerRequestForQueryKey(query)).toEqual(request);
         expect(workflowTriggerQueryKey({ ...request, phase: 'before' })).not.toBe(query);
     });
+    it('keeps the selected Environment address when Settings reopens the enrollment read', () => {
+        const request = { deploymentPreviewEnrollment: { serverId: 'home', environmentId: 'preview-env' } };
+        const key = workflowTriggerQueryKey(request);
+        expect(workflowTriggerRequestForQueryKey(key)).toEqual(request);
+        expect(workflowTriggerQueryKey({ deploymentPreviewEnrollment: { ...request.deploymentPreviewEnrollment, environmentId: 'other-env' } }))
+            .not.toBe(key);
+    });
+
     it('refreshes a lifetime Session query without turning it into a watched subject query', () => {
         const request = { lifetimeSession: { sessionId: 'lifetime-session' } };
         expect(workflowTriggerQueryKey(request)).toBe('session:lifetime-session');

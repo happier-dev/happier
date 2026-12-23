@@ -80,6 +80,7 @@ export type SocialPostsPageProps = Readonly<{
   /** `projectSocialQueue`'s result: the page never re-decides a post's group or state. */
   queue: readonly SocialQueuedPost[];
   published: readonly SocialPublishedPost[];
+  replyPublications?: readonly SocialPublishedPost[];
   clock: SocialClock;
   intents: SocialPostIntents;
   renderScheduledContext?: (post: SocialQueuedPost) => ReactNode;
@@ -87,8 +88,10 @@ export type SocialPostsPageProps = Readonly<{
   /** The network's mark, from the plugin's declared service marks; absent, cards name the network in words. */
   networkMark: SocialNetworkMark;
   initialTab?: SocialPostsTab;
+  initialPublicationKey?: string;
   onTabChange?: (tab: SocialPostsTab) => void;
   historyState?: ReactNode;
+  accountsUnavailable?: boolean;
   repliesPaging?: Readonly<{
     hasMore: boolean;
     loading: boolean;
@@ -99,6 +102,8 @@ export type SocialPostsPageProps = Readonly<{
   plugins?: SocialOptionalPlugins;
   /** Present when the page can publish and schedule a new post itself: the header then offers New post. */
   composer?: Omit<SocialComposerIntents, 'close'>;
+  onComposerChange?: (open: boolean) => void;
+  composerContextHost?: SocialComposerProps['contextHost'];
   onComposerClose?: () => void;
   campaignIntents?: SocialCampaignIntents;
   /** Open the composer first (a Session journey that asks for a new post). */
@@ -603,7 +608,9 @@ const PUBLISHED_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
 function PublishedTab(props: TabProps): ReactElement {
   const t = usePluginTranslation();
   const { clock, intents, networkMark } = props;
-  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [openKey, setOpenKey] = useState<string | null>();
+  const initialPost = props.initialPublicationKey === undefined ? undefined
+    : props.published.find(post => post.publicToken === props.initialPublicationKey);
   const fields = useMemo(
     () => [accountField(t, props.accounts), repliesField(t)],
     [props.accounts, t],
@@ -643,12 +650,12 @@ function PublishedTab(props: TabProps): ReactElement {
   );
   const model = useHappierCollection({
     items: props.published,
-    keyOf: (post) => post.id,
+    keyOf: (post) => post.recordId,
     groups,
     filter: matches,
     order: (left, right) => right.publishedAt - left.publishedAt,
     selection: 'single',
-    openKey,
+    openKey: openKey === undefined ? initialPost?.recordId ?? null : openKey,
     onOpenChange: setOpenKey,
   });
   const anatomy = useMemo<CollectionAnatomy<SocialPublishedPost>>(
@@ -703,7 +710,7 @@ function PublishedTab(props: TabProps): ReactElement {
     [clock, networkMark, props.narrow, t],
   );
   const byKey = useMemo(
-    () => new Map(props.published.map((post) => [post.id, post])),
+    () => new Map(props.published.map((post) => [post.recordId, post])),
     [props.published],
   );
   return (
@@ -833,10 +840,10 @@ function RepliesTab(props: TabProps): ReactElement {
   );
   const entries = useMemo(
     () =>
-      props.published.flatMap((post) =>
+      (props.replyPublications ?? props.published).flatMap((post) =>
         post.replies.map((reply) => ({ reply, post })),
       ),
-    [props.published],
+    [props.published, props.replyPublications],
   );
   const matches = useCallback(
     (entry: ReplyEntry) =>
@@ -875,7 +882,7 @@ function RepliesTab(props: TabProps): ReactElement {
         entry.reply.answered === true
           ? t('plugins.social.reply.answered', 'You replied')
           : t('plugins.social.reply.on', 'On \u201C{post}\u201D', {
-              post: entry.post.parts[0]?.text ?? '',
+              post: entry.reply.postText ?? entry.post.parts[0]?.text ?? '',
             }),
       description: (entry) => entry.reply.text,
       action: (entry) =>
@@ -987,6 +994,10 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
   }, []);
   const [tab, setTab] = useState<SocialPostsTab>(props.initialTab ?? 'queue');
   const [composing, setComposing] = useState(props.initialCompose === true && props.composer !== undefined);
+  const showComposer = (open: boolean) => {
+    setComposing(open);
+    props.onComposerChange?.(open);
+  };
   // The confirmation of the Composer's last settled submission, until the person moves on.
   const [posted, setPosted] = useState<SocialComposerPosted | null>(null);
   const plugins = props.plugins ?? NO_OPTIONAL_PLUGINS;
@@ -1032,7 +1043,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
                 {props.composer ? (
                   <Button
                     title={t('plugins.social.action.newPost', 'New post')}
-                    onPress={() => { setPosted(null); setComposing(true); }}
+                    onPress={() => { setPosted(null); showComposer(true); }}
                     testID="social.newPost"
                   />
                 ) : null}
@@ -1042,7 +1053,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     />
   );
   let connectionNotice: ReactElement | null = null;
-  if (props.accounts.length === 0) {
+  if (props.accounts.length === 0 && !props.accountsUnavailable) {
     const notice = {
       title: t('plugins.social.noAccount', 'Connect an account to post'),
       description: t(
@@ -1052,7 +1063,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
       testID: 'social.noAccount',
     };
     const label = t('plugins.social.noAccount.action', 'Open Settings → Social');
-    if (!composing) {
+    if (!composing && tab !== 'replies' && props.queue.length === 0 && props.published.length === 0 && !props.historyState) {
       return (
         <Screen testID="social.posts">
           {header}
@@ -1068,7 +1079,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     connectionNotice = <SurfaceState {...notice} kind="empty" action={{ label, onPress: () => props.intents.openSettings() }} />;
   }
   const needsYou = countSocialNeedsYou(props.queue);
-  const unanswered = countUnansweredReplies(props.published);
+  const unanswered = countUnansweredReplies(props.replyPublications ?? props.published);
   const shared = {
     ...props,
     query,
@@ -1092,7 +1103,8 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           narrow={narrow}
           design={plugins.design}
           seo={plugins.seo}
-          intents={{ ...composer, close: (result) => { setComposing(false); setPosted(result ?? null); props.onComposerClose?.(); } }}
+          intents={{ ...composer, close: (result) => { showComposer(false); setPosted(result ?? null); props.onComposerClose?.(); } }}
+          {...(props.composerContextHost ? { contextHost: props.composerContextHost } : {})}
           {...(props.initialComposeMedia ? { initialMedia: props.initialComposeMedia } : {})}
           {...(props.initialComposeText ? { initialText: props.initialComposeText } : {})}
           {...(props.scheduleProjects ? { projects: props.scheduleProjects } : {})}
@@ -1105,6 +1117,8 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
   const panel =
     tab === 'calendar' ? (
       <CalendarTab {...shared} />
+    ) : tab === 'replies' ? (
+      <RepliesTab {...shared} />
     ) : props.historyState ?? (tab === 'queue' ? (
       <QueueTab {...shared} />
     ) : tab === 'campaigns' ? (
@@ -1117,15 +1131,14 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
         seo={plugins.seo}
         intents={props.campaignIntents ?? { draftForCampaign: () => props.intents.draftWithAgent() }}
       />
-    ) : tab === 'published' ? (
-      <PublishedTab {...shared} />
     ) : (
-      <RepliesTab {...shared} />
+      <PublishedTab {...shared} />
     ));
   return (
     <Screen testID="social.posts" onLayout={onLayout}>
       {header}
       {props.feedback}
+      {connectionNotice}
       {posted ? (
         <Row gap="small" align="center" testID="social.posted">
           <Text

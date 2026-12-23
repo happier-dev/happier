@@ -58,7 +58,9 @@ export function createUiClientActionReverseHandler(binding: Readonly<{
                     const reviewedInput = withoutClientActionInput(input);
                     return await withDefaultActionExecuteContext(undefined, ownInvocation, async (ownExecutor, account) => {
                         const local = { ...ownInvocation, runtimeAccountId: account.accountId, serverIdentityId: account.serverIdentityId };
-                        if (spec.approvalPolicy?.uiConfirmation === 'direct') return ownExecutor.execute(actionId, reviewedInput, local);
+                        if (spec.approvalPolicy?.uiConfirmation === 'direct') {
+                            return ownExecutor.execute(actionId, reviewedInput, { ...local, requesterReviewRequired: true });
+                        }
                         const confirmed = await createActionConfirmationPresenter(account)({ actionId, input: reviewedInput, context: local });
                         if (context.signal.aborted || !binding.isCurrent()) return failure('cancelled').execution;
                         return confirmed ? ownExecutor.executeConfirmed(actionId, reviewedInput, local)

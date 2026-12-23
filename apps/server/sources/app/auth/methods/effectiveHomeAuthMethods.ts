@@ -149,6 +149,36 @@ async function resolveEffectiveHomeAuthMethodsForPolicyInTx(
     });
 }
 
+/** Project both authentication configurations from the same Home provider inventory. */
+export async function compareHomeAuthenticationPolicyMethodsInTx(
+    tx: Tx,
+    input: Readonly<{
+        env: NodeJS.ProcessEnv;
+        homeGovernancePolicy: HomeGovernancePolicyRecord;
+        prospective: HomeAuthenticationPolicyReadV1;
+        /** A prospective certificate configuration leaves the Home provider inventory intact. */
+        prospectiveEnv?: NodeJS.ProcessEnv;
+        emailDeliveryReady?: boolean;
+    }>,
+): Promise<Readonly<{ current: EffectiveHomeAuthMethodsResult; prospective: EffectiveHomeAuthMethodsResult }>> {
+    // Authentication policy changes method decisions. Provider descriptors are
+    // resolved against the same deployment, stored provider policy, and inventory.
+    const providerDescriptors = await listProviderDescriptorsInTx(tx, input.env, HOME_PROVIDER_CONTEXT, input.homeGovernancePolicy);
+    const project = (env: NodeJS.ProcessEnv, homeAuthenticationPolicy: HomeAuthenticationPolicyReadV1): EffectiveHomeAuthMethodsResult =>
+        homeAuthenticationPolicy.status === "unreadable"
+            ? { status: "unavailable" }
+            : buildEffectiveHomeAuthMethodsFromDescriptors({
+                env: applyHomeAuthenticationPolicyToEnv(env, homeAuthenticationPolicy),
+                homeAuthenticationPolicy,
+                providerDescriptors,
+                ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
+            }).effectiveHome;
+    return {
+        current: project(input.env, input.homeGovernancePolicy.authentication),
+        prospective: project(input.prospectiveEnv ?? input.env, input.prospective),
+    };
+}
+
 export async function captureHomeAuthenticationAvailabilityInTx(
     tx: Tx,
     input: Parameters<typeof resolveEffectiveHomeAuthMethodsInTx>[1],
@@ -316,28 +346,26 @@ export async function isEffectiveHomeAuthMethodActionEnabledInTx(
         || admission.connectionId === null) return false;
     if (normalizeId(admission.providerId) !== normalizeId(input.methodId)) return false;
     const requestedAccountMode = input.mode === "keyed" ? "e2ee" : input.mode === "keyless" ? "plain" : null;
-    const [governance, team, connectionRead, runtime] = await Promise.all([
-        input.homeGovernancePolicy ? Promise.resolve(input.homeGovernancePolicy) : readHomeGovernancePolicyInTx(tx),
-        tx.team.findUnique({
-            where: { id: admission.teamId },
-            select: { admissionMode: true, archivedAt: true },
-        }),
-        // Connection usability is the lifecycle owner's derived `state`, not a
-        // pair of raw enabled flags: a `setting_up` or `needs_attention`
-        // connection admitted here is refused again by qualification
-        // (`qualifyTeamAuthentication`) and by admission finalization
-        // (`teamOAuthAdmission`), which both already read it through this owner.
-        // The reader keys on `{teamId, id}`, so it also carries the exact-Team
-        // check this gate used to spell out.
-        readTeamIdentityConnectionInTx(tx, {
-            id: admission.connectionId,
-            teamId: admission.teamId,
-        }),
-        resolveOAuthRuntimeByIdInTx(tx, input.env, admission.providerId, {
-            kind: "team",
-            teamId: admission.teamId,
-        }, "oauth_finalize"),
-    ]);
+    const governance = input.homeGovernancePolicy ?? await readHomeGovernancePolicyInTx(tx);
+    const team = await tx.team.findUnique({
+        where: { id: admission.teamId },
+        select: { admissionMode: true, archivedAt: true },
+    });
+    // Connection usability is the lifecycle owner's derived `state`, not a
+    // pair of raw enabled flags: a `setting_up` or `needs_attention`
+    // connection admitted here is refused again by qualification
+    // (`qualifyTeamAuthentication`) and by admission finalization
+    // (`teamOAuthAdmission`), which both already read it through this owner.
+    // The reader keys on `{teamId, id}`, so it also carries the exact-Team
+    // check this gate used to spell out.
+    const connectionRead = await readTeamIdentityConnectionInTx(tx, {
+        id: admission.connectionId,
+        teamId: admission.teamId,
+    });
+    const runtime = await resolveOAuthRuntimeByIdInTx(tx, input.env, admission.providerId, {
+        kind: "team",
+        teamId: admission.teamId,
+    }, "oauth_finalize");
     if (requestedAccountMode
         && !resolveAllowedAccountProvisionModes(applyHomeAuthenticationPolicyToEnv(input.env, governance.authentication))
             .includes(requestedAccountMode)) {

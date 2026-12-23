@@ -1,7 +1,7 @@
 import { AccountPlanResponseV1Schema, readServerEnabledBit } from "@happier-dev/protocol";
 import { ACCOUNT_PLAN_GET_ACTION_ID } from "@happier-dev/protocol/actions/actionIds";
 import { evaluateApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
-import { AccountPlanUnavailableV1Schema, PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
+import { AccountPlanUnavailableV1Schema, PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema, withoutHostedVoiceQuotaAllowance } from '@happier-dev/protocol/plans/accountPlanV1';
 import { z } from "zod/mini";
 
 import type { Fastify } from "@/app/api/types";
@@ -10,7 +10,7 @@ import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
-import { readAccountPlanInTx } from "./readAccountPlan";
+import { readAccountPlanInTx, readAccountPlanQuotaInTx } from "./readAccountPlan";
 import { redeemUsageResetTokenInTx } from './usageGrants';
 
 /**
@@ -88,11 +88,12 @@ export function registerAccountPlanRoute(app: Fastify): void {
             || request.externalActionExecutionAuthorized) return reply.send(receipt);
 
         try {
-            const plan = await inReadSnapshot(tx => readAccountPlanInTx(tx, {
-                accountId: request.userId, env, includeQuota: true,
-                bits: { plans: true, supporter: false, hostedVoice: readServerEnabledBit(features, 'voice.happierVoice') === true },
+            const quota = await inReadSnapshot(tx => readAccountPlanQuotaInTx(tx, {
+                accountId: request.userId, env, now: new Date(),
             }));
-            return reply.send(plan?.quota ? { ...receipt, quota: plan.quota } : receipt);
+            if (!quota) return reply.send(receipt);
+            return reply.send({ ...receipt, quota: readServerEnabledBit(features, 'voice.happierVoice') === true
+                ? quota : withoutHostedVoiceQuotaAllowance(quota) });
         } catch {
             request.log.warn('Account quota projection failed after reset redemption');
             return reply.send(receipt);

@@ -1,9 +1,12 @@
+import type { PluginAccountActionHandler, PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
+
 import { GITLAB_ACCOUNT_EXECUTION, GITLAB_TRIAGE_ACTION_DECLARATIONS, GITLAB_TRIAGE_ACTION_IDS, GITLAB_TRIAGE_DETAIL_ACTION_DECLARATIONS, GITLAB_TRIAGE_DETAIL_ACTION_IDS, GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS, GITLAB_TRIAGE_MUTATION_ACTION_IDS } from './triage/contribution.js';
 import { resolveGitlabTriageResource } from './triage/resourceLinks.js';
 import { listGitlabScopeUnitsAction } from './triage/sourceScopeUnits.js';
 import { listGitlabActivityEvents, listGitlabChanges, listGitlabDiscussions, listGitlabNotes, listGitlabPipelines, readGitlabRawDiff, readGitlabApprovals, readGitlabOverview, readGitlabPullRequestStatus } from './triage/detailOperations.js';
 import { getGitlabSourceEntryAction, listGitlabInstancesAction, scanGitlabSourceAction } from './triage/operations.js';
 import { assignGitlabIssue, changeGitlabIssueLabels, changeGitlabMergeRequestReviewers, closeGitlabIssue, closeGitlabMergeRequest, markGitlabMergeRequestReady, mergeGitlabMergeRequest, publishGitlabIssueComment, publishGitlabMergeRequestReview, publishGitlabMergeRequestReviewComment, publishGitlabMergeRequestThreadReply, reopenGitlabIssue, reopenGitlabMergeRequest, resolveGitlabMergeRequestDiscussion } from './triage/mutations/operations.js';
+import { GITLAB_RESOLVE_REF_ACTIONS_V1 } from './actions/resolveRef.js';
 
 export const GITLAB_ACTION_DECLARATIONS = [
   ...GITLAB_TRIAGE_ACTION_DECLARATIONS,
@@ -31,7 +34,14 @@ function readGitlabAccountActionDeclaration(id:
   return { ...readGitlabActionDeclaration(id), execution: GITLAB_ACCOUNT_EXECUTION };
 }
 
-export const GITLAB_ACCOUNT_ACTIONS = {
+type GitlabAccountAction = Extract<PluginActionDeclaration, { execution: { target: 'account' } }> &
+  Readonly<{ execution: typeof GITLAB_ACCOUNT_EXECUTION; run: PluginAccountActionHandler }>;
+
+export const GITLAB_ACCOUNT_ACTIONS: Readonly<Record<
+  Parameters<typeof readGitlabAccountActionDeclaration>[0] | keyof typeof GITLAB_RESOLVE_REF_ACTIONS_V1,
+  GitlabAccountAction
+>> = {
+    ...GITLAB_RESOLVE_REF_ACTIONS_V1,
     [GITLAB_TRIAGE_ACTION_IDS.listScopeUnits]: {
       ...readGitlabAccountActionDeclaration(GITLAB_TRIAGE_ACTION_IDS.listScopeUnits),
       run: listGitlabScopeUnitsAction,
@@ -145,4 +155,4 @@ export const GITLAB_ACCOUNT_ACTIONS = {
       ...readGitlabAccountActionDeclaration(GITLAB_TRIAGE_MUTATION_ACTION_IDS.issueComment),
       run: publishGitlabIssueComment,
     }
-} as const;
+};

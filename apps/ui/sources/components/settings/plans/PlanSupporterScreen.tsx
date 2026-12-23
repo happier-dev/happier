@@ -7,17 +7,17 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CANCEL_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
-import { BillingCheckoutOpenResultV1Schema, BillingPlanChangeResultV1Schema, BillingRestoreResultV1Schema, withoutHostedVoiceAllowance, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { BillingCheckoutOpenResultV1Schema, BillingPlanChangeResultV1Schema, BillingRestoreResultV1Schema, resolveAccountPlanStandingV1, withoutHostedVoiceAllowance, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
-import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planColumnInterval, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
+import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planColumnInterval, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { checkCheckoutReceipt } from '@/components/plans/offer/checkCheckoutReceipt';
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
 import { openSupporterGitHubLink } from '@/components/plans/offer/openSupporterGitHubLink';
 import { PlanIntervalSwitch } from '@/components/plans/offer/PlanIntervalSwitch';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
-import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet';
+import { showPlanUpgradeSheet, type PlanUpgradeConfirmation } from '@/components/plans/offer/PlanUpgradeSheet';
 import { AccountPlanRefreshNotice } from './AccountPlanRefreshNotice';
 import { CompanyPassGroup, PlanAddOns } from './PlanAddOns';
 import { GoldChip } from './GoldChip';
@@ -35,6 +35,8 @@ import { SupporterPass, type SupporterPassCard, type SupporterPassIdentity } fro
 import { SupporterPassStylePicker } from '@/components/plans/pass/SupporterPassStylePicker';
 import { PassExportActions, type PassWalletAvailability } from '@/components/plans/pass/PassExportActions';
 import { showPasteSupporterCodeModal } from '@/components/plans/offer/PasteSupporterCodeModal';
+import { SettingSection, useRequestedSettingAnchor } from '@/components/settings/shell/SettingRow';
+import { PLAN_SUPPORTER_SETTINGS } from './planSupporterSettings';
 import { SupporterPerkRows } from './SupporterPerkRows';
 import { GithubStarRow } from './GithubStarRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -57,8 +59,9 @@ import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyVie
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPerks, shouldEnableSupporterRingForPurchase } from '@/sync/domains/plans/supporterPerks';
+import { settleFirstSupporterRing } from '@/sync/domains/purchases/settleFirstSupporterRing';
 import { useAccountSupporterRingVisible } from '@/sync/domains/plans/useAccountSupporterRingVisible';
-import { type CheckoutOpenResult, canApplySupporterCode, completeSupporterGitHubClaim, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
+import { canApplySupporterCode, completeSupporterGitHubClaim, isCurrentNativeStorePlan, readNativePlanPrice, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
@@ -157,6 +160,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const { theme } = useUnistyles();
     const router = useRouter();
     const { entry, paidPlans, focused = true, isOfficialCloud } = props;
+    const requestedSetting = useRequestedSettingAnchor();
     const actions = React.useMemo(() => createDefaultActionExecutor(), []);
     const accountId = useStorage(selectPlanSupporterProfileId, PLAN_SUPPORTER_PROFILE_ID_SCOPE);
     const firstName = useStorage(selectPlanSupporterProfileFirstName, PLAN_SUPPORTER_PROFILE_FIRST_NAME_SCOPE);
@@ -169,6 +173,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const [pendingCheckout, setPendingCheckout] = React.useState<({
         kind: 'plan';
         checkoutId?: string;
+        nativeStore?: true;
         planId: string;
         interval: PlanInterval;
         planAtOpen: AccountPlanResponseV1['plan'];
@@ -230,8 +235,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     }, [data, openSupporterSheet, props.prefilledSupporterCode, props.showSupporterOffer]);
 
     const startCheckout = React.useCallback(async (
-        chosenId: string, interval: PlanInterval, scope = captureActiveServerAccountScopeLifetime(), changeSubscription = false,
-    ): Promise<CheckoutOpenResult | 'changed'> => {
+        chosenId: string, interval: PlanInterval, scope = captureActiveServerAccountScopeLifetime(), changeSubscription = false, expectedStorePrice?: string,
+    ): Promise<PlanUpgradeConfirmation> => {
         if (!scope?.isCurrent()) return 'unavailable';
         setBusyPlanId(chosenId);
         setInlineError(null);
@@ -244,21 +249,28 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 if (!result.ok) return planCheckoutActionFailure(result.errorCode);
                 // Paying the same plan by the other period is a setting, not a purchase to celebrate.
                 if (BillingPlanChangeResultV1Schema.parse(result.result).status === 'changed' && chosenId !== planId) {
-                    showSupporterThanks({ editionLabel, profileName: firstName ?? null, scope, enableRingByDefault: false });
+                    showSupporterThanks({ editionLabel, profileName: firstName ?? null, scope });
                 }
                 return 'changed';
             }
             const enableRingByDefault = shouldEnableSupporterRingForPurchase(data);
-            const result = await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId: chosenId, interval }, context);
+            const result = await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, {
+                offerId: chosenId, interval, ...(expectedStorePrice !== undefined ? { expectedStorePrice } : {}),
+            }, context);
             if (!scope.isCurrent()) return 'unavailable';
-            if (!result.ok) return planCheckoutActionFailure(result.errorCode);
-            const opened = BillingCheckoutOpenResultV1Schema.parse(result.result);
-            if (opened.storePurchaseCompleted) {
-                showSupporterThanks({ editionLabel, profileName: firstName ?? null, scope, enableRingByDefault });
-                return 'changed';
+            if (!result.ok) {
+                const { errorCode, details } = result;
+                if (errorCode === 'store_price_changed' && details && typeof details === 'object'
+                    && 'price' in details && typeof details.price === 'string' && details.price) {
+                    return { kind: errorCode, price: details.price };
+                }
+                return planCheckoutActionFailure(errorCode);
             }
-            setPendingCheckout({ kind: 'plan', checkoutId: opened.checkoutId, planId: chosenId, interval, planAtOpen: projectedPlan, editionLabel, scope, enableRingByDefault });
-            return 'opened';
+            const opened = BillingCheckoutOpenResultV1Schema.parse(result.result);
+            const nativeStore = opened.storePurchaseCompleted || opened.storeRedemptionPending;
+            setPendingCheckout({ kind: 'plan', checkoutId: opened.checkoutId, planId: chosenId, interval, planAtOpen: projectedPlan,
+                ...(nativeStore ? { nativeStore: true } : {}), editionLabel, scope, enableRingByDefault });
+            return nativeStore ? 'store_pending' : 'opened';
         } finally {
             setBusyPlanId(null);
         }
@@ -282,7 +294,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 clearPendingCheckout();
                 if (pendingCheckout.kind === 'plan') showSupporterThanks({
                     editionLabel: pendingCheckout.editionLabel, profileName: firstName ?? null,
-                    scope: pendingCheckout.scope, enableRingByDefault: pendingCheckout.enableRingByDefault,
+                    scope: pendingCheckout.scope,
+                    ringSettlement: settleFirstSupporterRing(actions, pendingCheckout.scope, pendingCheckout.enableRingByDefault),
                 });
             } else if (result.status === 'refused') {
                 clearPendingCheckout();
@@ -370,6 +383,26 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         && projectedPlan?.id === pendingPlan.planId && projectedPlan.via === 'account' && projectedPlan.source === 'polar'
         && (projectedPlan.interval === undefined || projectedPlan.interval === pendingPlan.interval)
         && !sameCheckoutPlanPublication(pendingPlan.planAtOpen, projectedPlan) ? projectedPlan : null;
+    const planAtOpen = pendingPlan?.planAtOpen;
+    const matchingNativePlan = entry.status === 'ready' && pendingPlan?.nativeStore === true
+        && projectedPlan?.id === pendingPlan.planId && isCurrentNativeStorePlan(projectedPlan)
+        && (projectedPlan.interval === undefined || projectedPlan.interval === pendingPlan.interval)
+        && (planAtOpen?.id !== projectedPlan.id || planAtOpen.source !== projectedPlan.source
+            || planAtOpen.interval !== projectedPlan.interval || planAtOpen.endsAt !== projectedPlan.endsAt);
+    React.useEffect(() => {
+        if (!pendingPlan?.nativeStore) return;
+        const retirement = pendingPlan.scope.onRetire(clearPendingCheckout);
+        if (matchingNativePlan && pendingPlan.scope.isCurrent()) {
+            clearPendingCheckout();
+            showSupporterThanks({
+                editionLabel: pendingPlan.editionLabel,
+                profileName: firstName ?? null,
+                scope: pendingPlan.scope,
+                ringSettlement: settleFirstSupporterRing(actions, pendingPlan.scope, pendingPlan.enableRingByDefault),
+            });
+        }
+        return () => retirement.dispose();
+    }, [actions, clearPendingCheckout, firstName, matchingNativePlan, pendingPlan]);
     const awaitingGitHub = pendingCheckout === null && githubClaimPending;
     const leftForBrowser = React.useRef(false);
     const checkedPlanPublication = React.useRef<{
@@ -413,10 +446,13 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
     const presentation = resolvePlanSurfaceKind({ paidPlans, supporter: props.supporter, isOfficialCloud });
     const title = planSurfaceTitle(presentation);
-    const currentPlan = paidPlans && data?.plan ? data.plan : null;
+    // An ended plan is still in the read while its history limits last; the page treats it as over.
+    const planStanding = resolveAccountPlanStandingV1(projectedPlan);
+    const currentPlan = planStanding.state === 'current' ? planStanding.plan : null;
     const planPeriod = data?.plan ? formatPlanPeriod(data.plan, data.offers?.plans.find((plan) => plan.id === planId)?.prices ?? []) : null;
-    const manageablePlan = currentPlan !== null
-        && (hostedCheckout || (storeCheckout && (currentPlan.source === 'app_store' || currentPlan.source === 'play')));
+    // Its receipts and payment details stay with the billing provider after a plan ends.
+    const manageablePlan = paidPlans && projectedPlan !== null
+        && (hostedCheckout || (storeCheckout && (projectedPlan.source === 'app_store' || projectedPlan.source === 'play')));
     const manageableSupporter = !manageablePlan && hostedCheckout && data?.supporter.active === true && data.supporter.recurringSince !== null
         && (accountBilling || Boolean(data.offers?.portalUrl));
     const hero = paidPlans ? (
@@ -428,8 +464,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 <View style={styles.statusLines} testID="plan-status-line">
                     <Text style={styles.statusLine}>
                         {[
-                            t('planSurface.youreOn', { plan: currentPlan?.name ?? t('planSurface.free') }),
-                            currentPlan ? planPeriod : null,
+                            planStanding.state === 'ended'
+                                ? t('planSurface.planEnded', { plan: planShortName(planStanding.plan.name) })
+                                : t('planSurface.youreOn', { plan: currentPlan?.name ?? t('planSurface.free') }),
+                            planPeriod,
                         ].filter(Boolean).join(' · ')}
                     </Text>
                     {currentPlan?.overdue ? <Text style={styles.overdue}>{t('planSurface.overdue')}</Text> : null}
@@ -442,7 +480,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     ) : (
         <SettingsPageHeader
             title={title}
-            titleAccessory={data ? <PlanChip data={data} selfHosted={!isOfficialCloud} /> : undefined}
+            titleAccessory={data ? <PlanChip data={data} planName={currentPlan?.name ?? null} selfHosted={!isOfficialCloud} /> : undefined}
             description={presentation === 'supporter' ? t('planSurface.supportLede') : planSurfaceSubtitle(presentation)}
             primaryAction={presentation === 'limits' ? {
                 title: t('artifacts.browser.storageView.title'),
@@ -481,15 +519,15 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const changeSubscription = hostedCheckout && accountBilling
         && data.plan?.source === 'polar' && data.plan.via === 'account' && data.plan.graceEndsAt === null;
     const ladder = paidPlans && offers
-        ? buildPlanLadder({ baseLimits: offers.baseLimits, plans: offers.plans, currentPlanId: planId, canChangeSubscription: changeSubscription })
+        ? buildPlanLadder({ baseLimits: offers.baseLimits, plans: offers.plans, currentPlanId: currentPlan?.id ?? null, canChangeSubscription: changeSubscription })
         : [];
     const currentColumn = ladder.find((column) => column.current) ?? null;
-    // Lapsed: the person's own paid period ended without renewing and the plan now runs on its grace days.
-    const lapsedPlanId = data.plan && data.plan.via === 'account' && !data.plan.renews && data.plan.graceEndsAt !== null
-        ? data.plan.id
-        : null;
-    const reportCheckout = (result: CheckoutOpenResult | 'changed') => {
-        if (result !== 'opened' && result !== 'changed') setInlineError(formatPlanCheckoutError(result));
+    const endedOwnPlanId = planStanding.state === 'ended' && planStanding.plan.via === 'account' ? planStanding.plan.id : null;
+    const endedColumn = ladder.find((column) => column.id === endedOwnPlanId);
+    const reportCheckout = (result: PlanUpgradeConfirmation) => {
+        if (result !== 'opened' && result !== 'changed' && result !== 'store_pending') {
+            setInlineError(formatPlanCheckoutError(typeof result === 'object' ? result.kind : result));
+        }
     };
     // The switch exists only where a plan has a yearly price; it opens on how the person already pays.
     const yearlyOffered = ladder.some((column) => column.yearlyPrice);
@@ -517,7 +555,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 estimateScope,
                 loadSwitchEstimate: (period: PlanInterval, signal: AbortSignal) => loadEstimate(chosenId, period, signal),
             } : {}),
-            onConfirm: (period) => startCheckout(chosenId, period, checkoutScope, changeSubscription),
+            ...(storeCheckout && !hostedCheckout && checkoutScope ? {
+                loadStorePrice: (period: PlanInterval, signal: AbortSignal) => readNativePlanPrice(chosenId, period, checkoutScope, signal),
+            } : {}),
+            onConfirm: (period, expectedStorePrice) => startCheckout(chosenId, period, checkoutScope, changeSubscription, expectedStorePrice),
             checkout: sheetCheckout,
         });
     };
@@ -532,7 +573,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         ...(data.plan?.nextInterval && data.plan.nextInterval !== billedInterval && data.plan.endsAt !== null
             ? { next: { interval: data.plan.nextInterval, date: formatPlanDate(data.plan.endsAt) } } : {}),
     };
-    const isMember = data.plan !== null;
+    const isMember = currentPlan !== null;
     const isSupporter = data.supporter.active && data.supporter.number !== null;
     const supporterOffer = props.supporter ? offers?.supporter ?? null : null;
     const canSupportAgain = Boolean(supporterOffer && canPurchaseSupporterOffer(supporterOffer));
@@ -552,6 +593,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         ? { number: data.supporter.number!, name: firstName ?? null, sinceMs: data.supporter.since }
         : null;
     const supporterTenure = identity ? formatSupporterTenure(data.supporter) : null;
+    const hasPerks = hasSupporterPerks(data);
+    const requestedPerkUnavailable = (requestedSetting === PLAN_SUPPORTER_SETTINGS.settings.supporterRing.anchor && !hasPerks)
+        || (requestedSetting === PLAN_SUPPORTER_SETTINGS.settings.supporterCredits.anchor && identity === null);
     // A Contributor pass has its own number, beside (never instead of) a financial supporter's.
     const contributorIdentity = data.contributor
         ? { number: data.contributor.number, name: firstName ?? null, sinceMs: parseSinceMs(data.contributor.since) }
@@ -617,7 +661,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                         onSwitchInterval={changeSubscription && data.plan?.renews ? switchInterval : null}
                         onChoosePlan={(chosenId) => choosePlan(chosenId, interval)}
                         onMovePlan={hostedCheckout || storeCheckout ? () => void manage() : null}
-                        onResubscribe={lapsedPlanId ? () => void startCheckout(lapsedPlanId, currentColumn ? planColumnInterval(currentColumn, interval) : 'month').then(reportCheckout) : null}
+                        resubscribe={endedColumn ? { planId: endedColumn.id, onPress: () => void startCheckout(endedColumn.id, planColumnInterval(endedColumn, interval)).then(reportCheckout) } : null}
                         onSetUpTeam={() => router.push(SETTINGS_ROUTES.teams)}
                     />
                     <PlanFootnotes>
@@ -630,7 +674,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                         </PlanFootnote>
                     </PlanFootnotes>
                     {pendingPlan?.scope.isCurrent() ? (
-                        <PendingCheckoutLine browserCheckout checking={checking} onCheckAgain={checkAgain} onCancel={clearPendingCheckout} />
+                        <PendingCheckoutLine browserCheckout={!pendingPlan.nativeStore} checking={checking} onCheckAgain={checkAgain} onCancel={clearPendingCheckout} />
                     ) : null}
                 </ItemGroup>
             ) : null}
@@ -642,6 +686,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     onSupporter={supporterOffer && canPurchaseSupporterOffer(supporterOffer) && !isMember && !isSupporter ? () => openSupporterSheet(null) : null}
                     extraServerPrice={extraServerPrice}
                     companyPass={companyPass}
+                    voicePacks={offers?.voicePacks}
                     backupVault={accountBilling ? offers?.backupVault : undefined}
                     backupVaultReplacement={accountBilling ? data.backupVaultReplacement : undefined}
                     onBackupVault={(offerId) => {
@@ -672,14 +717,14 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             {paidPlans && data.customerReferralsAvailable
                 ? <PlanReferralsSection referralCode={props.friendReferral} /> : null}
 
-            {isMember && data.plan ? (
+            {currentPlan ? (
                 <ItemGroup title={t('planSurface.memberTitle')}>
                     <View style={[styles.offerRow, compact ? styles.offerRowCompact : null]} testID="plan-member-block">
                         <PassColumn
                             compact={compact}
                             width={passWidth}
                             card="supporter"
-                            editionLabel={data.plan.name}
+                            editionLabel={currentPlan.name}
                             identity={identity}
                             tenure={supporterTenure}
                             walletAvailable={data.walletAvailable}
@@ -688,7 +733,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                             {/* The plan leads the column by name, with where it stands right under it. */}
                             <View style={styles.planHeading} testID="plan-member-name">
                                 <Text style={styles.planName} accessibilityRole="header">
-                                    {t('planSurface.planHeading', { plan: data.plan.name })}
+                                    {t('planSurface.planHeading', { plan: currentPlan.name.replace(/^Happier\s+/i, '') })}
                                 </Text>
                                 {planPeriod ? <Text style={styles.planStatus}>{planPeriod}</Text> : null}
                             </View>
@@ -696,17 +741,17 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                                 {firstName ? t('planSurface.thankYouName', { name: firstName }) : t('planSurface.thankYou')}
                             </Text>
                             <Text style={styles.body}>
-                                {t('planSurface.memberBody', { plan: data.plan.name, period: formatRetentionPeriod(sessionsPeriod) })}
+                                {t('planSurface.memberBody', { plan: currentPlan.name, period: formatRetentionPeriod(sessionsPeriod) })}
                             </Text>
-                            {data.plan.overdue ? <Text style={styles.overdue}>{t('planSurface.overdue')}</Text> : null}
+                            {currentPlan.overdue ? <Text style={styles.overdue}>{t('planSurface.overdue')}</Text> : null}
                             <View style={[styles.facts, { borderColor: theme.colors.border.default }]}>
-                                <MemberFact label={t('planSurface.billedBy')} value={billedByLabel(data.plan.source)} />
+                                <MemberFact label={t('planSurface.billedBy')} value={billedByLabel(currentPlan.source)} />
                                 {offers ? <MemberFact label={t('planSurface.ifYouCancel')} value={t('planSurface.nothingLeavesFor', { days: offers.graceDays })} /> : null}
                             </View>
                             <View style={styles.grow} />
                             <View style={styles.ctaRow}>
                                 {manageablePlan ? manageButton : null}
-                                {data.plan.overdue ? (
+                                {currentPlan.overdue ? (
                                     <RoundButton size="normal" display="inverted" title={t('planSurface.checkAgain')} loading={checking} action={checkAgain} />
                                 ) : null}
                                 {canSupportAgain ? (
@@ -821,21 +866,36 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 </ItemGroup>
             ) : null}
 
-            {props.supporter && hasSupporterPerks(data) ? (
-                <ItemGroup>
-                    <SupporterPerkRows
-                        ring={props.supporterRingVisible}
-                        onRingChange={setRing}
-                        contributorOnly={contributorOnly}
-                        credits={identity !== null}
-                        deferCreditsRead
-                    />
-                    {/* The code carries a Cloud Supporter pack to a self-hosted server, so it is a browser and desktop task. */}
-                    {identity && accountBilling && Platform.OS === 'web' ? <SupporterCodeCopyRow /> : null}
-                </ItemGroup>
-            ) : null}
+            {props.supporter ? (
+                <SettingSection section={PLAN_SUPPORTER_SETTINGS.sectionRefs.supporterPerks}>
+                    {hasPerks ? (
+                    <ItemGroup>
+                        <SupporterPerkRows
+                            ring={props.supporterRingVisible}
+                            onRingChange={setRing}
+                            contributorOnly={contributorOnly}
+                            credits={identity !== null}
+                            settingsPage
+                        />
+                        {/* The code carries a Cloud Supporter pack to a self-hosted server, so it is a browser and desktop task. */}
+                        {identity && accountBilling && Platform.OS === 'web' ? <SupporterCodeCopyRow /> : null}
+                    </ItemGroup>
+                    ) : null}
+                    {contributorIdentity ? null : supportBlock}
+                    {requestedPerkUnavailable && (contributorIdentity || !supportBlock) ? (
+                        <ItemGroup header="none">
+                            <Item
+                                testID="plan-supporter-perks-availability"
+                                title={t('planSurface.supportTitle')}
+                                subtitle={canSupportAgain ? t('planSurface.sheetSubtitle') : t('planSurface.checkoutUnavailable')}
+                                subtitleLines={0}
+                                onPress={canSupportAgain ? () => openSupporterSheet(null) : undefined}
+                            />
+                        </ItemGroup>
+                    ) : null}
+                </SettingSection>
+            ) : contributorIdentity ? null : supportBlock}
 
-            {contributorIdentity ? null : supportBlock}
             {paidPlans ? null : <CompanyPassGroup companyPass={companyPass} />}
 
             {/* Bringing an existing code or a GitHub sponsorship is a browser and desktop task, never on a phone. */}
@@ -883,11 +943,11 @@ function perkSubtitle(id: (typeof SUPPORTER_PACK_PERKS)[number]['id'], data: Acc
     }
 }
 
-/** What this Account holds here: its plan and Supporter number, or that the Home is the person's own server. */
-function PlanChip(props: Readonly<{ data: AccountPlanResponseV1; selfHosted: boolean }>) {
+/** What this Account holds here: its current plan and Supporter number, or that the Home is the person's own server. */
+function PlanChip(props: Readonly<{ data: AccountPlanResponseV1; planName: string | null; selfHosted: boolean }>) {
     const number = props.data.supporter.active && props.data.supporter.number ? formatSupporterNumber(props.data.supporter.number) : null;
-    if (props.data.plan) {
-        return <GoldChip label={number ? t('planSurface.chipPlanNumber', { plan: props.data.plan.name, number }) : props.data.plan.name} />;
+    if (props.planName !== null) {
+        return <GoldChip label={number ? t('planSurface.chipPlanNumber', { plan: props.planName, number }) : props.planName} />;
     }
     if (number) return <GoldChip label={t('planSurface.chipSupporterNumber', { number })} />;
     return props.selfHosted

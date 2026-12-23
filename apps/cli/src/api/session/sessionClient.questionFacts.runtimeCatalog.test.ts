@@ -82,7 +82,7 @@ describe('ApiSessionClient authenticated question Session facts', () => {
             const { client, requests } = createHome(input);
             await expect(runWithServerHttpBaseUrl('https://unrelated-home.test', () => client.readQuestionSessionSnapshot('worker')))
                 .resolves.toEqual({ sessionId: 'worker', accountId: 'question-owner', managerSessionId: 'manager',
-                    available: true, answersWorkerQuestions: true });
+                    active: true, available: true, answersWorkerQuestions: true });
             expect(requests.filter(request => request.url.includes('/v2/sessions/worker'))).toHaveLength(1);
             expect(requests.every(request => request.url.startsWith(`${home}/`) && request.authorization === `Bearer ${token}`)).toBe(true);
         });
@@ -146,7 +146,9 @@ describe('ApiSessionClient authenticated question Session facts', () => {
                 cancelledTurns.push(currentTurnId);
             } });
         client.observeHostTurnFacts({ turnId: currentTurnId, facts: { initiator: 'user', workDepth: 0 } });
-        await expect(client.yieldQuestionTurn('question-turn')).resolves.toBe(true);
+        const yieldTurn = client.prepareQuestionTurnYield('question-turn');
+        expect(yieldTurn).not.toBeNull();
+        await expect(yieldTurn?.()).resolves.toBe(true);
         expect(cancelledTurns).toEqual(['question-turn']);
         client.observeHostTurnFacts({ turnId: currentTurnId, facts: null });
         expect(client.readQuestionWaitTurnId?.()).toBe('question-turn');
@@ -154,10 +156,10 @@ describe('ApiSessionClient authenticated question Session facts', () => {
         currentTurnId = 'later-turn';
         client.observeHostTurnFacts({ turnId: currentTurnId, facts: { initiator: 'user', workDepth: 0 } });
         expect(client.readQuestionWaitTurnId?.()).toBeNull();
-        await expect(client.yieldQuestionTurn('question-turn')).resolves.toBe(true);
+        await expect(yieldTurn?.()).resolves.toBe(true);
         expect(cancelledTurns).toEqual(['question-turn']);
         client.observeHostTurnFacts({ turnId: currentTurnId, facts: null });
-        await expect(client.yieldQuestionTurn('question-turn')).resolves.toBe(true);
+        await expect(client.prepareQuestionTurnYield('question-turn')?.()).resolves.toBe(true);
         expect(cancelledTurns).toEqual(['question-turn']);
     });
 
@@ -165,7 +167,7 @@ describe('ApiSessionClient authenticated question Session facts', () => {
         const { client } = createHome();
         client.observeHostTurnFacts({ turnId: 'question-turn', facts: { initiator: 'user', workDepth: 0 } });
         client.setSessionRuntimeControls({});
-        await expect(client.yieldQuestionTurn('question-turn')).resolves.toBe(false);
+        expect(client.prepareQuestionTurnYield('question-turn')).toBeNull();
         expect(client.readQuestionWaitTurnId?.()).toBeNull();
     });
 
@@ -173,7 +175,7 @@ describe('ApiSessionClient authenticated question Session facts', () => {
         const { client } = createHome();
         client.observeHostTurnFacts({ turnId: 'question-turn', facts: { initiator: 'user', workDepth: 0 } });
         client.setSessionRuntimeControls({ cancelActiveTurn: async () => { throw new Error('native cancellation unavailable'); } });
-        await expect(client.yieldQuestionTurn('question-turn')).rejects.toThrow('native cancellation unavailable');
+        await expect(client.prepareQuestionTurnYield('question-turn')?.()).rejects.toThrow('native cancellation unavailable');
         expect(client.readQuestionWaitTurnId?.()).toBeNull();
     });
 
@@ -183,7 +185,7 @@ describe('ApiSessionClient authenticated question Session facts', () => {
         client.setSessionRuntimeControls({ cancelActiveTurn: async () => {
             client.observeHostTurnFacts({ turnId: 'explicit-stop-question-turn', facts: null });
         } });
-        await client.yieldQuestionTurn('explicit-stop-question-turn');
+        await expect(client.prepareQuestionTurnYield('explicit-stop-question-turn')?.()).resolves.toBe(true);
         await client.clearQuestionWaitTurn(['explicit-stop-question-turn']);
         await client.clearQuestionWaitTurn();
         // A rejoined host has no local intent; its durable request supplies

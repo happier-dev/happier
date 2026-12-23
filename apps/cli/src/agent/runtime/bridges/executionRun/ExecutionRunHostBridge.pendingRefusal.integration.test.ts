@@ -20,7 +20,7 @@ import { reloadConfiguration } from '@/configuration';
 import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import type { ExecutionRunAdmittedPendingInputV1, ExecutionRunPendingInputBinding } from '@/api/session/client/transport/sessionClientInteractionApi';
-import type { SessionProviderInputOutcome } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';

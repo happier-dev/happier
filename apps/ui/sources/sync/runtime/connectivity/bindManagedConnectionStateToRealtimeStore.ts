@@ -1,5 +1,6 @@
 import { isRetryOfKnownFailure, type ManagedConnectionState } from '@happier-dev/connection-supervisor';
 
+import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
 import { storage } from '@/sync/domains/state/storage';
 import type { EndpointConnectivitySnapshot, EndpointConnectivityStatus } from '@/sync/store/domains/realtime';
 import type { PauseController } from '@/utils/timing/pauseController';
@@ -9,7 +10,7 @@ import { log } from '@/log';
 
 type EndpointConnectivityStateLike = Pick<
     ManagedConnectionState,
-    'phase' | 'reason' | 'attempt' | 'nextRetryAt' | 'lastConnectedAt' | 'lastDisconnectedAt' | 'lastErrorMessage'
+    'phase' | 'reason' | 'attempt' | 'nextRetryAt' | 'lastConnectedAt' | 'lastDisconnectedAt' | 'lastErrorMessage' | 'failure'
 >;
 
 type EndpointConnectivityStateSubscription = (listener: (state: EndpointConnectivityStateLike) => void) => () => void;
@@ -79,7 +80,8 @@ export function bindEndpointConnectivityStateToRealtimeStore(params: Readonly<{
         const snapshot: EndpointConnectivitySnapshot = {
             status: resolveEndpointConnectivityStatus(state.phase, publishedStatus),
             onlineRetained,
-            reason: state.reason,
+            // The one failure a person can act on differently: another Home answers at the saved address.
+            reason: state.failure?.code === HOME_IDENTITY_MISMATCH_AUTH_CODE ? HOME_IDENTITY_MISMATCH_AUTH_CODE : state.reason,
             attempt: state.attempt,
             nextRetryAt: state.nextRetryAt,
             lastConnectedAt: state.lastConnectedAt,

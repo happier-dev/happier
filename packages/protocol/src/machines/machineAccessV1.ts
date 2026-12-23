@@ -63,8 +63,11 @@ export const AccessibleMachineAccessV1Schema = lazyZodSchema(() => z.object({
   custodian: MachineCustodianV1Schema, role: MachineAccessRoleV1Schema,
   resourceMode: z.enum(['plain', 'e2ee']), accessState: MachineAccessReadinessV1Schema,
   effectiveAccessClass: z.optional(MachineAccessClassV1Schema),
-  /** Home's decision that the caller's Session starts here without their Account credentials. */
-  sessionStart: z.optional(z.literal('scoped')),
+  /**
+   * Home's decision on how the caller's own Session starts here: `scoped` without their Account credentials;
+   * `run_only` never directly, because this Restricted installation serves only its admitted Run.
+   */
+  sessionStart: z.optional(z.enum(['scoped', 'run_only'])),
   /** Safe presentation cause; accessState remains the readiness authority. */
   reason: z.optional(MachineAccessRefusalCodeV1Schema),
 }));
@@ -99,10 +102,17 @@ export const MachineAccessGrantV1Schema = lazyZodSchema(() => z.strictObject({
 export const MachineAccessGrantStoredReadV1Schema = createStoredReadSchema(MachineAccessGrantV1Schema);
 export type MachineAccessGrantV1 = z.infer<typeof MachineAccessGrantV1Schema>;
 
+const MachineAccessRequesterAccountIdV1Schema = z.string().check(z.minLength(1));
+export const MachineAccessRequesterAccountIdsQueryV1Schema = lazyZodSchema(() => z.pipe(z.union([
+  z.literal(''), MachineAccessRequesterAccountIdV1Schema, z.array(MachineAccessRequesterAccountIdV1Schema),
+]), z.transform(value => value === '' ? [] : typeof value === 'string' ? [value] : value)));
+
 export const MachineAccessGrantsListInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...MachineTargetV1Schema.shape,
   includeAccessClass: z.optional(z.literal(true)),
   includeGrantAccessClass: z.optional(z.literal(true)),
+  /** Resolve only these Accounts and omit the grant roster. Empty demand checks access alone. */
+  requesterAccountIds: z.optional(z.array(MachineAccessRequesterAccountIdV1Schema)),
 }));
 
 const grantSetShape = {
@@ -200,6 +210,7 @@ export const MachineAvailabilityDiagnosticV1Schema = lazyZodSchema(() => z.union
   z.strictObject({ reason: z.literal('machine_installation_missing'), requiredFact: z.literal('machine_installation'), remedy: z.literal('register_machine') }),
   z.strictObject({ reason: z.literal('machine_revoked'), requiredFact: z.literal('machine_registration'), remedy: z.literal('register_machine') }),
   z.strictObject({ reason: z.literal('machine_replaced'), requiredFact: z.literal('current_machine'), remedy: z.literal('select_current_machine') }),
+  z.strictObject({ reason: z.literal('machine_serves_run_only'), requiredFact: z.literal('admitted_run'), remedy: z.literal('start_from_run') }),
 ]));
 export type MachineAvailabilityDiagnosticV1 = z.infer<typeof MachineAvailabilityDiagnosticV1Schema>;
 

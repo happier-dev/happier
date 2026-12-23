@@ -1,7 +1,8 @@
 import { isPublicSessionShareActive } from '@/app/share/publicSessionSharePublication';
 import type { ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
-import { resolveResourceGrantAccessInTx, resolveResourceGrantAccessFromFacts, type ResourceGrantAccessFacts } from '@/app/teams/resourceGrantAccess';
+import { resolveResourceGrantAccessFromFacts, type ResourceGrantAccessFacts } from '@/app/teams/resourceGrantAccess';
 import { artifactGrantStorageAdapter } from './artifactGrantStorageAdapter';
+import { resolveArtifactAccessBatchInTx, resolveArtifactAccessInTx, resolveArtifactAudiencesInTx } from './artifactAccessService';
 
 /**
  * The existing Artifact HTTP/socket or signed Action-effect boundary admits the credential.
@@ -11,8 +12,13 @@ export const artifactContextStorageAdapter: ResourceContextStorageAdapter = {
     // Delegate at call time: the grant adapter sits in a runtime import cycle (teams ↔ discussions ↔ artifacts).
     readAccessFactsBatchInTx: (tx, resourceIds, actorAccountId) => artifactGrantStorageAdapter.readAccessFactsBatchInTx(tx, resourceIds, actorAccountId),
     readAccessFactsInTx: (tx, resourceId, actorAccountId) => artifactGrantStorageAdapter.readAccessFactsInTx(tx, resourceId, actorAccountId),
-    resolveConfigurerAccessInTx(tx, input) {
-        return resolveResourceGrantAccessInTx(tx, artifactGrantStorageAdapter, input);
+    readStructuralAudiencesInTx: (tx, artifactIds) => resolveArtifactAudiencesInTx(tx, artifactIds),
+    resolveConfigurerAccessInTx(tx, { resourceId, ...input }) {
+        return resolveArtifactAccessInTx(tx, { artifactId: resourceId, ...input });
+    },
+    async resolveConfigurerAccessBatchInTx(tx, { resourceIds, ...input }) {
+        const access = await resolveArtifactAccessBatchInTx(tx, { artifactIds: resourceIds, ...input });
+        return new Map(resourceIds.map(resourceId => [resourceId, access.get(resourceId) ?? null] as const));
     },
     async hasPublicAudienceInTx(tx, artifactId) {
         const publication = await tx.publicSessionShare.findUnique({ where: { artifactId }, select: { expiresAt: true } });
@@ -35,6 +41,12 @@ export function newArtifactContextStorageAdapter(input: Readonly<{
         },
         async resolveConfigurerAccessInTx(_tx, request) {
             return request.resourceId === input.artifactId ? resolveResourceGrantAccessFromFacts(facts, request.actorAccountId) : null;
+        },
+        async resolveConfigurerAccessBatchInTx(_tx, request) {
+            return new Map(request.resourceIds.map(resourceId => [
+                resourceId,
+                resourceId === input.artifactId ? resolveResourceGrantAccessFromFacts(facts, request.actorAccountId) : null,
+            ] as const));
         },
     };
 }

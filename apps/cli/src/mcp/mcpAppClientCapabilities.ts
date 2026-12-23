@@ -1,4 +1,4 @@
-import type { ClientCapabilities } from '@modelcontextprotocol/sdk/types.js';
+import type { ClientCapabilities } from "@/mcp/sdk/server";
 import { MCP_APP_RESOURCE_EXTENSION_ID, MCP_APP_RESOURCE_MIME_TYPE } from '@happier-dev/protocol/mcp/apps/mcpAppSessionV1';
 
 const extensions = { [MCP_APP_RESOURCE_EXTENSION_ID]: { mimeTypes: [MCP_APP_RESOURCE_MIME_TYPE] } };

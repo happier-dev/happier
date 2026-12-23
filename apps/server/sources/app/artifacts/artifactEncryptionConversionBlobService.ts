@@ -2,13 +2,13 @@ import type { AccountEncryptionMigrateArtifactsDirective } from '@happier-dev/pr
 import type { ArtifactBlobAccountEncryptionStageV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
-import { artifactBlobCandidateStorageKey, artifactBlobConversionUploadPrefix, artifactBlobRejectedUploadReuseKey, completeArtifactBlobCandidateCustodyInTx, openArtifactBlobBytes, prepareArtifactBlobWrite, discardArtifactBlobCandidate, type ArtifactBlobRow, type PreparedArtifactBlobWrite } from './artifactBlobService';
+import { artifactBlobCandidateStorageKey as artifactConversionBlobKey, artifactBlobConversionUploadPrefix, artifactBlobRejectedUploadReuseKey, completeArtifactBlobCandidateCustodyInTx, openArtifactBlobBytes, prepareArtifactBlobWrite, discardArtifactBlobCandidate, type ArtifactBlobRow, type PreparedArtifactBlobWrite } from './artifactBlobService';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { preparePrivateBinaryConversion } from '@/storage/privateFiles/privateBinaryConversion';
 import type { PrivateBinaryContentInput } from '@/storage/privateFiles/privateBinaryContent';
 
 const stagePrefix = artifactBlobConversionUploadPrefix;
-export const artifactConversionBlobKey = artifactBlobCandidateStorageKey;
+export { artifactConversionBlobKey };
 export const artifactConversionBlobCustody = (row: ArtifactBlobRow) => `${stagePrefix}${row.artifactId}:${row.id}:${row.encryptionMode}:${row.storedSizeBytes}`;
 export type PreparedArtifactAccountEncryptionConversionBlob = Readonly<{
     source: ArtifactBlobRow;
@@ -25,7 +25,7 @@ export async function stageArtifactBlobAccountEncryptionConversion(input: Readon
         artifact: { accountId: input.accountId } }, include: { artifact: { select: { currentBlobId: true,
             account: { select: { encryptionMode: true } }, revisions: { select: { blobId: true } } } } } });
     const targetMode = input.content.t === 'plain' ? 'plain' : 'e2ee';
-    if (!source || source.encryptionMode !== source.artifact.account.encryptionMode || source.encryptionMode === targetMode
+    if (!source || source.encryptionMode !== source.artifact.account?.encryptionMode || source.encryptionMode === targetMode
         || (source.artifact.currentBlobId !== source.id && !source.artifact.revisions.some(row => row.blobId === source.id))) {
         throw new Error('Artifact conversion source is unavailable');
     }

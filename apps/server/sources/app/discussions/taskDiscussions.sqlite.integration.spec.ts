@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
+import { buildDiscussionMutationRequestBodyV1, DISCUSSION_HTTP_PATHS_V1 } from '@happier-dev/protocol/discussions/api';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -105,13 +105,23 @@ describe('Task Discussion first comment', () => {
         const request = requestFor({ kind: 'task', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, owner.id) } });
         const created = await createDiscussion({ actorAccountId: owner.id, authentication, request });
         if (!created.ok) throw new Error(created.error);
-        const url = `/v1/discussions/${created.value.discussion.id}`;
+        const taskDiscussionId = created.value.discussion.id;
+        const url = `/v1/discussions/${taskDiscussionId}`;
+        const ordinary = await createDiscussion({ actorAccountId: member.id, authentication, request: requestFor() });
+        if (!ordinary.ok) throw new Error(ordinary.error);
+        const ordinaryId = ordinary.value.discussion.id;
         const credential = await createAccountTokenForTests(member.id, { kind: 'terminal', authority: 'account_automation' });
         const headers = { authorization: `Bearer ${credential}` };
         await withAuthenticatedTestApp(registerDiscussionRoutes, async app => {
             const read = await app.inject({ method: 'GET', url, headers });
             expect(read.statusCode).toBe(403);
             expect(read.json()).toEqual({ error: 'team_authentication_required' });
+            for (const discussionIds of [[ordinaryId, taskDiscussionId], [taskDiscussionId, ordinaryId]]) {
+                const batch = await app.inject({ method: 'POST', url: DISCUSSION_HTTP_PATHS_V1.readBatch, headers, payload: { discussionIds } });
+                expect(batch.statusCode).toBe(200);
+                expect(batch.json()).toEqual({ discussions: [expect.objectContaining({ id: ordinaryId })],
+                    refusals: [{ discussionId: taskDiscussionId, error: 'team_authentication_required' }] });
+            }
 
             const payload = { ...request.firstMessage, localId: crypto.randomUUID() };
             const post = await app.inject({ method: 'POST', url: `${url}/messages`, headers, payload });

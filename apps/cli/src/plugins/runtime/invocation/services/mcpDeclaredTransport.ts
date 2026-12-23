@@ -1,16 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import type {
-    GetPromptResult,
-    ListPromptsResult,
-    ListResourcesResult,
-    ListResourceTemplatesResult,
-    PromptMessage,
-    ReadResourceResult,
-    Resource,
-    ResourceTemplate,
-} from '@modelcontextprotocol/sdk/types.js';
-
+import type { GetPromptResult, ListPromptsResult, ListResourcesResult, ListResourceTemplatesResult, PromptMessage, ReadResourceResult, Resource, ResourceTemplateType } from "@/mcp/sdk/server";
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type {
     McpAnnotations as PluginMcpAnnotations,
@@ -99,7 +89,7 @@ function projectResource(value: Resource): PluginMcpResource {
     });
 }
 
-function projectResourceTemplate(value: ResourceTemplate): PluginMcpResourceTemplate {
+function projectResourceTemplate(value: ResourceTemplateType): PluginMcpResourceTemplate {
     const meta = optionalJson(value._meta);
     const annotations = projectAnnotations(value.annotations);
     const icons = projectIcons(value.icons);
@@ -247,14 +237,12 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
         assertCurrent();
         const [
             { Client }, { createOutboundMcpHttpTransport }, { createOutboundMcpStdioTransport },
-            { ElicitRequestSchema, ResourceUpdatedNotificationSchema },
             { McpSubscriptionUpdatedNotificationSchema },
             { mcpElicitationFormContent, mcpElicitationFormRequest },
         ] = await Promise.all([
-            import('@modelcontextprotocol/sdk/client/index.js'),
+            import('@/mcp/sdk/client'),
             import('@/mcp/bridges/outboundMcpHttpTransport'),
             import('@/mcp/bridges/outboundMcpTransport'),
-            import('@modelcontextprotocol/sdk/types.js'),
             import('@happier-dev/protocol/mcp/protocol2026V1'),
             import('./mcpElicitationForm'),
         ]);
@@ -332,11 +320,11 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
                 return [subscription.chain];
             }));
         };
-        client.setNotificationHandler(ResourceUpdatedNotificationSchema, async (notification) => {
+        client.setNotificationHandler('notifications/resources/updated', async (notification) => {
             await dispatchSubscriptionUpdate(notification.params.uri);
         });
-        client.setNotificationHandler(McpSubscriptionUpdatedNotificationSchema, async (notification) => {
-            await dispatchSubscriptionUpdate(notification.params.uri);
+        client.setNotificationHandler(McpSubscriptionUpdatedNotificationSchema.shape.method.value, { params: McpSubscriptionUpdatedNotificationSchema.shape.params }, async (params) => {
+            await dispatchSubscriptionUpdate(params.uri);
         });
         if (elicitation.mode === 'hostMediated') {
             const interactions = createPluginInteractionsService({
@@ -355,9 +343,9 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
                     runtimeId: seed.contribution.qualifiedId,
                 }),
             });
-            client.setRequestHandler(ElicitRequestSchema, async (request, extra) => {
+            client.setRequestHandler('elicitation/create', async (request, ctx) => {
                 if (request.params.mode === 'url') return { action: 'decline' as const };
-                const requestSignal = composeSignals(lifetimeSignal, extra?.signal);
+                const requestSignal = composeSignals(lifetimeSignal, ctx?.mcpReq.signal);
                 if (requestSignal?.aborted || !seed.isOccurrenceCurrent()) return { action: 'cancel' as const };
                 try {
                     const interaction = mcpElicitationFormRequest(request.params.requestedSchema, request.params.message);
@@ -429,7 +417,6 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
             ) {
                 return toJsonValue(await client.callTool(
                     { name, arguments: input as Readonly<Record<string, unknown>> },
-                    undefined,
                     options.signal ? { signal: options.signal } : undefined,
                 ));
             },

@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { MachineAccessClassV1Schema } from '../machines/machineAccessV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
 export const ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1 = '/v1/account/sign-ins/list';
@@ -28,6 +29,7 @@ export const AccountSignInsListOutputSchema = lazyZodSchema(() => z.strictObject
   signIns: z.array(AccountSignInSchema),
   legacySignIns: z.enum(['none', 'possible', 'sign_in_required']),
   upgradeBlockingMachineIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+  currentSignInMachineAccess: z.optional(MachineAccessClassV1Schema),
 }));
 
 export type LegacySignInsStatus = z.infer<typeof AccountSignInsListOutputSchema>['legacySignIns'];

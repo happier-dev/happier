@@ -2,6 +2,7 @@ import type { ActionExecuteFailure, ActionExecutorDeps } from '@happier-dev/prot
 import type { createAccountRoleActionExecutorV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { confirmRemoveSavedHomeCertificate } from '@/sync/ops/home/confirmRemoveSavedHomeCertificate';
 import { presentActionApproval, readActionApprovalSubject, readActionApprovalRoleId } from '@/components/approvals/actionApprovalPresentation';
 import { readApprovalReferenceForConfirmation } from '@/components/approvals/approvalReferenceReading';
 import { readDetectedProviderConfirmation } from '@/components/approvals/providerConnectionApprovalPresentation';
@@ -13,8 +14,11 @@ import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToH
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
+import { holdsAccountE2eeMaterial, isLegacyAuthCredentials, TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { resolvePluginConfirmationText } from '@/components/approvals/approvalFieldValues';
-import { isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { readAccountCertificateIdentityReview } from './accountCertificateIdentityPort';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import type { UiActionExecutorContext } from './defaultActionExecutor';
 
@@ -24,6 +28,12 @@ function presentReviewFailure(failure: ActionExecuteFailure) {
   return accountErasureFailureNotice(new HappyError(failure.error, false, {
     code: failure.errorCode, details: failure.details, failureCause: failure.failureCause,
   }));
+}
+
+/** The key that leaves this device with these sign-ins. One recovery key among them is what a person must have saved. */
+function readRemovedAccountKey(signIns: readonly (AuthCredentials | null)[]): 'recovery' | 'device' | null {
+  const keys = signIns.filter(signIn => signIn !== null && holdsAccountE2eeMaterial(signIn));
+  return keys.length === 0 ? null : keys.some(isLegacyAuthCredentials) ? 'recovery' : 'device';
 }
 
 /** One native presenter for finite Actions and their host Resource admissions. Policy stays with the receiving executor. */
@@ -43,7 +53,36 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
       accountContext.assertCurrent();
       return confirmed;
     }
+    if (actionId === 'homes.clientCertificate.remove') {
+      const parsed = getActionSpec(actionId).inputSchema.safeParse(input);
+      if (!parsed.success) return false;
+      const confirmed = await confirmRemoveSavedHomeCertificate(parsed.data.address, context.signal);
+      if (context.signal?.aborted) return false;
+      accountContext.assertCurrent();
+      return confirmed;
+    }
     const { Modal } = await import('@/modal');
+    if (actionId === ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1) {
+      const review = readAccountCertificateIdentityReview(preview);
+      if (!review) return false;
+      const { confirmAccountCertificateConnection } = await import('@/components/account/AccountCertificateConnectReview');
+      const confirmed = await confirmAccountCertificateConnection({
+        review, serverId: accountContext.serverId, ...(context.signal ? { signal: context.signal } : {}),
+      });
+      if (context.signal?.aborted) return false;
+      accountContext.assertCurrent();
+      return confirmed;
+    }
+    if (actionId === ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1) {
+      const confirmed = await Modal.confirm(
+        t('modals.disconnectService', { service: t('settingsAccount.deviceSignIns.methods.certificate') }),
+        t('settingsAccount.disconnectCertificateConfirm'),
+        { confirmText: t('modals.disconnect'), destructive: true, signal: context.signal },
+      );
+      if (context.signal?.aborted) return false;
+      accountContext.assertCurrent();
+      return confirmed;
+    }
     const presentationInput = { actionId, actionArgs: input, serverId: accountContext.serverId, ...(preview === undefined ? {} : { preview }) };
     const detectedProvider = readDetectedProviderConfirmation(actionId, input, accountContext);
     const reference = readActionApprovalSubject(presentationInput)
@@ -66,8 +105,11 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     const homeDir = targetMachineId
       ? resolveServerScopedMachine(storage.getState(), accountContext.serverId, targetMachineId)?.metadata?.homeDir?.trim() || null : null;
     const formatPath = homeDir ? (path: string) => formatPathRelativeToHome(path, homeDir) : null;
+    const removedAccountKey = actionId === 'account.signOut' ? readRemovedAccountKey([accountContext.credentials])
+      : actionId === 'account.credentials.forgetAll' ? readRemovedAccountKey(await Promise.all(listServerProfiles().map(profile =>
+        TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId: resolveServerProfileScopeId(profile) }).catch(() => null)))) : null;
     const present = (reviewPreview: unknown) => presentActionApproval({ ...presentationInput,
-      preview: reviewPreview, kind: 'confirmation', subject: detectedProvider?.name ?? (reading.named ? reading.text : null), role, formatPath });
+      preview: reviewPreview, kind: 'confirmation', removedAccountKey, subject: detectedProvider?.name ?? (reading.named ? reading.text : null), role, formatPath });
     const presentation = present(preview);
     const creationReview = isSessionSpawnNewActionIdV1(actionId)
       ? (context as UiActionExecutorContext).sessionCreationReview : undefined;

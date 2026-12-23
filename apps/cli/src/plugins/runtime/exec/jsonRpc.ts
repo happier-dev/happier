@@ -20,6 +20,7 @@ import {
     sanitizeExecDiagnosticText,
 } from './errors';
 import { createPluginProtocolCallbackQueue } from './callbackQueue';
+import type { SessionHolderAdoption } from '@/subprocess/supervision/sessionHolderAdoption';
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
 import { attachContentLengthFrameReader, encodeContentLengthFrame } from './contentLengthFraming';
 import { attachWebSocketFrameReader } from './webSocketFraming';
@@ -42,9 +43,17 @@ export type CreateJsonRpcProcessClientParams = Readonly<{
     readStderrPreview?: () => string;
     onFailure?: (error: Error) => void;
     recordRuntimeLimitMeasurement?: HostRuntimeLimitMeasurementRecorder;
+    /**
+     * A held Agent's adopt contract (`sessionHolderAdoption.ts`): every frame
+     * passes through it, so an adopting client never reuses an id the Agent may
+     * still answer and completes the previous runner's in-flight requests.
+     */
+    sessionHolderAdoption?: (deliver: (message: Record<string, unknown>) => void) => SessionHolderAdoption | null;
 }>;
 
 export type JsonRpcProcessClient = Readonly<{
+    /** The held Agent's adoption, or null for a directly spawned process. */
+    sessionHolderAdoption: SessionHolderAdoption | null;
     client: JsonRpcClientV1;
     subscribeNotificationReceived(listener: (message: JsonRpcNotificationReceipt) => void): () => void;
     subscribeNotification(listener: (message: Readonly<{ method: string; params?: unknown }>) => void | Promise<void>): () => void;
@@ -221,7 +230,13 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
         if (!nextMessage) {
             return false;
         }
-        const encoded = JSON.stringify(nextMessage);
+        const wireMessage = adoption ? await adoption.outgoing(nextMessage) : nextMessage;
+        if (disposedError) {
+            throw disposedError;
+        }
+        // Answered by the held handshake; the answer arrives as an incoming frame.
+        if (!wireMessage) return true;
+        const encoded = JSON.stringify(wireMessage);
         if (maxFrameBytes !== undefined && Buffer.byteLength(encoded, 'utf8') > maxFrameBytes) {
             throw createFrameSizeError(maxFrameBytes, readStderrPreview());
         }
@@ -410,6 +425,29 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
         failClient(error);
     }
 
+    function dispatchFrame(message: unknown, encodedFrame?: string): void {
+        if (isObject(message)
+            && readId(message.id) === null
+            && typeof message.method === 'string') {
+            if (notificationReceiptSubscribers.size > 0) {
+                const receipt = { method: message.method,
+                    ...(Object.prototype.hasOwnProperty.call(message, 'params') ? { params: message.params } : {}),
+                    receivedAtMs: Date.now() };
+                for (const listener of notificationReceiptSubscribers) listener(receipt);
+            }
+            const frameBytes = Buffer.byteLength(encodedFrame ?? JSON.stringify(message));
+            notificationDispatchQueue.enqueue(frameBytes, () => handleMessage(message));
+            return;
+        }
+        void handleMessage(message).catch((error) => {
+            failClient(createPluginExecClientProtocolError('JSON-RPC message hook failed', error, readStderrPreview()));
+        });
+    }
+
+    const adoption = params.sessionHolderAdoption?.((message) => {
+        if (!disposedError) dispatchFrame(message);
+    }) ?? null;
+
     function handleLine(line: string): void {
         if (line.trim().length === 0) {
             return;
@@ -419,22 +457,12 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
             return;
         }
         try {
-            const message: unknown = JSON.parse(line);
-            if (isObject(message)
-                && readId(message.id) === null
-                && typeof message.method === 'string') {
-                if (notificationReceiptSubscribers.size > 0) {
-                    const receipt = { method: message.method,
-                        ...(Object.prototype.hasOwnProperty.call(message, 'params') ? { params: message.params } : {}),
-                        receivedAtMs: Date.now() };
-                    for (const listener of notificationReceiptSubscribers) listener(receipt);
-                }
-                notificationDispatchQueue.enqueue(Buffer.byteLength(line), () => handleMessage(message));
-                return;
+            let message: unknown = JSON.parse(line);
+            if (adoption && isObject(message)) {
+                message = adoption.incoming(message);
+                if (message === null) return;
             }
-            void handleMessage(message).catch((error) => {
-                failClient(createPluginExecClientProtocolError('JSON-RPC message hook failed', error, readStderrPreview()));
-            });
+            dispatchFrame(message, line);
         } catch (error) {
             const failure = createPluginExecClientProtocolError('Invalid JSON-RPC frame', error, readStderrPreview());
             if (rejectCorrelatedFrame(line, failure)) return;
@@ -532,7 +560,8 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
                             // Preserve write ordering, including cancellation while the request's
                             // asynchronous outgoing hook or process write is still pending.
                             void requestWrite?.then(async wrote => {
-                                if (wrote) await writeJson({ jsonrpc: '2.0', method: params.cancellationMethod, params: { id } });
+                                if (wrote) await writeJson({ jsonrpc: '2.0', method: params.cancellationMethod,
+                                    params: { id: adoption ? adoption.toWireId(id) : id } });
                             }).catch(error => failClient(error instanceof Error
                                 ? error : createPluginExecClientProtocolError('JSON-RPC cancellation write failed', error)));
                         }
@@ -609,6 +638,7 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
 
     return Object.freeze({
         client,
+        sessionHolderAdoption: adoption,
         subscribeNotificationReceived(listener) {
             notificationReceiptSubscribers.add(listener);
             return () => { notificationReceiptSubscribers.delete(listener); };

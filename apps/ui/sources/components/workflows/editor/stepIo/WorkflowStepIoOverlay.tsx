@@ -13,12 +13,15 @@ import {
   setWorkflowBlockName,
   updateWorkflowBlock,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 
+import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
@@ -38,6 +41,7 @@ import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowRunOccurrenceSelector } from '@/components/workflows/run/WorkflowRunSteps';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
+import { formatWorkflowLoopSentence } from '../../presentation/workflowContainerSentences';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
 import { workflowBlockKindLabel, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -51,12 +55,12 @@ import {
   type WorkflowEditorDraftStore,
   useWorkflowEditorSelector,
 } from '../workflowEditorDraftStore';
-import { useWorkflowStepEngineSummary } from '../WorkflowBlockSummary';
+import { resolveWorkflowStepAgentId, useWorkflowStepEngineSummary } from '../WorkflowBlockSummary';
 import { useWorkflowPinnedOutputs } from '../WorkflowOutputPinControl';
 import { useWorkflowStepOccurrences } from '../useWorkflowTestRunPresentation';
 import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from '../WorkflowStepDataEditor';
 import { WorkflowStepIoInputPane } from './WorkflowStepIoInputPane';
-import { WorkflowStepIoOutputPane } from './WorkflowStepIoOutputPane';
+import { WorkflowStepIoOutputPane, type WorkflowStepIoOutputFormat } from './WorkflowStepIoOutputPane';
 import { WorkflowStepIoPaneHeading } from './WorkflowStepIoPane';
 import {
   fitWorkflowStepIoPaneWidths,
@@ -69,6 +73,7 @@ import {
   useWorkflowStepIoPaneWidths,
 } from './workflowStepIoPaneWidths';
 import {
+  canTestWorkflowStepOccurrence,
   filterWorkflowTestStepMockOutputs,
   resolveWorkflowStepOccurrencePath,
   workflowEditorBlockIdForRunOccurrence,
@@ -77,11 +82,15 @@ import {
 export type WorkflowStepIoCentreTab = 'step' | 'settings';
 export type WorkflowStepIoTab = 'input' | WorkflowStepIoCentreTab | 'output';
 
-/** What Test step asks the host's one test-run start for (Plan D `OD-D1`): pins travel unchanged as mock outputs. */
-export type WorkflowTestStepRequest = Readonly<{
+/** The admitted cut and source shown alongside a partial Test step result. */
+export type WorkflowTestStepSource = Readonly<{
   fromOccurrencePath: WorkflowInvocationPathV1;
-  mockOutputs: readonly WorkflowPinnedOutput[];
   seed?: Readonly<{ seededFromRunId: string; sourceAttemptId: string }>;
+}>;
+
+/** Device pins are read again for each Test step request. */
+export type WorkflowTestStepRequest = WorkflowTestStepSource & Readonly<{
+  mockOutputs: readonly WorkflowPinnedOutput[];
 }>;
 
 type WorkflowStepIoNavigation = Readonly<{ onShowResult: () => void }>;
@@ -92,6 +101,7 @@ const NO_PINS: readonly WorkflowPinnedOutput[] = Object.freeze([]);
 function readBlockFacts(
   draft: WorkflowEditorDraft,
   blockId: string,
+  authoringFacts: SessionAuthoringControlFacts | undefined,
 ): string | null {
   const block = findWorkflowBlock(draft, blockId);
   // One string, so the header re-renders only when the kind, name or label changes.
@@ -101,8 +111,9 @@ function readBlockFacts(
         block.kind,
         block.name ?? '',
         workflowBlockReferenceLabel(block),
-        // What a named block runs; an unnamed one is already called that.
-        workflowBlockReferenceLabel({ ...block, name: undefined }),
+        block.kind === 'loop' ? formatWorkflowLoopSentence(draft, block)
+          : workflowBlockReferenceLabel({ ...block, name: undefined }),
+        block.kind === 'step' ? resolveWorkflowStepAgentId(draft.defaults, block, authoringFacts) : null,
       ]);
 }
 
@@ -154,6 +165,7 @@ export function WorkflowStepIoOverlay(
     debugCut: WorkflowDebugOccurrence | null;
     onSelectDebugOccurrence?: (occurrence: WorkflowDebugOccurrence) => void;
     canSeedRun: boolean;
+    testStepSource?: WorkflowTestStepSource | undefined;
     pinScope: Readonly<{
       scope: ServerAccountScope;
       workflowId: string;
@@ -174,7 +186,7 @@ export function WorkflowStepIoOverlay(
   const id = `${testIDPrefix}-step-io`;
   const position = useWorkflowEditorSelector(draftStore, (draft) => readStepPosition(draft, blockId));
   const facts = useWorkflowEditorSelector(draftStore, (draft) =>
-    readBlockFacts(draft, blockId),
+    readBlockFacts(draft, blockId, props.authoringFacts),
   );
   const occurrencePath = useWorkflowEditorSelector(draftStore, (draft) =>
     JSON.stringify(resolveWorkflowStepOccurrencePath(draft, blockId)),
@@ -186,23 +198,50 @@ export function WorkflowStepIoOverlay(
   const occurrences = useWorkflowStepOccurrences({ runId: props.runId, definition: props.runDefinition, blockId, lifetime: props.runLifetime });
   const [picked, setPicked] = React.useState<Readonly<{ runId: string | null; invocationId: string }> | null>(null);
   const [runPickerOpen, setRunPickerOpen] = React.useState(false);
+  const [outputFormat, setOutputFormat] = React.useState<WorkflowStepIoOutputFormat>('preview');
+  const selectOutputResult = React.useCallback(() => setOutputFormat('result'), []);
   const pickedId = picked?.runId === props.runId ? picked?.invocationId : undefined;
   const found = occurrences.find(occurrence => occurrence.fact.id === pickedId) ?? occurrences[0];
   const cut = props.debugCut && workflowEditorBlockIdForRunOccurrence(props.debugCut.fromOccurrencePath) === blockId
     ? props.debugCut : null;
-  const occurrence = cut?.fromOccurrencePath ?? found?.path ?? draftOccurrence;
+  const cutPath = cut?.fromOccurrencePath;
+  const lastAttempt = React.useMemo(() => {
+    if (cutPath === undefined) return undefined;
+    const key = JSON.stringify(cutPath);
+    return occurrences.find(entry => entry.pathKey === key)?.fact.attempt;
+  }, [cutPath, occurrences]);
+  const authoredDefinition = cut === null ? null : props.runDetail?.authoredDefinition ?? null;
+  const authoredBlock = React.useMemo(() => authoredDefinition === null ? null : findWorkflowBlock(authoredDefinition, blockId),
+    [authoredDefinition, blockId]);
+  const sourceEdited = useWorkflowEditorSelector(draftStore, draft => {
+    if (authoredBlock?.kind !== 'step' && authoredBlock?.kind !== 'code') return false;
+    const current = findWorkflowBlock(draft, blockId);
+    return authoredBlock.kind === 'step' && current?.kind === 'step'
+      ? !pluginJsonValuesEqual(authoredBlock.document, current.document)
+      : authoredBlock.kind === 'code' && current?.kind === 'code' && authoredBlock.code !== current.code;
+  });
+  const testedOccurrence = props.testStepSource?.fromOccurrencePath;
+  const recordedOccurrence = cut?.fromOccurrencePath ?? found?.path
+    ?? (testedOccurrence && workflowEditorBlockIdForRunOccurrence(testedOccurrence) === blockId ? testedOccurrence : undefined);
+  const occurrence = recordedOccurrence ?? draftOccurrence;
   // A phone's step page is pushed over its workflow: Back names the page it returns to (lab `io › phone`).
   const workflowName = useWorkflowEditorSelector(draftStore, (draft) => draft.name.trim());
+  const canTestStep = useWorkflowEditorSelector(draftStore, (draft) =>
+    props.onTestStep !== undefined && canTestWorkflowStepOccurrence(draft, occurrence),
+  );
   const invocationId = cut ? cut.sourceAttemptId : found?.fact.id;
-  const seed = invocationId && props.runId && props.canSeedRun
-    ? { seededFromRunId: props.runId, sourceAttemptId: invocationId } : undefined;
+  // A partial Test is a result to inspect. The original admitted cut remains the replay source.
+  const seed = props.testStepSource
+    ? sameStrictJsonValue(props.testStepSource.fromOccurrencePath, occurrence) ? props.testStepSource.seed : undefined
+    : invocationId && props.runId && props.canSeedRun
+      ? { seededFromRunId: props.runId, sourceAttemptId: invocationId } : undefined;
   const livePins = useWorkflowPinnedOutputs(
     props.pinScope?.scope ?? null,
     props.pinScope?.workflowId ?? null,
   );
   const pins = props.pinScope === null ? NO_PINS : livePins;
-  const [kind, name, label, runs] =
-    facts === null ? [null, '', '', ''] : (JSON.parse(facts) as [string, string, string, string]);
+  const [kind, name, label, runs, agentId] =
+    facts === null ? [null, '', '', '', null] : (JSON.parse(facts) as [string, string, string, string, string | null]);
   const renderStepTab = props.renderStepTab;
 
   if (facts === null) return null;
@@ -223,7 +262,7 @@ export function WorkflowStepIoOverlay(
       runDetail={props.runDetail ?? null}
       runHistory={props.runHistory}
       runLifetime={props.runLifetime}
-      occurrencePath={occurrence}
+      {...(recordedOccurrence === undefined ? {} : { occurrencePath: recordedOccurrence })}
       {...(props.valueContext === undefined
         ? {}
         : { valueContext: props.valueContext })}
@@ -270,11 +309,14 @@ export function WorkflowStepIoOverlay(
       blockId={blockId}
       onChange={(next) => props.onChange(next)}
       editable={props.editable}
+      format={outputFormat}
+      onSelectFormat={setOutputFormat}
       runId={props.runId}
       runDefinition={props.runDefinition}
       runHistory={props.runHistory}
       runLifetime={props.runLifetime}
       invocationId={invocationId}
+      lastAttempt={props.runHistory.pending || props.runHistory.failure !== null ? undefined : lastAttempt}
       occurrencePath={occurrence}
       pinScope={props.pinScope}
       pins={pins}
@@ -284,7 +326,7 @@ export function WorkflowStepIoOverlay(
   );
   // Lab wc `io-*` head: the step's mark, its name over its kind, then its place among the numbered steps.
   const kindLabel = kind === null ? null : workflowBlockKindLabel(kind as WorkflowBlock['kind']);
-  const kindLine = kindLabel === null || (name.trim() === '' && label === kindLabel) ? null
+  const kindLine = kindLabel === null || (kind !== 'loop' && name.trim() === '' && label === kindLabel) ? null
     : runs === kindLabel || runs === label ? kindLabel : `${kindLabel} \u00b7 ${runs}`;
   const glyph = kind === null ? null : WORKFLOW_BLOCK_KIND_GLYPH[kind as WorkflowBlock['kind']];
   // The step's number leads its name (lab `io-*` "2 Extract cards"), from the one ordinal owner.
@@ -293,7 +335,9 @@ export function WorkflowStepIoOverlay(
     ? [null, null, null, null] : (JSON.parse(position) as [number, number, string | null, string | null]);
   const header = (
     <>
-      {glyph === null || glyph === undefined ? null : (
+      {kind === 'step' ? (
+        <ExecutionRunAgentMark agentId={agentId} iconName={WORKFLOW_BLOCK_KIND_GLYPH.step} size={32} testID={`${id}-mark`} />
+      ) : glyph === null || glyph === undefined ? null : (
         <StepIoMark name={glyph} testID={`${id}-mark`} />
       )}
       <View style={styles.title}>
@@ -331,6 +375,7 @@ export function WorkflowStepIoOverlay(
         ) : kindLine === null ? null : (
           <Text testID={`${id}-kind`} style={styles.kindLine} numberOfLines={1}>{kindLine}</Text>
         )}
+        {sourceEdited ? <Text style={styles.kindLine}>{t('workflows.run.stepIo.editedSinceRun')}</Text> : null}
       </View>
     </>
   );
@@ -361,10 +406,7 @@ export function WorkflowStepIoOverlay(
           />
         </View>
       )}
-      {props.onTestStep === undefined ||
-      kind === 'if' ||
-      kind === 'loop' ||
-      kind === 'parallel' ? null : (
+      {canTestStep ? (
         <ToolbarButton
           label={t('workflows.run.stepIo.testStep')}
           busy={props.testStepPending === true}
@@ -382,7 +424,7 @@ export function WorkflowStepIoOverlay(
           }
           testID={`${id}-test-step`}
         />
-      )}
+      ) : null}
     </>
   );
 
@@ -399,6 +441,7 @@ export function WorkflowStepIoOverlay(
       headerActions={headerActions}
       inputPane={inputPane}
       outputPane={outputPane}
+      onSelectOutputResult={selectOutputResult}
       renderStepTab={renderStepTab}
       settings={props.settings}
       {...(props.topInsetPx === undefined ? {} : { topInsetPx: props.topInsetPx })}
@@ -438,12 +481,13 @@ export function WorkflowStepIoFrame(props: Readonly<{
   kindLine?: string;
   inputPane: React.ReactNode;
   outputPane: React.ReactNode;
+  onSelectOutputResult?: () => void;
   renderStepTab?: ((navigation: WorkflowStepIoNavigation) => React.ReactNode) | null;
   settings: WorkflowStepIoSettings;
   /** Where the host's tool band ends; the layer, its dim and the surface start below it. */
   topInsetPx?: number;
 }>): React.ReactElement {
-  const { testID: id, label, inputPane, outputPane } = props;
+  const { testID: id, label, inputPane, outputPane, onSelectOutputResult } = props;
   const remembered = useWorkflowStepIoPaneWidths();
   // A phone's floating tab bar covers the surface's foot: the open tab ends above it.
   const chromeClearance = useFloatingChromeClearance();
@@ -465,9 +509,10 @@ export function WorkflowStepIoFrame(props: Readonly<{
   const centreTab: WorkflowStepIoCentreTab = compactTab === 'step' ? 'step' : 'settings';
   const outputScrollRef = React.useRef<ScrollView>(null);
   const onShowResult = React.useCallback(() => {
+    onSelectOutputResult?.();
     if (tabs) setSelectedTab('output');
     else outputScrollRef.current?.scrollTo({ y: 0, animated: true });
-  }, [tabs]);
+  }, [onSelectOutputResult, tabs]);
   const navigation = { onShowResult };
 
   useEscapeLayer({

@@ -4,7 +4,7 @@ import type { AccountSettings } from '@happier-dev/protocol';
 
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { StoredCredentials } from '@/persistence';
-import { summarizeSessionRow, type SessionSummary } from '@/cli/output/session/sessionSummary';
+import { summarizeSessionRowWithMetadata, type SessionSummary } from '@/cli/output/session/sessionSummary';
 import { buildCliSessionRowModel, type CliSessionRowModel } from '@/cli/output/session/buildCliSessionRowModel';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import {
@@ -15,11 +15,11 @@ import {
   type RawSessionRecord,
   type SessionListAttentionContinuationV1,
 } from '@/session/transport/http/sessionsHttp';
-import { getSessionTranscript } from './getSessionTranscript';
+import { getSessionTranscriptWithContext } from './getSessionTranscript';
 import type { SemanticTranscriptItem } from './transcript/semanticTranscriptItem';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
-import { projectCliSessionAwarenessV1 } from '@/cli/output/session/sessionAwareness';
-import { projectCliSessionListFilterFactsV1, readCliSessionListOrganizationAssignmentsV1 } from '@/cli/output/session/sessionListFilterFacts';
+import { projectCliSessionAwarenessFromPresentationV1 } from '@/cli/output/session/sessionAwareness';
+import { projectCliSessionListFilterFactsFromViewsV1, readCliSessionListOrganizationAssignmentsV1 } from '@/cli/output/session/sessionListFilterFacts';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { buildSessionAwarenessListResultV1, markSessionListQueryResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import type { SessionAwarenessListResultV1, SessionListQueryV1, SessionListViewV1 } from '@happier-dev/protocol';
@@ -28,9 +28,9 @@ import type { FollowRulePreviewCandidateV1 } from '@happier-dev/protocol/session
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { createSessionProjectKeyResolverV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import { readSessionRowsPredecessorHistory, tryDecryptSessionOwnerMetadataView, tryDecryptSessionPresentationMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionForRead, type readSessionMetadataViews } from '@/session/transport/encryption/sessionEncryptionContext';
+import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
-import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 
 
 
@@ -158,28 +158,25 @@ function toLastMessagePreview(message: SemanticTranscriptItem | undefined): List
 
 async function loadLastMessagePreview(params: Readonly<{
   credentials: StoredCredentials;
-  /** Already-bound Home Account snapshot for proof-bound Action execution. */
-  accountSettings?: AccountSettings | null;
   sessionId: string;
-  serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
+  crypto: SessionStoredContentCryptoContext;
   resolveAuthorizationHeaders?: ListSessionsParams['resolveAuthorizationHeaders'];
+  signal?: AbortSignal;
 }>): Promise<ListSessionsLastMessagePreview | undefined> {
   try {
-    const res = await getSessionTranscript({
+    const res = await getSessionTranscriptWithContext({
       credentials: params.credentials,
-      serverFeaturesSnapshot: params.serverFeaturesSnapshot,
-      ...(params.resolveAuthorizationHeaders
-        ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
-        : {}),
-      idOrPrefix: params.sessionId,
+      resolveAuthorizationHeaders: params.resolveAuthorizationHeaders,
+      signal: params.signal,
       limit: 1,
       sessionListPreview: true,
       roles: ['user', 'assistant'],
       maxCharsPerMessage: SESSION_LIST_PREVIEW_TEXT_LIMIT,
-    });
+    }, { sessionId: params.sessionId, ...params.crypto });
     if (!res.ok) return undefined;
     return toLastMessagePreview(res.items[0]);
   } catch {
+    params.signal?.throwIfAborted();
     return undefined;
   }
 }
@@ -325,6 +322,7 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
         }),
     readAccountEncryptionCurrentnessForRead({
       credentials: params.credentials, token: params.credentials.token,
+      signal: params.signal,
       ...(params.resolveAuthorizationHeaders
         ? { authorizationHeaders: accountEncryptionAuthorizationHeaders! }
         : {}),
@@ -333,14 +331,18 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
   return await withCliReadRecoveryHistory({
     credentials: params.credentials,
     admittedCurrentness: accountEncryptionCurrentness,
+    allowUnavailableHistory: true,
     ...(params.resolveAuthorizationHeaders ? { authorizationHeaders: accountEncryptionAuthorizationHeaders! } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   }, async (history) => {
-    // One lazy lease per list: read at most once, only for a page with a row current custody cannot open.
-    let predecessorHistory: RecoverySelectedResealHistory | undefined;
-    const readHistory = () => (predecessorHistory ? { predecessorHistory } : {});
+    params.signal?.throwIfAborted();
     const resultLimit = normalizeResultLimit(params.limit);
-    const rawRowById = new Map<string, (typeof initialPage.sessions)[number]>();
+    const includePreviews = params.view !== 'awareness' && params.includeLastMessagePreview === true;
+    const displayedRowById = new Map<string, Readonly<{
+      rawRow: (typeof initialPage.sessions)[number];
+      views: ReturnType<typeof readSessionMetadataViews>;
+      previewCrypto?: SessionStoredContentCryptoContext;
+    }>>();
     const activityAtBySessionId = new Map<string, number>();
     const rowModels: CliSessionRowModel[] = [];
     let botFilterUnavailableCount = 0;
@@ -349,9 +351,8 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
       ? createSessionProjectKeyResolverV1(params.workspaceRefs) : undefined;
     const projectScope = params.project ? resolveSessionProjectScopeV1(params.project, params.workspaceRefs) : undefined;
     const appendPageRows = async (rawRows: typeof initialPage.sessions) => {
-      predecessorHistory ??= await readSessionRowsPredecessorHistory({ credentials: params.credentials,
-        accountEncryptionMode: accountEncryptionCurrentness.mode, rows: rawRows, history });
       for (const rawRow of rawRows) {
+        params.signal?.throwIfAborted();
         if (allowedSessionIds && !allowedSessionIds.has(rawRow.id)) continue;
         const candidateFilters = params.filterCandidates?.filters;
         if (candidateFilters?.length) {
@@ -359,25 +360,29 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
             viewerAccountId: params.filterCandidates?.viewerAccountId });
           if (candidateFilters.every(filter => matchSessionListStartedByV1(filter.startedBy, startedBy) === 'miss')) continue;
         }
+        if (projectScope && !rawRow.projectKey && readSessionAccessProjectionRoleV1(rawRow) !== 'owner') continue;
+        const { presentation, ownerMetadata, keyCustody, crypto } = await openSessionForRead({
+          credentials: params.credentials,
+          accountEncryptionMode: accountEncryptionCurrentness.mode,
+          recipientEnvelopeReadiness: accountEncryptionCurrentness.recipientEnvelopeReadiness,
+          rawSession: rawRow,
+          history,
+        });
+        params.signal?.throwIfAborted();
         if (projectScope) {
-          if (!rawRow.projectKey && readSessionAccessProjectionRoleV1(rawRow) !== 'owner') continue;
-          const match = matchSessionProjectScopeV1(tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
-            accountEncryptionMode: accountEncryptionCurrentness.mode, rawSession: rawRow, ...readHistory() }), projectScope.serverId,
+          const match = matchSessionProjectScopeV1(ownerMetadata, projectScope.serverId,
             projectScope, params.workspaceRefs, { projectKey: rawRow.projectKey, sessionProjectKeyResolver });
           if (match === 'unavailable') projectFilterUnavailableCount += 1;
           if (match !== 'match') continue;
         }
         if (query?.bot !== undefined) {
-          const match = matchSessionBotFilterV1(tryDecryptSessionPresentationMetadataView({
-            credentials: params.credentials,
-            accountEncryptionMode: accountEncryptionCurrentness.mode,
-            rawSession: rawRow,
-            ...readHistory(),
-          }), query.bot);
+          const match = matchSessionBotFilterV1(presentation.metadata, query.bot);
           if (match === 'unavailable') botFilterUnavailableCount += 1;
           if (match !== 'match') continue;
         }
-        rawRowById.set(rawRow.id, rawRow);
+        displayedRowById.set(rawRow.id, { rawRow, views: { presentation, ownerMetadata },
+          ...(includePreviews && crypto ? { previewCrypto: crypto } : {}),
+        });
         const meaningfulActivityAt = (rawRow as { meaningfulActivityAt?: unknown }).meaningfulActivityAt;
         activityAtBySessionId.set(
           rawRow.id,
@@ -386,11 +391,9 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
             : rawRow.updatedAt,
         );
         const row = buildCliSessionRowModel({
-          credentials: params.credentials,
-          accountEncryptionMode: accountEncryptionCurrentness.mode,
           rawSession: rawRow,
           accountSettings: accountSettingsContext.settings,
-          ...readHistory(),
+          opened: { presentation, keyCustody },
         });
         if (params.includeSystem || row.isSystem !== true) rowModels.push(row);
       }
@@ -483,15 +486,15 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
         serverId: projection.serverId, sessionIds: limitedRows.map(row => row.id), filters: projection.filters ?? [],
         resolveAuthorizationHeaders: params.resolveAuthorizationHeaders, signal: params.signal });
       for (const row of limitedRows) {
-        const rawRow = rawRowById.get(row.id);
-        if (!rawRow) throw new Error(`Missing raw session row for ${row.id}`);
-        projection.collect({ source: { kind: 'session', sessionId: row.id }, facts: projectCliSessionListFilterFactsV1({
-          credentials: params.credentials, accountEncryption: accountEncryptionCurrentness, row: rawRow, nowMs, ...readHistory(),
+        const displayed = displayedRowById.get(row.id);
+        if (!displayed) throw new Error(`Missing raw session row for ${row.id}`);
+        projection.collect({ source: { kind: 'session', sessionId: row.id }, facts: projectCliSessionListFilterFactsFromViewsV1({
+          row: displayed.rawRow, nowMs,
           serverId: projection.serverId, viewerAccountId: projection.viewerAccountId, workspaceRefs: params.workspaceRefs,
           workspaceContext: { sessionProjectKeyResolver },
           preparedFacts: { workspaceRefs: params.workspaceRefs, tagIds: assignments?.get(row.id)?.tagIds,
             folderId: assignments?.get(row.id)?.folderId },
-        }) });
+        }, displayed.views) });
       }
     }
     // A server continuation describes the authenticated Account corpus, not the
@@ -506,15 +509,12 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
     if (params.view === 'awareness') {
       const nowMs = Date.now();
       const sessions = limitedRows.map((row) => {
-        const rawRow = rawRowById.get(row.id);
-        if (!rawRow) throw new Error(`Missing raw session row for ${row.id}`);
-        return projectCliSessionAwarenessV1({
-          credentials: params.credentials,
-          accountEncryption: accountEncryptionCurrentness,
-          row: rawRow,
+        const displayed = displayedRowById.get(row.id);
+        if (!displayed) throw new Error(`Missing raw session row for ${row.id}`);
+        return projectCliSessionAwarenessFromPresentationV1({
+          row: displayed.rawRow,
           nowMs,
-          ...readHistory(),
-        });
+        }, displayed.views.presentation);
       });
       const pageResult = {
         ...(params.project ? { project: params.project, projectFilterUnavailableCount } : {}),
@@ -532,13 +532,12 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
         : buildSessionAwarenessListResultV1(pageResult);
     }
     let sessions = limitedRows.map((row) => {
-        const rawRow = rawRowById.get(row.id);
-        if (!rawRow) throw new Error(`Missing raw session row for ${row.id}`);
-        const session = summarizeSessionRow({
+        const displayed = displayedRowById.get(row.id);
+        if (!displayed) throw new Error(`Missing raw session row for ${row.id}`);
+        const session = summarizeSessionRowWithMetadata({
           credentials: params.credentials,
-          accountEncryptionMode: accountEncryptionCurrentness.mode,
-          row: rawRow,
-          ...readHistory(),
+          row: displayed.rawRow,
+          metadata: displayed.views.presentation.metadata,
         });
         return {
           ...session,
@@ -548,23 +547,19 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
         };
     });
 
-    if (params.includeLastMessagePreview === true) {
-      const previews = await mapWithConcurrency(sessions, LIST_SESSION_PREVIEW_CONCURRENCY, async (session) => [
-        session.id,
-        await loadLastMessagePreview({
+    if (includePreviews) {
+      sessions = await mapWithConcurrency(sessions, LIST_SESSION_PREVIEW_CONCURRENCY, async (session) => {
+        const crypto = displayedRowById.get(session.id)?.previewCrypto;
+        if (!crypto) return session;
+        const preview = await loadLastMessagePreview({
           credentials: params.credentials,
           sessionId: session.id,
-          serverFeaturesSnapshot: params.serverFeaturesSnapshot,
-          ...(params.resolveAuthorizationHeaders
-            ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
-            : {}),
-        }),
-      ] as const);
-      const previewBySessionId = new Map(previews.filter((entry): entry is readonly [string, ListSessionsLastMessagePreview] => entry[1] !== undefined));
-      sessions = sessions.map((session) => {
-        const preview = previewBySessionId.get(session.id);
+          crypto,
+          resolveAuthorizationHeaders: params.resolveAuthorizationHeaders,
+          signal: params.signal,
+        });
         return preview ? { ...session, lastMessagePreview: preview } : session;
-      });
+      }, { signal: params.signal });
     }
 
     const result = {

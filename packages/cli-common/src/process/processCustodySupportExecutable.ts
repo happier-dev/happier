@@ -5,7 +5,7 @@ import { resolveSelfContainedCliRuntimeRootPath } from '../firstPartyRuntime/res
 
 export const PROCESS_CUSTODY_RUNTIME_BINARY_BASE_NAME = 'happier-process-custody';
 
-type RuntimeAssetPath = (...segments: string[]) => string | null;
+export type RuntimeAssetPath = (...segments: string[]) => string | null;
 
 function resolvePackagedRuntimeAssetPath(...segments: string[]): string | null {
   const root = resolveSelfContainedCliRuntimeRootPath();

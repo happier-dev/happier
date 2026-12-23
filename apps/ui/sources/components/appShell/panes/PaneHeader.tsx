@@ -126,12 +126,15 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
             <Text numberOfLines={1} style={[subtitleStyle, attention.tone === 'danger' ? styles.failure : styles.attention]}>{attention.text}</Text>
         </View>
     );
+    // Which facts give way when the line runs out of room: the one the line names (a machine's name), else the first.
+    const namedShrink = line?.segments.some(isShrinkSegment) === true;
+    const holdsWhole = (segment: PaneHeaderLineSegment, index: number) => namedShrink ? !isShrinkSegment(segment) : index !== 0;
     // One fact, after the `separator` that joins it to the one before (the band's " · ", or none).
     const renderFact = (segment: PaneHeaderLineSegment, index: number, separator: string): React.ReactNode => {
         if (isPendingSegment(segment)) {
             return (
                 <Text key={index} numberOfLines={large ? LARGE_FACTS_LINES : 1} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
-                    style={[styles.subtitle, large ? styles.largeSubtitle : null, index === 0 ? null : styles.followingFact, PENDING_FACT_STYLE]}>
+                    style={[styles.subtitle, large ? styles.largeSubtitle : null, holdsWhole(segment, index) ? styles.followingFact : null, PENDING_FACT_STYLE]}>
                     {separator}{readSegmentText(segment)}
                 </Text>
             );
@@ -144,7 +147,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
                 <Text numberOfLines={1} style={[styles.subtitle, large ? styles.largeSubtitle : null, styles.iconFactText, hovered ? styles.linkHovered : null]}>{segment.text}</Text>
             </>;
             return (
-                <View key={index} style={[styles.iconFact, index === 0 || isShrinkSegment(segment) ? null : styles.followingFact]}>
+                <View key={index} style={[styles.iconFact, holdsWhole(segment, index) ? styles.followingFact : null]}>
                     {separator ? <Text style={[styles.subtitle, large ? styles.largeSubtitle : null]}>{separator}</Text> : null}
                     {onPress ? (
                         <HappierPressable testID={segment.testID} accessibilityRole="link" accessibilityLabel={segment.accessibilityLabel ?? segment.text}
@@ -160,7 +163,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
             // A failure count that leads to its list ("3 problems" opens Problems).
             const onPress = segment.onPress;
             return (
-                <View key={index} style={[styles.iconFact, index === 0 ? null : styles.followingFact]}>
+                <View key={index} style={[styles.iconFact, holdsWhole(segment, index) ? styles.followingFact : null]}>
                     {separator ? <Text style={[styles.subtitle, large ? styles.largeSubtitle : null]}>{separator}</Text> : null}
                     <HappierPressable testID={segment.testID} accessibilityRole="link" accessibilityLabel={segment.accessibilityLabel ?? segment.text}
                         onPress={onPress} style={(state) => [state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
@@ -178,7 +181,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
                 key={index}
                 // A large header's fact wraps inside its two lines; the band's stays on its one.
                 numberOfLines={large ? LARGE_FACTS_LINES : 1}
-                style={[styles.subtitle, large ? styles.largeSubtitle : null, index === 0 || isShrinkSegment(segment) ? null : styles.followingFact]}
+                style={[styles.subtitle, large ? styles.largeSubtitle : null, holdsWhole(segment, index) ? styles.followingFact : null]}
             >
                 {separator}
                 {typeof segment === 'string'

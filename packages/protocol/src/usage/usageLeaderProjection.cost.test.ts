@@ -107,7 +107,8 @@ it('groups exact tariff operands without serializing every row key', () => {
     }
     expect(population.groups.map(group => [group.modelId, group.cost.currency, group.categories?.cacheRead,
         group.contributionCount, group.cost.reportedUsd])).toEqual(operands.map(operand =>
-        [operand.modelId, operand.currency, operand.tokens.cacheRead === null ? null : operand.tokens.cacheRead * 128, 128, 128]));
+        // An unmeasured category leaves the whole split unknown, so no tariff applies to it.
+        [operand.modelId, operand.currency, operand.tokens.cacheRead === null ? undefined : operand.tokens.cacheRead * 128, 128, 128]));
     expect(mergeUsagePricingPopulations([buildUsagePricingPopulation(rows.slice(0, 384)),
         buildUsagePricingPopulation(rows.slice(384))])).toEqual(population);
     expect(serialized).toBe(0);

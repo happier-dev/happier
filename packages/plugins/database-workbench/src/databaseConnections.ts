@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
-import { createCanonicalJsonSigningInput, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { createCanonicalJsonSigningInput, DeploymentDatabaseEndpointV1Schema, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
     DatabaseReadRoleError, decideDatabaseAccessV1, generateDatabaseReadRoleName, resolveDatabaseRequesterKindV1, summarizeDatabaseAccessV1,
     parseDatabaseConnectionUrl, withDatabaseConnectionLogin, type DatabaseReadRoleConnection,
@@ -15,7 +15,7 @@ import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage'
 import { defineAccountCollection, type PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
 import {
     DatabaseAgentAccessV1Schema, DatabaseConnectionRefV1Schema, DatabaseEngineIdV1Schema, DatabaseTargetsConnectScopeV1Schema,
-    type DatabaseAgentAccessV1, type DatabaseDescriptorV1, type DatabaseOperationClassV1, type DatabaseRequesterKindV1,
+    type DatabaseAgentAccessV1, type DatabaseDescriptorV1, type DatabaseManagedDeploymentTargetV1, type DatabaseOperationClassV1, type DatabaseRequesterKindV1,
     type DatabaseTargetV1, type DatabaseDescribeInputV1,
 } from '@happier-dev/plugin-sdk/database';
 import { databaseEngineCapabilities } from './capabilities.js';
@@ -38,6 +38,7 @@ export const DatabaseConnectionV1Schema = defineProtocolObject({
     label: defineProtocolString(),
     engine: DatabaseEngineIdV1Schema,
     savedSecretRef: text,
+    providerEndpoint: DeploymentDatabaseEndpointV1Schema.optional(),
     /** The read-only login shared with the Team; the owner keeps reading and writing through savedSecretRef. */
     teamReadSecretRef: text.optional(),
     placement: defineProtocolUnion([
@@ -82,8 +83,8 @@ export function listDatabaseConnectionPage(
 
 type ConnectionOrigin = NonNullable<DatabaseConnectionV1['originScope']>;
 
-export function databaseConnectionId(scope: ConnectionOrigin, savedSecretRef: string): string {
-    return createHash('sha256').update(createCanonicalJsonSigningInput({ scope, savedSecretRef })).digest('hex');
+export function databaseConnectionId(scope: ConnectionOrigin, savedSecretRef: string, target?: DatabaseManagedDeploymentTargetV1): string {
+    return createHash('sha256').update(createCanonicalJsonSigningInput({ scope, savedSecretRef, ...(target ? { target } : {}) })).digest('hex');
 }
 
 export function requireDatabaseConnectionCollection(context: PluginInvocationContext): ConnectionCollection {
@@ -91,9 +92,9 @@ export function requireDatabaseConnectionCollection(context: PluginInvocationCon
 }
 
 export async function connectDatabasePrivately(input: Readonly<{
-    scope: ConnectionOrigin; savedSecretRef: string; label: string; agentAccess?: DatabaseAgentAccessV1;
+    scope: ConnectionOrigin; savedSecretRef: string; label: string; agentAccess?: DatabaseAgentAccessV1; target?: DatabaseManagedDeploymentTargetV1;
 }>, context: PluginInvocationContext): Promise<DatabaseConnectionV1> {
-    const { scope, savedSecretRef, label } = input;
+    const { scope, savedSecretRef, label, target } = input;
     const ownerAccountId = context.requesterAccount?.accountId;
     const host = context.chosenMachine;
     if (scope.kind !== 'worktree' || !ownerAccountId || scope.accountId !== ownerAccountId) {
@@ -111,19 +112,22 @@ export async function connectDatabasePrivately(input: Readonly<{
     }
     const collection = requireDatabaseConnectionCollection(context);
     const { signal, services } = context;
-    const connectionId = databaseConnectionId(scope, savedSecretRef);
+    const connectionId = databaseConnectionId(scope, savedSecretRef, target);
     const storedRead = collection.get(connectionId, { signal });
     const secretRead = services.secrets.readSavedSecret(savedSecretRef, { signal });
     // Preserve the collection refusal when both reads fail.
     void secretRead.catch(() => {});
     const stored = await storedRead;
     const connectionString = await secretRead;
+    const providerEndpoint = target ? await services.deploymentDatabases?.captureConnectionEndpoint?.(target) : undefined;
+    if (target && !providerEndpoint) throw new PluginError({ code: 'deployment_target_role_unavailable' });
     const agentAccess = input.agentAccess ?? stored?.value.agentAccess ?? 'read';
     const fields = { connectionId, ownerAccountId, label, savedSecretRef, agentAccess,
         projectKey: scope.projectKey, originScope: scope, placement: 'machine' } as const;
-    const connection = await openDatabaseConnection({ connectionString, access: 'read', signal, databaseEngines: services.databaseEngines });
+    const connection = await openDatabaseConnection({ connectionString, access: 'read', signal,
+        databaseEngines: services.databaseEngines, providerEndpoint, verify: true });
     try {
-        const record = { ...fields, engine: connection.engine };
+        const record = { ...fields, engine: connection.engine, ...(providerEndpoint ? { providerEndpoint } : {}) };
         await collection.put(record, { expectedRevision: stored?.revision ?? 'absent', signal });
         return record;
     } finally {
@@ -165,7 +169,7 @@ const connectionAdministration = {
 
 export const readConnectionSavedSecretAction = {
     ...connectionAdministration,
-    title: 'Read the connection’s Saved Secret reference', dangerLevel: 'safe', readOnly: true, personOnly: true,
+    title: { key: 'plugins.database.actions.connections.read-personal-secret', fallback: 'Read the connection’s Saved Secret reference' }, dangerLevel: 'safe', readOnly: true, personOnly: true,
     inputSchema: DatabaseConnectionRefV1Schema,
     resultSchema: DatabaseConnectionSavedSecretReadResultV1Schema,
     async run(input: JsonValue, context: PluginInvocationContext) {
@@ -179,7 +183,7 @@ export const readConnectionSavedSecretAction = {
 
 export const saveDatabaseConnectionForTeamAction = {
     ...connectionAdministration,
-    title: 'Save connection for Team', dangerLevel: 'writesRemote',
+    title: { key: 'plugins.database.actions.connections.save-for-team', fallback: 'Save connection for Team' }, dangerLevel: 'writesRemote',
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
         title: 'Share the database login and its current privileges with the Team?',
@@ -229,8 +233,12 @@ async function retireTeamReadLogin(record: DatabaseConnectionV1, teamReadSecretR
             services.secrets.readSavedSecret(teamReadSecretRef, { signal }),
         ]);
         // A login without a name fails the read-role owner's name check, so it is reported as not disabled.
-        const role = parseDatabaseConnectionUrl(teamLogin).username ?? '';
-        const writer = await openDatabaseConnection({ connectionString: ownerLogin, access: 'write', signal, databaseEngines: services.databaseEngines });
+        const username = parseDatabaseConnectionUrl(teamLogin).username ?? '';
+        const { providerEndpoint } = record;
+        const suffix = providerEndpoint?.loginUsernameSuffix;
+        const role = suffix && username.endsWith(suffix) ? username.slice(0, -suffix.length) : username;
+        const writer = await openDatabaseConnection({ connectionString: ownerLogin, access: 'write', signal,
+            databaseEngines: services.databaseEngines, providerEndpoint });
         try {
             const retired = await readRoleAdministration(writer)?.retireReadRole(role, signal);
             return retired?.ok ? { status: 'disabled' } : notDisabled;
@@ -245,16 +253,20 @@ async function retireTeamReadLogin(record: DatabaseConnectionV1, teamReadSecretR
 }
 
 /** The existing read-role owner creates the role through the owner's login and returns the new login only. */
-async function createTeamReadLogin(ownerLogin: string, context: PluginInvocationContext): Promise<string> {
+async function createTeamReadLogin(record: DatabaseConnectionV1, context: PluginInvocationContext): Promise<string> {
     const { signal, services } = context;
-    const writer = await openDatabaseConnection({ connectionString: ownerLogin, access: 'write', signal, databaseEngines: services.databaseEngines });
+    const { providerEndpoint } = record;
+    const ownerLogin = await services.secrets.readSavedSecret(record.savedSecretRef, { signal });
+    const writer = await openDatabaseConnection({ connectionString: ownerLogin, access: 'write', signal,
+        databaseEngines: services.databaseEngines, providerEndpoint });
     try {
         const admin = readRoleAdministration(writer);
         if (!admin) return refuseReadOnlyShare();
         const plan = await admin.prepareReadRole(generateDatabaseReadRoleName(), signal);
         const setup = await admin.setupReadRole(plan, signal);
         if (!setup.ok) throw new PluginError({ code: setup.code });
-        return withDatabaseConnectionLogin(ownerLogin, plan.role, setup.password);
+        const username = plan.role + (providerEndpoint?.loginUsernameSuffix ?? '');
+        return withDatabaseConnectionLogin(providerEndpoint?.connectionString ?? ownerLogin, username, setup.password);
     } catch (error) {
         signal.throwIfAborted();
         if (isPluginError(error)) throw error;
@@ -267,7 +279,7 @@ async function createTeamReadLogin(ownerLogin: string, context: PluginInvocation
 
 export const shareDatabaseConnectionReadOnlyAction = {
     ...connectionAdministration,
-    title: 'Share connection read-only with Team', dangerLevel: 'writesRemote',
+    title: { key: 'plugins.database.actions.connections.share-read-only', fallback: 'Share connection read-only with Team' }, dangerLevel: 'writesRemote',
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
         title: 'Create a read-only database login and share it with the Team?',
@@ -285,7 +297,7 @@ export const shareDatabaseConnectionReadOnlyAction = {
         }
         const { signal, services: { secrets } } = context;
         const teamId = input.audience.teamGrants[0]!;
-        const login = await createTeamReadLogin(await secrets.readSavedSecret(row.value.savedSecretRef, { signal }), context);
+        const login = await createTeamReadLogin(row.value, context);
         const bytes = new TextEncoder().encode(login);
         try {
             const shared = await secrets.saveShared(input.id, { bytes, label: row.value.label, audience: { teamGrants: [teamId] } }, { signal })
@@ -307,7 +319,7 @@ export const shareDatabaseConnectionReadOnlyAction = {
 
 export const unshareDatabaseConnectionAction = {
     ...connectionAdministration,
-    title: 'Stop sharing connection with Team', dangerLevel: 'writesRemote',
+    title: { key: 'plugins.database.actions.connections.unshare', fallback: 'Stop sharing connection with Team' }, dangerLevel: 'writesRemote',
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
         title: 'Stop sharing this connection with the Team?',
@@ -365,7 +377,8 @@ function readConnectionDescriptor(record: DatabaseConnectionV1, context: Connect
     const machine = scope.workspace.kind === 'managed' ? scope.workspace.controller : scope.workspace;
     return {
         target: { kind: 'connection', ownerAccountId: record.ownerAccountId, connectionId: record.connectionId },
-        label: record.label, engine: record.engine, origin: { label: 'Saved Secret' },
+        label: record.label, engine: record.engine, origin: { label: 'Saved connection' },
+        ...(record.providerEndpoint?.trust === 'encrypted_unverified' ? { endpointTrust: record.providerEndpoint.trust } : {}),
         capabilities: [...databaseEngineCapabilities(record.engine, context.databaseEngines)],
         placement: { accountId: record.ownerAccountId, serverId: scope.workspace.serverId, machineId: machine.machineId, installationId: scope.installationId },
         access: summarizeDatabaseAccessV1(connectionAccess(record, requester, mayWrite)),
@@ -432,7 +445,7 @@ export type DatabaseOneTimeConnectionV1 = NonNullable<DatabaseDescribeInputV1['o
 
 /** Open a one-time connection from the address its person supplied for this Action or open workbench. */
 async function openOneTimeConnection(target: Extract<DatabaseTargetV1, { kind: 'connection' }>, access: DatabaseOperationClassV1,
-    oneTime: DatabaseOneTimeConnectionV1 | undefined, context: ConnectionResolution) {
+    oneTime: DatabaseOneTimeConnectionV1 | undefined, context: ConnectionResolution, verify?: true) {
     const { placement, connectionString } = oneTime ?? {};
     const host = context.chosenMachine;
     // The address lives only as long as its open workbench or Action; without it the connection has ended.
@@ -440,7 +453,7 @@ async function openOneTimeConnection(target: Extract<DatabaseTargetV1, { kind: '
         || placement.machineId !== host.machineId || placement.installationId !== host.installationId) {
         throw new PluginError({ code: 'database_target_unavailable' });
     }
-    const connection = await openDatabaseConnection({ connectionString, access, databaseEngines: context.databaseEngines, signal: context.signal });
+    const connection = await openDatabaseConnection({ connectionString, access, databaseEngines: context.databaseEngines, signal: context.signal, verify });
     const found = findDatabaseConnectionDescriptor(connectionString, context.databaseEngines);
     const { databaseName, engineVersion } = connection;
     const descriptor: DatabaseDescriptorV1 = {
@@ -456,9 +469,9 @@ async function openOneTimeConnection(target: Extract<DatabaseTargetV1, { kind: '
 
 export async function resolveConnection(target: DatabaseTargetV1, access: DatabaseOperationClassV1,
     context: ConnectionResolution & { secrets: Pick<SecretsService, 'readSavedSecret'> },
-    oneTime?: DatabaseOneTimeConnectionV1) {
+    oneTime?: DatabaseOneTimeConnectionV1, verify?: true) {
     const admitted = await admitConnection(target, access, context);
-    if (!admitted.value) return openOneTimeConnection(target as Extract<DatabaseTargetV1, { kind: 'connection' }>, access, oneTime, context);
+    if (!admitted.value) return openOneTimeConnection(target as Extract<DatabaseTargetV1, { kind: 'connection' }>, access, oneTime, context, verify);
     const { value, facts, savedSecretRef } = admitted;
     const descriptor = projectConnectionDescriptor(value, context, facts.person.mayWrite);
     if (context.chosenMachine?.machineId !== descriptor.placement.machineId
@@ -466,7 +479,8 @@ export async function resolveConnection(target: DatabaseTargetV1, access: Databa
         throw new PluginError({ code: 'database_target_unavailable' });
     }
     const connectionString = await context.secrets.readSavedSecret(savedSecretRef, { signal: context.signal });
-    const connection = await openDatabaseConnection({ connectionString, access, databaseEngines: context.databaseEngines, signal: context.signal });
+    const connection = await openDatabaseConnection({ connectionString, access, databaseEngines: context.databaseEngines,
+        signal: context.signal, providerEndpoint: value.providerEndpoint });
     const { databaseName, engineVersion } = connection;
     return { descriptor: { ...descriptor, ...(databaseName ? { databaseName } : {}),
         ...(engineVersion ? { engineVersion } : {}) }, connection };

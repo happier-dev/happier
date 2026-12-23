@@ -100,6 +100,8 @@ export interface TrackedSession {
   requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
   /** The person a scoped Session was started for. The process marker keeps it across a daemon restart; without it, the next native launch is refused. */
   scopedSessionRequester?: import('./spawn/scopedSessionLaunch').ScopedSessionRequester;
+  /** Non-secret identity and expiry of the immutable access-only grants this process received. */
+  sessionGrantConnectedAccountAccess?: ReadonlyMap<string, import('./connectedServices/sessionGrants/sessionGrantConnectedAccounts').SessionGrantConnectedAccountAccess>;
   /** The custom Agent a scoped Session's start brought. In memory only, like its requester. */
   scopedSessionAgent?: import('@/agent/runtime/registry/engineRegistry/accountConfiguredAcp').SessionSuppliedAcpDefinition;
   /** Safe admitted launch facts, restored only through verified process adoption. */
@@ -253,6 +255,11 @@ export interface TrackedSession {
    * timed-out spawn cannot materialize a hidden session or poison retry.
    */
   sessionWebhookTimedOutAtMs?: number;
+  /**
+   * When this daemon accepted the runner's first report for this tracked Session (a spawn, resume or
+   * attach to a warm host). Absent after a daemon restart, where the Session keeps its own idle time.
+   */
+  sessionAcceptedAtMs?: number;
   /**
    * Legacy positive-classification witness and diagnostic snapshot. When a
    * process start time is available, command drift does not imply PID reuse.

@@ -1,4 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -134,7 +137,7 @@ describe('workspace file content search through the registered daemon owner', ()
             ]) options?.onStdoutLine?.(JSON.stringify(record));
             return { stdout: '', stderr: 'private: Permission denied (os error 13)', exitCode: 2 };
         });
-        expect(await handler({ rootPath: root, query: 'needle' })).toEqual({ ok: true, hasMore: false, coverage: 'partial',
+        expect(await handler({ rootPath: root, query: 'needle' })).toEqual({ ok: true, hasMore: false, coverage: 'partial', binaryFilesSkipped: true,
             files: [{ path: 'readable.txt', matches: [{ line: 1, column16: 1, length16: 6, text: 'needle', before: [], after: [] }] }] });
         vi.spyOn(ripgrep, 'run').mockResolvedValueOnce({ stdout: '', stderr: 'private: Permission denied (os error 13)', exitCode: 2 });
         expect(await handler({ rootPath: root, query: 'needle' })).toEqual({ ok: false, code: 'ripgrep_failed' });
@@ -143,7 +146,7 @@ describe('workspace file content search through the registered daemon owner', ()
     it('finds literal metacharacters by default, case insensitively, with UTF-16 positions and CRLF context', async () => {
         await writeFile(join(root, 'a.txt'), 'before\r\né😀 A.B A.B\r\nafter\r\n');
         const result = await handler({ rootPath: root, query: 'a.b', contextLines: 2 });
-        expect(result).toEqual({ ok: true, coverage: 'complete', hasMore: false, files: [{ path: 'a.txt', matches: [
+        expect(result).toEqual({ ok: true, coverage: 'complete', hasMore: false, binaryFilesSkipped: true, files: [{ path: 'a.txt', matches: [
             { line: 2, column16: 5, length16: 3, text: 'é😀 A.B A.B', before: ['before'], after: ['after'] },
             { line: 2, column16: 9, length16: 3, text: 'é😀 A.B A.B', before: ['before'], after: ['after'] },
         ] }] });
@@ -223,15 +226,74 @@ describe('workspace file content search through the registered daemon owner', ()
         });
     });
 
-    it('reports partial coverage when a binary file stops at its native binary offset', async () => {
+    it('skips binary files at the first NUL byte without --binary and reports binaryFilesSkipped', async () => {
         await writeFile(join(root, 'binary.bin'), Buffer.from('needle\0opaque\n'));
-        expect(await handler({ rootPath: root, query: 'needle' })).toMatchObject({ ok: true, coverage: 'partial', hasMore: false });
+        await writeFile(join(root, 'text.txt'), 'needle\n');
+        const result = await handler({ rootPath: root, query: 'needle' });
+        expect(result).toMatchObject({
+            ok: true,
+            coverage: 'complete',
+            hasMore: false,
+            binaryFilesSkipped: true,
+            files: [{ path: 'text.txt' }],
+        });
+    });
+
+    it('refuses whole disk and non-Git home folder with root_too_broad and up to 5 known project folders, while allowing home subfolders and dotfiles Git home', async () => {
+        const fakeHome = await mkdtemp(join(tmpdir(), 'happier-ws-home-'));
+        const previousHome = process.env.HOME;
+        try {
+            process.env.HOME = fakeHome;
+            const subProject = join(fakeHome, 'app-1');
+            await mkdir(subProject, { recursive: true });
+            await writeFile(join(subProject, 'note.txt'), 'needle\n');
+            await writeFile(join(fakeHome, 'top.txt'), 'needle\n');
+
+            const knownProjects = [
+                fakeHome,
+                subProject,
+                join(fakeHome, 'app-2'),
+                join(fakeHome, 'app-3'),
+                join(fakeHome, 'app-4'),
+                join(fakeHome, 'app-5'),
+                join(fakeHome, 'app-6'),
+            ];
+            const hMap = new Map<string, RpcHandler>();
+            registerWorkspaceFileSearchHandler(
+                { registerHandler: (method, next) => { hMap.set(method, next); } },
+                fakeHome,
+                { readKnownProjectRoots: () => knownProjects },
+            );
+            const homeHandler = hMap.get(RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH)!;
+
+            const diskRefusal = await homeHandler({ rootPath: '/', query: 'needle' });
+            expect(diskRefusal).toMatchObject({ ok: false, code: 'root_too_broad' });
+            expect((diskRefusal as { message?: string }).message).toContain('project folder');
+
+            const homeRefusal = await homeHandler({ rootPath: fakeHome, query: 'needle' });
+            expect(homeRefusal).toMatchObject({ ok: false, code: 'root_too_broad' });
+            const msg = (homeRefusal as { message?: string }).message ?? '';
+            expect(msg).toContain(subProject);
+            expect(msg).toContain(join(fakeHome, 'app-5'));
+            expect(msg).not.toContain(join(fakeHome, 'app-6'));
+
+            const subRes = await homeHandler({ rootPath: subProject, query: 'needle' });
+            expect(subRes).toMatchObject({ ok: true, binaryFilesSkipped: true, files: [{ path: 'note.txt' }] });
+
+            await mkdir(join(fakeHome, '.git'));
+            const dotfilesRes = await homeHandler({ rootPath: fakeHome, query: 'needle' });
+            expect(dotfilesRes).toMatchObject({ ok: true, binaryFilesSkipped: true });
+        } finally {
+            if (previousHome === undefined) delete process.env.HOME;
+            else process.env.HOME = previousHome;
+            await rm(fakeHome, { recursive: true, force: true });
+        }
     });
 
     it('skips byte-oriented regex hits that have no valid UTF-16 character range', async () => {
         await writeFile(join(root, 'unicode.txt'), 'é needle\n');
         expect(await handler({ rootPath: root, query: '(?-u:\\xA9)', regex: true }))
-            .toEqual({ ok: true, files: [], coverage: 'partial', hasMore: false });
+            .toEqual({ ok: true, files: [], coverage: 'partial', hasMore: false, binaryFilesSkipped: true });
     });
 
     it('enforces root policy, rejects caller argv, and propagates cancellation', async () => {
@@ -247,4 +309,188 @@ describe('workspace file content search through the registered daemon owner', ()
         // Workspace operations are Machine-owned, not Session transcript authority.
         expect(resolveSocketRpcSessionAuthorization(RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH)).toBeNull();
     });
+
+    it('runs ripgrep with bounded threads and background scheduling priority', async () => {
+        await writeFile(join(root, 'sample.txt'), 'needle\n');
+        const spy = vi.spyOn(ripgrep, 'run');
+        const response = await handler({ rootPath: root, query: 'needle' });
+        expect(response).toMatchObject({ ok: true, files: [{ path: 'sample.txt' }] });
+        expect(spy).toHaveBeenCalledTimes(1);
+        const [args, options] = spy.mock.calls[0]!;
+        const threadsIdx = args.indexOf('--threads');
+        expect(threadsIdx).toBeGreaterThanOrEqual(0);
+        const threadCount = Number(args[threadsIdx + 1]);
+        expect(threadCount).toBeGreaterThanOrEqual(1);
+        expect(threadCount).toBeLessThanOrEqual(2);
+        expect(options).toMatchObject({ scheduling: 'background' });
+    });
+
+    it('lets two Sessions (or App and Agent) of one person search the same project together and both get full answers', async () => {
+        const project = join(root, 'shared-project');
+        await mkdir(project, { recursive: true });
+        await writeFile(join(project, 'alpha.txt'), 'alpha-needle\n');
+        await writeFile(join(project, 'beta.txt'), 'beta-needle\n');
+
+        const admission = (sessionActionOrigin?: {
+            v: 1;
+            caller: { kind: 'session'; sessionId: string; starterDepth: number; turnDepth: number };
+            sourceTurnId: string;
+            callerPermissionMode: null;
+            requestId: string;
+        }) => ({
+            signal: new AbortController().signal,
+            machineAdmission: {
+                actorAccountId: 'person-a',
+                custodianAccountId: 'owner',
+                machineId: 'machine-1',
+                installationId: 'install-1',
+                role: 'use' as const,
+                encryptionMode: 'plain' as const,
+            },
+            ...(sessionActionOrigin ? { sessionActionOrigin } : {}),
+        });
+
+        const [sessionOne, sessionTwo, appSearch] = await Promise.all([
+            handler({ rootPath: project, query: 'alpha-needle' }, admission({
+                v: 1, caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'turn-1', callerPermissionMode: null, requestId: 'req-1',
+            })),
+            handler({ rootPath: project, query: 'beta-needle' }, admission({
+                v: 1, caller: { kind: 'session', sessionId: 'session-2', starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'turn-1', callerPermissionMode: null, requestId: 'req-2',
+            })),
+            handler({ rootPath: project, query: 'alpha-needle' }, admission()),
+        ]);
+
+        expect(sessionOne).toMatchObject({ ok: true, coverage: 'complete', files: [{ path: 'alpha.txt' }] });
+        expect(sessionTwo).toMatchObject({ ok: true, coverage: 'complete', files: [{ path: 'beta.txt' }] });
+        expect(appSearch).toMatchObject({ ok: true, coverage: 'complete', files: [{ path: 'alpha.txt' }] });
+    }, 20_000);
+
+    it.skipIf(process.platform === 'win32')('supersedes an in-flight real rg child only for a repeated call from the same Agent turn on the same root', async () => {
+        const project = join(root, 'turn-project');
+        await mkdir(project, { recursive: true });
+        await writeFile(join(project, 'fast.txt'), 'fresh-needle\n');
+        const fifo = join(project, 'stall.fifo');
+        execFileSync('mkfifo', [fifo]);
+
+        const spawnedPids: number[] = [];
+        let stallNextLaunch = true;
+        const observedSource = {
+            ...localWorkspaceSource,
+            toolLaunch: async (request: Parameters<typeof localWorkspaceSource.toolLaunch>[0]) => {
+                if (request.tool === 'ripgrep' && stallNextLaunch) {
+                    return localWorkspaceSource.toolLaunch({ ...request, args: request.args.slice(0, -1).concat(fifo) });
+                }
+                return localWorkspaceSource.toolLaunch(request);
+            },
+            spawn: (request: Parameters<typeof localWorkspaceSource.spawn>[0]) => {
+                const child = localWorkspaceSource.spawn(request);
+                if (typeof child.pid === 'number') spawnedPids.push(child.pid);
+                return child;
+            },
+        };
+        const isPidAlive = (pid: number): boolean => {
+            try { process.kill(pid, 0); return true; } catch { return false; }
+        };
+        const turnContext = (sessionId: string, sourceTurnId: string, signal = new AbortController().signal) => ({
+            signal,
+            machineAdmission: {
+                actorAccountId: 'person-a',
+                custodianAccountId: 'owner',
+                machineId: 'machine-1',
+                installationId: 'install-1',
+                role: 'use' as const,
+                encryptionMode: 'plain' as const,
+            },
+            sessionActionOrigin: {
+                v: 1 as const,
+                caller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 },
+                sourceTurnId,
+                callerPermissionMode: null,
+                requestId: `req-${sessionId}-${sourceTurnId}`,
+            },
+        });
+
+        const otherSessionController = new AbortController();
+        let firstOutcome: Promise<{ value?: unknown; error?: unknown }> | undefined;
+        let otherSessionOutcome: Promise<{ value?: unknown; error?: unknown }> | undefined;
+        try {
+            const first = runWithWorkspaceSource(observedSource, () =>
+                handler({ rootPath: project, query: 'never-matches' }, turnContext('session-1', 'turn-1')));
+            firstOutcome = first.then((value: unknown) => ({ value }), (error: unknown) => ({ error }));
+            await vi.waitFor(() => { expect(spawnedPids.length).toBeGreaterThanOrEqual(1); }, { timeout: 5_000 });
+            const firstPid = spawnedPids[0]!;
+            expect(isPidAlive(firstPid)).toBe(true);
+
+            // Second Session of the same person on the same project is NOT cancelled by session-1.
+            const otherSession = runWithWorkspaceSource(observedSource, () =>
+                handler({ rootPath: project, query: 'never-matches' }, turnContext('session-2', 'turn-1', otherSessionController.signal)));
+            otherSessionOutcome = otherSession.then((value: unknown) => ({ value }), (error: unknown) => ({ error }));
+            await vi.waitFor(() => { expect(spawnedPids.length).toBeGreaterThanOrEqual(2); }, { timeout: 5_000 });
+            const otherSessionPid = spawnedPids[1]!;
+            expect(isPidAlive(firstPid)).toBe(true);
+            expect(isPidAlive(otherSessionPid)).toBe(true);
+
+            // Repeated call from the exact same Agent turn (session-1 + turn-1) ends first real rg child.
+            stallNextLaunch = false;
+            const second = await runWithWorkspaceSource(observedSource, () =>
+                handler({ rootPath: project, query: 'fresh-needle' }, turnContext('session-1', 'turn-1')));
+            expect(second).toMatchObject({ ok: true, files: [{ path: 'fast.txt' }] });
+            expect(await firstOutcome).toMatchObject({ error: { name: 'AbortError' } });
+            await vi.waitFor(() => { expect(isPidAlive(firstPid)).toBe(false); }, { timeout: 2_000 });
+            // session-2 of the same person is still alive until its own caller cancels it.
+            expect(isPidAlive(otherSessionPid)).toBe(true);
+
+            otherSessionController.abort();
+            expect(await otherSessionOutcome).toMatchObject({ error: { name: 'AbortError' } });
+            await vi.waitFor(() => { expect(isPidAlive(otherSessionPid)).toBe(false); }, { timeout: 2_000 });
+        } finally {
+            otherSessionController.abort();
+            await firstOutcome;
+            await otherSessionOutcome;
+            for (const pid of spawnedPids) {
+                try { process.kill(pid, 'SIGKILL'); } catch { /* already exited */ }
+            }
+        }
+    }, 20_000);
+
+    it.skipIf(process.platform === 'win32')('terminates a real rg child process within 2 seconds when context.deadlineAtMs expires', async () => {
+        const stalled = join(root, 'stalled-deadline');
+        await mkdir(stalled, { recursive: true });
+        const fifo = join(stalled, 'stall.fifo');
+        execFileSync('mkfifo', [fifo]);
+
+        let childPid: number | undefined;
+        const observedSource = {
+            ...localWorkspaceSource,
+            toolLaunch: (request: Parameters<typeof localWorkspaceSource.toolLaunch>[0]) => {
+                if (request.tool === 'ripgrep') {
+                    return localWorkspaceSource.toolLaunch({ ...request, args: request.args.slice(0, -1).concat(fifo) });
+                }
+                return localWorkspaceSource.toolLaunch(request);
+            },
+            spawn: (request: Parameters<typeof localWorkspaceSource.spawn>[0]) => {
+                const child = localWorkspaceSource.spawn(request);
+                childPid = child.pid;
+                return child;
+            },
+        };
+        const isPidAlive = (pid: number): boolean => {
+            try { process.kill(pid, 0); return true; } catch { return false; }
+        };
+
+        const startedAt = Date.now();
+        try {
+            await expect(runWithWorkspaceSource(observedSource, () => handler(
+                { rootPath: stalled, query: 'never-matches' },
+                { signal: new AbortController().signal, deadlineAtMs: Date.now() + 250 },
+            ))).rejects.toMatchObject({ name: 'AbortError' });
+            expect(Date.now() - startedAt).toBeLessThan(2_000);
+            expect(childPid).toBeTypeOf('number');
+            await vi.waitFor(() => { expect(isPidAlive(childPid!)).toBe(false); }, { timeout: 2_000 });
+        } finally {
+            if (childPid !== undefined) {
+                try { process.kill(childPid, 'SIGKILL'); } catch { /* already exited */ }
+            }
+        }
+    }, 15_000);
 });

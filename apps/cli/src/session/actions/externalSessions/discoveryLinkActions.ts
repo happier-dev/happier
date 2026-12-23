@@ -136,6 +136,9 @@ export async function executeExternalSessionCandidatesListAction(
             source,
             candidates: res.candidates,
             sourceKeyOwner,
+            ...(options.cloudRead?.accountEncryptionCurrentness
+                ? { accountEncryptionCurrentness: options.cloudRead.accountEncryptionCurrentness }
+                : {}),
             ...(options.signal ? { signal: options.signal } : {}),
         });
         logger.debug('[externalSessions.actions.candidates] list finished', {

@@ -321,7 +321,7 @@ export const WORKFLOW_STARTERS = [
   },
   "agentSteps": 0,
   "actions": 4,
-  "waitsForYou": true
+  "waitsForYou": false
  },
  {
   "key": "weekly-dependency-check",

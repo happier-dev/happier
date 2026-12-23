@@ -145,5 +145,6 @@ export function useYourWidgetLayoutFragments(account: WidgetCommandTarget | null
     ], [manage]);
     const current = inventory !== null && inventory.serverId === serverId && inventory.accountId === accountId;
     const status: AccountInventoryStatus = current || scope === null ? 'ready' : refused === scope ? 'failed' : 'loading';
-    return { fragments: current ? inventory.fragments : EMPTY_FRAGMENTS, status, retry: refresh, actionsFor };
+    const fragments = current && inventory.fragments.length > 0 ? inventory.fragments : EMPTY_FRAGMENTS;
+    return { fragments, status, retry: refresh, actionsFor };
 }

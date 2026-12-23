@@ -8,5 +8,21 @@
   "machineLima.presentation.qemu_unavailable": "QEMU non disponibile",
   "machineLima.presentation.qemu_driver_unavailable": "QEMU non disponibile",
   "machineLima.presentation.vz_driver_unavailable": "Virtualizzazione non disponibile",
-  "machineLima.presentation.agent_session_memory_too_small": "Memoria insufficiente per una sessione dell’agente. Scegli almeno {minimumGiB} GiB. Consigliamo {recommendedGiB} GiB."
+  "machineLima.presentation.agent_session_memory_too_small": "Memoria insufficiente per una sessione dell’agente. Scegli almeno {minimumGiB} GiB. Consigliamo {recommendedGiB} GiB.",
+  "plugins.machine.lima.actions.prepare-build": "Crea una base preconfigurata Lima",
+  "plugins.machine.lima.actions.prepare-inspect": "Ispeziona una base preconfigurata Lima",
+  "plugins.machine.lima.actions.prepare-destroy": "Elimina una base preconfigurata Lima",
+  "plugins.machine.lima.actions.install": "Installa Lima",
+  "plugins.machine.lima.actions.check": "Verifica la disponibilità di Lima",
+  "plugins.machine.lima.actions.options": "Consulta le opzioni di avvio di Lima",
+  "plugins.machine.lima.actions.acquire": "Alloca un’istanza guest Lima",
+  "plugins.machine.lima.actions.reconcile": "Recupera l’istanza guest Lima specifica",
+  "plugins.machine.lima.actions.bootstrap": "Individua il trasporto privato per il bootstrap di Lima",
+  "plugins.machine.lima.actions.inspect": "Ispeziona un’istanza guest Lima",
+  "plugins.machine.lima.actions.resize": "Ridimensiona un’istanza guest Lima",
+  "plugins.machine.lima.actions.power": "Gestisci l’alimentazione di un’istanza guest Lima",
+  "plugins.machine.lima.actions.destroy": "Elimina l’istanza guest Lima specifica",
+  "plugins.machine.lima.actions.exec": "Esegui l’I/O di bootstrap privato di Lima",
+  "plugins.machine.lima.actions.stream": "Apri un canale privato verso l’istanza guest Lima",
+  "plugins.machine.lima.actions.put-file": "Scrivi un file di bootstrap privato di Lima"
 }

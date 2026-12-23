@@ -38,6 +38,7 @@ await import('./NewAppDeploySteps');
 const { newAppDialogPresentation } = await import('./newAppPresentation');
 const { CustomModal } = await import('@/modal/components/CustomModal');
 const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
+const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
@@ -175,6 +176,12 @@ describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card
       // A Compose app has no branch to name, so the running head says what went where.
       await settle(() => expect(screen.getTextContent()).toContain(t('newApp.deploy.liveDeploying', { name: 'storefront' })));
       expect(screen.getTextContent()).toContain(t('newApp.deploy.setupTitle', { name: 'Production', target: 'tester.local' }));
+      // While it runs the footer says Close and Cancel deploy, not Done (R6-LIVE N1).
+      await settle(() => expect(shown('newApp.deploy.live.cancel')).not.toBeNull());
+      const titles = (id: string) => screen.findAllByType(RoundButton).filter(node => node.props.testID === id).map(node => node.props.title);
+      expect(titles('newApp.deploy.live.cancel')).toEqual([t('projects.deployments.receipt.cancelAnyway')]);
+      expect(titles('project-deployments.draft.done')).toEqual([t('common.close')]);
+      expect(screen.getTextContent()).toContain(t('newApp.keepsGoing'));
       await screen.unmount();
     } finally { account.dispose(); storage.setState(previous); Object.assign(viewport, { width: 1440, height: 900 }); }
   });

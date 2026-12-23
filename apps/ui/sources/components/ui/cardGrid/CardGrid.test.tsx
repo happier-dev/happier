@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -33,6 +33,29 @@ const card = (id: string) => (
 );
 
 describe('CardGrid', () => {
+  it('gives each card room for its words at the text size they are drawn at, dropping columns as text grows', async () => {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const previous = storage.getState();
+    onTestFinished(() => storage.setState(previous, true));
+    const textSize = (uiFontScale: number) => storage.setState({ localSettings: { ...storage.getState().localSettings, uiFontScale } });
+    textSize(1);
+    const seen: number[] = [];
+    const screen = await renderScreen(
+      <CardGrid testID="setup" onColumnCountChange={count => seen.push(count)}>
+        {['a', 'b', 'c'].map(id => <CardGridCell key={id}>{card(id)}</CardGridCell>)}
+      </CardGrid>,
+    );
+    const measured = screen.findAll(node => node.props.testID === 'setup' && typeof node.props.onLayout === 'function')[0]!;
+    // A wide page's content column (1440 window, sidebar open), measured once.
+    await act(async () => measured.props.onLayout({ nativeEvent: { layout: { width: 671, height: 300 } } }));
+    expect(seen.at(-1)).toBe(3);
+    // The person enlarges text: the same width re-resolves without a new layout.
+    await act(async () => textSize(1.5));
+    expect(seen.at(-1)).toBe(2);
+    await act(async () => textSize(2));
+    expect(seen.at(-1)).toBe(1);
+  });
+
   it('finishes collapsed trio rows before placing another trio or pair', async () => {
     const screen = await renderScreen(
       <CardGrid testID="mixed" columns={3}>

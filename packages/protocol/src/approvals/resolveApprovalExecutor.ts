@@ -1,6 +1,6 @@
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
 import { parseRetainedApprovalActionInput } from './approvalActionInput.js';
-import { isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, type ApprovalRequest } from './approvalRequestV1.js';
+import { isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, type ApprovalRequest, type ApprovalRequestV2 } from './approvalRequestV1.js';
 import type { TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
 import { ConfidentialActionInputReviewV1Schema } from './privateSecretContinuationV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -12,9 +12,10 @@ import { isMachinePresetFiniteOperationActionIdV1 } from '../machines/managed/ma
 import { isDeploymentEnvironmentUpdateNativeAdmissionV1, projectDeploymentNativeAdmissionV1 } from '../deployments/deploymentCandidatePublicationV1.js';
 import { isPresentUserHostInvocation } from '../actions/invocationAuthority.js';
 import type { ActionExecutionPlacement } from '../actions/metadata.js';
-import { isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionId } from '../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionId, SESSION_PERMISSION_RESPOND_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { isDaemonIndependentSessionRead } from '../actions/originalExecution.js';
-import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { isDesignWorkArtifactUploadV1 } from '../artifacts/artifactActionsV1.js';
 import { isPluginPermissionGrantRequestActionV1 } from '../plugins/permissions/actions.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 
@@ -28,6 +29,19 @@ export function isTargetApproval(request: ApprovalRequest | TargetActionApproval
   return 'kind' in request && request.kind === 'plugin_target_action';
 }
 
+/** Read the requester and Machine already admitted for this installed invocation. */
+export function readSignedDesignUploadOrigin(origin: ApprovalRequestV2['executionOriginV1']) {
+  const authorization = origin.externalActionExecutionAuthorization;
+  const binding = authorization?.binding;
+  if (!binding || origin.caller.kind !== 'plugin' || binding.actionId !== ACTION_INVOKE_ACTION_ID_V1
+    || binding.contributedActionId !== formatQualifiedPluginActionId({ pluginId: origin.caller.pluginId, localId: origin.caller.contributionLocalId })
+    || origin.accountId !== binding.accountId || origin.serverIdentityId !== binding.serverIdentityId
+    || origin.requestId !== binding.requestId || origin.machineId !== binding.machineId
+    || origin.target?.kind !== 'machine' || binding.target.kind !== 'machine'
+    || origin.target.machineId !== binding.machineId || binding.target.machineId !== binding.machineId) return undefined;
+  return authorization;
+}
+
 /** Location, not admission: the chosen executor still runs ordinary Action admission. */
 export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionApprovalRequestV1): ApprovalExecutor {
   if (isTargetApproval(request)) {
@@ -35,10 +49,10 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
       const origin = request.executionOriginV1;
       // A contextual Machine is not custody of an Account Action's live inputs.
       // An admitted daemon invocation keeps its placement or signed origin.
-      const standaloneCli = origin?.surface === 'cli' && origin.caller.kind === 'host'
+      const standaloneHost = (origin?.surface === 'cli' || origin?.surface === 'mcp') && origin.caller.kind === 'host'
         && !origin.externalActionExecutionAuthorization;
       const daemonMachineId = request.replayPlacement?.machineId.trim()
-        ?? (standaloneCli ? undefined : origin?.machineId?.trim());
+        ?? (standaloneHost ? undefined : origin?.machineId?.trim());
       return { kind: 'live_invocation', ...(daemonMachineId ? { daemonMachineId } : {}) };
     }
     const machineId = request.replayPlacement?.machineId.trim();
@@ -51,6 +65,11 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
   const actionId = request.actionId;
   const spec = getActionSpec(actionId);
   const origin = request.executionOriginV1;
+  if (request.approval?.flow === 'blocking' && origin.surface === 'api'
+    && isDesignWorkArtifactUploadV1(actionId, request.actionArgs)) {
+    const authorization = readSignedDesignUploadOrigin(origin);
+    if (authorization) return { kind: 'live_invocation', daemonMachineId: authorization.binding.machineId };
+  }
   if (ConfidentialActionInputReviewV1Schema.safeParse(readRecord(request.preview).confidentialInputs).success) {
     return { kind: 'live_invocation', ...(origin.machineId ? { daemonMachineId: origin.machineId } : {}) };
   }
@@ -95,6 +114,15 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
     && !origin.machineId && !origin.externalActionExecutionAuthorization && !origin.principalId && !origin.credentialId
     && (origin.surface === 'cli' || origin.surface === 'mcp' || origin.surface === 'ui')) {
     return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };
+  }
+  // An unsigned host MCP answer is a proposal for the person, even with a
+  // contextual Machine. The deciding app uses its existing Session permission
+  // path. The original Artifact retains MCP provenance and exact operands.
+  if (actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1 && request.approval?.flow === 'deferred'
+    && origin.surface === 'mcp' && origin.caller.kind === 'host' && origin.authority === 'account_automation'
+    && origin.accountId && origin.serverIdentityId
+    && !origin.externalActionExecutionAuthorization && !origin.principalId && !origin.credentialId) {
+    return { kind: 'app', placement: 'session' };
   }
   // Workflow model invitations reserve a slot; the Workflow owns Session start.
   // Keep that caller on its daemon, just as Session publications keep theirs.

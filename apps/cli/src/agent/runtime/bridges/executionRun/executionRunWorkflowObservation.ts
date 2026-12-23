@@ -4,7 +4,7 @@ import type {
 } from '@happier-dev/protocol';
 
 import type { ExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
-import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionRuntimeEvent, AgentSessionVerifiedImageInput } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 
@@ -20,6 +20,12 @@ export type ExecutionRunWorkflowObservation =
       runId: string;
       localInputId: string;
       acceptedAtMs: number;
+    }>
+  | Readonly<{
+      kind: 'turn_started';
+      runId: string;
+      localInputId: string;
+      turnId: string;
     }>
   | Readonly<{
       kind: 'provider_resume_identity';
@@ -43,7 +49,11 @@ export type ExecutionRunWorkflowObservationSink = Readonly<{
   /** Host-authored identity from the admitted Workflow invocation owner. */
   workflowRunId?: string;
   commit(observation: ExecutionRunWorkflowObservation): Promise<void>;
+  /** One host-private read of the images already selected for this input. */
+  openInputImages?: (signal: AbortSignal) => Promise<readonly ExecutionRunWorkflowInputImage[]>;
 }>;
+
+export type ExecutionRunWorkflowInputImage = AgentSessionVerifiedImageInput & Readonly<{ id: string }>;
 
 export type ExecutionRunWorkflowObservationBinding = Readonly<{
   workflowRunId?: string;
@@ -64,6 +74,22 @@ export function projectExecutionRunWorkflowInputAcceptance(
     controller,
     () => binding.sink.commit({
       kind: 'input_accepted', runId, localInputId: binding.localInputId, acceptedAtMs: event.emittedAtMs,
+    }),
+  );
+}
+
+/** A steered or merely accepted input does not establish a new native turn. */
+export function projectExecutionRunWorkflowTurnStart(
+  controller: ExecutionRunBackendController,
+  runId: string,
+  event: Pick<Extract<AgentSessionRuntimeEvent, { kind: 'turn-start' }>, 'startingInputId' | 'turnId'>,
+): void {
+  const binding = controller.workflowObservation;
+  if (controller.cancelled || !binding || event.startingInputId !== binding.localInputId) return;
+  controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
+    controller,
+    () => binding.sink.commit({
+      kind: 'turn_started', runId, localInputId: binding.localInputId, turnId: event.turnId,
     }),
   );
 }

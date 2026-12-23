@@ -422,7 +422,7 @@ export function createNativeSshBridge(
             if (!isNativeSshBootstrapCapabilityAvailable(capability)) {
                 throw new Error(capability.unavailableReason ?? 'native_ssh_unavailable');
             }
-            const credentials = readNativeSshTaskCredentials(parsedSpec);
+            const credentials = await readNativeSshTaskCredentials(parsedSpec);
             const dedupeKey = readNativeSshBootstrapDedupeKey(parsedSpec);
             const interruptionKey = readNativeSshBridgeInterruptionKey(parsedSpec);
             const existingTaskId = taskIdByDedupeKey.get(dedupeKey);

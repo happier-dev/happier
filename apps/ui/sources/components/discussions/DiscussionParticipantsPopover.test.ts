@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { createSessionFixture, renderScreen } from '@/dev/testkit';
+import { createMachineFixture, createSessionFixture, renderScreen } from '@/dev/testkit';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { storage } from '@/sync/domains/state/storageStore';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 
-import { DiscussionRosterFaces, resolveDiscussionOwnerTransferAvatar } from './DiscussionParticipantsPopover';
+import {
+  DiscussionAgentsPanel,
+  DiscussionParticipantsPanel,
+  DiscussionParticipantsPopover,
+  DiscussionRosterFaces,
+  resolveDiscussionOwnerTransferAvatar,
+} from './DiscussionParticipantsPopover';
 
 describe('resolveDiscussionOwnerTransferAvatar', () => {
   it('does not retain the Account-specific face for a former transfer candidate', () => {
@@ -50,4 +57,83 @@ it('makes the private participant Agent mark neutral in an open Discussion roste
     await act(async () => setScreenSharingPrivacyActive(false));
     expect(screen.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(1);
   } finally { await screen.unmount(); setScreenSharingPrivacyActive(false); storage.setState(previous); }
+});
+
+it('keeps the People panel idle on agent title and Machine updates while the header and Agents stay current', async () => {
+  const previous = storage.getState();
+  const scope = { serverId: 'roster-cost-home', accountId: 'viewer' };
+  const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) };
+  const sessionId = 'reviewer-session';
+  const machine = createMachineFixture({ id: 'roster-machine' });
+  const publishMachine = (displayName: string, version: number) => storage.getState().applyMachines([
+    { ...machine, seq: version, metadataVersion: version, metadata: { ...machine.metadata!, displayName } },
+  ], false, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+  const publishTitle = (name: string) => {
+    const session = createSessionFixture({ id: sessionId, serverId: scope.serverId,
+      metadata: { name, path: '/review', flavor: 'codex', host: 'tester.local' } });
+    storage.setState(state => ({ sessions: { ...state.sessions, [sessionId]: session } }));
+  };
+  const roster = DiscussionParticipantsListResponseV1Schema.parse({
+    discussionId: 'roster-cost-thread', ownerAccountId: 'owner', access: 'view',
+    grants: [{ principal: { kind: 'account', accountId: 'colleague' }, accessLevel: 'view',
+      createdByAccountId: 'owner', createdAt: 1, display: { name: 'Discussion colleague' } }],
+    participants: [
+      { participant: { kind: 'session', sessionId }, answerPolicy: 'when_addressed', createdAt: 1 },
+      { participant: { kind: 'model', participantSlotId: 'reserved-reviewer' }, sessionId: null,
+        launch: { executionTarget: { serverId: scope.serverId, machineId: machine.id },
+          directory: { kind: 'path', path: '/review' },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+          configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+            permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: {} } },
+        answerPolicy: 'when_addressed', createdAt: 1 },
+    ],
+  });
+  const props = { scope, accountLifetime, discussionId: roster.discussionId, discussionTitle: 'Roster review',
+    serverId: scope.serverId, viewerAccountId: scope.accountId, roster, accountActors: new Map(),
+    presentAccountIds: new Set<string>(), resolveAccountLabel: () => null };
+  let peopleCommits = 0;
+  const people = React.createElement(React.Profiler, { id: 'People', onRender: () => { peopleCommits += 1; } },
+    React.createElement(DiscussionParticipantsPanel, props));
+  const header = React.createElement(DiscussionParticipantsPopover, props);
+  const agents = React.createElement(DiscussionAgentsPanel, { accountLifetime, serverId: scope.serverId, roster,
+    management: null, canManage: false });
+  const view = (panel: React.ReactElement) => React.createElement(InjectedAuthProvider, {
+    credentials: null, children: React.createElement(React.Fragment, null, header, panel),
+  });
+  storage.setState({ profileScope: scope });
+  publishTitle('Initial reviewer');
+  publishMachine('Original workbench', 1);
+  const screen = await renderScreen(view(people));
+  const expectTextIn = (testID: string, text: string) => {
+    const matches = screen.findByTestId(testID)?.findAll(node => node.children.some(child =>
+      typeof child === 'string' && child.includes(text)));
+    expect(matches?.length ?? 0, `${testID} displays ${text}`).toBeGreaterThan(0);
+  };
+  try {
+    expectTextIn('discussion-participants-tab', 'Discussion colleague');
+    expect(screen.findByTestId('discussion-agent-participant-0')).toBeNull();
+    await screen.pressByTestIdAsync('discussion-participants-toggle');
+    expectTextIn('discussion-participants-panel', 'Initial reviewer');
+    expectTextIn('discussion-participants-panel', 'Original workbench');
+
+    const baseline = peopleCommits;
+    await act(async () => { publishTitle('Renamed reviewer'); });
+    const titleCommits = peopleCommits - baseline;
+    expectTextIn('discussion-participants-panel', 'Renamed reviewer');
+    await act(async () => { publishMachine('Renamed workbench', 2); });
+    const machineCommits = peopleCommits - baseline - titleCommits;
+    expectTextIn('discussion-participants-panel', 'Renamed workbench');
+    expectTextIn('discussion-participants-tab', 'Discussion colleague');
+
+    await screen.update(view(agents));
+    expectTextIn('discussion-agents-tab', 'Renamed reviewer');
+    expectTextIn('discussion-agents-tab', 'Renamed workbench');
+    await act(async () => { publishTitle('Current reviewer'); });
+    expectTextIn('discussion-agents-tab', 'Current reviewer');
+    expectTextIn('discussion-participants-panel', 'Current reviewer');
+    expect({ titleCommits, machineCommits }).toEqual({ titleCommits: 0, machineCommits: 0 });
+  } finally {
+    await screen.unmount();
+    storage.setState(previous);
+  }
 });

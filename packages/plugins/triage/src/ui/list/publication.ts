@@ -67,7 +67,11 @@ export function createTriageListPublicationV1() {
           return;
         }
         byKey.set(key, item);
-        structureChanged ||= !sameTriagePreviewAddressV1(previous.row.preview, item.row.preview)
+        const previousPreview = previous.row.preview;
+        const itemPreview = item.row.preview;
+        structureChanged ||= !sameTriagePreviewAddressV1(previousPreview, itemPreview)
+          || previousPreview?.nativeHead !== itemPreview?.nativeHead
+          || (itemPreview?.nativeHead !== undefined && previousPreview?.headSha !== itemPreview.headSha)
           || previous.row.sourceInstanceId !== item.row.sourceInstanceId
           || previous.row.detailKind !== item.row.detailKind || previous.row.detail !== item.row.detail
           || (previous.signal === null) !== (item.signal === null)

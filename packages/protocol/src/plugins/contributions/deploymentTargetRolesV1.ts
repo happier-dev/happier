@@ -6,7 +6,7 @@ import { DeploymentHostedCredentialPinV1Schema, DeploymentIdentifierV1Schema as 
 import { DeploymentPlatformSourceIntentV1Schema, DeploymentGitIntegrationSourceIntentV1Schema, DeploymentSecretBindingSourceV1Schema, DeploymentSourceMethodV1Schema, EnvironmentVariableBindingV1Schema } from '../../deployments/storedAppInputV1.js';
 import { DeploymentOwnedTelemetryDestinationsV1Schema, DeploymentTargetOwnedVariableV1Schema } from './deploymentTargetVariablesV1.js';
 export * from './deploymentTargetVariablesV1.js';
-import { DeploymentEffectStateV1Schema, DeploymentStepV1Schema, DeploymentReceiptOperationV1Schema } from '../../deployments/deploymentStateV1.js';
+import { DeploymentEffectStateV1Schema, DeploymentStateV1Schema, DeploymentStepV1Schema, DeploymentReceiptOperationV1Schema } from '../../deployments/deploymentStateV1.js';
 import { ScmHostingRepositoryIdentityV1Schema } from '../../scm/hostingRepositoryIdentity.js';
 import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { ScmBranchSourceRefSchema } from '../../scm/remoteNormalization.js';
@@ -273,6 +273,73 @@ export const DeploymentTargetUploadDeployInputV1Schema = lazyZodSchema(() => z.e
 }));
 export const DeploymentTargetObserveInputV1Schema: typeof DeploymentTargetLifecycleInputV1Schema = DeploymentTargetLifecycleInputV1Schema;
 export const DeploymentTargetCancelInputV1Schema: typeof DeploymentTargetLifecycleInputV1Schema = DeploymentTargetLifecycleInputV1Schema;
+/** One visible PR reference for keyed batch native preview lookup. */
+export const DeploymentTargetFindPreviewPullRequestRefV1Schema = lazyZodSchema(() => z.strictObject({
+    /** Opaque caller result key (e.g. durable PR ID). */
+    key: id,
+    pullRequestNumber: z.optional(z.number().check(z.int(), z.positive())),
+    headBranch: z.optional(ScmBranchSourceRefSchema),
+    headSha: z.optional(ScmCommitOidSchema),
+    url: z.optional(publicUrl),
+}));
+export type DeploymentTargetFindPreviewPullRequestRefV1 = z.infer<typeof DeploymentTargetFindPreviewPullRequestRefV1Schema>;
+
+/** Read-only lookup of provider-created preview deployment(s) matching one or many reviewed PR/branch commits. */
+export const DeploymentTargetFindPreviewInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetDataInputV1Schema, {
+    repository: ScmHostingRepositoryIdentityV1Schema,
+    pullRequestNumber: z.optional(z.number().check(z.int(), z.positive())),
+    headBranch: z.optional(ScmBranchSourceRefSchema),
+    headSha: z.optional(ScmCommitOidSchema),
+    pullRequests: z.optional(z.array(DeploymentTargetFindPreviewPullRequestRefV1Schema).check(z.minLength(1))),
+}).check(z.refine(
+    input => input.pullRequests !== undefined || (input.headBranch !== undefined && input.headSha !== undefined),
+    { message: 'findPreview requires pullRequests or headBranch and headSha.' },
+)));
+export type DeploymentTargetFindPreviewInputV1 = z.infer<typeof DeploymentTargetFindPreviewInputV1Schema>;
+export const DeploymentTargetFindPreviewInputV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetFindPreviewInputV1Schema);
+
+export const DeploymentTargetFindPreviewMatchV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+    z.strictObject({
+        v: z.literal(1),
+        kind: z.literal('matched'),
+        providerDeploymentId: id,
+        url: publicUrl,
+        state: z.optional(DeploymentStateV1Schema),
+    }),
+    z.strictObject({
+        v: z.literal(1),
+        kind: z.literal('unmatched'),
+    }),
+]));
+export type DeploymentTargetFindPreviewMatchV1 = z.infer<typeof DeploymentTargetFindPreviewMatchV1Schema>;
+
+export const DeploymentTargetFindPreviewResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+    z.strictObject({
+        v: z.literal(1),
+        kind: z.literal('matched'),
+        providerDeploymentId: id,
+        url: publicUrl,
+        state: z.optional(DeploymentStateV1Schema),
+    }),
+    z.strictObject({
+        v: z.literal(1),
+        kind: z.literal('unmatched'),
+    }),
+    z.strictObject({
+        v: z.literal(1),
+        kind: z.literal('batch'),
+        results: z.array(z.strictObject({
+            key: id,
+            result: DeploymentTargetFindPreviewMatchV1Schema,
+        })),
+    }),
+    z.strictObject({
+        v: z.literal(1),
+        kind: z.literal('needs_git_access'),
+    }),
+]));
+export type DeploymentTargetFindPreviewResultV1 = z.infer<typeof DeploymentTargetFindPreviewResultV1Schema>;
+export const DeploymentTargetFindPreviewResultV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetFindPreviewResultV1Schema);
 export const DeploymentTargetTeardownInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1Schema, {
     ownedTelemetryDestinations: z.optional(DeploymentOwnedTelemetryDestinationsV1Schema),
 }));
@@ -281,6 +348,7 @@ const logsInput = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1S
 }));
 const runtimeLogsInput = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1Schema, {
     cursor: z.optional(ManagedServiceNativeLogCursorV1Schema), service: z.optional(MachineDeploymentServiceIdentityV1Schema),
+    follow: z.optional(z.boolean()),
 }));
 export const DeploymentTargetLogsResultV1ProtocolSchema = projectZodProtocolSchema(ManagedServiceNativeLogResultV1Schema);
 export const DeploymentTargetPriorDeploymentRefV1Schema = lazyZodSchema(() => z.strictObject({
@@ -323,6 +391,7 @@ export const DeploymentTargetRuntimeRoleInputSchemasV1: {
     readonly deploy: typeof DeploymentTargetDeployInputV1Schema;
     readonly uploadDeploy: typeof DeploymentTargetUploadDeployInputV1Schema;
     readonly observe: typeof DeploymentTargetObserveInputV1Schema;
+    readonly findPreview: typeof DeploymentTargetFindPreviewInputV1Schema;
     readonly cancel: typeof DeploymentTargetCancelInputV1Schema;
     readonly rollback: typeof DeploymentTargetRollbackInputV1Schema;
     readonly promote: typeof DeploymentTargetPromoteInputV1Schema;
@@ -338,7 +407,7 @@ export const DeploymentTargetRuntimeRoleInputSchemasV1: {
 } = {
     create: DeploymentTargetCreateInputV1Schema, inspect: DeploymentTargetInspectInputV1Schema, link: DeploymentTargetLinkRoleInputV1Schema,
     deploy: DeploymentTargetDeployInputV1Schema, uploadDeploy: DeploymentTargetUploadDeployInputV1Schema,
-    observe: DeploymentTargetObserveInputV1Schema, cancel: DeploymentTargetCancelInputV1Schema,
+    observe: DeploymentTargetObserveInputV1Schema, findPreview: DeploymentTargetFindPreviewInputV1Schema, cancel: DeploymentTargetCancelInputV1Schema,
     rollback: DeploymentTargetRollbackInputV1Schema, promote: DeploymentTargetPromoteInputV1Schema,
     teardown: DeploymentTargetTeardownInputV1Schema,
     'logs.build': logsInput, 'logs.runtime': runtimeLogsInput,
@@ -388,6 +457,7 @@ export const DeploymentTargetRoleInputProtocolSchemasV1 = {
     deploy: projectZodProtocolSchema(DeploymentTargetDeployInputV1Schema),
     uploadDeploy: projectZodProtocolSchema(DeploymentTargetUploadDeployInputV1Schema),
     observe: projectZodProtocolSchema(DeploymentTargetObserveInputV1Schema),
+    findPreview: DeploymentTargetFindPreviewInputV1ProtocolSchema,
     cancel: projectZodProtocolSchema(DeploymentTargetCancelInputV1Schema),
     rollback: projectZodProtocolSchema(DeploymentTargetRollbackInputV1Schema),
     promote: projectZodProtocolSchema(DeploymentTargetPromoteInputV1Schema),

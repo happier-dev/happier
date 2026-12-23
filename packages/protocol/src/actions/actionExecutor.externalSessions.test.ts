@@ -173,6 +173,7 @@ describe('createActionExecutor (public External Session actions)', () => {
       input: { sessionId: 'session-1' },
       pluginId: 'author.example',
       signal,
+      context: expect.objectContaining({ surface: 'plugin', actionCaller: { kind: 'plugin', pluginId: 'author.example' } }),
     });
   });
 
@@ -210,6 +211,7 @@ describe('createActionExecutor (public External Session actions)', () => {
       actionId,
       input,
       pluginId: 'author.example',
+      context: expect.objectContaining({ surface: 'plugin', actionCaller: { kind: 'plugin', pluginId: 'author.example' } }),
     });
   });
 

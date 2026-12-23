@@ -1,10 +1,13 @@
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
-import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+// The installation identity schema accepts only canonical unpadded base64url, as the recipient projection writes it.
+import { encodeBase64 as encodeProtocolBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { MachineAccessClassV1, MachineAdmission, SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { resourceContentMatchesMode } from '@/app/machines/machineAccess';
+import { projectMachineInstallationRecipient } from '@/app/machines/installationProof';
 import type { Tx } from '@/storage/inTx';
 
 /** Only a Home-verified signed binding may reach these retained-admission readers. */
@@ -23,6 +26,8 @@ export function hasAdmittedExternalActionHandoffScope(binding: ExternalActionExe
             || binding.sessionActionSource.installationId !== handoff.sourceInstallationId)) return false;
     return true;
 }
+
+type MachineAdmissionRole = Extract<MachineAdmission, { kind: 'admitted' }>['role'];
 
 export const ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT = withMachineContentSelect({
     accountId: true, installationId: true, revokedAt: true, replacedByMachineId: true,
@@ -46,11 +51,13 @@ export function projectAdmittedExternalActionMachineFromRow(
     machineId: string,
     installationId: string | undefined,
     retained?: SocketRpcMachineAdmissionContextV1,
+    /** The role a signed root admitted on a Machine other than its own. */
+    admittedPeerRole?: MachineAdmissionRole,
 ): (Extract<MachineAdmission, { kind: 'admitted' }> & Readonly<{ accessClass: MachineAccessClassV1 }>) | null {
     const mode = machine && resolveEffectiveAccountEncryptionModeFromAccountRow(machine.account);
     const boundRole = machine && machineId === binding.machineId
         ? binding.admittedMachineRole ?? (machine.accountId === binding.accountId ? 'manage' : 'use')
-        : undefined;
+        : admittedPeerRole;
     if (!machine?.installationId || installationId !== undefined && machine.installationId !== installationId
         || classifyMachineAvailabilityState(machine) !== 'available'
         || !mode || mode.status !== 'ready' || !resourceContentMatchesMode(machine, mode.mode)
@@ -75,7 +82,8 @@ export function projectAdmittedExternalActionHandoffMachineFromRow(
     const handoff = binding.handoffAdmission!;
     const installationId = machineId === handoff.sourceMachineId ? handoff.sourceInstallationId
         : machineId === handoff.targetMachineId ? handoff.targetInstallationId : null;
-    return installationId ? projectAdmittedExternalActionMachineFromRow(machine, binding, machineId, installationId, retained) : null;
+    return installationId ? projectAdmittedExternalActionMachineFromRow(machine, binding, machineId, installationId, retained,
+        machineId === handoff.targetMachineId ? handoff.targetMachineRole : undefined) : null;
 }
 
 /** Installation identity remains live; requester permission was decided at the original admission. */
@@ -86,10 +94,45 @@ export async function readAdmittedExternalActionHandoffMachineInTx(
     retained?: SocketRpcMachineAdmissionContextV1,
 ): Promise<(Extract<MachineAdmission, { kind: 'admitted' }> & Readonly<{ accessClass: MachineAccessClassV1 }>) | null> {
     if (!hasAdmittedExternalActionHandoffScope(binding)) return null;
-    const handoff = binding.handoffAdmission!;
-    const installationId = machineId === handoff.sourceMachineId ? handoff.sourceInstallationId
-        : machineId === handoff.targetMachineId ? handoff.targetInstallationId : null;
-    return installationId ? readAdmittedExternalActionMachineInTx(reader, binding, machineId, installationId, retained) : null;
+    const machine = await reader.machine.findUnique({
+        where: { id: machineId }, select: ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT,
+    }).then(decodeMachineStoredContent);
+    return projectAdmittedExternalActionHandoffMachineFromRow(machine, binding, machineId, retained);
+}
+
+/**
+ * The one read of a handoff phase's admitted peer. It also returns the peer's published installation
+ * keys, which the TARGET workspace capture is sealed to, so issuing that phase needs no second Machine read.
+ */
+export async function readAdmittedExternalActionHandoffPeerInTx(
+    reader: Tx,
+    binding: ExternalActionExecutionAuthorizationBindingV1,
+    machineId: string,
+) {
+    const row = await reader.machine.findUnique({ where: { id: machineId }, select: { ...ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT,
+        installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true } }).then(decodeMachineStoredContent);
+    const machine = projectAdmittedExternalActionHandoffMachineFromRow(row, binding, machineId);
+    return machine && row ? { machine, installation: row } : null;
+}
+
+/** The TARGET as its workspace capture preflight carries it: Home's one admission and the requester's custody class. */
+export function projectExternalActionHandoffWorkspaceTargetAdmission(
+    machine: Extract<MachineAdmission, { kind: 'admitted' }>,
+    installation: Readonly<{ installationPublicKey: Uint8Array | null; installationXWingPublicKey: Uint8Array | null; installationBinding: unknown }>,
+    accessClass: MachineAccessClassV1,
+): ExternalActionHandoffWorkspaceTargetAdmissionV1 | undefined {
+    if (!installation.installationPublicKey) return undefined;
+    const { actorAccountId, custodianAccountId, machineId, installationId, role, encryptionMode } = machine;
+    const installationRecipient = projectMachineInstallationRecipient(installation);
+    return {
+        machineAdmission: { actorAccountId, custodianAccountId, machineId, installationId, role, encryptionMode, effectiveAccessClass: accessClass },
+        // The same owner rule as admission: the custodian's own Machine; any other actor uses it by grant.
+        ownership: actorAccountId === custodianAccountId ? 'owned' : 'foreign',
+        accessClass,
+        destinationInstallation: { machineId, installationId,
+            installationPublicKey: encodeProtocolBase64(installation.installationPublicKey, 'base64url') },
+        ...(installationRecipient ? { installationRecipient } : {}),
+    };
 }
 
 /** The admitted scope owner supplies captured installation identity when present; this reader never re-admits grants. */

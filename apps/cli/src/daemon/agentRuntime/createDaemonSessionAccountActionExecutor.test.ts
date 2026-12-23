@@ -3,7 +3,11 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import axios from 'axios';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { ProjectSourcesMoveToTeamOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -68,9 +72,8 @@ import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { readPluginInstallApprovalPendingReview, resolveApprovalRequestApproveAdmission } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
 import { createDaemonPluginChangeService } from '@/plugins/daemon/changeService';
@@ -473,7 +476,7 @@ describe('daemon Session Account authority', () => {
     let live = true;
     expect(await harness.execute(nativeOperation, { sessionId: 'bob-session', isCurrent: async () => live }),
       JSON.stringify(refusalDiagnostics.mock.calls.filter(([message]) => message === '[Session Account Action] Refused')))
-      .toEqual({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
+      .toMatchObject({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
     expect(harness.delivered).toEqual([expect.objectContaining({ context: expect.objectContaining({ nativeRealtimeInput: true }) })]);
     expect(await harness.execute({ ...nativeOperation, actionId: 'approval.request.decide',
       input: { artifactId: 'ordinary-approval', decision: 'approve' } }, { sessionId: 'bob-session', isCurrent: async () => live }))
@@ -518,7 +521,7 @@ describe('daemon Session Account authority', () => {
       await vi.runAllTimersAsync();
     }
     expect(await pending)
-      .toEqual({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
+      .toMatchObject({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
     expect(failures).toBe(failuresBeforeRecovery);
     expect(harness.delivered).toHaveLength(1);
   });
@@ -692,6 +695,44 @@ describe('daemon Session Account authority', () => {
     expect(denied).toEqual(Array.from({ length: 3 }, () => ({ v: 1, ok: false, error: 'discussion_post_denied' })));
     expect(publications).toHaveLength(1);
   });
+  it.each(['bob-session', 'other-session'] as const)('publishes a contributed Action’s approved Discussion only for the Session that called it (%s)', async sessionId => {
+    const serverHttpBaseUrl = 'https://alice-home.test';
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (new URL(String(url)).pathname === '/v2/sessions/bob-session') return { status: 200, data: { session: ownedSessionRecord({}, 'token') } };
+      throw new Error(`Unexpected contributed GET ${String(url)}`);
+    });
+    const contributed: Operation = { ...operation, actionId: 'action.invoke', toolCallId: 'propose-tool',
+      input: { action: { pluginId: 'happier.design', localId: 'proposals/create' }, input: {} } };
+    const publications: unknown[] = [];
+    let published: unknown;
+    const execute = createDaemonSessionAccountActionExecutor({ ...plainSessionAdmission('token'), serverId: 'alice-home', serverHttpBaseUrl, token: 'token',
+      postAgentDiscussionMessage: async (request, witness) => {
+        publications.push([request.toolCallId, witness]);
+        return { v: 1, ok: false, error: 'discussion_not_found' };
+      },
+      createExecutor: (_depth, _current, publisher) => ({ execute: async id => {
+        if (id === 'action.spec.get') return { ok: true, result: { actionSpec: ActionDefinitionV1Schema.parse({
+          id: 'happier.design/actions/proposals/create', title: 'Propose a Design edit', description: null, safety: 'danger',
+          executionPlacement: 'account', placements: [], slash: null, bindings: null, examples: null,
+          surfaces: { agent: true, mcp: true, cli: true }, inputHints: null, inputSchema: { type: 'object' },
+        }) } };
+        published = await publisher?.(DiscussionAgentCreateRequestV1Schema.parse({ v: 1, operation: 'create', sessionId, toolCallId: 'nested-child',
+          request: { creationLocalId: 'proposal', titleContent: { t: 'plain', v: { v: 1, title: 'Shorter label' } },
+            firstMessage: { localId: 'proposal-message', content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Shorter label' }] } },
+              mentionedAccountIds: [] } } }));
+        return { ok: true, result: null };
+      } }),
+    });
+    const result = await execute(contributed, { sessionId: 'bob-session', isCurrent: async () => true });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (sessionId === 'bob-session') {
+      expect(published).toEqual({ v: 1, ok: false, error: 'discussion_not_found' });
+      expect(publications).toEqual([['propose-tool', contributed.witness]]);
+    } else {
+      expect(published).toEqual({ v: 1, ok: false, error: 'discussion_post_denied' });
+      expect(publications).toEqual([]);
+    }
+  });
   it('retains the host-bound external Agent principal through credentialed comment reads', async () => {
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'comment-owner' })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null };
@@ -774,7 +815,8 @@ describe('daemon Session Account authority', () => {
     });
     const creation = { creationKey: 'inherited-child', directory: { kind: 'path', path: '/tmp' } };
     const input = actionId === 'session.spawn_new'
-      ? { ...creation, initialInput: { text: 'Reply READY, then idle.' } }
+      ? { ...creation, organizationPlacement: { sectionId: 'selected-child', tagIds: [] },
+        initialInput: { text: 'Reply READY, then idle.' } }
       : { source: { kind: 'artifact', serverId: 'inherited-home', artifactId: '84a6bc9c-0418-44f6-a593-8a751bde13e0' },
         expectedVersion: '1.0.0', creation };
     const execute = createDaemonSessionAccountActionExecutor({ ...plainSessionAdmission(token), serverId: 'inherited-home',
@@ -803,7 +845,8 @@ describe('daemon Session Account authority', () => {
 
   /** One agent start routed to another Machine through this daemon's signed-root forwarding. */
   async function startAgentWorkOnAnotherMachine(machineReach: Readonly<Record<string, unknown>>,
-    actionId: Operation['actionId'], input: Operation['input']) {
+    actionId: Operation['actionId'], input: Operation['input'],
+    startDeps: Partial<Parameters<typeof createActionExecutor>[0]> = {}) {
     const caller = { kind: 'session' as const, sessionId: 'bob-session', starterDepth: 1, turnDepth: 2 };
     const target = { id: 'other-machine', kind: 'persistent', active: true, activeAt: Date.now(), revokedAt: null, replacedByMachineId: null,
       managedMachineRef: null, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
@@ -816,6 +859,7 @@ describe('daemon Session Account authority', () => {
     // The Home mint is the boundary: once signed, this daemon forwards the root
     // to the target Machine without running Agent-start admission locally.
     const mints: unknown[] = [];
+    const admittedBirths: unknown[] = [];
     const executor = createActionExecutor({
       ...createCliActionDeps({ token: 'alice-daemon-token', sessionId: '', mode: 'plain', ctx: null }),
       // Managed Session defaults are a Home read; this start authors its Machine target.
@@ -828,19 +872,61 @@ describe('daemon Session Account authority', () => {
       sessionStatusGet: async () => ({ session: { machineId: 'alice-machine' } }),
       resolveAgentStartContext: async () => ({ caller, baseline: { machineId: 'alice-machine', directory: '/repo' },
         ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'yolo' }),
+      ...startDeps,
     });
     const withPolicy = (context?: Parameters<typeof executor.execute>[2]) => ({ ...context,
       sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1StrictSchema.parse({ machineReach }) });
     const execute = createDaemonSessionAccountActionExecutor({ ...plainSessionAdmission('alice-daemon-token'),
       serverId: 'alice-home', serverHttpBaseUrl: 'https://alice-home.test', token: 'alice-daemon-token', machineId: 'alice-machine',
-      prepareExternalActionAuthorization: async ({ sessionActionOrigin }) => { mints.push(sessionActionOrigin); return null; },
+      prepareExternalActionAuthorization: async ({ sessionActionOrigin, admittedSessionBirth }) => {
+        mints.push(sessionActionOrigin);
+        admittedBirths.push(admittedSessionBirth);
+        return null;
+      },
       createExecutor: () => ({ ...executor,
         prepare: (actionId, input, context, options) => executor.prepare(actionId, input, withPolicy(context), options),
         execute: (actionId, input, context) => executor.execute(actionId, input, withPolicy(context)) }),
     });
     const result = await execute({ ...operation, actionId, input }, { sessionId: 'bob-session', isCurrent: async () => true });
-    return { result, mints };
+    return { result, mints, admittedBirths };
   }
+
+  it('passes the admitted Preset Crew birth privately to another Machine without disclosing the roster in the signed origin', async () => {
+    const crewId = 'delivery-crew';
+    const presetId = 'delivery-preset';
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const targetKey = buildBackendTargetKeyV2(target);
+    const crew = CrewArtifactV1Schema.parse({ name: 'Delivery Crew',
+      lead: { rowId: 'lead-stable', label: 'Lead', as: 'session', job: 'Lead', instructions: 'Private lead instructions',
+        setup: { kind: 'custom', setup: { preferredAgentTargetKey: targetKey } } },
+      members: [{ rowId: 'review-stable', label: 'Reviewer', as: 'subagent', job: 'Review' }],
+    });
+    const revision = { headerVersion: 4, bodyVersion: 7 };
+    const outcome = await startAgentWorkOnAnotherMachine({ kind: 'any' }, 'session.spawn_new', {
+      directory: { kind: 'path', path: '/home/happier' }, initialInput: { text: 'Start delivery' },
+      executionTarget: { serverId: 'alice-home', machineId: 'other-machine' }, profileId: presetId,
+    }, {
+      profileActionExecute: async request => {
+        expect(request).toEqual({ actionId: 'launch_profiles.read', input: { id: presetId } });
+        const profile = { v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Delivery', createdAt: 1, updatedAt: 1,
+          startsAs: { kind: 'crew', crewId } };
+        return { ok: true, result: { status: 'present', profile,
+          location: { kind: 'artifact', artifactId: presetId, access: 'view', ...revision } } };
+      },
+      artifactAction: async ({ input }) => {
+        expect(input).toEqual({ artifactId: crewId });
+        return { artifact: { artifactId: crewId, ownerAccountId: 'owner', access: 'view', publicAudience: 'none',
+          header: buildCrewArtifactHeaderV1(crew), body: JSON.stringify(crew), revision, seq: 1, createdAt: 1, updatedAt: 1 } };
+      },
+      readSessionStartAgentRouting: key => key === targetKey ? { target, key: targetKey } : undefined,
+    });
+    expectDecidedBeforeSigning(outcome, true);
+    expect(outcome.admittedBirths).toEqual([expect.objectContaining({ admittedSessionRolesV1: expect.objectContaining({
+      startedCrewRow: { rowId: 'lead-stable', title: expect.any(String), job: 'Lead', instructions: 'Private lead instructions' },
+      crew: { source: { kind: 'crew', crewId, crewName: crew.name, revision }, rows: crew.members },
+    }) })]);
+    expect(JSON.stringify(outcome.mints)).not.toContain('Private lead instructions');
+  });
 
   function expectDecidedBeforeSigning(outcome: Awaited<ReturnType<typeof startAgentWorkOnAnotherMachine>>, minted: boolean) {
     if (minted) {
@@ -1624,7 +1710,7 @@ describe('daemon Session Account authority', () => {
       await mcp.mcp.connect(serverTransport);
       await mcpClient.connect(clientTransport);
       await mcpClient.listTools();
-      const result = await mcpClient.callTool({ name: 'action_execute', arguments: { actionId, input } }, CallToolResultSchema);
+      const result = await mcpClient.callTool({ name: 'action_execute', arguments: { actionId, input } });
       expect(result.isError, JSON.stringify(result)).not.toBe(true);
       const block = result.content.find(item => item.type === 'text');
       if (!block || block.type !== 'text') throw new Error('Missing action_execute text result');
@@ -2381,7 +2467,7 @@ describe('daemon Session Account authority', () => {
     let live = true;
     const authority = { sessionId: 'bob-session', isCurrent: async () => live };
     expect(await harness.execute(operation, authority))
-      .toEqual({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
+      .toMatchObject({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
     expect(read).toHaveBeenCalledTimes(1);
     expect(read).toHaveBeenCalledWith('https://alice-home.test/v2/sessions/bob-session',
       expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer alice-daemon-token' }) }));

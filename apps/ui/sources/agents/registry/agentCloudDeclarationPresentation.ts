@@ -9,6 +9,7 @@ import { t, tLoose } from '@/text';
 import type { AgentUiBehavior } from './registryUiBehavior';
 
 export type AgentCloudControllerProps = Readonly<{
+    hostedByHome?: boolean;
     machineId: string | null;
     machineName?: string | null;
     scope: Readonly<{ serverId: string; accountId: string }> | null;

@@ -9,7 +9,7 @@ import { captureConsoleText, captureStdoutJsonOutput } from '@/testkit/logger/ca
 import { createHappierJsonExecutorFromTextRunner } from '@happier-dev/cli-common/systemTasks';
 import { formatSshCommandFailure, readGuestCliFailureOutput, readSshCommandFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import { sshCommandFailure } from '@/capabilities/systemTasks/ssh/sshCommandFailure';
-import { buildWindowsScheduledTaskLauncherAction } from '@happier-dev/cli-common/service';
+import { buildWindowsScheduledTaskLauncherAction, splitQualifiedWindowsScheduledTaskName, WINDOWS_SERVICE_LAUNCHER_FILE_NAME } from '@happier-dev/cli-common/service';
 import { createWindowsServiceLauncherPeFixture } from '../../../../../scripts/testing/windowsServiceLauncherPeFixture.mjs';
 import type { DaemonServiceFailureFacts } from './failure';
 // Collect the real CLI graph before per-case lifetimes. Cases still re-import it
@@ -49,7 +49,9 @@ it.each([
     { scenario: 'not-installed', platform: 'linux' },
     { scenario: 'foreign-home', platform: 'linux' },
     { scenario: 'late-owner', platform: 'win32' },
+    { scenario: 'late-owner', platform: 'win32', action: 'install' },
     { scenario: 'queued-owner', platform: 'win32' },
+    { scenario: 'queued-owner', platform: 'win32', action: 'restart' },
     { scenario: 'queued-owner', platform: 'darwin' },
     { scenario: 'kickstart-exit', platform: 'darwin' },
     { scenario: 'never-owner', platform: 'linux' },
@@ -103,8 +105,21 @@ it.each([
             let publishOwner = () => {};
             let retireOwner = () => {};
             let launchdBootstrap = false;
+            let systemdUnitName = '';
+            let windowsTask: ReturnType<typeof splitQualifiedWindowsScheduledTaskName> | undefined;
             let windowsTaskToRun = '';
+            const installingWindowsService = platform === 'win32' && action === 'install';
+            const previousExecPath = process.execPath;
             try {
+                if (installingWindowsService) {
+                    // The real install preflight reads the packaged launcher beside the physical CLI.
+                    const runtimeDir = join(homeDir, 'runtime');
+                    const cliExecutable = join(runtimeDir, 'happier.exe');
+                    mkdirSync(runtimeDir, { recursive: true });
+                    writeFileSync(cliExecutable, 'runtime fixture');
+                    writeFileSync(join(runtimeDir, WINDOWS_SERVICE_LAUNCHER_FILE_NAME), createWindowsServiceLauncherPeFixture());
+                    Object.defineProperty(process, 'execPath', { value: cliExecutable });
+                }
                 vi.resetModules();
                 if (scenario === 'starting-process-owner') {
                     // Restrict the genuine procfs directory boundary to this fixture's
@@ -180,6 +195,9 @@ it.each([
                         const starting = (scenario.startsWith('late-owner') || scenario === 'queued-owner') && !publishedOwner;
                         let stdout = stopped ? 'failed' : starting ? 'activating' : 'active';
                         if (command === 'systemctl' && args.includes('show')) {
+                            if (serviceStarted && !args.includes(systemdUnitName)) {
+                                return { status: 1, stderr: Buffer.from('Unit could not be found') };
+                            }
                             stdout = `ActiveState=${stopped ? scenario === 'crash-loop' ? 'activating' : 'failed' : starting ? 'activating' : 'active'}\nSubState=${stopped ? 'auto-restart' : starting ? 'start' : 'running'}\nResult=${stopped ? 'exit-code' : 'success'}\nExecMainStatus=${stopped ? 1 : 0}\nNRestarts=${scenario === 'crash-loop' ? 7 : 0}\n`;
                             if (incidentSequence) {
                                 // systemctl show property sequences: restart's inactive/dead
@@ -195,6 +213,11 @@ it.each([
                         if (command === 'launchctl' && args[0] === 'print') stdout = stopped || (scenario === 'queued-owner' && serviceStarted && !publishedOwner)
                             ? `state = waiting\nruns = ${scenario === 'kickstart-exit' ? 2 : 1}\nlast exit code = 1\n` : 'state = running\nruns = 1\nlast exit code = 1\n';
                         if (command === 'powershell.exe') {
+                            const taskStatusQuery = args.find(arg => arg.includes('Get-ScheduledTaskInfo -TaskPath $taskPath -TaskName $taskName'));
+                            if (taskStatusQuery && windowsTask && (!taskStatusQuery.includes(`$taskPath = "${windowsTask.taskPath}"`)
+                                || !taskStatusQuery.includes(`$taskName = "${windowsTask.taskName}"`))) {
+                                return { status: 0, stdout: Buffer.from(JSON.stringify({ exists: false })) };
+                            }
                             const queued = scenario === 'queued-owner' && !publishedOwner;
                             stdout = JSON.stringify({ exists: true, enabled: true,
                                 active: !stopped && !queued, stateValue: queued ? elapsedMs < 1_000 ? 3 : 2 : stopped ? 3 : 4,
@@ -212,9 +235,13 @@ it.each([
                 ]);
                 const runtime = resolveDaemonServiceCliRuntimeFromEnv();
                 const paths = resolveDaemonServicePaths(runtime);
+                systemdUnitName = paths.unitName;
                 if (platform === 'win32') {
-                    mkdirSync(dirname(paths.launcherPath), { recursive: true });
-                    writeFileSync(paths.launcherPath, createWindowsServiceLauncherPeFixture());
+                    windowsTask = splitQualifiedWindowsScheduledTaskName(paths.taskName);
+                    if (!installingWindowsService) {
+                        mkdirSync(dirname(paths.launcherPath), { recursive: true });
+                        writeFileSync(paths.launcherPath, createWindowsServiceLauncherPeFixture());
+                    }
                     const action = buildWindowsScheduledTaskLauncherAction({ launcherPath: paths.launcherPath,
                         definitionPath: paths.installedPath, diagnosticLogPath: paths.launcherDiagnosticLogPath });
                     windowsTaskToRun = `${action.executable} ${action.arguments}`;
@@ -345,6 +372,7 @@ it.each([
                     if (['queued-owner', 'kickstart-exit'].includes(scenario) && platform === 'darwin') expect(launchdBootstrap).toBe(false);
                 } finally { output.restore(); process.exitCode = priorExitCode; }
             } finally {
+                if (installingWindowsService) Object.defineProperty(process, 'execPath', { value: previousExecPath });
                 vi.restoreAllMocks();
                 if (startingOwner) expect(await startingOwner.kill()).toBe(true);
                 expect(await owner.kill()).toBe(true);

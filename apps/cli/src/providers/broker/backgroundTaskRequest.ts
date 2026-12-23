@@ -2,14 +2,15 @@ import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/home
 import { readDecodedFetchResponseHeaders } from '@happier-dev/cli-common/plugins/http';
 import type { ManagedServiceRequest, ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 import { createProviderErrorV1, ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { buildProviderThinkingControlBody, isProviderThinkingSwitchValue, PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
 
 import { tryParseJsonRecord } from '@/utils/tryParseJsonRecord';
 import { PROVIDER_BROKER_APPLICATION_CONTROL_HEADERS, ProviderBrokerApplicationFailureError,
     readTrustedProviderBrokerApplicationResponseFailure, type ProviderBrokerApplicationFailure } from './providerBrokerApplicationFailure';
 import { createBackgroundTaskStreaming, type BackgroundTaskTool, type StreamBackgroundTaskTurn } from './backgroundTaskStreaming';
-import { applyProviderBrokerGenerationEffortV1, sanitizeProviderBrokerRequestV1, withProviderBrokerGenerationHeaderDefaultsV1, type readProviderBrokerGenerationRouteV1 } from './requestPolicyV1';
+import { applyProviderBrokerGenerationEffortV1, readProviderBrokerGenerationWireProtocolV1, sanitizeProviderBrokerRequestV1, withProviderBrokerGenerationHeaderDefaultsV1, type readProviderBrokerGenerationRouteV1 } from './requestPolicyV1';
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
 
 type BackgroundTaskBrokerEndpoint = Readonly<{
@@ -72,13 +73,14 @@ type BackgroundTaskModelSettings = Readonly<{ maxTokens?: number | null; tempera
 type BackgroundTaskGenerationBinding = Readonly<{
     route: BackgroundTaskGenerationRoute;
     modelId: string;
+    thinkingControl?: ProviderModelDescriptorV1['thinkingControl'];
     request: BackgroundTaskBrokerRequest;
     configOptions?: AcpConfigOptionOverridesV1;
     modelSettings?: BackgroundTaskModelSettings;
 }>;
 
 export type BackgroundTaskStreamingEndpoint = BackgroundTaskBrokerEndpoint
-    & Pick<BackgroundTaskGenerationBinding, 'route' | 'modelId' | 'modelSettings'>;
+    & Pick<BackgroundTaskGenerationBinding, 'route' | 'modelId' | 'thinkingControl' | 'modelSettings'>;
 
 export function bindBackgroundTaskGeneration(input: BackgroundTaskGenerationBinding & Readonly<{
     sanitize?(text: string): string;
@@ -132,7 +134,7 @@ async function openBackgroundTaskStreamingEndpoint(input: BackgroundTaskGenerati
     });
     const endpoint: BackgroundTaskStreamingEndpoint = {
         endpointUrl: consumer.endpointUrl, credentialHeader, credentialValue: consumer.renderedCredential,
-        route: input.route, modelId: input.modelId, modelSettings: input.modelSettings,
+        route: input.route, modelId: input.modelId, thinkingControl: input.thinkingControl, modelSettings: input.modelSettings,
     };
     return { endpoint, cleanup: consumer.cleanup };
 }
@@ -184,13 +186,20 @@ function bindGenerationRequest(input: BackgroundTaskGenerationBinding, stream: b
     const common = { model, stream, ...(temperature == null ? {} : { temperature }),
         ...(maxTokens === undefined ? {} : { [tokenField]: maxTokens }) };
     const effort = input.configOptions?.overrides[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value;
+    const wireProtocol = isProviderThinkingSwitchValue(effort) ? readProviderBrokerGenerationWireProtocolV1(route.kind) : undefined;
     const headers = stream
         ? withProviderBrokerGenerationHeaderDefaultsV1({ method: 'POST', pathAndQuery: route.path },
             { 'content-type': 'application/json', accept: 'text/event-stream' })
         : { 'content-type': 'application/json' };
     return (generation: Record<string, unknown>, signal: AbortSignal) => {
         const body = { ...generation, ...common };
-        if (typeof effort === 'string') applyProviderBrokerGenerationEffortV1(body, route.kind, effort);
+        if (isProviderThinkingSwitchValue(effort)) {
+            const thinking = wireProtocol && buildProviderThinkingControlBody(input.thinkingControl, wireProtocol, effort);
+            if (!thinking) throw providerFailure(createProviderErrorV1('provider_model_config_option_unsupported'));
+            Object.assign(body, thinking);
+        } else if (typeof effort === 'string') {
+            applyProviderBrokerGenerationEffortV1(body, route.kind, effort);
+        }
         return requestGeneration(input.request, route.path, {
             method: 'POST', headers: new Headers(headers), body: JSON.stringify(body), signal,
         }, signal);

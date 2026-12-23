@@ -91,7 +91,7 @@ describe('decodeVoiceAssistantActions', () => {
   });
 
   it('replaces creation narration with a plain refusal', () => {
-    const result = decodeVoiceAssistantActions([{ t: 'spawnSession', args: {} }], 'Creating the Session now.');
+    const result = decodeVoiceAssistantActions([{ t: 'spawnSession', args: { title: { text: 'private' } } }], 'Creating the Session now.');
     expect(result.actions).toEqual([]);
     expect(result.invalidActionBlock).toBe(true);
     expect(result.assistantText).toContain("couldn't run");

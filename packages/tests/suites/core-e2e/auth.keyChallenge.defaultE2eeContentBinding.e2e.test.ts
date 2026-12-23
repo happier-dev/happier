@@ -121,7 +121,7 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
       snapshotDir: join(testDir, 'cli-source'), preferSourceEntrypoint: true,
     });
     try {
-      const runCli = (args: string[], stdin?: string) => new Promise<unknown>((resolve, reject) => {
+      const runCli = (args: string[], stdin?: string | null) => new Promise<unknown>((resolve, reject) => {
         const child = execFile(cli.command, [...cli.args, ...args, '--json'], {
           cwd: cli.cwd ?? testDir, env: { ...env, ...cli.env }, timeout: 60_000,
         }, (error, stdout) => {
@@ -129,7 +129,7 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
             reject(new Error(`CLI printed no JSON envelope (exit ${error?.code ?? 0})`));
           }
         });
-        child.stdin?.end(stdin);
+        if (stdin !== null) child.stdin?.end(stdin);
       });
       const login = (seed: Uint8Array) => runCli(['auth', 'recovery-key', 'login', '--secrets-json-stdin'],
         JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(seed) } }));
@@ -142,6 +142,13 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
       });
       expect(await runCli(['auth', 'status'])).toMatchObject({
         ok: true, data: { authenticated: true, encryption: { type: 'none' }, machineRegistered: true },
+      });
+      expect(await runCli(['auth', 'password', 'remove', '--yes'])).toMatchObject({
+        ok: false, error: { code: 'present_user_required' },
+      });
+      const accountSecurity = await runCli(['auth', 'email', 'change-complete', '--secrets-json-stdin'], null);
+      expect(accountSecurity).toMatchObject({
+        ok: false, error: { code: 'present_user_required', message: expect.stringMatching(/happier app/i) },
       });
     } finally {
       await cli.cleanup?.();

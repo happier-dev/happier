@@ -4,12 +4,23 @@ import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client
 
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
-import type { VoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import {
+  isVoiceSpokenDecisionAction,
+  recordVoiceSpokenDecisionRequestsFromResult,
+  resolveVoiceSpokenDecisionRequestKey,
+  type VoiceApprovalGuidance,
+  type VoiceSpokenDecisionLedger,
+} from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { getVoiceSessionSpokenActionConfirmation } from '@/voice/session/voiceSessionStore';
 
 export type SpokenActionTurnOrigin = 'person' | 'synthetic' | 'before_person_input';
+
+export type SpokenActionDecisionTurn = Readonly<{
+  ledger: VoiceSpokenDecisionLedger;
+  personTurnSeq?: number;
+}>;
 
 export function withSpokenActionAuthority(
   context: UiActionExecutorContext,
@@ -38,23 +49,38 @@ export async function executeSpokenAction(
   context: UiActionExecutorContext,
   turnOrigin?: SpokenActionTurnOrigin,
   playHostText?: VoiceHostTextPlayback,
+  decisionTurn?: SpokenActionDecisionTurn,
 ): Promise<ActionExecuteResult> {
   if (turnOrigin === 'before_person_input' && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
     return { ok: false, errorCode: 'voice_tool_requires_user_input', error: 'voice_tool_requires_user_input' };
   }
+  if (isVoiceSpokenDecisionAction(actionId, input)) {
+    const decisionKey = resolveVoiceSpokenDecisionRequestKey(actionId, input);
+    if (!decisionKey || !decisionTurn || !decisionTurn.ledger.consumeDecision(decisionKey, turnOrigin, decisionTurn.personTurnSeq)) {
+      return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
+    }
+  }
+  const recordResult = (result: ActionExecuteResult): ActionExecuteResult => {
+    if (decisionTurn) {
+      recordVoiceSpokenDecisionRequestsFromResult(decisionTurn.ledger, actionId, result);
+    }
+    return result;
+  };
   const invocationContext = withSpokenActionAuthority(context, turnOrigin);
   const carrier = getVoiceSessionSpokenActionConfirmation();
-  if (!carrier) return execute(actionId, input, invocationContext);
+  if (!carrier) return recordResult(await execute(actionId, input, invocationContext));
 
   const prepared = await execute.prepare(actionId, input, invocationContext, { reviewOnly: true });
-  if (prepared.kind === 'settled') return prepared.result;
+  if (prepared.kind === 'settled') return recordResult(prepared.result);
   if (carrier !== getVoiceSessionSpokenActionConfirmation()) {
     return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
   }
   const operation = prepared.operation;
-  if (turnOrigin !== 'person' || !operation?.canConfirmInFlow || !context.actionRequestId) return prepared.invocation.run();
+  if (turnOrigin !== 'person' || !operation?.canConfirmInFlow || !context.actionRequestId) {
+    return recordResult(await prepared.invocation.run());
+  }
   if (operation.irreversible || operation.safety === 'danger') {
-    if (!playHostText) return prepared.invocation.run();
+    if (!playHostText) return recordResult(await prepared.invocation.run());
     carrier.prepare();
     const readBack = carrier.readPending();
     let playback: Awaited<ReturnType<VoiceHostTextPlayback>>;
@@ -65,17 +91,21 @@ export async function executeSpokenAction(
       throw error;
     }
     if (context.signal?.aborted || carrier !== getVoiceSessionSpokenActionConfirmation()
-      || carrier.readPending() !== readBack || playback.status === 'cancelled') {
+      || carrier.readPending() !== readBack) {
       if (carrier.readPending() === readBack) carrier.clear();
       return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     }
-    if (playback.status === 'unavailable') { carrier.clear(); return prepared.invocation.run(); }
+    if (playback.status !== 'completed') {
+      carrier.clear();
+      if (playback.status === 'unavailable') return recordResult(await prepared.invocation.run());
+      return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' };
+    }
     if (!carrier.completeReadBack(readBack)) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-    return execute.confirmed(actionId, operation.normalizedInput, {
+    return recordResult(await execute.confirmed(actionId, operation.normalizedInput, {
       ...context, sessionTargetsV1: operation.sessionTargetsV1,
-    });
+    }));
   }
-  return execute.confirmed(actionId, operation.normalizedInput, {
+  return recordResult(await execute.confirmed(actionId, operation.normalizedInput, {
     ...context, sessionTargetsV1: operation.sessionTargetsV1,
-  });
+  }));
 }

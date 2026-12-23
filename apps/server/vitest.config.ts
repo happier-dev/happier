@@ -8,10 +8,14 @@ import { resolveVitestFeatureTestExcludeGlobs } from '../../scripts/testing/feat
 import { serverWorkspacePackageSourcesPlugin } from './vitestWorkspacePackageResolution';
 import { createTestHomeEnvironment } from '../../scripts/testing/testHomeEnvironment.mjs';
 import unitExcludes from './vitest.unit.excludes.json' with { type: 'json' };
+import { createWorkspaceHostSourceAlias } from '../../scripts/testing/vitestWorkspacePackageResolution';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
+  resolve: {
+    alias: [createWorkspaceHostSourceAlias(resolve(__dirname, '../..'), resolve(__dirname, './sources'))],
+  },
   test: {
     ...resolveVitestWorkers(),
     globals: true,

@@ -10,23 +10,11 @@ import {
 import { MACHINE_SERIALIZATION_ROW_SELECT, serializeMachineRow } from "@/app/machines/machineSerialization";
 import { withManagedWakeAvailabilityInTx } from '@/app/machines/managed/managedWakeAvailability';
 import { hasExactMachineReadiness } from "@/app/machines/machineSocketReadiness";
-import { validateMachineReplacement } from "@/app/machines/validateMachineReplacement";
 import { recheckMachineStoredContentMutationAdmissionInTx } from '@/app/machines/machineMutations';
 import { inTx } from "@/storage/inTx";
 import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
 import { z } from "zod/mini";
 import type { Fastify } from "../../types";
-
-const MACHINE_REPLACEMENT_PRECHECK_SELECT = {
-    id: true,
-    accountId: true,
-    kind: true,
-    active: true,
-    revokedAt: true,
-    contentPublicKeyFingerprint: true,
-    replacedByMachineId: true,
-    dataEncryptionKey: true,
-} as const;
 
 const MachineReplacementSuccessResponseSchema = z.object({
     machine: z.unknown(),
@@ -81,32 +69,12 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
         }
 
         const result = await inTx(async (tx) => {
-            const machineIds = oldMachineId === replacementMachineId
-                ? [oldMachineId]
-                : [oldMachineId, replacementMachineId];
-            const machines = await tx.machine.findMany({
-                where: { accountId: userId, id: { in: machineIds } },
-                select: MACHINE_REPLACEMENT_PRECHECK_SELECT,
-            });
-            const oldMachine = machines.find(machine => machine.id === oldMachineId) ?? null;
-            const replacementMachine = machines.find(machine => machine.id === replacementMachineId) ?? null;
-            if (
-                isPlainMachineDataKeyMarker(oldMachine?.dataEncryptionKey)
-                && !supportsCurrentStoredContentProtocol
-            ) {
-                return { kind: "upgrade_required" as const };
-            }
-
-            const validation = validateMachineReplacement({
-                accountId: userId,
-                oldMachine,
-                replacementMachine,
-                replacementMachineId,
-                source: "manual",
-                confirmActiveOldMachine,
-            });
-            if (!validation.ok) {
-                return { kind: "error" as const, validation };
+            if (!supportsCurrentStoredContentProtocol) {
+                const oldMachine = await tx.machine.findFirst({
+                    where: { accountId: userId, id: oldMachineId },
+                    select: { dataEncryptionKey: true },
+                });
+                if (isPlainMachineDataKeyMarker(oldMachine?.dataEncryptionKey)) return { kind: "upgrade_required" as const };
             }
             recheckMachineStoredContentMutationAdmissionInTx(tx, {
                 accountId: userId, machineId: oldMachineId, supportsCurrentStoredContentProtocol,

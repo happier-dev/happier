@@ -1,3 +1,4 @@
+import { selectsHomeCloudSession } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
 import { canCreateNewSession } from '@/components/sessions/new/modules/canCreateNewSession';
 import {
@@ -30,9 +31,11 @@ export function buildNewSessionAuthoringContext(params: Readonly<{
         automationsEnabled: params.automationFeatureEnabled,
     });
 
+    const draft = params.buildDraft(effectiveAutomationDraft);
+
     return {
         kind: 'newSession',
-        draft: params.buildDraft(effectiveAutomationDraft),
+        draft,
         effectiveAutomationDraft,
         showAutomationActionChips: shouldShowAutomationActionChips({
             automationsEnabled: params.automationFeatureEnabled,
@@ -40,7 +43,7 @@ export function buildNewSessionAuthoringContext(params: Readonly<{
         // Submit always launches: creating an Automation is the shared
         // wrapper's journey, and a hydrated pre-change Automation draft is
         // handed there.
-        canSubmit: canCreateNewSession({
+        canSubmit: selectsHomeCloudSession({ ...params, draft }) || canCreateNewSession({
             managedMachineSelection: params.managedMachineSelection,
             selectedMachineId: params.selectedMachineId,
             selectedMachine: params.selectedMachine,
@@ -49,7 +52,7 @@ export function buildNewSessionAuthoringContext(params: Readonly<{
             selectedPath: params.selectedPath,
             directoryKind: params.directoryKind,
             spawnReadiness: params.selectedMachineSpawnReadiness,
-            executionTarget: params.buildDraft(effectiveAutomationDraft).executionTarget,
+            executionTarget: draft.executionTarget,
         }),
     };
 }

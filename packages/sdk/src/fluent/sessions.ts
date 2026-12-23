@@ -9,6 +9,7 @@ import { createSessionExecutionRuns, type HappierSessionExecutionRuns } from './
 
 type WithoutSessionId<T> = T extends object ? Omit<T, 'sessionId'> : never;
 type SessionSpawnActionInput = PublicActionInputById['session.spawn_new'];
+type MachineSessionSpawnActionInput = Exclude<SessionSpawnActionInput, { sessionPlacement: { kind: 'home' } }>;
 type SessionSpawnSuccessResult = Extract<
   PublicActionResultById['session.spawn_new'],
   Readonly<{ type: 'success' }>
@@ -29,7 +30,7 @@ type AgentIdentity = NonNullable<SessionSpawnActionInput['agentTarget']>['identi
  * Machine inventory resolves the friendly Agent id to the canonical target.
  */
 export type HappierSessionSpawnInput = Readonly<
-  Omit<SessionSpawnActionInput, 'agentTarget' | 'executionTarget' | 'initialInput'> & Readonly<{
+  Omit<MachineSessionSpawnActionInput, 'agentTarget' | 'executionTarget' | 'initialInput'> & Readonly<{
     /** Friendly Agent id resolved through inventory, or an already qualified canonical Agent target key. */
     agent: string;
     initialMessage?: string;

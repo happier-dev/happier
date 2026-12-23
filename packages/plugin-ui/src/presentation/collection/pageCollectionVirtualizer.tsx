@@ -1,6 +1,7 @@
-import { Fragment, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Fragment, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefCallback } from 'react';
 import { Platform, View, type ViewStyle } from 'react-native';
 
+import type { HappierCollectionKey } from './collectionModel.js';
 import type { CollectionVirtualizerHandle, CollectionVirtualizerRequest } from './collectionVirtualizer.js';
 import {
   HappierRetainedScrollAnchorContextInternal,
@@ -17,7 +18,7 @@ import { placementHeightAt, placementOffsetAt, useCellPlacement, type CellPlacem
 
 /**
  * `directory` is a catalog directory's row-major columns: rows window by line (a line is one cell of up to `columns` rows),
- * and a section with a single row spans its line, exactly as `CatalogDirectory` draws them without windowing.
+ * and a section with a single row keeps the first cell of its line, exactly as `CatalogDirectory` draws them without windowing.
  */
 export type PageCollectionGeometry = Readonly<{
   rowHeight(key: string): number; headerHeight: number; width: number | null; defaultRowHeight: number;
@@ -149,7 +150,10 @@ export function usePageWindow(
   const measured = usePageWindowSpan(tracker, true);
   const range = usePageRanges(tracker, true, viewport =>
     readPageRange(viewport, measured.span?.top ?? 0, count, offsetAt, heightAt));
-  return { ...measured, range };
+  const root: RefCallback<unknown> = useCallback((node: View | null) => {
+    measured.root.current = node;
+  }, [measured.root]);
+  return { ...measured, root, range };
 }
 
 type PageRowAnchor = Readonly<{ key: string; inset: number }>;
@@ -212,6 +216,46 @@ function indexCells<Item>(cells: readonly Cell<Item>[]): CellIndex {
   return { segments, segmentOf, cellOfKey };
 }
 
+export type RenderVisiblePageRows = (keys: readonly HappierCollectionKey[]) => ReactNode;
+
+type VisiblePageRowsProjection<Item> = Readonly<{
+  keyForItem(item: Item, index: number): HappierCollectionKey;
+  render: RenderVisiblePageRows;
+}>;
+
+const NO_VISIBLE_ROW_KEYS: readonly HappierCollectionKey[] = [];
+
+function VisiblePageRows<Item>({ tracker, top, pinnedHeaderHeight, cells, placement, projection }: Readonly<{
+  tracker: PluginUiScrollActivityTracker;
+  top: number;
+  pinnedHeaderHeight: number;
+  cells: readonly Cell<Item>[];
+  placement: CellPlacement;
+  projection: VisiblePageRowsProjection<Item>;
+}>) {
+  const previous = useRef(NO_VISIBLE_ROW_KEYS);
+  const snapshot = () => {
+    const visible = tracker.getVisibleWindow?.();
+    if (!visible || visible.top + pinnedHeaderHeight >= visible.bottom) return NO_VISIBLE_ROW_KEYS;
+    const start = lowerBound(cells.length, at => top + placementOffsetAt(placement, at)
+      + placementHeightAt(placement, at) - (cells[at]!.gap ?? 0) > visible.top + pinnedHeaderHeight);
+    const end = lowerBound(cells.length, at => top + placementOffsetAt(placement, at) >= visible.bottom);
+    const keys: HappierCollectionKey[] = [];
+    for (let at = start; at < end; at += 1) {
+      const cell = cells[at]!;
+      if (cell.header) continue;
+      cell.items.forEach((item, index) => keys.push(projection.keyForItem(item, cell.index + index)));
+    }
+    if (keys.length === previous.current.length && keys.every((key, index) => key === previous.current[index])) {
+      return previous.current;
+    }
+    previous.current = keys;
+    return keys;
+  };
+  const keys = useSyncExternalStore(tracker.subscribeVisibleWindow ?? subscribeWhileHidden, snapshot, () => NO_VISIBLE_ROW_KEYS);
+  return <>{projection.render(keys)}</>;
+}
+
 type PageCollectionVirtualizerProps<Item> = Readonly<{
   request: CollectionVirtualizerRequest<Item>;
   geometry: PageCollectionGeometry;
@@ -223,6 +267,8 @@ type PageCollectionVirtualizerProps<Item> = Readonly<{
   active?: boolean;
   /** Presented items in the prebuild range or held for ordered focus and reveal. */
   onWindowItemsChange?(items: readonly Item[]): void;
+  /** Optional host content driven by the committed physical viewport. */
+  visibleRows?: VisiblePageRowsProjection<Item>;
 }>;
 
 /** List's positioning adapter for rows inside an already-owned physical page, never another scroller. */
@@ -234,7 +280,7 @@ export function PageCollectionVirtualizer<Item>(props: PageCollectionVirtualizer
   return useMemo(() => <PageCollectionWindow {...content} presented={presented} />, [content, presented]);
 }
 
-function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, retainedKeys, onWindowItemsChange, presented }:
+function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, retainedKeys, onWindowItemsChange, visibleRows, presented }:
   PageCollectionVirtualizerProps<Item> & Readonly<{ presented: boolean }>) {
   const reportsRowPresentation = useOptionalPluginUiPresentationHost()?.renderCollectionRowPresentation !== undefined;
   const scroller = useContext(HappierRetainedScrollContextInternal);
@@ -265,7 +311,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     });
     // A section's rows, one cell each, or one cell per line of the directory's columns.
     const appendRows = (data: readonly Item[], sectionIndex: number | null, qualify: (key: string) => string, unit: string | null) => {
-      const lineSize = geometry.directory === undefined || data.length < 2 ? 1 : Math.max(1, geometry.directory.columns);
+      const lineSize = geometry.directory === undefined ? 1 : Math.max(1, geometry.directory.columns);
       for (let start = 0; start < data.length; start += lineSize) {
         const items = data.slice(start, start + lineSize);
         const keys = items.map((item, offsetInLine) => request.keyForItem(item, start + offsetInLine));
@@ -534,7 +580,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
           : geometry.directory === undefined ? (cell.items[0] === undefined ? null : request.renderItem(cell.items[0], cell.index, cell.sectionIndex,
               authoredRowTabs || reportsRowPresentation ? rowPresented(at) : undefined))
           : <CatalogDirectory columns={cell.columns}
-              columnGapPx={geometry.directory.columnGapPx} spanLoneRow={false}
+              columnGapPx={geometry.directory.columnGapPx}
               {...(geometry.directory.lineTestID === undefined ? {} : { lineTestID: geometry.directory.lineTestID })}
               rows={cell.items.map((item, inLine) => <Fragment key={cell.keys[inLine]}>{request.renderItem(item, cell.index + inLine, cell.sectionIndex)}</Fragment>)} />}
       </View>
@@ -656,6 +702,10 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
       {flatDirectory === undefined ? content
         : <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -halfColumnGap }}>{content}</View>}
       {request.endContent}
+      {presented && visibleRows !== undefined && span !== null && orderedColumns === undefined
+        ? <VisiblePageRows tracker={tracker} top={span.top} pinnedHeaderHeight={span.pinnedHeaderHeight}
+            cells={cells} placement={placement} projection={visibleRows} />
+        : null}
     </View>
   );
 }

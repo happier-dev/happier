@@ -6,6 +6,7 @@ import { readStoredTextByteLength } from "@/storage/storedContent";
 import { storageSql, storedDateTimestamp } from "@/storage/storageSql";
 import {
     AccountSettingsV2HistoryMutationRequestSchema,
+    type AccountSettingsHistorySavedSecretTransferV1,
     type AccountSettingsV2HistoryMutationRequest,
     type AccountSettingsV2HistoryMutationResponse,
 } from "@happier-dev/protocol/account/settings/accountSettingsApiV2";
@@ -14,7 +15,7 @@ import { listTransferredProfileIdsV1, PROFILE_TRANSFERRED_SOURCE_ROOTS_V1 } from
 import { sameStrictJsonValue } from "@happier-dev/protocol/json/strictJsonValue";
 import type { AccountSettingsStoredContentEnvelope } from "@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope";
 import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
-import { readAccountScopedWritePolicyRejectionInTx } from "@/app/encryption/accountScopedWritePolicy";
+import { areAccountScopedWritesAllowedForFence } from "@/app/encryption/accountScopedWritePolicy";
 import { profileTransferDomain } from "@/app/account/profiles/profileTransferControl";
 import { validateSavedSecretHistoryTransferProofsInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
 import { promptLibraryRowDomain } from "@/app/account/prompts/promptLibraryRows";
@@ -67,6 +68,7 @@ import {
     resolveAccountSettingsSnapshotContentKind,
     encodeAccountSettingsSnapshotDbValue,
     accountSettingsSnapshotToContent,
+    type AccountSettingsSnapshotContentKind,
     type AccountSettingsSnapshotEncryptionMode,
 } from "./accountSettingsHistoryContent";
 
@@ -80,7 +82,7 @@ export type AccountSettingsSnapshotInput = Readonly<{
 type HistorySnapshotRow = NonNullable<Awaited<ReturnType<TransactionClient["accountSettingsSnapshot"]["findUnique"]>>>;
 type RoleArtifactRow = Readonly<{
     id: string;
-    accountId: string;
+    accountId: string | null;
     headerVersion: number;
     bodyVersion: number;
     deletedAt: Date | null;
@@ -97,6 +99,17 @@ type PendingBatchPurge = Readonly<{
     version: number;
     where: HistorySnapshotCasWhere;
 }>;
+type PendingBatchRewrite = Readonly<{
+    resultIndex: number;
+    version: number;
+    where: HistorySnapshotCasWhere;
+    data: Readonly<{
+        settingsDbValue: string | null;
+        settingsDbValueBytes: Uint8Array<ArrayBuffer> | null;
+        contentKind: AccountSettingsSnapshotContentKind;
+    }>;
+}>;
+type SavedSecretHistoryTransferProofResult = Awaited<ReturnType<typeof validateSavedSecretHistoryTransferProofsInTx>>;
 type ReadySettingsHistoryFence = ReadyAccountEncryptionTransitionFence & Readonly<{
     account: ReadyAccountEncryptionTransitionFence["account"] & Readonly<{ settingsVersion: number }>;
 }>;
@@ -180,6 +193,172 @@ async function readRoleArtifactsByIdInTx(
     return artifactsById;
 }
 
+function buildSavedSecretProofMemoKey(
+    transfers: readonly AccountSettingsHistorySavedSecretTransferV1[],
+    current: AccountSettingsStoredContentEnvelope | null,
+    snapshot: Pick<HistorySnapshotRow, "settingsDbValue" | "settingsDbValueBytes">,
+): string {
+    const serializedTransfers = JSON.stringify(transfers);
+    const inspectsPlainRecordedContent = transfers.some((transfer) =>
+        "source" in transfer
+        && (transfer.source.kind === "remote-host-ssh-credential"
+            || transfer.source.kind === "notification-channel-signing-secret"),
+    );
+    if (!inspectsPlainRecordedContent) {
+        return `any\0${serializedTransfers}`;
+    }
+    if (current === null) {
+        return `null\0${serializedTransfers}`;
+    }
+    if (current.t === "encrypted") {
+        return `encrypted\0${serializedTransfers}`;
+    }
+    const plainKey = snapshot.settingsDbValueBytes == null
+        ? (snapshot.settingsDbValue ?? "")
+        : JSON.stringify(current.v);
+    return `plain\0${serializedTransfers}\0${plainKey}`;
+}
+
+function bytesEqual(
+    left: Uint8Array | null | undefined,
+    right: Uint8Array | null | undefined,
+): boolean {
+    if (left == null || right == null) return left == null && right == null;
+    if (left.byteLength !== right.byteLength) return false;
+    for (let index = 0; index < left.byteLength; index += 1) {
+        if (left[index] !== right[index]) return false;
+    }
+    return true;
+}
+
+async function applyPendingBatchRewritesInTx(input: Readonly<{
+    tx: TransactionClient;
+    accountId: string;
+    pendingRewrites: readonly PendingBatchRewrite[];
+    results: Array<({ version: number } & AccountSettingsV2HistoryMutationResponse) | undefined>;
+}>): Promise<void> {
+    if (input.pendingRewrites.length === 0) return;
+    const rawTx = input.tx as Partial<Pick<TransactionClient, "$executeRaw">>;
+    if (input.pendingRewrites.length === 1 || typeof rawTx.$executeRaw !== "function") {
+        for (const item of input.pendingRewrites) {
+            const updated = await input.tx.accountSettingsSnapshot.updateMany({
+                where: item.where,
+                data: item.data,
+            });
+            input.results[item.resultIndex] = {
+                version: item.version,
+                status: updated.count === 1 ? "applied" : "conflict",
+            };
+        }
+        return;
+    }
+
+    const { sql, identifier } = storageSql();
+    const table = identifier("AccountSettingsSnapshot");
+    const accountIdCol = identifier("accountId");
+    const versionCol = identifier("version");
+    const encryptionModeCol = identifier("encryptionMode");
+    const contentKindCol = identifier("contentKind");
+    const settingsDbValueCol = identifier("settingsDbValue");
+    const settingsDbValueBytesCol = identifier("settingsDbValueBytes");
+    const nullableEq = (col: ReturnType<typeof identifier>, value: string | Uint8Array | null | undefined) =>
+        value == null ? sql.sql`${col} IS NULL` : sql.sql`${col} = ${value}`;
+
+    // Per row: up to 2 settingsDbValue CASE binds + 2 bytes CASE binds + 2 contentKind CASE binds
+    // + 1 WHERE version IN bind + up to 4 CAS predicate binds = 11 binds/row.
+    for (const rewriteChunk of portableQueryChunks({ values: input.pendingRewrites, bindingsPerValue: 11, fixedBindings: 3 })) {
+        if (rewriteChunk.length === 1) {
+            const item = rewriteChunk[0]!;
+            const updated = await input.tx.accountSettingsSnapshot.updateMany({
+                where: item.where,
+                data: item.data,
+            });
+            input.results[item.resultIndex] = {
+                version: item.version,
+                status: updated.count === 1 ? "applied" : "conflict",
+            };
+            continue;
+        }
+        const firstValue = rewriteChunk[0]!.data.settingsDbValue;
+        const allSameValue = rewriteChunk.every((item) => item.data.settingsDbValue === firstValue);
+        const valueExpr = allSameValue
+            ? (firstValue === null ? sql.sql`NULL` : sql.sql`${firstValue}`)
+            : sql.sql`CASE ${versionCol} ${sql.join(
+                rewriteChunk.map((item) => item.data.settingsDbValue === null
+                    ? sql.sql`WHEN ${item.version} THEN NULL`
+                    : sql.sql`WHEN ${item.version} THEN ${item.data.settingsDbValue}`),
+                " ",
+            )} ELSE ${settingsDbValueCol} END`;
+        const hasNonNullBytes = rewriteChunk.some((item) => item.data.settingsDbValueBytes !== null);
+        const bytesExpr = hasNonNullBytes
+            ? sql.sql`CASE ${versionCol} ${sql.join(
+                rewriteChunk.map((item) => item.data.settingsDbValueBytes === null
+                    ? sql.sql`WHEN ${item.version} THEN NULL`
+                    : sql.sql`WHEN ${item.version} THEN ${item.data.settingsDbValueBytes}`),
+                " ",
+            )} ELSE ${settingsDbValueBytesCol} END`
+            : sql.sql`NULL`;
+        const firstContentKind = rewriteChunk[0]!.data.contentKind;
+        const allSameContentKind = rewriteChunk.every((item) => item.data.contentKind === firstContentKind);
+        const contentKindExpr = allSameContentKind
+            ? sql.sql`${firstContentKind}`
+            : sql.sql`CASE ${versionCol} ${sql.join(
+                rewriteChunk.map((item) => sql.sql`WHEN ${item.version} THEN ${item.data.contentKind}`),
+                " ",
+            )} ELSE ${contentKindCol} END`;
+        const versionInList = sql.join(rewriteChunk.map((item) => sql.sql`${item.version}`));
+        const predicates = sql.join(
+            rewriteChunk.map(({ where }) => sql.sql`(${versionCol} = ${where.version} AND ${encryptionModeCol} = ${where.encryptionMode} AND ${nullableEq(settingsDbValueCol, where.settingsDbValue)} AND ${nullableEq(settingsDbValueBytesCol, where.settingsDbValueBytes)})`),
+            " OR ",
+        );
+        const affected = Number(await rawTx.$executeRaw(sql.sql`
+            UPDATE ${table}
+            SET ${settingsDbValueCol} = ${valueExpr},
+                ${settingsDbValueBytesCol} = ${bytesExpr},
+                ${contentKindCol} = ${contentKindExpr}
+            WHERE ${accountIdCol} = ${input.accountId}
+                AND ${versionCol} IN (${versionInList})
+                AND (${predicates})
+        `));
+        if (affected === rewriteChunk.length) {
+            for (const item of rewriteChunk) {
+                input.results[item.resultIndex] = { version: item.version, status: "applied" };
+            }
+        } else if (affected === 0) {
+            for (const item of rewriteChunk) {
+                input.results[item.resultIndex] = { version: item.version, status: "conflict" };
+            }
+        } else {
+            const currentRows = await input.tx.accountSettingsSnapshot.findMany({
+                where: {
+                    accountId: input.accountId,
+                    version: { in: rewriteChunk.map((item) => item.version) },
+                },
+                select: {
+                    version: true,
+                    encryptionMode: true,
+                    settingsDbValue: true,
+                    settingsDbValueBytes: true,
+                    contentKind: true,
+                },
+            });
+            const currentByVersion = new Map(currentRows.map((row) => [row.version, row]));
+            for (const item of rewriteChunk) {
+                const row = currentByVersion.get(item.version);
+                const applied = row !== undefined
+                    && row.encryptionMode === item.where.encryptionMode
+                    && row.contentKind === item.data.contentKind
+                    && row.settingsDbValue === item.data.settingsDbValue
+                    && bytesEqual(row.settingsDbValueBytes, item.data.settingsDbValueBytes);
+                input.results[item.resultIndex] = {
+                    version: item.version,
+                    status: applied ? "applied" : "conflict",
+                };
+            }
+        }
+    }
+}
+
 async function evaluateAndApplyHistoryMutationInTx(input: Readonly<{
     tx: TransactionClient;
     accountId: string;
@@ -190,6 +369,8 @@ async function evaluateAndApplyHistoryMutationInTx(input: Readonly<{
     snapshotsByVersion: Map<number, HistorySnapshotRow | null>;
     artifactsById: ReadonlyMap<string, RoleArtifactRow>;
     deferPurge?: Readonly<{ resultIndex: number; pendingPurges: PendingBatchPurge[] }>;
+    deferRewrite?: Readonly<{ resultIndex: number; pendingRewrites: PendingBatchRewrite[] }>;
+    savedSecretProofMemo?: Map<string, SavedSecretHistoryTransferProofResult>;
 }>): Promise<AccountSettingsV2HistoryMutationResponse | null> {
     const { tx, accountId, version, mutation, fence, kvRows, snapshotsByVersion, artifactsById } = input;
     if (!matchesFenceCurrentness(fence, mutation)) return { status: "conflict" };
@@ -249,7 +430,7 @@ async function evaluateAndApplyHistoryMutationInTx(input: Readonly<{
     }
     const snapshot = snapshotsByVersion.get(version) ?? null;
     if (!snapshot) return { status: "not_found" };
-    const where = {
+    const where: HistorySnapshotCasWhere = {
         accountId,
         version,
         encryptionMode: snapshot.encryptionMode,
@@ -394,9 +575,26 @@ async function evaluateAndApplyHistoryMutationInTx(input: Readonly<{
         throw error;
     }
     if (!sameStrictJsonValue(current, mutation.expectedContent)) return { status: "conflict" };
-    const secretProof = await validateSavedSecretHistoryTransferProofsInTx(tx, {
-        accountId, transfers: operation.savedSecretTransfers ?? [], recordedContent: current,
-    });
+    const savedSecretTransfers = operation.savedSecretTransfers ?? [];
+    let secretProof: SavedSecretHistoryTransferProofResult;
+    if (savedSecretTransfers.length === 0) {
+        secretProof = { status: "ready" };
+    } else if (input.savedSecretProofMemo) {
+        const memoKey = buildSavedSecretProofMemoKey(savedSecretTransfers, current, snapshot);
+        const memoized = input.savedSecretProofMemo.get(memoKey);
+        if (memoized) {
+            secretProof = memoized;
+        } else {
+            secretProof = await validateSavedSecretHistoryTransferProofsInTx(tx, {
+                accountId, transfers: savedSecretTransfers, recordedContent: current,
+            });
+            input.savedSecretProofMemo.set(memoKey, secretProof);
+        }
+    } else {
+        secretProof = await validateSavedSecretHistoryTransferProofsInTx(tx, {
+            accountId, transfers: savedSecretTransfers, recordedContent: current,
+        });
+    }
     if (secretProof.status !== "ready") return { status: secretProof.status === "conflict" ? "conflict" : "invalid_content" };
     const next = mutation.operation.content;
     if (current?.t !== next?.t) return { status: "invalid_content" };
@@ -415,18 +613,34 @@ async function evaluateAndApplyHistoryMutationInTx(input: Readonly<{
     // needs an admitted destination domain; exact history CAS alone is not cleanup authority.
     if (current?.t === "encrypted" && !claimsProfiles && promptKeys.length === 0
         && (operation.savedSecretTransfers?.length ?? 0) === 0 && roleTransfers === undefined && privateRoots.size === 0) return { status: "invalid_content" };
-    if (next?.t === "encrypted" && await readAccountScopedWritePolicyRejectionInTx(tx, accountId, fence, {
+    if (next?.t === "encrypted" && !areAccountScopedWritesAllowedForFence(tx, accountId, fence, [{
         kind: "account_settings", ciphertext: next.c,
-    })) return { status: "conflict" };
+    }])) return { status: "conflict" };
     // Retained snapshots keep their recorded storage mode.
     const settingsDbValue = next?.t === "plain" ? storePlainAccountSettingsDbValue({ accountId, content: next })
         : next?.t === "encrypted" ? next.c : null;
     const encodedValue = encodeAccountSettingsSnapshotDbValue({ encryptionMode: snapshot.encryptionMode, settingsDbValue });
     const contentKind = resolveAccountSettingsSnapshotContentKind({ encryptionMode: snapshot.encryptionMode, settingsDbValue });
-    const updated = await tx.accountSettingsSnapshot.updateMany({ where, data: {
+    const data = {
         ...encodedValue,
         contentKind,
-    } });
+    };
+    if (input.deferRewrite) {
+        input.deferRewrite.pendingRewrites.push({
+            resultIndex: input.deferRewrite.resultIndex,
+            version,
+            where,
+            data,
+        });
+        snapshotsByVersion.set(version, {
+            ...snapshot,
+            settingsDbValue: encodedValue.settingsDbValue,
+            settingsDbValueBytes: encodedValue.settingsDbValueBytes,
+            contentKind,
+        });
+        return null;
+    }
+    const updated = await tx.accountSettingsSnapshot.updateMany({ where, data });
     if (updated.count === 1) {
         snapshotsByVersion.set(version, {
             ...snapshot,
@@ -514,7 +728,8 @@ export async function mutateAccountSettingsHistorySnapshotInTx(input: Readonly<{
 
 /**
  * Batch exact retained versions under one Account fence, one union KV read,
- * one snapshot set read, one union Role Artifact read, and batched purge CAS deletes.
+ * one snapshot set read, one union Role Artifact read, batched rewrite CAS
+ * updates, and batched purge CAS deletes.
  */
 export async function mutateAccountSettingsHistorySnapshotsBatchInTx(input: Readonly<{
     tx: TransactionClient;
@@ -609,8 +824,12 @@ export async function mutateAccountSettingsHistorySnapshotsBatchInTx(input: Read
     const artifactsById = await readRoleArtifactsByIdInTx(input.tx, [...roleIds]);
 
     const pendingPurges: PendingBatchPurge[] = [];
+    const pendingRewrites: PendingBatchRewrite[] = [];
+    const savedSecretProofMemo = new Map<string, SavedSecretHistoryTransferProofResult>();
     for (const entry of activeEntries) {
-        const canDeferPurge = entry.mutation.operation.kind === "purge" && (versionCounts.get(entry.version) ?? 0) === 1;
+        const isSingleOccurrence = (versionCounts.get(entry.version) ?? 0) === 1;
+        const canDeferPurge = entry.mutation.operation.kind === "purge" && isSingleOccurrence;
+        const canDeferRewrite = entry.mutation.operation.kind !== "purge" && isSingleOccurrence;
         const outcome = await evaluateAndApplyHistoryMutationInTx({
             tx: input.tx,
             accountId: input.accountId,
@@ -620,12 +839,21 @@ export async function mutateAccountSettingsHistorySnapshotsBatchInTx(input: Read
             kvRows,
             snapshotsByVersion,
             artifactsById,
+            savedSecretProofMemo,
             ...(canDeferPurge ? { deferPurge: { resultIndex: entry.index, pendingPurges } } : {}),
+            ...(canDeferRewrite ? { deferRewrite: { resultIndex: entry.index, pendingRewrites } } : {}),
         });
         if (outcome !== null) {
             results[entry.index] = { version: entry.version, ...outcome };
         }
     }
+
+    await applyPendingBatchRewritesInTx({
+        tx: input.tx,
+        accountId: input.accountId,
+        pendingRewrites,
+        results,
+    });
 
     if (pendingPurges.length > 0) {
         for (const purgeChunk of portableQueryChunks({ values: pendingPurges, bindingsPerValue: 4, fixedBindings: 1 })) {

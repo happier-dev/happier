@@ -181,17 +181,28 @@ export function createFlyPreparationClient(request: typeof fetch, organizationSl
             readableRoot: '/opt/happier', setupScript: definition.setupScript })
           + 'rm -rf /tmp/happier-cli-input\n'];
       const dockerfile = `FROM --platform=linux/amd64 ${launch.imageReference ?? FLY_DEFAULT_IMAGE}\n` + copies + 'RUN ' + JSON.stringify(run) + '\n';
-      for (const file of definition.cli.files) await write(operation, machine.data.id, context + '/' + file.path, file.contentsBase64);
-      await write(operation, machine.data.id, context + '/Dockerfile', encodeBase64(new TextEncoder().encode(dockerfile)));
-      // Fly-go Tokens.Docker strips the authorization scheme. Auth stays outside
-      // the Dockerfile/context, enters only private stdin, and is deleted on exit.
-      const auth = encodeBase64(new TextEncoder().encode('x:' + registryToken.replace(/^(?:Bearer|FlyV1)\s+/i, '')));
-      await write(operation, machine.data.id, directory + '/auth/config.json', encodeBase64(new TextEncoder().encode(JSON.stringify({ auths: { 'registry.fly.io': { auth } } }))));
       const script = `#!/bin/sh\nset +e\nexport DOCKER_CONFIG=${quote(directory + '/auth')}\n` +
         `buildctl --wait build --frontend dockerfile.v0 --opt platform=linux/amd64 --local context=${quote(context)} --local dockerfile=${quote(context)} --output ${quote('type=image,name=registry.fly.io/' + operation.appName + ':prepared,push=true')} >${quote(directory + '/build.log')} 2>&1\n` +
         `result=$?\nrm -rf ${quote(directory + '/auth')} ${quote(context)}\nprintf '%s' "$result" >${quote(directory + '/status')}\n` +
         `kill -TERM "$(cat ${quote(directory + '/daemon-pid')})"\n`;
-      await write(operation, machine.data.id, directory + '/build.sh', encodeBase64(new TextEncoder().encode(script)));
+      // Overlap credential-free context & build files; write registry auth only after context staging succeeds.
+      const stagedContextWrites = [
+        ...definition.cli.files.map(file => ({ path: context + '/' + file.path, contentsBase64: file.contentsBase64 })),
+        { path: context + '/Dockerfile', contentsBase64: encodeBase64(new TextEncoder().encode(dockerfile)) },
+        { path: directory + '/build.sh', contentsBase64: encodeBase64(new TextEncoder().encode(script)) },
+      ];
+      signal?.throwIfAborted();
+      const settledContextWrites = await Promise.allSettled(stagedContextWrites.map(entry =>
+        write(operation, machine.data.id, entry.path, entry.contentsBase64),
+      ));
+      for (const entry of settledContextWrites) {
+        if (entry.status === 'rejected') throw entry.reason;
+      }
+      signal?.throwIfAborted();
+      // Fly-go Tokens.Docker strips the authorization scheme. Auth stays outside
+      // the Dockerfile/context, enters only private stdin, and is deleted on exit.
+      const auth = encodeBase64(new TextEncoder().encode('x:' + registryToken.replace(/^(?:Bearer|FlyV1)\s+/i, '')));
+      await write(operation, machine.data.id, directory + '/auth/config.json', encodeBase64(new TextEncoder().encode(JSON.stringify({ auths: { 'registry.fly.io': { auth } } }))));
       await exec(operation, machine.data.id, ['/bin/sh', '-c', `printf running >${quote(directory + '/status')}; nohup sh ${quote(directory + '/build.sh')} </dev/null >/dev/null 2>&1 &`]);
       return { kind: 'pending', nativeOperationRef: reference(operation) };
     } catch (error) {

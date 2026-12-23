@@ -85,7 +85,7 @@ describe('favorite model selections', () => {
         });
     });
 
-    it('writes a provider-bound structured selection without legacy identity fields', () => {
+    it('writes a provider-bound structured selection without observed presentation', () => {
         const favorites = toggleFavoriteModelSelection({
             favorites: [],
             backend: { backendTargetKey: 'agent:happier.agent.codex/codex', catalogAgentId: 'codex' },
@@ -94,7 +94,6 @@ describe('favorite model selections', () => {
                 providerConnectionId: 'pc_work',
                 modelId: 'openai/gpt-5.5',
             }),
-            modelLabel: 'GPT 5.5',
             addedAtMs: 50,
         });
 
@@ -108,21 +107,12 @@ describe('favorite model selections', () => {
                     modelId: 'openai/gpt-5.5',
                 },
             },
-            catalogAgentId: 'codex',
-            modelLabel: 'GPT 5.5',
-            addedAtMs: 50,
         }]);
         expect(favorites[0]).not.toHaveProperty('backendTargetKey');
         expect(favorites[0]).not.toHaveProperty('modelId');
     });
 
-    it('persists a minimal Provider display snapshot while keeping older favorites readable', () => {
-        const providerDisplaySnapshot = {
-            providerName: 'Gateway',
-            connectionName: 'Work',
-            connectionRole: 'named' as const,
-            connectionDisplayNameMode: 'custom' as const,
-        };
+    it('does not synchronize a Provider display snapshot while keeping older favorites readable', () => {
         const favorites = toggleFavoriteModelSelection({
             favorites: [],
             backend: { backendTargetKey: 'agent:happier.agent.codex/codex' },
@@ -131,12 +121,10 @@ describe('favorite model selections', () => {
                 providerConnectionId: 'pc_work',
                 modelId: 'shared-model',
             }),
-            modelLabel: 'Shared model',
-            providerDisplaySnapshot,
             addedAtMs: 50,
         });
 
-        expect(favorites[0]).toMatchObject({ providerDisplaySnapshot });
+        expect(favorites[0]).not.toHaveProperty('providerDisplaySnapshot');
         expect(FavoriteModelSelectionV1Schema.parse({
             selection: favorites[0]!.selection,
             modelLabel: 'Legacy favorite',

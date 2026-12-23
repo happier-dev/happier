@@ -1,3 +1,5 @@
+import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
+import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { AUTH_ENTRY_RESPONSE_MAX_UTF8_BYTES_V1, AuthEntryProjectionV1Schema, type AuthEntryProjectionV1, type AuthEntryProviderPresentationV1, type AuthEntryProviderUnavailableReasonV1, type AuthEntryRequestV1, type TeamEntryUnavailableReasonV1 } from '@happier-dev/protocol/auth/entry';
 import { type TeamInvitationPreviewV1 } from '@happier-dev/protocol/teams/invitation';
 import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
@@ -12,7 +14,7 @@ import {
     type EffectiveHomeAuthMethodsResult,
 } from '@/app/auth/methods/effectiveHomeAuthMethods';
 import { listProviderDescriptorsInTx } from '@/app/auth/providers/identityProviderCatalog';
-import { resolveAuthFeature } from '@/app/features/authFeature';
+import { selectAuthAutomaticStart } from '@/app/features/authFeature';
 import { resolveFeaturesFromEnv } from '@/app/features/registry';
 import {
     resolveTeamInvitationAuthEntryContextInTx,
@@ -67,6 +69,7 @@ type ResolveAuthEntryContext = Readonly<{
     env: NodeJS.ProcessEnv;
     emailDeliveryReady?: boolean;
     principal?: AuthEntryPrincipal | null;
+    homeGovernancePolicy?: HomeGovernancePolicyRecord;
     /**
      * The requesting address as the route attributes it. The public-signup
      * provisioning restriction is decided per address, so a caller that cannot
@@ -135,13 +138,14 @@ async function resolveTeamMembershipAdmissionInTx(
 async function resolveAuthenticatedAccountPresentationInTx(
     tx: Parameters<typeof resolveTeamActorContextInTx>[0],
     principal: AuthEntryPrincipal | null,
+    env: NodeJS.ProcessEnv,
 ) {
     if (principal === null) return null;
     const account = await tx.account.findUnique({
         where: { id: principal.accountId },
         select: ACCOUNT_DISPLAY_PROFILE_SELECT,
     });
-    return account ? projectAccountDisplayProfileV1(account) : null;
+    return account ? projectAccountDisplayProfileV1(account, isServerFeatureEnabledForRequest("supporter", env)) : null;
 }
 
 const AUTH_ENTRY_UTF8_ENCODER = new TextEncoder();
@@ -264,7 +268,7 @@ function projectHomeAuthenticationActions(
             ui,
             providerKind: ui?.providerKind,
         });
-        return decision.actions.flatMap((action) => {
+        const actions = decision.actions.flatMap((action) => {
             if (!action.enabled) return [];
             // `connect` attaches a method to the caller's existing Account; a
             // request without a principal has nothing to attach it to, and its
@@ -306,6 +310,14 @@ function projectHomeAuthenticationActions(
                 presentation,
             }];
         });
+        if (methodId === 'mtls' && request.principal === null
+            && resolveMtlsHomeAdmissionForDecisions([decision]).restoreExisting
+            && !actions.some(action => action.action === 'login' || action.action === 'provision' && action.mode === 'keyed')) {
+            // The keyed sign-in action identifies a returning Account and sends it
+            // to Restore. Ordinary login and fresh enrollment already do so.
+            actions.push({ kind: 'authenticate', methodId, action: 'login', mode: 'keyed', origin: 'home', presentation });
+        }
+        return actions;
     });
 }
 
@@ -314,24 +326,10 @@ function projectHomeAuthEntryProjection(
     request: HomeActionRequestContext,
     allowAutoRedirect: boolean,
 ): AuthEntryProjectionV1 {
-    const env = request.env;
     const actions = projectHomeAuthenticationActions(homeMethods, request);
-    const compatibilityAutoRedirect = allowAutoRedirect
-        ? resolveAuthFeature(env).capabilities?.auth?.ui?.autoRedirect
-        : undefined;
-    const autoRedirectMethodId = compatibilityAutoRedirect?.enabled === true
-        ? normalizeAuthMethodId(String(compatibilityAutoRedirect.providerId ?? ''))
-        : '';
-    const autoRedirectAction = autoRedirectMethodId
-        ? actions.find((action) => action.methodId === autoRedirectMethodId
-            && action.action === 'provision'
-            && (action.mode === 'keyed' || action.mode === 'either'))
-            ?? actions.find((action) => action.methodId === autoRedirectMethodId
-                && action.action === 'login'
-                && (action.mode === 'keyless' || action.mode === 'either'))
-            ?? actions.find((action) => action.methodId === autoRedirectMethodId
-                && (action.action === 'login' || action.action === 'provision'))
-        : undefined;
+    const autoRedirectAction = allowAutoRedirect && request.principal === null
+        ? selectAuthAutomaticStart(request.env, actions)
+        : null;
     const projection = {
         v: 1,
         state: 'ready',
@@ -574,7 +572,7 @@ async function resolveTeamAuthEntry(
             );
         }
 
-        const account = await resolveAuthenticatedAccountPresentationInTx(tx, principal);
+        const account = await resolveAuthenticatedAccountPresentationInTx(tx, principal, env);
 
         // A caller who is already an effective member may continue when the current
         // credential proves the Team's accepted authentication context. Inherited
@@ -676,7 +674,7 @@ async function resolveInvitationAuthEntryInTx(
         env, teamId: invitation.team.teamId, policy: invitation.authenticationPolicy,
         admission, emailDeliveryReady, homeAvailability, homeGovernancePolicy,
     });
-    const account = await resolveAuthenticatedAccountPresentationInTx(tx, principal);
+    const account = await resolveAuthenticatedAccountPresentationInTx(tx, principal, env);
 
     if (await resolveEffectiveTeamMemberInTx(tx, {
         teamId: invitation.team.teamId,
@@ -852,6 +850,7 @@ export async function resolveAuthEntry(
     let homeMethods = await resolveEffectiveHomeAuthMethods({
         env: context.env,
         emailDeliveryReady,
+        ...(context.homeGovernancePolicy ? { homeGovernancePolicy: context.homeGovernancePolicy } : {}),
     });
     if (homeMethods.status !== 'ready') {
         return projectUnavailableHomeAuthEntry('authentication_policy_unavailable');

@@ -13,6 +13,8 @@ import type { UsageWorkIntervalsInput } from './usageWorkIntervals.js';
 import type { ConnectedServiceQuotaGetResultV1 } from '../connect/providerAccountUsageHistorySchemasV1.js';
 import { isConnectedServiceCredentialHealthStatusReconnectRequired, type ConnectedServiceCredentialHealthStatusV1 } from '../connect/connectedServiceSchemas.js';
 import type { PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import type { AccountProfile } from '../account/profile.js';
 import { isConnectedServiceQuotaObservationFresh, wasConnectedServiceQuotaObserved } from '../connect/quotaObservationTime.js';
 import { evaluateUsageCoach, projectRetainedCoachConfiguration } from './coach/evaluateUsageCoach.js';
 import { createUsageCoachDigestSuggestion } from './coach/coachDigestSuggestion.js';
@@ -523,6 +525,25 @@ export function mergeUsageSharedQuota(owned: UsageQuotaSourceSnapshot | undefine
   };
 }
 
+/** An unknown declaration can settle later. A conflict stays refused. */
+function readUsagePlanCapability(capabilities: readonly string[] | null | undefined) {
+    return capabilities === undefined ? 'unresolved' : capabilities?.includes('usage') ? 'confirmed' : 'ineligible';
+}
+
+/** Configured plan membership is independent of credential health and quota samples. */
+export function countConfirmedUsagePlans(
+    accounts: readonly AccountProfile['connectedAccountsV4'][number][],
+    readCapabilities: (service: PluginContributionIdentityV1) => readonly string[] | null | undefined,
+): number {
+    const confirmed = new Set<string>();
+    for (const { ref } of accounts) {
+        if (readUsagePlanCapability(readCapabilities(ref.service)) === 'confirmed') {
+            confirmed.add(createCanonicalJsonSigningInput(ref));
+        }
+    }
+    return confirmed.size;
+}
+
 /** Distinguish an Account with no eligible sources from a completed empty quota read. */
 export function projectUsageQuotaAccountSources<Account extends Readonly<{
     ref: Readonly<{ service: PluginContributionIdentityV1 }>;
@@ -535,10 +556,7 @@ export function projectUsageQuotaAccountSources<Account extends Readonly<{
     if (accounts.length === 0) {
         return { accounts: [], unavailable: { status: 'unsupported', errorCode: 'no_connected_accounts' } };
     }
-    const capable = accounts.filter(({ ref: { service } }) => {
-        const capabilities = readCapabilities(service);
-        return capabilities === undefined || capabilities?.includes('usage') === true;
-    });
+    const capable = accounts.filter(({ ref: { service } }) => readUsagePlanCapability(readCapabilities(service)) !== 'ineligible');
     if (capable.length === 0) {
         return { accounts: [], unavailable: { status: 'unsupported', errorCode: 'no_quota_capable_accounts' } };
     }

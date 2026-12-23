@@ -2,8 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { IrohError } from '@happier-dev/iroh-native';
 
+import { probeServerFeaturesAtUrl, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+
 const acquireBrowserSpy = vi.hoisted(() => vi.fn());
 const acquireNativeSpy = vi.hoisted(() => vi.fn());
+const nativeCertificate = vi.hoisted(() => ({
+    prepareBinding: vi.fn(async (_origin: string, _attemptId: string | null): Promise<HomeCertificateBindingResolution> => ({ status: 'unbound' })),
+    async startEndpoint(origin: string, bindingId: string) {
+        return { handle: `${origin}/${bindingId}`, port: Number(new URL(origin).port), capability: bindingId, direct: true as const };
+    },
+    async stopEndpoint() {},
+    async isEndpointListening() { return true; },
+}));
+vi.mock('./homeClientCertificates/native', () => ({ homeClientCertificateNative: nativeCertificate }));
 
 // Only the carrier acquisition (worker/wasm) is a boundary here; the real
 // eligibility decision and the real host decision run beneath it.
@@ -19,7 +30,11 @@ vi.mock('react-native', async () => {
 import {
     acquireEligibleHomeCarrier,
     drainRetainedHomeCarrierReleases,
+    withApprovedHomeCertificateDispatch,
 } from './homeCarrierPolicy';
+import { prepareHomeClientCertificateEndpoint } from './homeClientCertificates/runtime';
+import { createHomeCertificateAttempt } from './homeClientCertificates/selection';
+import type { HomeCertificateBindingResolution } from './homeClientCertificates/types';
 import { createIrohHomeTunnelSupervisor } from './nativeIrohTunnels/supervisor';
 import type { IrohHomeTunnelAcquireInput } from './nativeIrohTunnels/types';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -82,6 +97,7 @@ describe('acquireEligibleHomeCarrier', () => {
     beforeEach(() => {
         acquireBrowserSpy.mockReset();
         acquireNativeSpy.mockReset();
+        nativeCertificate.prepareBinding.mockReset();
         setHost('browser');
         setRuntimeFetch(async () => new Response('{}', { status: 503 }));
     });
@@ -89,9 +105,157 @@ describe('acquireEligibleHomeCarrier', () => {
     afterEach(async () => {
         await resetServerReachabilitySupervisors();
         resetRuntimeFetch();
+        resetServerFeaturesClientForTests();
         Reflect.deleteProperty(globalThis, TAURI_INTERNALS_KEY);
         Reflect.deleteProperty(globalThis, 'navigator');
         Reflect.deleteProperty(globalThis, 'SharedWorker');
+    });
+
+    it('issues a certificate operation only at the M14 gateway after public Home verification', async () => {
+        const applicationUrl = 'https://public.example.test:8443/happier';
+        const requests = serveHome();
+        const operationInput = {
+            target: { status: 'ready' as const, applicationUrl },
+            canonicalAuthUrl: baseInput.descriptor.canonicalServerUrl,
+            expectedHome: {
+                serverIdentityId: baseInput.descriptor.homeServerIdentityId,
+                verification: baseInput.verification,
+            },
+            credentials: { token: 'home-token' },
+        };
+        await withApprovedHomeCertificateDispatch(operationInput, async request => {
+            await expect(request('/../v1/auth/mtls', { method: 'POST' }, async response => response.text()))
+                .rejects.toThrow();
+            await expect(request('/v1/auth/mtls', { method: 'POST' }, async response => response.json())).resolves.toEqual({});
+        });
+
+        expect(requests).toEqual([
+            { url: applicationUrl + '/v1/features', authorization: null },
+            { url: applicationUrl + '/v1/auth/ping', authorization: 'Bearer home-token' },
+            { url: applicationUrl + '/v1/auth/mtls', authorization: 'Bearer home-token' },
+        ]);
+        expect(acquireBrowserSpy).not.toHaveBeenCalled();
+        expect(acquireNativeSpy).not.toHaveBeenCalled();
+
+        const wrongHome = serveHome({ identity: 'wrong-home' });
+        await expect(withApprovedHomeCertificateDispatch(operationInput, async request => {
+            await request('/v1/auth/mtls', { method: 'POST' }, async response => response.json());
+        })).rejects.toMatchObject({ message: expect.stringContaining('identity-mismatch') });
+        expect(wrongHome).toEqual([{ url: applicationUrl + '/v1/features', authorization: null }]);
+    });
+
+    it.each([
+        ['Account Security Connect', 'authenticated'],
+        ['Account Security Replace', 'authenticated'],
+        ['first-key step-up', 'authenticated'],
+        ['keyed enrollment', 'enrollment'],
+        ['keyless sign-in', 'enrollment'],
+    ] as const)('counts exact certificate requests for %s on a verified and a different binding', async (_action, mode) => {
+        const applicationUrl = 'https://cert-action.example.test:8443';
+        const canonicalServerUrl = 'https://cert-auth.example.test';
+        const descriptor = {
+            ...baseInput.descriptor, canonicalServerUrl,
+            endpoints: [baseInput.descriptor.endpoints[0]!, { kind: 'https' as const, url: applicationUrl }],
+        };
+        const verification = mode === 'authenticated' ? baseInput.verification : { kind: 'enrollment' as const };
+        nativeCertificate.prepareBinding.mockImplementation(async (_origin, attemptId) => ({
+            status: 'ready', bindingId: attemptId ? 'replacement' : 'active',
+        }));
+        const held = await prepareHomeClientCertificateEndpoint(applicationUrl, null);
+        if (!held) throw new Error('Expected the native certificate endpoint');
+        let profileId: string | undefined;
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const requests: Array<{ path: string; admission: string | null; authorization: string | null }> = [];
+        setRuntimeFetch(async (input, init) => {
+            const { origin, pathname } = new URL(String(input));
+            expect(origin).toBe(applicationUrl);
+            const headers = new Headers(init?.headers);
+            requests.push({ path: pathname, admission: headers.get('x-happier-home-client-certificate-admission'), authorization: headers.get('Authorization') });
+            return Response.json(pathname === '/v1/features' ? {
+                features: {}, capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
+            } : {});
+        });
+        try {
+            const carrier = await acquireEligibleHomeCarrier({ ...baseInput, descriptor, verification });
+            expect(carrier).toEqual({ kind: 'https', runtimeOrigin: applicationUrl, verifiedHttpsBindingId: held.bindingId });
+            const profile = await profiles.adoptHomeProfile({ source: 'manual', descriptor });
+            profileId = profile.id;
+            await profiles.setActiveServerId(profile.id, { scope: 'device' });
+            expect(profiles.publishActiveServerRuntimeOrigin({
+                target: profiles.captureActiveServerRuntimeTarget(),
+                leaseId: held.endpoint.leaseId,
+                runtimeOrigin: applicationUrl,
+                carrier: 'https',
+                certificateEndpoint: held,
+                verifiedHttpsBindingId: 'verifiedHttpsBindingId' in carrier ? carrier.verifiedHttpsBindingId : undefined,
+            })).toBe(true);
+            const admissionRequests = requests.splice(0);
+            expect(admissionRequests.filter(request => request.path === '/v1/features')).toHaveLength(1);
+            const dispatch = (certificateAttempt?: ReturnType<typeof createHomeCertificateAttempt>) => withApprovedHomeCertificateDispatch({
+                target: { status: 'ready', applicationUrl }, canonicalAuthUrl: canonicalServerUrl,
+                expectedHome: { serverIdentityId: descriptor.homeServerIdentityId, verification },
+                credentials: mode === 'authenticated' ? { token: 'home-token' } : null,
+                certificateAttempt,
+            }, request => request('/v1/auth/mtls', { method: 'POST' }, async response => response.json()));
+            await expect(dispatch()).resolves.toEqual({});
+            const existing = requests.splice(0);
+            await expect(dispatch(createHomeCertificateAttempt(applicationUrl, 'replace-attempt'))).resolves.toEqual({});
+            const readinessPath = mode === 'authenticated' ? '/v1/auth/ping' : '/health';
+            const authorization = mode === 'authenticated' ? 'Bearer home-token' : null;
+            expect(requests).toEqual([
+                { path: '/v1/features', admission: 'replacement', authorization: null },
+                { path: readinessPath, admission: 'replacement', authorization },
+                { path: '/v1/auth/mtls', admission: 'replacement', authorization },
+            ]);
+            expect(existing).toEqual([{ path: '/v1/auth/mtls', admission: 'active', authorization }]);
+        } finally {
+            if (profileId) await profiles.removeServerProfile(profileId);
+            await held.endpoint.release();
+        }
+    });
+
+    it.each([
+        ['strict observation on the exact address', 'error', 'https://observed.example.test:8443/home', 0],
+        ['redirect-follow observation', undefined, 'https://observed.example.test:8443/home', 1],
+        ['strict observation on a neighboring port', 'error', 'https://observed.example.test:9443/home', 1],
+        ['strict observation on a neighboring prefix', 'error', 'https://observed.example.test:8443/other', 1],
+    ] as const)('uses only an exact strict identity proof and still checks readiness after %s', async (_label, redirect, applicationUrl, featuresCount) => {
+        const observedUrl = 'https://observed.example.test:8443/home';
+        const canonicalServerUrl = 'https://canonical-observed.example.test';
+        const serverIdentityId = 'srv_observed_home';
+        nativeCertificate.prepareBinding.mockResolvedValue({ status: 'ready', bindingId: 'native-held' });
+        const held = await prepareHomeClientCertificateEndpoint(observedUrl, null);
+        if (!held) throw new Error('Expected the observed native certificate endpoint');
+        const requests: string[] = [];
+        setRuntimeFetch(async input => {
+            const url = String(input);
+            requests.push(url);
+            if (url.endsWith('/v1/features')) {
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+            }
+            expect(url).toBe(`${applicationUrl}/v1/auth/ping`);
+            return new Response(null, { status: 401 });
+        });
+        try {
+            await expect(probeServerFeaturesAtUrl({
+                endpointUrl: canonicalServerUrl, runtimeOrigin: observedUrl, serverId: serverIdentityId,
+                certificateEndpoint: held, redirect,
+            })).resolves.toMatchObject({ status: 'ready', serverIdentityId });
+            expect(requests.splice(0)).toEqual([`${observedUrl}/v1/features`]);
+            await expect(withApprovedHomeCertificateDispatch({
+                target: { status: 'ready', applicationUrl },
+                canonicalAuthUrl: canonicalServerUrl,
+                expectedHome: { serverIdentityId, verification: baseInput.verification },
+                credentials: { token: 'home-token' },
+            }, request => request('/v1/auth/mtls', { method: 'POST' }, async response => response.json())))
+                .rejects.toThrow('auth-failed');
+            expect(requests).toEqual([
+                ...Array.from({ length: featuresCount }, () => `${applicationUrl}/v1/features`),
+                `${applicationUrl}/v1/auth/ping`,
+            ]);
+        } finally {
+            await held.endpoint.release();
+        }
     });
 
     it('prefers verified declared HTTPS in browsers without acquiring the relay carrier', async () => {
@@ -102,7 +266,7 @@ describe('acquireEligibleHomeCarrier', () => {
         const requests = serveHome();
 
         await expect(acquireEligibleHomeCarrier(baseInput)).resolves.toEqual({
-            kind: 'https', runtimeOrigin: 'https://public.example.test',
+            kind: 'https', runtimeOrigin: 'https://public.example.test', verifiedHttpsBindingId: null,
         });
         expect(requests).toEqual([
             { url: 'https://public.example.test/v1/features', authorization: null },
@@ -133,12 +297,39 @@ describe('acquireEligibleHomeCarrier', () => {
 
         serveHome();
         await expect(acquireEligibleHomeCarrier(baseInput)).resolves.toEqual({
-            kind: 'https', runtimeOrigin: 'https://public.example.test',
+            kind: 'https', runtimeOrigin: 'https://public.example.test', verifiedHttpsBindingId: null,
         });
 
         const wrongHome = serveHome({ identity: 'wrong-home' });
         await expect(acquireEligibleHomeCarrier(baseInput)).resolves.toMatchObject({ kind: 'fail_closed', fallbackAllowed: false });
         expect(wrongHome.map((request) => request.authorization)).toEqual([null]);
+    });
+
+    it('keeps strict gateway repair on the retained HTTPS address of a mixed Home', async () => {
+        setHost('desktop');
+        const { resolveHomeEnrollmentTransport } = await import('@/auth/enrollment/homeEnrollmentTransport');
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const address = 'https://kept.example.test:8443/happier';
+        const profile = await profiles.adoptHomeProfile({
+            source: 'url', descriptor: baseInput.descriptor, addressSelection: {
+                serverIdentityId: baseInput.descriptor.homeServerIdentityId, enteredUrl: address,
+                canonicalServerUrl: baseInput.descriptor.canonicalServerUrl, useCanonical: false,
+            },
+        });
+        const requests: string[] = [];
+        setRuntimeFetch(async (input) => {
+            requests.push(String(input));
+            return new Response(null, { status: 400 });
+        });
+        try {
+            await expect(resolveHomeEnrollmentTransport(baseInput.descriptor, { certificate: {} })).resolves.toMatchObject({
+                ok: false, reason: 'client_certificate', certificateRepair: { address, failure: { code: 'http_bad_request' } },
+            });
+            expect(requests).toEqual([address + '/v1/features']);
+            expect(acquireNativeSpy).not.toHaveBeenCalled();
+        } finally {
+            await profiles.removeServerProfile(profile.id);
+        }
     });
 
     it('settles unavailable when the declared HTTPS origin cannot prove its Home after a native outage', async () => {
@@ -224,7 +415,7 @@ describe('acquireEligibleHomeCarrier', () => {
         try {
             const sameHome = serveHome();
             await expect(acquireEligibleHomeCarrier(baseInput)).resolves.toEqual({
-                kind: 'https', runtimeOrigin: 'https://public.example.test',
+                kind: 'https', runtimeOrigin: 'https://public.example.test', verifiedHttpsBindingId: null,
             });
             expect(sameHome.filter((request) => request.url.endsWith('/v1/features'))).toHaveLength(1);
 
@@ -347,7 +538,7 @@ describe('acquireEligibleHomeCarrier', () => {
         });
 
         await expect(acquireEligibleHomeCarrier(baseInput)).resolves.toEqual({
-            kind: 'https', runtimeOrigin: 'https://public.example.test',
+            kind: 'https', runtimeOrigin: 'https://public.example.test', verifiedHttpsBindingId: null,
         });
         expect(release).toHaveBeenCalledTimes(1);
     });
@@ -369,6 +560,7 @@ describe('acquireEligibleHomeCarrier', () => {
         })).resolves.toEqual({
             kind: 'https',
             runtimeOrigin: 'https://public.example.test/api',
+            verifiedHttpsBindingId: null,
         });
     });
 
@@ -415,7 +607,7 @@ describe('acquireEligibleHomeCarrier', () => {
             },
         });
 
-        expect(result).toEqual({ kind: 'https', runtimeOrigin: 'https://public.example.test' });
+        expect(result).toEqual({ kind: 'https', runtimeOrigin: 'https://public.example.test', verifiedHttpsBindingId: null });
         expect(releaseHomeTunnel).toHaveBeenCalledTimes(1);
         expect(releaseHomeTunnel).toHaveBeenCalledWith('native-started-before-health-failure');
         expect(supervisor.listTunnels().leases).toEqual([]);
@@ -466,7 +658,7 @@ describe('acquireEligibleHomeCarrier', () => {
             },
         });
 
-        expect(result).toEqual({ kind: 'https', runtimeOrigin: 'https://public.example.test' });
+        expect(result).toEqual({ kind: 'https', runtimeOrigin: 'https://public.example.test', verifiedHttpsBindingId: null });
         expect(releaseHomeTunnel).toHaveBeenCalledTimes(1);
         expect(supervisor.listTunnels().leases).toEqual([
             expect.objectContaining({ status: 'failed' }),
@@ -484,6 +676,7 @@ describe('acquireEligibleHomeCarrier', () => {
         await expect(acquireEligibleHomeCarrier(baseInput)).resolves.toEqual({
             kind: 'https',
             runtimeOrigin: 'https://public.example.test',
+            verifiedHttpsBindingId: null,
         });
         expect(acquireBrowserSpy).not.toHaveBeenCalled();
         expect(acquireNativeSpy).not.toHaveBeenCalled();

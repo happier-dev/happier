@@ -1,15 +1,15 @@
-import type { WorkflowStoreUpdateCheckResultV1 } from '../../workflows/workflowStoreActionsV1.js';
-import { classifyStoreCopyReadFailureV1, evaluateStoreCopyUpdateV1, hashRegistryCopyContentV1 } from '../../registries/registryCopyLineageV1.js';
+import type { WorkflowStoreUpdateCheckResultV1, WorkflowStoreVersionInputV1 } from '../../workflows/workflowStoreActionsV1.js';
+import { classifyStoreCopyReadFailureV1, evaluateStoreCopyUpdateV1, hashRegistryCopyContentV1, storeCopyUpdateUpstreamV1 } from '../../registries/registryCopyLineageV1.js';
 import type { RegistryCopyLineageV1 } from '../../registries/registryCopyLineageV1.js';
 import { materializeRegistryWorkflowV1 } from '../../registries/registryWorkflowPublicationV1.js';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../../registries/registryActionsV1.js';
-import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '../../registries/registryActionIdsV1.js';
+import { REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../../registries/registryActionIdsV1.js';
 import type { RegistryItemPointerV1 } from '../../registries/registryContentRefV1.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
 import { assertRevisionMatches } from './workflowDefinitions.js';
 import type { WorkflowDefinitionCreateRequestV1, WorkflowDefinitionCreateResultV1, WorkflowDefinitionUpdateRequestV1, WorkflowDefinitionUpdateResultV1, WorkflowDefinitionGetResultV1 } from '../../workflows/actionsV1.js';
-import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
-import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
+import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
+import { readWorkflowBundleMembers } from './workflowStoreBundle.js';
 import { isRecord, readRecord } from '../../inputs/inputRecords.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
@@ -17,7 +17,7 @@ import { normalizeActionExecutorThrownError } from './normalizeActionExecutorThr
 import type { ActionExecuteResult } from './types.js';
 
 export type WorkflowStorePorts = Readonly<{
-  executeRegistry: (actionId: typeof REGISTRY_ITEMS_READ_ACTION_ID_V1, input: unknown) => Promise<ActionExecuteResult>;
+  executeRegistry: (actionId: typeof REGISTRY_ITEMS_READ_ACTION_ID_V1 | typeof REGISTRY_UPDATES_CHECK_ACTION_ID_V1, input: unknown) => Promise<ActionExecuteResult>;
   getWorkflowDefinition: (input: { definitionId: string; signal?: AbortSignal }) => Promise<WorkflowDefinitionGetResultV1>;
   createWorkflowDefinition: (input: Omit<WorkflowDefinitionCreateRequestV1, 'definition'> & { definition: WorkflowDefinitionV1; signal?: AbortSignal }) => Promise<WorkflowDefinitionCreateResultV1>;
   updateWorkflowDefinition: (input: Omit<WorkflowDefinitionUpdateRequestV1, 'definition'> & { definition: WorkflowDefinitionV1; signal?: AbortSignal }) => Promise<WorkflowDefinitionUpdateResultV1>;
@@ -94,37 +94,26 @@ async function workflowBundleMemberContentChanged(input: Readonly<{
   ports: WorkflowStorePorts;
   signal?: AbortSignal;
 }>): Promise<boolean> {
-  const visited = new Set<string>();
-  async function visit(definition: WorkflowDefinitionV1): Promise<boolean> {
-    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
-      if (block.kind !== 'workflow') continue;
-      const ref = parseWorkflowDefinitionRefV1(block.workflowRef);
-      if (ref?.kind !== 'artifact' || visited.has(ref.artifactId)) continue;
-      visited.add(ref.artifactId);
-      let member;
-      try {
-        member = await input.ports.getWorkflowDefinition({ definitionId: ref.artifactId,
-          ...(input.signal ? { signal: input.signal } : {}) });
-      } catch {
-        if (input.signal?.aborted) throw input.signal.reason;
-        // An unavailable saved member cannot establish an unedited bundle.
-        return true;
-      }
+  try {
+    for await (const member of readWorkflowBundleMembers(input)) {
       const lineage = member.metadata.storeCopy?.lineage;
       const source = input.lineage.source;
-      if (!lineage?.memberKey || lineage.source.sourceId !== source.sourceId || lineage.source.itemId !== source.itemId
-          || lineage.source.version !== source.version || hashRegistryCopyContentV1(member.definition) !== lineage.baseContentHash
-          || await visit(member.definition)) return true;
+      // Adopted bundle members have no description. Adding one edits the saved copy even if its steps are unchanged.
+      if (member.metadata.description || !lineage?.memberKey || lineage.source.sourceId !== source.sourceId || lineage.source.itemId !== source.itemId
+          || lineage.source.version !== source.version || hashRegistryCopyContentV1(member.definition) !== lineage.baseContentHash) return true;
     }
     return false;
+  } catch {
+    if (input.signal?.aborted) throw input.signal.reason;
+    // An unavailable saved member cannot establish an unedited bundle.
+    return true;
   }
-  return visit(input.definition);
 }
 
 /**
  * Open-time Store copy update check (Plan B FB3).
  *
- * Reads the source listing through the canonical `registries.items.read` Action without mutating the copy,
+ * Reads source metadata through the canonical `registries.updates.check` Action without mutating the copy,
  * then classifies up-to-date, unedited replace, locally edited compare/copy, or typed source refusal through
  * the single protocol accepted-base evaluator.
  */
@@ -140,12 +129,12 @@ export async function checkStoreCopyUpdate(input: Readonly<{
   if (!lineage) return null;
   const source = storeWorkflowUpdateSource(lineage);
   if (!source) return null;
-  const actionId = REGISTRY_ITEMS_READ_ACTION_ID_V1;
+  const actionId = REGISTRY_UPDATES_CHECK_ACTION_ID_V1;
   const currentContentHash = hashRegistryCopyContentV1(saved.definition);
   try {
     const result = await input.ports.executeRegistry(
       actionId,
-      { kind: input.kind, sourceId: source.sourceId, itemId: source.itemId },
+      { kind: input.kind, source },
 
     );
     if (!result.ok) {
@@ -155,17 +144,19 @@ export async function checkStoreCopyUpdate(input: Readonly<{
         upstream: classifyStoreCopyReadFailureV1(result),
       });
     }
-    const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result);
-    const latestVersion = item.summary.version ?? ('version' in item.payload ? item.payload.version : source.version);
+    const { results } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result);
+    const observation = results.find(item => item.key === source.itemId && item.kind === input.kind);
+    const upstream = observation ? storeCopyUpdateUpstreamV1(observation.upstream, source.version) : { kind: 'unreachable' as const };
+    const latestVersion = upstream.kind === 'available' ? upstream.latestVersion : source.version;
     const memberContentChanged = latestVersion !== source.version
       && await workflowBundleMemberContentChanged({ ...input, definition: saved.definition, lineage });
     const status = evaluateStoreCopyUpdateV1({
       lineage,
       currentContentHash,
       memberContentChanged,
-      upstream: { kind: 'available', latestVersion },
+      upstream,
     });
-    return { ...status, latestTitle: item.summary.title, ...(memberContentChanged ? { memberContentChanged: true } : {}) };
+    return { ...status, ...(memberContentChanged ? { memberContentChanged: true } : {}) };
   } catch (error) {
     return evaluateStoreCopyUpdateV1({
       lineage,
@@ -198,18 +189,58 @@ async function readStoreCopyWorkflowPublication(input: Readonly<{
 }
 
 /** Materializes the exact upstream version as a draftable Workflow for the existing comparison presenter. */
-export async function readStoreCopyWorkflowVersion(input: Readonly<{
-  lineage: RegistryCopyLineageV1;
-  latestVersion: string;
+export async function readStoreCopyWorkflowVersion(input: WorkflowStoreVersionInputV1 & Readonly<{
   ports: WorkflowStorePorts;
   signal?: AbortSignal;
 }>) {
-  const source = requireStoreWorkflowNextSource(input.lineage, input.latestVersion);
+  const saved = 'definitionId' in input
+    ? await input.ports.getWorkflowDefinition({ definitionId: input.definitionId,
+      ...(input.signal ? { signal: input.signal } : {}) }) : undefined;
+  const lineage = saved?.metadata.storeCopy?.lineage ?? ('lineage' in input ? input.lineage : undefined);
+  if (!lineage) throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_parameters', error: 'The saved Workflow is not a Store copy.' });
+  const source = requireStoreWorkflowNextSource(lineage, input.latestVersion);
+  const readLocalMembers = async () => {
+    const members = new Map<string, WorkflowDefinitionGetResultV1>();
+    if (!saved) return members;
+    for await (const member of readWorkflowBundleMembers({ ...input, definition: saved.definition, readAll: true })) {
+      const memberLineage = member.metadata.storeCopy?.lineage;
+      if (memberLineage?.memberKey && memberLineage.source.sourceId === lineage.source.sourceId
+          && memberLineage.source.itemId === lineage.source.itemId) members.set(memberLineage.memberKey, member);
+    }
+    return members;
+  };
+  // Compare consumes both sources. Preserve the pinned Registry refusal if both reads fail.
+  const local = readLocalMembers().then(
+    members => ({ ok: true as const, members }),
+    (error: unknown) => ({ ok: false as const, error }),
+  );
   const { title, description, publication } = await readStoreCopyWorkflowPublication({ ...input, source });
-  const idsByMember = new Map((publication.members ?? []).map(member => [member.key, input.ports.newId()]));
+  const localResult = await local;
+  if (!localResult.ok) throw localResult.error;
+  const localMembers = localResult.members;
+  const idsByMember = new Map((publication.members ?? []).map(member => [member.key,
+    localMembers.get(member.key)?.definitionId ?? input.ports.newId()]));
   const bundle = materializeRegistryWorkflowV1(publication, idsByMember);
   if (!bundle) throw new Error('invalid_payload');
-  return { title, description, definition: bundle.definition };
+  const currentMembers = new Map(bundle.members.map(member => [member.key, member]));
+  const memberKeys = new Set([...localMembers.keys(), ...currentMembers.keys()]);
+  return { title, description, definition: bundle.definition,
+    ...(saved ? { comparison: {
+      automations: { local: saved.metadata.storeCopy?.automations ?? [],
+        current: bundle.automations.filter(recipe => recipe.memberKey === undefined).map(({ name, triggers }) => ({ name, triggers })) },
+      members: [...memberKeys].map(key => {
+        const local = localMembers.get(key);
+        const current = currentMembers.get(key);
+        return { key, definitionId: local?.definitionId ?? idsByMember.get(key)!,
+          ...(local ? { local: { title: local.metadata.title, definition: local.definition,
+            ...(local.metadata.description === undefined ? {} : { description: local.metadata.description }),
+            automations: local.metadata.storeCopy?.automations ?? [] } } : {}),
+          ...(current ? { current: { title: current.title, definition: current.definition,
+            automations: bundle.automations.filter(recipe => recipe.memberKey === key).map(({ name, triggers }) => ({ name, triggers })) } } : {}),
+        };
+      }),
+    } } : {}),
+  };
 }
 
 /**

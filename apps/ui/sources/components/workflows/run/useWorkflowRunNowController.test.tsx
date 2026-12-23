@@ -259,6 +259,11 @@ describe('useWorkflowRunNowController', () => {
       } },
     }));
     executeMock.mockResolvedValueOnce(admitted('created'));
+    // The review says whose Machine this is, so the App reads the Machine's access before it asks.
+    const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { access } = createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' });
+    homes.answer(homeA, 'GET /v1/machines/machine-1/access', { body: { machineId: 'machine-1', custodian: access!.custodian, access,
+      canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [] } });
     const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
     const hook = await renderHook(() => useWorkflowRunNowController());
     let pending!: Promise<unknown>;
@@ -341,8 +346,10 @@ describe('useWorkflowRunNowController', () => {
     expect(executeMock.mock.calls[0]?.[0].input).toMatchObject({ origin });
   });
   async function enableMachinePools() {
-    homes.answer(homeA, '/v1/features', { body: createRootLayoutFeaturesResponse({
-      features: { workflows: { enabled: true }, machines: { pools: { enabled: true } } } }) });
+    const body = createRootLayoutFeaturesResponse({
+      features: { workflows: { enabled: true }, machines: { pools: { enabled: true } } } });
+    homes.answer(homeA, '/v1/features', { body });
+    homes.answer(homeA, '/v1/features/authenticated', { body });
     const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     await getServerFeaturesSnapshot({ serverId: homeA, force: true });
   }

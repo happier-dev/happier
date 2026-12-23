@@ -22,9 +22,10 @@ import { findAccountReviewHabit, readReviewHabitLaunchProfile, setReviewHabitLau
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useStorage } from '@/sync/domains/state/storage';
+import type { AutomationDefinitionUnavailableRow } from '@/sync/domains/automations/automationTypes';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
-import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
@@ -33,9 +34,11 @@ import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccount
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useGlobalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { publishWorkflowTriggerPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { useAutomationRunNowController } from '@/components/automations/list/useAutomationRunNowController';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { usePopoverBoundaryRef } from '@/components/ui/popover/PopoverBoundary';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import {
     addWorkflowTrigger,
@@ -46,6 +49,7 @@ import {
     writeAccountTriggerEnabled,
     type WorkflowTriggerWriteResult,
 } from '@/sync/domains/workflows/workflowTriggerActions';
+import { canArmWorkflowAwayFromOwnComputers } from '@/sync/domains/workflows/awayArmingAvailability';
 import { readWorkflowTriggerWebhookRefusal, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { newHostedDataViewAutomationDraft, prepareHostedDataViewDelivery, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { sync } from '@/sync/sync';
@@ -62,7 +66,7 @@ import { buildDeploymentPushFilter, readDeploymentPushManagedRepositoryId } from
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { HostedDataViewPicker, type HostedDataViewSelection } from './HostedDataViewPicker';
 import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from './HostedDataViewScheduleFields';
-import { buildTriggerExecutionTarget, readWorkflowTriggerSetForm, type TriggerWhenValue } from './sessionTriggerForm';
+import { buildTriggerExecutionTarget, isSessionLifecycleWhen, readWorkflowTriggerSetForm, type SessionTriggerWhenKind, type TriggerWhenValue } from './sessionTriggerForm';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
 import { useOpenTriggerAsWorkflow } from './useOpenTriggerAsWorkflow';
 import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
@@ -83,9 +87,13 @@ const ACCOUNT_TRIGGER_QUERY = { scope: 'account_inline' } as const;
  * preview, each with its exact-Home read and editor scope. The active Home's Account Workflows are
  * Library rows (Q7), drawn by the Library itself through `useAccountWorkflowEditor`.
  */
-export const AccountTriggersSection = React.memo(function AccountTriggersSection(props: Readonly<{ first?: boolean;
-    /** `false` beside the Library home, which answers a `?trigger=` link itself: one popover per link. */
-    answersLink?: boolean }>) {
+type AccountTriggersSectionProps = Readonly<{
+    first?: boolean;
+    /** The visible Library host handles addressed trigger links. List-only consumers omit this anchor. */
+    triggerLinkAnchor?: React.RefObject<View | null>;
+}>;
+
+export const AccountTriggersSection = React.memo(function AccountTriggersSection(props: AccountTriggersSectionProps) {
     const params = useGlobalSearchParams<{ serverId?: string | string[] }>();
     const serverId = readSessionRouteServerId(params);
     const home = useServerCredentialAccountScopeDisplayBinding(serverId);
@@ -103,39 +111,60 @@ export const AccountTriggersSection = React.memo(function AccountTriggersSection
     </ServerCredentialAccountScopeBindingProvider> : content;
 });
 
-function AccountTriggersContent(props: Readonly<{ first?: boolean; answersLink?: boolean; accountLifetime?: ServerAccountScopeLifetime | null }>) {
+function AccountTriggersContent(props: AccountTriggersSectionProps & Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null }>) {
     const params = useGlobalSearchParams<{ trigger?: string; triggerId?: string; view?: string }>();
-    if (props.answersLink !== false && params.triggerId !== undefined) {
+    const { triggerLinkAnchor } = props;
+    if (triggerLinkAnchor && params.triggerId !== undefined) {
         const reference = AutomationTriggerReferenceV1Schema.safeParse({ automationId: params.trigger, triggerId: params.triggerId });
         if (reference.success) {
             const intent = params.view === 'history' ? 'history' : 'review';
             return <AccountTriggerReviewLink key={JSON.stringify([reference.data, intent])} {...reference.data}
-                intent={intent} accountLifetime={props.accountLifetime} />;
+                intent={intent} anchor={triggerLinkAnchor} accountLifetime={props.accountLifetime} />;
         }
         return <SurfaceStateCard size="line" kind="unavailable" title={t('workflows.triggers.legacy.notAvailable')} />;
     }
-    return <AccountTriggerRows {...props} />;
+    const linkedAutomationId = triggerLinkAnchor && typeof params.trigger === 'string' ? params.trigger : undefined;
+    return <AccountTriggerRows first={props.first} accountLifetime={props.accountLifetime} linkedAutomationId={linkedAutomationId} />;
 }
 
-function AccountTriggerRows(props: Readonly<{ first?: boolean; answersLink?: boolean; accountLifetime?: ServerAccountScopeLifetime | null }>) {
+type AccountTriggerRowsProps = Readonly<{
+    first?: boolean;
+    accountLifetime?: ServerAccountScopeLifetime | null;
+    linkedAutomationId?: string;
+}>;
+
+function AccountTriggerRows(props: AccountTriggerRowsProps) {
     const read = useWorkflowTriggerSets(ACCOUNT_TRIGGER_QUERY, props.accountLifetime);
     return <AccountTriggersReadContent {...props} read={read} />;
 }
 
 const NO_TRIGGER_LIST = { sets: [], retry: () => {}, attachedPage: undefined } as const;
+const NO_UNREADABLE_AUTOMATIONS: readonly AutomationDefinitionUnavailableRow[] = Object.freeze([]);
+
+/** Stored Automations this Account's definition read could not read, named by the read owner. */
+function useUnreadableAutomations(accountLifetime: ServerAccountScopeLifetime | null | undefined) {
+    const active = useActiveServerAccountScopeLifetime();
+    const lifetime = accountLifetime === undefined ? active : accountLifetime;
+    return useStorage(state => {
+        const read = state.automationDefinitionRead;
+        return lifetime && read?.result.kind === 'available' && read.result.unavailableAutomations
+            && areServerAccountScopesEqual(read.lifetime.scope, lifetime.scope)
+            ? read.result.unavailableAutomations : NO_UNREADABLE_AUTOMATIONS;
+    });
+}
 
 /** A transcript link opens the one saved trigger through the editor's exact read. */
-function AccountTriggerReviewLink({ automationId, triggerId, intent, accountLifetime }: AutomationTriggerReferenceV1 & Readonly<{
+function AccountTriggerReviewLink({ automationId, triggerId, intent, accountLifetime, anchor }: AutomationTriggerReferenceV1 & Readonly<{
     intent: TriggerEditorIntent;
+    anchor: React.RefObject<View | null>;
     accountLifetime?: ServerAccountScopeLifetime | null;
 }>) {
-    const anchor = React.useRef<View>(null);
     const { open, popover } = useAccountWorkflowEditor({ accountLifetime, read: NO_TRIGGER_LIST });
     React.useEffect(() => {
         if (accountLifetime === null) return;
         void open({ automationId, triggerId }, anchor, intent);
-    }, [accountLifetime, automationId, intent, open, triggerId]);
-    return <View ref={anchor} collapsable={false}>{popover}</View>;
+    }, [accountLifetime, anchor, automationId, intent, open, triggerId]);
+    return popover;
 }
 
 /** Hydrate an interacted row through its admitted scope; opening the list never inventories private bodies. */
@@ -195,8 +224,7 @@ export function AccountTriggerEditorPopover(props: Readonly<{
     );
 }
 
-export function AccountTriggersReadContent(props: Readonly<{ first?: boolean; answersLink?: boolean; accountLifetime?: ServerAccountScopeLifetime | null;
-    read: ReturnType<typeof useWorkflowTriggerSets> }>) {
+export function AccountTriggersReadContent(props: AccountTriggerRowsProps & Readonly<{ read: ReturnType<typeof useWorkflowTriggerSets> }>) {
     const { sets, status, retry: refresh } = props.read;
     const { pending, open: openRow, toggle, popover, resolveWorkflowTitle } = useAccountWorkflowEditor(props);
     const triggerMachineIds = React.useMemo(
@@ -218,8 +246,8 @@ export function AccountTriggersReadContent(props: Readonly<{ first?: boolean; an
         }
         return first;
     }, [rows]);
-    const params = useGlobalSearchParams<{ trigger?: string }>();
-    if (rows.length === 0 && status === 'ready') return null;
+    const unreadable = useUnreadableAutomations(props.accountLifetime);
+    if (rows.length === 0 && unreadable.length === 0 && status === 'ready') return null;
     // Between other sections, a section whose existence is not yet known draws nothing: a "Triggers ·
     // Loading…" inserted after the column drew, then removed for an Account with none, pushed the
     // sections under it twice (DESIGN-14 D12). As the page's only section it keeps the loading line.
@@ -229,7 +257,7 @@ export function AccountTriggersReadContent(props: Readonly<{ first?: boolean; an
             <CollectionListGroupLabel
                 testID="workflows-column:group:triggers"
                 title={t('workflows.destination.sections.triggers')}
-                count={rows.length > 0 ? rows.length : undefined}
+                count={rows.length + unreadable.length > 0 ? rows.length + unreadable.length : undefined}
                 {...(props.first ? { first: true } : {})}
             />
             {/* Nothing to say while the retained rows refresh: they stay put at full strength. With
@@ -248,12 +276,20 @@ export function AccountTriggersReadContent(props: Readonly<{ first?: boolean; an
                         multiple={(set?.triggers.length ?? 0) > 1}
                         pending={pending.has(row.automationId)}
                         reviewRequired={set?.legacy?.lockedReason === 'review_required'}
-                        deepLink={props.answersLink !== false && params.trigger === row.automationId && firstRowByAutomationId.get(row.automationId) === row}
+                        deepLink={props.linkedAutomationId === row.automationId && firstRowByAutomationId.get(row.automationId) === row}
                         onOpen={openRow}
                         onToggle={toggle}
                     />
                 );
             })}
+            {/* A stored Automation that couldn't be read keeps its place in the list, named by id, so the
+                rows beside it still load and it does not silently disappear. */}
+            {unreadable.map((row, index) => (
+                <SurfaceStateCard key={row.id ?? `unreadable:${index}`} testID={`account-triggers-unreadable:${row.id ?? index}`}
+                    size="line" kind="unavailable" title={t('workflows.triggers.section.automationUnreadable')}
+                    reason={t('workflows.triggers.section.automationUnreadableReason')}
+                    {...(row.id === null ? {} : { detail: row.id })} diagnosticCode={row.reason} />
+            ))}
             {/* A failed refresh is stale content: said once, under the rows it concerns, so the rows
                 themselves never move when it arrives. */}
             {rows.length > 0 && status === 'failed' ? (
@@ -331,6 +367,7 @@ function AccountTriggerPopover(props: Readonly<{
     const runNow = useAutomationRunNowController(props.accountLifetime);
     const form = readWorkflowTriggerSetForm(props.set, props.triggerId);
     const { set } = props;
+    const boundaryRef = usePopoverBoundaryRef();
     const project = set.deploymentEnvironment ? set.project ?? null : draftProject;
     const refusedWebhookWrite = React.useRef<WorkflowTriggerWriteResult | null>(null);
     const needsReview = set.legacy?.lockedReason === 'review_required';
@@ -339,13 +376,64 @@ function AccountTriggerPopover(props: Readonly<{
     const placementMachineNames = useMachineDisplayNamesById(placementMachineIds, { serverId: props.accountLifetime?.scope.serverId });
     const triggerId = props.triggerId;
     const savedTrigger = set.triggers.find(trigger => trigger.id === triggerId);
+    const accountReviewHabit = triggerId !== null && findAccountReviewHabit([set], triggerId) !== null;
+    const whenKind = form?.when.kind;
+    const pullRequestWhen = whenKind === 'prComment' || whenKind === 'ciFailed' ? whenKind : undefined;
+    const whenKinds: readonly SessionTriggerWhenKind[] = accountReviewHabit ? ['turnEnds']
+        : set.observationOnly ? ['pluginEvent']
+        : pullRequestWhen ? [pullRequestWhen, 'schedule', 'pluginEvent']
+        : form !== null && isSessionLifecycleWhen(form.when) ? [form.when.kind, 'schedule', 'pluginEvent']
+        : ['schedule', 'pluginEvent'];
     const controllerField = set.deploymentEnvironment
         && !(set.observationOnly && savedTrigger?.kind === 'pluginEvent' && isHealthCheckEventSourceV1(savedTrigger))
-        ? <EnvironmentTriggerController testID="workflows-column-trigger-runs-on"
+        ? <EnvironmentTriggerController testID={set.executionPlacement === 'cloud' ? "workflows-column-trigger-controller" : "workflows-column-trigger-runs-on"}
             environment={set.deploymentEnvironment}
-            label={set.observationOnly ? t('projects.deployments.sectionController') : undefined} /> : null;
-    const accountReviewHabit = triggerId !== null && findAccountReviewHabit([set], triggerId) !== null;
+            label={set.observationOnly || set.executionPlacement === 'cloud' ? t('projects.deployments.sectionController') : undefined} /> : null;
     const cloudSchedule = readAccountCloudDataViewSchedule(set);
+    const searchConsole = set.cloudGscSchedule;
+    const searchConsoleScheduleActive = set.enabled && savedTrigger?.enabled;
+    const canAuthorizeSearchConsole = props.refusal === undefined && Platform.OS !== 'web'
+        && set.triggers.length === 1 && savedTrigger?.kind === 'schedule' && savedTrigger.schedule.kind === 'interval'
+        && (searchConsoleScheduleActive ? searchConsole?.issuer === 'home' : searchConsole?.issuer === 'private_broker');
+    const authorizeSearchConsole = async () => {
+        if (!canAuthorizeSearchConsole || triggerId === null || !searchConsole) return;
+        const accountLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
+        if (!accountLifetime?.isCurrent()) return;
+        const packageText = await Modal.prompt(t('projects.deployments.platformLink.brokerPilot.package'),
+            t('projects.deployments.platformLink.brokerPilot.packageBody'),
+            { inputType: 'secure-text', confirmText: t('projects.deployments.platformLink.brokerPilot.usePackage') });
+        if (packageText === null || !accountLifetime.isCurrent()) return;
+        try {
+            const { PrivateGscOAuthEnrollmentSchema } = await import('@happier-dev/protocol/growth/privateGscOAuth');
+            let input: unknown;
+            try { input = JSON.parse(packageText); } catch { input = undefined; }
+            const enrollment = PrivateGscOAuthEnrollmentSchema.safeParse(input);
+            if (!enrollment.success || enrollment.data.binding.projectId !== searchConsole.siteId
+                || enrollment.data.property !== searchConsole.property) {
+                throw new WorkflowActionError({ rawCode: 'broker_scope_mismatch', message: 'broker_scope_mismatch' });
+            }
+            const saved = await updateWorkflowTrigger({
+                automationId: set.automationId,
+                triggerId,
+                expectedRevision: set.revision,
+                privateGscEnrollment: enrollment.data,
+                patch: { cloudGrowth: {
+                    siteId: searchConsole.siteId,
+                    jobKind: 'gsc_sync',
+                    gscProperty: searchConsole.property,
+                    connectedAccountId: enrollment.data.connectedAccountId,
+                    secret: {
+                        issuer: 'private_broker',
+                        resourceId: enrollment.data.binding.resourceId,
+                        revision: enrollment.data.binding.resourceRevision,
+                    },
+                } },
+            }, { accountLifetime });
+            if (accountLifetime.isCurrent()) props.onWritten(saved.set);
+        } catch (error) {
+            if (accountLifetime.isCurrent()) Modal.alert(t('common.error'), formatWorkflowProblemMessage(error));
+        }
+    };
     const deploymentTrigger = set.context?.deploymentTriggers?.find(trigger => trigger.triggerId === triggerId);
     const [branch, setBranch] = React.useState(deploymentTrigger?.branch ?? '');
     const [actionApproval, setActionApproval] = React.useState<'automatic' | 'ask' | undefined>();
@@ -372,12 +460,13 @@ function AccountTriggerPopover(props: Readonly<{
         <TriggerPopover
             testID="workflows-column-trigger-popover"
             anchorRef={props.anchorRef}
+            boundaryRef={set.scopeSessionId ? boundaryRef ?? undefined : undefined}
             onRequestClose={props.onRequestClose}
             onHistory={props.onHistory}
             pushedPage={props.pushedPage}
             triggerSet={set.context}
-            whenKinds={accountReviewHabit ? ['turnEnds'] : set.observationOnly ? ['pluginEvent'] : ['schedule', 'pluginEvent']}
-            sessionId={null}
+            whenKinds={whenKinds}
+            sessionId={pullRequestWhen === undefined ? null : set.scopeSessionId ?? null}
             serverId={props.accountLifetime?.scope.serverId}
             accountLifetime={props.accountLifetime}
             initial={form}
@@ -398,6 +487,7 @@ function AccountTriggerPopover(props: Readonly<{
             directory={project?.directory ?? null}
             {...(triggerId !== null && form?.when.kind === 'pluginEvent' ? { eventEdit: { automationId: set.automationId, triggerId } } : {})}
             hostComplete={project !== null}
+            readOnly={set.executionPlacement === 'cloud' ? { notice: t('workflows.triggers.popover.ownerManagedSchedule') } : undefined}
             setRows={(when, onChange) => {
                 const filter = when.kind === 'turnEnds' ? when.filter : undefined;
                 return <>
@@ -408,11 +498,19 @@ function AccountTriggerPopover(props: Readonly<{
                     title={t('workflows.triggers.row.machines', { count: placements.length })}
                     subtitle={placements.map((placement) => `${placementMachineNames[placement.machineId] ?? getMachineDisplayName({ id: placement.machineId, absence: 'unlisted' })} · ${placement.directory}`).join('\n')}
                     subtitleLines={0} showChevron={false} /> : null}
-                {set.deploymentEnvironment
+                {canAuthorizeSearchConsole && searchConsole ? <Item
+                    title={searchConsole.issuer === 'home' ? t('workflows.triggers.hosted.moveSearchConsoleToBroker')
+                        : t('workflows.triggers.hosted.resumeSearchConsole')}
+                    subtitle={searchConsole.property}
+                    testID="workflows-column-trigger-search-console-broker"
+                    onPress={authorizeSearchConsole} /> : null}
+                {set.deploymentEnvironment && set.executionPlacement !== 'cloud'
                     ? controllerField
                     : <TriggerRunsOnRow testID="workflows-column-trigger-runs-on" target={project}
+                        executionPlacement={set.executionPlacement}
                         onChange={setProject} accountLifetime={props.accountLifetime}
                         description={t('workflows.triggers.editor.runsOnAccountDescription')} />}
+                {set.executionPlacement === 'cloud' ? controllerField : null}
             </>;
             }}
             showThen={deploymentTrigger ? false : undefined}
@@ -428,11 +526,10 @@ function AccountTriggerPopover(props: Readonly<{
                 const expectedRevision = refusedWebhookWrite.current?.set.revision ?? set.revision;
                 const finish = (saved: WorkflowTriggerWriteResult) => {
                     const error = readWorkflowTriggerWebhookRefusal(saved);
-                    if (error) {
-                        refusedWebhookWrite.current = saved;
-                        throw error;
-                    }
-                    props.onWritten(saved.set);
+                    if (error) refusedWebhookWrite.current = saved;
+                    else props.onWritten(saved.set);
+                    publishWorkflowTriggerPostWriteFailure(saved);
+                    if (error) throw error;
                 };
                 if (write.observationOnly && write.trigger !== null && triggerId !== null) {
                     const { enabled: _enabled, ...definition } = write.trigger;
@@ -472,9 +569,10 @@ function AccountTriggerPopover(props: Readonly<{
                 finish(saved);
             }}
             onDelete={async () => {
-                await removeWorkflowTrigger(accountTriggerRemoval(set, triggerId),
+                const receipt = await removeWorkflowTrigger(accountTriggerRemoval(set, triggerId),
                     props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
                 props.onWritten();
+                publishWorkflowTriggerPostWriteFailure(receipt);
             }}
         />
     );
@@ -588,13 +686,12 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     const refusedWebhookWrite = React.useRef<WorkflowTriggerWriteResult | null>(null);
     const finish = (saved: WorkflowTriggerWriteResult) => {
         const error = readWorkflowTriggerWebhookRefusal(saved);
-        if (error) {
-            refusedWebhookWrite.current = saved;
-            throw error;
-        }
-        fireAndForget(sync.refreshAutomations());
+        if (error) refusedWebhookWrite.current = saved;
+        else fireAndForget(sync.refreshAutomations());
+        publishWorkflowTriggerPostWriteFailure(saved);
+        if (error) throw error;
     };
-    const canChooseProvisioning = () => props.onAddWorkflowSchedule === undefined && Platform.OS !== 'web' && !cloud && project?.sessionPlacement?.kind === 'preset';
+    const canChooseProvisioning = () => canArmWorkflowAwayFromOwnComputers() && props.onAddWorkflowSchedule === undefined && Platform.OS !== 'web' && !cloud && project?.sessionPlacement?.kind === 'preset';
     const cloudLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
     return (
         <TriggerPopover

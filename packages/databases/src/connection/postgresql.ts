@@ -10,7 +10,7 @@ import {
     type PostgresqlCompiledStatement, type PostgresqlNativeResult, type PostgresqlSetupFactsV1,
     type PostgresqlExecutionOptions,
 } from '../postgresql/index.js';
-import { postgresqlReadRoleProof, postgresqlReadRoleSchemas } from '../postgresql/readRoleSetup.js';
+import { postgresqlReadRoleProof, postgresqlReadRoleScope } from '../postgresql/readRoleSetup.js';
 import { quotePostgresqlIdentifier } from '../postgresql/identifiers.js';
 import { POSTGRESQL_WORKBENCH_APPLICATION_NAME, postgresqlWorkbenchReadSql } from '../postgresql/workbenchIdentity.js';
 import {
@@ -212,11 +212,14 @@ export async function openPostgresqlConnection(connectionString: string, signal?
         operationSignal?.addEventListener('abort', onAbort, { once: true });
         try {
             if (signalsBackend) return await executePostgresqlOperation(input, query);
-            if (useTransaction) {
+            if (write && writeRoleSql) {
+                // BEGIN can succeed even when PostgreSQL refuses the following SET LOCAL ROLE.
+                transaction = true;
+                await query({ text: `BEGIN; ${writeRoleSql}`, values: [], simpleProtocol: true });
+            } else if (useTransaction) {
                 await query({ text: write ? 'BEGIN' : 'BEGIN READ ONLY', values: [] });
                 transaction = true;
             }
-            if (write && writeRoleSql) await query({ text: writeRoleSql, values: [] });
             const maxRows = databaseStatementReadPrefix(input);
             const queryOperation = (statement: PostgresqlCompiledStatement) => {
                 if (indexAdvice) operationSignal?.throwIfAborted();
@@ -303,13 +306,16 @@ export async function openPostgresqlConnection(connectionString: string, signal?
         }
     });
     const prepare = async (role: string, nativeQuery: typeof query) => {
-        const result = await nativeQuery(postgresqlReadRoleSchemas);
-        const schemas = result.rows.map(row => {
-            const name = row[0];
+        const result = await nativeQuery(postgresqlReadRoleScope);
+        const database = result.rows[0]?.[0];
+        if (typeof database !== 'string') throw new Error('PostgreSQL omitted the read role database');
+        const schemas: string[] = [];
+        for (const [, name] of result.rows) {
+            if (name === null) continue;
             if (typeof name !== 'string') throw new Error('PostgreSQL omitted schema metadata');
-            return name;
-        });
-        return { schemas, plan: planDatabaseReadRoleSetup({ engine: 'postgresql', database: (await loadSetup(nativeQuery)).database, role, schemas }) };
+            schemas.push(name);
+        }
+        return { schemas, plan: planDatabaseReadRoleSetup({ engine: 'postgresql', database, role, schemas }) };
     };
     const verify = async (role: string | null, schemas: readonly string[] | null, nativeQuery: typeof query): Promise<DatabaseReadRoleVerificationResult> => {
         const result = await nativeQuery(postgresqlReadRoleProof(role, schemas));
@@ -333,8 +339,10 @@ export async function openPostgresqlConnection(connectionString: string, signal?
                     let committing = false;
                     try {
                         const [create, ...grants] = plan.statements;
-                        await control(credential.statement(create!));
-                        for (const statement of grants) await control(statement);
+                        await nativeQuery({
+                            text: [credential.statement(create!), ...grants].join(';\n'),
+                            values: [], simpleProtocol: true,
+                        });
                         const proof = await verify(plan.role, schemas, nativeQuery);
                         if (!proof.ok) throw new DatabaseReadRoleError(proof);
                         operationSignal?.throwIfAborted();

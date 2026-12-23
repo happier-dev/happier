@@ -67,6 +67,7 @@ const migrationBoundary = vi.hoisted(() => ({ credentials: null as StoredCredent
   list: vi.fn(), get: vi.fn(), reconcile: vi.fn(), readCredentials: vi.fn() }));
 const freshSpawnBoundary = vi.hoisted(() => vi.fn());
 const socketIoBoundary = vi.hoisted(() => vi.fn());
+const heartbeatBoundary = vi.hoisted(() => ({ stalled: false }));
 
 function startCapacityAutomationWorker(params: Parameters<typeof startAutomationWorker>[0]) {
   migrationBoundary.credentials = params.credentials;
@@ -122,6 +123,7 @@ vi.mock('axios', async importOriginal => {
         if (!body || typeof body !== 'object' || !('leaseDurationMs' in body) || typeof body.leaseDurationMs !== 'number') {
           throw new Error('Missing heartbeat lease duration');
         }
+        if (heartbeatBoundary.stalled) return new Promise(() => {});
         return Promise.resolve({ data: { ok: true, leaseExpiresAt: Date.now() + body.leaseDurationMs } });
       }
       return mockPost(url, ...args);
@@ -784,7 +786,7 @@ describe('automationWorker', () => {
       credentials: { token: 'custodian-token', encryption: null }, requesterHomeServerIdentityId: homeId,
       requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' },
       coordinateWorkflowRun: async (claim, requester) => {
-        if (!requester) throw new Error('Expected guest requester custody');
+        if (requester.kind !== 'requester') throw new Error('Expected guest requester custody');
         expect(claim.machineAdmission).toEqual(occurrenceAdmission);
         const { credentials, attribution: requesterAttribution } = requester;
         return await createProductionWorkflowRunCoordinator({ token: credentials.token, accountId: requesterAttribution.accountId,
@@ -1885,6 +1887,50 @@ describe('automationWorker', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('takes a direct Run back after a missed lease, without a new push', async () => {
+    vi.useFakeTimers();
+    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+    process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-direct-lease-${Math.random().toString(16).slice(2)}`);
+    reloadCapacityConfiguration();
+    const runId = '00000000-0000-4000-8000-000000000061';
+    let attempt = 0;
+    let leaseExpiresAt = 0;
+    mockGet.mockImplementation(async (url: string) => {
+      if (!url.endsWith('/worker/assignments')) throw createAxios404(url);
+      return { data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS,
+        directRunClaimDeadlines: attempt > 0 ? [{ runId, nextClaimAt: leaseExpiresAt }] : [] } };
+    });
+    mockPost.mockImplementation(async (url: string) => {
+      if (!url.endsWith('/v3/automations/runs/claim')) return { data: { ok: true } };
+      if (Date.now() < leaseExpiresAt) return { data: { run: null, automation: null, accountCurrentness: null } };
+      attempt += 1;
+      leaseExpiresAt = Date.now() + 30_000;
+      return { data: { run: { id: runId, automationId: null, leaseExpiresAt, attempt, revision: 1, recipeKind: 'workflow-v2',
+        origin: { kind: 'direct' }, workflowAcceptedSnapshotEnvelope: '{}', triggerId: null, triggerRetired: false },
+        automation: null, accountCurrentness: V3_CLAIM_CURRENTNESS } };
+    });
+    const attempts: number[] = [];
+    // The Home stalls on every renewal, so the lease runs out.
+    heartbeatBoundary.stalled = true;
+    const worker = startCapacityAutomationWorker({ token: 'token-1', credentials: { token: 'token-1', encryption: null },
+      machineId: 'machine-1', recoverWorkflowRuns: async () => {},
+      coordinateWorkflowRun: async claim => {
+        attempts.push(claim.attempt);
+        return await new Promise((_, reject) => claim.signal?.addEventListener('abort', () => reject(claim.signal?.reason), { once: true }));
+      } });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      worker.handleServerUpdate({ id: 'direct-start', seq: 1, createdAt: Date.now(), body: {
+        t: 'automation-run-updated', runId, automationId: null, state: 'queued', scheduledAt: Date.now(),
+        startedAt: null, finishedAt: null, updatedAt: Date.now(), machineId: null, targetMachineId: 'machine-1',
+      } } satisfies Update);
+      await vi.waitFor(() => expect(attempts).toEqual([1]));
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => expect(attempts).toEqual([1, 2]));
+    } finally { heartbeatBoundary.stalled = false; worker.stop(); vi.useRealTimers(); }
   });
 
   it('coalesces assignment reads while preserving newer queued demand and its authoritative snapshot', async () => {

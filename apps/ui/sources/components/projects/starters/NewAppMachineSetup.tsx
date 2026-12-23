@@ -1,8 +1,9 @@
 import * as React from 'react';
 
-import { MachineAddForm } from '@/components/machines/add/MachineAddForm';
+import { MachineAddFlowPage } from '@/components/machines/add/MachineAddFlowPage';
 import { MachineCreationContinuation, type MachineCreationContinuationDraft } from '@/components/machines/add/MachineCreationContinuation';
 import { completeMachineAddWatch } from '@/components/machines/add/machineAddTaskLifetime';
+import { useMachineAddFlow } from '@/components/machines/add/useMachineAddFlow';
 import { useManagedMachineCreationPreference } from '@/components/settings/machines/managed/useManagedMachineAccountSettings';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
@@ -16,6 +17,7 @@ export function NewAppMachineSetup(props: Readonly<{
 }>) {
   const accountScope = useServerCredentialAccountScopeBinding(props.serverId);
   const creationPreference = useManagedMachineCreationPreference(accountScope.binding, accountScope.resolution);
+  const flow = useMachineAddFlow();
   const { onArrived } = props;
   const useMachine = React.useCallback((machine: Readonly<{ machineId: string; serverId: string }>) => {
     if (onArrived(machine)) completeMachineAddWatch();
@@ -24,9 +26,7 @@ export function NewAppMachineSetup(props: Readonly<{
     <MachineCreationContinuation serverId={props.serverId} testID="newApp.machineCreation"
       draft={props.draft} onDraftChange={props.onDraftChange} onArrived={onArrived} onCancel={props.onCancel} />
   ) : (
-    <MachineAddForm layout="page" testID="newApp.machineConnection" creationServerId={props.serverId}
-      canCreate={creationPreference.settings === true}
-      onSelectProvisioner={selection => props.onDraftChange({ kind: 'configuration', selection })}
-      onClose={props.onCancel} onArrived={useMachine} onStartSession={useMachine} />
+    <MachineAddFlowPage testID="newApp.machineConnection" flow={flow} purpose="machine" creationServerId={props.serverId}
+      canCreate={creationPreference.settings === true} onArrived={useMachine} onUseMachine={useMachine} />
   );
 }

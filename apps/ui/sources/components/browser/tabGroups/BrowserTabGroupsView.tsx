@@ -29,6 +29,7 @@ import type { BrowserBridgeStatus } from './useBrowserBridgeStatus';
 /** The page's one column (lab 1208): which Chrome this is, what needs the person, then a card for each tab group. */
 export function BrowserTabGroupsView(props: Readonly<{
     bridge: BrowserBridgeStatus | null;
+    automationAvailable: boolean;
     phase: 'loading' | 'ready' | 'failed';
     machineName: string;
     /** The groups Chrome has, or while it is away the last ones it had. */
@@ -73,8 +74,10 @@ export function BrowserTabGroupsView(props: Readonly<{
                 : { label: t('browserSurface.targetSwitcher.installHostTitle'), onPress: props.onConnect, testID: 'browser-tab-groups-connect' }}
             secondaryAction={bridge.status === 'policy_disabled' ? undefined : retry} />;
     } else {
-        body = <SurfaceStateCard testID="browser-tab-groups-empty" kind="empty" iconName="browsers"
-            title={t('browserPresence.tabGroups.emptyTitle')} reason={t('browserPresence.tabGroups.emptyBody', { machine })} />;
+        body = props.automationAvailable
+            ? <SurfaceStateCard testID="browser-tab-groups-empty" kind="empty" iconName="browsers"
+                title={t('browserPresence.tabGroups.emptyTitle')} reason={t('browserPresence.tabGroups.emptyBody', { machine })} />
+            : null;
     }
 
     const source: readonly PageHeaderMetaFact[] | undefined = bridge ? [{
@@ -89,7 +92,12 @@ export function BrowserTabGroupsView(props: Readonly<{
 
     return <>
         <PageHeader title={t('browserPresence.tabGroups.title')} meta={source} alwaysShowBack />
-        <ItemGroup surface="none"><View style={styles.column}>{body}</View></ItemGroup>
+        <ItemGroup surface="none"><View style={styles.column}>
+            {!offline && !props.automationAvailable
+                ? <Text style={styles.noteText} testID="browser-tab-groups-capture-only">{t('browserSurface.targetSwitcher.captureOnly')}</Text>
+                : null}
+            {body}
+        </View></ItemGroup>
     </>;
 }
 

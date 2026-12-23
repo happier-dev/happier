@@ -93,7 +93,7 @@ describe('Session Info departure through its real route', () => {
         const close = exitScreen.findHostByTestId('session-info-close');
         expect(close).not.toBeNull();
         expect(close?.props.accessibilityRole).toBe('button');
-        expect(close?.props.accessibilityLabel).toBe((await import('@/text')).t('common.close'));
+        expect(close?.props.accessibilityLabel).toBe((await import('@/text')).t('common.back'));
         await exitScreen.pressByTestIdAsync('session-info-close');
         if (history) {
             expect(boundary.back).toHaveBeenCalledOnce();

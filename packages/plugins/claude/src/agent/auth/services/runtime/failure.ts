@@ -469,6 +469,11 @@ function verifyClaudeSharedGroupApplication(params: Readonly<{
   });
 }
 
+/** Shared subscription pools can apply a new account during the active turn. */
+export function readClaudeAccountSwitchTiming(serviceId: string): 'mid_turn' | undefined {
+  return serviceId === 'happier.agent.claude/claude-subscription' ? 'mid_turn' : undefined;
+}
+
 export function createClaudeConnectedServiceRuntimeAuthAdapter(): ClaudeConnectedServiceRuntimeAuthAdapter {
   return {
     classifyRuntimeAuthFailure(input) {
@@ -486,7 +491,7 @@ export function createClaudeConnectedServiceRuntimeAuthAdapter(): ClaudeConnecte
     },
     async materializeActiveProfile(input) {
       const selection = readSelectionIds(input.selection);
-      if (selection.serviceId === 'happier.agent.claude/claude-subscription'
+      if (readClaudeAccountSwitchTiming(selection.serviceId) !== undefined
         && selection.groupId && selection.profileId) {
         // The host rewrites the pool's shared Claude home; Claude reads its new
         // credentials between requests, including within a turn. Actual hot apply

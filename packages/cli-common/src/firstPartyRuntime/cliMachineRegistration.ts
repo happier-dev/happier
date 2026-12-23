@@ -21,6 +21,8 @@ const MachineRegistrationSchema = z.object({
     machineIdByAccountId: z.optional(z.record(z.string(), z.string())),
     accountId: z.optional(z.string()),
     confirmedByServer: z.optional(z.boolean()),
+    /** Why the Home last refused this Machine for the stored sign-in; its next confirmation clears it. */
+    signInRefusal: z.optional(z.string()),
     replacementCandidates: z.optional(z.record(z.string(), CandidateSchema)),
     /** Account-signed installation bindings from pairing, by Machine id; validated when read. */
     installationBindingByMachineId: z.optional(z.record(z.string(), z.unknown())),

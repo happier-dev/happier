@@ -3,6 +3,7 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactHtmlBundleV1Schema } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -21,6 +22,53 @@ afterEach(async () => {
     await fixture?.dispose(); fixture = undefined;
     getStorage().setState(initialState, true);
     vi.restoreAllMocks();
+});
+
+it('settles a missing binary upload as an Artifact creation refusal before writing', async () => {
+    fixture = await createPlainArtifactHomeFixture('https://create-missing-upload.test');
+    account = await captureLazyActionAccountContext(fixture.home.id);
+    const artifactId = '11111111-1111-4111-8111-111111111111';
+    const result = await createUiArtifactAction(account)({
+        actionId: 'artifact.create',
+        input: { artifactId, header: { title: 'Design' }, uploadHandle: '22222222-2222-4222-8222-222222222222' },
+        context: { surface: 'ui', authority: 'present_user', serverId: fixture.home.id, runtimeAccountId: account.accountId },
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'artifact_blob_stage_unavailable', effectAttempted: false });
+    expect(fixture.requests.filter(request => request.method === 'POST' && request.path.startsWith('/v1/artifacts'))).toEqual([]);
+    expect(fixture.boundary.read(artifactId)).toBeNull();
+});
+
+it('distinguishes a confirmed Artifact quota refusal from a lost create acknowledgement', async () => {
+    const refusedId = '11111111-1111-4111-8111-111111111111';
+    const unacknowledgedId = '22222222-2222-4222-8222-222222222222';
+    const quota = { budget: 'document', limitBytes: 64, usedBytes: 120 };
+    fixture = await createPlainArtifactHomeFixture('https://create-write-receipt.test', {
+        handleRequest: async (path, init) => {
+            if (path !== '/v1/artifacts' || init?.method !== 'POST') return null;
+            const input: unknown = await new Response(init.body).json();
+            if (typeof input !== 'object' || input === null || !('id' in input)) return null;
+            if (input.id === refusedId) return Response.json({ error: 'quota_exceeded', ...quota }, { status: 413 });
+            if (input.id !== unacknowledgedId) return null;
+            expect((await fixture!.boundary.handle(path, init))?.ok).toBe(true);
+            return Response.json({});
+        },
+    });
+    const captured = await captureLazyActionAccountContext(fixture.home.id);
+    account = captured;
+    const execute = createUiArtifactAction(captured);
+    const create = (artifactId: string) => execute({
+        actionId: 'artifact.create',
+        input: { artifactId, header: { title: 'Design' }, body: 'content' },
+        context: { surface: 'ui', authority: 'present_user', serverId: captured.serverId, runtimeAccountId: captured.accountId },
+    });
+
+    const refused = await create(refusedId);
+    const unacknowledged = await create(unacknowledgedId);
+    expect(fixture.boundary.read(refusedId)).toBeNull();
+    expect(fixture.boundary.read(unacknowledgedId)).not.toBeNull();
+    expect(unacknowledged).toMatchObject({ ok: false });
+    expect(unacknowledged).not.toHaveProperty('effectAttempted', false);
+    expect(refused).toMatchObject({ ok: false, errorCode: 'quota_exceeded', details: quota, effectAttempted: false });
 });
 
 it.each(['session', 'workspace'] as const)('publishes a present user copy from the captured %s and retains private file provenance', async sourceKind => {
@@ -57,6 +105,36 @@ it.each(['session', 'workspace'] as const)('publishes a present user copy from t
             machineId: 'source-machine', path: 'docs/note.txt' },
     });
     if (sourceKind === 'workspace') expect(opened?.provenance?.source).not.toHaveProperty('sessionId');
+});
+
+it('refuses a changed workspace digest before writing and acknowledges the matching copy', async () => {
+    fixture = await createPlainArtifactHomeFixture('https://workspace-publication-digest.test');
+    const captured = await captureLazyActionAccountContext(fixture.home.id);
+    account = captured;
+    getStorage().setState({ machineListByServerId: { [fixture.home.id]: [createMachineFixture({ id: 'source-machine' })] } });
+    const body = 'The selected workspace copy\n';
+    const bytes = new TextEncoder().encode(body);
+    const execute = createUiArtifactAction(captured, { workspaceDownload: async request => {
+        expect(request.request.path).toBe('docs/note.txt');
+        await request.destination.writeBytes(bytes);
+        return { ok: true, name: 'note.txt', sizeBytes: bytes.length };
+    } });
+    const publish = (expectedSha256: string) => execute({
+        actionId: 'artifact.publish_from_file',
+        input: { path: 'docs/note.txt', expectedSha256, workspace: { machineId: 'source-machine', rootPath: '/repo' } },
+        context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: captured.serverId, runtimeAccountId: captured.accountId },
+    });
+
+    const refused = await publish(computeSha256HexDigest('The copy changed after review\n'));
+    expect(refused).toMatchObject({ ok: false, errorCode: 'artifact_source_digest_mismatch' });
+    expect(fixture.requests.filter(request => request.method === 'POST' && request.path.startsWith('/v1/artifacts'))).toEqual([]);
+    expect(fixture.boundary.list()).toHaveLength(0);
+
+    const acknowledged = await publish(computeSha256HexDigest(bytes));
+    const receipt = ArtifactActionOutputSchemasV1['artifact.publish_from_file'].parse(acknowledged);
+    expect(fixture.boundary.readPlainBody(receipt.artifactId)).toBe(body);
+    expect(fixture.boundary.read(receipt.artifactId)).toMatchObject(receipt.revision);
 });
 
 it.each([

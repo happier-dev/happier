@@ -1,5 +1,6 @@
 export const SCM_WORKTREE_CREATE_ACTION_ID_V1 = 'scm.worktree.create' as const;
 export const SCM_WORKTREE_REMOVE_ACTION_ID_V1 = 'scm.worktree.remove' as const;
+export const SCM_HOSTING_REPOSITORY_RESOLVE_ADDRESS_ACTION_ID_V1 = 'scm.hostingRepository.resolveAddress' as const;
 
 /** Retained evidence uses its Session id as a shelf namespace, not a live target.
  * Placement classification never grants access; the receiving SCM owner still

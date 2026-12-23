@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Animated, type ViewInstance } from 'react-native';
+import { Animated } from 'react-native';
 import { expect, it, vi } from 'vitest';
 
 import {
@@ -23,7 +23,7 @@ it('gives the Web Animations words fade two frames before publishing the Home mo
     setReducedMotionPreferenceOverride(false);
 
     function Words() {
-        const target = React.useRef<ViewInstance>(null);
+        const target = React.useRef<React.ComponentRef<typeof Animated.View>>(null);
         const arrival = useHomeArrival();
         const moving = arrival.phase === 'moving' ? arrival : null;
         const opacity = useArrivalWordsFade(target, moving);
@@ -61,7 +61,7 @@ it('keeps Welcome mounted until the compositor finishes its still crossfade', as
     vi.useFakeTimers();
 
     function Scene({ onFinish }: Readonly<{ onFinish: () => void }>) {
-        const target = React.useRef<ViewInstance>(null);
+        const target = React.useRef<React.ComponentRef<typeof Animated.View>>(null);
         const opacity = useArrivalFade(target, fade, null, onFinish);
         return <Animated.View ref={target} style={{ opacity }} />;
     }

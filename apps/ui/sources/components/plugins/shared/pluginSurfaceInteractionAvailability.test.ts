@@ -25,6 +25,13 @@ describe('plugin surface Machine offline fact', () => {
         state: unavailable(['offline']),
       }),
     ).toBe(true);
+    // J39: what a Machine reads as right after it goes off, while its Home still counts it present.
+    expect(
+      isPluginSurfaceSelectionOffline({
+        loading: false,
+        state: unavailable(['home_unreachable']),
+      }),
+    ).toBe(true);
     expect(
       isPluginSurfaceSelectionOffline({
         loading: false,

@@ -40,6 +40,15 @@ operation history for your Account. Both commands can be bound in
 **Settings → Keyboard shortcuts**. If no previous run is available, the picker
 opens so you can choose a script.
 
+When SEO Growth is available in 0.3 development, an ordinary coding Session
+can use Keyword Lists attached to its Project, even if the Project has no
+Growth Site. Use the existing Project context Action with the
+`set_keyword_lists` intent to set Account library list IDs. Request
+`includeKeywordListIds` with `projects.list` and use the returned
+`keywordListRevision`, or use `absent` for the first attachment. An empty list
+clears the attachment. Page targets
+stay with the Growth Site where you set them.
+
 Phones open those destinations as pages rather than squeezing the desktop
 columns together. The same Project and exact checkout remain selected.
 
@@ -50,6 +59,11 @@ Project checkout and open **Design** to see its repository Works alongside
 your Account Works. You can also open a Work directly from **Files** by
 selecting its `work.json` in `.happier/designs/`. The selected Machine needs
 to be online for Studio to read and save those files.
+
+If Studio cannot open the selected checkout, **Retry** tries that checkout
+again. With **Choose checkout**, you can open the same Work path in another
+saved checkout. **Back to Project** or **Back to** the Project’s name returns
+you to its Design page.
 
 Use **Save copy to repo** from an Account Work to put an independent copy in
 the selected checkout. From a repository Work, **Commit…** opens **Source
@@ -184,6 +198,19 @@ Approval covers setup, teardown and executable autostart
 effects together; a teardown-only change still needs review during acceptance.
 Setup approval does not run teardown. An Agent can request acceptance but cannot
 create remembered execution consent. Integrated validation is still in progress.
+
+## Session defaults (0.3 development)
+
+Open **Session defaults** from the Project's pages to change how future sessions
+start there. **For me** saves your choices to your Account for this Project. When
+you open a Project from a shared Source, choose the shared tab to inspect its
+defaults. The tab reads **For everyone** or uses the Team's name. Only people
+who can manage those defaults can edit that scope.
+
+These choices help fill in the new-session composer. Review them before sending
+and choose a different value where policy allows it. See
+[Team and Group defaults](/accounts/teams#managed-session-preferences-03-development) and
+[Start a session](/sessions/start-a-session).
 
 ## Setup environment inputs (0.3 development)
 
@@ -437,6 +464,8 @@ From Home's **Add to Home** picker, choose **Check** for a saved Monitoring
 check, including a saved key-flow check. To graph application data, choose
 **App metric** from Telemetry and select an Environment and metric. Request
 metrics can be narrowed to a route when the collector offers route choices.
+In matching 0.3 development builds, the Events, Pageviews and Unique visitors
+metrics update while Home is open as the selected collector receives data.
 Telemetry also offers **App vitals** and **Slowest routes**.
 
 ## Project root vs selected worktree
@@ -471,8 +500,10 @@ nested/**/local.cfg
 Happier copies regular files that Git ignores in both checkouts. It skips
 existing destination files and refuses symlinks and paths outside the checkout.
 The worktree creation result can report copied, skipped, and refused paths.
-The Session branch menu shows this summary. CLI and agent callers can read
-the same lists in `worktreeInclude` on the
+The Session branch menu shows copied, skipped, and refused paths. In unreleased
+0.3 development, **New Session** shows those file results in a noninterrupting
+notice when it creates a Git worktree. CLI and agent callers can read the
+full lists in `worktreeInclude` on the
 [worktree create Action](/plugins/api/host-actions#scmworktreecreate) response.
 Review refused paths before starting work that depends on those files.
 

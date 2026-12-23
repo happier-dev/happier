@@ -1,4 +1,13 @@
+import { copyFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+
+/** Give the fixture Agent an executable name distinct from managed runtimes. */
+export async function writeFirstConversationAgentExecutable(directory: string, name: string): Promise<string> {
+  const executable = join(directory, process.platform === 'win32' ? `${name}.exe` : name);
+  await copyFile(process.execPath, executable);
+  return executable;
+}
 
 /** Substitute the native Agent only; first input and reply still cross the
  * real SDK Session, parent queue, Exec admission and transcript owners. */
@@ -6,13 +15,14 @@ export function createFirstConversationAgentFixture(promptMarker: string, option
   /** The authored external Agent receives the SDK input-id array and composed
    * host prompt as its last arguments. Internal turn logic stays real. */
   nativeReply?: Readonly<{ executableNames: readonly string[]; args: readonly string[] }>;
+  /** Requester-owned launches need an empty native home. */
+  requesterNativeHome?: true;
   /** The deterministic Agent runs only with the default permission intent. */
   fixedDefaultPermission?: true;
   workspaceRead?: Readonly<{ relativePath: string; text: string }>;
   /** Native startup is exercised before the parent admits any first input. */
   nativeStartupExec?: true;
-  /** `executablePath`: the JavaScript runtime that runs the fixture Agent (default this process's).
-   * A built bundle denies path-only runtimes by name (`node`), so bundle-mode harnesses pass a copy. */
+  /** Use the fixture executable for real Runner launches. The SystemTool owner denies managed runtime names. */
   nativeAcp?: Readonly<{
     source: string;
     executablePath?: string;
@@ -28,7 +38,8 @@ export function createFirstConversationAgentFixture(promptMarker: string, option
   return {
     manifest: createPluginManifestV2Fixture({ id: 'acme.project-launch',
       hostAccess: { required: [{ id: 'native-process', capability: 'process', reason: 'Read the native Agent response',
-        scope: { executables: [{ kind: 'systemTool', id: 'native-cli' }] } },
+        scope: { executables: [{ kind: 'systemTool', id: 'native-cli' }],
+          ...(options.requesterNativeHome ? { envKeys: ['HOME'] } : {}) } },
       { id: 'workspace', capability: 'filesystem', reason: 'Use the admitted Session directory',
         scope: { locations: [{ root: 'workspace' }], access: ['read'] } }], optional: [] },
       contributes: {
@@ -123,7 +134,15 @@ export function createFirstConversationAgentFixture(promptMarker: string, option
       } } }; }`,
       'daemon.mjs': `import { factory${options.nativeSession?.externalSessionsExport ? `, ${options.nativeSession.externalSessionsExport}` : ''} } from './agent.mjs';
         export function activate(api) { api.agents.register('agent', factory, {
-          sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1${options.nativeSession?.externalSessionsExport ? `, externalSessionsExport: ${JSON.stringify(options.nativeSession.externalSessionsExport)}` : ''} } });
+          sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1${options.nativeSession?.externalSessionsExport ? `, externalSessionsExport: ${JSON.stringify(options.nativeSession.externalSessionsExport)}` : ''} },
+          ${options.requesterNativeHome ? `connectedAccountLaunch: { stateSharingDescriptor: {
+            nativeHome: { environmentKey: 'HOME', defaultRelativePath: '.' },
+            providerSupportStatus: 'supported',
+            config: { supported: false, modes: ['isolated'], entries: [], unavailableReason: 'not_implemented' },
+            state: { supported: false, modes: ['isolated'], entries: [], unavailableReason: 'not_implemented',
+              symlinkUnavailableDegradePolicy: 'block_continuity' },
+            authIsolation: { mode: 'materialized_home', secretEntries: [] },
+          } },` : ''} });
           ${options.nativeSession?.externalSessionsExport ? `api.agents.registerExternalSessions('agent', ${options.nativeSession.externalSessionsExport});` : ''}
         }`,
     },

@@ -3,14 +3,16 @@ import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-
 import type { runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 import provider0 from '../../../../../packages/plugins/machine-agent37/package.json' with { type: 'json' };
 import provider1 from '../../../../../packages/plugins/machine-daytona/package.json' with { type: 'json' };
-import provider2 from '../../../../../packages/plugins/machine-e2b/package.json' with { type: 'json' };
-import provider3 from '../../../../../packages/plugins/machine-fly/package.json' with { type: 'json' };
-import provider4 from '../../../../../packages/plugins/machine-freestyle/package.json' with { type: 'json' };
-import provider5 from '../../../../../packages/plugins/machine-maritime/package.json' with { type: 'json' };
-import provider6 from '../../../../../packages/plugins/machine-railway/package.json' with { type: 'json' };
-import provider7 from '../../../../../packages/plugins/machine-superserve/package.json' with { type: 'json' };
-import provider8 from '../../../../../packages/plugins/machine-upstash-box/package.json' with { type: 'json' };
-import provider9 from '../../../../../packages/plugins/machine-vercel/package.json' with { type: 'json' };
+import provider2 from '../../../../../packages/plugins/machine-digitalocean/package.json' with { type: 'json' };
+import provider3 from '../../../../../packages/plugins/machine-e2b/package.json' with { type: 'json' };
+import provider4 from '../../../../../packages/plugins/machine-fly/package.json' with { type: 'json' };
+import provider5 from '../../../../../packages/plugins/machine-freestyle/package.json' with { type: 'json' };
+import provider6 from '../../../../../packages/plugins/machine-hetzner/package.json' with { type: 'json' };
+import provider7 from '../../../../../packages/plugins/machine-maritime/package.json' with { type: 'json' };
+import provider8 from '../../../../../packages/plugins/machine-railway/package.json' with { type: 'json' };
+import provider9 from '../../../../../packages/plugins/machine-superserve/package.json' with { type: 'json' };
+import provider10 from '../../../../../packages/plugins/machine-upstash-box/package.json' with { type: 'json' };
+import provider11 from '../../../../../packages/plugins/machine-vercel/package.json' with { type: 'json' };
 
 export type HostedMachineProviderModule = Readonly<{
     PLUGIN: Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'];
@@ -27,12 +29,14 @@ type HostedMachineProviderImport = Readonly<{
 export const hostedMachineProviderImports: readonly HostedMachineProviderImport[] = [
     { name: '@happier-dev/plugins-machine-agent37', metadata: provider0, load: () => import('@happier-dev/plugins-machine-agent37') },
     { name: '@happier-dev/plugins-machine-daytona', metadata: provider1, load: () => import('@happier-dev/plugins-machine-daytona') },
-    { name: '@happier-dev/plugins-machine-e2b', metadata: provider2, load: () => import('@happier-dev/plugins-machine-e2b') },
-    { name: '@happier-dev/plugins-machine-fly', metadata: provider3, load: () => import('@happier-dev/plugins-machine-fly') },
-    { name: '@happier-dev/plugins-machine-freestyle', metadata: provider4, load: () => import('@happier-dev/plugins-machine-freestyle') },
-    { name: '@happier-dev/plugins-machine-maritime', metadata: provider5, load: () => import('@happier-dev/plugins-machine-maritime') },
-    { name: '@happier-dev/plugins-machine-railway', metadata: provider6, load: () => import('@happier-dev/plugins-machine-railway') },
-    { name: '@happier-dev/plugins-machine-superserve', metadata: provider7, load: () => import('@happier-dev/plugins-machine-superserve') },
-    { name: '@happier-dev/plugins-machine-upstash-box', metadata: provider8, load: () => import('@happier-dev/plugins-machine-upstash-box') },
-    { name: '@happier-dev/plugins-machine-vercel', metadata: provider9, load: () => import('@happier-dev/plugins-machine-vercel') },
+    { name: '@happier-dev/plugins-machine-digitalocean', metadata: provider2, load: () => import('@happier-dev/plugins-machine-digitalocean') },
+    { name: '@happier-dev/plugins-machine-e2b', metadata: provider3, load: () => import('@happier-dev/plugins-machine-e2b') },
+    { name: '@happier-dev/plugins-machine-fly', metadata: provider4, load: () => import('@happier-dev/plugins-machine-fly') },
+    { name: '@happier-dev/plugins-machine-freestyle', metadata: provider5, load: () => import('@happier-dev/plugins-machine-freestyle') },
+    { name: '@happier-dev/plugins-machine-hetzner', metadata: provider6, load: () => import('@happier-dev/plugins-machine-hetzner') },
+    { name: '@happier-dev/plugins-machine-maritime', metadata: provider7, load: () => import('@happier-dev/plugins-machine-maritime') },
+    { name: '@happier-dev/plugins-machine-railway', metadata: provider8, load: () => import('@happier-dev/plugins-machine-railway') },
+    { name: '@happier-dev/plugins-machine-superserve', metadata: provider9, load: () => import('@happier-dev/plugins-machine-superserve') },
+    { name: '@happier-dev/plugins-machine-upstash-box', metadata: provider10, load: () => import('@happier-dev/plugins-machine-upstash-box') },
+    { name: '@happier-dev/plugins-machine-vercel', metadata: provider11, load: () => import('@happier-dev/plugins-machine-vercel') },
 ];

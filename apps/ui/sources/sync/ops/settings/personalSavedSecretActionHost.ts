@@ -1,12 +1,14 @@
 import { createPersonalSavedSecretActionExecuteV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import { PluginSecretSourceVerifyResultV1Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readSavedSecretCatalogInContext, readSavedSecretCatalogMetadataInContext, readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { homeDomainActionFailureFromDomainFailure, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
-import { createSavedSecretResource, updateSavedSecretResourceInContext, deleteSavedSecretResource,
+import { createSavedSecretResource, updateSavedSecretResourceInContext, deleteSavedSecretResource, importLegacySavedSecretsInContext,
     type SavedSecretAdmittedMutationExecute } from './savedSecretResourceOperations';
+import { hasLegacySavedSecretSourceV1, listRemainingLegacySavedSecretsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readSavedSecretUsedBy } from '@/sync/store/settings/savedSecretUsedBy';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -70,6 +72,16 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
                     context.signal?.throwIfAborted();
                 }
             },
+            settleOlder: async () => {
+                const { raw } = await account.readRawSettingsSnapshot();
+                if (!hasLegacySavedSecretSourceV1(raw)) return [];
+                if (!isPresentUserHostInvocation(context)) return listRemainingLegacySavedSecretsV1(raw);
+                const imported = await importLegacySavedSecretsInContext(account, await account.resolveAccountMode(), scope,
+                    undefined, undefined, 'current-read');
+                account.assertCurrent();
+                return listRemainingLegacySavedSecretsV1((await account.readRawSettingsSnapshot()).raw,
+                    imported.status === 'complete' ? imported.unreadable : undefined);
+            },
             list: async secretId => {
                 const secrets = await Promise.all((await read(secretId)).map(async entry => {
                     const ref = parseSavedSecretRefV1(entry.ref);
@@ -113,12 +125,6 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
                 return { secretId: ref.resourceId, secretRef: result.resourceRef };
             },
             update: async args => {
-                const resource = (await read(args.secretId)).find(resource => {
-                    const ref = parseSavedSecretRefV1(resource.ref);
-                    return ref.kind === 'shared_resource' && ref.resourceId === args.secretId;
-                });
-                if (!resource) refusal('not_found');
-                if (resource.revision !== args.expectedUpdatedAt) refusal('changed');
                 const result = await updateSavedSecretResourceInContext(account, { resourceId: args.secretId, expectedRevision: args.expectedUpdatedAt,
                     ...(args.name === undefined ? {} : { nextName: args.name }), ...(args.value === undefined ? {} : { nextValue: args.value }),
                     ...(args.source === undefined ? {} : { nextSource: args.source }), executeAdmittedMutation });
@@ -127,7 +133,12 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
                     if ('details' in result) throw Object.assign(new Error(result.reason, { cause: {
                         ok: false, errorCode: result.reason, error: result.reason, details: result.details,
                     } }), { code: result.reason });
-                    if (result.failure) refusal(result.failure.code, result.failure.context);
+                    if (result.failure) {
+                        const { code, context } = result.failure;
+                        if (code === 'resource_not_found') refusal('not_found', context);
+                        if (code === 'resource_changed') refusal('revision_conflict', context);
+                        refusal(code, context);
+                    }
                     refusal(result.reason);
                 }
                 return { revision: args.expectedUpdatedAt + 1 };

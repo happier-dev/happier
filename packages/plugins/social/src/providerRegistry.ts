@@ -46,7 +46,7 @@ const catalog = [
     entry('x', 'X', 'oauth', true, xConstraints, 'Connect an OAuth application with post and media permissions.'),
     entry('linkedin', 'LinkedIn', 'oauth', true, linkedinConstraints, 'Connect an OAuth application with member publishing permission.'),
     entry('bluesky', 'Bluesky', 'app-password', true, blueskyConstraints, 'Create an app password and enter it with your handle.', {
-        hostedGrantEligible: grant => grant.serviceUrl === BSKY_DEFAULT_SERVICE,
+        supportsMetrics: true, hostedGrantEligible: grant => grant.serviceUrl === BSKY_DEFAULT_SERVICE,
     }),
     entry('instagram', 'Instagram Business or Creator', 'oauth', true, instagramConstraints, 'Connect a professional account with content publishing permission.', { requiresMedia: true, requiresPublicMediaUrl: true }),
     entry('facebook-pages', 'Facebook Pages', 'oauth', true, facebookConstraints, 'Connect the account that manages the Page and enter the Page ID.', { requiresPublicMediaUrl: true }),

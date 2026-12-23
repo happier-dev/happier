@@ -1,17 +1,26 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
+import { DeploymentPostgresBackupScopeV1Schema } from './deploymentPostgresBackupScopeV1.js';
+
+const historyEntryFields = () => ({
+  operationId: id, action: z.enum(['backup', 'verify', 'prune']),
+  startedAt: z.number().check(z.int(), z.nonnegative()),
+  completedAt: z.number().check(z.int(), z.nonnegative()),
+  state: z.enum(['succeeded', 'failed', 'cancelled']),
+  configRevision: revision, snapshotIds: z.array(id), code: z.optional(id), step: z.optional(id),
+});
 
 /** Safe projection of retained, scoped operation receipts, never native output. */
 export const DeploymentBackupHistoryV1Schema = lazyZodSchema(() => z.strictObject({
-  entries: z.array(z.strictObject({
-    operationId: id, action: z.enum(['backup', 'verify', 'prune']),
-    startedAt: z.number().check(z.int(), z.nonnegative()),
-    completedAt: z.number().check(z.int(), z.nonnegative()),
-    state: z.enum(['succeeded', 'failed', 'cancelled']),
-    configRevision: revision, snapshotIds: z.array(id), code: z.optional(id), step: z.optional(id),
+  entries: z.array(z.strictObject(historyEntryFields())),
+}));
+export const DeploymentBackupHistoryV2Schema = lazyZodSchema(() => z.strictObject({
+  entries: z.array(z.strictObject({ ...historyEntryFields(),
+    excludedPostgresSchemas: z.optional(DeploymentPostgresBackupScopeV1Schema.shape.excludedSchemas),
   })),
 }));
+export type DeploymentBackupHistoryV2 = z.infer<typeof DeploymentBackupHistoryV2Schema>;
 export type DeploymentBackupHistoryV1 = z.infer<typeof DeploymentBackupHistoryV1Schema>;
 
 export const DeploymentBackupRecordedFactsV1Schema = lazyZodSchema(() => z.strictObject({
@@ -33,3 +42,10 @@ export const DeploymentBackupHistoryResultV1Schema = lazyZodSchema(() => z.stric
   ...DeploymentBackupRecordedFactsV1Schema.shape, history: DeploymentBackupHistoryV1Schema,
 }));
 export type DeploymentBackupHistoryResultV1 = z.infer<typeof DeploymentBackupHistoryResultV1Schema>;
+
+export const DeploymentBackupHistoryResultSchema = lazyZodSchema(() => z.union([
+  DeploymentBackupHistoryResultV1Schema,
+  z.strictObject({ ...DeploymentBackupHistoryResultV1Schema.shape,
+    schemaVersion: z.literal(2), history: DeploymentBackupHistoryV2Schema }),
+]));
+export type DeploymentBackupHistoryResult = z.infer<typeof DeploymentBackupHistoryResultSchema>;

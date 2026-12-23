@@ -1,0 +1,21 @@
+{
+  "plugins.devcontainer.actions.prepare-build": "Подготовить образ контейнера",
+  "plugins.devcontainer.actions.prepare-inspect": "Посмотреть сведения о подготовленном образе контейнера",
+  "plugins.devcontainer.actions.prepare-destroy": "Удалить собственный подготовленный образ контейнера",
+  "plugins.devcontainer.actions.install-runtime": "Установить среду выполнения контейнеров",
+  "plugins.devcontainer.actions.runtime-install-docs": "Установить среду выполнения контейнеров",
+  "plugins.devcontainer.actions.install-cli": "Установить Dev Containers CLI",
+  "plugins.devcontainer.actions.options": "Проверить, что изменит Devcontainer",
+  "plugins.devcontainer.actions.check": "Проверить доступность Devcontainer",
+  "plugins.devcontainer.actions.acquire": "Развернуть дочерний Devcontainer",
+  "plugins.devcontainer.actions.bootstrap": "Определить закрытый канал регистрации дочерней среды",
+  "plugins.devcontainer.actions.inspect": "Посмотреть сведения о сохранённом Devcontainer",
+  "plugins.devcontainer.actions.resize": "Изменить размер контейнера",
+  "plugins.devcontainer.actions.power": "Изменить состояние питания Devcontainer",
+  "plugins.devcontainer.actions.destroy": "Удалить указанный экземпляр Devcontainer",
+  "plugins.devcontainer.actions.rebuild": "Пересобрать указанный экземпляр Devcontainer",
+  "plugins.devcontainer.actions.reconcile": "Отслеживать замену Devcontainer",
+  "plugins.devcontainer.actions.exec": "Выполнить операции ввода-вывода для закрытой настройки дочерней среды",
+  "plugins.devcontainer.actions.stream": "Открыть закрытый канал к дочерней среде",
+  "plugins.devcontainer.actions.put-file": "Записать данные закрытой настройки дочерней среды"
+}

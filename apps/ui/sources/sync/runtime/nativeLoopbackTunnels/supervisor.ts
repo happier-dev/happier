@@ -1,3 +1,4 @@
+import { log } from '@/log';
 import { createLoopbackTunnelStore } from './store';
 import type {
     LoopbackTunnelAdapter,
@@ -74,6 +75,9 @@ export function createLoopbackTunnelSupervisor<
         references.counted = true;
         return references.count;
     };
+    // A failed retirement still owns its native handle. Keep the key closed until a retry stops it.
+    const retirements = new Map<string, Promise<void> | null>();
+    const pendingStops = new Map<string, Promise<void>>();
     const nativeSubscriptions = new Map<string, () => void>();
     const listeners = new Set<(event: LoopbackTunnelLifecycleEvent<Lease>) => void>();
     const probeTimeoutMs = input.probeTimeoutMs ?? 15_000;
@@ -85,7 +89,23 @@ export function createLoopbackTunnelSupervisor<
         nativeSubscriptions.delete(nativeTunnelId);
     }
 
+    function assertNotRetiring(key: string): void {
+        if (retirements.has(key)) throw new Error('loopback_tunnel_retired');
+    }
+
+    function stopNativeTunnel(nativeTunnelId: string): Promise<void> {
+        const pending = pendingStops.get(nativeTunnelId);
+        if (pending) return pending;
+        removeNativeSubscription(nativeTunnelId);
+        const stop = input.adapter.stopLoopbackTunnel(nativeTunnelId).finally(() => {
+            pendingStops.delete(nativeTunnelId);
+        });
+        pendingStops.set(nativeTunnelId, stop);
+        return stop;
+    }
+
     function notifyNativeEvent(key: string, nativeTunnelId: string, event: LoopbackTunnelNativeEvent): void {
+        if (retirements.has(key)) return;
         const stored = store.getByKey(key);
         if (!stored || stored.nativeTunnelId !== nativeTunnelId || event.tunnelHandle !== nativeTunnelId) return;
         const nextLease = input.updateLeaseForNativeEvent?.(stored.lease, event) ?? stored.lease;
@@ -144,9 +164,8 @@ export function createLoopbackTunnelSupervisor<
         if (!stale) return;
         store.updateStatus(stale.lease.leaseId, 'degraded');
         if (stale.nativeTunnelId) {
-            removeNativeSubscription(stale.nativeTunnelId);
             try {
-                await input.adapter.stopLoopbackTunnel(stale.nativeTunnelId);
+                await stopNativeTunnel(stale.nativeTunnelId);
             } catch (cleanupError) {
                 throw new LoopbackTunnelPostAcquisitionError(failureMessage, cleanupError);
             }
@@ -159,12 +178,50 @@ export function createLoopbackTunnelSupervisor<
     async function detachStoppedNativeTunnel(key: string): Promise<void> {
         const stale = store.getByKey(key);
         if (!stale?.nativeTunnelId) return;
-        removeNativeSubscription(stale.nativeTunnelId);
-        await input.adapter.stopLoopbackTunnel(stale.nativeTunnelId);
+        await stopNativeTunnel(stale.nativeTunnelId);
         const current = store.getByKey(key);
         if (current?.nativeTunnelId === stale.nativeTunnelId) {
             store.put(key, { ...current, nativeTunnelId: null });
         }
+    }
+
+    async function stopAndRemoveStoredTunnel(key: string): Promise<void> {
+        const stored = store.getByKey(key);
+        if (!stored) return;
+        try {
+            if (stored.nativeTunnelId) await stopNativeTunnel(stored.nativeTunnelId);
+        } catch (error) {
+            store.updateStatus(stored.lease.leaseId, 'failed');
+            throw error;
+        }
+        const current = store.getByKey(key);
+        if (current?.lease.leaseId === stored.lease.leaseId
+            && (current.nativeTunnelId === stored.nativeTunnelId || current.nativeTunnelId === null)) {
+            store.deleteByKey(key);
+        }
+    }
+
+    function retireTunnel(key: string): Promise<void> {
+        const retirement = retirements.get(key);
+        if (retirement) return retirement;
+
+        const acquisition = pending.get(key)?.promise;
+        retirements.set(key, null);
+        const attempt = (async () => {
+            try {
+                // Close the installed handle now. A start already in progress can
+                // hand back another handle, so take custody of that handle as well.
+                await stopAndRemoveStoredTunnel(key);
+                await acquisition?.catch(() => undefined);
+                await stopAndRemoveStoredTunnel(key);
+                retirements.delete(key);
+            } catch (error) {
+                retirements.set(key, null);
+                throw error;
+            }
+        })();
+        retirements.set(key, attempt);
+        return attempt;
     }
 
     /**
@@ -185,19 +242,14 @@ export function createLoopbackTunnelSupervisor<
             await Promise.allSettled([...pending.values()].map(({ promise }) => promise));
             const errors: unknown[] = [];
             for (const lease of store.snapshot().leases) {
-                const stored = store.getByKey(lease.key);
-                if (!stored) continue;
-                if (stored.nativeTunnelId) {
-                    removeNativeSubscription(stored.nativeTunnelId);
-                    try {
-                        await input.adapter.stopLoopbackTunnel(stored.nativeTunnelId);
-                    } catch (error) {
-                        store.updateStatus(stored.lease.leaseId, 'failed');
-                        errors.push(error);
-                        continue;
-                    }
+                try {
+                    const retirement = retirements.get(lease.key);
+                    if (retirement) await retirement;
+                    else await stopAndRemoveStoredTunnel(lease.key);
+                    retirements.delete(lease.key);
+                } catch (error) {
+                    errors.push(error);
                 }
-                store.deleteByKey(lease.key);
             }
             if (errors.length === 1) throw errors[0];
             if (errors.length > 1) throw new AggregateError(errors, 'Failed to dispose every loopback tunnel.');
@@ -214,12 +266,16 @@ export function createLoopbackTunnelSupervisor<
             if (admissionClosed) throw new Error(failureCodes.disposed);
             if (store.isSuspended()) throw new Error(failureCodes.suspended);
             const key = input.buildKey(request);
+            assertNotRetiring(key);
             for (let inFlight = pending.get(key); inFlight; inFlight = pending.get(key)) {
                 if (!inFlight.references.counted) {
                     inFlight.references.count += 1;
-                    return await inFlight.promise;
+                    const lease = await inFlight.promise;
+                    assertNotRetiring(key);
+                    return lease;
                 }
                 const lease = await inFlight.promise;
+                assertNotRetiring(key);
                 if (store.retain(key)) return lease;
                 // Every other holder released it meanwhile: acquire it afresh below.
             }
@@ -227,6 +283,15 @@ export function createLoopbackTunnelSupervisor<
             const generation = input.getGeneration?.();
             const references: AcquisitionReferences = { count: 1, counted: false };
             const startPromise = (async () => {
+                const incumbent = store.getByKey(key);
+                const closing = incumbent?.lease.status === 'ready' && incumbent.nativeTunnelId
+                    ? pendingStops.get(incumbent.nativeTunnelId) : undefined;
+                if (closing) {
+                    // The last holder is closing this handle. A new demand cannot borrow it.
+                    await closing;
+                    assertNotRetiring(key);
+                    if (store.isSuspended()) throw new Error(failureCodes.suspended);
+                }
                 const existing = store.getByKey(key);
                 let retainedReferenceCount = 0;
                 if (existing?.lease.status === 'ready' && existing.lease.localUrl) {
@@ -235,6 +300,7 @@ export function createLoopbackTunnelSupervisor<
                     const existingProbe = alreadyVerified
                         ? { ok: true as const }
                         : await runBoundedProbe(existing.lease.localUrl, request);
+                    assertNotRetiring(key);
                     if (existingProbe.ok) {
                         // A retained lease deliberately ignores verification-only
                         // facts in its key. Once the newest request verifies, it
@@ -268,6 +334,7 @@ export function createLoopbackTunnelSupervisor<
                     }
                 }
 
+                assertNotRetiring(key);
                 let started: Awaited<ReturnType<LoopbackTunnelAdapter<Request, Native>['startLoopbackTunnel']>>;
                 try {
                     started = await input.adapter.startLoopbackTunnel(request);
@@ -284,9 +351,24 @@ export function createLoopbackTunnelSupervisor<
                     ...(generation === undefined ? {} : { generation }),
                     ...(started.native === undefined ? {} : { native: started.native }),
                 });
+                // Only stable lease IDs can carry pre-existing holders to the
+                // new native tunnel. Those holders can release only that ID.
+                if (lease.leaseId !== stoppedExisting?.lease.leaseId) retainedReferenceCount = 0;
+                const keepRetiredHandleForCleanup = () => {
+                    if (!retirements.has(key)) return;
+                    store.put(key, {
+                        lease: { ...lease, status: 'stopped' },
+                        nativeTunnelId: started.nativeTunnelId,
+                        referenceCount: 0,
+                        request,
+                    });
+                    assertNotRetiring(key);
+                };
+                keepRetiredHandleForCleanup();
                 // Probe the exact origin the lease publishes (carriers may report
                 // their own loopback origin, e.g. the native Iroh lease origin).
                 const probeResult = await runBoundedProbe(lease.localUrl ?? localUrl, request);
+                keepRetiredHandleForCleanup();
                 if (!probeResult.ok) {
                     const limitation = input.limitationForProbeFailure?.(probeResult.reason) ?? null;
                     if (limitation) store.setRuntimeLimitation(limitation);
@@ -300,7 +382,7 @@ export function createLoopbackTunnelSupervisor<
                         request,
                     });
                     try {
-                        await input.adapter.stopLoopbackTunnel(started.nativeTunnelId);
+                        await stopNativeTunnel(started.nativeTunnelId);
                         store.deleteByKey(key);
                     } catch (cleanupError) {
                         store.updateStatus(failedLease.leaseId, 'failed');
@@ -313,7 +395,7 @@ export function createLoopbackTunnelSupervisor<
                 }
                 if (generation !== undefined && input.getGeneration?.() !== generation) {
                     try {
-                        await input.adapter.stopLoopbackTunnel(started.nativeTunnelId);
+                        await stopNativeTunnel(started.nativeTunnelId);
                     } catch (cleanupError) {
                         throw new LoopbackTunnelPostAcquisitionError(
                             failureCodes.staleGeneration,
@@ -337,19 +419,26 @@ export function createLoopbackTunnelSupervisor<
             const acquisition = { promise: startPromise, references };
             pending.set(key, acquisition);
             try {
-                return await startPromise;
+                const lease = await startPromise;
+                assertNotRetiring(key);
+                return lease;
             } finally {
                 if (pending.get(key) === acquisition) pending.delete(key);
             }
         },
         listTunnels: () => store.snapshot(),
+        canUseTunnel(key, leaseId) {
+            const stored = store.getByKey(key);
+            return !retirements.has(key) && stored?.lease.leaseId === leaseId
+                && stored.lease.status === 'ready' && stored.referenceCount > 0;
+        },
         async releaseTunnel(leaseId) {
             const release = store.releaseByLeaseId(leaseId);
             if (!release?.released) return;
+            if (retirements.has(release.stored.lease.key)) return;
             if (release.stored.nativeTunnelId) {
                 try {
-                    removeNativeSubscription(release.stored.nativeTunnelId);
-                    await input.adapter.stopLoopbackTunnel(release.stored.nativeTunnelId);
+                    await stopNativeTunnel(release.stored.nativeTunnelId);
                     store.removeReleasedLease(leaseId);
                 } catch (error) {
                     store.updateStatus(leaseId, 'failed');
@@ -360,6 +449,7 @@ export function createLoopbackTunnelSupervisor<
             store.removeReleasedLease(leaseId);
         },
         dispose,
+        retireTunnel,
         markSuspended() {
             store.markSuspended();
             // The existing app-lifecycle owner suspends observation together
@@ -371,10 +461,22 @@ export function createLoopbackTunnelSupervisor<
         },
         async markForeground() {
             store.markForeground();
+            for (const [key, pendingRetirement] of [...retirements]) {
+                if (pendingRetirement) continue;
+                try { await retireTunnel(key); }
+                catch { log.log('[nativeLoopbackTunnel] Could not stop a retired endpoint'); }
+            }
             for (const lease of store.snapshot().leases) {
                 const stored = store.getByKey(lease.key);
-                if (!stored || !stored.lease.localUrl) continue;
+                if (!stored || !stored.lease.localUrl || retirements.has(lease.key)) continue;
+                if (stored.referenceCount === 0) {
+                    if (pending.has(lease.key)) continue;
+                    try { await retireTunnel(lease.key); }
+                    catch { log.log('[nativeLoopbackTunnel] Could not stop a released endpoint'); }
+                    continue;
+                }
                 const result = await runBoundedProbe(stored.lease.localUrl, stored.request);
+                if (retirements.has(lease.key) || store.getByKey(lease.key)?.nativeTunnelId !== stored.nativeTunnelId) continue;
                 if (result.ok) {
                     store.updateStatus(stored.lease.leaseId, 'ready');
                     store.clearRuntimeLimitations();

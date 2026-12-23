@@ -10,7 +10,7 @@ import {
   type ArtifactAccessGrantMutationResponseV1,
 } from '../../artifacts/artifactAccessV1.js';
 import { getArtifactUseTargetV1, type ArtifactSharingResourceV1 } from '../../artifacts/artifactSharingV1.js';
-import { createActionExecuteFailureError } from '../actionExecutionResult.js';
+import { createActionExecuteFailureError, parseActionExecuteFailure } from '../actionExecutionResult.js';
 
 export type ArtifactAccessActionTransportV1 = Readonly<{
   list: (input: ArtifactAccessGrantsListInputV1, signal?: AbortSignal) => Promise<ArtifactAccessGrantsListResponseV1>;
@@ -55,6 +55,9 @@ export function createArtifactAccessActionsV1(params: Readonly<{
       return ArtifactAccessActionOutputSchemasV1[args.actionId].parse(result);
     } catch (error) {
       args.signal?.throwIfAborted();
+      // The grant is saved but its key was refused. Returned, not thrown, so callers still learn that the effect happened.
+      const committed = parseActionExecuteFailure(error);
+      if (committed?.effectAttempted) return committed;
       const code = ArtifactAccessErrorCodeV1Schema.safeParse(error instanceof Error && 'code' in error ? error.code : undefined);
       if (!code.success) throw error;
       throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: code.data, error: code.data }), { cause: error });

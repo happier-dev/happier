@@ -1,4 +1,5 @@
 import { isProjectSourceAccountChangeEntityIdV1, isProjectSourceRowOnlyWakeV1, type ProjectSourceRowChangeHintV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import type { ReviewChangeScopeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, changeRowsAlreadyHeld, isAccountCurrentnessEntityIdV1, projectPushedChangesPageAt, readPushedAccountChangesPageV1, type PushedAccountChangesPageV1, type ChangeEntry, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { isProviderAccountUsageChangeEntityIdV1, readProviderAccountUsageChangeRecordIdV1,
     type ProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
@@ -109,6 +110,11 @@ export type HomeAccountChangeEvent = Readonly<{
      * Absent (a secondary transport with no changes cursor): readers re-read.
      */
     changesCatchUp?: true;
+    /**
+     * That `connected` wake is the transport's first connect: there was no earlier connection to
+     * catch up from, so only readers whose read is not current (failed before it) re-read.
+     */
+    firstConnect?: true;
     /** Advisory committed ids are routing facts, not proof that a feed page was consumed. */
     entityIds?: readonly string[];
     /** Exact Teams and saved-check Environments addressed by this publication. */
@@ -141,6 +147,8 @@ export type HomeAccountChangeEvent = Readonly<{
     resourceSpaceMembershipSpaceIds?: readonly string[];
     /** Parsed committed Review comment routing, supplied only by the consumed change page. */
     reviewCommentChanges?: readonly ReviewCommentChange[];
+    /** Complete scoped Review changes on a contiguous consumed page. */
+    reviewChangeScopes?: readonly ReviewChangeScopeV1[];
     /** Exact content-free record/access routing; an empty list excludes record changes. */
     sessionSystemRecords?: readonly SessionSystemRecordInvalidationV1[];
     /**
@@ -225,6 +233,7 @@ type HomeAccountChangeDetails = Readonly<{
     teamIds?: readonly string[];
     deploymentSavedCheckEnvironmentIds?: readonly string[];
     reviewCommentChanges?: readonly ReviewCommentChange[];
+    reviewChangeScopes?: readonly ReviewChangeScopeV1[];
     entityRevisions?: Readonly<Record<string, number>>;
     sessionFollowSourceIds?: readonly string[];
     workflowRunsMaterialized?: true;
@@ -232,6 +241,7 @@ type HomeAccountChangeDetails = Readonly<{
     savedSecretResourcesRefreshStarted?: true;
     source?: 'connected' | 'catch-up-pending' | 'socket' | 'snapshot';
     changesCatchUp?: true;
+    firstConnect?: true;
     feedPageConsumed?: true;
     sourceChanges?: HomeProjectSourceChanges;
     changeKinds?: readonly ChangeEntry['kind'][];
@@ -350,7 +360,8 @@ type HomeAccountChangeObserver = (event: HomeAccountChangeEvent) => void;
  * changes catch-up delivers what changed while away through its own exact publications, so a reconnect
  * is not "everything changed":
  * - omitted: the observer's data is in the changes feed; it does not hear the reconnect wake.
- * - `'refresh'`: its data can change while away outside the feed (live/runtime state); it re-reads.
+ * - `'refresh'`: its data can change while away outside the feed (live/runtime state); it re-reads,
+ *   except on a first connect (`firstConnect`), which has no away period behind it.
  * - `readNotCurrent`: its data is in the feed, but the reconnect is its only retry after a read that
  *   failed during the outage; it hears the wake only while its own existing read state is not current.
  * A `connected` wake without a catch-up (a secondary Home transport) and every other wake reach all.
@@ -360,7 +371,7 @@ export type HomeAccountReconnectClass = 'refresh' | Readonly<{ readNotCurrent: (
 function hearsHomeAccountChange(event: HomeAccountChangeEvent, reconnect: HomeAccountReconnectClass | undefined): boolean {
     if (event.source !== 'connected' || event.changesCatchUp !== true) return true;
     if (reconnect === undefined) return false;
-    return reconnect === 'refresh' || reconnect.readNotCurrent(event);
+    return reconnect === 'refresh' ? event.firstConnect !== true : reconnect.readNotCurrent(event);
 }
 
 const homeAccountChangeObservers = new Map<HomeAccountChangeObserver, Readonly<{
@@ -916,7 +927,8 @@ export function publishHomeAccountChangeForRouting(
 ): HomeAccountChangeEvent {
     // Advance before any consumer can synchronously start its refresh. An adapter
     // listener would depend on insertion order and could join a pre-wake read.
-    invalidateHomeAccountReadJoins(serverId);
+    // A first connect changes nothing a read in flight could have missed.
+    if (!details?.firstConnect) invalidateHomeAccountReadJoins(serverId);
     // Admit routing once for every observer. Legacy, unknown and unqualified Account wakes
     // cannot narrow relevance before the detailed feed supplies its decisions.
     const rawKinds = details?.changeKinds;
@@ -1055,6 +1067,8 @@ export function publishHomeAccountChangeForRouting(
         ...(details?.source ? { source: details.source } : {}),
         ...((details?.source === 'connected' || details?.source === 'socket') && details.changesCatchUp
             ? { changesCatchUp: true as const } : {}),
+        ...(details?.source === 'connected' && details.changesCatchUp && details.firstConnect
+            ? { firstConnect: true as const } : {}),
         ...(admittedIds ? { entityIds: Object.freeze([...new Set(admittedIds)]) } : {}),
         teamIds: admittedIds !== undefined ? details?.teamIds : undefined,
         deploymentSavedCheckEnvironmentIds: admittedIds !== undefined ? details?.deploymentSavedCheckEnvironmentIds : undefined,
@@ -1071,6 +1085,8 @@ export function publishHomeAccountChangeForRouting(
         ...(details?.entityRevisions ? { entityRevisions: Object.freeze({ ...details.entityRevisions }) } : {}),
         ...(details?.reviewCommentChanges !== undefined
             ? { reviewCommentChanges: Object.freeze([...details.reviewCommentChanges]) } : {}),
+        ...(details?.reviewChangeScopes !== undefined
+            ? { reviewChangeScopes: Object.freeze([...details.reviewChangeScopes]) } : {}),
         ...(details?.workflowRunsMaterialized ? { workflowRunsMaterialized: true as const } : {}),
         ...(!coarse && details?.workflowRunChanges ? { workflowRunChanges: details.workflowRunChanges } : {}),
         ...(details?.savedSecretResourcesRefreshStarted ? { savedSecretResourcesRefreshStarted: true as const } : {}),

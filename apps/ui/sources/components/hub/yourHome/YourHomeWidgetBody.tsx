@@ -7,11 +7,13 @@ import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useAtmosphereMoment } from '@/components/atmosphere/atmosphereMoments';
-import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import type { HomeMachineAvailability } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
+import { WidgetSummaryPicture } from '@/components/widgets/frame/WidgetSummaryPicture';
 import {
   useWidgetFrameBodyCaption,
   useWidgetFrameBodyMeta,
@@ -33,6 +35,7 @@ import {
   LEGEND_ROW_COMPACT_PX,
   LEGEND_ROW_PX,
   resolveYourHomeHeaderFact,
+  resolveYourHomeSummary,
   type YourHomeHeaderFact,
   type YourHomeMachine,
   resolveYourHomeLayout,
@@ -64,32 +67,54 @@ export function YourHomeWidgetBody(props: Readonly<{ testID: string }>) {
 }
 
 function YourHomeWidget(props: Readonly<{ testID: string }>) {
-  const presentation = useWidgetPresentation();
   const model = useYourHomeModel();
-  const homeName = useActiveHomeName();
+  const homeName = useActiveHomeLabel();
+  return <YourHomeWidgetView model={model} homeName={homeName} testID={props.testID} />;
+}
+
+/** The widget at given facts: the live body above reads them, the dev specimen passes fixtures. */
+export function YourHomeWidgetView(props: Readonly<{
+  model: YourHomeModel & Readonly<{ machineAvailability?: HomeMachineAvailability }>;
+  homeName: string | null;
+  testID: string;
+}>) {
+  const { model, homeName } = props;
+  const presentation = useWidgetPresentation();
   // Full width names the Home beside the title; a half-width card keeps the title and its fact (lab).
   const fullWidth = presentation
     ? presentation.footprint.columnSpan === presentation.footprint.columns
     : false;
   useWidgetFrameBodyCaption(fullWidth ? homeName : '');
-  const fact = resolveYourHomeHeaderFact(model);
+  const geometry = presentation?.geometry;
+  const size = geometry ? resolveYourHomeLayout(presentation?.size, geometry.width) : null;
+  // The Small card leads with its summary, which says the header's fact itself.
+  const fact = size === 'small' ? null : resolveYourHomeHeaderFact(model);
+  const outage = model.machineAvailability?.kind === 'unreachable' ? model.machineAvailability.outage.sentence : null;
   const factKind = fact?.kind;
   const factCount = fact?.count;
-  const meta = React.useMemo(
-    () =>
-      factKind && factCount !== undefined ? (
+  const meta = React.useMemo(() => {
+    if (outage) return <Text testID={`${props.testID}.outage`} numberOfLines={1}>{outage}</Text>;
+    if (factKind && factCount !== undefined) {
+      return (
         <HeaderFact
           fact={{ kind: factKind, count: factCount }}
           testID={`${props.testID}.fact`}
         />
-      ) : null,
-    [factCount, factKind, props.testID],
-  );
+      );
+    }
+    return null;
+  }, [factCount, factKind, outage, props.testID]);
   useWidgetFrameBodyMeta(meta);
-  if (model.machines.length === 0) return <EmptyHome testID={props.testID} />;
-  const geometry = presentation?.geometry;
-  if (!geometry) return <View testID={props.testID} />;
-  const size = resolveYourHomeLayout(presentation?.size, geometry.width);
+  if (model.machines.length === 0) {
+    if (model.machineAvailability?.kind === 'loading') {
+      return <SurfaceStateCard testID={`${props.testID}.loading`} kind="loading" replacesContent title={t('common.loading')} />;
+    }
+    if (model.machineAvailability?.kind === 'unavailable') {
+      return <SurfaceStateCard testID={`${props.testID}.unavailable`} kind="unavailable" replacesContent title={t('common.unavailable')} />;
+    }
+    return <EmptyHome testID={props.testID} />;
+  }
+  if (!geometry || !size) return <View testID={props.testID} />;
   return (
     <View
       testID={props.testID}
@@ -106,10 +131,10 @@ function YourHomeWidget(props: Readonly<{ testID: string }>) {
   );
 }
 
-function useActiveHomeName(): string | null {
+function useActiveHomeLabel(): string {
   const active = useActiveServerSnapshot();
   useServerProfilesGeneration();
-  return resolveHomeDisplayName(getServerProfileById(active.serverId));
+  return useHomeDisplayLabel(getServerProfileById(active.serverId));
 }
 
 /**
@@ -128,20 +153,12 @@ const YourHomeComposition = React.memo(function YourHomeComposition(
   const { size, width: sw, height: bodyH, model } = props;
   const machines = model.machines;
   if (size === 'small') {
-    const h = bodyH - 22;
-    const scene = layoutHomeOrbitScene(sw, h, orbitBodies(machines.slice(0, SMALL_ORBITS)), { small: true, pr: 18 * fit(sw, h, 262, 96), angles: [-14, 196, 166] });
     return (
-      <View style={styles.fill}>
-        <HomeOrbitMap scene={scene} small accessibilityLabel={t('homeWidgets.yourHomeOnline', { online: model.online, total: machines.length })} />
-        <View style={styles.foot} testID={`${props.testID}.foot`}>
-          <Text style={styles.footText}>
-            {t('homeWidgets.yourHomeOnline', { online: model.online, total: machines.length })}
-          </Text>
-          {model.needsYou > 0 ? (
-            <NeedsYou label={t('homeIndex.sessionsNeedYou', { count: model.needsYou })} />
-          ) : null}
-        </View>
-      </View>
+      <WidgetSummaryPicture
+        testID={props.testID}
+        summary={yourHomeSummaryWords(model)}
+        picture={(room) => <SmallOrbit machines={machines} online={model.online} width={room.width ?? sw} height={room.height} short={room.beside} />}
+      />
     );
   }
   if (size === 'wide') {
@@ -177,8 +194,42 @@ const YourHomeComposition = React.memo(function YourHomeComposition(
   );
 });
 
-/** A small card names no machine, so its orbit draws the lab's three bodies, one per orbit. */
+/**
+ * The Small card's orbit. Beside the words it takes the wide card's half-scene; under them it has the card's width and
+ * names its machines. Memoized: only a changed machine or room draws it again.
+ */
+const SmallOrbit = React.memo(function SmallOrbit(
+  props: Readonly<{ machines: readonly YourHomeMachine[]; online: number; width: number; height: number; short: boolean }>,
+) {
+  const { machines, width, height, short } = props;
+  const orbiting = machines.slice(0, SMALL_ORBITS);
+  const pr = short ? 26 * fit(width, height, 282, 118) : 40 * fit(width, height, 262, 162);
+  const scene = layoutHomeOrbitScene(width, height, orbitBodies(orbiting), {
+    small: short, pr, radii: radii(short ? [1.55, 1.95, 2.3] : [1.55, 1.97, 2.4], pr), angles: short ? [-14, 196, 166] : [-38, 220, 128],
+  });
+  return (
+    <HomeOrbitMap scene={scene} small={short}
+      {...(short ? {} : { labels: Object.fromEntries(orbiting.map(machine => [machine.id, machine.name])) })}
+      accessibilityLabel={t('homeWidgets.yourHomeOnline', { online: props.online, total: machines.length })} />
+  );
+});
+
+/** A small card's orbit draws the lab's three bodies, one per orbit. */
 const SMALL_ORBITS = 3;
+
+function yourHomeSummaryWords(model: YourHomeModel): React.ComponentProps<typeof WidgetSummaryPicture>['summary'] {
+  const summary = resolveYourHomeSummary(model);
+  if (!summary) return { figure: '0' };
+  return {
+    figure: String(summary.count),
+    unit: summary.kind === 'working'
+      ? t('homeWidgets.yourHomeWorkingOn', { machines: summary.machines })
+      : t('homeWidgets.yourHomeOnlineOf', { total: summary.total }),
+    ...(summary.needsYou > 0
+      ? { sentence: t('homeIndex.sessionsNeedYou', { count: summary.needsYou }), tone: 'warning' as const }
+      : {}),
+  };
+}
 
 /** Under the medium scene the lab keeps three compact rows. */
 const MEDIUM_LEGEND_PX = 102;
@@ -364,16 +415,6 @@ const styles = StyleSheet.create((theme) => ({
   fill: { flex: 1, position: 'relative' },
   row: { flexDirection: 'row', alignItems: 'stretch' },
   scene: { position: 'relative', flexShrink: 0, overflow: 'hidden' },
-  foot: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 4,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: theme.space.s10,
-  },
   footText: {
     ...Typography.default(),
     ...happierPageTextMetrics('meta'),

@@ -17,7 +17,7 @@ import { useVitalsHeld } from './VitalsSheet';
 /**
  * One labelled meter inside a tile (a volume, swap): the name at the left, "412 GB free of 994" at the
  * right in one tabular run, then the shared capacity bar filling by what is used (R9). Calm fills are ink;
- * only the metric that needs you takes its tone. An optional quieter segment (macOS purgeable space) is
+ * only the metric that needs you takes its tone. An optional quieter segment of projected return is
  * drawn hatched inside the used part and never changes the figure.
  */
 export const VitalsMeterRow = React.memo(function VitalsMeterRow(
@@ -32,10 +32,12 @@ export const VitalsMeterRow = React.memo(function VitalsMeterRow(
     used: number | null;
     capacity: number;
     tone: MachineResourceTone;
-    /** Used bytes the OS can give back on its own (purgeable); drawn as a quiet hatched stretch. */
+    /** Used bytes expected back (for example macOS purgeable space); drawn as a quiet hatched stretch. */
     reclaimable?: number;
     accessibilityLabel: string;
     note?: string | null;
+    /** A figure that is not the whole reading (part of a Session couldn't be measured) reads quiet, as a held one does. */
+    quiet?: boolean;
     testID?: string;
   }>,
 ) {
@@ -43,7 +45,7 @@ export const VitalsMeterRow = React.memo(function VitalsMeterRow(
   const reducedMotion = useReducedMotionPreference();
   const pluginTheme = usePluginUiTheme(theme);
   // A last-known reading of a machine that isn't running speaks no state: its tone waits for the next live sample.
-  const held = useVitalsHeld();
+  const held = useVitalsHeld() || props.quiet === true;
   const toned = !held && props.tone !== 'calm';
   const fill = toned
     ? resolveMachineResourceToneColor(props.tone, theme.colors)
@@ -64,7 +66,7 @@ export const VitalsMeterRow = React.memo(function VitalsMeterRow(
           {props.label}
         </Text>
         <Text numberOfLines={1} style={styles.value}>
-          <Text style={[styles.part, { color: valueColor }]}>{props.part}</Text>
+          <Text style={[props.quiet ? null : styles.part, { color: valueColor }]}>{props.part}</Text>
           {props.partWord ? (
             <Text
               style={[styles.part, { color: valueColor }]}
@@ -73,6 +75,10 @@ export const VitalsMeterRow = React.memo(function VitalsMeterRow(
           <Text style={styles.whole}>{` ${props.whole}`}</Text>
         </Text>
       </View>
+      {/* A figure not read yet keeps its empty track, so the rows below don't move when it arrives. */}
+      {props.used === null ? (
+        <View style={[styles.track, { backgroundColor: theme.colors.border.default }]} />
+      ) : (
       <CapacityBar
         theme={pluginTheme}
         label={props.accessibilityLabel}
@@ -91,6 +97,7 @@ export const VitalsMeterRow = React.memo(function VitalsMeterRow(
             }
           : {})}
       />
+      )}
       {props.note ? <Text style={styles.note}>{props.note}</Text> : null}
     </View>
   );
@@ -127,6 +134,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   whole: {
     color: theme.colors.text.secondary,
+  },
+  // The inline CapacityBar's own track: 4 px, rounded.
+  track: {
+    height: 4,
+    borderRadius: 2,
   },
   note: {
     ...Typography.variant('meta'),

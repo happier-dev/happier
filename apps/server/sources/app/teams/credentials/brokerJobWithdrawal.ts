@@ -25,39 +25,28 @@ export async function advanceBrokerJobRevisionsForMembershipsInTx(
     if (input.memberships.length === 0) return;
     const membershipIds = [...new Set(input.memberships.map(m => m.teamMembershipId))];
     const accountIds = [...new Set(input.memberships.map(m => m.accountId))];
-    const [allMembers, custodied, directGrants, groupMemberships] = await Promise.all([
-        tx.teamCredentialResource.findMany({
-            where: { teamId: input.teamId, allMembersDeliveryMode: { not: null } }, select: { id: true },
-        }),
-        (async () => {
-            const rows: Array<{ id: string }> = [];
-            for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-                rows.push(...await tx.teamCredentialResource.findMany({
-                    where: { custodianAccountId: { in: [...ids] }, teamId: input.teamId }, select: { id: true },
-                }));
-            }
-            return rows;
-        })(),
-        (async () => {
-            const rows: Array<{ resourceId: string }> = [];
-            for (const ids of portableQueryChunks({ values: membershipIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-                rows.push(...await tx.teamCredentialMemberGrant.findMany({
-                    where: { teamMembershipId: { in: [...ids] }, resource: { teamId: input.teamId } },
-                    select: { resourceId: true },
-                }));
-            }
-            return rows;
-        })(),
-        (async () => {
-            const rows: Array<{ teamGroupId: string }> = [];
-            for (const ids of portableQueryChunks({ values: membershipIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-                rows.push(...await tx.teamGroupMembership.findMany({
-                    where: { teamId: input.teamId, teamMembershipId: { in: [...ids] } }, select: { teamGroupId: true },
-                }));
-            }
-            return rows;
-        })(),
-    ]);
+    const allMembers = await tx.teamCredentialResource.findMany({
+        where: { teamId: input.teamId, allMembersDeliveryMode: { not: null } }, select: { id: true },
+    });
+    const custodied: Array<{ id: string }> = [];
+    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        custodied.push(...await tx.teamCredentialResource.findMany({
+            where: { custodianAccountId: { in: [...ids] }, teamId: input.teamId }, select: { id: true },
+        }));
+    }
+    const directGrants: Array<{ resourceId: string }> = [];
+    for (const ids of portableQueryChunks({ values: membershipIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        directGrants.push(...await tx.teamCredentialMemberGrant.findMany({
+            where: { teamMembershipId: { in: [...ids] }, resource: { teamId: input.teamId } },
+            select: { resourceId: true },
+        }));
+    }
+    const groupMemberships: Array<{ teamGroupId: string }> = [];
+    for (const ids of portableQueryChunks({ values: membershipIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        groupMemberships.push(...await tx.teamGroupMembership.findMany({
+            where: { teamId: input.teamId, teamMembershipId: { in: [...ids] } }, select: { teamGroupId: true },
+        }));
+    }
     const uniqueGroupIds = [...new Set(groupMemberships.map(row => row.teamGroupId))];
     const groupGrants: Array<{ resourceId: string }> = [];
     for (const groupIds of portableQueryChunks({

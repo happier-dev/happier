@@ -5,7 +5,7 @@ import { createRegistryHostV1 } from '../registryHostV1.js';
 import { RegistryItemV1Schema } from '../registryItemsV1.js';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../registryActionsV1.js';
 import type { RegistrySourceDescriptorV1 } from '../registrySourcesV1.js';
-import { HAPPIER_COMMUNITY_SOURCE_ID, HAPPIER_PICKS_SOURCE_ID, listRegistrySourcesV1 } from '../registrySourcesV1.js';
+import { createHappierCommunitySourceV1, HAPPIER_COMMUNITY_SOURCE_ID, HAPPIER_PICKS_SOURCE_ID, listRegistrySourcesV1 } from '../registrySourcesV1.js';
 import { createPluginRegistrySourceDescriptorV1 } from '../registryPluginSourcesV1.js';
 import { readPromptLibraryCatalogRecordV1, updatePromptLibraryRegistrySourcesV1, type PromptLibraryStackActionPortV1 } from '../../prompts/library/promptLibraryCatalogV1.js';
 import { StoredPromptLibraryRecordV1Schema } from '../../prompts/library/promptLibraryRowsV1.js';
@@ -43,6 +43,33 @@ describe('curated picks through the registered catalog and target reader', () =>
       daemonFetch: async () => { throw new Error('Picks must not fetch a daemon'); } });
     return { host, http, catalog, reads, unavailable: (status: Exclude<RegistrySourceStatusV1, { state: 'ok' }> = { state: 'unreachable' }) => { failure = status; } };
   }
+  it('checks one upstream extension for two catalog aliases and retains each installed ref on no update', async () => {
+    const { catalog, http } = fixture();
+    const extensionId = 'c'.repeat(32);
+    catalog.browserExtensions = ['first', 'second'].map(itemId => ({
+      itemId, title: itemId, extension: { kind: 'webStore', extensionId },
+    }));
+    const installed = catalog.browserExtensions.map((entry, index) => ({
+      key: entry.itemId,
+      provenance: {
+        itemId: entry.itemId, sourceId: source.id, sourceUrl: source.url, format: source.format,
+        ref: { kind: 'content', digest: `sha256:${String(index + 1).repeat(64)}` } as const, importedAt: 0,
+      },
+    }));
+    const requests: string[][] = [];
+    const result = await checkRegistryUpstreamV1({ http: {
+      ...http,
+      async getText(url) {
+        requests.push(new URL(url).searchParams.getAll('x'));
+        return { ok: true, fetchedAt: 1, value: `<gupdate><app appid="${extensionId}" status="ok"><updatecheck status="noupdate"/></app></gupdate>` };
+      },
+    } }, { items: installed, sources });
+    expect(result).toEqual(new Map(installed.map(({ key, provenance }) => [
+      key, { state: 'current', latest: provenance.ref },
+    ])));
+    expect(requests).toEqual([[`id=${extensionId}&uc`]]);
+  });
+
   it('lists a hundred old pointers without any target work, then reads only the selected pinned target', async () => {
     const { host, catalog, reads } = fixture();
     catalog.picks = Array.from({ length: 100 }, (_, index) => ({ kind: 'skill', format: 'git',
@@ -279,10 +306,64 @@ it('lists and reads the shipped starter catalog through its advertised remote re
   expect(item.payload).toMatchObject({ kind: 'starter', starter: { title: expect.any(String) } });
 });
 
+it('keeps creator identity out of ordinary inline catalog authority', async () => {
+  const source: RegistrySourceDescriptorV1 = {
+    id: 'inline-designs', title: 'Inline designs', format: 'happier-catalog', kinds: ['designTemplate'],
+    url: 'https://catalog.example.test/designs.json', enabled: true, addedAt: 0,
+    origin: { kind: 'user' }, removable: true,
+  };
+  const item = {
+    summary: { sourceId: source.id, kind: 'designTemplate' as const, itemId: 'paper', title: 'Paper', version: '1.0.0' },
+    payload: { kind: 'designTemplate' as const, version: '1.0.0', contentBase64: 'e30=' },
+  };
+  let catalog: unknown = { v: 1, kind: 'happier-catalog', items: [item] };
+  const host = createRegistryHostV1({ host: 'web', readSources: async () => [source], http: {
+    getJson: async () => ({ ok: true, value: catalog, fetchedAt: 1 }),
+    getText: async () => { throw new Error('Unexpected text read'); },
+    getBytes: async () => { throw new Error('Unexpected byte read'); },
+  } });
+  await expect(host.execute('registries.items.read', {
+    kind: 'designTemplate', sourceId: source.id, itemId: 'paper', version: '1.0.0',
+  })).resolves.toMatchObject({ item });
+
+  catalog = { v: 1, kind: 'happier-catalog', items: [
+    { ...item, creatorProfile: { profileUrl: 'https://profiles.example.test/@unrelated' } },
+  ] };
+  await expect(host.execute('registries.items.read', {
+    kind: 'designTemplate', sourceId: source.id, itemId: 'paper', version: '1.0.0',
+  })).rejects.toMatchObject({ status: { state: 'invalid_source' } });
+});
+
 describe('Community Index detail', () => {
-  it.each([undefined, '1.0.0'])('opens %s in one version request', async version => {
-    const source = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [] })
+  it('projects the profile consent result through the existing pinned Registry Action', async () => {
+    const source = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [],
+      communitySource: createHappierCommunitySourceV1('https://index.example.test') })
       .find(entry => entry.id === HAPPIER_COMMUNITY_SOURCE_ID)!;
+    const path = '/v1/community-index/listings/paper/versions/1.0.0';
+    const creatorProfile = { profileUrl: 'https://profiles.example.test/@paper', avatarUrl: 'https://profiles.example.test/paper.png' };
+    const item = { fetchedAt: 1, summary: { sourceId: source.id, kind: 'designTemplate', itemId: 'paper',
+      title: 'Paper', version: '1.0.0' }, payload: { kind: 'designTemplate', version: '1.0.0', contentBase64: 'e30=' } };
+    const reads: string[] = [];
+    const host = createRegistryHostV1({ host: 'web', readSources: async () => [source], http: {
+      async getJson(rawUrl) {
+        const url = new URL(rawUrl);
+        reads.push(`${url.pathname}${url.search}`);
+        if (url.pathname !== path) return { ok: false, status: { state: 'not_found' } };
+        return { ok: true, value: url.searchParams.get('creatorProfile') === '1' ? { ...item, creatorProfile } : item, fetchedAt: 1 };
+      },
+      async getText() { throw new Error('Unexpected text read'); },
+      async getBytes() { throw new Error('Unexpected byte read'); },
+    }, daemonFetch: async () => { throw new Error('Unexpected daemon read'); } });
+    const pointer = { kind: 'designTemplate', sourceId: source.id, itemId: 'paper', version: '1.0.0' };
+    const ordinary = await host.execute('registries.items.read', pointer);
+    expect(ordinary).toEqual({ item });
+    const disclosed = await host.execute('registries.items.read', { ...pointer, creatorProfile: true });
+    expect(disclosed).toEqual({ item: { ...item, creatorProfile } });
+    expect(reads).toEqual([path, `${path}?creatorProfile=1`]);
+  });
+
+  it.each([undefined, '1.0.0'])('opens %s in one version request', async version => {
+    const source = createHappierCommunitySourceV1('https://index.example.test');
     const path = '/v1/community-index/listings/paper/versions';
     const reads: string[] = [];
     const selected = version ?? '2.0.0';

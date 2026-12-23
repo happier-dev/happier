@@ -22,7 +22,7 @@ control_path=$(CDPATH= cd -- "$control_dir" && pwd -P)/${control_path##*/}
 . "$control_dir/../scripts/utils/dev_targets/native_sync_readiness.sh" || exit 1
 
 usage() {
-  printf '%s\n' 'usage: hstack-dev-target-control [--sync-flush SESSION] [--sync-check SESSION] -- COMMAND [ARG...]' >&2
+  printf '%s\n' 'usage: hstack-dev-target-control [--sync-flush SESSION] [--sync-check SESSION [--allow-paused]] -- COMMAND [ARG...]' >&2
   exit 64
 }
 
@@ -184,10 +184,8 @@ alpha_superseded_beta_stage_key() (
   [ "${#actual}" -eq 40 ] && [ "$actual" != "$scanned" ]
 )
 
-check_sync_session_clean() {
+read_sync_session_status() {
   session_name=$1
-  allow_preparation=${2-0}
-  observe_only=${3-0}
   case "$session_name" in ''|*[!A-Za-z0-9._-]*)
     printf '%s\n' "hstack-dev-target-control: invalid sync session name: $session_name" >&2
     return 1
@@ -216,6 +214,17 @@ EOF
     printf '%s\n' "hstack-dev-target-control: $session_name synchronization is missing: no matching session" >&2
     return 1
   }
+}
+
+check_sync_session_clean() {
+  allow_preparation=${2-0}
+  observe_only=${3-0}
+  allow_paused=${4-0}
+  read_sync_session_status "$1" || return "$?"
+  if [ "$s_paused" = true ] && [ "$allow_paused" = 1 ]; then
+    [ "${HSTACK_SYNC_CHECK_VERBOSE-}" != 1 ] || printf '%s\n' "$status_line"
+    return 0
+  fi
   [ "$s_paused" = false ] || {
     printf '%s\n' "hstack-dev-target-control: $session_name sync session paused (${s_project:-$session_name})" >&2
     return 1
@@ -415,6 +424,7 @@ flush_and_check_sync() {
   refresh_tooling_pin
   control_child=''
   recovery_dir=''
+  read_sync_session_status "$session_name" || return "$?"
   cancel_control_flush() {
     trap - HUP INT TERM
     clear_native_stage_recovery
@@ -425,6 +435,19 @@ flush_and_check_sync() {
     exit 130
   }
   trap 'cancel_control_flush' HUP INT TERM
+  # Only an explicitly paused replica needs waking. Mutagen can reconnect an
+  # active session on resume, including one stopped by its own safety checks.
+  if [ "$s_paused" = true ]; then
+    "$control_path" -- mutagen sync resume "$session_name" >&2 &
+    control_child=$!
+    wait "$control_child"
+    status=$?
+    control_child=''
+    if [ "$status" -ne 0 ]; then
+      trap - HUP INT TERM
+      return "$status"
+    fi
+  fi
   # Mutagen acknowledges the cycle triggered after this request, even when
   # later alpha changes have already started another cycle. Reported problems
   # get one fresh rescan; Mutagen may retain a removed path's scan error.
@@ -533,10 +556,14 @@ case "${1-}" in
     locked_sync_flush "$session_name" "$observed_started" "$@"
     ;;
   --sync-check)
-    [ "$#" -eq 2 ] || usage
+    case "$#:${3-}" in
+      2:) allow_paused=0 ;;
+      3:--allow-paused) allow_paused=1 ;;
+      *) usage ;;
+    esac
     session_name=$2
     case "$session_name" in ''|*[!A-Za-z0-9._-]*) usage ;; esac
-    check_sync_session_clean "$session_name" 1
+    check_sync_session_clean "$session_name" 1 0 "$allow_paused"
     status=$?
     # Candidate inspection admits recoverable preparation without doing it.
     # Only the selected target crosses the mandatory clean flush barrier.
@@ -553,6 +580,12 @@ case "${1-}" in
       printf '%s\n' 'hstack-dev-target-control: MUTAGEN_DATA_DIRECTORY is required for sync flush' >&2
       exit 64
     }
+    # The forced cycle and its observer both need the controller's Mutagen.
+    # Refuse before publishing a flight so a missing client cannot race the observer.
+    if ! command -v mutagen >/dev/null 2>&1; then
+      printf '%s\n' 'hstack-dev-target-control: controller synchronization requires mutagen on PATH; install Mutagen or restore the controller PATH' >&2
+      exit 127
+    fi
     lock_dir=$(sync_control_state_dir)
     mkdir -p -m 700 -- "$lock_dir" || exit 1
     if command -v flock >/dev/null 2>&1; then

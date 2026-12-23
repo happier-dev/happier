@@ -8,5 +8,21 @@
   "machineLima.presentation.qemu_unavailable": "QEMU 不可用",
   "machineLima.presentation.qemu_driver_unavailable": "QEMU 不可用",
   "machineLima.presentation.vz_driver_unavailable": "虛擬化不可用",
-  "machineLima.presentation.agent_session_memory_too_small": "記憶體不足，無法啟動代理程式工作階段。請選擇至少 {minimumGiB} GiB，建議配置 {recommendedGiB} GiB。"
+  "machineLima.presentation.agent_session_memory_too_small": "記憶體不足，無法啟動代理程式工作階段。請選擇至少 {minimumGiB} GiB，建議配置 {recommendedGiB} GiB。",
+  "plugins.machine.lima.actions.prepare-build": "建置 Lima 預備基礎環境",
+  "plugins.machine.lima.actions.prepare-inspect": "檢查 Lima 預備基礎環境",
+  "plugins.machine.lima.actions.prepare-destroy": "刪除 Lima 預備基礎環境",
+  "plugins.machine.lima.actions.install": "安裝 Lima",
+  "plugins.machine.lima.actions.check": "檢查 Lima 是否可用",
+  "plugins.machine.lima.actions.options": "查看 Lima 啟動選項",
+  "plugins.machine.lima.actions.acquire": "取得 Lima 客體系統",
+  "plugins.machine.lima.actions.reconcile": "復原指定的 Lima 客體系統",
+  "plugins.machine.lima.actions.bootstrap": "判定 Lima 私有初始化的傳輸方式",
+  "plugins.machine.lima.actions.inspect": "檢查 Lima 客體系統",
+  "plugins.machine.lima.actions.resize": "調整 Lima 客體系統規格",
+  "plugins.machine.lima.actions.power": "變更 Lima 客體系統的電源狀態",
+  "plugins.machine.lima.actions.destroy": "刪除指定的 Lima 客體系統",
+  "plugins.machine.lima.actions.exec": "執行 Lima 的私有初始化 I/O",
+  "plugins.machine.lima.actions.stream": "開啟 Lima 客體系統的私有通道",
+  "plugins.machine.lima.actions.put-file": "寫入 Lima 的私有初始化檔案"
 }

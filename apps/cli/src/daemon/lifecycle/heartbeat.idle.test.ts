@@ -3,6 +3,26 @@ import { existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+const procfsAccesses = vi.hoisted(() => [] as string[]);
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const record = (path: unknown) => {
+    if (typeof path === 'string' && path.startsWith('/proc/')) procfsAccesses.push(path);
+  };
+  return {
+    ...actual,
+    readFileSync: vi.fn((...args: Parameters<typeof actual.readFileSync>) => {
+      record(args[0]);
+      return actual.readFileSync(...args);
+    }),
+    readlinkSync: vi.fn((...args: Parameters<typeof actual.readlinkSync>) => {
+      record(args[0]);
+      return actual.readlinkSync(...args);
+    }),
+  };
+});
+
 describe('daemon heartbeat idle cost', () => {
   const originalHome = process.env.HAPPIER_HOME_DIR;
   let home: string;
@@ -53,5 +73,40 @@ describe('daemon heartbeat idle cost', () => {
     } finally {
       expect(handle).toBe(1);
     }
+  });
+
+  it.skipIf(process.platform !== 'linux')('observes an adopted runner without reading unrelated process metadata', async () => {
+    let tick: (() => Promise<void>) | undefined;
+    vi.spyOn(global, 'setInterval').mockImplementation((handler) => {
+      tick = async () => { await handler(); };
+      return 1 as unknown as NodeJS.Timeout;
+    });
+    const { legacyPidSessionTrackingKey } = await import('../sessions/sessionTrackingKey');
+    const { startDaemonHeartbeatLoop } = await import('./heartbeat');
+    const trackingKey = legacyPidSessionTrackingKey(process.pid);
+    const tracked = { trackingKey, pid: process.pid, startedBy: 'terminal', happySessionId: 'adopted-runner' };
+    const onTrackedSessionHealthy = vi.fn(async () => {});
+    const onChildExited = vi.fn(async () => {});
+    startDaemonHeartbeatLoop({
+      trackedSessionsByKey: new Map([[trackingKey, tracked]]),
+      spawnResourceCleanupByKey: new Map(),
+      sessionAttachCleanupByKey: new Map(),
+      getApiMachineForSessions: () => null,
+      onTrackedSessionHealthy,
+      onChildExited,
+      fileState: { pid: process.pid, httpPort: 8765, startedAt: Date.now(), startedWithCliVersion: '1.0.0' },
+      currentCliVersion: '0.0.0-never-installed',
+      requestSelfRestart: async () => ({ status: 'exited' }),
+    });
+    procfsAccesses.length = 0;
+    await tick!();
+
+    expect(onTrackedSessionHealthy).toHaveBeenCalledWith(tracked);
+    expect(onChildExited).not.toHaveBeenCalled();
+    const runnerReads = procfsAccesses
+      .filter(path => path.startsWith(`/proc/${process.pid}/`))
+      .map(path => path.split('/').at(-1));
+    expect(runnerReads).toContain('stat');
+    expect(runnerReads.filter(path => path && ['cgroup', 'cwd', 'exe', 'environ'].includes(path))).toEqual([]);
   });
 });

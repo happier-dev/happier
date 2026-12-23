@@ -7,9 +7,8 @@ import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { AccountSettingsSchema, createActionExecutor, type ActionExecutorDeps, UiActionDispatchRequestV1Schema,
   projectSessionAccessCapabilitiesV1, WorkflowDefinitionV1Schema, WorkflowRunAcceptedContextV1Schema,
   WorkflowProgressEnvelopeV1Schema, RPC_ERROR_CODES } from '@happier-dev/protocol';
@@ -208,6 +207,7 @@ it.each(['legacy', 'legacy-terminal', 'current', 'malformed'] as const)('routes 
     serviceRequests.push(request.operation.actionId);
     const lifetime = createDaemonControlRequestLifetime(incoming, reply);
     try {
+
       const outcome = await execute(request.operation, { sessionId: 'driver-session', isCurrent: async () => true,
         signal: lifetime.signal });
       outcomes.push(outcome);
@@ -241,7 +241,7 @@ it.each(['legacy', 'legacy-terminal', 'current', 'malformed'] as const)('routes 
   function Library() { useWorkflowLibraryView([], null, true); return null; }
   const library = await renderScreen(React.createElement(Library));
   const call = async (actionId: string, input: unknown): Promise<unknown> => {
-    const result = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: { actionId, input } }, CallToolResultSchema));
+    const result = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: { actionId, input } }));
     const text = result.content.find(block => block.type === 'text');
     if (!text || text.type !== 'text') throw new Error('Missing MCP result');
     return JSON.parse(text.text);

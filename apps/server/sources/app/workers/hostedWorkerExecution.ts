@@ -1,4 +1,6 @@
 import type { DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentTargetFindPreviewResultV1Schema, type DeploymentTargetFindPreviewInputV1,
+    type DeploymentTargetFindPreviewResultV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import type { ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
 import { decideHostedDataViewAlertObservation, type ArmedHostedDataViewAlert, type ArmedHostedDataViewDigest,
     type CloudAutomationRunOutcome, type CloudDataViewClaim } from '@/app/automations/automationCloudClaimService';
@@ -6,7 +8,7 @@ import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/wo
 import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { bindPlatformDeploymentReceipt } from '@happier-dev/deployments/platform';
-import { readPlatformDeploymentTarget, runPlatformTargetRole, type PlatformDeploymentTargetKey } from './platformTargetRole';
+import { platformTargetSupportsRole, readPlatformDeploymentTarget, runPlatformTargetRole, type PlatformDeploymentTargetKey } from './platformTargetRole';
 import {
     readHostedDeploymentOperationSecretInTx,
     readHostedWorkerSavedSecretInTx,
@@ -346,8 +348,12 @@ export async function runHostedApiDeployment(job: HostedDeploymentExecution, sig
         operands, { http, signal, now: Date.now }) };
 }
 
-/** Observe a provider-acknowledged Brokerless deployment to its terminal state using the admitted requester secret. */
-export async function observeHostedApiDeployment(job: HostedDeploymentExecution, providerDeploymentId: string, signal: AbortSignal) {
+async function runHostedApiProviderLifecycle(
+    job: HostedDeploymentExecution,
+    providerDeploymentId: string,
+    role: 'observe' | 'cancel',
+    signal: AbortSignal,
+) {
     signal.throwIfAborted();
     const target = readPlatformDeploymentTarget(job.receipt.target);
     const grant = await inTx(tx => readHostedDeploymentOperationSecretInTx(tx, job));
@@ -365,8 +371,19 @@ export async function observeHostedApiDeployment(job: HostedDeploymentExecution,
         operation: job.receipt.operation.role,
         providerDeploymentId,
     };
-    return { ok: true as const, value: await runPlatformTargetRole(job.receipt.target, 'observe',
+    return { ok: true as const, value: await runPlatformTargetRole(job.receipt.target, role,
         operands, { http, signal, now: Date.now }) };
+}
+
+/** Observe a provider-acknowledged Brokerless deployment to its terminal state using the admitted requester secret. */
+export async function observeHostedApiDeployment(job: HostedDeploymentExecution, providerDeploymentId: string, signal: AbortSignal) {
+    return await runHostedApiProviderLifecycle(job, providerDeploymentId, 'observe', signal);
+}
+
+/** Cancel a provider-acknowledged Brokerless deployment once, falling back to observation if the target has no cancel role. */
+export async function cancelHostedApiDeployment(job: HostedDeploymentExecution, providerDeploymentId: string, signal: AbortSignal) {
+    const role = await platformTargetSupportsRole(job.receipt.target, 'cancel') ? 'cancel' : 'observe';
+    return await runHostedApiProviderLifecycle(job, providerDeploymentId, role, signal);
 }
 
 /** Inline target reads share the same admitted provider transport. */
@@ -378,4 +395,58 @@ export async function prepareHostedApiDeploymentTargetRead(tx: Tx, use: Admitted
     const grant = await readHostedWorkerSavedSecretInTx(tx, use);
     if (!grant.ok) return grant;
     return { ok: true as const, read: prepareHostedDeploymentTargetRead(key, grant.value.secretValue, operation, signal) };
+}
+
+export type HostedApiFindPreviewInput = Readonly<{
+    target: PlatformDeploymentTargetKey;
+    secretValue: string;
+    serverId: string;
+    environmentId: string;
+    expectedRevision: number;
+    targetLinkId: string;
+    expectedTargetLinkRevision: number;
+    credentialPrincipal: DeploymentTargetFindPreviewInputV1['credentialPrincipal'];
+    providerIdentity: DeploymentTargetFindPreviewInputV1['providerIdentity'];
+    providerEnvironment: DeploymentTargetFindPreviewInputV1['providerEnvironment'];
+    repositoryAccess?: DeploymentTargetFindPreviewInputV1['repositoryAccess'];
+    preparedNative?: DeploymentTargetFindPreviewInputV1['preparedNative'];
+    repository: DeploymentTargetFindPreviewInputV1['repository'];
+    pullRequestNumber?: number;
+    headBranch?: string;
+    headSha?: string;
+    pullRequests?: DeploymentTargetFindPreviewInputV1['pullRequests'];
+}>;
+
+/** Read-only hosted preview lookup without a HostedDeploymentExecution receipt. */
+export async function findHostedApiPreviewDeployment(
+    input: HostedApiFindPreviewInput,
+    signal: AbortSignal,
+    fetchProvider: typeof fetch = globalThis.fetch,
+): Promise<DeploymentTargetFindPreviewResultV1> {
+    signal.throwIfAborted();
+    if (!(await platformTargetSupportsRole(input.target, 'findPreview'))) {
+        return { v: 1, kind: 'unmatched' };
+    }
+    const target = readPlatformDeploymentTarget(input.target);
+    const http = createHostedDeploymentHttp(target, input.secretValue, fetchProvider);
+    const operands = {
+        v: 1 as const,
+        serverId: input.serverId,
+        environmentId: input.environmentId,
+        expectedRevision: input.expectedRevision,
+        targetLinkId: input.targetLinkId,
+        expectedTargetLinkRevision: input.expectedTargetLinkRevision,
+        credentialPrincipal: input.credentialPrincipal,
+        providerIdentity: input.providerIdentity,
+        providerEnvironment: input.providerEnvironment,
+        ...(input.repositoryAccess ? { repositoryAccess: input.repositoryAccess } : {}),
+        ...(input.preparedNative ? { preparedNative: input.preparedNative } : {}),
+        repository: input.repository,
+        ...(input.pullRequestNumber === undefined ? {} : { pullRequestNumber: input.pullRequestNumber }),
+        ...(input.headBranch === undefined ? {} : { headBranch: input.headBranch }),
+        ...(input.headSha === undefined ? {} : { headSha: input.headSha }),
+        ...(input.pullRequests === undefined ? {} : { pullRequests: input.pullRequests }),
+    };
+    const raw = await runPlatformTargetRole(input.target, 'findPreview', operands, { http, signal, now: Date.now });
+    return DeploymentTargetFindPreviewResultV1Schema.parse(raw);
 }

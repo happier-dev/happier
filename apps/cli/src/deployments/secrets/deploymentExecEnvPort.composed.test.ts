@@ -33,7 +33,7 @@ const directSentinel = 'direct-database-sentinel-fc82';
 const buildSentinel = 'finite-build-only-sentinel-190d';
 const sharedSentinel = 'shared-build-runtime-sentinel-e155';
 const nativeComposeVersion = process.env.HAPPIER_NATIVE_COMPOSE_CONFIG_VERSION ?? '2.39.4';
-const adoptedComposeValues = { web_K: 'reviewed-web-fixture', worker_K: 'reviewed-worker-fixture' } as const;
+const adoptedComposeValues = { K: 'reviewed-project-fixture', web_K: 'reviewed-web-fixture', worker_K: 'reviewed-worker-fixture' } as const;
 const nativeInterpolationValues = {
     AM9_DOLLAR: 'prefix$sentinel $literal ${DO_NOT_EXPAND} $$ $(untouched) ${AM9_RESOURCE_LITERAL:?must-remain-literal}',
     AM9_BACKSLASH: 'C:\\one\\two\\\\tail\\',
@@ -56,7 +56,7 @@ async function withInvocation(run: (input: Readonly<{
     readMaterial(): Awaited<ReturnType<typeof prepareEnvironmentSecretBindingsForLaunch>> | undefined;
     buildPort?: ReturnType<typeof createDeploymentExecEnvPortForHost>;
     outside: string;
-}>) => Promise<void>, connections?: 'both' | 'pooledOnly' | 'revokedDirect' | 'retainedBuilder' | 'nativeInterpolation' | 'nativeRepository' | 'nativeActivation' | 'nativeAdoption' | 'telemetry' | 'telemetryOffline',
+}>) => Promise<void>, connections?: 'both' | 'pooledOnly' | 'revokedDirect' | 'retainedBuilder' | 'nativeInterpolation' | 'nativeRepository' | 'nativeActivation' | 'nativeAdoption' | 'adoptedBindings' | 'telemetry' | 'telemetryOffline',
     envFileForm: 'literal' | 'bare' | 'required' = 'literal', finiteReferences = false, runtimeSecret = sentinel) {
     await withTempDir('deployment-exec-port-', async root => {
         const controller = new AbortController();
@@ -117,7 +117,7 @@ async function withInvocation(run: (input: Readonly<{
                 source: connections === 'telemetryOffline' ? { kind: 'deploymentFact', fact: 'telemetryEndpoint' }
                     : { kind: 'value', value: 'http://collector:4318' } }), managedBy: 'telemetry' });
         }
-        if (connections && connections !== 'retainedBuilder' && connections !== 'nativeInterpolation' && connections !== 'nativeRepository' && connections !== 'nativeAdoption' && connections !== 'telemetry' && connections !== 'telemetryOffline') {
+        if (connections && connections !== 'retainedBuilder' && connections !== 'nativeInterpolation' && connections !== 'nativeRepository' && connections !== 'nativeAdoption' && connections !== 'adoptedBindings' && connections !== 'telemetry' && connections !== 'telemetryOffline') {
             for (const [name, resourceId, value] of [
                 ['DATABASE_URL', 'pooled-connection', pooledSentinel],
                 ...(connections === 'pooledOnly' ? [] : [['DIRECT_URL', 'direct-connection', directSentinel]]),
@@ -153,7 +153,7 @@ async function withInvocation(run: (input: Readonly<{
             ['DOCKER_HOST', 'tcp://application-only.invalid:2375'],
             ['COMPOSE_PARALLEL_LIMIT', 'application-not-an-integer'],
         ]) bindings.push(createDeploymentVariableBindingV1({ phase: 'runtime', name, source: { kind: 'value', value } }));
-        if (connections === 'nativeAdoption') for (const [name, value] of Object.entries(adoptedComposeValues)) {
+        if (connections === 'nativeAdoption' || connections === 'adoptedBindings') for (const [name, value] of Object.entries(adoptedComposeValues)) {
             bindings.push(createDeploymentVariableBindingV1({ phase: 'runtime', name, source: { kind: 'value', value } }));
         }
         const materializer = createSavedSecretMaterializerV1({ accountSettings: {}, settingsSecretsReadKeys: [],
@@ -525,12 +525,65 @@ describe('deployment opaque environment through source, installation grants and 
             } finally { await launch.release(); }
         }, 'nativeInterpolation');
     });
+    it('preserves distinct adopted service K bindings alongside a project K interpolation through capture, binding materialization, and runtime projection (P42-C23)', async () => {
+        await withInvocation(async ({ service, source, port, outside, readMaterial }) => {
+            const configFile = join(outside, 'compose.json');
+            const composeModel = { services: {
+                web: { image: 'app:1', command: 'use ${K}', environment: { K: 'native-web-fixture' } },
+                worker: { image: 'app:1', environment: { K: 'native-worker-fixture' } },
+            } };
+            await writeFile(configFile, JSON.stringify(composeModel));
+            const boundary = join(outside, 'docker.cjs');
+            await writeFile(boundary, `const args=process.argv.slice(2);
+process.stdout.write(JSON.stringify(args.includes('--variables')
+    ? { K: { Name: 'K', Required: false, DefaultValue: '' } }
+    : ${JSON.stringify(composeModel)}));`);
+            const importExec = createStablePluginExecService({
+                signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+                resolveExecutable: async () => ({ command: process.execPath, args: [boundary] }),
+                resolvePath: async () => outside,
+            });
+            const captured = await captureNativeComposeDefinition({ exec: importExec, profiles: [], source: {
+                projectName: 'adopted', engineId: 'fixture', workingDirectory: outside,
+                configFiles: [configFile], containerIds: ['a'.repeat(64)],
+            } });
+            expect(captured.variables.map(row => row.name)).toEqual(['K', 'web_K', 'worker_K']);
+            const capturedModel = JSON.parse(captured.document);
+            const projection = createNativeRuntimeProjectionForHost({
+                kind: 'configuration', bindRuntimeEnvironment: true, source,
+                model: capturedModel, services: captured.services,
+                composeArguments: ['compose', '--project-name', 'adopted', '--project-directory', source.rootPath],
+                assertCurrent: () => source.assertCurrent(), io: {
+                    async resolveTool() { return null; },
+                    async run(request) {
+                        return { exitCode: 0, stdout: JSON.stringify(request.args.includes('--variables')
+                            ? { K: {}, web_K: {}, worker_K: {} } : capturedModel) };
+                    },
+                },
+            });
+            const launch = await authorizePluginExecLaunchForHost(service, { executable, cwd: source.rootPath,
+                args: ['compose', 'config'], deploymentEnv: await port.prepare({ source, phase: 'runtime' }) },
+            { agentIsolation: null, deploymentRuntimeProjection: projection });
+            try {
+                const include = JSON.parse(await readFile(launch.args[launch.args.indexOf('--file') + 1]!, 'utf8'));
+                const projected = JSON.parse(await readFile(include.include[0].path, 'utf8'));
+                const interpolationEnv = await readFile(include.include[0].env_file, 'utf8');
+                expect(projected.services.web.command).toBe('use ${K}');
+                expect(projected.services.web.environment).toEqual(['K=${web_K:?required}']);
+                expect(projected.services.worker.environment).toEqual(['K=${worker_K:?required}']);
+                expect(interpolationEnv).toContain(`K=${JSON.stringify(adoptedComposeValues.K)}`);
+                expect(interpolationEnv).toContain(`web_K=${JSON.stringify(adoptedComposeValues.web_K)}`);
+                expect(interpolationEnv).toContain(`worker_K=${JSON.stringify(adoptedComposeValues.worker_K)}`);
+                expect(readMaterial()?.env).toMatchObject(adoptedComposeValues);
+            } finally { await launch.release(); }
+        }, 'adoptedBindings');
+    });
     it.runIf(process.env.HAPPIER_NATIVE_COMPOSE_CONFIG_TEST === '1')(
         "projects each adopted service's reviewed K into its own native container configuration", async () => {
             await withInvocation(async ({ service, source, port, outside }) => {
                 const configFile = join(outside, 'compose.json');
                 await writeFile(configFile, JSON.stringify({ services: {
-                    web: { image: 'app:1', environment: { K: 'native-web-fixture' } },
+                    web: { image: 'app:1', command: 'use ${K}', environment: { K: 'native-web-fixture' } },
                     worker: { image: 'app:1', env_file: ['worker.env'] },
                 } }));
                 await writeFile(join(outside, 'worker.env'), 'K=native-worker-fixture\n');
@@ -557,6 +610,7 @@ describe('deployment opaque environment through source, installation grants and 
                     const output = await io.run({ command: launch.command, args: launch.args, cwd: source.rootPath, env: launch.env });
                     expect(output.exitCode).toBe(0);
                     const resolved = JSON.parse(output.stdout);
+                    expect(resolved.services.web.command).toEqual(['use', adoptedComposeValues.K]);
                     expect(resolved.services.web.environment).toEqual({ K: adoptedComposeValues.web_K });
                     expect(resolved.services.worker.environment).toEqual({ K: adoptedComposeValues.worker_K });
                 } finally { await launch.release(); }

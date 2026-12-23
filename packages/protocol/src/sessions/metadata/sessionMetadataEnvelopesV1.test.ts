@@ -3931,6 +3931,34 @@ describe('session metadata privacy envelopes v1', () => {
       ciphertext: retained.c, randomBytes, writePolicy })).toEqual(current);
   });
 
+  it.each([null, 1])('distinguishes unsupported opened metadata from an authentication failure under write policy %s', (accountScopedWriteV2At) => {
+    const ownerMetadata = { v: 1 as const, workspace: { name: 'Private name' } };
+    const readerMaterial = (byte: number) => ({
+      type: 'dataKey' as const,
+      machineKey: new Uint8Array(32).fill(byte),
+      contentRoot: new Uint8Array(32).fill(byte + 1),
+    });
+    const owner = readerMaterial(7);
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At });
+    const supported = sealSessionOwnerMetadataEnvelopeV1({
+      material: owner, ownerMetadata, writePolicy, randomBytes: deterministicRandomBytes(1),
+    });
+    const unsupported = {
+      t: 'encrypted' as const,
+      c: sealAccountScopedBlobCiphertext({
+        kind: 'session_owner_metadata', material: owner, payload: { ...ownerMetadata, v: 2 },
+        writePolicy, randomBytes: deterministicRandomBytes(40),
+      }),
+    };
+    const open = (envelope: unknown, reader = owner) => openSessionOwnerMetadataEnvelopeV1({
+      accountMode: 'e2ee', envelope, material: reader,
+    });
+
+    expect(open(supported)).toEqual({ ok: true, ownerMetadata });
+    expect(open(supported, readerMaterial(9))).toEqual({ ok: false, reason: 'invalid_ciphertext' });
+    expect(open(unsupported)).toEqual({ ok: false, reason: 'update_required' });
+  });
+
   it('domain-seals owner metadata, rejects wrong keys/kinds, and rewraps for account-key rotation', () => {
     const oldMaterial = material(7);
     const newMaterial = material(8);

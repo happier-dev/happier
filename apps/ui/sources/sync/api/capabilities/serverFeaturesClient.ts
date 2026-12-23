@@ -1,3 +1,5 @@
+import { readHomeClientCertificateFailure, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
+import { prepareHomeClientCertificateEndpoint, supportsHomeClientCertificateTransport, type PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { FeaturesResponseSchema, type FeaturesResponse as ServerFeatures } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { z } from 'zod/mini';
@@ -13,10 +15,12 @@ import {
     ServerFetchAbortedForServerSwitchError,
     StaleServerGenerationError,
 } from '@/sync/http/client';
-import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
     areServerProfileIdentifiersEquivalent,
     getServerProfileById,
+    readActiveHomeTransport,
+    resolveHomeCarrierDescriptor,
     resolveServerProfileScopeIdForIdentifier,
     reconcileServerProfileHomeConnectionDescriptor,
     setServerProfileIdentityForUrl,
@@ -35,6 +39,8 @@ import type { ResolvedServerScopedTransport } from '@/sync/runtime/orchestration
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
+import { isAbortError } from '@/sync/http/abortError';
+import { resolveIndependentHttpsServerOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 
 export { isServerFeaturesProbeRetryable } from './serverFeaturesProbeRetryability';
 
@@ -58,7 +64,12 @@ export type ServerFeaturesSnapshot =
     | Readonly<{ status: 'ready'; features: ServerFeatures; serverIdentityId?: string | null }>
     | Readonly<{ status: 'unsupported'; reason: 'endpoint_missing' }>
     | Readonly<{ status: 'unsupported'; reason: 'invalid_payload'; cause: HomeResponseIncompatibleCause }>
-    | Readonly<{ status: 'error'; reason: 'network' | 'home_unreachable' | 'timeout' | 'response_status' | 'identity_conflict'; httpStatus?: number }>;
+    | Readonly<{ status: 'error'; reason: 'network' | 'home_unreachable' | 'timeout' | 'response_status' | 'identity_conflict'; httpStatus?: number; certificateFailure?: HomeClientCertificateFailure }>;
+
+export function readServerFeaturesCertificateFailure(snapshot: ServerFeaturesSnapshot | undefined): HomeClientCertificateFailure | undefined {
+    if (snapshot?.status !== 'error') return undefined;
+    return snapshot.certificateFailure ?? (snapshot.httpStatus === 400 ? { code: 'http_bad_request' } : undefined);
+}
 
 export type VerifiedHomeServerFeaturesObservation = Readonly<{
     snapshot: Extract<ServerFeaturesSnapshot, { status: 'ready' }>;
@@ -405,8 +416,15 @@ function getEndpointCacheKey(
     runtimeOrigin: string,
     homeCarrier?: HomeCarrier,
     expectedServerIdentityId?: string,
+    certificateEndpoint?: PreparedHomeCertificateEndpoint,
+    redirect?: 'error',
 ): string {
-    return `endpoint:${endpointUrl}\u0000identity:${expectedServerIdentityId ?? 'unknown'}\u0000runtime:${runtimeOrigin}\u0000carrier:${homeCarrier?.endpointId ?? 'url'}`;
+    const target = `endpoint:${endpointUrl}\u0000identity:${expectedServerIdentityId ?? 'unknown'}\u0000runtime:${runtimeOrigin}\u0000carrier:${homeCarrier?.endpointId ?? 'url'}`;
+    const certificateScope = certificateEndpoint
+        ? `\u0000certificate:${JSON.stringify([certificateEndpoint.endpoint.leaseId, certificateEndpoint.bindingId])}`
+        : '';
+    const redirectScope = redirect === 'error' ? '\u0000redirect:error' : '';
+    return target + certificateScope + redirectScope;
 }
 
 function normalizeExplicitEndpointUrl(raw: unknown): string {
@@ -448,10 +466,6 @@ function resolveEffectiveProbeRuntimeOrigin(
     return endpointUrl;
 }
 
-function isAbortErrorLike(error: unknown): boolean {
-    if (!error || typeof error !== 'object') return false;
-    return 'name' in error && (error as { name?: unknown }).name === 'AbortError';
-}
 
 async function resolveExplicitServerFeatureTransport(params: Readonly<{
     serverId: string;
@@ -461,7 +475,7 @@ async function resolveExplicitServerFeatureTransport(params: Readonly<{
     // Profiles remain stable identity/routing input only. Runtime transport is
     // acquired from the existing server-scoped authority for the duration of
     // this request and is never written back to the profile.
-    if (!params.profile.serverIdentityId || !params.profile.homeConnectionDescriptor) return null;
+    if (!params.profile.serverIdentityId || !resolveHomeCarrierDescriptor(params.profile)) return null;
 
     const credentials = params.credentials ?? await import('@/auth/storage/tokenStorage')
         .then(async ({ TokenStorage }) => await TokenStorage.getCredentialsForServerUrl(
@@ -611,7 +625,7 @@ async function getServerFeaturesSnapshotWithRetry(
                 );
                 // One binding for the whole signed read: the sign-in, its Home and that Home's selected
                 // transport. A prepared transport is used as given; nothing below reads the live carrier.
-                let signedTransport: Pick<ResolvedServerScopedTransport, 'canonicalServerUrl' | 'runtimeOrigin' | 'homeCarrier'> | null = null;
+                let signedTransport: Pick<ResolvedServerScopedTransport, 'canonicalServerUrl' | 'runtimeOrigin' | 'homeCarrier' | 'certificateEndpoint'> | null = null;
                 if (!isExplicitServerRequest && projection === 'authenticated') {
                     if (params?.scopedTransport) {
                         signedTransport = params.scopedTransport;
@@ -644,23 +658,54 @@ async function getServerFeaturesSnapshotWithRetry(
                             return publishSnapshot({ status: 'error', reason: 'network' });
                         }
                         const homeCarrier = getActiveServerHomeCarrier();
+                        const certificateEndpoint = getActiveServerCertificateEndpoint();
                         signedTransport = {
                             canonicalServerUrl: current.serverUrl,
                             runtimeOrigin: current.runtimeOrigin ?? current.serverUrl,
                             ...(homeCarrier ? { homeCarrier } : {}),
+                            ...(certificateEndpoint ? { certificateEndpoint } : {}),
                         };
                     }
                 }
-                const requestSignedHome = signedTransport && serverHttp.createServerFetchAtEndpoint({
-                    endpointUrl: signedTransport.canonicalServerUrl,
-                    runtimeOrigin: signedTransport.runtimeOrigin,
-                    // An ingress-less Home has no URL a platform fetch can reach; discovery uses the same
-                    // carrier the requests do, while the canonical URL stays the cache and profile key.
-                    ...(signedTransport.homeCarrier ? { homeCarrier: signedTransport.homeCarrier } : {}),
-                    serverId: activeSnapshot.serverId,
-                    credentials,
-                });
+                // Until the connection owner publishes a transport, a direct HTTPS Home needs its certificate here.
+                const prepareDirectCertificate = async (runtimeOrigin: string) => {
+                    const { serverId, carrier } = activeSnapshot;
+                    if (!supportsHomeClientCertificateTransport || carrier === 'iroh'
+                        || getServerProfileById(serverId)?.homeConnectionDescriptor?.endpoints
+                            .some((endpoint) => endpoint.kind === 'iroh')) return null;
+                    const prepared = await prepareHomeClientCertificateEndpoint(runtimeOrigin, null, signal);
+                    if (prepared) releaseExplicitTransport = prepared.endpoint.release;
+                    return prepared;
+                };
+                const admitPublicDiscovery = async (): Promise<ServerFetch | undefined> => {
+                    if (getActiveServerHomeCarrier() || getActiveServerCertificateEndpoint()) return undefined;
+                    const { serverId, serverUrl, generation } = activeSnapshot;
+                    const runtimeOrigin = serverHttp.resolvePublicDiscoveryRuntimeOrigin(activeSnapshot);
+                    const certificateEndpoint = await prepareDirectCertificate(runtimeOrigin);
+                    if (!certificateEndpoint) return undefined;
+                    return serverHttp.createServerFetchAtEndpoint({
+                        endpointUrl: serverUrl, runtimeOrigin, certificateEndpoint, serverId, credentials: null,
+                        isCurrent: () => {
+                            const current = getActiveServerSnapshot();
+                            return current.serverId === serverId && current.generation === generation;
+                        },
+                    });
+                };
                 try {
+                    if (signedTransport && !params?.scopedTransport && !signedTransport.homeCarrier && !signedTransport.certificateEndpoint) {
+                        const certificateEndpoint = await prepareDirectCertificate(signedTransport.runtimeOrigin);
+                        if (certificateEndpoint) signedTransport = { ...signedTransport, certificateEndpoint };
+                    }
+                    const requestSignedHome = signedTransport && serverHttp.createServerFetchAtEndpoint({
+                        endpointUrl: signedTransport.canonicalServerUrl,
+                        runtimeOrigin: signedTransport.runtimeOrigin,
+                        // An ingress-less Home has no URL a platform fetch can reach; discovery uses the same
+                        // carrier the requests do, while the canonical URL stays the cache and profile key.
+                        ...(signedTransport.homeCarrier ? { homeCarrier: signedTransport.homeCarrier } : {}),
+                        ...(signedTransport.certificateEndpoint ? { certificateEndpoint: signedTransport.certificateEndpoint } : {}),
+                        serverId: activeSnapshot.serverId,
+                        credentials,
+                    });
                     if (isExplicitServerRequest) {
                         const transport = params?.scopedTransport ?? (explicitServerProfile
                             ? await resolveExplicitServerFeatureTransport({
@@ -680,6 +725,7 @@ async function getServerFeaturesSnapshotWithRetry(
                                 endpointUrl: transport.canonicalServerUrl,
                                 runtimeOrigin: transport.runtimeOrigin,
                                 ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+                                ...(transport.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
                                 serverId: explicitServerId,
                                 ...(projection === 'public'
                                     ? { credentials: null }
@@ -777,7 +823,7 @@ async function getServerFeaturesSnapshotWithRetry(
                                 },
                                 { includeAuth: true, retry: 'none' },
                             )
-                            : await serverHttp.createServerFetchForPublicDiscovery(activeSnapshot)(
+                            : await serverHttp.createServerFetchForPublicDiscovery(activeSnapshot, await admitPublicDiscovery())(
                                 '/v1/features',
                                 {
                                     method: 'GET',
@@ -808,7 +854,7 @@ async function getServerFeaturesSnapshotWithRetry(
                     if (error instanceof ServerReachabilityOfflineError) {
                         return publishSnapshot({ status: 'error', reason: 'home_unreachable' });
                     }
-                    const aborted = isAbortErrorLike(error);
+                    const aborted = isAbortError(error);
                     const serverSwitchFailure =
                         error instanceof ServerFetchAbortedForServerSwitchError
                         || error instanceof StaleServerGenerationError;
@@ -841,7 +887,10 @@ async function getServerFeaturesSnapshotWithRetry(
                         return { status: 'error', reason: 'network' };
                     }
 
-                    const value: ServerFeaturesSnapshot = { status: 'error', reason: 'network' };
+                    const certificateFailure = readHomeClientCertificateFailure(error);
+                    const value: ServerFeaturesSnapshot = {
+                        status: 'error', reason: 'network', ...(certificateFailure ? { certificateFailure } : {}),
+                    };
                     return publishSnapshot(value);
                 }
 
@@ -1012,8 +1061,8 @@ async function waitForServerFeaturesSnapshot(
             const onStart = () => { startedRead = true; };
             const snapshot = await request(observer.signal, onStart);
             // A forced refresh can share a usable in-flight result. If it only joined
-            // an older transient failure, its requested refresh still needs to run.
-            if (force && !startedRead && !observer.signal.aborted && isServerFeaturesProbeRetryable(snapshot)) {
+            // an older failure, its requested refresh still needs to run.
+            if (force && !startedRead && !observer.signal.aborted && snapshot.status === 'error') {
                 return await request(observer.signal, onStart);
             }
             return snapshot;
@@ -1071,8 +1120,9 @@ async function observeServerFeaturesFresh(params: Readonly<{
             features: parsed,
             serverIdentityId: parsed.capabilities.serverIdentity.serverIdentityId,
         };
-    } catch {
-        return { status: 'error', reason: 'network' };
+    } catch (error) {
+        const certificateFailure = readHomeClientCertificateFailure(error);
+        return { status: 'error', reason: 'network', ...(certificateFailure ? { certificateFailure } : {}) };
     }
 }
 
@@ -1120,6 +1170,18 @@ export async function refreshAuthenticatedServerFeaturesSnapshot(params: {
             read: { projection: 'authenticated', serverId: params.serverId },
         },
     );
+}
+
+/** Wait for the existing signed observation to finish applying the Home descriptor. */
+export async function waitForPendingAuthenticatedHomeDescriptor(serverId: string, signal: AbortSignal): Promise<void> {
+    const readKey = resolveSameHomeReadKey(getCacheKey(serverId));
+    if (!pendingReadKeys.has(readKey) || !authenticatedSnapshotKeys.has(readKey)) return;
+    try {
+        await cache.waitForPending(readKey, signal);
+    } catch (error) {
+        if (signal.aborted || !(error instanceof Error) || error.name !== 'AbortError') throw error;
+        // A retired observation has no descriptor to apply. The caller still checks its scope.
+    }
 }
 
 export function getCachedServerFeaturesSnapshot(params?: { serverId?: string }): ServerFeaturesSnapshot | null {
@@ -1176,6 +1238,18 @@ export function expireServerFeaturesSnapshotForReconnect(params: { serverId: str
 }
 
 /**
+ * The Home's socket connected: an answer that failed while it was unreachable no longer stands, so
+ * the next read goes to the Home instead of reusing it for its TTL. A ready answer is untouched; a
+ * reconnect expires that through {@link expireServerFeaturesSnapshotForReconnect}.
+ */
+export function expireFailedServerFeaturesSnapshotForConnect(params: { serverId: string }): void {
+    const cacheKey = getCacheKey(params.serverId);
+    const entry = cache.get(cacheKey);
+    if (entry?.kind !== 'success' || entry.value.status !== 'error') return;
+    cache.setSuccess(cacheKey, entry.value, { nowMs: entry.updatedAt, ttlMs: 0 });
+}
+
+/**
  * A person's Retry of feature discovery: re-reads only an answer that is not ready (failed,
  * unsupported, transitional). A ready answer holds for the connection.
  */
@@ -1225,6 +1299,9 @@ export type ProbeServerFeaturesAtUrlOptions = Readonly<{
     runtimeOrigin?: string | null;
     /** Semantic browser Iroh carrier, where a loopback runtime origin cannot exist. */
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
+    /** An exact certificate operation refuses redirects during its identity observation. */
+    redirect?: 'error';
     /** Cancels this waiter without aborting other consumers' shared request or changing focus. */
     signal?: AbortSignal;
 }>;
@@ -1278,12 +1355,28 @@ export async function probeServerFeaturesAtUrl(
         runtimeOrigin,
         input.homeCarrier,
         String(input.serverId ?? '').trim() || undefined,
+        input.certificateEndpoint,
+        input.redirect,
     );
     const force = input.force ?? false;
 
     const cachedEntry = endpointCache.get(cacheKey);
     const cached = cachedEntry?.kind === 'success' ? cachedEntry.value : null;
     if (!force && cached && cachedEntry && endpointCache.isFresh(cachedEntry)) return cached;
+
+    if (!force && !input.homeCarrier && !input.certificateEndpoint && !input.redirect && endpointUrl && runtimeOrigin === endpointUrl) {
+        const canonicalKey = getCacheKey(input.serverId);
+        const canonicalEntry = cache.get(canonicalKey);
+        if (
+            canonicalEntry?.kind === 'success'
+            && canonicalEntry.value.status === 'ready'
+            && cache.isFresh(canonicalEntry)
+            && !transientRetryAtByHome.has(canonicalKey)
+            && normalizeExplicitEndpointUrl(publicSnapshotServerUrl(canonicalKey) ?? '') === endpointUrl
+        ) {
+            return canonicalEntry.value;
+        }
+    }
 
     const observe = (observerSignal: AbortSignal, onStart: () => void) => endpointCache.runDedupe(cacheKey, async ({ signal, isCurrent }): Promise<ServerFeaturesSnapshot> => {
         onStart();
@@ -1304,6 +1397,7 @@ export async function probeServerFeaturesAtUrl(
             endpointUrl,
             runtimeOrigin,
             ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
+            ...(input.certificateEndpoint ? { certificateEndpoint: input.certificateEndpoint } : {}),
             serverId: input.serverId,
             // A feature probe is intentionally unauthenticated. Passing null
             // also prevents a scoped credential lookup if a future caller
@@ -1317,13 +1411,17 @@ export async function probeServerFeaturesAtUrl(
                 '/v1/features',
                 {
                     method: 'GET',
+                    ...(input.redirect ? { redirect: input.redirect } : {}),
                     signal,
                 },
                 { includeAuth: false, retry: 'none' },
             );
         } catch (error) {
             throwIfAborted(signal);
-            const value: ServerFeaturesSnapshot = { status: 'error', reason: 'network' };
+            const certificateFailure = readHomeClientCertificateFailure(error);
+            const value: ServerFeaturesSnapshot = {
+                status: 'error', reason: 'network', ...(certificateFailure ? { certificateFailure } : {}),
+            };
             return publishSnapshot(value);
         }
 
@@ -1378,6 +1476,69 @@ export function resetServerFeaturesClientForTests(): void {
     notifyServerFeaturesSnapshotChanged();
 }
 
+type HomeEndpointIdentityVerification =
+    | Readonly<{ kind: 'verified'; hasPublishedReadiness: boolean }>
+    /** `namesAnotherHome`: the reply named a different identity, rather than leaving its identity out. */
+    | Readonly<{ kind: 'identity_mismatch'; namesAnotherHome?: true }>
+    | Readonly<{ kind: 'unavailable'; observation: Exclude<ServerFeaturesSnapshot, { status: 'ready' }> }>;
+
+/** Verifies the Home before a caller lends the selected endpoint its credential or tests readiness. */
+export async function verifyHomeEndpointIdentity(target: Readonly<{
+    canonicalServerUrl: string;
+    runtimeOrigin: string;
+    serverIdentityId: string;
+    serverId?: string;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
+    redirect?: 'error';
+    reuseVerifiedHttps?: boolean;
+    force?: boolean;
+    signal?: AbortSignal;
+}>): Promise<HomeEndpointIdentityVerification> {
+    throwIfAborted(target.signal);
+    const serverIdentityId = target.serverIdentityId.trim();
+    if (!serverIdentityId) return { kind: 'identity_mismatch' };
+    const serverId = target.serverId ?? serverIdentityId;
+    if (target.reuseVerifiedHttps && target.redirect === 'error') {
+        const runtimeOrigin = resolveIndependentHttpsServerOrigin(target.runtimeOrigin);
+        if (runtimeOrigin) {
+            const published = readActiveHomeTransport(target);
+            if (published?.carrier === 'https' && published.runtimeOrigin
+                && published.verifiedHttpsBindingId === (target.certificateEndpoint?.bindingId ?? null)
+                && resolveIndependentHttpsServerOrigin(published.runtimeOrigin) === runtimeOrigin) {
+                return { kind: 'verified', hasPublishedReadiness: true };
+            }
+            // A stand-alone feature observation is scoped to the current native lease and binding.
+            if (target.certificateEndpoint) {
+                const key = getEndpointCacheKey(
+                    normalizeExplicitEndpointUrl(target.canonicalServerUrl), runtimeOrigin,
+                    undefined, serverId, target.certificateEndpoint, 'error',
+                );
+                const entry = endpointCache.get(key);
+                if (entry?.kind === 'success' && endpointCache.isFresh(entry)
+                    && entry.value.status === 'ready' && entry.value.serverIdentityId === serverIdentityId) {
+                    return { kind: 'verified', hasPublishedReadiness: false };
+                }
+            }
+        }
+    }
+
+    const observation = await probeServerFeaturesAtUrl({
+        endpointUrl: target.canonicalServerUrl,
+        runtimeOrigin: target.runtimeOrigin,
+        serverId,
+        force: target.force,
+        redirect: target.redirect,
+        certificateEndpoint: target.certificateEndpoint,
+        signal: target.signal,
+    });
+    throwIfAborted(target.signal);
+    if (observation.status !== 'ready') return { kind: 'unavailable', observation };
+    if (observation.serverIdentityId !== serverIdentityId) {
+        return { kind: 'identity_mismatch', ...(observation.serverIdentityId ? { namesAnotherHome: true as const } : {}) };
+    }
+    return { kind: 'verified', hasPublishedReadiness: false };
+}
+
 /**
  * Returns a verified ready snapshot only when it matches the exact target Home
  * and transport AND the canonical feature client still holds it as current
@@ -1389,6 +1550,7 @@ export function resolveCurrentVerifiedServerFeaturesSnapshotForTarget(params: Re
     endpointUrl: string;
     runtimeOrigin?: string | null;
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     serverId?: string;
     serverIdentityId?: string;
 }>): Extract<ServerFeaturesSnapshot, { status: 'ready' }> | null {
@@ -1424,6 +1586,7 @@ export function resolveCurrentVerifiedServerFeaturesSnapshotForTarget(params: Re
             verifiedRuntimeOrigin,
             params.homeCarrier,
             String(verified.serverId ?? expectedIdentity ?? '').trim() || undefined,
+            params.certificateEndpoint,
         );
         const entry = endpointCache.get(endpointKey);
         if (
@@ -1437,6 +1600,7 @@ export function resolveCurrentVerifiedServerFeaturesSnapshotForTarget(params: Re
         return verified.snapshot;
     }
 
+    if (params.certificateEndpoint) return null;
     const cacheKey = getCacheKey(params.serverId ?? verified.serverId ?? expectedIdentity ?? undefined);
     if (transientRetryAtByHome.has(cacheKey)) return null;
     const entry = cache.get(cacheKey);

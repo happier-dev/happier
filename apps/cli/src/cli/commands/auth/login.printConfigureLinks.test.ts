@@ -9,7 +9,7 @@ const authAndSetupMachineIfNeededMock = vi.hoisted(() => vi.fn(async (_opts?: un
   credentials: { token: 't1', encryption: { type: 'legacy' as const, secret: new Uint8Array(32) } },
 })));
 const validateStoredAuthTokenAgainstActiveServerMock = vi.hoisted(() =>
-  vi.fn<(token: string) => Promise<ActiveServerStoredTokenValidationResult>>(async () => ({ state: 'valid', httpStatus: 200 })),
+  vi.fn<(token: string) => Promise<ActiveServerStoredTokenValidationResult>>(async () => ({ state: 'valid', httpStatus: 200, accountId: 'account-1' })),
 );
 const readStoredCredentialsMock = vi.hoisted(() => vi.fn<() => Promise<StoredCredentials | null>>(async () => null));
 const readMachineRegistrationMock = vi.hoisted(() => vi.fn<() => Promise<MachineRegistration>>(async () => ({})));
@@ -34,7 +34,8 @@ vi.mock('@/server/serverSelection', () => ({
   applyServerSelectionFromArgs: async (args: string[]) => args,
 }));
 
-vi.mock('@/persistence', () => ({
+vi.mock('@/persistence', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/persistence')>(),
   readStoredCredentials: () => readStoredCredentialsMock(),
   clearCredentials: () => clearCredentialsMock(),
 }));
@@ -84,7 +85,7 @@ describe('happier auth login', () => {
       credentials: { token: 't1', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
     });
     validateStoredAuthTokenAgainstActiveServerMock.mockReset();
-    validateStoredAuthTokenAgainstActiveServerMock.mockResolvedValue({ state: 'valid', httpStatus: 200 });
+    validateStoredAuthTokenAgainstActiveServerMock.mockResolvedValue({ state: 'valid', httpStatus: 200, accountId: 'account-1' });
     readStoredCredentialsMock.mockReset();
     readStoredCredentialsMock.mockResolvedValue(null);
     readMachineRegistrationMock.mockReset();
@@ -107,7 +108,7 @@ describe('happier auth login', () => {
     let authMethodAtFlowStart: string | undefined;
     validateStoredAuthTokenAgainstActiveServerMock.mockImplementationOnce(async () => {
       authMethodAtFlowStart = process.env.HAPPIER_AUTH_METHOD;
-      return { state: 'valid', httpStatus: 200 };
+      return { state: 'valid', httpStatus: 200, accountId: 'account-1' };
     });
     const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
@@ -304,7 +305,7 @@ describe('happier auth login', () => {
     validateStoredAuthTokenAgainstActiveServerMock.mockResolvedValue({
       state: 'unknown',
       httpStatus: null,
-      reasonCode: 'TimeoutError',
+      reasonCode: 'timeout',
     });
     const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 

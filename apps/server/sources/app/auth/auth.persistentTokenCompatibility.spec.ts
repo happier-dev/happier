@@ -187,6 +187,44 @@ describe("auth persistent token compatibility", () => {
         await expect(retiredAuth.verifyLegacyHomeToken(LEGACY_NODE_TOKEN)).resolves.toMatchObject({ userId: 'legacy-node-user' });
     }, 60_000);
 
+    it('retires only kid-less Account tokens after explicit opt-in', async () => {
+        const testKey = () => crypto.randomBytes(32).toString('hex');
+        const oldSecret = testKey();
+        const previous = { id: 'previous', secret: testKey() };
+        const active = { id: 'active', secret: testKey() };
+        const accountId = 'retained-account';
+        const scope = { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' } as const;
+        dbAccountFindUniqueMock.mockResolvedValue({ tokenEpoch: 0, status: 'active' });
+
+        async function startAuth(keyring?: string, retire?: string) {
+            applyEnvValues({
+                HANDY_MASTER_SECRET: oldSecret,
+                HAPPIER_SERVER_AUTH_KEYRING: keyring,
+                HAPPIER_SERVER_STORAGE_KEYRING: undefined,
+                HAPPIER_SERVER_AUTH_RETIRE_LEGACY_TOKENS: retire,
+            });
+            vi.resetModules();
+            const { auth: startedAuth } = await import('./auth');
+            await startedAuth.init();
+            return startedAuth;
+        }
+
+        const initial = await startAuth();
+        const kidless = await initial.createToken(accountId, undefined, scope);
+        const prior = await startAuth(JSON.stringify({ active: previous }));
+        const previousToken = await prior.createToken(accountId, undefined, scope);
+        const rotatedKeyring = JSON.stringify({ active, previous: [previous] });
+        const compatible = await startAuth(rotatedKeyring);
+        const currentToken = await compatible.createToken(accountId, undefined, scope);
+        await expect(compatible.verifyTokenForRoute(kidless)).resolves.toMatchObject({ userId: accountId });
+
+        const retired = await startAuth(rotatedKeyring, '1');
+        await expect(retired.verifyTokenForRoute(kidless)).resolves.toBeNull();
+        await expect(retired.verifyTokenForRoute(previousToken)).resolves.toMatchObject({ userId: accountId });
+        await expect(retired.verifyTokenForRoute(currentToken)).resolves.toMatchObject({ userId: accountId });
+        await expect(startAuth(undefined, '1')).rejects.toThrow('HAPPIER_SERVER_AUTH_KEYRING');
+    }, 60_000);
+
     it('refuses to reuse a storage secret as the active signing key', async () => {
         applyEnvValues({
             HANDY_MASTER_SECRET: MASTER_SECRET,

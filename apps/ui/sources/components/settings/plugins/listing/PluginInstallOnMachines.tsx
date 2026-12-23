@@ -4,10 +4,8 @@ import { StyleSheet } from 'react-native-unistyles';
 import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 
-import {
-  listPluginInstallConsentFacts,
-  readPluginInstallApprovalChange,
-} from '@/components/approvals/pluginInstallApprovalFacts';
+import { readPluginInstallApprovalChange } from '@/components/approvals/actionApprovalPresentation';
+import { listPluginInstallConsentFacts } from '@/components/approvals/pluginInstallApprovalFacts';
 import { readApprovalActionTitle } from '@/components/approvals/approvalRequestTitle';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
 import { readApprovalAutomaticChecksShown } from '@/components/approvals/ApprovalAutomaticChecks';
@@ -22,7 +20,7 @@ import { Modal } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { machineAdministrationTargetKey, type MachineAdministrationCandidateV1 } from '@/sync/domains/machines/administration/targetSelection';
-import { t } from '@/text';
+import { t, usePreferredLanguage, type SupportedLanguage } from '@/text';
 
 import { readPluginInstallRegistryRequirement } from '../model/pluginMarketplaceModel';
 import type {
@@ -34,6 +32,7 @@ import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCata
 
 type Decision = 'approve' | 'reject' | 'cancel';
 type ConsentFact = ReturnType<typeof listPluginInstallConsentFacts>[number];
+const NO_CONSENT_FACTS: readonly ConsentFact[] = [];
 
 /** What one Machine's mounted review offers the combined review: read at the press, never cached as consent. */
 type MachineReviewController = Readonly<{
@@ -210,6 +209,7 @@ export function PluginInstallOnMachinesSheet(
 ) {
   const { onClose, onClosed, review, run, setChrome } = props;
   const [phase, setPhase] = React.useState<'choose' | 'review'>('choose');
+  const language = usePreferredLanguage(phase === 'review');
   const [chosen, setChosen] = React.useState<
     ReadonlyMap<string, MachineAdministrationTargetV1>
   >(() =>
@@ -510,7 +510,7 @@ export function PluginInstallOnMachinesSheet(
         const row = rowsByTarget.get(key);
         if (row?.kind === 'approval') {
           return <MachineApprovalReview key={row.artifactId} row={row} register={register}
-            sharedFacts={sharedFacts} name={props.name} showHome={spansHomes} />;
+            sharedFacts={sharedFacts} language={language} name={props.name} showHome={spansHomes} />;
         }
         if (row?.kind === 'settled') {
           return <MachineSettledResult key={key} row={row} name={props.name} showHome={spansHomes} />;
@@ -606,6 +606,7 @@ function MachineApprovalReview(
     ) => void;
     /** Facts every reporting Machine shares, shown once above; a fact of this row's that differs stays here. */
     sharedFacts: readonly ConsentFact[];
+    language: SupportedLanguage;
     name: string;
     showHome: boolean;
   }>,
@@ -646,17 +647,11 @@ function MachineApprovalReview(
       : null;
   const superseded = settlement?.kind === 'superseded';
   const isReady = ready !== null;
-  const pendingReview =
-    ready && 'preview' in ready.request
-      ? readPluginInstallApprovalPendingReview(ready.request.preview)
-      : null;
-  const factsSignature = JSON.stringify(
-    pendingReview ? listPluginInstallConsentFacts(pendingReview) : [],
-  );
-  const facts = React.useMemo(
-    (): readonly ConsentFact[] => JSON.parse(factsSignature),
-    [factsSignature],
-  );
+  const preview = ready && 'preview' in ready.request ? ready.request.preview : null;
+  const facts = React.useMemo(() => {
+    const pendingReview = readPluginInstallApprovalPendingReview(preview);
+    return pendingReview ? listPluginInstallConsentFacts(pendingReview) : NO_CONSENT_FACTS;
+  }, [preview, props.language]);
   React.useEffect(() => {
     register(
       row.artifactId,

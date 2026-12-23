@@ -101,4 +101,75 @@ describe('admitted service command finite file input', () => {
             redaction.close();
         }
     });
+
+    it('preserves observed command and shell results when release fails after settlement while retaining unsettled custody', async () => {
+        const redaction = createProviderRedactionLease({ values: [] });
+        const keys = [{ kind: 'composeProject' as const, dockerEndpoint: 'release-failure-fixture', projectName: 'proj-release' }];
+        let commandReleaseAttempts = 0;
+        let shellReleaseAttempts = 0;
+        try {
+            const cmdResult = await machineNativeEffectAdmission.run(
+                { operation: { operationId: 'cmd-release-fail', kind: 'serviceExec' }, keys },
+                async context => {
+                    const command = commands.admitNativeServiceCommandForHost({
+                        context,
+                        async assertCurrent() {},
+                        async launch() {
+                            return {
+                                command: process.execPath,
+                                args: ['-e', 'process.stdout.write("proved-exit")'],
+                                env: {},
+                                secretRedactionLease: redaction,
+                                release() {
+                                    commandReleaseAttempts++;
+                                    if (commandReleaseAttempts === 1) throw new Error('release boundary refused');
+                                },
+                            };
+                        },
+                    });
+                    return await commands.executeAdmittedServiceCommand(command);
+                },
+            );
+            expect(cmdResult).toMatchObject({ kind: 'completed', exitCode: 0, stdout: 'proved-exit' });
+            await expect(machineNativeEffectAdmission.run(
+                { operation: { operationId: 'cmd-contender', kind: 'serviceExec' }, keys },
+                async () => 'should-block',
+            )).rejects.toMatchObject({ code: 'effect_in_progress', actionOperationId: 'cmd-release-fail' });
+            await machineNativeEffectAdmission.reconcileUnknown({ keys, async observeSettled() { return true; } });
+            expect(commandReleaseAttempts).toBe(2);
+
+            const shellResult = await machineNativeEffectAdmission.run(
+                { operation: { operationId: 'shell-release-fail', kind: 'serviceShell' }, keys },
+                async context => await commands.withAdmittedServiceShellForHost(
+                    {
+                        context,
+                        async assertCurrent() {},
+                        async launch() {
+                            return {
+                                command: process.execPath,
+                                args: ['-e', ''],
+                                env: {},
+                                secretRedactionLease: redaction,
+                                release() {
+                                    shellReleaseAttempts++;
+                                    if (shellReleaseAttempts === 1) throw new Error('shell release refused');
+                                },
+                            };
+                        },
+                    },
+                    async () => ({ kind: 'client_exit', terminal: 'term-1', clientExit: { kind: 'exited', exit: { exitCode: 0, signal: null } } }),
+                ),
+            );
+            expect(shellResult).toMatchObject({ kind: 'client_exit', terminal: 'term-1', clientExit: { kind: 'exited', exit: { exitCode: 0, signal: null } } });
+            await expect(machineNativeEffectAdmission.run(
+                { operation: { operationId: 'shell-contender', kind: 'serviceShell' }, keys },
+                async () => 'should-block',
+            )).rejects.toMatchObject({ code: 'effect_in_progress', actionOperationId: 'shell-release-fail' });
+            await machineNativeEffectAdmission.reconcileUnknown({ keys, async observeSettled() { return true; } });
+            expect(shellReleaseAttempts).toBe(2);
+        } finally {
+            await machineNativeEffectAdmission.reconcileUnknown({ keys, async observeSettled() { return true; } });
+            redaction.close();
+        }
+    });
 });

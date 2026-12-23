@@ -202,7 +202,6 @@ describe('Windows protected ACL boundary', () => {
       if (command === 'whoami.exe') return { exitCode: 0, stdout: '"USER","S-1-5-21-123"', stderr: '' };
       if (command === 'icacls.exe') return { exitCode: 0, stdout: 'processed', stderr: '' };
       if (args[3]?.includes('SetSecurityDescriptorSddlForm')) {
-        expect(args[3]).toContain('Set-Acl');
         expect(args).toContain('directory');
         rules = expectedRules;
         return { exitCode: 0, stdout: '', stderr: '' };
@@ -231,7 +230,6 @@ describe('Windows protected ACL boundary', () => {
       if (command === 'whoami.exe') return { exitCode: 0, stdout: '"USER","S-1-5-21-123"', stderr: '' };
       if (command === 'icacls.exe') return { exitCode: 0, stdout: 'processed', stderr: '' };
       if (args[3]?.includes('SetSecurityDescriptorSddlForm')) {
-        expect(args[3]).toContain('Set-Acl');
         expect(args).toContain('file');
         rules = expectedRules;
         return { exitCode: 0, stdout: '', stderr: '' };
@@ -303,6 +301,12 @@ describe('Windows protected ACL boundary', () => {
       await writeFile(join(securityModule, 'Security.psm1'), 'throw "Incompatible synthetic distribution module"');
       vi.stubEnv('PSModulePath', moduleRoot);
       await boundary.applyAndVerify({ path: root, kind: 'directory' });
+      const fileDirectory = join(root, 'a'.repeat(90), 'b'.repeat(90), 'c'.repeat(90));
+      const file = join(fileDirectory, 'private.json');
+      await mkdir(fileDirectory, { recursive: true });
+      await writeFile(file, 'fixture');
+      await boundary.applyAndVerify({ path: file, kind: 'file' });
+      await boundary.applyAndVerify({ path: file, kind: 'file' });
       await promisify(execFile)(win32.join(systemRoot, 'System32', 'icacls.exe'), [
         root, '/grant', '*S-1-5-32-545:R',
       ]);
@@ -353,6 +357,40 @@ describe('Windows protected ACL boundary', () => {
     expect(message).toContain('…');
     expect(message).not.toContain('x'.repeat(513));
     expect(message).not.toContain('sensitive-invalid-output');
+  });
+
+  it.each(['async', 'sync'] as const)('protects %s paths beyond the Windows MAX_PATH limit and UNC paths', async mode => {
+    const longPath = `C:\\Users\\user\\AppData\\Local\\Temp\\${'a'.repeat(100)}\\.happier\\plugins\\state\\${'f'.repeat(64)}.json.7476.${'0'.repeat(36)}.tmp`;
+    expect(longPath.length).toBeGreaterThan(260);
+    const opened: string[] = [];
+    // Mirrors windows1: icacls.exe and Windows PowerShell report "path not found" for a plain
+    // drive path past MAX_PATH and open the same file through its extended-length form.
+    const runCommand = (command: string, args: readonly string[]) => {
+      if (command === 'whoami.exe') return { exitCode: 0, stdout: '"USER","S-1-5-21-123"', stderr: '' };
+      const target = command === 'icacls.exe' ? args[0] : args[4];
+      if (!target || (target.length >= 260 && !target.startsWith('\\\\?\\'))) {
+        return { exitCode: 3, stdout: '', stderr: `${target}: The system cannot find the path specified.` };
+      }
+      opened.push(target);
+      if (command === 'icacls.exe' || args[3]?.includes('SetSecurityDescriptorSddlForm')) {
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }
+      return { exitCode: 0, stdout: JSON.stringify({ ownerSid: 'S-1-5-21-123', protected: true, reparsePoint: false, rules: [
+        { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl' },
+        { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl' },
+      ] }), stderr: '' };
+    };
+    const boundary = mode === 'async'
+      ? createWindowsProtectedAclBoundary({ runCommand: async (command, args) => runCommand(command, args) })
+      : createWindowsProtectedAclBoundarySync({ runCommand });
+
+    await boundary.applyAndVerify({ path: longPath, kind: 'file' });
+    await boundary.verify({ path: '\\\\server\\share\\private.json', kind: 'file' });
+
+    expect(opened).toEqual([
+      `\\\\?\\${longPath}`, `\\\\?\\${longPath}`, `\\\\?\\${longPath}`,
+      '\\\\?\\UNC\\server\\share\\private.json',
+    ]);
   });
 
   it('reports command, exit code, and bounded stderr without exposing stdout', () => {

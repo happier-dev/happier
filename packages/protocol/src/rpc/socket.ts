@@ -54,6 +54,7 @@ import { MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1 } from '../machines/managed/r
 import { SessionIdSchema } from '../sessions/idsV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { AgentStartSessionCallerV1Schema } from '../account/settings/admitAgentStartV1.js';
+import { CREW_UPDATE_ACTION_ID_V1 } from '../sessions/crews/crewActionIdsV1.js';
 import { isRoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
 import { isSessionStopChildV1 } from '../actions/sessionFolderArchive.js';
 
@@ -210,6 +211,7 @@ export type SocketRpcSessionMcpAppAuthorizationContext = Readonly<z.infer<typeof
 export function isSessionActionRpcMethodV1(method: string): boolean {
   const unscoped = method.slice(method.lastIndexOf(':') + 1);
   return (unscoped.startsWith('session.') && isRoleActionIdV1(unscoped))
+    || unscoped === CREW_UPDATE_ACTION_ID_V1
     || unscoped === 'skills.read'
     || unscoped === SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE
     || unscoped === RPC_METHODS.SESSION_USER_ACTION_ANSWER

@@ -9,6 +9,7 @@ import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plu
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import type { PluginJsonValueV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { MACHINE_PROVISIONER_WITHDRAWN_SNAPSHOT_V1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -89,10 +90,15 @@ async function readManagedMachineNativeReview(input: ManagedMachineNativeReadInp
     if (querySchema && native.options) {
         const draft = refreshManagedConfiguratorOptions({ ...createManagedConfiguratorDraft({ provisioner, controller,
             name: machine.launch.name }), selected: { id: 'retained', title: machine.launch.name, launch: machine.launch.choices } }, native.options);
-        selected = managedConfiguratorFacts(draft)?.optionStatus === 'current' ? draft.selected : null;
+        const projection = managedConfiguratorProjection(draft);
+        // A withdrawn snapshot's retained facts still describe its existing Machine.
+        const withdrawnSnapshot = projection?.kind === 'unavailable' && projection.code === MACHINE_PROVISIONER_WITHDRAWN_SNAPSHOT_V1;
+        if (projection?.kind === 'unavailable' && !withdrawnSnapshot) {
+            return { kind: 'failed', code: projection.code, status: projection.unavailableReason?.status };
+        }
+        selected = withdrawnSnapshot || managedConfiguratorFacts(draft, projection)?.optionStatus === 'current' ? draft.selected : null;
         // Rebuild reviews the current native effect at the retained query; Reset
         // continues to require exactly the retained executable launch.
-        const projection = managedConfiguratorProjection(draft);
         if (projection?.kind === 'ready' && projection.effectReview) {
             const projected = querySchema.safeParse(projection.launch);
             if (projected.success && pluginJsonValuesEqual(projected.data, selectors)) effectReview = projection.effectReview;

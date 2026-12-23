@@ -1,3 +1,4 @@
+import { readWorkflowOperationProblemCopyV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId, AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
@@ -15,6 +16,10 @@ import type { AutomationClaimClient, AutomationLeaseRenewalProgress } from './au
 import { logAutomationWarn } from './automationTelemetry';
 import type { AutomationClaimedRunPayload, AutomationV3ClaimedAutomation } from './automationTypes';
 import type { createProductionWorkflowRunCoordinator, WorkflowClaimCoordinationResult } from '@/daemon/workflows/production';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { WorkflowClaimForCoordination } from '@/daemon/workflows/worker';
+import { readWorkflowPaidWorkAction } from '@/daemon/workflows/paidWorkAction';
+import { isWorkflowJsonObject } from '@/daemon/workflows/workflowValues';
 import { createAutomationStoredContentReader } from '@/daemon/workflows/openAutomationStoredContent';
 
 export type ClaimableRunPayload = AutomationClaimedRunPayload;
@@ -224,6 +229,31 @@ export async function executeClaimedRun(params: {
   const claimedAutomationId = claimed.run.automationId;
   const settleUninitializedRun = async (result: WorkflowClaimCoordinationResult) => {
     if (!isCurrent() || !('preInitializationFailure' in result)) return;
+    if (result.reason === 'recipient_key_unavailable' && !isDirectWorkflowRunClaim(claimed)) {
+      const encryption = await resolveMatchingAutomationCurrentness({
+        signal: executionController.signal,
+        expected: claimed.accountCurrentness,
+        resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
+      });
+      if (!isCurrent()) return;
+      if (encryption) {
+        await claimClient.failRun(createV3RunFailureSettlement({
+          machineId,
+          claimed,
+          accountEncryption: encryption,
+          errorCode: result.reason,
+          errorMessage: `Workflow Run recipient key is unavailable (${result.recipientReason})`,
+          failureCause: {
+            phase: 'workflow.trigger_admission',
+            errorClass: 'Error',
+            errorCode: result.reason,
+            httpStatus: null,
+            nativeErrorReason: result.recipientReason,
+          },
+        }));
+        return;
+      }
+    }
     await claimClient.failRun({
       protocol: 'v3', runId: claimed.run.id, machineId, attempt,
       accountCurrentness: claimed.accountCurrentness, errorCode: result.reason, errorDetailEnvelope: null,
@@ -286,6 +316,67 @@ export async function executeClaimedRun(params: {
         await settleUninitializedRun(result);
         return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
       }
+      const coordinateAutomationRun = async (
+        definitionEnvelope: string,
+        inlineAutomationAction?: WorkflowClaimForCoordination['inlineAutomationAction'],
+      ) => {
+        if (!params.coordinateWorkflowRun) {
+          throw new Error('Workflow Run coordinator is unavailable');
+        }
+        const result = await params.coordinateWorkflowRun({
+          runId: claimed.run.id,
+          automationId: claimed.run.automationId,
+          automationName: claimed.automation.name,
+          attempt: claimed.run.attempt,
+          expectedRevision: claimed.run.revision,
+          ...(claimed.run.workflowResumeRequestedRevision === undefined ? {} : {
+            workflowResumeRequestedRevision: claimed.run.workflowResumeRequestedRevision,
+          }),
+          accountCurrentness: claimed.accountCurrentness,
+          definitionEnvelope,
+          ...(inlineAutomationAction ? { inlineAutomationAction } : {}),
+          acceptedEnvelope: claimed.run.workflowAcceptedSnapshotEnvelope,
+          ...(claimed.workflowSnapshot ? { workflowSnapshot: claimed.workflowSnapshot } : {}),
+          workflowDefinitionId: claimed.automation.workflowDefinitionId,
+          scopeSessionId: claimed.automation.scopeSessionId,
+          causeWorkDepth: claimed.run.causeWorkDepth,
+          lastSucceededRun: claimed.run.lastSucceededRun,
+          automationEvidenceEnvelope: claimed.run.automationEvidenceEnvelope,
+          ...(claimed.run.triggerDefinitionEnvelope !== undefined
+            ? { triggerDefinitionEnvelope: claimed.run.triggerDefinitionEnvelope }
+            : {}),
+          automationCause: claimed.run.cause,
+          registerReviewHoldRefresh: params.registerReviewHoldRefresh,
+          acquireMachineStartCapacity: params.acquireMachineStartCapacity,
+          signal: executionController.signal,
+        });
+        await settleUninitializedRun(result);
+        if ('admission' in result && result.admission === 'refused') {
+          const refusalMessage = result.targetUnavailableReason === 'agent_not_installed'
+            ? 'Selected Agent is not installed on this Machine (agent_not_installed)'
+            : result.reason === WORKFLOW_PR_HEAD_UNAVAILABLE_V1
+              ? readWorkflowOperationProblemCopyV1(WORKFLOW_PR_HEAD_UNAVAILABLE_V1).text
+              : `Workflow trigger admission refused: ${result.targetUnavailableReason ?? result.workflowInputReason ?? result.reason}`;
+          const failureCause: ActionFailureCauseV1 | undefined = result.targetUnavailableReason !== undefined ? {
+            phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null,
+            diagnostic: { reason: result.targetUnavailableReason,
+              ...(result.targetUnavailablePlatformReason === undefined ? {}
+                : { platformReason: result.targetUnavailablePlatformReason }) },
+          } : result.workflowInputReason !== undefined ? {
+            phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'invalid_input', httpStatus: null,
+            workflowInputReason: result.workflowInputReason,
+          } : undefined;
+          await failV3ClaimedRunBeforeStart({
+            machineId, claimed, claimClient, signal: executionController.signal, isCurrent,
+            resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
+            errorCode: result.reason,
+            ...(failureCause === undefined ? {} : { failureCause }),
+            ...(result.state === 'skipped' ? { terminalState: 'skipped' as const } : {}),
+            errorMessage: `${refusalMessage}${result.blockId === undefined ? '' : ` (block ${result.blockId})`}`,
+          });
+        }
+        return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
+      };
       if (claimed.run.recipeKind === 'action-v1') {
         const encryption = await resolveMatchingAutomationCurrentness({
           signal: executionController.signal, expected: claimed.accountCurrentness,
@@ -324,6 +415,18 @@ export async function executeClaimedRun(params: {
           await fail('invalid_template', 'Automation Action input is unavailable or invalid');
           return { custodySettled: isCurrent() };
         }
+        const actionId = formatQualifiedPluginActionId(materialized.target.action);
+        if (claimed.run.cause.kind !== 'manual' && readWorkflowPaidWorkAction(actionId, materialized.target.input)) {
+          if (!isWorkflowJsonObject(materialized.target.input)) {
+            await fail('invalid_input', 'Paid Automation Action input must be an object');
+            return { custodySettled: isCurrent() };
+          }
+          return await coordinateAutomationRun(claimed.run.executionInputEnvelope, {
+            actionId, input: materialized.target.input,
+            triggerEvidence: openedContent?.triggerEvidence
+              ?? (recipe.triggerEvidence?.t === 'plain' ? recipe.triggerEvidence.v : null),
+          });
+        }
         if (!params.actionExecutor || !claimClient.startRun || !claimClient.succeedRun) {
           await fail('target_unavailable', 'Automation Action executor is unavailable');
           return { custodySettled: isCurrent() };
@@ -350,59 +453,9 @@ export async function executeClaimedRun(params: {
       }
       if (claimed.run.recipeKind === 'workflow-v2'
         || (claimed.run.recipeKind === 'legacy' && claimed.run.executionInputEnvelope !== null)) {
-        if (claimed.run.executionInputEnvelope === null || !params.coordinateWorkflowRun) {
-          throw new Error('Workflow Run coordinator is unavailable');
-        }
-        const result = await params.coordinateWorkflowRun({
-          runId: claimed.run.id,
-          automationId: claimed.run.automationId,
-          automationName: claimed.automation.name,
-          attempt: claimed.run.attempt,
-          expectedRevision: claimed.run.revision,
-          ...(claimed.run.workflowResumeRequestedRevision === undefined ? {} : {
-            workflowResumeRequestedRevision: claimed.run.workflowResumeRequestedRevision,
-          }),
-          accountCurrentness: claimed.accountCurrentness,
-          definitionEnvelope: claimed.run.executionInputEnvelope,
-          acceptedEnvelope: claimed.run.workflowAcceptedSnapshotEnvelope,
-          ...(claimed.workflowSnapshot ? { workflowSnapshot: claimed.workflowSnapshot } : {}),
-          workflowDefinitionId: claimed.automation.workflowDefinitionId,
-          scopeSessionId: claimed.automation.scopeSessionId,
-          causeWorkDepth: claimed.run.causeWorkDepth,
-          lastSucceededRun: claimed.run.lastSucceededRun,
-          automationEvidenceEnvelope: claimed.run.automationEvidenceEnvelope,
-          ...(claimed.run.triggerDefinitionEnvelope !== undefined
-            ? { triggerDefinitionEnvelope: claimed.run.triggerDefinitionEnvelope }
-            : {}),
-          automationCause: claimed.run.cause,
-          registerReviewHoldRefresh: params.registerReviewHoldRefresh,
-          acquireMachineStartCapacity: params.acquireMachineStartCapacity,
-          signal: executionController.signal,
-        });
-        await settleUninitializedRun(result);
-        if ('admission' in result && result.admission === 'refused') {
-          const refusalMessage = result.targetUnavailableReason === 'agent_not_installed'
-            ? 'Selected Agent is not installed on this Machine (agent_not_installed)'
-            : `Workflow trigger admission refused: ${result.targetUnavailableReason ?? result.workflowInputReason ?? result.reason}`;
-          const failureCause: ActionFailureCauseV1 | undefined = result.targetUnavailableReason !== undefined ? {
-            phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null,
-            diagnostic: { reason: result.targetUnavailableReason,
-              ...(result.targetUnavailablePlatformReason === undefined ? {}
-                : { platformReason: result.targetUnavailablePlatformReason }) },
-          } : result.workflowInputReason !== undefined ? {
-            phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'invalid_input', httpStatus: null,
-            workflowInputReason: result.workflowInputReason,
-          } : undefined;
-          await failV3ClaimedRunBeforeStart({
-            machineId, claimed, claimClient, signal: executionController.signal, isCurrent,
-            resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
-            errorCode: result.reason,
-            ...(failureCause === undefined ? {} : { failureCause }),
-            ...(result.state === 'skipped' ? { terminalState: 'skipped' as const } : {}),
-            errorMessage: `${refusalMessage}${result.blockId === undefined ? '' : ` (block ${result.blockId})`}`,
-          });
-        }
-        return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
+        const definitionEnvelope = claimed.run.executionInputEnvelope;
+        if (definitionEnvelope === null) throw new Error('Workflow Run definition is unavailable');
+        return await coordinateAutomationRun(definitionEnvelope);
       }
       // Definitions convert through the Account owner. Already-frozen ordinary
       // predecessor input enters that same Workflow admission owner above;

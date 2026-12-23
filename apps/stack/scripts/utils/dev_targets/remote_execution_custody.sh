@@ -9,7 +9,14 @@
 set -u
 lifetime_stdin=${HAPPIER_REMOTE_EXEC_LIFELINE-0}
 control_stdin=${HAPPIER_REMOTE_EXEC_CONTROL_STDIN-0}
-unset HAPPIER_REMOTE_EXEC_LIFELINE
+focused_slot_lease_fd=${HAPPIER_FOCUSED_SLOT_LEASE_FD-}
+focused_slot_index=${HAPPIER_FOCUSED_SLOT_INDEX-}
+unset HAPPIER_REMOTE_EXEC_LIFELINE HAPPIER_FOCUSED_SLOT_LEASE_FD HAPPIER_FOCUSED_SLOT_INDEX
+
+# Only this wrapper keeps a direct slot occupied. Its children never hold the lock.
+close_focused_slot_lease() {
+  [ -z "$focused_slot_lease_fd" ] || exec {focused_slot_lease_fd}>&-
+}
 . "${BASH_SOURCE[0]%/*}/../proc/native_process_identity.sh"
 . "${BASH_SOURCE[0]%/*}/../proc/native_process_priority.sh" || exit 1
 . "${BASH_SOURCE[0]%/*}/native_execution_signals.sh" || exit 1
@@ -94,7 +101,7 @@ group_has_current_member() {
   for identity in $2; do
     member=${identity%%:*}; token=${identity#*:}
     heavyweight_process_is_current "$member" "$token" || continue
-    current_group=$(ps -p "$member" -o pgid= 2>/dev/null | tr -d ' ')
+    current_group=$(heavyweight_process_field "$member" pgid)
     [ "$current_group" = "$1" ] && return 0
   done
   return 1
@@ -247,7 +254,7 @@ cancel_record() {
     # scope when its original wrapper has been retired.
     scope=$(owned_jobs_scope "$pid" "${recorded_token:--}") || scope=
     if [ "$group_token" != - ] && heavyweight_process_is_current "$group" "$group_token" &&
-        [ "$(ps -p "$group" -o pgid= 2>/dev/null | tr -d ' ')" = "$group" ]; then
+        [ "$(heavyweight_process_field "$group" pgid)" = "$group" ]; then
       cancel_owned_group "$reason" "$group" "$group_token" "$scope" || return $?
     elif [ -n "$scope" ]; then
       stop_owned_jobs_scope "$reason" "$scope" || return $?
@@ -267,8 +274,8 @@ cancel_record() {
   case "$group" in
     ''|*[!0-9]*) ;;
     *)
-      group_parent=$(ps -p "$group" -o ppid= 2>/dev/null | tr -d ' ')
-      group_id=$(ps -p "$group" -o pgid= 2>/dev/null | tr -d ' ')
+      group_parent=$(heavyweight_process_field "$group" ppid)
+      group_id=$(heavyweight_process_field "$group" pgid)
       if [ "$group_parent" = "$pid" ] && [ "$group_id" = "$group" ] &&
           { [ -z "$group_token" ] || heavyweight_process_is_current "$group" "$group_token"; }; then
         if ! heavyweight_process_is_current "$pid" "$root_token"; then return 1; fi
@@ -300,9 +307,9 @@ read_test_temp_root_users() {
   # One owner observes native and historical custody. Query only bindings for
   # native teardown; same-UID denial reuses its read-only privileged observer.
   # The probe is not a consumer and must not publish inherited temp bindings.
-  # Reclamation passes $2=--references: a root is in use by a process working in
-  # it (cwd, descriptor, mapping) even after that process dropped the binding.
-  test_temp_root_users=$(TMPDIR= HAPPIER_TEST_TEMP_ROOTS= node "${BASH_SOURCE[0]%/*}/historical_temp_roots.mjs" --test-temp-users --census ${2-} <<< "$1")
+  # Only abandoned-root reclamation has a group census to reuse. Normal Linux
+  # teardown lets the same observer enumerate procfs directly.
+  test_temp_root_users=$(TMPDIR= HAPPIER_TEST_TEMP_ROOTS= node "${BASH_SOURCE[0]%/*}/historical_temp_roots.mjs" --test-temp-users "$@")
 }
 
 reap_test_temp_roots() {
@@ -352,7 +359,7 @@ reap_test_temp_roots() {
   # and immediately before removal (a per-root census scales with the abandoned
   # set). It includes cwd, descriptors and mappings: a process working in a
   # root uses it even after dropping the binding.
-  read_test_temp_root_users "$snapshot" --references || return 0
+  read_test_temp_root_users --census --references <<< "$snapshot" || return 0
   for index in "${undecided[@]}"; do
     directory=${candidates[$index]}
     printf '%s\n' "$test_temp_root_users" | grep -Fx -- "$directory" >/dev/null && continue
@@ -377,10 +384,9 @@ if [ "$mode" = test-temp-users ]; then
   # Test producers ask the same custody owner before deleting their root during
   # teardown. Only this non-secret binding is emitted; unknown observation
   # retains every root in the caller's cleanup batch.
-  snapshot=$(ps -eo pid=,pgid=,stat=,uid=) || exit 2
   owner_token=$(sed -n '4p' "$pid_file/.happier-test-temp-owner" 2>/dev/null)
   case "$owner_token" in ''|*[!0-9]*) exit 2 ;; esac
-  read_test_temp_root_users "$snapshot" || exit 2
+  read_test_temp_root_users || exit 2
   printf '%s\n' "$test_temp_root_users"
   exit 0
 fi
@@ -430,7 +436,13 @@ for pid_file in "${requested_pid_file%/*}"/native-*.pid; do
   execution_id=${pid_file##*/}; execution_id=${execution_id%.pid}
   IFS= read -r pid 2>/dev/null < "$pid_file" || continue
   case "$pid" in ''|*[!0-9]*) continue ;; esac
-  parent=$(ps -p "$pid" -o ppid= 2>/dev/null | tr -d ' ')
+  if [ -d /proc/self ]; then
+    # No per-record subshell on the native startup sweep.
+    heavyweight_read_process_token "$pid"
+    parent=${heavyweight_process_parent-}
+  else
+    parent=$(heavyweight_process_field "$pid" ppid)
+  fi
   if [ "$parent" = 1 ]; then
     printf '[preferred-execution] reaping orphaned remote execution %s\n' "$execution_id" >&2
     cancel_record reaper_orphan
@@ -459,6 +471,7 @@ lifetime_token=
 termination_reason=completed
 control_pipe=
 payload_script=
+completed_scope=
 cleanup() {
   [ -z "$payload_script" ] || rm -f -- "$payload_script"
   [ -z "$control_pipe" ] || { exec 4>&-; rm -f -- "$control_pipe"; }
@@ -483,7 +496,8 @@ cleanup() {
     snapshot=$(ps -eo pid=,pgid=,stat=,uid=) || return
     printf '%s\n' "$snapshot" | awk -v group="$command_temp_group" '$2 == group && $3 !~ /^Z/ {found=1} END {exit !found}' && return
     [ -d "$command_temp" ] && [ ! -L "$command_temp" ] && [ -O "$command_temp" ] || return
-    TMPDIR= HAPPIER_TEST_TEMP_ROOTS= node "${BASH_SOURCE[0]%/*}/registered_scratch.mjs" --retire-command-temp-root "$command_temp" <<< "$snapshot"
+    TMPDIR= HAPPIER_TEST_TEMP_ROOTS= HAPPIER_REMOTE_EXEC_COMMAND_TEMP= \
+      node "${BASH_SOURCE[0]%/*}/registered_scratch.mjs" --retire-command-temp-root "$command_temp" ${completed_scope:+"$completed_scope"} <<< "$snapshot"
   fi
 }
 terminate_command() {
@@ -511,7 +525,7 @@ terminate_command() {
     # The original parent reaps it; the lifeline reader is not its wait owner.
     # A reaped child must not authorize a recycled PID. The existing parent
     # edge identifies this still-owned worker without another custody record.
-    if [ "$(ps -p "$remote_child_pid" -o ppid= 2>/dev/null | tr -d ' ')" = "$$" ]; then
+    if [ "$(heavyweight_process_field "$remote_child_pid" ppid)" = "$$" ]; then
       printf 'close\n' > "$control_pipe" || return 1
     fi
     # In the reader subshell this is not our child and wait returns immediately;
@@ -527,6 +541,11 @@ terminate_command() {
     signal_member "$reason" TERM scope "${owned_scope##*/}" '' || true
   else
     owned_scope=
+  fi
+  # After wait, an empty process group cannot have descendants left to
+  # signal in that group. Keep detached and owned-scope cleanup independent.
+  if [ "$reason" = completed ] && [ -z "$owned_scope" ] && ! kill -0 -- "-$remote_child_pid" 2>/dev/null; then
+    return 0
   fi
   members=$(group_identities "$remote_child_pid")
   signal_current_descendants "$reason" TERM "$detached"
@@ -562,7 +581,13 @@ if [ -n "$command_temp_parent" ]; then
   # Acquire scratch after installing the teardown traps. The 45-byte Chromium
   # socket suffix leaves 62 bytes of the 107-byte Linux limit for TMPDIR.
   # /var/tmp/hstack-XXXXXX is 22 bytes, independent of the target name.
-  command_temp=$(mktemp -d "$command_temp_parent/hstack-XXXXXX") || exit 1
+  # The slot lock makes its path unique, so tools that key on absolute paths
+  # can recognise the previous run. A crashed run's leftover needs a new path.
+  if [ -n "$focused_slot_index" ]; then
+    slot_temp=$(printf '%s/hstack-slot%02d' "$command_temp_parent" "$focused_slot_index")
+    if mkdir -m 700 "$slot_temp" 2>/dev/null; then command_temp=$slot_temp; fi
+  fi
+  [ -n "$command_temp" ] || command_temp=$(mktemp -d "$command_temp_parent/hstack-XXXXXX") || exit 1
   command_temp_token=$(heavyweight_process_token "$$")
   export HAPPIER_REMOTE_EXEC_COMMAND_TEMP="$command_temp"
   if [ -z "${TMPDIR-}" ]; then
@@ -596,14 +621,14 @@ if [ "$lifetime_stdin" = 1 ]; then
     control_pipe="$pid_file.stdin"
     mkfifo -m 600 "$control_pipe" || exit 1
     exec 4<> "$control_pipe"
-    (exec 3<&- 4>&-; exec bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" < "$control_pipe") &
+    (exec 3<&- 4>&-; close_focused_slot_lease && exec bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" < "$control_pipe") &
   else
     # The lifeline belongs only to the custody reader. A payload's descendant
     # tree must not inherit this private descriptor as it launches more work.
-    (exec 3<&-; exec bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" </dev/null) &
+    (exec 3<&-; close_focused_slot_lease && exec bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" </dev/null) &
   fi
 else
-  bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" <&0 &
+  (close_focused_slot_lease && exec bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" <&0) &
 fi
 remote_child_pid=$!
 command_temp_group=$remote_child_pid
@@ -619,6 +644,7 @@ register_command_temp() {
 if [ -n "$command_temp" ] && [ -z "$reserved_temp" ]; then register_command_temp; fi
 if [ "$lifetime_stdin" = 1 ]; then
   (
+    close_focused_slot_lease || exit 1
     [ -z "$control_pipe" ] || exec 4>&-
     # Read until the controller-owned writer disappears. No heartbeat, timeout,
     # external registry, or process-name scan supplies execution authority.
@@ -645,7 +671,22 @@ if [ "$lifetime_stdin" = 1 ]; then
 fi
 if [ -t 0 ]; then fg %1; else wait "$remote_child_pid"; fi
 command_status=$?
-terminate_command
+# A scope OOM can terminate the admission client before it reports its own
+# payload's limit. Only the owning systemd unit can distinguish that from TERM.
+if [ "$command_status" = 143 ] || [ "$command_status" = 137 ] || [ "$command_status" = 130 ]; then
+  unit=$(jobs_scope_unit "$$" "$wrapper_token")
+  if [ "$(systemctl --user show "$unit" --property=Result --value 2>/dev/null)" = oom-kill ]; then
+    printf '[preferred-execution] HSTACK_SCOPE_OOM: %s\n' "$unit" >&2
+  fi
+fi
+if terminate_command && [ "${HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE-0}" = 1 ] &&
+    [ -f "${command_temp}/focused-source.scope" ]; then
+  unit=$(jobs_scope_unit "$$" "$wrapper_token")
+  # Only the actual owned scope's terminal state authorizes a source return.
+  case "$(systemctl --user show "$unit" --property=ActiveState --value 2>/dev/null)" in
+    inactive|failed) completed_scope=$unit ;;
+  esac
+fi
 remote_child_pid=
 exit "$command_status"
 }

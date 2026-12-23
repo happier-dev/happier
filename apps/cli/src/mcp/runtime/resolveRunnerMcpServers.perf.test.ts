@@ -36,11 +36,11 @@ vi.mock('@/settings/secrets/hydrateSavedSecretCatalog', async importOriginal => 
   const actual = await importOriginal<typeof import('@/settings/secrets/hydrateSavedSecretCatalog')>();
   return {
     ...actual,
-    refreshSavedSecretCatalogForOperation: (async (...args: Parameters<typeof actual.refreshSavedSecretCatalogForOperation>) => {
+    refreshSavedSecretCatalogAdmissionForOperation: (async (...args: Parameters<typeof actual.refreshSavedSecretCatalogAdmissionForOperation>) => {
       refreshHook.calls += 1;
       if (refreshHook.beforeRefresh) await refreshHook.beforeRefresh();
-      return actual.refreshSavedSecretCatalogForOperation(...args);
-    }) as typeof actual.refreshSavedSecretCatalogForOperation,
+      return actual.refreshSavedSecretCatalogAdmissionForOperation(...args);
+    }) as typeof actual.refreshSavedSecretCatalogAdmissionForOperation,
   };
 });
 
@@ -286,7 +286,7 @@ describe('resolveRunnerMcpServers startup cost contracts (CM-B1 / CM-B2)', () =>
     }
   });
 
-  it('CM-B2: overlaps discoverNativeServers with refreshSavedSecretCatalogForOperation via Promise.all', async () => {
+  it('CM-B2: overlaps discoverNativeServers with refreshSavedSecretCatalogAdmissionForOperation via Promise.all', async () => {
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
     let releaseRefresh!: () => void;
     let releaseNative!: () => void;

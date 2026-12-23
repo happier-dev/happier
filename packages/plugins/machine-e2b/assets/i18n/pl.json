@@ -1,0 +1,15 @@
+{
+  "plugins.machine.e2b.actions.check": "Sprawdź dostęp do E2B",
+  "plugins.machine.e2b.actions.options": "Opcje piaskownicy E2B",
+  "plugins.machine.e2b.actions.acquire": "Utwórz piaskownicę E2B",
+  "plugins.machine.e2b.actions.reconcile": "Odzyskaj piaskownicę E2B",
+  "plugins.machine.e2b.actions.bootstrap": "Przygotuj system gościa E2B",
+  "plugins.machine.e2b.actions.inspect": "Sprawdź piaskownicę E2B",
+  "plugins.machine.e2b.actions.power": "Wstrzymaj lub wznów pracę piaskownicy E2B",
+  "plugins.machine.e2b.actions.destroy": "Usuń piaskownicę E2B",
+  "plugins.machine.e2b.actions.prepare-build": "Zbuduj szablon E2B",
+  "plugins.machine.e2b.actions.prepare-inspect": "Sprawdź przygotowany szablon E2B",
+  "plugins.machine.e2b.actions.prepare-destroy": "Usuń przygotowany szablon E2B",
+  "plugins.machine.e2b.actions.exec": "Wykonaj polecenie w systemie gościa E2B",
+  "plugins.machine.e2b.actions.put-file": "Zapisz plik w systemie gościa E2B"
+}

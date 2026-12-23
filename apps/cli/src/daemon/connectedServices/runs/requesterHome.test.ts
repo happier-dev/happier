@@ -1,0 +1,58 @@
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createExecutionRunRequesterHomePreparer } from './requesterHome';
+
+describe('requester home of a Run', () => {
+  let root: string;
+  let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), 'run-requester-home-'));
+    runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [
+      'happier.agent.codex', 'happier.agent.claude', 'happier.agent.gemini', 'happier.agent.kilo'] } });
+  }, 120_000);
+  afterAll(async () => {
+    await runtime?.dispose();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const preparer = (input: Partial<Parameters<typeof createExecutionRunRequesterHomePreparer>[0]> = {}) =>
+    createExecutionRunRequesterHomePreparer({ activeServerDir: join(root, 'server'), readIsolation: () => undefined,
+      resolveBaseDir: async () => join(root, 'materialized'), platform: 'linux', ...input });
+  const run = (runKey: string, agentId: string) => ({ runKey, agentId, parentSessionId: null, sessionDirectory: root }) as
+    Parameters<ReturnType<typeof createExecutionRunRequesterHomePreparer>>[0];
+
+  it.each([['codex', 'CODEX_HOME'], ['claude', 'CLAUDE_CONFIG_DIR'], ['gemini', 'GEMINI_CLI_HOME']])(
+    'gives %s its own %s and the same one when the Run resumes', async (agentId, homeKey) => {
+      const first = await preparer()(run(`run-${agentId}`, agentId));
+      const home = first!.env[homeKey]!;
+      expect(home.startsWith(join(root, 'materialized'))).toBe(true);
+      expect((await stat(home)).isDirectory()).toBe(true);
+      expect((await preparer()(run(`run-${agentId}`, agentId)))!.env[homeKey]).toBe(home);
+      expect((await preparer()(run(`other-${agentId}`, agentId)))!.env[homeKey]).not.toBe(home);
+    });
+
+  it('redirects every folder of an Agent that keeps its sign-in outside one home', async () => {
+    const { env } = (await preparer()(run('run-kilo', 'kilo')))!;
+    const paths = Object.values(env).filter(value => value.startsWith('/'));
+    expect(paths.length).toBeGreaterThan(1);
+    expect(paths.every(value => value.startsWith(join(root, 'materialized')))).toBe(true);
+  });
+
+  it('sets the Windows user folder only when the Agent finds its home through HOME', async () => {
+    const { env } = (await preparer({ platform: 'win32' })(run('run-windows', 'codex')))!;
+    expect(env).not.toHaveProperty('USERPROFILE');
+  });
+
+  it('prepares nothing when isolation starts the Agent as another OS user', async () => {
+    await expect(preparer({ readIsolation: () => ({ enabled: true }) })(run('run-isolated', 'codex'))).resolves.toBeNull();
+  });
+
+  it('refuses when no private folder belongs to the Run', async () => {
+    await expect(preparer({ resolveBaseDir: async () => null })(run('run-unknown', 'codex'))).rejects.toThrow('agent_native_home_unavailable');
+  });
+});

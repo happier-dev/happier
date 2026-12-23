@@ -8,13 +8,17 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, signMac
     buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
+import { revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { eventRouter } from "@/app/events/eventRouter";
 import { applyVerifiedMachineRegistrationReplacement } from "@/app/machines/applyVerifiedMachineRegistrationReplacement";
 import { createSessionMachineAccessKeyInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
+import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { createSocketRoomDiscoveryHarness } from '../../testkit/socketHarness';
 import { getMachineSocketRoom, getSignInRevocationSocketRoom } from '@/app/api/socketRooms';
@@ -28,6 +32,7 @@ describe("machinesRoutes machine replacement", () => {
     let accountId: string;
     let installation: ReturnType<typeof tweetnacl.sign.keyPair>;
     let fingerprint: string;
+    let recoverySecret: Uint8Array;
     const connectedMachines = new Set<string>();
     const homeId = `srv_${'a'.repeat(32)}`;
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: "happier-machine-route-replacement-", initAuth: true,
@@ -35,7 +40,8 @@ describe("machinesRoutes machine replacement", () => {
     beforeEach(async () => {
         connectedMachines.clear();
         harness.resetEnv();
-        const binding = createSignedAccountContentBinding();
+        recoverySecret = randomBytes(32);
+        const binding = createSignedAccountContentBinding(undefined, tweetnacl.sign.keyPair.fromSeed(recoverySecret));
         accountId = (await db.account.create({ data: { ...binding, encryptionMode: "e2ee" } })).id;
         installation = tweetnacl.sign.keyPair();
         fingerprint = computeContentPublicKeyFingerprint(binding.contentPublicKey);
@@ -49,10 +55,10 @@ describe("machinesRoutes machine replacement", () => {
     });
     afterAll(async () => { if (harness) await harness.close(); });
 
-    function proposal(replacesMachineId?: string, key = installation, installationId = "install-1") {
+    function proposal(replacesMachineId?: string, key = installation, installationId = "install-1", dataEncryptionKey: string | null = null) {
         const payload = { version: 1 as const, installationId, machineId: "m2", accountId,
             contentPublicKeyFingerprint: fingerprint, ...(replacesMachineId ? { replacesMachineId, replacementReason: "reauth" as const } : {}) };
-        return { id: "m2", metadata: "new-meta", dataEncryptionKey: null, installationId: payload.installationId,
+        return { id: "m2", metadata: "new-meta", dataEncryptionKey, installationId: payload.installationId,
             installationPublicKey: Buffer.from(key.publicKey).toString("base64url"), contentPublicKeyFingerprint: fingerprint,
             installationProof: signMachineInstallationProof({ payload, privateKey: key.secretKey }),
             ...(replacesMachineId ? { replacesMachineId, replacementReason: "reauth" } : {}) };
@@ -143,6 +149,50 @@ describe("machinesRoutes machine replacement", () => {
             const refused = await request("POST", "/v1/machines", person, proposal());
             expect(refused.statusCode).toBe(410);
             expect(refused.json()).toEqual({ error: "machine_revoked" });
+        }, { authentication: "real" });
+    });
+
+    it.each([{ custody: 'classical', enroll: false }, { custody: 'initially enrolled', enroll: true }])("retires the predecessor sign-in when a fresh sign-in replaces the same installation ($custody)", async ({ enroll }) => {
+        const predecessor = await signedCredential("terminal", { session: randomUUID() });
+        const replacement = await signedCredential("terminal", { session: randomUUID() });
+        const sibling = await signedCredential("terminal", { session: randomUUID() });
+        const disconnected: string[] = [];
+        eventRouter.setIo({ to: rooms => ({
+            emit: () => undefined,
+            disconnectSockets: () => disconnected.push(...(Array.isArray(rooms) ? rooms : [rooms])),
+        }) });
+
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const request = (method: "GET" | "POST", token: string, payload?: unknown) => app.inject({
+                method, url: "/v1/machines", headers: { authorization: `Bearer ${token}` }, payload,
+            });
+            expect((await request("POST", predecessor, sameMachineProposal())).statusCode).toBe(200);
+            expect((await request("GET", predecessor)).statusCode).toBe(200);
+            let payload = proposal("m1");
+            if (enroll) {
+                const enrollment = await enrollE2eeFixtureAccount(accountId, recoverySecret);
+                fingerprint = computeContentPublicKeyFingerprint(decodeBase64(enrollment.binding.xWingDraft11Pk, 'base64url'));
+                const key = createMachineDataEncryptionKeyV1({ contentRoot: deriveAccountContentRootV2(recoverySecret), randomBytes });
+                payload = proposal("m1", installation, "install-1", encodeBase64(key.dataEncryptionKey));
+            }
+            const registered = await request("POST", replacement, payload);
+            expect(registered.statusCode, registered.body).toBe(200);
+            expect(registered.json()).toMatchObject({ machine: { id: "m2" }, machineReplacement: { status: "applied" } });
+
+            expect.soft((await request("GET", predecessor)).statusCode).toBe(401);
+            expect((await request("GET", replacement)).statusCode).toBe(200);
+            expect((await request("GET", sibling)).statusCode).toBe(200);
+
+            const publication = { accountId, kind: 'machine', entityId: 'm1' } as const;
+            const beforeReplay = await db.accountChange.findMany({ where: publication });
+            expect(beforeReplay).toHaveLength(1);
+            expect(disconnected).toContain(getMachineSocketRoom(accountId, 'm1'));
+            disconnected.length = 0;
+            const replay = await request("POST", replacement, payload);
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toMatchObject({ machine: { id: "m2" }, machineReplacement: { status: "alreadyApplied", replacesMachineId: "m1" } });
+            expect(await db.accountChange.findMany({ where: publication })).toEqual(beforeReplay);
+            expect(disconnected).toEqual([]);
         }, { authentication: "real" });
     });
 
@@ -246,6 +296,27 @@ describe("machinesRoutes machine replacement", () => {
             } finally {
                 socket.disconnect();
             }
+        }, { authentication: "real" });
+    });
+
+    it("allows explicit same-Machine re-pair after Devices Sign out revokes the bound sign-in", async () => {
+        const original = await createPairedCredential("new");
+        const fresh = await createPairedCredential("new");
+        const originalSignInId = (await auth.verifyToken(original))?.signIn?.id;
+        const freshSignInId = (await auth.verifyToken(fresh))?.signIn?.id;
+        if (!originalSignInId || !freshSignInId) throw new Error("Expected terminal sign-in rows");
+
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const request = (method: "GET" | "POST", url: string, token: string, payload?: unknown) => app.inject({
+                method, url, headers: { authorization: `Bearer ${token}` }, payload,
+            });
+            expect((await request("POST", "/v1/machines", original, sameMachineProposal(originalSignInId))).statusCode).toBe(200);
+            expect(await inTx(tx => revokeAccountSignInInTx(tx, accountId, originalSignInId))).toBe(true);
+            expect((await request("GET", "/v1/machines", original)).statusCode).toBe(401);
+            const rePaired = await request("POST", "/v1/machines", fresh, sameMachineProposal(freshSignInId));
+            expect(rePaired.statusCode, rePaired.body).toBe(200);
+            expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" }, select: { signInId: true } }))
+                .toEqual({ signInId: freshSignInId });
         }, { authentication: "real" });
     });
 
@@ -472,6 +543,31 @@ describe("machinesRoutes machine replacement", () => {
         expect(response.statusCode, response.body).toBe(409);
         expect(response.json()).toEqual({ error: "machine_not_ready", reason: "replacement_machine_not_connected" });
         expect((await db.machine.findUniqueOrThrow({ where: { id: "m1" } })).replacedByMachineId).toBeNull();
+    });
+
+    it("keeps unrelated content keys ineligible for connected manual replacement", async () => {
+        await readyReplacement();
+        const unrelatedPin = computeContentPublicKeyFingerprint(tweetnacl.box.keyPair().publicKey);
+        await db.machine.update({ where: { id: "m2" }, data: { contentPublicKeyFingerprint: unrelatedPin } });
+        const before = await db.machine.findUniqueOrThrow({ where: { id: "m1" } });
+
+        const response = await invoke({ replacementMachineId: "m2", confirmActiveOldMachine: true }, { path: "/v1/machines/m1/replacement" });
+
+        expect(response.statusCode, response.body).toBe(400);
+        expect(response.json()).toEqual({ error: "invalid-params", reason: "content_public_key_fingerprint_mismatch" });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" } })).toEqual(before);
+    });
+
+    it("records the operator action when asking manually for an existing automatic replacement", async () => {
+        await readyReplacement();
+        await db.machine.update({ where: { id: "m1" }, data: { replacedByMachineId: "m2", replacedAt: new Date(1),
+            replacementSource: "automatic", replacementReason: "reauth", replacementActorUserId: null } });
+
+        const response = await invoke({ replacementMachineId: "m2", confirmActiveOldMachine: true }, { path: "/v1/machines/m1/replacement" });
+
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({ machine: { replacedByMachineId: "m2", replacementSource: "manual",
+            replacementReason: "manual_repair", replacementActorUserId: accountId } });
     });
 
     it("does not apply manual replacement for a marked Machine when the caller is legacy", async () => {

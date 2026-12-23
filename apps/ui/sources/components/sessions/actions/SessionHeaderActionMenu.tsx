@@ -112,12 +112,13 @@ import {
   SESSION_ACTION_RENAME_ID,
   SESSION_ACTION_SET_APPEARANCE_COLOR_ID,
   SESSION_ACTION_RESUME_ID,
+  SESSION_ACTION_STOP_ID,
   SESSION_ACTION_TOOL_CALLS_MENU_ID,
   resolveManualReadStateFromSessionActionId,
 } from '@/components/sessions/actions/sessionActionIds';
 import { buildSessionMetadataStabilitySignature } from '@/sync/domains/session/metadata/sessionMetadataStability';
 import { HappyError } from '@/utils/errors/errors';
-import { readSessionStopFailureTitle } from '@/components/sessions/sessionStopArchiveFlow';
+import { readOpenSessionStopHoldFailure, tryShowSessionStopDaemonUnavailable } from '@/components/sessions/sessionStopArchiveFlow';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 import { alertPluginActionFailure } from '@/components/plugins/actions/openPluginContributedAction';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
@@ -223,7 +224,7 @@ type SessionHeaderActionMenuProps = Readonly<{
    * This is primarily used to bridge extra items that need access to parent-owned state (e.g.
    * opening a pane tab) without adding new cross-cutting dependencies here.
    */
-  onSelectExtraItem?: (actionId: string) => boolean;
+  onSelectExtraItem?: (actionId: string, anchor?: PopoverAnchor) => boolean;
   pluginUiProjection?: PluginUiProjectionModel | null;
   /** Exact Session-scope authority; never reconstruct it from header state. */
   pluginUiScopedLaunchFacts?: PluginSurfaceScopedLaunchFacts | null;
@@ -284,7 +285,8 @@ function readCurrentSessionActionTargetSnapshot(
 
 function showSessionHeaderActionError(error: unknown, title?: string): void {
   if (error instanceof HappyError) {
-    alertActionFailure({ title: readSessionStopFailureTitle(error) ?? title, reason: error.message, code: error.code ?? null, requestId: error.requestId, failureCause: error.failureCause,
+    const holdFailure = readOpenSessionStopHoldFailure(error);
+    alertActionFailure({ title: holdFailure?.title ?? title, reason: holdFailure?.reason ?? error.message, code: error.code ?? null, requestId: error.requestId, failureCause: error.failureCause,
       context: { ...readSafeFailureDetails(error.details),
         ...(error.effectAttempted === undefined ? {} : { effectAttempted: error.effectAttempted }) } });
     return;
@@ -484,12 +486,12 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   const openExecutionRunDraft = useOpenExecutionRunLauncherDraft();
   const commandBridge = useCurrentUiContextCommandBridge();
   const presentationActiveSignal = useLayoutPresentationSignal();
-  const followControllerRef = React.useRef<AbortController | null>(null);
+  const sessionPresentationControllerRef = React.useRef<AbortController | null>(null);
   React.useEffect(() => {
     // Presentation only starts and stops this work: a subscription, so a show/hide renders nothing here.
     const start = (presentationActive: boolean): (() => void) | void => {
       const controller = new AbortController();
-      followControllerRef.current = controller;
+      sessionPresentationControllerRef.current = controller;
       const retirement = props.actionAccountLifetime?.onRetire(() => controller.abort());
       if (!presentationActive) controller.abort();
       return () => { controller.abort(); retirement?.dispose(); };
@@ -1146,7 +1148,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       applyCompanionHeaderIntent();
       return;
     }
-    if (props.onSelectExtraItem?.(actionId) === true) return;
+    if (props.onSelectExtraItem?.(actionId, selection?.anchor) === true) return;
     if (actionId === 'header.reportIssue') {
       fireAndForget((async () => {
         const serverId = sessionServerId ?? '';
@@ -1172,7 +1174,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     if (actionId === 'session.externalSession.backgroundFollow') {
       const nextPolicy = externalSessionFollowPolicy === 'background_follow' ? 'attached_only' : 'background_follow';
       fireAndForget((async () => {
-        const signal = followControllerRef.current?.signal;
+        const signal = sessionPresentationControllerRef.current?.signal;
         if (!externalSessionLink || !signal || signal.aborted) return;
         // One shared operation owner with the External Sessions settings
         // surface: it fences the settlement on the exact link identity and
@@ -1225,6 +1227,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
         input: { toolCalls: toolCallsChoice.toolCalls } }).catch(handleActionError);
     }
     if (manualReadState || handledSessionActionIds.has(actionId)) {
+      const presentationSignal = sessionPresentationControllerRef.current?.signal;
       return (async () => {
         try {
           if (actionId === SESSION_ACTION_RENAME_ID) {
@@ -1280,6 +1283,10 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
               : {}),
           });
         } catch (error) {
+          if (actionId === SESSION_ACTION_STOP_ID && error instanceof HappyError && tryShowSessionStopDaemonUnavailable(error, {
+            onRetry: () => { void select(actionId); },
+            shouldContinue: () => presentationSignal?.aborted === false && organizationActions.isCurrent(),
+          })) return;
           handleActionError(error);
         }
       })();

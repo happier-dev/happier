@@ -36,7 +36,13 @@ const deliveryNodes = [
   ]),
 ];
 
-export const RELEASE_NODES = Object.freeze([...Object.keys(RELEASE_PRODUCTS).flatMap(productNodes), npm, ...deliveryNodes]);
+const localRehearsalNodes = [
+  { id: 'ios:build', product: 'ios', phase: 'build', placement: 'darwin', deps: [], localOnly: true },
+  { id: 'desktop:build', product: 'desktop', phase: 'build', placement: 'darwin', deps: [], localOnly: true },
+];
+
+export const LOCAL_ALPHA_REHEARSAL_PRODUCTS = Object.freeze(localRehearsalNodes.map(({ product }) => product));
+export const RELEASE_NODES = Object.freeze([...Object.keys(RELEASE_PRODUCTS).flatMap(productNodes), npm, ...deliveryNodes, ...localRehearsalNodes]);
 
 export function getReleaseNode(id) {
   const match = RELEASE_NODES.find((node) => node.id === id);
@@ -47,7 +53,8 @@ export function getReleaseNode(id) {
 export function planGraph(admitted) {
   if (!admitted.selected) return [];
   const product = admitted.product ?? 'cli';
-  const nodes = RELEASE_NODES.filter((node) => node.product === product);
+  const nodes = RELEASE_NODES.filter((node) => node.product === product
+    && (!node.localOnly || (admitted.run === 'local' && admitted.environment === 'alpha' && admitted.rehearsal)));
   if (admitted.rehearsal) return nodes.filter(({ phase }) => phase === 'build');
   if (admitted.phase === 'promote') {
     if (!admitted.verifiedImmutable) throw new Error('[release] promotion requires the verified immutable result');

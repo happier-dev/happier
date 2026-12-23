@@ -101,3 +101,15 @@ describe('ManagedMachineControllerError.fromActionFailure', () => {
         });
     });
 });
+
+describe('ManagedMachineControllerError native Action projection', () => {
+    it('preserves a native controller refusal and its closed diagnostics', () => {
+        const phase = 'machines.managed.bootstrap.retry';
+        const error = new ManagedMachineControllerError('vercel_resource_stopped', undefined,
+            { kind: 'managedNative', nativeCause: { httpStatusClass: '4xx' } });
+        const result = error.toActionFailure(phase);
+        expect(result).toMatchObject({ ok: false, errorCode: 'vercel_resource_stopped',
+            failureCause: { phase, errorCode: 'vercel_resource_stopped' },
+            details: { kind: 'managedNative', nativeCause: { httpStatusClass: '4xx' } } });
+    });
+});

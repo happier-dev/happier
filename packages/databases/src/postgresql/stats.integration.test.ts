@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DatabaseContinuationV1Schema, type DatabaseStatsReadV1 } from '@happier-dev/plugin-sdk/database';
 import { compilePostgresqlStatsV1 } from './stats.js';
@@ -10,6 +11,17 @@ import { compilePostgresqlSetupV1, decodePostgresqlSetupV1 } from './setup.js';
 import type { DatabaseStatsNativeRowV1, DatabaseStatsSqlPlanV1 } from '../stats.js';
 
 const binaries = process.env.HAPPIER_DATABASE_STATS_POSTGRES_BIN ?? '';
+
+type PlanNode = Readonly<{
+    'Function Name'?: string;
+    'Actual Loops': number;
+    Plans?: readonly PlanNode[];
+}>;
+
+function functionScans(plan: PlanNode, functionName: string): number {
+    return (plan['Function Name'] === functionName ? plan['Actual Loops'] : 0)
+        + (plan.Plans ?? []).reduce((count, child) => count + functionScans(child, functionName), 0);
+}
 /** Opt in with installed server binaries; uses only its temporary cluster. */
 describe.skipIf(!binaries)('PostgreSQL stats against a real engine', () => {
     let directory = '';
@@ -189,5 +201,79 @@ describe.skipIf(!binaries)('PostgreSQL stats against a real engine', () => {
             { pgStatStatements: { schema: 'public', version: '1.8' } }), 'legacy_stats');
         expect(observation).toMatchObject({ status: 'available', coverage: { status: 'partial', reasons: ['reset_marker_unavailable', 'eviction_possible'] } });
         if (observation.status === 'available' && observation.group === 'statements') expect(observation.data.length).toBeGreaterThan(0);
+    });
+    it('projects index columns only for the selected page and lookahead and returns newly ordered indexes', async () => {
+        const names = Array.from({ length: 60 }, (_, index) => `items_${String(index + 10).padStart(2, '0')}`);
+        psql(`CREATE SCHEMA index_cost;
+            CREATE TABLE index_cost.items (id bigint, value text);
+            ${names.map(name => `CREATE INDEX ${name} ON index_cost.items (value)`).join('; ')}; ANALYZE`);
+        const client = new Client({ host: socket, user: 'postgres', database: 'postgres' });
+        try {
+            await client.connect();
+            const offset = 12;
+            const compiled = compilePostgresqlStatsV1({ kind: 'stats.read', group: 'indexes', selection: {
+                schema: 'index_cost', search: 'items', page: { rows: 4, offset },
+            } });
+            if (compiled.status !== 'compiled') throw new Error(compiled.reason);
+            const { sql, parameters } = compiled.statements[0]!;
+            const read = async (expected: readonly string[]) => {
+                const { rows } = await client.query<{ index_name: string; columns: string[] }>(sql, [...parameters]);
+                expect(rows.map(row => ({ name: row.index_name, columns: row.columns })))
+                    .toEqual(expected.map(name => ({ name, columns: ['value'] })));
+                const { rows: explain } = await client.query<{ 'QUERY PLAN': [{ Plan: PlanNode }] }>(
+                    `EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) ${sql}`, [...parameters],
+                );
+                return functionScans(explain[0]!['QUERY PLAN'][0].Plan, 'unnest');
+            };
+            const original = names.slice(offset, offset + 5);
+            const first = await read(original);
+            const unchanged = await read(original);
+            await client.query('CREATE INDEX items_00 ON index_cost.items (value)');
+            const changed = await read(names.slice(offset - 1, offset + 4));
+            expect([first, unchanged, changed]).toEqual([5, 5, 5]);
+        } finally { await client.end(); }
+    });
+
+    it('projects locks only for the selected activity page and returns a newly acquired lock', async () => {
+        psql('CREATE DATABASE activity_cost');
+        psql('CREATE TABLE dbw_records (id bigint)', 'activity_cost');
+        const sessions: Client[] = [];
+        const connect = async () => {
+            const client = new Client({ host: socket, user: 'postgres', database: 'activity_cost' });
+            sessions.push(client);
+            await client.connect();
+            return client;
+        };
+        try {
+            const admin = await connect();
+            const clients = [];
+            for (let index = 0; index < 24; index++) {
+                const client = await connect();
+                await client.query('BEGIN');
+                await client.query('SELECT id FROM dbw_records');
+                const result = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+                clients.push({ client, pid: result.rows[0]!.pid });
+            }
+            clients.sort((left, right) => left.pid - right.pid);
+            const offset = 12;
+            const requested = clients.slice(offset, offset + 5);
+            const compiled = compilePostgresqlStatsV1({ kind: 'stats.read', group: 'activity', selection: { page: { rows: 4, offset } } });
+            if (compiled.status !== 'compiled') throw new Error(compiled.reason);
+            const { sql, parameters } = compiled.statements[0]!;
+            const read = async (mode: string) => {
+                const { rows } = await admin.query<{ key: string; locks: { relation: string; mode: string; granted: boolean }[] }>(sql, [...parameters]);
+                expect(rows.map(row => Number(row.key))).toEqual(requested.map(row => row.pid));
+                expect(rows[0]?.locks).toContainEqual({ relation: 'dbw_records', mode, granted: true });
+                const { rows: explain } = await admin.query<{ 'QUERY PLAN': [{ Plan: PlanNode }] }>(
+                    `EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) ${sql}`, [...parameters],
+                );
+                return functionScans(explain[0]!['QUERY PLAN'][0].Plan, 'pg_lock_status');
+            };
+            const first = await read('AccessShareLock');
+            const unchanged = await read('AccessShareLock');
+            await requested[0]!.client.query('LOCK TABLE dbw_records IN SHARE MODE');
+            const changed = await read('ShareLock');
+            expect([first, unchanged, changed]).toEqual([5, 5, 5]);
+        } finally { await Promise.all(sessions.map(client => client.end())); }
     });
 });

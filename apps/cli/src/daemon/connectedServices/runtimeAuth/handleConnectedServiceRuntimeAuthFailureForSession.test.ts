@@ -20,6 +20,58 @@ import { RuntimeAuthRecoveryScheduler } from './RuntimeAuthRecoveryScheduler';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
+    it.each([
+        { expiry: 1, withdrawn: false, profileId: 'work', kind: 'refresh_failed', reason: 'access_only_expired' },
+        { expiry: 20_000, withdrawn: true, profileId: 'work', kind: 'auth_expired', reason: 'provider_access_withdrawn' },
+        { expiry: 20_000, withdrawn: false, profileId: 'work', kind: 'auth_expired', reason: null },
+        { expiry: 1, withdrawn: false, profileId: 'other', kind: 'auth_expired', reason: null },
+    ] as const)('settles a scoped Session failure without taking the installed credential ($reason, $profileId)', async ({
+        expiry, withdrawn, profileId, kind, reason,
+    }) => {
+        const sessionId = 'running-scoped-session';
+        const serviceId = 'happier.agent.codex/openai-codex';
+        const credentialRevision = 'csr_abcdefghijklmnopqrstuv';
+        const tracked = {
+            trackingKey: legacyPidSessionTrackingKey(112),
+            pid: 112,
+            startedBy: 'daemon',
+            happySessionId: sessionId,
+            scopedSessionRequester: {
+                attribution: { accountId: 'requester', serverId: 'home', machineId: 'machine', installationId: 'installation' },
+                homeServerIdentityId: 'home',
+            },
+            sessionGrantConnectedAccountAccess: new Map([[serviceId, { profileId: 'work', credentialRevision, expiresAtMs: expiry }]]),
+        };
+        const classification = {
+            kind, serviceId, profileId, expectedCredentialRevision: credentialRevision,
+            source: 'structured_provider_error', resetsAtMs: null, planType: null, rateLimits: null, groupId: null,
+            ...(withdrawn ? { providerAccessWithdrawn: true as const } : {}),
+        } satisfies ConnectedServiceRuntimeFailureClassification;
+        const refreshOwnedCredential = vi.fn(async () => { throw new Error('The installed Account was selected'); });
+        const result = await handleConnectedServiceRuntimeAuthFailureForSession({
+            getChildren: () => [tracked], sessionId, classification, switchCoordinator: null,
+            refreshConnectedServiceCredentialForRuntimeAuthFailure: refreshOwnedCredential,
+            nowMs: () => 10_000,
+        });
+
+        if (reason) {
+            expect(result).toMatchObject({
+                status: 'scoped_access_ended',
+                transcriptEvent: {
+                    type: 'connected-service-runtime-auth-recovery', serviceId, profileId,
+                    terminal: true, reason,
+                    diagnostic: {
+                        code: 'connected_service_credential_reconnect_required', serviceId, profileId,
+                        diagnostics: { reason }, suggestedActions: ['reconnect_profile'],
+                    },
+                },
+            });
+        } else {
+            expect(result).toMatchObject({ status: 'not_classified' });
+        }
+        expect(refreshOwnedCredential).not.toHaveBeenCalled();
+    });
+
     it('rotates through the same provider before dispatching its settled exhaustion to the next provider', async () => {
         const serviceId = 'happier.agent.codex/openai-codex';
         const sessionId = 'pinned-provider-pool-session';

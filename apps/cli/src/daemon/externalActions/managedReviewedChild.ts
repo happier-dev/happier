@@ -97,8 +97,11 @@ export async function invokeAdmittedReviewedChild(input: Readonly<{
   if (!acquired.success) return null;
   const controller = resolveManagedAcquireReviewV1(acquired.data).controller;
   // A preset acquire may omit its controller; Home's admitted continuation then names it.
-  if (acquired.data.selection.homeId !== binding.serverIdentityId || !continuation.controller
-    || controller !== undefined && !sameStrictJsonValue(controller, continuation.controller)) return null;
+  // A controllerless browser/Account-owned acquire has no controller in either input or continuation
+  // and must carry its own requester-owned review.
+  if (acquired.data.selection.homeId !== binding.serverIdentityId
+    || (!continuation.controller && (!input.requesterOwnedReview || controller !== undefined))
+    || (continuation.controller !== undefined && controller !== undefined && !sameStrictJsonValue(controller, continuation.controller))) return null;
   if (!readRequesterAccountActionContext(context.externalActionExecutionAuthorization)) return null;
   // Home admitted this creation's exact controller and guest; the opened codec
   // binds their signed continuation and original requester. Controller custody

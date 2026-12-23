@@ -164,5 +164,6 @@
   "plugins.linear.activity.label": "Commenti su questo issue di Linear",
   "plugins.linear.activity.empty.description": "Qui compaiono i commenti a questo issue in Linear.",
   "plugins.linear.activity.more": "Mostra altri commenti",
-  "plugins.linear.activity.refresh": "Rileggi i commenti da Linear"
+  "plugins.linear.activity.refresh": "Rileggi i commenti da Linear",
+  "plugins.linear.actions.linear.list-issue-subjects": "Elenca i titoli dei ticket Linear"
 }

@@ -15,6 +15,9 @@ export type ActionCliPresentationContext = Readonly<{
   callerInput: Readonly<Record<string, unknown>>;
 }>; 
 
+/** What a result classifier may read: the executed Action, never argv or the compiled command. */
+export type ActionCliClassificationContext = Readonly<{ actionId: ActionId }>;
+
 export type ActionCliFailure = CliActionFailure;
 
 /**
@@ -37,7 +40,7 @@ export type ActionCliPresentation = Readonly<{
    */
   classifyResult?: (
     payload: unknown,
-    context: ActionCliPresentationContext,
+    context: ActionCliClassificationContext,
   ) => ActionCliFailure | null;
   /** Returns true when it fully presented the payload. */
   presentSuccess?: (
@@ -70,6 +73,20 @@ async function loadWorkflowAuthoringPresentation(): Promise<ActionCliPresentatio
       if (result.status === 'refused') return { errorCode: result.reason, details: result };
       if (result.status === 'unavailable') return { errorCode: result.status, details: result };
       return null;
+    },
+  };
+}
+
+async function loadProjectOpenPresentation(): Promise<ActionCliPresentation> {
+  const { OpenProjectResultV1Schema, projectOpenProjectRefusalV1, readProjectOpenRefusalGuidanceV1 } =
+    await import('@happier-dev/protocol/projects/openProjectV1');
+  const { normalizeActionExecuteResult } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
+  return {
+    classifyResult: (payload) => {
+      const { data } = OpenProjectResultV1Schema.safeParse(payload);
+      if (data?.kind !== 'refused' || !readProjectOpenRefusalGuidanceV1(data.code)) return null;
+      const failure = normalizeActionExecuteResult(projectOpenProjectRefusalV1(data));
+      return failure.ok ? null : failure;
     },
   };
 }
@@ -118,6 +135,7 @@ const PRESENTATION_LOADERS: Partial<Record<ActionId, () => Promise<ActionCliPres
   'localServices.actions.forget': async () => (await import('./localServicesPresentation')).LOCAL_SERVICES_PRESENTATION,
   'localServices.actions.stopManaged': async () => (await import('./localServicesPresentation')).LOCAL_SERVICES_PRESENTATION,
   'localServices.actions.restartManaged': async () => (await import('./localServicesPresentation')).LOCAL_SERVICES_PRESENTATION,
+  'projects.open': loadProjectOpenPresentation,
   'localServices.actions.terminateDetected': async () => (await import('./localServicesPresentation')).LOCAL_SERVICES_PRESENTATION,
   'projects.execution.output.read': async () => (
     await import('./outputPresentation')
@@ -238,6 +256,15 @@ export async function loadActionCliPresentation(
 ): Promise<ActionCliPresentation | null> {
   const loader = PRESENTATION_LOADERS[actionId];
   return loader ? await loader() : null;
+}
+
+/**
+ * The one CLI demotion of a refused, failed or unknown outcome that an Action
+ * returns as successful output. Friendly commands and `actions invoke` both
+ * consume it, so neither prints success or exits zero for such a payload.
+ */
+export async function classifyActionCliResult(actionId: ActionId, payload: unknown): Promise<ActionCliFailure | null> {
+  return (await loadActionCliPresentation(actionId))?.classifyResult?.(payload, { actionId }) ?? null;
 }
 
 /** Human output only: the Action already ran, so this never changes its result or exit code. */

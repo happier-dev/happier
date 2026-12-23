@@ -8,7 +8,7 @@ import type { CloudDesignPreviewPublicationCreateV1, CloudDesignPreviewPublicati
 
 import { acquireArtifactPublicationLocksInTx } from '@/app/artifacts/artifactAccessService';
 import { captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobsAfterCommit, cleanupRejectedArtifactBlobUploads,
-    discardArtifactBlobCandidate, prepareArtifactBlobCandidate, storeArtifactBlobCandidate,
+    discardArtifactBlobCandidate, prepareArtifactBlobCandidate, readArtifactBlob, storeArtifactBlobCandidate,
     type PreparedArtifactBlobWrite } from '@/app/artifacts/artifactBlobService';
 import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
 import { deriveArtifactUpdateOperationKey } from '@/app/artifacts/artifactMutationHttpResponse';
@@ -40,13 +40,15 @@ function cloudDesignShareWhere(userId: string, shareId?: string) {
 }
 
 /** All Directory operations address an independently admitted publication of this exact Account. */
-export async function readCloudDesignPublicationInTx(tx: Tx, input: PublicationAddress & { shareId?: string }, includeHeader = false) {
+export async function readCloudDesignPublicationInTx(tx: Tx, input: PublicationAddress & { shareId?: string },
+    includeHeader = false, includeBody = false, includeCurrentBlob = false) {
     return await tx.publicSessionShare.findFirst({ where: {
         ...cloudDesignShareWhere(input.userId, input.shareId),
         artifactId: input.artifactId,
         artifact: { ...artifactVisibleWhere, accountId: input.userId, kind: storedDesignPreviewKind },
     }, include: {
-        artifact: { select: { headerVersion: true, bodyVersion: true, dataEncryptionKey: true, header: includeHeader } },
+        artifact: { select: { headerVersion: true, bodyVersion: true, dataEncryptionKey: true,
+            header: includeHeader, body: includeBody, currentBlobId: includeCurrentBlob } },
         reviewDiscussion: { select: { dataEncryptionKey: true } },
     } });
 }
@@ -110,13 +112,30 @@ async function discardPublicationBlob(prepared: PreparedArtifactBlobWrite | unde
     }
 }
 
-export async function getCloudDesignPublication(input: PublicationAddress & Readonly<{ configEnv: NodeJS.ProcessEnv }>) {
-    return await inReadSnapshot(async tx => {
-        const publication = await readCloudDesignPublicationInTx(tx, input, true);
+export async function getCloudDesignPublication(input: PublicationAddress & Readonly<{
+    configEnv: NodeJS.ProcessEnv; includeBody?: boolean; previewBodyVersion?: number;
+}>) {
+    const preview = input.previewBodyVersion !== undefined;
+    const includeBody = preview || input.includeBody === true;
+    const captured = await inReadSnapshot(async tx => {
+        const publication = await readCloudDesignPublicationInTx(tx, input, true, includeBody, preview);
         if (!publication?.artifact) return unavailable();
+        if (preview && publication.artifact.bodyVersion !== input.previewBodyVersion) return fail('version-mismatch');
         const result = projectPublication(publication.artifact, publication, publication.reviewDiscussion?.dataEncryptionKey, input.configEnv);
-        return result.ok ? { ...result, value: { ...result.value, header: privacyKit.encodeBase64(publication.artifact.header) } } : result;
+        if (!result.ok) return result;
+        return { ...result, blobId: preview ? publication.artifact.currentBlobId : null,
+            value: { ...result.value, header: privacyKit.encodeBase64(publication.artifact.header),
+                ...(includeBody ? { body: privacyKit.encodeBase64(publication.artifact.body) } : {}) },
+        };
     });
+    if (!captured.ok) return captured;
+    const { blobId, value } = captured;
+    if (!blobId) return { ok: true as const, value };
+    const blob = await readArtifactBlob({ actorAccountId: input.userId, artifactId: input.artifactId,
+        blobId, bodyVersion: value.bodyVersion });
+    if (!blob.ok) return blob.error === 'artifact_not_found' ? unavailable() : fail(blob.error);
+    if (blob.value.content.t !== 'encrypted') return fail('artifact_content_unavailable');
+    return { ok: true as const, value: { ...value, blob: { blobId: blob.value.blobId, content: blob.value.content } } };
 }
 
 export async function publishCloudDesignPreview(input: PublicationContext, request: CloudDesignPreviewPublicationCreateV1) {

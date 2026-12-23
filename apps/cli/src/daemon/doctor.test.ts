@@ -35,6 +35,16 @@ describe('classifyHappyProcess', () => {
     })).toMatchObject({ type: 'daemon' });
   });
 
+  it('recognizes the retained source Session and daemon when Linux reports node-MainThread', () => {
+    const process = { pid: 123, name: 'node-MainThread' };
+    const runtime = '/usr/bin/node --conditions=happier-source --import /repo/packages/cli-common/registerSourceRuntime.mjs';
+    const cli = `${runtime} /repo/apps/cli/src/index.mjs`;
+
+    expect(classifyHappyProcess({ ...process, cmd: `${cli} opencode` })).toMatchObject({ type: 'user-session' });
+    expect(classifyHappyProcess({ ...process, cmd: `${cli} daemon start-sync` })).toMatchObject({ type: 'daemon' });
+    expect(classifyHappyProcess({ ...process, cmd: `${runtime} /repo/apps/other/src/index.mjs opencode` })).toBeNull();
+  });
+
   it.each(['/repo/apps/other/src/index.mjs', '/repo/apps/cli/src/index.mjs.extra'])('rejects unrelated built entrypoints %s', entrypoint => {
     expect(classifyHappyProcess({ pid: 123, name: 'node', cmd: `node ${entrypoint} --started-by daemon` })).toBeNull();
   });

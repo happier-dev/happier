@@ -40,6 +40,7 @@ import type {
   AgentSessionSendResult,
   AgentSessionOpenRequest,
   AgentSessionHostServices,
+  AgentSessionInputFilesService,
   AgentSessionRuntime,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -78,8 +79,8 @@ import {
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 import { DefaultTransport } from '@/agent/transport';
 import { DEFAULT_IDLE_TIMEOUT_MS } from '@/agent/acp/sessionUpdateHandlers';
-import { carryHolderReplayRange, getHolderReplayRecord, setHolderReplayCommit, type HolderReplayCommit } from '@/subprocess/supervision/sessionHolderReplayPosition';
-import { createAgentSessionRuntimeEventStream } from '@/agent/runtime/session/events/agentSessionRuntimeEventStream';
+import { carryHolderReplayRange, getHolderReplayRecord, setHolderReplayCommit, type HolderReplayCommit } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
+import { createAgentSessionRuntimeEventStream } from '@happier-dev/agent-session-host/agentSessionRuntimeEventStream';
 import type { AcpReplayHistorySessionClient, AcpReplaySidechainSessionClient } from '@/agent/acp/sessionClient';
 import { createAcpTransportHandlerFromDefinition } from '@/agent/acp/runtime/definition/transport';
 import { appendAcpPermissionModeArgs } from '@/agent/acp/runtime/definition/launch';
@@ -102,7 +103,7 @@ import { buildAcpToolNameResolverInput, createAcpToolIdentity } from '@/agent/ac
 import { canonicalizeToolNameV2 } from '@/agent/tools/normalization';
 import { importAcpReplayHistoryV1 } from '@/agent/acp/history/importAcpReplayHistory';
 import { createAcpRewindControl } from '@/agent/acp/history/createAcpRewindControl';
-import { resolveAgentSessionRollbackControl } from '@/agent/runtime/registry/engineRegistry/agentSessionRollbackControl';
+import { resolveAgentSessionRollbackControl } from '@happier-dev/agent-session-host/agentSessionRollbackControl';
 import {
   isNamespacedAcpExtensionMethod,
   requestAcpHistoryExtension,
@@ -130,7 +131,7 @@ import { createAgentInputFilesService } from '@/session/attachments/createAgentI
 import { createPublicAcpPreAcknowledgementBuffer } from './publicAcpPreAcknowledgementBuffer';
 import { deliverAcpSteer, observeAcpSteerReceipt, prepareAcpSteer } from './deliverAcpSteer';
 import { createAcpToolUpdatePolicy } from './acpToolUpdatePolicy';
-import { projectAcpCompletedChildReplay, projectAcpOutputDiagnostic, projectAcpSessionUpdate, projectAcpTerminalEvidence, projectAcpToolChildObservations, publishAcpSessionUpdateDiagnostic, readAcpSessionRetryEvidence, type AcpSessionDiagnosticPublisher } from './sessionUpdateProjection';
+import { projectAcpCompletedChildReplay, projectAcpOutputDiagnostic, projectAcpOutputFailureNotice, projectAcpSessionUpdate, projectAcpTerminalEvidence, projectAcpToolChildObservations, publishAcpSessionUpdateDiagnostic, readAcpSessionRetryEvidence, type AcpSessionDiagnosticPublisher } from './sessionUpdateProjection';
 import { createAcpNativeChildActivity } from './nativeChildActivity';
 import { readAcpRequestErrorCode } from '@/agent/acp/withRetry';
 import { buildUsageObservedMeasurementFromTokenCountMessage } from '../tokenCountForwarding';
@@ -157,6 +158,8 @@ export type PublicAcpComposerDependencies = Readonly<{
   nativeLaunch?: NonNullable<Parameters<ExecService['spawn']>[1]>['nativeLaunch'];
   interactions: PluginCurrentSessionInteractionsService;
   media: SessionMediaService;
+  /** The Run's own image reader. A Session reads its attachments from its directory. */
+  inputFiles?: AgentSessionInputFilesService;
   models: AgentSessionHostServices['models'];
   modes: AgentSessionHostServices['modes'];
   transcripts?: AcpSessionDiagnosticPublisher;
@@ -275,6 +278,9 @@ type AcpTransportTermination =
 export type PublicAcpHostLaunchResolver = (
   request: Readonly<Pick<AgentSessionOpenRequest, 'cwd' | 'launchEnvironment'>>,
 ) => PublicAcpHostLaunch | Promise<PublicAcpHostLaunch>;
+type ProjectedBackendMessage = AgentMessage & Readonly<{
+  sessionUpdateProjection?: ReturnType<typeof projectAcpSessionUpdate>;
+}>;
 type ActiveTurn = {
   turnId: string;
   /** Absent for a turn adopted from a crashed runner: its input was admitted there. */
@@ -289,6 +295,7 @@ type ActiveTurn = {
   /** Settles once a host prompt's submission is settled, after its pre-acknowledgement output is admitted. */
   submissionSettlement?: Promise<void>;
   assistantSegmentText: string;
+  outputFailureNotice?: Readonly<{ message: ProjectedBackendMessage; text: string; diagnostic: PluginDiagnosticData }>;
   /** The whole turn's assistant output, across steers and tool calls, for the output-diagnostic projector. */
   assistantTurnText: string;
   /** Continuations sent for a transient failure of this turn (`resolveRecoverableTurnFailureRetryDecision` budget). */
@@ -679,6 +686,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }
   };
   let describeExternalTranscriptSource: ReturnType<NonNullable<AgentAcpRuntimeOptions['prepareExternalTranscriptSource']>>;
+  const historyFork = options.definition?.history?.fork;
+  let selectedForkEnvironment: Readonly<Record<string, string>> | undefined;
   let launch: PublicAcpResolvedTransport & Readonly<{ cwd?: string; launcherCwd?: string; hostFinalizedLaunch?: true;
     windowsVerbatimArguments?: boolean; stdinPreamble?: HostAuthorizedPluginExecLaunch['stdinPreamble'] }> = resolvedLaunch;
   try {
@@ -762,13 +771,23 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         windowsVerbatimArguments: finalized.windowsVerbatimArguments,
       });
     }
-    if (launch.kind === 'stdio' && options.prepareExternalTranscriptSource) {
-      describeExternalTranscriptSource = options.prepareExternalTranscriptSource({
-        cwd: launch.cwd ?? request.cwd,
-        environment: launch.hostFinalizedLaunch ? launch.env : buildScopedProcessEnv({
-          baseEnv: processEnv, explicitEnv: launch.env, unsetEnvKeys: launch.unsetEnv,
-        }),
+    const selectedForkKeys = historyFork?.kind === 'selectedOperation' && launch.kind === 'stdio' && !launch.stdinPreamble
+      ? historyFork.launchEnvironmentKeys
+      : undefined;
+    if (launch.kind === 'stdio' && (options.prepareExternalTranscriptSource || selectedForkKeys)) {
+      const environment = launch.hostFinalizedLaunch ? launch.env : buildScopedProcessEnv({
+        baseEnv: processEnv, explicitEnv: launch.env, unsetEnvKeys: launch.unsetEnv,
       });
+      describeExternalTranscriptSource = options.prepareExternalTranscriptSource?.({ cwd: launch.cwd ?? request.cwd, environment });
+      if (selectedForkKeys) {
+        const permittedKeys = new Set(selectedForkKeys);
+        const selected: Record<string, string> = {};
+        for (const [key, value] of Object.entries(environment)) {
+          const name = process.platform === 'win32' ? key.toUpperCase() : key;
+          if (permittedKeys.has(name)) selected[name] = value;
+        }
+        selectedForkEnvironment = Object.freeze(selected);
+      }
     }
     const skillsFlag = options.skillsPluginDirectoryFlag;
     const pluginRoot = request.skills?.pluginRoot;
@@ -847,9 +866,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     observed: ReturnType<typeof observeAcpSteerReceipt>;
   }>;
   const nativeSteerReceipts = new WeakMap<ActiveTurn, Set<NativeSteerReceipt>>();
-  type ProjectedBackendMessage = (AgentMessage & Readonly<{
-    sessionUpdateProjection?: ReturnType<typeof projectAcpSessionUpdate>;
-  }>);
   let bufferedMessages: AgentSessionPreAdmissionBuffer<ProjectedBackendMessage> | null = null;
   let bufferedMessageFailure: Exclude<AgentSessionPreAdmissionBufferResult, { status: 'accepted' }> | null = null;
   const readBufferedMessageFailure = () => bufferedMessageFailure;
@@ -898,27 +914,30 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const steering = options.definition?.delivery;
   const providerSteer = steering?.steer;
   let inFlightSteerSupported = false;
-  const historyFork = options.definition?.history?.fork;
   const forkCommand = options.definition?.history?.forkCommand;
-  const isHistoryForkSupported = (hasTarget = false) => {
+  type SelectedForkTarget = NonNullable<Extract<AgentSessionOpenRequest, { kind: 'fork' }>['source']['target']>;
+  const prepareHistoryFork = (target?: SelectedForkTarget | true) => {
     const capabilities = backend.getNegotiatedSessionCapabilities();
     if (forkCommand) {
       const canAdopt = forkCommand.childSessionMethod === 'resume' ? capabilities.resumeSession : capabilities.loadSession;
-      return !hasTarget && transport.kind === 'stdio' && dependencies.exec !== undefined && canAdopt;
+      return !target && transport.kind === 'stdio' && dependencies.exec !== undefined && canAdopt;
     }
-    if (historyFork?.kind === 'standardMetadata') {
-      const version = backend.getNegotiatedAgentVersion();
-      return capabilities.forkSession && (!hasTarget || (
-        capabilities.loadSession
-        && semver.satisfies(version ?? '', `>=${historyFork.minimumAgentVersion}`)
-      ));
+    if (historyFork?.kind) {
+      if (!capabilities.forkSession) return false;
+      if (!target) return true;
+      if (!capabilities.loadSession || !semver.satisfies(backend.getNegotiatedAgentVersion() ?? '', `>=${historyFork.minimumAgentVersion}`)) {
+        return false;
+      }
+      if (historyFork.kind === 'standardMetadata') return true;
+      if (selectedForkEnvironment === undefined) return false;
+      return target === true ? true : { operation: historyFork, target, environment: selectedForkEnvironment };
     }
-    if (!historyFork || (hasTarget && historyFork.fromMessage === false)) return false;
+    if (!historyFork || (target && historyFork.fromMessage === false)) return false;
     if (historyFork.resumeSource && !capabilities.resumeSession) return false;
     const supportsTarget = historyFork.supportsNegotiatedTarget;
     if (!supportsTarget) return true;
     return capabilities.forkSession && capabilities.loadSession
-      && (!hasTarget || supportsTarget(backend.getAgentCapabilities()));
+      && (!target || supportsTarget(backend.getAgentCapabilities()));
   };
   let publishTail: Promise<void> = Promise.resolve();
   let disposePromise: Promise<void> | null = null;
@@ -1024,6 +1043,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     });
   };
 
+  const sessionUpdates = options.definition?.sessionUpdates;
+  const outputFailureCodec = sessionUpdates?.projectOutputFailureNotice ? sessionUpdates : undefined;
   const usageLimitDeclaration = options.definition?.usageLimitDiagnostic;
   const usageLimitPattern = usageLimitDeclaration ? new RegExp(usageLimitDeclaration.pattern, 'u') : null;
   const selectedAccounts = readConnectedServiceChildSelectionsFromEnv(request.launchEnvironment?.values ?? {});
@@ -1052,10 +1073,20 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     return projectAcpOutputDiagnostic(options.definition?.sessionUpdates, turn.assistantSegmentText,
       { providerSessionId, turnText: turn.assistantTurnText, ...(stopReason ? { stopReason } : {}) });
   };
+  const flushOutputFailureNotice = (turn: ActiveTurn) => {
+    const notice = turn.outputFailureNotice;
+    if (!notice) return;
+    turn.outputFailureNotice = undefined;
+    publish({ kind: 'message-delta', turnId: turn.turnId, channel: 'assistant', text: notice.text }, notice.message);
+  };
   /** The Agent's verdict on a turn it answered (completed or refused): null when the turn succeeded. */
-  const classifyAnsweredTurnFailure = (turn: ActiveTurn, outcome: AcpTurnOutcome | null) =>
-    outcome?.kind === 'completed' || outcome?.kind === 'refused' || !outcome
+  const classifyAnsweredTurnFailure = (turn: ActiveTurn, outcome: AcpTurnOutcome | null) => {
+    if (outcome?.kind === 'completed' && outcome.stopReason === 'end_turn' && turn.outputFailureNotice) {
+      return outcome.diagnostic ?? turn.outputFailureNotice.diagnostic;
+    }
+    return outcome?.kind === 'completed' || outcome?.kind === 'refused' || !outcome
       ? outcome?.diagnostic ?? classifyDeclaredOutputDiagnostic(turn, outcome?.stopReason) : null;
+  };
   /**
    * Continue, once, a turn the Agent answered with a failure it marks `turnFailureContinuation`
    * (transient after the model had answered); the backend keeps the turn open meanwhile. The turn
@@ -1256,7 +1287,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const readProviderInputText = (text: string): string => ('runId' in request
     ? makeHappierAuthoredPromptTextInert(text, dependencies.agentId as AgentId)
     : text);
-  const inputFiles = createAgentInputFilesService({
+  const inputFiles = dependencies.inputFiles ?? createAgentInputFilesService({
     directory: request.cwd,
     sessionId: 'sessionId' in request ? request.sessionId : undefined,
     signal: dependencies.signal,
@@ -1370,15 +1401,21 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   };
   const emitBackendMessage = async (message: ProjectedBackendMessage, turn: ActiveTurn): Promise<void> => {
     const turnId = turn.turnId;
+    if (turn.outputFailureNotice && (message.type === 'model-output' || message.type === 'tool-call'
+      || message.type === 'tool-result' || message.type === 'fs-edit')) flushOutputFailureNotice(turn);
     switch (message.type) {
       case 'model-output': {
         const text = message.textDelta ?? message.fullText ?? '';
-        if (usageLimitDeclaration || options.definition?.sessionUpdates?.projectOutputDiagnostic) {
+        const notice = outputFailureCodec && text && !turn.assistantSegmentText
+          ? projectAcpOutputFailureNotice(outputFailureCodec, text) : null;
+        if (usageLimitDeclaration || outputFailureCodec || sessionUpdates?.projectOutputDiagnostic) {
           turn.assistantSegmentText += text;
           turn.assistantTurnText += text;
           turn.lastModelOutputText = text;
         }
-        if (text) publish({ kind: 'message-delta', turnId, channel: 'assistant', text }, message);
+        // Only the native end_turn can confirm that this was a standalone failure notice.
+        if (notice) turn.outputFailureNotice = { message, text, diagnostic: notice };
+        else if (text) publish({ kind: 'message-delta', turnId, channel: 'assistant', text }, message);
         return;
       }
       case 'native-subagent-chunk':
@@ -1555,8 +1592,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         const verdict = answeredVerdict?.turn === current && answeredVerdict.outcome === outcome ? answeredVerdict : null;
         answeredVerdict = null;
         const failure = current.cancelCause ? null : verdict ? verdict.failure : classifyAnsweredTurnFailure(current, outcome);
+        const notice = current.outputFailureNotice;
+        const consumedNotice = failure === notice?.diagnostic ? notice : undefined;
+        if (!consumedNotice) flushOutputFailureNotice(current);
         if (failure) {
-          publish({ kind: 'turn-failed', turnId: turn.turnId, diagnostic: failure });
+          publish({ kind: 'turn-failed', turnId: turn.turnId, diagnostic: failure }, consumedNotice?.message);
         } else if (outcome?.kind === 'aborted') {
           publish({
             kind: 'turn-cancelled',
@@ -1612,6 +1652,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         await drainPendingPublications();
         const current = activeTurn;
         if (!current || current.turnId !== turn.turnId || disposed || runtimeEnded) return;
+        flushOutputFailureNotice(current);
         publish({
           kind: current.cancelCause || (error instanceof Error && error.name === 'AbortError') ? 'turn-cancelled' : 'turn-failed',
           turnId: turn.turnId,
@@ -2497,22 +2538,18 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
       const configOptionsState = backend.getSessionConfigOptionsState();
       const priorModelState = backend.getSessionModelState();
-      // ACP configuration is admitted only from the Agent's current advertised
-      // catalog. A null catalog means the Agent has not made an advertisement,
-      // so retain legacy pass-through behavior; an observed catalog is positive
-      // authority and unknown ids must not reach session/set_config_option.
-      const advertisedOptionIds = resolveAdvertisedSessionConfigOptionIds(configOptionsState, priorModelState);
       // Old selections must never overwrite the native policy when opening a retained Session.
-      const applicableOptions = changedOptions.filter(([id, value]) => id !== readOnlyPermissionModeConfigOptionId && value.value !== null
-        && (advertisedOptionIds === null || advertisedOptionIds.has(id)));
+      const requestedOptions = changedOptions.filter(([id, value]) => (
+        id !== readOnlyPermissionModeConfigOptionId && value.value !== null
+      ));
       const scopedOptionIds = new Set(priorModelState?.availableModels
         .find(model => model.id === priorModelState.currentModelId)?.modelOptions?.map(option => option.id));
-      const standaloneOptionIds = new Set(backend.getSessionConfigOptionsState()
+      const standaloneOptionIds = new Set(configOptionsState
         ?.filter(option => !scopedOptionIds.has(option.id)).map(option => option.id));
       // Standalone settings can scope the model catalog. Consume their accepted
       // snapshots before selecting the model and applying its advertised controls.
       // Remaining options always stay strictly sequential (agent-owned order/reset semantics).
-      for (const [id, value] of applicableOptions) {
+      for (const [id, value] of requestedOptions) {
         if (!standaloneOptionIds.has(id)) continue;
         applyOptions?.signal?.throwIfAborted();
         await applyAcpRuntimeSessionConfigOption(controlContext, id, value.value);
@@ -2536,6 +2573,13 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
 
       const modelState = backend.getSessionModelState();
+      // Selecting a model can advertise configuration options absent from the previous catalog.
+      // Preserve legacy pass-through only when the Agent has not advertised a catalog.
+      const nativeOptions = backend.getSessionConfigOptionsState();
+      const advertisedOptionIds = resolveAdvertisedSessionConfigOptionIds(nativeOptions, modelState);
+      const applicableOptions = requestedOptions.filter(([id]) => (
+        standaloneOptionIds.has(id) || advertisedOptionIds === null || advertisedOptionIds.has(id)
+      ));
       const targetModelId = modelState?.currentModelId
         ?? (modelChanged ? update.model.value : previous?.model.value)
         ?? null;
@@ -2545,7 +2589,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       const projectedOptionUpdates = [];
       let projectionModel = targetModel;
       for (const [id, value] of applicableOptions) {
-        if (standaloneOptionIds.has(id)) continue;
+        // Native controls take precedence over a plugin's legacy model projection.
+        if (standaloneOptionIds.has(id) || nativeOptions?.some((option) => option.id === id)) continue;
         if (
           (!options.definition?.models?.projectUpdate
             && !awaitableAdapter.projectUpdate)
@@ -2685,7 +2730,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     } : {}),
     get runtimeCapabilities() {
       const capabilities = backend.getNegotiatedSessionCapabilities();
-      const historyForkSupported = isHistoryForkSupported();
+      const historyForkSupported = prepareHistoryFork();
       return {
         localControl: null,
         rollbackModes: conversationRollback?.supportedModes ?? [],
@@ -2697,7 +2742,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             conversation: (historyFork || forkCommand ? historyForkSupported : capabilities.forkSession)
               ? 'supported'
               : 'unsupported',
-            fromMessage: isHistoryForkSupported(true) ? 'supported' : 'unsupported',
+            fromMessage: prepareHistoryFork(true) ? 'supported' : 'unsupported',
             protocol: 'acp',
           },
           sessionRollback: {
@@ -3228,17 +3273,39 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           cwd: request.cwd,
         });
       }
-      if (forkCommand || fork?.kind === 'standardMetadata' || fork?.supportsNegotiatedTarget || fork?.resumeSource) {
+      if (forkCommand || fork?.kind || fork?.supportsNegotiatedTarget || fork?.resumeSource) {
         await backend.initializeForSessionOperation();
         assertComposerCurrent(dependencies);
       }
-      if (!isHistoryForkSupported(request.source.target !== undefined)) {
+      const preparedFork = prepareHistoryFork(request.source.target);
+      if (!preparedFork) {
         throw new PluginError({
           code: 'agent_session_fork_unavailable',
           message: 'The ACP peer did not negotiate support for the requested native fork.',
           retryable: false,
           effectAttempted: false,
         });
+      }
+      if (preparedFork !== true) {
+        const childSessionId = await preparedFork.operation.requestSelected({
+          sourceProviderSessionId: request.source.providerSessionId,
+          sourceCwd: request.source.cwd,
+          newCwd: request.cwd,
+          providerCheckpoint: preparedFork.target.providerCheckpoint,
+          environment: preparedFork.environment,
+          signal: dependencies.signal,
+          nativeLaunch: dependencies.nativeLaunch,
+        });
+        assertComposerCurrent(dependencies);
+        return await backend.loadExtensionForkSession({
+          sourceSessionId: request.source.providerSessionId,
+          childSessionId,
+          forkResponse: null,
+          childSessionMethod: 'load',
+        });
+      }
+      if (fork?.kind === 'selectedOperation') {
+        return await backend.forkSession({ sessionId: request.source.providerSessionId, cwd: request.cwd });
       }
       if (fork?.kind === 'standardMetadata') {
         const target = request.source.target;

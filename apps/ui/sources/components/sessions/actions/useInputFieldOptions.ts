@@ -108,6 +108,7 @@ export function useInputFieldOptions(params: Readonly<{
     machineId?: string | null;
     /** Explicit selection for plugin field reads on the Home. Requires its Account lifetime. */
     hostedDeploymentTarget?: Omit<HostedDeploymentTargetOptionsInput, 'serverId' | 'fields' | 'fieldPath' | 'query' | 'cursor'>;
+    readHostedDeploymentOptions?: InputOptionsRead['readHostedDeploymentOptions'];
     sessionId?: string | null;
     serverId?: string | null;
     /** Admitted type producers; a union has no single machine to lend to every field. */
@@ -236,7 +237,9 @@ export function useInputFieldOptions(params: Readonly<{
                 ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
                 draftInput: { ...projectInputOptionsDependencies(request.draftInput ?? {}, request.consumer, request.actionId, request.field.optionsDraftDependencies),
                     ...(requestMachineId ? { machineId: requestMachineId } : {}),
-                    ...(requestSessionId === undefined ? {} : { sessionId: requestSessionId }) },
+                    // No ambient Session (null) never erases the Session the person chose in the form.
+                    ...(requestSessionId === undefined || (requestSessionId === null && typeof request.draftInput?.sessionId === 'string')
+                        ? {} : { sessionId: requestSessionId }) },
             };
             if (request.field.inputType && 'pluginId' in request.field.inputType) fieldTargets[request.field.path] = {
                 machineId: requestMachineId ?? pickerRelays[index] ?? null, ...(serverId ? { serverId } : {}),
@@ -256,7 +259,7 @@ export function useInputFieldOptions(params: Readonly<{
             const key = JSON.stringify([input, context, params.accountLifetime?.revision, producer, hostedDeploymentTarget]);
             reads.set(key, { key, input, context, initialCallerContext: params.initialCallerContext,
                 ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }),
-                ...(hostedDeploymentTarget ? { hostedDeploymentTarget } : {}),
+                ...(hostedDeploymentTarget ? { hostedDeploymentTarget, readHostedDeploymentOptions: params.readHostedDeploymentOptions } : {}),
                 ...(hostedTarget && (!hostedDeploymentTarget || !params.accountLifetime)
                     ? { unavailableReasonCode: 'action_account_scope_changed' }
                     : producer?.unavailableReasonCode ? { unavailableReasonCode: producer.unavailableReasonCode } : {}),
@@ -283,7 +286,7 @@ export function useInputFieldOptions(params: Readonly<{
             defaultContexts,
             fieldTargets,
         };
-    }, [signature, params.accountLifetime, params.retentionOwner, params.refreshKey, params.initialCallerContext, params.declaredInputTypes]);
+    }, [signature, params.accountLifetime, params.retentionOwner, params.refreshKey, params.initialCallerContext, params.declaredInputTypes, params.readHostedDeploymentOptions]);
     const accountReads = useInputOptionsReadGroup(accountReadsList, params.refreshKey, params.accountLifetime, params.retentionOwner);
     const machineReads = useInputOptionsReadGroup(machineReadsList, params.refreshKey, params.accountLifetime, params.retentionOwner);
     const snapshot = React.useMemo(() => {

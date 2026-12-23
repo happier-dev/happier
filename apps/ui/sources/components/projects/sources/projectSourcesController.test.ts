@@ -89,6 +89,38 @@ describe('Project Sources controller through Source Actions', () => {
             unsubscribe.forEach(stop => stop()); account.dispose(); team.dispose(); catalog.dispose();
         }
     });
+    it('saves an admitted Team Source audience with one request after the Source is opened', async () => {
+        let current: ProjectSourceV1 = { ...source(), owner: { kind: 'team', teamId: 'team-a' } };
+        const requests: string[] = [];
+        const audience: ProjectSourceV1['audience'] = [{ principal: { kind: 'team', teamId: 'team-b' }, level: 'view' }];
+        const request: ServerFetch = async (path, init) => {
+            requests.push(`${init?.method ?? 'GET'} ${new URL(path, 'https://home.test').pathname}`);
+            if (init?.method === 'PATCH') {
+                const update = ProjectSourcesUpdateInputV1Schema.parse(JSON.parse(String(init.body)));
+                expect(update).toMatchObject({ serverId: scope.serverId, sourceId: current.id,
+                    expectedRevision: 1, patch: { audience } });
+                current = { ...current, revision: 2, audience: update.patch.audience ?? [] };
+            }
+            return answer({ ok: true, source: current });
+        };
+        const controller = harness(request);
+        try {
+            await controller.select(current.id);
+            expect(controller.getSnapshot().current).toMatchObject({ revision: 1, owner: current.owner });
+            requests.length = 0;
+            controller.edit({ audience });
+            expect(await controller.save()).toMatchObject({ revision: 2, audience });
+            const saveRequests = requests.splice(0);
+            const reopened = harness(request);
+            try {
+                await reopened.select(current.id);
+                expect(reopened.getSnapshot()).toMatchObject({ detailStatus: 'ready', current: { revision: 2, audience } });
+                expect(requests).toEqual(['GET /v1/projects/sources/source-a']);
+            } finally { reopened.dispose(); }
+            expect(saveRequests).toEqual(['PATCH /v1/projects/sources/source-a']);
+        } finally { controller.dispose(); }
+    });
+
     it('persists an explicitly cleared repository through the canonical null patch', async () => {
         let current: ProjectSourceV1 = source();
         const updates: unknown[] = [];

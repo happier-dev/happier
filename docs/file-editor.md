@@ -74,8 +74,7 @@ meaning, including 0.2-written preferences. No stored Account value is migrated.
 
 `resolveCodeLinesSyntaxHighlightingMode` keeps advanced tokenization web-only
 and falls back to simple on native or when the advanced feature is disabled.
-The existing `filesDiffTokenizationMaxBytes`, `filesDiffTokenizationMaxLines`
-and `filesDiffTokenizationMaxLineLength` preferences still govern highlighting;
+The code highlighting owner sets the byte, line count and line length budgets;
 `evaluateCodeHighlightingBudget` protects code blocks and
 `resolveEffectiveSyntaxHighlighting` protects code-line views. Over-budget
 content remains readable without adding another size limit.
@@ -395,8 +394,7 @@ The inline size threshold chooses the transfer path, not editing eligibility.
 Larger guarded saves carry the same `expectedHash` through upload finalization.
 The removed editor-size setting imposes no replacement cap. Existing read and
 transfer bounds still apply, and a partial preview is not an editable document.
-`filesEditorBridgeMaxChunkBytes` remains solely the native CodeMirror bridge's
-transport chunk size.
+Native editor surfaces set their transport chunk size at the WebView bridge.
 
 ## Conflict resolution and Undo
 

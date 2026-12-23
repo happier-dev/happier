@@ -9,5 +9,17 @@
   "machineModal.presentation.description": "On-demand cloud sandboxes",
   "machineModal.presentation.ready": "Account connected",
   "machineModal.presentation.unavailable": "Account unavailable",
-  "machineModal.presentation.customSize": "Custom size"
+  "machineModal.presentation.customSize": "Custom size",
+  "plugins.machine.modal.actions.check": "Check Modal availability",
+  "plugins.machine.modal.actions.options": "Read Modal choices",
+  "plugins.machine.modal.actions.acquire": "Acquire finite Modal Sandbox",
+  "plugins.machine.modal.actions.reconcile": "Recover retained Modal Sandbox",
+  "plugins.machine.modal.actions.bootstrap": "Resolve private Modal bootstrap transport",
+  "plugins.machine.modal.actions.inspect": "Inspect retained Modal Sandbox",
+  "plugins.machine.modal.actions.destroy": "Terminate exact Modal Sandbox",
+  "plugins.machine.modal.actions.prepare-build": "Prepare Modal image",
+  "plugins.machine.modal.actions.prepare-inspect": "Inspect prepared Modal image",
+  "plugins.machine.modal.actions.prepare-destroy": "Delete prepared Modal image",
+  "plugins.machine.modal.actions.exec": "Execute private Modal bootstrap IO",
+  "plugins.machine.modal.actions.put-file": "Write private Modal bootstrap file"
 }

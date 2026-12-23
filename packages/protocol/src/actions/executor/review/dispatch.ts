@@ -11,10 +11,10 @@ import { normalizeActionExecutorThrownError } from '../normalizeActionExecutorTh
 import { ReviewCommentGetResponseV1Schema } from '../../../reviews/comments/actions.js';
 import { buildAcceptedReviewFindingsForVerifyV1, REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1, renderReviewFindingsForVerifyV1 } from '../../../reviews/reviewFindingsApplyInputV1.js';
 import { ReviewWalkthroughRequestSchema, ReviewExplainFindingsRequestSchema, ReviewExplainFindingsRefinementSchema } from '../../../reviews/reviewNarration.js';
-import { resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
-import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, classifyExecutionRunStartFailure } from '../executionRuns.js';
+import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
+import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { readRecord, hasOwn } from '../../../inputs/inputRecords.js';
-import { requiresReviewWorkflowCompositionV1, reviewReviewerIdentitiesForStartV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
+import { deriveAdmittedDetachedReviewIdV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdentitiesForStartV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, SessionTranscriptGetResultSchema } from '../../specs/session/transcript.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission } from '../callerContext.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES } from '../../executionRunActionPermissionMode.js';
@@ -22,7 +22,7 @@ import { tryNormalizeExecutionBackendOptionValue, readReviewNarratorOptions } fr
 import { ReviewEngineInventorySchema, refreshReviewNewRoundCostConsentV1, resolveReviewNarratorPolicy, reviewScopeForInput } from '../../../reviews/reviewEngines.js';
 import { bytesToHex, randomBytes } from '@noble/hashes/utils.js';
 import { readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '../../../execution/runs/responseSchemas.js';
-import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
+import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../../actionIdsReviewHumanV1.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
@@ -32,6 +32,7 @@ import type { ScmComparison } from '../../../scm/comparison.js';
 import { ScmStatusSnapshotResponseSchema } from '../../../scm/index.js';
 import type { ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
 import { prepareReviewRoundV1, preparedReviewTitleV1, resolveReviewComparisonSourceV1 } from '../../../reviews/prepareReviewRoundV1.js';
+import { dispatchReviewPublicationPreviewV1 } from './publicationPreview.js';
 import { collectReviewRoundOutcomes, dispatchReviewSettlementAction } from './settlement.js';
 import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
 import type { JsonObject } from '../../../json/strictJsonValue.js';
@@ -78,6 +79,9 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
 }>): Promise<ActionExecuteResult | null> {
   const { actionId, deps, ctx, parsed, data, executeHostChild, workflowSessionScope } = inv;
   if (actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1) return await dispatchReviewSettlementAction({ deps, ctx, data: parsed.data });
+  if (actionId === REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1) {
+    return await dispatchReviewPublicationPreviewV1({ deps, ctx, data: parsed.data, executeHostChild });
+  }
   const roundAction = await dispatchReviewRoundAction({ actionId, deps, ctx, data: parsed.data, executeHostChild });
   if (roundAction) return roundAction;
 
@@ -105,7 +109,9 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           const workflowScope = workflowCaller ? workflowSessionScope : ctx.executionRunWorkflowScope;
           ctx.signal?.throwIfAborted();
           const { workflowScope: _suppliedScope, ...principal } = reviewCommentPrincipal ?? {};
-          reviewCommentPrincipal = { ...principal, actor: { kind: 'workflow', runId: workflowRunId },
+          const executionRunId = detachedWorkflowRunId && ctx.reviewVerification?.verify ? ctx.runtimeRunId : undefined;
+          reviewCommentPrincipal = { ...principal, actor: { kind: 'workflow', runId: workflowRunId,
+            ...(executionRunId ? { executionRunId } : {}) },
             ...(workflowScope ? { workflowScope } : {}) };
         } else if (ctx.surface === 'agent' || ctx.surface === 'mcp') {
           const actor = reviewCommentPrincipal?.actor;
@@ -279,8 +285,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const detached = input.target?.kind === 'detached';
         const sessionId = detached ? null : resolveSessionIdFromInput(input, ctx);
         if (!detached && !sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
-        const narrationContext = detached ? { ...ctx, executionRunTargetMachineId: ctx.externalActionTarget?.kind === 'machine'
-          ? ctx.externalActionTarget.machineId : ctx.executionRunTargetMachineId } : ctx;
+        const narrationContext = detached ? { ...ctx, executionRunTargetMachineId: resolveDetachedRunTargetMachineId(ctx) } : ctx;
         const { sessionId: _sessionId, target: _target, runId, reviewRunIds, ...request } = input;
         const nestedInput = actionId === 'review.walkthrough'
           ? ReviewWalkthroughRequestSchema.parse({ ...request, reviewRunIds: reviewRunIds ?? [runId] })
@@ -314,7 +319,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const baseOptions = buildExecutionRunCallOptions(
           ctx.authority,
           serverId, ctx.signal, detached ? ctx.defaultSessionId : undefined,
-          detached ? importTarget?.machineId ?? machineTarget?.machineId ?? ctx.executionRunTargetMachineId : undefined,
+          detached ? importTarget?.machineId ?? resolveDetachedRunTargetMachineId(ctx) : undefined,
           detached ? ctx.executionRunPermissionRequestStore : undefined,
           detached ? ctx.executionRunWorkflowObservationSink : undefined,
           ctx,
@@ -370,16 +375,42 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         }
         const reviewers = reviewInput.steps?.flatMap(step => step.reviewers) ?? reviewInput.reviewers;
         const transcriptReviewers = reviewers.filter(reviewer => reviewer.kind !== 'person' && reviewer.includeSessionTranscript === true);
+        const readReviewEngineInventory = async (dispatchOptions = opts) => {
+          return readReviewStartEngineInventoryV1(deps, reviewInput, ctx, dispatchOptions?.targetMachineId);
+        };
+        const readAdmittedTranscript = async (): Promise<
+          { refused: ActionExecuteResult } | { transcript: Awaited<ReturnType<typeof readReviewTranscriptInput>> | null }
+        > => {
+          if (transcriptReviewers.some(reviewer => reviewer.kind === 'engine')) {
+            if (!deps.reviewEnginesList) return { refused: { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` } };
+            if (reviewEngineInventory === undefined || reviewEngineInventory === null) {
+              const inventory = await readReviewEngineInventory();
+              if (!inventory.ok) return { refused: inventory.result };
+              reviewEngineInventory = inventory.inventory;
+            }
+            const defaultOptions = readReviewNarratorOptions(reviewEngineInventory);
+            const profileOptions = readReviewNarratorOptions({ items: readRecord(reviewEngineInventory).selectionItems });
+            if (reviewers.some((selection, index) => {
+              if (selection.kind !== 'engine' || selection.includeSessionTranscript !== true) return false;
+              const engineInput = { ...reviewInput, ...selection,
+                ...(!workflowComposition ? ctx.reviewReviewerLaunchInputs?.[index] : undefined) };
+              return selectReviewEngineItemV1(selection.engineId, engineInput.profileId,
+                defaultOptions, profileOptions, engineInput.profileSourceCustody)?.capabilities.sessionTranscript !== true;
+            })) return { refused: { ok: false, errorCode: 'invalid_input', error: 'The selected review profile does not accept ordinary instructions.' } };
+          }
+          return { transcript: transcriptReviewers.length > 0 && reviewInput.sourceSession
+            ? await readReviewTranscriptInput(reviewInput.sourceSession, executeHostChild, ctx) : null };
+        };
         // SCM capture and display/transcript/Project reads consume the same admitted
         // workspace but none depends on the captured comparison.
-        const [capturedComparison, transcript, projectSourceId, reviewerIdentities] = await Promise.all([
-          needsComparison && comparisonCwd && (!reviewInput.comparisonId || !selectedSource || selectedSource.kind === 'pullRequest')
+        const [capturedComparison, transcriptAdmission, projectSourceId, reviewerIdentities] = await Promise.all([
+          needsComparison && comparisonCwd && (!reviewInput.comparisonId || !selectedSource
+            || selectedSource.kind === 'pullRequest' || selectedSource.kind === 'revisionRange')
             ? captureReviewComparisonV1({ ctx, executeHostChild }, { cwd: comparisonCwd,
               ...(selectedSource ? { source: selectedSource } : {}),
               ...(reviewInput.comparisonId ? { comparisonId: reviewInput.comparisonId } : {}),
               ...(sourceSessionId ? { sessionId: sourceSessionId } : {}) }) : undefined,
-          transcriptReviewers.length > 0 && reviewInput.sourceSession
-            ? readReviewTranscriptInput(reviewInput.sourceSession, executeHostChild, ctx) : null,
+          readAdmittedTranscript(),
           reviewInput.reviewRound ? undefined
             : resolveReviewProjectSourceV1(deps, ctx, sourceSessionId, serverId ?? undefined, comparisonCwd, executeHostChild, sourceSessionStatus),
           workflowComposition ? readReviewReviewerIdentitiesV1(reviewInput, ctx, executeHostChild) : undefined,
@@ -407,26 +438,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           ok: true as const,
           result: { ...readRecord(reviewStartExecutionRunCompletion.terminal({ intent: 'review', sessionId, results, reviewRound: workflowReviewRound }, [])), ...privateTarget },
         });
-        const readReviewEngineInventory = async (dispatchOptions = opts) => {
-          return readReviewStartEngineInventoryV1(deps, reviewInput, ctx, dispatchOptions?.targetMachineId);
-        };
-        if (transcriptReviewers.some(reviewer => reviewer.kind === 'engine')) {
-          if (!deps.reviewEnginesList) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-          if (reviewEngineInventory === undefined || reviewEngineInventory === null) {
-            const inventory = await readReviewEngineInventory();
-            if (!inventory.ok) return inventory.result;
-            reviewEngineInventory = inventory.inventory;
-          }
-          const defaultOptions = readReviewNarratorOptions(reviewEngineInventory);
-          const profileOptions = readReviewNarratorOptions({ items: readRecord(reviewEngineInventory).selectionItems });
-          if (reviewers.some((selection, index) => {
-            if (selection.kind !== 'engine' || selection.includeSessionTranscript !== true) return false;
-            const engineInput = { ...reviewInput, ...selection,
-              ...(!workflowComposition ? ctx.reviewReviewerLaunchInputs?.[index] : undefined) };
-            return selectReviewEngineItemV1(selection.engineId, engineInput.profileId,
-              defaultOptions, profileOptions)?.capabilities.sessionTranscript !== true;
-          })) return { ok: false, errorCode: 'invalid_input', error: 'The selected review profile does not accept ordinary instructions.' };
-        }
+        if ('refused' in transcriptAdmission) return transcriptAdmission.refused;
+        const { transcript } = transcriptAdmission;
         if (transcript && !transcript.ok) return transcript;
         if (workflowComposition) {
           const selectedConsents = new Map<string, { consent: NonNullable<ReviewStartInput['teamCredentialSessionBindingConsent']>;
@@ -481,7 +494,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           const composedRunId = globalThis.crypto.randomUUID();
           const startedAt = Date.now();
           const executableReviewerIds = reviewReviewerIdsForStartV1(reviewInput);
-          const reviewStart: Omit<ReviewRoundStartV1, 'title' | 'startedAt' | 'signal'> = { reviewId: globalThis.crypto.randomUUID(),
+          const reviewStart: Omit<ReviewRoundStartV1, 'title' | 'startedAt' | 'signal'> = { reviewId: detached && ctx.externalActionExecutionAuthorization?.binding.actionId === REVIEW_START_ACTION_ID_V1
+              ? deriveAdmittedDetachedReviewIdV1(ctx.externalActionExecutionAuthorization.binding) : globalThis.crypto.randomUUID(),
               ...(requestedBy ? { requestedBy } : {}),
               ...(projectSourceId ? { projectSourceId } : {}),
               subjectKind,
@@ -627,16 +641,13 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const hasSecretOverlay = reviewInput.secretReferenceOverlay !== undefined
           || engineSelections.some(({ selection }) => selection.secretReferenceOverlay !== undefined);
         if (detached || hasSecretOverlay || runScopedAgentBindings) {
-          const capability = await checkDetachedExecutionRunProtocolV2(
-            deps,
-            sessionId,
-            executionRunOpts,
-            {
-              startAndWait: false,
-              runScopedAgentBindings,
-              secretReferenceOverlay: hasSecretOverlay,
-            },
-          );
+          const requirement = { startAndWait: false, runScopedAgentBindings, secretReferenceOverlay: hasSecretOverlay };
+          const reads = sessionId === null ? ctx.reviewEngineAdmissionReads : undefined;
+          const describe = deps.executionRunCheckProtocolV2;
+          const capability = await checkDetachedExecutionRunProtocolV2(reads && describe ? {
+            executionRunCheckProtocolV2: (sessionId, requirement, opts) => reads.checkProtocol(requirement, ctx,
+              { machineId: opts?.targetMachineId, serverId: opts?.serverId }, () => describe(sessionId, requirement, opts)),
+          } : deps, sessionId, executionRunOpts, requirement);
           if (!capability.ok) return classifyExecutionRunStartFailure(capability, 'noRunCreated');
           executionRunDispatchOpts = capability.opts;
         }
@@ -664,7 +675,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const explicitProfileOptions = readReviewNarratorOptions({ items: readRecord(reviewEngineInventory).selectionItems });
         const selectedReviewEngineItems = inv.reviewEngineAdmission?.selectedItems
           ?? new Map(admittedEngineSelections.map(({ reviewerId, selection, engineInput }) => [reviewerId,
-            selectReviewEngineItemV1(selection.engineId, engineInput.profileId, narratorOptions, explicitProfileOptions)] as const));
+            selectReviewEngineItemV1(selection.engineId, engineInput.profileId, narratorOptions, explicitProfileOptions, engineInput.profileSourceCustody)] as const));
         const narrationRequested = reviewInput.outputs?.includes('walkthrough') === true;
         const narrationPolicy = resolveReviewNarratorPolicy({
           selectedEngineIds: engineSelections.map(entry => entry.reviewerId),
@@ -698,10 +709,12 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         reviewIdBytes[6] = (reviewIdBytes[6]! & 0x0f) | 0x40;
         reviewIdBytes[8] = (reviewIdBytes[8]! & 0x3f) | 0x80;
         const reviewIdHex = bytesToHex(reviewIdBytes);
-        const reviewId = `${reviewIdHex.slice(0, 8)}-${reviewIdHex.slice(8, 12)}-${reviewIdHex.slice(12, 16)}-${reviewIdHex.slice(16, 20)}-${reviewIdHex.slice(20)}`;
+        const reviewId = detached && ctx.externalActionExecutionAuthorization?.binding.actionId === REVIEW_START_ACTION_ID_V1
+          ? deriveAdmittedDetachedReviewIdV1(ctx.externalActionExecutionAuthorization.binding)
+          : `${reviewIdHex.slice(0, 8)}-${reviewIdHex.slice(8, 12)}-${reviewIdHex.slice(12, 16)}-${reviewIdHex.slice(16, 20)}-${reviewIdHex.slice(20)}`;
         const reviewRecords = deps.reviewRecords?.(ctx);
         if (!reviewInput.reviewRound && !reviewRecords) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-        const reviewRound = reviewInput.reviewRound ?? (await prepareReviewRoundV1({ reviewInput,
+        const preparedRound = reviewInput.reviewRound ? null : await prepareReviewRoundV1({ reviewInput,
           ...(initialComparison ? { comparison: initialComparison } : {}),
           ...(comparisonCapture ? { comparisonCapture: comparisonCapture.input } : {}),
           reviewStart: { reviewId,
@@ -718,13 +731,21 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             ...reviewReviewerIdentitiesForStartV1(reviewInput, (_selection, id) => selectedReviewEngineItems.get(id)?.label),
           },
         }, { reviewRecords: reviewRecords!, ...(comparisonCwd ? { cwd: comparisonCwd } : {}), startedAt: Date.now(), signal: ctx.signal,
-          captureComparison: request => captureReviewComparisonV1({ ctx, executeHostChild }, request) })).reviewRound;
+          captureComparison: request => captureReviewComparisonV1({ ctx, executeHostChild }, request) });
+        const reviewRound = reviewInput.reviewRound ?? preparedRound!.reviewRound;
         const reviewGroupId = reviewRound.reviewId;
-        const reviewLaunchOptions = executionRunDispatchOpts;
+        const linkHandle = !creatingWorkflowRunId && admittedEngineSelections.length === 1
+          && (reviewInput.reviewRoundSettlement ?? 'execution') === 'execution'
+          && (admittedEngineSelections[0]?.engineInput.intent ?? 'review') === 'review'
+          ? preparedRound?.updateHandle : undefined;
+        let runMachineId = detached ? executionRunDispatchOpts?.exactMachineId : undefined;
+        const reviewLaunchOptions = linkHandle ? { ...executionRunDispatchOpts,
+          onStartMachine: (machineId: string) => { runMachineId = machineId; },
+        } : executionRunDispatchOpts;
         const results = await fanoutStarts({
           keys: engineSelections.map(entry => entry.reviewerId),
           recordActionOutputDiagnostic: deps.recordActionOutputDiagnostic,
-          startOne: async (reviewerId) => {
+          startOne: async (reviewerId, index) => {
             const { selection, engineInput, connectedSelection, teamCredentialModel } = selectedById.get(reviewerId)!;
             const engineId = selection.engineId;
             const selectedItem = selectedReviewEngineItems.get(reviewerId);
@@ -737,10 +758,18 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
                 details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
               };
             }
+            const selectedOptions = selection.options ?? reviewInput.engines[engineId];
+            const costOption = selectedItem.costConsent?.optionKey;
+            const defaultCostConsent = inv.reviewEngineAdmission?.defaultCostConsent;
+            const reviewer = costOption && defaultCostConsent !== undefined && selectedOptions?.[costOption] === undefined
+              ? { ...selection, options: { ...selectedOptions, [costOption]: defaultCostConsent } } : selection;
+            const intent = engineInput.intent ?? 'review';
+            const profile = engineInput.profileId || intent !== 'review' ? engineInput : selectedItem;
             return startExecutionRunWithSelection(
               sessionId,
               {
-                intent: engineInput.intent ?? 'review',
+                ...readFanoutPlace(ctx, index),
+                intent,
                 ...(engineInput.runnerAgentTarget ? { runnerAgentTarget: engineInput.runnerAgentTarget } : {}),
                 ...(engineInput.roleId ? { roleId: engineInput.roleId } : {}),
                 ...(engineInput.launchProfileId ? { launchProfileId: engineInput.launchProfileId } : {}),
@@ -778,18 +807,19 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
                     }
                   : {}),
                 launchOrigin: resolveExecutionRunLaunchOrigin(ctx),
-                ...(engineInput.profileId && engineInput.profileSourceCustody
+                ...(profile.profileId && profile.profileSourceCustody
                   ? {
-                      profileId: engineInput.profileId,
-                      profileSourceCustody: engineInput.profileSourceCustody,
+                      profileId: profile.profileId,
+                      profileSourceCustody: profile.profileSourceCustody,
                     }
                   : {}),
                 ...(engineInput.secretReferenceOverlay
                   ? { secretReferenceOverlay: engineInput.secretReferenceOverlay }
                   : {}),
+                ...(engineInput.requiredMachineSecretNames ? { requiredMachineSecretNames: engineInput.requiredMachineSecretNames } : {}),
                 ...(!engineInput.intent || engineInput.intent === 'review' ? { intentInput: {
-                  ...intentInputBase, engineId, reviewers: [selection],
-                  engines: { [engineId]: selection.options ?? reviewInput.engines[engineId] ?? {} },
+                  ...intentInputBase, engineId, reviewers: [reviewer],
+                  engines: { [engineId]: reviewer.options ?? selectedOptions ?? {} },
                   reviewRound, reviewReviewerId: reviewerId,
                   reviewRoundSettlement: reviewInput.reviewRoundSettlement ?? (engineIds.length === 1 ? 'execution' : 'workflow'),
                   ...(importInput ? { savedReviewDocument: importInput.document } : {}),
@@ -798,12 +828,27 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               },
               {
                 ...reviewLaunchOptions,
+                ...(ctx.reviewVerification ? { reviewVerification: ctx.reviewVerification } : {}),
                 ...(ctx.agentStartWorkDepth !== undefined ? { workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 } : {}),
               }, ctx,
             );
           },
         });
 
+        const started = results[0];
+        const runId = started?.ok ? normalizeId(readRecord(started.result).runId) : undefined;
+        if (linkHandle && runId && runMachineId) {
+          try {
+            await reviewRecords!.linkExecutionRun({ ...reviewRound, updateHandle: linkHandle,
+              run: { kind: 'execution', runId, machineId: runMachineId, ...(sessionId ? { sessionId } : {}) },
+              signal: ctx.signal });
+          } catch (error) {
+            try {
+              deps.recordActionOutputDiagnostic?.({ source: 'action.review.link_execution_run', phase: 'action.review.link_execution_run',
+                issues: [], failureCause: projectActionFailureCauseV1(error, 'action.review.link_execution_run', { allowUnknownErrorCode: false }) });
+            } catch { /* Diagnostics cannot replace the accepted Review Start. */ }
+          }
+        }
         if (results.length > 0 && results.every(result => !result.ok
           && readExecutionRunStartRunCreation(result.details) === 'noRunCreated')) {
           if (workflowReviewRound && !ctx.signal?.aborted) return completedLaunchRefusals(results);

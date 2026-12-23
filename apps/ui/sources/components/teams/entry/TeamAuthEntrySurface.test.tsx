@@ -65,8 +65,10 @@ function expectEntryAccount(accountScope: { serverId: string; accountId: string 
     expect(request).toMatchObject({ serverUrl: 'https://home.example.test', path: ENTRY_PATH });
     expect(request?.token && parseToken(request.token)).toBe(accountScope.accountId);
 }
-function expectAcceptedAs(accountScope: { serverId: string; accountId: string }, admission: object) {
-    const request = home.requestsFor(ACCEPT_PATH).at(-1);
+/** One Join press sends one admission, after the App has read what applies to it. */
+async function expectAcceptedAs(accountScope: { serverId: string; accountId: string }, admission: object) {
+    await waitForHomeGovernance(() => expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(1));
+    const [request] = home.requestsFor(ACCEPT_PATH);
     expect(request).toMatchObject({ serverUrl: 'https://home.example.test', input: { v: 1, ...admission } });
     expect(request?.token && parseToken(request.token)).toBe(accountScope.accountId);
 }
@@ -347,6 +349,9 @@ describe('TeamAuthEntrySurface', () => {
             homeAction('key_challenge', 'provision', 'keyed', 'Device key'),
             homeAction('email_password', 'login', 'keyless', 'Email and password'),
             homeAction('email_password', 'provision', 'keyless', 'Email and password'),
+            homeAction('mtls', 'login', 'keyless', 'Certificate'),
+            homeAction('mtls', 'provision', 'keyed', 'Certificate'),
+            homeAction('mtls', 'provision', 'keyless', 'Certificate'),
         ];
         endpointFetch.mockImplementation(async (path: string) => (
             String(path).includes('/team-invitations/preview')
@@ -369,14 +374,16 @@ describe('TeamAuthEntrySurface', () => {
                 && typeof (node.props as { title?: unknown }).title === 'string',
             { deep: true },
         ).map((node) => node.props as { testID: string; title: string; primary?: boolean });
-        const unique = cards.filter((card, index) => cards.findIndex((other) => other.testID === card.testID) === index);
+        const unique = cards.filter((card, index) => cards.findIndex((other) => other.testID === card.testID && other.title === card.title) === index);
         expect(unique.map((card) => card.title)).toEqual([
             t('welcome.welcomePrimaryButton'),
             t('welcome.continueWithKey'),
             t('settingsAccount.nativePassword.title'),
             t('settingsAccount.nativePassword.signUpWithEmail'),
+            t('welcome.signInWithCertificate'),
+            t('addFlows.signInNewAccountSubmit'),
         ]);
-        expect(unique.map((card) => card.primary === true)).toEqual([true, false, false, false]);
+        expect(unique.map((card) => card.primary === true)).toEqual([true, false, false, false, false, false]);
     });
 
     it('renders the provider icon hint the Home projected for a Team action', async () => {
@@ -845,9 +852,11 @@ describe('TeamAuthEntrySurface', () => {
         );
 
         await waitForTestId(screen, 'team-join-preview');
-        expect(screen.getTextContent()).toContain('Canonical Acme Home');
-        expect(screen.getTextContent()).not.toContain('Stale Preview Home');
-        expect(screen.getTextContent()).not.toContain('edge.example.test');
+        // Meta facts keep their words together with no-break spaces.
+        const text = screen.getTextContent().replace(/\u00A0/g, ' ');
+        expect(text).toContain('Canonical Acme Home');
+        expect(text).not.toContain('Stale Preview Home');
+        expect(text).not.toContain('edge.example.test');
     });
 
     it('accepts an existing-Account invitation only after explicit Join confirmation', async () => {
@@ -879,7 +888,7 @@ describe('TeamAuthEntrySurface', () => {
         expect(screen.getTextContent()).not.toContain(t('teams.entry.readyStatus'));
 
         await screen.pressByTestIdAsync('team-auth-entry-join');
-        expectAcceptedAs(accountScope, { token });
+        await expectAcceptedAs(accountScope, { token });
 
         // Success does not navigate on the person's behalf: opening the Team is
         // an explicit transition they choose from the success state.
@@ -919,7 +928,8 @@ describe('TeamAuthEntrySurface', () => {
         expect(entryRequest.scope).toEqual({ kind: 'invitation', continuation });
 
         await screen.pressByTestIdAsync('team-auth-entry-join');
-        expectAcceptedAs(accountScope, { continuation });
+        await expectAcceptedAs(accountScope, { continuation });
+        await waitForTestId(screen, 'team-auth-entry-admission-complete');
     });
 
     it.each([
@@ -939,6 +949,7 @@ describe('TeamAuthEntrySurface', () => {
         await waitForTestId(screen, `team-auth-entry-admission-${outcome}`);
         expect(screen.getTextContent()).toContain(t(title));
         expect(screen.findByTestId(`team-auth-entry-admission-${outcome}-reason`)).toBeTruthy();
+        expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(1);
         await screen.pressByTestIdAsync(`team-auth-entry-admission-${outcome}-action`);
         if (outcome === 'feature_unavailable') {
             expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(1);
@@ -1039,7 +1050,7 @@ describe('TeamAuthEntrySurface', () => {
 
         await screen.pressByTestIdAsync('team-auth-entry-join');
 
-        expectAcceptedAs(accountScope, { token });
+        await expectAcceptedAs(accountScope, { token });
         expect(await waitForTestId(screen, 'team-auth-entry-admission-complete')).toBeTruthy();
     });
 
@@ -1124,6 +1135,72 @@ describe('TeamAuthEntrySurface', () => {
         expect(screen.findByTestId('team-auth-entry-join')).toBeTruthy();
         expect(screen.findAllByTestId('team-auth-entry-join-subtitle')).toHaveLength(0);
         expect(screen.findAllByTestId('team-auth-entry-use-another-account')).toHaveLength(0);
+    });
+
+    it('answers an open invitation with Join or Not now, and Not now leaves without accepting', async () => {
+        entryScope = 'invitation';
+        const onBack = vi.fn();
+        const screen = await renderScreen(
+            <TeamAuthEntrySurface
+                invitation={{ token: 'N'.repeat(43), accountScope: { serverId: homeId, accountId: 'account-1' } }}
+                target={target}
+                onBack={onBack}
+                onSelectAction={() => {}}
+                onAdmissionComplete={() => {}}
+            />,
+        );
+        await waitForTestId(screen, 'team-auth-entry-join');
+
+        await screen.pressByTestIdAsync('team-auth-entry-not-now');
+        expect(onBack).toHaveBeenCalledTimes(1);
+        expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(0);
+    });
+
+    // FO-FR-1: Join said "Joining" and refused presses, but its button never showed the shared busy state.
+    it('shows Join busy through the shared action while the Home answers', async () => {
+        entryScope = 'invitation';
+        let release!: () => void;
+        const answered = new Promise<void>((resolve) => { release = resolve; });
+        acceptHttpResponse.mockReturnValueOnce({
+            body: TeamInvitationAcceptResultV1Schema.parse({ outcome: 'joined', teamId: 'team-1' }),
+            respondAfter: answered,
+        });
+        const screen = await renderScreen(
+            <TeamAuthEntrySurface
+                invitation={{ token: 'J'.repeat(43), accountScope: { serverId: homeId, accountId: 'account-1' } }}
+                target={target}
+                onBack={() => {}}
+                onSelectAction={() => {}}
+                onAdmissionComplete={() => {}}
+            />,
+        );
+        await waitForTestId(screen, 'team-auth-entry-join');
+        await act(async () => {
+            screen.pressByTestId('team-auth-entry-join');
+            await Promise.resolve();
+        });
+        await vi.waitFor(() => expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(1));
+        expect(screen.findByTestId('team-auth-entry-join')?.props.accessibilityState).toMatchObject({ busy: true });
+        await act(async () => release());
+    });
+
+    it('says only "Signed in" for a signed-in Account the Home gives no name', async () => {
+        entryScope = 'invitation';
+        authorityFetch.mockImplementation(async () => readyResponse('invitation', undefined, {
+            firstName: null, lastName: null, username: null, avatarUrl: null,
+        }));
+        const screen = await renderScreen(
+            <TeamAuthEntrySurface
+                invitation={{ token: 'U'.repeat(43), accountScope: { serverId: homeId, accountId: 'account-1' } }}
+                target={target}
+                onSelectAction={() => {}}
+                onAdmissionComplete={() => {}}
+            />,
+        );
+        await waitForTestId(screen, 'team-auth-entry-account-label');
+        const identity = [screen.findByTestId('team-auth-entry-account-label')?.props.children].flat().join('');
+        expect(identity).toBe(t('teams.entry.signedIn'));
+        expect(screen.getTextContent()).not.toContain(t('accountDisplay.yours'));
     });
 
     it('withholds the confirmation and states the reason for a terminal invitation', async () => {

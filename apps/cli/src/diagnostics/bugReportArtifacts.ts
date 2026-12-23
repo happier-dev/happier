@@ -15,6 +15,7 @@ import { readBugReportLogTail } from '@/diagnostics/bugReportMachineDiagnostics'
 import { collectBugReportMachineDiagnosticsOnHost } from '@/diagnostics/bugReportMachineDiagnosticsLocalDaemon';
 import { normalizeBaseUrl, withAbortTimeout } from '@/diagnostics/httpClient';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 
 export type CollectBugReportDiagnosticsArtifactsInput = {
   includeDiagnostics: boolean;
@@ -231,7 +232,7 @@ export async function collectBugReportDiagnosticsArtifacts(
               Authorization: `Bearer ${credentialsToken}`,
             },
             signal,
-          });
+          }, fetchWithConfiguredHomeTransport);
           if (response.ok) {
             outcome = { kind: 'collected', content: await response.text() };
           } else if (response.status === 404) {

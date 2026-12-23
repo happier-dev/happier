@@ -181,7 +181,7 @@ describe('Artifact surface pending approvals', () => {
             sourceReads += 1;
             const { ProjectSourcesReadOutputV1Schema } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
             return Response.json(ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage: true, source: {
-                id: 'source-project', revision: 1, name: 'Project Source', createdByAccountId: 'owner-1',
+                id: 'source-project', revision: 1, name: 'Project Source', owner: { kind: 'account', accountId: 'owner-1' }, createdByAccountId: 'owner-1',
                 audience: [{ principal: { kind: 'team', teamId: 'source-team' }, level: 'view' }],
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'acme/repo' }, protocol: 'https' },

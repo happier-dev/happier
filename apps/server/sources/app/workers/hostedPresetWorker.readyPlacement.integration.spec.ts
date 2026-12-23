@@ -507,7 +507,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 const now = new Date();
                 const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
                 const run = await db.automationRun.create({ data: {
-                    accountId, automationId: automationId, cloudJobKind: 'data_view_run',
+                    accountId, linkedAccountId: accountId, automationId: automationId, cloudJobKind: 'data_view_run',
                     cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
                     triggerId, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
                     causeOccurredAt: now, causeScheduledFor: new Date(scheduledFor),
@@ -1378,13 +1378,13 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(await db.machine.count({ where: { accountId: account.accountId } })).toBe(0);
             const firstEnrollment = await enroll();
             expect(firstEnrollment).toMatchObject({ enrolledMachineId: machineId, installationId,
-                nativeRegistration: { kind: 'hosted', installationBinding: { v: 2, installationId }, token: expect.any(String) } });
+                nativeRegistration: { kind: 'hosted', installationBinding: { v: 2, installationId }, privateProvisionTrust: { accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk }, token: expect.any(String) } });
             const retryEnrollment = await enroll();
             expect(retryEnrollment).toMatchObject({ enrolledMachineId: machineId, alreadyEnrolled: true,
-                nativeRegistration: { kind: 'hosted', installationBinding: { v: 2, installationId }, token: expect.any(String) } });
+                nativeRegistration: { kind: 'hosted', installationBinding: { v: 2, installationId }, privateProvisionTrust: { accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk }, token: expect.any(String) } });
             const exactPacket = retryEnrollment.nativeRegistration;
             if (!exactPacket || !firstEnrollment.nativeRegistration) throw new Error('Expected the native sign-in packet');
-            expect(Object.keys(exactPacket).sort()).toEqual(['installationBinding', 'kind', 'token']);
+            expect(Object.keys(exactPacket).sort()).toEqual(['installationBinding', 'kind', 'privateProvisionTrust', 'token']);
             expect(exactPacket.installationBinding).toEqual(firstEnrollment.nativeRegistration.installationBinding);
             expect(await db.automationRunAssignment.count({ where: { runId: queued.run.id } })).toBe(0);
             const installationProof = signMachineInstallationProof({
@@ -2560,7 +2560,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         // Seed a completed first Run with a stopped hosted ManagedMachine + enrolled Machine.
         const firstRun = await db.automationRun.create({
             data: {
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 automationId: automation.id,
                 state: 'succeeded',
                 causeKind: 'manual',
@@ -3022,7 +3022,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         // Seed a completed first Run with a stopped hosted ManagedMachine + enrolled Machine.
         const firstRun = await db.automationRun.create({
             data: {
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 automationId: automation.id,
                 state: 'succeeded',
                 causeKind: 'manual',

@@ -1,4 +1,4 @@
-import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import { readPluginActionFailureAuthorPayload } from '@happier-dev/plugin-sdk/actions';
 import { isActionOutcomeUnknownErrorCodeV1, isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import type { TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   AgentSessionRuntimeEventSchema,
+  type AgentSessionInputFilesService,
   type AgentSessionProviderBinding,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime';
@@ -1184,6 +1185,42 @@ describe('createOpenCodeSessionRuntime', () => {
 
     expect(operations.beginTurnLifecycle).not.toHaveBeenCalled();
     expect(operations.sendTurnPrompt).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('submits the Workflow render batch only when both images are host-verified (%s)', async bothVerified => {
+    const baseline = { id: 'baseline-artifact', kind: 'image' as const, mimeType: 'image/png',
+      url: 'data:image/png;base64,iVBORw0KGgo=' };
+    const draft = { id: 'draft-artifact', kind: 'image' as const, mimeType: 'image/png',
+      url: 'data:image/png;base64,iVBORw0KGgoA' };
+    const verified = bothVerified ? [baseline, draft] : [baseline];
+    const readVerifiedImage: AgentSessionInputFilesService['readVerifiedImage'] = async image => {
+      if (image.kind !== 'image') return null;
+      const match = verified.find(candidate => candidate.id === image.id && candidate.url === image.url
+        && candidate.mimeType === image.mimeType);
+      return match ? { url: match.url, mimeType: match.mimeType } : null;
+    };
+    const { runtime, operations } = createRuntime({ inputFiles: { readVerifiedImage } });
+
+    const outcome = await runtime.send({
+      inputIds: ['judge-turn'],
+      input: { text: 'Compare the two rendered frames', structuredInput: { v: 1, imageInputs: [baseline, draft] } },
+      delivery: { kind: 'newTurn', turnId: 'turn-judge' },
+    });
+
+    if (bothVerified) {
+      expect(outcome).toMatchObject({ status: 'admitted' });
+      expect(operations.sendTurnPrompt).toHaveBeenCalledWith(
+        'Compare the two rendered frames',
+        expect.objectContaining({ promptParts: [
+          { type: 'text', text: 'Compare the two rendered frames' },
+          { type: 'file', mime: baseline.mimeType, url: baseline.url },
+          { type: 'file', mime: draft.mimeType, url: draft.url },
+        ] }),
+      );
+    } else {
+      expect(outcome).toMatchObject({ status: 'rejected', retryable: false });
+      expect(operations.sendTurnPrompt).not.toHaveBeenCalled();
+    }
   });
 
   it('sends a host-verified image as an exact OpenCode file part', async () => {

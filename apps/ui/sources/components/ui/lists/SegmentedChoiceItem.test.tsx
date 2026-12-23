@@ -127,6 +127,15 @@ describe('SegmentedChoiceItem', () => {
         expect(screen.root.findAll((node) => node.props?.accessibilityRole === 'tablist' || node.props?.accessibilityRole === 'tab')).toHaveLength(0);
     });
 
+    it('reads each option\'s consequence with its name, so it is heard before the option is chosen', async () => {
+        const { SegmentedChoiceItem } = await import('./SegmentedChoiceItem');
+        const screen = await renderScreen(
+            <SegmentedChoiceItem title="Index mode" options={OPTIONS} value="hints" onChange={() => {}} testIDPrefix="mode" />,
+        );
+        const deep = OPTIONS.find((option) => option.id === 'deep')!;
+        expect(screen.findByTestId('mode:deep')?.props.accessibilityLabel).toBe(`${deep.label}, ${deep.description}`);
+    });
+
     // A choice the person must make explicitly (Preview "Runs on") starts with nothing selected.
     it('starts with no option chosen when its value is null, and the first press chooses', async () => {
         const { SegmentedChoiceItem } = await import('./SegmentedChoiceItem');

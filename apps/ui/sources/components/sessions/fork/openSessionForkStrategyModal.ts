@@ -58,6 +58,7 @@ export function openSessionForkStrategyModal(params: OpenSessionForkStrategyModa
                 ? t('session.forking.strategy.subtitleFromMessage')
                 : t('session.forking.strategy.subtitleLatest'),
             testID: SESSION_FORK_STRATEGY_MODAL_TEST_ID,
+            phonePresentation: 'sheet',
             bodyScroll: 'auto',
             dimensions: { size: 'md', width: HAPPIER_PAGE_METRICS.dialogWidthPx.default, maxHeightRatio: 0.86 },
         },

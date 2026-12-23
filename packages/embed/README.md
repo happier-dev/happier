@@ -32,8 +32,11 @@ chat.update({ style: { v: 1, radius: 'soft' } });
 chat.destroy();
 ```
 
-Give the container an explicit height. Omit `sessionId` to open a new chat when the
-embed's grant and configuration permit it; `open(null)` starts a fresh new chat.
+Give the container an explicit height. Omit `sessionId` or call `open(null)` to
+open a new chat on a Plain Account when the saved configuration enables it and
+the parent grant covers the configured creation Machine. On an E2EE Account,
+open an existing Session. Forward the SDK’s `session_key_pending` code through
+`getCredential` when a covered Session still needs its key.
 The backend must authorize the signed-in user's access before minting credentials,
 including creation attribution for requests with `reason: 'created'`.
 `getCredential` may return the exact SDK-issued result including `tokenId`; that

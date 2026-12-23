@@ -16,6 +16,9 @@ import { Modal } from '@/modal';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { HappyError } from '@/utils/errors/errors';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import type { SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { NO_UNREADABLE_OLDER_SECRETS, readOlderSecretsState, readUnreadableOlderSecrets, type OlderSecretsState } from '@/components/secrets/OlderSecretsNotice';
+import { alertSavedSecretDeleteRefusal } from '@/components/secrets/savedSecretFailureAlerts';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { t } from '@/text';
 import {
@@ -45,6 +48,7 @@ import {
 } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import {
   deleteSavedSecretResource,
+  projectSavedSecretResourceDeleteFailure,
   updateSavedSecretResource,
   projectSavedSecretResourceOperationFailure,
   projectSavedSecretResourceOperationError,
@@ -122,6 +126,10 @@ export type SavedSecretCatalogProjection = Readonly<{
   stale: boolean;
   error: boolean;
   errorCause: ScopedSnapshotError | null;
+  /** Secrets an earlier version kept in Account Settings are still being brought over, or could not be. */
+  olderSecrets: OlderSecretsState | null;
+  /** Older secrets this Account can't open. Their old copy is untouched. */
+  unreadableOlderSecrets: readonly SavedSecretUnreadableImportV1[];
   reload: () => Promise<void>;
 }>;
 
@@ -604,21 +612,28 @@ export function useSavedSecretCatalog(
         !entry.capabilities.delete
       )
         return false;
-      const result = await runTeamAction({
-        scope,
-        actionId: 'secrets.delete',
-        input: {
-          secretId: reference.resourceId,
-          expectedUpdatedAt: entry.revision,
-        },
-        parse: (value) =>
-          PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[
-            'secrets.delete'
-          ].parse(value),
-      });
-      if (result.kind === 'failed' && result.failure.kind === 'outcome_unknown')
-        await refreshSavedSecretCatalog(scope, { includeMaterial }).catch(() => undefined);
-      return result.kind === 'succeeded';
+      try {
+        const result = await runTeamAction({
+          scope,
+          actionId: 'secrets.delete',
+          input: {
+            secretId: reference.resourceId,
+            expectedUpdatedAt: entry.revision,
+          },
+          parse: (value) =>
+            PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[
+              'secrets.delete'
+            ].parse(value),
+        });
+        if (result.kind === 'failed' && result.failure.kind === 'outcome_unknown')
+          await refreshSavedSecretCatalog(scope, { includeMaterial }).catch(() => undefined);
+        if (result.kind === 'failed' && !isActionApprovalDeclinedErrorCode(result.failure.code))
+          alertSavedSecretDeleteRefusal(projectSavedSecretResourceDeleteFailure(result.failure));
+        return result.kind === 'succeeded';
+      } catch (error) {
+        alertSavedSecretDeleteRefusal(projectSavedSecretResourceOperationError(error));
+        return false;
+      }
     },
     [scope, scopeIsActive, catalogEnabled, sharedEntries, includeMaterial],
   );
@@ -722,6 +737,8 @@ export function useSavedSecretCatalog(
       snapshot?.error !== null &&
       snapshot?.error !== undefined,
     errorCause: catalogEnabled ? snapshot?.error ?? null : null,
+    olderSecrets: catalogEnabled ? readOlderSecretsState(snapshot?.legacyImport) : null,
+    unreadableOlderSecrets: catalogEnabled ? readUnreadableOlderSecrets(snapshot?.legacyImport) : NO_UNREADABLE_OLDER_SECRETS,
     reload,
   });
 }

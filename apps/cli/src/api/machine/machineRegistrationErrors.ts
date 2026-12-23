@@ -1,10 +1,13 @@
-import { MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from '@happier-dev/protocol/machines/identity/installationIdentity';
+
+/** What a person reads wherever this computer's Machine is refused for its stored sign-in. */
+export const MACHINE_PAIR_AGAIN_MESSAGE = 'This Machine needs to be paired again. Run `happier auth login --force --keep-machine-id` and pair from the same Account.';
 
 export class MachineSignInRePairRequiredError extends Error {
-    readonly code: typeof MACHINE_REGISTRATION_SIGN_IN_REQUIRED | 'machine_registration_sign_in_conflict';
+    readonly code: typeof MACHINE_REGISTRATION_SIGN_IN_REQUIRED | typeof MACHINE_REGISTRATION_SIGN_IN_CONFLICT;
 
     constructor(code: MachineSignInRePairRequiredError['code'] = MACHINE_REGISTRATION_SIGN_IN_REQUIRED) {
-        super('This Machine needs to be paired again. Run `happier auth login --force --keep-machine-id` and pair from the same Account.');
+        super(MACHINE_PAIR_AGAIN_MESSAGE);
         this.code = code;
         this.name = 'MachineSignInRePairRequiredError';
     }
@@ -17,6 +20,14 @@ export class MachineSignInRePairUnavailableError extends Error {
         super(`${MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE}: ${detail}`);
         this.name = 'MachineSignInRePairUnavailableError';
     }
+}
+
+/** The Home's refusal of this computer's sign-in, whose own message names the next step. */
+export function readMachineSignInRefusal(error: unknown): Readonly<{ code: string; message: string }> | null {
+    return isMachineSignInRePairRequiredError(error)
+        || (error instanceof Error && error.name === 'MachineSignInRePairUnavailableError' && 'code' in error
+            && error.code === MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE)
+        ? { code: String(error.code), message: error.message } : null;
 }
 
 export class MachineIdConflictError extends Error {
@@ -73,7 +84,14 @@ function hasMachineId(error: unknown): error is { machineId: string } {
 
 export function isMachineSignInRePairRequiredError(error: unknown): error is MachineSignInRePairRequiredError {
     return error instanceof Error && error.name === 'MachineSignInRePairRequiredError'
-        && 'code' in error && (error.code === MACHINE_REGISTRATION_SIGN_IN_REQUIRED || error.code === 'machine_registration_sign_in_conflict');
+        && 'code' in error && (error.code === MACHINE_REGISTRATION_SIGN_IN_REQUIRED || error.code === MACHINE_REGISTRATION_SIGN_IN_CONFLICT);
+}
+
+/** The Home or this computer refused the sign-in for its Machine, so nothing was registered with it. */
+export function isMachineSignInRefusedError(error: unknown): error is MachineSignInRePairRequiredError | MachineSignInRePairUnavailableError {
+    return isMachineSignInRePairRequiredError(error)
+        || (error instanceof Error && error.name === 'MachineSignInRePairUnavailableError'
+            && 'code' in error && error.code === MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE);
 }
 
 export function isMachineIdConflictError(error: unknown): error is MachineIdConflictError {

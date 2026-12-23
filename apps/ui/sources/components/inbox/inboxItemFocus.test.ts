@@ -16,7 +16,7 @@ describe('Home-qualified Inbox focus', () => {
         } });
         const route = resolveInboxItemPageRoute({ kind: 'notice', serverId: 'home', id: 'notice' }, { notice: header });
         const url = new URL(route, 'https://happier.test');
-        expect(url.pathname).toBe('/artifacts/review%2Fone');
+        expect(url.pathname).toBe('/reviews/review%2Fone');
         expect(url.searchParams.get('serverId')).toBe('home');
     });
     it('links the affected Environment from its service-health notice', () => {

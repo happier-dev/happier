@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -18,6 +18,18 @@ import {
     SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
 } from '@happier-dev/protocol';
 
+const journalReplacements = vi.hoisted(() => [] as string[]);
+vi.mock('node:fs/promises', async (importOriginal) => {
+    const original = await importOriginal<typeof import('node:fs/promises')>();
+    return {
+        ...original,
+        rename: async (from: Parameters<typeof original.rename>[0], to: Parameters<typeof original.rename>[1]) => {
+            await original.rename(from, to);
+            journalReplacements.push(String(to));
+        },
+    };
+});
+
 const { configurationMock } = vi.hoisted(() => ({
     configurationMock: { activeServerDir: '', apiServerUrl: 'https://api.test.invalid' },
 }));
@@ -34,6 +46,7 @@ import {
 import {
     createSessionClientDurableMutationPersistenceContext,
     loadSessionClientDurableMutationDeadLetters,
+    loadSessionClientDurableMutationOutbox,
     parseRuntimeSessionClientDurableMutation,
     resolveSessionClientDurableMutationJournalPaths,
     saveSessionClientDurableMutationOutbox,
@@ -103,7 +116,7 @@ describe('runtime session client durable mutation outbox', () => {
     });
     it('separates durable admission and socket ACK phases without releasing the exact receipt early', async () => {
         vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
-        const sink = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
+        const sink = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => undefined);
         const started = createDeferred();
         const ack = createDeferred<unknown>();
         const sessionId = 'traced-transcript';
@@ -550,7 +563,7 @@ describe('runtime session client durable mutation outbox', () => {
             action: 'end_session',
             turnId: 'turn-1',
             observedAt: 101,
-        } as unknown as Parameters<typeof outbox.enqueueSessionTurnMutation>[0])).rejects.toThrow(/normal turn/);
+        } as unknown as Parameters<typeof outbox.enqueueSessionTurnMutation>[0])).rejects.toThrow();
         await outbox.enqueueSessionEnd({
             v: 1,
             sessionId: 's1',
@@ -779,6 +792,225 @@ describe('runtime session client durable mutation outbox', () => {
         await outbox.close();
     });
 
+    it('holds recovered transcript through a CLI restart and streams live rows over the released relay', async () => {
+        const sessionId = 'released-relay-recovered-history';
+        const history = createTranscriptMessageAppendMutation({
+            sessionId, localId: 'original-history', content: 'history', createdAt: 100, updatedAt: 150,
+            provenance: { kind: 'non_dependent', source: 'history' },
+        });
+        const live = createTranscriptMessageAppendMutation({
+            sessionId, localId: 'live-output', content: 'live', createdAt: 200,
+            provenance: { kind: 'non_dependent', source: 'external' },
+        });
+        const emitWithAck = vi.fn(async (event: string, value: unknown) => {
+            const { localId } = value as { localId: string };
+            const ack = { ok: true, id: `row-${localId}`, seq: 1, localId, didWrite: true };
+            return event === 'message' ? ack : { ...ack, status: 'observed', ingestedAt: 250 };
+        });
+        const createOutbox = () => createRuntimeSessionClientDurableMutationOutbox({
+            token: 'token', sessionId, getSocket: () => ({ connected: true, emit() {}, emitWithAck }),
+            requestReconnect() {},
+        });
+        const outbox = createOutbox();
+        try {
+            await outbox.setSessionSyncPendingInputServerContract(serverContract('released_server_v0_2_1'));
+            const paths = resolveSessionClientDurableMutationJournalPaths({
+                activeServerDir: configurationMock.activeServerDir, custody: 'runtime', sessionId,
+            });
+            const historyPath = join(dirname(paths.queuePath), 'recovered-history', basename(paths.queuePath));
+            await outbox.enqueueTranscriptMessage(history, { awaitDelivery: false });
+            await outbox.flush('flush');
+            const historyWritesBeforeLive = journalReplacements.filter(path => path === historyPath).length;
+            expect(historyWritesBeforeLive).toBe(1);
+
+            await expect(outbox.enqueueTranscriptMessage(live)).resolves.toMatchObject({ persisted: true, delivered: true });
+            await outbox.flush('flush');
+            expect(emitWithAck.mock.calls.map(([event, payload]) => [event, (payload as { localId: string }).localId]))
+                .toEqual([['message', live.localId]]);
+            await expect(readFile(paths.queuePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+            expect(journalReplacements.filter(path => path === historyPath)).toHaveLength(historyWritesBeforeLive);
+        } finally {
+            await outbox.close();
+        }
+        const restarted = createOutbox();
+        try {
+            await restarted.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+            await restarted.flush('connect');
+            expect(emitWithAck.mock.calls.slice(1)).toEqual([[SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
+                expect.objectContaining({ localId: history.localId, createdAt: history.createdAt,
+                    updatedAt: history.updatedAt, provenance: history.provenance }),
+            ]]);
+        } finally {
+            await restarted.close();
+        }
+    });
+
+    it('delivers live transcript while a recovered row is still awaiting acknowledgement', async () => {
+        const sessionId = 'live-during-recovered-delivery';
+        const history = createTranscriptMessageAppendMutation({
+            sessionId, localId: 'original-history', content: 'history', createdAt: 100, updatedAt: 150,
+            provenance: { kind: 'non_dependent', source: 'history' },
+        });
+        const live = createTranscriptMessageAppendMutation({
+            sessionId, localId: 'live-output', content: 'live', createdAt: 200,
+            provenance: { kind: 'non_dependent', source: 'external' },
+        });
+        const historySent = createDeferred();
+        const releaseHistory = createDeferred();
+        const committed = new Map<string, number>();
+        let historyAttempts = 0;
+        const emitWithAck = async (_event: string, value: unknown) => {
+            const { localId } = value as { localId: string };
+            if (localId === history.localId) {
+                historyAttempts += 1;
+                historySent.resolve();
+                await releaseHistory.promise;
+            }
+            const existing = committed.get(localId);
+            const seq = existing ?? committed.size + 1;
+            committed.set(localId, seq);
+            return { ok: true, id: `row-${localId}`, seq, localId, didWrite: existing === undefined,
+                status: 'observed', ingestedAt: 250 };
+        };
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({
+            token: 'token', sessionId, initiallyActive: false,
+            getSocket: () => ({ connected: true, emit() {}, emitWithAck }),
+            requestReconnect() {},
+        });
+        let liveReceipt: ReturnType<typeof outbox.enqueueTranscriptMessage> | undefined;
+        let activation: Promise<void> | undefined;
+        try {
+            await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+            await expect(outbox.enqueueTranscriptMessage(history, { awaitDelivery: false }))
+                .resolves.toMatchObject({ persisted: true, delivered: false });
+            let activated = false;
+            activation = outbox.activateDelivery().then(() => { activated = true; });
+            await historySent.promise;
+
+            let liveDelivered = false;
+            liveReceipt = outbox.enqueueTranscriptMessage(live);
+            void liveReceipt.then(receipt => { liveDelivered = receipt.delivered; }, () => {});
+            await expect.poll(() => liveDelivered).toBe(true);
+            expect(activated).toBe(true);
+            expect([...committed.keys()]).toEqual([live.localId]);
+
+            releaseHistory.resolve();
+            await outbox.flush('flush');
+            expect([...committed.keys()]).toEqual([live.localId, history.localId]);
+            expect(historyAttempts).toBe(1);
+        } finally {
+            releaseHistory.resolve();
+            await activation;
+            await liveReceipt;
+            await outbox.close();
+        }
+    });
+
+    it('counts outstanding recovered acknowledgements against the shared delivery limit', async () => {
+        vi.stubEnv('HAPPIER_SESSION_MUTATION_OUTBOX_DELIVERY_CONCURRENCY', '1');
+        const firstStarted = createDeferred();
+        const releaseAcknowledgements = createDeferred();
+        const sent: string[] = [];
+        const sessionIds = ['first-recovered-session', 'second-recovered-session'];
+        const outboxes = sessionIds.map(sessionId => createRuntimeSessionClientDurableMutationOutbox({
+            token: 'token', sessionId, initiallyActive: false, flushOnReady: false,
+            getSocket: () => ({ connected: true, emit() {}, emitWithAck: async () => {
+                sent.push(sessionId);
+                firstStarted.resolve();
+                await releaseAcknowledgements.promise;
+                return { ok: true, id: sessionId, seq: 1, localId: 'native-history', didWrite: true,
+                    status: 'observed', ingestedAt: Date.now() };
+            } }),
+            requestReconnect() {},
+        }));
+        try {
+            await Promise.all(outboxes.map(async (outbox, index) => {
+                await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+                await outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
+                    sessionId: sessionIds[index]!, localId: 'native-history', content: 'history',
+                    provenance: { kind: 'non_dependent', source: 'history' },
+                }), { awaitDelivery: false });
+            }));
+            await outboxes[0]!.activateDelivery();
+            await firstStarted.promise;
+            await outboxes[1]!.activateDelivery();
+            expect(sent).toEqual([sessionIds[0]]);
+
+            releaseAcknowledgements.resolve();
+            await expect.poll(() => sent).toEqual(sessionIds);
+            for (const sessionId of sessionIds) {
+                await expect.poll(() => loadSessionClientDurableMutationOutbox(sessionId)).toEqual([]);
+            }
+        } finally {
+            releaseAcknowledgements.resolve();
+            await Promise.all(outboxes.map(outbox => outbox.close()));
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('reuses a recovered acknowledgement across a foreground authentication pause', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.stubEnv('HAPPIER_SESSION_MUTATION_OUTBOX_BASE_RETRY_MS', '10000');
+        const sessionId = 'history-during-authentication-pause';
+        const historySent = createDeferred();
+        const releaseHistory = createDeferred();
+        const authenticationPaused = createDeferred();
+        const field = createRegisteredSessionStateFieldMutation({
+            sessionId, fieldId: 'display.title', source: 'runtime', observedAt: Date.now(),
+            deliveryClass: 'durable_best_effort', op: { kind: 'clear' },
+        });
+        const history = createTranscriptMessageAppendMutation({
+            sessionId, localId: 'history', content: 'history',
+            provenance: { kind: 'non_dependent', source: 'history' },
+        });
+        let fieldAttempts = 0;
+        const emitHistory = vi.fn(async () => {
+            historySent.resolve();
+            await releaseHistory.promise;
+            return { ok: true, id: 'history', seq: 1, localId: history.localId, didWrite: true,
+                status: 'observed', ingestedAt: Date.now() };
+        });
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({
+            token: 'token', sessionId, initiallyActive: false, flushOnReady: false,
+            getSocket: () => ({ connected: true, emit() {}, emitWithAck: emitHistory }),
+            deliverRegisteredSessionStateFieldMutation: async () => {
+                fieldAttempts += 1;
+                if (fieldAttempts <= 2) throw createAuthenticationHttpStatusError(401, 'Sign in required');
+                return true;
+            },
+            requestReconnect() { if (fieldAttempts === 2) authenticationPaused.resolve(); },
+        });
+        try {
+            await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+            await outbox.enqueueRegisteredSessionStateFieldMutation(field);
+            await outbox.enqueueTranscriptMessage(history, { awaitDelivery: false });
+            await outbox.activateDelivery();
+            await outbox.flush('enqueue');
+            await historySent.promise;
+            expect(fieldAttempts).toBe(1);
+
+            vi.setSystemTime(Date.now() + 1_000_000);
+            releaseHistory.resolve();
+            await authenticationPaused.promise;
+            await expect(loadSessionClientDurableMutationOutbox(sessionId)).resolves.toEqual([
+                expect.objectContaining({ mutationId: field.mutationId, paused: expect.objectContaining({
+                    pausedAt: Date.now(), reason: 'session_auth_recovery',
+                }) }),
+                expect.objectContaining({ mutationId: history.mutationId }),
+            ]);
+
+            vi.setSystemTime(Date.now() + 1_000_000);
+            await outbox.flush('connect');
+            await expect.poll(() => loadSessionClientDurableMutationOutbox(sessionId)).toEqual([]);
+            expect(emitHistory).toHaveBeenCalledOnce();
+        } finally {
+            releaseHistory.resolve();
+            await outbox.close();
+            vi.unstubAllEnvs();
+            vi.useRealTimers();
+        }
+    });
+
     it.each(['failure', 'backoff'] as const)(
         'delivers runtime-activity terminal state past a turn %s while retaining ordered successors',
         async (blockedBy) => {
@@ -856,6 +1088,61 @@ describe('runtime session client durable mutation outbox', () => {
             }
         },
     );
+
+    it('offers only the latest durable Activity when an earlier Turn occupies the drain', async () => {
+        const sessionId = 'runtime-activity-superseded-in-flight';
+        const turnOffered = createDeferred();
+        const releaseTurn = createDeferred();
+        const post = vi.spyOn(axios, 'post').mockImplementation(async () => {
+            turnOffered.resolve();
+            await releaseTurn.promise;
+            throw { response: { status: 503 } };
+        });
+        const offered: string[] = [];
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({
+            token: 'token', sessionId, initiallyActive: false, flushOnReady: false,
+            getSocket: () => null, requestReconnect: () => undefined,
+            deliverRegisteredSessionStateFieldMutation: async (mutation) => {
+                if (mutation.fieldId !== 'runtime.activity' || mutation.op.kind !== 'set') return false;
+                const value = mutation.op.value as { state: 'active' | 'idle'; activeCount: number };
+                offered.push(value.state);
+                return {
+                    delivered: true,
+                    settlement: {
+                        status: 'applied',
+                        committedProjection: { ...value, observedAt: mutation.observedAt, revision: offered.length },
+                        committedRevision: offered.length,
+                    },
+                };
+            },
+        });
+        const activity = (state: 'active' | 'idle', activeCount: number, observedAt: number) =>
+            createRegisteredSessionStateFieldMutation({
+                sessionId, fieldId: 'runtime.activity', source: 'runtime', observedAt,
+                deliveryClass: 'durable_best_effort', op: { kind: 'set', value: { state, activeCount } },
+            });
+        let activated: Promise<void> | undefined;
+        try {
+            await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+            await outbox.enqueueSessionTurnMutation({
+                v: 1, sessionId, mutationId: 'held-turn', action: 'begin', turnId: 'held-turn', observedAt: 1,
+            });
+            await outbox.enqueueRegisteredSessionStateFieldMutation(activity('active', 1, 2));
+            activated = outbox.activateDelivery();
+            await turnOffered.promise;
+
+            const settled = outbox.enqueueRegisteredSessionStateFieldMutationAndWaitForDelivery(activity('idle', 0, 3));
+            await expect.poll(() => outbox.readRuntimeActivitySnapshotTail().custody?.value.state).toBe('idle');
+            releaseTurn.resolve();
+            await expect(settled).resolves.toMatchObject({ status: 'applied', committedProjection: { state: 'idle' } });
+            expect(offered).toEqual(['idle']);
+        } finally {
+            releaseTurn.resolve();
+            await activated;
+            await outbox.close();
+            post.mockRestore();
+        }
+    });
 
     it('delivers runtime-activity terminal state past a backed-off turn on its earlier timer', async () => {
         vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });

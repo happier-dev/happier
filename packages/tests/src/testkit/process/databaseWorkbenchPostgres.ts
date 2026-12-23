@@ -1,6 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -8,10 +10,68 @@ import { buildDbContainerPlan, buildDatabaseUrlForContainer, parseDockerPortLine
   sanitizeDockerEnv } from '../../../scripts/extended-db-docker.plan.mjs';
 import { EXTENDED_DB_OWNER_LABEL, extendedDbOwnerToken } from '../../../scripts/extended-db-docker.ownership.mjs';
 import { waitFor } from '../timing';
+import { serializePostgresPassfileEntry } from './postgresPassfile.mjs';
 import { reserveAvailablePort } from '../network/reserveAvailablePort';
 import type { EphemeralTlsServerFixture } from '../tls/ephemeralTlsServerFixture.mjs';
 
 const execute = promisify(execFile);
+const containerPasswordPath = '/run/secrets/dbw-postgres-password';
+const containerBootstrapPath = '/run/dbw-postgres/bootstrap.sh';
+const bootstrapEntrypoint = ['/bin/bash', containerBootstrapPath] as const;
+
+/** Stage one test-owned PostgreSQL bootstrap for either container launcher. */
+export async function prepareDatabaseWorkbenchPostgresBootstrap(root: string) {
+  const password = randomUUID();
+  const passwordPath = '.happier/dbw-postgres.password';
+  const scriptPath = '.happier/dbw-postgres-bootstrap.sh';
+  await mkdir(join(root, '.happier'), { recursive: true });
+  await writeFile(join(root, passwordPath), `${password}\n`, { flag: 'wx', mode: 0o600 });
+  await copyFile(new URL('./databaseWorkbenchPostgresBootstrap.sh', import.meta.url),
+    join(root, scriptPath), constants.COPYFILE_EXCL);
+  return { password, entrypoint: bootstrapEntrypoint, mounts: [
+    { source: passwordPath, target: containerPasswordPath },
+    { source: scriptPath, target: containerBootstrapPath },
+  ] };
+}
+
+/**
+ * The same bootstrap inside a stored Compose definition, whose files are public content: the script ships
+ * as a public file and the password arrives as a Compose secret at the path the script reads.
+ */
+export async function databaseWorkbenchPostgresComposeBootstrap() {
+  const secretsDirectory = '/run/secrets/';
+  return {
+    entrypoint: [...bootstrapEntrypoint], passwordSecretTarget: containerPasswordPath.slice(secretsDirectory.length),
+    script: { path: 'dbw-postgres-bootstrap.sh', target: containerBootstrapPath,
+      content: await readFile(new URL('./databaseWorkbenchPostgresBootstrap.sh', import.meta.url), 'utf8') },
+  };
+}
+
+export function databaseWorkbenchPostgresPassfile(root: string) {
+  return join(root, '.happier/dbw-postgres.pgpass');
+}
+
+/** Native Capture replaces only the route's port. PostgreSQL clients read the password from pgpass. */
+export async function writeDatabaseWorkbenchPostgresServiceBinding(root: string, databaseUrl: string) {
+  const route = new URL(databaseUrl);
+  const user = decodeURIComponent(route.username);
+  const password = decodeURIComponent(route.password);
+  const database = decodeURIComponent(route.pathname.slice(1));
+  const hostname = route.hostname;
+  route.username = '';
+  route.password = '';
+  const passfile = databaseWorkbenchPostgresPassfile(root);
+  await mkdir(join(root, '.happier'), { recursive: true });
+  // The host and database stay fixed while Capture assigns a dedicated proxy port.
+  const entry = serializePostgresPassfileEntry({ host: hostname, port: '*', database, user, password });
+  await writeFile(passfile, entry, { flag: 'wx', mode: 0o600 });
+  const clientEnv = { PGUSER: user, PGPASSFILE: passfile };
+  await writeFile(join(root, '.env'), [
+    `DATABASE_URL=${route.href}`, `PGUSER=${user}`, `PGPASSFILE=${JSON.stringify(passfile)}`, '',
+  ].join('\n'), { flag: 'wx', mode: 0o600 });
+  return { route: route.href, clientEnv };
+}
+
 
 function containerSql(containerId: string, env: NodeJS.ProcessEnv, user: string, database: string, input: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -36,29 +96,31 @@ export async function prepareDatabaseWorkbenchPostgresService(root: string) {
   const database = 'dbw_started';
   const databaseUrl = new URL(buildDatabaseUrlForContainer({ db: 'postgres', host: '127.0.0.1', port }));
   databaseUrl.pathname = `/${database}`;
-  await mkdir(join(root, '.happier'), { recursive: true });
+  const bootstrap = await prepareDatabaseWorkbenchPostgresBootstrap(root);
+  databaseUrl.password = bootstrap.password;
   const initSql = join(root, '.happier/dbw-u0-init.sql');
   await writeFile(initSql,
     `CREATE EXTENSION pg_stat_statements;\nCREATE TABLE sentinel (id bigint PRIMARY KEY, target text NOT NULL); INSERT INTO sentinel VALUES (1, '${database}');\n`);
   // The container's PostgreSQL user reads this seed via a read-only bind mount.
   // Keep the synthetic SQL readable when the fixture runner uses umask 077.
   await chmod(initSql, 0o644);
-  await writeFile(join(root, '.env'), `DATABASE_URL=${databaseUrl.href}\n`, { mode: 0o600 });
+  const binding = await writeDatabaseWorkbenchPostgresServiceBinding(root, databaseUrl.href);
   await writeFile(join(root, 'compose.yaml'), JSON.stringify({ services: { postgres: {
     image: plan.image, pull_policy: 'never', container_name: plan.name,
-    command: ['postgres', '-c', 'shared_preload_libraries=pg_stat_statements'],
-    environment: { ...plan.env, POSTGRES_DB: database, DATABASE_URL: '${DATABASE_URL}' },
+    entrypoint: bootstrap.entrypoint, command: ['-c', 'shared_preload_libraries=pg_stat_statements'],
+    environment: { POSTGRES_USER: plan.env.POSTGRES_USER, POSTGRES_DB: database, DATABASE_URL: '${DATABASE_URL}' },
     ports: [`127.0.0.1:${port}:5432`],
     // Fixture data expires with this test-owned container rather than leaving an anonymous volume.
     tmpfs: ['/var/lib/postgresql/data'],
-    volumes: ['./.happier/dbw-u0-init.sql:/docker-entrypoint-initdb.d/001-sentinel.sql:ro'],
+    volumes: ['./.happier/dbw-u0-init.sql:/docker-entrypoint-initdb.d/001-sentinel.sql:ro',
+      ...bootstrap.mounts.map(({ source, target }) => `./${source}:${target}:ro`)],
   } } }));
   await writeFile(join(root, '.happier/project.json'), JSON.stringify({ version: 1,
-    environmentVariables: [{ name: 'DATABASE_URL', kind: 'config', required: true }],
+    environmentVariables: ['DATABASE_URL', 'PGUSER', 'PGPASSFILE'].map(name => ({ name, kind: 'config' })),
     services: { postgres: { source: { kind: 'native', tool: 'compose', file: 'compose.yaml', target: 'postgres' } } },
   }));
   const env = { ...sanitizeDockerEnv(process.env), NODE_ENV: process.env.NODE_ENV };
-  return { database, databaseUrl: databaseUrl.href, containerName: plan.name,
+  return { database, databaseUrl: databaseUrl.href, ...binding, containerName: plan.name,
     sql(input: string) { return containerSql(plan.name, env, plan.env.POSTGRES_USER, database, input); },
     async ready() {
       await waitFor(async () => {
@@ -93,13 +155,28 @@ export async function startDatabaseWorkbenchPostgres(options: Readonly<{
 }> = {}) {
   const plan = buildDbContainerPlan({ db: 'postgres', name: `dbw-qa-${randomUUID()}` });
   const env = { ...sanitizeDockerEnv(process.env), NODE_ENV: process.env.NODE_ENV };
-  const { stdout } = await execute('docker', ['run', '--detach', '--rm',
-    '--label', `${EXTENDED_DB_OWNER_LABEL}=${extendedDbOwnerToken()}`,
-    '--name', plan.name, '--publish', plan.ports.publishSpec,
-    ...Object.entries(plan.env).flatMap(([key, value]) => ['--env', `${key}=${value}`]),
-    options.image ?? plan.image, ...(options.preloadStatistics === false ? [] : ['-c', 'shared_preload_libraries=pg_stat_statements'])], { env });
-  const containerId = stdout.trim();
-  const stop = async () => { await execute('docker', ['stop', containerId], { env }); };
+  const credentials = await mkdtemp(join(tmpdir(), 'dbw-postgres-'));
+  let containerId: string;
+  let password: string;
+  try {
+    const bootstrap = await prepareDatabaseWorkbenchPostgresBootstrap(credentials);
+    password = bootstrap.password;
+    const { stdout } = await execute('docker', ['run', '--detach', '--rm',
+      '--label', `${EXTENDED_DB_OWNER_LABEL}=${extendedDbOwnerToken()}`,
+      '--name', plan.name, '--publish', plan.ports.publishSpec,
+      '--env', `POSTGRES_USER=${plan.env.POSTGRES_USER}`, '--env', `POSTGRES_DB=${plan.env.POSTGRES_DB}`,
+      ...bootstrap.mounts.flatMap(({ source, target }) => ['--volume', `${join(credentials, source)}:${target}:ro`]),
+      '--entrypoint', bootstrap.entrypoint[0], options.image ?? plan.image, bootstrap.entrypoint[1],
+      ...(options.preloadStatistics === false ? [] : ['-c', 'shared_preload_libraries=pg_stat_statements'])], { env });
+    containerId = stdout.trim();
+  } catch (error) {
+    await rm(credentials, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
+  const stop = async () => {
+    await execute('docker', ['stop', containerId], { env });
+    await rm(credentials, { recursive: true, force: true });
+  };
 
   function sql(database: string, input: string): Promise<string> {
     return containerSql(containerId, env, plan.env.POSTGRES_USER, database, input);
@@ -107,11 +184,9 @@ export async function startDatabaseWorkbenchPostgres(options: Readonly<{
 
   try {
     await waitFor(async () => {
-      await execute('docker', ['exec', containerId, 'pg_isready', '-U', plan.env.POSTGRES_USER,
+      // The initialization server is socket-only. TCP readiness excludes it.
+      await execute('docker', ['exec', containerId, 'pg_isready', '-h', '127.0.0.1', '-U', plan.env.POSTGRES_USER,
         '-d', plan.env.POSTGRES_DB], { env });
-      // pg_isready can observe the temporary init server; TCP proves final readiness.
-      await execute('docker', ['exec', containerId, 'psql', '-h', '127.0.0.1', '-U', plan.env.POSTGRES_USER,
-        '-d', plan.env.POSTGRES_DB, '-c', 'SELECT 1'], { env });
       return true;
     }, { context: 'DBW lane-owned PostgreSQL startup' });
     if (options.tls) {
@@ -128,7 +203,9 @@ export async function startDatabaseWorkbenchPostgres(options: Readonly<{
     }
     const port = await execute('docker', ['port', containerId, String(plan.ports.containerPort)], { env });
     const address = parseDockerPortLine(port.stdout);
-    const homeDatabaseUrl = buildDatabaseUrlForContainer({ db: 'postgres', ...address });
+    const homeDatabase = new URL(buildDatabaseUrlForContainer({ db: 'postgres', ...address }));
+    homeDatabase.password = password;
+    const homeDatabaseUrl = homeDatabase.href;
     const databaseUrl = (database: string) => {
       const url = new URL(homeDatabaseUrl);
       url.pathname = `/${database}`;

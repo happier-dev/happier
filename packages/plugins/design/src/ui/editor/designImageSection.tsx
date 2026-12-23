@@ -4,7 +4,7 @@
  * then Replace (one `set_asset` through the host's image path, so bindings, alt text, focal point and locks stay).
  */
 import { useState } from 'react';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation/formatBytes';
+import { formatHappierDataBytes } from '@happier-dev/plugin-ui/components';
 import { designFocalCell, type DesignFocalCell as Cell } from '../../artifacts/designImageFocalPoint.js';
 import { Segmented } from './designEffectControls.js';
 import { DesignIcon } from './designIcons.js';
@@ -17,7 +17,9 @@ export type DesignImageBackgroundRemoval = Readonly<{
   progressLabel?: string | null;
   transfer?: Readonly<{ current: number; total: number }>;
   error?: string | null;
+  machineOffline?: boolean;
   onStart: () => void;
+  onChooseMachine?: () => void;
   onCancel?: () => void;
   onRestore?: () => void;
 }>;
@@ -180,6 +182,7 @@ export function DesignImageSection({
                 type="button"
                 className="dce-btn secondary"
                 aria-label="Cancel background removal"
+                disabled={!removeBackground.onCancel}
                 onClick={removeBackground.onCancel}
               >
                 Cancel
@@ -188,6 +191,7 @@ export function DesignImageSection({
               <button
                 type="button"
                 className="dce-btn secondary"
+                disabled={Boolean(removeBackground.machineOffline && !removeBackground.onRestore)}
                 onClick={removeBackground.onRestore ?? removeBackground.onStart}
               >
                 {removeBackground.onRestore ? 'Restore background' : 'Remove background'}
@@ -213,6 +217,11 @@ export function DesignImageSection({
         <p className="dce-fcap" role="alert">
           <span>{removeBackground.error}</span>
         </p>
+      ) : null}
+      {removeBackground?.machineOffline && removeBackground.onChooseMachine ? (
+        <button type="button" className="dce-btn secondary" onClick={removeBackground.onChooseMachine}>
+          Choose Machine
+        </button>
       ) : null}
     </section>
   );

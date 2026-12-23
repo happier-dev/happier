@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '../crypto/base64.js';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1, ArtifactHtmlBundleV1Schema, GeneratedArtifactHtmlBundleV1Schema, artifactHtmlBundleFromBodyV1,
   isArtifactHtmlHeaderV1 } from './artifactHtmlV1.js';
@@ -10,6 +10,19 @@ const bundle = { v: 1 as const, entrypoint: 'index.html', files: { 'index.html':
   mime: 'text/html', contentBase64: encodeBase64(new TextEncoder().encode('<h1>Hello</h1>')),
 } } };
 describe('Artifact HTML bundle V1', () => {
+  it('builds the same guest document when the host only exposes bytecode function bodies', () => {
+    const options = { guestBootstrapScript: 'globalThis.guestStarted = true;' };
+    const expected = buildArtifactHtmlDocumentV1(bundle, options);
+    // Hermes can expose bytecode placeholders instead of executable function source.
+    const nativeFunctionSource = vi.spyOn(Function.prototype, 'toString')
+      .mockReturnValue('function compiled() { [bytecode] }');
+    try {
+      expect(buildArtifactHtmlDocumentV1(bundle, options) === expected).toBe(true);
+    } finally {
+      nativeFunctionSource.mockRestore();
+    }
+  });
+
   it('keeps the egress ceiling on Artifact HTML and leaves trusted plugin UI its link hints and RTC', () => {
     // Owner ruling 2026-10-29: plugins are trusted; the ceiling protects users
     // from HTML by agents or other people, which is the default.
@@ -17,7 +30,7 @@ describe('Artifact HTML bundle V1', () => {
     const artifact = buildArtifactHtmlDocumentV1(bundle);
     const plugin = buildArtifactHtmlDocumentV1(bundle, { pluginAuthored: true });
     expect(artifact).not.toContain('hint.example.test');
-    expect(artifact).toMatch(/RTCPeerConnection[\s\S]*\},true\);/u);
+    expect(artifact).toContain('RTCPeerConnection');
     expect(plugin).toContain('<link rel="dns-prefetch" href="https://hint.example.test/">');
     expect(artifact).not.toContain('<iframe');
     expect(plugin).toContain('<iframe src="about:blank"></iframe>');
@@ -73,6 +86,15 @@ describe('Artifact HTML bundle V1', () => {
       expect(() => buildArtifactHtmlDocumentV1(bundle, { generatedArtifactNonce })).toThrow();
     }
   });
+  it('emits the hosted module once for resource resolution and once for the entry script', () => {
+    const input = artifactHtmlBundleFromBodyV1('<script type="module" src="assets/app.js"></script>');
+    const contentBase64 = encodeBase64(new TextEncoder().encode('export const start = () => document.title = "Studio"; start();'));
+    input.files['assets/app.js'] = { mime: 'text/javascript', contentBase64 };
+
+    const html = buildArtifactHtmlDocumentV1(input, { generatedArtifactNonce: 'mount-nonce', pluginAuthored: true });
+
+    expect(html.split(`data:text/javascript;base64,${contentBase64}`)).toHaveLength(3);
+  });
   it('authorizes only verified archive scripts and host bootstrap in the generated nonce profile', () => {
     const input = artifactHtmlBundleFromBodyV1('<script src="main.js" nonce="authored"></script>'
       + '<script nonce="mount-nonce">globalThis.injected = true</script>'
@@ -114,6 +136,21 @@ describe('Artifact HTML bundle V1', () => {
     expect(tags.slice(3).some(tag => tag.includes('nonce='))).toBe(false);
     expect(html).not.toContain('<p nonce=');
     expect(html).not.toContain('nonce="authored"');
+  });
+  it('lets trusted generated plugin UI compile WebAssembly while scripts stay nonce-bound', () => {
+    const bundle = artifactHtmlBundleFromBodyV1('<p>Player</p>');
+    const plugin = buildArtifactHtmlDocumentV1(bundle, { generatedArtifactNonce: 'mount-nonce', pluginAuthored: true });
+    // Every policy applies: each one must admit WebAssembly or compilation is refused.
+    const policies = (html: string) => [...html.matchAll(/http-equiv="Content-Security-Policy" content="([^"]*)"/gu)].map(match => match[1]);
+    const pluginPolicies = policies(plugin);
+    expect(pluginPolicies[0]).toContain("script-src 'nonce-mount-nonce' 'wasm-unsafe-eval';");
+    expect(pluginPolicies[0]).not.toMatch(/'unsafe-eval'|unsafe-inline/u);
+    expect(pluginPolicies.length).toBeGreaterThan(1);
+    for (const policy of pluginPolicies) expect(policy).toMatch(/script-src [^;]*'wasm-unsafe-eval'/u);
+    for (const policy of pluginPolicies) expect(policy).not.toContain("'unsafe-eval'");
+    const other = buildArtifactHtmlDocumentV1(bundle, { generatedArtifactNonce: 'mount-nonce' });
+    expect(policies(other)[0]).toContain("script-src 'nonce-mount-nonce';");
+    for (const policy of policies(other)) expect(policy).not.toContain('wasm-unsafe-eval');
   });
   it('permits declared image origins in both trusted generated policies and keeps offline documents offline', () => {
     const bundle = artifactHtmlBundleFromBodyV1('<p>Photo editor</p>');

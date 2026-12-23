@@ -19,6 +19,8 @@ import { openLocalWorktreeCheckout } from '@/rpc/handlers/fileSystem/worktreeChe
 import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { createPackedTestConnectedAccountsRuntime } from './packedTestConnectedAccounts';
 import { createDaemonPluginRuntimeOwner } from './runtimeOwner';
+import { TransferSessionStore } from '@happier-dev/transfers/node';
+import { createWorktreeReadTransferHost } from '@/transfers/worktreeReadTransfer';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -99,16 +101,18 @@ describe('daemon plugin runtime owner worktree checkout composition', () => {
     };
 
     const openedCleanups: Array<() => Promise<void> | void> = [];
+    const transferStore = new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs });
+    const worktreeReadTransfers = createWorktreeReadTransferHost(transferStore);
     const openWorktreeCheckout = vi.fn<NonNullable<Parameters<typeof createDaemonPluginRuntimeOwner>[0]['openWorktreeCheckout']>>(
       async ({ rootPath, context, signal, retainCleanup }) => {
         expect(context.externalActionExecutionAuthorization).toBe(authorization);
         const dispose = vi.fn(async () => undefined);
-        retainCleanup?.({ dispose });
         openedCleanups.push(dispose);
-        return await openLocalWorktreeCheckout({
-          rootPath,
-          accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY,
-          signal,
+        return await worktreeReadTransfers.open({ context, signal, retainCleanup: retainCleanup!,
+          async open(transferSignal, transferCleanup) {
+            transferCleanup({ dispose });
+            return openLocalWorktreeCheckout({ rootPath, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY, signal: transferSignal });
+          },
         });
       },
     );
@@ -120,6 +124,7 @@ describe('daemon plugin runtime owner worktree checkout composition', () => {
       reloadController: controller,
       connectedAccounts: createPackedTestConnectedAccountsRuntime({ happyHomeDir, pluginId }).owner,
       resolveCurrentMachineId: () => machineId,
+      worktreeReadTransfers,
       openWorktreeCheckout,
     });
 
@@ -197,7 +202,10 @@ describe('daemon plugin runtime owner worktree checkout composition', () => {
             const checkout = await admit({ workspaceId: input.workspaceId, machineId: input.machineId, access: 'read' });
             if (!checkout) throw Object.assign(new Error('checkout not admitted'), { code: 'source_unavailable' });
             const [readme] = await checkout.readFiles(['README.md']);
-            return { content: Buffer.from(readme).toString('utf8') };
+            const transfer = await checkout.openReadTransfer({ paths: ['README.md'] });
+            const range = await ctx.services.worktreeEnvironment.readTransfer({ id: transfer.id, path: 'README.md', offset: 0, length: readme.length });
+            await ctx.services.worktreeEnvironment.closeTransfer(transfer);
+            return { content: Buffer.from(range.bytes).toString('utf8') };
           });
         }`,
         'utf8',
@@ -240,6 +248,7 @@ describe('daemon plugin runtime owner worktree checkout composition', () => {
       releaseOrigin();
       await owner.changeService.shutdown();
       await controller.shutdown();
+      await transferStore.dispose();
       await rm(root, { recursive: true, force: true });
     }
   }, 90_000);

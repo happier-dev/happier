@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { SESSION_LIST_KINDS_V1, type SessionListKindV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { usePhoneTabNavRow } from '@/components/navigation/shell/phoneTabNavRow';
 import type { View } from 'react-native';
 import {
   type CollectionConditionValueCountRequest,
@@ -24,6 +25,7 @@ import {
 import { readWorkKindLabel } from './sessionListFilterEditorModel';
 import { getMyWorkKindOptions } from './sessionListViewFilters';
 import { buildSessionListFilterTagOptions } from './sessionListFilterTagOptions';
+import { SessionListQueryHomeIdentityRefusal } from '../SessionListQueryHomeIdentityRefusal';
 import { useSessionListFilter, type SessionListFilterEditorProps } from './SessionListFilterEditor';
 import { toStoredSessionListFilter } from './storedSessionListFilter';
 import { useSessionListSpaceNavigation } from './useSessionListSpaceNavigation';
@@ -243,15 +245,22 @@ export function useSessionListSpaceChrome(
     }));
   }, [allKinds, controller.updateFilters]);
   const showKinds = (availableKinds?.length ?? 0) > 1;
+  // The desktop column's Kinds are its compact filter words, so all five stand in it (lab `.kinds`); with larger text
+  // the ones that no longer fit move, whole, behind More (the bar's measured fit), so a pointer never scrolls sideways
+  // for a kind. A phone's keep the page tabs' size and scroll.
+  const compactKinds = usePhoneTabNavRow() === null;
   const selectedKind = allKinds.every(kind => controller.filters.show.includes(kind))
     ? 'all' : controller.filters.show.length === 1 ? controller.filters.show[0] : null;
   // The words and the editor write the same in-memory draft for this space. Words on the column's plane with the ink
-  // selection fill (lab A-30, BUILD-MAP row 13), each under its whole name: a band wider than the column scrolls.
-  const filterTokens = React.useMemo(() => !showKinds && filter.activeCount === 0 ? null : <>
-    {showKinds ? <SegmentedTabBar tabs={kinds} activeTabId={selectedKind} onSelectTab={selectKind} presentation="plain"
-      overflow="scroll" testIDPrefix="session-list-kinds" accessibilityLabel={t('sessionsList.conditionKinds')} /> : null}
+  // selection fill (lab A-30, BUILD-MAP row 13), each under its whole name.
+  const { identityConflictHomeIds } = controller;
+  const filterTokens = React.useMemo(() => !showKinds && filter.activeCount === 0 && !identityConflictHomeIds?.length ? null : <>
+    {identityConflictHomeIds?.map(serverId => <SessionListQueryHomeIdentityRefusal key={serverId}
+      serverId={serverId} testID={`session-list-filter-home-identity:${serverId}`} />)}
+    {showKinds ? <SegmentedTabBar tabs={kinds} activeTabId={selectedKind} onSelectTab={selectKind} presentation="plain" plainDensity={compactKinds ? 'compact' : 'default'}
+      overflow={compactKinds ? { label: t('common.more') } : 'scroll'} testIDPrefix="session-list-kinds" accessibilityLabel={t('sessionsList.conditionKinds')} /> : null}
     {filter.activeCount === 0 ? null : <ScopedFilterTokens build={filter.build} testIDPrefix="session-list-filter" />}
-  </>, [filter.activeCount, filter.build, kinds, selectKind, selectedKind, showKinds]);
+  </>, [compactKinds, filter.activeCount, filter.build, identityConflictHomeIds, kinds, selectKind, selectedKind, showKinds]);
 
   const selectedIndex = controller.spaces.findIndex((space) => space.id === controller.selectedSpaceId);
   const spaceCount = controller.spaces.length;

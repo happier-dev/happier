@@ -59,11 +59,13 @@ export type DeploySuggestionOutcome =
 /** Read the requested projection from the suggestion catalog owner. */
 export async function readDeploySuggestionCatalog(params: Readonly<{
     serverId: string;
+    expectedAccountId?: string;
     signal?: AbortSignal;
     input?: AdmittedActionInputById[typeof DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1];
 }>): Promise<Readonly<{ kind: 'catalog'; catalog: DeploySuggestionCatalogV1 }> | Readonly<{ kind: 'failed'; code: string }>> {
     const listed = await executeAction(DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1, params.input ?? {}, { surface: 'ui', authority: 'present_user',
-        actionCaller: { kind: 'host' }, serverId: params.serverId, ...(params.signal ? { signal: params.signal } : {}) });
+        actionCaller: { kind: 'host' }, serverId: params.serverId, expectedAccountId: params.expectedAccountId,
+        ...(params.signal ? { signal: params.signal } : {}) });
     if (!listed.ok) return { kind: 'failed', code: listed.errorCode };
     const parsed = DeploySuggestionCatalogV1Schema.safeParse(listed.result);
     return parsed.success ? { kind: 'catalog', catalog: parsed.data } : { kind: 'failed', code: 'invalid_action_output' };

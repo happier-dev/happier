@@ -1,27 +1,12 @@
-import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import type { CallToolResult } from '@modelcontextprotocol/client';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-import { repoRootDir } from './paths';
 import type { CliTestLaunchSpec } from './process/cliLaunchSpec';
 
 export type McpToolCallResult = Readonly<Pick<CallToolResult, 'content' | 'isError'>>;
 
-export type ExternalMcpTransport = Readonly<{
-  stderr?: {
-    on(event: 'data', listener: (chunk: Buffer) => void): void;
-  };
-  close(): Promise<void>;
-}>;
-
-export type ExternalMcpClient = Readonly<{
-  connect(transport: ExternalMcpTransport): Promise<void>;
-  close(): Promise<void>;
-  listTools(): Promise<{ tools: readonly Readonly<{ name: string }>[] }>;
-  callTool(request: { name: string; arguments?: Record<string, unknown> }): Promise<McpToolCallResult>;
-}>;
+export type ExternalMcpTransport = import('@modelcontextprotocol/client/stdio').StdioClientTransport;
+export type ExternalMcpClient = import('@modelcontextprotocol/client').Client;
 
 export async function connectExternalMcp(params: Readonly<{
   sessionId: string;
@@ -50,33 +35,21 @@ export async function connectStdioMcp(params: Readonly<{
   transport: ExternalMcpTransport;
   stderrLines: string[];
 }>> {
-  const cliRequire = createRequire(resolve(repoRootDir(), 'apps/cli/package.json'));
-  const sdkClientIndexPath = cliRequire.resolve('@modelcontextprotocol/sdk/client/index.js');
-  const sdkClientStdioPath = cliRequire.resolve('@modelcontextprotocol/sdk/client/stdio.js');
-  const { Client } = await import(pathToFileURL(sdkClientIndexPath).href) as {
-    Client: new (params: { name: string; version: string }) => ExternalMcpClient;
-  };
-  const { StdioClientTransport } = await import(pathToFileURL(sdkClientStdioPath).href) as {
-    StdioClientTransport: new (params: {
-      command: string;
-      args: string[];
-      cwd?: string;
-      env: Record<string, string | undefined>;
-      stderr: 'pipe';
-    }) => ExternalMcpTransport;
-  };
-
-  const transport = new StdioClientTransport({
-    ...params,
-    stderr: 'pipe',
-  });
+  const [{ Client }, { StdioClientTransport }] = await Promise.all([
+    import('@modelcontextprotocol/client'),
+    import('@modelcontextprotocol/client/stdio'),
+  ]);
+  const env = Object.fromEntries(Object.entries(params.env).filter(
+    (entry): entry is [string, string] => entry[1] !== undefined,
+  ));
+  const transport = new StdioClientTransport({ ...params, env, stderr: 'pipe' });
 
   const stderrLines: string[] = [];
   transport.stderr?.on('data', (chunk: Buffer) => {
     stderrLines.push(chunk.toString('utf8'));
   });
 
-  const client = new Client({ name: 'happier-e2e', version: '0.0.0' });
+  const client = new Client({ name: 'happier-e2e', version: '0.0.0' }, { supportedProtocolVersions: ['2025-11-25'] });
   try {
     await client.connect(transport);
   } catch (cause) {

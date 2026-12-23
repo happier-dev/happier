@@ -15,6 +15,8 @@ import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
+import { setHomeSettings } from "@/app/home/settings/homeSettings";
+import { AUTH_KEY_CHALLENGE_V2_ERROR_CODES } from "@happier-dev/protocol/auth/errors";
 import { digestTeamInvitationToken, mintTeamInvitationToken } from "@/app/teams/invitations/token";
 
 import {
@@ -130,12 +132,16 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
         }
     });
 
-    it("preserves ordinary Home v1 when its compatibility switch is disabled", async () => {
+    it("applies the Home owner’s live challenge requirement without restarting the Home", async () => {
         harness.resetEnv({
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "1",
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
         });
+        await auth.init();
+        const owner = await db.account.create({ data: {
+            publicKey: "home-live-key-challenge-policy-owner", homeRole: "owner", status: "active",
+        } });
         const signing = tweetnacl.sign.keyPair();
         const challenge = new Uint8Array(32).fill(7);
         const signature = tweetnacl.sign.detached(challenge, signing.secretKey);
@@ -147,15 +153,24 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
 
         const ordinaryApp = createTestApp();
         registerKeyChallengeAuthRoute(ordinaryApp);
-        await ordinaryApp.ready();
-        const ordinaryResponse = await ordinaryApp.inject({
-            method: "POST",
-            url: "/v1/auth",
-            payload,
-        });
-        expect(ordinaryResponse.statusCode, ordinaryResponse.body).toBe(200);
-        expect(ordinaryResponse.json()).toMatchObject({ success: true });
-        await ordinaryApp.close();
+        try {
+            const redeem = () => ordinaryApp.inject({ method: "POST", url: "/v1/auth", payload });
+            const before = await redeem();
+            expect(before.statusCode, before.body).toBe(200);
+            expect(before.json()).toMatchObject({ success: true });
+
+            const applied = await setHomeSettings({
+                actorAccountId: owner.id,
+                write: { expectedRevision: 0, values: { HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: true } },
+            });
+            expect(applied.status).toBe("applied");
+            const after = await redeem();
+            expect(after.statusCode).toBe(426);
+            expect(after.json()).toEqual({ error: AUTH_KEY_CHALLENGE_V2_ERROR_CODES.required });
+        } finally {
+            await ordinaryApp.close();
+            await db.homeSettings.deleteMany({});
+        }
     });
 
     it("uses the Home recommended protection for direct fresh Key Challenge provisioning", async () => {

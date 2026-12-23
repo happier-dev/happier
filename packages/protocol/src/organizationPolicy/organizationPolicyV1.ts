@@ -7,12 +7,23 @@ import {
   BuildDefaultProfileHomeFieldSchema,
   BuildDefaultProfilePersonalHomeFieldSchema,
 } from './buildDefaultProfile.js';
-import { createServerUrlComparableKey } from '../server/urls/serverUrlComparableKey.js';
+import { createServerUrlComparableKey, readExplicitServerTlsOrigin } from '../server/urls/serverUrlComparableKey.js';
 import { ManagedSessionDefaultsV1Schema } from '../teams/managedSessionDefaultsV1.js';
 import { AgentIdV1Schema } from '../agents/agentIdV1.js';
 import { assertNonEscalatingPermissionMode } from '../actions/permissionPrivilege.js';
 import type { AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import { SESSION_PERMISSION_MODES } from '../sessions/metadata/sessionPermissionModes.js';
+import { AuthProviderIdSchema, normalizeAuthMethodId } from '../auth/providers.js';
+import { normalizeAccountServiceEndpoint } from '../auth/accountServiceEndpoint.js';
+
+const OrganizationPolicyAccountServiceSchema = lazyZodSchema(() => z.strictObject({
+  ...BuildDefaultProfileAccountServiceFieldSchema.shape,
+  locked: z.boolean(),
+}));
+const OrganizationPolicyHomeSchema = lazyZodSchema(() => z.strictObject({
+  url: BuildDefaultProfileHomeFieldSchema.shape.url,
+  locked: z.boolean(),
+}));
 
 export const OrganizationPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   schemaVersion: z.literal(1),
@@ -24,14 +35,8 @@ export const OrganizationPolicyV1Schema = lazyZodSchema(() => z.strictObject({
     } catch { return false; }
   }))),
   features: z.optional(z.strictObject({ deny: z.array(z.enum(FEATURE_ID_ENUM)) })),
-  accountService: z.optional(z.strictObject({
-    ...BuildDefaultProfileAccountServiceFieldSchema.shape,
-    locked: z.boolean(),
-  })),
-  home: z.optional(z.strictObject({
-    url: BuildDefaultProfileHomeFieldSchema.shape.url,
-    locked: z.boolean(),
-  })),
+  accountService: z.optional(OrganizationPolicyAccountServiceSchema),
+  home: z.optional(OrganizationPolicyHomeSchema),
   personalHome: z.optional(z.strictObject({
     ...BuildDefaultProfilePersonalHomeFieldSchema.shape,
     locked: z.boolean(),
@@ -59,24 +64,75 @@ export const OrganizationPolicyLimitsV3Schema = lazyZodSchema(() => z.strictObje
 }));
 export type OrganizationPolicyLimitsV3 = Readonly<z.infer<typeof OrganizationPolicyLimitsV3Schema>>;
 
+function enforcePolicyPermissionCeiling() {
+  return z.superRefine<{
+    sessionDefaults?: z.infer<typeof OrganizationPolicySessionDefaultsSchema>;
+    limits?: OrganizationPolicyLimitsV3;
+  }>(({ sessionDefaults, limits }, ctx) => {
+    const ceiling = limits?.permissionCeiling;
+    if (!sessionDefaults?.locked || ceiling === undefined) return;
+    const defaults = Object.values(sessionDefaults.values.permissionModeByAgentTargetKey ?? {});
+    if (defaults.some(requestedMode => !assertNonEscalatingPermissionMode({ requestedMode, callerMode: ceiling }).ok)) {
+      ctx.addIssue({ code: 'custom', path: ['sessionDefaults', 'values', 'permissionModeByAgentTargetKey'], message: 'A locked permission default exceeds the ceiling' });
+    }
+  });
+}
+
 export const OrganizationPolicyV3Schema = lazyZodSchema(() => z.strictObject({
   ...OrganizationPolicyV1Schema.shape,
   schemaVersion: z.literal(3),
   sessionDefaults: z.optional(OrganizationPolicySessionDefaultsSchema),
   limits: z.optional(OrganizationPolicyLimitsV3Schema),
-}).check(z.superRefine(({ sessionDefaults, limits }, ctx) => {
-  const ceiling = limits?.permissionCeiling;
-  if (!sessionDefaults?.locked || ceiling === undefined) return;
-  const defaults = Object.values(sessionDefaults.values.permissionModeByAgentTargetKey ?? {});
-  if (defaults.some(requestedMode => !assertNonEscalatingPermissionMode({ requestedMode, callerMode: ceiling }).ok)) {
-    ctx.addIssue({ code: 'custom', path: ['sessionDefaults', 'values', 'permissionModeByAgentTargetKey'], message: 'A locked permission default exceeds the ceiling' });
-  }
-})));
+}).check(enforcePolicyPermissionCeiling()));
 export type OrganizationPolicyV3 = Readonly<z.infer<typeof OrganizationPolicyV3Schema>>;
-const OrganizationPolicySchema = lazyZodSchema(() => z.discriminatedUnion('schemaVersion', [OrganizationPolicyV1Schema, OrganizationPolicyV2Schema, OrganizationPolicyV3Schema]));
+
+export const OrganizationPolicySignInMethodSchema = lazyZodSchema(() => AuthProviderIdSchema.check(
+  z.refine(value => normalizeAuthMethodId(value).length > 0),
+));
+export const OrganizationPolicyClientCertificateSelectorSchema = lazyZodSchema(() => z.strictObject({
+  reference: z.string().check(z.refine(value => value.trim().length > 0 && !/[\r\n]/u.test(value))),
+  locked: z.boolean(),
+}));
+type ManagedClientCertificateSelector = z.infer<typeof OrganizationPolicyClientCertificateSelectorSchema>;
+
+function managedEndpointFields() {
+  return {
+    signInMethod: z.optional(OrganizationPolicySignInMethodSchema),
+    clientCertificate: z.optional(OrganizationPolicyClientCertificateSelectorSchema),
+  };
+}
+
+function requireManagedCertificateHttps() {
+  return z.refine<{ url: string; clientCertificate?: ManagedClientCertificateSelector }>(
+    ({ url, clientCertificate }) => !clientCertificate || readExplicitServerTlsOrigin(url) !== null,
+    { path: ['clientCertificate'] },
+  );
+}
+
+export const OrganizationPolicyV4Schema = lazyZodSchema(() => z.strictObject({
+  ...OrganizationPolicyV3Schema.shape,
+  schemaVersion: z.literal(4),
+  home: z.optional(z.strictObject({
+    ...OrganizationPolicyHomeSchema.shape,
+    ...managedEndpointFields(),
+  }).check(requireManagedCertificateHttps())),
+  accountService: z.optional(z.strictObject({
+    ...OrganizationPolicyAccountServiceSchema.shape,
+    ...managedEndpointFields(),
+  }).check(requireManagedCertificateHttps())),
+}).check(enforcePolicyPermissionCeiling()));
+
+const organizationPolicySchemaVersions = [
+  OrganizationPolicyV1Schema, OrganizationPolicyV2Schema, OrganizationPolicyV3Schema, OrganizationPolicyV4Schema,
+] as const;
+const OrganizationPolicySchema = lazyZodSchema(() => z.discriminatedUnion('schemaVersion', organizationPolicySchemaVersions));
+export const OrganizationPolicyVersionSchema = lazyZodSchema(() => z.union(
+  organizationPolicySchemaVersions.map(policy => policy.shape.schemaVersion),
+));
 export type OrganizationPolicy = Readonly<z.infer<typeof OrganizationPolicySchema>>;
+const mobileManagedPolicySources = ['android_managed', 'ios_managed'] as const;
 export const OrganizationPolicySourceSchema = lazyZodSchema(() => z.strictObject({
-  kind: z.enum(['file', 'macos_managed']),
+  kind: z.enum(['file', 'macos_managed', ...mobileManagedPolicySources]),
   shadowedFile: z.boolean(),
 }));
 export type OrganizationPolicySource = Readonly<z.infer<typeof OrganizationPolicySourceSchema>>;
@@ -122,7 +178,16 @@ export function decodeOrganizationPolicySource(content: OrganizationPolicySource
 export function resolveInstalledOrganizationPolicy(params: Readonly<{
   file: OrganizationPolicySourceContent;
   macosManaged?: OrganizationPolicySourceContent;
+  mobileManaged?: Readonly<{
+    kind: typeof mobileManagedPolicySources[number];
+    content: OrganizationPolicySourceContent;
+  }>;
 }>): OrganizationPolicyLoadResult {
+  if (params.mobileManaged) {
+    const { kind, content } = params.mobileManaged;
+    const result = decodeOrganizationPolicySource(content);
+    return result.status === 'absent' ? result : { ...result, source: { kind, shadowedFile: false } };
+  }
   if (params.macosManaged && params.macosManaged.status !== 'absent') {
     const result = decodeOrganizationPolicySource(params.macosManaged);
     if (result.status === 'absent') return result;
@@ -149,6 +214,19 @@ export function parseOrganizationPolicyV1(raw: string): OrganizationPolicyLoadRe
   return { status: 'loaded', policy: parsed.data };
 }
 
+/** Policy selects for the requested purpose and exact TLS origin, independent of the request path. */
+export function getOrganizationPolicyClientCertificateSelector(
+  result: OrganizationPolicyLoadResult,
+  scope: 'home' | 'accountService',
+  address: string,
+): Readonly<ManagedClientCertificateSelector> | undefined {
+  if (result.status !== 'loaded' || result.policy.schemaVersion !== 4) return undefined;
+  const entry = result.policy[scope];
+  if (!entry?.clientCertificate) return undefined;
+  const origin = readExplicitServerTlsOrigin(address, true);
+  return origin && readExplicitServerTlsOrigin(entry.url) === origin ? entry.clientCertificate : undefined;
+}
+
 export function getOrganizationPolicyLock(result: OrganizationPolicyLoadResult, field: OrganizationPolicyField): OrganizationPolicyLock | null {
   if (result.status !== 'loaded' || result.policy[field]?.locked !== true) return null;
   return { organization: result.policy.organization, ...(result.policy.supportUrl ? { supportUrl: result.policy.supportUrl } : {}) };
@@ -165,7 +243,7 @@ export function getOrganizationPolicySessionDefaults(result: OrganizationPolicyL
 }
 
 export function getOrganizationPolicyLimits(result: OrganizationPolicyLoadResult): OrganizationPolicyLimitsV3 | undefined {
-  return result.status === 'loaded' && result.policy.schemaVersion === 3 ? result.policy.limits : undefined;
+  return result.status === 'loaded' && 'limits' in result.policy ? result.policy.limits : undefined;
 }
 
 export function getOrganizationPolicyLockedFields(result: OrganizationPolicyLoadResult): OrganizationPolicyLockedField[] {
@@ -173,6 +251,20 @@ export function getOrganizationPolicyLockedFields(result: OrganizationPolicyLoad
   return ORGANIZATION_POLICY_LOCKED_FIELDS.filter(field => field === 'sessionDefaults'
     ? getOrganizationPolicySessionDefaults(result)?.locked === true
     : result.policy[field]?.locked === true);
+}
+
+/** A method preference belongs to the exact sign-in endpoint, including its mount path. */
+export function getOrganizationPolicySignInMethodPreference(
+  result: OrganizationPolicyLoadResult,
+  scope: 'home' | 'accountService',
+  endpoint: string,
+): string | undefined {
+  if (result.status !== 'loaded' || result.policy.schemaVersion !== 4) return undefined;
+  const entry = result.policy[scope];
+  if (!entry?.signInMethod) return undefined;
+  const normalizedEndpoint = normalizeAccountServiceEndpoint(endpoint);
+  return normalizedEndpoint && normalizedEndpoint === normalizeAccountServiceEndpoint(entry.url)
+    ? normalizeAuthMethodId(entry.signInMethod) : undefined;
 }
 
 export function getOrganizationPolicyDisplaySupportUrl(result: OrganizationPolicyLoadResult): string | undefined {

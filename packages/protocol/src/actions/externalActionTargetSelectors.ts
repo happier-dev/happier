@@ -1,10 +1,14 @@
 import type { ActionId } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
+import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from './sessionCapabilitiesActionIdsV1.js';
+import { resolveSpawnCapabilitiesPreviewPlacementV1 } from './specs/sessionCapabilities.js';
 import type { ExternalActionTargetV1 } from './externalActionApi.js';
 import { callerInputSchema } from './executor/callerInput.js';
 import type { ActionExecutorContext } from './executor/types.js';
 import { isProjectFiniteActionIdV1 } from './projectActionIdsV1.js';
 import { readLocalServiceControlActionRequest } from './specs/localServices.js';
+import { MACHINE_PROCESSES_ACTION_IDS } from './specs/machineProcessesActionIdsV1.js';
+import { isSessionStateFieldActionId } from './sessionStateFieldActions.js';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, isDeploymentActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { readDeploymentExecutionMachineOperandV1 } from '../deployments/deploymentActionsV1.js';
 import { ManagedAcquireInputV1Schema, resolveManagedAcquireReviewV1 } from '../machines/managed/actionsV1.js';
@@ -40,10 +44,24 @@ function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
     : null;
 }
 
-export function readActionSessionSelectorIdsV1(
+type ExternalActionSessionSelectionV1 =
+  | Readonly<{ kind: 'none' | 'conflict' }>
+  | Readonly<{
+    kind: 'exact';
+    target: Extract<ExternalActionTargetV1, { kind: 'session' }>;
+    bindsEnvelopeSession: boolean;
+  }>;
+
+/** Resolves the exact routing operand from schema-admitted Action input. */
+export function readExternalActionSessionSelectionV1(
   actionId: ActionId,
   input: Readonly<Record<string, unknown>>,
-): readonly string[] {
+): ExternalActionSessionSelectionV1 {
+  // Process reads use a Session operand to filter the Machine's census.
+  if (MACHINE_PROCESSES_ACTION_IDS.some((id) => id === actionId) && getActionSpec(actionId).sideEffectClass === 'read') {
+    return { kind: 'none' };
+  }
+
   const selectors = [
     readNonEmptyString(input.sessionId),
     readNonEmptyString(input.parentSessionId),
@@ -51,7 +69,17 @@ export function readActionSessionSelectorIdsV1(
   if (NESTED_SESSION_SELECTOR_ACTION_IDS.has(actionId)) {
     selectors.push(readNonEmptyString(asRecord(input.replay)?.previousSessionId));
   }
-  return selectors.filter((selector): selector is string => selector !== null);
+  const sessionIds = [...new Set(selectors.filter((selector): selector is string => selector !== null))];
+  if (sessionIds.length > 1) return { kind: 'conflict' };
+  const [sessionId] = sessionIds;
+  if (!sessionId) return { kind: 'none' };
+
+  return {
+    kind: 'exact',
+    target: { kind: 'session', sessionId },
+    // The metadata effect can bind an exact Session while executing at Account placement.
+    bindsEnvelopeSession: isSessionStateFieldActionId(actionId),
+  };
 }
 
 /** Reads semantic routing selectors from schema-admitted Action input only. */
@@ -71,6 +99,9 @@ export function readActionMachineSelectorIdsV1(
       || actionId === 'machines.provisioners.options'
       ? readNonEmptyString(asRecord(input.controller)?.machineId)
       : null;
+  const machineId = readNonEmptyString(input.machineId);
+  const portablePreview = actionId === SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 && machineId !== null
+    && resolveSpawnCapabilitiesPreviewPlacementV1({ machineId }) === 'account';
   const nestedField = NESTED_MACHINE_SELECTOR_FIELDS[actionId];
   const projectChoice = isProjectFiniteActionIdV1(actionId) ? asRecord(input.choice) : null;
   const exactProjectWorker = projectChoice?.kind === 'workers' ? asRecord(projectChoice.destination) : null;
@@ -82,9 +113,9 @@ export function readActionMachineSelectorIdsV1(
     controllerMachineId,
     // Key preparation executes on the explicitly selected trusted key holder.
     // Its qualified machineId addresses the managed Resource, not that holder.
-    actionId === 'machines.access.prepareKeys' || actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 ? null
+    portablePreview || actionId === 'machines.access.prepareKeys' || actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 ? null
       : isDeploymentActionIdV1(actionId) ? readNonEmptyString(readDeploymentExecutionMachineOperandV1(actionId, input))
-      : readNonEmptyString(input.machineId),
+      : machineId,
     nestedField ? readNonEmptyString(asRecord(input[nestedField])?.machineId) : null,
     exactProjectWorker?.kind === 'machine' ? readNonEmptyString(exactProjectWorker.machineId) : null,
     settingsTarget?.kind === 'daemon' ? settingsTarget.machineId : null,
@@ -112,13 +143,9 @@ export function resolveExternalActionTargetFromInputV1(
   const inputRecord = asRecord(parsed.success ? parsed.data : rawInput);
   if (!inputRecord) return undefined;
 
-  const sessionIds = [...new Set(readActionSessionSelectorIdsV1(actionId, inputRecord))];
-  if (sessionIds.length === 1) {
-    return { kind: 'session', sessionId: sessionIds[0]! };
-  }
-  if (sessionIds.length > 1) {
-    return undefined;
-  }
+  const sessionSelection = readExternalActionSessionSelectionV1(actionId, inputRecord);
+  if (sessionSelection.kind === 'exact') return sessionSelection.target;
+  if (sessionSelection.kind === 'conflict') return undefined;
 
   const machineIds = [...new Set(readActionMachineSelectorIdsV1(actionId, inputRecord))];
   if (machineIds.length === 1) {

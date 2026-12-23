@@ -18,6 +18,7 @@ async function gitRepo(t) {
   await git('init', '--quiet');
   await git('config', 'user.email', 'test@example.invalid');
   await git('config', 'user.name', 'test');
+  await writeFile(join(repoDir, 'pnpm-workspace.yaml'), 'packages: []\n');
   const commit = async name => {
     await writeFile(join(repoDir, 'file.txt'), name);
     await git('add', '-A');

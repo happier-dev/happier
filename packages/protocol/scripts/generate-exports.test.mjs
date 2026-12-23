@@ -138,7 +138,8 @@ test('Vite and Node resolve the same public and private subpaths through the gen
           `@happier-dev/protocol/${subpath.slice(2)}`, join(root, 'importer.ts'));
         return resolved ? `./${relative(realPackageRoot, resolved.id).replaceAll('\\', '/')}` : null;
       } catch (error) {
-        if (String(error?.message).includes('Missing "')) return null;
+        // Vite words a private subpath differently from one release to the next.
+        if (/Missing "|is not exported under/u.test(String(error?.message))) return null;
         throw error;
       }
     };
@@ -265,7 +266,6 @@ test('local preparation publishes once for concurrent callers and leaves current
 
 test.each([
   { env: { CI: 'true' } },
-  { env: { HAPPIER_DEV_TARGET_EXECUTION: '1' } },
   { env: { npm_lifecycle_event: 'prepack' } },
   { env: { npm_lifecycle_event: 'publish' } },
   { env: {}, publicationMode: 'artifact' },
@@ -283,6 +283,46 @@ test.each([
     expect(await readFile(manifestPath, 'utf8')).toBe(original);
     await generateProtocolExports({ packageRoot });
     await prepareProtocolExports({ packageRoot, ...context });
+  } finally {
+    await rm(packageRoot, { recursive: true, force: true });
+  }
+});
+
+test('a v0.3 source test run in CI regenerates in its checkout, while publication still refuses', async () => {
+  const packageRoot = await mkdtemp(join(tmpdir(), 'protocol-source-test-run-'));
+  const refresh = { CI: 'true', HAPPIER_PROTOCOL_EXPORTS_REFRESH: '1' };
+  try {
+    await mkdir(join(packageRoot, 'src'));
+    await writeFile(join(packageRoot, 'package.json'), JSON.stringify({ name: '@happier-dev/protocol', exports: {} }));
+    await writeFile(join(packageRoot, 'tsconfig.json'), JSON.stringify({ include: ['src/**/*.ts'] }));
+    await writeFile(join(packageRoot, 'export-aliases.json'), '{}');
+    await writeFile(join(packageRoot, 'src/added.ts'), 'export const value = 1;');
+    await expect(prepareProtocolExports({ packageRoot, env: { ...refresh, npm_lifecycle_event: 'prepack' } }))
+      .rejects.toThrow('Protocol exports are stale');
+    await expect(prepareProtocolExports({ packageRoot, env: refresh, publicationMode: 'artifact' }))
+      .rejects.toThrow('Protocol exports are stale');
+    await expect(generateProtocolExports({ packageRoot, check: true, env: { CI: 'true' } }))
+      .rejects.toThrow('Protocol exports are stale');
+    await generateProtocolExports({ packageRoot, check: true, env: refresh });
+    await generateProtocolExports({ packageRoot, check: true, env: { CI: 'true' } });
+    await writeFile(join(packageRoot, 'src/second.ts'), 'export const value = 2;');
+    await prepareProtocolExports({ packageRoot, env: refresh });
+    await generateProtocolExports({ packageRoot, check: true, env: { CI: 'true' } });
+  } finally {
+    await rm(packageRoot, { recursive: true, force: true });
+  }
+});
+
+test('a worker regenerates stale exports in its own copy and continues', async () => {
+  const packageRoot = await mkdtemp(join(tmpdir(), 'protocol-worker-'));
+  try {
+    await mkdir(join(packageRoot, 'src'));
+    await writeFile(join(packageRoot, 'package.json'), JSON.stringify({ name: '@happier-dev/protocol', exports: {} }));
+    await writeFile(join(packageRoot, 'tsconfig.json'), JSON.stringify({ include: ['src/**/*.ts'] }));
+    await writeFile(join(packageRoot, 'export-aliases.json'), '{}');
+    await writeFile(join(packageRoot, 'src/added.ts'), 'export const value = 1;');
+    await prepareProtocolExports({ packageRoot, env: { HAPPIER_DEV_TARGET_EXECUTION: '1' } });
+    await generateProtocolExports({ packageRoot, check: true });
   } finally {
     await rm(packageRoot, { recursive: true, force: true });
   }

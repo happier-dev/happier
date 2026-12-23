@@ -13,7 +13,7 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, PublicProfileSnapshotV1Schema } from '@happier-dev/protocol/account/publicProfile';
 import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets';
-import { describeAuthoredWidgetDefinitionV1 } from '@/components/widgets/widgetCatalog';
+import { describeAuthoredWidgetDefinitionV1, selectBuiltinWidgetCandidates } from '@/components/widgets/widgetCatalog';
 import { HappierPublicProfile, HappierPublicProfileWidget, HappierPublicProfileDataProvider } from '@happier-dev/plugin-ui/components';
 import { publishHomeAccountChange, publishHomeAccountChangeWake, getHomeAccountChangeDemandedServerIds } from '@/sync/runtime/orchestration/homeAccountChange';
 import { projectPublicProfilePreview } from '@happier-dev/protocol/account/projectPublicProfile';
@@ -189,6 +189,39 @@ describe('PublicProfileWidgetPreviewRead', () => {
       expect(getHomeAccountChangeDemandedServerIds()).toContain(serverId);
     } finally { await screen.unmount(); }
     expect(getHomeAccountChangeDemandedServerIds()).not.toContain(serverId);
+  });
+  it('draws the Home’s Published in Store listings as Store cards in the owner’s block preview', async () => {
+    const snapshot = PublicProfileSnapshotV1Schema.parse({ v: 1, computedAtMs: 1, coverage: { status: 'partial', method: 'runtime' },
+      period: { startMs: 1, endMs: 9, timeZoneOffsetMinutes: 0 }, fieldCoverage: {}, facts: {} });
+    const record = { state: 'draft', policy: null, metadata: null, projectSelections: [], query: null, snapshot,
+      layout: null, appearance: null, updatedAtMs: 1, publishedAtMs: null, restriction: null };
+    // The Home's owner read: the record, and the cards its visitor page draws for this Account.
+    const body = { ...PublicProfileOwnerReadV1Schema.parse({ kind: 'ready', context: { handle: 'leeroy', identity: {}, service: null, urls: null },
+      record }), storePublished: [{ slug: 'triage-bot', title: 'Triage Bot Workflow', kind: 'workflow', summary: 'Triages open questions.',
+      byline: '@leeroy', uses: 1200, likes: 1 }] };
+    await account.restore({ currentAccount: true,
+      features: createRootLayoutFeaturesResponse({ features: { account: { publicProfiles: { enabled: true } } } }),
+      httpAnswers: { 'GET /v1/account/public-profile': { body } },
+    });
+    const descriptor = selectBuiltinWidgetCandidates().find(({ definition }) => definition?.kind === 'builtin'
+      && definition.id === 'store_published') ?? null;
+    expect(descriptor).not.toBeNull();
+    const store = { v: 1 as const, id: 'store', definition: { kind: 'builtin' as const, id: 'store_published' }, bindings: {} };
+    const screen = await renderScreen(<MountedPreview>
+      <PublicProfileWidgetSurface instance={store} descriptor={descriptor} testID="store-preview" />
+    </MountedPreview>);
+    try {
+      // The block is drawn once the page preview is ready; only then does what it draws tell anything.
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('store-preview.awaiting')).toBeNull();
+        expect(screen.getTextContent()).not.toBe('');
+      });
+      const text = screen.getTextContent();
+      expect(text).toContain('Triage Bot Workflow');
+      expect(text).toContain('Triages open questions.');
+      expect(text).toContain(t('capabilities.store.community.listing.uses', { count: 1200, shown: '1.2k' }));
+      expect(text).toContain(t('capabilities.store.community.listing.likes', { count: 1, shown: '1' }));
+    } finally { await screen.unmount(); }
   });
   it('keeps a standalone setup’s controls while the page preview is preparing or cannot be prepared', async () => {
     await account.restore({ currentAccount: true,

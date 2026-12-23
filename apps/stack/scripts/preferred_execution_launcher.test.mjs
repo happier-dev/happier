@@ -11,11 +11,12 @@ import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { writeFakeBin } from './testkit/core/fake_bin_harness.mjs';
 import { prepareCommandRepository, renderNativeExecutionProjection } from './utils/dev_targets/native_execution_projection.mjs';
 import { buildRemoteExecCommand, parseExecutionWorkerConnections, posixQuote, resolveHeavyweightMemoryFloorKiB, resolvePackageCommandPolicy } from './utils/dev_targets/remote_commands.mjs';
-import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installCliNativeCustodySourceFixture, installNativeAdmissionControllerFixture, installNativeAdmissionFixture } from './testkit/core/native_admission_fixture.mjs';
+import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installCliNativeCustodySourceFixture, installNativeAdmissionControllerFixture, installNativeAdmissionFixture, rustToolchainFakeBins } from './testkit/core/native_admission_fixture.mjs';
 import { flushDevTargetSync } from './utils/dev_targets/sync_project.mjs';
 import { syncDevTarget } from './utils/dev_targets/executor.mjs';
 import { resolveDevTargetMutagenRuntime } from './utils/dev_targets/mutagen_runtime.mjs';
 import { resolveControlledQaBrowserTarget } from './utils/dev_targets/service_placement.mjs';
+import { resolveRemoteStackStorageDir } from './utils/dev_targets/stack_paths.mjs';
 import { HOST_OBSERVATION_PROGRAMS } from './utils/dev_targets/host_observation.mjs';
 import { renderMutagenProject, resolveMutagenSessionName } from './utils/dev_targets/mutagen_project.mjs';
 import { resolveTypeScriptCliInvocation } from '../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
@@ -1092,6 +1093,29 @@ process.exitCode = 37;`);
   assert.equal((await worker.brokerStatus()).sampleCount, before.sampleCount + 2, 'payload exit releases the same slot');
 });
 
+test('a routed plain npx Vitest uses the worker workspace binary with its cwd and arguments', {
+  skip: process.platform !== 'linux', timeout: 60_000,
+}, async t => {
+  const fixture = await runtimeAdmissionTransportFixture(t, { rawTransport: true });
+  const controller = await isolatedRoutingController(fixture);
+  const worker = fixture.workers.starved;
+  await worker.pressure.release();
+  const checkout = resolve(worker.launcher, '../../../..');
+  const config = await readFile(join(repoRoot, 'apps/ui/vitest.config.ts'));
+  for (const root of [resolve(controller, '../../../..'), checkout]) {
+    await writeFile(join(root, 'apps/ui/vitest.config.ts'), config);
+  }
+  await executable(join(fixture.binDir, 'npx'), '#!/bin/sh\nprintf "npx executed\\n"\n');
+  writeFakeBin({ root: checkout, binDirName: 'node_modules/.bin', name: 'vitest',
+    content: '#!/bin/sh\nprintf "%s\\n" "workspace Vitest" "$PWD" "$#" "$@"\n' });
+  const selector = "sources/file with 'quotes'.test.tsx";
+  const result = spawnSync('/bin/sh', [controller, '--allow-target', '--target=starved', '--cwd=apps/ui',
+    '--', 'npx', 'vitest', 'run', selector], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.deepEqual(payloadOutput(result.stdout).trim().split('\n'),
+    ['workspace Vitest', join(checkout, 'apps/ui'), '2', 'run', selector], result.stderr);
+});
+
 test('native worker grants use the original arrival before running the payload', { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
   const fixture = await runtimeAdmissionTransportFixture(t, { rawTransport: true });
   const controller = await isolatedRoutingController(fixture);
@@ -1368,22 +1392,28 @@ console.log(JSON.stringify({ priority: process.env.HAPPIER_ADMISSION_PREPARATION
   });
 });
 
-test('private worktree payloads reuse worker dependencies and resolve their own workspace sources', {
-  skip: process.platform !== 'linux',
-}, async t => {
-  const fixture = await runtimeAdmissionTransportFixture(t);
+async function privateValidationFixture(t, { nativeComponent, managedPublication = false, wrappedBrowser = false } = {}) {
+  // Withhold the native or browser test grant while the dependency basis is prepared.
+  const fixture = await runtimeAdmissionTransportFixture(t, nativeComponent || wrappedBrowser ? { availableKiB: 4 * 1024 * 1024 } : {});
   // This worker runs on the test host. It needs room only for the fixture,
   // without the production mirror's additional free-space reservation.
   for (const target of fixture.config.targets) delete target.hostDiskFloorBytes;
   await writeFile(fixture.configPath, JSON.stringify(fixture.config));
   const controller = await isolatedRoutingController(fixture);
-  await Promise.all(Object.values(fixture.workers).map(worker => worker.pressure.release()));
   // This journey executes the real worker custody, which consumes its own
   // stdin frame. The default SSH observer decoder is only for argv observers.
   const ssh = join(fixture.binDir, 'ssh');
-  await executable(ssh, (await readFile(ssh, 'utf8')).replace(sshScriptFrameDecoder, '')
-    .replace('unset NODE_TEST_CONTEXT', 'unset NODE_TEST_CONTEXT NODE_OPTIONS TMPDIR HAPPIER_REMOTE_EXEC_COMMAND_TEMP'), { rawTransport: true });
   const worker = fixture.workers.starved;
+  const loginStorageDir = join(worker.admissionRoot, 'stacks');
+  const storageDir = resolveRemoteStackStorageDir(fixture.config.targets.find(target => target.name === 'starved').cliHomeDir);
+  const { prepareRevisionInstall, sourceRevisionTreesRoot, revisionInstallDir } = await import('./build/source_revision_install.mjs');
+  const treesRoot = sourceRevisionTreesRoot(join(storageDir, 'test-stack'));
+  // The predecessor bootstrap resolves its host broker in-process. Use the
+  // same isolated worker as the launcher, never the outer test runner's slot.
+  await executable(ssh, (await readFile(ssh, 'utf8')).replace(sshScriptFrameDecoder, '')
+    .replace('unset NODE_TEST_CONTEXT', `export HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT=${posixQuote(worker.admissionRoot)} HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE=starved
+  export HAPPIER_STACK_STORAGE_DIR=${posixQuote(loginStorageDir)}
+  unset NODE_TEST_CONTEXT NODE_OPTIONS TMPDIR HAPPIER_REMOTE_EXEC_COMMAND_TEMP`), { rawTransport: true });
   const workerRepo = resolve(worker.launcher, '../../../..');
   const privateRepo = join(dirname(resolve(controller, '../../../..')), 'private-worktree');
   const replica = join(dirname(workerRepo), 'private-worktree');
@@ -1393,6 +1423,63 @@ test('private worktree payloads reuse worker dependencies and resolve their own 
   await mkdir(join(workerRepo, 'apps/example'));
   await writeFile(join(workerRepo, 'apps/example/package.json'), JSON.stringify({ name: '@happier-dev/example', main: 'index.cjs' }));
   await writeFile(join(workerRepo, 'apps/example/index.cjs'), 'module.exports = "worker";\n');
+  if (nativeComponent) {
+    const { setupTarget } = await installCliNativeCustodySourceFixture(workerRepo);
+    // Both the native check and a stale rebuild need the temporary dependency view.
+    await writeFile(setupTarget, "import 'shared-tool';\n", { flag: 'a' });
+    await writeFile(join(workerRepo, 'apps/cli/vitest.config.ts'), `
+      import { createWorkspacePackageSourcesPlugin } from '../../scripts/testing/vitestWorkspacePackageResolution';
+      export default { plugins: [createWorkspacePackageSourcesPlugin()] };
+    `);
+    await mkdir(join(workerRepo, 'apps/cli/native/processcustody'), { recursive: true });
+    await writeFile(join(workerRepo, 'apps/cli/native/processcustody/main.go'), 'prepared-native\n');
+    await writeFile(join(workerRepo, 'apps/cli/src/event.composed.test.ts'), '');
+    if (nativeComponent === 'packages/tests') {
+      const tests = join(workerRepo, nativeComponent);
+      await mkdir(join(tests, 'suites/core-e2e/native'), { recursive: true });
+      await writeFile(join(tests, 'package.json'), '{"name":"@happier-dev/tests","private":true}');
+      await writeFile(join(tests, 'vitest.core.slow.config.ts'), `
+        import { createWorkspacePackageSourcesPlugin } from '../../scripts/testing/vitestWorkspacePackageResolution';
+        export default { plugins: [createWorkspacePackageSourcesPlugin()] };
+      `);
+      await writeFile(join(tests, 'suites/core-e2e/native/event.composed.slow.e2e.test.ts'), '');
+    }
+    const server = join(workerRepo, 'apps/server');
+    await mkdir(join(server, 'scripts'), { recursive: true });
+    await cp(join(repoRoot, 'apps/server/scripts/prismaInstallLayout.mjs'), join(server, 'scripts/prismaInstallLayout.mjs'));
+    await writeFile(join(server, 'package.json'), '{"name":"@happier-dev/server","scripts":{"generate:providers":"node generate.cjs"}}');
+    await mkdir(join(workerRepo, 'node_modules/@prisma/client'), { recursive: true });
+    await writeFile(join(workerRepo, 'node_modules/@prisma/client/package.json'), '{"name":"@prisma/client"}');
+  }
+  if (wrappedBrowser) {
+    const tests = join(workerRepo, 'packages/tests');
+    await mkdir(join(tests, 'scripts'), { recursive: true });
+    await writeFile(join(tests, 'package.json'), JSON.stringify({
+      name: '@happier-dev/tests', private: true,
+      scripts: { 'test:ui:e2e': 'node scripts/run-playwright-with-heartbeat.mjs --config=playwright.ui.config.mjs' },
+    }));
+    // The browser process boundary observes the live grant, lock, and tools
+    // without starting a browser or touching the retained application's state.
+    const sourceFile = path => pathToFileURL(join(repoRoot, 'apps/stack/scripts/utils/proc', path)).href;
+    await writeFile(join(tests, 'scripts/run-playwright-with-heartbeat.mjs'), `
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { requestAdmissionSample } from ${JSON.stringify(pathToFileURL(worker.admissionClientPath).href)};
+import { inheritedDependencyWriter } from ${JSON.stringify(sourceFile('dependency_consumption.mjs'))};
+import { resolveDependencyRefreshLockPath } from ${JSON.stringify(sourceFile('dependency_refresh.mjs'))};
+const repo = resolve(import.meta.dirname, '../../..');
+const require = createRequire(import.meta.url);
+assert.equal((await requestAdmissionSample(${JSON.stringify(worker.admissionRoot)})).activeCount, 1);
+assert.ok(inheritedDependencyWriter(resolveDependencyRefreshLockPath(repo), process.env));
+assert.equal(require('shared-tool'), 42);
+assert.equal(require('@happier-dev/example'), 'private');
+${nativeComponent ? `assert.equal(readFileSync(resolve(repo, 'apps/server/generated/default-client/index.js'), 'utf8'), 'prepared-client');` : ''}
+assert.deepEqual(process.argv.slice(2), ['--config=playwright.ui.config.mjs', 'selected-browser.spec.ts']);
+console.log('wrapped-playwright-with-private-dependencies');
+`);
+  }
   const { installIdentity } = await inspectDependencyRefresh({ installDir: workerRepo, env: fixture.invocation.env });
   await publishDependencyRefreshMarker({ installDir: workerRepo, identity: installIdentity });
   await cp(workerRepo, privateRepo, { recursive: true, filter: path => !path.split(sep).includes('node_modules') });
@@ -1401,6 +1488,9 @@ test('private worktree payloads reuse worker dependencies and resolve their own 
 import { createRequire } from 'node:module';
 import { lstatSync, realpathSync, statSync, utimesSync } from 'node:fs';
 const require = createRequire(process.cwd() + '/package.json');
+${managedPublication
+  ? `assert.equal(process.env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR, ${JSON.stringify(revisionInstallDir(treesRoot, installIdentity))});`
+  : ''}
 assert.equal(require('shared-tool'), 42);
 assert.equal(require('@happier-dev/example'), 'private');
 assert.equal(lstatSync('node_modules').isSymbolicLink(), false);
@@ -1413,16 +1503,34 @@ process.exitCode = Number(process.env.READER_EXIT || 0);
   await writeFile(join(privateRepo, 'reader.test.mjs'), `// @happier-test-preparation source\n${reader}`);
   await writeFile(join(privateRepo, 'runtime.test.mjs'), reader);
   await writeFile(join(privateRepo, 'reader.mjs'), reader);
-  await executable(join(fixture.binDir, 'pnpm'), '#!/bin/sh\nif [ "$1" = exec ]; then shift; exec "$@"; fi\nexit 97\n');
+  await executable(join(fixture.binDir, 'pnpm'), `#!/bin/sh
+if [ "$1" = exec ]; then shift; exec "$@"; fi
+if [ "$1" = --version ]; then node -p "require('./package.json').packageManager.split('@')[1].split('+')[0]"; exit; fi
+case "$*" in
+  "--filter @happier-dev/tests run test:ui:e2e selected-browser.spec.ts") cd packages/tests || exit ;;
+esac
+case "$*" in
+  "--filter @happier-dev/tests run test:ui:e2e selected-browser.spec.ts"|"run test:ui:e2e selected-browser.spec.ts")
+    exec node scripts/run-playwright-with-heartbeat.mjs --config=playwright.ui.config.mjs selected-browser.spec.ts ;;
+esac
+if [ "$*" != "--filter @happier-dev/server run --silent generate:providers" ]; then exit 97; fi
+mkdir -p apps/server/generated/default-client
+cp apps/server/schema apps/server/generated/default-client/index.js
+`);
+  if (nativeComponent) await writeFile(join(privateRepo, 'apps/server/schema'), 'prepared-client');
   // The native compiler is an external executable boundary. Its fixture
   // observes the tools and workspace links that a routed typecheck receives.
   await executable(join(fixture.binDir, 'tsrs'), `#!${process.execPath}\n${reader}`);
   await cp(privateRepo, replica, { recursive: true });
+  await prepareRevisionInstall({ repoDir: workerRepo, baseDir: replica,
+    treesRoot,
+    workspaceDirs: ['apps/example', 'apps/stack', 'apps/cli'], env: fixture.invocation.env, snapshotOnly: true });
   // Forward the worker entry identity just like the native fixture's other
-  // preparation owners. SSH, Mutagen and pnpm remain the only fake boundaries.
+  // preparation owners. Transport and external executables are fixture boundaries.
   const view = join(repoRoot, 'apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs');
   await writeFile(join(workerRepo, 'apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs'),
-    `process.argv[1] = ${JSON.stringify(view)}; await import(${JSON.stringify(pathToFileURL(view).href)});\n`);
+    `if (process.argv[1] === ${JSON.stringify(join(workerRepo, 'apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs'))}) process.argv[1] = ${JSON.stringify(view)};
+export const { withRemoteValidationDependencies } = await import(${JSON.stringify(pathToFileURL(view).href)});\n`);
   const prepared = await prepareCommandRepository({ configPath: fixture.configPath, repoRoot: privateRepo,
     executorRepoRoot: resolve(controller, '../../../..'), synchronize: false, env: fixture.invocation.env });
   const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir: dirname(prepared.path), sourceDir: privateRepo,
@@ -1433,6 +1541,160 @@ process.exitCode = Number(process.env.READER_EXIT || 0);
   await writeFile(runtime.syncServiceStateFile, JSON.stringify({ version: 1, state: 'ready', targets: {
     starved: { state: 'ready' }, roomy: { state: 'ready' },
   } }));
+  const runQueued = async (args, whileQueued) => {
+    const child = spawn('/bin/sh', [controller, `--repo=${privateRepo}`, '--allow-target', '--target=starved', ...args],
+      { ...fixture.invocation, cwd: privateRepo });
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += chunk; });
+    const exited = new Promise(resolve => child.once('close', resolve));
+    t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); await exited; });
+    try {
+      await waitForRuntime(async () => {
+        assert.equal(child.exitCode, null, output);
+        return (await worker.brokerStatus()).waitingCount === 1;
+      }, () => output);
+      // Waiting for compute must leave the replica available to its next preparation.
+      await withDependencyRefreshLock({ installDir: replica, wait: false }, async () => {
+        await assert.rejects(lstat(join(replica, 'node_modules')), { code: 'ENOENT' });
+        await whileQueued();
+      });
+    } finally {
+      await worker.pressure.release();
+    }
+    assert.equal(await exited, 0, output);
+    await assert.rejects(lstat(join(replica, 'node_modules')), { code: 'ENOENT' });
+    return output;
+  };
+  return { fixture, controller, privateRepo, replica, workerRepo, installIdentity, runQueued };
+}
+
+test('a queued private replica borrows its managed target publication', { skip: process.platform !== 'linux' }, async t => {
+  const { workerRepo, runQueued } = await privateValidationFixture(t, { managedPublication: true });
+  const output = await runQueued(['--', 'node', '--test', 'reader.test.mjs'], () =>
+    publishDependencyRefreshMarker({ installDir: workerRepo, identity: 'another-install' }));
+  assert.match(output, /private-source-with-shared-dependencies/);
+});
+
+for (const relativeCwd of ['.', 'packages/tests']) test(
+  `queued private Playwright shell wrapper from ${relativeCwd} releases dependency custody`, {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const atRoot = relativeCwd === '.';
+  const { fixture, runQueued } = await privateValidationFixture(t, { wrappedBrowser: true, nativeComponent: atRoot ? undefined : 'packages/tests' });
+  const command = atRoot
+    ? ['./apps/stack/bin/hstack-exec', '--heavyweight-admission', '--class=playwright-ui', '--',
+      'bash', '-c', 'pnpm --filter @happier-dev/tests run test:ui:e2e selected-browser.spec.ts']
+    : ['bash', '-c', 'pnpm run test:ui:e2e selected-browser.spec.ts'];
+  const output = await runQueued([`--cwd=${relativeCwd}`, '--', ...command], async () => {});
+  assert.match(await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8'), /--class=playwright-ui/);
+  assert.equal(output.match(/wrapped-playwright-with-private-dependencies/g)?.length, 1);
+});
+
+for (const component of ['apps/cli', 'packages/tests']) test(
+  `queued private ${component} validation releases the replica and prepares native sources under its grant`, {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const { fixture, replica, runQueued } = await privateValidationFixture(t, { nativeComponent: component });
+  const source = join(replica, 'apps/cli/native/processcustody/main.go');
+  const binary = join(replica, 'apps/cli/tools/unpacked/happier-process-custody');
+  const nativeSlot = join(replica, '.project/native-validation-slot');
+  for (const [name, content] of Object.entries(rustToolchainFakeBins())) await executable(join(fixture.binDir, name), content);
+  await executable(join(fixture.binDir, 'go'), `#!/bin/sh
+if [ "$1" = env ]; then
+  printf '%s\\n' '{"GOVERSION":"fixture-go","GOFLAGS":"","GOEXPERIMENT":"","GOAMD64":"v1","GOARM":"","GOARM64":""}'
+  exit 0
+fi
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = '-o' ]; then shift; output=$1; fi
+  shift
+done
+cat '${source}' > "$output"
+printf '%s' "$HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT" > '${nativeSlot}'
+`);
+  await executable(join(fixture.binDir, 'vitest'), `#!${process.execPath}
+const assert = require('node:assert/strict');
+const fromWorkspace = require('node:module').createRequire(process.cwd() + '/package.json');
+assert.equal(fromWorkspace('shared-tool'), 42);
+assert.equal(fromWorkspace('@happier-dev/example'), 'private');
+assert.equal(require('node:fs').readFileSync(${JSON.stringify(join(replica, 'apps/server/generated/default-client/index.js'))}, 'utf8'), 'current-client');
+assert.equal(require('node:fs').readFileSync(${JSON.stringify(nativeSlot)}, 'utf8'), process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT);
+console.log(require('node:fs').readFileSync(${JSON.stringify(binary)}, 'utf8'));
+`);
+  const selection = component === 'apps/cli'
+    ? ['vitest.config.ts', 'src/event.composed.test.ts']
+    : ['vitest.core.slow.config.ts', 'suites/core-e2e/native'];
+  const output = await runQueued([`--cwd=${component}`, '--', 'pnpm', 'exec', 'vitest', 'run', '--config', ...selection], async () => {
+    await assert.rejects(readFile(binary, 'utf8'), { code: 'ENOENT' });
+    await assert.rejects(readFile(join(replica, 'apps/server/generated/default-client/index.js'), 'utf8'), { code: 'ENOENT' });
+    await writeFile(source, 'current-native\n');
+    await writeFile(join(replica, 'apps/server/schema'), 'current-client');
+  });
+  assert.match(output, /current-native/);
+});
+
+for (const legacy of ['dependency view', 'admission client']) test(
+  `warm private validation refuses a retained worker ${legacy} before admitted setup or payload`, {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const { fixture, controller, privateRepo, replica, workerRepo } = await privateValidationFixture(t, { nativeComponent: 'apps/cli' });
+  const worker = fixture.workers.starved;
+  await worker.pressure.release();
+  const oldLaunch = join(fixture.root, 'legacy-validation-launch');
+  const payload = join(fixture.root, 'unprepared-validation-payload');
+  await executable(join(fixture.binDir, 'vitest'), `#!/bin/sh\nprintf ran > ${posixQuote(payload)}\n`);
+  // These worker process fixtures preserve the previous accepted entry shapes.
+  // A legacy accepted operation writes a marker before it could acquire custody.
+  const observeOldLaunch = `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(oldLaunch)}, 'legacy operation accepted');`;
+  if (legacy === 'dependency view') {
+    await writeFile(join(workerRepo, 'apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs'), `
+const rest = process.argv.slice(5);
+if (rest[0] === '--before-admission') rest.splice(0, rest.indexOf('--'));
+if (rest[0] !== '--' || !rest[1]) throw new Error('Expected worker validation dependency view <replica> <worker> -- <command> [args...]');
+${observeOldLaunch}
+`);
+  } else {
+    await cp(worker.admissionClientPath, join(dirname(worker.admissionClientPath), 'fixture-current-admission-client.mjs'));
+    await writeFile(worker.admissionClientPath, `
+import { writeFileSync } from 'node:fs';
+import { runAdmissionClient } from './fixture-current-admission-client.mjs';
+export { requestAdmissionSample } from './fixture-current-admission-client.mjs';
+const argv = process.argv.slice(2);
+if (argv[0]?.startsWith('--run')) {
+  const delimiter = argv.indexOf('--');
+  const options = argv.slice(0, delimiter);
+  if (!options.includes('--run') || delimiter < 0 || !argv[delimiter + 1]) {
+    console.error('[preferred-execution] admission client unavailable (Error)');
+    process.exitCode = 1;
+  } else {
+    writeFileSync(${JSON.stringify(oldLaunch)}, 'legacy operation accepted');
+  }
+} else if (argv.length) await runAdmissionClient(argv);
+`);
+  }
+  const result = spawnSync('/bin/sh', [controller, `--repo=${privateRepo}`, '--allow-target', '--target=starved',
+    '--cwd=apps/cli', '--', 'pnpm', 'exec', 'vitest', 'run', '--config', 'vitest.config.ts', 'src/event.composed.test.ts'],
+  { ...fixture.invocation, cwd: privateRepo, encoding: 'utf8' });
+  assert.notEqual(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  const legacyDiagnostic = legacy === 'dependency view' ? /Expected worker validation dependency view/ : /admission client unavailable/;
+  assert.match(result.stderr, legacyDiagnostic);
+  await assert.rejects(lstat(oldLaunch), { code: 'ENOENT' });
+  await assert.rejects(lstat(payload), { code: 'ENOENT' });
+  await assert.rejects(lstat(join(replica, 'node_modules')), { code: 'ENOENT' });
+  await withDependencyRefreshLock({ installDir: replica, wait: false }, async () => {});
+  const { activeCount, waitingCount } = await worker.brokerStatus();
+  assert.deepEqual({ activeCount, waitingCount }, { activeCount: 0, waitingCount: 0 });
+});
+
+test('private worktree payloads reuse worker dependencies and resolve their own workspace sources', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const { fixture, controller, privateRepo, replica, workerRepo, installIdentity, runQueued } = await privateValidationFixture(t);
+  // The moving worker publication must not replace the prepared selection.
+  const output = await runQueued(['--', 'node', '--test', 'reader.test.mjs'], () =>
+    publishDependencyRefreshMarker({ installDir: workerRepo, identity: 'another-install' }));
+  await publishDependencyRefreshMarker({ installDir: workerRepo, identity: installIdentity });
+  assert.match(output, /private-source-with-shared-dependencies/);
   for (const command of [['pnpm', 'exec', 'node', 'reader.mjs'], ['node', '--test', 'runtime.test.mjs'],
     ['node', '--test', 'reader.test.mjs'], ['tsrs', '--noEmit', '--allowJs', 'reader.mjs']]) for (const exit of [0, 7]) {
     const result = spawnSync('/bin/sh', [controller, `--repo=${privateRepo}`, '--allow-target', '--target=starved', `--env=READER_EXIT=${exit}`, '--', ...command], {
@@ -2250,7 +2512,7 @@ esac
   for (const name of ['corepack', 'yarn']) await executable(join(binDir, name), packageManager);
   await executable(join(binDir, 'uname'), '#!/bin/sh\nprintf "Darwin\\n"\n');
   await executable(join(binDir, 'systemctl'), '#!/bin/sh\nexit 1\n');
-  await executable(join(binDir, 'mutagen'), '#!/bin/sh\nprintf "mutagen:%s\\n" "$*" >> "$FIXTURE_TRACE"\nif [ "$2" = list ]; then printf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|7|ok|0|0\\n" "$3"; fi\nexit 0\n');
+  await executable(join(binDir, 'mutagen'), '#!/bin/sh\nprintf "mutagen:%s\\n" "$*" >> "$FIXTURE_TRACE"\nif [ "$2" = flush ]; then exit "${FAIL_FIXTURE_FLUSH-0}"; fi\nif [ "$2" = list ]; then printf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|7|ok|0|0\\n" "$3"; fi\nexit 0\n');
   await executable(join(binDir, 'ssh'), [
     '#!/bin/sh',
     'printf "ssh:%s\\n" "$*" >> "$FIXTURE_TRACE"',
@@ -2671,7 +2933,9 @@ test('flagged AUTO reselects stale dependency workers before payload start', asy
 
 test('AUTO load probe reads the real dependency writer', async t => {
   const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
-  await installNativeAdmissionFixture({ root: fixture.root });
+  const native = await installNativeAdmissionFixture({ root: fixture.root });
+  // Start the isolated broker before SSH switches to the synthetic runtime dir.
+  await native.brokerStatus();
   const workerRepo = join(fixture.root, 'native-owner');
   // The probe must resolve the simulated worker's real installation, not the
   // test runner's checkout. These manifests identify its owned monorepo gate.
@@ -2698,6 +2962,12 @@ test('AUTO load probe reads the real dependency writer', async t => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'remote:roomy\n');
   assert.match(result.stderr, /starved dependency refresh active/);
+  // The writer is gone, but the replica still needs an install. Its low
+  // load must not strand the payload behind a cold install on that worker.
+  const cold = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  assert.equal(cold.status, 0, cold.stderr);
+  assert.equal(cold.stdout, 'remote:roomy\n', cold.stderr);
+  assert.match(cold.stderr, /starved dependency refresh required/);
 });
 
 test('AUTO keeps dependency-busy workers eligible when the entire pool is busy', async t => {
@@ -2763,6 +3033,33 @@ test('AUTO applies each worker resource-class allowlist before probing', async t
   assert.deepEqual(names('validation'), ['starved', 'roomy']);
 });
 
+test('AUTO routes opaque wrappers to general validation workers while preserving class exclusions', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  fixture.config.targets[0].autoResourceClasses = ['compilation'];
+  fixture.config.targets[1].autoResourceClasses = ['validation'];
+  await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
+    renderNativeExecutionProjection(fixture.config, { repoRoot }));
+
+  for (const args of [
+    ['bash', '-c', 'set -euo pipefail\nnode "$1" "$2"', 'recap-requester', 'requester.mjs', 'home'],
+    ['sh', '-c', 'exec "$@"', 'wrapper', 'requester'],
+    ['node', '-e', 'process.exit(0)'],
+    ['pnpm', 'exec', 'probe-command'],
+  ]) {
+    const result = spawnSync('/bin/sh', [launcher, '--', ...args], fixture.invocation);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'remote:roomy\n', result.stderr);
+    assert.match(result.stderr, /target=starved reason=resource-class class=validation/u);
+  }
+  const bootstrap = spawnSync('/bin/sh', [launcher, '--', 'pnpm', 'run', 'custom:script'], fixture.invocation);
+  assert.notEqual(bootstrap.status, 0);
+  assert.match(bootstrap.stderr, /target=roomy reason=resource-class class=dependency-install/u);
+  const opaque = spawnSync('/bin/sh', [launcher, '--', 'probe-command'], fixture.invocation);
+  assert.notEqual(opaque.status, 0);
+  assert.match(opaque.stderr, /target=roomy reason=resource-class class=unclassified/u);
+});
+
 test('Git-tree worker selection uses AUTO capacity and leaves payload dispatch to the caller', async t => {
   const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
   fixture.config.targets[0].autoResourceClasses = ['validation'];
@@ -2820,15 +3117,15 @@ test('the worker connection query applies the dispatch pool and exclusions befor
   const guarded = spawnSync('/bin/sh', [launcher, '--execution-workers-with-memory-floor=compilation'],
     { ...fixture.invocation, env });
   assert.equal(guarded.status, 0, guarded.stderr);
-  assert.deepEqual(guarded.stdout.split('\0'), [...fields.slice(0, 5), String(30 * 1024 * 1024), '']);
+  assert.deepEqual(guarded.stdout.split('\0'), [...fields.slice(0, 5), '0', '']);
   const gitWorker = spawnSync('/bin/sh', [launcher, '--execution-workers-with-resource-floors=gate-entry-loads'],
     { ...fixture.invocation, env });
   assert.equal(gitWorker.status, 0, gitWorker.stderr);
-  assert.deepEqual(gitWorker.stdout.split('\0'), [...fields.slice(0, 5), String(30 * 1024 * 1024), '25000000000', '']);
+  assert.deepEqual(gitWorker.stdout.split('\0'), [...fields.slice(0, 5), '0', '25000000000', '']);
   const endpoint = spawnSync('/bin/sh', [launcher, '--execution-worker-endpoints=gate-entry-loads'],
     { ...fixture.invocation, env });
   assert.equal(endpoint.status, 0, endpoint.stderr);
-  assert.deepEqual(endpoint.stdout.split('\0'), [...gitWorker.stdout.split('\0').slice(0, -1),
+  assert.deepEqual(endpoint.stdout.split('\0'), [...fields.slice(0, 5), '', '25000000000',
     fixture.config.targets[1].executorRepoDir, '']);
 
   fixture.config.commandExecution = { mode: 'prefer-target', target: 'roomy', fallback: 'local' };
@@ -2844,7 +3141,151 @@ test('the worker connection query applies the dispatch pool and exclusions befor
   }), '');
 });
 
-test('the exact endpoint inventory preserves configured zero separately from missing floors', async t => {
+test('a focused primary permits only a mirror flush without dispatching the maintenance command', async t => {
+  const { config, invocation, stackDir, configPath } = await memoryRoutingFixture(t);
+  config.targets[1].focusedPrimary = true;
+  await writeFile(configPath, JSON.stringify(config));
+  await writeNativeProjectionFixture(join(stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(config, { repoRoot }));
+  const run = (...args) => spawnSync('/bin/sh', [launcher, '--allow-target', '--target', 'roomy', ...args], invocation);
+  for (const args of [['--', 'true', 'extra'], ['--env=VAR=value', '--', 'true'], ['--', 'sh', '-c', 'true']]) {
+    const refused = run(...args);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /focused primary/u);
+  }
+  const flushed = run('--', 'true');
+  assert.equal(flushed.status, 0, flushed.stderr);
+  const trace = await readFile(invocation.env.FIXTURE_TRACE, 'utf8');
+  assert.deepEqual(trace.match(/^mutagen:sync flush .*$/gmu), [`mutagen:sync flush ${resolveMutagenSessionName('roomy', repoRoot)}`]);
+  assert.doesNotMatch(trace, /^ssh:/mu);
+  invocation.env.FAIL_FIXTURE_FLUSH = '1';
+  const failed = run('--', 'true');
+  assert.notEqual(failed.status, 0, failed.stderr);
+  assert.doesNotMatch(await readFile(invocation.env.FIXTURE_TRACE, 'utf8'), /^ssh:/mu);
+});
+
+test('quick-test slots name their hosts and leave each host its other work', async t => {
+  const { focusedSlotWorkers, exactConnections } = await import('../../../scripts/workspaces/commitPackageTypecheck.mjs');
+  const { config, invocation, stackDir, configPath } = await memoryRoutingFixture(t);
+  config.commandExecution.targets = ['nl2', 'nl3'];
+  config.targets.forEach((target, index) => {
+    target.sshConfigFile = '/dev/null';
+    target.name = config.commandExecution.targets[index];
+  });
+  config.targets[0].focusedPrimary = true;
+  config.targets[1].focusedSlots = 8;
+  config.targets[1].autoResourceClasses = ['runtime-build'];
+  await writeFile(configPath, JSON.stringify(config));
+  await writeNativeProjectionFixture(join(stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(config, { repoRoot }));
+  const hosts = await focusedSlotWorkers(repoRoot, invocation.env, 'focused-validation-ui');
+  assert.deepEqual(hosts.map(({ name, connection }) => [name, connection.focusedSlots]), [['nl2', 16], ['nl3', 8]]);
+  assert.deepEqual((await focusedSlotWorkers(repoRoot, invocation.env, 'focused-validation')).map(({ name }) => name), ['nl2', 'nl3'],
+    'Server and Protocol test files share the slots');
+  assert.deepEqual(await focusedSlotWorkers(repoRoot, invocation.env, 'runtime-build'), []);
+  const names = async resource => (await exactConnections(repoRoot, invocation.env, resource)).workers.map(({ name }) => name);
+  assert.deepEqual(await names('runtime-build'), ['nl3']);
+  assert.deepEqual(await names('focused-validation-ui'), []);
+});
+
+test('a focused primary admits a class it lists only for the rolling type check', async t => {
+  const { exactConnections } = await import('../../../scripts/workspaces/commitPackageTypecheck.mjs');
+  const { config, invocation, stackDir, configPath } = await memoryRoutingFixture(t);
+  config.commandExecution.targets = ['nl2', 'nl3'];
+  config.targets.forEach((target, index) => {
+    target.sshConfigFile = '/dev/null';
+    target.name = config.commandExecution.targets[index];
+  });
+  config.targets[0].focusedPrimary = true;
+  config.targets[0].autoResourceClasses = ['gate-type-coherence'];
+  config.targets[1].autoResourceClasses = ['gate-type-coherence', 'runtime-build'];
+  await writeFile(configPath, JSON.stringify(config));
+  await writeNativeProjectionFixture(join(stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(config, { repoRoot }));
+  const names = async (resource, env) => (await exactConnections(repoRoot, { ...invocation.env, ...env }, resource)).workers.map(({ name }) => name);
+  const rolling = { HSTACK_EXEC_ROLLING_TYPES: '1' };
+  assert.deepEqual(await names('gate-type-coherence', rolling), ['nl2', 'nl3']);
+  assert.deepEqual(await names('runtime-build', rolling), ['nl3']);
+  assert.deepEqual(await names('gate-type-coherence'), ['nl3']);
+});
+
+test('a focused primary is visible only to ordinary UI and CLI worktree endpoints', async t => {
+  const { exactConnections } = await import('../../../scripts/workspaces/commitPackageTypecheck.mjs');
+  const { config, invocation, stackDir, configPath } = await memoryRoutingFixture(t);
+  config.commandExecution.targets = ['nl1', 'nl2'];
+  config.targets.forEach((target, index) => {
+    target.sshConfigFile = '/dev/null';
+    target.name = config.commandExecution.targets[index];
+  });
+  config.targets[1].focusedPrimary = true;
+  await writeFile(configPath, JSON.stringify(config));
+  await writeNativeProjectionFixture(join(stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(config, { repoRoot }));
+  const query = async (resource, request, pin) => (await exactConnections(repoRoot, invocation.env, resource, pin, request)).workers;
+  const { CLI_SOURCE_ONLY_PREPARATION } = await import('../../cli/scripts/vitestPreparation.mjs');
+  const green = 'a'.repeat(40);
+  const ordinary = { focusedWorktree: true, green, tests: [], literalTests: ['case.test.ts'], component: 'apps/cli',
+    cliTestPreparations: { [green]: { scope: CLI_SOURCE_ONLY_PREPARATION } } };
+  for (const resource of ['focused-validation-cli', 'focused-validation-ui']) {
+    assert.deepEqual((await query(resource)).map(w => w.name), ['nl1']);
+    const pool = await query(resource, resource === 'focused-validation-cli' ? ordinary
+      : { ...ordinary, component: 'apps/ui', cliTestPreparations: undefined });
+    assert.deepEqual(pool.map(w => w.name), ['nl1', 'nl2']);
+    assert.match(pool[1].connection.focusedPrimaryRepo, /\/repo\.git$/u);
+    assert.equal(pool[0].connection.focusedPrimary, undefined);
+  }
+  for (const resource of ['focused-validation', 'dependency-install', 'qa-browser', 'runtime-build']) {
+    assert.deepEqual((await query(resource, ordinary)).map(w => w.name), ['nl1']);
+  }
+  const cli = 'focused-validation-cli';
+  assert.deepEqual(await query(cli, { ...ordinary, requiredTools: 'docker' }, ['nl2']), []);
+  assert.deepEqual(await query(cli, { ...ordinary, queueFirst: true }, ['nl2']), []);
+  const seed = { ...ordinary, seedFocusedCheckout: true };
+  assert.deepEqual((await query(cli, seed)).map(w => w.name), ['nl1']);
+  const [pinnedSeed] = await query(cli, { ...seed, queueFirst: true, seedFocusedCheckoutCount: 8 }, ['nl2']);
+  assert.equal(pinnedSeed.name, 'nl2');
+  assert.equal(pinnedSeed.connection.focusedPrimaryRepo, undefined);
+  for (const preparation of [{ requiredTools: 'go', cliTestPreparations: { [green]: { scope: 'host-native' } } },
+    { cliTestPreparations: undefined }]) {
+    assert.deepEqual((await query(cli, { ...ordinary, ...preparation })).map(w => w.name), ['nl1']);
+  }
+  const pinned = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=nl2', '--', 'probe-command'], invocation);
+  assert.notEqual(pinned.status, 0);
+  assert.match(pinned.stderr, /focused primary/u);
+});
+
+test('exact inventory follows the repository Stack when another Stack claims the checkout', async t => {
+  const { root, stackDir, config, invocation, binDir } = await memoryRoutingFixture(t);
+  const checkout = join(root, 'renamed');
+  const localLauncher = join(checkout, 'apps/stack/bin/hstack-exec');
+  await mkdir(dirname(localLauncher), { recursive: true });
+  await cp(launcher, localLauncher);
+  await symlink(import.meta.dirname, join(checkout, 'apps/stack/scripts'), 'dir');
+  await mkdir(join(checkout, '.git'));
+  await writeFile(join(checkout, '.git/happier-stack-stackless-base'), 'primary\n');
+  await writeFile(join(checkout, '.git/happier-stack-stackless-id'), '0123456789abcdef\n');
+  // Keep the projection CLI's argv[1] and main module URL aligned through the symlink.
+  await writeFile(join(binDir, 'node'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} --preserve-symlinks-main "$@"\n`);
+  const primary = join(dirname(stackDir), 'repo-primary-0123456789');
+  await mkdir(primary);
+  const pool = async (directory, target, repoRoot) => {
+    const policy = { ...config, targets: [{ ...target, sshConfigFile: '/dev/null' }],
+      commandExecution: { ...config.commandExecution, targets: [target.name] } };
+    const configPath = join(directory, 'dev-targets.json');
+    await writeFile(configPath, JSON.stringify(policy));
+    await writeNativeProjectionFixture(join(directory, 'dev-target-exec-v1.sh'),
+      renderNativeExecutionProjection(policy, { repoRoot, configPath }));
+    return configPath;
+  };
+  const other = await pool(stackDir, config.targets[0], checkout);
+  await pool(primary, config.targets[1], join(root, 'sibling'));
+  const inventory = override => {
+    const result = spawnSync('/bin/sh', [localLauncher, '--execution-worker-endpoints=focused-validation-ui'],
+      { ...invocation, cwd: checkout, env: { ...invocation.env, HAPPIER_EXEC_CONFIG_PATH: override } });
+    assert.equal(result.status, 0, result.stderr);
+    return [...parseExecutionWorkerConnections(result.stdout, { endpoints: true }).keys()];
+  };
+  assert.deepEqual(inventory(undefined), ['roomy']);
+  assert.deepEqual(inventory(other), ['starved']);
+});
+
+test('the exact endpoint inventory preserves zero disk floors and ignores legacy memory thresholds', async t => {
   const fixture = await memoryRoutingFixture(t);
   const [inherits, zero] = fixture.config.targets;
   for (const target of [inherits, zero]) target.sshConfigFile = '/dev/null';
@@ -2862,13 +3303,13 @@ test('the exact endpoint inventory preserves configured zero separately from mis
   assert.equal(legacy.status, 0, legacy.stderr);
   const legacyRows = parseExecutionWorkerConnections(legacy.stdout, { resourceFloors: true });
   assert.deepEqual([...legacyRows].map(([name, row]) => [name, row.hostMemoryFloorKiB, row.hostDiskFloorBytes]),
-    [[inherits.name, 0, 0], [zero.name, 0, 0]]);
+    [[inherits.name, undefined, 0], [zero.name, undefined, 0]]);
 
   const exact = spawnSync('/bin/sh', [launcher, '--execution-worker-endpoints=focused-validation'], fixture.invocation);
   assert.equal(exact.status, 0, exact.stderr);
   const endpoints = parseExecutionWorkerConnections(exact.stdout, { endpoints: true });
   assert.deepEqual([...endpoints].map(([name, row]) => [name, row.hostMemoryFloorKiB, row.hostDiskFloorBytes]),
-    [[inherits.name, undefined, undefined], [zero.name, 0, 0]]);
+    [[inherits.name, undefined, undefined], [zero.name, undefined, 0]]);
 });
 
 test('AUTO emits one typed exclusion per dropped candidate for fresh and retained probe failures', async t => {
@@ -3088,11 +3529,11 @@ case "$*" in
       *nl3-host*--class=gate-type-coherence*--identity-cwd=.*--projects=*apps/cli*apps/ui*packages/protocol*--identity-arg=node*--identity-arg=scripts/workspaces/checkCommitTypeCoherence.mjs*)
         printf '%s\\n' '${placementSample({ availableKiB: gibKiB(64), unreservedKiB: gibKiB(64), ceilingKiB: gibKiB(96), identityFloorKiB: gibKiB(44) })} 0 1'; exit 0 ;;
       *linux1-host*--class=compilation*--identity-cwd=.*--projects=.*--identity-arg=node*--identity-arg=scripts/workspaces/commitPackageTypecheck.mjs*)
-        printf '%s\\n' '${placementSample({ ceilingKiB: gibKiB(20), identityFloorKiB: gibKiB(25) })}'; exit 0 ;;
+        printf '%s\\n' '${placementSample({ ceilingKiB: gibKiB(20), identityFloorKiB: gibKiB(25) })} 0 0 waiting'; exit 0 ;;
       *linux1-host*--class=compilation*)
         printf '%s\\n' '${placementSample({ availableKiB: gibKiB(20), unreservedKiB: gibKiB(20), ceilingKiB: gibKiB(20) })}'; exit 0 ;;
       *linux1-host*--identity-cwd=apps/ui/sources*--projects=.*--identity-arg=vitest*)
-        printf '%s\\n' '${placementSample({ ceilingKiB: gibKiB(8), identityFloorKiB: gibKiB(12) })}'; exit 0 ;;
+        printf '%s\\n' '${placementSample({ ceilingKiB: gibKiB(8), identityFloorKiB: gibKiB(12) })} 0 0 waiting'; exit 0 ;;
     esac ;;
   *receive.denyNonFastForwards*) printf '%s\\n' "$*" >> "$DISPATCHES"; exit 1 ;;
 esac
@@ -3102,6 +3543,7 @@ exec "${ssh}.fixture" "$@"
     './apps/stack/bin/hstack-exec', '--heavyweight-admission', '--class=focused-validation-ui',
     '--identity-cwd=apps/ui/sources', '--projects=.', '--identity-arg=node', '--identity-arg=--test', '--', 'true'], fixture.invocation);
   assert.equal(warm.stdout, 'linux1\n', warm.stderr);
+  await writeFile(fixture.invocation.env.FIXTURE_TRACE, '');
   for (const file of ['private-file.test.ts', 'another-file.test.ts']) {
     const result = await runExactTreeValidation({ repo, toolingTree: tree,
       env: { ...fixture.invocation.env, HAPPIER_COMMIT_TYPECHECK_DIR: state, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'linux1 nl3' },
@@ -3112,7 +3554,10 @@ exec "${ssh}.fixture" "$@"
   assert.doesNotMatch(await readFile(fixture.invocation.env.DISPATCHES, 'utf8'), /linux1-host/);
   const probes = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
   assert.doesNotMatch(probes, /private-file|another-file/);
-  assert.equal(probes.match(/--heavyweight-memory-sample/g)?.length, 4, 'one observation per worker for each distinct identity');
+  // Both workers must answer the compact Vitest probe. A hard-capacity
+  // result remains reusable across the two file paths of that identity.
+  assert.match(probes, /linux1-host.*[\s\S]*--heavyweight-memory-sample[^\n]*--identity-arg=vitest/u);
+  assert.match(probes, /nl3-host.*[\s\S]*--heavyweight-memory-sample[^\n]*--identity-arg=vitest/u);
 
   // Same suite, same warm probe cache. Only the older priority arrival beats nl3.
   for (const [arrival, queueFirst, worker] of [
@@ -3158,13 +3603,13 @@ exec "${ssh}.fixture" "$@"
   assert.match(await readFile(fixture.invocation.env.DISPATCHES, 'utf8'), /nl3-host/);
 });
 
-test('AUTO excludes only workers whose broker ceiling cannot hold the floor; low achievable memory queues', { skip: process.platform !== 'linux' }, async t => {
+test('AUTO excludes only workers whose broker reports impossible capacity; low achievable memory queues', { skip: process.platform !== 'linux' }, async t => {
   // Reported 2026-11-16: nl1's achievable memory dipped below a UI compiler
   // floor and placement refused it, although its broker would admit it later.
   const fixture = await placementFleet(t, {
-    // Host totals fit every UI compiler floor; only the admission ceiling differs.
-    'windows2-linux': placementSample({ totalKiB: gibKiB(25.4), availableKiB: gibKiB(8), achievableKiB: gibKiB(8.5), ceilingKiB: gibKiB(9), queuedKiB: gibKiB(10), expectedStartMs: 60_000 }),
-    nl1: placementSample({ totalKiB: gibKiB(125), availableKiB: gibKiB(9), achievableKiB: gibKiB(9.5), ceilingKiB: gibKiB(100.2), queuedKiB: gibKiB(300), expectedStartMs: 3_600_000 }),
+    // The broker reports a hard capacity refusal for the first host.
+    'windows2-linux': placementSample({ totalKiB: gibKiB(25.4), availableKiB: gibKiB(8), achievableKiB: gibKiB(8.5), ceilingKiB: gibKiB(9), queuedKiB: gibKiB(10), expectedStartMs: 60_000 }) + ' 0 0 waiting',
+    nl1: placementSample({ totalKiB: gibKiB(125), availableKiB: gibKiB(9), achievableKiB: gibKiB(9.5), ceilingKiB: gibKiB(100.2), queuedKiB: gibKiB(300), expectedStartMs: 3_600_000 }) + ' 0 1 waiting',
   });
   const result = spawnSync('/bin/sh', [launcher, '--', 'node', 'scripts/workspaces/runTypeScriptCli.mjs', '--noEmit', '-p', 'apps/ui/tsconfig.json'], fixture.invocation);
   assert.equal(result.status, 0, result.stderr);
@@ -3358,11 +3803,12 @@ test('Mac CPU saturation refuses pinned and automatic dispatch above 1.5 times i
   assert.equal(allowed.stdout, 'remote:mac-host\n');
 });
 
-test('AUTO typecheck affinity requires the active worker to pass the host memory floor', { skip: process.platform !== 'linux' }, async t => {
-  const nl1 = { cores: 48, load: 75, availableKiB: gibKiB(18), unreservedKiB: gibKiB(18), totalKiB: gibKiB(125) };
-  const nl3 = placementSample({ cores: 128, load: 35, availableKiB: gibKiB(120), unreservedKiB: gibKiB(120), totalKiB: gibKiB(251) });
-  const healthyNl1 = placementSample({ ...nl1, availableKiB: gibKiB(45), unreservedKiB: gibKiB(45) });
-  const fixture = await placementFleet(t, { nl1: placementSample(nl1), nl3 });
+test('AUTO typecheck affinity requires the active worker to have a ready broker verdict', { skip: process.platform !== 'linux' }, async t => {
+  const nl1 = { cores: 48, load: 75, availableKiB: gibKiB(18), unreservedKiB: gibKiB(4), totalKiB: gibKiB(125) };
+  const nl3 = placementSample({ cores: 128, load: 35, availableKiB: gibKiB(120), unreservedKiB: gibKiB(120), totalKiB: gibKiB(251) }) + ' 0 1 ready';
+  const healthyNl1 = placementSample({ ...nl1, availableKiB: gibKiB(45), unreservedKiB: gibKiB(45) }) + ' 0 1 ready';
+  const waitingNl1 = placementSample({ ...nl1, expectedStartMs: 600_000 }) + ' 0 1 waiting';
+  const fixture = await placementFleet(t, { nl1: waitingNl1, nl3 });
   for (const target of fixture.config.targets) target.autoHostMemoryFloorKiB = gibKiB(25);
   await writeFile(fixture.configPath, JSON.stringify(fixture.config));
   await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
@@ -3395,20 +3841,11 @@ test('AUTO typecheck affinity requires the active worker to pass the host memory
     assert.equal(ready.stdout, 'remote:nl3\n', 'a worker with room takes the follower');
 
     const cacheDir = join(fixture.stackDir, 'dev-target-command-load-native');
-    const refresh = nl3.split(' ');
-    refresh[17] = '1';
-    await executable(ssh, pausingTransport.replace(nl3, refresh.join(' ')));
-    await Promise.all(['nl1', 'nl3'].map(name => unlink(join(cacheDir, name + '.cache'))));
-    const waiting = follow();
-    assert.equal(waiting.status, 0, waiting.stderr);
-    assert.match(waiting.stderr, /nl3 dependency refresh active/);
-    assert.equal(waiting.stdout, 'remote:nl3\n', 'a below-floor leader does not get affinity against a worker with room that is busy preparing');
-
-    await executable(ssh, pausingTransport.replace(placementSample(nl1), healthyNl1));
+    await executable(ssh, pausingTransport.replace(waitingNl1, healthyNl1));
     await Promise.all(['nl1', 'nl3'].map(name => unlink(join(cacheDir, name + '.cache'))));
     const healthy = follow();
     assert.equal(healthy.status, 0, healthy.stderr);
-    assert.equal(healthy.stdout, 'remote:nl1\n', 'when both hosts pass the floor the follower stays with its leader');
+    assert.equal(healthy.stdout, 'remote:nl1\n', 'when both brokers can admit the job the follower stays with its leader');
   } finally {
     await writeFile(release, '');
     await completed;
@@ -3555,6 +3992,30 @@ test('AUTO sends test overflow to a Mac only while every Linux worker would queu
     'a Mac whose run queue exceeds its cores takes no overflow');
 });
 
+test('Darwin test placement preserves the emergency headroom', { skip: process.platform !== 'linux' }, async t => {
+  const linux = placementSample({ totalKiB: gibKiB(128), achievableKiB: gibKiB(64), queuedKiB: gibKiB(32),
+    expectedStartMs: 600_000 });
+  const mac = { platform: 'darwin', cores: 18, load: 4, totalKiB: gibKiB(128) };
+  for (const [memoryGiB, selected] of [[8, 'nl1'], [16, 'mac-host']]) {
+    const room = gibKiB(memoryGiB);
+    const fixture = await placementFleet(t, { nl1: linux,
+      'mac-host': placementSample({ ...mac, availableKiB: room, unreservedKiB: room }) });
+    const payload = ['--', 'node', '--test', 'focused.test.mjs'];
+    const result = spawnSync('/bin/sh', [launcher, ...payload], fixture.invocation);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, `remote:${selected}\n`);
+    const pinned = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=mac-host', ...payload], fixture.invocation);
+    if (selected === 'mac-host') {
+      assert.equal(pinned.status, 0, pinned.stderr);
+      assert.equal(pinned.stdout, 'remote:mac-host\n');
+    } else {
+      assert.equal(pinned.status, 75, pinned.stderr);
+      assert.equal(pinned.stdout, '');
+      assert.match(pinned.stderr, /target=mac-host reason=memory-headroom/u);
+    }
+  }
+});
+
 // P03-SPLIT-AUDIT-A P1-5: a Mac that cannot take a heavy command reported no
 // projection, which turned projected-finish placement off for every Linux worker.
 test('AUTO keeps projected-finish placement for heavy commands a Mac in the pool cannot take', { skip: process.platform !== 'linux' }, async t => {
@@ -3599,7 +4060,7 @@ test('AUTO sizes a heavy command by the floor each worker\'s broker would reserv
 
 test('S1b AUTO picks the worker that can grant the named compiler before transferring', { skip: process.platform !== 'linux' }, async t => {
   const identity = { resourceClass: 'compilation', component: '.', entry: 'node compiler.mjs',
-    projects: ['.'], floorKiB: gibKiB(17), compilerBudget: { reserveKiB: gibKiB(25) } };
+    projects: ['.'], floorKiB: gibKiB(17), autoHostMemoryFloorKiB: 0 };
   const hostAnswer = async (availableGiB, load) => {
     const root = await mkdtemp('/tmp/s1b-router-');
     const availableMemoryKiB = gibKiB(availableGiB);
@@ -3618,8 +4079,8 @@ test('S1b AUTO picks the worker that can grant the named compiler before transfe
       expectedStartMs: answer.expectedStartMs ?? 'unknown' })
       + ` 0 ${Number(answer.identityMemoryCapacityFits)} ${answer.placementFit ?? 'unknown'}`;
   };
-  const fixture = await placementFleet(t, { tight: await hostAnswer(30, 0), fitting: await hostAnswer(50, 90) });
-  for (const target of fixture.config.targets) target.autoHostMemoryFloorKiB = gibKiB(25);
+  const fixture = await placementFleet(t, { tight: await hostAnswer(16, 0), fitting: await hostAnswer(32, 90) });
+  for (const target of fixture.config.targets) target.autoHostMemoryFloorKiB = gibKiB(45);
   await writeFile(fixture.configPath, JSON.stringify(fixture.config));
   await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
     renderNativeExecutionProjection(fixture.config, { repoRoot }));
@@ -3632,7 +4093,7 @@ test('S1b AUTO picks the worker that can grant the named compiler before transfe
       '--class=compilation', '--identity-cwd=.', '--projects=.', '--identity-arg=node',
       `--identity-arg=${script}`, '--', 'true'], fixture.invocation);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout, 'fitting\n', `${script}: pick the worker that actually fits the combined reserve and compilation floor`);
+    assert.equal(result.stdout, 'fitting\n', `${script}: pick the worker that reports a ready broker verdict`);
   }
   assert.match(await readFile(trace, 'utf8'), /--identity-arg=second-compiler\.mjs/u);
 });
@@ -4108,6 +4569,26 @@ test('QA host observations bypass sync and heavyweight owners while browser plac
     const policy = await resolvePackageCommandPolicy(command, { repoRoot, cwd: repoRoot });
     assert.equal(policy.workspaceSync, '1', 'only exact read-only programs can skip source synchronization');
   }
+  const controller = await installNativeAdmissionFixture({ root: join(fixture.root, 'controller-admission') });
+  await controller.setMemoryObservation({ availableMemoryKiB: 28311552, totalMemoryKiB: 28311552 });
+  const control = await controller.brokerStatus();
+  const admittedProbe = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { runAdmissionCommand } from ${JSON.stringify(pathToFileURL(controller.admissionClientPath).href)};
+    process.exitCode = await runAdmissionCommand({
+      root: ${JSON.stringify(controller.admissionRoot)}, className: 'native-source-test',
+      floorKiB: 1048576, machine: 'fixture',
+      repoDir: ${JSON.stringify(repoRoot)}, cacheBaseDir: ${JSON.stringify(fixture.root)},
+      command: '/bin/sh', args: ${JSON.stringify([launcher, '--local', '--local-reason=observe a managed QA host',
+        '--', '/bin/sh', '-c', '[ -n "$HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT$HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN" ] || exit 93; exec "$@"', 'probe',
+        launcher, '--allow-target', '--target=starved', '--', 'node', '-e', HOST_OBSERVATION_PROGRAMS.identity])}, env: process.env,
+    });
+  `], fixture.invocation);
+  assert.equal(admittedProbe.status, 0, admittedProbe.stderr);
+  assert.equal(JSON.parse(admittedProbe.stdout.trim().slice('HSTACK_QA_HOST='.length)).remote, true);
+  await waitForRuntime(async () => (await controller.brokerStatus()).activeCount === 0, () => 'controller admission did not settle');
+  assert.equal((await controller.brokerStatus()).sampleCount, control.sampleCount + 2,
+    'only the enclosing controller run acquires and releases admission');
+
   const producer = join(fixture.root, 'stacks', 'producer');
   await mkdir(producer, { recursive: true });
   await writeFile(join(producer, 'dev-targets.json'), JSON.stringify(fixture.config));
@@ -4119,7 +4600,9 @@ test('QA host observations bypass sync and heavyweight owners while browser plac
       const observed = spawnSync(command, args, { ...fixture.invocation, ...options, encoding: 'utf8' });
       assert.equal(observed.status, 0, observed.stderr);
       const host = JSON.parse(observed.stdout.trim().slice('HSTACK_QA_HOST='.length));
-      observations.push({ target: args.find(arg => arg.startsWith('--allow-target', '--target=')).slice(9), ...host });
+      const targetArg = args.find(arg => arg.startsWith('--target='));
+      assert.ok(targetArg, 'each browser host observation names its target');
+      observations.push({ target: targetArg.slice('--target='.length), ...host });
       return { ok: observed.status === 0, out: observed.stdout, err: observed.stderr, exitCode: observed.status };
     }, logger: { warn() {} },
   });
@@ -4315,7 +4798,7 @@ test('AUTO queue selection excludes a worker whose final sync flush fails', asyn
   assert.doesNotMatch(result.stderr, /running locally/);
 });
 
-test('routed validation checks synchronized Protocol on the worker without repairing either checkout', {
+test('routed validation regenerates stale Protocol exports on the worker and leaves the controller alone', {
   skip: process.platform !== 'linux',
 }, async t => {
   const fixture = await runtimeAdmissionTransportFixture(t, { rawTransport: true });
@@ -4341,22 +4824,12 @@ test('routed validation checks synchronized Protocol on the worker without repai
   await writeFile(join(checkout, 'focused.test.mjs'), "process.stdout.write('payload ran\\n');\n");
   const invoke = () => spawnSync('/bin/sh', [controller, '--allow-target', '--target=starved',
     '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
-  const failed = invoke();
-  assert.equal(await readFile(join(controllerRoot, 'package.json'), 'utf8'), stale, 'dispatch must not publish controller exports');
-  assert.match(failed.stderr, /Protocol exports are stale/, failed.stderr + failed.stdout);
-  assert.notEqual(failed.status, 0);
-  assert.doesNotMatch(failed.stdout, /payload ran/);
-  assert.equal(await readFile(join(workerRoot, 'package.json'), 'utf8'), stale);
-  assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['starved']);
-
-  // The fake transport supplies corrected worker bytes. Leave the controller
-  // stale so a verifier aimed at the wrong checkout cannot pass.
-  const { generateProtocolExports } = await import(generator.href);
-  await generateProtocolExports({ packageRoot: workerRoot });
   const ready = invoke();
-  assert.equal(await readFile(join(controllerRoot, 'package.json'), 'utf8'), stale);
+  assert.equal(await readFile(join(controllerRoot, 'package.json'), 'utf8'), stale, 'dispatch must not publish controller exports');
   assert.equal(ready.status, 0, ready.stderr + ready.stdout);
   assert.match(ready.stdout, /payload ran/);
+  assert.notEqual(await readFile(join(workerRoot, 'package.json'), 'utf8'), stale);
+  assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['starved']);
 });
 
 test('hosted CI public compiler scripts execute locally on a small host and preserve nested dispatch and failure', async (t) => {
@@ -4952,10 +5425,10 @@ test('native AUTO cleans up placement probes when it selects a local command', a
   assert.deepEqual((await readdir(root)).filter(name => name.startsWith('hstack-exec.')), []);
 });
 
-test('AUTO gates browser and heavy work while keeping focused validation eligible below the host memory floor', async t => {
+test('routed heavy commands and QA browser placement ignore stale configured host memory thresholds', async t => {
   const gibKiB = 1024 * 1024;
   const fixture = await memoryRoutingFixture(t, {
-    availableKiB: 14 * gibKiB, totalKiB: 128 * gibKiB,
+    availableKiB: 23 * gibKiB, totalKiB: 128 * gibKiB,
     roomyAvailableKiB: 30 * gibKiB, roomyTotalKiB: 128 * gibKiB,
   });
   delete fixture.invocation.env.CI;
@@ -4970,8 +5443,15 @@ test('AUTO gates browser and heavy work while keeping focused validation eligibl
   ]) {
     const routed = spawnSync('/bin/sh', [launcher, '--', ...args], fixture.invocation);
     assert.equal(routed.status, 0, routed.stderr);
-    assert.equal(routed.stdout, 'remote:roomy\n', args.join(' '));
+    assert.equal(routed.stdout, 'remote:starved\n', args.join(' '));
   }
+
+  const pinned = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=starved', '--',
+    'vitest', 'run'], fixture.invocation);
+  assert.equal(pinned.status, 0, pinned.stderr);
+  assert.equal(pinned.stdout, 'remote:starved\n');
+  const wire = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
+  assert.doesNotMatch(wire, /HAPPIER_ADMISSION_(?:AUTO_HOST_MEMORY_FLOOR|PINNED_HOST_MEMORY_FLOOR|SAMPLE_HOST_RESERVE)_KIB/u);
 
   const focused = spawnSync('/bin/sh', [launcher, '--', 'node', '--test',
     'apps/stack/scripts/preferred_execution_launcher.test.mjs'], fixture.invocation);
@@ -4988,11 +5468,11 @@ test('AUTO gates browser and heavy work while keeping focused validation eligibl
   }, { runCaptureResult: async (_command, args) => {
     const starved = args.includes('--allow-target', '--target=starved');
     const host = { platform: 'linux', arch: 'x64', remote: true,
-      hostAvailableMemoryKiB: (starved ? 14 : 30) * gibKiB,
-      unreservedMemoryKiB: (starved ? 14 : 8) * gibKiB };
+      hostAvailableMemoryKiB: (starved ? 23 : 30) * gibKiB,
+      unreservedMemoryKiB: (starved ? 13 : 8) * gibKiB };
     return { ok: true, out: 'HSTACK_QA_HOST=' + JSON.stringify(host) };
   }, logger: { warn() {} } });
-  assert.equal(selected.target.name, 'roomy');
+  assert.equal(selected.target.name, 'starved');
 });
 
 test('memory-aware cache ranks heavyweight work using a trivial command reachable result', async (t) => {
@@ -6475,6 +6955,56 @@ test('native launcher preserves the canonical repository cwd boundary', async ()
   assert.equal(result.status, 1);
   assert.match(result.stderr, /working directory must stay inside the repository/i);
   assert.equal(result.stdout, '');
+});
+
+test('native launcher requires an explicit repo from a different Git checkout', { skip: process.platform === 'win32' }, async t => {
+  const root = await physicalLauncherRoot(t, 'hstack-caller-checkout-');
+  const { launcher: primaryLauncher } = await installNativeAdmissionFixture({ root });
+  const primary = join(root, 'native-owner');
+  const sibling = join(root, 'basis');
+  const outside = join(root, 'outside');
+  const primaryAlias = join(root, 'primary-alias');
+  const siblingAlias = join(root, 'basis-alias');
+  const env = { ...executionNeutralEnv, CI: '1', HOME: root, HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks') };
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: primary, env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git('init', '-q');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'basis');
+  git('worktree', 'add', '--detach', sibling, 'HEAD');
+  await Promise.all([
+    mkdir(join(sibling, 'nested')),
+    mkdir(outside),
+    symlink(primary, primaryAlias),
+    symlink(sibling, siblingAlias),
+  ]);
+  for (const dir of [primary, join(primary, 'apps', 'stack'), join(sibling, 'nested')]) {
+    await writeFile(join(dir, 'checkout-marker'), `${dir}\n`);
+  }
+  const run = (cwd, ...args) => spawnSync('/bin/sh', [primaryLauncher, ...args, '--', 'cat', 'checkout-marker'], {
+    cwd, env, encoding: 'utf8',
+  });
+
+  for (const [cwd, args] of [[join(siblingAlias, 'nested'), ['--cwd=apps/stack']], [sibling, []]]) {
+    const result = run(cwd, ...args);
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /--repo/);
+    assert.ok(result.stderr.includes(sibling), result.stderr);
+  }
+
+  for (const [cwd, args, expected] of [
+    [primary, [], primary],
+    [join(primaryAlias, 'apps', 'stack'), [], join(primary, 'apps', 'stack')],
+    [outside, ['--cwd=apps/stack'], join(primary, 'apps', 'stack')],
+    [join(sibling, 'nested'), [`--repo=${siblingAlias}`], join(sibling, 'nested')],
+    [sibling, ['--repo', primary, '--cwd=.'], primary],
+  ]) {
+    const result = run(cwd, ...args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), expected);
+  }
 });
 
 test('a linked worktree launcher hands its own --repo dispatch to the primary checkout executor', { skip: process.platform === 'win32' }, async t => {
@@ -10474,9 +11004,6 @@ test('native launcher flushes an automatically selected mirror and retries anoth
   }));
   const env = { ...executionNeutralEnv, HOME: root, XDG_RUNTIME_DIR: root, HAPPIER_STACK_STORAGE_DIR: storageDir,
     HAPPIER_EXEC_CONFIG_PATH: configPath, PATH: `${binDir}:/usr/bin:/bin`, TMPDIR: root };
-  const siblingConfig = join(stackDir, `commands-${sibling.split('/').at(-1)}`, 'dev-targets.json');
-  await mkdir(dirname(siblingConfig), { recursive: true });
-  await writeFile(siblingConfig, JSON.stringify({ commandExecutionExplicit: true, commandExecution: { mode: 'auto', targets: ['linux', 'mac2'], fallback: 'error' } }));
   const prepared = await prepareCommandRepository({ configPath, repoRoot: sibling, executorRepoRoot: repoRoot, synchronize: false, env });
   const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir: dirname(prepared.path), sourceDir: sibling, env });
   await mkdir(dirname(runtime.projectFile), { recursive: true });
@@ -10528,8 +11055,8 @@ test('native launcher flushes an automatically selected mirror and retries anoth
       `if [ "$2" = flush ]; then mkdir -p ${posixQuote(join(replica, 'bin'))}; cp ${posixQuote(sourceCommand)} ${posixQuote(join(replica, 'bin/source-relative'))}; fi`,
       `exec ${posixQuote(join(binDir, 'mutagen-base'))} "$@"`,
     ].join('\n'));
-    // The shared SSH fixture decodes custody frames in sh before handing the
-    // resulting argv to this Node transport. Never inject shell code into JS.
+    // The shared SSH fixture restores the frame as custody's final operand.
+    // Unwrap the login, custody and borrowed dependency view's shell operands.
     const transport = join(binDir, 'seeded-transport.cjs');
     await executable(transport, [
       `#!${process.execPath}`,
@@ -10537,8 +11064,16 @@ test('native launcher flushes an automatically selected mirror and retries anoth
       'const args = process.argv.slice(2); const command = args.at(-1) ?? "";',
       'let result;',
       'if (command.includes("remote_execution_custody.sh") && command.includes("./bin/source-relative")) {',
-      `  const decoded = command.replaceAll(${JSON.stringify(`'"'"'`)}, "'");`,
-      `  if (!decoded.includes(${JSON.stringify(`cd -- '/remote/${sibling.split('/').at(-1)}'`)})) process.exit(93);`,
+      `  const unquote = value => value.replaceAll(${JSON.stringify(`'"'"'`)}, "'");`,
+      "  const login = /^exec bash -lc '(.*)'$/s.exec(command);",
+      "  const custody = / bash -c '(.*)'$/s.exec(login ? unquote(login[1]) : '');",
+      "  const script = custody ? unquote(custody[1]) : '';",
+      String.raw`  const borrowed = / exec "\$\{validation_runner\[@\]\}" bash -c '(.*)';$/s.exec(script);`,
+      "  const payload = borrowed ? unquote(borrowed[1]) : script;",
+      `  if (!payload.includes(${JSON.stringify(`cd -- '/remote/${sibling.split('/').at(-1)}';`)}) || !payload.includes("'./bin/source-relative' 'after-seed'")) {`,
+      '    console.error("Expected the seeded replica cwd and relative command in the custody payload");',
+      '    process.exit(93);',
+      '  }',
       `  result = spawnSync('./bin/source-relative', ['after-seed'], { cwd: ${JSON.stringify(replica)}, stdio: 'inherit' });`,
       '} else {',
       `  result = spawnSync(${JSON.stringify(join(binDir, 'ssh-base'))}, args, { stdio: 'inherit' });`,

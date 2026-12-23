@@ -1,10 +1,11 @@
-import { evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
+import { API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1, isApiTokenGrantImplicitActionV1, type ApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
 import type { ActionRequiredAuthority } from './metadata.js';
 import type { ActionSpec } from './actionSpecs.js';
 import type { ActionId } from './actionIds.js';
 import { computeActionInputApprovalDigestV1 } from './actionInputApprovalDigestV1.js';
 export { computeActionInputApprovalDigestV1 } from './actionInputApprovalDigestV1.js';
-import { DECISION_ACTION_IDS, PERSON_PROMPT_ANSWER_ACTION_IDS, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { DECISION_ACTION_IDS, PERSON_PROMPT_ANSWER_ACTION_IDS, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
 export { DECISION_ACTION_IDS } from './actionIds.js';
 import {
   TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS,
@@ -125,6 +126,19 @@ export function canCredentialDecideV1(input: Readonly<{ authority: ActionRequire
 }
 
 /** Decisions are opt-in; they never grant token, security, trust or policy authority. */
+/**
+ * How a key, an assistant or a profile can hold an Action, for every list that offers Actions to choose: held by other
+ * means (`implicit`), refused to any credential because only the person can run it (`person_only`, the refusal this
+ * owner gives a full grant), or chosen. An Action that needs a person only for some inputs stays choosable; its run
+ * still meets the refusal.
+ */
+export function resolveCredentialActionChoiceV1(spec: Pick<ActionSpec, 'id' | 'requiredAuthority' | 'approvalInputCustody'>):
+  'implicit' | 'person_only' | 'selectable' {
+  if (isApiTokenGrantImplicitActionV1(spec.id)) return 'implicit';
+  return resolveCredentialActionAdmissionV1({ spec, authority: 'account_automation', grant: API_TOKEN_FULL_GRANT_V1,
+    hasExternalCredential: true, surface: 'api' }).ok ? 'selectable' : 'person_only';
+}
+
 export function resolveCredentialActionAdmissionV1(input: Readonly<{
   spec: Pick<ActionSpec, 'id' | 'requiredAuthority' | 'approvalInputCustody'>;
   authority: ActionRequiredAuthority;
@@ -138,12 +152,18 @@ export function resolveCredentialActionAdmissionV1(input: Readonly<{
   agentAuthoredContent?: true;
   /** Host-validated current Session question origin; eligibility remains with the receiving question owner. */
   hasSessionQuestionAnswerOrigin?: boolean;
+  /** Host-stamped: the person's own press in the app (`isPresentUserHostInvocation`). Never a grant or Action input. */
+  presentUserHostInvocation?: true;
 }>): { ok: true } | { ok: false; errorCode: 'present_user_required' } {
   if ((input.nativeRealtimeInput || input.agentAuthoredContent) && (
     (DECISION_ACTION_IDS as readonly string[]).includes(input.spec.id)
     || input.spec.id === 'execution.run.permission.respond'
     || input.spec.id === 'session.permission.remote.respond'
   )) return { ok: false, errorCode: 'present_user_required' };
+  // A reaction is the person's own mark: only their own press in the app makes it, never automation or a credential.
+  if (input.spec.id === DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 || input.spec.id === SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1) {
+    return input.presentUserHostInvocation ? { ok: true } : { ok: false, errorCode: 'present_user_required' };
+  }
   // Answering a question, plan or setup prompt is an approval too. Spoken Realtime answers keep their own rule below.
   if (input.agentAuthoredContent && (PERSON_PROMPT_ANSWER_ACTION_IDS as readonly string[]).includes(input.spec.id)) {
     return { ok: false, errorCode: 'present_user_required' };

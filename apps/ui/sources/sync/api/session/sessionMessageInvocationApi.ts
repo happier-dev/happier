@@ -35,10 +35,8 @@ async function withSourceTranscript<TResult>(input: SourceTranscriptScope, opera
         }));
 }
 
-/** Existing presentation history only. Never supplies executable target operands. */
-async function readSourceInvocation(context: SourceTranscriptContext, sessionId: string, submitLocalId: string) {
+async function readSourceRow(context: SourceTranscriptContext, sessionId: string, localId: string) {
     const { authority, guard, mode, encryption } = context;
-    const localId = deriveSessionMessageInvocationLocalIdV1(submitLocalId);
     const response = await readSessionMessageByLocalId(authority.request, sessionId, localId, guard.signal);
     guard.check();
     if (response.status === 404) return null;
@@ -49,7 +47,33 @@ async function readSourceInvocation(context: SourceTranscriptContext, sessionId:
     const opened = await readStoredSessionMessage({ message: row.data, sessionEncryptionMode: mode,
         ...(encryption ? { decryptMessage: (message: typeof row.data) => encryption.decryptMessage(message) } : {}) });
     guard.check();
-    const raw = opened?.content;
+    return { raw: opened?.content };
+}
+
+/** The text a Session's transcript already holds under this exact id; null when it holds none. */
+export async function readSessionUserMessageText(input: SourceTranscriptScope & Readonly<{ localId: string }>): Promise<string | null> {
+    return withSourceTranscript(input, async context => {
+        const raw = (await readSourceRow(context, input.sessionId, input.localId))?.raw;
+        return raw?.role === 'user' && raw.content.type === 'text' ? raw.content.text : null;
+    });
+}
+
+/**
+ * Home already holds this message id under a different envelope (another route can wrap the same message
+ * differently). Only equal stored text proves that this message arrived.
+ */
+export async function readConflictingSessionMessageArrival(
+    { message, ...source }: Parameters<typeof readSessionUserMessageText>[0] & Readonly<{ message: string }>,
+): Promise<'arrived' | 'absent' | 'different'> {
+    const stored = await readSessionUserMessageText(source);
+    return stored === message ? 'arrived' : stored === null ? 'absent' : 'different';
+}
+
+/** Existing presentation history only. Never supplies executable target operands. */
+async function readSourceInvocation(context: SourceTranscriptContext, sessionId: string, submitLocalId: string) {
+    const row = await readSourceRow(context, sessionId, deriveSessionMessageInvocationLocalIdV1(submitLocalId));
+    if (row === null) return null;
+    const { raw } = row;
     const event = raw?.role === 'agent' && raw.content.type === 'event' ? raw.content.data : null;
     const invocation = readSessionMessageInvocationV1(event);
     if (!invocation || invocation.localId !== submitLocalId || event?.type !== 'message') throw new Error('Source invocation content unavailable');

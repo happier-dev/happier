@@ -51,7 +51,8 @@ import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/o
 import { MachineSetupPlanResultV1Schema, MachineSetupPlanInputV1Schema, MachineSetupSourcesApplyInputV1Schema, ManagedControllerContextOutputV1Schema, ManagedEnrollmentCorrelationV1Schema,
     MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1, ManagedControllerCredentialDeliveryReportOutputV1Schema,
     ManagedControllerCredentialDeliveryReportV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { sealManagedCreationActionCodecV1, openManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { ExternalActionRequesterInvocationV1Schema, openManagedControllerActionCodecV1, savedProviderDescribeTargetV1,
+    sealManagedControllerActionCodecV1, sealManagedCreationActionCodecV1, openManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { machineRolesMetadataFieldV1, resolveManagedMachineEnrollmentRolesV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import {
@@ -71,6 +72,8 @@ import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/curre
 import { resolveMachineAccess, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { prepareRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { db, isPrismaErrorCode } from '@/storage/db';
 import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
@@ -651,11 +654,137 @@ describe('ordinary Account managed Action origination', () => {
         },
     );
 
+    it.each(['current', 'predecessor'] as const)('relays the installation-only saved Describe and reply under %s Account writes', async rule => {
+        const selected = await fixture(true);
+        const requester = await fixture(true, 'e2ee');
+        const token = await issueActionToken(requester, 'terminal');
+        const machineId = selected.controller.machineId;
+        const grant = { actorAccountId: selected.account.id, machineId,
+            principal: { kind: 'account' as const, accountId: requester.account.id }, level: 'view' as const };
+        const account = await db.account.update({ where: { id: requester.account.id },
+            data: { accountScopedWriteV2At: rule === 'current' ? new Date() : null, settingsVersion: 7 } });
+        await db.account.update({ where: { id: selected.account.id }, data: { settingsVersion: 40 } });
+        const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null });
+        const actionId = PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1;
+        const target = { kind: 'machine' as const, machineId };
+        const binding = { serverIdentityId: homeId, accountId: requester.account.id,
+            authentication: { kind: 'terminal' as const, tokenEpoch: requester.account.tokenEpoch },
+            actionId, requestId: requester.requestId, target };
+        const input = { machineId, connectionId: 'pc_saved' };
+        const transport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true, writePolicy,
+            savedProviderDescribe: savedProviderDescribeTargetV1({ actionId, input, target }) }, tweetnacl.randomBytes);
+        if (!transport) throw new Error('Expected the requester’s installation-sealed invocation');
+        const envelope = sealExternalActionRequestV2({ ...transport, binding, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            input, randomBytes: tweetnacl.randomBytes });
+        const instance = await app(async request => {
+            const admitted = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
+            if (!admitted.executionAuthorization || admitted.envelope.v !== 2) throw new Error('Missing sealed Describe');
+            const material = openManagedControllerActionCodecV1({ authorization: admitted.executionAuthorization,
+                ...selected.controller, installationPrivateKey: selected.keys.secretKey, serverIdentityId: homeId });
+            if (!material) throw new Error('Selected Machine could not open the Describe codec');
+            return { ok: true, result: createExternalActionDaemonDispatchResponse(prepareExternalActionResponseV2({
+                binding, request: admitted.envelope, executedMachineId: machineId, material, randomBytes: tweetnacl.randomBytes,
+                execution: { ok: true, result: { status: 'success', connections: [] } },
+            })) };
+        });
+        try {
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grant, accessClass: 'full' }))).toMatchObject({ kind: 'saved' });
+            const headers = { authorization: `Bearer ${token}` };
+            const minted = await instance.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers, payload: { v: 1, machineId, envelope } });
+            expect(minted.statusCode, minted.body).toBe(200);
+            const executionAuthorization = sealManagedControllerActionCodecV1({
+                authorization: ExternalActionExecutionAuthorizationV1Schema.parse(minted.json()), material: transport.material,
+                invocation: ExternalActionRequesterInvocationV1Schema.parse({
+                    caller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
+                    requesterPolicy: { actionId, requestId: requester.requestId, settingsVersion: 7, approvalRequired: false,
+                        providerDescribe: { connectionId: input.connectionId } },
+                }),
+                installationPublicKey: selected.keys.publicKey, randomBytes: tweetnacl.randomBytes,
+            });
+            const response = await instance.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers,
+                payload: { v: 1, machineId, envelope, executionAuthorization } });
+            expect(response.statusCode, response.json().code).toBe(200);
+            expect(openExternalActionResponseV2({ envelope: response.json(), binding, material: transport.material, request: envelope }))
+                .toMatchObject({ ok: true, result: { status: 'success', connections: [] } });
+        } finally { await instance.close(); }
+    });
+
+    it('attests the foreign encrypted Describe requester Settings version through signed Home verification', async () => {
+        const selected = await fixture(true);
+        const requester = await fixture(true, 'e2ee');
+        const token = await issueActionToken(requester, 'terminal');
+        const machineId = selected.controller.machineId;
+        const grant = { actorAccountId: selected.account.id, machineId,
+            principal: { kind: 'account' as const, accountId: requester.account.id }, level: 'view' as const };
+        const account = await db.account.update({ where: { id: requester.account.id },
+            data: { accountScopedWriteV2At: new Date(), settingsVersion: 7 } });
+        await db.account.update({ where: { id: selected.account.id }, data: { settingsVersion: 40 } });
+        const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null });
+        const transport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true, writePolicy }, tweetnacl.randomBytes);
+        if (!transport) throw new Error('Expected the requester’s installation-sealed invocation');
+        const actionId = PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1;
+        const target = { kind: 'machine' as const, machineId };
+        const binding = { serverIdentityId: homeId, accountId: requester.account.id,
+            authentication: { kind: 'terminal' as const, tokenEpoch: requester.account.tokenEpoch },
+            actionId, requestId: requester.requestId, target };
+        const envelope = sealExternalActionRequestV2({ ...transport, binding, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            input: { machineId, connectionId: 'pc_saved' }, randomBytes: tweetnacl.randomBytes });
+        const instance = await app(async () => { throw new Error('Verification must not run Describe'); });
+        try {
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grant, accessClass: 'full' }))).toMatchObject({ kind: 'saved' });
+            const minted = await instance.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope } });
+            expect(minted.statusCode).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            expect(authorization.binding).toMatchObject({ admittedMachineRole: 'use', accountEncryptionMode: 'e2ee',
+                accountId: requester.account.id, custodianAccountId: selected.account.id });
+
+            const path = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId);
+            const verify = (includeVersion: boolean, privateKey = selected.keys.secretKey) => {
+                const body = { v: 1 as const, binding: authorization.binding,
+                    admittedMachineRole: authorization.binding.admittedMachineRole,
+                    ...(includeVersion ? { providerDescribeSettingsVersion: true as const } : {}) };
+                return instance.inject({ method: 'POST', url: path, payload: body,
+                    headers: createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: actionId, target,
+                        installationId: authorization.binding.installationId, method: 'POST', path, body, privateKey }) });
+            };
+            const oldVerifier = await verify(false);
+            expect(oldVerifier.statusCode).toBe(200);
+            expect(oldVerifier.json()).toEqual({ ok: true });
+
+            const initial = await verify(true);
+            expect(initial.statusCode).toBe(200);
+            expect(initial.json()).toEqual({ ok: true, providerDescribeSettingsVersion: 7 });
+            await db.account.update({ where: { id: requester.account.id }, data: { settingsVersion: 8 } });
+            const current = await verify(true);
+            expect(current.statusCode).toBe(200);
+            expect(current.json()).toEqual({ ok: true, providerDescribeSettingsVersion: 8 });
+
+            const wrongSigner = await verify(true, requester.keys.secretKey);
+            expect(wrongSigner.statusCode).toBe(401);
+            expect(wrongSigner.json()).not.toHaveProperty('providerDescribeSettingsVersion');
+
+            // Existing Restricted grants still take effect when the next signed request verifies.
+            const retained = await db.machineGrant.updateMany({
+                where: { machineId, accountId: requester.account.id, principalKind: 'account' },
+                data: { accessClass: 'restricted' },
+            });
+            expect(retained.count).toBe(1);
+            const restricted = await verify(true);
+            expect(restricted.statusCode).toBe(409);
+            expect(restricted.json()).toMatchObject({ errorCode: 'requester_account_material_unavailable', effectAttempted: false });
+            expect(restricted.json()).not.toHaveProperty('providerDescribeSettingsVersion');
+        } finally { await instance.close(); }
+    });
+
     it.each([
         ['Account', 'providers.connections.enabled.set'],
         ['agent Session', 'providers.connections.enabled.set'],
         ['Account', 'providers.models.list'],
         ['agent Session', 'providers.models.list'],
+        ['Account', 'providers.usage.refresh'],
+        ['agent Session', 'providers.usage.refresh'],
         ['Account', 'providers.probe'],
         ['agent Session', 'providers.probe'],
         ['Account', 'providers.binding.status'],
@@ -670,24 +799,24 @@ describe('ordinary Account managed Action origination', () => {
         const principal = { kind: 'account' as const, accountId: requester.account.id };
         const grantTarget = { actorAccountId: selected.account.id, machineId: target.machineId, principal };
         const instance = await app(async () => { throw new Error('Minting cannot run the effect'); }, undefined, source);
-        const mint = async () => {
+        const mint = async (actor = requester) => {
             const requestId = crypto.randomUUID();
             const operand = { machineId: target.machineId, connectionId: 'pc_main' };
             const input = actionId === 'providers.connections.enabled.set'
                 ? { ...operand, action: 'setEnabled', enabled: true, scope: 'machine' }
                 : ownedSession ? { machineId: target.machineId, sessionId: ownedSession.session.id } : operand;
             const envelope = { v: 1 as const, requestId, target, input };
-            const origin = source && SessionActionRpcOriginV1Schema.parse({ v: 1,
+            const origin = actor === requester && source ? SessionActionRpcOriginV1Schema.parse({ v: 1,
                 caller: { kind: 'session', sessionId: source.session.id, starterDepth: 0, turnDepth: 1 },
-                sourceTurnId: 'provider-action-turn', callerPermissionMode: 'default', requestId });
-            const installationProof = origin && signMachineInstallationProof({ privateKey: requester.keys.secretKey,
-                payload: { version: 1, accountId: requester.account.id, ...requester.controller,
+                sourceTurnId: 'provider-action-turn', callerPermissionMode: 'default', requestId }) : undefined;
+            const installationProof = origin && signMachineInstallationProof({ privateKey: actor.keys.secretKey,
+                payload: { version: 1, accountId: actor.account.id, ...actor.controller,
                     externalActionOrigin: { homeId, actionId, requestId,
                         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } });
             const response = await instance.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
-                headers: { authorization: `Bearer ${requester.token}` },
+                headers: { authorization: `Bearer ${actor.token}` },
                 payload: { v: 1, machineId: target.machineId, envelope,
-                    ...(origin ? { sessionActionOrigin: origin, sessionActionSource: requester.controller, installationProof } : {}) } });
+                    ...(origin ? { sessionActionOrigin: origin, sessionActionSource: actor.controller, installationProof } : {}) } });
             return { response, origin };
         };
         try {
@@ -696,6 +825,11 @@ describe('ordinary Account managed Action origination', () => {
             expect(outside.response.json()).toMatchObject({ error: 'invalid_request', code: 'target_unavailable' });
 
             await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grantTarget, level: 'view' }));
+            if (actionId === 'providers.usage.refresh') {
+                const unrelated = await mint(await fixture(true));
+                expect(unrelated.response.statusCode, unrelated.response.body).toBe(409);
+                expect(unrelated.response.json()).toMatchObject({ error: 'invalid_request', code: 'target_unavailable' });
+            }
             const accepted = await mint();
             expect(accepted.response.statusCode, accepted.response.body).toBe(200);
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(accepted.response.json());
@@ -2319,7 +2453,7 @@ describe('ordinary Account managed Action origination', () => {
         // No lifecycle trigger or after-idle authority is involved in this immediate Delete.
         const originSession = await db.session.create({ data: { accountId: selected.account.id,
             tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
-        const run = await db.automationRun.create({ data: { accountId: selected.account.id, originKind: 'direct', originSessionId: originSession.id,
+        const run = await db.automationRun.create({ data: { accountId: selected.account.id, linkedAccountId: selected.account.id, originKind: 'direct', originSessionId: originSession.id,
             causeKind: null, state: 'running', claimedByMachineId: selected.controller.machineId,
             workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: '{}',
             scheduledAt: new Date(), dueAt: new Date(), assignments: { create: { machineId: selected.controller.machineId } } } });

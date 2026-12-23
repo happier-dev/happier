@@ -4,7 +4,7 @@ import type { Readable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { MetadataSchema, AgentStateSchema } from '@happier-dev/session-core/state';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { parseUsageHistoryHttpErrorBody, readUsageHistoryHttpFailure } from '@happier-dev/protocol/usage/usageHistoryRead';
+import { createUsageHistoryEvidenceAdmission, parseUsageHistoryHttpErrorBody, readUsageHistoryHttpFailure } from '@happier-dev/protocol/usage/usageHistoryRead';
 import { readStoredSessionMessageDeliveryResolutionV1, SessionMessageAcceptedDeliveryFactsV1StoredSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
@@ -122,8 +122,9 @@ export async function readCliUsageDetail(input: Readonly<{
     if (admitted && plans.length) {
         try {
             input.signal?.throwIfAborted();
-            const body = adoptParsedNativeJsonValueForTransport(UsageSessionEvidenceRequestSchema.parse({ nowMs: input.nowMs,
-                requests: plans.map(({ evidence: _evidence, queryKey: _queryKey, ...request }) => request) }));
+            const request = UsageSessionEvidenceRequestSchema.parse({ nowMs: input.nowMs,
+                requests: plans.map(({ evidence: _evidence, queryKey: _queryKey, ...demand }) => demand) });
+            const body = adoptParsedNativeJsonValueForTransport(request);
             const headers = input.resolveHeaders({ method: 'POST', path: USAGE_SESSION_EVIDENCE_PATH, body });
             if (!headers) throw createExternalActionHeaderRefusalError();
             const response = await axios.post<Readable>(`${input.serverHttpBaseUrl}${USAGE_SESSION_EVIDENCE_PATH}`, body, {
@@ -148,12 +149,14 @@ export async function readCliUsageDetail(input: Readonly<{
                     const error = createHttpStatusError(response.status, 'Usage Session evidence unavailable', errorCode);
                     throw updateRequired ? Object.assign(error, { details: updateRequired }) : error;
                 }
+                const admission = createUsageHistoryEvidenceAdmission(request,
+                    () => createHttpStatusError(502, 'Invalid Usage Session evidence', 'invalid_response'));
                 const utf8 = new StringDecoder('utf8');
                 const ndjson = String(response.headers['content-type'] ?? '').toLowerCase().includes('application/x-ndjson');
                 const streamed: UsageSessionEvidenceResponse = { requests: [], results: [] };
                 const decoder = ndjson ? createUsageSessionEvidenceStreamDecoder({
-                    onRequests: requests => { streamed.requests = requests; },
-                    onResult: result => { streamed.results.push(result); },
+                    onRequests: requests => { admission.selection(requests); streamed.requests = requests; },
+                    onResult: row => { admission.row(row); streamed.results.push(row); },
                 }) : undefined;
                 const json: string[] = [];
                 for await (const value of response.data) {
@@ -164,40 +167,27 @@ export async function readCliUsageDetail(input: Readonly<{
                 }
                 const last = utf8.end();
                 if (decoder) { decoder.write(last); decoder.finish(); value = streamed; }
-                else { json.push(last); value = UsageSessionEvidenceResponseSchema.parse(JSON.parse(json.join(''))); }
+                else {
+                    json.push(last);
+                    value = UsageSessionEvidenceResponseSchema.parse(JSON.parse(json.join('')));
+                    admission.selection(value.requests);
+                    for (const row of value.results) admission.row(row);
+                }
+                admission.finish();
                 input.signal?.throwIfAborted();
             } finally { response.data.destroy(); }
-            if (value.requests.length !== plans.length) throw new Error('Invalid Usage Session evidence response');
-            const expected = new Set<string>();
-            value.requests.forEach((request, index) => {
+            value.requests.forEach((selection, index) => {
                 const plan = plans[index]!;
-                const suppliedIds = plan.sessionIds ? new Set(plan.sessionIds) : undefined;
-                // The wire query omits host-only Coach and quota projection flags.
-                if (getUsageQueryKey(request.query) !== getUsageQueryKey(body.requests[index]!.query)
-                    || new Set(request.sessionIds).size !== request.sessionIds.length
-                    || suppliedIds && (suppliedIds.size !== request.sessionIds.length
-                        || request.sessionIds.some(id => !suppliedIds.has(id)))) {
-                    throw new Error('Invalid Usage Session evidence response');
-                }
-                for (const id of request.sessionIds) expected.add(id);
                 if (plan.evidence) {
                     let targetSet = idSetsByQuery.get(plan.queryKey);
                     if (!targetSet) {
                         targetSet = new Set();
                         idSetsByQuery.set(plan.queryKey, targetSet);
                     }
-                    for (const id of request.sessionIds) targetSet.add(id);
+                    for (const id of selection.sessionIds) targetSet.add(id);
                 }
             });
             for (const [key, idSet] of idSetsByQuery) idsByQuery.set(key, [...idSet]);
-            for (const part of value.results) {
-                if (!expected.delete(part.sessionId) || !part.detail
-                    || part.detail.status === 200 && part.detail.body.session.id !== part.sessionId
-                    || part.turns?.status === 200 && part.turns.body.sessionId !== part.sessionId) {
-                    throw new Error('Invalid Usage Session evidence response');
-                }
-            }
-            if (expected.size) throw new Error('Invalid Usage Session evidence response');
             parts = value.results;
         } catch (error) {
             input.signal?.throwIfAborted();
@@ -242,12 +232,9 @@ export async function readCliUsageDetail(input: Readonly<{
                 continue;
             }
             const turns = part.turns;
-            if (includeTurns && turns?.status !== 200) {
-                const errorCode = turns ? readUsageHistoryHttpFailure(turns.status, turns.body).errorCode : 'session_read_batch_invalid_response';
-                activityFailures.set(sessionId, { errorCode });
-                // A missing turns part supplies no interval facts. The detail
-                // previously admitted for this Session can still be used.
-                if (turns?.status !== 404) continue;
+            if (includeTurns && turns && turns.status !== 200) {
+                activityFailures.set(sessionId, { errorCode: readUsageHistoryHttpFailure(turns.status, turns.body).errorCode });
+                if (turns.status !== 404) continue;
             }
             const rawSession = detail.body.session;
             const role = readSessionAccessProjectionRoleV1(rawSession);

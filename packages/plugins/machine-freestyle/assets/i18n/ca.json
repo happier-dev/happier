@@ -1,0 +1,15 @@
+{
+  "plugins.machine.freestyle.actions.check": "Comprova l'accés a Freestyle",
+  "plugins.machine.freestyle.actions.options": "Tria una instantània de Freestyle",
+  "plugins.machine.freestyle.actions.acquire": "Crea una màquina virtual de Freestyle",
+  "plugins.machine.freestyle.actions.reconcile": "Recupera la màquina virtual de Freestyle",
+  "plugins.machine.freestyle.actions.bootstrap": "Prepara la instància convidada de Freestyle",
+  "plugins.machine.freestyle.actions.inspect": "Inspecciona la màquina virtual de Freestyle",
+  "plugins.machine.freestyle.actions.power": "Canvia l'estat d'engegada a Freestyle",
+  "plugins.machine.freestyle.actions.destroy": "Suprimeix la màquina virtual de Freestyle",
+  "plugins.machine.freestyle.actions.prepare-build": "Genera una instantània preparada de Freestyle",
+  "plugins.machine.freestyle.actions.prepare-inspect": "Inspecciona la instantània preparada de Freestyle",
+  "plugins.machine.freestyle.actions.prepare-destroy": "Suprimeix la instantània preparada de Freestyle",
+  "plugins.machine.freestyle.actions.exec": "Executa a la instància convidada de Freestyle",
+  "plugins.machine.freestyle.actions.put-file": "Escriu un fitxer a la instància convidada de Freestyle"
+}

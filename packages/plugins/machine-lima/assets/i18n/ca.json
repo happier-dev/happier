@@ -8,5 +8,21 @@
   "machineLima.presentation.qemu_unavailable": "QEMU no disponible",
   "machineLima.presentation.qemu_driver_unavailable": "QEMU no disponible",
   "machineLima.presentation.vz_driver_unavailable": "Virtualització no disponible",
-  "machineLima.presentation.agent_session_memory_too_small": "Memòria insuficient per a una sessió d’agent. Tria com a mínim {minimumGiB} GiB. Recomanem {recommendedGiB} GiB."
+  "machineLima.presentation.agent_session_memory_too_small": "Memòria insuficient per a una sessió d’agent. Tria com a mínim {minimumGiB} GiB. Recomanem {recommendedGiB} GiB.",
+  "plugins.machine.lima.actions.prepare-build": "Genera una base preparada de Lima",
+  "plugins.machine.lima.actions.prepare-inspect": "Inspecciona la base preparada de Lima",
+  "plugins.machine.lima.actions.prepare-destroy": "Suprimeix la base preparada de Lima",
+  "plugins.machine.lima.actions.install": "Instal·la Lima",
+  "plugins.machine.lima.actions.check": "Comprova la disponibilitat de Lima",
+  "plugins.machine.lima.actions.options": "Consulta les opcions d'inici de Lima",
+  "plugins.machine.lima.actions.acquire": "Aprovisiona una instància convidada de Lima",
+  "plugins.machine.lima.actions.reconcile": "Recupera la instància convidada concreta de Lima",
+  "plugins.machine.lima.actions.bootstrap": "Resol el transport privat d'arrencada de Lima",
+  "plugins.machine.lima.actions.inspect": "Inspecciona la instància convidada de Lima",
+  "plugins.machine.lima.actions.resize": "Canvia la mida de la instància convidada de Lima",
+  "plugins.machine.lima.actions.power": "Canvia l'estat d'engegada de la instància convidada de Lima",
+  "plugins.machine.lima.actions.destroy": "Suprimeix la instància convidada concreta de Lima",
+  "plugins.machine.lima.actions.exec": "Executa l'E/S privada d'arrencada de Lima",
+  "plugins.machine.lima.actions.stream": "Obre un canal privat amb la instància convidada de Lima",
+  "plugins.machine.lima.actions.put-file": "Escriu el fitxer privat d'arrencada de Lima"
 }

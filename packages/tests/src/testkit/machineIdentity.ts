@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 
 import tweetnacl from 'tweetnacl';
 import {
+  buildAccountStoredContentCompatibilityHttpHeadersV1,
+  CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
   decodeBase64 as decodeProtocolBase64,
   encodeBase64 as encodeProtocolBase64,
   signMachineInstallationProof,
@@ -202,7 +204,12 @@ export async function fetchMachineIdentities(params: Readonly<{
   token: string;
 }>): Promise<MachineIdentityRow[]> {
   const response = await fetchJson<MachineListResponse>(`${params.baseUrl}/v1/machines`, {
-    headers: { Authorization: `Bearer ${params.token}` },
+    headers: {
+      Authorization: `Bearer ${params.token}`,
+      ...buildAccountStoredContentCompatibilityHttpHeadersV1(
+        CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+      ),
+    },
     timeoutMs: 15_000,
   });
   if (response.status !== 200) {

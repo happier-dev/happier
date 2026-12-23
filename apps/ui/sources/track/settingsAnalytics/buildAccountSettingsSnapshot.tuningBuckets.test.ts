@@ -5,7 +5,7 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { buildAccountSettingsSnapshot } from './buildAccountSettingsSnapshot';
 
 describe('buildAccountSettingsSnapshot', () => {
-    it('tracks bucketed transcript performance tuning settings through canonical analytics serializers', () => {
+    it('reports deliberate transcript tuning preferences and omits retained runtime tuning', () => {
         const snapshot = buildAccountSettingsSnapshot({
             ...settingsDefaults,
             transcriptToolCallsCollapsedPreviewCount: 10,
@@ -23,11 +23,11 @@ describe('buildAccountSettingsSnapshot', () => {
         });
 
         expect(snapshot.properties.acct_setting__transcriptToolCallsCollapsedPreviewCount).toBe('large');
-        expect(snapshot.properties.acct_setting__transcriptPendingQueueMaxHeightPx).toBe('large');
-        expect(snapshot.properties.acct_setting__transcriptPendingQueueExpandedMaxHeightPx).toBe('large');
-        expect(snapshot.properties.acct_setting__transcriptPendingQueueReorderRowHeightPx).toBe('small');
-        expect(snapshot.properties.acct_setting__transcriptPendingMessageCollapseThresholdChars).toBe('large');
-        expect(snapshot.properties.acct_setting__transcriptPendingMessageCollapsedLines).toBe('large');
+        expect(snapshot.properties.acct_setting__transcriptPendingQueueMaxHeightPx).toBeUndefined();
+        expect(snapshot.properties.acct_setting__transcriptPendingQueueExpandedMaxHeightPx).toBeUndefined();
+        expect(snapshot.properties.acct_setting__transcriptPendingQueueReorderRowHeightPx).toBeUndefined();
+        expect(snapshot.properties.acct_setting__transcriptPendingMessageCollapseThresholdChars).toBeUndefined();
+        expect(snapshot.properties.acct_setting__transcriptPendingMessageCollapsedLines).toBeUndefined();
         expect(snapshot.properties.acct_setting__transcriptStreamingCoalesceWindowMs).toBe('large');
         expect(snapshot.properties.acct_setting__transcriptStreamingCoalesceMaxBatchSize).toBe('large');
         expect(snapshot.properties.acct_setting__transcriptThinkingPulseStaleMs).toBe('large');
@@ -36,7 +36,7 @@ describe('buildAccountSettingsSnapshot', () => {
         expect(snapshot.properties.acct_setting__transcriptScrollJumpToBottomMinNewCount).toBe('large');
     });
 
-    it('tracks bucketed numeric replay, attachment, scm, and editor tuning settings through canonical analytics serializers', () => {
+    it('reports replay and attachment preferences and omits retained SCM and editor tuning', () => {
         const snapshot = buildAccountSettingsSnapshot({
             ...settingsDefaults,
             scmReviewMaxFiles: 80,
@@ -70,42 +70,41 @@ describe('buildAccountSettingsSnapshot', () => {
             filesEditorBridgeMaxChunkBytes: 128_000,
             sessionReplayRecentMessagesCount: 600,
             sessionReplayMaxSeedChars: 300_000,
-            executionRunsGuidanceMaxChars: 6_000,
             attachmentsUploadsMaxFileBytes: 100 * 1024 * 1024,
         });
 
-        expect(snapshot.properties.acct_setting__scmReviewMaxFiles).toBe('large');
-        expect(snapshot.properties.acct_setting__scmReviewMaxChangedLines).toBe('large');
-        expect(snapshot.properties.acct_setting__scmDiffCacheMaxEntries).toBe('small');
-        expect(snapshot.properties.acct_setting__scmDiffCacheMaxTotalBytes).toBe('large');
-        expect(snapshot.properties.acct_setting__scmReviewPrefetchAheadCountWeb).toBe('large');
-        expect(snapshot.properties.acct_setting__scmReviewPrefetchBehindCountWeb).toBe('small');
-        expect(snapshot.properties.acct_setting__scmReviewPrefetchAheadCountNative).toBe('large');
-        expect(snapshot.properties.acct_setting__scmReviewPrefetchBehindCountNative).toBe('small');
-        expect(snapshot.properties.acct_setting__scmReviewPrefetchConcurrency).toBe('large');
-        expect(snapshot.properties.acct_setting__scmReviewPrefetchDebounceMs).toBe('small');
-        expect(snapshot.properties.acct_setting__scmSessionAutoRefreshIntervalMs).toBe('large');
-        expect(snapshot.properties.acct_setting__scmFilesAutoRefreshIntervalMs).toBe('small');
-        expect(snapshot.properties.acct_setting__filesDiffFileListVirtualizationMinFiles).toBe('small');
-        expect(snapshot.properties.acct_setting__filesDiffInlineVirtualizationLineThreshold).toBe('large');
-        expect(snapshot.properties.acct_setting__filesDiffInlineVirtualizationByteThreshold).toBe('large');
-        expect(snapshot.properties.acct_setting__filesDiffFoldingContextThreshold).toBe('large');
-        expect(snapshot.properties.acct_setting__filesDiffFoldingContextRadius).toBe('large');
-        expect(snapshot.properties.acct_setting__filesDiffIntraLineWordDiffMaxPatchLines).toBe('large');
-        expect(snapshot.properties.acct_setting__filesDiffIntraLineWordDiffMaxPairs).toBe('large');
-        expect(snapshot.properties.acct_setting__filesDiffIntraLineWordDiffMaxLineLength).toBe('large');
-        expect(snapshot.properties.acct_setting__filesDiffTokenizationMaxBytes).toBe('large');
-        expect(snapshot.properties.acct_setting__filesDiffTokenizationMaxLines).toBe('large');
-        expect(snapshot.properties.acct_setting__filesDiffTokenizationMaxLineLength).toBe('large');
-        expect(snapshot.properties.acct_setting__filesCodeViewJsonInferenceMaxBytes).toBe('large');
-        expect(snapshot.properties.acct_setting__filesImagePreviewCacheMaxEntries).toBe('large');
-        expect(snapshot.properties.acct_setting__filesImagePreviewCacheMaxTotalBytes).toBe('small');
-        expect(snapshot.properties.acct_setting__filesImagePreviewMaxBytes).toBe('small');
-        expect(snapshot.properties.acct_setting__filesEditorChangeDebounceMs).toBe('small');
-        expect(snapshot.properties.acct_setting__filesEditorBridgeMaxChunkBytes).toBe('large');
+        expect(snapshot.properties.acct_setting__scmReviewMaxFiles).toBeUndefined();
+        expect(snapshot.properties.acct_setting__scmReviewMaxChangedLines).toBeUndefined();
+        expect(snapshot.properties.acct_setting__scmDiffCacheMaxEntries).toBeUndefined();
+        expect(snapshot.properties.acct_setting__scmDiffCacheMaxTotalBytes).toBeUndefined();
+        expect(snapshot.properties.acct_setting__scmReviewPrefetchAheadCountWeb).toBeUndefined();
+        expect(snapshot.properties.acct_setting__scmReviewPrefetchBehindCountWeb).toBeUndefined();
+        expect(snapshot.properties.acct_setting__scmReviewPrefetchAheadCountNative).toBeUndefined();
+        expect(snapshot.properties.acct_setting__scmReviewPrefetchBehindCountNative).toBeUndefined();
+        expect(snapshot.properties.acct_setting__scmReviewPrefetchConcurrency).toBeUndefined();
+        expect(snapshot.properties.acct_setting__scmReviewPrefetchDebounceMs).toBeUndefined();
+        expect(snapshot.properties.acct_setting__scmSessionAutoRefreshIntervalMs).toBeUndefined();
+        expect(snapshot.properties.acct_setting__scmFilesAutoRefreshIntervalMs).toBeUndefined();
+        expect(snapshot.properties.acct_setting__filesDiffFileListVirtualizationMinFiles).toBeUndefined();
+        expect(snapshot.properties.acct_setting__filesDiffInlineVirtualizationLineThreshold).toBeUndefined();
+        expect(snapshot.properties.acct_setting__filesDiffInlineVirtualizationByteThreshold).toBeUndefined();
+        expect(snapshot.properties.acct_setting__filesDiffFoldingContextThreshold).toBeUndefined();
+        expect(snapshot.properties.acct_setting__filesDiffFoldingContextRadius).toBeUndefined();
+        expect(snapshot.properties.acct_setting__filesDiffIntraLineWordDiffMaxPatchLines).toBeUndefined();
+        expect(snapshot.properties.acct_setting__filesDiffIntraLineWordDiffMaxPairs).toBeUndefined();
+        expect(snapshot.properties.acct_setting__filesDiffIntraLineWordDiffMaxLineLength).toBeUndefined();
+        expect(snapshot.properties.acct_setting__filesDiffTokenizationMaxBytes).toBeUndefined();
+        expect(snapshot.properties.acct_setting__filesDiffTokenizationMaxLines).toBeUndefined();
+        expect(snapshot.properties.acct_setting__filesDiffTokenizationMaxLineLength).toBeUndefined();
+        expect(snapshot.properties.acct_setting__filesCodeViewJsonInferenceMaxBytes).toBeUndefined();
+        expect(snapshot.properties.acct_setting__filesImagePreviewCacheMaxEntries).toBeUndefined();
+        expect(snapshot.properties.acct_setting__filesImagePreviewCacheMaxTotalBytes).toBeUndefined();
+        expect(snapshot.properties.acct_setting__filesImagePreviewMaxBytes).toBeUndefined();
+        expect(snapshot.properties.acct_setting__filesEditorChangeDebounceMs).toBeUndefined();
+        expect(snapshot.properties.acct_setting__filesEditorBridgeMaxChunkBytes).toBeUndefined();
         expect(snapshot.properties.acct_setting__sessionReplayRecentMessagesCount).toBe('large');
         expect(snapshot.properties.acct_setting__sessionReplayMaxSeedChars).toBe('large');
-        expect(snapshot.properties.acct_setting__executionRunsGuidanceMaxChars).toBe('large');
+        expect(snapshot.properties).not.toHaveProperty('acct_setting__executionRunsGuidanceMaxChars');
         expect(snapshot.properties.acct_setting__attachmentsUploadsMaxFileBytes).toBe('large');
     });
 });

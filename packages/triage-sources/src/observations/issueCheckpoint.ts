@@ -51,18 +51,29 @@ export async function readIssueCheckpoints(collection: Collection, sourceInstanc
   rowIds: readonly string[], signal: AbortSignal): Promise<Map<string, Row>> {
   const rows = new Map<string, Row>();
   if (rowIds.length === 0) return rows;
-  // Each exact prefix selects at most one row. Fit the requested set to one
-  // protocol page rather than resending the entire scan's ids on every page.
+  signal.throwIfAborted();
+  // Each exact prefix selects at most one row. Fit each chunk to one protocol
+  // page and issue disjoint chunk queries concurrently rather than serially.
+  const chunks: Array<readonly string[]> = [];
   for (let offset = 0; offset < rowIds.length; offset += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
-    const prefixes = rowIds.slice(offset, offset + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1).map(id => [sourceInstanceId, id]);
+    chunks.push(rowIds.slice(offset, offset + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1));
+  }
+  const chunkResults = await Promise.all(chunks.map(async chunk => {
+    const prefixes = chunk.map(id => [sourceInstanceId, id]);
+    const collected: Row[] = [];
     let cursor: string | undefined;
     do {
+      signal.throwIfAborted();
       const page = await collection.query({ index: 'by-source', prefixes, order: 'asc',
         limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, ...(cursor === undefined ? {} : { cursor }) }, { signal });
       signal.throwIfAborted();
-      for (const row of page.rows) rows.set(row.rowId, row);
+      for (const row of page.rows) collected.push(row);
       cursor = page.nextCursor;
     } while (cursor !== undefined);
+    return collected;
+  }));
+  for (const collected of chunkResults) {
+    for (const row of collected) rows.set(row.rowId, row);
   }
   return rows;
 }

@@ -83,8 +83,7 @@ describe('personal live stream source admission RPC', () => {
                 connectTransport: async () => ({ transport: { openPage: async () => ({ targetId: 'page', sessionId: 'cdp' }),
                     dispatchPageCommand: async () => ({}), dispatchBrowserCommand: async () => ({ success: true }) } }),
             }),
-        })({ machineId: 'machine', readMachineMemory: () => ({ reported: true, totalBytes: 12 * 1024 ** 3,
-            availableBytes: 12 * 1024 ** 3, usedBytes: 0, pressure: { level: 'calm', source: 'none' } }) });
+        })({ machineId: 'machine' });
         if (!runtime.ok || !runtime.contextCapture) throw new Error('Browser runtime unavailable');
         const registry = createMachineLiveStreamCaptureRegistry();
         const producer = createBrowserCdpScreencastProducer({ contextCapture: runtime.contextCapture });

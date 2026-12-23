@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 import type { StoreSearchState } from './StoreSearch';
@@ -42,24 +42,39 @@ const fields = Object.fromEntries(['kind', 'source', 'category', 'job'].map(id =
     [id, { label: id, icon: 'circle-half' as const, valueLabel: (value: string) => value }])) as Record<
         'kind' | 'source' | 'category' | 'job', { label: string; icon: 'circle-half'; valueLabel: (value: string) => string }>;
 
-it('browses native theme summaries with one request per source and query and no selected content reads', async () => {
+it('aborts superseded Open VSX searches and renders only the newest Store query', async () => {
     const serverUrl = 'https://store-theme-demand.test';
     const sourceId = 'theme-source';
     const requests: string[] = [];
+    const retired = createDeferred<Response>();
+    let supersededSignal: AbortSignal | null | undefined;
+    const result = (name: string) => Response.json({ offset: 0, totalSize: 1, extensions: [{
+        namespace: 'publisher', name, version: '1.0.0', displayName: `Palette ${name}`,
+    }] });
     const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
         key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [{
             id: sourceId, title: 'Theme source', url: `${serverUrl}/api`, kinds: ['theme'],
             format: 'open-vsx', enabled: true, addedAt: 1,
         }] },
-    }, 'updated', { handleRequest: async path => {
+    }, 'updated', { handleRequest: async (path, init) => {
         if (!path.startsWith('/api/')) return null;
         requests.push(path);
         if (!path.startsWith('/api/-/search')) return new Response(null, { status: 404 });
+        const query = new URL(path, serverUrl).searchParams.get('query');
+        if (query === 'P') {
+            supersededSignal = init?.signal;
+            return retired.promise;
+        }
+        if (query) return result(query === 'Palette' ? 'current' : 'intermediate');
         return Response.json({ offset: 0, totalSize: 32, extensions: Array.from({ length: 32 }, (_, index) => ({
             namespace: 'publisher', name: `palette${index}`, version: '1.0.0', displayName: `Palette ${index}`,
         })) });
     } });
-    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+    onTestFinished(async () => {
+        retired.resolve(result('retired'));
+        await standardCleanup();
+        await fixture.dispose();
+    });
     let current!: StoreSearchState;
     const screen = await renderScreen(<StoreSearch kind="theme" demand={{ presented: true }} sourceIds={[sourceId]}
         fields={fields}>{state => { current = state; return null; }}</StoreSearch>);
@@ -67,9 +82,27 @@ it('browses native theme summaries with one request per source and query and no 
     expect(current.rows).toHaveLength(32);
     expect(requests).toHaveLength(1);
     expect(requests.every(path => path.startsWith('/api/-/search'))).toBe(true);
-    await act(async () => current.setQuery('Palette'));
-    await waitForHomeGovernance(() => expect(requests).toHaveLength(2));
-    expect(requests.every(path => path.startsWith('/api/-/search'))).toBe(true);
+    await act(async () => current.setQuery('P'));
+    expect(current.lists.theme?.items).toHaveLength(0);
+    await waitForHomeGovernance(() => expect(supersededSignal?.aborted).toBe(false));
+    vi.useFakeTimers();
+    try {
+        for (const query of ['Pa', 'Palette']) {
+            await act(async () => {
+                current.setQuery(query);
+                await vi.advanceTimersByTimeAsync(0);
+            });
+            expect(current.query).toBe(query);
+        }
+        expect(supersededSignal?.aborted).toBe(true);
+        await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    } finally {
+        vi.useRealTimers();
+    }
+    await waitForHomeGovernance(() => expect(current.lists.theme?.items).toMatchObject([{ title: 'Palette current' }]));
+    await act(async () => retired.resolve(result('retired')));
+    expect(current.lists.theme?.items).toMatchObject([{ title: 'Palette current' }]);
+    expect(requests.map(path => new URL(path, serverUrl).searchParams.get('query'))).toEqual([null, 'P', 'Palette']);
     await screen.unmount();
 });
 

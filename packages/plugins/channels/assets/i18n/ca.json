@@ -536,6 +536,8 @@
   "plugins.channels.surface.technicalDetails": "Detalls tècnics",
   "plugins.channels.surface.providerPluginId": "Identificador del connector del proveïdor",
   "plugins.channels.surface.selectedMachineId": "ID de la màquina seleccionada",
+  "plugins.channels.surface.updateRequired": "Actualitza Happier en aquesta màquina per gestionar-ne les connexions.",
+  "plugins.channels.surface.contractConflict": "Les dades de Channels continuen desades, però una altra versió de Happier les va desar en un format que aquesta versió no pot llegir. Cal una versió corregida de Happier; actualitzar només aquesta màquina potser no ho resol.",
   "plugins.channels.surface.updateUnavailableTitle": "L'edició no està disponible durant la supressió",
   "plugins.channels.surface.updateUnavailableDescription": "Aquesta connexió està conciliant el seu estat d'aturada o de supressió. Actualitza el seu estat actual.",
   "plugins.channels.surface.enabledPolicy": "Habilitat",
@@ -698,6 +700,8 @@
   "plugins.channels.settings.openChannels": "Obre Canals",
   "plugins.channels.surface.openInChannels": "Obre a Canals",
   "plugins.channels.widget.loading": "S’estan carregant les converses",
+  "plugins.channels.widget.summaryOne": "conversa enllaçada",
+  "plugins.channels.widget.summaryMany": "converses enllaçades",
   "plugins.channels.widget.noBotsAnyProvider": "Connecta un bot per parlar amb les teves sessions des d’un xat, una bústia, un canal o una incidència.",
   "plugins.channels.widget.noConversations": "Vincula una conversa a una sessió.",
   "plugins.channels.widget.paused": "En pausa · {provider}",
@@ -915,5 +919,14 @@
   "plugins.channels.settings.conversationsDescription": "Xats vinculats a les teves sessions",
   "plugins.channels.settings.conversationsNoneYet": "Quan hi hagi alguna cosa connectada, vincula els seus xats i incidències a una sessió a Canals.",
   "plugins.channels.surface.connectionFix": "Arregla",
-  "plugins.channels.settings.conversationsMore": "{count} més a Canals"
+  "plugins.channels.settings.conversationsMore": "{count} més a Canals",
+  "plugins.channels.actions.connection.list-v1": "Llista les connexions de conversa",
+  "plugins.channels.actions.binding.list-v1": "Llista les vinculacions de conversa",
+  "plugins.channels.actions.ingress.attention-v1": "Consulta els avisos de recepció de missatges",
+  "plugins.channels.actions.delivery.attention-v1": "Consulta els avisos de lliurament de missatges",
+  "plugins.channels.actions.delivery.read-v1": "Consulta el lliurament de missatges de la conversa",
+  "plugins.channels.actions.connection.pairing-read-v1": "Consulta l'aparellament de la conversa",
+  "plugins.channels.actions.session-pull-request-relations-v1": "Consulta les sol·licituds de fusió vinculades a la sessió",
+  "plugins.channels.actions.session-pull-request-binding-v1": "Gestiona el vincle de la sessió amb una sol·licitud de fusió",
+  "plugins.channels.actions.session-pull-request-watch-v1": "Gestiona el seguiment de les sol·licituds de fusió"
 }

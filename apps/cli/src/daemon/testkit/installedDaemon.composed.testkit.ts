@@ -36,13 +36,13 @@ type FullDaemonHome = Readonly<{
   baseUrl: string;
   pauseInstalledMachineNetwork(): Promise<() => Promise<void>>;
   waitForMachineRpc(machineId: string, method: string, signal?: AbortSignal): Promise<void>;
-  createMachineMember(accessLevel: 'view' | 'admin'): Promise<Readonly<{ accountId: string; token: string }>>;
+  createMachineMember(accessLevel: 'view' | 'admin', credentialKind?: 'account' | 'terminal'): Promise<Readonly<{ accountId: string; token: string }>>;
   createForeignAccount(): Promise<Readonly<{ accountId: string; token: string }>>;
-  readWorkflowSessionEffects(): Promise<Readonly<{
+  readWorkflowSessionEffects(accountId?: string): Promise<Readonly<{
     sessions: readonly Readonly<{ id: string; metadata: string | null; pendingCount: number; pendingBlockedCount: number }>[];
     messages: readonly Readonly<{ id: string; sessionId: string; localId: string | null; seq: number; messageRole: string | null; content: unknown }>[];
     pending: readonly Readonly<{ sessionId: string; localId: string }>[];
-    turns: readonly Readonly<{ sessionId: string; turnId: string; status: string; transcriptAnchorsJson: string | null }>[];
+    turns: readonly Readonly<{ sessionId: string; turnId: string; status: string; transcriptAnchorsJson: string | null; lastRuntimeIssueJson: string | null }>[];
     runs: readonly Readonly<{ id: string; accountId: string; state: string }>[];
   }>>;
   close(): Promise<void>;

@@ -19,10 +19,8 @@ import {
     type ConnectedAccountIndexFacts,
 } from './ConnectedAccountIndexRow';
 import { useConnectedAccountIndexUsage } from './ConnectedServicesSummaryLine';
-import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { Collection, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { CARD_GRID } from '@/components/ui/cardGrid/cardGridMetrics';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { ConnectedAccountIdentityText } from '../ConnectedAccountIdentityText';
@@ -80,7 +78,7 @@ function ConnectedAccountCardBand(props: Readonly<{ item: ConnectedAccountCardIt
     return (
         <View style={styles.band}>
             <ConnectedAccountIndexStatusLines testID={item.testID} facts={facts} now={now} passive />
-            {item.signedOut ? <ConnectedAccountSignInReason reason={item.signedOut.reason} />
+            {item.signedOut ? <ConnectedAccountSignInReason testID={item.testID} reason={item.signedOut.reason} />
                 : facts.usage.kind === 'none' ? null
                 : <ConnectedAccountIndexUsageBlock testID={item.testID} usage={facts.usage} size="card" passive />}
         </View>
@@ -115,9 +113,9 @@ export const ConnectedAccountCards = React.memo(function ConnectedAccountCards(p
     /** The section's title: the grid's accessible name. */
     accessibilityLabel: string;
     items: readonly ConnectedAccountCardItem[];
-    /** A phone's compact card: no band, no facts line. */
+    /** A phone's card: its kind under the account, no facts line. */
     compact: boolean;
-    /** The section's accounts report usage or can need a sign-in: their cards keep the band. */
+    /** The section's accounts report usage or need a sign-in: their cards keep the band. */
     band: boolean;
     now: number;
 }>) {
@@ -155,76 +153,38 @@ export const ConnectedAccountCards = React.memo(function ConnectedAccountCards(p
                     render: (item: ConnectedAccountCardItem) => <ConnectedAccountCardControls item={item} />,
                     heightAtNormalText: CONNECTED_ACCOUNT_CARD_CONTROLS_HEIGHT_PX,
                 },
-                ...(band ? { body: { render: (item: ConnectedAccountCardItem) => <ConnectedAccountCardBand item={item} /> } } : {}),
             }),
+            ...(band ? { body: { render: (item: ConnectedAccountCardItem) => <ConnectedAccountCardBand item={item} /> } } : {}),
         },
     }), [band, compact, now, props.accessibilityLabel]);
-    // The grid draws its own gutter inside the section's content: pull it back out so the cards stand on the page's edge.
+    // The page column tells the grid its edge (`CoreCollectionScope`), so the cards already stand on the sheet edge.
     return (
-        <View style={styles.cards}>
-            <CoreCollectionScope renderPageScroller={passThroughScroller}>
-                {/* Every card stays mounted: each holds its account's live facts, which "Refresh all" reads again. A
-                    windowed grid would leave the accounts below the fold with their old usage. */}
-                <PluginUiScrollActivityProvider tracker={null}>
-                    <Collection<ConnectedAccountCardItem>
-                        testID={props.testID}
-                        model={model}
-                        anatomy={anatomy}
-                        accessibilityLabel={props.accessibilityLabel}
-                        presentation="grid"
-                        detail="none"
-                        scroll="page"
-                        minListWidth={CARD_GRID.minColumnWidthPx}
-                        minDetailWidth={0}
-                        preferredListRatio={1}
-                        {...(compact ? { minCardWidth: CARD_GRID.compactMinColumnWidthPx } : {})}
-                    />
-                </PluginUiScrollActivityProvider>
-            </CoreCollectionScope>
-        </View>
+        <CoreCollectionScope renderPageScroller={passThroughScroller}>
+            {/* Every card stays mounted: each holds its account's live facts, which "Refresh all" reads again. A
+                windowed grid would leave the accounts below the fold with their old usage. */}
+            <PluginUiScrollActivityProvider tracker={null}>
+                <Collection<ConnectedAccountCardItem>
+                    testID={props.testID}
+                    model={model}
+                    anatomy={anatomy}
+                    accessibilityLabel={props.accessibilityLabel}
+                    presentation="grid"
+                    detail="none"
+                    scroll="page"
+                    minListWidth={CARD_GRID.minColumnWidthPx}
+                    minDetailWidth={0}
+                    preferredListRatio={1}
+                    // Two bandless cards fit a phone's row; a card with a band takes the Collection's own width (the whole row).
+                    {...(compact && !band ? { minCardWidth: CARD_GRID.compactMinColumnWidthPx } : {})}
+                />
+            </PluginUiScrollActivityProvider>
+        </CoreCollectionScope>
     );
 });
 
 const passThroughScroller = (children: React.ReactNode) => children;
 
-/**
- * A phone's Needs-you account (R7, lab phone-system `p4-creds` `cr cwide`): one card across the row, the
- * service mark, the account with why it needs you beneath it, and its Sign in at the trailing edge.
- */
-export const ConnectedAccountNeedsYouCardView = React.memo(function ConnectedAccountNeedsYouCardView(props: ConnectedAccountIndexEntry & Readonly<{
-    signedOut: NonNullable<ConnectedAccountIndexEntry['signedOut']>;
-    legacyServiceMarkId: string | null;
-}>) {
-    return (
-        <WidgetFrame
-            testID={props.testID}
-            accessibilityLabel={props.title}
-            onOpen={props.onOpen}
-            frameStyle="card"
-            placement="home"
-            bodyHeight="content"
-            rows={0}
-            mark={<ConnectedServiceMark service={props.service} legacyServiceId={props.legacyServiceMarkId} pluginId={props.pluginId} size="column" />}
-            // The account and why it needs you are one text column beside the mark (lab `cwide`), not a second row.
-            title={<View style={styles.needsYouText}>
-                <ConnectedAccountIdentityText value={props.title} style={styles.title} numberOfLines={2} />
-                <Text style={[styles.subtitle, styles.attention]} numberOfLines={2}>{props.signedOut.reason}</Text>
-            </View>}
-            menu={<ConnectedAccountSignInAction testID={props.testID} signedOut={props.signedOut}
-                onOpen={props.onOpen} prominence={props.fixProminence} />}
-        />
-    );
-});
-
 const styles = StyleSheet.create((theme) => ({
-    title: {
-        ...Typography.variant('body', 'semiBold'),
-        color: theme.colors.text.primary,
-    },
-    subtitle: {
-        ...Typography.variant('meta'),
-        color: theme.colors.text.secondary,
-    },
     description: {
         ...Typography.variant('body'),
         color: theme.colors.text.secondary,
@@ -236,16 +196,5 @@ const styles = StyleSheet.create((theme) => ({
     },
     band: {
         gap: theme.space.s12,
-    },
-    cards: {
-        marginHorizontal: -HAPPIER_PAGE_METRICS.sheetInsetPx,
-    },
-    needsYouText: {
-        flexShrink: 1,
-        minWidth: 0,
-    },
-    // "Needs you" words take the warning text role, as the sign-in line on the account's other surfaces.
-    attention: {
-        color: theme.colors.state.warning.textForeground,
     },
 }));

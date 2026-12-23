@@ -82,6 +82,22 @@ describe('UI Session authoring preparation', () => {
         expect(prepared.defaults.unavailableDefaults).toEqual([failure]);
     });
 
+    it.each(['project-list', undefined] as const)('uses the captured Project roster or the current Account fallback (Project=%s)', async projectList => {
+        const unexpectedRead = async (): Promise<never> => { throw new Error('captured Project defaults must not reread'); };
+        const prepare = createUiPrepareSessionSpawnNewInput({ readSettings: unexpectedRead,
+            createLoader: () => ({ readSource: unexpectedRead }), readDefaultSubagentsCrewId: () => 'account-list',
+        });
+        const prepared = await prepare({ executionTarget, agentTarget: authoredAgent, directory: { kind: 'path', path: '/repo' },
+            projectContext: { projectRef: { serverId: executionTarget.serverId, projectKey: 'web' } },
+        }, { surface: 'ui', sessionCreationDefaults: {
+            context: buildManagedSessionDefaultsContext({ personalDefaultsRow: { subagentsCrewId: projectList } }),
+            authoredChoices: { executionTarget, agentTarget: authoredAgent },
+        } });
+        expect(prepared.defaultSubagentsList).toEqual(projectList
+            ? { crewId: projectList, source: { kind: 'project_personal', name: 'web' } }
+            : { crewId: 'account-list', source: { kind: 'account' } });
+    });
+
     it('applies the controller approval profile to fresh Cloud and preserves retained defaults', async () => {
         const prepare = createUiPrepareSessionSpawnNewInput({
             readSettings: async () => ({

@@ -296,7 +296,9 @@ export function ServiceOccurrenceLogs(props: Readonly<{
           action={describeActionExecutionPrerequisite(logs.followed?.error?.code) ? undefined : {
             label: t('common.retry'),
             onPress: () => {
-              void logs.followed?.refresh();
+              void (logs.followed?.subscription === 'ended' || logs.followUnavailable !== null
+                ? logs.readAgain()
+                : logs.followed?.refresh());
             },
           }}
         />

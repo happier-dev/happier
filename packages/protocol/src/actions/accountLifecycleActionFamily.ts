@@ -1,7 +1,8 @@
 import { ACCOUNT_LIFECYCLE_ACTION_IDS, ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 export { ACCOUNT_LIFECYCLE_ACTION_IDS } from './accountLifecycleActionIdsV1.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { AccountErasureResponseV1Schema } from '../auth/accountErasure.js';
+import { AccountErasureDeletedV1Schema, AccountErasureDisabledPendingV1Schema } from '../home/governance/accounts.js';
 export type AccountLifecycleActionId = typeof ACCOUNT_LIFECYCLE_ACTION_IDS[number];
 const target = z.strictObject({ serverId: z.string().check(z.trim(), z.minLength(1)), accountId: z.string().check(z.trim(), z.minLength(1)) });
 export const ACCOUNT_LIFECYCLE_ACTION_INPUT_SCHEMAS = {
@@ -20,10 +21,13 @@ export const ACCOUNT_LIFECYCLE_ACTION_OUTPUT_SCHEMAS = {
     z.strictObject({ status: z.literal('forgotten'), unconfirmedServerIds: z.optional(z.array(z.string().check(z.minLength(1)))) }),
     z.strictObject({ status: z.literal('cancelled') }),
   ]),
-  'account.delete': z.union([AccountErasureResponseV1Schema,
-    z.strictObject({ status: z.enum(['deleted_cleanup_pending', 'cancelled']) }),
-    z.strictObject({ status: z.enum(['deleted', 'disabled_pending_completion', 'deleted_cleanup_pending']),
-      manualRevokeNotice: z.string() })]),
+  'account.delete': lazyZodSchema(() => z.union([
+    z.strictObject({ ...AccountErasureDeletedV1Schema.shape, manualRevokeNotice: z.optional(z.string()) }),
+    z.strictObject({ ...AccountErasureDisabledPendingV1Schema.shape, manualRevokeNotice: z.optional(z.string()) }),
+    z.strictObject({ ...AccountErasureDeletedV1Schema.shape, status: z.literal('deleted_cleanup_pending'),
+      manualRevokeNotice: z.optional(z.string()) }),
+    z.strictObject({ status: z.literal('cancelled') }),
+  ])),
   [ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1]: z.strictObject({ status: z.enum(['rotated', 'cancelled']) }),
 } as const;
 export type AccountLifecycleActionInput = z.infer<(typeof ACCOUNT_LIFECYCLE_ACTION_INPUT_SCHEMAS)[AccountLifecycleActionId]>;

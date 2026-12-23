@@ -32,7 +32,11 @@ export function useNavigationSurfacePlacement(address: NavigationPlacementAddres
 }
 
 export function useDetailPageTabsPosition(pageKind: string, enabled = true): 'top' | 'bottom' {
-    return useLocalSetting('navigationSurfacePlacementsV1', React.useCallback((value: NavigationSurfacePlacementsV1) => enabled ? value.pageTabs?.[pageKind] ?? 'bottom' : 'bottom', [pageKind, enabled]));
+    const defaultPosition = pageKind === 'workflowEditor' ? 'top' : 'bottom';
+    return useLocalSetting('navigationSurfacePlacementsV1', React.useCallback(
+        (value: NavigationSurfacePlacementsV1) => enabled ? value.pageTabs?.[pageKind] ?? defaultPosition : 'bottom',
+        [pageKind, enabled, defaultPosition],
+    ));
 }
 
 export function useDetailPageTabsPositionActionWriter(pageKind: string) {

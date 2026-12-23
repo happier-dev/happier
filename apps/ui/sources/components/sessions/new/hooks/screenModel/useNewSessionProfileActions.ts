@@ -13,14 +13,16 @@ type ReviewedProfile = AIBackendProfile & Pick<AiLaunchProfileSourceV1, 'profile
 export function useNewSessionProfileActions(params: Readonly<{
     setSelectedProfileId: React.Dispatch<React.SetStateAction<string | null>>;
     selectedProfileId: string | null;
+    /** What choosing the default means: nothing authored, or Code by name where a Project would fill in its own Preset. */
+    defaultProfileId?: string | null;
     deleteProfile: (profileId: string, expectedRevision?: number) => Promise<ProfileRemovalResult>;
 }>): Readonly<{
     onPressDefaultEnvironment: () => void;
     handleDeleteProfile: (profile: ReviewedProfile) => Promise<void>;
 }> {
     const onPressDefaultEnvironment = React.useCallback(() => {
-        params.setSelectedProfileId(null);
-    }, [params.setSelectedProfileId]);
+        params.setSelectedProfileId(params.defaultProfileId ?? null);
+    }, [params.defaultProfileId, params.setSelectedProfileId]);
 
     const handleDeleteProfile = React.useCallback(async (profile: ReviewedProfile) => {
         try {

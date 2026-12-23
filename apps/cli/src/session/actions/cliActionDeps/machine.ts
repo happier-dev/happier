@@ -1,10 +1,10 @@
 import { readMachineDoctorActionReply } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import type { CliActionDepsParams } from './types';
 import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1, MACHINE_CAPABILITIES_DETECT_ACTION_ID, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, MACHINE_RUN_MARKERS_LIST_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
-import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
+import { MACHINE_HOME_CLIENT_CERTIFICATE_SET_ACTION_ID_V1, MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import type { CliMachineActionCall, CliMachineActionServerScopeCurrent } from './machineTransport';
 import axios from '@/api/client/credentialAxios';
-import { MachineCapabilityInstallInputSchema, MachineCapabilityInstallOutputSchema, MachineReplacementSetInputSchema } from '@happier-dev/protocol/actions/specs/machineConnection';
+import { MachineCapabilityInstallInputSchema, MachineCapabilityInstallOutputSchema, MachineHomeClientCertificateSetInputV1Schema, MachineReplacementSetInputSchema } from '@happier-dev/protocol/actions/specs/machineConnection';
 import { parseCapabilitiesDetectResponse } from '@happier-dev/protocol/capabilities';
 import type { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
@@ -29,9 +29,17 @@ import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCus
 import { randomUUID } from 'node:crypto';
 import { readRequesterOperationRequestV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { executeOriginalAccountRequesterOperation } from '@/api/externalActionExecutionAuthorization';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
+import { canUseCustodianAccountForMachineRequest, isCustodianRequesterAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
+
+/** Removing or replacing a Machine starts with one Home request; a refused caller means that nothing changed. */
+function readRefusedMachineCaller(refusal: Readonly<{ status?: number; error: string }>) {
+  return refusal.status === 403 && refusal.error === 'present_user_required'
+    ? { ok: false as const, errorCode: refusal.error, error: refusal.error, effectAttempted: false as const } : null;
+}
 
 export function createCliMachineActionDeps(
-  params: Pick<CliActionDepsParams, 'credentials' | 'machineActionDirectTargetTransport' | 'serverHttpBaseUrl' | 'isCredentialCurrent' | 'savedSecretOperationContext' | 'token' | 'serverId' | 'serverIdentityId'>,
+  params: Pick<CliActionDepsParams, 'explicitMachineId' | 'credentials' | 'machineActionDirectTargetTransport' | 'serverHttpBaseUrl' | 'isCredentialCurrent' | 'savedSecretOperationContext' | 'token' | 'serverId' | 'serverIdentityId'>,
   { callMachineAction, isMachineActionServerScopeCurrent, resolveServerRequestHeaders }: Readonly<{
     callMachineAction: CliMachineActionCall;
     isMachineActionServerScopeCurrent: CliMachineActionServerScopeCurrent;
@@ -139,6 +147,37 @@ export function createCliMachineActionDeps(
       return await runOperationAction();
     },
     machinePageAction: async ({ actionId, input, context }) => {
+      if (actionId === MACHINE_HOME_CLIENT_CERTIFICATE_SET_ACTION_ID_V1) {
+        const { machineId, credential } = MachineHomeClientCertificateSetInputV1Schema.parse(input);
+        const { machineAdmission } = context;
+        const serverId = params.serverId;
+        const accountId = readAccountIdFromToken(params.token);
+        if (!serverId || !accountId || machineId !== params.explicitMachineId || machineId !== machineAdmission?.machineId
+          || !isCustodianRequesterAdmission({ machineAdmission, accountId })) {
+          return { ok: false, errorCode: 'custodian_only', error: 'custodian_only' };
+        }
+        const admissionChanged = new Error('machine_admission_changed');
+        try {
+          const { setServerProfileClientCertificate } = await import('@/server/serverProfiles');
+          await setServerProfileClientCertificate({ serverId, credential, assertCurrent: async () => {
+            context.signal?.throwIfAborted();
+            if (!await canUseCustodianAccountForMachineRequest(context)) {
+              throw admissionChanged;
+            }
+            context.signal?.throwIfAborted();
+          } });
+          return { status: credential ? 'bound' : 'removed' };
+        } catch (error) {
+          context.signal?.throwIfAborted();
+          if (error === admissionChanged) {
+            return { ok: false, errorCode: 'credential_scope_changed', error: 'credential_scope_changed' };
+          }
+          if (error instanceof HomeClientCertificateUnavailableError) {
+            return { ok: false, errorCode: error.code, error: error.reason };
+          }
+          return { ok: false, errorCode: 'certificate_binding_failed', error: 'certificate_binding_failed' };
+        }
+      }
       if (actionId === MACHINE_DOCTOR_SNAPSHOT_ACTION_ID || actionId === MACHINE_SECURITY_INSPECT_ACTION_ID_V1) {
         const request = (scope?: 'doctor') => callMachineAction({ machineId: input.machineId, serverId: input.serverId,
           method: actionId === MACHINE_SECURITY_INSPECT_ACTION_ID_V1 ? RPC_METHODS.MACHINES_SECURITY_INSPECT : RPC_METHODS.MACHINES_DOCTOR_SNAPSHOT,
@@ -233,7 +272,7 @@ export function createCliMachineActionDeps(
         const raw = response.data;
         const error = raw && typeof raw === 'object' && 'error' in raw && typeof raw.error === 'string'
           ? raw.error : `http_${response.status}`;
-        return { ok: false, status: response.status, error };
+        return readRefusedMachineCaller({ status: response.status, error }) ?? { ok: false, status: response.status, error };
       }
       if (actionId === 'machines.remove') {
         const authorization = context.externalActionExecutionAuthorization;
@@ -285,7 +324,7 @@ export function createCliMachineActionDeps(
                 operationContext, signal: context.signal, isCredentialCurrent }, { afterChange: true });
             } catch { /* Projection failure cannot erase the durable Provider row receipt. */ }
           }
-          return outcome;
+          return outcome.ok ? outcome : readRefusedMachineCaller(outcome) ?? outcome;
         });
       }
       if (actionId !== 'machines.daemon.stop') {

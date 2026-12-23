@@ -1,8 +1,5 @@
 import type { CollectionSpaceIconV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
-import type { PluginUiIconTokenV1 } from '@happier-dev/protocol/plugins/ui';
-
-import { findPluginUiIconTokenForIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
-import { SESSION_SECTION_ICON_CHOICES } from '@/components/sessions/organization/sessionSectionIcons';
+import { SECTION_AND_CREW_ICON_TOKENS_V1, type PluginUiIconTokenV1 } from '@happier-dev/protocol/plugins/ui';
 
 const SPACE_OWN_GLYPHS: readonly PluginUiIconTokenV1[] = [
   'list',
@@ -20,11 +17,16 @@ const SPACE_OWN_GLYPHS: readonly PluginUiIconTokenV1[] = [
 export const COLLECTION_SPACE_GLYPHS: readonly PluginUiIconTokenV1[] = [
   ...new Set([
     ...SPACE_OWN_GLYPHS,
-    ...SESSION_SECTION_ICON_CHOICES.flatMap(
-      (choice) => findPluginUiIconTokenForIconName(choice, SPACE_OWN_GLYPHS) ?? [],
-    ),
+    ...SECTION_AND_CREW_ICON_TOKENS_V1,
   ]),
 ];
+
+/** Which mark a space wears: two spaces with the same key draw the same glyph or the same Project favicon. */
+export function collectionSpaceIconKey(icon: CollectionSpaceIconV1): string {
+  return icon.kind === 'icon'
+    ? `icon:${icon.name}`
+    : `project:${icon.project.serverId}:${icon.project.projectKey}`;
+}
 
 /**
  * A new space's glyph: the suggested one, unless a space of the same list already wears it (the default space

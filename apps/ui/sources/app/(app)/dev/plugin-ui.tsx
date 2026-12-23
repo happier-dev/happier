@@ -1013,7 +1013,7 @@ export default function PluginUiSharedPresentationScreen() {
                                     label="Open documentation"
                                     onPress={() => undefined}
                                     theme={presentationTheme}
-                                >Open documentation</HappierLink>
+                                />
                                 <HappierProgress value={0.5} label="Half complete" theme={presentationTheme} />
                                 <HappierBanner
                                     title="Portable"

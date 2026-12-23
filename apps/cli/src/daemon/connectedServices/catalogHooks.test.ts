@@ -1,12 +1,18 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
+import { ExternalSessionAgentIdSchema } from '@happier-dev/protocol';
+import type { ResolvedAgentContribution } from '@/plugins/projection/registry/types';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import {
   resolveExecutablePluginRuntimeRegistry,
   type ResolvedExecutablePluginRuntimeRegistry,
 } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 
 const acquireAuthoritativePluginRuntimeRegistryLease = vi.hoisted(() => vi.fn());
-vi.mock('@/plugins/runtime/reload/runtimeLease', () => ({
+vi.mock('@/plugins/runtime/reload/runtimeLease', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/plugins/runtime/reload/runtimeLease')>(),
   acquireAuthoritativePluginRuntimeRegistryLease,
 }));
 
@@ -19,6 +25,26 @@ import {
 } from './catalogHooks';
 import { evaluatePredictiveSoftSwitchPolicy } from './accountGroups/switching/predictiveSoftSwitchPolicy';
 import { verifyProviderActivityOutcome } from './recovery/verifyProviderActivityOutcome';
+
+async function readAgentSwitchTimings(agent: ResolvedAgentContribution) {
+  const purposes = agent.richDefinition?.definition.connectedAccounts ?? [];
+  if (purposes.length === 0) return [];
+  const agentId = ExternalSessionAgentIdSchema.parse(agent.id);
+  const observed = [];
+  for (const purpose of purposes) {
+    if (!agent.pluginId) throw new Error(`The Agent ${agentId} has no declaring plugin`);
+    const serviceId = buildQualifiedPluginContributionKey(
+      qualifyPluginContributionReferenceV1(purpose.service, agent.pluginId),
+    );
+    const capability = await resolveConnectedServicePredictiveSoftSwitchCapability(agentId, {
+      serviceId, groupId: 'pool', activeProfileId: 'work', profileId: 'work',
+    });
+    const timing = capability === 'supported_in_turn' ? 'mid_turn'
+      : capability === 'supported' ? 'turn_end' : undefined;
+    observed.push({ agentId, purpose: purpose.purpose, declaration: purpose.accountSwitchTiming, timing });
+  }
+  return observed;
+}
 
 describe('connected-service catalog hooks', () => {
   let runtime!: ResolvedExecutablePluginRuntimeRegistry;
@@ -49,6 +75,8 @@ describe('connected-service catalog hooks', () => {
     ['ohMyPi', 'happier.agent.codex/openai-codex', 'per_session_runtime'],
     ['gemini', 'happier.agent.gemini/gemini-account', 'per_session_runtime'],
     ['pi', 'happier.agent.codex/openai-codex', 'request_time_auth'],
+    ['pi', 'happier.agent.claude/claude-subscription', 'request_time_auth'],
+    ['pi', 'happier.agent.gemini/gemini-account', 'per_session_runtime'],
     ['claude', 'happier.agent.claude/claude-subscription', 'shared_group_auth_surface'],
   ] as const)('projects %s credential application from runtime auth rather than its native home', async (agentId, serviceId, scope) => {
     const application = await resolveConnectedServiceGenerationApplicationScope(serviceId, agentId);
@@ -59,6 +87,9 @@ describe('connected-service catalog hooks', () => {
 
   it.each([
     ['codex', 'happier.agent.codex/openai-codex', 'supported_in_turn'],
+    ['codex', 'happier.agent.codex/openai-codex-access-token', 'unsupported'],
+    ['codex', 'happier.agent.kimi/kimi-code', 'unsupported'],
+    ['codex', 'happier.voice.openai/openai', 'unsupported'],
     ['ohMyPi', 'happier.agent.codex/openai-codex', 'unsupported'],
     ['gemini', 'happier.agent.gemini/gemini-account', 'unsupported'],
     ['pi', 'happier.agent.codex/openai-codex', 'supported'],
@@ -67,6 +98,64 @@ describe('connected-service catalog hooks', () => {
     await expect(resolveConnectedServicePredictiveSoftSwitchCapability(agentId, {
       serviceId, groupId: 'pool', activeProfileId: 'work', profileId: 'work',
     })).resolves.toBe(expected);
+  });
+
+  it('projects switch timing from the application capability of each catalog Agent purpose', async () => {
+    const observed = [];
+    for (const agent of runtime.contributes.agents) {
+      observed.push(...await readAgentSwitchTimings(agent));
+    }
+    expect(observed.map(({ agentId }) => agentId)).toEqual(expect.arrayContaining(['codex', 'claude', 'pi']));
+    expect(observed.filter(({ declaration, timing }) => declaration !== timing)).toEqual([]);
+  });
+
+  it('reads the same switch capability from an admitted external Agent', async () => {
+    const pluginId = 'acme.agent.switch-timing';
+    const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+      plugins: [{
+        manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: { agents: [{
+          id: 'switch-timing', title: 'Switch Timing', primary: 'sessions', runtime: { kind: 'custom' },
+          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+          connectedAccounts: [{
+            purpose: 'upstream',
+            service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
+            accountSwitchTiming: 'mid_turn', materializationKinds: ['httpHeaders'],
+          }],
+        }] } }),
+        files: {
+          'runner.mjs': `export async function createRuntime() { throw new Error('Unexpected Session open'); }`,
+          'daemon.mjs': `
+          import { createRuntime } from './runner.mjs';
+          export function activate(api) {
+            api.agents.register('switch-timing', createRuntime, {
+              sessionRunnerFactory: { module: './runner.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+              connectedAccountLaunch: { continuity: { runtimeAuthAdapter: {
+                classifyRuntimeAuthFailure() { return null; },
+                async materializeActiveProfile() { return { supported: true, supportsInTurnApply: true }; },
+                canHotApply() { return { supported: false }; },
+                async hotApply() { return { applied: false }; },
+                async refreshActiveProfile() { return { status: 'unsupported' }; },
+              } } },
+            });
+          }
+        ` },
+      }],
+      runtimeOptions: { pluginIds: [pluginId, 'happier.agent.codex'] },
+    });
+    try {
+      const agent = fixture.registry.contributes.agents.find((row) => row.pluginId === pluginId);
+      if (!agent) throw new Error('The authored external Agent was not admitted');
+      expect(agent.provenance).toBe('external');
+      expect(fixture.registry.pluginDiagnosticsByPluginId[pluginId] ?? []).toEqual([]);
+      acquireAuthoritativePluginRuntimeRegistryLease.mockResolvedValueOnce({
+        ...fixture.lease, release: async () => {},
+      });
+      await expect(readAgentSwitchTimings(agent)).resolves.toEqual([
+        { agentId: agent.id, purpose: 'upstream', declaration: 'mid_turn', timing: 'mid_turn' },
+      ]);
+    } finally {
+      await fixture.dispose();
+    }
   });
 
   it.each(['soft_threshold', 'same_provider_account_exhausted'] as const)(

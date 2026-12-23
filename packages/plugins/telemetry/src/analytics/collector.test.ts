@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
 import { expect, it, vi } from 'vitest';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DatabaseCaptureStatusResultV1Schema } from '@happier-dev/database-protocol';
-import { ANALYTICS_INGEST_LIMITS_V1 } from '@happier-dev/plugin-sdk/database';
+import { ANALYTICS_INGEST_LIMITS_V1, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
+import type { AnalyticsClient } from '@happier-dev/analytics';
+import { pageviewPath } from '@happier-dev/analytics/attribution';
 import { createCaptureSelectedSourceReaders } from '../actions.js';
 import { createCaptureBackgroundOwner } from '../background.js';
 import { createCaptureRuntime } from '../runtime.js';
@@ -165,6 +168,48 @@ it('preserves public campaign labels and drops sensitive attribution before stor
                 properties: { utm_term: maxLabel, utm_content: 'hero' } },
             { id: 'query', path: '/landing', referrer: 'linkedin.com', utm_source: null, utm_medium: null, utm_campaign: null, properties: null },
         ]);
+    });
+});
+
+it('retains the independent publication key on entry and attributes the selected goal through the collector', async () => {
+    await withCollector(async ({ endpoint, analytics, store }) => {
+        const since = Date.now() - 10;
+        const landing = (id: string, key: string, actorId: string) => ({ id, actorId, at: since, name: '$pageview',
+            path: pageviewPath(`/landing?utm_campaign=launch&utm_medium=social&happier_post=${key}&token=discard`, undefined) });
+        const response = await fetch(`${endpoint}/v1/analytics/events`, {
+            method: 'POST', headers: jsonHeaders, body: JSON.stringify({ events: [
+                landing('landing-x', 'target-x', 'first'), landing('landing-linkedin', 'target-linkedin', 'second'),
+                { id: 'later-page', actorId: 'first', at: since + 1, name: '$pageview',
+                    path: '/landing?happier_post=wrong-target', properties: { navigationType: 'spa' } },
+                { id: 'purchase', actorId: 'first', at: since + 2, name: 'subscription', properties: { happier_post: 'wrong-target' } },
+            ] }),
+        });
+        expect(response.status).toBe(200);
+        const until = since + 5;
+        expect(await store.queryReferralChannels({ partition: 'environment:shop', since, until,
+            attribution: { postKeys: ['target-linkedin', 'target-x', 'wrong-target'], goalEvents: ['subscription'] },
+        })).toEqual({ rows: [{ channel: 'social_referrals', entries: 2 }], attribution: {
+            since, until, observedEntries: 3, posts: [
+                { postKey: 'target-linkedin', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 0 }] },
+                { postKey: 'target-x', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 1 }] },
+                { postKey: 'wrong-target', siteClicks: 0, cohortLandings: 0, goals: [{ event: 'subscription', count: 0 }] },
+            ],
+        } });
+        const statementsBefore = analytics.statements.length;
+        {
+            const { attribution } = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.input.parse({
+                serverId: 'home', environmentId: 'shop', since, until, attribution: { goalEvents: ['subscription'] },
+            });
+            expect(await store.queryReferralChannels({ partition: 'environment:shop', since, until, attribution })).toEqual({
+                rows: [{ channel: 'social_referrals', entries: 2 }], attribution: {
+                    since, until, observedEntries: 3, posts: [
+                        { postKey: 'target-linkedin', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 0 }] },
+                        { postKey: 'target-x', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 1 }] },
+                    ],
+                },
+            });
+            expect(analytics.statements.length - statementsBefore).toBe(1);
+        }
     });
 });
 
@@ -615,6 +660,56 @@ it('serves the canonical bundled analytics browser script at GET /v1/analytics/s
         const body = await response.text();
         expect(body.length).toBeGreaterThan(500);
         expect(body).toContain('happierAnalytics');
+    });
+});
+
+it('attributes a tagged landing and later goal from the served browser script', async () => {
+    await withCollector(async ({ endpoint, store }) => {
+        const script = `${endpoint}/v1/analytics/script.js`;
+        const served = await fetch(script);
+        expect(served.status).toBe(200);
+        const location = new URL(`${origin}/landing?utm_campaign=launch&utm_medium=social&happier_post=served-post&private_token=discard`);
+        const since = Date.now() - 10;
+        let observedAt = since + 1;
+        class BrowserDate extends Date {
+            static override now() { return observedAt; }
+        }
+        const acknowledgements: Array<{ status: number; accepted: number }> = [];
+        const sentPaths: Array<string | undefined> = [];
+        const window: { happierAnalytics?: AnalyticsClient } = {};
+        runInNewContext(await served.text(), {
+            window, location, URL, URLSearchParams, Date: BrowserDate, AbortSignal, setTimeout, clearTimeout,
+            document: { referrer: '', currentScript: { src: script, getAttribute: (name: string) => name === 'data-key' ? key : null } },
+            fetch: async (target: string, init: RequestInit) => {
+                const headers = new Headers(init.headers);
+                headers.set('origin', origin);
+                headers.set('user-agent', 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36');
+                const { events } = JSON.parse(String(init.body)) as { events: Array<{ path?: string }> };
+                sentPaths.push(...events.map(({ path }) => path));
+                const response = await fetch(target, { ...init, headers });
+                const { accepted } = await response.json() as { accepted: number };
+                acknowledgements.push({ status: response.status, accepted });
+                return response;
+            },
+        });
+        const client = window.happierAnalytics;
+        if (!client) throw new Error('The served browser script did not initialize Analytics');
+        try {
+            await client.flush();
+            observedAt++;
+            client.capture('subscription', { happier_post: 'unrelated-post' });
+            await client.flush();
+        } finally {
+            client.dispose();
+        }
+        expect(acknowledgements).toEqual([{ status: 200, accepted: 1 }, { status: 200, accepted: 1 }]);
+        expect(sentPaths).toEqual(['/landing?utm_medium=social&utm_campaign=launch&happier_post=served-post', undefined]);
+        expect(await store.queryReferralChannels({ partition: 'environment:shop', since, until: observedAt + 1,
+            attribution: { postKeys: ['served-post', 'unrelated-post'], goalEvents: ['subscription'] },
+        })).toMatchObject({ rows: [{ channel: 'social_referrals', entries: 1 }], attribution: { observedEntries: 1, posts: [
+            { postKey: 'served-post', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 1 }] },
+            { postKey: 'unrelated-post', siteClicks: 0, cohortLandings: 0, goals: [{ event: 'subscription', count: 0 }] },
+        ] } });
     });
 });
 

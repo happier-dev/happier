@@ -3,8 +3,9 @@
 # Unified-diff context lines for blank lines are a single space, so patches carry trailing whitespace by design.
 patches/*.patch text eol=lf -whitespace
 
-# Protocol's canonical generator verifies the checked-in host tables byte-for-byte.
-packages/protocol/src/plugins/ui/hostProvidedProtocol*.generated.ts text eol=lf
+# Protocol generators compare checked-in TypeScript and JSON outputs byte for byte.
+packages/protocol/src/**/*.generated.ts text eol=lf
+packages/protocol/src/**/*.generated.json text eol=lf
 
 # Generated minified WebView runtimes shipped as packaged assets: byte-exact (freshness checks and
 # the runtime compare bytes), and their string literals keep whitespace that diff checks would flag.
@@ -12,3 +13,6 @@ apps/ui/sources/components/markdown/*.generated.bundle binary
 
 # PDF files carry fixed 20-byte xref entries ending in a trailing space per ISO 32000.
 *.pdf binary
+
+# Keep the owner-issued Expo Updates public certificate byte-for-byte.
+/apps/ui/certs/updates.pem binary

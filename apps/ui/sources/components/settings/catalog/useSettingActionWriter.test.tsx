@@ -668,11 +668,13 @@ describe('declared setting Action writer', () => {
                 actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
             })); });
             account.setRejectSettingsWrites(true);
+            // One part of a shared value goes to the Home directly; a whole value would wait on this device instead.
+            const before = account.persistedSettings;
             for (const write of [feedback!.setSetting, declared!]) {
                 vi.mocked(Modal.alert).mockClear();
-                await act(async () => { expect(await write(setting, true)).toBe(false); });
+                await act(async () => { expect(await write({ anchor: 'notifications.soundReady' }, 'none')).toBe(false); });
                 expect(Modal.alert).toHaveBeenCalled();
-                expect(account.persistedSettings.memoryUseInNewSessions).toBe(false);
+                expect(account.persistedSettings).toEqual(before);
             }
         } finally { standardCleanup(); await account.dispose(); }
     });
@@ -1016,11 +1018,12 @@ describe('declared setting Action writer', () => {
             expect(account.persistedSettings.useProfiles).toBe(false);
             expect(account.settingsWrites).toHaveLength(writes);
             account.setRejectSettingsWrites(true);
-            await act(async () => {
-                await expect(apply!({ useProfiles: true })).rejects.toMatchObject({ code: 'action_failed' });
-            });
+            // A whole value that did not get through yet waits on this device instead of failing the press.
+            await act(async () => { await apply!({ useProfiles: true }); });
             expect(account.persistedSettings.useProfiles).toBe(false);
-            expect(storage.getState().settings.useProfiles).toBe(false);
+            expect(storage.getState().settings.useProfiles).toBe(true);
+            account.setRejectSettingsWrites(false);
+            await act(async () => { await vi.waitFor(() => expect(account.persistedSettings.useProfiles).toBe(true)); });
         } finally { standardCleanup(); await account.dispose(); }
     });
     it('preserves JSON values, equivalent aliases and incumbent sparse writes without reviving a retired ingress', async () => {

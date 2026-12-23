@@ -982,6 +982,12 @@ function buildLegacyBuiltInTargetKey(agentId: 'antigravity' | 'claude' | 'codex'
     return buildBackendTargetKey({ kind: 'builtInAgent', agentId });
 }
 
+/** The agent's default permission, whose options each say their limit (approved read-only notice, 2026-12-14). */
+function findPermissionModeMenu(screen: RenderedAgentScreen) {
+    return screen.findAll((node: any) => node.type === 'DropdownMenu'
+        && node.props?.itemTrigger?.title === 'settingsSession.permissions.defaultPermissionModeTitle')[0];
+}
+
 describe('PluginAgentSettingsScreen', () => {
     afterEach(() => {
         clearProjectedAgentUiBehaviorDescriptors();
@@ -1306,9 +1312,9 @@ describe('PluginAgentSettingsScreen', () => {
         // One notice explains why every Account writer on the page is read-only.
         expect(screen.findByTestId('settings.agents.detail.accountScope')).toBeTruthy();
 
-        const permissionChoice = findSegmentedChoice(screen, 'settingsSession.permissions.defaultPermissionModeTitle');
-        expect(permissionChoice?.props.disabled).toBe(true);
-        permissionChoice?.props.onChange('read-only');
+        const permissionChoice = findPermissionModeMenu(screen);
+        expect(permissionChoice?.props.itemTrigger.itemProps.disabled).toBe(true);
+        permissionChoice?.props.onSelect('read-only');
 
         const sourceChoice = findSegmentedChoice(screen, 'settingsAgents.cliSourcePreference.title');
         expect(sourceChoice?.props.disabled).toBe(true);
@@ -2231,10 +2237,10 @@ describe('PluginAgentSettingsScreen', () => {
         await flushHookEffects();
 
         expect(findEnabledSwitch(screen)?.props.disabled).toBe(false);
-        const permissionChoice = findSegmentedChoice(screen, 'settingsSession.permissions.defaultPermissionModeTitle');
+        const permissionChoice = findPermissionModeMenu(screen);
         expect(permissionChoice).toBeTruthy();
         await act(async () => {
-            permissionChoice?.props.onChange('yolo');
+            permissionChoice?.props.onSelect('yolo');
         });
         await vi.waitFor(() => expect(settingsWriteSpy, JSON.stringify(observedActionResults)).toHaveBeenCalledWith(expect.objectContaining({
             sessionDefaultPermissionModeByTargetKey: { [buildCanonicalBackendTargetKey('codex')]: 'yolo' },
@@ -2270,7 +2276,7 @@ describe('PluginAgentSettingsScreen', () => {
         await flushHookEffects();
 
         expect(screen.findByTestId('settings.agents.projection.status')).toBeNull();
-        expect(findSegmentedChoice(screen, 'settingsSession.permissions.defaultPermissionModeTitle')).toBeTruthy();
+        expect(findPermissionModeMenu(screen)).toBeTruthy();
         expect(findAgentHeader(screen)).toBeTruthy();
     });
 
@@ -2279,6 +2285,11 @@ describe('PluginAgentSettingsScreen', () => {
         const items = screen.findAllByType('Item' as any);
         const permissionItem = items.find((item: any) => item?.props?.title === 'settingsSession.permissions.defaultPermissionModeTitle');
         expect(permissionItem).toBeTruthy();
+        // Each choice carries its limit before it is picked, not only its name.
+        expect(findPermissionModeMenu(screen)?.props.items).toEqual([
+            { id: 'default', title: 'Default', subtitle: 'Use the global default' },
+            { id: 'read-only', title: 'Read only', subtitle: 'Inspect without edits' },
+        ]);
     });
 
     it('reflects compatibility-only provider enablement from the resolved projection and still writes the canonical backend key', async () => {
@@ -2327,12 +2338,12 @@ describe('PluginAgentSettingsScreen', () => {
         };
 
         const screen = await renderPluginAgentSettingsScreen();
-        const permissionChoice = findSegmentedChoice(screen, 'settingsSession.permissions.defaultPermissionModeTitle');
+        const permissionChoice = findPermissionModeMenu(screen);
 
-        expect(permissionChoice?.props?.value).toBe('read-only');
+        expect(permissionChoice?.props?.selectedId).toBe('read-only');
 
         await act(async () => {
-            permissionChoice?.props?.onChange('default');
+            permissionChoice?.props?.onSelect('default');
         });
         await flushHookEffects();
 

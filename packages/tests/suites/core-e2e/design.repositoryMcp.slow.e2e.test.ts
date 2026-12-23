@@ -156,4 +156,4 @@ it('reads an admitted Design checkout through signed stdio and recovers it to Ho
     expect(JSON.stringify(result)).not.toContain(caption);
     expect(JSON.stringify(result)).not.toContain(title);
   }
-}, 0);
+});

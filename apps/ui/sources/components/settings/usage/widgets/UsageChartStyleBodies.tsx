@@ -10,7 +10,8 @@ import { countUsageCalendarActiveDays } from '@happier-dev/protocol/usage/usageA
 import { readUsageAgentAccountingCalendar } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { t } from '@/text';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
-import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity, useWidgetFrameBodySummary } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import {
   usageConstellationLabels, usageCrewLabels, usageDaylightLabels, usageOrbitLabels, usageParallelLabels,
   usageRiverLabels, usageRunLengthLabels, usageShippedLabels, usageSkyLabels, usageWeekTideLabels,
@@ -348,6 +349,15 @@ export function UsageShippedStyleBody(props: UsageChartStyleBodyProps) {
   const agents = React.useMemo(() => [...new Set(colourBy === 'agent' && model?.mode === 'weeks' ? model.weeks.flatMap((week) => week.spines.filter((spine) => spine !== 'mixed')) : [])].map(host.agent),
     [model, host.agent, colourBy]);
   const notice = usageWorkLinksNotice(props.slice, pageHasDetail);
+  const total = model?.total;
+  const sessions = props.slice.workSummary?.mergedSessionCount;
+  useWidgetFrameBodySummary(total != null && total > 0 ? {
+    figure: formatWithCachedNumberFormatter(total),
+    unit: t('usage.board.page.mergedPrsUnit', { count: total }),
+    sentence: joinUsageCaption(sessions === undefined || props.slice.mergedOutcomes?.outsidePeriodMergedCount ? null
+      : t('usage.board.page.sessionsCount', { count: formatWithCachedNumberFormatter(sessions) }),
+    model?.mode === 'weeks' && model.undated ? t('usage.board.charts.noMergeDate') : null, usagePeriodPhrase(props.query)) || undefined,
+  } : null);
   if (!model || model.total === 0) {
     const evidence = readUsageWorkOutcomesEvidence(props.slice, 'mergedOutcomes');
     if (evidence === 'reading') return <UsageWorkReading slice={props.slice} testID={props.testID} />;

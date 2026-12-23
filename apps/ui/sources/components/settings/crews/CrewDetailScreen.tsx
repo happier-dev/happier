@@ -1,0 +1,107 @@
+import * as React from 'react';
+import { getTempData } from '@/utils/sessions/tempDataStore';
+
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { invalidateRoleCatalog, useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
+import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { roleRoute } from '@/components/settings/roles/roleCollectionRoutes';
+import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useSetting } from '@/sync/domains/state/storage';
+import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { roleActions } from '@/sync/ops/roles/roleActions';
+import { t } from '@/text';
+
+import { CrewEditor } from './CrewEditor';
+import { CREWS_COLLECTION_ROOT, crewRoute, crewSettingsHref } from './crewCollectionRoutes';
+import { readCrewOwnership } from './crewOwnerGroups';
+import type { CrewEditorActions } from './crewEditorActions';
+import type { CrewRowSetupControl } from './CrewRosterRow';
+import { CrewRowSetupField } from './CrewRowSetupField';
+import { CrewUsedBy } from './CrewUsedBy';
+import { useCrewStoreUpdate } from './useCrewBrowse';
+import { useCrewChanges, useCrewDetail, useScopedCrewActions } from './useCrewCollection';
+import { useCrewRowEngines } from './useCrewRowEngines';
+import { readCrewDraft } from './useOpenCrewDraft';
+import { useStartCrewSession } from './useStartCrewSession';
+import type { CrewEditorInitial } from './useCrewEditor';
+
+const NEW_CREW: CrewEditorInitial = {
+    crew: { name: '', lead: { rowId: 'lead', as: 'session', roleId: 'orchestrator', job: '' }, members: [] },
+    saved: null,
+};
+
+type CrewDetailTarget = Readonly<{ crewId: string | null; crewDraftId?: string; serverId?: string }>;
+
+export function CrewDetailScreen(target: CrewDetailTarget) {
+    const { api, scope, ready, execute, binding } = useScopedCrewActions(target.serverId);
+    const start = useStartCrewSession({ binding, execute });
+    const key = scope ? serverAccountScopeKeySuffix(scope) : 'unavailable';
+    return <ScopedCrewDetail key={JSON.stringify([key, target.crewId, target.crewDraftId])}
+        {...target} api={api} scope={scope} binding={binding} execute={execute} ready={ready} onStart={start} />;
+}
+
+function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, serverId, ready, onStart }: CrewDetailTarget & Readonly<{
+    api: CrewEditorActions; scope: ServerAccountScope | null; binding: ReturnType<typeof useScopedCrewActions>['binding'];
+    execute: ReturnType<typeof useScopedCrewActions>['execute']; ready: boolean;
+    onStart: (crewId: string) => void;
+}>) {
+    const router = useRouter();
+    const roles = useRoleCatalog(serverId);
+    const depthLimit = useSetting('workDepthLimit');
+    const { result: opened, retry } = useCrewDetail(api, crewId, ready);
+    useCrewChanges({ binding, ready: ready && crewId !== null }, retry, crewId);
+    const storeUpdate = useCrewStoreUpdate(opened?.ok && readCrewOwnership(opened.value).yours ? opened.value.storeCopy : undefined, scope);
+    const [seed] = React.useState(() => crewDraftId && scope ? readCrewDraft(crewDraftId, scope) : null);
+    // A copied crew brings Roles that are saved with it; until then they are listed beside the saved ones.
+    const roleEntries = React.useMemo(() => {
+        const unsaved = seed?.roles?.filter(({ roleId }) => !roles.entries.some(entry => entry.roleId === roleId)) ?? [];
+        return unsaved.length === 0 ? roles.entries : [...roles.entries, ...buildRoleCatalog({ overrides: {},
+            items: unsaved.map(entry => ({ ...entry, shared: false, viewOnly: false, migratedFromV0_2: false })) })];
+    }, [roles.entries, seed]);
+    const SetupControl = React.useMemo((): CrewRowSetupControl => {
+        const unsavedPresets = seed?.presets;
+        return unsavedPresets?.length ? props => <CrewRowSetupField {...props} unsavedPresets={unsavedPresets} /> : CrewRowSetupField;
+    }, [seed]);
+    const engines = useCrewRowEngines({ scope, roleEntries, unsavedPresets: seed?.presets });
+    React.useEffect(() => {
+        if (crewDraftId && seed) getTempData(crewDraftId);
+    }, [crewDraftId, seed]);
+    const close = () => router.replace(crewSettingsHref(CREWS_COLLECTION_ROOT, serverId));
+    const initial = crewId !== null ? opened?.ok ? asEditorInitial(opened.value) : null
+        : crewDraftId ? seed && { ...seed, saved: null } : NEW_CREW;
+    if (crewDraftId && scope && !seed) return <ItemList testID="settings.crews.detail">
+        <SurfaceStateCard kind="error" title={t('crews.draftUnavailable')} action={{ label: t('common.close'), onPress: close }} />
+    </ItemList>;
+    if (initial) return <CrewEditor initial={initial} api={api} scope={scope} depthLimit={depthLimit} roleEntries={roleEntries}
+        rolesStatus={roles.status}
+        {...engines} SetupControl={SetupControl} createRole={async role => {
+            const result = await roleActions.create(role, execute);
+            if (result.ok) invalidateRoleCatalog();
+            return result;
+        }} onStart={onStart} onShare={scope ? (artifactId, crew) => showDocumentShareSheet({
+            scope, artifactId, kind: 'crew.v1', kindLabel: t('crews.crew'),
+            name: crew.name, description: crew.description, linkPath: crewRoute(artifactId),
+        }) : undefined} onOpenRole={roleId => router.push(roleRoute(roleId) as never)}
+        onOpenListing={source => router.push(buildStoreListingRoute({ type: 'registryItem', kind: 'crew', ...source }) as never)}
+        storeUpdate={storeUpdate}
+        usedBy={crewId !== null ? <CrewUsedBy crewId={crewId} scope={scope} /> : undefined}
+        onCreated={createdId => {
+            if (seed?.roles?.length) invalidateRoleCatalog();
+            router.replace(crewSettingsHref(crewRoute(createdId), serverId));
+        }} onClose={close} />;
+    const failure = opened && !opened.ok ? presentActionExecutionFailure(opened, t('crews.loadFailed')) : null;
+    return <ItemList testID="settings.crews.detail">
+        <SurfaceStateCard kind={failure ? 'error' : 'loading'} testID="settings.crews.detail.state"
+            title={failure?.reason ?? t('common.loading')}
+            action={failure ? { label: t('common.retry'), onPress: retry } : undefined} />
+    </ItemList>;
+}
+
+function asEditorInitial(detail: Extract<Awaited<ReturnType<CrewEditorActions['get']>>, { ok: true }>['value']): CrewEditorInitial {
+    const { crew, ...saved } = detail;
+    return { crew, saved };
+}

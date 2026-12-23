@@ -85,18 +85,29 @@ afterEach(async () => {
     publishAppliedActiveServerSnapshot(initialAppliedServer, initialRuntimeAvailable);
 });
 
-it('opens a qualified plugin page through the window effect with its relaunch location and no copied launch input', async () => {
-    const opened: string[] = [];
+it('opens a qualified plugin page Window with its relaunch location and Back source', async () => {
+    const opened: [string, string | undefined][] = [];
     const staged: unknown[] = [];
     const open = createPluginPageOpenSurfaceHandler({ pages, placements: [placement],
         accountLifetime: captureActiveServerAccountScopeLifetime(),
         navigate: () => { throw new Error('window open must not replace the current route'); },
         stageLaunchInput: value => { staged.push(value); return true; },
-        openWindow: async href => { opened.push(href); return { ok: true }; },
+        openWindow: async (href: string, backHref?: string) => { opened.push([href, backHref]); return { ok: true }; },
     });
-    expect(await open({ destination: binding.destination, presentation: 'window', subPath })).toEqual({ ok: true });
-    expect(opened).toEqual([route]);
+    expect(await open({ destination: binding.destination, presentation: 'window', subPath, backLocation: 'notes' })).toEqual({ ok: true });
+    expect(opened).toEqual([[route, `/plugins/${pluginId}/${localId}/notes`]]);
     expect(staged).toEqual([]);
+});
+
+it('opens a temporary page as an ordinary one when its opener has no Workspace tab', async () => {
+    const pushed: string[] = [];
+    const open = createPluginPageOpenSurfaceHandler({ pages, placements: [placement],
+        accountLifetime: captureActiveServerAccountScopeLifetime(),
+        navigate: href => { pushed.push(href); },
+        stageLaunchInput: () => true,
+    });
+    expect(await open({ destination: binding.destination, presentation: 'temporary', subPath })).toEqual({ ok: true });
+    expect(pushed).toEqual([route]);
 });
 
 async function mountIngress(options: Readonly<{ cold?: boolean; restoreLayout?: boolean; retained?: boolean; initialSubPath?: string }> = {}) {

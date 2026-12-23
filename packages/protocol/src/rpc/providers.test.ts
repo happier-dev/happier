@@ -131,6 +131,7 @@ describe('provider machine RPC contracts', () => {
     const modelLoad = z.discriminatedUnion('action', [
       (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(modelLoadIdentity, { action: z.literal('load') })),
       (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(modelLoadIdentity, { action: z.literal('cancel') })),
+      z.strictObject({ ...identity.shape, action: z.literal('unload'), instanceId: ProviderModelIdSchema }),
     ]);
 
     for (const target of ['draft-2020-12', 'draft-7'] as const) {
@@ -984,6 +985,16 @@ describe('provider machine RPC contracts', () => {
       machineId: 'machine-1', agentTargetKey: 'backend:codex',
       includeTeamCredentialRequestPolicySupport: true,
     });
+    const combinedPickerRequest = {
+      machineId: 'machine-1', agentTargetKey: 'backend:codex',
+      connectedServices: { v: 2 as const, bindingsByServiceId: {} },
+      includeSavedConnections: true as const,
+    };
+    expect(DaemonProviderModelProjectionRequestV1Schema.safeParse(combinedPickerRequest).success).toBe(true);
+    expect(DaemonProviderModelProjectionRequestV1Schema.parse(combinedPickerRequest)).toEqual(combinedPickerRequest);
+    expect(DaemonProviderModelProjectionRequestV1Schema.safeParse({
+      ...combinedPickerRequest, connectedServices: undefined,
+    }).success).toBe(false);
     expect(DaemonProviderModelProjectionRequestV1Schema.safeParse({
       machineId: 'machine-1', agentTargetKey: 'backend:codex',
       includeTeamCredentialRequestPolicySupport: false,
@@ -1021,6 +1032,21 @@ describe('provider machine RPC contracts', () => {
       }],
     } as const;
     expect(DaemonProviderModelProjectionResponseV1Schema.parse(response)).toEqual(response);
+    const combinedResponse = {
+      ...response,
+      combinedProjection: {
+        savedConnections: { status: 'success' as const, groupCount: response.groups.length },
+        managedSources: { status: 'error' as const, error: createProviderErrorV1('provider_catalog_unavailable') },
+      },
+    };
+    expect(DaemonProviderModelProjectionResponseV1Schema.parse(combinedResponse)).toEqual(combinedResponse);
+    expect(DaemonProviderModelProjectionResponseV1Schema.safeParse({
+      ...combinedResponse,
+      combinedProjection: {
+        ...combinedResponse.combinedProjection,
+        savedConnections: { ...combinedResponse.combinedProjection.savedConnections, currentSelectionRecovery: null },
+      },
+    }).success).toBe(false);
     expect(DaemonProviderModelProjectionResponseV1Schema.safeParse({
       ...response,
       groups: [{

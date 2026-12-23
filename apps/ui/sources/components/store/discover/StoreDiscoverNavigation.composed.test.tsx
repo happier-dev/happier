@@ -4,6 +4,8 @@ import { act, flushHookEffects, renderHook, renderScreen, standardCleanup } from
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 
+const officialCatalogUrl = 'https://api.happier.dev/v1/community-index/catalog.json';
+
 /** A real history under the router boundary: push adds an entry, back pops it, setParams edits the current one. */
 const nav = vi.hoisted(() => {
   type Entry = { pathname: string; params: Record<string, string> };
@@ -139,7 +141,7 @@ vi.mock('@/components/appShell/panes/details/detailsPaneAvailability', () => ({
 const { MarketplaceIndexSourceSnapshotV1Schema, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
 const {
   COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, COMMUNITY_INDEX_HTTP_PATH_V1,
-  HAPPIER_COMMUNITY_CATALOG_URL, HAPPIER_COMMUNITY_SOURCE_ID, HAPPIER_PICKS_SOURCE_ID, communityIndexListingUrlV1,
+  HAPPIER_COMMUNITY_SOURCE_ID, HAPPIER_PICKS_SOURCE_ID, communityIndexListingUrlV1,
   freezeRegistryWorkflowV1,
 } = await import('@happier-dev/protocol/registries');
 const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
@@ -236,6 +238,7 @@ async function renderDiscoverWithOneJob(options?: { view: string; focused: boole
   });
   const catalogReads: string[] = [];
   const itemReads: string[] = [];
+  let followingReads = 0;
   const failureProbe = { failing: !allHealthy };
   const homeUrl = `https://store-discover-navigation-${++fixtureSequence}.test`;
   const fixture = await createPlainPromptLibraryCatalogHomeFixture(
@@ -258,10 +261,13 @@ async function renderDiscoverWithOneJob(options?: { view: string; focused: boole
       handleRequest: async path => {
         if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)
           return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } });
-        if (options?.communityFollowing && path === '/v1/community-index/following') return Response.json({ listings: [{
-          sourceId: 'community-following', kind: 'asset', itemId: 'nightly-triage', title: 'Nightly Triage', version: '2',
-          publisher: { name: 'Ana Ruiz', accountId: 'creator-ana' }, assetPackMetadata: { itemType: 'sticker', itemCount: 1 },
-        }] });
+        if (options?.communityFollowing && path === `${COMMUNITY_INDEX_HTTP_PATH_V1}/following`) {
+          followingReads += 1;
+          return Response.json({ listings: [{
+            sourceId: 'community-following', kind: 'asset', itemId: 'nightly-triage', title: 'Nightly Triage', version: '2',
+            publisher: { name: 'Ana Ruiz', accountId: 'creator-ana' }, assetPackMetadata: { itemType: 'sticker', itemCount: 1 },
+          }] });
+        }
         return null;
       },
       handleExternalRequest: async (url) => {
@@ -310,7 +316,7 @@ async function renderDiscoverWithOneJob(options?: { view: string; focused: boole
   </NavigationContext.Provider>;
   const screen = await renderScreen(tree(options?.focused, options?.visible));
   if (options) await waitForHomeGovernance(() => expect(sourcesReady).toBe(true));
-  return { screen, reference, tree, catalogReads, itemReads, failureProbe, fixture };
+  return { screen, reference, tree, catalogReads, itemReads, followingReads: () => followingReads, failureProbe, fixture };
 }
 
 it('holds Discover\'s card places while its curation first arrives: cards, not list rows', async () => {
@@ -370,9 +376,13 @@ it('puts Installed, Updates and every kind on the phone chip row, each one press
   expect((await opens('store.discover.chips.kind.bot')).pathname).toBe('/plugins/bots');
 });
 
-it('mounts Following on Discover and opens its canonical registry listing', async () => {
-  const { screen } = await renderDiscoverWithOneJob({ view: 'discover', focused: true, visible: true, communityFollowing: true });
+it('reads Following once when Discover presents and opens its canonical registry listing', async () => {
+  const { screen, tree, followingReads } = await renderDiscoverWithOneJob({ view: 'discover', focused: true, visible: false, communityFollowing: true });
+  await flushHookEffects();
+  expect(followingReads()).toBe(0);
+  await screen.update(tree(true, true));
   await waitForHomeGovernance(() => expect(screen.findAllByTestId('store.following.row.nightly-triage').length).toBeGreaterThan(0));
+  expect(followingReads()).toBe(1);
   await press(screen, 'store.following.row.nightly-triage');
   expect(nav.top()).toMatchObject({
     pathname: '/plugins',
@@ -387,17 +397,20 @@ it('opens the exact custom Index listing from Following when Cloud has the same 
   const catalogUrl = `${homeUrl}${COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1}`;
   const summary = {
     sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId: 'nightly-triage', kind: 'workflow',
-    version: '2', title: 'Followed triage workflow',
+    version: '2', title: 'Followed triage workflow', publisher: { name: 'Index author', accountId: 'publisher' },
   } as const;
   const customExact = communityIndexListingUrlV1(catalogUrl, summary.itemId, summary.version);
-  const cloudExact = communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, summary.itemId, summary.version);
+  const cloudExact = communityIndexListingUrlV1(officialCatalogUrl, summary.itemId, summary.version);
   const exactReads: string[] = [];
+  const creatorProfile = { profileUrl: 'https://profiles.example.test/@index-author' };
   const listing = (url: string, title: string) => {
     exactReads.push(url);
     const payload = freezeRegistryWorkflowV1({ version: summary.version, definition: { version: 1, inputs: [], defaults: {}, blocks: [{
       kind: 'wait', id: 'notes', document: { text: `${title} instructions`, references: [], attachments: [] },
     }] }, automations: [] });
-    return Response.json({ summary: { ...summary, title }, payload, fetchedAt: 1 });
+    const requestedProfile = new URL(url).searchParams.get('creatorProfile') === '1';
+    return Response.json({ summary: { ...summary, title }, payload, fetchedAt: 1,
+      ...(requestedProfile ? { creatorProfile } : {}) });
   };
   const fixture = await createPlainPromptLibraryCatalogHomeFixture(homeUrl, {
     key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] },
@@ -408,7 +421,8 @@ it('opens the exact custom Index listing from Following when Cloud has the same 
         return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary }] });
       }
       if (path === `${COMMUNITY_INDEX_HTTP_PATH_V1}/following`) return Response.json({ listings: [summary] });
-      if (`${homeUrl}${path}` === customExact) return listing(customExact, 'Custom Index triage');
+      const requested = new URL(path, homeUrl);
+      if (`${requested.origin}${requested.pathname}` === customExact) return listing(requested.href, 'Custom Index triage');
       return null;
     },
     handleExternalRequest: async url => url === cloudExact
@@ -434,9 +448,11 @@ it('opens the exact custom Index listing from Following when Cloud has the same 
   const screen = await renderScreen(<AppPaneProvider><Harness nativeListing /></AppPaneProvider>);
   await press(screen, `store.following.row.${summary.itemId}`);
   await waitForHomeGovernance(() => expect(exactReads.length).toBeGreaterThan(0));
-  expect(exactReads).toContain(customExact);
-  expect(exactReads).not.toContain(cloudExact);
+  const customProfileExact = new URL(customExact);
+  customProfileExact.searchParams.set('creatorProfile', '1');
+  expect(exactReads).toEqual([customProfileExact.href]);
   await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Custom Index triage'));
+  expect(screen.findHostByTestId('store.listing.byline.profile')?.props.accessibilityRole).toBe('link');
 });
 
 it('counts Updates on its chip only after a completed check found some', async () => {
@@ -943,16 +959,15 @@ it('pushes a Discover item as its own listing page where no pane fits, and Back 
   );
 });
 
-it('opens the Store as a main screen: no Back or bar title, its own title row whose search icon opens the field', async () => {
+it('opens the Store as a main screen: no Back or bar title, its own title row, the search field open across the column', async () => {
   const { screen } = await renderDiscoverWithOneJob();
-  await waitForHomeGovernance(() => expect(screen.findAllHostsByTestId('store.discover.search:toggle').length).toBeGreaterThan(0));
+  await waitForHomeGovernance(() => expect(screen.findAllHostsByTestId('store.discover.search').length).toBeGreaterThan(0));
   // The tab bar is a main screen's way around (owner 11-10): no bar, no Back; the page's title row names the Store.
   expect(nav.stackOptions.at(-1)).toMatchObject({ headerShown: false });
   expect(screen.findAllByProps({ testID: 'store.discover.header' })[0]?.props.title).toBe('settingsPlugins.surfaces.storeTitle');
-  // The shared main-screen search (owner 11-13): behind the magnifier like every main page, never open on arrival.
-  expect(screen.findAllHostsByTestId('store.discover.search')).toHaveLength(0);
-  await act(async () => { screen.findAllHostsByTestId('store.discover.search:toggle')[0]!.props.onPress?.(); });
-  expect(screen.findAllHostsByTestId('store.discover.search').length).toBeGreaterThan(0);
+  // The Store's search stands open on arrival (owner 12-19, DESIGN Catalogs §2): no magnifier, nothing to close.
+  expect(screen.findAllHostsByTestId('store.discover.search:toggle')).toHaveLength(0);
+  expect(screen.findAllHostsByTestId('store.discover.search:close')).toHaveLength(0);
 });
 
 it('hands a submitted query to Search and leaves the retained Discover field empty', async () => {
@@ -964,8 +979,6 @@ it('hands a submitted query to Search and leaves the retained Discover field emp
     </PluginSurfaceFocusEligibilityProvider>
   </NavigationContext.Provider>);
   const field = () => screen.findAllHostsByTestId('store.discover.search').find(node => typeof node.props.onChangeText === 'function')!;
-  await waitForHomeGovernance(() => expect(screen.findAllHostsByTestId('store.discover.search:toggle').length).toBeGreaterThan(0));
-  await act(async () => { screen.findAllHostsByTestId('store.discover.search:toggle')[0]!.props.onPress?.(); });
   await waitForHomeGovernance(() => expect(field()).toBeDefined());
   await act(async () => { field().props.onChangeText('goose'); });
   expect(field().props.value).toBe('goose');

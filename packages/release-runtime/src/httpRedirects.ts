@@ -100,6 +100,8 @@ export async function fetchWithCredentialRedirectRefusal(
   fetchImpl: RedirectFetch<RedirectResponse> = (input, init) => globalThis.fetch(input, init),
   privateCredentialHeaderNames?: ReadonlySet<string>,
 ): Promise<RedirectResponse> {
+  const inputRedirect = typeof Request !== 'undefined' && input instanceof Request ? input.redirect : undefined;
+  const rejectRedirect = (init?.redirect ?? inputRedirect) === 'error';
   let currentInput = input;
   let currentInit = { ...init, redirect: CREDENTIAL_REQUEST_REDIRECT_POLICY.redirect };
   // A Request may own a one-shot stream. Retain a clone for a permitted same-origin replay.
@@ -114,6 +116,7 @@ export async function fetchWithCredentialRedirectRefusal(
       try {
         // Browser Fetch hides every manual redirect's destination. The owner-approved
         // browser exception retains this closed refusal; native transports inspect each hop.
+        if (rejectRedirect) assertCredentialRequestRedirectAllowed(response.status, response.type);
         if (response.type === 'opaqueredirect') throw new CredentialRequestRedirectError(response.status);
         if (!REDIRECT_STATUSES.has(response.status)) return response;
         const headers = Object.fromEntries(new Headers(template?.headers ?? currentInit.headers));

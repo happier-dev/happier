@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { resolveSavedSecretSlotBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
+import { readSavedSecretSlotBindingIdAtScopeV1, resolveSavedSecretSlotBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
@@ -83,9 +83,11 @@ export function useProviderConnectionUsageForSource(input: Readonly<{
         secretBindings: bindings, machineId: input.machineId });
     // A loading catalog/declaration is not a replacement credential authority.
     // Do not let its placeholder identity retire another surface's admitted read.
-    const usage = useProviderConnectionUsage({ scope: sources.length > 0 ? scope : null, connectionId: input.connectionId, machineId: input.machineId,
+    const usage = useProviderConnectionUsage({ scope: sources.length > 0 ? scope : null, connectionId: input.connectionId,
         ...authority, active: input.active && sources.length > 0, invoke: refreshProviderConnectionUsage });
     const presentation = presentProviderConnectionUsage({ sources, view: usage.view,
-        isBillingSlotBound: slot => Boolean(input.machineId && resolveSavedSecretSlotBindingIdV1(bindings, input.machineId, slot)) });
+        isBillingSlotBound: slot => (authority.machineId
+            ? resolveSavedSecretSlotBindingIdV1(bindings, authority.machineId, slot)
+            : readSavedSecretSlotBindingIdAtScopeV1(bindings, null, slot)) !== null });
     return { ...usage, presentation, supported: sources.length > 0 };
 }

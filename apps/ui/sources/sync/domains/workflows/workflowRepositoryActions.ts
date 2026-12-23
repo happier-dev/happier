@@ -2,7 +2,7 @@ import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1,
     WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRepositoryDefinitionUpdateResultV1Schema,
 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowDocumentV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { acknowledgeWorkspaceFileWrites } from '@/sync/domains/workspaces/files/workspaceFileAcknowledgements';
@@ -55,7 +55,7 @@ export type RepositoryWorkflowDefinition = Awaited<ReturnType<typeof getReposito
 export async function updateRepositoryWorkflow({ project, workflow, expectedHash, content, ...operation }: Address & Readonly<{
     workflow: string;
     expectedHash: string;
-    content: Readonly<{ yaml: string }> | Readonly<{ definition: WorkflowDefinitionV1 }>;
+    content: Readonly<{ yaml: string }> | Omit<WorkflowDocumentV1, 'kind' | 'version'>;
 }>) {
     const saved = await callWorkflowAction({ ...operation, actionId: 'workflow.definition.update',
         input: WorkflowActionInputSchemasV1['workflow.definition.update'].parse({ workflow, expectedHash, ...content }),

@@ -16,8 +16,9 @@ import { mayInjectResourceContextInTx } from '@/app/session/access/sessionContex
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from '@/app/session/access/sessionRecipients';
 import { isPublicSessionShareActive } from '@/app/share/publicSessionSharePublication';
 import { resolveResourceGrantAccessFromFacts } from '@/app/teams/resourceGrantAccess';
-import { discussionParticipantCanAnswerV1, DiscussionMessageAddressingV1Schema, type DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/participants';
+import { discussionParticipantCanAnswerV1, type DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/participants';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
+import { StoredDiscussionMessageAddressingSchema, type StoredDiscussionMessageAddressing } from '@/app/discussions/discussionMessageAddressingStorage';
 import { DiscussionProducerV1StoredSchema } from '@happier-dev/protocol/discussions/content';
 import { hasExactCurrentPublisherAuthorityInTx } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
 import type { CurrentSessionPublisherAuthority } from '@/app/presence/sessionPublisherPresence';
@@ -177,6 +178,8 @@ async function writeOriginal(tx: Tx, original: Original, progress: SessionMessag
         || progress.disposition === 'return_pending' && original.progress.disposition !== 'return_pending'
         || workflowPublicationChanged) {
         afterTx(tx, async () => {
+            // Held `?wait=settled` reads re-read this custody once its outcome settles.
+            if (outcomeChanged) eventRouter.announceSessionInputReplyChange({ sessionId: original.sessionId, localId: original.localId });
             try {
                 const session = await db.session.findUnique({ where: { id: original.sessionId }, select: { accountId: true } });
                 if (session) {
@@ -331,16 +334,15 @@ export async function createSessionInputReplyProgressInTx(tx: Tx, params: Readon
     }
     if (params.reply.discussion) {
         if ((params.reply.workflow ? params.reply.mode !== 'wait' : params.reply.mode !== 'return')
-            || params.requestSessionId !== undefined && params.reply.discussion.participantSessionId !== params.requestSessionId
-            || !await isDiscussionReplyDestinationCurrentInTx(tx, {
+            || params.requestSessionId !== undefined && params.reply.discussion.participantSessionId !== params.requestSessionId) return null;
+        const destination = await readDiscussionReplyDestinationAdmissionInTx(tx, {
             accountId: params.accountId, discussion: params.reply.discussion, workflow: params.reply.workflow,
-        })) return null;
+        }, false);
+        if (!destination) return null;
         // The accepted Workflow chooses its executing leaf; the original
         // message's producer is not that leaf's causal admission authority.
-        if (params.reply.workflow) return { v: 1, ...params.reply, disposition: 'observing' };
-        const question = await tx.discussionMessage.findUnique({ where: { id: params.reply.discussion.messageId }, select: { producerV1: true } });
-        if (!isDiscussionQuestionProducerMatchingSourceSession(question?.producerV1 ?? null, params.reply.sourceSession)) return null;
-        return { v: 1, ...params.reply, disposition: 'return_pending' };
+        if (!params.reply.workflow && !isDiscussionQuestionProducerMatchingSourceSession(destination.producerV1, params.reply.sourceSession)) return null;
+        return { v: 1, ...params.reply, disposition: destination.disposition };
     }
     if (!params.reply.sourceSession) return params.reply.mode === 'wait' ? { v: 1, ...params.reply, disposition: 'observing' } : null;
     const sourceInput = params.reply.sourceSession.sourceInputId ? await tx.sessionMessage.findUnique({ where: { sessionId_localId: {
@@ -412,19 +414,17 @@ async function readWorkflowReplyInvocationInTx(tx: Tx, accountId: string, workfl
         run: { accountId, workflowAcceptedSnapshotEnvelope: { not: null } } }, select: { attempt: true, lifecycle: true } });
 }
 
-/** Shared message-level admission check for single-item and batched Discussion reply checks. */
-function isDiscussionQuestionAddressedToParticipant(
-    question: Readonly<{ seq: number; addressingV1: unknown }>,
+/** Consume the original audience and distinguish optional context from answer custody. */
+function readDiscussionQuestionReplyDisposition(
+    snapshot: StoredDiscussionMessageAddressing,
     discussion: DiscussionAddressingV1,
     answerPolicy: string,
-): boolean {
-    if (question.seq !== discussion.throughSeq) return false;
-    const snapshot = DiscussionMessageAddressingV1Schema.safeParse(question.addressingV1);
-    return snapshot.success
-        && snapshot.data.throughSeq === discussion.throughSeq
-        && snapshot.data.participantSessionIds.includes(discussion.participantSessionId)
-        && (!snapshot.data.watcherSessionIds?.includes(discussion.participantSessionId)
-            || answerPolicy === 'watches_and_speaks_up');
+): 'return_pending' | 'observing' | null {
+    const { participantSessionId } = discussion;
+    if (snapshot.throughSeq !== discussion.throughSeq || !snapshot.participantSessionIds.includes(participantSessionId)) return null;
+    if (snapshot.informationalSessionIds?.includes(participantSessionId)) return 'observing';
+    return snapshot.watcherSessionIds?.includes(participantSessionId) && answerPolicy !== 'watches_and_speaks_up'
+        ? null : 'return_pending';
 }
 
 /** Shared producer attribution check for non-workflow Discussion return admission. */
@@ -566,7 +566,7 @@ export function createPreparedDiscussionInputReplyProgress(
             id: string;
             discussionId: string;
             seq: number;
-            addressingV1: unknown;
+            addressingV1: StoredDiscussionMessageAddressing;
             producerV1: unknown;
         }>;
     }>,
@@ -576,26 +576,29 @@ export function createPreparedDiscussionInputReplyProgress(
     const answerPolicy = prepared.participantAnswerPolicyByDiscussionId.get(discussion.discussionId);
     if (answerPolicy === undefined) return null;
     if (params.question.id !== discussion.messageId || params.question.discussionId !== discussion.discussionId) return null;
-    if (!isDiscussionQuestionAddressedToParticipant(params.question, discussion, answerPolicy)) return null;
-    if (!isDiscussionQuestionProducerMatchingSourceSession(params.question.producerV1, params.reply.sourceSession)) return null;
-    return { v: 1, ...params.reply, disposition: 'return_pending' };
+    if (params.question.seq !== discussion.throughSeq) return null;
+    const disposition = readDiscussionQuestionReplyDisposition(params.question.addressingV1, discussion, answerPolicy);
+    if (!disposition || !isDiscussionQuestionProducerMatchingSourceSession(params.question.producerV1, params.reply.sourceSession)) return null;
+    return { v: 1, ...params.reply, disposition };
 }
 
 /** Ordinary asks consume the addressed snapshot; accepted Workflow leaves consume their existing invocation authority. */
 export async function isDiscussionReplyDestinationCurrentInTx(tx: Tx, params: Readonly<{
     accountId: string; discussion: DiscussionAddressingV1; authentication?: SessionAccessAuthentication; workflow?: SessionInputWorkflowV2;
 }>): Promise<boolean> {
-    return isDiscussionReplyDestinationAdmittedInTx(tx, params, false);
+    return await readDiscussionReplyDestinationAdmissionInTx(tx, params, false) !== null;
 }
 
 /** Retained original reads preserve custody; only write admission requires a live participant Session. */
-async function isDiscussionReplyDestinationAdmittedInTx(tx: Tx, params: Readonly<{
+async function readDiscussionReplyDestinationAdmissionInTx(tx: Tx, params: Readonly<{
     accountId: string; discussion: DiscussionAddressingV1; authentication?: SessionAccessAuthentication; workflow?: SessionInputWorkflowV2;
-}>, readRetainedCustody: boolean): Promise<boolean> {
+}>, readRetainedCustody: boolean): Promise<Readonly<{
+    disposition: 'return_pending' | 'observing'; producerV1: unknown;
+}> | null> {
     const { discussion } = params;
     const authentication = params.authentication ?? backgroundDeliveryAuthentication();
     const question = await tx.discussionMessage.findFirst({ where: { id: discussion.messageId, discussionId: discussion.discussionId },
-        select: { seq: true, addressingV1: true } });
+        select: { seq: true, addressingV1: true, producerV1: true } });
     const participant = await tx.discussionParticipant.findUnique({ where: { discussionId_sessionId: {
         discussionId: discussion.discussionId, sessionId: discussion.participantSessionId,
     } }, select: { answerPolicy: true, removedAt: true, session: { select: { accountId: true, archivedAt: true, originKind: true, originRunId: true } } } });
@@ -605,18 +608,20 @@ async function isDiscussionReplyDestinationAdmittedInTx(tx: Tx, params: Readonly
     const session = participant?.session ?? (params.workflow ? await tx.session.findUnique({ where: { id: discussion.participantSessionId },
         select: { accountId: true, archivedAt: true, originKind: true, originRunId: true } }) : null);
     if (!question || question.seq !== discussion.throughSeq
-        || (params.workflow ? !workflowInvocation
-            : !participant || !isDiscussionQuestionAddressedToParticipant(question, discussion, participant.answerPolicy))
         || participant && (participant.removedAt !== null
             || !discussionParticipantCanAnswerV1(participant.answerPolicy))
         // A removed selected Session is not an implicit Workflow leaf. The
         // native birth owner already binds legitimate implicit leaves to this Run.
         || !participant && params.workflow && (session?.originKind !== 'run_step' || session.originRunId !== params.workflow.runId)
         || session?.accountId !== params.accountId || !readRetainedCustody && session.archivedAt !== null
-        || !resource || resource.archivedAt !== null || !context?.keyReadiness || context.access.level === 'view') return false;
-    return (await mayInjectResourceContextInTx(tx, { configuringAccountId: params.accountId, authentication,
+        || !resource || resource.archivedAt !== null || !context?.keyReadiness || context.access.level === 'view') return null;
+    const addressing = params.workflow ? null : StoredDiscussionMessageAddressingSchema.safeParse(question.addressingV1);
+    const disposition = params.workflow ? (workflowInvocation ? 'observing' : null)
+        : participant && addressing?.success && readDiscussionQuestionReplyDisposition(addressing.data, discussion, participant.answerPolicy);
+    if (!disposition || !(await mayInjectResourceContextInTx(tx, { configuringAccountId: params.accountId, authentication,
         source: { kind: 'resource', resourceId: discussion.discussionId, adapter: discussionContextStorageAdapter },
-        destination: { kind: 'session', sessionId: discussion.participantSessionId } })).ok;
+        destination: { kind: 'session', sessionId: discussion.participantSessionId } })).ok) return null;
+    return { disposition, producerV1: question.producerV1 };
 }
 
 /** Only protected original custody can classify a Discussion publication as an informational return. */
@@ -824,6 +829,16 @@ export async function readSessionMessageReplyInTx(tx: Tx, params: Readonly<{
     return (await readSessionMessageRepliesInTx(tx, { ...params, requests: [params] }))[0]!.reply;
 }
 
+/** A held `?wait=settled` read admits Session access once and re-reads custody with that admitted access. */
+export async function admitSessionMessageReplyReadInTx(tx: Tx, params: Readonly<{
+    accountId: string; sessionId: string; localId: string; authentication: SessionAccessAuthentication;
+}>): Promise<Readonly<{ reply: SessionMessageReplyReadResultV1; reread: (tx: Tx) => Promise<SessionMessageReplyReadResultV1> }>> {
+    const replyParams = { ...params, requests: [params] };
+    const access = await resolveEffectiveSessionAccessForSessionsInTx(tx, { ...params, sessionIds: [params.sessionId] });
+    const read = async (reader: Tx) => (await readSessionMessageRepliesWithAccessInTx(reader, replyParams, access))[0]!.reply;
+    return { reply: await read(tx), reread: read };
+}
+
 type ReplyReadParams = Readonly<{
     accountId: string; requests: readonly ReplyKey[]; authentication: SessionAccessAuthentication;
     /** Recovery additionally requires original-input custody; Machine admission stays with its caller. */
@@ -906,8 +921,8 @@ async function readSessionMessageRepliesWithAccessInTx(tx: Tx, params: ReplyRead
         let current = currentness.get(sourceKey);
         if (!current) {
             current = retainedWorkflowCustody && progress.discussion
-                ? isDiscussionReplyDestinationAdmittedInTx(tx, { accountId: params.accountId,
-                    discussion: progress.discussion, workflow: progress.workflow }, true)
+                ? readDiscussionReplyDestinationAdmissionInTx(tx, { accountId: params.accountId,
+                    discussion: progress.discussion, workflow: progress.workflow }, true).then(Boolean)
                 : isSessionInputReplySourceCurrentInTx(tx, params.accountId, progress, params.authentication,
                     { requesterAccountId: original.requesterAccountId, sessionId: original.sessionId });
             currentness.set(sourceKey, current);
@@ -1168,12 +1183,20 @@ export async function fulfillSessionInputReplyPublicationInTx(tx: Tx, params: Re
     return true;
 }
 
+/** An informational Canvas input can run without acquiring answer custody. */
+function settleDiscussionWatchProgress(progress: SessionMessageReplyProgressV1, answerPolicy?: string): SessionMessageReplyProgressV1 {
+    if (!progress.discussion) return progress;
+    const informational = progress.mode === 'return' && progress.disposition === 'observing';
+    const ordinaryWatch = progress.disposition === 'return_pending' && answerPolicy === 'watches_and_speaks_up';
+    return informational || ordinaryWatch ? { ...progress, disposition: 'released' } : progress;
+}
+
 /** Watch consideration settles privately; an explicit committed reply is already `returned`. */
 async function releaseDiscussionWatchReturnInTx(tx: Tx, progress: SessionMessageReplyProgressV1): Promise<SessionMessageReplyProgressV1> {
-    if (!progress.discussion || progress.disposition !== 'return_pending') return progress;
+    if (!progress.discussion || progress.disposition !== 'return_pending') return settleDiscussionWatchProgress(progress);
     const participant = await tx.discussionParticipant.findUnique({ where: { discussionId_sessionId: {
         discussionId: progress.discussion.discussionId, sessionId: progress.discussion.participantSessionId } }, select: { answerPolicy: true } });
-    return participant?.answerPolicy === 'watches_and_speaks_up' ? { ...progress, disposition: 'released' } : progress;
+    return settleDiscussionWatchProgress(progress, participant?.answerPolicy);
 }
 
 /** Runs inside the canonical turn transaction: exact inputs, exact final, no latest-text inference. */
@@ -1255,9 +1278,11 @@ export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Reado
                 : turn.status === 'cancelled' ? { kind: 'cancelled', ...(final ? { result: { sessionId: turn.sessionId, messageId: final.id } } : {}) }
                 : final ? { kind: 'answer', result: { sessionId: turn.sessionId, messageId: final.id } } : { kind: 'terminal_no_result' } };
         }
-        if (terminal && progress.discussion && progress.disposition === 'return_pending') {
-            const policy = watchParticipantPolicies.get(JSON.stringify([progress.discussion.discussionId, progress.discussion.participantSessionId]));
-            if (policy === 'watches_and_speaks_up') progress = { ...progress, disposition: 'released' };
+        if (terminal && progress.discussion) {
+            const policy = progress.disposition === 'return_pending'
+                ? watchParticipantPolicies.get(JSON.stringify([progress.discussion.discussionId, progress.discussion.participantSessionId]))
+                : undefined;
+            progress = settleDiscussionWatchProgress(progress, policy);
         }
         await writeOriginal(tx, original, progress);
     }
@@ -1307,6 +1332,6 @@ export async function releaseSessionMessageReplySourceTurnInTx(tx: Tx, params: R
 export async function settleUnacceptedSessionInputReplyInTx(tx: Tx, sessionId: string, localId: string, kind: 'cancelled' | 'failed', runtimeIssueV1?: SessionRuntimeIssueV1): Promise<void> {
     const original = await readOriginal(tx, sessionId, localId);
     if (!original?.progress || original.progress.acceptedTurnId || original.progress.outcome) return;
-    await writeOriginal(tx, original, { ...original.progress, outcome: kind === 'failed' && runtimeIssueV1
-        ? { kind, runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(runtimeIssueV1) } : { kind } });
+    await writeOriginal(tx, original, settleDiscussionWatchProgress({ ...original.progress, outcome: kind === 'failed' && runtimeIssueV1
+        ? { kind, runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(runtimeIssueV1) } : { kind } }));
 }

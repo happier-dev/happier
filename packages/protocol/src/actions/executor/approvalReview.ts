@@ -3,12 +3,13 @@ import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { ACTION_INVOKE_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import type { ActionExecutorContext } from './types.js';
-import { isPresentUserHostInvocation, isHomeAdmittedPresentUserHostInvocation, pluginActionInvokeConfirmationMismatchV1 } from '../invocationAuthority.js';
+import { isPresentUserHostInvocation, isHomeAdmittedPresentUserHostInvocation, pluginActionInvokeConfirmationMismatchV1, readHomeDeliveredContextV1 } from '../invocationAuthority.js';
 import { readExternalActionBindingAuthority } from '../externalActionBindingAuthority.js';
 import { isDeploymentActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
 import { isProjectFiniteActionIdV1 } from '../projectActionIdsV1.js';
 import { admitDeploymentHomeInputV1 } from './deploymentHomeAdmission.js';
 import { getActionSpec } from '../actionSpecs.js';
+import type { ApprovalRequest } from '../../approvals/approvalRequestV1.js';
 
 /** Bind a host's completed Confirm to the captured Account, target and normalized intent. */
 export function bindPresentUserActionConfirmationV1(actionId: ActionId, input: unknown, context: ActionExecutorContext,
@@ -58,6 +59,8 @@ export function recordPresentUserApprovalV1(args: Readonly<{
 
 // Confirmation belongs to one invocation. Weak membership retains no completed operation or timer.
 const consumedConfirmations = new WeakSet<object>();
+// A delivered approval arrives by id. One approval carries out one change, so a second arrival is refused.
+const consumedDeliveredApprovals = new Set<string>();
 
 /** Comparison categories only: never include either compared value. */
 const currentIntentMismatchFields = ['account', 'binding', 'fingerprint_source', 'version', 'surface', 'child_proof'] as const;
@@ -99,13 +102,39 @@ function confirmationMismatch(actionId: ActionId, input: unknown, context: Actio
 
 /** Consume the host's completed confirmation for this exact normalized invocation. */
 export function admitPresentUserConfirmationV1(actionId: ActionId, input: unknown,
-  context: ActionExecutorContext): NonNullable<ActionExecutorContext['presentUserApproval']> | null {
+  invocation: ActionExecutorContext): NonNullable<ActionExecutorContext['presentUserApproval']> | null {
+  const context = isHomeAdmittedPresentUserHostInvocation(invocation, actionId) ? readHomeDeliveredContextV1(invocation) : invocation;
   if ((!isPresentUserHostInvocation({ ...context, externalActionExecutionAuthorization: undefined })
       && !isStandaloneTerminalCliConfirmation(context))
     || context.actionCaller?.kind !== 'host' || confirmationMismatch(actionId, input, context)) return null;
   consumedConfirmations.add(context.presentUserConfirmation!);
   return recordPresentUserApprovalV1({ actionId, input, requestId: context.actionRequestId!,
     requestSurface: context.surface, decidingAccountId: context.runtimeAccountId, decidedAtMs: Date.now() });
+}
+
+/**
+ * Recognise a Session delivery as the approved request its host is running. The
+ * record holds the one decision; `executing` is its host's single claim.
+ */
+export function admitDeliveredApprovalV1(actionId: ActionId, input: unknown, context: ActionExecutorContext,
+  request: ApprovalRequest | null, isThisHome: (serverId: string) => boolean): NonNullable<ActionExecutorContext['presentUserApproval']> | null {
+  if (request?.v !== 2 || request.actionId !== actionId || request.status !== 'executing' || request.requesterConfirmation
+    || request.decision?.kind !== 'approve' || request.decision.authority !== 'present_user') return null;
+  const { deliveredApprovalArtifactId: artifactId, actionCaller: caller } = context;
+  if (!artifactId || consumedDeliveredApprovals.has(artifactId)) return null;
+  const origin = request.executionOriginV1;
+  if (origin.caller.kind !== 'session' || caller?.kind !== 'session' || origin.caller.sessionId !== caller.sessionId
+    || !context.actionRequestId || origin.requestId !== context.actionRequestId
+    || !context.runtimeAccountId || origin.accountId !== context.runtimeAccountId
+    || !isThisHome(origin.serverIdentityId ?? origin.serverId)
+    || !origin.sessionId || origin.sessionId !== context.rpcSessionAuthorization?.sessionId) return null;
+  const approved = getActionSpec(actionId).inputSchema.safeParse(request.actionArgs);
+  if (!approved.success || computeActionInputApprovalDigestV1(actionId, approved.data)
+    !== computeActionInputApprovalDigestV1(actionId, input)) return null;
+  consumedDeliveredApprovals.add(artifactId);
+  return recordPresentUserApprovalV1({ artifactId, actionId, input,
+    requestId: origin.requestId, requestSurface: origin.surface, decidingAccountId: request.decision.decidingAccountId ?? origin.accountId,
+    decidedAtMs: request.decision.decidedAtMs });
 }
 
 /** The target gate consumes only this Account relay's exact already-confirmed wrapper. */

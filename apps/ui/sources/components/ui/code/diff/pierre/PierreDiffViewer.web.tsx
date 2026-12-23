@@ -1,3 +1,5 @@
+import { INTRA_LINE_WORD_DIFF_LIMITS } from '../useIntraLineWordDiffConfig';
+import { CODE_HIGHLIGHTING_LIMITS } from '@/components/ui/code/highlighting/evaluateCodeHighlightingBudget';
 import { useEffectiveDiffPresentation } from '../diffPresentationStyle';
 import { DiffHunkRowTextInsetContext } from '../hunks/DiffHunkRow';
 import { DiffFindOpenedFoldRow } from '../DiffFindOpenedFoldRow';
@@ -632,26 +634,17 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         '--happier-find-current-foreground': theme.colors.find.matchCurrentForeground,
     }), [theme]);
 
-    const tokenizeMaxLineLengthSetting = useSetting('filesDiffTokenizationMaxLineLength');
     const intraLineDiffEnabledSetting = useSetting('filesDiffIntraLineWordDiffEnabled');
-    const intraLineDiffMaxPatchLinesSetting = useSetting('filesDiffIntraLineWordDiffMaxPatchLines');
-    const intraLineDiffMaxLineLengthSetting = useSetting('filesDiffIntraLineWordDiffMaxLineLength');
     // The one split rule (`diffPresentationStyle`): the preference, drawn unified where the
     // enclosing Details group is too narrow for two readable sides.
     const effectiveDiffPresentation = useEffectiveDiffPresentation();
 
-    const tokenizeMaxLineLength = typeof tokenizeMaxLineLengthSetting === 'number'
-        ? tokenizeMaxLineLengthSetting
-        : (settingsDefaults.filesDiffTokenizationMaxLineLength as number);
+    const tokenizeMaxLineLength = CODE_HIGHLIGHTING_LIMITS.maxLineLength;
     const intraLineDiffEnabled = typeof intraLineDiffEnabledSetting === 'boolean'
         ? intraLineDiffEnabledSetting
         : (settingsDefaults.filesDiffIntraLineWordDiffEnabled as boolean);
-    const intraLineDiffMaxPatchLines = typeof intraLineDiffMaxPatchLinesSetting === 'number'
-        ? intraLineDiffMaxPatchLinesSetting
-        : (settingsDefaults.filesDiffIntraLineWordDiffMaxPatchLines as number);
-    const intraLineDiffMaxLineLength = typeof intraLineDiffMaxLineLengthSetting === 'number'
-        ? intraLineDiffMaxLineLengthSetting
-        : (settingsDefaults.filesDiffIntraLineWordDiffMaxLineLength as number);
+    const intraLineDiffMaxPatchLines = INTRA_LINE_WORD_DIFF_LIMITS.maxLines;
+    const intraLineDiffMaxLineLength = INTRA_LINE_WORD_DIFF_LIMITS.maxLineLength;
     const diffStyle = props.presentationStyleOverride === 'unified' || props.presentationStyleOverride === 'split'
         ? props.presentationStyleOverride
         : effectiveDiffPresentation.style;

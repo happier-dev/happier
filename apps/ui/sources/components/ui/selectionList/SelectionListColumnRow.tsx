@@ -34,7 +34,7 @@
  */
 
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { ITEM_GROUP_COLUMN_GAP_PX } from '@/components/ui/lists/itemGroupColumnLayout';
@@ -48,7 +48,6 @@ import {
 } from './_constants';
 import { SelectionListA11yPatternContext } from './SelectionListA11yPatternContext';
 import { SelectionListOptionPresentationContext } from './SelectionListOptionPresentationContext';
-import { SelectionListScrollOffsetFrame } from './SelectionListScrollOffsetFrame';
 
 const stylesheet = StyleSheet.create(() => ({
     row: {
@@ -152,21 +151,19 @@ export function SelectionListColumnRow(props: Readonly<{
     });
     const pattern = React.useContext(SelectionListA11yPatternContext);
     const columnCount = Math.max(1, Math.floor(props.columnCount));
-    const cellFrame = (cell: React.ReactNode, index: number, style: React.ComponentProps<typeof SelectionListScrollOffsetFrame>['style']) => {
+    const cellFrame = (cell: React.ReactNode, index: number, style: StyleProp<ViewStyle>) => {
         const rowAria = props.rowIndex === undefined
             ? null
             : buildSelectionListRowA11yProps({ pattern, rowIndex: props.rowIndex + index });
         return (
-            <SelectionListScrollOffsetFrame
+            <View
                 key={`cell-${index}`}
                 style={style}
+                {...(rowAria === null ? {} : { 'aria-rowindex': rowAria['aria-rowindex'] })}
                 role={rowAria === null ? 'presentation' : rowAria.role}
-                {...(rowAria === null
-                    ? {}
-                    : { ariaProps: { 'aria-rowindex': rowAria['aria-rowindex'] } })}
             >
                 {cell}
-            </SelectionListScrollOffsetFrame>
+            </View>
         );
     };
     if (isTile) {
@@ -176,7 +173,7 @@ export function SelectionListColumnRow(props: Readonly<{
             .flatMap(block => Array.from({ length: Math.ceil(block.length / columnCount) },
                 (_, row) => block.slice(row * columnCount, row * columnCount + columnCount)));
         return (
-            <SelectionListScrollOffsetFrame
+            <View
                 style={[styles.tileRows, rowGapPx === undefined ? null : { marginTop: rowGapPx }]}
                 role={pattern === 'grid' ? undefined : 'presentation'}
             >
@@ -188,11 +185,11 @@ export function SelectionListColumnRow(props: Readonly<{
                         ))}
                     </View>
                 ))}
-            </SelectionListScrollOffsetFrame>
+            </View>
         );
     }
     return (
-        <SelectionListScrollOffsetFrame
+        <View
             style={[
                 styles.row,
                 { columnGap: gapPx },
@@ -209,7 +206,7 @@ export function SelectionListColumnRow(props: Readonly<{
                     {props.children.flatMap((cell, index) => index % columnCount !== column ? [] : [cellFrame(cell, index, null)])}
                 </View>
             ))}
-        </SelectionListScrollOffsetFrame>
+        </View>
     );
 }
 

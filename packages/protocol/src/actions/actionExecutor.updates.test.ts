@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ActionIdSchema } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
-import { isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
+import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 
 describe('Updates Action parity', () => {
@@ -36,7 +36,8 @@ describe('Updates Action parity', () => {
     const settings = ActionsSettingsV1Schema.parse({ v: 1 });
     for (const rawId of ['machines.cli.update', 'updates.batch.start']) {
       const id = ActionIdSchema.parse(rawId);
-      expect(isApprovalRequiredByActionsSettings(id, settings, { surface: 'ui', authority: 'present_user' })).toBe(true);
+      expect(resolveActionApprovalRouting({ actionId: id, spec: getActionSpec(id), settings,
+        context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } })).toMatchObject({ required: false, uiConfirmationRequired: true });
     }
   });
 

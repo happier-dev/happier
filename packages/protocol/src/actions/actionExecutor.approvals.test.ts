@@ -36,6 +36,7 @@ import { createWidgetDefinitionArtifactPortV1 } from '../widgets/widgetDefinitio
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
 import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from './externalActionExecutionAuthorization.js';
 import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
+import { AccountRecipientKeyUnavailableError } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { MachineServiceLogsResourceContinuationV1Schema } from '../daemon/machineServiceLogsResource.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import { createDeploymentApprovalScopeResolverV1 } from '../deployments/deploymentApprovalScopeV1.js';
@@ -117,8 +118,8 @@ it.each([
     return { results: [{ kind: 'admitted', automationId: 'actor-automation', triggerId: 'actor-trigger', runId: 'actor-run' }] };
   } });
   const executor = createExecutor({ approvalsGet: async () => stored, approvalsCreate: unused,
-    approvalsUpdate: async ({ request }) => {
-      const transition = decideApprovalRequestTransition(stored, request);
+    approvalsUpdate: async ({ request, expectedStatus }) => {
+      const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
       if (!transition.ok) return transition;
       stored = ApprovalRequestV2Schema.parse(request);
       return { ok: true };
@@ -230,8 +231,8 @@ it.each([
     return { results: [{ kind: 'admitted', automationId: 'actor-automation', triggerId: 'actor-trigger', runId: 'actor-run' }] };
   } });
   const executor = createExecutor({ approvalsGet: async () => stored, approvalsCreate: unused,
-    approvalsUpdate: async ({ request }) => {
-      const transition = decideApprovalRequestTransition(stored, request);
+    approvalsUpdate: async ({ request, expectedStatus }) => {
+      const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
       if (!transition.ok) return transition;
       stored = ApprovalRequestV2Schema.parse(request);
       return { ok: true };
@@ -310,8 +311,8 @@ it.each([
     consentFor: { automationId: selected.automationId, triggerId: selected.triggerId },
     consentedWorkflowRevision: selected.workflowRevision }));
   const pluginsDevLoopAction = vi.fn<NonNullable<ActionExecutorDeps['pluginsDevLoopAction']>>();
-  const executor = createExecutor({ approvalsGet: async () => stored, approvalsUpdate: async ({ request }) => {
-    const transition = decideApprovalRequestTransition(stored, request);
+  const executor = createExecutor({ approvalsGet: async () => stored, approvalsUpdate: async ({ request, expectedStatus }) => {
+    const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
     if (!transition.ok) return transition;
     stored = ApprovalRequestV2Schema.parse(request);
     return { ok: true };
@@ -365,8 +366,8 @@ it('lets a person-selected Approval Profile delegate shared-check Skip without d
       sessionId: 'legacy-row-session', rows: [{ actionId: 'approval.request.decide', audience: 'agent', mode: 'allowed' }],
     } : null,
     approvalsGet: async () => stored,
-    approvalsUpdate: async ({ request }) => {
-      const transition = decideApprovalRequestTransition(stored, request);
+    approvalsUpdate: async ({ request, expectedStatus }) => {
+      const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
       if (!transition.ok) return transition;
       stored = ApprovalRequestV2Schema.parse(request);
       return { ok: true };
@@ -401,8 +402,8 @@ it('retains Voice attribution when a human approves a request with automatic che
   });
   const executor = createExecutor({
     approvalsGet: async () => stored,
-    approvalsUpdate: async ({ request }) => {
-      const transition = decideApprovalRequestTransition(stored, request);
+    approvalsUpdate: async ({ request, expectedStatus }) => {
+      const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
       if (!transition.ok) return transition;
       stored = ApprovalRequestV2Schema.parse(request);
       return { ok: true };
@@ -434,8 +435,8 @@ it('retains qualified contributed identity when an approved automatic check sett
   let effects = 0;
   const executor = createExecutor({
     approvalsGet: async () => stored,
-    approvalsUpdate: async ({ request }) => {
-      const transition = decideApprovalRequestTransition(stored, request);
+    approvalsUpdate: async ({ request, expectedStatus }) => {
+      const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
       if (!transition.ok) return transition;
       stored = ApprovalRequestV2Schema.parse(request);
       return { ok: true };
@@ -511,8 +512,8 @@ it.each(['approve', 'cancel', 'reject', 'replay', 'settle'] as const)('keeps ret
   const approvalRequestOutcomePublication = vi.fn<NonNullable<ActionExecutorDeps['approvalRequestOutcomePublication']>>();
   const sessionSendMessage = vi.fn<NonNullable<ActionExecutorDeps['sessionSendMessage']>>();
   const executor = createExecutor({ deploymentAction, approvalRequestOutcomePublication, sessionSendMessage, approvalsGet: async () => row,
-    approvalsUpdate: async ({ request }) => {
-      const transition = decideApprovalRequestTransition(row, request);
+    approvalsUpdate: async ({ request, expectedStatus }) => {
+      const transition = decideApprovalRequestTransition(row, request, { expectedStatus });
       if (!transition.ok) return transition;
       row = StoredApprovalRequestSchema.parse(request);
       return { ok: true };
@@ -767,9 +768,9 @@ describe('Environment binding pending-input hold', () => {
       readActionsSettings: () => settings,
       approvalsCreate: async ({ request: value }) => { request = value; return { artifactId: 'binding-choice' }; },
       approvalsGet: async () => request,
-      approvalsUpdate: async ({ request: next }) => {
+      approvalsUpdate: async ({ request: next, expectedStatus }) => {
         if (!request) throw new Error('Expected pending approval');
-        const transition = decideApprovalRequestTransition(request, next);
+        const transition = decideApprovalRequestTransition(request, next, { expectedStatus });
         if (!transition.ok) return transition;
         request = ApprovalRequestV2Schema.parse(next);
         return { ok: true };
@@ -871,11 +872,14 @@ describe('Machine reboot approval review', () => {
 });
 
 function sharedRequesterContext(actionId: ApprovalRequest['actionId'], input: unknown,
-  attribution?: Pick<ActionExecutorContext, 'actionRequestAttributionV1'>): ActionExecutorContext {
+  attribution?: Pick<ActionExecutorContext, 'actionRequestAttributionV1'>, externalSender = false): ActionExecutorContext {
   const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39));
   const caller = { kind: 'session' as const, sessionId: 's1', starterDepth: 0, turnDepth: 0 };
   const target = { kind: 'session' as const, sessionId: 's1' };
-  const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const };
+  const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const,
+    ...(externalSender ? { sourceAuthority: { kind: 'mediatedExternal' as const, mediatorPluginId: 'happier.channels',
+      sourceRef: 'channels:binding:binding-1', sourceRevisionOrEpoch: '4:7', admittedPermissionCeiling: 'yolo' as const,
+      remoteApprovalMaxScope: 'session' as const } } : {}) };
   const actionRequestAttributionV1 = attribution ? attribution.actionRequestAttributionV1 : {
     requestRef: 'bob-input', requester: { serverId: 'server-1', accountId: 'bob' },
     persona: { serverId: 'server-1', sessionId: 's1' }, origin: null,
@@ -975,9 +979,9 @@ describe('createActionExecutor (approvals)', () => {
         }),
         approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId }; },
         approvalsGet: async () => stored ?? null,
-        approvalsUpdate: async ({ request }) => {
+        approvalsUpdate: async ({ request, expectedStatus }) => {
           if (!stored) throw new Error('Missing Environment Ask');
-          const transition = decideApprovalRequestTransition(stored, request);
+          const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
           if (!transition.ok) return transition;
           stored = ApprovalRequestV2Schema.parse(request);
           return { ok: true };
@@ -1055,9 +1059,9 @@ describe('createActionExecutor (approvals)', () => {
     const executor = createExecutor({
       approvalsCreate: async ({ request }) => { stored = ApprovalRequestSchema.parse(request); return { artifactId: 'unsafe-detached-logs' }; },
       approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (!stored) throw new Error('Missing logs approval');
-        const transition = decideApprovalRequestTransition(stored, request);
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestSchema.parse(request);
         coordinator.notifyApprovalUpdated({ artifactId: 'unsafe-detached-logs', request: stored });
@@ -1136,9 +1140,9 @@ describe('createActionExecutor (approvals)', () => {
       const executor = createExecutor({
         approvalsCreate: async ({ request }) => { stored = ApprovalRequestSchema.parse(request); return { artifactId: 'logs-approval' }; },
         approvalsGet: async () => stored,
-        approvalsUpdate: async ({ request }) => {
+        approvalsUpdate: async ({ request, expectedStatus }) => {
           if (!stored) throw new Error('Missing logs approval');
-          const transition = decideApprovalRequestTransition(stored, request);
+          const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
           if (!transition.ok) return transition;
           stored = ApprovalRequestSchema.parse(request);
           coordinator.notifyApprovalUpdated({ artifactId: 'logs-approval', request: stored });
@@ -1452,9 +1456,9 @@ describe('createActionExecutor (approvals)', () => {
     const executor = createExecutor({
       approvalsCreate: async ({ request }) => { row = ApprovalRequestV2Schema.parse(request); return { artifactId: 'alice-own-run' }; },
       approvalsGet: async () => row,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (!row) throw new Error('Missing approval');
-        const transition = decideApprovalRequestTransition(row, request);
+        const transition = decideApprovalRequestTransition(row, request, { expectedStatus });
         if (!transition.ok) return transition;
         row = ApprovalRequestV2Schema.parse(request);
         return { ok: true };
@@ -1496,8 +1500,8 @@ describe('createActionExecutor (approvals)', () => {
     let row = ApprovalRequestV2Schema.parse({ ...createApprovalRequest(recovery ? 'approved' : 'open'),
       actionId, requestedSurface: 'agent', actionArgs: input, executionOriginV1: origin });
     const effects: ActionExecutorContext[] = [];
-    const executor = createExecutor({ approvalsGet: async () => row, approvalsUpdate: async ({ request }) => {
-      const transition = decideApprovalRequestTransition(row, request);
+    const executor = createExecutor({ approvalsGet: async () => row, approvalsUpdate: async ({ request, expectedStatus }) => {
+      const transition = decideApprovalRequestTransition(row, request, { expectedStatus });
       if (!transition.ok) return transition;
       row = ApprovalRequestV2Schema.parse(request);
       return { ok: true };
@@ -1617,8 +1621,8 @@ describe('createActionExecutor (approvals)', () => {
       // Artifact persistence and the detached Run process transport are boundaries.
       approvalsCreate: async ({ request }) => { requests[0] = ApprovalRequestV2Schema.parse(request); return { artifactId: 'run-approval' }; },
       approvalsGet: async () => requests[0] ?? null,
-      approvalsUpdate: async ({ request: next }) => {
-        const transition = decideApprovalRequestTransition(requests[0], next);
+      approvalsUpdate: async ({ request: next, expectedStatus }) => {
+        const transition = decideApprovalRequestTransition(requests[0], next, { expectedStatus });
         if (!transition.ok) return transition;
         requests[0] = ApprovalRequestV2Schema.parse(next);
         return { ok: true };
@@ -1692,9 +1696,9 @@ describe('createActionExecutor (approvals)', () => {
     const executor = createExecutor({
       approvalsCreate: async ({ request }) => { row = ApprovalRequestV2Schema.parse(request); return { artifactId: 'bob-confirmation' }; },
       approvalsGet: async () => row,
-      approvalsUpdate: async ({ request: next }) => {
+      approvalsUpdate: async ({ request: next, expectedStatus }) => {
         if (!row) throw new Error('Missing approval');
-        const transition = decideApprovalRequestTransition(row, next);
+        const transition = decideApprovalRequestTransition(row, next, { expectedStatus });
         if (!transition.ok) return transition;
         row = ApprovalRequestV2Schema.parse(next);
         return { ok: true };
@@ -1726,6 +1730,81 @@ describe('createActionExecutor (approvals)', () => {
       expect(effects).toEqual([]);
       expect(row).toMatchObject({ status: 'open' });
     }
+  });
+
+  describe('an external sender Ask (a Channel message has no Happier requester)', () => {
+    const channelCause = (sessionId = 's1') => ({ actionRequestAttributionV1: { requestRef: 'channel-input', requester: null,
+      persona: { serverId: 'server-1', sessionId }, origin: null } });
+    const input = { sessionId: 's1', message: 'hello' };
+    const setup = () => {
+      let row: ApprovalRequestV2 | null = null;
+      // The decision also tells the Session its outcome; only the Action's own message is the effect.
+      const effects: string[] = [];
+      const executor = createExecutor({
+        approvalsCreate: async ({ request }) => { row = ApprovalRequestV2Schema.parse(request); return { artifactId: 'owner-ask' }; },
+        approvalsGet: async () => row,
+        approvalsUpdate: async ({ request: next }) => {
+          if (!row) throw new Error('Missing approval');
+          const transition = decideApprovalRequestTransition(row, next);
+          if (!transition.ok) return transition;
+          row = ApprovalRequestV2Schema.parse(next);
+          return { ok: true };
+        },
+        isApprovalExecutionOriginCurrent: async () => true,
+        sessionSendMessage: async ({ message }) => { if (message === input.message) effects.push(message); return { status: 'accepted', localId: 'confirmed' }; },
+      });
+      return { executor, effects, row: () => row };
+    };
+    const owner = (authority: 'present_user' | 'account_automation' = 'present_user', runtimeAccountId = 'alice'): ActionExecutorContext => ({
+      surface: 'rpc', authority, runtimeAccountId, serverId: 'server-1', serverIdentityId: 'stable-home' });
+
+    it.each(['approve', 'reject'] as const)('asks the Session owner once and %s decides the one effect', async decision => {
+      const { executor, effects, row } = setup();
+      expect(await executor.execute('session.message.send', input, sharedRequesterContext('session.message.send', input, channelCause(), true)))
+        .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'owner-ask' } });
+      expect(effects).toEqual([]);
+      const result = await executor.execute('approval.request.decide', { artifactId: 'owner-ask', decision }, owner());
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      expect(effects).toEqual(decision === 'approve' ? [input.message] : []);
+      expect(row()).toMatchObject({ status: decision === 'approve' ? 'executed' : 'rejected' });
+    });
+
+    it.each([
+      ['an Agent', 'account_automation', 'alice'],
+      ['another Account', 'present_user', 'bob'],
+    ] as const)('does not let %s decide the Ask', async (_name, authority, accountId) => {
+      const { executor, effects, row } = setup();
+      await executor.execute('session.message.send', input, sharedRequesterContext('session.message.send', input, channelCause(), true));
+      expect(await executor.execute('approval.request.decide', { artifactId: 'owner-ask', decision: 'approve' }, owner(authority, accountId)))
+        .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      expect(effects).toEqual([]);
+      expect(row()).toMatchObject({ status: 'open' });
+    });
+
+    it.each([
+      ['no recognised external sender', channelCause(), false],
+      ['a cause admitted by another Session', channelCause('s2'), true],
+    ] as const)('still refuses to ask for %s', async (_name, cause, externalSender) => {
+      const { executor, effects, row } = setup();
+      expect(await executor.execute('session.message.send', input, sharedRequesterContext('session.message.send', input, cause, externalSender)))
+        .toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
+      expect(row()).toBeNull();
+      expect(effects).toEqual([]);
+    });
+  });
+
+  it('names approval creation when the requester approval cannot be sealed, without running the effect', async () => {
+    const effects: ActionExecutorContext[] = [];
+    const executor = createExecutor({
+      approvalsCreate: async () => { throw new AccountRecipientKeyUnavailableError('encryption_inconsistent'); },
+      sessionSendMessage: async ({ context }) => { effects.push(context); return { status: 'accepted', localId: 'unexpected' }; },
+    });
+    const input = { sessionId: 's1', message: 'hello' };
+    const result = await executor.execute('session.message.send', input, sharedRequesterContext('session.message.send', input));
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'recipient_key_unavailable', effectAttempted: false,
+      details: { reason: 'encryption_inconsistent' },
+      failureCause: { phase: 'approval.artifact_create', errorCode: 'recipient_key_unavailable' } });
+    expect(effects).toEqual([]);
   });
 
   it('lets a fresh shared current-context command reach the resolved Action approval owner', async () => {
@@ -1796,8 +1875,8 @@ describe('createActionExecutor (approvals)', () => {
     const executor = createExecutor({ approvalsGet: async () => request,
       actionAutomations: createActionAutomationPortV1({ accountId: 'alice', seed: async () => ({ v: 1, rows: [] }),
         settle: async () => undefined }),
-      approvalsUpdate: async ({ request: next }) => {
-        const transition = decideApprovalRequestTransition(request, next);
+      approvalsUpdate: async ({ request: next, expectedStatus }) => {
+        const transition = decideApprovalRequestTransition(request, next, { expectedStatus });
         if (!transition.ok) return transition;
         request = ApprovalRequestV2Schema.parse(next);
         return { ok: true };
@@ -1865,8 +1944,8 @@ describe('createActionExecutor (approvals)', () => {
         return false;
       },
       approvalsGet: async () => request,
-      approvalsUpdate: async ({ request: next }) => {
-        const transition = decideApprovalRequestTransition(request, next);
+      approvalsUpdate: async ({ request: next, expectedStatus }) => {
+        const transition = decideApprovalRequestTransition(request, next, { expectedStatus });
         if (!transition.ok) return transition;
         request = ApprovalRequestV2Schema.parse(next);
         return { ok: true };
@@ -1902,9 +1981,9 @@ describe('createActionExecutor (approvals)', () => {
       // Artifact IO and Account catalog persistence are the system boundaries.
       approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'catalog-approval' }; },
       approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (!stored) throw new Error('missing_approval');
-        const transition = decideApprovalRequestTransition(stored, request);
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         return { ok: true };
@@ -1961,9 +2040,9 @@ describe('createActionExecutor (approvals)', () => {
       const deps = {
         approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'signed-invitation' }; },
         approvalsGet: async () => stored,
-        approvalsUpdate: async ({ request }) => {
+        approvalsUpdate: async ({ request, expectedStatus }) => {
           if (!stored) throw new Error('missing_approval');
-          const transition = decideApprovalRequestTransition(stored, request);
+          const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
           if (!transition.ok) return transition;
           stored = ApprovalRequestV2Schema.parse(request);
           return { ok: true as const };
@@ -2055,6 +2134,47 @@ describe('createActionExecutor (approvals)', () => {
     expect(await executor.execute('session.permission.respond', input, context)).toEqual({ ok: true, result: { ok: true } });
     expect(delivered).toEqual(['permission-1']);
   });
+  it.each(['cli', 'ui'] as const)('delivers the exact deferred Stdio permission answer from the deciding %s', async surface => {
+    const artifactId = 'stdio-permission';
+    const input = { sessionId: 'target-session', requestId: 'permission-1', turnId: 'turn-1', decision: 'deny' };
+    const account = { serverId: 'home', serverIdentityId: 'stable-home', runtimeAccountId: 'owner' };
+    const target = { kind: 'machine', machineId: 'session-machine' } as const;
+    let request: ApprovalRequest | null = null;
+    const delivered: Array<{ sessionId: string; requestId?: string | null; turnId?: string | null; accountId?: string }> = [];
+    const executor = createExecutor({
+      readActionsSettings: () => defaultActionsSettings,
+      approvalsCreate: async ({ request: created }) => { request = created; return { artifactId }; },
+      approvalsGet: async () => request,
+      approvalsUpdate: async ({ request: next, expectedStatus }) => {
+        if (!request) throw new Error('Expected the opened Stdio permission request');
+        const transition = decideApprovalRequestTransition(request, next, { expectedStatus });
+        if (!transition.ok) return transition;
+        request = next;
+        return { ok: true };
+      },
+      sessionPermissionRespond: async ({ sessionId, requestId, turnId, context }) => {
+        if (context?.authority !== 'present_user') return { ok: false, errorCode: 'RPC_FORBIDDEN', error: 'RPC_FORBIDDEN' };
+        delivered.push({ sessionId, requestId, turnId, accountId: context.runtimeAccountId });
+        return { ok: true };
+      },
+    });
+    const caller = { kind: 'host' } as const;
+    expect(await executor.execute('session.permission.respond', input, {
+      ...account, surface: 'mcp', authority: 'account_automation', actionCaller: caller,
+      defaultSessionId: input.sessionId, defaultSessionMachineId: target.machineId, externalActionTarget: target,
+    })).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId } });
+    expect(request).toMatchObject({ status: 'open', executionOriginV1: {
+      surface: 'mcp', authority: 'account_automation', caller, target,
+    } });
+    expect(delivered).toEqual([]);
+    expect(await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+      ...account, surface, authority: 'present_user', actionCaller: caller,
+    })).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(delivered).toEqual([{ sessionId: input.sessionId, requestId: input.requestId, turnId: input.turnId, accountId: 'owner' }]);
+    expect(request).toMatchObject({ status: 'executed', executionOriginV1: {
+      surface: 'mcp', authority: 'account_automation', caller, target,
+    } });
+  });
   it('copies an Account widget definition into the exact shared approval payload before publication', async () => {
     const boundary = createWorkBoardArtifactBoundary();
     const definitions = createWidgetDefinitionArtifactPortV1({ ...boundary.transport,
@@ -2115,8 +2235,8 @@ describe('createActionExecutor (approvals)', () => {
     });
     const executor = createExecutor({
       approvalsGet: async () => request,
-      approvalsUpdate: async ({ request: value }) => {
-        const transition = decideApprovalRequestTransition(request, value);
+      approvalsUpdate: async ({ request: value, expectedStatus }) => {
+        const transition = decideApprovalRequestTransition(request, value, { expectedStatus });
         if (!transition.ok) return transition;
         request = value;
         return { ok: true };
@@ -2202,8 +2322,8 @@ describe('createActionExecutor (approvals)', () => {
     // Persistence and Machine transport are the boundaries; the real signature,
     // decision transition, catalog admission and executor replay remain composed.
     const executor = createExecutor({ approvalsGet: async () => request,
-      approvalsUpdate: async ({ request: next }) => {
-        const transition = decideApprovalRequestTransition(request, next);
+      approvalsUpdate: async ({ request: next, expectedStatus }) => {
+        const transition = decideApprovalRequestTransition(request, next, { expectedStatus });
         if (!transition.ok) return transition;
         request = ApprovalRequestV2Schema.parse(next);
         return { ok: true };
@@ -2659,8 +2779,8 @@ describe('createActionExecutor (approvals)', () => {
       actionArgs: { serverId: 'server-1', machineId: 'machine', terminalKey: 'member' } });
     let effects = 0;
     const executor = createExecutor({ approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }) => {
-        const transition = decideApprovalRequestTransition(stored, request);
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestSchema.parse(request);
         return { ok: true };
@@ -2694,9 +2814,9 @@ describe('createActionExecutor (approvals)', () => {
     let stored: ApprovalRequest = opened;
     let changed = false;
     const executor = createExecutor({ approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         stored = { ...opened, status: 'executing', decision: { kind: 'approve', decidedAtMs: 2 } };
-        const transition = decideApprovalRequestTransition(stored, request);
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return { ok: false, errorCode: 'approval_conflict', error: 'approval_conflict' };
         changed = true;
         return { ok: true };
@@ -2739,19 +2859,24 @@ describe('createActionExecutor (approvals)', () => {
       label: { content: { t: 'plain', v: 'Updated embed' }, recipients: [] } }],
     ['account.apiTokens.revoke', { tokenId: 'dd03e74b-4aae-4a0a-81ee-1c23ddc4525d' }],
     ['account.apiTokens.revokeAll', {}],
+    ['account.apiTokens.approvalProfile.bind', { tokenId: securityTokenSummary.tokenId, profileId: 'builtin:read_only' }],
+    ['account.apiTokens.approvalProfile.retry', { tokenId: securityTokenSummary.tokenId, profileId: 'builtin:read_only' }],
     ['account.sessions.signOutEverywhere', {}],
   ] as const)('asks by default for an agent request for %s, runs a waived one, then executes the approved request once', async (actionId, input) => {
     let request: ApprovalRequest | null = null;
     const effects: string[] = [];
     const observations: unknown[] = [];
     let settings = ActionsSettingsV1Schema.parse({ v: 1 });
+    const storedToken = { ...securityTokenSummary, label: { content: { t: 'plain' as const, v: 'Updated embed' }, recipientEnvelope: null } };
     const executor = createExecutor({
       // Account HTTP and Artifact persistence are the system boundaries.
       accountApiTokensCreateAction: async () => { effects.push(actionId); return { apiToken: securityTokenSummary, token: securityToken }; },
-      accountApiTokensUpdateAction: async () => { effects.push(actionId); return { apiToken: {
-        ...securityTokenSummary, label: { content: { t: 'plain', v: 'Updated embed' }, recipientEnvelope: null },
-      } }; },
-      accountApiTokensRevokeAction: async () => { effects.push(actionId); return { revoked: true }; },
+      accountApiTokensUpdateAction: async () => { effects.push(actionId); return { apiToken: storedToken }; },
+      accountApiTokenApprovalProfileAction: async ({ kind }) => {
+        effects.push(`account.apiTokens.approvalProfile.${kind}`);
+        return { apiToken: storedToken };
+      },
+      homeDomainAction: async () => { effects.push(actionId); return { revoked: true }; },
       accountApiTokensRevokeAllAction: async () => { effects.push(actionId); return { revokedCount: 1 }; },
       accountSessionsSignOutEverywhereAction: async () => { effects.push(actionId); return { status: 'signed_out' }; },
       readActionsSettings: () => settings,
@@ -2769,7 +2894,7 @@ describe('createActionExecutor (approvals)', () => {
       const waived = await executor.execute(actionId, input, {
         surface, authority: 'account_automation', actionCaller,
       });
-      if (actionId === 'account.apiTokens.update' && surface === 'agent') {
+      if (getActionSpec(actionId).permissionChanging && surface === 'agent') {
         // Update can widen what a token may do, so an Agent waiver doesn't answer it.
         expect(waived).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
         expect(request).toMatchObject({ status: 'open', deciderRequirement: 'person' });
@@ -3735,7 +3860,7 @@ describe('createActionExecutor (approvals)', () => {
 
     const res = await executor.execute(
       'review.start' as any,
-      { sessionId: 's1', engineIds: ['x'], instructions: 'y' },
+      { sessionId: 's1', reviewers: [{ kind: 'engine', engineId: 'x' }], instructions: 'y' },
       { surface: 'cli' },
     );
 
@@ -3788,10 +3913,38 @@ describe('createActionExecutor (approvals)', () => {
       error: context.surface === 'plugin'
         ? 'plugin_action_caller_required'
         : 'approvals_not_supported',
+      ...(context.surface === 'plugin' ? {} : { failureCause: {
+        phase: 'approval.artifact_create', errorClass: 'Error', errorCode: 'approvals_not_supported', httpStatus: null,
+        nativeErrorReason: 'request_creation_unavailable',
+      } }),
       details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
       requestId: 'test-request:execution.run.start',
     });
     expect(executionRunStart).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a host that cannot continue an admitted Ask from one that cannot create it', async () => {
+    const execute = vi.fn(async () => ({ ok: true as const, result: { items: [] } }));
+    const approval = {
+      actionId: 'agents.backends.list' as const,
+      input: {},
+      context: { surface: 'cli' as const, serverId: 'server-1', actionCaller: { kind: 'host' as const } },
+      execute,
+    };
+    const approvalsCreate = vi.fn(async () => ({ artifactId: 'a1' }));
+    await expect(createExecutor({ approvalsCreate }).requestApprovalForAdmittedInvocation(approval))
+      .resolves.toMatchObject({
+        ok: false,
+        errorCode: 'approvals_not_supported',
+        failureCause: { phase: 'approval.continuation', nativeErrorReason: 'continuation_unavailable' },
+      });
+    expect(approvalsCreate).toHaveBeenCalledOnce();
+    await expect(createExecutor().requestApprovalForAdmittedInvocation(approval)).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'approvals_not_supported',
+      failureCause: { phase: 'approval.artifact_create', nativeErrorReason: 'request_creation_unavailable' },
+    });
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it.each(['cli', 'mcp'] as const)('routes %s approval custody without executing when no live waiter is available', async (surface) => {
@@ -3945,15 +4098,17 @@ describe('createActionExecutor (approvals)', () => {
         // The Artifact store and native MCP sign-in adapter are the system boundaries.
         approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'mcp-sign-in' }; },
         approvalsGet: async () => stored,
-        approvalsUpdate: async ({ request }) => {
+        approvalsUpdate: async ({ request, expectedStatus }) => {
           if (!stored) throw new Error('missing_approval');
-          const transition = decideApprovalRequestTransition(stored, request);
+          const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
           if (!transition.ok) return transition;
           stored = ApprovalRequestV2Schema.parse(request);
           coordinator.notifyApprovalUpdated({ artifactId: 'mcp-sign-in', request: stored });
           return { ok: true };
         },
         approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
+        // This host holds the live waiter, so the person's decision is answered here.
+        admitOpenApprovalDecision: ({ artifactId }) => coordinator.getLiveWaiterCount(artifactId) > 0 ? { kind: 'local' } : null,
         approvalsWaitForDecision: async args => {
           const pending = coordinator.waitForDecision(args); signalWaiting(); return pending;
         },
@@ -3994,10 +4149,10 @@ describe('createActionExecutor (approvals)', () => {
     const boundary: Partial<ActionExecutorDeps> = {
       approvalsCreate: async ({ request }) => { stored = ApprovalRequestSchema.parse(request); return { artifactId: 'detached-connect' }; },
       approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (!stored) throw new Error('Missing approval');
         const next = ApprovalRequestSchema.parse(request);
-        const transition = decideApprovalRequestTransition(stored, next);
+        const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
         if (!transition.ok) return transition;
         stored = next; persisted.push(next); return { ok: true };
       },
@@ -4057,10 +4212,10 @@ describe('createActionExecutor (approvals)', () => {
     const boundary: Partial<ActionExecutorDeps> = {
       approvalsCreate: async ({ request }) => { stored = ApprovalRequestSchema.parse(request); return { artifactId: 'connect-replay' }; },
       approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (!stored) throw new Error('Missing approval');
         const next = ApprovalRequestSchema.parse(request);
-        const transition = decideApprovalRequestTransition(stored, next);
+        const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
         if (!transition.ok) return transition;
         stored = next; return { ok: true };
       },
@@ -4244,10 +4399,10 @@ describe('createActionExecutor (approvals)', () => {
         return { artifactId: 'stopped-session-delete' };
       },
       approvalsGet: async () => storedRequest,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (!storedRequest) throw new Error('missing approval fixture');
         const parsed = ApprovalRequestV2Schema.parse(request);
-        const transition = decideApprovalRequestTransition(storedRequest, parsed);
+        const transition = decideApprovalRequestTransition(storedRequest, parsed, { expectedStatus });
         if (!transition.ok) return transition;
         storedRequest = parsed;
         return { ok: true as const };
@@ -4630,7 +4785,7 @@ describe('createActionExecutor (approvals)', () => {
 
     const res = await executor.execute('approval.request.create' as any, {
       actionId: 'review.start',
-      actionArgs: { sessionId: 's1', engineIds: ['x'], instructions: 'y' },
+      actionArgs: { sessionId: 's1', reviewers: [{ kind: 'engine', engineId: 'x' }], instructions: 'y' },
       summary: 'Run review',
       createdBy: { surface: 'system' },
     });
@@ -4639,7 +4794,7 @@ describe('createActionExecutor (approvals)', () => {
     expect(approvalsCreate).toHaveBeenCalledWith(expect.objectContaining({
       request: expect.objectContaining({
         actionId: 'review.start',
-        actionArgs: expect.objectContaining({ sessionId: 's1', reviewers: [{ kind: 'engine', engineId: 'x' }], instructions: 'y' }),
+        actionArgs: expect.objectContaining({ sessionId: 's1', reviewers: [{ kind: 'engine', engineId: 'x' }], engines: {}, instructions: 'y' }),
       }),
     }));
   });
@@ -4914,9 +5069,9 @@ describe('createActionExecutor (approvals)', () => {
     let dispatches = 0;
     const executor = createExecutor({
       approvalsGet: async () => structuredClone(storedRequest),
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         const next = ApprovalRequestV2Schema.parse(request);
-        const transition = decideApprovalRequestTransition(storedRequest, next);
+        const transition = decideApprovalRequestTransition(storedRequest, next, { expectedStatus });
         if (!transition.ok) return transition;
         storedRequest = next;
         return { ok: true };
@@ -5162,9 +5317,9 @@ describe('createActionExecutor (approvals)', () => {
     expect(readLiveCliApprovalOriginScope(storedRequest)).not.toBeNull();
     // Artifact storage and the exact live-origin RPC are the boundaries. All
     // caller authority, approval admission and transition logic remain real.
-    const approvalsUpdate = vi.fn(async ({ request }: { request: ApprovalRequest }) => {
+    const approvalsUpdate = vi.fn(async ({ request, expectedStatus }: { request: ApprovalRequest; expectedStatus?: ApprovalRequest['status'] }) => {
       const next = ApprovalRequestV2Schema.parse(request);
-      const transition = decideApprovalRequestTransition(storedRequest, next);
+      const transition = decideApprovalRequestTransition(storedRequest, next, { expectedStatus });
       if (!transition.ok) return transition;
       storedRequest = next;
       return { ok: true as const };
@@ -5218,9 +5373,9 @@ describe('createActionExecutor (approvals)', () => {
     const send = vi.fn(async () => ({ status: 'accepted' as const, localId: 'person-only' }));
     const forAccount = (accountId: string): ReturnType<typeof createExecutor> => createExecutor({
       approvalsGet: async () => accountId === 'owner' ? stored : null,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         const next = ApprovalRequestV2Schema.parse(request);
-        const transition = decideApprovalRequestTransition(stored, next);
+        const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
         if (!transition.ok) return transition;
         stored = next;
         return { ok: true };
@@ -5260,7 +5415,11 @@ describe('createActionExecutor (approvals)', () => {
     const accepted = await owner.execute('approval.request.decide', input, person);
     expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { status: 'executed' } });
     expect(stored.deciderRequirement).toBe(deciderRequirement);
-    expect(stored).toMatchObject({ decision: { authority: 'present_user' } });
+    if (route.kind === 'live_invocation' && route.daemonMachineId) {
+      // Its controller holds the waiting call and records the decision; this host only forwards the person's answer.
+      expect(liveDelivery).toHaveBeenCalledWith(expect.objectContaining({ artifactId: 'person-only', decision: 'approve' }));
+      expect(stored).toMatchObject({ status: 'open' });
+    } else expect(stored).toMatchObject({ decision: { authority: 'present_user' } });
     if (flow === 'deferred') {
       const replay = await owner.replayApprovedApprovalRequest({ artifactId: 'person-only',
         callerAuthority: 'account_automation' });
@@ -5440,9 +5599,9 @@ describe('createActionExecutor (approvals)', () => {
     let replayDispatches = 0;
     const executor = createExecutor({
       approvalsGet: async () => storedRequest,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         const next = ApprovalRequestV2Schema.parse(request);
-        const transition = decideApprovalRequestTransition(storedRequest, next);
+        const transition = decideApprovalRequestTransition(storedRequest, next, { expectedStatus });
         if (!transition.ok) return transition;
         storedRequest = next;
         coordinator.notifyApprovalUpdated({ artifactId: 'a1', request: next });
@@ -5498,9 +5657,9 @@ describe('createActionExecutor (approvals)', () => {
     const removed: unknown[] = [];
     const executor = createExecutor({
       approvalsGet: async () => storedRequest,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         const next = ApprovalRequestV2Schema.parse(request);
-        const transition = decideApprovalRequestTransition(storedRequest, next);
+        const transition = decideApprovalRequestTransition(storedRequest, next, { expectedStatus });
         if (!transition.ok) return transition;
         storedRequest = next;
         return { ok: true as const };
@@ -5573,9 +5732,9 @@ describe('createActionExecutor (approvals)', () => {
     }));
     const executor = createExecutor({
       approvalsGet: async () => storedRequest,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         const parsed = ApprovalRequestV2Schema.parse(request);
-        const transition = decideApprovalRequestTransition(storedRequest, parsed);
+        const transition = decideApprovalRequestTransition(storedRequest, parsed, { expectedStatus });
         if (!transition.ok) return transition;
         storedRequest = parsed;
         return { ok: true as const };
@@ -6117,7 +6276,7 @@ describe('createActionExecutor (approvals)', () => {
         }
         return structuredClone(stored);
       },
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (unavailable && failurePhase === 'claim-response' && request.status === 'executing') {
           return { ok: false, errorCode: 'update_failed', error: 'Failed to update artifact' };
         }
@@ -6125,7 +6284,7 @@ describe('createActionExecutor (approvals)', () => {
           || failurePhase === 'settlement' && request.status === 'failed')) {
           throw Object.assign(new Error('pool acquisition failed'), { code: 'P2024' });
         }
-        const transition = decideApprovalRequestTransition(stored, request);
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         if (unavailable && failurePhase === 'decision' && request.status === 'approved') {
@@ -6171,8 +6330,8 @@ describe('createActionExecutor (approvals)', () => {
         if (stored.status === 'approved') throw Object.assign(new Error('pool acquisition failed'), { code: 'P2024' });
         return structuredClone(stored);
       },
-      approvalsUpdate: async ({ request }) => {
-        const transition = decideApprovalRequestTransition(stored, request);
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         return { ok: true };
@@ -6191,9 +6350,9 @@ describe('createActionExecutor (approvals)', () => {
     let effects = 0;
     const executor = createExecutor({
       approvalsGet: async () => structuredClone(stored),
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (request.status === 'executed') throw Object.assign(new Error('pool acquisition failed'), { code: 'P2024' });
-        const transition = decideApprovalRequestTransition(stored, request);
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         return { ok: true };
@@ -6212,8 +6371,8 @@ describe('createActionExecutor (approvals)', () => {
     let effects = 0;
     const executor = createExecutor({
       approvalsGet: async () => structuredClone(stored),
-      approvalsUpdate: async ({ request }) => {
-        const transition = decideApprovalRequestTransition(stored, request);
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         if (request.status === 'executing') {
@@ -6526,10 +6685,10 @@ describe('createActionExecutor (approvals)', () => {
           return created;
         },
         approvalsGet: async () => stored,
-        approvalsUpdate: async ({ request }) => {
+        approvalsUpdate: async ({ request, expectedStatus }) => {
           if (!stored) throw new Error('Missing approval');
           const next = ApprovalRequestSchema.parse(request);
-          const transition = decideApprovalRequestTransition(stored, next);
+          const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
           if (!transition.ok) return transition;
           stored = next;
           return { ok: true };
@@ -6701,9 +6860,9 @@ it.each([
       : { ...proposal.executionOriginV1, accountId: 'owner' },
   });
   const executor = createExecutor({ approvalsGet: async () => stored,
-    approvalsUpdate: async ({ request }) => {
+    approvalsUpdate: async ({ request, expectedStatus }) => {
       const next = ApprovalRequestV2Schema.parse(request);
-      const transition = decideApprovalRequestTransition(stored, next);
+      const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
       if (!transition.ok) return transition;
       stored = next;
       return { ok: true };
@@ -6722,8 +6881,8 @@ describe('approval HTTP round-trip and CAS arbitration contracts', () => {
   it('executes open -> approved -> executing -> executed with a single approvalsGet call', async () => {
     let stored = createApprovalRequest('open');
     const approvalsGet = vi.fn(async () => structuredClone(stored));
-    const approvalsUpdate = vi.fn(async ({ request }: { request: ApprovalRequest }) => {
-      const transition = decideApprovalRequestTransition(stored, request);
+    const approvalsUpdate = vi.fn(async ({ request, expectedStatus }: { request: ApprovalRequest; expectedStatus?: ApprovalRequest['status'] }) => {
+      const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
       if (!transition.ok) return transition;
       stored = ApprovalRequestV2Schema.parse(request);
       return { ok: true as const };
@@ -6745,8 +6904,8 @@ describe('approval HTTP round-trip and CAS arbitration contracts', () => {
   it('replays an approved request with a single approvalsGet call', async () => {
     let stored = createApprovalRequest('approved');
     const approvalsGet = vi.fn(async () => structuredClone(stored));
-    const approvalsUpdate = vi.fn(async ({ request }: { request: ApprovalRequest }) => {
-      const transition = decideApprovalRequestTransition(stored, request);
+    const approvalsUpdate = vi.fn(async ({ request, expectedStatus }: { request: ApprovalRequest; expectedStatus?: ApprovalRequest['status'] }) => {
+      const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
       if (!transition.ok) return transition;
       stored = ApprovalRequestV2Schema.parse(request);
       return { ok: true as const };
@@ -6787,8 +6946,8 @@ describe('approval HTTP round-trip and CAS arbitration contracts', () => {
     {
       let stored = createDeferredSessionApproval();
       const approvalsGet = vi.fn(async () => structuredClone(stored));
-      const approvalsUpdate = vi.fn(async ({ request }: { request: ApprovalRequest }) => {
-        const transition = decideApprovalRequestTransition(stored, request);
+      const approvalsUpdate = vi.fn(async ({ request, expectedStatus }: { request: ApprovalRequest; expectedStatus?: ApprovalRequest['status'] }) => {
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         return { ok: true as const };
@@ -6824,8 +6983,8 @@ describe('approval HTTP round-trip and CAS arbitration contracts', () => {
     {
       let stored = createDeferredSessionApproval();
       const approvalsGet = vi.fn(async () => structuredClone(stored));
-      const approvalsUpdate = vi.fn(async ({ request }: { request: ApprovalRequest }) => {
-        const transition = decideApprovalRequestTransition(stored, request);
+      const approvalsUpdate = vi.fn(async ({ request, expectedStatus }: { request: ApprovalRequest; expectedStatus?: ApprovalRequest['status'] }) => {
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         return { ok: true as const };
@@ -6858,8 +7017,8 @@ describe('approval HTTP round-trip and CAS arbitration contracts', () => {
     {
       let stored = createDeferredSessionApproval();
       const approvalsGet = vi.fn(async () => structuredClone(stored));
-      const approvalsUpdate = vi.fn(async ({ request }: { request: ApprovalRequest }) => {
-        const transition = decideApprovalRequestTransition(stored, request);
+      const approvalsUpdate = vi.fn(async ({ request, expectedStatus }: { request: ApprovalRequest; expectedStatus?: ApprovalRequest['status'] }) => {
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         return { ok: true as const };
@@ -6917,8 +7076,8 @@ describe('approval HTTP round-trip and CAS arbitration contracts', () => {
         },
       };
       const approvalsGet = vi.fn(async () => structuredClone(stored));
-      const approvalsUpdate = vi.fn(async ({ request }: { request: ApprovalRequest }) => {
-        const transition = decideApprovalRequestTransition(stored, request);
+      const approvalsUpdate = vi.fn(async ({ request, expectedStatus }: { request: ApprovalRequest; expectedStatus?: ApprovalRequest['status'] }) => {
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         return { ok: true as const };

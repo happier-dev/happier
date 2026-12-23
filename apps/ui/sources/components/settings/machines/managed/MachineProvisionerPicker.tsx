@@ -33,6 +33,7 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { buildMachineAddHref } from '../collection/machineCollectionModel';
 import { ManagedScopeRow } from './ManagedScopeRow';
 import { managedProvisionerStatusHint, type ManagedProvisionerCard } from './managedMachineDisplay';
 import { useManagedControllerScope, type ManagedControllerDraftSelection } from './useManagedControllerScope';
@@ -86,6 +87,7 @@ export type MachineProvisionerPickerProps = Readonly<{
     onSetUpThisComputer?: () => void;
     /** Local presentation handoff to the same configurator, without navigation or acquisition. */
     onSelectProvisioner?: (selection: ManagedProvisionerSelection) => void;
+    onSelectSetupOnly?: (serverId: string) => void;
     /**
      * The one-off flow's first step (lab machine-pick-1204 o-1): the cards become choice tiles, and the flow sheet's
      * footer ("Nothing is created until you start" · Continue) is published here; Continue takes the chosen card's step.
@@ -430,7 +432,8 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
     const sectionScope = !props.presetOnly && scope.chip ? { chip: scope.chip, placement: pageSections ? 'header' as const : 'row' as const } : undefined;
     const shown = cards.length > 0 || waiting.length > 0;
     const retryMachineList = () => { void getSyncSingleton().refreshMachines({ serverId: props.serverId }).catch(() => {}); };
-    const setUpThisComputer = props.onSetUpThisComputer ?? (() => router.push('/settings/machines/add?path=thisComputer' as never));
+    const setUpThisComputer = props.onSetUpThisComputer ?? (() =>
+        router.push(buildMachineAddHref({ path: 'thisComputer', serverId: props.serverId }) as never));
     // The first read reserves the catalog's own layout (its cards' skeletons), not a lone loading line.
     const reading = !shown && (catalog.loading || !props.presetOnly && !scope.hasCandidates && scope.machineList === 'loading');
     // What the folded computer-run kinds wait for: a computer added at all, one online, or a choice among online ones.
@@ -472,6 +475,12 @@ function MachineProvisionerCatalog(props: MachineProvisionerPickerProps) {
         key: 'approval.open', title: t('approvals.details'), invoke: openApproval,
     }] : []);
     return <View testID="managed-picker">
+        {props.onSelectSetupOnly ? <ItemGroup surface="none">
+            <Item testID="managed-picker.setup-only" title={t('machinePresets.setup.title')}
+                subtitle={t('machinePresets.setupOnlyPurpose')} subtitleLines={0}
+                disabled={!catalog.binding}
+                onPress={() => { if (catalog.binding?.isCurrent()) props.onSelectSetupOnly?.(props.serverId); }} />
+        </ItemGroup> : null}
         {approval.approvalId ? <AttentionBanner testID="managed-picker.approval" title={t('approvals.title')} description={t('approvals.status.open')}
             action={{ label: t('approvals.details'), onPress: openApproval }} /> : null}
         {(props.presetOnly || !scope.hasCandidates) && !shown && catalog.error ? <SurfaceStateCard testID="managed-picker.unavailable" kind="error"

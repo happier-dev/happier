@@ -1,4 +1,5 @@
 import { resolveDeclaredAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import type { ExternalSessionsAgentId } from '@happier-dev/protocol';
@@ -15,10 +16,11 @@ function extractProviderSessionIdFromMarkerMetadata(params: Readonly<{
   // A local runtime declaration identifies this process. Linked Session metadata only describes a link.
   const declaredAgentId = resolveDeclaredAgentIdFromSessionMetadata(rec, null);
   if (declaredAgentId !== null) {
-    if (declaredAgentId !== params.agentId) return null;
+    if (!areSameAgentRoutingIdentity(declaredAgentId, params.agentId)) return null;
   } else {
     const legacyFlavor = typeof rec.flavor === 'string' ? rec.flavor.trim() : '';
-    if (flavor !== params.agentId || (legacyFlavor && legacyFlavor !== params.agentId)) return null;
+    if (!flavor || !areSameAgentRoutingIdentity(flavor, params.agentId)
+      || (legacyFlavor && !areSameAgentRoutingIdentity(legacyFlavor, params.agentId))) return null;
   }
   return resolveVendorResumeIdFromSessionMetadata(params.agentId, rec);
 }

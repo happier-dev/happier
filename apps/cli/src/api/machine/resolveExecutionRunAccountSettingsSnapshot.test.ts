@@ -420,7 +420,7 @@ describe('Machine Execution Run owner account snapshot', () => {
         } });
         const purpose = { kind: 'external_action' } as const;
         const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-            credentials: encodeRequesterCredentials(requester), transportMaterial: { type: 'dataKey', machineKey: randomBytes(32) },
+            credentials: await encodeRequesterCredentials(requester), transportMaterial: { type: 'dataKey', machineKey: randomBytes(32) },
             invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
                 requesterPolicy: { actionId: root.binding.actionId, requestId: root.binding.requestId, approvalRequired: false, settingsVersion: 4 } },
             installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes });

@@ -15,7 +15,7 @@ let db: typeof import("@/storage/db")["db"];
 beforeEach(async () => {
     vi.resetModules();
     const kit = await import("@/testkit/lightSqliteHarness");
-    harness = await kit.createLightSqliteHarness({ tempDirPrefix: "happier-server-identity-",
+    harness = await kit.createLightSqliteHarness({ tempDirPrefix: "happier-server-identity-", homeIdentity: false,
         env: { HAPPIER_WEB_LATENCY_TRACE: "1" } });
     vi.spyOn((await import("@/utils/logging/log")).logger, "isLevelEnabled").mockReturnValue(true);
     output.log.mockClear();

@@ -17,6 +17,7 @@ export {
   settleRemoteSshHostTrust,
   createRemoteNativeBootstrapMachineTaskKind,
   parseRemoteBootstrapMachineParams,
+  parseRemoteBootstrapMachineParamsAsync,
 } from './kinds/remoteSshBootstrapMachineKind.js';
 export { resolveSshBootstrapHostKeyPin, readManagedSshTrustedHostKey } from './kinds/sshHostTrustResolution.js';
 export {

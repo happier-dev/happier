@@ -2,9 +2,8 @@ import axios from 'axios';
 import nacl from 'tweetnacl';
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { afterEach, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { ActionsSettingsV1Schema, AccountSettingsV2UpdateRequestSchema, accountSettingsParse,
   deriveAccountRemoteAlertPolicyV1, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import type { AccountSettingsStoredContentEnvelope, SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol';
@@ -231,6 +230,7 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
     serverId, serverHttpBaseUrl: serverUrl, machineId,
     prepareExternalActionAuthorization: async ({ operation, sessionActionOrigin, isCallerCurrent, authority }) => {
       const target = { kind: 'machine' as const, machineId };
+
       const authorization = await prepareExternalActionRequesterAccountAuthorization({ actionId: operation.actionId,
         input: operation.input, requestId: operation.requestId, target, machineId, sourceMachineId: machineId,
         accountId: 'alert-account', accountEncryptionMode: 'plain', tokenEpochHint: 0, token: credentials.token,

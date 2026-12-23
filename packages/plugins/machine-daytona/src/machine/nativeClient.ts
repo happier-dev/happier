@@ -61,6 +61,11 @@ export function createDaytonaNativeClient(request: typeof fetch, signal?: AbortS
     return value.toolboxProxyUrl + '/' + encodeURIComponent(value.sandboxId) + endpoint;
   };
   async function read(value: DaytonaResource) { return identity(await http(path(value.sandboxId)), value); }
+  /** Whether Daytona says it has no snapshot by this name. Only its 404 is a verdict; any other answer leaves it to Create. */
+  async function snapshotMissing(name: string): Promise<boolean> {
+    try { await http(DAYTONA_API + '/snapshots/' + encodeURIComponent(name)); return false; }
+    catch (error) { if (error instanceof NativeError) return error.status === 404; throw error; }
+  }
   async function check(): Promise<MachineProvisionerCheckResultV1> {
     try {
       const key = await http(DAYTONA_API + '/api-keys/current');
@@ -193,5 +198,5 @@ export function createDaytonaNativeClient(request: typeof fetch, signal?: AbortS
       return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: code(error) }));
     }
   }
-  return { check, acquire, recover, bootstrap, inspect, exec, putFile, power, renew, destroy, cleanup };
+  return { check, snapshotMissing, acquire, recover, bootstrap, inspect, exec, putFile, power, renew, destroy, cleanup };
 }

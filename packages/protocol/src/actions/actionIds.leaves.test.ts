@@ -31,7 +31,11 @@ describe('Action id initialization boundary', () => {
       });
     }
 
+    // These primitives build an id family's own schemas; every other import supplies identity.
+    const schemaPrimitives = ['../lazyZodSchema.ts', '../zodRuntimePolicy.ts'].map(path => resolve(dirname(registry), path));
+
     function visit(file: string, ancestors: readonly string[]) {
+      if (schemaPrimitives.includes(file)) return;
       if (ancestors.includes(file)) {
         violations.push(`cycle: ${[...ancestors, file].join(' -> ')}`);
         return;
@@ -48,8 +52,6 @@ describe('Action id initialization boundary', () => {
     }
 
     for (const { specifier } of runtimeDependencies(registry)) {
-      // These primitives build the registry's own schemas; every other import supplies identity.
-      if (specifier === 'zod/mini' || specifier === '../lazyZodSchema.js') continue;
       visit(resolve(dirname(registry), specifier.replace(/\.js$/u, '.ts')), [registry]);
     }
     expect(visited.size).toBeGreaterThan(0);

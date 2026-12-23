@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { DEFAULT_ACTIONS_SETTINGS_V1 } from '../account/settings/accountSettings.js';
+import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, normalizeActionsSettingsV1 } from '../actions/actionSettings.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { encodeBase64 } from '../crypto/base64.js';
@@ -354,6 +356,21 @@ describe('Runner prepared authoring commitment', () => {
         sourceRevision: 'source-revision-1', availability: 'available',
       },
     }).success).toBe(false);
+  });
+
+  it('carries the whole Account policy, restrictions included', () => {
+    const agentOff = DEFAULT_ACTIONS_SETTINGS_V1.actions['session.stop'];
+    const policy = normalizeActionsSettingsV1({
+      v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: { 'session.stop': agentOff },
+      approvalWaivedSurfaces: { 'session.archive': ['cli'] },
+      pluginHostCaptureApprovalWaived: ['acme.tools'],
+      scopedApprovalPreferences: [{ actionId: 'deployments.deploy', scope: { kind: 'environment', environmentId: 'production' },
+        approvalRequiredSurfaces: ['agent'], approvalWaivedSurfaces: [] }],
+      machineApprovalProfiles: { 'machine-a': 'careful' },
+      callerSurfacePolicies: { foreign_session_html: { 'session.message.send': 'off' } },
+    });
+    expect(Object.keys(policy)).toHaveLength(8);
+    expect(RunnerPreparedAuthoringV1Schema.parse({ ...preparedFixture(), actionsSettings: policy }).actionsSettings).toEqual(policy);
   });
 
   it('commits a well-formed unknown qualified plugin Action without making the document root open', () => {

@@ -1,0 +1,16 @@
+{
+  "plugins.machine.upstash-box.actions.check": "Comprova l'accés a Upstash Box",
+  "plugins.machine.upstash-box.actions.options": "Tria la mida d'Upstash Box",
+  "plugins.machine.upstash-box.actions.acquire": "Crea un entorn aïllat d'Upstash Box",
+  "plugins.machine.upstash-box.actions.reconcile": "Recupera l'entorn aïllat d'Upstash Box",
+  "plugins.machine.upstash-box.actions.bootstrap": "Prepara la instància convidada d'Upstash Box",
+  "plugins.machine.upstash-box.actions.inspect": "Inspecciona l'entorn aïllat d'Upstash Box",
+  "plugins.machine.upstash-box.actions.power": "Canvia l'estat d'engegada a Upstash Box",
+  "plugins.machine.upstash-box.actions.destroy": "Suprimeix l'entorn aïllat d'Upstash Box",
+  "plugins.machine.upstash-box.actions.observe-cleanup": "Segueix la supressió a Upstash Box",
+  "plugins.machine.upstash-box.actions.prepare-build": "Genera una instantània preparada d'Upstash Box",
+  "plugins.machine.upstash-box.actions.prepare-inspect": "Inspecciona la instantània preparada d'Upstash Box",
+  "plugins.machine.upstash-box.actions.prepare-destroy": "Suprimeix la instantània preparada d'Upstash Box",
+  "plugins.machine.upstash-box.actions.exec": "Executa a la instància convidada d'Upstash Box",
+  "plugins.machine.upstash-box.actions.put-file": "Escriu un fitxer a la instància convidada d'Upstash Box"
+}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { emptyPromptLibraryRecordV1, loadPromptLibraryCatalogV1, readPromptLibraryCatalogRecordV1 } from './promptLibraryCatalogV1.js';
 import { PromptLibraryCatalogKeyV1Schema, type PromptLibraryRecordV1, type PromptLibraryRowsListResponseV1Schema } from './promptLibraryRowsV1.js';
+import { resolveSkillReachV1 } from './skills/firstPartySkillsV1.js';
 import { mutateSkillRulesV1 } from './skillRulesActionsV1.js';
 import { readSkillLibraryCatalog } from './skills/readSkillLibraryCatalog.js';
 
@@ -18,7 +19,7 @@ function initializeEach(write: (input: Readonly<{ record: any; expectedRevision:
 }
 
 describe('first-party skill rules initial content', () => {
-  it('seeds only an absent row; reload, Off, removal, pre-existing empty row and deletion never reseed', async () => {
+  it('starts without stored rules while first-party skills reach by default; reload, Off, removal and deletion write nothing by themselves', async () => {
     const rows: Extract<ReturnType<typeof PromptLibraryRowsListResponseV1Schema.parse>, { status: 'listed' }>['rows'] =
       PromptLibraryCatalogKeyV1Schema.options.filter(key => key !== 'skill-rules').map(key => ({ key, revision: 1,
         content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } }));
@@ -30,7 +31,8 @@ describe('first-party skill rules initial content', () => {
       }) } });
     const first = await load();
     expect(readPromptLibraryCatalogRecordV1({ catalog: first, key: 'skill-rules' })).toMatchObject({ status: 'ready',
-      record: { value: { rules: [{ id: 'first-party:happier:happier', skillId: 'happier:happier', target: { t: 'allMachines' }, enabled: true }] } } });
+      record: { value: { rules: [] } } });
+    expect(resolveSkillReachV1('happier:happier', [], { machineId: 'machine', machinePlatform: null, directory: null, projectKey: null, agentId: null })).toMatchObject({ enabled: true });
     await load();
     expect(writes).toHaveLength(1);
     const index = rows.findIndex(row => row.key === 'skill-rules');

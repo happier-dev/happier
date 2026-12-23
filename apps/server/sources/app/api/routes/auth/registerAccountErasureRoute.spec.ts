@@ -1,13 +1,17 @@
 import { injectJson } from "@/testkit/injectJson";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ACCOUNT_ERASURE_HTTP_PATH_V1, ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1, AccountErasureErrorV1Schema } from "@happier-dev/protocol/auth/accountErasure";
-import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema } from "@happier-dev/protocol/auth/accountErasureReview";
+import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_PREVIEW_REPAIR_CLEANUP_QUERY_V1,
+    AccountErasurePreviewResponseV1Schema } from "@happier-dev/protocol/auth/accountErasureReview";
+import { MACHINE_REPAIR_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1 } from "@happier-dev/protocol/machines/managed/repairBrokerV1";
+import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 
 import { auth } from "@/app/auth/auth";
 import { startRetentionWorker } from "@/app/retention/runtime/startRetentionWorker";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import * as blobFiles from "@/storage/blob/files";
 import { registerAccountErasureRoute } from "./registerAccountErasureRoute";
 
@@ -25,6 +29,7 @@ describe("registerAccountErasureRoute", () => {
     afterEach(async () => {
         vi.restoreAllMocks();
         vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
         await db.uploadedFile.deleteMany();
         await db.accountEncryptionTransition.deleteMany();
         await db.deployment.deleteMany();
@@ -172,6 +177,52 @@ describe("registerAccountErasureRoute", () => {
         });
     });
 
+    it("lists the Account's servers whose Repair key may remain only when the deletion flow asks", async () => {
+        await createAccount("repair-owner");
+        for (const id of ["repair-active", "repair-cleared", "repair-offline"]) {
+            await db.machine.create({ data: { id, accountId: "repair-owner", metadata: "{}" } });
+        }
+        const homeId = await getOrCreateServerIdentityId();
+        vi.stubEnv("HAPPIER_PRIVATE_REPAIR_BROKER_RELAY_TOKEN", randomBytes(32).toString("base64url"));
+        vi.stubEnv("HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN", "https://broker.test");
+        vi.stubEnv("HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN", "broker-submit-token");
+        const dispatchKey = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!;
+        const repairPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h";
+        // The Repair Broker is a separate private service; the Home reaches it over its authenticated transport.
+        const brokerReads: unknown[] = [];
+        vi.stubGlobal("fetch", vi.fn(async (url: URL, init: RequestInit) => {
+            expect(url.pathname).toBe(MACHINE_REPAIR_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1);
+            const body = JSON.parse(String(init.body)) as { machineId: string };
+            brokerReads.push(body);
+            if (body.machineId === "repair-offline") throw new Error("broker unreachable");
+            if (body.machineId === "repair-cleared") return Response.json({ kind: "not_enrolled" });
+            return Response.json({ kind: "active", enrollment: { v: 1, brokerId: "repair-broker", bindingId: randomUUID(),
+                homeId, accountId: "repair-owner", machineId: body.machineId, installationId: "installation", credentialRevision: 1,
+                proofLifetimeMs: 60_000, repairPublicKey, dispatchKeyId: "dispatch",
+                brokerDispatchPublicKey: dispatchKey,
+                repairTarget: { address: "repair.example", port: 22, hostKey: repairPublicKey },
+                signature: Buffer.alloc(64, 5).toString("base64url") } });
+        }));
+        await withAuthenticatedTestApp(app => {
+            app.decorate("disconnectAccountSockets", () => undefined);
+            registerAccountErasureRoute(app);
+        }, async app => {
+            const headers = { "x-test-user-id": "repair-owner" };
+            const review = await app.inject({ method: "GET", url: ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, headers });
+            expect(AccountErasurePreviewResponseV1Schema.parse(review.json()).repairCleanup).toBeUndefined();
+            expect(brokerReads).toEqual([]);
+            const deletion = await app.inject({ method: "GET", headers,
+                url: `${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}?${ACCOUNT_ERASURE_PREVIEW_REPAIR_CLEANUP_QUERY_V1}=true` });
+            expect(deletion.statusCode).toBe(200);
+            expect(AccountErasurePreviewResponseV1Schema.parse(deletion.json()).repairCleanup).toEqual({ machines: [
+                { machineId: "repair-active", state: "active" },
+                { machineId: "repair-offline", state: "unknown" },
+            ] });
+            expect(brokerReads).toEqual(["repair-active", "repair-cleared", "repair-offline"].map(machineId => ({
+                operation: "read_public_enrollment", homeId, accountId: "repair-owner", machineId })));
+        });
+    });
+
     async function createAccount(id: string, homeRole: "member" | "owner" = "member") {
         return db.account.create({ data: { id, publicKey: null, encryptionMode: "plain", homeRole } });
     }
@@ -198,7 +249,7 @@ describe("registerAccountErasureRoute", () => {
             expect(accountId).toBe("erased");
         });
 
-        expect(await erase("erased", disconnect)).toEqual({ statusCode: 200, body: { status: "deleted" } });
+        expect(await erase("erased", disconnect)).toEqual({ statusCode: 200, body: { status: "deleted", unconfirmedExternalSteps: [] } });
         expect(disconnect).toHaveBeenCalledWith("erased");
         expect(await db.account.findUnique({ where: { id: "erased" } })).toBeNull();
         expect(await db.account.findUnique({ where: { id: "survivor" } })).not.toBeNull();

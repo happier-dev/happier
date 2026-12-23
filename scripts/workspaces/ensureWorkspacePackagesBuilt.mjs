@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { mkdtempSync, existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { cp, link, lstat, mkdir, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { cp, link, lstat, mkdir, readFile, readdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1335,7 +1335,15 @@ export const defaultWorkspaceBuildBoundary = {
 };
 
 async function captureWorkspacePackage({ monorepoRoot, packageDir, dependencyDirs, includePriorOwnDist, env }) {
-  const { directory, cleanup } = await createOwnedBuildStaging(tmpdir(), { prefix: 'happier-workspace-capture' });
+  const lifecycleTemp = await realpath(tmpdir());
+  let captureRoot = lifecycleTemp;
+  // TypeScript omits JSON emits for sources under node_modules even in a
+  // private capture. Keep lifecycle temp overrides for all other captures.
+  if (lifecycleTemp.split(sep).some(segment => segment.toLowerCase() === 'node_modules')) {
+    captureRoot = join(monorepoRoot, '.happier');
+    await mkdir(captureRoot, { recursive: true });
+  }
+  const { directory, cleanup } = await createOwnedBuildStaging(captureRoot, { prefix: 'happier-workspace-capture' });
   const repoDir = join(directory, 'repo');
   const capturedDirs = [packageDir, ...dependencyDirs];
   try {
@@ -1607,6 +1615,26 @@ async function ensureWorkspacePackageBuiltUnderLock(options) {
     (env, publication) => consumeWorkspacePackageBuildInputs({ ...options, env, dependencyPublication: publication }));
 }
 
+// A batch can outlive its original disk observation. Inherited compute and
+// cache copies do not request new capacity. Inspect the actual write roots
+// without ever joining a queue while holding publication leases.
+async function assertWorkspacePackageWriteBudget(env, packageDir, additionalWriteRoots) {
+  const minimumFreeBytes = Number(env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0);
+  if (minimumFreeBytes === 0) return;
+  const { createWorkerFilesystemSweep, inspectWorkerDiskBudget } =
+    await import('../../apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs');
+  let budget;
+  try {
+    budget = await inspectWorkerDiskBudget({ commandClass: 'package-dist', repoDir: packageDir,
+      additionalWriteRoots, minimumFreeBytes, observeFilesystem: createWorkerFilesystemSweep() });
+  } catch (cause) {
+    throw Object.assign(new Error('[workspace-build] disk observation failed', { cause }), { code: 'HSTACK_DISK_UNAVAILABLE' });
+  }
+  if (!budget.admitted) {
+    throw Object.assign(new Error(`[workspace-build] ${budget.reason}`), { code: budget.code ?? 'HSTACK_DISK_UNAVAILABLE' });
+  }
+}
+
 async function consumeWorkspacePackageBuildInputs({
   dependencyPublication,
   monorepoRoot,
@@ -1658,6 +1686,7 @@ async function consumeWorkspacePackageBuildInputs({
     if (state.verifiedOutput.verificationNeeded) {
       // Initial inspection is read-only. Only this admitted publisher may
       // persist successful migration/reverification of worker-local identity.
+      await assertWorkspacePackageWriteBudget(env, packageDir);
       await writeJsonAtomic(join(distDir, BUILD_INPUT_RECORD), state.verifiedOutput.record);
     }
     return {
@@ -1671,6 +1700,7 @@ async function consumeWorkspacePackageBuildInputs({
       env, inputFingerprint, builtDependencies, outputDir: sharedOutput, publicationMode: 'artifact', requireCompleteDigests: true,
     });
     if (cached.complete) {
+      await assertWorkspacePackageWriteBudget(env, packageDir);
       await publishWorkspacePackageDist(distDir, async staging => {
         await cp(sharedOutput, staging, { recursive: true, verbatimSymlinks: true });
         await dependencyPublication.assertCurrent();
@@ -1682,6 +1712,7 @@ async function consumeWorkspacePackageBuildInputs({
   }
 
   if (cacheOnly) return null;
+  await assertWorkspacePackageWriteBudget(env, packageDir, sharedOutput ? [tmpdir(), sharedOutput] : [tmpdir()]);
   let refreshOnly = !force && state.compileComplete;
   let checkOnly = !force && buildMode === 'strict' && state.invalidation === 'unchecked-qa-output'
     && publishedOutputsMatch(distDir, inputFingerprint, {
@@ -1989,9 +2020,8 @@ async function ensureWorkspacePackageBuilt(packageDir, {
       (leaseEnv, custody) => publish(leaseEnv, custody, true));
     if (result) return result;
   }
-  // Real process adapters run the complete publication transaction beneath
-  // the joint admission owner. Injected compiler boundaries remain in-process
-  // so tests can exercise this same deterministic publisher without mocking it.
+  // A standalone publisher needs its own admission. The admitted batch already
+  // runs in its worker and uses the in-process publication path below.
   if (workspaceBuildBoundary.workerModule) {
     const { resolveWorkspacePackageBuildAdmissionClass } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
     const { root: resultDir, cleanup: cleanupResultDir } = createWorkspaceBuildResultDirectory('happier-workspace-build-result-');
@@ -2455,7 +2485,10 @@ async function runWorkspacePackageBatchWorker(rawRequest) {
       throw Object.assign(new Error('Workspace package batch resources changed while queued; retry after releasing admission'),
         { code: 'HSTACK_WORKSPACE_BUILD_RESOURCES_CHANGED' });
     }
-    const workspaceBuildBoundary = (await import(request.boundaryModule))[request.boundaryExport];
+    // Keep compiler subprocesses and per-package publication leases, without
+    // launching an inherited admission client and publisher for every package.
+    const { prepareEnv, runPackageBuild, runPackageScript } = (await import(request.boundaryModule))[request.boundaryExport];
+    const workspaceBuildBoundary = { prepareEnv, runPackageBuild, runPackageScript };
     const result = await ensureWorkspacePackagesBuiltByName(request.monorepoRoot, request.packageNames, {
       ...request.options, env: process.env, workspaceBuildBoundary, inheritedAdmission: true,
       onPackageBuildStart: value => report('start', value),

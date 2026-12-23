@@ -2,6 +2,7 @@ import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavaila
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { projectDatabaseConnectionResourceReadV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
+import { readDatabaseProviderReadRecoveryDetailsV1, type DatabaseProviderReadRecoveryDetailsV1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
 import { DATABASE_CAPTURE_RESOURCE_REF_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1, TELEMETRY_REQUESTS_WINDOW_MS_V1 } from '@happier-dev/database-protocol';
 import { PluginServiceListFieldResourceInputV1Schema } from '@happier-dev/protocol/collections/filter/pluginListFilterFieldV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -49,9 +50,9 @@ import {
     isRpcMethodNotFoundError,
     readRpcErrorCode,
 } from '@/sync/runtime/rpcErrors';
-import { isRpcError, isRpcMachineAdmissionUnavailableError } from '@happier-dev/protocol/rpcErrors';
+import { isRpcError } from '@happier-dev/protocol/rpcErrors';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
-import { readMachineDaemonRpcFailureEnvelope } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { classifyMachineReadAccessRefusal, readMachineDaemonRpcFailureEnvelope } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import {
     parseDaemonContributionRegistryProjectionDescribeResponse,
@@ -125,7 +126,13 @@ export type DaemonProjectionHydrationRejection =
     | 'manifest-admission' | 'section-json' | 'section-page' | 'section-page-position'
     | 'included-section' | 'section-spans' | 'section-digest' | 'section-index'
     | 'section-index-schema' | 'section-assembly' | 'section-identity'
-    | 'section-projection' | 'projection-admission';
+    | 'section-projection' | 'projection-parse' | 'projection-digest-mismatch';
+
+export type DaemonProjectionHydrationDiagnostic = Readonly<{
+    /** Content-free name of the section check that refused the hydration. */
+    deferredHydrationRejection?: DaemonProjectionHydrationRejection;
+    deferredProjectionIssuePaths?: readonly string[];
+}>;
 
 export type MachineContributionRegistryProjectionDescribeResult = (
     | Readonly<{
@@ -144,8 +151,7 @@ export type MachineContributionRegistryProjectionDescribeResult = (
         machineRecipeTarget?: MachineRecipeReadTargetV1;
     }>
     | Readonly<{ supported: false; reason: MachineContributionRegistryProjectionFailureReason }>
-) & Readonly<{ /** Content-free name of the section check that refused the hydration. */
-    deferredHydrationRejection?: DaemonProjectionHydrationRejection }>;
+) & DaemonProjectionHydrationDiagnostic;
 
 
 /**
@@ -261,7 +267,7 @@ export type MachinePluginUiResourceReadResult =
     | Readonly<{ supported: false; reason: MachinePluginUiResourceTransportReason }>;
 
 export type MachinePluginUiResourceWatchOpenResult =
-    | Readonly<{ supported: true; result: DaemonPluginUiResourceWatchOpenResponse }>
+    | Readonly<{ supported: true; result: DaemonPluginUiResourceWatchOpenResponse; recovery?: DatabaseProviderReadRecoveryDetailsV1 }>
     | Readonly<{ supported: false; reason: MachinePluginUiResourceTransportReason }>;
 
 export type MachinePluginUiResourceWatchNextResult =
@@ -314,7 +320,7 @@ function classifyMachinePluginTransportError(error: unknown): MachinePluginTrans
 
 const MACHINE_AVAILABILITY_REASONS = {
     machine_setup_requires_manage: true, machine_offline: true, machine_stopped: true, machine_suspended: true,
-    machine_installation_missing: true, machine_revoked: true, machine_replaced: true,
+    machine_installation_missing: true, machine_revoked: true, machine_replaced: true, machine_serves_run_only: true,
 } as const satisfies Record<MachineAvailabilityDiagnosticV1['reason'], true>;
 
 /** True when a projection read settled on Machine admission's own availability fact. */
@@ -335,7 +341,10 @@ function classifyMachineProjectionReadError(error: unknown): MachineContribution
     if (isRpcError(error) && error.rpcErrorCode === 'target_unavailable' && error.details && 'reason' in error.details) {
         return error.details.reason;
     }
-    switch (readRpcErrorCode(error)) {
+    const code = readRpcErrorCode(error);
+    const refusal = classifyMachineReadAccessRefusal({ errorCode: code, failureCause: isRpcError(error) ? error.failureCause : undefined });
+    if (refusal) return refusal;
+    switch (code) {
         case DAEMON_PROJECTION_SECTION_STALE_CODE:
             return 'projection-stale';
         case RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE:
@@ -343,10 +352,6 @@ function classifyMachineProjectionReadError(error: unknown): MachineContribution
             // This is a read: losing its reply means no current projection is
             // available, not that the Machine is offline or lacks integrations.
             return 'transport-unavailable';
-        case RPC_ERROR_CODES.FORBIDDEN:
-            return isRpcMachineAdmissionUnavailableError(error) ? 'machine-unavailable' : 'access-denied';
-        case RPC_ERROR_CODES.TEAM_AUTHENTICATION_REQUIRED:
-            return 'authentication-required';
         case RPC_ERROR_CODES.TEAM_AUTHENTICATION_UNAVAILABLE:
             return 'authentication-unavailable';
         case RPC_ERROR_CODES.UPDATE_REQUIRED:
@@ -384,16 +389,11 @@ function projectionReadAdmission(
         getMachineContributionRegistryProjectionRevision(scope), payload]);
 }
 
-type InFlightProjectionDescribe = {
-    readonly promise: Promise<MachineContributionRegistryProjectionDescribeResult>;
-    readonly manifestObservers: Set<(manifest: DaemonProjectionDeferredSectionsResponse) => void>;
-    seenManifest?: DaemonProjectionDeferredSectionsResponse;
-    waiters: number;
-    settled: boolean;
-    readonly abort: AbortController;
-};
-
-const IN_FLIGHT_PROJECTION_DESCRIBES = new Map<string, InFlightProjectionDescribe>();
+/** A daemon from before the field refuses the closed request, and its validation text names the field it doesn't know. */
+function refusesActionSecretInputPaths(response: unknown): boolean {
+    return response !== null && typeof response === 'object' && 'error' in response
+        && typeof response.error === 'string' && response.error.includes('actionSecretInputPaths');
+}
 
 /**
  * The machine-wide projection transport uses the RPC owner's connection/setup
@@ -436,259 +436,152 @@ export async function machineContributionRegistryProjectionDescribe(
         machineId: payload.machineId,
         serverId: opts?.serverId ?? null,
     } satisfies MachineContributionRegistryProjectionScope;
-    const revision = getMachineContributionRegistryProjectionRevision(scope);
-    const inFlightKey = !opts?.reuseManifest && !opts?.deferredProjection && !opts?.knownProjection && !opts?.onManifest && !opts?.sectionCache && !opts?.sectionStore
-        ? JSON.stringify([
-            machineContributionRegistryProjectionScopeKey(scope),
-            revision,
-            opts?.accountLifetime?.scope.accountId ?? null,
-            payload,
-            opts?.sections ?? null,
-            Boolean(opts?.deferSectionWork),
-        ])
-        : null;
-    if (inFlightKey) {
-        const existing = IN_FLIGHT_PROJECTION_DESCRIBES.get(inFlightKey);
-        if (existing) {
-            if (opts?.onManifest) {
-                if (existing.seenManifest) opts.onManifest(existing.seenManifest);
-                else existing.manifestObservers.add(opts.onManifest);
-            }
-            existing.waiters += 1;
-            let released = false;
-            const release = () => {
-                if (released) return;
-                released = true;
-                if (opts?.onManifest) existing.manifestObservers.delete(opts.onManifest);
-                existing.waiters -= 1;
-                if (existing.waiters === 0 && !existing.settled) {
-                    if (IN_FLIGHT_PROJECTION_DESCRIBES.get(inFlightKey) === existing) {
-                        IN_FLIGHT_PROJECTION_DESCRIBES.delete(inFlightKey);
-                    }
-                    existing.abort.abort();
-                }
-            };
-            const signal = opts?.signal;
-            if (signal?.aborted) {
-                release();
-                return { supported: false, reason: 'aborted' };
-            }
-            return await new Promise<MachineContributionRegistryProjectionDescribeResult>((resolve) => {
-                const onAbort = () => {
-                    release();
-                    resolve({ supported: false, reason: 'aborted' });
-                };
-                signal?.addEventListener('abort', onAbort, { once: true });
-                void existing.promise.then((result) => {
-                    signal?.removeEventListener('abort', onAbort);
-                    release();
-                    resolve(result);
-                });
-            });
-        }
-    }
-    const sharedEntry: InFlightProjectionDescribe | null = inFlightKey
-        ? {
-            promise: Promise.resolve({ supported: false, reason: 'aborted' }),
-            manifestObservers: new Set(opts?.onManifest ? [opts.onManifest] : []),
-            waiters: 1,
-            settled: false,
-            abort: new AbortController(),
-        }
-        : null;
-    const effectiveSignal = sharedEntry ? sharedEntry.abort.signal : opts?.signal;
-    const notifyManifest = (manifest: DaemonProjectionDeferredSectionsResponse) => {
-        if (sharedEntry) {
-            sharedEntry.seenManifest = manifest;
-            for (const observer of [...sharedEntry.manifestObservers]) observer(manifest);
-            sharedEntry.manifestObservers.clear();
-        } else {
-            opts?.onManifest?.(manifest);
-        }
-    };
-    const executeDescribe = async (): Promise<MachineContributionRegistryProjectionDescribeResult> => {
+    const operationSignal = opts?.signal;
     try {
-            const invoke = (request: typeof payload, signal = effectiveSignal) => machineRpcWithServerScope<unknown, typeof payload>({
-                machineId: payload.machineId,
-                serverId: opts?.serverId,
-                accountId: opts?.accountLifetime?.scope.accountId,
-                method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
-                payload: request,
-                // Projection work has no operation deadline, like capability
-                // detection. Connection/setup admission keeps its RPC budget.
-                operationTimeoutMs: null,
-                signal,
-                readAdmission: projectionReadAdmission(scope, request),
-            });
-            // Existing section bytes and in-flight pages can serve later reads by digest.
-            const invokeDescribe = (request: typeof payload) => invoke(request.deferredSections === true && opts?.sections !== undefined
-                && opts.sections.length > 0 && !opts.deferredProjection && !opts.sectionBodies?.size
-                && !opts.sectionCache?.bodies.size && !opts.sectionCache?.pendingReads.size
-                ? { ...request, sectionDemand: [...opts.sections] }
-                : request);
-            const hydrate = async (manifest: DaemonProjectionDeferredSectionsResponse) => {
-                // Parallel carrier reads belong to this hydration, including
-                // its failure. A retired batch must not retain sibling reads
-                // while fresh demand or stale recovery starts.
-                const abort = new AbortController();
-                const cancel = () => abort.abort();
-                const fetched = opts?.sectionCache?.retainVerifiedOnAbort ? new Map<string, readonly string[]>() : undefined;
-                effectiveSignal?.addEventListener('abort', cancel, { once: true });
-                if (effectiveSignal?.aborted) cancel();
-                try {
-                    const held = opts?.deferredProjection;
-                    const known = opts?.knownProjection;
-                    const admittedInstalledPackages = held?.manifest === manifest
-                        && known?.projectionDigest === manifest.projectionDigest
-                        && held.loadedSections.includes('installedPackagesById')
-                        ? known.projection.installedPackagesById : undefined;
-                    return await readDeferredProjection({
-                        manifest,
-                        admittedInstalledPackages,
-                        sections: opts?.sections,
-                        deferSectionWork: opts?.deferSectionWork,
-                        held: opts?.sectionBodies ?? new Map(),
-                        shared: opts?.sectionCache,
-                        fetched,
-                        store: opts?.sectionStore,
-                        signal: abort.signal,
-                        read: (digest, offset, candidates) => {
-                            const request = (includeDigests: readonly string[]) => ({ ...payload,
-                                sectionRead: { digest, offset, includeDigests: [...includeDigests] }, deferredSections: true as const,
-                                sectionBindingOverlay: manifest.bindingSections === undefined ? undefined : true as const });
-                            const includeDigests = packSectionReadIncludeDigests(
-                                peers => new TextEncoder().encode(JSON.stringify(request(peers))).length,
-                                candidates, DAEMON_PROJECTION_SECTION_FRAME_BYTES);
-                            return invoke(DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request(includeDigests)), abort.signal);
-                        },
-                    });
-                } catch (error) {
-                    cancel();
-                    throw error;
-                } finally {
-                    effectiveSignal?.removeEventListener('abort', cancel);
-                    if (effectiveSignal?.aborted && fetched?.size) {
-                        opts?.sectionCache?.retainVerifiedOnAbort?.(manifest.projectionDigest, fetched);
-                    }
+        const invoke = (request: typeof payload, signal = operationSignal) => machineRpcWithServerScope<unknown, typeof payload>({
+            machineId: payload.machineId,
+            serverId: opts?.serverId,
+            accountId: opts?.accountLifetime?.scope.accountId,
+            method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
+            payload: request,
+            // Projection work has no operation deadline, like capability
+            // detection. Connection/setup admission keeps its RPC budget.
+            operationTimeoutMs: null,
+            signal,
+            readAdmission: projectionReadAdmission(scope, request),
+        });
+        // Existing section bytes and in-flight pages can serve later reads by digest.
+        const invokeDescribe = (request: typeof payload) => invoke(request.deferredSections === true && opts?.sections !== undefined
+            && !opts.deferredProjection && !opts.sectionBodies?.size
+            && !opts.sectionCache?.bodies.size && !opts.sectionCache?.pendingReads.size
+            ? { ...request, sectionDemand: [...opts.sections] }
+            : request);
+        const hydrate = async (manifest: DaemonProjectionDeferredSectionsResponse) => {
+            // Parallel carrier reads belong to this hydration, including
+            // its failure. A retired batch must not retain sibling reads
+            // while fresh demand or stale recovery starts.
+            const abort = new AbortController();
+            const cancel = () => abort.abort();
+            const fetched = opts?.sectionCache?.retainVerifiedOnAbort ? new Map<string, readonly string[]>() : undefined;
+            operationSignal?.addEventListener('abort', cancel, { once: true });
+            if (operationSignal?.aborted) cancel();
+            try {
+                const held = opts?.deferredProjection;
+                const known = opts?.knownProjection;
+                const admittedInstalledPackages = held?.manifest === manifest
+                    && known?.projectionDigest === manifest.projectionDigest
+                    && held.loadedSections.includes('installedPackagesById')
+                    ? known.projection.installedPackagesById : undefined;
+                return await readDeferredProjection({
+                    manifest,
+                    admittedInstalledPackages,
+                    sections: opts?.sections,
+                    deferSectionWork: opts?.deferSectionWork,
+                    held: opts?.sectionBodies ?? new Map(),
+                    shared: opts?.sectionCache,
+                    fetched,
+                    store: opts?.sectionStore,
+                    signal: abort.signal,
+                    read: (digest, offset, candidates) => {
+                        const request = (includeDigests: readonly string[]) => ({ ...payload,
+                            sectionRead: { digest, offset, includeDigests: [...includeDigests] }, deferredSections: true as const,
+                            sectionBindingOverlay: manifest.bindingSections === undefined ? undefined : true as const });
+                        const includeDigests = packSectionReadIncludeDigests(
+                            peers => new TextEncoder().encode(JSON.stringify(request(peers))).length,
+                            candidates, DAEMON_PROJECTION_SECTION_FRAME_BYTES);
+                        return invoke(DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request(includeDigests)), abort.signal);
+                    },
+                });
+            } catch (error) {
+                cancel();
+                throw error;
+            } finally {
+                operationSignal?.removeEventListener('abort', cancel);
+                if (operationSignal?.aborted && fetched?.size) {
+                    opts?.sectionCache?.retainVerifiedOnAbort?.(manifest.projectionDigest, fetched);
                 }
-            };
-            const hydrateResult = async (initialManifest: DaemonProjectionDeferredSectionsResponse): Promise<MachineContributionRegistryProjectionDescribeResult> => {
-                let manifest = initialManifest;
-                notifyManifest(manifest);
-                try {
-                    try { return { supported: true, ...await hydrate(manifest) }; }
-                    catch (error) {
-                        if (effectiveSignal?.aborted || readRpcErrorCode(error) !== DAEMON_PROJECTION_SECTION_STALE_CODE) throw error;
-                        if (payload.selection !== undefined) throw error;
-                        // A live authority/activation change can replace the build
-                        // without advancing registry generation. Re-establish once
-                        // through current authority, without a held conditional digest.
-                        const { knownProjectionDigest: _known, ...freshRequest } = payload;
-                        const fresh = DaemonProjectionDeferredSectionsResponseSchema.safeParse(await invokeDescribe(freshRequest));
-                        if (!fresh.success) throw new InvalidDaemonProjectionSection('manifest-admission');
-                        manifest = fresh.data;
-                        return { supported: true, ...await hydrate(manifest) };
-                    }
-                }
+            }
+        };
+        const hydrateResult = async (initialManifest: DaemonProjectionDeferredSectionsResponse): Promise<MachineContributionRegistryProjectionDescribeResult> => {
+            let manifest = initialManifest;
+            opts?.onManifest?.(manifest);
+            try {
+                try { return { supported: true, ...await hydrate(manifest) }; }
                 catch (error) {
-                    if (effectiveSignal?.aborted) return { supported: false, reason: 'aborted' };
-                    if (error instanceof InvalidDaemonProjectionSection) {
-                        return { supported: false, reason: 'invalid-response', deferredHydrationRejection: error.reason };
-                    }
-                    throw error;
+                    if (operationSignal?.aborted || readRpcErrorCode(error) !== DAEMON_PROJECTION_SECTION_STALE_CODE) throw error;
+                    if (payload.selection !== undefined) throw error;
+                    // A live authority/activation change can replace the build
+                    // without advancing registry generation. Re-establish once
+                    // through current authority, without a held conditional digest.
+                    const { knownProjectionDigest: _known, ...freshRequest } = payload;
+                    const fresh = DaemonProjectionDeferredSectionsResponseSchema.safeParse(await invokeDescribe(freshRequest));
+                    if (!fresh.success) throw new InvalidDaemonProjectionSection('manifest-admission');
+                    manifest = fresh.data;
+                    return { supported: true, ...await hydrate(manifest) };
                 }
-            };
-            if (opts?.reuseManifest && opts.deferredProjection) {
+            }
+            catch (error) {
+                if (operationSignal?.aborted) return { supported: false, reason: 'aborted' };
+                if (error instanceof InvalidDaemonProjectionSection) {
+                    return { supported: false, reason: 'invalid-response', deferredHydrationRejection: error.reason,
+                        ...(error.issuePaths ? { deferredProjectionIssuePaths: error.issuePaths } : {}) };
+                }
+                throw error;
+            }
+        };
+        if (opts?.reuseManifest && opts.deferredProjection) {
+            return await hydrateResult(opts.deferredProjection.manifest);
+        }
+        let response = await invokeDescribe(payload);
+        if (payload.selection === 'mountedActions' && refusesActionSecretInputPaths(response)) {
+            const { actionSecretInputPaths: _unknownToThisDaemon, ...plainRequest } = payload;
+            response = await invokeDescribe(plainRequest);
+        }
+        if (isRpcMethodNotFoundResult(response)) {
+            return { supported: false, reason: 'not-supported' };
+        }
+        if (isAccountModeRecoveryRefusal(response)) return { supported: false, reason: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED };
+        if (response && typeof response === 'object' && 'unchanged' in response) {
+            const unchanged = DaemonContributionRegistryProjectionDescribeUnchangedResponseSchema.safeParse(response);
+            if (!unchanged.success || opts?.selection || !opts?.knownProjection
+                || unchanged.data.projectionDigest !== opts.knownProjection.projectionDigest) {
+                return { supported: false, reason: 'invalid-response' };
+            }
+            if (opts.deferredProjection && !daemonProjectionSectionsCover(opts.deferredProjection.manifest,
+                opts.deferredProjection.loadedSections, opts.sections)) {
                 return await hydrateResult(opts.deferredProjection.manifest);
             }
-            const response = await invokeDescribe(payload);
-            if (isRpcMethodNotFoundResult(response)) {
-                return { supported: false, reason: 'not-supported' };
-            }
-            if (isAccountModeRecoveryRefusal(response)) return { supported: false, reason: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED };
-            if (response && typeof response === 'object' && 'unchanged' in response) {
-                const unchanged = DaemonContributionRegistryProjectionDescribeUnchangedResponseSchema.safeParse(response);
-                if (!unchanged.success || opts?.selection || !opts?.knownProjection
-                    || unchanged.data.projectionDigest !== opts.knownProjection.projectionDigest) {
-                    return { supported: false, reason: 'invalid-response' };
-                }
-                if (opts.deferredProjection && !daemonProjectionSectionsCover(opts.deferredProjection.manifest,
-                    opts.deferredProjection.loadedSections, opts.sections)) {
-                    return await hydrateResult(opts.deferredProjection.manifest);
-                }
-                return { supported: true, ...opts.knownProjection,
-                    ...(opts.deferredProjection ? { deferredProjection: opts.deferredProjection } : {}), unchanged: true };
-            }
-            if (response && typeof response === 'object' && 'deferredSections' in response) {
-                if (opts?.selection) return { supported: false, reason: 'invalid-response' };
-                const manifest = DaemonProjectionDeferredSectionsResponseSchema.safeParse(response);
-                if (!manifest.success) return { supported: false, reason: 'invalid-response', deferredHydrationRejection: 'manifest-admission' };
-                return await hydrateResult(manifest.data);
-            }
-            const parsed = parseDaemonContributionRegistryProjectionDescribeResponse(response);
-            if (!parsed) return { supported: false, reason: 'invalid-response' };
-            return {
-                supported: true,
-                projection: parsed.projection,
-                ...(parsed.projectionDigest === undefined ? {} : { projectionDigest: parsed.projectionDigest }),
-                ...(parsed.composerSurfaceCatalog === undefined
-                    ? {}
-                    : { composerSurfaceCatalog: parsed.composerSurfaceCatalog }),
-                ...(parsed.automationEligibleEvents === undefined
-                    ? {}
-                    : { automationEligibleEvents: parsed.automationEligibleEvents }),
-                ...(parsed.machineRecipeTarget === undefined
-                    ? {}
-                    : { machineRecipeTarget: parsed.machineRecipeTarget }),
-            };
-        } catch (error) {
-            if (isRpcMethodNotFoundError(error) || isRpcMethodNotAvailableError(error)) {
-                return { supported: false, reason: 'not-supported' };
-            }
-            return { supported: false, reason: classifyMachineProjectionReadError(error) };
+            return { supported: true, ...opts.knownProjection,
+                ...(opts.deferredProjection ? { deferredProjection: opts.deferredProjection } : {}), unchanged: true };
         }
-    };
-    if (!sharedEntry || !inFlightKey) {
-        return await executeDescribe();
-    }
-    const runPromise = executeDescribe().finally(() => {
-        sharedEntry.settled = true;
-        if (IN_FLIGHT_PROJECTION_DESCRIBES.get(inFlightKey) === sharedEntry) {
-            IN_FLIGHT_PROJECTION_DESCRIBES.delete(inFlightKey);
+        if (response && typeof response === 'object' && 'deferredSections' in response) {
+            if (opts?.selection) return { supported: false, reason: 'invalid-response' };
+            const manifest = DaemonProjectionDeferredSectionsResponseSchema.safeParse(response);
+            if (!manifest.success) return { supported: false, reason: 'invalid-response', deferredHydrationRejection: 'manifest-admission' };
+            return await hydrateResult(manifest.data);
         }
-    });
-    (sharedEntry as { promise: Promise<MachineContributionRegistryProjectionDescribeResult> }).promise = runPromise;
-    IN_FLIGHT_PROJECTION_DESCRIBES.set(inFlightKey, sharedEntry);
-    const callerSignal = opts?.signal;
-    let released = false;
-    const release = () => {
-        if (released) return;
-        released = true;
-        if (opts?.onManifest) sharedEntry.manifestObservers.delete(opts.onManifest);
-        sharedEntry.waiters -= 1;
-        if (sharedEntry.waiters === 0 && !sharedEntry.settled) {
-            if (IN_FLIGHT_PROJECTION_DESCRIBES.get(inFlightKey) === sharedEntry) {
-                IN_FLIGHT_PROJECTION_DESCRIBES.delete(inFlightKey);
-            }
-            sharedEntry.abort.abort();
-        }
-    };
-    if (callerSignal?.aborted) {
-        release();
-        return { supported: false, reason: 'aborted' };
-    }
-    return await new Promise<MachineContributionRegistryProjectionDescribeResult>((resolve) => {
-        const onAbort = () => {
-            release();
-            resolve({ supported: false, reason: 'aborted' });
+        const parsed = parseDaemonContributionRegistryProjectionDescribeResponse(response);
+        if (!parsed) return { supported: false, reason: 'invalid-response' };
+        return {
+            supported: true,
+            projection: parsed.projection,
+            ...(parsed.projectionDigest === undefined ? {} : { projectionDigest: parsed.projectionDigest }),
+            ...(parsed.composerSurfaceCatalog === undefined
+                ? {}
+                : { composerSurfaceCatalog: parsed.composerSurfaceCatalog }),
+            ...(parsed.automationEligibleEvents === undefined
+                ? {}
+                : { automationEligibleEvents: parsed.automationEligibleEvents }),
+            ...(parsed.machineRecipeTarget === undefined
+                ? {}
+                : { machineRecipeTarget: parsed.machineRecipeTarget }),
         };
-        callerSignal?.addEventListener('abort', onAbort, { once: true });
-        void runPromise.then((result) => {
-            callerSignal?.removeEventListener('abort', onAbort);
-            release();
-            resolve(result);
-        });
-    });
+    } catch (error) {
+        if (isRpcMethodNotFoundError(error) || isRpcMethodNotAvailableError(error)) {
+            return { supported: false, reason: 'not-supported' };
+        }
+        return { supported: false, reason: classifyMachineProjectionReadError(error) };
+    }
 }
 
 type SourceDeclarationsAnswer = Extract<NonNullable<ReturnType<typeof parseDaemonPluginUiTargetedContributionsReadResponse>>, Readonly<{ status: 'sourceDeclarations' }>>;
@@ -1245,18 +1138,21 @@ export async function machinePluginStructuredMessageActionExecute(
             ? projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, actionInput) : undefined;
         const environmentDatabase = isEnvironmentDatabaseAdmissionV1(admission);
         const telemetryCarrier = readEnvironmentTelemetryActionCarrier(admission, actionInput?.input);
-        const environmentTelemetry = telemetryCarrier?.kind === 'savedCheck' && !payload.invocation
+        const environmentIssues = telemetryCarrier?.kind === 'environmentIssues';
+        const environmentTelemetry = environmentIssues || telemetryCarrier?.kind === 'nativeRead' && !payload.invocation
             || telemetryCarrier?.kind === 'issueOccurrences' && opts.presentedByPerson === true;
         if (!machineRequest && (!(environmentDatabase || environmentTelemetry) || payload.executionSurface !== 'ui'
             || payload.selectedActionInputCarrier !== undefined || payload.resolveClientMessageContext
-            || payload.messageActionReference !== undefined || (payload.invocation && payload.invocation.kind !== 'mountedPluginSurface'))) {
+            || payload.messageActionReference !== undefined || (payload.invocation
+                && payload.invocation.kind !== 'mountedPluginSurface'
+                && !(environmentIssues && payload.invocation.kind === 'clientPluginAction')))) {
             return { supported: false, reason: 'error' };
         }
         if (!machineRequest || !payload.invocation || mountedHostedUiAction || selectedRead || environmentDatabase || environmentTelemetry) {
             // A mounted selected database read requires the same Home admission as
             // an ordinary signed Action. A refused selection cannot fall through to Machine RPC.
             if (!actionInput || (selectedRead ? !mounted
-                : !environmentDatabase && payload.requiredReadOnly)) return {
+                : !environmentDatabase && !environmentIssues && payload.requiredReadOnly)) return {
                 supported: true, result: { ok: false, code: 'plugin_action_unavailable' },
             };
             const serverId = resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId);
@@ -1271,8 +1167,11 @@ export async function machinePluginStructuredMessageActionExecute(
                 // The containing Session belongs to requester context. The
                 // Action wrapper carries only the contributor and its operands.
                 const target = { kind: 'machine' as const, machineId };
-                const pluginInvocation = (environmentDatabase || environmentTelemetry) && opts.presentedByPerson ? undefined : mounted;
-                const authority = pluginInvocation ? 'account_automation' as const : 'present_user' as const;
+                // The Account source was admitted on the app. Its finite Environment read
+                // carries the same Account at the automation ceiling, without transferring custody.
+                const pluginInvocation = environmentIssues || (environmentDatabase || environmentTelemetry)
+                    && opts.presentedByPerson ? undefined : mounted;
+                const authority = environmentIssues || pluginInvocation ? 'account_automation' as const : 'present_user' as const;
                 const callerBinding = pluginInvocation?.kind === 'mountedPluginSurface' ? pluginInvocation.mountedBinding : pluginInvocation?.clientActionBinding;
                 const context: ActionExecutorContext = { surface: payload.executionSurface, authority,
                     actionCaller: callerBinding ? { kind: 'plugin' as const, pluginId: callerBinding.pluginId,
@@ -1330,13 +1229,8 @@ export async function machinePluginStructuredMessageActionExecute(
                     ...(opts.timeoutMs == null ? {} : { timeoutMs: opts.timeoutMs }), onTransportIssued: onSignedTransportIssued });
                 stopObservingCheckoutApproval?.();
                 stopObservingCheckoutApproval = undefined;
-                if (onApprovalPending) {
-                    result = await resumeActionExecutionResult({ result, actionId: ACTION_INVOKE_ACTION_ID_V1, actionInput,
-                        requestId, scope: account.accountLifetime.scope, signal: opts.signal,
-                        onApprovalPending });
-                } else if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
-                    return { supported: true, result: { ok: false, code: 'approval_request_created' } };
-                }
+                result = await resumeActionExecutionResult({ result, actionId: ACTION_INVOKE_ACTION_ID_V1, actionInput,
+                    requestId, scope: account.accountLifetime.scope, signal: opts.signal, onApprovalPending });
                 if (!result.ok && isActionOutcomeUnknownErrorCodeV1(result.errorCode)) return { supported: false, reason: 'outcomeUnknown' };
                 return { supported: true, result: projectMachinePluginActionExecutionResponse(result) };
             } finally {
@@ -1624,17 +1518,19 @@ export type MachinePluginUiSelectedResourceInvocation = Readonly<{
     selectedActionInput: NonNullable<NonNullable<Parameters<typeof executeOriginalAccountMachineAction>[0]['invocation']>['selectedActionInput']>;
 }>;
 
+type HostResourceResponse = Readonly<{ payload: unknown; recovery?: DatabaseProviderReadRecoveryDetailsV1 }>;
+
 async function invokeOriginalAccountHostResource(
     continuation: NonNullable<Parameters<typeof executeOriginalAccountMachineAction>[0]['resourceContinuation']>,
     options: Readonly<{ serverId?: string | null; accountId?: string | null; signal?: AbortSignal;
         onHostResourceFrame?: (value: unknown) => void }> & Partial<MachinePluginUiSelectedResourceInvocation>,
-): Promise<unknown> {
+): Promise<HostResourceResponse> {
     const { resource, machineId } = continuation.params;
     const serverId = options.serverId ?? ('serverId' in resource.input && typeof resource.input.serverId === 'string' ? resource.input.serverId : undefined);
     const account = await captureLazyActionAccountContext(serverId, options.signal);
     try {
         if (options.accountId && account.accountId !== options.accountId) return {
-            ok: false, code: 'action_account_scope_changed', reason: 'unavailable',
+            payload: { ok: false, code: 'action_account_scope_changed', reason: 'unavailable' },
         };
         const actionId = resolvePluginUiHostReadActionIdV1(resource.hostRead);
         const mounted = options.pluginInvocation;
@@ -1674,7 +1570,10 @@ async function invokeOriginalAccountHostResource(
             return createActionConfirmationPresenter(account)(args);
         }, (input, reviewDigest) => issue(input, bindPresentUserActionConfirmation(actionId, input,
             { ...context, actionRequestId: randomUUID() }, reviewDigest), true));
-        return result.ok ? result.result : { ok: false, code: result.errorCode, reason: 'unavailable' };
+        if (result.ok) return { payload: result.result };
+        const recovery = resource.hostRead === 'database.connection' && continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN
+            ? readDatabaseProviderReadRecoveryDetailsV1(result.errorCode, result.details) : undefined;
+        return { payload: { ok: false, code: result.errorCode, reason: 'unavailable' }, ...(recovery ? { recovery } : {}) };
     } finally { account.dispose(); }
 }
 
@@ -1753,7 +1652,7 @@ export async function machinePluginUiResourceRead(
             accountId: opts.accountId,
             ...(readAdmission ? { readAdmission } : {}),
             payload,
-        }) : await invokeOriginalAccountHostResource({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, params: payload }, opts);
+        }) : (await invokeOriginalAccountHostResource({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, params: payload }, opts)).payload;
         if (packagedAsset && (opts.signal?.aborted || !packagedAsset.accountLifetime.isCurrent())) {
             return { supported: false, reason: 'aborted' };
         }
@@ -1794,22 +1693,30 @@ export async function machinePluginUiResourceWatchOpen(
                 callerPluginId: declared.callerPluginId, resource: declared.resource,
                 ...(declared.context === undefined ? {} : { context: declared.context }) }) : null;
         const payload = host ? { machineId, resource: host, subscriptionId: declared.subscriptionId } : declared;
-        const response = 'callerPluginId' in payload ? await machineRpcWithServerScope<unknown, typeof payload>({
+        if (!('callerPluginId' in payload)) {
+            return readHostResourceWatchOpenResult(await invokeOriginalAccountHostResource({
+                method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params: payload,
+            }, opts));
+        }
+        const response = await machineRpcWithServerScope<unknown, typeof payload>({
             machineId,
             serverId: opts.serverId,
             ...pluginRpcOperationOptions(opts),
             method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN,
             accountId: opts.accountId,
             payload,
-        }) : await invokeOriginalAccountHostResource({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params: payload }, opts);
-        if (isRpcMethodNotFoundResult(response)) return { supported: false, reason: 'not-supported' };
-        const parsed = DaemonPluginUiResourceWatchOpenResponseSchema.safeParse(response);
-        return parsed.success
-            ? { supported: true, result: parsed.data }
-            : { supported: false, reason: 'error' };
+        });
+        return readHostResourceWatchOpenResult({ payload: response });
     } catch (error) {
         return { supported: false, reason: classifyMachinePluginTransportError(error) };
     }
+}
+
+function readHostResourceWatchOpenResult(response: HostResourceResponse): MachinePluginUiResourceWatchOpenResult {
+    if (isRpcMethodNotFoundResult(response.payload)) return { supported: false, reason: 'not-supported' };
+    const parsed = DaemonPluginUiResourceWatchOpenResponseSchema.safeParse(response.payload);
+    if (!parsed.success) return { supported: false, reason: 'error' };
+    return { supported: true, result: parsed.data, ...(response.recovery ? { recovery: response.recovery } : {}) };
 }
 
 /** A native host watch uses the originating Account's Action codec for the whole observation. */
@@ -1840,8 +1747,7 @@ export async function machinePluginUiHostResourceFollow(
             }
             opts.onEvent(next.data.event);
         } });
-        const parsed = DaemonPluginUiResourceWatchOpenResponseSchema.safeParse(response);
-        return parsed.success ? { supported: true, result: parsed.data } : { supported: false, reason: 'error' };
+        return readHostResourceWatchOpenResult(response);
     } catch (error) {
         return { supported: false, reason: classifyMachinePluginTransportError(error) };
     }
@@ -1867,7 +1773,7 @@ export async function machinePluginUiResourceWatchNext(
             method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT,
             accountId: opts.accountId,
             payload,
-        }) : await invokeOriginalAccountHostResource({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT, params: payload }, opts);
+        }) : (await invokeOriginalAccountHostResource({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT, params: payload }, opts)).payload;
         if (isRpcMethodNotFoundResult(response)) return { supported: false, reason: 'not-supported' };
         const parsed = DaemonPluginUiResourceWatchNextResponseSchema.safeParse(response);
         return parsed.success
@@ -1897,7 +1803,7 @@ export async function machinePluginUiResourceWatchClose(
             method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE,
             accountId: opts.accountId,
             payload,
-        }) : await invokeOriginalAccountHostResource({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE, params: payload }, opts);
+        }) : (await invokeOriginalAccountHostResource({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE, params: payload }, opts)).payload;
         DaemonPluginUiResourceWatchCloseResponseSchema.safeParse(response);
     } catch {
         // Local retirement stays authoritative when the daemon cleanup boundary

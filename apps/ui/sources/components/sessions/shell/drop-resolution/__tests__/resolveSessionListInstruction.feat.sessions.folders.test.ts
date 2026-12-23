@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { WindowBounds, WindowPointer } from '@/components/ui/treeDragDrop';
-import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { areSessionListIndexItemsEqual, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { PINNED_GROUP_KEY_V1 } from '@/sync/domains/session/listing/sessionListOrderingStateV1';
 import type { SessionFolderWorkspaceRefV1 } from '@/sync/domains/session/folders';
 import { SESSION_FOLDER_MAX_DEPTH } from '@/sync/domains/session/folders/constants';
@@ -240,6 +240,25 @@ describe('resolveSessionListInstruction', () => {
         expect(resolveSessionListInstruction({ tree, source: buildSessionListDragSource({ tree, sourceRowId }),
             pointer: pointer(100), foldersFeatureEnabled: true }).instruction)
             .toMatchObject({ kind: 'blocked', reason: 'max-depth-exceeded' });
+    });
+
+    it('counts a child folder created since the previous list, though its parent heading looks the same', () => {
+        const serverId = 'server-a';
+        const makeFolder = (id: string, parentId: string | null) => ({
+            id, parentId, serverId, workspace: workspaceA, renderWorkspaceKey: 'project-a', name: id,
+            createdAt: 1, updatedAt: 1,
+        });
+        const targets = Array.from({ length: SESSION_FOLDER_MAX_DEPTH - 1 }, (_, depth) =>
+            makeFolder(`target-${depth}`, depth ? `target-${depth - 1}` : null));
+        const list = (folders: ReturnType<typeof makeFolder>[]) => applySessionFolderTreeToSessionListIndex({
+            source: [projectHeader('project-a', workspaceA)], folders: { v: 1, folders }, assignmentsBySessionKey: {}, collapsedGroupKeys: {},
+        }).items;
+        const heading = (items: ReturnType<typeof list>) => items.find(item => item.type === 'header' && item.folderId === 'release');
+        const before = heading(list([makeFolder('release', null), ...targets]));
+        const after = heading(list([makeFolder('release', null), makeFolder('notes', 'release'), ...targets]));
+        // The list keeps the previous heading object only when nothing a drop reads has changed.
+        expect(areSessionListIndexItemsEqual(before, before && { ...before })).toBe(true);
+        expect(areSessionListIndexItemsEqual(before, after)).toBe(false);
     });
 
     it('keeps mirror geometry separate while drag metadata retains one Session address', () => {

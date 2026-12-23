@@ -2,6 +2,9 @@ import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-s
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { defineAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
+import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
+import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { deleteSiteHistory } from './database.js';
@@ -26,6 +29,8 @@ const checkPolicy = defineProtocolObject({
 const settings = {
     displayName: text, baseUrl: text, homeMachineId: text, serverId: text,
     environmentId: nullableText.optional(), gscProperty: nullableText.optional(),
+    conversionGoalEvent: defineProtocolUnion([TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.conversionGoalEvent,
+        defineProtocolLiteral(null)]).optional(),
     gscConnectedAccountId: nullableText.optional(),
     cloudGscSecret: cloudGscSecret.optional(),
     bingProperty: nullableText.optional(), bingConnectedAccountId: nullableText.optional(),
@@ -50,9 +55,13 @@ export const sites = defineAccountCollection({
 export const saveSiteInput = defineProtocolObject({ ...settings, id: text.optional(),
     expectedMachineId: text.optional() }, { policy: 'closed' });
 export const siteInput = defineProtocolObject({ siteId: text }, { policy: 'closed' });
-export const listSitesInput = defineProtocolObject({ cursor: text.optional() }, { policy: 'closed' });
+export const listSitesInput = defineProtocolUnion([
+    siteInput,
+    defineProtocolObject({ cursor: text.optional() }, { policy: 'closed' }),
+]);
 export type Site = ReturnType<typeof siteSchema.parse>;
 type SiteActionContext = PluginInvocationContext | PluginAccountActionContext;
+type GrowthPlacementService = NonNullable<SiteActionContext['services']['growthPlacement']>;
 
 export function saveInputForSite(site: Site, expectedMachineId: string) {
     const allowed = new Set(['id', ...Object.keys(settings)]);
@@ -60,18 +69,48 @@ export function saveInputForSite(site: Site, expectedMachineId: string) {
         expectedMachineId });
 }
 
-export function siteCollection(context: SiteActionContext) {
-    const account = context.services.storage.account;
+function accountSites(account: PluginAccountStorageScope | undefined) {
     if (!account) throw new PluginError({ code: 'seo_account_storage_unavailable', message: 'Site settings are unavailable.' });
     return account.collection(sites);
 }
 
-export async function listSites(input: ReturnType<typeof listSitesInput.parse>, context: SiteActionContext) {
-    const { rows, nextCursor } = await siteCollection(context).query({
-        index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', cursor: input.cursor,
-    }, { signal: context.signal });
+export function siteCollection(context: SiteActionContext) {
+    return accountSites(context.services.storage.account);
+}
+
+const siteRecencyQuery = { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' } as const;
+
+async function readSitePage(collection: ReturnType<typeof accountSites>, cursor: string | undefined, signal: AbortSignal) {
+    const { rows, nextCursor } = await collection.query({ ...siteRecencyQuery, cursor }, { signal });
     return { items: rows.map(row => row.value), nextCursor: nextCursor ?? null };
 }
+
+export async function listSites(input: ReturnType<typeof listSitesInput.parse>, context: SiteActionContext) {
+    const collection = siteCollection(context);
+    if ('siteId' in input) {
+        const row = await collection.get(input.siteId, { signal: context.signal });
+        return { items: row ? [row.value] : [], nextCursor: null };
+    }
+    return readSitePage(collection, input.cursor, context.signal);
+}
+
+export const sitesResource: PluginDynamicResourceRuntime = {
+    async read({ accountStorage, signal }) {
+        const collection = accountSites(accountStorage);
+        const items: Site[] = [];
+        let cursor: string | undefined;
+        do {
+            signal.throwIfAborted();
+            const page = await readSitePage(collection, cursor, signal);
+            items.push(...page.items);
+            cursor = page.nextCursor ?? undefined;
+        } while (cursor);
+        return JSON.stringify({ items });
+    },
+    observe(invalidate, { accountStorage }) {
+        return accountSites(accountStorage).watch(siteRecencyQuery, () => invalidate());
+    },
+};
 
 export async function readSite(siteId: string, context: SiteActionContext, onHomeMachine = false) {
     const row = await siteCollection(context).get(siteId, { signal: context.signal });
@@ -83,10 +122,24 @@ export async function readSite(siteId: string, context: SiteActionContext, onHom
 }
 
 /** Home owns the site's history placement, including when its history remains on a Machine. */
-export async function readHistoryPlacement(siteId: string, context: SiteActionContext) {
+export async function readHistoryPlacement(siteId: string, context: SiteActionContext): Promise<{
+    service: GrowthPlacementService;
+    placement: Awaited<ReturnType<GrowthPlacementService['read']>>;
+}> {
     const service = context.services.growthPlacement;
     if (!service) throw new PluginError({ code: 'growth_placement_unavailable' });
     return { service, placement: await service.read(siteId, { signal: context.signal }) };
+}
+
+/** Read the site record and its history placement concurrently while preserving site-first error precedence. */
+export async function readSiteAndPlacement(siteId: string, context: SiteActionContext) {
+    const [siteResult, placementResult] = await Promise.allSettled([
+        readSite(siteId, context),
+        readHistoryPlacement(siteId, context),
+    ]);
+    if (siteResult.status === 'rejected') throw siteResult.reason;
+    if (placementResult.status === 'rejected') throw placementResult.reason;
+    return { site: siteResult.value.value, ...placementResult.value };
 }
 
 const historyMutations = new Map<string, Promise<void>>();

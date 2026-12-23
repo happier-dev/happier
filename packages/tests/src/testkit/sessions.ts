@@ -14,6 +14,12 @@ import {
 
 import { fetchJson } from './http';
 
+/** Home names a refusal in `code`, or in `error` when it has no code. */
+function sessionCreateError(res: { status: number; data: { error?: string; code?: string } | null }): Error {
+  const reason = res.data?.code ?? res.data?.error;
+  return new Error(`Failed to create session (status=${res.status}${reason ? `, ${reason}` : ''})`);
+}
+
 export async function createSession(
   baseUrl: string,
   token: string,
@@ -29,7 +35,7 @@ export async function createSession(
     createdAt: Date.now(),
   }), 'utf8').toString('base64');
 
-  const res = await fetchJson<{ session?: { id?: string } }>(`${baseUrl}/v1/sessions`, {
+  const res = await fetchJson<{ session?: { id?: string }; error?: string; code?: string }>(`${baseUrl}/v1/sessions`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -46,7 +52,7 @@ export async function createSession(
 
   const sessionId = res.data?.session?.id;
   if (res.status !== 200 || typeof sessionId !== 'string' || sessionId.length === 0) {
-    throw new Error(`Failed to create session (status=${res.status})`);
+    throw sessionCreateError(res);
   }
   return { sessionId, tag };
 }
@@ -61,7 +67,7 @@ export async function createSessionWithCiphertexts(params: {
 }): Promise<{ sessionId: string; tag: string }> {
   const tag = typeof params.tag === 'string' && params.tag.trim().length > 0 ? params.tag.trim() : `e2e-${randomUUID()}`;
 
-  const res = await fetchJson<{ session?: { id?: string } }>(`${params.baseUrl}/v1/sessions`, {
+  const res = await fetchJson<{ session?: { id?: string }; error?: string; code?: string }>(`${params.baseUrl}/v1/sessions`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${params.token}`,
@@ -78,7 +84,7 @@ export async function createSessionWithCiphertexts(params: {
 
   const sessionId = res.data?.session?.id;
   if (res.status !== 200 || typeof sessionId !== 'string' || sessionId.length === 0) {
-    throw new Error(`Failed to create session (status=${res.status})`);
+    throw sessionCreateError(res);
   }
   return { sessionId, tag };
 }

@@ -31,5 +31,17 @@
   "machineLume.presentation.lume_http": "Conexão indisponível",
   "machineLume.presentation.lume_response": "Resposta do ambiente indisponível",
 "machineLume.configure.keepPasswordLogin": "Manter início de sessão com palavra-passe",
-"machineLume.configure.keepPasswordLoginDescription": "Permitir o início de sessão SSH com a palavra-passe da imagem. Deixe desativado para usar apenas chaves SSH. Aplica-se a convidados macOS."
+"machineLume.configure.keepPasswordLoginDescription": "Permitir o início de sessão SSH com a palavra-passe da imagem. Deixe desativado para usar apenas chaves SSH. Aplica-se a convidados macOS.",
+  "plugins.machine.lume.actions.prepare-build": "Preparar VM base do Lume",
+  "plugins.machine.lume.actions.prepare-inspect": "Inspecionar imagem preparada do Lume",
+  "plugins.machine.lume.actions.prepare-destroy": "Excluir imagem preparada do Lume",
+  "plugins.machine.lume.actions.install": "Instalar Lume",
+  "plugins.machine.lume.actions.check": "Verificar disponibilidade do Lume",
+  "plugins.machine.lume.actions.options": "Consultar opções de imagem e armazenamento do Lume",
+  "plugins.machine.lume.actions.acquire": "Criar sistema convidado do Lume",
+  "plugins.machine.lume.actions.reconcile": "Recuperar alocação específica do sistema convidado do Lume",
+  "plugins.machine.lume.actions.bootstrap": "Identificar inicialização protegida por SSH do Lume",
+  "plugins.machine.lume.actions.inspect": "Inspecionar sistema convidado específico do Lume",
+  "plugins.machine.lume.actions.power": "Alterar estado de energia do sistema convidado do Lume",
+  "plugins.machine.lume.actions.destroy": "Excluir sistema convidado específico do Lume"
 }

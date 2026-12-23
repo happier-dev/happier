@@ -9,7 +9,7 @@ import { t } from '@/text';
 export function WorkspaceRouteBody() {
     const { exposureId } = useLocalSearchParams<{ exposureId?: string }>();
     if (typeof exposureId !== 'string' || !exposureId) {
-        return <SurfaceStateCard kind="unavailable" title={t('localServices.publicPreview.landing.title')}
+        return <SurfaceStateCard replacesContent kind="unavailable" title={t('localServices.publicPreview.landing.title')}
             reason={t('localServices.publicPreview.landing.ended')} />;
     }
     return <LocalServicePreviewLanding key={exposureId} exposureId={exposureId} />;

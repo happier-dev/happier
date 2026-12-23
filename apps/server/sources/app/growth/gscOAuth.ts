@@ -6,7 +6,9 @@ import { GSC_OAUTH_SCOPE } from '@happier-dev/plugins-seo/identity';
 export { GSC_OAUTH_SCOPE };
 export const GSC_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 
-export function readGscOAuthWebClient(env: NodeJS.ProcessEnv): Readonly<{ clientId: string; clientSecret: string }> | null {
+export type GscOAuthWebClient = Readonly<{ clientId: string; clientSecret: string }>;
+
+export function readGscOAuthWebClient(env: NodeJS.ProcessEnv): GscOAuthWebClient | null {
     const value: unknown = readServerConfig(env, SERVER_CONFIG.HAPPIER_GSC_OAUTH_WEB_CLIENT);
     if (!value || typeof value !== 'object' || Array.isArray(value)
         || !('clientId' in value) || typeof value.clientId !== 'string' || !value.clientId.trim()
@@ -18,7 +20,7 @@ type Grant = Readonly<{ kind: 'authorizationCode'; code: string; verifier: strin
     | Readonly<{ kind: 'refreshToken'; refreshToken: string }>;
 
 export async function exchangeGscOAuthGrant(input: Readonly<{
-    client: Readonly<{ clientId: string; clientSecret: string }>;
+    client: GscOAuthWebClient;
     grant: Grant;
     fetcher: typeof fetch;
     signal?: AbortSignal;

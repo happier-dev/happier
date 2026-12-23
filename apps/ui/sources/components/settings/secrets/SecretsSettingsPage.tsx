@@ -17,6 +17,8 @@ import {
     subscribeAccountEncryptionModeCacheInvalidation,
 } from '@/sync/api/account/apiAccountEncryptionMode';
 import type { AccountSettingsSavedSecretReference } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import type { SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { NO_UNREADABLE_OLDER_SECRETS, OlderSecretsNotice, type OlderSecretsState } from '@/components/secrets/OlderSecretsNotice';
 import { savedSecretAudienceSummary, savedSecretEntryKindLabel, savedSecretLinkedStorageLabel, savedSecretOwnedRowSummary, savedSecretUsedByCopy, sharedSecretProvenanceSegments, sharedSecretRowStatus,
     sharedSecretStatusLabel } from '@/components/secrets/savedSecretRowCopy';
 import { useSavedSecretUsedBy, useSavedSecretUsedBySourcesDemand } from '@/components/secrets/useSavedSecretUsedBy';
@@ -89,6 +91,10 @@ export type SecretsSettingsPageProps = Readonly<{
     /** The shared catalog is showing last-known rows because a refresh failed. */
     sharedCatalogStale: boolean;
     sharedCatalogError?: import('@/sync/domains/scope/scopedSnapshotFacts').ScopedSnapshotError | null;
+    /** Older secrets still on their way into the list, so it can't call itself empty yet. */
+    olderSecrets?: OlderSecretsState | null;
+    /** Older secrets this Account can't open; listed by name, with their old copy untouched. */
+    unreadableOlderSecrets?: readonly SavedSecretUnreadableImportV1[];
     sharedCatalogStatus: ScopedSnapshotStatus;
     onRetrySharedCatalog?: () => void;
 
@@ -241,13 +247,15 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
     const recipientShared = props.sharedEntries.filter((entry) => entry.relationship === 'recipient');
     const ownerCorrupt = props.corruptEntries.filter((entry): entry is CorruptOwnerEntry => entry.relationship === 'owner');
     const recipientCorrupt = props.corruptEntries.filter((entry) => entry.relationship === 'recipient');
-    const yoursEmpty = props.personalSecrets.length === 0 && ownerShared.length === 0 && ownerCorrupt.length === 0;
+    const unreadableOlder = props.unreadableOlderSecrets ?? NO_UNREADABLE_OLDER_SECRETS;
+    const yoursEmpty = props.personalSecrets.length === 0 && ownerShared.length === 0 && ownerCorrupt.length === 0
+        && unreadableOlder.length === 0;
     // Your secrets are listed in the Credentials rail; this section keeps Add, its draft and what needs a repair.
     // Beside the rail the page leaves your secrets to it ('land'); where no rail stands beside it, the page is their list.
     const indexView = useHappierCollectionIndexView();
     const listsOwned = indexView === 'list';
-    const yoursHasRows = adding || props.sharedCatalogStatus === 'loading' || props.personalSecrets.length > 0
-        || ownerCorrupt.length > 0 || (listsOwned && ownerShared.length > 0) || (yoursEmpty && props.sharedCatalogStatus === 'ready');
+    const yoursHasRows = adding || Boolean(props.olderSecrets) || props.sharedCatalogStatus === 'loading' || props.personalSecrets.length > 0
+        || ownerCorrupt.length > 0 || unreadableOlder.length > 0 || (listsOwned && ownerShared.length > 0) || (yoursEmpty && props.sharedCatalogStatus === 'ready');
     // How Happier keeps them is what every one of your secrets shares: said once, for the section.
     const yoursStorage = storageLabel(personalStorageMode);
     const storageDefault = `${yoursStorage}. ${personalStorageMode === 'e2ee'
@@ -366,7 +374,12 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
                         />
                     </SectionContentRow>
                 ) : null}
-                {yoursEmpty && !adding && props.sharedCatalogStatus === 'ready' ? (
+                {props.olderSecrets && props.sharedCatalogStatus !== 'loading' ? (
+                    <SectionContentRow>
+                        <OlderSecretsNotice state={props.olderSecrets} onRetry={props.onRetrySharedCatalog} />
+                    </SectionContentRow>
+                ) : null}
+                {yoursEmpty && !adding && !props.olderSecrets && props.sharedCatalogStatus === 'ready' ? (
                     <EmptyState
                         testID="saved-secret:empty"
                         layout="line"
@@ -407,6 +420,10 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
                         deleteTestID={`saved-secret-corrupt:owner:${idx}:delete`}
                         disabled={props.sharedMutationsDisabled}
                     />
+                ))}
+                {unreadableOlder.map(secret => (
+                    <CorruptSecretRow key={`older:${secret.secretId}`} testID={`saved-secret-older-unreadable:${secret.secretId}`}
+                        relationship="owner" name={secret.name} />
                 ))}
             </ItemGroup>
             ) : null}
@@ -1021,11 +1038,13 @@ function statusWords(status: SavedSecretCatalogEntryV1['materialStatus']): reado
 function CorruptSecretRow(props: Readonly<{
     testID: string;
     relationship: 'owner' | 'recipient';
+    /** Known only for a secret whose name is stored readable beside its value. */
+    name?: string;
     onDelete?: () => void;
     deleteTestID?: string;
     disabled?: boolean;
 }>) {
-    const name = t('secrets.catalog.unavailableName');
+    const name = props.name ?? t('secrets.catalog.unavailableName');
     const status = t('secrets.catalog.status.resource_corrupt');
     return (
         <Item

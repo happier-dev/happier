@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createServer, type Server as HttpServer } from 'node:http';
+import { Agent, createServer, type Server as HttpServer } from 'node:http';
+import { Socket as NetSocket } from 'node:net';
 import { Server, type Socket } from 'socket.io';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
@@ -16,6 +17,7 @@ import { SessionMessageV1Schema } from '@happier-dev/protocol';
 import { projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/control/contract';
 
 import { connect } from '../index.js';
+import type { HappierConnectOptions } from '../types.js';
 import type { HappierSessionController } from './types.js';
 import { rawRecordSchema, type AgentState } from '@happier-dev/session-core';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
@@ -51,9 +53,10 @@ function durableIds(controller: HappierSessionController) {
 }
 
 async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCredential = false,
-  initial?: Readonly<{ metadata: unknown; agentState: AgentState }>, pq: 'reissued' | 'predecessor' | null = null,
+  initial?: Readonly<{ metadata?: unknown; agentState?: AgentState; mountPath?: string; messageTexts?: readonly string[] }>, pq: 'reissued' | 'predecessor' | null = null,
   protectedSuite: 'self' | 'other' = 'self') {
-  let rows = [row(1, 'first')];
+  const mountPath = initial?.mountPath ?? '';
+  let rows = initial?.messageTexts?.map((message, index) => row(index + 1, message)) ?? [row(1, 'first')];
   let state: AgentState = initial?.agentState ?? { requests: { permission: { tool: 'Bash', arguments: { command: 'echo hi' }, createdAt: 1 } } };
   let stateVersion = 1;
   let revision = 0;
@@ -61,6 +64,9 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   let cursorGone = false;
   let rejectRpc = false;
   let offline = false;
+  let requireScopedTransport = false;
+  let requireScopedPolling = false;
+  let scopedSocketPorts = new Set<number>();
   let active = true;
   let archivedAt: number | null = null;
   let questionTurnCancelled = false;
@@ -70,6 +76,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   let changeHint: Record<string, unknown> = {};
   let deactivateAtInitialCursor = false;
   let holdHistory = false;
+  let failNextFirstRowRead: (() => Promise<void>) | undefined;
   let requireCompatibility = false;
   let sharedMetadata: SessionSharedMetadataV1 | null = null;
   let sharedMetadataVersion = 1;
@@ -80,6 +87,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   const followReads: { cursor: number; leaseId: string | null; ids: string[]; nextCursor: string; at: number }[] = [];
   const sessions: Socket[] = [];
   const requests: string[] = [];
+  const messageReads: { afterSeq: number | null; scope: string | null; rows: string[] }[] = [];
   const actionRevisions = new Map<string, number>();
   const waitingActions = new Set<() => void>();
   const accountSeed = new Uint8Array(32).fill(9);
@@ -108,6 +116,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
       recipientPublicKey: xWingRecipient.publicKey, kem: await loadXWingDraft11(), randomBytes });
   };
   let dataEncryptionKey = encodeBase64(await sealViewerEnvelope(), 'base64');
+  let reportedMode = encryptionMode;
   const storedState = async (value: unknown) => contentCredential
     ? encodeBase64(await sealSessionDataKeyBundleV0(value, dataKey), 'base64') : JSON.stringify(value);
   const wireRow = async (entry: ReturnType<typeof row>) => {
@@ -117,8 +126,19 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   };
   const server: HttpServer = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://test');
+    if (!url.pathname.startsWith(`${mountPath}/`)) {
+      response.statusCode = 404;
+      response.end();
+      return;
+    }
+    url.pathname = url.pathname.slice(mountPath.length);
     requests.push(url.pathname + url.search);
     response.setHeader('content-type', 'application/json');
+    if (requireScopedTransport && request.headers['x-test-http-transport'] !== 'present') {
+      response.statusCode = 403;
+      response.end('{}');
+      return;
+    }
     if (offline) { response.statusCode = 503; response.end('{}'); return; }
     if (url.pathname === '/v2/sessions/session-1') {
       const compatibility = parseAccountStoredContentCompatibilityHttpHeadersV1(request.headers);
@@ -126,7 +146,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
         || compatibility.declaration.protocolVersion < CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION)) {
         response.statusCode = 426; response.end(JSON.stringify({ error: 'client-update-required' })); return;
       }
-      response.end(JSON.stringify({ session: { id: 'session-1', encryptionMode, active, archivedAt,
+      response.end(JSON.stringify({ session: { id: 'session-1', encryptionMode: reportedMode, active, archivedAt,
         latestTurnId: 'other-turn', latestTurnStatus: 'in_progress',
         seq: rows.at(-1)?.seq ?? 0, createdAt: 1, updatedAt: 1, activeAt: 1,
         dataEncryptionKey: encryptionMode === 'e2ee' ? dataEncryptionKey : null,
@@ -162,9 +182,28 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
         hint: changeHint }] : [], nextCursor: Math.max(after, revision) }));
     } else if (url.pathname === '/v1/sessions/session-1/messages') {
       const after = Number(url.searchParams.get('afterSeq') ?? 0);
+      if (url.searchParams.get('afterSeq') === '0' && failNextFirstRowRead) {
+        const hold = failNextFirstRowRead;
+        failNextFirstRowRead = undefined;
+        await hold();
+        response.statusCode = 503;
+        response.end('{}');
+        return;
+      }
       const before = Number(url.searchParams.get('beforeSeq') ?? Infinity);
-      const selected = await Promise.all(rows.filter((entry) => entry.seq > after && entry.seq < before).map(wireRow));
-      const send = () => response.end(JSON.stringify({ messages: selected, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null }));
+      const limit = Number(url.searchParams.get('limit') ?? 150);
+      const forward = url.searchParams.has('afterSeq');
+      const matching = rows.filter((entry) => entry.seq > after && entry.seq < before);
+      if (!forward) matching.reverse();
+      const selected = await Promise.all(matching.slice(0, limit).map(wireRow));
+      const hasMore = matching.length > limit;
+      const nextSeq = hasMore ? selected.at(-1)?.seq ?? null : null;
+      const send = () => {
+        messageReads.push({ afterSeq: forward ? after : null, scope: url.searchParams.get('scope'),
+          rows: selected.map((entry) => entry.id) });
+        response.end(JSON.stringify({ messages: selected, hasMore,
+          nextBeforeSeq: forward ? null : nextSeq, nextAfterSeq: forward ? nextSeq : null }));
+      };
       if (holdHistory) heldHistory.push(send); else send();
     } else if (url.pathname.startsWith('/v1/actions/')) {
       let text = '';
@@ -218,7 +257,15 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
         ...(body.requestId ? { requestId: body.requestId } : {}), execution: { ok: true, result } })));
     } else { response.statusCode = 404; response.end('{}'); }
   });
-  const io = new Server(server, { path: '/v1/updates/' });
+  const io = new Server(server, {
+    path: `${mountPath}/v1/updates/`,
+    allowRequest(request, accept) {
+      const admitted = requireScopedPolling
+        ? request.headers['x-test-socket-transport'] === 'present'
+        : scopedSocketPorts.has(request.socket.remotePort ?? -1);
+      accept(null, !requireScopedTransport || admitted);
+    },
+  });
   io.use((socket, next) => {
     const compatibility = parseAccountStoredContentCompatibilitySocketAuthV1(socket.handshake.auth);
     if (requireCompatibility && (compatibility.status !== 'valid'
@@ -242,13 +289,23 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('TCP endpoint missing');
-  const client = connect({ endpoint: `http://127.0.0.1:${address.port}`, token: contentCredential ? credential : TOKEN });
+  const endpoint = `http://127.0.0.1:${address.port}${mountPath}`;
+  const token = contentCredential ? credential : TOKEN;
+  const client = connect({ endpoint, token });
   cleanup.push(async () => { await client.close(); await new Promise<void>((resolve) => io.close(() => resolve())); });
   const update = (body: unknown) => {
     for (const wake of waitingActions) wake();
     io.emit('update', { id: 'update', seq: 1, createdAt: 1, body });
   };
-  return { client, sessions, rpc, openedRpc, actions, requests, followReads, update,
+  return { client, sessions, rpc, openedRpc, actions, requests, messageReads, followReads, update,
+    connectWithTransport(transport: HappierConnectOptions['transport'], socketPorts: Set<number>, explicitPolling: boolean) {
+      requireScopedTransport = true;
+      requireScopedPolling = explicitPolling;
+      scopedSocketPorts = socketPorts;
+      const scoped = connect({ endpoint, token, transport });
+      cleanup.push(() => scoped.close());
+      return scoped;
+    },
     setArchivedAt(value: number | null) {
       archivedAt = value;
       if (value !== null) questionTurnCancelled = true;
@@ -285,13 +342,24 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
     inactiveEmptyReads: () => inactiveEmptyReads,
     setStoredFailure(value: 'corrupt' | 'mode_mismatch') { storedFailure = value; },
     setSparseHistory() { rows = [row(8, 'sparse canonical history')]; },
+    reportPlain() { reportedMode = 'plain'; },
     corruptDataKey() { dataEncryptionKey = encodeBase64(new Uint8Array(81), 'base64'); },
+    holdFirstRowReadFailure() {
+      let requested = false;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      failNextFirstRowRead = () => { requested = true; return promise; };
+      return { requested: () => requested, release: resolve };
+    },
     holdHistory() { holdHistory = true; },
     releaseHistory() { holdHistory = false; for (const send of heldHistory.splice(0)) send(); },
     append(text: string) { const entry = row(rows.length + 1, text); rows.push(entry); revision++; void wireRow(entry).then((message) => update({ t: 'new-message', delivery: 'full' as const, sid: 'session-1', message })); },
     revise(text: string) { rows[0] = row(1, text, 100); revision++; changeHint = { updatedMessageId: 'row-1', updatedMessageSeq: 1 }; update({ t: 'message-updated', delivery: 'full' as const, sid: 'session-1', message: rows[0] }); },
     reviseLive(text: string, updatedAt: number) { rows[0] = row(1, text, updatedAt); revision++; changeHint = { updatedMessageId: 'row-1', updatedMessageSeq: 1, updatedMessageUpdatedAt: updatedAt }; update({ t: 'message-updated', delivery: 'full' as const, sid: 'session-1', message: rows[0] }); },
     reviseAfterUnrelatedAccountPage(text: string) { rows[0] = row(1, text, 100); unrelatedChangePage = true; revision = 201; changeHint = { updatedMessageId: 'row-1', updatedMessageSeq: 1 }; },
+    hideFirstAndReviseNeighbor(text: string) {
+      rows.shift();
+      rows[0] = row(rows[0]!.seq, text, 200);
+    },
     removeFirst() { rows = rows.slice(1); cursorGone = true; },
     rejectPermission() { rejectRpc = true; },
     clearPending() {
@@ -306,6 +374,96 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
 }
 
 describe('SDK live Session over real HTTP and Socket.IO', () => {
+  it.each([false, true])('uses the supplied HTTP and socket transport through a reconnect (explicit polling: %s)', async (explicitPolling) => {
+    const mountPath = '/home';
+    const server = await fixture('plain', false, { mountPath });
+    const socketPorts = new Set<number>();
+    const agent = new Agent();
+    const createConnection = agent.createConnection.bind(agent);
+    agent.createConnection = (...args) => {
+      const socket = createConnection(...args);
+      if (socket instanceof NetSocket) socket.once('connect', () => {
+        if (socket.localPort !== undefined) socketPorts.add(socket.localPort);
+      });
+      return socket;
+    };
+    const dispose = vi.fn(() => agent.destroy());
+    const client = server.connectWithTransport({
+      fetch: (url: URL, init: RequestInit) => {
+        const headers = new Headers(init.headers);
+        headers.set('x-test-http-transport', 'present');
+        return fetch(url, { ...init, headers });
+      },
+      socketOptions: (endpoint) => {
+        expect(endpoint.pathname).toBe(`${mountPath}/`);
+        return explicitPolling ? {
+          agent,
+          pollingFetch: (url, init) => {
+            const headers = new Headers(init.headers);
+            headers.set('x-test-socket-transport', 'present');
+            return fetch(url, { ...init, headers });
+          },
+        } : { agent };
+      },
+      dispose,
+    }, socketPorts, explicitPolling);
+    const live = client.sessions.get('session-1').live();
+    await expect(live).resolves.toBeDefined();
+    const controller = await live;
+    await expect.poll(() => controller.getSnapshot().connection).toBe('online');
+    await expect.poll(() => durableIds(controller)).toEqual(['row-1']);
+
+    const first = server.sessions[0];
+    first.conn.close();
+    await expect.poll(() => server.sessions.some(socket => socket.id !== first.id && socket.connected)).toBe(true);
+    server.append('after reconnect');
+    await expect.poll(() => durableIds(controller)).toEqual(['row-1', 'row-2']);
+    await client.close();
+    await client.close();
+    expect(controller.getSnapshot().connection).toBe('closed');
+    expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers a disconnected revision after its first repair read fails', async () => {
+    const server = await fixture();
+    const controller = await server.client.sessions.get('session-1').live();
+    await expect.poll(() => controller.getSnapshot().connection).toBe('online');
+    await expect.poll(() => durableIds(controller)).toEqual(['row-1']);
+    let [firstRow] = durableRows(controller);
+    let revisionPublications = 0;
+    const unsubscribe = controller.subscribe(() => {
+      const [current] = durableRows(controller);
+      if (current === firstRow) return;
+      firstRow = current;
+      if (current && 'text' in current && current.text === 'revised while disconnected') revisionPublications++;
+    });
+
+    const failure = server.holdFirstRowReadFailure();
+    const requestStart = server.requests.length;
+    server.sessions[0]!.conn.close();
+    server.reviseLive('revised while disconnected', 100);
+    server.append('appended while disconnected');
+    let appendedRow: typeof firstRow | undefined;
+    try {
+      await expect.poll(failure.requested, { timeout: 10_000 }).toBe(true);
+      expect(server.requests.slice(requestStart).some((path) => path.startsWith('/v2/changes'))).toBe(true);
+      await expect.poll(() => durableIds(controller)).toEqual(['row-1', 'row-2']);
+      const [original, appended] = durableRows(controller);
+      expect(original).toMatchObject({ text: 'first' });
+      expect(appended).toMatchObject({ text: 'appended while disconnected' });
+      appendedRow = appended;
+    } finally { failure.release(); }
+
+    try {
+      await expect.poll(() => server.sessions.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(3);
+      await expect.poll(() => durableRows(controller)[0], { timeout: 10_000 }).toMatchObject({ text: 'revised while disconnected' });
+      expect(durableIds(controller)).toEqual(['row-1', 'row-2']);
+      expect(durableRows(controller)[1]).toBe(appendedRow);
+      expect(revisionPublications).toBe(1);
+      expect(controller.getSnapshot().connection).toBe('online');
+    } finally { unsubscribe(); }
+  }, 30_000);
+
   it('does not re-read question Turns for unrelated lifecycle pushes or supplied cancellation truth', async () => {
     const server = await fixture('plain', false, { metadata: { path: '/work', host: 'test' },
       agentState: { requests: { question: { tool: 'AskUserQuestion', kind: 'user_action',
@@ -665,6 +823,14 @@ describe('SDK live Session over real HTTP and Socket.IO', () => {
     expect(encrypted.requests.some((path) => path.includes('transcript.follow'))).toBe(false);
   });
 
+  it('refuses a Session reported as Plain while its row carries an encrypted data key', async () => {
+    const server = await fixture('e2ee', true);
+    server.reportPlain();
+    await expect(server.client.sessions.get('session-1').live()).rejects.toMatchObject({
+      name: 'HappierTransportError', code: 'account_mode_downgrade_unverified' });
+    expect(server.rpc).toEqual([]);
+  });
+
   it('preserves a rich Action permission response rather than changing abort to deny', async () => {
     const server = await fixture('e2ee');
     const controller = await server.client.sessions.get('session-1').live();
@@ -784,26 +950,44 @@ describe('SDK live Session over real HTTP and Socket.IO', () => {
     await expect.poll(() => controller.getSnapshot().actions.send).toBe(true);
   });
 
-  it('does not invent older rows when full authoritative history starts at a sparse sequence', async () => {
+  it.each(['socket', 'action'] as const)('does not probe for older history at a zero boundary over %s', async (transport) => {
     const server = await fixture(); server.setSparseHistory();
-    const controller = await server.client.sessions.get('session-1').live();
+    const controller = await server.client.sessions.get('session-1').live({ transport, history: { afterSeq: 0 } });
     await expect.poll(() => controller.getSnapshot().history.loading).toBe(false);
     expect(durableIds(controller)).toEqual(['row-8']);
     expect(controller.getSnapshot().history.hasMoreOlder).toBe(false);
     await expect(controller.loadOlder()).resolves.toEqual({ hasMore: false });
+    expect(server.requests.some((path) => path.startsWith('/v1/sessions/session-1/messages?') && path.includes('beforeSeq='))).toBe(false);
   });
 
-  it('establishes older availability from page evidence for an explicit history boundary', async () => {
+  it.each(['socket', 'action'] as const)('probes for older history with one row and loads full history on demand over %s', async (transport) => {
+    const olderReads = (requests: string[]) => requests
+      .filter((path) => path.startsWith('/v1/sessions/session-1/messages?'))
+      .map((path) => new URLSearchParams(path.split('?')[1]))
+      .filter((query) => query.has('beforeSeq'))
+      .map((query) => ({ scope: query.get('scope'), beforeSeq: query.get('beforeSeq'), limit: query.get('limit') }));
     const server = await fixture();
-    const controller = await server.client.sessions.get('session-1').live({ history: { afterSeq: 1 } });
+    server.append('second');
+    server.append('third');
+    const controller = await server.client.sessions.get('session-1').live({ transport, history: { afterSeq: 2 } });
     await expect.poll(() => controller.getSnapshot().history.loading).toBe(false);
+    expect(durableIds(controller)).toEqual(['row-3']);
     expect(controller.getSnapshot().history.hasMoreOlder).toBe(true);
     await expect(controller.loadOlder()).resolves.toEqual({ hasMore: false });
-    expect(durableIds(controller)).toEqual(['row-1']);
+    expect(durableIds(controller)).toEqual(['row-1', 'row-2', 'row-3']);
+
     const sparse = await fixture(); sparse.setSparseHistory();
-    const noOlder = await sparse.client.sessions.get('session-1').live({ history: { afterSeq: 7 } });
+    const noOlder = await sparse.client.sessions.get('session-1').live({ transport, history: { afterSeq: 7 } });
     await expect.poll(() => noOlder.getSnapshot().history.loading).toBe(false);
+    expect(durableIds(noOlder)).toEqual(['row-8']);
     expect(noOlder.getSnapshot().history.hasMoreOlder).toBe(false);
+    await expect(noOlder.loadOlder()).resolves.toEqual({ hasMore: false });
+
+    expect(olderReads(server.requests)).toEqual([
+      { scope: 'all', beforeSeq: '3', limit: '1' },
+      ...(transport === 'socket' ? [{ scope: 'all', beforeSeq: '3', limit: null }] : []),
+    ]);
+    expect(olderReads(sparse.requests)).toEqual([{ scope: 'all', beforeSeq: '8', limit: '1' }]);
   });
 
   it.each(['corrupt', 'mode_mismatch'] as const)('keeps a visible canonical unsupported row for %s stored content', async (status) => {
@@ -845,6 +1029,55 @@ describe('SDK live Session over real HTTP and Socket.IO', () => {
     await expect.poll(() => controller.getSnapshot().connection, { timeout: 10_000 }).toBe('online');
     const repairReads = () => server.requests.slice(start).filter((path) => path.startsWith('/v1/sessions/session-1/messages') && path.includes('afterSeq=0'));
     expect(repairReads(), JSON.stringify(server.requests.slice(start))).toEqual([]);
+  }, 20_000);
+
+  it.each(['plain', 'e2ee'] as const)('reads just the missed %s revision and catches up the new tail', async (mode) => {
+    const retainedCount = 160;
+    const texts = [
+      'Check why the worktree cleanup skipped the generated config. The workspace path maps to the linked checkout but the cleanup reporter still prints the original checkout name. Keep the existing source changes and compare both paths when the report runs.',
+      'The test should exercise a workspace with a package and a sibling package. Apply the same input from the terminal and after reconnecting, then inspect whether the public result still uses the expected working directory. Preserve the existing failure when the checkout was removed.',
+      'Please add the observed command output to the issue after stripping the temporary prefix. First rerun the focused test from the reopened workspace and verify that the branch and file names match. Then check whether the other package changes during the action.',
+    ];
+    const server = await fixture(mode, mode === 'e2ee', {
+      messageTexts: Array.from({ length: retainedCount }, (_, index) => `Run ${index + 1}: ${texts[index % texts.length]}`),
+    });
+    const controller = await server.client.sessions.get('session-1').live();
+    expect(controller.transport).toBe('socket');
+    await expect.poll(() => controller.getSnapshot().connection).toBe('online');
+    await expect.poll(() => durableIds(controller).length).toBe(retainedCount);
+    const reconnectReadStart = server.messageReads.length;
+
+    server.sessions.at(-1)!.conn.close();
+    server.revise('revised old row');
+    server.append('while disconnected');
+    await expect.poll(() => durableRows(controller)[0], { timeout: 10_000 }).toMatchObject({ realID: 'row-1', text: 'revised old row' });
+    await expect.poll(() => durableRows(controller).at(-1)).toMatchObject({ realID: `row-${retainedCount + 1}`, text: 'while disconnected' });
+    await expect.poll(() => controller.getSnapshot().connection).toBe('online');
+    expect(durableIds(controller)).toEqual(Array.from({ length: retainedCount + 1 }, (_, index) => `row-${index + 1}`));
+
+    const reads = server.messageReads.slice(reconnectReadStart);
+    expect(reads.filter((read) => read.afterSeq === 0)).toEqual([{ afterSeq: 0, scope: 'all', rows: ['row-1'] }]);
+    // Socket readiness may schedule an empty tail read after catch-up.
+    expect(reads.filter((read) => read.afterSeq !== 0 && read.rows.length > 0)).toEqual([
+      { afterSeq: retainedCount, scope: 'all', rows: [`row-${retainedCount + 1}`] },
+    ]);
+  }, 20_000);
+
+  it('retains the transcript when a missed revision is no longer visible', async () => {
+    const server = await fixture();
+    server.append('visible neighbor');
+    const controller = await server.client.sessions.get('session-1').live();
+    await expect.poll(() => controller.getSnapshot().connection).toBe('online');
+    await expect.poll(() => durableIds(controller)).toEqual(['row-1', 'row-2']);
+    const readStart = server.messageReads.length;
+
+    server.sessions.at(-1)!.conn.close();
+    server.revise('revision hidden before read');
+    server.hideFirstAndReviseNeighbor('unrelated revision outside the hint');
+    await expect.poll(() => server.messageReads.slice(readStart).filter((read) => read.afterSeq === 0), { timeout: 10_000 })
+      .toEqual([{ afterSeq: 0, scope: 'all', rows: ['row-2'] }]);
+    await expect.poll(() => controller.getSnapshot().connection).toBe('online');
+    expect(durableRows(controller)).toMatchObject([{ realID: 'row-1', text: 'first' }, { realID: 'row-2', text: 'visible neighbor' }]);
   }, 20_000);
 
   it('repairs a disconnected revision beyond an empty Session-filtered Account changes page', async () => {

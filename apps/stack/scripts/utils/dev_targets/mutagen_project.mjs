@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { basename, posix, resolve, win32 } from 'node:path';
+import { basename, dirname, posix, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveDevTargetExecutionPolicy } from './config.mjs';
 import { isExecutionHostWorkspaceId } from '../execution_host/workspace_config.mjs';
+import { resolveGitCommonDir } from '../stack/repo_stack_identity.mjs';
 import { DEV_TARGET_MUTAGEN_IGNORE_PATHS } from './mutagen_ignore_paths.mjs';
 
 export const EXECUTION_HOST_CANDIDATE_SYNC_OWNER = 'execution-host-candidate';
@@ -17,20 +18,31 @@ export function isExecutionHostCandidateSyncOwner(ownerId) {
   return true;
 }
 
-export const DEV_TARGET_SYNC_EXECUTOR_REPO = fileURLToPath(new URL('../../../../../', import.meta.url));
+// A linked tooling checkout shares the primary checkout's routing authority.
+const toolingRepoDir = fileURLToPath(new URL('../../../../../', import.meta.url));
+const routingGitDir = resolveGitCommonDir(toolingRepoDir);
+export const DEV_TARGET_SYNC_EXECUTOR_REPO = routingGitDir && basename(routingGitDir) === '.git'
+  ? dirname(routingGitDir)
+  : resolve(toolingRepoDir);
 
-export function resolveMutagenRepositoryKey(sourceDir = DEV_TARGET_SYNC_EXECUTOR_REPO) {
-  const source = resolve(sourceDir);
-  // The routing producer keeps its existing session identities and causal
-  // barriers. Other source roots need distinct identities in the same daemon.
-  return source === resolve(DEV_TARGET_SYNC_EXECUTOR_REPO)
-    ? ''
-    : createHash('sha256').update(source).digest('hex').slice(0, 20);
+function isRoutingSource(sourcePath) {
+  return sourcePath === DEV_TARGET_SYNC_EXECUTOR_REPO;
 }
 
-export function resolveSourceReplicaDir(repoDir, sourceDir, platform) {
+function scopedRepositoryKey(sourcePath) {
+  return createHash('sha256').update(sourcePath).digest('hex').slice(0, 20);
+}
+
+export function resolveMutagenRepositoryKey(sourceDir = DEV_TARGET_SYNC_EXECUTOR_REPO) {
+  const sourcePath = resolve(sourceDir);
+  return isRoutingSource(sourcePath) ? '' : scopedRepositoryKey(sourcePath);
+}
+
+export function resolveSourceReplicaDir(repoDir, sourceDir = DEV_TARGET_SYNC_EXECUTOR_REPO, platform) {
+  const sourcePath = resolve(sourceDir);
+  if (isRoutingSource(sourcePath)) return repoDir;
   const remotePath = platform === 'windows' ? win32 : posix;
-  return remotePath.join(remotePath.dirname(repoDir), basename(resolve(sourceDir)));
+  return remotePath.join(remotePath.dirname(repoDir), basename(sourcePath));
 }
 
 export { DEV_TARGET_DISPOSABLE_REPLICA_ARTIFACT_ROOTS, DEV_TARGET_MUTAGEN_IGNORE_PATHS } from './mutagen_ignore_paths.mjs';
@@ -39,7 +51,7 @@ function yamlString(value) {
   return JSON.stringify(String(value));
 }
 
-export function resolveMutagenSessionName(targetName, sourceDir = DEV_TARGET_SYNC_EXECUTOR_REPO) {
+function mutagenSessionName(targetName, repository) {
   const encoded = [...String(targetName)].map((character) => {
     if (/^[A-Za-z0-9]$/.test(character)) return character;
     if (character === '-') return '--';
@@ -47,8 +59,18 @@ export function resolveMutagenSessionName(targetName, sourceDir = DEV_TARGET_SYN
     if (character === '_') return '-u-';
     return `-x${character.codePointAt(0).toString(16)}-`;
   }).join('');
-  const repository = resolveMutagenRepositoryKey(sourceDir);
   return `happier-${repository ? `${repository}-` : ''}${encoded}`;
+}
+
+export function resolveMutagenSessionName(targetName, sourceDir) {
+  return mutagenSessionName(targetName, resolveMutagenRepositoryKey(sourceDir));
+}
+
+// Before routing ownership was anchored, an executor could use either name
+// for the same alpha. Only project reconciliation may select the old alias.
+export function resolveLegacyMutagenSessionName(targetName, sourceDir) {
+  const sourcePath = resolve(sourceDir);
+  return mutagenSessionName(targetName, isRoutingSource(sourcePath) ? scopedRepositoryKey(sourcePath) : '');
 }
 
 export function mutagenProjectOwnerHeader(ownerId) {
@@ -200,8 +222,10 @@ export function renderMutagenProject({ sourceDir, targets, config = null, ownerI
     // New root and package inputs synchronize without regenerating membership.
     ...DEV_TARGET_MUTAGEN_IGNORE_PATHS.map((entry) => `        - ${yamlString(entry)}`),
   ];
+  const isPrimarySource = !resolveMutagenRepositoryKey(sourceDir);
   for (const target of targets) {
-    const watchSource = config == null || serviceTargets.has(target.name);
+    const watchSource = config == null || serviceTargets.has(target.name)
+      || (isPrimarySource && target.watchPrimarySource === true);
     lines.push(
       `  ${resolveMutagenSessionName(target.name, sourceDir)}:`,
       `    alpha: ${yamlString(sourceDir)}`,
@@ -210,8 +234,8 @@ export function renderMutagenProject({ sourceDir, targets, config = null, ownerI
       '      watch:',
       // Command admission forces a fresh cycle. Captured builds also cross that
       // barrier before reading their mirror entry point; their actual inputs
-      // arrive separately by tar. Only services need spontaneous propagation;
-      // unused targets stay idle until explicitly synchronized or placed.
+      // arrive separately by tar. Services and explicitly opted-in primary
+      // mirrors watch alpha. Other targets wait for their dispatch barrier.
       `        mode: ${yamlString(watchSource ? 'portable' : 'no-watch')}`,
       ...(watchSource ? ['        pollingInterval: 10'] : []),
       '    configurationBeta:',

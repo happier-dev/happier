@@ -7,6 +7,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { CapabilityAddDetailAction, CapabilityAddFooter, CapabilityAddModalBody, openCapabilityAddModalHost, useAddDialogEdge, type CapabilityAddInputContext, type CapabilityAddModalConfig } from '@/components/capabilities/add/CapabilityAddModal';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
 import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/buildCapabilityCollectionAnatomy';
+import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -15,6 +16,9 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { useRegistrySources } from '@/registries/useRegistrySources';
 import { useRegistrySourcesSlotWithSources } from '@/registries/useRegistrySourcesSlot';
+import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
+import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
+import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
 
 import { PluginMark } from '../PluginMark';
@@ -22,15 +26,16 @@ import { PluginListingAddsSection, PluginListingFacts } from '../listing/PluginL
 import { catalogReviewStatusLabel, describePluginContentCounts, describePluginContentOmissions, describePluginGitCoordinate, pluginGitRepositoryLabel } from '../model/pluginMarketplaceModel';
 import { buildPluginListingRoute, type PluginListingRouteParams, type PluginsSurfaceHost } from '../model/pluginsSurfaceRoutes';
 import { usePluginCatalogWithSources } from '../model/usePluginCatalog';
+import type { PluginGitPreviewFailure } from '../model/pluginGitPreviewFailure';
 import type { PluginGitSourcePreviewResult } from '../model/usePluginSettingsScreenState';
 import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
 
 export type OpenPluginAddModalParams = Readonly<{
     host?: PluginsSurfaceHost;
     initialSelection?: RegistryItemPointerV1;
-    onInstallGit?: (source: PluginGitSourceV1, onAccepted: () => void) => Promise<void>;
     /** Reads what a Git link resolves to before Review (`plugins.git.preview`); absent where the host has no Machine. */
     onPreviewGit?: (source: PluginGitSourceV1) => Promise<PluginGitSourcePreviewResult | null>;
+    gitAccount?: ActiveServerAccountScopeLifetime;
 }>;
 const TEST_ID = 'plugins.add';
 const keyOf = (entry: PluginMarketplaceCatalogEntry) => `${entry.sourceId}|${entry.itemId}`;
@@ -45,6 +50,7 @@ export function openPluginAddModal(params: OpenPluginAddModalParams = {}) {
 
 export function PluginAddModal(props: CustomModalInjectedProps & Readonly<{ params: OpenPluginAddModalParams }>) {
     const router = useRouter();
+    const onPreviewGit = props.params.onPreviewGit;
     const [query, setQuery] = React.useState('');
     const [catalogDemanded, setCatalogDemanded] = React.useState(true);
     const [seedRequested, setSeedRequested] = React.useState(props.params.initialSelection !== undefined);
@@ -75,14 +81,10 @@ export function PluginAddModal(props: CustomModalInjectedProps & Readonly<{ para
         title: t('settingsPlugins.catalog.addTitle'), testID: TEST_ID,
         onCatalogDemandChange: setCatalogDemanded,
         modes: [{ key: 'catalog', kind: 'catalog', label: t('settingsPlugins.catalog.browse'), icon: 'cube' },
-            ...(props.params.onInstallGit ? [{ key: 'git', kind: 'input' as const, label: t('settingsPlugins.gitInstall.mode'), icon: 'link' as const,
+            ...(onPreviewGit ? [{ key: 'git', kind: 'input' as const, label: t('settingsPlugins.gitInstall.mode'), icon: 'link' as const,
                 ownsTools: true,
-                renderBody: (ctx: CapabilityAddInputContext) => <PluginGitSourceInput ctx={ctx} onPreview={props.params.onPreviewGit} onInstall={async source => {
-                    if (!catalog.execution.isCurrent()) return;
-                    await props.params.onInstallGit?.(source, () => {
-                        if (catalog.execution.isCurrent()) props.onClose();
-                    });
-                }} /> }] : [])],
+                renderBody: (ctx: CapabilityAddInputContext) => <PluginGitSourceInput ctx={ctx} onPreview={onPreviewGit}
+                    onAccepted={props.onClose} gitAccount={props.params.gitAccount} /> }] : [])],
         sources: slot.sources,
         ...(seedEntry ? { initialItemKey: keyOf(seedEntry) } : {}),
         catalog: {
@@ -124,10 +126,11 @@ export function PluginAddModal(props: CustomModalInjectedProps & Readonly<{ para
  * row with its details beside it. The dialog's pinned footer carries the install note and the one primary, Review,
  * which leads to the listing's single evaluated confirmation through `plugins.install`.
  */
-function PluginGitSourceInput({ ctx, onInstall, onPreview }: Readonly<{
+function PluginGitSourceInput({ ctx, onAccepted, onPreview, gitAccount }: Readonly<{
     ctx: CapabilityAddInputContext;
-    onInstall: (source: PluginGitSourceV1) => Promise<void>;
-    onPreview?: (source: PluginGitSourceV1) => Promise<PluginGitSourcePreviewResult | null>;
+    onAccepted: () => void;
+    onPreview: (source: PluginGitSourceV1) => Promise<PluginGitSourcePreviewResult | null>;
+    gitAccount?: ActiveServerAccountScopeLifetime | undefined;
 }>) {
     const edge = useAddDialogEdge();
     const { theme } = useUnistyles();
@@ -139,7 +142,7 @@ function PluginGitSourceInput({ ctx, onInstall, onPreview }: Readonly<{
     const [preview, setPreview] = React.useState<Readonly<{ key: string; result: PluginGitSourcePreviewResult | 'loading' }> | null>(null);
     const current = preview && preview.key === sourceKey ? preview.result : null;
     const requestPreview = () => {
-        if (!parsed.success || !onPreview || sourceKey === null) return;
+        if (!parsed.success || sourceKey === null) return;
         const key = sourceKey;
         setPreview({ key, result: 'loading' });
         // No result means the page's Account or Machine changed under the read: drop it, Preview stays beside the field.
@@ -147,17 +150,18 @@ function PluginGitSourceInput({ ctx, onInstall, onPreview }: Readonly<{
             ? (result ? { key, result } : null) : now));
     };
     const [reviewing, setReviewing] = React.useState(false);
+    const ready = current !== null && current !== 'loading' && current.kind === 'preview';
     const review = async () => {
-        if (!parsed.success || reviewing) return;
+        if (!ready || reviewing) return;
         setReviewing(true);
         try {
-            await onInstall(parsed.data);
+            const refusal = await current.review(onAccepted);
+            if (refusal) setPreview(now => now?.result === current ? { key: now.key, result: refusal } : now);
         } finally {
             setReviewing(false);
         }
     };
-    const ready = onPreview ? current !== null && current !== 'loading' && current.kind === 'preview' : parsed.success;
-    const previewed = current && current !== 'loading' && current.kind === 'preview' ? current.preview : null;
+    const previewed = ready ? current.preview : null;
     // A link resolves to one plugin, so its details are the answer: they open as each preview lands (a phone pushes them).
     const openDetail = ctx.openDetail;
     React.useEffect(() => {
@@ -170,17 +174,15 @@ function PluginGitSourceInput({ ctx, onInstall, onPreview }: Readonly<{
                     <FieldTextInput testID={`${TEST_ID}.git.url`} value={locator} onChangeText={setLocator}
                         accessibilityLabel={t('settingsPlugins.gitInstall.repository')} placeholder={t('settingsPlugins.gitInstall.repository')}
                         inputMode="url" autoCapitalize="none" autoFocus monospace returnKeyType="go"
-                        onSubmitEditing={onPreview ? requestPreview : () => { void review(); }} />
+                        onSubmitEditing={requestPreview} />
                 </View>
-                {onPreview ? (
-                    <RoundButton testID={`${TEST_ID}.git.preview`} size="normal" display="secondary"
-                        title={t('settingsPlugins.gitInstall.preview')} disabled={!parsed.success}
-                        loading={current === 'loading'} onPress={requestPreview} />
-                ) : null}
+                <RoundButton testID={`${TEST_ID}.git.preview`} size="normal" display="secondary"
+                    title={t('settingsPlugins.gitInstall.preview')} disabled={!parsed.success}
+                    loading={current === 'loading'} onPress={requestPreview} />
             </View>
             <FieldTextInput testID={`${TEST_ID}.git.subdirectory`} value={subdirectory} onChangeText={setSubdirectory}
                 accessibilityLabel={t('settingsPlugins.gitInstall.subdirectory')} placeholder={t('settingsPlugins.gitInstall.subdirectory')}
-                autoCapitalize="none" monospace onSubmitEditing={onPreview ? requestPreview : () => { void review(); }} />
+                autoCapitalize="none" monospace onSubmitEditing={requestPreview} />
         </View>
     );
     // Before a preview the body under the link says only what is happening or what to fix.
@@ -191,11 +193,9 @@ function PluginGitSourceInput({ ctx, onInstall, onPreview }: Readonly<{
                 <SurfaceStateCard testID={`${TEST_ID}.git.previewReading`} kind="loading" size="line"
                     title={t('settingsPlugins.gitInstall.previewReading', { repository: pluginGitRepositoryLabel(parsed.data.locator) })} />
             ) : null}
-            {current && current !== 'loading' && current.kind === 'failed' ? (
-                // A refusal of the address says what to fix in the fields above; only a failure that can clear retries.
-                <SurfaceStateCard testID={`${TEST_ID}.git.previewFailed`} kind="error" size="line" title={current.message}
-                    {...(current.retryable ? { action: { label: t('common.retry'), onPress: requestPreview } } : {})} />
-            ) : null}
+            {current && current !== 'loading' && current.kind === 'failed' ? current.needsMachine && gitAccount
+                ? <PluginGitMachineRecovery account={gitAccount} failure={current} onRetry={requestPreview} />
+                : <GitPreviewFailureCard failure={current} onRetry={requestPreview} /> : null}
         </View>
     );
     return ctx.renderFound<GitPreview>({
@@ -213,6 +213,37 @@ function PluginGitSourceInput({ ctx, onInstall, onPreview }: Readonly<{
             </CapabilityAddFooter>
         ),
     });
+}
+
+function GitPreviewFailureCard({ failure, onRetry }: Readonly<{ failure: PluginGitPreviewFailure; onRetry: () => void }>) {
+    return <SurfaceStateCard testID={`${TEST_ID}.git.previewFailed`} kind="error" size="line" title={failure.message}
+        {...(failure.retryable ? { action: { label: t('common.retry'), onPress: onRetry } } : {})} />;
+}
+
+/** Git recovery uses the Store's exact Machine selection while keeping the link in the open dialog. */
+function PluginGitMachineRecovery({ account, failure, onRetry }: Readonly<{
+    account: ActiveServerAccountScopeLifetime;
+    failure: PluginGitPreviewFailure;
+    onRetry: () => void;
+}>) {
+    const subscribe = React.useCallback((retired: () => void) => {
+        const subscription = account.onRetire(retired);
+        return () => subscription.dispose();
+    }, [account]);
+    const current = React.useSyncExternalStore(subscribe, account.isCurrent, account.isCurrent);
+    const selection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins, {
+        accountScope: account.scope, enabled: current,
+    });
+    if (!current) return null;
+    if (!selection.selectedTarget || selection.state.kind === 'offline') {
+        return <GitPreviewFailureCard failure={failure} onRetry={onRetry} />;
+    }
+    return <View testID={`${TEST_ID}.git.previewFailed`} style={gitStyles.fields}>
+        <MachineAdministrationTargetSelector presentation="context" selection={selection}
+            testIDPrefix={`${TEST_ID}.git.machine`} groupTitle={t('settingsPlugins.administrationMachineTitle')} />
+        <RoundButton testID={`${TEST_ID}.git.previewFailed-action`} size="normal" display="secondary"
+            title={t('common.retry')} disabled={!selection.canExecute} onPress={onRetry} />
+    </View>;
 }
 
 type GitPreview = Extract<PluginGitSourcePreviewResult, { kind: 'preview' }>['preview'];

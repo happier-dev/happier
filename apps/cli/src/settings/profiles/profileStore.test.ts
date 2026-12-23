@@ -1,3 +1,4 @@
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -19,7 +20,11 @@ import * as savedSecretCatalogReads from '@/settings/secrets/hydrateSavedSecretC
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
   LaunchProfileArtifactV1Schema, buildLaunchProfileArtifactHeaderV1, FeaturesResponseSchema,
   SavedSecretResourceMaterialsResponseV1Schema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
-import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
+import { ArtifactHttpReadV1Schema, ArtifactReadHeadersBatchInputV1Schema, type ArtifactHttpReadV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { readStoredRoleBodyV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
@@ -30,7 +35,7 @@ it('writes and opens a private Profile after re-pairing with only the rotated co
   const credentials = { token: 'rotated-profile-test', encryption: { type: 'rotatedContent' as const,
     contentRoot, recoveryLocator: new Uint8Array(32).fill(7) } };
   const record = ProfileRecordV1Schema.parse({ v: 1, id: 'focused', enabled: true, promptStack: [], secretBindings: {},
-    definition: { kind: 'inline', profile: { v: 2, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1 } } });
+    definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1 } } });
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 7,
     loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
   vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
@@ -50,15 +55,17 @@ it('writes and opens a private Profile after re-pairing with only the rotated co
   expect(post).toHaveBeenCalledOnce();
 });
 
-it('migrates Profile seeds through captured Artifact HTTP and the strict update CAS without retiring entry identities', async () => {
-  const credentials = { token: 'profile-skill-migration', encryption: null };
+it('converts Profile seeds and preserves exclusion identity through the captured Artifact batch and Profile CAS', async () => {
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+  const credentials = { token, encryption: null };
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 7,
     loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
   let record = ProfileRecordV1Schema.parse({ v: 1, id: 'profile', enabled: true, secretBindings: {},
-    definition: { kind: 'inline', profile: { v: 2, id: 'profile', name: 'Profile', createdAt: 1, updatedAt: 1 } },
+    definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'profile', name: 'Profile', createdAt: 1, updatedAt: 1 } },
     promptStack: [{ id: 'legacy-skill', enabled: true, placement: 'skill_instructions', ref: { kind: 'bundle', artifactId: 'skill' } }],
     skillSeeds: ['existing'] });
-  const retainedStack = record.promptStack;
+  const roles = new Map<string, ArtifactHttpReadV1>();
+  const batches: string[][] = [];
   let revision = 4;
   let guard = 9;
   const submitted: unknown[] = [];
@@ -74,14 +81,34 @@ it('migrates Profile seeds through captured Artifact HTTP and the strict update 
     if (path.endsWith('/reference-guard')) return { status: 200, data: { status: 'ready', revision: guard } };
     if (path.endsWith('/transfer')) return { status: 200, data: { status: 'absent' } };
     if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
-    if (path === '/v1/artifacts/skill') return { status: 200, data: { id: 'skill', ownerAccountId: 'account', access: 'owner',
-      encryptionMode: 'plain', header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: 'Skill', bundleSchemaId: 'skills.skill_md_v1' }),
-      body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, entries: [{ path: 'SKILL.md', contentKind: 'utf8',
-        contentBase64: Buffer.from('---\nname: skill\ndescription: Profile skill\n---\nProfile skill').toString('base64') }], createdAtMs: 1, updatedAtMs: 1 }) }),
-      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
+    if (path.startsWith('/v1/artifacts/')) {
+      const role = roles.get(decodeURIComponent(path.slice('/v1/artifacts/'.length)));
+      if (role) return { status: 200, data: role };
+      expect(path).not.toBe('/v1/artifacts/skill');
+      return { status: 404, data: { error: 'artifact_not_found' } };
+    }
     throw new Error(`Unexpected migration read: ${path}`);
   });
-  vi.spyOn(axios, 'post').mockImplementation(async (_input, body) => {
+  vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
+    const path = new URL(String(input)).pathname;
+    if (path === '/v1/artifacts/read') {
+      const request = ArtifactReadHeadersBatchInputV1Schema.parse(body);
+      batches.push(request.artifactIds);
+      return artifactReadResponse(body, id => id === 'skill' ? {
+        id, ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+        header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: 'Skill', bundleSchemaId: 'skills.skill_md_v1' }),
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      } : null);
+    }
+    if (path === '/v1/artifacts') {
+      expect(roles.size).toBe(0);
+      const role = ArtifactHttpReadV1Schema.parse({ id: body.id, header: body.header, body: body.body,
+        dataEncryptionKey: body.dataEncryptionKey, ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain',
+        publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+      roles.set(role.id, role);
+      return { status: 200, data: { ...role, created: true } };
+    }
+    expect(path).toBe(PROFILE_RECORDS_ROUTE_V1);
     const mutation = ProfileRowMutationV1Schema.parse(body);
     submitted.push(mutation);
     expect(mutation).toMatchObject({ operation: 'update', expectedRevision: revision, artifactRevision: null });
@@ -93,10 +120,19 @@ it('migrates Profile seeds through captured Artifact HTTP and the strict update 
   const store = createCliProfileStore({ credentials });
   expect(await store.readProfileCatalog()).toMatchObject({ status: 'ready', records: [{ record: { skillSeeds: ['existing'] } }] });
   expect(submitted).toHaveLength(0);
-  expect(await store.readProfileCatalog({ migrateSkills: true })).toMatchObject({ status: 'ready', referenceGuardRevision: 10,
-    records: [{ revision: 5, record: { skillSeeds: ['existing', 'skill'], promptStack: retainedStack } }] });
+  const migrated = await store.readProfileCatalog({ migrateSkills: true });
+  expect(roles.size).toBe(1);
+  const [role] = roles.values();
+  expect(migrated).toMatchObject({ status: 'ready', referenceGuardRevision: 10,
+    records: [{ revision: 5, record: { skillSeeds: [], promptStack: [], definition: { kind: 'inline', profile: {
+      startsAs: { kind: 'role', roleId: role?.id }, capabilitySelection: { skills: { forceIncludeSkillIds: ['existing', 'skill'] } },
+    } } } }] });
+  const opened = role && ArtifactBodyEnvelopeV1StoredSchema.parse(decodePlainArtifactStoredContent(role.body));
+  expect(opened && readStoredRoleBodyV1(opened.body)?.instructions)
+    .toMatchObject([{ id: 'legacy-skill', skillMigrationV1: true }]);
   expect(await store.readProfileCatalog({ migrateSkills: true })).toMatchObject({ status: 'ready', referenceGuardRevision: 10 });
   expect(submitted).toHaveLength(1);
+  expect(batches).toEqual([['skill']]);
 });
 
 it.each(['plain', 'e2ee'] as const)('admits a captured lossless legacy clone and forwards its source CAS on the %s writer', async mode => {
@@ -149,7 +185,7 @@ it('loads a retained legacy Artifact through the single issued Account catalog c
   const credentials = { token: 'bob-legacy-artifact', encryption: null };
   const raw = { profiles: [{ artifactId: 'retained-artifact' }] };
   const definition = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1', secretBindings: {},
-    profile: { v: 2, id: 'retained-profile', name: 'Retained', createdAt: 1, updatedAt: 2 } });
+    profile: { v: SESSION_PRESET_BODY_VERSION, id: 'retained-profile', name: 'Retained', createdAt: 1, updatedAt: 2 } });
   const header = buildLaunchProfileArtifactHeaderV1(definition);
   const row = { id: 'retained-artifact', ownerAccountId: 'bob', access: 'owner', encryptionMode: 'plain',
     header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body: JSON.stringify(definition) }),
@@ -253,7 +289,7 @@ it.each(['ready', 'access_removed', 'stale_selection', 'stale_artifact'] as cons
   const artifactId = 'retained-artifact-proof';
   const definition = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1',
     secretBindings: { TOKEN: inheritedRef, INHERITED: inheritedRef, OPTIONAL_TOKEN: 'happier:shared-secret:v1:missing-masked' },
-    profile: { v: 2, id: 'retained-profile', name: 'Retained', createdAt: 1, updatedAt: 1 } });
+    profile: { v: SESSION_PRESET_BODY_VERSION, id: 'retained-profile', name: 'Retained', createdAt: 1, updatedAt: 1 } });
   const artifact = { id: artifactId, ownerAccountId: 'bob', access: 'owner', encryptionMode: 'plain',
     header: encodePlainArtifactStoredContent(buildLaunchProfileArtifactHeaderV1(definition)),
     body: encodePlainArtifactStoredContent({ body: JSON.stringify(definition) }),
@@ -320,7 +356,7 @@ it.each(['plain', 'e2ee'] as const)('preserves inherited inline bytes on %s edit
   const credentials = { token: 'retained-profile-edit', encryption: mode === 'e2ee' ? material : null };
   const id = `  legacy/branch\\資料/😀-${'x'.repeat(300)}  `;
   const record = { v: 1, id, enabled: false, promptStack: [], skillSeeds: [], secretBindings: {}, definition: { kind: 'inline', profile: {
-    v: 2, id, name: `  ${'n'.repeat(96)}  `, description: 'Retained source definition',
+    v: SESSION_PRESET_BODY_VERSION, id, name: `  ${'n'.repeat(96)}  `, description: 'Retained source definition',
     extraEnvironmentVariables: Array.from({ length: 257 }, (_, index) => ({ name: `CONFIG_${index}`, value: `value-${index}`, isSecret: false })),
     defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 2,
   } } } satisfies ProfileRecordV1;
@@ -425,7 +461,7 @@ it.each([false, true, 'after-catalog', 'after-catalog-resource-change', 'after-c
   const store = createCliProfileStore({ credentials });
   const record = ProfileRecordV1Schema.parse({ v: 1, id: 'focused', enabled: true, promptStack: [],
     secretBindings: { TOKEN: 'happier:shared-secret:v1:credential', OPTIONAL_TOKEN: null },
-    definition: { kind: 'inline', profile: { v: 2, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1 } } });
+    definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1 } } });
   const write = store.writeRecord({ record, expectedRevision: 4, operation: 'update',
     savedSecretRevisions: [{ resourceId: 'credential', expectedRevision: 2 }] });
   if (publishUnrelated === 'after-catalog-resource-change' || publishUnrelated === 'after-catalog-retirement') {
@@ -477,7 +513,7 @@ it('preserves a committed row receipt when the caller Account retires during dis
     return { status: 200, data: { status: 'updated', revision: 5, cursor: 5, referenceGuardRevision: 5 } };
   });
   const record = ProfileRecordV1Schema.parse({ v: 1, id: 'focused', enabled: true, promptStack: [], secretBindings: {},
-    definition: { kind: 'inline', profile: { v: 2, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1 } } });
+    definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1 } } });
   await expect(createCliProfileStore({ credentials }).writeRecord({ record, expectedRevision: 4, operation: 'update' }))
     .resolves.toMatchObject({ status: 'updated', revision: 5 });
 });
@@ -494,7 +530,7 @@ it('classifies a lost mutation response as outcome unknown without replaying the
     throw new Error('Connection closed after server commit');
   });
   const record = ProfileRecordV1Schema.parse({ v: 1, id: 'focused', enabled: true, promptStack: [], secretBindings: {},
-    definition: { kind: 'inline', profile: { v: 2, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1 } } });
+    definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1 } } });
   await expect(createCliProfileStore({ credentials }).writeRecord({ record, expectedRevision: 4, operation: 'update' }))
     .rejects.toMatchObject({ code: 'outcome_unknown' });
   expect(effects).toEqual(['focused']);
@@ -506,7 +542,7 @@ it('rechecks the row census when another client activates and cleans up during t
     loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
   let activated = false;
   const record = ProfileRecordV1Schema.parse({ v: 1, id: 'focused', enabled: true, promptStack: [], secretBindings: {},
-    definition: { kind: 'inline', profile: { v: 2, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1 } } });
+    definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1 } } });
   const transfer = () => activated ? { status: 'present', revision: 2, content: { t: 'plain', v: {
     v: 1, phase: 'active', sourceSettingsVersion: 7, migratedLogicalRevision: 1, inventory: [],
   } } } : { status: 'absent' };

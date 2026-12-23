@@ -16,6 +16,10 @@ export type MediaAnnotationActionInputById = {
     readonly "media.annotation.apply": {
         scope: ActionDtoShape_e1f335a6ed747447;
         target: ActionDtoShape_5dd6ce44ed0d0a43;
+        cause?: 'edit' | 'redo' | 'undo' | undefined;
+        into?: undefined | {
+            sessionId: string;
+        };
         operations?: ({
             kind: 'crop.clear';
         } | {
@@ -37,11 +41,7 @@ export type MediaAnnotationActionInputById = {
         } | {
             kind: 'reset';
         })[] | undefined;
-        cause?: 'edit' | 'redo' | 'undo' | undefined;
         reset?: true | undefined;
-        into?: undefined | {
-            sessionId: string;
-        };
     } & {
         clientId?: string | undefined;
     };

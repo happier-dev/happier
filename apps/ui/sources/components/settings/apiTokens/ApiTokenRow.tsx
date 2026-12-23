@@ -5,15 +5,20 @@ import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph
 import { useUnistyles } from 'react-native-unistyles';
 
 import { collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
+import { CollectionStatusGlyph } from '@/components/ui/lists/collection/CollectionStatusGlyph';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { t } from '@/text';
 
+import { describeApiTokenProfileState, useApiTokenProfileState } from './profile/approvalProfileConnectionPresentation';
 import { ApiTokenStatusGlyph } from './ApiTokenStatusGlyph';
 import type { ApiTokenSettingsToken } from './apiTokenSettingsController';
 import {
+    apiTokenDisplayName,
     buildApiTokenAccessSummaryParts,
     buildApiTokenRowPresentation,
     formatApiTokenAccessSummary,
+    formatApiTokenApprovalProfile,
     resolveApiTokenStatusLabel,
     type ApiTokenAccessSummaryNames,
 } from './apiTokenSettingsPresentation';
@@ -26,6 +31,8 @@ import {
 export const ApiTokenRow = React.memo(function ApiTokenRow(props: Readonly<{
     token: ApiTokenSettingsToken;
     names: ApiTokenAccessSummaryNames;
+    /** The bound saved profile's name, read once by the list. */
+    profileName?: string | null;
     nowMs: number;
     variant: 'rail' | 'page';
     selected?: boolean;
@@ -35,12 +42,21 @@ export const ApiTokenRow = React.memo(function ApiTokenRow(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const presentation = buildApiTokenRowPresentation({ token: props.token, nowMs: props.nowMs });
-    const summary = formatApiTokenAccessSummary(buildApiTokenAccessSummaryParts({
-        token: props.token,
-        nowMs: props.nowMs,
-        names: props.names,
-    }));
-    const statusLabel = resolveApiTokenStatusLabel(presentation);
+    const { state: profileState } = useApiTokenProfileState(props.token);
+    const profileLabel = describeApiTokenProfileState(profileState);
+    const savedProfileName = props.profileName ?? null;
+    // A key the Home refuses says so first: its usual access line would read as if it worked.
+    const summary = profileLabel !== null
+        ? [profileState.status === 'unavailable' ? t('approvalProfileConnections.nothing')
+            : formatApiTokenApprovalProfile(props.token.grant, savedProfileName), profileLabel].filter(Boolean).join(' · ')
+        : formatApiTokenAccessSummary(buildApiTokenAccessSummaryParts({
+            token: props.token,
+            nowMs: props.nowMs,
+            names: { ...props.names, approvalProfileName: savedProfileName },
+        }));
+    const expiryLabel = resolveApiTokenStatusLabel(presentation);
+    const stopped = profileState.status === 'out_of_date' || profileState.status === 'unavailable';
+    const statusLabel = expiryLabel ?? (stopped ? profileLabel : null);
     const rail = props.variant === 'rail';
     const selection = useCollectionRowSelection(props.multiSelection, props.token.tokenId);
     const { onPress, token } = props;
@@ -50,19 +66,21 @@ export const ApiTokenRow = React.memo(function ApiTokenRow(props: Readonly<{
         <Item
             rowRole="catalogRow"
             testID={`settings-api-tokens-row:${props.token.tokenId}`}
-            title={props.token.label}
+            title={apiTokenDisplayName(props.token)}
             titleStyle={presentation.status === 'expired' ? { color: theme.colors.text.secondary } : undefined}
             rightElement={statusLabel ? (
-                <ApiTokenStatusGlyph testID={`settings-api-tokens-status:${props.token.tokenId}`} presentation={presentation} />
+                expiryLabel ? <ApiTokenStatusGlyph testID={`settings-api-tokens-status:${props.token.tokenId}`} presentation={presentation} />
+                    : <CollectionStatusGlyph testID={`settings-api-tokens-status:${props.token.tokenId}`} status="review" label={statusLabel} />
             ) : undefined}
             subtitle={presentation.embedBacked ? [t('settingsApiTokens.embedPill'), summary].filter(Boolean).join(' · ') : summary}
             accessibilityLabel={t('settingsApiTokens.rowAccessibilityLabel', {
-                label: props.token.label,
-                state: [statusLabel ?? t('settingsApiTokens.status.active'), summary].join(', '),
+                label: apiTokenDisplayName(props.token),
+                state: [statusLabel ?? profileLabel ?? t('settingsApiTokens.status.active'), summary].join(', '),
             })}
             accessibilityHint={!selection.isSelectionMode && presentation.embedBacked ? t('settingsApiTokens.embedRowHint') : undefined}
             selected={selection.isSelectionMode ? selection.isSelected : rail ? props.selected === true : undefined}
-            leftElement={selection.isSelectionMode ? <ListSelectionMark selected={selection.isSelected} /> : undefined}
+            leftElement={selection.isSelectionMode ? <ListSelectionMark selected={selection.isSelected} />
+                : <Icon name={token.grant.oauth ? 'browsers' : 'key'} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
             {...(props.multiSelection ? { pressableRef: selection.pressableRef, onFocus: selection.onFocus, onKeyDown: selection.onKeyDown,
                 onLongPress: selection.onLongPress, accessibilityRole: selection.isSelectionMode ? 'checkbox' as const : 'button' as const,
                 accessibilityChecked: selection.isSelectionMode ? selection.isSelected : undefined } : {})}

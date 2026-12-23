@@ -7,6 +7,7 @@ import {
     runPrintHomeClaimCodeCommand,
 } from '@/app/home/governance/claimHomeOwnerCommand';
 import { isPersonalHomeRuntimePurpose } from '@/app/runtime/personalHomeRuntimePurpose';
+import { getDbProviderFromEnv, resolveDefaultDbProvider } from '@/config/databaseProvider';
 
 const LIGHT_RUNTIME_CAPABILITY_PROBE_ARGUMENT = '--probe-runtime-capabilities';
 const LIGHT_RUNTIME_CAPABILITY_PROBE_RESULT = {
@@ -154,6 +155,14 @@ export async function runLightServerMain(argv: readonly string[] = process.argv.
     }
 
     const claimHomeOwner = readHomeOwnerClaimRequest(argv);
+    const printHomeClaimCode = !claimHomeOwner && readPrintHomeClaimCodeRequest(argv);
+    if ((claimHomeOwner || printHomeClaimCode)
+        && getDbProviderFromEnv(process.env, resolveDefaultDbProvider('light')) !== 'sqlite') {
+        // Startup owns provider selection; it runs the command and returns before serving.
+        const { startServer } = await import('@/startServer');
+        await startServer('light', claimHomeOwner ? { claimHomeOwner } : { printHomeClaimCode: true });
+        return;
+    }
     if (claimHomeOwner) {
         // The claim needs the Home's database and nothing else: no auth module,
         // no master secret, no key material. It grants Home governance only, so
@@ -170,7 +179,7 @@ export async function runLightServerMain(argv: readonly string[] = process.argv.
         return;
     }
 
-    if (readPrintHomeClaimCodeRequest(argv)) {
+    if (printHomeClaimCode) {
         // Same needs and admission as the owner claim it enables: the Home's database only.
         await admitPersonalHomeMaintenance('ordinary');
         const { initDbSqlite, shutdownDbClient } = await import('@/storage/db');

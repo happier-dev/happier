@@ -12,14 +12,16 @@ import { useAuth } from '@/auth/context/AuthContext';
 import { executeHomeAuthentication, type CertificateAuthenticationFailure, type ExecuteHomeAuthenticationOptions } from '@/auth/flows/executeHomeAuthentication';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { getAuthProvider } from '@/auth/providers/registry';
-import { describeHomeAuthenticationAction } from '@/components/account/auth/homeAuthenticationActionPresentation';
+import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
+import { describeHomeAuthenticationAction, type HomeAuthenticationCertificate } from '@/components/account/auth/homeAuthenticationActionPresentation';
 import type { AccountHomeAuthenticationContinuation, AuthCredentials } from '@/auth/storage/tokenStorage';
 import { SecretKeyLoginForm } from '@/components/account/restore/SecretKeyLoginForm';
 import { EmailPasswordAuthPanel } from '@/components/account/auth/emailPassword/EmailPasswordAuthPanel';
 import { completeEmailPasswordAuthentication } from '@/components/account/auth/emailPassword/completeEmailPasswordAuthentication';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
-import { WelcomeActionCard, WelcomeWayButton } from '@/components/onboarding/preAuth/WelcomeActionCard';
+import { WelcomeActionCard, WelcomeWays } from '@/components/onboarding/preAuth/WelcomeActionCard';
 import { CertificateAuthenticationProblem } from './CertificateAuthenticationProblem';
+import { useHomeAuthenticationCertificate } from './useHomeAuthenticationCertificate';
 import { StepOrDivider } from '@/components/onboarding/unauthShell/StepFormParts';
 import { UNAUTH_BACK_TEST_ID } from '@/components/onboarding/unauthShell/stepBack';
 import { WelcomeActionList } from '@/components/onboarding/preAuth/WelcomeActionList';
@@ -39,9 +41,9 @@ import {
 } from '@/components/settings/account/openAccountSecurityForHome';
 
 const homeActionTestId = ({ method, action }: HomeAuthenticationAction): string => `home-auth-${method.id}-${action.id}-${action.mode}`;
-const methodPresentationOf = (homeAction: HomeAuthenticationAction) => {
+const methodPresentationOf = (homeAction: HomeAuthenticationAction, certificate?: HomeAuthenticationCertificate | null) => {
     const providerName = homeAction.method.presentation?.displayName ?? getAuthProvider(homeAction.method.id)?.displayName ?? homeAction.method.id;
-    return describeHomeAuthenticationAction({ execution: homeAction.execution, providerName });
+    return describeHomeAuthenticationAction({ execution: homeAction.execution, providerName, certificate });
 };
 const methodLayer = 'home-auth-method';
 
@@ -49,6 +51,7 @@ type HomeAuthenticationFlowProps = Readonly<{
     target: HomeTargetInput;
     actions: readonly HomeAuthenticationAction[];
     transport?: AccountDirectoryAuthTransport;
+    verifiedServerFeatures?: ExecuteHomeAuthenticationOptions['verifiedServerFeatures'];
     keyChallengeV2Available?: boolean;
     returnTo: string;
     /** Optional Team entry context carried into the existing Home OAuth owner. */
@@ -65,12 +68,15 @@ type HomeAuthenticationFlowProps = Readonly<{
     signal?: AbortSignal;
     /**
      * The caller's own page already chose this single action. A method with a
-     * form opens it directly and a one-tap method runs on arrival, so the
-     * person is never asked to pick the same method twice. Leaving the form
+     * form opens it directly and a one-tap method runs on arrival. Certificate
+     * sign-in can ask which certificate source to use. Leaving the form
      * leaves the flow. The step that chose it owns the way back, so the flow
      * draws no Back control of its own.
      */
     openChosenAction?: boolean;
+    /** A host that already rendered this certificate method can supply its display and chosen source. */
+    certificate?: HomeAuthenticationCertificate | null;
+    chosenCertificateSource?: HomeCertificateSignInSource;
     onAuthenticated: (authenticatedHome: Readonly<{
         homeServerIdentityId: string;
         credentials: AuthCredentials;
@@ -106,12 +112,16 @@ export function HomeAuthenticationFlow(props: HomeAuthenticationFlowProps): Reac
 function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.ReactElement {
     const auth = useAuth();
     const router = useRouter();
-    const toRequest = ({ method, action, execution }: HomeAuthenticationAction): WelcomeAuthenticationMethod => ({
+    const toRequest = (
+        { method, action, execution }: HomeAuthenticationAction,
+        certificateSource?: HomeCertificateSignInSource,
+    ): WelcomeAuthenticationMethod => ({
         method,
         action,
         execution,
         authority: { purpose: 'home', target: props.target },
         intendedHome: props.target,
+        ...(certificateSource === undefined ? {} : { certificateSource }),
     });
     const chosenAction = props.openChosenAction && props.actions.length === 1 ? props.actions[0]! : null;
     const [enteredSignedOut] = React.useState(!auth.isAuthenticated);
@@ -120,16 +130,17 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
         if (movesMethods) runStepMove({ kind, layer: methodLayer, commit });
         else commit();
     };
-    const [keyRequest, setKeyRequest] = React.useState<WelcomeAuthenticationMethod | null>(() => (
-        chosenAction?.execution.kind === 'key_entry' ? toRequest(chosenAction) : null
-    ));
+    const [showKeyEntry, setShowKeyEntry] = React.useState(chosenAction?.execution.kind === 'key_entry');
     const [passwordRequest, setPasswordRequest] = React.useState<WelcomeAuthenticationMethod | null>(() => (
         chosenAction?.execution.kind === 'email_password' ? toRequest(chosenAction) : null
     ));
     const [certificateFailure, setCertificateFailure] = React.useState<Readonly<{
         action: HomeAuthenticationAction;
         outcome: CertificateAuthenticationFailure;
+        home: typeof resolvedTarget;
+        source?: HomeCertificateSignInSource;
     }> | null>(null);
+    const [certificateChoice, setCertificateChoice] = React.useState<string | null>(null);
     const [browserWait, setBrowserWait] = React.useState<OAuthBrowserWait | null>(null);
     const [pendingActionId, setPendingActionId] = React.useState<string | null>(null);
     const inFlightRef = React.useRef(false);
@@ -138,6 +149,13 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     const cancellation = React.useMemo(() => mergeAbortSignals([abortRef.current.signal, props.signal]), [props.signal]);
     React.useEffect(() => () => cancellation.dispose(), [cancellation]);
     const resolvedTarget = resolveHomeAuthenticationTarget(props.target);
+    const observesCertificate = !chosenAction || props.onPrimaryChange !== undefined;
+    const observedCertificate = useHomeAuthenticationCertificate(props.target, props.certificate === undefined && observesCertificate
+        && !props.chosenCertificateSource && !showKeyEntry && !passwordRequest && !certificateFailure && !browserWait
+        && props.actions.some(({ execution, action }) => execution.kind === 'mtls' && action.id !== 'connect'));
+    const certificate = certificateChoice !== null
+        ? { label: certificateChoice, browserAvailable: true }
+        : props.certificate === undefined ? observedCertificate : props.certificate;
     // Connect mounts Account Security on the exact Home it just authenticated
     // against, and that opener can genuinely fail to get there. Discarding its
     // answer would leave the sign-in form mounted over a Home this device is not
@@ -145,7 +163,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     // committed. The shared arrival owner holds that state and its retry instead.
     const arrival = useExactHomeArrival();
     const backToMethods = () => moveMethod('back', () => {
-        setKeyRequest(null);
+        setShowKeyEntry(false);
         setPasswordRequest(null);
         setBrowserWait(null);
         setCertificateFailure(null);
@@ -154,12 +172,14 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     const backFromBrowser = async () => {
         if (!browserWait) return;
         await browserWait.cancel();
-        if (chosenAction) leave();
+        const certificateMethodRemains = chosenAction?.execution.kind === 'mtls'
+            && (certificateChoice !== null || props.onPrimaryChange !== undefined);
+        if (chosenAction && !certificateMethodRemains) leave();
         else backToMethods();
     };
     const backFromMethod = browserWait ? () => { void backFromBrowser(); } : backToMethods;
     const methodHasBack = movesMethods && resolvedTarget !== null && arrival.state.kind === 'idle'
-        && (keyRequest !== null || passwordRequest !== null || browserWait !== null || certificateFailure !== null);
+        && (showKeyEntry || passwordRequest !== null || browserWait !== null || certificateFailure !== null);
     useEscapeLayer({
         enabled: methodHasBack,
         priority: ESCAPE_LAYER_PRIORITIES.pane,
@@ -186,11 +206,18 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     }), [cancellation.signal, pendingActionId]);
 
     // The one method-card -> action decision: a method with a form opens it, anything else runs now.
-    const runHomeAction = async (homeAction: HomeAuthenticationAction): Promise<void> => {
+    const runHomeAction = async (
+        homeAction: HomeAuthenticationAction,
+        requestedSource?: HomeCertificateSignInSource,
+        offerCertificateSourceChoice?: true,
+    ): Promise<void> => {
         const { execution } = homeAction;
-        const request = toRequest(homeAction);
+        const certificateSource = execution.kind === 'mtls' && homeAction.action.id !== 'connect'
+            ? requestedSource ?? (certificate ? 'device' : undefined)
+            : undefined;
+        const request = toRequest(homeAction, certificateSource);
         if (execution.kind === 'key_entry') {
-            moveMethod('step', () => setKeyRequest(request));
+            moveMethod('step', () => setShowKeyEntry(true));
             return;
         }
         if (execution.kind === 'email_password') {
@@ -199,9 +226,11 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
         }
         const outcome = await executeHomeAuthentication({
             request,
+            offerCertificateSourceChoice,
             loginWithCredentials: auth.loginWithCredentials,
             returnTo: props.returnTo,
             transport: props.transport,
+            verifiedServerFeatures: props.verifiedServerFeatures,
             keyChallengeV2Available: props.keyChallengeV2Available,
             accountContinuation: props.accountContinuation,
             teamAdmission: props.teamAdmission,
@@ -216,18 +245,20 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                 });
             }),
         });
+        if (outcome.kind === 'certificate_source_choice' && !cancellation.signal.aborted) {
+            setCertificateChoice(outcome.label);
+        }
         if (outcome.kind === 'certificate_failed' && !cancellation.signal.aborted) {
-            moveMethod('step', () => setCertificateFailure({ action: homeAction, outcome }));
+            moveMethod('step', () => setCertificateFailure({ action: homeAction, outcome, home: resolvedTarget, source: certificateSource }));
         }
     };
-    // A chosen one-tap action is already the person's decision, so it runs on arrival through
-    // the same admission as its card. The card stays as the retry if the run does not finish.
+    // Chosen methods use the same admission on arrival and from their card.
     const arrivalRunRef = React.useRef(false);
-    const hostedOneTap = props.onPrimaryChange !== undefined && chosenAction !== null && !keyRequest && !passwordRequest;
+    const hostedOneTap = props.onPrimaryChange !== undefined && chosenAction !== null && !showKeyEntry && !passwordRequest;
     React.useEffect(() => {
-        if (!chosenAction || keyRequest || passwordRequest || arrivalRunRef.current || hostedOneTap) return;
+        if (!chosenAction || showKeyEntry || passwordRequest || arrivalRunRef.current || hostedOneTap) return;
         arrivalRunRef.current = true;
-        void admission.run(homeActionTestId(chosenAction), () => runHomeAction(chosenAction));
+        void admission.run(homeActionTestId(chosenAction), () => runHomeAction(chosenAction, props.chosenCertificateSource, true));
         // eslint-disable-next-line react-hooks/exhaustive-deps -- arrival runs once for the chosen action
     }, []);
 
@@ -261,10 +292,19 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     }
 
     if (certificateFailure) {
-        const { action, outcome } = certificateFailure;
+        const { action, outcome, home, source } = certificateFailure;
         return showMethod('certificate-outcome', <CertificateAuthenticationProblem
             outcome={outcome}
-            onRetry={() => { void admission.run(homeActionTestId(action), () => runHomeAction(action)); }}
+            onRetry={() => { void admission.run(homeActionTestId(action), () => runHomeAction(action, source)); }}
+            onRestore={() => {
+                if (cancellation.signal.aborted || !home || !resolvedTarget
+                    || home.serverIdentityId !== resolvedTarget.serverIdentityId
+                    || home.canonicalServerUrl !== resolvedTarget.canonicalServerUrl) return;
+                moveMethod('step', () => {
+                    setCertificateFailure(null);
+                    setShowKeyEntry(true);
+                });
+            }}
             retryDisabled={pendingActionId !== null}
             onBack={chosenAction ? undefined : backToMethods}
         />, UNAUTH_BACK_TEST_ID);
@@ -275,12 +315,13 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
             'oauth-browser-wait-back');
     }
 
-    if (keyRequest && resolvedTarget) {
+    if (showKeyEntry && resolvedTarget) {
         return showMethod('key', <WelcomeActionList admission={admission}>
             <SecretKeyLoginForm embedded returnTo={props.returnTo} target={{
                 ...resolvedTarget,
                 ...(props.transport?.runtimeOrigin ? { runtimeOrigin: props.transport.runtimeOrigin } : {}),
                 ...(props.transport?.homeCarrier ? { homeCarrier: props.transport.homeCarrier } : {}),
+                ...(props.transport?.certificateEndpoint ? { certificateEndpoint: props.transport.certificateEndpoint } : {}),
                 signal: cancellation.signal,
                 requireKeyChallengeV2: props.keyChallengeV2Available === true,
                 ...(props.teamAdmission?.invitationToken
@@ -309,6 +350,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                     ...resolvedTarget,
                     ...(props.transport?.runtimeOrigin ? { runtimeOrigin: props.transport.runtimeOrigin } : {}),
                     ...(props.transport?.homeCarrier ? { homeCarrier: props.transport.homeCarrier } : {}),
+                    ...(props.transport?.certificateEndpoint ? { certificateEndpoint: props.transport.certificateEndpoint } : {}),
                 }}
                 recoveryTarget={resolvedTarget.serverIdentityId}
                 action={execution.action}
@@ -323,11 +365,6 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                 onAuthenticated={async (outcome) => {
                     await completeEmailPasswordAuthentication({
                         outcome,
-                        pqEnrollmentHome: {
-                            ...resolvedTarget,
-                            ...(props.transport?.runtimeOrigin ? { runtimeOrigin: props.transport.runtimeOrigin } : {}),
-                            ...(props.transport?.homeCarrier ? { homeCarrier: props.transport.homeCarrier } : {}),
-                        },
                         target: {
                             serverUrl: resolvedTarget.canonicalServerUrl,
                             serverId: resolvedTarget.serverId ?? resolvedTarget.serverIdentityId,
@@ -364,28 +401,39 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
         </WelcomeActionList>, 'email-password-back');
     }
 
-    // A hosted one-tap way's row and footer are the host's; the flow draws nothing until it waits or fails.
-    if (hostedOneTap) return <></>;
-    const methodPresentation = methodPresentationOf;
+    const methodPresentation = (action: HomeAuthenticationAction) => methodPresentationOf(action, certificate);
+    const browserChoice = (action: HomeAuthenticationAction, title: string | undefined) => title ? {
+        testID: `${homeActionTestId(action)}-browser`,
+        title,
+        onPress: () => runHomeAction(action, 'browser'),
+    } : undefined;
+    // The host owns the chosen method's primary. Its browser choice remains with the method.
+    if (hostedOneTap && chosenAction) {
+        const secondary = browserChoice(chosenAction, methodPresentation(chosenAction).browserChoice);
+        return secondary ? <WelcomeActionList admission={admission}>
+            <WelcomeActionCard {...secondary} presentation="link" />
+        </WelcomeActionList> : <></>;
+    }
     if (props.methodsLayout === 'doorAndWays' && !chosenAction && props.actions.length > 0) {
         const [door, ...ways] = props.actions;
         const doorPresentation = methodPresentation(door!);
+        const secondary = browserChoice(door!, doorPresentation.browserChoice);
         return showMethod('methods', <WelcomeActionList admission={admission}>
             <View style={styles.doorAndWays}>
                 <WelcomeActionCard testID={homeActionTestId(door!)} title={doorPresentation.title} primary
                     subtitle={doorPresentation.description} iconName={doorPresentation.iconName}
                     accentColor={door!.method.presentation?.connectButtonColor} onPress={() => runHomeAction(door!)} />
+                {secondary ? <WelcomeActionCard {...secondary} presentation="link" /> : null}
                 {ways.length > 0 ? (
                     <>
                         <StepOrDivider label={t('common.or')} />
-                        <View style={styles.waysRow}>
-                            {ways.map((homeAction) => {
-                                const presentation = methodPresentation(homeAction);
-                                return <WelcomeWayButton key={homeActionTestId(homeAction)} testID={homeActionTestId(homeAction)}
-                                    title={presentation.title} subtitle={presentation.description} iconName={presentation.iconName}
-                                    onPress={() => runHomeAction(homeAction)} />;
-                            })}
-                        </View>
+                        <WelcomeWays ways={ways.map((homeAction) => {
+                            const presentation = methodPresentation(homeAction);
+                            return { testID: homeActionTestId(homeAction), title: presentation.title,
+                                subtitle: presentation.description, iconName: presentation.iconName,
+                                secondary: browserChoice(homeAction, presentation.browserChoice),
+                                onPress: () => runHomeAction(homeAction) };
+                        })} />
                     </>
                 ) : null}
             </View>
@@ -394,14 +442,17 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
 
     return showMethod('methods', <WelcomeActionList admission={admission}>
         {props.actions.map((homeAction) => {
-            const { method, execution } = homeAction;
-            const providerName = method.presentation?.displayName ?? getAuthProvider(method.id)?.displayName ?? method.id;
+            const { method } = homeAction;
             const testID = homeActionTestId(homeAction);
-            const presentation = describeHomeAuthenticationAction({ execution, providerName });
+            const presentation = methodPresentation(homeAction);
+            const secondary = browserChoice(homeAction, presentation.browserChoice);
             // A chosen action is the one thing this step is for.
-            return <WelcomeActionCard key={testID} testID={testID} title={presentation.title} primary={chosenAction !== null}
-                subtitle={presentation.description} iconName={presentation.iconName} accentColor={method.presentation?.connectButtonColor}
-                onPress={() => runHomeAction(homeAction)} />;
+            return <React.Fragment key={testID}>
+                <WelcomeActionCard testID={testID} title={presentation.title} primary={chosenAction !== null}
+                    subtitle={presentation.description} iconName={presentation.iconName} accentColor={method.presentation?.connectButtonColor}
+                    onPress={() => runHomeAction(homeAction)} />
+                {secondary ? <WelcomeActionCard {...secondary} presentation="link" /> : null}
+            </React.Fragment>;
         })}
         {chosenAction || props.showBackAction === false ? null : (
             <WelcomeActionCard testID="home-auth-back" title={t('common.back')} iconName="arrow-left" escape
@@ -411,17 +462,9 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
 }
 
 const styles = StyleSheet.create((theme) => ({
-    // The door at the doors' width, then the ways a section below it (lab direction A).
+    // The door on the step's text edge, as wide as its heading, then the ways a section below it (lab direction A).
     doorAndWays: {
         width: '100%',
-        maxWidth: 380,
-        alignSelf: 'center',
         gap: theme.space.s24,
-    },
-    waysRow: {
-        flexDirection: 'row',
-        alignSelf: 'center',
-        justifyContent: 'center',
-        gap: theme.space.s20,
     },
 }));

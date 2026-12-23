@@ -6,6 +6,7 @@ export {
     resolvePluginSettingBoundSetV1 as resolveScopedPluginSettingMutation,
 } from '@happier-dev/protocol/plugins/contributions/settings';
 import type { DaemonPluginSettingsMutation, DaemonPluginSettingsSnapshot } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 import type {
@@ -231,10 +232,11 @@ export type ScopedPluginSettingsAccountReadInput = Readonly<{
     pluginId: string;
     target: ScopedPluginSettingsAccountTarget;
     fields: readonly ScopedPluginSettingsField[];
+    accountLifetime?: ServerAccountScopeLifetime;
     signal?: AbortSignal;
 }>;
 
-export type ScopedPluginSettingsAccountWriteInput = ScopedPluginSettingsAccountReadInput & Readonly<{
+export type ScopedPluginSettingsAccountWriteInput = Omit<ScopedPluginSettingsAccountReadInput, 'accountLifetime'> & Readonly<{
     fieldId: string;
     mutation: ScopedPluginSettingsMutation;
     expectedRevision: Extract<ScopedPluginSettingsRevision, { kind: 'account' }>;
@@ -350,10 +352,11 @@ export type ScopedPluginSettingsReadInput = Readonly<{
     scope: ScopedPluginSettingsScope;
     target: ScopedPluginSettingsTarget;
     fields: readonly ScopedPluginSettingsField[];
+    accountLifetime?: ServerAccountScopeLifetime;
     signal?: AbortSignal;
 }>;
 
-export type ScopedPluginSettingsWriteInput = ScopedPluginSettingsReadInput & Readonly<{
+export type ScopedPluginSettingsWriteInput = Omit<ScopedPluginSettingsReadInput, 'accountLifetime'> & Readonly<{
     fieldId: string;
     mutation: ScopedPluginSettingsMutation;
     expectedRevision: ScopedPluginSettingsRevision;
@@ -372,6 +375,7 @@ export type ScopedPluginSettingsWatchInput = Readonly<{
     pluginId: string;
     scope: ScopedPluginSettingsScope;
     target: ScopedPluginSettingsTarget;
+    accountLifetime?: ServerAccountScopeLifetime;
     onInvalidated(): void;
 }>;
 
@@ -955,6 +959,7 @@ export function createScopedPluginSettingsAdapter(
                     pluginId: input.pluginId,
                     target: input.target,
                     fields: input.fields,
+                    ...(input.accountLifetime ? { accountLifetime: input.accountLifetime } : {}),
                     ...(input.signal ? { signal: input.signal } : {}),
                 });
             }

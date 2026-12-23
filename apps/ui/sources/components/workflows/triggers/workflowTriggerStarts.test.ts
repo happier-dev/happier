@@ -4,6 +4,7 @@ import { AutomationActionOutcomeV1Schema } from '@happier-dev/protocol/automatio
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { readBundledTriggerEvent } from '@/dev/testkit/fixtures/bundledTriggerEvent';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
@@ -108,6 +109,19 @@ describe('workflow trigger starts (the "When it runs" card)', () => {
       ['plugins', 'GitLab', 'event:happier.gitlab/push'],
       ['plugins', 'Sentry', 'event:happier.sentry/issue'],
     ]);
+  });
+
+  it('keeps recognizable Event glyphs and leaves other named plugin rows free of a repeated puzzle mark', () => {
+    const custom = { pluginId: 'example.triage', localId: 'task-created' };
+    const folder = FOLDER_FILE_ARRIVED_EVENT_REF_V1;
+    const options = buildWorkflowTriggerStartOptions([
+      { eventRef: custom, title: 'Task created', pluginName: 'Example Tasks' },
+      { eventRef: folder, title: 'File arrives', pluginName: 'Folder Watch' },
+    ]);
+    const task = options.find(option => option.title === 'Task created');
+    expect(task).toMatchObject({ section: 'plugins', group: 'Example Tasks' });
+    expect(task?.glyph).toBeUndefined();
+    expect(options.find(option => option.title === 'File arrives')?.glyph).toBe('folder-open');
   });
 
   it('orders declared native starts by resource category even when one plugin declares several categories', () => {

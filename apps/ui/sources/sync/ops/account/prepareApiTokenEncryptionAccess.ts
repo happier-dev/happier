@@ -1,7 +1,8 @@
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { clearRecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2, wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { createApiTokenEmbedSessionRecipientV1, openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2, wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { sealEmbedSessionRecipientBindingV1, type EmbedSessionTargetsV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { AccountApiTokenEncryptionAccess } from '@happier-dev/protocol/auth/accountApiTokens';
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
@@ -17,10 +18,10 @@ export function issuesApiTokenContentRoot(params: Readonly<{
     currentness: AccountEncryptionCurrentnessResponse;
     restricted?: boolean;
 }>): boolean {
-    return !params.restricted && admitAccountWritePolicy({
+    return !params.restricted && (params.currentness.signedXWingRecipient !== undefined || admitAccountWritePolicy({
         mode: 'e2ee',
         accountScopedWriteV2At: params.currentness.accountScopedWriteV2At ?? null,
-    }).writeRule === 'current';
+    }).writeRule === 'current');
 }
 
 export async function prepareApiTokenEncryptionAccess(params: Readonly<{
@@ -32,6 +33,8 @@ export async function prepareApiTokenEncryptionAccess(params: Readonly<{
     accountId: string;
     tokenId: string;
     restricted?: boolean;
+    /** A new Embed's targets; its key is made and proven for exactly these. */
+    embed?: Readonly<{ targets: EmbedSessionTargetsV1 }>;
     signal?: AbortSignal;
 }>): Promise<Readonly<{ encryptionAccess: AccountApiTokenEncryptionAccess; wrappingSecret: Uint8Array }>> {
     if (params.currentness.mode !== 'e2ee'
@@ -42,7 +45,7 @@ export async function prepareApiTokenEncryptionAccess(params: Readonly<{
         throw new Error('api_token_encryption_not_ready');
     }
     const writeV2 = issuesApiTokenContentRoot(params);
-    const rotatedFingerprint = writeV2 ? params.currentness.rotatedContentKeyFingerprint : undefined;
+    const rotatedFingerprint = writeV2 || params.embed ? params.currentness.rotatedContentKeyFingerprint : undefined;
     const encryption = await (rotatedFingerprint
         ? resolveScopedAccountEncryption({
             serverId: params.serverId,
@@ -95,6 +98,19 @@ export async function prepareApiTokenEncryptionAccess(params: Readonly<{
             }
         } else {
             encryptionAccess = wrapApiTokenEncryptionAccessV1({ context, wrappingSecret, contentPrivateKey, randomBytes: getRandomBytes });
+            if (params.embed) {
+                const recipient = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
+                try {
+                    // Without the content root nobody could prove this key later, so no Embed is made here.
+                    contentRoot = await encryption.copyCurrentAccountContentRoot();
+                    if (!contentRoot) throw new Error('api_token_encryption_not_ready');
+                    const recipientPublicKey = encodeBase64(recipient.publicKey, 'base64url');
+                    encryptionAccess = { ...encryptionAccess, embedSessionRecipientPublicKey: recipientPublicKey,
+                        embedSessionRecipientBinding: sealEmbedSessionRecipientBindingV1({ contentRoot, randomBytes: getRandomBytes,
+                            target: { homeId: params.serverIdentityId, accountId: params.accountId, embedTokenId: params.tokenId,
+                                recipientPublicKey, targets: params.embed.targets } }) };
+                } finally { recipient.secretKey.fill(0); }
+            }
             const opened = openApiTokenEncryptionAccessV1({ context, wrappingSecret, encryptionAccess });
             try {
                 if (!opened || !tweetnacl.verify(opened, contentPrivateKey)) throw new Error('api_token_encryption_not_ready');

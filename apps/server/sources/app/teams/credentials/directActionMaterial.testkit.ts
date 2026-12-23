@@ -24,9 +24,13 @@ export async function createTeamDirectActionMaterialFixture(options: Readonly<{
     deliveryMode?: 'direct' | 'brokered';
     homeServerIdentityId?: string;
     seedRecipientDeclaration?: boolean;
+    /** An existing member Account. Its material stays unpublished: an encrypted member's copy is sealed by their own devices. */
+    recipientAccountId?: string;
 }> = {}) {
     const custodian = await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } });
-    const recipient = await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } });
+    const recipient = options.recipientAccountId
+        ? await db.account.findUniqueOrThrow({ where: { id: options.recipientAccountId } })
+        : await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } });
     const team = await db.team.create({ data: { name: 'Finite Action sharing' } });
     await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: 'owner' } });
     const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } });
@@ -95,7 +99,7 @@ export async function createTeamDirectActionMaterialFixture(options: Readonly<{
             configuration: null, authenticationModeId } };
     const stored = createTeamCredentialDirectMaterialStoredV1({ payload, recipientMode: 'plain' });
     const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
-    const published = deliveryMode === 'direct' ? await inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, { actorAccountId: custodian.id,
+    const published = deliveryMode === 'direct' && !options.recipientAccountId ? await inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, { actorAccountId: custodian.id,
         resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey, sourceVersion, recipientMode: 'plain',
         recipientContentPublicKeyFingerprint: null, stored, expectedResourceRevision: resource.revision,
         expectedStoredSourceVersion: null, expectedPublishedSourceVersion: null })) : { ok: true as const };

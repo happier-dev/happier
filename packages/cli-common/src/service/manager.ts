@@ -5,10 +5,13 @@ import { spawnBackgroundSync } from '../process/spawnBackgroundSync.js';
 import { userInfo } from 'node:os';
 
 import { commandExistsOnPath } from '../process/index.js';
+import { execFileWithDeadline } from '../process/execFileWithDeadline.js';
+import { readLaunchdLoadedStatus } from './discovery/readLaunchdLoadedStatus.js';
 import { runWindowsScheduledTaskQuery } from './runWindowsScheduledTaskQuery.js';
 import { buildLaunchdPlistXml } from './launchd.js';
 import { mergeServiceEnvWithPath } from './path.js';
-import { renderSystemdServiceUnit } from './systemd.js';
+import { writeOwnerOnlyTextFile } from './ownerOnlyFile.js';
+import { renderSystemdEnvironmentFile, renderSystemdServiceUnit } from './systemd.js';
 import {
   buildReadWindowsScheduledTaskStatusPowerShellCommand,
   buildRegisterWindowsUserScheduledTaskPowerShellCommand,
@@ -49,6 +52,8 @@ export type ServiceSpec = Readonly<{
   programArgs: readonly string[];
   workingDirectory?: string;
   env?: Record<string, string>;
+  /** Keep `env` readable only by the user that starts the service. */
+  protectEnv?: boolean;
   runAsUser?: string;
   stdoutPath?: string;
   stderrPath?: string;
@@ -60,6 +65,8 @@ export type ServiceDefinition = Readonly<{
   path: string;
   contents: string;
   mode: number;
+  /** Values the definition refers to by path instead of holding them itself. */
+  environmentFile?: Readonly<{ path: string; contents: string }>;
 }>;
 
 export type PlannedWrite = Readonly<{ path: string; contents: string; mode?: number }>;
@@ -75,6 +82,7 @@ export type PlannedCommand = Readonly<{
   expectedFailure?: 'service-absent';
   completePlanOnExpectedFailure?: boolean;
   fallbackCommands?: readonly PlannedCommand[];
+  waitForLaunchdExit?: boolean;
 }>;
 export type ServiceDefinitionRemoval = Readonly<{ path: string; beforeCommandIndex: number; recursive?: boolean }>;
 export type ServicePlan = Readonly<{
@@ -110,6 +118,7 @@ function normalizeSpec(spec: ServiceSpec): Required<ServiceSpec> {
     programArgs,
     workingDirectory: String(spec?.workingDirectory ?? '').trim(),
     env: spec?.env ?? {},
+    protectEnv: spec?.protectEnv === true,
     runAsUser: String(spec?.runAsUser ?? '').trim(),
     stdoutPath: String(spec?.stdoutPath ?? '').trim(),
     stderrPath: String(spec?.stderrPath ?? '').trim(),
@@ -121,6 +130,10 @@ function systemdUnitPathForLabel(params: Readonly<{ homeDir: string; label: stri
   const unit = `${params.label}.service`;
   if (params.mode === 'system') return join('/etc/systemd/system', unit);
   return join(String(params.homeDir ?? '').trim() || '', '.config', 'systemd', 'user', unit);
+}
+
+function systemdEnvironmentFilePath(unitPath: string): string {
+  return unitPath.replace(/\.service$/u, '.env');
 }
 
 function launchdPlistPathForLabel(params: Readonly<{ homeDir: string; label: string; mode: ServiceMode }>): string {
@@ -177,18 +190,22 @@ export function buildServiceDefinition(params: Readonly<{ backend: ServiceBacken
   if (backend === 'systemd-user' || backend === 'systemd-system') {
     const mode: ServiceMode = backend === 'systemd-system' ? 'system' : 'user';
     const path = resolveServiceDefinitionPath({ platform: 'linux', mode, homeDir: params.homeDir, label: s.label });
+    const { PATH: servicePath, ...values } = mergedEnv;
+    const environmentFile = s.protectEnv && Object.keys(values).length > 0
+      ? { path: systemdEnvironmentFilePath(path), contents: renderSystemdEnvironmentFile(values) } : undefined;
     const contents = renderSystemdServiceUnit({
       description: s.description,
       execStart: s.programArgs,
       workingDirectory: s.workingDirectory,
-      env: mergedEnv,
+      env: environmentFile ? { ...(servicePath === undefined ? {} : { PATH: servicePath }) } : mergedEnv,
+      environmentFile: environmentFile?.path,
       restart: s.restartPolicy,
       runAsUser: s.runAsUser,
       stdoutPath: s.stdoutPath,
       stderrPath: s.stderrPath,
       wantedBy: mode === 'system' ? 'multi-user.target' : 'default.target',
     });
-    return { kind: 'systemd-service', path, contents, mode: 0o644 };
+    return { kind: 'systemd-service', path, contents, mode: 0o644, ...(environmentFile ? { environmentFile } : {}) };
   }
 
   if (backend === 'launchd-user' || backend === 'launchd-system') {
@@ -203,7 +220,7 @@ export function buildServiceDefinition(params: Readonly<{ backend: ServiceBacken
       workingDirectory: s.workingDirectory,
       keepAliveOnFailure: true,
     });
-    return { kind: 'launchd-plist', path, contents, mode: 0o644 };
+    return { kind: 'launchd-plist', path, contents, mode: s.protectEnv ? 0o600 : 0o644 };
   }
 
   if (backend === 'schtasks-user' || backend === 'schtasks-system') {
@@ -216,7 +233,7 @@ export function buildServiceDefinition(params: Readonly<{ backend: ServiceBacken
       stdoutPath: s.stdoutPath,
       stderrPath: s.stderrPath,
     });
-    return { kind: 'windows-wrapper-ps1', path, contents, mode: 0o644 };
+    return { kind: 'windows-wrapper-ps1', path, contents, mode: s.protectEnv ? 0o600 : 0o644 };
   }
 
   throw new Error(`Unsupported backend: ${backend}`);
@@ -273,6 +290,8 @@ export function planServiceAction(params: Readonly<{
   label: string;
   definitionPath?: string;
   definitionContents?: string;
+  /** A built definition; supplies the path, contents and access of everything it needs on disk. */
+  definition?: ServiceDefinition;
   taskName?: string;
   persistent?: boolean;
   uid?: number | null;
@@ -282,8 +301,8 @@ export function planServiceAction(params: Readonly<{
   const backend = String(params.backend ?? '').trim() as ServiceBackend;
   const action = String(params.action ?? '').trim();
   const label = String(params.label ?? '').trim();
-  const definitionPath = String(params.definitionPath ?? '').trim();
-  const contents = String(params.definitionContents ?? '');
+  const definitionPath = String(params.definition?.path ?? params.definitionPath ?? '').trim();
+  const contents = String(params.definition?.contents ?? params.definitionContents ?? '');
   const taskName = String(params.taskName ?? '').trim();
   const persistent = params.persistent !== false;
   const uid = resolveUid(params.uid);
@@ -299,7 +318,8 @@ export function planServiceAction(params: Readonly<{
 
   if (action === 'install' || ((action === 'start' || action === 'restart') && contents)) {
     if (!definitionPath) throw new Error('definitionPath is required for install');
-    writes.push({ path: definitionPath, contents, mode: 0o644 });
+    if (params.definition?.environmentFile) writes.push({ ...params.definition.environmentFile, mode: 0o600 });
+    writes.push({ path: definitionPath, contents, mode: params.definition?.mode ?? 0o644 });
   }
 
   if (backend === 'systemd-user' || backend === 'systemd-system') {
@@ -322,7 +342,10 @@ export function planServiceAction(params: Readonly<{
         expectedFailure: 'service-absent',
       });
       commands.push({ cmd: 'systemctl', args: [...prefix, 'daemon-reload'] });
-      return { writes, commands, removals: [{ path: definitionPath, beforeCommandIndex: 1 }] };
+      return { writes, commands, removals: [
+        { path: definitionPath, beforeCommandIndex: 1 },
+        ...(definitionPath.endsWith('.service') ? [{ path: systemdEnvironmentFilePath(definitionPath), beforeCommandIndex: 1 }] : []),
+      ] };
     }
     if (action === 'start') {
       if (writes.length > 0) commands.push({ cmd: 'systemctl', args: [...prefix, 'daemon-reload'] });
@@ -354,19 +377,29 @@ export function planServiceAction(params: Readonly<{
     const preferBootstrap = backend === 'launchd-user' && uid != null && uid > 0;
     const bootstrapDomain = backend === 'launchd-system' ? 'system' : preferBootstrap ? `gui/${uid}` : null;
     const serviceDomain = bootstrapDomain ? `${bootstrapDomain}/${label}` : null;
+    // Kickstart uses the loaded job. A replacement plist needs to be bootstrapped.
+    const reloadForRestart = action === 'restart' && writes.length > 0;
+    const bootoutAndWait = (domain: string): PlannedCommand => ({
+      cmd: 'launchctl',
+      args: ['bootout', domain],
+      expectedFailure: 'service-absent',
+      waitForLaunchdExit: true,
+    });
     const bootstrapCommands = bootstrapDomain && serviceDomain
       ? [
-          { cmd: 'launchctl', args: ['bootout', serviceDomain], allowFail: true },
+          reloadForRestart
+            ? bootoutAndWait(serviceDomain)
+            : { cmd: 'launchctl', args: ['bootout', serviceDomain], allowFail: true },
           { cmd: 'launchctl', args: ['bootstrap', bootstrapDomain, definitionPath] },
           { cmd: 'launchctl', args: ['enable', serviceDomain] },
           { cmd: 'launchctl', args: ['kickstart', '-k', serviceDomain] },
         ] satisfies PlannedCommand[]
       : null;
-    if (action === 'install' || action === 'start' || action === 'activate') {
+    if (action === 'install' || action === 'start' || action === 'activate' || reloadForRestart) {
       if (bootstrapCommands) {
         commands.push(...bootstrapCommands);
       } else {
-        if (action === 'install') {
+        if (action === 'install' || reloadForRestart) {
           commands.push({ cmd: 'launchctl', args: persistent ? ['unload', '-w', definitionPath] : ['unload', definitionPath], allowFail: true });
         }
         commands.push({ cmd: 'launchctl', args: persistent ? ['load', '-w', definitionPath] : ['load', definitionPath] });
@@ -376,14 +409,14 @@ export function planServiceAction(params: Readonly<{
     if (action === 'uninstall' || action === 'stop' || action === 'quarantine') {
       if (bootstrapDomain && serviceDomain) {
         if (action === 'uninstall') {
-          commands.push({ cmd: 'launchctl', args: ['bootout', serviceDomain], expectedFailure: 'service-absent' });
+          commands.push(bootoutAndWait(serviceDomain));
           commands.push({ cmd: 'launchctl', args: ['disable', serviceDomain], expectedFailure: 'service-absent' });
         } else if (action === 'quarantine') {
           commands.push({ cmd: 'launchctl', args: ['disable', serviceDomain], allowFail: true });
           commands.push({ cmd: 'launchctl', args: ['bootout', bootstrapDomain, definitionPath], allowFail: true });
           commands.push({ cmd: 'launchctl', args: ['remove', label], allowFail: true });
         } else {
-          commands.push({ cmd: 'launchctl', args: ['bootout', serviceDomain], allowFail: true });
+          commands.push(bootoutAndWait(serviceDomain));
         }
       } else {
         commands.push({
@@ -556,11 +589,73 @@ export async function prepareServicePlanCopies(
   }));
 }
 
-export async function applyServicePlan(plan: ServicePlan, options: Readonly<{
-  runCommands?: boolean;
+type ServiceCommandBudget = Readonly<{
   commandTimeoutMs?: number;
   deadlineMs?: number;
   deadlineError?: (command: PlannedCommand) => Error;
+  signal?: AbortSignal;
+}>;
+
+function remainingServiceDeadline(command: PlannedCommand, options: ServiceCommandBudget): number | undefined {
+  if (options.deadlineMs === undefined) return undefined;
+  const remainingMs = options.deadlineMs - Date.now();
+  if (remainingMs <= 0) {
+    throw options.deadlineError?.(command) ?? new Error(`[service] command deadline elapsed: ${command.cmd}`);
+  }
+  return remainingMs;
+}
+
+function serviceCommandTimeout(command: PlannedCommand, options: ServiceCommandBudget): number | undefined {
+  const remainingMs = remainingServiceDeadline(command, options);
+  return remainingMs === undefined ? options.commandTimeoutMs : Math.min(options.commandTimeoutMs ?? Infinity, remainingMs);
+}
+
+/** A successful bootout accepts the stop. The previously running process owns completion. */
+export async function runLaunchdBootoutWithExit<T>(
+  command: PlannedCommand,
+  runBootout: () => T,
+  accepted: (result: T) => boolean,
+  options: ServiceCommandBudget = {},
+): Promise<T> {
+  options.signal?.throwIfAborted();
+  const args = ['print', command.args[1]!];
+  const timeout = serviceCommandTimeout(command, options);
+  const status = spawnBackgroundSync(command.cmd, args, {
+    encoding: 'utf8',
+    ...(timeout === undefined ? {} : { timeout }),
+  });
+  if (status.error) throw status.error;
+  if (status.status !== 0 && !isBenignServiceAbsenceFailure({
+    cmd: command.cmd, args, status: status.status, stdout: status.stdout, stderr: status.stderr,
+  })) {
+    throw new Error(`[service] could not read launchd service PID for ${args[1]}: ${String(status.stderr ?? '').trim()}`);
+  }
+  const pid = status.status === 0 ? readLaunchdLoadedStatus({ output: status.stdout }).pid : null;
+
+  options.signal?.throwIfAborted();
+  const result = runBootout();
+  if (pid === null || pid <= 0 || !accepted(result)) return result;
+
+  // macOS's built-in watcher exits on DISPATCH_PROC_EXIT, including an already exited PID.
+  // Its idle-sleep assertion lasts only while this observer is running.
+  try {
+    await execFileWithDeadline('/usr/bin/caffeinate', ['-w', String(pid)], {
+      encoding: 'utf8',
+      signal: options.signal,
+      timeout: remainingServiceDeadline(command, options),
+    });
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    if (error instanceof Error && 'killed' in error && error.killed === true) {
+      remainingServiceDeadline(command, options);
+    }
+    throw error;
+  }
+  return result;
+}
+
+export async function applyServicePlan(plan: ServicePlan, options: ServiceCommandBudget & Readonly<{
+  runCommands?: boolean;
 }> = {}): Promise<void> {
   let launchdUsedLegacyLoadFallback = false;
   const preparedCopies = await prepareServicePlanCopies(plan.copies);
@@ -578,13 +673,8 @@ export async function applyServicePlan(plan: ServicePlan, options: Readonly<{
   for (let commandIndex = 0; commandIndex < plan.commands.length; commandIndex += 1) {
     await applyRemovals(commandIndex);
     const c = plan.commands[commandIndex]!;
-    const remainingMs = options.deadlineMs === undefined ? undefined : options.deadlineMs - Date.now();
-    if (remainingMs !== undefined && remainingMs <= 0) {
-      throw options.deadlineError?.(c) ?? new Error(`[service] command deadline elapsed: ${c.cmd}`);
-    }
-    const timeout = remainingMs === undefined
-      ? options.commandTimeoutMs
-      : Math.min(options.commandTimeoutMs ?? Infinity, remainingMs);
+    options.signal?.throwIfAborted();
+    remainingServiceDeadline(c, options);
     if (launchdUsedLegacyLoadFallback && c.cmd === 'launchctl') {
       const first = Array.isArray(c.args) ? String(c.args[0] ?? '').trim() : '';
       if (first === 'enable' || first === 'kickstart') {
@@ -594,11 +684,18 @@ export async function applyServicePlan(plan: ServicePlan, options: Readonly<{
     if (!commandExistsOnPath(c.cmd, { path: process.env.PATH })) {
       throw new Error(`[service] command not found: ${c.cmd}`);
     }
-    let res = spawnBackgroundSync(c.cmd, [...c.args], {
-      encoding: 'utf8',
-      env: buildServiceCommandEnv({ cmd: c.cmd, args: c.args, env: process.env }),
-      ...(timeout === undefined ? {} : { timeout }),
-    });
+    const run = () => {
+      const timeout = serviceCommandTimeout(c, options);
+      return spawnBackgroundSync(c.cmd, c.args, {
+        encoding: 'utf8',
+        env: buildServiceCommandEnv({ cmd: c.cmd, args: c.args, env: process.env }),
+        ...(timeout === undefined ? {} : { timeout }),
+      });
+    };
+    let res = c.waitForLaunchdExit
+      ? await runLaunchdBootoutWithExit(c, run, (result) => !result.error && (result.status === 0
+          || isBenignServiceAbsenceFailure({ ...result, cmd: c.cmd, args: c.args })), options)
+      : run();
     if (res.error) {
       if (c.allowFail) continue;
       throw new Error(`[service] failed to run ${c.cmd}: ${res.error.message}`);
@@ -778,7 +875,8 @@ async function writeAtomicTextFile(path: string, contents: string, mode: number)
   const dir = dirname(path);
   await mkdir(dir, { recursive: true });
   const tmp = join(dir, `.tmp.${Date.now()}.${Math.random().toString(16).slice(2)}`);
-  await writeFile(tmp, contents, 'utf-8');
+  if (mode === 0o600) await writeOwnerOnlyTextFile(tmp, contents);
+  else await writeFile(tmp, contents, 'utf-8');
   await rename(tmp, path);
   try {
     await chmod(path, mode);

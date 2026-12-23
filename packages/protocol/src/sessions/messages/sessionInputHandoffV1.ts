@@ -6,7 +6,7 @@ import { asProtocolZod, projectZodProtocolSchema } from '../../plugins/actions/i
 import { defineProtocolLiteral, defineProtocolObject } from '../../plugins/actions/protocolComposableSchema.js';
 import { PluginUiNewSessionSeedV1Schema, SessionAuthoringOpenResultV1Schema,
     type SessionAuthoringOpenResultV1 } from '../../plugins/ui/hostApiRequests.js';
-import { SessionSpawnNewActionInputV2Schema } from '../creation/sessionSpawnNewInputV2.js';
+import { SessionSpawnNewMachineActionInputV2Schema } from '../creation/sessionSpawnNewInputV2.js';
 import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewActionResultV1 } from '../creation/sessionSpawnNewResultV1.js';
 import { PluginSessionInputAttachmentsV1Schema, requireSessionInputContent, type PluginSessionInputAttachmentAuthoringV1 } from './sessionInputAuthoringV1.js';
 import { SessionInputForgeEvidenceV1Schema, type SessionInputForgeEvidenceV1 } from './sessionInputForgeEvidenceV1.js';
@@ -48,7 +48,7 @@ export const SessionInputHandoffSessionChoiceV1ProtocolSchema = projectZodProtoc
 export const SessionInputHandoffDeliveryChoiceV1ProtocolSchema = projectZodProtocolSchema(SessionInputHandoffDeliveryChoiceV1Schema);
 export const SessionInputHandoffCompositionResultV1ProtocolSchema = projectZodProtocolSchema(SessionInputHandoffCompositionResultV1Schema);
 
-const handoffSpawn = lazyZodSchema(() => z.safeExtend(SessionSpawnNewActionInputV2Schema, {
+const handoffSpawn = lazyZodSchema(() => z.safeExtend(SessionSpawnNewMachineActionInputV2Schema, {
     // The handoff admits its content separately after Session creation.
     initialInput: z.optional(z.never()),
 }));
@@ -57,7 +57,7 @@ export type SessionInputHandoffNewDestinationV1 = Readonly<{
 }>;
 export type SessionInputHandoffContentV1 = Readonly<{
     text: string; attachments?: PluginSessionInputAttachmentAuthoringV1[]; forgeEvidence?: SessionInputForgeEvidenceV1;
-    mediaSource?: 'image' | 'window';
+    mediaSource?: 'image' | 'window' | Readonly<{ kind: 'suppliedImage'; pngBase64: string; name: string }>;
 }>;
 export type SessionInputHandoffInputV1 = Readonly<{
     v: 1; sessionChoice: SessionInputHandoffSessionChoiceV1; delivery: 'configured' | 'compose' | 'send';
@@ -84,7 +84,9 @@ export const SessionInputHandoffInputV1Schema: z.ZodMiniType<SessionInputHandoff
     ]), delivery: z.enum(['compose', 'send']) })),
     newSession: z.optional(newDestination),
     input: z.strictObject({ text: z.string(), attachments: z.optional(PluginSessionInputAttachmentsV1Schema),
-        mediaSource: z.optional(z.enum(['image', 'window'])),
+        mediaSource: z.optional(z.union([z.enum(['image', 'window']),
+            z.strictObject({ kind: z.literal('suppliedImage'), pngBase64: z.base64().check(z.minLength(1)),
+                name: z.string().check(z.minLength(1)) })])),
         forgeEvidence: z.optional(asProtocolZod(SessionInputForgeEvidenceV1Schema)) }).check(z.superRefine(requireSessionInputContent)),
     idempotencyKey: PluginSessionInputIdempotencyKeyV1Schema,
 }));

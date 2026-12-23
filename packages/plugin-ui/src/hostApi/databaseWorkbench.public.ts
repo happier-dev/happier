@@ -18,6 +18,8 @@ export type WorktreeServiceDatabaseTarget = Extract<DatabaseTargetV1, { kind: 'w
 type EnvironmentAccessPolicy =Extract<DatabaseAccessReadResultV1, { setBy: 'environment' }>;
 
 export type HostDatabaseWorkbench = Readonly<{
+  /** The addressed Window's same-page Back location, whether or not its chrome draws a Back control. */
+  readBackLocation?: () => string | undefined;
   /** The SQLite file selected in this same-realm Workspace Files mount. */
   openableSqliteTarget?: DatabaseWorktreeTargetV1;
   /**
@@ -33,7 +35,7 @@ export type HostDatabaseWorkbench = Readonly<{
   ): void;
   /** Cadence for presented Activity. Null means the Account preference is loading. */
   useActivityRefreshIntervalMs?(presented: boolean): number | null;
-  /** The selected Machine's published reachability, only while Activity is presented. */
+  /** The selected Machine's published reachability, only while a surface that states it is presented. */
   useActivityMachineOffline?(serverId: string | undefined, machineId: string | undefined): boolean;
   activityResource<T>(source: Readonly<{
     read(options: Readonly<{ signal: AbortSignal }>): Promise<T>;
@@ -51,9 +53,13 @@ export type HostDatabaseWorkbench = Readonly<{
     target: DeploymentDatabaseTarget;
     policy: EnvironmentAccessPolicy;
     /** The subscribed Environment record now permits this person to edit. */
-    onEditingAllowed?(): void;
   }>): ReactNode;
   renderProductionBackup?(target: DeploymentDatabaseTarget): ReactNode;
+  /** Review the selected managed target’s switch from a refused native login to provider read access. */
+  renderProviderReadSetup?(input: Readonly<{
+    target: Extract<DeploymentDatabaseTarget, { kind: 'managed_deployment' }>;
+    onConfigured(): void;
+  }>): ReactNode;
   /** The host's Environment binding setup, including the native read role. */
   renderWriteSetup?(input: Readonly<{
     target: DeploymentDatabaseTarget;

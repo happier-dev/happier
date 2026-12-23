@@ -21,8 +21,10 @@ import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1,
+    WORKFLOW_RUN_STORAGE_HTTP_PATH, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { setSavedSecretGrantAutomationScopeInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { prepareArmedWorkflowGrantInTx, readArmedWorkflowStartForRunInTx, withdrawQueuedArmedWorkflowStartsInTx } from '@/app/automations/automationArmingGrant';
 import { fetchAutomationAccountCurrentnessWitnessTx } from '@/app/automations/automationAccountCurrentness';
@@ -166,7 +168,7 @@ describe('Team Workflow controller arming key request', () => {
         const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: scope.templateVersion,
             presetTarget: { homeId, presetId: scope.presetId, controllerMachineId: machine.id },
             workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-                writeRule: 'current', kind: 'automation_template_payload', material, payload: definition, randomBytes,
+                writePolicy: encryption.writePolicy, kind: 'automation_template_payload', material, payload: definition, randomBytes,
             }) }, triggerEvidence: null });
         if (recipe.kind !== 'available') throw new Error('Expected the Team Workflow recipe fixture');
         const grant = await prepareAutomationArmingGrantV1({ kind: 'team-device', material: { v: 1, definition,
@@ -222,11 +224,11 @@ describe('Team Workflow controller arming key request', () => {
         await expect(verify(prepared?.binding)).resolves.toMatchObject({ v: 2, ...guest });
         const triggerBinding = AutomationTriggerDefinitionBindingV1Schema.parse({
             v: 1, automationId: scope.automationId, triggerId: randomUUID(), triggerRevision: 3,
-            triggerKind: 'pluginEvent', eventRef: { pluginId: 'com.acme.github', localId: 'repository-event' },
+            triggerKind: 'pluginEvent', eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' },
             sourceSelectorId: randomUUID(),
         });
         if (triggerBinding.triggerKind !== 'pluginEvent') throw new Error('Expected the Event trigger fixture');
-        const triggerEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', writeRule: 'current', randomBytes,
+        const triggerEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', writePolicy: encryption.writePolicy, randomBytes,
             material,
             binding: triggerBinding, definition: { defaultApprovalProfileId: 'review' },
         });
@@ -259,15 +261,20 @@ describe('Team Workflow controller arming key request', () => {
         const triggerApproval = { defaultApprovalProfileId: 'review' };
         const placedTarget = { homeId, presetId: scope.presetId, controllerMachineId: machine.id,
             controllerInstallationId: installationPayload.installationId };
+        const headSha = 'a'.repeat(40);
+        const repository = { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' } as const;
         const freezeOccurrence = async (id: string, placement: 'controller' | 'direct') => {
             const event = { v: 1, kind: 'pluginEvent', eventRef: triggerBinding.eventRef,
                 sourceSelectorId: triggerBinding.sourceSelectorId, occurrenceId: id,
-                occurredAt: 1, payload: { action: 'opened' } } as const;
+                occurredAt: 1, payload: { pullRequest: { id: '17', number: 17, action: 'opened',
+                    headSha, headRef: 'review', baseRef: 'main', baseRepository: repository, headRepository: repository,
+                    author: { id: '101', login: 'contributor', kind: 'human' }, authorAssociation: 'external',
+                } } } as const;
             const evidence = { ...event, sourceInstanceId: 'team-source', sourceContractVersion: 1,
                 observationReceivedAt: 2, filter: { version: null, result: 'matched' } } as const;
             const occurrence = { triggerId, triggerRevision, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: event }) };
             const triggerEvidence = await sealAutomationRunTriggerEvidenceEnvelopeV1({
-                material, evidence, writeRule: 'current', randomBytes,
+                material, evidence, writePolicy: encryption.writePolicy, randomBytes,
                 installationRecipient: { grant: retained, presetId: scope.presetId,
                     requesterBinding: actorRecipient.signedXWingRecipient, installation: installationPayload,
                     installationBinding: binding, controllerAccountMlDsa65Pk: ownerRecipient.signedXWingRecipient.binding.mlDsa65Pk,
@@ -303,7 +310,7 @@ describe('Team Workflow controller arming key request', () => {
             frozenInputs: { triggerOccurrence: occurrence, triggerEvidenceEnvelope: JSON.stringify(triggerEvidence) } });
         await expect(inReadSnapshot(tx => readArmedWorkflowStartForRunInTx(tx, {
             accountId: owner.accountId, runId, placedTarget,
-        }))).resolves.toEqual({ status: 'automation_rearm_required' });
+        }))).resolves.toEqual({ status: 'no_run' });
         await expect(openAutomationRunTriggerEvidenceForInstallationV1({
             installation: installationPayload, grant: retained, presetId: scope.presetId,
             requesterBinding: actorRecipient.signedXWingRecipient, installationXWingSeed, occurrence, envelope: triggerEvidence,
@@ -411,11 +418,79 @@ describe('Team Workflow controller arming key request', () => {
                 },
             });
             expect((await failStart(randomUUID())).statusCode).toBe(401);
-            expect((await failStart(installation.installationId)).statusCode).toBe(204);
-            await expect(db.automationRun.findUnique({ where: { id: directRunId }, select: {
-                state: true, attempt: true, errorCode: true, workflowAcceptedSnapshotEnvelope: true,
-            } })).resolves.toEqual({ state: 'failed', attempt: 1, errorCode: 'automation_rearm_required',
-                workflowAcceptedSnapshotEnvelope: null });
+            const invocationId = workflowAdmissionReviewIdV1(directRunId);
+            const runDataKey = randomBytes(32);
+            const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: 'e2ee', runDataKey, randomBytes,
+                binding: { v: 1, purpose: 'invocation_progress', accountId: actor.accountId,
+                    runId: directRunId, recordId: invocationId, ...WORKFLOW_ADMISSION_REVIEW_SLOT_V1 },
+                progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0',
+                    invocationPath: { blockId: WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, scope: [] },
+                    logicalInvocationRecordId: invocationId, wait: { waitKind: WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1 },
+                    input: { occurrenceKey: direct.occurrence.occurrenceKey, headSha,
+                        repository: 'acme/widgets', number: 17, author: 'contributor' } },
+            }));
+            const recipient = await sealAccountRecipientDataKey({ recipient: { kind: 'other',
+                recipient: projectVerifiedOtherResourceRecipientV1(actorRecipient.signedXWingRecipient.binding) },
+                purpose: 'workflow-run', dataKey: runDataKey, randomBytes });
+            const parkBody = { operation: 'invocations.record_admission', publisherMachineId: machine.id, runId: directRunId,
+                teamArmingGrantId: retained.armingGrantId, parentAttempt: 1, expectedRevision: admitted.run.revision,
+                accountCurrentness: admitted.accountCurrentness, occurrenceKey: direct.occurrence.occurrenceKey,
+                decision: 'waiting_for_review', contentEnvelope, recipientKeyEnvelopes: [recipient] };
+            const parked = await app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH, payload: parkBody,
+                headers: { 'x-test-user-id': owner.accountId,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        keyPair: signer, machineId: machine.id, installationId: installation.installationId,
+                        path: WORKFLOW_RUN_STORAGE_HTTP_PATH, body: parkBody, nonce: randomUUID(),
+                    }),
+                },
+            });
+            expect(parked.statusCode, parked.body).toBe(200);
+            const approvalBody = { operation: 'invocations.complete_review', runId: directRunId, invocationId,
+                invocationAttempt: '0', expectedContentRevision: '0', accountCurrentness: admitted.accountCurrentness,
+                mode: 'use_result', contentEnvelope };
+            for (const [accountId, status] of [[owner.accountId, 404], [actor.accountId, 200]] as const) {
+                const response = await app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                    payload: approvalBody, headers: { 'x-test-user-id': accountId } });
+                expect(response.statusCode, response.body).toBe(status);
+                if (status === 404) expect(response.json()).toEqual({ error: 'run_not_found' });
+            }
+            const resumed = await claim(owner.accountId, directRunId);
+            expect(resumed.statusCode, resumed.body).toBe(200);
+            const resumedDelivery = AutomationV3WorkerClaimResponseSchema.parse(resumed.json());
+            expect(resumedDelivery).toMatchObject({
+                run: { id: directRunId, attempt: 2 },
+                teamArmedStart: { grant: retained, frozenInputs: { triggerOccurrence: direct.occurrence } },
+            });
+            const { run: resumedClaim, teamArmedStart } = resumedDelivery;
+            if (!resumedClaim || !teamArmedStart) throw new Error('Expected the resumed Team claim');
+            expect(AutomationV3WorkerClaimResponseSchema.safeParse({
+                ...resumedDelivery,
+                teamArmedStart: { ...teamArmedStart, frozenInputs: { ...teamArmedStart.frozenInputs,
+                    triggerOccurrence: { ...direct.occurrence, triggerRevision: triggerRevision + 1 },
+                } },
+            }).success).toBe(false);
+            const readAdmission = (teamArmingGrantId: string) => {
+                const payload = { operation: 'invocations.read_admission', publisherMachineId: machine.id,
+                    runId: directRunId, teamArmingGrantId, parentAttempt: resumedClaim.attempt,
+                    expectedRevision: resumedClaim.revision, occurrenceKey: direct.occurrence.occurrenceKey };
+                return app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH, payload,
+                    headers: { 'x-test-user-id': owner.accountId,
+                        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                            keyPair: signer, machineId: machine.id, installationId: installation.installationId,
+                            path: WORKFLOW_RUN_STORAGE_HTTP_PATH, body: payload, nonce: randomUUID(),
+                        }),
+                    },
+                });
+            };
+            const staleRead = await readAdmission(randomUUID());
+            expect(staleRead.statusCode, staleRead.body).toBe(403);
+            expect(staleRead.json()).toEqual({ error: 'run_access_denied' });
+            const resumedAdmission = await readAdmission(retained.armingGrantId);
+            expect(resumedAdmission.statusCode, resumedAdmission.body).toBe(200);
+            expect(resumedAdmission.json()).toMatchObject({
+                invocation: { index: { id: invocationId, lifecycle: 'completed' }, contentEnvelope },
+            });
         });
         await db.machineGrant.deleteMany({ where: { machineId: machine.id } });
         await expect(call()).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });

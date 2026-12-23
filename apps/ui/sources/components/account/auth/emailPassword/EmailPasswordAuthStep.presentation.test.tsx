@@ -2,6 +2,8 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { PROTECTED_DESTINATION_PARAM } from '@/auth/routing/authRouting';
+import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { EmailPasswordAuthStep } from './EmailPasswordAuthStep';
@@ -22,9 +24,15 @@ afterEach(async () => {
     await standardCleanup();
 });
 
-it('lets the real authentication panel own its visible heading across login and recovery', async () => {
+it.each([null, JSON.stringify(['/settings/account', 'srv_home', false, null])])(
+    'preserves the root sign-in entry when leaving the real authentication panel for recovery (%s)',
+    async protectedDestinationParam => {
     const onClose = vi.fn();
+    // The root gate admits the protected page and provides its return entry to the wizard.
+    const returnTo = '/?' + new URLSearchParams({ [PROTECTED_DESTINATION_PARAM]: protectedDestinationParam ?? '' });
     screen = await renderScreen(
+        <WizardAuthReturnRouteContext.Provider
+            value={protectedDestinationParam ? { returnTo, abandon: vi.fn() } : null}>
         <EmailPasswordAuthStep
             target={{
                 endpointUrl: 'https://home.example.test',
@@ -39,7 +47,8 @@ it('lets the real authentication panel own its visible heading across login and 
             passwordReset="email"
             onAuthenticated={vi.fn()}
             onClose={onClose}
-        />,
+        />
+        </WizardAuthReturnRouteContext.Provider>,
     );
     const headingCount = (key: Parameters<typeof t>[0]) => screen!.findAllByType(Text)
         .filter(node => node.props.children === t(key)).length;
@@ -62,7 +71,10 @@ it('lets the real authentication panel own its visible heading across login and 
     await screen.pressByTestIdAsync('email-password-use-recovery-key');
     expect(push).toHaveBeenLastCalledWith({
         pathname: '/auth/password/recover',
-        params: { target: 'srv_home' },
+        params: {
+            target: 'srv_home',
+            ...(protectedDestinationParam ? { [PROTECTED_DESTINATION_PARAM]: protectedDestinationParam } : {}),
+        },
     });
     // The recovery page replaces this step rather than opening over it.
     expect(onClose).toHaveBeenCalledOnce();

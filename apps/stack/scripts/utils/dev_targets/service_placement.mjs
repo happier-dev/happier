@@ -2,15 +2,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadDevTargetsConfig, parseDevTargetsConfig, writeDevTargetsConfigFile } from './config.mjs';
+import { commandExecutionUsesTarget, loadDevTargetsConfig, parseDevTargetsConfig, resolveDevTargetExecutionPolicy, writeDevTargetsConfigFile } from './config.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../proc/proc.mjs';
 import { writeJsonAtomic } from '../fs/json.mjs';
 import { getRepoDir, getRootDir } from '../paths/paths.mjs';
 import { resolveRuntimeBuildAuthority } from '../../runtime/shared/runtime_build_authority.mjs';
 import { getServerLightDataDirFromEnvOrDefault } from '../stack/dirs.mjs';
 import { HOST_OBSERVATION_PROGRAMS } from './host_observation.mjs';
-import { assertPinnedHostMemoryFloor } from '../proc/admission_client.mjs';
-import { resolveMutagenRepositoryKey, resolveSourceReplicaDir } from './mutagen_project.mjs';
+import { resolveSourceReplicaDir } from './mutagen_project.mjs';
 
 // The probe runs no source from the Stack's checkout. The running tooling owns a
 // prepared, synchronized checkout; a committed source checkout has neither.
@@ -19,7 +18,6 @@ const TOOLING_REPO_DIR = fileURLToPath(new URL('../../../../../', import.meta.ur
 export const DEFAULT_QA_TARGET_NAMES = Object.freeze(['nl3', 'nl1', 'mac3-linux']);
 
 export function resolveControlledRuntimeSyncConfig(config, sourceDir) {
-  if (!resolveMutagenRepositoryKey(sourceDir)) return config;
   return { ...config, targets: config.targets.map(target => ({
     ...target, repoDir: resolveSourceReplicaDir(target.repoDir, sourceDir, target.platform),
   })) };
@@ -57,7 +55,7 @@ function assertQaPoolEligibility(targets, names, authorityLabel) {
 }
 
 export async function loadControlledRuntimeConfig({ stackName, sourceDir, preserveLocalPlacement = false,
-  initializeQaDaemonPlacement = true, env = process.env },
+  initializeQaDaemonPlacement = true, serverRequested, env = process.env },
   { logger = console, runCaptureResult: runCaptureResultImpl = runCaptureResult } = {}) {
   const rootDir = getRootDir(import.meta.url);
   const authority = resolveRuntimeBuildAuthority({ rootDir, consumerStackName: stackName,
@@ -67,6 +65,12 @@ export async function loadControlledRuntimeConfig({ stackName, sourceDir, preser
     ...(!isProducer ? { buildPlacementOwnerPath: join(authority.producerStackBaseDir, 'dev-targets.json'),
       registryPath: join(authority.producerStackBaseDir, 'dev-targets.json') } : {}),
   });
+  if (serverRequested && (isProducer || env.HAPPIER_STACK_NO_DEV_TARGETS === '1')) {
+    resolveDevTargetExecutionPolicy(own.config, {
+      targetsEnabled: false, serverRequested,
+      targetsDisabledBy: isProducer ? 'repository runtime producer' : 'HAPPIER_STACK_NO_DEV_TARGETS=1',
+    });
+  }
   if (own.registryReconciled) {
     const persisted = { ...own.config, runtimePlacement: { ...own.config.runtimePlacement } };
     if (!own.daemonExplicitlySet) delete persisted.runtimePlacement.daemon;
@@ -125,7 +129,7 @@ export async function resolveControlledQaBrowserTarget({ stackName, sourceDir, t
   assertQaPoolEligibility(loaded.config.targets, names, 'browser');
   const selected = await selectControlledTarget({ loaded, config: loaded.config,
     qa: { mode: 'prefer-target', targets: names }, retained: null,
-    authorityLabel: 'browser', selectMostAvailableMemory: !targetName, enforcePinnedFloor: Boolean(targetName),
+    authorityLabel: 'browser', selectMostAvailableMemory: !targetName,
     env, logger, runCaptureResultImpl });
   if (!selected) throw new Error('[dev-targets] no QA browser host has a valid available-memory observation; controller-local browser fallback is disabled');
   return { ...loaded, ...selected };
@@ -175,16 +179,17 @@ async function probeControlledPlacement({ config, env, targetName, observeMemory
     return await runCaptureResultImpl(join(TOOLING_REPO_DIR, 'apps/stack/bin/hstack-exec'), [
       ...(targetName ? ['--allow-target', `--target=${targetName}`] : []), '--', 'node', '-e',
       HOST_OBSERVATION_PROGRAMS[observeMemory ? 'memory' : 'identity'],
-    ], { cwd: TOOLING_REPO_DIR, env: { ...env, HAPPIER_EXEC_CONFIG_PATH: path, HAPPIER_DEV_TARGET_EXECUTION: '' } });
+    ], { cwd: TOOLING_REPO_DIR, env: { ...env, HAPPIER_EXEC_CONFIG_PATH: path } });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 }
 
 export async function resolveControlledRuntimePlacement({ stackName, stackBaseDir, sourceDir,
-  excludeTargetNames = [], runtimeMode, daemonLaunchRequested = false, env = process.env },
+  excludeTargetNames = [], serverRequested = true, env = process.env },
   { runCaptureResult: runCaptureResultImpl = runCaptureResult, logger = console } = {}) {
-  const loaded = await loadControlledRuntimeConfig({ stackName, sourceDir, preserveLocalPlacement: true, env }, { logger, runCaptureResult: runCaptureResultImpl });
+  const loaded = await loadControlledRuntimeConfig({ stackName, sourceDir, preserveLocalPlacement: true, serverRequested, env },
+    { logger, runCaptureResult: runCaptureResultImpl });
   const { config } = loaded;
   const local = { ...loaded, target: null, runtimeTarget: { platform: process.platform, arch: process.arch },
     policy: { server: { mode: 'local' }, daemons: { mode: 'local' }, expo: { mode: 'local' }, commands: { mode: 'local' } },
@@ -213,10 +218,7 @@ export async function resolveControlledRuntimePlacement({ stackName, stackBaseDi
   const daemon = daemonOverride?.mode === 'prefer-target'
     ? loaded.initializedQaDaemonPlacement ?? await selectControlledTarget({ loaded, config,
       qa: { mode: 'prefer-target', targets: [daemonOverride.target], fallback: 'error' },
-      retained: daemonOverride.target, authorityLabel: 'daemon', env, logger, runCaptureResultImpl,
-      // Source preparation already admits the pinned floor on the selected worker.
-      enforcePinnedFloor: daemonLaunchRequested && runtimeMode !== 'source-snapshot'
-        && env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK !== '1' }) : null;
+      retained: daemonOverride.target, authorityLabel: 'daemon', env, logger, runCaptureResultImpl }) : null;
   // Host probes run using the routing checkout. Runtime workers use this
   // checkout's admitted replica on the selected hosts.
   const syncConfig = selected || daemon
@@ -234,7 +236,7 @@ export async function resolveControlledRuntimePlacement({ stackName, stackBaseDi
 }
 
 async function selectControlledTarget({ loaded, config, qa, retained, authorityLabel = 'server',
-  selectMostAvailableMemory = false, enforcePinnedFloor = false, env, logger, runCaptureResultImpl }) {
+  selectMostAvailableMemory = false, env, logger, runCaptureResultImpl }) {
   const attempts = qa.mode === 'auto' ? [null] : qa.targets;
   let best = null;
   for (const targetName of attempts) {
@@ -245,11 +247,9 @@ async function selectControlledTarget({ loaded, config, qa, retained, authorityL
       return probeError;
     };
     try {
-      const pinnedFloor = enforcePinnedFloor
-        ? config.targets.find(target => target.name === targetName)?.autoHostMemoryFloorKiB : 0;
       result = await probeControlledPlacement({ config: retained ? config : { ...config, runtimePlacement: { ...config.runtimePlacement, qa } },
         syncStackBaseDir: loaded.authority.producerStackBaseDir, env, targetName,
-        observeMemory: selectMostAvailableMemory || pinnedFloor > 0 }, runCaptureResultImpl);
+        observeMemory: selectMostAvailableMemory }, runCaptureResultImpl);
       const diagnostic = redactFailureDiagnostic(result.err, env);
       if (diagnostic) logger.warn?.(diagnostic);
       if (!result.ok) {
@@ -280,22 +280,10 @@ async function selectControlledTarget({ loaded, config, qa, retained, authorityL
         throw failure('QA host probe did not identify a configured selected target');
       }
       const candidate = { target, runtimeTarget: { platform: host.platform, arch: host.arch } };
-      if (!selectMostAvailableMemory) {
-        if (host.platform === 'linux') {
-          assertPinnedHostMemoryFloor(pinnedFloor, { machine: target.name,
-            availableMemoryKiB: host.hostAvailableMemoryKiB ?? NaN });
-        }
-        return candidate;
-      }
-      if (target.autoHostMemoryFloorKiB > 0
-        && !(host.hostAvailableMemoryKiB >= target.autoHostMemoryFloorKiB)) {
-        logger.warn?.(`[dev-targets] QA browser host ${target.name} below the configured ${target.autoHostMemoryFloorKiB} KiB available-memory floor`);
-        continue;
-      }
+      if (!selectMostAvailableMemory) return candidate;
       if (!best || host.unreservedMemoryKiB > best.unreservedMemoryKiB) best = { ...candidate, unreservedMemoryKiB: host.unreservedMemoryKiB };
     } catch (error) {
       const message = error === probeError ? error.message : redactFailureDiagnostic(error instanceof Error ? error.message : String(error), env);
-      if (error.code === 'HSTACK_HOST_MEMORY_FLOOR') throw error;
       if (retained) throw new Error(`[dev-targets] persisted ${authorityLabel} placement is authoritative and ${retained} is unavailable: ${message}`);
       logger.warn?.(selectMostAvailableMemory
         ? `[dev-targets] QA ${authorityLabel} host skipped; no controller-local fallback: ${message}`
@@ -311,11 +299,6 @@ async function selectControlledTarget({ loaded, config, qa, retained, authorityL
 
 function requestedPlacement(placement, requested) {
   return requested ? placement : { mode: 'disabled' };
-}
-
-function commandExecutionUsesTarget(commands, targetName) {
-  if (commands.mode === 'prefer-target') return commands.target === targetName;
-  return commands.mode === 'auto' && commands.targets.includes(targetName);
 }
 
 export function resolveDevTargetServicePlans({ targets, policy, requested }) {

@@ -90,7 +90,7 @@ vi.mock('@/keyboard/KeyboardShortcutProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/keyboard/KeyboardShortcutProvider')>()),
   useKeyboardShortcutHandlers: () => true,
 }));
-vi.mock('@/sync/sync', () => ({ sync: { patchSessionMetadataWithRetry: vi.fn() } }));
+vi.mock('@/sync/sync', () => ({ sync: { patchSessionMetadataWithRetry: vi.fn(), hydrateSessionListRows: async () => {} } }));
 vi.mock('@/components/discussions/useDiscussionDraft', () => ({ useDiscussionDraft: () => draftState }));
 vi.mock('@/components/discussions/DiscussionComposer', () => ({ DiscussionComposer: (props: Readonly<{ onSend: (content: DiscussionMessageContentV1) => void }>) => { composerProps.current = props; return null; } }));
 vi.mock('@/components/sessions/transcript/viewport/shell/TranscriptListShell', () => ({
@@ -103,6 +103,7 @@ vi.mock('@/components/sessions/transcript/viewport/shell/TranscriptListShell', (
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { DiscussionDetailsView } = await import('@/components/discussions/DiscussionDetailsView');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 
 const address = { serverId: 'server-a' };
 const target = { kind: 'discussion' as const, address, discussionId: 'discussion-a' };
@@ -392,10 +393,13 @@ describe('DiscussionDetailsView visible read', () => {
     it('replies to a message only through its explicit Reply action, and the Replying-to line clears it', async () => {
         installNetwork(() => [message(1, true)]);
         const screen = await renderScreen(<DiscussionDetailsView target={{ ...target, messageId: 'message-1' }} active standaloneSurface />);
-        await vi.waitFor(() => expect(screen.findByTestId('session-discussion-reply-message-1')).not.toBeNull());
+        // A phone row keeps Reply in its message menu, which a long press opens.
+        await vi.waitFor(() => expect(screen.findByTestId('session-discussion-message-menu-message-1')).not.toBeNull());
         // Route focus is navigation only: nothing reads as a reply until the person chooses Reply.
         expect(((composerProps.current as { contextItems?: readonly unknown[] } | null)?.contextItems ?? []).length).toBe(0);
-        await screen.pressByTestIdAsync('session-discussion-reply-message-1');
+        const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'session-discussion-message-menu-message-1')!;
+        expect(menu.props.items.map((item: { id: string }) => item.id)).toContain('reply');
+        await act(async () => { menu.props.onSelect('reply'); });
         expect(draftState.setReplyTarget).toHaveBeenLastCalledWith({ kind: 'message', messageId: 'message-1' });
         draftState.replyTarget = { kind: 'message', messageId: 'message-1' };
         await screen.update(<DiscussionDetailsView target={target} active standaloneSurface />);
@@ -471,8 +475,10 @@ describe('DiscussionDetailsView visible read', () => {
             ...(kind === 'create' ? { title: 'Review' } : {}) };
         draftState.text = 'A later synchronized edit';
         const screen = await renderScreen(<DiscussionDetailsView target={kind === 'create' ? { kind: 'new', address, anchor: { kind: 'session', sessionId: 'different-source' } } : target} active standaloneSurface />);
-        await vi.waitFor(() => expect(screen.findByTestId('session-discussion-mutation-retry')).not.toBeNull());
-        await act(async () => { await screen.findByTestId('session-discussion-mutation-retry')!.props.onPress(); });
+        // A create's recovery stands in the composer seat; a post's stands on its own message.
+        const retryTestID = kind === 'create' ? 'session-discussion-create-retry' : 'session-discussion-mutation-retry';
+        await vi.waitFor(() => expect(screen.findByTestId(retryTestID)).not.toBeNull());
+        await screen.pressByTestIdAsync(retryTestID);
 
         await vi.waitFor(() => expect(network[kind]).toHaveBeenCalled());
         const input = network[kind].mock.calls[0]![0];

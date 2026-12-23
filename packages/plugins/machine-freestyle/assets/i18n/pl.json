@@ -1,0 +1,15 @@
+{
+  "plugins.machine.freestyle.actions.check": "Sprawdź dostęp do Freestyle",
+  "plugins.machine.freestyle.actions.options": "Wybierz migawkę Freestyle",
+  "plugins.machine.freestyle.actions.acquire": "Utwórz maszynę wirtualną Freestyle",
+  "plugins.machine.freestyle.actions.reconcile": "Odzyskaj maszynę wirtualną Freestyle",
+  "plugins.machine.freestyle.actions.bootstrap": "Przygotuj system gościa Freestyle",
+  "plugins.machine.freestyle.actions.inspect": "Sprawdź maszynę wirtualną Freestyle",
+  "plugins.machine.freestyle.actions.power": "Zmień stan zasilania maszyny wirtualnej Freestyle",
+  "plugins.machine.freestyle.actions.destroy": "Usuń maszynę wirtualną Freestyle",
+  "plugins.machine.freestyle.actions.prepare-build": "Utwórz migawkę Freestyle",
+  "plugins.machine.freestyle.actions.prepare-inspect": "Sprawdź przygotowaną migawkę Freestyle",
+  "plugins.machine.freestyle.actions.prepare-destroy": "Usuń przygotowaną migawkę Freestyle",
+  "plugins.machine.freestyle.actions.exec": "Wykonaj polecenie w systemie gościa Freestyle",
+  "plugins.machine.freestyle.actions.put-file": "Zapisz plik w systemie gościa Freestyle"
+}

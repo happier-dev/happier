@@ -168,5 +168,5 @@ describe('Action automation admission with empty and unloaded keys', () => {
     expect(await cancelled).toMatchObject({ ok: false, errorCode: 'cancelled' });
     releaseCancelledSeed();
     expect(cancellingProxy.count(request => request.method === 'POST')).toBe(0);
-  }, 0);
+  });
 });

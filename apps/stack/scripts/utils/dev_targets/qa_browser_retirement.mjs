@@ -1,4 +1,7 @@
 import { fileURLToPath } from 'node:url';
+import { normalizeStackRuntimeOwnerStartedAt } from '../stack/runtime_owner_incarnation.mjs';
+
+export const QA_BROWSER_OWNER_STARTED_AT = 'HAPPIER_STACK_QA_BROWSER_OWNER_STARTED_AT';
 
 export function requireSessionName(name) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name ?? '')) throw new Error('[dev-targets] browser requires a simple lane session name');
@@ -6,12 +9,16 @@ export function requireSessionName(name) {
 }
 
 /** Retire only browsers carrying this Stack's exact existing ownership bindings. */
-export async function stopQaBrowsers({ stackName, envPath }) {
+export async function stopQaBrowsers({ stackName, envPath, ownerStartedAt }) {
   requireSessionName(stackName);
   if (!envPath) throw new Error('[dev-targets] browser retirement requires the Stack env path');
+  if (ownerStartedAt !== undefined && !normalizeStackRuntimeOwnerStartedAt(ownerStartedAt)) {
+    throw new Error('[dev-targets] browser retirement requires the retired Stack owner start');
+  }
   const { killPidOwnedByStack, listPsPidsForEnvQueries, observePsEnvLine } = await import('../proc/ownership.mjs');
   const inventory = async () => (await listPsPidsForEnvQueries([{ needles: [
     `HAPPIER_STACK_STACK=${stackName}`, `HAPPIER_STACK_ENV_FILE=${envPath}`, 'HAPPIER_STACK_PROCESS_KIND=browser',
+    ...(ownerStartedAt === undefined ? [] : [`${QA_BROWSER_OWNER_STARTED_AT}=${ownerStartedAt}`]),
   ] }]))[0].filter(pid => pid !== process.pid);
   const pids = [];
   const stop = async (pid, worker) => {
@@ -33,9 +40,11 @@ export async function stopQaBrowsers({ stackName, envPath }) {
   return { stackName, pids };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--stop-stack') {
+const mode = process.argv[2];
+if (process.argv[1] === fileURLToPath(import.meta.url) && (mode === '--stop-stack' || mode === '--stop-owner')) {
   try {
-    process.stdout.write(JSON.stringify(await stopQaBrowsers({ stackName: process.argv[3], envPath: process.argv[4] })) + '\n');
+    const ownerStartedAt = mode === '--stop-owner' ? process.argv[5] ?? '' : undefined;
+    process.stdout.write(JSON.stringify(await stopQaBrowsers({ stackName: process.argv[3], envPath: process.argv[4], ownerStartedAt })) + '\n');
   } catch (error) {
     // An incomplete mirror cannot supply the OS helper. It is unavailable,
     // never positive cleanup confirmation; ownership/termination failures throw.

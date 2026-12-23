@@ -334,7 +334,7 @@ describe('Session spawn defaults at admission', () => {
       });
       if (scenario === 'interactive-manage-override') {
         expect((await promise).resolveIsolation()?.choice).toEqual({ kind: 'directly' });
-      } else await expect(promise.then(value => value.resolveIsolation())).rejects.toMatchObject({ errorCode: scenario.endsWith('override') ? 'permission_denied' : 'target_unavailable' });
+      } else await expect(promise.then(value => value.resolveIsolation())).rejects.toMatchObject({ errorCode: scenario === 'noninteractive-override' ? 'present_user_required' : scenario.endsWith('override') ? 'permission_denied' : 'target_unavailable' });
     });
   it.each([
     { explicit: undefined, available: true, resume: false, expected: 'off' },

@@ -1,0 +1,15 @@
+{
+  "plugins.machine.e2b.actions.check": "E2B-Zugriff prüfen",
+  "plugins.machine.e2b.actions.options": "Optionen für E2B-Sandboxes",
+  "plugins.machine.e2b.actions.acquire": "E2B-Sandbox erstellen",
+  "plugins.machine.e2b.actions.reconcile": "E2B-Sandbox wiederherstellen",
+  "plugins.machine.e2b.actions.bootstrap": "E2B-Gast vorbereiten",
+  "plugins.machine.e2b.actions.inspect": "E2B-Sandbox prüfen",
+  "plugins.machine.e2b.actions.power": "E2B-Sandbox pausieren oder fortsetzen",
+  "plugins.machine.e2b.actions.destroy": "E2B-Sandbox löschen",
+  "plugins.machine.e2b.actions.prepare-build": "Vorbereitete E2B-Vorlage erstellen",
+  "plugins.machine.e2b.actions.prepare-inspect": "Vorbereitete E2B-Vorlage prüfen",
+  "plugins.machine.e2b.actions.prepare-destroy": "Vorbereitete E2B-Vorlage löschen",
+  "plugins.machine.e2b.actions.exec": "Befehl im E2B-Gast ausführen",
+  "plugins.machine.e2b.actions.put-file": "Datei im E2B-Gast schreiben"
+}

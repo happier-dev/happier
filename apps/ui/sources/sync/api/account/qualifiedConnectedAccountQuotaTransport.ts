@@ -17,6 +17,9 @@ import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/
 import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { createProviderAccountUsageRecoveryReader } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readMachineAdministrationTargetObservation, readMachineAdministrationTargetPreferenceFromDevice } from '@/sync/domains/state/machineAdministrationUiState';
@@ -33,7 +36,7 @@ export type QualifiedConnectedAccountQuotaTransportContext = Readonly<{
     credentials: AuthCredentials;
     ref: QualifiedConnectedAccountRef;
     serverBasis: ExpectedActiveServerFetchBasis;
-    /** Null explicitly disables detail refresh; omission uses the canonical Administration choice. */
+    /** Null disables Machine execution. Omission uses the Administration choice for Machine-scoped refresh. */
     refreshMachineId?: string | null;
 }>;
 
@@ -171,8 +174,17 @@ function presentQualifiedQuota(opened: QualifiedConnectedAccountQuotaSnapshotV4,
         ...(metadata.refreshRequestedAt === undefined ? {} : { refreshRequestedAt: metadata.refreshRequestedAt }) };
 }
 
+export function offersQualifiedAccountQuotaRefresh(
+    availability: Pick<ReturnType<typeof readPluginAccountAvailability>, 'readAccountUiProjection'> | null,
+    service: QualifiedConnectedAccountRef['service'],
+): boolean {
+    return availability?.readAccountUiProjection()?.connectedAccountDescriptorsById?.[
+        buildQualifiedPluginContributionKey(service)]?.definition.accountQuota === true;
+}
+
 export async function refreshQualifiedConnectedAccountQuota(
     context: QualifiedConnectedAccountQuotaTransportContext,
+    onAccepted?: () => void,
 ): Promise<void> {
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
     const active = getActiveServerSnapshot();
@@ -180,32 +192,39 @@ export async function refreshQualifiedConnectedAccountQuota(
         || !areServerProfileIdentifiersEquivalent(active.serverId, context.serverBasis.serverId)) {
         throw Object.assign(new Error('STALE_SERVER_GENERATION'), { code: 'STALE_SERVER_GENERATION' });
     }
-    const state = storage.getState();
-    const selected = readSelectedMachineAdministrationTarget(
-        readMachineAdministrationTargetPreferenceFromDevice(state.settingsScope,
-            MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts),
-        readMachineAdministrationTargetObservation(state.settingsScope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts),
-    );
-    if (!selected) {
-        throw Object.assign(new Error('connected_account_machine_required'), { code: 'connected_account_machine_required' });
+    const accountId = parseToken(context.credentials.token);
+    const scope = getActiveServerAccountScope();
+    const availability = scope && scope.accountId === accountId ? readPluginAccountAvailability(scope) : null;
+    let input: { account: QualifiedConnectedAccountRef; scope: 'account' } | { account: QualifiedConnectedAccountRef; machineId: string };
+    if (typeof context.refreshMachineId !== 'string' && offersQualifiedAccountQuotaRefresh(availability, context.ref.service)) {
+        input = { account: context.ref, scope: 'account' };
+    } else {
+        const state = storage.getState();
+        const selected = readSelectedMachineAdministrationTarget(
+            readMachineAdministrationTargetPreferenceFromDevice(state.settingsScope,
+                MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts),
+            readMachineAdministrationTargetObservation(state.settingsScope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts),
+        );
+        if (!selected) {
+            throw Object.assign(new Error('connected_account_machine_required'), { code: 'connected_account_machine_required' });
+        }
+        const target = doesMachineAdministrationTargetMatchActiveAccount({
+            target: selected, activeAccountServerId: context.serverBasis.serverId,
+        }) ? resolveFreshMachineAdministrationExecutionTarget(selected) : null;
+        if (!target || context.refreshMachineId === null
+            || (context.refreshMachineId !== undefined && context.refreshMachineId !== target.machine.id)) {
+            throw Object.assign(new Error('connected_account_daemon_unavailable'), { code: 'connected_account_daemon_unavailable' });
+        }
+        input = { account: context.ref, machineId: target.machine.id };
     }
-    const target = doesMachineAdministrationTargetMatchActiveAccount({
-        target: selected, activeAccountServerId: context.serverBasis.serverId,
-    }) ? resolveFreshMachineAdministrationExecutionTarget(selected) : null;
-    if (!target || context.refreshMachineId === null
-        || (context.refreshMachineId !== undefined && context.refreshMachineId !== target.machine.id)) {
-        throw Object.assign(new Error('connected_account_daemon_unavailable'), { code: 'connected_account_daemon_unavailable' });
-    }
-    // The shared Action owns V4 operation admission and the HTTP mutation;
-    // every list/detail/sidebar caller reaches this same exact-target dispatch.
-    const result = await createDefaultActionExecutor().execute('connectedServices.quota.refresh', {
-        account: context.ref, machineId: target.machine.id,
-    }, { surface: 'ui', authority: 'present_user', serverId: context.serverBasis.serverId,
-        expectedAccountId: parseToken(context.credentials.token) });
+    const result = await createDefaultActionExecutor().execute('connectedServices.quota.refresh', input, {
+        surface: 'ui', authority: 'present_user', serverId: context.serverBasis.serverId, expectedAccountId: accountId,
+    });
     if (!result.ok) throw createActionExecuteFailureError(result);
     if (!CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.quota.refresh'].safeParse(result.result).success) {
         throw Object.assign(new Error('connected_account_quota_refresh_unavailable'), { code: 'connected_account_quota_refresh_unavailable' });
     }
     // The accepted request marks the snapshot; the read that follows must not share one begun before it.
+    onAccepted?.();
     forgetQualifiedConnectedAccountReads(context.credentials, context.serverBasis);
 }

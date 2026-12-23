@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import * as React from 'react';
 import { buildLocalVoiceAgentSystemPrompt, buildVoiceRealtimeAttemptPolicy } from '@happier-dev/agents/voice';
 import { getActionVoiceWorkflowNotes } from '@happier-dev/protocol/actions/actionInputVoiceGuidance';
+import { CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, isCurrentUiContextActionId } from '@happier-dev/protocol/actions/actionIds';
 
 import {
   getActionSpec,
@@ -243,7 +244,9 @@ describe('bundled Conversation runtime host tool projection', () => {
         availableToolNames: tools.map(tool => tool.name),
         welcome: { enabled: false, mode: 'immediate' },
       });
-      expect(policy.instructions).toMatch(/^- inbox_get: /m);
+      // The structured tool definition is the one source of inbox_get's description.
+      expect(inbox?.description).toEqual(expect.any(String));
+      expect(policy.instructions).not.toMatch(/^- inbox_get: /m);
       expect(tools.some(tool => tool.name === 'requestVoiceBrief')).toBe(true);
       const brief = listVoiceToolActionSpecs().find(spec => spec.bindings?.voiceClientToolName === 'requestVoiceBrief');
       if (!brief) throw new Error('Expected canonical Brief Action');
@@ -442,8 +445,8 @@ describe('bundled Conversation runtime host tool projection', () => {
     });
     try {
       const currentUiToolNames = new Set(
-        (['ui.current_context.read', 'ui.current_context.command.invoke'] as const)
-          .map((actionId) => String(getActionSpec(actionId).bindings?.voiceClientToolName ?? '').trim()),
+        listVoiceToolActionSpecs().filter((spec) => isCurrentUiContextActionId(spec.id))
+          .map((spec) => spec.bindings?.voiceClientToolName),
       );
       const names = (exposure: 'voice_assistant' | 'current_ui_only') => lease.host
         .getRealtimeClientToolDefinitions({ exposure })
@@ -454,7 +457,7 @@ describe('bundled Conversation runtime host tool projection', () => {
 
       // The attached Agent runtime owns cross-session/device discovery, so the
       // realtime surface must publish nothing beyond the current-UI tools.
-      expect(scopedNames.length).toBeGreaterThan(0);
+      expect(scopedNames).toContain(getActionSpec(CURRENT_UI_CONTEXT_REVEAL_ACTION_ID).bindings?.voiceClientToolName);
       expect(scopedNames.every((name) => currentUiToolNames.has(name))).toBe(true);
       expect(assistantNames).toEqual(expect.arrayContaining(scopedNames));
       // A cross-session discovery tool proves the unscoped surface is broader,

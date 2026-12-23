@@ -191,11 +191,11 @@ it('issues 0 lean summary calls and 0 workflow.run.get calls when the running Re
   }
 });
 
-it('aborts the in-flight lean summary read cleanly on unmount without unhandled rejections', async () => {
+it('aborts the in-flight Stop summary when the retained Review hides and reads once on reveal', async () => {
   const reviewId = 'w94-r3-abort-review';
   const runId = '55555555-5555-4555-8555-555555555553';
   const operations: WorkflowStorageOperation[] = [];
-  let capturedSignal: AbortSignal | null | undefined;
+  const signals: Array<AbortSignal | null | undefined> = [];
   let resolveStarted: (() => void) | undefined;
   const readStarted = new Promise<void>(resolve => { resolveStarted = resolve; });
   const unhandledRejections: unknown[] = [];
@@ -212,7 +212,7 @@ it('aborts the in-flight lean summary read cleanly on unmount without unhandled 
       const input = JSON.parse(String(init?.body)) as WorkflowStorageOperation;
       operations.push(input);
       if (input.operation === 'list') {
-        capturedSignal = init?.signal;
+        signals.push(init?.signal);
         resolveStarted?.();
         return await new Promise<Response>((_resolve, reject) => {
           const abort = () => reject(new DOMException('Aborted', 'AbortError'));
@@ -231,17 +231,27 @@ it('aborts the in-flight lean summary read cleanly on unmount without unhandled 
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
 
   const { ReviewDetailHost } = await import('./ReviewDetailHost');
-  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+  const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+  const view = (presented: boolean) => <PluginSurfaceFocusEligibilityProvider active presentationActive={presented}>
+    <ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />
+  </PluginSurfaceFocusEligibilityProvider>;
+  const screen = await fixture.render(view(true));
   try {
-    await vi.waitFor(() => expect(operations.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(signals).toHaveLength(1), { timeout: 5000 });
     expect(operations.filter(op => op.operation === 'get')).toHaveLength(0);
     await readStarted;
-    expect(capturedSignal).toBeDefined();
-    expect(capturedSignal?.aborted).toBe(false);
+    expect(signals[0]?.aborted).toBe(false);
 
+    await screen.update(fixture.wrap(view(false)));
+
+    expect(signals[0]?.aborted).toBe(true);
+    expect(operations.filter(op => op.operation === 'list')).toHaveLength(1);
+    expect(screen.findHostByTestId('review-detail:stop')).toBeNull();
+    await screen.update(fixture.wrap(view(true)));
+    await vi.waitFor(() => expect(signals).toHaveLength(2), { timeout: 5000 });
+    expect(signals[1]?.aborted).toBe(false);
     await screen.unmount();
-
-    expect(capturedSignal?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(true);
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();

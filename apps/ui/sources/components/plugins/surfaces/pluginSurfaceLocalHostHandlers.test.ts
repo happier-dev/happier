@@ -5,6 +5,8 @@ import { expect, it, vi } from 'vitest';
 import { createConsoleDeviceStorage } from '../../../../../../packages/plugins/database-workbench/src/ui/consoleDeviceStorage';
 import { createConsoleState } from '../../../../../../packages/plugins/database-workbench/src/ui/consoleState';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
+import { Modal } from '@/modal/ModalManager';
+import type { ModalShowConfig } from '@/modal/types';
 import { createCanonicalPluginReactNativeHostApiAdapter } from '../reactNative/hostApi';
 import { createPluginSurfaceHostApi } from './createPluginSurfaceHostApi';
 import { createPluginSurfaceLocalHostHandlers } from './pluginSurfaceLocalHostHandlers';
@@ -121,6 +123,30 @@ function mountDeviceState(serverId: string, accountId: string, requestSurface = 
         },
     };
 }
+
+it('opens the canonical shared folder sheet for the Project mount’s captured Home', async () => {
+    const scope = { serverId: 'project-home', accountId: 'project-requester' };
+    const folder = { id: 'release-assets', name: 'Release assets' };
+    const showModal = vi.fn((_config: ModalShowConfig) => 'shared-folder-share');
+    const unregister = Modal.registerProvider({
+        showModal,
+        hideModal() {},
+        hideAllModals() {},
+        updateCustomModalProps() {},
+    });
+    const mount = mountDeviceState(scope.serverId, scope.accountId, workbench, { kind: 'project', projectKey: 'landing' });
+    try {
+        await mount.api.openResource({ kind: 'artifact_shared_folder', presentation: 'share', folder });
+        expect(showModal).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'custom',
+            chrome: expect.objectContaining({ testID: 'shared-folder-share-modal' }),
+            props: expect.objectContaining({ scope, folderId: folder.id }),
+        }));
+    } finally {
+        mount.dispose();
+        unregister();
+    }
+});
 
 it('round-trips a structured Console key through the web mount without sharing drafts across Homes, Accounts or contributions', async () => {
     const key = JSON.stringify(['database-console', 'machine-1', {

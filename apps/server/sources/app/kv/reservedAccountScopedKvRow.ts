@@ -558,7 +558,7 @@ export async function mutateReservedAccountScopedKvRowInTx<TEnvelope, TCandidate
         /** The typed candidate was parsed by the owning boundary for this write. */
         admission?: Readonly<{
             fence: ReadyAccountEncryptionTransitionFence;
-            validateStoredEnvelope?: (envelope: TEnvelope | null) => boolean | Promise<boolean>;
+            validateStoredEnvelope?: (envelope: TEnvelope | null, revision: number | null) => boolean | Promise<boolean>;
         }>;
         markChanged: (params: Readonly<{ tx: Tx; revision: number }>) => Promise<AccountChangePublication>;
     }>,
@@ -602,7 +602,7 @@ type ReservedRowBatch<TEnvelope, TCandidate> = Readonly<{
         envelope: TCandidate | null;
         domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>;
     }>[];
-    markChanged: (params: Readonly<{ tx: Tx; physicalKey: string; revision: number }>) => Promise<AccountChangePublication>;
+    markChanged: (params: Readonly<{ tx: Tx; physicalKey: string; revision: number }>) => Promise<AccountChangePublication | null>;
 }>;
 
 async function mutateReservedRows<TEnvelope, TCandidate>(
@@ -610,7 +610,7 @@ async function mutateReservedRows<TEnvelope, TCandidate>(
     input: ReservedRowBatch<TEnvelope, TCandidate>,
     admission?: Readonly<{
         fence: ReadyAccountEncryptionTransitionFence;
-        validateStoredEnvelope?: (envelope: TEnvelope | null) => boolean | Promise<boolean>;
+        validateStoredEnvelope?: (envelope: TEnvelope | null, revision: number | null) => boolean | Promise<boolean>;
     }>,
 ): Promise<ReservedAccountScopedKvRowsMutationInTxResult> {
     input.fence?.assertOwner(tx, input.accountId);
@@ -669,7 +669,7 @@ async function mutateReservedRows<TEnvelope, TCandidate>(
                 if (stored !== null && !envelopeMatchesMode(stored, mode, domain)) {
                     throw new ReservedAccountScopedKvRowError("account-mode-mismatch");
                 }
-                if (admission?.validateStoredEnvelope && !(await admission.validateStoredEnvelope(stored))) {
+                if (admission?.validateStoredEnvelope && !(await admission.validateStoredEnvelope(stored, existing?.version ?? null))) {
                     throw new ReservedAccountScopedKvRowError("invalid-stored-content");
                 }
             },
@@ -688,14 +688,14 @@ async function mutateReservedRows<TEnvelope, TCandidate>(
         return { status: "conflict", physicalKey: conflict.key, revision: conflict.version };
     }
 
-    const rows: Array<{ physicalKey: string; revision: number; publication: AccountChangePublication }> = [];
+    const rows: Array<{ physicalKey: string; revision: number; publication: AccountChangePublication | null }> = [];
     for (const result of application.results) {
         const publication = await input.markChanged({ tx, physicalKey: result.key, revision: result.version });
         rows.push({ physicalKey: result.key, revision: result.version, publication });
     }
     return Object.assign(transactionResult(() => ({ status: "updated" as const,
         rows: rows.map(row => ({ physicalKey: row.physicalKey, revision: row.revision,
-            cursor: row.publication.resolveCursor() })) })), {
+            cursor: row.publication?.resolveCursor() ?? 0 })) })), {
         status: "updated" as const,
         rows: rows.map(row => ({ physicalKey: row.physicalKey, revision: row.revision })),
     });

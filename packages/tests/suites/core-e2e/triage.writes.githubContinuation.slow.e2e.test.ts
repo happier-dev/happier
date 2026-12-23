@@ -238,4 +238,4 @@ it('QB-46 resumes only unsubmitted GitHub frontiers across five lanes and same-n
     for (const close of cleanup.reverse()) { try { await close(); } catch (error) { errors.push(error); } }
     if (errors.length) throw new AggregateError(errors, 'GitHub continuation journey cleanup failed');
   }
-}, 0);
+});

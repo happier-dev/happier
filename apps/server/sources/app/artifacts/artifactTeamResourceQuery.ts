@@ -3,7 +3,6 @@ import { getArtifactTeamResourceStoredKindsV1,
 import type { ProjectSourcesFailureV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { resourceTeamShareScopeV1, type ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { Tx } from '@/storage/inTx';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql, storedDateTimestamp } from '@/storage/storageSql';
 import { resourceGrantMembershipSqlPredicate } from '@/app/teams/resourceGrantAccess';
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from '@/app/teams/memberships/effectiveMembership';
@@ -47,7 +46,21 @@ function teamArtifactCandidatesSql(input: TeamArtifactQuery, admittedFolder?: Ar
             AND ${col('c', 'status')} = ${activeAccount}
     ))`;
     // SQLite drives the owner/direct-reader group arm by the requested Team groups.
+    // SQLite can scan all Artifact rows after ANALYZE when the owner arm has no rows.
+    const nativeOwnerIndex = dialect === 'sqlite'
+        ? sql`INDEXED BY ${id('Artifact_ownerTeamId_kind_updatedAt_id_idx')}`
+        : runtime.empty;
     const direct = sql`
+        SELECT ${col('a', 'id')} AS ${id('artifactId')}, 'team' AS ${id('principalKind')}
+        FROM ${id('Artifact')} a ${nativeOwnerIndex}
+        JOIN ${id('TeamMembership')} m ON ${col('m', 'teamId')} = ${col('a', 'ownerTeamId')}
+        JOIN ${id('Account')} c ON ${col('c', 'id')} = ${col('m', 'accountId')}
+        JOIN ${id('Team')} t ON ${col('t', 'id')} = ${col('m', 'teamId')}
+        WHERE ${col('a', 'ownerTeamId')} = ${input.sharedWithTeamId}
+            AND ${col('a', 'deletedAt')} IS NULL
+            AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
+            AND ${teamMemberMatches}
+        UNION ALL
         SELECT ${col('g', 'artifactId')} AS ${id('artifactId')}, ${col('g', 'principalKind')} AS ${id('principalKind')}
         FROM ${id('ArtifactGrant')} g
         JOIN ${id('TeamMembership')} m ON ${col('m', 'teamId')} = ${col('g', 'teamId')}
@@ -99,8 +112,15 @@ function teamArtifactCandidatesSql(input: TeamArtifactQuery, admittedFolder?: Ar
     };
     const scope = artifactAccessSqlPredicate(input.actorAccountId, admittedFolder);
     const kind = artifactFolderKindSqlPredicate();
-    const folderItems = (principalKind: 'team' | 'group') => sql`SELECT a.${id('id')} AS ${id('artifactId')}, ${principalKind} AS ${id('principalKind')}
-        FROM ${id('Artifact')} a WHERE a.${id('sharedFolderId')} IN (${artifactFolderDescendantIdsSql(roots[principalKind])})
+    const folderCandidates = (principalKind: 'team' | 'group') => sql`
+        SELECT descendants.${id('id')}, ${principalKind} AS ${id('principalKind')}
+        FROM (${artifactFolderDescendantIdsSql(roots[principalKind])}) descendants`;
+    // Apply the shared access and kind predicates once to keep their bindings portable.
+    const folderItems = sql`
+        SELECT a.${id('id')} AS ${id('artifactId')}, folders.${id('principalKind')}
+        FROM (${folderCandidates('team')} UNION ALL ${folderCandidates('group')}) folders
+        CROSS JOIN ${id('Artifact')} a
+        WHERE a.${id('sharedFolderId')} = folders.${id('id')}
             AND a.${id('deletedAt')} IS NULL AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
             AND ${kind} AND ${scope}`;
     // Index-seeking Team and Group grant arms share one recursive folder predicate without LEFT JOIN + OR.
@@ -120,7 +140,7 @@ function teamArtifactCandidatesSql(input: TeamArtifactQuery, admittedFolder?: Ar
         JOIN ${id('Artifact')} a ON a.${id('id')} = g.${id('artifactId')}
         WHERE a.${id('deletedAt')} IS NULL AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
             AND ${artifactFolderAccessSqlPredicate(input.actorAccountId, admittedFolder)}`;
-    return sql`${direct} UNION ALL ${folderItems('team')} UNION ALL ${folderItems('group')} UNION ALL ${directItemsAdmittedByFolder}`;
+    return sql`${direct} UNION ALL ${folderItems} UNION ALL ${directItemsAdmittedByFolder}`;
 }
 
 /** Expand only admitted Source attachment metadata; no Source or Artifact body is opened. */
@@ -209,7 +229,7 @@ export async function readTeamArtifactPagePositionsInTx(tx: Tx, scope: TeamArtif
             AND a.${id('deletedAt')} IS NULL AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
             ${scope.bucket === undefined ? runtime.empty : sql`AND ${scope.bucket}`}
             ${input.ownerAccountId === undefined ? runtime.empty : sql`AND a.${id('accountId')} = ${input.ownerAccountId}`}
-            ${input.audience === 'received' ? sql`AND a.${id('accountId')} <> ${input.actorAccountId}` : runtime.empty}
+            ${input.audience === 'received' ? sql`AND (a.${id('accountId')} IS NULL OR a.${id('accountId')} <> ${input.actorAccountId})` : runtime.empty}
             ${input.sharedFolderId === undefined ? runtime.empty : sql`AND a.${id('sharedFolderId')} = ${input.sharedFolderId}`}
             ${cursor ? sql`AND (${updatedAt} < ${cursor.updatedAt} OR (${updatedAt} = ${cursor.updatedAt} AND ${idCol} < ${cursor.id}))` : runtime.empty}
         GROUP BY ${idCol}, ${updatedAt}

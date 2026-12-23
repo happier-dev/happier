@@ -93,6 +93,19 @@ export async function readExactLiveRunnerRetainedPluginGenerationIds(
       dependencies?.listSessionMarkers ?? listSessionMarkers
     )()
   ) {
+    const dependencyRetention = marker.runnerManagedDependencyRetentionV1;
+    const generationIds: string[] = [];
+    for (const custody of [
+      marker.runnerAgentSourceCustodyV1,
+      dependencyRetention?.adoptedManagedProviderAuthority?.sourceCustody,
+      ...(dependencyRetention?.sourceCustodies ?? []),
+    ]) {
+      if (custody?.kind === 'managed') {
+        generationIds.push(custody.immutableGenerationId);
+      }
+    }
+    if (generationIds.length === 0) continue;
+
     const liveness = await (
       dependencies?.verifySessionMarkerProcessLiveness
       ?? verifySessionMarkerProcessLiveness
@@ -106,26 +119,7 @@ export async function readExactLiveRunnerRetainedPluginGenerationIds(
     ) {
       continue;
     }
-    if (marker.runnerAgentSourceCustodyV1?.kind === 'managed') {
-      retained.add(
-        marker.runnerAgentSourceCustodyV1.immutableGenerationId,
-      );
-    }
-    for (const sourceCustody of (
-      marker.runnerManagedDependencyRetentionV1
-        ?.sourceCustodies ?? []
-    )) {
-      if (sourceCustody.kind === 'managed') {
-        retained.add(sourceCustody.immutableGenerationId);
-      }
-    }
-    const adoptedProviderGenerationId =
-      marker.runnerManagedDependencyRetentionV1
-        ?.adoptedManagedProviderAuthority
-        ?.sourceCustody;
-    if (adoptedProviderGenerationId?.kind === 'managed') {
-      retained.add(adoptedProviderGenerationId.immutableGenerationId);
-    }
+    for (const generationId of generationIds) retained.add(generationId);
   }
   // The authority document is published under the same commit fence as its
   // exact-G verification before the runner's marker can exist. Consult it on

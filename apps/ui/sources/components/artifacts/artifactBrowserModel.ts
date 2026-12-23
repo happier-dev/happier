@@ -19,6 +19,7 @@ import { MemoryDocBodyV1StoredSchema } from '@happier-dev/protocol/prompts/libra
 import { PromptBundleBodyV1Schema } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
 import { decodeBase64 } from '@/encryption/base64';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
 import { readBoardArtifactRoute } from '@/components/boards/boardsRoutes';
@@ -33,7 +34,7 @@ import { createInboxItemRoute } from '@/components/inbox/inboxItemFocus';
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { buildBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
 import { resolveBotTemplateArtifactReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
-import { artifactViewRoute } from './artifactViewRoute';
+import { artifactViewRoute, reviewViewRoute } from './artifactViewRoute';
 import { resolveArtifactCodeLanguage } from './artifactCodeLanguage';
 export { artifactViewRoute } from './artifactViewRoute';
 
@@ -110,7 +111,7 @@ export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact,
     // These destination owners accept and open their own explicit Home. Other
     // kinds remain in the exact Artifact reader until their owner can use it.
     if (addressedServerId !== undefined && target.kind !== 'prompt_doc' && target.kind !== 'prompt_bundle' && target.kind !== 'bot_template'
-        && target.kind !== 'workflow' && target.kind !== 'approval') {
+        && target.kind !== 'workflow' && target.kind !== 'approval' && target.kind !== 'review') {
         return artifactViewRoute(artifact.id, { serverId: addressedServerId });
     }
     const serverId = addressedServerId ?? artifact.sourceServerId;
@@ -133,6 +134,8 @@ export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact,
         case 'board': return readBoardArtifactRoute(artifact) ?? artifactViewRoute(artifact.id);
         case 'workflow': return createWorkflowDefinitionRoute(artifact.id, addressedServerId);
         case 'role': return roleRoute(artifact.id);
+        // A Review opens under Reviews; its page reads the named Home as the Artifact view does.
+        case 'review': return reviewViewRoute(artifact.id, addressedServerId === undefined ? undefined : { serverId: addressedServerId });
         case 'approval_profile': return buildApprovalProfileSettingsRoute(artifact.id);
         case 'launch_profile': {
             const profileId = artifact.header?.profileId;
@@ -159,9 +162,18 @@ export function resolveArtifactEditRedirect(artifact: Pick<DecryptedArtifact, 'i
     return isArtifactTextDocument(artifact) ? null : artifactViewRoute(artifact.id);
 }
 
+/**
+ * Whether an open route is the Artifact reader for this artifact, on the named Home when one is given. A Review reads
+ * in that reader too; only its page stands under Reviews.
+ */
+export function isArtifactReaderRoute(route: string, artifactId: string, serverId?: string): boolean {
+    const anchor = serverId === undefined ? undefined : { serverId };
+    return route === artifactViewRoute(artifactId, anchor) || route === reviewViewRoute(artifactId, anchor);
+}
+
 /** Whether the browser opens this artifact in its own view (beside the list, or as the page). */
 export function opensInArtifactView(artifact: Pick<DecryptedArtifact, 'id' | 'header' | 'rawHeader' | 'sourceServerId'>): boolean {
-    return resolveArtifactOpenRoute(artifact) === artifactViewRoute(artifact.id);
+    return isArtifactReaderRoute(resolveArtifactOpenRoute(artifact), artifact.id);
 }
 
 /**
@@ -172,7 +184,7 @@ export function opensInArtifactView(artifact: Pick<DecryptedArtifact, 'id' | 'he
 export function artifactLivesInArtifacts(artifact: Pick<ArtifactBrowserArtifact, 'id' | 'header' | 'rawHeader'> & Pick<DecryptedArtifact, 'sourceServerId'>): boolean {
     const header = artifact.rawHeader ?? artifact.header ?? {};
     return getArtifactUseTargetV1({ artifactId: artifact.id, header, body: null }).kind === 'memory'
-        || resolveArtifactOpenRoute(artifact) === artifactViewRoute(artifact.id);
+        || opensInArtifactView(artifact);
 }
 
 /** Opened private source metadata, never public preview content or caller authority. */
@@ -238,7 +250,14 @@ function decodeSkillBase64(contentBase64: string): string {
 function readClippedEnvelopeText(kind: string, stored: string): string | undefined {
     switch (kind) {
         case 'prompt_doc.v2': return readClippedEnvelopeStrings(stored, 'markdown')[0];
-        case 'role.v1': return readClippedEnvelopeStrings(stored, 'instructions')[0];
+        case 'role.v1': {
+            const retained = readClippedEnvelopeStrings(stored, 'instructions')[0];
+            if (retained !== undefined) return retained;
+            // Keep the search inside the instructions array, including a final clipped string.
+            const entries = /"instructions":\[((?:[^"\]]|"(?:[^"\\]|\\.)*(?:"|\\?$))*)/s.exec(stored)?.[1];
+            return entries === undefined ? undefined
+                : readRoleInlineInstructionsV1(readClippedEnvelopeStrings(entries, 'text').flatMap(roleInstructionsFromTextV1));
+        }
         case 'memory_doc.v1': return readFactLines(readClippedEnvelopeStrings(stored, 'text'));
         case 'prompt_bundle.v2': {
             const entry = stored.indexOf('"path":"SKILL.md"');
@@ -265,7 +284,7 @@ function readEnvelopeText(kind: string, stored: string): string | undefined {
         }
         case 'role.v1': {
             const parsed = createStoredReadSchema(RoleArtifactV1Schema).safeParse(content);
-            return parsed.success ? parsed.data.instructions : undefined;
+            return parsed.success ? readRoleInlineInstructionsV1(parsed.data.instructions) : undefined;
         }
         case 'memory_doc.v1': {
             const parsed = MemoryDocBodyV1StoredSchema.safeParse(content);

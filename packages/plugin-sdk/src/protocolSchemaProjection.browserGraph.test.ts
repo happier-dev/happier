@@ -92,10 +92,13 @@ async function bundleSchemaProjections(): Promise<Readonly<{
         configFile: resolve(import.meta.dirname, '../vitest.source.config.ts'),
         logLevel: 'silent',
         resolve: {
-            alias: protocolLeaves.map(({ specifier, source }) => ({
+            alias: [...protocolLeaves.map(({ specifier, source }) => ({
                 find: specifier,
                 replacement: resolve(import.meta.dirname, source),
-            })),
+            })), {
+                find: '@happier-dev/protocol/automations/automationConversationTargetsV1',
+                replacement: resolve(import.meta.dirname, '../../protocol/src/automations/automationConversationTargetsV1.ts'),
+            }],
         },
         plugins: [{
             name: 'plugin-schema-projections-browser-realm-entry',
@@ -107,7 +110,7 @@ async function bundleSchemaProjections(): Promise<Readonly<{
             load(id) {
                 if (id !== '\0virtual:plugin-schema-projections-browser-realm-entry') return null;
                 return [
-                    `export { AutomationResultDeliveryInputV1JsonSchema } from ${JSON.stringify(automationsEntry)};`,
+                    `export { AutomationResultDeliveryInputV1JsonSchema, AutomationConversationTargetsListInputV1Schema, AutomationConversationTargetsListResultV1Schema } from ${JSON.stringify(automationsEntry)};`,
                     `export { arePluginMachineExecutionOriginsEqual } from ${JSON.stringify(executionOriginEntry)};`,
                     `export { PluginMachineExecutionOriginV1JsonSchema } from ${JSON.stringify(collectionsEntry)};`,
                     `export { PluginWebhookActionInputSchema, PluginWebhookActionResultSchema, PluginWebhookEndpointIdV1Schema, PluginWebhookEndpointIdV1JsonSchema, PluginWebhookEndpointSetupV1Schema } from ${JSON.stringify(webhooksEntry)};`,
@@ -270,6 +273,7 @@ describe('SDK Protocol schema projection browser graph', () => {
             '../../protocol/src/automations/automationResultDeliveryV1.ts',
         ));
         expect(moduleIds).toContain(resolve(import.meta.dirname, './automations.ts'));
+        expect(moduleIds).toContain(resolve(import.meta.dirname, '../../protocol/src/automations/automationConversationTargetsV1.ts'));
         expect(moduleIds).toContain(resolve(import.meta.dirname, './executionOrigin.ts'));
         expect(moduleIds).toContain(resolve(
             import.meta.dirname,

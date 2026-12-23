@@ -45,7 +45,7 @@ export type DeploymentFailingSavedCheckV1 = z.infer<typeof DeploymentFailingSave
 
 /** P40 alone projects this fact; C1 transports the same typed result. */
 export const DeploymentEnvironmentHealthAggregateV1Schema = z.strictObject({
-    v: z.literal(1), environmentId: id, targetLinkId: id,
+    v: z.literal(1), environmentId: id, targetLinkId: z.nullable(id),
     protection: z.enum(['production', 'nonProduction']), status: DeploymentHealthStatusV1Schema,
     n: z.number().check(z.int(), z.nonnegative()), down: z.number().check(z.int(), z.nonnegative()),
     degraded: z.number().check(z.int(), z.nonnegative()),
@@ -53,6 +53,7 @@ export const DeploymentEnvironmentHealthAggregateV1Schema = z.strictObject({
     unknown: z.number().check(z.int(), z.nonnegative()),
     members: z.array(DeploymentHealthMemberV1Schema), affectedMachineIds: z.array(id),
     expectedDown: z.optional(z.literal('stop')),
+    savedChecksUnavailable: z.optional(z.literal(true)),
     primarySavedCheck: z.optional(DeploymentSavedCheckSummaryV1Schema),
     failingSavedChecks: z.optional(z.array(DeploymentFailingSavedCheckV1Schema)),
     edgeUnreachable: z.boolean(), authoritativeRecovery: z.boolean(),

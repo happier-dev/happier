@@ -6,20 +6,18 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { createWorkflowActionTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { WorkflowSentenceWhereStatusPlace } from '@/components/workflows/sentence/workflowSentenceWhereStatus';
 import { Typography } from '@/constants/Typography';
-import { WorkflowProjectTargetControl } from '@/components/workflows/editor/WorkflowProjectTargetControl';
 import { WorkflowFieldPair } from '@/components/workflows/editor/WorkflowStepDataEditor';
 import { workflowEditorStyles } from '@/components/workflows/editor/workflowEditorStyles';
-import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { useHappierFieldValueDraft } from '@happier-dev/plugin-ui/presentation';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
@@ -32,7 +30,7 @@ import { formatWorkflowInputValue, parseWorkflowInputText } from '@/sync/domains
 import { t } from '@/text';
 import { resolvePluginEventSourceFailureCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { Modal } from '@/modal';
-import { useMachineDisplayNamesById, useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
@@ -53,14 +51,14 @@ import { presentSpentOnceSchedule } from './triggerSchedule';
 import { FieldSelect } from './TriggerPopover';
 import { TriggerApprovalHostContext } from './triggerApprovalHost';
 import type { TriggerPluginEventRows } from './TriggerPluginEventRows';
-import { WorkflowRequesterDisclosure } from '../presentation/WorkflowRequesterDisclosure';
 import { TriggerCustodyAction, TriggerCustodyItem, useTriggerPresetCustody } from './TriggerArmCustodyRow';
 import { TriggerRow } from './TriggerRow';
-import { EnvironmentTriggerController } from './TriggerRunsOnRow';
+import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
 import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
 import { resolveTriggerEditorHref } from './triggerEditorDestination';
 import { WorkflowTriggerBlock } from './WorkflowTriggerBlock';
+import { ScheduledQueryEstimateRows } from './ScheduledQueryEstimateRows';
 import type { WorkflowTriggerScheduleModes } from './useWorkflowTriggerEditing';
 import { useWorkflowTriggerEventOptions } from './useWorkflowTriggerEventOptions';
 import { createWorkflowEditorReadable, useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
@@ -76,7 +74,7 @@ import {
     type WorkflowTriggerRowModel,
     type WorkflowTriggerSetContextDraft,
 } from './workflowTriggerDraft';
-import { WorkflowTriggerSentenceLines, type WorkflowTriggerSentenceLine } from './WorkflowTriggerSentenceLines';
+import { WorkflowTriggerInspector, WorkflowTriggerSentenceLines, type WorkflowTriggerSentenceLine } from './WorkflowTriggerSentenceLines';
 import {
     buildWorkflowTriggerStartOptions,
     EMPTY_WORKFLOW_TRIGGER_INCOMPLETE,
@@ -84,6 +82,7 @@ import {
     addWorkflowTriggerWhen,
     createWorkflowTriggerStartWhen,
     readWorkflowTriggerStartId,
+    readWorkflowTriggerStartDetailGlyph,
     removeWorkflowTriggerRow,
     type WorkflowTriggerIncomplete,
     type WorkflowTriggerRowRef,
@@ -166,7 +165,7 @@ export type WorkflowTriggerSectionProps = Readonly<{
     /** The workflow's declared inputs, each "Same for all triggers" on the set (03 §5.3). */
     inputs: readonly WorkflowInputDefinition[];
     definition?: WorkflowTriggerRoleDefinition;
-    /** The editor's existing draft source, consumed only by the set's Roles controls. */
+    /** The editor's existing draft source, consumed by the set's Roles and scheduled Query estimates. */
     definitionSource?: WorkflowEditorReadable<WorkflowTriggerRoleDefinition>;
     /** `card` (default): the When card's rows. `sentence`: the Sentence view's When clause (round 1116c). */
     presentation?: 'card' | 'sentence';
@@ -241,10 +240,10 @@ function readTriggerInputSchema(when: TriggerWhenValue | null, retained?: Workfl
 }
 
 /**
- * A schedule or a session event starts the run without a value a step can read. A session event's facts
- * (changed files, cost, context use) only decide whether it matches; the run never receives them.
+ * Schedule and lifecycle starts expose no browsable Event payload. Lifecycle filter facts decide
+ * matching; declared Workflow inputs are admitted separately and remain available to steps.
  */
-function startsWithoutValues(when: TriggerWhenValue | null): boolean {
+function hasNoBrowsableEventPayload(when: TriggerWhenValue | null): boolean {
     return when !== null && (when.kind === 'schedule' || isSessionLifecycleWhen(when));
 }
 
@@ -267,6 +266,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const triggerSet = props.set?.context;
     const approvalHost = React.useMemo(() => ({ definition: props.definition, definitionSource: props.definitionSource, triggerSet }),
         [props.definition, props.definitionSource, triggerSet]);
+    const [inspector, setInspector] = React.useState<Readonly<{ key: string; anchorRef: React.RefObject<View | null> }> | null>(null);
     const toggleHistory = (key: string) => setHistoryKey(current => current === key ? null : key);
     const [localScheduleModes, setLocalScheduleModes] = React.useState<WorkflowTriggerScheduleModes['state']>({});
     const scheduleModes = props.scheduleModes?.state ?? localScheduleModes;
@@ -319,8 +319,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const runsOn = deploymentEnvironment
         ? props.set?.project ?? null
         : props.draft.context?.project ?? props.set?.project ?? props.whereTarget;
-    const runsOnDiffers = runsOn !== null && props.whereTarget !== null
-        && (runsOn.machineId !== props.whereTarget.machineId || runsOn.directory !== props.whereTarget.directory);
+    const runsOnDiffers = props.set?.executionPlacement === 'cloud' || (runsOn !== null && props.whereTarget !== null
+        && (runsOn.machineId !== props.whereTarget.machineId || runsOn.directory !== props.whereTarget.directory));
     const serverId = props.accountLifetime?.scope.serverId ?? null;
     const placement = { machineId: runsOn?.machineId ?? null, serverId };
     const rowWhens = rows.map((row) => edits[row.key] ?? rowWhen(row, props.set, props.draft, scheduleModes[row.key] === true));
@@ -440,6 +440,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             : catalog.status === 'unavailable' ? t('workflows.triggers.card.pluginTriggersUnavailable', { machine: catalogMachineName })
                 : t('workflows.triggers.card.pluginTriggersLoading', { machine: catalogMachineName });
     const pendingRows = pending.map(item => {
+        const eventRef = item.when.kind === 'pluginEvent' ? item.when.value?.eventRef ?? item.when.eventRef : undefined;
         const native = item.nativeEvent;
         const name = native === undefined ? null : machineNamesById[native.machineId] ?? null;
         const selected = readSelectedPluginStart(item.when);
@@ -450,7 +451,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             : item.when.kind !== 'pluginEvent' ? null
                 : selected?.failure ? resolvePluginEventSourceFailureCopy(selected.failure) ?? t('automations.form.trigger.sourceUnavailable')
                     : catalog.status === 'ready' && selected !== null ? null : catalogReason;
-        return { item, reason,
+        const folderWatch = eventRef !== undefined && isFolderFileArrivedEventRefV1(eventRef);
+        return { item, reason, unsaved: folderWatch,
+            folderSetup: folderWatch && native === undefined && item.eventEditSeed === undefined,
             title: native !== undefined ? formatWorkflowMachineEventTitle(native, name)
                 : startTitle(item.when) || (environment !== undefined ? t('workflows.triggers.guided.starter.deploymentFailed')
                     : item.when.kind === 'pluginEvent' ? t('automations.form.trigger.chooseEvent') : ''),
@@ -490,6 +493,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     title={edited !== undefined ? startTitle(edited) : formatTriggerSummary(row.trigger)}
                     when={when}
                     enabled={row.enabled}
+                    unsaved={row.trigger.kind === 'pluginEvent' && isFolderFileArrivedEventRefV1(row.trigger.eventRef)
+                        && (row.kind === 'new' || row.changed)}
                     incomplete={edited !== undefined}
                     startOptions={when === null ? startOptions : buildWorkflowTriggerStartOptions(catalog.events,
                         { when, title: formatTriggerSummary(row.trigger, { form: 'name' }) }, props.startContext)}
@@ -511,7 +516,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     onChangeWhen={(next) => editRow(row, next)}
                     onRemove={() => removeRow(row)}
                     {...(edited !== undefined ? {} : { onToggleEnabled: () => {
-                        if (row.enabled || row.trigger.kind !== 'pluginEvent') {
+                        // Folder Watch review is bound to the exact Action mutation on Save.
+                        if (row.enabled || row.trigger.kind !== 'pluginEvent' || isFolderFileArrivedEventRefV1(row.trigger.eventRef)) {
                             toggleEnabled(row);
                             return;
                         }
@@ -522,6 +528,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                             if (confirmed) toggleEnabled(row);
                         });
                     } })}
+                    onOpenInspector={props.presentation === 'sentence' ? undefined : anchorRef => setInspector({ key: row.key, anchorRef })}
                     {...(props.presentation !== 'sentence' && row.kind === 'saved' && props.set ? {
                         onToggleHistory: () => toggleHistory(row.key),
                         history: historyKey === row.key ? renderHistory(row) : undefined,
@@ -529,9 +536,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 />
             );
         }),
-        ...pendingRows.map(({ item, title, nativeSourceName, incomplete }) => (
+        ...pendingRows.map(({ item, title, nativeSourceName, incomplete, unsaved, folderSetup }) => (
             <WorkflowTriggerBlock key={`new:${item.clientId}`} testID={`${props.testIDPrefix}-trigger:new:${item.clientId}`}
-                title={title} when={item.when} enabled={item.enabled ?? true} incomplete={incomplete}
+                title={title} when={item.when} enabled={item.enabled ?? true} incomplete={incomplete} unsaved={unsaved} folderSetup={folderSetup}
                 startOptions={buildWorkflowTriggerStartOptions(catalog.events, { when: item.when, title }, props.startContext)}
                 initialEventSeed={item.eventSeed} initialEventEditSeed={item.eventEditSeed} nativeSourceName={nativeSourceName}
                 {...(incomplete ? {} : { onToggleEnabled: () => setPending(current => current.map(candidate =>
@@ -540,6 +547,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 onSelectStart={(id) => selectStart(item.when, id, (next) => editPending(item.clientId, next))}
                 {...placement} workspaceRefId={runsOn?.workspaceRefId} accountLifetime={props.accountLifetime} sessionId={lifetimeSessionId} sessionContext={sessionContext}
                 onChangeWhen={(when) => editPending(item.clientId, when)}
+                onOpenInspector={props.presentation === 'sentence' ? undefined : anchorRef => setInspector({ key: `new:${item.clientId}`, anchorRef })}
                 onRemove={() => removePending(item.clientId, title)} />
         )),
         // Around each block: a phone's inspector hosts them outside this tree, where context from above would be lost.
@@ -563,6 +571,10 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             sessionId: lifetimeSessionId });
         openSettings?.(`new:${clientId}`);
     };
+    const queryEstimates = [...rowWhens, ...pending.map(row => row.when)].some(when => when?.kind === 'schedule')
+        ? <ScheduledQueryEstimateRows testIDPrefix={props.testIDPrefix} definition={props.definition}
+            definitionSource={props.definitionSource} machineId={runsOn?.machineId ?? null} accountLifetime={props.accountLifetime} />
+        : null;
     const scheduleEditor = scheduleSetup !== null ? <React.Suspense fallback={null}>
         <AccountScheduleEditor anchorRef={scheduleAnchor} scheduleOnly accountLifetime={props.accountLifetime}
             initialProject={runsOn ?? undefined} deploymentEnvironment={deploymentEnvironment}
@@ -575,8 +587,14 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             }} />
     </React.Suspense> : null;
     const controllerField = deploymentEnvironment
-        ? <EnvironmentTriggerController environment={deploymentEnvironment}
-            testID={`${props.testIDPrefix}-trigger-runs-on`} />
+        ? <>
+            {props.set?.executionPlacement === 'cloud' ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix}
+                accountLifetime={props.accountLifetime} runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement="cloud"
+                onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : null}
+            <EnvironmentTriggerController environment={deploymentEnvironment}
+                label={props.set?.executionPlacement === 'cloud' ? t('projects.deployments.sectionController') : undefined}
+                testID={`${props.testIDPrefix}-trigger-${props.set?.executionPlacement === 'cloud' ? 'controller' : 'runs-on'}`} />
+        </>
         : null;
     const custodyProps: WorkflowTriggerCustodyProps = {
         testIDPrefix: props.testIDPrefix,
@@ -604,9 +622,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const sharedReadFailure = shared.status === 'failed' ? <SurfaceFreshnessLine tone="warning"
         reason={t('workflows.triggers.section.loadFailed')}
         action={{ label: t('workflows.triggers.popover.tryAgain'), onPress: shared.retry }} /> : null;
-    if (props.presentation === 'sentence') {
-        // The same rows, handlers and pickers as the card: each line's detail chip opens that trigger's own block.
-        const lines: WorkflowTriggerSentenceLine[] = [
+    // Both presentations open the same rows, handlers and pickers. List only projects the inspector while open.
+    const lines: WorkflowTriggerSentenceLine[] = props.presentation === 'sentence' || inspector !== null ? [
             ...rows.map((row, index): WorkflowTriggerSentenceLine => {
                 const edited = edits[row.key];
                 const when = rowWhens[index] ?? null;
@@ -631,40 +648,46 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                                 : summary === title || row.trigger.kind === 'runLifecycle' ? t('workflows.page.inspector.options') : summary }),
                     onSelectStart: (id) => selectStart(when, id, (next) => editRow(row, next), savedRowWhen(row, props.set)),
                     onRemove: () => removeRow(row),
-                    payloadless: startsWithoutValues(when),
+                    payloadless: hasNoBrowsableEventPayload(when),
                     readInputSchema: () => readTriggerInputSchema(when, edited === undefined ? row.payloadSchema : undefined),
                     renderOutput: () => renderHistory(row),
                     historyHref,
                     renderRows: () => when?.kind === 'schedule' && row.kind === 'new' && usesAttachedScheduleSettings ? <>
                             {blocks[index]}
                             <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
-                                runsOn={runsOn} whereTarget={props.whereTarget}
+                                runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                                 onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
                         </> : blocks[index] };
             }),
-            ...pendingRows.map(({ item, title, nativeSourceName, incomplete }, index): WorkflowTriggerSentenceLine => ({ key: `new:${item.clientId}`,
+            ...pendingRows.map(({ item, title, nativeSourceName, incomplete, folderSetup }, index): WorkflowTriggerSentenceLine => ({ key: `new:${item.clientId}`,
                 startId: readWorkflowTriggerStartId(item.when), startTitle: title, detail: nativeSourceName ?? null, enabled: item.enabled ?? true, incomplete,
                 onSelectStart: (id) => selectStart(item.when, id, (next) => editPending(item.clientId, next)),
                 onRemove: () => removePending(item.clientId, title),
-                payloadless: startsWithoutValues(item.when),
+                payloadless: hasNoBrowsableEventPayload(item.when), folderSetup,
                 readInputSchema: () => readTriggerInputSchema(item.when),
                 renderRows: () => blocks[rows.length + index] })),
-        ];
+    ] : [];
+    if (props.presentation === 'sentence') {
         return (
             <View ref={scheduleAnchor} collapsable={false}>
                 <WorkflowTriggerSentenceLines testIDPrefix={props.testIDPrefix} lines={lines} startOptions={startOptions}
                     onAdd={addStart} onStartsOpenChange={demandCatalog} addFooter={addFooter}
                     status={props.status === 'failed' ? readState : <WorkflowTriggerSentenceStatus {...custodyProps}
                         pendingReason={pendingReason} />} editable />
-                {controllerField}
+                {controllerField ?? (rows.length > 0 && props.set?.executionPlacement !== undefined && runsOnDiffers
+                    ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
+                        runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set.executionPlacement}
+                        onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : null)}
                 {sharedRows.length === 0 && sharedReadFailure === null ? null : (
                     <ItemGroup header="none" surface="none">{sharedRows}{sharedReadFailure}</ItemGroup>
                 )}
+                {queryEstimates}
                 {scheduleEditor}
             </View>
         );
     }
     const after = sharedTriggers.length > 0 || shared.status === 'failed' || rows.length > 0;
+    const inspected = inspector === null ? undefined : lines.find(line => line.key === inspector.key);
     return (
         // Rows only: the editor's "When it runs" card owns the title and the one-sentence summary. The
         // triggers and Add a trigger sit on the card's text edge and label track; list rows keep their group.
@@ -675,9 +698,13 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 <Text testID={`${props.testIDPrefix}-triggers-empty`} style={styles.empty}>{t('workflows.triggers.card.empty')}</Text>
             ) : null}
             {blocks.map((block, index) => index === 0 ? block : <View key={`rule:${index}`} style={styles.rule}>{block}</View>)}
+            {inspector === null || inspected === undefined ? null : <WorkflowTriggerInspector key={inspected.key}
+                {...inspected} testID={`${props.testIDPrefix}-trigger:${inspected.key}-inspector`} title={inspected.startTitle}
+                glyph={readWorkflowTriggerStartDetailGlyph(startOptions.find(option => option.id === inspected.startId)) ?? 'lightning'} compact={compact}
+                anchorRef={inspector.anchorRef} onClose={() => setInspector(null)} /> }
             {controllerField ?? (rows.length > 0 && runsOnDiffers ? (
                 <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
-                    runsOn={runsOn} whereTarget={props.whereTarget}
+                    runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                     onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
             ) : null)}
             <WorkflowTriggerCustodyField {...custodyProps} />
@@ -703,9 +730,10 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                             title: option.title,
                             subtitle: option.description,
                             category: option.group,
-                            icon: <Icon name={option.glyph} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />,
+                            icon: option.glyph ? <Icon name={option.glyph} size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> : undefined,
                         }))}
                         showCategoryTitles
+                        showEdgeIndicators={false}
                         footer={addFooter}
                         search
                         searchPlaceholder={t('workflows.triggers.card.searchTriggers')}
@@ -743,6 +771,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                             </View>
                         )}
                     />
+                    {queryEstimates}
                     {scheduleEditor}
                 </View>
             )}
@@ -932,36 +961,12 @@ function WorkflowTriggerRunsOnRow(props: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     runsOn: WorkflowProjectTargetV1 | null;
     whereTarget: WorkflowProjectTargetV1 | null;
+    executionPlacement?: WorkflowTriggerSetV1['executionPlacement'];
     onChange: (project: WorkflowProjectTargetV1) => void;
 }>) {
-    const runsOnMachineLabel = useServerScopedMachineLabel(
-        props.accountLifetime?.scope.serverId,
-        props.runsOn?.machineId ?? null,
-    );
-    const runsOnMachineName = runsOnMachineLabel ?? t('machine.unnamedMachine');
-    return (
-        <View style={[workflowEditorStyles.actionFieldRow, styles.runsOn]} testID={`${props.testIDPrefix}-trigger-runs-on`}>
-            <WorkflowFieldPair label={t('workflows.triggers.card.runsOn')} trackKey="trigger-runs-on">
-                <View style={styles.runsOnValue}>
-                    <WorkflowProjectTargetControl
-                        accountLifetime={props.accountLifetime}
-                        purpose="trigger"
-                        presentation="value"
-                        target={props.runsOn}
-                        machineName={props.runsOn === null ? null : runsOnMachineName}
-                        machineEditable
-                        onChange={(next) => { if (isWorkflowProjectTarget(next)) props.onChange(next); }}
-                        testIDPrefix={`${props.testIDPrefix}-trigger-runs-on`}
-                    />
-                    {props.whereTarget === null ? null : (
-                        <TextLinkButton testID={`${props.testIDPrefix}-trigger-runs-on-use-same`} tone="quiet"
-                            label={t('workflows.triggers.card.useSame')}
-                            onPress={() => { if (props.whereTarget) props.onChange(props.whereTarget); }} />
-                    )}
-                </View>
-            </WorkflowFieldPair>
-            <WorkflowRequesterDisclosure machineId={props.runsOn?.machineId}
-                accountLifetime={props.accountLifetime} retention="trigger" />
-        </View>
-    );
+    return <TriggerRunsOnRow testID={`${props.testIDPrefix}-trigger-runs-on`} accountLifetime={props.accountLifetime}
+        target={props.runsOn} executionPlacement={props.executionPlacement} presentation="value" description=""
+        onChange={props.onChange} onUseSame={props.whereTarget === null ? undefined : () => {
+            if (props.whereTarget) props.onChange(props.whereTarget);
+        }} />;
 }

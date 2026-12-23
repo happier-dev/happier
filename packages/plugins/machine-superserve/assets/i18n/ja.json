@@ -1,0 +1,15 @@
+{
+  "plugins.machine.superserve.actions.check": "Superserve へのアクセスを確認",
+  "plugins.machine.superserve.actions.options": "Superserve のテンプレートを選択",
+  "plugins.machine.superserve.actions.acquire": "Superserve のサンドボックスを作成",
+  "plugins.machine.superserve.actions.reconcile": "Superserve のサンドボックスを復旧",
+  "plugins.machine.superserve.actions.bootstrap": "Superserve のゲスト環境を準備",
+  "plugins.machine.superserve.actions.inspect": "Superserve のサンドボックスを確認",
+  "plugins.machine.superserve.actions.power": "Superserve のサンドボックスの稼働状態を変更",
+  "plugins.machine.superserve.actions.destroy": "Superserve のサンドボックスを削除",
+  "plugins.machine.superserve.actions.prepare-build": "Superserve の準備済みスナップショットを作成",
+  "plugins.machine.superserve.actions.prepare-inspect": "Superserve の準備済みスナップショットを確認",
+  "plugins.machine.superserve.actions.prepare-destroy": "Superserve の準備済みスナップショットを削除",
+  "plugins.machine.superserve.actions.exec": "Superserve のゲスト環境で実行",
+  "plugins.machine.superserve.actions.put-file": "Superserve のゲスト環境にファイルを書き込む"
+}

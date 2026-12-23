@@ -91,6 +91,40 @@ describe('promptInput', () => {
       expect(outcome).toBe('AbortError');
     } finally { controller.abort(); await pending; }
   });
+  it.each([
+    ['another surface settles it', (_input: PassThrough, controller: AbortController) => controller.abort()],
+    ['Ctrl+C retires it', (input: PassThrough) => input.write('\x03')],
+  ] as const)('ends an open terminal prompt line when %s', async (_case, settle) => {
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    const output = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
+    let written = '';
+    output.on('data', (chunk: Buffer) => { written += chunk.toString(); });
+    stdinRef.value = input as unknown as NodeJS.ReadStream;
+    stdoutRef.value = output as unknown as NodeJS.WriteStream;
+    const readline = await vi.importActual<typeof import('node:readline')>('node:readline');
+    createInterfaceMock.mockImplementation(readline.createInterface);
+    const { promptInput } = await import('./promptInput');
+    const controller = new AbortController();
+
+    const pending = promptInput('Approve? [y/N] ', { signal: controller.signal });
+    await vi.waitFor(() => expect(written).toContain('Approve? [y/N] '));
+    settle(input, controller);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(written.endsWith('\n')).toBe(true);
+
+    written = '';
+    const answered = promptInput('Again? [y/N] ');
+    await vi.waitFor(() => expect(written).toContain('Again? [y/N] '));
+    input.write('y\r');
+    await expect(answered).resolves.toBe('y');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(written.endsWith('\n')).toBe(true);
+    expect(written.endsWith('\n\n')).toBe(false);
+    input.destroy();
+    output.destroy();
+  });
+
   it('adapts arrow and Escape keypresses through the same readline prompt lifecycle', async () => {
     const input = Object.assign(new EventEmitter(), { isTTY: true, label: 'stdin' });
     stdinRef.value = input as unknown as NodeJS.ReadStream;

@@ -16,6 +16,7 @@ import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedAction
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
 import { AgentRuntimeJsonValueV1Schema } from '../runtime/agentSessionV1.js';
 import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
+import { DeviceLabelSchema } from '../auth/deviceLabel.js';
 import { InputPathSchema } from '../inputs/inputPredicates.js';
 import { PluginActionConfirmationInputFieldV2Schema } from '../plugins/actions/v2.js';
 import { ApprovalAutomaticChecksV1Schema, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
@@ -51,6 +52,8 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   requestedSurface: z.string().check(z.minLength(1), maxCodeUnits(TARGET_ACTION_APPROVAL_LIMITS_V1.surfaceUtf16Units)),
   qualifiedActionId: z.string().check(maxCodeUnits(TARGET_ACTION_APPROVAL_LIMITS_V1.idUtf16Units), z.regex(/^[a-z0-9][a-z0-9._-]*\/actions\/[a-z0-9][a-z0-9/-]*$/)),
   input: AgentRuntimeJsonValueV1Schema, accountId: z.optional(boundedId), resourceId: z.optional(boundedId),
+  /** The App this effect runs in: its live connection and the device name it gave Home. Absent when the Action runs in no App. */
+  answeringApp: z.optional(z.strictObject({ id: boundedId, deviceLabel: DeviceLabelSchema })),
   /** Absent on older development requests, which remain readable but cannot disclose their input safely. */
   secretInputPaths: z.optional(z.array(InputPathSchema)),
   secretInputLabels: z.optional(z.record(InputPathSchema, z.string())),

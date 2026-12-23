@@ -234,6 +234,57 @@ const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessi
 await prepareSessionDraftPersistenceStorage();
 
 describe('useCreateNewSession (embedded new chat)', () => {
+  it('carries the composer Role through ordinary Session submission', async () => {
+    const { useCreateNewSession, storageState } = await setupHarness();
+    const { buildNewSessionAuthoringDraftFromTempData } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+    const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
+    const authoringDraft = {
+      ...buildNewSessionAuthoringDraftFromTempData({ prompt: 'Review the document', directory: '/tmp', agentType: 'codex' }),
+      authoredAgentChoice: { kind: 'role' as const, roleId: 'reviewer' },
+    };
+    const params = createRetryParams(storageState.settings, { authoringDraft });
+    const executeSpawnAction = vi.fn(async (_input: SessionSpawnNewInputV2) => ({
+      ok: true as const, result: { type: 'error' as const, code: 'machine_offline' as const, retryable: true },
+    }));
+    const host = { ...await embeddedHost({ onCreate: vi.fn(), onHandedOff: vi.fn() }), executeSpawnAction };
+    const hook = await renderHook(() => useCreateNewSession(params), {
+      wrapper: ({ children }: React.PropsWithChildren) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }),
+    });
+    try {
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      expect(executeSpawnAction.mock.calls[0]?.[0]).toMatchObject({ roleId: 'reviewer' });
+    } finally { await hook.unmount(); }
+  });
+
+  it('does not send remembered choices over the selected Work Preset', async () => {
+    const { useCreateNewSession, storageState, modalAlertSpy } = await setupHarness();
+    const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+    const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
+    const selectedProfileId = 'builtin:work';
+    const authoringDraft = buildNewSessionAuthoringDraftFromResolvedInputs({
+      directory: '/tmp', prompt: 'Summarize the document', connectedServices: null, profileId: selectedProfileId,
+    });
+    const params = createRetryParams(storageState.settings, {
+      useProfiles: true, selectedProfileId, authoringDraft, directoryKind: 'managed', inheritsPresetDirectory: true,
+      transcriptStorage: 'persisted', promptStore: createNewSessionPromptStore('Summarize the document'),
+    });
+    const executeSpawnAction = vi.fn(async (_input: SessionSpawnNewInputV2) => ({
+      ok: true as const, result: { type: 'error' as const, code: 'machine_offline' as const, retryable: true },
+    }));
+    const host = { ...await embeddedHost({ onCreate: vi.fn(), onHandedOff: vi.fn() }), executeSpawnAction };
+    const hook = await renderHook(() => useCreateNewSession(params), {
+      wrapper: ({ children }: React.PropsWithChildren) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }),
+    });
+    try {
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      const input = executeSpawnAction.mock.calls[0]?.[0];
+      expect(input, String(modalAlertSpy.mock.lastCall?.[1] ?? '')).toBeDefined();
+      expect(input?.profileId).toBe(selectedProfileId);
+      expect({ agent: input?.agentTarget, permission: input?.permissionMode, directory: input?.directory,
+        storage: input?.transcriptStorage }).toEqual({ agent: undefined, permission: undefined, directory: undefined, storage: undefined });
+    } finally { await hook.unmount(); }
+  });
+
   it('keeps a pinned record attached to the ordinary spawn request', async () => {
     const { useCreateNewSession, storageState } = await setupHarness();
     const params = createRetryParams(storageState.settings, { directoryKind: 'managed' });
@@ -256,6 +307,29 @@ describe('useCreateNewSession (embedded new chat)', () => {
     await act(async () => { await hook.getCurrent().handleCreateSession(); });
     expect(SessionSpawnNewInputV2Schema.parse(executeSpawnAction.mock.calls[0]?.[0])).toMatchObject({ recordAssociationKey });
     await hook.unmount();
+  });
+
+  it('keeps the Side Chat draft and exposes the typed refusal to the composer without an alert', async () => {
+    const { useCreateNewSession, storageState, modalAlertSpy } = await setupHarness();
+    const promptStore = createNewSessionPromptStore('Summarize the document');
+    const params = createRetryParams(storageState.settings, { directoryKind: 'managed', agentType: 'claude', promptStore });
+    const onHandedOff = vi.fn();
+    const host: NewSessionEmbeddedHost = {
+      ...await embeddedHost({ onCreate: vi.fn(), onHandedOff }),
+      kind: 'sideChat',
+      executeSpawnAction: async () => ({ ok: true, result: { type: 'error', code: 'agent_signed_out', agentId: 'claude', retryable: false } }),
+    };
+    const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
+    const hook = await renderHook(() => useCreateNewSession(params), {
+      wrapper: ({ children }: React.PropsWithChildren) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }),
+    });
+    try {
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      expect(hook.getCurrent()).toMatchObject({ agentLaunchRefusal: { code: 'agent_signed_out', agentId: 'claude' } });
+      expect(promptStore.getPrompt()).toBe('Summarize the document');
+      expect(modalAlertSpy).not.toHaveBeenCalled();
+      expect(onHandedOff).not.toHaveBeenCalled();
+    } finally { await hook.unmount(); }
   });
 
   it('keeps a CLI setup failure informational when the host presents the chat in place', async () => {

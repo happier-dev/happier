@@ -4,6 +4,7 @@
  * Cross-plugin contribution authoring lives on the sibling `/contributions`
  * entrypoint so the two public owners remain disjoint.
  */
+export { DesignLintResultV1Schema } from './designLintReport.js';
 export { HostedDataViewDeliveryBindingV1ProtocolSchema, HostedDataViewPublishInputV1ProtocolSchema } from './hostedDataViews.js';
 export {
     GITHUB_CHANNEL_ACTION_IDS,
@@ -192,7 +193,7 @@ export { DeploymentDataParentBranchRefV1ProtocolSchema, DeploymentDataPreviewPar
 export { ProtocolLaunchProfileIdV2Schema } from './launchProfileId.js';
 /** Canonical Approval Profile references for feature Action and configuration schemas. */
 export { ApprovalProfileIdV1ProtocolSchema } from './actionApproval.js';
-export { ProtocolLaunchProfilePlacementPreferenceV1Schema, ProtocolLaunchProfileCheckoutPreferenceV1Schema, resolveLaunchProfilePlacementDirectoryIntentV1, type LaunchProfilePlacementPreferenceV1, type LaunchProfileCheckoutPreferenceV1, type SessionDirectoryIntentV1 } from './launchProfilePreferences.js';
+export { ProtocolLaunchProfilePlacementPreferenceV1Schema, ProtocolLaunchProfileCheckoutPreferenceV1Schema, resolveLaunchProfilePlacementDirectoryIntentV1, SESSION_PRESET_BODY_VERSION, type LaunchProfilePlacementPreferenceV1, type LaunchProfileCheckoutPreferenceV1, type SessionDirectoryIntentV1 } from './launchProfilePreferences.js';
 /** Canonical policy deferral for feature protocols forwarding host Action results. */
 export { ProtocolActionApprovalRequestCreatedResultSchema } from './actionApproval.js';
 export { ProtocolAutomationTriggerRevisionV1Schema } from './automationTriggerIdentity.js';
@@ -244,13 +245,20 @@ export {
     areDeploymentSourceLabelsEqualV1,
     deploymentRevisionShortLabelV1,
     readDeploymentFailureRecoveryV1,
+    classifyAcceptedDeploymentObservationFailureV1,
     formatSharedSavedSecretRefV1,
     parseSavedSecretRefV1,
     ProtocolDeploymentDeploySemanticInputV1Schema,
     ProtocolDeploymentCorrelationV1Schema,
     ProtocolDeploymentVariableBindingV1Schema,
     ProtocolDeploymentSecretBindingSourceV1Schema,
+    ProtocolDeploymentEnvironmentContentStoredReadV1Schema,
+    ProtocolDeploymentEnvironmentV1Schema,
+    ProtocolDeploymentV1Schema,
     readDeploymentArtifactJsonBodyV1,
+    readDeploymentDomainArtifactV1,
+    readDeploymentEnvironmentArtifactHeaderV1,
+    readDeploymentEnvironmentArtifactV1,
     readDeploymentReceiptArtifactV1,
     readDeploymentTargetLinkArtifactV1,
     readDeploymentDomainServingUrlV1,
@@ -258,13 +266,20 @@ export {
     type DeploymentAppMachineAssociationV1,
     type PublicTelemetryCollectorDomainInputV1,
     type PublicTelemetryCollectorDomainResultV1,
+    DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1,
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
 } from './deployment.js';
 export type {
     DeploymentPreviewProvenanceV1,
     DeploymentContentV1,
+    DeploymentDomainContentV1,
+    DeploymentEnvironmentContentV1,
+    DeploymentEnvironmentV1,
+    DeploymentV1,
     DeploymentReceiptFailureV1,
+    AcceptedDeploymentObservationFailureDispositionV1,
+    AcceptedDeploymentObservationFailureInputV1,
     DeploymentDeploySemanticInputV1,
     DeploymentCorrelationV1,
     EnvironmentVariableBindingV1,
@@ -274,10 +289,15 @@ export type {
     DeploymentArtifactReadFailureV1,
     OpenedDeploymentArtifactV1,
 } from './deployment.js';
-export { ProtocolDeploymentReceiptOperationV1Schema, ProtocolDeploymentEnvironmentHeaderV1Schema, ProtocolDeploymentReceiptHeaderV1Schema } from './deploymentHeaders.js';
-export type { DeploymentEnvironmentHeaderV1, DeploymentReceiptHeaderV1 } from './deploymentHeaders.js';
+export { ProtocolDeploymentDomainHeaderV1Schema, ProtocolDeploymentEnvironmentCapabilitiesV1Schema, ProtocolDeploymentEnvironmentHeaderV1Schema,
+    ProtocolDeploymentReceiptOperationV1Schema, ProtocolDeploymentReceiptHeaderV1Schema, ProtocolDeploymentStateV1Schema,
+    ProtocolDeploymentTargetLinkHeaderV1Schema } from './deploymentHeaders.js';
+export type { DeploymentDomainHeaderV1, DeploymentEnvironmentHeaderV1, DeploymentReceiptHeaderV1,
+    DeploymentStateV1, DeploymentTargetLinkHeaderV1 } from './deploymentHeaders.js';
+export { ProtocolDeploymentTargetLinkV1Schema, ProtocolDeploymentTargetV1Schema,
+    type DeploymentTargetLinkV1, type DeploymentTargetV1 } from './deploymentTargetContracts.js';
 export type { ProtocolNoticeArtifactV1, ProtocolOwnedNoticeV1 } from './accountNotice.js';
-export { readOwnedNoticeArtifactV1 } from './accountNotice.js';
+export { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readOwnedAccountNoticeHeaderV1, readOwnedNoticeArtifactV1 } from './accountNotice.js';
 export { ProtocolServiceHealthNoticeSourceV1Schema, ProtocolServiceHealthNoticePageV1Schema } from './accountNotice.js';
 export { ProtocolServiceHealthNoticeMachineV1Schema, ProtocolDeploymentEnvironmentGetResultV1Schema } from './accountNotice.js';
 export type { ServiceHealthNoticeSourceV1, ServiceHealthNoticePageV1, ServiceHealthNoticeMachineV1 } from './accountNotice.js';
@@ -309,7 +329,11 @@ export { DeploymentTargetPreparationBaseV1ProtocolSchema } from '../deploymentTa
 
 export { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, WorkflowMetricSeriesResultV1ProtocolSchema } from './workflowMetricSeries.js';
 export { HAPPIER_CLOUD_TERMS_VERSION } from './hostedTerms.js';
-export { GROWTH_INDEXNOW_KEY_PATTERN, growthGscRowV1Schema, growthPlacementHasCloudHistory, growthRowKindSchema, growthRowSchema } from './growth.js';
-export type { GrowthGscRowV1, GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult, GrowthRow } from './growth.js';
-export type { GrowthIndexNowHostReceipt, GrowthIndexNowResult } from './growth.js';
+export {
+    GROWTH_INDEXNOW_KEY_PATTERN, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,
+    growthGscWindowEndingAt, growthGscWindowV1Schema, growthPlacementHasCloudHistory,
+    growthRowKindSchema, growthRowSchema, previousGrowthGscWindow,
+} from './growth.js';
+export type { GrowthGscRowV1, GrowthGscWindow, GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult, GrowthRow } from './growth.js';
+export type { GrowthIndexNowHostReceipt, GrowthIndexNowResult, GrowthSpeedInput, GrowthSpeedResult } from './growth.js';
 export { CloudSavedEnvironmentListV1Schema, CloudSavedEnvironmentV1Schema, type CloudSavedEnvironmentV1 } from './cloudSavedEnvironment.js';

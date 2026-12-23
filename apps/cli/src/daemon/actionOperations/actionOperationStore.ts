@@ -1,5 +1,6 @@
 import { isSetupUserServiceRestartAction } from './projectOpenReceiptPersistence';
 import type { BackupOutcomeEventV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { canAdvanceActionOperationSnapshotV1, canResumeDeploymentTeardownOperationV1, ActionOperationFailureV1ReadSchema,
   ActionOperationSnapshotV1Schema, projectActionOperationListSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type {
@@ -20,9 +21,10 @@ import type { LiveWorkCategoryV1, LiveWorkItemV1, LiveWorkInventoryV1, LiveWorkL
 import { isDeepStrictEqual } from 'node:util';
 import { ActionOperationCredentialUseV1Schema, isActionOutcomeUnknownErrorCodeV1, type ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentTargetLinkProvisionedResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentBackupActionInputSchemasV1, type DeploymentBackupActionInputV1, type DeploymentBackupTargetV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
-import { DeploymentBackupRestoreInputV1Schema, type DeploymentBackupRestoreInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
-import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, isDeploymentBackupActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentBackupActionInputSchemasV1, DeploymentBackupPruneResultV1Schema, DeploymentBackupRunReceiptSchema, DeploymentBackupVerifyReceiptSchema, type DeploymentBackupActionInputV1, type DeploymentBackupTargetV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { DeploymentBackupRestoreInputV1Schema, DeploymentBackupRestoreResultV1Schema, DeploymentRestoreStepV1Schema, type DeploymentBackupRestoreInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1, isDeploymentBackupActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import type { InstalledBackupOutcomeEventV1, InstalledBackupOutcomeSlotV1 } from '@happier-dev/protocol/deployments/installedBackupOutcomesV1';
 import { ProjectOpenReceiptPersistenceError, resolveActionOperationReceiptKind,
   type ProjectOpenReceiptPersistence, type RetainedProjectOpenReceipt } from './projectOpenReceiptPersistence';
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
@@ -91,6 +93,8 @@ type CreateActionOperationInput = Readonly<{
   deploymentChildIdentity?: string;
   deploymentTokenOrigin?: DeploymentTokenOperationOrigin;
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
+  /** Existing admitted root, retained in host memory only for terminal publication. */
+  requesterOperationAuthorization?: ExternalActionExecutionAuthorizationV1;
 }>;
 
 type ListActionOperationsInput = ActionOperationQueryScope & Readonly<{
@@ -147,7 +151,10 @@ export function createActionOperationStore(options?: Readonly<{
   settledRetentionLimit?: number;
   settledRetentionMs?: number;
   onSnapshot?: (snapshot: ActionOperationSnapshotV1) => void;
-  onBackupOutcome?: (outcome: BackupOutcomeEventV1, scope: ActionOperationScope) => void;
+  onBackupOutcome?: (outcome: BackupOutcomeEventV1, scope: ActionOperationScope,
+    authorization?: ExternalActionExecutionAuthorizationV1) => void;
+  onInstalledBackupOutcome?: (outcome: InstalledBackupOutcomeEventV1,
+    owner: Readonly<{ environmentOwnerAccountId: string }>, scope: ActionOperationScope) => void;
   /** Undefined is an in-memory host; null means the installed host could not open its receipts. */
   projectOpenReceiptPersistence?: ProjectOpenReceiptPersistence | null;
 }>) {
@@ -167,6 +174,8 @@ export function createActionOperationStore(options?: Readonly<{
   const invocationMetadata = new Map<string, RetainedInvocationInput & Readonly<{ deploymentChildIdentity?: string;
     deploymentTokenOrigin?: DeploymentTokenOperationOrigin; requesterWorkAttributionV1?: RequesterWorkAttributionV1;
     backupInput?: DeploymentBackupOperation['input']; backupTargetKey?: string; retainedTeardown?: RetainedTeardownExecution;
+    requesterOperationAuthorization?: ExternalActionExecutionAuthorizationV1;
+    environmentOwnerAccountId?: string;
     creationContinuationResult?: ManagedCreationContinuationResult;
     setupRestartResult?: RetainedProjectOpenReceipt['setupRestartResult'];
     setupRestartRuntimeId?: string;
@@ -236,11 +245,139 @@ export function createActionOperationStore(options?: Readonly<{
       occurredAt: snapshot.settledAt, errorCode: snapshot.error?.errorCode ?? null };
   };
 
+  const readSafeStep = (result: unknown): string | undefined => {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return undefined;
+    if ('step' in result && typeof result.step === 'string' && result.step.length > 0) return result.step;
+    if ('steps' in result && Array.isArray(result.steps)) {
+      for (let index = result.steps.length - 1; index >= 0; index -= 1) {
+        const parsed = DeploymentRestoreStepV1Schema.safeParse(result.steps[index]);
+        if (parsed.success && (parsed.data.status === 'failed' || parsed.data.status === 'running')) {
+          return parsed.data.id;
+        }
+      }
+    }
+    return undefined;
+  };
+
+  const projectInstalledBackupOutcome = (snapshot: ActionOperationSnapshotV1): InstalledBackupOutcomeEventV1 | null => {
+    const backup = invocationMetadata.get(snapshot.operationId)?.backupInput;
+    if (!backup || !isTerminal(snapshot) || snapshot.settledAt === undefined) return null;
+    const errorCode = snapshot.error?.errorCode;
+    const step = readSafeStep(snapshot.result);
+    const terminalStatus = (succeededStatus: InstalledBackupOutcomeSlotV1['status']): InstalledBackupOutcomeSlotV1['status'] => {
+      if (snapshot.state === 'succeeded') return succeededStatus;
+      if (snapshot.state === 'cancelled') return 'cancelled';
+      return isActionOutcomeUnknownErrorCodeV1(errorCode) ? 'unknown' : 'failed';
+    };
+
+    if (snapshot.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 && 'configRevision' in backup) {
+      const receipt = snapshot.state === 'succeeded' ? DeploymentBackupRunReceiptSchema.safeParse(snapshot.result) : null;
+      const validReceipt = Boolean(receipt?.success && receipt.data.operationId === snapshot.operationId);
+      return {
+        serverId: backup.serverId,
+        environmentId: backup.environmentId,
+        slot: 'run',
+        outcome: {
+          operationId: snapshot.operationId,
+          completedAt: snapshot.settledAt,
+          status: terminalStatus(validReceipt ? 'succeeded' : 'unknown'),
+          configRevision: backup.configRevision,
+          ...(errorCode ? { code: errorCode } : {}),
+          ...(step ? { step } : {}),
+        },
+      };
+    }
+
+    if (snapshot.actionId === DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1 && 'configRevision' in backup && 'level' in backup) {
+      const receipt = snapshot.state === 'succeeded' ? DeploymentBackupVerifyReceiptSchema.safeParse(snapshot.result) : null;
+      const validReceipt = Boolean(receipt?.success && receipt.data.verified === true
+        && receipt.data.operationId === snapshot.operationId
+        && receipt.data.configRevision === backup.configRevision);
+      return {
+        serverId: backup.serverId,
+        environmentId: backup.environmentId,
+        slot: 'verify',
+        outcome: {
+          operationId: snapshot.operationId,
+          completedAt: snapshot.settledAt,
+          status: terminalStatus(validReceipt ? 'succeeded' : 'unknown'),
+          configRevision: backup.configRevision,
+          level: backup.level,
+          ...(errorCode ? { code: errorCode } : {}),
+          ...(step ? { step } : {}),
+        },
+      };
+    }
+
+    if (snapshot.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1 && 'configRevision' in backup) {
+      const receipt = snapshot.state === 'succeeded' ? DeploymentBackupPruneResultV1Schema.safeParse(snapshot.result) : null;
+      const validReceipt = Boolean(receipt?.success && receipt.data.environmentId === backup.environmentId
+        && receipt.data.configRevision === backup.configRevision);
+      return {
+        serverId: backup.serverId,
+        environmentId: backup.environmentId,
+        slot: 'prune',
+        outcome: {
+          operationId: snapshot.operationId,
+          completedAt: snapshot.settledAt,
+          status: terminalStatus(validReceipt ? 'succeeded' : 'unknown'),
+          configRevision: backup.configRevision,
+          ...(errorCode ? { code: errorCode } : {}),
+          ...(step ? { step } : {}),
+        },
+      };
+    }
+
+    if (snapshot.actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 && 'mode' in backup) {
+      if (backup.mode === 'prepare') return null;
+      const receipt = snapshot.state === 'succeeded' ? DeploymentBackupRestoreResultV1Schema.safeParse(snapshot.result) : null;
+      if (receipt?.success && receipt.data.kind === 'prepared') return null;
+      const restoreResult = receipt?.success ? receipt.data : undefined;
+      const status: InstalledBackupOutcomeSlotV1['status'] = snapshot.state === 'succeeded'
+        ? restoreResult?.kind === 'restored' && restoreResult.verified === true
+          ? 'succeeded'
+          : !restoreResult || restoreResult.kind === 'outcome_unknown'
+            ? 'unknown'
+            : 'failed'
+        : terminalStatus('failed');
+      const restoreCode = errorCode
+        ?? (restoreResult?.kind === 'restored' && restoreResult.verified === false ? restoreResult.integrity.reason : undefined);
+      return {
+        serverId: backup.serverId,
+        environmentId: backup.environmentId,
+        slot: 'restore',
+        outcome: {
+          operationId: snapshot.operationId,
+          completedAt: snapshot.settledAt,
+          status,
+          expectedRevision: backup.expectedRevision,
+          ...(restoreResult ? { restoreResultKind: restoreResult.kind, verified: restoreResult.verified } : {}),
+          ...(restoreCode ? { code: restoreCode } : {}),
+          ...(step ? { step } : {}),
+        },
+      };
+    }
+
+    return null;
+  };
+
   const emitBackupOutcome = (snapshot: ActionOperationSnapshotV1, previous?: ActionOperationSnapshotV1): void => {
     if (!previous || isTerminal(previous)) return;
     const outcome = projectBackupOutcome(snapshot);
     if (outcome) {
-      try { options?.onBackupOutcome?.(outcome, snapshot.scope); }
+      const metadata = invocationMetadata.get(snapshot.operationId);
+      const authorization = metadata?.requesterOperationAuthorization;
+      if (metadata && authorization) {
+        const { requesterOperationAuthorization: _authorization, ...settledMetadata } = metadata;
+        invocationMetadata.set(snapshot.operationId, settledMetadata);
+      }
+      try { options?.onBackupOutcome?.(outcome, snapshot.scope, authorization); }
+      catch { /* Observation cannot change the retained backup result. */ }
+    }
+    const installedOutcome = projectInstalledBackupOutcome(snapshot);
+    const environmentOwnerAccountId = invocationMetadata.get(snapshot.operationId)?.environmentOwnerAccountId;
+    if (installedOutcome && environmentOwnerAccountId) {
+      try { options?.onInstalledBackupOutcome?.(installedOutcome, { environmentOwnerAccountId }, snapshot.scope); }
       catch { /* Observation cannot change the retained backup result. */ }
     }
   };
@@ -560,9 +697,20 @@ export function createActionOperationStore(options?: Readonly<{
         cancellation: input.cancellation,
         ...(input.domainRef ? { domainRef: input.domainRef } : {}),
       });
+      const authorization = input.requesterOperationAuthorization;
+      const authorizationMatchesInvocation = Boolean(authorization
+        && authorization.binding.accountId === input.scope.accountId
+        && authorization.binding.machineId === input.scope.machineId
+        && authorization.binding.requestId === input.requestId);
+      const publicationAuthorization = input.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 && authorizationMatchesInvocation
+        ? authorization : undefined;
+      const environmentOwnerAccountId = isDeploymentBackupEvidenceActionIdV1(input.actionId) && authorizationMatchesInvocation
+        ? authorization?.binding.deploymentEnvironmentOwnerAccountId : undefined;
       snapshots.set(input.operationId, snapshot);
       retainInvocation(snapshot, { inputIdentity: input.inputIdentity,
         ...(input.preparedInput !== undefined ? { preparedInput: input.preparedInput } : {}),
+        ...(publicationAuthorization ? { requesterOperationAuthorization: publicationAuthorization } : {}),
+        ...(environmentOwnerAccountId ? { environmentOwnerAccountId } : {}),
         ...(input.deploymentChildIdentity ? { deploymentChildIdentity: input.deploymentChildIdentity } : {}),
         ...(input.deploymentTokenOrigin ? { deploymentTokenOrigin: Object.freeze({ ...input.deploymentTokenOrigin }) } : {}),
         ...(attribution ? { requesterWorkAttributionV1: attribution } : {}) });
@@ -623,6 +771,13 @@ export function createActionOperationStore(options?: Readonly<{
     },
 
     /** The running owner's prepared operand; the admitted intent identity is unchanged. */
+    updateRequesterOperationAuthorization(operationId: string, authorization: ExternalActionExecutionAuthorizationV1): void {
+      const metadata = invocationMetadata.get(operationId);
+      // Creation already bound this private facet to the admitted backup invocation.
+      // Operation retention changes its lifetime, never its signed identity.
+      if (metadata?.requesterOperationAuthorization) invocationMetadata.set(operationId,
+        { ...metadata, requesterOperationAuthorization: authorization });
+    },
     retainPreparedInput(operationId: string, preparedInput: string): void {
       const current = snapshots.get(operationId), metadata = invocationMetadata.get(operationId);
       if (current && !isTerminal(current) && metadata) retainInvocation(current, { ...metadata, preparedInput });

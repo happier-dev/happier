@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { markPointerTooltipShown, useTooltipTiming } from './tooltipTiming';
+import { markPointerTooltipShown, usePointerTooltipShown, useTooltipTiming } from './tooltipTiming';
 import { useKeyboardShortcutHintsShown } from '@/keyboard/shortcutLabels';
 
 type TooltipComponent = typeof import('./AnchoredTooltip').default;
@@ -24,6 +24,7 @@ export function DeferredAnchoredTooltip({ hovered = true, focused = false, immed
 function LoadedAnchoredTooltip({ activationKey, hovered, ...tooltipProps }: Omit<DeferredAnchoredTooltipProps, 'focused' | 'immediate'>) {
     // The held keys are the help while they show; only a mounted tooltip subscribes to that fact.
     const heldHintsShown = useKeyboardShortcutHintsShown();
+    const pointerTooltipShown = usePointerTooltipShown();
     const [Component, setComponent] = React.useState<TooltipComponent | null>(null);
     React.useEffect(() => {
         if (Component) return;
@@ -35,7 +36,9 @@ function LoadedAnchoredTooltip({ activationKey, hovered, ...tooltipProps }: Omit
         return () => { active = false; };
     }, [activationKey, Component]);
     React.useEffect(() => {
-        if (Component && !heldHintsShown && hovered) markPointerTooltipShown();
+        if (Component && !heldHintsShown && hovered) return markPointerTooltipShown();
+        return undefined;
     }, [Component, heldHintsShown, hovered]);
-    return Component && !heldHintsShown ? <Component {...tooltipProps} /> : null;
+    // Keyboard focus keeps its help only while no pointer tooltip is presented elsewhere.
+    return Component && !heldHintsShown && (hovered || !pointerTooltipShown) ? <Component {...tooltipProps} /> : null;
 }

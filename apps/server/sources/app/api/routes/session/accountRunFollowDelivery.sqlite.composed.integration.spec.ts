@@ -220,7 +220,7 @@ describe('Account Run Follow source to personal delivery (SQLite + HTTP)', () =>
             homeId: 'srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', accountId: account.id, sessionId: parent.id,
             machineId: machine.id, installationId: machine.installationId!,
         } } });
-        const run = await db.automationRun.create({ data: { accountId: account.id, originKind: 'direct', automationId: null,
+        const run = await db.automationRun.create({ data: { accountId: account.id, linkedAccountId: account.id, originKind: 'direct', automationId: null,
             causeKind: null, causeOccurredAt: null, workflowAcceptedSnapshotEnvelope: '{}', state: 'running',
             workflowCustodyState: 'pending', revision: 1, scheduledAt: new Date(), dueAt: new Date() } });
         let terminal = false;

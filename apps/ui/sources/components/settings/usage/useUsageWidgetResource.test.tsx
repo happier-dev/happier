@@ -18,7 +18,7 @@ import { resolveUsagePageAccountingReads } from '@happier-dev/protocol/usage/res
 import { createUsageWidgetPresets, USAGE_WIDGET_PRESET_IDS, USAGE_BUILTIN_WIDGET_IDS_V1, flattenWidgetLayoutWidgetsV1, WidgetLayoutItemsV1Schema, readBuiltinWidgetDescriptorV1, resolveConfiguredWidgetInputs } from '@happier-dev/protocol/widgets';
 import { applyUsageSocketUpdate } from '@/sync/engine/socket/usageUpdates';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
-import { useUsageWidgetResource, useUsageWidgetBodyModel, type UsageWidgetResource, type UsageWidgetBodyModel } from './useUsageWidgetResource';
+import { useUsageWidgetResource, useUsageWidgetBodyModel, useUsageWidgetQuerySliceSelection, type UsageWidgetResource, type UsageWidgetBodyModel } from './useUsageWidgetResource';
 import type { UsageWidgetQueryPlan } from './usageWidgetQueries';
 import { usageAgentTitle, useUsageAnalyticsView, describeUsagePagePendingSources } from './widgets/usageBodyKit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -37,13 +37,13 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { useOptionalCurrentUiContextReader, type CurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
-import { CurrentUiContextCommandsProvider, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { CurrentUiContextCommandsProvider } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { useUsageWidgetPageContext, usePublishUsageWidgetPageContext } from './useUsageWidgetPageContext';
 import { getUsagePeriodDefinition } from '@/sync/api/account/usagePeriods';
 import { t } from '@/text';
 import { useUsageWidgetPageFilters } from './useUsageWidgetPageFilters';
-import { UsageDrillProvider, usageDrillFromPageFilters } from './usageDrill';
+import { UsageDrillProvider, useUsagePageDrill, useUsageDrill } from './usageDrill';
 import { UsageDailyWidget } from './widgets/UsageDailyWidget';
 import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 
@@ -244,10 +244,9 @@ describe('Usage widget shared Resource selection', () => {
             })));
             const published = usePublishUsageWidgetPageContext({ authority, page, costBasisOptions: [],
                 filterCommands: commands, retryRead: model.error ? async context => (await model.refresh(context))! : undefined });
-            const admitted = filters.map(filter => ({ ...filter,
-                select: (id: string, context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => published.selectFilter(filter.field, id, context, invocation) }));
+            const drill = useUsagePageDrill(filters, published.selectFilter);
             mounted.reader = useOptionalCurrentUiContextReader();
-            return <>{published.publication}{model.slice ? <UsageDrillProvider value={usageDrillFromPageFilters(admitted)}>
+            return <>{published.publication}{model.slice ? <UsageDrillProvider value={drill}>
                 <UsageDailyWidget id="usage_daily" query={selectedQuery} slice={model.slice} model={model}
                     serverId={home!.homes.a!.id} testID="held-origin" />
             </UsageDrillProvider> : null}</>;
@@ -437,9 +436,24 @@ describe('Usage widget shared Resource selection', () => {
         const authority = captureActiveServerAccountScopeLifetime();
         const query = normalizeUsageQuery({ period: { relative: '7days' }, includeSessionEvidence: false, includeWorkEvidence: false });
         let filters: ReturnType<typeof useUsageWidgetPageFilters>;
+        let drillRenders = 0;
+        function DrillProbe() {
+            const drill = useUsageDrill(query);
+            expect(drill.available('agents')).toBe(true);
+            drillRenders += 1;
+            return null;
+        }
+        const probe = <DrillProbe />;
         function Observe(props: Readonly<{ page: ReturnType<typeof useUsageWidgetPageContext> }>) {
             filters = useUsageWidgetPageFilters(props.page, [], false, home!.homes.a!.id);
-            return null;
+            const commands = filters.flatMap(filter => filter.options.map(option => ({
+                field: filter.field, id: option.id, title: option.label,
+                invoke: (context?: ActionExecutorContext) => filter.select(option.id, context),
+            })));
+            const published = usePublishUsageWidgetPageContext({ authority, page: props.page,
+                costBasisOptions: [], filterCommands: commands });
+            const drill = useUsagePageDrill(filters, published.selectFilter);
+            return <>{published.publication}<UsageDrillProvider value={drill}>{probe}</UsageDrillProvider></>;
         }
         function Page() {
             const page = useUsageWidgetPageContext({ authority,
@@ -449,7 +463,9 @@ describe('Usage widget shared Resource selection', () => {
                 <Observe page={page} />
             </UsageWidgetBatchProvider>;
         }
-        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><Page /></InjectedAuthProvider>);
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <CurrentUiContextCommandsProvider authority={authority}><Page /></CurrentUiContextCommandsProvider>
+        </InjectedAuthProvider>);
         const posts = () => home!.requests.filter(request => request.path === '/v2/usage/query');
         const fields = ['sources', 'agents', 'machines', 'projects'];
         try {
@@ -457,11 +473,14 @@ describe('Usage widget shared Resource selection', () => {
             expect(filters!.map(({ field, optionsPending }) => [field, optionsPending]))
                 .toEqual(fields.map(field => [field, true]));
             expect(filters!.find(filter => filter.field === 'projects')?.options).toHaveLength(1);
+            const readsBeforeAnswer = drillRenders;
+            expect(readsBeforeAnswer).toBeGreaterThan(0);
             gate.resolve();
             await expect.poll(() => filters!.map(({ field, optionsPending }) => [field, optionsPending]))
                 .toEqual(fields.map(field => [field, false]));
             expect(filters!.find(filter => filter.field === 'agents')?.options.slice(1).map(option => option.id))
                 .toEqual(outcome === 'with options' ? ['codex'] : []);
+            expect(drillRenders).toBe(readsBeforeAnswer);
         } finally {
             gate.resolve();
             await screen.unmount();
@@ -1325,7 +1344,7 @@ describe('Usage widget shared Resource selection', () => {
             expansionPublications, reopenRenders, reopenPublications, unchangedNewModels, changedNewModels: views.size - builtViews });
         await reopened.unmount();
     });
-    it('selects unchanged body semantics across the pending producer retry on seven-consumer reopen', async () => {
+    it('selects unchanged facts across the pending producer retry on seven-consumer reopen', async () => {
         let amount = 1;
         let nativePending = true;
         const credentials = await mountHome(request => request.path === '/v2/usage/query'
@@ -1341,21 +1360,33 @@ describe('Usage widget shared Resource selection', () => {
         const bodyIds = Array.from({ length: 7 }, (_, index) => `semantic-${index}`);
         const queryPlan: UsageWidgetQueryPlan = { ...plan(query), widgets: new Map(bodyIds.map(id =>
             [id, plan(query).widgets.get('first')!] as const)) };
-        const models = new Map<string, UsageWidgetBodyModel>();
+        const rows = [queryPlan.widgets.get(bodyIds[0]!)!];
+        type Slice = UsageWidgetBodyModel['slice'];
+        const selected = new Map<string, Readonly<{ slice: Slice; pending: boolean }>>();
         const views = new Set<NonNullable<ReturnType<typeof useUsageAnalyticsView>>>();
         const publications: string[] = [];
+        const freshness: UsageWidgetBodyModel['freshness'][] = [];
         let renders = 0;
         let resource: UsageWidgetResource | undefined;
-        function Projection({ model }: Readonly<{ model: UsageWidgetBodyModel }>) {
-            const view = useUsageAnalyticsView(model.slice!, query);
+        let model: UsageWidgetBodyModel | undefined;
+        const select = (slice: Slice, pending: boolean) => ({ slice, pending });
+        const equal = (left: ReturnType<typeof select>, right: ReturnType<typeof select>) =>
+            left.slice === right.slice && left.pending === right.pending;
+        function Projection({ slice }: Readonly<{ slice: NonNullable<Slice> }>) {
+            const view = useUsageAnalyticsView(slice, query);
             if (view) views.add(view);
-            return <>{model.slice?.accounting?.totals.cost.reportedUsd}</>;
+            return <>{slice.accounting?.totals.cost.reportedUsd}</>;
         }
         function Consumer({ id }: Readonly<{ id: string }>) {
-            const model = useUsageWidgetBodyModel(resource!, id);
-            models.set(id, model);
+            const facts = useUsageWidgetQuerySliceSelection(resource!, id, rows, select, equal);
+            selected.set(id, facts);
             renders++;
-            return model.slice ? <Projection model={model} /> : null;
+            return facts.slice ? <Projection slice={facts.slice} /> : null;
+        }
+        function ObserveModel() {
+            model = useUsageWidgetBodyModel(resource!, bodyIds[0]!);
+            freshness.push(model.freshness);
+            return null;
         }
         function Page() {
             resource = useUsageWidgetResource({ credentials, enabled: true, plan: queryPlan });
@@ -1364,21 +1395,17 @@ describe('Usage widget shared Resource selection', () => {
                 const snapshot = entry.getSnapshot();
                 publications.push(`${snapshot.pending}:${snapshot.freshness}`);
             }, false), [entry]);
-            return <>{bodyIds.map(id => <Consumer key={id} id={id} />)}</>;
+            return <><ObserveModel />{bodyIds.map(id => <Consumer key={id} id={id} />)}</>;
         }
-        const admitted = () => models.size === bodyIds.length && [...models.values()].every(model =>
-            model.slice?.accounting?.totals.cost.reportedUsd === amount);
+        const admitted = () => selected.size === bodyIds.length && [...selected.values()].every(facts =>
+            facts.slice?.accounting?.totals.cost.reportedUsd === amount);
         const screen = await renderScreen(<Page />);
         await expect.poll(admitted).toBe(true);
         await expect.poll(() => resource!.entry!.getSnapshot().pending).toBe('idle');
         await flushHookEffects({ cycles: 20 });
-        const slice = models.get(bodyIds[0]!)!.slice;
-        for (const model of models.values()) {
-            expect(model.pending).toBe(true);
-            expect(model.refreshing).toBe(false);
-            expect(model.freshness).toBe('fresh');
-            expect(model.error).toBeNull();
-        }
+        const slice = selected.get(bodyIds[0]!)!.slice;
+        expect([...selected.values()].every(facts => facts.pending)).toBe(true);
+        expect(model).toMatchObject({ pending: true, refreshing: false, freshness: 'fresh', error: null });
         const builtViews = views.size;
         expect(builtViews).toBe(1);
         const posts = () => home!.requests.filter(request => request.path === '/v2/usage/query').length;
@@ -1386,27 +1413,29 @@ describe('Usage widget shared Resource selection', () => {
         await screen.unmount();
         const beforeRenders = renders;
         publications.length = 0;
+        freshness.length = 0;
         const reopened = await renderScreen(<Page />);
         await expect.poll(() => resource!.entry!.getSnapshot().pending).toBe('idle');
         await flushHookEffects({ cycles: 30 });
         const reopenRenders = renders - beforeRenders;
-        for (const model of models.values()) {
-            expect(model.slice).toBe(slice);
-            expect(model.pending).toBe(true);
-            expect(model.refreshing).toBe(false);
-            expect(model.freshness).toBe('fresh');
-            expect(model.error).toBeNull();
+        for (const facts of selected.values()) {
+            expect(facts.slice).toBe(slice);
+            expect(facts.pending).toBe(true);
         }
+        // A closed watch no longer confirms its retained bytes. The broad
+        // model reports re-admission while selected facts keep their identity.
+        expect(freshness[0]).toBe('stale');
+        expect(model).toMatchObject({ pending: true, refreshing: false, freshness: 'fresh', error: null });
         expect(posts()).toBe(beforePosts);
         expect(views.size).toBe(builtViews);
         console.info('usage-semantic-reopen-counts', { visibleBodies: bodyIds.length, reopenRenders,
-            publications, unchangedNewModels: views.size - builtViews, unchangedPosts: posts() - beforePosts });
-        expect(reopenRenders, 'unchanged model semantics render only the seven mandatory remounts').toBe(bodyIds.length);
+            publications, freshness, unchangedNewModels: views.size - builtViews, unchangedPosts: posts() - beforePosts });
+        expect(reopenRenders, 'unchanged selected facts render only the seven mandatory remounts').toBe(bodyIds.length);
         amount = 2;
         nativePending = false;
-        await act(async () => { await models.get(bodyIds[0]!)!.refresh(); });
+        await act(async () => { await model!.refresh(); });
         await expect.poll(admitted).toBe(true);
-        await expect.poll(() => [...models.values()].every(model => !model.pending)).toBe(true);
+        await expect.poll(() => [...selected.values()].every(facts => !facts.pending)).toBe(true);
         expect(views.size - builtViews, 'one accounting replacement reaches all consumers through one shared model').toBe(1);
         expect(reopened.getTextContent()).toContain('2');
         expect(posts()).toBeGreaterThan(beforePosts);

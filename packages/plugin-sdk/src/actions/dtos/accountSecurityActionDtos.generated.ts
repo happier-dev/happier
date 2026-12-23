@@ -9,6 +9,13 @@ import type { ActionDtoShape_0b10206b4e6337f1, ActionDtoShape_2626c11f3b672806, 
 export type AccountSecurityActionInputById = {
     readonly "account.encryption.automationTemplates.recover": ActionDtoShape_68e32215229391a8;
     readonly "account.encryption.historicalKey.forget": ActionDtoShape_68e32215229391a8;
+    readonly "account.identity.connect": {
+        provider: 'mtls';
+        intent: 'connect' | 'replace';
+    };
+    readonly "account.identity.disconnect": {
+        provider: 'mtls';
+    };
     readonly "account.security.get": {
         [x: string]: never;
     };
@@ -66,6 +73,10 @@ export type AccountSecurityActionInputById = {
     };
     readonly "account.terminals.approve": ActionDtoShape_68e32215229391a8;
     readonly "account.devices.approve": ActionDtoShape_68e32215229391a8;
+    readonly "account.password.request": {
+        v: 1;
+        operation: 'change' | 'enroll' | 'remove';
+    };
 };
 export type AccountSecurityActionResultById = {
     readonly "account.encryption.automationTemplates.recover": {
@@ -76,6 +87,12 @@ export type AccountSecurityActionResultById = {
     };
     readonly "account.encryption.historicalKey.forget": {
         status: 'cancelled' | 'forgotten' | 'nothing_retained';
+    };
+    readonly "account.identity.connect": {
+        connected: true;
+    };
+    readonly "account.identity.disconnect": {
+        success: true;
     };
     readonly "account.security.get": {
         v: 1;
@@ -102,5 +119,8 @@ export type AccountSecurityActionResultById = {
     };
     readonly "account.devices.approve": {
         approved: boolean;
+    };
+    readonly "account.password.request": {
+        status: 'enrolled' | 'removed' | 'updated' | 'verification_sent';
     };
 };

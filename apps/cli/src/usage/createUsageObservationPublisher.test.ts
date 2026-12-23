@@ -30,6 +30,22 @@ function createSocketHome(ack: unknown = { success: true, eventId: 'event-1', cr
 }
 
 describe('createUsageObservationPublisher', () => {
+    it('leaves finite Account Usage unmeasured when the Home rejects the new HTTP subject', async () => {
+        const home = createSocketHome();
+        const postJson = vi.fn(async ({ body }: { body: unknown }) => {
+            expect(UsageEventIngestRequestSchema.safeParse(body).success).toBe(false);
+            throw Object.assign(new Error('Invalid request'), { response: { status: 400 } });
+        });
+        const publisher = createUsageObservationPublisher({ token: 'requester-token', apiServerUrl: 'https://api.example.test',
+            postJson, emitUsageEvent: home.emitUsageEvent });
+        expect(await publisher.publishAccountRuntime({ externalKey: 'receipt-1', observation: nativeObservation }))
+            .toEqual({ status: 'unsupported' });
+        expect(await publisher.publishAccountRuntime({ externalKey: 'unmeasured', observation: {
+            ...nativeObservation, tokens: null,
+        } })).toEqual({ status: 'skipped' });
+        expect(postJson).toHaveBeenCalledOnce();
+        expect(home.emitted).toEqual([]);
+    });
     it('preserves an explicit native ingest credential-scope refusal when a replacement token is available', async () => {
         const resolveToken = vi.fn(async () => 'replacement');
         const postJson = vi.fn<() => Promise<{ ok: true }>>().mockRejectedValueOnce(new AxiosError('Refused', undefined, undefined, undefined, {

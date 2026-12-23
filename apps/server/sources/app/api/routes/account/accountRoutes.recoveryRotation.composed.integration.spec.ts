@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
+import type { HTTPMethods } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
@@ -9,7 +10,20 @@ import {
     createPasswordEnvelopeAadV1, createPasswordEnvelopeAadV2,
     type PasswordWrappedRecoverySecret, type PasswordWrappedRecoverySecretV2,
 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import { openSessionDataKeyBundleV0, sealAesGcmPayloadWebCrypto, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { buildDiscussionMutationRequestBodyV1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_HTTP_PATHS_V1,
+    DiscussionCreateResponseV1Schema, DiscussionMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionAttachmentReadResponseV1Schema } from '@happier-dev/protocol/discussions/attachments';
+import { DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
+import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
+import { prepareTaskDiscussionKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { bindTaskResourcePathV1, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
+import { DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
 import {
     ACCOUNT_RECOVERY_HISTORY_PATH_V1,
     AccountRecoveryRotationResponseV1Schema,
@@ -28,7 +42,7 @@ import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1, type PrivateLabelBindingV1, type PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -47,14 +61,21 @@ import * as terminalProvisioning from '@happier-dev/protocol/crypto/terminalProv
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openMachineInstallationDataKeyEnvelopeV1, sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { registerAccountDirectoryRoutes } from '@/app/accountDirectory/accountDirectoryRoutes';
+import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
+import { taskRoutes } from '@/app/api/routes/todos/taskRoutes';
 import { auth } from '@/app/auth/auth';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { listTaskResourcesInTx } from '@/app/todos/taskResourceService';
 import { transitionMachineContentKeyInTx } from '@/app/machines/transitionMachineContentKeyInTx';
 import { readOwnSessionContentRootTargetInTx } from '@/app/session/create/readOwnSessionContentRootTargetInTx';
 import { createPluginInstallationManifestPublisherSigningInputV1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, stringifyPluginInstallationManifestCanonicalJsonV1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
+import { registerLegacyFullMachine } from '@/testkit/accountEncryption';
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { registerTerminalAuthRequestRoutes } from '../auth/registerTerminalAuthRequestRoutes';
@@ -117,11 +138,13 @@ async function createRotationAccountFixture(withPassword = true) {
 describe('Account recovery key rotation', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'account-recovery-rotation-', initAuth: true, env: {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'account-recovery-rotation-', initAuth: true, initFiles: true, env: {
             HAPPIER_SERVER_IDENTITY_ID: homeId,
             HAPPIER_PUBLIC_SERVER_URL: 'https://rotation.example.test',
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
             HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: 'true',
+            HAPPIER_FEATURE_SESSIONS__ENABLED: '1',
+            HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1',
             AUTH_REQUIRED_LOGIN_PROVIDERS: '',
         } });
     }, 120_000);
@@ -149,6 +172,56 @@ describe('Account recovery key rotation', () => {
         }, { authentication: 'real' });
     });
 
+    it('rejoins a retained Full Machine and registers its hybrid replacement before the Home content switch', async () => {
+        const f = await createRotationAccountFixture(false);
+        const headers = { authorization: `Bearer ${f.token}` };
+        await withAuthenticatedTestApp(app => { machinesRoutes(app); registerAccountEncryptionRoutes(app); }, async app => {
+            const incumbent = await registerLegacyFullMachine(app, f);
+            expect(incumbent.signInId).toBeTruthy();
+            const enrolled = await app.inject({ method: 'PATCH', url: '/v1/account/encryption', headers, payload: f.enrollment });
+            expect(enrolled.statusCode, enrolled.body).toBe(200);
+            expect(await db.account.findUniqueOrThrow({ where: { id: f.accountId },
+                select: { accountScopedWriteV2At: true } })).toEqual({ accountScopedWriteV2At: null });
+
+            const rejoined = await app.inject({ method: 'POST', url: '/v1/machines', headers: incumbent.headers, payload: incumbent.payload });
+            expect(rejoined.statusCode, rejoined.body).toBe(200);
+            expect(rejoined.json()).toMatchObject({ machine: { id: incumbent.payload.id, metadata: incumbent.payload.metadata,
+                dataEncryptionKey: incumbent.payload.dataEncryptionKey, contentPublicKeyFingerprint: incumbent.payload.contentPublicKeyFingerprint } });
+            const { id: replacesMachineId, installationId, installationPublicKey } = incumbent.payload;
+            const machineId = randomUUID();
+            const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(decodeBase64(f.enrollment.xWingDraft11Pk, 'base64url'));
+            const machineKey = new Uint8Array(randomBytes(32));
+            const envelope = sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'machine', dataKey: machineKey,
+                contentRoot: f.contentRoot, randomBytes });
+            const payload = {
+                id: machineId, installationId, installationPublicKey, contentPublicKeyFingerprint, replacesMachineId,
+                dataEncryptionKey: encodeBase64(envelope), metadata: 'encrypted-replacement-metadata', replacementReason: 'reauth',
+                installationProof: signMachineInstallationProof({ payload: { version: 1, accountId: f.accountId,
+                    machineId, installationId, contentPublicKeyFingerprint, replacesMachineId, replacementReason: 'reauth' },
+                privateKey: toWire(incumbent.installation.secretKey) }),
+            };
+            const replace = () => app.inject({ method: 'POST', url: '/v1/machines', headers: incumbent.headers, payload });
+            const replacement = await replace();
+            expect(replacement.statusCode, replacement.body).toBe(200);
+            expect(replacement.json()).toMatchObject({ machine: { id: machineId, contentPublicKeyFingerprint },
+                machineReplacement: { status: 'applied', replacesMachineId } });
+            const opened = await app.inject({ method: 'GET', url: `/v1/machines/${machineId}`, headers });
+            expect(opened.statusCode, opened.body).toBe(200);
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(opened.json().machine.dataEncryptionKey),
+                contentRoot: f.contentRoot, purpose: 'machine' })).toEqual(machineKey);
+            expect(await db.machine.findUniqueOrThrow({ where: { id: machineId }, select: { signInId: true } }))
+                .toEqual({ signInId: incumbent.signInId });
+            const retained = await db.machine.findUniqueOrThrow({ where: { id: replacesMachineId } });
+            expect(retained).toMatchObject({ replacedByMachineId: machineId, signInId: null,
+                contentPublicKeyFingerprint: incumbent.payload.contentPublicKeyFingerprint,
+                dataEncryptionKey: decodeBase64(incumbent.payload.dataEncryptionKey) });
+            const replay = await replace();
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toMatchObject({ machineReplacement: { status: 'alreadyApplied', replacesMachineId } });
+            expect(await db.machine.findUniqueOrThrow({ where: { id: replacesMachineId } })).toEqual(retained);
+        }, { authentication: 'real' });
+    });
+
     it('claims Restricted installation custody only after explicit binding admission', async () => {
         const f = await createRotationAccountFixture(false);
         const headers = { authorization: `Bearer ${f.token}` };
@@ -160,6 +233,7 @@ describe('Account recovery key rotation', () => {
                 isTerminalAuthExpired: () => false,
             });
         }, async app => {
+            await registerLegacyFullMachine(app, f);
             const enrolled = await app.inject({ method: 'PATCH', url: '/v1/account/encryption', headers, payload: f.enrollment });
             expect(enrolled.statusCode, enrolled.body).toBe(200);
             const pqBinding = await inTx(tx => readCurrentAccountPqBindingInTx(tx, f.accountId));
@@ -237,8 +311,9 @@ describe('Account recovery key rotation', () => {
                 headers: { authorization: `Bearer ${wire.token}` } });
             expect(forbidden.statusCode).toBe(403);
 
-            // This branch is available after the Account write switch admits OTHER wraps.
-            await db.account.update({ where: { id: f.accountId }, data: { accountScopedWriteV2At: new Date() } });
+            const account = await db.account.findUniqueOrThrow({ where: { id: f.accountId },
+                select: { accountScopedWriteV2At: true } });
+            expect(account.accountScopedWriteV2At).toBeNull();
             if (!installationBinding) throw new Error('Expected the signed installation binding');
             const machineKey = randomBytes(32);
             const accountRecipient = decodeBase64(pqBinding.binding.xWingDraft11Pk, 'base64url');
@@ -309,7 +384,7 @@ describe('Account recovery key rotation', () => {
         }, { authentication: 'real' });
     });
 
-    it('allows rotation with just the recovery key on an Account without a password', async () => {
+    it('preserves admitted Task and Discussion reads after replacing a passwordless Account recovery key', async () => {
         const fixture = await createRotationAccountFixture(false);
         const { accountId, accountSigningPublicKey, token, enrollment, recoverySecret, contentRoot, legacySecret } = fixture;
         const locator = decodeBase64(accountSigningPublicKey, 'base64url');
@@ -317,9 +392,100 @@ describe('Account recovery key rotation', () => {
         await withAuthenticatedTestApp(app => {
             registerAccountEncryptionRoutes(app);
             registerKeyChallengeAuthRoute(app);
+            taskRoutes(app);
+            registerDiscussionRoutes(app);
         }, async app => {
             const enrolled = await app.inject({ method: 'PATCH', url: '/v1/account/encryption', headers, payload: enrollment });
             expect(enrolled.statusCode, enrolled.body).toBe(200);
+            const seal = async (value: unknown, key: Uint8Array) => encodeBase64(await sealSessionDataKeyBundleV0(value, key));
+            const open = async (ciphertext: string, key: Uint8Array) => {
+                const result = await openSessionDataKeyBundleV0(decodeBase64(ciphertext), key);
+                if (result.status !== 'authenticated') throw new Error('Expected authenticated fixture content');
+                return result.value;
+            };
+            const taskClient: TaskResourceClientOptionsV1 = {
+                accountId, readHomeId: () => homeId, requireCurrent: () => {},
+                request: async ({ method, path, body }) => {
+                    const response = await app.inject({ method, url: path,
+                        ...(body === undefined ? { headers } : { headers: { ...headers, 'content-type': 'application/json' }, payload: JSON.stringify(body) }) });
+                    return { status: response.statusCode, body: response.json() };
+                },
+                crypto: { randomBytes, seal, open, sealAccount: value => seal(value, legacySecret),
+                    openAccount: async ciphertext => ({ value: await open(ciphertext, legacySecret) }), openKey: async () => null },
+            };
+            const todo = (title: string) => ({ id: randomUUID(), title, done: false, createdAt: 1, updatedAt: 1 });
+            const prePromotion = Array.from({ length: 20 }, (_, index) => todo(`Reopened Task ${index + 1}`));
+            const blobId = randomUUID();
+            const attachmentBytes = new TextEncoder().encode('Retained Task Discussion attachment');
+            await db.userKVStore.createMany({ data: await Promise.all(prePromotion.map(async value => ({
+                accountId, key: `todo.${value.id}`, version: 1,
+                value: await sealSessionDataKeyBundleV0(value, legacySecret),
+            }))) });
+            const promoted = [];
+            for (const value of prePromotion) {
+                const anchor = { kind: 'task' as const, entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(value.id, accountId) } };
+                const prepared = await prepareTaskDiscussionKeyV1(anchor.entry, taskClient);
+                if (prepared.mode !== 'e2ee') throw new Error('Expected an encrypted Task Discussion');
+                const { dataKey, taskKey } = prepared;
+                const promotion = taskKey.promotion;
+                if (!promotion) throw new Error('Expected Task promotion with the first comment');
+                try {
+                    const title = { v: 1 as const, title: value.title };
+                    const hasAttachment = value === prePromotion[0];
+                    const content = DiscussionMessageContentV1Schema.parse({ v: 1, parts: [
+                        { t: 'text', text: `First comment on ${value.title}` },
+                        ...(hasAttachment ? [{ t: 'attachment', attachment: { kind: 'file', id: blobId, name: 'retained.txt',
+                            file: { blobId, mime: 'text/plain', sizeBytes: attachmentBytes.byteLength,
+                                sha256: createHash('sha256').update(attachmentBytes).digest('hex') } } }] : []),
+                    ] });
+                    const firstMessage = { localId: randomUUID(), content, mentionedAccountIds: [],
+                        ...(hasAttachment ? { attachments: [{ blobId, t: 'encrypted' as const }] } : {}) };
+                    const evidence = (canonicalIntent: string) => ({ kind: 'e2eeTag' as const,
+                        tag: deriveDiscussionMutationEqualityTagV1({ dataKey, canonicalIntent }) });
+                    const request = buildDiscussionMutationRequestBodyV1({
+                        kind: 'create', creationLocalId: randomUUID(), anchor, taskKey,
+                        titleContent: { t: 'encrypted', c: await seal(title, dataKey) },
+                        creationEqualityEvidenceV1: evidence(serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title, firstMessage, anchor })),
+                        firstMessage: { ...firstMessage, authoredContent: content, content: { t: 'encrypted', c: await seal(content, dataKey) },
+                            requestEqualityEvidenceV1: evidence(serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...firstMessage })) },
+                    });
+                    const sealedAttachment = hasAttachment ? frameSessionDataKeyBundleV0(await sealAesGcmPayloadWebCrypto(attachmentBytes, dataKey)) : null;
+                    const created = sealedAttachment === null
+                        ? await app.inject({ method: 'POST', url: DISCUSSION_HTTP_PATHS_V1.collection, headers, payload: request })
+                        : await app.inject({ method: 'POST', url: DISCUSSION_HTTP_PATHS_V1.upload, headers: { ...headers,
+                            'content-type': DISCUSSION_UPLOAD_CONTENT_TYPE_V1 }, payload: Buffer.concat([
+                            Buffer.from(JSON.stringify({ operation: 'create', input: request,
+                                attachments: [{ blobId, t: 'encrypted', storedSizeBytes: sealedAttachment.byteLength }] }) + '\n'),
+                            sealedAttachment,
+                        ]) });
+                    expect(created.statusCode, created.statusCode === 200 ? undefined : created.body).toBe(200);
+                    const { discussion, firstMessage: createdMessage } = DiscussionCreateResponseV1Schema.parse(created.json());
+                    const address = { ownerAccountId: accountId, taskId: value.id };
+                    const path = bindTaskResourcePathV1(address);
+                    const before = await app.inject({ method: 'GET', url: path, headers });
+                    expect(before.statusCode, before.statusCode === 200 ? undefined : before.body).toBe(200);
+                    const resource = TaskResourceV1Schema.parse(before.json());
+                    const envelope = promotion.ownerKeyEnvelope.encryptedDataKey;
+                    expect(decodeBase64(envelope)[0]).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+                    expect(resource.encryptedDataKey === envelope).toBe(true);
+                    promoted.push({ address, path, resource, envelope, discussionId: discussion.id,
+                        wrappedDiscussionKey: taskKey.wrappedDiscussionKey, firstMessage: request.firstMessage,
+                        messageId: createdMessage.id, sealedAttachment });
+                } finally { dataKey.fill(0); }
+            }
+            const first = promoted[0]!;
+            // Replay the stored BOX shape produced before the OTHER Task writer was activated.
+            const old = todo('BOX Task from the previous writer');
+            const oldDataKey = randomBytes(32);
+            const legacyPublicKey = tweetnacl.box.keyPair.fromSecretKey(legacySecret).publicKey;
+            const oldEnvelope = sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'task', recipientPublicKey: legacyPublicKey,
+                dataKey: oldDataKey, randomBytes });
+            await db.userKVStore.create({ data: { accountId, key: `todo.${old.id}`, version: 2,
+                value: new TextEncoder().encode(JSON.stringify({ t: 'encrypted', k: 'task', c: await seal(old, oldDataKey) })),
+                keyEnvelopes: { create: { recipientAccountId: accountId, encryptedDataKey: oldEnvelope,
+                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(legacyPublicKey) } } } });
+            oldDataKey.fill(0);
+
             const postRotation = (payload: object) => app.inject({ method: 'POST', url: rotationPath, headers, payload });
             const read = await postRotation({ operation: 'read' });
             expect(read.statusCode, read.body).toBe(200);
@@ -356,6 +522,88 @@ describe('Account recovery key rotation', () => {
             });
             expect(committed.statusCode, committed.body).toBe(200);
             expect(committed.json()).toEqual({ status: 'rotated' });
+
+            const issuedSignIn = await app.inject({ method: 'POST', url: '/v1/auth/challenge', payload: { expectedAccountId: accountId } });
+            expect(issuedSignIn.statusCode).toBe(200);
+            const signInChallenge = KeyChallengeV2IssueResponseSchema.parse(issuedSignIn.json());
+            const signature = await signAccountMlDsa65(createKeyChallengeProofSigningInputV3({
+                proofSuite: 'ml-dsa-65', purpose: 'account', credentialKind: 'account', locator,
+                challenge: { ...signInChallenge, expectedAccountId: accountId, requireExistingAccount: true },
+            }), seed, randomBytes);
+            const signedIn = await app.inject({ method: 'POST', url: '/v1/auth', payload: {
+                challengeId: signInChallenge.challengeId, expectedAccountId: accountId, requireExistingAccount: true,
+                proofSuite: 'ml-dsa-65', publicKey: encodeBase64(locator), signature: encodeBase64(signature),
+            } });
+            expect(signedIn.statusCode).toBe(200);
+            const reopenedHeaders = { authorization: `Bearer ${signedIn.json<{ token: string }>().token}` };
+            const messagesUrl = DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', first.discussionId);
+            const outsider = await createRotationAccountFixture(false);
+            const outsideHeaders = { authorization: `Bearer ${outsider.token}` };
+            const hiddenTask = await app.inject({ method: 'GET', url: first.path, headers: outsideHeaders });
+            expect(hiddenTask.statusCode).toBe(404);
+            expect(hiddenTask.json()).toEqual({ error: 'task_not_found' });
+            const hiddenDiscussion = await app.inject({ method: 'GET', url: messagesUrl, headers: outsideHeaders });
+            expect(hiddenDiscussion.statusCode).toBe(404);
+            expect(hiddenDiscussion.json()).toEqual({ error: 'discussion_not_found' });
+
+            const taskEdit = await app.inject({ method: 'PUT', url: first.path, headers: reopenedHeaders,
+                payload: { content: first.resource.content, expectedVersion: first.resource.version } });
+            expect(taskEdit.statusCode).toBe(409);
+            expect(taskEdit.json()).toEqual({ error: 'task_content_unavailable' });
+            const second = promoted[1]!;
+            const post = await app.inject({ method: 'POST', headers: reopenedHeaders,
+                url: DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', second.discussionId),
+                payload: { ...second.firstMessage, localId: randomUUID() } });
+            expect(post.statusCode).toBe(409);
+            expect(post.json()).toEqual({ error: 'discussion_content_unavailable' });
+
+            const oldRead = await app.inject({ method: 'GET',
+                url: bindTaskResourcePathV1({ ownerAccountId: accountId, taskId: old.id }), headers: reopenedHeaders });
+            expect(oldRead.statusCode).toBe(200);
+            expect(TaskResourceV1Schema.parse(oldRead.json()).encryptedDataKey === encodeBase64(oldEnvelope)).toBe(true);
+
+            const taskRead = await app.inject({ method: 'GET', url: first.path, headers: reopenedHeaders });
+            expect.soft(taskRead.statusCode, taskRead.statusCode === 200 ? undefined : taskRead.body).toBe(200);
+            if (taskRead.statusCode === 200) {
+                const resource = TaskResourceV1Schema.parse(taskRead.json());
+                expect(resource.encryptedDataKey === first.envelope).toBe(true);
+                expect(resource.version).toBe(first.resource.version);
+            }
+            const discussionRead = await app.inject({ method: 'GET', url: messagesUrl,
+                headers: { ...reopenedHeaders, accept: DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1 } });
+            expect.soft(discussionRead.statusCode, discussionRead.statusCode === 200 ? undefined : discussionRead.body).toBe(200);
+            if (discussionRead.statusCode === 200) {
+                const messages = DiscussionMessagesResponseV1Schema.parse(discussionRead.json());
+                expect.soft(messages.keyContext?.keyReadiness, 'historical Task Discussion key readiness').toBe(true);
+                expect.soft(messages.keyContext?.taskKey?.encryptedTaskKey === first.envelope, 'historical Task Discussion envelope').toBe(true);
+                expect.soft(messages.keyContext?.taskKey?.wrappedDiscussionKey === first.wrappedDiscussionKey, 'preserved Discussion key wrap').toBe(true);
+                expect(messages.messages.map(message => message.localId)).toEqual([first.firstMessage.localId]);
+            }
+            const attachmentUrl = DISCUSSION_HTTP_PATHS_V1.attachment.replace(':discussionId', first.discussionId)
+                .replace(':messageId', first.messageId).replace(':blobId', blobId);
+            const attachment = await app.inject({ method: 'GET', url: attachmentUrl, headers: reopenedHeaders });
+            expect.soft(attachment.statusCode, 'historical Task Discussion attachment').toBe(200);
+            if (attachment.statusCode === 200) {
+                expect(DiscussionAttachmentReadResponseV1Schema.parse(attachment.json()))
+                    .toEqual({ blobId, content: { t: 'encrypted', c: encodeBase64(first.sealedAttachment!) } });
+            }
+
+            const queryCounts: string[][] = [];
+            const authentication = createPresentUserSessionAccessAuthentication();
+            for (const count of [2, 20]) {
+                await inReadSnapshot(async tx => {
+                    const observed = observePrismaReads(tx, ['account']);
+                    const expected = promoted.slice(0, count);
+                    const selected = await listTaskResourcesInTx(observed.tx, accountId,
+                        { kind: 'ids', tasks: expected.map(row => row.address) }, authentication);
+                    if (!selected.ok) throw new Error(selected.error);
+                    expect.soft(selected.value.tasks.length, `historical Task envelope set of size ${count}`).toBe(count);
+                    const byId = new Map(selected.value.tasks.map(resource => [resource.taskId, resource.encryptedDataKey]));
+                    expect.soft(expected.every(row => byId.get(row.address.taskId) === row.envelope)).toBe(true);
+                    queryCounts.push(observed.reads);
+                });
+            }
+            expect(queryCounts[1]).toEqual(queryCounts[0]);
         }, { authentication: 'real' });
     });
 
@@ -369,6 +617,7 @@ describe('Account recovery key rotation', () => {
 
         await withAuthenticatedTestApp(app => {
             registerAccountEncryptionRoutes(app);
+            registerAccountDirectoryRoutes(app);
             registerKeyChallengeAuthRoute(app);
             machinesRoutes(app);
             registerTerminalAuthRequestRoutes(app, {
@@ -785,8 +1034,11 @@ describe('Account recovery key rotation', () => {
                 recoveryKey: formatRecoveryKey(newestSecret, locator), binding: stableLabel,
                 label: projectPrivateLabelForRecipientV1({ stored: oldLabel, recipientAccountId: accountId }),
                 request: async (url, init) => {
-                    const response = await app.inject({ method: 'POST', url,
-                        headers: Object.fromEntries(new Headers(init?.headers).entries()), payload: String(init?.body) });
+                    const method = (init?.method ?? 'GET') as HTTPMethods;
+                    const response = await app.inject({
+                        method, url, headers: Object.fromEntries(new Headers(init?.headers).entries()),
+                        ...(init?.body == null ? {} : { payload: String(init.body) }),
+                    });
                     return new Response(response.body, { status: response.statusCode });
                 },
             });

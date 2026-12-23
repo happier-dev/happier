@@ -1,13 +1,41 @@
+import type { PluginMediaSourceAcquireResultV1 } from '@happier-dev/plugin-sdk';
 import { UnsplashPhotoCreditV1Schema, UnsplashPhotoImageUrlV1Schema, type UnsplashPhotoCreditV1 } from '@happier-dev/plugin-sdk/ui';
 import { z } from 'zod/v4';
 
 import type { DesignLayerV1 } from './designMarkup.js';
 
 export const DESIGN_UNSPLASH_PHOTO_ATTRIBUTE = 'data-design-unsplash-photo';
+const DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE = 'data-design-credit-asset';
+const copiedCreditAttributes = {
+    text: 'data-design-credit',
+    creditUrl: 'data-design-credit-url',
+    rights: 'data-design-rights',
+    termsUrl: 'data-design-rights-url',
+} as const;
 /** Where an image's bytes came from. These travel with the bytes, so swapping the image swaps them too. */
 export const DESIGN_MEDIA_CREDIT_ATTRIBUTES = [
-    'data-design-credit', 'data-design-media-provider', DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, 'data-design-svg-mode',
+    ...Object.values(copiedCreditAttributes), DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE,
+    'data-design-media-provider', DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, 'data-design-svg-mode',
 ] as const;
+
+type CopiedMedia = Extract<PluginMediaSourceAcquireResultV1, { kind: 'bytes' }>;
+export type DesignCopiedMediaAttribution = Readonly<{
+    providerId?: string;
+    credit?: CopiedMedia['credit'];
+    rights?: CopiedMedia['rights'];
+}>;
+
+export function writeDesignCopiedMediaAttribution({ providerId, credit, rights }: DesignCopiedMediaAttribution, assetId?: string): Record<string, string> {
+    const names = copiedCreditAttributes;
+    return {
+        ...(providerId ? { 'data-design-media-provider': providerId } : {}),
+        ...(credit ? { [names.text]: credit.text } : {}),
+        ...(credit?.url ? { [names.creditUrl]: credit.url } : {}),
+        ...(rights ? { [names.rights]: rights.label } : {}),
+        ...(rights?.termsUrl ? { [names.termsUrl]: rights.termsUrl } : {}),
+        ...(assetId && (credit || rights) ? { [DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE]: assetId } : {}),
+    };
+}
 
 const storedPhotoSchema = z.strictObject({
     assetId: z.string().min(1), imageUrl: UnsplashPhotoImageUrlV1Schema, credit: UnsplashPhotoCreditV1Schema,
@@ -30,6 +58,46 @@ export function readDesignUnsplashPhoto(layer: Extract<DesignLayerV1, { kind: 'e
     if (parsed.success && parsed.data.assetId === layer.assetId) return parsed.data;
 }
 
-export function designUnsplashCreditParts(credit: UnsplashPhotoCreditV1): readonly Readonly<{ text: string; href?: string }>[] {
+type CreditPart = Readonly<{ text: string; href?: string }>;
+
+function designUnsplashCreditParts(credit: UnsplashPhotoCreditV1): readonly CreditPart[] {
     return [{ text: 'Photo by ' }, { text: credit.text, href: credit.url }, { text: ' on ' }, { text: 'Unsplash', href: credit.providerUrl }];
+}
+
+/** Work and imported layer attributes are inert until a renderer gives them link behavior. */
+function attributionLink(value: string | undefined): string | undefined {
+    if (!value) return;
+    try {
+        const url = new URL(value);
+        if (url.protocol === 'https:' && !url.username && !url.password) return url.href;
+    } catch { /* Keep the credit as text when its address is invalid. */ }
+}
+
+type ElementLayer = Extract<DesignLayerV1, { kind: 'element' }>;
+
+export function designMediaAttributionChanged(before: ElementLayer, after: ElementLayer): boolean {
+    return (before.assetId !== after.assetId && (after.attributes[DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE] !== undefined
+        || after.attributes[DESIGN_UNSPLASH_PHOTO_ATTRIBUTE] !== undefined))
+        || (before.attributes !== after.attributes && DESIGN_MEDIA_CREDIT_ATTRIBUTES.some(name => before.attributes[name] !== after.attributes[name]));
+}
+
+export function designMediaCreditParts({ attributes, assetId }: ElementLayer, photo?: DesignUnsplashPhoto): readonly CreditPart[] {
+    if (photo) return designUnsplashCreditParts(photo.credit);
+    const creditedAsset = attributes[DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE];
+    if (creditedAsset !== undefined && creditedAsset !== assetId) return [];
+    const names = copiedCreditAttributes;
+    const required = /^CC[ -]BY(?:[ -]|$)/iu.test(attributes[names.rights] ?? '')
+        || /^https:\/\/creativecommons\.org\/licenses\/by(?:-sa)?\//iu.test(attributes[names.termsUrl] ?? '')
+        || attributes['data-design-media-provider'] === 'happier.pexels'
+        || attributes['data-design-media-provider'] === 'happier.pixabay';
+    if (!required) return [];
+    const parts: CreditPart[] = [];
+    for (const [label, url] of [[names.text, names.creditUrl], [names.rights, names.termsUrl]] as const) {
+        const text = attributes[label];
+        if (!text || text === 'Not stated') continue;
+        if (parts.length > 0) parts.push({ text: ' · ' });
+        const href = attributionLink(attributes[url]);
+        parts.push(href ? { text, href } : { text });
+    }
+    return parts;
 }

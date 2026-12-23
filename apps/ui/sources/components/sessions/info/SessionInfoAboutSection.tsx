@@ -38,6 +38,8 @@ import {
 import type { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useSessionInfoDisclosureCommands } from './useSessionInfoDisclosureCommands';
+import { useSessionUsageValue } from '@/components/sessions/usage/useSessionUsageValue';
+import { SessionAboutResources } from './SessionAboutResources';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 
 type SessionInfoMetadata = ReturnType<typeof readSessionOwnerMetadataView>;
@@ -73,6 +75,7 @@ export const SessionInfoAboutSection = React.memo(
       executionMachineLabel: string | null;
       machineList?: readonly MachinePoolProjectionMachine[] | undefined;
       showUsage: boolean;
+      onOpenResources?: (() => void) | undefined;
     }>,
   ) {
     const { theme } = useUnistyles();
@@ -497,15 +500,14 @@ export const SessionInfoAboutSection = React.memo(
       more.push({
         key: 'usage',
         node: (
-          <Item
-            testID="session-info-usage"
-            title={t('sessionPages.info.usage')}
-            detail={t('sessionPages.info.usageDetail')}
-            onPress={openUsage}
-          />
+          <SessionAboutUsage serverId={props.serverId} sessionId={session.id} onOpen={openUsage} />
         ),
       });
     }
+    more.push({
+      key: 'resources',
+      node: <SessionAboutResources serverId={props.serverId} sessionId={session.id} onOpen={props.onOpenResources} />,
+    });
     if (metadata) {
       more.push({
         key: 'copy-all',
@@ -594,6 +596,14 @@ function SessionMachinePoolOriginItem(
       showChevron={false}
     />
   );
+}
+
+function SessionAboutUsage({ serverId, sessionId, onOpen }: Readonly<{
+  serverId: string; sessionId: string; onOpen: () => void;
+}>) {
+  const usage = useSessionUsageValue(serverId, sessionId);
+  return <Item testID="session-info-usage" title={t('sessionPages.info.usage')}
+    detail={usage.value} subtitle={usage.errorLabel} accessibilityHint={usage.accessibilityDescription} onPress={onOpen} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

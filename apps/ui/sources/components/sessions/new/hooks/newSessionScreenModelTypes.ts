@@ -93,6 +93,7 @@ export type NewSessionScreenModel =
         sessionIsolation?: Readonly<{
             snapshot: import('@happier-dev/protocol/machines/machineIsolationPolicyV1').MachineIsolationGetResultV1;
             agentEnvironment?: import('@/components/sessions/new/placement/sessionIsolationOutcome').SessionIsolationOutcomeInput['agentEnvironment'];
+            hostedByHome?: boolean;
             /** The chosen Machine, for the outcome line (`SessionIsolationOutcomeLine`). */
             serverId: string | null;
             machineName: string | null;

@@ -29,6 +29,11 @@ describe('Session-list verdicts through the one outcome presenter', () => {
         expect([into.verb, into.consequence]).toEqual(['Move to Launch 0.3', 'Keeps running where it is']);
         const back = describeSessionListDropPreview({ kind: 'project' });
         expect([back.verb, back.consequence]).toEqual(['Back to project', 'Leaves its section']);
+        // A carried folder runs nothing, and a carried selection says how many Sessions go.
+        expect(describeSessionListDropPreview({ kind: 'folder', folderName: 'Launch 0.3', sessions: 0 }).consequence).toBeUndefined();
+        for (const target of [{ kind: 'folder', folderName: 'Launch 0.3', sessions: 3 }, { kind: 'project', sessions: 3 }] as const) {
+            expect(describeSessionListDropPreview(target).consequence).toContain('3');
+        }
     });
 
     it('marks a refusal as refused with the owner reason, never as the effect it would have had', () => {

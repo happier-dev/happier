@@ -103,7 +103,7 @@ export function projectTeamMembershipV1(input: Readonly<{
      * over, resolved once by the caller's own query rather than per row.
      */
     managementTransferTargets: ReadonlySet<string>;
-    supporterEnabled?: boolean;
+    supporterEnabled: boolean;
 }>): TeamMembershipV1 {
     return {
         v: 1,

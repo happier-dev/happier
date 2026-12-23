@@ -992,6 +992,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
               manifestHash: deriveVoiceModelPackManifestDigestV1(descriptor.contribution!.manifest),
               kind: descriptor.contribution!.manifest.kind,
               model: descriptor.contribution!.manifest.model,
+              cancelSignal: callerSignal,
               performInstall: async (reportProgress) => {
                 await publicModelPacks!.install({ key: normalizedPackId, signal, reportProgress: async progress => {
                   notifyProgress?.(progress);
@@ -1032,6 +1033,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
             manifestHash: hashVoiceModelPackManifest(manifest),
             kind: manifest.kind,
             model: manifest.model,
+            cancelSignal: callerSignal,
             performInstall: async (reportProgress) => {
               await installModelPack({
                 packsRootDir: paths.packsRootDir,

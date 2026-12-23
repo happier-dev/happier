@@ -20,6 +20,8 @@ describe('Kimi selected launch representation', () => {
     const text = new TextDecoder().decode(material.files['config.toml']);
     const config = parse(text);
     expect(config.default_model).toBe('kimi-code/b');
+    expect(config.models).toMatchObject({ 'kimi-code/b': { max_context_size: 128000 } });
+    expect(material).toHaveProperty('modelContextWindows', { 'kimi-code/b': 128000 });
     expect(config.tools).toEqual({ custom: true });
     expect(Object.keys(config.models as object)).toEqual(['kimi-code/b']);
     expect(text).not.toContain('"fake-a"');

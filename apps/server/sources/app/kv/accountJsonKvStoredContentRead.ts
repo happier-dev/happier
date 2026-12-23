@@ -4,7 +4,7 @@ import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/acco
 import { inReadSnapshot } from "@/storage/inTx";
 import {
     assertAccountJsonKvMutationStoredContent,
-    isAccountJsonKvKey,
+    usesAccountJsonKvStoredContentCompatibility,
     AccountJsonKvStoredContentModeMismatchError,
 } from "./accountJsonKvStoredContent";
 
@@ -14,7 +14,7 @@ export async function assertAccountJsonKvReadStoredContentMatchesAccount(
     items: ReadonlyArray<Readonly<{ key: string; value: string | Uint8Array }>>,
     supportsCurrentProtocol = true,
 ): Promise<void> {
-    const accountJsonItems = items.filter((item) => isAccountJsonKvKey(item.key));
+    const accountJsonItems = items.filter((item) => usesAccountJsonKvStoredContentCompatibility(item.key));
     if (accountJsonItems.length === 0) return;
 
     const account = await inReadSnapshot(

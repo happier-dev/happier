@@ -12,7 +12,8 @@ import { createContext, createElement, useContext, type ComponentType, type Reac
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
 import type { ScmFileViewedRequest, ScmFileViewedSource } from '@happier-dev/plugin-sdk/scm';
-import type { PluginUiActionControl, PluginUiActionControlPresentation, PluginUiHostApi, PluginUiTargetedContributionSurfaceV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiActionControl, PluginUiActionControlPresentation, PluginUiActionFailureV1, PluginUiHostApi, PluginUiTargetedContributionSurfaceV1 } from '@happier-dev/plugin-sdk/ui';
+import type { ResourceAccessGrantRowV1 } from '@happier-dev/protocol/teams';
 import type { NavigationListDestination } from '../components/NavigationList.js';
 import type { ItemProps } from '../components/List.js';
 import type { HappierUiPalette, HappierUiTypography } from '../environment/types.js';
@@ -207,6 +208,8 @@ export type PluginUiDetailsPaneHost = Readonly<{
    * the detail is then pushed inside the page. A hook: call it unconditionally from a component.
    */
   useAvailable(): boolean;
+  /** Whether the mounted pane still contains web focus, including while its content is leaving. */
+  isFocusWithin?(): boolean;
   /** Publishes the pane from where the detail is declared; renders nothing in place. */
   renderDetailsPane(input: PluginUiDetailsPanePresentation): ReactNode;
 }>;
@@ -262,6 +265,8 @@ export type PluginUiPresentationHost = Readonly<{
     description: string;
     action?: Readonly<{ label: string; onPress(): void; testID?: string }>;
   }> | undefined;
+  /** A host recovery for this settled Action's typed refusal. */
+  renderActionFailureRecovery?(failure: PluginUiActionFailureV1): ReactElement | undefined;
   /** The same selected-subject controller core resource pages use; no plugin-only attachment owner. */
   renderAutomationsSection?(props: AutomationsSectionProps): ReactNode;
   /** The selected subject uses the same mounted Run window owner as core Workflows. */
@@ -297,6 +302,10 @@ export type PluginUiPresentationHost = Readonly<{
   shareSheet?: ShareSheetHost;
   renderCodeEditor?(request: HappierCodeEditorRequest): ReactNode;
   usePeopleDirectory?(request: HostPeopleDirectoryRequest): HostPeopleDirectory | null;
+  /** Group display names from already-admitted Project folder grant rows. */
+  useProjectFolderAudienceGroupNames?(
+    grants: readonly Pick<ResourceAccessGrantRowV1, 'principal' | 'groupName'>[],
+  ): ReadonlyMap<string, string | null>;
   /** Same-realm factories reuse the app's Activity and viewer-device last-look owners. */
   databaseWorkbench?: HostDatabaseWorkbench;
   renderDeploymentInsights?(input: DeploymentInsightsPresentation): ReactNode;
@@ -497,6 +506,11 @@ export type PluginUiPresentationHost = Readonly<{
   renderPageScroller?(children: ReactNode): ReactNode;
   disclosureMotion?: HappierDisclosureMotionDriver;
   /**
+   * A hook: the text edge a plain `List` keeps where it stands (a side pane's, the inset of its title), or nothing where
+   * its rows keep their own inset. The host answers per place, so a list in a popover opened from the pane keeps its own.
+   */
+  usePlainListTextEdgePx?(): number | undefined;
+  /**
    * The host's leaves for the floating capsules a plugin draws (`StatusCapsule`, `PresenceCapsule`): its
    * floating material, row type roles, small button, spinner, icon pack, step morph and dock motion, so
    * a plugin's capsule is the host's capsule. Absent (a hosted-web realm), they draw a plain solid
@@ -575,6 +589,8 @@ export type PluginUiPresentationHost = Readonly<{
   renderExecutableParticipantPicker?(input: ExecutableParticipantPickerProps): ReactNode;
   /** Shared Review runner rows; admission and the selected model/account controls stay with their owners. */
   renderReviewRunnerPicker?(input: ReviewRunnerPickerProps): ReactNode;
+  /** Open the host's shared changes and walkthrough for an admitted Review. */
+  renderReviewRoundChanges?(input: Readonly<{ reviewId: string; roundOrdinal: number; observedHead?: string }>): ReactNode;
   /**
    * An admitted Review's findings through the host's one Review findings owner (the Review page's rows, decisions,
    * questions and paging), pinned to a round when given. Absent where the host cannot read Reviews: the caller keeps
@@ -704,6 +720,12 @@ export type PluginUiPresentationHost = Readonly<{
    */
   renderCheckboxMark?(input: Readonly<{ state: 'checked' | 'unchecked' | 'mixed'; size: 'regular' | 'compact' }>): ReactNode;
   /**
+   * The mark the host's own lists lead every row with while they are in selection mode (checked for a chosen row), so
+   * a package collection in selection mode reads like the host's. Decorative: the row owns the press and the state.
+   * Absent, the package draws its checkbox mark.
+   */
+  renderListSelectionMark?(input: Readonly<{ selected: boolean }>): ReactNode;
+  /**
    * The host product's own mark (Happier), for content the host itself holds rather than a package's source (a
    * personal task). Decorative: an adjacent label names the content. Absent, `BrandMark host` draws the mounted
    * plugin's brand.
@@ -722,7 +744,9 @@ export type PluginUiPresentationHost = Readonly<{
    * Render one person's mark through the host's avatar owner (the same generated mark and monogram
    * Happier draws for people), sized in points. Absent, the public `Avatar` draws a plain monogram.
    */
-  renderAvatar?(input: Readonly<{ name: string; size: number; testID?: string }>): ReactNode;
+  renderAvatar?(input: Readonly<{ name: string; size: number; supporter?: boolean; testID?: string }>): ReactNode;
+  /** Whether the mounted Account's Home presents Supporter rings. */
+  supporterRingsEnabled?: boolean;
 }>;
 
 const PluginUiPresentationHostContext = createContext<PluginUiPresentationHost | null>(null);
@@ -757,6 +781,15 @@ export function PluginUiPopoverScrollSourceProvider(props: Readonly<{
 
 export function useOptionalPluginUiPresentationHost(): PluginUiPresentationHost | null {
   return useContext(PluginUiPresentationHostContext);
+}
+
+const EMPTY_PROJECT_FOLDER_GROUP_NAMES: ReadonlyMap<string, string | null> = new Map();
+
+export function useProjectFolderAudienceGroupNames(
+  grants: readonly Pick<ResourceAccessGrantRowV1, 'principal' | 'groupName'>[],
+): ReadonlyMap<string, string | null> {
+  const host = useOptionalPluginUiPresentationHost();
+  return host?.useProjectFolderAudienceGroupNames?.(grants) ?? EMPTY_PROJECT_FOLDER_GROUP_NAMES;
 }
 
 export function useOptionalPluginUiPopoverScrollSource(): RefObject<unknown> | null {

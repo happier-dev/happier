@@ -2,6 +2,8 @@ import { defineConfig, normalizePath, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import { resolveBuildAccountServiceUrl } from '../../packages/cli-common/src/happierCloud';
+import { communityIndexCatalogUrlV1 } from '../../packages/protocol/src/registries/registrySourcesV1';
 import { isSvgAndroidTouchSoundImport } from '../../packages/plugin-sdk/src/ui/build/isSvgAndroidTouchSoundImport';
 import { publicViewerTextModule } from '../../scripts/workspaces/publicViewerAppAliases.mjs';
 import { rebaseDocsLinks, renderSiteOrigin, websiteDeployment } from './scripts/siteDeployment.mjs';
@@ -162,15 +164,22 @@ export default defineConfig(({ isSsrBuild, mode }) => ({
     // itself emitted. It now runs from the prerenderer, after every file exists
     // — see scripts/sitemap.mjs.
     plugins: [react(), assertAnalyticsKey(mode), assertSupporterCheckoutLinks(), deploymentLinks(deployment), webNativeOnlyModules(), publicViewerWords()],
+    optimizeDeps: {
+        // Vite prebundles dependencies separately from its application transforms.
+        rolldownOptions: { plugins: [webNativeOnlyModules()] },
+    },
     define: {
         'import.meta.env.HAPPIER_SITE_ORIGIN': JSON.stringify(deployment.siteOrigin),
+        'import.meta.env.HAPPIER_COMMUNITY_CATALOG_URL': JSON.stringify(communityIndexCatalogUrlV1(resolveBuildAccountServiceUrl())),
         __HAPPIER_PUBLIC_PLANS__: buildPlansSnapshot(mode),
         // The same Home /plans reads today's availability from, live and uncached (pages/plans.js).
         __HAPPIER_PUBLIC_PLANS_URL__: JSON.stringify(mode === 'production' ? process.env.HAPPIER_WEBSITE_PLANS_URL || null : null),
         __DEV__: JSON.stringify(mode !== 'production'),
     },
     resolve: {
-        dedupe: ['preact'],
+        // Shared Store source is also imported from apps/ui. Resolve its Design
+        // adapter from the Website's dependency graph on both builds.
+        dedupe: ['preact', '@happier-dev/plugins-design'],
         alias: {
             // Website source imports itself by relative path, so `@/` only ever comes from an app viewer the Store
             // preview loads (publicViewerWords).

@@ -4,6 +4,7 @@ import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema, PromptLi
   PromptLibraryRowsInitializationV1Schema, PromptLibraryRowsInitializationResponseV1Schema, parsePromptLibraryPhysicalKeyV1,
 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import type { Fastify } from '@/app/api/types';
+import { createAccountScopedHttpEntityTagOnSend } from '@/app/api/utils/httpEntityTagOnSend';
 import { asServerProtocolZod } from '@/app/api/utils/protocolComposableZodAdapter';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
@@ -18,12 +19,14 @@ const listQuery = z.object({ keys: z.optional(z.string()) });
 const listKeys = z.array(asServerProtocolZod(PromptLibraryCatalogKeyV1Schema))
   .check(z.maxLength(PromptLibraryCatalogKeyV1Schema.options.length));
 const internal = z.strictObject({ error: z.literal('internal') });
+const promptLibraryRowEntityTagOnSend = createAccountScopedHttpEntityTagOnSend('prompt-library-row:v1');
+const promptLibraryListEntityTagOnSend = createAccountScopedHttpEntityTagOnSend('prompt-library-list:v1');
 
 /** Authenticated Account identity, never a caller-supplied Account or public KV key. */
 export function registerPromptLibraryRoutes(app: Fastify): void {
   const config = { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'account.settings') };
-  app.get(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/:key`, { preHandler: app.authenticate, config,
-    schema: { params, response: { 200: asServerProtocolZod(PromptLibraryRowReadResponseV1Schema), 500: internal } },
+  app.get(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/:key`, { preHandler: app.authenticate, onSend: promptLibraryRowEntityTagOnSend, config,
+    schema: { params, response: { 200: asServerProtocolZod(PromptLibraryRowReadResponseV1Schema), 304: z.undefined(), 500: internal } },
   }, async (request, reply) => {
     try { return reply.send(await inReadSnapshot(tx => readPromptLibraryRowInTx(tx, { accountId: request.userId, key: request.params.key }), { transactionClass: 'prompt-library-read', singleStatementRead: true })); }
     catch { return reply.code(500).send({ error: 'internal' }); }
@@ -59,9 +62,9 @@ export function registerPromptLibraryRoutes(app: Fastify): void {
       return reply.code(500).send({ error: 'internal' });
     }
   });
-  app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, { preHandler: app.authenticate, config,
+  app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, { preHandler: app.authenticate, onSend: promptLibraryListEntityTagOnSend, config,
     schema: { querystring: listQuery, response: { 200: asServerProtocolZod(PromptLibraryRowsListResponseV1Schema),
-      400: z.strictObject({ error: z.literal('invalid-params') }), 500: internal } },
+      304: z.undefined(), 400: z.strictObject({ error: z.literal('invalid-params') }), 500: internal } },
   }, async (request, reply) => {
     const keys = request.query.keys === undefined ? undefined : listKeys.safeParse(request.query.keys.split(','));
     if (keys && !keys.success) return reply.code(400).send({ error: 'invalid-params' });

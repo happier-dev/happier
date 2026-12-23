@@ -4,12 +4,12 @@ import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionSc
 import { buildDurableOutboundSessionMessagePayload } from '@/api/session/client/transport/outboundSessionMessagePayload';
 import { beginSessionLaunchSecretRedaction } from '@/plugins/runtime/providerBindings/runtimeDiagnosticRedaction';
 import { rmSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FX_STATE_SHARING } from '../../../../../packages/plugins/fx/src/agent/auth/connectedAccount';
 import { createManagedRunLaunchFixture } from '../lifecycle/managedRunLaunch.testkit';
-import { materializeLeasedAgentProviderBinding } from '@/plugins/runtime/providerBindings/adapter';
+import { materializeLeasedAgentProviderBinding, readLeasedAgentProviderNativeHome, prepareLeasedAgentProviderBinding } from '@/plugins/runtime/providerBindings/adapter';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -31,7 +31,16 @@ import {
 
 import { prepareProviderSpawnAuthorization, resolveProviderSpawnDefinitiveRejection, type ProviderSpawnAuthorization } from './resolve';
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { prepareDaemonConnectedServices } from '@/daemon/spawn/prepareDaemonConnectedServices';
+import { prepareDaemonSpawnChildEnvironment } from '@/daemon/spawn/prepareDaemonSpawnChildEnvironment';
+import { buildSpawnChildProcessEnv } from '@/daemon/spawn/buildSpawnChildProcessEnv';
+import type { ApiClient } from '@/api/api';
+import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { resolveProviderConnectionForMachine } from '../registry';
 import { resolveProviderModelCompatibility } from '../catalog/compatibility';
@@ -134,6 +143,96 @@ function authorization(): ExternalProviderSpawnAuthorization {
 
 
 describe('provider spawn authorization lifecycle', () => {
+  it('launches a requester’s Pi Provider from private Session state without borrowing the custodian’s native home', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-pi-requester-provider-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const identity = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.pi;
+    const agentTargetKey = buildBackendTargetKeyV2({ kind: 'agent', identity });
+    const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: [identity.pluginId],
+        scopedActionRuntime: { credentials: null, actionsSettingsProvider: createActionSettingsProvider() } } });
+    onTestFinished(() => runtime.dispose());
+    await runtime.registry.activateContributionsOnDemand([{ ...identity, family: 'agents' }]);
+    const nativeHome = readLeasedAgentProviderNativeHome({ lease: runtime.lease, agentId: 'pi' });
+    const homeKey = nativeHome?.descriptor.nativeHome?.environmentKey;
+    if (!nativeHome || !homeKey) throw new Error('Pi activation did not supply its native home');
+
+    const ownerHome = join(root, 'machine-custodian');
+    const ownerPiHome = join(ownerHome, '.pi', 'agent');
+    await mkdir(join(ownerPiHome, 'sessions'), { recursive: true });
+    await writeFile(join(ownerPiHome, 'auth.json'), 'synthetic-custodian-login');
+    await writeFile(join(ownerPiHome, 'sessions', 'custodian.jsonl'), 'synthetic-custodian-history');
+    const processEnv = { HOME: ownerHome, USERPROFILE: ownerHome, [homeKey]: ownerPiHome,
+      OPENAI_API_KEY: 'synthetic-custodian-key', UNKNOWN_VENDOR_TOKEN: 'synthetic-custodian-token' };
+    const sessionId = 'different-requester-session';
+    const options = { directory: root, existingSessionId: sessionId,
+      backendTarget: { kind: 'backend', sourceKind: 'built_in', backendId: 'pi' } as const };
+    const connected = await prepareDaemonConnectedServices({
+      options, allowNativeAccountCredentials: false, accountSettingsSnapshot: null,
+      normalizedExistingSessionId: sessionId, requestedSessionId: '', effectiveResume: '',
+      catalogAgentId: 'pi', credentials: { token: 'synthetic-requester', encryption: null },
+      api: new Proxy({} as ApiClient, { get() { throw new Error('Unexpected Account credential read'); } }),
+      activeServerDir: join(root, 'requester'), connectedServicesMaterializationBaseDir: join(root, 'materialized'),
+      connectedServiceRefreshCoordinator: null, processEnv, pluginRuntimeRegistry: runtime.registry,
+    });
+    if (!connected.ok) throw new Error(JSON.stringify(connected.result));
+    const isolatedRoot = connected.auth?.targetMaterializedRoot;
+    if (!isolatedRoot) throw new Error('Expected requester native-home materialization');
+    await mkdir(join(isolatedRoot, 'sessions'), { recursive: true });
+    await writeFile(join(isolatedRoot, 'sessions', 'requester.jsonl'), 'synthetic-requester-history');
+
+    const initial = authorization();
+    const prepared = prepareLeasedAgentProviderBinding({ lease: runtime.lease, agentId: 'pi',
+      input: { v: 1, agentTargetKey, bindingKey: connectionId } });
+    const attempt = createProviderSpawnAuthorizationAttempt({
+      initial: { ...initial, binding: { ...initial.binding, agentTargetKey },
+        sessionBindingMetadata: { ...initial.sessionBindingMetadata, materialization: 'configFile' } },
+      nativeHome: { ...nativeHome, sourceEnvironment: processEnv, homeDir: ownerHome },
+      materializationBaseDir: join(root, 'requester', 'provider'),
+      resolveCredential: () => ({ ok: true, credential: { kind: 'apiKey', value: 'synthetic-requester-key' } }),
+      materialize: ({ binding, credential }) => materializeLeasedAgentProviderBinding({
+        lease: runtime.lease, agentId: 'pi', prepared, binding, credential,
+      }),
+    });
+    const launchResourceScope = createProviderLaunchResourceScope();
+    launchResourceScope.register(attempt.cleanupOnFailure);
+    let released = false;
+    onTestFinished(async () => { if (!released) await launchResourceScope.release(); });
+    const providerDiagnosticRedactionLease = createProviderRedactionLease({ values: [] });
+    onTestFinished(() => providerDiagnosticRedactionLease.close());
+    const child = await prepareDaemonSpawnChildEnvironment({
+      options, resolvedAgentId: 'pi', effectiveModelSelection: undefined, terminal: undefined,
+      allowNativeAccountCredentials: false, admittedAgentCliLaunch: { ok: true },
+      profileEnvironmentVariables: {}, daemonSpawnHooks: null, pluginRuntimeRegistry: runtime.registry, processEnv,
+      connectedServiceAuth: connected.auth, connectedServiceMaterializationIdentity: connected.materializationIdentity,
+      providerBindingAttempt: attempt, providerAgentTargetKey: agentTargetKey,
+      launchResourceScope, providerDiagnosticRedactionLease,
+    });
+    expect(child, child.ok ? undefined : JSON.stringify(child.result)).toMatchObject({ ok: true });
+    if (!child.ok) return;
+    const env = buildSpawnChildProcessEnv({ processEnv, extraEnv: child.extraEnvForChild,
+      unsetEnvKeys: child.spawnEnvironment.unsetEnvKeys });
+    const providerHome = env[homeKey];
+    if (!providerHome) throw new Error('Expected Pi Provider native home');
+    expect(await realpath(providerHome)).not.toBe(await realpath(isolatedRoot));
+    expect(env.HAPPIER_PI_PROVIDER_API_KEY).toBe('synthetic-requester-key');
+    expect(env.OPENAI_API_KEY).toBeUndefined();
+    expect(env.UNKNOWN_VENDOR_TOKEN).toBeUndefined();
+    expect(await realpath(join(providerHome, 'sessions'))).toBe(await realpath(join(isolatedRoot, 'sessions')));
+    expect(await readFile(join(providerHome, 'sessions', 'requester.jsonl'), 'utf8')).toBe('synthetic-requester-history');
+    await expect(readFile(join(providerHome, 'sessions', 'custodian.jsonl'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readFile(join(providerHome, 'auth.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(join(providerHome, 'models.json'), 'utf8')).toContain('model-a');
+
+    await launchResourceScope.release();
+    released = true;
+    await expect(realpath(providerHome)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readFile(join(providerHome, 'models.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(join(isolatedRoot, 'sessions', 'requester.jsonl'), 'utf8')).toBe('synthetic-requester-history');
+    expect(await readFile(join(ownerPiHome, 'auth.json'), 'utf8')).toBe('synthetic-custodian-login');
+    expect(await readFile(join(ownerPiHome, 'sessions', 'custodian.jsonl'), 'utf8')).toBe('synthetic-custodian-history');
+  });
+
   it('stores CodeBuddy public switch values verbatim and masks the acquired bearer in a Hosted Session', async () => {
     const initial = authorization();
     const prepared = CODEBUDDY_PROVIDER_BINDING_ADAPTER_V1.prepare();

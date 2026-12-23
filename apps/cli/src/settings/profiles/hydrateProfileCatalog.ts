@@ -11,11 +11,12 @@ import { readStoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { createCliProfileStore, createCliProfileStoreForOperation } from './profileStore';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { captureSavedSecretOperationContext } from '@/settings/secrets/forwardedSavedSecretOperationContext';
 import { cleanupTransferredProfileSourcesV1, transferLegacyProfilesV1 } from '@happier-dev/protocol/profiles/transferLegacyProfilesV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { isDeepStrictEqual } from 'node:util';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
-import { loadAiLaunchProfileArtifacts } from '@happier-dev/protocol/profiles/read';
+import { hasProfileTransferSourceV1, loadAiLaunchProfileArtifacts } from '@happier-dev/protocol/profiles/read';
 import { runWithServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, loadReadableApprovalProfilesV1, listReadableApprovalProfilesV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
@@ -90,6 +91,7 @@ function refreshCapturedProfileCatalog(input: Parameters<typeof refreshActivePro
           const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
           try {
             const result = await transferLegacyProfilesV1({ source, catalog, artifactsById, homeServerId,
+              attachmentConversion: await store.prepareAttachmentConversion(),
               providerContributions: lease?.registry.contributes.providersByContributionKey
                 ? [...lease.registry.contributes.providersByContributionKey.values()].map((entry) => entry.definition) : null,
               mode: source.mode, material: source.material, writePolicy: source.writePolicy, assertCurrent: store.assertCurrent, signal: input.signal,
@@ -109,10 +111,19 @@ function refreshCapturedProfileCatalog(input: Parameters<typeof refreshActivePro
               },
               readArtifactRevisions: async (ids) => {
                 const resourcesByRef = new Map<string, Readonly<{ headerVersion: number; bodyVersion: number }>>();
-                for (const id of ids) {
-                  const artifact = await runWithServerHttpBaseUrl(serverUrl, () => artifacts.read(id, { signal: input.signal }));
-                  store.assertCurrent();
-                  if (!artifact) return { status: 'partial' as const };
+                const uniqueIds = [...new Set(ids)];
+                if (uniqueIds.length === 0) return { status: 'ready' as const, resourcesByRef };
+                const settled = await runWithServerHttpBaseUrl(serverUrl, () => artifacts.readMany(uniqueIds, { signal: input.signal }));
+                store.assertCurrent();
+                if (settled.length !== uniqueIds.length) {
+                  throw Object.assign(new Error('artifact_read_batch_invalid'), { code: 'artifact_read_batch_invalid' });
+                }
+                for (let index = 0; index < uniqueIds.length; index += 1) {
+                  const id = uniqueIds[index]!;
+                  const entry = settled[index]!;
+                  if (entry.status === 'rejected') throw entry.reason;
+                  const artifact = entry.value;
+                  if (!artifact || artifact.artifactId !== id) return { status: 'partial' as const };
                   resourcesByRef.set(id, artifact.revision);
                 }
                 return { status: 'ready' as const, resourcesByRef };
@@ -174,6 +185,18 @@ function refreshCapturedProfileCatalog(input: Parameters<typeof refreshActivePro
   return work;
 }
 
+/** Receives notification that the daemon's Provider registry is applied. */
+export async function refreshRetainedProfileCatalogAfterRegistryApplied(
+  input: Readonly<{ credentials: StoredCredentials; signal?: AbortSignal }>,
+): Promise<void> {
+  const snapshot = getActiveAccountSettingsSnapshot();
+  if (snapshot?.rawSettings === undefined || !hasProfileTransferSourceV1(snapshot.rawSettings)) return;
+  const catalog = snapshot.profileCatalog;
+  if (catalog?.status === 'ready' && catalog.source === 'destination' && catalog.authority === 'active') return;
+  // A transfer in flight can have observed the previous registry, including no lease.
+  await refreshCapturedProfileCatalog(input, true);
+}
+
 /** Existing Account observer refreshes only an already-demanded domain. */
 export async function refreshDemandedActiveProfileCatalog(input: Readonly<{ token: string; signal?: AbortSignal }>): Promise<void> {
   if (getActiveAccountSettingsSnapshot()?.profileCatalog === undefined) return;
@@ -229,8 +252,8 @@ export function refreshActiveApprovalProfileCatalog(input: Readonly<{
   credentials: StoredCredentials; signal?: AbortSignal; operationContext?: SavedSecretOperationContextV1;
   artifactIds?: readonly string[]; reobserve?: boolean;
 }>): Promise<readonly ReadableApprovalProfileV1[]> {
+  const context = input.operationContext && captureSavedSecretOperationContext(input.operationContext);
   const activate = async () => {
-    const context = input.operationContext;
     const scopeKey = resolveAccountSettingsScopeKey(input.credentials);
     if (!context && getActiveAccountSettingsSnapshot()?.scopeKey !== scopeKey) {
       const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
@@ -291,7 +314,7 @@ export function refreshActiveApprovalProfileCatalog(input: Readonly<{
       reobserveApprovalProfilesAfterPending.delete(key);
     } }
   };
-  return input.operationContext ? runWithServerHttpBaseUrl(input.operationContext.serverHttpBaseUrl, activate) : activate();
+  return context ? runWithServerHttpBaseUrl(context.serverHttpBaseUrl, activate) : activate();
 }
 
 export async function refreshDemandedActiveApprovalProfileCatalog(input: Readonly<{

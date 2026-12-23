@@ -25,7 +25,7 @@ import { t } from '@/text';
 
 import { PluginDetailContributionsSection } from './PluginDetailContributionsSection';
 import { PluginDetailConnectedServiceDiagnosticsSection } from './PluginDetailConnectedServiceDiagnosticsSection';
-import { PluginDetailDiagnosticsSection } from './PluginDetailDiagnosticsSection';
+import { PluginDetailDiagnosticsSection, PluginDetailTechnicalDetails } from './PluginDetailDiagnosticsSection';
 import { PluginDetailGenericSettingsSection, type PluginSettingReveal } from './PluginDetailGenericSettingsSection';
 import { useRequestedSettingAnchor } from '@/components/settings/shell/SettingRow';
 import { PluginDetailHeader, PluginDetailRecoveryHeader } from './PluginDetailHeader';
@@ -43,9 +43,12 @@ import {
 import { buildPluginsHomeRoute } from '../model/pluginsSurfaceRoutes';
 import { usePluginsSurfaceHost } from '../model/usePluginsSurfaceHost';
 import {
+    pluginPageShowsMachineChip,
     projectInstalledPluginLifecycleCapabilities,
     resolveInstalledPluginEnablementToggle,
+    resolvePluginSettingsTitle,
     type InstalledPluginEntry,
+    type PluginReadOnlySnapshotNoticeState,
 } from '../model/pluginMarketplaceModel';
 import { PluginAccountReleaseSelectionSection } from '../PluginAccountReleaseSelectionSection';
 import { PluginReadOnlySnapshotNotice } from '../PluginReadOnlySnapshotNotice';
@@ -71,6 +74,8 @@ import { useInPlaceApprovalReview, type InPlaceApprovalReview } from '@/componen
  * runs and how it updates, what it adds and reports, and finally the actions
  * that remove it.
  */
+const ACCOUNT_RECOVERY_NOTICE: PluginReadOnlySnapshotNoticeState = { reason: 'accountRecovery' };
+
 function PluginDetailCurrentContent(props: Readonly<{
     pluginId: string;
     /** The page's in-place review of its own Update; beside the Plugins page the page's notice stands. */
@@ -138,7 +143,7 @@ function PluginDetailCurrentContent(props: Readonly<{
               * lifecycle operations are ADMINISTERED on the machine named here.
               * Beside the Plugins page the page's own chip names that machine.
               */}
-            {props.presentation === 'page' ? (
+            {props.presentation === 'page' && pluginPageShowsMachineChip(state.readOnlySnapshotNotice) ? (
                 <MachineAdministrationContextBar
                     label={t('settingsPlugins.administrationMachineTitle')}
                     selection={state.administrationTargetSelection}
@@ -162,7 +167,8 @@ function PluginDetailCurrentContent(props: Readonly<{
             {props.presentation === 'page' && state.readOnlySnapshotNotice ? (
                 <PluginReadOnlySnapshotNotice
                     testID="settings.plugins.detail.readOnlySnapshot"
-                    reason={state.readOnlySnapshotNotice.reason}
+                    notice={state.readOnlySnapshotNotice}
+                    noTargetDescription={t('settingsPlugins.surfaces.chooseMachineDetail')}
                     onRetry={state.refreshPluginTruth}
                 />
             ) : null}
@@ -231,10 +237,7 @@ function PluginDetailCurrentContent(props: Readonly<{
                 <PluginUpdatePolicySection
                     installed={installed}
                     targetLabel={state.administrationTargetLabel}
-                    disabled={
-                        !state.daemonOperationsAvailable
-                        || state.isPluginActionInFlight(installed.pluginId)
-                    }
+                    disabled={actionsDisabled}
                     onSelect={(policy) => state.setInstalledPluginUpdatePolicy(
                         installed.pluginId,
                         policy,
@@ -354,20 +357,18 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     }, [accountAvailability, accountSettingsDeclaration, installed, projection, props.pluginId]);
     const headerTitle = projection?.title
         ?? installed?.title
-        ?? (typeof accountSettingsDeclaration?.displayName === 'string'
-            ? accountSettingsDeclaration.displayName
-            : accountSettingsDeclaration?.displayName?.fallback ?? accountRecoveryPluginId ?? '');
+        ?? (props.pluginId ? resolvePluginSettingsTitle(props.pluginId, accountSettingsDeclaration?.displayName) : '');
 
     if (!installed && !projection && !accountRecoveryPluginId) {
         if (state.readOnlySnapshotNotice && state.readOnlySnapshotNotice.reason !== 'refreshing') return (
             <ItemList style={{ paddingTop: 0 }}>
-                {/* The page still names its plugin, and the chip that answers "which Machine" stays on it. */}
+                {/* The page still names its plugin, and the chip that answers "which Machine" stays on it while there is one to choose. */}
                 {props.presentation === 'page' ? <>
-                    <MachineAdministrationContextBar
+                    {pluginPageShowsMachineChip(state.readOnlySnapshotNotice) ? <MachineAdministrationContextBar
                         label={t('settingsPlugins.administrationMachineTitle')}
                         selection={state.administrationTargetSelection}
                         testIDPrefix="settings.plugins.detail.administration.target"
-                    />
+                    /> : null}
                     <PluginDetailRecoveryHeader pluginId={props.pluginId} title={headerTitle}
                         unavailable={state.readOnlySnapshotNotice.reason !== 'noTarget'} />
                 </> : null}
@@ -378,9 +379,11 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                     showChevron={false}
                 /> : <PluginReadOnlySnapshotNotice
                     testID="settings.plugins.detail.readOnlySnapshot"
-                    reason={state.readOnlySnapshotNotice.reason}
+                    notice={state.readOnlySnapshotNotice}
+                    noTargetDescription={t('settingsPlugins.surfaces.chooseMachineDetail')}
                     onRetry={state.refreshPluginTruth}
                 />}
+                <PluginDetailTechnicalDetails pluginId={props.pluginId} />
                 <PluginDetailConnectedServiceDiagnosticsSection pluginId={props.pluginId} />
             </ItemList>
         );
@@ -403,7 +406,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
          */
         return (
             <ItemList style={{ paddingTop: 0 }}>
-                {props.presentation === 'page' ? (
+                {props.presentation === 'page' && pluginPageShowsMachineChip(state.readOnlySnapshotNotice) ? (
                     <MachineAdministrationContextBar
                         label={t('settingsPlugins.administrationMachineTitle')}
                         selection={state.administrationTargetSelection}
@@ -430,6 +433,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                     pluginId={props.pluginId}
                     testIDPrefix="settings.plugins.detail.machineMatrix"
                 />
+                <PluginDetailTechnicalDetails pluginId={props.pluginId} />
                 <PluginDetailConnectedServiceDiagnosticsSection pluginId={props.pluginId} />
             </ItemList>
         );
@@ -462,7 +466,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
             />
             <PluginReadOnlySnapshotNotice
                 testID={`settings.plugins.detail.${recoveryPluginId}.accountRecovery`}
-                reason="accountRecovery"
+                notice={ACCOUNT_RECOVERY_NOTICE}
             />
             {/*
               * This route is reached precisely because the selected machine has
@@ -505,6 +509,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                 testID={`settings.plugins.detail.${recoveryPluginId}.accountRelease`}
             />
             <PluginDetailInvocationLogsUnavailableSection pluginId={recoveryPluginId} />
+            <PluginDetailTechnicalDetails pluginId={recoveryPluginId} />
             <PluginDetailConnectedServiceDiagnosticsSection pluginId={recoveryPluginId} />
             <PluginDetailLeaveActions pluginId={recoveryPluginId} />
         </ItemList>

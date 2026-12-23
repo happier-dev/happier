@@ -1,7 +1,9 @@
 import { ComputerRecordingSessionV1Schema, ComputerRecordingStartInputV1Schema, ComputerRecordingIdInputV1Schema,
-  ComputerRecordingStopInputV1Schema, ComputerRecordingAttachInputV1Schema, ComputerRecordingTargetInputV1Schema } from '../../computer/recording.js';
+  ComputerRecordingStopInputV1Schema, ComputerRecordingAttachInputV1Schema, ComputerRecordingTargetInputV1Schema,
+  ComputerRecordingSessionAttachInputV1Schema, ComputerRecordingDraftAttachInputV1Schema,
+  ComputerRecordingCapturePreparedV1Schema } from '../../computer/recording.js';
 import { COMPUTER_RECORDING_ACTION_IDS_V1 } from '../recordingActionIds.js';
-import { createRecordingActionSpecFamily } from './recording.js';
+import { createRecordingActionSpecFamily, RecordingAttachResultV1Schema } from './recording.js';
 import {
   ComputerActionResultV1Schema,
   ComputerCaptureResponseV1Schema,
@@ -47,6 +49,20 @@ export function projectComputerObservationInput(input: unknown): unknown {
   return observation;
 }
 
+export function projectComputerCaptureObservation(output: unknown): unknown {
+  if (!output || typeof output !== 'object' || !('frame' in output)) return output;
+  const { frame: _pixels, ...observation } = output;
+  return observation;
+}
+
+export function projectComputerRecordingAttachObservation(output: unknown): unknown {
+  if (!output || typeof output !== 'object' || !('prepared' in output)) return output;
+  const capture = ComputerRecordingCapturePreparedV1Schema.safeParse(output);
+  if (!capture.success) return { redacted: true };
+  const { prepared: _capability, ...observation } = capture.data;
+  return observation;
+}
+
 /**
  * An open review names the target an approved computer Action acts on. Observations and
  * settled receipts keep the narrowed projection; Actions that require a source accept its
@@ -79,8 +95,15 @@ export const COMPUTER_TARGET_APPROVAL_REVIEWS: Readonly<Partial<Record<string, R
   'computer.recording.cleanupExpired': reviewComputerTarget(ComputerRecordingTargetInputV1Schema,
     lazyZodSchema(() => z.partial(ComputerRecordingTargetInputV1Schema, narrowedTarget))),
   'computer.recording.attachToComposer': reviewComputerTarget(ComputerRecordingAttachInputV1Schema,
-    lazyZodSchema(() => z.partial(ComputerRecordingAttachInputV1Schema, narrowedTarget))),
+    lazyZodSchema(() => z.union([
+      z.partial(ComputerRecordingSessionAttachInputV1Schema, narrowedTarget),
+      z.partial(ComputerRecordingDraftAttachInputV1Schema, narrowedTarget),
+    ]))),
 });
+
+const computerRecordingAttachOutput = lazyZodSchema(() => z.union([
+  RecordingAttachResultV1Schema, ComputerRecordingCapturePreparedV1Schema,
+]));
 
 const computerRecording = createRecordingActionSpecFamily({ ids: COMPUTER_RECORDING_ACTION_IDS_V1, subject: 'computer', session: ComputerRecordingSessionV1Schema,
   inputs: { start: ComputerRecordingStartInputV1Schema, stop: ComputerRecordingStopInputV1Schema,
@@ -105,7 +128,8 @@ type ComputerRuntimeActionInputSchemas = typeof computerRecording.inputSchemas &
   'computer.control.handBack': typeof ComputerTargetRequestV1Schema;
   'computer.target.close': typeof ComputerTargetRequestV1Schema;
 }>;
-type ComputerRuntimeActionOutputSchemas = typeof computerRecording.outputSchemas & Readonly<{
+type ComputerRuntimeActionOutputSchemas = Omit<typeof computerRecording.outputSchemas, typeof COMPUTER_RECORDING_ACTION_IDS_V1.attachToComposer> & Readonly<{
+  [COMPUTER_RECORDING_ACTION_IDS_V1.attachToComposer]: typeof computerRecordingAttachOutput;
   'computer.targets.list': typeof ComputerTargetsListResponseV1Schema;
   'computer.target.get': typeof ComputerSelectedTargetResponseV1Schema;
   'computer.target.select': typeof ComputerSelectedTargetResponseV1Schema;
@@ -142,6 +166,7 @@ export const COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS: ComputerRuntimeActionInputSc
 
 export const COMPUTER_RUNTIME_ACTION_OUTPUT_SCHEMAS: ComputerRuntimeActionOutputSchemas = Object.freeze({
   ...computerRecording.outputSchemas,
+  [COMPUTER_RECORDING_ACTION_IDS_V1.attachToComposer]: computerRecordingAttachOutput,
   'computer.targets.list': ComputerTargetsListResponseV1Schema,
   'computer.target.get': ComputerSelectedTargetResponseV1Schema,
   'computer.target.select': ComputerSelectedTargetResponseV1Schema,
@@ -208,7 +233,7 @@ export const COMPUTER_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
     'computer.permissions.openSettings': 'Ask the selected Mac’s daemon to open Screen Recording or Accessibility privacy settings.',
     'computer.capture': 'Capture the selected native target as a Session image reference with its exact image and native input geometry.',
     'computer.query': 'Read available native accessibility information for the selected target, reporting partial or unavailable information truthfully. The producing provider and captureId bind returned element IDs to subsequent computer.input operations.',
-    'computer.input': 'Send click, key, text, drag, wheel, or element click/set_value input against a current capture of a Use-enabled target. An optional provider selects an enabled installed provider; element IDs remain bound to their producing provider and observation. See-only access refuses input. Delivery alone does not prove the requested effect.',
+    'computer.input': 'Send click, key, text, drag, wheel, or element click/set_value input against a current capture of a Use-enabled target. Coordinate operations (click, move, drag, wheel) use image pixels in [0, captureWidth - 1] × [0, captureHeight - 1] from the capture’s geometry, never 0..1000 normalized coordinates. An optional provider selects an enabled installed provider; element IDs remain bound to their producing provider and observation. See-only access refuses input. Delivery alone does not prove the requested effect.',
     'computer.clipboard.read': 'Read text from the selected computer desktop clipboard. Approval defaults to Ask for automation and is user-changeable. Clipboard content stays private to the live invocation.',
     'computer.clipboard.write': 'Write text to the selected computer desktop clipboard. Approval defaults to Ask for automation and is user-changeable. Clipboard content stays private to the live invocation.',
     'computer.secret.fill': 'Request a human credential choice for the exact observed native field. The request and settlement contain no credential value. Unsupported field or confidential observation verification refuses entry.',

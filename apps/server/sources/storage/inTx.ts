@@ -74,7 +74,7 @@ export type InTxOptions = Readonly<{
 }>;
 
 /** A coherent read view, without certifying a serial ordering with writers. */
-export function inReadSnapshot<T>(read: (tx: Tx) => Promise<T>, options?: Pick<InTxOptions, "transactionClass" | "singleStatementRead">): Promise<T> {
+export function inReadSnapshot<T>(read: (tx: Tx) => Promise<T>, options?: Pick<InTxOptions, "transactionClass" | "singleStatementRead" | "signal">): Promise<T> {
     // A snapshot captures caller-owned data; only write transaction results
     // participate in terminal publication projection.
     const provider = getDbProviderFromEnv(process.env, "postgres");
@@ -103,9 +103,13 @@ export type TransactionReplayReason = "session-account-audience-changed"
     | "follow-relation-progress-conflict"
     | "pending-activation-target-changed"
     | "transaction-account-audience-changed"
+    | "transaction-account-busy"
+    | "home-settings-revision-changed"
     | "directory-source-currentness-changed"
     | "usage-runtime-order-changed"
     | "usage-native-order-changed"
+    | "usage-native-delete-overlap"
+    | "usage-event-order-changed"
     | "native-coverage-overlap"
     | "public-profile-changed"
     | "plugin-intent-changed"

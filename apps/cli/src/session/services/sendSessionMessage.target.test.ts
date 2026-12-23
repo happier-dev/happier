@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import nacl from 'tweetnacl';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
-import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, FeaturesResponseSchema, createActionExecutor, deriveSessionCreationTagV1, deriveAccountMachineKeyFromRecoverySecret,
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, ExecutionRunPublicStateSchema, FeaturesResponseSchema, createActionExecutor, deriveSessionCreationTagV1, deriveAccountMachineKeyFromRecoverySecret,
   sealEncryptedDataKeyEnvelopeV1, SessionPendingEnqueueByMachineRequestV1Schema, SessionMessageSendResultV1Schema,
   withParticipantRecipientV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -34,6 +34,7 @@ import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/s
 import { readSessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { configuration } from '@/configuration';
 import { createLocalMachineActionTransportFixture } from '@/testkit/apiMachineTransport';
+import { projectExecutionRunSessionUpdateState } from '@/agent/runtime/bridges/executionRun/publicState';
 
 // HTTP and fetch are the real process boundaries; authoring, crypto envelopes,
 // Session resolution, capability parsing and Pending transport stay real.
@@ -50,6 +51,15 @@ vi.mock('@/session/transport/rpc/sessionRpc', () => rpc);
 
 const sessionId = 'c123456789012345678901234';
 const recipient = { kind: 'execution_run' as const, runId: 'run-a' };
+const runRateLimitIssue = {
+  v: 1,
+  scope: 'primary_session',
+  status: 'failed',
+  source: 'agent_session_error',
+  code: 'provider_endpoint_rate_limited',
+  occurredAt: 15,
+  failureCause: { phase: 'turn', failureReason: 'rate_limit', httpStatus: 429 },
+} as const;
 const cliActionContext = { surface: 'cli' as const, authority: 'present_user' as const, defaultSessionId: null };
 it('preserves explicit Run recovery while bootstrapping its inactive parent', () => {
   const recovery = { v: 2, kind: 'recover_execution_run' } as const;
@@ -87,12 +97,13 @@ function mockRunReads(inputTurns: readonly unknown[]) {
     resolveRead();
     return { ok: true, data: { run: run() } };
   });
+  const socketState = () => projectExecutionRunSessionUpdateState(ExecutionRunPublicStateSchema.parse(run()));
   return { firstRead, emitSiblingUpdate: () => {
     observationSocket.emit('ephemeral', { type: 'execution-run-updated', sessionId,
-      run: { ...run(), runId: 'run-b', sidechainId: 'sidechain-b' } });
+      run: { ...socketState(), runId: 'run-b', sidechainId: 'sidechain-b' } });
   }, advance: () => {
     readIndex += 1;
-    observationSocket.emit('ephemeral', { type: 'execution-run-updated', sessionId, run: run() });
+    observationSocket.emit('ephemeral', { type: 'execution-run-updated', sessionId, run: socketState() });
   } };
 }
 
@@ -1044,7 +1055,9 @@ describe('target Session input authoring through HTTP', () => {
     const run = mockRunReads([
       { occurrenceId: 'occurrence-a', current: { turnId: 'turn-a', inputIds: ['input-a'], state: 'active' },
         last: { turnId: 'sibling-turn', inputIds: ['sibling-input'], state: 'failed' } },
-      { occurrenceId: 'occurrence-a', last: { turnId: 'turn-a', inputIds: ['input-a'], state } },
+      { occurrenceId: 'occurrence-a', last: { turnId: 'turn-a', inputIds: ['input-a'], state,
+        ...(state === 'failed' ? { error: { code: 'runtime_turn_failed', runtimeIssueV1: runRateLimitIssue } } : {}),
+      } },
     ]);
 
     const pendingResult = sendSessionMessage({
@@ -1060,7 +1073,7 @@ describe('target Session input authoring through HTTP', () => {
     } else {
       expect(result, JSON.stringify(result)).toMatchObject({
         ok: false, code: 'wait_failed',
-        settlementResult: { status: 'failed', localId: 'input-a', code: 'session_input_turn_failed' },
+        settlementResult: { status: 'failed', localId: 'input-a', code: 'session_input_turn_failed', runtimeIssueV1: runRateLimitIssue },
       });
     }
     // One admission, no resend and no parent resume.
@@ -1262,9 +1275,12 @@ describe('target Session input authoring through HTTP', () => {
           id: 'exact-terminal', seq: 15, localId: null, createdAt: 15,
           content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', data: {
             type: terminalType, id: 'turn-a', sidechainId: 'sidechain-a',
-          } }, meta: { happierExecutionRunInputTurnV1: {
-            turnId: 'turn-a', inputIds: ['input-a', 'input-b'], state: _state, retiredField: true,
-          } } } },
+          } }, meta: {
+            ...(_state === 'failed' ? { runtimeIssueV1: runRateLimitIssue } : {}),
+            happierExecutionRunInputTurnV1: {
+              turnId: 'turn-a', inputIds: ['input-a', 'input-b'], state: _state, retiredField: true,
+            },
+          } } },
         },
         ];
         return { status: 200, data: { hasMore: false, messages: messages.filter(row => {
@@ -1301,6 +1317,7 @@ describe('target Session input authoring through HTTP', () => {
           code: terminalType === 'turn_failed'
             ? 'session_input_turn_failed'
             : 'session_input_turn_cancelled',
+          ...(_state === 'failed' ? { runtimeIssueV1: runRateLimitIssue } : {}),
         },
       });
     }

@@ -39,7 +39,8 @@ const encode = (value: Uint8Array) => Buffer.from(value).toString("base64url");
 export async function createRotatedE2eeAccount(options: Readonly<{
     seed?: number;
     existingAccountId?: string;
-    beforeRotation?: (accountId: string, retainedContentPublicKey: Uint8Array) => Promise<void>;
+    beforeEnrollment?: (accountId: string, retainedContent: tweetnacl.BoxKeyPair) => Promise<void>;
+    beforeRotation?: (accountId: string, retainedContentPublicKey: Uint8Array, predecessorRecipient: XWingDraft11Recipient) => Promise<void>;
 }> = {}): Promise<RotatedE2eeAccountFixture> {
     const seed = options.seed;
     const recoverySecret = seed === undefined ? randomBytes(32) : new Uint8Array(32).fill(seed);
@@ -56,6 +57,7 @@ export async function createRotatedE2eeAccount(options: Readonly<{
     const account = options.existingAccountId
         ? await db.account.update({ where: { id: options.existingAccountId }, data: keys })
         : await db.account.create({ data: keys });
+    await options.beforeEnrollment?.(account.id, retiredContent);
     const homeId = await getOrCreateServerIdentityId();
     const prepared = await inTx(tx => admitAccountPqEnrollmentInTx(tx, account.id, { operation: "prepare_pq_enrollment" }));
     if (prepared.status !== "ready") throw new Error("Expected Account enrollment preparation");
@@ -71,7 +73,7 @@ export async function createRotatedE2eeAccount(options: Readonly<{
         possessionSignature: encode(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed, randomBytes)),
     }));
     if (enrolled.status !== "enrolled") throw new Error("Expected the outgoing Account binding");
-    await options.beforeRotation?.(account.id, retiredContent.publicKey);
+    await options.beforeRotation?.(account.id, retiredContent.publicKey, recipient);
 
     const rotatedSecret = seed === undefined ? randomBytes(32) : new Uint8Array(32).fill((seed + 12) % 256);
     const rotatedRoot = deriveAccountContentRootV2(rotatedSecret);

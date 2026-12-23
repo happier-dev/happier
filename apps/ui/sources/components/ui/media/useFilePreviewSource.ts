@@ -1,10 +1,10 @@
+import { FILE_PREVIEW_MAX_BYTES } from './imagePreviewCache';
 import * as React from 'react';
 import type { ComposerContentHandleV1} from '@happier-dev/protocol/runtime/input/composerContentV1';
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { t } from '@/text';
-import { useSetting } from '@/sync/domains/state/storage';
 import { useSessionWorkspaceTarget } from '@/hooks/session/useSessionWorkspaceTarget';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import {
@@ -109,10 +109,7 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
     const sizeBytes = stage?.sizeBytes ?? bytes?.byteLength ?? input.sizeBytes ?? null;
     const viewer = resolveFileViewerKind({ path: filePath, mimeType: stage?.mimeType ?? input.mimeType });
     const mimeType = viewer.mimeType;
-    const cacheMaxEntries = useSetting('filesImagePreviewCacheMaxEntries');
-    const cacheMaxTotalBytes = useSetting('filesImagePreviewCacheMaxTotalBytes');
-    const previewLimit = useSetting('filesImagePreviewMaxBytes');
-    const maxBytes = input.maxBytes !== undefined ? input.maxBytes : viewer.kind === 'video' ? null : previewLimit;
+    const maxBytes = input.maxBytes !== undefined ? input.maxBytes : viewer.kind === 'video' ? null : FILE_PREVIEW_MAX_BYTES;
     const normalizedMaxBytes = maxBytes === null ? null : typeof maxBytes === 'number' && Number.isFinite(maxBytes) ? Math.max(0, maxBytes) : 0;
     const retryCount = input.retryCount ?? 0;
     const cacheScopeId = !enabled ? '' : input.cacheScopeId?.trim() || (attachment
@@ -142,13 +139,6 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
         () => (peekedCacheValue ? previewState(peekedCacheValue) : null),
         [peekedCacheValue],
     );
-
-    React.useEffect(() => {
-        imagePreviewCache.setLimits({
-            maxEntries: typeof cacheMaxEntries === 'number' && Number.isFinite(cacheMaxEntries) ? Math.max(0, cacheMaxEntries) : 0,
-            maxTotalBytes: typeof cacheMaxTotalBytes === 'number' && Number.isFinite(cacheMaxTotalBytes) ? Math.max(0, cacheMaxTotalBytes) : 0,
-        });
-    }, [cacheMaxEntries, cacheMaxTotalBytes]);
 
     React.useEffect(() => {
         if (!enabled || kind === 'uri' || ((kind === 'workspace' || kind === 'session') && !scope)) {

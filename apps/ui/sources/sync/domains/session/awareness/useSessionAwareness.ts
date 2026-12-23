@@ -4,9 +4,8 @@ import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListR
 import { nowServerMs } from '@/sync/runtime/time';
 import { deriveLatestPendingRequestObservedAtFromSession, derivePendingRequestFlagsFromSession, listPendingSessionRequests } from '../pending/listPendingSessionRequests';
 import { readSessionRuntimePresentationFreshnessExpirations } from '../attention/runtimePresentation';
-import { projectUiSessionAwareness } from './sessionAwareness';
+import { projectUiSessionAwareness, type UiSessionAwarenessProjection } from './sessionAwareness';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import type { SessionAwarenessProjectionV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { selectOldestPendingRequest, type SessionPendingRequest } from '@happier-dev/session-core/pending';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -18,7 +17,7 @@ import { getSessionSurfaceVisibilityResetVersion, subscribeSessionSurfaceVisibil
 const NO_PENDING_REQUESTS: readonly SessionPendingRequest[] = Object.freeze([]);
 export type SessionAwarenessScopeOptions = Readonly<{ accountLifetime: ServerAccountScopeLifetime | null; enabled?: boolean }>;
 
-type AwarenessBinding<TSession extends Session | null, TAwareness extends SessionAwarenessProjectionV1 | null> = Readonly<{
+type AwarenessBinding<TSession extends Session | null, TAwareness extends UiSessionAwarenessProjection | null> = Readonly<{
     session: TSession;
     awareness: TAwareness;
     /** A scoped cold source is still being acquired, not yet known unavailable. */
@@ -38,10 +37,10 @@ export function readSessionTurnStartedAtMs(session: Pick<Session, 'latestTurnSta
 }
 
 /** Incumbent app awareness subscription, shared without importing the transcript host. */
-export function useSessionAwareness(sessionId: string, serverId: string | null, fallbackSession: Session): AwarenessBinding<Session, SessionAwarenessProjectionV1>;
-export function useSessionAwareness(sessionId: string, serverId: string | null): AwarenessBinding<Session | null, SessionAwarenessProjectionV1 | null>;
+export function useSessionAwareness(sessionId: string, serverId: string | null, fallbackSession: Session): AwarenessBinding<Session, UiSessionAwarenessProjection>;
+export function useSessionAwareness(sessionId: string, serverId: string | null): AwarenessBinding<Session | null, UiSessionAwarenessProjection | null>;
 export function useSessionAwareness(sessionId: string, serverId: string | null, fallbackSession: Session | undefined,
-    options: SessionAwarenessScopeOptions): AwarenessBinding<Session | null, SessionAwarenessProjectionV1 | null>;
+    options: SessionAwarenessScopeOptions): AwarenessBinding<Session | null, UiSessionAwarenessProjection | null>;
 export function useSessionAwareness(sessionId: string, serverId: string | null, fallbackSession?: Session, options?: SessionAwarenessScopeOptions) {
     const accountLifetime = options?.accountLifetime;
     const scopeRequired = options !== undefined;

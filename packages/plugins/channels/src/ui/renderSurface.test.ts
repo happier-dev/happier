@@ -5384,6 +5384,12 @@ describe('Channels mounted binding creation', () => {
         }));
       });
       await fixture.press(await fixture.getByRole('button', { name: 'Show Workflows' }));
+      await vi.waitFor(() => {
+        expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+          action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList,
+          input: { limit: 100 },
+        }));
+      });
       await fixture.press(await fixture.getByRole('button', { name: 'Build report' }));
       await expect(fixture.getByRole('radio', {
         name: 'Final result',
@@ -5651,6 +5657,65 @@ describe('Channels mounted binding editor', () => {
       await vi.waitFor(() => expect(updateInputs).toEqual([
         expect.objectContaining({ bindingId: 'binding-1', expectedRevision: 1, defaultApprovalProfileId: 'approval-profile-channel' }),
       ]));
+    } finally { await fixture.dispose(); }
+  });
+
+  it.each([
+    { mode: 'online', change: 'unchanged' },
+    { mode: 'online', change: 'another profile' },
+    { mode: 'online', change: 'cleared' },
+    { mode: 'offline', change: 'unchanged' },
+    { mode: 'offline', change: 'another profile' },
+    { mode: 'offline', change: 'cleared' },
+  ] as const)('names the approval profile in a Save only when the person changed it ($mode, $change)', async ({ mode, change }) => {
+    const saved = 'approval-profile-saved';
+    const chosen = change === 'cleared' ? null : 'approval-profile-other';
+    const account = createOfflineChannelStateFixture();
+    const row = offlineBindingRow();
+    const retained = { ...row, value: { ...row.value, payload: { ...row.value.payload, enabled: true, defaultApprovalProfileId: saved } } };
+    account.collection.rows.set('binding-1', retained);
+    const detail = ConversationBindingReadResultV1Schema.parse({ kind: 'ready', revision: 1, binding: {
+      ...retained.value.payload, v: 1, id: 'binding-1', connectionId: 'connection-1',
+      createdAt: retained.value['created-at'], updatedAt: retained.value['updated-at'],
+    } });
+    const updateInputs: unknown[] = [];
+    const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead) return detail;
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate) {
+        updateInputs.push(input);
+        return { kind: 'updated', bindingId: 'binding-1', revision: 2, authorityEpoch: 1 };
+      }
+      throw new Error(`Unexpected Action ${String(action)}`);
+    });
+    const admitAction = vi.fn(async ({ input }: Readonly<{ input?: unknown }>) => { updateInputs.push(input); return true; });
+    const selectActionInput = vi.fn(async (_input: PluginUiTestkitSelectActionInputInput): Promise<SelectActionInputResult> => ({
+      kind: 'approvalProfile' as const, profileId: chosen, label: 'Chosen profile',
+    }));
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: `binding-profile-change-${mode}-${change}`, mountNonce: `binding-profile-change-${mode}-${change}` },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' }, surface: renderSurface,
+      surfaceContext: createChannelsPageSurfaceContext(), subPath: 'binding-1/edit',
+      adapter: createChannelsSemanticAdapter(mode === 'offline' ? account.dataClient : emptyDataClient),
+      handlers: mode === 'online' ? { executeAction, readResource: bindingResourceReader(), selectActionInput }
+        : { admitAction, selectActionInput },
+    });
+    try {
+      await fixture.press(await fixture.findByRole('switch', { name: 'Enable this binding' }));
+      if (change !== 'unchanged') {
+        await fixture.press(await fixture.findByRole('button', { name: 'Choose approval profile' }));
+        await vi.waitFor(async () => { await expect(fixture.getByText('Chosen profile')).resolves.toBeDefined(); });
+      }
+      if (mode === 'online') await fixture.press(await fixture.findByRole('button', { name: 'Review changes' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Save binding' }));
+      await vi.waitFor(() => expect(updateInputs).toEqual([expect.objectContaining({ bindingId: 'binding-1', enabled: false })]));
+      if (change === 'unchanged') expect(updateInputs[0]).not.toHaveProperty('defaultApprovalProfileId');
+      else expect(updateInputs[0]).toHaveProperty('defaultApprovalProfileId', chosen);
+      if (mode === 'offline') {
+        // An omitted profile stays saved; it is never cleared by a Save that didn't name it.
+        await vi.waitFor(() => expect(account.collection.rows.get('binding-1')?.value.payload).toEqual(expect.objectContaining({
+          enabled: false, defaultApprovalProfileId: change === 'unchanged' ? saved : chosen,
+        })));
+      }
     } finally { await fixture.dispose(); }
   });
 

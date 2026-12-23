@@ -1,9 +1,11 @@
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ReviewGetResponseV1Schema, computeReviewContentArtifactTagV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { openReviewHumanStateV1 } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
 import { openReviewArtifactV1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
@@ -17,10 +19,7 @@ export type ReviewDetailReadResult = Readonly<{ kind: 'completed'; value: Review
 /** Metadata and person state use the existing Account-bound Action front door. */
 export async function readReviewDetail(scope: ServerAccountScope, reviewId: string, signal: AbortSignal,
     options?: Readonly<{ includeRecord: () => boolean; openedContent?: OpenedArtifactViewContent;
-        retainedDetail?: ReviewDetailData | null }>): Promise<ReviewDetailReadResult> {
-    const execute = scopedHomeActionExecutor(scope, {
-        hostActionApprovalLifetime: { actionId: 'review.get', signal, surface: 'ui' },
-    });
+        retainedDetail?: ReviewDetailData | null; warmArtifact?: DecryptedArtifact; admittedGet?: ActionExecuteResult }>): Promise<ReviewDetailReadResult> {
     let account: LazyActionAccountContext | undefined;
     let artifact: ReturnType<LazyActionAccountContext['readArtifactContent']> | undefined;
     let contentArtifact: ReturnType<typeof ReviewGetResponseV1Schema.parse>['contentArtifact'];
@@ -29,8 +28,13 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
         ? candidateContent : undefined;
     const retained = options?.retainedDetail;
     const retainedCodec = retained?.openedContent;
-    const knownContentArtifactTag = !borrowed && retained?.record && retainedCodec?.artifactId === reviewId
+    const retainedTag = retained?.record && retainedCodec?.artifactId === reviewId
         && areServerAccountScopesEqual(retainedCodec.scope, scope) ? retained.contentArtifactTag : undefined;
+    const warm = options?.warmArtifact;
+    const validator = warm?.reviewContentValidator;
+    const warmTag = warm?.isDecrypted && typeof warm.body === 'string' && validator
+        && validator.headerVersion === warm.headerVersion && validator.bodyVersion === warm.bodyVersion ? validator.tag : undefined;
+    const knownContentArtifactTag = !borrowed && !options?.admittedGet ? retainedTag ?? warmTag : undefined;
     let reusedContent: OpenedArtifactViewContent | undefined;
     const readAccount = async () => account ??= await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
     const readArtifact = () => artifact ??= (async () => {
@@ -44,8 +48,10 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
         return opened?.value ?? null;
     })();
     try {
-        const result = await execute('review.get', {
-            reviewId, ...(options?.includeRecord() === true ? { includeContentArtifact: true,
+        const result = options?.admittedGet ?? await scopedHomeActionExecutor(scope, {
+            hostActionApprovalLifetime: { actionId: 'review.get', signal, surface: 'ui' },
+        })('review.get', {
+            reviewId, ...(options?.includeRecord() === true || knownContentArtifactTag ? { includeContentArtifact: true,
                 ...(knownContentArtifactTag ? { knownContentArtifactTag } : {}) } : {}),
         }, {
             surface: 'ui', authority: 'present_user', serverId: scope.serverId, signal,
@@ -53,7 +59,10 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
         requireActionSuccess(result, 'review.get');
         const { contentArtifact: bundledArtifact, contentArtifactUnchanged, ...value } = ReviewGetResponseV1Schema.parse(result.result);
         contentArtifact = bundledArtifact;
-        reusedContent = contentArtifactUnchanged && !bundledArtifact && knownContentArtifactTag ? retainedCodec : undefined;
+        if (contentArtifactUnchanged && !bundledArtifact && knownContentArtifactTag) {
+            if (retainedTag) reusedContent = retainedCodec;
+            else if (warm) reusedContent = (await (await readAccount()).prepareArtifactView(warm, signal)).openedReviewContent;
+        }
         const human = await openReviewHumanStateV1(value.human, async () => {
             if (!contentArtifact && !borrowed && !reusedContent) {
                 return (await readAccount()).resolveReviewResourceContext(reviewId, signal);
@@ -66,14 +75,15 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
         });
         // Reviewer names and outcomes live in the opened Review body. A body the
         // Account cannot open leaves the already-admitted aggregate available.
-        const includeRecord = options?.includeRecord() === true;
+        const includeRecord = options?.includeRecord() === true
+            || Boolean(knownContentArtifactTag && (reusedContent || bundledArtifact));
         let recordFailure: HomeActionFailure | undefined;
         const content = includeRecord || value.review.state === 'partial' ? await readArtifact().catch((error: unknown) => {
             recordFailure = homeDomainFailureFromActionFailure(normalizeActionExecutorThrownError(error), 'artifact.get');
             return null;
         }) : undefined;
         const record: ReviewArtifactV1 | null | undefined = content
-            ? (reusedContent && retained?.record) || (() => { try { return openReviewArtifactV1(content); } catch { return null; } })()
+            ? (reusedContent && reusedContent === retainedCodec && retained?.record) || (() => { try { return openReviewArtifactV1(content); } catch { return null; } })()
             : (content === null ? null : undefined);
         const partialRound = record?.rounds.find(round => round.ordinal === value.review.currentRoundOrdinal
             && round.state === 'partial');

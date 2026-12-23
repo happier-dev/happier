@@ -50,3 +50,10 @@ QA uses the repository's current source projections and managed development
 lifecycle; it does not create or install local release archives. Official
 publication availability is established only by the release workflow after
 publication and is not a feature-completion gate.
+
+For archive-staging journeys, run `happier plugins pack . --out <archive.tgz>`
+from this directory. The authoring path uses the supported SDK binding and
+includes the manifest's `brand-icon` resource from `assets/brand.png`.
+The separate `npm run test:pack` candidate smoke uses
+`PLUGIN_SDK_TARBALL` and `CHANNELS_PROTOCOL_TARBALL` to install the public
+packages from the candidate under test.

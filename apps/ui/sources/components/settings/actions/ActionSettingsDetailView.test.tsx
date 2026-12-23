@@ -31,7 +31,7 @@ vi.mock('@legendapp/list/react-native', async importOriginal =>
     (await import('@/dev/testkit/mocks/legendList')).createCapturingLegendListMock({
         original: await importOriginal<Record<string, unknown>>(), renderItems: true,
     }).module);
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { createMachineAdministrationTargetSelectionFixture } from '@/dev/testkit/fixtures/machineAdministrationTargetSelectionFixtures';
 import {
     createMachineAdministrationTargetSelectionMock,
@@ -119,7 +119,16 @@ vi.mock('react-native', async () => {
         });
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@/text', async () => {
+    const mock = (await import('@/dev/testkit/mocks/text')).createTextModuleMock();
+    const text = await import('@/text/i18n');
+    return {
+        ...mock,
+        getTranslationValue: (key: string) => key === 'scmComparison.startReview'
+            ? text.getTranslationValue(key) : mock.getTranslationValue(key),
+        t: (key: string, params?: Record<string, unknown>) => key === 'scmComparison.startReview' ? text.t(key) : mock.t(key, params),
+    };
+});
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('expo-router', async () => {
@@ -227,7 +236,7 @@ describe('ActionSettingsDetailView', () => {
         const actionCount = () => renderedProps(Item).filter(
             item => typeof item.testID === 'string' && item.testID.startsWith('settings-actions:action:'),
         ).length;
-        await vi.waitFor(() => expect(actionCount()).toBeGreaterThan(1_000));
+        await vi.waitFor(() => expect(actionCount()).toBeGreaterThan(300));
         const catalogSize = actionCount();
         expect(allowsAction).toHaveBeenCalled();
 
@@ -236,9 +245,10 @@ describe('ActionSettingsDetailView', () => {
             resolveDefault.mockClear();
             const search = renderedProps(CompactSearchField)[0]?.onChangeText as (text: string) => void;
             await React.act(async () => { search(query); });
-            const matched = actionCount();
+            expect(actionCount()).toBeLessThan(catalogSize);
+            // The page lists only what Read only allows, so the checks are counted against every Action the search matches.
+            const matched = listActionSpecs().filter(spec => spec.id.includes(query)).length;
             expect(matched).toBeGreaterThan(0);
-            expect(matched).toBeLessThan(catalogSize);
             console.info(`Read only search "${query}": ${matched} rows, ${allowsAction.mock.calls.length} checks, ${resolveDefault.mock.calls.length} default resolutions`);
             // A matched Action can be checked for enablement and profile attribution. Resource
             // grouping can also classify it once by the built-in profile.
@@ -249,7 +259,7 @@ describe('ActionSettingsDetailView', () => {
 
     it('reports profile helper refusals once through the real policy writer', async () => {
         const { useActionPolicyWriter } = await import('./useActionPolicyWriter');
-        const { createApprovalProfileFromStart, renameApprovalProfile, confirmDeleteApprovalProfile,
+        const { createApprovalProfile, renameApprovalProfile, confirmDeleteApprovalProfile,
             setApprovalProfileMachineDefault } = await import('./approvalProfileWrites');
         const { Modal } = await import('@/modal');
         let write!: ReturnType<typeof useActionPolicyWriter>;
@@ -258,9 +268,8 @@ describe('ActionSettingsDetailView', () => {
             return null;
         }
         const writerScreen = await renderScreen(<WriterBoundary />);
-        vi.mocked(Modal.prompt).mockResolvedValue('Profile name');
-        const outcome: { created: Awaited<ReturnType<typeof createApprovalProfileFromStart>> } = { created: null };
-        await React.act(async () => { outcome.created = await createApprovalProfileFromStart(write, null); });
+        const outcome: { created: Awaited<ReturnType<typeof createApprovalProfile>> } = { created: null };
+        await React.act(async () => { outcome.created = await createApprovalProfile(write, { name: 'Profile name' }); });
         expect(outcome.created).not.toBeNull();
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const { readApprovalProfileCatalog } = await import('@/sync/engine/settings/approvalProfileCatalog');
@@ -274,7 +283,7 @@ describe('ActionSettingsDetailView', () => {
         vi.mocked(Modal.prompt).mockResolvedValue('Refused name');
         vi.mocked(Modal.confirm).mockResolvedValue(true);
         for (const change of [
-            () => createApprovalProfileFromStart(write, null),
+            () => createApprovalProfile(write, { name: 'Profile name' }),
             () => renameApprovalProfile(write, row),
             () => confirmDeleteApprovalProfile(write, row),
             () => setApprovalProfileMachineDefault(write, 'shop-prod', row.id),
@@ -467,6 +476,8 @@ describe('ActionSettingsDetailView', () => {
         const prefix = 'settings-actions:session-attention';
         const field = (name: string) => renderedProps(MultiSelectField).find(props => props.testID === `${prefix}:${name}`);
         const danger = () => renderedProps(Switch).find(props => props.testID === `${prefix}:danger`);
+        const draft = 'settings-actions:approval-profile-draft';
+        const saveDraft = () => screen.pressByTestIdAsync(`${draft}:save`);
 
         const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
         const screen = await renderScreen(<ActionSettingsDetailContent actionId={actionId} target={{ kind: 'profile', id }} />);
@@ -478,12 +489,13 @@ describe('ActionSettingsDetailView', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}:project:${projectKey}`)).not.toBeNull());
         await screen.pressByTestIdAsync(`${prefix}:project:${projectKey}`);
         await screen.pressByTestIdAsync(`${prefix}:projects:done`);
-        await vi.waitFor(() => expect(storedRule()?.sessionAttention).toEqual({ allowedAttentionKinds: [], allowedProjectIds: [projectKey] }));
+        await vi.waitFor(() => expect(field('projects')?.selectedIds).toEqual([projectKey]));
         expect(danger()?.disabled).toBe(true);
         await React.act(async () => { await (field('kinds')?.onCommit as (ids: string[]) => Promise<void>)([attentionKind]); });
-        await vi.waitFor(() => expect(storedRule()?.sessionAttention).toEqual({ allowedAttentionKinds: [attentionKind], allowedProjectIds: [projectKey] }));
         await vi.waitFor(() => expect(danger()?.disabled).toBe(false));
         await React.act(async () => { (danger()?.onValueChange as (value: boolean) => void)(true); });
+        expect(storedRule()?.sessionAttention).toBeUndefined();
+        await saveDraft();
         await vi.waitFor(() => expect(storedRule()).toEqual({
             approvalRequiredSurfaces: ['cli'], sessionAttention: {
                 allowedAttentionKinds: [attentionKind], allowedProjectIds: [projectKey], allowDanger: true,
@@ -507,15 +519,21 @@ describe('ActionSettingsDetailView', () => {
             }, account.scope.accountId));
         });
         await React.act(async () => { await (field('kinds')?.onCommit as (ids: string[]) => Promise<void>)([]); });
-        expect(Modal.alert).toHaveBeenCalledTimes(1);
+        await saveDraft();
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledTimes(1));
         const { t } = await import('@/text');
         expect(vi.mocked(Modal.alert).mock.lastCall?.[1]).toBe(t('approvals.conflictFailure'));
         expect(storedRule()?.sessionAttention).toEqual(winner.profile.actions?.[actionId]?.sessionAttention);
+        // The edit can't be saved over the winner's rules; cancelling it shows them.
+        await vi.waitFor(() => expect(screen.findByTestId(`${draft}:save`)).toBeNull());
+        await screen.pressByTestIdAsync(`${draft}:cancel`);
         expect(field('kinds')?.selectedIds).toEqual([]);
         expect(field('projects')?.selectedIds).toEqual([]);
         expect(danger()?.value).toBe(false);
         vi.mocked(Modal.alert).mockClear();
         await React.act(async () => { await (field('kinds')?.onCommit as (ids: string[]) => Promise<void>)([attentionKind]); });
+        await saveDraft();
+        await vi.waitFor(() => expect(storedRule()?.sessionAttention?.allowedAttentionKinds).toEqual([attentionKind]));
         expect(Modal.alert).not.toHaveBeenCalled();
         expect(storedRule()?.sessionAttention).toEqual({
             allowedAttentionKinds: [attentionKind], allowedProjectIds: [], allowDanger: false,
@@ -947,12 +965,19 @@ describe('ActionSettingsDetailView', () => {
         expect(screen.findAllByTestId('settings-actions:action:review.start:shortcut:keys').length).toBeGreaterThan(0);
     });
 
-    it('uses the action name as the route header title', async () => {
+    it('names itself with the localized Action name and leaves the phone bar to the settings route', async () => {
+        const text = await import('@/text/i18n');
         const { ActionSettingsDetailView } = await import('./ActionSettingsDetailView');
+        await text.preloadTranslationsForSettings('de');
+        text.setPreferredLanguageFromSettings('de');
+        onTestFinished(() => text.setPreferredLanguageFromSettings(null));
 
-        await renderScreen(<ActionSettingsDetailView />);
+        const screen = await renderScreen(<ActionSettingsDetailView />);
 
-        expect(capture.stackOptions?.headerTitle).toBe('Start review');
+        const expected = text.t('scmComparison.startReview');
+        expect(expected).not.toBe(getActionSpec('review.start').title);
+        expect(screen.findAll(node => node.props?.title === expected && node.props?.testID === 'settings-actions:action:review.start:header').length).toBeGreaterThan(0);
+        expect(capture.stackOptions?.headerTitle).toBeUndefined();
     });
 
     it('resolves an encoded qualified contributed id with API and trusted-plugin controls', async () => {

@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
+import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { createActionExecutor } from './actionExecutor.js';
 import type { ActionExecutorDeps } from './executor/types.js';
-import { DiscussionParticipantRemoveInputV1Schema } from '../discussions/actions.js';
+import { DiscussionInviteInputV1Schema, DiscussionParticipantRemoveInputV1Schema, type DiscussionInviteInputV1 } from '../discussions/actions.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { createProfileActionExecuteV1 } from '../profiles/profileActionsV1.js';
+import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { createProfileOperations } from '../profiles/profileOperations.js';
 import { ProfileRecordV1Schema } from '../profiles/profileRecordSchemaV1.js';
+import { modelParticipantLaunchesEqual, projectDiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
+import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 
 const launch = {
   executionTarget: { serverId: 'home', machineId: 'selected-machine' },
@@ -96,12 +101,17 @@ describe('Discussion model participant Action composition', () => {
     expect(births.map(birth => birth.agentTarget)).toEqual([launch.agentTarget, launch.agentTarget]);
   });
 
-  it('retains the selected recipe while ordinary Profile admission adds its skills', async () => {
-    const selectedLaunch = { ...launch, profileId: 'review-profile' };
+  it('starts the saved Preset reviewer read-only through another alias of the same Home', async () => {
+    const selectedLaunch = { ...launch, profileId: 'review-profile', approvalProfileId: 'custom:mine', modelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: buildBackendTargetKeyV2(launch.agentTarget), modelId: 'chosen' } } } as const;
+    const targetKey = buildBackendTargetKeyV2(selectedLaunch.agentTarget);
     const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
     const record = ProfileRecordV1Schema.parse({ v: 1, id: 'review-profile', enabled: true,
-      definition: { kind: 'inline', profile: { v: 2, id: 'review-profile', name: 'Review', createdAt: 1, updatedAt: 1 } },
-      promptStack: [], secretBindings: {}, skillSeeds: ['review-seed'] });
+      definition: { kind: 'inline', profile: {
+        v: SESSION_PRESET_BODY_VERSION, id: 'review-profile', name: 'Review', createdAt: 1, updatedAt: 1,
+        capabilitySelection: { skills: { forceIncludeSkillIds: ['review-seed'] } },
+      } },
+      secretBindings: {},
+    });
     // Only the persisted catalog is substituted; the Profile reader and its
     // Action, parser and seed admission remain the actual internal owners.
     const profileActionExecute = createProfileActionExecuteV1({ operations: createProfileOperations({
@@ -111,17 +121,80 @@ describe('Discussion model participant Action composition', () => {
       writeRecord: async () => { throw new Error('Selection must not write Profiles'); },
       deleteRecord: async () => { throw new Error('Selection must not delete Profiles'); },
     }) });
-    const executor = createActionExecutor({ discussionAction: async () => ({ ...grantResult,
-      modelParticipant: { participant: { kind: 'model', participantSlotId: 'reviewer-slot' }, launch: selectedLaunch, sessionId: null,
-        answerPolicy: 'when_addressed', createdAt: 1 } }),
+    let slot: unknown;
+    const executor = createActionExecutor({ discussionAction: async args => {
+      const invite = DiscussionInviteInputV1Schema.parse(args.input);
+      if (invite.participant.kind !== 'model') throw new Error('Home stores only a concrete launch');
+      slot = JSON.parse(JSON.stringify(invite.participant.launch));
+      return { ...grantResult, modelParticipant: { participant: { kind: 'model', participantSlotId: 'reviewer-slot' }, launch: slot, sessionId: null,
+        answerPolicy: 'when_addressed', createdAt: 1 } };
+    },
       profileActionExecute,
+      readSessionStartAgentRouting: key => key === targetKey ? { target: selectedLaunch.agentTarget, key: targetKey } : undefined,
       sessionSpawnNew: async args => { births.push(args);
         return { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }; },
     } as ActionExecutorDeps);
-    expect(await executor.execute('discussion.invite', { ...request,
-      participant: { ...request.participant, launch: selectedLaunch } }, context)).toMatchObject({ ok: true });
-    expect(births[0]?.discussionParticipantLaunch).toEqual(selectedLaunch);
+    const executionTarget = { ...selectedLaunch.executionTarget, serverId: 'other-device-home' };
+    const result = await executor.execute('discussion.invite', { ...request,
+      participant: { ...request.participant, launch: selectedLaunch } },
+    { ...context, serverId: executionTarget.serverId, serverIdentityId: selectedLaunch.executionTarget.serverId });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(births[0]).toMatchObject({ executionTarget, permissionMode: 'read-only' });
+    expect(births[0]?.admittedInput).toMatchObject({ sessionPlacement: { kind: 'machine', target: executionTarget } });
+    // Another Machine has only the child's own input to claim its slot with; the Home compares that claim with the slot.
+    const child = SessionSpawnNewInputV2Schema.parse(JSON.parse(JSON.stringify(births[0]?.admittedInput)));
+    expect(modelParticipantLaunchesEqual(slot, projectDiscussionModelParticipantLaunchV1(child)), JSON.stringify({ slot, child })).toBe(true);
+    expect(slot).toMatchObject({ modelSelection: selectedLaunch.modelSelection, approvalProfileId: 'custom:mine', permissionMode: 'read-only' });
+    expect(slot).not.toHaveProperty('title');
     expect(births[0]?.capabilitySelection?.skills?.forceIncludeSkillIds).toContain('review-seed');
+  });
+
+  it.each(['Preset', 'Role'] as const)('stores and starts the resolved read-only launch of a saved %s', async kind => {
+    const targetKey = buildBackendTargetKeyV2(launch.agentTarget);
+    const { agentTarget: _agent, permissionMode: _permission, ...placement } = launch;
+    const role = { ...BUILT_IN_ROLES_V1.builder, name: 'Release reader', engine: { agentTargetKey: targetKey } };
+    const record = ProfileRecordV1Schema.parse({ v: 1, id: 'review-profile', enabled: true, secretBindings: {},
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'review-profile', name: 'Review', createdAt: 1, updatedAt: 1,
+        preferredAgentTargetKey: targetKey, defaultPermissionModeByTargetKey: { [targetKey]: 'yolo' } } } });
+    const stored: DiscussionInviteInputV1[] = [];
+    const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+    // Home's slot row, the saved catalogs and native creation are the only substituted boundaries.
+    const executor = createActionExecutor({
+      discussionAction: async args => {
+        const invite = DiscussionInviteInputV1Schema.parse(args.input);
+        stored.push(invite);
+        if (invite.participant.kind !== 'model') throw new Error('Home stores only a concrete launch');
+        return { ...grantResult, modelParticipant: { participant: { kind: 'model', participantSlotId: invite.participant.participantSlotId },
+          launch: invite.participant.launch, sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 } };
+      },
+      roleActionExecute: async () => ({ roleId: 'release-reader', role, shared: false, viewOnly: false, migratedFromV0_2: false }),
+      profileActionExecute: createProfileActionExecuteV1({ operations: createProfileOperations({
+        readCatalog: () => ({ status: 'ready', records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 1,
+          source: 'destination', authority: 'active', controlRevision: 1,
+          control: { revision: 1, record: { v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 0, inventory: [] } } }),
+        writeRecord: async () => { throw new Error('Selection must not write Profiles'); },
+        deleteRecord: async () => { throw new Error('Selection must not delete Profiles'); },
+      }) }),
+      readSessionStartAgentRouting: key => key === targetKey ? { target: launch.agentTarget, key: targetKey } : undefined,
+      sessionSpawnNew: async args => { births.push(args);
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }; },
+    } as ActionExecutorDeps);
+    const choice = kind === 'Preset' ? { kind: 'preset', presetId: 'review-profile', presetName: 'Review' } : { kind: 'role', roleId: 'release-reader' };
+    const invite = (selected: typeof choice) => executor.execute('discussion.invite', { discussionId: 'discussion',
+      participant: { kind: 'agent', participantSlotId: 'reviewer-slot', choice: selected, placement } }, context);
+
+    const result = await invite(choice);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { sessionStart: { type: 'pending' } } });
+    expect(stored[0]?.participant).toMatchObject({ kind: 'model', participantSlotId: 'reviewer-slot', launch: { ...launch,
+      ...(kind === 'Preset' ? { profileId: 'review-profile', title: 'Review' } : { roleId: 'release-reader', title: 'Release reader' }) } });
+    expect(births[0]).toMatchObject({ agentTarget: launch.agentTarget, permissionMode: 'read-only',
+      discussionParticipant: { discussionId: 'discussion', participantSlotId: 'reviewer-slot' } });
+    if (kind === 'Preset') {
+      expect(await invite({ kind: 'preset', presetId: 'deleted', presetName: 'Deleted' })).toMatchObject({ ok: false,
+        errorCode: 'target_unavailable', details: { reason: 'profile_unavailable' } });
+      expect(stored).toHaveLength(1);
+      expect(births).toHaveLength(1);
+    }
   });
 
   it('archives only the owned backing Session through ordinary stop and archive, including a lost-remove retry', async () => {

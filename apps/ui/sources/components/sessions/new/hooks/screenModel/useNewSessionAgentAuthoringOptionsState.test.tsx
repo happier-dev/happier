@@ -475,7 +475,7 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
             backendTargetKey: resolveBackendTargetKeyV2(agentTarget),
             hydratedTempAuthoringDraft: source === 'temporary draft' ? { agentTarget, modelSelection } : null,
             hydratedPersistedAuthoringDraft: source === 'persisted draft' ? { agentTarget, modelSelection } : null,
-            implicitProfileModelSelection: source === 'profile' ? modelSelection : null,
+            inheritedStartModel: source === 'profile' ? modelSelection : undefined,
             rememberedEngineSelection: source === 'remembered' ? {
                 v: 1, updatedAt: 123, modelSelection, acpSessionModeId: null, sessionConfigOptionOverrides: null,
             } : null,
@@ -483,7 +483,7 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
 
         expect(hook.getCurrent().modelMode).toBe('gateway/only');
         expect(hook.getCurrent().modelSelection).toEqual(modelSelection);
-        expect(hook.getCurrent().modelSelectionForPersistence).toEqual(source === 'remembered' ? undefined : modelSelection);
+        expect(hook.getCurrent().modelSelectionForPersistence).toEqual(source === 'temporary draft' || source === 'persisted draft' ? modelSelection : undefined);
     });
 
     it('preserves a provider-bound model literally named default instead of treating it as Automatic', async () => {
@@ -646,7 +646,7 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
             agentType: 'claude', backendTargetKey: 'agent:happier.agent.claude/claude',
             hydratedTempAuthoringDraft: null,
             hydratedPersistedAuthoringDraft: null,
-            implicitProfileModelSelection: profileSelection,
+            inheritedStartModel: profileSelection,
             rememberedEngineSelection: {
                 v: 1, modelSelection: nativeSelection('agent:happier.agent.claude/claude', 'remembered-model', 100),
                 acpSessionModeId: null, sessionConfigOptionOverrides: null, updatedAt: 100,
@@ -662,7 +662,7 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
                 modelSelection: explicitSelection,
             },
             hydratedPersistedAuthoringDraft: null,
-            implicitProfileModelSelection: profileSelection,
+            inheritedStartModel: profileSelection,
             rememberedEngineSelection: null,
         }));
         expect(explicitHook.getCurrent().modelSelection).toEqual(explicitSelection);
@@ -683,7 +683,7 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
             agentType, backendTargetKey,
             hydratedTempAuthoringDraft: null,
             hydratedPersistedAuthoringDraft: null,
-            implicitProfileModelSelection: profileSelection,
+            inheritedStartModel: profileSelection,
             rememberedEngineSelection: backendTargetKey === claudeTargetKey
                 ? { v: 1, modelSelection: remembered, acpSessionModeId: null, sessionConfigOptionOverrides: null, updatedAt: 100 }
                 : null,

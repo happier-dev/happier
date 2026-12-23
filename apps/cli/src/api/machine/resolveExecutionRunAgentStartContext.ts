@@ -6,14 +6,9 @@ import { roleEngineModelFieldsV1 } from '@happier-dev/protocol/prompts/roles/rol
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/selection/v1';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
-import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { ExecutionRunRpcHandlerContext } from '@/rpc/handlers/executionRuns/registerExecutionRunRpcHandlers';
-import { createRoleSourceReader } from '@/session/roles/roleSources';
-import { getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
+import { readAccountStartRoleSources } from '@/session/roles/roleSources';
 
 /** Detached host starts use their admitted requester, without inventing a Session or Workflow caller. */
 export function createMachineExecutionRunAgentStartContextResolver(input: Readonly<{
@@ -37,28 +32,20 @@ export function createMachineExecutionRunAgentStartContextResolver(input: Readon
     const ceiling = parseAgentPermissionIntentV1Alias(context.authority === 'present_user' ? 'yolo' : context.callerPermissionMode ?? 'default');
     if (!ceiling) return refuse('caller_permission_unavailable');
     const machineId = input.machineId;
-    return await runWithServerHttpBaseUrl(serverUrl, async () => {
-      const overrides = await prepareActiveAccountRoleOverrides({ credentials: operation.credentials,
-        scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), operationContext: operation,
-        signal: context.signal });
-      if (overrides.status !== 'ready') return refuse('role_overrides_unavailable');
-      const source = await createRoleSourceReader({ artifactStore: createCredentialedAccountArtifactStore(operation.credentials),
-        accountId: readAccountIdFromToken(operation.credentials.token) ?? undefined,
-        readRawAccountSettings: async () => snapshot.rawSettings ?? {},
-      })(context.signal, { roleIds: [roleId] });
-      if (source.status !== 'ready') return refuse('role_source_incomplete');
-      const team = TeamCredentialProviderModelSelectionV1Schema.safeParse(startInput.teamCredentialModel);
-      const model = ProviderBoundModelRefSchema.safeParse(startInput.modelSelection);
-      const runOptions = resolveRunStartModelAndConfig(startInput);
-      const selected = resolveRoleSelectionV1({ roleId, roleSourceInventory: source, settingsOverrides: overrides.overrides,
-        defaultEngine: { agentTargetKey: resolveBackendTargetKeyV2(target.data),
-          ...roleEngineModelFieldsV1(team.success ? { ...team.data, source: 'team_resource' } : model.success ? model.data : undefined),
-          ...(!team.success && !model.success && runOptions.ok && runOptions.options.modelId ? { modelId: runOptions.options.modelId } : {}),
-        } });
-      return { caller: { kind: 'host' }, ...(context.authority === 'present_user' ? { initiator: 'user' } : {}),
-        baseline: { machineId, directory: typeof startInput.cwd === 'string' ? startInput.cwd : input.cwd },
-        roles: selected.ok ? { [roleId]: selected.selection } : {}, ledSubtreeSessionIds: [], callerPermissionCeiling: ceiling,
-        workDepthLimit: snapshot.settings.workDepthLimit, allowLists: snapshot.settings.sessionAgentStartAllowListsV1 } satisfies AgentStartContextV1;
-    });
+    const sources = await readAccountStartRoleSources({ roleId, credentials: operation.credentials, scopeKey,
+      rawSettings: snapshot.rawSettings, operationContext: operation, serverUrl, signal: context.signal });
+    if (!sources.ok) return refuse(sources.reason);
+    const team = TeamCredentialProviderModelSelectionV1Schema.safeParse(startInput.teamCredentialModel);
+    const model = ProviderBoundModelRefSchema.safeParse(startInput.modelSelection);
+    const runOptions = resolveRunStartModelAndConfig(startInput);
+    const selected = resolveRoleSelectionV1({ roleId, ...sources,
+      defaultEngine: { agentTargetKey: resolveBackendTargetKeyV2(target.data),
+        ...roleEngineModelFieldsV1(team.success ? { ...team.data, source: 'team_resource' } : model.success ? model.data : undefined),
+        ...(!team.success && !model.success && runOptions.ok && runOptions.options.modelId ? { modelId: runOptions.options.modelId } : {}),
+      } });
+    return { caller: { kind: 'host' }, ...(context.authority === 'present_user' ? { initiator: 'user' } : {}),
+      baseline: { machineId, directory: typeof startInput.cwd === 'string' ? startInput.cwd : input.cwd },
+      roles: selected.ok ? { [roleId]: selected.selection } : {}, ledSubtreeSessionIds: [], callerPermissionCeiling: ceiling,
+      workDepthLimit: snapshot.settings.workDepthLimit, allowLists: snapshot.settings.sessionAgentStartAllowListsV1 } satisfies AgentStartContextV1;
   };
 }

@@ -276,7 +276,7 @@ it.skipIf(process.platform !== 'linux').each(['requester', 'installed'] as const
     // The UI seals each Action's own root for its RPC. Reusing the creation
     // authorization or invoking a bare handler exercises a different owner.
     const authorization = sealExternalActionRequesterAccountContextV1({ authorization: wire,
-      purpose: { kind: 'machine_rpc', method, params }, credentials: encodeRequesterCredentials(setup.credentials),
+      purpose: { kind: 'machine_rpc', method, params }, credentials: await encodeRequesterCredentials(setup.credentials),
       installationPublicKey: Buffer.from(setup.installed.installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
     return setup.rpc.handleRequest({ method: `${setup.installed.machineId}:${method}`, params,
       callerAuthority: 'present_user', callerInputAuthorization: authorization, machineAdmission: admission });
@@ -1499,7 +1499,7 @@ it.skipIf(process.platform !== 'linux').each([true, false])(
   }
   const { prepareRequesterAccountContext } = await setup.prepareActionIngress();
   const authorization = sealExternalActionRequesterAccountContextV1({ authorization: retirement,
-    purpose: { kind: 'external_action' }, credentials: encodeRequesterCredentials(setup.credentials),
+    purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(setup.credentials),
     invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
     installationPublicKey: Buffer.from(setup.installed.installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
   const prepared = await prepareRequesterAccountContext({ authorization });
@@ -1574,7 +1574,7 @@ it.skipIf(process.platform !== 'linux').each([
         sessionId: 'moved-session', sourceMachineId: 'member-source', targetMachineId: installed.machineId,
         operationId: 'handoff-copy', accountServerId: home, sourceRootPath: '/member/workspace', targetPath,
         workspaceAction: action, ...input }, requesterBootstrap: {
-        v: 1, disposition: 'ordinary_requester', credentials: encodeRequesterCredentials(setup.credentials) } },
+        v: 1, disposition: 'ordinary_requester', credentials: await encodeRequesterCredentials(setup.credentials) } },
       installationId: installed.installation.installationId,
       installationPublicKey: Buffer.from(installed.installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
     const authorization = await prepareExternalActionHandoffPreflightAuthorization({ authorization: root, input: request,

@@ -2,9 +2,11 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { LruMap } from '@/utils/cache/lruMap';
 
 export type HttpConditionalTransportScope = Readonly<{
+    credentialScopeKey?: string;
     serverId?: string;
     endpointUrl?: string;
     generation?: number | string;
@@ -40,6 +42,7 @@ export type ResolvedHttpConditionalScope = Readonly<{
     namespace: string;
     scopeKey: string;
     serverId: string;
+    endpointUrl: string;
     accountId: string;
     tokenFingerprint: string;
 }>;
@@ -47,6 +50,7 @@ export type ResolvedHttpConditionalScope = Readonly<{
 type StoredScopeMeta = Readonly<{
     namespace: string;
     serverId: string;
+    endpointUrl: string;
     accountId: string;
     tokenFingerprint: string;
 }>;
@@ -81,6 +85,19 @@ const conditionalEntries = new LruMap<string, ConditionalHttpCacheEntry<unknown>
 
 const scopeMetaByCacheKey = new Map<string, StoredScopeMeta>();
 const inFlightRequests = new Map<string, InFlightConditionalRequest>();
+let homeCredentialMutationUnsubscribe: (() => void) | null = null;
+
+function ensureHomeCredentialChangeObserver(): void {
+    if (homeCredentialMutationUnsubscribe !== null) return;
+    homeCredentialMutationUnsubscribe = subscribeHomeCredentialChange((event, { accountLeft }) => {
+        if (!accountLeft) return;
+        invalidateConditionalHttpCacheForServer({
+            serverId: event.serverId,
+            endpointUrl: event.serverUrl,
+            token: event.previousCredentials?.token ?? null,
+        });
+    });
+}
 
 function normalizeString(value: string | null | undefined): string {
     return typeof value === 'string' ? value.trim() : '';
@@ -124,10 +141,16 @@ export function bindHttpConditionalTransportScope<T extends object>(
 export function lendHttpConditionalTransportScope<T extends object>(
     forwarder: T,
     source: object | undefined,
+    isCurrent?: () => boolean,
 ): T {
     const scope = readHttpConditionalTransportScope(source);
     if (!scope) return forwarder;
-    return bindHttpConditionalTransportScope(forwarder, scope);
+    if (!isCurrent) return bindHttpConditionalTransportScope(forwarder, scope);
+    Object.defineProperty(forwarder, httpConditionalTransportScopeSymbol, {
+        get: () => isCurrent() ? scope : null,
+        configurable: true,
+    });
+    return forwarder;
 }
 
 export function readHttpConditionalTransportScope(
@@ -209,6 +232,7 @@ export function resolveHttpConditionalScope(
         namespace: params.namespace,
         scopeKey,
         serverId,
+        endpointUrl,
         accountId,
         tokenFingerprint,
     };
@@ -232,12 +256,13 @@ export function readConditionalHttpCache<T>(
 
 function parseScopeMetaFromCacheKey(cacheKey: string): StoredScopeMeta | null {
     const parts = cacheKey.split('\0');
-    if (parts.length < 4) return null;
+    if (parts.length < 5) return null;
     const namespace = parts[0]!;
     const tok = parts[1]!;
     const acct = parts[2]!;
     const srv = parts[3]!;
-    if (!tok.startsWith('tok:') || !acct.startsWith('acct:') || !srv.startsWith('srv:')) {
+    const url = parts[4]!;
+    if (!tok.startsWith('tok:') || !acct.startsWith('acct:') || !srv.startsWith('srv:') || !url.startsWith('url:')) {
         return null;
     }
     return {
@@ -245,6 +270,7 @@ function parseScopeMetaFromCacheKey(cacheKey: string): StoredScopeMeta | null {
         tokenFingerprint: tok.slice(4),
         accountId: acct.slice(5),
         serverId: srv.slice(4),
+        endpointUrl: url.slice(4),
     };
 }
 
@@ -276,10 +302,12 @@ export function writeConditionalHttpCache<T>(
         clearConditionalHttpCacheEntry(cacheKey);
         return;
     }
+    ensureHomeCredentialChangeObserver();
     conditionalEntries.set(cacheKey, entry);
     scopeMetaByCacheKey.set(cacheKey, {
         namespace: scope.namespace,
         serverId: scope.serverId,
+        endpointUrl: scope.endpointUrl,
         accountId: scope.accountId,
         tokenFingerprint: scope.tokenFingerprint,
     });
@@ -357,6 +385,45 @@ export function invalidateConditionalHttpCacheForScope(
 }
 
 /**
+ * Evict all conditional cache entries and in-flight requests across every namespace for a Home
+ * or departed bearer credential (Account create, restore, switch, key rotation, or sign-out).
+ */
+export function invalidateConditionalHttpCacheForServer(
+    params: Readonly<{
+        serverId?: string | null;
+        endpointUrl?: string | null;
+        token?: string | null;
+    }>,
+): void {
+    const normalizedServerId = normalizeString(params.serverId);
+    const normalizedEndpointUrl = normalizeEndpointUrl(params.endpointUrl);
+    const normalizedToken = normalizeString(params.token);
+    const tokenFp = normalizedToken ? fingerprintBearerToken(normalizedToken) : '';
+    if (!normalizedServerId && !normalizedEndpointUrl && !tokenFp) return;
+
+    const matches = (meta: StoredScopeMeta): boolean =>
+        (normalizedServerId !== '' && meta.serverId === normalizedServerId)
+        || (normalizedEndpointUrl !== '' && meta.endpointUrl === normalizedEndpointUrl)
+        || (tokenFp !== '' && meta.tokenFingerprint === tokenFp);
+
+    for (const [key, meta] of scopeMetaByCacheKey.entries()) {
+        if (!conditionalEntries.has(key)) {
+            scopeMetaByCacheKey.delete(key);
+            continue;
+        }
+        if (matches(meta)) {
+            clearConditionalHttpCacheEntry(key);
+        }
+    }
+    for (const key of inFlightRequests.keys()) {
+        const meta = parseScopeMetaFromCacheKey(key);
+        if (meta && matches(meta)) {
+            inFlightRequests.delete(key);
+        }
+    }
+}
+
+/**
  * Coalesce concurrent in-flight GETs sharing the exact same stable (Account + Home/transport + route/query) key.
  * When callers pass per-caller AbortSignals, aborting one borrower rejects only that borrower; the underlying
  * shared transport is retired as soon as every borrower has left.
@@ -367,11 +434,13 @@ export async function runCoalescedConditionalHttpRequest<T>(
     cacheKey: string,
     start: (sharedSignal: AbortSignal, isCurrent: () => boolean) => Promise<T>,
     signal?: AbortSignal,
+    options?: Readonly<{ fresh?: boolean }>,
 ): Promise<T> {
     if (signal?.aborted) {
         throw signal.reason ?? createAbortError();
     }
-    let entry = inFlightRequests.get(cacheKey);
+    ensureHomeCredentialChangeObserver();
+    let entry = options?.fresh ? undefined : inFlightRequests.get(cacheKey);
     if (!entry) {
         const controller = new AbortController();
         const created: InFlightConditionalRequest = {
@@ -453,6 +522,8 @@ export async function runCoalescedConditionalHttpRequest<T>(
 }
 
 export function resetHttpConditionalCacheForTests(): void {
+    homeCredentialMutationUnsubscribe?.();
+    homeCredentialMutationUnsubscribe = null;
     conditionalEntries.clear();
     scopeMetaByCacheKey.clear();
     inFlightRequests.clear();

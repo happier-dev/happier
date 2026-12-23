@@ -12,13 +12,15 @@ import { ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResp
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { createHash } from "node:crypto";
-import { writeSessionPublicShare, writeArtifactPublicShare, updateArtifactPublicShare, deleteSessionPublicShare, projectStoredContentPublicShare, checkStoredContentPublicShareRateLimit } from "@/app/share/storedContentPublicShare";
+import { writeSessionPublicShare, writeArtifactPublicShare, updateArtifactPublicShare, deleteSessionPublicShare, projectStoredContentPublicShare, STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT, checkStoredContentPublicShareRateLimit } from "@/app/share/storedContentPublicShare";
 import { resolveStoredContentPublicShareSubjectOrigin } from "@/app/share/storedContentPublicShareOrigin";
 import { assertSessionCapabilityInTx } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { createSessionMetadataPrivacyUpgradeRequiredResponse, deriveSessionMetadataOwnerAccountMode, projectSessionMetadataForRecipient, sessionMetadataOwnerAccountCurrentnessSelect, isSessionMetadataPrivacyUpgradeRequiredError } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { artifactVisibleWhere } from "@/app/artifacts/artifactClassification";
-import { openArtifactStoredContentPair } from "@/app/artifacts/artifactStoredContent";
+import { decodeArtifactKindV1, isWorkflowPublicShareKindAllowedV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { openArtifactStoredContentBytes } from "@/app/artifacts/artifactStoredContent";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { isPublicSessionShareActive } from "@/app/share/publicSessionSharePublication";
 import { logPublicShareAccess, getUserAgent } from "@/app/share/accessLogger";
@@ -69,13 +71,30 @@ const exactArtifact = { artifactId: z.string().check(z.minLength(1)) };
 async function admitFragmentPublicShareInTx(tx: Tx, input: Readonly<{
     hash: Uint8Array<ArrayBuffer>; hostname: string; ip: string; consent?: string; configEnv: NodeJS.ProcessEnv;
 }>) {
-    const share = await tx.publicSessionShare.findUnique({ where: { tokenHash: input.hash } });
+    const share = await tx.publicSessionShare.findUnique({
+        where: { tokenHash: input.hash },
+        include: { artifact: { select: { id: true, accountId: true, kind: true, header: true, headerVersion: true,
+            dataEncryptionKey: true, account: { select: { encryptionMode: true } } } } },
+    });
     const origin = share && resolveStoredContentPublicShareSubjectOrigin(share, input.configEnv);
     if (!share || share.keyDerivation !== 'fragment_v1' || !isPublicSessionShareActive(share)
         || !origin || new URL(origin).hostname !== input.hostname) return { type: 'missing' as const };
     const rate = checkStoredContentPublicShareRateLimit(share.id, input.ip, input.configEnv);
     if (rate !== 'allowed') return { type: rate };
-    return share.isConsentRequired && input.consent !== 'true' ? { type: 'consent' as const } : { type: 'ok' as const, share };
+    let artifactDelivery: Readonly<{ mode: 'plain' | 'e2ee'; header: Uint8Array; headerVersion: number }> | null = null;
+    if (share.artifactId) {
+        const artifact = share.artifact;
+        if (!artifact || artifact.accountId !== share.createdByUserId) return { type: 'missing' as const };
+        const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(artifact.account);
+        if (mode.status !== 'ready') return { type: 'missing' as const };
+        const header = openArtifactStoredContentBytes({ ...artifact, artifactId: artifact.id,
+            mode: mode.mode, field: 'header', content: artifact.header });
+        if (!header) return { type: 'missing' as const };
+        const plain = mode.mode === 'plain' ? decodePlainArtifactStoredContent(header) : undefined;
+        if (!isWorkflowPublicShareKindAllowedV1(decodeArtifactKindV1(artifact.kind).kindHint, plain)) return { type: 'missing' as const };
+        artifactDelivery = { mode: mode.mode, header, headerVersion: artifact.headerVersion };
+    }
+    return share.isConsentRequired && input.consent !== 'true' ? { type: 'consent' as const } : { type: 'ok' as const, share, artifactDelivery };
 }
 
 type ReviewRequest = Pick<import('fastify').FastifyRequest, 'headers' | 'hostname' | 'ip'>
@@ -256,6 +275,7 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
             restrictedCredentialBinding: { scope: 'session', session: 'body.subject.id', allowSessionRuntime: false } },
         schema: { body: StoredContentPublicShareCreateRequestV1Schema } }, async (request, reply) => {
         const { subject, ...material } = request.body;
+        if (subject.kind === 'session' && (material.previousWorkflowLink || material.workflowCopyMutation || material.workflowSourceArtifactId)) return reply.code(400).send({ error: 'invalid_parameters' });
         if (subject.kind === "session" && (material.commentMode !== undefined || material.commentVisibility !== undefined || material.reviewKeys !== undefined || material.useReviewDefaults !== undefined))
             return reply.code(400).send({ error: "public_share_review_requires_artifact" });
         const configEnv = await readRequestHomeEnv(request);
@@ -266,12 +286,15 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
         if (result.type === "forbidden") return reply.code(403).send({ error: "public_share_forbidden" });
         if (result.type === "privacy-error") return reply.code(409).send(createSessionMetadataPrivacyUpgradeRequiredResponse());
         if (result.type === "publication-error") return reply.code(409).send({ error: result.error, code: result.code });
+        if (result.type === 'workflow-copy-error') return reply.code(result.error === 'version_mismatch' ? 409 : 400).send({ error: result.error });
         if (result.type === "external-sharing-error") return reply.code(result.error === "session_access_authentication_unavailable" ? 503 : 403).send({ error: result.error });
         if (result.type === "error") return reply.code(result.error === "public_share_isolation_unavailable" ? 503 : 400).send({
             error: result.error,
             ...("missingPrerequisites" in result ? { missingPrerequisites: result.missingPrerequisites } : {}),
         });
-        return reply.send({ publicShare: projectStoredContentPublicShare(result.publicShare), viewerOrigin: resolveStoredContentPublicShareSubjectOrigin(result.publicShare, configEnv)! });
+        return reply.send({ publicShare: projectStoredContentPublicShare(result.publicShare),
+            viewerOrigin: resolveStoredContentPublicShareSubjectOrigin(result.publicShare, configEnv)!,
+            ...('workflowCopyRevision' in result ? { workflowCopyRevision: result.workflowCopyRevision } : {}) });
     });
     app.patch("/v1/public-shares/:shareId", { preHandler: app.authenticate, schema: {
         params: shareParams, body: ArtifactPublicShareUpdateRequestV1Schema,
@@ -288,7 +311,10 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
         const subject = { kind: request.query.subjectKind, id: request.query.subjectId };
         const result = await inReadSnapshot(async tx => {
             if (!await canManageSubject(tx, subject, request.userId, readSessionAccessAuthenticationFromRequest(request))) return null;
-            return tx.publicSessionShare.findMany({ where: subject.kind === "session" ? { sessionId: subject.id } : { artifactId: subject.id } });
+            return tx.publicSessionShare.findMany({
+                where: subject.kind === "session" ? { sessionId: subject.id } : { artifactId: subject.id },
+                select: STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT,
+            });
         });
         return result === null ? reply.code(403).send({ error: "public_share_forbidden" }) : reply.send({ publicShares: result.map(projectStoredContentPublicShare) });
     });
@@ -366,27 +392,23 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
                     select: {
                         id: true,
                         accountId: true,
-                        header: true,
-                        headerVersion: true,
                         body: true,
                         bodyVersion: true,
                         dataEncryptionKey: true,
                         currentBlobId: true,
-                        account: { select: { encryptionMode: true } },
                     },
                 });
-                if (!artifact) return { type: "missing" as const };
-                const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(artifact.account);
-                if (mode.status !== "ready") return { type: "missing" as const };
-                encryptionMode = mode.mode;
+                if (!artifact || !admitted.artifactDelivery) return { type: "missing" as const };
+                const delivery = admitted.artifactDelivery;
+                encryptionMode = delivery.mode;
+                const body = openArtifactStoredContentBytes({ ...artifact, artifactId: artifact.id,
+                    mode: encryptionMode, field: 'body', content: artifact.body });
+                if (!body) return { type: "missing" as const };
                 if (guestSecretHash) review = await projectPublicArtifactReview(tx, share, encryptionMode, true);
-                const opened = openArtifactStoredContentPair({ ...artifact, artifactId: artifact.id, mode: encryptionMode });
-                if (!opened) return { type: "missing" as const };
-                content = { kind: "artifact" as const, header: Buffer.from(opened.header).toString("base64"), body: Buffer.from(opened.body).toString("base64"), headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion };
+                content = { kind: "artifact" as const, header: Buffer.from(delivery.header).toString("base64"), body: Buffer.from(body).toString("base64"), headerVersion: delivery.headerVersion, bodyVersion: artifact.bodyVersion };
                 if (artifact.currentBlobId) artifactBlob = { actorAccountId: artifact.accountId, artifactId: artifact.id, blobId: artifact.currentBlobId };
             } else if (share.sessionId && !share.artifactId) {
                 const session = await tx.session.findUnique({ where: { id: share.sessionId }, select: withSessionContentSelect({
-                    displayProjectionV1: true,
                     encryptionMode: true, metadata: true, metadataVersion: true, metadataLayoutVersion: true, ownerMetadata: true, agentState: true, agentStateVersion: true,
                     account: { select: sessionMetadataOwnerAccountCurrentnessSelect },
                     ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,

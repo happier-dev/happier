@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { admitAgentStartV1, AgentStartSessionCallerV1Schema, type AgentStartContextV1, type AgentStartFactsV1, type AgentStartRequestV1, type MaterializedWorkflowLeafV1 } from './admitAgentStartV1.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, SessionAgentSpawnPolicyV1StrictSchema } from './sessionAgentSpawnPolicyV1.js';
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
+import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
 import type { ResolvedRoleV1 } from '../../prompts/roles/rolesV1.js';
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { accountSettingsParse } from './accountSettings.js';
@@ -13,7 +14,7 @@ const target: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'h
 const otherTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
 const engine = { agentTargetKey: buildBackendTargetKeyV2(target), modelId: 'base-model' };
 const modelSelection = { agentTargetKey: engine.agentTargetKey, providerConnectionId: null, modelId: 'base-model' } as const;
-const role: ResolvedRoleV1 = { roleId: 'builder', name: 'Builder', instructions: 'Build', engine, runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true };
+const role: ResolvedRoleV1 = { roleId: 'builder', name: 'Builder', instructions: roleInstructionsFromTextV1('Build'), engine, runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true };
 const baseline: AgentStartContextV1 = {
   caller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 },
   baseline: { machineId: 'machine', directory: '/workspace', configuration: { agentTarget: target, modelSelection, permissionMode: 'default', agentModeId: 'code', configOptions: { effort: { value: 'medium', updatedAtMs: 1 } }, profileId: 'profile', connectedServices: { v: 2, bindingsByServiceId: {} }, capabilitySelection: { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: [] } }, transcriptStorage: 'persisted' } },
@@ -99,6 +100,24 @@ describe('admitAgentStartV1', () => {
       .toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'agentTarget' } });
     expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, request, { ...restricted, initiator: 'user' }))
       .toMatchObject({ ok: true, stamped: { workDepth: 0 } });
+  });
+
+  it('uses the selected target for an engine-less Role and checks a Role default only when it wins', () => {
+    const policy = DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1;
+    const context: AgentStartContextV1 = {
+      ...baseline,
+      roles: { builder: { ...role, engine: undefined } },
+      allowLists: { v: 1, allowedRoleIds: ['builder'], allowedAgentTargetKeys: [buildBackendTargetKeyV2(otherTarget)] },
+    };
+    const authored: AgentStartRequestV1 = { kind: 'spawn_new', roleId: 'builder', facts: { agentTarget: otherTarget } };
+    const expected = { ok: true, stamped: { roleId: 'builder', engine: { agentTargetKey: buildBackendTargetKeyV2(otherTarget) } } };
+    expect(admitAgentStartV1(policy, authored, context)).toMatchObject(expected);
+
+    const withDefault = { ...context, roles: { builder: role } };
+    expect(admitAgentStartV1(policy, authored, withDefault)).toMatchObject(expected);
+    expect(admitAgentStartV1(policy, { ...authored, facts: {} }, withDefault)).toMatchObject({
+      ok: false, refusal: { code: 'policy_denied_field', field: 'agentTarget' },
+    });
   });
 
   it('retains the exact Team model source and rejects changing it to an identically named native model', () => {
@@ -302,21 +321,41 @@ describe('admitAgentStartV1', () => {
     expect(admitAgentStartV1({ ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowModelOverride: false }, spawn({ modelSelection }), originless)).toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'modelSelection' } });
   });
 
-  it('stamps the role over caller choices before applying restrictions', () => {
-    const request = { kind: 'spawn_new', roleId: 'builder', facts: { agentTarget: otherTarget, modelSelection: { ...modelSelection, modelId: 'caller-model' }, profileId: 'caller-profile' } } as const;
-    const context = { ...baseline, roles: { builder: { ...role, profileId: 'profile' } } };
+  it('checks caller restrictions against the winning Role setup', () => {
+    const request = { kind: 'spawn_new', roleId: 'builder', facts: {} } as const;
     const policy = { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowBackendTargetOverride: false, allowModelOverride: false, allowProfileOverride: false };
-    expect(admitAgentStartV1(policy, request, context)).toEqual({ ok: true, stamped: { workDepth: 1, engine, profileId: 'profile', roleId: 'builder', workspaceWrites: 'allow' } });
-    expect(admitAgentStartV1(policy, request, { ...context, roles: { builder: { ...role, engine: { ...engine, modelId: 'role-model' } } } })).toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'modelSelection' } });
+    expect(admitAgentStartV1(policy, request, baseline)).toEqual({ ok: true, stamped: { workDepth: 1, engine, roleId: 'builder', workspaceWrites: 'allow' } });
+    // The authored Agent and model take precedence over Role defaults before policy runs.
+    expect(admitAgentStartV1(policy, { ...request, facts: { agentTarget: otherTarget } }, baseline))
+      .toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'agentTarget' } });
+    expect(admitAgentStartV1(policy, { ...request, facts: { modelSelection: { ...modelSelection, modelId: 'caller-model' } } }, baseline))
+      .toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'modelSelection' } });
+    expect(admitAgentStartV1(policy, { ...request, facts: { profileId: 'caller-profile' } }, baseline))
+      .toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'profileId' } });
   });
 
-  it('refuses unavailable roles, missing engines, and direct runs-as mismatches', () => {
+  it('stamps an authored model or an explicit clear over the Role model', () => {
+    const request = { kind: 'spawn_new', roleId: 'builder' } as const;
+    const policy = DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1;
+    expect(admitAgentStartV1(policy, { ...request, facts: { modelSelection: { ...modelSelection, modelId: 'chosen-model' } } }, baseline))
+      .toMatchObject({ ok: true, stamped: { engine: { ...engine, modelId: 'chosen-model' } } });
+    const cleared = admitAgentStartV1(policy, { ...request, facts: { modelSelection: null } }, baseline);
+    expect(cleared).toMatchObject({ ok: true, stamped: { engine: { agentTargetKey: engine.agentTargetKey } } });
+    if (cleared.ok) expect(cleared.stamped.engine).not.toHaveProperty('modelId');
+  });
+
+  it('refuses unavailable roles and direct runs-as mismatches while allowing engine-less Roles', () => {
     expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'spawn_new', roleId: 'missing', facts: {} }, baseline)).toMatchObject({ ok: false, refusal: { code: 'role_target_unavailable' } });
-    for (const changed of [{ enabled: false }, { engine: undefined }]) expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'spawn_new', roleId: 'builder', facts: {} }, { ...baseline, roles: { builder: { ...role, ...changed } } })).toMatchObject({ ok: false, refusal: { code: changed.enabled === false ? 'role_target_unavailable' : 'target_unavailable' } });
+    const start = { kind: 'spawn_new', roleId: 'builder', facts: {} } as const;
+    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, start, { ...baseline, roles: { builder: { ...role, enabled: false } } }))
+      .toMatchObject({ ok: false, refusal: { code: 'role_target_unavailable' } });
+    // A Role without a declared Agent can start with the parent Agent.
+    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, start, { ...baseline, roles: { builder: { ...role, engine: undefined } } }))
+      .toMatchObject({ ok: true, stamped: { engine, roleId: 'builder' } });
     expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'execution_run', source: 'execution_run', roleId: 'builder', facts: {}, backendTargets: [target], intent: 'delegate' }, baseline)).toMatchObject({ ok: false, refusal: { code: 'role_runs_as_mismatch' } });
     const reviewer: ResolvedRoleV1 = { ...role, roleId: 'reviewer', runsAs: { kind: 'background_run', intent: 'review' } };
     expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'spawn_new', roleId: 'reviewer', facts: {} }, { ...baseline, roles: { reviewer } })).toMatchObject({ ok: false, refusal: { code: 'role_runs_as_mismatch' } });
-    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'execution_run', source: 'review', roleId: 'reviewer', facts: { agentTarget: otherTarget }, backendTargets: [otherTarget], intent: 'delegate' }, { ...baseline, roles: { reviewer } })).toEqual({ ok: true, stamped: { workDepth: 1, engine, intent: 'review', roleId: 'reviewer', workspaceWrites: 'allow' } });
+    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'execution_run', source: 'review', roleId: 'reviewer', facts: { agentTarget: otherTarget }, backendTargets: [otherTarget], intent: 'delegate' }, { ...baseline, roles: { reviewer } })).toEqual({ ok: true, stamped: { workDepth: 1, engine: { agentTargetKey: buildBackendTargetKeyV2(otherTarget) }, intent: 'review', roleId: 'reviewer', workspaceWrites: 'allow' } });
   });
 
   it('preserves FIN materialized precedence and never runs-as rejects a workflow leaf', () => {
@@ -420,7 +459,9 @@ describe('admitAgentStartV1', () => {
     expect(admitAgentStartV1(denied.sessionAgentSpawnPolicyV1, { kind: 'spawn_new', roleId: 'builder', facts: {} }, { ...baseline, allowLists: denied.sessionAgentStartAllowListsV1 })).toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'roleId' } });
     const allowed = accountSettingsParse({ sessionAgentStartAllowListsV1: { allowedRoleIds: ['builder'], allowedAgentTargetKeys: [engine.agentTargetKey] } });
     const context = { ...baseline, allowLists: allowed.sessionAgentStartAllowListsV1 };
-    expect(admitAgentStartV1(allowed.sessionAgentSpawnPolicyV1, { kind: 'spawn_new', roleId: 'builder', facts: { agentTarget: otherTarget } }, context)).toMatchObject({ ok: true });
+    expect(admitAgentStartV1(allowed.sessionAgentSpawnPolicyV1, { kind: 'spawn_new', roleId: 'builder', facts: {} }, context)).toMatchObject({ ok: true });
+    // The allow list evaluates the authored Agent when it wins over the Role default.
+    expect(admitAgentStartV1(allowed.sessionAgentSpawnPolicyV1, { kind: 'spawn_new', roleId: 'builder', facts: { agentTarget: otherTarget } }, context)).toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'agentTarget' } });
     expect(admitAgentStartV1(allowed.sessionAgentSpawnPolicyV1, { kind: 'execution_run', source: 'review', facts: {}, backendTargets: [target, otherTarget], intent: 'review' }, context)).toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'agentTarget' } });
   });
 

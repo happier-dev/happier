@@ -25,8 +25,14 @@ import {
   signExternalActionMachineRequestV1,
   signExternalActionMachineRpcRequestV1,
 } from '@happier-dev/protocol/actions';
+import { EXTERNAL_ACTION_REVIEWED_CHILD_HEADER, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { PROJECT_SOURCE_READ_ACTION_ID_V1, PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PET_IMPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsPetsV1';
-import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { PET_DAEMON_RPC_METHODS } from '@happier-dev/protocol/pets/daemonRpc';
 import { auth } from '@/app/auth/auth';
 import { verifyExternalActionDomainExecutionRequest, verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
@@ -39,6 +45,7 @@ import {
   type LightSqliteHarness,
 } from '@/testkit/lightSqliteHarness';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { SESSION_DATA_KEY_ENVELOPE_BYTES_V1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
@@ -155,7 +162,7 @@ async function createFixture() {
     });
     return { admitted: result !== null, phase };
   };
-  return { account, app, homeId, keys, machine, mint, verify };
+  return { account, app, homeId, keys, machine, mint, token, verify };
 }
 
 it.each([
@@ -228,6 +235,75 @@ it.each([
           .toMatchObject({ ok: true, source: { id: sourceId } });
       }
     } finally { await sourceApp.close(); }
+  } finally { await app.close(); }
+});
+
+it('spends a signed Source Setup requirements child on the published Setup and refuses other Artifacts', async () => {
+  const { account, app, homeId, keys, machine, mint, token } = await createFixture();
+  try {
+    artifactsRoutes(app);
+    projectSourceRoutes(app);
+    const artifactId = crypto.randomUUID();
+    const unrelatedId = crypto.randomUUID();
+    for (const id of [artifactId, unrelatedId]) {
+      await db.artifact.create({ data: {
+        id, accountId: account.id, kind: PROJECT_SETUP_ARTIFACT_STORED_KIND_V1,
+        dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
+        header: decodeBase64(encodePlainArtifactStoredContent({ title: 'Source Setup', kind: 'project_setup.v1' }), 'base64'),
+        body: decodeBase64(encodePlainArtifactStoredContent({
+          body: JSON.stringify({ kind: 'project_setup.v1', manifest: { version: 1 } }),
+        }), 'base64'),
+        headerVersion: 1, bodyVersion: 1,
+      } });
+    }
+    const source = await db.projectSource.create({ data: {
+      id: crypto.randomUUID(), name: 'Repository', createdByAccountId: account.id,
+      owner: { kind: 'account', accountId: account.id }, audience: [],
+      attachments: [{ purpose: 'setup', ref: { kind: 'doc', artifactId, serverId: homeId },
+        contentRevision: { headerVersion: 1, bodyVersion: 1 } }],
+    } });
+    const direct = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}?projectSourceId=${source.id}`,
+      headers: { authorization: `Bearer ${token}` } });
+    expect(direct.statusCode, direct.body).toBe(200);
+
+    const root = await mint(PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, { serverId: homeId, sourceId: source.id });
+    if (typeof root === 'string') throw new Error(`Source Action mint failed: ${root}`);
+    const secondSource = await db.projectSource.create({ data: {
+      id: crypto.randomUUID(), name: 'Another repository', createdByAccountId: account.id,
+      owner: { kind: 'account', accountId: account.id }, audience: [],
+      attachments: [{ purpose: 'setup', ref: { kind: 'doc', artifactId: unrelatedId, serverId: homeId },
+        contentRevision: { headerVersion: 1, bodyVersion: 1 } }],
+    } });
+    const send = async (effectActionId: string, path: string, reviewedChild?: ReviewedActionChildHttpProofV1) => {
+      return app.inject({ method: 'GET', url: path, headers: {
+        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(root.binding.target),
+        ...(reviewedChild ? { [EXTERNAL_ACTION_REVIEWED_CHILD_HEADER]: encodeReviewedActionChildHttpProofV1(reviewedChild) } : {}),
+        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+          authorizationToken: root.token, effectActionId, target: root.binding.target,
+          installationId: machine.installationId!, requestId: root.binding.requestId, method: 'GET', path,
+          body: undefined, privateKey: keys.secretKey, reviewedChild,
+        }),
+      } });
+    };
+    const readSetup = (id: string, reviewedId: string, projectSourceId = source.id) => send(ARTIFACT_GET_ACTION_ID_V1,
+      `/v1/artifacts/${id}?projectSourceId=${projectSourceId}`,
+      { actionId: ARTIFACT_GET_ACTION_ID_V1, role: PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1,
+        inputDigest: computeActionInputApprovalDigestV1(ARTIFACT_GET_ACTION_ID_V1, { artifactId: reviewedId, projectSourceId }) });
+    const published = await readSetup(artifactId, artifactId);
+    expect(published.statusCode, published.body).toBe(200);
+    expect(ArtifactHttpReadV1Schema.parse(published.json()).id).toBe(artifactId);
+    expect(root.binding.projectSourceSetupRead).toEqual({ serverId: homeId, sourceId: source.id });
+    const readSource = (id: string) => send(PROJECT_SOURCE_READ_ACTION_ID_V1,
+      `/v1/projects/sources/${id}?serverId=${encodeURIComponent(homeId)}`);
+    expect((await readSource(source.id)).statusCode).toBe(200);
+    expect((await readSource(secondSource.id)).statusCode).toBe(401);
+    expect((await readSetup(artifactId, unrelatedId)).statusCode).toBe(401);
+    expect((await readSetup(unrelatedId, unrelatedId)).statusCode).toBe(404);
+    expect((await readSetup(unrelatedId, unrelatedId, secondSource.id)).statusCode).toBe(401);
+    await db.artifact.update({ where: { id: artifactId }, data: { bodyVersion: 2 } });
+    expect((await readSetup(artifactId, artifactId)).statusCode).toBe(409);
   } finally { await app.close(); }
 });
 

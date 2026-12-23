@@ -17,12 +17,13 @@ import {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HookHandler } from '@happier-dev/plugin-sdk/hooks';
 import { CLAUDE_SUBSCRIPTION_OAUTH_PROFILE } from './connectedAccounts/claudeSubscriptionProfile.js';
-import { claudeSubscriptionAccountAuthentication } from './connectedAccounts/account.js';
+import { anthropicAccountAuthentication, claudeSubscriptionAccountAuthentication } from './connectedAccounts/account.js';
 
 import { CLAUDE_CODE_RECOMMENDED_OAUTH_SCOPES } from './agent/auth/services/native/scopes.js';
 import {
   createClaudeConnectedAccountNativeAuthCodec,
   createClaudeConnectedServiceRuntimeAuthAdapter,
+  readClaudeAccountSwitchTiming,
 } from './agent/auth/services/runtime/failure.js';
 import { verifyResumeReachableClaude } from './agent/auth/services/runtime/verifyResumeReachable.js';
 import { CLAUDE_AUTH_ISOLATION_ENV_KEYS } from './agent/auth/services/runtime/env.js';
@@ -65,7 +66,8 @@ import {
 } from './connectedAccounts/claudeSubscriptionNativeRuntime.js';
 
 import { ANTHROPIC_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
-import { ANTHROPIC_EFFORT_LEVELS, parseClaudeModelCatalog } from './provider/catalog.js';
+import { ANTHROPIC_EFFORT_LEVELS } from './provider/catalog.js';
+import { accountParsers, catalogParsers } from './provider/accountParsers.js';
 import { CLAUDE_CONNECTED_ACCOUNT_SERVICE, ANTHROPIC_CONNECTED_ACCOUNT_SERVICE, ANTHROPIC_API_KEY_ENV } from './connectedAccounts/service.js';
 import { prepareClaudeConnectedAccountLaunchEnvironment, CLAUDE_MODEL_SOURCE_ACCOUNTS, CLAUDE_KIMI_ENVIRONMENT_USES, CLAUDE_KIMI_PURPOSE, prepareClaudeConnectedAccountKeyPreflight } from './agent/runtime/connectedAccountKeys.js';
 
@@ -227,8 +229,8 @@ export const CLAUDE_PLUGIN = definePlugin({
   },
   providers: {
     [ANTHROPIC_PROVIDER_CONTRIBUTION_ID]: {
-      declaration: ANTHROPIC_PROVIDER_DECLARATION,
-      catalogParsers: { 'claude-models': parseClaudeModelCatalog },
+      declaration: { ...ANTHROPIC_PROVIDER_DECLARATION, accountParsers },
+      catalogParsers,
     },
   },
   connectedAccountDescriptors: {
@@ -240,6 +242,7 @@ export const CLAUDE_PLUGIN = definePlugin({
         billingUrl: 'https://claude.ai/settings/billing',
         recoveryCredits: { supported: true },
         capabilities: ['usage'],
+        accountQuota: true,
         usageIdentity: { providerId: CLAUDE_ACCOUNT_USAGE_PROVIDER_ID, requiredContext: 'organization' },
         metadata: CLAUDE_ACCOUNT_USAGE_PLAN_METADATA,
         authentication: {
@@ -304,6 +307,7 @@ export const CLAUDE_PLUGIN = definePlugin({
         ui: { iconResourceId: 'anthropic-mark', shortName: 'Anthropic', setup: { order: 3, firstRun: false, catalogDescription: { key: 'connectedServicesSettings.catalogAnthropic', fallback: 'Pay per use, billed to your Anthropic organization.' } } },
         billingUrl: 'https://platform.claude.com/settings/billing',
         authentication: {
+          account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'api-key',
           modes: [{
             id: 'api-key',
@@ -318,8 +322,9 @@ export const CLAUDE_PLUGIN = definePlugin({
               shapeHint: { key: 'connectedServicesSettings.keyShapeAnthropic', fallback: 'Anthropic API keys start with sk-ant-.' },
             },
             credentialOrigin: 'authentication',
+            credentialFieldKeys: { token: 'token' },
             outcomeReconciliation: 'none',
-            accountDirectSave: true,
+            browserReachability: 'unreachable',
             fields: [{
               id: 'token',
               title: 'Anthropic API key',
@@ -330,6 +335,7 @@ export const CLAUDE_PLUGIN = definePlugin({
         },
       },
       runtime: anthropicConnectedAccountRuntime,
+      accountRuntime: anthropicAccountAuthentication,
     },
   },
   agents: {
@@ -412,12 +418,16 @@ export const CLAUDE_PLUGIN = definePlugin({
             }],
           },
         },
-        connectedAccounts: CLAUDE_MODEL_SOURCE_ACCOUNTS.map(({ service, ...row }) => ({
-          ...row,
-          service: service.pluginId === CLAUDE_CONNECTED_ACCOUNT_SERVICE.pluginId ? service.localId : service,
-          materializationKinds: [...row.materializationKinds],
-          credentialKinds: [...row.credentialKinds],
-        })),
+        connectedAccounts: CLAUDE_MODEL_SOURCE_ACCOUNTS.map(({ service, ...row }) => {
+          const accountSwitchTiming = readClaudeAccountSwitchTiming(buildQualifiedPluginContributionKey(service));
+          return {
+            ...row,
+            service: service.pluginId === CLAUDE_CONNECTED_ACCOUNT_SERVICE.pluginId ? service.localId : service,
+            ...(accountSwitchTiming === undefined ? {} : { accountSwitchTiming }),
+            materializationKinds: [...row.materializationKinds],
+            credentialKinds: [...row.credentialKinds],
+          };
+        }),
         capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
           skills: { delivery: 'session_dir', nativeDisable: 'supported', liveReload: 'supported', usageEvidence: 'reported',
             nativeRoots: { user: [['.claude', 'skills']], project: [['.claude', 'skills']] } },

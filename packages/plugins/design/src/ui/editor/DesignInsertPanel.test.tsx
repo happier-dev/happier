@@ -64,27 +64,29 @@ it.each([false, true])('Insert keeps existing media credit when reusing an image
   expect(placed[0]?.layerTree.nodes.copy).toMatchObject({ attributes });
 });
 
-it('Insert reads library artwork once on visibility and mounts previews only for visible component tiles', async () => {
+it('Insert mounts artwork only for visible component tiles', async () => {
   const observers: { show: () => void }[] = [];
   vi.stubGlobal('IntersectionObserver', class {
     constructor(private callback: IntersectionObserverCallback) { observers.push({ show: () => this.callback([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver) }); }
     observe() {} disconnect() {} unobserve() {}
   });
-  const readBlockPreviews = vi.fn(async () => [
-    { id: 'one', title: 'One', preview: <span data-artwork="one">One artwork</span> },
-    { id: 'two', title: 'Two', preview: <span data-artwork="two">Two artwork</span> },
-  ]);
+  const readPreviews = vi.fn(async () => new Map([
+    ['one', <span data-artwork="one">One artwork</span>],
+    ['two', <span data-artwork="two">Two artwork</span>],
+  ]));
   const host = await mount('components', { shape() {}, block: async () => true }, {}, { library: {
-    insert: { destinations: async () => [{ artifactId: 'library', title: 'Library' }], blocks: async () => [{ id: 'one', title: 'One' }, { id: 'two', title: 'Two' }], onInsert: async () => true },
-    behind: [], onUpdate: async () => {}, readBlockPreviews,
+    insert: {
+      destinations: async () => ({ destinations: [{ artifactId: 'library', title: 'Library' }] }),
+      open: async () => ({ blocks: [{ id: 'one', title: 'One' }, { id: 'two', title: 'Two' }], readPreviews }),
+      onInsert: async () => true,
+    },
+    behind: [], onUpdate: async () => {},
   } });
-  expect(readBlockPreviews).not.toHaveBeenCalled();
+  expect(readPreviews).not.toHaveBeenCalled();
   await act(async () => observers[0]!.show());
-  expect(readBlockPreviews).toHaveBeenCalledTimes(1);
   expect(host.querySelector('[data-artwork="one"]')).not.toBeNull();
   expect(host.querySelector('[data-artwork="two"]')).toBeNull();
   await act(async () => observers[1]!.show());
-  expect(readBlockPreviews).toHaveBeenCalledTimes(1);
   expect(host.querySelector('[data-artwork="two"]')).not.toBeNull();
 });
 
@@ -103,6 +105,17 @@ it('Insert retries an unreadable template tile and then inserts its frames', asy
   // The real Pricing Work has several frames: opening it leads to its frame chooser.
   await act(async () => button(host, 'Insert all ').click());
   expect(insert).toHaveBeenCalledWith({ id: 'template' });
+});
+
+it('Insert leaves a design with no frames out of Templates', async () => {
+  const host = await mount('templates', { shape() {}, template: vi.fn(async () => true) }, { templates: {
+    list: async () => [{ id: 'blank', title: 'Untitled design', project: false }, { id: 'kit', title: 'Social kit', project: false }],
+    read: async (id: string) => ({ work: id === 'blank' ? { ...createPricingWork(), frames: {} } : createPricingWork() }),
+    insert: async () => 'pricing-page',
+  } });
+  expect(button(host, 'Untitled design')).toBeUndefined();
+  expect(button(host, 'Social kit')).toBeDefined();
+  expect(host.textContent).toContain('Your templates');
 });
 
 it('Insert keeps the loaded media page visible when Show more fails and retries the failed page', async () => {

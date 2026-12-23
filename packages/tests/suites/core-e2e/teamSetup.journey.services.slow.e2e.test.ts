@@ -262,7 +262,7 @@ it.skipIf(process.platform === 'win32')('TS.J.services: cold Worker capture star
     });
   } finally { await closeCollector(); }
   await configureCapture(false);
-}, 0);
+});
 
 it.skipIf(process.platform === 'win32')('TS.J.services: copied worker Python Start, changed-script review, address and Stop', async () => {
   const { address, copy, locked, placement, request, review, root, script, source, start, targetRoot, worker } = service;
@@ -342,4 +342,4 @@ it.skipIf(process.platform === 'win32')('TS.J.services: copied worker Python Sta
   expect(await account.executeAsPerson('projects.worker.copy.inspect', {
     ...inspect, expectedRelationship: { ...relationship, relationshipId: randomUUID() },
   })).toMatchObject({ ok: false, errorCode: 'bootstrap_definition_conflict' });
-}, 0);
+});

@@ -3,6 +3,7 @@ import { AccessibilityInfo, StyleSheet, TextInput, View } from 'react-native';
 
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { PluginMachineExecutionChipPlacePendingContext } from '@/components/settings/machines/pluginMachineExecutionChipFit';
 import {
     PluginSurfaceCompanionContext,
     PluginSurfaceInteractionAvailabilityContext,
@@ -50,8 +51,10 @@ export function PluginSurfaceInteractionBoundary(
     const machineRecovery = React.useContext(PluginSurfaceMachineRecoveryContext);
     // A body with nothing cached claims the offline notice as its one line; the boundary then draws none. It is offered
     // whenever the boundary would draw that line: offline, or its Machine unreachable while the surface is still enabled.
+    // A source still connecting is resolving: the surface waits inert and says nothing is offline.
+    const resolving = offlineNotice.kind === 'loading';
     const offlineClaim = useClaimableOfflineNotice({
-        offline: (!props.enabled || Boolean(machineRecovery)) && !offlineNotice.nothingLoaded && !companion,
+        offline: (!props.enabled || Boolean(machineRecovery)) && !offlineNotice.nothingLoaded && !companion && !resolving,
         ...(machineRecovery?.retry ? { retry: machineRecovery.retry } : {}),
     });
     const interactionEnabled = props.enabled && props.focusEligible !== false;
@@ -151,7 +154,7 @@ export function PluginSurfaceInteractionBoundary(
             </View>
             {offlineNotice.nothingLoaded && !companion ? (
                 <>
-                    {pageIdentity?.header}
+                    <PluginMachineExecutionChipPlacePendingContext.Provider value={resolving}>{pageIdentity?.header}</PluginMachineExecutionChipPlacePendingContext.Provider>
                     <SurfaceStateCard
                         testID={`plugin-surface-offline-state:${props.surfaceId}`}
                         kind={offlineNotice.kind}
@@ -173,7 +176,7 @@ export function PluginSurfaceInteractionBoundary(
                     style={styles.loadedRuntimeMarker}
                 />
             ) : null}
-            {!props.enabled && !offlineNotice.nothingLoaded && !machineRecovery && !offlineClaim.claimed ? (
+            {!props.enabled && !resolving && !offlineNotice.nothingLoaded && !machineRecovery && !offlineClaim.claimed ? (
                 <View
                     testID={`plugin-surface-offline-summary:${props.surfaceId}`}
                     accessible

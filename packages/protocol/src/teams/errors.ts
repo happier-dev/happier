@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1, ArtifactKeyHandoffDetailsV1Schema } from '../artifacts/artifactOwnerV1.js';
 
 /**
  * The typed Team domain results a route may map to HTTP.
@@ -66,6 +67,7 @@ export const TeamErrorCodeV1Schema = lazyZodSchema(() => z.enum([
    * different owner and deliberately does not fail here.
    */
   'team_owner_transfer_required',
+  ARTIFACT_KEY_HANDOFF_REQUIRED_V1,
   /** The target Account does not exist on this Home. */
   'account_not_found',
   /** The target Account is not active and cannot hold Team membership. */
@@ -145,6 +147,7 @@ export const TeamErrorV1Schema = lazyZodSchema(() => z.strictObject({
     TeamCreationPolicyRefusalDetailsV1Schema,
     TeamLegacyCredentialRefusalDetailsV1Schema,
     TeamSeatsRequiredDetailsV1Schema,
+    ArtifactKeyHandoffDetailsV1Schema,
   ])),
 }).check(z.superRefine((value, context) => {
   if (value.details !== undefined && !(
@@ -154,6 +157,7 @@ export const TeamErrorV1Schema = lazyZodSchema(() => z.strictObject({
     || (value.error === 'team_forbidden' && (TeamCreationPolicyRefusalDetailsV1Schema.safeParse(value.details).success
       || TeamLegacyCredentialRefusalDetailsV1Schema.safeParse(value.details).success))
     || (value.error === 'team_seats_required' && TeamSeatsRequiredDetailsV1Schema.safeParse(value.details).success)
+    || (value.error === ARTIFACT_KEY_HANDOFF_REQUIRED_V1 && ArtifactKeyHandoffDetailsV1Schema.safeParse(value.details).success)
   )) {
     context.addIssue({
       code: "custom",
@@ -208,6 +212,7 @@ export function teamErrorHttpStatusV1(code: TeamErrorCodeV1): 400 | 403 | 404 | 
     case 'management_conflict':
     case 'managed_by_directory':
     case 'team_owner_transfer_required':
+    case ARTIFACT_KEY_HANDOFF_REQUIRED_V1:
     case 'account_ineligible':
     case 'team_member_limit_reached':
     case 'team_seat_request_conflict':

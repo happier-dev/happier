@@ -21,6 +21,7 @@ import {
     type ExternalSessionOperationObservationContext,
     type ExternalSessionOperationOriginAvailability,
 } from './externalSessionOperationProgressPresentation';
+import { useExternalSessionImportContinued } from './useExternalSessionImportContinued';
 import { useExternalSessionOperationActionFocusReturn } from './useExternalSessionOperationActionFocusReturn';
 
 /** The recovery that moves an operation forward reads as the card's one primary decision. */
@@ -38,6 +39,7 @@ type OperationActionHandler = (
 ) => Promise<void> | void;
 
 export const ExternalImportProgressCard = React.memo(function ExternalImportProgressCard(props: Readonly<{
+    sessionId: string;
     progress: ExternalSessionOperationProgressV1;
     observationContext: ExternalSessionOperationObservationContext;
     originAvailability: ExternalSessionOperationOriginAvailability;
@@ -58,10 +60,15 @@ export const ExternalImportProgressCard = React.memo(function ExternalImportProg
         scope: string;
         kind: ExternalSessionOperationActionKind;
     }> | null>(null);
+    const continuedInNewSession = useExternalSessionImportContinued(props.sessionId, {
+        kind: props.progress.request.plan === 'materialize' ? 'materialize' : 'takeover_external_linked',
+        status: props.progress.status,
+    });
     const presentation = React.useMemo(() => presentExternalSessionOperationProgress(props.progress, {
         observationContext: props.observationContext,
         originAvailability: props.originAvailability,
-    }), [props.observationContext, props.originAvailability, props.progress]);
+        continuedInNewSession,
+    }), [continuedInNewSession, props.observationContext, props.originAvailability, props.progress]);
     const actionRef = React.useMemo<ExternalSessionOperationActionRef>(() => ({
         operationId: props.progress.operationId,
         revision: props.progress.revision,

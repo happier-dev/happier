@@ -498,7 +498,7 @@ describe('AcpBackend session models', () => {
         const availableModels = backend.getSessionModelState()?.availableModels;
 
         await backend.setSessionModel(sessionId, 'model-b');
-        expect(backend.getSessionModelState()).toEqual({ currentModelId: 'model-b', availableModels });
+        expect(backend.getSessionModelState()).toEqual({ currentModelId: 'model-b', availableModels, currentModelEvidence: 'request_ack' });
         expect(events).toContainEqual({
           type: 'event', name: 'current_model_update', payload: { currentModelId: 'model-b', catalogChanged: false },
         });
@@ -507,7 +507,7 @@ describe('AcpBackend session models', () => {
         expect(events).toContainEqual(expect.objectContaining({ type: 'model-output', textDelta: 'model-b' }));
 
         await backend.setSessionModel(sessionId, 'model-a');
-        expect(backend.getSessionModelState()).toEqual({ currentModelId: 'model-a', availableModels });
+        expect(backend.getSessionModelState()).toEqual({ currentModelId: 'model-a', availableModels, currentModelEvidence: 'request_ack' });
       } finally {
         await backend.dispose();
       }

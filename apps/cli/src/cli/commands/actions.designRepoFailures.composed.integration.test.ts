@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { PluginAccountStorageReadResponseV1Schema } from '@happier-dev/protocol/plugins/data/accountKvV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -10,30 +11,46 @@ import fastify from 'fastify';
 import { beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema,
     PluginAvailabilityIntentsListActionInputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
+import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { encodePlainArtifactStoredContent, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import * as persistence from '@/persistence';
+import type { StoredCredentials } from '@/persistence';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { createDaemonExternalActionContributedApprovalReplay } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
+import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
+import { executeAppliedDaemonPluginActionWithController } from '@/plugins/daemon/controlRoutes';
+import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design';
 import type { RpcHandler } from '@/api/rpc/types';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { acquireAuthoritativePluginRuntimeRegistryLease, tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readCurrentMountedAccountPluginExecutionSelection } from '@/plugins/runtime/accountPluginActivationSource';
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import { openLocalWorktreeCheckout } from '@/rpc/handlers/fileSystem/worktreeCheckout';
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
+import { registerAccountHomeHttp, registerMachineApprovalDecisionHomeHttp, registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { DesignWorkV1Schema } from '../../../../../packages/plugins/design/src/artifacts/designWorkV1';
-import { copyDesignWorkToRepo } from '../../../../../packages/plugins/design/src/actions/designRepoWork';
+import { copyDesignWorkToRepo, openDesignRepoWork } from '../../../../../packages/plugins/design/src/actions/designRepoWork';
+import { designArtifactRef } from '../../../../../packages/plugins/design/src/actions/designActions';
 import { DESIGN_REPO_MANIFEST, DesignRepoSaveBasisSchema } from '../../../../../packages/plugins/design/src/actions/designRepoContracts';
-import { handleActionsCommand } from './actions';
+import { compileActionCliFieldsFromJsonSchema } from '@/cli/actions/fieldCompiler';
+import { handleActionsCommand, resolveActionDefinitionForCliCompletion } from './actions';
 import { prepareSourceCliPluginUiArtifacts } from '../../../scripts/prepareSourcePluginUiArtifacts.mjs';
 
 const { machineRpc } = vi.hoisted(() => ({ machineRpc: vi.fn() }));
@@ -53,7 +70,7 @@ beforeAll(async () => {
     expect(prepared).toMatchObject({ pluginFailures: [] });
 });
 
-it('preserves actual repo causes through public Account Design Actions, daemon RPC, and CLI JSON', async () => {
+it('preserves repo failures and admits retained Explore and Keep best through public Design Actions and CLI JSON', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-design-cli-'));
     const app = fastify();
     const serverId = 'srv_design_cli';
@@ -62,6 +79,12 @@ it('preserves actual repo causes through public Account Design Actions, daemon R
     const requesterId = 'design-requester';
     const installedId = 'machine-custodian';
     const credentials = (accountId: string) => ({ token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null });
+    const decidingCredentials = {
+        token: `e30.${Buffer.from(JSON.stringify({ sub: requesterId, session: 'approval-terminal', tokenEpoch: 1,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
+        encryption: null,
+        credentialProvenance: 'stored_session' as const,
+    };
     onTestFinished(async () => { vi.restoreAllMocks(); process.exitCode = undefined; await app.close(); await rm(root, { force: true, recursive: true }); });
     const selected = join(root, 'selected');
     await mkdir(selected);
@@ -69,17 +92,25 @@ it('preserves actual repo causes through public Account Design Actions, daemon R
     const ref = { kind: 'repo', machineId, workspaceId: 'selected-checkout', path: '.happier/designs/launch/work.json' } as const;
     const port = await openLocalWorktreeCheckout({ rootPath: selected, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
     if (!port) throw new Error('Temporary checkout unavailable');
-    await copyDesignWorkToRepo(port, { ref, title: 'Requester edition', work: DesignWorkV1Schema.parse({
+    const draft = DesignWorkV1Schema.parse({
         v: 1, kind: 'design_work.v1', roots: ['frame'], nodes: { frame: { kind: 'frame', title: 'Launch', children: [] } },
         frames: { frame: { frameId: 'frame', frameRevision: 1, styles: {}, stylesheet: '',
             layerTree: { roots: ['title'], nodes: { title: { kind: 'text', text: 'Before' } } } } },
         viewports: [], themeModes: [], assets: [],
-    }) });
-    // A deliberate requester preference permits this CLI edit without an approval UI.
-    const settings = accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: {
+    });
+    await copyDesignWorkToRepo(port, { ref, title: 'Requester edition', work: draft });
+    // The requester waives CLI confirmation for these Actions to exercise their handlers.
+    const settings = accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {
+        [formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.copyToAccount })]: { approvalRequiredSurfaces: ['plugin'] },
+        [formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.copyToRepo })]: { approvalRequiredSurfaces: ['plugin'] },
+    }, approvalWaivedSurfaces: {
         [formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.update })]: ['cli'],
+        [formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.panelStart })]: ['cli'],
+        [formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.panelSaveVariant })]: ['cli'],
     } } });
-    registerAccountHomeHttp(app, { accountId: requesterId, serverId, settings });
+    const features = registerAccountHomeHttp(app, { accountId: requesterId, serverId, settings });
+    app.get('/v1/features', async () => features);
+    app.get('/v1/features/authenticated', async () => features);
     app.get(`/v1/account/plugin-storage/${encodeURIComponent(DESIGN_PLUGIN_ID)}`, async () =>
         PluginAccountStorageReadResponseV1Schema.parse({ status: 'absent' }));
     const intent = PluginAvailabilityIntentReadActionOutputV1Schema.parse({ availabilityCursor: 1,
@@ -99,12 +130,70 @@ it('preserves actual repo causes through public Account Design Actions, daemon R
         accountReads.push(accountId);
         return projectAccountRowsReadHttpResponse(accountId === requesterId ? rows : [], request.url, request.body).data;
     });
+    const artifacts = registerPlainArtifactRoutes(app, requesterId);
+    const artifactWrites: string[] = [];
+    const artifactAccounts: string[] = [];
+    let nextApprovalCreated: ((artifactId: string) => void) | undefined;
+    app.addHook('preHandler', async request => {
+        if (!request.url.startsWith('/v1/artifacts')) return;
+        const token = request.headers.authorization;
+        if (token) artifactAccounts.push(token);
+    });
+    app.addHook('onResponse', async (request, reply) => {
+        if (request.method !== 'POST' || reply.statusCode >= 300) return;
+        if (request.url === '/v1/artifacts' && request.body && typeof request.body === 'object' && 'id' in request.body) {
+            const id = String(request.body.id);
+            artifactWrites.push(id);
+            const row = artifacts.read(id);
+            const header = row && decodePlainArtifactStoredContent(row.header);
+            if (header && typeof header === 'object' && 'kind' in header && header.kind === APPROVAL_ARTIFACT_KINDS_V1.targetAction) {
+                nextApprovalCreated?.(id);
+            }
+        }
+    });
+    app.get('/v2/changes', async () => ({ changes: [], nextCursor: 0 }));
+    const installation = await readOrCreateInstallationIdentity(join(root, 'installation.json'));
+    const installedCredentials = credentials(installedId);
+    const machine = {
+        id: machineId, kind: 'persistent', active: true, installationId: installation.installationId,
+        installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'),
+        revokedAt: null, replacedByMachineId: null,
+        access: { custodian: { accountId: installedId, displayName: 'Machine custodian' },
+            role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+    };
+    const readGrantedMachine = (authorization: string | undefined) =>
+        authorization === `Bearer ${decidingCredentials.token}` || authorization === `Bearer ${installedCredentials.token}`;
+    app.get('/v1/machines', async request => readGrantedMachine(request.headers.authorization) ? [machine] : []);
+    app.get(`/v1/machines/${machineId}`, async (request, reply) => readGrantedMachine(request.headers.authorization)
+        ? { machine } : reply.code(404).send({ error: 'not_found' }));
+    const createDecisionReceiver = (credentialsToUse: StoredCredentials) => {
+        const approvalStore = createCliApprovalsArtifactStore({ credentials: credentialsToUse,
+            serverId, serverIdentityId: serverId, serverHttpBaseUrl: origin, retainTargetDecisionBasis: true });
+        return createCliActionExecutorHarness({
+            credentials: credentialsToUse, token: credentialsToUse.token, sessionId: 'cli-global', mode: 'plain', ctx: null,
+            serverId, serverIdentityId: serverId, serverHttpBaseUrl: origin,
+            actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }),
+            decisionApprovalStore: approvalStore,
+        }, { targetActionApprovalReplay: createDaemonExternalActionContributedApprovalReplay({
+            credentials: credentialsToUse, targetActionApprovals: approvalStore,
+        }) }).executor;
+    };
+    await registerMachineApprovalDecisionHomeHttp(app, {
+        credentials: decidingCredentials, accountId: requesterId, machineId, serverId, serverIdentityId: serverId,
+        serverHttpBaseUrl: origin, installation, executor: createDecisionReceiver(installedCredentials),
+        readInstalledAccount: () => ({ accountId: installedId, credentials: installedCredentials }),
+        createRequesterExecutor: requester => createDecisionReceiver(requester.credentials),
+    });
     await app.ready();
     const restoreHttp = installAxiosFastifyAdapter({ app, origin });
     onTestFinished(restoreHttp);
     await runWithServerHttpBaseUrl(origin, async () => {
         const native = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [DESIGN_PLUGIN_ID],
             resolveCurrentMachineId: () => machineId,
+            externalActionHomeBinding: { serverId, serverIdentityId: serverId,
+                externalActionMachineInstallationId: installation.installationId,
+                externalActionMachineRequestPrivateKey: Buffer.from(installation.privateKey, 'base64url'),
+            },
             openWorktreeCheckout: ({ rootPath, signal }) => openLocalWorktreeCheckout({ rootPath, signal, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY }),
             scopedActionRuntime: { credentials: credentials(installedId), actionsSettingsProvider: createActionSettingsProvider() },
         } });
@@ -136,17 +225,17 @@ it('preserves actual repo causes through public Account Design Actions, daemon R
             const authorization = await projectRequesterAccountActionAuthorization({ serverIdentityId: serverId,
                 authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-ingress-fixture', binding: {
                     accountId: requesterId, custodianAccountId: installedId, authentication: { kind: 'account', tokenEpoch: 0 },
-                    accountEncryptionMode: 'plain', serverIdentityId: serverId, machineId, installationId: 'installation',
+                    accountEncryptionMode: 'plain', serverIdentityId: serverId, machineId, installationId: installation.installationId,
                     actionId: 'action.invoke', requestId, admittedMachineRole: 'use', target,
                     requestEnvelopeDigest: 'a'.repeat(43),
                 } }), bootstrap: { credentials: credentials(requesterId), serverHttpBaseUrl: origin,
-                    attribution: { serverId, accountId: requesterId, machineId, installationId: 'installation' }, isCurrent: async () => true },
+                    attribution: { serverId, accountId: requesterId, machineId, installationId: installation.installationId }, isCurrent: async () => true },
             });
             if (!authorization) throw new Error('Requester custody did not project');
             return handler(request.request, { signal: new AbortController().signal, verifyMachineAdmissionCurrent: async () => true,
                 callerInputAuthorization: authorization,
                 machineAdmission: { actorAccountId: requesterId, custodianAccountId: installedId, machineId,
-                    installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+                    installationId: installation.installationId, role: 'use', encryptionMode: 'plain' },
                 localActionContext: { surface: 'cli', authority: 'account_automation', runtimeAccountId: requesterId, serverId, actionRequestId: requestId,
                     externalActionTarget: target, externalActionExecutionAuthorization: authorization },
             });
@@ -176,13 +265,15 @@ it('preserves actual repo causes through public Account Design Actions, daemon R
             if (typeof callback === 'function') callback();
             return true;
         });
-        const invoke = async (localId: string, input: unknown) => {
+        const cliDeps = {
+            readCredentialsFn: async () => credentials(requesterId),
+            createExecutorFn: () => ({ execute: executor.execute,
+                resolveSessionTarget: async () => { throw new Error('No Session target in this CLI call'); } }),
+        };
+        const invoke = async (localId: string, input: unknown, targetFlags: readonly string[] = []) => {
             output = ''; process.exitCode = undefined;
-            await handleActionsCommand(['invoke', `${DESIGN_PLUGIN_ID}/actions/${localId}`, '--input-json', JSON.stringify(input), '--json'], {
-                readCredentialsFn: async () => credentials(requesterId),
-                createExecutorFn: () => ({ execute: executor.execute,
-                    resolveSessionTarget: async () => { throw new Error('No Session target in this CLI call'); } }),
-            });
+            const actionId = formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId });
+            await handleActionsCommand(['invoke', actionId, ...targetFlags, '--input-json', JSON.stringify(input), '--json'], cliDeps);
             return JSON.parse(output);
         };
         const read = await invoke(DESIGN_ACTION_IDS.read, { ref, includeAssets: false });
@@ -201,13 +292,159 @@ it('preserves actual repo causes through public Account Design Actions, daemon R
         const frame = Object.keys(basis.files).find(path => path.endsWith('.html'));
         if (!frame) throw new Error('Expected stored frame');
         const framePath = join(selected, '.happier/designs/launch', frame);
-        await writeFile(framePath, `${await readFile(framePath, 'utf8')}\n<script>unsafe()</script>\n`);
+        const frameSource = await readFile(framePath, 'utf8');
+        await writeFile(framePath, `${frameSource}\n<script>unsafe()</script>\n`);
         const diagnostic = await invoke(DESIGN_ACTION_IDS.read, { ref, includeAssets: false });
         expect(diagnostic, JSON.stringify(diagnostic)).toMatchObject({ ok: true, data: {
             diagnostics: [expect.objectContaining({ code: 'unsupported_markup', file: frame, line: expect.any(Number) })],
         } });
         expect(process.exitCode).toBe(0);
+        await writeFile(framePath, frameSource);
+        // The real Machine plugin service opens its Account host from the stored
+        // sign-in, as accountPlacement.composed.test does. Only OS sign-in and
+        // Home/network adapters are substituted; caller and Account relay stay real.
+        vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials(requesterId));
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+            const parsed = new URL(String(url));
+            if (parsed.pathname === '/v1/account/encryption/currentness') {
+                return Response.json(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+            }
+            const response = await app.inject({ method: 'GET', url: parsed.pathname + parsed.search });
+            return new Response(response.body, { status: response.statusCode, headers: response.headers as Record<string, string> });
+        });
+        await ensureCliActionPolicySettings(credentials(requesterId), origin);
+        const callerId = 'example.design-copy-caller';
+        const caller = definePlugin({ id: callerId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, actions: {
+            read: { title: 'Read Design', surfaces: ['cli'], dangerLevel: 'safe', readOnly: true, run: async () => null },
+            home: { title: 'Copy Design to Home', surfaces: ['cli'], dangerLevel: 'safe', run: async () => null },
+            repo: { title: 'Copy Design to repository', surfaces: ['cli'], dangerLevel: 'safe', run: async () => null },
+        } });
+        const callerRuntime = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: caller.manifest,
+            files: { 'daemon.mjs': `export function activate(api) {
+                api.actions.register('read', (input, context) => context.services.actions.execute({ pluginId: '${DESIGN_PLUGIN_ID}', localId: '${DESIGN_ACTION_IDS.read}' }, input));
+                api.actions.register('home', (input, context) => context.services.actions.execute({ pluginId: '${DESIGN_PLUGIN_ID}', localId: '${DESIGN_ACTION_IDS.copyToAccount}' }, input));
+                api.actions.register('repo', (input, context) => context.services.actions.execute({ pluginId: '${DESIGN_PLUGIN_ID}', localId: '${DESIGN_ACTION_IDS.copyToRepo}' }, input));
+            }` } }], runtimeOptions: {
+            pluginIds: [DESIGN_PLUGIN_ID, callerId],
+            resolveCurrentMachineId: () => machineId,
+            externalActionHomeBinding: { serverId, serverIdentityId: serverId },
+            scopedActionRuntime: { credentials: credentials(requesterId),
+                actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }) },
+        } });
+        onTestFinished(() => callerRuntime.dispose());
+        const callerWork = new AbortController();
+        onTestFinished(() => callerWork.abort());
+        const pluginInvoke = (localId: string, input: JsonValue) => executeAppliedDaemonPluginActionWithController({
+            actionId: buildQualifiedPluginContributionKey({ pluginId: callerId, localId }), input,
+            surface: 'cli',
+        }, callerRuntime.controller, undefined, callerWork.signal);
+        const callerRead = await pluginInvoke('read', { ref, includeAssets: false });
+        expect(callerRead, 'CF6_CALLER_READ_CONTROL:' + JSON.stringify(callerRead)).toMatchObject({ matched: true, result: { ok: true, result: { title: 'Saved' } } });
+        const approvals = createCliApprovalsArtifactStore({ credentials: credentials(requesterId) });
+        const decider = createCliActionExecutorFromCredentials({
+            credentials: decidingCredentials, serverId, serverIdentityId: serverId, serverApiUrl: origin,
+            externalActionClient: true,
+        });
+        const decideCopy = async (localId: string, input: JsonValue, decision: 'approve' | 'reject', beforeDecision: () => Promise<void>) => {
+            const created = new Promise<string>(resolve => { nextApprovalCreated = resolve; });
+            const attempt = pluginInvoke(localId, input);
+            const first = await Promise.race([created.then(artifactId => ({ artifactId })), attempt.then(settled => ({ settled }))]);
+            nextApprovalCreated = undefined;
+            if (!('artifactId' in first)) {
+                expect(first, 'CF6_COPY_SURFACE_AFTER_READ_CONTROL:' + JSON.stringify(first)).toHaveProperty('artifactId');
+                throw new Error('Design copy settled before its approval');
+            }
+            const { artifactId } = first;
+            const ask = await approvals.targetActionApprovalsGet({ artifactId });
+            expect(ask).toMatchObject({ status: 'open', requestedSurface: 'plugin' });
+            await beforeDecision();
+            const decided = await decider.execute('approval.request.decide', { artifactId, decision }, {
+                surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+                serverId, serverIdentityId: serverId, runtimeAccountId: requesterId,
+            });
+            expect(decided, JSON.stringify({ decided, custody: ask?.approvalInputCustody, placement: ask?.replayPlacement,
+                originMachine: ask?.executionOriginV1?.machineId, requesterConfirmation: Boolean(ask?.requesterConfirmation) }))
+                .toMatchObject({ ok: true });
+            const result = await attempt;
+            expect(result, JSON.stringify(result)).toMatchObject(decision === 'approve'
+                ? { matched: true, result: { ok: true } }
+                : { matched: true, result: { ok: false, errorCode: 'plugin_action_current_intent_rejected' } });
+            return result;
+        };
+        const homeSource = 'home-original-design';
+        const repoSource = await openDesignRepoWork(port, ref);
+        const homeWork = structuredClone(repoSource.work);
+        homeWork.frames.frame!.layerTree.nodes.title = { kind: 'text', text: 'Home-only content' };
+        artifacts.seed(homeSource, encodePlainArtifactStoredContent({ kind: 'design_work.v1', title: 'Home original' }),
+            encodePlainArtifactStoredContent({ body: JSON.stringify(homeWork) }));
+        const beforeHomeCopy = new Set(artifactWrites);
+        const copiedHome = await decideCopy('home', { ref, title: 'Copied from checkout' }, 'approve', async () => {
+            for (const id of artifactWrites.filter(id => !beforeHomeCopy.has(id))) {
+                const row = artifacts.read(id);
+                expect(row).toBeDefined();
+                expect(decodePlainArtifactStoredContent(row!.header)).not.toMatchObject({ kind: 'design_work.v1' });
+            }
+        });
+        expect(copiedHome, JSON.stringify(copiedHome)).toMatchObject({ result: { result: { ref: { serverId, artifactId: expect.any(String) } } } });
+        // Read copied Home content through the public Action rather than inspecting
+        // the HTTP-boundary storage envelope.
+        if (!copiedHome.matched || !copiedHome.result.ok) throw new Error(JSON.stringify(copiedHome));
+        const homeValue = copiedHome.result.result;
+        if (!homeValue || typeof homeValue !== 'object' || Array.isArray(homeValue) || !('ref' in homeValue)) throw new Error(JSON.stringify(copiedHome));
+        const copiedHomeRef = designArtifactRef.parse(homeValue.ref);
+        const reopenedHome = await invoke(DESIGN_ACTION_IDS.read, { ref: copiedHomeRef, includeAssets: false });
+        expect(reopenedHome, JSON.stringify(reopenedHome)).toMatchObject({ ok: true, data: { header: { title: 'Copied from checkout' },
+            work: { frames: { frame: { layerTree: { nodes: { title: { text: 'Before' } } } } } } } });
+        const copiedRef = { ...ref, path: '.happier/designs/from-home/work.json' };
+        const repoCopy = { ref: { serverId, artifactId: homeSource }, target: copiedRef };
+        const expectNoRepoCopy = async () => {
+            await expect(readFile(join(selected, copiedRef.path))).rejects.toMatchObject({ code: 'ENOENT' });
+        };
+        await decideCopy('repo', repoCopy, 'reject', expectNoRepoCopy);
+        await expectNoRepoCopy();
+        await decideCopy('repo', repoCopy, 'approve', expectNoRepoCopy);
+        const reopenedRepo = await invoke(DESIGN_ACTION_IDS.read, { ref: copiedRef, includeAssets: false });
+        expect(reopenedRepo, JSON.stringify(reopenedRepo)).toMatchObject({ ok: true, data: { ref: copiedRef, title: 'Home original',
+            work: { frames: { frame: { layerTree: { nodes: { title: { text: 'Home-only content' } } } } } } } });
+        expect(new Set(artifactAccounts)).toEqual(new Set([
+            `Bearer ${credentials(requesterId).token}`, `Bearer ${decidingCredentials.token}`,
+        ]));
         expect(accountReads.length).toBeGreaterThan(0);
         expect(new Set(accountReads)).toEqual(new Set([requesterId]));
+
+        const bestRef = { serverId, artifactId: 'current-best' };
+        const bestRevision = { headerVersion: 1, bodyVersion: 2 };
+        const keepBest = await invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
+            source: { ref: bestRef, revision: bestRevision, frameId: 'frame', rounds: 1 },
+            bestRef,
+            bestRevision,
+            draft,
+            title: 'Keep current best',
+            decision: {
+                value: { decision: 'done', better: false, reason: 'The current result is better.', notes: [] },
+                consumedImageCount: 0,
+            },
+        }, ['--machine-id', machineId]);
+        expect(keepBest, JSON.stringify(keepBest)).toMatchObject({
+            ok: true, data: { decision: 'done', better: false, basis: 'structure', best: { ref: bestRef, revision: bestRevision } },
+        });
+        expect(process.exitCode).toBe(0);
+
+        const explore = await invoke(DESIGN_ACTION_IDS.panelStart, {
+            runId: randomUUID(),
+            mode: 'styles',
+            keep: [],
+            previous: { runId: randomUUID(), round: 1 },
+        }, ['--machine-id', machineId]);
+        expect(explore, JSON.stringify(explore)).toMatchObject({
+            ok: false, error: { code: 'session_target_unavailable' },
+        });
+        expect(process.exitCode).toBe(1);
+
+        const panelId = formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.panelStart });
+        const panelSpec = await resolveActionDefinitionForCliCompletion(panelId, [], cliDeps);
+        expect(panelSpec?.id).toBe(panelId);
+        const panelFields = panelSpec ? compileActionCliFieldsFromJsonSchema({ jsonSchema: panelSpec.inputSchema }) : [];
+        expect(panelFields.map(field => field.path)).toEqual(expect.arrayContaining(['previous', 'mode', 'keep', 'improve']));
     });
 });

@@ -1,11 +1,9 @@
 import { findExistingDeploymentTargetLinkV1, readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { DeploymentTargetCheckResultV1Schema, DeploymentTargetHostedOptionsResultV1Schema, PRIVATE_VERCEL_BROKER_PLUGIN_ID, type DeploymentBrokerInspectionInputV1,
     type DeploymentTargetCheckResultV1, type DeploymentTargetHostedCheckInputV1, type DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
-import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 import { mintDeploymentTargetCheckSecretUseInTx, readHostedTargetCheckScopeInTx } from '@/app/account/savedSecrets/admittedSecretUse';
@@ -13,7 +11,7 @@ import { readPlatformDeploymentContributionKey, readPlatformDeploymentTarget } f
 import { prepareHostedApiDeploymentTargetRead } from '@/app/workers/hostedWorkerExecution';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import type { DeploymentAuthentication } from './deploymentAdmission';
-import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
+import { plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 import { listDeploymentTargetLinksInTx } from './deploymentTargetLinkReadService';
 import { submitPrivateBrokerOperation } from './privateBroker/submitPrivateBrokerOperation';
 
@@ -32,7 +30,7 @@ export async function readHostedDeploymentTarget(input: DeploymentTargetHostedCh
     const prepared = await inTx(async tx => {
         const admitted = await mintDeploymentTargetCheckSecretUseInTx(tx, { ...input, requesterAccountId, requestId, authentication });
         if (!admitted.ok) return admitted;
-        const repository = readProjectSourceRepositoryIdentityV1(admitted.source.repository);
+        const repository = readProjectSourceRepositoryIdentityV1(admitted.repository);
         if (!repository) return { ok: false as const, error: 'repository_required' };
         if ('fieldPath' in input) {
             const adapter = await prepareHostedApiDeploymentTargetRead(tx, admitted.use, key, { kind: 'options', input }, signal);
@@ -84,7 +82,7 @@ export async function readBrokerHostedDeploymentTarget(input: DeploymentBrokerIn
         ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }) };
     const metadata = await inReadSnapshot(tx => readHostedTargetCheckScopeInTx(tx, { ...scope, requesterAccountId, authentication }));
     if (!metadata.ok) return failure(metadata.error);
-    if (metadata.source.revision !== request.sourceRevision) return failure('resource_changed');
+    if (!metadata.source || metadata.source.revision !== request.sourceRevision) return failure('resource_changed');
     const inspection = await submitPrivateBrokerOperation(signed, DeploymentTargetCheckResultV1Schema, signal);
     return projectHostedTargetAssociation(inspection, { ...scope, target: {
         pluginId: PRIVATE_VERCEL_BROKER_PLUGIN_ID, localId: readPlatformDeploymentTarget(`${PRIVATE_VERCEL_BROKER_PLUGIN_ID}/vercel`).contributionId,
@@ -105,10 +103,8 @@ async function projectHostedTargetAssociation(inspection: DeploymentTargetCheckR
             serverId: input.serverId, scope: owner, selection, cursor,
         }, authentication),
         async providerIdentities(links) {
-            const reads = await readPlainDeploymentContentsInTx(tx, requesterAccountId, links.map(reference => ({
-                owner, reference, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
-                access: 'read' as const, open: readDeploymentTargetLinkArtifactV1,
-            })));
+            const reads = await readPlainDeploymentContentsInTx(tx, requesterAccountId,
+                links.map(reference => plainDeploymentTargetLinkReadInput(owner, reference, 'read')));
             return reads.map(read => {
                 if (!read.ok || !read.content?.providerIdentity) {
                     throw createActionExecuteFailureError(failure(read.ok ? 'deployment_content_unavailable' : read.error));

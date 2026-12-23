@@ -28,6 +28,32 @@ export type RepositoryFilesPullRequestPartial = ScmRepositoryFilesPullRequestPar
 export type RepositoryFilesPullRequestResult = ScmRepositoryFilesPullRequestResultV1;
 
 const PREPARE_BASE_FILE_READ_CONCURRENCY = 4;
+const OPEN_WORKTREE_FILE_WRITE_CONCURRENCY = 4;
+
+function hasConcurrentSafePaths(files: readonly Readonly<{ path: string }>[]): boolean {
+  const normalizedPaths = new Set<string>();
+  for (const file of files) {
+    const rawSegments = file.path.replace(/\\/g, '/').split('/');
+    const segments: string[] = [];
+    for (const segment of rawSegments) {
+      if (!segment || segment === '.') continue;
+      if (segment === '..') return false;
+      segments.push(segment);
+    }
+    if (segments.length === 0) return false;
+    const normalized = segments.join('/').toLowerCase();
+    if (normalizedPaths.has(normalized)) return false;
+    normalizedPaths.add(normalized);
+  }
+  for (const normalized of normalizedPaths) {
+    let slashIndex = normalized.lastIndexOf('/');
+    while (slashIndex > 0) {
+      if (normalizedPaths.has(normalized.slice(0, slashIndex))) return false;
+      slashIndex = normalized.lastIndexOf('/', slashIndex - 1);
+    }
+  }
+  return true;
+}
 
 /** Captures immutable before/after bytes for the caller's ordinary exact-input review. */
 export async function prepareRepositoryFilesPullRequest<TContent extends string | null>(input: RepositoryFilesPullRequestInput<TContent>,
@@ -106,21 +132,62 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
     }
     if (!headCommit) {
       stage = 'write';
-      for (const file of review.files) {
-        if (file.content === null) {
-          // Only the owned worktree at the reviewed immutable base is changed.
-          if (file.before !== null && !writtenPaths.has(file.path)) {
-            const removed = FilesystemMutationOutputSchema.parse(await host.deleteFile({ rootPath: worktree.path,
-              path: file.path, recursive: false }));
-            if (!removed.success) return partial(removed.errorCode ?? 'file_replace_failed');
+      if (review.files.length > 0) {
+        const worktreePath = worktree.path;
+        const workerCount = hasConcurrentSafePaths(review.files)
+          ? Math.min(OPEN_WORKTREE_FILE_WRITE_CONCURRENCY, review.files.length)
+          : 1;
+        let nextIndex = 0;
+        let firstFailureIndex = Number.POSITIVE_INFINITY;
+        let firstFailureErrorCode = 'file_replace_failed';
+        const recordFailure = (index: number, errorCode: string): void => {
+          if (index < firstFailureIndex) {
+            firstFailureIndex = index;
+            firstFailureErrorCode = errorCode;
           }
-        } else {
-          const written = FilesystemWriteFileOutputSchema.parse(await host.writeFile({ rootPath: worktree.path,
-            path: file.path, content: Buffer.from(file.content, 'utf8').toString('base64'), expectedHash: writtenPaths.has(file.path)
-              ? createHash('sha256').update(file.content, 'utf8').digest('hex') : file.expectedHash }));
-          if (!written.success) return partial(written.errorCode ?? 'file_replace_failed');
-        }
-        writtenPaths.add(file.path);
+        };
+
+        const worker = async (): Promise<void> => {
+          for (;;) {
+            const index = nextIndex;
+            if (index >= review.files.length || index >= firstFailureIndex) return;
+            nextIndex = index + 1;
+            const file = review.files[index]!;
+            try {
+              if (file.content === null) {
+                // Only the owned worktree at the reviewed immutable base is changed.
+                if (file.before !== null && !writtenPaths.has(file.path)) {
+                  const removed = FilesystemMutationOutputSchema.parse(await host.deleteFile({ rootPath: worktreePath,
+                    path: file.path, recursive: false }));
+                  if (!removed.success) {
+                    recordFailure(index, removed.errorCode ?? 'file_replace_failed');
+                    return;
+                  }
+                }
+              } else {
+                const written = FilesystemWriteFileOutputSchema.parse(await host.writeFile({ rootPath: worktreePath,
+                  path: file.path, content: Buffer.from(file.content, 'utf8').toString('base64'), expectedHash: writtenPaths.has(file.path)
+                    ? createHash('sha256').update(file.content, 'utf8').digest('hex') : file.expectedHash }));
+                if (!written.success) {
+                  recordFailure(index, written.errorCode ?? 'file_replace_failed');
+                  return;
+                }
+              }
+              writtenPaths.add(file.path);
+            } catch (error) {
+              recordFailure(
+                index,
+                error instanceof Error && 'code' in error && typeof error.code === 'string'
+                  ? error.code
+                  : 'invalid_action_output',
+              );
+              return;
+            }
+          }
+        };
+
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+        if (firstFailureIndex < Number.POSITIVE_INFINITY) return partial(firstFailureErrorCode);
       }
       stage = 'commit';
       const committed = ScmCommitCreateResponseSchema.parse(await host.executeScm('scm.commit.create', {

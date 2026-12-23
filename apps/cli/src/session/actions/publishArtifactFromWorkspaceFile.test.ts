@@ -69,6 +69,22 @@ describe('explicit Artifact publication from the caller workspace', () => {
     }
   });
 
+  it('refuses changed binary content before the Artifact write and acknowledges a matching digest', async () => {
+    const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 25]);
+    await writeFile(join(root, 'workspace', 'attachment.png'), bytes);
+    const caller = { sessionId: 'session', machineId: 'machine', directory: join(root, 'workspace') };
+    const input = { path: 'attachment.png', mime: 'image/png', expectedSha256: '0'.repeat(64) };
+    await expect(publishArtifactFromWorkspaceFile({ store: store(), caller, input }))
+      .rejects.toMatchObject({ code: 'artifact_source_digest_mismatch' });
+    expect(http.post).toHaveBeenCalledTimes(0);
+    const expectedSha256 = createHash('sha256').update(bytes).digest('hex');
+    const matching = { ...input, expectedSha256 };
+    await expect(publishArtifactFromWorkspaceFile({ store: store(), caller, input: matching }))
+      .resolves.toMatchObject({ artifactId: expect.any(String), revision: { headerVersion: 1, bodyVersion: 1 } });
+    expect(http.post).toHaveBeenCalledTimes(1);
+    expect(http.get).toHaveBeenCalledTimes(0);
+  });
+
   it.each(['plain', 'e2ee'] as const)('publishes a declared HTML folder on %s Accounts with exact JS, CSS, image, font and resource bytes', async mode => {
     const directory = join(root, 'workspace', 'site');
     await mkdir(join(directory, 'pages'), { recursive: true });

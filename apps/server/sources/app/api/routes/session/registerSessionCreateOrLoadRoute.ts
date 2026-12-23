@@ -188,6 +188,8 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                     return reply.code(403).send({ error: rejection.reason });
                 case 'session-managed-target-busy':
                     return reply.code(409).send({ error: 'session-managed-target-busy' });
+                case "encryption_material_unavailable":
+                    return reply.code(409).send({ error: rejection.reason });
                 case 'session-content-root-upgrade-pending':
                     return reply.code(409).send({ error: 'session-content-root-upgrade-pending' });
                 case "session-initial-trigger-invalid":

@@ -4,14 +4,15 @@ import { spawnSync } from 'node:child_process';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { DEFAULT_LOAD_PROBE_TTL_MS, loadDevTargetExecutionConfig, loadDevTargetsConfig, parseDevTargetsConfig, resolveDevTargetExecutionPolicy } from './config.mjs';
+import { commandExecutionUsesTarget, DEFAULT_LOAD_PROBE_TTL_MS, loadDevTargetExecutionConfig, loadDevTargetsConfig, parseDevTargetsConfig, resolveDevTargetExecutionPolicy } from './config.mjs';
 import { resolveRepoStackIdentity, resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
-import { resolveDevTargetServicePlans } from './service_placement.mjs';
+import { resolveControlledRuntimeSyncConfig, resolveDevTargetServicePlans } from './service_placement.mjs';
 import { resolveMutagenSessionName, resolveSourceReplicaDir } from './mutagen_project.mjs';
 import { startRemovedCommandRepositoryRetirement, withCommandReplicaLifecycle } from './command_replica_retirement.mjs';
 import { renderNativeCommandPolicy } from './remote_commands.mjs';
 import { isYarnWorkspace, readWorkspacePatterns } from '../proc/workspace_package_manifests.mjs';
 import { renderNativeSyncReadinessPolicy, resolveDevTargetMutagenRuntime } from './mutagen_runtime.mjs';
+import { resolveRemoteStackStorageDir } from './stack_paths.mjs';
 import {
   EXECUTION_PROVENANCE_FILENAME,
   EXECUTION_PROVENANCE_SCHEMA_VERSION,
@@ -27,21 +28,29 @@ function assignment(name, value) {
 
 export function resolveCommandRepositoryConfig(config, { repoRoot, executorRepoRoot, commandExecution, runtimeConfig } = {}) {
   const normalized = parseDevTargetsConfig(config);
-  if (resolve(repoRoot) === resolve(executorRepoRoot)) return normalized;
+  if (resolve(repoRoot) === resolve(executorRepoRoot)) return resolveControlledRuntimeSyncConfig(normalized, repoRoot);
   if (!isAbsolute(repoRoot) || dirname(resolve(repoRoot)) !== dirname(resolve(executorRepoRoot))) {
     throw new Error('[dev-targets] --repo must identify an absolute sibling checkout');
   }
-  const defaults = ['nl3', 'windows2-linux'].filter(name => normalized.targets.some(target => target.name === name && target.platform === 'posix'));
-  // Automatic commands use workers; service placement keeps its host while
-  // every sibling source gets its own directory in that host's mirror parent.
-  const requested = commandExecution ?? (defaults.length ? { mode: 'auto', targets: defaults, fallback: 'local' } : { mode: 'local' });
-  const commands = requested.mode === 'auto'
-    ? { ...requested, targets: requested.targets.filter(target => target !== 'mac-host') }
-    : requested.mode === 'prefer-target' && requested.target === 'mac-host'
-      ? { mode: 'local' }
-      : requested;
-  if (commands.mode === 'auto' && commands.targets.length === 0) {
-    throw new Error('[dev-targets] sibling command routing requires a worker target; mac-host command mirrors were withdrawn');
+  const targets = new Map(normalized.targets.filter(target => target.platform === 'posix' && target.name !== 'mac-host')
+    .map(target => [target.name, { ...target, executorRepoDir: target.repoDir,
+      repoDir: resolveSourceReplicaDir(target.repoDir, repoRoot, target.platform) }]));
+  // Narrow the inherited command policy before adding the sibling's separate service hosts.
+  const inheritsCommands = commandExecution == null;
+  const requested = commandExecution ?? resolveDevTargetExecutionPolicy(normalized).commands;
+  let commands = requested;
+  if (requested.mode === 'auto') {
+    const eligible = requested.targets.filter(name => inheritsCommands ? targets.has(name) : name !== 'mac-host');
+    if (eligible.length > 0) {
+      commands = { ...requested, targets: eligible };
+    } else if (inheritsCommands && (requested.includeLocal || requested.fallback === 'local')) {
+      commands = { mode: 'local' };
+    } else {
+      throw new Error('[dev-targets] sibling command routing requires a worker target');
+    }
+  } else if (requested.mode === 'prefer-target'
+    && (inheritsCommands ? !targets.has(requested.target) : requested.target === 'mac-host')) {
+    commands = { mode: 'local' };
   }
   const runtime = parseDevTargetsConfig(runtimeConfig ?? { version: 3, targets: [] });
   const runtimePolicy = resolveDevTargetExecutionPolicy(runtime);
@@ -49,14 +58,12 @@ export function resolveCommandRepositoryConfig(config, { repoRoot, executorRepoR
     targets: runtime.targets, policy: { ...runtimePolicy, commands: { mode: 'local' } },
     requested: { server: true, expo: true, daemon: true },
   }).targets;
-  const targets = new Map(normalized.targets.filter(target => target.platform === 'posix' && target.name !== 'mac-host')
-    .map(target => [target.name, { ...target, executorRepoDir: target.repoDir,
-      repoDir: resolveSourceReplicaDir(target.repoDir, repoRoot, target.platform) }]));
   for (const { target } of services) {
     const commandTarget = targets.get(target.name);
     targets.set(target.name, { ...target,
+      focusedPrimary: commandTarget?.focusedPrimary,
+      focusedSlots: commandTarget?.focusedSlots,
       autoResourceClasses: commandTarget ? commandTarget.autoResourceClasses : target.autoResourceClasses,
-      autoHostMemoryFloorKiB: commandTarget ? commandTarget.autoHostMemoryFloorKiB : target.autoHostMemoryFloorKiB,
       hostDiskFloorBytes: commandTarget?.hostDiskFloorBytes ?? target.hostDiskFloorBytes,
       // Linked worktrees share a Git-based Stack identity and can inherit the
       // parent checkout's service configuration. Never reuse its destination.
@@ -73,13 +80,8 @@ export function resolveCommandRepositoryConfig(config, { repoRoot, executorRepoR
 export function renderNativeExecutionProjection(config, { repoRoot = '', executorRepoRoot = null, configPath = null, stackBaseDir = '.', env = process.env } = {}) {
   const normalized = executorRepoRoot
     ? resolveCommandRepositoryConfig(config, { repoRoot, executorRepoRoot })
-    : parseDevTargetsConfig(config);
+    : resolveControlledRuntimeSyncConfig(parseDevTargetsConfig(config), repoRoot || undefined);
   const policy = resolveDevTargetExecutionPolicy(normalized).commands;
-  const selectedNames = policy.mode === 'auto'
-    ? new Set(policy.targets)
-    : policy.mode === 'prefer-target'
-      ? new Set([policy.target])
-      : new Set();
   const targets = normalized.targets.filter((target) => target.platform === 'posix');
   const syncRuntime = resolveDevTargetMutagenRuntime({ stackBaseDir, sourceDir: repoRoot || undefined, env });
   const lines = [
@@ -89,6 +91,7 @@ export function renderNativeExecutionProjection(config, { repoRoot = '', executo
     assignment('projection_mutagen_data_dir', syncRuntime.dataDir),
     assignment('projection_mutagen_ssh_path', syncRuntime.opensshDir),
     assignment('command_mode', policy.mode),
+    assignment('focused_primary_name', targets.find(target => target.focusedPrimary)?.name),
     assignment('include_local', policy.includeLocal === true ? '1' : '0'),
     assignment('fallback_mode', policy.fallback ?? 'local'),
     assignment('load_ttl_seconds', Math.max(1, Math.ceil((policy.loadProbeTtlMs ?? DEFAULT_LOAD_PROBE_TTL_MS) / 1000))),
@@ -108,10 +111,11 @@ export function renderNativeExecutionProjection(config, { repoRoot = '', executo
       assignment(`${prefix}_repo_dir`, target.repoDir),
       assignment(`${prefix}_executor_repo_dir`, target.executorRepoDir ?? target.repoDir),
       assignment(`${prefix}_cli_home`, target.cliHomeDir),
+      assignment(`${prefix}_stack_storage_dir`, resolveRemoteStackStorageDir(target.cliHomeDir)),
       assignment(`${prefix}_remote_path`, target.remotePath?.join(':') ?? ''),
-      assignment(`${prefix}_automatic`, selectedNames.has(target.name) ? '1' : '0'),
+      assignment(`${prefix}_focused_slots`, target.focusedSlots ?? (target.focusedPrimary ? 16 : '')),
+      assignment(`${prefix}_automatic`, commandExecutionUsesTarget(policy, target.name) ? '1' : '0'),
       assignment(`${prefix}_auto_resource_classes`, target.autoResourceClasses?.join(' ') ?? '*'),
-      assignment(`${prefix}_auto_host_memory_floor_kib`, target.autoHostMemoryFloorKiB),
       assignment(`${prefix}_host_disk_floor_bytes`, target.hostDiskFloorBytes),
     );
   });
@@ -252,9 +256,15 @@ export async function prepareCommandProtocolExports({
   const current = await withDependencyConsumption({
     installDir: repository, env: readEnv, signal, stableCheckout: true,
   }, async () => {
+    const installed = await readiness(repository);
+    // The dependency view already owns this checkout's installed tools. The
+    // Protocol generator can use them under the same reader or writer.
+    if (installed?.routedBorrowedView && !installed.required) {
+      await prepare();
+      return { prepared: true };
+    }
     const borrowed = await inspectBorrowedNodeModulesLink(repository);
     if (borrowed) return { lender: dirname(borrowed) };
-    const installed = await readiness(repository);
     if (!installed || installed.required) return {};
     await prepare();
     return { prepared: true };

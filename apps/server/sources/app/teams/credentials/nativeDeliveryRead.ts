@@ -13,6 +13,7 @@ import { projectProviderBindingAuthorizationTicketReferenceV1 } from '@happier-d
 import { DaemonProviderNativeSourceV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { TeamCredentialProviderModelCatalogEntryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 export const StoredSessionTeamCredentialNativeSelectionV1Schema = z.strictObject({
     providerSelection: z.strictObject({
@@ -152,21 +153,60 @@ export async function readSessionTeamCredentialNativeDeliveryInTx(tx: Tx, input:
         : read.ok ? { ok: false, code: 'resource_unavailable' } : read;
 }
 
-/** Pending-aware indexed census used before source preparation/admission. */
-export async function readSessionTeamCredentialNativeSelectionsForManagedMachineInTx(tx: Tx, input: Readonly<{ managedId: string }>): Promise<
-    Readonly<{ ok: true; bindings: readonly SessionTeamCredentialNativeSelectionBinding[];
+export type SessionTeamCredentialNativeSelectionCensusRead =
+    | Readonly<{ ok: true; bindings: readonly SessionTeamCredentialNativeSelectionBinding[];
         selections: readonly Extract<SessionTeamCredentialNativeSelectionRead, { ok: true }>[] }>
-    | Readonly<{ ok: false; code: 'resource_unavailable' | 'resource_changed' }>
-> {
-    const rows = await tx.sessionTeamCredentialBinding.findMany({ where: { nativeManagedId: input.managedId }, include: privateRelations });
-    const bindings: SessionTeamCredentialNativeSelectionBinding[] = [];
-    const selections: Extract<SessionTeamCredentialNativeSelectionRead, { ok: true }>[] = [];
-    for (const row of rows) {
-        const read = readSessionTeamCredentialNativeDeliveryRow(row);
-        if (!read.ok) return read;
-        bindings.push(read.binding);
-        selections.push(read);
+    | Readonly<{ ok: false; code: 'resource_unavailable' | 'resource_changed' }>;
+
+/** Pending-aware indexed census across many managed machines in one chunked read. */
+export async function readSessionTeamCredentialNativeSelectionsForManagedMachinesInTx(
+    tx: Tx,
+    input: Readonly<{ managedIds: readonly string[] }>,
+): Promise<Map<string, SessionTeamCredentialNativeSelectionCensusRead>> {
+    const uniqueManagedIds = [...new Set(input.managedIds)];
+    const results = new Map<string, SessionTeamCredentialNativeSelectionCensusRead>();
+    if (uniqueManagedIds.length === 0) return results;
+
+    const rowsByManagedId = new Map<string, NativeBindingRow[]>();
+    for (const chunk of portableQueryChunks({ values: uniqueManagedIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.sessionTeamCredentialBinding.findMany({
+            where: { nativeManagedId: chunk.length === 1 ? chunk[0]! : { in: [...chunk] } },
+            include: privateRelations,
+        });
+        for (const row of rows) {
+            if (row.nativeManagedId === null) continue;
+            const list = rowsByManagedId.get(row.nativeManagedId);
+            if (list) list.push(row);
+            else rowsByManagedId.set(row.nativeManagedId, [row]);
+        }
     }
-    return { ok: true, bindings, selections };
+
+    for (const managedId of uniqueManagedIds) {
+        const rows = rowsByManagedId.get(managedId) ?? [];
+        const bindings: SessionTeamCredentialNativeSelectionBinding[] = [];
+        const selections: Extract<SessionTeamCredentialNativeSelectionRead, { ok: true }>[] = [];
+        let failure: Readonly<{ ok: false; code: 'resource_unavailable' | 'resource_changed' }> | undefined;
+        for (const row of rows) {
+            const read = readSessionTeamCredentialNativeDeliveryRow(row);
+            if (!read.ok) {
+                failure = read;
+                break;
+            }
+            bindings.push(read.binding);
+            selections.push(read);
+        }
+        results.set(managedId, failure ?? { ok: true, bindings, selections });
+    }
+    return results;
+}
+
+/** Pending-aware indexed census used before source preparation/admission. */
+export async function readSessionTeamCredentialNativeSelectionsForManagedMachineInTx(
+    tx: Tx,
+    input: Readonly<{ managedId: string }>,
+): Promise<SessionTeamCredentialNativeSelectionCensusRead> {
+    return (await readSessionTeamCredentialNativeSelectionsForManagedMachinesInTx(tx, {
+        managedIds: [input.managedId],
+    })).get(input.managedId)!;
 }
 

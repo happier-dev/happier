@@ -59,9 +59,12 @@ export async function resolveCliRuntimeLaunchSpec({ snapshot, sourceRuntimeLaunc
   if (sourceRuntimeLaunch) {
     const { entrypoint, cliDir, env = {} } = sourceRuntimeLaunch;
     if (!entrypoint || !cliDir) throw new Error('[runtime] source CLI launch requires its retained entrypoint and root.');
+    const runtimeFlags = resolveSourceRevisionCliRuntimeFlags(entrypoint);
+    // Let a retained tree's preload resolve its own aliases unless the capture already supplies a config.
+    const launchEnv = runtimeFlags.length ? { TSX_TSCONFIG_PATH: '', ...env } : env;
     await assertSourceRuntimeDependenciesCurrent({ entrypoint, env, signal });
     return { source: 'source-snapshot', sourceSnapshot: true, entrypoint, nodeEntrypoint: entrypoint,
-      cliDir, command: process.execPath, args: [...resolveSourceRevisionCliRuntimeFlags(entrypoint), entrypoint], env };
+      cliDir, command: process.execPath, args: [...runtimeFlags, entrypoint], env: launchEnv };
   }
   const daemonDistClosureFingerprint = String(snapshot?.daemonDistClosureFingerprint ?? '').trim().toLowerCase();
   if (!/^[a-f0-9]{16}$/.test(daemonDistClosureFingerprint)) {

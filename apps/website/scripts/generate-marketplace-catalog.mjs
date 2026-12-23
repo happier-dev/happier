@@ -96,18 +96,13 @@ export async function generateMarketplaceCatalog({
   if (!source || typeof source !== 'object' || !Array.isArray(source.entries)) {
     throw new Error('Marketplace catalog source must contain an entries array');
   }
-  // Offline validation only: every entry must already be an exact curated
-  // listing (approved review, exact semver, complete SRI, manifest digest).
-  // Approving a release entry requires separately checking the same facts
-  // against live npm metadata and its tarball; ordinary builds never touch
-  // the network or manufacture publication evidence.
+  // The snapshot schema validates review status against the source kind.
+  // Builds validate release facts offline. Curated approval still requires
+  // checking those facts against live npm metadata and the tarball.
   const entries = sortEntries(source.entries).map((entry) => {
     const parsed = MarketplaceIndexEntryV1Schema.parse(entry);
-    if (parsed.review.status !== 'approved') {
-      throw new Error(`Curated marketplace entry ${parsed.pluginId} must carry an approved review`);
-    }
     if (parsed.distribution.registryProfileId !== undefined) {
-      throw new Error(`Curated marketplace entry ${parsed.pluginId} must name a public npm coordinate`);
+      throw new Error(`Marketplace entry ${parsed.pluginId} must name a public npm coordinate`);
     }
     return parsed;
   });
@@ -117,6 +112,7 @@ export async function generateMarketplaceCatalog({
     entries,
     picks: source.picks ?? [],
     ...(source.browserExtensions === undefined ? {} : { browserExtensions: source.browserExtensions }),
+    ...(source.themes === undefined ? {} : { themes: source.themes }),
     discovery: projectDiscovery(source.discovery),
     diagnostics: [],
   });

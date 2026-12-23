@@ -1,3 +1,4 @@
+import { readBitbucketCommitOid } from '../identity.js';
 import type { BitbucketTriageApiClient } from '../apiClient.js';
 import { readBitbucketApiUrl } from '../apiUrl.js';
 import { walkBitbucketCollection } from '../collection.js';
@@ -27,6 +28,8 @@ import {
   buildBitbucketStatusesUrl,
   buildBitbucketDiffUrl,
   buildBitbucketDiffstatUrl,
+  buildBitbucketMergeBaseUrl,
+  buildBitbucketRepositoryTopicDiffUrl,
   type BitbucketDetailRouteInputV1,
 } from './routes.js';
 
@@ -215,20 +218,41 @@ export async function readBitbucketDiffstatPage(
   });
 }
 
+export async function readBitbucketMergeBase(
+  route: Pick<BitbucketDetailRouteInputV1, 'workspaceUuid' | 'repositorySlug'>,
+  firstOid: string,
+  secondOid: string,
+  dependencies: BitbucketDetailReadDependenciesV1,
+): Promise<BitbucketDetailReadResultV1<string> & Readonly<{ notFound?: true }>> {
+  const response = await dependencies.client.requestJson({
+    url: buildBitbucketMergeBaseUrl(route, firstOid, secondOid),
+    ...(dependencies.signal ? { signal: dependencies.signal } : {}),
+  });
+  dependencies.signal?.throwIfAborted();
+  if (!response.ok) return { ok: false, failure: response.failure, ...(response.status === 404 ? { notFound: true } : {}) };
+  const body = response.body;
+  const revision = body && typeof body === 'object' && 'hash' in body ? readBitbucketCommitOid(body.hash) : null;
+  return revision ? { ok: true, value: revision } : { ok: false,
+    failure: createBitbucketFailure('unsupportedContract', 'malformed-merge-base-response') };
+}
+
 export async function readBitbucketRawDiff(
   route: BitbucketDetailRouteInputV1,
   dependencies: BitbucketDetailReadDependenciesV1,
+  comparison?: Readonly<{ headRevision: string; baseRevision: string }>,
 ): Promise<BitbucketDetailReadResultV1<
   Readonly<{ kind: 'available'; text: string }> | Readonly<{ kind: 'tooLarge' }>
 >> {
-  let url: string;
+  let url: string | null;
   try {
-    url = buildBitbucketDiffUrl(route);
+    url = comparison ? buildBitbucketRepositoryTopicDiffUrl(route, comparison) : buildBitbucketDiffUrl(route);
   } catch {
     return { ok: false, failure: REQUEST_INVALID };
   }
+  if (!url) return { ok: false, failure: REQUEST_INVALID };
   const result = await dependencies.client.requestRawDiff({
     url,
+    redirect: comparison ? 'error' : 'follow',
     ...(dependencies.signal === undefined ? {} : { signal: dependencies.signal }),
   });
   return result.ok

@@ -1,4 +1,5 @@
 import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { readPortableCrewV1, type PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import {
   isWave2CommunityArtifactKindV1,
@@ -29,6 +30,16 @@ type StoreExactDocumentPayload = Extract<RegistryItemPayloadV1, { kind: Wave2Com
 
 export function isStoreExactDocumentPayload(payload: RegistryItemPayloadV1): payload is StoreExactDocumentPayload {
   return payload.kind === 'theme' || isWave2CommunityArtifactKindV1(payload.kind);
+}
+
+/** A Store Crew's own copy, so a surface can show who is in it. Null for another kind, or a body that is not a portable Crew. */
+export function openStoreCrewCopy(payload: RegistryItemPayloadV1): PortableCrewV1 | null {
+  if (payload.kind !== 'crew') return null;
+  try {
+    return readPortableCrewV1(JSON.parse(payload.body));
+  } catch {
+    return null;
+  }
 }
 
 export type StorePayloadPreview = Readonly<{

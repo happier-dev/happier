@@ -9,7 +9,7 @@ import { openPrivateBrokerCredentialV1, sealPrivateBrokerCredentialV1, type Priv
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { PrivateProvisionBrokerEnrollmentPackageV1Schema } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 
-import { resolveSandboxResourceTier, sandboxCreditsForAwakeSeconds } from '@/app/sandboxes/sandboxLedger';
+import { findSandboxResourceTierForSize, sandboxCreditsForAwakeSeconds } from '@/app/sandboxes/sandboxLedger';
 import { privateProvisionBrokerE2bPoolCredentialBinding } from './privateProvisionBrokerPoolCredential';
 import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
 
@@ -20,7 +20,6 @@ const instructionsSchema = z.strictObject({
     fundingGrantId: DeploymentIdentifierV1Schema,
     billingAdjustmentKey: DeploymentIdentifierV1Schema,
     providerId: z.literal('e2b'),
-    resourceTier: DeploymentIdentifierV1Schema,
     e2bTemplateId: z.string().check(z.minLength(1)),
     rateMicrosPerHour: DeploymentRevisionV1Schema,
     maxLeaseSeconds: DeploymentRevisionV1Schema,
@@ -34,7 +33,8 @@ const instructionsSchema = z.strictObject({
 
 /** The private operator attests funding and the recovery locator independently of public Home. */
 export async function pinPrivateProvisionBrokerFromOperator(pool: Pool, input: Readonly<{
-    brokerId: string; key: PrivateBrokerPublicKeyV1; instructions: unknown;
+    brokerId: string; key: PrivateBrokerPublicKeyV1 & Readonly<{ privateKey: Uint8Array }>; instructions: unknown;
+    fetchProvider?: typeof fetch;
 }>) {
     const instructions = instructionsSchema.parse(input.instructions);
     const { homeId, accountId, fundingGrantId, billingAdjustmentKey, providerId, e2bPoolToken, e2bTemplateId,
@@ -46,7 +46,13 @@ export async function pinPrivateProvisionBrokerFromOperator(pool: Pool, input: R
         homeId, accountId, ed25519Pk: instructions.accountRecoveryPublicKey,
     });
     if (!proof) throw new Error('Invalid broker Account enrollment proof');
-    const resourceTier = resolveSandboxResourceTier(instructions.resourceTier);
+    // The sandbox inherits the template's size, so the template decides the billed tier.
+    const { readE2bTemplateSize } = await import('@happier-dev/plugins-machine-e2b');
+    const templateSize = await readE2bTemplateSize({ token: e2bPoolToken, templateId: e2bTemplateId,
+        fetch: input.fetchProvider ?? globalThis.fetch });
+    if (!templateSize) throw new Error('E2B template is not in the pool team');
+    const resourceTier = findSandboxResourceTierForSize({ cpuCores: templateSize.cpuCount, memoryMB: templateSize.memoryMB });
+    if (!resourceTier) throw new Error('E2B template size matches no hosted compute tier');
     const reservedCredits = sandboxCreditsForAwakeSeconds(maxLeaseSeconds, resourceTier);
     if (!Number.isSafeInteger(reservedCredits) || reservedCredits > purchasedCredits
         || BigInt(rateMicrosPerHour) * BigInt(maxLeaseSeconds) > BigInt(maxSpendMicros) * 3_600n) {
@@ -61,17 +67,7 @@ export async function pinPrivateProvisionBrokerFromOperator(pool: Pool, input: R
         ...scope, v: 1, accountSigningPublicKey, wrappingKey: { keyId, publicKey: wrappingPublicKey },
     });
     const store = await connectPrivateProvisionBrokerStore(pool);
-    if (!await store.pinVerifiedEnrollment({ ...scope, accountSigningPublicKey, wrappingKeyId: keyId, wrappingPublicKey })) {
-        throw new Error('Account enrollment conflicts with the broker pin');
-    }
-    if (!await store.pinOperatorFundingGrant({ ...scope, billingAdjustmentKey, providerId, e2bTemplateId, resourceTier,
-        rateMicrosPerHour, maxLeaseSeconds, reservedCredits, maxSpendMicros })) {
-        throw new Error('Funding reservation conflicts with the broker pin');
-    }
-    if (!await store.pinHomeConnectionDescriptor({ brokerId: input.brokerId, homeId, fundingGrantId,
-        descriptor: instructions.homeConnectionDescriptor })) {
-        throw new Error('Home connection descriptor conflicts with the broker pin');
-    }
+    // The pool credential is settled first, so a refused pin leaves no enrollment or funding records.
     const binding = privateProvisionBrokerE2bPoolCredentialBinding(input.brokerId);
     const existing = await store.readProviderCredential(input.brokerId, 'e2b');
     if (existing) {
@@ -85,6 +81,17 @@ export async function pinPrivateProvisionBrokerFromOperator(pool: Pool, input: R
                 throw new Error('E2B pool credential conflicts with the broker pin');
             }
         }
+    }
+    if (!await store.pinVerifiedEnrollment({ ...scope, accountSigningPublicKey, wrappingKeyId: keyId, wrappingPublicKey })) {
+        throw new Error('Account enrollment conflicts with the broker pin');
+    }
+    if (!await store.pinOperatorFundingGrant({ ...scope, billingAdjustmentKey, providerId, e2bTemplateId, resourceTier,
+        rateMicrosPerHour, maxLeaseSeconds, reservedCredits, maxSpendMicros })) {
+        throw new Error('Funding reservation conflicts with the broker pin');
+    }
+    if (!await store.pinHomeConnectionDescriptor({ brokerId: input.brokerId, homeId, fundingGrantId,
+        descriptor: instructions.homeConnectionDescriptor })) {
+        throw new Error('Home connection descriptor conflicts with the broker pin');
     }
     return packageForInstaller;
 }

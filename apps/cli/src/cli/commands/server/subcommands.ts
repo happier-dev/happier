@@ -8,10 +8,16 @@ import {
   listServerProfiles,
   removeServerProfile,
   setServerProfileEndpointsById,
+  setServerProfileClientCertificate,
   upsertServerProfileByUrl,
   useServerProfile,
 } from '@/server/serverProfiles';
 import { probeServerVersion, type ProbeServerVersionResult } from '@/server/serverTest';
+import {
+  prepareHomeClientCertificateFiles,
+} from '@/server/homeClientCertificateFiles';
+import { prepareHomeCertificateTrial } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { logger } from '@/ui/logger';
 
 import {
   argvValue,
@@ -169,12 +175,16 @@ function relayProbeFailureDetailLines(result: Extract<ProbeServerVersionResult, 
 async function assertRelayUrlAnswersBeforePersisting(params: Readonly<{
   probeUrl: string;
   interactive: boolean;
+  fetchImpl?: typeof fetch;
 }>): Promise<void> {
-  const result = await probeServerVersion(params.probeUrl);
+  const result = await probeServerVersion(params.probeUrl, params.fetchImpl);
   if (result.ok) return;
 
   const headline = `No Happier relay answered at ${params.probeUrl}.`;
   const detailLines = relayProbeFailureDetailLines(result);
+  if (params.fetchImpl) {
+    throw relayUnreachableError([headline, ...detailLines, '  The Home certificate binding was not saved.'].join('\n'));
+  }
   if (!params.interactive) {
     throw relayUnreachableError([
       headline,
@@ -261,7 +271,7 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
   assertNoUnknownServerFlags({
     args,
     commandName: 'add',
-    valueFlags: ['--name', '--server-url', '--local-server-url', '--public-server-url', '--webapp-url'],
+    valueFlags: ['--name', '--server-url', '--local-server-url', '--public-server-url', '--webapp-url', '--client-certificate', '--client-key'],
     booleanFlags: ['--use', '--no-use', '--start-daemon', '--install-service', '--json', '--yes'],
   });
   const json = wantsJson(args);
@@ -365,42 +375,59 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
     }
   }
 
-  // Best-effort: ask the server what its canonical/share URL is.
+  const clientCertificate = prepareHomeClientCertificateFiles(
+    localServerUrl || serverUrl,
+    args.some(arg => arg === '--client-certificate' || arg.startsWith('--client-certificate=')) ? argvValue(args, '--client-certificate') : undefined,
+    args.some(arg => arg === '--client-key' || arg.startsWith('--client-key=')) ? argvValue(args, '--client-key') : undefined,
+  );
+  const discoveryUrl = localServerUrl || serverUrl;
+  const trial = await prepareHomeCertificateTrial(discoveryUrl, clientCertificate);
+  const requiresCertificate = Boolean(trial);
+
   try {
-    const advertised = await fetchServerAdvertisedUrls({ apiServerUrl: localServerUrl || serverUrl, timeoutMs: 1500 });
-    const advertisedCanonical = advertised?.canonicalServerUrl ?? null;
-    const advertisedWebappUrl = advertised?.webappUrl ?? null;
+    let verifiedCertificateTrial = false;
+    try {
+      const advertised = await fetchServerAdvertisedUrls({ apiServerUrl: discoveryUrl, timeoutMs: 1500, fetchImpl: trial?.fetch });
+      verifiedCertificateTrial = Boolean(trial && advertised);
+      const advertisedCanonical = advertised?.canonicalServerUrl ?? null;
+      const advertisedWebappUrl = advertised?.webappUrl ?? null;
 
-    if (advertisedCanonical && advertisedCanonical !== serverUrl) {
-      const shouldAdopt = canPrompt
-        ? parseYesNoWithDefault(await promptInput(`Server reports canonical URL ${advertisedCanonical}. Use it? [Y/n]: `), true)
-        : (!localServerUrl && (isLocalishServerUrl(serverUrl) || isInsecureRemoteHttpServerUrl(serverUrl)));
+      if (advertisedCanonical && advertisedCanonical !== serverUrl) {
+        const shouldAdopt = canPrompt
+          ? parseYesNoWithDefault(await promptInput(`Server reports canonical URL ${advertisedCanonical}. Use it? [Y/n]: `), true)
+          : (!localServerUrl && !requiresCertificate && (isLocalishServerUrl(serverUrl) || isInsecureRemoteHttpServerUrl(serverUrl)));
 
-      if (shouldAdopt) {
-        if (!localServerUrl && isLocalishServerUrl(serverUrl)) {
-          localServerUrl = serverUrl;
+        if (shouldAdopt) {
+          if (!localServerUrl && (requiresCertificate || isLocalishServerUrl(serverUrl))) {
+            localServerUrl = serverUrl;
+          }
+          serverUrl = advertisedCanonical;
         }
-        serverUrl = advertisedCanonical;
       }
+
+      if (!webappUrlRaw && advertisedWebappUrl) {
+        webappUrlRaw = advertisedWebappUrl;
+      }
+    } catch {
+      // Best-effort discovery when adding a profile.
     }
 
-    if (!webappUrlRaw && advertisedWebappUrl) {
-      webappUrlRaw = advertisedWebappUrl;
+    const probeUrl = localServerUrl || serverUrl;
+    if (trial || !assumeYes) {
+      if (!verifiedCertificateTrial || probeUrl !== discoveryUrl) {
+        await assertRelayUrlAnswersBeforePersisting({ probeUrl, interactive: canPrompt, fetchImpl: trial?.fetch });
+      }
+    } else if (interactiveOutput) {
+      console.log(chalk.gray('Saving relay profile without checking whether it answers (--yes).'));
     }
-  } catch {
-    // best-effort
+  } finally {
+    await trial?.close().catch(() => logger.warn('Failed to release the Home connection trial.'));
   }
   const webappUrl = webappUrlRaw
     ? normalizeUrlOrThrow(webappUrlRaw, '--webapp-url')
     : defaultWebappUrlFromServerUrl(serverUrl);
 
-  if (!assumeYes) {
-    await assertRelayUrlAnswersBeforePersisting({ probeUrl: localServerUrl || serverUrl, interactive: canPrompt });
-  } else if (interactiveOutput) {
-    console.log(chalk.gray('Saving relay profile without checking whether it answers (--yes).'));
-  }
-
-  const created = await addServerProfile({ name, serverUrl, ...(localServerUrl ? { localServerUrl } : {}), webappUrl, use: shouldUse });
+  const created = await addServerProfile({ name, serverUrl, ...(localServerUrl ? { localServerUrl } : {}), webappUrl, use: shouldUse, clientCertificate });
 
   if (json) {
     const active = shouldUse ? created : await getActiveServerProfile({ required: false });
@@ -491,12 +518,15 @@ async function cmdRemove(args: string[]): Promise<void> {
     await printJsonEnvelope({
       ok: true,
       kind: 'server_remove',
-      data: { removed: summarizeProfile(out.removed), active: summarizeProfile(out.active) },
+      data: { removed: summarizeProfile(out.removed), active: out.active && summarizeProfile(out.active) },
     });
     return;
   }
   console.log(ok(`Removed relay profile: ${out.removed.name} (${out.removed.id})`));
-  console.log(chalk.gray(`  Active relay: ${out.active.name} (${out.active.id})`));
+  console.log(chalk.gray(out.active ? `  Active relay: ${out.active.name} (${out.active.id})` : '  No relay is active now.'));
+  if (out.signInRemoved) {
+    console.log(chalk.gray('  The sign-in on this computer was removed too. To end it at the Home as well, run happier auth logout before removing.'));
+  }
 }
 
 async function cmdTest(args: string[]): Promise<void> {
@@ -504,7 +534,11 @@ async function cmdTest(args: string[]): Promise<void> {
   const nonFlagArgs = args.filter((a) => !String(a).startsWith('-'));
   const identifier = String(nonFlagArgs[0] ?? '').trim();
   const profile = identifier ? await getServerProfile(identifier) : await getActiveServerProfile();
-  const result = await probeServerVersion(profile.localServerUrl ?? profile.serverUrl);
+  const url = profile.localServerUrl ?? profile.serverUrl;
+  const trial = await prepareHomeCertificateTrial(url, profile.clientCertificate, { savedFiles: true });
+  const result = await probeServerVersion(url, trial?.fetch).finally(() =>
+    trial?.close().catch(() => logger.warn('Failed to release the Home connection trial.')),
+  );
   if (json) {
     await printJsonEnvelope(
       {
@@ -531,6 +565,36 @@ async function cmdTest(args: string[]): Promise<void> {
 }
 
 async function cmdSet(args: string[], options: ServerSubcommandOptions): Promise<void> {
+  const certificateFlags = ['--client-certificate', '--client-key'] as const;
+  const hasCertificateFlags = args.some(arg => certificateFlags.some(flag => arg === flag || arg.startsWith(`${flag}=`)));
+  const removeCertificate = args.includes('--remove-client-certificate');
+  if (hasCertificateFlags || removeCertificate) {
+    assertNoUnknownServerFlags({
+      args, commandName: 'set', valueFlags: ['--server-id', ...certificateFlags],
+      booleanFlags: ['--json', '--remove-client-certificate'],
+    });
+    const serverId = argvValue(args, '--server-id');
+    if (!serverId || (hasCertificateFlags && removeCertificate)) {
+      throw Object.assign(new Error('Choose a saved profile and either configure or remove its certificate.'), { code: 'invalid_arguments' });
+    }
+    const chosen = await setServerProfileClientCertificate({
+      serverId,
+      credential: removeCertificate ? null : {
+        certificatePath: argvValue(args, '--client-certificate'), keyPath: argvValue(args, '--client-key'),
+      },
+    });
+    reloadConfiguration();
+    if (wantsJson(args)) {
+      const active = await getActiveServerProfile({ required: false });
+      await printJsonEnvelope({
+        ok: true, kind: 'server_set',
+        data: { profile: summarizeProfile(chosen), active: active ? summarizeProfile(active) : null, used: false },
+      });
+    } else {
+      console.log(ok(removeCertificate ? `Removed the client certificate for ${chosen.name}.` : `Configured the client certificate for ${chosen.name}.`));
+    }
+    return;
+  }
   assertNoUnknownServerFlags({
     args,
     commandName: 'set',

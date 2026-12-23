@@ -1,6 +1,6 @@
 export { createCloudTurnRuntime } from '../../agentRuntime/cloudTurnRuntime.js';
 export type { AgentAcpProviderTurnSink, AgentAcpProviderTurnSourceHost, AgentAcpProviderTurnSource, AgentAcpProviderTurnSourceFactory } from '../../agentRuntime/acpProviderTurns.js';
-export { readNonBlankOpaqueIdentifier } from '../../agentRuntime/projections.js';
+export { isWindowsSystemEnvKey, readNonBlankOpaqueIdentifier } from '../../agentRuntime/projections.js';
 export { compareVersions, isNewerVersion } from '../../agentRuntime/projections.js';
 export { sessionRuntimeScheduledWakesEqual } from '../../agentRuntime/projections.js';
 export { ACP_AGENT_CLI_TRANSPORT_TIMEOUTS } from '../../agentRuntime/projections.js';
@@ -76,7 +76,7 @@ export type { AgentAcpRequestExtension } from '../../agentRuntime/projections.js
 export type { AgentAcpRuntimeComposer } from '../../agentRuntime/projections.js';
 export type { AgentAcpRuntimeDefinition } from '../../agentRuntime/projections.js';
 export type { AgentAcpTerminalEvidence } from '../../agentRuntime/projections.js';
-export { buildAgentProviderLimitDiagnostic, buildAgentResumeStateMissingDiagnostic, type AgentProviderLimitDiagnosticInput } from '../../agentRuntime/providerFailureDiagnostic.js';
+export { buildAgentProviderAuthDiagnostic, buildAgentProviderLimitDiagnostic, buildAgentResumeStateMissingDiagnostic, type AgentProviderLimitDiagnosticInput } from '../../agentRuntime/providerFailureDiagnostic.js';
 export type { AgentAcpUsageLimitDiagnosticDefinition } from '../../agentRuntime/projections.js';
 export type { AgentAcpRuntimeExtensions } from '../../agentRuntime/projections.js';
 export type { AgentAcpRuntimeOptions } from '../../agentRuntime/projections.js';
@@ -295,6 +295,7 @@ export type { AgentSessionModelOption } from '../../agentRuntime/projections.js'
 export type { AgentSessionModelOptionChoice } from '../../agentRuntime/projections.js';
 export type { AgentSessionModelsService } from '../../agentRuntime/projections.js';
 export type { AgentSessionModelsSnapshot } from '../../agentRuntime/projections.js';
+export { projectAgentSessionModelsSnapshot } from '../../agentRuntime/projections.js';
 export type { AgentSessionModelsSource } from '../../agentRuntime/projections.js';
 export type { AgentSessionModesService } from '../../agentRuntime/projections.js';
 export type { AgentSessionModesSnapshot } from '../../agentRuntime/projections.js';
@@ -322,6 +323,7 @@ export { AgentSessionRealtimeStartResultV1Schema } from '../../agentRuntime/proj
 export type { AgentSessionRealtimeStopResult } from '../../agentRuntime/projections.js';
 export type { AgentSessionRunnerFactoryLocatorV1 } from '../../agentRuntime/projections.js';
 export type { AgentSessionRuntime } from '../../agentRuntime/projections.js';
+export type { AgentHistoricalSourceTranscriptEvent, AgentSourceTranscriptObservation } from '../../agentRuntime/projections.js';
 export type { AgentAuthoredSessionRuntimeCapabilities } from '../../agentRuntime/projections.js';
 export type { AgentSessionRuntimeCapabilitySupportLevel } from '../../agentRuntime/projections.js';
 export type { AgentSessionRuntimeAuthApplyRequest } from '../../agentRuntime/projections.js';

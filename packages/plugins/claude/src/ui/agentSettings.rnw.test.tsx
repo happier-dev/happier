@@ -20,7 +20,6 @@ function input(): PluginAgentSettingsLaunchInputV1 {
 }
 
 async function mount(launchInput = input()) {
-  let approved = false;
   const writes: unknown[] = [];
   let fixture!: PluginUiTestkit;
   await act(async () => {
@@ -33,7 +32,7 @@ async function mount(launchInput = input()) {
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       // The public host confirmation and Action transport are genuine external boundaries.
       handlers: {
-        confirm: async () => approved,
+        confirm: async () => { throw new Error('An Account minimum does not require shortening confirmation'); },
         executeAction: async ({ action, input: raw }) => {
           expect(action).toBe('plugins.settings.set');
           const request = PluginSettingsAdministrationSetActionInputV1Schema.parse(raw);
@@ -47,7 +46,7 @@ async function mount(launchInput = input()) {
     });
   });
   mounted.push(fixture);
-  return { fixture, writes, approve: () => { approved = true; } };
+  return { fixture, writes };
 }
 
 async function pressButton(fixture: PluginUiTestkit, prefix: string) {
@@ -57,18 +56,15 @@ async function pressButton(fixture: PluginUiTestkit, prefix: string) {
 }
 
 async function chooseYear(fixture: PluginUiTestkit) {
-  await pressButton(fixture, 'Keep local history');
+  await pressButton(fixture, 'Minimum local history');
   const option = await fixture.getByRole('menuitemradio', { name: '1 year (365 days)' });
   await act(async () => fixture.press(option));
 }
 
 describe('Claude contributed Agent settings', () => {
-  it('keeps unknown-risk changes cancelled and sends approved policy through the canonical Account Action with CAS', async () => {
+  it('sets an Account minimum through the canonical Account Action with CAS', async () => {
     const harness = await mount();
     expect(harness.writes).toEqual([]);
-    await chooseYear(harness.fixture);
-    expect(harness.writes).toEqual([]);
-    harness.approve();
     await chooseYear(harness.fixture);
     expect(harness.writes).toEqual([{
       pluginId: 'happier.agent.claude', scope: { kind: 'account' }, target: { kind: 'account' },

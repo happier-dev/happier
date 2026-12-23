@@ -15,7 +15,7 @@ import {
   formatInlineReferenceTokenV1,
   scanInlineReferenceTokensV1,
 } from '../runtime/input/inlineReferenceTokenV1.js';
-import { readWorkflowStepInputIndexV1 } from './workflowComposerDocumentV1.js';
+import { readWorkflowStepInputIndexV1 } from './workflowReferenceV1.js';
 import type {
   WorkflowActionFieldBindingV1,
   WorkflowActionValueReferenceV1,
@@ -191,6 +191,45 @@ export function renderWorkflowActionTextV1(
   }
   const value = StrictJsonValueSchema.safeParse(parsed);
   return value.success ? { ok: true, value: value.data } : { ok: false };
+}
+
+/** Whether a local text field includes literal material after binding its references. */
+export function hasFixedWorkflowActionTextV1(binding: WorkflowActionTextBindingV1): boolean {
+  const tokens = readBoundTokens(binding.document);
+  return tokens.reduce((length, token) => length + token.end - token.start, 0) !== binding.document.text.length
+    || tokens.some(token => binding.input[token.index]?.kind === 'literal');
+}
+
+/** Map the literal JSON in a structured Action editor while retaining its dynamic values. */
+export function mapWorkflowActionJsonTextLiteralsV1(
+  binding: WorkflowActionTextBindingV1,
+  map: (value: JsonValue, isReference: (value: JsonValue) => boolean) => JsonValue | undefined,
+  serializeForPublication: boolean,
+): WorkflowActionFieldBindingV1 | undefined {
+  const valueAt = (index: number) => {
+    const value = binding.input[index];
+    return value?.kind === 'literal' ? value.value : undefined;
+  };
+  const literal = renderWorkflowActionTextV1(binding.document, 'json', index => valueAt(index) ?? null);
+  if (!literal.ok) return serializeForPublication ? undefined : binding;
+  const tokens = new Map(readBoundTokens(binding.document).filter(token => valueAt(token.index) === undefined)
+    .map(token => [token.index, token]));
+  const literalJson = JSON.stringify(literal.value);
+  let placeholder = '__workflowValue';
+  while (literalJson.includes(placeholder)) placeholder += '_';
+  const references = new Map([...tokens].map(([index, token]) => [
+    `${placeholder}${index}__`, binding.document.text.slice(token.start, token.end),
+  ]));
+  const parsed = renderWorkflowActionTextV1(binding.document, 'json', index => tokens.has(index) ? `${placeholder}${index}__` : valueAt(index));
+  if (!parsed.ok) return serializeForPublication ? undefined : binding;
+  const value = map(parsed.value, value => typeof value === 'string' && references.has(value));
+  if (value === undefined) return undefined;
+  if (value === parsed.value && !serializeForPublication) return binding;
+  // Public text represents the effective JSON, including when a duplicate key shadowed an earlier value.
+  const projectedJson = JSON.stringify(value);
+  const text = projectedJson.replace(new RegExp(`"(${placeholder}\\d+__)"`, 'gu'), (encoded, marker: string) => references.get(marker) ?? encoded);
+  if (text === projectedJson) return { kind: 'literal', value };
+  return normalizeWorkflowActionTextBindingV1({ ...binding, document: { ...binding.document, text } });
 }
 
 /**

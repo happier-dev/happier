@@ -2,13 +2,14 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { safeParse, type z } from 'zod/mini';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1, PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 as outputs, PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1,
     PROVIDER_MODEL_SETTINGS_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { ProviderBatchRequestV1Schema, ProviderBatchResultV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { createProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailure } from '@happier-dev/protocol/providers/errors';
-import { DaemonProviderProfileMigrationPreviewResponseV1Schema, DaemonProviderProfileMigrationConfirmResponseV1Schema,
+import { DaemonProviderBindingStatusResponseV1Schema, DaemonProviderProfileMigrationPreviewResponseV1Schema, DaemonProviderProfileMigrationConfirmResponseV1Schema,
     DaemonProviderProfileMigrationConflictConfirmResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -250,41 +251,34 @@ export const describeProviderConnections = async (input: ProviderActionInput<'pr
         const exactKey = JSON.stringify([partitionKey, connectionId ?? null]);
         const collectionKey = JSON.stringify([partitionKey, null]);
 
-        const existingExact = inFlightDescribeFlights.get(exactKey);
-        if (existingExact && !existingExact.controller.signal.aborted) {
-            return await attachToDescribeFlight(existingExact, {
-                signal: borrowerSignal,
-                onDispatched,
-                onApprovalPending: approval?.onApprovalPending,
-            });
-        }
-        if (connectionId !== undefined) {
-            const existingCollection = inFlightDescribeFlights.get(collectionKey);
-            if (existingCollection && !existingCollection.controller.signal.aborted) {
-                const shared = await attachToDescribeFlight(existingCollection, {
+        let flight = inFlightDescribeFlights.get(exactKey);
+        if ((!flight || flight.controller.signal.aborted) && connectionId !== undefined) {
+            const collection = inFlightDescribeFlights.get(collectionKey);
+            if (collection && !collection.controller.signal.aborted) {
+                const shared = await attachToDescribeFlight(collection, {
                     signal: borrowerSignal,
                     onDispatched,
                     onApprovalPending: approval?.onApprovalPending,
+                }).catch((error: unknown) => {
+                    const refusal = ProviderErrorV1Schema.safeParse(error);
+                    if (!refusal.success || refusal.data.failureCause?.errorCode !== PAIRING_CONTENT_RELINK_REQUIRED) throw error;
+                    // The collection needs Account credentials. A saved detail can use its own installation seal.
+                    return null;
                 });
-                if (shared.status === 'success') {
+                if (shared?.status === 'success') {
                     const matched = shared.connections.find(row => row.connectionId === connectionId);
                     if (matched) {
                         return { ...shared, connections: [matched], deletedConnection: null };
                     }
                 }
                 if (borrowerSignal?.aborted) throw describeAbortError(borrowerSignal);
-                // Connection was absent from the collection (e.g. deleted tombstone) or returned a
-                // machine-level error: fall through to an exact detail describe so semantics stay fail-closed.
-                return await invoke(
-                    'providers.connections.describe',
-                    request,
-                    outputs['providers.connections.describe'],
-                    { serverId, signal: borrowerSignal, accountId, onDispatched },
-                    approval,
-                );
+                // Borrowers whose collection could not answer still share the exact request.
+                flight = inFlightDescribeFlights.get(exactKey);
             }
         }
-        const flight = startDescribeFlight(exactKey, request, serverId, resolvedAccountId, approval);
+        if (!flight || flight.controller.signal.aborted) {
+            flight = startDescribeFlight(exactKey, request, serverId, resolvedAccountId, approval);
+        }
         return await attachToDescribeFlight(flight, {
             signal: borrowerSignal,
             onDispatched,
@@ -298,7 +292,11 @@ export const mutateProviderConnection = (input: Readonly<{ serverId: string | nu
     PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1[input.request.action], input.request,
     outputs['providers.connections.update'], input, approval,
 );
-export const probeProviderConnection: ProviderActionMethod<'probeProviderConnection'> = async (input, approval) => {
+type SavedProviderProbeInput = Exclude<ProviderActionInput<'providers.probe'>, { kind: 'draft' }>;
+export const probeProviderConnection = async (
+    input: SavedProviderProbeInput & Pick<InvocationScope, 'serverId'>,
+    approval?: ProviderActionApprovalOptions,
+) => {
     const { serverId, ...request } = input;
     return invoke('providers.probe', request, outputs['providers.probe'], { serverId }, approval);
 };
@@ -326,7 +324,7 @@ export const describeProviderModels = async (input: ProviderActionInput<'provide
     }
     return result;
 };
-export const refreshProviderConnectionModels = async (input: Readonly<{ machineId: string; connectionId: string; serverId: string | null }>, approval?: ProviderActionApprovalOptions) => {
+export const refreshProviderConnectionModels = async (input: SavedProviderProbeInput & Pick<InvocationScope, 'serverId'>, approval?: ProviderActionApprovalOptions) => {
     const { serverId, ...request } = input;
     const result = await invoke('providers.models.refresh', { ...request, forceRefresh: true }, outputs['providers.models.refresh'], { serverId }, approval);
     if (result.status === 'success' && !('connectionId' in result)) throw createProviderErrorV1('provider_rpc_response_invalid');
@@ -340,6 +338,16 @@ export const loadProviderModel: ProviderActionMethod<'loadProviderModel'> = asyn
     const { serverId, signal, ...request } = input;
     return invoke('providers.models.load', { action: 'load', ...request }, outputs['providers.models.load'], { serverId, signal }, approval);
 };
+export function unloadProviderModel(input: Readonly<{
+    serverId: string | null;
+    machineId: string;
+    connectionId: string;
+    instanceId: string;
+}>, approval?: ProviderActionApprovalOptions) {
+    const { serverId, ...request } = input;
+    return invoke('providers.models.unload', { action: 'unload', ...request }, outputs['providers.models.unload'], { serverId }, approval);
+}
+
 export const cancelProviderModelLoad: ProviderActionMethod<'cancelProviderModelLoad'> = async (input, approval) => {
     const { serverId, ...request } = input;
     return invoke('providers.models.cancel_load', { action: 'cancel', ...request }, outputs['providers.models.cancel_load'], { serverId }, approval);
@@ -360,7 +368,7 @@ export const setProviderDefaultModelSelection = async (input: ProviderActionInpu
     return invoke('providers.defaults.set', request, outputs['providers.defaults.set'], { serverId }, approval);
 };
 export const describeProviderBindingStatus: ProviderActionMethod<'describeProviderBindingStatus'> = (input, approval) => invoke(
-    'providers.binding.status', input.request, outputs['providers.binding.status'], input, approval,
+    'providers.binding.status', input.request, DaemonProviderBindingStatusResponseV1Schema, input, approval,
 );
 export const prepareLegacyProfileMigrationSource: ProviderActionMethod<'prepareLegacyProfileMigrationSource'> = (input, approval) => invoke(
     'providers.legacy.prepare', input.request, outputs['providers.legacy.prepare'], input, approval,

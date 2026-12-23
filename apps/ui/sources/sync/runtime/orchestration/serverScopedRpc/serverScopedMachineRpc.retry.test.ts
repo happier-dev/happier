@@ -4,6 +4,7 @@ import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machi
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installSessionOpsNetworkBoundary, type SessionOpsRpcRequest } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 const boundary = await installSessionOpsNetworkBoundary();
@@ -53,7 +54,15 @@ async function waitForSetupBoundary(receipt: Promise<void>): Promise<void> {
     await receipt;
 }
 
-async function enableDirectRoute(method: string) {
+/** The Machine's own loopback listener; it answers its readiness probe with 204. */
+let answerDirectRpc: (init?: RequestInit) => Promise<Response>;
+
+function setDirectRpcResponder(answer: (request: { requestId: string; method: string }) => Promise<Response>) {
+    answerDirectRpc = async init => init?.method === 'OPTIONS' ? new Response(null, { status: 204 })
+        : await answer(JSON.parse(String(init?.body)));
+}
+
+async function advertiseLocalDaemon() {
     // Existing desktop status proves the advertised listener is on this host.
     publishLocalDaemonStatus(getSystemTasksRunner(), {
         machineId: 'machine-1', daemonAccountId: 'account-a', daemonServerUrl: home.serverUrl,
@@ -64,8 +73,14 @@ async function enableDirectRoute(method: string) {
         endpointFingerprint: 'r16-endpoint', expiresAt: Date.now() + 300_000 };
     const machine = createMachineFixture({ daemonState: { peerMediation: { loopback: { endpoint } } } });
     getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [home.id]: [machine] } });
+    return endpoint;
+}
+
+async function enableDirectRoute(method: string) {
+    const endpoint = await advertiseLocalDaemon();
     boundary.setHttpResponder(async (input, init) => {
         const url = new URL(String(input));
+        if (url.origin === new URL(endpoint.url).origin) return await answerDirectRpc(init);
         if (url.pathname === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
             id => id === publishedMachine.id ? publishedMachine : null);
         if (url.pathname === '/v1/features') return Response.json({ features: { machines: {
@@ -146,7 +161,9 @@ describe('machineRpcWithServerScope (scoped encrypted network)', () => {
         const issued = createDeferred<void>();
         const reply = createDeferred<void>();
         const scope = { serverId: home.id, accountId: 'account-a' };
-        const machine = { id: 'machine-1', active: true, activeAt: 0 };
+        const machine = { id: 'machine-1', active: true, activeAt: Date.now() };
+        const untouched = { ...machine, id: 'untouched-machine' };
+        for (const seen of [machine, untouched]) publishMachineActivity(seen, seen, []);
         withdrawMachinePresenceForScope(scope);
         expect(resolveMachineReachability(scope, machine)).toBe('reachable');
         boundary.setRpcAckResponder(async request => {
@@ -162,7 +179,7 @@ describe('machineRpcWithServerScope (scoped encrypted network)', () => {
         reply.resolve();
         await expect(pending).resolves.toEqual({ ok: true });
         expect(resolveMachineReachability(scope, machine)).toBe('reachable');
-        expect(resolveMachineReachability(scope, { ...machine, id: 'untouched-machine' })).toBe('reachable');
+        expect(resolveMachineReachability(scope, untouched)).toBe('reachable');
         expect(resolveMachineReachability(scope, { ...machine, revokedAt: 1 })).toBe('unreachable');
     });
 
@@ -238,7 +255,8 @@ describe('machineRpcWithServerScope (scoped encrypted network)', () => {
             return result;
         };
         const client = createComputerControlClient({ serverId: home.id, machineId: 'machine-1', sessionId: 'computer-session' }, execute);
-        expect(await client.listTargets()).toEqual({ ok: false, code: errorCode });
+        const refusal = await client.listTargets();
+        expect(refusal).toEqual({ ok: false, code: errorCode, actionFailure: failure });
         expect(ActionExecuteFailureSchema.parse(failure)).toMatchObject({ errorCode });
         expect(boundary.requests.length).toBeGreaterThan(0);
     });
@@ -385,8 +403,7 @@ describe('machineRpcWithServerScope (scoped encrypted network)', () => {
         const response = Response.json({});
         // Response is the HTTP boundary; route selection and timeout accounting remain real.
         vi.spyOn(response, 'json').mockImplementation(() => body.promise);
-        vi.stubGlobal('fetch', async (_input: RequestInfo | URL, init?: RequestInit) => {
-            if (init?.method === 'OPTIONS') return new Response(null, { status: 204 });
+        setDirectRpcResponder(async () => {
             answered.resolve(); return response;
         });
         vi.useFakeTimers();
@@ -406,8 +423,7 @@ describe('machineRpcWithServerScope (scoped encrypted network)', () => {
     it.each([RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH, RPC_METHODS.DAEMON_BROWSER_CONTEXT_DISPATCH])(
         'does not replay an ambiguous direct effect over a successful relay for %s', async (method) => {
             let effects = 0;
-            vi.stubGlobal('fetch', async (_input: RequestInfo | URL, init?: RequestInit) => {
-                if (init?.method === 'OPTIONS') return new Response(null, { status: 204 });
+            setDirectRpcResponder(async () => {
                 effects++; return Response.json({ unreadableResponse: true });
             });
             boundary.setRpcAckResponder(async (request) => {
@@ -424,8 +440,7 @@ describe('machineRpcWithServerScope (scoped encrypted network)', () => {
 
     it('keeps a sent direct outcome unknown when relay preparation cannot emit', async () => {
         let directCalls = 0;
-        vi.stubGlobal('fetch', async (_input: RequestInfo | URL, init?: RequestInit) => {
-            if (init?.method === 'OPTIONS') return new Response(null, { status: 204 });
+        setDirectRpcResponder(async () => {
             directCalls++; return Response.json({ unreadableResponse: true });
         });
         boundary.setSocketConfigurator(({ socket }) => {
@@ -439,9 +454,7 @@ describe('machineRpcWithServerScope (scoped encrypted network)', () => {
 
     it.each(['grant_revoked', 'handler_unavailable'] as const)(
         'distinguishes the direct %s refusal from an ambiguous handler result', async (reasonCode) => {
-            vi.stubGlobal('fetch', async (_input: RequestInfo | URL, init?: RequestInit) => {
-                if (init?.method === 'OPTIONS') return new Response(null, { status: 204 });
-                const request = JSON.parse(String(init?.body));
+            setDirectRpcResponder(async request => {
                 return Response.json({ v: 2, ok: false, receipt: 'peer.rpc.fell_back_to_server',
                     requestId: request.requestId, method: request.method, reasonCode });
             });
@@ -455,9 +468,9 @@ describe('machineRpcWithServerScope (scoped encrypted network)', () => {
     );
 
     it('can deliver through the encrypted relay after a bound stale-grant refusal', async () => {
-        vi.stubGlobal('fetch', async (_input: RequestInfo | URL, init?: RequestInit) => {
-            if (init?.method === 'OPTIONS') return new Response(null, { status: 204 });
-            const request = JSON.parse(String(init?.body));
+        let directCalls = 0;
+        setDirectRpcResponder(async request => {
+            directCalls++;
             return Response.json({ v: 2, ok: false, receipt: 'peer.rpc.fell_back_to_server',
                 requestId: request.requestId, method: request.method, reasonCode: 'grant_revoked' });
         });
@@ -467,6 +480,7 @@ describe('machineRpcWithServerScope (scoped encrypted network)', () => {
             return { ok: true, result: await socketRpcCodec.encodeResponse(content, { closed: true }, decoded.callId) };
         });
         await expect(enableDirectRoute(RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH)).resolves.toEqual({ closed: true });
+        expect(directCalls).toBe(1);
         expect(boundary.requests).toHaveLength(1);
     });
 
@@ -569,6 +583,7 @@ describe('machineRpcWithServerScope (scoped encrypted network)', () => {
     });
 
     it('includes real peer-route feature discovery in the server fallback deadline', async () => {
+        await advertiseLocalDaemon();
         const featuresRequested = createDeferred<void>();
         const featuresReply = createDeferred<void>();
         const issued = createDeferred<void>();
@@ -678,6 +693,7 @@ describe('machineRpcWithServerScope (scoped encrypted network)', () => {
         clearBugReportUserActionTrail();
         const scope = { serverId: home.id, accountId: 'account-a' };
         const connectedMachine = { id: 'machine-1', active: true, activeAt: Date.now() };
+        publishMachineActivity(connectedMachine, connectedMachine, []);
         const payload = SessionSpawnNewInputV2Schema.parse({
             creationKey: 'fix81-setup', executionTarget: { serverId: home.id, machineId: 'machine-1' },
             directory: { kind: 'path', path: '/tmp' },
@@ -694,7 +710,9 @@ describe('machineRpcWithServerScope (scoped encrypted network)', () => {
                 launchError: expect.objectContaining({ kind: 'launch_error', code: 'MACHINE_RPC_TIMEOUT' }) });
             expect(isMachineRequestReachabilityFailure(result)).toBe(false);
             expect(readMachineRequestReachabilityObservation(scope, 'machine-1')).toBeNull();
-            expect(isMachineReachable(scope, { ...connectedMachine, activeAt: Date.now() })).toBe(true);
+            // Its heartbeat kept arriving meanwhile.
+            publishMachineActivity(connectedMachine, { active: true, activeAt: Date.now() }, []);
+            expect(isMachineReachable(scope, connectedMachine)).toBe(true);
             expect(getBugReportUserActionTrail()).toEqual([expect.objectContaining({
                 action: 'session.spawn_new.transport_failure', metadata: expect.objectContaining({
                     errorCode: 'MACHINE_RPC_TIMEOUT', issued: false, phase: 'setup', transportScope: 'scoped',

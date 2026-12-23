@@ -2,10 +2,30 @@ import { describe, expect, it } from 'vitest';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { defaultArtifactPublicShareCommentModeV1 } from '../artifacts/artifactSharingV1.js';
 import { buildStoredContentPublicShareUrlV1,
+  CloudDesignPreviewPublicationCreateV1Schema,
   generateStoredContentPublicShareMaterialV1, readStoredContentPublicShareSecretV1,
   StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareReadResponseV1Schema } from './storedContentPublicShareV1.js';
+import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 
 describe('stored-content fragment capabilities', () => {
+  it('accepts Workflow replacement fields on Home and refuses them on the Cloud Design request', () => {
+    const artifactId = 'c56a8083-6767-4e78-b36d-2f97489cf739';
+    const cloud = { artifactId, lookupId: 'lookup', header: 'YQ==', body: 'YQ==', dataEncryptionKey: 'YQ==',
+      encryptedDataKey: 'YQ==', hideGuestEmail: false,
+      expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(new Uint8Array(32)) };
+    const home = { subject: { kind: 'artifact', id: artifactId }, lookupId: cloud.lookupId,
+      keyDerivation: 'fragment_v1', encryptedDataKey: cloud.encryptedDataKey };
+    const fields = [
+      { workflowSourceArtifactId: 'live-workflow' },
+      { previousWorkflowLink: { artifactId: 'previous-workflow', shareId: 'old-share', preserveBearer: true } },
+      { workflowCopyMutation: { header: cloud.header, body: cloud.body, expectedHeaderVersion: 1, expectedBodyVersion: 1 } },
+    ];
+    expect(CloudDesignPreviewPublicationCreateV1Schema.safeParse(cloud).success).toBe(true);
+    for (const field of fields) {
+      expect(StoredContentPublicShareCreateRequestV1Schema.safeParse({ ...home, ...field }).success).toBe(true);
+      expect(CloudDesignPreviewPublicationCreateV1Schema.safeParse({ ...cloud, ...field }).success).toBe(false);
+    }
+  });
   it('preserves a self-hosted Home UI path when issuing a signed-in Artifact link', () => {
     expect(buildStoredContentPublicShareUrlV1({ origin: 'https://home.example/ui/', lookupId: 'lookup', secret: 'secret', audience: 'signed_in',
       shareableServerUrl: 'https://home.example/api' }))

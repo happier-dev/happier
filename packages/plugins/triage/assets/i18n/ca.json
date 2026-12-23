@@ -282,7 +282,11 @@
   "plugins.triage.sessionLinks.empty.inviteDescription": "Vincula un pull request o una incidència, o inicia una sessió des d’un. Es queda aquí amb el seu estat i comentaris, a un toc dels detalls.",
   "plugins.triage.sessionLinks.browse": "Explora PRs & Issues",
   "plugins.triage.widget.needYou": "{count} et necessiten",
+  "plugins.triage.widget.summary.needsYou": "et necessita",
+  "plugins.triage.widget.summary.needYou": "et necessiten",
   "plugins.triage.widget.latest": "Novetats per a tu",
+  "plugins.triage.widget.more": "{count} més",
+  "plugins.triage.widget.byRepository": "Per repositori",
   "plugins.triage.widget.loading": "S’estan carregant les entrades més recents",
   "plugins.triage.widget.empty": "De moment, res de nou",
   "plugins.triage.widget.empty.description": "Les pull requests, incidències i alertes apareixen aquí tan bon punt arriben.",
@@ -335,6 +339,7 @@
   "plugins.triage.surface.row.state.active": "Actiu",
   "plugins.triage.surface.row.state.resolved": "Resolt",
   "plugins.triage.surface.row.state.closed": "Tancat",
+  "plugins.triage.surface.row.state.ignored": "Ignorat",
   "plugins.triage.surface.row.state.suppressed": "Silenciat",
   "plugins.triage.surface.row.state.unknown": "Estat desconegut",
   "plugins.triage.surface.row.stale": "Desactualitzat",
@@ -1097,5 +1102,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "Neteja de la previsualització aturada",
   "plugins.triage.preview.badge.removed": "Previsualització eliminada",
   "plugins.triage.preview.badge.outdated": "Previsualització endarrerida",
-  "plugins.triage.preview.badge.unavailable": "Previsualització no disponible"
+  "plugins.triage.preview.badge.unavailable": "Previsualització no disponible",
+  "plugins.triage.surface.detail.taskDeleted": "Aquesta tasca s’ha suprimit."
 }

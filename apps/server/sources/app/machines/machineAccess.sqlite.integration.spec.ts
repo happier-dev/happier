@@ -38,7 +38,7 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectExternalActionMachineAdmissionRefusalCause, resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AGENT_MODELS_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_LIFECYCLE_ACTION_SPECS } from '@happier-dev/protocol/actions/actionSpecs';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACTIVITY_CANCEL_ACTION_ID_V1, DATABASE_CELL_READ_ACTION_ID_V1,
     DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
@@ -188,6 +188,29 @@ describe('Machine current access (real SQLite)', () => {
             .toMatchObject({ kind: 'saved' });
         expect(await access.resolveMachineAdmission({ actorAccountId: requester.accountId, machineId: machine.id,
             actionId: 'session.spawn_new' })).toEqual({ kind: 'denied', code: 'pq_account_foreign_machine' });
+    });
+
+    it('places a reviewed foreign Workflow Start Full for a classical member and refuses a post-quantum member with the typed cause', async () => {
+        const { owner, machine } = await fixture();
+        const classical = await account('e2ee');
+        const postQuantum = await createRotatedE2eeAccount({ seed: 105 });
+        const team = await db.team.create({ data: { name: 'Reviewed Workflow placement Team' } });
+        await db.teamMembership.createMany({ data: [owner.id, classical.id, postQuantum.accountId].map(accountId => ({
+            teamId: team.id, accountId, role: 'member',
+        })) });
+        expect(await inTx(tx => access.setMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
+            principal: { kind: 'team', teamId: team.id }, level: 'view', accessClass: 'full' })))
+            .toMatchObject({ kind: 'saved' });
+        const admitReviewedWorkflow = (actorAccountId: string) => inTx(tx => access.resolveMachineAdmissionInTx(tx, {
+            actorAccountId, machineId: machine.id, actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+            requesterStart: { kind: 'workflow_review', custodianAccountId: owner.id },
+        }));
+        expect(await admitReviewedWorkflow(classical.id)).toMatchObject({ kind: 'admitted',
+            requesterStart: { placement: 'full', effectiveAccessClass: 'full' } });
+        // The post-quantum member's Account content can't open on the owner's installation:
+        // admission refuses before any placement, so no mint follows.
+        expect(await admitReviewedWorkflow(postQuantum.accountId))
+            .toEqual({ kind: 'denied', code: 'pq_account_foreign_machine' });
     });
 
     it('resolves Machine access and admission without reaching the SQLite writer', async () => {
@@ -359,6 +382,47 @@ describe('Machine current access (real SQLite)', () => {
         expect(await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: f.machine.id,
             actionId: 'unsupported.inventory.read' }))
             .toMatchObject({ kind: 'denied', code: 'unsupported_operation' });
+    });
+
+    // One spec declaration decides requester ingress for every migrated family; Providers project
+    // their Action owner's role into it. A requester who is not the Machine owner is admitted at the
+    // declared role only, a person without that role is refused, and an outsider's own Manage grant
+    // on another Machine never reaches this one.
+    it.each([
+        ['projects.worker.status', 'use'], ['projects.open', 'use'], ['projects.trust.list', 'use'], ['projects.trust.revoke', 'use'],
+        ['machines.agents.list', 'use'], ['agents.models.list', 'use'], ['agents.config_options.list', 'use'],
+        ['review.engines.list', 'use'], ['providers.models.list', 'use'], ['providers.usage.refresh', 'use'],
+        ['projects.worker.copy.inspect', 'manage'],
+    ] as const)('admits declared requester ingress for %s at %s only', async (actionId, role) => {
+        const f = await fixture();
+        const other = await fixture();
+        const requester = await account();
+        const lacking = await account();
+        const outsider = await account();
+        await grant(f.owner.id, f.machine.id, requester.id, role === 'manage' ? 'admin' : 'view');
+        if (role === 'manage') await grant(f.owner.id, f.machine.id, lacking.id, 'view');
+        await grant(other.owner.id, other.machine.id, outsider.id, 'admin');
+        const admit = (actorAccountId: string) => access.resolveMachineAdmission({ actorAccountId, machineId: f.machine.id, actionId });
+        expect(await admit(requester.id), actionId)
+            .toMatchObject({ kind: 'admitted', actorAccountId: requester.id, custodianAccountId: f.owner.id, role });
+        expect(await admit(lacking.id), actionId).toMatchObject({ kind: 'denied', code: 'access_denied' });
+        expect(await admit(outsider.id), actionId).toMatchObject({ kind: 'denied', code: 'access_denied' });
+    });
+
+    it('admits a granted requester to read native models through signed Action ingress', async () => {
+        const { owner, machine } = await fixture();
+        const requester = await account();
+        const outsider = await account();
+        await db.machine.update({ where: { id: machine.id }, data: { active: true } });
+        await grant(owner.id, machine.id, requester.id, 'view');
+        const input = { actionId: AGENT_MODELS_LIST_ACTION_ID_V1, machineId: machine.id,
+            carrier: 'select' as const, callerAuthority: 'present_user' as const };
+        expect(await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+            ...input, actorAccountId: requester.id,
+        }))).toMatchObject({ kind: 'admitted', actorAccountId: requester.id, custodianAccountId: owner.id, role: 'use' });
+        expect(await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+            ...input, actorAccountId: outsider.id,
+        }))).toMatchObject({ kind: 'denied', code: 'access_denied' });
     });
 
     // The signed Action is the requester's own Project work (its spec declares requester_own_work);
@@ -1112,7 +1176,7 @@ describe('Machine current access (real SQLite)', () => {
         const replacement = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.owner.id,
             metadata: f.machine.metadata, daemonState: f.machine.daemonState, dataEncryptionKey: f.machine.dataEncryptionKey,
             installationId: f.machine.installationId } });
-        expect(validateMachineReplacement({ accountId: f.owner.id, oldMachine: f.machine, replacementMachine: replacement,
+        expect(await validateMachineReplacement({ accountId: f.owner.id, oldMachine: f.machine, replacementMachine: replacement,
             replacementMachineId: replacement.id, source: 'automatic' })).toEqual({ ok: true });
         const reads: string[] = [];
         await inTx(async tx => {
@@ -1701,7 +1765,7 @@ describe('Machine current access (real SQLite)', () => {
 
     it.each([
         ['providers.legacy.prepare', RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREPARE_SOURCE],
-        ['providers.models.load', RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD],
+        ['providers.models.unload', RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD],
         ['providers.models.experimental.confirm', RPC_METHODS.DAEMON_PROVIDERS_MODEL_SETTINGS_MUTATE],
     ])('keeps private Provider %s with its custodian for both Use and Manage grants', async (actionId, rpcMethod) => {
         const f = await fixture();
@@ -1720,6 +1784,28 @@ describe('Machine current access (real SQLite)', () => {
         expect(await access.resolveMachineAdmission({ ...owner, rpcMethod }))
             .toMatchObject({ kind: 'admitted', role: 'manage' });
     });
+
+    it.each(['providers.models.load', 'providers.models.cancel_load'] as const)(
+        'admits signed %s for the Full grantee and keeps raw Load private',
+        async actionId => {
+            const f = await fixture();
+            const requester = await account();
+            await makeShareEligibleForTest(f.owner.id, requester.id);
+            expect(await inTx(tx => access.setMachineAccessGrantInTx(tx, {
+                actorAccountId: f.owner.id, machineId: f.machine.id,
+                principal: { kind: 'account', accountId: requester.id }, level: 'view', accessClass: 'full',
+            }))).toMatchObject({ kind: 'saved' });
+            const actor = { actorAccountId: requester.id, machineId: f.machine.id };
+            expect(await access.resolveMachineAdmission({ ...actor, actionId })).toMatchObject({
+                kind: 'admitted', role: 'use', actorAccountId: requester.id, custodianAccountId: f.owner.id,
+            });
+            expect(await access.resolveMachineAdmission({ ...actor, rpcMethod: RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD }))
+                .toEqual({ kind: 'denied', code: 'custodian_only' });
+            const outsider = await account();
+            expect(await access.resolveMachineAdmission({ ...actor, actorAccountId: outsider.id, actionId }))
+                .toEqual({ kind: 'denied', code: 'access_denied' });
+        },
+    );
 
     it.each([
         ['providers.models.list', RPC_METHODS.DAEMON_PROVIDERS_MODELS],
@@ -2329,12 +2415,16 @@ describe('Machine current access (real SQLite)', () => {
         expect(await db.machineKeyEnvelope.count({ where: { machineId: f.machine.id } })).toBe(0);
         for (const page of [...pages, healthy, all, sparseFirst, sparseLast, healthyTail, healthyTailLast]) {
             expect(page.audienceQueries).toBe(1);
-            expect(page.reads).toEqual([]);
+            // Batched account.findMany reads for PQ recipient bindings (census page + stored envelopes),
+            // bounded to at most 2 per page (never N+1) with zero machineKeyEnvelope model reads.
+            expect(page.reads.every(read => read === 'account.findMany')).toBe(true);
+            expect(page.reads.length).toBeLessThanOrEqual(2);
         }
         expect(firstCommit.actions).toEqual(['findMany', 'createMany']);
         expect(mixedCommit.actions).toEqual(['findMany', 'createMany', 'executeRaw']);
         expect(replay.actions).toEqual(['findMany', 'executeRaw']);
-        expect(committed.reads).toEqual(['account.findMany']);
+        // One batched account.findMany for recipient readiness + one for PQ recipient binding verification (never N+1).
+        expect(committed.reads).toEqual(['account.findMany', 'account.findMany']);
     });
 
     it('preserves mixed Team member compatibility and key recoverability while allowing grant level edits', async () => {

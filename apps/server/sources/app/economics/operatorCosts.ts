@@ -69,6 +69,10 @@ async function readOrSeedOperatorCostRateVersions(env: NodeJS.ProcessEnv): Promi
     }
 }
 
+export async function readOperatorCostRateHistoryInTx(tx: Tx): Promise<HomeEconomicsRatesV1> {
+    return projectRateHistory(await readOperatorCostRateVersions(tx));
+}
+
 export async function readOperatorCostRateHistory(): Promise<HomeEconomicsRatesV1> {
     return projectRateHistory(await readOperatorCostRateVersions());
 }

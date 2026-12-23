@@ -4,6 +4,8 @@ import { ManagedAdmissionOutputV1Schema, ManagedControlAdmissionInputV1Schema, M
     ManagedControllerMachineOutputV1Schema, ManagedControllerSubmitOutputV1Schema,
     type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import { isManagedHomeOwnedControlV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readCurrentAccountPluginExecutionSelection } from '@/plugins/runtime/accountPluginActivationSource';
 import { logger } from '@/ui/logger';
@@ -28,7 +30,9 @@ export async function executeCliManagedAccountDelete(input: Omit<Parameters<type
         });
         return { ...result, ...(warning ? { warning } : {}) };
     };
-    if (admitted.machine.desiredWhen !== 'now' || admitted.machine.allocation === 'confirmed-absent') return accepted(admitted.machine);
+    // Home's hosted worker performs a funded row's cleanup.
+    if (admitted.machine.desiredWhen !== 'now' || admitted.machine.allocation === 'confirmed-absent'
+        || isManagedHomeOwnedControlV1(admitted.machine, MANAGED_DELETE_ACTION_ID_V1, input.body)) return accepted(admitted.machine);
     const hydrator = createManagedPresetHydrator(input);
     let { machine } = await openManagedPresetCarrier(admitted, hydrator, input.signal);
     if (!input.context.hostReviewedChild) throw new ManagedMachineControllerError('admission_unavailable');

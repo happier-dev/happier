@@ -61,8 +61,11 @@ import { ManagedMachineReadApprovalNotice } from '../managed/ManagedMachineReadA
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { useMachineResourceFleetAttention } from '@/sync/domains/machines/resources/useMachineResourceFleetAttention';
-import { MachineEnrollmentRecoveryLine, MachineListRowSummaryContent, useMachinePublishedHeadlineReason } from '@/components/machines/summary/MachineListRowSummary';
+import { MachineEnrollmentRecoveryLine } from '@/components/machines/summary/MachineListRowSummary';
+import { MachineSummaryStrip } from '@/components/machines/summary/MachineSummaryStrip';
+import { useMachineSummarySettingValue } from '@/components/machines/summary/useMachineSummarySetting';
 import { MachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
+import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
 import { useThisComputerServiceSummary } from '../localControl/useThisComputerServiceSummary';
 
 /** The collection offers a search field only once it no longer fits at a glance (the one list threshold). */
@@ -174,6 +177,23 @@ export const MachineAddOptionTiles = React.memo(function MachineAddOptionTiles(p
     );
 });
 
+const SettingsMachineRowReadings = React.memo(function SettingsMachineRowReadings({ serverId, machineId }: Readonly<{
+    serverId: string;
+    machineId: string;
+}>) {
+    const { metrics, style } = useMachineSummarySettingValue();
+    const keys = React.useMemo(() => [{ serverId, machineId }] as const, [serverId, machineId]);
+    const availability = useMachineResourceSummary(keys[0]);
+    // The existing row window bounds which Settings rows mount and request summary readings.
+    return <>
+        <MachineResourceLiveDemand machineKeys={keys} detail="summary" enabled={metrics.length > 0} />
+        {availability?.kind === 'reporting' ? (
+            <MachineSummaryStrip availability={availability} metrics={metrics} style={style} layout="labelled-columns"
+                testID={`settings.machines.row.${serverId}.${machineId}.summary`} />
+        ) : null}
+    </>;
+});
+
 /**
  * One machine's row. Memoized on its (key-stable) row so a single Machine's change re-renders one row, not
  * the column; `selected` and the open callback are the only other inputs.
@@ -183,6 +203,7 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
     /** The same page the row's press opens: the workspace's open-in-tab/split menu and drag carry it. */
     href: string;
     rail: boolean;
+    showReadings: boolean;
     selected: boolean;
     selectedRef: React.Ref<React.ComponentRef<typeof Pressable>> | undefined;
     onOpen: (row: MachineCollectionRow) => void;
@@ -192,44 +213,28 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
     const row = props.row;
     const thisComputerMachineId = useThisComputerMachineId();
     const isThisComputer = (row.kind === 'machine' ? row.machineId : row.enrolledMachineId) === thisComputerMachineId;
-    const summaryRef = React.useRef<View>(null);
-    const quietWord = row.reason ?? row.presenceWord ?? row.ownership;
     // The rail's one word: a native word (Asleep) as the presence owner says it; a machine that is simply offline
     // says Offline, its last-seen time staying in the accessible name and on its page.
     const railWord = row.reason ?? (row.kind === 'managed' || row.presenceSource?.managedPresence ? row.presenceWord
         : row.fleetPresence?.online === false ? t('machineDetailPage.offline') : row.presenceWord) ?? row.ownership;
-    // Show required enrollment recovery independently of live resources and presence.
-    const headline = useMachinePublishedHeadlineReason(row.serverId, row.kind === 'machine' && row.online ? row.machineId : '');
-    const liveSummary = !row.enrollmentRecovery && row.kind === 'machine' && row.online && headline !== null;
     return <WorkspaceDestinationRow href={props.href} entityTitle={row.title}>{actions => (
         rail ? (
-            // One line (lab m-defaults rail): the name, then its one word at the row's end. A machine whose live summary
-            // is shown keeps that summary on the line beneath; the host and platform stay in the accessible name.
+            // The sidebar uses the same row for identity and presence, with readings in its popover.
             <Item
                 rowRole="catalogRow"
                 key={machineCollectionRowKey(row)}
                 testID={row.kind === 'managed' ? `settings.machines.managed.${row.serverId}.${row.managedId}` : `settings.machines.row.${row.serverId}.${row.machineId}`}
                 title={row.titleParts.name}
                 titleQualifier={row.titleParts.hint}
+                titleQualifierWhole
                 // One line with or without a qualifier: a wrapping name ("Docker container") drew under its end word.
                 titleLines={1}
-                detail={liveSummary ? undefined : railWord ?? undefined}
-                subtitle={row.enrollmentRecovery ? <MachineEnrollmentRecoveryLine /> : liveSummary ? (
-                    <MachineResourceLiveDemand
-                        machineKeys={[{ serverId: row.serverId, machineId: row.machineId }]}
-                        detail="summary" enabled viewportRef={summaryRef}>
-                    {measure => <View ref={summaryRef} collapsable={false} onLayout={measure} style={railRowStyles.line}>
-                        <MachineListRowSummaryContent
-                            publishedHeadline={headline}
-                            testID={`settings.machines.row.${row.serverId}.${row.machineId}.summary`}
-                            serverId={row.serverId}
-                            machineId={row.machineId}
-                            online={row.online}
-                            quietWord={quietWord}
-                        />
-                    </View>}
-                    </MachineResourceLiveDemand>
-                ) : undefined}
+                detail={railWord ?? undefined}
+                subtitle={row.enrollmentRecovery ? <MachineEnrollmentRecoveryLine /> : (
+                    props.showReadings && row.kind === 'machine' && row.online
+                        ? <SettingsMachineRowReadings serverId={row.serverId} machineId={row.machineId} />
+                        : undefined
+                )}
                 accessibilityLabel={[row.title, statusLine(row, true),
                     row.enrollmentRecovery ? t('machineDetailPage.recovery.enrollmentRequired') : null].filter(Boolean).join(', ')}
                 icon={(
@@ -379,7 +384,7 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
         if (row.hydrating) return <CollectionSkeletonRows key={machineCollectionRowKey(row)} count={1} rowRole="catalogRow" />;
         const selected = isMachineCollectionRowSelected(selectedKey, row);
         return <MachineListRow key={machineCollectionRowKey(row)} row={row} href={machineCollectionHref(row, door)} rail={rail} selected={selected}
-            selectedRef={selected ? selectedRowRef : undefined} onOpen={openMachine} />;
+            showReadings={rail && door === 'settings'} selectedRef={selected ? selectedRowRef : undefined} onOpen={openMachine} />;
     };
 
     const thisComputerRow = isDesktop ? (
@@ -860,10 +865,6 @@ export const MachineCollectionRail = React.memo(function MachineCollectionRail()
     const addOptions = useMachineAddOptions(viewModel.visibleMachineGroups, poolProjections);
     return <MachineCollectionList variant="rail" viewModel={viewModel} addOptions={addOptions} poolProjections={poolProjections} />;
 });
-
-const railRowStyles = StyleSheet.create((theme) => ({
-    line: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
-}));
 
 const stylesheet = StyleSheet.create(() => ({
 }));

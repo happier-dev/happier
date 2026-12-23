@@ -1,49 +1,25 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import fastify, { type FastifyInstance } from 'fastify';
-import { createHash } from 'node:crypto';
+import fastify from 'fastify';
 import { Readable } from 'node:stream';
-import {
-  AccountSettingsSchema,
-  createPasswordCredentialMutationDigestV1,
-  createPasswordCredentialTargetDigestV1,
-  type E2eeAccountPasswordCredentialV1,
-  type PlainAccountPasswordCredentialV1,
-} from '@happier-dev/protocol';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import { reloadConfiguration } from '@/configuration';
-import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { registerAccountArtifactRoutes, registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { type AuthTokenProvenanceAny } from '@happier-dev/protocol/auth/authToken';
-import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import tweetnacl from 'tweetnacl';
-import { readStoredCredentials, writeCredentialsDataKey, writeCredentialsTokenOnly, writeCredentialsLegacy } from '@/persistence';
-import { handleAuthSecurityGet } from './auth/accountSecurity';
+import { writeCredentialsTokenOnly } from '@/persistence';
+import { handleAuthSecurityCommand } from './auth/accountSecurity';
 import { handleAuthCommand } from './auth';
 import { expandAuthSecretsFromStdin } from './auth/stdinSecrets';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
-import * as settingsSnapshot from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-
-const externalAuthBoundary = vi.hoisted(() => ({
-  capture: vi.fn(),
-  openBrowser: vi.fn(),
-}));
-const promptRecoveryKey = vi.hoisted(() => vi.fn<() => Promise<string>>());
-vi.mock('@/terminal/prompts/promptInput', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/terminal/prompts/promptInput')>(),
-  promptSecretInput: promptRecoveryKey,
-}));
-
-vi.mock('@/cloud/loopbackOauthPkce', () => ({
-  captureLoopbackOauthRedirect: externalAuthBoundary.capture,
-}));
-vi.mock('@/ui/openBrowser', () => ({ openBrowser: externalAuthBoundary.openBrowser }));
 
 // Ink/Yoga is a terminal-rendering system boundary unrelated to these
 // non-interactive JSON commands. The full CLI Action dependency graph retains
@@ -61,78 +37,6 @@ function storedSignInFixture(provenance: AuthTokenProvenanceAny, terminalRequest
   return `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
 }
 
-const unboundAccountSignIn = storedSignInFixture({ v: 1, kind: 'account', authority: 'present_user' });
-
-function plainCredentialFixture(): PlainAccountPasswordCredentialV1 {
-  return {
-    v: 1,
-    kind: 'plain_password_hash',
-    hash: {
-      v: 1,
-      algorithm: 'scrypt',
-      parameters: { n: 16384, r: 8, p: 5, keyLength: 32 },
-      salt: 'AwMDAwMDAwMDAwMDAwMDAw',
-      digest: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc',
-    },
-  };
-}
-
-function plainEnrollmentRequestDigest(targetCredential: PlainAccountPasswordCredentialV1): string {
-  return createPasswordCredentialMutationDigestV1({
-    v: 1,
-    action: 'connect',
-    accountId: 'account-1',
-    expectedCredentialRevision: null,
-    normalizedNativeEmail: 'person@example.test',
-    newCredentialDigest: createPasswordCredentialTargetDigestV1(targetCredential),
-  });
-}
-
-function registerPlainEnrollmentExternalAuth(
-  app: FastifyInstance,
-  targetCredential: PlainAccountPasswordCredentialV1,
-  onPreparation?: (body: unknown) => void,
-): void {
-  app.get('/v1/account/security', async () => ({
-    v: 1,
-    encryptionMode: 'plain',
-    nativeEmail: null,
-    password: { status: 'not_enrolled', revision: null },
-  }));
-  app.get('/v1/account/profile', async () => ({
-    id: 'account-1',
-    linkedProviders: [{
-      id: 'github',
-      login: 'person',
-      displayName: 'Person',
-      avatarUrl: null,
-      profileUrl: null,
-      showOnProfile: false,
-    }],
-  }));
-  app.post('/v1/auth/entry', async (request) => {
-    expect(request.headers.authorization).toBe('Bearer interactive');
-    expect(request.body).toEqual({ v: 1, scope: { kind: 'home' } });
-    return {
-      v: 1,
-      state: 'ready',
-      scope: { kind: 'home' },
-      autoRedirect: null,
-      actions: [{
-        kind: 'authenticate',
-        methodId: 'github',
-        action: 'login',
-        mode: 'keyless',
-        origin: 'home',
-        presentation: { displayName: 'GitHub' },
-      }],
-    };
-  });
-  app.post('/v1/auth/password/mutation/challenge', async (request) => {
-    onPreparation?.(request.body);
-    return { targetCredential };
-  });
-}
 
 describe('trusted interactive CLI Account Security vertical', () => {
   const env = createEnvKeyScope([
@@ -160,19 +64,8 @@ describe('trusted interactive CLI Account Security vertical', () => {
     });
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
       features: {},
-      capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } },
+      capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' } },
     }), { status: 200, headers: { 'content-type': 'application/json' } })));
-    externalAuthBoundary.openBrowser.mockReset();
-    externalAuthBoundary.openBrowser.mockResolvedValue(true);
-    externalAuthBoundary.capture.mockReset();
-    externalAuthBoundary.capture.mockImplementation(async (options: {
-      resolveAuthorizationUrl(callbackOrigin: string): Promise<string>;
-      openAuthorizationUrl(url: string): Promise<void>;
-    }) => {
-      const url = await options.resolveAuthorizationUrl('http://127.0.0.1:32109');
-      await options.openAuthorizationUrl(url);
-      return { flow: 'auth', mode: 'keyless', purpose: 'account_password_enrollment', pending: 'pending-1' };
-    });
     reloadConfiguration();
   });
   afterEach(async () => {
@@ -216,7 +109,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
     const output = captureConsoleText();
     try {
       await writeCredentialsTokenOnly({ token: 'interactive' });
-      await handleAuthSecurityGet(['get', '--json']);
+      await handleAuthSecurityCommand(['get', '--json']);
       const envelope = JSON.parse(output.text());
       const featureRequests = vi.mocked(fetch).mock.calls;
       // No approval/external origin is built for these invocations. Home
@@ -259,7 +152,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
     const output = captureConsoleText();
     try {
       env.patch({ HAPPIER_TOKEN: apiToken });
-      await handleAuthSecurityGet(['get', '--json']);
+      await handleAuthSecurityCommand(['get', '--json']);
       expect(JSON.parse(output.text())).toMatchObject({
         ok: true,
         data: { encryptionMode: 'plain', nativeEmail: 'automation@example.test' },
@@ -292,7 +185,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
     reloadConfiguration();
     const output = captureConsoleText();
     try {
-      await handleAuthSecurityGet(['get', '--json']);
+      await handleAuthSecurityCommand(['get', '--json']);
       expect(JSON.parse(output.text())).toMatchObject({
         ok: true,
         data: { nativeEmail: 'automation@example.test' },
@@ -319,7 +212,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
       const output = captureConsoleText();
       try {
         env.patch({ HAPPIER_TOKEN: apiToken });
-        await handleAuthSecurityGet(['get', '--json']);
+        await handleAuthSecurityCommand(['get', '--json']);
         expect(JSON.parse(output.text())).toMatchObject({
           ok: false,
           error: { code: 'unsupported' },
@@ -366,733 +259,149 @@ describe('trusted interactive CLI Account Security vertical', () => {
     }
   });
 
-  it('requests first-enrollment mailbox verification at the selected Home through the existing interactive fixture', async () => {
+  it.each([
+    { argv: ['password', 'change'], operation: 'change', pairing: 'paired-terminal' },
+    { argv: ['password', 'remove'], operation: 'remove' },
+    { argv: ['password', 'enroll'], operation: 'enroll', pairing: 'paired-terminal' },
+    { argv: ['password', 'enroll-email-request'], operation: 'enroll' },
+    { argv: ['email', 'connect'], operation: 'enroll' },
+  ])('creates an Inbox request for $argv without reading stdin or mutating Home', async ({ argv, operation, pairing }) => {
     const app = fastify();
-    app.post('/v1/account/password/enroll/email/request', async (request) => {
-      expect(request.headers.authorization).toBe('Bearer interactive');
-      expect(request.body).toEqual({ v: 1, email: 'Person@Example.Test' });
-      return { v: 1, status: 'verification_sent' };
+    const features = registerAccountHomeHttp(app, { accountId: 'account-1', serverId: 'srv_home' });
+    const artifacts = registerAccountArtifactRoutes(app, 'account-1', { encryptionMode: 'plain' });
+    const mutationRequests: string[] = [];
+    const responses: string[] = [];
+    app.addHook('onRequest', async request => {
+      if (request.url.startsWith('/v1/account/password/') || request.url.startsWith('/v1/auth/password/mutation/')) {
+        mutationRequests.push(request.url);
+      }
     });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    app.addHook('onResponse', async (request, reply) => {
+      responses.push(`${request.method} ${request.url.split('?')[0]} ${reply.statusCode}`);
+    });
+    app.get('/v1/features', async () => features);
+    app.get('/v1/features/authenticated', async () => features);
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    vi.unstubAllGlobals();
+    env.patch({ HAPPIER_SERVER_URL: origin, HAPPIER_PUBLIC_SERVER_URL: origin, HAPPIER_WEBAPP_URL: origin });
+    reloadConfiguration();
     const output = captureConsoleText();
+    const password = 'private replacement password';
+    const input = Readable.from([JSON.stringify({ v: 1, secrets: { newPassword: password } })]);
+    const readStdin = vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(() => input[Symbol.asyncIterator]());
     try {
-      await writeCredentialsTokenOnly({ token: 'interactive' });
-      await handleAuthCommand([
-        'password', 'enroll-email-request', '--email', 'Person@Example.Test', '--json',
-      ]);
-      expect(JSON.parse(output.text())).toMatchObject({
-        ok: true,
-        kind: 'auth_password_enroll_email_request',
-        data: { status: 'verification_sent' },
+      await writeCredentialsTokenOnly({
+        token: storedSignInFixture(pairing
+          ? { v: 1, kind: 'terminal', authority: 'account_automation' }
+          : { v: 2, kind: 'terminal', authority: 'account_automation', evidence: [{ kind: 'home_method', methodId: 'email_password' }] },
+        pairing),
       });
+      await handleAuthCommand([...argv, '--yes', '--json', '--secrets-json-stdin']);
+      const result = JSON.parse(output.text());
+      expect(result, JSON.stringify({ code: result.error?.code, responses })).toMatchObject({
+        ok: true, data: { kind: 'approval_request_created', artifactId: expect.any(String) },
+      });
+      const stored = artifacts.read(result.data.artifactId);
+      expect(stored).toBeDefined();
+      const body = decodePlainArtifactStoredContent(stored!.body);
+      if (!body || typeof body !== 'object' || !('body' in body) || typeof body.body !== 'string') {
+        throw new Error('Missing approval request body');
+      }
+      expect(ApprovalRequestV2Schema.parse(JSON.parse(body.body))).toMatchObject({
+        actionId: ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1,
+        status: 'open',
+        actionArgs: { v: 1, operation },
+      });
+      expect(JSON.stringify(body)).not.toContain(password);
+      expect(readStdin).not.toHaveBeenCalled();
+      expect(mutationRequests).toEqual([]);
     } finally {
+      readStdin.mockRestore();
       output.restore();
-      restore();
       await app.close();
     }
   });
 
   it.each([
-    { entry: 'paired terminal', args: ['password', 'enroll'], pairing: 'paired-terminal' },
-    { entry: 'paired terminal', args: ['password', 'enroll-email-request'], pairing: 'paired-terminal' },
-    { entry: 'paired terminal', args: ['email', 'connect'], pairing: 'paired-terminal' },
-    { entry: 'direct recovery-key CLI', args: ['password', 'enroll'], method: 'key_challenge' },
-    { entry: 'direct password CLI', args: ['password', 'enroll-email-request'], method: 'email_password' },
-  ])('hands $entry enrollment to the App ($args)', async ({ args, method, pairing }) => {
+    ['email', 'change-request', '--email', 'replacement@example.test'],
+    ['email', 'change-complete', '--verification-token', 'V'.repeat(43)],
+  ].map(args => ({ args })))('hands terminal Account security changes to the App ($args)', async ({ args }) => {
     const app = fastify();
-    let enrollmentRequests = 0;
-    app.addHook('onRequest', async request => {
-      if (request.url.startsWith('/v1/account/password/')) enrollmentRequests += 1;
-    });
-    app.post('/v1/account/password/enroll/email/request', async () => ({ v: 1, status: 'verification_sent' }));
+    const homeRequests: string[] = [];
+    app.addHook('onRequest', async request => { homeRequests.push(request.url); });
     const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
     const output = captureConsoleText();
     try {
-      // Reproduce the signed shape at the persisted-credential boundary:
-      // direct native producers carry method evidence and no pairing request.
-      const token = storedSignInFixture(method ? {
-        v: 2, kind: 'terminal', authority: 'account_automation', evidence: [{ kind: 'home_method', methodId: method }],
-      } : { v: 1, kind: 'terminal', authority: 'account_automation' }, pairing);
-      await writeCredentialsTokenOnly({ token });
-      await handleAuthCommand([...args, '--email', 'person@example.test', '--json']);
+      await writeCredentialsTokenOnly({ token: storedSignInFixture({
+        v: 2, kind: 'terminal', authority: 'account_automation',
+        evidence: [{ kind: 'home_method', methodId: 'email_password' }],
+      }) });
+      await handleAuthCommand([...args, ...(args[1] === 'change-complete' ? [] : ['--yes']), '--json']);
       expect(JSON.parse(output.text())).toMatchObject({
         ok: false,
         error: { code: 'present_user_required', message: expect.stringMatching(/happier app/i) },
       });
-      expect(enrollmentRequests).toBe(0);
+      expect(homeRequests).toEqual([]);
     } finally {
       output.restore();
       restore();
       await app.close();
     }
   });
-
-  it('refuses obsolete Account-kind CLI sign-in before enrollment HTTP', async () => {
-    const app = fastify();
-    let enrollmentRequests = 0;
-    app.addHook('onRequest', async () => { enrollmentRequests += 1; });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
-    const output = captureConsoleText();
-    try {
-      await writeCredentialsTokenOnly({ token: unboundAccountSignIn });
-      await expect(readStoredCredentials()).rejects.toMatchObject({ code: 'cli_relogin_required' });
-      await handleAuthCommand(['password', 'enroll-email-request', '--email', 'person@example.test', '--json']);
-      expect(enrollmentRequests).toBe(0);
-      expect(JSON.parse(output.text())).toMatchObject({
-        ok: false,
-        kind: 'auth_password_enroll_email_request',
-        error: { code: 'cli_relogin_required', message: expect.stringContaining('happier auth login') },
-      });
-    } finally {
-      output.restore();
-      restore();
-      await app.close();
-    }
-  });
-
-  it('carries mailbox verification into Plain enrollment with external reauthentication through the existing interactive fixture', async () => {
-    const app = fastify();
-    const verificationToken = 'V'.repeat(43);
-    const targetCredential: PlainAccountPasswordCredentialV1 = {
-      v: 1,
-      kind: 'plain_password_hash',
-      hash: {
-        v: 1,
-        algorithm: 'scrypt',
-        parameters: { n: 16384, r: 8, p: 5, keyLength: 32 },
-        salt: 'AwMDAwMDAwMDAwMDAwMDAw',
-        digest: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc',
-      },
-    };
-    const requestDigest = plainEnrollmentRequestDigest(targetCredential);
-    let preparedBody: unknown;
-    const proofQuery: Record<string, unknown> = {};
-    let finalBody: unknown;
-    registerPlainEnrollmentExternalAuth(app, targetCredential, (body) => { preparedBody = body; });
-    app.get('/v1/auth/external/github/params', async (request) => {
-      Object.assign(proofQuery, request.query);
-      expect(request.headers.authorization).toBe('Bearer interactive');
-      expect(request.headers.origin).toBe('http://127.0.0.1:32109');
-      return { url: 'https://github.example/authorize' };
-    });
-    app.post('/v1/account/password/enroll', async (request) => {
-      finalBody = request.body;
-      return { v: 1, status: 'enrolled' };
-    });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
-    const output = captureConsoleText();
-    try {
-      await writeCredentialsTokenOnly({ token: 'interactive' });
-      await handleAuthCommand([
-        'password', 'enroll', '--email', 'Person@Example.Test',
-        '--password', 'new enrollment password', '--verification-token', verificationToken,
-        '--yes', '--json',
-      ]);
-      expect(JSON.parse(output.text())).toMatchObject({ ok: true, data: { status: 'enrolled' } });
-      expect(preparedBody).toEqual({
-        v: 1,
-        action: 'connect',
-        expectedCredentialRevision: null,
-        normalizedNativeEmail: 'person@example.test',
-        newPlainPassword: 'new enrollment password',
-      });
-      expect(finalBody).toEqual({
-        v: 1,
-        kind: 'plain',
-        email: 'person@example.test',
-        targetCredential,
-        verificationToken,
-        reauthentication: {
-          provider: 'github',
-          pending: 'pending-1',
-          proof: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
-        },
-      });
-      expect(proofQuery).toMatchObject({
-        mode: 'keyless',
-        purpose: 'account_password_enrollment',
-        requestDigest,
-        proofHash: expect.stringMatching(/^[0-9a-f]{64}$/),
-      });
-      const submittedProof = (finalBody as { reauthentication: { proof: string } }).reauthentication.proof;
-      expect(proofQuery.proofHash).toBe(createHash('sha256').update(submittedProof, 'utf8').digest('hex'));
-      expect(externalAuthBoundary.openBrowser).toHaveBeenCalledWith('https://github.example/authorize');
-      expect(JSON.stringify(finalBody)).not.toContain('new enrollment password');
-      expect(output.text()).not.toContain(verificationToken);
-      expect(output.text()).not.toContain('new enrollment password');
-    } finally {
-      output.restore();
-      restore();
-      await app.close();
-    }
-  }, 120_000);
-
-  it('uses the Home Account mode rather than local credential shape for password enrollment', async () => {
-    const app = fastify();
-    let preparations = 0;
-    app.get('/v1/account/security', async () => ({
-      v: 1,
-      encryptionMode: 'e2ee',
-      nativeEmail: null,
-      password: { status: 'not_enrolled', revision: null },
-    }));
-    app.post('/v1/auth/password/mutation/challenge', async () => {
-      preparations += 1;
-      return { targetCredential: plainCredentialFixture() };
-    });
-    app.get('/v1/account/profile', async () => ({ id: 'account-one', linkedProviders: [] }));
-    app.post('/v1/auth/entry', async () => ({
-      v: 1,
-      state: 'ready',
-      scope: { kind: 'home' },
-      autoRedirect: null,
-      actions: [],
-    }));
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
-    const output = captureConsoleText();
-    try {
-      await writeCredentialsTokenOnly({ token: 'interactive' });
-      await handleAuthCommand([
-        'password', 'enroll', '--email', 'person@example.test',
-        '--password', 'new enrollment password', '--yes', '--json',
-      ]);
-      expect(JSON.parse(output.text())).toMatchObject({
-        ok: false,
-        error: { code: 'invalid_arguments' },
-      });
-      expect(preparations).toBe(0);
-    } finally {
-      output.restore();
-      restore();
-      await app.close();
-    }
-  });
-
-  it.each(['change', 'remove'] as const)(
-    'uses the Home Account mode rather than token-only local credentials for password %s',
-    async (operation) => {
-      const app = fastify();
-      let preparations = 0;
-      let mutations = 0;
-      app.get('/v1/account/security', async () => ({
-        v: 1,
-        encryptionMode: 'e2ee',
-        nativeEmail: 'person@example.test',
-        password: { status: 'enrolled', revision: 3 },
-      }));
-      app.post('/v1/auth/password/mutation/challenge', async () => {
-        preparations += 1;
-        return { error: 'invalid_request' };
-      });
-      app.post(`/v1/account/password/${operation}`, async () => {
-        mutations += 1;
-        return { v: 1, status: operation === 'change' ? 'updated' : 'removed' };
-      });
-      const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
-      const output = captureConsoleText();
-      try {
-        await writeCredentialsTokenOnly({ token: 'interactive' });
-        await handleAuthCommand([
-          'password', operation,
-          ...(operation === 'change'
-            ? ['--current-password', 'current password long', '--new-password', 'replacement password long']
-            : ['--current-password', 'current password long']),
-          '--yes', '--json',
-        ]);
-        expect(JSON.parse(output.text())).toMatchObject({
-          ok: false,
-          error: { code: 'invalid_arguments' },
-        });
-        expect(preparations).toBe(0);
-        expect(mutations).toBe(0);
-      } finally {
-        output.restore();
-        restore();
-        await app.close();
-      }
-    },
-    300_000,
-  );
-
-  it('rejects a mismatched Plain enrollment callback before the final mutation', async () => {
-    const app = fastify();
-    let finalMutations = 0;
-    const targetCredential: PlainAccountPasswordCredentialV1 = {
-      v: 1,
-      kind: 'plain_password_hash',
-      hash: {
-        v: 1,
-        algorithm: 'scrypt',
-        parameters: { n: 16384, r: 8, p: 5, keyLength: 32 },
-        salt: 'AwMDAwMDAwMDAwMDAwMDAw',
-        digest: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc',
-      },
-    };
-    registerPlainEnrollmentExternalAuth(app, targetCredential);
-    externalAuthBoundary.capture.mockResolvedValueOnce({
-      flow: 'auth', mode: 'keyless', purpose: 'account_encryption_first_key', pending: 'pending-1',
-    });
-    app.get('/v1/auth/external/github/params', async () => ({ url: 'https://github.example/authorize' }));
-    app.post('/v1/account/password/enroll', async () => {
-      finalMutations += 1;
-      return { v: 1, status: 'enrolled' };
-    });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
-    const output = captureConsoleText();
-    try {
-      await writeCredentialsTokenOnly({ token: 'interactive' });
-      await handleAuthCommand([
-        'password', 'enroll', '--email', 'person@example.test',
-        '--password', 'new enrollment password',
-        '--yes', '--json',
-      ]);
-      expect(JSON.parse(output.text())).toMatchObject({
-        ok: false,
-        error: { code: 'reauthentication_required' },
-      });
-      expect(finalMutations).toBe(0);
-    } finally {
-      output.restore();
-      restore();
-      await app.close();
-    }
-  }, 120_000);
-
-  it('uses a linked mTLS login for the direct purpose-bound enrollment proof', async () => {
-    const app = fastify();
-    const targetCredential = plainCredentialFixture();
-    const requestDigest = plainEnrollmentRequestDigest(targetCredential);
-    let mtlsBody: unknown;
-    let finalBody: unknown;
-    app.get('/v1/account/security', async () => ({
-      v: 1,
-      encryptionMode: 'plain',
-      nativeEmail: null,
-      password: { status: 'not_enrolled', revision: null },
-    }));
-    app.get('/v1/account/profile', async () => ({
-      id: 'account-1',
-      linkedProviders: [{
-        id: 'mtls', login: 'person@example.test', displayName: 'Person', avatarUrl: null,
-        profileUrl: null, showOnProfile: false,
-      }],
-    }));
-    app.post('/v1/auth/entry', async () => ({
-      v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
-      actions: [{
-        kind: 'authenticate', methodId: 'mtls', action: 'login', mode: 'keyless', origin: 'home',
-        presentation: { displayName: 'Client certificate' },
-      }],
-    }));
-    app.post('/v1/auth/password/mutation/challenge', async () => ({ targetCredential }));
-    app.post('/v1/auth/mtls', async (request) => {
-      mtlsBody = request.body;
-      return { success: true, pending: 'mtls-pending-1' };
-    });
-    app.post('/v1/account/password/enroll', async (request) => {
-      finalBody = request.body;
-      return { v: 1, status: 'enrolled' };
-    });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
-    const output = captureConsoleText();
-    try {
-      await writeCredentialsTokenOnly({ token: 'interactive' });
-      await handleAuthCommand([
-        'password', 'enroll', '--email', 'person@example.test',
-        '--password', 'new enrollment password', '--yes', '--json',
-      ]);
-      expect(JSON.parse(output.text())).toMatchObject({ ok: true, data: { status: 'enrolled' } });
-      expect(mtlsBody).toMatchObject({
-        purpose: 'account_password_enrollment',
-        requestDigest,
-        proofHash: expect.stringMatching(/^[0-9a-f]{64}$/),
-      });
-      expect(finalBody).toMatchObject({
-        kind: 'plain', targetCredential,
-        reauthentication: {
-          provider: 'mtls', pending: 'mtls-pending-1', proof: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
-        },
-      });
-      expect(externalAuthBoundary.capture).not.toHaveBeenCalled();
-    } finally {
-      output.restore();
-      restore();
-      await app.close();
-    }
-  }, 120_000);
-
-  it('cancels the in-process OAuth enrollment ceremony without a final mutation', async () => {
-    const app = fastify();
-    let finalMutations = 0;
-    registerPlainEnrollmentExternalAuth(app, plainCredentialFixture());
-    app.get('/v1/auth/external/github/params', async () => ({ url: 'https://github.example/authorize' }));
-    app.post('/v1/account/password/enroll', async () => {
-      finalMutations += 1;
-      return { v: 1, status: 'enrolled' };
-    });
-    externalAuthBoundary.capture.mockRejectedValueOnce(Object.assign(new Error('cancelled'), { name: 'AbortError' }));
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
-    const output = captureConsoleText();
-    try {
-      await writeCredentialsTokenOnly({ token: 'interactive' });
-      await handleAuthCommand([
-        'password', 'enroll', '--email', 'person@example.test',
-        '--password', 'new enrollment password', '--yes', '--json',
-      ]);
-      expect(JSON.parse(output.text())).toMatchObject({ ok: false, error: { code: 'cancelled' } });
-      expect(finalMutations).toBe(0);
-    } finally {
-      output.restore();
-      restore();
-      await app.close();
-    }
-  }, 120_000);
 
   it.each([
-    { input: 'surrounding spaces', newPassword: '  replacement password with spaces  ' },
-    { input: 'a leading hyphen', newPassword: '--replacement password with spaces  ' },
-  ])('preserves exact stdin password bytes with $input', async ({ newPassword }) => {
+    { args: ['email', 'change-complete'], secrets: { verificationToken: 'V'.repeat(43) } },
+  ])('returns the terminal App handoff with stdin unread ($args)', async ({ args, secrets }) => {
     const app = fastify();
-    const currentPassword = '  current password with spaces  ';
-    app.get('/v1/account/security', async () => ({
-      v: 1,
-      encryptionMode: 'plain',
-      nativeEmail: 'person@example.test',
-      password: { status: 'enrolled', revision: 4 },
-    }));
-    app.post('/v1/account/password/change', async (request) => {
-      expect(request.headers.authorization).toBe('Bearer interactive');
-      expect(request.body).toMatchObject({
-        v: 1,
-        kind: 'plain',
-        expectedCredentialRevision: 4,
-        currentPassword,
-        newPassword,
-      });
-      return { v: 1, status: 'updated' };
-    });
+    const homeRequests: string[] = [];
+    app.addHook('onRequest', async request => { homeRequests.push(request.url); });
     const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
     const output = captureConsoleText();
+    const input = Readable.from([JSON.stringify({ v: 1, secrets })]);
+    const readStdin = vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(() => input[Symbol.asyncIterator]());
     try {
-      await writeCredentialsTokenOnly({ token: 'interactive' });
-      const expanded = await expandAuthSecretsFromStdin([
-        'password', 'change', '--yes', '--json', '--secrets-json-stdin',
-      ], Readable.from([JSON.stringify({
-        v: 1,
-        secrets: { currentPassword, newPassword },
-      })]));
-      await handleAuthCommand(expanded);
-      expect(JSON.parse(output.text())).toMatchObject({ ok: true, data: { status: 'updated' } });
-      expect(output.text()).not.toContain(currentPassword);
-      expect(output.text()).not.toContain(newPassword);
-    } finally {
-      output.restore();
-      restore();
-      await app.close();
-    }
-  });
-
-  it('does not let direct CLI confirmation waive an explicitly required Action approval', async () => {
-    const app = fastify();
-    const sockets = await createRequesterCurrentnessSocketHarness();
-    const accountId = 'account-password-approval';
-    const terminalSignIn = `fixture.${Buffer.from(JSON.stringify({
-      sub: accountId, sid: 'terminal-password-approval', tokenEpoch: 1,
-      provenance: {
+      await writeCredentialsTokenOnly({ token: storedSignInFixture({
         v: 2, kind: 'terminal', authority: 'account_automation',
         evidence: [{ kind: 'home_method', methodId: 'email_password' }],
-      },
-    })).toString('base64url')}.signature`;
-    let approvalRegistrationAttempted = false;
-    sockets.server.on('connection', socket => {
-      if (socket.handshake.auth.token !== terminalSignIn) return;
-      socket.once(SOCKET_RPC_EVENTS.REGISTER, () => {
-        approvalRegistrationAttempted = true;
-        socket.disconnect(true);
+      }) });
+      await handleAuthCommand([...args, '--json', '--secrets-json-stdin']);
+      expect({ stdinRead: readStdin.mock.calls.length, result: JSON.parse(output.text()) }).toMatchObject({
+        stdinRead: 0,
+        result: { ok: false, error: { code: 'present_user_required', message: expect.stringMatching(/happier app/i) } },
       });
-    });
-    let mutations = 0;
-    app.get('/v1/account/security', async () => ({
-      v: 1,
-      encryptionMode: 'plain',
-      nativeEmail: 'person@example.test',
-      password: { status: 'enrolled', revision: 1 },
-    }));
-    app.post('/v1/account/password/change', async () => {
-      mutations += 1;
-      return { v: 1, status: 'updated' };
-    });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
-    const restoreIdentity = publishServerHttpRuntimeOrigin('http://account.test', 'https', undefined, undefined, 'srv_password_approval');
-    const output = captureConsoleText();
-    try {
-      settingsSnapshot.setActiveAccountSettingsSnapshot({
-        source: 'network',
-        settings: AccountSettingsSchema.parse({
-          actionsSettingsV1: {
-            v: 1,
-            actions: { 'account.password.change': { approvalRequiredSurfaces: ['cli'] } },
-          },
-        }),
-        settingsVersion: 1,
-        loadedAtMs: Date.now(),
-        settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken(terminalSignIn),
-      });
-      await writeCredentialsTokenOnly({ token: terminalSignIn });
-      await handleAuthCommand([
-        'password', 'change', '--current-password', 'current password long',
-        '--new-password', 'replacement password long', '--yes', '--json',
-      ], new AbortController().signal);
-      const refusal = JSON.parse(output.text());
-      expect(refusal).toMatchObject({ ok: false, error: { code: 'approval_origin_unavailable' } });
-      // The person gets a way to recover, not the code again.
-      expect(refusal.error.message).not.toBe(refusal.error.code);
-      expect(approvalRegistrationAttempted).toBe(true);
-      expect(mutations).toBe(0);
+      expect(homeRequests).toEqual([]);
     } finally {
-      settingsSnapshot.resetActiveAccountSettingsSnapshotForTests();
+      readStdin.mockRestore();
       output.restore();
-      restoreIdentity();
       restore();
       await app.close();
-      await sockets.close();
     }
   });
 
-  it.each(['stored', 'stdin', 'prompt'] as const)('changes an E2EE password with a %s recovery key without rotating it', async (source) => {
-    env.patch({ HAPPIER_PUBLIC_SERVER_URL: 'https://public.account.test', HAPPIER_LOCAL_SERVER_URL: 'http://account.test' });
-    reloadConfiguration();
+  it('sends an admitted email-change verification token directly to the selected Home', async () => {
     const app = fastify();
-    const secret = new Uint8Array(32).fill(source === 'stdin' ? 0xf8 : 17);
-    let preparedEnvelope: unknown;
-    app.get('/v1/account/security', async () => ({
-      v: 1,
-      encryptionMode: 'e2ee',
-      nativeEmail: 'person@example.test',
-      password: { status: 'enrolled', revision: 4 },
-    }));
-    app.get('/v1/account/profile', async () => ({ id: 'account-1' }));
-    app.post('/v1/auth/password/mutation/challenge', async (request) => {
-      const body = request.body as {
-        action: 'change'; expectedCredentialRevision: number; normalizedNativeEmail: string;
-        newE2eePassword: { envelope: E2eeAccountPasswordCredentialV1['envelope'] };
-      };
-      preparedEnvelope = body.newE2eePassword.envelope;
-      const targetCredential: E2eeAccountPasswordCredentialV1 = {
-        v: 1,
-        kind: 'e2ee_password_envelope',
-        envelope: body.newE2eePassword.envelope,
-        authVerifier: {
-          v: 1,
-          hash: {
-            v: 1,
-            algorithm: 'scrypt',
-            parameters: { n: 16384, r: 8, p: 5, keyLength: 32 },
-            salt: 'AwMDAwMDAwMDAwMDAwMDAw',
-            digest: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc',
-          },
-        },
-      };
-      return {
-        targetCredential,
-        challenge: {
-          v: 1,
-          challengeId: 'challenge-change',
-          nonce: 'nonce',
-          issuedAt: '2026-09-08T00:00:00.000Z',
-          expiresAt: '2026-09-08T00:05:00.000Z',
-          audience: { origin: 'https://public.account.test', serverIdentityId: 'srv_home' },
-          expectedAccountId: 'account-1',
-          operationKind: 'password_credential_mutation_v1',
-          operationDigest: createPasswordCredentialMutationDigestV1({
-            v: 1,
-            action: body.action,
-            accountId: 'account-1',
-            expectedCredentialRevision: body.expectedCredentialRevision,
-            normalizedNativeEmail: body.normalizedNativeEmail,
-            newCredentialDigest: createPasswordCredentialTargetDigestV1(targetCredential),
-          }),
-        },
-      };
-    });
-    app.post('/v1/account/password/change', async (request) => {
-      const body = request.body as Record<string, unknown>;
-      expect(body).toMatchObject({ kind: 'e2ee', action: 'change', expectedCredentialRevision: 4 });
-      expect((body.targetCredential as { envelope: unknown }).envelope).toEqual(preparedEnvelope);
-      expect(JSON.stringify(body)).not.toContain('replacement password');
+    const verificationToken = 'V'.repeat(43);
+    app.post('/v1/account/email/change', async request => {
+      expect(request.headers.authorization).toBe('Bearer interactive');
+      expect(request.body).toEqual({ v: 1, verificationToken });
       return { v: 1, status: 'updated' };
     });
     const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
     const output = captureConsoleText();
+    const input = Readable.from([JSON.stringify({ v: 1, secrets: { verificationToken } })]);
+    const readStdin = vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(() => input[Symbol.asyncIterator]());
     try {
-      if (source === 'stored') await writeCredentialsLegacy({ token: 'interactive', secret });
-      else {
-        const machineKey = resolveAccountContentSecretKey({ type: 'legacy', secret });
-        await writeCredentialsDataKey({ token: 'interactive', publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, machineKey });
-      }
-      const args = ['password', 'change', '--new-password', 'replacement password long', '--yes'];
-      const key = Buffer.from(secret).toString('base64url');
-      const original = await readStoredCredentials();
-      if (source === 'prompt') {
-        promptRecoveryKey.mockResolvedValueOnce(key);
-        await handleAuthCommand(args);
-        expect(JSON.parse(output.text())).toMatchObject({ status: 'updated' });
-      } else {
-        const expanded = source === 'stored' ? [...args, '--json'] : await expandAuthSecretsFromStdin(
-          [...args, '--json', '--recovery-key-stdin'], Readable.from([key + '\n']),
-        );
-        await handleAuthCommand(expanded);
-        expect(JSON.parse(output.text())).toMatchObject({ ok: true, data: { status: 'updated' } });
-      }
-      expect(output.text()).not.toContain('replacement password long');
-      expect(output.text()).not.toContain(key);
-      expect(await readStoredCredentials()).toEqual(original);
-    } finally {
-      secret.fill(0);
-      output.restore();
-      restore();
-      await app.close();
-    }
-  }, 240_000);
-
-  it('enrolls an E2EE password through the canonical connect preparation and Action input', async () => {
-    const app = fastify();
-    const secret = new Uint8Array(32).fill(23);
-    let preparedEnvelope: unknown;
-    app.get('/v1/account/security', async () => ({
-      v: 1,
-      encryptionMode: 'e2ee',
-      nativeEmail: null,
-      password: { status: 'not_enrolled', revision: null },
-    }));
-    app.get('/v1/account/profile', async () => ({ id: 'account-1' }));
-    app.post('/v1/auth/password/mutation/challenge', async (request) => {
-      const body = request.body as {
-        action: 'connect'; normalizedNativeEmail: string;
-        newE2eePassword: { envelope: E2eeAccountPasswordCredentialV1['envelope'] };
-      };
-      expect(body.action).toBe('connect');
-      expect(body.normalizedNativeEmail).toBe('person@example.test');
-      preparedEnvelope = body.newE2eePassword.envelope;
-      const targetCredential: E2eeAccountPasswordCredentialV1 = {
-        v: 1,
-        kind: 'e2ee_password_envelope',
-        envelope: body.newE2eePassword.envelope,
-        authVerifier: {
-          v: 1,
-          hash: {
-            v: 1,
-            algorithm: 'scrypt',
-            parameters: { n: 16384, r: 8, p: 5, keyLength: 32 },
-            salt: 'AwMDAwMDAwMDAwMDAwMDAw',
-            digest: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc',
-          },
-        },
-      };
-      return {
-        targetCredential,
-        challenge: {
-          v: 1,
-          challengeId: 'challenge-connect',
-          nonce: 'nonce',
-          issuedAt: '2026-09-08T00:00:00.000Z',
-          expiresAt: '2026-09-08T00:05:00.000Z',
-          audience: { origin: 'http://account.test', serverIdentityId: 'srv_home' },
-          expectedAccountId: 'account-1',
-          operationKind: 'password_credential_mutation_v1',
-          operationDigest: createPasswordCredentialMutationDigestV1({
-            v: 1,
-            action: 'connect',
-            accountId: 'account-1',
-            expectedCredentialRevision: null,
-            normalizedNativeEmail: body.normalizedNativeEmail,
-            newCredentialDigest: createPasswordCredentialTargetDigestV1(targetCredential),
-          }),
-        },
-      };
-    });
-    const verificationToken = 'V'.repeat(43);
-    app.post('/v1/account/password/enroll', async (request) => {
-      const body = request.body as Record<string, unknown>;
-      expect(body).toMatchObject({ kind: 'e2ee', email: 'person@example.test', verificationToken });
-      expect((body.targetCredential as { envelope: unknown }).envelope).toEqual(preparedEnvelope);
-      expect(JSON.stringify(body)).not.toContain('new enrollment password');
-      return { v: 1, status: 'enrolled' };
-    });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
-    const output = captureConsoleText();
-    try {
-      await writeCredentialsLegacy({ token: 'interactive', secret });
-      await handleAuthCommand([
-        'email', 'connect', '--email', 'Person@Example.Test',
-        '--password', 'new enrollment password', '--verification-token', verificationToken,
-        '--yes', '--json',
-      ]);
-      expect(JSON.parse(output.text())).toMatchObject({ ok: true, data: { status: 'enrolled' } });
-      expect(output.text()).not.toContain('new enrollment password');
+      await writeCredentialsTokenOnly({ token: 'interactive' });
+      await handleAuthCommand(['email', 'change-complete', '--json', '--secrets-json-stdin']);
+      expect(JSON.parse(output.text())).toMatchObject({ ok: true, data: { status: 'updated' } });
       expect(output.text()).not.toContain(verificationToken);
     } finally {
-      secret.fill(0);
+      readStdin.mockRestore();
       output.restore();
       restore();
       await app.close();
     }
-  }, 240_000);
-
-  it('removes an E2EE password wrapper through the canonical signed challenge', async () => {
-    const app = fastify();
-    const secret = new Uint8Array(32).fill(31);
-    app.get('/v1/account/security', async () => ({
-      v: 1,
-      encryptionMode: 'e2ee',
-      nativeEmail: 'person@example.test',
-      password: { status: 'enrolled', revision: 9 },
-    }));
-    app.get('/v1/account/profile', async () => ({ id: 'account-1' }));
-    app.post('/v1/auth/password/mutation/challenge', async (request) => {
-      expect(request.body).toMatchObject({
-        action: 'remove', expectedCredentialRevision: 9, normalizedNativeEmail: 'person@example.test',
-      });
-      return {
-        challenge: {
-          v: 1,
-          challengeId: 'challenge-remove',
-          nonce: 'nonce',
-          issuedAt: '2026-09-08T00:00:00.000Z',
-          expiresAt: '2026-09-08T00:05:00.000Z',
-          audience: { origin: 'http://account.test', serverIdentityId: 'srv_home' },
-          expectedAccountId: 'account-1',
-          operationKind: 'password_credential_mutation_v1',
-          operationDigest: createPasswordCredentialMutationDigestV1({
-            v: 1,
-            action: 'remove',
-            accountId: 'account-1',
-            expectedCredentialRevision: 9,
-            normalizedNativeEmail: 'person@example.test',
-            newCredentialDigest: null,
-          }),
-        },
-      };
-    });
-    app.post('/v1/account/password/remove', async (request) => {
-      expect(request.body).toMatchObject({ kind: 'e2ee', expectedCredentialRevision: 9 });
-      expect(JSON.stringify(request.body)).not.toContain('secret');
-      return { v: 1, status: 'removed' };
-    });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
-    const output = captureConsoleText();
-    try {
-      await writeCredentialsLegacy({ token: 'interactive', secret });
-      await handleAuthCommand(['password', 'remove', '--yes', '--json']);
-      expect(JSON.parse(output.text())).toMatchObject({ ok: true, data: { status: 'removed' } });
-    } finally {
-      secret.fill(0);
-      output.restore();
-      restore();
-      await app.close();
-    }
-  }, 120_000);
+  });
 
   it('reports pre-dispatch cancellation as typed cancellation with no server effects', async () => {
     const app = fastify();
@@ -1113,38 +422,6 @@ describe('trusted interactive CLI Account Security vertical', () => {
       ], abort.signal);
       expect(JSON.parse(output.text())).toMatchObject({ ok: false, error: { code: 'cancelled' } });
       expect(hits).toBe(0);
-    } finally {
-      output.restore();
-      restore();
-      await app.close();
-    }
-  });
-
-  it.each([
-    { proof: 'a missing enrollment mailbox proof', homeError: 'reauthentication_required', proofArgs: [] },
-    { proof: 'a rejected enrollment mailbox bearer', homeError: 'invalid_token', proofArgs: ['--verification-token', 'W'.repeat(43)] },
-  ])('projects $proof as the Home typed failure $homeError', async ({ homeError, proofArgs }) => {
-    const app = fastify();
-    const targetCredential = plainCredentialFixture();
-    registerPlainEnrollmentExternalAuth(app, targetCredential);
-    app.get('/v1/auth/external/github/params', async () => ({ url: 'https://github.example/authorize' }));
-    app.post('/v1/account/password/enroll', async (_request, reply) => {
-      return await reply.code(401).send({ error: homeError });
-    });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
-    const output = captureConsoleText();
-    try {
-      await writeCredentialsTokenOnly({ token: 'interactive' });
-      await handleAuthCommand([
-        'password', 'enroll', '--email', 'person@example.test',
-        '--password', 'new enrollment password', ...proofArgs,
-        '--yes', '--json',
-      ]);
-      expect(JSON.parse(output.text())).toMatchObject({
-        ok: false,
-        error: { code: homeError },
-      });
-      expect(output.text()).not.toContain('W'.repeat(43));
     } finally {
       output.restore();
       restore();

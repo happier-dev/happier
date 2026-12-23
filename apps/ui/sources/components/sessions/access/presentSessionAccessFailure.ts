@@ -12,6 +12,7 @@ import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 
+import { projectSessionAccessLevelLabel } from './projectSessionAccessLevelLabel';
 import type { SessionAccessUiError, SessionAccessUiReason } from './sessionAccessEditorTypes';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
@@ -44,7 +45,9 @@ function sessionAccessFailureMessage(code: string, status?: number): string {
             return t('session.access.delegationForbidden');
         case 'session_access_permission_delegation_requires_edit':
             return t('session.access.delegationRequiresEdit', {
-                view: t('session.access.view'), edit: t('session.access.edit'), admin: t('session.access.admin'),
+                view: projectSessionAccessLevelLabel('view'),
+                edit: projectSessionAccessLevelLabel('edit'),
+                admin: projectSessionAccessLevelLabel('admin'),
             });
         case 'session_access_subject_not_found':
             return t('session.access.subjectNotFound');

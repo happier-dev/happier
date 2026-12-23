@@ -7,13 +7,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { createMockChrome } from './extension.testkit';
 import { createExtensionBridgeActionHandler } from './extensionBridgeActionHandler';
 import { createExtensionCdpControlTransport } from './extensionCdpControlTransport';
+import { createExtensionBridgeControlAdapter } from './extensionBridgeBrokerAdapter';
+import { createBrowserDaemonControlBroker } from '../control/broker';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const EXTENSION_DIR = join(__dirname, '../../../../../browser-extension');
 
 describe('apps/browser-extension manifests & zero-host-permission contract', () => {
-  it('ships the daemon’s shared field and text masking in the serialized capture', () => {
-    execFileSync(process.execPath, [join(EXTENSION_DIR, 'generateSensitiveFieldRule.mjs'), '--check']);
+  it('ships the daemon’s shared capture and CDP rules', () => {
+    execFileSync(process.execPath, [join(EXTENSION_DIR, 'generateBrowserRules.mjs'), '--check']);
   });
 
   it('Chromium manifest.json has exact required permissions and strictly zero host_permissions', () => {
@@ -78,6 +80,55 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(mock.nativePort.disconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('attaches the handed-off tab after the toolbar closes, with access limited to its custodian', async () => {
+    const accountId = 'browser-owner';
+    const sessionId = 'selected-session';
+    const mock = createMockChrome();
+    mock.tabs.set(77, { id: 77, url: 'https://example.test/', title: 'Signed-in tab', groupId: -1, windowId: 1 });
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId });
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    const detached = bridge.attachBridgeWriter(mock.emitNativeMessage, { id: 'native-browser', close: () => {} });
+    mock.nativePort.disconnect.mockImplementation(detached);
+    const app = vi.fn<Parameters<typeof bridge.setTabHandoff>[0]>().mockResolvedValue({ ok: true });
+    const removeHandoff = bridge.setTabHandoff(app);
+    // Chrome Native Messaging is the machine boundary. Keep the actual daemon
+    // admission, bridge connection identity and delayed attach Action below it.
+    mock.nativePort.postMessage.mockImplementation(message => {
+      if (typeof message !== 'object' || message === null || !('kind' in message)) return;
+      if (message.kind !== 'tab_handoff') {
+        bridge.handleIncomingBridgeMessage(message);
+        return;
+      }
+      if (!('requestId' in message) || typeof message.requestId !== 'string') return;
+      const requestId = message.requestId;
+      void bridge.handleTabHandoff({ ...message }).then(result => {
+        mock.emitNativeMessage({ kind: 'tab_handoff_ack', requestId, ...result });
+      });
+    });
+    const attach = (requester: string) => actions.execute('browser.bridge.attachTab', {
+      browserSessionId: sessionId, tabId: 77, connectionId: 'native-browser',
+    }, { authenticatedLocalRootCustody: {
+      accountId: requester, machineId: 'browser-machine', installationId: 'browser-installation', serverIdentityId: 'browser-home',
+    } });
+    try {
+      await controller.init();
+      const closePopup = mock.openPopup(() => {});
+      mock.emitNativeMessage({ kind: 'bridge_ready' });
+      expect(controller.isConnected()).toBe(true);
+      await expect(mock.sendPopupMessage({ kind: 'popup_new_group' })).resolves.toEqual({ ok: true });
+      expect(app).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'native-browser', tabId: 77 }));
+      closePopup();
+      expect(mock.alarms.size).toBe(0);
+      await expect(attach('different-account')).resolves.toMatchObject({ status: 'failed', errorCode: 'permission_denied' });
+      expect(mock.tabs.get(77)?.groupId).toBe(-1);
+      await expect(attach(accountId)).resolves.toMatchObject({ status: 'attached', mine: false });
+      expect(bridge.readAttachedTabCount()).toBe(1);
+      expect(mock.tabs.get(77)?.groupId).toBeGreaterThanOrEqual(100);
+    } finally { removeHandoff(); controller.disconnect(); detached(); actions.dispose(); bridge.dispose(); }
+  });
+
   it('pushes popup status only when its debugger error count changes', async () => {
     const mock = createMockChrome();
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
@@ -115,6 +166,65 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     );
     closePopup();
     controller.disconnect();
+  });
+
+  it.each([
+    { capabilities: undefined, available: false },
+    { capabilities: { cdpAutomation: 'true' }, available: false },
+    { capabilities: { cdpAutomation: true }, available: true },
+  ])('uses the explicit hello capability for automation: $available', ({ capabilities, available }) => {
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'browser-owner' });
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: 'browser-owner' });
+    const disconnect = bridge.attachBridgeWriter(() => {});
+    try {
+      bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'firefox', capabilities });
+      expect(bridge.isConnected()).toBe(true);
+      expect(adapter.supportsOpenView({ kind: 'openView', commandId: 'hello-open',
+        browserSessionId: 'hello-session', viewId: 'hello-view', platform: 'web', engineOverride: 'userBrowser',
+        target: { kind: 'externalUrl', targetId: 'hello-target', url: 'https://example.test/' },
+      })).toBe(available);
+    } finally { disconnect(); adapter.dispose(); bridge.dispose(); }
+  });
+
+  it('keeps the real Firefox capture-only hello out of Browser automation selection', async () => {
+    const mock = createMockChrome();
+    // Firefox exposes no debugger or tabGroups APIs; these are the browser platform boundary.
+    const { debugger: _debugger, tabGroups: _tabGroups, ...firefox } = mock.chrome;
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'browser-owner' });
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: 'browser-owner' });
+    const broker = createBrowserDaemonControlBroker();
+    const unregister = broker.registerAdapter(adapter);
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(firefox);
+    mock.nativePort.postMessage.mockImplementation(bridge.handleIncomingBridgeMessage);
+    const outbound: Array<Record<string, unknown>> = [];
+    const disconnect = bridge.attachBridgeWriter(frame => { outbound.push(frame); mock.emitNativeMessage(frame); });
+    try {
+      await controller.init();
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      expect(bridge.isConnected()).toBe(true);
+      const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: 'browser-owner' });
+      try {
+        expect(await actions.execute('browser.bridge.status', {}, { authenticatedLocalRootCustody: {
+          accountId: 'browser-owner', machineId: 'browser-machine', installationId: 'browser-installation', serverIdentityId: 'browser-home',
+        } })).toMatchObject({ status: 'connected', browserName: 'Firefox', supportsCdpAutomation: false });
+      } finally { actions.dispose(); }
+      const command = { kind: 'openView', commandId: 'firefox-open',
+        browserSessionId: 'firefox-session', viewId: 'firefox-view', platform: 'web', engineOverride: 'userBrowser',
+        target: { kind: 'externalUrl', targetId: 'firefox-target', url: 'https://example.test/' },
+      } as const;
+      expect(adapter.supportsOpenView(command)).toBe(false);
+      const result = await broker.dispatchCommand(command,
+        { requester: { actorAccountId: 'browser-owner', custodianAccountId: 'browser-owner' } });
+      expect(result).toMatchObject({ status: 'failed', error: { code: 'adapter_unavailable' } });
+      expect(outbound).not.toContainEqual(expect.objectContaining({ kind: 'open_tab' }));
+      expect(mock.nativePort.postMessage.mock.calls.some(([frame]) =>
+        typeof frame === 'object' && frame !== null && 'kind' in frame && frame.kind === 'hello'
+        && 'capabilities' in frame && typeof frame.capabilities === 'object' && frame.capabilities !== null
+        && 'cdpAutomation' in frame.capabilities && frame.capabilities.cdpAutomation === false)).toBe(true);
+    } finally {
+      controller.disconnect(); disconnect(); unregister(); adapter.dispose(); bridge.dispose();
+    }
   });
 
   it('reports the live tab group to Browser status and restores it on native reconnect', async () => {
@@ -239,8 +349,8 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       'Emulation.setFocusEmulationEnabled',
       { enabled: true },
     );
-    // Keepalive alarm active now that attachedTabs.size === 1
-    expect(mock.alarms.size).toBe(1);
+    // The attached browser uses the single one-minute keepalive cadence.
+    expect([...mock.alarms.values()]).toEqual([{ periodInMinutes: 1 }]);
 
     // Close mine=true tab -> removes tab and clears alarm
     await controller.handleNativeMessage({
@@ -322,6 +432,38 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       }),
     );
     expect(mock.alarms.size).toBe(0);
+  });
+
+  it('publishes an empty native inventory when Detach all withdraws a paused-only group', async () => {
+    const mock = createMockChrome();
+    const tabId = 88;
+    mock.tabs.set(tabId, { id: tabId, url: 'https://app.example.test', title: 'App', groupId: -1, windowId: 1 });
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    const closePopup = mock.openPopup(() => {});
+    await controller.handleNativeMessage({
+      kind: 'attach_tab', requestId: 'attach', tabId, sessionLabel: 'Personal tab',
+    });
+    mock.emitDebuggerDetach(tabId, 'canceled_by_user');
+    const inventories = () => mock.postedNativeMessages.filter(message =>
+      (message as { kind?: string }).kind === 'tab_groups');
+    expect(inventories().at(-1)).toMatchObject({ groups: [{ tabCount: 1, pausedTabCount: 1 }] });
+    expect(controller.getAttachedTabs().size).toBe(0);
+    mock.postedNativeMessages.length = 0;
+
+    await controller.handleNativeMessage({ kind: 'detach_all', requestId: 'withdraw' });
+
+    expect(mock.postedNativeMessages).toEqual([
+      { kind: 'tab_groups', groups: [] },
+      { kind: 'bridge_reply', requestId: 'withdraw', ok: true, result: { detached: true } },
+    ]);
+    expect(mock.tabs.has(tabId)).toBe(true);
+    // Repeating the operation on the still-connected browser emits no unchanged inventory.
+    mock.postedNativeMessages.length = 0;
+    await controller.handleNativeMessage({ kind: 'detach_all', requestId: 'repeat' });
+    expect(inventories()).toEqual([]);
+    closePopup();
   });
 
   it('publishes the cancelled target before storage cleanup and leaves another target attached', async () => {
@@ -894,7 +1036,8 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       sessionLabel: 'par',
     });
 
-    // Verify detach_all runs per-tab detach in parallel and syncs alarm/storage only once.
+    // Verify detach_all runs per-tab detach in parallel and publishes one final inventory.
+    mock.postedNativeMessages.length = 0;
     mock.chrome.storage.session.set.mockClear();
     mock.chrome.alarms.clear.mockClear();
     mock.chrome.debugger.detach.mockClear();
@@ -920,6 +1063,10 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
 
     expect(mock.chrome.storage.session.set).toHaveBeenCalledTimes(1);
     expect(mock.chrome.alarms.clear).toHaveBeenCalledTimes(1);
+    expect(mock.postedNativeMessages.filter(message => (message as { kind?: string }).kind === 'tab_groups'))
+      .toEqual([{ kind: 'tab_groups', groups: [] }]);
+    expect(mock.postedNativeMessages.filter(message => (message as { kind?: string }).kind === 'tab_lifecycle'))
+      .toEqual([51, 52].map(tabId => expect.objectContaining({ event: 'detached', targetId: `tab-${tabId}`, reason: 'user_revoked' })));
   });
 
   it('keys Chrome tab groups by stable sessionId so two independent unlabeled sessions create distinct groups', async () => {

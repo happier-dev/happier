@@ -37,32 +37,41 @@ async function sealedOwnerMetadata() {
         ownerMetadata: current.ownerMetadata.v, randomBytes: tweetnacl.randomBytes });
 }
 
-/** A recipient with a real content key and a binding its own signing key signed. */
-async function createAvailableRecipient(recipientAccountId: string) {
-    const { encodeBase64 } = await import('@/encryption/base64');
-    const { encodeHex } = await import('@/encryption/hex');
-    const { signAccountContentKeyBindingV1 } = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
-    const content = tweetnacl.box.keyPair();
-    const signing = tweetnacl.sign.keyPair();
-    return { content, item: {
-        recipientAccountId, envelopeState: 'missing' as const,
-        contentKey: {
-            status: 'available' as const,
-            accountSigningPublicKey: encodeHex(signing.publicKey),
-            contentPublicKey: encodeBase64(content.publicKey, 'base64'),
-            contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
-                accountSigningSecretKey: signing.secretKey, contentPublicKey: content.publicKey,
-            }), 'base64'),
+const TARGET_HOME_ID = 'srv_envelope_target';
+
+/** An enrolled person: the signed current key the App seals to, and the only one who can open the result. */
+async function createAvailableRecipient(recipientAccountId: string, envelopeState: 'missing' | 'prepared' = 'missing') {
+    const [{ createFirstAccountPqEnrollmentFromRecoverySecretV1 }, { deriveAccountContentRootV2, deriveAccountXWingSeedV1 },
+        { createXWingDraft11Recipient, loadXWingDraft11 }, { openEncryptedDataKeyEnvelopeV1 }, { decodeBase64 }] = await Promise.all([
+        import('@happier-dev/protocol/crypto/accountPqEnrollment'), import('@happier-dev/protocol/crypto/keyDerivation'),
+        import('@happier-dev/protocol/crypto/xWingDraft11'), import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'),
+        import('@/encryption/base64')]);
+    const recoverySecret = tweetnacl.randomBytes(32);
+    const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        homeId: TARGET_HOME_ID, accountId: recipientAccountId, recoverySecret, randomBytes: tweetnacl.randomBytes });
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret)));
+    const kem = await loadXWingDraft11();
+    return {
+        open: (encryptedDataKey: string) => openEncryptedDataKeyEnvelopeV1({
+            envelope: decodeBase64(encryptedDataKey, 'base64'), purpose: 'session', recipient, kem }),
+        item: {
+            recipientAccountId, envelopeState,
+            contentKey: { status: 'unavailable' as const, reason: 'encryption_setup_required' as const },
+            currentRecipient: { recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk, signedXWingRecipient },
         },
-    } };
+    };
 }
 
-async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee' }>) {
+async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee'; identifiedHome?: boolean }>) {
     vi.stubEnv('EXPO_PUBLIC_HAPPY_STORAGE_SCOPE', `envelope-${crypto.randomUUID()}`);
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
-    const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
     const active = await upsertAndActivateServer({ serverUrl: 'https://active.example', name: 'Active' });
-    const target = await upsertServerProfile({ serverUrl: 'https://target.example', name: 'Target' });
+    const { resolveServerProfileScopeId, setServerProfileIdentityForUrl, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+    const unidentified = await upsertServerProfile({ serverUrl: 'https://target.example', name: 'Target' });
+    // Sealing to an enrolled person needs the Home their signed key names.
+    const profile = options?.identifiedHome
+        ? await setServerProfileIdentityForUrl(unidentified.serverUrl, TARGET_HOME_ID) ?? unidentified : unidentified;
+    const target = { ...profile, id: resolveServerProfileScopeId(profile) };
     const { storage } = await import('@/sync/domains/state/storageStore');
     storage.getState().activateProfileScope({ serverId: active.id, accountId: 'active-account' });
     const token = (sub: string) => `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
@@ -86,11 +95,11 @@ async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee' }
         const targetUrl = new URL(String(url));
         if (targetUrl.pathname === '/v1/auth/ping') return new Response('{}');
         // The persisted key binding the Account encryption owner admits material against comes from
-        // the canonical currentness fixture, derived from the same real manager key pair.
+        // the canonical currentness fixture, derived from the credentials this device holds.
         if (targetUrl.pathname === '/v1/account/encryption/currentness' && options?.accountEncryption === 'e2ee') {
-            const { createDataKeyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
-            return Response.json(createDataKeyAccountEncryptionCurrentnessFixture({
-                machineKey: MANAGER_CONTENT_KEYS.secretKey, publicKey: MANAGER_CONTENT_KEYS.publicKey }));
+            const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+            const credentials = await TokenStorage.getCredentialsForServerUrl(targetUrl.origin);
+            return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials!));
         }
         if (targetUrl.pathname === '/v2/sessions/read-batch') {
             const response = await sessionBoundary.handle({ home: targetUrl.origin, method: init?.method ?? 'GET',
@@ -164,7 +173,7 @@ describe('Session envelope exact Account transport', () => {
 
     it.each([
         { payload: { error: 'credential_scope_denied' }, code: 'credential_scope_denied' },
-        { payload: { error: 'credential_scope_denied', details: {} }, code: 'session_data_key_envelope_request_failed' },
+        { payload: { error: 'credential_scope_denied', unknownTransitFact: true }, code: 'session_data_key_envelope_request_failed' },
     ])('preserves only a strict scope refusal: $code', async ({ payload, code }) => {
         const env = await setup();
         const { createSessionDataKeyEnvelopeClient } = await import('./sessionDataKeyEnvelopesApi');
@@ -260,11 +269,10 @@ describe('Session envelope exact Account transport', () => {
     });
 
     it.each(['missing', 'prepared'] as const)('prepares a real E2EE Session for a %s recipient so it opens the exact Session DEK', async (envelopeState) => {
-        const env = await setup({ accountEncryption: 'e2ee' });
+        const env = await setup({ accountEncryption: 'e2ee', identifiedHome: true });
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
-        const { encodeHex } = await import('@/encryption/hex');
         const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
-        const [{ openEncryptedDataKeyEnvelopeV1}, { signAccountContentKeyBindingV1}] = await Promise.all([import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'), import('@happier-dev/protocol/crypto/accountContentKeyBindingV1')]);
+        const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const { prepareSessionDataKeyEnvelopesForScope } = await import('./sessionDataKeyEnvelopesApi');
 
         // The one Session DEK, sealed to the manager exactly as the Home stores it.
@@ -273,21 +281,8 @@ describe('Session envelope exact Account transport', () => {
             sessionDataKey,
             encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'),
         );
-        const recipient = { content: tweetnacl.box.keyPair(), signing: tweetnacl.sign.keyPair() };
-        const contentPublicKey = encodeBase64(recipient.content.publicKey, 'base64');
-        const item = {
-            recipientAccountId: 'recipient-1',
-            envelopeState,
-            contentKey: {
-                status: 'available',
-                accountSigningPublicKey: encodeHex(recipient.signing.publicKey),
-                contentPublicKey,
-                contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: recipient.signing.secretKey,
-                    contentPublicKey: recipient.content.publicKey,
-                }), 'base64'),
-            },
-        };
+        const recipient = await createAvailableRecipient('recipient-1', envelopeState);
+        const { item } = recipient;
 
         const events: string[] = [];
         let uploaded: { recipientAccountId: string; encryptedDataKey: string } | null = null;
@@ -304,7 +299,7 @@ describe('Session envelope exact Account transport', () => {
                 return new Response(JSON.stringify({ session: {
                     id: 'same', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2,
                     encryptionMode: 'e2ee', dataEncryptionKey: callerEnvelope,
-                    metadataLayoutVersion: 1, metadataVersion: 4, metadata: await sealSharedMetadata(sessionDataKey, { v: 1 }),
+                    metadataLayoutVersion: 1, metadataVersion: 4, metadata: await sealSharedMetadata(sessionDataKey, { v: 1, teamShareStatementV1: { v: 1, teamIds: [], accountIds: ['recipient-1'] } }),
                     ownerMetadata: await sealedOwnerMetadata(),
                     agentStateVersion: 5, agentState: null, share: null,
                 } }));
@@ -343,10 +338,7 @@ describe('Session envelope exact Account transport', () => {
         expect(env.request.mock.calls.some(([url]) => url.endsWith('/turns'))).toBe(false);
         // The recipient recovers the exact 32 bytes the manager opened from its own envelope —
         // not a re-keyed value, and not the manager's Account material.
-        const opened = openEncryptedDataKeyEnvelopeV1({
-            envelope: decodeBase64(uploaded!.encryptedDataKey, 'base64'),
-            recipientSecretKeyOrSeed: recipient.content.secretKey,
-        });
+        const opened = recipient.open(uploaded!.encryptedDataKey);
         expect(opened).toEqual(sessionDataKey);
         expect(opened?.byteLength).toBe(32);
         // Nobody else can open it, including the manager whose envelope supplied the key.
@@ -406,10 +398,54 @@ describe('Session envelope exact Account transport', () => {
         expect(patches).toEqual([]);
     });
 
-    it('moves a layout-0 Session to layout 1 once through the tuple owner, then shares the proven key', async () => {
+    it.each([
+        ['a private Session', undefined, []],
+        ['a Session shared with one person', { v: 1, teamIds: [], accountIds: ['chosen'] }, ['chosen']],
+    ])('gives the key of %s only to the people it names', async (_case, teamShareStatementV1, expected) => {
+        const env = await setup({ accountEncryption: 'e2ee', identifiedHome: true });
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { prepareSessionDataKeyEnvelopesForScope } = await import('./sessionDataKeyEnvelopesApi');
+        const sessionDataKey = new Uint8Array(32).fill(23);
+        const session = {
+            id: 'same', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2, encryptionMode: 'e2ee',
+            dataEncryptionKey: encryptDataKeyForRecipientV0(sessionDataKey, encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64')),
+            metadataLayoutVersion: 1, metadataVersion: 4, ownerMetadata: await sealedOwnerMetadata(),
+            metadata: await sealSharedMetadata(sessionDataKey, { v: 1, ...(teamShareStatementV1 ? { teamShareStatementV1 } : {}) }),
+            agentStateVersion: 5, agentState: null, share: null,
+        };
+        const listed = await Promise.all([createAvailableRecipient('chosen'), createAvailableRecipient('not-chosen')]);
+        const sealedTo: string[] = [];
+        env.request.mockImplementation(async (url, init) => {
+            const path = new URL(url).pathname;
+            if (path.includes('/account/encryption')) return Response.json({ mode: 'e2ee', version: 1,
+                signingKeyFingerprint: 'signing-current', contentKeyFingerprint: 'content-current', updatedAt: 1,
+                recipientEnvelopeReadiness: { status: 'available' } });
+            if (path === '/v2/sessions/same') return Response.json({ session });
+            if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
+            if (path.endsWith('/data-key/envelopes') && init?.method === 'PATCH') {
+                const { entries } = JSON.parse(String(init.body)) as { entries: Array<{ recipientAccountId: string }> };
+                sealedTo.push(...entries.map(entry => entry.recipientAccountId));
+                return Response.json({ appliedCount: entries.length });
+            }
+            if (path.endsWith('/data-key/envelopes')) {
+                const items = listed.map(({ item }) => item).filter(item => !sealedTo.includes(item.recipientAccountId));
+                return Response.json({ status: 'required', items, nextCursor: null,
+                    summary: { prepared: sealedTo.length, pending: items.length, invalid: 0, recipientKeyUnavailable: 0 } });
+            }
+            throw new Error(`Unexpected request ${path}`);
+        });
+        await expect(prepareSessionDataKeyEnvelopesForScope({
+            scope: { serverId: env.target.id, accountId: 'target-account' },
+            sessionId: 'same', availability: 'available', isCurrent: () => true,
+        })).resolves.toMatchObject({ status: 'incomplete', preparedCount: expected.length });
+        expect(sealedTo).toEqual(expected);
+    });
+
+    it('keeps a listed person waiting for a layout-0 Session until the owner chooses them, then shares the proven key', async () => {
         // The app entry registers this runtime; the tuple owner under it stays real.
         await import('@/sync/syncEngine');
-        const env = await setup({ accountEncryption: 'e2ee' });
+        const env = await setup({ accountEncryption: 'e2ee', identifiedHome: true });
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
         const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
         const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
@@ -427,7 +463,6 @@ describe('Session envelope exact Account transport', () => {
         };
         const writes: string[] = [];
         let uploaded: string | null = null;
-        let pages = 0;
         env.request.mockImplementation(async (url, init) => {
             const path = new URL(url).pathname;
             const method = init?.method ?? 'GET';
@@ -437,6 +472,13 @@ describe('Session envelope exact Account transport', () => {
                 signingKeyFingerprint: 'signing-current', contentKeyFingerprint: 'content-current', updatedAt: 1,
                 recipientEnvelopeReadiness: { status: 'available' } });
             if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (path === '/v2/sessions/same' && method === 'PATCH' && row.metadataLayoutVersion === 1) {
+                writes.push('statement');
+                const body = JSON.parse(String(init?.body)) as { sharedMetadata: { ciphertext: string } };
+                row = { ...row, metadataVersion: 6, metadata: body.sharedMetadata.ciphertext };
+                return Response.json({ success: true, metadataLayoutVersion: 1,
+                    sharedMetadata: { version: 6 }, agentState: { version: 6 } });
+            }
             if (path === '/v2/sessions/same' && method === 'PATCH') {
                 writes.push('layout');
                 const body = JSON.parse(String(init?.body)) as { target: { metadataLayoutVersion: number;
@@ -454,22 +496,26 @@ describe('Session envelope exact Account transport', () => {
                 return Response.json({ appliedCount: 1 });
             }
             if (path.endsWith('/data-key/envelopes')) {
-                pages += 1;
                 return Response.json({ status: 'required',
-                    summary: { prepared: pages === 1 ? 0 : 1, pending: pages === 1 ? 1 : 0, invalid: 0, recipientKeyUnavailable: 0 },
-                    items: pages === 1 ? [recipient.item] : [], nextCursor: null });
+                    summary: { prepared: uploaded ? 1 : 0, pending: uploaded ? 0 : 1, invalid: 0, recipientKeyUnavailable: 0 },
+                    items: uploaded ? [] : [recipient.item], nextCursor: null });
             }
             throw new Error(`Unexpected request ${method} ${path}`);
         });
-        await expect(prepareSessionDataKeyEnvelopesForScope({
+        const options = {
             scope: { serverId: env.target.id, accountId: 'target-account' },
-            sessionId: 'same', availability: 'available', isCurrent: () => true,
-        })).resolves.toMatchObject({ status: 'complete', preparedCount: 1 });
-        // One layout move, before the key is sealed to anyone.
-        expect(writes).toEqual(['layout', 'envelope']);
-        expect(openEncryptedDataKeyEnvelopeV1({
-            envelope: decodeBase64(uploaded!, 'base64'), recipientSecretKeyOrSeed: recipient.content.secretKey,
-        })).toEqual(sessionDataKey);
+            sessionId: 'same', availability: 'available' as const, isCurrent: () => true,
+        };
+        await expect(prepareSessionDataKeyEnvelopesForScope(options)).resolves.toMatchObject({ status: 'incomplete', preparedCount: 0 });
+        expect(writes).toEqual(['layout']);
+        await expect(prepareSessionDataKeyEnvelopesForScope({ ...options, reprepareRecipientAccountId: 'recipient-1' }))
+            .resolves.toMatchObject({ status: 'complete', preparedCount: 1 });
+        // The Session names the person before the key is sealed to them.
+        expect(writes).toEqual(['layout', 'statement', 'envelope']);
+        const { AES256Encryption } = await import('@/sync/encryption/encryptor');
+        const shared = (await new AES256Encryption(sessionDataKey).decrypt([decodeBase64(String(row.metadata), 'base64')]))[0];
+        expect(shared).toMatchObject({ teamShareStatementV1: { v: 1, teamIds: [], accountIds: ['recipient-1'] } });
+        expect(recipient.open(uploaded!)).toEqual(sessionDataKey);
     }, 180_000);
 
     it.each(['missing', 'legacy'] as const)('keeps %s standalone-key custody unavailable without turns or recipient discovery', async custody => {

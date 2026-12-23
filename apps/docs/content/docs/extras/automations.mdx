@@ -98,18 +98,23 @@ short sets can use segments. The choices come from the selected Agent and model.
 
 ### Test a Workflow and inspect its steps (development source)
 
-Choose **Test draft** from the editor menu to run your current edits. Review
-the inputs and target before starting. The results appear in the editor and
-your changes stay unsaved. Choose **Test run** to run the saved version
-instead. Both tests can run real Actions.
+Choose **Test run** to run the Workflow as it is on the page, including edits
+you haven't saved. Review the inputs and target before starting. The results
+appear in the editor, and nothing is saved. A test can run real Actions.
 
 Open a step in the Workflow editor to see its **Step I/O**. In **Input**, use
 **Schema** to see how values are defined. Use **Values** to inspect data from
 an earlier step in the Run you selected. In **Output**, use **Result** to
 configure the step's reply. For an Agent step, the reply summary in **Step**
-and **Settings** opens the same editor. **Last run** shows the recorded output
-for the selected occurrence. If the step ran in a loop, select the item you
-want to inspect.
+and **Settings** opens the same editor. For a JSON reply, choose **Edit as
+JSON Schema**. Apply writes the valid schema into your draft. **Last run**
+shows the recorded output for the selected occurrence. If the step ran in a
+loop, select the item you want to inspect.
+
+In **Input → Values**, Event fields show values captured for the selected Run.
+
+In **Input**, search matches field and step names. In **Values**, it also
+matches the displayed contents of a value.
 
 For a saved Workflow, use **Pin output** to reuse a recorded result on this
 device. A pin is marked **Pinned mock**. When you choose **Test step**, pins
@@ -117,8 +122,8 @@ supply earlier values for the test. The step under test can still run
 Actions. Choose **Unpin** to return to the recorded result. Normal Runs use
 their own results.
 
-Choose **Use as workflow report…** in **Output**, then select the result or
-field to report. After a successful Run, open its **Report** to see the chosen
+Choose **Use as workflow report…** in **Output**. If Output has a **Result**
+tab, open it first. Then select the result or field to report. After a successful Run, open its **Report** to see the chosen
 value. A structured report offers **Fields** and **Raw JSON**, and you can
 copy the report from the Run.
 
@@ -127,6 +132,11 @@ Current 0.3 development source converts them to saved-step Workflows through the
 trigger reader, with the retained encrypted case requiring your review below.
 Current clients use the V3 Automation transport; this data compatibility does
 not require a V2 route.
+
+In current 0.3 development source, an older encrypted Workflow Run can stay
+queued while the Account or selected Machine prepares its encryption keys.
+Open that Run to see what it is waiting for. It can start when its writer is
+ready, and **Cancel** remains available while it waits.
 
 In current 0.3 development source, an older encrypted Workflow attached to an
 encrypted Session on a now-plain Account pauses as **Needs your review** in
@@ -190,10 +200,11 @@ the enrollment package from the pilot operator. The app asks you to accept
 the Happier Cloud Terms before it relays the request.
 
 Your app authorizes the exact Run and seals the launch material for the private
-Broker. The Broker holds the funding permit, starts the machine and handles
-cleanup. If the Broker refuses the request, the Workflow keeps that refusal.
-Turn off or remove the schedule from the installed app to withdraw its
-authorization.
+Broker. Your Home reserves Sandbox credits before the Broker starts the machine.
+If the Wallet cannot cover the hold, the Run fails before a machine starts. You
+can suspend the sandbox with **Stop** in Managed Machines. The Broker confirms
+cleanup when the allocation expires. Turn off or remove the schedule from the
+installed app to withdraw its authorization.
 
 ### Run a workflow once from a session
 
@@ -218,11 +229,11 @@ use the normal Workflow Actions after Send; editing operates on the saved
 revision, not your local unsaved draft. Starting the Workflow is a separate
 explicit Run action.
 
-### Try a saved workflow in place
+### Try a workflow in place
 
-In current 0.3 development source, **Test run** runs the saved version for real
-after you review its inputs and target. It does not save or run your unsaved
-edits, and keeps the editor open. Step cards show the latest recorded occurrence's
+In current 0.3 development source, **Test run** runs the Workflow on the page
+for real after you review its inputs and target. It includes your unsaved
+edits, saves nothing, and keeps the editor open. Step cards show the latest recorded occurrence's
 status, output preview, and elapsed interval from creation to last update,
 including admission and waiting. This is not execution-only time. Open the step's
 details to review the full retained result or respond when the run needs you.
@@ -302,12 +313,20 @@ when calling another Workflow.
 In 0.3 development, use a connection’s **+** on the Canvas to add a **Group**.
 Add your work inside it, then use **+** on the Group’s **Always** branch for
 cleanup that should run when the Group finishes.
+In **Input**, results from the Group body can say **Might not have run**.
+When you use one, **Settings** warns that the handler can run before the
+result exists.
 
 In 0.3 development builds, add **Check first** from the Workflow step menu.
 It inserts a **Code** step and a condition that either finishes quietly or
 continues to an Agent. Replace the sample Code with your check. Return
 `outcome: "no_work"` when there is nothing to act on, or
 `outcome: "continue"` to take the Agent branch.
+
+In History, a quiet check shows the observed Agent turn count when the Run
+record covers the whole attempt. A check that finishes before starting an
+Agent shows **0 agent turns**. The count is left out if the Run resumes
+without the earlier turn observations.
 
 Check first uses the check's returned `fingerprint` to skip automatic runs when
 nothing has changed. Return this as text that changes whenever the work changes;
@@ -320,8 +339,19 @@ Open the Code step to see where it runs and to set its time limit. Code runs on
 the selected Machine or uses compute on a managed Sandbox. Use **Test step**
 to inspect its result. When you pin an earlier step's output, it is available
 as a mock for tests on this device.
+
+In 0.3 development builds, when a Code step’s tool call asks for approval, time
+spent waiting for your answer does not count toward the step’s time limit. After
+approval, it continues with the remaining time. Stopping the Run still cancels
+the step.
+
 In 0.3 development builds, agents can use the current UI commands to pin or
 unpin the output shown in the open editor.
+
+In Event-triggered runs, a Code step can read its selected Event inputs from
+`trigger.values`. Each entry contains the qualified Event, the field path and
+the accepted value. `trigger.event`, `trigger.path` and `trigger.value` still
+describe the first accepted Event field.
 
 For classification or routing in 0.3 development builds, open an Agent step’s
 **Output** tab and choose its **Decision mode**. Use **Yes/no** for a boolean,
@@ -528,6 +558,11 @@ Run title and authored step number are available, the chip reads
 replacing its visible messages; an unavailable number is not guessed from event order.
 Public snapshot transcripts do not consult private Account Run content.
 
+In a text-returning Agent step’s **Settings**, choose **Notify me** to insert a
+notification directly after that step. It uses the Agent’s text as the message
+and starts with **Only if the agent reported something**. You can edit or remove
+the inserted step in the workflow.
+
 **Only if the agent reported something** is part of a **Notify me** step's
 **Only run when** in its **Step options**, not a separate setting. It reads the
 step's condition: it is on whenever that condition requires an earlier Agent step
@@ -588,6 +623,10 @@ commands, enter the command arguments, choose the schedule, and save. Opening
 setup runs no command and starts no Agent. The saved job uses the ordinary
 Workflow trigger and Action approval path; changing its command or target does
 not inherit approval for the previous exact operation.
+
+Environment managers can use a peer schedule's menu to turn it off or remove
+that schedule from the exact Environment. Other triggers and existing opt-ins
+keep their settings. The schedule's author can still open and edit its Workflow.
 
 For a repository Environment with a linked runtime target, the same section
 offers **Deploy on push or merge**. Configure the repository event and optional
@@ -685,9 +724,9 @@ grant.
 A schedule can run once at a date and time, repeat at an interval, or use a
 cron expression. For an interval, choose **Every…** and enter a number of
 minutes, hours, or days. Cron has presets for the common cases
-(**Every hour**, **Daily midnight**). Cron
-schedules run against a timezone you set, so a "daily at midnight" workflow
-means midnight where you are rather than wherever the machine thinks it is.
+(**Every hour**, **Daily midnight**). Use **Time zone** to set the clock for a
+cron schedule. A daily midnight workflow then follows that clock, even when
+its machine is in a different time zone.
 
 In unreleased 0.3 development source, a one-time schedule saves one absolute
 instant. Choose a date and time, or enter a relative delay such as **in 20 min**;
@@ -700,6 +739,11 @@ not run that missed occurrence later; schedule another time or use **Run now**.
 If processing was delayed and later reconnects have erased the Machine's
 presence at the scheduled time, the occurrence is also marked **Missed**, with
 a reason explaining that the due-time presence is unavailable.
+
+In the 0.3 development source, Cloud Learning checks the Account’s plan when
+each occurrence is admitted. If the plan no longer includes Cloud Learning,
+Run history records that occurrence as **Skipped**. A later occurrence can run
+when the Account has an eligible plan again.
 
 ### Plugin events
 
@@ -723,6 +767,23 @@ supplies them. These arrays contain label names and GitHub logins. To match
 an issue that carries `agent-ok`, use **Contains** on `/issue/labels`. To react
 specifically to the addition of `agent-ok`, choose **GitHub issue labeled**
 and match `/label` to `agent-ok`.
+
+In unreleased 0.3, a pull request Workflow Run waits for an editor to approve
+its exact head commit when the author is external or unknown, the head comes
+from a fork, or a GitHub check event lacks author information. A later head
+needs its own approval. Happier prepares its checkout at the approved commit
+and refuses the checkout if that commit is unavailable. A custom Workflow
+can declare the `expectedHeadSha` input to use the approved commit in its
+steps. Steps that fetch the pull request themselves choose what to fetch.
+If the event has no recorded head commit, trigger the Workflow again from a
+pull request lifecycle event.
+
+Approve or stop the waiting Run before changing Account encryption mode. After
+approving, wait for the Run to start before retrying the encryption change.
+
+Pull request triggers currently use a saved Workflow or a built-in definition.
+Repository-defined Workflows are unavailable for these triggers. Future support
+for repository definitions must load them from the pull request's base revision.
 
 In current 0.3 development source, choose **Plugin event** under a trigger's
 **When**, then **Set up event**. Search by the event's name or exact event ID;
@@ -761,8 +822,10 @@ the Workflow workspace. Review **Runs on**, the trigger and the steps before sav
 If you edit the filter, choose **Test filter with this event** to check it
 against the exact retained observation. This preview starts no Run.
 After the first save, choose **History** next to the saved Event trigger in Sentence
-view to open that specific trigger’s History. To enable the disabled trigger,
-confirm **Turn on** in the editor and save the change.
+view to open that specific trigger’s History. For Folder Watch, turn the trigger
+on and confirm the change when you save. Changing the directory of an active
+watch also requires confirmation. For other retained Events, confirm **Turn on**
+in the editor and save the change.
 An Agent connected to the app can also open the selected Event’s editable draft
 using its [current Window command](/plugins/api/actions-tools-commands#host-actions-that-run-in-a-connected-app).
 If the draft cannot open, choose **Retry** to reopen the same Event or
@@ -822,8 +885,11 @@ section. The **Summarize an arrived file** starter watches the selected folder. 
 already there establish the starting point. While the watch is active, a new
 file or an editor save that replaces an existing file can start the Workflow
 once the file settles. An in-place edit to the same file does not start it.
-If the Machine missed part of the watch, check the trigger's **History** for an
-observation gap. When Folder Watch is paused, choose **Open observing Machine**
+Files added while the observing daemon is stopped do not create Events. On the
+next start, Folder Watch compares the directory once with its retained checkpoint.
+If it finds newly arrived files, the trigger’s **History** retains a dated
+observation gap, including after later arrivals and restarts. An unchanged
+restart and files present before the watch began add no gap. When Folder Watch is paused, choose **Open observing Machine**
 from the warning to inspect the Machine that watches the folder.
 
 #### MCP events in 0.3 development source
@@ -841,7 +907,10 @@ retained history cannot be recovered.
 If the Event offers **Deliver through Home webhook**, a Home with public
 HTTPS can receive signed deliveries while the Machine is offline. When
 History shows a subscription expiry warning, bring the declaring Machine
-online so it can renew with its local credential.
+online so it can renew with its local credential. In 0.3 development
+source, History also shows a provider-reported webhook history gap or an
+ended subscription. Deliveries from before the provider’s replay window
+remain unavailable.
 
 #### Database sampling events in 0.3 development source
 
@@ -1077,6 +1146,11 @@ The Workflows page lists your Workflows as a **Table** or as **Cards**. The
 sidebar beside it and the phone page list them as rows. **Runs** lists every Run
 you started, grouped by date, project or Workflow.
 
+A Run's history keeps the values its steps used as well as their results,
+including the values in a database filter. Everyone who can open the Run can
+read them: you, and for a Run visible to a Team, its members who have access to
+the Workflow.
+
 To schedule a Product Analytics or saved SQL Data View on Happier Cloud, open
 the installed app and use the private broker enrollment package from your
 operator. Approve access to the saved query and, for SQL, enroll a read-only
@@ -1171,11 +1245,16 @@ choose **Debug in editor**. This works for private and Team Runs. The editor
 opens Step I/O for that step and shows the Run on the canvas. For a repeated
 step, choose the loop item you want to inspect. Output, its pin, **Test step**, and
 **Re-run from here** use the selected item when you are debugging that step.
+Output shows the selected attempt's number and its recorded failure reason.
+If the current prompt or Code step has changed, Step I/O shows **Edited since
+the run**.
 
 Fix the step and choose **Re-run from here**. The new Run uses your current
 draft, including unsaved edits, or the newer saved revision of the same
 Workflow. It starts at the selected occurrence with the source Run's inputs
-and workspace. Reused prerequisites carry their original results forward.
+and workspace. The new Run says **Replayed**; choose it to open the source Run.
+The Map marks visible completed prerequisites as **Reused**. It does not show
+reused loop items until the new Run has an item row to select.
 The selected step and subsequent work can have real effects. The editor
 shows access or revision refusals. A change to a prerequisite can stop the
 new Run. The source Run stays in history.
@@ -1352,6 +1431,9 @@ applies. To fit the 256 KiB prepared-input bound, Happier drops the oldest turns
 and marks the context as truncated, but never truncates the goal. If that is
 still too large, the step fails before sending input. A context binding requires
 an originating Session.
+
+A native Agent step can also exceed the Agent Run instruction limit after
+preparation. Happier reports that the input is too large before the Agent starts.
 
 Parallel groups and item loops may include `maxConcurrent` as a positive integer.
 Omitting it means the Workflow adds no concurrency cap; the selected Session,
@@ -1601,11 +1683,15 @@ run the imported definition.
 
 Both YAML and JSON use the same strict document wrapper with
 `kind: "happier.workflow"` and `version: 1`; the nested definition has its own
-`version: 1`. For example, this portable definition contains one Wait-for-you step:
+`version: 1`. The wrapper carries the Workflow's title and description when
+present. You can also import older files that omit them. This portable
+definition contains one Wait-for-you step:
 
 ```yaml
 kind: happier.workflow
 version: 1
+title: Review before continuing
+description: Pause here for a person to check the work.
 definition:
   version: 1
   defaults: {}
@@ -1664,6 +1750,17 @@ Deleting or disabling a Workflow stops future admission; a Run admitted
 before that change keeps its frozen recipe and assignments and continues
 through the normal Run lifecycle.
 
+## Automations on Roles and presets
+
+In 0.3 development, a [Role](/agents/roles#automations-on-a-role) or
+[Session preset](/agents/profiles) can give new Sessions repeatable work, such
+as a review after every turn. A trigger shared by the Role and preset attaches
+once. Open **Session Info** and choose **Automations** to see what attached.
+
+A start on a Restricted Machine that would attach an Automation is refused
+before it creates a Session. Choose another Machine or use a setup without
+Automations.
+
 ## Related
 
 - [Start a Workflow from CI](/extras/workflows-ci) — run a repository definition through authenticated Actions.
@@ -1672,3 +1769,11 @@ through the normal Run lifecycle.
 - [Feature flags](/extras/feature-flags) — the `workflows` gate and its released compatibility alias.
 - [Webhook ingress](/plugins/guides/webhooks) — declaring the events a workflow can bind to.
 - [CLI](/apps/cli)
+
+
+An `exists` condition is false when its referenced step was skipped or never ran.
+This applies to all Workflows, including cleanup in **Always at end**. The
+**Work a labelled queue** starter first checks whether it acquired the Task
+claim, then checks whether it opened a pull request. After a work failure or
+Cancel following the claim, it releases that exact claim; without a claim,
+it makes no settlement request.

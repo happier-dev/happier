@@ -411,6 +411,7 @@ function ListingContent(
     case 'promptBundle':
     case 'role':
     case 'launchProfile':
+    case 'crew':
     case 'board':
     case 'widget':
     case 'approvalProfile':

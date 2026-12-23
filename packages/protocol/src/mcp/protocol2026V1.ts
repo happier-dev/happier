@@ -374,6 +374,7 @@ export const McpEventsSubscribeResultSchema = z.object({
 export type McpEventsSubscribeResult = z.infer<typeof McpEventsSubscribeResultSchema>;
 
 export const SEP3415_MCP_EVENTS_PLUGIN_ID_V1 = 'happier.mcp.events' as const;
+export const MCP_WEBHOOK_REMOVAL_UNCONFIRMED = 'mcp_webhook_removal_unconfirmed';
 export const SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 = 'sep3415-standard-webhook' as const;
 export const SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1 = 'receive-sep3415-webhook' as const;
 export const Sep3415ManagedWebhookSourceInstanceIdV1Schema = z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u));

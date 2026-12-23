@@ -9,6 +9,7 @@ export const MANAGED_GITHUB_APP_ACTION_SPECS: PreNormalizedActionSpec[] = lazyAc
     const metadata: Readonly<Record<ManagedGitHubAppActionIdV1, Readonly<{
       title: string;
       description: string;
+      personDescription?: string;
       safety: 'safe' | 'danger';
       sideEffectClass: 'read' | 'danger';
       cliPath: readonly string[];
@@ -16,6 +17,7 @@ export const MANAGED_GITHUB_APP_ACTION_SPECS: PreNormalizedActionSpec[] = lazyAc
       'identity.githubApps.list': {
         title: 'List managed GitHub Apps',
         description: 'List the managed GitHub App registrations visible to one Home or Team owner.',
+        personDescription: 'See GitHub Apps registered for the selected Home or Team.',
         safety: 'safe',
         sideEffectClass: 'read',
         cliPath: ['identity', 'github-apps', 'list'],
@@ -23,6 +25,7 @@ export const MANAGED_GITHUB_APP_ACTION_SPECS: PreNormalizedActionSpec[] = lazyAc
       'identity.githubApps.cloneSources.list': {
         title: 'List GitHub App clone sources',
         description: 'List App installations and repositories available for the requester to clone.',
+        personDescription: 'See GitHub App installations and repositories you can clone.',
         safety: 'safe',
         sideEffectClass: 'read',
         cliPath: ['identity', 'github-apps', 'clone-sources', 'list'],
@@ -100,7 +103,7 @@ export const MANAGED_GITHUB_APP_ACTION_SPECS: PreNormalizedActionSpec[] = lazyAc
       sideEffectClass: row.sideEffectClass,
       inputSchema: MANAGED_GITHUB_APP_ACTION_INPUT_SCHEMAS_V1[id],
       outputSchema: MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1[id],
-      inputHints: { fields: [] },
+      inputHints: { description: row.personDescription, fields: [] },
       // Registration and installation state belong to one exact Home. The
       // selector is required so credential lookup cannot borrow the device's
       // ambient active Home for a managed-identity secret owner.

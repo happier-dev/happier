@@ -29,7 +29,10 @@ vi.mock('@/sync/http/client', () => ({
     async () =>
       new Response(
         JSON.stringify({
-          error: 'public_preview_admission_denied',
+          error:
+            fetchBoundary.reasonCode === 'public_preview_disabled'
+              ? 'public_preview_denied'
+              : 'public_preview_admission_denied',
           reasonCode: fetchBoundary.reasonCode,
         }),
         { status: 403, headers: { 'content-type': 'application/json' } },
@@ -78,8 +81,19 @@ describe('LocalServicePreviewLanding', () => {
     },
   );
 
+  it('says a Home that no longer shares previews publicly is the reason, not an expired link', async () => {
+    const screen = await renderLanding('public_preview_disabled');
+    const text = screen.getTextContent();
+    expect(text).toContain('localServices.publicPreview.landing.publicSharingOff');
+    expect(text).not.toContain('localServices.publicPreview.landing.ended');
+    expect(text).toContain('localServices.publicPreview.landing.openHappier');
+    // The page could not show its preview: it draws the failed scene, never the crossed-out cloud that reads as offline.
+    expect(screen.findAllHostsByTestId('scene-planet').length).toBeGreaterThan(0);
+  });
+
   it('retries an unreachable preview with the shared Retry', async () => {
     const screen = await renderLanding('preview_unreachable');
     expect(screen.getTextContent()).toContain('common.retry');
+    expect(screen.findAllHostsByTestId('scene-planet').length).toBeGreaterThan(0);
   });
 });

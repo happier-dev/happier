@@ -1,6 +1,7 @@
 import { createConnectedAccountEstablishedRuntimeDispatcher, createConnectedAccountEstablishedRuntimeOwner,
     createConnectedAccountPurposeMaterializer, type ConnectedAccountEstablishedRuntimeRegistry,
     type ConnectedAccountPurposeMaterializationInput, type QualifiedConnectedAccountEstablishedRuntimeOwner } from '@happier-dev/cli-common/connectedAccounts';
+import type { QualifiedConnectedAccountQuotaObservation } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ConnectedAccountPortableReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { resolvePluginUiAccountConnectedAccountRegistration } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { createPluginSurfaceAccountNetworkServices } from '@/components/plugins/surfaces/pluginSurfaceAccountNetworkServices';
@@ -20,7 +21,7 @@ export function createUiConnectedAccountEstablishedMaterializer(input: Readonly<
     persistence: ReturnType<typeof createUiConnectedAccountCredentialPersistence>;
     configuration: OwnerPorts['configuration'];
     configurationOwner: NonNullable<OwnerPorts['configurationOwner']>;
-}>): Pick<UiConnectedAccountAuthenticationRuntime, 'materialize' | 'readConfiguredEndpoints' | 'testConnection' | 'prepareScopeChange'> {
+}>): Pick<UiConnectedAccountAuthenticationRuntime, 'materialize' | 'readConfiguredEndpoints' | 'testConnection' | 'prepareScopeChange' | 'observeQuota'> {
     const { registration } = input.selected;
     const lifetime = registration.accountLifetime;
     const version = registration.pluginVersion;
@@ -42,10 +43,10 @@ export function createUiConnectedAccountEstablishedMaterializer(input: Readonly<
     const dispatcher = createConnectedAccountEstablishedRuntimeDispatcher();
     const createOwner = (registerRawForRedaction?: (value: string) => void) => {
         // Per-invocation redaction custody never becomes retained registration state.
-        const registry: ConnectedAccountEstablishedRuntimeRegistry = {
+        const registry: ConnectedAccountEstablishedRuntimeRegistry<QualifiedConnectedAccountQuotaObservation> = {
             connectedAccountContributions: { describe: ref => sameService(ref) ? contribution : null },
             async resolveConnectedAccountRuntime(ref) {
-                return sameService(ref) ? { ...contribution, runtime: {} } : null;
+                return sameService(ref) ? { ...contribution, runtime: { quota: input.selected.runtime.quota } } : null;
             },
             connectedAccountRuntimeInvoker: { async invokeEstablished(invocation) {
                 dispatcher.assertEstablishedTarget(invocation);
@@ -100,6 +101,9 @@ export function createUiConnectedAccountEstablishedMaterializer(input: Readonly<
         });
     };
     return {
+        observeQuota(request) {
+            return createOwner().invokeWithReceipt({ ...request, operation: { kind: 'quota' } });
+        },
         prepareScopeChange(request, signal) {
             return createOwner().prepareScopeChange(request, signal);
         },

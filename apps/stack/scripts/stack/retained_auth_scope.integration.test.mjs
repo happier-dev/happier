@@ -59,6 +59,9 @@ async function createScopeFixture(t) {
   // must select its retained home; the controller CLI cannot perform this login.
   const targetBin = join(fixture.monoRoot, 'apps/stack/bin/hstack.mjs');
   await mkdir(dirname(targetBin), { recursive: true });
+  const sourceLoader = join(fixture.monoRoot, 'packages/cli-common/registerSourceRuntime.mjs');
+  await mkdir(dirname(sourceLoader), { recursive: true });
+  await writeFile(sourceLoader, '');
   await writeFile(targetBin, `import {mkdirSync,writeFileSync} from 'node:fs'; import {join,dirname} from 'node:path';
     const file=join(process.env.HAPPIER_HOME_DIR,'servers',process.env.HAPPIER_ACTIVE_SERVER_ID,'access.key');
     mkdirSync(dirname(file),{recursive:true}); writeFileSync(file,JSON.stringify({token:process.env.HSTACK_TEST_FRESH_AUTH}));`);
@@ -71,6 +74,62 @@ async function createScopeFixture(t) {
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1',
   } });
   return { ...fixture, target, paths, fresh, revoked, authPath, descriptor, features, url, env };
+}
+
+const sourceAuthCases = [
+  { name: 'default login on the controller', identity: 'default', command: 'stack', bootstrap: false },
+  { name: 'named identity login on its daemon host', identity: 'fixture-named', command: 'stack', bootstrap: false },
+  { name: 'named identity root login on its daemon host', identity: 'fixture-named', command: 'root', bootstrap: false },
+  { name: 'named identity bootstrap without starting the default daemon', identity: 'fixture-named', command: 'stack', bootstrap: true },
+];
+for (const { name, identity, command, bootstrap } of sourceAuthCases) {
+  test(`source target auth runs ${name}`, { skip: process.platform === 'win32' }, async (t) => {
+    const fixture = await createScopeFixture(t);
+    const statePath = join(fixture.storageDir, fixture.stackName, 'stack.runtime.json');
+    const state = JSON.parse(await readFile(statePath, 'utf8'));
+    state.runtimeMode = 'source';
+    state.remoteTargets[fixture.target.name].runtimeMode = 'source';
+    await writeFile(statePath, JSON.stringify(state));
+
+    const localRoot = fixture.path('controller-stack');
+    const invocationPath = fixture.path('auth-process.json');
+    const bootstrapPath = fixture.path('bootstrap-process.json');
+    await mkdir(join(localRoot, 'scripts'), { recursive: true });
+    await writeFile(join(localRoot, 'scripts/auth.mjs'), `import {writeFileSync} from 'node:fs';
+      writeFileSync(${JSON.stringify(invocationPath)}, JSON.stringify({ host: 'controller', argv: process.argv.slice(2) }));`);
+    await writeFile(join(localRoot, 'scripts/stack.mjs'), `import {writeFileSync} from 'node:fs';
+      writeFileSync(${JSON.stringify(bootstrapPath)}, JSON.stringify(process.argv.slice(2)));`);
+    const targetLauncher = writeFakeBin({ root: fixture.root, name: 'pnpm', content: `#!/usr/bin/env node
+      const { writeFileSync } = require('node:fs');
+      const args = process.argv.slice(2);
+      if (process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1' || process.cwd() !== ${JSON.stringify(fixture.monoRoot)} ||
+          JSON.stringify(args.slice(0, 5)) !== JSON.stringify(['--filter', '@happier-dev/stack', 'run', 'stack', 'auth'])) {
+        process.exit(1);
+      }
+      writeFileSync(${JSON.stringify(invocationPath)}, JSON.stringify({ host: 'daemon', argv: args.slice(5) }));` });
+    const args = ['login', '--no-open', `--identity=${identity}`, ...(bootstrap ? ['--start-if-needed'] : [])];
+    const entry = command === 'root'
+      ? [join(stackDir, 'bin/hstack.mjs'), 'auth', ...args]
+      : ['--input-type=module', '-e', `
+        import { cmdAuth } from ${JSON.stringify(new URL('./delegated_script_commands.mjs', import.meta.url).href)};
+        await cmdAuth({ rootDir: ${JSON.stringify(localRoot)}, stackName: ${JSON.stringify(fixture.stackName)},
+          args: ${JSON.stringify(args)} });
+      `];
+    const env = buildStackHarnessEnv({ baseEnv: fixture.env, binDirs: [targetLauncher.binDir],
+      extraEnv: { HAPPIER_STACK_STACK: fixture.stackName } });
+    const result = await runNodeCapture(entry, { cwd: stackDir, env });
+    const invocation = JSON.parse(await readFile(invocationPath, 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return 'null';
+      throw error;
+    }));
+    assert.equal(invocation?.host, identity === 'default' ? 'controller' : 'daemon', 'sign-in uses its placed credential home');
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(invocation.argv.slice(-3), ['login', '--no-open', `--identity=${identity}`]);
+    if (bootstrap) {
+      const bootstrapArgs = JSON.parse(await readFile(bootstrapPath, 'utf8'));
+      assert.ok(bootstrapArgs.includes('--no-daemon'), 'named bootstrap leaves the stopped default daemon alone');
+    }
+  });
 }
 
 for (const configured of [true, false]) {
@@ -196,6 +255,11 @@ test('retained bootstrap reaches real guided recovery through the controller-sta
     // The remote process models the native runner that startup provisioned.
     // Its real scoped process bindings attest the published connection. All
     // Stack dispatch, endpoint ownership and guided-login decisions run real code.
+    const sourceRuntime = new URL('../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href;
+    await writeFile(join(f.monoRoot, 'packages/cli-common/registerSourceRuntime.mjs'), `
+      await import(${JSON.stringify(sourceRuntime)});
+      process.env.NODE_OPTIONS = ${JSON.stringify(`--import=${sourceRuntime}`)};
+    `);
     await writeFile(join(f.monoRoot, 'apps/stack/bin/hstack.mjs'), `
       import { readFile } from 'node:fs/promises';
       import { recordStackRuntimeStart } from ${JSON.stringify(new URL('../utils/stack/runtime_state.mjs', import.meta.url).href)};

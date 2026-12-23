@@ -1,6 +1,7 @@
 import { DEFAULT_HAPPIER_CLOUD_SERVER_URL } from '../../happierCloud.js';
+import { FIRST_PARTY_INSTALL_HOME_ENV_KEY } from '../../firstPartyRuntime/installLayoutContract.js';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
-import { resolveRemoteInstalledFirstPartyBinaryPath } from './remoteFirstPartyInstallPath.js';
+import { resolveRemoteFirstPartyInstallHomeFromBinaryPath, resolveRemoteInstalledFirstPartyBinaryPath } from './remoteFirstPartyInstallPath.js';
 import { normalizePublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
@@ -59,16 +60,39 @@ export function buildDedicatedDaemonAccountCommand(): string {
     fi`,
     'install -d -o happier -g happier -m 0700 "$happier_home" "$happier_home/.happier"',
     `install -d -o happier -g happier -m 0755 ${DEDICATED_DAEMON_INSTALL_HOME}`,
+    // Minimal Linux cloud images (e.g. Ubuntu 24.04 cloudimg) omit libatomic1, which the
+    // bundled CLI binary requires during unprivileged promotion as happier. Install it once
+    // on the bootstrap root principal when absent so promotion and later runs succeed.
+    'if ! { PATH="$PATH:/usr/sbin:/sbin" command -v ldconfig >/dev/null 2>&1 && PATH="$PATH:/usr/sbin:/sbin" ldconfig -p 2>/dev/null | grep -Fq "libatomic.so.1"; }; then '
+      + 'if command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libatomic1 >/dev/null; '
+      + 'elif command -v dnf >/dev/null 2>&1; then dnf install -y -q libatomic >/dev/null; '
+      + 'elif command -v yum >/dev/null 2>&1; then yum install -y -q libatomic >/dev/null; '
+      + 'elif command -v apk >/dev/null 2>&1; then apk add --no-cache libatomic >/dev/null; '
+      + 'fi; fi',
   ].join('; '))}`;
 }
 
 /** Binary path, literal argv and ring scope are independent of guest transport. */
-export function buildRemoteHappierInvocationCommand(params: Readonly<{ binaryPath: string; args: readonly string[]; channel?: string }>): string {
+export function buildRemoteHappierInvocationCommand(params: Readonly<{
+  binaryPath: string;
+  args: readonly string[];
+  channel?: string;
+  firstPartyInstallHome?: string;
+}>): string {
   const argvCommand = [quoteRemotePathWithHomeExpansion(params.binaryPath), ...params.args.map(safeBashSingleQuote)].join(' ');
+  const envAssignments: string[] = [];
+  const installHome = params.firstPartyInstallHome?.trim() || resolveRemoteFirstPartyInstallHomeFromBinaryPath(params.binaryPath);
+  if (installHome) {
+    envAssignments.push(`${FIRST_PARTY_INSTALL_HOME_ENV_KEY}=${quoteRemotePathWithHomeExpansion(installHome)}`);
+  }
   const ring = normalizePublicReleaseRingLabel(params.channel);
-  return ring && ring !== 'stable'
-    ? `HAPPIER_PUBLIC_RELEASE_CHANNEL=${safeBashSingleQuote(ring)} HAPPIER_RELEASE_RING=${safeBashSingleQuote(ring)} ${argvCommand}`
-    : argvCommand;
+  if (ring && ring !== 'stable') {
+    envAssignments.push(
+      `HAPPIER_PUBLIC_RELEASE_CHANNEL=${safeBashSingleQuote(ring)}`,
+      `HAPPIER_RELEASE_RING=${safeBashSingleQuote(ring)}`,
+    );
+  }
+  return envAssignments.length > 0 ? `${envAssignments.join(' ')} ${argvCommand}` : argvCommand;
 }
 
 /** The private interpreter may load CLI startup code while running as root.
@@ -186,11 +210,16 @@ export function buildRemoteBootstrapCommand(params: Readonly<{
       ...params, enrollmentIdentity: undefined, daemonServiceMode: 'user', remoteHomeDir: DEDICATED_DAEMON_INSTALL_HOME,
     }));
   }
-  const happier = quoteRemotePathWithHomeExpansion(params.installedBinaryPath ?? resolveRemoteInstalledFirstPartyBinaryPath({
+  const rawBinaryPath = params.installedBinaryPath ?? resolveRemoteInstalledFirstPartyBinaryPath({
     componentId: 'happier-cli',
     channel: params.channel,
     remoteHomeDir: params.remoteHomeDir,
-  }));
+  });
+  const happier = quoteRemotePathWithHomeExpansion(rawBinaryPath);
+  const installHome = resolveRemoteFirstPartyInstallHomeFromBinaryPath(rawBinaryPath);
+  const installHomeEnv = installHome ? `${FIRST_PARTY_INSTALL_HOME_ENV_KEY}=${quoteRemotePathWithHomeExpansion(installHome)}` : '';
+  const withInstallHome = (command: string): string => (installHomeEnv ? `${installHomeEnv} ${command}` : command);
+  const withSudoInstallHome = (command: string): string => (installHomeEnv ? `env ${installHomeEnv} ${command}` : command);
 
   const useCloudId = shouldUseCloudProfileId(params);
   const relayArgs = buildRelayArgs(params);
@@ -202,31 +231,31 @@ export function buildRemoteBootstrapCommand(params: Readonly<{
   }
   if (params.label === 'server.configure') {
     if (useCloudId) {
-      return `${happier} server use cloud --json`;
+      return withInstallHome(`${happier} server use cloud --json`);
     }
-    return `${happier} server set ${relayArgs} --json`;
+    return withInstallHome(`${happier} server set ${relayArgs} --json`);
   }
   if (params.label === 'auth.status') {
-    return `${happier} auth status --json`;
+    return withInstallHome(`${happier} auth status --json`);
   }
   if (params.label === 'daemon.status') {
-    return `${happier} daemon status --json`;
+    return withInstallHome(`${happier} daemon status --json`);
   }
   if (params.label === 'daemon.service.list') {
-    return `${happier} service list --json`;
+    return withInstallHome(`${happier} service list --json`);
   }
   if (params.label === 'daemon.service.install') {
-    const daemonServiceEnv = buildDaemonServiceEnv(params);
+    const daemonServiceEnv = withInstallHome(buildDaemonServiceEnv(params));
     if (params.daemonServiceMode === 'system') {
       return `env ${daemonServiceEnv} sudo -E ${happier} service install --mode=system --system-user "$(id -un)"${serviceWaitArgs} --json`;
     }
     return `${daemonServiceEnv} ${happier} service install --mode=user${serviceWaitArgs} --json`;
   }
   if (params.label === 'daemon.service.uninstallAll') {
-    return `${happier} service uninstall --all --yes --json`;
+    return withInstallHome(`${happier} service uninstall --all --yes --json`);
   }
   if (params.label === 'daemon.service.start') {
-    const daemonServiceEnv = buildDaemonServiceEnv(params);
+    const daemonServiceEnv = withInstallHome(buildDaemonServiceEnv(params));
     if (params.daemonServiceMode === 'system') {
       return `env ${daemonServiceEnv} sudo -E ${happier} service start --mode=system${serviceWaitArgs} --json`;
     }
@@ -234,15 +263,15 @@ export function buildRemoteBootstrapCommand(params: Readonly<{
   }
   if (params.label === 'daemon.service.stop') {
     if (params.daemonServiceMode === 'system') {
-      return `sudo -E ${happier} service stop --mode=system --json`;
+      return withSudoInstallHome(`sudo -E ${happier} service stop --mode=system --json`);
     }
-    return `${happier} service stop --mode=user --json`;
+    return withInstallHome(`${happier} service stop --mode=user --json`);
   }
   if (params.label === 'daemon.service.restart') {
     if (params.daemonServiceMode === 'system') {
-      return `sudo -E ${happier} service restart --mode=system --json`;
+      return withSudoInstallHome(`sudo -E ${happier} service restart --mode=system --json`);
     }
-    return `${happier} service restart --mode=user --json`;
+    return withInstallHome(`${happier} service restart --mode=user --json`);
   }
   if (params.label === 'relay.host.uninstall') {
     const relayRuntimeMode = params.data?.relayRuntimeMode === 'system' ? 'system' : 'user';

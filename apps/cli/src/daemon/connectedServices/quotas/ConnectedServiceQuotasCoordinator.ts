@@ -5,7 +5,8 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import { normalizeAcquiredProviderAccountUsageSnapshot, type AcquiredProviderAccountUsageSnapshot } from '../accountUsage/acquiredSnapshot';
 import { createHash } from 'node:crypto';
 import { setTimeout, clearTimeout } from 'node:timers';
-import { buildProviderAccountUsageIdentityFromQualifiedAccount } from '../accountUsage/qualifiedAccountIdentity';
+import { buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+export { buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { isProviderAccountUsageOwnershipRefusalCode, isProviderAccountUsageSourceLinkFailureCode, createProviderAccountUsageDaySummaryAdmission, persistProviderAccountUsageWithDaySummaries } from '../accountUsage/persistence';
 import type { UsageDaySummaryMaintenance } from '../accountUsage/persistence';
@@ -23,7 +24,7 @@ import { mapWithConcurrency } from '../../../utils/async/mapWithConcurrency';
 import { matchesCurrentQuotaObservationCredential } from './proof/quotaProbeFreshProof';
 import { invokeQuota } from './invokeQuota';
 import type { SingleFlightLoopSchedule } from '@/daemon/lifecycle/singleFlightIntervalLoop';
-import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
+import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { buildRecoveryCreditConsumeIdempotencyKey } from '@happier-dev/protocol/connect/recoveryCreditConsumeIdempotencyKey';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServiceIdSchema, readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -32,10 +33,10 @@ import { readConnectedServiceQuotaMeterExhaustion } from '@happier-dev/protocol/
 import { compareConnectedServiceQuotaObservationRecency, isConnectedServiceQuotaObservationAtOrBeforeNow, isConnectedServiceQuotaObservationFresh, wasConnectedServiceQuotaObserved } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { mergeProviderAccountSubscription } from '@happier-dev/protocol/connect/accountSubscription';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4, openQualifiedConnectedAccountQuotaResponseV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { readConnectedAccountUsageConsentPoolMembers } from '@happier-dev/protocol/connect/connectedAccountUsageReads';
 import { isProviderAccountUsageIdentityMatch, projectProviderAccountUsageSnapshotToConnectedServiceQuotaSnapshotV1, sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
 import { createProviderAccountUsageRecoveryReader, openProviderAccountUsageRecordV4 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import type { BuiltInLegacyConnectedAccountOperation, ConnectedAccountServiceKey, ConnectedServiceAuthGroupMemberStateV1, ConnectedServiceCredentialHealthV1, ConnectedServiceId, ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1, ConnectedServiceQuotaSnapshotV1, ConnectedServiceUsageSourceV1, ConnectedServiceLimitCategoryV1, PluginConnectedAccountDescriptorContributionV2, ProviderAccountUsageRecordKeyV1, ProviderAccountUsageQuotaScopeV1, ProviderAccountUsageSnapshotV1, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountRef, QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol';
-import type { ConnectedAccountRuntimeEstablishedResult } from '@/plugins/runtime/connectedAccounts/runtimeInvoker';
 import {
   type KeyedBackoffTracker,
 } from '@/api/connection/scheduling';
@@ -226,8 +227,6 @@ function canReuseScheduledQuotaObservation(input: Readonly<{
   return isConnectedServiceQuotaObservationFresh({ ...time, maxAgeMs: input.staleAfterMs });
 }
 
-type PluginConnectedAccountQuotaSnapshot = NonNullable<ConnectedAccountRuntimeEstablishedResult<Readonly<{ kind: 'quota' }>>>;
-
 type PendingQuotaConsentRead<T> = Readonly<{ signal?: AbortSignal; result: Promise<T> }>;
 type QuotaPoolMembership = ReadonlySet<string>;
 type QualifiedQuotaConsentFacts = {
@@ -343,96 +342,6 @@ function sameGroupSwitchTarget(
     && left.serviceId === right.serviceId
     && left.groupId === right.groupId
     && left.activeProfileId === right.activeProfileId;
-}
-
-export function buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota(
-  input: Readonly<{
-    profile: QualifiedConnectedAccountProfileV4;
-    quota: PluginConnectedAccountQuotaSnapshot;
-    staleAfterMs: number;
-    usageIdentity?: PluginConnectedAccountDescriptorContributionV2['usageIdentity'];
-  }>,
-): ProviderAccountUsageSnapshotV1 {
-  const identity = buildProviderAccountUsageIdentityFromQualifiedAccount({
-    ref: input.profile.ref, providerIdentity: input.profile.providerIdentity,
-    usageIdentity: input.usageIdentity, providerOrganizationId: input.quota.providerOrganizationId,
-  });
-  const observedAtMs = Math.trunc(input.quota.observedAtMs);
-  const meters = input.quota.limits.map((limit) => {
-    const used =
-      typeof limit.used === 'number' && Number.isFinite(limit.used)
-        ? limit.used
-        : null;
-    const remaining =
-      typeof limit.remaining === 'number'
-      && Number.isFinite(limit.remaining)
-        ? limit.remaining
-        : null;
-    const total = typeof limit.limit === 'number' && Number.isFinite(limit.limit)
-      ? limit.limit
-      : used !== null && remaining !== null ? used + remaining : null;
-    const hasPositiveTotal =
-      total !== null && Number.isFinite(total) && total > 0;
-    const usedPct = typeof limit.utilizationPct === 'number' && Number.isFinite(limit.utilizationPct)
-      ? Math.min(100, Math.max(0, limit.utilizationPct))
-      : hasPositiveTotal && used !== null ? Math.min(100, Math.max(0, (used / total) * 100)) : null;
-    const remainingPct = typeof limit.remainingPct === 'number' && Number.isFinite(limit.remainingPct)
-      ? Math.min(100, Math.max(0, limit.remainingPct))
-      : hasPositiveTotal && remaining !== null ? Math.min(100, Math.max(0, (remaining / total) * 100)) : null;
-    const resetsAt =
-      typeof limit.resetsAtMs === 'number'
-      && Number.isInteger(limit.resetsAtMs)
-      && limit.resetsAtMs >= 0
-        ? limit.resetsAtMs
-        : null;
-    const meter = {
-      meterId: limit.id,
-      label: limit.label ?? limit.id,
-      used,
-      limit: total,
-      remaining,
-      remainingPct,
-      usedPct,
-      resetAtMs: resetsAt,
-      resetSource: resetsAt === null ? 'unknown' as const : 'provider' as const,
-      providerLimitId: limit.providerLimitId ?? limit.id,
-      ...(limit.windowDurationMs === undefined ? {} : { windowDurationMs: limit.windowDurationMs }),
-      ...(limit.modelId === undefined ? {} : { modelId: limit.modelId }),
-      ...(limit.modelFamilies?.length ? { modelFamilies: [...limit.modelFamilies] } : {}),
-      unit: limit.unit ?? 'unknown' as const,
-      utilizationPct: usedPct,
-      resetsAt,
-      status: limit.status ?? (used !== null || remaining !== null || usedPct !== null || remainingPct !== null
-        ? 'ok' as const : 'unavailable' as const),
-      source: 'provider_api' as const,
-      scope: limit.scope ?? 'unknown' as const,
-      limitScope: limit.limitScope ?? 'account' as const,
-      confidence: limit.confidence ?? 'exact' as const,
-      details: {
-        ...limit.details,
-        providerLimitId: limit.providerLimitId ?? limit.id,
-        remainingPct,
-      },
-    };
-    const isExhausted = readConnectedServiceQuotaMeterExhaustion({ ...meter, isExhausted: limit.isExhausted });
-    return { ...meter, ...(isExhausted === undefined ? {} : { isExhausted }) };
-  });
-  return ProviderAccountUsageSnapshotV1Schema.parse({
-    v: 1,
-    ...identity,
-    observedAtMs,
-    fetchedAtMs: observedAtMs,
-    staleAfterMs: Math.max(1, Math.trunc(input.staleAfterMs)),
-    source: 'providerHttp',
-    confidence: 'confirmed',
-    state: meters.length > 0 ? 'loaded_data' : 'loaded_empty',
-    accountLabel: input.profile.displayName ?? null,
-    ...(input.quota.planLabel === undefined ? {} : { planLabel: input.quota.planLabel }),
-    ...(input.quota.subscription ? { subscription: input.quota.subscription } : {}),
-    ...(input.quota.recoveryCredits ? { recoveryCredits: input.quota.recoveryCredits } : {}),
-    ...(input.quota.recoveryCreditDetails ? { recoveryCreditDetails: input.quota.recoveryCreditDetails } : {}),
-    meters,
-  });
 }
 
 type ConnectedServicesBindingsV1Like = Readonly<{
@@ -3854,9 +3763,7 @@ export class ConnectedServiceQuotasCoordinator {
       const read = facts.pendingMembership && facts.pendingMembership.signal === signal ? facts.pendingMembership : {
         signal,
         result: runtime.listGroups({ service: profile.ref.service, signal }).then(groups =>
-          new Set(groups.flatMap(group => group.members.flatMap(member =>
-            member.enabled && isOwnedQualifiedConnectedAccountGroupMemberV4(member) ? [member.connectedAccountId] : [],
-          ))),
+          new Set(groups.flatMap(group => readConnectedAccountUsageConsentPoolMembers(group.members))),
         ).catch(() => {
           signal?.throwIfAborted();
           logger.infoFile('[ConnectedServices] Pool membership unavailable; keeping the last known members', { serviceId: serviceKey });

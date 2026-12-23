@@ -1,10 +1,12 @@
 import { vercelRoleSchema, type VercelRoleInput } from './selection.js';
 import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs, DeploymentTargetRoleResultV1ProtocolSchema as output,
-  PluginError, type DeploymentTargetDeployInputV1, type DeploymentTargetObserveInputV1, type DeploymentTargetCancelInputV1, type DeploymentTargetRollbackInputV1, type DeploymentTargetTeardownInputV1, type DeploymentTargetRoleResultV1,
+  DeploymentTargetFindPreviewResultV1ProtocolSchema as findPreviewOutput,
+  PluginError, type DeploymentTargetDeployInputV1, type DeploymentTargetFindPreviewInputV1, type DeploymentTargetFindPreviewResultV1,
+  type DeploymentTargetObserveInputV1, type DeploymentTargetCancelInputV1, type DeploymentTargetRollbackInputV1, type DeploymentTargetTeardownInputV1, type DeploymentTargetRoleResultV1,
   type DeploymentTargetRoleFailureV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { cancelVercelDeployment, deployVercelCommit, observeVercelDeployment,
+import { cancelVercelDeployment, deployVercelCommit, findVercelPreviewDeployment, observeVercelDeployment,
   vercelAccountIo as context, type VercelAccountIo } from './operations.js';
 import { changeVercelTraffic, observeVercelTraffic } from './traffic.js';
 import { observeVercelTeardown, teardownVercelProject } from './teardown.js';
@@ -13,7 +15,7 @@ const common = { execution: { target: 'account', account: { artifactId: 'account
   scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
   hostAccess: ['vercel-api', 'deploy.manage'], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],
   resultSchema: output.jsonSchema } as const;
-function result(outcome: DeploymentTargetRoleResultV1 | DeploymentTargetRoleFailureV1) {
+function result<T extends DeploymentTargetRoleResultV1 | DeploymentTargetFindPreviewResultV1>(outcome: T | DeploymentTargetRoleFailureV1): T {
   if ('code' in outcome) throw withActionFailureDiagnostic(new PluginError({ code: outcome.code, retryable: outcome.retryable, details: { phase: outcome.phase },
     failureCause: projectActionFailureCauseV1(outcome, `deployment.vercel.${outcome.phase}`) }),
     { phase: `deployment.vercel.${outcome.phase}`, causeKind: 'native_failure', error: outcome });
@@ -48,6 +50,11 @@ export const lifecycleActions = {
           selection.credentialPrincipal.kind === 'account' && selection.credentialPrincipal.target.kind === 'hosted'
             ? { hosted: true } : undefined));
     } },
+  'find-preview': { ...common, title: 'Find a matching Vercel preview deployment', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+    inputSchema: vercelRoleSchema(inputs.findPreview.jsonSchema),
+    resultSchema: findPreviewOutput.jsonSchema,
+    run: async (input: JsonValue, ctx: VercelAccountIo) =>
+      result(await findVercelPreviewDeployment(input as unknown as DeploymentTargetFindPreviewInputV1, context(ctx))) },
   promote: { ...common, title: 'Promote the selected Vercel deployment', dangerLevel: 'writesRemote', readOnly: false,
     confirmation: { title: 'Send production traffic to this Vercel deployment?' }, inputSchema: vercelRoleSchema(inputs.promote.jsonSchema),
     run: async (input: JsonValue, ctx: PluginAccountActionContext) => result(await changeVercelTraffic(input as unknown as VercelRoleInput<DeploymentTargetRollbackInputV1>, 'promote', context(ctx))) },
@@ -60,5 +67,5 @@ export const lifecycleActions = {
   cancel: { ...common, title: 'Cancel the selected Vercel deployment', dangerLevel: 'writesRemote', readOnly: false,
     confirmation: { title: 'Cancel this Vercel deployment?' },
     inputSchema: vercelRoleSchema(inputs.cancel.jsonSchema),
-    run: async (input: JsonValue, ctx: PluginAccountActionContext) => result(await cancelVercelDeployment(input as unknown as DeploymentTargetCancelInputV1, context(ctx))) },
+    run: async (input: JsonValue, ctx: VercelAccountIo) => result(await cancelVercelDeployment(input as unknown as DeploymentTargetCancelInputV1, context(ctx))) },
 } as const;

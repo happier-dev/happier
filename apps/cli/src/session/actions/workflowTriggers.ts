@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createAccountHealthCheckSourceReaderV1, createAccountHealthCheckSourceSnapshotReaderV1,
+  createAccountSavedCheckPresenceReaderV1, createAccountSavedEnvironmentHealthCheckDefinitionsReaderV1,
   createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import type { WorkflowTriggerActionsDependencies } from '@happier-dev/protocol';
 import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -43,7 +44,7 @@ function createCliTriggerRequesterCustody(params: Readonly<{
     code: 'requester_custody_unavailable',
     failureCause: projectActionFailureCauseV1({ code: cause }, 'workflow.trigger.add', { allowUnknownErrorCode: true }) }); };
   return {
-    retain: async ({ scopeId, machineId, automationId }, { signal } = {}) => {
+    retain: async ({ scopeId, machineId, automationId, machineInstallationId }, { signal } = {}) => {
       const serverUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
       const observed = await runWithServerHttpBaseUrl(serverUrl,
         () => readPublishedMachineRowWithLegacyOwnerProof(machineId, credentials, { signal, includeAccessClass: true }));
@@ -55,7 +56,8 @@ function createCliTriggerRequesterCustody(params: Readonly<{
       if (custodyAccess === 'local') return;
       if (custodyAccess === 'unavailable') return unavailable('admission_unavailable');
       const { installationId, installationPublicKey } = observed?.row ?? {};
-      if (!accountId || !custodian || !installationId || !installationPublicKey || observed?.row.id !== machineId) {
+      if (!accountId || !custodian || !installationId || !installationPublicKey || observed?.row.id !== machineId
+        || (machineInstallationId !== undefined && machineInstallationId !== installationId)) {
         return unavailable('admission_unavailable');
       }
       if (!hasStoredSessionCredentialProvenance(credentials)) return refuse('requester_account_material_unavailable');
@@ -71,7 +73,7 @@ function createCliTriggerRequesterCustody(params: Readonly<{
           randomBytes: getRandomBytes, request: { kind: 'requester_session_bootstrap_v1', scope: 'workflow_trigger',
             input: { executionTarget: { serverId, machineId }, scopeId,
               ...(automationId ? { automationId } : {}), operation },
-            requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeRequesterCredentials(credentials) } } });
+            requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await encodeRequesterCredentials(credentials) } } });
         const result = await callExactMachineRpc({ credentials, serverUrl, machineId, method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY,
           request, requireCurrentMachine: true, requiredMachineKind: 'persistent', timeoutMs: null,
           waitForResultOnCancel: true, signal: requestSignal });
@@ -118,16 +120,34 @@ export function createCliHealthCheckSourceReader(params: Readonly<{
   });
 }
 
-/** The existing automation assembly borrows the complete typed source projection. */
-export function createCliHealthCheckSourceSnapshotReader(params: Readonly<{
+export function readCliSavedCheckPresence(params: Readonly<{
   credentials: StoredCredentials; serverHttpBaseUrl: string; signal?: AbortSignal;
 }>) {
-  return createAccountHealthCheckSourceSnapshotReaderV1({
+  return createAccountSavedCheckPresenceReaderV1({
+    automations: { listDetails: input => runWithServerHttpBaseUrl(params.serverHttpBaseUrl,
+      () => listAutomationDefinitionDetails({ token: params.credentials.token, ...input, signal: params.signal })) },
+    resolveEncryption: createCliAutomationEncryptionResolver(params),
+  })(params.signal);
+}
+
+/** The existing automation assembly borrows the complete typed source projection. */
+function cliHealthCheckSourceReaderParams(params: Readonly<{
+  credentials: StoredCredentials; serverHttpBaseUrl: string; signal?: AbortSignal;
+}>): Parameters<typeof createAccountHealthCheckSourceSnapshotReaderV1>[0] {
+  return {
     automations: { listDetails: input => runWithServerHttpBaseUrl(params.serverHttpBaseUrl,
       () => listAutomationDefinitionDetails({ token: params.credentials.token, ...input,
         ...(params.signal ? { signal: params.signal } : {}) })) },
     resolveEncryption: createCliAutomationEncryptionResolver(params),
-  });
+  };
+}
+
+export function createCliHealthCheckSourceSnapshotReader(params: Parameters<typeof cliHealthCheckSourceReaderParams>[0]) {
+  return createAccountHealthCheckSourceSnapshotReaderV1(cliHealthCheckSourceReaderParams(params));
+}
+
+export function createCliSavedEnvironmentHealthCheckDefinitionsReader(params: Parameters<typeof cliHealthCheckSourceReaderParams>[0]) {
+  return createAccountSavedEnvironmentHealthCheckDefinitionsReaderV1(cliHealthCheckSourceReaderParams(params));
 }
 
 /** CLI adapts canonical Account currentness/crypto and Automation transport, not trigger semantics. */
@@ -160,11 +180,11 @@ export function createCliWorkflowTriggerActions(params: Readonly<{
     ...(workflowRequesterCustody ? { workflowRequesterCustody } : {}),
     automations: {
       list: (input) => onServer(() => listAutomationDefinitions({ token, ...input })),
-      listDetails: (input) => onServer(() => listAutomationDefinitionDetails({ token, ...input })),
+      listDetails: (input) => onServer(() => listAutomationDefinitionDetails({ token, ...input, hostedWorkflowSite: true })),
       readTriggerEventDeclarations: (input) => onServer(() => readAutomationTriggerEventDeclarations({ token, input })),
-      get: (automationId) => onServer(() => getAutomationDefinition({ token, automationId })),
-      create: (input) => onServer(() => createAutomationDefinition({ token, input })),
-      reconcile: (automationId, input) => onServer(() => reconcileAutomationDefinition({ token, automationId, input })),
+      get: (automationId) => onServer(() => getAutomationDefinition({ token, automationId, hostedWorkflowSite: true })),
+      create: (input) => onServer(() => createAutomationDefinition({ token, input, hostedWorkflowSite: true })),
+      reconcile: (automationId, input) => onServer(() => reconcileAutomationDefinition({ token, automationId, input, hostedWorkflowSite: true })),
       delete: (automationId) => onServer(() => deleteAutomationDefinition({ token, automationId })),
       runNow: (automationId, options, caller) => onServer(() => runAutomationNowReceipt({ token, automationId, ...options,
         ...(caller?.externalActionExecutionAuthorization ? { authorization: caller.externalActionExecutionAuthorization } : {}),

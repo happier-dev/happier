@@ -173,6 +173,60 @@ it('waits for the existing online feature refresh before the one-shot Workflow r
 });
 
 
+it('republishes Agent install facts once on the connect edge after a detect settled while offline', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'bootstrap-install-facts-'));
+  const connect = vi.fn<ApiMachineClient['connect']>(() => {});
+  let rpcDeps: Parameters<ApiMachineClient['setRPCHandlers']>[1];
+  let inventoryPublications = 0;
+  // The Machine transport is the boundary; the bootstrap's connect-edge publisher stays real.
+  const apiMachine = { ...createApiMachineTransportFixture(),
+    setRPCHandlers: (_handlers: unknown, deps: Parameters<ApiMachineClient['setRPCHandlers']>[1]) => { rpcDeps = deps; return {}; },
+    registerLiveStreamRelayRoutes: () => {}, connect,
+    updateDaemonState: async () => {},
+    updateMachineMetadata: async (_handler: unknown, options?: Readonly<{ agentInventoryObservation?: unknown }>) => {
+      if (options?.agentInventoryObservation) inventoryPublications++;
+      return 'published';
+    },
+    emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {},
+    sendMachineLiveStreamRelayEnvelope: () => {},
+    getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
+  } as unknown as ApiMachineClient;
+  const machine: Machine = { id: 'install-facts-machine', encryptionMode: 'plain', metadata: null,
+    metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+  let bootstrap: Awaited<ReturnType<typeof bootstrapMachineSyncRuntime>> | undefined;
+  try {
+    bootstrap = await bootstrapMachineSyncRuntime({
+      cliVersion: 'test', machineId: machine.id, machine, preferredHost: 'host.local',
+      happyHomeDir: root, happyLibDir: root, filesystemAccessPolicy: { kind: 'osUser' },
+      takeoverRequested: false, isShuttingDown: () => false,
+      createConnectedApiMachine: () => apiMachine, attachTransferRuntimeStatePublisher: async () => {},
+      startAutomationWorkerForMachine: () => null, startMemoryWorkerForMachine: async () => null,
+      startVoiceInferenceWorkerForMachine: async () => null,
+      spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+      spawnSessionForInternalResume: async () => ({ type: 'success', sessionId: 'unused' }),
+      stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => false,
+      loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown: () => {},
+      directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
+      connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null,
+    });
+    const onConnect = connect.mock.calls[0]?.[0]?.onConnect;
+    if (!onConnect) throw new Error('Machine connect edge unavailable');
+    await onConnect();
+    expect(inventoryPublications).toBe(1);
+    await onConnect();
+    expect(inventoryPublications).toBe(1);
+    // A detect observed install facts while the Machine socket was down.
+    rpcDeps?.onAgentInventoryPublicationDeferred?.();
+    await onConnect();
+    expect(inventoryPublications).toBe(2);
+    await onConnect();
+    expect(inventoryPublications).toBe(2);
+  } finally {
+    if (bootstrap) await retireMachineSyncRuntimeAttempt(bootstrap);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('applies Agent Account settings after startup and reconnect, and retires its watches with the Machine attempt', async () => {
   const root = await mkdtemp(join(tmpdir(), 'bootstrap-account-settings-'));
   const native = join(root, 'native');

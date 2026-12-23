@@ -54,6 +54,7 @@ type ReviewNewRoundDialogProps = CustomModalInjectedProps &
     ready?: boolean;
     loading?: boolean;
     reason?: string | null;
+    reasonCode?: string;
     onFresh?: () => void;
     onRetry?: () => void;
     /** The reviewers being retried (they didn't finish), by the page's names: the dialog says only they run again. */
@@ -158,6 +159,7 @@ export function ReviewNewRoundDialog(
       {props.loading && props.reviewers.length === 0 ? <SurfaceStateCard kind="loading" title={t('common.loading')} /> : null}
       {/* Why the round can't start yet, and its one way forward, on one line above the rows it is about. */}
       {props.reason ? <SurfaceStateCard testID="review-new-round:unavailable" kind="unavailable" size="line" title={props.reason}
+        diagnosticCode={props.reasonCode}
         {...(props.onRetry ? { action: { label: t('common.retry'), testID: 'review-new-round:retry', onPress: props.onRetry } } : {})} /> : null}
       <ItemGroup header="none" testID="review-new-round:reviewers">
         {props.reviewers.map((reviewer) => (

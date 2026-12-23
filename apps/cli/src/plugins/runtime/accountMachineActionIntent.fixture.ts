@@ -10,7 +10,15 @@ const protocol = defineContributionProtocol({ id: 'account-machine-read', versio
 } });
 const plugin = definePlugin({ id: 'acme.account-admitted', version: '1.0.0',
     contributionPoints: { sources: defineContributionPoint([protocol]) },
-    actions: { source: { title: 'Read admitted Machine source', surfaces: ['ui'], placementBindings: [],
+    actions: { diagnostics: { title: 'Read source admission diagnostic', surfaces: ['ui'], placementBindings: [],
+        execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+        inputSchema: input, resultSchema: result, dangerLevel: 'safe', run: async (input, context): Promise<{ key: string; machine: true }> => {
+            const observation = context.services.targetedContributions.observeForSelf(plugin.contributionPoints.sources, { onInvalidated() {} });
+            try {
+                const current = await observation.readCurrent({ signal: context.signal });
+                return { key: current.unavailablePlugins?.find(source => source.pluginId === input.key)?.code ?? 'missing', machine: true as const };
+            } finally { observation.dispose(); }
+        } }, source: { title: 'Read admitted Machine source', surfaces: ['ui'], placementBindings: [],
         execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
         inputSchema: input, dangerLevel: 'safe', run: async (input, context): Promise<{ key: string; machine: true }> => {
             const observation = context.services.targetedContributions.observeForSelf(plugin.contributionPoints.sources,

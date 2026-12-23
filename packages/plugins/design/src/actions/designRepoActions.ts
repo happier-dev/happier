@@ -3,24 +3,27 @@ import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { z } from 'zod/v4';
 
-import { createDesignImageAsset, DesignPickedImageV1Schema } from '../artifacts/designMediaImport.js';
+import { createDesignImageAsset, decodeDesignImageAsset, DesignPickedImageV1Schema, DesignUploadedImageV1Schema } from '../artifacts/designMediaImport.js';
+import { designPackageAssetIdFromSha256 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { designActionJsonSchema, designArtifactRef, DesignPickedFileSourceV1Schema, openDesignWorkContent } from './designActions.js';
 import {
-    decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
+    decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoAddImageInputSchema, DesignRepoAddImageResultSchema,
+    DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
     DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema, DesignRepoMarkupConfirmationSchema,
+    DesignRepoFrameEditInputSchema, DesignRepoFrameEditResultSchema,
     DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
     encodeDesignRepoActionMediaForEnvelope,
 } from './designRepoContracts.js';
 import {
-    admitDesignRepoCheckout, copyDesignWorkToRepo, listDesignRepoWorks, openDesignRepoWork, readDesignRepoAssetChunk, saveDesignRepoWork,
+    addDesignRepoMedia, admitDesignRepoCheckout, copyDesignWorkToRepo, editDesignRepoFrame, listDesignRepoWorks, openDesignRepoWork, readDesignRepoAssetChunk, saveDesignRepoWork,
 } from './designRepoWork.js';
 import { designCheckoutAccess } from './designSourceActions.js';
 
 export { admitDesignRepoCheckout } from './designRepoWork.js';
 
-function daemonAction<Input extends z.core.$ZodType>(title: string, access: 'read' | 'write', input: Input,
+function daemonAction<Input extends z.core.$ZodType>(title: PluginActionDeclaration['title'], access: 'read' | 'write', input: Input,
     output: z.core.$ZodType, run: (input: z.output<Input>, context: PluginInvocationContext) => Promise<JsonValue>,
     operation?: PluginActionDeclaration['operation']) {
     return {
@@ -39,12 +42,14 @@ const repoWorkInput = { ref: DesignRepoRefSchema, work: DesignWorkV1Schema, medi
 const readInput = z.strictObject({ ref: DesignRepoRefSchema, includeAssets: DesignRepoAssetDemandSchema.optional(),
     includeAssetMimes: z.literal(true).optional(),
     repoSaveBasis: DesignRepoSaveBasisSchema.optional(), verifyAllObserved: z.boolean().optional(),
-    assetChunk: DesignRepoAssetChunkRequestSchema.optional() });
+    assetChunk: DesignRepoAssetChunkRequestSchema.optional(), assetTransferClose: z.string().min(1).optional() });
 const repoSaveFields = { ...repoWorkInput, before: DesignWorkV1Schema, title: z.string().optional(), repoSaveBasis: DesignRepoSaveBasisSchema,
     confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional() };
 const saveInput = z.union([
     z.strictObject(repoSaveFields),
-    z.strictObject({ ...repoSaveFields, source: DesignPickedFileSourceV1Schema, pickedImage: DesignPickedImageV1Schema }),
+    DesignRepoAddImageInputSchema,
+    DesignRepoFrameEditInputSchema.extend({ image: DesignUploadedImageV1Schema.optional() }),
+    DesignRepoFrameEditInputSchema.extend({ source: DesignPickedFileSourceV1Schema, pickedImage: DesignPickedImageV1Schema }),
 ]);
 const copyInput = z.union([
     z.strictObject({ ref: DesignRepoRefSchema, source: designArtifactRef, title: z.string().optional() }),
@@ -58,33 +63,60 @@ function decodeMedia(input: z.infer<typeof DesignRepoActionMediaSchema>) {
 
 export const designRepoActions = {
     [DESIGN_ACTION_IDS.repoRead]: { ...daemonAction('Read Design from checkout', 'read', readInput,
-        z.union([DesignRepoReadResultSchema, DesignRepoAssetChunkResultSchema]),
-        async ({ ref, assetChunk, ...options }, context) => {
-            const checkout = await admitDesignRepoCheckout(context, ref, 'read');
-            if (assetChunk) {
-                return readDesignRepoAssetChunk(checkout, ref, assetChunk);
+        z.union([DesignRepoReadResultSchema, DesignRepoAssetChunkResultSchema, z.strictObject({ closed: z.literal(true) })]),
+        async ({ ref, assetChunk, assetTransferClose, ...options }, context): Promise<JsonValue> => {
+            if (assetTransferClose) {
+                await context.services.worktreeEnvironment?.closeTransfer?.({ id: assetTransferClose });
+                return { closed: true };
             }
-            const { media, designSystemRef, ...opened } = await openDesignRepoWork(checkout, ref, options);
+            if (assetChunk) {
+                return readDesignRepoAssetChunk(context, assetChunk);
+            }
+            const checkout = await admitDesignRepoCheckout(context, ref, 'read');
+            const { media, designSystemRef, mediaTransferPaths, ...opened } = await openDesignRepoWork(checkout, ref, options);
             const base = { ...opened, ...(designSystemRef ? { designSystemRef } : {}) };
+            let transfer: { id: string; paths: Record<string, string> } | undefined;
+            if (media?.assets.size) {
+                if (!checkout.openReadTransfer || !context.services.worktreeEnvironment?.readTransfer || !context.services.worktreeEnvironment.closeTransfer) {
+                    throw new PluginError({ code: 'source_unavailable', message: 'This Machine does not support finite repository media transfers.' });
+                }
+                const issued = await checkout.openReadTransfer({ paths: Object.values(mediaTransferPaths) });
+                transfer = { id: issued.id, paths: mediaTransferPaths };
+            }
+            const encoded = media && encodeDesignRepoActionMediaForEnvelope(base, {
+                assets: media.assets.values(), fontFaces: media.fontFaces, ...(transfer ? { transfer } : {}),
+            });
             return {
                 ...base,
-                ...(media ? { media: encodeDesignRepoActionMediaForEnvelope(base, { assets: media.assets.values(), fontFaces: media.fontFaces }) } : {}),
+                ...(encoded ? { media: encoded } : {}),
             };
         }), returnsContent: 'files' },
-    [DESIGN_ACTION_IDS.repoSave]: daemonAction('Save Design to checkout', 'write', saveInput, DesignRepoSaveResultSchema,
+    [DESIGN_ACTION_IDS.repoSave]: daemonAction('Save Design to checkout', 'write', saveInput,
+        z.union([DesignRepoSaveResultSchema, DesignRepoAddImageResultSchema, DesignRepoFrameEditResultSchema]),
         async (value, context) => {
             const checkout = await admitDesignRepoCheckout(context, value.ref, 'write');
+            if ('edit' in value) {
+                if ('source' in value) {
+                    const { source, pickedImage, ...input } = value;
+                    return editDesignRepoFrame(checkout, input, {
+                        assetId: designPackageAssetIdFromSha256(pickedImage.mime, source.sha256),
+                        acquire: async () => {
+                            const receive = context.services.fs.receiveUpload;
+                            if (!receive) throw new PluginError({ code: 'filesystem_transfer_custody_required' });
+                            return createDesignImageAsset(pickedImage.mime, await receive(source), pickedImage.svgMode);
+                        },
+                    });
+                }
+                const { image, ...input } = value;
+                const asset = image && decodeDesignImageAsset(image);
+                return editDesignRepoFrame(checkout, input, asset && { assetId: asset.assetId, acquire: async () => asset });
+            }
+            if ('image' in value) {
+                return addDesignRepoMedia(checkout, value.ref, value.repoSaveBasis,
+                    async () => decodeMedia(value.image), { verifyAllObserved: false });
+            }
             const { media: encoded, ...basis } = value;
             const media = encoded ? decodeMedia(encoded) : undefined;
-            if ('source' in basis) {
-                const { source, pickedImage, ...input } = basis;
-                const receive = context.services.fs.receiveUpload;
-                if (!receive) throw new PluginError({ code: 'filesystem_transfer_custody_required' });
-                const bytes = await receive(source);
-                const asset = createDesignImageAsset(pickedImage.mime, bytes, pickedImage.svgMode);
-                if (!input.work.assets.includes(asset.assetId)) throw new PluginError({ code: 'design_invalid_edit' });
-                return saveDesignRepoWork(checkout, { ...input, media: { assets: [...(media?.assets ?? []), asset], fontFaces: media?.fontFaces ?? [] } });
-            }
             return saveDesignRepoWork(checkout, { ...basis, ...(media ? { media } : {}) });
         }, { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } }),
     [DESIGN_ACTION_IDS.repoCreate]: daemonAction('Create Design in checkout', 'write', copyInput, DesignRepoSaveResultSchema,

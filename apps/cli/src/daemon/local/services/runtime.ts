@@ -2,6 +2,7 @@ import { resolveCliFeatureDecision, type CliServerFeaturesSnapshot } from '@/fea
 import { startSingleFlightIntervalLoop, type SingleFlightIntervalLoopHandle } from '@/daemon/lifecycle/singleFlightIntervalLoop';
 import { listSessionMarkers } from '@/daemon/sessionRegistry';
 import { logger } from '@/ui/logger';
+import type { SessionHeldAgentProcesses } from './sessionHeldAgents';
 import { projectLocalServiceMachineSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import type { LocalServiceMachineSummaryV1 } from '@happier-dev/protocol/local/services/inventory';
 import { DEFAULT_LOCAL_SERVICE_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/localServiceCapabilities';
@@ -245,6 +246,8 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
     terminalRegistry?: TerminalProcessRegistry;
     readRecordedProgramFailures?: TerminalPtySessionManager['readRecordedProgramFailures'];
     processOwnershipRuntime?: ReturnType<typeof createProcessOwnershipRuntime>;
+    /** Each tracked Session's holder and held Agent; they are never listed as that Session's programs. */
+    sessionHeldAgents?: () => readonly SessionHeldAgentProcesses[];
     readEndedProcessRoots?: () => readonly HappierProcessRootSource[];
     /** The daemon's tracked Session map also identifies its lifecycle notifications. */
     sessionProcessSource?: object;
@@ -369,7 +372,12 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         })
         : null;
 
+    let lastWorkspaceFacts: Readonly<{
+        facts: readonly LocalServiceWorkspaceFact[];
+        diagnostics: readonly LocalServiceInventoryDiagnostic[];
+    }> | undefined;
     const runInventoryRefresh = async (
+        includeWorkspaceDetails: boolean,
         onNative: (snapshot: NormalizedLocalServiceInventorySnapshot) => void,
     ): Promise<NormalizedLocalServiceInventorySnapshot> => {
         const previous = inventoryRegistry.getSnapshot();
@@ -405,22 +413,23 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         }
 
         // Finish Account/workspace transports before measuring native sockets.
-        const workspaceDiagnostics: LocalServiceInventoryDiagnostic[] = [];
-        let daemonWorkspaces: readonly LocalServiceWorkspaceFact[] = [];
-        if (workspaceFacts) {
+        if (includeWorkspaceDetails && workspaceFacts) {
             try {
                 const source = await readWorkspaceFacts();
                 declarationWatch.updateWorkspaceFacts(source);
-                daemonWorkspaces = source.facts;
-                workspaceDiagnostics.push(...source.diagnostics);
+                lastWorkspaceFacts = source;
             } catch (error) {
-                workspaceDiagnostics.push({
+                lastWorkspaceFacts = { facts: [], diagnostics: [{
                     code: 'local_services_workspace_facts_failed',
                     severity: 'warning',
                     message: error instanceof Error ? error.message : String(error),
-                });
+                }] };
             }
         }
+        // Passive summaries use native classifications and ownership. Preserve the
+        // latest workspace facts until a detailed consumer requests their refresh.
+        const daemonWorkspaces = lastWorkspaceFacts?.facts ?? [];
+        const workspaceDiagnostics = lastWorkspaceFacts?.diagnostics ?? [];
         const sessionProcessPids = params.activeSessionProcessPids?.() ?? [];
         const internalProcessPids = [...params.internalProcessPids?.() ?? [process.pid], ...sessionProcessPids];
         const sessionTerminals = terminalRegistry.listSessionTerminals();
@@ -477,6 +486,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             terminalRegistry, snapshot, processes: result.processes, ownership: ownedProcesses,
             processRoots: ownership?.roots, processBirthClock: ownership?.processBirthClock,
             processRoleCatalog, now: generatedAt,
+            sessionHeldAgents: params.sessionHeldAgents?.(),
         });
         let snapshotWithDiagnostics: NormalizedLocalServiceInventorySnapshot = {
             ...snapshot,
@@ -505,6 +515,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
     // `lsof`/`/proc`/`netstat` scan and resolve to the same snapshot instead of stacking a
     // second scan on a busy daemon.
     type InventoryRefreshFlight = {
+        includesWorkspaceDetails: boolean;
         nativePending: boolean;
         native: Promise<NormalizedLocalServiceInventorySnapshot>;
         full: Promise<NormalizedLocalServiceInventorySnapshot>;
@@ -517,10 +528,18 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         }
         return await pending;
     };
-    const refreshInventoryNow: LocalServicesDaemonRuntime['refreshInventoryNow'] = (request) => {
+    const refreshInventory = (
+        request?: Parameters<LocalServicesDaemonRuntime['refreshInventoryNow']>[0],
+        includeWorkspaceDetails = true,
+    ): Promise<NormalizedLocalServiceInventorySnapshot> => {
         const signal = request?.stage === 'native' ? request.signal : undefined;
         if (signal?.aborted) return Promise.reject(signal.reason);
         if (currentRefresh) {
+            if (includeWorkspaceDetails && !currentRefresh.includesWorkspaceDetails) {
+                const successor = () => refreshInventory(request);
+                const fresh = currentRefresh.full.then(successor, successor);
+                return request?.stage === 'native' ? observeNative(fresh, signal) : fresh;
+            }
             if (request?.stage !== 'native') return currentRefresh.full;
             if (currentRefresh.nativePending) return observeNative(currentRefresh.native, signal);
             // HTTP presentation is not a fresh socket observation for a later Guard caller.
@@ -538,19 +557,24 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         });
         // Ordinary inventory callers need not subscribe to the intermediate native stage.
         void native.catch(() => undefined);
-        const flight: InventoryRefreshFlight = { nativePending: true, native, full: Promise.resolve().then(async () => {
+        if (!includeWorkspaceDetails) lastInventoryObservationAt = null;
+        const flight: InventoryRefreshFlight = { includesWorkspaceDetails: includeWorkspaceDetails, nativePending: true, native, full: Promise.resolve().then(async () => {
             try {
-                return await runInventoryRefresh(snapshot => {
+                let observedAt: number | null = null;
+                const published = await runInventoryRefresh(includeWorkspaceDetails, snapshot => {
+                    observedAt = snapshot.generatedAt;
                     flight.nativePending = false;
                     resolveNative(snapshot);
                 });
+                if (includeWorkspaceDetails) lastInventoryObservationAt = observedAt;
+                return published;
             } catch (error) {
                 const nativeFailed = flight.nativePending;
                 if (nativeFailed) {
                     flight.nativePending = false;
                     rejectNative(error);
                 }
-                lastInventoryObservationAt = now();
+                if (includeWorkspaceDetails) lastInventoryObservationAt = now();
                 inventoryRegistry.replaceSnapshot(nonAuthoritativeInventorySnapshot({
                     previous: inventoryRegistry.getSnapshot(),
                     machineId: params.machineId,
@@ -572,6 +596,8 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         void flight.full.catch(() => undefined);
         return request?.stage === 'native' ? observeNative(flight.native, signal) : flight.full;
     };
+
+    const refreshInventoryNow: LocalServicesDaemonRuntime['refreshInventoryNow'] = request => refreshInventory(request);
 
     const scanIntervalMs = params.refreshIntervalMs ?? DEFAULT_LOCAL_SERVICE_CAPABILITIES.inventory.refreshIntervalMs;
     // Discovery freshness is independent of the last material publication's watch cursor.
@@ -610,12 +636,12 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
     let processRefreshPending = false;
     const unsubscribeProcessDiscovery = subscribeProcessLaunchDiscovery(source => {
         if (!source || (source !== terminalRegistry && source !== params.sessionProcessSource) || processRefreshPending
-            || (summarySubscribers.size === 0 && activeInventoryWatchers === 0)) return;
+            || (summarySubscribers.size === 0 && !inventoryRoutes.hasLifecycleDemand())) return;
         processRefreshPending = true;
         const refresh = () => {
             processRefreshPending = false;
             if (endpointCancellation.signal.aborted) return;
-            void refreshInventoryNow().catch(params.onError ?? (error => {
+            void refreshInventory(undefined, inventoryRoutes.hasLifecycleDemand()).catch(params.onError ?? (error => {
                 logger.debug('[DAEMON RUN] Session program inventory refresh failed', error);
             }));
         };
@@ -722,7 +748,6 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
                 ...(declarationObservationFailure ? [declarationObservationFailure] : []),
             ] }, { invalidate });
         } else if (invalidate) inventoryRegistry.invalidate(previewRegistrationChanged ? 'preview' : undefined);
-        if (snapshot) lastInventoryObservationAt = snapshot.generatedAt;
         return inventoryRegistry.getSnapshot();
     };
     const declarationWatch = createLocalServiceDeclarationWatch({

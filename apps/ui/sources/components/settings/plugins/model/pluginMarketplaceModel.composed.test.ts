@@ -23,6 +23,7 @@ import {
   readPendingPluginChanges,
   projectPluginMutationResult,
   resolvePluginDaemonOperationsAvailability,
+  resolvePluginInstallTargetPrompt,
   resolvePluginReadOnlySnapshotNotice,
   resolvePluginTruthReadState,
   installedPluginVersionLabel,
@@ -469,14 +470,14 @@ describe('installed marketplace catalog formatting', () => {
     expect(pickedForYou.selectedTarget).toBeNull();
     expect(resolvePluginReadOnlySnapshotNotice({ targetSelection: pickedForYou, daemonOperationsAvailable: false,
       daemonTransportOnline: false, projectionPhase: 'idle', hasCapabilitySnapshot: false, installedPluginCount: 0,
-      developmentPluginCount: 0 })).not.toEqual({ reason: 'noTarget' });
+      developmentPluginCount: 0 })?.reason).not.toBe('noTarget');
   });
 
   it('distinguishes no selected Machine from a selected disconnected Machine', () => {
     const input = { targetSelection: NO_MACHINE_CHOSEN, daemonOperationsAvailable: false, daemonTransportOnline: false,
       projectionPhase: 'idle' as const, hasCapabilitySnapshot: false, installedPluginCount: 0,
       developmentPluginCount: 0 };
-    expect(resolvePluginReadOnlySnapshotNotice(input)).toEqual({ reason: 'noTarget' });
+    expect(resolvePluginReadOnlySnapshotNotice(input)).toMatchObject({ reason: 'noTarget' });
     expect(resolvePluginReadOnlySnapshotNotice({ ...input, targetSelection: CHOSEN_MACHINE })).toEqual({ reason: 'disconnected' });
   });
 
@@ -1911,5 +1912,15 @@ describe('Installed search and status filter', () => {
         (e) => e.pluginId,
       ),
     ).toEqual(['acme.pdf']);
+  });
+});
+
+describe('install target prompt', () => {
+  it('asks for a first Machine when the Home has none, and for a choice otherwise', () => {
+    expect(resolvePluginInstallTargetPrompt({ reason: 'noTarget', need: { kind: 'noMachine' } }))
+      .toBe(t('settingsPlugins.targetSelection.noMachine'));
+    for (const notice of [{ reason: 'noTarget', need: { kind: 'choose' } } as const, { reason: 'disconnected' } as const, null]) {
+      expect(resolvePluginInstallTargetPrompt(notice)).toBe(t('settingsPlugins.surfaces.listingChooseMachine'));
+    }
   });
 });

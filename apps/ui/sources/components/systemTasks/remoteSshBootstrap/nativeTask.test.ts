@@ -66,7 +66,8 @@ async function prepareApprovalBoundary(serverUrl: string, runtimeOrigin = server
     const publicKey = (await import('tweetnacl')).default.box.keyPair.fromSecretKey(machineKey).publicKey;
     const storedCredentials = {
         token: createAccountTokenForTests('native-task-owner', { currentAccount: true }),
-        encryption: { publicKey: Buffer.from(publicKey).toString('base64'), machineKey: Buffer.from(machineKey).toString('base64') },
+        encryption: { publicKey: Buffer.from(publicKey).toString('base64'), machineKey: Buffer.from(machineKey).toString('base64'),
+            contentRoot: Buffer.from(new Uint8Array(32).fill(6)).toString('base64') },
     };
     const encryption = await createEncryptionFromAuthCredentials(storedCredentials);
     const contentKey = (await import('tweetnacl')).default.box.keyPair.fromSecretKey(encryption.getContentPrivateKey()).publicKey;
@@ -268,7 +269,7 @@ describe('runNativeRemoteSshBootstrapTask', () => {
         expect(promotion).toContain('runuser -u happier');
         expect(promotion).toContain('/opt/happier');
         const inventories = commands.filter(command => command.includes('for version_path in'));
-        expect(inventories).toHaveLength(2);
+        expect(inventories).toHaveLength(1);
         expect(inventories.every(command => command.includes('/opt/happier/cli/versions'))).toBe(true);
         expect(commands.find(command => command.includes('auth status'))).toContain('runuser -u happier');
         expect(events.filter(event => event && typeof event === 'object' && 'stepId' in event && event.stepId === 'native-dedicated-ready')).toHaveLength(1);
@@ -569,7 +570,7 @@ describe('runNativeRemoteSshBootstrapTask', () => {
 
     it('rejects mobile-unsupported SSH agent credentials before native execution', async () => {
 
-        expect(() => readNativeSshTaskCredentials(createRemoteBootstrapSpec({
+        await expect(readNativeSshTaskCredentials(createRemoteBootstrapSpec({
             params: {
                 ...createRemoteBootstrapSpec().params as Record<string, unknown>,
                 ssh: {
@@ -578,7 +579,7 @@ describe('runNativeRemoteSshBootstrapTask', () => {
                     auth: 'agent',
                 },
             },
-        }))).toThrow('native_ssh_missing_credentials');
+        }))).rejects.toThrow('native_ssh_missing_credentials');
     });
 
     it('posts a pairing-bound data-key v3 response to the exact Home target', async () => {
@@ -811,7 +812,7 @@ describe('runNativeRemoteSshBootstrapTask', () => {
 
     it('passes encrypted private keys to native SSH so the shared passphrase prompt can unlock them', async () => {
 
-        const credentials = readNativeSshTaskCredentials(createRemoteBootstrapSpec({
+        const credentials = await readNativeSshTaskCredentials(createRemoteBootstrapSpec({
             params: {
                 ...createRemoteBootstrapSpec().params as Record<string, unknown>,
                 ssh: {

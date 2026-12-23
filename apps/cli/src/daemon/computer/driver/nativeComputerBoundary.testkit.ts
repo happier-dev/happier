@@ -1,4 +1,4 @@
-import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
+import type { JSONRPCMessage } from "@modelcontextprotocol/server";
 import { afterEach, beforeEach, vi } from 'vitest';
 
 const native = vi.hoisted(() => ({ instances: [] as Array<{
@@ -13,7 +13,7 @@ export { native };
 
 // A redirect mock preserves simultaneous native connections. Vitest's manual
 // factory mock shares its import callstack and can bypass the fake for one import.
-vi.mock('@modelcontextprotocol/sdk/client/stdio.js');
+vi.mock('@modelcontextprotocol/client/stdio');
 
 export const target = { kind: 'window', displayId: ':73', pid: 42, windowId: 123 } as const;
 export const png = 'iVBORw0KGgoAAAANSUhEUgAAAMgAAABk';

@@ -12,11 +12,14 @@ const hostInvoke = vi.fn(async (command: string, args?: Record<string, unknown>)
 });
 
 import { standardCleanup } from '@/dev/testkit';
+import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { disposeIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
+    buildHomeConnectionDescriptorForProfile,
+    getServerProfileById,
     listServerProfiles,
     resolveServerProfileForPortableIdentity,
     setServerProfileIdentityForUrl,
@@ -185,6 +188,12 @@ describe('acquirePortableHomeLinkTarget', () => {
             serverId: expect.any(String),
             target: { kind: 'saved_profile', profileRef: expect.any(String) },
         });
+        if (outcome.kind !== 'acquired') throw new Error('Expected the verified Home to be acquired');
+        expect(resolveHomeAuthenticationTarget(outcome.target)?.certificateTarget).toEqual({
+            status: 'ready',
+            applicationUrl: 'https://fresh-home.example',
+        });
+        expect(buildHomeConnectionDescriptorForProfile(getServerProfileById(outcome.serverId)!)).toBeNull();
         // The acquisition is only useful if the very same link now routes, in
         // place, without the person leaving the mounted invitation.
         expect(resolvePortableHomeLinkTarget(CARRIER)).toEqual({
@@ -219,19 +228,100 @@ describe('acquirePortableHomeLinkTarget', () => {
         expect(resolveServerProfileForPortableIdentity('srv_fresh_home').kind).toBe('missing');
     });
 
+    it('keeps the exact certificate gateway port in link acquisition feedback', async () => {
+        const address = 'https://fresh-home.example:8443';
+        const carrier = currentLinkCarrier({ homeServerIdentityId: 'srv_cert_home', canonicalServerUrl: address });
+        homeFetch.mockImplementation(async (input: RequestInfo | URL) =>
+            new URL(String(input)).pathname === '/v1/features' ? new Response(null, { status: 400 }) : Response.json({ ok: true }));
+        const hook = await renderHook(() => usePortableHomeLinkTarget(carrier));
+        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+            kind: 'acquisition_failed',
+            certificateRepair: { address, failure: { code: 'http_bad_request' } },
+        }));
+        expect(resolveServerProfileForPortableIdentity('srv_cert_home').kind).toBe('missing');
+        expect(homeFetch.mock.calls.every(([input, init]) => (
+            new URL(String(input)).origin === address && !new Headers(init?.headers).has('Authorization')
+        ))).toBe(true);
+    });
+
     it('presents no credential to the Home it is still verifying', async () => {
         answerFeatureProbeAs('srv_fresh_home');
 
         await acquirePortableHomeLinkTarget(acquisitionRequest());
 
         expect(homeFetch).toHaveBeenCalled();
-        // The bearer lives in the mounted route, and the verification request is
-        // the unauthenticated public feature projection. Anything else would tell
-        // an unverified endpoint the secret it is being asked to prove it owns.
+        // The bearer stays in the mounted route during public readiness and
+        // feature discovery. The address owner probes without credentials.
         for (const call of homeFetch.mock.calls) {
-            expect(new URL(String(call[0])).pathname).toBe('/v1/features');
+            expect(new URL(String(call[0])).pathname).not.toContain(INVITATION_TOKEN);
             expect(new Headers(call[1]?.headers).has('Authorization')).toBe(false);
         }
+    });
+
+    it('keeps the verified HTTPS fallback for a fresh invitation without changing its canonical audience', async () => {
+        const homeServerIdentityId = 'srv_fresh_dual_transport';
+        const canonicalServerUrl = 'http://dual-home.localhost:3019';
+        const publicUrl = 'https://dual-home.example';
+        const descriptor = {
+            v: 1,
+            homeServerIdentityId,
+            canonicalServerUrl,
+            revision: 1,
+            endpoints: [
+                { kind: 'https', url: publicUrl },
+                { kind: 'iroh', endpointId: 'b'.repeat(64) },
+            ],
+        };
+        const carrier = JSON.stringify({ kind: 'descriptor', authority: 'trusted_enrollment', descriptor });
+        const request = resolvePortableHomeLinkTarget(carrier);
+        if (request.kind !== 'acquisition_required') throw new Error(`unexpected ${request.kind}`);
+        ensureHomeTunnel.mockRejectedValue(new Error('Iroh unavailable'));
+        answerFeatureProbeAs(homeServerIdentityId);
+
+        const outcome = await acquirePortableHomeLinkTarget(request);
+        if (outcome.kind !== 'acquired') throw new Error(`unexpected ${JSON.stringify(outcome)}`);
+        expect(homeFetch).toHaveBeenCalledWith(`${publicUrl}/v1/features`, expect.anything());
+        const reopened = resolvePortableHomeLinkTarget(carrier);
+        if (reopened.kind !== 'resolved') throw new Error(`unexpected ${reopened.kind}`);
+        expect(resolveHomeAuthenticationTarget(reopened.target)).toMatchObject({
+            endpointUrl: publicUrl,
+            certificateTarget: { status: 'ready', applicationUrl: publicUrl },
+            canonicalServerUrl,
+            addressAnchorUrl: canonicalServerUrl,
+            serverIdentityId: homeServerIdentityId,
+        });
+        expect(buildHomeConnectionDescriptorForProfile(getServerProfileById(outcome.serverId)!)).toBeNull();
+    });
+
+    it('keeps a public canonical address when a fresh link names another HTTPS application origin', async () => {
+        const homeServerIdentityId = 'srv_public_canonical';
+        const canonicalServerUrl = 'https://canonical-home.example';
+        const applicationUrl = 'https://other-address.example';
+        const descriptor = {
+            v: 1,
+            homeServerIdentityId,
+            canonicalServerUrl,
+            revision: 1,
+            endpoints: [
+                { kind: 'https', url: applicationUrl },
+                { kind: 'iroh', endpointId: 'c'.repeat(64) },
+            ],
+        };
+        const request = resolvePortableHomeLinkTarget(JSON.stringify({ kind: 'descriptor', authority: 'trusted_enrollment', descriptor }));
+        if (request.kind !== 'acquisition_required') throw new Error(`unexpected ${request.kind}`);
+        ensureHomeTunnel.mockRejectedValue(new Error('Iroh unavailable'));
+        answerFeatureProbeAs(homeServerIdentityId);
+
+        const outcome = await acquirePortableHomeLinkTarget(request);
+        if (outcome.kind !== 'acquired') throw new Error(`unexpected ${JSON.stringify(outcome)}`);
+        expect(resolveHomeAuthenticationTarget(outcome.target)).toMatchObject({
+            endpointUrl: canonicalServerUrl,
+            certificateTarget: { status: 'unavailable' },
+            canonicalServerUrl,
+            addressAnchorUrl: canonicalServerUrl,
+            serverIdentityId: homeServerIdentityId,
+        });
+        expect(getServerProfileById(outcome.serverId)?.addressSelection).toBeUndefined();
     });
 
     it('reaches a saved HTTPS Home over its descriptor-declared application origin', async () => {

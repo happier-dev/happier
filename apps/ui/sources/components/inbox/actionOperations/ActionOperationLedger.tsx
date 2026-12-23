@@ -22,6 +22,8 @@ import {
     useServerScopedMachine,
     useSessionListRenderableWithServerScope,
 } from '@/sync/domains/state/storage';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { useAllActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
 import { actionOperationStore, isActionOperationReviewHeld, canDismissActionOperation } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -57,6 +59,10 @@ import { useManagedMachineName } from '@/components/approvals/approvalReferenceR
 
 const SECTION_ORDER: readonly ActionOperationSection[] = ['inProgress', 'needsAttention', 'recent'];
 const EMPTY_STORAGE_SCOPE = Object.freeze({});
+
+function selectMachineDisplayName(machine: Machine | null): string | null {
+    return getMachineDisplayName(machine);
+}
 
 function dismissActionOperation(operation: ActionOperationProjection): void {
     actionOperationStore.dismissOperation(
@@ -98,8 +104,9 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
     const serverId = props.operation.serverId;
     const session = useSessionListRenderableWithServerScope(serverId, serverId && sessionId ? sessionId : '');
     const executionTarget = readActionOperationOutputAttachment(snapshot);
-    const machine = useServerScopedMachine(executionTarget?.serverId ?? serverId,
-        executionTarget?.machineId ?? (serverId ? snapshot.scope.machineId : ''));
+    const machineName = useServerScopedMachine(executionTarget?.serverId ?? serverId,
+        executionTarget?.machineId ?? (serverId ? snapshot.scope.machineId : ''),
+        selectMachineDisplayName);
     // Row-local, like this row's Session and Machine reads, so a Home observation change repaints
     // only the rows bound to that Home rather than subscribing to every Home's session list cache.
     const scopeServerId = serverId ? resolveServerProfileScopeIdForIdentifier(serverId) : null;
@@ -121,7 +128,7 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
         serverId,
         snapshot,
         session,
-        machine,
+        machineName,
         managedMachineName,
         serverProfile: serverId ? getServerProfileById(serverId) : null,
         audience: props.audience,

@@ -1,13 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { encodeBase64 } from '@/encryption/base64';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -21,16 +20,11 @@ describe('deployment Domain read transport', () => {
     it.each(['plain', 'e2ee'] as const)('retains valid %s Domains and selected Environment data independently of Account pages', async mode => {
         const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
         const secret = new Uint8Array(32).fill(11);
-        const serverId = await homes.addHome({ name: 'Deployments', serverUrl: 'https://deployments-ui.test', accountId: 'account-owner',
-            accountEncryptionMode: mode,
-            ...(mode === 'e2ee' ? { credentials: { token, secret: encodeBase64(secret, 'base64url') } } : {}),
-        });
-        if (mode === 'e2ee') homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
-            mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-fingerprint',
-            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-                createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint),
-            updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' },
-        } });
+        const home = { name: 'Deployments', serverUrl: 'https://deployments-ui.test', accountId: 'account-owner',
+            serverIdentityId: 'srv_deployment_domains' };
+        const serverId = mode === 'e2ee'
+            ? (await addSealingAccountHomeForTests(homes, { ...home, credentials: { token, secret: encodeBase64(secret, 'base64url') } })).serverId
+            : await homes.addHome(home);
         const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'account-owner' }, isCurrent: () => true,
             onRetire: () => ({ dispose() {} }) };
         const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });

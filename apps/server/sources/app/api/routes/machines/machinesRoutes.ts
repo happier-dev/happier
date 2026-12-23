@@ -1,3 +1,5 @@
+import { readCurrentArmedWorkflowGrantForRunInTx } from '@/app/automations/automationArmingGrant';
+import type { RestrictedArmingDelegationContextV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { MACHINE_INSTALLATION_BINDING_STALE, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { isPersistentMachine } from "@happier-dev/protocol/machines/machineKind";
@@ -19,6 +21,8 @@ import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { applyHttpEntityTagPolicy } from "@/app/api/utils/httpEntityTag";
+import { createScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
+import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 import { requireNonMachinePresentUserSignIn, PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
@@ -33,7 +37,8 @@ import {
     computeContentPublicKeyFingerprint,
     normalizeContentPublicKeyFingerprint,
     validateMachineInstallationProof,
-    readStoredMachineInstallationBinding,
+    projectMachineInstallationRecipient,
+    projectOwnMachineInstallationKeySelfBinding,
     verifyMachineInstallationBindingForRegistration,
     canDiscardStaleMachineRegistrationBinding,
 } from "@/app/machines/installationProof";
@@ -58,10 +63,11 @@ import {
     serializeMachineHostFacts,
     type MachineSerializationRow,
 } from "@/app/machines/machineSerialization";
+import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import type { FastifyRequest } from "fastify";
 import { isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode, machineUpdateMatchesStoredMode } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import {
     deriveAccountEncryptionCurrentnessFromRow,
 } from "@/app/encryption/accountContentKeyAdmission";
@@ -146,7 +152,7 @@ async function readAccessibleMachineProjectionsInTx(
     input: Readonly<{ actorAccountId: string; machineIds: readonly string[]; request: FastifyRequest; projection?: MachineReadProjection;
         compactRevoked?: boolean;
         daemonStateScope?: 'active';
-        includeOwnInstallationKeySelfBinding?: true;
+        includeOwnInstallationProof?: true;
         discovery?: Readonly<{ includeRevoked: boolean; persistentOnly: boolean }>;
         admission?: SocketRpcMachineAdmissionContextV1 }>,
 ) {
@@ -167,24 +173,29 @@ async function readAccessibleMachineProjectionsInTx(
             contentProjection: 'hostFacts',
             ...(input.admission ? { admission: input.admission } : {}),
         });
-        return input.machineIds.flatMap(machineId => {
+        const recipientProtocolVersion = readAccountStoredContentCompatibilityForHttpRequest(input.request).declaration?.protocolVersion;
+    return input.machineIds.flatMap(machineId => {
             const opening = openings.get(machineId);
             if (!opening) return [];
             return [{ ...opening, projection: serializeMachineHostFacts(opening.machine, opening.access) }];
         });
     }
+    const wantAccessClass = input.request.headers[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] === '1';
     const openings = await readAccessibleMachineOpeningsInTx(tx, { actorAccountId: input.actorAccountId, machineIds: input.machineIds,
         discovery: input.discovery,
         contentProjection: input.projection === 'actionBootstrap' ? 'actionBootstrap' : 'full',
         includePresenceTransitions: includePresenceHistory,
+        ...(wantAccessClass && !input.admission ? { includeAccessClass: true } : {}),
         ...(input.compactRevoked ? { compactRevoked: true } : {}),
         ...(input.daemonStateScope ? { daemonStateScope: input.daemonStateScope } : {}),
-        ...(preparedBirth ? { includeInstallationRecipient: true as const } : {}),
-        ...(input.includeOwnInstallationKeySelfBinding ? { includeInstallationKeySelfBinding: true as const } : {}),
+        ...(preparedBirth || input.includeOwnInstallationProof ? { includeInstallationRecipient: true as const } : {}),
+        ...(input.includeOwnInstallationProof ? { includeInstallationKeySelfBinding: true as const } : {}),
         ...(input.admission ? { admission: input.admission } : {}),
         ...(schedulesRecipientRepair ? { includeRecipientWork: schedulesTerminalRepair ? 'owned' : true } : {}) });
-    const accessClasses = input.request.headers[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] === '1'
-        ? await resolveEffectiveMachineAccessClassesInTx(tx, [...openings.keys()], input.actorAccountId)
+    const accessClasses = wantAccessClass
+        ? input.admission
+            ? await resolveEffectiveMachineAccessClassesInTx(tx, [...openings.keys()], input.actorAccountId)
+            : new Map([...openings].flatMap(([id, opening]) => opening.accessClass ? [[id, opening.accessClass] as const] : []))
         : undefined;
     // One requester read serves every foreign Machine whose class alone does not decide the start.
     const postQuantumRequester = accessClasses !== undefined && [...openings].some(([id, opening]) => !opening.owned
@@ -202,6 +213,7 @@ async function readAccessibleMachineProjectionsInTx(
         })),
         reader: { accountId: input.request.userId, authentication: readTeamOperationAuthenticationFromRequest(input.request) },
     }) : null;
+    const recipientProtocolVersion = readAccountStoredContentCompatibilityForHttpRequest(input.request).declaration?.protocolVersion;
     return input.machineIds.flatMap(machineId => {
         const opening = openings.get(machineId);
         if (!opening) return [];
@@ -210,28 +222,28 @@ async function readAccessibleMachineProjectionsInTx(
         const sessionStart = accessClasses && readSessionStartOnMachine({ requesterAccountId: input.actorAccountId,
             custodianAccountId: machine.accountId, effectiveAccessClass: accessClasses.get(machineId) ?? null,
             installationAccessClass: machine.accessClass, postQuantumRequester });
+        const ownInstallation = input.includeOwnInstallationProof && opening.owned;
+        const currentOwnInstallation = ownInstallation && machine.accessClass !== 'restricted'
+            && classifyMachineAvailabilityState(machine) === 'available';
+        const installationRecipient = (preparedBirth || currentOwnInstallation) && opening.access.accessState === 'ready'
+            && machine.installationId && machine.installationPublicKey ? projectMachineInstallationRecipient({
+                installationXWingPublicKey: machine.installationXWingPublicKey,
+                installationBinding: preparedBirth ? machine.installationBinding : undefined,
+            }) : undefined;
         const row = {
             ...serializeAccessibleMachineRow(machine, {
                 ...opening,
-                ...(sessionStart ? { access: { ...opening.access, sessionStart } } : {}),
+                ...(sessionStart === 'scoped' || sessionStart === 'run_only' ? { access: { ...opening.access, sessionStart } } : {}),
                 devcontainerChild: children?.get(machine.id) ?? null,
                 deploymentApp: apps?.get(machine.id) ?? null,
                 omitBodies: input.projection === 'actionBootstrap',
-                recipientAccountStoredContentProtocolVersion:
-                    readAccountStoredContentCompatibilityForHttpRequest(input.request).declaration?.protocolVersion,
+                recipientAccountStoredContentProtocolVersion: recipientProtocolVersion,
             }),
             ...(accessClass ? { accessClass } : {}),
-            ...(preparedBirth && opening.access.accessState === 'ready' && machine.installationId
-                && machine.installationPublicKey && machine.installationXWingPublicKey
-                ? {
-                    installationXWingPublicKey: Buffer.from(machine.installationXWingPublicKey).toString('base64url'),
-                    // Sealers verify this against the Account signing key from their own trusted scope.
-                    ...readStoredMachineInstallationBinding(machine.installationBinding),
-                } : {}),
-            ...(input.includeOwnInstallationKeySelfBinding
-                && machine.accountId === input.request.userId && opening.access.resourceMode === 'e2ee'
-                && machine.installationKeySelfBindingV1
-                ? { installationKeySelfBindingV1: Buffer.from(machine.installationKeySelfBindingV1).toString('base64') } : {}),
+            ...installationRecipient,
+            ...(ownInstallation && (input.projection === undefined || installationRecipient)
+                && opening.access.resourceMode === 'e2ee'
+                ? projectOwnMachineInstallationKeySelfBinding(machine.installationKeySelfBindingV1) : {}),
             ...(includePresenceHistory ? { presenceTransitions: parseStoredMachinePresenceTransitions(machine.presenceTransitions) } : {}),
         };
         let projection;
@@ -275,9 +287,10 @@ async function readRequestedMachineProjectionsInTx(
         // Only this verified controller's exact guest can borrow its custody.
         actorAccountId = binding.custodianAccountId;
     }
+    const includeOwnInstallationProof = !guestProof && !deploymentProof && !request.authRestrictedMachine
+        && (projection === 'actionBootstrap' || (exactOwnerRead && projection === undefined));
     const projections = await readAccessibleMachineProjectionsInTx(tx, { actorAccountId, machineIds: admittedIds, request, projection,
-        ...(exactOwnerRead && !guestProof && !deploymentProof && !request.authRestrictedMachine && projection === undefined
-            ? { includeOwnInstallationKeySelfBinding: true as const } : {}),
+        ...(includeOwnInstallationProof ? { includeOwnInstallationProof: true as const } : {}),
         ...(deploymentProof ? { admission: deploymentProof.codecAdmission } : {}) });
     return projections;
 }
@@ -352,7 +365,7 @@ function describeUnknownError(error: unknown): { code?: string; message: string 
     return { message: String(error) };
 }
 
-export function machinesRoutes(app: Fastify) {
+export function machinesRoutes(app: Fastify, options?: Parameters<typeof registerManagedMachineRoutes>[1]) {
     registerMachineAdmissionRoutes(app);
     registerMachineInstallationDataKeyRoutes(app);
     registerAlwaysOnServerEnrollmentRoutes(app);
@@ -367,7 +380,7 @@ export function machinesRoutes(app: Fastify) {
     registerMachineContentRootUpgradeRoutes(app);
     registerMachinePoolRoutes(app, { io: app.machineDaemonPresence });
     registerMachinePresetRoutes(app);
-    registerManagedMachineRoutes(app);
+    registerManagedMachineRoutes(app, options);
 
     app.get('/v1/machines/:id/content-key/transition', {
         preHandler: app.authenticate,
@@ -620,9 +633,10 @@ export function machinesRoutes(app: Fastify) {
         // can create machine rows that permanently fail DEK decryption for the actual account key.
         const proposedEnvelope = machineStorageMode === "e2ee" && typeof dataEncryptionKey === "string"
             ? decodeEncryptedDataKeyEnvelopeV1Base64(dataEncryptionKey) : null;
-        const proposedSelfEnvelope = proposedEnvelope && readEncryptedDataKeyEnvelopeV1Tag(proposedEnvelope) === ENCRYPTED_DATA_KEY_SELF_TAG;
-        // The create transaction checks SELF against the Account's signed current recipient.
-        if (machineStorageMode === "e2ee" && typeof dataEncryptionKey === "string" && !proposedSelfEnvelope && !restricted) {
+        const proposedTag = proposedEnvelope && readEncryptedDataKeyEnvelopeV1Tag(proposedEnvelope);
+        const proposedHybridEnvelope = proposedTag === ENCRYPTED_DATA_KEY_SELF_TAG || proposedTag === ENCRYPTED_DATA_KEY_OTHER_TAG;
+        // Hybrid creation admits the Account recipient under the registration fence.
+        if (machineStorageMode === "e2ee" && typeof dataEncryptionKey === "string" && !proposedHybridEnvelope && !restricted) {
             const requireContentPublicKeyForDek = parseBooleanEnv(
                 requestHomeEnv.HAPPIER_MACHINES_REQUIRE_CONTENT_PUBLIC_KEY_FOR_DEK,
                 false,
@@ -787,6 +801,33 @@ export function machinesRoutes(app: Fastify) {
             return reply.code(400).send({ error: "invalid-params", reason: "installation_identity_required" });
         }
         const bindingHomeId = installationBinding === undefined ? undefined : await getOrCreateServerIdentityId(process.env);
+        let delegated: RestrictedArmingDelegationContextV1 | undefined;
+        const delegatedBinding = MachineInstallationBindingV2Schema.safeParse(installationBinding);
+        if (delegatedBinding.success && restricted?.managedEnrollment && managedEnrollment
+            && 'managedId' in managedEnrollment && managedEnrollment.controller && bindingHomeId) {
+            const installationBinding = delegatedBinding.data;
+            const { delegation } = installationBinding;
+            const current = await inReadSnapshot(tx => readCurrentArmedWorkflowGrantForRunInTx(tx, {
+                homeId: bindingHomeId, accountId: userId, automationId: delegation.automationId,
+                templateVersion: delegation.templateVersion, presetId: delegation.presetId,
+                runId: managedEnrollment.requestId, automationRunId: managedEnrollment.requestId,
+                controllerMachineId: managedEnrollment.controller!.machineId,
+                controllerInstallationId: managedEnrollment.controller!.installationId,
+            }));
+            if (current.status === 'available' && current.teamController) {
+                const controller = current.teamController.installation;
+                delegated = { currentArm: current.grant, presetId: current.teamController.presetId,
+                    delegate: { kind: 'teamController', accountId: controller.accountId,
+                        machineId: controller.machineId, installationId: controller.installationId },
+                    scope: { homeId: bindingHomeId, accountId: userId, machineId: id,
+                        installationId: installationBinding.installationId,
+                        installationEd25519Pk: installationBinding.installationEd25519Pk,
+                        installationXWingPk: installationBinding.installationXWingPk,
+                        automationId: current.grant.automationId, templateVersion: current.grant.templateVersion,
+                        armingGrantId: current.grant.armingGrantId, managedId: managedEnrollment.managedId,
+                        runId: managedEnrollment.requestId, automationRunId: managedEnrollment.requestId } };
+            }
+        }
         const verifiedInstallationBinding = bindingHomeId === undefined ? undefined : await verifyMachineInstallationBindingForRegistration({
             binding: installationBinding,
             identity: installationRegistration.identity,
@@ -794,6 +835,7 @@ export function machinesRoutes(app: Fastify) {
             accountId: userId,
             machineId: id,
             accountSigningPublicKey: accountStorageState.pqSigningPublicKey,
+            delegated,
         });
         const mayDiscardStaleBinding = (current: NonNullable<typeof machine>): boolean => {
             const identity = installationRegistration.identity;
@@ -997,7 +1039,6 @@ export function machinesRoutes(app: Fastify) {
                             tx,
                             accountId: userId,
                             replacementMachineId: updatedMachine.id,
-                            replacementMachine: updatedMachine,
                             replacesMachineId: verifiedInstallationIdentity.replacesMachineId,
                             reason: automaticReplacementReason,
                             signInId: readMachineRegistrationCredentialToBind(updatedMachine, registrationCredential),
@@ -1115,7 +1156,7 @@ export function machinesRoutes(app: Fastify) {
                 newMachine = created.machine;
                 machineReplacement = created.machineReplacement;
             } catch (e) {
-                if (e instanceof AccountRecipientKeyUnavailableError && e.reason === "encryption_inconsistent") {
+                if (e instanceof AccountRecipientKeyUnavailableError) {
                     return reply.code(409).send({ error: e.code, reason: e.reason });
                 }
                 if (e instanceof MachineStorageModeMismatchError) {
@@ -1180,7 +1221,7 @@ export function machinesRoutes(app: Fastify) {
                                     await bindMachineRegistrationCredentialInTx(tx, winningMachine, registrationCredential);
                                     if (verifiedInstallationIdentity?.replacesMachineId) {
                                         machineReplacement = await applyVerifiedMachineRegistrationReplacement({ tx, accountId: userId,
-                                            replacementMachineId: existingSameAccount.id, replacementMachine: winningMachine,
+                                            replacementMachineId: existingSameAccount.id,
                                             replacesMachineId: verifiedInstallationIdentity.replacesMachineId, reason: automaticReplacementReason,
                                             signInId: readMachineRegistrationCredentialToBind(winningMachine, registrationCredential) });
                                     }
@@ -1415,6 +1456,49 @@ export function machinesRoutes(app: Fastify) {
     // GET /v1/machines/:id - Get single machine by ID
     app.get('/v1/machines/:id', {
         preHandler: app.authenticate,
+        onSend: createScopedHttpEntityTagOnSend({
+            varyHeaders: [
+                'Authorization',
+                'Accept',
+                MACHINE_ACCESS_CLASS_HTTP_HEADER_V1,
+                ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
+            ],
+            resolveScopeKey: (request) => {
+                const authRequest = request as {
+                    url?: string;
+                    userId?: string;
+                    authTokenKind?: string;
+                    authAuthority?: string;
+                    authMachineId?: string | null;
+                    apiTokenPrincipal?: { principalId?: string; credentialId?: string };
+                    sessionRuntimePrincipal?: { sessionId?: string; machineId?: string };
+                    externalActionExecutionAuthorized?: boolean;
+                    externalActionExecutionAuthorizationBinding?: { actionId?: string };
+                };
+                if (!authRequest.userId) return null;
+                return JSON.stringify([
+                    'machine-detail:v1',
+                    authRequest.url ?? null,
+                    authRequest.userId,
+                    authRequest.authTokenKind ?? null,
+                    authRequest.authAuthority ?? null,
+                    authRequest.authMachineId ?? null,
+                    authRequest.apiTokenPrincipal?.principalId ?? null,
+                    authRequest.apiTokenPrincipal?.credentialId ?? null,
+                    authRequest.sessionRuntimePrincipal?.sessionId ?? null,
+                    authRequest.sessionRuntimePrincipal?.machineId ?? null,
+                    typeof request.headers.accept === 'string' ? request.headers.accept : null,
+                    typeof request.headers[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] === 'string'
+                        ? request.headers[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]
+                        : null,
+                    typeof request.headers[ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER] === 'string'
+                        ? request.headers[ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER]
+                        : null,
+                    authRequest.externalActionExecutionAuthorized === true,
+                    authRequest.externalActionExecutionAuthorizationBinding?.actionId ?? null,
+                ]);
+            },
+        }),
         config: {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "machines"),
         },
@@ -1425,7 +1509,8 @@ export function machinesRoutes(app: Fastify) {
         }
     }, async (request, reply) => {
         const { id } = request.params;
-        const projection = readMachineProjection(request);
+        const projection = readMachineProjection(request)
+            ?? (request.headers.accept === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? 'actionBootstrap' : undefined);
         const result = await inReadSnapshot(async tx => (await readRequestedMachineProjectionsInTx(tx, request, [id], projection, true))[0] ?? null);
 
         if (!result) {

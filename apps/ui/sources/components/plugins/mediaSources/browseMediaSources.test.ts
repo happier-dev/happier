@@ -1,7 +1,10 @@
 import { expect, it, vi } from 'vitest';
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { UNSPLASH_MEDIA_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import {
+    KLIPY_MEDIA_SOURCE_PATHS_V1,
     PLUGIN_UI_BROWSE_MEDIA_RESULT_SCHEMAS_V1,
     UNSPLASH_MEDIA_SOURCE_ID_V1,
     UNSPLASH_MEDIA_SOURCE_PATHS_V1,
@@ -15,6 +18,7 @@ import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactSt
 import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginMediaSourceHostContext } from './resolvePluginMediaSources';
+import { resolveLinkedGif } from './resolvePluginMediaSources';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -110,6 +114,39 @@ it('lists, searches and acquires installed packs and Home photos for the mounted
         expect(await browse({ op: 'acquire', ...unsplash, itemRef: photo.photoId })).toEqual({ kind: 'linked_image', image: photo });
         expect(queries).toEqual(['print']);
         expect(packBodies()).toEqual([ships.id, faces.id]);
+    } finally {
+        if (serverId) deleteServerFeaturesSnapshot({ serverId });
+        await fixture.dispose();
+    }
+}, 120_000);
+
+it('honors the Account Action policy before the mounted page searches Home photos', async () => {
+    const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        [UNSPLASH_MEDIA_ACTION_IDS_V1.search]: { enabled: false },
+    } });
+    let providerReads = 0;
+    const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async url => {
+        if (url.pathname === '/v2/account/settings') {
+            return Response.json({ content: { t: 'plain', v: { actionsSettingsV1 } }, version: 1 });
+        }
+        if (url.pathname === UNSPLASH_MEDIA_SOURCE_PATHS_V1.search) {
+            providerReads += 1;
+            return Response.json({ items: [] });
+        }
+        return null;
+    } });
+    let serverId: string | undefined;
+    try {
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the Studio Account lifetime');
+        ({ serverId } = accountLifetime.scope);
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {
+            happierCloud: { builtInContentServices: { enabled: true } },
+        } }) } });
+        const browse = mountPage(accountLifetime, { accountLifetime, readProjection: () => null });
+        expect(await browse({ op: 'search', sourceId: UNSPLASH_MEDIA_SOURCE_ID_V1, kind: 'photo', query: 'forest' }))
+            .toMatchObject({ kind: 'refused', code: 'action_disabled' });
+        expect(providerReads).toBe(0);
     } finally {
         if (serverId) deleteServerFeaturesSnapshot({ serverId });
         await fixture.dispose();
@@ -307,4 +344,66 @@ it('browses and acquires held Alice installed pack bytes after Bob becomes focus
         const acquired = await browse({ op: 'acquire', ...selection, itemRef: packAssetKey({ packId, assetId: 'same-member', version: '1' }) });
         expect(acquired).toMatchObject({ kind: 'bytes', mediaType: 'image/png', contentBase64: 'QUFBQQ==' });
     } finally { bob?.dispose(); await focused?.dispose(); account.dispose(); await alice.dispose(); }
+});
+
+it('consumes the installed KLIPY Action result without opening a second Home fallback', async () => {
+    const homeCalls: string[] = [];
+    const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async url => {
+        if (url.pathname === KLIPY_MEDIA_SOURCE_PATHS_V1.search) {
+            homeCalls.push('search');
+            return Response.json({ kind: 'results', items: [{ itemRef: 'from-home', label: 'From Home' }] });
+        }
+        if (url.pathname === KLIPY_MEDIA_SOURCE_PATHS_V1.acquire) {
+            homeCalls.push('acquire');
+            return Response.json({ kind: 'link', url: 'https://media.example/from-home.gif', rights: { label: 'KLIPY' }, credit: null });
+        }
+        return null;
+    } });
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) {
+        await fixture.dispose();
+        throw new Error('Expected the mounted Account lifetime');
+    }
+    const { serverId } = accountLifetime.scope;
+    const media = createGifMediaSourceFixture({ pluginId: 'happier.klipy', serverId, displayName: 'KLIPY' });
+    const publish = (enabled: boolean) => primeServerFeaturesSnapshot({ serverId, snapshot: {
+        status: 'ready', features: FeaturesResponseSchema.parse({
+            features: { happierCloud: { builtInContentServices: { enabled } } },
+            capabilities: { mediaSources: { klipyConfigured: true } },
+        }),
+    } });
+    const scope = { ...media.context, accountLifetime };
+    const browse = mountPage(accountLifetime, scope);
+    const expression = { kind: 'linked_gif', providerId: media.sourceId, vendorId: 'from-home', label: 'From Home', attribution: 'KLIPY' } as const;
+    const missingPersonalKey = { supported: true, result: { ok: true, result: { kind: 'refused', code: 'klipy_not_configured' } } } as const;
+    try {
+        publish(true);
+        const search = { op: 'search', sourceId: media.sourceId, kind: 'gif', query: 'Ship' } as const;
+        expect(await browse(search)).toMatchObject({ kind: 'results', items: [{ itemRef: 'party-parrot' }, { itemRef: 'ship-it' }] });
+        expect(homeCalls).toEqual([]);
+
+        media.execute.mockResolvedValueOnce(missingPersonalKey);
+        expect(await browse(search)).toEqual({ kind: 'refused', code: 'klipy_not_configured' });
+        const afterSearch = media.execute.mock.calls.length;
+        expect(await resolveLinkedGif(scope, expression, { askBeforeLoadingExternalGifs: true, consent: false }))
+            .toEqual({ kind: 'consent_required', label: 'From Home' });
+        expect(media.execute).toHaveBeenCalledTimes(afterSearch);
+        expect(homeCalls).toEqual([]);
+
+        media.execute.mockResolvedValueOnce({ supported: true, result: { ok: true, result: {
+            kind: 'link', url: 'https://media.example/from-home.gif', rights: { label: 'KLIPY' }, credit: null,
+        } } });
+        expect(await resolveLinkedGif(scope, expression, { askBeforeLoadingExternalGifs: true, consent: true }))
+            .toEqual({ kind: 'linked', label: 'From Home', attribution: 'KLIPY', url: 'https://media.example/from-home.gif' });
+        const afterLoad = media.execute.mock.calls.length;
+        publish(false);
+        expect(await browse({ op: 'sources', kinds: ['gif'] })).toEqual({ kind: 'sources', sources: [] });
+        expect(await resolveLinkedGif(scope, expression, { askBeforeLoadingExternalGifs: false, consent: true }))
+            .toEqual({ kind: 'unavailable', label: 'From Home' });
+        expect(media.execute).toHaveBeenCalledTimes(afterLoad);
+        expect(homeCalls).toEqual([]);
+    } finally {
+        media.cleanup();
+        await fixture.dispose();
+    }
 });

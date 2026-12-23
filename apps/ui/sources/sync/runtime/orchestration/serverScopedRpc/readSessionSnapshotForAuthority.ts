@@ -3,7 +3,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { ServedSessionKeyRow } from '@/sync/encryption/readTransferableSessionDataKey';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
-import { fetchSessionByIdWithServerScope, createOperationAccountCurrentnessSource } from './fetchSessionByIdWithServerScope';
+import { fetchSessionByIdWithServerScope, createOperationAccountCurrentnessSource, type SessionOwnerDisplayMaintenanceResult } from './fetchSessionByIdWithServerScope';
 import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from './createServerRequestWithServerScope';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -60,7 +60,7 @@ export async function readSessionSnapshotForAuthority(params: Readonly<{
     accountCurrentnessSource?: ReturnType<typeof createOperationAccountCurrentnessSource>;
 }> & SnapshotHydrationContext): Promise<Readonly<{ session: SessionSnapshot; callerDataKeyEnvelope: string | null;
     servedKeyRow?: ServedSessionKeyRow;
-    displayProjectionMaintenance?: 'satisfied' | 'deferred' }>> {
+    displayProjectionMaintenance?: SessionOwnerDisplayMaintenanceResult }>> {
     const credentials = params.authority.context.credentials;
     if (!credentials) throw new Error('Session request requires credentials');
     const projection: { session: SessionSnapshot | null } = { session: null };
@@ -212,6 +212,9 @@ export async function readSessionSnapshotsForAuthority(params: Readonly<{
     }
 }
 
+type SessionDisplayProjectionMaintenanceResult = SessionOwnerDisplayMaintenanceResult
+    | Readonly<{ status: 'unavailable'; cause?: unknown }>;
+
 /**
  * Repair the display for consumed Sessions and explicit maintenance inventory.
  * Borrow fetched parts for those Sessions without publishing full snapshots.
@@ -225,10 +228,10 @@ export async function ensureSessionDisplayProjectionsForRead(params: Readonly<{
     processingConcurrencyLimit?: number;
     isCurrent: () => boolean;
     signal?: AbortSignal;
-}>): Promise<'satisfied' | 'deferred' | 'unavailable'> {
-    if (!params.prefetched?.size && !params.sessionIds?.length) return 'satisfied';
+}>): Promise<SessionDisplayProjectionMaintenanceResult> {
+    if (!params.prefetched?.size && !params.sessionIds?.length) return { status: 'satisfied' };
     if (!params.serverId || !params.isCurrent() || params.signal?.aborted
-        || readCredentialAuthorityKind(params.credentials.token) !== 'account') return 'unavailable';
+        || readCredentialAuthorityKind(params.credentials.token) !== 'account') return { status: 'unavailable' };
     // A list may open all documents needed for its summaries. A borrowed
     // snapshot supplies data for maintenance, and display demand admits the write.
     const explicit = new Set(params.sessionIds);
@@ -236,37 +239,40 @@ export async function ensureSessionDisplayProjectionsForRead(params: Readonly<{
         || isSessionListRowVisible(id, params.serverId)
         || resolveSessionLiveConsumption(id, params.serverId).isFullContentConsumer));
     const sessionIds = [...new Set([...prefetched.keys(), ...explicit])];
-    if (!sessionIds.length) return 'satisfied';
+    if (!sessionIds.length) return { status: 'satisfied' };
     if (!isLaunchUsable()) {
         // List/query rows can already render. The captured full parts retain
         // their original Account and cancellation checks after launch.
         fireAndForget(whenLaunchUsable().then(() => ensureSessionDisplayProjectionsForRead({ ...params, prefetched })),
             { tag: 'SessionDisplay.afterLaunch' });
-        return 'deferred';
+        return { status: 'deferred' };
     }
     const scopeKey = resolveAuthCredentialsScopeKey(params.credentials);
     try {
         return await runWithServerRequestAuthorityForServerAccountScope({ serverId: params.serverId,
             activeRequest: (path, init) => params.request(path, init ?? {}) }, async authority => {
             if (!params.isCurrent() || !authority.context.credentials
-                || resolveAuthCredentialsScopeKey(authority.context.credentials) !== scopeKey) return 'unavailable';
+                || resolveAuthCredentialsScopeKey(authority.context.credentials) !== scopeKey) return { status: 'unavailable' };
             const results = await readSessionSnapshotsForAuthority({ authority, sessionIds,
                 awaitDisplayProjectionMaintenance: true,
                 prefetched, includeTurns: false, signal: params.signal,
                 processingConcurrencyLimit: params.processingConcurrencyLimit ?? loadSyncTuning().resumeConcurrencyLimit,
                 isCurrent: params.isCurrent });
-            if (!params.isCurrent() || [...results.values()].some(result => !result.ok)) return 'unavailable';
-            const satisfied = [...results.values()].every(result => result.ok
-                && (result.snapshot.displayProjectionMaintenance === 'satisfied'
-                    || isSessionAccessRecipient(result.snapshot.session.access, result.snapshot.session.accessLevel)));
-            if (!satisfied && params.isCurrent()) {
-                console.warn('[SessionDisplay] Full tuple maintenance unavailable; readable list display retained');
+            if (!params.isCurrent()) return { status: 'unavailable' };
+            let deferred = false;
+            let cause: unknown;
+            for (const result of results.values()) {
+                if (!result.ok) return { status: 'unavailable', cause: result.error };
+                const { session, displayProjectionMaintenance } = result.snapshot;
+                if (displayProjectionMaintenance?.status === 'satisfied'
+                    || isSessionAccessRecipient(session.access, session.accessLevel)) continue;
+                deferred = true;
+                cause ??= displayProjectionMaintenance?.cause;
             }
-            return satisfied ? 'satisfied' : 'deferred';
+            return deferred ? { status: 'deferred', cause } : { status: 'satisfied' };
         });
-    } catch {
-        console.warn('[SessionDisplay] Full tuple maintenance deferred; readable list display retained');
-        return 'unavailable';
+    } catch (cause) {
+        return { status: 'unavailable', cause };
     }
 }
 

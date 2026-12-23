@@ -13,9 +13,9 @@ import { readSessionCapabilitySelectionFromMetadataV1 } from '../../reach/sessio
 import { readSessionCapabilityOverrideV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import { prepareBotTemplateInstantiationV1, type BotTemplateRecipientPortV1 } from './templateInstantiationOperations.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
-import { readBotTemplateArtifactV1, projectBotTemplateReleaseV1, projectBotTemplateArtifactHeaderV1, projectBotTemplateContentV1,
+import { readBotTemplateArtifactV1, projectBotTemplateReleaseV1, projectBotTemplateArtifactHeaderV1, projectBotTemplateDraftPublicationV1,
   BOT_TEMPLATE_ARTIFACT_KIND_V1, BotTemplateArtifactHeaderV1Schema, resolveBotTemplateArtifactReleaseSourceV2,
-  type BotTemplateDraftV1, type BotTemplateReleaseV1, type BotTemplateReleaseSourceV1, type BotTemplateReleaseSourceV2,
+  type BotTemplateArtifactV1, type BotTemplateDraftV1, type BotTemplateReleaseV1, type BotTemplateReleaseSourceV1, type BotTemplateReleaseSourceV2,
   type ResolvedBotTemplateReleaseV1 } from './botTemplateV1.js';
 import { BotTemplateActionInputSchemasV1, type BotTemplateActionIdV1, type BotTemplateOpenInputV1,
   type BotTemplateDraftResultV1, type BotTemplatePreviewResultV1, type BotTemplateExportFileResultV1 } from './botTemplateActionsV1.js';
@@ -61,6 +61,13 @@ export function readBotTemplateAuthorDraftV1(resource: HomeHubArtifactV1 | null)
   const draft = readBotTemplateArtifactV1(resource);
   if (!draft || draft.state !== 'draft') return failure('invalid_request');
   return draft;
+}
+
+/** `publishedAs` stays with its existing source Artifact; released bodies remain portable. */
+function projectBotTemplateArtifactHeaderV1WithPublishedAs(artifact: BotTemplateArtifactV1, existing: HomeHubArtifactV1 | null) {
+  const header = existing && BotTemplateArtifactHeaderV1Schema.safeParse(existing.header);
+  return { ...projectBotTemplateArtifactHeaderV1(artifact),
+    ...(header?.success && header.data.publishedAs ? { publishedAs: header.data.publishedAs } : {}) };
 }
 
 export type SharedBotTemplateSummaryV1 = Readonly<{
@@ -146,12 +153,13 @@ export async function resolveBotTemplateReleaseV1(port: BotTemplateOperationPort
   } };
 }
 function summary(draft: BotTemplateDraftV1): BotTemplateDraftResultV1['summary'] {
-  const content = projectBotTemplateContentV1(draft);
-  return { identity: content.identity, includes: { memoryRules: content.memoryRules.length, skills: content.skills.length,
+  const { content, removed } = projectBotTemplateDraftPublicationV1(draft);
+  return { identity: content.identity, includes: { memoryRules: content.memoryRules.length, skills: content.startsAs.skills.length,
     software: draft.content.needs.software.length, connectedAccounts: draft.content.needs.connectedAccounts.length,
     mcpServers: draft.content.needs.mcpServers.length },
     leftOut: { memoryRules: draft.candidates.memoryRules.filter(item => !item.selected).length,
-      skills: draft.candidates.skills.filter(item => item.selection === 'private').length } };
+      skills: draft.candidates.skills.filter(item => item.selection === 'private').length,
+      ...(removed.length ? { setup: removed } : {}) } };
 }
 
 async function readRecreatedDraftSkills(port: BotTemplateOperationPortV1, metadata: Readonly<Record<string, unknown>>,
@@ -169,14 +177,14 @@ async function readRecreatedDraftSkills(port: BotTemplateOperationPortV1, metada
     if (refused) throw refused;
     const skill = SkillReadResultV1Schema.safeParse(raw);
     if (!skill.success || !skill.data.fileContents) return failure('invalid_result');
-    return { key: `skill-${index + 1}`, title: skill.data.name, bundleSchemaId: 'skills.skill_md_v1',
+    return { key: `skill-${index + 1}`, title: skill.data.name, sourceSkillId: skillId, bundleSchemaId: 'skills.skill_md_v1',
       entries: skill.data.fileContents, selection: 'as_is' } satisfies BotTemplateDraftV1['candidates']['skills'][number];
   }));
 }
 
 /** The admitted release supplies the same download bytes for granted and one-time link previews. */
 export function readBotTemplateReleaseFileV1(release: BotTemplateReleaseV1, skillKey: string, path: string): BotTemplateExportFileResultV1 {
-  const file = release.content.skills.find(skill => skill.key === skillKey)?.entries.find(entry => entry.path === path);
+  const file = release.content.startsAs.skills.find(skill => skill.key === skillKey)?.entries.find(entry => entry.path === path);
   if (!file) return failure('not_found');
   return { fileName: file.path.split('/').at(-1)!, contentBase64: file.contentBase64, contentKind: file.contentKind };
 }
@@ -222,7 +230,7 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
         if (existing && input.expectedRevision && !sameStrictJsonValue(existing.revision, input.expectedRevision)) return failure('version_mismatch');
         let candidates = input.candidates ?? previous?.candidates ?? { memoryRules: [], skills: [] };
         // A dangling ref is Recreate. Existing drafts and explicitly supplied Skill content keep their authored values.
-        if (ref && !existing && !input.expectedRevision && !candidates.skills.length && !input.content.skills.length) {
+        if (ref && !existing && !input.expectedRevision && !candidates.skills.length && !input.content.startsAs.skills.length) {
           candidates = { ...candidates, skills: await readRecreatedDraftSkills(port, metadata, { ...args.context, signal }) };
         }
         const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: input.sourceSessionRef,
@@ -230,7 +238,7 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
           content: input.content, candidates };
         if (!ref) await port.writeSourceDraftRef(input.sourceSessionRef, { serverId: input.sourceSessionRef.serverId, artifactId: draftArtifactId }, args.context);
         signal?.throwIfAborted();
-        const write = { artifactId: draftArtifactId, header: projectBotTemplateArtifactHeaderV1(draft), body: JSON.stringify(draft),
+        const write = { artifactId: draftArtifactId, header: projectBotTemplateArtifactHeaderV1WithPublishedAs(draft, existing), body: JSON.stringify(draft),
           savedBy: artifactSavedByFromActionContextV1(args.context), signal };
         let revision;
         if (existing) {
@@ -262,14 +270,15 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
       const reused = previous?.state === 'released' && previous.release.version === release.version
         && previous.release.changelog === release.changelog
         && (input.releasedAtMs === undefined || previous.release.releasedAtMs === input.releasedAtMs)
-        && sameStrictJsonValue(previous.release.content, release.content);
+        && sameStrictJsonValue(previous.release.content, release.content)
+        && sameStrictJsonValue(previous.release.omittedSetup, release.omittedSetup);
       let revision;
       if (reused && previous?.state === 'released' && current) { release = previous.release; revision = current.revision; }
       else {
         if (previous?.state === 'released' && !semverGt(input.version, previous.release.version)) return failure('version_mismatch');
         const envelope = { v: 1 as const, state: 'released' as const, release };
         // Deliberately no savedBy or source: the released Artifact contains portable reviewed bytes only.
-        const write = { artifactId: draft.releaseArtifactId, header: projectBotTemplateArtifactHeaderV1(envelope), body: JSON.stringify(envelope), savedBy: null, signal };
+        const write = { artifactId: draft.releaseArtifactId, header: projectBotTemplateArtifactHeaderV1WithPublishedAs(envelope, current), body: JSON.stringify(envelope), savedBy: null, signal };
         if (current) {
           const result = await port.artifacts.update({ ...write, expectedRevision: current.revision });
           if (!result.ok) return result;

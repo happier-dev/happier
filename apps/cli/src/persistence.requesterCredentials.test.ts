@@ -82,7 +82,7 @@ describe('requester Session private credential custody', () => {
     const recoverySecret = tweetnacl.randomBytes(32);
     const guest: StoredCredentials = { token: 'bob-token', encryption: { type: 'legacy', secret: recoverySecret } };
     // Guest device -> private wire -> host codec -> host custody file -> Session child.
-    const wire = SessionRequesterBootstrapCredentialsV1Schema.parse(encodeRequesterCredentials(guest));
+    const wire = SessionRequesterBootstrapCredentialsV1Schema.parse(await encodeRequesterCredentials(guest));
     const received = decodeStoredCredentials(JSON.parse(JSON.stringify(wire)) as unknown);
     if (!received) throw new Error('Host refused the guest credentials');
     const binding = { happyHomeDir: directory, sessionId: 'bob-session', attribution: {
@@ -128,10 +128,10 @@ describe('requester Session private credential custody', () => {
     })) === null).toBe(true);
   });
 
-  it('sends a content-key-only guest\'s credentials byte-identical to what it stores', () => {
+  it('sends a content-key-only guest\'s credentials byte-identical to what it stores', async () => {
     const guest: StoredCredentials = { token: 'bob-token', encryption: { type: 'dataKey',
       publicKey: new Uint8Array(32).fill(8), machineKey: new Uint8Array(32).fill(7) } };
-    expect(JSON.stringify(encodeRequesterCredentials(guest))).toBe(JSON.stringify(encodeStoredCredentials(guest)));
+    expect(JSON.stringify(await encodeRequesterCredentials(guest))).toBe(JSON.stringify(encodeStoredCredentials(guest)));
   });
 
   it.each(['dataKey', 'legacy'] as const)('leaves the root behind when sending a %s requester credential', async type => {
@@ -141,7 +141,7 @@ describe('requester Session private credential custody', () => {
     const contentRoot = deriveAccountContentRootV2(recoverySecret);
     const guest: StoredCredentials = { token: 'bob-token', encryption: type === 'legacy'
       ? { type, secret: recoverySecret } : { type, publicKey, machineKey, contentRoot } };
-    const wire = encodeRequesterCredentials(guest);
+    const wire = await encodeRequesterCredentials(guest);
     expect(Object.hasOwn(wire.encryption ?? {}, 'contentRoot')).toBe(false);
     const received = decodeStoredCredentials(SessionRequesterBootstrapCredentialsV1Schema.parse(wire));
     if (!received) throw new Error('Host refused the predecessor credential');
@@ -150,23 +150,23 @@ describe('requester Session private credential custody', () => {
     })).rejects.toMatchObject({ code: 're_link_required' });
   });
 
-  it('omits rotated content on a foreign or unverified Machine', () => {
+  it('omits rotated content on a foreign or unverified Machine', async () => {
     const credentials: StoredCredentials = { token: 'requester-fixture', encryption: { type: 'rotatedContent',
       contentRoot: tweetnacl.randomBytes(32), recoveryLocator: tweetnacl.randomBytes(32),
     } };
     const foreign = { requesterAccountId: 'requester', targetOwnerAccountId: 'custodian' };
-    expect(() => encodeRequesterCredentials(credentials, foreign)).toThrow(expect.objectContaining({ code: 're_link_required' }));
-    expect(() => encodeRequesterCredentials(credentials)).toThrow(expect.objectContaining({ code: 're_link_required' }));
+    await expect(encodeRequesterCredentials(credentials, foreign)).resolves.toEqual({ token: 'requester-fixture' });
+    await expect(encodeRequesterCredentials(credentials)).resolves.toEqual({ token: 'requester-fixture' });
   });
 
-  it('round-trips the rotated key on a verified same-Account Machine', () => {
+  it('round-trips the rotated key on a verified same-Account Machine', async () => {
     const contentRoot = tweetnacl.randomBytes(32);
     const recoveryLocator = tweetnacl.randomBytes(32);
     const credentials: StoredCredentials = {
       token: 'requester-fixture', refreshCredential: 'refresh-fixture',
       encryption: { type: 'rotatedContent', contentRoot, recoveryLocator },
     };
-    const wire = SessionRequesterBootstrapCredentialsV1Schema.parse(encodeRequesterCredentials(credentials, {
+    const wire = SessionRequesterBootstrapCredentialsV1Schema.parse(await encodeRequesterCredentials(credentials, {
       requesterAccountId: 'requester', targetOwnerAccountId: 'requester',
     }));
     const received = decodeStoredCredentials(wire);
@@ -179,7 +179,7 @@ describe('requester Session private credential custody', () => {
     expect(SessionRequesterBootstrapCredentialsV1Schema.safeParse({
       ...wire, encryption: { publicKey: 'AA==', machineKey: 'AA==' },
     }).success).toBe(false);
-    expect(encodeRequesterCredentials({ ...credentials, accountE2eeCustody: 'historical' })).toEqual({ token: credentials.token });
+    expect(await encodeRequesterCredentials({ ...credentials, accountE2eeCustody: 'historical' })).toEqual({ token: credentials.token });
   });
 
   it('rejects caller credential-path overrides and clears inherited requester custody from ordinary children', () => {
@@ -256,8 +256,8 @@ describe('a Session launch copy of the stored sign-in', () => {
         .toThrow(expect.objectContaining({ code: 're_link_required' }));
     });
 
-    it('keeps the recovery locator, recovery secret and current root off another person\'s Machine', () => {
-      const wire = SessionRequesterBootstrapCredentialsV1Schema.parse(encodeRequesterCredentials(rotatedSignIn(),
+    it('keeps the recovery locator, recovery secret and current root off another person\'s Machine', async () => {
+      const wire = SessionRequesterBootstrapCredentialsV1Schema.parse(await encodeRequesterCredentials(rotatedSignIn(),
         { requesterAccountId: 'bob', targetOwnerAccountId: 'alice' }));
       const received = decodeStoredCredentials(JSON.parse(JSON.stringify(wire)) as unknown);
       if (!received) throw new Error('Host refused the guest credentials');

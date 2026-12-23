@@ -1,5 +1,6 @@
 import {
   ACTION_INVOKE_ACTION_ID_V1,
+  isWorkflowRunSummaryActionIdV1,
   isWorkspaceSyncRelationshipWriteActionId,
   PROJECT_SERVICE_RELOCATE_ACTION_ID_V1,
   SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1,
@@ -40,6 +41,7 @@ import type {
   ActionExecutorContext,
   ActionId,
 } from '@happier-dev/protocol';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import type { ActionTarget, HappierClient, PublicActionInputById } from '@happier-dev/sdk';
 
 import { resolveCliApiTokenForSdk } from '@/auth/cliApiToken';
@@ -637,6 +639,11 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
     return { kind: 'settled', result: actionFailure('target_required') };
   }
 
+  if (isWorkflowRunSummaryActionIdV1(publicActionId.data) && params.machineId === undefined
+    && params.context?.externalActionTarget === undefined && !inputSessionId) {
+    return { kind: 'ready', input: params.input };
+  }
+
   // Deploy from CI (plan 40 §6.8): Home names the Environment's current controller
   // through one scoped content-free read before an encrypted request seals its target.
   if (publicActionId.data === 'deployments.deploy') {
@@ -683,14 +690,18 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
       })
     : null;
   if (
-    executionPlacement === 'account' && spec.serverTransport?.method === 'GET' && spec.sideEffectClass === 'read'
+    executionPlacement === 'account'
     && !inputSessionId && !params.context?.externalActionTarget
     && operand?.kind === 'rejected' && !operand.execution.ok && operand.execution.errorCode === 'target_required'
     && (spec.safetyForInput?.(placementInput) ?? spec.safety) === 'safe'
     && resolveCliApiTokenForSdk(params.credentials.token) === params.credentials.token
+    && (
+      (spec.serverTransport?.method === 'GET' && spec.sideEffectClass === 'read')
+      || (await import('@happier-dev/protocol/actions/homeDomainActionFamily')).isHomeClearInputActionSpecV1(spec)
+    )
   ) {
-    // Home admits unaddressed bearer reads. Protected SDK calls still need
-    // their existing target to bind the encrypted request.
+    // Home admits unaddressed bearer reads and clear-input Actions. Protected
+    // SDK calls still need their existing target to bind the encrypted request.
     return { kind: 'ready', input: params.input };
   }
   const requestedMachineId = params.machineId ?? (operand?.kind === 'ready' ? operand.machineId : undefined);
@@ -740,6 +751,7 @@ export async function executePatPublicActionPlan(params: Readonly<{
       params.plan.input as PublicActionInputById[typeof publicActionId],
       {
         ...(params.plan.target ? { target: params.plan.target } : {}),
+        ...(params.context?.surface === 'mcp' ? { surface: params.context.surface } : {}),
         ...(params.context?.actionRequestId ? { requestId: params.context.actionRequestId } : {}),
         ...(signal ? { signal } : {}),
       },
@@ -760,6 +772,8 @@ export async function executePatPublicActionPlan(params: Readonly<{
     if (error instanceof sdk.HappierTransportError && error.code) {
       return {
         ...actionFailure(error.code),
+        // The SDK pairs these codes with the sentence a person should read.
+        ...(error.code === 're_link_required' || error.code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED ? { error: error.message } : {}),
         ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
         ...(error.details === undefined ? {} : { details: error.details }),
         ...(error.failureCause === undefined ? {} : { failureCause: error.failureCause }),
@@ -825,8 +839,8 @@ export function createPatPublicActionMcpExecutor(params: Readonly<{
     input: unknown,
     context?: ActionExecutorContext,
   ): Promise<ActionExecuteResult> => {
-    const listAccessFailure = resolveActionSessionListAccessFailure(actionId, context);
-    if (listAccessFailure) return listAccessFailure;
+    // A standalone PAT host without an admitted Session corpus needs a keyed client to list Sessions.
+    if (resolveActionSessionListAccessFailure(actionId, context)) return actionFailure('client_required');
     if (context?.signal?.aborted) return actionFailure('cancelled');
     if (actionId === 'approval.request.decide') {
       const selection = selectApprovalReplayCredentials(

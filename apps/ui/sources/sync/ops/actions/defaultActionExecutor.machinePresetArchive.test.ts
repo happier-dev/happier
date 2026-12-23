@@ -1,7 +1,7 @@
 import { afterEach, expect, it, onTestFinished } from 'vitest';
-import nacl from 'tweetnacl';
 import { encodeBase64 } from '@/encryption/base64';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
+import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { projectManagedMachinePresetForRecipientV1, transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
@@ -92,14 +92,13 @@ async function archiveFixture(originalMachineId?: string, accountNative = false,
             normalizedManifest, hasMachineProvisioners: true, entriesById: projectPluginPortableUiDeclarationsV1(normalizedManifest, []) };
     })));
     const homeId = 'srv_original_image_home';
-    const machineKey = mode === 'e2ee' ? new Uint8Array(32).fill(23) : undefined;
-    const contentPublicKey = machineKey ? nacl.box.keyPair.fromSecretKey(machineKey).publicKey : undefined;
-    const credentials = machineKey && contentPublicKey ? { token: createAccountTokenForTests('owner', { currentAccount: true }),
-        encryption: { publicKey: encodeBase64(contentPublicKey, 'base64'), machineKey: encodeBase64(machineKey, 'base64') } } : undefined;
-    onTestFinished(() => machineKey?.fill(0));
-    const serverId = await homes.addHome({ name: 'Original image', serverUrl: 'https://archive-original-image.test',
-        serverIdentityId: homeId, accountId: 'owner', currentAccount: true, accountEncryptionMode: mode, ...(credentials ? { credentials } : {}) });
-    if (credentials) homes.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+    const home = { name: 'Original image', serverUrl: 'https://archive-original-image.test',
+        serverIdentityId: homeId, accountId: 'owner', currentAccount: true };
+    const fixture = mode === 'e2ee' ? await addSealingAccountHomeForTests(homes, { ...home, credentials: {
+        token: createAccountTokenForTests(home.accountId, { currentAccount: true }),
+        secret: encodeBase64(new Uint8Array(32).fill(23), 'base64url'),
+    } }) : null;
+    const serverId = fixture?.serverId ?? await homes.addHome(home);
     const account = await captureLazyActionAccountContext(serverId);
     onTestFinished(() => account.dispose());
     // Account bootstrap publishes this verified network projection before the UI offers native Actions.
@@ -118,10 +117,12 @@ async function archiveFixture(originalMachineId?: string, accountNative = false,
     let preset = ManagedMachinePresetV1Schema.parse({ id: 'preset', homeId, revision: 1,
         owner: { kind: 'account', accountId: 'owner' }, contentEncryptionMode: 'plain', recipients: [],
         content: { t: 'plain', v: { v: 1, name: 'Preset', launch: { ...launch, name: 'Guest' }, prepared } } });
-    if (mode === 'e2ee' && contentPublicKey) {
+    if (fixture) {
+        const targetAccountRecipient = await resolveVerifiedResourceRecipientV1({ ...fixture.currentness, homeId, accountId: home.accountId });
+        if (!targetAccountRecipient) throw new Error('Expected the fixture Home to publish the enrolled archive recipient');
         const sealed = await transitionManagedMachinePresetContentEncryptionModeV1({ presetId: preset.id, fromMode: 'plain', toMode: 'e2ee',
-            source: projectManagedMachinePresetForRecipientV1({ ...preset, recipientAccountId: 'owner' }), accountId: 'owner',
-            targetContentPublicKey: contentPublicKey, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) });
+            source: projectManagedMachinePresetForRecipientV1({ ...preset, recipientAccountId: home.accountId }), accountId: home.accountId,
+            targetContentPublicKey: null, targetAccountRecipient, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) });
         if (!sealed) throw new Error('Expected encrypted preset fixture');
         preset = ManagedMachinePresetV1Schema.parse({ ...preset, ...sealed, contentEncryptionMode: 'e2ee' });
     }

@@ -4,13 +4,14 @@ import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_ACCESS_O
 
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { interpretCursorCliAuthCommand } from './agent/auth/status.js';
+import { CURSOR_CLOUD_MODES } from './agent/cloudSessionOptions.js';
 import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/models.js';
 import { cursorCloudEnvironmentActions, cursorCloudEnvironmentInputTypes, cursorCloudEnvironmentResources } from './agent/runtime/cloudEnvironments.js';
 import { createCursorAgentRuntime } from './agent/runtime/engine.js';
 import { CURSOR_AGENT_SETTINGS_CONTRIBUTION } from './agent/settings.js';
 import { CURSOR_CLI_NATIVE_IMPORT_EXCLUSION } from './agent/externalSessions/cliStore.js';
 import { cursorExternalSessionObservation, cursorExternalSessionsContribution } from './agent/externalSessions/contribution.js';
-import { CURSOR_CLOUD_HISTORY_PURPOSE_ID, CURSOR_CLOUD_ORIGIN, CURSOR_CLOUD_SOURCE_KIND, CURSOR_CONNECTED_ACCOUNT_LAUNCH, CURSOR_NATIVE_PURPOSE_ID } from './agent/connectedAccount.js';
+import { CURSOR_ACCOUNT_DASHBOARD_URL, CURSOR_CLOUD_HISTORY_PURPOSE_ID, CURSOR_CLOUD_ORIGIN, CURSOR_CLOUD_SOURCE_KIND, CURSOR_CONNECTED_ACCOUNT_LAUNCH, CURSOR_NATIVE_PURPOSE_ID } from './agent/connectedAccount.js';
 import { CURSOR_CLOUD_ACCOUNT_SERVICE, CURSOR_CLOUD_SESSION_PURPOSE } from './agent/cloudIdentity.js';
 import { cursorConnectedAccountRuntime, cursorPortableAccountRuntime } from './connectedAccounts/runtime.js';
 
@@ -24,6 +25,20 @@ const {
 } = CURSOR_AGENT_SETTINGS_CONTRIBUTION;
 
 export const CURSOR_PLUGIN = definePlugin({
+  ui: { translations: [
+    { locale: 'en', resourceId: 'i18n-en' },
+    { locale: 'de', resourceId: 'i18n-de' },
+    { locale: 'es', resourceId: 'i18n-es' },
+    { locale: 'fr', resourceId: 'i18n-fr' },
+    { locale: 'it', resourceId: 'i18n-it' },
+    { locale: 'pt', resourceId: 'i18n-pt' },
+    { locale: 'ca', resourceId: 'i18n-ca' },
+    { locale: 'ru', resourceId: 'i18n-ru' },
+    { locale: 'pl', resourceId: 'i18n-pl' },
+    { locale: 'ja', resourceId: 'i18n-ja' },
+    { locale: 'zh-Hans', resourceId: 'i18n-zh-hans' },
+    { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
+  ] },
   id: CURSOR_CLOUD_ACCOUNT_SERVICE.pluginId,
   version: '0.0.0',
   displayName: 'Cursor',
@@ -74,6 +89,7 @@ export const CURSOR_PLUGIN = definePlugin({
         title: 'Cursor',
         ui: { iconResourceId: 'agent-mark' },
         capabilities: ['usage'],
+        accountQuota: true,
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'subscription',
@@ -84,7 +100,7 @@ export const CURSOR_PLUGIN = definePlugin({
           }, {
             id: 'api-key', kind: 'manual', apiKey: true, title: 'API key',
             setup: {
-              url: 'https://cursor.com/dashboard',
+              url: CURSOR_ACCOUNT_DASHBOARD_URL,
               checklist: ['Create a user or service API key in [Cursor Dashboard → API Keys]. Admin keys are not supported.', 'Copy the key and paste it here.'],
               createKeyTitle: 'Open Cursor API keys',
             },
@@ -93,7 +109,7 @@ export const CURSOR_PLUGIN = definePlugin({
             outcomeReconciliation: 'none',
             fields: [{ id: 'token', title: 'Cursor API key', schema: { type: 'string', minLength: 1 }, secret: true }],
           }, {
-            id: 'native-import', browserReachability: 'unreachable', kind: 'manual', title: 'Import Cursor login', credentialOrigin: 'native_import', outcomeReconciliation: 'none',
+            id: 'native-import', kind: 'manual', title: 'Import Cursor login', credentialOrigin: 'native_import', outcomeReconciliation: 'none',
             accessOnlyExport: CURSOR_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
             setup: {
               url: 'https://forum.cursor.com/t/errsecitemnotfound-couldnt-find-your-saved-login-in-the-macos-keychain/167325/7',
@@ -175,24 +191,27 @@ export const CURSOR_PLUGIN = definePlugin({
           vendorResume: { support: AGENT_DEFINITION.core.resume.vendorResume },
           agentCliSystemTool: { toolId: 'cursor-agent' },
         },
-        capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
-          surfaces: ['externalSessions'],
-          skills: {
-            delivery: 'session_dir', nativeDisable: 'unsupported', liveReload: 'unsupported',
-            nativeRoots: {
-              user: [['.agents', 'skills'], ['.cursor', 'skills'], ['.claude', 'skills'], ['.codex', 'skills']],
-              project: [['.agents', 'skills'], ['.cursor', 'skills'], ['.claude', 'skills'], ['.codex', 'skills']],
+        capabilities: {
+          ...projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
+            surfaces: ['externalSessions'],
+            skills: {
+              delivery: 'session_dir', nativeDisable: 'unsupported', liveReload: 'unsupported',
+              nativeRoots: {
+                user: [['.agents', 'skills'], ['.cursor', 'skills'], ['.claude', 'skills'], ['.codex', 'skills']],
+                project: [['.agents', 'skills'], ['.cursor', 'skills'], ['.claude', 'skills'], ['.codex', 'skills']],
+              },
             },
-          },
-          sessions: {
-            open: ['create', 'resume'],
-            delivery: ['newTurn', 'followUp'],
-            cancel: true,
-            configuration: true,
-            executionRunContext: { versions: [1] },
-            workStateSources: [{ id: 'todos', itemKinds: ['todo'] }],
-          },
-        }),
+            sessions: {
+              open: ['create', 'resume'],
+              delivery: ['newTurn', 'followUp'],
+              cancel: true,
+              configuration: true,
+              executionRunContext: { versions: [1] },
+              workStateSources: [{ id: 'todos', itemKinds: ['todo'] }],
+            },
+          }),
+          cloudModes: CURSOR_CLOUD_MODES,
+        },
         surfaces: { externalSession: {
           externalLinkedTakeover: { writerSafety: 'unsupported' },
           sources: [{ sourceKind: 'cursorHome', contentSearch: true,
@@ -265,6 +284,19 @@ export const CURSOR_PLUGIN = definePlugin({
   actions: cursorCloudEnvironmentActions,
   inputTypes: cursorCloudEnvironmentInputTypes,
   resources: {
+    'i18n-en': { kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' },
+    'i18n-de': { kind: 'asset', path: 'assets/i18n/de.json', contentType: 'application/json' },
+    'i18n-es': { kind: 'asset', path: 'assets/i18n/es.json', contentType: 'application/json' },
+    'i18n-fr': { kind: 'asset', path: 'assets/i18n/fr.json', contentType: 'application/json' },
+    'i18n-it': { kind: 'asset', path: 'assets/i18n/it.json', contentType: 'application/json' },
+    'i18n-pt': { kind: 'asset', path: 'assets/i18n/pt.json', contentType: 'application/json' },
+    'i18n-ca': { kind: 'asset', path: 'assets/i18n/ca.json', contentType: 'application/json' },
+    'i18n-ru': { kind: 'asset', path: 'assets/i18n/ru.json', contentType: 'application/json' },
+    'i18n-pl': { kind: 'asset', path: 'assets/i18n/pl.json', contentType: 'application/json' },
+    'i18n-ja': { kind: 'asset', path: 'assets/i18n/ja.json', contentType: 'application/json' },
+    'i18n-zh-hans': { kind: 'asset', path: 'assets/i18n/zh-Hans.json', contentType: 'application/json' },
+    'i18n-zh-hant': { kind: 'asset', path: 'assets/i18n/zh-Hant.json', contentType: 'application/json' },
+
     ...cursorCloudEnvironmentResources,
     'agent-mark': { kind: 'asset', path: 'assets/agent-mark.svg', contentType: 'image/svg+xml' },
   },

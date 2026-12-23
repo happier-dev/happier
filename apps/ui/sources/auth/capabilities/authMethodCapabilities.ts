@@ -17,7 +17,12 @@ export type EmailPasswordEntryAction = 'login' | 'provision' | 'connect';
 export type HomeAuthenticationExecution =
     | Readonly<{ kind: 'generated_key' }>
     | Readonly<{ kind: 'key_entry' }>
-    | Readonly<{ kind: 'mtls' }>
+    | Readonly<{
+        kind: 'mtls';
+        action?: 'login' | 'provision' | 'connect';
+        mode?: 'keyed' | 'keyless' | 'either';
+        recommendedProvisionMode?: 'plain' | 'e2ee';
+    }>
     | Readonly<{
         kind: 'email_password';
         action: EmailPasswordEntryAction;
@@ -70,6 +75,22 @@ export function resolveEmailPasswordProvisionDefault(
     return recommended && permitted.includes(recommended) ? recommended : permitted[0]!;
 }
 
+/**
+ * Certificate sign-in creates the Account when there is none, so a Home's unencrypted
+ * certificate sign-up is that same way in and no list of ways offers both.
+ */
+export function omitRepeatedCertificateSignUp<Row>(
+    rows: readonly Row[],
+    read: (row: Row) => Readonly<{ methodId: string; actionId: string; mode: string }> | null,
+): readonly Row[] {
+    const isCertificate = (row: Row, actionId: string) => {
+        const action = read(row);
+        return action?.methodId === 'mtls' && action.actionId === actionId ? action : null;
+    };
+    if (!rows.some((row) => isCertificate(row, 'login'))) return rows;
+    return rows.filter((row) => isCertificate(row, 'provision')?.mode !== 'keyless');
+}
+
 export type HomeAuthenticationAction = Readonly<{
     method: ProjectedAuthenticationMethod;
     action: ProjectedAuthenticationAction;
@@ -101,9 +122,11 @@ function projectAuthenticationExecution(
         return null;
     }
     if (methodId === 'mtls') {
-        return action.id === 'login' && (action.mode === 'keyless' || action.mode === 'either')
-            ? { kind: 'mtls' }
-            : null;
+        if (action.id === 'login' && (action.mode === 'keyless' || action.mode === 'either')) return { kind: 'mtls' };
+        if (action.id === 'provision' || action.id === 'connect') {
+            return { kind: 'mtls', action: action.id, mode: action.mode };
+        }
+        return null;
     }
     if (methodId === 'email_password') {
         return isEmailPasswordEntryAction(action.id)
@@ -127,6 +150,7 @@ export type AuthenticationMethodCapabilities = Readonly<{
     keylessLoginMethodIds: readonly string[];
     configuredKeylessProviderIds: readonly string[];
     authenticationActions: readonly HomeAuthenticationAction[];
+    automaticAuthenticationAction?: HomeAuthenticationAction;
 }>;
 
 export function normalizeAuthenticationProviderId(value: unknown): string {
@@ -159,7 +183,9 @@ export function projectAuthEntryMethodCapabilities(
                     ...(row.recommendedProvisionMode ? { recommendedProvisionMode: row.recommendedProvisionMode } : {}),
                     ...(row.passwordReset ? { passwordReset: row.passwordReset } : {}),
                 }
-                : execution,
+                : execution.kind === 'mtls' && row.recommendedProvisionMode
+                    ? { ...execution, recommendedProvisionMode: row.recommendedProvisionMode }
+                    : execution,
         }];
     });
     const keyedProvisionProviderIds = uniqueProviderIds(authenticationActions.flatMap(({ method, action }) => (
@@ -174,6 +200,10 @@ export function projectAuthEntryMethodCapabilities(
             ? [method.id]
             : []
     )));
+    const automatic = projection.scope.kind === 'home' && projection.state === 'ready'
+        ? projection.autoRedirect : null;
+    const automaticAuthenticationAction = automatic ? authenticationActions.find(({ method, action }) =>
+        method.id === automatic.methodId && action.id === automatic.action && action.mode === automatic.mode) : undefined;
     return {
         catalog,
         usesStructuredMethods: true,
@@ -184,6 +214,7 @@ export function projectAuthEntryMethodCapabilities(
         keylessLoginMethodIds,
         configuredKeylessProviderIds: keylessLoginMethodIds.filter((id) => id !== 'mtls'),
         authenticationActions,
+        ...(automaticAuthenticationAction ? { automaticAuthenticationAction } : {}),
     };
 }
 

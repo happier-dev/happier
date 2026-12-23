@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Fastify } from "@/app/api/types";
 import { createScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
 import type { ReviewCommentActorRefV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import { REVIEW_COMMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_COMMENT_CREATE_ACTION_ID_V1, REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import type { z } from "zod/mini";
 import { createReviewCommentPrincipalSigningInputV1, isWorkflowSessionScopeTargetV1, readWorkflowActionInvocationV1, REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentBulkTransitionRequestV1Schema, ReviewCommentGetRequestV1Schema, ReviewCommentListRequestV1Schema, ReviewCommentPrincipalHeaderV1Schema, stringifyReviewCommentPrincipalCanonicalJsonV1 } from '@happier-dev/protocol/reviews/comments/actions';
@@ -23,9 +23,8 @@ import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encry
 import { db } from "@/storage/db";
 import { ReviewCommentOperationError } from "./errors";
 import type { ReviewAccessCapability, ReviewCommentPrincipal } from "./permissions";
-import { createSqlReviewCommentStore, readReviewCommentReviewIds } from "./store";
+import { createSqlReviewCommentStore } from "./store";
 import { createReviewCommentPrincipalReads, type ReviewCommentPrincipalReads } from "./principalReads";
-import { resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { readSessionManagedSubtreeSessionIdsInTx } from "@/app/session/follow/sessionManagerSubtree";
 import { resolveEffectiveSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
@@ -227,12 +226,16 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
         || (workflow.claimedByMachineId !== null && workflow.claimedByMachineId !== proof.machineId))) {
         throw new ReviewCommentOperationError("review_comment_permission_denied", "Workflow review host is unavailable");
     }
+    const mutation = params.canonicalRequest?.mutation;
+    const reviewDecision = mutation !== undefined && REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1.has(mutation.actionId)
+        && "reviewId" in mutation.input && Boolean(mutation.input.reviewId);
     // The bearer owns the Workflow and its Review access. Its active assignment
-    // supplies the signing installation for findings produced on a shared Machine.
-    const usesAssignedInstallation = currentIntent?.kind === "review_findings_materialization"
+    // supplies the signing installation for native findings and Review decisions.
+    const assignedInstallationId = workflow?.assignments[0]?.admittedMachineInstallationId;
+    const usesAssignedInstallation = (currentIntent?.kind === "review_findings_materialization" || reviewDecision)
         && workflow?.state === "running" && workflow.workflowCustodyState === "pending"
         && workflow.claimedByMachineId === proof.machineId
-        && workflow.assignments[0]?.admittedMachineInstallationId === proof.installationId;
+        && assignedInstallationId === proof.installationId;
     let machine = await params.reads.machine(params.accountId, proof.machineId, usesAssignedInstallation);
     if (!machine && actor.kind === "agent" && currentIntent?.kind === "review_findings_materialization") {
         // An attached Run uses the Session owner's bearer and its admitted
@@ -370,14 +373,10 @@ async function resolveDefaultPrincipal(
         const authentication = readSessionAccessAuthenticationFromRequest(request);
         const capability = request.method === "GET" ? "readTranscript" : "submitAgentInput";
         const [access, ...workflowAccess] = await Promise.all([
-            scopeSessionId ? resolveSessionAccessForOperation(db, {
-                accountId: request.userId,
-                sessionId: scopeSessionId,
-                authentication, capability,
-            }) : null,
-            ...(workflowScope?.sessions ?? []).map(address => resolveSessionAccessForOperation(db, {
-                accountId: request.userId, sessionId: address.sessionId, authentication, capability,
-            })),
+            scopeSessionId ? reads.sessionAccess(request.userId, scopeSessionId, capability, authentication) : null,
+            ...(workflowScope?.sessions ?? []).map(address => reads.sessionAccess(
+                request.userId, address.sessionId, capability, authentication,
+            )),
         ]);
         if (access && access.status !== "allowed") {
             throw new ReviewCommentOperationError("review_comment_permission_denied", "Session review access is unavailable");
@@ -442,7 +441,7 @@ async function resolveRequestReviewAccess(request: Parameters<ReviewCommentRoute
         && 'happierCommentId' in entry && typeof entry.happierCommentId === 'string' ? [entry.happierCommentId] : [])
         : Array.isArray(fields.commentIds) ? fields.commentIds.filter((id): id is string => typeof id === "string")
         : [params.commentId ?? fields.commentId ?? fields.parentCommentId].filter((id): id is string => typeof id === "string");
-    const memberships = await readReviewCommentReviewIds(commentIds);
+    const memberships = await reads.commentReviewIds(commentIds);
     const explicit = typeof fields.reviewId === "string" ? fields.reviewId : undefined;
     const bound = [...memberships.values()].filter((id): id is string => id !== null);
     const reviewId = explicit ?? bound[0];

@@ -256,6 +256,7 @@ export const SharedHostedCredentialListOutputV1Schema = lazyZodSchema(() => z.st
     displayName: z.string(),
     source: z.enum(['standalone', 'qualified_connected_account']),
   })),
+  cloudSelection: z.optional(z.literal('ambiguous')),
 }));
 export type SharedHostedCredentialListInputV1 = z.infer<typeof SharedHostedCredentialListInputV1Schema>;
 /** Person disclosure is client-owned; neither its input nor result can carry material. */
@@ -285,6 +286,43 @@ export const SavedSecretResourceMaterialSelectionV1Schema = lazyZodSchema(() => 
   if (value.requireManage && value.expectedRevision === undefined) ctx.addIssue({ code: 'custom', message: 'Exact revision required for disclosure' });
 })));
 export type SavedSecretResourceMaterialSelectionV1 = z.infer<typeof SavedSecretResourceMaterialSelectionV1Schema>;
+
+export const SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 = '/v1/account/saved-secrets/resources/materials';
+
+/** Transport parts for one selected read. Each percent-encoded request target is ASCII. */
+export function buildSavedSecretResourceMaterialReadPartsV1(selection?: Readonly<{
+  resourceId?: string;
+  resourceIds?: readonly string[];
+  includeReferenceCensus?: true;
+  expectedRevision?: number;
+  requireManage?: true;
+}>): readonly Readonly<{ query: string; resourceIds: readonly string[] | undefined }>[] {
+  const query = new URLSearchParams();
+  if (selection?.includeReferenceCensus) query.set('includeReferenceCensus', 'true');
+  if (selection?.resourceId) query.set('resourceId', selection.resourceId);
+  if (selection?.expectedRevision !== undefined) query.set('expectedRevision', String(selection.expectedRevision));
+  if (selection?.requireManage) query.set('requireManage', 'true');
+  if (!selection?.resourceIds?.length) return [{ query: query.toString(), resourceIds: selection?.resourceIds }];
+
+  // Leave room for the method and HTTP version within the 8 KiB request-line budget on proxies.
+  const maxQueryBytes = 8 * 1024 - 'GET  HTTP/1.1\r\n'.length - SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1.length - 1;
+  const prefix = query.size ? `${query}&` : '';
+  const parts: { query: string; resourceIds: readonly string[] }[] = [];
+  let encoded = prefix;
+  let resourceIds: string[] = [];
+  for (const resourceId of selection.resourceIds) {
+    const field = new URLSearchParams({ resourceIds: resourceId }).toString();
+    if (resourceIds.length > 0 && encoded.length + 1 + field.length > maxQueryBytes) {
+      parts.push({ query: encoded, resourceIds });
+      encoded = prefix;
+      resourceIds = [];
+    }
+    encoded += resourceIds.length ? `&${field}` : field;
+    resourceIds.push(resourceId);
+  }
+  parts.push({ query: encoded, resourceIds });
+  return parts;
+}
 
 export const SavedSecretDisclosureOutcomeV1Schema = lazyZodSchema(() => z.enum(['requested', 'displayed', 'failed', 'cancelled', 'refused', 'outcome_unknown']));
 export const SavedSecretCopyOutcomeV1Schema = lazyZodSchema(() => z.enum(['requested', 'succeeded', 'refused', 'outcome_unknown']));

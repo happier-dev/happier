@@ -189,6 +189,9 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
                 : [...roots, ...descendantsOf(table.index, roots.map(row => row.pid))]
                     .filter(row => eligible.has(row.pid));
             const windows = (platform ?? process.platform) === 'win32';
+            // A short exit grace starts after signal delivery. Give the Windows
+            // tool the ordinary tree budget to start and deliver the signal.
+            const taskkillTimeoutMs = Math.max(timeoutMs, DEFAULT_PROCESS_TREE_GRACE_MS);
             const covered = new Set();
             // Trees stop a waiting shell before releasing its child; explicit
             // remainder targets retain their descendants-first order.
@@ -217,7 +220,9 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
                         // taskkill owns Windows tree ordering. Do not separately
                         // kill children after a headless root's gentle failure.
                         if (tree) for (const row of descendants) covered.add(row.pid);
-                        await (options.terminateWindowsTree ?? taskkillWindowsProcessTree)({ pid: expected.pid, tree, force: signal === 'SIGKILL', timeoutMs });
+                        await (options.terminateWindowsTree ?? taskkillWindowsProcessTree)({
+                            pid: expected.pid, tree, force: signal === 'SIGKILL', timeoutMs: taskkillTimeoutMs,
+                        });
                     } else kill(expected.pid, signal);
                 } catch (error) {
                     const permissionDenied = error?.code === 'EPERM' || error?.code === 'EACCES';

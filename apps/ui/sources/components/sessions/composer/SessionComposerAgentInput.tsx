@@ -14,7 +14,7 @@ export function SessionComposerAgentInput({
     structuredInputPersistence: SessionAgentInputComposerPersistence['structuredInputPersistence'];
 }>) {
     const mentions = useSessionComposerStructuredInputMentions(structuredInputPersistence);
-    // The column owner (under the keyboard scaffold) decides the caps; the input reports its textless height to it.
+    // The column owner (under the keyboard scaffold) decides the caps; the input reports what it holds to it.
     const column = useSessionComposerColumn();
     const caps = column?.caps;
     return <AgentInput {...props}
@@ -22,5 +22,6 @@ export function SessionComposerAgentInput({
         inputMaxHeight={caps?.inputMaxHeight}
         inputExpansion={caps?.inputExpansion}
         onTextlessHeightChange={column?.reportTextlessHeight}
+        onTextHeightChange={column?.reportTextHeight}
         structuredInputMentions={props.structuredInputMentions ?? mentions} />;
 }

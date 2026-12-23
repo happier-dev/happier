@@ -22,7 +22,11 @@ import {
     type RewindScopeSelection,
 } from '@/sync/domains/sessionRollback/rewindScopeChoices';
 import { showTranscriptRewindSheet } from './TranscriptRewindSheet';
-import { presentUnsettledTranscriptRewind, type TranscriptRewindOutcome } from './transcriptRewindOutcome';
+import {
+    presentUnsettledTranscriptRewind,
+    type CheckpointRollbackFailureStatus,
+    type TranscriptRewindOutcome,
+} from './transcriptRewindOutcome';
 
 type TranscriptRollbackExecutor = Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute'>;
 
@@ -52,15 +56,10 @@ function isApprovalRequestCreated(value: unknown): boolean {
     return asRecord(value)?.kind === 'approval_request_created';
 }
 
-function readCheckpointRollbackFailure(value: unknown): string | null {
-    const record = asRecord(value);
-    const status = record?.status;
-    if (status !== 'conflict' && status !== 'aborted' && status !== 'unavailable') return null;
-    const diagnostics = record?.diagnostics;
-    const message = Array.isArray(diagnostics)
-        ? diagnostics.find((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
-        : undefined;
-    return message ?? t('errors.unknownError');
+/** The checkpoint's typed status when it did not put the files back; its English diagnostics stay in its log. */
+function readCheckpointRollbackFailure(value: unknown): CheckpointRollbackFailureStatus | null {
+    const status = asRecord(value)?.status;
+    return status === 'conflict' || status === 'aborted' || status === 'unavailable' ? status : null;
 }
 
 function toCodeOnlyCheckpointRollbackMode(mode: string): 'code_only_with_stash' | 'code_only_without_stash' | null {
@@ -100,9 +99,9 @@ async function rewindThroughSession(
     if (result.ok !== true) return { kind: 'failed', failure: result };
     if (isApprovalRequestCreated(result.result)) return { kind: 'approval' };
     const inner = asRecord(result.result);
-    if (!inner || typeof inner.ok !== 'boolean') return { kind: 'refused', message: t('errors.unknownError') };
+    if (!inner || typeof inner.ok !== 'boolean') return { kind: 'refused', code: null };
     if (inner.ok !== true) {
-        return { kind: 'refused', message: typeof inner.errorMessage === 'string' ? inner.errorMessage : t('errors.unknownError') };
+        return { kind: 'refused', code: typeof inner.errorCode === 'string' && inner.errorCode ? inner.errorCode : null };
     }
     const parsedEffects = SessionRollbackEffectsSchema.safeParse(inner.effects);
     const effects = parsedEffects.success ? parsedEffects.data : undefined;
@@ -157,7 +156,7 @@ export async function runTranscriptRewind(
         });
         const failure = result.ok !== true ? null : readCheckpointRollbackFailure(result.result);
         const codeOutcome: TranscriptRewindOutcome = result.ok !== true ? { kind: 'failed', failure: result }
-            : failure ? (rewindsConversation ? { kind: 'partial', message: failure } : { kind: 'refused', message: failure })
+            : failure ? (rewindsConversation ? { kind: 'partial', checkpointStatus: failure } : { kind: 'refused', checkpointStatus: failure })
                 : { kind: 'done' };
         if (!rewindsConversation) return codeOutcome;
         // The conversation already went back: a code failure leaves it there and says the files did not follow.
@@ -184,12 +183,11 @@ export async function runTranscriptRewind(
 /** The outcome of a rewind that ran without the sheet, said the way the sheet would say it. */
 function presentDirectRewindOutcome(outcome: TranscriptRewindOutcome): void {
     if (outcome.kind === 'failed') alertActionExecutionFailure(outcome.failure);
-    else if (outcome.kind === 'refused') Modal.alert(t('common.error'), outcome.message);
-    else if (outcome.kind === 'partial') {
+    else if (outcome.kind === 'refused' || outcome.kind === 'partial') {
         // Only a conversation rewind runs without the sheet, so it has one notice.
         const [notice] = presentUnsettledTranscriptRewind(outcome);
         if (notice?.code) alertActionFailure(notice);
-        else if (notice) Modal.alert(notice.title, notice.reason);
+        else if (notice) Modal.alert(notice.title, notice.reason ?? undefined);
     }
 }
 

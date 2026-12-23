@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { ACTION_IDS } from './actionIds.js';
 import type { ActionId } from './actionIds.js';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
 import type { AutomationDefinitionDetail } from '../automations/automationApiV3.js';
 import { USAGE_COACH_ACTION_IDS } from '../usage/usageActionIdsV1.js';
 import { createActionExecutor, type ActionExecutorContext } from './actionExecutor.js';
@@ -11,8 +12,13 @@ import {
   type ActionsSettingsV1,
 } from './actionSettings.js';
 import { getActionSpec } from './actionSpecs.js';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from './projectActionIdsV1.js';
+import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from './operations/actionIdsV1.js';
+import { requiresPresentUserExecutionAuthorityForActionInputV1 } from './decisionAuthority.js';
+import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
 import { prepareCanvasDiscussionMutationV1 } from '../artifacts/artifactCollaborationActionsV1.js';
 import { ApprovalProfileV1Schema } from './approvalProfiles.js';
+import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
 import { FILESYSTEM_ACTION_IDS } from './filesystemActionFamily.js';
 import { NOTIFICATION_CONFIGURATION_ACTION_IDS } from './notificationConfigurationActionIds.js';
 import { MCP_SERVER_ACTION_SPECS_V1 } from './specs/mcpServers.js';
@@ -27,6 +33,31 @@ import {
 } from './actionApprovalPolicy.js';
 
 const EMPTY_SETTINGS: ActionsSettingsV1 = { v: 1, actions: {} as any };
+
+describe('mounted operation Stop approval', () => {
+  const actionId = ACTION_OPERATION_CANCEL_ACTION_ID_V1;
+  const input = { serverId: 'home', machineId: 'selected-machine', operationId: 'running-operation' };
+  const pluginCaller = { kind: 'plugin', pluginId: 'happier.design' } as const;
+  const mounted = { surface: 'plugin', authority: 'account_automation', actionCaller: pluginCaller,
+    mountedHostedUiEffect: true } as const;
+  const route = (context: Parameters<typeof resolveActionApprovalRouting>[0]['context'], settings = EMPTY_SETTINGS) =>
+    resolveActionApprovalRouting({ actionId, input, spec: getActionSpec(actionId), settings, context }).required;
+
+  it('lets the mounted person stop an operation without a duplicate Ask', () => {
+    expect(route(mounted)).toBe(false);
+  });
+
+  it('preserves explicit Ask and the unattended approval floor', () => {
+    for (const surface of ['plugin', 'ui'] as const) {
+      const settings = normalizeActionsSettingsV1({ v: 1, actions: {
+        [actionId]: { approvalRequiredSurfaces: [surface] },
+      } });
+      expect(route(mounted, settings)).toBe(true);
+    }
+    expect(route({ surface: 'plugin', authority: 'account_automation', actionCaller: pluginCaller })).toBe(true);
+    expect(route({ surface: 'agent', authority: 'account_automation', agentAuthoredContent: true })).toBe(true);
+  });
+});
 
 describe('mounted Design Discussion approval', () => {
   const creation = prepareCanvasDiscussionMutationV1({
@@ -187,6 +218,22 @@ function expectOwnUiReview(
   expect(decision.uiConfirmationRequired === true, message).toBe(confirmationRequired);
 }
 
+it('reviews only explicit private Search Console enrollment as a Workflow update requiring present-user authority', () => {
+  const actionId = WORKFLOW_TRIGGER_UPDATE_ACTION_ID;
+  const spec = getActionSpec(actionId);
+  const scope = { automationId: 'automation-test', triggerId: 'trigger-test', expectedRevision: 7 };
+  const enrollment = spec.inputSchema.parse({ ...scope, patch: { cloudGrowth: {
+    jobKind: 'gsc_sync', siteId: 'site-test', gscProperty: 'sc-domain:example.test', connectedAccountId: 'profile-test',
+    secret: { issuer: 'private_broker', resourceId: 'broker:test-gsc', revision: 1 },
+  } } });
+  const ordinary = spec.inputSchema.parse({ ...scope, patch: { enabled: false } });
+  const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, input: enrollment }), true);
+  expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, input: ordinary }), false);
+  expect(requiresPresentUserExecutionAuthorityForActionInputV1(spec, enrollment)).toBe(true);
+  expect(requiresPresentUserExecutionAuthorityForActionInputV1(spec, ordinary)).toBe(false);
+});
+
 it('asks before saving a deployment migration recovery policy and keeps a backup setting change direct', () => {
   const actionId = 'deployments.environments.update';
   const spec = getActionSpec(actionId);
@@ -214,6 +261,51 @@ it('requires local confirmation before a person applies a usage-limit reset cred
     input: resetCreditInput,
     settings: EMPTY_SETTINGS,
   }), true);
+});
+
+it('keeps the personâ€™s exact native reset credit confirmation when the App has a saved waiver', () => {
+  expectOwnUiReview(resolveActionApprovalRouting({
+    actionId: RESET_CREDIT_ACTION_ID,
+    spec: getActionSpec(RESET_CREDIT_ACTION_ID),
+    context: ownUiResetCreditContext,
+    input: resetCreditInput,
+    settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [RESET_CREDIT_ACTION_ID]: ['ui'] } }),
+  }), true);
+});
+
+it.each(['agent', 'mcp', 'plugin', 'cli'] as const)('requires a person to approve native reset credit when %s has a saved waiver', surface => {
+  const actionId = RESET_CREDIT_ACTION_ID;
+  const args = { actionId, spec: getActionSpec(actionId), input: resetCreditInput,
+    context: { surface, authority: surface === 'cli' ? 'present_user' : 'account_automation' } as const,
+    settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } }) };
+  expect(resolveActionApprovalRouting(args)).toMatchObject({ required: true, deciderRequirement: 'person' });
+  expect(resolveActionApprovalRouting({ ...args, approvalReplay: true,
+    context: { ...args.context, bypassApprovals: true } }).required).toBe(false);
+});
+
+it('preserves credential Ask-first while requiring a person for a waived native reset credit', async () => {
+  const readActionId = 'session.work_state.get';
+  const surface = 'mcp';
+  let workStateReads = 0;
+  const executor = createActionExecutor({ sessionWorkStateGet: async () => { workStateReads++; return {}; } });
+  const settings = normalizeActionsSettingsV1({ v: 1,
+    approvalWaivedSurfaces: { [readActionId]: [surface], [RESET_CREDIT_ACTION_ID]: [surface] },
+  });
+  const context = { surface, authority: 'account_automation', actionsSettings: settings,
+    refuseOnApprovalRequired: true,
+    externalActionCredential: { accountId: 'owner', principalId: 'assistant', credentialId: 'key',
+      grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+        actionPolicy: { [readActionId]: { approvalRequiredSurfaces: [surface] } },
+      }),
+    },
+  } as const;
+  expect(await executor.execute(readActionId, resetCreditInput, context)).toMatchObject({
+    ok: false, errorCode: 'approval_required', effectAttempted: false,
+  });
+  expect(workStateReads).toBe(0);
+  expect(resolveActionApprovalRouting({ actionId: RESET_CREDIT_ACTION_ID,
+    spec: getActionSpec(RESET_CREDIT_ACTION_ID), context, input: resetCreditInput, settings,
+  })).toMatchObject({ required: true, deciderRequirement: 'person' });
 });
 
 it('spends no usage-limit reset credit when the person declines confirmation', async () => {
@@ -385,7 +477,9 @@ it('shares agent default Ask with external MCP at the policy floor and keeps sur
   for (const actionId of ACTION_IDS.filter(id => getActionSpec(id).surfaces.mcp && getActionSpec(id).surfaces.agent)) {
     const agentAsk = isApprovalRequiredByActionsSettings(actionId, EMPTY_SETTINGS, { surface: 'agent', authority: 'account_automation' });
     if (!agentAsk) continue;
-    expect.soft(isApprovalRequiredByActionsSettings(actionId, EMPTY_SETTINGS, { surface: 'mcp', authority: 'account_automation' }), actionId).toBe(true);
+    // The existing signed external Stop has direct MCP and API defaults.
+    expect.soft(isApprovalRequiredByActionsSettings(actionId, EMPTY_SETTINGS, { surface: 'mcp', authority: 'account_automation' }), actionId)
+      .toBe(actionId !== ACTION_OPERATION_CANCEL_ACTION_ID_V1);
   }
   for (const actionId of ['computer.targets.list', 'links.openExternal'] as const) {
     const waived = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['mcp'] } });
@@ -736,6 +830,86 @@ describe('isApprovalRequiredByActionsSettings', () => {
       actions: { [actionId]: { approvalRequiredSurfaces: [surface] } } });
       expect(resolveActionApprovalRouting({ actionId, spec, settings: ask, context }).required, surface).toBe(surface !== 'ui');
     }
+  });
+
+  it('requires requester App review for a named script on another Worker without Session context', async () => {
+    const input = {
+      workspace: { serverId: 'home', machineId: 'source', workspaceId: 'checkout', rootPath: '/checkout' },
+      selection: { kind: 'named', name: 'test' },
+      choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'worker' } },
+    };
+    const executor = createActionExecutor({ clientActionExecute: async request => {
+      expect(request).toMatchObject({ actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, input });
+      return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' };
+    } });
+    const result = await executor.execute(PROJECT_SCRIPT_RUN_ACTION_ID_V1, input, {
+      serverId: 'home', surface: 'mcp', authority: 'account_automation',
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+  });
+
+  it.each(['cli', 'workflow'] as const)('uses the normal Ask policy for a Worker Script admitted through %s', async origin => {
+    const actionId = PROJECT_SCRIPT_RUN_ACTION_ID_V1;
+    const audience = origin === 'cli' ? 'cli' : 'agent';
+    const actionsSettings = normalizeActionsSettingsV1({
+      v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [audience] } },
+    });
+    // An unavailable Artifact port should report the existing approval error
+    // before consulting SOURCE or an App for a second decision.
+    const executor = createActionExecutor({
+      clientActionExecute: async () => ({ ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' }),
+    });
+    const result = await executor.execute(actionId, {
+      workspace: { serverId: 'home', machineId: 'source', workspaceId: 'checkout', rootPath: '/checkout' },
+      selection: { kind: 'named', name: 'test' },
+      choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'worker' } },
+    }, {
+      serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'requester', defaultSessionId: 'origin',
+      actionsSettings,
+      ...(origin === 'cli' ? { surface: 'cli', authority: 'present_user' } : {
+        surface: 'agent', authority: 'account_automation', executionRunWorkflowRunId: 'run',
+        workflowSessionInput: { purpose: 'invocation', runId: 'run', invocationRecordId: 'step' },
+        actionCaller: { kind: 'workflowRun', runId: 'run',
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+      }),
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+  });
+
+  it('replays an approved Worker Script through the native effect once', async () => {
+    const actionId = PROJECT_SCRIPT_RUN_ACTION_ID_V1;
+    const input = {
+      workspace: { serverId: 'home', machineId: 'source', workspaceId: 'checkout', rootPath: '/checkout' },
+      selection: { kind: 'named', name: 'test' },
+      choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'worker' } },
+    };
+    const operation = { version: 1, actionId, operationId: 'script-run', revision: 1, state: 'accepted',
+      scope: { accountId: 'requester', machineId: 'worker' }, title: 'Run the test script', createdAt: 1, cancellation: 'supported' };
+    let stored = ApprovalRequestV2Schema.parse({
+      v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'mcp' }, requestedSurface: 'mcp',
+      actionId, actionArgs: input, summary: 'Run the test script', decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'mcp', caller: { kind: 'host' },
+        serverId: 'home', serverIdentityId: 'home', accountId: 'requester', machineId: 'worker',
+        target: { kind: 'machine', machineId: 'worker' }, actionId, requestId: 'script-request' },
+    });
+    const projectAction = vi.fn(async () => ({ operation }));
+    const executor = createActionExecutor({
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async ({ origin }) => origin.accountId === 'requester' && origin.machineId === 'worker',
+      projectAction,
+      clientActionExecute: async () => ({ ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' }),
+    });
+    const replay = () => executor.replayApprovedApprovalRequest({
+      artifactId: 'script-approval', callerAuthority: 'present_user',
+      currentAccount: { accountId: 'requester', serverId: 'home', serverIdentityId: 'home' },
+    });
+    await replay();
+    const errorCode = stored.execution && 'errorCode' in stored.execution ? stored.execution.errorCode : undefined;
+    expect(stored, JSON.stringify({ status: stored.status, errorCode }))
+      .toMatchObject({ status: 'executed', execution: { ok: true } });
+    await replay();
+    expect(projectAction).toHaveBeenCalledOnce();
   });
 
   it('admits ad-hoc project Run directly only for the present UI user while automated approval remains authoritative', () => {
@@ -5098,12 +5272,13 @@ describe('agent-initiated dangerous-action approval default (FINALIZATION-PLAN Â
         'voice',
       ] as const) {
         if (spec.surfaces[surface] !== true) continue;
+        const directExternalStop = actionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1 && (surface === 'mcp' || surface === 'api');
         expect(
           isApprovalRequiredByActionsSettings(actionId, EMPTY_SETTINGS, {
             surface,
           }),
           `${actionId}:${surface}`,
-        ).toBe(true);
+        ).toBe(!directExternalStop);
       }
     }
   });

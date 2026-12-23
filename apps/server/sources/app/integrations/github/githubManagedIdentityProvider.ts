@@ -362,12 +362,14 @@ async function captureManagedGitHubIdentityProviderFactsInTx(
             || (candidate.context.kind === "team" && candidate.context.teamId === candidate.provider.owner.teamId)));
     const ids = [...new Set(candidates.flatMap(candidate =>
         candidate.provider.githubAppInstallationId ? [candidate.provider.githubAppInstallationId] : []))];
-    const [home, installationBatches] = await Promise.all([
-        candidates.length === 0 ? null : input.home ?? readHomeGovernancePolicyInTx(tx, readCapture),
-        // Only the portable SQL bind boundary adds chunks, never a product list cap.
-        readCapture ? [readCapture.installations.filter(installation => ids.includes(installation.id))]
-            : Promise.all(portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 }).map(installationIds =>
-            tx.gitHubAppInstallation.findMany({
+    const home = candidates.length === 0 ? null : input.home ?? await readHomeGovernancePolicyInTx(tx, readCapture);
+    // Only the portable SQL bind boundary adds chunks, never a product list cap.
+    const installationBatches = [];
+    if (readCapture) {
+        installationBatches.push(readCapture.installations.filter(installation => ids.includes(installation.id)));
+    } else {
+        for (const installationIds of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 })) {
+            installationBatches.push(await tx.gitHubAppInstallation.findMany({
                 // Keep installation and registration facts in one joined snapshot.
                 // SQLite's enclosing write admission already excludes other writers.
                 ...(getDbProviderFromEnv(process.env, "postgres") === "sqlite" ? {} : { relationLoadStrategy: "join" as const }),
@@ -395,8 +397,9 @@ async function captureManagedGitHubIdentityProviderFactsInTx(
                         encryptedSecrets: input.includeSecrets,
                     } },
                 },
-            }))),
-    ]);
+            }));
+        }
+    }
     const installations = installationBatches.flat();
     const results = new Map<string, Readonly<{
         installation: typeof installations[number];

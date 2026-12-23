@@ -145,7 +145,8 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
       return createManagedEnrollmentPairingDelivery(responseOwner);
     },
     approveLocalAuthRequest,
-    ...(deps.materializeBootstrapCredential ? { runSshTask: async ({ configuration, reviewedChild, carrier, trustedHostKey, resumeMachineId, bootstrapRegistration, preparedCliPath, assertCurrent, prepareDedicatedBootstrap, deliverAuthApproval, onEnrollmentDeadline }: Parameters<NonNullable<PortableEnrollmentDependencies['runSshTask']>>[0]) => {
+    approveAdmittedEnrollmentRequest: input.approveManagedPairing ? approveLocalAuthRequest : undefined,
+    ...(deps.materializeBootstrapCredential ? { runSshTask: async ({ configuration, reviewedChild, carrier, trustedHostKey, resumeMachineId, bootstrapRegistration, preparedCliPath, assertCurrent, prepareDedicatedBootstrap, deliverAuthApproval, approveAdmittedEnrollmentRequest, onEnrollmentDeadline }: Parameters<NonNullable<PortableEnrollmentDependencies['runSshTask']>>[0]) => {
       const [credentialResult, trustResult, bootstrapModuleResult] = await Promise.allSettled([
         deps.materializeBootstrapCredential!(carrier.credentialRef),
         resolveManagedEnrollmentSshTrust({ correlation, carrier, trustedHostKey }),
@@ -159,7 +160,7 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
         if (bootstrapModuleResult.status === 'rejected') throw bootstrapModuleResult.reason;
         const trust = trustResult.value;
         const { createLiveRemoteSshBootstrapTaskKind } = bootstrapModuleResult.value;
-        const task = createLiveRemoteSshBootstrapTaskKind({ reviewedChild, prepareDedicatedBootstrap, resumeMachineId, bootstrapRegistration, preparedCliPath, onEnrollmentDeadline, deliverAuthApproval, approveLocalAuthRequest,
+        const task = createLiveRemoteSshBootstrapTaskKind({ reviewedChild, prepareDedicatedBootstrap, resumeMachineId, bootstrapRegistration, preparedCliPath, onEnrollmentDeadline, deliverAuthApproval, approveLocalAuthRequest, approveAdmittedEnrollmentRequest,
           assertManagedEnrollmentCurrent: assertCurrent });
         return await runPreparedTask({ run: async ctx => task.run({ ...ctx, params: { ...configuration, ssh: {
           target: `${carrier.user}@${carrier.address}`, auth: 'keyfile', identityFile: credential!.path,

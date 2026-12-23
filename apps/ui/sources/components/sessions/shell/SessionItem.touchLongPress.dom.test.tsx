@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
+
 const navigate = vi.hoisted(() => vi.fn());
+const readFallbackDetailStyle = vi.hoisted(() => vi.fn());
 const media = vi.hoisted(() => {
     let coarse = true;
     type Listener = (event: Readonly<{ matches: boolean; media: string }>) => void;
@@ -47,6 +50,25 @@ const media = vi.hoisted(() => {
 });
 installSessionShellCommonModuleMocks({
     reactNative: () => vi.importActual('react-native-web'),
+    unistyles: async () => {
+        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+        const module = await createUnistylesMock();
+        const create = module.StyleSheet.create as (input: unknown) => unknown;
+        return { ...module, StyleSheet: {
+            ...module.StyleSheet,
+            create(input: unknown) {
+                const styles = create(input);
+                // Observe the platform style read that precedes a legacy detail wrapper allocation.
+                if (styles === null || typeof styles !== 'object' || !Object.hasOwn(styles, 'detailLineEnd')) return styles;
+                return new Proxy(styles, {
+                    get(target, key, receiver) {
+                        if (key === 'detailLineEnd') readFallbackDetailStyle();
+                        return Reflect.get(target, key, receiver);
+                    },
+                });
+            },
+        } };
+    },
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
         return createExpoRouterMock({ router: { navigate } }).module;
@@ -63,6 +85,7 @@ vi.doUnmock('@/agents/registry/registryUiBehavior');
 vi.doUnmock('@/hooks/session/useDraft');
 
 const { createSessionFixture } = await import('@/dev/testkit');
+const { resolveSessionRowLayout } = await import('@/components/ui/lists/collection/collectionDisplaySettings');
 const { createModelBackedSessionItemTestComponent } = await import('./sessionItemRowViewModelTestFixture');
 const { isHappierTouchPrimaryPointer } = await import('@happier-dev/plugin-ui/environment');
 const { SessionItem } = await import('./SessionItem');
@@ -112,11 +135,29 @@ describe('SessionItem real web touch responder', () => {
         storage.setState(previousState, true);
     });
 
-    async function renderRow() {
+    async function renderRow(options: {
+        layout?: React.ComponentProps<typeof ModelBackedSessionItem>['rowLayout'];
+        withMark?: boolean;
+        onOpen?: (open: boolean) => void;
+    } = {}) {
+        const session = createSessionFixture({ id: 'touch_row', metadata: null, presence: 1 });
+        function ControlledRow() {
+            const [open, setOpen] = React.useState(false);
+            return <ModelBackedSessionItem session={session} serverId={serverId} onTogglePinned={vi.fn()}
+                rowLayout={options.layout}
+                rowViewModelOverrides={options.withMark ? { rowContext: {
+                    leadingMark: 'none', leadingMarkShowsProject: false, projectPlacement: 'none',
+                    project: null, projectFaviconSource: null, checkout: null, machine: null,
+                    pullRequest: null, changes: null, pluginContext: null, pluginMark: 'Live',
+                    accessibleLabel: '', statusWords: false, currentWork: false, progress: false,
+                } } : undefined}
+                nativeContextMenuOpen={options.onOpen ? open : undefined}
+                onNativeContextMenuOpenChange={options.onOpen ? next => { options.onOpen?.(next); setOpen(next); } : undefined}
+            />;
+        }
         await act(async () => root.render(
             <InjectedAuthProvider credentials={{ token: 'touch-row-test' }}>
-                <ModelBackedSessionItem session={createSessionFixture({ id: 'touch_row', metadata: null, presence: 1 })}
-                    serverId={serverId} onTogglePinned={vi.fn()} />
+                <ControlledRow />
             </InjectedAuthProvider>,
         ));
         const row = container.querySelector<HTMLElement>('[data-testid="session-list-item-touch_row"]');
@@ -135,9 +176,53 @@ describe('SessionItem real web touch responder', () => {
         expect(navigate).not.toHaveBeenCalled();
     }
 
+    it('builds the legacy detail wrapper only for a row that consumes it', async () => {
+        readFallbackDetailStyle.mockClear();
+        await renderRow({ withMark: true });
+        expect(container.querySelector('[data-testid^="session-list-row-plugin-mark-"]')).not.toBeNull();
+        expect(readFallbackDetailStyle).toHaveBeenCalledTimes(1);
+
+        readFallbackDetailStyle.mockClear();
+        await renderRow({ withMark: true, layout: resolveSessionRowLayout({ preset: 'detailed' }) });
+        expect(container.querySelector('[data-testid^="session-list-row-plugin-mark-"]')).not.toBeNull();
+        expect(readFallbackDetailStyle).not.toHaveBeenCalled();
+    });
+
+    it('opens once per long hold at the existing touch threshold and consumes release', async () => {
+        const onOpen = vi.fn<(open: boolean) => void>();
+        const row = await renderRow({ onOpen });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        await act(async () => { touch(row, 'touchstart'); vi.advanceTimersByTime(399); });
+        expect(onOpen.mock.calls.filter(([open]) => open)).toHaveLength(0);
+        await act(async () => { vi.advanceTimersByTime(1); });
+        expect(document.querySelector('[data-testid="dropdown-option-ui_session_pin"]')).not.toBeNull();
+        await act(async () => { vi.advanceTimersByTime(302); });
+        await act(async () => {
+            touch(row, 'touchend');
+            row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+        });
+        expect(navigate).not.toHaveBeenCalled();
+        expect(onOpen.mock.calls.filter(([open]) => open)).toHaveLength(1);
+    });
+
     it('cold coarse hold opens the menu and consumes release', async () => {
         const row = await renderRow();
         await longPressAndCheckRelease(row);
+    });
+
+    it('keeps the coarse-pointer web keyboard hold and consumes key release', async () => {
+        const onOpen = vi.fn<(open: boolean) => void>();
+        const row = await renderRow({ onOpen });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        await act(async () => {
+            row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+            vi.advanceTimersByTime(350);
+        });
+        expect(onOpen.mock.calls.filter(([open]) => open)).toHaveLength(1);
+        await act(async () => {
+            row.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+        });
+        expect(navigate).not.toHaveBeenCalled();
     });
 
     it('keeps short-tap Session navigation', async () => {

@@ -404,6 +404,7 @@ export function projectBitbucketCommentRows(
 
 export type BitbucketProjectedDiffstatRowV1 = Readonly<{
   path: string;
+  previousPath?: string;
   status: string;
   linesAdded: number;
   linesRemoved: number;
@@ -430,10 +431,13 @@ export function projectBitbucketDiffstatRows(
     const linesRemoved = typeof raw.lines_removed === 'number'
       && Number.isSafeInteger(raw.lines_removed) && raw.lines_removed >= 0
       ? raw.lines_removed : 0;
-    const truncated = path.truncated;
+    const previousPath = oldPath && newPath && oldPath !== newPath
+      ? toBoundedDisplayLine(oldPath, bounds.textUtf8Bytes) : null;
+    const truncated = path.truncated || previousPath?.truncated === true;
     return {
       row: Object.freeze({
         path: path.value,
+        ...(previousPath ? { previousPath: previousPath.value } : {}),
         status,
         linesAdded,
         linesRemoved,

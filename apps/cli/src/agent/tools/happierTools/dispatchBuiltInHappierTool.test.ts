@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { describe, expect, it, vi } from 'vitest';
 import Ajv from 'ajv';
 import {
@@ -9,6 +11,7 @@ import {
 } from '@happier-dev/protocol';
 
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { HomeIdentityConnectionListInputV1Schema } from '@happier-dev/protocol/home/identity';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createActionToolExecutorBridge } from './createActionToolExecutorBridge';
 import { createChangeTitleToolHandler } from './createChangeTitleToolHandler';
@@ -40,6 +43,31 @@ function expectActionDisabled(result: HappierBuiltInToolDispatchResult): void {
 }
 
 describe('built-in Happier tools', () => {
+  it.each(['agent', 'mcp'] as const)('advertises the same Home identity schema that the named tool executes on %s', async (surface) => {
+    const actionId = 'home.identity.connections.list';
+    const toolName = 'teams_identity_connections_list';
+    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      [actionId]: { toolExposureModes: { [surface]: 'direct' } },
+    } });
+    const args = { v: 1 };
+    const homeResult = { items: [], eligibleProviders: [] };
+    const homeDomainAction = vi.fn(async () => homeResult);
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), homeDomainAction });
+    const { executeActionByToolName } = createActionToolExecutorBridge({ executor, surface, actionsSettings });
+
+    const result = await dispatchBuiltInHappierTool({
+      toolName, args, surface, actionsSettings,
+      deps: { changeTitle: async () => ({ success: true }), executeActionByToolName },
+    });
+    expect(result).toEqual({ ok: true, result: homeResult });
+    expect(homeDomainAction).toHaveBeenCalledWith(expect.objectContaining({ actionId }));
+
+    const advertised = listBuiltInHappierTools({ surface, actionsSettings }).find(tool => tool.name === toolName);
+    expect(advertised?.actionId).toBe(actionId);
+    expect(advertised?.inputSchema).toBe(HomeIdentityConnectionListInputV1Schema);
+    expect(HomeIdentityConnectionListInputV1Schema.safeParse({ ...args, teamId: 'other-team' }).success).toBe(false);
+  });
+
   it.each([
     { cancelled: false, expectedCode: 'unsupported_action' },
     { cancelled: true, expectedCode: 'cancelled' },
@@ -193,7 +221,9 @@ describe('built-in Happier tools', () => {
       const validateDraft = new Ajv({ strict: false, validateFormats: false }).compile(await readCompleteInputSchema(draftResult.result));
       const draftInput = { sourceSessionRef: { serverId: 'home', sessionId: 'sess-1' },
         content: { v: 1, identity: { name: 'Helper', description: 'Reusable helper' },
-          instructions: { markdown: 'Help with work.' }, memoryRules: [], skills: [],
+          startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Helper', instructions: roleInstructionsFromTextV1('Help with work.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
           needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
       expect(validateDraft(draftInput), JSON.stringify(validateDraft.errors)).toBe(true);
       expect(validateDraft({ ...draftInput, expectedRevision: { headerVersion: 1, bodyVersion: 1 } })).toBe(false);
@@ -1023,4 +1053,23 @@ describe('built-in Happier tools', () => {
     );
   });
 
+});
+
+describe('a refused Memory write names its own cause', () => {
+  it('tells the Agent that Memory is off for the Session, not that policy refused it', async () => {
+    const { createMcpActionEnablementWithServerFeatureAvailability, createMcpActionSettingsProvider } = await import('@/mcp/server/createMcpActionEnablement');
+    // The real enablement reader decides; the Agent's tool bridge only presents its typed result.
+    const isActionEnabled = createMcpActionEnablementWithServerFeatureAvailability({
+      actionSettingsProvider: createMcpActionSettingsProvider({ accountSettings: null }),
+      surface: 'agent', hasAuthenticatedRuntime: true, readSessionMemoryEnabled: () => false,
+      readServerFeaturesSnapshot: () => undefined, env: {},
+    });
+    const executor = createActionExecutor(createUnavailableActionTransportDeps());
+    const result = await dispatchBuiltInHappierTool({
+      toolName: 'action_execute', args: { actionId: 'memory.remember', input: { scope: 'account', topic: 't', text: 'x' } }, sessionId: 'sess-1',
+      deps: { changeTitle: async () => ({ success: true }), isActionEnabled,
+        executeActionByToolName: createActionToolExecutorBridge({ executor, surface: 'agent', isActionEnabled }).executeActionByToolName },
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'action_disabled', details: { actionId: 'memory.remember', reason: 'session_memory_off' } });
+  });
 });

@@ -24,7 +24,7 @@ import type {
   AutomationClaimRunResponse,
 } from './automationTypes';
 import type { Update } from '@/api/types';
-import { readStoredCredentials, sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { readCurrentMachineContentRootCredential, readStoredCredentials, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE, isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -56,6 +56,9 @@ type WorkflowCoordinatorClaim = Parameters<ReturnType<typeof createProductionWor
 type WorkflowRecoveryRequester = Readonly<{ credentials: StoredCredentials; attribution: RequesterWorkAttributionV1;
   machineAdmission?: SocketRpcMachineAdmissionContextV1 }>;
 
+export type AutomationRunCredentials = Readonly<{ kind: 'installed'; credentials: StoredCredentials }>
+  | Readonly<{ kind: 'requester'; credentials: StoredCredentials; attribution: RequesterWorkAttributionV1 }>;
+
 export type AutomationWorkerHandle = Readonly<{
   liveWorkProducer: LiveWorkProducerV1;
   stop: () => void | Promise<void>;
@@ -83,9 +86,8 @@ export function startAutomationWorker(params: {
   requesterHomeServerIdentityId?: string;
   machineAdmissionTransport?: AutomationMachineAdmissionTransport;
   env?: NodeJS.ProcessEnv;
-  coordinateWorkflowRun?: (claim: WorkflowCoordinatorClaim, requester?: Readonly<{
-    credentials: StoredCredentials; attribution: RequesterWorkAttributionV1;
-  }>) => ReturnType<ReturnType<typeof createProductionWorkflowRunCoordinator>>;
+  coordinateWorkflowRun?: (claim: WorkflowCoordinatorClaim, runCredentials: AutomationRunCredentials) =>
+    ReturnType<ReturnType<typeof createProductionWorkflowRunCoordinator>>;
   claimTeamArmedStart?: (input: Readonly<{
     runId: string;
     claimRun: ReturnType<typeof createAutomationClaimClient>['claimRun'];
@@ -232,19 +234,22 @@ export function startAutomationWorker(params: {
   };
   const capacityWaiters = new Set<() => void>();
   const wakeCapacityWaiters = () => { for (const wake of capacityWaiters) wake(); };
+  const installedServerId = params.requesterWorkAttributionV1?.serverId ?? configuration.activeServerId;
+  const actionExecutorOptions = {
+    machineId: params.machineId,
+    isAutomationRunCurrent: (caller) => {
+      const active = activeExecutions.get(caller.runId);
+      return active?.runId === caller.runId && active.automationId === caller.automationId;
+    },
+    ...(params.machineAdmissionTransport ? { machineAdmissionTransport: params.machineAdmissionTransport } : {}),
+  } satisfies Pick<Parameters<typeof createCliActionExecutorFromCredentials>[0],
+    'machineId' | 'isAutomationRunCurrent' | 'machineAdmissionTransport'>;
   const actionExecutor = createCliActionExecutorFromCredentials({
-      credentials: params.credentials,
-      readCredentials: async () => await readStoredCredentials().catch(() => null),
-      installedAccountActionSignal: workerCancellation.signal,
-      machineId: params.machineId,
-      isAutomationRunCurrent: (caller) => {
-        const active = activeExecutions.get(caller.runId);
-        return active?.runId === caller.runId && active.automationId === caller.automationId;
-      },
-      ...(params.machineAdmissionTransport
-        ? { machineAdmissionTransport: params.machineAdmissionTransport }
-        : {}),
-    });
+    ...actionExecutorOptions,
+    credentials: params.credentials,
+    readCredentials: async () => await readStoredCredentials().catch(() => null),
+    installedAccountActionSignal: workerCancellation.signal,
+  });
   let maxActiveRunsPerMachine = DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE;
   const freshnessHome = { serverId: configuration.activeServerId, serverHttpBaseUrl: resolveServerHttpBaseUrl() };
   const freshnessAccountScope = resolveAccountSettingsScopeKey(params.credentials);
@@ -895,8 +900,11 @@ export function startAutomationWorker(params: {
         requester = claimedRequester;
         await releaseRequester(previousRequester.release, requesterWake.runId);
       }
+      const runCredentials: AutomationRunCredentials = requester
+        ? { kind: 'requester', credentials: requester.credentials, attribution: requester.attribution }
+        : { kind: 'installed', credentials: await readCurrentMachineContentRootCredential(installedServerId, params.credentials) };
       if (stopped) return;
-      const executionCredentials = requester?.credentials ?? selectedCredentials;
+      const executionCredentials = runCredentials.credentials;
       const executionClaimClient = requester ? createAutomationClaimClient({ token: executionCredentials.token }) : selectedClaimClient;
 
       // The acquired executor now owns this lease. Its old wake fact is consumed.
@@ -915,13 +923,18 @@ export function startAutomationWorker(params: {
       executionOwnsRequester = true;
       const admittedRequester = requester;
       const releaseClaimedScope = admittedRequester?.release;
-      const selectedActionExecutor = requester ? createCliActionExecutorFromCredentials({ credentials: executionCredentials,
-        readCredentials: async () => executionCredentials, machineId: params.machineId,
-        workflowRequesterCustody: createWorkflowRequesterCustody({ credentials: executionCredentials,
-          attribution: requester.attribution, machineAdmission: claimed.run.machineAdmission, happyHomeDir: configuration.happyHomeDir,
-          serverHttpBaseUrl: resolveServerHttpBaseUrl(), homeServerIdentityId: params.requesterHomeServerIdentityId }),
-        isAutomationRunCurrent: caller => activeExecutions.get(caller.runId)?.automationId === caller.automationId,
-        ...(params.machineAdmissionTransport ? { machineAdmissionTransport: params.machineAdmissionTransport } : {}) }) : actionExecutor;
+      const selectedActionExecutor = claimed.run.recipeKind === 'action-v1' ? createCliActionExecutorFromCredentials({
+        ...actionExecutorOptions,
+        credentials: executionCredentials,
+        readCredentials: async () => executionCredentials,
+        ...(runCredentials.kind === 'requester'
+          ? { workflowRequesterCustody: createWorkflowRequesterCustody({
+            credentials: executionCredentials, attribution: runCredentials.attribution, machineAdmission: claimed.run.machineAdmission,
+            happyHomeDir: configuration.happyHomeDir, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+            homeServerIdentityId: params.requesterHomeServerIdentityId,
+          }) }
+          : { installedAccountActionSignal: workerCancellation.signal }),
+      }) : undefined;
 
       const execution = (async () => {
         let custodySettled = false;
@@ -957,7 +970,7 @@ export function startAutomationWorker(params: {
                     publishActivity();
                   };
                 },
-              }, admittedRequester ? { credentials: admittedRequester.credentials, attribution: admittedRequester.attribution } : undefined) }
+              }, runCredentials) }
               : {}),
             resolveAutomationAccountEncryption: async (signal) => await resolveAutomationWorkerAccountEncryption({
               token: executionCredentials.token,
@@ -990,6 +1003,10 @@ export function startAutomationWorker(params: {
               || !custodySettled || typeof assignment?.nextClaimAt === 'number') {
               await reconcileAssignments([automationId]);
             }
+          } else if (!custodySettled) {
+            // A direct Run has no assignment row to wake it, so its unsettled lease does.
+            // An empty claim then reads the server's own deadline.
+            directRunClaimDeadlines.set(claimed.run.id, claimed.run.leaseExpiresAt);
           }
 
         } catch (error) {
@@ -1242,7 +1259,7 @@ export function startAutomationWorker(params: {
 
       invalidateActiveExecution(update);
       if (body.t === 'automation-run-updated' && body.teamArmedFirstStart && body.targetMachineId === params.machineId) {
-        if (body.state === 'queued' && body.attempt === 0 && params.claimTeamArmedStart) {
+        if ((body.state === 'queued' || body.state === 'claimed') && params.claimTeamArmedStart) {
           const key = `team-armed:${body.runId}`;
           requesterWakes.set(key, { key, teamArmed: true, runId: body.runId, nextClaimAt: Date.now() });
           scheduleClaimSoon('socket-team-armed-first-start');

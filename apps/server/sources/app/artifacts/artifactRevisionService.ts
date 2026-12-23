@@ -3,13 +3,13 @@ import { artifactRestoreRequiresContentOwnerV1 } from '@happier-dev/protocol/art
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { readArtifactStorageEnv } from "@/app/features/catalog/readFeatureEnv";
-import { acquireArtifactPublicationLocksInTx, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx, resolveArtifactAudienceInTx } from "./artifactAccessService";
+import { acquireArtifactPublicationLocksInTx, projectArtifactRevisionMetadata, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx, resolveArtifactAudienceInTx } from "./artifactAccessService";
 import { deleteArtifactRevisionsOutsideKeepSetInTx, readArtifactStorageUsageInTx, readProjectPinnedArtifactBodyVersionsInTx, storageSize, storageSql, storedDateTimestamp } from "./artifactStorageService";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { viewerMayTrimArtifactRevisions } from './artifactClassification';
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
-import { openArtifactStoredContentBytes, openArtifactProvenanceBytes } from "./artifactStoredContent";
+import { openArtifactStoredContentBytes } from "./artifactStoredContent";
 import { updateArtifactTx, type UpdateArtifactResult } from "./artifactWriteService";
 import { captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobsAfterCommit } from './artifactBlobService';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
@@ -23,6 +23,7 @@ async function captureArtifactBodyRevisionsInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
     artifactId: string;
     bodyVersion?: number;
+    authentication?: SessionAccessAuthentication;
 }>) {
     const read = await readArtifactForCallerInTx(tx, { ...input, projection: "headers" });
     if (!read.ok) return read;
@@ -32,15 +33,14 @@ async function captureArtifactBodyRevisionsInTx(tx: Tx, input: Readonly<{
     });
     const projected = [];
     for (const revision of revisions) {
-        const body = openArtifactStoredContentBytes({ accountId: read.artifact.ownerAccountId, artifactId: input.artifactId,
+        const body = openArtifactStoredContentBytes({ owner: read.artifact.owner, artifactId: input.artifactId,
             mode: read.artifact.encryptionMode, field: "body", dataEncryptionKey: read.artifact.dataEncryptionKey, content: revision.body });
         if (!body) return { ok: false as const, error: "artifact_content_unavailable" as const };
-        const provenance = revision.provenance && (read.artifact.encryptionMode === 'plain' || read.artifact.provenanceDataEncryptionKey)
-            ? openArtifactProvenanceBytes({ accountId: read.artifact.ownerAccountId, artifactId: input.artifactId,
-                mode: read.artifact.encryptionMode, bodyVersion: revision.bodyVersion, dataEncryptionKey: read.artifact.dataEncryptionKey,
-                provenanceDataEncryptionKey: read.artifact.provenanceDataEncryptionKey, content: revision.provenance }) : null;
-        if (revision.provenance && (read.artifact.encryptionMode === 'plain' || read.artifact.provenanceDataEncryptionKey) && !provenance) return { ok: false as const, error: 'artifact_content_unavailable' as const };
-        projected.push({ bodyVersion: revision.bodyVersion, body, provenance, createdAt: revision.createdAt,
+        // An earlier version tells who saved it to the same readers as the current one.
+        const metadata = projectArtifactRevisionMetadata(read.artifact, { bodyVersion: revision.bodyVersion,
+            dataEncryptionKey: read.artifact.dataEncryptionKey, provenance: revision.provenance });
+        if (!metadata.ok) return { ok: false as const, error: 'artifact_content_unavailable' as const };
+        projected.push({ bodyVersion: revision.bodyVersion, body, provenance: metadata.artifact.provenance, createdAt: revision.createdAt,
             sizeBytes: revision.body.byteLength + (revision.provenance?.byteLength ?? 0) });
     }
     return { ok: true as const, revisions: projected, retentionCount: readArtifactStorageEnv(process.env).revisionRetentionCount };
@@ -55,7 +55,9 @@ export async function listArtifactBodyRevisions(input: Parameters<typeof listArt
         tx => captureArtifactBodyRevisionsInTx(tx, input));
 }
 
-export async function listArtifactRevisionHeaders(input: Readonly<{ actorAccountId: string; artifactId: string }>) {
+export async function listArtifactRevisionHeaders(input: Readonly<{
+    actorAccountId: string; artifactId: string; authentication?: SessionAccessAuthentication;
+}>) {
     return captureReadSnapshot(async tx => {
         const access = await readArtifactHeaderForCallerInTx(tx, input);
         if (!access.ok) return access;
@@ -77,12 +79,15 @@ export async function listArtifactRevisionHeaders(input: Readonly<{ actorAccount
     });
 }
 
-export async function trimArtifactRevisions(input: Readonly<{ actorAccountId: string; artifactId: string }>) {
+export async function trimArtifactRevisions(input: Readonly<{
+    actorAccountId: string; artifactId: string; authentication?: SessionAccessAuthentication;
+}>) {
     const { artifactId, actorAccountId } = input;
     const trimmed = await inTx(async tx => {
         await acquireArtifactPublicationLocksInTx(tx, artifactId, [actorAccountId]);
         const access = await readArtifactHeaderForCallerInTx(tx, input);
-        if (!access.ok || !viewerMayTrimArtifactRevisions(access.artifact.access, access.artifact.kindHint)) return null;
+        if (!access.ok || !viewerMayTrimArtifactRevisions(access.artifact.canDelete, access.artifact.kindHint)) return null;
+        const owner = access.artifact.owner;
         const { sql, identifier: name, bytes } = storageSql();
         const pinnedBodyVersions = await readProjectPinnedArtifactBodyVersionsInTx(tx, artifactId, access.artifact.kindHint);
         let freedBytes: number;
@@ -122,12 +127,12 @@ export async function trimArtifactRevisions(input: Readonly<{ actorAccountId: st
         if (removed.count > 0) await markAccountsChanged(tx, { accountIds: await resolveArtifactAudienceInTx(tx, artifactId),
             kind: 'artifact', entityId: artifactId });
         const obsolete = await captureArtifactOrphanBlobsInTx(tx, artifactId);
-        const storageUsage = obsolete.length === 0 ? await readArtifactStorageUsageInTx(tx, actorAccountId) : null;
-        return { freedBytes, obsolete, storageUsage };
+        const storageUsage = obsolete.length === 0 ? await readArtifactStorageUsageInTx(tx, owner) : null;
+        return { freedBytes, obsolete, storageUsage, owner };
     }, { transactionClass: 'artifact-restore' });
     if (trimmed === null) return null;
     const removedFiles = await cleanupArtifactOrphanBlobsAfterCommit(artifactId, trimmed.obsolete);
-    const storageUsage = trimmed.storageUsage ?? await inReadSnapshot(tx => readArtifactStorageUsageInTx(tx, actorAccountId));
+    const storageUsage = trimmed.storageUsage ?? await inReadSnapshot(tx => readArtifactStorageUsageInTx(tx, trimmed.owner));
     return { artifactId, freedBytes: storageSize(trimmed.freedBytes + storageSize(removedFiles)), storageUsage };
 }
 
@@ -148,8 +153,11 @@ export async function restoreArtifactBodyRevision(input: Readonly<{
     try {
         const result = await inTx<UpdateArtifactResult>(async tx => {
             await acquireArtifactPublicationLocksInTx(tx, input.artifactId);
-            const read = await readArtifactForCallerInTx(tx, { actorAccountId: input.actorUserId, artifactId: input.artifactId, projection: "headers" });
-            if (!read.ok || !hasResourceAccessLevelV1(read.artifact.access, 'edit')) return { ok: false, error: "not-found" };
+            const read = await readArtifactForCallerInTx(tx, { actorAccountId: input.actorUserId, artifactId: input.artifactId,
+                projection: "headers", authentication: input.authentication });
+            if (!read.ok) return { ok: false, error: read.error === 'artifact_content_unavailable'
+                ? 'artifact_content_unavailable' : 'not-found' };
+            if (!hasResourceAccessLevelV1(read.artifact.access, 'edit')) return { ok: false, error: "not-found" };
             if (artifactRestoreRequiresContentOwnerV1(read.artifact.kindHint)) {
                 return { ok: false, error: 'invalid-params' };
             }
@@ -157,7 +165,7 @@ export async function restoreArtifactBodyRevision(input: Readonly<{
                 artifactId_bodyVersion: { artifactId: input.artifactId, bodyVersion: input.bodyVersion },
             } });
             if (!revision) return { ok: false, error: "not-found" };
-            const bytes = openArtifactStoredContentBytes({ accountId: read.artifact.ownerAccountId, artifactId: input.artifactId,
+            const bytes = openArtifactStoredContentBytes({ owner: read.artifact.owner, artifactId: input.artifactId,
                 mode: read.artifact.encryptionMode, field: "body", dataEncryptionKey: read.artifact.dataEncryptionKey, content: revision.body });
             if (!bytes) return { ok: false, error: "internal" };
             if (input.body !== undefined && read.artifact.encryptionMode === 'plain') {

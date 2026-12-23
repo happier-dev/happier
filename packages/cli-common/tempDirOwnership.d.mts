@@ -5,6 +5,8 @@ export type HappierTempDirOwnerV1 = Readonly<{
   purpose: string;
   pid: number;
   processInstanceFingerprint: string | null;
+  /** Linux PID namespace in which `pid` names the owner. */
+  pidNamespace?: string;
 }>;
 export type HappierTempDirOwnerLiveness = 'alive' | 'gone' | 'unknown';
 export function validateHappierTempDirPurpose(purpose: string): void;

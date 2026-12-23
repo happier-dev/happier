@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { TeamMembersPageV1Schema } from '@happier-dev/protocol/teams';
+import { TeamMembersPageV1Schema, TeamSeatsV1Schema } from '@happier-dev/protocol/teams';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { db } from '@/storage/db';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerTeamBillingRoutes } from '@/app/billing/registerTeamBillingRoutes';
+import { createPolarClient } from '@/app/billing/polarClient';
 import { registerSupporterRoutes } from '@/app/billing/registerSupporterRoutes';
 import { registerTeamMemberRoutes } from '@/app/teams/memberships/registerTeamMemberRoutes';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -184,6 +186,61 @@ describe('GET /v1/account/profile read cost contract (SQLite integration)', () =
             await putSupporter(2);
             expect(await readMember()).not.toHaveProperty('supporter');
             expect(withRing).toMatchObject({ supporter: true });
+        }, { authentication: 'real' });
+    });
+
+    it.each([true, false])('uses the Home Supporter decision in the signed roster and Seats (enabled=%s)', async (enabled) => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_SUPPORTER__ENABLED: enabled ? '1' : '0',
+            HAPPIER_FEATURE_TEAMS__ENABLED: '1',
+            HAPPIER_FEATURE_PLANS__ENABLED: '1',
+            POLAR_ACCESS_TOKEN: 'fixture',
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 90, supporter: null, plans: [{
+                    id: 'plus', name: 'Plus', prices: [],
+                    limits: { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
+                        pinnedSessions: null, artifactStorageBytes: null },
+                }],
+                teams: { freeSeats: 3, limitsFromPlanId: 'plus', polarProductId: '34c6bbff-168b-45a7-a383-d9a54ea1cdad', seatPrices: [] },
+            }),
+        });
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const guest = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', name: 'Pending guest', supporterRing: true } });
+        await db.supporterRecord.create({ data: {
+            accountId: guest.id, code: randomUUID().replaceAll('-', ''), number: enabled ? 442 : 443,
+            kind: 'supporter_once', grantedAt: new Date(),
+        } });
+        const team = await db.team.create({ data: { name: 'Signed Seats profile' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner' },
+            { teamId: team.id, accountId: guest.id, role: 'guest' },
+        ] });
+        await db.teamSeatRequest.create({ data: {
+            teamId: team.id, accountId: guest.id, requestedRole: 'member',
+            historyAccess: 'from_membership', status: 'pending_approval',
+        } });
+        const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+        const polar = createPolarClient({ accessToken: 'fixture', baseUrl: 'https://sandbox-api.polar.sh', webhookSecret: null },
+            async () => Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } }));
+
+        await withAuthenticatedTestApp((app) => {
+            registerTeamMemberRoutes(app);
+            registerTeamBillingRoutes(app, { polar, canVerifyCheckout: false });
+        }, async (app) => {
+            const post = (url: string, extra?: { filter: 'guests' }) => app.inject({
+                method: 'POST', url, headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, teamId: team.id, ...extra },
+            });
+            const roster = await post('/v1/teams/members/list', { filter: 'guests' });
+            const seats = await post('/v1/teams/billing/seats');
+            expect(roster.statusCode, roster.body).toBe(200);
+            expect(seats.statusCode, seats.body).toBe(200);
+            const member = TeamMembersPageV1Schema.parse(roster.json()).items.find(row => row.accountId === guest.id);
+            const pending = TeamSeatsV1Schema.parse(seats.json()).pendingRequests.find(row => row.accountId === guest.id);
+            expect(member?.account).toMatchObject({ name: 'Pending guest' });
+            expect(pending?.profile).toMatchObject({ name: 'Pending guest' });
+            expect(member?.account.supporter).toBe(enabled ? true : undefined);
+            expect(pending?.profile?.supporter).toBe(enabled ? true : undefined);
         }, { authentication: 'real' });
     });
 

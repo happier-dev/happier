@@ -221,6 +221,25 @@ describe('Claude plugin SDK query', () => {
         expect(dispose).toHaveBeenCalledOnce();
     });
 
+    it.each(['Authentication failed', 'Native initialization refused'])('retains the failed initialization child diagnostic (%s)', async (tail) => {
+        const { ctx, stream } = createContextFixture();
+        const running = query(ctx, { prompt: prompt(), options: { onSessionHook: async () => {} } });
+        try {
+            await vi.waitFor(() => expect(stream.written[0]).toMatchObject({ type: 'control_request' }));
+            const failed = running.next().catch((error: unknown) => error);
+            await stream.exitWith({ exitCode: 1, signal: null,
+                stderr: 'old process warning\n'.repeat(100) + tail + '\nANTHROPIC_AUTH_TOKEN=synthetic-private-exit-token' });
+            const error = await failed;
+            expect(error).toMatchObject({ failureCause: {
+                phase: tail === 'Authentication failed' ? 'authentication' : 'client_start',
+                failureReason: tail === 'Authentication failed' ? 'authentication_required' : 'unclassified_provider_error',
+                providerErrorCode: 1,
+                providerErrorMessage: expect.stringContaining(tail),
+            } });
+            expect(JSON.stringify(error)).not.toContain('synthetic-private-exit-token');
+        } finally { await running.dispose(); }
+    });
+
     it('interrupts and disposes a child whose hook initialization is still pending', async () => {
         const { ctx, stream } = createContextFixture();
         const dispose = vi.spyOn(stream.handle, 'dispose');

@@ -22,14 +22,15 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import type { VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { projectActionSchemaForToolAdvertisement } from '@happier-dev/protocol/actions/actionSpecSections';
-import { isCurrentUiContextActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_SPEC_GET_ACTION_ID_V1, ACTION_SPEC_SEARCH_ACTION_ID_V1, isCurrentUiContextActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { VoiceHostedConversationService } from '@happier-dev/plugin-sdk/voice/client';
 import { createRealtimeReadOnlyClientTools } from '@/realtime/realtimeClientTools';
 import { fetchHappierVoiceToken, completeHappierVoiceSession, releaseHappierVoiceSession } from '@/sync/api/voice/apiVoice';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { getActiveServerSnapshot, getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerSnapshot, readActiveServerTransportFields } from '@/sync/domains/server/serverRuntime';
+import { resolveActiveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { storage } from '@/sync/domains/state/storage';
 import { invalidateHostedVoiceBalance } from '@/sync/domains/voice/hostedVoiceBalanceResource';
@@ -112,6 +113,7 @@ import {
 } from '@/voice/transcript/voiceConversationTranscript';
 import { acquireBundledConversationRuntimeGeneration } from './bundledConversationRuntimeGeneration';
 import { createDefaultRealtimeToolBarrier } from '@/voice/tools/defaultRealtimeToolBarrier';
+import { hasRequiredVoiceCurrentUiPort } from '@/voice/tools/handlers';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
 import type { VoiceHostAuthoredContextScope } from '@/voice/session/types';
 import {
@@ -282,7 +284,7 @@ export function createBundledHostedConversationService(input: Readonly<{
       attachUpstreamAbort();
       try {
         const endpoint = getActiveServerSnapshot();
-        const homeCarrier = getActiveServerHomeCarrier();
+        const transport = readActiveServerTransportFields();
         const balanceAccount = captureActiveServerAccountScopeLifetime();
         const credentials = await TokenStorage.getCredentials();
         assertCurrent();
@@ -303,9 +305,10 @@ export function createBundledHostedConversationService(input: Readonly<{
         admittedBalanceAccount = balanceAccount;
         admittedRequest = createServerFetchAtEndpoint({
           endpointUrl: endpoint.serverUrl,
+          ...transport,
+          runtimeOrigin: resolveActiveServerRuntimeOrigin(endpoint),
           serverId: endpoint.serverId,
           credentials,
-          ...(homeCarrier ? { homeCarrier } : {}),
         });
         assertCurrent();
         if (controller.signal.aborted) {
@@ -668,7 +671,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
       const actionSpecs = exposure === 'current_ui_only'
         ? enabledSpecs.filter((spec) => isCurrentUiContextActionId(spec.id))
         : enabledSpecs.filter((spec) => isVoicePromptHotPathSpec(spec)
-          || spec.id === 'action.spec.search' || spec.id === 'action.spec.get');
+          || spec.id === ACTION_SPEC_SEARCH_ACTION_ID_V1 || spec.id === ACTION_SPEC_GET_ACTION_ID_V1);
       // A direct SDK callback has no response/call identity. It therefore
       // remains strictly read-only; effects use canonical `tool_calls` below.
       const directHandlers = createRealtimeReadOnlyClientTools({
@@ -683,7 +686,8 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         const name = String(spec.bindings?.voiceClientToolName ?? '').trim();
         const isReadOnly = isVoiceSdkSafeActionSpec(spec);
         const handler = directHandlers[name];
-        if (!name || (isReadOnly && typeof handler !== 'function')) return [];
+        if (!name || !hasRequiredVoiceCurrentUiPort(spec.id, input.currentUiContext)
+          || (isReadOnly && typeof handler !== 'function')) return [];
         return [Object.freeze({
           name,
           description: describeActionForVoiceTool(spec),
@@ -708,13 +712,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
             const privacy = readVoicePrivacySettings(storage.getState().settings);
             return StrictJsonValueSchema.parse(projectVoiceToolResultsForFollowUp([
               { t: admitted.toolName, args: admitted.arguments, result: value },
-            ], {
-                shareFilePaths: privacy.shareFilePaths,
-                shareSessionSummary: privacy.shareSessionSummary,
-                sharePermissionRequests: privacy.sharePermissionRequests,
-                shareDeviceInventory: privacy.shareDeviceInventory,
-                shareRecentMessages: privacy.shareRecentMessages,
-              })[0]!.result);
+            ], privacy)[0]!.result);
           },
         })];
       });
@@ -733,11 +731,11 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
               throw new Error('voice_action_unavailable');
             }
             if (!isVoiceSdkSafeActionSpec(target.spec)) throw directVoiceEffectExecutionUnavailable();
-            const handler = directHandlers[target.toolName];
+            const handler = directHandlers[target.toolName ?? VOICE_ACTION_EXECUTE_TOOL_NAME];
             if (!handler) throw new Error('voice_read_tool_unavailable');
-            const value: unknown = JSON.parse(await handler(target.input));
+            const value: unknown = JSON.parse(await handler(target.toolName ? target.input : admitted.arguments));
             const privacy = readVoicePrivacySettings(storage.getState().settings);
-            const result = value && typeof value === 'object' && 'ok' in value && value.ok === false
+            const result = !target.toolName || (value && typeof value === 'object' && 'ok' in value && value.ok === false)
               ? value : { ok: true, result: value };
             return StrictJsonValueSchema.parse(projectVoiceToolResultsForFollowUp([
               { t: VOICE_ACTION_EXECUTE_TOOL_NAME, args: admitted.arguments, result },

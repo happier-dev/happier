@@ -5,6 +5,8 @@ import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/use
 import { useMachineStorageCategory } from '@/sync/domains/machines/storage/useMachineStorageCategory';
 import { useMachineStorageCleanup } from '@/sync/domains/machines/storage/useMachineStorageCleanup';
 import { useMachineStoragePile } from '@/sync/domains/machines/storage/useMachineStoragePile';
+import type { MachineStorageKey } from '@/sync/domains/machines/storage/machineRpc';
+import { readMachineStorageCapacity } from '@/sync/domains/machines/storage/useMachineStorageCapacity';
 import { t } from '@/text';
 
 import { PileBar } from './PileBar';
@@ -26,6 +28,7 @@ export const StoragePileDock = React.memo(function StoragePileDock(
     machineId: string;
     machineName: string;
     summary: StorageSummary;
+    capacityKey: MachineStorageKey;
     compact: boolean;
     /** The view's own words for a holding pile ("The pile stays with you while you look around."). */
     readyNote?: string;
@@ -78,7 +81,7 @@ export const StoragePileDock = React.memo(function StoragePileDock(
       serverId: props.serverId,
       machineName: props.machineName,
       homeDir,
-      summary: props.summary,
+      summary: { ...props.summary, volumes: readMachineStorageCapacity(props.capacityKey, read => props.summary.volumes.map(read)) },
       refs: items,
       trashEmptyAfterDays: policy ? policy.trashEmptyAfterDays : 7,
       nearlyFullThreshold,
@@ -87,7 +90,7 @@ export const StoragePileDock = React.memo(function StoragePileDock(
       onChecking: setChecking,
       onPreviewFreesBytes: setPreviewFreesBytes,
     });
-  }, [cleanup, homeDir, items, policy, nearlyFullThreshold, props.machineName, props.serverId, props.summary]);
+  }, [cleanup, homeDir, items, policy, nearlyFullThreshold, props.capacityKey, props.machineName, props.serverId, props.summary]);
   const date = emptiesAt ? formatStorageDay(emptiesAt) : null;
   const dropped = props.summary.pile.droppedSinceLastView.length;
   const note =

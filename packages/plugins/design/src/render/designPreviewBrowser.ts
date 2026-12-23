@@ -9,7 +9,7 @@ import { designLayerName, designViewports, frameIdsUnder } from '../ui/editor/de
 import { designStylesheetDataUri } from '../ui/DesignStylesheet.js';
 import { designBrowserMedia } from './designBrowserMedia.js';
 import { clampDesignZoom, DESIGN_ZOOM_STEP, designZoomText } from './designCanvasStore.js';
-import { attachDesignFrameRenderer } from './renderDesignFrame.js';
+import { attachDesignFrameRenderer, DESIGN_FRAME_PAPER } from './renderDesignFrame.js';
 import { resolveDesignRenderScene } from './resolveDesignRenderScene.js';
 
 const previewCss = `
@@ -23,7 +23,7 @@ const previewCss = `
 .design-preview__item{display:grid;gap:8px}
 .design-preview__label{margin:0;font-size:.8125rem;line-height:1.25rem;color:var(--fg3);white-space:nowrap}
 .design-preview__label b{margin-right:.375rem;color:var(--fg);font-weight:600}
-.design-preview__box{position:relative;overflow:hidden;border-radius:4px;box-shadow:0 0 0 1px var(--line),0 8px 24px rgba(0,0,0,.06)}
+.design-preview__box{position:relative;overflow:hidden;border-radius:4px;background:${DESIGN_FRAME_PAPER};box-shadow:0 0 0 1px var(--line),0 8px 24px rgba(0,0,0,.06)}
 .design-preview__frame{position:absolute;inset:0 auto auto 0;transform-origin:top left}
 .design-preview__toolbar{position:absolute;left:50%;bottom:20px;transform:translateX(-50%);box-sizing:border-box;max-width:calc(100% - 24px);display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px;padding:4px;border-radius:12px;background:var(--bg);box-shadow:0 0 0 1px var(--line),0 8px 28px rgba(0,0,0,.14)}
 .design-preview__toolbar button{appearance:none;display:inline-flex;align-items:center;justify-content:center;min-height:2rem;min-width:2rem;gap:.375rem;padding:0 .625rem;border:0;border-radius:8px;background:transparent;color:var(--fg);font:inherit;font-size:.875rem;font-weight:500;cursor:pointer}
@@ -46,6 +46,8 @@ const previewCss = `
 .design-preview__pin:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){.design-preview__pin{transition:none}}
 @container (max-width:639px){.design-preview__board{padding:24px 16px 96px}.design-preview__toolbar{left:8px;right:8px;bottom:8px;max-width:none;transform:none;gap:2px}.design-preview__toolbar select{max-width:7.5rem}.design-preview__dv,.design-preview__text{display:none}.design-preview__toolbar button{padding:0 .5rem}.design-preview__zoom{min-width:3rem}}
+.design-preview[data-mode=compare] .design-preview__board{width:100%;min-height:0;padding:0;justify-items:stretch}
+.design-preview[data-mode=compare] .design-preview__stage{flex:none;overflow:visible;background:none;cursor:default}
 `;
 
 function setOptions(select: HTMLSelectElement, items: readonly Readonly<{ id: string; label: string }>[], selected: string) {
@@ -121,11 +123,12 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
 
         const preview = document.createElement('div');
         preview.className = 'design-preview';
+        if (input.mode === 'compare') preview.dataset.mode = input.mode;
         const stage = document.createElement('div');
         stage.className = 'design-preview__stage';
         stage.setAttribute('role', 'region');
         stage.setAttribute('aria-label', 'Design canvas');
-        stage.tabIndex = 0;
+        if (input.mode !== 'compare') stage.tabIndex = 0;
         const board = document.createElement('div');
         board.className = 'design-preview__board';
         const item = document.createElement('div');
@@ -195,7 +198,7 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         const viewportPicker = segmented('Breakpoint');
         const themePicker = work.themeModes.length > 1 ? segmented('Appearance') : undefined;
         divider();
-        const preferredTheme = document.defaultView?.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        const preferredTheme = document.defaultView?.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
         // Open on the breakpoint that fits the guest's screen, so a phone shows the phone design first.
         const screenWidth = document.defaultView?.innerWidth ?? Number.POSITIVE_INFINITY;
         const bySize = [...viewports].sort((left, right) => right.width - left.width);
@@ -262,10 +265,12 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         const fit = button(toolbar, 'Fit to screen', [], () => { zoom = undefined; layout(); });
         fit.className = 'design-preview__zoom';
         button(toolbar, 'Zoom in', [icon(document, 'plus')], () => { zoom = clampDesignZoom(currentZoom() * DESIGN_ZOOM_STEP); layout(); });
-        preview.append(stylesheet, stage, toolbar);
+        preview.append(stylesheet, stage);
+        if (input.mode !== 'compare') preview.append(toolbar);
         root.replaceChildren(preview);
 
         function currentZoom() {
+            if (input.mode === 'compare') return stage.clientWidth / dimensions.width;
             if (zoom !== undefined) return zoom;
             const style = document.defaultView?.getComputedStyle(board);
             const inset = (side: 'Left' | 'Right' | 'Top' | 'Bottom') => Number.parseFloat(style?.[`padding${side}`] ?? '') || 0;
@@ -373,17 +378,19 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
             if ((event.key === 'Enter' || event.key === ' ') && !event.composedPath().some(node => node instanceof HTMLButtonElement)) follow(event);
         }, { signal: viewerAbort.signal });
 
-        let pan: { pointerId: number; x: number; y: number; left: number; top: number } | undefined;
-        stage.addEventListener('pointerdown', event => {
-            if (playing || commenting || event.button !== 0 || event.pointerType !== 'mouse') return;
-            pan = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop };
-            stage.setPointerCapture(event.pointerId);
-            stage.setAttribute('data-panning', '');
-        }, { signal: viewerAbort.signal });
-        stage.addEventListener('pointermove', event => {
-            if (pan?.pointerId === event.pointerId) stage.scrollTo(pan.left + pan.x - event.clientX, pan.top + pan.y - event.clientY);
-        }, { signal: viewerAbort.signal });
-        stage.addEventListener('lostpointercapture', () => { pan = undefined; stage.removeAttribute('data-panning'); }, { signal: viewerAbort.signal });
+        if (input.mode !== 'compare') {
+            let pan: { pointerId: number; x: number; y: number; left: number; top: number } | undefined;
+            stage.addEventListener('pointerdown', event => {
+                if (playing || commenting || event.button !== 0 || event.pointerType !== 'mouse') return;
+                pan = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop };
+                stage.setPointerCapture(event.pointerId);
+                stage.setAttribute('data-panning', '');
+            }, { signal: viewerAbort.signal });
+            stage.addEventListener('pointermove', event => {
+                if (pan?.pointerId === event.pointerId) stage.scrollTo(pan.left + pan.x - event.clientX, pan.top + pan.y - event.clientY);
+            }, { signal: viewerAbort.signal });
+            stage.addEventListener('lostpointercapture', () => { pan = undefined; stage.removeAttribute('data-panning'); }, { signal: viewerAbort.signal });
+        }
 
         draw();
         const observer = new ResizeObserver(layout);

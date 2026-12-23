@@ -2,9 +2,11 @@ import { isPluginError, type PluginInvocationContext } from '@happier-dev/plugin
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult } from '@happier-dev/plugin-sdk/actions';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { collectPages, openSeoDatabase, readJsonPage } from './database.js';
-import { readDeploySearchEvidence } from './gsc.js';
+import { readCloudDeploySearchEvidence, readDeploySearchEvidence } from './gsc.js';
 import { gscAccountRef } from './gscContract.js';
-import { readDeployChanges } from './history.js';
+import { countCloudCrawlPages, openCloudDiff, readDeployChanges } from './history.js';
+import { readCloudLabHistory } from './cwvHistory.js';
+import { cloudCrawlHeaders, previousSuccessfulCloudCrawl } from './crawlRepository.js';
 import { readSite, saveSiteLearningArtifact, text } from './sites.js';
 
 export const deployLearningInput = defineProtocolObject({
@@ -70,6 +72,32 @@ export async function learnDeployImpact(
             return { deploy, changed, previous };
         })),
     ]);
+    const readSearch = connectedAccount && deployEvidence.some(({ changed }) => changed.urls.length > 0)
+        ? await readDeploySearchEvidence(site, db, connectedAccount, context) : undefined;
+    const report = await renderDeployLearningDocument({ lab, deployEvidence, readSearch, signal,
+        title: 'Deploy impact · ' + site.displayName });
+    const result = await context.services.actions.execute('artifact.create', {
+        header: { kind: 'markdown', title: report.title }, body: report.markdown,
+    }, { signal });
+    if (isPluginActionApprovalRequestCreated(result)) return result;
+    await saveSiteLearningArtifact(siteId, result.artifactId, context);
+    return { status: 'written' as const, artifactId: result.artifactId, insufficientSample: report.insufficientSample, changedPages: report.changedPages };
+}
+
+type DeployEvidence = Readonly<{
+    deploy: Deploy;
+    changed: Readonly<{ urls: readonly string[]; previousId: string | null }>;
+    previous?: Readonly<{ deployment_id: string | null }>;
+}>;
+type SearchReader = Awaited<ReturnType<typeof readDeploySearchEvidence>>;
+
+async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, signal, title }: Readonly<{
+    lab: readonly Lab[];
+    deployEvidence: readonly DeployEvidence[];
+    readSearch?: SearchReader;
+    signal: AbortSignal;
+    title: string;
+}>) {
     const labByUrl = new Map<string, Lab[]>();
     for (const run of lab) {
         const existing = labByUrl.get(run.url);
@@ -77,24 +105,29 @@ export async function learnDeployImpact(
         else labByUrl.set(run.url, [run]);
     }
 
+    const searchResults = await Promise.all(deployEvidence.map(({ deploy, changed }) =>
+        changed.previousId && changed.urls.length && readSearch
+            ? readSearch(deploy.observedAt, changed.urls).catch(error => {
+                signal.throwIfAborted();
+                if (!isPluginError(error)) throw error;
+                return { status: 'unavailable' as const, code: error.code };
+            })
+            : undefined,
+    ));
+
     const lines = ['# Deploy impact', '', 'The comparisons below show observed differences. Analytics conversion evidence is unavailable in this run.'];
     let changedPages = 0;
     let searchComparisons = 0;
     let labComparisons = 0;
-    const readSearch = connectedAccount && deployEvidence.some(({ changed }) => changed.urls.length > 0)
-        ? await readDeploySearchEvidence(site, db, connectedAccount, context) : undefined;
-    for (const { deploy, changed, previous } of deployEvidence) {
+    for (let index = 0; index < deployEvidence.length; index += 1) {
+        const { deploy, changed, previous } = deployEvidence[index]!;
         const deployDay = date(deploy.observedAt);
         lines.push('', '## ' + markdown(deploy.deploymentId) + ' · ' + deployDay);
         if (!changed.previousId || !changed.urls.length) {
             lines.push('No changed canonical pages with retained comparison evidence.');
             continue;
         }
-        const search = await readSearch?.(deploy.observedAt, changed.urls).catch(error => {
-            signal.throwIfAborted();
-            if (!isPluginError(error)) throw error;
-            return { status: 'unavailable' as const, code: error.code };
-        });
+        const search = searchResults[index];
         if (search?.status === 'comparable') {
             lines.push(`Search Console ${search.before.startDate} through ${search.before.endDate} versus ${search.after.startDate} through ${search.after.endDate}.`);
             if (search.incomplete) lines.push('Search Console returned only its top pages for at least one period.');
@@ -122,10 +155,60 @@ export async function learnDeployImpact(
     lines.push('', '## Takeaways', '',
         `Across ${changedPages} changed page observations, ${searchComparisons} had comparable search windows and ${labComparisons} had comparable lab runs.`);
     if (insufficientSample) lines.push('Insufficient sample for a comparison.');
-    const result = await context.services.actions.execute('artifact.create', {
-        header: { kind: 'markdown', title: 'Deploy impact · ' + site.displayName }, body: lines.join('\n'),
-    }, { signal });
-    if (isPluginActionApprovalRequestCreated(result)) return result;
-    await saveSiteLearningArtifact(siteId, result.artifactId, context);
-    return { status: 'written' as const, artifactId: result.artifactId, insufficientSample, changedPages };
+    return { title, markdown: lines.join('\n'), changedPages, insufficientSample };
+}
+
+/** A scheduled Home review uses only the site's admitted retained Cloud evidence. */
+export async function readCloudDeployLearningDocument(input: Readonly<{
+    siteId: string; gscProperty?: string; invokedAtMs: number; signal: AbortSignal;
+    history: Parameters<typeof openCloudDiff>[2];
+}>) {
+    const { siteId, gscProperty, invokedAtMs, signal, history } = input;
+    const crawls = await cloudCrawlHeaders(history, siteId, signal);
+    const eligible = crawls.filter(({ row }) =>
+        row.state === 'succeeded' && Boolean(row.deployment_id) && row.deployment_observed_at !== null
+        && row.deployment_observed_at >= invokedAtMs - 28 * day && row.deployment_observed_at <= invokedAtMs - 14 * day,
+    );
+    if (!eligible.length) return null;
+    const crawlById = new Map(crawls.map(item => [item.row.id, item]));
+    const countTargets: (typeof crawls)[number][] = [];
+    for (const item of eligible) {
+        countTargets.push(item);
+        const previous = previousSuccessfulCloudCrawl(crawls, item.row.id, item.row.started_at);
+        if (previous) countTargets.push(previous);
+    }
+    const rowCountByCrawlId = await countCloudCrawlPages(history, siteId, countTargets, signal);
+    const deployEvidence: DeployEvidence[] = await Promise.all(eligible.map(async ({ row }) => {
+        const diff = await openCloudDiff(siteId, row.id, history, signal, crawls, rowCountByCrawlId);
+        let after = '';
+        const urls = new Set<string>();
+        do {
+            signal.throwIfAborted();
+            const page = await diff.readPage(after);
+            for (const { url, code, current } of page.changes) {
+                if (code !== 'ttfb_changed' && (!current?.canonicalUrl || current.canonicalUrl === url)) urls.add(url);
+            }
+            after = page.nextCursor ?? '';
+        } while (after);
+        const previousId = diff.header.previousId;
+        const previous = previousId ? crawlById.get(previousId)?.row : undefined;
+        return { deploy: { id: row.id, deploymentId: row.deployment_id!, observedAt: row.deployment_observed_at! },
+            changed: { previousId, urls: [...urls] }, previous };
+    }));
+    const changedUrls = new Set<string>();
+    const comparedDeployments = new Set<string>();
+    for (const { changed, previous, deploy } of deployEvidence) {
+        if (!previous?.deployment_id) continue;
+        for (const url of changed.urls) changedUrls.add(url);
+        comparedDeployments.add(previous.deployment_id);
+        comparedDeployments.add(deploy.deploymentId);
+    }
+    const [labHistory, readSearch] = await Promise.all([
+        changedUrls.size > 0 ? readCloudLabHistory(history, siteId, signal, row =>
+            row.deploy_id !== null && comparedDeployments.has(row.deploy_id) && changedUrls.has(row.url)) : [],
+        gscProperty && deployEvidence.some(item => item.changed.urls.length > 0)
+            ? readCloudDeploySearchEvidence(history, { id: siteId, gscProperty, bingProperty: null }, signal) : undefined,
+    ]);
+    const lab = labHistory.flatMap(row => row.deployId === null ? [] : [{ ...row, deployId: row.deployId }]);
+    return renderDeployLearningDocument({ lab, deployEvidence, readSearch, signal, title: 'Deploy impact' });
 }

@@ -19,8 +19,7 @@ import { createQualifiedConnectedAccountAttemptTransactionAdapters } from '@/dae
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { authorizationServer, registeredRegistry, registerMcpOAuthFixtureCleanup } from './mcpOAuthFixture.testkit';
 
 describe('Cloudflare MCP catalog composition', () => {

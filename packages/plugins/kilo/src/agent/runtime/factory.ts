@@ -2,6 +2,7 @@ import { isRecord } from '@happier-dev/plugin-sdk';
 import type {
   AgentAcpRuntimeOptions,
   AgentExecutionRunConversationRuntimeV1,
+  AgentRuntimeContext,
   AgentRuntimeFactory,
   AgentSessionConfigurationSnapshot,
   AgentSessionOpenRequest,
@@ -11,8 +12,10 @@ import { KILO_PERMISSION_ENV } from '../permissions/kiloPermissionPolicy.js';
 
 import { buildKiloAcpEnv, buildKiloAcpToolNameResolver } from '../acp/callbacks.js';
 import { KILO_ACP_RUNTIME_DEFINITION } from '../acp/definition.js';
+import { createKiloAcpHistory } from '../acp/fork.js';
 import { KILO_ACP_COMMAND } from '../acp/command.js';
 import { AGENT_DEFINITION } from '../definition.js';
+import { KILO_CLOUD_QUALIFIED_PURPOSE } from '../../connectedAccounts/cloudIdentity.js';
 import { kiloProviderModelControls } from '../providerBinding/models.js';
 import { openKiloCloudSession } from './cloud.js';
 import { readKiloCloudRepository } from './cloudRepository.js';
@@ -25,6 +28,7 @@ async function createKiloAcpOptions(
   request: Pick<AgentSessionOpenRequest, 'launchEnvironment' | 'mcpServers' | 'mcpToolPolicy' | 'providerBinding' | 'connectedAccounts'> & Readonly<{
     configuration?: AgentSessionConfigurationSnapshot;
   }>,
+  services: AgentRuntimeContext['services'],
 ): Promise<Readonly<{ options: AgentAcpRuntimeOptions; launchEnvironment: AgentSessionOpenRequest['launchEnvironment'] }>> {
   if (!request.configuration) throw new Error('Kilo requires the host-projected Agent session configuration');
   const account = await prepareKiloConnectedAccount({ ...request, modelId: request.configuration.model.value });
@@ -44,7 +48,7 @@ async function createKiloAcpOptions(
       const source = describeOpenedKiloTranscriptSource(environment);
       return () => source;
     },
-    definition: { ...KILO_ACP_RUNTIME_DEFINITION, toolNameResolver: buildKiloAcpToolNameResolver(request),
+    definition: { ...KILO_ACP_RUNTIME_DEFINITION, history: createKiloAcpHistory(services), toolNameResolver: buildKiloAcpToolNameResolver(request),
       ...(models ? { models } : {}) },
   } };
 }
@@ -73,6 +77,7 @@ function verifiesKiloLaunchPermission(
 
 export const createKiloAgentRuntime: AgentRuntimeFactory = () => ({
   sessions: {
+    cloudCliCredentialPurpose: KILO_CLOUD_QUALIFIED_PURPOSE,
     resolveCloudSourceDescriptor(selection) {
       if (selection.kind === 'environment') {
         const environment = selection.selection;
@@ -85,7 +90,7 @@ export const createKiloAgentRuntime: AgentRuntimeFactory = () => ({
     },
     async open(request, context) {
       if (request.runtimeDescriptorV1?.agent.source === 'cloud') return openKiloCloudSession(request, context);
-      const prepared = await createKiloAcpOptions(request);
+      const prepared = await createKiloAcpOptions(request, context.services);
       const session = await context.protocols.acp.open({ ...request, launchEnvironment: prepared.launchEnvironment }, prepared.options);
       const launchIntent = request.configuration?.permissionIntent;
       const updateConfiguration = session.updateConfiguration?.bind(session);
@@ -106,7 +111,7 @@ export const createKiloAgentRuntime: AgentRuntimeFactory = () => ({
     executionRunContextV1: {
       async openConversation(request, context) {
         const open = requireAcpExecutionRunConversation(context.protocols.acp);
-        const prepared = await createKiloAcpOptions(request);
+        const prepared = await createKiloAcpOptions(request, context.services);
         const runtimeOptions = prepared.options;
         const conversation = await open({ ...request, launchEnvironment: prepared.launchEnvironment }, runtimeOptions);
         return {

@@ -135,7 +135,7 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
             id: revenueId, accountId: account.id, provider: "polar", kind: "purchase", externalId: revenueId,
             grossCents: 500, netCents: 500, currency: "usd", occurredAt: now,
         } });
-        expect(await deleteAccountForErasure({ accountId: account.id })).toEqual({ status: "deleted" });
+        expect(await deleteAccountForErasure({ accountId: account.id })).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         expect(await db.simpleCache.findUnique({ where: { key: candidateKey } })).toBeNull();
         expect(await db.billingRevenueEntry.findUniqueOrThrow({ where: { id: revenueId }, select: { accountId: true, netCents: true } }))
             .toEqual({ accountId: null, netCents: 500 });

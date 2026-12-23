@@ -20,6 +20,7 @@ import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction'
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAccountHomeHttp, registerPlainArtifactRoutes, registerAccountArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
@@ -43,6 +44,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import { logger } from '@/ui/logger';
 import axios from 'axios';
+import type { StoredCredentials } from '@/persistence';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { isDeepStrictEqual } from 'node:util';
 import tweetnacl from 'tweetnacl';
@@ -61,7 +63,7 @@ import { createDaemonApprovalExecutionOriginCurrentness } from './daemonExternal
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
 import { fixture as createManagedCustodyFixture } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
-import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
+import { admitTargetActionApprovalTransition, settleTargetActionApprovalReplayInputs } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 
 const externalActionTargetResolverMocks = vi.hoisted(() => ({
   fetchSessionById: vi.fn(),
@@ -185,6 +187,10 @@ import { createDaemonControlApp } from '@/daemon/controlServer';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { createWorkflowCoordinator } from '@/daemon/workflows/coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
+import { createWorkflowActionAdmissionReader } from '@/daemon/workflows/workflowActionAdmission';
+import { retainWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
+import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccessRead.testkit';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createWorkflowInvocationRecoveryObserver, observeWorkflowInvocationRecoveryEvidence } from '@/daemon/workflows/invocationRecoveryObserver';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { normalizePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -1750,12 +1756,32 @@ describe('createDaemonExternalActionContributedInvoker', () => {
   it.each([
     { decision: 'approve', viaMeta: false }, { decision: 'reject', viaMeta: false },
     { decision: 'approve', viaMeta: true }, { decision: 'reject', viaMeta: true },
-  ] as const)('retains and resumes a Workflow deferred approval ($decision, meta=$viaMeta)', async ({ decision, viaMeta }) => {
+    { decision: 'approve', viaMeta: true, requesterRefusal: 'settings' },
+    { decision: 'approve', viaMeta: true, requesterRefusal: 'access' },
+    { decision: 'approve', viaMeta: true, requesterRefusal: 'access', competingClaim: true },
+    { decision: 'approve', viaMeta: true, requesterRefusal: 'homeUnavailable' },
+    { decision: 'approve', viaMeta: true, requesterRefusal: 'homeUnavailable', homeStatus: 429 },
+  ] as const)('settles a deferred Workflow approval ($decision, meta=$viaMeta, requester refusal=$requesterRefusal, competing=$competingClaim)', async scenario => {
+    const { decision, viaMeta } = scenario;
+    // The original requester's acquisition refuses after admission: a thrown
+    // settings failure, or custody refused by the requester's Machine access.
+    const requesterRefusal = 'requesterRefusal' in scenario ? scenario.requesterRefusal : undefined;
+    const invalidRequesterSettings = requesterRefusal !== undefined;
+    const competingClaim = 'competingClaim' in scenario;
     const qualifiedId = 'acme.external/actions/inspect';
     const artifactId = `workflow-approval-${decision}`;
+    const accountId = 'account-1';
+    const homeId = 'server-external';
+    const makeCredentials = (subject: string): StoredCredentials => ({
+      token: `header.${Buffer.from(JSON.stringify({ sub: subject })).toString('base64url')}.signature`,
+      encryption: null,
+    });
+    const requesterCredentials = makeCredentials(accountId);
+    const installedAccountId = 'installed-owner';
+    const installedCredentials = makeCredentials(installedAccountId);
     const workspace = { machineId: 'machine-local', directory: '/repo', checkoutRootPath: '/repo' };
     const authorization = { admittedPermissionCeiling: 'default' as const,
-      principal: { kind: 'session' as const, sessionId: 'origin' } };
+      principal: invalidRequesterSettings ? { kind: 'host' as const } : { kind: 'session' as const, sessionId: 'origin' } };
     const definition: WorkflowDefinitionV1 = { version: 1 as const, inputs: [], defaults: {
       agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     }, blocks: [{ kind: 'action' as const, id: 'inspect', actionId: viaMeta ? 'action.invoke' : qualifiedId,
@@ -1793,13 +1819,31 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         read: async () => stored ?? null,
       }),
     });
+    let currentness: ReturnType<typeof createDaemonApprovalExecutionOriginCurrentness> | undefined;
+    let staleReason: string | undefined;
+    let admittedRequester = false;
     const replay = createDaemonExternalActionContributedApprovalReplay({
       credentials: { token: 'daemon-token', encryption: { type: 'legacy', secret: EXTERNAL_ACTION_ENCRYPTION_KEY } }, acquireRuntimeRegistryLease: acquire,
-      isApprovalExecutionOriginCurrent: async () => true,
+      isApprovalExecutionOriginCurrent: request => currentness?.({ ...request,
+        reportStale: reason => { staleReason = reason; request.reportStale?.(reason); },
+        onWorkflowRequesterAdmitted: requester => { admittedRequester = true; request.onWorkflowRequesterAdmitted?.(requester); },
+      }) ?? Promise.resolve(true),
       targetActionApprovals: {
         targetActionApprovalsGet: async () => stored ?? null,
-        targetActionApprovalsUpdate: async ({ request }) => {
-          stored = TargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify(request)));
+        targetActionApprovalsUpdate: async (args: {
+          request: TargetActionApprovalRequestV1; transition?: { beforeExecution?: true };
+        }) => {
+          if (!stored) throw new Error('Missing approval');
+          // Substitute Artifact storage, with the production writer's transition and receipt projection.
+          const parsed = TargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify(args.request)));
+          if (competingClaim && stored.status === 'approved' && parsed.status === 'failed') {
+            const claim = { ...stored, status: 'executing' as const };
+            expect(admitTargetActionApprovalTransition(stored, claim)).toMatchObject({ ok: true });
+            stored = claim;
+          }
+          const admission = admitTargetActionApprovalTransition(stored, parsed, args.transition);
+          if (!admission.ok) return admission;
+          stored = settleTargetActionApprovalReplayInputs(parsed);
           return { ok: true };
         },
       },
@@ -1815,12 +1859,15 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       executeStep: async () => { throw new Error('No step expected'); },
       resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
       action: { executor, buildContext: async params => ({ ...buildWorkflowActionContext(params),
-        serverId: 'server-external', runtimeAccountId: 'account-1', executionRunTargetMachineId: 'machine-local' }),
+        serverId: homeId, runtimeAccountId: accountId, executionRunTargetMachineId: workspace.machineId,
+        ...(invalidRequesterSettings ? { serverIdentityId: homeId,
+          externalActionTarget: { kind: 'machine' as const, machineId: workspace.machineId,
+            project: { machineId: workspace.machineId, directory: workspace.directory } } } : {}) }),
         observeRun: async () => { throw new Error('No Run expected'); } },
     });
     const input = { ...accepted.snapshot, runId: '99999999-9999-4999-8999-999999999999' };
     const row = () => store.list().find(item => item.blockId === 'inspect');
-    try {
+    const exercise = async () => {
       const held = await createCoordinator().run(input);
       expect(held, JSON.stringify(held)).toMatchObject({ state: 'paused', reason: 'approval_required' });
       expect(stored?.status).toBe('open');
@@ -1840,6 +1887,119 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       // Reclaim while still open must preserve the exact request, not dispatch again.
       expect(await createCoordinator().run(input)).toMatchObject({ state: 'paused', reason: 'approval_required' });
       expect(approvalsCreated).toBe(1);
+      if (invalidRequesterSettings) {
+        const endpoint = 'http://approval-workflow-settings.test';
+        const app = fastify();
+        let settingsReads = 0;
+        const features = registerAccountHomeHttp(app, { accountId, serverId: homeId });
+        app.get('/v1/features', async () => features);
+        app.get('/v1/features/authenticated', async () => features);
+        app.addHook('preSerialization', async (request, _reply, payload) => {
+          if (requesterRefusal === 'homeUnavailable' || request.url !== '/v2/account/settings' || request.headers.authorization !== `Bearer ${requesterCredentials.token}`) return payload;
+          settingsReads++;
+          return { version: 1, content: { t: 'encrypted', c: 'fixture-wrong-account-mode' } };
+        });
+        let homeAvailable = requesterRefusal !== 'homeUnavailable';
+        app.get('/v1/machines/:machineId/access', async (request, reply) => (requesterRefusal === 'access' || !homeAvailable)
+          && request.headers.authorization === `Bearer ${requesterCredentials.token}`
+          ? reply.code(homeAvailable ? 403 : 'homeStatus' in scenario ? scenario.homeStatus : 503).send({ error: homeAvailable ? 'forbidden' : 'unavailable' }) : createMachineAccessReadFixture({
+          machineId: workspace.machineId, custodianAccountId: installedAccountId, effectiveAccessClass: 'full',
+        }));
+        const restoreHttp = installAxiosFastifyAdapter({ app, origin: endpoint });
+        const channel = await createRequesterCurrentnessSocketHarness();
+        const restoreFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (resource, options) => {
+          const url = new URL(resource instanceof Request ? resource.url : String(resource));
+          if (url.origin !== endpoint) throw new Error('Unexpected Home');
+          const headers = Object.fromEntries(new Headers(options?.headers ?? (resource instanceof Request ? resource.headers : undefined)));
+          const response = await app.inject({ method: 'GET', url: `${url.pathname}${url.search}`, headers });
+          return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
+        });
+        try {
+          await app.ready();
+          const installation = await readOrCreateInstallationIdentity();
+          await retainWorkflowRequesterCredentials({ scopeId: input.runId, credentials: requesterCredentials,
+            attribution: { serverId: homeId, accountId, machineId: workspace.machineId, installationId: installation.installationId },
+            happyHomeDir: configuration.happyHomeDir, homeServerIdentityId: homeId, fromRunClaim: true,
+            machineAdmission: { actorAccountId: accountId, custodianAccountId: installedAccountId, role: 'use' } });
+
+          const saved = (await store.readInvocationBindingRow!(row()!.recordId))!;
+          const { id, sequence, parentRecordId, memberOrdinal, attempt } = saved.index;
+          const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: input.runId }, acceptedSnapshot: accepted.snapshot }));
+          const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, purpose: 'invocation_progress', accountId, runId: input.runId, recordId: id,
+              sequence, parentRecordId, memberOrdinal, attempt }, progress: WorkflowProgressEnvelopeV1Schema.parse(saved.progress) }));
+          const keyCensus = { runId: input.runId, ownerAccountId: accountId, visibleTeamId: null,
+            encryptionMode: 'plain', access: 'owner', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+            ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
+          const run = WorkflowRunSummaryV1Schema.parse({ id: input.runId, ownerAccountId: accountId, visibleTeamId: null,
+            sourceArtifactId: null, origin: { kind: 'direct' }, state: held.state, revision: 1, machineId: workspace.machineId,
+            workflowCustodyState: 'pending', originDeliveryAckRevision: null, attentionRequired: true, invocationAttentionRequired: true,
+            failureUnseen: false, attentionSeenFailureAt: null, finishedAt: null,
+            availability: { pause: false, resumeBoundary: true, restoreWorkspace: false, cancel: true, inspectExecution: true, disabledReasons: [] },
+            createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
+          const readWorkflowActionAdmission = createWorkflowActionAdmissionReader({
+            nativeAccountId: accountId,
+            storage: { execute: async operation => {
+              if (operation.runId !== input.runId) throw new Error('Unexpected Workflow Run');
+              if (operation.operation === 'get') return { run, keyCensus, acceptedEnvelope };
+              if (operation.operation === 'invocations.get' && operation.invocationId === id) return { invocation: { index: saved.index, contentEnvelope } };
+              throw new Error('Unexpected Workflow storage read');
+            } },
+            resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+          });
+          currentness = createDaemonApprovalExecutionOriginCurrentness({
+            accountId, machineId: workspace.machineId, serverId: homeId,
+            resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: workspace.machineId }),
+            resolveTarget: createDaemonExternalActionTargetResolver({ credentials: requesterCredentials }),
+            isAccountCurrent: async () => (await axios.get<{ id: string }>(`${endpoint}/v1/account/profile`)).data.id === accountId,
+            listAccountApiTokens: async () => { throw new Error('Native Workflow consent has no API token'); },
+            readWorkflowActionAdmission,
+            resolveCurrentSessionAgentSpawnPolicyV1: async (_origin, signal) => (await resolveAvailableAccountSettings({
+              credentials: installedCredentials, publication: 'invocation', signal,
+            }))?.sessionAgentSpawnPolicyV1 ?? null,
+          });
+          const decide = () => runWithServerHttpBaseUrl(endpoint, () => executor.execute('approval.request.decide',
+            { artifactId, decision: 'approve' }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+              runtimeAccountId: accountId, serverId: homeId })).catch((error: unknown) => ({ thrown: error instanceof Error ? error.message : String(error) }));
+          const result = await decide();
+          if (requesterRefusal === 'homeUnavailable') {
+            expect({ result, receipt: stored, effects }).toMatchObject({
+              result: { ok: false, errorCode: 'project_requester_home_unavailable' },
+              receipt: { status: 'approved', decision: { kind: 'approve' } }, effects: 0,
+            });
+            homeAvailable = true;
+            const retried = await decide();
+            expect({ retried, receipt: stored, effects }).toMatchObject({
+              retried: { ok: true }, receipt: { status: 'executed' }, effects: 1,
+            });
+            return;
+          }
+          expect({ admittedRequester, settingsReads, staleReason }, 'the original Workflow requester reached the Home settings boundary')
+            .toMatchObject({ admittedRequester: true, settingsReads: requesterRefusal === 'settings' ? 1 : 0, staleReason: undefined });
+          const errorCode = requesterRefusal === 'settings' ? 'ACCOUNT_SETTINGS_CONTENT_INVALID' : 'approval_requester_unavailable';
+          const failure = { ok: false, errorCode, effectAttempted: false };
+          if (competingClaim) {
+            expect({ result, receipt: stored, effects }).toMatchObject({
+              result: { ok: false, errorCode: 'invalid_transition' },
+              receipt: { status: 'executing', decision: { kind: 'approve' } }, effects: 0,
+            });
+            expect(stored?.execution).toBeUndefined();
+            return;
+          }
+          expect({ result, receipt: stored, effects }).toMatchObject({
+            result: failure, receipt: { status: 'failed', decision: { kind: 'approve' }, execution: failure }, effects: 0,
+          });
+          expect(await recovery({ run: { id: input.runId }, progress: WorkflowProgressEnvelopeV1Schema.parse(saved.progress),
+            terminalParent: false, cancellationRequested: false })).toMatchObject({ kind: 'failed', code: errorCode });
+        } finally {
+          await channel.close();
+          restoreFetch.mockRestore();
+          restoreHttp();
+          await app.close();
+        }
+        return;
+      }
       const decided = await executor.execute('approval.request.decide', { artifactId, decision }, {
         surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
         runtimeAccountId: 'account-1', serverId: 'server-external',
@@ -1894,6 +2054,13 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       }
       expect(row()?.execution).toMatchObject({ output: { kind: 'approval_request_created', artifactId } });
       expect(approvalsCreated).toBe(1);
+    };
+    try {
+      if (invalidRequesterSettings) {
+        await withConfiguredDaemonTestHome({ prefix: 'workflow-approval-invalid-settings-' }, exercise);
+      } else {
+        await exercise();
+      }
     } finally { await runtime.dispose(); }
   });
 
@@ -2338,6 +2505,21 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         : { ok: false, errorCode: 'plugin_action_read_only_required' });
       expect(invoked).toBe(dangerLevel === 'safe');
     }
+  });
+
+  it('refuses a caller’s read-only child when the receiving host’s contribution is not a declared read', async () => {
+    let invoked = 0;
+    const runtime = createExternalActionRuntime('global', 'acme.external', () => { invoked += 1; },
+      undefined, undefined, undefined, undefined, 'writesRemote');
+    const lease = { registry: runtime, source: 'ephemeral', durableRevision: -1, release: async () => {} } satisfies PluginRuntimeRegistryLease;
+    const executor = createExternalActionExecutor(createDaemonExternalActionContributedInvoker({
+      acquireRuntimeRegistryLease: async () => lease,
+    }));
+    // The relayed input alone carries the caller's read-only demand; the receiver enforces it before the handler.
+    await expect(executor.execute('action.invoke', {
+      action: { pluginId: 'acme.external', localId: 'inspect' }, input: {}, requiredReadOnly: true,
+    }, { surface: 'api' })).resolves.toMatchObject({ ok: false, errorCode: 'plugin_action_read_only_required' });
+    expect(invoked).toBe(0);
   });
 
   it('keeps read-only source invocation subject to the exact contributed Action API grant', async () => {

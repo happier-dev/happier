@@ -4,7 +4,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
-import type { MachineGuardActivityListV1 } from '@happier-dev/protocol/machines/guard/activityV1';
+import { matchesMachineGuardActivityFilterV1, type MachineGuardActivityListV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 
 import { useMachineTabCompactLayout } from '@/components/machines/page/useMachineTabCompactLayout';
 import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
@@ -53,16 +53,18 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
     const [filter, setFilter] = React.useState<Filter>(DEFAULT_MACHINE_GUARD_ACTIVITY_QUERY.filter);
     const [range, setRange] = React.useState<Range>(DEFAULT_MACHINE_GUARD_ACTIVITY_QUERY.range);
     const layout = useMachineTabCompactLayout();
-    // The summary and the filter counts always describe the whole range; the list follows the filter.
-    const all = useMachineGuardActivity({ machineId: props.machineId, serverId: props.serverId, range, filter: 'all' });
-    const filtered = useMachineGuardActivity({ machineId: props.machineId, serverId: props.serverId, range, filter });
+    // The admitted range supplies the receipts, summary and filter counts.
+    const activity = useMachineGuardActivity({ machineId: props.machineId, serverId: props.serverId, range, filter: 'all' });
     const wayBack = useGuardWayBack({ serverId: props.serverId, machineId: props.machineId });
-    const selected = filter === 'all' ? all : filtered;
-    const { list, status } = selected;
-    const freshness = useGuardActivityFreshness(selected, props);
-    const groups = React.useMemo(() => list ? groupGuardActivityByDay(list.entries) : [], [language, list]);
-    const counts = all.list?.counts ?? null;
-    const total = counts ? counts.stopped + counts.cleanedUp + counts.needsLook : null;
+    const { list, status, offline, retry } = activity;
+    const freshness = useGuardActivityFreshness(activity, props);
+    const groups = React.useMemo(() => {
+        if (!list) return [];
+        const entries = filter === 'all' ? list.entries : list.entries.filter(entry => matchesMachineGuardActivityFilterV1(entry, filter));
+        return groupGuardActivityByDay(entries);
+    }, [language, list, filter]);
+    const counts = list?.counts ?? null;
+    const total = list?.entries.length ?? null;
     // Nothing automatic in the whole range (lab `rg` G7s 1): one empty state says what will be listed here; no zeroed
     // summary and no filters with nothing to filter. "Show earlier" stays, since the range may not be the whole log.
     const nothingYet = total === 0;
@@ -77,7 +79,7 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
                     <MachineFreshnessChip testID={`machine-activity-${freshness.kind}`} freshness={freshness} />
                 </View>
             </MachineTabSubHead>
-            {all.list && !nothingYet ? <ActivitySummary list={all.list} /> : null}
+            {list && !nothingYet ? <ActivitySummary list={list} /> : null}
             {nothingYet ? null : <ItemGroup surface="none" header="none">
                 <View style={[styles.controls, layout.compact ? styles.controlsCompact : null]}>
                     {layout.compact ? (
@@ -109,9 +111,9 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
                 status === 'error' || status === 'not_reported' ? (
                     <ItemGroup>
                         <SurfaceStateCard testID="machine-activity-error" kind="error" size="line" title={t('machineGuard.activity.error')}
-                            action={selected.offline ? undefined : { label: t('machineGuard.tryAgain'), onPress: selected.retry }} />
+                            action={offline ? undefined : { label: t('machineGuard.tryAgain'), onPress: retry }} />
                     </ItemGroup>
-                ) : all.offline ? (
+                ) : offline ? (
                     <ItemGroup>
                         <SurfaceStateCard testID="machine-activity-offline" kind="unavailable" size="line"
                             title={t('machineGuard.states.offlineTitle', { machine: props.machineName })}
@@ -121,7 +123,7 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
             ) : groups.length === 0 ? (
                 <ItemGroup>
                     <SurfaceStateCard testID="machine-activity-empty" kind="empty" size="line" iconName="clock"
-                        title={filter === 'all' && total === 0 ? t('machineGuard.activity.empty', { machine: props.machineName }) : t('machineGuard.activity.noMatches')} />
+                        title={t('machineGuard.activity.noMatches')} />
                 </ItemGroup>
             ) : groups.map(group => (
                 <ItemGroup key={group.dayStart} title={formatActivityDay(group.dayStart)}
@@ -131,7 +133,7 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
                     ].join(' · ')}</Text>}>
                     {group.entries.map((entry, index) => (
                         <MachineActivityRow key={entry.id} entry={entry} machineName={props.machineName} pendingId={wayBack.pendingId} onWayBack={wayBack.run}
-                            readOnly={all.offline} showDivider={index < group.entries.length - 1} />
+                            readOnly={offline} showDivider={index < group.entries.length - 1} />
                     ))}
                 </ItemGroup>
             ))}

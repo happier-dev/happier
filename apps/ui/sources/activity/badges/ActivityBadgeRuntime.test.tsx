@@ -471,6 +471,7 @@ describe('ActivityBadgeRuntime', () => {
         });
         expect(serverFetch).toHaveBeenCalledWith('/v1/account/activity/badge-snapshot', {
             method: 'GET',
+            signal: expect.any(AbortSignal),
         }, { retry: 'none' });
 
         await act(async () => {
@@ -496,6 +497,7 @@ describe('ActivityBadgeRuntime', () => {
 
         expect(serverFetch).toHaveBeenCalledWith('/v1/account/activity/badge-snapshot', {
             method: 'GET',
+            signal: expect.any(AbortSignal),
         }, { retry: 'none' });
         expect(applyExpoNativeBadgeState).toHaveBeenCalledWith({
             count: 4,

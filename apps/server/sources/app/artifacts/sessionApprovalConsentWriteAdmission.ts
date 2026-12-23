@@ -1,5 +1,5 @@
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { artifactKindCarriesApprovalSessionHintV1, isApprovalArtifactSubjectIndexedKindV1, SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { isPresentUserAuthTokenKind } from '@/app/api/utils/requirePresentUser';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -22,12 +22,14 @@ export function isSessionApprovalConsentsStoredKind(
  * credential, the same rule as the Account rung (`requirePresentUser`, F-7), and the record binds
  * only to a Session the writer's Account owns. Signed token provenance and the Session row
  * decide it; nothing the client asserts does.
+ *
+ * Approval requests are one Account's too: a Team-owned one would ask every member as if it were theirs.
  */
 export async function admitSessionApprovalConsentWriteInTx(
   tx: Tx,
   input: Readonly<{
     actorAccountId: string;
-    ownerAccountId: string;
+    ownerAccountId: string | null;
     writerAuthTokenKind: unknown;
     current: Readonly<{
       kind: string | null;
@@ -36,6 +38,9 @@ export async function admitSessionApprovalConsentWriteInTx(
     next: Readonly<{ kind: string | null; approvalSessionId: string | null }>;
   }>,
 ): Promise<boolean> {
+  const nextKindHint = decodeArtifactKindV1(input.next.kind).kindHint;
+  if (input.ownerAccountId === null && nextKindHint !== null
+    && (artifactKindCarriesApprovalSessionHintV1(nextKindHint) || isApprovalArtifactSubjectIndexedKindV1(nextKindHint))) return false;
   const currentIsConsent = isSessionApprovalConsentsStoredKind(
     input.current?.kind,
   );
@@ -70,11 +75,11 @@ export async function deleteSessionApprovalConsentsInTx(tx: Tx, input: Readonly<
     const records = await tx.artifact.findMany({
         where: { accountId: session.accountId, approvalSessionId: input.sessionId,
             kind: { endsWith: `:${SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1}` } },
-        select: { id: true, accountId: true, kind: true },
+        select: { id: true, kind: true },
     });
     const matching = records.filter(record => isSessionApprovalConsentsStoredKind(record.kind));
     if (matching.length === 0) return;
-    await markAccountProjectionChanges(tx, "artifact", new Map(matching.map(record => [record.id, [record.accountId]])));
+    await markAccountProjectionChanges(tx, "artifact", new Map(matching.map(record => [record.id, [session.accountId]])));
     for (const ids of portableQueryChunks({ values: matching.map(record => record.id), bindingsPerValue: 1, fixedBindings: 1 })) {
         await tx.artifact.deleteMany({ where: { id: { in: [...ids] }, accountId: session.accountId } });
     }

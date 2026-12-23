@@ -19,7 +19,7 @@ import type { ShareGrantRowModel, ShareLevelPresentation, ShareSheetAdapter, Sha
 import { ShareRowAction } from '@happier-dev/plugin-ui/components';
 import { sharePrincipalKey } from '../sharePrincipalPresentation';
 import { shareRecipientReadinessLabels } from '../shareRecipientReadinessLabels';
-import type { DocumentLinkedWorkflowOffer } from './useLinkedWorkflowShareOffer';
+import type { LinkedDocumentOffer } from './useLinkedDocumentShareOffer';
 import type { DocumentShareIssue } from './useDocumentShareController';
 
 const styles = StyleSheet.create((theme) => ({
@@ -89,12 +89,12 @@ function documentLevel(artifactId: string, kind: DocumentShareKind, access: Arti
 /** Document and saved widget definition grants give read access. */
 function documentViewLabel(artifactId: string, kind: DocumentShareKind): string {
     if (kind === 'bot_template.v1') return t('botTemplates.canCopy');
-    if (kind === 'widget-area-layout.v1' || kind === WIDGET_DEFINITION_ARTIFACT_KIND_V1) return t('shareSheet.documents.levels.canRead');
+    if (kind === 'widget-area-layout.v1' || kind === WIDGET_DEFINITION_ARTIFACT_KIND_V1) return t('shareSheet.levels.canView');
     // A Review's View role reads it and joins its conversation (FINALISE B9).
     if (kind === REVIEW_ARTIFACT_KIND_V1) return t('shareSheet.documents.levels.canComment');
     const browserKind = classifyArtifactBrowserKind({ id: artifactId, header: kind === null ? null : { title: null, kind } });
     return browserKind === 'document' || browserKind === 'memory' || browserKind === 'board'
-        ? t('shareSheet.documents.levels.canRead')
+        ? t('shareSheet.levels.canView')
         : t('shareSheet.documents.levels.canUse');
 }
 
@@ -139,7 +139,7 @@ function renderDocumentShareFailureDetails(issue: DocumentShareIssue, testID: st
 
 /**
  * The documents meaning of the one share sheet, over the Artifact grants of every ordinary kind:
- * "Can read" (documents, boards) or "Can use" (everything that runs) / "Can edit" / "Admin", the
+ * "Can view" (documents, boards) or "Can use" (everything that runs) / "Can edit" / "Admin", the
  * kind's own help and rules, Copy link and Send a copy instead when the host supplies them.
  */
 export function createDocumentShareAdapter(input: Readonly<{
@@ -149,8 +149,8 @@ export function createDocumentShareAdapter(input: Readonly<{
     grants: readonly ArtifactAccessGrantRowV1[];
     grantRows?: readonly ShareGrantRowModel[];
     privateChoices?: readonly DocumentPrivateChoice[];
-    /** A shared profile's own linked Workflows, offered to its newly added recipients. */
-    linkedWorkflows?: DocumentLinkedWorkflowOffer;
+    /** What belongs with the shared document, offered to its newly added recipients. */
+    linkedDocuments?: LinkedDocumentOffer;
     linkPath?: string;
     sendCopy?: () => void;
     loading: boolean;
@@ -205,18 +205,22 @@ export function createDocumentShareAdapter(input: Readonly<{
         ...(input.linkPath && input.kind !== 'widget-area-layout.v1' ? { linkPath: input.linkPath } : {}),
         ...(input.sendCopy ? { sendCopy: input.sendCopy } : {}),
         sections: (context) => {
-            const linked = input.linkedWorkflows;
-            const linkedSection = linked ? [{ kind: 'static' as const, id: 'linked-workflows',
-                title: t('shareSheet.documents.linkedWorkflows.title', { audience: linked.audienceLabel }),
+            const linked = input.linkedDocuments;
+            const linkedID = `${context.idPrefix}document-share-${linked?.testID}`;
+            const linkedSection = linked ? [{ kind: 'static' as const, id: 'linked-documents', title: linked.title,
+                ...(linked.description ? { description: linked.description } : {}),
                 rightAccessory: <ShareRowAction useHost={useShareGrantRowPresentation} label={t('shareSheet.documents.linkedWorkflows.notNow')}
-                    testID={`${context.idPrefix}document-share-linked-workflows-dismiss`} endsRow onPress={linked.dismiss} />,
+                    testID={`${linkedID}s-dismiss`} endsRow onPress={linked.dismiss} />,
                 options: [
+                    ...(linked.shareAll ? [{ id: 'linked-documents-all', testID: `${linkedID}s-all`,
+                        label: t('shareSheet.documents.usedByCrew.shareAll'), onSelect: linked.shareAll }] : []),
                     ...linked.choices.map((choice): SelectionListOption => {
                         const details = choice.issue && renderDocumentShareFailureDetails(choice.issue,
-                            `${context.idPrefix}document-share-linked-workflow-failure-details:${choice.ref}`);
-                        return { id: `linked-workflow:${choice.ref}`,
-                            testID: `${context.idPrefix}document-share-linked-workflow:${choice.ref}`, label: choice.title,
-                            ...(choice.issue ? { subtitle: choice.issue.message } : {}),
+                            `${linkedID}-failure-details:${choice.ref}`);
+                        const subtitle = choice.issue?.message ?? choice.kindLabel;
+                        return { id: `${linked.testID}:${choice.ref}`,
+                            testID: `${linkedID}:${choice.ref}`, label: choice.title,
+                            ...(subtitle ? { subtitle } : {}),
                             ...(details ? { expandedContent: details, expandedContentVisibility: 'always', expandedContentInset: 'text' } : {}),
                             ...(choice.sharing ? { loading: true } : {}),
                             ...(choice.share ? { onSelect: choice.share } : {}),
@@ -224,14 +228,14 @@ export function createDocumentShareAdapter(input: Readonly<{
                             rightAccessory: () => choice.shared
                                 ? <Text variant="meta" style={styles.versionReports}>{t('shareSheet.documents.linkedWorkflows.shared')}</Text>
                                 : <ShareRowAction useHost={useShareGrantRowPresentation} label={t(choice.issue ? 'common.retry' : 'common.share')}
-                                    testID={`${context.idPrefix}document-share-linked-workflow-share:${choice.ref}`} endsRow
+                                    testID={`${linkedID}-share:${choice.ref}`} endsRow
                                     disabled={!choice.share} onPress={() => choice.share?.()} /> };
                     }),
-                    ...(linked.failed ? [{ id: 'linked-workflows-failed', label: t('shareSheet.documents.linkedWorkflows.loadFailed'),
+                    ...(linked.failure ? [{ id: 'linked-documents-failed', label: linked.failure,
                         rightAccessoryOutsidePressable: true, rightAccessory: () => <ShareRowAction useHost={useShareGrantRowPresentation}
-                            label={t('common.retry')} testID={`${context.idPrefix}document-share-linked-workflows-retry`} endsRow
+                            label={t('common.retry')} testID={`${linkedID}s-retry`} endsRow
                             onPress={linked.retry} /> }] : []),
-                    ...(linked.loadMore ? [{ id: 'linked-workflows-more', testID: `${context.idPrefix}document-share-linked-workflows-more`,
+                    ...(linked.loadMore ? [{ id: 'linked-documents-more', testID: `${linkedID}s-more`,
                         label: t('common.more'), onSelect: linked.loadMore }] : []),
                 ] }] : [];
             const choices = input.privateChoices ?? [];

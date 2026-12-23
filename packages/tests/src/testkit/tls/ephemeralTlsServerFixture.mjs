@@ -34,7 +34,8 @@ const RSA_KEY_ALGORITHM = Object.freeze({
   hash: 'SHA-256',
 });
 
-function certificateSerialNumber() {
+/** A positive random serial, in hexadecimal: keychains drop a certificate whose issuer and serial they already hold. */
+export function certificateSerialNumber() {
   const bytes = randomBytes(16);
   bytes[0] &= 0x7f;
   if (bytes.every((value) => value === 0)) bytes[bytes.length - 1] = 1;
@@ -122,7 +123,9 @@ export async function createEphemeralTlsServerFixture(input = {}) {
           KeyUsageFlags.digitalSignature | KeyUsageFlags.keyEncipherment,
           true,
         ),
-        new ExtendedKeyUsageExtension([ExtendedKeyUsage.serverAuth]),
+        new ExtendedKeyUsageExtension([
+          input.usage === 'client' ? ExtendedKeyUsage.clientAuth : ExtendedKeyUsage.serverAuth,
+        ]),
         new SubjectAlternativeNameExtension([
           { type: 'dns', value: 'localhost' },
           ...dnsNames

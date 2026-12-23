@@ -1,3 +1,4 @@
+import { reviewFindingSeverityGroup } from '@happier-dev/protocol/reviews/reviewFindingSeverityGroup';
 import { memo, useCallback, useLayoutEffect, useRef, type ReactElement } from 'react';
 
 import type { ReviewCommentProposalWithBodyV1 } from '../hostApi/reviewCommentProposals.public.js';
@@ -12,9 +13,11 @@ const KEY = 'happier.plugin-ui.reviewPublication';
 function severityLabel(text: PluginTranslate, proposal: ReviewCommentProposalWithBodyV1): string | null {
   const severity = proposal.finding?.severity;
   if (severity === undefined) return null;
-  if (severity === 'blocker') return text(`${KEY}.severity.blocker`, 'Blocker');
-  if (severity === 'nit') return text(`${KEY}.severity.nit`, 'Nit');
-  return text(`${KEY}.severity.shouldFix`, 'Should fix');
+  switch (reviewFindingSeverityGroup(severity)) {
+    case 'blockers': return text(`${KEY}.severity.blocker`, 'Blocker');
+    case 'nits': return text(`${KEY}.severity.nit`, 'Nit');
+    case 'shouldFix': return text(`${KEY}.severity.shouldFix`, 'Should fix');
+  }
 }
 
 function locationLabel(proposal: ReviewCommentProposalWithBodyV1): string | null {

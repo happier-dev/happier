@@ -8,6 +8,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolvePluginPages, selectPluginPagePlacements, type PluginPage } from '@/components/plugins/pages/pluginPages';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { createPluginUiTranslationRuntime } from '@/sync/domains/plugins/ui/i18n';
 import { createPluginPagePlacementFixture } from '@/dev/testkit/fixtures/pluginPageProjectionFixture';
 import type { RightSidebarPluginTabDefinition } from '@/components/appShell/rightSidebar/rightSidebarBuiltinTabs';
 import {
@@ -500,6 +501,16 @@ function pageWith(localId: string, extra: Partial<PluginPage> = {}): PluginPage 
 const ids = (destinations: readonly { id: string }[]) => destinations.map((destination) => destination.id);
 
 describe('resolveCompactAppDestinations', () => {
+    // Row 83 (VISUAL-CHECK 12-18 13:53): More and the pinned phone bar drew Artifacts and Sessions with one mark.
+    // Contextual pages (the Bots store in the Plugins column) wait in Customize, outside More, and are not judged here.
+    it('gives every destination More lists its own mark', () => {
+        const destinations = resolveCompactAppDestinations({ builtins: { ...ALL_BUILTINS, friends: true, discussions: true }, pages: [] })
+            .filter(destination => isCompactAppDestinationVisible(destination) && destination.contextual !== true);
+        const byIcon = new Map<string, string[]>();
+        for (const destination of destinations) byIcon.set(destination.icon, [...(byIcon.get(destination.icon) ?? []), destination.id]);
+        expect([...byIcon.values()].filter((shared) => shared.length > 1)).toEqual([]);
+    });
+
     it('gives every destination a bindable command and preserves existing Search and Settings equivalents', () => {
         const destinations = resolveCompactAppDestinations({ builtins: { ...ALL_BUILTINS, friends: true, discussions: true }, pages: [pageWith('notes', { requestedPlacement: { kind: 'rail' } })] });
         expect(destinations.find(destination => destination.id === 'sessions')?.shortcut).toBe('app.destination:sessions');
@@ -574,6 +585,7 @@ describe('resolveCompactAppDestinations', () => {
             ['captured-file', { kind: 'rail', region: 'account' }],
             ['bot-template', { kind: 'rail', region: 'account' }],
             ['team-setup', { kind: 'rail', region: 'account' }],
+            ['changelog', { kind: 'rail', region: 'account' }],
         ]);
         expect(destinations.find((destination) => destination.id === 'machines'))
             .toMatchObject({ column: 'machines', routePath: '/machines', activation: 'navigate', railControl: 'footer' });
@@ -585,11 +597,14 @@ describe('resolveCompactAppDestinations', () => {
         expect(destinations.find((destination) => destination.id === 'artifacts')).not.toHaveProperty('column');
         expect(destinations.find((destination) => destination.id === 'captured-file'))
             .toMatchObject({ routePath: '/files/captured', visibility: 'hidden' });
+        // The release notes page is a tab like the others, named for its tab and title.
+        expect(destinations.find((destination) => destination.id === 'changelog'))
+            .toMatchObject({ routePath: '/changelog', title: 'navigation.whatsNew', visibility: 'hidden' });
         expect(destinations.find((destination) => destination.id === 'reviews'))
             .toMatchObject({ routePath: '/reviews', activation: 'navigate', band: 'library', column: 'reviews' });
         // Feature-disabled built-ins are omitted, including the Bots roster.
         expect(ids(resolveCompactAppDestinations({ builtins: CORE_BUILTINS, pages: [] })))
-            .toEqual(['sessions', 'sessionsLibrary', 'search', 'projects', 'deployments', 'monitoring', 'boards', 'artifacts', 'reviews', 'sessions.compose', 'store.bots', 'plugins', 'machines', 'settings', 'personalize', 'captured-file', 'bot-template', 'team-setup']);
+            .toEqual(['sessions', 'sessionsLibrary', 'search', 'projects', 'deployments', 'monitoring', 'boards', 'artifacts', 'reviews', 'sessions.compose', 'store.bots', 'plugins', 'machines', 'settings', 'personalize', 'captured-file', 'bot-template', 'team-setup', 'changelog']);
         const everything = resolveCompactAppDestinations({ builtins: { ...ALL_BUILTINS, friends: true, discussions: true }, pages: [pageWith('notes', { requestedPlacement: { kind: 'rail' } })] });
         expect(everything.filter(destination => destination.placement.kind === 'rail')
             .map(destination => [destination.id, resolveAppRailBand(destination)])).toEqual([
@@ -598,7 +613,7 @@ describe('resolveCompactAppDestinations', () => {
             ['discussions', 'together'], ['friends', 'together'], ['bots', 'together'],
             ['deployments', 'library'], ['monitoring', 'library'], ['boards', 'library'], ['artifacts', 'library'], ['reviews', 'library'],
             ['plugins', 'plugins'], ['plugin:acme.notes:notes', 'plugins'],
-            ['machines', 'account'], ['settings', 'account'], ['personalize', 'account'], ['captured-file', 'account'], ['bot-template', 'account'], ['team-setup', 'account'],
+            ['machines', 'account'], ['settings', 'account'], ['personalize', 'account'], ['captured-file', 'account'], ['bot-template', 'account'], ['team-setup', 'account'], ['changelog', 'account'],
         ]);
     });
 
@@ -1126,6 +1141,51 @@ describe('committed compact destination catalog', () => {
             for (const release of unsubscribe) release();
             retireActiveServerAccountScopeLifetime();
             publishAppliedActiveServerSnapshot(previousRuntime, previousAvailability);
+        }
+    });
+
+    it('publishes the localized app-page title from the admitted Account declarations', async () => {
+        const previousRuntime = getAppliedActiveServerSnapshot();
+        const previousAvailability = isAppliedActiveServerRuntimeAvailable();
+        const previousLanguage = getPreferredLanguage();
+        const scope = { serverId: 'home-a', accountId: 'catalog-copy-account' };
+        storage.getState().activateProfileScope(scope);
+        publishAppliedActiveServerSnapshot({ serverId: scope.serverId, serverUrl: 'https://home-a.test', generation: 23 });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected active catalog Account');
+
+        const placement = createProjectedAppPage();
+        const projection = {
+            ...EMPTY_PLUGIN_UI_PROJECTION,
+            surfacePlacementsById: { [placement.id]: { ...placement, display: {
+                titleKey: 'notes.label', developerFallback: 'Notes',
+            } } },
+            translationsByPluginId: { 'acme.notes': {
+                id: 'notes-copy', pluginId: 'acme.notes', contributionKind: 'translations' as const,
+                locales: ['de'], resourceIdsByLocale: { de: 'i18n-de' },
+            } },
+        };
+        const runtime = createPluginUiTranslationRuntime({ projection,
+            readResourceBytes: async () => new TextEncoder().encode(JSON.stringify({ 'notes.label': 'Deutsche Notizen' })),
+        });
+        const release = publishCommittedAppShellPluginUiProjection(
+            input => input?.declarationsOnly && input.scope === lifetime.scope ? projection : null,
+            undefined, undefined, runtime,
+        );
+        try {
+            commitPreferredLanguage('de');
+            const source: CompactAppDestinationSources = {
+                projection, accountLifetime: lifetime, ready: true, locale: 'de', builtins: CORE_BUILTINS,
+            };
+            await act(async () => { commitCompactAppDestinationSources(source); });
+            expect(readCommittedCompactAppDestinations(source)
+                .find(row => row.kind === 'plugin')?.title).toBe('Deutsche Notizen');
+        } finally {
+            release();
+            runtime.dispose();
+            retireActiveServerAccountScopeLifetime();
+            publishAppliedActiveServerSnapshot(previousRuntime, previousAvailability);
+            commitPreferredLanguage(previousLanguage);
         }
     });
 

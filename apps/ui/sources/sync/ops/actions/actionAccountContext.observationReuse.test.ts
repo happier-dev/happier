@@ -15,6 +15,7 @@ import {
 } from '@/sync/http/accountEncryptionObservationBinding';
 import { fetchAccountEncryptionIdentity, invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { admitHomeCredential } from '@/sync/runtime/orchestration/homeAccountChange';
+import { resetAccountSettingsRawSnapshotsForTests, retainAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { captureLazyActionAccountContext } from './actionAccountContext';
 
 const { runtimeFetchMock, getObservationBindingMock } = vi.hoisted(() => ({
@@ -44,6 +45,7 @@ afterEach(() => {
     getObservationBindingMock.mockReset();
     getObservationBindingMock.mockReturnValue(null);
     invalidateAccountEncryptionModeCache();
+    resetAccountSettingsRawSnapshotsForTests();
     vi.restoreAllMocks();
 });
 
@@ -119,6 +121,39 @@ describe('captureLazyActionAccountContext live socket observation reuse', () => 
             }
             expect(httpCurrentnessGets).toBe(0);
             expect(liveObs.readCount()).toBe(5);
+        } finally {
+            context.dispose();
+        }
+    });
+
+    it('reuses the verified Account Settings document until the live observation is withdrawn', async () => {
+        const serverUrl = 'https://action-settings-reuse.test';
+        const profile = await upsertServerProfileOnly({ serverUrl });
+        const accountId = 'acct-action-settings-reuse';
+        const credentials: AuthCredentials = { token: makeToken(accountId) };
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(credentials);
+        const live = createLiveSocketObservation({ credentials, serverId: profile.id, endpointUrl: serverUrl });
+        getObservationBindingMock.mockReturnValue(live.binding);
+
+        let settingsReads = 0;
+        runtimeFetchMock.mockImplementation(async (input: unknown) => {
+            const { pathname } = new URL(String(input));
+            if (pathname === '/v2/account/settings') {
+                settingsReads += 1;
+                return Response.json({ content: { t: 'plain', v: { source: 'after gap' } }, version: 6 });
+            }
+            return createPlainAccountEncryptionCurrentnessHttpResponse(pathname)
+                ?? Response.json({ features: {}, capabilities: {} });
+        });
+        retainAccountSettingsRawSnapshot({ serverId: profile.id, accountId }, 5, { source: 'live' });
+
+        const context = await captureLazyActionAccountContext(profile.id);
+        try {
+            expect.soft(await context.readRawSettingsSnapshot()).toEqual({ raw: { source: 'live' }, version: 5 });
+            expect.soft(settingsReads).toBe(0);
+            live.withdraw();
+            expect(await context.readRawSettingsSnapshot()).toEqual({ raw: { source: 'after gap' }, version: 6 });
+            expect(settingsReads).toBe(1);
         } finally {
             context.dispose();
         }

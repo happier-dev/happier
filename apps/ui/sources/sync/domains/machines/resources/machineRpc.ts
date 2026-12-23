@@ -5,6 +5,7 @@ import {
     MachineVitalsWatchInputV1Schema,
     MachineVitalsWatchResultV1Schema,
     type MachineVitalsSnapshotV1,
+    type MachineVitalsWatchView,
     type MachineVitalsWatchResultV1,
 } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
 import { MachineVitalsHistoryV1Schema, type MachineVitalsHistoryV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1';
@@ -20,7 +21,7 @@ import { projectMachineDaemonRpcFailure, type MachineDaemonRpcFailure } from '..
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 
 export type MachineResourceKey = Readonly<{ machineId: string; serverId?: string | null; expectedAccountId?: string | null; daemonStateVersion?: number | null }>;
-export type MachineVitalsView = 'summary' | 'overview';
+export type MachineVitalsView = MachineVitalsWatchView;
 export type MachineVitalsRange = MachineVitalsHistoryV1['range'];
 export type MachineVitalsReadInput = MachineResourceKey & Readonly<{ view: MachineVitalsView; signal?: AbortSignal }>;
 export type MachineVitalsHistoryReadInput = MachineResourceKey & Readonly<{ range: MachineVitalsRange; serviceId?: string; signal?: AbortSignal }>;
@@ -61,7 +62,7 @@ async function read<T>(input: MachineResourceKey & Readonly<{ signal?: AbortSign
 }
 
 export function fetchMachineVitalsViaMachineRpc(input: MachineVitalsReadInput): Promise<MachineResourceRpcResult<MachineVitalsSnapshotV1>> {
-    const payload = MachineVitalsGetInputV1Schema.parse({ machineId: input.machineId, view: input.view });
+    const payload = MachineVitalsGetInputV1Schema.parse({ machineId: input.machineId, view: input.view === 'summary' ? 'summary' : 'overview' });
     return read(input, () => execute(input, 'machines.vitals.get', payload), (raw) => MachineVitalsSnapshotV1Schema.safeParse(raw));
 }
 

@@ -4,9 +4,8 @@ description: How attachments, workspace files and handoffs travel — directly b
 ---
 
 When you attach a screenshot from your phone to a session running on a desktop,
-that file has to get there. The same is true of workspace files you download,
-prompt assets, and the payload of a session handoff. They all use one encrypted,
-chunked transfer pipeline.
+the file moves through an encrypted transfer. Workspace files and prompt assets
+also use that pipeline.
 
 Which route a transfer takes depends on what is reachable at the time, and you
 do not choose it — but it is worth knowing the difference, because it decides
@@ -23,10 +22,11 @@ home or office network.
 the transfer as a bounded fallback — with explicit size limits, so a transfer
 that is too large fails visibly rather than being silently truncated.
 
-In 0.3 development builds, [Session handoff](/sessions/session-handoff) uses Iroh
-between the two machines for the Agent bundle and any managed workspace seed.
-The Home relay is a fallback for handoffs within the same Account. A handoff
-across Accounts needs Iroh, and Home never relays its session or seed bytes.
+In 0.3 development builds, [Session handoff](/sessions/session-handoff) uses
+an encrypted Iroh connection between the two machines for the Agent bundle and
+any managed workspace seed, including when both machines belong to one Account.
+Iroh can connect directly or use a configured Iroh relay. The handoff reports
+that transfer is unavailable if it cannot establish that connection.
 
 Web clients are a special case: a browser cannot open a direct peer connection
 to your machine, so where a machine exposes a Tailscale Serve route, the web
@@ -47,10 +47,9 @@ client can use that instead of falling back to the relay.
   completion or reports failure, cancellation or an unknown outcome.
 </Callout>
 
-The same foundation carries prompt assets, message attachments, workspace file
-downloads, session handoff payloads, and folder archives. Route selection,
-progress, cancellation and recovery are shared, so a large transfer behaves the
-same way regardless of what started it.
+Prompt assets, message attachments, workspace file downloads, and folder
+archives use the file transfer pipeline. Session handoff acquires its own
+connection for the Agent bundle and managed workspace seed.
 
 ## For self-hosters
 

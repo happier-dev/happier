@@ -1,26 +1,15 @@
-import { useSetting } from '@/sync/store/settingsReadHooks';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
-
 export type InlineDiffVirtualizationThresholds = Readonly<{
     lineThreshold: number;
     reviewCommentsLineThreshold: number;
     byteThreshold: number;
 }>;
 
+const INLINE_DIFF_VIRTUALIZATION_THRESHOLDS: InlineDiffVirtualizationThresholds = Object.freeze({
+    lineThreshold: 400,
+    reviewCommentsLineThreshold: 120,
+    byteThreshold: 120_000,
+});
+
 export function useInlineDiffVirtualizationThresholds(): InlineDiffVirtualizationThresholds {
-    const lineThresholdSetting = useSetting('filesDiffInlineVirtualizationLineThreshold');
-    const reviewCommentsLineThresholdSetting = useSetting('filesDiffReviewCommentsInlineVirtualizationLineThreshold');
-    const byteThresholdSetting = useSetting('filesDiffInlineVirtualizationByteThreshold');
-
-    const lineThreshold = typeof lineThresholdSetting === 'number'
-        ? lineThresholdSetting
-        : (settingsDefaults.filesDiffInlineVirtualizationLineThreshold as number);
-    const byteThreshold = typeof byteThresholdSetting === 'number'
-        ? byteThresholdSetting
-        : (settingsDefaults.filesDiffInlineVirtualizationByteThreshold as number);
-    const reviewCommentsLineThreshold = typeof reviewCommentsLineThresholdSetting === 'number'
-        ? reviewCommentsLineThresholdSetting
-        : (settingsDefaults.filesDiffReviewCommentsInlineVirtualizationLineThreshold as number);
-
-    return { lineThreshold, reviewCommentsLineThreshold, byteThreshold };
+    return INLINE_DIFF_VIRTUALIZATION_THRESHOLDS;
 }

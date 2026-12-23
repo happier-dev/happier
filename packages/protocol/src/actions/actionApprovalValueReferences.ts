@@ -10,6 +10,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * A short name may stand for an object only when the object holds nothing the name leaves out. Anything else stays
+ * unnamed here, so the presenter lists every member: a permission mode beside an Agent, a revision beside a design.
+ */
+function holdsOnly(value: Readonly<Record<string, unknown>>, keys: readonly string[]): boolean {
+  return Object.keys(value).every((key) => keys.includes(key));
+}
+
+const MODEL_REF_KEYS = ['source', 'agentTargetKey', 'providerConnectionId', 'modelId'] as const;
+
 /** A model selection (`{ ref: { agentTargetKey, providerConnectionId, modelId } }`) read as the model it chose. */
 export function readApprovalModelReference(
   value: unknown,
@@ -22,6 +32,7 @@ export function readApprovalModelReference(
     typeof ref.agentTargetKey !== 'string'
   )
     return undefined;
+  if (!isRecord(value) || !holdsOnly(value, ['v', 'ref', 'updatedAt', 'updatedAtMs'])) return undefined;
   if (ref.source === 'team_resource') {
     const selection = SessionModelSelectionSchema.safeParse(value);
     if (!selection.success || selection.data.v !== 2 || selection.data.ref.source !== 'team_resource') return undefined;
@@ -30,7 +41,8 @@ export function readApprovalModelReference(
   }
   if (
     typeof ref.providerConnectionId === 'string' &&
-    ref.providerConnectionId.trim()
+    ref.providerConnectionId.trim() &&
+    holdsOnly(ref, MODEL_REF_KEYS)
   ) {
     return {
       kind: 'providerModel',
@@ -39,8 +51,8 @@ export function readApprovalModelReference(
       agentTargetKey: ref.agentTargetKey,
     };
   }
-  return ref.providerConnectionId === null ||
-    ref.providerConnectionId === undefined
+  return holdsOnly(ref, MODEL_REF_KEYS) && (ref.providerConnectionId === null ||
+    ref.providerConnectionId === undefined)
     ? {
         kind: 'agentModel',
         id: ref.modelId,
@@ -57,6 +69,24 @@ export function readApprovalDeclaredModelSelection(
   return SessionModelSelectionSchema.safeParse(value).success
     ? readApprovalModelReference(value)
     : undefined;
+}
+
+/** An engine choice (`{ agentTarget, modelSelection }`) reads by its model, or by its Agent when it leaves the model to it or names it by key. */
+export function readApprovalEngineReference(value: unknown): ApprovalActionReference | undefined {
+  if (typeof value === 'string') return readApprovalAgentReference(value);
+  if (!isRecord(value) || value.agentTarget === undefined || !holdsOnly(value, ['agentTarget', 'modelSelection'])) return undefined;
+  const agent = readApprovalAgentReference(value.agentTarget);
+  if (!agent || value.modelSelection == null) return agent;
+  const model = readApprovalModelReference(value.modelSelection);
+  // The model's name stands for both only when it is that Agent's model.
+  return model && 'agentTargetKey' in model && readApprovalAgentReference(model.agentTargetKey)?.id === agent.id ? model : undefined;
+}
+
+/** An address of saved content (`{ serverId, artifactId }`), alone or under `ref`, reads by that content's name. */
+export function readApprovalArtifactReference(value: unknown): ApprovalActionReference | undefined {
+  const ref = isRecord(value) && isRecord(value.ref) && holdsOnly(value, ['ref']) ? value.ref : value;
+  return isRecord(ref) && holdsOnly(ref, ['serverId', 'artifactId']) && typeof ref.serverId === 'string' && typeof ref.artifactId === 'string' && ref.artifactId.trim()
+    ? { kind: 'artifact', id: ref.artifactId } : undefined;
 }
 
 /**
@@ -158,6 +188,7 @@ export function readApprovalAgentReference(value: unknown): ApprovalActionRefere
   }
   const target = BackendTargetRefV2InputSchema.safeParse(value);
   if (!target.success) return undefined;
+  if (isRecord(value) && !holdsOnly(value, Object.keys(target.data))) return undefined;
   try {
     return { kind: 'agent', id: readBackendTargetRefV2(target.data).backendId };
   } catch {

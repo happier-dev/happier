@@ -1,0 +1,10 @@
+{
+  "plugins.analytics-views.actions.create": "Créer une vue d’analyse",
+  "plugins.analytics-views.actions.list": "Lister les vues d’analyse",
+  "plugins.analytics-views.actions.read": "Consulter une vue d’analyse",
+  "plugins.analytics-views.actions.read-series": "Consulter les séries d’une vue d’analyse",
+  "plugins.analytics-views.actions.update": "Mettre à jour une vue d’analyse",
+  "plugins.analytics-views.actions.hosted-consent": "Autoriser l’hébergement d’une vue d’analyse",
+  "plugins.analytics-views.actions.board-place": "Ajouter une vue d’analyse au tableau de travail",
+  "plugins.analytics-views.actions.open-view": "Ouvrir une vue enregistrée"
+}

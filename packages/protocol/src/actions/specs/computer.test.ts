@@ -219,4 +219,11 @@ describe('native computer Action contracts', () => {
     if (result.success) expect(JSON.stringify(result.data)).not.toContain('secret');
     expect(nativeSpec('computer.control.status').outputSchema.safeParse({ ...status, activity: { kind: 'type', text: 'password' } }).success).toBe(false);
   });
+
+  it('documents capture-pixel coordinates in computer.input so vision models do not send 0..1000 normalized points', () => {
+    const description = nativeSpec('computer.input').description;
+    expect(description).toContain('captureWidth');
+    expect(description).toContain('captureHeight');
+    expect(description).toMatch(/0\.\.1000/);
+  });
 });

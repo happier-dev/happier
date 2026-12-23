@@ -161,7 +161,7 @@ export function buildSessionListConditionLabels(): SessionListConditionCopy {
             homeServerIds: t('sessionsList.conditionHome'),
             show: t('sessionsList.conditionKinds'),
             coordinator: t('sessionsList.conditionCoordinators'),
-            includeInactive: t('sessionsList.filtersInactive'),
+            includeInactive: t('sessionsList.conditionHideInactive'),
             source: t('sessionsList.filtersSource'),
             underSessionId: t('sessionsList.conditionUnder'),
             bot: t('sessionsList.conditionBot'),

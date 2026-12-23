@@ -104,6 +104,10 @@ export function projectNewSessionDraftSyncedAuthoringFields(params: Readonly<{
     scopeServerId: string;
 }>): Partial<SyncedSessionAuthoringValueV2> {
     const draft = params.draft;
+    const choice = draft.authoredAgentChoice;
+    const startAs = choice?.kind === 'crew'
+        ? { ...choice, ...(draft.keepRunningAsBot ? { keepRunningAsBot: true } : {}) }
+        : choice?.kind === 'role' ? choice : null;
     const executionTarget = draft.executionTarget !== undefined ? draft.executionTarget : (draft.selectedMachineId
         ? {
             kind: 'machine' as const,
@@ -138,6 +142,7 @@ export function projectNewSessionDraftSyncedAuthoringFields(params: Readonly<{
                 fallbackAgentId: draft.agentType,
             }),
         ...(draft.transcriptStorage !== undefined ? { transcriptStorage: draft.transcriptStorage } : {}),
+        startAs,
         profileId: draft.selectedProfileId,
         ...(draft.approvalProfileId === undefined ? {} : { approvalProfileId: draft.approvalProfileId }),
         ...(draft.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: draft.multiProviderPoolId }),

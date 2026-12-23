@@ -7,12 +7,17 @@ import {
   resolveHappierCollectionRowIdentityMetrics,
   resolveHappierCollectionRowLineMetrics,
   resolveHappierCollectionRowTitleMetrics,
+  resolveHappierRowTextGrowth,
+  useHappierHostFontScale,
   type HappierCollectionRowContentProps,
   type HappierCollectionRowDensity,
 } from '@happier-dev/plugin-ui/presentation';
 
+import { TitleText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text, type AppTextProps } from '@/components/ui/text/Text';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { IconLabelScaleProvider } from '@/components/ui/icons/iconLabelScale';
+import { IconsBesideLabel } from '@/components/ui/icons/IconsBesideLabel';
 import { Typography } from '@/constants/Typography';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { useIsTablet } from '@/utils/platform/responsive';
@@ -31,6 +36,7 @@ export function CollectionRowContent(
   props: Omit<HappierCollectionRowContentProps, 'fills' | 'separator'>,
 ): React.ReactElement {
   const { theme } = useUnistyles();
+  const iconScale = resolveHappierRowTextGrowth(props.textScale, useHappierHostFontScale(props.textScale));
   // The column's own row fills: the plane's selected chip and `Item`'s hover, as every navigation row draws them.
   const selectedFill = resolveNavigationSelectedFill(theme.colors, theme.dark);
   const fills = React.useMemo(
@@ -46,6 +52,8 @@ export function CollectionRowContent(
   return (
     <HappierCollectionRowContent
       {...props}
+      // The row grows its mark's column with the title; core's own icons in it read the same growth here.
+      identity={props.identity == null ? props.identity : <IconLabelScaleProvider value={iconScale}>{props.identity}</IconLabelScaleProvider>}
       fills={fills}
       separator={separator}
     />
@@ -90,8 +98,12 @@ export function useTouchCompactRow(compact: boolean): boolean {
  * The leading glyph of a one-line work row (a Session's agent, a Run, a Discussion or Review kind mark): the shared
  * compact identity's mark, touch-sized on a phone, so every kind in one list draws its mark at one size.
  */
+export function useCompactRowIdentityMetrics() {
+  return resolveHappierCollectionRowIdentityMetrics('compact', useTouchCompactRow(true));
+}
+
 export function useCompactRowMarkPx(): number {
-  return resolveHappierCollectionRowIdentityMetrics('compact', useTouchCompactRow(true)).markSize;
+  return useCompactRowIdentityMetrics().markSize;
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -125,26 +137,25 @@ export function CollectionRowTitle({
   color,
   style,
   numberOfLines,
+  children,
   ...props
 }: RowTextProps &
   Readonly<{ emphasis?: 'medium' | 'semiBold'; color?: string }>): React.ReactElement {
-  return (
-    <Text
-      {...props}
-      numberOfLines={numberOfLines ?? (textScale && textScale > 1.1 ? 2 : 1)}
-      style={[
-        styles.title,
-        resolveHappierCollectionRowTitleMetrics(
-          density,
-          Platform.OS,
-          touchCompact === true,
-        ),
-        emphasis ? styles[emphasis] : null,
-        color ? { color } : null,
-        style,
-      ]}
-    />
-  );
+  const lines = numberOfLines ?? (textScale && textScale > 1.1 ? 2 : 1);
+  const titleStyle = [
+    styles.title,
+    resolveHappierCollectionRowTitleMetrics(
+      density,
+      Platform.OS,
+      touchCompact === true,
+    ),
+    emphasis ? styles[emphasis] : null,
+    color ? { color } : null,
+    style,
+  ];
+  return typeof children === 'string'
+    ? <TitleText {...props} numberOfLines={lines} style={titleStyle}>{children}</TitleText>
+    : <Text {...props} numberOfLines={lines} style={titleStyle}>{children}</Text>;
 }
 
 /** A row's quiet line (its context, a status word) at its density. */
@@ -197,7 +208,7 @@ export function CollectionRowBadge(props: Readonly<{ icon?: IconName; label: str
   const { theme } = useUnistyles();
   return (
     <View testID={props.testID} style={badgeStyles.badge}>
-      {props.icon ? <Icon name={props.icon} size={11} color={theme.colors.text.tertiary} /> : null}
+      {props.icon ? <IconsBesideLabel><Icon name={props.icon} size={11} color={theme.colors.text.tertiary} /></IconsBesideLabel> : null}
       <Text variant="micro" numberOfLines={1} style={badgeStyles.label}>{props.label}</Text>
     </View>
   );

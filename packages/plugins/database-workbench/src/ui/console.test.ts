@@ -254,3 +254,122 @@ it('publishes typed parameter inputs locally and submits them without persisting
     console.close();
     expect(console.parameterInputs.get('parameters')).toEqual([]);
 });
+
+it('retries the same admitted page after a failed or stopped Next, even after editing', async () => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const console = createConsole({
+        consoleState: () => text, consoleSavedState: () => createConsoleSavedState(),
+        target: () => ({ ...descriptor, engine: 'clickhouse' }),
+        statementRanges: databaseStatementRangesV1,
+        client: { presentDeviceStorageError(error) { throw error; } },
+    }, 'target', 1);
+    const gesture = { signal: new AbortController().signal };
+    await console.setText('select 1');
+    const run = console.run();
+    expect(await run.controller.prepare(gesture)).toMatchObject({ input: { demand: { rows: 1 } } });
+    run.controller.onSettled({ ok: true, result: { ok: true, operation: 'statement.run', results: [{
+        columns: [{ name: 'value', nativeType: 'INT', semanticType: 'integer' }],
+        rows: [{ cells: [{ type: 'integer', value: '1' }] }],
+        completeness: { complete: false, reason: 'page', continuation: {
+            kind: 'rerun', snapshot: false, input: 'original', demand: { rows: 1, window: { kind: 'rows', offset: 1 } },
+        } },
+    }] } });
+    await console.setText('select 2');
+    expect(typeof console.next).toBe('function');
+    const next = console.next();
+    expect(next.action).toBe(run.action);
+    expect(await next.controller.prepare(gesture)).toMatchObject({ input: {
+        operation: 'statement.run', target: descriptor.target, mode: 'read', statement: { sql: 'select 1', parameters: [] },
+        demand: { rows: 1, window: { kind: 'rows', offset: 1 } },
+    } });
+    const firstPage = console.execution.get('run').result;
+    next.controller.onSettled({ ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error',
+        cause: { source: 'engine', code: '395', message: 'Read failed' } } });
+    expect(console.execution.get('run')).toMatchObject({ running: false, result: firstPage,
+        error: { code: 'database_engine_error', cause: { code: '395' } } });
+    const error = console.execution.get('run').error!;
+    console.dismissError(error);
+    expect(console.execution.get('run')).toEqual({ mode: 'read', running: false, result: firstPage });
+    const retry = { input: { statement: { sql: 'select 1' }, demand: { window: { offset: 1 } } } };
+    expect(await next.controller.prepare(gesture)).toMatchObject(retry);
+    await console.cancel();
+    next.controller.onSettled({ ok: false, errorCode: 'aborted', error: 'Stopped' });
+    expect(console.canContinue(console.execution.get('run').result)).toBe(true);
+    expect(await next.controller.prepare(gesture)).toMatchObject(retry);
+    next.controller.onSettled({ ok: true, result: { ok: true, operation: 'statement.run', results: [{
+        columns: [{ name: 'value', nativeType: 'INT', semanticType: 'integer' }],
+        rows: [{ cells: [{ type: 'integer', value: '2' }] }],
+        completeness: { complete: true },
+    }] } });
+    expect(console.execution.get('run').result).toMatchObject({ ok: true, results: [{ rows: [
+        { cells: [{ type: 'integer', value: '2' }] },
+    ] }] });
+    expect(await next.controller.prepare(gesture)).toBeNull();
+});
+
+
+it('runs a contributed ClickHouse query from the ordinary Console cursor', async () => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const console = createConsole({
+        consoleState: () => text,
+        consoleSavedState: () => createConsoleSavedState(),
+        target: () => ({ ...descriptor, engine: 'clickhouse' }),
+        statementRanges: databaseStatementRangesV1,
+        client: { presentDeviceStorageError(error) { throw error; } },
+    }, 'target');
+    const sql = "SELECT number, 'a;b' FROM numbers(2)";
+    await console.setText(sql);
+    await expect(console.run().controller.prepare({ signal: new AbortController().signal })).resolves.toMatchObject({ input: {
+        operation: 'statement.run', mode: 'read', target: descriptor.target,
+        statement: { sql, parameters: [] },
+    } });
+});
+
+
+it('previews a priced read and runs a changed interactive statement without a ceiling', async () => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const console = createConsole({
+        consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => ({
+            ...descriptor, engine: 'bigquery', capabilities: [{ operation: 'statement.run', available: true, pricing: 'provider_bytes' }],
+        }),
+        statementRanges: databaseStatementRangesV1,
+        client: { presentDeviceStorageError(error) { throw error; } },
+    }, 'target', 1);
+    const gesture = { signal: new AbortController().signal };
+    await console.setText('select 1');
+    const run = console.run();
+    const estimate = console.estimate();
+    expect(estimate.action).toBe(run.action);
+    expect(await estimate.controller.prepare(gesture)).toMatchObject({ input: {
+        operation: 'statement.run', pricing: { kind: 'estimate' },
+    } });
+    estimate.controller.onSettled({ ok: true, result: { ok: true, operation: 'statement.run',
+        results: [], cost: { estimatedBytes: '17179869184', preview: 'provider-issued-preview' },
+    } });
+    expect(console.execution.get('run').result).toMatchObject({ cost: { estimatedBytes: '17179869184' } });
+    await console.setText('select 2');
+    expect(await run.controller.prepare(gesture)).toEqual({ input: {
+        operation: 'statement.run', mode: 'read', target: descriptor.target,
+        statement: { sql: 'select 2', parameters: [] }, demand: { rows: 1 },
+    } });
+});
+
+it('reopens a priced revision and uses its pinned request without one-time pricing input', async () => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'bigquery' } as const;
+    const console = createConsole({
+        consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => ({
+            ...descriptor, target, engine: 'bigquery', capabilities: [{ operation: 'statement.run', available: true, pricing: 'provider_bytes' }],
+        }),
+        statementRanges: databaseStatementRangesV1,
+        client: { presentDeviceStorageError(error) { throw error; } },
+    }, 'target', 1);
+    const ref = { ownerAccountId: 'owner', rowId: 'saved:2', revision: 2 };
+    await console.openSaved({ ...ref, queryId: 'saved', label: 'Saved query', connectionRef: target, sql: 'select 1',
+        parameters: [], visibility: 'private', contentDigest: 'a'.repeat(64), status: 'draft', access: 'owner',
+    });
+    const prepared = await console.run().controller.prepare({ signal: new AbortController().signal });
+    expect(prepared).toEqual({ input: { operation: 'statement.run', mode: 'read', savedQuery: ref,
+        parameters: [], demand: { rows: 1 },
+    } });
+});

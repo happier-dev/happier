@@ -1,6 +1,6 @@
 import { createActionExecuteFailureError, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { DeploymentTargetLinkProviderContentV1Schema, type DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { DeploymentTargetLinkProviderContentV1Schema, type DeploymentTargetLinkProviderContentV1, type DeploymentTargetPreparationBaseV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { readProjectSourceRepositoryIdentityV1, type ProjectSourceV1, type ProjectSourcesReadOutputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import type { DeploymentTargetV1 } from '@happier-dev/deployments/contracts/v1';
@@ -10,6 +10,19 @@ import { type DeploymentTargetCheckInputV1, type DeploymentTargetCheckResultV1, 
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import type { DeploymentNativeComposeOriginV1 } from '@happier-dev/deployments/contracts/v1';
+
+/** A Create review asks Inspect about the source choice before it has provider resource coordinates. */
+export function buildDeploymentTargetDraftInspectInputV1(
+    input: Pick<DeploymentTargetPreparationBaseV1, 'serverId' | 'credentialRef' | 'credentialPrincipal' | 'sourceMethod'>
+        & Readonly<{ providerEnvironment?: unknown }>,
+    purpose: DeploymentTargetPreparationBaseV1['credentialPrincipal']['purpose'],
+) {
+    return { v: 1 as const, serverId: input.serverId, credentialRef: input.credentialRef,
+        credentialPrincipal: { ...input.credentialPrincipal, purpose },
+        ...(input.providerEnvironment !== undefined ? { providerEnvironment: input.providerEnvironment } : {}),
+        ...(input.sourceMethod ? { sourceMethod: input.sourceMethod } : {}),
+    };
+}
 
 type TargetLinkSelection = NonNullable<DeploymentTargetLinksListInputV1['selection']>;
 type TargetLinkReads = Readonly<{

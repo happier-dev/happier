@@ -1,0 +1,7 @@
+{
+  "plugins.channel.slack.actions.notifications.setup": "Scegli dove inviare le notifiche Slack",
+  "plugins.channel.slack.actions.slack.prepare-bot": "Configura i canali Slack",
+  "plugins.channel.slack.actions.slack.inspect-connection": "Verifica la connessione a Slack",
+  "plugins.channel.slack.actions.slack.choose-channel": "Individua una conversazione Slack",
+  "plugins.channel.slack.actions.slack.resolve-user": "Individua un utente Slack"
+}

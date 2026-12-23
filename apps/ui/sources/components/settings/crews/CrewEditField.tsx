@@ -1,0 +1,35 @@
+import * as React from 'react';
+import { View } from 'react-native';
+
+import { CommitOnBlurField } from '@/components/ui/forms/CommitOnBlurField';
+import { Text } from '@/components/ui/text/Text';
+
+export type CrewEditFieldProps = Readonly<{
+    testID: string;
+    label: string;
+    value: string;
+    /** The page's fields save when focus leaves them; a dialog reads each keystroke instead. */
+    onCommit?: (value: string, startedFrom: string) => void;
+    onDraftChange?: (value: string) => void;
+    placeholder?: string;
+    multiline?: boolean;
+    monospace?: boolean;
+    editable?: boolean;
+    autoFocus?: boolean;
+}>;
+
+const ignore = () => {};
+
+/** Typing stays in the field; blur is the document editor's write boundary. */
+export function CrewEditField(props: CrewEditFieldProps) {
+    const { label, onCommit = ignore, ...field } = props;
+    // Someone who can't change it reads it; a field nobody filled in has nothing to read.
+    if (props.editable === false) return props.value ? <View testID={props.testID}>
+        <Text variant="label">{label}</Text>
+        <Text variant="body">{props.value}</Text>
+    </View> : null;
+    return <View>
+        <Text variant="label">{label}</Text>
+        <CommitOnBlurField {...field} onCommit={onCommit} accessibilityLabel={label} presentation={props.monospace ? 'document' : 'field'} />
+    </View>;
+}

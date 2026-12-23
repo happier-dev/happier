@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { ScmPullRequestReferenceSchema, type ScmPullRequestSummary } from '@happier-dev/protocol/scm/pullRequests';
+import type { DeploymentReadControllerV1, DeploymentReadDemandV1 } from '@happier-dev/deployments';
+import type { DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { type DeploymentSourceIntentV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
@@ -11,7 +13,9 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Typography } from '@/constants/Typography';
 import { useOpenResource } from '@/utils/url/openResource';
 import { DeploymentSourceCheckoutRow, useOwnSourceCheckout } from './DeploymentSourceCheckoutRow';
-import { deploymentRevisionLabel } from './deploymentPresentation';
+import { deploymentRevisionLabel, readDeploymentRefusalRecovery } from './deploymentPresentation';
+import { useDeploymentCollection } from './useDeploymentReads';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { machineScmPullRequestGet } from '@/sync/ops/scm/machineScm';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { t } from '@/text';
@@ -22,6 +26,51 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { GITHUB_CONNECTED_SERVICE_ROUTE } from '@/sync/domains/connectedServices/githubConnectedServiceRoute';
 
 type RepositorySource = Extract<DeploymentSourceIntentV1, { kind: 'repository' }>;
+type HostedPreview = Readonly<{
+  environmentId: string;
+  targetLinkId: string;
+  platformName: string;
+  repository: NonNullable<DeploymentEnvironmentListInputV1['previewRepository']>;
+  controller: DeploymentReadControllerV1;
+  demand: DeploymentReadDemandV1;
+  onCheckGitAccess?: () => void;
+}>;
+
+function DeploymentHostedPullRequestPreview({ lookup, pullRequest, serverId, accountId }: Readonly<{
+  lookup: HostedPreview;
+  pullRequest: ScmPullRequestSummary & { number: number; headSha: string };
+  serverId: string;
+  accountId: string;
+}>) {
+  const { environmentId, targetLinkId, repository: { kind, deployment, repository } } = lookup;
+  const { providerNativeId, number, headBranch, headSha } = pullRequest;
+  const key = providerNativeId ?? String(number);
+  const query = React.useMemo(() => ({
+    previewRepository: { kind, deployment, repository }, previewPullRequestIds: [key],
+    findPreview: { environmentId, pullRequests: [{ key, pullRequestNumber: number, headBranch, headSha }] },
+  }), [kind, deployment, repository, environmentId, key, number, headBranch, headSha]);
+  const { snapshot } = useDeploymentCollection(lookup.controller, lookup.demand, query);
+  if (snapshot.status !== 'ready') return null;
+  const link = snapshot.value?.nativePreviews?.find(row => row.environmentId === environmentId && row.targetLinkId === targetLinkId);
+  if (!link) return null;
+  if ('failure' in link) {
+    const { errorCode, failureCause, details, requestId } = link.failure;
+    return <SurfaceStateCard testID="project-deployments.pr.hosted.refused" size="line" kind="unavailable"
+      title={t('projects.deployments.editors.prUnavailable')}
+      reason={readDeploymentRefusalRecovery(errorCode, details, undefined, failureCause?.errorCode, failureCause === undefined ? undefined : { failureCause })?.remedy}
+      diagnosticCode={errorCode} diagnosticDetail={requestId} />;
+  }
+  if (link.result.kind === 'needs_git_access') {
+    return <SurfaceStateCard testID="project-deployments.pr.hosted.gitAccess" size="line" kind="warning"
+      title={t('projects.deployments.platformLink.needsGit', { platform: lookup.platformName })}
+      reason={t('projects.deployments.platformLink.needsGitBody')}
+      action={lookup.onCheckGitAccess ? { testID: 'project-deployments.pr.hosted.gitAccess.check',
+        label: t('projects.deployments.platformLink.checkAgain'), onPress: lookup.onCheckGitAccess } : undefined} />;
+  }
+  const match = link.result.kind === 'batch' ? link.result.results.find(row => row.key === key)?.result : undefined;
+  return match?.kind === 'matched' ? <Item testID="project-deployments.pr.hosted" title={lookup.platformName}
+    subtitle={match.url} onPress={() => { void requestOpenExternalUrl(match.url, { serverId, expectedAccountId: accountId }); }} /> : null;
+}
 /** The SCM reader selects the displayed head. Deploy admission still fetches and verifies that exact base-repository PR head. */
 export function DeploymentPullRequestDeploy(props: Readonly<{
   workspaceRef?: WorkspaceRefV1 | null;
@@ -31,6 +80,7 @@ export function DeploymentPullRequestDeploy(props: Readonly<{
   serverId: string;
   accountId: string;
   disabled: boolean;
+  hostedPreview?: HostedPreview;
   /** The page's Version section already leads to a checkout (a serving repository version), so this one doesn't. */
   checkoutLedByVersion: boolean;
   onDeploy(source: RepositorySource): Promise<void>;
@@ -122,6 +172,10 @@ export function DeploymentPullRequestDeploy(props: Readonly<{
         rightElement={<RoundButton testID="project-deployments.pr.deploy" size="small" display="secondary"
           title={t('projects.deployments.editors.deployPrHead')} disabled={props.disabled || pending || exactSource === null}
           onPress={() => { if (exactSource) void props.onDeploy(exactSource); }} />} /> : null}
+      {props.hostedPreview && pullRequest?.state === 'open' && pullRequest.number && pullRequest.headSha
+        ? <DeploymentHostedPullRequestPreview lookup={props.hostedPreview}
+          pullRequest={{ ...pullRequest, number: pullRequest.number, headSha: pullRequest.headSha }}
+          serverId={props.serverId} accountId={props.accountId} /> : null}
       {readFailure && authRequired && workspace.repositoryIdentity?.kind === 'github' ? (
         <SurfaceStateCard testID="project-deployments.pr.connect" size="line" kind="unavailable"
           title={t('projects.deployments.editors.prNeedsGithub')}

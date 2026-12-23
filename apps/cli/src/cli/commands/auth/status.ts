@@ -4,9 +4,13 @@ import { formatRelayAccountIdentity } from '@/auth/formatRelayAccountIdentity';
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
 import { validateStoredAuthTokenAgainstActiveServer } from '@/auth/validateStoredAuthTokenAgainstActiveServer';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_MESSAGE } from '@/features/serverFeaturesClient';
 import { configuration } from '@/configuration';
+import { readStoredCredentials } from '@/persistence';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
+import { MACHINE_PAIR_AGAIN_MESSAGE } from '@/api/machine/machineRegistrationErrors';
 import { cmd, definitionList, fail, gray, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
 
 export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal): Promise<void> {
@@ -16,6 +20,12 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
   let daemonStatus: Promise<boolean> | undefined;
   const readiness = await resolveActiveServerAuthReadiness({
     ...(signal ? { signal } : {}),
+    readCredentialsFn: async () => {
+      const credentials = await readStoredCredentials();
+      if (!credentials?.refreshCredential) return credentials;
+      const { renewStoredProfileCredential } = await import('@/auth/refreshStoredCredentials');
+      return await renewStoredProfileCredential(configuration.activeServerId, credentials, { signal });
+    },
     validateTokenFn: (token, validationSignal) => {
       daemonStatus = import('@/daemon/controlClientCore')
         .then(({ checkIfDaemonRunningAndCleanupStaleState }) => checkIfDaemonRunningAndCleanupStaleState())
@@ -94,6 +104,7 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
         encryption: { type: credentials.encryption?.type ?? 'none' },
         machineRegistered,
         machineRegistrationState: readiness.machineRegistrationState,
+        ...(readiness.machineRegistrationReason ? { machineRegistrationReason: readiness.machineRegistrationReason } : {}),
         accountLabel: readiness.accountLabel,
         ...(machineRegistered ? { machineId: machineId ?? '' } : {}),
         host: os.hostname(),
@@ -113,9 +124,14 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
 
   if (machineRegistered) {
     console.log(ok('Machine registered'));
+  } else if (readiness.machineRegistrationReason) {
+    console.log(warn('Machine not registered'));
+    console.log(gray(`  ${MACHINE_PAIR_AGAIN_MESSAGE}`));
+    console.log(gray(`  Reason: ${readiness.machineRegistrationReason}`));
   } else {
     console.log(warn('Machine not registered'));
-    console.log(gray(`  Run ${cmd('happier auth login --force')} to fix this.`));
+    const older = isOlderHome(await fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() }));
+    console.log(gray(older ? `  ${OLDER_HOME_MESSAGE}` : `  Run ${cmd('happier auth login --force')} to fix this.`));
   }
   console.log(daemonRunning ? ok('Daemon running') : neutral('Daemon not running'));
   console.log(definitionList([

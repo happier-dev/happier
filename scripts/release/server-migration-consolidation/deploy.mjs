@@ -26,7 +26,7 @@ async function handle({ provider, url, variant, raw }) {
             .then(() => ({ applied: null }));
     const stage = { migrationsDir: join(variant, 'migrations'), schemaPath: join(variant, 'schema.prisma') };
     const results = raw ? [await apply(stage)]
-        : await deployServerMigrations({ provider, databaseUrl: url, env, ...stage, deploy: apply });
+        : (await deployServerMigrations({ provider, databaseUrl: url, env, ...stage, deploy: apply })).results;
     return { applied: provider === 'sqlite' ? results.flatMap(r => r?.applied ?? []) : null };
 }
 

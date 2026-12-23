@@ -12,6 +12,7 @@ import { canUseCurrentDeviceQrScanner } from '@/utils/platform/qrScannerSupport'
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { StepQuietAction } from '@/components/onboarding/unauthShell/StepFormParts';
+import { StepPrimaryButton } from '@/components/onboarding/unauthShell/stepBack';
 import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -107,6 +108,16 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s10,
     },
+    // The hosted window's own words, on the feed under the finder: what to do with the camera.
+    caption: {
+        position: 'absolute',
+        left: theme.space.s20,
+        right: theme.space.s20,
+        bottom: 18,
+        textAlign: 'center',
+        ...Typography.variant('body'),
+        color: theme.colors.overlay.secondaryForeground,
+    },
     cameraFooter: {
         position: 'absolute',
         left: theme.space.s20,
@@ -149,6 +160,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'flex-start',
         gap: theme.space.s16,
     },
+    // A step's action and its quiet way stand on the column's centre, as every step's do.
+    refusedStep: {
+        alignItems: 'stretch',
+    },
     embeddedPermissionsBody: {
         ...Typography.variant('reading'),
         color: theme.colors.text.secondary,
@@ -170,9 +185,22 @@ export interface QrCodeScannerViewProps {
     onScan: (data: string) => void | Promise<void>;
     /** Leaves the scanner. Omitted when the host already draws the way back (the welcome pane's chevron). */
     onCancel?: () => void;
+    /**
+     * Where the person can still leave the camera (paste a link, another way in). On a full-screen camera it rides the
+     * feed's foot; in a host-sized window it sits on the host's column under the window, never over the feed.
+     */
     footer?: React.ReactNode;
+    /** What to do with the camera, inside a host-sized window ("Point the camera at the code"). */
+    caption?: string;
     /** The live line under a hosted window ("Looking for a code…"): shown only while the camera is looking. */
     liveStatus?: React.ReactNode;
+    /** Told whether the camera is refused (asked, not allowed), so a host can title its step for that (lab No camera). */
+    onCameraRefusedChange?: (refused: boolean) => void;
+    /**
+     * A hosted window's way on once the camera is refused (paste the link instead): the step's action under the window,
+     * with Retry as the quiet second. The host's heading then says why, so the window holds only the camera's mark.
+     */
+    refusedAction?: Readonly<{ testID: string; label: string; onPress: () => void }>;
     testIDPrefix: string;
     /**
      * When true, suppresses the view's own title/subtitle chrome so callers can render
@@ -225,6 +253,13 @@ export const QrCodeScannerView = React.memo(function QrCodeScannerView(props: Qr
         return sub;
     }, [canUseCamera, permission?.granted, requestPermission]);
 
+    // An open or dismissed prompt is `undetermined`, not a refusal.
+    const refused = canUseCamera && permission != null && !permission.granted && `${permission.status}` !== 'undetermined';
+    const onCameraRefusedChange = props.onCameraRefusedChange;
+    React.useEffect(() => {
+        onCameraRefusedChange?.(refused);
+    }, [onCameraRefusedChange, refused]);
+
     const onBarcodeScanned = React.useCallback(
         async (result: BarcodeScanningResult) => {
             if (!scannerActive) return;
@@ -250,10 +285,12 @@ export const QrCodeScannerView = React.memo(function QrCodeScannerView(props: Qr
     const footerStyle = embedded ? styles.embeddedFooter : styles.footer;
     const onCancel = props.onCancel;
     const cameraVisible = canUseCamera && permission?.granted === true;
+    const hosted = props.previewHeight != null;
+    const footerOverFeed = cameraVisible && !hosted;
     // Permission changes may move this footer, including while Back has focused one of its controls.
     const footer = props.footer ? (
-        <View key="scanner-footer" style={cameraVisible ? [styles.footer, styles.cameraFooter] : footerStyle}
-            pointerEvents={cameraVisible ? 'box-none' : undefined}>
+        <View key="scanner-footer" style={footerOverFeed ? [styles.footer, styles.cameraFooter] : footerStyle}
+            pointerEvents={footerOverFeed ? 'box-none' : undefined}>
             {props.footer}
         </View>
     ) : null;
@@ -279,10 +316,16 @@ export const QrCodeScannerView = React.memo(function QrCodeScannerView(props: Qr
     }
 
     if (!permission) {
+        const waiting = <>
+            <ActivitySpinner size="small" color={theme.colors.text.primary} />
+            <Text style={bodyStyle}>{t('common.loading')}</Text>
+        </>;
         return (
             <View style={stateStyle}>
-                <ActivitySpinner size="small" color={theme.colors.text.primary} />
-                <Text style={bodyStyle}>{t('common.loading')}</Text>
+                {/* A hosted step holds its camera window from the first check, so nothing jumps when the camera answers. */}
+                {props.previewHeight != null
+                    ? <View style={[styles.hostedPreview, styles.deniedWindow, { height: props.previewHeight }]}>{waiting}</View>
+                    : waiting}
                 {/*
                  * The platform has not answered yet, and an unanswered request stays here.
                  * Pasting the pairing link and leaving must stay reachable exactly as they
@@ -305,28 +348,38 @@ export const QrCodeScannerView = React.memo(function QrCodeScannerView(props: Qr
     }
 
     if (!permission.granted && embedded && props.previewHeight != null) {
-        // A step keeps its camera window (lab direction A "Point at your computer"): the reason inside it, and Retry
-        // as the window's quiet way, so nothing jumps when the camera answers.
+        // While the camera may still be allowed, a step keeps its window (lab direction A "Point at your computer"), so
+        // nothing jumps when it answers; the reason and Retry stand inside. A refused camera with another way on draws no
+        // window (lab No camera): the host's title says why, that way is the step's action and Retry its quiet second.
+        const refusedAction = refused ? props.refusedAction : undefined;
+        const quietWays = <>
+            <StepQuietAction
+                testID={`${props.testIDPrefix}-retry-permission`}
+                label={t('common.retry')}
+                onPress={() => { void requestPermission().catch(() => {}); }}
+            />
+            {Platform.OS !== 'web' ? (
+                <StepQuietAction
+                    testID={`${props.testIDPrefix}-open-settings`}
+                    label={t('modals.openSettings')}
+                    onPress={() => { void Linking.openSettings().catch(() => {}); }}
+                />
+            ) : null}
+        </>;
         return (
-            <View style={styles.embeddedPermissions}>
-                <View testID={`${props.testIDPrefix}-denied`} style={[styles.hostedPreview, styles.deniedWindow, { height: props.previewHeight }]}>
-                    <Icon name="camera" size={24} color={theme.colors.text.secondary} />
-                    <Text style={[styles.deniedText, { color: theme.colors.text.secondary }]}>
-                        {props.permissionRequiredMessage}
-                    </Text>
-                    <StepQuietAction
-                        testID={`${props.testIDPrefix}-retry-permission`}
-                        label={t('common.retry')}
-                        onPress={() => { void requestPermission().catch(() => {}); }}
-                    />
-                    {Platform.OS !== 'web' ? (
-                        <StepQuietAction
-                            testID={`${props.testIDPrefix}-open-settings`}
-                            label={t('modals.openSettings')}
-                            onPress={() => { void Linking.openSettings().catch(() => {}); }}
-                        />
-                    ) : null}
-                </View>
+            <View style={[styles.embeddedPermissions, refusedAction ? styles.refusedStep : null]}>
+                {refusedAction ? <>
+                    <StepPrimaryButton testID={refusedAction.testID} title={refusedAction.label} onPress={refusedAction.onPress} />
+                    {quietWays}
+                </> : (
+                    <View testID={`${props.testIDPrefix}-denied`} style={[styles.hostedPreview, styles.deniedWindow, { height: props.previewHeight }]}>
+                        <Icon name="camera" size={24} color={theme.colors.text.secondary} />
+                        <Text style={[styles.deniedText, { color: theme.colors.text.secondary }]}>
+                            {props.permissionRequiredMessage}
+                        </Text>
+                        {quietWays}
+                    </View>
+                )}
                 {footer}
             </View>
         );
@@ -441,8 +494,15 @@ export const QrCodeScannerView = React.memo(function QrCodeScannerView(props: Qr
                 </View>
 
             </View>
-            {footer}
+            {props.caption && hosted ? (
+                <Text testID={`${props.testIDPrefix}-caption`} style={styles.caption}>{props.caption}</Text>
+            ) : null}
+            {footerOverFeed ? footer : null}
         </View>
     );
+    // A host-sized window keeps its footer on the host's column, under the window, as it does while the camera is refused.
+    if (hosted && footer) {
+        return <View style={styles.embeddedPermissions}>{preview}{props.liveStatus}{footer}</View>;
+    }
     return props.liveStatus ? <>{preview}{props.liveStatus}</> : preview;
 });

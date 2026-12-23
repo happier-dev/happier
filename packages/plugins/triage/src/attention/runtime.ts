@@ -1,18 +1,21 @@
 import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1 } from '../corpus/configuration/accountDataSources.js';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
-import { createCoalescedScheduler, sleepWithSignal } from '@happier-dev/plugin-sdk/async';
+import { createCoalescedScheduler, mapWithConcurrency, sleepWithSignal } from '@happier-dev/plugin-sdk/async';
+import type { PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { buildTriageEntryRouteSegmentV1, TriageReadAttentionResultV1Schema, type TriageConfiguredSourceInstanceV1 } from '@happier-dev/triage-protocol/v1';
 import { publishTriageAttentionV1 } from '@happier-dev/triage-sources/runtime';
 import { type TriageAdmittedSourceV1 } from '../actions/listEntries.js';
 import { CORPUS_SOURCE_INSTANCES_COLLECTION } from '../corpus/collections/definitions.js';
 import { CORPUS_SOURCE_INSTANCES_INDEX_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
-import { readActiveConfiguredSourceRows } from '../corpus/configuration/readConfiguredSourceRows.js';
+import { projectActiveConfiguredSourceRows, readStoredActiveConfiguredSourceRows } from '../corpus/configuration/readConfiguredSourceRows.js';
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../targetedContributions.js';
-import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
+import { requireTriageAccountStorage, TRIAGE_ACCOUNT_STORAGE_UNAVAILABLE_CODE } from '../requiredAccountStorage.js';
 import { REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
-import { REVIEW_ACCOUNT_DATA_INSTANCE_V1, readOneReviewAttentionV1 } from '../reviews/source.js';
+import { REVIEW_ACCOUNT_DATA_INSTANCE_V1, readOneReviewAttentionV1, readUnresolvedReviewNoticeIdsV1 } from '../reviews/source.js';
 import { buildTriageQueueNoticeActivity, readTriageAttentionQueue } from './queue.js';
 
+const TRIAGE_REVIEW_ATTENTION_CONCURRENCY = 4;
 type Operation = NonNullable<TriageAdmittedSourceV1['operations']['readAttention']>;
 type Feed = {
   revision: number;
@@ -25,6 +28,8 @@ type Feed = {
 async function followFeed(context: BackgroundServiceContext, instance: TriageConfiguredSourceInstanceV1, operation: Operation, feed: Feed,
   readQueue: () => ReturnType<typeof readTriageAttentionQueue>) {
   const signal = feed.controller.signal;
+  const activeReviews = instance.instance.sourceInstanceId === REVIEW_ACCOUNT_DATA_INSTANCE_V1.sourceInstanceId
+    ? new Set<string>() : undefined;
   while (!signal.aborted) {
     const result = TriageReadAttentionResultV1Schema.parse(await context.services.actions.executeAdmittedTargetedOperation(operation, {
       v: 1, instance, ...(feed.cursor === undefined ? {} : { cursor: feed.cursor }),
@@ -59,6 +64,7 @@ async function followFeed(context: BackgroundServiceContext, instance: TriageCon
     const itemChains = new Map<string, Promise<unknown>>();
     for (const item of result.items) {
       signal.throwIfAborted();
+      activeReviews?.add(item.localRef.entryId);
       const entryRef = { source: instance.instance.source, ...item.localRef };
       const key = `${buildTriageEntryRouteSegmentV1(entryRef)}\0${item.reason}`;
       const previous = itemChains.get(key);
@@ -67,6 +73,20 @@ async function followFeed(context: BackgroundServiceContext, instance: TriageCon
     await Promise.all(itemChains.values());
     feed.cursor = result.cursor;
     if (result.nextPage) continue;
+    if (activeReviews) {
+      const noticeContext = { services: context.services, signal };
+      const unresolved = await readUnresolvedReviewNoticeIdsV1(noticeContext);
+      const staleReviewIds = [...unresolved].filter(reviewId => !activeReviews.has(reviewId));
+      await mapWithConcurrency(staleReviewIds, TRIAGE_REVIEW_ATTENTION_CONCURRENCY, async reviewId => {
+        try {
+          const item = await readOneReviewAttentionV1(reviewId, noticeContext);
+          if (item.resolved) await publishItem({ source: instance.instance.source, ...item.localRef }, item);
+        } catch (error) {
+          if (signal.aborted) throw error;
+          context.services.logger.warn('Review notice reconciliation unavailable');
+        }
+      }, { signal });
+    }
     if (result.pollIntervalMs === undefined) return;
     await sleepWithSignal(result.pollIntervalMs, signal);
   }
@@ -74,7 +94,15 @@ async function followFeed(context: BackgroundServiceContext, instance: TriageCon
 
 /** The SDK owns adoption/lifetime. Only sources with a finite feed role join this loop. */
 export async function runTriageAttention(context: BackgroundServiceContext): Promise<void> {
-  const rows = requireTriageAccountStorage(context).collection(CORPUS_SOURCE_INSTANCES_COLLECTION);
+  type StoredSources = PluginAccountCollectionForDefinition<typeof CORPUS_SOURCE_INSTANCES_COLLECTION>;
+  let rows: StoredSources | undefined;
+  let configuration: ReturnType<StoredSources['watch']> | undefined;
+  const reportStorageRefusal = (error: unknown): undefined => {
+    if (!isPluginError(error) || !(
+      error.code === TRIAGE_ACCOUNT_STORAGE_UNAVAILABLE_CODE || error.code === 'plugin_account_storage_unavailable' || error.code === 'collection_unavailable'
+    )) throw error;
+    if (!context.signal.aborted) context.services.logger.warn('Triage attention Account storage unavailable', { code: error.code });
+  };
   const feeds = new Map<string, Feed>();
   const stop = () => { for (const feed of feeds.values()) feed.controller.abort(); };
   const observation = context.services.targetedContributions.observeForSelf(TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1, { onInvalidated: () => reconcile.trigger() });
@@ -86,8 +114,10 @@ export async function runTriageAttention(context: BackgroundServiceContext): Pro
     drain: async () => {
       const admitted = await observation.readCurrent({ signal: context.signal });
       const sources = indexTriageAdmittedSourcesV1(admitted.contributions);
-      const configured = await readActiveConfiguredSourceRows(rows, {
-        signal: context.signal, accountDataSources: readAccountDataSourceRecordsV1(sources),
+      const stored = rows && await readStoredActiveConfiguredSourceRows(rows, { signal: context.signal }).catch(reportStorageRefusal);
+      // Setup-free feeds use their admitted contribution even when the stored roster is unavailable.
+      const configured = projectActiveConfiguredSourceRows(stored ?? [], {
+        accountDataSources: readAccountDataSourceRecordsV1(sources),
       });
       const current = new Set<string>();
       const pendingStarts: Array<{
@@ -128,14 +158,12 @@ export async function runTriageAttention(context: BackgroundServiceContext): Pro
       }
     },
   });
-  const configuration = rows.watch({ index: CORPUS_SOURCE_INSTANCES_INDEX_ID.byLifecycle,
-    prefix: [CORPUS_SOURCE_INSTANCE_LIFECYCLE.active], order: 'asc' }, () => reconcile.trigger());
   const reviewIds = new Set<string>();
   const reviewChanges = createCoalescedScheduler({
     onError: () => { if (!context.signal.aborted) context.services.logger.warn('Review attention unavailable'); },
     drain: async () => {
       const ids = [...reviewIds]; reviewIds.clear();
-      await Promise.all(ids.map(async reviewId => {
+      await mapWithConcurrency(ids, TRIAGE_REVIEW_ATTENTION_CONCURRENCY, async reviewId => {
         context.signal.throwIfAborted();
         const item = await readOneReviewAttentionV1(reviewId, context);
         context.signal.throwIfAborted();
@@ -146,7 +174,7 @@ export async function runTriageAttention(context: BackgroundServiceContext): Pro
             ...(item.reviewAttention ? { reviewAttention: item.reviewAttention } : {}),
             ...(item.noticeActivity ? { noticeActivity: item.noticeActivity } : {}),
             page: { pageId: 'triage', subPath: buildTriageEntryRouteSegmentV1(entryRef) } } });
-      }));
+      }, { signal: context.signal });
     },
   });
   const changed = context.services.events.host.subscribe({ eventId: '@happier/account/entities-invalidated', scope: { kind: 'account' } }, event => {
@@ -159,12 +187,19 @@ export async function runTriageAttention(context: BackgroundServiceContext): Pro
   });
   context.signal.addEventListener('abort', stop, { once: true });
   try {
+    try {
+      rows = requireTriageAccountStorage(context).collection(CORPUS_SOURCE_INSTANCES_COLLECTION);
+      configuration = rows.watch({ index: CORPUS_SOURCE_INSTANCES_INDEX_ID.byLifecycle,
+        prefix: [CORPUS_SOURCE_INSTANCE_LIFECYCLE.active], order: 'asc' }, () => reconcile.trigger());
+    } catch (error) {
+      reportStorageRefusal(error);
+    }
     await reconcile.flush();
     if (!context.signal.aborted) await new Promise<void>(resolve => context.signal.addEventListener('abort', () => resolve(), { once: true }));
   } finally {
     changed.dispose(); reconnected.dispose();
     const reviewing = reviewChanges.flush({ ifRunning: 'join' }); reviewChanges.dispose();
-    stop(); const draining = reconcile.flush({ ifRunning: 'join' }); reconcile.dispose(); observation.dispose(); configuration.dispose();
+    stop(); const draining = reconcile.flush({ ifRunning: 'join' }); reconcile.dispose(); observation.dispose(); configuration?.dispose();
     context.signal.removeEventListener('abort', stop);
     await draining.catch(() => {});
     await reviewing.catch(() => {});

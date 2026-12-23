@@ -6,8 +6,9 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { growthIndexNowResultSchema, growthPlacementAdmissionRefusalSchema, growthPlacementRecordSchema, growthPlacementResultSchema, growthPlacementWriteResultSchema,
-    growthSiteEraseResultSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema,
-    type GrowthIndexNowRetryInput, type GrowthPlacementDestination, type GrowthPlacementTransfer, type GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
+    growthSiteEraseResultSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema, growthSpeedRefusalSchema, growthSpeedResultSchema,
+    type GrowthIndexNowRetryInput, type GrowthPlacementDestination, type GrowthPlacementTransfer, type GrowthRow,
+    type GrowthSiteRowsSelection, type GrowthSpeedInput } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 export type GrowthPlacementAccount = Pick<SavedSecretOperationContextV1, 'credentials' | 'serverHttpBaseUrl' | 'isCurrent'>;
 const unavailable = () => new PluginError({ code: 'growth_placement_unavailable' });
@@ -83,6 +84,15 @@ export function bindGrowthPlacement(seed: PluginInvocationServicesSeed): PluginS
     }, async runSeoCrawl(siteId: string, input: { baseUrl: string; maxPages: number; displayName: string },
         options: { idempotencyKey: string; signal?: AbortSignal }) {
         return runGrowthSeoCrawl(captured, siteId, input, options.idempotencyKey, options.signal ?? seed.signal);
+    }, async measureSpeed(siteId: string, input: GrowthSpeedInput, options?: { signal?: AbortSignal }) {
+        const { status, data } = await request('post', siteId, '/speed', options?.signal ?? seed.signal, input);
+        if (status === 409) {
+            const refused = growthSpeedRefusalSchema.safeParse(data);
+            if (refused.success) throw new PluginError({ code: refused.data.error });
+        }
+        const parsed = growthSpeedResultSchema.safeParse(data);
+        if (status !== 200 || !parsed.success) throw unavailable();
+        return parsed.data;
     }, async retryIndexNow(siteId: string, input: GrowthIndexNowRetryInput, options?: { signal?: AbortSignal }) {
         const signal = options?.signal ?? seed.signal;
         const { status, data } = await request('post', siteId, '/indexnow/retry', signal, input);
@@ -92,13 +102,14 @@ export function bindGrowthPlacement(seed: PluginInvocationServicesSeed): PluginS
         const result = growthIndexNowResultSchema.safeParse(data);
         if (status !== 200 || !result.success) throw unavailable();
         return result.data;
-    }, async listSiteRows(siteId: string, kind: GrowthRow['kind'], page: { take: number; afterId?: string; idPrefix?: string },
+    }, async listSiteRows(siteId: string, kind: GrowthRow['kind'], page: GrowthSiteRowsSelection,
         options?: { signal?: AbortSignal }) {
         const signal = options?.signal ?? seed.signal;
-        const query = new URLSearchParams({ kind, take: String(page.take),
-            ...(page.afterId === undefined ? {} : { afterId: page.afterId }),
-                    ...(page.idPrefix === undefined ? {} : { idPrefix: page.idPrefix }) });
-        const response = await request('get', siteId, `/rows?${query}`, signal);
+        const response = 'ids' in page
+            ? await request('post', siteId, '/rows', signal, { kind, ids: page.ids })
+            : await request('get', siteId, `/rows?${new URLSearchParams({ kind, take: String(page.take),
+                ...(page.afterId === undefined ? {} : { afterId: page.afterId }),
+                ...(page.idPrefix === undefined ? {} : { idPrefix: page.idPrefix }) })}`, signal);
         if (response.status === 409) throw new PluginError({ code: 'placement_conflict' });
         const parsed = growthSiteRowsPageSchema.safeParse(response.data);
         if (response.status !== 200 || !parsed.success || parsed.data.rows.some(row => row.kind !== kind)) {

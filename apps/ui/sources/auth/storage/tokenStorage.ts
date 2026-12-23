@@ -1,5 +1,6 @@
 import type { AccountE2eeAuthCredentials, AuthCredentials, TokenOnlyAuthCredentials, LegacyAuthCredentials, DataKeyAuthCredentials, RotatedContentAuthCredentials } from './authCredentials';
 export type { AccountE2eeAuthCredentials, AuthCredentials, TokenOnlyAuthCredentials, LegacyAuthCredentials, DataKeyAuthCredentials, RotatedContentAuthCredentials, AccountE2eeMaterialCustody } from './authCredentials';
+import { isSameAuthBearerSignIn } from './resolveAuthCredentialsScopeKey';
 import { Platform } from 'react-native';
 import tweetnacl from 'tweetnacl';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -8,16 +9,16 @@ import * as zMini from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
 import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/account/encryptionMode';
-import { AccountEncryptionMigrateRequestBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { AccountEncryptionMigrateRequestBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrateBindingDigestV1';
 import { AuthEntryProviderPresentationV1Schema } from '@happier-dev/protocol/auth/entry';
 import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protocol/teams/invitation';
 import type { AuthEntryProviderPresentationV1} from '@happier-dev/protocol/auth/entry';
 import type { TeamInvitationPostAuthContinuationV1 } from '@happier-dev/protocol/teams/invitation';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
-import { normalizeInternalReturnPath } from '@/utils/path/routeUtils';
+import { admitOpaqueInternalReturnPath, normalizeInternalReturnPath } from '@/utils/path/routeUtils';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { getPersistenceStorage, usesVolatileBrowserStorage } from '@/sync/domains/state/persistenceStorage';
 import { completeDesktopAccountCredentialReplacement, publishDesktopAccountCredentialMutation, retireDesktopAccountWindowsBeforeCredentialChange } from '@/desktop/window/accountWindowAuthBoundary';
 import {
     areServerProfileIdentifiersEquivalent,
@@ -34,9 +35,10 @@ import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/cr
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { PublicShareReviewEncryptedEmailV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { Encryption, openPublicShareReviewEmailsWithAvailableKeys } from '@/sync/encryption/encryption';
-import { admitReportedAccountMode, type AccountE2eeCustody } from '@happier-dev/sync-client';
+import { admitReportedAccountMode, type AccountE2eeCustody } from '@happier-dev/sync-client/account/accountModeAdmission';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-import { updateAndroidPreviewCredential } from '../../../modules/happier-activity-notifications';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { updateAndroidPreviewCredential } from '../../../modules/happier-activity-notifications/androidPreviewCredential';
 import {
     readDeviceLocalStorageString,
     removeDeviceLocalStorageString,
@@ -53,8 +55,7 @@ const PENDING_EXTERNAL_AUTH_KEY = 'pending_external_auth';
 const PENDING_EXTERNAL_AUTH_GLOBAL_KEY = 'pending_external_auth__global';
 const PENDING_EXTERNAL_CONNECT_KEY = 'pending_external_connect';
 const PENDING_EXTERNAL_CONNECT_GLOBAL_KEY = 'pending_external_connect__global';
-const AUTH_AUTO_REDIRECT_SUPPRESSED_UNTIL_KEY = 'auth_auto_redirect_suppressed_until';
-const AUTH_AUTO_REDIRECT_SUPPRESSED_UNTIL_GLOBAL_KEY = 'auth_auto_redirect_suppressed_until_global';
+const HOME_DELIBERATE_SIGN_OUT_KEY = 'home_deliberate_sign_out';
 const RECOVERY_KEY_REMINDER_DISMISSED_KEY = 'recovery_key_reminder_dismissed';
 const ACCOUNT_SERVICE_RECOVERY_KEY_REMINDER_DISMISSED_KEY = 'account_service_recovery_key_reminder_dismissed';
 const PENDING_PERSONAL_HOME_BOOTSTRAP_SEED_KEY = 'pending_personal_home_bootstrap_seed';
@@ -94,10 +95,22 @@ export type ServerCredentialLookupOptions = Readonly<{
     expectedCredentials?: AuthCredentials;
     /** Ordinary authentication refresh retains genuine keys for the same Account. Exact replacement remains the default. */
     preserveHistoricalEncryption?: boolean;
+    /**
+     * An explicit sign-in verified that the Home reports this Account as Plain. Genuine same-Account
+     * keys this device holds as active then become history; an implicit refresh never sets this.
+     */
+    verifiedPlainAccount?: boolean;
 }>;
 
 type ServerCredentialRemovalOptions = ServerCredentialLookupOptions & Readonly<{
     confirmedErasureAccountId?: string;
+    deliberateSignOut?: true;
+    onDeliberateSignOutPersistenceFailure?: () => void;
+    /**
+     * Forgets the Home itself, once its sign-in is gone and before that is announced: a reader told that the
+     * sign-in was withdrawn must find no Home left to ask again.
+     */
+    commitProfileRemoval?: (authority: HomeMutationAuthority) => Promise<void>;
 }>;
 
 function nativeErasureKey(credentialKey: string): string {
@@ -146,6 +159,8 @@ export type ServerCredentialReadOptions = ServerCredentialLookupOptions & Readon
 export type HomeCredentialWriteRollback = Readonly<{
     serverUrl: string;
     serverId: string | null;
+    /** What the writer stored, with any key it kept for the same Account. */
+    credentials: AuthCredentials;
     /** Captured by the canonical writer before this replacement. */
     previousToken?: string;
     complete?(committedServerUrl: string): Promise<void>;
@@ -201,14 +216,102 @@ export async function completeHomeCredentialReplacement(serverUrl: string, serve
 type HomeCredentialMutationListener = (event: HomeCredentialMutationEvent) => void;
 
 const homeCredentialMutationListeners = new Set<HomeCredentialMutationListener>();
+let stopBrowserHomeCredentialObserver: (() => void) | undefined;
 
 export function subscribeHomeCredentialMutations(
     listener: HomeCredentialMutationListener,
 ): () => void {
     homeCredentialMutationListeners.add(listener);
+    stopBrowserHomeCredentialObserver ??= observeBrowserHomeCredentials();
     return () => {
         homeCredentialMutationListeners.delete(listener);
+        if (homeCredentialMutationListeners.size === 0) {
+            stopBrowserHomeCredentialObserver?.();
+            stopBrowserHomeCredentialObserver = undefined;
+        }
     };
+}
+
+/**
+ * The keyless sign-ins this browser tab has read, by storage key. When another tab adds the Account's first key, this
+ * tab keeps reading its keyless sign-in until the observer below has asked about unsaved text: any reader that met the
+ * key first would replace the workspace without a question.
+ */
+const keylessTabSignIns = new Map<string, AuthCredentials>();
+const heldTabSignIns = new WeakSet<AuthCredentials>();
+
+function readTabSignIn(key: string, stored: AuthCredentials): AuthCredentials {
+    if (!stopBrowserHomeCredentialObserver) return stored;
+    if (!holdsAccountE2eeMaterial(stored)) {
+        keylessTabSignIns.set(key, stored);
+        return stored;
+    }
+    const opened = keylessTabSignIns.get(key);
+    if (!opened || homeAccountCredentialScope(key, opened.token)?.accountId !== homeAccountCredentialScope(key, stored.token)?.accountId) return stored;
+    // The other tab still renews this sign-in; only its key waits.
+    const held: AuthCredentials = isSameAuthBearerSignIn(opened.token, stored.token)
+        ? { token: stored.token, ...(stored.refreshCredential ? { refreshCredential: stored.refreshCredential } : {}) }
+        : opened;
+    heldTabSignIns.add(held);
+    return held;
+}
+
+/** This tab has not taken over its Account's new key yet, so the tab that holds the key renews the sign-in. */
+export function isSignInHeldForNewKey(credentials: AuthCredentials): boolean {
+    return heldTabSignIns.has(credentials);
+}
+
+/** Another tab removed a Home's sign-in, or gave the same Account's sign-in its first key. */
+function observeBrowserHomeCredentials(): (() => void) | undefined {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || desktopHostKind() !== null || usesVolatileBrowserStorage()) return;
+    const target = window;
+    const onStorage = ({ key, oldValue, newValue, storageArea }: StorageEvent) => {
+        if (!key?.startsWith(`${AUTH_KEY}__srv_`) || !storageArea || storageArea !== target.localStorage) return;
+        if (newValue === null) keylessTabSignIns.delete(key);
+        const previous = newValue === null ? null : parseCredentialsRaw(oldValue);
+        if (newValue !== null && (!previous || holdsAccountE2eeMaterial(previous))) return;
+        const readGainedKey = async (authority: HomeMutationAuthority, serverUrl: string, serverId: string | null | undefined) => {
+            const current = previous && await getHomeCredentialsUnderMutationAuthority(authority, serverUrl, { serverId });
+            return current && holdsAccountE2eeMaterial(current) && homeAccountCredentialScope(serverId ?? null, current.token)?.accountId
+                === homeAccountCredentialScope(serverId ?? null, previous.token)?.accountId ? current : null;
+        };
+        // Another tab's write may be followed by a rollback before it releases the Home lock.
+        fireAndForget((async () => {
+            const focusedGain = await withHomeMutationAuthority(undefined, async (authority) => {
+                let gainedAtFocus: Readonly<{ serverUrl: string; serverId?: string | null }> | null = null;
+                for (const { serverUrl, serverId } of listKnownServerCleanupTargets()) {
+                    const lookup = { serverId };
+                    const keys = await getAuthKeys(serverUrl, lookup);
+                    if (!keys || (key !== keys.primary && !keys.legacy.includes(key))) continue;
+                    if (previous) {
+                        const current = await readGainedKey(authority, serverUrl, serverId);
+                        if (current && serverId && areServerProfileIdentifiersEquivalent(serverId, getActiveServerId())) gainedAtFocus = { serverUrl, serverId };
+                        else if (current) {
+                            keylessTabSignIns.delete(key);
+                            emitHomeCredentialMutation('credentials_set', serverUrl, lookup, current, previous);
+                        }
+                        continue;
+                    }
+                    if ([keys.primary, ...keys.legacy].every((slot) => storageArea.getItem(slot) === null)) {
+                        emitHomeCredentialMutation('credentials_removed', serverUrl, lookup);
+                    }
+                }
+                return gainedAtFocus;
+            });
+            // The key reopens this tab's workspace, so its unsaved editors are asked first, outside the Home lock.
+            // Keep editing leaves the tab on the sign-in it opened with until it reloads.
+            if (!focusedGain || !await (await import('@/utils/navigation/runGuardedNavigation')).prepareMountedWindowPresentationTransfer()) return;
+            await withHomeMutationAuthority(undefined, async (authority) => {
+                const { serverUrl, serverId } = focusedGain;
+                const current = await readGainedKey(authority, serverUrl, serverId);
+                if (!current || !previous) return;
+                keylessTabSignIns.delete(key);
+                emitHomeCredentialMutation('credentials_set', serverUrl, { serverId }, current, previous);
+            });
+        })(), { tag: 'TokenStorage.browserHomeCredentialChange', logError: false });
+    };
+    target.addEventListener('storage', onStorage);
+    return () => target.removeEventListener('storage', onStorage);
 }
 
 const accountDirectoryCredentialMutationListeners = new Set<() => void>();
@@ -376,6 +479,18 @@ function sanitizeScopeToken(raw: string): string {
 function normalizeServerId(raw: string | null | undefined): string | null {
     const serverId = String(raw ?? '').trim();
     return serverId.length > 0 ? serverId : null;
+}
+
+/** Compare verified Home targets using the address normalization used by pending credential custody. */
+export function matchesPendingExternalAuthHomeTarget(
+    stored: Readonly<{ serverId: string; serverUrl: string }>,
+    captured: Readonly<{ serverId: string; serverUrl: string }>,
+): boolean {
+    const serverId = normalizeServerId(captured.serverId);
+    const serverUrl = normalizeUrl(captured.serverUrl);
+    return serverId !== null && serverUrl !== ''
+        && normalizeServerId(stored.serverId) === serverId
+        && normalizeUrl(stored.serverUrl) === serverUrl;
 }
 
 function uniqueStrings(values: readonly (string | null | undefined)[]): string[] {
@@ -575,8 +690,8 @@ function emitHomeCredentialMutation(
     options: HomeCredentialWriteOptions,
     credentials?: AuthCredentials,
     previousCredentials?: AuthCredentials | null,
+    target = resolveHomeCredentialMutationTarget(serverUrl, options),
 ): HomeCredentialMutationEvent | null {
-    const target = resolveHomeCredentialMutationTarget(serverUrl, options);
     if (!target) return null;
     const event = { kind, ...target } as HomeCredentialMutationEvent;
     // Keep the existing observable event shape stable for subscribers that
@@ -772,7 +887,7 @@ async function readHomeCredentials(
         if (primary && capturedScope && currentScope
             && currentScope.serverId === capturedScope.serverId
             && currentScope.normalizedUrl === capturedScope.normalizedUrl
-            && storageScope === readStorageScopeFromEnv()) return primary;
+            && storageScope === readStorageScopeFromEnv()) return keys ? readTabSignIn(keys.primary, primary) : primary;
     }
 
     // Only legacy migration mutates credential layouts. Re-resolve and re-read
@@ -845,13 +960,27 @@ function getPendingExternalConnectGlobalKey(): string {
     return scopedStorageId(PENDING_EXTERNAL_CONNECT_GLOBAL_KEY, scope);
 }
 
-async function getAuthAutoRedirectSuppressedUntilKey(): Promise<string> {
-    return (await getActiveServerScopedKeys(AUTH_AUTO_REDIRECT_SUPPRESSED_UNTIL_KEY)).primary;
+type HomeSignOutIntentTarget = Readonly<{ serverUrl: string; serverId?: string | null }>;
+
+// Retain the explicit intent in this runtime when its durable write is refused.
+const unsavedHomeSignOutIntents = new Set<string>();
+
+async function getHomeDeliberateSignOutKey(target: HomeSignOutIntentTarget): Promise<string | null> {
+    const keys = await getServerScopedKeys(HOME_DELIBERATE_SIGN_OUT_KEY, target.serverUrl, { serverId: target.serverId }, false);
+    return keys?.primary ?? null;
 }
 
-function getAuthAutoRedirectSuppressedUntilGlobalKey(): string {
-    const scope = Platform.OS === 'web' ? null : readStorageScopeFromEnv();
-    return scopedStorageId(AUTH_AUTO_REDIRECT_SUPPRESSED_UNTIL_GLOBAL_KEY, scope);
+async function persistHomeDeliberateSignOut(target: HomeSignOutIntentTarget): Promise<boolean> {
+    try {
+        const key = await getHomeDeliberateSignOutKey(target);
+        if (!key) return false;
+        unsavedHomeSignOutIntents.add(key);
+        await writeDeviceLocalStorageString(key, 'true');
+        unsavedHomeSignOutIntents.delete(key);
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 /**
@@ -1569,7 +1698,8 @@ function isPendingExternalAuthFieldsValid(value: unknown): value is PendingExter
     if (!isOptionalPendingProviderPresentation(maybe.presentation)) return false;
     if (maybe.serverId !== undefined && !isNonEmptyString(maybe.serverId)) return false;
     if (maybe.serverUrl !== undefined && !isNonEmptyString(maybe.serverUrl)) return false;
-    if (maybe.returnTo !== undefined && !isInternalReturnTo(maybe.returnTo)) return false;
+    // Its readers open this path with the query kept opaque, so admission does the same: a link may name a Home by address.
+    if (maybe.returnTo !== undefined && admitOpaqueInternalReturnPath(maybe.returnTo) === null) return false;
     // Kept from the validated record so the invitation check below reads the
     // same Team the continuation names rather than re-narrowing the raw value.
     let continuationTeamId: unknown;
@@ -1620,7 +1750,7 @@ function isPendingExternalAuthFieldsValid(value: unknown): value is PendingExter
         if (!isNonEmptyString(maybe.serverId) || !isNonEmptyString(maybe.serverUrl)) return false;
         if (maybe.teamContinuation === undefined
             && maybe.accountContinuation === undefined
-            && !isInternalReturnTo(maybe.returnTo)) return false;
+            && maybe.returnTo === undefined) return false;
     }
     if (maybe.accountEncryptionFirstKey !== undefined) {
         if (
@@ -2113,6 +2243,7 @@ async function writeCredentialRawByKey(
     try {
         await writeDeviceLocalStorageString(key, raw);
         if (Platform.OS !== 'web') credentialsCacheByKey.set(key, raw);
+        keylessTabSignIns.delete(key);
         return true;
     } catch (error) {
         if (storageWriteFailure === 'surface') throw error;
@@ -2128,6 +2259,7 @@ async function removeCredentialByKey(
     try {
         await removeDeviceLocalStorageString(key);
         if (Platform.OS !== 'web') credentialsCacheByKey.delete(key);
+        keylessTabSignIns.delete(key);
         return true;
     } catch (error) {
         if (storageWriteFailure === 'surface') throw error;
@@ -2439,7 +2571,7 @@ async function getAccountDirectoryCredentialsForTarget(
     return record.kind === 'absent' ? record : { kind: record.kind };
 }
 
-export async function readEmailPasswordSignInCustody(target: Readonly<{
+export async function readAccountSignInCustody(target: Readonly<{
     endpointUrl: string;
     canonicalServerUrl: string;
     serverIdentityId: string;
@@ -3098,6 +3230,7 @@ export const accountDirectoryAuthCredentials: AccountDirectoryAuthCredentialsFac
 type HomeCredentialWriteOutcome = Readonly<{
     stored: boolean;
     serverId: string | null;
+    credentials?: AuthCredentials;
     previousToken?: string;
     /** Exact-scope rollback for the attempted write; null when nothing was written. */
     rollback: (() => Promise<boolean>) | null;
@@ -3105,7 +3238,26 @@ type HomeCredentialWriteOutcome = Readonly<{
 }>;
 
 /** Select custody during refresh without giving credential shape authority over Account mode. */
-function credentialsForAuthenticationRefresh(previous: AuthCredentials | null, incoming: AuthCredentials): AuthCredentials | null {
+/**
+ * The same Account's saved material under a new sign-in. A refresh credential belongs to the sign-in it was
+ * issued for, so the previous one is kept only when the bearer is the same sign-in.
+ */
+export function moveCredentialMaterialToSignIn(
+    previous: AuthCredentials,
+    signIn: Pick<AuthCredentials, 'token' | 'refreshCredential'>,
+): AuthCredentials {
+    const { refreshCredential: previousRefresh, ...material } = previous;
+    const refreshCredential = signIn.refreshCredential
+        ?? (isSameAuthBearerSignIn(previous.token, signIn.token) ? previousRefresh : undefined);
+    return { ...material, token: signIn.token, ...(refreshCredential ? { refreshCredential } : {}) };
+}
+
+/** What a sign-in leaves saved: the new credentials, with any key kept for the same Account. Null refuses the write. */
+export function credentialsForAuthenticationRefresh(
+    previous: AuthCredentials | null,
+    incoming: AuthCredentials,
+    verifiedPlainAccount = false,
+): AuthCredentials | null {
     if (!previous) return incoming;
     const incomingCustody = readAccountE2eeCustody(incoming);
     const retainPrevious = incomingCustody === 'absent'
@@ -3141,7 +3293,9 @@ function credentialsForAuthenticationRefresh(previous: AuthCredentials | null, i
     if (!retainPrevious && retainedRoot && isDataKeyAuthCredentials(incoming)) {
         return { ...incoming, encryption: { ...incoming.encryption, contentRoot: retainedRoot } };
     }
-    return { ...previous, token: incoming.token };
+    const retained = moveCredentialMaterialToSignIn(previous, incoming);
+    return verifiedPlainAccount && retainPrevious && holdsAccountE2eeMaterial(retained)
+        ? withAccountE2eeCustody(retained, 'historical') : retained;
 }
 
 /**
@@ -3188,7 +3342,7 @@ async function writeHomeCredentialsForServerScope(
     }
 
     const effectiveCredentials = options.preserveHistoricalEncryption && !options.expectedCredentials
-        ? credentialsForAuthenticationRefresh(currentCredentials, credentials) : credentials;
+        ? credentialsForAuthenticationRefresh(currentCredentials, credentials, options.verifiedPlainAccount === true) : credentials;
     if (!effectiveCredentials) return { stored: false, serverId: identity.serverId, rollback: null };
     const previousPreviewScope = Platform.OS === 'android'
         ? homeAccountCredentialScope(identity.serverId, currentCredentials?.token) : null;
@@ -3206,7 +3360,11 @@ async function writeHomeCredentialsForServerScope(
     const json = JSON.stringify(effectiveCredentials);
     const written = await writeCredentialRawByKey(keys.primary, json);
     if (!written) return { stored: false, serverId: identity.serverId, rollback: null };
-    for (const legacyKey of keys.legacy) {
+    for (const [index, legacyKey] of keys.legacy.entries()) {
+        // An older copy can hold this Account's only key: it stays while the record just written has none.
+        const older = parseCredentialsRaw(previousLegacyRaws[index] ?? null);
+        if (options.preserveHistoricalEncryption && older && !holdsAccountE2eeMaterial(effectiveCredentials)
+            && credentialsForAuthenticationRefresh(older, effectiveCredentials) !== effectiveCredentials) continue;
         await removeCredentialByKey(legacyKey);
     }
     const publish = (committedServerUrl: string) => {
@@ -3263,7 +3421,7 @@ async function writeHomeCredentialsForServerScope(
         publish(committedServerUrl);
         await completeHomeCredentialReplacement(committedServerUrl, identity.serverId, previousToken, effectiveCredentials.token);
     } : undefined;
-    return { stored: true, serverId: identity.serverId, rollback, previousToken, complete };
+    return { stored: true, serverId: identity.serverId, credentials: effectiveCredentials, rollback, previousToken, complete };
     }, authority);
 }
 
@@ -3298,10 +3456,11 @@ export async function setHomeCredentialsWithRollbackUnderMutationAuthority(
             owned,
             publication === 'after_profile_commit',
         );
-        if (!outcome.stored || !outcome.rollback) return null;
+        if (!outcome.stored || !outcome.credentials || !outcome.rollback) return null;
         return {
             serverUrl: normalizeUrl(serverUrl),
             serverId: outcome.serverId,
+            credentials: outcome.credentials,
             previousToken: outcome.previousToken,
             rollback: outcome.rollback,
             ...(outcome.complete ? { complete: outcome.complete } : {}),
@@ -3357,9 +3516,16 @@ export async function removeHomeCredentialsUnderMutationAuthority(
             owned,
         );
         if (!removed) return false;
-        const mutation = emitHomeCredentialMutation('credentials_removed', serverUrl, options);
-        retireIrohHomeTransportDiagnostics(target?.serverId ?? '');
-        if (mutation) await publishDesktopAccountCredentialMutation([mutation]);
+        if (options.deliberateSignOut && !await persistHomeDeliberateSignOut({ serverUrl, serverId: options.serverId })) {
+            options.onDeliberateSignOutPersistenceFailure?.();
+        }
+        try {
+            await options.commitProfileRemoval?.(owned);
+        } finally {
+            const mutation = emitHomeCredentialMutation('credentials_removed', serverUrl, options, undefined, undefined, target);
+            retireIrohHomeTransportDiagnostics(target?.serverId ?? '');
+            if (mutation) await publishDesktopAccountCredentialMutation([mutation]);
+        }
         return true;
     });
 }
@@ -3385,69 +3551,29 @@ export const TokenStorage = {
         return await withHomeMutationAuthority(undefined, listHomeCredentialContextsUnderMutationAuthority);
     },
 
-    async getAuthAutoRedirectSuppressedUntil(): Promise<number> {
-        const key = await getAuthAutoRedirectSuppressedUntilKey();
-        const globalKey = getAuthAutoRedirectSuppressedUntilGlobalKey();
-        const parse = (raw: string | null): number => {
-            if (!raw) return 0;
-            const n = Number.parseInt(raw, 10);
-            return Number.isFinite(n) && n > 0 ? n : 0;
-        };
-
-        if (Platform.OS === 'web') {
-            const storage = resolveWebStorageBackend();
-            if (!storage) return 0;
-            try {
-                const scopedSuppressedUntil = parse(storage.getItem(key));
-                const globalSuppressedUntil = parse(storage.getItem(globalKey));
-                return Math.max(scopedSuppressedUntil, globalSuppressedUntil);
-            } catch {
-                return 0;
-            }
-        }
-
+    async readHomeAutomaticSignInIntent(target: HomeSignOutIntentTarget): Promise<'eligible' | 'signed_out' | 'unavailable'> {
         try {
-            const [scopedStored, globalStored] = await Promise.all([
-                readNativeSecureStoreString(key),
-                readNativeSecureStoreString(globalKey),
-            ]);
-            return Math.max(parse(scopedStored), parse(globalStored));
+            const key = await getHomeDeliberateSignOutKey(target);
+            if (!key) return 'unavailable';
+            const raw = await readDeviceLocalStorageString(key);
+            if (unsavedHomeSignOutIntents.has(key)) return 'unavailable';
+            if (raw === null) return 'eligible';
+            return raw === 'true' ? 'signed_out' : 'unavailable';
         } catch {
-            return 0;
+            return 'unavailable';
         }
     },
 
-    async setAuthAutoRedirectSuppressedUntil(value: number): Promise<boolean> {
-        const key = await getAuthAutoRedirectSuppressedUntilKey();
-        const globalKey = getAuthAutoRedirectSuppressedUntilGlobalKey();
-        const raw = String(Math.max(0, Math.floor(value)));
-
-        if (Platform.OS === 'web') {
-            const storage = resolveWebStorageBackend();
-            if (!storage) return false;
-            try {
-                storage.setItem(key, raw);
-                storage.setItem(globalKey, raw);
-                return true;
-            } catch {
-                return false;
-            }
-        }
-
+    async clearHomeDeliberateSignOut(target: HomeSignOutIntentTarget): Promise<boolean> {
         try {
-            await Promise.all([
-                writeNativeSecureStoreString(key, raw),
-                writeNativeSecureStoreString(globalKey, raw),
-            ]);
+            const key = await getHomeDeliberateSignOutKey(target);
+            if (!key) return false;
+            await removeDeviceLocalStorageString(key);
+            unsavedHomeSignOutIntents.delete(key);
             return true;
         } catch {
             return false;
         }
-    },
-
-    async suppressAuthAutoRedirectForMs(ms: number): Promise<void> {
-        const durationMs = Number.isFinite(ms) ? Math.max(0, Math.floor(ms)) : 0;
-        await TokenStorage.setAuthAutoRedirectSuppressedUntil(Date.now() + durationMs);
     },
 
     async getRecoveryKeyReminderDismissed(target?: RecoveryKeyReminderTarget): Promise<boolean> {
@@ -3636,7 +3762,6 @@ export const TokenStorage = {
                 serverId: getActiveServerId(), ...options,
             }, credentials, authority);
             if (!outcome.stored) return false;
-            await TokenStorage.setAuthAutoRedirectSuppressedUntil(0);
             await completeHomeCredentialReplacement(serverUrl, outcome.serverId, outcome.previousToken, credentials.token);
             return true;
         });
@@ -3691,30 +3816,30 @@ export const TokenStorage = {
         );
     },
 
-    async removeCredentials(): Promise<boolean> {
+    async removeCredentials(options?: Readonly<{
+        deliberatelySignedOutHomes: readonly HomeSignOutIntentTarget[];
+        onDeliberateSignOutPersistenceFailure?: () => void;
+    }>): Promise<boolean> {
         return await withHomeMutationAuthority(undefined, async (authority) => {
         if (desktopHostKind() === 'tauri') {
             const contexts = await listHomeCredentialContextsUnderMutationAuthority(authority);
             await retireDesktopAccountWindowsBeforeCredentialChange(contexts.filter((context): context is ServerAccountScope => context.accountId !== null));
         }
-        // Clearing credentials should not implicitly suppress auth redirects forever.
-        // Reset any suppression so subsequent auth flows can run normally.
-        await TokenStorage.setAuthAutoRedirectSuppressedUntil(0);
         let allRemoved = true;
         const mutations: HomeCredentialMutationNotice[] = [];
         const emittedMutationTargets = new Set<string>();
         const knownTargetKeys = new Set<string>();
         const knownServerTargets = listKnownServerCleanupTargets();
         for (const target of knownServerTargets) {
-            const options = target.serverId ? { serverId: target.serverId } : {};
+            const lookup = target.serverId ? { serverId: target.serverId } : {};
             const keys = await getAuthKeys(
                 target.serverUrl,
-                options,
+                lookup,
             );
             // A profile registry change between listing and scope resolution must
             // not sweep credentials for a target that no longer resolves.
             if (!keys) continue;
-            const mutationTarget = resolveHomeCredentialMutationTarget(target.serverUrl, options);
+            const mutationTarget = resolveHomeCredentialMutationTarget(target.serverUrl, lookup);
             const androidServerId = Platform.OS === 'android' ? mutationTarget?.serverId : undefined;
             const targetKeys = uniqueStrings([keys.primary, ...keys.legacy]);
             for (const key of targetKeys) {
@@ -3729,11 +3854,16 @@ export const TokenStorage = {
             allRemoved = allRemoved && targetRemoved;
 
             if (targetRemoved) {
+                const signedOut = options?.deliberatelySignedOutHomes.find(home =>
+                    home.serverId && mutationTarget && areServerProfileIdentifiersEquivalent(home.serverId, mutationTarget.serverId));
+                if (signedOut && !await persistHomeDeliberateSignOut(signedOut)) {
+                    options?.onDeliberateSignOutPersistenceFailure?.();
+                }
                 if (mutationTarget) {
                     const mutationKey = `${mutationTarget.serverId}\u0000${mutationTarget.serverUrl}`;
                     if (!emittedMutationTargets.has(mutationKey)) {
                         emittedMutationTargets.add(mutationKey);
-                        const mutation = emitHomeCredentialMutation('credentials_removed', target.serverUrl, options);
+                        const mutation = emitHomeCredentialMutation('credentials_removed', target.serverUrl, lookup);
                         if (mutation) mutations.push(mutation);
                         retireIrohHomeTransportDiagnostics(mutationTarget.serverId);
                     }
@@ -3807,6 +3937,11 @@ export const TokenStorage = {
         );
     },
 
+    /**
+     * Remove a sign-in its Home refused. A record that also holds the Account's key stays, whatever the caller
+     * knows about it: this may be the only copy, and only the confirmed Forget removes a key. The same Account's
+     * next sign-in takes the key over. Resolves true only when the sign-in was removed.
+     */
     async invalidateCredentialsTokenForServerUrl(
         serverUrl: string,
         token: string,
@@ -3823,6 +3958,7 @@ export const TokenStorage = {
             if (Platform.OS === 'android' && !clearAndroidPreviewCredential(homeAccountCredentialScope(serverId, token))) {
                 return 'slot_unavailable';
             }
+            if (holdsAccountE2eeMaterial(parsed)) return false;
             const removed = await removeCredentialByKey(key);
             credentialsCacheByKey.delete(key);
             return removed;

@@ -214,8 +214,10 @@ it.each(['open', 'none', 'select', 'confirm-after-panel-close', 'confirm-after-a
             const request = ExternalActionRequestEnvelopeV1Schema.parse(homes.requestsFor(`/v1/actions/${selectAction}`)[0]!.input);
             expect(alert.mock.calls.at(-1)?.[1]).not.toContain(request.requestId);
             await act(async () => { alert.mock.calls.at(-1)![2]!.find(button => button.text === t('approvals.technicalDetails'))!.onPress!(); });
-            expect(readActionFailureDetails((alert.mock.calls.at(-1)?.[1]))).toMatchObject({ code: 'sandbox_unavailable',
-                causePhase: 'browser.profile.select', causeCode: 'sandbox_unavailable', requestId: request.requestId });
+            const details = readActionFailureDetails(alert.mock.calls.at(-1)?.[1]);
+            expect(details).toMatchObject({ code: 'sandbox_unavailable', causePhase: 'browser.profile.select', requestId: request.requestId });
+            // The cause repeats the code, so the details name it once.
+            expect(details).not.toHaveProperty('causeCode');
             expect(alert.mock.calls.at(-1)?.[1]).not.toContain('/private/profile');
             expect(alert.mock.calls.at(-1)?.[1]).not.toContain('producer-only detail');
             return;

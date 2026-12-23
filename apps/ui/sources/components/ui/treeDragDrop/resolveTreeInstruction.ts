@@ -76,6 +76,11 @@ function hitTestDropZoneAtPointer(
     return best;
 }
 
+function exceedsMaxDepth(params: ResolveTreeInstructionParams, depth: number): boolean {
+    const maxDepth = params.rules.maxDepth;
+    return maxDepth !== undefined && depth + (params.source.branchHeight ?? 0) > maxDepth;
+}
+
 function resolveRowInstruction(params: ResolveTreeInstructionParams, target: TreeRow): TreeDropResult {
     if (target.id === params.source.id) return blocked('same-position', target.id);
     if (params.source.excludedDescendantIds.has(target.id)) return blocked('descendant-cycle', target.id);
@@ -93,7 +98,7 @@ function resolveRowInstruction(params: ResolveTreeInstructionParams, target: Tre
     const canReorder = params.rules.canReorderAround(params.source, target, target.parentId);
     if ((verticalThird === 'top' || verticalThird === 'bottom') && (canReorder || !isContainer)) {
         const depth = computeReorderInstructionDepth(target);
-        if (typeof params.rules.maxDepth === 'number' && depth > params.rules.maxDepth) {
+        if (exceedsMaxDepth(params, depth)) {
             return blocked('max-depth-exceeded', target.id);
         }
         if (!canReorder) return blocked('workspace-scope-mismatch', target.id);
@@ -120,7 +125,7 @@ function resolveRowInstruction(params: ResolveTreeInstructionParams, target: Tre
 function resolveNestIntoRow(params: ResolveTreeInstructionParams, target: TreeRow, adoptsLeaf = false): TreeDropResult {
     const depth = Math.max(0, target.depth + 1);
     if (!adoptsLeaf) {
-        if (typeof params.rules.maxDepth === 'number' && depth > params.rules.maxDepth) {
+        if (exceedsMaxDepth(params, depth)) {
             return blocked('max-depth-exceeded', target.id);
         }
         if (!params.rules.canNestInto(params.source, target.id)) {
@@ -155,7 +160,7 @@ function resolveDropZoneInstruction(params: ResolveTreeInstructionParams, zone: 
             return canTreeRowHaveChildren(target) ? resolveNestIntoRow(params, target)
                 : blocked('workspace-scope-mismatch', target.id);
         }
-        if (typeof params.rules.maxDepth === 'number' && zone.depth > params.rules.maxDepth) {
+        if (exceedsMaxDepth(params, zone.depth)) {
             return blocked('max-depth-exceeded', target.id);
         }
         const kind = zone.role === 'sibling-before' ? 'reorder-before' : 'reorder-after';
@@ -176,7 +181,7 @@ function resolveDropZoneInstruction(params: ResolveTreeInstructionParams, zone: 
 
     if (zone.role === 'container-body') {
         const depth = computeNestInstructionDepth(zone);
-        if (typeof params.rules.maxDepth === 'number' && depth > params.rules.maxDepth) {
+        if (exceedsMaxDepth(params, depth)) {
             return blocked('max-depth-exceeded', zone.containerId);
         }
         if (!params.rules.canNestInto(params.source, zone.containerId)) {
@@ -194,7 +199,7 @@ function resolveDropZoneInstruction(params: ResolveTreeInstructionParams, zone: 
         });
     }
 
-    if (typeof params.rules.maxDepth === 'number' && zone.depth > params.rules.maxDepth) {
+    if (exceedsMaxDepth(params, zone.depth)) {
         return blocked('max-depth-exceeded', zone.containerId);
     }
     if (params.rules.canMoveToRoot && !params.rules.canMoveToRoot(params.source, zone)) {

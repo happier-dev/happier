@@ -34,15 +34,46 @@ export function useHomeComposerSuggestions(): readonly HomeComposerSuggestion[] 
     const automationsEnabled = useAutomationsSupport().enabled;
     const selector = React.useMemo(() => {
         let previousRows: ReturnType<typeof readSessionListRowsForServerId> | undefined;
+        let previousDeltaRevision: number | null = null;
         let readRows = false;
         let previous: readonly HomeComposerSuggestion[] = NO_SUGGESTIONS;
         let previousSignature = '';
         return (state: StorageState): readonly HomeComposerSuggestion[] => {
             if (!state.isDataReady) return NO_SUGGESTIONS;
             const rows = readSessionListRowsForServerId(state.sessionListRowsByServerId, activeServerId);
-            if (readRows && rows === previousRows) return previous;
+            const delta = state.sessionListRenderableDelta;
+            if (readRows && rows === previousRows) {
+                previousDeltaRevision = delta.revision;
+                return previous;
+            }
+            const incremental = readRows
+                && previousDeltaRevision !== null
+                && delta.revision === previousDeltaRevision + 1;
+            const prev = previousRows;
             readRows = true;
             previousRows = rows;
+            previousDeltaRevision = delta.revision;
+            if (incremental) {
+                let structuralChange = false;
+                for (const id of delta.removedSessionIds) {
+                    if (prev?.[id] !== undefined && rows?.[id] === undefined) {
+                        structuralChange = true;
+                        break;
+                    }
+                }
+                if (!structuralChange) {
+                    for (const id of delta.changedSessionIds) {
+                        const before = prev?.[id];
+                        const after = rows?.[id];
+                        if (before === after) continue;
+                        if (!before || !after || before.createdAt !== after.createdAt || before.metadata !== after.metadata) {
+                            structuralChange = true;
+                            break;
+                        }
+                    }
+                }
+                if (!structuralChange) return previous;
+            }
             const sessions: HomeComposerSuggestionSession[] = Object.values(rows ?? {}).map((row) => ({
                 id: row.id,
                 serverId: activeServerId ?? undefined,

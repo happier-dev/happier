@@ -76,8 +76,9 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
     /** Fired whenever the parked-watcher count changes, so the runtime can follow demand. */
     onWatcherCountChanged?: (count: number) => void;
     observeLauncherScopes?: (scopes: readonly LocalServiceLauncherScopeV1[], signal?: AbortSignal) => Promise<() => void>;
-}>): LocalServiceInventoryRoutes {
+}>): LocalServiceInventoryRoutes & Readonly<{ hasLifecycleDemand(): boolean }> {
     const watches = createParkWatch({ onWatcherCountChanged: input.onWatcherCountChanged });
+    let subscribedLaunchers = 0;
 
     return {
         getSummary: input.getSummary ?? (() => projectLocalServiceMachineSummaryV1(input.registry.getSnapshot())),
@@ -162,6 +163,9 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
             let dirty = false;
             const changed = () => { dirty = true; wakePorts?.(); };
             const releaseInventory = input.registry.subscribe(changed);
+            // Lifecycle events can update an enrolled projection before its
+            // first read parks. The mounted scan loop still follows parked demand.
+            subscribedLaunchers += 1;
             const wireComparison = { omitUndefinedObjectMembers: true } as const;
             try {
                 while (!request.signal?.aborted) {
@@ -197,12 +201,16 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
                 return { changed: false };
             } finally {
                 releaseInventory();
+                subscribedLaunchers -= 1;
                 releasePorts?.();
                 void scopeObservation?.then(release => release?.());
             }
         },
         watcherCount() {
             return watches.watcherCount();
+        },
+        hasLifecycleDemand() {
+            return subscribedLaunchers > 0 || watches.watcherCount() > 0;
         },
         async patchLabel(patch) {
             return input.registry.applyLabelPatch({

@@ -1,5 +1,4 @@
-import { buildProviderAccountUsageOpaqueLocalCredentialRef, buildProviderAccountUsageRecordId,
-  ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
+import { acquireProviderConnectionUsageV1, type ProviderUsageObservationV1 } from '@happier-dev/protocol/providers/acquireProviderConnectionUsageV1';
 import { createProviderUsageRequestFingerprintV1, resolveProviderUsageRequestTargetV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { resolveProviderSecretBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -116,50 +115,36 @@ export async function refreshProviderConnectionUsage<TTicket, TCredentialRef>(
     providerId: input.accountSource.providerId,
     prepareSource: async () => ({ status: 'ok' as const, authority: input.accountSource.authority }),
   } : savedRead(input);
-  if (!read?.sources.length) return { status: 'not_supported' };
+  if (!read) return { status: 'not_supported' };
   const { identity, sources, providerId, prepareSource } = read;
-  const now = input.now ?? Date.now;
-  const results = await Promise.all(sources.map(async (source): Promise<ProviderUsageSourceResultV1> => {
-    const fail = (error: UsageError): ProviderUsageSourceResultV1 => ({ sourceId: source.id, status: 'error', error });
-    try {
-      const parse = input.parsers.parsersByFormat[source.parser];
-      const prepared = await prepareSource(source, Boolean(parse));
-      if (prepared.status === 'not_configured') {
-        return { sourceId: source.id, status: 'not_configured' };
+  return acquireProviderConnectionUsageV1({
+    providerId, identity, sources, now: input.now ?? Date.now, staleAfterMs: input.staleAfterMs,
+    async read(source): Promise<ProviderUsageObservationV1> {
+      const fail = (error: UsageError): ProviderUsageObservationV1 => ({ status: 'error', error });
+      try {
+        const parse = input.parsers.parsersByFormat[source.parser];
+        const prepared = await prepareSource(source, Boolean(parse));
+        if (prepared.status !== 'ok') return prepared;
+        if (!parse) return fail(createProviderErrorV1('provider_contribution_unavailable', identity));
+        const result = await input.client.getUsage({
+          ...prepared.authority.request,
+          parse,
+          signal: input.operationScope.lifetime.signal,
+          wallDeadlineAtMs: input.operationScope.lifetime.wallDeadlineAtMs,
+        });
+        return { status: 'observed', subject: prepared.authority.readSubjectKey(), meters: result.meters };
+      } catch (error) {
+        if (error instanceof ProviderProbeCancelledError) throw error;
+        if (error instanceof ProviderOperationAbandonedError && error.reason === 'cancelled') throw new ProviderProbeCancelledError();
+        if (error instanceof ProviderProbeCredentialResolutionError || error instanceof ProviderProbeDestinationAuthorizationError) return fail(error.error);
+        if (error instanceof ProviderProbeClientError) return fail(createProviderErrorV1(error.code, {
+          ...identity, ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
+        }));
+        return fail(createProviderErrorV1(error instanceof ProviderOperationAbandonedError
+          ? 'provider_endpoint_unavailable' : 'provider_probe_response_invalid', identity));
       }
-      if (prepared.status === 'error') return fail(prepared.error);
-      if (!parse) return fail(createProviderErrorV1('provider_contribution_unavailable', identity));
-      const result = await input.client.getUsage({
-        ...prepared.authority.request,
-        parse,
-        signal: input.operationScope.lifetime.signal,
-        wallDeadlineAtMs: input.operationScope.lifetime.wallDeadlineAtMs,
-      });
-      const accountSubjectId = buildProviderAccountUsageOpaqueLocalCredentialRef({
-        providerId, kind: 'connection-usage', value: JSON.stringify(prepared.authority.readSubjectKey()),
-      });
-      const recordKey = { providerId, accountSubjectId, subjectKind: 'unknown' as const, quotaScope: 'provider' as const };
-      const observedAtMs = now();
-      const snapshot = ProviderAccountUsageSnapshotV1Schema.parse({
-        v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId,
-        accountSubject: { kind: 'provisionalLocalSubject', id: accountSubjectId },
-        observedAtMs, fetchedAtMs: observedAtMs, staleAfterMs: input.staleAfterMs,
-        source: 'providerHttp', confidence: 'confirmed', state: result.meters.length ? 'loaded_data' : 'loaded_empty',
-        meters: result.meters,
-      });
-      return { sourceId: source.id, status: 'ok', snapshot };
-    } catch (error) {
-      if (error instanceof ProviderProbeCancelledError) throw error;
-      if (error instanceof ProviderOperationAbandonedError && error.reason === 'cancelled') throw new ProviderProbeCancelledError();
-      if (error instanceof ProviderProbeCredentialResolutionError || error instanceof ProviderProbeDestinationAuthorizationError) return fail(error.error);
-      if (error instanceof ProviderProbeClientError) return fail(createProviderErrorV1(error.code, {
-        ...identity, ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
-      }));
-      return fail(createProviderErrorV1(error instanceof ProviderOperationAbandonedError
-        ? 'provider_endpoint_unavailable' : 'provider_probe_response_invalid', identity));
-    }
-  }));
-  return { status: 'success', sources: results };
+    },
+  });
 }
 
 function savedRead<TTicket, TCredentialRef>(input: SavedUsageRead<TTicket, TCredentialRef>) {

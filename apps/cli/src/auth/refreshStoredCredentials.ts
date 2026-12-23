@@ -17,8 +17,10 @@ import { readInstallationIdentityIfExists } from '@/daemon/identity/store';
 import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { signPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { logger } from '@/ui/logger';
+import { assertSavedHttpHomeAnswering } from '@/api/client/savedHttpHomeAnswer';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
+import { fetchWithRecheckedHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { readStoredCredentialsForServerId, replaceStoredCredentialsForServerIdIfCurrent, type StoredCredentials } from '@/persistence';
 
 // Match the existing stored-bearer validation request window; refresh is best effort.
@@ -100,7 +102,7 @@ export async function renewCredentialForActionInvocation(
   return renewed && sameAccountSignIn(current.token, renewed.token) ? renewed : current;
 }
 
-async function renewStoredProfileCredential(
+export async function renewStoredProfileCredential(
   serverId: string, current: StoredCredentials, input: RenewalOptions,
 ): Promise<StoredCredentials | null> {
   if (input.signal?.aborted) return current;
@@ -112,9 +114,11 @@ async function renewStoredProfileCredential(
   const serverHttpBaseUrl = input.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const request = input.request ?? ((path: string, init: RequestInit) =>
     fetchWithCredentialRedirectRefusal(`${serverHttpBaseUrl}${path}`, init,
-      undefined, new Set(['authorization', PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1])));
+      fetchWithRecheckedHomeTransport, new Set(['authorization', PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1])));
   const readResponse = async (path: string, init: RequestInit): Promise<RefreshResponse | null> =>
     await withAbortTimeout(Math.min(input.timeoutMs ?? REFRESH_REQUEST_TIMEOUT_MS, REFRESH_REQUEST_TIMEOUT_MS), async (signal) => {
+      // The renewal credential travels in the body, where the shared transport cannot see it.
+      await assertSavedHttpHomeAnswering(serverHttpBaseUrl, { signal, serverId });
       const response = await request(path, { ...init, signal });
       return { ok: response.ok, status: response.status,
         data: response.ok ? await response.json().catch(() => null) : null };

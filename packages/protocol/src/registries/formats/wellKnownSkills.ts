@@ -6,6 +6,7 @@ import { computePromptBundleDigestV1 } from '../../prompts/library/promptLibrary
 import { validatePromptBundleBodyV1AgainstSchemaId } from '../../prompts/library/promptBundleShapeV1.js';
 import { readSkillFrontmatterV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
 import { readSkillZipFilesV1, skillFileFromBytesV1 } from '../../prompts/library/skills/skillZipV1.js';
+import { readTarGzipEntriesV1 } from '../../archives/tarEntriesV1.js';
 import { computeGitBlobShaV1, type RegistrySkillFileBytesV1 } from '../registryGitTreeV1.js';
 import { RegistryFetchErrorV1 } from '../registryListV1.js';
 import { WellKnownSkillRefV1Schema, type RegistryContentRefV1, type RegistryProvenanceV1, type RegistrySkillItemV1, type WellKnownSkillRefV1 } from '../registryItemsV1.js';
@@ -91,30 +92,14 @@ async function archiveFiles(content: Uint8Array): Promise<readonly RegistrySkill
     return (await readSkillZipFilesV1(content)).map(file => ({ path: file.path,
       unixMode: file.unixMode != null && (file.unixMode & 0o111) !== 0 ? 0o755 : 0o644, bytes: decodeBase64(file.contentBase64) }));
   }
-  if (content[0] !== 0x1f || content[1] !== 0x8b) return fail();
-  // Index links run on the daemon through the existing non-browser fetch plan.
-  // Its standard Web compression API avoids a Node-only import in Protocol.
-  const stream = new Blob([new Uint8Array(content)]).stream().pipeThrough(new DecompressionStream('gzip'));
-  const tar = new Uint8Array(await new Response(stream).arrayBuffer());
-  const text = (header: Uint8Array, start: number, size: number) => new TextDecoder().decode(header.subarray(start, start + size)).split('\0')[0]!;
-  const files: RegistrySkillFileBytesV1[] = [];
-  for (let offset = 0; offset + 512 <= tar.length;) {
-    const header = tar.subarray(offset, offset + 512);
-    if (header.every(byte => byte === 0)) break;
-    const name = text(header, 0, 100), prefix = text(header, 345, 155);
-    const path = prefix ? `${prefix}/${name}` : name;
-    const sizeText = text(header, 124, 12).trim();
-    if (!/^[0-7]+$/.test(sizeText)) return fail();
-    const size = Number.parseInt(sizeText, 8);
-    const type = header[156];
-    offset += 512;
-    if (!Number.isSafeInteger(size) || offset + size > tar.length) return fail();
-    if (type === 0 || type === 0x30) files.push({ path, bytes: tar.slice(offset, offset + size),
-      unixMode: (Number.parseInt(text(header, 100, 8).trim() || '0', 8) & 0o111) !== 0 ? 0o755 : 0o644 });
-    else if (type !== 0x35 && type !== 0x78 && type !== 0x67) return fail();
-    offset += Math.ceil(size / 512) * 512;
-  }
-  return files;
+  // Index links run on the daemon through the existing non-browser fetch plan; the archive leaf uses the standard Web
+  // compression API, so Protocol keeps no Node-only import.
+  const entries = await readTarGzipEntriesV1(content).catch((error: unknown) => {
+    if ((error as { code?: unknown } | null)?.code === 'tar_invalid') return fail();
+    throw error;
+  });
+  return entries.map(entry => ({ path: entry.path, bytes: entry.bytes,
+    unixMode: entry.unixMode !== undefined && (entry.unixMode & 0o111) !== 0 ? 0o755 as const : 0o644 as const }));
 }
 
 async function materialize(ctx: RegistryFetchContextV1, index: Index, entry: IndexEntry, pin?: WellKnownSkillRefV1): Promise<Materialized> {

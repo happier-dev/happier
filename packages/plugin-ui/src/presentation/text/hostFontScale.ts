@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { createContext, useSyncExternalStore } from 'react';
 import { Dimensions, Platform } from 'react-native';
 
 import { useHappierTextPresentation } from './Text.js';
@@ -37,3 +37,18 @@ export function resolveHappierRowTextGrowth(textScale: number | undefined, hostF
   const host = typeof hostFontScale === 'number' && Number.isFinite(hostFontScale) ? Math.max(1, hostFontScale) : 1;
   return inApp * host;
 }
+
+/**
+ * @internal The size an icon beside a label draws at: its resting size grown with the label's text (UI SYSTEM ORCH
+ * 2026-12-22 14:04), so a row's glyph or a button's mark keeps pace with its words at large text sizes. A standalone
+ * control's icon keeps its resting size. Unchanged at 1x. Core's label slots and plugin collection rows share it.
+ */
+export function resolveHappierIconBesideLabelPx(restingPx: number, textGrowth: number): number {
+  return textGrowth > 1 ? Math.round(restingPx * textGrowth) : restingPx;
+}
+
+/**
+ * @internal The text growth of the label an icon stands beside (a row's title), provided by the slot that holds the icon
+ * and read by the plugin `Icon`. 1 outside a label slot: a standalone control's icon keeps its size.
+ */
+export const HappierIconLabelGrowthContext = createContext(1);

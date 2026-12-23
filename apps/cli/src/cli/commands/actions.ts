@@ -2,8 +2,9 @@ import { isDeploymentCiStepCommand } from '../actions/discoveryRouting';
 import { randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import { definitionList, fail, renderHelpPage, sectionTitle } from '@happier-dev/cli-common/output';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { loadSignedRootActionSpecAsync, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
+import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { isProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -478,11 +479,31 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
         getInput: () => approvalInput,
       })
     : undefined;
+  let certificatePorts: Awaited<ReturnType<typeof import('@/cli/actions/adapters/certificateIdentity').createCliCertificateIdentityPorts>> | undefined;
+  if (!sessionMcp && !executionTarget && !machineId && credentials
+      && (localInvocation?.actionId === ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1 || localInvocation?.actionId === ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1)) {
+    const { hasStoredSessionCredentialProvenance } = await import('@/persistence');
+    const { isInteractiveTerminal } = await import('@/terminal/prompts/promptInput');
+    if (hasStoredSessionCredentialProvenance(credentials) && isInteractiveTerminal()) {
+      const { configuration } = await import('@/configuration');
+      const { resolveServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+      const serverId = fixedServer?.serverId ?? configuration.activeServerId;
+      const ordinaryEndpoint = fixedServer?.serverApiUrl ?? resolveServerHttpBaseUrl();
+      const { createCliCertificateIdentityPorts } = await import('@/cli/actions/adapters/certificateIdentity');
+      certificatePorts = createCliCertificateIdentityPorts({
+        credentials, readCredentials, serverId, serverIdentityId, ordinaryEndpoint,
+        isCurrentTarget: () => fixedServer !== null || (
+          configuration.activeServerId === serverId && resolveServerHttpBaseUrl() === ordinaryEndpoint
+        ),
+      });
+    }
+  }
   const executorOptions = credentials ? {
     credentials,
     ...(serverIdentityId ? { serverIdentityId } : {}),
     readCredentials,
     externalActionClient: true as const,
+    ...certificatePorts,
     ...(onApprovalRequested ? { onApprovalRequested } : {}),
     ...(machineId ? { machineId } : {}),
   } : null;
@@ -499,6 +520,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     return executorPromise;
   };
   const useLiveDaemonFastPath = !sessionMcp
+    && !certificatePorts
     && !contributed
     && !isUpload
     && !isDownload
@@ -738,6 +760,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       return;
     }
   }
+  let classifyImmediateResult = !wait;
   if (wait) {
     const address = invocation.actionId === 'action.operations.get' ? null : await readFiniteActionOperationAddress(resolvedInput, data);
     if (address) {
@@ -753,12 +776,24 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       automationNotices = observation.automationNotices;
       const observed = unwrapOuterActionResult(observation);
       data = await readFiniteActionOutcome({ actionId: 'action.operations.get', input: observationInput, result: observed });
-    } else data = await readFiniteActionOutcome({ actionId: invocation.actionId, input: resolvedInput, result: data });
+    } else {
+      data = await readFiniteActionOutcome({ actionId: invocation.actionId, input: resolvedInput, result: data });
+      classifyImmediateResult = isProjectWorkspaceSyncOpenActionV1(invocation.actionId);
+    }
   }
   if (await tryHandleApprovalRequestCreated({ envelopeKind: 'actions_invoke', json, result: data, automationNotices, ...operationReceipt,
     executionPlacement: localInvocation ? resolveActionExecutionPlacementForInput(
       localInvocation.spec, resolvedInput, undefined, sessionMcp ? 'agent' : 'cli') : contributedExecutionPlacement,
   })) return;
+  // Observed operations already present their outcome. A direct Projects Open
+  // refusal can arrive even with --wait, before an operation address exists.
+  const refused = classifyImmediateResult ? await (await import('@/cli/actions/commandPresentation')).classifyActionCliResult(
+    invocation.actionId, (await import('./session/shared/normalizeActionExecuteResult')).unwrapCliActionSuccessPayload(data)) : null;
+  if (refused) throwActionFailure({ ok: false, errorCode: refused.errorCode, error: refused.errorMessage ?? refused.errorCode,
+    ...(refused.details === undefined ? {} : { details: refused.details }),
+    ...(refused.effectAttempted === undefined ? {} : { effectAttempted: refused.effectAttempted }),
+    ...(refused.failureCause ? { failureCause: refused.failureCause } : {}),
+    ...(automationNotices ? { automationNotices } : {}) });
   if (json) {
     await printJsonEnvelope({ ok: true, kind: 'actions_invoke', data, ...operationReceipt,
       ...(automationNotices ? { automationNotices } : {}) });
@@ -814,11 +849,12 @@ export async function handleActionsCommand(
       : normalizeCliActionThrownError(error);
     const exitCode = hasInvokeOption(args, INVOKE_WAIT_FLAG) && supportsFiniteActionOutcome(await loadSignedRootActionSpecAsync(args[1] ?? ''))
       ? finiteActionExitCode(mapped.failure.errorCode, mapped.unexpected) : mapped.unexpected ? 2 : 1;
-    if (wantsJson(args)) await printJsonEnvelope({ ok: false, kind: `actions_${args[0] ?? 'help'}`, error: projectCliActionFailure(mapped.failure, requestId),
+    const actionId = subcommand === 'invoke' ? args[1] : undefined;
+    if (wantsJson(args)) await printJsonEnvelope({ ok: false, kind: `actions_${args[0] ?? 'help'}`, error: projectCliActionFailure(mapped.failure, requestId, { actionId }),
       ...('automationNotices' in mapped.failure && mapped.failure.automationNotices
         ? { automationNotices: mapped.failure.automationNotices } : {}) }, { exitCode });
     else {
-      console.error(fail(formatCliActionFailureText(undefined, mapped.failure, { requestId, actionId: subcommand === 'invoke' ? args[1] : undefined })));
+      console.error(fail(formatCliActionFailureText(undefined, mapped.failure, { requestId, actionId })));
       if (mapped.failure.candidates?.length) {
         console.error(`Candidates: ${mapped.failure.candidates.join(', ')}`);
       }

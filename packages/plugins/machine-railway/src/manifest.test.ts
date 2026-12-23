@@ -1,10 +1,11 @@
 import { expect, it } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import type { ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import { MachineProvisionerCheckResultV1Schema, MachineProvisionerOptionsResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { railwayVendor } from '../testkit/vendor.js';
 import { unselectedConnectedAccount } from '../../../../apps/cli/src/plugins/testkit/unselectedConnectedAccount';
-import { ACCOUNT_ID, ACCOUNT_PURPOSE } from './account.js';
+import { ACCOUNT_ID, ACCOUNT_PURPOSE, connectedAccountRuntime } from './account.js';
 import * as entry from './index.js';
 
 it('requests workspace and project at the same access level for Railway OAuth consent', () => {
@@ -54,10 +55,16 @@ it.each(['network', 'credential'] as const)('classifies %s failures during the R
 
 it('requires a selected Railway environment and retains correlation-only recovery without purchasing', async () => {
   const vendor = railwayVendor();
+  // The host gives the action its selected token connection without any OAuth configuration.
+  const accountContext = {
+    configuration: { target: { modeId: 'token' }, values: {} },
+    signal: new AbortController().signal,
+  } as ConnectedAccountReadContext;
   const services = {
-    connectedAccounts: { materialize: async (_purpose: string, request: { kind: string }) => request.kind === 'environment'
-      ? { kind: 'environment', env: {} }
-      : { kind: 'httpHeaders', headers: { authorization: 'Bearer private-token' } } },
+    connectedAccounts: {
+      materialize: (_purpose: string, request: Parameters<typeof connectedAccountRuntime.materialize>[0]) =>
+        connectedAccountRuntime.materialize(request, accountContext),
+    },
     http: { request: async (request: { url: string; method: string; headers?: Record<string, string>; body?: Uint8Array }) => {
       const response = await vendor.request(request.url, { method: request.method, headers: request.headers,
         body: request.body === undefined ? undefined : new TextDecoder().decode(request.body) });

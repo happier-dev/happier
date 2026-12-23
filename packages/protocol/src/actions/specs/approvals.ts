@@ -8,6 +8,7 @@ import { PluginInvocableActionIdSchema } from '../pluginActionSurface.js';
 import { ApprovalRequestCreatedBySchema, ApprovalRequestOriginV1Schema, ApprovalRequestV2StatusSchema } from '../../approvals/approvalRequestV1.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { ActionAutomationConsentV1Schema } from '../../approvals/approvalAutomaticChecks.js';
+import { OpenedTargetActionAskV1Schema } from '../../approvals/openedTargetActionAskV1.js';
 
 
 export const ApprovalRequestCreateInputSchema = lazyZodSchema(() => z.looseObject({
@@ -58,6 +59,8 @@ export const ApprovalRequestDecideInputSchema = lazyZodSchema(() => z.strictObje
   originServerId: z.optional(z.string().check(z.minLength(1))),
   /** Stable Home identity selected by the current device before exact-daemon routing. */
   serverIdentityId: z.optional(z.string().check(z.minLength(1))),
+  /** The requester's own App carries its opened Ask to another person's Machine, sealed to that installation. */
+  openedAsk: z.optional(OpenedTargetActionAskV1Schema),
 }).check(z.refine(value => value.triggerConsent === undefined
   || value.decision === 'approve' && value.narrowedInput === undefined, {
   message: 'Trigger consent requires an approve decision without narrowed input', path: ['triggerConsent'],
@@ -72,6 +75,8 @@ function createApprovalRequestActionSpecs(): readonly [
   return Object.freeze([
   {
     id: 'approval.request.list', returnsContent: 'none', toolExposure: { mcp: 'direct' }, executionPlacement: 'account', approvalPolicy: { control: true }, approval: {result: 'required'},
+    // The queue verifies indexed matches against their opened Approval bodies.
+    requesterAccountContentDemandForInput: () => true,
     prompting: { voiceHotPath: true },
     title: 'List approval requests',
     description: 'List approval queue entries from targeted approval artifact headers, with the Automation and Discussion each request belongs to.',
@@ -134,6 +139,7 @@ function createApprovalRequestActionSpecs(): readonly [
     outputSchema: lazyZodSchema(() => ApprovalRequestGetResultV1Schema),
     inputSchema: ApprovalRequestGetInputSchema,
     inputHints: {
+      description: 'Open the selected approval request and read its current details.',
       title: 'Get approval request',
       fields: [
         { path: 'artifactId', title: 'Approval artifact id', widget: 'text', required: true },

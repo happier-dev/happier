@@ -1,10 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { TeamCredentialUsageQueryResultV1Schema } from '@happier-dev/protocol/teams';
+import {
+    TeamCredentialUsageLimitListOutputV1Schema,
+    TeamCredentialUsageQueryResultV1Schema,
+} from '@happier-dev/protocol/teams';
 import { registerTeamCredentialResourceRoutes } from './registerTeamCredentialResourceRoutes';
+import { evaluateTeamCredentialUsageAdmissionLimitsInTx } from './teamCredentialUsageLimits';
 
 describe('Team and Home subjects through the credential usage HTTP query', () => {
     let harness: LightSqliteHarness;
@@ -20,7 +25,7 @@ describe('Team and Home subjects through the credential usage HTTP query', () =>
     }, 180_000);
     afterAll(async () => { await app?.close(); await harness?.close(); });
 
-    async function fixture() {
+    async function fixture(includeUnpricedTeamUsage = true) {
         const admin = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'admin' } });
         const member = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -38,7 +43,7 @@ describe('Team and Home subjects through the credential usage HTTP query', () =>
                 allMembersDeliveryMode: 'brokered',
             } });
             resources.push(resource);
-            await db.usageEvent.create({ data: { accountId: member.id, agentId: 'codex',
+            if (includeUnpricedTeamUsage) await db.usageEvent.create({ data: { accountId: member.id, agentId: 'codex',
                 observedAt: new Date(startMs), source: 'codex_app_server', scope: 'turn_delta',
                 totalTokens: index + 1, teamCredentialResourceId: resource.id,
                 teamCredentialActorAccountId: member.id, credentialDeliveryMode: 'brokered' } });
@@ -75,6 +80,50 @@ describe('Team and Home subjects through the credential usage HTTP query', () =>
         expect((await query(f.outsider.id, { subject: { kind: 'team', teamId: f.teams[0]!.id }, ...range })).statusCode).toBe(404);
         // Home administration does not confer the Team's credential-management capability.
         expect((await query(f.admin.id, { subject: { kind: 'team', teamId: f.teams[0]!.id }, ...range })).statusCode).toBe(404);
+    });
+
+    it.each([
+        { name: 'a billed BigQuery amount', costs: [0.18310546875], display: '0.18310546' },
+        { name: 'a total just below the maximum', costs: [0.1, 0.19999999999999998], display: '0.29999999' },
+    ])('projects $name through the public Team limit and Usage readers', async ({ costs, display }) => {
+        const f = await fixture(false);
+        const resource = f.resources[0]!;
+        const periodStart = new Date(f.startMs);
+        periodStart.setUTCDate(1);
+        periodStart.setUTCHours(0, 0, 0, 0);
+        const limit = await db.teamCredentialUsageLimit.create({ data: {
+            resourceId: resource.id, subjectKind: 'each_member', subjectId: '', period: 'month',
+            metric: 'cost_usd', maximum: '0.3', createdAt: periodStart,
+        } });
+        await db.usageEvent.createMany({ data: costs.map(reportedCostUsd => ({
+            accountId: f.member.id, agentId: 'codex', observedAt: new Date(f.startMs),
+            source: 'runtime', scope: 'turn_delta', reportedCostUsd, currency: 'USD',
+            teamCredentialResourceId: resource.id, teamCredentialActorAccountId: f.member.id,
+            credentialDeliveryMode: 'brokered',
+        })) });
+
+        const expectPublicWindow = async (path: 'fallback' | 'cached') => {
+            const listed = await app.inject({
+                method: 'POST', url: '/v1/teams/credential-resources/limits/list',
+                headers: { 'x-test-user-id': f.member.id }, payload: { resourceId: resource.id },
+            });
+            expect.soft(listed.statusCode, path + ' list ' + listed.body).toBe(200);
+            if (listed.statusCode === 200) {
+                const parsed = TeamCredentialUsageLimitListOutputV1Schema.parse(listed.json());
+                expect.soft(parsed.limits.find(row => row.id === limit.id)?.currentWindow.recorded, path + ' list').toBe(display);
+            }
+            const usage = await query(f.member.id, { resourceId: resource.id, startMs: f.startMs, endMs: f.endMs });
+            expect.soft(usage.statusCode, path + ' Usage ' + (usage.statusCode === 200 ? '' : usage.body)).toBe(200);
+            if (usage.statusCode === 200) {
+                const parsed = TeamCredentialUsageQueryResultV1Schema.parse(usage.json());
+                expect.soft(parsed.limits.find(row => row.id === limit.id)?.currentWindow.recorded, path + ' Usage').toBe(display);
+            }
+        };
+        await expectPublicWindow('fallback');
+        await expect(inTx(tx => evaluateTeamCredentialUsageAdmissionLimitsInTx(tx, {
+            resourceId: resource.id, actorAccountId: f.member.id, now: new Date(f.startMs),
+        }))).resolves.toMatchObject({ ok: true, applied: [expect.objectContaining({ limitId: limit.id })] });
+        await expectPublicWindow('cached');
     });
 
     it('returns a seated-role refusal for a paid guest with an explicit credential grant', async () => {

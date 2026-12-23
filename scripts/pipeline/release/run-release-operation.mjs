@@ -54,6 +54,7 @@ export function admitNodeDispatch(inputs, env) {
     throw new Error('[release] CLI node dispatch control or operation identity does not match');
   }
   const node = getReleaseNode(inputs.deploy_targets.slice(modePrefix.length));
+  if (node.localOnly) throw new Error('[release] node requires local placement');
   const detail = JSON.parse(inputs.public_sdk_release_approval);
   if (detail.product && detail.product !== node.product) throw new Error('[release] node product does not match');
   if ((detail.rehearsal || node.rehearsalOnly) && !planGraph({ ...detail, selected: true, product: node.product }).includes(node)) {

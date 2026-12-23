@@ -135,7 +135,7 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
             confirmed?.digest, confirmed?.reviewedInput).presentUserConfirmation;
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
             purpose: { kind: 'external_action' }, installationPublicKey: home.keys.publicKey, randomBytes: nacl.randomBytes,
-            credentials: encodeRequesterCredentials({ token: home.token, encryption: material }),
+            credentials: await encodeRequesterCredentials({ token: home.token, encryption: material }),
             invocation: { surface: 'ui', caller: context.actionCaller, authority: context.authority,
                 ...(confirmation ? { presentUserConfirmation: confirmation } : {}) },
         });

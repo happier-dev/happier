@@ -3,7 +3,7 @@ import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema, S
 import { t } from '@/text';
 import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
     ExecutionRunCancelTurnRequestSchema} from '@happier-dev/protocol/execution/runs/cancelTurn';
 import { ExecutionRunEnsureRequestSchema,
@@ -76,6 +76,8 @@ import { resolveCompactAppDestinations, SESSIONS_DESTINATION_ID, useDestinationI
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { BrowserContextItemV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { attachBrowserContextToComposer, createBrowserContextState, markBrowserContextViewNavigation } from '@/sync/domains/browser/context';
+import { getVoiceSessionAttemptId, beginVoiceSessionRuntimePreparation, resetVoiceSessionStoreForTests, retireVoiceSessionAttempt } from '@/voice/session/voiceSessionStore';
+import { EXECUTION_RUN_WAIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -177,6 +179,7 @@ let pendingAdmissionResponse: Promise<void> | undefined;
 let pendingActionApproval: Readonly<{ artifactId: string; read: ReturnType<typeof createDeferred<Response>> }> | undefined;
 let sendReply: (input: ReturnType<typeof ExecutionRunSendRequestSchema.parse>) => Promise<unknown>;
 let loseRunSendReply: boolean;
+let waitReply: (() => Promise<unknown>) | undefined;
 let sidechainHistory: ReturnType<typeof SessionMessagesPageV1Schema.parse> | undefined;
 const pendingRows: Array<Readonly<{
     localId: string; recipient: { kind: 'execution_run'; runId: string }; messageRole: 'user';
@@ -225,6 +228,55 @@ async function mount(props: Partial<React.ComponentProps<typeof SessionExecution
     return screen;
 }
 async function loaded() { await vi.waitFor(() => expect(screen.findAllByType(SessionExecutionRunInfoCard), screen.getTextContent()).toHaveLength(1)); }
+
+async function observeRunForVoice(exit: 'close details' | 'end Voice', skip: () => void) {
+    const snapshot = { adapterId: 'local_conversation', sessionId: 'voice-home', status: 'connected', mode: 'idle', canStop: true } as const;
+    const preparation = beginVoiceSessionRuntimePreparation({ ...snapshot, status: 'connecting' }, {
+        accountScope: { serverId, accountId: 'account-1' }, conversationScope: null,
+    });
+    onTestFinished(() => { preparation.dispose(); resetVoiceSessionStoreForTests(); });
+    const feature = await preparation.visualFeature;
+    if (!feature?.available) { skip(); return; }
+    preparation.adopt(snapshot);
+    const observation = createDeferred<unknown>();
+    waitReply = () => observation.promise;
+    await mount();
+    await loaded();
+    await vi.waitFor(() => expect(screen.findByTestId('session-run-voice-watch-start')).not.toBeNull());
+    await screen.pressByTestIdAsync('session-run-voice-watch-start');
+    await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT)).toEqual([
+        [SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, expect.objectContaining({ runId: 'run_1' })],
+    ]));
+    expect(screen.findByTestId('session-run-voice-watch-stop')).not.toBeNull();
+    if (exit === 'close details') {
+        await screen.unmount();
+        await act(async () => observation.resolve({
+            ok: true, status: 'succeeded', result: { run: createRun({ status: 'succeeded', finishedAtMs: 2 }) },
+        }));
+        await mount();
+        await loaded();
+        await vi.waitFor(() => expect(screen.findByTestId('session-run-voice-watch-result')).not.toBeNull());
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT)).toHaveLength(1);
+        return;
+    }
+    await act(async () => {
+        retireVoiceSessionAttempt(snapshot.adapterId, snapshot.sessionId);
+        observation.resolve({ ok: true, status: 'succeeded', result: { run: createRun({ status: 'succeeded', finishedAtMs: 2 }) } });
+    });
+    expect(getVoiceSessionAttemptId()).not.toBeNull();
+    expect(screen.findByTestId('session-run-voice-watch-result')).toBeNull();
+    expect(screen.findByTestId('session-run-voice-watch-stop')).toBeNull();
+    expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toEqual([]);
+}
+
+it('retains the Global Voice Run outcome after closing and reopening details', async ({ skip }) => {
+    await observeRunForVoice('close details', skip);
+});
+
+it('suppresses a late Global Voice Run outcome after End', async ({ skip }) => {
+    await observeRunForVoice('end Voice', skip);
+});
+
 async function refresh() {
     await act(async () => notifyExecutionRunActivity({ sessionId: 's1', serverId }, { runId: 'run_1' }));
     await vi.waitFor(() => expect(info().run).toEqual(runState));
@@ -299,6 +351,7 @@ beforeEach(async ({ task }) => {
     resumeReply = async () => ({ ok: true });
     sendReply = async () => ({ ok: true });
     loseRunSendReply = false;
+    waitReply = undefined;
     boundary.call.mockReset();
     boundary.requests.length = 0;
     boundary.messages.length = 0;
@@ -316,6 +369,7 @@ beforeEach(async ({ task }) => {
     }));
     boundary.call.mockImplementation(async (method, input) => {
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_GET) return getReply(ExecutionRunGetRequestSchema.parse(input));
+        if (method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT && waitReply) return waitReply();
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP) { ExecutionRunStopRequestSchema.parse(input); return stopReply(); }
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1) { ExecutionRunCancelTurnRequestSchema.parse(input); return cancelReply(); }
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE) { ExecutionRunEnsureRequestSchema.parse(input); return resumeReply(); }
@@ -397,7 +451,7 @@ beforeEach(async ({ task }) => {
         accountId: 'account-1', machineId: 'm1',
         actionIds: walkthroughConversation
             ? ['scm.diffSummary.result.read', 'scm.diffSummary.discuss', 'execution.run.get', 'execution.run.send']
-            : ['execution.run.get', 'execution.run.send', 'execution.run.action'],
+            : ['execution.run.get', 'execution.run.send', 'execution.run.action', EXECUTION_RUN_WAIT_ACTION_ID_V1],
         execute(actionId, input) {
             const method = getActionSpec(actionId).bindings?.rpcMethod;
             if (!method) throw new Error(`Missing fixture RPC for ${actionId}`);
@@ -613,14 +667,14 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             runId: runState.runId,
             message: prompt,
             resume: true,
-            delivery: 'steer_if_supported',
+            delivery: 'prompt',
             structuredInput: { v: 1, composerAttachments: [expression] },
         });
         expect(home.requests.filter(request => request.method === 'POST' && request.path.includes('/pending'))).toEqual([]);
     });
     it.each([false, true])('reads and replies to a detached Run through its exact Machine (busy=%s)', async busy => {
         runState = liveRun({ turnInFlight: busy, ...(busy ? { runClass: 'bounded', retentionPolicy: 'ephemeral' } : {}) });
-        sendReply = async input => runState.turnInFlight && (input.localInputId || input.delivery !== 'steer_if_supported')
+        sendReply = async input => runState.turnInFlight && (input.localInputId || input.delivery !== 'steer')
             ? { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' }
             : { ok: true };
         latestToolResult = { text: 'The selected line is safe.' };
@@ -634,7 +688,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(1));
         const reply = ExecutionRunSendRequestSchema.parse(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)[0]?.[1]);
         expect(reply.message).toBe('Explain the next line');
-        if (busy) expect(reply.delivery).toBe('steer_if_supported');
+        expect(reply.delivery).toBe(busy ? 'steer' : 'prompt');
         await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe(''));
         await act(async () => { input.props.onChangeText('And the following line?'); });
         await screen.pressByTestIdAsync('new-session-composer-send');
@@ -2192,6 +2246,23 @@ describe('Session Stop fallback Action policy', () => {
             ? { enabled: false } : policy.startsWith('Ask') ? { approvalRequiredSurfaces: ['ui'] } : {} } }));
         stopReply = async () => ({ ok: false, error: 'Not confirmed', errorCode: 'rpc_timeout' });
         vi.mocked(Modal.confirm).mockResolvedValue(policy !== 'Ask rejected');
+        // An in-place Ask is the native confirmation: a plain confirm, or the review card that carries the
+        // Action's facts. Answer whichever the presenter chooses and count them as one confirmation.
+        const reviews: string[] = [];
+        const present = Modal.show.bind(Modal);
+        const reviewPresentation = vi.spyOn(Modal, 'show').mockImplementation(config => {
+            const id = present(config);
+            const props = config.props;
+            if (config.chrome?.testID === 'actions.confirmation-review.modal' && props
+                && typeof props === 'object' && 'onAnswer' in props && typeof props.onAnswer === 'function') {
+                reviews.push('actionId' in props && typeof props.actionId === 'string' ? props.actionId : '');
+                props.onAnswer(policy !== 'Ask rejected');
+                Modal.hide(id);
+            }
+            return id;
+        });
+        onTestFinished(() => reviewPresentation.mockRestore());
+        const confirmations = () => vi.mocked(Modal.confirm).mock.calls.length + reviews.length;
         const original = boundary.call.getMockImplementation()!;
         boundary.call.mockImplementation(async (method, input) => method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST
             ? daemonRunListReply()
@@ -2217,7 +2288,7 @@ describe('Session Stop fallback Action policy', () => {
         }
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toHaveLength(1);
         expect(calls(RPC_METHODS.STOP_SESSION)).toEqual([]);
-        expect(vi.mocked(Modal.confirm)).not.toHaveBeenCalled();
+        expect(confirmations()).toBe(0);
         const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
         const fallback = surface !== 'details' ? sessionStopRecovery()
             : screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'session-run-details-stop-failed')!.props.secondaryAction.onPress;
@@ -2226,7 +2297,8 @@ describe('Session Stop fallback Action policy', () => {
         await act(async () => { await fallbackOperation; });
         if (operation) await act(async () => { await operation; });
         expect(calls(RPC_METHODS.STOP_SESSION)).toHaveLength(stops);
-        expect(vi.mocked(Modal.confirm)).toHaveBeenCalledTimes(policy.startsWith('Ask') ? 1 : 0);
+        expect(confirmations()).toBe(policy.startsWith('Ask') ? 1 : 0);
+        expect(reviews.every(actionId => actionId === 'session.stop')).toBe(true);
         if (policy === 'Off') expect(vi.mocked(Modal.alert)).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage');
         if (stops) expect(boundary.requests.filter(request => request.method === RPC_METHODS.STOP_SESSION)).toEqual([
             { serverUrl: home.homes.home!.serverUrl, targetId: 'm1', method: RPC_METHODS.STOP_SESSION, payload: { sessionId: 's1' } },

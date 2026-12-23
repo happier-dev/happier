@@ -12,6 +12,7 @@ export function createTriageSetTaskOriginErrorActionHandler(): TriageDataActionH
 > {
     return async (input, context) => ({ v: 1, ...await setTaskOriginError({
         ...input, collections: bindCorpusCollections(requireTriageAccountStorage(context)),
+        viewerAccountId: context.accountScope?.accountId,
         nowMs: context.invokedAtMs, signal: context.signal,
     }) });
 }
@@ -21,5 +22,6 @@ export function createTriageReadTaskOriginErrorActionHandler(): TriageDataAction
 > {
     return async (input, context) => ({ v: 1, originError: await readTaskOriginError({
         entryRef: input.entryRef, collections: bindCorpusCollections(requireTriageAccountStorage(context)), signal: context.signal,
+        viewerAccountId: context.accountScope?.accountId,
     }) });
 }

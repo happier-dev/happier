@@ -48,7 +48,7 @@ const ExternalSessionsSettingsRouteContent = React.memo(function ExternalSession
 
     if (hasRequestedTargetParams && !requestedTargetAvailable) {
         return (
-            <SurfaceStateCard
+            <SurfaceStateCard replacesContent
                 testID="external-sessions-settings-target-unavailable"
                 kind="unavailable"
                 accessibilitySemantics="alert"

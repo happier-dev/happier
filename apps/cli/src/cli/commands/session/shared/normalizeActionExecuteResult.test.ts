@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from './normalizeActionExecuteResult';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
@@ -29,6 +31,20 @@ it('guides only unfinished recipient enrollment to the existing recovery sign-in
 });
 
 describe('CLI Action failure presentation', () => {
+  it('says how to pass the key on when a member change would lock encrypted Team items', () => {
+    const items = [{ artifactId: 'artifact-1', teamId: 'team', kind: null }];
+    const failure = normalizeActionExecuteResult({ ok: false, errorCode: 'artifact_key_handoff_required', error: 'artifact_key_handoff_required',
+      details: { error: 'artifact_key_handoff_required', details: { items } } });
+    if (failure.ok) throw new Error('Expected the refusal');
+    expect(formatCliActionFailureText(undefined, failure)).toMatch(/1 encrypted item\. .*another manager is in the Team[\s\S]*artifact-1/);
+  });
+
+  it('tells a token Send to a stopped Session on someone else’s computer how to continue', () => {
+    const failure = normalizeActionExecuteResult(refuseActionOnSessionWithoutRequesterSignInV1());
+    if (failure.ok) throw new Error('Expected the refusal');
+    expect(formatCliActionFailureText(undefined, failure)).toContain(SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1);
+  });
+
   it('shows the typed seal refusal in human output without displaying unrecognized reason text', () => {
     const { failure } = normalizeCliActionThrownError(new AccountRecipientKeyUnavailableError('encryption_inconsistent'));
     expect(formatCliActionFailureText(undefined, failure)).toContain('encryption_inconsistent');
@@ -54,6 +70,21 @@ describe('CLI Action failure presentation', () => {
     const normalized = normalizeActionExecuteResult(kind === 'outer' ? refusal : { ok: true, result: refusal });
     if (normalized.ok) throw new Error('Expected refusal');
     expect(projectCliActionFailure(normalized)).toMatchObject({ code: refusal.errorCode, message: details.remedy, details });
+  });
+
+  it('directs a paired Machine Remove refusal to the signed-in App’s Machine Details', () => {
+    const { failure } = normalizeCliActionThrownError(createActionExecuteFailureError({
+      ok: false, errorCode: 'present_user_required', error: 'present_user_required',
+    }));
+    const context = { actionId: MACHINE_REMOVE_ACTION_ID_V1 };
+    const reported = projectCliActionFailure(failure, undefined, context);
+    expect(reported).toMatchObject({
+      code: 'present_user_required',
+      message: expect.stringContaining('Machines → Details → Remove machine'),
+    });
+    const text = formatCliActionFailureText(undefined, failure, context);
+    expect(text).toContain('Machines → Details → Remove machine');
+    expect(text).toContain('Code: present_user_required');
   });
 
   it('names the app screen only for the Home’s own account deletion refusal', () => {

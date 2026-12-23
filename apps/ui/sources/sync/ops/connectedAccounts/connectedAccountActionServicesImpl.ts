@@ -1,3 +1,4 @@
+import { matchesQualifiedConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { createConnectedAccountPurposePort, projectConnectedAccountHostAccessScopes,
     readConnectedAccountListLimit, readDeclaredConnectedAccountActionSelection,
     type ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
@@ -67,7 +68,7 @@ export function createUiConnectedAccountActionServicesImpl(
             const acquireRuntime = async (account: ConnectedAccountRef, signal: AbortSignal) => {
                 const projection = availability.readAccountUiProjection();
                 const descriptor = Object.values(projection?.connectedAccountDescriptorsById ?? {}).find(candidate =>
-                    candidate.pluginId === account.service.pluginId && candidate.id === account.service.localId);
+                    matchesQualifiedConnectedAccountDescriptorV1(candidate, account.service));
                 const declaration = readUiAccountConnectedServiceDeclarations(input.accountLifetime)
                     .find(candidate => candidate.service.pluginId === account.service.pluginId
                     && candidate.service.localId === account.service.localId);

@@ -1,11 +1,29 @@
 import Constants from 'expo-constants';
 import { requireOptionalNativeModule } from 'expo-modules-core';
+import { Platform } from 'react-native';
+import { z } from 'zod/mini';
 
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { DeploymentIdentifierV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
+import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { parseOptionalBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import { readConfiguredServerUrlEnv } from '@/sync/domains/server/readConfiguredServerUrlEnv';
 import { readWebRuntimeConfigString } from '@/sync/runtime/webRuntimeConfig';
 
+const cloudBrokerPin = z.strictObject({
+    v: z.literal(1),
+    homeOrigin: z.url({ protocol: /^https$/u }),
+    homeId: DeploymentIdentifierV1Schema,
+    brokerId: DeploymentIdentifierV1Schema,
+    wrappingKey: z.strictObject({
+        keyId: DeploymentIdentifierV1Schema,
+        publicKey: z.string().check(z.refine(value =>
+            decodeCanonicalBase64UrlFixedLength(value, XWING_DRAFT11_PUBLIC_KEY_BYTES) !== null)),
+    }),
+});
+
 export interface AppConfig {
+    happierCloudBrokerPin?: z.output<typeof cloudBrokerPin>;
     variant?: string;
     identityVariant?: string;
     cliNpmDistTag?: string;
@@ -76,7 +94,12 @@ export function loadAppConfig(): AppConfig {
             // Look for app config in various locations
             const appConfig = exponentManifest?.extra?.app;
             if (appConfig && typeof appConfig === 'object') {
-                Object.assign(config, appConfig);
+                const { happierCloudBrokerPin, ...settings } = appConfig;
+                Object.assign(config, settings);
+                if (Platform.OS === 'ios' || Platform.OS === 'android') {
+                    const pin = cloudBrokerPin.safeParse(happierCloudBrokerPin);
+                    if (pin.success) config.happierCloudBrokerPin = pin.data;
+                }
                 if (__DEV__) console.log('[loadAppConfig] Loaded from ExponentConstants:', Object.keys(config));
             }
         }
@@ -89,7 +112,9 @@ export function loadAppConfig(): AppConfig {
         if (Constants.expoConfig?.extra?.app) {
             const appConfig = Constants.expoConfig.extra.app;
             if (typeof appConfig === 'object') {
-                Object.assign(config, appConfig);
+                // The wrapping key comes from the embedded app config. An update can replace ordinary settings.
+                const { happierCloudBrokerPin: _ignoredPin, ...settings } = appConfig;
+                Object.assign(config, settings);
                 if (__DEV__) console.log('[loadAppConfig] Loaded from Constants.expoConfig:', Object.keys(config));
             }
         }

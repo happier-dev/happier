@@ -75,7 +75,7 @@ type HomeApprovalObservation = Readonly<{
 
 type ApprovalDemand = Readonly<{
     active: number;
-    observed: ReadonlySet<string>;
+    observed: ReadonlyMap<string, number>;
 }>;
 
 export type ApprovalProjection = Readonly<{
@@ -90,21 +90,24 @@ export function HomeDeviceApprovalProjectionProvider({ homes, children }: Readon
     homes: readonly ServerProfile[];
     children: React.ReactNode;
 }>) {
-    const [demand, setDemand] = React.useState<ApprovalDemand>(() => ({ active: 0, observed: new Set() }));
+    const [demand, setDemand] = React.useState<ApprovalDemand>(() => ({ active: 0, observed: new Map() }));
     const [observations, setObservations] = React.useState<ReadonlyMap<string, HomeApprovalObservation>>(() => new Map());
     const register = React.useCallback((selected: readonly ServerProfile[]) => {
         if (selected.length === 0) return () => {};
-        setDemand((previous) => ({
-            active: previous.active + 1,
-            observed: new Set([...previous.observed, ...selected.map(resolveServerProfileScopeId)]),
-        }));
-        return () => setDemand((previous) => ({ ...previous, active: previous.active - 1 }));
+        const ids = new Set(selected.map(resolveServerProfileScopeId));
+        const changeDemand = (delta: 1 | -1) => setDemand((previous) => {
+            const observed = new Map(previous.observed);
+            for (const id of ids) observed.set(id, (observed.get(id) ?? 0) + delta);
+            return { active: previous.active + delta, observed };
+        });
+        changeDemand(1);
+        return () => changeDemand(-1);
     }, []);
     React.useEffect(() => {
         if (demand.active > 0) return;
         setDemand((current) => current.active > 0 || current.observed.size === 0
             ? current
-            : { active: 0, observed: new Set() });
+            : { active: 0, observed: new Map() });
     }, [demand.active]);
     const publish = React.useCallback((id: string, next: HomeApprovalObservation | null) => {
         setObservations((previous) => {
@@ -119,15 +122,19 @@ export function HomeDeviceApprovalProjectionProvider({ homes, children }: Readon
     return <ApprovalProjectionContext.Provider value={value}>
         {demand.active > 0 ? homes.map((home) => {
             const id = resolveServerProfileScopeId(home);
-            return demand.observed.has(id) ? <HomeApprovalObserver key={id} home={home} serverId={id} publish={publish} /> : null;
+            const consumers = demand.observed.get(id);
+            // Keep the warm projection and its existing carrier during rail navigation.
+            return consumers === undefined ? null : <HomeApprovalObserver key={id} home={home} serverId={id}
+                demanded={consumers > 0} publish={publish} />;
         }) : null}
         {children}
     </ApprovalProjectionContext.Provider>;
 }
 
-function HomeApprovalObserver({ home, serverId, publish }: Readonly<{
+function HomeApprovalObserver({ home, serverId, demanded, publish }: Readonly<{
     home: ServerProfile;
     serverId: string;
+    demanded: boolean;
     publish: (serverId: string, observation: HomeApprovalObservation | null) => void;
 }>) {
     const [state, setState] = React.useState<Pick<HomeApprovalObservation, 'home' | 'kind' | 'items' | 'failure'>>({ home, kind: 'loading', items: [] });
@@ -137,6 +144,8 @@ function HomeApprovalObserver({ home, serverId, publish }: Readonly<{
     const snapshot = React.useRef<string | null>(null);
     const inFlight = React.useRef<Promise<void> | null>(null);
     const queuedMode = React.useRef<ApprovalLoadMode | null>(null);
+    const readDemand = React.useRef(demanded);
+    React.useLayoutEffect(() => { readDemand.current = demanded; }, [demanded]);
 
     React.useLayoutEffect(() => {
         live.current = true;
@@ -144,6 +153,10 @@ function HomeApprovalObserver({ home, serverId, publish }: Readonly<{
     }, [publish, serverId]);
 
     const load = React.useCallback(function request(mode: ApprovalLoadMode = 'interactive', invalidated = false): Promise<void> {
+        if (!readDemand.current) {
+            if (queuedMode.current !== 'interactive') queuedMode.current = mode;
+            return Promise.resolve();
+        }
         if (inFlight.current) {
             // An interactive retry or credential change can supersede an in-flight read.
             if (invalidated && queuedMode.current !== 'interactive') queuedMode.current = mode;
@@ -184,8 +197,10 @@ function HomeApprovalObserver({ home, serverId, publish }: Readonly<{
         void operation.finally(() => {
             inFlight.current = null;
             const next = queuedMode.current;
-            queuedMode.current = null;
-            if (next && live.current && readHostActivelyViewed()) void latestLoad.current(next);
+            if (next && live.current && readDemand.current && readHostActivelyViewed()) {
+                queuedMode.current = null;
+                void latestLoad.current(next);
+            }
         });
         return operation;
     }, [home, serverId]);
@@ -194,11 +209,18 @@ function HomeApprovalObserver({ home, serverId, publish }: Readonly<{
 
     const observedLoad = React.useRef<typeof load | null>(null);
     useHostActivelyViewedEffect((viewed) => {
-        if (!viewed) return;
-        const mode = observedLoad.current === load && snapshot.current !== null ? 'background' : 'interactive';
+        if (!viewed) {
+            queuedMode.current ??= 'background';
+            return;
+        }
+        if (!demanded) return;
+        const mode = observedLoad.current === load && snapshot.current !== null ? queuedMode.current : 'interactive';
         observedLoad.current = load;
-        void load(mode, true);
-    }, [load]);
+        if (mode) {
+            queuedMode.current = null;
+            void load(mode, true);
+        }
+    }, [demanded, load]);
 
     useHostActivelyViewedEffect((viewed) => {
         if (!viewed) return;
@@ -221,12 +243,12 @@ function HomeApprovalObserver({ home, serverId, publish }: Readonly<{
     }), [home, load, serverId]);
 
     useHostActivelyViewedEffect((viewed) => {
-        if (!viewed || state.home !== home || state.items.length === 0) return;
+        if (!demanded || !viewed || state.home !== home || state.items.length === 0) return;
         const expiry = state.items.reduce((earliest, { approval }) => Math.min(earliest, approval.expiresAtMs), Infinity);
         // Expiry has no server mutation to push.
         const timer = setTimeout(() => { void load('background', true); }, Math.max(0, expiry - Date.now()));
         return () => clearTimeout(timer);
-    }, [home, load, state.home, state.items]);
+    }, [demanded, home, load, state.home, state.items]);
 
     const remove = React.useCallback((approvalId: string) => {
         setState((current) => {

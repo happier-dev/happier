@@ -11,6 +11,7 @@ print_native_temp_owner() {
 
 heavyweight_read_process_token() {
   heavyweight_token_pid=$1
+  heavyweight_process_parent=
   heavyweight_process_token_value=-
   heavyweight_process_state=-
   if [ -r "/proc/$heavyweight_token_pid/stat" ]; then
@@ -28,6 +29,9 @@ heavyweight_read_process_token() {
     set -- $heavyweight_stat_fields
     [ "$#" -ge 20 ] || return 0
     heavyweight_process_state=$1
+    heavyweight_process_parent=$2
+    heavyweight_process_group=$3
+    heavyweight_process_nice=${17}
     shift 19
     case "$1" in ''|*[!0-9]*) ;; *) heavyweight_process_token_value=$1 ;; esac
   elif [ ! -d /proc/self ] && [ "$(uname -s)" = Darwin ]; then
@@ -38,6 +42,22 @@ heavyweight_read_process_token() {
     heavyweight_process_state=${6%"${6#?}"}
     heavyweight_birth=$(LC_ALL=C date -j -u -f '%a %b %e %T %Y' "$1 $2 $3 $4 $5" +%s 2>/dev/null) || return 0
     case "$heavyweight_birth" in ''|*[!0-9]*) ;; *) heavyweight_process_token_value=$heavyweight_birth ;; esac
+  fi
+}
+
+heavyweight_process_field() {
+  # Linux ps -p scans the entire process table even for a single PID.
+  # Read the same procfs record as the birth token, including unusual comm.
+  if [ -d /proc/self ]; then
+    heavyweight_read_process_token "$1"
+    [ "$heavyweight_process_token_value" != - ] || return 1
+    case "$2" in
+      ppid) printf '%s\n' "$heavyweight_process_parent" ;;
+      pgid) printf '%s\n' "$heavyweight_process_group" ;;
+      ni) printf '%s\n' "$heavyweight_process_nice" ;;
+    esac
+  else
+    ps -p "$1" -o "$2=" 2>/dev/null | tr -d ' '
   fi
 }
 

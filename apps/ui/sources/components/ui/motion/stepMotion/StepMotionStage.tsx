@@ -181,8 +181,8 @@ function createStepMotionStage(
         syncPresentation();
     }
 
-    function skip(focusDestination: boolean) {
-        const destination = focusDestination && active ? findLayer(active.layer) : undefined;
+    function skip(focusLayer?: string) {
+        const destination = focusLayer === undefined ? undefined : findLayer(focusLayer);
         settle();
         destination?.focus();
     }
@@ -300,16 +300,21 @@ function createStepMotionStage(
                 animate(node, frames.map(frame => ({ opacity: frame.focal })));
             };
             const paintLeaves = (leaves: readonly StepWebLeaf[]) => {
-                for (const { element: leaf, rect } of leaves) {
+                const homeClips = live && animation.grammar === 'home'
+                    ? leaves.map(({ element: leaf }) => getComputedStyle(leaf).clipPath) : [];
+                for (const [index, { element: leaf, rect }] of leaves.entries()) {
                     painted.add(leaf);
                     if (!building && focal?.contains(leaf)) continue;
                     const midpoint = rect.y + rect.height / 2;
                     const distance = origin ? radialDistance(rect.x + rect.width / 2, midpoint, origin) : region.y + region.height - midpoint;
                     const at = Math.min(1, Math.max(0, distance / radius));
+                    const homeClip = homeClips[index];
                     animate(leaf, frames.map(frame => {
                         const opacity = frame.arriveFront === 1 ? 1 : Math.max(0, Math.min(1, (frame.arriveFront - at) * 8));
-                        // Keep browser hit testing and focus in the same animation as the reveal.
-                        return interactive ? { opacity, visibility: opacity === 0 ? 'hidden' : 'visible' } : { opacity };
+                        if (interactive) return { opacity, visibility: opacity === 0 ? 'hidden' : 'visible' };
+                        // Clip covered Home content out of hit testing while retaining the composer's keyboard focus.
+                        if (homeClip !== undefined) return { opacity, clipPath: opacity === 0 ? 'inset(50%)' : homeClip };
+                        return { opacity };
                     }));
                 }
             };
@@ -545,7 +550,7 @@ function createStepMotionStage(
                 if (!control || layerFor(control, 'shell')?.key !== build.layer) {
                     pointerCommits.set(event.pointerId, null);
                     event.preventDefault();
-                    skip(true);
+                    skip(build.layer);
                     return;
                 }
             }
@@ -661,10 +666,10 @@ function createStepMotionStage(
             if (layers.has(layer) && pending?.layoutReady) enter(layer);
         },
         claimNativeOpeningTouch(event: GestureResponderEvent) {
-            const opening = active?.openingInput;
-            if (!opening || opening.native(event)) return false;
+            const build = active;
+            if (!build?.openingInput || build.openingInput.native(event)) return false;
             handledNativeTouches.add(event.nativeEvent);
-            skip(true);
+            skip(build.layer);
             return true;
         },
         nativeTouch(event: GestureResponderEvent, layer?: View) {
@@ -924,8 +929,8 @@ export function playBuild(build: StepBuild): Promise<StepBuildResult> {
     return rootStage?.build(build) ?? Promise.resolve('skipped');
 }
 
-export function skipStepMotion(options?: Readonly<{ focusDestination: boolean }>): void {
-    rootStage?.skip(options?.focusDestination === true);
+export function skipStepMotion(focusLayer?: string): void {
+    rootStage?.skip(focusLayer);
 }
 
 export function settleStepMotionOnNativeInput(): void {

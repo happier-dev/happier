@@ -96,7 +96,7 @@ describe("prismaGenerateDatabaseUrlForProvider", () => {
 });
 
 describe("resolveSchemaSyncInvocation", () => {
-    it("uses the direct Node script and checks tracked outputs for typechecks and one-way mirrors", () => {
+    it("uses the direct Node script, checks for typechecks and writes stale schemas in a worker's own copy", () => {
         expect(resolveSchemaSyncInvocation({
             env: {},
             checkOnly: true,
@@ -116,7 +116,7 @@ describe("resolveSchemaSyncInvocation", () => {
             env: { HAPPIER_DEV_TARGET_EXECUTION: "1" },
             checkOnly: false,
             processExecPath: "/runtime/node",
-        }).args).toContain("--check");
+        }).args).not.toContain("--check");
         expect(resolveSchemaSyncInvocation({
             env: {},
             checkOnly: false,

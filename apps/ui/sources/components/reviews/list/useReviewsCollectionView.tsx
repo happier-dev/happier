@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { reviewStateLabel } from './reviewStateLabel';
 import type { CollectionConditionBindings, HappierCollectionConditionValuePicker } from '@happier-dev/plugin-ui/components';
-import { createDefaultCollectionSpaceV1, type CollectionSpaceV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
+import { useHappierSearchDisclosure } from '@happier-dev/plugin-ui/presentation';
+import { createDefaultCollectionSpaceV1, getDefaultCollectionSpaceIdV1, type CollectionSpaceV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 import type {
   EntityDragScopeV1,
   EntityDropAdmissionV1,
@@ -9,7 +10,7 @@ import type {
   EntityDropOutcomeV1,
 } from '@happier-dev/protocol/plugins/ui';
 import { entityDragScopesEqualV1 } from '@happier-dev/protocol/plugins/ui';
-import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
   DEFAULT_REVIEW_LIST_FILTER_V1,
   ReviewListFilterV1Schema,
@@ -20,10 +21,11 @@ import type {
   ReviewListItemV1,
   ReviewListRequestV1,
 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { ReviewArtifactHeaderV1Schema, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ResourceSpaceMembershipMutationV1 } from '@happier-dev/protocol/collections/spaces/resourceSpaceMembershipV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
+import { useArtifactTitleProjections, useOpenedArtifactHeaderProjections } from '@/components/artifacts/useArtifactTitleProjections';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { COLLECTION_SPACE_KIND_PRESENTATION } from '@/components/settings/session/collectionSpaceKindPresentation';
 import { projectActionOutcome } from '@/components/sessions/shell/dropPreview/sessionListActionOutcome';
@@ -63,6 +65,8 @@ export { reviewSubjectLabel } from './reviewSubjectLabel';
 type ReviewSpace = CollectionSpaceV1<'review'>;
 const MEMBERSHIP_ACTION = 'collection.space.membership.set';
 const REVIEW_DRAG_KINDS = ['artifact'] as const;
+const HOME_REVIEWS_PREVIEW_ROWS = 5;
+const EMPTY_REVIEW_IDS: readonly string[] = Object.freeze([]);
 const REVIEW_SPACE_ICON = createDefaultCollectionSpaceV1('review').icon;
 /** One Reviews draft for every mounted Reviews list. */
 const reviewsListDraft = createCollectionSpaceDraftStore<'review'>();
@@ -100,7 +104,11 @@ export function reviewRowWords(item: ReviewListItemV1, title: string | null | un
  * Review query (filters are server-readable metadata; manual members are the Account's own associations). Search
  * narrows only the loaded rows, and says so.
  */
-export function useReviewsCollectionView(focused: boolean, commandOwner = true, openLatest = false) {
+export function useReviewsCollectionView(
+  focused: boolean,
+  commandOwner = true,
+  { openLatest = false, homePreview = false }: Readonly<{ openLatest?: boolean; homePreview?: boolean }> = {},
+) {
   const lifetime = useActiveServerAccountScopeLifetime();
   const binding = useCollectionSpaceFilter('review', {
     lifetime,
@@ -109,6 +117,8 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true, 
     draft: reviewsListDraft,
   });
   const activeSpace = binding.activeSpace as ReviewSpace | null;
+  const filtersActive = !sameStrictJsonValue(binding.filters, DEFAULT_REVIEW_LIST_FILTER_V1)
+    || (activeSpace !== null && activeSpace.id !== getDefaultCollectionSpaceIdV1('review'));
   const request = React.useMemo(
     (): ReviewListRequestV1 => ({
       ...(binding.filters as ReviewListFilterV1),
@@ -124,22 +134,43 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true, 
   );
   // The default query stands until a saved space binds; a bound non-default space then asks once for its own rows.
   const list = useReviewList(request, { enabled: focused });
+  // Only a complete unqueried default response is first run. A saved view, a continuation, a local query, or a list
+  // still loading keeps its recovery controls available even when that view has no rows.
+  const isFirstRun = list.status === 'ready' && list.items?.length === 0 && list.cursor === null
+    && !filtersActive && !binding.searchQuery.trim();
   const setMembership = useReviewSpaceMembership();
-  const artifactIds = React.useMemo(() => list.items?.map(item => item.reviewId) ?? [], [list.items]);
+  const { searchQuery, setSearchQuery } = binding;
+  const needle = searchQuery.trim().toLowerCase();
+  const candidates = React.useMemo(() => {
+    const loaded = list.items;
+    if (!loaded || !homePreview) return loaded;
+    // The person's attention result leads, then in-progress Reviews, in the list's existing order.
+    return [
+      ...loaded.filter(item => item.needsYou.needsYou),
+      ...loaded.filter(item => !item.needsYou.needsYou && item.state === 'running'),
+    ];
+  }, [homePreview, list.items]);
+  const artifactIds = React.useMemo(() => {
+    if (!candidates) return EMPTY_REVIEW_IDS;
+    const relevant = homePreview && !needle ? candidates.slice(0, HOME_REVIEWS_PREVIEW_ROWS) : candidates;
+    return relevant.map(item => item.reviewId);
+  }, [candidates, homePreview, needle]);
   const openedTitles = useArtifactTitleProjections(list.scope, artifactIds, focused, openLatest ? artifactIds[0] : undefined);
-  // `undefined`: the sealed title hasn't opened yet; `null`: opened without one.
+  const openedSubjects = useOpenedArtifactHeaderProjections(list.scope, artifactIds, artifact => {
+    const subject = ReviewArtifactHeaderV1Schema.shape.comparisonSubjectKind.safeParse(artifact.rawHeader?.comparisonSubjectKind);
+    return subject.success ? subject.data : undefined;
+  });
   const titles = React.useMemo(() => new Map(artifactIds.map((id, index) =>
     [id, openedTitles[index]] as const)), [artifactIds, openedTitles]);
-  const { searchQuery, setSearchQuery } = binding;
+  const comparisonSubjects = React.useMemo(() => {
+    const subjects = new Map<string, NonNullable<ReviewArtifactV1['comparisonSubjectKind']>>();
+    artifactIds.forEach((id, index) => {
+      const subject = openedSubjects[index];
+      if (subject) subjects.set(id, subject);
+    });
+    return subjects;
+  }, [artifactIds, openedSubjects]);
   useCurrentUiContextLocalCommands(focused && commandOwner ? [{
-    key: 'reviews.query',
-    title: t('common.search'),
-    description: 'reviews.query — Search the loaded Review rows with {value: string}.',
-    invoke: input => {
-      if (!isJsonObject(input) || typeof input.value !== 'string') return false;
-      setSearchQuery(input.value);
-    },
-  }, {
     key: 'reviews.view',
     title: t('sessionsList.filterButton'),
     description: 'reviews.view — Replace this Review collection view with a ReviewListFilterV1 object.',
@@ -148,22 +179,25 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true, 
       return filters.success && binding.setFilters(filters.data);
     },
   }] : []);
-  const needle = searchQuery.trim().toLowerCase();
-  const items = React.useMemo(() => {
-    const loaded = list.items ?? null;
-    if (!loaded || !needle) return loaded;
-    return loaded.filter((item) =>
+  const filtered = React.useMemo(() =>
+    candidates && needle ? candidates.filter(item =>
       reviewRowWords(item, titles.get(item.reviewId)).toLowerCase().includes(needle),
-    );
-  }, [list.items, needle, titles]);
+    ) : candidates,
+  [candidates, needle, titles]);
+  const items = React.useMemo(() => homePreview && filtered
+    ? filtered.slice(0, HOME_REVIEWS_PREVIEW_ROWS) : filtered, [filtered, homePreview]);
+  const matchingCount = filtered?.length ?? 0;
   return React.useMemo(() => ({
     focused,
     list,
     items,
+    matchingCount,
     titles,
+    comparisonSubjects,
     searchQuery,
     setSearchQuery,
     filters: binding.filters,
+    isFirstRun,
     setFilters: binding.setFilters,
     spaces: binding.spaces as readonly ReviewSpace[],
     selectedSpaceId: binding.selectedSpaceId,
@@ -173,12 +207,41 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true, 
     spacesReady: binding.spacesReady,
     spaceSettingsScope: binding.spaceSettingsScope,
     setMembership,
-  }), [focused, list, items, titles, searchQuery, setSearchQuery, binding.filters, binding.setFilters,
+  }), [focused, list, items, matchingCount, titles, comparisonSubjects, searchQuery, setSearchQuery, binding.filters, isFirstRun, binding.setFilters,
     binding.spaces, binding.selectedSpaceId, binding.selectedSpace, activeSpace, binding.spacesEnabled,
     binding.spacesReady, binding.spaceSettingsScope, setMembership]);
 }
 
 export type ReviewsCollectionView = ReturnType<typeof useReviewsCollectionView>;
+
+/** The visible Reviews toolbar offers its own search controls through the mounted command. */
+export function useReviewsSearch(
+  { focused, searchQuery, setSearchQuery }: ReviewsCollectionView,
+  { commandOwner = true, held = false, disclosureAvailable = true }: Readonly<{
+    commandOwner?: boolean;
+    held?: boolean;
+    disclosureAvailable?: boolean;
+  }> = {},
+) {
+  const clear = React.useCallback(() => setSearchQuery(''), [setSearchQuery]);
+  const disclosure = useHappierSearchDisclosure(searchQuery, clear, held);
+  useCurrentUiContextLocalCommands(focused && commandOwner ? [{
+    key: 'reviews.query',
+    title: t('common.search'),
+    description: disclosureAvailable
+      ? 'reviews.query — Search the loaded Review rows with {value: string}, or set the search disclosure with {disclosure: "open" | "close"}.'
+      : 'reviews.query — Search the loaded Review rows with {value: string}.',
+    invoke: input => {
+      if (!isJsonObject(input)) return false;
+      if (typeof input.value === 'string') return setSearchQuery(input.value);
+      if (!disclosureAvailable) return false;
+      if (input.disclosure === 'open') return disclosure.show();
+      if (input.disclosure !== 'close') return false;
+      if (disclosure.open) disclosure.close();
+    },
+  }] : []);
+  return disclosure;
+}
 
 /** The canonical membership Action for one Review; the server decides the Account's association. */
 export function useReviewSpaceMembership() {

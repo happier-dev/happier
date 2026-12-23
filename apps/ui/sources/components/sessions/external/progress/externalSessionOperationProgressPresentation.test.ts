@@ -641,6 +641,25 @@ describe('presentExternalSessionOperationProgress', () => {
     });
 
     it.each([
+        [true, 'externalSessions.operationErrorAdmissionRetryable', ['resume']],
+        [false, 'externalSessions.operationErrorAdmission', []],
+    ] as const)('tells a person to try a failed Convert again only when they can (retryable %s)', (retryable, detailKey, actions) => {
+        const progress = createProgress({
+            request: { plan: 'takeover', targetStorageMode: 'persisted', targetRuntimeMode: 'terminal' },
+            status: 'failed',
+            phase: 'admitting',
+            retryTargetPhase: 'admitting',
+            error: { code: 'admission_failed', retryable, occurredAtMs: 1_700_000_000_000 },
+        });
+
+        const presentation = presentExternalSessionOperationProgress(progress, {
+            observationContext: 'hydrated', originAvailability: 'online',
+        });
+        expect(presentation.detailKey).toBe(detailKey);
+        expect(presentation.actions.map((action) => action.kind)).toEqual(actions);
+    });
+
+    it.each([
         ['timeout', 'externalSessions.operationErrorNativeLaunchTimeout'],
         ['not_authorized', 'externalSessions.operationErrorNativeLaunchDenied'],
     ] as const)('presents a native Takeover launch refusal (%s) with the existing Retry', (nativeErrorCode, detailKey) => {

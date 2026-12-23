@@ -76,12 +76,16 @@ vi.mock('@/sync/domains/state/storage', async () => {
                 subscribe: () => () => undefined,
             },
         ),
-        useServerScopedMachine: () => ({ metadata: { daemonTerminalSessionAttachSupported: machineState.scopedSessionAttachSupported } }),
-        useMachine: () => ({
-            metadata: {
-                daemonTerminalSessionAttachSupported: machineState.sessionAttachSupported,
-            },
-        }),
+        useServerScopedMachine: (serverId?: string | null, _machineId?: string | null, select?: (machine: any) => unknown) => {
+            const machine = {
+                metadata: {
+                    daemonTerminalSessionAttachSupported: serverId
+                        ? machineState.scopedSessionAttachSupported
+                        : machineState.sessionAttachSupported,
+                },
+            };
+            return typeof select === 'function' ? select(machine) : machine;
+        },
     });
 });
 

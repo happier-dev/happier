@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/database-protocol';
 import { DatabaseOperationInputV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
+import { databaseStatementRangesV1 } from '@happier-dev/databases/statements';
 import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiSemanticSurfaceAdapter, type PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testing';
@@ -261,6 +262,114 @@ it('reconnects a failed catalogue demand on explicit Refresh and keeps the recov
   } finally { unsubscribe(); instance.close(); client.dispose(); await fixture.dispose(); }
 });
 
+it.each([
+  ['Refresh', 2], ['Refresh', 20], ['filter changes', 2], ['filter changes', 20],
+  ['Refresh then filter changes', 2], ['Refresh then filter changes', 20],
+] as const)('handles %s with %i superseded Browse Actions and leaves the shared watch open', async (transition, supersessions) => {
+  const descriptor = createDatabaseDescriptorV1Fixture();
+  const targetKey = workbenchTargetKey(descriptor.target);
+  const relation = { schema: 'public', name: 'items' };
+  const location = { targetKey, relation, mode: 'data' as const, sort: [], columns: ['id'], page: { rows: 40, offset: 0 }, fkTrail: [] };
+  const content = JSON.stringify({ descriptor, ownWriteRevision: 0, relationRevisions: [] });
+  const dispose = vi.fn(async () => {});
+  const watchResource = vi.fn<PluginUiHostApi['watchResource']>(async () => ({
+    subscriptionId: 'shared', dispose, initialSnapshot: { contentType: 'application/json',
+      digest: `sha256:${computeSha256HexDigest(content)}`, bytes: new TextEncoder().encode(content) },
+  }));
+  const column = { name: 'id', nativeType: 'bigint', semanticType: 'integer', nullable: false, generated: false } as const;
+  let releaseStructure!: () => void;
+  const structure = new Promise<void>(resolve => { releaseStructure = resolve; });
+  const readStructure = vi.fn(async () => {
+    await structure;
+    return projectNativeJsonValueForTransport({ ok: true, operation: 'relation.structure', structure: {
+      relation, kind: 'table', columns: [column], primaryKey: ['id'], indexes: [], foreignKeys: [], capabilities: [],
+    } });
+  });
+  const rows: Array<() => void> = [];
+  const cancelled: number[] = [];
+  // Hold replies at the installed Action boundary until after the obsolete requests are cancelled.
+  const fixture = await createHostFixture('superseded-browse', {
+    async executeAction({ input: operand, signal }) {
+      const input = DatabaseOperationInputV1Schema.parse(operand);
+      expect(input).toMatchObject({ subscriptionId: 'shared' });
+      if (input.operation === 'relation.structure') return readStructure();
+      if (input.operation === 'schemas.list') return { ok: true, operation: input.operation, schemas: [{ name: 'public' }], completeness: { complete: true } };
+      if (input.operation !== 'rows.read') throw new Error('Unexpected database Action');
+      const sequence = rows.length;
+      const filter = transition === 'Refresh then filter changes' ? sequence - 1 : sequence;
+      if (transition !== 'Refresh' && filter > 0) {
+        expect(input.filter).toMatchObject({ kind: 'comparison', column: 'id', operator: 'eq',
+          value: { type: 'integer', value: String(filter) } });
+      }
+      expect(signal.aborted).toBe(false);
+      const abort = () => cancelled.push(sequence);
+      const reply = new Promise<void>(resolve => { rows.push(resolve); });
+      signal.addEventListener('abort', abort, { once: true });
+      try {
+        await reply;
+        const cell = { type: 'integer', value: String(sequence) } as const;
+        return projectNativeJsonValueForTransport({ ok: true, operation: input.operation, result: {
+          columns: [column], rows: [{ cells: [cell], identity: { key: [{ column: 'id', value: cell }] } }], completeness: { complete: true },
+        } });
+      } finally { signal.removeEventListener('abort', abort); }
+    },
+  });
+  const client = createHostWorkbenchClient({ ...fixture.context.hostApi, watchResource }, { pageLocation: false });
+  const mount = () => createWorkbenchInstance({ client, scope: { kind: 'catalog' }, selectedTarget: descriptor, location,
+    cataloguePageRows: 40, statementRanges: () => [], consoleStorage: () => ({ read: async () => null, write: async () => {} }) });
+  const instance = mount();
+  const neighbor = mount();
+  let page = instance.page(location);
+  const visible: unknown[] = [];
+  const subscribe = (selected: typeof page) => selected.subscribe(() => {
+    if (selected.get().status === 'ready') visible.push(selected.get().data?.rows[0]?.cells[0]);
+  });
+  let unsubscribe = subscribe(page);
+  const superseded = [] as Array<typeof page>;
+  const reads: Promise<void>[] = [];
+  try {
+    for (let sequence = 0; sequence <= supersessions; sequence++) {
+      reads.push(transition === 'Refresh' ? page.demand() : page.demand({ borrow: false }));
+      await vi.waitFor(() => expect(rows).toHaveLength(sequence + 1));
+      if (sequence === supersessions) break;
+      if (transition === 'Refresh') page.refresh();
+      else if (transition === 'Refresh then filter changes' && sequence === 0) instance.refresh(targetKey, relation);
+      else {
+        superseded.push(page);
+        unsubscribe();
+        const filter = transition === 'Refresh then filter changes' ? sequence : sequence + 1;
+        page = instance.page({ ...location, conditions: {
+          kind: 'comparison', column: 'id', operator: 'eq', value: { type: 'integer', value: String(filter) },
+        } });
+        unsubscribe = subscribe(page);
+      }
+    }
+    expect(readStructure).toHaveBeenCalledTimes(transition === 'Refresh then filter changes' ? 2 : 1);
+    expect([...cancelled]).toEqual(Array.from({ length: supersessions }, (_, index) => index));
+    releaseStructure();
+    rows.at(-1)!();
+    await reads.at(-1)!;
+    rows.slice(0, -1).forEach(settle => settle());
+    await Promise.all(reads);
+    expect(visible).toEqual([{ type: 'integer', value: String(supersessions) }]);
+    expect(superseded.every(previous => previous.get().data === undefined)).toBe(true);
+    instance.close();
+    await neighbor.relations(targetKey).demand();
+    expect(neighbor.relations(targetKey).get()).toMatchObject({ status: 'ready', data: { schemas: [{ name: 'public' }] } });
+    expect(dispose).not.toHaveBeenCalled();
+    expect(watchResource).toHaveBeenCalledTimes(1);
+  } finally {
+    releaseStructure();
+    rows.forEach(settle => settle());
+    unsubscribe();
+    instance.close();
+    neighbor.close();
+    await Promise.all(reads);
+    await fixture.dispose();
+  }
+  expect(dispose).toHaveBeenCalledTimes(1);
+});
+
 it.each(['snapshot', 'digest', 'legacy'] as const)('reuses watch bytes when supplied and refreshes both workbenches from producer revisions (%s)', async watch => {
   const directory = await mkdtemp(join(tmpdir(), 'dbw-host-demand-'));
   const path = join(directory, 'database.sqlite');
@@ -440,47 +549,81 @@ it.each([false, true])('protects staged changes through the host unsaved owner w
   }
 });
 
-it('attaches a one-time address only to its own one-time target, on the demand watch and on every operation', async () => {
-  const oneTime = { kind: 'connection', ownerAccountId: 'person', connectionId: mintOneTimeConnectionId() } as const;
-  const saved = { kind: 'connection', ownerAccountId: 'person', connectionId: 'saved' } as const;
-  const oneTimeConnection = { connectionString: 'postgresql://u:CANARY@h/d',
-    placement: { accountId: 'person', serverId: 'server', machineId: 'machine', installationId: 'installation' } };
+it('sends the one-time URI only on Connect and keeps the selected demand through Console and exact Review', async () => {
+  const target = { kind: 'connection', ownerAccountId: 'person', connectionId: mintOneTimeConnectionId() } as const;
+  const descriptor = { ...createDatabaseDescriptorV1Fixture(), target };
+  const credential = { connectionString: 'postgresql://u:CANARY@h/d', placement: descriptor.placement };
   const watched: unknown[] = [];
   const executed: unknown[] = [];
+  let connected = false;
+  const content = () => {
+    const payload = JSON.stringify(connected
+      ? { descriptor, ownWriteRevision: 0, relationRevisions: [] }
+      : { oneTimeConnectionPending: true });
+    return { digest: `sha256:${computeSha256HexDigest(payload)}`, contentType: 'application/json', bytes: new TextEncoder().encode(payload) };
+  };
   const fixture = await createHostFixture('one-time-operand', {
-    async executeAction({ input }) {
+    async readResource() { return content(); },
+    async watchResource() { return { digest: content().digest }; },
+    async setUnsavedChanges() {},
+    async executeAction({ input: operand }) {
+      const input = DatabaseOperationInputV1Schema.parse(operand);
       executed.push(input);
+      if (input.operation === 'describe') {
+        connected = true;
+        fixture.invalidateResource(DATABASE_CONNECTION_RESOURCE_ID_V1, content().digest);
+        return projectNativeJsonValueForTransport({ ok: true, operation: 'describe', descriptor });
+      }
       return { ok: true, operation: 'schemas.list', schemas: [], completeness: { complete: true } };
     },
   });
-  let held: typeof oneTimeConnection | undefined = oneTimeConnection;
-  const watchResource = vi.fn<PluginUiHostApi['watchResource']>(async (_resource, _listener, options) => {
+  const hostApi = fixture.context.hostApi;
+  const client = createHostWorkbenchClient({ ...hostApi, async watchResource(resource, listener, options) {
     watched.push(options?.input);
-    const target = (options?.input as { target: DatabaseDescriptorV1['target'] }).target;
-    const payload = JSON.stringify({ descriptor: { ...createDatabaseDescriptorV1Fixture(), target }, ownWriteRevision: 0, relationRevisions: [] });
-    const content = { digest: `sha256:${computeSha256HexDigest(payload)}`, contentType: 'application/json', bytes: new TextEncoder().encode(payload) };
-    return { subscriptionId: `watch-${watched.length}`, dispose() {}, admittedDigest: content.digest, initialSnapshot: content };
-  });
-  const client = createHostWorkbenchClient({ ...fixture.context.hostApi, watchResource },
-    { pageLocation: false, oneTimeConnection: () => held });
+    const handle = await hostApi.watchResource(resource, listener, options);
+    return { ...handle, initialSnapshot: content() };
+  } }, { pageLocation: false });
   const signal = new AbortController().signal;
-  const list = (target: DatabaseDescriptorV1['target']) => client.operation({ operation: 'schemas.list', target, page: { rows: 20 } }, signal);
+  const list = () => client.operation({ operation: 'schemas.list', target, page: { rows: 20 } }, signal);
+  const targetKey = workbenchTargetKey(target);
+  const relation = { schema: 'public', name: 'selected' };
+  const instance = createWorkbenchInstance({ client, scope: { kind: 'catalog' }, selectedTarget: descriptor,
+    location: { targetKey, relation, mode: 'data', sort: [], columns: ['id'], page: { rows: 20, offset: 0 }, fkTrail: [] },
+    cataloguePageRows: 20, statementRanges: databaseStatementRangesV1, consoleStorage: () => ({ read: async () => null, write: async () => {} }) });
   try {
-    await list(oneTime);
-    await list(saved);
-    // A closed page's hold is gone: nothing is attached and the daemon reports the connection ended.
-    held = undefined;
-    await list(oneTime);
-    expect(watched).toEqual([
-      { operation: 'describe', target: oneTime, oneTimeConnection },
-      { operation: 'describe', target: saved },
-    ]);
+    await expect(client.connectOnce(target, () => credential, signal)).resolves.toEqual(descriptor);
+    await expect(list()).resolves.toMatchObject({ ok: true });
+    const subscriptionId = (executed[0] as { subscriptionId: string }).subscriptionId;
+    const editor = instance.console(targetKey);
+    await editor.setText('UPDATE selected SET flag = 1');
+    editor.setMode('write');
+    const write = await editor.run().controller.prepare({ signal });
+    expect.soft(DatabaseOperationInputV1Schema.parse(write?.input)).toMatchObject({
+      operation: 'statement.run', target, mode: 'write', subscriptionId,
+    });
+    const change = { targetKey, relation, rowKey: 'row', label: 'Selected row', change: { kind: 'delete' as const,
+      key: [{ column: 'id', value: { type: 'integer' as const, value: '1' } }] } };
+    instance.drafts.stage(instance.draftKey(change), change);
+    const reviewed = instance.review([change]).input;
+    const apply = await instance.apply(relation).controller.prepare({ signal });
+    expect.soft(DatabaseOperationInputV1Schema.parse(apply?.input)).toMatchObject({
+      operation: 'edits.apply', target, subscriptionId, changes: [change.change],
+    });
+    expect(reviewed).toStrictEqual(apply?.input);
+    for (const payload of [write?.input, reviewed, apply?.input]) {
+      expect(payload).not.toHaveProperty('oneTimeConnection');
+      expect(JSON.stringify(payload)).not.toContain('CANARY');
+    }
+    client.releaseReadDemand?.(target);
+    connected = false;
+    await expect(list()).rejects.toMatchObject({ code: 'database_target_unavailable' });
+    expect(watched).toEqual([{ operation: 'describe', target }, { operation: 'describe', target }]);
     expect(executed).toEqual([
-      expect.objectContaining({ target: oneTime, oneTimeConnection, subscriptionId: 'watch-1' }),
-      expect.not.objectContaining({ oneTimeConnection: expect.anything() }),
-      expect.not.objectContaining({ oneTimeConnection: expect.anything() }),
+      { operation: 'describe', target, subscriptionId: expect.any(String), oneTimeConnection: credential },
+      { operation: 'schemas.list', target, page: { rows: 20 }, subscriptionId: (executed[0] as { subscriptionId: string }).subscriptionId },
     ]);
   } finally {
+    instance.close();
     client.dispose();
     await fixture.dispose();
   }

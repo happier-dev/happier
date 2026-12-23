@@ -48,12 +48,21 @@ import { classifyServerEndpointError } from '@/api/client/classifyServerEndpoint
 import { readSessionMetadataMutationFailureCodeV1, type SessionMetadataMutationFailureCodeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { readSessionStopConfirmationFailure } from '@happier-dev/protocol/actions/executor/session/stopConfirmation';
 
 type RequestSessionStopResult = (
   | (Readonly<{ ok: true }> & SessionStopCommandResult)
   | Readonly<{ ok: false; code: 'session_not_found' | 'session_id_ambiguous' | 'session_lookup_timeout' | 'unsupported'; candidates?: string[] }>
   | (ActionExecuteFailure & Readonly<{ code: string; candidates?: string[] }>)
 ) & Pick<SessionStopCommandResult, 'holdRecorded' | 'holdFailure'>;
+
+export function projectSessionStopActionCommandResult(sessionId: string, stop: unknown): RequestSessionStopResult {
+  const failure = readActionFailureEnvelope(stop)
+    ?? (isRecord(stop) && stop.ok === false ? readSessionStopConfirmationFailure(sessionId, stop) : null);
+  if (failure) return { ...failure, code: failure.errorCode };
+  return { ok: true, ...SessionStopResultSchema.parse(stop) };
+}
 
 const MACHINE_STOP_NOT_SENT = Symbol('machineStopNotSent');
 type OwningMachineStopRefusal = ActionExecuteFailure & { [MACHINE_STOP_NOT_SENT]?: true };

@@ -8,6 +8,7 @@ import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Sc
   type SharedSavedSecretCreateInputV1, type SavedSecretCatalogReferenceCensusV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { listSavedSecretReferenceCatalogRefsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import type { Fastify } from '@/app/api/types';
+import { createAccountScopedHttpEntityTagOnSend } from '@/app/api/utils/httpEntityTagOnSend';
 import { asServerProtocolZod } from '@/app/api/utils/protocolComposableZodAdapter';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
@@ -99,11 +100,13 @@ async function promoteRemoteHostPacketInTx(tx: Tx, input: Readonly<{
   });
 }
 
+const remoteHostsEntityTagOnSend = createAccountScopedHttpEntityTagOnSend('remote-hosts:v1');
+
 /** Catalog packets use authenticated identity, not public KV or caller-supplied Accounts. */
 export function registerRemoteHostCatalogRoutes(app: Fastify): void {
   const config = { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'account.settings') };
-  app.get(REMOTE_HOST_ROWS_ROUTE_V1, { preHandler: app.authenticate, config,
-    schema: { response: { 200: asServerProtocolZod(RemoteHostCatalogRowReadResponseV1Schema) } },
+  app.get(REMOTE_HOST_ROWS_ROUTE_V1, { preHandler: app.authenticate, onSend: remoteHostsEntityTagOnSend, config,
+    schema: { response: { 200: asServerProtocolZod(RemoteHostCatalogRowReadResponseV1Schema), 304: z.undefined() } },
   }, async (request, reply) => reply.send(await inReadSnapshot(tx => readRemoteHostCatalogRowInTx(tx, { accountId: request.userId }), { singleStatementRead: true })));
   app.post(REMOTE_HOST_ROWS_ROUTE_V1, { preHandler: [app.authenticate, async (request, reply) => {
     if (request.body.savedSecretResources?.length) return requirePresentUser(request, reply);

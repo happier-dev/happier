@@ -53,6 +53,10 @@ describe('plugin translation Resource demand', () => {
         expect(resolvePluginProjectedActionPresentation({ pluginId, projection, locale: 'fr',
             presentation: { title: '  Authored literal  ' },
         }).title).toBe('Authored literal');
+        // A literal description tells an agent how to call the Action; a person sees only a line declared for translation.
+        expect(resolvePluginProjectedActionPresentation({ pluginId, projection, locale: 'fr', localize: resolve,
+            presentation: { title: label, description: 'Reads one bounded window. Pass the row entryRef.' },
+        }).description).toBeNull();
     });
 
     it('publishes only changed copy across unavailable retries and recovery at 100-plugin scale', async () => {

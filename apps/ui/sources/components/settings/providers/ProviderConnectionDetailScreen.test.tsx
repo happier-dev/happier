@@ -207,24 +207,25 @@ function connection(overrides: Record<string, unknown> = {}) {
 }
 
 /** Opens a purpose chooser's menu and chooses its one Refresh through the menu's own select contract. */
-async function refreshPurposeTargets(screen: Awaited<ReturnType<typeof renderScreen>>, chooserTestID: string): Promise<void> {
+async function refreshPurposeTargets(
+    screen: Awaited<ReturnType<typeof renderScreen>>,
+    chooserTestID: string,
+    assertRefreshed?: () => void,
+): Promise<void> {
     const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
-    // The open popover's placement listens to the browser window, which this web-mode unit test lacks.
-    const hadWindow = 'window' in globalThis;
-    if (!hadWindow) Object.assign(globalThis, { window: { addEventListener: () => {}, removeEventListener: () => {} } });
     const menu = () => screen.findAllByType(DropdownMenu).find((node) => node.props.testID === `${chooserTestID}:menu` && node.props.open === true);
-    try {
+    const reloadItem = () => (menu()?.props.items as ReadonlyArray<{ id: string; loading?: boolean; testID?: string }> | undefined)
+        ?.find((item) => item.testID === `${chooserTestID}:reload`);
+    await withPopoverWebGlobals(async () => {
         await pressAndFlush(screen.findAllByType(Item).find((item) => item.props.testID === chooserTestID));
-        await waitForHomeGovernance(() => expect(menu()).toBeDefined());
-        const reload = (menu()!.props.items as ReadonlyArray<{ id: string; testID?: string }>)
-            .find((item) => item.testID === `${chooserTestID}:reload`);
-        expect(reload).toBeDefined();
-        await act(async () => { menu()!.props.onSelect(reload!.id); });
-        await flushHookEffects();
+        await waitForHomeGovernance(() => expect(reloadItem()).toBeDefined());
+        await act(async () => { menu()!.props.onSelect(reloadItem()!.id); });
+        await waitForHomeGovernance(() => {
+            expect(reloadItem()?.loading).toBe(false);
+            assertRefreshed?.();
+        });
         await act(async () => { menu()?.props.onOpenChange(false); });
-    } finally {
-        if (!hadWindow) delete (globalThis as { window?: unknown }).window;
-    }
+    });
 }
 
 type RenderedScreen = Awaited<ReturnType<typeof renderScreen>>;
@@ -278,7 +279,8 @@ const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDet
 
 /** Populate the genuine Account HTTP leaf for tests that write saved configuration. */
 function installDetailCatalog(input: { serverId?: string; saved?: ReturnType<typeof ProviderConnectionV1Schema.parse>;
-    catalogSource?: 'manual' | 'probe'; accountApiKeyRef?: string } = {}) {
+    catalogSource?: 'manual' | 'probe'; accountApiKeyRef?: string;
+    siblingId?: string; writeReceipt?: PromiseLike<void> } = {}) {
     const view = state.connection!;
     const saved = input.saved ?? ProviderConnectionV1Schema.parse({ v: 1,
         id: view.connectionId, source: { kind: 'custom', template: buildCustomProviderTemplate({
@@ -288,9 +290,17 @@ function installDetailCatalog(input: { serverId?: string; saved?: ReturnType<typ
         revision: view.revision, createdAt: 1, updatedAt: 1 });
     state.connection = { ...view, role: saved.role, displayNameMode: saved.displayNameMode,
         contributionKey: saved.source.kind === 'contribution' ? saved.source.contributionKey : null };
+    const connections = input.siblingId
+        ? [saved, { ...saved, id: input.siblingId, displayName: 'Sibling' }]
+        : [saved];
     return installProviderConnectionsCatalogHttpBoundary({ home: account.home,
         serverId: input.serverId ?? account.serverId,
-        catalog: ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved],
+        ...(input.writeReceipt ? { reply: mutation => {
+            if (mutation.expectedRevision === 'absent') throw new Error('Expected to update the existing catalog');
+            const revision = mutation.expectedRevision + 1;
+            return { respondAfter: input.writeReceipt, body: { status: 'updated', revision, cursor: revision } };
+        } } : {}),
+        catalog: ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections,
             ...(input.accountApiKeyRef ? { secretBindingsByConnectionId: { [saved.id]: { account: { apiKey: input.accountApiKeyRef } } } } : {}),
         }) });
 }
@@ -1776,6 +1786,32 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(findTestRow(screen)).toBeDefined();
     });
 
+    it('tests a saved external Provider through Account execution with no Machine', async () => {
+        await account.publishMachines(account.serverId, []);
+        await account.selectMachine(account.serverId, null);
+        state.connection = connection({ probeCapability: 'catalog' });
+        const catalog = installDetailCatalog({ catalogSource: 'probe' });
+        await enableDetailAccountConnection(catalog);
+        const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+        const requestedPaths: string[] = [];
+        const removeFetchOverlay = pushRuntimeFetchOverlay(next => async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.origin !== 'https://acme.test') return next(input, init);
+            requestedPaths.push(url.pathname);
+            return Response.json({ object: 'list', data: [{ id: 'fixture-external-model' }] });
+        });
+        try {
+            const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
+            expect(findTestRow(screen)).toBeDefined();
+            await pressAndFlush(findTestRow(screen));
+            await waitForHomeGovernance(() => {
+                expect(findTestRow(screen)?.props.subtitle).toContain('settingsProviders.detail.testSucceeded');
+            });
+            expect(requestedPaths).toEqual(['/v1/models']);
+            expect(probeProviderConnection).not.toHaveBeenCalled();
+        } finally { removeFetchOverlay(); }
+    });
+
     it('labels only an externally sourced Provider connection as experimental', async () => {
         state.connection = connection({ provenance: 'external' });
         const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
@@ -2497,6 +2533,33 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(run).not.toHaveBeenCalled();
         expect(accountCatalogWrites()).toEqual([expect.objectContaining({ serverId: account.serverId })]);
         expect(account.home.artifacts(account.serverId).list()).toEqual([]);
+    });
+
+    it('leaves the selected sibling open when a committed deletion receipt arrives', async () => {
+        await account.restore({ accountId: 'delete-receipt-account', serverIdentityId: 'srv_provider_detail', machines });
+        await account.home.requireUiApproval(account.serverId, 'providers.connections.delete');
+        const receipt = createDeferred<void>();
+        const stored = installDetailCatalog({ siblingId: 'pc_b', writeReceipt: receipt.promise });
+        await account.home.selectHomes([account.serverId]);
+        await account.selectMachine(account.serverId, 'machine-a');
+
+        await withPopoverWebGlobals(async () => {
+            window.location.pathname = '/settings/providers/pc_a';
+            const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
+            await waitForHomeGovernance(() => expect(findMenuAction(screen, 'delete')).toBeDefined());
+            await pressAndFlush(findMenuAction(screen, 'delete'));
+            await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
+            expect(stored.catalog.connections.map(connection => connection.id)).toEqual(['pc_b']);
+            expect(findMenuAction(screen, 'delete')?.props.disabled).toBe(true);
+
+            window.location.pathname = '/settings/providers/pc_b';
+            await act(async () => { receipt.resolve(); await flushHookEffects(); });
+            await waitForHomeGovernance(() => expect(findMenuAction(screen, 'delete')?.props.disabled).not.toBe(true));
+
+            expect(router.replace).not.toHaveBeenCalled();
+            expect(stored.writes).toBe(1);
+            expect(stored.catalog.connections.map(connection => connection.id)).toEqual(['pc_b']);
+        });
     });
 
     it('keeps native confirmation on its captured Account catalog when machine selection moves', async () => {
@@ -3430,9 +3493,9 @@ describe('ProviderConnectionDetailScreen', () => {
         const profileReads = () => account.home.requests.filter(request => request.serverId === account.serverId
             && request.path.split('?')[0] === '/v1/account/profile').length;
         const before = profileReads();
-        await refreshPurposeTargets(screen, 'provider-connection-managed-purpose-chooser:telemetry');
-
-        await waitForHomeGovernance(() => expect(profileReads()).toBeGreaterThan(before));
+        await refreshPurposeTargets(screen, 'provider-connection-managed-purpose-chooser:telemetry', () => {
+            expect(profileReads()).toBeGreaterThan(before);
+        });
     });
 
     it('requires a structured target for required purposes and cancellation performs no write', async () => {
@@ -4089,6 +4152,9 @@ describe('ProviderConnectionDetailScreen', () => {
                 source.billingCredential ? { ...source, billingCredential: { ...source.billingCredential, slotId: billingSlotId } } : source) } });
             return installDetailCatalog({ saved: ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_a',
                 source: { kind: 'contribution', contributionKey: OPENROUTER },
+                // These cases exercise Machine demand and responses. A loopback endpoint
+                // is reachable only through the Machine that owns the connection.
+                endpointOverrides: [{ endpointTemplateId: 'openrouter-openai-chat', baseUrl: 'http://127.0.0.1:8080/api/v1' }],
                 role: 'default', displayName: 'OpenRouter', displayNameMode: 'automatic', revision: 0, createdAt: 1, updatedAt: 1 }), accountApiKeyRef });
         }
         const usageRequests = () => providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH);

@@ -9,6 +9,8 @@ export type SavedProfileObservation = Readonly<{
   homeConnectionDescriptor?: unknown;
   homeConnectionDescriptorAuthority?: unknown;
   tailscaleServe?: Readonly<{ localUrl: string; publicUrl: string }>;
+  /** Home that accepted this sign-in over plain http without publishing a descriptor. A descriptor supersedes it. */
+  homeServerIdentityId?: string;
 }>;
 
 export type SavedProfileObservations = Readonly<Record<string, SavedProfileObservation>>;
@@ -41,7 +43,10 @@ export function readSavedProfileObservations(settingsFile: string): SavedProfile
           && 'localUrl' in route && typeof route.localUrl === 'string'
           && 'publicUrl' in route && typeof route.publicUrl === 'string'
           ? { localUrl: route.localUrl, publicUrl: route.publicUrl } : undefined;
-        return [[id, { ...readLegacyProfileObservation(value), ...(tailscaleServe ? { tailscaleServe } : {}) }]];
+        const homeServerIdentityId = 'homeServerIdentityId' in value && typeof value.homeServerIdentityId === 'string'
+          ? value.homeServerIdentityId.trim() : '';
+        return [[id, { ...readLegacyProfileObservation(value), ...(tailscaleServe ? { tailscaleServe } : {}),
+          ...(homeServerIdentityId ? { homeServerIdentityId } : {}) }]];
       }
       const lastUsedAt = readLastUsedAt(value);
       return lastUsedAt === undefined ? [] : [[id, { lastUsedAt }]];
@@ -76,7 +81,7 @@ export function projectServerProfileObservation(
   profile: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
   if (!observation) return profile;
-  const { lastUsedAt, tailscaleServe, ...descriptor } = observation;
+  const { lastUsedAt, tailscaleServe, homeServerIdentityId: _homeServerIdentityId, ...descriptor } = observation;
   const inferred = tailscaleServe && !profile.publicServerUrl && !descriptor.homeConnectionDescriptor
     && !profile.homeConnectionDescriptor && tailscaleServe.localUrl === profile.serverUrl
     ? tailscaleServe.publicUrl : undefined;

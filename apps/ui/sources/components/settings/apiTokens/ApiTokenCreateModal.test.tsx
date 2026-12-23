@@ -139,6 +139,8 @@ function createController(state: ApiTokenSettingsState): ApiTokenSettingsControl
         getState: () => state,
         subscribe: () => () => {},
         refresh: async () => {},
+        refreshAfterChange: async () => false,
+        adoptUpdatedTokens: async () => false,
         refreshEncryptionAvailability: async () => {},
         setCreateDraft: () => {},
         resetCreateDraft: () => {},

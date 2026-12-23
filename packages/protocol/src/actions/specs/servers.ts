@@ -34,6 +34,7 @@ function createServerDiscoveryActionSpecs() {
       rpc: false,
       },
     inputHints: {
+      description: 'List servers configured in the client.',
       title: 'List servers',
       fields: [{ path: 'limit', title: 'Limit', widget: 'text' }],
     },

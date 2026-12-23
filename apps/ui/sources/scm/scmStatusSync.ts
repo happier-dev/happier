@@ -60,6 +60,10 @@ import { subscribeMachineUpdates } from '@/sync/store/domains/machines';
 import { resolveSessionScmScopeFromState } from '@/sync/store/domains/managedSessionScmScope';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
+export const SCM_SESSION_REFRESH_INTERVAL_MS = 300_000;
+export const SCM_VISIBLE_FILES_REFRESH_INTERVAL_MS = 10_000;
+export const SCM_VISIBLE_FILES_REFRESH_MAX_INTERVAL_MS = 60_000;
+
 const DEFAULT_SCM_AUTO_REFRESH_PROJECT_MIN_INTERVAL_MS = 30_000;
 const MAX_SCM_AUTO_REFRESH_PROJECT_MIN_INTERVAL_MS = 300_000;
 

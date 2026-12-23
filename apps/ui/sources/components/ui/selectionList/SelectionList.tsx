@@ -76,6 +76,7 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { HAPPIER_PAGE_METRICS, isHappierFocusVisible, isHappierPageRowNarrow } from '@happier-dev/plugin-ui/presentation';
 import { usePageContentBackgroundColor } from '@/components/ui/lists/usePageContentBackgroundColor';
 import { SelectionListFilterChips } from './SelectionListFilterChips';
+import { SelectionListPageTextEdgeContext } from './SelectionListPageTextEdgeContext';
 import { SelectionListDetailPaneContext } from './SelectionListDetailPaneContext';
 import { renderSelectionListAccessory } from './renderSelectionListAccessory';
 import { useContainingGlassSurfaceGroup } from '@/components/ui/glass/GlassSurface';
@@ -458,8 +459,10 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         stack.popStep();
     }, [commandScope, runUiCommand, stack.popStep]);
     const closeUiList = React.useCallback(() => {
-        if (commandScope) { runUiCommand('close', undefined, () => props.onRequestClose()); return; }
-        props.onRequestClose();
+        const close = props.onRequestClose;
+        if (!close) return;
+        if (commandScope) { runUiCommand('close', undefined, () => close()); return; }
+        close();
     }, [commandScope, props.onRequestClose, runUiCommand]);
 
     const currentStep = stack.currentStep;
@@ -898,7 +901,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             // Prop-level value-mode consumers (e.g. the path picker) keep their
             // own close semantics and are unaffected.
             stepCommitInputValue(inputValue);
-            props.onRequestClose();
+            props.onRequestClose?.();
             return;
         }
         props.onCommitInputValue?.(inputValue);
@@ -1136,7 +1139,8 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                 } }] : []),
             ...(stack.canPop ? [{ key: 'back', title: currentStep.backLabel ?? props.rootStep.title ?? t('common.back'),
                 description: `${commandScope}.back`, invoke: stack.popStep }] : []),
-            { key: 'close', title: t('common.close'), description: `${commandScope}.close`, invoke: (_input, context) => { props.onRequestClose(context); } },
+            ...(props.onRequestClose ? [{ key: 'close', title: t('common.close'), description: `${commandScope}.close`,
+                invoke: (_input, context) => { props.onRequestClose?.(context); } } satisfies CurrentUiContextLocalCommand] : []),
         ];
     }, [commandScope, currentStep, handleActivate, props.currentUiContextPresentationOptionIds, props.listAccessibilityLabel, props.onRequestClose, props.rootStep.title, props.rootStep.inputPlaceholder, renderPlan, setInputValue, showSearchHeader, stack.canPop, stack.popStep]);
 
@@ -1227,10 +1231,12 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             const fits = event.nativeEvent.layout.width >= detailPaneMinWidth;
             setDetailPaneFits((current) => (current === fits ? current : fits));
         }
-        if (columns !== undefined) {
-            const measuredWidth = event.nativeEvent.layout.width;
-            if (Number.isFinite(measuredWidth) && measuredWidth > 0) {
-                measuredContainerWidthRef.current = measuredWidth;
+        // The width is remembered even before columns apply: a tile section that arrives later (a Session list
+        // loading after the sheet opened) resolves its columns from it, since the frame's size need not change again.
+        const measuredWidth = event.nativeEvent.layout.width;
+        if (Number.isFinite(measuredWidth) && measuredWidth > 0) {
+            measuredContainerWidthRef.current = measuredWidth;
+            if (columns !== undefined) {
                 const nextColumnCount = resolveColumnCountForWidth(measuredWidth);
                 setColumnCount((current) => (current === nextColumnCount ? current : nextColumnCount));
             }
@@ -1312,13 +1318,15 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             Math.abs(current[slot] - height) <= 1 ? current : { ...current, [slot]: height }
         ));
     }, []);
-    const bodySlotsHeight = (props.bodyHeader != null ? bodySlotHeights.header : 0)
+    const seatInputInBody = props.inputPlacement === 'body';
+    const hasScrollingSearch = seatInputInBody && showSearchHeader;
+    const bodySlotsHeight = (props.bodyHeader != null || hasScrollingSearch ? bodySlotHeights.header : 0)
         + (props.bodyFooter != null ? bodySlotHeights.footer : 0);
     const measuredPopoverHeight = useSelectionListMeasuredPopoverHeight({
         enabled: measureNativeHeight,
         maxHeight: props.maxHeight,
         bodyExtraHeight: bodySlotsHeight,
-        headerExpected: showSearchHeader,
+        headerExpected: showSearchHeader && !seatInputInBody,
         footerExpected: keyboardHintsEnabled || props.footerAction != null || props.pinnedRow != null,
         shrinkDelayMs: STABILIZED_HEIGHT_SHRINK_DELAY_MS,
     });
@@ -1618,7 +1626,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         <View
             testID={selectionListTestId(resolvedTestId, 'headerFrame')}
             collapsable={false}
-            onLayout={measureNativeHeight ? measuredPopoverHeight.onHeaderLayout : undefined}
+            onLayout={measureNativeHeight && !seatInputInBody ? measuredPopoverHeight.onHeaderLayout : undefined}
             style={searchRegionDivided ? styles.searchRegionDivider : seatInputAsField
                 ? [styles.fieldZone, sectionGrid.listTiles && styles.fieldZoneOnTiles] : undefined}
         >
@@ -1680,6 +1688,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                 <SelectionListFilterChips
                     filters={filtersInNarrowRow}
                     placement="row"
+                    edge={seatInputInBody ? 'text' : undefined}
                     testID={selectionListTestId(resolvedTestId, 'filters-row')}
                 />
             ) : null}
@@ -1718,8 +1727,9 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             optionPresentation={props.optionPresentation}
             selectionMark={rowSelectionMark}
             a11yPattern={popupA11yPattern}
-            bodyHeader={props.bodyHeader}
+            bodyHeader={hasScrollingSearch ? <>{props.bodyHeader}{searchHeaderZone}</> : props.bodyHeader}
             bodyFooter={props.bodyFooter}
+            pageColumn={seatInputInBody}
             onBodySlotLayout={handleBodySlotLayout}
         />
     );
@@ -1801,6 +1811,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             foregroundOverlay={props.currentUiContextForegroundOverlay} invokeRef={commandInvokeRef} /> : null}
         <ListPresentationProvider value="grouped">
         <SelectionListRosterContext.Provider value={props.roster === true}>
+        <SelectionListPageTextEdgeContext.Provider value={seatInputInBody}>
         <SelectionListInputAttentionContext.Provider value={requestInputAttention}>
         <SelectionListPointerFocusContext.Provider value={focusOptionFromPointer}>
         <SelectionListExplicitRowFocusContext.Provider value={focus.hasExplicitRowFocus || searchCursorStepId === currentStep.id || cursorShownAtRest}>
@@ -1835,7 +1846,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                 transitionKey={statusAnnouncement?.transitionKey ?? 'idle'}
                 statusTestID={selectionListTestId(resolvedTestId, 'status')}
             />
-            {seatInputAtBottom ? null : searchHeaderZone}
+            {seatInputAtBottom || seatInputInBody ? null : searchHeaderZone}
             {detailPaneActive ? (
                 <View style={styles.contentWithDetail}>
                     <View style={styles.contentBesideDetail}>{contentZone}</View>
@@ -1856,6 +1867,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         </SelectionListExplicitRowFocusContext.Provider>
         </SelectionListPointerFocusContext.Provider>
         </SelectionListInputAttentionContext.Provider>
+        </SelectionListPageTextEdgeContext.Provider>
         </SelectionListRosterContext.Provider>
         </ListPresentationProvider>
         </SelectionListActivationCommandContext.Provider>

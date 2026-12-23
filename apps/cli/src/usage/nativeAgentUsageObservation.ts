@@ -2,12 +2,7 @@ import type { AgentUsageObservedPayloadV1 } from '@happier-dev/protocol/runtime/
 import type { UsageAccountingMetadata } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { UsageObservation } from './usageObservation';
 
-export function isNativeContextOnlyUsageObservation(
-    event: AgentUsageObservedPayloadV1,
-): event is AgentUsageObservedPayloadV1 & Required<Pick<AgentUsageObservedPayloadV1, 'context'>> {
-    return event.scope === 'session_cumulative' && event.context?.source === 'provider_live'
-        && !event.tokens && !event.cost && !event.accounting && !event.promptCache;
-}
+export { isNativeContextOnlyUsageObservation } from '@happier-dev/agent-session-host/runtimeUsageObservation';
 
 export function toNativeAgentUsageObservation(
     event: AgentUsageObservedPayloadV1,

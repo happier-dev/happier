@@ -12,7 +12,6 @@ import { createClaudeAgentRuntime } from './nativeRuntime.js';
 import { getClaudeProjectPath } from '../surfaces/sessions/handoff/path.js';
 
 const parentId = 'claude-parent';
-const childId = 'claude-child';
 const cwd = '/tmp/claude-fork-project';
 const forkRequest = {
   kind: 'fork', sessionId: 'happier-child', cwd,
@@ -94,73 +93,89 @@ function collect(runtime: AgentSessionRuntime) {
   return events;
 }
 
+/** A Claude transcript as the vendor writes it: alternating user/assistant rows chained by `parentUuid`. */
+function transcriptBytes(sessionId: string, cwd: string, texts: readonly string[]): string {
+  let parentUuid: string | null = null;
+  return texts.map((text, index) => {
+    const uuid = randomUUID();
+    const row = { type: index % 2 === 0 ? 'user' : 'assistant', uuid, parentUuid, isSidechain: false, sessionId, cwd,
+      timestamp: '2026-12-19T12:00:00.000Z',
+      message: index % 2 === 0 ? { role: 'user', content: text } : { role: 'assistant', content: [{ type: 'text', text }] } };
+    parentUuid = uuid;
+    return JSON.stringify(row);
+  }).join('\n') + '\n';
+}
+
 describe('Claude native conversation fork', () => {
-  it('forks a busy parent, publishes the child on init, and resumes it after a process exit', async () => {
+  it('forks a busy parent at its latest point into its own conversation before the child sends a prompt', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-claude-latest-fork-'));
+    const project = join(directory, 'project');
+    const configDir = join(directory, 'profile');
+    const sourceId = randomUUID();
+    const transcript = join(getClaudeProjectPath(project, configDir), `${sourceId}.jsonl`);
+    const parentBytes = transcriptBytes(sourceId, project, ['Keep my first question', 'Keep the first answer',
+      'Keep my latest question', 'Keep the latest answer']);
+    const launchEnvironment = { values: { CLAUDE_CONFIG_DIR: configDir }, unset: [] };
     const fixture = createFixture();
-    const parent = await fixture.open({ kind: 'resume', sessionId: 'happier-parent', cwd, providerSessionId: parentId });
-    const parentEvents = collect(parent);
-    const child = await fixture.open(forkRequest);
-    const childEvents = collect(child);
+    let parent: AgentSessionRuntime | undefined;
+    let child: AgentSessionRuntime | undefined;
     try {
+      await mkdir(project);
+      await mkdir(dirname(transcript), { recursive: true });
+      await writeFile(transcript, parentBytes);
+      parent = await fixture.open({ kind: 'resume', sessionId: 'happier-parent', cwd: project, providerSessionId: sourceId,
+        launchEnvironment });
+      const parentEvents = collect(parent);
       await expect(send(parent, 'parent-turn', 'Continue the main task')).resolves.toMatchObject({ status: 'admitted' });
-      await fixture.processes[0]!.emit(init(parentId));
+      await fixture.processes[0]!.emit(init(sourceId));
+
+      child = await fixture.open({ ...forkRequest, cwd: project, launchEnvironment,
+        source: { ...forkRequest.source, cwd: project, providerSessionId: sourceId } });
+      const childEvents = collect(child);
+      const identity = childEvents.find(event => event.kind === 'provider-session-id');
+      expect(identity, 'the child publishes its own Claude identity at open').toBeDefined();
+      if (!identity) throw new Error('Claude child provider identity was not published at open.');
+      expect(identity.providerSessionId).not.toBe(sourceId);
+      const childBytes = await readFile(join(dirname(transcript), `${identity.providerSessionId}.jsonl`), 'utf8');
+      for (const text of ['Keep my first question', 'Keep the first answer', 'Keep my latest question', 'Keep the latest answer']) {
+        expect(childBytes).toContain(text);
+      }
+      expect(await readFile(transcript, 'utf8')).toBe(parentBytes);
+      expect(fixture.launches).toHaveLength(1);
+
       await expect(send(child, 'child-turn', 'Ask a side question')).resolves.toMatchObject({ status: 'admitted' });
-      expect(fixture.launches[1]).toEqual(expect.arrayContaining(['--resume', parentId, '--fork-session']));
-      expect(childEvents.some(event => event.kind === 'provider-session-id')).toBe(false);
-      await fixture.processes[1]!.emit(init(childId));
-      await expect.poll(() => childEvents).toContainEqual(expect.objectContaining({ kind: 'provider-session-id', providerSessionId: childId }));
-      await fixture.emitSessionHook(parentId, { hook_event_name: 'SessionStart', source: 'resume' });
-      await fixture.processes[1]!.emit(result(childId));
+      expect(fixture.launches[1]).toEqual(expect.arrayContaining(['--resume', identity.providerSessionId]));
+      expect(fixture.launches[1]).not.toContain('--fork-session');
+      expect(fixture.launches[1]).not.toContain(sourceId);
+      expect(fixture.processes[0]!.written).not.toContainEqual(expect.objectContaining({ message: { role: 'user', content: 'Ask a side question' } }));
+      await fixture.processes[1]!.emit(init(identity.providerSessionId));
+      await fixture.processes[1]!.emit(result(identity.providerSessionId));
       await expect.poll(() => childEvents).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'child-turn' }));
       expect(parentEvents.some(event => event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled')).toBe(false);
-      expect(fixture.processes[0]!.written).not.toContainEqual(expect.objectContaining({ message: { role: 'user', content: 'Ask a side question' } }));
-      await fixture.processes[1]!.exitWith({ exitCode: 0, signal: null });
-      await expect(send(child, 'follow-up', 'Follow up in the child')).resolves.toMatchObject({ status: 'admitted' });
-      expect(fixture.launches[2]).toEqual(expect.arrayContaining(['--resume', childId]));
-      expect(fixture.launches[2]).not.toContain('--fork-session');
-      expect(fixture.launches[2]).not.toContain(parentId);
-      expect(childEvents.filter(event => event.kind === 'provider-session-id'))
-        .toEqual([expect.objectContaining({ providerSessionId: childId })]);
-      await fixture.processes[0]!.emit(result(parentId));
+      await fixture.processes[0]!.emit(result(sourceId));
       await expect.poll(() => parentEvents).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'parent-turn' }));
+      expect(childEvents.filter(event => event.kind === 'provider-session-id'))
+        .toEqual([expect.objectContaining({ providerSessionId: identity.providerSessionId })]);
     } finally {
-      await child.dispose();
-      await parent.dispose();
+      await child?.dispose();
+      await parent?.dispose();
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
-  it.each(['stop', 'error result', 'parent init'] as const)('does not adopt or publish the source after %s before child init', async scenario => {
+  it('refuses a latest fork whose parent conversation Claude cannot find before spawning Claude', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-claude-missing-fork-'));
+    const launchEnvironment = { values: { CLAUDE_CONFIG_DIR: join(directory, 'profile') }, unset: [] };
     const fixture = createFixture();
-    const child = await fixture.open(forkRequest);
-    const events = collect(child);
     try {
-      await expect(send(child, 'child-turn', 'Ask a side question')).resolves.toMatchObject({ status: 'admitted' });
-      expect(fixture.launches[0]).toContain('--fork-session');
-      const process = fixture.processes[0]!;
-      await fixture.emitSessionHook(parentId, { hook_event_name: 'SessionStart', source: 'resume' });
-      if (scenario === 'stop') {
-        await expect(child.cancel({ turnId: 'child-turn' })).resolves.toMatchObject({ status: 'requested' });
-        await process.emit(result(parentId));
-      } else {
-        await process.emit(scenario === 'parent init' ? init(parentId) : result(parentId, false));
-        await expect.poll(() => events).toContainEqual(expect.objectContaining({ kind: 'turn-failed', turnId: 'child-turn' }));
-      }
-      await child.dispose();
-      expect(events.some(event => event.kind === 'provider-session-id')).toBe(false);
-    } finally { await child.dispose(); }
-  });
-
-  it('rejects a successful result for a different conversation from the fork init', async () => {
-    const fixture = createFixture();
-    const child = await fixture.open(forkRequest);
-    const events = collect(child);
-    try {
-      await expect(send(child, 'child-turn', 'Ask a side question')).resolves.toMatchObject({ status: 'admitted' });
-      await fixture.processes[0]!.emit(init(childId));
-      await fixture.processes[0]!.emit(result('unrelated-session'));
-      await expect.poll(() => events).toContainEqual(expect.objectContaining({ kind: 'turn-failed', turnId: 'child-turn' }));
+      await expect(fixture.open({ ...forkRequest, launchEnvironment,
+        source: { ...forkRequest.source, providerSessionId: randomUUID() } }))
+        .rejects.toMatchObject({ code: 'agent_session_fork_unavailable' });
+      await expect(fixture.open({ ...forkRequest, launchEnvironment }))
+        .rejects.toMatchObject({ code: 'agent_session_fork_unavailable' });
+      expect(fixture.launches).toEqual([]);
     } finally {
-      await child.dispose();
+      await rm(directory, { recursive: true, force: true });
     }
   });
 

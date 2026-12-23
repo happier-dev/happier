@@ -9,9 +9,9 @@ import { areWorkspaceSyncRelationshipDefinitionsEqual, areWorkspaceSyncWorkerCop
 import type { WorkspaceContentPolicyV1, WorkspaceRefV1, WorkspaceSyncPersistentModeV1, WorkspaceSyncRelationshipV1, WorkspaceSyncStatusV1, HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol';
 import type { WorkspaceSyncCommittedCopyTargetV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
 
-import { materializeWorkspaceRefForMachineRoot, materializeWorkspaceRefForManagedRoot, resolveWorkspaceRefById, resolveWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
-import { isManagedWorkspaceRefV2, type WorkspaceAddressV2, type ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { resolveWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { resolveWorkspaceRefById, resolveWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { materializeWorkspaceSyncEndpointsV1, type WorkspaceSyncEndpointSelectionV1 } from '@happier-dev/protocol/workspaces/workspaceRefMaterializationV1';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import type { ProjectAccountSnapshotMutation, ProjectAccountSnapshotMutationResult } from '@/workspaces/projectAccountRows';
 import type { ProjectWorkerDependency } from '@/workspaces/execution/projectWorkerAdmission';
@@ -23,19 +23,7 @@ import type { WorkspaceSyncRelationshipCreateRpcRequestV1, WorkspaceSyncRelation
 
 export type { ProjectAccountSnapshotMutation } from '@/workspaces/projectAccountRows';
 
-export type MaterializeWorkspaceSyncEndpointsInput = Readonly<{
-  /** Host-derived Account Home scope; never accepted as a user-entered identity. */
-  serverId: string;
-  sourceMachineId: string;
-  sourceRootPath: string;
-  targetRootPath: string;
-  sourceWorkspaceRefId?: string;
-  sourceAddress?: WorkspaceAddressV2;
-  targetWorkspaceRefId?: string;
-  purpose?: 'worker_clean_copy' | 'project_files' | 'project_files_copy_once';
-  signal?: AbortSignal;
-}> & (Readonly<{ targetMachineId: string; targetManaged?: never }>
-  | Readonly<{ targetMachineId?: never; targetManaged: Pick<ManagedWorkspaceRefV2, 'managedId' | 'controller'> }>);
+export type MaterializeWorkspaceSyncEndpointsInput = WorkspaceSyncEndpointSelectionV1 & Readonly<{ signal?: AbortSignal }>;
 
 export type PrepareWorkspaceSyncRelationshipInput = MaterializeWorkspaceSyncEndpointsInput & Readonly<{
   operationId: string;
@@ -294,45 +282,11 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
     let targetCreated = false;
     const finiteCopy = input.purpose === 'project_files_copy_once';
     const result = await mutateProjectSnapshot((settings) => {
-      const refs = settings.workspaceRefs;
-      const sourceAddress = input.sourceAddress;
-      const first = sourceAddress
-        ? (() => {
-            const source = resolveWorkspaceRefV1(refs, sourceAddress);
-            if (source.kind !== 'resolved' || (finiteCopy
-              && (sourceAddress.serverId !== input.serverId || isManagedWorkspaceRefV2(sourceAddress)
-                || isManagedWorkspaceRefV2(source.ref) || source.ref.machineId !== sourceAddress.machineId
-                || source.ref.rootPath !== sourceAddress.rootPath))) {
-              throw ownerError('workspace_ref_not_ready', finiteCopy
-                ? 'The selected Project source is unavailable' : 'Prepared managed source is no longer current');
-            }
-            return { workspaceRef: source.ref, workspaceRefs: refs };
-          })()
-        : materializeWorkspaceRefForMachineRoot(refs, {
-            serverId: input.serverId,
-            machineId: input.sourceMachineId,
-            rootPath: input.sourceRootPath,
-            nowMs: nowMs(),
-            createId: () => input.sourceWorkspaceRefId ?? createId(),
-          });
-      const targetInput = {
-        serverId: input.serverId,
-        rootPath: input.targetRootPath,
-        ...(input.purpose ? { parentWorkspace: workspaceAddressFromRefV2(first.workspaceRef) } : {}),
-        nowMs: nowMs(),
-        createId: () => input.targetWorkspaceRefId ?? createId(),
-      };
-      const second = input.targetManaged
-        ? materializeWorkspaceRefForManagedRoot(first.workspaceRefs, { ...targetInput, ...input.targetManaged })
-        : materializeWorkspaceRefForMachineRoot(first.workspaceRefs, { ...targetInput, machineId: input.targetMachineId });
-      if ((input.sourceWorkspaceRefId && first.workspaceRef.id !== input.sourceWorkspaceRefId)
-        || (input.targetWorkspaceRefId && second.workspaceRef.id !== input.targetWorkspaceRefId)) {
-        throw ownerError('workspace_ref_not_ready', 'Prepared workspace endpoint identity differs from its existing root');
-      }
-      sourceRef = first.workspaceRef;
-      targetRef = second.workspaceRef;
-      targetCreated = second.created;
-      return { ...settings, workspaceRefs: second.workspaceRefs };
+      const pair = materializeWorkspaceSyncEndpointsV1(settings.workspaceRefs, input, { nowMs, createId });
+      sourceRef = pair.source;
+      targetRef = pair.target;
+      targetCreated = pair.targetCreated;
+      return { ...settings, workspaceRefs: pair.workspaceRefs };
     }, input.signal);
     if (!isSettledMutation(result)) throw mutationFailure(result);
     try {

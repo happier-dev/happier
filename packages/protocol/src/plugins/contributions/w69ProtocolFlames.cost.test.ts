@@ -118,8 +118,9 @@ describe('W69-WEB-A14-FLAMES protocol cost contracts', () => {
 
     // Cost contracts (RED on baseline: splitCalls ~350+, key reads ~65 per host query!).
     expect(splitCalls).toBe(0);
-    expect(accountSlotKeyReads).toBeLessThanOrEqual(4);
-    expect(accountRightKeyReads).toBeLessThanOrEqual(4);
+    // One read per Account-eligible family: Provider definitions joined them with Account execution.
+    expect(accountSlotKeyReads).toBeLessThanOrEqual(5);
+    expect(accountRightKeyReads).toBeLessThanOrEqual(5);
     expect(clientRightKeyReads).toBeLessThanOrEqual(6);
     expect(daemonRightKeyReads).toBeLessThanOrEqual(28);
   });

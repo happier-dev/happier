@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFile } from 'node:fs/promises';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
+import { Client, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/client";
 import { z } from 'zod/mini';
 
 import { logger } from '@/ui/logger';
@@ -34,7 +33,9 @@ describe('MCP invalid plugin tool isolation', () => {
       expect(toolNames).toEqual(['change_title']);
       expect(prepared.actionToolNameToId.has(invalid.name)).toBe(false);
       expect(await client.callTool({ name: 'change_title', arguments: { title: 'Healthy' } })).toMatchObject({ isError: false });
-      expect(await client.callTool({ name: invalid.name, arguments: {} })).toMatchObject({ isError: true });
+      const missingTool = client.callTool({ name: invalid.name, arguments: {} });
+      await expect(missingTool).rejects.toBeInstanceOf(ProtocolError);
+      await expect(missingTool).rejects.toMatchObject({ code: ProtocolErrorCode.InvalidParams });
       logger.flushSync();
       const log = await readFile(logger.logFilePath, 'utf8');
       expect(log).toContain(invalid.toolId);

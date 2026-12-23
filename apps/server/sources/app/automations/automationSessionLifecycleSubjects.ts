@@ -1,17 +1,20 @@
 import { decodeAutomationSessionLifecycleConfiguration } from './automationSessionLifecycleConfigurationCodec';
 import type { Prisma } from '@prisma/client';
-import type { AutomationSessionLifecycleEvent } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { matchesAutomationSessionLifecycleFilter, type AutomationSessionLifecycleEvent } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import type { SessionUserActionRequiredOccurrenceV1 } from '@happier-dev/protocol/sessions/userActionRequiredOccurrenceV1';
 import {
     automationSubjectKeyV1, automationSubjectKeyMatchesV1,
     type AutomationSubjectContextV1,
 } from '@happier-dev/protocol/automations/automationSubjectV1';
 
-import { readRetainedCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
+import { readRetainedSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
+import { db } from '@/storage/db';
 import { getTransactionContext, type Tx } from '@/storage/inTx';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from '@/app/session/access/sessionRecipients';
+import { buildSessionUserActionRequiredLifecycleOccurrence, projectSessionLifecycleOccurrenceWithProfile } from './automationSessionLifecycleCause';
 
 export type AutomationSessionLifecycleSourceSubjects = Readonly<{
     sessionId: string;
@@ -45,7 +48,7 @@ function projectSessionLifecycleContexts(
     session: Omit<AutomationSessionLifecycleSourceFacts, 'id'> & { id?: string },
 ): readonly AutomationSubjectContextV1[] {
     const placement = session.birthMachineId === undefined && session.id !== undefined
-        ? readRetainedCommittedSessionInputMachineTarget({ ...session, id: session.id }) : undefined;
+        ? readRetainedSessionMachineBinding({ ...session, id: session.id }) : undefined;
     const machineId = session.birthMachineId ?? (placement?.homeId === serverId ? placement?.machineId : undefined);
     return serverId === null ? [] : [
         ...(session.id === undefined ? [] : [{ role: 'operand' as const,
@@ -62,6 +65,7 @@ function projectSessionLifecycleContexts(
  * visibility and admit in their own short transactions after source commit. */
 export function buildAutomationSessionLifecycleSubjectCandidateWheres(
     sources: readonly Pick<AutomationSessionLifecycleSourceSubjects, 'contexts'>[],
+    events?: readonly AutomationSessionLifecycleEvent[],
 ): readonly Prisma.AutomationTriggerWhereInput[] {
     const keysByKind = new Map<string, Set<string>>();
     for (const source of sources) {
@@ -74,16 +78,16 @@ export function buildAutomationSessionLifecycleSubjectCandidateWheres(
         }
     }
     const wheres: Prisma.AutomationTriggerWhereInput[] = [];
+    // Legacy exact-source rows with null subject columns must migrate before current matching.
+    const where: Prisma.AutomationTriggerWhereInput = events ? enabledLifecycleDemandWhere(events) : {
+        kind: 'sessionLifecycle', deletedAt: null, definitionEnvelope: { not: null }, automation: { deletedAt: null },
+    };
     for (const [subjectKind, keys] of keysByKind) {
         // Each subjectKey uses one bind; kind, subjectKind and Prisma's portable offset are fixed bindings.
-        for (const keyChunk of portableQueryChunks({ values: [...keys], bindingsPerValue: 1, fixedBindings: 4 })) {
+        for (const keyChunk of portableQueryChunks({ values: [...keys], bindingsPerValue: 1,
+            fixedBindings: 4 + (events ? 2 + events.length : 0) })) {
             wheres.push({
-                kind: 'sessionLifecycle',
-                deletedAt: null,
-                // Legacy exact-source rows also have null subject columns. Their
-                // explicit one-time migration must precede current matching.
-                definitionEnvelope: { not: null },
-                automation: { deletedAt: null },
+                ...where,
                 subjectKind,
                 subjectKey: keyChunk.length === 1 ? keyChunk[0]! : { in: [...keyChunk] },
             });
@@ -130,6 +134,27 @@ export function buildAutomationSessionLifecycleCandidateWheres(params: Readonly<
     ];
 }
 
+function enabledLifecycleDemandWhere(
+    events: readonly AutomationSessionLifecycleEvent[],
+    audienceAccountIds?: readonly string[],
+): Prisma.AutomationTriggerWhereInput {
+    return {
+        kind: 'sessionLifecycle', enabled: true, deletedAt: null, definitionEnvelope: { not: null },
+        automation: { enabled: true, deletedAt: null,
+            ...(audienceAccountIds ? { accountId: { in: [...audienceAccountIds] } } : {}) },
+        OR: events.map(event => ({ sessionLifecycleEventsJson: { contains: JSON.stringify(event) } })),
+    };
+}
+
+/** Before placement supplies the exact birth subject, prepare possible enabled birth targets in the audience. */
+export async function readNewbornSessionLifecyclePoolCandidates(audienceAccountIds: readonly string[]) {
+    const accountChunks = portableQueryChunks({ values: audienceAccountIds, bindingsPerValue: 1, fixedBindings: 5 });
+    return (await Promise.all(accountChunks.map(accountIds => db.automationTrigger.findMany({
+        where: enabledLifecycleDemandWhere(['sessionStarted'], accountIds),
+        select: { id: true, automationId: true, automation: { select: { accountId: true } } },
+    })))).flat();
+}
+
 /** A committed stall only needs audience and cause reads when its Event has demand.
  * This uses the existing kind/enabled/deleted index and the exact encoded Event token.
  */
@@ -138,11 +163,7 @@ export async function hasEnabledAutomationSessionLifecycleDemandInTx(
     event: AutomationSessionLifecycleEvent,
 ): Promise<boolean> {
     const candidate = await timeWebLatencyPhase('automation.sessionLifecycle.stallDemand', () => tx.automationTrigger.findFirst({
-        where: {
-            kind: 'sessionLifecycle', enabled: true, deletedAt: null, definitionEnvelope: { not: null },
-            automation: { enabled: true, deletedAt: null },
-            sessionLifecycleEventsJson: { contains: JSON.stringify(event) },
-        },
+        where: enabledLifecycleDemandWhere([event]),
         select: { id: true },
     }));
     return candidate !== null;
@@ -177,6 +198,31 @@ type SessionLifecycleCandidateContext = {
     [preparedSessionLifecycleCandidates]?: Map<string, PreparedSessionLifecycleCandidates>;
 };
 
+export type SessionLifecyclePoolDemand =
+    | Readonly<{ event: Exclude<AutomationSessionLifecycleEvent, 'userActionRequired'> }>
+    | Readonly<{ event: 'userActionRequired'; requests: readonly SessionUserActionRequiredOccurrenceV1[] }>;
+
+/** Prepare only the recipes that could serve the pending publication. The writer still decides admission. */
+export async function readSessionLifecyclePoolCandidatesInTx(
+    tx: Tx,
+    session: AutomationSessionLifecycleSourceFacts,
+    demand: SessionLifecyclePoolDemand,
+): Promise<readonly SessionLifecycleCandidateRow[]> {
+    // A provider-limit occurrence is confirmed by the committed failure mutation.
+    const events: readonly AutomationSessionLifecycleEvent[] = demand.event === 'parentTurnFailed'
+        ? [demand.event, 'usageLimitOrAuthFailed'] : [demand.event];
+    const [{ rows }] = await readAutomationSessionLifecycleCandidatesInTx(tx, [session], events);
+    if (demand.event !== 'userActionRequired') return rows;
+    const facts = demand.requests.map(request => projectSessionLifecycleOccurrenceWithProfile(
+        buildSessionUserActionRequiredLifecycleOccurrence({ sessionId: session.id, occurrence: request }),
+        session.launchProfileDigest,
+    ).facts);
+    return rows.filter(row => {
+        const { definition } = decodeAutomationSessionLifecycleConfiguration(row);
+        return facts.some(occurrenceFacts => matchesAutomationSessionLifecycleFilter(definition.filter, occurrenceFacts));
+    });
+}
+
 /**
  * One source operation prepares its indexed candidates before publication locks.
  * Admission consumes those same row facts; birth and SQLite prepare here directly.
@@ -185,8 +231,10 @@ type SessionLifecycleCandidateContext = {
 export async function readAutomationSessionLifecycleCandidatesInTx(
     tx: Tx,
     sessions: readonly AutomationSessionLifecycleSourceFacts[],
+    events?: readonly AutomationSessionLifecycleEvent[],
 ): Promise<readonly PreparedSessionLifecycleCandidates[]> {
-    const context = getTransactionContext(tx, { optional: true }) as SessionLifecycleCandidateContext | undefined;
+    // A narrowed pool snapshot never populates the publication's unfiltered transaction cache.
+    const context = events ? undefined : getTransactionContext(tx, { optional: true }) as SessionLifecycleCandidateContext | undefined;
     const prepared = context ? (context[preparedSessionLifecycleCandidates] ??= new Map()) : new Map<string, PreparedSessionLifecycleCandidates>();
     const missing = sessions.filter(session => !prepared.has(session.id));
     if (missing.length > 0) {
@@ -212,7 +260,7 @@ export async function readAutomationSessionLifecycleCandidatesInTx(
                 ...(knownRecipientsBySession.get(source.sessionId) ?? recipients.get(source.sessionId) ?? []),
             ])]));
         const audienceAccountIds = [...new Set([...audienceBySession.values()].flatMap(ids => [...ids]))];
-        const rows = await readSessionLifecycleCandidateRowsInTx(tx, sources, audienceAccountIds);
+        const rows = await readSessionLifecycleCandidateRowsInTx(tx, sources, audienceAccountIds, events);
         for (const source of sources) prepared.set(source.sessionId, {
             source,
             rows: rows.filter(row => row.subjectKey === null
@@ -242,10 +290,11 @@ async function readSessionLifecycleCandidateRowsInTx(
     tx: Tx,
     sources: readonly Pick<AutomationSessionLifecycleSourceSubjects, 'contexts'>[],
     audienceAccountIds: readonly string[],
+    events?: readonly AutomationSessionLifecycleEvent[],
 ): Promise<readonly SessionLifecycleCandidateRow[]> {
     return timeWebLatencyPhase('automation.sessionLifecycle.candidates', async () => {
         const broadAutomationIds: string[] = [];
-        if (audienceAccountIds.length > 0) {
+        if (!events) {
             for (const accountChunk of portableQueryChunks({
                 values: audienceAccountIds, bindingsPerValue: 1, fixedBindings: 2,
             })) {
@@ -260,7 +309,7 @@ async function readSessionLifecycleCandidateRowsInTx(
             }
         }
         const byId = new Map<string, SessionLifecycleCandidateRow>();
-        for (const where of buildAutomationSessionLifecycleSubjectCandidateWheres(sources)) {
+        for (const where of buildAutomationSessionLifecycleSubjectCandidateWheres(sources, events)) {
             const chunkRows = await tx.automationTrigger.findMany({
                 where,
                 orderBy: { id: 'asc' },
@@ -270,7 +319,11 @@ async function readSessionLifecycleCandidateRowsInTx(
                 if (!byId.has(row.id)) byId.set(row.id, row);
             }
         }
-        for (const where of buildAutomationSessionLifecycleBroadCandidateWheres(broadAutomationIds)) {
+        const broadWheres = events ? portableQueryChunks({ values: audienceAccountIds, bindingsPerValue: 1,
+            fixedBindings: 4 + events.length }).map(accounts => ({
+            ...enabledLifecycleDemandWhere(events, accounts), subjectKind: null, subjectKey: null,
+        })) : buildAutomationSessionLifecycleBroadCandidateWheres(broadAutomationIds);
+        for (const where of broadWheres) {
             const chunkRows = await tx.automationTrigger.findMany({
                 where,
                 select: SESSION_LIFECYCLE_CANDIDATE_SELECT,

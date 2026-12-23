@@ -76,6 +76,8 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
   nativeLaunch?: PublicAcpComposerDependencies['nativeLaunch'];
   interactions?: HostCurrentSessionInteractionsService;
   media?: SessionMediaService;
+  /** The Run's image reader, which also verifies the images its Workflow step captured. */
+  executionRunInputFiles?: PublicAcpComposerDependencies['inputFiles'];
   models?: AgentSessionHostServices['models'];
   modes?: AgentSessionHostServices['modes'];
   transcripts?: PublicAcpComposerDependencies['transcripts'];
@@ -118,6 +120,7 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
     media: scope === 'session'
       ? params.media ?? params.services.sessions.current?.media ?? createUnavailableMedia()
       : createUnavailableMedia(),
+    ...(scope === 'execution_run' && params.executionRunInputFiles ? { inputFiles: params.executionRunInputFiles } : {}),
     models: scope === 'session' ? params.models ?? UNBOUND_MODELS : UNBOUND_MODELS,
     modes: scope === 'session' ? params.modes ?? UNBOUND_MODES : UNBOUND_MODES,
     ...(scope === 'session' && params.transcripts ? { transcripts: params.transcripts } : {}),

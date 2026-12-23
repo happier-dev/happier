@@ -32,6 +32,36 @@ Bundled and externally installed plugins reach these Actions through the same `a
 - `session.message.send` accepts an optional `recipient`. Omit it for the main Session; `{ kind: 'execution_run', runId }` addresses one Session-owned run through the Session's own Pending queue and target admission. The separate `execution.run.send` Action is only for a **detached** run with `sessionId: null`.
 - The trusted plugin `userText` binding additionally carries manifest-declared attachments and host-stamped source provenance. The public API-Token/SDK binding for the same Action is intentionally strict and smaller: it rejects `source`, attachments, structured launch and `idempotencyKey` rather than accepting them as untyped JSON. That is an authority boundary, not a reduced capability set. See [Actions, tools and commands](/plugins/api/actions-tools-commands#calling-host-actions).
 
+## `account.apiTokens.approvalProfile.bind`
+
+**Choose a saved approval profile** — Apply the rules of a saved approval profile to one API token for the current Account.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `tokenId` (text, required): Token id
+- `profileId` (text, required): Saved approval profile id
+
+## `account.apiTokens.approvalProfile.retry`
+
+**Retry an approval profile update** — Apply the current rules of the approval profile this API token already uses.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `tokenId` (text, required): Token id
+- `profileId` (text, required): Current approval profile id
+
 ## `account.apiTokens.create`
 
 **Create API token** — Create a named API token for the current Account, optionally with trusted-device-prepared encryption access. The token secret is shown once.
@@ -251,6 +281,35 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `commandId` (text, required): Current mounted command
 - `homeServerIdentityId` (text): Chosen Home identity (choose only)
 - `clientId` (text): Client id
+
+## `account.identity.connect`
+
+**Connect a certificate** — Connect or replace the certificate linked to the current Account using verified certificate evidence.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+
+### Input guidance
+
+- `provider` (text, required): Provider
+- `intent` (text, required): Connect or replace
+
+## `account.identity.disconnect`
+
+**Disconnect the Account certificate** — Remove the certificate link for this Account across devices.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+
+### Input guidance
+
+- `provider` (text, required): Provider
 
 ## `account.machineDriveReach.get`
 
@@ -766,6 +825,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedContributorOccurrenceId` (text): Expected contributor occurrence id
 - `clientId` (text): Client id
 - `messageActionReference` (json): Message action reference
+- `requiredReadOnly` (json): Required read only
 
 ## `action.operations.cancel`
 
@@ -1797,6 +1857,141 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `name` (text, required): Name
 - `expectedRevision` (json, required): Expected revision
 
+## `artifact.folders.shared.create`
+
+**Create shared folder** — Create a shared folder in a Project or inside another shared folder.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `name` (text, required): Name
+- `parentId` (json): Parent id
+- `projectKey` (json): Project key
+
+## `artifact.folders.shared.grants.list`
+
+**List shared folder access** — Read the people and groups with direct access to a shared folder.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `folderId` (text, required): Folder id
+
+## `artifact.folders.shared.grants.remove`
+
+**Remove shared folder access** — Remove a direct folder grant and the access inherited from it.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `principal` (json, required): Principal
+- `folderId` (text, required): Folder id
+
+## `artifact.folders.shared.grants.set`
+
+**Grant shared folder access** — Share a folder and eligible documents inside it with a person, Team, or Group.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `principal` (json, required): Principal
+- `accessLevel` (select, required): Access level
+- `folderId` (text, required): Folder id
+
+## `artifact.folders.shared.list`
+
+**List shared folders** — List the shared folders you can access, optionally in a Project.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `projectKey` (text): Project key
+- `includeSummary` (text): Include summary
+
+## `artifact.folders.shared.placement.preview`
+
+**Preview document folder access** — See who would lose access or receive a lower role if a document moves.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `folderId` (json, required): Folder id
+- `artifactId` (text, required): Artifact id
+
+## `artifact.folders.shared.placement.read`
+
+**Read document shared folder** — Read the shared folder containing a document.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `artifactId` (text, required): Artifact id
+
+## `artifact.folders.shared.placement.set`
+
+**Move document to shared folder** — Place or unfile a document and update its inherited access.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `folderId` (json, required): Folder id
+- `artifactId` (text, required): Artifact id
+
+## `artifact.folders.shared.reparent`
+
+**Move shared folder** — Change a shared folder’s parent and update its inherited access.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `voice`, `api`.
+
+### Input guidance
+
+- `parentId` (json, required): Parent id
+- `folderId` (text, required): Folder id
+
 ## `artifact.get`
 
 **Read document** — Open one document and read what is in it.
@@ -2305,6 +2500,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `interval` (select, required): Interval
 - `amountMinor` (text): Amount (minor units)
 - `storeProductId` (text): Store product
+- `expectedStorePrice` (text): Expected store price
 - `clientId` (text): Client id
 
 ## `billing.manage.open`
@@ -2444,7 +2640,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -2459,7 +2655,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -2555,7 +2751,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -2579,7 +2775,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -2603,7 +2799,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -2675,7 +2871,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -2699,7 +2895,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -2723,7 +2919,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -2747,7 +2943,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -2795,7 +2991,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -2845,7 +3041,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -2869,7 +3065,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -2893,7 +3089,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -2917,7 +3113,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -2941,7 +3137,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -2965,7 +3161,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -3013,7 +3209,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -3061,7 +3257,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -3160,6 +3356,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text): Machine
+- `browserSessionId` (text): Browser session
 
 ## `browser.context.annotation.attachDraft`
 
@@ -3351,6 +3548,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `contextId` (text): Captured context
 - `command` (select): Command
 - `annotationId` (text): Annotation id
+- `includeDesignStyles` (boolean): Include design styles
 
 ## `browser.context.captureSelectedElement`
 
@@ -4146,7 +4344,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -4163,7 +4361,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -4178,7 +4376,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -4860,7 +5058,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `api`.
 
 ### Input guidance
 
@@ -4981,7 +5179,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `api`.
 
 ### Input guidance
 
@@ -5035,7 +5233,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `api`.
 
 ### Input guidance
 
@@ -5059,15 +5257,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `machineId` (text, required): Machine
-- `provider` (select): Computer driver
-- `recordingId` (text, required): Recording
-- `sessionId` (text): Session
-- `target.kind` (select): Share
-- `target.displayId` (json): Display id
-- `target.pid` (json): Pid
-- `target.windowId` (json): Window id
-- `sourceId` (text, required): Source id
+- `machineId` (json, required): Machine id
+- `provider` (json): Provider
+- `target` (json): Target
+- `sourceId` (json, required): Source id
+- `recordingId` (json, required): Recording id
+- `sessionId` (json): Session id
+- `destination` (json): Destination
 
 ## `computer.recording.cancel`
 
@@ -5163,15 +5359,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `machineId` (text, required): Machine
-- `provider` (select): Computer driver
-- `retentionClass` (select): Retention class
-- `target.kind` (select): Share
-- `target.displayId` (json): Display id
-- `target.pid` (json): Pid
-- `target.windowId` (json): Window id
-- `sourceId` (text): Source id
-- `mediaTarget` (json, required): Media target
+- `machineId` (json, required): Machine id
+- `provider` (json): Provider
+- `target` (json): Target
+- `sourceId` (json): Source id
+- `retentionClass` (json): Retention class
+- `mediaTarget` (json): Media target
+- `destination` (json): Destination
 
 ## `computer.recording.status`
 
@@ -5954,7 +6148,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `connectedServices.quota.refresh`
 
-**Refresh connected-account quota** — Request a quota refresh for one qualified account through its Home after the selected machine admits the quota-refresh operation.
+**Refresh connected-account quota** — Refresh quota for one qualified connected account at its Account or Machine placement.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -5965,7 +6159,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `account` (json, required): Qualified account
-- `machineId` (text, required): Admission machine id
+- `scope` (text): Account scope
+- `machineId` (text): Admission Machine
 
 ## `connectedServices.quota.reset`
 
@@ -6549,10 +6744,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `serverId` (text, required): Server id
-- `projectSourceId` (text, required): Project source id
-- `brokerCredential` (json, required): Broker credential
-- `clientId` (text): Client id
+- `serverId` (json, required): Server id
+- `projectSourceId` (json, required): Project source id
+- `brokerCredential` (json): Broker credential
+- `clientId` (json): Client id
+- `grantClose` (json): Grant close
 
 ## `deployments.cancel`
 
@@ -7115,6 +7311,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `patch.ingress` (json): Ingress
 - `patch.ownServer` (json): Own-server release policy
 - `patch.definition` (json): Deployment definition
+- `patch.serviceEdit` (json): Single-service definition edit
 - `patch.railpack` (json): Build overrides
 - `patch.bindings` (json): Variable bindings
 - `patch.retainPreviousDeployments` (number): Retained previous deployments
@@ -7127,6 +7324,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `contentArtifactId` (text, required): Prepared content
 - `contentHeaderVersion` (number, required): Content header revision
 - `contentBodyVersion` (number, required): Content body revision
+- `patch.savedHealthWatcherPin` (json): Saved health watcher pin
 
 ## `deployments.health.current`
 
@@ -7188,7 +7386,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `deployments.logs.read`
 
-**Read deployment logs** — Read a finite deployment log page. For live-only runtime logs such as Vercel, the result is unavailable with reason follow_only. Open Runtime logs and choose Follow to stream new entries. Platform targets need serverId, environmentId, deploymentId and kind; the receipt supplies routing. Native Machine logs also need targetLinkId, machineId and installationId, plus service for runtime logs.
+**Read deployment logs** — Read a finite deployment log page. For Vercel runtime logs, use kind: "runtime" and follow: true to read the first available entry from the live feed. A finite read without this option returns follow_only. For a continuous stream, choose Follow in Runtime logs. Platform targets need serverId, environmentId, deploymentId and kind; the receipt supplies routing. Native Machine logs also need targetLinkId, machineId and installationId, plus service for runtime logs.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -7207,6 +7405,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `service` (json): Stable service identity
 - `kind` (text, required): Build or runtime logs
 - `ref` (text): Receipt step log reference
+- `follow` (boolean): Wait for the next live Vercel runtime log
 - `tail` (boolean): Latest masked log window
 - `cursor` (json): Native log cursor
 
@@ -7447,7 +7646,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `serverId` (text, required): Home
-- `projectSourceId` (text, required): Project source
+- `projectSourceId` (text): Project source
+- `newProject` (json): New Project and owner
 - `environmentId` (text): Environment
 - `target` (json, required): Deployment target
 - `fields` (json, required): Target inspection fields
@@ -8481,6 +8681,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `anchorSessionId` (text): Anchor session id
 - `anchorDocArtifactId` (text): Anchor doc artifact id
 - `anchorCanvasArtifactId` (text): Anchor canvas artifact id
+- `producerRunId` (text): Producer run id
 - `publicReviewArtifactId` (text): Public review artifact id
 - `creationLocalId` (text): Creation local id
 
@@ -9011,7 +9212,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `intent` (select, required): Intent — Choose the purpose and its accepted retentionPolicy, runClass and ioMode together. Delegate covers ordinary bounded child work; Voice serves ongoing conversations.
 - `backendTarget` (textarea, required): Backend target (json)
 - `instructions` (textarea): Instructions
-- `permissionMode` (select, required): Permission intent — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted.
+- `permissionMode` (select, required): Permission intent — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted. read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.
 - `retentionPolicy` (text, required): Retention policy
 - `runClass` (text, required): Run class
 - `ioMode` (text, required): IO mode
@@ -9027,6 +9228,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `kind` (select): Kind
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
+- `codingPromptBehaviorOverrides` (json): Coding prompt behavior overrides
 - `runnerAgentTarget` (json): Runner agent target
 - `initialInput` (json): Initial input
 - `display` (json): Display
@@ -9178,7 +9380,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `file.view.get`
 
-**Read File page view** — Read the mounted File page mode, Changes scope and blame visibility on this client. Omit tabId for the active file.
+**Read File page view** — Read the active File page mode, Changes scope and blame visibility on this client.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -10238,6 +10440,20 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `to` (text, required): Send to
 
+## `home.mtls.test`
+
+**Test certificate sign-in** — Check the certificate presented on this connection against the saved Home setup.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+No field hints are published. Use the typed input accepted by `execute`.
+
 ## `home.plans.editor.apply`
 
 **Apply Home Plans changes** — Set live or scheduled Home plan limits with revision safety.
@@ -10517,6 +10733,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `secrets.REDIS_URL.replace` (secret, required): REDIS_URL
 - `values` (json, required): Values
 - `discardPendingRestart` (boolean): Discard pending restart
+- `mtlsMappingConfirmation` (text): Mtls mapping confirmation
+- `mtlsMappingCursor` (text): Mtls mapping cursor
 
 ## `homes.connect`
 
@@ -11153,22 +11371,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedCandidateFingerprint` (text, required): Expected candidate fingerprint
 - `decision` (json, required): Decision
 
-## `launch_profiles.prompt_stack.update`
-
-**Update launch profile context** — No additional description is published.
-
-- Safety: `safe`; side effect: `write`.
-- Approval: `required` result; `blocking` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `api`.
-
-### Input guidance
-
-- `id` (text, required): Id
-- `expectedRevision` (json, required): Expected revision
-- `intent` (json, required): Intent
-
 ## `launch_profiles.publish`
 
 **Publish launch profile** — No additional description is published.
@@ -11213,7 +11415,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedRevision` (json, required): Expected revision
 - `profile` (json, required): Profile
 - `secretBindings` (json): Secret bindings
-- `skillSeeds` (text_list): Skill seeds
 - `legacyCloneSource` (json): Legacy clone source
 - `expectedArtifactRevision` (json): Expected artifact revision
 
@@ -12048,6 +12249,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `machineId` (text, required): Machine id
 - `agentId` (text, required): Agent id
+- `definitionId` (text): Custom ACP definition id
 - `terminalId` (text, required): Native sign-in terminal id
 
 ## `machines.agents.signIn.restart`
@@ -12064,6 +12266,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `machineId` (text, required): Machine id
 - `agentId` (text, required): Agent id
+- `definitionId` (text): Custom ACP definition id
 - `terminalId` (text, required): Native sign-in terminal id
 - `launchId` (text): Native launch (primary or device_code; primary when omitted)
 
@@ -12081,6 +12284,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `machineId` (text): Machine id
 - `agentId` (text): Agent id
+- `definitionId` (text): Custom ACP definition id
 - `method` (text): Method (connected or native)
 - `serviceId` (text): Connected service id
 - `launchId` (text): Native launch (primary or device_code)
@@ -12099,6 +12303,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `machineId` (text): Machine id
 - `agentId` (text): Agent id
+- `definitionId` (text): Custom ACP definition id
 
 ## `machines.agents.uninstall`
 
@@ -12368,6 +12573,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `machineId` (text, required): Machine ID
 - `sessionId` (text, required): Session ID
 - `bytes` (json, required): Ceiling bytes (null for no ceiling)
+
+## `machines.homeClientCertificate.set`
+
+**Set machine Home certificate files** — Bind or remove a client certificate and private key file for the Home on the selected Machine.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `api`.
+
+### Input guidance
+
+- `machineId` (text, required): Machine ID
+- `credential` (json, required): Local certificate and key file paths — Supply certificatePath and keyPath on this Machine, or null to remove the binding.
+- `serverId` (text): Server id
 
 ## `machines.isolation.get`
 
@@ -14642,7 +14863,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `api`.
 
 ### Input guidance
 
@@ -14954,7 +15175,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -14974,13 +15195,102 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
 - `scope` (json, required): Account scope
 - `target` (json, required): Picture occurrence
 - `clientId` (text): Client id
+
+## `media.pexels.acquire`
+
+**Copy Pexels stock media** — Read the image bytes, licence, and credit for an item returned by Pexels search.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `itemRef` (text, required): Item ref
+
+## `media.pexels.search`
+
+**Search Pexels stock media** — Find Pexels stock media and return item references, previews, and credit. Pass the next cursor to continue a search.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `query` (text, required): Query
+- `cursor` (text): Cursor
+- `collection` (text): Collection
+
+## `media.pixabay.acquire`
+
+**Copy Pixabay stock media** — Read the image bytes, licence, and credit for an item returned by Pixabay search.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `itemRef` (text, required): Item ref
+
+## `media.pixabay.search`
+
+**Search Pixabay stock media** — Find Pixabay stock media and return item references, previews, and credit. Pass the next cursor to continue a search.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `query` (text, required): Query
+- `cursor` (text): Cursor
+- `collection` (text): Collection
+
+## `media.unsplash.acquire`
+
+**Acquire an Unsplash photo** — Register an Unsplash download and return the linked image URL, attribution, and image bytes for offline use.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `photoId` (text, required): Photo id
+
+## `media.unsplash.search`
+
+**Search Unsplash photos** — Find Unsplash photos and return photo references, previews, and attribution. Pass the next cursor to continue a search.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `query` (text, required): Query
+- `cursor` (text): Cursor
 
 ## `memory.clear_index`
 
@@ -15491,6 +15801,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `channelId` (text, required): Webhook id
 - `patch` (json, required): Webhook configuration
 
+## `operator.community_index.listing.purge`
+
+**Purge Store listing** — Permanently delete Community Index listing metadata and published bytes for a legal or abuse removal. An optional version limits deletion to that version. Referencing messages fall back to :label:. Reports and appeals are retained.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `slug` (text, required): Slug
+- `reason` (text, required): Reason
+- `version` (text): Version
+
 ## `operator.community_index.listing.restore`
 
 **Restore Store listing** — Restore a restricted Community listing with an audited reason.
@@ -15644,9 +15970,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
-- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
-- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
 
 ### Input guidance
 
@@ -15658,9 +15984,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
-- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
-- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
 
 ### Input guidance
 
@@ -15780,6 +16106,36 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `webhookEndpointId` (text, required): Webhook endpoint id
 - `expectedRevision` (integer, required): Expected revision
 - `expectedPreviousCredentialVersionId` (text, required): Expected previous credential version id
+
+## `plugin.webhook.endpoint.credential.private.write`
+
+**Update private webhook credential** — Enroll, rotate or withdraw the signed credential for one webhook endpoint on its private Broker.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
+- Also surfaced on: `ui`, `agent`, `mcp`.
+
+### Input guidance
+
+- `request.operation` (text): Credential operation
+- `request.endpointId` (text): Webhook endpoint
+- `request.endpointRevision` (number): Endpoint revision
+- `request.brokerId` (json, required): Broker id
+- `request.homeId` (json, required): Home id
+- `request.accountId` (json, required): Account id
+- `request.tenantId` (json, required): Tenant id
+- `request.projectId` (json, required): Project id
+- `request.resourceId` (json, required): Resource id
+- `request.resourceRevision` (json, required): Resource revision
+- `request.provider` (text): Provider
+- `request.routeId` (json, required): Route id
+- `request.issuedAt` (json, required): Issued at
+- `request.expiresAt` (json, required): Expires at
+- `request.envelope` (json): Envelope
+- `signature` (text, required): Signature
+- `clientId` (text): Client id
 
 ## `plugin.webhook.endpoint.credential.rotate`
 
@@ -16742,7 +17098,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `plugins.sessionHooks.status.get`
 
-**Get Agent session-hook status inventory** — Read a bounded, paginated inventory of portable External Session hook installation status rows.
+**Get Agent session-hook status inventory** — Read External Session hook installation status for a Machine. Set includeAutoLinkSources on passive_inventory to list automatic-adding sources and their exact settings.set operands, including sources that are off.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -16756,6 +17112,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `agent` (json): Agent contribution — The exact &#123;pluginId, localId&#125; Agent from the hook inventory.
 - `cursor` (text): Next page
 - `limit` (integer): Maximum results
+- `includeAutoLinkSources` (boolean): Include automatic-adding sources
 - `installationId` (text, required): Hook installation id
 - `machineId` (json): Machine id
 
@@ -17194,6 +17551,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `limit` (text): Limit
 - `includeHidden` (boolean): Include hidden projects
 - `includeUnlisted` (boolean): Include folders from your sessions
+- `includeKeywordListIds` (boolean): Include keyword list ids
 
 ## `projects.manifest.update`
 
@@ -18089,7 +18447,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `machineId` (text, required): Computer
+- `machineId` (text): Computer
+- `scope` (text): Account scope
+- `connectionId` (text): Saved Provider connection
+- `modelId` (text): Model
 - `sessionId` (text): Owned Session
 - `agentTargetKey` (text): Agent for an explicit pairing
 - `selection` (json): Explicit model selection
@@ -18504,6 +18865,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `connectedAccountTarget` (json): Connected account target
 - `connectedAccountSourcePurpose` (json): Connected account source purpose
 - `connectedServices` (json): Connected services
+- `includeSavedConnections` (boolean): Include saved connections
 - `sourceCatalog` (boolean): Source catalog
 - `nativeSource` (json): Native source
 - `teamCredentialResources` (json): Team credential resources
@@ -18529,6 +18891,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `connectionId` (text): Provider connection
 - `machineId` (text): Computer
 - `forceRefresh` (boolean): Force refresh
+- `scope` (json): Scope
 
 ## `providers.models.source_visibility.set`
 
@@ -18640,6 +19003,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `kind` (json): Kind
 - `template.v` (number): V
 - `savedSecretId` (json): Saved secret id
+- `scope` (json): Scope
 
 ## `providers.usage.refresh`
 
@@ -18655,6 +19019,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `connectionId` (text): Provider connection
 - `machineId` (text): Computer
+- `scope` (json): Scope
 
 ## `registries.items.list`
 
@@ -18691,6 +19056,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sourceId` (text, required): Registry
 - `itemId` (text, required): Item id
 - `version` (text): Version
+- `creatorProfile` (boolean): Creator profile
 - `appMappingCorrection` (json): App mapping correction
 
 ## `registries.sources.create`
@@ -19676,6 +20042,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `channelDestinations` (json): Channel destinations — Saved Channels selections. When supplied, these replace the channel list.
 - `message` (textarea): Message — Text sent with the digest. When empty, it says the Board’s digest is ready.
 - `discloseSnapshotToHomeForRender` (boolean): Allow one-time Home rendering — Home sees the frozen report snapshot plaintext in transit for this one render. It is not stored, and the persisted report Artifact stays encrypted.
+- `admittedSources` (json): Admitted sources
 
 ## `repository.upload.pick`
 
@@ -19713,6 +20080,20 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `commentIds` (json): Selected comments — Canonical comment ids within the Review. Omit to apply all accepted findings; an empty selection applies none.
 - `reviews` (json): Reviewed findings — Historical Run identities and findings, instead of a Review id. Current acceptance and revisions are read before sending.
 
+## `review.creation_audience.preview`
+
+**Preview Review audience** — Read the Team audience a new Review would receive for the selected Project Source.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `api`.
+
+### Input guidance
+
+- `projectSourceId` (text, required): Project source
+
 ## `review.engines.list`
 
 **List review engines** — List review engines available for an authorized Session or detached Machine.
@@ -19733,6 +20114,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `requireNativeStartReadiness` (boolean): Check native Review readiness — Omit to check readiness. Set false when discovering saved Review decoders.
 - `engineIds` (text_list): Engine ids
 - `profileSelections` (json): Profile selections
+- `includeNarrationCapabilities` (boolean): Include narration capabilities
 
 ## `review.explain_findings`
 
@@ -19874,21 +20256,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `roundOrdinal` (integer, required): Round
 - `reviewers` (json, required): Requested reviewers
 
-## `review.settle_round`
-
-**Finish Review round** — Settle one admitted Review round from its host-published reviewer outcomes.
-
-- Safety: `safe`; side effect: `external`.
-- Approval: `optional` result; `deferred` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `api`.
-
-### Input guidance
-
-- `reviewRound` (json, required): Review round
-- `reviewerResults` (json, required): Reviewer results
-
 ## `review.start`
 
 **Start review** — No additional description is published.
@@ -19907,6 +20274,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `narrator.engineId` (select): Narrator — Optional explicit capable engine; defaults to the first selected capable reviewer.
 - `narrator.modelId` (text): Narrator model
 - `instructions` (textarea, required): Instructions — What you want the reviewers to focus on.
+- `permissionMode` (select): Permission mode — For reading and planning. Some agents can still make edits.
 - `teamCredentialModel` (json): Team credential model (json) — Optional inherited Team credential selection for a single engine. Mixed reviewers select credentials on each engine entry.
 - `secretReferenceOverlay` (json): Saved Secret overrides (json) — Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.
 - `changeType` (select, required): Change type — Which changes to review.
@@ -19935,7 +20303,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `engines` (json): Engines
 - `scmReviewScope` (json): Scm review scope
 - `scmPullRequestReviewScope` (json): Scm pull request review scope
-- `permissionMode` (text): Permission mode
 - `profileId` (text): Profile id
 - `profileSourceCustody` (json): Profile source custody
 - `connectedServices` (json): Connected services
@@ -20200,7 +20567,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `reviews.comments.setDisposition`
 
-**Set review comment disposition** — Record what was decided about a review comment, such as whether it must be fixed.
+**Set review comment disposition** — Record a reviewer suggestion with its reason, or save the disposition used by a Judge workflow.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.
@@ -20216,6 +20583,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `workspace` (json): Workspace
 - `expectedServerRevision` (integer, required): Expected server revision
 - `disposition` (select, required): Disposition
+- `reason` (text): Reason
 - `clientMutationId` (text, required): Client mutation id
 - `authorDeviceId` (text): Author device id
 - `clientLamport` (integer): Client lamport
@@ -20272,7 +20640,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `workflowRunId` (text): Workflow run id
 - `sourceSessionId` (text): Source session id
 - `updated` (json): Updated
-- `scope` (text): Scope
+- `scope` (select): Scope
 - `reviewIds` (text_list): Review ids
 - `spaceId` (text): Space id
 - `spaceMembershipMode` (select): Space membership mode
@@ -20364,10 +20732,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `roleId` (text, required): Role id
 - `engine` (json): Engine
 - `runsAs` (json): Runs as
-- `profileId` (text): Launch profile id
 - `workspaceWrites` (select): Workspace writes
 - `secondOpinion` (select): Second opinion
-- `instructionsOverride` (textarea): Instructions override
+- `instructionsOverride` (json): Instructions override
 - `canDelegateToOtherRoles` (boolean): Can delegate to other roles
 
 ## `roles.update`
@@ -21293,7 +21660,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `scm.hostingRepository.resolveAddress`
 
-**Resolve repository address** — Resolve a credential-free repository address through the selected Machine’s SCM hosting providers.
+**Resolve repository address** — Resolve a credential-free repository address through the App’s GitHub contribution or the selected Machine’s SCM hosting providers.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -21304,6 +21671,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `address` (text, required): Repository address
+- `clientId` (text): Client id
 
 ## `scm.log.list`
 
@@ -21724,6 +22092,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `displayName` (text, required): Workspace label
 - `sourceTip` (json, required): Provider-authorized source tip
 - `verification` (json): Already-prepared path verification
+- `connectedAccount` (json): Connected account
 
 ## `scm.stash.apply`
 
@@ -22390,7 +22759,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `api`.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `api`.
 
 ### Input guidance
 
@@ -23177,7 +23546,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.continuation.inspect`
 
-**Inspect Agent continuation** — Inspect one exact Agent selection for this Session through the hosting machine. Eligibility grants no mutation authority; switching rechecks it.
+**Inspect Agent continuation** — Inspect one exact Agent selection or a batch for this Session through the hosting machine. Eligibility grants no mutation authority; switching rechecks it.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -23188,7 +23557,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `sessionId` (text, required): Session id
-- `selection` (json, required): Exact target Agent selection
+- `selection` (json): Exact target Agent selection
+- `selections` (json): Exact target Agent selections
 
 ## `session.continue_with_replay`
 
@@ -23475,7 +23845,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -23490,7 +23860,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -23504,7 +23874,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -23521,7 +23891,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -23535,7 +23905,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -23549,7 +23919,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -23564,7 +23934,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -24508,7 +24878,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.permission_mode.set`
 
-**Set session permission mode** — Update the permission intent (read_only/default/auto/yolo) for the specified session immediately, or use applyTiming next_prompt to stage it in the Session draft without sending input. Staging requires a connected Happier client. Compatible aliases are accepted.
+**Set session permission mode** — Update the permission intent (read_only/default/auto/yolo) for the specified session immediately, or use applyTiming next_prompt to stage it in the Session draft without sending input. Staging requires a connected Happier client. Compatible aliases are accepted. read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.
@@ -24659,6 +25029,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `through` (text): Latest departure in the batch (epoch ms)
 - `policyStartsAt` (text): Policy start (epoch ms)
+- `batchId` (json): Batch id
 - `clientId` (json): Client id
 
 ## `session.retention.leaving.keep`
@@ -24780,7 +25151,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `roleId` (text, required): Role id
 - `engine` (json): Engine
 - `runsAs` (json): Runs as
-- `profileId` (text): Launch profile id
 - `workspaceWrites` (select): Workspace writes
 - `secondOpinion` (select): Second opinion
 - `canDelegateToOtherRoles` (boolean): Can delegate to other roles
@@ -24891,7 +25261,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `agentTarget` (json, required): Agent target — Copy the selected catalog row's complete agentTarget. A configured Agent uses &#123;kind:"agent",identity:&#123;pluginId,localId&#125;,definitionId&#125;; definitionId belongs beside identity.
 - `modelSelection` (json): Model selection — Native model options carry a model id in option.value. Use &#123;v:1,ref:&#123;agentTargetKey,providerConnectionId:null,modelId:option.value&#125;,updatedAt:&lt;milliseconds&gt;&#125;, with the selected Agent target key. Provider catalog choices retain their structured ref. A Connected Account profile is not a providerConnectionId.
 - `title` (text): Title
-- `permissionMode` (text): Permission mode — Canonical intent: default, read-only, safe-yolo, yolo, plan. Use "read-only" for read-only access.
+- `permissionMode` (text): Permission mode — Canonical intent: default, read-only, safe-yolo, yolo, plan. Use "read-only" for reading and planning; some agents can still make edits.
 - `allowedTools` (json): Allowed tool rules
 - `unlistedTools` (select): Unlisted tools
 - `agentModeId` (text): Agent mode
@@ -24911,6 +25281,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `roleId` (json): Role id
 - `approvalProfileId` (json): Approval profile id
 - `secretReferenceOverlay` (json): Secret reference overlay
+- `initialToolCalls` (json): Initial tool calls
+- `codingPromptBehaviorOverrides` (json): Coding prompt behavior overrides
 - `memoryEnabled` (json): Memory enabled
 - `primaryTeamId` (json): Primary team id
 - `teamCredentialBindings` (json): Team credential bindings
@@ -24929,7 +25301,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `discussionParticipant` (json): Discussion participant
 - `promptStack` (json): Prompt stack
 - `initialTriggers` (json): Initial triggers
-- `initialToolCalls` (json): Initial tool calls
 - `initialAccess` (json): Initial access
 - `manager` (json): Manager
 - `initialVoiceConversation` (json): Initial voice conversation
@@ -25532,7 +25903,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.usageLimit.consumeResetCredit`
 
-**Apply usage-limit reset credit** — Ask the session runtime to spend a connected-service reset credit for usage-limit recovery.
+**Apply usage-limit reset credit** — Ask the Machine custodian to approve spending a reset credit from their native Codex login for this session.
 
 - Safety: `danger`; side effect: `external`.
 - Approval: `required` result; `blocking` flow.
@@ -25543,10 +25914,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `sessionId` (select, required): Session id
+- `issueFingerprint` (text, required): Issue fingerprint — Use the current Session usage-limit recovery issue fingerprint.
 - `provider` (text): Provider — Optional provider id for provider-scoped recovery controls.
 - `resumePromptMode` (select): Resume prompt mode
 - `agentId` (text): Agent id
-- `issueFingerprint` (text): Issue fingerprint
 
 ## `session.usageLimit.waitResume.cancel`
 
@@ -25888,7 +26259,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `sessions.spawn.capabilities.preview`
 
-**Preview session capabilities** — Preview the selected Machine’s session capabilities. If preview returns machine_unreachable, ask the person to reconnect the selected Machine before trying again. If it returns invalid_input, ask the person to correct the Machine, Agent or directory selection before trying again.
+**Preview session capabilities** — Preview session capabilities for the selected Machine or Temporary Computer. Preview a Temporary Computer from a signed-in Happier app, CLI, or Session with access to the Account. If preview returns machine_unreachable, ask the person to reconnect the selected Machine before trying again. If it returns invalid_input, ask the person to correct the Machine, Agent or directory selection before trying again.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -25903,6 +26274,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `directory` (text): Directory
 - `projectKey` (text): Project key
 - `profileId` (text): Profile id
+- `sessionPlacement` (json): Session placement
 - `capabilitySelection` (json): Capability selection
 
 ## `sessions.spawn.connected_services.list`
@@ -26009,21 +26381,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `sessionId` (select): Parent session id
 - `beforeSeq` (text): Earlier transcript cursor
-
-## `sessions.subagents.watch`
-
-**Watch session subagents** — Register the bounded host subagent watcher path and return its initial typed projection snapshot.
-
-- Safety: `safe`; side effect: `read`.
-- Approval: `required` result; `blocking` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `rpc`, `api`.
-
-### Input guidance
-
-- `parentSessionId` (text): Parent session id
-- `id` (text): Subagent id
 
 ## `settings.column.filter.clear`
 
@@ -26594,6 +26951,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `category` (json): Category
 - `license` (text): License
 - `publisherByline` (text): Publisher byline
+- `galleryMedia` (json): Gallery media
 
 ## `store.publish`
 
@@ -26618,6 +26976,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `category` (json, required): Category
 - `license` (json, required): License
 - `publisherByline` (json, required): Publisher byline
+- `galleryMedia` (json): Gallery media
 - `version` (json, required): Version
 - `changelog` (text): Changelog
 - `payload` (json, required): Payload
@@ -26652,7 +27011,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `subagents.delegate.start`
 
-**Start delegate run** — No additional description is published.
+**Hand off a task** — No additional description is published.
 
 - Safety: `safe`; side effect: `external`.
 - Approval: `optional` result; `deferred` flow.
@@ -26662,9 +27021,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `backendTargetKeys` (multiselect, required): Agent backend targets — Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.
+- `backendTargetKeys` (multiselect, required): Agents — Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.
 - `instructions` (textarea, required): Instructions — What you want the delegate(s) to do.
-- `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted.
+- `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted. read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.
 - `modelId` (text): Model id — Optional explicit model applied to every started run. Omit to inherit the applied parent choice for an attached child; independent starts use defaults.
 - `teamCredentialModel` (json): Team credential model (json) — Optional exact Team credential resource/model selection from the recipient-safe Team catalog. Requires one Agent backend target.
 - `secretReferenceOverlay` (json): Saved Secret overrides (json) — Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.
@@ -26695,8 +27054,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `backendTargetKeys` (multiselect, required): Agent backend targets — Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.
+- `backendTargetKeys` (multiselect, required): Agents — Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.
 - `instructions` (textarea, required): Instructions — What you want the planner(s) to do.
+- `permissionMode` (select): Permission mode — For reading and planning. Some agents can still make edits.
 - `modelId` (text): Model id — Optional explicit model applied to every started run. Omit to inherit the applied parent choice for an attached child; independent starts use defaults.
 - `teamCredentialModel` (json): Team credential model (json) — Optional exact Team credential resource/model selection from the recipient-safe Team catalog. Mutually exclusive with modelSelection.
 - `secretReferenceOverlay` (json): Saved Secret overrides (json) — Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.
@@ -26706,7 +27066,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
 - `sessionId` (select): Session id
-- `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted.
 - `approvalProfileId` (json): Approval profile id
 - `retentionPolicy` (select): Retention policy
 - `runClass` (select): Run class
@@ -28280,6 +28639,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `v` (number): V
 - `limit` (integer): Limit
 - `cursor` (json): Cursor
+- `query` (text): Query
 
 ## `teams.logo.remove`
 
@@ -29140,7 +29500,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `ui.side_chat.list`
 
-**List open Side Chats** — Read open Side Chat windows in focus order from one signed-in app. This returns window state only.
+**List open Side Chats** — List open Side Chat windows in focus order or page through a qualified record’s Side Chat history without reading transcripts.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -29150,11 +29510,14 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `clientId` (text): Client id
+- `clientId` (json): Client id
+- `serverId` (json): Server id
+- `record` (json): Record
+- `cursor` (json): Cursor
 
 ## `ui.side_chat.open`
 
-**Open a Session in Side Chat** — Open one exact Session and bind its private screen route when the caller owns the Session.
+**Open a Side Chat** — Open an exact Session or a fresh draft in this signed-in app. A fresh draft may carry an exact Home and record pin.
 
 - Safety: `safe`; side effect: `external`.
 - Approval: `required` result; `blocking` flow.
@@ -29164,13 +29527,14 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `target.serverId` (text, required): Home
-- `target.sessionId` (text, required): Session
+- `target.serverId` (text): Home
+- `target.sessionId` (text): Session
+- `record` (json): Record
 - `clientId` (text): Client id
 
 ## `ui.side_chat.switch`
 
-**Switch to an open Side Chat** — Change one Side Chat window for an exact Home and Session. This affects the app presentation only.
+**Switch to an open Side Chat** — Restore, minimize, dock or float a Session or the current draft in the addressed Home.
 
 - Safety: `safe`; side effect: `external`.
 - Approval: `required` result; `blocking` flow.
@@ -29181,8 +29545,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `target.serverId` (text, required): Home
-- `target.sessionId` (text, required): Session
-- `clientId` (text): Client id
+- `target.sessionId` (text): Session
+- `clientId` (json): Client id
+- `minimize` (json): Minimize
+- `placement` (json): Placement
 
 ## `ui.voice_agent.teleport`
 
@@ -30270,14 +30636,14 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `backendTargetKeys` (multiselect, required): Agent backend targets — Select Agent backend targets for the Happier-managed voice agent run; this is not parallelism capacity.
+- `backendTargetKeys` (multiselect, required): Agents — Select Agent backend targets for the Happier-managed voice agent run; this is not parallelism capacity.
 - `instructions` (textarea, required): Instructions — Initial instructions for the voice agent run.
 - `connectedServices` (json): Connected services (json) — Optional blanket connected-services selection for every target. An exact connectedServicesByBackendTargetKey entry overrides it.
 - `connectedServicesByBackendTargetKey` (json): Connected services per target (json) — Optional per-target override using the exact selected backend target key.
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
 - `sessionId` (select): Session id
-- `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted.
+- `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted. read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.
 - `approvalProfileId` (json): Approval profile id
 - `retentionPolicy` (select): Retention policy
 - `runClass` (select): Run class
@@ -31242,6 +31608,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `definitionId` (select): Saved workflow — Use the saved definitionId returned by workflow.definition.list or workflow.definition.get.
 - `workflow` (text): Catalog Workflow reference — Use a built-in or plugin Workflow reference from the Run start source options to read its portable definition.
 - `draft` (json): Unsaved Workflow definition — Supply the current definition from workflow.authoring.draft.get to export without saving. Supply exactly one of definitionId, workflow, or draft.
+- `title` (text): Draft title — Optional title to carry with an unsaved draft.
+- `description` (textarea): Draft description — Optional description to carry with an unsaved draft.
 - `format` (select): Additional export format — Include YAML for a repository copy. The response includes JSON by default.
 
 ## `workflow.definition.get`
@@ -31305,6 +31673,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `title` (text): Workflow title — With a repository definition update, omit to keep the current title. Full YAML supplies its own authored details.
+- `description` (textarea): Workflow description — With a repository definition update, omit to keep the current description. Full YAML supplies its own authored details.
 - `definitionId` (select): Saved workflow — Use the saved definitionId returned by workflow.definition.list or workflow.definition.get.
 - `expectedRevision` (json): Observed definition revision — Use the complete &#123;headerVersion,bodyVersion&#125; revision returned by workflow.definition.get for this definition. A stale revision is refused; reread before editing.
 - `definition` (json): Authored Workflow definition — Use the ordinary Workflow authored grammar accepted by workflow.validate, including blocks, declared inputs and defaults.
@@ -31434,6 +31804,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `includeTriggerEventValues` (boolean): Include accepted trigger values — Open only the Event fields sealed for this authorized Run. Requires the same Run content access as other inputs.
 - `runId` (text, required): Run id
 - `includeUsage` (boolean): Include usage
 
@@ -31838,8 +32209,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `lineage` (json, required): Lineage
-- `latestVersion` (text, required): Latest version
+- `lineage` (json): Lineage
+- `latestVersion` (json, required): Latest version
+- `definitionId` (json): Definition id
 
 ## `workflow.subjects.list`
 
@@ -31884,6 +32256,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `display` (json): Display
 - `approvalProfileId` (json): Approval profile id
 - `privateProvisionArm` (json): Private provision arm
+- `privateGscSchedule` (json): Private gsc schedule
 - `executionTarget` (json): Execution target
 - `inputs` (json): Inputs
 - `visibleTeamId` (json): Visible team id
@@ -31912,7 +32285,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `workflow` (select): Workflow — Choose a workflow, an Account scope, or a retained workflow with Review.
+- `workflow` (select): Workflow — List triggers for this Workflow.
 - `scope` (select): Account scope
 - `review` (boolean): Review retained Workflow
 - `automationId` (text): Workflow trigger set
@@ -31994,6 +32367,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `triggerId` (text): Trigger
 - `patch` (json, required): Changes — For a reviewed legacy conversion, include the reviewed target and project, and optionally enabled.
 - `confirmLegacyConversion` (boolean, required): Store reviewed workflow without end-to-end encryption
+- `privateGscEnrollment` (json): Private gsc enrollment
 - `armingCustody` (json): Arming custody
 - `termsAcceptance` (json): Terms acceptance
 - `armingIssuer` (json): Arming issuer

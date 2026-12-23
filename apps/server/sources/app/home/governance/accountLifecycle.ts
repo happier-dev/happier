@@ -29,11 +29,9 @@ export async function acquireAccountLifecycleAdmissionInTx(
         additionalSessionIds?: readonly string[]; includeLifecyclePublications?: boolean;
         accountErasure?: true; environmentControllerIds?: readonly string[] }>,
 ): Promise<ReadonlySet<string>> {
-    const [homeAudience, teamAudience, residencyChanges] = await Promise.all([
-        readHomeGovernanceChangeAccountIdsInTx(tx),
-        readAccountTeamMembershipsChangeAudienceInTx(tx, { accountId: input.accountId }),
-        readAccountAssignmentResidencyChangesInTx(tx, input.accountId, { environmentControllerIds: input.environmentControllerIds }),
-    ]);
+    const homeAudience = await readHomeGovernanceChangeAccountIdsInTx(tx);
+    const teamAudience = await readAccountTeamMembershipsChangeAudienceInTx(tx, { accountId: input.accountId });
+    const residencyChanges = await readAccountAssignmentResidencyChangesInTx(tx, input.accountId, { environmentControllerIds: input.environmentControllerIds });
     const residencyAudience = residencyChanges.flatMap(change => change.accountIds);
     const admittedSessionIds = await acquireSessionAccountStatusCursorLocksInTx(tx, {
         accountId: input.accountId,
@@ -48,10 +46,8 @@ export async function acquireAccountLifecycleAdmissionInTx(
         includeLifecyclePublications: input.includeLifecyclePublications,
     });
     const captured = new Set([input.accountId, ...(input.additionalAccountIds ?? []), ...homeAudience, ...teamAudience]);
-    const [currentHomeAudience, currentTeamAudience] = await Promise.all([
-        readHomeGovernanceChangeAccountIdsInTx(tx),
-        readAccountTeamMembershipsChangeAudienceInTx(tx, { accountId: input.accountId }),
-    ]);
+    const currentHomeAudience = await readHomeGovernanceChangeAccountIdsInTx(tx);
+    const currentTeamAudience = await readAccountTeamMembershipsChangeAudienceInTx(tx, { accountId: input.accountId });
     if ([...currentHomeAudience, ...currentTeamAudience].some(accountId => !captured.has(accountId))) {
         throw new TransactionReplayRequiredError("transaction-account-audience-changed");
     }

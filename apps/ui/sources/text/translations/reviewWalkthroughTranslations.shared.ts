@@ -166,6 +166,11 @@ export type ReviewWalkthroughTranslations = {
         pendingFacet: string;
     };
     detail: {
+        doubleCheck: string;
+        suggestionGuidance: string;
+        unnamedVerifier: string;
+        suggestsFix: (params: Readonly<{ name: string; time: string }>) => string;
+        suggestsIgnore: (params: Readonly<{ name: string; time: string }>) => string;
         tabFindings: string;
         tabChanges: string;
         tabRuns: string;
@@ -218,6 +223,7 @@ export type ReviewWalkthroughTranslations = {
         required: string;
         optional: string;
         glanceRunning: string;
+        glanceRunningProgress: (params: Readonly<{ done: number; total: number }>) => string;
         glanceFailed: string;
         glanceToDecide: (params: Count) => string;
         quality: (params: Readonly<{ score: number }>) => string;
@@ -258,6 +264,8 @@ export type ReviewWalkthroughTranslations = {
         startsFresh: string;
         askedAgain: string;
         needsAccess: string;
+        requiredGroupArchived: string;
+        editRequirements: string;
         noRuns: string;
         workflowRun: string;
         reviewerRun: (params: Count) => string;
@@ -288,6 +296,7 @@ export type ReviewWalkthroughTranslations = {
         reviewNewCommits: string;
         reviewAllChanges: string;
         newCommitsNone: (params: Readonly<{ from: string }>) => string;
+        newCommitsNoScopedChanges: string;
         newCommitsBaselineUnavailable: string;
         newCommitsRewritten: (params: Readonly<{ from: string }>) => string;
         runningSince: (params: Readonly<{ time: string }>) => string;
@@ -456,7 +465,7 @@ export const en: ReviewWalkthroughTranslations = {
         billedTo: ({ engine }) => `Billed to your ${engine} account, not to Happier.`,
         includeTranscript: 'Include the session’s transcript',
         includeTranscriptLine: 'Every reviewer in this step reads the conversation as well as the changes.',
-        sheetDescription: 'Reviewers read the changes without editing them, and report here.',
+        sheetDescription: 'Reviewers read the changes and report here. Some agents can still make edits.',
         subjectPending: 'Pending changes',
         subjectPendingLine: 'Not committed yet',
         subjectStaged: 'Staged changes',
@@ -506,6 +515,11 @@ export const en: ReviewWalkthroughTranslations = {
         pendingFacet: 'Pending',
     },
     detail: {
+        doubleCheck: 'Double-check',
+        suggestionGuidance: 'Suggestions only. You decide.',
+        unnamedVerifier: 'A reviewer',
+        suggestsFix: ({ name, time }) => `${name} suggests fixing this · ${time}`,
+        suggestsIgnore: ({ name, time }) => `${name} suggests ignoring this · ${time}`,
         tabFindings: 'Findings',
         tabChanges: 'Changes',
         tabRuns: 'Runs',
@@ -523,7 +537,7 @@ export const en: ReviewWalkthroughTranslations = {
         historyNotFoundThisTime: 'Not found this time',
         openReview: 'Open review',
         emptyTitle: 'No reviews yet',
-        emptyReason: 'Ask reviewers to check a session, a branch or a pull request before you merge. Findings land here, and fixes go back to a session.',
+        emptyReason: 'Ask reviewers to check a session, branch or pull request before you merge.',
         startReview: 'Start a review',
         reviewHabitTitle: 'Review my changes',
         reviewHabitEachTurn: 'Each turn',
@@ -557,6 +571,7 @@ export const en: ReviewWalkthroughTranslations = {
         required: 'Required',
         optional: 'Optional',
         glanceRunning: 'Reviewing…',
+        glanceRunningProgress: ({ done, total }) => `Reviewing · ${done} of ${total} reviewers done`,
         glanceFailed: 'The review couldn’t finish',
         glanceToDecide: ({ count }) => count === 1 ? '1 finding to decide' : `${count} findings to decide`,
         quality: ({ score }) => `Quality ${score}/5`,
@@ -596,6 +611,8 @@ export const en: ReviewWalkthroughTranslations = {
         startsFresh: 'starts fresh',
         askedAgain: 'asked again',
         needsAccess: 'Needs access',
+        requiredGroupArchived: 'Required Group archived. No eligible reviewers.',
+        editRequirements: 'Edit requirements',
         noRuns: 'No runs in this round yet',
         workflowRun: 'Workflow run',
         reviewerRun: ({ count }) => `Reviewer ${count}`,
@@ -626,6 +643,7 @@ export const en: ReviewWalkthroughTranslations = {
         reviewNewCommits: 'Review new commits',
         reviewAllChanges: 'Review all changes',
         newCommitsNone: ({ from }) => `No new commits since ${from}`,
+        newCommitsNoScopedChanges: 'The new commits don’t change any files in this review’s scope.',
         newCommitsBaselineUnavailable: 'The reviewed commit isn’t known, so only a full review can run',
         newCommitsRewritten: ({ from }) => `The branch was rewritten since ${from}, so only a full review can run`,
         runningSince: ({ time }) => `Running since ${time}`,

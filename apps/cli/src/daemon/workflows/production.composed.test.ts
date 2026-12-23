@@ -1,3 +1,4 @@
+import { serializeUsageCostUsd, usageMoneyFromNumber } from '@happier-dev/protocol/usage/usageMoney';
 import { buildAutomationConversationOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { ApprovalProfileV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
@@ -27,7 +28,10 @@ const { t } = await import('../../../../ui/sources/text');
 import axios from 'axios';
 import { x25519 } from '@noble/curves/ed25519';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { encryptWithDataKey } from '@/api/encryption';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { encryptWithDataKey, getRandomBytes } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -38,6 +42,8 @@ import type { SessionInputWorkflowV2 } from '@happier-dev/protocol/sessions/mess
 import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyAccountMutationV1Schema,
   SessionMessageReplyReadResultV1Schema, type SessionMessageReplyPublicationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { isTerminalWorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createSocketTransportAdapter, socketRpcCodec } from '@happier-dev/sync-client';
 import { createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
@@ -127,6 +133,9 @@ import {
   resolveWorkflowTriggerClaimSource,
   type WorkflowProductionExecutionDeps,
 } from './production';
+import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, normalizeGithubAutomationEvent } from '../../../../../packages/plugins/scm-github/src/githubAutomationEvents';
+import { normalizeGithubRepositoryEventForAutomation } from '../../../../../packages/plugins/scm-github/src/observations/githubRepositoryEventNormalization';
+import { capturedRepositoryPullRequestEvent } from '../../../../../packages/plugins/scm-github/src/observations/testkit/githubRepositoryPullRequestEvent.fixture';
 import { createDeferred } from '@/testkit/async/deferred';
 import { executeClaimedRun } from '@/daemon/automation/automationRunExecutor';
 import { createAutomationClaimClient } from '@/daemon/automation/automationClaimClient';
@@ -374,6 +383,698 @@ it.each(['manual', 'schedule', 'event', 'channel'] as const)('retains the trigge
   expect(await coordinate()({ runId, attempt: 0, expectedRevision: storage.run().revision,
     accountCurrentness: claim.accountCurrentness, acceptedEnvelope: storage.acceptedEnvelope()! })).toMatchObject({ state: 'succeeded' });
   expect(effects).toBe(1);
+});
+
+it.each([
+  { name: 'unlimited', mode: { mode: 'unlimited' }, billed: [undefined] },
+  { name: 'manual-only schedule', mode: { mode: 'manual' }, billed: [] },
+  { name: 'never automatically refuses a result-bound wrapper before the paid effect',
+    mode: { mode: 'manual' }, wrapper: 'deferred', billed: [] },
+  { name: 'unlimited dispatches a result-bound wrapper and settles its actual effect',
+    mode: { mode: 'unlimited' }, wrapper: 'deferred', billed: [undefined] },
+  { name: 'never automatically keeps a known free wrapper available',
+    mode: { mode: 'manual' }, wrapper: 'fixed', clickhouse: true, billed: [undefined] },
+  { name: 'manual-only interactive', mode: { mode: 'manual' }, interactive: true, billed: [undefined] },
+  { name: 'per-run bound', mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, billed: ['32212254720'] },
+  { name: 'one-shot grouped query within its per-run bound', mode: { mode: 'bounded', perRunUsd: 0.18310546875 },
+    grouped: true, billed: ['32212254720'] },
+  { name: 'two statements share one per-run cap', mode: { mode: 'bounded', perRunUsd: 0.25 },
+    queries: 2, sharedCapBytes: 43_980_465_111n, billed: ['bounded', 'bounded'] },
+  { name: 'the combined estimate exceeds the per-run cap', mode: { mode: 'bounded', perRunUsd: 0.15 },
+    queries: 2, billed: [] },
+  { name: 'too little per run', mode: { mode: 'bounded', perRunUsd: 0.05 }, billed: [] },
+  { name: 'monthly remaining shrinks the provider cap', mode: { mode: 'bounded', perRunUsd: 1, perMonthUsd: 0.5 }, settled: 0.375, billed: ['21990232555'] },
+  { name: 'monthly settled spend refuses the run', mode: { mode: 'bounded', perRunUsd: 1, perMonthUsd: 0.5 }, settled: 0.45, billed: [] },
+  { name: 'retains a signed exact monthly amount whose display rounds to the limit',
+    mode: { mode: 'bounded', perRunUsd: 1, perMonthUsd: 0.3 }, exactSettled: { units: '29999999999999998', scale: 17 }, billed: [] },
+  { name: 'unavailable monthly spend', mode: { mode: 'bounded', perRunUsd: 1, perMonthUsd: 0.5 }, settled: null, billed: [] },
+  { name: 'unavailable monthly spend still permits a free ClickHouse read', mode: { mode: 'bounded', perRunUsd: 1, perMonthUsd: 0.5 },
+    settled: null, clickhouse: true, billed: [undefined] },
+  { name: 'a grouped free Query retains the admitted operand', mode: { mode: 'manual' },
+    grouped: true, clickhouse: true, billed: [undefined] },
+  { name: 'capacity billing has no bounded estimate', mode: { mode: 'bounded', perRunUsd: 1 }, capacity: true, billed: [] },
+  { name: 'manual-only also refuses nested paid Data View reads', mode: { mode: 'manual' }, dataView: true, billed: [] },
+  { name: 'bounded Data View uses its admitted cap and settles the child provider job',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, dataView: true, billed: ['32212254720'] },
+  { name: 'retains the original bill when the first BigQuery result request fails',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, firstResultsFail: true, billed: ['32212254720'] },
+  { name: 'retains the original bill when BigQuery returns malformed rows',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, malformedRows: true, billed: ['32212254720'] },
+  { name: 'retains the original bill when the first Data View source result request fails',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, firstResultsFail: true, dataView: true,
+    metadataUnavailable: true, billed: ['32212254720'] },
+  { name: 'stopping a Statement with an accepted BigQuery job interrupts its first results and retains its bill',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopDuringResults: true, billed: ['32212254720'] },
+  { name: 'stopping an ordinary Data View interrupts its first results and retains the source bill',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopDuringResults: true, dataView: 'ordinary', billed: ['32212254720'] },
+  { name: 'stopping a series Data View interrupts its first results and retains the source bill',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopDuringResults: true, dataView: true, billed: ['32212254720'] },
+  { name: 'stopping a Statement settles the late provider result once',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopAfterProvider: true, billed: ['32212254720'] },
+  { name: 'stopping a Data View settles its late provider result once',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopAfterProvider: true, dataView: true, billed: ['32212254720'] },
+  { name: 'stopping a Data View reads only the original job when billing metadata arrives late',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopAfterProvider: true, dataView: true,
+    metadataPendingAtStop: true, billed: ['32212254720'] },
+  { name: 'indexed Stop settles a retained Statement after Usage delivery failed',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopAfterProvider: true, indexedStop: true, billed: ['32212254720'] },
+  { name: 'indexed Stop reads the original Data View bill before retiring custody',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopAfterProvider: true, indexedStop: true, dataView: true,
+    metadataPendingAtStop: true, billed: ['32212254720'] },
+  { name: 'a reclaimed Run reads the original Statement billing when BigQuery metadata resumes',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, metadataUnavailable: true, billed: ['32212254720'] },
+  { name: 'a reclaimed Run reads the original bill behind an ordinary View with private metadata',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, metadataUnavailable: true, dataView: 'ordinary', billed: ['32212254720'] },
+  { name: 'a reclaimed Run reads the original statement bill after the View is repinned',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, metadataUnavailable: true, dataView: true, billed: ['32212254720'] },
+  { name: 'a reclaimed Run settles the original paid Action when Usage delivery resumes', mode: { mode: 'unlimited' },
+    settlementUnavailable: true, billed: [undefined] },
+] as const)('uses the enrolled requester’s automatic SQL setting at scheduled first start: $name', async scenario => {
+  const { withReopenedWorkbenchEngineQuery } = await import('@/plugins/runtime/lifecycle/contributions/installedWorkbenchEngine.test-support');
+  const engine = 'clickhouse' in scenario
+    ? await import('../../../../../packages/plugins/database-clickhouse/src/index')
+    : await import('../../../../../packages/plugins/database-bigquery/src/index');
+  const { plugin } = await import('../../../../../packages/plugins/database-workbench/src/manifest');
+  const { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DatabaseStatementReadSavedQueryInputV1Schema } = await import('@happier-dev/database-protocol/v1');
+  const { databaseActionLocalIdV1 } = await import('@happier-dev/plugin-sdk/actions');
+  const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+  const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability/v1');
+  const { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } =
+    await import('@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps');
+  const manifest = PluginPortableReleaseManifestV1Schema.parse(plugin.manifest);
+  const localId = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+  const statementId = formatQualifiedPluginActionId({ pluginId: manifest.id, localId });
+  const declared = manifest.contributes.actions.find(action => action.id === localId);
+  if (!declared) throw new Error('Expected the registered database statement Action');
+  const action = projectDaemonContributedActionDefinition(manifest, declared);
+  const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+  const chooseStatement = { pluginId: manifest.id, localId: 'fixture/choose-statement' };
+  const chooser = 'wrapper' in scenario && scenario.wrapper === 'deferred' ? {
+    ...action, id: formatQualifiedPluginActionId(chooseStatement), contributionIdentity: chooseStatement,
+    inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object' },
+  } : undefined;
+  let chooserCalls = 0;
+  const dataView = 'dataView' in scenario ? await (async () => {
+    const { plugin: views } = await import('../../../../../packages/plugins/analytics-views/src/manifest');
+    const { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { ANALYTICS_VIEW_ACTION_IDS } = await import('@happier-dev/plugin-sdk/resources');
+    const viewManifest = PluginPortableReleaseManifestV1Schema.parse(views.manifest);
+    const ref = scenario.dataView === 'ordinary' ? { pluginId: viewManifest.id, localId: ANALYTICS_VIEW_ACTION_IDS.read }
+      : WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1;
+    const declared = viewManifest.contributes.actions.find(entry => entry.id === ref.localId);
+    if (!declared) throw new Error('Expected the registered Data View series Action');
+    const { encodeAnalyticsViewArtifact } = await import('../../../../../packages/plugins/analytics-views/src/viewArtifact');
+    const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
+    return { views, ref, id: formatQualifiedPluginActionId(ref), encodeAnalyticsViewArtifact, createPluginTestkit,
+      action: projectDaemonContributedActionDefinition(viewManifest, declared) };
+  })() : undefined;
+  const viewRef = { artifactId: 'paid-orders', revision: { headerVersion: 1, bodyVersion: 1 } };
+  const range = { from: Date.UTC(2026, 9, 5), to: Date.UTC(2026, 9, 12) };
+  const billed: (string | undefined)[] = [];
+  let providerJob: string | undefined;
+  let metadataUnavailable = 'metadataUnavailable' in scenario;
+  let providerMetadataReads = 0;
+  let providerResultReads = 0;
+  let providerCancels = 0;
+  let stopDuringResults: (() => Promise<void>) | undefined;
+  vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+    if ('clickhouse' in scenario) {
+      expect(url.hostname).toBe('fixture-clickhouse');
+      const sql = String(init.body);
+      if (sql === 'SELECT 1') return new Response('["1"]\n["UInt8"]\n["1"]\n');
+      expect(sql).toBe('SELECT 42 AS value');
+      billed.push(undefined);
+      return new Response('["value"]\n["UInt64"]\n["42"]\n');
+    }
+    if (url.hostname === 'bigqueryreservation.googleapis.com') {
+      return Response.json({ assignments: 'capacity' in scenario ? [{ jobType: 'QUERY', state: 'ACTIVE',
+        name: 'projects/reservation-owner/locations/EU/reservations/test/assignments/active' }] : [] });
+    }
+    expect(url.hostname).toBe('bigquery.googleapis.com');
+    if (url.pathname.endsWith('/jobs') && init.method === 'POST') {
+      const job: { configuration: { dryRun?: boolean; query: { maximumBytesBilled?: string } };
+        jobReference: { jobId: string; location: string } } = JSON.parse(String(init.body));
+      if (job.configuration.dryRun) return Response.json({ statistics: { query: {
+        statementType: 'SELECT', totalBytesProcessed: '17179869184', totalBytesProcessedAccuracy: 'PRECISE',
+      } } });
+      billed.push(job.configuration.query.maximumBytesBilled);
+      providerJob = job.jobReference.jobId;
+      return Response.json({ jobReference: job.jobReference });
+    }
+    if (url.pathname.endsWith('/queries/' + providerJob)) {
+      providerResultReads++;
+      if (stopDuringResults) {
+        expect(init.signal).toBeDefined();
+        await stopDuringResults();
+        init.signal?.throwIfAborted();
+        throw new Error('Expected Stop to interrupt BigQuery results');
+      }
+      if ('firstResultsFail' in scenario) return Response.json({}, { status: 503 });
+      if ('malformedRows' in scenario) return Response.json({ jobComplete: true,
+        schema: { fields: [{ name: 'value', type: 'INT64' }] }, rows: [{ f: [] }] });
+      return dataView ? Response.json({ jobComplete: true,
+        schema: { fields: [{ name: 'week_start', type: 'DATE' }, { name: 'value', type: 'INT64' }] },
+        rows: [{ f: [{ v: '2026-10-05' }, { v: '42' }] }] })
+        : Response.json({ jobComplete: true, schema: { fields: [{ name: 'value', type: 'INT64' }] },
+          rows: [{ f: [{ v: '42' }] }] });
+    }
+    if (url.pathname.endsWith('/jobs/' + providerJob + '/cancel')) {
+      providerCancels++;
+      return Response.json({ job: { jobReference: { jobId: providerJob }, status: { state: 'RUNNING' } } });
+    }
+    expect(url.pathname.endsWith('/jobs/' + providerJob)).toBe(true);
+    providerMetadataReads++;
+    if (metadataUnavailable || ('metadataPendingAtStop' in scenario && providerMetadataReads === 1)) {
+      return Response.json({ error: { errors: [{ reason: 'backendError' }] } }, { status: 503 });
+    }
+    return Response.json({
+      ...('stopDuringResults' in scenario ? { status: { state: 'DONE', errorResult: { reason: 'stopped' } } } : {}),
+      statistics: { query: { totalBytesBilled: '17179869184' } },
+    });
+  });
+  const ownerId = 'owner';
+  try {
+    await withReopenedWorkbenchEngineQuery(engine, {
+      connectionString: 'clickhouse' in scenario
+        ? 'clickhouse://fixture@fixture-clickhouse:8123/default?transport=http'
+        : 'bigquery://fixture@fixture-project?location=EU',
+      sql: dataView ? 'SELECT DATE(\'2026-10-05\') AS week_start, ? + ? AS value' : 'SELECT 42 AS value',
+      ...(dataView ? { definition: { parameters: [{ name: 'from', defaultValue: { type: 'integer', value: '1' } },
+        { name: 'to', defaultValue: { type: 'integer', value: '2' } }] } } : {}),
+    }, async query => {
+      const list = () => [action, ...(dataView ? [dataView.action] : []), ...(chooser ? [chooser] : [])];
+      let viewArtifact = dataView?.encodeAnalyticsViewArtifact({ title: 'Paid orders',
+        source: { kind: 'database-query', savedQuery: query.ref },
+        presentation: { kind: 'table', series: { periodColumn: 'week_start', measureColumn: 'value', granularity: 'week' } } });
+      const viewKit = dataView && await dataView.createPluginTestkit({ manifest: dataView.views.manifest, module: dataView.views });
+      const stop = 'stopAfterProvider' in scenario || 'stopDuringResults' in scenario ? new AbortController() : undefined;
+      if ('stopDuringResults' in scenario && stop) stopDuringResults = async () => {
+        const cancellation = await runStorage.execute({ operation: 'cancel', runId, expectedRevision: runStorage.run().revision });
+        expect(cancellation).toMatchObject({ intent: 'cancel_requested' });
+        stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+      };
+      const returnActionResult = async <T>(result: T) => {
+        if (stop && billed.length === 1 && !stop.signal.aborted) {
+          const cancellation = await runStorage.execute({ operation: 'cancel',
+            runId, expectedRevision: runStorage.run().revision });
+          expect(cancellation).toMatchObject({ intent: 'cancel_requested' });
+          stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+        }
+        return { ok: true as const, result };
+      };
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        listContributedActionDefinitions: list,
+        readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
+        invokeContributedAction: async request => {
+          if (chooser && request.action.localId === chooseStatement.localId) {
+            chooserCalls++;
+            return { ok: true, result: { pluginId: manifest.id, localId } };
+          }
+          const caller = request.context.actionCaller;
+          const automation = caller?.kind === 'workflowRun' && caller.automation
+            ? { kind: 'automationRun' as const, runId: caller.runId, ...caller.automation } : undefined;
+          const actionOptions = (signal = request.context.signal) => ({
+            ...(automation === undefined ? {} : { caller: automation }),
+            ...(signal === undefined ? {} : { signal }),
+            ...('stopDuringResults' in scenario ? { retainResultAfterCallerCancellation: true as const } : {}),
+          });
+          if (dataView && viewKit && request.action.pluginId === dataView.ref.pluginId) {
+            expect(request.action).toEqual(dataView.ref);
+            expect(request.context.runtimeAccountId).toBe(ownerId);
+            type ActionsService = import('@happier-dev/plugin-sdk/actions').ActionsService;
+            const unused = (): never => { throw new Error('Unexpected Data View fixture Action'); };
+            return await returnActionResult(await viewKit.invokeAction(dataView.ref.localId, request.input, {
+              ...actionOptions(),
+              requesterAccount: { accountId: ownerId }, surface: 'cli', agentCaller: false,
+              services: { actions: {
+                execute: (async (ref: string | import('@happier-dev/plugin-sdk').PluginContributionRef,
+                  input: import('@happier-dev/plugin-sdk').JsonValue, options?: { signal?: AbortSignal }) => {
+                  if (ref === 'artifact.get') return { artifact: { ...viewArtifact, ...viewRef,
+                    ownerAccountId: ownerId, access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
+                  expect(ref).toEqual({ pluginId: manifest.id, localId });
+                  const operand = DatabaseStatementReadSavedQueryInputV1Schema.parse(input);
+                  expect(operand.savedQuery).toEqual(query.ref);
+                  return await query.invokeStatement({ range: operand.range,
+                    ...(operand.pricing === undefined ? {} : { pricing: operand.pricing }) }, ownerId,
+                    actionOptions(options?.signal));
+                }) as ActionsService['execute'], observe: unused, executeAdmittedTargetedOperation: unused,
+                observeAdmittedTargetedOperation: unused, executeWithExecutionOrigin: unused,
+                executeAdmittedTargetedOperationWithExecutionOrigin: unused,
+              } satisfies ActionsService },
+            }));
+          }
+          expect(request.action).toEqual({ pluginId: manifest.id, localId });
+          const operand = DatabaseStatementReadSavedQueryInputV1Schema.parse(request.input);
+          expect(operand.savedQuery).toEqual(query.ref);
+          expect(request.context.runtimeAccountId).toBe(ownerId);
+          if ('exactSettled' in scenario) expect(operand.pricing).toMatchObject({ kind: 'estimate', maximumUsd: 2e-17 });
+          return await returnActionResult(await query.invokeStatement({
+            ...(operand.range === undefined ? {} : { range: operand.range }),
+            ...(operand.pricing === undefined ? {} : { pricing: operand.pricing }),
+          }, ownerId, actionOptions()));
+        },
+      });
+      const automationId = 'automatic-sql';
+      const triggerId = AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111');
+      const evidence = { v: 1, kind: 'schedule', scheduledFor: 1 } as const;
+      const automationCause = AutomationRunCauseSchema.parse('interactive' in scenario ? { kind: 'manual', invokedAt: 1 } : {
+        kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1, occurredAt: 1, evidence: { scheduledFor: 1 },
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+      });
+      const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+      const runStorage = createWorkflowRunStorageTestkit({ accountId: ownerId, runId, machineId,
+        origin: { kind: 'automation', automationId, cause: automationCause } });
+      const settledJobs = new Map<string, number>();
+      const deliveredObservationIds: string[] = [];
+      let usageOffline = 'settlementUnavailable' in scenario;
+      let indexedUsageUnavailable = 'indexedStop' in scenario;
+      const storageBoundary: Pick<typeof runStorage, 'execute' | 'observeChanges'> = {
+        ...runStorage,
+        async execute(operation, options) {
+          if (operation.operation === 'usage.month') {
+            if ('exactSettled' in scenario) return { settledUsd: scenario.exactSettled };
+            const settledUsd = 'settled' in scenario ? scenario.settled : 0;
+            if (settledUsd === null) throw new Error('Requester Usage unavailable');
+            return { settledUsd: serializeUsageCostUsd(usageMoneyFromNumber(settledUsd)) };
+          }
+          if (operation.operation === 'recovery.list') {
+            expect(operation.runId).toBe(runId);
+            const run = runStorage.run();
+            return { candidates: run.workflowCustodyState === 'pending' ? [{ run, parentAttempt: 0 }] : [] };
+          }
+          if (operation.operation === 'usage.settle') {
+            expect(operation.runId).toBe(runId);
+            expect(operation.observation.id).toBe('bigquery:' + providerJob);
+            deliveredObservationIds.push(operation.observation.id);
+            if (indexedUsageUnavailable) {
+              throw Object.assign(new Error('Requester Usage unavailable before commit'), { response: { status: 503 } });
+            }
+            settledJobs.set(operation.observation.id, operation.observation.reportedCostUsd);
+            if (usageOffline) {
+              throw Object.assign(new Error('Requester Usage response lost after commit'), { code: 'ECONNRESET' });
+            }
+            return { eventId: operation.observation.id };
+          }
+          return await runStorage.execute(operation, options);
+        },
+      };
+      // Only the HTTP transport loses replies. The real signed-storage client
+      // retries the same operation before the production claim relinquishes it.
+      const usesSignedStorage = stop !== undefined || 'settlementUnavailable' in scenario || 'exactSettled' in scenario
+        || 'firstResultsFail' in scenario || 'malformedRows' in scenario;
+      const post = usesSignedStorage ? vi.mocked(axios.post).getMockImplementation()! : undefined;
+      if (post) vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, config) => {
+        if (!url.endsWith('/v3/automations/runs/workflow-storage')) return await post(url, body, config);
+        const operation = body as WorkflowRunStorageOperation;
+        if (operation.operation === 'usage.settle' || operation.operation === 'usage.month' || operation.operation === 'recovery.list') {
+          expect(Object.values(config?.headers ?? {})).toContain('signed-workflow-publisher');
+        }
+        return { status: 200, data: await storageBoundary.execute(operation) };
+      });
+      const storage = usesSignedStorage ? { ...createWorkflowRunStorageClient({ token: 'token', machineId,
+        serverHttpBaseUrl: 'https://home.test', createPublisherHeader: async () => 'signed-workflow-publisher',
+      }), observeChanges: storageBoundary.observeChanges } : storageBoundary;
+      const inputs = 'dataView' in scenario ? scenario.dataView === 'ordinary' ? { artifactId: viewRef.artifactId, range } : { viewRef, range }
+        : { operation: 'statement.run', mode: 'read', savedQuery: query.ref, parameters: [] } as const;
+      const queries: WorkflowDefinitionV1['blocks'] = Array.from({
+        length: 'queries' in scenario ? scenario.queries : 1,
+      }, (_, index) => ({
+        kind: 'action', id: `query-${index + 1}`,
+        actionId: 'wrapper' in scenario ? ACTION_INVOKE_ACTION_ID_V1 : dataView?.id ?? statementId,
+        input: 'wrapper' in scenario ? {
+          action: chooser
+            ? { kind: 'result', producer: { blockId: 'choose', scope: { kind: 'current' } }, path: [] }
+            : { kind: 'literal', value: { pluginId: manifest.id, localId } },
+          input: { kind: 'literal', value: inputs },
+        } : Object.fromEntries(Object.entries(inputs).map(([field, value]) => [field, { kind: 'literal' as const, value }])),
+      }));
+      const workflow: WorkflowDefinitionV1 = { version: 1, defaults: {}, inputs: [],
+        blocks: 'grouped' in scenario ? [{ kind: 'group', id: 'group-1', body: queries }]
+          : chooser ? [{ kind: 'action', id: 'choose', actionId: chooser.id, input: {} }, ...queries] : queries,
+      };
+      const policy = accountSettingsParse({ paidAutomaticWorkV1: scenario.mode }).paidAutomaticWorkV1;
+      const resolveCaller = async () => ({ surface: 'cli' as const, authority: 'account_automation' as const,
+        runtimeAccountId: ownerId, serverId: 'server-1', serverIdentityId: 'srv_home',
+        paidAutomaticWorkV1: policy });
+      const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId: ownerId, machineId, storage,
+        resolveControllerContext: resolveCaller,
+        resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+        isAcceptedAuthorizationCurrent: async () => true, onCommittedTransition: () => {},
+        workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+        prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: {
+          project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+        resolveMaterializationHost: async input => {
+          const host = await productionMaterializationHost(input);
+          return { ...host, effects: { ...host.effects, readActionContract: async actionId => {
+            if (actionId === statementId) return freezeWorkflowActionContractV1(action);
+            if (dataView && actionId === dataView.id) return freezeWorkflowActionContractV1(dataView.action);
+            if (chooser && actionId === chooser.id) return freezeWorkflowActionContractV1(chooser);
+            if (actionId === ACTION_INVOKE_ACTION_ID_V1) {
+              return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(actionId)));
+            }
+            return null;
+          } } };
+        },
+        execution: { ...productionExecution(), serverIdentityId: 'srv_home',
+          action: { executor, buildContext: async input => ({ ...buildWorkflowActionContext(input), ...await resolveCaller() }),
+            observeRun: async () => { throw new Error('SQL has no child execution Run'); } },
+          detachedRun: { ...productionExecution().detachedRun, actionExecutor: executor } },
+      });
+      const launch = () => coordinate({ runId, attempt: 0, expectedRevision: 0, automationId, accountCurrentness, automationCause,
+        ...(stop ? { signal: stop.signal } : {}), causeWorkDepth: 0, definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+          inlineDefinition: workflow, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+        } }),
+      });
+      const result = await (async () => {
+        if ('indexedStop' in scenario) {
+          await expect(launch()).rejects.toThrow('workflow_usage_settlement_pending');
+          expect(runStorage.run().workflowCustodyState).toBe('pending');
+          expect(runStorage.rows()).toContainEqual(expect.objectContaining({
+            index: expect.objectContaining({ parentRecordId: expect.any(String), lifecycle: 'cancelled' }),
+          }));
+          expect(settledJobs.size).toBe(0);
+          const { createWorkflowRunRecoveryReader } = await import('./recovery');
+          const recover = createWorkflowRunRecoveryReader({ accountId: ownerId, machineId, serverIdentityId: 'srv_home',
+            storage, paidWorkActionExecutor: executor, resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+            resolveReviewServices: async () => ({}), onReviewEntered: async () => {},
+            reconcileInvocation: async () => { throw new Error('Already returned Action must not run again'); },
+          });
+          if (dataView) {
+            await expect(recover('control', undefined, runId)).rejects.toThrow('Requester Usage unavailable before commit');
+            expect(runStorage.run().workflowCustodyState).toBe('pending');
+            expect(settledJobs.size).toBe(0);
+          }
+          indexedUsageUnavailable = false;
+          await recover('control', undefined, runId);
+          return runStorage.run();
+        }
+        if (!('settlementUnavailable' in scenario) && !('metadataUnavailable' in scenario)) return await launch();
+        await expect(launch()).rejects.toThrow('workflow_usage_settlement_pending');
+        expect(runStorage.run()).toMatchObject({ state: 'running', workflowCustodyState: 'pending' });
+        const retainedLifecycle = 'firstResultsFail' in scenario ? 'failed' : 'completed';
+        expect(runStorage.rows()).toContainEqual(expect.objectContaining({ index: expect.objectContaining({ lifecycle: retainedLifecycle }) }));
+        expect(billed).toHaveLength(1);
+        if ('metadataUnavailable' in scenario) {
+          const row = runStorage.rows().find(row => row.index.lifecycle === retainedLifecycle);
+          if (!row) throw new Error('Expected the retained paid Action fact');
+          const progress = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, purpose: 'invocation_progress', accountId: ownerId, runId,
+              recordId: row.index.id, sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
+              memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt },
+            envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+          });
+          expect(progress).toMatchObject({ kind: 'available', content: { execution: {
+            output: { paidWorkSourceUsage: [{ id: 'bigquery:' + providerJob, cursor: expect.any(String),
+              statementInput: { savedQuery: query.ref, ...(dataView ? { range } : {}) } }] },
+          } } });
+          if (progress.kind !== 'available') throw new Error('Expected the opened paid Action fact');
+          expect(progress.content.result).not.toHaveProperty('sourceBillingOperand');
+          expect(progress.content.result).not.toHaveProperty('cost.billingPending');
+          expect(progress.content.result).not.toHaveProperty('result.cost.billingPending');
+          expect(progress.content.result).not.toHaveProperty('sourceCost.billingPending');
+          if (retainedLifecycle === 'completed') {
+            if (!dataView) expect(progress.content.result).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ value: '42' }] }] }] });
+            else if ('dataView' in scenario && scenario.dataView === 'ordinary') {
+              expect(progress.content.result).toMatchObject({ result: { results: [{ rows: [{ cells: expect.arrayContaining([{ type: 'integer', value: '42' }]) }] }] } });
+            } else expect(progress.content.result).toMatchObject({ periods: [{ value: 42 }] });
+          }
+        }
+        expect(deliveredObservationIds).toEqual('metadataUnavailable' in scenario
+          ? [] : ['bigquery:' + providerJob, 'bigquery:' + providerJob]);
+        const acceptedEnvelope = runStorage.acceptedEnvelope();
+        if (!acceptedEnvelope) throw new Error('Expected the retained Workflow Run');
+        usageOffline = false;
+        metadataUnavailable = false;
+        if (dataView) {
+          viewArtifact = dataView.encodeAnalyticsViewArtifact({ title: 'Edited View',
+            source: { kind: 'database-query', savedQuery: { ...query.ref, rowId: 'repinned-query', revision: query.ref.revision + 1 } },
+            presentation: { kind: 'table', series: { periodColumn: 'week_start', measureColumn: 'value', granularity: 'week' } } });
+        }
+        const recovered = await coordinate({ runId, attempt: 0, expectedRevision: runStorage.run().revision, accountCurrentness,
+          acceptedEnvelope, automationId, automationCause });
+        expect(runStorage.run()).toMatchObject({
+          state: 'firstResultsFail' in scenario ? 'interrupted' : 'succeeded',
+          workflowCustodyState: 'firstResultsFail' in scenario ? 'pending' : 'settled',
+        });
+        const originalId = 'bigquery:' + providerJob;
+        expect(deliveredObservationIds).toEqual('metadataUnavailable' in scenario ? [originalId] : [originalId, originalId, originalId]);
+        expect(providerResultReads).toBe(1);
+        return recovered;
+      })().finally(() => {
+        if (post) vi.mocked(axios.post).mockImplementation(post);
+        viewKit?.dispose();
+      });
+      if (stop) {
+        expect(result).toMatchObject({ state: 'cancelled' });
+        expect(runStorage.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+        const attempts = 'indexedStop' in scenario ? (dataView ? 3 : 2) : 1;
+        expect(deliveredObservationIds).toEqual(Array<string>(attempts).fill('bigquery:' + providerJob));
+        expect(providerResultReads).toBe(1);
+        expect(providerCancels).toBe('stopDuringResults' in scenario ? 1 : 0);
+        expect(providerMetadataReads).toBe('metadataPendingAtStop' in scenario ? ('indexedStop' in scenario ? 4 : 2) : 1);
+      } else if ('firstResultsFail' in scenario || 'malformedRows' in scenario) {
+        expect(result).toMatchObject({ state: 'interrupted', reason: 'database_engine_error' });
+        expect(deliveredObservationIds).toEqual(['bigquery:' + providerJob]);
+        expect(providerResultReads).toBe(1);
+        if ('metadataUnavailable' in scenario) expect(providerMetadataReads).toBeGreaterThan(1);
+        else expect(providerMetadataReads).toBe(1);
+      } else if (scenario.billed.length) {
+        expect(result, JSON.stringify({ result, billed })).toMatchObject({ state: 'succeeded' });
+      } else {
+        expect(result).toMatchObject({ reason: 'paid_automatic_work_requires_person' });
+      }
+      if ('sharedCapBytes' in scenario) {
+        expect(billed).toHaveLength(2);
+        expect(billed.every(cap => cap !== undefined && BigInt(cap) >= 17_179_869_184n)).toBe(true);
+        const total = billed.reduce((sum, cap) => sum + BigInt(cap ?? '0'), 0n);
+        expect(total).toBeLessThanOrEqual(scenario.sharedCapBytes);
+      } else {
+        expect(billed).toEqual(scenario.billed);
+      }
+      if (chooser) {
+        expect(chooserCalls).toBe(scenario.mode.mode === 'unlimited' ? 1 : 0);
+        if (scenario.mode.mode === 'unlimited') expect(deliveredObservationIds).toEqual(['bigquery:' + providerJob]);
+      }
+      if ('grouped' in scenario && 'clickhouse' in scenario) {
+        const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: ownerId, runId },
+          envelope: parseWorkflowStoredContentEnvelopeV1(runStorage.acceptedEnvelope()),
+        });
+        expect(accepted.kind).toBe('available');
+        if (accepted.kind !== 'available') throw new Error('Stored grouped Workflow snapshot unavailable');
+        expect(accepted.content.definition.blocks[0]).toMatchObject({
+          kind: 'group', body: [{ id: 'query-1', input: { pricing: { kind: 'literal', value: { kind: 'free' } } } }],
+        });
+      }
+      if (scenario.name === 'per-run bound') {
+        const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: ownerId, runId },
+          envelope: parseWorkflowStoredContentEnvelopeV1(runStorage.acceptedEnvelope()),
+        });
+        expect(accepted.kind).toBe('available');
+        if (accepted.kind !== 'available') throw new Error('Stored paid Workflow snapshot unavailable');
+        const pricing = { kind: 'execute', maximumBytesBilled: scenario.billed[0] };
+        expect(accepted.content.materializedLeaves).toContainEqual(expect.objectContaining({
+          sourceKey: '$root', blockId: 'query-1', actionInput: expect.objectContaining({ pricing: expect.objectContaining(pricing) }),
+        }));
+        expect(accepted.content.definition.blocks).toContainEqual(expect.objectContaining({
+          kind: 'action', id: 'query-1', input: expect.objectContaining({
+            pricing: { kind: 'literal', value: expect.objectContaining(pricing) },
+          }),
+        }));
+        expect(accepted.content.authoredDefinition.blocks).toContainEqual(expect.objectContaining({
+          id: 'query-1', input: expect.not.objectContaining({ pricing: expect.anything() }),
+        }));
+      }
+      const expectedSettlements = 'interactive' in scenario || 'clickhouse' in scenario ? 0 : billed.length;
+      expect([...settledJobs.values()]).toEqual(Array<number>(expectedSettlements).fill(0.09765625));
+    });
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('settles an available Board bill while another source still needs provider metadata', async () => {
+  const { createWorkflowPaidWorkSettlement } = await import('./paidWorkAction');
+  const { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+  const { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } = await import('@happier-dev/database-protocol/v1');
+  const { plugin } = await import('../../../../../packages/plugins/database-workbench/src/manifest');
+  const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability/v1');
+  const { databaseActionLocalIdV1 } = await import('@happier-dev/plugin-sdk/actions');
+  const { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } =
+    await import('@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps');
+  const manifest = PluginPortableReleaseManifestV1Schema.parse(plugin.manifest);
+  const declared = manifest.contributes.actions.find(action => action.id === databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1));
+  if (!declared) throw new Error('Statement Action absent from the installed manifest');
+  const list = () => [projectDaemonContributedActionDefinition(manifest, declared)];
+  const runId = 'board-run';
+  const machineId = 'board-machine';
+  const accountId = 'board-requester';
+  const statementInput = { operation: 'statement.run', mode: 'read',
+    savedQuery: { ownerAccountId: 'data-owner', rowId: 'original-query', revision: 1 }, parameters: [] };
+  const pending = { id: 'bigquery:first', observedAt: 17, cursor: 'original-cursor' };
+  const ready = { id: 'bigquery:second', observedAt: 18, reportedCostUsd: 0.09765625 };
+  const billed = new Map<string, number>();
+  let providerReady = false;
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+    listContributedActionDefinitions: list, readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
+    async invokeContributedAction({ input, context }) {
+      expect(context.runtimeAccountId).toBe(accountId);
+      expect(input).toMatchObject({ ...statementInput, pricing: { kind: 'billing', cursor: pending.cursor } });
+      if (!providerReady) return { ok: false, errorCode: 'database_target_unavailable', error: 'database_target_unavailable' };
+      return { ok: true, result: { ok: true, operation: 'statement.run', results: [], cost: {
+        billedUsd: 0.09765625, billingObservation: { id: pending.id, observedAt: pending.observedAt },
+      } } };
+    },
+  });
+  const storage = createWorkflowRunStorageClient({ token: 'token', machineId, serverHttpBaseUrl: 'https://home.test',
+    createPublisherHeader: async () => 'signed-board-requester',
+  });
+  const post = vi.mocked(axios.post).getMockImplementation()!;
+  vi.mocked(axios.post).mockImplementation(async (url, body: unknown, config) => {
+    expect(url).toMatch(/\/v3\/automations\/runs\/workflow-storage$/u);
+    expect(Object.values(config?.headers ?? {})).toContain('signed-board-requester');
+    const operation = body as WorkflowRunStorageOperation;
+    if (operation.operation !== 'usage.settle' || operation.runId !== runId) throw new Error('Unexpected Usage request');
+    const { id, reportedCostUsd } = operation.observation;
+    const previous = billed.get(id);
+    if (previous !== undefined) expect(reportedCostUsd).toBe(previous);
+    billed.set(id, reportedCostUsd);
+    return { status: 200, data: { eventId: id } };
+  });
+  try {
+    const settle = createWorkflowPaidWorkSettlement({ runId, parentAttempt: 0, machineId, storage, actionExecutor: executor,
+      resolveActionContext: () => ({ surface: 'cli', authority: 'account_automation', runtimeAccountId: accountId }),
+    });
+    const execution = { kind: 'action' as const, actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, input: { boardId: 'paid-board' },
+      output: { paidWorkSourceUsage: [{ ...pending, statementInput }, ready] },
+    };
+    await expect(settle(execution, null)).rejects.toThrow('database_target_unavailable');
+    expect([...billed]).toEqual([[ready.id, 0.09765625]]);
+    providerReady = true;
+    await settle(execution, null);
+    expect([...billed]).toEqual([[ready.id, 0.09765625], [pending.id, 0.09765625]]);
+  } finally { vi.mocked(axios.post).mockImplementation(post); }
+});
+
+it('preserves both View failure causes and keeps the accepted BigQuery bill only for scheduled Workflow', async () => {
+  const { withReopenedWorkbenchEngineQuery } = await import('@/plugins/runtime/lifecycle/contributions/installedWorkbenchEngine.test-support');
+  const engine = await import('../../../../../packages/plugins/database-bigquery/src/index');
+  const { plugin: views } = await import('../../../../../packages/plugins/analytics-views/src/manifest');
+  const { encodeAnalyticsViewArtifact, DatabaseStatementReadSavedQueryInputV1Schema } = await import('@happier-dev/database-protocol/v1');
+  const { ANALYTICS_VIEW_ACTION_IDS, ARTIFACT_GET_ACTION_ID_V1 } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
+  const { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+  const { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } = await import('@happier-dev/plugin-sdk/database');
+  const { databaseActionLocalIdV1 } = await import('@happier-dev/plugin-sdk/actions');
+  const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
+  const { isPluginError } = await import('@happier-dev/plugin-sdk/errors');
+  const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+  type ActionsService = import('@happier-dev/plugin-sdk/actions').ActionsService;
+  type InvocationCaller = import('@happier-dev/plugin-sdk').PluginInvocationCaller;
+  type DatabaseCost = import('@happier-dev/plugin-sdk/database').DatabaseStatementCostV1;
+
+  const cause = { source: 'engine', code: 'backendError', message: 'BigQuery refused the request.' };
+  const providerFailure = { ok: false, status: 'failed', code: 'database_engine_error', cause };
+  const parameters = [{ type: 'integer', value: '7' }] as const;
+  const range = { from: Date.UTC(2026, 9, 5), to: Date.UTC(2026, 9, 12) };
+  const viewRef = { artifactId: 'paid-orders', revision: { headerVersion: 1, bodyVersion: 1 } };
+  const requesterAccount = { accountId: 'owner' };
+  const triggerId = AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111');
+  const automation: InvocationCaller = { kind: 'automationRun', runId, automationId: 'paid-view', cause: AutomationRunCauseSchema.parse({
+    kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1, occurredAt: 1, evidence: { scheduledFor: 1 },
+    occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
+  }) };
+
+  let providerJob: string | undefined;
+  let admittedCap: string | undefined;
+  vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+    if (url.hostname === 'bigqueryreservation.googleapis.com') return Response.json({ assignments: [] });
+    expect(url.hostname).toBe('bigquery.googleapis.com');
+    if (url.pathname.endsWith('/jobs') && init.method === 'POST') {
+      const { configuration, jobReference } = JSON.parse(String(init.body));
+      if (configuration.dryRun && configuration.query.query === 'SELECT 1') {
+        expect(configuration.query.queryParameters).toBeUndefined();
+        return Response.json({ statistics: { query: { statementType: 'SELECT', totalBytesProcessed: '0',
+          totalBytesProcessedAccuracy: 'PRECISE' } } });
+      }
+      expect(configuration.query.queryParameters).toMatchObject([
+        { parameterValue: { value: '7' } }, { parameterValue: { value: String(range.from) } }, { parameterValue: { value: String(range.to) } },
+      ]);
+      if (configuration.dryRun) return Response.json({ statistics: { query: {
+        statementType: 'SELECT', totalBytesProcessed: '17179869184', totalBytesProcessedAccuracy: 'PRECISE',
+      } } });
+      expect(configuration.query.maximumBytesBilled).toBe(admittedCap);
+      providerJob = jobReference.jobId;
+      return Response.json({ jobReference });
+    }
+    expect(url.pathname.endsWith('/queries/' + providerJob)).toBe(true);
+    return Response.json({ error: { errors: [{ reason: cause.code }] } }, { status: 503 });
+  });
+  try {
+    await withReopenedWorkbenchEngineQuery(engine, {
+      connectionString: 'bigquery://fixture@fixture-project?location=EU',
+      sql: "SELECT DATE('2026-10-05') AS week_start, ? + ? + ? AS value",
+      definition: { parameters: ['value', 'from', 'to'].map(name => ({ name, defaultValue: { type: 'integer', value: '1' } })) },
+    }, async query => {
+      const estimate = await query.invokeStatement({ parameters, range, pricing: { kind: 'estimate', maximumUsd: 0.18310546875 } });
+      if (!estimate.ok || estimate.operation !== 'statement.run' || !estimate.cost?.preview || !estimate.cost.maximumBytesBilled) {
+        throw new Error('Expected the provider dry-run proof and spend cap');
+      }
+      const { preview, maximumBytesBilled } = estimate.cost;
+      const artifact = encodeAnalyticsViewArtifact({ title: 'Paid orders', parameters,
+        source: { kind: 'database-query', savedQuery: query.ref },
+        presentation: { kind: 'table', series: { periodColumn: 'week_start', measureColumn: 'value', granularity: 'week' } } });
+      const kit = await createPluginTestkit({ manifest: views.manifest, module: views });
+      const unused = (): never => { throw new Error('Unexpected Data View fixture Action'); };
+      try {
+        for (const localId of [ANALYTICS_VIEW_ACTION_IDS.read, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1.localId]) {
+          const viewCaller: InvocationCaller = {
+            kind: 'plugin', pluginId: views.manifest.id, occurrenceId: 'view-occurrence',
+            sourceCustody: { kind: 'development', registeredRootId: 'analytics-views' },
+            contribution: { id: localId, qualifiedId: formatQualifiedPluginActionId({ pluginId: views.manifest.id, localId }) },
+          };
+          for (const scheduled of [true, false]) {
+            let pending: DatabaseCost['billingPending'];
+            const execute = (async (target: string | import('@happier-dev/plugin-sdk').PluginContributionRef, input: JsonValue) => {
+              if (target === ARTIFACT_GET_ACTION_ID_V1) return { artifact: { ...artifact, ...viewRef,
+                ownerAccountId: requesterAccount.accountId, access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
+              expect(target).toEqual({ pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1) });
+              const operand = DatabaseStatementReadSavedQueryInputV1Schema.parse(input);
+              const result = await query.invokeStatement(operand, requesterAccount.accountId, { caller: viewCaller });
+              expect(result).toMatchObject(providerFailure);
+              if (result.ok || !('cost' in result) || !result.cost?.billingPending) throw new Error('Missing original Workbench bill');
+              pending = result.cost.billingPending;
+              return result;
+            }) as ActionsService['execute'];
+            const pricing = scheduled ? { kind: 'execute' as const, preview, maximumBytesBilled } : undefined;
+            admittedCap = pricing?.maximumBytesBilled;
+            const input: JsonValue = localId === ANALYTICS_VIEW_ACTION_IDS.read
+              ? { artifactId: viewRef.artifactId, range, ...(pricing ? { pricing } : {}) }
+              : { viewRef, range, ...(pricing ? { pricing } : {}) };
+            const invocation = kit.invokeAction(localId, input, {
+              requesterAccount, surface: scheduled ? 'cli' : 'ui', ...(scheduled ? { caller: automation } : {}),
+              services: { actions: { execute, observe: unused, executeAdmittedTargetedOperation: unused,
+                observeAdmittedTargetedOperation: unused, executeWithExecutionOrigin: unused,
+                executeAdmittedTargetedOperationWithExecutionOrigin: unused } satisfies ActionsService } });
+            const failure = localId === ANALYTICS_VIEW_ACTION_IDS.read ? await invocation : await invocation.catch((error: unknown) => {
+              if (!isPluginError(error)) throw error;
+              expect(error.code).toBe(providerFailure.code);
+              return error.details;
+            });
+            expect(failure).toMatchObject(providerFailure);
+            if (scheduled) {
+              expect(pending).toMatchObject({ id: 'bigquery:' + providerJob, cursor: expect.any(String) });
+              expect(failure).toMatchObject({ cost: { billingPending: pending } });
+              expect(failure).toHaveProperty('sourceBillingOperand', {
+                operation: 'statement.run', mode: 'read', savedQuery: query.ref, parameters, range,
+              });
+            } else {
+              expect(failure).not.toHaveProperty('cost');
+              expect(failure).not.toHaveProperty('sourceBillingOperand');
+            }
+          }
+        }
+      } finally { await kit.dispose(); }
+    });
+  } finally { vi.unstubAllGlobals(); }
 });
 
 function readPromptContext(text: string): WorkflowPromptContext[] {
@@ -2219,6 +2920,51 @@ describe('production workflow coordinator', () => {
     const get = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(
       await owner.execute({ actionId: 'workflow.run.get', input: { runId }, context: {} }));
     expect(get.run.stepProgress).toEqual(run.stepProgress);
+  });
+
+  it('carries zero observed turns from a fresh quiet Run through bodyless History and detail', async () => {
+    const authored: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+      { kind: 'action', id: 'check', actionId: 'machines.list', input: {} },
+      { kind: 'finish', id: 'quiet', outcome: 'no_work' },
+    ] };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: authored,
+      context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } });
+    if (!accepted.ok) throw new Error(accepted.error.code);
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
+    }));
+    const boundary = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const executor = createActionExecutor({ machinesList: async () => ({ items: [] }) });
+    const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage: boundary,
+      execution: { ...productionExecution(), action: { executor,
+        buildContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+        observeRun: async () => { throw new Error('machines.list does not launch work'); } } },
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: { realizeWorktree: async () => { throw new Error('unexpected worktree'); },
+        inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+    });
+    await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
+      accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } })).resolves.toMatchObject({ state: 'skipped' });
+    const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId,
+      storage: boundary, definitions: { get: async () => { throw new Error('unexpected definition read'); } },
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      normalizeAbsolutePath: directory => directory.startsWith('/') ? directory : null,
+      randomBytes: () => { throw new Error('plain account does not need keys'); },
+    });
+    const beforeList = boundary.calls.length;
+    const listed = WorkflowActionOutputSchemasV1['workflow.run.list'].parse(
+      await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} }));
+    expect(boundary.calls.slice(beforeList).map(call => call.operation)).toEqual(['list']);
+    expect(listed.runs[0]).toMatchObject({ state: 'skipped', observedAgentTurns: 0 });
+    const detail = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(
+      await owner.execute({ actionId: 'workflow.run.get', input: { runId }, context: {} }));
+    expect(detail.run.observedAgentTurns).toBe(0);
   });
 
   it('settles and starts the next durable Session invocation without firing an interval or deadline', async () => {
@@ -5005,6 +5751,236 @@ describe('production workflow coordinator', () => {
     expect((accepted[1] as { metadata?: unknown }).metadata ?? null).toEqual(
       display ? { title } : null,
     );
+  });
+
+  it.each([
+    { author: 'MEMBER', association: 'internal', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
+    { author: 'MEMBER', association: 'internal-fork', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'external', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'advanced-head', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'advanced-default-checkout', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'unavailable-approved-head', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'external', mode: 'e2ee', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: undefined, association: 'unknown', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: undefined, association: 'checks', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'legacy', mode: 'plain', state: 'failed', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'missing-head', mode: 'plain', state: 'failed', workspacePrepares: 0, stepStarts: 0 },
+  ])('admits a PR Workflow before workspace preparation ($association, $mode)', async ({
+    author, association, mode, state, workspacePrepares, stepStarts,
+  }) => {
+    const captured = capturedRepositoryPullRequestEvent;
+    const repository = { v: 1 as const, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' };
+    const headSha = captured.payload.pull_request.head.sha;
+    const updatedHead = 'f'.repeat(40);
+    const fork = association === 'internal-fork';
+    const advanced = association === 'advanced-head' || association === 'advanced-default-checkout'
+      || association === 'unavailable-approved-head';
+    let remoteHead = headSha;
+    const event = association === 'checks' ? normalizeGithubAutomationEvent({ kind: 'checksPassed', repository,
+      checks: { pullRequestNumber: 17, headSha, currentHeadSha: headSha, selection: 'all',
+        state: 'passed', complete: true, passed: true },
+    }) : normalizeGithubRepositoryEventForAutomation({
+      ...captured,
+      payload: { ...captured.payload, ...(fork ? { action: 'synchronize' } : {}), pull_request: { ...captured.payload.pull_request,
+        title: 'Update the project', user: { id: 101, login: 'contributor', type: 'User' }, author_association: author,
+        ...(fork ? { head: { ...captured.payload.pull_request.head,
+          repo: { id: 88, name: 'widgets', url: 'https://api.github.com/repos/fork-owner/widgets' } } } : {}),
+      } },
+    }, repository,
+    association === 'legacy' ? GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened
+      : GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle).observation;
+    if (!event) throw new Error('Expected the forge occurrence');
+    const pullRequest = 'pullRequest' in event.payload ? event.payload.pullRequest : undefined;
+    if (association !== 'legacy' && association !== 'missing-head' && association !== 'checks') expect(pullRequest).toMatchObject({
+      authorAssociation: fork ? 'internal' : advanced ? 'external' : association, headSha,
+      ...(fork ? { action: 'synchronize', headRepository: { repository: 'fork-owner/widgets' } } : {}),
+    });
+
+    const automationId = 'automation-1';
+    const triggerId = AutomationTriggerIdSchema.parse('github-pr-trigger');
+    const machineKey = new Uint8Array(32).fill(7);
+    const contentRoot = new Uint8Array(32).fill(9);
+    const credentials = { token: 'token', encryption: mode === 'e2ee' ? {
+      type: 'dataKey' as const, publicKey: x25519.getPublicKey(machineKey), machineKey, contentRoot,
+    } : null };
+    const material = mode === 'e2ee' ? createCliAccountScopedCryptoMaterialSnapshot(credentials) : null;
+    if (mode === 'e2ee' && !material) throw new Error('Expected the Account key snapshot');
+    const recipientPublicKey = material ? await deriveAccountXWingDraft11PublicKey(contentRoot) : null;
+    const resolveAccountEncryption: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveAccountEncryption'] = async () =>
+      material?.contentPublicKeyFingerprint ? { kind: 'available', material,
+        witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint } }
+        : { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
+    const { witness: accountCurrentness } = await resolveAccountEncryption();
+    expect(accountCurrentness.mode).toBe(mode);
+    const seal = (kind: 'automation_template_payload' | 'automation_trigger_evidence', payload: unknown) => JSON.stringify(material
+      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        kind, material: material.material, payload, randomBytes: getRandomBytes }) }
+      : { t: 'plain', v: payload });
+    const buildStorage = (id: string) => createWorkflowRunStorageTestkit({ accountId, runId: id, machineId,
+      origin: { kind: 'automation', automationId },
+      keyCensus: { runId: id, ownerAccountId: accountId, access: 'owner', visibleTeamId: null,
+        ownerAccountCurrentness: accountCurrentness, encryptionMode: accountCurrentness.mode, dataEncryptionKey: null,
+        callerDataEncryptionKey: null, recipients: [], ...(recipientPublicKey ? {
+          ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(recipientPublicKey),
+            bindingFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey) },
+        } : {}) },
+    });
+    const storage = buildStorage(runId);
+    const prepareAcceptedWorkspaceTarget = vi.fn(async () => ({ ok: true as const,
+      workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }));
+    const enqueue = vi.fn<NonNullable<WorkflowProductionExecutionDeps['sessionInput']>['enqueue']>(
+      async request => ({ status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) }),
+    );
+    const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
+    const label = 'Approved head';
+    const token = formatInlineReferenceTokenV1({ ref, label });
+    const renderHeadStep = { ...onlyStep, document: { text: `Review ${token}`,
+      references: [{ kind: MENTION_KIND_V1.workflowInput, ref, label, token }], attachments: [] },
+    input: [{ kind: 'input' as const, name: 'expectedHeadSha' }] };
+    const checkouts: string[] = [];
+    // At this SCM boundary a branch resolves to its current tip, while a
+    // commit can be retained or disappear following a force push.
+    const workspaceScm: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['workspaceScm']> = {
+      inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available',
+      ...(advanced ? {
+        inspectCommittedRevision: async directory => directory === '/repo' ? remoteHead : checkouts.at(-1) ?? null,
+        realizeWorktree: async intent => {
+          const revision = intent.baseRef === 'preview' ? remoteHead : intent.baseRef;
+          if (association === 'unavailable-approved-head' && revision === headSha) {
+            throw Object.assign(new Error('The selected Git ref is unavailable'), { code: 'ref_unavailable' });
+          }
+          checkouts.push(revision);
+          const directory = `/worktrees/${revision}`;
+          return { directory, checkoutRootPath: directory, branchName: 'workflow-preview' };
+        },
+      } : {}),
+    };
+    const buildCoordinator = (targetStorage: typeof storage) => createProductionWorkflowRunCoordinator({
+      token: 'token', accountId, machineId, storage: targetStorage, prepareAcceptedWorkspaceTarget,
+      resolveAccountEncryption,
+      isAcceptedAuthorizationCurrent: async () => true,
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveMaterializationHost: productionMaterializationHost,
+      workspaceScm,
+      execution: { ...productionExecution({ enqueue, observe: async ({ sessionId, localId }) => ({ ok: true, sessionId,
+        localId, result: { kind: 'final_text', text: 'Finished' } }) }), credentials,
+        ...(advanced ? { sessionStartup: async () => ({ sessionId: 'session-1' }), action: {
+          executor: createActionExecutor(createUnavailableActionTransportDeps()),
+          buildContext: async execution => buildWorkflowActionContext(execution),
+          observeRun: async () => { throw new Error('unexpected child Run'); },
+        } } : {}) },
+    });
+    const coordinate = buildCoordinator(storage);
+    const occurrence = {
+      v: 1 as const, kind: 'pluginEvent' as const, occurredAt: 1, occurrenceId: 'pr-opened',
+      eventRef: event.eventRef, sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631',
+      payload: association === 'missing-head'
+        ? { ...event.payload, pullRequest: { ...pullRequest, headSha: null } }
+        : event.payload,
+    };
+    const evidence = { ...occurrence, sourceInstanceId: '11111111-1111-4111-8111-111111111111',
+      sourceContractVersion: 1, observationReceivedAt: 1, filter: { version: null, result: 'matched' } };
+    const cause = AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1, occurredAt: 1,
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: occurrence }),
+      evidence: { eventRef: occurrence.eventRef, sourceSelectorId: occurrence.sourceSelectorId },
+    });
+    const claim = { runId, attempt: 0, expectedRevision: 0, automationId,
+      accountCurrentness, automationCause: cause, causeWorkDepth: 0,
+      automationEvidenceEnvelope: seal('automation_trigger_evidence', evidence),
+      definitionEnvelope: seal('automation_template_payload', {
+        workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, inlineDefinition: {
+          version: 1, inputs: advanced ? [{ name: 'expectedHeadSha', valueType: 'string', required: false }] : [], defaults: {
+            agentTarget: { kind: 'agent', identity: advanced
+              ? { pluginId: 'happier.agent.codex', localId: 'codex' }
+              : { pluginId: 'happier.agent.test', localId: 'test' } },
+            conversation: advanced ? { kind: 'fresh' } : { kind: 'existing_session', sessionId: 'session-1', machineId },
+            ...(advanced && association !== 'advanced-default-checkout'
+              ? { workspace: { kind: 'new_worktree', source: { kind: 'workflow' }, baseRef: 'preview' } } : {}),
+          }, blocks: mode === 'e2ee' ? [{ kind: 'wait', id: 'authored-review',
+            document: { text: 'Review', references: [], attachments: [] }, result: { kind: 'text' } }]
+            : [advanced ? renderHeadStep : onlyStep],
+        },
+      }),
+    };
+    const result = await coordinate(claim);
+    expect.soft(result.state, JSON.stringify(result)).toBe(state);
+    if (state === 'failed') expect.soft(result).toMatchObject({ admission: 'refused', reason: 'pull_request_head_unavailable' });
+    else expect.soft(storage.run().state).toBe(state);
+    expect.soft(prepareAcceptedWorkspaceTarget).toHaveBeenCalledTimes(workspacePrepares);
+    expect.soft(enqueue).toHaveBeenCalledTimes(stepStarts);
+    if (state !== 'waiting_for_review' || result.state !== 'waiting_for_review') return;
+
+    expect(storage.acceptedEnvelope()).toBeNull();
+    const holds = storage.rows().filter(row => row.index.lifecycle === 'waiting_for_review');
+    expect(holds).toHaveLength(1);
+    const hold = holds[0]!;
+    if (mode === 'e2ee') expect(hold.contentEnvelope).not.toContain(headSha);
+    else expect(hold.contentEnvelope).toContain(headSha);
+    const rejoined = await coordinate({ ...claim, expectedRevision: storage.run().revision });
+    expect(rejoined.state).toBe('waiting_for_review');
+    expect(storage.rows().filter(row => row.index.lifecycle === 'waiting_for_review')).toHaveLength(1);
+    expect(prepareAcceptedWorkspaceTarget).not.toHaveBeenCalled();
+    if (fork) return;
+    await storage.execute({ operation: 'invocations.complete_review', runId, invocationId: hold.index.id,
+      invocationAttempt: hold.index.attempt, expectedContentRevision: hold.index.contentRevision,
+      accountCurrentness, mode: 'use_result', contentEnvelope: hold.contentEnvelope });
+    remoteHead = updatedHead;
+    const approved = await buildCoordinator(storage)({ ...claim, attempt: 1, expectedRevision: storage.run().revision });
+    if (advanced) {
+      if (association === 'unavailable-approved-head') {
+        expect.soft(approved).toMatchObject({ reason: 'committed_revision_unavailable' });
+        expect.soft(checkouts).toEqual([]);
+        expect.soft(enqueue).not.toHaveBeenCalled();
+      } else {
+        expect.soft(checkouts).toEqual([headSha]);
+        expect.soft(approved, JSON.stringify(approved)).toMatchObject({ state: 'succeeded' });
+        expect.soft(enqueue.mock.calls.map(([request]) => request.text)).toEqual([expect.stringContaining(headSha)]);
+        expect.soft(enqueue.mock.calls[0]?.[0].text).not.toContain(updatedHead);
+        const accepted = storage.acceptedEnvelope();
+        expect(accepted).not.toBeNull();
+        const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+          envelope: parseWorkflowStoredContentEnvelopeV1(accepted!),
+        });
+        expect.soft(opened).toMatchObject({ kind: 'available', content: { inputs: { expectedHeadSha: headSha },
+          workspaceTarget: { expectedHeadSha: headSha } } });
+      }
+      return;
+    }
+    if (mode === 'e2ee') {
+      expect(approved.state).toBe('waiting_for_review');
+      expect(storage.acceptedEnvelope()).not.toBeNull();
+      expect(storage.rows().find(row => row.index.id === hold.index.id)?.index.lifecycle).toBe('completed');
+      expect(prepareAcceptedWorkspaceTarget).toHaveBeenCalledTimes(1);
+      expect(enqueue).not.toHaveBeenCalled();
+      return;
+    }
+    expect(approved.state).toBe('succeeded');
+    expect(prepareAcceptedWorkspaceTarget).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+
+    if (association !== 'external') return;
+    const synchronized = normalizeGithubRepositoryEventForAutomation({ ...captured,
+      payload: { ...captured.payload, action: 'synchronize', pull_request: {
+        ...captured.payload.pull_request, author_association: author,
+        head: { ...captured.payload.pull_request.head, sha: updatedHead },
+      } },
+    }, { v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' },
+    GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle).observation;
+    if (!synchronized || !('pullRequest' in synchronized.payload)) throw new Error('Expected the synchronized occurrence');
+    expect(synchronized.payload.pullRequest).toMatchObject({ headSha: updatedHead });
+    const newRunId = 'c3b499ca-beb9-473f-a2d5-92b0918bf327';
+    const newOccurrence = { ...occurrence, occurrenceId: 'pr-synchronize', payload: synchronized.payload };
+    const newCause = AutomationRunCauseSchema.parse({
+      ...cause, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: newOccurrence }),
+    });
+    const newStorage = buildStorage(newRunId);
+    expect(await buildCoordinator(newStorage)({ ...claim, runId: newRunId, automationCause: newCause,
+      automationEvidenceEnvelope: seal('automation_trigger_evidence', { ...evidence, ...newOccurrence }),
+    })).toMatchObject({ state: 'waiting_for_review' });
+    expect(prepareAcceptedWorkspaceTarget).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledTimes(1);
   });
 
   it('publishes the Workflow completion and returns to the worker while GitHub delivery is pending', async () => {

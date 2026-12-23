@@ -5,6 +5,7 @@ import {
     DatabaseDemandSnapshotV1Schema,
     DATABASE_TARGETS_LIST_ACTION_ID_V1,
     type DatabaseDemandSnapshotV1,
+    readDatabaseProviderReadRecoveryDetailsV1,
 } from '@happier-dev/database-protocol';
 import {
     type DatabaseAccessReadResultV1,
@@ -25,14 +26,13 @@ import { WorkbenchOperationError } from '../operationError.js';
 import { databaseOperationActions } from '../../operationActions.js';
 import { isOneTimeConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
 import type { OneTimeConnection } from './oneTimeConnection.js';
+import { pendingOneTimeConnectionDemand } from '../../connectionDemand.js';
 
 type HostOptions = Readonly<{
   /** Page mounts own a host location. */
   pageLocation: boolean;
   pageTarget?: DatabaseTargetV1;
   pageDisplay?: WorkbenchTargetDisplay;
-  /** The page's one-time address, read from client memory each time it is sent and never kept by this client. */
-  oneTimeConnection?: () => OneTimeConnection | undefined;
 }>;
 
 export function createHostTargetCatalogueClient(hostApi: PluginUiHostApi) {
@@ -75,46 +75,74 @@ export function createHostWorkbenchClient(
   describe(target: DatabaseTargetV1, signal: AbortSignal): Promise<Readonly<{
     descriptor: DatabaseDescriptorV1; connection: 'watch' | 'standalone';
   }>>;
+  connectOnce(target: DatabaseTargetV1, takeCredential: () => OneTimeConnection | undefined, signal: AbortSignal): Promise<DatabaseDescriptorV1>;
+  pageReadRefusal(): PluginError | undefined;
+  subscribePageReadRefusal(listener: () => void): () => void;
   dispose(): void;
 }> {
   let subPath: string | undefined;
-  /** Only a one-time target carries its address, and only to its own owner's Actions and demand. */
-  function withOneTimeConnection<T extends { target: DatabaseTargetV1 }>(input: T) {
-    const oneTimeConnection = isOneTimeConnectionTarget(input.target) ? options.oneTimeConnection?.() : undefined;
-    return oneTimeConnection ? { ...input, oneTimeConnection } : input;
-  }
+  const pageTargetKey = options.pageTarget && workbenchTargetKey(options.pageTarget);
+  const pageReadListeners = new Set<() => void>();
   const listeners = new Set<Parameters<WorkbenchClient['subscribeOwnWrites']>>();
-  const demands = new Map<string, Readonly<{ ready: Promise<DatabaseDemandSnapshotV1 | null>; failed(): boolean; subscriptionId(): string; dispose(): void }>>();
+  const demands = new Map<string, Readonly<{ ready: Promise<DatabaseDemandSnapshotV1 | null>; attached: Promise<string>;
+    failed(): boolean; refusal(): PluginError | undefined; subscriptionId(): string; dispose(): void }>>();
+  function notifyPageReadRefusal(targetKey: string) {
+    if (targetKey === pageTargetKey) for (const listener of pageReadListeners) listener();
+  }
   function releaseReadDemand(targetKey: string) {
     const held = demands.get(targetKey);
     demands.delete(targetKey);
     held?.dispose();
+    if (held?.refusal()) notifyPageReadRefusal(targetKey);
   }
-  function demand(target: DatabaseTargetV1) {
+  function demand(target: DatabaseTargetV1, connectingOnce = false) {
     const targetKey = workbenchTargetKey(target);
     const held = demands.get(targetKey);
     if (held) return held;
-    const input = projectNativeJsonValueForTransport(withOneTimeConnection({ operation: 'describe', target }));
+    const input = projectNativeJsonValueForTransport({ operation: 'describe', target });
     let subscriptionId: string;
     let previous: DatabaseDemandSnapshotV1 | undefined;
+    let refusal: PluginError | undefined;
     let resolveReady!: (snapshot: DatabaseDemandSnapshotV1 | null) => void;
     let rejectReady!: (error: unknown) => void;
     const ready = new Promise<DatabaseDemandSnapshotV1 | null>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
     let failed = false;
     void ready.catch(() => { failed = true; });
     let admission: ReturnType<PluginUiHostApi['watchResource']>;
+    let resolveAttached!: (subscriptionId: string) => void;
+    let rejectAttached!: (error: unknown) => void;
+    const attached = new Promise<string>((resolve, reject) => { resolveAttached = resolve; rejectAttached = reject; });
+    void attached.catch(() => {});
+    // Only a read-access refusal of the held watch replaces the page; any other failure keeps the mounted rows beside its own error.
+    function settleWatch(error?: PluginError) {
+      const next = error && readDatabaseProviderReadRecoveryDetailsV1(error.code, error.details) ? error : undefined;
+      if (next) rejectReady(next);
+      if (refusal === next) return;
+      refusal = next;
+      notifyPageReadRefusal(targetKey);
+    }
     const store = createPluginUiResourceStore({ client: {
       skipInitialReadOnLiveWatch: true,
       watchResource(resource, listener, requestOptions) {
         const selected = { ...requestOptions, input };
-        admission = hostApi.watchResource(resource, listener, selected);
+        admission = hostApi.watchResource(resource, event => {
+          if (event.kind === 'error') {
+            // A held watch names the refused code, then its recovery.
+            const [code = event.code, reason] = event.diagnostics;
+            settleWatch(new PluginError({ code, retryable: false, ...(reason === undefined ? {} : { details: { reason } }) }));
+          }
+          listener(event);
+        }, selected);
         return admission.then(handle => {
+          settleWatch();
           subscriptionId = handle.subscriptionId;
+          resolveAttached(subscriptionId);
           changed();
           if (handle.initialSnapshot !== undefined) return handle;
           // Old acknowledgements leave the store to load the descriptor from the mounted Resource.
           return { dispose: () => handle.dispose() };
         }, error => {
+          rejectAttached(error);
           if ('environment' in target && isPluginError(error)
             && (error.code === 'plugin_resource_transport_unavailable' || error.code === 'plugin_resource_transport_not_supported')) {
             // The watch could not be established. The Action relay still admits every standalone request.
@@ -134,7 +162,12 @@ export function createHostWorkbenchClient(
     } });
     const selected = store.getEntry(DATABASE_CONNECTION_RESOURCE_ID_V1).select({
       decode(content) {
-        return DatabaseDemandSnapshotV1Schema.parse(JSON.parse(new TextDecoder().decode(content.bytes)));
+        const payload: unknown = JSON.parse(new TextDecoder().decode(content.bytes));
+        if (isOneTimeConnectionTarget(target) && payload && typeof payload === 'object'
+          && 'oneTimeConnectionPending' in payload && payload.oneTimeConnectionPending === pendingOneTimeConnectionDemand.oneTimeConnectionPending) {
+          return pendingOneTimeConnectionDemand;
+        }
+        return DatabaseDemandSnapshotV1Schema.parse(payload);
       },
     }, snapshot => snapshot);
     function changed() {
@@ -143,7 +176,12 @@ export function createHostWorkbenchClient(
         message: snapshot.error.message, retryable: snapshot.error.retryable, details: snapshot.error.details,
         failureCause: snapshot.error.failureCause, effectAttempted: snapshot.error.effectAttempted }));
       const next = snapshot.value;
-      if (!next || next === previous) return;
+      if (!next) return;
+      if ('oneTimeConnectionPending' in next) {
+        if (!connectingOnce) rejectReady(new PluginError({ code: 'database_target_unavailable' }));
+        return;
+      }
+      if (next === previous) return;
       const before = previous;
       previous = next;
       if (subscriptionId) resolveReady(next);
@@ -166,8 +204,10 @@ export function createHostWorkbenchClient(
       }
     }
     const unsubscribe = selected.subscribe(changed, true);
-    const value = { ready, failed: () => failed, subscriptionId: () => subscriptionId, dispose() {
-      rejectReady(Object.assign(new Error('The database connection demand was released'), { name: 'AbortError' }));
+    const value = { ready, attached, failed: () => failed, refusal: () => refusal, subscriptionId: () => subscriptionId, dispose() {
+      const error = Object.assign(new Error('The database connection demand was released'), { name: 'AbortError' });
+      rejectAttached(error);
+      rejectReady(error);
       unsubscribe();
       store.dispose();
     } };
@@ -182,7 +222,7 @@ export function createHostWorkbenchClient(
     signal.throwIfAborted();
     const result: unknown = await hostApi.executeAction(
       databaseActionLocalIdV1(databaseOperationActions[input.operation].id),
-      projectNativeJsonValueForTransport(withOneTimeConnection(subscriptionId === undefined ? input : { ...input, subscriptionId })),
+      projectNativeJsonValueForTransport(subscriptionId === undefined ? input : { ...input, subscriptionId }),
       { signal },
     );
     // The daemon validates the declared result in packages/protocol/src/plugins/actions/invocation.ts:916.
@@ -199,6 +239,8 @@ export function createHostWorkbenchClient(
       void held.ready.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
     }) : held.ready);
     signal?.throwIfAborted();
+    const refusal = held.refusal();
+    if (refusal) throw refusal;
     if (snapshot) return { snapshot, subscriptionId: held.subscriptionId() };
   }
   async function readDemandSubscriptionId(target: DatabaseTargetV1, signal?: AbortSignal) {
@@ -206,13 +248,33 @@ export function createHostWorkbenchClient(
   }
   return {
     dispose,
+    pageReadRefusal: () => pageTargetKey === undefined ? undefined : demands.get(pageTargetKey)?.refusal(),
+    subscribePageReadRefusal(listener) {
+      pageReadListeners.add(listener);
+      return () => { pageReadListeners.delete(listener); };
+    },
+    async connectOnce(target, takeCredential, signal) {
+      signal.throwIfAborted();
+      const subscriptionId = await demand(target, true).attached;
+      signal.throwIfAborted();
+      const oneTimeConnection = takeCredential();
+      if (!oneTimeConnection) throw new PluginError({ code: 'database_target_unavailable' });
+      const result = await executeOperation({ operation: 'describe', target, oneTimeConnection }, signal, subscriptionId);
+      if (!result.ok) throw new WorkbenchOperationError(result);
+      if (result.operation !== 'describe') throw new PluginError({ code: 'plugin_resource_result_invalid' });
+      return result.descriptor;
+    },
     readDemandSubscriptionId,
+    writeDemandSubscriptionId(target) {
+      if (isOneTimeConnectionTarget(target)) return demands.get(workbenchTargetKey(target))?.subscriptionId();
+    },
     releaseReadDemand(target) {
       releaseReadDemand(workbenchTargetKey(target));
     },
     retryReadDemand(target) {
       const targetKey = workbenchTargetKey(target);
-      if (demands.get(targetKey)?.failed()) releaseReadDemand(targetKey);
+      const held = demands.get(targetKey);
+      if (held?.failed() || held?.refusal()) releaseReadDemand(targetKey);
     },
     async describe(target, signal) {
       const connected = await waitForConnectionDemand(target, signal);

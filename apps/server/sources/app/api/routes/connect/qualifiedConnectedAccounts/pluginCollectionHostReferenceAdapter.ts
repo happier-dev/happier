@@ -1,7 +1,12 @@
-import type { PluginCollectionHostReferenceAdapter } from "@/app/plugins/data/collections/hostReferences";
+import type {
+    PluginCollectionHostReferenceAdapter,
+    PluginCollectionHostReferenceResolution,
+} from "@/app/plugins/data/collections/hostReferences";
+import type { Tx } from "@/storage/inTx";
 
 import {
     resolveQualifiedConnectedAccountHostReferenceInTx,
+    resolveQualifiedConnectedAccountHostReferencesInTx,
 } from "./credentialRepository";
 
 /**
@@ -18,3 +23,15 @@ export const connectedAccountPluginCollectionHostReferenceAdapter = Object.freez
         );
     },
 } satisfies PluginCollectionHostReferenceAdapter);
+
+/** Set-oriented companion to `connectedAccountPluginCollectionHostReferenceAdapter.resolveInTx`. */
+export async function resolveConnectedAccountHostReferencesInTx(input: Readonly<{
+    tx: Tx;
+    accountId: string;
+    targetIds: readonly string[];
+}>): Promise<ReadonlyMap<string, PluginCollectionHostReferenceResolution>> {
+    return await resolveQualifiedConnectedAccountHostReferencesInTx(
+        input.tx,
+        { accountId: input.accountId, targetIds: input.targetIds },
+    );
+}

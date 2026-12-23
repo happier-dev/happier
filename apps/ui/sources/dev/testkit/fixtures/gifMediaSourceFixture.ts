@@ -19,15 +19,16 @@ import { widgetInstalledPackage } from './pluginWidgetProjectionFixtures';
  * transport (the system boundary): every search or acquire the picker or a posted GIF makes is one call.
  */
 export function createGifMediaSourceFixture(
-  options: Readonly<{ pluginId?: string; displayName?: string; withSource?: boolean }> = {},
+  options: Readonly<{ displayName?: string; withSource?: boolean; pluginId?: string; serverId?: string }> = {},
 ) {
   const pluginId = options.pluginId ?? 'acme.gifs';
-  const serverId = 'srv_gif_fixture';
+  const serverIdentityId = 'srv_gif_fixture';
+  const serverId = options.serverId ?? serverIdentityId;
   const machineId = 'gif-machine';
   const occurrenceId = 'gif-1';
   const sourceId = pluginMediaSourcePresentationId(pluginId, 'gifs');
   const executionOrigin = {
-    serverIdentityId: serverId,
+    serverIdentityId,
     sourceRef: {
       machineId,
       pluginId,
@@ -101,7 +102,7 @@ export function createGifMediaSourceFixture(
       {
         machineId,
         serverId,
-        serverIdentityId: serverId,
+        serverIdentityId,
         projection: daemon,
         phase: 'current',
         interactionEnabled: true,

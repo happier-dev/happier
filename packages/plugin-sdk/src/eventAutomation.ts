@@ -87,6 +87,24 @@ export type PluginEventMultiSourceObservationV1 = Readonly<{
     buildObservation: (definitions: readonly SourceDefinition[]) => PluginEventObservationEvidenceV1 | Promise<PluginEventObservationEvidenceV1>;
 }>;
 
+type UnparsedPluginEventEvidence = Omit<PluginEventObservationEvidenceV1, 'payload'> & Readonly<{
+    payload: unknown;
+}>;
+
+type UnparsedPluginEventObservation = Omit<PluginEventMultiSourceObservationV1, 'buildObservation'> & Readonly<{
+    buildObservation: (definitions: readonly SourceDefinition[]) => UnparsedPluginEventEvidence | Promise<UnparsedPluginEventEvidence>;
+}>;
+
+type UnparsedAutomationEventAdmission = Omit<PluginActionInputById['automation.event.admit'], 'payload'> & Readonly<{
+    payload: unknown;
+}>;
+
+type ExecuteAutomationEventAdmission = (
+    actionId: 'automation.event.admit',
+    input: UnparsedAutomationEventAdmission,
+    options: Readonly<{ signal: AbortSignal }>,
+) => Promise<unknown>;
+
 export type PluginEventDispositionV1 = Readonly<{
     kind: 'checkpointSafe' | 'unsettled';
     /** Content-free admission failure; absent retryability means it was not classified. */
@@ -417,10 +435,11 @@ export function admitDurablePushPluginEventObservationV1(
 /**
  * Resolves one durable delivery through the source and admission owner. When
  * the verified endpoint identifies the source before its event ref is known,
- * select the observation from that endpoint's current definitions.
+ * select the observation from that endpoint's current definitions. The selected
+ * payload stays opaque until the host's Action input parser admits it.
  */
 export function admitDurablePushPluginEventObservationForSourcesV1(
-    selectObservation: (definitions: readonly SourceDefinition[]) => PluginEventMultiSourceObservationV1 | null,
+    selectObservation: (definitions: readonly SourceDefinition[]) => UnparsedPluginEventObservation | null,
     context: PluginInvocationContext,
     webhookEndpointId: Extract<PluginEventAdmissionScope, { kind: 'durablePush' }>['webhookEndpointId'],
 ): Promise<PluginEventDispositionV1>;
@@ -431,7 +450,7 @@ export function admitDurablePushPluginEventObservationForSourcesV1(
 ): Promise<PluginEventDispositionV1>;
 export async function admitDurablePushPluginEventObservationForSourcesV1(
     observation: PluginEventMultiSourceObservationV1
-        | ((definitions: readonly SourceDefinition[]) => PluginEventMultiSourceObservationV1 | null),
+        | ((definitions: readonly SourceDefinition[]) => UnparsedPluginEventObservation | null),
     context: PluginInvocationContext,
     webhookEndpointId: Extract<PluginEventAdmissionScope, { kind: 'durablePush' }>['webhookEndpointId'],
 ): Promise<PluginEventDispositionV1> {
@@ -451,7 +470,7 @@ export async function admitDurablePushPluginEventObservationForSourcesV1(
 }
 
 async function admitPluginEventObservationForSourcesUnderScopeV1(
-    input: PluginEventMultiSourceObservationV1,
+    input: UnparsedPluginEventObservation,
     context: PluginInvocationContext,
     scope: PluginEventAdmissionScope,
     selectedDefinitions?: readonly SourceDefinition[],
@@ -506,7 +525,7 @@ async function admitPluginEventObservationForSourcesUnderScopeV1(
     const evidence = await input.buildObservation(matchingDefinitions);
     context.signal.throwIfAborted();
 
-    const admission: PluginActionInputById['automation.event.admit'] = {
+    const admission: UnparsedAutomationEventAdmission = {
         eventRef: input.eventRef,
         occurrenceId: evidence.occurrenceId,
         occurredAt: evidence.occurredAt,
@@ -524,7 +543,11 @@ async function admitPluginEventObservationForSourcesUnderScopeV1(
     let admitted: PluginActionResultById['automation.event.admit'] | null = null;
     let failure: PluginEventDispositionV1['failure'];
     try {
-        const result = await context.services.actions.execute(
+        // The host Actions bridge accepts unparsed input and resolves the caller
+        // before running this Action's input schema. Typed public calls still
+        // require JSON; only this pre-admission payload uses the raw boundary.
+        const { actions } = context.services;
+        const result = await (actions.execute as typeof actions.execute & ExecuteAutomationEventAdmission)(
             'automation.event.admit',
             admission,
             { signal: context.signal },

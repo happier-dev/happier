@@ -1,4 +1,4 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { GithubTriageInvocationContext } from '../invocation.js';
 import type { ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
 import type { TriageSourceObservationV1 } from '@happier-dev/triage-protocol/v1';
 import { admitGithubEntryInvocation } from '../admission.js';
@@ -34,7 +34,7 @@ function record(value: unknown): value is Readonly<Record<string, unknown>> {
 
 /** GitHub owns the draft lifecycle; the source proves the selected review's parent once. */
 async function invoke<T extends GithubPullRequestCloseInputV1>(schema: ProtocolComposableSchema<T>, input: unknown,
-  context: PluginInvocationContext, operationFor: (request: T) => Operation): Promise<GithubPullRequestReviewMutationResultV1> {
+  context: GithubTriageInvocationContext, operationFor: (request: T) => Operation): Promise<GithubPullRequestReviewMutationResultV1> {
   const parsed = schema.safeParse(input);
   if (!parsed.success) return { kind: 'failed', failure: { class: 'unsupportedContract', code: 'github_mutation_input_invalid' } };
   const admitted = await admitGithubEntryInvocation({ ...parsed.data, admissibleKinds: ['pull-request'] }, context);
@@ -100,13 +100,13 @@ async function invoke<T extends GithubPullRequestCloseInputV1>(schema: ProtocolC
   }, dependencies);
 }
 
-export const createGithubPendingReviewAction = (input: unknown, context: PluginInvocationContext): Promise<GithubPullRequestReviewMutationResultV1> =>
+export const createGithubPendingReviewAction = (input: unknown, context: GithubTriageInvocationContext): Promise<GithubPullRequestReviewMutationResultV1> =>
   invoke(GithubPullRequestPendingReviewCreateInputV1Schema, input, context, request => ({ kind: 'create', headRevision: request.headRevision,
     ...(request.body === undefined ? {} : { body: request.body }) }));
-export const submitGithubPendingReviewAction = (input: unknown, context: PluginInvocationContext): Promise<GithubPullRequestReviewMutationResultV1> =>
+export const submitGithubPendingReviewAction = (input: unknown, context: GithubTriageInvocationContext): Promise<GithubPullRequestReviewMutationResultV1> =>
   invoke(GithubPullRequestPendingReviewSubmitInputV1Schema, input, context, request => ({ kind: 'submit', reviewId: request.reviewId, headRevision: request.headRevision, verdict: request.verdict,
     ...(request.body === undefined ? {} : { body: request.body }) }));
-export const deleteGithubPendingReviewAction = (input: unknown, context: PluginInvocationContext): Promise<GithubPullRequestReviewMutationResultV1> =>
+export const deleteGithubPendingReviewAction = (input: unknown, context: GithubTriageInvocationContext): Promise<GithubPullRequestReviewMutationResultV1> =>
   invoke(GithubPullRequestPendingReviewDeleteInputV1Schema, input, context, request => ({ kind: 'delete', reviewId: request.reviewId }));
-export const dismissGithubReviewAction = (input: unknown, context: PluginInvocationContext): Promise<GithubPullRequestReviewMutationResultV1> =>
+export const dismissGithubReviewAction = (input: unknown, context: GithubTriageInvocationContext): Promise<GithubPullRequestReviewMutationResultV1> =>
   invoke(GithubPullRequestReviewDismissInputV1Schema, input, context, request => ({ kind: 'dismiss', reviewId: request.reviewId, message: request.message }));

@@ -1,4 +1,4 @@
-import type { ProviderContribution } from '@happier-dev/plugin-sdk/providers';
+import { HAPPIER_PROVIDER_ATTRIBUTION_HEADERS, PROVIDER_REQUEST_ROUTING_FORMATS_V1, type ProviderContribution } from '@happier-dev/plugin-sdk/providers';
 
 const gatewayOrigin = 'https://ai-gateway.vercel.sh';
 
@@ -8,20 +8,21 @@ const endpointTemplates = [
   {
     id: 'vercel-anthropic', protocol: 'anthropic',
     baseUrl: `${gatewayOrigin}/claude-code`,
-    publicHeaders: { 'http-referer': 'https://happier.dev', 'x-title': 'Happier' },
+    publicHeaders: HAPPIER_PROVIDER_ATTRIBUTION_HEADERS,
     capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'unsupported', reasoningControls: 'supported' },
   },
   {
     id: 'vercel-responses', protocol: 'openai-responses',
     // Codex needs the ModelsResponse metadata here; other paths use the standard handlers.
     baseUrl: `${gatewayOrigin}/codex/v1`,
-    publicHeaders: { 'http-referer': 'https://happier.dev', 'x-title': 'Happier' },
+    requestRouting: { format: PROVIDER_REQUEST_ROUTING_FORMATS_V1.vercel, baseUrl: `${gatewayOrigin}/v1` },
+    publicHeaders: HAPPIER_PROVIDER_ATTRIBUTION_HEADERS,
     capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'supported', reasoningControls: 'supported' },
   },
   {
     id: 'vercel-chat', protocol: 'openai-chat',
     baseUrl: `${gatewayOrigin}/coding-agent/v1`,
-    publicHeaders: { 'http-referer': 'https://happier.dev', 'x-title': 'Happier' },
+    publicHeaders: HAPPIER_PROVIDER_ATTRIBUTION_HEADERS,
     capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'unsupported', reasoningControls: 'supported' },
   },
 ] satisfies ProviderContribution['endpointTemplates'];

@@ -166,4 +166,4 @@ it('TH.J7 keeps a Team default profile tighten-only until its member picks it an
     .toMatchObject({ ok: true, result: { artifactId } });
   expect(await member.execute('artifact.get', { artifactId }))
     .toMatchObject({ ok: true, result: { artifact: { artifactId, body: 'Explicit waiver applied' } } });
-}, 0);
+});

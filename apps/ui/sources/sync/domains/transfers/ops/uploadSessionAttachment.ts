@@ -3,7 +3,11 @@ import { describeAttachmentUploadFileSource } from '@/sync/domains/attachments/a
 import { resolveUploadRelativePath } from '@/sync/domains/transfers/uploadRelativePath';
 import { randomUUID } from '@/platform/randomUUID';
 import { openLocalUploadSourceReader, resolveLocalUploadSourceSizeBytes } from '@/sync/runtime/files/localUploadSourceReader';
-import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
+import { readMachineControlTargetForSession, type ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
+import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storage';
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
 import {
     isTransferFinalizeRecoveryFailure,
@@ -60,6 +64,12 @@ export async function sessionAttachmentsUploadFile(args: SessionAttachmentUpload
     };
     try {
         assertCurrent();
+        // That Machine runs the Session without the person's sign-in, so a file for it would only be refused there.
+        const machineId = readMachineControlTargetForSession(args.sessionTarget ?? args.sessionId)?.machineId;
+        if (machineId && isMachineStartedByWaitingInput(
+            resolveServerScopedMachine(storage.getState(), args.sessionTarget?.serverId ?? null, machineId))) {
+            return { success: false, error: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1, errorCode: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 };
+        }
         if (args.file.kind === 'folder') {
             const folder = args.file;
             const root = resolveUploadRelativePath(args.attachmentId ?? randomUUID(), folder.name);

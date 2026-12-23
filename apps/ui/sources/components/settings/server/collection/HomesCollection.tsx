@@ -1,6 +1,8 @@
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { HomeDeviceApprovalProjectionProvider } from '../sections/homeDeviceApprovalProjection';
+import { HomeClientCertificateSavedSelectionProvider, useHomeClientCertificate } from '@/hooks/home/useHomeClientCertificate';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { Platform } from 'react-native';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
@@ -76,7 +78,9 @@ export function HomesCollectionProvider(props: Readonly<{ children: React.ReactN
     ]);
     const value = React.useMemo(() => ({ controller, collection }), [collection, controller]);
     return <HomesCollectionContext.Provider value={value}>
-        <HomeDeviceApprovalProjectionProvider homes={controller.servers}>{props.children}</HomeDeviceApprovalProjectionProvider>
+        <HomeDeviceApprovalProjectionProvider homes={controller.servers}>
+            <HomeClientCertificateSavedSelectionProvider>{props.children}</HomeClientCertificateSavedSelectionProvider>
+        </HomeDeviceApprovalProjectionProvider>
     </HomesCollectionContext.Provider>;
 }
 
@@ -138,6 +142,32 @@ export const AddHomesMenu = React.memo(function AddHomesMenu(props: Readonly<{ r
 });
 
 /**
+ * One Home in the collection. While this device checks a replacement certificate with the Home (Home settings → This
+ * device), its row says so: the saved selection for the Home's address is the one the detail drives, read here without
+ * touching the device's key storage.
+ */
+function HomeCollectionHomeRow(props: Omit<React.ComponentProps<typeof Item>, 'subtitle' | 'accessibilityLabel'> & Readonly<{
+    row: HomeCollectionRow;
+    statusLabel: string | null;
+}>) {
+    const { row, statusLabel, ...item } = props;
+    const certificate = useHomeClientCertificate({
+        address: resolveHomeConnectionAddress(row.profile), mode: 'saved', enabled: true, observeBinding: false,
+    });
+    const described = describeHomeRow(row);
+    const subtitle = certificate.phase === 'checking'
+        ? [described, t('homesJourneys.certificate.checking')].filter(Boolean).join(' · ')
+        : described;
+    return (
+        <Item
+            {...item}
+            subtitle={subtitle}
+            accessibilityLabel={statusLabel ? [row.title, subtitle, statusLabel].filter(Boolean).join(', ') : undefined}
+        />
+    );
+}
+
+/**
  * Settings → Homes as a collection: this device (how it reaches its Homes), then the Home in use and
  * the other Homes, then groups of Homes. `rail` is the list beside the open page (rows replace it);
  * `page` is the same list where no rail shows (rows push). Selection comes from the route.
@@ -177,13 +207,12 @@ export const HomesCollectionList = React.memo(function HomesCollectionList(props
 
     const homeRows = collection.homes.map((row) => {
         const state = describeHomeStatus(row);
-        const subtitle = describeHomeRow(row);
         return (
-            <Item
+            <HomeCollectionHomeRow
                 key={row.id}
+                row={row}
                 testID={`settings.homes.row.${row.id}`}
                 title={row.title}
-                subtitle={subtitle}
                 icon={(
                     <HappierCollectionListMark rowRole="catalogRow">
                         <HomeMark serverUrl={row.serverUrl} size="list" />
@@ -192,7 +221,7 @@ export const HomesCollectionList = React.memo(function HomesCollectionList(props
                 rightElement={state ? (
                     <CollectionStatusGlyph testID={`settings.homes.row.${row.id}.status`} status={state.status} label={state.label} />
                 ) : undefined}
-                accessibilityLabel={state ? [row.title, subtitle, state.label].filter(Boolean).join(', ') : undefined}
+                statusLabel={state?.label ?? null}
                 {...rowProps(selectedKey === `home:${row.id}` || selectedKey === `home:${row.profile.id}`)}
                 onPress={() => openHref(router, homeCollectionHref(row.id), rail && onDetailRoute, 'HomesCollectionList.home')}
             />

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
 // These sign-in scenarios use the Cloud distributor's configured defaults.
 vi.hoisted(() => vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({
@@ -11,7 +12,7 @@ import { Dimensions } from 'react-native';
 
 import { renderScreen } from '@/dev/testkit';
 import type { AccountServiceEntryOptions } from '@/components/account/auth/useAccountServiceEntryOptions';
-import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
+import { createUsableAuthEntryObservation, type AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { lastSignInMethodState, onboardingAuthHistoryState } from '@/sync/domains/state/onboardingUiState';
 import { t } from '@/text';
@@ -563,6 +564,45 @@ describe('WelcomeDecisionPanel', () => {
         }
     });
 
+    it.each([
+        { mount: 'private', preferred: 'mTLS', certificateFirst: true },
+        { mount: 'other', preferred: 'mTLS', certificateFirst: false },
+        { mount: 'private', preferred: 'github', certificateFirst: false },
+    ])('suggests policy method $preferred only when offered at the $mount Home', async ({ mount, preferred, certificateFirst }) => {
+        const endpoint = 'https://managed-home.example.test/private';
+        vi.stubGlobal('isTauri', true);
+        vi.stubGlobal('document', {});
+        vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn(), __HAPPIER_WEB_RUNTIME_CONFIG__: {
+            organizationPolicyJson: JSON.stringify({ schemaVersion: 4, organization: 'Example Co',
+                home: { url: `${endpoint}/`, locked: false, signInMethod: preferred } }),
+        } });
+        try {
+            const baseline = buildServerFeaturesResponse();
+            const features = FeaturesResponseSchema.parse({
+                ...baseline,
+                capabilities: { ...baseline.capabilities, auth: { ...baseline.capabilities.auth, methods: [
+                    { id: 'email_password', actions: [{ id: 'login', mode: 'either', enabled: true }] },
+                    { id: 'mtls', actions: [{ id: 'login', mode: 'keyless', enabled: true }] },
+                ] } },
+            });
+            const { options } = createUsableAuthEntryObservation({ features, entryProjection: null, authEntryUnavailable: false });
+            const { callbacks, screenPromise } = renderPanel({ ...options, homePairingAvailable: false,
+                serverUrlForCopy: `https://managed-home.example.test/${mount}` });
+            const screen = await screenPromise;
+            const certificate = certificateFirst ? 'welcome-mtls-primary' : 'welcome-mtls-login';
+            expect(screen.findByTestId(certificate)).toBeTruthy();
+            expect(screen.findByTestId('welcome-email-password-login')).toBeTruthy();
+            expect(callbacks.onContinueWithHomeAuthentication).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync(certificate);
+            expect(callbacks.onContinueWithHomeAuthentication).toHaveBeenCalledWith(expect.objectContaining({
+                authority: { purpose: 'home', target: baseOptions.homeTarget }, execution: { kind: 'mtls' },
+            }));
+            await screen.unmount();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('gives an unreadable organization policy one way forward instead of an empty panel', async () => {
         vi.stubGlobal('isTauri', true);
         vi.stubGlobal('document', {});
@@ -883,16 +923,14 @@ describe('WelcomeDecisionPanel', () => {
         const subtitle = screen.findByTestId('welcome-primary-start-subtitle');
         expect(primary?.props['aria-describedby']).toBe(subtitle?.props.nativeID);
 
-        let pressPromise: Promise<void> | null = null;
-        act(() => { pressPromise = screen.pressByTestIdAsync('welcome-primary-start'); });
+        // A press that is still waiting must not hold an open `act`: every later render would stay empty.
+        await act(async () => { screen.pressByTestId('welcome-primary-start'); });
         await vi.waitFor(() => expect(screen.findByTestId('welcome-primary-start')?.props.accessibilityState.busy).toBe(true));
         // Its words change with the wait (the next case), not with the press.
         expect(screen.findByTestId('welcome-primary-start-title')?.props.children).toBe(t('welcome.welcomePrimaryButton'));
         expect(screen.findByTestId('welcome-scan-existing-home')?.props.accessibilityState.busy).toBe(false);
-        await act(async () => {
-            resolveAction?.();
-            await pressPromise;
-        });
+        await act(async () => { resolveAction?.(); await pending; });
+        expect(screen.findByTestId('welcome-primary-start')?.props.accessibilityState.busy).toBe(false);
     });
 
     it('carries the wait for Home on the pressed door: its own words, what it does, the slow line, then Try again in place', async () => {

@@ -123,6 +123,8 @@ if (process.env.EXPO_PUBLIC_HAPPIER_DEMO_BUILD === '1') {
     }
 } else {
     require('./sources/unistyles');
+    // Native can invoke AppRegistry.runApplication as soon as entry evaluation
+    // returns. Keep registration and headless runtime publication synchronous.
     require('./sources/sync/syncEngine');
 }
 // Android action broadcasts start the main React host without mounting Router.

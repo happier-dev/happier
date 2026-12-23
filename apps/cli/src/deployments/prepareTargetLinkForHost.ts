@@ -8,7 +8,7 @@ import type { DeploymentTargetLinkInputV1, DeploymentTargetLinkAlreadyLinkedResu
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { findExistingDeploymentTargetLinkV1 } from '@happier-dev/deployments';
 import type { createCredentialedAccountArtifactStore, ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
 import { normalizeDeploymentTargetLinkOriginV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
@@ -44,7 +44,7 @@ function readExistingTargetLink(input: ExistingLinkCandidate, owner: Environment
             onStep('provider_links_read');
             const path = '/v1/deployments/targets/list';
             const body = { serverId: input.serverId, scope: owner, selection, ...(cursor ? { cursor } : {}) };
-            const response = await axios.request({ method: 'POST', url: new URL(path, host.serverHttpBaseUrl).href,
+            const response = await axios.request({ method: 'POST', url: `${normalizeServerHttpBaseUrl(host.serverHttpBaseUrl)}${path}`,
                 data: body, signal: context.signal, validateStatus: () => true,
                 headers: await host.artifactAuthorization(context)({ method: 'POST', path, body }) });
             const page = DeploymentTargetLinksListResultV1Schema.parse(response.data);

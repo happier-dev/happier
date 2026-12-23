@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { AccountSettingsSchema } from '../account/settings/accountSettings.js';
 import { encodeBase64 } from '../crypto/base64.js';
-import { openAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
 import { randomBytes } from 'node:crypto';
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '../auth/accountRecoveryRotation.js';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '../crypto/accountMlDsa65.js';
@@ -124,7 +124,7 @@ it('carries exact Account-signed trigger evidence and the approved selection', a
   const occurrence = { triggerId: 'trigger-1', triggerRevision: 7,
     occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: 'trigger-1', evidence: occurrenceEvidence }) };
   const accountMaterial = { type: 'contentRoot' as const, contentRoot };
-  const sealEvidence = { evidence, writeRule: 'current' as const, material: accountMaterial, randomBytes };
+  const sealEvidence = { evidence, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), material: accountMaterial, randomBytes };
   const installationArm = { installation, grant: read.grant, presetId: scope.presetId,
     requesterBinding: read.requesterBinding };
   const triggerApproval = { defaultApprovalProfileId: 'approved-profile' };

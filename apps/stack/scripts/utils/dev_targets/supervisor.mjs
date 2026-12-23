@@ -26,6 +26,7 @@ import { parseSourceRuntimeSourceCapturesLine, parseSourceRuntimeSourceTimesLine
 
 import { appendBoundedTail, formatFailureDiagnostic, killProcessTree, redactFailureDiagnostic, run, spawnProc } from '../proc/proc.mjs';
 import { createForwardReadiness } from './forward_readiness.mjs';
+import { observeSharedLoopback } from './forward_topology.mjs';
 import { resolveMutagenSessionName } from './mutagen_project.mjs';
 import {
   buildMutagenMonitorArgs,
@@ -171,12 +172,15 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
             return;
           }
           if (respondToSourceRevisionArchiveRequest({ stream, line, target: plan.target, repoDir, transferFile,
-            signal: cancellation.signal, writeControl: answer => worker.child?.stdin.write(answer) })) return;
+            signal: cancellation.signal, control: worker.child?.stdin })) return;
           const preparation = stream === 'stdout' ? parseSourcePreparationPhaseLine(line) : null;
           if (preparation) phaseProjection = phaseProjection.then(() => onPhase?.(plan.target.name, preparation))
             .catch(error => { phaseError = error; });
           else if (stream === 'stdout' && line === 'HSTACK_SOURCE_RELOAD_PREPARED') prepared();
           else {
+            // Worker receipts are kept on the worker. The controller prints
+            // one combined PREPARED line from the typed capture transport.
+            if (stream === 'stdout' && /^\[reload\] PREPARED[ ;]/.test(line)) return;
             const key = stream === 'stderr' ? 'err' : 'out';
             diagnostic[key] = appendBoundedTail(diagnostic[key], `${line}\n`);
             const message = `[reload:${plan.target.name}] ${redactFailureDiagnostic(line, env)}`;
@@ -547,8 +551,10 @@ export async function startStackDevTargets(
   }
   const retainedRuntime = controlled || sourceSnapshot;
   const runtimeMode = sourceSnapshot ? 'source-snapshot' : controlled ? 'controlled' : 'source';
-  const existingLoopback = readLoopbackHttpUrl(existingServerUrl);
-  const upstreamPort = existingLoopback ? Number(existingLoopback.port || 80) : localServerPort;
+  const existingUrl = existingServerUrl ? new URL(existingServerUrl) : null;
+  const existingLoopback = existingUrl && isLoopbackHostname(existingUrl.hostname);
+  const externalServerUrl = existingUrl && !existingLoopback ? existingServerUrl : null;
+  const upstreamPort = existingLoopback && existingUrl.protocol === 'http:' ? Number(existingUrl.port || 80) : localServerPort;
   const canonicalLoopbackForward = resolveCanonicalLoopbackForward(canonicalServerUrl, upstreamPort);
   if (controlled && servicePlans.some(plan => {
     const selected = resolvePlanRuntime(plan);
@@ -720,19 +726,20 @@ export async function startStackDevTargets(
     // Foreground forwards and retirement retain their own transport custody.
     const openSsh = syncProject.openSsh;
     const mutagenEnv = syncProject.env;
-    const mutagenMonitorEnv = {
-      ...mutagenEnv,
-      HAPPIER_STACK_PROCESS_KIND: 'infra',
-    };
-    monitorWorker = spawnProcess({
-      label: 'mutagen',
-      command: 'mutagen',
-      args: buildMutagenMonitorArgs(
-        configuredTargets.map((target) => resolveMutagenSessionName(target.name, sourceDir)),
-      ),
-      lineFilter: createMutagenMonitorLineFilter(),
-      env: mutagenMonitorEnv,
-    });
+    const sharedLoopbackByTarget = new Map();
+    // Retained runtimes borrow the producer's mirrors. Only foreground
+    // development needs a separate stream of status lines in its console.
+    if (!retainedRuntime) {
+      monitorWorker = spawnProcess({
+        label: 'mutagen',
+        command: 'mutagen',
+        args: buildMutagenMonitorArgs(
+          configuredTargets.map((target) => resolveMutagenSessionName(target.name, sourceDir)),
+        ),
+        lineFilter: createMutagenMonitorLineFilter(),
+        env: { ...mutagenEnv, HAPPIER_STACK_PROCESS_KIND: 'infra' },
+      });
+    }
 
     const verifyLoadedRuntimeIdentity = async (plan, component, excludedOwnerStartedAt) => {
       if (!retainedRuntime && !plan.preserveDaemon) return;
@@ -749,11 +756,6 @@ export async function startStackDevTargets(
       });
       requireSuccessful(result, `${target.name} loaded runtime identity`);
       const observed = sourceSnapshot || plan.preserveDaemon ? JSON.parse(result.out) : null;
-      if (plan.preserveDaemon) {
-        const forward = resolveCanonicalLoopbackForward(observed.daemonServerUrl, upstreamPort);
-        if (!forward) throw new Error(`[dev-targets] ${target.name} preserved daemon has no verified loopback server endpoint`);
-        servicePortsByTarget.set(target.name, { ...servicePortsByTarget.get(target.name), daemon: forward.listenPort });
-      }
       if (sourceSnapshot) {
         observed.startedAt = normalizeStackRuntimeOwnerStartedAt(observed.startedAt);
         if (excludedOwnerStartedAt && (!observed.startedAt || observed.startedAt === excludedOwnerStartedAt)) {
@@ -788,6 +790,7 @@ export async function startStackDevTargets(
       if (existingTunnel && existingTunnel.exitCode == null && existingTunnel.signalCode == null) return existingTunnel;
       if (existingTunnel && tunnelsByTarget.get(target.name) === existingTunnel) tunnelsByTarget.delete(target.name);
       const forwards = remoteStackOptionsByTarget.get(target.name).forwards;
+      if (!forwards.length) return null;
       const readiness = createForwardReadiness({ forwards, env: infraEnv });
       const tunnel = spawnProcess({
         label: `remote:${target.name}`,
@@ -808,16 +811,15 @@ export async function startStackDevTargets(
     };
     const verifyTargetForward = async (plan) => {
       const tunnel = tunnelsByTarget.get(plan.target.name);
-      await forwardReadinessByTunnel.get(tunnel).wait({ tunnel, waitForProcess, closeRequested });
-      if (plan.services.server) return;
+      if (tunnel) await forwardReadinessByTunnel.get(tunnel).wait({ tunnel, waitForProcess, closeRequested });
+      const { remoteServerPort } = remoteStackOptionsByTarget.get(plan.target.name);
+      if (plan.services.server || remoteServerPort == null) return;
       requireSuccessful(await runProcess({
         label: `remote:${plan.target.name}`,
         command: 'ssh',
         args: [
           ...openSsh.sshArgs, '-o', 'BatchMode=yes', plan.target.ssh,
-          buildRemoteForwardProbeCommand(plan.target, {
-            remoteServerPort: remoteStackOptionsByTarget.get(plan.target.name).remoteServerPort,
-          }),
+          buildRemoteForwardProbeCommand(plan.target, { remoteServerPort }),
         ],
         env: infraEnv,
       }), `${plan.target.name} reverse tunnel readiness`);
@@ -1074,6 +1076,7 @@ export async function startStackDevTargets(
       };
       try {
         beginPhase('prepare');
+        let directServerUrl = services.server ? null : externalServerUrl;
         let preservedDaemonForward = null;
         let preservedServerPort = null;
         if (plan.preserveDaemon) {
@@ -1083,11 +1086,13 @@ export async function startStackDevTargets(
           if (services.server) {
             preservedServerPort = coercePort(observed.serverPort);
             if (!preservedServerPort) throw new Error(`[dev-targets] ${target.name} preserved daemon requires its co-located server's recorded private port`);
+          } else {
+            directServerUrl = preservedDaemonForward ? null : observed.daemonServerUrl;
           }
           credentialSeeded = true;
           if (!services.server && !services.expo) provisionedTargets.add(target.name);
         }
-        if (!services.server && ['tunnel', 'server-readiness'].includes(targetFailuresByTarget.get(target.name)?.phase)) {
+        if (!directServerUrl && !services.server && ['tunnel', 'server-readiness'].includes(targetFailuresByTarget.get(target.name)?.phase)) {
           // A reverse forward cannot reach a server still preparing locally.
           // Recovery uses the same server readiness and controller lifetime as
           // remote server startup, before probing the dependent target again.
@@ -1188,12 +1193,13 @@ export async function startStackDevTargets(
         const retainedRemoteServerPort = retainedSourceRuntime || (tunnel && tunnel.exitCode == null && tunnel.signalCode == null)
           ? remoteStackOptionsByTarget.get(target.name)?.remoteServerPort : null;
         const rememberedServerPort = rememberedPorts?.servers?.[target.name]?.port;
-        let remoteServerPort =
+        const selectedServerPort =
           // A retained daemon keeps its launch route across controller instances.
           // Keep the co-located server on that runtime's private port; its canonical
           // reverse forward is a separate listener and must not become the server.
           preservedServerPort ?? (!services.server ? preservedDaemonForward?.listenPort : null) ?? target.remoteServerPort
           ?? retainedRemoteServerPort ?? (services.server ? rememberedServerPort : null) ?? localServerPort;
+        let remoteServerPort = directServerUrl ? null : selectedServerPort;
         beginPhase('stop');
         // Retirement owns teardown; never mistake our still-running incumbent
         // for a foreign listener while deciding whether a choice can be reused.
@@ -1215,19 +1221,30 @@ export async function startStackDevTargets(
           if (!port) throw new Error(`[dev-targets] ${target.name} ${service} port selection returned no valid port`);
           return { ...allocation, port };
         };
-        if (!preservedServerPort && !preservedDaemonForward && !target.remoteServerPort
+        if (!directServerUrl && !preservedServerPort && !preservedDaemonForward && !target.remoteServerPort
           && !retainedRemoteServerPort && !retainedSourceRuntime) {
           const allocation = await selectPort('server', { startPort: localServerPort,
             preferredServerPort: services.server ? rememberedServerPort : null });
           remoteServerPort = allocation.port;
           if (services.server) portAllocationsByTarget.set(target.name, allocation);
         }
+        if ((!directServerUrl || services.expo) && !sharedLoopbackByTarget.has(target.name)) {
+          sharedLoopbackByTarget.set(target.name, observeSharedLoopback({
+            target, sshArgs: openSsh.sshArgs, env: infraEnv,
+          }, runProcess));
+        }
+        const sharedLoopback = await sharedLoopbackByTarget.get(target.name);
+        if (closed || isSuperseded) return null;
+        // Keep the advertised Expo bind (including LAN binds) distinct from
+        // Metro when the controller and worker draw from one socket namespace.
+        const reservedExpoPorts = [remoteServerPort, sharedLoopback ? localExpoPort : null].filter(port => port != null);
         const remoteExpoPort = services.expo
           ? (retainedRemoteServerPort ? remoteStackOptionsByTarget.get(target.name)?.remoteExpoPort : null)
-            ?? (await selectPort('expo', { startPort: localExpoPort, reservedPorts: [remoteServerPort] })).port
+            ?? (await selectPort('expo', { startPort: localExpoPort, reservedPorts: reservedExpoPorts })).port
           : null;
+        const daemonPort = preservedDaemonForward?.listenPort ?? remoteServerPort;
         servicePortsByTarget.set(target.name, {
-          ...(services.daemon ? { daemon: remoteServerPort } : {}),
+          ...(services.daemon && daemonPort != null ? { daemon: daemonPort } : {}),
           ...(services.server ? { server: remoteServerPort } : {}),
           ...(services.expo ? { expo: remoteExpoPort } : {}),
         });
@@ -1240,7 +1257,7 @@ export async function startStackDevTargets(
             targetHost: '127.0.0.1',
             targetPort: remoteServerPort,
           });
-        } else if (services.daemon || services.expo) {
+        } else if (remoteServerPort != null) {
           forwards.push(preservedDaemonForward ?? {
             direction: 'reverse',
             listenHost: '127.0.0.1',
@@ -1252,7 +1269,7 @@ export async function startStackDevTargets(
         // The private server port is not a substitute for the descriptor's
         // canonical Home endpoint. Keep that loopback origin reachable without
         // changing the daemon's identity verification or authentication audience.
-        if (canonicalLoopbackForward && (services.daemon || services.expo)
+        if (remoteServerPort != null && canonicalLoopbackForward && (services.daemon || services.expo)
           && !(services.server && canonicalLoopbackForward.listenHost === '127.0.0.1'
             && canonicalLoopbackForward.listenPort === remoteServerPort)
           && !forwards.some(forward => forward.direction === 'reverse'
@@ -1279,7 +1296,9 @@ export async function startStackDevTargets(
           }
         }
         const remoteStackOptions = {
-          forwards,
+          // A self-forward would bind the listener that must serve its target.
+          forwards: sharedLoopback ? forwards.filter(forward => forward.listenPort !== forward.targetPort
+            || forward.listenHost !== forward.targetHost) : forwards,
           env: sourceSnapshot ? { ...env, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK:
             resolveRuntimeBuildAuthority({ rootDir: sourceDir, consumerStackName: stackName,
               env: { ...env, HAPPIER_STACK_REPO_DIR: sourceDir }, createRepoIdentityIfMissing: false }).producerStackName } : env,
@@ -1300,7 +1319,7 @@ export async function startStackDevTargets(
           preserveDaemon: plan.preserveDaemon === true,
           attended: env.HAPPIER_STACK_TUI === '1',
           deferDaemonStartUntilCredentials: services.daemon && (deferCompanionPreparation || !credentialPath),
-          serverUrl: `http://127.0.0.1:${remoteServerPort}`,
+          serverUrl: directServerUrl ?? `http://127.0.0.1:${remoteServerPort}`,
           publicServerUrl,
           canonicalServerUrl,
           activeServerId,
@@ -1498,13 +1517,13 @@ export async function startStackDevTargets(
           }
         };
         while (!closed) {
-          if (tunnel && (worker || plan.preserveDaemon)) {
+          if (worker || plan.preserveDaemon) {
             const readinessController = (!serverReady || !companionPreparationReady || !expoReady || !daemonReady)
               ? new AbortController()
               : null;
             const outcomePromises = [
               ...(worker ? [waitForProcess(worker).then((result) => ({ kind: 'worker-exit', result }))] : []),
-              waitForProcess(tunnel).then((result) => ({ kind: 'tunnel-exit', result })),
+              ...(tunnel ? [waitForProcess(tunnel).then((result) => ({ kind: 'tunnel-exit', result }))] : []),
               closeRequested.then(() => ({ kind: 'close' })),
             ];
             if (readinessController) {
@@ -1594,7 +1613,7 @@ export async function startStackDevTargets(
                 }),
               });
               if (!await waitForTargetRetry([
-                ...(worker ? [waitForProcess(worker)] : []), waitForProcess(tunnel),
+                ...(worker ? [waitForProcess(worker)] : []), ...(tunnel ? [waitForProcess(tunnel)] : []),
               ])) return;
               continue;
             }
@@ -1642,7 +1661,7 @@ export async function startStackDevTargets(
                 serviceStatus: readinessServiceStatus({ [failedService]: 'degraded' }),
               });
               if (!await waitForTargetRetry([
-                ...(worker ? [waitForProcess(worker)] : []), waitForProcess(tunnel),
+                ...(worker ? [waitForProcess(worker)] : []), ...(tunnel ? [waitForProcess(tunnel)] : []),
               ])) return;
               continue;
             }
@@ -1669,7 +1688,7 @@ export async function startStackDevTargets(
               if (workersByTarget.get(target.name) === worker) workersByTarget.delete(target.name);
               if (tunnelsByTarget.get(target.name) === tunnel) tunnelsByTarget.delete(target.name);
               await stopProcess(worker);
-              await stopProcess(tunnel);
+              if (tunnel) await stopProcess(tunnel);
               targetFailuresByTarget.set(target.name, { name: target.name, phase: environmentRefusal.phase, error: environmentRefusal });
               publishTargetState(plan, 'failed', { phase: environmentRefusal.phase, error: environmentRefusal.message,
                 failure: readSourceReloadRefusal(environmentRefusal, infraEnv),
@@ -1773,7 +1792,7 @@ export async function startStackDevTargets(
                 }
               } catch (error) {
                 if (tunnelsByTarget.get(target.name) === tunnel) tunnelsByTarget.delete(target.name);
-                await stopProcess(tunnel).catch(() => {});
+                if (tunnel) await stopProcess(tunnel).catch(() => {});
                 tunnel = null;
                 targetFailuresByTarget.set(target.name, { name: target.name, phase: 'tunnel', error });
                 publishTargetState(plan, 'retrying', { phase: 'tunnel', error: error.message ?? String(error) });
@@ -1791,7 +1810,7 @@ export async function startStackDevTargets(
             }
             if (worker === NO_TARGET_LIFECYCLE) return;
             tunnel = tunnelsByTarget.get(target.name) ?? null;
-            if (tunnel && (worker || plan.preserveDaemon)) {
+            if (worker || plan.preserveDaemon) {
               serverReady = !services.server;
               companionPreparationReady = retainedRuntime || !planDefersRemoteCompanionPreparation(plan)
                 || provisionedTargets.has(target.name);
@@ -1851,7 +1870,7 @@ export async function startStackDevTargets(
           await stopProcess(tunnel);
         }
         await Promise.allSettled(lifecycleTasks);
-        await stopProcess(monitorWorker);
+        if (monitorWorker) await stopProcess(monitorWorker);
         await syncProject.release('pause');
         if (stopFailure) throw stopFailure;
       },
@@ -1870,7 +1889,7 @@ export async function startStackDevTargets(
     for (const tunnel of tunnelsByTarget.values()) {
       await stopProcess(tunnel).catch(() => {});
     }
-    await stopProcess(monitorWorker).catch(() => {});
+    if (monitorWorker) await stopProcess(monitorWorker).catch(() => {});
     await syncProject?.release(syncProject.projectCreated ? 'terminate' : 'pause').catch(() => {});
     throw error;
   }

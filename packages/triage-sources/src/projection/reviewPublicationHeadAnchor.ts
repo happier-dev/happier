@@ -1,9 +1,41 @@
 import type { ReviewCommentPublicationEntryV1 } from '@happier-dev/plugin-sdk/reviews';
+import { parseUnifiedDiffHunks } from '@happier-dev/plugin-sdk/scm';
 
 export type TriageReviewPublicationHeadLineSpanV1 = Readonly<{
   startLine: number;
   lineCount: number;
 }>;
+
+/** Projects safe head coordinates while the caller owns patch completeness. */
+export function projectTriageReviewPublicationHeadLineSpanV1(
+  startLine: number,
+  lineCount: number,
+): TriageReviewPublicationHeadLineSpanV1 | null {
+  return startLine > 0 && lineCount > 0
+    && Number.isSafeInteger(startLine) && Number.isSafeInteger(lineCount)
+    && Number.isSafeInteger(startLine + lineCount)
+    ? { startLine, lineCount }
+    : null;
+}
+
+/** Reads publication spans from a textual patch after the provider has admitted the comparison and file. */
+export function projectTriageReviewPublicationHeadLineSpansV1(
+  patch: string,
+): readonly TriageReviewPublicationHeadLineSpanV1[] {
+  const spans: TriageReviewPublicationHeadLineSpanV1[] = [];
+  for (const hunk of parseUnifiedDiffHunks(patch)) {
+    const span = projectTriageReviewPublicationHeadLineSpanV1(hunk.newStart, hunk.newLines);
+    if (span === null) continue;
+    let oldCount = 0;
+    let newCount = 0;
+    for (const line of hunk.lines) {
+      if (line.kind !== 'add') oldCount += 1;
+      if (line.kind !== 'remove') newCount += 1;
+    }
+    if (oldCount === hunk.oldLines && newCount === hunk.newLines) spans.push(span);
+  }
+  return spans;
+}
 
 export type TriageReviewPublicationHeadAnchorV1 = Readonly<{
   path: string;

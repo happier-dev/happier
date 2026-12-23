@@ -145,7 +145,6 @@ export function MachineSuggestionWidget(props: MachineWidgetBodyProps) {
 const MACHINE_SUGGESTION_STORAGE_SCOPE = Object.freeze({
   isDataReady: true as const,
   artifactOpenApprovalEntries: true as const,
-  artifacts: true as const,
 });
 
 function selectMachineCleanupProposalFromState(
@@ -163,10 +162,8 @@ function selectMachineCleanupProposalFromState(
     }
   }
   const openEntries = state.artifactOpenApprovalEntries;
-  let hasOpenEntries = false;
   let best: MachineCleanupProposal | null = null;
   for (const id in openEntries) {
-    hasOpenEntries = true;
     const entry = openEntries[id];
     if (!entry) continue;
     const { artifact, parsed } = entry;
@@ -186,17 +183,6 @@ function selectMachineCleanupProposalFromState(
     const proposal = artifact === previous?.artifact && sameRevision ? previous : { artifact, approval: parsed.request };
     if (!best || artifact.createdAt > best.artifact.createdAt) {
       best = proposal;
-    }
-  }
-  if (hasOpenEntries) return best;
-  const artifacts = state.artifacts;
-  for (const id in artifacts) {
-    const artifact = artifacts[id];
-    if (!artifact || artifact.draft || artifact.header?.kind !== 'approval_request.v1') continue;
-    if (artifact.header.approvalStatus !== 'open') continue;
-    const candidate = selectMachineCleanupProposal([artifact], target, null, previous);
-    if (candidate && (!best || candidate.artifact.createdAt > best.artifact.createdAt)) {
-      best = candidate;
     }
   }
   return best;
@@ -219,7 +205,10 @@ function MachineSuggestionWidgetBody(
     previousRef.current = next;
     return next;
   }, [decidedId, targetMachineId, targetServerId]);
-  const proposal = useStorage(selector, MACHINE_SUGGESTION_STORAGE_SCOPE);
+  const scope = React.useMemo(() => decidedId
+    ? { ...MACHINE_SUGGESTION_STORAGE_SCOPE, artifacts: [decidedId] }
+    : MACHINE_SUGGESTION_STORAGE_SCOPE, [decidedId]);
+  const proposal = useStorage(selector, scope);
   if (!proposal)
     return (
       <MachineSuggestionFallback target={props.target} testID={props.testID} />
@@ -542,7 +531,7 @@ function ProposalAfterBar(
     [headline, props.bytes],
   );
   if (!volume || props.bytes <= 0) return null;
-  return <StorageVolumeRow volume={volume} compact after="trashEmpties" />;
+  return <StorageVolumeRow volume={volume} capacityKey={storage.key} compact after="trashEmpties" />;
 }
 
 /** After the decision: "N items in Trash" with Undo and Empty now; "freed" only once the Trash is empty (R25). */

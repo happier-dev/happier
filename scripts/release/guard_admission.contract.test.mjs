@@ -43,16 +43,22 @@ test('nightly roots admit actors before reusable release work', () => {
     assert.equal(actor.if, undefined, file);
     // Run 2: manual dev releases the dispatched commit on dev; alpha keeps v0.3.
     const refs = file === 'nightly-alpha.yml' ? ['refs/heads/v0.3'] : ['refs/heads/dev'];
-    for (const [repository, ref, expected] of [
+    const controlSha = 'a'.repeat(40);
+    for (const [repository, ref, expected, rehearsal = false, expectedControlSha = ''] of [
       ...refs.map(ref => ['happier-dev/happier', ref, 0]),
       ['other/repo', refs[0], 1],
       ['happier-dev/happier', 'refs/heads/untrusted', 1],
+      ...(file === 'nightly-alpha.yml' ? [
+        ['happier-dev/happier', refs[0], 0, true, controlSha],
+        ['happier-dev/happier', refs[0], 1, true, 'b'.repeat(40)],
+      ] : []),
     ]) {
       const result = spawnSync('bash', ['-c', control.run], { env: {
         ...process.env, CALLER_REPOSITORY: repository, WORKFLOW_REPOSITORY: 'happier-dev/happier',
         WORKFLOW_REF: `happier-dev/happier/.github/workflows/${file}@${ref}`, EVENT_NAME: 'workflow_dispatch',
+        CONTROL_SHA: controlSha, REHEARSAL: String(rehearsal), EXPECTED_CONTROL_SHA: expectedControlSha,
       } });
-      assert.equal(result.status, expected, `${file}: ${repository}@${ref}`);
+      assert.equal(result.status, expected, `${file}: ${repository}@${ref}, rehearsal=${rehearsal}, expected control SHA=${expectedControlSha}`);
     }
   }
 });

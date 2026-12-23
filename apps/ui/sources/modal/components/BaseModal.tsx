@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect } from 'react';
-import { View, Pressable, Animated, BackHandler, Platform, ScrollView, type LayoutChangeEvent, type ViewStyle } from 'react-native';
+import { View, Pressable, Animated, Platform, ScrollView, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { KeyboardAwareModalFrame } from '@/components/ui/keyboardAvoidance';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
@@ -30,6 +30,7 @@ import { visuallyHiddenDomStyle } from '@/components/ui/accessibility/visuallyHi
 import { SheetDismissProvider } from './card/sheetDragDismiss';
 import { MODAL_CARD_TOP_PLACEMENT_GAP_PX, MODAL_CARD_TOP_PLACEMENT_STACK_STEP_PX } from './card/useModalCardDimensions';
 import { MODAL_Z_INDEX, resolveModalWebPortalTarget } from '@/components/ui/overlays/overlayLayers';
+import { NativeBackLayerBoundary } from '@/components/ui/overlays/NativeBackLayerBoundary';
 
 const BASE_MODAL_FOCUS_RETURN = { kind: 'activation-time' } as const;
 
@@ -227,20 +228,6 @@ export function BaseModal({
         onEscape: () => { goBack?.(); },
         onBrowserBack: goBack,
     });
-
-    useEffect(() => {
-        if (isWeb) return;
-        if (!presented || !goBack) return;
-
-        const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-            goBack();
-            return true;
-        });
-
-        return () => {
-            subscription.remove();
-        };
-    }, [goBack, presented]);
 
     const handleBackdropPress = () => {
         if (closeOnBackdrop && onClose) {
@@ -467,7 +454,7 @@ export function BaseModal({
     // To avoid this, we render "portal style" overlays on native (no RN <Modal>).
     if (!modalPresence.present) return null;
 
-    return (
+    const nativeModal = (
         <View
             style={[
                 styles.portalRoot,
@@ -564,6 +551,7 @@ export function BaseModal({
             </OverlayPortalProvider>
         </View>
     );
+    return <NativeBackLayerBoundary active={presented} onRequestClose={goBack}>{nativeModal}</NativeBackLayerBoundary>;
 }
 
 const styles = StyleSheet.create(() => ({

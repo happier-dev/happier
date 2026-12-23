@@ -90,7 +90,8 @@ describe('installed Restricted Session birth', () => {
       await expect(read()).resolves.toBeNull();
       response = { ok: true, grants: [grant] };
       const opened = await read();
-      expect(opened && [...opened.values()]).toEqual([{ kind: 'savedSecret', value: 'session-only' }]);
+      if (!opened || 'withheld' in opened) throw new Error('Expected the opened grants');
+      expect([...opened.values()]).toEqual([{ kind: 'savedSecret', value: 'session-only' }]);
       expect(proofs).toEqual([true, true, true, true]);
     } finally {
       seed.fill(0);
@@ -218,7 +219,8 @@ describe('installed Restricted Session birth', () => {
         authorizeRequest: request => createExternalActionAuthorizedRequestHeaders({ ...request, authorization,
           effectActionId: binding.actionId, target: signed.target, installationId: binding.installationId, privateKey: installation.secretKey }),
       });
-      const values = [...(opened?.values() ?? [])].map(content => content.kind === 'connectedService' ? content.payload.values : null);
+      if (!opened || 'withheld' in opened) throw new Error('Expected the opened grants');
+      const values = [...opened.values()].map(content => content.kind === 'connectedService' ? content.payload.values : null);
       expect(values).toEqual([
         { accessToken: 'claude-access', expiresAtMs, scopes: 'user:inference', subscriptionType: 'max', providerAccountId: 'claude-acct' },
         { accessToken: 'codex-access', idToken: 'codex-id', expiresAtMs, providerAccountId: 'codex-acct', lastRefreshAtMs: String(nowMs) },

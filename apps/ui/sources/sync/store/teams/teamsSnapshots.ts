@@ -1567,6 +1567,11 @@ export function applyTeamFailure(params: Readonly<{
     notify([sliceKey(params.scope, 'team')]);
 }
 
+/** Releases a name lookup with its last observer. */
+export function retireTeamsDirectorySnapshot(scope: ServerAccountScope, queryKey: string): void {
+    if (directories.delete(directoryKey(scope, queryKey))) notify([sliceKey(scope, 'directory')]);
+}
+
 /** Marks one exact directory query stale without touching sibling queries. */
 export function invalidateTeamsDirectorySnapshot(
     scope: ServerAccountScope,

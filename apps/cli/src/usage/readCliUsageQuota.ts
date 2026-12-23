@@ -9,6 +9,24 @@ import type { createPendingResetStartsBatchReader } from '@/api/session/pendingQ
 
 type ReadQuota = NonNullable<NonNullable<ActionExecutorDeps['usageActions']>['readQuota']>;
 
+/** Use the request's admitted registry; standalone Actions may serve a different Account than local login. */
+export async function readCliUsageServiceCapabilities(accounts: readonly AccountProfile['connectedAccountsV4'][number][]) {
+  if (accounts.length === 0) return () => undefined;
+  const { readAdmittedAgentCatalogSnapshotForRequest } = await import('@/agent/catalog/snapshot');
+  const active = await readAdmittedAgentCatalogSnapshotForRequest();
+  const registry = active ?? await (async () => {
+    const { resolveMergedContributionRegistry } = await import('@/plugins/projection/registry/merged');
+    return resolveMergedContributionRegistry({
+      pluginIds: [...new Set(accounts.map(account => account.ref.service.pluginId))],
+      accountStorageDependencies: { readCredentials: async () => null },
+    });
+  })();
+  return (service: AccountProfile['connectedAccountsV4'][number]['ref']['service']) => {
+    const descriptor = registry.connectedAccountDescriptorsById.get(buildQualifiedPluginContributionKey(service))?.definition;
+    return descriptor ? descriptor.capabilities ?? [] : undefined;
+  };
+}
+
 /** Share equivalent finite reads without attaching another period's page or continuation. */
 export async function readCliUsageQuota(input: Readonly<{
   queries: readonly UsageQuery[];
@@ -37,21 +55,7 @@ export async function readCliUsageQuota(input: Readonly<{
     else groups.set(key, { history, queries: [query] });
   }
   if (groups.size === 0) return new Map();
-  const registry = input.accounts.length > 0 ? await (async () => {
-    const { readAdmittedAgentCatalogSnapshotForRequest } = await import('@/agent/catalog/snapshot');
-    const active = await readAdmittedAgentCatalogSnapshotForRequest();
-    if (active) return active;
-    const { resolveMergedContributionRegistry } = await import('@/plugins/projection/registry/merged');
-    return resolveMergedContributionRegistry({
-      pluginIds: [...new Set(input.accounts.map(account => account.ref.service.pluginId))],
-      // A standalone Action can serve an Account other than the local login.
-      accountStorageDependencies: { readCredentials: async () => null },
-    });
-  })() : undefined;
-  const { accounts, unavailable } = projectUsageQuotaAccountSources(input.accounts, service => {
-    const descriptor = registry?.connectedAccountDescriptorsById.get(buildQualifiedPluginContributionKey(service))?.definition;
-    return descriptor ? descriptor.capabilities ?? [] : undefined;
-  });
+  const { accounts, unavailable } = projectUsageQuotaAccountSources(input.accounts, await readCliUsageServiceCapabilities(input.accounts));
   const readPendingResetStarts = input.createPendingResetStartsBatchReader?.(accounts.map(({ ref }) => ({ bindingKind: 'account', ref })));
   const refs = accounts.map(({ ref }) => ref);
   const historyGroup = [...groups.values()].find(group => group.history);

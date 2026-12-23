@@ -24,7 +24,6 @@ import {
   socialQueueMatches,
   socialReplyMatches,
   socialSiteFromVisits,
-  socialTelemetrySource,
   projectSocialProviders,
   type SocialCondition,
 } from './model.js';
@@ -413,16 +412,13 @@ describe('site visits a post brought', () => {
     expect(socialSiteFromVisits(undefined, fallback, NOW)).toBe(fallback);
   });
 
-  it('finds the Analytics environment of the site a post links to', () => {
-    const sites = [
-      { baseUrl: 'https://docs.lumen.dev', serverId: 'server-1', environmentId: 'docs' },
-      { baseUrl: 'https://lumen.dev', serverId: 'server-1', environmentId: 'marketing' },
-      { baseUrl: 'https://blog.example.com', serverId: 'server-1', environmentId: null },
-    ];
-    expect(socialTelemetrySource([{ text: 'Read it: https://lumen.dev/pricing?ref=1' }], sites))
-      .toEqual({ serverId: 'server-1', environmentId: 'marketing' });
-    expect(socialTelemetrySource([{ text: 'See https://blog.example.com/post' }], sites)).toBeUndefined();
-    expect(socialTelemetrySource([{ text: 'No link here' }], sites)).toBeUndefined();
+  it('distinguishes a selected goal with a measured zero from a missing goal', () => {
+    const fallback = { status: 'notMeasured', reason: 'noAttribution' } as const;
+    expect(socialSiteFromVisits({ status: 'available', count: 3, observedEntries: 45, asOf: NOW - 1,
+      goals: [{ event: 'subscription', count: 0 }] }, fallback, NOW)).toEqual({ status: 'measured',
+      siteClicks: 3, observedEntries: 45, asOf: NOW - 1, goal: { event: 'subscription', count: 0 } });
+    expect(socialSiteFromVisits({ status: 'goal_required' }, fallback, NOW))
+      .toEqual({ status: 'notMeasured', reason: 'goalRequired' });
   });
 });
 

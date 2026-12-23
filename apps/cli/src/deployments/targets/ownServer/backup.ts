@@ -1,11 +1,19 @@
 import { inventoryDeploymentBackupsV1, runDeploymentBackupV1, verifyDeploymentBackupV1,
     pruneDeploymentBackupsV1, testDeploymentBackupDestinationV1,
     type DeploymentBackupRunInputV1, type ResticAccessV1 } from '@happier-dev/deployments';
+import type { DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupActionResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { OwnServerBackupRequestForHost } from './ownServerDeploymentTarget';
 import type { OwnServerBackupRepositoryOperandsForHost, OwnServerPreMigrationBackupOperandsForHost, OwnServerBackupRunOperandsForHost } from './backupDestination';
 import { withOwnServerNativeBackup, type OwnServerNativeRestoreInput } from './nativeRestore';
+
+export type AdmittedBackupExecutionForHost = Readonly<{
+    configuration: DeploymentBackupConfigurationV1;
+    operationId: string;
+    signal: AbortSignal;
+    execute(): Promise<DeploymentBackupActionResultV1>;
+}>;
 
 /** Shared backup action dispatch for both full native backup runs and lightweight repository-only ops. */
 export async function executeOwnServerBackupOperationForHost(
@@ -49,7 +57,8 @@ export async function executeOwnServerBackupOperationForHost(
             return { kind: 'verified', operationId, backupOperationId: request.input.backupOperationId,
                 environmentId: common.environmentId, configRevision: result.manifest.configRevision,
                 repositoryId: result.manifest.repositoryId, snapshotId: result.manifest.snapshot.snapshotId,
-                level: result.level, verified: true };
+                level: result.level, verified: true,
+                ...(result.manifest.schemaVersion === 2 ? { schemaVersion: 2 as const, postgresScope: result.manifest.postgresScope } : {}) };
         }
         case 'deployments.backups.prune': {
             const result = await pruneDeploymentBackupsV1({ ...common, verification: request.verification,

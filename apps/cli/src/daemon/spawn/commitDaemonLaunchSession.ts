@@ -5,6 +5,8 @@ import { beginDaemonSessionStarting, type DaemonSessionStarting } from './daemon
 import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
 import { pickDefinedSpawnSessionOptions, SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
 
+import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
 import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 
 import type { ApiClient } from '@/api/api';
@@ -13,7 +15,7 @@ import type { SessionCreationOutcome } from '@/api/types';
 import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import type { SessionBirthProjectPlacement } from '@/workspaces/resolveSessionProjectKey';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
-import { RestrictedSessionSocketProofSchema, type SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
+import { RestrictedSessionSocketProofSchema, buildRestrictedSessionRuntime, type SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import type { StoredCredentials } from '@/persistence';
 import { findAssignedProviderModelCredentialBinding, type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
@@ -39,8 +41,10 @@ import { isScopedSessionLaunch } from './scopedSessionLaunch';
 import { readRestrictedDaemonSessionEnvironment, type RestrictedDaemonSessionGrants } from './readRestrictedDaemonSessionEnvironment';
 import { resolveRestrictedDaemonSessionAttach } from './resolveRestrictedDaemonSessionAttach';
 import { bindRestrictedSessionSocketSigningPathV1, readRestrictedSpawnConnectedServiceSelectionV1,
-  readRestrictedSpawnSavedSecretSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+  readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
+import { parseActionExecuteFailure, readActionErrorCodeV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 
 
@@ -62,6 +66,8 @@ export type CommittedDaemonLaunchSession = Readonly<{
   restrictedEnvironment?: Readonly<Record<string, string>>;
   /** Each picked connected account's credential, opened from this Session's own grant; never read from an Account. */
   restrictedConnectedServices?: RestrictedDaemonSessionGrants['connectedServices'];
+  /** Each direct Team pick's material, opened by the member's device and sealed to this Session; never read from an Account. */
+  restrictedTeamCredentials?: RestrictedDaemonSessionGrants['teamCredentials'];
 }>;
 
 /**
@@ -75,6 +81,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   api: Pick<ApiClient, 'getOrCreateSession'>;
   credentials: StoredCredentials;
   options: SpawnSessionOptions;
+  initialTriggerDrafts?: readonly SessionInitialTriggerV1[];
   directory: string;
   signal?: AbortSignal;
   /** Record durable birth identity synchronously. A returned promise keeps post-commit preparation ordered before attach. */
@@ -118,27 +125,43 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const connectedSelection = connectedServices.success
       ? readRestrictedSpawnConnectedServiceSelectionV1({ binding: authorization.binding, connectedServices: connectedServices.data })
       : null;
-    if (!authority || !selection || !connectedSelection) return refuse();
+    const teamSelection = connectedServices.success
+      ? readRestrictedSpawnTeamDirectSelectionV1({ binding: authorization.binding, connectedServices: connectedServices.data,
+        teamCredentialBindings: options.teamCredentialBindings })
+      : null;
+    if (!authority || !selection || !connectedSelection || !teamSelection) return refuse();
+    if (options.initialTriggers?.length || input.initialTriggerDrafts?.length) {
+      return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult({
+        kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_INITIAL_TRIGGER_REFUSED,
+        code: SPAWN_SESSION_ERROR_CODES.AUTOMATIONS_UNSUPPORTED_ON_RESTRICTED_MACHINE,
+      }) };
+    }
     // A picked connected account materializes under this new Session's own identity, as an ordinary birth's does.
-    const mintedIdentity = connectedSelection.length > 0 ? resolveConnectedServiceMaterializationIdentityForSpawn({ options }) : undefined;
+    const mintedIdentity = connectedSelection.length > 0 || teamSelection.length > 0
+      ? resolveConnectedServiceMaterializationIdentityForSpawn({ options }) : undefined;
     const birth = await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
       metadata: buildCommittedLaunchMetadata({ options, directory: input.directory,
         agentModeId: input.agentModeId, agentModeUpdatedAt: input.agentModeUpdatedAt,
         ...(mintedIdentity ? { materializationIdentity: mintedIdentity } : {}) }),
     }).catch(error => {
+      const errorDetail = readSessionCreationTerminalSpawnErrorDetail(error);
+      if (errorDetail) return { errorDetail };
       const status = readHttpStatus(error);
       if (status === 401 || status === 403 || status === 404 || status === 409) return null;
       throw error;
     });
     if (!birth) return refuse();
+    if ('errorDetail' in birth) return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult(birth.errorDetail) };
     const bindingWork = input.onCommitted?.({ sessionId: birth.sessionId, created: birth.created });
     offerBirthReceipt(birth.sessionId);
     await bindingWork;
     const grants = await readRestrictedDaemonSessionEnvironment({
-      sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, connectedSelection, signal,
+      sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, connectedSelection, teamSelection, signal,
       onReadiness: input.onRestrictedBirthReadiness, remainingStartupMs: options.projectSetupOperation?.remainingStartupMs,
     });
     if (grants === null) return refuse();
+    // The Team owner's reason passes through as the refusal, so the member sees why their pick was not delivered.
+    if ('withheld' in grants) return { ok: false as const, result: projectSpawnValidationFailure(teamCredentialRefusalCodeV1(grants.withheld)) };
     const attach = await resolveRestrictedDaemonSessionAttach({
       sessionId: birth.sessionId, binding: authorization.binding, authority, token, signal,
     });
@@ -157,11 +180,10 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       sessionId: birth.sessionId, created: birth.created, sessionCreationOutcome: creationOutcome,
       restrictedEnvironment: grants.environment,
       ...(grants.connectedServices.size > 0 ? { restrictedConnectedServices: grants.connectedServices } : {}),
+      ...(grants.teamCredentials.length > 0 ? { restrictedTeamCredentials: grants.teamCredentials } : {}),
       attachPayload: { ...attach.attachPayload,
-        restrictedSessionRuntime: { sessionId: birth.sessionId, machineId: authorization.binding.machineId,
-          accountId: authorization.binding.accountId, serverId: authority.projection.serverId,
-          serverIdentityId: authorization.binding.serverIdentityId, serverUrl: authority.projection.serverHttpBaseUrl,
-          machineBearer: token, proof: proof.data, detailProof: detailProof.data },
+        restrictedSessionRuntime: buildRestrictedSessionRuntime({ sessionId: birth.sessionId, binding: authorization.binding,
+          projection: authority.projection, machineBearer: token, proof: proof.data, detailProof: detailProof.data }),
         snapshot: { ...attach.attachPayload.snapshot, sessionCreationOutcome: creationOutcome },
       },
       options: { ...launchOptions, existingSessionId: birth.sessionId,
@@ -189,6 +211,25 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   if (projectResult.status === 'rejected') throw projectResult.reason;
   const accountSettings = accountSettingsResult.value;
   const project = projectResult.value;
+  let prepared: Awaited<ReturnType<typeof import('./prepareRawDaemonBirthAutomations').prepareRawDaemonBirthAutomations>> | undefined;
+  if (input.initialTriggerDrafts?.length) {
+    const { prepareRawDaemonBirthAutomations } = await import('./prepareRawDaemonBirthAutomations');
+    try {
+      prepared = await prepareRawDaemonBirthAutomations({ credentials: input.credentials, options,
+        directory: input.directory, initialTriggerDrafts: input.initialTriggerDrafts, signal });
+    } catch (error) {
+      const failure = parseActionExecuteFailure(error);
+      const code = failure?.errorCode ?? readActionErrorCodeV1(error);
+      if (!code && !signal?.aborted) throw error;
+      const refusal = projectSpawnValidationFailure(code ?? 'cancelled', failure?.error);
+      const cause = failure?.failureCause ?? readActionFailureCauseV1(error);
+      return { ok: false, result: cause ? { ...refusal, errorDetail: { ...refusal.errorDetail, failureCause: {
+        phase: 'client_start', failureReason: 'unknown', actionCause: cause,
+      } } } : refusal };
+    }
+  }
+  const initialTriggers = prepared?.initialTriggers ?? options.initialTriggers;
+  const preparedFinalSessionId = prepared?.preparedFinalSessionId ?? options.preparedFinalSessionId;
   const startingMachineId = input.startingMachineId === undefined
     ? options.machineId ?? input.localBirthMachineId
     : input.startingMachineId;
@@ -218,8 +259,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       },
       state: { controlledByUser: false },
       ...(options.initialAccess !== undefined ? { initialAccess: options.initialAccess } : {}),
-      ...(options.initialTriggers !== undefined ? { initialTriggers: options.initialTriggers } : {}),
-      ...(options.preparedFinalSessionId ? { preparedFinalSessionId: options.preparedFinalSessionId } : {}),
+      ...(initialTriggers !== undefined ? { initialTriggers } : {}),
+      ...(preparedFinalSessionId ? { preparedFinalSessionId } : {}),
       ...(options.manager !== undefined ? { manager: options.manager } : {}),
       ...(options.primaryTeamId !== undefined ? { primaryTeamId: options.primaryTeamId } : {}),
       ...(options.teamCredentialBindings !== undefined
@@ -233,7 +274,10 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     starting?.releasePreparation();
     const errorDetail = readSessionCreationTerminalSpawnErrorDetail(error);
     if (errorDetail) await starting?.discard().catch(() => undefined);
-    if (errorDetail) return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult(errorDetail) };
+    if (errorDetail) {
+      await prepared?.releaseUnusedCustody?.();
+      return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult(errorDetail) };
+    }
     throw error;
   }
   if (!created) {
@@ -256,6 +300,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   const committedStarting = createdHere ? starting : undefined;
   if (!committedStarting || !input.onCommitted) starting?.releasePreparation();
   await input.onCommitted?.({ sessionId, created: createdHere, starting: committedStarting });
+  if (creationOutcome?.disposition === 'rejoined') await prepared?.releaseUnusedCustody?.();
 
   const witness = createdHere ? created.launchWitness : undefined;
   const selectedTeamModel = options.modelSelection?.v === 2 && options.modelSelection.ref.source === 'team_resource'

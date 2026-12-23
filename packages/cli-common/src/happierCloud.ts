@@ -47,6 +47,11 @@ export function resolveBuildDefaultProfile(
 
 export const HAPPIER_CLOUD_ORIGIN = 'https://api.happier.dev';
 
+/** The Account Service supplied by this distribution, independent of the selected Account or Home. */
+export function resolveBuildAccountServiceUrl(profile = resolveBuildDefaultProfile()): string {
+  return profile.accountService?.url ?? HAPPIER_CLOUD_ORIGIN;
+}
+
 /** Hosted identity classification is independent of a distributor's selected defaults. */
 export function isHappierCloudServerUrl(serverUrl: string): boolean {
   return serverUrl.trim().replace(/\/+$/u, '') === HAPPIER_CLOUD_ORIGIN;

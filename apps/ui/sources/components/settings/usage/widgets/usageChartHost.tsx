@@ -29,10 +29,9 @@ import {
   useUsagePluginTheme,
 } from './usageBodyKit';
 import { formatUsageDuration } from './usageHowYouWorkPresentation';
-export {
-  formatUsageChartClock as usageChartClock,
-  formatUsageSharePercent as usageChartPercent,
-} from '@happier-dev/protocol/usage/usageFormatting';
+export { formatUsageSharePercent as usageChartPercent } from '@happier-dev/protocol/usage/usageFormatting';
+// The charts' clock is the person's, as Rhythm reads it (USAGE 346 D5); the public profile keeps the protocol's 24 h one.
+export { formatUsageClockLabel as usageChartClock } from '@/sync/api/account/formatUsageRhythmLabel';
 
 /**
  * The app's side of the shared Usage chart bodies: Agent identities from the catalog, the Usage accent and card

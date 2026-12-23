@@ -618,6 +618,48 @@ describe('workflow project target control', () => {
         expect(onChange).toHaveBeenCalledWith({ machineId: 'machine-2', directory: '/home/me/service' });
     });
 
+    it('returns a Workflow Project from the mounted Machine and folder picker without starting a Run', async () => {
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { createPluginActionInputSelectionHostApiHandler } = await import(
+            '@/components/plugins/surfaces/pluginActionInputSelectionHostApi'
+        );
+        const context = await captureLazyActionAccountContext(account!.home.id);
+        const selectionLifetime = new AbortController();
+        const screen = await renderScreen(<></>, { wrapper: ModalHost });
+        try {
+            const handler = createPluginActionInputSelectionHostApiHandler({ host: {
+                serverId: account!.home.id, machineId: 'machine-1', targetPluginId: 'happier.design',
+                accountLifetime: context.accountLifetime, signal: selectionLifetime.signal,
+            }, isCurrent: () => true });
+            let finished: unknown;
+            await act(async () => {
+                void Promise.resolve(handler({ version: 1, method: 'selectActionInput', requestId: 'run-placement',
+                    surface: { pluginId: 'happier.design', contributionId: 'design', surfaceId: 'design-studio',
+                        placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] },
+                    payload: { hostAction: { action: 'workflow.run.start', projection: 'workflowPlacement' } },
+                })).then(result => { finished = result; }, error => { finished = error; });
+            });
+            const machineRowTestId = 'workflow-run-placement-machine-option:machine-2';
+            await vi.waitFor(() => expect(screen.findHostByTestId(machineRowTestId)).toBeTruthy());
+            expect(finished).toBeUndefined();
+            // The census carries the Machine's content. Its live availability arrives separately.
+            await act(async () => {
+                storage.getState().applyMachineActivityUpdates([
+                    { id: 'machine-2', active: true, activeAt: Date.now() },
+                ], { sourceServerId: context.accountLifetime.scope.serverId });
+            });
+            const machineRow = screen.findHostByTestId(machineRowTestId);
+            expect(machineRow?.props.accessibilityState?.disabled).not.toBe(true);
+            await screen.pressByTestIdAsync(machineRowTestId);
+            expect(screen.findAllByType(PathSelectionList)).toHaveLength(1);
+            await act(async () => {
+                screen.findByType(PathSelectionList).props.onCommit('/home/me/selected');
+            });
+            await vi.waitFor(() => expect(finished).toEqual({ kind: 'workflowPlacement',
+                project: { machineId: 'machine-2', directory: '/home/me/selected' } }));
+        } finally { selectionLifetime.abort(); screen.unmount(); context.dispose(); }
+    });
+
     it('chooses the folder through New Session\'s folder chip and path picker without changing the target', async () => {
         const onChange = vi.fn();
         const { Modal } = await import('@/modal');

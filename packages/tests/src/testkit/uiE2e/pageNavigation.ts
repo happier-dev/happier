@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Page, Request, Response } from '@playwright/test';
 
 export { normalizeLoopbackBaseUrl } from '../network/loopbackBaseUrl';
 import { expandLoopbackBaseUrlCandidates } from '../network/loopbackBaseUrl';
@@ -12,20 +12,68 @@ export {
 } from './createAccountAndReachConnectMachineState';
 
 type GotoPage = Pick<Page, 'goto' | 'url' | 'waitForTimeout'>;
+export type NavigationOptions = Readonly<{ exactOrigin?: boolean }>;
 
 const AUTHENTICATED_ROUTE_REVISIT_INTERVAL_MS = 1_000;
 
-export async function gotoDomContentLoadedWithRetries(page: GotoPage, url: string, timeoutMs = 90_000): Promise<void> {
-  await gotoWithRetries(page, url, timeoutMs, 'domcontentloaded');
+export async function gotoDomContentLoadedWithRetries(
+  page: GotoPage, url: string, timeoutMs = 90_000, options: NavigationOptions = {},
+): Promise<void> {
+  await gotoWithRetries(page, url, timeoutMs, 'domcontentloaded', options);
 }
 
-export async function gotoCommittedWithRetries(page: GotoPage, url: string, timeoutMs = 90_000): Promise<void> {
-  await gotoWithRetries(page, url, timeoutMs, 'commit');
+export async function gotoCommittedWithRetries(
+  page: GotoPage, url: string, timeoutMs = 90_000, options: NavigationOptions = {},
+): Promise<Response | null> {
+  return gotoWithRetries(page, url, timeoutMs, 'commit', options);
 }
 
-async function gotoWithRetries(page: GotoPage, url: string, timeoutMs: number, waitUntil: 'commit' | 'domcontentloaded'): Promise<void> {
+const WORKBENCH_APP_BUNDLE_PATH = '/apps/ui/index.ts.bundle';
+const APP_BUNDLE_INTERRUPTION = 'net::ERR_NETWORK_CHANGED';
+
+/** Wait for the selected route's control. Browser actions belong after readiness. */
+export async function openOwnedAppRoute({ page, url, ready, emit = console.log }: Readonly<{
+  page: GotoPage & Pick<Page, 'on' | 'off'>;
+  url: string;
+  ready: () => Promise<void>;
+  emit?: (event: Readonly<{ step: string; code: typeof APP_BUNDLE_INTERRUPTION }>) => void;
+}>): Promise<void> {
+  const app = new URL(url).origin;
+  async function mount(): Promise<'ready' | 'interrupted'> {
+    const interrupted = Promise.withResolvers<'interrupted'>();
+    let bundleInterrupted = false;
+    const observe = (request: Request) => {
+      const failedUrl = new URL(request.url());
+      if (failedUrl.origin === app && failedUrl.pathname === WORKBENCH_APP_BUNDLE_PATH
+          && request.failure()?.errorText === APP_BUNDLE_INTERRUPTION) {
+        bundleInterrupted = true;
+        interrupted.resolve('interrupted');
+      }
+    };
+    async function navigate(): Promise<'ready' | 'interrupted'> {
+      await gotoCommittedWithRetries(page, url);
+      if (bundleInterrupted) return 'interrupted';
+      await ready();
+      return 'ready';
+    }
+    page.on('requestfailed', observe);
+    try {
+      return await Promise.race([navigate(), interrupted.promise]);
+    } finally {
+      page.off('requestfailed', observe);
+    }
+  }
+  if (await mount() === 'ready') return;
+  emit({ step: 'App bundle interrupted before the owned route mounted', code: APP_BUNDLE_INTERRUPTION });
+  if (await mount() === 'interrupted') throw new Error('The same App bundle request was interrupted twice');
+}
+
+async function gotoWithRetries(
+  page: GotoPage, url: string, timeoutMs: number, waitUntil: 'commit' | 'domcontentloaded', options: NavigationOptions,
+): Promise<Response | null> {
   const normalizeUrl = (value: string): string => value.replace(/\/+$/, '');
-  const normalizeLoopbackUrl = (value: string): string => normalizeUrl(normalizeLoopbackBaseUrl(value));
+  const normalizeCandidate = (value: string): string =>
+    normalizeUrl(options.exactOrigin ? value : normalizeLoopbackBaseUrl(value));
   const isChromeWebDataErrorNavigation = (error: unknown): boolean => {
     const message = error instanceof Error ? error.message : String(error);
     return message.includes('chrome-error://chromewebdata/');
@@ -64,12 +112,12 @@ async function gotoWithRetries(page: GotoPage, url: string, timeoutMs: number, w
     if (waitUntil !== 'commit') return false;
     const message = error instanceof Error ? error.message : String(error);
     if (!message.toLowerCase().includes('timeout')) return false;
-    return normalizeLoopbackUrl(page.url()) === normalizeLoopbackUrl(candidateUrl);
+    return normalizeCandidate(page.url()) === normalizeCandidate(candidateUrl);
   };
 
   const start = Date.now();
   let attempt = 0;
-  const candidateUrls = expandLoopbackBaseUrlCandidates(url);
+  const candidateUrls = options.exactOrigin ? [url] : expandLoopbackBaseUrlCandidates(url);
   // Metro can briefly restart or drop connections during bundling; retry a few times for stability.
   let lastRetryableError: unknown = null;
   while (Date.now() - start < timeoutMs) {
@@ -78,10 +126,9 @@ async function gotoWithRetries(page: GotoPage, url: string, timeoutMs: number, w
     for (const candidateUrl of candidateUrls) {
       try {
         const remaining = Math.max(5_000, timeoutMs - (Date.now() - start));
-        await page.goto(candidateUrl, { waitUntil, timeout: remaining });
-        return;
+        return await page.goto(candidateUrl, { waitUntil, timeout: remaining });
       } catch (error) {
-        if (isCommittedTimeout(error, candidateUrl)) return;
+        if (isCommittedTimeout(error, candidateUrl)) return null;
         if (!retryable(error)) throw error;
         lastRetryableError = error;
         if (!shouldTryNextCandidateImmediately(error)) break;
@@ -104,6 +151,7 @@ async function gotoWithRetries(page: GotoPage, url: string, timeoutMs: number, w
       ? lastRetryableError
       : new Error(String(lastRetryableError ?? 'Navigation failed.'));
   }
+  return null;
 }
 
 function normalizePathname(value: string): string {
@@ -143,10 +191,12 @@ export async function gotoDomContentLoadedWithPathFallback(
   url: string,
   expectedPathname: string,
   timeoutMs = 90_000,
+  options: NavigationOptions = {},
 ): Promise<void> {
   try {
-    await gotoDomContentLoadedWithRetries(page, url, timeoutMs);
+    await gotoDomContentLoadedWithRetries(page, url, timeoutMs, options);
   } catch (error) {
+    if (options.exactOrigin && URL.parse(page.url())?.origin !== URL.parse(url)?.origin) throw error;
     if (
       isGotoTimeoutOnExpectedPath(page, expectedPathname, error)
       || isGotoRedirectInterruptionOnExpectedPath(page, expectedPathname, error)

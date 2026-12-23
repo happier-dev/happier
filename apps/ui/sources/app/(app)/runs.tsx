@@ -13,12 +13,12 @@ import { readExecutionRunSessionAssociation } from '@/components/sessions/runs/r
 import { aggregateMachineRunReads, executionRunMachineAddressKey, formatDaemonRunProcessFacts, selectMachineRunsForPresentation,
   summarizeRunListPresentation, machineRunReadFailureDetail, type MachineRunReadAggregate, type RunListUnavailableMachine } from '@/components/sessions/runs/runListPresentation';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
-import { isAcceptedPendingSessionStop, readSessionStopActionResponse, resolveSessionStopFailureMessage } from '@/components/sessions/sessionStopArchiveFlow';
+import { isAcceptedPendingSessionStop, readSessionStopActionResponse, resolveSessionStopFailureMessage, tryShowSessionStopDaemonUnavailable } from '@/components/sessions/sessionStopArchiveFlow';
 import { ConstrainedScreenContent } from '@/components/ui/layout/ConstrainedScreenContent';
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
-import { showDaemonUnavailableAlert, tryShowDaemonUnavailableAlertForRpcFailure } from '@/utils/errors/daemonUnavailableAlert';
+import { tryShowDaemonUnavailableAlertForRpcFailure } from '@/utils/errors/daemonUnavailableAlert';
 import { useAllProfileMachineInventorySnapshots } from '@/sync/domains/machines/useMachineInventorySnapshots';
 import { filterVisibleMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { formatMachineDisplayNameParts, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
@@ -444,13 +444,10 @@ export default function RunsScreen() {
                             const retryPresentation = {
                               machine,
                               onRetry: () => { void stopSessionProcess(); },
-                              shouldContinue,
+                              shouldContinue: () => shouldContinue() && execution.isCurrent(),
                             };
-                            if (response?.recovery === 'retry_when_runtime_available') {
-                              showDaemonUnavailableAlert({ ...retryPresentation,
-                                titleKey: 'errors.daemonUnavailableTitle', bodyKey: 'errors.daemonUnavailableBody' });
-                              return;
-                            }
+                            const failure = stopResult.ok ? response : { ...stopResult, code: stopResult.errorCode };
+                            if (failure && tryShowSessionStopDaemonUnavailable(failure, retryPresentation)) return;
 
                             const shownDaemonUnavailable = tryShowDaemonUnavailableAlertForRpcFailure({
                               ...retryPresentation,

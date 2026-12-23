@@ -137,6 +137,8 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
             },
             guideUrl: 'https://antigravity.google/docs/cli-install',
             docsUrl: 'https://antigravity.google/docs/cli-install',
+            // Google publishes every agy release (tag = version, e.g. `1.5.18`) on this repository.
+            githubReleaseRepo: 'google-antigravity/antigravity-cli',
             // `agy update` ("Update CLI" in `agy help`, 1.5.18). The official installers place the binary
             // at ~/.local/bin/agy (install.sh) and %LOCALAPPDATA%\agy\bin\agy.exe (install.ps1); agy's own
             // background updater runs only from interactive agy, so Happier-only users need this path.
@@ -180,6 +182,7 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
             open: ['create', 'resume'],
             delivery: ['newTurn', 'steer'],
             cancel: true,
+            configuration: true,
             executionRunContext: { versions: [1] },
           },
         }),

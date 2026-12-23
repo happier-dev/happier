@@ -4,6 +4,7 @@ import {
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ActionApprovalRequestCreatedResult, ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowActionFailureV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { MCP_WEBHOOK_REMOVAL_UNCONFIRMED } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { WorkflowTriggerWriteResult } from './workflowTriggerActions';
 
 /**
@@ -52,12 +53,27 @@ export function isWorkflowOperationErrorCode(
     return value !== null && (WORKFLOW_OPERATION_ERROR_CODES_V1 as readonly string[]).includes(value);
 }
 
+export function isWorkflowMcpWebhookRemovalFailure(failure: ActionExecuteFailure | undefined):
+    failure is ActionExecuteFailure & { errorCode: typeof MCP_WEBHOOK_REMOVAL_UNCONFIRMED } {
+    return failure?.errorCode === MCP_WEBHOOK_REMOVAL_UNCONFIRMED;
+}
+
+/** A refusal shown by the editor can coexist with a warning about the old subscription. */
+export function readWorkflowTriggerPostWriteFailure(
+    result: WorkflowTriggerWriteResult | undefined,
+): WorkflowTriggerWriteResult['postWriteFailure'] {
+    const failure = result?.postWriteFailure;
+    return result?.managedSep3415Webhook?.kind === 'unavailable' && !isWorkflowMcpWebhookRemovalFailure(failure)
+        ? undefined : failure;
+}
+
 /** A refused subscription carries the committed trigger identity for the next edit. */
 export function readWorkflowTriggerWebhookRefusal(result: WorkflowTriggerWriteResult): WorkflowActionError | null {
     const subscription = result.managedSep3415Webhook;
     if (subscription?.kind !== 'unavailable') return null;
+    const { postWriteFailure } = result;
     return new WorkflowActionError({
         rawCode: subscription.code,
-        message: result.postWriteFailure?.error ?? subscription.code,
+        message: isWorkflowMcpWebhookRemovalFailure(postWriteFailure) ? subscription.code : postWriteFailure?.error ?? subscription.code,
     });
 }

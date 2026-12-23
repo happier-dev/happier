@@ -31,4 +31,20 @@ describe('createVoiceFileRecording', () => {
     expect(setFileRecordingMuted).toHaveBeenCalledWith({ recordingId: 'r1', muted: true });
     expect(stopFileRecording).toHaveBeenCalledOnce();
   });
+
+  it('keeps the native recording after a rejected stop so a retry can close it', async () => {
+    const stopFileRecording = vi.fn()
+      .mockRejectedValueOnce(new Error('file_recording_stop_failed'))
+      .mockResolvedValueOnce({ uri: 'file:///tmp/r1.m4a' });
+    const recording = createVoiceFileRecording(createModule({
+      startFileRecording: vi.fn(async () => ({ recordingId: 'r1' })), setFileRecordingMuted: vi.fn(), stopFileRecording,
+    }));
+    if (!recording) throw new Error('recording unavailable');
+
+    await recording.start();
+    await expect(recording.stop()).rejects.toThrow('file_recording_stop_failed');
+    await expect(recording.stop()).resolves.toBe('file:///tmp/r1.m4a');
+
+    expect(stopFileRecording).toHaveBeenNthCalledWith(2, { recordingId: 'r1' });
+  });
 });

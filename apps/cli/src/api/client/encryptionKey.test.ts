@@ -3,6 +3,8 @@ import tweetnacl from 'tweetnacl';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+
 import { resolveMachineEncryptionContext, resolveSessionEncryptionContext } from './encryptionKey';
 
 describe('resolveSessionEncryptionContext', () => {
@@ -17,7 +19,7 @@ describe('resolveSessionEncryptionContext', () => {
         publicKey,
         machineKey,
       },
-    });
+    }, { suite: 'legacy' });
 
     expect(res.encryptionVariant).toBe('dataKey');
     expect(res.encryptionKey).toBeInstanceOf(Uint8Array);
@@ -34,7 +36,7 @@ describe('resolveSessionEncryptionContext', () => {
     const res = await resolveSessionEncryptionContext({
       token: 't',
       encryption: { type: 'legacy', secret },
-    });
+    }, { suite: 'legacy' });
 
     expect(res.encryptionVariant).toBe('dataKey');
     expect(res.encryptionKey).toHaveLength(32);
@@ -49,15 +51,17 @@ describe('resolveSessionEncryptionContext', () => {
 });
 
 describe('resolveMachineEncryptionContext', () => {
-  it.each(['dataKey', 'legacy'] as const)('creates distinct resource keys sealed to the owner using %s credentials', (type) => {
+  it.each(['dataKey', 'legacy'] as const)('creates distinct resource keys sealed to the owner using %s credentials', async (type) => {
     const secret = new Uint8Array(32).fill(17);
     const machineKey = type === 'legacy' ? deriveAccountMachineKeyFromRecoverySecret(secret) : secret;
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const credential = { token: 't', encryption: type === 'legacy'
       ? { type, secret }
       : { type, machineKey, publicKey } };
-    const first = resolveMachineEncryptionContext(credential);
-    const second = resolveMachineEncryptionContext(credential);
+    const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee',
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } });
+    const first = await resolveMachineEncryptionContext(credential, { currentness });
+    const second = await resolveMachineEncryptionContext(credential, { currentness });
     expect(first.encryptionVariant).toBe('dataKey');
     expect(first.encryptionKey).toHaveLength(32);
     expect(first.encryptionKey).not.toEqual(second.encryptionKey);

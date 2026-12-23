@@ -2,7 +2,6 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 
 import { warmRepositoryDirectoryCache } from '@/sync/domains/input/repositoryDirectory';
-import { useSetting } from '@/sync/store/settingsReadHooks';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export function useWarmRepositoryDirectoryCacheOnSessionOpen(input: Readonly<{
@@ -10,14 +9,10 @@ export function useWarmRepositoryDirectoryCacheOnSessionOpen(input: Readonly<{
     sessionPath: string | null;
     machineOnline: boolean;
 }>) {
-    const enabledSetting = useSetting('filesRepositoryTreeWarmCacheEnabled');
-    const enabled = enabledSetting === true;
-
     const sessionKey = `${input.sessionId}:${input.sessionPath ?? ''}`;
     const didWarmRef = React.useRef<string | null>(null);
 
     React.useEffect(() => {
-        if (!enabled) return;
         if (Platform.OS !== 'web') return;
         if (!input.sessionId) return;
         if (!input.sessionPath) return;
@@ -35,5 +30,5 @@ export function useWarmRepositoryDirectoryCacheOnSessionOpen(input: Readonly<{
             controller.abort();
             if (didWarmRef.current === sessionKey) didWarmRef.current = null;
         };
-    }, [enabled, input.machineOnline, input.sessionId, input.sessionPath, sessionKey]);
+    }, [input.machineOnline, input.sessionId, input.sessionPath, sessionKey]);
 }

@@ -86,7 +86,10 @@ vi.mock('@/sync/domains/plugins/availability/projection', () => ({
 }));
 
 vi.mock('./PluginDetailContributionsSection', () => ({ PluginDetailContributionsSection: 'PluginDetailContributionsSection' }));
-vi.mock('./PluginDetailDiagnosticsSection', () => ({ PluginDetailDiagnosticsSection: 'PluginDetailDiagnosticsSection' }));
+vi.mock('./PluginDetailDiagnosticsSection', () => ({
+    PluginDetailDiagnosticsSection: 'PluginDetailDiagnosticsSection',
+    PluginDetailTechnicalDetails: 'PluginDetailTechnicalDetails',
+}));
 vi.mock('./PluginDetailGenericSettingsSection', () => ({ PluginDetailGenericSettingsSection: 'PluginDetailGenericSettingsSection' }));
 vi.mock('./PluginDetailHeader', () => ({
     PluginDetailHeader: 'PluginDetailHeader',

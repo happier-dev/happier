@@ -13,9 +13,9 @@ by the existing host envelope, not that witness. Durable mark/link display strin
 the Collection's measured plain/E2EE envelope; an oversized mutation returns its existing typed
 failure and preserves the previous row.
 
-An observed GitHub pull request can carry `previewKey` alongside the repository
-identity and review revision already on its snapshot. The scan reads the
-base and head revisions in its existing batched GitHub request. Home is read
+An observed GitHub pull request can carry its durable provider ID as `previewKey`
+alongside the repository identity and review revision already on its snapshot.
+The scan reads the ID and revisions in its existing batched GitHub request. Home is read
 by the mounted PRs & Issues list, which requests the visible page's preview
 keys together per repository through the deployment read controller. The
 same list Action can be used by Agents, Voice and MCP without reading Home.
@@ -368,7 +368,9 @@ opens the original URL.
 For Review starts in 0.3 development source, GitHub, GitLab, Bitbucket, and
 Azure DevOps resolve a provider-attested pull request URL using the configured
 source Account. GitLab matches the configured deployment, including its port
-and any path prefix. The Review relation is recorded only after the resolved
+and any path prefix. Azure DevOps Server retains the configured HTTPS port and
+collection path when matching an entry to a repository checkout. The Review
+relation is recorded only after the resolved
 entry is read back at the head recorded in the receipt. Entry detail omits the
 relation when the requester's Review read returns `review_not_found`. The
 stored relation remains available if that requester regains access.
@@ -1107,8 +1109,12 @@ In unreleased 0.3 source, Triage's
 owner to workflows without creating a Session or starting reviewers. Its saved
 input retains the selected source, credential reference and workspace; each
 invocation reads the exact entry through `entries/reobserve-v1` and requires
-the occurrence's `expectedHeadSha`. A moved head returns `revisionMismatch`
-before setup, rather than substituting the latest head. Preparation retains the
+the admitted `expectedHeadSha`. Scheduled Runs use the review target accepted
+at admission and return `revisionMismatch` before setup if that head has moved.
+For plugin Events, the host reopens the accepted Run snapshot during durable
+approval replay and supplies the original event operand. Prepare returns
+`workflowTriggerWitnessUnavailable` if the event witness cannot be recovered.
+Preparation retains the
 source's currentness result, then uses the same final verifier and strict PR
 scope producer as manual review start and captures the pinned comparison.
 The prepared result carries that comparison and final-start continuation;
@@ -1141,8 +1147,10 @@ Each lifecycle occurrence supplies its provider-owned `reviewTarget`: the exact
 entry reference, locator and comparison source. Preparation reobserves that
 target through the saved configured source and retains the saved Connected
 Account and workspace selection. A later occurrence can therefore review a
-different PR without changing those saved choices. A changed head after the
-approval hold is refused before workspace preparation.
+different PR without changing those saved choices. When the occurrence supplies
+both comparison endpoints and a native revision, the provider verifies that
+admitted comparison even if a newer head is current. A head-only occurrence
+requires its head to remain current through preparation.
 Publication candidates come from the entry's admitted Review when present;
 publication remains the provider's separately approved selected-findings Action.
 GitHub supplies the reviewable PR lifecycle Event.
@@ -1806,6 +1814,16 @@ Other first-party sources retain their account-only admission and reject native
 bindings. Native selection does not weaken explicit-account precedence or
 retired-subject checks; see [plugin platform ownership](plugin-platform.md#machine-native-github-credentials-03-development).
 
+GitHub lifecycle events in 0.3 development carry the observed base and head in
+the existing Review target. Workflow admission retains that target for queued
+execution and replay. The Workflow host binds the accepted event to the
+running Action. Triage Prepare reads the target through that binding and
+refuses any disagreement with the Action input. After Triage qualifies the
+configured source, the GitHub provider verifies the admitted endpoints and
+captures that comparison. Retained head-only occurrences can prepare while
+their head is current. Provider publication checks the live head before
+writing.
+
 For agent-authored repository scope, use `action.invoke` with Action reference
 `{ pluginId: 'happier.scm.forge.github', localId: 'triage/list-github-instances' }`
 and input `{ v: 1 }`. Retain
@@ -2206,7 +2224,7 @@ start a review when it closes.
 
 In current development source, agent/MCP/CLI contributed invocations route through the daemon's existing machine-scoped reverse RPC to an answering client, then through the ordinary Action executor and shared client dispatcher. The real invocation surface, exact contribution occurrence, cancellation and shared approval policy remain intact. A missing answering client fails closed before execution; loss of an issued acknowledgement is an unknown outcome, not permission to retry. This client dependency serves New Session authoring, input selection and navigation; it does not introduce a second Session creator.
 
-For a single formal Review, optional `reviewChoices` uses the incumbent [`TriagePullRequestReviewChoiceV1Schema`](../packages/plugins/triage/src/actions/entrySessionProtocol.ts): required `engineIds` plus optional `launchSelection`, `outputs`, `comparisonSource` and `narrator`. Without choices, `awaitingReview` returns the prepared Session's review context and configured instructions rather than claiming an engine started. To continue that same Session, send `resumeReview: { result, instructions: reviewInstructions }` using the returned fields, with the same entry, configured action and `single` destination. This skips Session creation and reaches the same [`pullRequestReviewContinuation.ts`](../packages/plugins/triage/src/sessions/pullRequestReviewContinuation.ts) as the mounted chooser. Retained facts are not authority: the existing final source/workspace/scope verification and `review.start` engine owner still admit the effect. For a partial result, explicitly select only the engines you want to retry; an unknown outcome is never retried automatically. There is no Triage engine registry, duplicate scope resolver or new engine fan-out.
+For a single formal Review, optional `reviewChoices` uses the incumbent [`TriagePullRequestReviewChoiceV1Schema`](../packages/plugins/triage/src/actions/entrySessionProtocol.ts): its required `reviewInput` carries the canonical Review Start input, including a `reviewers` roster. Choices may also include `comparisonId` and `comparisonSource`. Without choices, `awaitingReview` returns the prepared Session's review context and configured instructions rather than claiming an engine started. To continue that same Session, send `resumeReview: { result, instructions: reviewInstructions }` using the returned fields, with the same entry, configured action and `single` destination. This skips Session creation and reaches the same [`pullRequestReviewContinuation.ts`](../packages/plugins/triage/src/sessions/pullRequestReviewContinuation.ts) as the mounted chooser. Retained facts are not authority: the existing final source/workspace/scope verification and `review.start` engine owner still admit the effect. For a partial result, explicitly select only the engines you want to retry; an unknown outcome is never retried automatically. There is no Triage engine registry, duplicate scope resolver or new engine fan-out.
 
 `reviewStarted`, `reviewPartial`, `reviewRefused` and `reviewUnknown` distinguish the outcomes. `reviewResult` carries the incumbent started/failed engine ids or refusal/unknown verdict; `sessionOpen` separately reports `opened` or `failed`. A transport failure is not proof that no engine started. Bulk formal `reviewStart` retains the existing `reviewStartUnsupported` refusal; these destinations do not imply bulk formal-review support.
 

@@ -2,7 +2,7 @@ import { DeploymentRestorePreparationV1Schema, type DeploymentBackupSourceV1, ty
   type DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentNativeSnapshotOfferV1Schema, DeploymentNativeSnapshotUnavailableV1Schema, type DeploymentNativeSnapshotOfferV1, type DeploymentNativeSnapshotUnavailableV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBackupRestoreResultV1 } from '@happier-dev/protocol';
-import type { DeploymentBackupInventoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import type { DeploymentBackupInventoryResultV1, DeploymentPostgresBackupScopeV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import type { BackupDestinationContributionV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
@@ -197,6 +197,7 @@ export type DeploymentRestorePreparation = Readonly<{
   prepareOperationId: string;
   takenAtMs: number | null;
   destination: DeploymentRestorePreparationV1['prepared']['destination'];
+  excludedPostgresSchemas?: DeploymentPostgresBackupScopeV1['excludedSchemas'];
   snapshot: DeploymentNativeSnapshotOfferV1 | null;
   snapshotUnavailable: DeploymentNativeSnapshotUnavailableV1 | null;
   /** A verified safety backup recorded by prepare, when that restore path takes one. */
@@ -232,6 +233,8 @@ export function readDeploymentRestorePreparation(
     prepareOperationId: result.operationId,
     takenAtMs: time('snapshot' in prepared.source ? prepared.source.snapshot.time : undefined),
     destination: prepared.destination,
+    ...('postgresScope' in prepared.source && prepared.source.postgresScope
+      ? { excludedPostgresSchemas: prepared.source.postgresScope.excludedSchemas } : {}),
     snapshot: snapshot?.success ? snapshot.data : null,
     snapshotUnavailable: unavailable?.success ? unavailable.data : null,
     safetyBackup: prepared.safetyBackup

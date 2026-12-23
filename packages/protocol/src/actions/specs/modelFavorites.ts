@@ -16,7 +16,7 @@ function createModelFavoriteActionSpecs() {
     bindings: { mcpToolName: 'models_favorite_set' },
     inputSchema: ModelFavoriteMutationV1Schema,
     outputSchema: lazyZodSchema(() => z.strictObject({ status: z.literal('updated') })),
-    inputHints: { fields: [{ path: 'selection', title: 'Model selection', widget: 'json', required: true },
+    inputHints: { description: 'Add or remove the selected Agent, model and source in your Account favorites.', fields: [{ path: 'selection', title: 'Model selection', widget: 'json', required: true },
       { path: 'favorite', title: 'Favorite', widget: 'boolean', required: true }] },
     cli: { acceptsServerId: true, commands: [{ path: ['models', 'favorite', 'set'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,

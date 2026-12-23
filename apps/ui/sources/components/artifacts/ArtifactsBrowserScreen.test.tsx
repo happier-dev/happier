@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import * as ReactNative from 'react-native';
 import { act } from 'react-test-renderer';
@@ -5,11 +7,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, flushHookEffects, invokeTestInstanceHandler, pressTestInstanceAsync, renderHook, renderScreen } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactListHttpResponse, createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { stubBrowserHTMLElementForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { ArtifactQuotaExceededError } from '@/sync/api/artifacts/apiArtifacts';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { getStorage } from '@/sync/domains/state/storage';
 import { useStorageInventoryRead } from './artifactActionsClient';
 import { useArtifactOperations } from './useArtifactOperations';
@@ -63,6 +67,8 @@ afterEach(async () => {
         getStorage().setState(initialState, true);
     });
     vi.restoreAllMocks();
+    vi.mocked(Modal.confirm).mockReset();
+    vi.unstubAllGlobals();
     Reflect.set(ReactNative.Platform, 'OS', initialPlatform);
 });
 
@@ -147,6 +153,7 @@ describe('Artifacts browser folders view', () => {
         await hook.unmount();
     });
     it('retains one selection across grid, table and folder presentations and narrowed results', async () => {
+        stubBrowserHTMLElementForTests();
         Reflect.set(ReactNative.Platform, 'OS', 'web');
         const screen = await renderRows([artifactFixture('one'), artifactFixture('two', { title: 'Other' })]);
         await act(async () => { invokeTestInstanceHandler(screen.findHostByTestId('artifacts:row:one'), 'onKeyDown', { key: 'x', preventDefault() {} }); });
@@ -399,7 +406,9 @@ describe('Artifacts browser row operations', () => {
         const released = BotTemplateArtifactV1Schema.parse({ v: 1, state: 'released', release: {
             v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '', content: { v: 1,
                 identity: { name: 'Garden', description: '', madeFromName: 'Garden Bot' },
-                instructions: { markdown: 'Explain the tradeoffs.' }, memoryRules: [], skills: [],
+                startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Explain the tradeoffs.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
                 needs: { software: [], connectedAccounts: [], mcpServers: [] } },
         } });
         const artifact = artifactFixture('template', { access: 'owner',
@@ -621,8 +630,9 @@ describe('Artifacts browser recovery', () => {
                 await vi.waitFor(() => expect(screen.findHostByTestId('artifacts:storageTotal')).not.toBeNull());
                 expect(screen.findByTestId('artifacts:storageRead:retry')).toBeNull();
                 expect(inventoryReads).toBe(2);
-                const row = getStorage().getState().artifacts[document.id]!;
-                await act(async () => { getStorage().getState().updateArtifact({ ...row, headerVersion: row.headerVersion + 1 }); });
+                await act(async () => {
+                    publishHomeAccountChange(served.homes.owner!.id, [document.id], { feedPageConsumed: true, changeKinds: ['artifact'] });
+                });
                 await vi.waitFor(() => expect(inventoryReads).toBe(3));
                 await flushHookEffects();
                 expect(screen.findHostByTestId('artifacts:storageTotal')).not.toBeNull();
@@ -879,6 +889,15 @@ describe('Artifacts browser recovery', () => {
         expect(screen.findByTestId('artifacts:row:from-session:provenance')).not.toBeNull();
     });
 
+    it('shows an encrypted item without a key as waiting, offers only Open and never guesses its kind', async () => {
+        const screen = await renderRows([{ id: 'keyless', title: null, header: null, isDecrypted: false, storageMode: 'e2ee', access: 'edit',
+            owner: { kind: 'team', teamId: 'team' }, kind: 'prompt', kindHint: 'prompt_doc.v2', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            availability: { kind: 'locked', reason: 'key_not_held' } }]);
+        expect(screen.getTextContent()).toContain('artifacts.browser.locked.title');
+        expect(screen.getTextContent()).not.toContain('artifacts.browser.kindOne.document');
+        expect(rowMenu(screen, 'keyless').props.secondaryActions.map((item: { id: string }) => item.id)).toEqual(['open']);
+    });
+
     it('omits an empty Source column and retains row operations when narrowed', async () => {
         const served = await serveActionHomes({
             homes: [{ key: 'owner', serverUrl: 'https://artifact-list-view.test', accountId: 'owner' }],
@@ -1079,6 +1098,7 @@ describe('Artifacts browser recovery', () => {
                     return Response.json({ error: 'quota_exceeded', budget: 'account', limitBytes: 1000, usedBytes }, { status: 413 });
                 if (request.path === '/v1/artifacts/document' && request.method === 'DELETE') {
                     usedBytes = 100;
+                    publishHomeAccountChange(served.homes.owner!.id, ['document'], { feedPageConsumed: true, changeKinds: ['artifact'] });
                     return Response.json({ success: true });
                 }
                 return undefined;

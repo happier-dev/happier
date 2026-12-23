@@ -6,8 +6,8 @@ import type {
     SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol';
 import type { AgentSessionInput, AgentSessionSendResult, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { RuntimeTurnPromptMeta } from '@/agent/runtime/turns/runtimeTurnOperations';
-import type { SessionProviderInputOutcome } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import type { SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { ToolNormalizationSourceV3 } from '@happier-dev/protocol/tools/v2/meta';
 import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
@@ -19,6 +19,8 @@ export type ExecutionRunNativeInputContext = ExecutionRunInputContext & Readonly
     resultContract?: ExecutionRunResultContractV1;
     /** Current input's private caller mode; never part of an Agent SDK send. */
     effectiveCallerPermissionMode?: string;
+    /** A terminal managed job wakes the bounded Run through its native checkpoint. */
+    managedChildJobWake?: true;
 }>;
 
 export type ExecutionRunHostRuntimeMessageHandler = (message: AgentMessage) => void;
@@ -26,6 +28,7 @@ export type ExecutionRunHostRuntimeMessageHandler = (message: AgentMessage) => v
 /** Host-only recovery progress and scope-neutral detached evidence extend the SDK events. */
 export type ExecutionRunHostRuntimeEvent = AgentSessionRuntimeEvent
     | Readonly<{ kind: 'recovery-waiting'; turnId: string; recovery: SessionUsageLimitRecoveryV1 }>
+    | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'turn-start' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-accepted' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-rejected' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-custody-unknown' }>, 'sessionId' | 'sequence'>

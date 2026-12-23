@@ -1,8 +1,11 @@
+import { deriveCanvasCommentDiscussionCreationLocalIdV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+import type { WorkflowCanvasDiscussionSourceV1 } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
+import { deriveWorkflowCanvasDiscussionLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { DiscussionMessageContentV1Schema, DiscussionProducerV1Schema, DiscussionProducerV1StoredSchema, DiscussionTitleV1Schema, isDiscussionArtifactEditProposalContentV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1, type DiscussionProducerV1 } from '@happier-dev/protocol/discussions/content';
+import { DiscussionMessageContentV1Schema, DiscussionProducerV1Schema, DiscussionProducerV1StoredSchema, DiscussionTitleV1Schema, isDiscussionArtifactEditProposalContentV1, isDiscussionCanvasNodeCommentV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1, type DiscussionProducerV1 } from '@happier-dev/protocol/discussions/content';
 import type { BinaryBlobReferenceV1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { DiscussionCreateRequestV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionDetailsResponseV1, type DiscussionPostRequestV1, type DiscussionPostResponseV1 } from '@happier-dev/protocol/discussions/api';
 import { serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
@@ -21,7 +24,7 @@ import { acquireDiscussionMutationAccountsInTx, prepareDiscussionMutationAccount
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { admitDiscussionDocSourceInTx, discussionArtifactSource, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionReplyTargetInTx, validateDiscussionDocContentSource } from './docPassages';
 import { admitDiscussionSecondOpinionSourceInTx } from './secondOpinion';
-import { validateInitialDiscussionGrantsInTx, applyInitialDiscussionGrantsInTx, inviteDiscussionParticipantInTx } from './accessService';
+import { validateInitialDiscussionGrantsInTx, applyInitialDiscussionGrantsInTx, bindDiscussionExecutableParticipantInTx } from './accessService';
 import { captureDiscussionReaderPublicationInTx, scheduleDiscussionBadgeRefreshInTx } from './changes';
 import { detachDiscussionFollowSourceInTx, attachDiscussionFollowSourceInTx } from '@/app/session/follow/sessionFollowEdgeService';
 import { invalidateSessionRelationProjectionsInTx } from '@/app/session/relations/sessionRelationChanges';
@@ -29,6 +32,7 @@ import { withdrawDiscussionInputRepliesInTx } from '@/app/session/messages/sessi
 import { DISCUSSION_MESSAGE_SELECT, projectDiscussionAccountActorsInTx, projectDiscussionMessageV1, validateDiscussionStoredContent, admitDiscussionStoredMessage, type AdmittedDiscussionMessageRow, type DiscussionMessageRow } from './projection';
 import { findAdmittedExternalTaskDiscussionIdsInTx, projectDiscussionForViewerInTx, readDiscussionRowInTx } from './queries';
 import { DISCUSSION_SELECT } from './discussionRow';
+import type { StoredDiscussionMessageAddressing } from './discussionMessageAddressingStorage';
 import { projectDiscussionMessageDeliveriesInTx } from './deliveryProjection';
 import { initializeDiscussionReadBaselinesInTx } from './readState';
 import { DiscussionCreationRejectedError, reconcileDiscussionCreationIdentityRace } from './createIdentityReconciliation';
@@ -54,6 +58,7 @@ type Intent = Readonly<{
     localId: string; content: StrictSessionStoredMessageContentEnvelope; mentionedAccountIds: readonly string[];
     mentionedSessionIds: readonly string[];
     docEditProposal: boolean;
+    canvasComment?: boolean;
     plainAttachmentReferences: readonly BinaryBlobReferenceV1[] | null;
     replyTarget?: DiscussionReplyTargetV1; evidence: SessionMutationEqualityEvidenceV1;
 }>;
@@ -69,16 +74,19 @@ function messageIntent(mode: StorageMode, request: DiscussionPostRequestV1): Int
         ...(request.replyTarget ? { replyTarget: request.replyTarget } : {}) };
     if (request.content.t === 'encrypted') {
         return request.requestEqualityEvidenceV1?.kind === 'e2eeTag'
-            ? { ...base, docEditProposal: request.docEditProposal === true, plainAttachmentReferences: null,
+            ? { ...base, docEditProposal: request.docEditProposal === true, canvasComment: request.canvasComment === true, plainAttachmentReferences: null,
                 evidence: request.requestEqualityEvidenceV1 } : { error: 'discussion_invalid_content' };
     }
     const content = DiscussionMessageContentV1Schema.safeParse(request.content.v);
     if (!content.success) return { error: 'discussion_invalid_content' };
     const docEditProposal = isDiscussionArtifactEditProposalContentV1(content.data);
-    if (request.docEditProposal && !docEditProposal) return { error: 'discussion_invalid_content' };
+    const canvasComment = isDiscussionCanvasNodeCommentV1(content.data);
+    if ((request.docEditProposal && !docEditProposal) || (request.canvasComment && !canvasComment)) {
+        return { error: 'discussion_invalid_content' };
+    }
     const mentions = readDiscussionMentionedParticipantIdsV1(content.data);
     if (!isDeepStrictEqual(mentions.mentionedSessionIds, sessionIds)) return { error: 'discussion_invalid_mention' };
-    return { ...base, docEditProposal, plainAttachmentReferences: readDiscussionAttachmentReferencesV1(content.data),
+    return { ...base, docEditProposal, canvasComment, plainAttachmentReferences: readDiscussionAttachmentReferencesV1(content.data),
         mentionedAccountIds: [...new Set([...ids, ...mentions.mentionedAccountIds])], evidence: { kind: 'plainDigest', digest: computeSessionMutationEqualityPlainDigestV1(
         serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content: content.data, mentionedAccountIds: ids, mentionedSessionIds: sessionIds,
             attachments: request.attachments, ...(request.replyTarget ? { replyTarget: request.replyTarget } : {}) }),
@@ -137,6 +145,7 @@ async function insertMessageInTx(tx: Tx, input: Readonly<{
     discussionId: string; actorAccountId: string | null; seq: number; intent: Intent; producer?: DiscussionProducerV1; at: Date;
     addressedSessionIds?: readonly string[];
     watcherSessionIds?: readonly string[];
+    informationalSessionIds?: readonly string[];
     publicReview?: Readonly<{
         publicReviewGuestHash: string | null; publicReviewReplyGuestHash: string | null;
         publicReviewEmail?: PublicShareReviewCommentInputV1['email'];
@@ -151,7 +160,9 @@ async function insertMessageInTx(tx: Tx, input: Readonly<{
         ...(input.producer ? { producerV1: input.producer } : {}),
         ...(input.intent.replyTarget ? { replyTargetV1: input.intent.replyTarget } : {}),
         addressingV1: { throughSeq: input.seq, participantSessionIds: [...input.addressedSessionIds ?? []],
-            ...(input.watcherSessionIds?.length ? { watcherSessionIds: [...input.watcherSessionIds] } : {}) },
+            ...(input.watcherSessionIds?.length ? { watcherSessionIds: [...input.watcherSessionIds] } : {}),
+            ...(input.informationalSessionIds?.length ? { informationalSessionIds: [...input.informationalSessionIds] } : {}),
+        } satisfies StoredDiscussionMessageAddressing,
         ...(mentionedAccountIds.length ? { mentions: { create: mentionedAccountIds.map(accountId => ({ accountId })) } } : {}),
     }, select: DISCUSSION_MESSAGE_SCALAR_SELECT });
     return {
@@ -243,6 +254,8 @@ export async function changePublicReviewDiscussionMessageInTx(tx: Tx, input: Rea
 
 type DiscussionCreationInput = Actor & Readonly<{
     request: DiscussionCreateRequestV1; producer?: DiscussionProducerV1;
+    /** Verified requester-bound Workflow storage ingress; never public Discussion input. */
+    workflowCanvasCreation?: Readonly<{ source: WorkflowCanvasDiscussionSourceV1 }>;
     preparedAttachments?: readonly PreparedDiscussionAttachmentWrite[];
 }>;
 
@@ -295,7 +308,7 @@ export async function createDiscussionInTx(
 ): Promise<DiscussionResult<DiscussionCreateResponseV1>> {
     const parsed = DiscussionCreateRequestV1Schema.safeParse(input.request);
     if (!parsed.success) return discussionFailure('discussion_invalid_content');
-    const request = parsed.data;
+    let request = parsed.data;
     const creationAdmission = preparedAdmission ?? await readDiscussionCreationAdmissionInTx(tx, { ...input, request });
     if (!preparedAdmission) await fenceDiscussionCreationAdmissionInTx(tx, creationAdmission);
     if (!await isDiscussionCredentialCurrentInTx(tx, { accountId: input.actorAccountId, authentication: input.authentication })) {
@@ -306,12 +319,41 @@ export async function createDiscussionInTx(
     let producer: DiscussionProducerV1 | undefined;
     if (rawProducer) {
         const parsedProducer = DiscussionProducerV1Schema.safeParse(rawProducer);
-        if (!parsedProducer.success || parsedProducer.data.kind !== 'agent' || parsedProducer.data.replyReturn !== undefined || parsedProducer.data.actionRequestAttributionV1 !== undefined
-            || (runtime && runtime.sessionId !== parsedProducer.data.sessionId)) return discussionFailure('discussion_post_denied');
-        const session = await tx.session.findUnique({ where: { id: parsedProducer.data.sessionId }, select: { accountId: true, archivedAt: true } });
-        if (!session || session.accountId !== input.actorAccountId || session.archivedAt) return discussionFailure('discussion_post_denied');
+        if (!parsedProducer.success) return discussionFailure('discussion_post_denied');
+        if (parsedProducer.data.kind === 'workflow') {
+            const custody = input.workflowCanvasCreation;
+            const identity = parsedProducer.data;
+            if (!custody) return discussionFailure('discussion_workflow_custody_missing');
+            const { result } = custody.source;
+            if (runtime || request.anchor?.kind !== 'canvas' || request.firstMessage.replyTarget?.kind !== 'canvas_node'
+                || identity.outcome !== 'answer' || identity.execution.kind === 'not_started'
+                || identity.runId !== result.runId || identity.invocationRecordId !== result.invocationRecordId
+                || identity.invocationAttempt !== result.invocationAttempt) {
+                return discussionFailure('discussion_workflow_producer_mismatch');
+            }
+            const row = await tx.workflowRunInvocation.findFirst({ where: {
+                id: result.invocationRecordId,
+                runId: identity.runId,
+                run: { accountId: input.actorAccountId, workflowAcceptedSnapshotEnvelope: { not: null } },
+            }, select: { attempt: true, lifecycle: true } });
+            if (row?.attempt.toString() !== result.invocationAttempt || row.lifecycle !== 'completed') {
+                return discussionFailure('discussion_workflow_producer_mismatch');
+            }
+            const localId = deriveWorkflowCanvasDiscussionLocalIdV1(custody.source);
+            request = {
+                ...request,
+                creationLocalId: deriveCanvasCommentDiscussionCreationLocalIdV1({ ref: request.anchor.canvas.ref, localId }),
+                firstMessage: { ...request.firstMessage, localId },
+            };
+        } else {
+            if (input.workflowCanvasCreation || parsedProducer.data.kind !== 'agent'
+                || parsedProducer.data.replyReturn !== undefined || parsedProducer.data.actionRequestAttributionV1 !== undefined
+                || (runtime && runtime.sessionId !== parsedProducer.data.sessionId)) return discussionFailure('discussion_post_denied');
+            const session = await tx.session.findUnique({ where: { id: parsedProducer.data.sessionId }, select: { accountId: true, archivedAt: true } });
+            if (!session || session.accountId !== input.actorAccountId || session.archivedAt) return discussionFailure('discussion_post_denied');
+        }
         producer = parsedProducer.data;
-    }
+    } else if (input.workflowCanvasCreation) return discussionFailure('discussion_workflow_producer_mismatch');
     // Atomic creation has no existing participant roster. The credential's
     // exact runtime was checked above; only this create/rejoin projection uses
     // its owner's Account access. Ordinary reads/posts retain participant admission.
@@ -479,21 +521,28 @@ export async function createDiscussionInTx(
             ...(anchor.kind === 'session' ? { anchorSessionId: anchor.sessionId } : {}) } : {}),
     }, select: { id: true } });
     await applyInitialDiscussionGrantsInTx(tx, { actorAccountId: input.actorAccountId, discussionId: row.id, initial: initial.value });
+    // For a generated id, only the initial Account grants contribute to the
+    // Discussion audience. The final publication already includes those readers.
+    const deferReaderPublication = anchorId === undefined;
+    let publishInitialBindingChanges = false;
     // Bind through the same current control/disclosure/key owner as a later Invite.
     // A typed decline unwinds this entire transaction, including earlier slots.
     for (const participant of request.participants ?? []) {
         if (participant.kind !== 'session') continue;
-        const invited = await inviteDiscussionParticipantInTx(tx, { actorAccountId: input.actorAccountId,
+        const invited = await bindDiscussionExecutableParticipantInTx(tx, { actorAccountId: input.actorAccountId,
             authentication: creatorAuthentication, discussionId: row.id,
-            request: { participant: { kind: 'session', sessionId: participant.sessionId }, answerPolicy: participant.answerPolicy } });
+            participant: { kind: 'session', sessionId: participant.sessionId }, answerPolicy: participant.answerPolicy,
+            ...(deferReaderPublication ? { deferReaderPublicationUntilCreation: true } : {}) });
         if (!invited.ok) throw new DiscussionCreationRejectedError(invited.error);
+        publishInitialBindingChanges ||= deferReaderPublication && invited.value.changed;
     }
     const createdSourceAdapter = newDiscussionContextStorageAdapter({
         resourceId: row.id, ownerAccountId, encryptionMode: mode,
         participantAccountIds: [...readers].filter(accountId => accountId !== ownerAccountId),
     });
     const addressed = await admitAddressedParticipantsInTx(tx, { ...input, authentication: creatorAuthentication,
-        discussionId: row.id, mentionedSessionIds: intent.mentionedSessionIds, producer, sourceAdapter: createdSourceAdapter });
+        discussionId: row.id, mentionedSessionIds: intent.mentionedSessionIds, producer,
+        canvasComment: intent.canvasComment, sourceAdapter: createdSourceAdapter });
     if (!addressed.ok) throw new DiscussionCreationRejectedError(addressed.error);
     const first = await insertMessageInTx(tx, { discussionId: row.id, actorAccountId: input.actorAccountId, seq: 1,
         intent, producer, at: now, ...addressed.value });
@@ -517,7 +566,8 @@ export async function createDiscussionInTx(
     const projected = await projectDiscussionForViewerInTx(tx, { context, discussion,
         viewerAccountId: input.actorAccountId, authentication: input.authentication, messageAdmissions });
     if (!projected.ok) throw new Error(`Created Discussion projection failed: ${projected.error}`);
-    await publishChangedInTx(tx, row.id, false, { audienceAccountIds: [...readers], skipPublicationAudienceRecheck: true });
+    await publishChangedInTx(tx, row.id, publishInitialBindingChanges, { audienceAccountIds: [...readers],
+        skipPublicationAudienceRecheck: !publishInitialBindingChanges });
     const actors = await projectDiscussionAccountActorsInTx(tx, [admitted.value]);
     const [firstMessage] = await projectDiscussionMessageDeliveriesInTx(tx, [projectDiscussionMessageV1(admitted.value, input.actorAccountId,
         actors.messages[0]?.accountActor ?? null, actors.messages[0]?.requesterAccountActor ?? null)]);
@@ -597,8 +647,9 @@ async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
 async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & Readonly<{
     mentionedSessionIds: readonly string[]; producer?: DiscussionProducerV1; informationalReturn?: boolean;
     parentProducerV1?: unknown;
+    canvasComment?: boolean;
     sourceAdapter?: ResourceContextStorageAdapter;
-}>): Promise<DiscussionResult<{ addressedSessionIds: string[]; watcherSessionIds: string[] }>> {
+}>): Promise<DiscussionResult<{ addressedSessionIds: string[]; watcherSessionIds: string[]; informationalSessionIds: string[] }>> {
     const mentions = new Set(input.mentionedSessionIds);
     const ids = new Set(mentions);
     const humanPost = !input.producer && !input.informationalReturn;
@@ -614,7 +665,7 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
             ...(humanPost ? [{ answerPolicy: 'every_message', sessionId: { not: null } }] : [])] },
         select: { sessionId: true, answerPolicy: true, session: { select: { archivedAt: true } } } });
     if ([...ids].some(id => !participants.some(participant => participant.sessionId === id))) return discussionFailure('discussion_invalid_mention');
-    const eligible: Array<Readonly<{ sessionId: string; watcher: boolean }>> = [];
+    const eligible: Array<Readonly<{ sessionId: string; watcher: boolean; informational: boolean }>> = [];
     for (const participant of participants) {
         if (!participant.sessionId || !discussionParticipantCanAnswerV1(participant.answerPolicy)) continue;
         if (participant.answerPolicy === 'watches_and_speaks_up') {
@@ -629,9 +680,12 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
             if (ids.has(participant.sessionId)) return discussionFailure('discussion_subject_ineligible');
             continue;
         }
+        const informational = humanPost && input.canvasComment === true && !mentions.has(participant.sessionId)
+            && (ids.has(participant.sessionId) || participant.answerPolicy === 'every_message');
         eligible.push({
             sessionId: participant.sessionId,
-            watcher: participant.answerPolicy === 'watches_and_speaks_up' && !ids.has(participant.sessionId),
+            watcher: informational || (participant.answerPolicy === 'watches_and_speaks_up' && !ids.has(participant.sessionId)),
+            informational,
         });
     }
     // Invitation admitted the binding through actual Session control and G.
@@ -646,7 +700,8 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
     });
     if (!disclosure.ok) return discussionFailure('discussion_access_forbidden');
     const watchers = eligible.filter(participant => participant.watcher).map(participant => participant.sessionId);
-    return discussionSuccess({ addressedSessionIds: addressed.sort(), watcherSessionIds: watchers.sort() });
+    const informationalSessionIds = eligible.filter(participant => participant.informational).map(participant => participant.sessionId).sort();
+    return discussionSuccess({ addressedSessionIds: addressed.sort(), watcherSessionIds: watchers.sort(), informationalSessionIds });
 }
 
 /** The one append writer owns sequence, retry equality, targets, authorship and fanout.
@@ -787,6 +842,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     const addressed = await admitAddressedParticipantsInTx(tx, { ...input, authentication, producer, parentProducerV1,
         mentionedSessionIds: intent.mentionedSessionIds,
         informationalReturn: returnProgress !== null || input.workflowReturn !== undefined,
+        canvasComment: intent.canvasComment,
         sourceAdapter: postSourceAdapter });
     if (!addressed.ok) return addressed;
     // New addressed questions disclose the source again; ordinary chat and

@@ -95,6 +95,7 @@ export function createDirectTriageMarksTransport(
   collections: Pick<CorpusCollectionsV1, 'userMarks'>,
   host: Pick<PluginUiHostApi, 'admitAction'>,
   nowMs: () => number = () => Date.now(),
+  viewerAccountId?: string,
 ): TriageMarksTransportV1 {
   return Object.freeze({
     async read(cursor, options) {
@@ -117,6 +118,7 @@ export function createDirectTriageMarksTransport(
         input,
         {
           collections,
+          viewerAccountId,
           nowMs,
           ...(options?.signal ? { signal: options.signal } : {}),
         },

@@ -39,9 +39,10 @@ export function buildPluginPanelsRoute(destination: Readonly<{ pluginId: string;
     return `${PLUGIN_PANELS_ROUTE}?${query.toString()}`;
 }
 
+const STORE_LISTING_PATHNAME = '/plugins/listing';
 const LISTING_PATHNAMES = {
     settings: '/(app)/settings/plugins/listing',
-    app: '/(app)/plugins/listing',
+    app: `/(app)${STORE_LISTING_PATHNAME}`,
 } as const;
 
 const DETAIL_PATHNAMES = {
@@ -139,6 +140,11 @@ export function buildStoreListingRoute(item: StoreListingReference, project?: Qu
         ...(project ? storeProjectRouteParams(project) : {}),
         ...(machine ? storeMachineRouteParams(machine) : {}),
         ...(browserProfile ? { browserProfile } : {}) } } as const;
+}
+
+/** Shareable app address for the listing selection, independent of the current Project or navigation continuation. */
+export function storeListingRoutePath(route: ReturnType<typeof buildStoreListingRoute>): string {
+    return `${STORE_LISTING_PATHNAME}?${new URLSearchParams({ selection: route.params.selection })}`;
 }
 
 export type StoreListingRouteSelection =

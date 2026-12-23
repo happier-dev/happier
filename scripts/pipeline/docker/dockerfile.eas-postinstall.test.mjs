@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import ts from "typescript";
 
 import { collectWorkspacePackageJsonPaths } from "../../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs";
+import { readWorkspaceBuildInputs } from "../../../apps/stack/scripts/utils/fs/workspaceBuildInputs.mjs";
 import { readPluginHostInputManifests } from "../../../packages/protocol/scripts/pluginHostProtocolReferences.mjs";
 import { requiresTypeScriptAdmission } from "../../workspaces/resolveTypeScriptCliInvocation.mjs";
 import { execPnpm } from "../../workspaces/execPnpmCommand.mjs";
@@ -168,6 +169,47 @@ test("the webapp builder supplies the artifact viewer compiler and its bundled d
   assertStaticSourceClosure("webapp builder", copiedSources, "apps/ui/scripts/prepareUiBrowserBundles.mjs");
   assert.ok(includesSource(copiedSources, "apps/cli/assets/bundled-plugin-manifests"),
     "artifact viewer discovery requires the CLI's bundled plugin declarations");
+});
+
+test("the webapp builder prepares the source plugin inventory and locale inputs before Expo export", () => {
+  const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
+  const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
+  const exportIndex = builder.indexOf("exec expo export");
+  assert.ok(exportIndex >= 0, "the webapp builder must export the app");
+  const preparation = builder.slice(0, exportIndex);
+  assert.match(preparation, /^    apps\/stack\/scripts\/build\/build_source_web_ui\.mjs \\$/m,
+    "the isolated builder needs the source input compiler to produce Metro's inventory and locale maps");
+  assert.match(preparation, /^ENV HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY=\/repo\//m);
+  assert.match(preparation, /inventoryPath.*\$HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY/);
+});
+
+test("Docker supplies the CLI workspace config inherited by the UI input compiler", (t) => {
+  const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
+  const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
+  const preparationIndex = builder.indexOf("apps/stack/scripts/build/build_source_web_ui.mjs");
+  assert.ok(preparationIndex >= 0);
+  const copiedSources = collectCopiedSources(builder.slice(0, preparationIndex));
+
+  // Recreate the isolated CLI config tree and let the real compiler input reader follow extends.
+  const cli = fs.mkdtempSync(path.join(os.tmpdir(), "happier-docker-cli-config-"));
+  t.after(() => fs.rmSync(cli, { recursive: true, force: true }));
+  for (const file of ["scripts/tsconfig.json", "tsconfig.json"]) {
+    if (!includesSource(copiedSources, `apps/cli/${file}`)) continue;
+    const destination = path.join(cli, file);
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.copyFileSync(path.join(repoRoot, "apps/cli", file), destination);
+  }
+  assert.deepEqual(readWorkspaceBuildInputs(cli, { sourceRoots: ["scripts"] }),
+    ["scripts/tsconfig.json", "tsconfig.json"]);
+});
+
+test("Docker supplies the shared browser tab-group module before Expo export", () => {
+  const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
+  const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
+  const exportIndex = builder.indexOf("exec expo export");
+  assert.ok(exportIndex >= 0);
+  assertStaticSourceClosure("webapp builder", collectCopiedSources(builder.slice(0, exportIndex)),
+    "apps/ui/sources/components/browser/tabGroups/tabGroupPresentation.ts");
 });
 
 test("server images share the production dependency closure and retain their declared runtime workspaces", async () => {

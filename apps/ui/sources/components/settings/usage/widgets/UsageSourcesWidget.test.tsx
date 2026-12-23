@@ -97,8 +97,16 @@ it('retains source inventory but withdraws execution from machines with locked c
   ];
   // Presence is unknown until answered (canonical presence owner); answer both rows so only availability differs.
   publishMachineActivityForTest(machines);
-  expect(projectUsageSourcesMachines(machines, Date.now(), { serverId: 'home', accountId: 'account' }).map(machine => [machine.id, machine.online]))
-    .toEqual([['ready', true], ['locked', false]]);
+  expect(projectUsageSourcesMachines(machines, Date.now(), { serverId: 'home', accountId: 'account' }).map(machine => [machine.id, machine.online, machine.locked]))
+    .toEqual([['ready', true, undefined], ['locked', null, true]]);
+});
+
+it('does not call a machine offline before its presence has arrived', () => {
+  const waiting = createMachineFixture({ id: 'waiting', activeAt: Date.now() });
+  const machines = [{ ...waiting, activity: undefined }, createMachineFixture({ id: 'off', active: false, activeAt: Date.now(), presenceProtocolVersion: 1 })];
+  publishMachineActivityForTest([machines[1]!]);
+  expect(projectUsageSourcesMachines(machines, Date.now(), { serverId: 'home', accountId: 'account' })
+    .map(machine => [machine.id, machine.online])).toEqual(expect.arrayContaining([['waiting', null], ['off', false]]));
 });
 
 const confirm = vi.fn<(title: string, message?: string) => Promise<boolean>>();
@@ -603,6 +611,25 @@ describe('Usage Sources body', () => {
     expect(screen.findByTestId('sources.happier.offline')?.props.children)
       .toBe('usage.board.sources.happierLive · usage.board.sources.machinesOffline');
   });
+  // Usage Home, December 23: 6 of 20 first loads after sign-up read "1 machine offline" while the Home called it active.
+  it('waits for a machine whose state is not known yet instead of calling it offline', async () => {
+    const boundary = machineBoundary();
+    const card = (online: boolean | null) => <UsageSourcesMachines lifetime={lifetime} serverId="home" executor={boundary.executor}
+      testID="sources" input={{ agents: [], machines: [], sources: [] }} machines={[{ id: 'mac', name: 'Laptop', online }]} />;
+    const screen = await renderScreen(card(null));
+    expect(screen.findByTestId('sources.happier.offline')).toBeFalsy();
+    expect(screen.findByTestId('sources.machinesLoading')).toBeTruthy();
+    expect(boundary.calls).toEqual([]);
+    await screen.update(card(true));
+    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.source.claude-default')).toBeTruthy());
+    expect(screen.findByTestId('sources.machinesLoading')).toBeFalsy();
+    // One this device can't open says so and offers Retry: neither offline nor loading without end.
+    await screen.update(<UsageSourcesMachines lifetime={lifetime} serverId="home" executor={boundary.executor}
+      testID="sources" input={{ agents: [], machines: [], sources: [] }} machines={[{ id: 'mac', name: 'Laptop', online: null, locked: true }]} />);
+    expect(screen.findByTestId('sources.machinesLoading')).toBeFalsy();
+    expect(screen.findByTestId('sources.happier.offline')).toBeFalsy();
+    expect(screen.findByTestId('sources.unreadableMachines')).toBeTruthy();
+  });
   it('discovers only resolved machines and hides inventory outside the resolved Agent scope', async () => {
     const codex: UsageSourceV1 = { ...found, sourceId: 'codex-default',
       agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, accountingSources: ['codex-native-accounting'] };
@@ -1064,6 +1091,33 @@ describe('Usage Sources body', () => {
     expect(screen.findByTestId('sources.machine.mac.source.cursor-default')).toBeTruthy();
     expect(screen.findByTestId('sources.machine.mac.source.kiro-default')).toBeTruthy();
     expect(screen.findByTestId('sources.machine.mac.source.antigravity-default')).toBeTruthy();
+  });
+
+  it('distinguishes unsupported accounting without a root from a folder the Machine could not find', async () => {
+    const unsupported = (localId: string): UsageSourceV1 => ({
+      ...found, sourceId: `${localId}-default`, agent: { pluginId: `happier.agent.${localId}`, localId },
+      root: { kind: 'default', path: null }, status: 'unsupported', coverage: 'unsupported',
+    });
+    const missing: UsageSourceV1 = {
+      ...found, sourceId: 'pi-missing', root: { kind: 'default', path: null },
+      status: 'unavailable', coverage: 'unsupported', errorCode: 'source_unavailable',
+      agent: { pluginId: 'happier.agent.pi', localId: 'pi' },
+    };
+    const boundary = machineBoundary(found, [found, unsupported('gemini'), unsupported('antigravity'), missing]);
+    const screen = await mount(boundary.executor);
+    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.missing')).toBeTruthy());
+    expect(screen.findByTestId('sources.machine.mac.notReadable')).toBeTruthy();
+
+    await screen.pressByTestIdAsync('sources.machine.mac.notReadable.toggle');
+    for (const agent of ['gemini', 'antigravity']) {
+      const row = `sources.machine.mac.source.${agent}-default`;
+      expect(screen.findByTestId(row)).toBeTruthy();
+      expect(screen.findByTestId(`${row}.counted`)?.props.disabled).toBe(true);
+    }
+    await screen.pressByTestIdAsync('sources.machine.mac.missing.toggle');
+    expect(screen.findByTestId('sources.machine.mac.missing.pi-missing.folder')).toBeTruthy();
+    expect(screen.findByTestId('sources.machine.mac.missing.gemini-default')).toBeFalsy();
+    expect(screen.findByTestId('sources.machine.mac.missing.antigravity-default')).toBeFalsy();
   });
 
   it('groups Agents whose folder was not found into one quiet line with a folder choice on demand', async () => {

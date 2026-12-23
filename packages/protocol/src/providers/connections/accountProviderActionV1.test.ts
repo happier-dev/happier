@@ -30,7 +30,8 @@ const { createActionExecutorBoundaryFixture }: {
 } = await import(fixtureSource);
 
 // An in-memory Account-row transport boundary; all domain operations and output admission are real.
-function accountRow(catalog: ProviderConnectionsCatalogV1 = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1) {
+function accountRow(catalog: ProviderConnectionsCatalogV1 = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+  readAgentProviderRequirements?: Parameters<typeof createAccountProviderActionExecuteV1>[0]['readAgentProviderRequirements']) {
   let current = catalog;
   let revision = 1;
   let writes = 0;
@@ -43,6 +44,7 @@ function accountRow(catalog: ProviderConnectionsCatalogV1 = DEFAULT_PROVIDER_CON
   const execute = createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 10,
     readCatalog: async () => { reads++; return { status: 'ready', revision, catalog: current }; },
     readDefinitions: async (...args: unknown[]) => { declarationReads.push(args); return definitions; },
+    readAgentProviderRequirements,
     writeCatalog: async input => {
       expect(input.expectedRevision).toBe(revision);
       const callback = beforeWrite;
@@ -62,6 +64,29 @@ function accountRow(catalog: ProviderConnectionsCatalogV1 = DEFAULT_PROVIDER_CON
 }
 
 describe('shared Provider Account Action producer', () => {
+  it('describes the selected saved external binding on Account only after enablement', async () => {
+    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_deepseek',
+      source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+      role: 'named', displayName: 'DeepSeek', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 });
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const row = accountRow({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection] }, target =>
+      target !== agentTargetKey ? null : {
+        acceptsProtocols: ['openai-chat'], required: { streaming: true },
+        credentialSupport: { supportsNoAuth: false, apiKeyTransports: [{ protocol: 'openai-chat',
+          destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['bearer'] } }] },
+        authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] }, materialization: 'spawnEnv',
+        applyPolicy: 'restart_session', supportsFreeformModelIds: false,
+      });
+    const request = parseProviderActionRequestV1('providers.binding.status', { scope: 'account',
+      connectionId: connection.id, agentTargetKey, modelId: 'deepseek-v4-pro' });
+    expect(await row.execute(request, {})).toMatchObject({ ok: false, errorCode: 'provider_connection_disabled' });
+    expect(await row.execute(parseProviderActionRequestV1('providers.connections.enabled.set', {
+      action: 'setEnabled', scope: 'account', connectionId: connection.id, enabled: true,
+    }), {})).toMatchObject({ ok: true });
+    expect(await row.execute(request, {})).toMatchObject({ ok: true, result: { status: 'account_compatibility',
+      compatibility: { selectedProtocol: 'openai-chat' } } });
+  });
+
   it.each([
     ['https://voice.example.test/v1/realtime', true],
     ['http://127.0.0.1:8000/v1/realtime', true],

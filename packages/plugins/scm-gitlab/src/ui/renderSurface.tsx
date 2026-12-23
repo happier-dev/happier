@@ -44,6 +44,7 @@ import {
   Button,
   EmptyState,
   ErrorState,
+  HappierReviewRoundChanges,
   Item,
   ItemGroup,
   List,
@@ -85,7 +86,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 
 import { GITLAB_MERGE_STATUS_FACT_ID } from '../triage/mapping/gitlabEntry.js';
-import { readGitlabTriageKindId } from '../triage/contribution.js';
+import { GITLAB_TRIAGE_SOURCE_DESCRIPTOR_V1, readGitlabTriageKindId } from '../triage/contribution.js';
 import { projectGitlabApprovalDecision } from '../triage/detail/projection.js';
 import type {
   GitlabProjectedActivityEventRowV1,
@@ -162,6 +163,10 @@ import {
   type GitlabDetailTabIdV1,
 } from './detail/tabDeclarations.js';
 
+
+const GITLAB_MERGE_REQUEST_PANELS_WITHOUT_REVIEW: readonly string[] = Object.freeze(
+  GITLAB_TRIAGE_SOURCE_DESCRIPTOR_V1.kinds.find((kind) => kind.id === 'merge-request')?.detailTabs
+    ?.map((tab) => tab.id).filter((id) => id !== 'review') ?? []);
 
 /**
  * The sentence a walk owes its reader when it stopped without finishing.
@@ -1411,7 +1416,8 @@ function GitlabDetailBody({
     return () => offerStatus(null);
   }, [checksRead, mergeTone, mergeValue, noPipelines, offerStatus, publishesStatus, review, rollup]);
 
-  const visible = gitlabVisibleDetailTabs(kindId);
+  const admittedReview = kindId === 'merge-request' ? input.admittedReview : undefined;
+  const visible = gitlabVisibleDetailTabs(kindId, { admittedReview: admittedReview !== undefined });
   const tab = gitlabResolveSelectedTab(selected, visible);
 
   const panels: Readonly<Record<GitlabDetailTabIdV1, React.ReactNode>> = {
@@ -1424,6 +1430,9 @@ function GitlabDetailBody({
     reviews: <ReviewsPanel input={input} locale={locale} nowMs={nowMs} />,
     comments: <CommentsPanel input={input} locale={locale} nowMs={nowMs} />,
     'work-sessions': <WorkSessionsPanel sessions={body.linkedSessions} />,
+    review: admittedReview ? <HappierReviewRoundChanges reviewId={admittedReview.reviewId}
+      roundOrdinal={admittedReview.roundOrdinal} observedHead={input.observation.snapshot.reviewRevision?.headSha}
+      testID="gitlab-detail:review" /> : null,
   };
 
   // The Triage detail asked for one panel (r0.42): its frame draws the tabs.
@@ -1435,15 +1444,17 @@ function GitlabDetailBody({
         <TriageDetailPanel
           scrollOwner={input.panelScrollOwner}
           panel={input.panel}
+          {...(kindId === 'merge-request' && admittedReview === undefined
+            ? { visiblePanels: GITLAB_MERGE_REQUEST_PANELS_WITHOUT_REVIEW } : {})}
           ariaLabel={text('plugins.gitlab.ui.detailLabel', 'GitLab entry detail')}
           retention={Object.fromEntries(visible
-            .filter((declaration) => ['overview', 'activity', 'changes', 'pipelines'].includes(declaration.id))
+            .filter((declaration) => ['overview', 'activity', 'changes', 'pipelines', 'review'].includes(declaration.id))
             .map((declaration) => [declaration.id === 'changes' ? 'files' : declaration.id === 'pipelines' ? 'checks' : declaration.id, declaration.retention]))}
           panels={{
             overview: <OverviewPanel input={effectiveInput} locale={locale} nowMs={nowMs} controller={overview} body={body} pipelines={pipelines} headerOwnsStatus={publishesStatus} />,
             activity: publishesStatus
               ? <MergeRequestActivityPanel input={input} locale={locale} nowMs={nowMs} approvals={approvals} /> : panels.activity,
-            ...(kindId === 'merge-request' ? { files: panels.changes, checks: <PipelinesPanel locale={locale} nowMs={nowMs} controller={pipelines} /> } : {}),
+            ...(kindId === 'merge-request' ? { files: panels.changes, checks: <PipelinesPanel locale={locale} nowMs={nowMs} controller={pipelines} />, review: panels.review } : {}),
             actions: <GitlabMutationControls input={effectiveInput} />,
           }}
         />

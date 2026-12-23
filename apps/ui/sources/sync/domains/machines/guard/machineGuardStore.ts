@@ -1,11 +1,11 @@
 import type { MachineGuardActivityListV1 } from '@happier-dev/protocol/machines/guard/activityV1';
-import type { MachineGuardViewV1 } from '@happier-dev/protocol/machines/guard/guardRpcV1';
+import type { MachineGuardViewV1, MachineGuardWarningV1, MachineGuardWarningsWatchResultV1 } from '@happier-dev/protocol/machines/guard/guardRpcV1';
 
 import { createSharedSubscriptionStore, type SharedSubscriptionStore } from '@/sync/runtime/subscriptions/sharedSubscriptionStore';
 import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 
 import type { MachineDaemonReadKey } from '../useMachineDaemonReadTarget';
-import type { MachineGuardActivityQuery, MachineGuardClients } from './machineGuardRpc';
+import { watchMachineGuardWarningsViaMachineRpc, type MachineGuardActivityQuery, type MachineGuardClients } from './machineGuardRpc';
 import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import type { MachineDaemonRpcFailure } from '../machineDaemonRpcErrors';
 
@@ -188,4 +188,38 @@ export const machineGuardStore = createMachineGuardStore({
     watchClient: async input => (await import('./machineGuardRpc')).watchMachineGuardViaMachineRpc(input),
     activityClient: async input => (await import('./machineGuardRpc')).fetchMachineGuardActivityViaAction(input),
     activityWatchClient: async input => (await import('./machineGuardRpc')).watchMachineGuardActivityViaMachineRpc(input),
+});
+
+type WarningSnapshot = Extract<MachineGuardWarningsWatchResultV1, { changed: true }>;
+type WarningUpdate = WarningSnapshot | Readonly<{ status: MachineGuardStatus }>;
+type WarningState = Readonly<{ status: MachineGuardStatus; pending: boolean; cursor?: string; warnings: readonly MachineGuardWarningV1[] }>;
+const EMPTY_WARNINGS: WarningState = { status: 'loading', pending: false, warnings: [] };
+const readyWarnings = (snapshot: WarningSnapshot): WarningState => ({
+    status: 'ready', pending: false, cursor: snapshot.cursor, warnings: snapshot.warnings,
+});
+
+/** Display and native withdrawal share a single pending-warning observation per admitted Machine. */
+export const machineGuardWarningStore = createSharedSubscriptionStore<MachineDaemonReadKey, WarningState, WarningUpdate,
+    typeof watchMachineGuardWarningsViaMachineRpc, typeof watchMachineGuardWarningsViaMachineRpc>({
+    emptyState: EMPTY_WARNINGS, createState: () => EMPTY_WARNINGS, normalizeInput: normalize, storeKey: machineKey,
+    defaultSnapshotClient: watchMachineGuardWarningsViaMachineRpc, defaultWatchClient: watchMachineGuardWarningsViaMachineRpc,
+    watchAfterRefresh: true, shouldWatch: state => state.status === 'ready', subscribeRecovery: subscribeMachineRpcRecovery,
+    beginRefresh: state => ({ ...state, pending: true }),
+    async refresh({ input, state, snapshotClient, signal }) {
+        const answer = await snapshotClient({ ...input, signal });
+        if (!answer.ok) return { ...state, pending: false, status: failed(answer.reason) };
+        return answer.value.changed ? readyWarnings(answer.value) : { ...state, pending: false, status: 'error' };
+    },
+    failRefresh: state => ({ ...state, pending: false, status: 'error' }),
+    applySnapshot: (state, snapshot) => 'status' in snapshot
+        ? { ...state, status: snapshot.status }
+        : { ...readyWarnings(snapshot), pending: state.pending },
+    async watch({ input, state, watchClient, signal, publish }) {
+        const answer = await watchClient({ ...input, cursor: state.cursor, signal });
+        if (!answer.ok) {
+            if (!signal?.aborted) publish({ status: failed(answer.reason) });
+            return { status: 'unavailable' };
+        }
+        return answer.value.changed ? { status: 'changed', snapshot: answer.value } : { status: 'idle' };
+    },
 });

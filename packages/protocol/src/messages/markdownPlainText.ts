@@ -1,5 +1,37 @@
-/** Canonical Markdown-to-plain preview, shared by transcript previews and Run summaries. */
-export function stripMarkdown(text: string, options?: Readonly<{
+/** Protect fenced code bodies before the inline matcher can consume their delimiters. */
+function protectFencedCode(text: string, protectCode: (code: string) => string): string {
+  const parts: string[] = [];
+  let proseStart = 0;
+  let opening: { index: number; bodyStart: number; marker: string; rolePrefix: string } | undefined;
+
+  // Indexed conversations can put a role prefix in front of a message's opening fence.
+  for (const match of text.matchAll(/^((?:User|Assistant):[ \t]+)? {0,3}(`{3,}|~{3,})([^\r\n]*)(?:\r?\n|$)/gm)) {
+    const [line, rolePrefix = '', marker = '', info = ''] = match;
+    if (opening) {
+      if (rolePrefix || info.trim() || marker[0] !== opening.marker[0] || marker.length < opening.marker.length) continue;
+      parts.push(text.slice(proseStart, opening.index), opening.rolePrefix, protectCode(text.slice(opening.bodyStart, match.index)), '\n');
+      proseStart = match.index + line.length;
+      opening = undefined;
+      continue;
+    }
+
+    // A backtick in the info string makes this an inline span or ordinary text.
+    if (marker[0] === '`' && info.includes('`')) continue;
+    opening = { index: match.index, bodyStart: match.index + line.length, marker, rolePrefix };
+  }
+
+  if (opening) {
+    // A streaming or clipped preview can end before the closing marker arrives.
+    parts.push(text.slice(proseStart, opening.index), opening.rolePrefix, protectCode(text.slice(opening.bodyStart)));
+  } else {
+    if (parts.length === 0) return text;
+    parts.push(text.slice(proseStart));
+  }
+  return parts.join('');
+}
+
+/** Canonical Markdown-to-plain preview. Structured reference labels are already literal text. */
+export function stripMarkdown(input: string | readonly (string | Readonly<{ literal: string }>)[], options?: Readonly<{
   /** Indexed conversation snippets prefix original message bodies with these roles. */
   omitRolePrefixes?: boolean;
   /** Search can match the number itself; previews must retain that searchable text. */
@@ -10,20 +42,24 @@ export function stripMarkdown(text: string, options?: Readonly<{
     literals.push(literal);
     return `\u0000${literals.length - 1}\u0000`;
   };
+  const restoreLiterals = (text: string) => text.replace(/\u0000(\d+)\u0000/g, (_match, index: string) => literals[Number(index)]!);
+
+  // Protect source NULs before introducing restoration tokens or joining formatted fragments.
+  const protectSourceText = (source: string) => source.replace(/\u0000/g, protectLiteral);
+  const text = typeof input === 'string' ? protectSourceText(input) : input.map(part => (
+    typeof part === 'string' ? protectSourceText(part) : protectLiteral(part.literal)
+  )).join('');
 
   // Code contents are literal, including pipes and Markdown emphasis/link syntax.
-  // Protect input NULs too: formatting can join them into a restoration token.
-  let literalPattern = /(^|[^`])(`+)(?!`)([\s\S]*?[^`])\2(?!`)/g;
-  if (text.includes('\u0000')) literalPattern = new RegExp(`${literalPattern.source}|\\u0000`, 'g');
-  const protectedText = text.replace(literalPattern,
-    (_match, prefix: string, _delimiter: string, code: string | undefined) => {
-      if (code === undefined) return protectLiteral('\u0000');
-      return `${prefix === '\u0000' ? protectLiteral(prefix) : prefix}${protectLiteral(code)}`;
-    });
+  const protectCode = (code: string) => protectLiteral(restoreLiterals(code));
+  const protectedText = protectFencedCode(text, protectCode).replace(
+    /(^|[^`])(`+)(?!`)([\s\S]*?[^`])\2(?!`)/g,
+    (_match, prefix: string, _delimiter: string, code: string) => `${prefix}${protectCode(code)}`,
+  );
   const previewText = options?.omitRolePrefixes
     ? protectedText.replace(/^(?:User|Assistant):[ \t]+/gm, '')
     : protectedText;
-  return previewText
+  const withoutMarkdown = previewText
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^\s*\|?[\s:|-]+\|[\s:|-]*$/gm, '')
     .replace(/\|/g, ' ')
@@ -32,14 +68,11 @@ export function stripMarkdown(text: string, options?: Readonly<{
     // Underscore emphasis never opens or closes inside a word (CommonMark), so PROBE_OK_2 and snake_case stay whole.
     .replace(/(^|[^\p{L}\p{N}_])__([^_]+)__(?![\p{L}\p{N}_])/gu, '$1$2')
     .replace(/(^|[^\p{L}\p{N}_])_([^_]+)_(?![\p{L}\p{N}_])/gu, '$1$2')
-    .replace(/```[\s\S]*?```/g, '[code]')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/^---+$/gm, '')
     .replace(/^\s*[-*+]\s+/gm, '')
-    .replace(/^\s*\d+\.\s+/gm, (marker) => options?.preserveOrderedListNumbers ? marker : '')
-    .replace(/\u0000(\d+)\u0000/g, (_match, index: string) => literals[Number(index)]!)
-    .replace(/\s+/g, ' ')
-    .trim();
+    .replace(/^\s*\d+\.\s+/gm, (marker) => options?.preserveOrderedListNumbers ? marker : '');
+  return restoreLiterals(withoutMarkdown).replace(/\s+/g, ' ').trim();
 }
 
 /** First prose paragraph, without headings or fenced code; the consuming surface owns truncation. */

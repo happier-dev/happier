@@ -44,10 +44,7 @@ export type AcpToolObservation = Readonly<{
     semanticName?: string | null;
 }>;
 
-export type AcpToolIdentity = Readonly<{
-    callLocalId: string;
-    resultLocalId: string;
-}>;
+export type { AcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
 
 export type MergedAcpToolCall = Readonly<{
     sessionId: string;

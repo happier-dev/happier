@@ -2079,6 +2079,8 @@ describe('daemon contribution registry projection (wire)', () => {
   it('parses current Machine source declarations independently of the handler import graph', () => {
     const empty = { status: 'sourceDeclarations', pluginId: 'acme.target', sourceDeclarations: [] };
     expect(DaemonPluginUiTargetedContributionsReadResponseSchema.parse(empty)).toEqual(empty);
+    const withDisabled = { ...empty, unavailablePlugins: [{ pluginId: 'acme.disabled', code: 'plugin_disabled' }] };
+    expect(DaemonPluginUiTargetedContributionsReadResponseSchema.parse(withDisabled)).toEqual(withDisabled);
     const withSource = { ...empty, sourceDeclarations: [{
       manifest: { id: 'acme.source', contributes: {
         actions: [{ id: 'read', title: 'Read', scopes: ['global'], surfaces: ['plugin'],

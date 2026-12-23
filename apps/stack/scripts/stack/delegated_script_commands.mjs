@@ -4,6 +4,8 @@ import { withStackEnv } from './stack_environment.mjs';
 import { resolveRemoteStackAuthPlacement, runRemoteStackCommand } from './remote_stack_operation.mjs';
 import { buildRemoteStackOperationCommand, usesRetainedRemoteStackState } from '../utils/dev_targets/remote_commands.mjs';
 import { buildAuthSafeStackStartSpec } from '../utils/auth/buildAuthSafeStackStartSpec.mjs';
+import { parseArgs } from '../utils/cli/args.mjs';
+import { parseCliIdentityOrThrow } from '../utils/stack/cli_identities.mjs';
 
 export async function cmdService({ rootDir, stackName, svcCmd, args = [] }) {
   await withStackEnv({
@@ -80,20 +82,20 @@ export async function cmdAuth({ rootDir, stackName, args }) {
   // Forward to scripts/auth.mjs under the stack env.
   // This makes `hstack stack auth <name> ...` resolve CLI home/urls for that stack.
   const forwarded = args[0] === '--' ? args.slice(1) : args;
+  const cliIdentity = parseCliIdentityOrThrow(parseArgs(forwarded).kv.get('--identity'));
   await withStackEnv({
     stackName,
     fn: async ({ env, runtimeState }) => {
-      const placed = await resolveRemoteStackAuthPlacement({ stackName, env, runtimeState, argv: forwarded });
-      if (placed && usesRetainedRemoteStackState(placed.runtimeMode)) {
+      const placed = await resolveRemoteStackAuthPlacement({ stackName, env, runtimeState, argv: forwarded, cliIdentity });
+      if (placed?.usesPlacedAuthHome) {
         const startIfNeeded = forwarded.includes('--start-if-needed')
           && !forwarded.some(arg => ['--print', '--help', '-h'].includes(arg));
         if (startIfNeeded) {
-          // Placement belongs to the controller. The native login owns its
-          // retained auth home, which may be on a different host to the server.
-          // Keep that host's connection provisioned; auth-flow admission already
-          // defers its daemon until native sign-in is available.
+          // A retained auth home needs its native connection provisioned before sign-in.
+          // A source target can launch the named daemon directly after sign-in.
           const start = buildAuthSafeStackStartSpec({ rootDir, stackName,
-            shouldUseRuntimeStart: true, runtimeMode: placed.runtimeMode, startDaemon: true, baseEnv: env });
+            shouldUseRuntimeStart: placed.runtimeMode === 'controlled', runtimeMode: placed.runtimeMode,
+            startDaemon: usesRetainedRemoteStackState(placed.runtimeMode), baseEnv: env });
           await run(...start.args, { cwd: rootDir, env: start.env });
         }
         const remoteCommand = buildRemoteStackOperationCommand(placed.target, { stackName,

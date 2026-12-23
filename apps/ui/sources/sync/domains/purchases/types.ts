@@ -46,15 +46,19 @@ export interface RevenueCatConfig {
     useAmazon?: boolean;
 }
 
+export type StorePriceChanged = Readonly<{ kind: 'store_price_changed'; price: string }>;
+export type StorePurchaseAttempt = PurchaseResult | StorePriceChanged | null;
+
 export type PlayOfferSelection = Readonly<{ basePlanId: string; offerId: string }>;
 
 export interface RevenueCatInterface {
     configure(config: RevenueCatConfig): void;
     getCustomerInfo(): Promise<CustomerInfo>;
     getOfferings(): Promise<Offerings>;
-    purchaseStoreProduct(productId: string, shouldContinue?: () => boolean): Promise<PurchaseResult | null>;
-    purchasePlayOffer(productId: string, offer: PlayOfferSelection, shouldContinue?: () => boolean): Promise<PurchaseResult | null>;
+    readPlanProduct(selection: Readonly<{ offeringId?: string; productId?: string }>): Promise<Product | null>;
+    purchaseStoreProduct(productId: string, shouldContinue?: () => boolean, expectedStorePrice?: string): Promise<StorePurchaseAttempt>;
+    purchasePlayOffer(productId: string, offer: PlayOfferSelection, shouldContinue?: () => boolean, expectedStorePrice?: string): Promise<StorePurchaseAttempt>;
     logIn(appUserId: string): Promise<void>;
     restore(): Promise<CustomerInfo>;
-    purchasePackage(offeringId: string, productId?: string, shouldContinue?: () => boolean): Promise<PurchaseResult | null>;
+    purchasePackage(offeringId: string, productId?: string, shouldContinue?: () => boolean, expectedStorePrice?: string): Promise<StorePurchaseAttempt>;
 }

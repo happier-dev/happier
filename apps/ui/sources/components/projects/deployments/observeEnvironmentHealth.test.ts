@@ -4,12 +4,14 @@ import { installHostResourceWatchSocket } from './resourceWatchSocket.testFixtur
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ExternalActionRequestEnvelopeV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import type { DeploymentEnvironmentHealthAggregateV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, type HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance, type HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { getStorage } from '@/sync/domains/state/storage';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { clearMachineRequestReachabilityForMachine } from '@/sync/domains/machines/reachability/machineReachability';
@@ -51,6 +53,64 @@ beforeEach(async () => {
         serverIdentityId: 'srv_current_edge', accountId: 'account', currentAccount: true, active: false });
 });
 afterEach(async () => { await homes.reset(); });
+
+it('retains the Home refusal when a member opens Environment saved checks', async () => {
+    const environmentId = 'private-check-environment';
+    const path = '/v3/automations/query';
+    await homes.switchAccount(serverId, 'member', { currentAccount: true });
+    homes.answer(serverId, `POST ${path}`, { status: 403, body: { error: 'source_access_denied' } });
+    const lifetime = { scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'member' },
+        isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const publish = vi.fn();
+    const observer = observeDeploymentSavedChecks(lifetime, environmentId, publish, { definitions: false, shared: true });
+    try {
+        await vi.waitFor(() => expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ pending: false })));
+        expect(homes.requestsFor(path).map(({ serverId, method, input }) => ({ serverId, method, input }))).toEqual([
+            { serverId, method: 'POST', input: { savedHealthWatchers: { serverId: 'srv_current_edge', environmentId } } },
+        ]);
+        expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({
+            shared: { kind: 'failed', code: 'source_access_denied', retryable: false },
+        }));
+    } finally { observer.dispose(); }
+});
+
+it('retains a shared read during refresh and consumes a notice that arrives in flight', async () => {
+    const path = '/v3/automations/query';
+    let resolveRefresh!: () => void;
+    const refreshing = new Promise<void>(resolve => { resolveRefresh = resolve; });
+    homes.answer(serverId, `POST ${path}`, { select: () => ({
+        ...(homes.requestsFor(path).length === 2 ? { respondAfter: refreshing } : {}),
+        body: { savedHealthWatchers: [], nextCursor: null },
+    }) });
+    const lifetime = { scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'account' },
+        isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const publish = vi.fn();
+    const observer = observeDeploymentSavedChecks(lifetime, null, publish, { definitions: false, shared: true });
+    const wake = () => publishHomeAccountChange(lifetime.scope.serverId, undefined, { source: 'snapshot' });
+    const ready = { kind: 'ready', value: { items: [], unavailable: [] } };
+    try {
+        await waitForHomeGovernance(() => {
+            expect(homes.requestsFor(path)).toHaveLength(1);
+            expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ pending: false }));
+        });
+        expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ pending: false, shared: ready }));
+        wake();
+        await waitForHomeGovernance(() => expect(homes.requestsFor(path)).toHaveLength(2));
+        wake();
+        expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ pending: true, shared: ready }));
+        resolveRefresh();
+        await waitForHomeGovernance(() => {
+            expect(homes.requestsFor(path)).toHaveLength(3);
+            expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ pending: false, shared: ready }));
+        });
+        expect(homes.requestsFor(path).map(({ input }) => input)).toEqual(
+            Array.from({ length: 3 }, () => ({ savedHealthWatchers: { serverId: 'srv_current_edge' } })),
+        );
+    } finally {
+        resolveRefresh();
+        observer.dispose();
+    }
+});
 
 it('keeps an open Environment saved-check definition list idle until Home publishes a change', async () => {
     const environmentId = 'saved-check-environment';
@@ -185,12 +245,18 @@ it.each([
     const anyDescriptor = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
     if (recovery === 'steady-detail') Object.defineProperty(AbortSignal, 'any', { configurable: true, value: undefined });
     const publishDetail = vi.fn();
+    const publishCollection = vi.fn();
     const firstRow = rows[0]!;
-    const detail = { ...createDeploymentEnvironmentDetailV1({ environment: firstRow.environment }),
-        runtimeTargetLink: firstRow.runtimeTargetLink, builtInUrls: null, memberVersions: {}, secretRevisions: [] };
-    const stop = recovery === 'steady-detail'
-        ? transport.observeEnvironmentHealth!(scope, detail, publishDetail, { signal: abort.signal })
-        : transport.observeEnvironmentCollectionHealth!(scope, rows, () => {}, { signal: abort.signal });
+    let currentDetail = createDeploymentEnvironmentDetailV1({ environment: firstRow.environment,
+        targetLinks: [{ targetLink: firstRow.runtimeTargetLink }] });
+    const controller = createDeploymentReadControllerV1({ scope, transport: { ...transport,
+        readEnvironment: async () => ({ ok: true, value: currentDetail }),
+    } });
+    const detailLease = recovery === 'steady-detail'
+        ? controller.acquireEnvironment(firstRow.environment.id, { mounted: true, visible: true, focused: true }, { health: true })
+        : null;
+    const stop = detailLease ? detailLease.subscribe(publishDetail)
+        : transport.observeEnvironmentCollectionHealth!(scope, rows, publishCollection, { signal: abort.signal });
     try {
         await vi.waitFor(() => expect(requests).toContain(open));
         expect(admissions.filter(admission => admission.method === read).map(admission => admission.machineId)).toEqual([machineId]);
@@ -205,7 +271,16 @@ it.each([
             refuseParkedWatch?.();
         }
         const openCount = requests.length;
-        if (recovery === 'steady-detail') {
+        if (detailLease) {
+            await vi.waitFor(() => expect(detailLease.getSnapshot().value?.healthFeed?.status).toBe('ready'));
+            const protection = currentDetail.environment.protection === 'production' ? 'nonProduction' : 'production';
+            currentDetail = { ...currentDetail, environment: { ...currentDetail.environment, protection,
+                revision: currentDetail.environment.revision + 1 } };
+            await detailLease.refresh();
+            expect(detailLease.getSnapshot().value?.environment.protection).toBe(protection);
+            await vi.waitFor(() => expect(detailLease.getSnapshot().value?.healthFeed?.status).toBe('ready'));
+            expect(requests.filter(method => method === open)).toHaveLength(1);
+            expect(requests.filter(method => method === read)).toHaveLength(1);
             const published = publishDetail.mock.calls.length;
             const authorized = admissions.length;
             const homeRequests = homes.requestsFor('/v1/machines/read-batch').length;
@@ -225,6 +300,13 @@ it.each([
         }
         await vi.advanceTimersByTimeAsync(60_000);
         expect(requests.slice(openCount)).toEqual([]);
+        if (recovery === 'registry') {
+            const offline = [...publishCollection.mock.calls].reverse().find(([id]) => id === 'offline-app')?.[1];
+            expect(offline).toMatchObject({
+                status: 'unknown',
+                members: [{ evidence: [{ source: 'presence', reason: 'machine_offline' }] }],
+            });
+        }
         if (refusal === 'credential_scope_denied') {
             expect(resource.selection.getSnapshot()).toMatchObject({
                 pending: 'idle', subscription: 'ended', error: { code: 'denied', diagnostics: [refusal] },
@@ -258,6 +340,8 @@ it.each([
     } finally {
         abort.abort();
         stop();
+        detailLease?.release();
+        controller.retire();
         measureBindings.mockRestore();
         socket.mockRestore();
         if (recovery === 'steady-detail') {

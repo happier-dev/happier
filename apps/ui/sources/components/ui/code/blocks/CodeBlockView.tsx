@@ -17,6 +17,7 @@ import { resolveCodeMonoFontFamily } from '../codeTypography';
 import { normalizeHappierCodeLanguage } from '@happier-dev/plugin-ui/presentation';
 
 import type { CodeBlockViewProps } from './codeBlockViewTypes';
+import { useDrawnCode } from './useDrawnCode';
 
 export type { CodeBlockViewProps } from './codeBlockViewTypes';
 
@@ -25,7 +26,7 @@ const CONTAINER_NOWRAP_STYLE = { flexShrink: 0 } as const;
 const CONTAINER_WRAP_STYLE = {} as const;
 
 export const CodeBlockView = React.memo<CodeBlockViewProps>(({
-    code,
+    code: wholeCode,
     language = null,
     showHeaderRow = true,
     selectable = true,
@@ -38,6 +39,7 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
     findRanges,
     markedLines,
 }) => {
+    const { drawn: code, rest } = useDrawnCode(wholeCode, findRanges);
     const { theme } = useUnistyles();
     const ink = useGlassBackedInk();
     const normalizedLanguage = normalizeHappierCodeLanguage(language) ?? null;
@@ -137,7 +139,8 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
 
     return (
         <CodeBlockViewFrame
-            code={code}
+            code={wholeCode}
+            rest={rest}
             language={normalizedLanguage}
             showHeaderRow={showHeaderRow}
             selectable={selectable}

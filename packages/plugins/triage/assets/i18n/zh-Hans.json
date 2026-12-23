@@ -282,7 +282,11 @@
   "plugins.triage.sessionLinks.empty.inviteDescription": "关联拉取请求或议题，或从其中一个开始会话。它会连同状态和评论留在这里，轻点即可查看详情。",
   "plugins.triage.sessionLinks.browse": "浏览 PRs & Issues",
   "plugins.triage.widget.needYou": "{count} 个需要你处理",
+  "plugins.triage.widget.summary.needsYou": "个需要你处理",
+  "plugins.triage.widget.summary.needYou": "个需要你处理",
   "plugins.triage.widget.latest": "与你有关的新动态",
+  "plugins.triage.widget.more": "另有 {count} 项",
+  "plugins.triage.widget.byRepository": "按仓库分组",
   "plugins.triage.widget.loading": "正在加载最新条目",
   "plugins.triage.widget.empty": "暂无新内容",
   "plugins.triage.widget.empty.description": "拉取请求、议题和警报到达后会显示在这里。",
@@ -335,6 +339,7 @@
   "plugins.triage.surface.row.state.active": "进行中",
   "plugins.triage.surface.row.state.resolved": "已解决",
   "plugins.triage.surface.row.state.closed": "已关闭",
+  "plugins.triage.surface.row.state.ignored": "已忽略",
   "plugins.triage.surface.row.state.suppressed": "已忽略",
   "plugins.triage.surface.row.state.unknown": "状态未知",
   "plugins.triage.surface.row.stale": "已过期",
@@ -1097,5 +1102,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "预览清理已停止",
   "plugins.triage.preview.badge.removed": "预览已移除",
   "plugins.triage.preview.badge.outdated": "预览已落后",
-  "plugins.triage.preview.badge.unavailable": "预览不可用"
+  "plugins.triage.preview.badge.unavailable": "预览不可用",
+  "plugins.triage.surface.detail.taskDeleted": "此任务已删除。"
 }

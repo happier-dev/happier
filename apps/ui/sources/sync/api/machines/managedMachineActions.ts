@@ -6,6 +6,7 @@ import {
 import type { ServerFetch } from '@/sync/http/client';
 import { MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { isAbortError } from '@/sync/http/abortError';
 export { invokeManagedInstallationResponse } from './managedInstallationTransport';
 
 export type ManagedMachineHttpActionId = 'machines.managed.list' | 'machines.managed.get' | 'machines.managed.birth.get' | 'machines.managed.cancel' | 'machines.managed.setup.skip';
@@ -38,7 +39,7 @@ export function createManagedMachineActionClient(params: Readonly<{ request: Ser
             // bodies under the same read lifetime as the other census sources.
             recoveryRead: getActionSpec(actionId).sideEffectClass === 'read' ? 'unbounded' : false,
         }).catch((error: unknown) => {
-            if (error instanceof Error && error.name === 'AbortError') throw new ManagedMachineActionError(0, 'cancelled');
+            if (isAbortError(error)) throw new ManagedMachineActionError(0, 'cancelled');
             if (error instanceof TypeError) throw new ManagedMachineActionError(0, 'managed_request_failed');
             throw error;
         });

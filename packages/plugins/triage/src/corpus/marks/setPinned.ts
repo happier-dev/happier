@@ -6,6 +6,7 @@ import { projectTriageReviewSkipRulesV1 } from '@happier-dev/triage-protocol/v1'
 import type { CorpusCollectionsV1 } from '../collections/bindCorpusCollections.js';
 import { putCorpusRowOnce } from '../collections/putRowOnce.js';
 import { fromCorpusStoredRow } from '../collections/rowCodec.js';
+import { internalTaskLocalRefV1, isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import type {
     CorpusFixPullRequestsV1,
     CorpusTaskOriginErrorV1,
@@ -57,13 +58,24 @@ const COLLECTION_CONFLICT_CODE = 'plugin_collection_conflict';
 
 type MarkCollections = Pick<CorpusCollectionsV1, 'userMarks'>;
 
-type SetPinnedCommonV1 = Readonly<{
+type EntryMarkAddress = Readonly<{
     collections: MarkCollections;
     entryRef: TriageEntryRefV1;
-    /** Our clock, supplied by the caller so the writer owns no ambient time. */
-    nowMs: number;
+    viewerAccountId?: string | undefined;
     signal?: AbortSignal;
 }>;
+
+function entryRefForUserMark({ entryRef, viewerAccountId }: EntryMarkAddress): TriageEntryRefV1 {
+    if (!viewerAccountId || !isPersonalTaskReferenceV1(entryRef, viewerAccountId)) return entryRef;
+    // The collection already scopes this mark to the viewer. Keep the existing
+    // personal encoding so earlier pins and backlinks share the same row.
+    return { source: entryRef.source, ...internalTaskLocalRefV1(entryRef.entryId) };
+}
+
+type SetPinnedCommonV1 = Readonly<{
+    /** Our clock, supplied by the caller so the writer owns no ambient time. */
+    nowMs: number;
+}> & EntryMarkAddress;
 
 /**
  * Pin carries the projected facts; Unpin structurally cannot.
@@ -126,7 +138,8 @@ function withoutFixPullRequests(row: CorpusUserMarkRowV1): CorpusUserMarkRowV1 {
 }
 
 export async function setPinned(input: CorpusSetPinnedInputV1): Promise<CorpusSetPinnedResultV1> {
-    const { collections, entryRef, nowMs } = input;
+    const { collections, nowMs } = input;
+    const entryRef = entryRefForUserMark(input);
     const options = input.signal ? { signal: input.signal } : undefined;
     // Derived in the collection it addresses. A tag is never copied from one
     // collection to another, even when the components are identical.
@@ -201,11 +214,12 @@ export type CorpusSetFixPullRequestResultV1 =
     | Readonly<{ status: 'conflict' }>;
 
 /** Read both task origin backlinks from the entry's mark in one read. */
-export async function readTaskOrigin(input: Readonly<{
-    collections: MarkCollections; entryRef: TriageEntryRefV1; signal?: AbortSignal;
-}>): Promise<Readonly<{ originError: CorpusTaskOriginErrorV1 | null; originReview: TriageTaskOriginReviewV1 | null }>> {
+export async function readTaskOrigin(input: EntryMarkAddress): Promise<Readonly<{
+    originError: CorpusTaskOriginErrorV1 | null;
+    originReview: TriageTaskOriginReviewV1 | null;
+}>> {
     const options = input.signal ? { signal: input.signal } : undefined;
-    const markTag = await deriveUserMarkTag(input.collections.userMarks, input.entryRef, options);
+    const markTag = await deriveUserMarkTag(input.collections.userMarks, entryRefForUserMark(input), options);
     const value = (await readLiveMark(input.collections, markTag, options))?.value;
     return {
         originError: value?.originError ?? null,
@@ -213,19 +227,18 @@ export async function readTaskOrigin(input: Readonly<{
     };
 }
 
-export async function readTaskOriginError(input: Readonly<{
-    collections: MarkCollections; entryRef: TriageEntryRefV1; signal?: AbortSignal;
-}>): Promise<CorpusTaskOriginErrorV1 | null> {
+export async function readTaskOriginError(input: EntryMarkAddress): Promise<CorpusTaskOriginErrorV1 | null> {
     return (await readTaskOrigin(input)).originError;
 }
 
 /** The same mark writer preserves pin and fix-PR intent when changing an origin. */
-export async function setTaskOriginError(input: Readonly<{
-    collections: MarkCollections; entryRef: TriageEntryRefV1; displayAtMark: CorpusUserMarkDisplayV1;
-    originError: CorpusTaskOriginErrorV1 | null; nowMs: number; signal?: AbortSignal;
+export async function setTaskOriginError(input: EntryMarkAddress & Readonly<{
+    displayAtMark: CorpusUserMarkDisplayV1;
+    originError: CorpusTaskOriginErrorV1 | null; nowMs: number;
 }>): Promise<CorpusSetFixPullRequestResultV1> {
     const options = input.signal ? { signal: input.signal } : undefined;
-    const markTag = await deriveUserMarkTag(input.collections.userMarks, input.entryRef, options);
+    const entryRef = entryRefForUserMark(input);
+    const markTag = await deriveUserMarkTag(input.collections.userMarks, entryRef, options);
     const existing = await readLiveMark(input.collections, markTag, options);
     const status = input.originError === null ? 'unlinked' : 'linked';
     if (existing) {
@@ -247,7 +260,7 @@ export async function setTaskOriginError(input: Readonly<{
     if (input.originError === null) return { status };
     const written = await putCorpusRowOnce<CorpusUserMarkRowV1>({
         collection: input.collections.userMarks, rowId: markTag,
-        row: { markTag, pinned: false, markedAtMs: input.nowMs, entryRef: input.entryRef,
+        row: { markTag, pinned: false, markedAtMs: input.nowMs, entryRef,
             displayAtMark: input.displayAtMark, originError: input.originError },
         ...(input.signal ? { signal: input.signal } : {}),
     });
@@ -329,19 +342,18 @@ export async function setFixPullRequest(input: Readonly<{
 }
 
 /** Read only references; opening a Review still uses its own access authority. */
-export async function readTaskOriginReview(input: Readonly<{
-    collections: MarkCollections; entryRef: TriageEntryRefV1; signal?: AbortSignal;
-}>): Promise<TriageTaskOriginReviewV1 | null> {
+export async function readTaskOriginReview(input: EntryMarkAddress): Promise<TriageTaskOriginReviewV1 | null> {
     return (await readTaskOrigin(input)).originReview;
 }
 
 /** Shares the mark writer so pin, origin-error and fix-PR intent always survive. */
-export async function setTaskOriginReview(input: Readonly<{
-    collections: MarkCollections; entryRef: TriageEntryRefV1; displayAtMark: CorpusUserMarkDisplayV1;
-    originReview: TriageTaskOriginReviewV1 | null; nowMs: number; signal?: AbortSignal;
+export async function setTaskOriginReview(input: EntryMarkAddress & Readonly<{
+    displayAtMark: CorpusUserMarkDisplayV1;
+    originReview: TriageTaskOriginReviewV1 | null; nowMs: number;
 }>): Promise<CorpusSetFixPullRequestResultV1> {
     const options = input.signal ? { signal: input.signal } : undefined;
-    const markTag = await deriveUserMarkTag(input.collections.userMarks, input.entryRef, options);
+    const entryRef = entryRefForUserMark(input);
+    const markTag = await deriveUserMarkTag(input.collections.userMarks, entryRef, options);
     const existing = await readLiveMark(input.collections, markTag, options);
     const status = input.originReview === null ? 'unlinked' : 'linked';
     if (existing) {
@@ -362,7 +374,7 @@ export async function setTaskOriginReview(input: Readonly<{
     if (input.originReview === null) return { status };
     const written = await putCorpusRowOnce<CorpusUserMarkRowV1>({
         collection: input.collections.userMarks, rowId: markTag,
-        row: { markTag, pinned: false, markedAtMs: input.nowMs, entryRef: input.entryRef,
+        row: { markTag, pinned: false, markedAtMs: input.nowMs, entryRef,
             displayAtMark: input.displayAtMark, originReview: input.originReview },
         ...(input.signal ? { signal: input.signal } : {}),
     });

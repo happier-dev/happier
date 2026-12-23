@@ -19,6 +19,7 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 
 // Home admission, the applied Account lifetime, route policy/proofs and the RPC
 // client remain real. Only Home HTTP/Socket.IO and daemon HTTP are replaced.
@@ -50,7 +51,6 @@ let directReply = async (request: PeerMachineRpcDirectRequestV2): Promise<unknow
 let directRefusal = false;
 let directEnabled = true;
 let registryCatalog: ReturnType<typeof createPromptLibraryCatalogBoundary> | undefined;
-let fallbackHomeReads = 0;
 let nonIdentityResponse = false;
 
 function createDeclarationReply(pluginId = 'example.target') {
@@ -70,6 +70,7 @@ afterAll(() => boundary.dispose());
 
 describe('machineRpcWithServerScope signal (direct peer route)', () => {
     beforeEach(async () => {
+        vi.stubEnv('EXPO_PUBLIC_DEBUG', '1');
         boundary.resetRequests();
         // Retained Machine reads (Action schemas, source declarations) belong to one case.
         (await import('@/sync/ops/machineContributionRegistryProjection')).resetMachineProjectionReadsForTests();
@@ -86,7 +87,6 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
         directRefusal = false;
         directEnabled = true;
         registryCatalog = undefined;
-        fallbackHomeReads = 0;
         nonIdentityResponse = false;
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
         const home = await boundary.addHome('https://server-a.example.test', 'account_1', { serverIdentityId: 'srv_test_machine_rpc' });
@@ -103,8 +103,31 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
                 status: 'running', peerMediation: { loopback: { endpoint } },
             })),
         };
+        const respondToLoopback = (url: URL, init?: RequestInit): Response | Promise<Response> => {
+            expect(url.pathname).toBe(PEER_MACHINE_RPC_DIRECT_PATH_V2);
+            if (init?.method === 'OPTIONS') return new Response(null, { status: 204 });
+            expect(init?.method).toBe('POST');
+            const request = PeerMachineRpcDirectRequestV2Schema.parse(JSON.parse(String(init?.body)));
+            directRequests.push(request);
+            directSignals.push(init?.signal);
+            if (nonIdentityResponse) return new Response('unrelated listener', {
+                headers: { 'content-type': 'application/octet-stream' },
+            });
+            const response = directReply(request).then(result => Response.json(PeerMachineRpcDirectResponseV2Schema.parse(directRefusal ? {
+                v: 2, ok: false, requestId: request.requestId, method: request.method,
+                receipt: PEER_MEDIATION_RECEIPTS.rpcFellBackToServer, reasonCode: 'grant_invalid',
+            } : {
+                v: 2, ok: true, requestId: request.requestId, method: request.method,
+                receipt: PEER_MEDIATION_RECEIPTS.rpcDirectCallSucceeded, routeKind: 'loopback_direct', result,
+            })));
+            directResponses.push(response);
+            return response;
+        };
         boundary.setHttpResponder(async (input, init) => {
-            const path = new URL(String(input)).pathname;
+            const url = new URL(String(input));
+            if (url.origin === endpoint.url) return respondToLoopback(url, init);
+            if (url.origin !== home.serverUrl) return null;
+            const path = url.pathname;
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
                 id => id === machineRow.id ? machineRow : null);
             if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: home.accountId }));
@@ -135,34 +158,9 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
                     valueBase64Url: Buffer.from(new Uint8Array(64).fill(2)).toString('base64url') },
             }) });
         });
-        vi.stubGlobal('fetch', vi.fn<typeof fetch>((input, init) => {
-            const url = new URL(String(input));
-            if (directRefusal && url.origin === home.serverUrl && url.pathname === '/v1/features') {
-                fallbackHomeReads++;
-                return Promise.resolve(Response.json({ error: 'Home unavailable' }, { status: 503 }));
-            }
-            expect(url.origin).toBe(endpoint.url);
-            expect(url.pathname).toBe(PEER_MACHINE_RPC_DIRECT_PATH_V2);
-            if (init?.method === 'OPTIONS') return Promise.resolve(new Response(null, { status: 204 }));
-            expect(init?.method).toBe('POST');
-            const request = PeerMachineRpcDirectRequestV2Schema.parse(JSON.parse(String(init?.body)));
-            directRequests.push(request);
-            directSignals.push(init?.signal);
-            if (nonIdentityResponse) return Promise.resolve(new Response('unrelated listener', {
-                headers: { 'content-type': 'application/octet-stream' },
-            }));
-            const response = directReply(request).then(result => Response.json(PeerMachineRpcDirectResponseV2Schema.parse(directRefusal ? {
-                v: 2, ok: false, requestId: request.requestId, method: request.method,
-                receipt: PEER_MEDIATION_RECEIPTS.rpcFellBackToServer, reasonCode: 'grant_invalid',
-            } : {
-                v: 2, ok: true, requestId: request.requestId, method: request.method,
-                receipt: PEER_MEDIATION_RECEIPTS.rpcDirectCallSucceeded, routeKind: 'loopback_direct', result,
-            })));
-            directResponses.push(response);
-            return response;
-        }));
         account = await restoreServerAccountForTest({
             serverUrl: home.serverUrl, accountId: home.accountId, serverIdentityId: 'srv_test_machine_rpc', request: boundary.request,
+            additionalRequestOrigins: [endpoint.url],
         });
         // Bootstrap and later refreshes must hydrate the same advertised
         // topology through the real stored-content reader.
@@ -178,9 +176,12 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
         await resetServerReachabilitySupervisors();
         publishLocalDaemonStatus(getSystemTasksRunner(), null);
         vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
     });
 
-    it('uses the real Home baseline with zero direct requests when loopback locality is unproven', async () => {
+    it.each([true, false])('uses one Home request and only keeps a receipt in debug mode (%s)', async (debug) => {
+        vi.stubEnv('EXPO_PUBLIC_DEBUG', debug ? '1' : '0');
+        vi.stubGlobal('__DEV__', false);
         publishLocalDaemonStatus(getSystemTasksRunner(), null);
         boundary.setRpcResponder(async () => ({ from: 'Home' }));
         await expect(machineRpcWithServerScope({ machineId: 'machine_1', method: RPC_METHODS.DAEMON_MEMORY_STATUS,
@@ -188,9 +189,9 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
         expect(directRequests).toEqual([]);
         expect(grantRequests).toEqual([]);
         expect(boundary.requests).toHaveLength(1);
-        expect(getMachineRpcPeerMediationReceiptsSnapshot()).toEqual(expect.arrayContaining([
-            expect.objectContaining({ reasonCode: 'loopback_locality_unproven', routeKind: 'server_relay' }),
-        ]));
+        const receipts = getMachineRpcPeerMediationReceiptsSnapshot();
+        expect(receipts).toHaveLength(debug ? 1 : 0);
+        if (debug) expect(receipts[0]).toMatchObject({ reasonCode: 'loopback_locality_unproven', routeKind: 'server_relay' });
     });
 
     it('recovers a non-identity direct read through one real Home baseline request', async () => {
@@ -198,6 +199,7 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
         boundary.setRpcResponder(async () => ({ from: 'Home' }));
         await expect(machineRpcWithServerScope({ machineId: 'machine_1', method: RPC_METHODS.DAEMON_MEMORY_STATUS,
             payload: {} })).resolves.toEqual({ from: 'Home' });
+        expect(grantRequests, JSON.stringify(getMachineRpcPeerMediationReceiptsSnapshot())).toHaveLength(1);
         expect(directRequests).toHaveLength(1);
         expect(boundary.requests).toHaveLength(1);
         expect(getMachineRpcPeerMediationReceiptsSnapshot()).toEqual(expect.arrayContaining([
@@ -286,11 +288,10 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
         const survivors = Array.from({ length: 6 }, () => call());
         const settled = Promise.allSettled([first, ...survivors]);
         try {
-            // Every borrower still obtains its own Home admission. Issuance is
-            // the barrier, not a wall-time performance threshold.
+            // The same Home, requester, method and endpoint share one route grant.
+            // Every borrower still observes when the physical read is issued.
             await vi.waitFor(() => expect(onDispatched).toHaveBeenCalledTimes(7));
-            expect(grantRequests).toHaveLength(7);
-            expect(new Set(grantRequests.map(request => request.ephemeralPublicKeyBase64Url)).size).toBe(7);
+            expect(grantRequests).toHaveLength(1);
             expect(directRequests).toHaveLength(1);
             abort.abort();
             await expect(first).rejects.toMatchObject({ code: 'MACHINE_RPC_ABORTED' });
@@ -299,6 +300,8 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
             await expect(Promise.all(survivors)).resolves.toEqual(Array.from({ length: 6 }, () => ({ contributions: [] })));
             await expect(call()).resolves.toEqual({ contributions: [] });
             expect(directRequests).toHaveLength(2);
+            expect(directRequests[1]?.grant).toEqual(directRequests[0]?.grant);
+            expect(grantRequests).toHaveLength(1);
             expect(boundary.requests).toEqual([]);
         } finally {
             reply.resolve(null);
@@ -624,19 +627,28 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
         const calls = Array.from({ length: 2 }, () => machineRpcWithServerScope({ machineId: 'machine_1',
             method: RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ, payload, readAdmission, decodeResult, onDispatched }));
         const settled = Promise.allSettled(calls);
+        let restoreFetch: (() => void) | undefined;
         try {
             await vi.waitFor(() => expect(onDispatched).toHaveBeenCalledTimes(2));
             expect(directRequests).toHaveLength(1);
             await account!.dispose();
             account = undefined;
+            // Account disposal releases its HTTP fixture. Keep observing the external boundary
+            // while the already-dispatched loopback response settles.
+            restoreFetch = pushRuntimeFetchOverlay(() => boundary.request);
+            const homeReads = boundary.httpRequests.filter(request => new URL(request.url).pathname === '/v1/features');
             reply.resolve(null);
             const results = await settled;
-            expect(fallbackHomeReads).toBe(0);
+            expect(boundary.httpRequests.filter(request => new URL(request.url).pathname === '/v1/features')).toEqual(homeReads);
             expect(decodeResult).not.toHaveBeenCalled();
             expect(results).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({ status: 'rejected',
                 reason: expect.objectContaining({ rpcErrorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' }) })));
             expect(boundary.requests).toEqual([]);
-        } finally { reply.resolve(null); await settled; }
+        } finally {
+            reply.resolve(null);
+            await settled;
+            restoreFetch?.();
+        }
     });
 
     it('cancels a queued preparation promptly without opening its predecessor dispatch fence', async () => {

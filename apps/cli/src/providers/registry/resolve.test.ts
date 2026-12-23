@@ -1,3 +1,4 @@
+import { projectProviderDescribeV1, providerSettingsForDescribeProjectionV1 } from '@happier-dev/protocol/providers/connections/describeProjectionV1';
 import { describe, expect, it } from 'vitest';
 import {
   createProviderEndpointSetFingerprintV1,
@@ -1216,6 +1217,50 @@ describe('machine-aware provider connection resolver', () => {
       registry: registry(),
       dnsEvidenceByEndpointUrl: publicDns,
     })).toMatchObject({ status: 'invalid', reason: 'unknown_endpoint_override' });
+  });
+
+  it.each([
+    { endpointTemplateId: 'retired-endpoint', expected: { status: 'invalid', reason: 'unknown_endpoint_override' } },
+    { endpointTemplateId: 'responses', expected: { status: 'resolved' } },
+  ])('keeps the original resolution when another Machine references $endpointTemplateId', ({ endpointTemplateId, expected }) => {
+    const configured = connection('pc_scoped_describe', {
+      endpointOverridesByMachineId: {
+        'machine-b': [{ endpointTemplateId, baseUrl: 'https://other.example/v1' }],
+      },
+    });
+    const target = { connectionId: configured.id, machineId: 'machine-a' };
+    const settings = settingsWith([configured]);
+    const input = { ...target, registry: registry(), dnsEvidenceByEndpointUrl: publicDns };
+    expect(resolveProviderConnectionForMachine({ ...input, providerSettings: settings })).toMatchObject(expected);
+    const projection = projectProviderDescribeV1(splitProviderSettingsV1(settings).catalog, target);
+    expect(projection.connection).not.toHaveProperty('endpointOverridesByMachineId');
+    expect(resolveProviderConnectionForMachine({
+      ...input,
+      providerSettings: providerSettingsForDescribeProjectionV1(projection),
+      additionalEndpointTemplateIds: projection.additionalEndpointTemplateIds,
+    })).toMatchObject(expected);
+  });
+
+  it('keeps the configured managed hub in the selected Machine grant fingerprints', () => {
+    const configured = connection('pc_managed_hub', {
+      deployment: { kind: 'managedLocal' }, purposeBindingDefaults: {},
+      gatewayPlacement: { kind: 'machine', machineId: 'hub-a' },
+    });
+    const target = { connectionId: configured.id, machineId: 'machine-a' };
+    const input = { ...target, registry: registry(managedContribution('gateway-managed', { required: false })),
+      dnsEvidenceByEndpointUrl: new Map() };
+    const first = resolveProviderConnectionForMachine({ ...input, providerSettings: settingsWith([configured]) });
+    if (first.status !== 'resolved') throw new Error('Expected a managed connection');
+    const grant = { v: 1 as const, ...target, connectionSecurityFingerprint: first.record.connectionSecurityFingerprint,
+      endpointSetFingerprint: first.record.endpointSetFingerprint, confirmedAt: 2 };
+    const settings = settingsWith([configured], { machineGrants: [grant, { ...grant, machineId: 'unrelated' }] });
+    const projection = projectProviderDescribeV1(splitProviderSettingsV1(settings).catalog, target);
+    const view = providerSettingsForDescribeProjectionV1(projection);
+    expect(view.machineGrants).toEqual([grant]);
+    expect(resolveProviderConnectionForMachine({ ...input, providerSettings: view })).toMatchObject({
+      status: 'resolved', record: { connection: { gatewayPlacement: configured.gatewayPlacement },
+        authorization: { authorized: true, grantKind: 'machine' } },
+    });
   });
 
   it('rejects poison connection identifiers before registry lookup', () => {

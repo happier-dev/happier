@@ -1,3 +1,4 @@
+import { projectTeamResourceSelectionToSessionPurposeBinding, type SessionTeamDirectMaterialOrigin } from '@happier-dev/cli-common/connectedAccounts';
 import { withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import type { TeamCredentialDirectMaterialClient } from '../directMaterial/teamCredentialDirectMaterialClient';
 import type { TeamCredentialDirectMaterialConsumerV1 } from '@happier-dev/protocol/teams';
@@ -27,7 +28,7 @@ import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugin
 import { buildQualifiedConnectedAccountLocalSubjectId, ConnectedAccountServiceIdentityV1Schema, HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
 import { MCP_REQUEST_AUTH_PURPOSE } from '@/mcp/runtime/mcpRequestAuth';
-import type { PluginContributionIdentityV1, ConnectedServiceCredentialRevisionV1, QualifiedConnectedAccountPurposeBindingsV1, QualifiedConnectedAccountPurposeBindingV1, QualifiedConnectedAccountPurposeBindingTargetV1, QualifiedConnectedAccountPurposeTeamResourceSelectionV1, QualifiedConnectedAccountPurposeV1, QualifiedConnectedAccountRequestAuthUseV1, QualifiedConnectedAccountRef, TeamResourceConnectedServiceSelectionV2 } from '@happier-dev/protocol';
+import type { PluginContributionIdentityV1, ConnectedServiceCredentialRevisionV1, QualifiedConnectedAccountPurposeBindingsV1, QualifiedConnectedAccountPurposeBindingV1, QualifiedConnectedAccountPurposeBindingTargetV1, QualifiedConnectedAccountPurposeTeamResourceSelectionV1, QualifiedConnectedAccountPurposeV1, QualifiedConnectedAccountRequestAuthUseV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -92,15 +93,12 @@ export type ConnectedAccountPurposeBindingIntentSelection = Readonly<{
 }>;
 
 /** Admission pointer to one exact recipient-scoped Team material row. */
-export type ConnectedAccountTeamDirectMaterialOrigin = Readonly<{
-  /** Team routing captured by the admitting owner, never inferred from the source member. */
-  teamId?: string;
-  purpose: QualifiedConnectedAccountPurposeV1;
-  resourceId: string;
-  disclosedMember: QualifiedConnectedAccountRef;
+export type ConnectedAccountTeamDirectMaterialOrigin = SessionTeamDirectMaterialOrigin & Readonly<{
   /** Host-private finite admission; released with the existing operation lease. */
   admittedActionMaterial?: Extract<Awaited<ReturnType<TeamCredentialDirectMaterialClient['open']>>, { ok: true }>;
 }>;
+
+export { projectTeamResourceSelectionToSessionPurposeBinding };
 // The runtime adapter supplies the worker Machine for execution Runs.
 type TeamDirectMaterialConsumer =
   | Exclude<TeamCredentialDirectMaterialConsumerV1, { kind: 'execution_run' }>
@@ -638,45 +636,6 @@ function teamResourceUnavailable(reason: 'session_required' | 'scope_unauthorize
       ? 'The selected Team credential is outside the declared service scope'
       : 'The selected Team credential requires an admitted Session or Action binding',
     details: { reason },
-  });
-}
-
-/**
- * A Team resource selection as a Session/Execution Run purpose binding: the
- * purpose target stays `account | group` (lane 10 child 02 :271, child 06
- * :506). A direct selection binds its disclosed source member and carries the
- * materialization origin that opens it only through the Home-admitted Team
- * binding; it is never resolved against the viewer's own inventory. A
- * brokered selection is served by its broker and has no purpose binding here.
- */
-export function projectTeamResourceSelectionToSessionPurposeBinding(input: Readonly<{
-  teamId?: string;
-  purpose: QualifiedConnectedAccountPurposeV1;
-  service: PluginContributionIdentityV1;
-  selection: TeamResourceConnectedServiceSelectionV2;
-}>): Readonly<{
-  binding: QualifiedConnectedAccountPurposeBindingV1;
-  origin: ConnectedAccountTeamDirectMaterialOrigin;
-}> | null {
-  const selection = input.selection;
-  if (
-    selection.deliveryMode !== 'direct'
-    || contributionKey(selection.disclosedMember.service) !== contributionKey(input.service)
-  ) return null;
-  const purpose = Object.freeze({
-    consumer: Object.freeze({ ...input.purpose.consumer }),
-    purpose: input.purpose.purpose,
-  });
-  const disclosedMember = Object.freeze({
-    service: Object.freeze({ ...selection.disclosedMember.service }),
-    accountId: selection.disclosedMember.accountId,
-  });
-  return Object.freeze({
-    binding: Object.freeze({
-      purpose,
-      target: Object.freeze({ kind: 'account' as const, account: disclosedMember }),
-    }),
-    origin: Object.freeze({ ...(input.teamId ? { teamId: input.teamId } : {}), purpose, resourceId: selection.resourceId, disclosedMember }),
   });
 }
 

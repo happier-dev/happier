@@ -21,10 +21,10 @@ vi.mock('react-native-unistyles', async () =>
 vi.mock('@/components/ui/popover', async (importOriginal) =>
   (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal),
 );
-vi.mock('@/sync/ops/scm/machineScm', () => ({
-  machineScmHostingRepositoryDescribePublishTargets: vi.fn<
-    typeof import('@/sync/ops/scm/machineScm').machineScmHostingRepositoryDescribePublishTargets
-  >(),
+const describeForgeOnMachine = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>(),
+  machineRpcWithServerScope: describeForgeOnMachine,
 }));
 
 afterEach(() => {
@@ -34,7 +34,6 @@ afterEach(() => {
 
 const { createPlainPromptLibraryCatalogHomeFixture } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
-const { machineScmHostingRepositoryDescribePublishTargets } = await import('@/sync/ops/scm/machineScm');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { ValueFieldSelect } = await import('@/components/ui/forms/ValueFieldSelect');
 const { Item } = await import('@/components/ui/lists/Item');
@@ -72,6 +71,7 @@ async function openDescribeWithTargets(
   serverUrl: string,
   targets: readonly (typeof PERSONAL_TARGET | typeof ORG_TARGET)[],
   starter: Readonly<{ itemId: string; sourceId?: string; version?: string }> = { itemId: 'static-website' },
+  focusedHomeTargets = targets,
 ) {
   const catalog = JSON.parse(
     readFileSync(
@@ -108,12 +108,12 @@ async function openDescribeWithTargets(
   if (!scope) throw new Error('Expected admitted Home Account');
   await publishMachineInventoryForTest(scope, [createMachineFixture({ activeAt: Date.now() })]);
 
-  vi.mocked(machineScmHostingRepositoryDescribePublishTargets).mockResolvedValue(
+  describeForgeOnMachine.mockImplementation(async ({ serverId, accountId }) =>
     ScmHostingRepositoryDescribePublishTargetsResponseSchema.parse({
       success: true,
       defaultRepositoryName: 'rye-orders',
       auth: { state: 'authenticated', profileKind: 'connected_account' },
-      targets: [...targets],
+      targets: [...(serverId === scope.serverId && accountId === scope.accountId ? targets : focusedHomeTargets)],
     }),
   );
 
@@ -128,7 +128,7 @@ async function openDescribeWithTargets(
     }) as ReturnType<typeof actionFrontDoor.createFrontDoorUiActionExecutor>,
   );
 
-  const screen = await renderScreen(<NewAppScreen onClose={() => {}} starter={starter} />);
+  const screen = await renderScreen(<NewAppScreen onClose={() => {}} serverId={scope.serverId} starter={starter} />);
   await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false));
   await screen.pressByTestIdAsync('newApp.continue');
   await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.description')).toBeTruthy());
@@ -145,10 +145,12 @@ async function openDescribeWithTargets(
   return { fixture, screen, createdInputs, repositoryRow, ownerSelect };
 }
 
-it('lets the person choose an organization when describePublishTargets returns multiple owners and submits it to projects.starters.create', async () => {
+it('uses the starter Home’s forge owners and submits the selected organization to projects.starters.create', async () => {
   const { fixture, screen, createdInputs, repositoryRow, ownerSelect } = await openDescribeWithTargets(
     'https://new-app-forge-owner-multi.test',
     [PERSONAL_TARGET, ORG_TARGET],
+    undefined,
+    [PERSONAL_TARGET],
   );
   try {
     await waitForHomeGovernance(() => expect(repositoryRow()?.props.subtitle).toContain('alice/rye-orders'));

@@ -7,8 +7,9 @@ import type { ActionExecuteResult, ActionFailureCauseV1 } from '@happier-dev/pro
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { Modal } from '@/modal';
-import type { PluginUiActionFailureV1, PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
+import { readPluginUiOpenSurfaceFailureReasonV1, type PluginUiActionFailureV1, type PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
+import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
@@ -18,26 +19,34 @@ import { MachineElevationFailureV1Schema } from '@happier-dev/protocol/machines/
 import { MachineReachabilityNativeFailureDetailsV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { readDeploymentInstallationReplacementRefusalV1, readDeploymentMoveStorageFailureDetailsV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { readDeploymentInstallationReplacementRefusalV1, readDeploymentMoveStorageFailureDetailsV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { readDeploymentRefusalRecoveryText } from '@/components/projects/deployments/deploymentRecoveryText';
 import { FeatureDecisionSchema } from '@happier-dev/protocol/features/decision';
 import { readTeamCreationPolicyRefusalV1 } from '@happier-dev/protocol/teams';
+import { PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1, PLUGIN_WEBHOOK_HEARTBEAT_ENROLL_FAILURE_PHASE_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { teamsCreateRefusalText } from '@/components/settings/teams/collection/teamsCreateGuidanceText';
 
 import { t, tLoose } from '@/text';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
+import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { connectedServiceUxDiagnosticBodyKey } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCopy';
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
-import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
-import { resolveMachineAvailabilityReasonCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
+import { resolveApprovalNotSupportedDescriptionKey, resolveMachineAvailabilityReasonCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 import { getUiFeatureDefinition } from '@/sync/domains/features/featureRegistry';
 import { readSessionInputHeldCauseV1, type SessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : null;
+}
+
+export function describeWidgetPublicProfileRefusal(code: unknown): string | null {
+    return code === 'widget_public_profile_presentation_unavailable' ? t('widgetAdd.refusals.publicPresentationUnavailable') : null;
 }
 
 /**
@@ -50,6 +59,8 @@ function readWidgetInputsInvalidMessage(details: unknown): string {
     for (const field of Array.isArray(fields) ? fields : []) {
         const record = asRecord(field);
         if (!record) continue;
+        const publicRefusal = describeWidgetPublicProfileRefusal(record.reasonCode);
+        if (publicRefusal) return publicRefusal;
         if (record.status === 'denied') return t('widgetAdd.refusals.inputsAccessDenied');
         if (record.status === 'unavailable') return t('widgetAdd.refusals.inputsChoicesUnavailable');
         if (record.reasonCode === 'input_type_option_invalid' || record.reasonCode === 'widget_input_option_unavailable') return t('widgetAdd.refusals.inputsChoiceGone');
@@ -79,7 +90,8 @@ function readWidgetRefusalMessage(code: unknown, details?: unknown): string | nu
         default:
             // A write whose acknowledgement never came back (`widget_add_unknown`, `widget_write_ack_unknown`, …) may or may
             // not have landed: say the Home did not confirm it, never that it simply failed.
-            return typeof code === 'string' && /^widget_[a-z_]+_unknown$/.test(code) ? t('widgetAdd.refusals.writeUnconfirmed') : null;
+            return describeWidgetPublicProfileRefusal(code) ??
+                (typeof code === 'string' && /^widget_[a-z_]+_unknown$/.test(code) ? t('widgetAdd.refusals.writeUnconfirmed') : null);
     }
 }
 
@@ -133,8 +145,14 @@ export function readRuntimeActionDisabledReason(value: unknown): Readonly<{ fami
 }
 
 export type FailurePresentationOptions = Readonly<{ safeToRetry?: boolean; notAppliedMessage?: string; closedCodesOnly?: boolean;
+    outcomeUnknownMessage?: string;
     reviewStart?: boolean;
+    retryIntent?: 'send-question-answer';
+    /** Replaces the generic "selected target is unavailable" sentence when the refusal names no more exact reason. */
+    targetUnavailableMessage?: string;
     detailsAudience?: 'recipient';
+    /** Where a typed Session-start refusal puts its code: `details` when the caller shows it behind Technical details. */
+    spawnCodePlacement?: SessionSpawnFailureCodePlacement;
     machine?: MachineUnsupportedOperationContext;
     serviceCommand?: Readonly<{ service: string; machine: string }> }>;
 
@@ -182,15 +200,20 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     if (isDemoUnavailable(value)) return t('common.demo.notInDemoReason');
     const record = asRecord(value);
     if (!record) return null;
+    const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
+    if (code === PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1.error
+        && readActionFailureCauseV1(record.failureCause).phase === PLUGIN_WEBHOOK_HEARTBEAT_ENROLL_FAILURE_PHASE_V1) {
+        return t('errors.heartbeatPluginWebhooksDisabled');
+    }
     const settings = describeActionAccountSettingsRefusal({
-        errorCode: record.errorCode ?? record.code ?? record.rpcErrorCode,
+        errorCode: code,
         details: options?.detailsAudience === 'recipient' ? undefined : record.details,
         failureCause: record.failureCause,
         reviewStart: options?.reviewStart,
     });
     if (settings) return t(settings.messageKey);
     if (options?.closedCodesOnly) return readFailureFallbackMessage({
-        errorCode: record.errorCode ?? record.code ?? record.rpcErrorCode,
+        errorCode: code,
         // Only the runtime refusal's closed reason is read from it; its text never becomes the sentence here.
         error: record.error,
         details: options.detailsAudience === 'recipient' ? undefined : record.details,
@@ -198,7 +221,7 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     }, options);
     if (record.type === 'error') {
         const spawn = readSessionSpawnNewFailure(record);
-        return spawn ? resolveSessionSpawnNewResultFailureMessage(spawn) : null;
+        return spawn ? resolveSessionSpawnNewResultFailureMessage(spawn, undefined, options?.spawnCodePlacement) : null;
     }
     const pluginError = isPluginError(value);
     // Resource snapshots retain adapter diagnostics in `message`; only an
@@ -206,7 +229,6 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     const authoredMessage = pluginError ? value.data.message
         : !(value instanceof Error) && isFailedResult(record) ? record.message : undefined;
     const message = typeof authoredMessage === 'string' ? authoredMessage.trim() : '';
-    const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
     const remediation = pluginError ? readPluginActionFailureAuthorPayload(value.data).remediation
         : PluginDiagnosticRemediationV1Schema.safeParse(record.remediation).data;
     // A bare machine token in the message slot ("outcome_unknown") is a code, not the author's words: the typed code says it.
@@ -240,13 +262,17 @@ export function describeDeploymentMoveStorageFailure(code: unknown, details: unk
 function readFailureFallbackMessage(record: Record<string, unknown>, options?: FailurePresentationOptions): string | null {
     const childSession = readSessionSpawnNewFailure(record);
     if (childSession) {
-        return resolveSessionSpawnNewResultFailureMessage(childSession);
+        return resolveSessionSpawnNewResultFailureMessage(childSession, undefined, options?.spawnCodePlacement);
     }
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
     if (record.error === API_TOKEN_ENCRYPTED_CONTENT_REFUSAL) return t('errors.apiTokenEncryptedContentRefusal');
     if (record.error === API_TOKEN_PRESENT_USER_REFUSAL) return t('errors.apiTokenPresentUserRefusal');
+    if (code === 'api_token_required') return t('approvalProfileConnections.failure.connectionGone');
     if (code === 'recipient_key_unavailable' && asRecord(record.details)?.reason === 'encryption_setup_required') {
         return `${t('errors.clientRequired')} ${t('navigation.restoreWithSecretKey')}.`;
+    }
+    if (code === 'recipient_key_unavailable' && asRecord(record.details)?.reason === 'update_required') {
+        return t('settingsAccount.encryptionUpdateRequired');
     }
     if (code === VENDOR_HANDOFF_UNSUPPORTED) return t('session.actionMenu.handoffUnavailable.agentUnsupported');
     if (code === 'unsupported') {
@@ -276,10 +302,20 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (transient) return !options?.safeToRetry && transient.effectMayHaveApplied ? t('toolView.pending.unknownDescription') : transient.message;
     // An unconfirmed effect keeps its recovery even when its transport cause is known.
     // One neutral sentence for every surface; drag-and-drop keeps its own list wording at its own call sites.
-    if (isActionOutcomeUnknownErrorCodeV1(code)) return t(options?.safeToRetry ? 'errors.tryAgain' : 'errors.scmOutcomeUnknown');
+    if (isActionOutcomeUnknownErrorCodeV1(code)) {
+        return options?.outcomeUnknownMessage ?? t(options?.safeToRetry ? 'errors.tryAgain' : 'errors.scmOutcomeUnknown');
+    }
     // A transport wrapper can say Forbidden while its producer names unavailable
     // infrastructure. Present that validated cause before the wrapper's generic copy.
     const cause = record.failureCause === undefined ? null : readActionFailureCauseV1(record.failureCause);
+    const openSurfaceReason = readPluginUiOpenSurfaceFailureReasonV1(cause ?? undefined);
+    if (openSurfaceReason) return t(`pluginSurfaces.openRefusal.${openSurfaceReason}`);
+    if (code === 'recipient_key_unavailable' && cause?.phase === 'approval.artifact_create'
+        && asRecord(record.details)?.reason === 'encryption_inconsistent') {
+        return t('approvals.artifactEncryptionInconsistent');
+    }
+    const approvalDescriptionKey = resolveApprovalNotSupportedDescriptionKey(code, cause);
+    if (approvalDescriptionKey) return t(approvalDescriptionKey);
     if (cause?.phase.startsWith('plugin.webhook.')) {
         switch (cause.errorCode) {
             case 'idempotency_conflict':
@@ -336,7 +372,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (isMachineUnreachableFailureCode(code)) {
         return t('errors.daemonUnavailableBody');
     }
-    if (code === 'upstream_error' || code === 'service_unavailable') return t('errors.serverError');
+    // A Home answer outside its named refusals (5xx, 408, 429) is the Home's own failure; the code stays in details.
+    if (code === 'upstream_error' || code === 'service_unavailable' || code === 'home_unknown') return t('errors.serverError');
     if (code === 'command_failed') return t('workflows.problem.commandFailed');
     const discussionCode = typeof code === 'string' && code.startsWith('discussion')
         ? DiscussionErrorCodeV1Schema.safeParse(code) : null;
@@ -344,6 +381,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     const prerequisite = describeActionExecutionPrerequisite(code);
     if (prerequisite) return record.kind === 'refused' && prerequisite.recovery === 'access'
         ? t('files.transfers.failureReasons.accessRefused') : prerequisite.message;
+    if (code === 'account_key_added_in_another_tab') return t('settingsAccount.keyAddedInAnotherTab');
     if (code === 'contributed_action_unavailable') return t('pluginRuntime.actionUnavailable');
     if (code === 'session_input_target_unavailable' || code === 'requester_session_not_current') return t('session.pendingMessages.admissionRejected.targetUnavailable');
     if (code === 'permission_exceeds_ceiling') return t('organizationPolicy.permissionModeChangeRefused');
@@ -391,17 +429,24 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         || code === 'account_settings_mutation_conflict') return t('settings.writeContextChanged');
     if (code === 'mcp_catalog_conflict' || code === 'acp_catalog_conflict' || code === 'revision_conflict'
         || code === 'resource_changed' || code === 'settings_conflict' || code === 'references_conflict'
-        || code === 'currentness_conflict') {
+        || code === 'currentness_conflict' || code === 'coach_remedy_unavailable' || code === 'coach_evidence_not_current') {
         return t('approvals.conflictFailure');
     }
     if (code === 'version_mismatch' || code === 'version-mismatch') return t('artifacts.browser.conflict.title');
     if (code === 'artifact_not_found' || code === 'not_found') return t('artifacts.notFound');
+    if (code === 'artifact_content_unavailable') return t('common.unavailable');
     if (code === 'public_share_not_found') return t('shareSheet.publicLink.gone');
     if (typeof code === 'string' && code.startsWith('project_account_')) return t('widgetAdd.refusals.areaUnavailable');
-    if (code === 'server_unreachable' || code === 'home_unreachable') return t('settingsPlugins.targetSelection.unreachableThisHome');
+    if (code === 'server_unreachable' || code === 'home_unreachable' || code === 'endpoint_offline'
+        || code === 'transport_unavailable') {
+        return options?.retryIntent === 'send-question-answer'
+            ? t('tools.askUserQuestion.offlineRetry')
+            : t('settingsPlugins.targetSelection.unreachableThisHome');
+    }
     if (code === 'unreachable' || (code == null && record.kind === 'unreachable')) return t('errors.networkError');
     if (code === 'invalid_encrypted_envelope' || code === 'plugin_action_input_schema_invalid') return t('common.requestFailed');
     if (code === 'plugin_action_unavailable') return t('ui.pluginUi.actionUnavailable');
+    if (code === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE') return t('settingsProviders.errors.pluginRuntimeUnavailableDescription');
     if (code === 'preset_limit_reached') return t('machinePresets.limitWaits');
     if (code === 'pool_no_available_machine') return t('machinePresets.poolNoMachine');
     if (code === 'approval_required') return options?.notAppliedMessage ?? t('notifications.activity.permissionFallbackBody');
@@ -409,6 +454,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'present_user_required') return t('settingsActions.reasons.presentUserRequired');
     if (code === 'team_authentication_required') return t('session.access.authenticationRequired');
     if (code === 'team_authentication_unavailable') return t('session.access.authenticationUnavailable');
+    // A person's decline keeps the approval vocabulary the App already uses; a surface's own not-applied message still wins.
+    if (code === 'approval_rejected') return options?.notAppliedMessage ?? formatApprovalDecisionFailureLabel(code);
     if (code === 'approval_canceled' || code === 'plugin_action_current_intent_rejected') {
         return options?.notAppliedMessage ?? t('voiceSurface.actionCanceled');
     }
@@ -425,6 +472,11 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (widgetRefusal) return widgetRefusal;
     const sessionInputLabel = getSessionInputFailureLabelKey({ code });
     if (sessionInputLabel) return t(sessionInputLabel);
+    if (code === 'codex_reset_credit_sign_in_required' || code === 'codex_reset_credit_native_login_required') {
+        return t('newSession.codexCloud.signInRequired');
+    }
+    if (code === 'codex_reset_credit_rejected') return t('errors.operationFailed');
+    if (code === 'codex_reset_credit_window_unavailable') return t('session.usageLimitRecovery.resetCreditWindowUnavailable');
     if (code === 'feature_policy_disabled') return t('settingsVoice.pages.conversations.agentFeatureRequired', { feature: t('settingsFeatures.expVoiceAgent') });
     if (code === 'account_mode_mismatch' || code === 'recipient_mode_unsupported') return t('secrets.catalog.status.recipient_mode_unsupported');
     const managedRefusal = typeof code === 'string' ? describeManagedAcquisitionRefusal(code) : null;
@@ -446,7 +498,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         case 'database_cancelled':
             return t(`plugins.database.failure.${code}`);
     }
-    const deploymentRefusal = code === 'template_domain_required' ? readDeploymentRefusalRecoveryV1(code, record.details) : null;
+    const deploymentRefusal = code === 'template_domain_required' ? readDeploymentRefusalRecoveryText(code, record.details) : null;
     if (deploymentRefusal) return deploymentRefusal.remedy;
     // The Home refused the target Machine as offline (its admission's typed availability diagnostic, carried as the
     // HTTP refusal body or as the diagnostic itself): say so instead of a bare "Request failed."
@@ -457,12 +509,27 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (teardownPreviewCopy) return teardownPreviewCopy;
     // A Workflow start whose project folder the target Machine could not use (`workflow_workspace` refusal).
     if (targetDetails?.reason === 'workspace_unavailable') return t('errors.workspaceUnavailableOnMachine');
-    if (code === 'target_unavailable') return t('errors.actionTargetUnavailable');
+    if (code === 'target_unavailable') return options?.targetUnavailableMessage ?? t('errors.actionTargetUnavailable');
+    // The chosen window closed before the choice was saved: the picker's own sentence asks for another one.
+    if (code === 'computer_target_not_available') return t('computerUse.picker.closed');
+    // A read or run that needs a Machine nobody chose (no Session to run in, and no Machine named).
+    if (code === 'machine_not_selected') return t('workflows.page.unavailable.machine_not_selected');
+    // A read or run that needs a Session nobody chose (a walkthrough's Narrator choices come from its Session).
+    if (code === 'session_not_selected') return t('errors.sessionNotSelected');
+    // A typed Session id that opens no Session for this Account (unknown, or not this Account's).
+    if (code === 'session_not_found') return t('errors.sessionNotFound');
     if (code === 'session_runner_unavailable') return t('errors.sessionRunnerUnavailable');
     // A Home or Machine answer the reader could not parse; the code alone says nothing to a person.
     if (code === 'invalid_response') return t('errors.unreadableReply');
     // A read of the Home that got no answer: a lost connection, or a Home that is down behind its proxy.
     if (code === 'network_error' || code === 'http_error') return t('server.homes.unavailableDescription');
+    // The Action executor wraps a fetch rejection in a generic failure and carries its original error class.
+    if (code == null || code === 'action_failed') {
+        const fetchMessage = record instanceof TypeError ? record.message
+            : cause?.errorClass === 'TypeError' && cause.errorCode == null && cause.httpStatus == null && typeof record.error === 'string'
+                ? record.error : null;
+        if (fetchMessage !== null && isFetchTransportFailure(fetchMessage, true)) return t('errors.networkError');
+    }
     if (options?.closedCodesOnly) return null;
     // Error text that only repeats its code leaves the caller's fallback in place.
     // A runtime refusal's error is its reason code, not a sentence.
@@ -470,7 +537,10 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (error.length > 0 && error !== code) return error;
     const errorMessage = typeof record.errorMessage === 'string' ? record.errorMessage.trim() : '';
     if (errorMessage.length > 0 && errorMessage !== code) return errorMessage;
-    return null;
+    // A provider's typed refusal is true for any Action. Every other cause leaves the caller its own sentence; a failed
+    // step's Agent causes belong to `presentWorkflowStepFailure`.
+    const provider = ProviderErrorCodeV1Schema.safeParse(code);
+    return provider.success ? t(presentProviderError(provider.data).descriptionKey) : null;
 }
 
 function readTransientFailure(record: Record<string, unknown> | null, options?: FailurePresentationOptions) {
@@ -541,8 +611,10 @@ export function presentActionExecutionFailure(failure: PluginUiActionFailureV1, 
         ...Object.entries(details).map(([key, value]) => ({ key, label: key, value: String(value) })),
         ...(failure.failureCause ? [
             { key: 'causePhase', label: t('approvals.failureTechnicalLabels.causePhase'), value: failure.failureCause.phase },
-            { key: 'errorClass', label: t('approvals.failureTechnicalLabels.errorClass'), value: failure.failureCause.errorClass },
-            ...(failure.failureCause.errorCode ? [{ key: 'causeCode', label: t('approvals.failureTechnicalLabels.causeCode'), value: failure.failureCause.errorCode }] : []),
+            ...(failure.failureCause.errorClass === 'AxiosError' ? []
+                : [{ key: 'errorClass', label: t('approvals.failureTechnicalLabels.errorClass'), value: failure.failureCause.errorClass }]),
+            ...(failure.failureCause.errorCode && failure.failureCause.errorCode !== failure.errorCode
+                ? [{ key: 'causeCode', label: t('approvals.failureTechnicalLabels.causeCode'), value: failure.failureCause.errorCode }] : []),
             ...('nativeErrorCode' in failure.failureCause && failure.failureCause.nativeErrorCode
                 ? [{ key: 'nativeErrorCode', label: t('approvals.failureTechnicalLabels.causeCode'), value: failure.failureCause.nativeErrorCode }] : []),
             ...('nativeErrorReason' in failure.failureCause && failure.failureCause.nativeErrorReason
@@ -566,6 +638,7 @@ export function presentActionExecutionResult(result: ActionExecuteResult): void 
 
 export function alertActionExecutionFailure(failure: PluginUiActionFailureV1, options?: FailurePresentationOptions & Readonly<{
     fallbackMessage?: string;
+    title?: string;
     recovery?: Parameters<typeof alertActionFailure>[0]['recovery'];
     alert?: Parameters<typeof alertActionFailure>[1];
 }>): void {
@@ -574,6 +647,7 @@ export function alertActionExecutionFailure(failure: PluginUiActionFailureV1, op
         return;
     }
     alertActionFailure({
+        title: options?.title,
         reason: presentActionExecutionFailure(failure, options?.fallbackMessage, options).reason,
         code: failure.errorCode,
         requestId: failure.requestId,

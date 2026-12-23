@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ManagedResourceDependencyV1Schema } from '../../machines/managed/managedDependencyV1.js';
+import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1, ArtifactKeyHandoffItemsV1Schema } from '../../artifacts/artifactOwnerV1.js';
 
 /**
  * Typed Home-governance denials and conflicts.
@@ -18,8 +19,11 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'home_owner_transfer_required',
   /** A Team would be left with no active owner. Decided by the Team owner. */
   'team_owner_transfer_required',
+  ARTIFACT_KEY_HANDOFF_REQUIRED_V1,
   /** The policy changed since the editor loaded it. */
   'home_policy_revision_conflict',
+  'account_would_lose_all_login_routes',
+  'home_policy_certificate_required_by_team',
   /** Home settings changed since the editor loaded them. */
   'home_settings_revision_conflict',
   'operator_cost_rate_version_conflict',
@@ -141,6 +145,9 @@ export const HomeGovernanceErrorV1Schema = lazyZodSchema(() => z.union([z.strict
 }), z.strictObject({
   error: z.literal('account_erasure_deployment_cleanup_required'),
   blocker: AccountErasureDeploymentBlockerV1Schema,
+}), z.strictObject({
+  error: z.literal(ARTIFACT_KEY_HANDOFF_REQUIRED_V1),
+  items: ArtifactKeyHandoffItemsV1Schema,
 })]));
 
 export type HomeGovernanceErrorV1 = z.infer<typeof HomeGovernanceErrorV1Schema>;
@@ -181,7 +188,10 @@ const HOME_GOVERNANCE_ERROR_HTTP_STATUS = {
   home_governance_setup_required: 409,
   home_owner_transfer_required: 409,
   team_owner_transfer_required: 409,
+  [ARTIFACT_KEY_HANDOFF_REQUIRED_V1]: 409,
   home_policy_revision_conflict: 409,
+  account_would_lose_all_login_routes: 409,
+  home_policy_certificate_required_by_team: 409,
   home_policy_widening_unconfirmed: 409,
   home_settings_revision_conflict: 409,
   operator_cost_rate_version_conflict: 409,

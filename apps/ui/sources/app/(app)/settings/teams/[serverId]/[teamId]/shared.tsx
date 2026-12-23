@@ -34,7 +34,7 @@ export function TeamSharedKindRoute() {
     const kind = readTeamSharedListKind(rawKind);
     return kind ? (
         <TeamSharedKindScreen serverId={serverId} teamId={teamId} kind={kind} />
-    ) : <SurfaceStateCard testID="team-shared-kind-unknown" kind="unavailable" title={t('common.unavailable')} />;
+    ) : <SurfaceStateCard replacesContent testID="team-shared-kind-unknown" kind="unavailable" title={t('common.unavailable')} />;
 }
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 export { TeamSharedKindRoute as WorkspaceRouteBody };

@@ -40,11 +40,16 @@ export function registerAccountSignInRoutes(app: Fastify): void {
         preHandler,
         schema: {
             body: AccountSignInsListInputSchema,
-            querystring: z.object({ includeUpgradeBlockers: z.optional(z.literal("1")) }),
+            querystring: z.object({
+                includeUpgradeBlockers: z.optional(z.literal("1")),
+                includeCurrentSignInMachineAccess: z.optional(z.literal("1")),
+            }),
             response: { 200: AccountSignInsListOutputSchema, 403: PresentUserRequiredResponseSchema },
         },
     }, async (request, reply) => {
-        const result = await listAccountSignIns(request.userId, request.authSignInId);
+        const result = await listAccountSignIns(request.userId, request.authSignInId, {
+            includeCurrentSignInMachineAccess: request.query.includeCurrentSignInMachineAccess === "1",
+        });
         const needsBlockers = request.body.includeUpgradeBlockers || request.query.includeUpgradeBlockers === "1";
         if (!needsBlockers) return reply.send(result);
         const upgradeBlockingMachineIds = await inReadSnapshot(tx => readAccountUpgradeBlockingMachineIdsInTx(tx, request.userId));

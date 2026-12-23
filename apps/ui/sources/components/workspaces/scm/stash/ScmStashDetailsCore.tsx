@@ -1,3 +1,4 @@
+import { SCM_REVIEW_LIMITS } from '@/scm/review/scmReviewLimits';
 import * as React from 'react';
 import { Platform, Pressable, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -28,7 +29,7 @@ import { type ScmStashDetailsAdapter } from './scmStashAdapter';
 import {
     isManagedStashTransientErrorCode,
     resolveManagedStashRetryDelayMs,
-    resolveManagedStashRetryMaxIntervalMs,
+    MANAGED_STASH_RETRY_MAX_INTERVAL_CEILING_MS,
     shouldContinueManagedStashRetry,
 } from './scmStashRetry';
 
@@ -75,13 +76,7 @@ export const ScmStashDetailsCore = React.memo((props: ScmStashDetailsCoreProps) 
     const scmWriteEnabled = useFeatureEnabled('scm.writeOperations') === true;
     const wrapLines = useSetting('wrapLinesInDiffs') === true;
     const showLineNumbers = useSetting('showLineNumbers') === true;
-    const autoRefreshIntervalSetting = useSetting('scmFilesAutoRefreshIntervalMs');
-    const scmReviewMaxFilesSetting = useSetting('scmReviewMaxFiles');
-    const scmReviewMaxChangedLinesSetting = useSetting('scmReviewMaxChangedLines');
-    const retryMaxIntervalMs = React.useMemo(
-        () => resolveManagedStashRetryMaxIntervalMs(autoRefreshIntervalSetting),
-        [autoRefreshIntervalSetting],
-    );
+    const retryMaxIntervalMs = MANAGED_STASH_RETRY_MAX_INTERVAL_CEILING_MS;
 
     const [isLoadingStashes, setIsLoadingStashes] = React.useState(true);
     const [stashesError, setStashesError] = React.useState<string | null>(null);
@@ -302,8 +297,7 @@ export const ScmStashDetailsCore = React.memo((props: ScmStashDetailsCoreProps) 
 
     const diffBlocks = React.useMemo(() => buildDiffBlocks({ unified_diff: diffState.diff }), [diffState.diff]);
     const diffFiles = React.useMemo(() => buildDiffFileEntries(diffBlocks), [diffBlocks]);
-    const maxFiles = typeof scmReviewMaxFilesSetting === 'number' && Number.isFinite(scmReviewMaxFilesSetting) ? scmReviewMaxFilesSetting : 25;
-    const maxChangedLines = typeof scmReviewMaxChangedLinesSetting === 'number' && Number.isFinite(scmReviewMaxChangedLinesSetting) ? scmReviewMaxChangedLinesSetting : 2000;
+    const { maxFiles, maxChangedLines } = SCM_REVIEW_LIMITS;
     const totalChangedLines = React.useMemo(() => {
         let total = 0;
         for (const file of diffFiles) {

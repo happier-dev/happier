@@ -12,27 +12,50 @@
         "seed": "Machine caretaker"
       }
     },
-    "instructions": {
-      "markdown": "Check reachable Machines for available disk, pending updates and Sessions that need attention. Report unavailable Machines. Ask before deleting files, installing updates or restarting services."
+    "startsAs": {
+      "preset": {
+        "v": 3,
+        "id": "machine-caretaker",
+        "name": "Machine caretaker",
+        "createdAt": 0,
+        "updatedAt": 0
+      },
+      "role": {
+        "name": "Machine caretaker",
+        "instructions": [
+          {
+            "kind": "inline",
+            "id": "inline",
+            "scope": "session",
+            "text": "Check reachable Machines for available disk, pending updates and Sessions that need attention. Report unavailable Machines. Ask before deleting files, installing updates or restarting services."
+          }
+        ],
+        "runsAs": {
+          "kind": "session"
+        },
+        "workspaceWrites": "allow",
+        "secondOpinion": "off",
+        "enabled": true
+      },
+      "skills": [
+        {
+          "key": "machine-caretaker",
+          "title": "Machine caretaker guide",
+          "bundleSchemaId": "skills.skill_md_v1",
+          "entries": [
+            {
+              "path": "SKILL.md",
+              "contentKind": "utf8",
+              "contentBase64": "LS0tCm5hbWU6IG1hY2hpbmUtY2FyZXRha2VyCmRlc2NyaXB0aW9uOiBNYWNoaW5lIGNhcmV0YWtlciBvcGVyYXRpbmcgZ3VpZGUKLS0tCgpDaGVjayByZWFjaGFibGUgTWFjaGluZXMgZm9yIGF2YWlsYWJsZSBkaXNrLCBwZW5kaW5nIHVwZGF0ZXMgYW5kIFNlc3Npb25zIHRoYXQgbmVlZCBhdHRlbnRpb24uIFJlcG9ydCB1bmF2YWlsYWJsZSBNYWNoaW5lcy4gQXNrIGJlZm9yZSBkZWxldGluZyBmaWxlcywgaW5zdGFsbGluZyB1cGRhdGVzIG9yIHJlc3RhcnRpbmcgc2VydmljZXMuCg=="
+            }
+          ]
+        }
+      ]
     },
     "memoryRules": [
       {
         "key": "job-context",
         "text": "Remember approved maintenance windows and each Machine’s intended role."
-      }
-    ],
-    "skills": [
-      {
-        "key": "machine-caretaker",
-        "title": "Machine caretaker guide",
-        "bundleSchemaId": "skills.skill_md_v1",
-        "entries": [
-          {
-            "path": "SKILL.md",
-            "contentKind": "utf8",
-            "contentBase64": "LS0tCm5hbWU6IG1hY2hpbmUtY2FyZXRha2VyCmRlc2NyaXB0aW9uOiBNYWNoaW5lIGNhcmV0YWtlciBvcGVyYXRpbmcgZ3VpZGUKLS0tCgpDaGVjayByZWFjaGFibGUgTWFjaGluZXMgZm9yIGF2YWlsYWJsZSBkaXNrLCBwZW5kaW5nIHVwZGF0ZXMgYW5kIFNlc3Npb25zIHRoYXQgbmVlZCBhdHRlbnRpb24uIFJlcG9ydCB1bmF2YWlsYWJsZSBNYWNoaW5lcy4gQXNrIGJlZm9yZSBkZWxldGluZyBmaWxlcywgaW5zdGFsbGluZyB1cGRhdGVzIG9yIHJlc3RhcnRpbmcgc2VydmljZXMuCg=="
-          }
-        ]
       }
     ],
     "needs": {

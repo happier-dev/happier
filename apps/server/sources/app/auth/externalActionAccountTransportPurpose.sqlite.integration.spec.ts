@@ -1,3 +1,10 @@
+import { createMachinePool } from '@/app/machines/pools/machinePoolService';
+import { registerMachinePoolRoutes } from '@/app/api/routes/machines/pools/registerMachinePoolRoutes';
+import { selectMachinePoolCandidate, deriveLocalRepositoryMachineIdsForRepositoryV1 } from '@happier-dev/protocol/machines/pools/machinePoolPlacement';
+import { MachinePoolResolveResultV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import { ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { invokeHostReviewedChildV1, readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import type { ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { normalizeUsageQuery, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -29,10 +36,11 @@ import { REPORT_SNAPSHOT_RENDER_PATH_V1 } from '@happier-dev/protocol/reports/re
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
-import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
   createRepositoryWorkflowTrustApprovalHttpProofV1, type ProjectWorkflowTrustMutationRequestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
-import { ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSessions';
 import Fastify from 'fastify';
 import {
@@ -42,7 +50,12 @@ import {
 } from 'fastify-type-provider-zod';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
+import * as klipyPlugin from '@happier-dev/plugins-klipy/manifest';
+import { createPluginHomeMediaFixture, createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { KLIPY_MEDIA_SOURCE_PATHS_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
+import { registerKlipyMediaSourceRoutes } from '@/app/api/routes/mediaSources/registerKlipyMediaSourceRoutes';
 import {
   ARTIFACT_PLAIN_DATA_KEY_MARKER,
   encodePlainArtifactStoredContent,
@@ -72,18 +85,18 @@ import { PLUGIN_ACCOUNT_DATA_ERASE_HTTP_PATH_V1 } from '@happier-dev/protocol/pl
 import { PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
   PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { PluginManifestV2Schema } from '@happier-dev/protocol';
+import { AccountSettingsSchema, PluginManifestV2Schema } from '@happier-dev/protocol';
 import { pluginDataRoutes } from '@/app/api/routes/plugins/data/pluginDataRoutes';
 import { PLUGIN_ACCOUNT_STORAGE_HTTP_PATH, registerPluginAccountStorageRoutes } from '@/app/api/routes/account/registerPluginAccountStorageRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerPrivateLabelRecipientCensusRoute } from '@/app/api/routes/account/registerPrivateLabelRecipientCensusRoute';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { registerHostedDataViewRemovalRoute } from '@/app/dataViews/hostedDataViewRemovalRoute';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
-import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { materializePluginCollectionContractsFromManifestTx } from '@/app/plugins/data/collections/contracts';
 import { mutatePluginCollection } from '@/app/plugins/data/collections/mutation';
 import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
@@ -105,11 +118,14 @@ import { registerAccountSettingsRoutes } from '@/app/api/routes/account/register
 import { registerProjectTrustRoutes } from '@/app/projects/trust/registerProjectTrustRoutes';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { mutateProjectAccountRows } from '@/app/projects/projectAccountRowService';
+import { registerMcpServerCatalogRoutes } from '@/app/account/mcp/registerMcpServerCatalogRoutes';
+import { mutateMcpServerCatalogRowInTx } from '@/app/account/mcp/serverRows';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { registerAccountApiTokenManagementRoutes } from '@/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
 import { registerAccountSessionsSignOutEverywhereRoute } from '@/app/api/routes/auth/registerAccountSessionsSignOutEverywhereRoute';
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import { plainPrivateLabel, prepareE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { plainPrivateLabel, prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createUsageSnapshot } from '@/app/api/routes/connect/providerAccountUsageTestkit';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { PENDING_RESET_STARTS_READ_BATCH_PATH } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -141,6 +157,101 @@ afterAll(async () => {
 });
 
 describe('signed Account Action transport purpose', () => {
+  it('carries Pool locality from a distinct admitted requester through selected rows and cold Home resolves', async () => {
+    process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED = '1';
+    const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const keys = tweetnacl.sign.keyPair();
+    const signer = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
+      metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
+      dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+      installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
+    expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: signer.id,
+      principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+    const workers = await Promise.all(['cold', 'warm'].map(() => db.machine.create({ data: {
+      id: crypto.randomUUID(), accountId: requester.id, metadata: '{}' } })));
+    const homeId = await getOrCreateServerIdentityId();
+    const repository = { kind: 'github', deployment: 'https://github.com', repository: 'acme/locality' } as const;
+    const requestKey = 'requester-locality';
+    const members = workers.map(worker => ({ machineId: worker.id, priorityTier: 0, enabled: true }));
+    const baseline = selectMachinePoolCandidate({ purpose: 'session', members, requestKey,
+      availableMachineIds: new Set(workers.map(worker => worker.id)) });
+    if (!baseline) throw new Error('Expected tied workers');
+    const cold = baseline.machineId;
+    const warm = workers.find(worker => worker.id !== cold)!.id;
+    const io = { in: () => ({ fetchSockets: async () => workers.map(worker => ({
+      data: { clientType: 'machine-scoped', userId: requester.id, machineId: worker.id } })) }) };
+    const poolId = crypto.randomUUID();
+    expect(await createMachinePool({ accountId: requester.id, io, input: { poolId,
+      name: plainPrivateLabel('Requester Pool'), members } })).toMatchObject({ ok: true });
+    const writeRef = async (accountId: string, machineId: string, serverId = homeId, repo = repository) => {
+      const id = crypto.randomUUID();
+      const key = { kind: 'workspace-ref', serverId, id } as const;
+      expect(await mutateProjectAccountRows({ accountId, request: { topologyChange: true, expectedRefs: [], mutations: [
+        { key: { kind: 'relationship-graph' }, expectedRevision: 'absent', content: { t: 'plain', v: {
+          key: { kind: 'relationship-graph' }, value: { relationships: [] } } } },
+        { key, expectedRevision: 'absent', content: { t: 'plain', v: { key, value: {
+          id, serverId, machineId, rootPath: '/repo', repositoryIdentity: repo, createdAtMs: 1 } } } },
+      ] } })).toMatchObject({ status: 'updated' });
+    };
+    // Opposite observations make a custodian fallback choose the wrong exact Machine.
+    await writeRef(requester.id, warm);
+    await writeRef(custodian.id, cold);
+    const input = { poolId, requestKey, repository, purpose: 'session' as const };
+    const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['machines.pools.resolve'] },
+      targets: { sessions: [], machines: [signer.id], environments: [] } };
+    const pat = await auth.createApiToken({ accountId: requester.id, tokenId: crypto.randomUUID(),
+      label: plainPrivateLabel('Scoped Pool'), grant });
+    const principal = await auth.verifyPat(pat.token);
+    if (!principal.ok) throw new Error('Expected scoped principal');
+    const root = await auth.mintExternalActionExecutionAuthorization({ accountId: requester.id, serverIdentityId: homeId,
+      principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant,
+      actionId: 'machines.pools.resolve', machineId: signer.id, target: { kind: 'machine', machineId: signer.id },
+      requestId: crypto.randomUUID(), requestEnvelopeDigest: 'a'.repeat(43) }, { input });
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(app);
+    registerProjectAccountRowRoutes(app);
+    registerMachinePoolRoutes(app, { io });
+    const signed = (path: string, body: unknown) => app.inject({ method: 'POST', url: path, payload: body,
+      headers: { ...currentAccountStoredContentCompatibilityHeaders,
+        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'machines.pools.resolve',
+        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(root.binding.target),
+        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+          effectActionId: 'machines.pools.resolve', target: root.binding.target, installationId: signer.installationId!,
+          requestId: root.binding.requestId, method: 'POST', path, body, privateKey: keys.secretKey }) } });
+    try {
+      const selection = { serverId: homeId, kinds: ['workspace-ref'] };
+      const rows = await signed(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, selection);
+      expect(rows.statusCode, rows.body).toBe(200);
+      const observed = ProjectAccountRowListResponseV1Schema.parse(rows.json());
+      if (observed.status !== 'listed') throw new Error('Expected requester Project observation');
+      const localRepositoryMachineIds = deriveLocalRepositoryMachineIdsForRepositoryV1(observed.rows.flatMap(row =>
+        row.content?.t === 'plain' && 'rootPath' in row.content.v.value ? [row.content.v.value] : []), repository);
+      expect(localRepositoryMachineIds).toEqual([warm]);
+      for (const body of [input, { ...input, localRepositoryMachineIds }]) {
+        const resolved = await signed('/v1/machines/pools/resolve', body);
+        expect(resolved.statusCode, resolved.body).toBe(200);
+        expect(MachinePoolResolveResultV1Schema.parse(resolved.json())).toEqual({
+          kind: 'resolved', poolId, machineId: warm, priorityTier: 0, repositoryLocality: 'matched' });
+      }
+      // Supplied replay observations, including an explicit empty census, remain authoritative hints.
+      const replay = await signed('/v1/machines/pools/resolve', { ...input, localRepositoryMachineIds: [] });
+      expect(replay.statusCode, replay.body).toBe(200);
+      expect(replay.json()).toMatchObject({ machineId: cold, repositoryLocality: 'none' });
+      for (const selection of [{}, { serverId: 'foreign-home', kinds: ['workspace-ref'] },
+        { serverId: homeId, kinds: ['relationship-graph'] }, { serverId: homeId, kinds: ['workspace-ref'], includeAuthoringSession: true }]) {
+        expect((await signed(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, selection)).statusCode).toBe(401);
+      }
+      const outsider = await app.inject({ method: 'POST', url: '/v1/machines/pools/resolve', payload: input,
+        headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${await auth.createToken(custodian.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })}` } });
+      expect(outsider.statusCode, outsider.body).toBe(404);
+    } finally { await app.close(); delete process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED; }
+  });
+
   it.each(['machines.pools.create', 'machines.pools.update'] as const)(
     'lets %s prepare an authored private label with the requester Account', async actionId => {
       const account = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -524,6 +635,81 @@ describe('signed Account Action transport purpose', () => {
     expect(await verify(scopedRead, 'mcp.servers.list', 'GET', '/v1/account/entity-rows/mcp')).toBeNull();
   });
 
+  it('reopens the saved Account MCP catalog for its admitted Agent Session read', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const keys = tweetnacl.sign.keyPair();
+    const installationId = crypto.randomUUID();
+    const machine = await db.machine.create({ data: {
+      id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      metadata: encodePlainMachineStoredContent({ host: 'session-host', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/agent', happyHomeDir: '/home/agent/.happier' }), metadataVersion: 1,
+      dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+    } });
+    const session = await db.session.create({ data: { accountId: account.id, tag: crypto.randomUUID(),
+      metadata: '{}', encryptionMode: 'plain' } });
+    await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: session.id, data: 'source' } });
+    const catalog = McpServerCatalogV1Schema.parse({ v: 1, bindings: [], servers: [{
+      id: 'mcp-parity', name: 'mcp-parity', transport: 'stdio', env: {}, stdio: { command: 'parity', args: [] },
+      createdAt: 1, updatedAt: 1,
+    }] });
+    const content = { t: 'plain' as const, v: catalog };
+    const written = await inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId: account.id,
+      mutation: { content, expectedRevision: 'absent', sourceSettingsVersion: account.settingsVersion,
+        referencedSavedSecretIds: [], savedSecretRevisions: [] } }));
+    expect(written.status).toBe('updated');
+    if (written.status !== 'updated') throw new Error('Expected the saved MCP catalog');
+
+    const resolveCurrentSessionMachine = async () => machine.id;
+    const target = { kind: 'machine', machineId: machine.id } as const;
+    const actionId = 'mcp.servers.read';
+    const requestId = crypto.randomUUID();
+    const root = await auth.mintExternalActionExecutionAuthorization({
+      accountId: account.id, serverIdentityId: await getOrCreateServerIdentityId(),
+      authentication: { kind: 'terminal', tokenEpoch: account.tokenEpoch },
+      actionId, machineId: machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43),
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'turn', callerPermissionMode: null, requestId },
+      sessionActionSource: { machineId: machine.id, installationId },
+    }, { resolveCurrentSessionMachine });
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    app.decorate('resolveCurrentSessionMachine', resolveCurrentSessionMachine);
+    enableAuthentication(app);
+    registerAccountEncryptionRoutes(app);
+    registerMcpServerCatalogRoutes(app);
+    registerAccountSettingsRoutes(app);
+    const request = (method: 'GET' | 'POST', path: string, body?: unknown) => app.inject({
+      method, url: path, ...(body === undefined ? {} : { payload: JSON.stringify(body) }), headers: {
+        ...currentAccountStoredContentCompatibilityHeaders,
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+          effectActionId: actionId, target, installationId, requestId, method, path, body, privateKey: keys.secretKey }),
+      },
+    });
+    try {
+      const currentness = await request('GET', '/v1/account/encryption/currentness');
+      expect(currentness.statusCode, currentness.body).toBe(200);
+      const response = await request('GET', MCP_SERVER_CATALOG_ROWS_ROUTE_V1);
+      expect(response.statusCode, response.body).toBe(200);
+      const expected = { status: 'present', content, revision: written.revision };
+      expect(McpServerCatalogRowReadResponseV1Schema.parse(response.json())).toEqual(expected);
+
+      const settings = await request('GET', '/v2/account/settings');
+      expect(settings.statusCode, settings.body).toBe(401);
+      expect(settings.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+      const mutation = await request('POST', MCP_SERVER_CATALOG_ROWS_ROUTE_V1, { content: null,
+        expectedRevision: written.revision, referencedSavedSecretIds: [], savedSecretRevisions: [] });
+      expect(mutation.statusCode, mutation.body).toBe(401);
+      expect(mutation.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+      const retained = await request('GET', MCP_SERVER_CATALOG_ROWS_ROUTE_V1);
+      expect(McpServerCatalogRowReadResponseV1Schema.parse(retained.json())).toEqual(expected);
+    } finally { await app.close(); }
+  });
+
   it('settles the approved Hosted Remove effect under its original scoped Action credential', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const keys = tweetnacl.sign.keyPair();
@@ -553,7 +739,7 @@ describe('signed Account Action transport purpose', () => {
     }, include: { triggers: true } });
     const trigger = automation.triggers[0]!;
     const run = await db.automationRun.create({ data: {
-      accountId: account.id, automationId: automation.id, scheduledAt: now, dueAt: now, state: 'succeeded',
+      accountId: account.id, linkedAccountId: account.id, automationId: automation.id, scheduledAt: now, dueAt: now, state: 'succeeded',
       cloudJobKind: 'data_view_run', cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
       triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
       causeOccurredAt: now, causeScheduledFor: now, occurrenceKey: crypto.randomUUID(),
@@ -826,7 +1012,7 @@ describe('signed Account Action transport purpose', () => {
     }
   });
 
-  it('applies signed security mutations to the Session requester on a foreign Machine', async () => {
+  async function createForeignMachineSecurityMutationFixture() {
     const createAccount = () => db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
     const owner = await createAccount();
     const guest = await createAccount();
@@ -848,7 +1034,7 @@ describe('signed Account Action transport purpose', () => {
     const makeToken = (accountId: string) => auth.createApiToken({
       accountId, tokenId: crypto.randomUUID(), label: plainPrivateLabel('test credential'),
     });
-    await makeToken(owner.id);
+    const ownerToken = await makeToken(owner.id);
     const homeId = await getOrCreateServerIdentityId();
     const resolveCurrentSessionMachine = async () => machine.id;
     const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
@@ -859,39 +1045,70 @@ describe('signed Account Action transport purpose', () => {
     enableAuthentication(app);
     registerAccountApiTokenManagementRoutes(app);
     registerAccountSessionsSignOutEverywhereRoute(app);
+    const signedPost = async (actionId: string, path: string, body: Record<string, unknown>) => {
+      const requestId = crypto.randomUUID();
+      const installationId = machine.installationId!;
+      const target = { kind: 'machine', machineId: machine.id } as const;
+      const root = await auth.mintExternalActionExecutionAuthorization({ accountId: guest.id, serverIdentityId: homeId,
+        authentication: { kind: 'terminal', tokenEpoch: guest.tokenEpoch }, actionId,
+        machineId: machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43),
+        sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+          sourceTurnId: 'turn', callerPermissionMode: null, requestId },
+        sessionActionSource: { machineId: machine.id, installationId },
+      }, { resolveCurrentSessionMachine });
+      return app.inject({ method: 'POST', url: path, payload: body, headers: {
+        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+          effectActionId: actionId, target, installationId, requestId, method: 'POST', path, body, privateKey: keys.secretKey }),
+      } });
+    };
+    return { app, owner, guest, ownerToken, makeToken, signedPost };
+  }
+
+  it('applies signed approval profile changes to the Session requester on a foreign Machine', async () => {
+    const { app, guest, ownerToken, makeToken, signedPost } = await createForeignMachineSecurityMutationFixture();
     try {
-      for (const { actionId, path, body, output } of [
-        { actionId: 'account.apiTokens.revokeAll', path: ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1,
-          body: {}, output: { revokedCount: 1 } },
-        { actionId: 'account.sessions.signOutEverywhere', path: ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1,
-          body: { revokeApiTokens: true }, output: { status: 'signed_out' } },
+      const guestToken = await makeToken(guest.id);
+      const bindActionId = 'account.apiTokens.approvalProfile.bind';
+      const retryActionId = 'account.apiTokens.approvalProfile.retry';
+      const binding = { profileId: READ_ONLY_APPROVAL_PROFILE_ID };
+      const bind = { tokenId: guestToken.tokenId, profileUpdate: { kind: 'bind', binding, actions: null } };
+      const retry = { ...bind, profileUpdate: { ...bind.profileUpdate, kind: 'retry' } };
+      const update = (actionId: string, body: typeof bind) => signedPost(actionId, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, body);
+      const mismatched = await update(retryActionId, bind);
+      expect(mismatched.statusCode, mismatched.body).toBe(401);
+      expect(mismatched.json()).toEqual({ error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
+      const otherAccount = await update(bindActionId, { ...bind, tokenId: ownerToken.tokenId });
+      expect(otherAccount.statusCode, otherAccount.body).toBe(403);
+      expect(otherAccount.json()).toEqual({ error: 'api_token_required' });
+      for (const [actionId, body] of [
+        [bindActionId, bind],
+        [retryActionId, retry],
       ] as const) {
-        await makeToken(guest.id);
-        const requestId = crypto.randomUUID();
-        const installationId = machine.installationId!;
-        const target = { kind: 'machine', machineId: machine.id } as const;
-        const root = await auth.mintExternalActionExecutionAuthorization({ accountId: guest.id, serverIdentityId: homeId,
-          authentication: { kind: 'terminal', tokenEpoch: guest.tokenEpoch }, actionId,
-          machineId: machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43),
-          sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
-            sourceTurnId: 'turn', callerPermissionMode: null, requestId },
-          sessionActionSource: { machineId: machine.id, installationId },
-        }, { resolveCurrentSessionMachine });
-        const response = await app.inject({ method: 'POST', url: path, payload: body, headers: {
-          [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
-          [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
-          [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
-          [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
-            effectActionId: actionId, target, installationId, requestId, method: 'POST', path, body, privateKey: keys.secretKey }),
-        } });
-        expect(response.statusCode, `${actionId}: ${response.body}`).toBe(200);
-        expect(response.json()).toEqual(output);
-        expect(await db.accountApiToken.count({ where: { accountId: guest.id } })).toBe(0);
-        expect(await db.accountApiToken.count({ where: { accountId: owner.id } })).toBe(1);
+        const response = await update(actionId, body);
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({ apiToken: { tokenId: guestToken.tokenId, grant: { approvalProfile: binding } } });
       }
-      const readEpoch = async (id: string) => (await db.account.findUniqueOrThrow({ where: { id }, select: { tokenEpoch: true } })).tokenEpoch;
-      expect(await readEpoch(guest.id)).toBe(guest.tokenEpoch + 1);
-      expect(await readEpoch(owner.id)).toBe(owner.tokenEpoch);
+    } finally { await app.close(); }
+  });
+
+  it('revokes only the Session requester’s API tokens from a foreign Machine, and leaves signing out everywhere to their own App', async () => {
+    const { app, owner, guest, makeToken, signedPost } = await createForeignMachineSecurityMutationFixture();
+    try {
+      const tokens = (accountId: string) => db.accountApiToken.count({ where: { accountId } });
+      await makeToken(guest.id);
+      // 7dcd86cde7f: signing out everywhere takes the person's own App sign-in.
+      const signOut = await signedPost('account.sessions.signOutEverywhere', ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1, { revokeApiTokens: true });
+      expect(signOut.statusCode, signOut.body).toBe(403);
+      expect(signOut.json()).toEqual({ error: 'present_user_required' });
+      expect(await tokens(guest.id)).toBe(1);
+      const revoked = await signedPost('account.apiTokens.revokeAll', ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, {});
+      expect(revoked.statusCode, revoked.body).toBe(200);
+      expect(revoked.json()).toEqual({ revokedCount: 1 });
+      expect(await tokens(guest.id)).toBe(0);
+      expect(await tokens(owner.id)).toBe(1);
     } finally { await app.close(); }
   });
 
@@ -1121,23 +1338,25 @@ describe('signed Account Action transport purpose', () => {
       }] },
     });
     const createRequesterMachine = async (options: Readonly<{ e2ee?: true; fullGrant?: true; actionsOnly?: true;
-      extraActionIds?: readonly string[] }> = {}) => {
-      const accountSigning = tweetnacl.sign.keyPair();
-      const content = tweetnacl.box.keyPair();
-      const account = await db.account.create({ data: options.e2ee ? {
-        publicKey: Buffer.from(accountSigning.publicKey).toString('hex'), encryptionMode: 'e2ee',
-        contentPublicKey: Buffer.from(content.publicKey),
-        contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({
-          accountSigningSecretKey: accountSigning.secretKey, contentPublicKey: content.publicKey })),
-      } : { publicKey: null, encryptionMode: 'plain' } });
+      extraActionIds?: readonly string[]; foreignCustodian?: true }> = {}) => {
+      const created = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+      // Home seals a new token label only for an enrolled E2EE Account.
+      if (options.e2ee) await createRotatedE2eeAccount({ existingAccountId: created.id });
+      const account = await db.account.findUniqueOrThrow({ where: { id: created.id } });
+      const custodian = options.foreignCustodian
+        ? await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } }) : account;
       const keys = tweetnacl.sign.keyPair();
       const machine = await db.machine.create({ data: {
-        id: crypto.randomUUID(), accountId: account.id,
+        id: crypto.randomUUID(), accountId: custodian.id,
         metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), daemonState: null, daemonStateVersion: 0,
         installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
       } });
+      if (custodian.id !== account.id) {
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
+          principal: { kind: 'account', accountId: account.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+      }
       // An unrestricted PAT already carries its Account's route rights; a scoped one gains only this purpose.
       // An Actions-only grant keeps Account-wide target scope (targets: null).
       const actions = { families: [], ids: [formatQualifiedPluginActionId({ pluginId, localId: 'run' }), 'session.spawn_new',
@@ -1146,25 +1365,36 @@ describe('signed Account Action transport purpose', () => {
         : { ...API_TOKEN_FULL_GRANT_V1, actions, targets: { sessions: [], machines: [machine.id], environments: [] } };
       const tokenId = crypto.randomUUID();
       const token = await auth.createApiToken({ accountId: account.id, tokenId,
-        label: options.e2ee ? await prepareE2eeAccountApiTokenLabel(account.id, tokenId, 'Plugin storage')
+        label: options.e2ee ? await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, 'Plugin storage')
           : plainPrivateLabel('Plugin storage'), grant });
       const principal = await auth.verifyPat(token.token);
       if (!principal.ok) throw new Error('Expected admitted API token');
       const homeId = await getOrCreateServerIdentityId();
       const target = { kind: 'machine', machineId: machine.id } as const;
-      const mint = async (actionId: string, input: unknown, signedAccount = false) =>
-        await auth.mintExternalActionExecutionAuthorization({ accountId: account.id, serverIdentityId: homeId,
+      const mint = async (actionId: string, input: unknown, signedAccount = false, sourceSessionId?: string) => {
+        const requestId = crypto.randomUUID();
+        return await auth.mintExternalActionExecutionAuthorization({ accountId: account.id, serverIdentityId: homeId,
           ...(signedAccount ? { authentication: { kind: 'account' as const, tokenEpoch: account.tokenEpoch } }
             : { principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant }),
-          actionId, machineId: machine.id, target, requestId: crypto.randomUUID(), requestEnvelopeDigest: 'a'.repeat(43) }, { input });
+          actionId, machineId: machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43),
+          ...(sourceSessionId ? {
+            sessionActionOrigin: { v: 1 as const, caller: { kind: 'session' as const, sessionId: sourceSessionId,
+              starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'turn', callerPermissionMode: null,
+              requestId },
+            sessionActionSource: { machineId: machine.id, installationId: machine.installationId! },
+          } : {}),
+        }, { input, ...(sourceSessionId ? { resolveCurrentSessionMachine: async () => machine.id } : {}) });
+      };
       const signedHeaders = (root: Awaited<ReturnType<typeof mint>>, method: string, path: string, body: unknown,
-        effectActionId: string = root.binding.actionId) => ({
+        effectActionId: string = root.binding.actionId, reviewedChild?: ReviewedActionChildHttpProofV1) => ({
+        ...(reviewedChild ? { [EXTERNAL_ACTION_REVIEWED_CHILD_HEADER]: encodeReviewedActionChildHttpProofV1(reviewedChild) } : {}),
         [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
         [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
         [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(root.binding.target),
         [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
           effectActionId, target: root.binding.target, installationId: machine.installationId!,
-          requestId: root.binding.requestId, method, path, ...(body === undefined ? {} : { body }), privateKey: keys.secretKey }),
+          requestId: root.binding.requestId, method, path, ...(body === undefined ? {} : { body }),
+          ...(reviewedChild ? { reviewedChild } : {}), privateKey: keys.secretKey }),
       });
       // Resolves true when admitted, otherwise the refusal phase, so a failed row names its cause.
       const verifier = (root: Awaited<ReturnType<typeof mint>>) =>
@@ -1179,6 +1409,144 @@ describe('signed Account Action transport purpose', () => {
       return { account, machine, homeId, mint, signedHeaders, verifier, apiToken: token.token };
     };
     const invokeInput = (invokedPluginId: string) => ({ action: { pluginId: invokedPluginId, localId: 'run' }, input: {} });
+    it('admits only the signed Klipy role to its Home media route and refuses an unrelated signer', async () => {
+      const source = klipyManifest.contributes.mediaSource[0]!;
+      const action = { pluginId: klipyManifest.id, localId: source.search };
+      const requester = await createRequesterMachine({ actionsOnly: true, foreignCustodian: true,
+        extraActionIds: [formatQualifiedPluginActionId(action)] });
+      const stranger = await createRequesterMachine({ fullGrant: true });
+      const body = { kind: 'gif', query: 'hello' };
+      const root = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, { action, input: body });
+      const session = await db.session.create({ data: { accountId: requester.account.id,
+        tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+      await db.accessKey.create({ data: { accountId: requester.account.id, machineId: requester.machine.id,
+        sessionId: session.id, data: 'source' } });
+      const agentRoot = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, { action, input: body }, true, session.id);
+      expect(root.binding.accountId).toBe(requester.account.id);
+      expect(root.binding.custodianAccountId).not.toBe(requester.account.id);
+      const path = KLIPY_MEDIA_SOURCE_PATHS_V1.search;
+      vi.stubEnv('HAPPIER_FEATURE_HAPPIER_CLOUD_BUILT_IN_CONTENT_SERVICES__ENABLED', '1');
+      vi.stubEnv('HAPPIER_KLIPY_APP_KEY', 'klipy-signed-purpose-fixture');
+      // Vendor HTTP and connected-socket presence are external fixture boundaries;
+      // Home authentication, signed purpose, media admission and handlers remain real.
+      const vendor = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ result: true,
+        data: { data: [], current_page: 1, has_next: false } }));
+      const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+      app.setValidatorCompiler(validatorCompiler);
+      app.setSerializerCompiler(serializerCompiler);
+      // The socket-presence boundary reports this fixture's connected Session machine.
+      app.decorate('resolveCurrentSessionMachine', async () => requester.machine.id);
+      enableAuthentication(app);
+      registerKlipyMediaSourceRoutes(app);
+      try {
+        const unsigned = await app.inject({ method: 'POST', url: path, payload: body,
+          headers: { authorization: `Bearer ${requester.apiToken}` } });
+        expect(unsigned.statusCode, unsigned.body).toBe(403);
+        // The provider can echo its authenticated request URL; Home must never disclose its key.
+        vendor.mockImplementationOnce(async input => Response.json({ result: true,
+          data: { data: [{ slug: 'hello', title: 'Hello', type: 'gif', file: {
+            sm: { gif: { url: String(input) } },
+          } }], current_page: 1, has_next: false } }));
+        const signed = await app.inject({ method: 'POST', url: path, payload: body,
+          headers: requester.signedHeaders(root, 'POST', path, body) });
+        expect(signed.statusCode, signed.body).toBe(200);
+        expect(signed.json()).toEqual({ kind: 'results', items: [{ itemRef: 'hello', label: 'Hello' }] });
+        expect(signed.body).not.toContain('klipy-signed-purpose-fixture');
+        expect(vendor).toHaveBeenCalledTimes(1);
+        vendor.mockClear();
+        const personalKey = vi.fn().mockResolvedValue('klipy-personal-fixture');
+        const unused = (): never => { throw new Error('Unexpected settings operation'); };
+        const requesterSettings = AccountSettingsSchema.parse({ askBeforeLoadingExternalGifs: false });
+        const homeMediaForSurface = (surface: 'ui' | 'agent') => createPluginHomeMediaFixture({
+          surface, readAskBeforeLoadingExternalGifs: () => requesterSettings.askBeforeLoadingExternalGifs,
+          isBundled: true,
+          features: { features: { happierCloud: { builtInContentServices: { enabled: true } } },
+            capabilities: { mediaSources: { klipyConfigured: true } } },
+          async request(request) {
+            const response = await app.inject({ method: request.method, url: request.path,
+              payload: JSON.stringify(request.body), headers: { 'content-type': 'application/json',
+                ...requester.signedHeaders(agentRoot, request.method, request.path, request.body) } });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+          },
+        });
+        const kit = await createPluginTestkit({ manifest: klipyPlugin.manifest, module: klipyPlugin,
+          services: {
+            settings: { forScope: () => ({ get: personalKey, snapshot: unused, describe: unused,
+              set: unused, reset: unused, watch: unused }) },
+            http: createPluginHttpFixture({ async request(input, options) {
+              const response = await fetch(input.url, { method: input.method, signal: options?.signal });
+              return { status: response.status, headers: {}, body: new Uint8Array(await response.arrayBuffer()) };
+            } }),
+            homeMedia: homeMediaForSurface('ui'),
+          } });
+        try {
+          expect(await kit.invokeAction(source.search, body, { surface: 'ui',
+            accountScope: { serverId: requester.homeId, accountId: requester.account.id } }))
+            .toEqual({ kind: 'results', items: [] });
+          expect(vendor.mock.calls.every(([url]) => String(url).includes('/klipy-personal-fixture/'))).toBe(true);
+          vendor.mockClear();
+          personalKey.mockResolvedValue(null);
+          expect(await kit.invokeAction(source.search, body, { surface: 'agent',
+            services: { homeMedia: homeMediaForSurface('agent') },
+            sessionId: session.id, agentCaller: true, requesterAccount: { accountId: requester.account.id },
+            accountScope: { serverId: requester.homeId, accountId: requester.account.id } }))
+            .toEqual({ kind: 'results', items: [] });
+          expect(vendor.mock.calls.map(([url]) => new URL(String(url)).pathname))
+            .toEqual(['/api/v1/klipy-signed-purpose-fixture/gifs/search']);
+          vendor.mockClear();
+        } finally { await kit.dispose(); }
+        const swapped = await app.inject({ method: 'POST', url: path, payload: body,
+          headers: stranger.signedHeaders(root, 'POST', path, body) });
+        expect(swapped.statusCode, swapped.body).toBe(401);
+        const wrongRole = await app.inject({ method: 'POST', url: KLIPY_MEDIA_SOURCE_PATHS_V1.acquire,
+          payload: { itemRef: 'hello' }, headers: requester.signedHeaders(root, 'POST', KLIPY_MEDIA_SOURCE_PATHS_V1.acquire, { itemRef: 'hello' }) });
+        expect(wrongRole.statusCode, wrongRole.body).toBe(401);
+        expect(wrongRole.json()).toMatchObject({ error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
+        expect(vendor).not.toHaveBeenCalled();
+        // An admitted parent plugin invokes KLIPY as a reviewed child. Home
+        // consumes that child's already verified role without borrowing the root's role.
+        const parentInput = invokeInput(pluginId);
+        const parentRoot = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, parentInput, true, session.id);
+        const childEffect = formatQualifiedPluginActionId(action);
+        expect(parentRoot.binding.contributedActionId).not.toBe(childEffect);
+        let admittedChild: ReviewedActionChildHttpProofV1 | undefined;
+        const child = { action, role: 'actions.execute', input: body };
+        const issued = await invokeHostReviewedChildV1({ parent: { actionId: ACTION_INVOKE_ACTION_ID_V1, input: parentInput }, child,
+          context: { surface: 'agent', runtimeAccountId: requester.account.id, externalActionTarget: parentRoot.binding.target,
+            externalActionExecutionAuthorization: parentRoot }, reviewAdmitted: true,
+          async execute(_input, context) {
+            admittedChild = readHostAdmittedReviewedChildHttpProofV1(context);
+            return { ok: true, result: null };
+          } });
+        expect(issued).toEqual({ ok: true, result: null });
+        if (!admittedChild) throw new Error('Expected the existing issuer to admit the KLIPY child');
+        for (const deniedCase of [
+          { label: 'missing reviewed child', cause: 'verification_purpose',
+            headers: requester.signedHeaders(parentRoot, 'POST', path, body, childEffect) },
+          { label: 'wrong reviewed role', cause: 'verification_purpose',
+            headers: requester.signedHeaders(parentRoot, 'POST', path, body, childEffect, { ...admittedChild, role: 'unrelated.role' }) },
+          { label: 'stranger signer', cause: 'machine_signature',
+            headers: stranger.signedHeaders(parentRoot, 'POST', path, body, childEffect, admittedChild) },
+        ]) {
+          const denied = await app.inject({ method: 'POST', url: path, payload: body, headers: deniedCase.headers });
+          expect(denied.statusCode, `${deniedCase.label}: ${denied.body}`).toBe(401);
+          expect(denied.json(), deniedCase.label).toMatchObject({ error: 'invalid_token', authorizationRefusal: deniedCase.cause });
+        }
+        expect(vendor).not.toHaveBeenCalled();
+        const childResponse = await app.inject({ method: 'POST', url: path, payload: body,
+          headers: requester.signedHeaders(parentRoot, 'POST', path, body, childEffect, admittedChild) });
+        expect(childResponse.statusCode, childResponse.body).toBe(200);
+        expect(childResponse.json()).toEqual({ kind: 'results', items: [] });
+        expect(vendor).toHaveBeenCalledTimes(1);
+        vendor.mockClear();
+        vi.stubEnv('HAPPIER_KLIPY_APP_KEY', undefined);
+        const unconfigured = await app.inject({ method: 'POST', url: path, payload: body,
+          headers: requester.signedHeaders(root, 'POST', path, body) });
+        expect(unconfigured.statusCode, unconfigured.body).toBe(404);
+        expect(unconfigured.json()).toEqual({ kind: 'refused', code: 'klipy_not_configured' });
+      } finally { await app.close(); vi.unstubAllEnvs(); vi.restoreAllMocks(); }
+    });
     const ref = { pluginId, collectionId, schemaVersion: 1, contractDigest: 'a'.repeat(43) };
     const writerContext = { schemaVersion: 1, contractDigest: ref.contractDigest };
     const dataRequests = (requestPluginId: string) => {
@@ -1275,6 +1643,156 @@ describe('signed Account Action transport purpose', () => {
       expect(await accountInvoke('GET', ...kvRead(pluginId))).not.toBe(true);
     });
 
+    it('lists the admitted requester’s Design Work headers on a granted Machine', async () => {
+      const requester = await createRequesterMachine({ fullGrant: true, foreignCustodian: true });
+      const action = { pluginId: 'happier.design', localId: 'work/list' };
+      const restricted = await createRequesterMachine({ foreignCustodian: true, extraActionIds: [formatQualifiedPluginActionId(action)] });
+      const root = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, { action, input: {} });
+      const restrictedRoot = await restricted.mint(ACTION_INVOKE_ACTION_ID_V1, { action, input: {} });
+      const seed = async (accountId: string, title: string) => await db.artifact.create({ data: {
+        id: crypto.randomUUID(), accountId, kind: deriveArtifactStoredKindV1({ kind: DESIGN_WORK_ARTIFACT_KIND_V1 }),
+        header: decodeBase64(encodePlainArtifactStoredContent({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title }), 'base64'),
+        body: decodeBase64(encodePlainArtifactStoredContent({ body: 'fixture' }), 'base64'),
+        dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
+      } });
+      const work = await seed(requester.account.id, 'Requester work');
+      const foreign = await seed(requester.machine.accountId, 'Custodian work');
+
+      const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+      app.setValidatorCompiler(validatorCompiler);
+      app.setSerializerCompiler(serializerCompiler);
+      enableAuthentication(app);
+      artifactsRoutes(app);
+      try {
+        const query = new URLSearchParams({ limit: '10', includeStoredSize: 'true', kinds: JSON.stringify([DESIGN_WORK_ARTIFACT_KIND_V1]) });
+        const path = `/v1/artifacts?${query}`;
+        const response = await app.inject({ method: 'GET', url: path, headers: {
+          ...currentAccountStoredContentCompatibilityHeaders,
+          ...requester.signedHeaders(root, 'GET', path, undefined, 'artifact.list'),
+        } });
+        expect.soft(response.statusCode, response.body).toBe(200);
+        expect.soft(response.json().items?.map((row: { id: string }) => row.id)).toEqual([work.id]);
+
+        const selected = { artifactIds: [work.id, foreign.id], projection: 'headers' };
+        const batchPath = '/v1/artifacts/read';
+        const headers = await app.inject({ method: 'POST', url: batchPath, payload: selected, headers: {
+          ...currentAccountStoredContentCompatibilityHeaders,
+          ...requester.signedHeaders(root, 'POST', batchPath, selected, 'artifact.list'),
+        } });
+        expect.soft(headers.statusCode, headers.body).toBe(200);
+        expect.soft(headers.json()).toMatchObject({ projection: 'headers', items: [
+          { artifactId: work.id, ok: true }, { artifactId: foreign.id, ok: false },
+        ] });
+
+        const bodyPath = `${path}&includeBody=true`;
+        const bodies = await app.inject({ method: 'GET', url: bodyPath, headers: {
+          ...currentAccountStoredContentCompatibilityHeaders,
+          ...requester.signedHeaders(root, 'GET', bodyPath, undefined, 'artifact.list'),
+        } });
+        expect.soft(bodies.statusCode).toBe(401);
+        expect.soft(bodies.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+
+        const refused = await app.inject({ method: 'GET', url: path, headers: {
+          ...currentAccountStoredContentCompatibilityHeaders,
+          ...restricted.signedHeaders(restrictedRoot, 'GET', path, undefined, 'artifact.list'),
+        } });
+        expect(refused.statusCode).toBe(403);
+        expect(refused.json()).toMatchObject({ error: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('carries an approved Design Mix and Restore through the requester’s Work with a full PAT', async () => {
+      // Live 2026-12-20: approved SDK Mix refused its audience read and Restore its exact revision read.
+      const requester = await createRequesterMachine({ fullGrant: true, foreignCustodian: true });
+      const mix = { pluginId: 'happier.design', localId: 'mix/apply' };
+      const restore = { pluginId: 'happier.design', localId: 'turn/restore' };
+      const scoped = await createRequesterMachine({ foreignCustodian: true,
+        extraActionIds: [formatQualifiedPluginActionId(mix), formatQualifiedPluginActionId(restore), 'artifact.update'] });
+      const seed = async (accountId: string) => await db.artifact.create({ data: {
+        id: crypto.randomUUID(), accountId, kind: deriveArtifactStoredKindV1({ kind: DESIGN_WORK_ARTIFACT_KIND_V1 }),
+        header: decodeBase64(encodePlainArtifactStoredContent({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Work' }), 'base64'),
+        body: decodeBase64(encodePlainArtifactStoredContent({ body: '{"revision":1}' }), 'base64'),
+        dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'), headerVersion: 1, bodyVersion: 1,
+      } });
+      const work = await seed(requester.account.id);
+      // The Machine custodian is another person who admitted the requester to this Machine.
+      const foreign = await seed(requester.machine.accountId);
+      const save = { body: encodePlainArtifactStoredContent({ body: '{"revision":2}' }), expectedBodyVersion: 1 };
+      const approvedSave = { actionId: 'artifact.update', role: 'actions.execute', inputDigest: 'a'.repeat(43) } as const;
+
+      const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+      app.setValidatorCompiler(validatorCompiler);
+      app.setSerializerCompiler(serializerCompiler);
+      enableAuthentication(app);
+      artifactsRoutes(app);
+      const send = (machine: typeof requester, root: Awaited<ReturnType<typeof requester.mint>>, method: 'GET' | 'POST',
+        url: string, effectActionId: string, payload?: object, reviewedChild?: ReviewedActionChildHttpProofV1) => app.inject({
+        method, url, ...(payload === undefined ? {} : { payload }), headers: {
+          ...currentAccountStoredContentCompatibilityHeaders,
+          ...machine.signedHeaders(root, method, url, payload, effectActionId, reviewedChild),
+        } });
+      const grants = (id: string) => `/v1/artifacts/${id}/access/grants`;
+      const revision = (id: string, bodyVersion: number) => `/v1/artifacts/${id}/revisions/${bodyVersion}`;
+      try {
+        // Mix: open the destination's audience, then save the approved revision.
+        const mixRoot = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, { action: mix, input: {} });
+        const audience = await send(requester, mixRoot, 'GET', grants(work.id), 'artifact.access.grants.list');
+        expect.soft(audience.statusCode, audience.body).toBe(200);
+        expect.soft(audience.json()).toMatchObject({ grants: [] });
+        const saved = await send(requester, mixRoot, 'POST', `/v1/artifacts/${work.id}`, 'artifact.update', save, approvedSave);
+        expect.soft(saved.statusCode, saved.body).toBe(200);
+        expect.soft(saved.json()).toMatchObject({ success: true });
+        expect.soft(await db.artifact.findUnique({ where: { id: work.id }, select: { bodyVersion: true } }))
+          .toEqual({ bodyVersion: 2 });
+
+        // Restore: open the selected retained body revision.
+        const restoreRoot = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, { action: restore, input: {} });
+        const previous = await send(requester, restoreRoot, 'GET', revision(work.id, 1), 'artifact.get');
+        expect.soft(previous.statusCode, previous.body).toBe(200);
+        expect.soft(previous.json()).toMatchObject({ bodyVersion: 1 });
+        // The artifact.get root reads an exact revision through the same transport.
+        const getRoot = await requester.mint('artifact.get', { artifactId: work.id, revision: { bodyVersion: 1 } });
+        const direct = await send(requester, getRoot, 'GET', revision(work.id, 1), 'artifact.get');
+        expect.soft(direct.statusCode, direct.body).toBe(200);
+
+        // The same reads never open another person's Work; the Artifact routes keep that decision.
+        expect.soft((await send(requester, mixRoot, 'GET', grants(foreign.id), 'artifact.access.grants.list')).statusCode).toBe(404);
+        expect.soft((await send(requester, restoreRoot, 'GET', revision(foreign.id, 1), 'artifact.get')).statusCode).toBe(404);
+        const foreignSave = await send(requester, mixRoot, 'POST', `/v1/artifacts/${foreign.id}`, 'artifact.update', save, approvedSave);
+        expect.soft(foreignSave.statusCode).toBe(404);
+        expect.soft(await db.artifact.findUnique({ where: { id: foreign.id }, select: { bodyVersion: true } }))
+          .toEqual({ bodyVersion: 1 });
+
+        // A read effect spends no other route: restoring or listing history is not artifact.get.
+        const restoreBody = { header: encodePlainArtifactStoredContent({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Work' }),
+          expectedHeaderVersion: 1, expectedBodyVersion: 2 };
+        for (const [method, url] of [['POST', `${revision(work.id, 1)}/restore`], ['GET', `/v1/artifacts/${work.id}/revisions`]] as const) {
+          const borrowed = await send(requester, restoreRoot, method, url, 'artifact.get', method === 'POST' ? restoreBody : undefined);
+          expect.soft(borrowed.statusCode, url).toBe(401);
+          expect.soft(borrowed.json(), url).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+        }
+
+        // A Machine-scoped token gains no Account-wide Artifact read or write.
+        const scopedWork = await seed(scoped.account.id);
+        const scopedMix = await scoped.mint(ACTION_INVOKE_ACTION_ID_V1, { action: mix, input: {} });
+        const scopedRestore = await scoped.mint(ACTION_INVOKE_ACTION_ID_V1, { action: restore, input: {} });
+        for (const refused of [
+          await send(scoped, scopedMix, 'GET', grants(scopedWork.id), 'artifact.access.grants.list'),
+          await send(scoped, scopedMix, 'POST', `/v1/artifacts/${scopedWork.id}`, 'artifact.update', save, approvedSave),
+          await send(scoped, scopedRestore, 'GET', revision(scopedWork.id, 1), 'artifact.get'),
+        ]) {
+          expect.soft(refused.statusCode, refused.body).toBe(403);
+          expect.soft(refused.json()).toMatchObject({ error: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
+        }
+        expect(await db.artifact.findUnique({ where: { id: scopedWork.id }, select: { bodyVersion: true } }))
+          .toEqual({ bodyVersion: 1 });
+      } finally {
+        await app.close();
+      }
+    });
+
     it('serves a token action.invoke root only its requester’s own Collection rows over the real Data routes', async () => {
       const requester = await createRequesterMachine({ fullGrant: true });
       const scoped = await createRequesterMachine();
@@ -1292,8 +1810,7 @@ describe('signed Account Action transport purpose', () => {
 
       const invoke = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, invokeInput(pluginId));
       const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
-      app.setValidatorCompiler(validatorCompiler);
-      app.setSerializerCompiler(serializerCompiler);
+      enableSchemaValidation(app);
       app.decorate('resolveCurrentSessionMachine', async () => requester.machine.id);
       enableAuthentication(app);
       pluginDataRoutes(app);
@@ -1438,8 +1955,7 @@ describe('signed Account Action transport purpose', () => {
         await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: requester.account.id, input: { manifest } });
         const invoke = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, invokeInput(pluginId));
         const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         app.decorate('resolveCurrentSessionMachine', async () => requester.machine.id);
         enableAuthentication(app);
         pluginDataRoutes(app);
@@ -1566,8 +2082,7 @@ describe('signed Account Action transport purpose', () => {
       await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: requester.account.id, input: { manifest } });
       const invoke = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, invokeInput(pluginId));
       const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
-      app.setValidatorCompiler(validatorCompiler);
-      app.setSerializerCompiler(serializerCompiler);
+      enableSchemaValidation(app);
       app.decorate('resolveCurrentSessionMachine', async () => requester.machine.id);
       enableAuthentication(app);
       registerProjectAccountRowRoutes(app);

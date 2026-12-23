@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 
 import { getAgentCore, buildNewSessionOptionsFromUiState, type AgentId } from '@/agents/catalog/catalog';
 import type { ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -113,6 +114,10 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         });
     }, [params.selectedBackendTargetKey]);
 
+    const localConnectedAccounts = React.useMemo(
+        () => selectAgentConnectedAccountPurposesForSessionSource(params.connectedAccounts ?? [], 'local'),
+        [params.connectedAccounts],
+    );
     const { connectedAccountDefaultsStatus, connectedAccountDefaultsBlockLine, requireConnectedAccountDefaultsReady,
         connectedServicesBindingsPayload, hasExplicitBindings, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip, presentConnectedAccountPoolFailure,
         selectedCredentialMachineAgent, connectedServicesRecoveryAction, routePresentation, nativeSourceLabel, requesterSignInPurposes } = useNewSessionConnectedServices({
@@ -129,7 +134,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         agentCore,
         defaultAuthAgentId: behaviorAgentId,
         defaultAuthConsumer: params.agentIdentity ?? null,
-        connectedAccounts: params.connectedAccounts ?? [],
+        connectedAccounts: localConnectedAccounts,
         agentOptionState: params.agentOptionState,
         machineAgent: params.machineAgent,
         settings: params.settings,

@@ -86,6 +86,8 @@ export type PluginContributionRuntimeLifecycle = Readonly<{
 }>;
 
 export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
+    /** Host-private direct endpoint of the already-admitted managed data target. */
+    withManagedDataEndpoint?: import('@/deployments/targets/createDeploymentDatabasesServiceForHost').WithManagedDataEndpointForHost;
     /** Same local production collector; reading never acquires a receiver or assignments. */
     readTelemetryCollectorEndpoint?: () => string | null;
     readTelemetryCollectorStartupFailure?: ReturnType<typeof import('@/deployments/telemetry/collectorHost').createDeploymentTelemetryHost>['readStartupFailure'];
@@ -142,7 +144,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     readPluginOccurrenceId(pluginId: string): PluginRuntimeOccurrenceId | null;
     isPluginOccurrenceCurrent(
         pluginId: string,
-        occurrenceId: PluginRuntimeOccurrenceId,
+        occurrenceId: string,
     ): boolean;
     readPluginSourceCustody?(pluginId: string): PluginSourceCustody | null;
     /** Exact daemon-admitted sources for a background child; this does not activate them. */
@@ -183,6 +185,8 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     >[];
     /** Claims admitted Account declarations through the incumbent Data host, without native activation. */
     claimReleaseLessDeclarations(): Promise<void>;
+    /** Prepares the selected development Collection migration while its incumbent can still serve. */
+    prepareDevelopmentCollectionMigration?(pluginId: string): Promise<(() => Promise<void>) | undefined>;
     /** Serving registry admission, joined after the incumbent Availability/claim publication attempt. */
     startConfiguredActivation(): Promise<void>;
     /**

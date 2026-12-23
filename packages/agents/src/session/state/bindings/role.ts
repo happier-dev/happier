@@ -1,4 +1,4 @@
-import { readSessionRoleIdV1, readSessionRolesV1, writeSessionRoleIdV1ToMetadata, writeSessionRoleConfigurationV1ToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { projectSessionRoleConfigurationV1, readSessionRoleIdV1, readSessionRolesV1, writeSessionRoleIdV1ToMetadata, writeSessionRoleConfigurationV1ToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import type { SessionStateBinding } from './_types.js';
 
 /** Host-owned role intent; providers never publish the selected role. */
@@ -11,8 +11,7 @@ export const sessionRoleConfigurationBinding: SessionStateBinding<'intent.sessio
   read: (metadata) => {
     const snapshot = readSessionRolesV1(metadata);
     if (!snapshot) return { value: null, updatedAt: null };
-    const { roleId: _roleId, ...configuration } = snapshot;
-    return { value: configuration, updatedAt: null };
+    return { value: projectSessionRoleConfigurationV1(snapshot), updatedAt: null };
   },
   write: (metadata, update) => writeSessionRoleConfigurationV1ToMetadata(metadata, update.value),
 };

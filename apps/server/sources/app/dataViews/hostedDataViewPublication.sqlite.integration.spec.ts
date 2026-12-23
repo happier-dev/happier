@@ -447,7 +447,7 @@ describe('hosted Data View publication', () => {
 
         const owner = await createPublishedView();
         const other = await createPublishedView();
-        await expect(deleteAccountForErasure({ accountId: owner.accountId })).resolves.toEqual({ status: 'deleted' });
+        await expect(deleteAccountForErasure({ accountId: owner.accountId })).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.dataView.findUnique({ where: { id: owner.id } })).toBeNull();
         expect(await readHostedDataView({ actorAccountId: other.accountId, id: other.id })).toMatchObject({ ok: true });
     });

@@ -42,13 +42,14 @@ export async function resolveDeploymentRegression(input: {
     readSource: (deploymentId: string) => Promise<ReceiptSource | undefined>;
     invokedAtMs: number;
     windowMs: number;
-    servingDeploymentId?: string | null | undefined;
+    servingDeploymentId: string | null | undefined;
 }): Promise<ResolvedDeploymentRegression | (ReturnType<typeof inconclusiveRegression> & Partial<ResolvedDeploymentRegression['basis']>)> {
     const { readPage, readSource, invokedAtMs, windowMs, servingDeploymentId } = input;
+    if (servingDeploymentId === undefined) return inconclusiveRegression('deployment_source_unavailable');
     if (servingDeploymentId === null) return inconclusiveRegression('previous_deployment_required');
     const history = successfulDeployments(readPage);
     let first = await history.next();
-    while (!first.done && servingDeploymentId !== undefined && first.value.id !== servingDeploymentId) {
+    while (!first.done && first.value.id !== servingDeploymentId) {
         first = await history.next();
     }
     if (first.done) return inconclusiveRegression('previous_deployment_required');
@@ -107,13 +108,15 @@ export function compareWindows(
     const comparison = compareDatabaseEvidenceWindowsV1(before!.measurements, after!.measurements, retainedExposure);
     const evidence = { ...basis, before: before!.evidence, after: after!.evidence };
     return comparison.status === 'comparable'
-        ? { ...evidence, status: comparison.status, change: comparison.change, changePercent: comparison.changePercent }
+        ? { ...evidence, status: comparison.status, change: comparison.change, changePercent: comparison.changePercent,
+            ...(comparison.changePercentUnavailableReason === undefined ? {}
+                : { changePercentUnavailableReason: comparison.changePercentUnavailableReason }) }
         : { ...evidence, ...comparison };
 }
 
 type Trend = Awaited<ReturnType<AnalyticsStore['queryTrend']>>;
 type Breakdown = Awaited<ReturnType<AnalyticsStore['queryBreakdown']>>;
-type Funnel = Pick<Awaited<ReturnType<AnalyticsStore['queryFunnel']>>, 'steps'>;
+type Funnel = Pick<Awaited<ReturnType<AnalyticsStore['queryFunnel']>>, 'steps' | 'medianSecondsToConvert'>;
 type ProductWindow = {
     trend: Pick<Trend, 'totalEvents' | 'uniqueActors'>;
     breakdowns: Record<'path' | 'referrer' | 'event' | 'browser' | 'device', Breakdown | null>;
@@ -129,17 +132,19 @@ function compareCounts(
     const previous = new Map(before.rows.map(row => [row.key, valueOf(row)]));
     const current = new Map(after.rows.map(row => [row.key, valueOf(row)]));
     const keys = new Set([...previous.keys(), ...current.keys()]);
-    return [...keys].flatMap(key => {
-        const beforeValue = previous.get(key) ?? (before.hasMore ? undefined : 0);
-        const afterValue = current.get(key) ?? (after.hasMore ? undefined : 0);
-        if (beforeValue === undefined || afterValue === undefined) return [];
-        return [{ key, before: beforeValue, after: afterValue,
-            change: beforeValue === 0 ? null : (afterValue - beforeValue) / beforeValue }];
+    return [...keys].map(key => {
+        const beforeValue = previous.get(key) ?? (before.hasMore ? null : 0);
+        const afterValue = current.get(key) ?? (after.hasMore ? null : 0);
+        const difference = beforeValue === null || afterValue === null ? null : afterValue - beforeValue;
+        return { row: { key, before: beforeValue, after: afterValue,
+            change: difference === null || !beforeValue ? null : difference / beforeValue }, difference };
     }).sort((a, b) => {
-        const changeA = a.after - a.before;
-        const changeB = b.after - b.before;
-        return Number(changeB < 0) - Number(changeA < 0) || Math.abs(changeB) - Math.abs(changeA) || a.key.localeCompare(b.key);
-    });
+        if (a.difference === null || b.difference === null) {
+            return Number(a.difference === null) - Number(b.difference === null) || a.row.key.localeCompare(b.row.key);
+        }
+        return Number(b.difference < 0) - Number(a.difference < 0)
+            || Math.abs(b.difference) - Math.abs(a.difference) || a.row.key.localeCompare(b.row.key);
+    }).map(({ row }) => row);
 }
 
 function projectProductDetails(
@@ -156,6 +161,27 @@ function projectProductDetails(
         const row = rows.find(row => row.key === key);
         return total && row ? actorsOf(row) / total : 0;
     };
+    const funnel = beforeFunnel?.steps[0]?.actors && afterFunnel?.steps[0]?.actors
+        && beforeFunnel.steps.length === afterFunnel.steps.length
+        ? {
+            funnel: beforeFunnel.steps.map((beforeStep, index) => {
+                const afterStep = afterFunnel.steps[index]!;
+                return {
+                    before: beforeStep.conversionFromStart,
+                    after: afterStep.conversionFromStart,
+                    actors: { before: beforeStep.actors, after: afterStep.actors },
+                    dropoffFromPrevious: { before: beforeStep.dropoffFromPrevious, after: afterStep.dropoffFromPrevious },
+                    medianSecondsFromPrevious: {
+                        before: beforeStep.medianSecondsFromPrevious,
+                        after: afterStep.medianSecondsFromPrevious,
+                    },
+                };
+            }),
+            medianSecondsToConvert: {
+                before: beforeFunnel.medianSecondsToConvert,
+                after: afterFunnel.medianSecondsToConvert,
+            },
+        } : undefined;
     return {
         pages: dimension('path'),
         sources: dimension('referrer'),
@@ -166,12 +192,7 @@ function projectProductDetails(
                 id, before: share(beforeDevice.rows, id), after: share(afterDevice.rows, id),
             }))
             : [],
-        funnel: beforeFunnel?.steps[0]?.actors && afterFunnel?.steps[0]?.actors && beforeFunnel.steps.length === afterFunnel.steps.length
-            ? beforeFunnel.steps.map((step, index) => ({
-                before: step.conversionFromStart,
-                after: afterFunnel.steps[index]!.conversionFromStart,
-            }))
-            : undefined,
+        ...funnel,
         visitors: before.trend.uniqueActors !== null && after.trend.uniqueActors !== null
             ? { before: before.trend.uniqueActors, after: after.trend.uniqueActors }
             : undefined,

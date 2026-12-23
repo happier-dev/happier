@@ -40,7 +40,8 @@ import { resolveSelectionListSectionLayout, type SelectionListSectionGrid } from
 import { SelectionListVirtualizedOptionRow, SelectionListVirtualizedRowStateProvider } from './SelectionListVirtualizedRowState';
 import { SelectionListPaginationFooter } from './SelectionListPaginationFooter';
 import { SelectionListA11yPatternContext } from './SelectionListA11yPatternContext';
-import { SelectionListScrollIntoViewContext, type SelectionListRegisterScrollItemLayout } from './SelectionListScrollIntoViewContext';
+import type { ScrollItemLayoutRegistrar } from '@/components/ui/scroll/useScrollRectIntoView';
+import { SelectionListScrollIntoViewContext } from './SelectionListScrollIntoViewContext';
 import {
     buildSelectionListGridRowModel,
     retainSelectionListGridRowModel,
@@ -69,7 +70,7 @@ import type {
     SelectionListGridCellPlacement,
 } from './buildSelectionListOptionA11yProps';
 import { buildSelectionListSectionGroupA11yProps } from './buildSelectionListOptionA11yProps';
-import { useSelectionListVirtualizedFocusReveal } from './useSelectionListVirtualizedFocusReveal';
+import { useSelectionListVirtualizedFocusReveal, type SelectionListRegisterBlockCellLayout } from './useSelectionListVirtualizedFocusReveal';
 import { SelectionListOptionPresentationContext, SelectionListSectionGridContext } from './SelectionListOptionPresentationContext';
 
 const styles = StyleSheet.create(() => ({
@@ -137,6 +138,7 @@ export type SelectionListBodyVirtualizedItem =
           followsSection: boolean;
           title?: string;
           description?: string;
+          titleLeading?: SelectionListLazyVisual;
           rightAccessory?: SelectionListLazyVisual;
           count?: number;
           action?: SelectionListSectionAction;
@@ -227,6 +229,7 @@ export function flattenRenderPlanForVirtualizedList(
             followsSection: rows.length > 0,
             title: sectionPlan.title,
             description: sectionPlan.description,
+            titleLeading: sectionPlan.titleLeading,
             rightAccessory: sectionPlan.rightAccessory,
             count: sectionPlan.count,
             action: sectionPlan.action,
@@ -461,7 +464,7 @@ export function groupVirtualizedItemsIntoColumnRows(
 }
 
 type FlatRowRenderContext = Readonly<{
-    registerCellLayout?: SelectionListRegisterScrollItemLayout | null;
+    registerCellLayout?: SelectionListRegisterBlockCellLayout | null;
     rootTestID: string | undefined;
     stepId: string;
     onSelect: (id: string, option: SelectionListOption) => void;
@@ -531,6 +534,27 @@ function VirtualizedOptionCellFrame(props: Readonly<{
     );
 }
 
+/**
+ * One column block. Where the list itself cannot see a cell (native), its cells report against the block's node,
+ * so a focus reveal reaches the card rather than the block's top.
+ */
+function VirtualizedColumnBlock(props: Readonly<{
+    registerCellLayout: SelectionListRegisterBlockCellLayout | null;
+    children: React.ReactElement;
+}>): React.ReactElement {
+    const { registerCellLayout } = props;
+    const blockRef = React.useRef<View>(null);
+    const register = React.useMemo<ScrollItemLayoutRegistrar | null>(
+        () => registerCellLayout && ((optionId, cell) => registerCellLayout(optionId, cell, blockRef)),
+        [registerCellLayout],
+    );
+    return (
+        <SelectionListScrollIntoViewContext.Provider value={register}>
+            {register ? <View ref={blockRef} collapsable={false}>{props.children}</View> : props.children}
+        </SelectionListScrollIntoViewContext.Provider>
+    );
+}
+
 function renderVirtualizedListRow(
     item: SelectionListBodyVirtualizedItem,
     ctx: FlatRowRenderContext,
@@ -550,7 +574,7 @@ function renderVirtualizedListRow(
 
     if (item.kind === 'option-row') {
         return inSection(
-            <SelectionListScrollIntoViewContext.Provider value={ctx.registerCellLayout ?? null}>
+            <VirtualizedColumnBlock registerCellLayout={ctx.registerCellLayout ?? null}>
                 <SelectionListColumnRow
                     columnCount={item.columnCount}
                     columnGapPx={ctx.columnGapPx}
@@ -562,7 +586,7 @@ function renderVirtualizedListRow(
                         columnSpan: item.columnSpan,
                     }))}
                 </SelectionListColumnRow>
-            </SelectionListScrollIntoViewContext.Provider>
+            </VirtualizedColumnBlock>
         );
     }
 
@@ -586,6 +610,7 @@ function renderVirtualizedListRow(
                     testID={measureMode ? undefined : headerTestId}
                     title={item.title}
                     description={item.description}
+                    titleLeading={renderSelectionListAccessory(item.titleLeading)}
                     rightAccessory={renderSelectionListAccessory(item.rightAccessory)}
                     count={item.count}
                     action={item.action}
@@ -773,6 +798,8 @@ type SelectionListBodyVirtualizedProps = Readonly<{
     emptyContent?: React.ReactElement | null;
     /** See `SelectionListBodyProps.virtualizedViewportHeight`. */
     viewportHeight?: number;
+    /** The page column the content stands in (`SelectionListBodyProps.pageColumn`); the scroller keeps its full width. */
+    contentColumnStyle?: ViewStyle;
 }>;
 
 export function SelectionListBodyVirtualized(props: SelectionListBodyVirtualizedProps): React.ReactElement {
@@ -880,7 +907,6 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
         focusedItemIndex: revealItemIndex,
         focusedKey: revealOptionId,
         cellLayoutItems: flatItems,
-        optionPositions: optionPositions.byId,
         focusedCellDomId: revealCell === undefined ? null : resolveSelectionListOptionDomId({
             option: revealCell.option,
             rootTestID: props.rootTestID,
@@ -1005,6 +1031,7 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
                     } : {})}
                     onEndReached={onEndReached}
                     onEndReachedThreshold={props.pagination ? 0.35 : undefined}
+                    contentContainerStyle={props.contentColumnStyle}
                     ListHeaderComponent={props.bodyHeader ?? undefined}
                     ListFooterComponent={listFooter}
                     ListEmptyComponent={props.emptyContent ?? undefined}
@@ -1099,10 +1126,6 @@ function SelectionListBodyDirectVirtualizedSource(props: SelectionListBodyVirtua
     const reducedMotion = useReducedMotionPreference();
     const onSelect = useEventCallback(props.onSelect);
     const onPushStep = useEventCallback(props.onPushStep);
-    const handleVirtualizedLayout = useEventCallback((event: Parameters<typeof onViewportLayout>[0]) => {
-        onViewportLayout(event);
-        if (paneScrollsWhole) paneFades.onViewportLayout(event);
-    });
     const a11yPattern = React.useContext(SelectionListA11yPatternContext);
     const virtualizedListRef = React.useRef<VirtualizedListRef | null>(null);
     // The row the list keeps in view; the focused row's known index avoids a source lookup.

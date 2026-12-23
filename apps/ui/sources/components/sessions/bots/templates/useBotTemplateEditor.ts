@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { getDiffStats } from '@/components/ui/code/model/diff/calculateDiff';
+import { readBotTemplateRole } from './openBotTemplate';
 import { BOT_TEMPLATE_ACTION_IDS_V1, BotTemplateActionOutputSchemasV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { readUiBotTemplateAuthorDraft } from '@/sync/ops/actions/botTemplateActionDeps';
@@ -61,6 +64,34 @@ export function useBotTemplateEditor(artifactId: string, serverId: string) {
     const currentRead = read?.key === key && read.accountLifetime.isCurrent() ? read : null;
     return { buffer: currentRead?.buffer ?? null, failed: currentRead?.failed ?? false,
         errorCode: currentRead?.errorCode, retry, save, execute: execution.execute, scope: binding?.scope ?? null };
+}
+
+/** Compare the portable draft with the original Role in the editor's addressed Account. */
+export function useBotTemplateInstructionDifferences(buffer: BotTemplateEditorBuffer,
+    execute: ReturnType<typeof useBotTemplateEditor>['execute'] | undefined, instructions: string): number {
+    const roleId = useBotTemplateEditorValue(buffer, state => execute ? state.draft.candidates.roleSourceId : undefined);
+    const [original, setOriginal] = React.useState<Readonly<{
+        buffer: BotTemplateEditorBuffer; execute: typeof execute; roleId: string; instructions: string;
+    }> | null>(null);
+    React.useEffect(() => {
+        if (!roleId || !execute) return;
+        let current = true;
+        void readBotTemplateRole(execute, roleId).then(result => {
+            if (current && result.ok) {
+                setOriginal({ buffer, execute, roleId, instructions: readRoleInlineInstructionsV1(result.role.instructions) });
+            }
+        }, () => {
+            // The comparison is unavailable; the copied instructions are still editable.
+        });
+        return () => { current = false; };
+    }, [buffer, execute, roleId]);
+    const reference = original?.buffer === buffer && original.execute === execute && original.roleId === roleId
+        ? original.instructions : undefined;
+    return React.useMemo(() => {
+        if (reference === undefined) return 0;
+        const { additions, deletions } = getDiffStats(reference, instructions);
+        return additions + deletions;
+    }, [reference, instructions]);
 }
 
 /** Each field subscribes only to its own stable value; typing does not rerender the editor page. */

@@ -687,7 +687,7 @@ export function createRelayRuntimeInstallOrUpdateTaskKind(deps: Pick<RelayRuntim
       });
 
       try {
-        return await deps.installOrUpdate(parsed);
+        return await deps.installOrUpdate({ ...parsed, ...(ctx.signal ? { signal: ctx.signal } : {}) });
       } catch (error) {
         translatePersonalHomeDomainError(error);
       }
@@ -762,6 +762,7 @@ export function createRelayRuntimeStopTaskKind(deps: Pick<RelayRuntimeKindDeps, 
       await deps.control({
         ...parsed,
         action: 'stop',
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
       });
 
       return {
@@ -787,6 +788,7 @@ export function createRelayRuntimeUninstallTaskKind(deps: Pick<RelayRuntimeKindD
       await deps.control({
         ...parsed,
         action: 'uninstall',
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
       });
 
       return {

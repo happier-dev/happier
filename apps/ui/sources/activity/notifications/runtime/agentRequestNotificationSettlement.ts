@@ -37,8 +37,8 @@ export async function dismissSettledAgentRequestNotifications(
         const identity = readIdentity(request.content.data);
         return identity ? [{ identifier: request.identifier, identity }] : [];
     });
-    onPresentedSessions?.(new Set(presented.map(({ identity }) => identity.sessionId)));
     const identifiersToDismiss: string[] = [];
+    const remainingSessionIds = new Set<string>();
     for (const { identifier, identity } of presented) {
         const settled = resolveSettlement(identity);
         if (settled && identity.accountId === settled.accountId
@@ -46,10 +46,18 @@ export async function dismissSettledAgentRequestNotifications(
             && identity.kind === settled.kind && identity.sessionId === settled.sessionId
             && identity.requestId === settled.requestId && identity.turnId === settled.turnId) {
             identifiersToDismiss.push(identifier);
+        } else {
+            remainingSessionIds.add(identity.sessionId);
         }
     }
+    onPresentedSessions?.(remainingSessionIds);
     if (identifiersToDismiss.length > 0) {
-        await Promise.all(identifiersToDismiss.map((identifier) => notifications.dismissNotificationAsync(identifier)));
+        try {
+            await Promise.all(identifiersToDismiss.map((identifier) => notifications.dismissNotificationAsync(identifier)));
+        } catch (error) {
+            onPresentedSessions?.(new Set(presented.map(({ identity }) => identity.sessionId)));
+            throw error;
+        }
     }
 }
 

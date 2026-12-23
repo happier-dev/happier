@@ -58,8 +58,7 @@ background service per Home.
 - If a connect/notification link targets a different **saved** Home, Happier switches to that Home before continuing.
 - If a notification targets a Home that is **not saved yet**, Happier does not blindly replace your existing setup.
 
-Choose **Add a Home** to find Homes through a sign-in service or connect directly
-by address. A direct connection checks the address before saving it, asks before
+Choose **Add a Home** to find Homes through a sign-in service, follow a Home link, or connect directly by address. When the Home offers several ways to sign in, choose the one you use for that Home. See [Signing in](/getting-started/sign-in#entering-a-home-directly). A direct connection checks the address before saving it, asks before
 using remote HTTP, and asks whether to use a different canonical address advertised
 by the Home. Keeping the entered address does not cancel the connection. If this
 Home already has a saved connection descriptor, Happier reuses that saved
@@ -127,6 +126,8 @@ happier server remove company
 happier server test company
 ```
 
+`server remove` also deletes this computer's sign-in for that entry. It refuses while the daemon still runs for it. To end the sign-in at the Home as well, select the entry and run `happier auth logout` before you remove it.
+
 ### Per-command targeting (no default switch)
 
 Target a server for one command only:
@@ -165,6 +166,47 @@ happier daemon status --all
 ```
 
 `happier daemon install`, `happier daemon uninstall` and `happier daemon service …` remain legacy aliases for the `happier service` commands.
+
+### A different Home answers at a Home's address
+
+This applies to Homes you reach over a plain `http://` address. Once such a Home has accepted this computer's sign-in, the CLI remembers which Home it is. If something else later answers at that address, `happier` commands do not send your sign-in there. They work again when your Home is back. The background service keeps running and reconnects by itself; `happier daemon status` says that a different Home answers.
+
+If you replaced the Home or reinstalled it with new data, select it and sign out:
+
+```bash
+happier server use personal
+happier auth logout
+```
+
+Then sign in again. The command depends on the address you use.
+
+**On this computer or through a forwarded port** (`http://localhost:…` or `http://127.0.0.1:…`), sign in and approve this computer in the app or browser:
+
+```bash
+happier auth login
+```
+
+**On your local network or VPN**, `http://` needs your recovery key or your email and password:
+
+```bash
+happier auth login --key "your-recovery-key"
+happier auth login --email you@example.com --password "your-password"
+```
+
+If the CLI answers that the Home gives a different address as its own, add both addresses once. `--persist` saves them:
+
+```bash
+happier auth login --key "your-recovery-key" --server-url https://home.example.com --local-server-url http://192.168.1.20:3005 --persist
+```
+
+If sign-in still says that a different Home answered for the saved entry, the entry also keeps the old Home's connection details. Replace the entry, then sign in as above. Removing it also deletes its sign-in:
+
+```bash
+happier server remove personal --force
+happier server set --server-url http://192.168.1.20:3005
+```
+
+This check notices a different machine. It does not protect plain `http://` traffic from someone who can read or imitate it. Use HTTPS for that.
 
 ## Recommended flow
 

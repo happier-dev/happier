@@ -1,10 +1,12 @@
+import { createHash } from 'node:crypto';
 import * as React from 'react';
 import { Dimensions } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AccountDirectoryLinkReadResponseV1Schema, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import {
   serveActionHomes,
@@ -18,10 +20,13 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { setAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
+import { chooseGalleryImageAction, galleryCoverState, galleryImageAction, galleryOrder } from '../publish/storeGallery.testSupport';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
 );
+const pickGalleryImages = vi.hoisted(() => vi.fn());
+vi.mock('@/utils/files/nativePickImages', () => ({ nativePickImages: pickGalleryImages }));
 const modal = vi.hoisted(() => ({ confirm: true }));
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -39,6 +44,7 @@ const { buildPluginsHomeRoute } = await import('@/components/settings/plugins/mo
 await import('@/sync/ops/actions/defaultActionExecutor');
 
 const accountId = 'account-publisher';
+const PUBLISHER_HOME = 'https://home.example.test';
 const listing = (overrides: Record<string, unknown>) => ({
   id: 'l1',
   slug: 'warm-paper',
@@ -87,16 +93,29 @@ const LISTINGS = [
 ];
 
 let served: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
-afterEach(async () => {
-  await served?.dispose();
+async function disposeServedHome() {
+  const home = served;
   served = null;
+  await home?.dispose();
+}
+
+afterEach(async () => {
+  await disposeServedHome();
   modal.confirm = true;
+  pickGalleryImages.mockReset();
   resetServerFeaturesClientForTests();
   vi.restoreAllMocks();
   await standardCleanup();
 });
 
-async function open(slug: string | null, remote = false, host: (page: React.ReactElement) => React.ReactElement = (page) => page) {
+async function open(
+  slug: string | null,
+  remote = false,
+  host: (page: React.ReactElement) => React.ReactElement = (page) => page,
+  listings = LISTINGS,
+  index?: (request: ServedHomeRequest) => Promise<Response>,
+  accountCatalog?: (path: string, init?: RequestInit) => Promise<Response | null>,
+) {
   const writes: ServedHomeRequest[] = [];
   let reads = 0;
   const features = createRootLayoutFeaturesResponse();
@@ -107,23 +126,42 @@ async function open(slug: string | null, remote = false, host: (page: React.Reac
   const serverIdentityId = 'srv_community_publisher';
   served = await serveActionHomes({
     homes: [
-      { key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true },
+      { key: 'home', serverUrl: PUBLISHER_HOME, accountId, currentAccount: true },
       ...(remote ? [{ key: 'community', serverUrl: endpoint, serverIdentityId, accountId: 'publisher-at-service', currentAccount: true }] : []),
     ],
-    route: (request) => {
+    route: async (request) => {
+      if (request.home === 'home' && accountCatalog && request.method === 'GET') {
+        const response = await accountCatalog(request.path);
+        if (response) return response;
+      }
       if (request.path === '/v1/features') return Response.json(features);
       if (request.home === 'community' && request.path === '/v1/account-directory/community-index/publisher-credential') {
         return Response.json({ token: 'community-publisher-credential' });
+      }
+      // Signing in to the Account Service linked this Home to that identity; every change reads the link back.
+      if (remote && request.home === 'home' && request.path === buildAccountDirectoryLinkHttpPathV1(serverIdentityId)) {
+        return Response.json(AccountDirectoryLinkReadResponseV1Schema.parse({ v: 1, issuerSubjectId: 'publisher-at-service' }));
       }
       if (!request.path.startsWith('/v1/community-index/')) return undefined;
       if (remote && (request.home !== 'community' || request.headers.get('authorization') !== 'Bearer community-publisher-credential')) {
         return Response.json({ error: 'not_found' }, { status: 404 });
       }
+      if (index) {
+        if (request.method === 'GET') reads += 1;
+        else writes.push(request);
+        return index(request);
+      }
       if (request.path === '/v1/community-index/mine') {
         reads += 1;
-        return Response.json({ listings: LISTINGS });
+        return Response.json({ listings });
       }
       writes.push(request);
+      if (listings !== LISTINGS && request.method === 'PATCH' && request.path === '/v1/community-index/listings/warm-paper') {
+        const index = listings.findIndex(row => row.slug === 'warm-paper');
+        if (index >= 0 && request.body && typeof request.body === 'object') {
+          listings[index] = { ...listings[index]!, ...request.body };
+        }
+      }
       if (request.path.endsWith('/appeal'))
         return Response.json({ id: 'a1' }, { status: 201 });
       const slugOf = request.path.split('/')[4];
@@ -152,6 +190,40 @@ async function open(slug: string | null, remote = false, host: (page: React.Reac
 }
 
 describe('Store → My listings', () => {
+  it('opens the exact live version through the Registry source saved for this custom Home', async () => {
+    const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
+    const { communityIndexCatalogUrlV1 } = await import('@happier-dev/protocol/registries');
+    const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+    const { readStoreListingRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+    const catalogUrl = communityIndexCatalogUrlV1(PUBLISHER_HOME);
+    const sourceId = deriveMarketplaceSourceId(catalogUrl);
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources', value: {
+      v: 2, disabledSourceIds: [],
+      sources: [{ id: sourceId, title: 'This Home', url: catalogUrl, format: 'happier-catalog',
+        kinds: ['designSystem'], enabled: true, addedAt: 1 }],
+    } }] });
+    const push = vi.fn();
+    const { screen } = await open('warm-paper', false, page => (
+      <DestinationInstanceHost tabId="my-listing" phone={false} ref={{ kind: 'store', params: {} }}
+        pathname="/plugins" focused visible navigation={{ push, replace: vi.fn(), back: vi.fn(), canGoBack: () => false }}>
+        {page}
+      </DestinationInstanceHost>
+    ), LISTINGS, undefined, catalog.handle);
+    try {
+      const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('store.mine.detail.header'), 'listing detail').not.toBeNull();
+        expect(screen.findByTestId('store.mine.detail.openListing'), 'open the saved Registry listing').not.toBeNull();
+      });
+      await screen.pressByTestIdAsync('store.mine.detail.openListing');
+      expect(readStoreListingRoute(push.mock.lastCall?.[0]?.params)).toEqual({ kind: 'store', reference: {
+        type: 'registryItem', kind: 'designSystem', sourceId, itemId: 'warm-paper', version: '6',
+      } });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('lists every listing with its status and reports, and names a restricted one once with its appeal', async () => {
     const { screen, reads } = await open(null);
     try {
@@ -222,19 +294,28 @@ describe('Store → My listings', () => {
     const { screen, writes } = await open('warm-paper', remote);
     try {
       await vi.waitFor(() =>
-        expect(screen.findByTestId('store.mine.details.title')).not.toBeNull(),
+        expect(screen.findByTestId('store.mine.details.save')).not.toBeNull(),
       );
+      expect(screen.getTextContent()).toContain('A calm, editorial system.');
+      expect(screen.findByTestId('store.mine.details.summary')).toBeNull();
+      expect(screen.findByTestId('store.mine.details.tags')).toBeNull();
+      // Tags read as chips at rest; the field opens only for an edit.
+      expect(screen.findByTestId('store.mine.details.tagChips')).not.toBeNull();
+      expect(screen.getTextContent()).not.toContain('editorial, paper');
       expect(
         screen.findByTestId('store.mine.details.save')?.props.disabled,
       ).toBe(true);
+      await screen.pressByTestIdAsync('store.mine.details.edit.summary');
       screen.changeTextByTestId(
         'store.mine.details.summary',
         'Cream paper, ink type, one coral accent.',
       );
+      await screen.pressByTestIdAsync('store.mine.details.edit.tags');
       screen.changeTextByTestId(
         'store.mine.details.tags',
         'Editorial, paper, serif, paper',
       );
+      await screen.pressByTestIdAsync('store.mine.details.edit.licence');
       await screen.pressByTestIdAsync('store.mine.details.licence:cc0');
       await screen.pressByTestIdAsync('store.mine.details.save');
 
@@ -249,6 +330,10 @@ describe('Store → My listings', () => {
       await vi.waitFor(() =>
         expect(screen.findByTestId('store.mine.details.saved')).not.toBeNull(),
       );
+      expect(screen.getTextContent()).toContain('Cream paper, ink type, one coral accent.');
+      expect(screen.findByTestId('store.mine.details.summary')).toBeNull();
+      expect(screen.findByTestId('store.mine.details.tags')).toBeNull();
+      expect(screen.getTextContent()).toContain('serif');
       // Saved details are the listing now: nothing left to save.
       expect(
         screen.findByTestId('store.mine.details.save')?.props.disabled,
@@ -274,6 +359,7 @@ describe('Store → My listings', () => {
       expect(
         screen.findByTestId('store.mine.details.save')?.props.disabled,
       ).toBe(true);
+      expect(screen.findByTestId('store.mine.details.edit.title')).toBeNull();
       await screen.pressByTestIdAsync('store.mine.appeal');
       await vi.waitFor(() =>
         expect(screen.findByTestId('store.appeal.details')).not.toBeNull(),
@@ -330,16 +416,121 @@ describe('Store → My listings', () => {
     }
   });
 
+  it('reopens the saved cover through the real Index and fetches its stored image bytes', async () => {
+    const { registerCommunityIndexRoutes } = await import('../../../../../server/sources/app/api/routes/communityIndex/registerCommunityIndexRoutes');
+    const { withAuthenticatedTestApp } = await import('../../../../../server/sources/app/api/testkit/sqliteFastify');
+    const { db } = await import('../../../../../server/sources/storage/db');
+    const { createAccountTokenForTests, createLightSqliteHarness } = await import('../../../../../server/sources/testkit/lightSqliteHarness');
+    const database = await createLightSqliteHarness({
+      tempDirPrefix: 'happier-store-mine-gallery-', initAuth: true, initEncrypt: true,
+      env: { HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' },
+    });
+    try {
+      const publisher = await db.account.create({ data: { publicKey: 'mounted-gallery-publisher', homeRole: 'owner' } });
+      const token = await createAccountTokenForTests(publisher.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+      const headers = { authorization: `Bearer ${token}` };
+      const path = '/v1/community-index/listings/warm-paper';
+      const firstImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=', 'base64');
+      const secondImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4sKABAARkAgEV0Nz7AAAAAElFTkSuQmCC', 'base64');
+      const first = createHash('sha256').update(firstImage).digest('hex');
+      const second = createHash('sha256').update(secondImage).digest('hex');
+      pickGalleryImages.mockResolvedValueOnce([
+        { kind: 'web', file: new File([new Uint8Array(secondImage)], 'cover.png', { type: 'image/png' }) },
+      ]);
+      await withAuthenticatedTestApp(registerCommunityIndexRoutes, async app => {
+        const publication = { kind: 'asset', version: '5', summary: 'Paper stickers',
+          markdownDescription: '', tags: [], category: null, license: 'CC0-1.0', publisherByline: 'Publisher',
+          galleryMedia: [{ key: first, mediaType: 'image/png', contentBase64: firstImage.toString('base64') }],
+          galleryKeys: [first], cover: first,
+          payload: { kind: 'asset', version: '5', itemType: 'sticker', items: [{ id: 'wave', label: 'Wave',
+            mediaType: 'image/png', contentBase64: firstImage.toString('base64') }] } };
+        for (const [slug, title] of [['warm-paper', 'Warm Paper'], ['unrelated-listing', 'Unrelated listing']]) {
+          const created = await app.inject({
+            method: 'POST', url: '/v1/community-index/listings', headers, payload: { ...publication, slug, title },
+          });
+          expect(created.statusCode, created.body).toBe(201);
+        }
+
+        const collections: string[][] = [];
+
+        // Route only the Index's transport to real Fastify and SQLite. The suite's real Action and App state still own Save.
+        const index = async (request: ServedHomeRequest): Promise<Response> => {
+          expect(request.headers.get('authorization')).toBeTruthy();
+          const url = request.url.pathname + request.url.search;
+          if (request.method !== 'GET' && request.method !== 'PATCH') throw new Error(`Unexpected Index request: ${request.method} ${url}`);
+          const response = await app.inject(request.method === 'GET' ? { method: 'GET', url, headers }
+            : { method: 'PATCH', url, headers: { ...headers, 'content-type': 'application/json' },
+              payload: JSON.stringify(request.body) });
+          if (request.method === 'GET' && request.path === '/v1/community-index/mine' && response.statusCode === 200) {
+            collections.push(response.json<{ listings: { slug: string }[] }>().listings.map(listing => listing.slug));
+          }
+          return new Response(response.body, {
+            status: response.statusCode, headers: { 'content-type': 'application/json' },
+          });
+        };
+        const { screen } = await open('warm-paper', false, undefined, LISTINGS, index);
+        try {
+          await vi.waitFor(() => expect(screen.findByTestId(`store.gallery.image.${first}`)).not.toBeNull());
+          await screen.pressByTestIdAsync('store.mine.details.edit.gallery');
+          await screen.pressByTestIdAsync('store.gallery.add');
+          await vi.waitFor(() => expect(galleryOrder(screen)).toEqual([first, second]));
+          await chooseGalleryImageAction(screen, second, 'move-earlier');
+          await screen.pressByTestIdAsync(`store.gallery.tile.${second}`);
+          await flushHookEffects();
+          await screen.pressByTestIdAsync('store.mine.details.save');
+          await vi.waitFor(() => expect(screen.findByTestId('store.mine.details.saved')).not.toBeNull());
+        } finally {
+          await screen.unmount();
+          await disposeServedHome();
+        }
+        const { screen: reopened, writes } = await open('warm-paper', false, undefined, LISTINGS, index);
+        try {
+          const secondImageId = `store.gallery.image.${second}`;
+          await vi.waitFor(() => expect(reopened.findByTestId(secondImageId)).not.toBeNull());
+          expect(galleryOrder(reopened)).toEqual([second, first]);
+          expect(galleryCoverState(reopened, second).chosen).toBe(true);
+          expect(reopened.findByTestId('store.mine.version.5')).not.toBeNull();
+          expect(reopened.findByTestId('store.mine.details.save')?.props.disabled).toBe(true);
+          expect(writes).toEqual([]);
+
+          const source = reopened.findByTestId(secondImageId)?.props.source;
+          const preview = new URL(source.uri);
+          const image = await app.inject(preview.pathname);
+          expect(image.statusCode, image.body).toBe(200);
+          expect(image.headers['content-type']).toBe('image/png');
+          expect(image.rawPayload).toEqual(secondImage);
+          expect(collections).toEqual([['warm-paper'], ['warm-paper']]);
+        } finally {
+          await reopened.unmount();
+          await disposeServedHome();
+        }
+      }, { authentication: 'real' });
+    } finally {
+      await database.close();
+    }
+  // Starts the real Server and its database, like StoreAssetPackInstalled.
+  }, 120_000);
+
   it('edits gallery, cover and category metadata via store.listing.update_metadata without creating a version', async () => {
-    const { screen, writes } = await open('warm-paper');
+    const first = 'a'.repeat(64);
+    const second = 'b'.repeat(64);
+    const publisherListings = [listing({ galleryKeys: [first, second], cover: first })];
+    const { screen, writes } = await open('warm-paper', false, undefined, publisherListings);
     try {
       await vi.waitFor(
-        () => expect(screen.findByTestId('store.mine.details.category')).not.toBeNull(),
+        () => expect(screen.findByTestId('store.mine.details.edit.category')).not.toBeNull(),
         { timeout: 10_000 },
       );
+      // The Gallery row names the gallery once; the images beneath it carry no second heading.
+      const galleryLabel = t('capabilities.store.community.publish.galleryLabel');
+      expect(screen.getTextContent().split(galleryLabel).length - 1).toBe(1);
+      await screen.pressByTestIdAsync('store.mine.details.edit.category');
       screen.changeTextByTestId('store.mine.details.category', 'editorial-systems');
-      screen.changeTextByTestId('store.mine.details.cover', 'cover-hero.png');
-      screen.changeTextByTestId('store.mine.details.gallery', 'shot-1.png, shot-2.png, shot-1.png');
+      await screen.pressByTestIdAsync('store.mine.details.edit.gallery');
+      expect(screen.getTextContent().split(galleryLabel).length - 1).toBe(1);
+      expect(galleryImageAction(screen, second, 'move-earlier')).not.toBeNull();
+      await chooseGalleryImageAction(screen, second, 'move-earlier');
+      await screen.pressByTestIdAsync(`store.gallery.tile.${second}`);
       await flushHookEffects();
       await screen.pressByTestIdAsync('store.mine.details.save');
 
@@ -355,8 +546,8 @@ describe('Store → My listings', () => {
       expect(writes[0]!.path).toBe('/v1/community-index/listings/warm-paper');
       expect(writes[0]!.body).toEqual({
         category: 'editorial-systems',
-        cover: 'cover-hero.png',
-        galleryKeys: ['shot-1.png', 'shot-2.png'],
+        cover: second,
+        galleryKeys: [second, first],
       });
       await vi.waitFor(() =>
         expect(screen.findByTestId('store.mine.details.saved')).not.toBeNull(),
@@ -367,6 +558,25 @@ describe('Store → My listings', () => {
       expect(screen.findByTestId('store.mine.details.save')?.props.disabled).toBe(true);
     } finally {
       await screen.unmount();
+      await served?.dispose();
+      served = null;
+    }
+
+    const { screen: reopened, writes: reopenWrites } = await open('warm-paper', false, undefined, publisherListings);
+    try {
+      await vi.waitFor(() => expect(reopened.findByTestId(`store.gallery.image.${second}`)).not.toBeNull());
+      const image = (key: string) => reopened.findByTestId(`store.gallery.image.${key}`)?.props.source;
+      expect(image(second)).toEqual(expect.objectContaining({ uri: `https://home.example.test/v1/community-index/listings/warm-paper/assets/${second}` }));
+      expect(image(first)).toEqual(expect.objectContaining({ uri: `https://home.example.test/v1/community-index/listings/warm-paper/assets/${first}` }));
+      expect(galleryOrder(reopened)).toEqual([second, first]);
+      expect(galleryCoverState(reopened, second).chosen).toBe(true);
+      // Read-only until Edit: no image offers its operations.
+      expect(galleryImageAction(reopened, first, 'remove')).toBeNull();
+      expect(reopened.findByTestId('store.mine.version.5')).not.toBeNull();
+      expect(reopened.findByTestId('store.mine.version.6')).not.toBeNull();
+      expect(reopenWrites).toEqual([]);
+    } finally {
+      await reopened.unmount();
     }
   });
 });

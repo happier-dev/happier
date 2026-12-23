@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
@@ -13,7 +15,8 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { act } from '@/dev/testkit';
+import { act, renderHook } from '@/dev/testkit';
+import { useRegistryItem } from '@/registries/useRegistryItem';
 import { storage } from '@/sync/domains/state/storage';
 import { BotTemplateRecipientInfo } from './BotTemplateRecipientInfo';
 import { BOT_TEMPLATE_ARTIFACT_KIND_V1, BotTemplateSourceWorkflowV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateV1';
@@ -53,7 +56,7 @@ describe('Template Info slot', () => {
                 work: { templateInstance: { v: 1, source: { ...bundled.source,
                     registryItem: { ...bundled.source.registryItem, version: acceptedVersion } }, acceptedVersion,
                     acceptedBase: { serverId: home.home.id, artifactId: 'accepted-bundled-template' },
-                    skillIds: {}, mcpServerIds: {}, follow: true } } } });
+                    installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true } } } });
             const screen = await renderScreen(<SessionTemplateSection session={session} serverId={home.home.id} />);
             await screen.pressByTestIdAsync('bot-template-recipient-row');
             expect(screen.findByTestId('bot-template-source')).not.toBeNull();
@@ -75,7 +78,7 @@ describe('Template Info slot', () => {
             const original = createSessionFixture();
             const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
                 work: { templateInstance: { v: 1, source, acceptedVersion: release.version,
-                    acceptedBase, skillIds: {}, mcpServerIds: {}, follow: true } } } });
+                    acceptedBase, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true } } } });
             const openAutomations = vi.fn();
             const screen = await renderScreen(<BotTemplateFinishSetup session={session} serverId={home.home.id}
                 onOpenAutomations={openAutomations} />);
@@ -94,8 +97,10 @@ describe('Template Info slot', () => {
         try {
             const acceptedBase = { serverId: home.home.id, artifactId: 'accepted' };
             const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '', content: {
-                v: 1, identity: { name: 'Garden', description: '' }, instructions: { markdown: 'Care for herbs' },
-                skills: [], memoryRules: [], needs: { software: [], mcpServers: [{
+                v: 1, identity: { name: 'Garden', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Care for herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], mcpServers: [{
                     key: 'tools', name: 'Test tools', requirement: 'required', purpose: 'Read CI results', skipConsequence: 'Use the logs',
                     definition: { name: 'test-tools', transport: 'stdio', env: {}, inputs: [],
                         stdio: { command: { kind: 'literal', value: 'check-results' }, args: [] } },
@@ -111,7 +116,7 @@ describe('Template Info slot', () => {
             const original = createSessionFixture();
             const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
                 work: { templateInstance: { v: 1, source: { kind: 'artifact', ...acceptedBase }, acceptedVersion: '1.0.0',
-                    acceptedBase, skillIds: {}, mcpServerIds: { tools: 'session-tools' }, follow: false } } } });
+                    acceptedBase, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: { tools: 'session-tools' }, follow: false } } } });
             const openConnections = vi.fn();
             const view = (value: typeof session) => <BotTemplateFinishSetup session={value} serverId={home.home.id}
                 onOpenConnections={openConnections} />;
@@ -236,8 +241,10 @@ describe('Template Info slot', () => {
         const machine = createMachineFixture({ id: 'garden-carrier', activeAt: Date.now() });
         const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId: 'artifact-account', machine });
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version, releasedAtMs: 1, changelog: '', content: {
-            v: 1, identity: { name: 'Garden', description: '' }, instructions: { markdown: 'Care for herbs' },
-            skills: [], memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
+            v: 1, identity: { name: 'Garden', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Care for herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+            memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
         } });
         const previewSources: unknown[] = [];
         await adoptHomeProfile({ descriptor: { serverUrl, homeServerIdentityId: identity, displayName: 'Garden' },
@@ -285,7 +292,7 @@ describe('Template Info slot', () => {
                 const original = createSessionFixture();
                 const session = createSessionFixture({ ...original, id: 'recipient', metadata: { ...original.metadata!, bot: { kind: 'bot' }, work: { templateInstance: { v: 1, source,
                     acceptedVersion: '1.0.0', skippedVersion: '1.1.0', acceptedBase: { serverId: home.home.id, artifactId: 'base' },
-                    skillIds: {}, mcpServerIds: {}, follow: true } } } });
+                    installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true } } } });
                 return <InjectedAuthProvider credentials={credentials}><AppShellPluginUiProjectionValueProvider value={shell}>
                     <SessionTemplateSection session={session} serverId={account.serverId} />
                 </AppShellPluginUiProjectionValueProvider></InjectedAuthProvider>;
@@ -327,7 +334,7 @@ describe('Template Info slot', () => {
         try {
             const source = { kind: 'plugin' as const, registryItem: { sourceId, itemId: 'garden.bot', version: '9.0.0' }, contributionId: 'gardener' };
             const screen = await renderScreen(<BotTemplateRecipientInfo instance={{ v: 1, source, acceptedVersion: '1.0.0',
-                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, skillIds: {}, mcpServerIds: {}, follow: true }}
+                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true }}
                 serverId={home.home.id} sessionRef={{ serverId: home.home.id, sessionId: 'recipient' }} />);
             await vi.waitFor(() => expect(screen.findByTestId('bot-template-review-updates')).toBeNull());
             expect(home.requests.some(request => request.path === '/catalog.json')).toBe(true);
@@ -345,7 +352,7 @@ describe('Template Info slot', () => {
                     description: '', version: '1.0.0', changelog: '' }, headerVersion: 1, bodyVersion: 1,
                 body: 'Content must stay unread', seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'));
             const screen = await renderScreen(<BotTemplateRecipientInfo instance={{ v: 1, source, acceptedVersion: '1.0.0',
-                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, skillIds: {}, mcpServerIds: {}, follow: true }}
+                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true }}
                 serverId={home.home.id} sessionRef={{ serverId: home.home.id, sessionId: 'recipient' }} />);
             await vi.waitFor(() => expect(screen.findByTestId('bot-template-review-updates')).toBeNull());
             const reads = home.requests.filter(request => request.path.startsWith('/v1/artifacts/'));
@@ -365,7 +372,7 @@ describe('Template Info slot', () => {
                     } } }, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }); });
             const sessionRef = { serverId: home.home.id, sessionId: 'recipient' };
             const screen = await renderScreen(<BotTemplateRecipientInfo instance={{ v: 1, source, acceptedVersion: '1.0.0',
-                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, skillIds: {}, mcpServerIds: {}, follow: true }}
+                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true }}
                 serverId={home.home.id} sessionRef={sessionRef} />);
             expect(screen.findByTestId('bot-template-review-updates')).not.toBeNull();
             await screen.pressByTestIdAsync('bot-template-review-updates');
@@ -375,70 +382,100 @@ describe('Template Info slot', () => {
             await screen.unmount();
         } finally { await home.dispose(); }
     });
-    it('checks the latest Community payload and shows a restriction when reopening Bot Info', async () => {
+    it.each([true, false])('checks copied Bot freshness through source metadata and preserves nested release offers (Community: %s)', async community => {
         const serverUrl = 'https://template-follow-store-source.test';
-        const sourceUrl = `${serverUrl}/v1/community-index/catalog.json`;
+        const sourceUrl = `${serverUrl}${community ? '/v1/community-index/catalog.json' : '/templates.json'}`;
         const sourceId = deriveMarketplaceSourceId(sourceUrl);
-        const pointer = { sourceId, itemId: 'garden-bot', version: '1.0.0' };
-        const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.1.0', releasedAtMs: 1, changelog: '', content: {
-            v: 1, identity: { name: 'Garden', description: '' }, instructions: { markdown: 'Care for herbs' },
-            skills: [], memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
+        const pointer = { sourceId, itemId: 'garden-bot', version: '9' };
+        const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '2.0.0', releasedAtMs: 1, changelog: '', content: {
+            v: 1, identity: { name: 'Garden', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Care for herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+            memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
         } });
         const { BotTemplateArtifactV1Schema, projectBotTemplateArtifactHeaderV1 } = await import('@happier-dev/protocol/bots/templates/botTemplateV1');
         const artifact = BotTemplateArtifactV1Schema.parse({ v: 1, state: 'released', release });
         const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
             value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Garden catalog', format: 'happier-catalog',
                 kinds: ['botTemplate'], url: sourceUrl, enabled: true, addedAt: 1 }] } }] });
-        const previewSources: unknown[] = [];
         const restrictionReason = 'The published instructions were reported';
-        let restricted = false;
+        let failure: 'restricted' | 'unreachable' | undefined;
+        let latestVersion = '9';
+        const reads: string[] = [];
         const home = await createPlainArtifactHomeFixture(serverUrl, { currentAccount: true, handleRequest: async (path, init) => {
             const catalogResponse = await catalog.handle(path, init);
             if (catalogResponse) return catalogResponse;
-            if (path === '/v1/community-index/catalog.json') return Response.json({ v: 1, kind: 'happier-catalog', items: [{
-                summary: { ...pointer, kind: 'botTemplate', title: 'Garden' },
-            }] });
-            if (path === '/v1/community-index/listings/garden-bot/versions' && restricted) {
-                return Response.json({ status: 'restricted', reason: restrictionReason }, { status: 403 });
-            }
-            if (path === '/v1/community-index/listings/garden-bot/versions') return Response.json({ fetchedAt: 1,
-                summary: { ...pointer, kind: 'botTemplate', title: 'Garden', version: '1.1.0' }, payload: { kind: 'botTemplate', version: '1.1.0',
-                    artifactKind: BOT_TEMPLATE_ARTIFACT_KIND_V1, header: projectBotTemplateArtifactHeaderV1(artifact), body: JSON.stringify(artifact) } });
-            if (path !== '/v1/actions/template.preview') return null;
-            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
-            if (!envelope.input || typeof envelope.input !== 'object' || !('source' in envelope.input)) throw new Error('Expected template source');
-            previewSources.push(envelope.input.source);
-            return Response.json({ v: 1, actionId: 'template.preview', requestId: envelope.requestId,
-                execution: { ok: true, result: { source: envelope.input.source, release } } });
+            const listing = '/v1/community-index/listings/garden-bot';
+            if (path !== new URL(sourceUrl).pathname && !path.startsWith(listing)) return null;
+            reads.push(path);
+            if (failure === 'restricted') return Response.json({ status: 'restricted', reason: restrictionReason }, { status: 403 });
+            if (failure === 'unreachable') return new Response(null, { status: 503 });
+            const summary = { ...pointer, kind: 'botTemplate', title: 'Garden', version: latestVersion };
+            const payload = { kind: 'botTemplate', version: latestVersion, artifactKind: BOT_TEMPLATE_ARTIFACT_KIND_V1,
+                header: projectBotTemplateArtifactHeaderV1(artifact), body: JSON.stringify(artifact) };
+            if (!community && path === '/templates.json') return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary, payload }] });
+            if (path === listing) return Response.json({ status: 'live', summary, markdownDescription: '',
+                galleryKeys: [], cover: null, creatorAccountId: null, versions: [] });
+            return Response.json({ fetchedAt: 1, summary, payload });
         } });
         try {
             await home.hydrateAccountSettings();
             const source = { kind: 'registry' as const, registryItem: pointer };
             const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
             let availableVersion: string | null = null;
-            const recipient = <InjectedAuthProvider credentials={credentials}><BotTemplateRecipientInfo instance={{ v: 2, source, acceptedVersion: '1.0.0',
-                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, skillIds: {}, mcpServerIds: {}, follow: true }}
+            const instance = { v: 2 as const, source, acceptedVersion: '1.0.0',
+                acceptedBase: { serverId: home.home.id, artifactId: 'base' },
+                installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } },
+                installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true };
+            const recipient = (overrides = {}) => <InjectedAuthProvider credentials={credentials}><BotTemplateRecipientInfo instance={{ ...instance, ...overrides }}
                 serverId={home.home.id} sessionRef={{ serverId: home.home.id, sessionId: 'recipient' }}
                 renderTemplate={facts => { availableVersion = facts.availableVersion; return facts.details; }} /></InjectedAuthProvider>;
-            const screen = await renderScreen(recipient);
-            await waitForHomeGovernance(() => expect(home.requests.map(request => request.path))
-                .toContain('/v1/community-index/listings/garden-bot/versions'));
-            await waitForHomeGovernance(() => expect(availableVersion).toBe('1.1.0'));
-            expect(previewSources).toEqual([]);
+            // This Info surface has no refresh control. Exercise the exposed Registry hook's
+            // explicit refresh API; navigation alone deliberately retains healthy catalog reads.
+            const refreshLegacyCatalog = async () => {
+                if (community) return;
+                const read = await renderHook(() => useRegistryItem({ kind: 'botTemplate', sourceId, itemId: pointer.itemId }), {
+                    wrapper: ({ children }) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>,
+                });
+                try {
+                    await waitForHomeGovernance(() => expect(read.getCurrent().loading).toBe(false));
+                    await act(async () => { await read.getCurrent().refresh(); });
+                } finally { await read.unmount(); }
+            };
+            const unchanged = await renderScreen(recipient());
+            await waitForHomeGovernance(() => expect(reads.length).toBeGreaterThan(0));
+            await waitForHomeGovernance(() => expect(unchanged.findByTestId('bot-template-review-updates')).toBeNull());
+            if (community) expect(reads).toEqual(['/v1/community-index/listings/garden-bot']);
+            else expect(reads).toEqual(['/templates.json']);
+            expect(availableVersion).toBeNull();
             expect(home.requests.some(request => request.path.startsWith('/v1/artifacts/'))).toBe(false);
-            await screen.unmount();
+            await unchanged.unmount();
 
-            const countVersionReads = () => home.requests.filter(request => request.path === '/v1/community-index/listings/garden-bot/versions').length;
-            const versionReadsBeforeReopen = countVersionReads();
-            restricted = true;
-            const reopened = await renderScreen(recipient);
-            try {
-                await waitForHomeGovernance(() => expect(countVersionReads()).toBeGreaterThan(versionReadsBeforeReopen));
-                await waitForHomeGovernance(() => expect(reopened.getTextContent()).toContain(restrictionReason));
+            reads.length = 0;
+            latestVersion = '10';
+            await refreshLegacyCatalog();
+            const changed = await renderScreen(recipient());
+            await waitForHomeGovernance(() => expect(availableVersion).toBe('2.0.0'));
+            if (community) expect(reads).toEqual(['/v1/community-index/listings/garden-bot', '/v1/community-index/listings/garden-bot/versions/10']);
+            else expect(reads).toEqual(['/templates.json']);
+            await changed.unmount();
+            const skipped = await renderScreen(recipient({ skippedVersion: '2.0.0' }));
+            await waitForHomeGovernance(() => expect(skipped.findByTestId('bot-template-review-updates')).toBeNull());
+            expect(skipped.findByTestId('bot-template-review-updates')).toBeNull();
+            await skipped.unmount();
+            const stopped = await renderScreen(recipient({ follow: false }));
+            expect(stopped.findByTestId('bot-template-review-updates')).toBeNull();
+            await stopped.unmount();
+            for (const nextFailure of ['restricted', 'unreachable'] as const) {
+                failure = nextFailure;
+                await refreshLegacyCatalog();
+                const reopened = await renderScreen(recipient());
+                await waitForHomeGovernance(() => expect(reopened.getTextContent()).toContain(nextFailure === 'restricted'
+                    ? community ? restrictionReason : 'promptLibrary.registriesStatus.authFailed' : 'unreachable'));
                 expect(availableVersion).toBeNull();
-                expect(reopened.findByTestId('bot-template-review-updates')).toBeNull();
-                expect(reopened.findByTestId('bot-template-info-stop-following')).not.toBeNull();
-            } finally { await reopened.unmount(); }
+                if (community && nextFailure === 'restricted') expect(reopened.findByTestId('bot-template-review-updates')).toBeNull();
+                await reopened.unmount();
+            }
         } finally { await home.dispose(); }
     });
     it('consumes pushed release headers and suppresses only the accepted or specifically skipped offer', async () => {
@@ -446,7 +483,7 @@ describe('Template Info slot', () => {
         try {
             const source = { kind: 'artifact' as const, serverId: home.home.id, artifactId: 'follow-source' };
             const instance = { v: 1 as const, source, acceptedVersion: '1.0.0', skippedVersion: '1.1.0',
-                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, skillIds: {}, mcpServerIds: {}, follow: true };
+                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true };
             const header = (version: string) => ({ id: source.artifactId, sourceServerId: home.home.id, isDecrypted: true as const,
                 title: 'Garden', header: { v: 1, kind: BOT_TEMPLATE_ARTIFACT_KIND_V1, state: 'released', title: 'Garden', description: '', version, changelog: '' },
                 headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
@@ -474,7 +511,7 @@ describe('Template Info slot', () => {
         const original = createSessionFixture();
         const instance = { v: 1 as const, source: { kind: 'artifact' as const, serverId: 'unavailable-home', artifactId: 'missing-source' },
             acceptedVersion: '1.2.0', acceptedBase: { serverId: 'unavailable-home', artifactId: 'accepted' },
-            skillIds: {}, mcpServerIds: {}, follow: true };
+            installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true };
         const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
             work: { templateInstance: instance } } });
         const metadata = createSessionMetadataHttpBoundary(() => ({ [session.id]: session }));
@@ -518,7 +555,7 @@ describe('Template Info slot', () => {
             const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
                 work: { templateInstance: { v: 1, source: { kind: 'artifact', serverId: home.home.id, artifactId: 'source' },
                     acceptedVersion: '1.2.0', acceptedBase: { serverId: home.home.id, artifactId: 'accepted' },
-                    skillIds: {}, mcpServerIds: {}, follow: false } } } });
+                    installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: false } } } });
             const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
             const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
                 <WorkSectionPlacementProvider value="setup">
@@ -546,7 +583,7 @@ describe('Template Info slot', () => {
             const original = createSessionFixture();
             const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
                 work: { templateInstance: { v: 1, source, acceptedVersion: '1.0.0', acceptedBase: { serverId: home.home.id, artifactId: 'base' },
-                    skillIds: {}, mcpServerIds: {}, follow: true } } } });
+                    installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true } } } });
             const screen = await renderScreen(<SessionTemplateSection session={session} serverId={home.home.id} />);
             expect(screen.getTextContent()).toContain('botTemplates.authorsTemplate(author=Leeroy Brun)');
             expect(screen.getTextContent()).toContain('v1.0.0');
@@ -558,7 +595,7 @@ describe('Template Info slot', () => {
         const original = createSessionFixture();
         const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
             work: { templateInstance: { v: 1, source: { kind: 'artifact', serverId: 'source-home', artifactId: 'source' },
-                acceptedVersion: '1.2.0', acceptedBase: { serverId: 'home', artifactId: 'accepted' }, skillIds: {}, mcpServerIds: {}, follow: true } } } });
+                acceptedVersion: '1.2.0', acceptedBase: { serverId: 'home', artifactId: 'accepted' }, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true } } } });
         const screen = await renderScreen(<WorkSectionPlacementProvider value="setup">
             <WorkSectionSetupDisclosureProvider value={{ isExpanded: () => true, setExpanded: () => {} }}>
                 <SessionTemplateSection session={session} serverId="home" />
@@ -580,7 +617,7 @@ describe('Template Info slot', () => {
         const original = createSessionFixture();
         const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
             work: { templateInstance: { v: 1, source: { kind: 'artifact', serverId: 'home', artifactId: 'source' },
-                acceptedVersion: '1.2.0', acceptedBase: { serverId: 'home', artifactId: 'accepted' }, skillIds: {}, mcpServerIds: {}, follow: false } } } });
+                acceptedVersion: '1.2.0', acceptedBase: { serverId: 'home', artifactId: 'accepted' }, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: false } } } });
         const screen = await renderScreen(<WorkSectionPlacementProvider value="setup">
             <WorkSectionSetupDisclosureProvider value={{ isExpanded: () => true, setExpanded: () => {} }}>
                 <SessionTemplateSection session={session} serverId="home" />

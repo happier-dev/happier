@@ -15,6 +15,7 @@ import {
 import { REVIEW_TRIAGE_SOURCE_V1, reviewTriageLocalRefV1, type TriagePullRequestStatusV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { TriageListLaneV1, TriageListRowV1 } from '../../projection/listWindow.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
 import { projectTriageDetailHeaderV1, readTriageDetailAttentionReasonV1, readTriageDetailContextLineV1, readTriageDetailLeadV1 } from './header.js';
 
 /**
@@ -95,6 +96,15 @@ describe('projectTriageDetailHeaderV1', () => {
         expect(projected.addressLabel).toBe('Personal tasks');
         // An ordinary provider path still leads.
         expect(header(HEALTHY_LANE).addressLabel).toBe('example/repository #17');
+    });
+
+    it('knows a Happier task, so an absent one can say it was deleted rather than gone from a source', () => {
+        const task = { ...row(), entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('t1') }, presence: { kind: 'absent' } as const };
+        const projected = projectTriageDetailHeaderV1({ row: task, lanes: [HEALTHY_LANE], connectionLabel: null, sourceDescriptor: DESCRIPTOR,
+            linkedSessions: [], linkedSessionsHasMore: false });
+        expect(projected.presence).toBe('absent');
+        expect(projected.happierTask).toBe(true);
+        expect(header(HEALTHY_LANE).happierTask).toBe(false);
     });
 
     it('gives the attention chip the same mark as its row chip', () => {

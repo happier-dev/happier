@@ -488,9 +488,11 @@ export function useBitbucketDiff(
       ) };
     }
     const parsed = BitbucketDiffResultV1Schema.safeParse(execution.result);
-    if (!parsed.success) return { kind: 'failed' as const, failure: dispatchFailure(execution, UNREADABLE_RESULT.code, UNREADABLE_RESULT) };
-    if (parsed.data.kind === 'unavailable') {
+    if (parsed.success && parsed.data.kind === 'unavailable') {
       return { kind: 'failed' as const, failure: dispatchFailure(execution, 'bitbucket-detail-read-failed', parsed.data.failure) };
+    }
+    if (!parsed.success || parsed.data.kind !== 'diff') {
+      return { kind: 'failed' as const, failure: dispatchFailure(execution, UNREADABLE_RESULT.code, UNREADABLE_RESULT) };
     }
     if (!signal.aborted && continuation === null) setRaw(parsed.data.raw ?? null);
     return { kind: 'page' as const, page: toPage({

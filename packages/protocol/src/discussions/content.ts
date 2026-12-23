@@ -191,6 +191,10 @@ export function isDiscussionDocEditProposalContentV1(content: DiscussionMessageC
   return 'kind' in content && content.kind === 'doc_edit_proposal';
 }
 
+export function isDiscussionCanvasNodeCommentV1(content: DiscussionMessageContentV1): boolean {
+  return 'kind' in content && content.kind === 'canvas_node_comment';
+}
+
 export function isDiscussionArtifactEditProposalContentV1(content: DiscussionMessageContentV1):
   content is DiscussionDocEditProposalContentV1 | DiscussionCanvasEditProposalContentV1 {
   return 'kind' in content && (content.kind === 'doc_edit_proposal' || content.kind === 'canvas_edit_proposal');

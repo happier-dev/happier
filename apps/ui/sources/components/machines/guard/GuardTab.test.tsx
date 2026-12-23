@@ -1,33 +1,33 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import type { MachineGuardActivityRowV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, createRpcCallError } from '@happier-dev/protocol/rpcErrors';
+import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, createRpcCallError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createMachineGuardViewFixture } from '@/sync/domains/machines/guard/guardViewFixtures';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
-installDisconnectedServerSocketBoundary();
-const transport = vi.hoisted(() => ({ rpc: vi.fn() }));
-// Only the Machine network is replaced; credential binding, Actions, the guard and policy stores and the tab run for real.
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: transport.rpc }));
-const home = createHomeGovernanceHarness();
-installHomeGovernanceBoundaries(home);
+vi.mock('socket.io-client', async (importOriginal) => (
+    await import('@/dev/testkit/harness/sessionOpsNetworkBoundary')
+).createSessionOpsSocketIoClientBoundary(importOriginal));
+// Only the Home's HTTP and socket are replaced; routing, credentials, Actions, the guard and policy stores and the tab run for real.
+const network = await installSessionOpsNetworkBoundary();
 // Resolve the real Action executor before timing UI writes on a cold transform cache.
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { machineGuardStore } = await import('@/sync/domains/machines/guard/machineGuardStore');
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
+const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
 const { GuardTab } = await import('./GuardTab');
 const { Modal } = await import('@/modal');
 const { GuardBarAccessory } = await import('./GuardBarAccessory');
@@ -69,11 +69,10 @@ function machine(overrides: Partial<Machine> = {}): Machine {
 
 async function mount(options: Readonly<{ params?: React.ComponentProps<typeof GuardTab>['params']; overrides?: Partial<Machine>; barAccessoryShown?: boolean;
     rpc?: (method: string, payload: Record<string, unknown>) => unknown }> = {}) {
-    const serverId = await home.addHome({ name: 'Guard Home', serverUrl: `https://guard-tab-${Math.random().toString(36).slice(2)}.test`,
-        serverIdentityId: 'srv_guard_tab', accountId: 'owner' });
-    home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
+    const { id: serverId } = await network.addHome(`https://guard-tab-${Math.random().toString(36).slice(2)}.test`, 'owner',
+        { serverIdentityId: 'srv_guard_tab' });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine(options.overrides)]);
-    transport.rpc.mockImplementation(async ({ method, payload }: { method: string; payload: Record<string, unknown> }) => {
+    const answer = async (method: string, payload: Record<string, unknown>): Promise<unknown> => {
         // A no-cursor watch supplies the finite baseline and its revision together.
         if (method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH && payload.since === undefined) {
             const list = await options.rpc?.(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST, payload)
@@ -84,12 +83,20 @@ async function mount(options: Readonly<{ params?: React.ComponentProps<typeof Gu
             const view = await options.rpc?.(RPC_METHODS.MACHINES_GUARD_GET, payload) ?? guardAnswer.current;
             return { changed: true, since: 0, view };
         }
-        const answer = options.rpc?.(method, payload);
-        if (answer !== undefined) return answer;
+        const answered = options.rpc?.(method, payload);
+        if (answered !== undefined) return answered;
         if (method === RPC_METHODS.DAEMON_GUARD_WATCH || method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH) return new Promise(() => {});
         if (method === RPC_METHODS.MACHINES_GUARD_GET) return guardAnswer.current;
         if (method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) return { entries: [], counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: Date.now() };
         throw new Error(`unexpected ${method}`);
+    };
+    network.setRpcAckResponder(async ({ method, payload }) => {
+        try {
+            return { ok: true, result: await answer(method, payload as Record<string, unknown>) };
+        } catch (error) {
+            const errorCode = readRpcErrorCode(error);
+            return { ok: false, error: error instanceof Error ? error.message : String(error), ...(errorCode ? { errorCode } : {}) };
+        }
     });
     const setParams = vi.fn();
     const screen = await renderScreen(<GuardTab serverId={serverId} machineId="machine" machineName="leeroy-mbp" online
@@ -106,8 +113,15 @@ function policyControl(screen: Awaited<ReturnType<typeof mount>>['screen'], test
     if (!control) throw new Error(`Policy select unavailable: ${testID}`);
     return control;
 }
-beforeEach(async () => { await home.reset(); machineGuardStore.reset(); transport.rpc.mockReset(); guardAnswer.current = VIEW; });
-afterEach(async () => { standardCleanup(); machineGuardStore.reset(); storage.setState(before); await home.reset(); });
+async function closeHome() {
+    machineGuardStore.reset();
+    await serverScopedRpcSocketPool.stopAll();
+    serverScopedRpcSocketPool.resetForTests();
+    resetScopedMachineTransportCacheForTests();
+}
+beforeEach(() => { network.resetRequests(); guardAnswer.current = VIEW; });
+afterEach(async () => { standardCleanup(); await closeHome(); storage.setState(before); });
+afterAll(() => network.dispose());
 
 describe('GuardTab', () => {
     it('shows only the system memory guards reported by the Machine', async () => {
@@ -296,13 +310,49 @@ describe('GuardTab', () => {
                 await act(async () => { await vi.waitFor(() => expect(freshness()).toMatchObject({ kind: 'live' })); });
             }
             fail = true;
-            await act(async () => machineGuardStore.retryActivity({ serverId: 'srv_guard_tab', expectedAccountId: 'owner', machineId: 'machine', range: '7d', filter }));
+            // Every filter reads the page's one whole-range query.
+            await act(async () => machineGuardStore.retryActivity({ serverId: 'srv_guard_tab', expectedAccountId: 'owner', machineId: 'machine', range: '7d', filter: 'all' }));
             await act(async () => { await vi.waitFor(() => expect(freshness()).toMatchObject({ kind: 'stale', at: asOf })); });
             expect(screen.findByTestId('machine-activity-activity-retained')).not.toBeNull();
             fail = false; asOf += 1000;
             await act(async () => screen.pressByTestId('machine-vitals-retry'));
             await act(async () => { await vi.waitFor(() => expect(freshness()).toMatchObject({ kind: 'live' })); });
         }
+    });
+
+    it('switches Activity filters while keeping one live query and the whole-range summary', async () => {
+        const stopped: MachineGuardActivityRowV1 = { v: 1, id: 'filtered-stop', at: 1000, kind: 'stopped_session', rule: 'idle_sessions',
+            subject: { kind: 'session', sessionId: 'stopped', title: 'Closed session' }, outcome: 'done', attribution: { kind: 'unknown' } };
+        const cleaned: MachineGuardActivityRowV1 = { v: 1, id: 'filtered-cleanup', at: 1001, kind: 'trash_moved', rule: 'housekeeping',
+            subject: { kind: 'trash', items: 1 }, inTrashBytes: GiB, outcome: 'done', attribution: { kind: 'unknown' } };
+        const queries: unknown[] = [];
+        const { screen } = await mount({ params: { id: 'guard', page: 'activity' }, rpc: (method, payload) => {
+            if (method !== RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) return undefined;
+            queries.push(payload.filter);
+            return { entries: payload.filter === 'stopped' ? [stopped] : [cleaned, stopped],
+                counts: { stopped: 1, cleanedUp: 1, needsLook: 0, others: 0 }, asOf: 2000 };
+        } });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-activity-filtered-cleanup')).not.toBeNull()); });
+        const summary = screen.findByTestId('machine-activity-summary');
+        expect(summary).not.toBeNull();
+        await act(async () => screen.pressByTestId('machine-activity-filter:stopped'));
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-activity-filtered-cleanup')).toBeNull()); });
+        expect(screen.findByTestId('machine-activity-filtered-stop')).not.toBeNull();
+        expect(screen.findByTestId('machine-activity-summary')).not.toBeNull();
+        expect(queries).toEqual(['all']);
+    });
+
+    it('shows a Kept running receipt when it is the only Activity in the range', async () => {
+        const kept: MachineGuardActivityRowV1 = { v: 1, id: 'terminal-kept', at: 1000, kind: 'kept_running', rule: 'idle_terminals',
+            subject: { kind: 'terminal', terminalKey: 'build', label: 'Build', idleMs: 120_000 }, outcome: 'done', attribution: { kind: 'unknown' } };
+        const { screen } = await mount({ params: { id: 'guard', page: 'activity' }, rpc: method => {
+            if (method !== RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) return undefined;
+            return { entries: [kept], counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: 2000 };
+        } });
+        const key = { machineId: 'machine', serverId: 'srv_guard_tab', expectedAccountId: 'owner', range: '7d' as const, filter: 'all' as const };
+        await act(async () => { await vi.waitFor(() => expect(machineGuardStore.getActivity(key).list?.entries).toEqual([kept])); });
+        expect(screen.findByTestId('machine-activity-nothing-yet')).toBeNull();
+        expect(screen.findByTestId('machine-activity-terminal-kept')).not.toBeNull();
     });
 
     it('does not label an Activity page Live from the unrelated Guard watch', async () => {
@@ -407,7 +457,7 @@ describe('GuardTab', () => {
         const phone = await mount();
         await act(async () => { await vi.waitFor(() => expect(phone.screen.findByTestId('machine-guard-live')).not.toBeNull()); });
         expect(phone.screen.getTextContent()).toContain('Live');
-        await home.reset(); machineGuardStore.reset();
+        await closeHome();
         const wide = await mount({ barAccessoryShown: true });
         await act(async () => { await vi.waitFor(() => expect(wide.screen.findByTestId('machine-guard-ladder')).not.toBeNull()); });
         expect(wide.screen.findByTestId('machine-guard-live')).toBeNull();

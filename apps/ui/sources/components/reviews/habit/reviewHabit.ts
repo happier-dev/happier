@@ -10,8 +10,8 @@ import {
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import {
-  normalizeExecutableParticipantSelectionV1,
-  type ExecutableParticipantSelectionV1,
+  normalizeAuthoredExecutableParticipantSelectionV1,
+  type AuthoredExecutableParticipantSelectionV1,
 } from '@happier-dev/protocol/discussions/executableParticipants';
 
 import type { AccountTriggerRow } from '@/components/workflows/triggers/accountTriggerRows';
@@ -90,8 +90,9 @@ export function findReviewHabitRow(
 
 /** An all-sessions habit runs where its reviewer was set up: the reviewer's Machine and chosen folder. */
 export function projectReviewHabitPlacement(reviewer: ReviewReviewerSelectionV1): WorkflowProjectTargetV1 | null {
-    if (reviewer.kind !== 'model' || reviewer.launch.directory.kind !== 'path') return null;
-    return { machineId: reviewer.launch.executionTarget.machineId, directory: reviewer.launch.directory.path };
+    const place = reviewer.kind === 'model' ? reviewer.launch : reviewer.kind === 'agent' ? reviewer.placement : null;
+    if (place?.directory.kind !== 'path') return null;
+    return { machineId: place.executionTarget.machineId, directory: place.directory.path };
 }
 
 type ReviewHabitLifecycleTrigger = Extract<WorkflowTriggerSetV1['triggers'][number], { kind: 'sessionLifecycle' }>;
@@ -138,11 +139,11 @@ export function isSessionReviewHabitOn(
  */
 export function readReviewHabitReviewers(
   set: Pick<WorkflowTriggerSetV1, 'context'> | null | undefined,
-): readonly ExecutableParticipantSelectionV1[] {
+): readonly AuthoredExecutableParticipantSelectionV1[] {
   const value = set?.context?.inputs?.reviewers;
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry) => {
-    const selection = normalizeExecutableParticipantSelectionV1(entry);
+    const selection = normalizeAuthoredExecutableParticipantSelectionV1(entry);
     return selection ? [selection] : [];
   });
 }

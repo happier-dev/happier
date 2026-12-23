@@ -33,6 +33,9 @@ function readTokenFromAccessKeyFile(path) {
   return raw;
 }
 
+const activeRejected = async () => ({ ok: false, cause: { code: 'not_authenticated' } });
+const activeAccepted = async () => ({ ok: true });
+
 function createTestJwt({ sub, jti }) {
   const headerJson = JSON.stringify({ alg: 'none', typ: 'JWT' });
   const payloadJson = JSON.stringify({ sub, ...(jti ? { jti } : {}) });
@@ -80,14 +83,32 @@ async function withAuthServer({ goodToken, responseDelayMs = 0 }, fn) {
   }
 }
 
-test('credential readiness preserves a valid loaded response beyond its private cutoff', async () => {
+test('credential repair consumes CLI auth status instead of probing the active bearer', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'happier-stack-cred-retained-'));
+  try {
+    await withAuthServer({ goodToken: 'rotated-fixture-token' }, async ({ serverUrl }) => {
+      const env = { HAPPIER_ACTIVE_SERVER_ID: 'retained-qa' };
+      const { serverScopedPath } = resolveStackCredentialPaths({ cliHomeDir: home, serverUrl, env });
+      writeAccessKeyFile(serverScopedPath, 'expired-fixture-token');
+      const result = await ensureActiveAccessKeyValid({
+        cliHomeDir: home, serverUrl, env,
+        readActiveValidation: activeAccepted,
+      });
+      assert.equal(result.kind, 'ok');
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('credential readiness preserves a valid legacy candidate beyond its private cutoff', async () => {
   const home = mkdtempSync(join(tmpdir(), 'happier-stack-cred-loaded-'));
   try {
     await withAuthServer({ goodToken: 'good-token', responseDelayMs: 2_700 }, async ({ serverUrl }) => {
       const env = { HAPPIER_ACTIVE_SERVER_ID: 'loaded-qa' };
       const resolved = resolveStackCredentialPaths({ cliHomeDir: home, serverUrl, env });
-      writeAccessKeyFile(resolved.serverScopedPath, 'good-token');
-      assert.equal((await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env })).kind, 'ok');
+      writeAccessKeyFile(resolved.legacyPath, 'good-token');
+      assert.equal((await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env, readActiveValidation: activeRejected })).kind, 'repaired');
     });
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -106,7 +127,7 @@ test('ensureActiveAccessKeyValid repairs server-scoped access key from url-hash 
       writeAccessKeyFile(resolved.serverScopedPath, 'bad-token');
       writeAccessKeyFile(resolved.urlHashServerScopedPath, 'good-token');
 
-      const result = await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env, timeoutMs: 2_500 });
+      const result = await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env, readActiveValidation: activeRejected, timeoutMs: 2_500 });
       assert.equal(result.kind, 'repaired');
       assert.equal(result.sourcePath, resolved.urlHashServerScopedPath);
       assert.equal(readTokenFromAccessKeyFile(resolved.serverScopedPath), 'good-token');
@@ -127,7 +148,7 @@ test('ensureActiveAccessKeyValid repairs server-scoped access key from host-port
       writeAccessKeyFile(resolved.serverScopedPath, 'bad-token');
       writeAccessKeyFile(resolved.hostPortServerScopedPath, 'good-token');
 
-      const result = await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env, timeoutMs: 2_500 });
+      const result = await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env, readActiveValidation: activeRejected, timeoutMs: 2_500 });
       assert.equal(result.kind, 'repaired');
       assert.equal(result.sourcePath, resolved.hostPortServerScopedPath);
       assert.equal(readTokenFromAccessKeyFile(resolved.serverScopedPath), 'good-token');
@@ -160,6 +181,7 @@ test('ensureActiveAccessKeyValid repairs a selected profile from the stable daem
         cliHomeDir: home,
         serverUrl,
         env,
+        readActiveValidation: activeRejected,
         timeoutMs: 2_500,
       });
       assert.equal(result.kind, 'repaired');
@@ -199,7 +221,7 @@ test('ensureActiveAccessKeyValid repairs the stable stack scope from a historica
       assert.equal(resolved.credentialSourcePaths.includes(historicalCredentialPath), true);
       writeAccessKeyFile(historicalCredentialPath, 'good-token');
 
-      const result = await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env, timeoutMs: 2_500 });
+      const result = await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env, readActiveValidation: activeRejected, timeoutMs: 2_500 });
       assert.equal(result.kind, 'repaired');
       assert.equal(result.sourcePath, historicalCredentialPath);
       assert.equal(readTokenFromAccessKeyFile(resolved.serverScopedPath), 'good-token');
@@ -220,7 +242,7 @@ test('ensureActiveAccessKeyValid does not overwrite an already-valid server-scop
       writeAccessKeyFile(resolved.serverScopedPath, 'good-token');
       writeAccessKeyFile(resolved.urlHashServerScopedPath, 'other-token');
 
-      const result = await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env, timeoutMs: 2_500 });
+      const result = await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env, readActiveValidation: activeAccepted, timeoutMs: 2_500 });
       assert.equal(result.kind, 'ok');
       assert.equal(readTokenFromAccessKeyFile(resolved.serverScopedPath), 'good-token');
     });
@@ -239,7 +261,7 @@ test('ensureActiveAccessKeyValid seeds missing server-scoped access key from leg
       assert.equal(existsSync(resolved.serverScopedPath), false);
       writeAccessKeyFile(resolved.legacyPath, 'good-token');
 
-      const result = await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env, timeoutMs: 2_500 });
+      const result = await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env, readActiveValidation: activeRejected, timeoutMs: 2_500 });
       assert.equal(result.kind, 'repaired');
       assert.equal(result.sourcePath, resolved.legacyPath);
       assert.equal(readTokenFromAccessKeyFile(resolved.serverScopedPath), 'good-token');
@@ -262,8 +284,9 @@ test('ensureActiveAccessKeyValid does not switch accounts when the active key is
       writeAccessKeyFile(resolved.serverScopedPath, activeToken);
       writeAccessKeyFile(resolved.urlHashServerScopedPath, goodToken);
 
-      const result = await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env, timeoutMs: 2_500 });
+      const result = await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env, readActiveValidation: activeRejected, timeoutMs: 2_500 });
       assert.equal(result.kind, 'unresolved');
+      assert.deepEqual(result.cause, { code: 'not_authenticated' });
       assert.equal(readTokenFromAccessKeyFile(resolved.serverScopedPath), activeToken);
     });
   } finally {
@@ -284,7 +307,7 @@ test('ensureActiveAccessKeyValid repairs server-scoped key when both active and 
       writeAccessKeyFile(resolved.serverScopedPath, activeToken);
       writeAccessKeyFile(resolved.urlHashServerScopedPath, goodToken);
 
-      const result = await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env, timeoutMs: 2_500 });
+      const result = await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env, readActiveValidation: activeRejected, timeoutMs: 2_500 });
       assert.equal(result.kind, 'repaired');
       assert.equal(readTokenFromAccessKeyFile(resolved.serverScopedPath), goodToken);
     });
@@ -312,7 +335,7 @@ for (const allowSwitch of [false, true]) {
             accountId: 'account-a', machineId: target === 'same' ? 'machine-a' : 'machine-b', confirmedByServer: true }));
           const beforeSource = readFileSync(sourceRegistration, 'utf8');
           const beforeTarget = target === 'missing' ? null : readFileSync(targetRegistration, 'utf8');
-          const result = await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env });
+          const result = await ensureActiveAccessKeyValid({ cliHomeDir: home, serverUrl, env, readActiveValidation: activeRejected });
           assert.equal(result.kind, target === 'same' ? 'repaired' : 'unresolved');
           assert.equal(readTokenFromAccessKeyFile(resolved.serverScopedPath), target === 'same' ? goodToken : 'bad-token');
           assert.equal(readFileSync(sourceRegistration, 'utf8'), beforeSource);

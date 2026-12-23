@@ -1,5 +1,5 @@
 import { BITBUCKET_CLOUD_API_BASE_URL } from '../apiClient.js';
-import { encodeBitbucketPathSegment, isBitbucketEntryId } from '../identity.js';
+import { encodeBitbucketPathSegment, isBitbucketEntryId, readBitbucketCommitOid } from '../identity.js';
 import { BITBUCKET_MAX_PAGE_LENGTH } from '../pagination.js';
 
 /**
@@ -36,17 +36,20 @@ export type BitbucketDetailRouteInputV1 = Readonly<{
   entryId: string;
 }>;
 
+function repositoryPath(input: Pick<BitbucketDetailRouteInputV1, 'workspaceUuid' | 'repositorySlug'>): string {
+  const workspace = encodeBitbucketPathSegment(input.workspaceUuid);
+  const repository = encodeBitbucketPathSegment(input.repositorySlug);
+  return `${BITBUCKET_CLOUD_API_BASE_URL}/repositories/${workspace}/${repository}`;
+}
+
 function pullRequestPath(input: BitbucketDetailRouteInputV1, suffix: string): string {
   // The entry-id grammar has one owner. A second copy here is a second answer to which segments
   // may reach a Bitbucket URL, and the copy that drifted would be the one guarding a route.
   if (!isBitbucketEntryId(input.entryId)) {
     throw new Error('bitbucket_detail_entry_id_invalid');
   }
-  const workspace = encodeBitbucketPathSegment(input.workspaceUuid);
-  const repository = encodeBitbucketPathSegment(input.repositorySlug);
   const entry = encodeBitbucketPathSegment(input.entryId);
-  return `${BITBUCKET_CLOUD_API_BASE_URL}/repositories/${workspace}/${repository}`
-    + `/pullrequests/${entry}${suffix}`;
+  return `${repositoryPath(input)}/pullrequests/${entry}${suffix}`;
 }
 
 /**
@@ -84,6 +87,24 @@ export function buildBitbucketOverviewUrl(input: BitbucketDetailRouteInputV1): s
 /** The documented 302-to-raw-text diff resource. */
 export function buildBitbucketDiffUrl(input: BitbucketDetailRouteInputV1): string {
   return pullRequestPath(input, '/diff');
+}
+
+/** The repository topic diff orders full revisions as source (head), then destination (base). */
+export function buildBitbucketRepositoryTopicDiffUrl(
+  input: Pick<BitbucketDetailRouteInputV1, 'workspaceUuid' | 'repositorySlug'>,
+  revisions: Readonly<{ headRevision: string; baseRevision: string }>,
+  output: 'diff' | 'diffstat' = 'diff',
+): string | null {
+  if (!readBitbucketCommitOid(revisions.headRevision) || !readBitbucketCommitOid(revisions.baseRevision)) return null;
+  return `${repositoryPath(input)}/${output}/${revisions.headRevision}..${revisions.baseRevision}?topic=true`;
+}
+
+export function buildBitbucketMergeBaseUrl(
+  input: Pick<BitbucketDetailRouteInputV1, 'workspaceUuid' | 'repositorySlug'>,
+  firstOid: string,
+  secondOid: string,
+): string {
+  return `${repositoryPath(input)}/merge-base/${encodeBitbucketPathSegment(firstOid)}..${encodeBitbucketPathSegment(secondOid)}`;
 }
 
 /** The JSON file summary paired with the raw diff. */

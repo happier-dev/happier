@@ -1,7 +1,7 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { access, cp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { installSourceAdmissionFixture } from '../testkit/core/source_runtime_fixture.mjs';
+import { readSourceRuntimeCompletionMetadata } from '../runtime/shared/source_bundle_record.mjs';
 import { sourceBuildNodeArgs } from '../utils/proc/runSourceBuildCommand.mjs';
 import { resolveRuntimeComponentSourcePaths } from './runtime_artifact_identity.mjs';
 import { buildSourceRuntimeBundle, captureSourceRuntimeSharedInputs, captureSourceWebBuildInputs, setBundleReadOnly } from './build_source_runtime.mjs';
@@ -219,6 +220,150 @@ test('server source capture retains matching default and generated provider clie
     assert.equal(loaded.defaultMarker, loaded.sourceMarker);
     assert.equal(await loaded.sqliteMarker(), loaded.sourceMarker);
   `]);
+});
+
+async function prepareServerFixtureBuild(fixture, repoDir) {
+  await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(repoDir, 'apps/server/node_modules/esbuild'),
+    process.platform === 'win32' ? 'junction' : 'dir');
+  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
+  const stackBaseDir = fixture.path('stacks/producer');
+  const options = { repoDir, stackBaseDir, component: 'server',
+    env: { ...native?.env, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer' } };
+  const build = (overrides = {}) => (native?.build ?? buildSourceRuntimeBundle)({ ...options, ...overrides });
+  return { stackBaseDir, build };
+}
+
+async function buildServerWithLazyPackage(t) {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-server-lazy-package-', registerCleanup: false });
+  t.after(async () => { await setBundleReadOnly(fixture.root, false); await fixture.cleanup(); });
+  const repoDir = fixture.path('producer-checkout');
+  const server = join(repoDir, 'apps/server');
+  const dependency = join(server, 'node_modules/lazy-server-package');
+  const nested = join(dependency, 'node_modules/nested-server-package');
+  // The installed wrapper can resolve its sibling from a projected generation
+  // rather than from apps/server/node_modules.
+  const generation = join(repoDir, '.install/node_modules');
+  const prisma = join(generation, '@prisma/client');
+  const generated = join(generation, '.prisma/client');
+  for (const directory of ['sources', 'scripts', nested, prisma, generated]) {
+    await mkdir(resolve(server, directory), { recursive: true });
+  }
+  await writeFile(join(repoDir, 'package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
+  await writeFile(join(server, 'package.json'), JSON.stringify({
+    name: '@happier-dev/server', type: 'module',
+    dependencies: { 'lazy-server-package': '1.0.0', '@prisma/client': '1.0.0' },
+  }));
+  await writeFile(join(server, 'tsconfig.json'), '{}');
+  await writeFile(join(server, 'scripts/migrate.sqlite.deploy.ts'), 'export async function runSqliteMigrationDeploy() {}');
+  await writeFile(join(server, 'sources/main.light.ts'), `
+    import { createRequire } from 'node:module';
+    export async function loadPackage() { return (await import('lazy-server-package')).default; }
+    export function loadGenerated() { return createRequire(import.meta.url)('@prisma/client'); }
+    export function loadBunSqlite() { return import('bun:sqlite'); }
+  `);
+  await writeFile(join(dependency, 'package.json'), JSON.stringify({
+    name: 'lazy-server-package', main: './index.cjs', dependencies: { 'nested-server-package': '1.0.0' },
+  }));
+  await writeFile(join(dependency, 'index.cjs'), 'module.exports = require("nested-server-package");');
+  await writeFile(join(nested, 'package.json'), JSON.stringify({ name: 'nested-server-package', main: './index.cjs' }));
+  await writeFile(join(nested, 'index.cjs'), 'module.exports = "lazy package loaded";');
+  await writeFile(join(prisma, 'package.json'), JSON.stringify({ name: '@prisma/client', main: './index.cjs' }));
+  await writeFile(join(prisma, 'index.cjs'), 'module.exports = require(".prisma/client/index.cjs");');
+  await writeFile(join(generated, 'package.json'), JSON.stringify({ name: 'generated-prisma-client', main: './index.cjs' }));
+  await writeFile(join(generated, 'index.cjs'), 'module.exports = "generated client loaded";');
+  await symlink(generation, join(repoDir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+  const { stackBaseDir, build } = await prepareServerFixtureBuild(fixture, repoDir);
+  const bundle = await build();
+  const loadPackage = async built => JSON.parse((await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', `
+    const runtime = await import(${JSON.stringify(pathToFileURL(built.entrypoint).href)});
+    console.log(JSON.stringify([await runtime.loadPackage(), runtime.loadGenerated()]));
+  `])).stdout);
+  return { repoDir, stackBaseDir, build, bundle, loadPackage };
+}
+
+test('a published Server can load a lazy package after its producer checkout is removed', async t => {
+  const { repoDir, bundle, loadPackage } = await buildServerWithLazyPackage(t);
+  assert.deepEqual(await loadPackage(bundle), ['lazy package loaded', 'generated client loaded']);
+  await rm(repoDir, { recursive: true });
+  assert.deepEqual(await loadPackage(bundle), ['lazy package loaded', 'generated client loaded']);
+});
+
+// 2026-12-23: each client below loads its own copy of the Prisma runtime. That
+// runtime's package was only reachable from inside the captured @prisma/client,
+// so a new Home stopped at its first migration.
+test('a published Server loads its generated Prisma clients after its producer checkout is removed', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-server-prisma-clients-', registerCleanup: false });
+  t.after(async () => { await setBundleReadOnly(fixture.root, false); await fixture.cleanup(); });
+  const repoDir = fixture.path('producer-checkout');
+  const server = join(repoDir, 'apps/server');
+  const fromServer = createRequire(new URL('../../../server/package.json', import.meta.url));
+  const installedClient = dirname(fromServer.resolve('@prisma/client/package.json'));
+  const installedRuntime = join(dirname(createRequire(join(installedClient, 'package.json'))
+    .resolve('@prisma/client-runtime-utils')), '..');
+  for (const directory of ['sources', 'scripts', 'prisma', 'node_modules/@prisma']) {
+    await mkdir(join(server, directory), { recursive: true });
+  }
+  for (const [name, source] of [['client', installedClient], ['client-runtime-utils', installedRuntime]]) {
+    await cp(await realpath(source), join(server, 'node_modules/@prisma', name), { recursive: true });
+  }
+  await writeFile(join(repoDir, 'package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
+  await writeFile(join(server, 'package.json'), JSON.stringify({
+    name: '@happier-dev/server', type: 'module', dependencies: { '@prisma/client': '*' },
+  }));
+  await writeFile(join(server, 'tsconfig.json'), '{}');
+  await writeFile(join(server, 'scripts/migrate.sqlite.deploy.ts'), 'export async function runSqliteMigrationDeploy() {}');
+  const prismaCli = join(dirname(fromServer.resolve('prisma/package.json')), 'build/index.js');
+  for (const [client, provider] of [['default', 'postgresql'], ['sqlite', 'sqlite'], ['mysql', 'mysql']]) {
+    const schema = join(server, `prisma/${client}.prisma`);
+    await writeFile(schema, `generator client {
+      provider = "prisma-client-js"
+      output = "../generated/${client}-client"
+    }
+    datasource db {
+      provider = "${provider}"
+    }
+    model Machine {
+      id String @id
+    }`);
+    await promisify(execFile)(process.execPath, [prismaCli, 'generate', '--schema', schema], { cwd: server });
+  }
+  await writeFile(join(server, 'sources/main.light.ts'), `
+    import { createRequire } from 'node:module';
+    export async function loadClients() {
+      const clients = [
+        createRequire(import.meta.url)('@prisma/client'),
+        await import('../generated/sqlite-client/index.js'),
+        await import('../generated/mysql-client/index.js'),
+      ];
+      return clients.map(client => client.Prisma.ModelName.Machine);
+    }
+  `);
+  const { build } = await prepareServerFixtureBuild(fixture, repoDir);
+  const bundle = await build();
+  await rm(repoDir, { recursive: true });
+  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', `
+    const runtime = await import(${JSON.stringify(pathToFileURL(bundle.entrypoint).href)});
+    console.log(JSON.stringify(await runtime.loadClients()));
+  `]);
+  assert.deepEqual(JSON.parse(stdout), ['Machine', 'Machine', 'Machine']);
+});
+
+test('a published Server with a dangling package link is refused and rebuilt', async t => {
+  const { stackBaseDir, build, bundle, loadPackage } = await buildServerWithLazyPackage(t);
+  assert.equal((await build()).entrypoint, bundle.entrypoint, 'a complete publication is reusable');
+  const packageDir = dirname(createRequire(bundle.entrypoint).resolve('lazy-server-package/package.json'));
+  const logical = createRequire(bundle.entrypoint).resolve.paths('lazy-server-package')
+    .map(root => join(root, 'lazy-server-package'));
+  const link = logical.find(path => fs.existsSync(path) && fs.realpathSync(path) === packageDir);
+  await chmod(dirname(link), 0o755);
+  await rm(link, { recursive: true });
+  await symlink(join(dirname(link), 'missing-package'), link, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(build({ reuseSelected: true }), { code: 'source_bundle_unavailable' });
+  const metadata = await readSourceRuntimeCompletionMetadata({ stackBaseDir, component: 'server', identity: bundle.identity });
+  assert.equal(metadata?.sourceCapture?.inputIdentity, bundle.sourceCapture.inputIdentity);
+  const replacement = await build();
+  assert.notEqual(replacement.entrypoint, bundle.entrypoint);
+  assert.deepEqual(await loadPackage(replacement), ['lazy package loaded', 'generated client loaded']);
 });
 
 test('shared source capture bundles component imports from the same capture before a new Protocol file', async t => {
@@ -446,6 +591,7 @@ test('revision capture derives the embedded feature-policy module from the revis
   await writeFile(join(repoDir, '.gitignore'), `node_modules/\n${generated}\n`);
   await writeFile(join(repoDir, 'package.json'), JSON.stringify({ workspaces: ['apps/*', 'packages/*'] }));
   for (const [directory, name, dependencies] of [['apps/server', '@happier-dev/server', { '@happier-dev/protocol': 'workspace:*' }],
+    ['apps/cli', '@happier-dev/cli', { '@happier-dev/protocol': 'workspace:*' }],
     ['packages/protocol', '@happier-dev/protocol', {}]]) {
     await mkdir(join(repoDir, directory), { recursive: true });
     await writeFile(join(repoDir, directory, 'package.json'), JSON.stringify({ name, type: 'module', dependencies }));
@@ -467,12 +613,27 @@ test('revision capture derives the embedded feature-policy module from the revis
   await promisify(execFile)(process.execPath, [join(repoDir, generator)], { env: { ...process.env, HAPPIER_EMBEDDED_POLICY_ENV: '' } });
   assert.match(await readFile(join(repoDir, generated), 'utf8'), /other-lane\.feature/);
   const revision = await resolveSourceRevision({ repoDir, outputDir: fixture.path('revisions') });
-  const shared = await captureSourceRuntimeSharedInputs({ repoDir, outputDir: fixture.path('shared'), revision });
+  // The fixture packages have no external dependencies. Exercise capture with
+  // its selected dependency root, without a nested install admission.
+  const exact = { repoDir, revision, dependencyRootDir: repoDir };
+  const shared = await captureSourceRuntimeSharedInputs({ ...exact, outputDir: fixture.path('shared') });
   const captured = await captureSourceWebBuildInputs({ repoDir, component: 'server', outputDir: fixture.path('server'), sharedSourceInputs: shared });
   const text = await readFile(join(captured.repoDir, generated), 'utf8');
   assert.match(text, /committed\.feature/);
   assert.doesNotMatch(text, /other-lane/);
   assert.match(await readFile(join(repoDir, generated), 'utf8'), /other-lane\.feature/, 'the checkout keeps its own module');
+
+  await rm(join(repoDir, generated));
+  const coldShared = await captureSourceRuntimeSharedInputs({ ...exact, outputDir: fixture.path('cold-shared') });
+  for (const component of ['server', 'daemon']) {
+    const cold = await captureSourceWebBuildInputs({ repoDir, component, outputDir: fixture.path(`cold-${component}`), sharedSourceInputs: coldShared });
+    assert.ok(cold.files.includes(generated), `${component} capture includes the generated policy`);
+    assert.match(await readFile(join(cold.repoDir, generated), 'utf8'), /committed\.feature/);
+  }
+  const direct = await captureSourceWebBuildInputs({ ...exact, component: 'server', outputDir: fixture.path('cold-direct') });
+  assert.ok(direct.files.includes(generated));
+  assert.match(await readFile(join(direct.repoDir, generated), 'utf8'), /committed\.feature/);
+  await assert.rejects(access(join(repoDir, generated)), { code: 'ENOENT' });
 });
 
 // Stray ignored files (AppleDouble resource forks, temporary configs) are not

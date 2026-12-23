@@ -164,5 +164,6 @@
   "plugins.linear.activity.label": "Commentaires sur ce ticket Linear",
   "plugins.linear.activity.empty.description": "Les commentaires de ce ticket dans Linear apparaissent ici.",
   "plugins.linear.activity.more": "Afficher plus de commentaires",
-  "plugins.linear.activity.refresh": "Relire les commentaires depuis Linear"
+  "plugins.linear.activity.refresh": "Relire les commentaires depuis Linear",
+  "plugins.linear.actions.linear.list-issue-subjects": "Lister les titres des tickets Linear"
 }

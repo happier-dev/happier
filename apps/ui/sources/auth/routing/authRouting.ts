@@ -4,8 +4,12 @@ import { isDevRouteEnabled } from './devRoutePolicy';
 
 export const PROTECTED_DESTINATION_PARAM = 'onboardingDestination';
 
-export function readProtectedSignInDestinationParam(params: Readonly<Record<string, string | string[] | undefined>>): string {
-  return firstRouteParam(params[PROTECTED_DESTINATION_PARAM]);
+export function readProtectedSignInDestinationParam(
+  params: Readonly<Record<string, string | string[] | undefined>> | URLSearchParams,
+): string {
+  return firstRouteParam(params instanceof URLSearchParams
+    ? params.get(PROTECTED_DESTINATION_PARAM) ?? undefined
+    : params[PROTECTED_DESTINATION_PARAM]);
 }
 
 /**

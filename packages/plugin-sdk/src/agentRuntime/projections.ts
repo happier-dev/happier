@@ -1,6 +1,7 @@
 /** @moduleRealm daemon */
 export { canPublishSessionResumeIdentity, readDistinctNativeForkChildSessionId } from './sessionIdentity.js';
 export { agentSessionMcpStreamableHttp } from './session.js';
+export { isWindowsSystemEnvKey } from '@happier-dev/protocol/env/windowsSystemEnvironment';
 export { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 export { compareVersions, isNewerVersion } from '@happier-dev/protocol/updates/versionComparison';
 export { sessionRuntimeScheduledWakesEqual } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
@@ -330,6 +331,7 @@ export type {
 } from './registration.js';
 export type {
   AgentConfigurationScalar,
+  AgentHistoricalSourceTranscriptEvent,
   AgentLaunchEnvironment,
   AgentPermissionIntent,
   AgentSessionCancelResult,
@@ -358,6 +360,7 @@ export type {
   AgentSessionSendRequest,
   AgentSessionSendResult,
   AgentSessionStartupInstructions,
+  AgentSourceTranscriptObservation,
   TimestampedAgentValue,
 } from './session.js';
 export type {
@@ -477,6 +480,7 @@ export type { AgentSessionRealtimeStartRequestV1 } from '@happier-dev/protocol/r
 export { AgentProviderBindingMaterializationV1Schema } from '@happier-dev/protocol/providers/materialization/v1';
 export { AgentSessionRealtimeStartRequestV1Schema, AgentSessionRealtimeStartResultV1Schema } from '@happier-dev/protocol/voice/realtime/agentSession';
 export { SessionContextUsageSnapshotV1Schema } from '@happier-dev/protocol/usage/contextUsage';
+export { projectAgentSessionModelsSnapshot } from './context.js';
 export { UsageObservationContextSchema, UsageObservationCostSchema, UsageObservationScopeSchema, UsageObservationTokensSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
 /** @realm any */

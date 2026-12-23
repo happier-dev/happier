@@ -13,6 +13,7 @@ import { mutateSkillRulesV1, removeSkillRulesV1, type SkillRulesActionPortV1 } f
 import { isMigratedReachRuleIdV1, reachRulesToDraftsV1, resolveCreateReachV1 } from '../../../reach/reachRulesChangeV1.js';
 import type { ReachRuleV1 } from '../../../reach/reachRuleV1.js';
 import type { RegistryItemPointerV1, RegistryItemV1, RegistrySkillContentRefV1 } from '../../../registries/registryItemsV1.js';
+import { RegistrySkillMachineFallbackV1 } from '../../../registries/registryListV1.js';
 import type { RegistryFormatV1, RegistrySourceDescriptorV1 } from '../../../registries/registrySourcesV1.js';
 import { RegistryUpstreamV1Schema, registryContentRefEqualV1, registryUpstreamEqualV1, type RegistryUpstreamV1 } from '../../../registries/registryUpstreamV1.js';
 import type { RegistryProvenanceV1 } from '../../../registries/registryItemsV1.js';
@@ -46,7 +47,7 @@ export type SkillActionPortV1 = Readonly<{
   includeInSession(sessionId: string, skillId: string, signal?: AbortSignal): Promise<SessionCapabilitiesSetOutputV1>;
   readRegistryItem?(pointer: RegistryItemPointerV1): Promise<RegistryItemV1>;
   readRegistrySource?(sourceId: string): Promise<RegistrySourceDescriptorV1>;
-  /** Existing private-source transport; reach and Session acknowledgements stay in this owner. */
+  /** Existing requester-aware source transport; reach and Session acknowledgements stay in this owner. */
   executeRegistryInstall?(input: SkillLibraryActionInputByIdV1['skills.install'] & Readonly<{
     source: Extract<SkillLibraryActionInputByIdV1['skills.install']['source'], { kind: 'registry' }>;
   }>): Promise<ActionExecuteResult>;
@@ -643,10 +644,12 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
           const registrySource = input.source.kind === 'registry' ? await port.readRegistrySource?.(input.source.sourceId) : undefined;
           if (registrySource && (!isSkillRegistryFormatV1(registrySource.format)
             || !registrySource.kinds.some(kind => kind === 'skill'))) return fail('invalid_source');
-          if (input.source.kind === 'registry' && port.executeRegistryInstall && registrySource && !('packageContent' in registrySource) && registrySource.token) {
+          const installOnMachine = port.executeRegistryInstall;
+          const sourcePointer = input.source;
+          const delegate = sourcePointer.kind === 'registry' && installOnMachine ? async () => {
             // Existing where operands carry the resolved rule intent across the
             // transport; no caller provenance or authority is added to the wire.
-            const delegated = await port.executeRegistryInstall({ ...input, source: input.source,
+            const delegated = await installOnMachine({ ...input, source: sourcePointer,
               where: input.where ?? { kind: 'replace', rules: reachRulesToDraftsV1(reach.rules) } });
             if (!delegated.ok) {
               const effects = SkillInstallAcknowledgedEffectsV1Schema.safeParse(delegated.details);
@@ -659,7 +662,8 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
             const included = await includeInstalledSkills(output.skillIds, reach.includeInSessionId, signal);
             const incomplete = [...output.incomplete ?? [], ...included.incomplete ?? []];
             return { ...output, includedInSessionId: included.includedInSessionId, ...(incomplete.length ? { incomplete } : {}) };
-          }
+          } : undefined;
+          if (delegate && registrySource && !('packageContent' in registrySource) && registrySource.token) return delegate();
           let previews: Awaited<ReturnType<typeof preview>>[];
           if (input.source.kind === 'upload') {
             const uploaded = input.source.files;
@@ -686,16 +690,24 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
               return { path, name: fm.name!, description: fm.description ?? null, files, provenance: { kind: 'upload' as const, importedAt }, trust: deriveSkillTrustV1(files), cost: estimateSkillCostV1(md), ...outsideReferences(md, files) };
             });
           }
-          else if (input.source.kind === 'registry') { if (!port.readRegistryItem || !port.readRegistrySource) return fail('unsupported_source'); const pointer = input.source;
-            const item = await port.readRegistryItem({ sourceId: pointer.sourceId, itemId: pointer.itemId, version: pointer.version });
-            if (item.payload.kind !== 'skill') return fail('unsupported_source');
-            if ((item.payload.skill.ref.kind === 'gitTree' ? item.payload.skill.ref.commit : item.payload.skill.ref.digest) !== pointer.version) return fail('registry_version_mismatch');
-            const source = await port.readRegistrySource(pointer.sourceId);
-            if ('packageContent' in source) return fail('unsupported_source');
-            const primary = await preview(item, { kind: 'registry', registry: { sourceId: pointer.sourceId, itemId: pointer.itemId,
-              sourceUrl: source.url, format: source.format, ref: item.payload.skill.ref, importedAt: nowMs() } },
-              { sourceId: pointer.sourceId, itemId: pointer.itemId, version: pointer.version });
-            previews = await withSourceSiblingPreviews([primary], input.selectPaths, signal); }
+          else if (input.source.kind === 'registry') {
+            if (!port.readRegistryItem || !port.readRegistrySource) return fail('unsupported_source');
+            const pointer = input.source;
+            try {
+              const item = await port.readRegistryItem({ sourceId: pointer.sourceId, itemId: pointer.itemId, version: pointer.version });
+              if (item.payload.kind !== 'skill') return fail('unsupported_source');
+              if ((item.payload.skill.ref.kind === 'gitTree' ? item.payload.skill.ref.commit : item.payload.skill.ref.digest) !== pointer.version) return fail('registry_version_mismatch');
+              const source = registrySource ?? await port.readRegistrySource(pointer.sourceId);
+              if ('packageContent' in source) return fail('unsupported_source');
+              const primary = await preview(item, { kind: 'registry', registry: { sourceId: pointer.sourceId, itemId: pointer.itemId,
+                sourceUrl: source.url, format: source.format, ref: item.payload.skill.ref, importedAt: nowMs() } },
+                { sourceId: pointer.sourceId, itemId: pointer.itemId, version: pointer.version });
+              previews = await withSourceSiblingPreviews([primary], input.selectPaths, signal);
+            } catch (error) {
+              if (delegate && error instanceof RegistrySkillMachineFallbackV1) return delegate();
+              throw error;
+            }
+          }
           else { if (!port.readLinkSkills) return fail('unsupported_source'); const url = input.source.url;
             const readLinkSkills = port.readLinkSkills;
             const items = input.source.refs ? await Promise.all(input.source.refs

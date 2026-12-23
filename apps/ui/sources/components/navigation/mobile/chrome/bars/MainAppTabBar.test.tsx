@@ -361,6 +361,8 @@ describe('MainAppTabBar', () => {
         expect(onTabPress).toHaveBeenCalledTimes(2);
         expect(onTabPress).toHaveBeenLastCalledWith('projects');
 
+        // A device never changes platform under a mounted bar.
+        await screen.unmount();
         const { Platform } = await import('react-native');
         const previousPlatform = Platform.OS;
         (Platform as { OS: string }).OS = 'ios';

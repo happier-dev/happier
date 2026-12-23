@@ -1,5 +1,8 @@
 import axios from 'axios';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
+import type { ActionId } from '@happier-dev/protocol';
+import { refuseAgentActionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -115,4 +118,53 @@ it('names the lost requester sign-in of another person’s Session instead of li
     ok: false, errorCode: expect.stringMatching(/^requester_session_/u), failureCause: { phase: 'session_account.requester_runtime' },
   } } });
   expect(homePaths.filter(path => /^\/v[12]\/sessions(?:\/|$)|^\/v1\/actions\//u.test(path))).toEqual([]);
+}, 120_000);
+
+it('refuses the Agent of a Session without its person’s sign-in before the Machine owner’s credentials are used', async () => {
+  const home = 'srv_session_action_scoped_guest';
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    ordinaryAccountSession: true, externalActionAccountId: 'custodian', homeServerIdentityId: home,
+    credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`, encryption: null },
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
+    agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+  });
+  const homePaths: string[] = [];
+  for (const method of ['get', 'post'] as const) {
+    const original = vi.mocked(axios[method]).getMockImplementation()!;
+    vi.mocked(axios[method]).mockImplementation(async (...args: Parameters<typeof original>) => {
+      homePaths.push(new URL(String(args[0])).pathname);
+      return await original(...args);
+    });
+  }
+  const runFor = (accountId: string) => {
+    h.tracked.scopedSessionRequester = { homeServerIdentityId: home,
+      attribution: { ...h.f.bootstrap.attribution, serverId: home, accountId } };
+  };
+  const targets = [{ ref: 'other-work', expect: { level: 'proven' } }];
+  const execute = async (actionId: ActionId, input: unknown) => await h.dispatch({ kind: 'action.execute', surface: 'agent', actionId,
+    requestId: h.operationBase().requestId, input: StrictJsonValueSchema.parse(input),
+    witness: { turnId: 'stop-turn', inputId: 'stop-input', userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
+      agentStartCaller: { kind: 'session', sessionId: h.sessionId, starterDepth: 0, turnDepth: 0 }, callerPermissionMode: 'default' },
+  });
+
+  runFor('guest');
+  for (const [actionId, input] of [
+    ['machines.processes.stop', { machineId: 'machine', targets }],
+    ['machines.processes.kill', { machineId: 'machine', targets, tree: false }],
+    ['machines.processes.leftBehind.cleanUp', { machineId: 'machine', refs: ['other-work'] }],
+    ['session.stop', { sessionId: 'guest-other-session' }],
+  ] satisfies ReadonlyArray<readonly [ActionId, unknown]>) {
+    const response = await execute(actionId, input);
+    expect(response, actionId).toMatchObject({ ok: true, result: { kind: 'action.execution', outcome: {
+      ok: false, errorCode: 'requester_account_material_unavailable', error: refuseAgentActionWithoutRequesterSignInV1().error,
+      effectAttempted: false, failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 },
+    } } });
+  }
+  expect(homePaths).toEqual([]);
+
+  // The Machine owner's own scoped Session still acts as that owner.
+  runFor('custodian');
+  await execute('session.stop', { sessionId: 'owner-other-session' });
+  expect(homePaths).toContain(`/v2/sessions/${h.sessionId}`);
+  expect(h.nativeEffects()).toBe(0);
 }, 120_000);

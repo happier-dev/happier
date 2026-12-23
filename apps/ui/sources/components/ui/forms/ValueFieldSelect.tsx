@@ -35,6 +35,8 @@ export const ValueFieldSelect = React.memo(function ValueFieldSelect(props: Read
     selectedId: string | null;
     /** The selected value's name when a menu row represents a category of values. */
     selectedLabel?: string;
+    /** A quieter half after the chosen value (a preset's model beside its name). */
+    selectedDetail?: string;
     /** `selection` carries where the choice was made, for what opens from it (the Connect sheet). */
     onSelect: (id: string, selection?: DropdownMenuSelection) => void;
     disabled?: boolean;
@@ -115,7 +117,7 @@ export const ValueFieldSelect = React.memo(function ValueFieldSelect(props: Read
                     onPress={toggle}
                     disabled={props.disabled}
                     accessibilityRole="button"
-                    accessibilityLabel={`${props.label}: ${selectedTitle}`}
+                    accessibilityLabel={`${props.label}: ${selectedTitle}${props.selectedDetail ? `, ${props.selectedDetail}` : ''}`}
                     expanded={open}
                     hasPopup="menu"
                     // A field that cannot change now paints at the disabled step its row's segmented choice uses, so
@@ -126,6 +128,7 @@ export const ValueFieldSelect = React.memo(function ValueFieldSelect(props: Read
                         detail: selectedTitle,
                         open,
                         detailColor: theme.colors.text.secondary,
+                        ...(props.selectedDetail ? { secondary: props.selectedDetail, secondaryColor: theme.colors.text.tertiary } : {}),
                         chevronColor: theme.colors.text.secondary,
                         field: resolveFieldBoxColors(theme, props.invalid ? 'invalid' : 'idle'),
                         leading: selected?.icon,

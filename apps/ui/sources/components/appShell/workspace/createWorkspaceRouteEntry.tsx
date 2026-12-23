@@ -6,6 +6,9 @@ import { useRouteNode } from 'expo-router/build/Route';
 import { resolveHref } from 'expo-router/build/link/href';
 import { useOptionalWorkspaceNavigation, useWorkspaceNavigationActive, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 import { DestinationTitlePublication, useDestinationInstanceKey, useDestinationParams } from './DestinationInstanceHost';
+import { NativeDestinationIdentityContext } from './destinationInstanceContext';
+import { sameDestinationRef } from './workspaceState';
+import { resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
 import { WorkspaceRouteHostingContext } from './WorkspaceRouteHostingContext';
 import { DestinationBodyLoading } from './DestinationBodyLoading';
 import { workspaceRouteFiles, workspaceRouteHref } from './workspaceRoutes';
@@ -66,6 +69,7 @@ function ExpoWorkspaceRouteFocus(props: React.PropsWithChildren) {
 /** Expo's local module/params remain this scene's identity after the global URL moves elsewhere. */
 function NativeWorkspaceRouteTitle(props: React.PropsWithChildren) {
     const workspace = useOptionalWorkspaceNavigation();
+    const focused = useOptionalScreenIsFocused();
     const node = useRouteNode();
     // A stack-owned retained body (a phone's earlier Session) names its own destination, not the screen's current one.
     const params = useDestinationParams();
@@ -78,7 +82,18 @@ function NativeWorkspaceRouteTitle(props: React.PropsWithChildren) {
     // generated Href literals cannot represent the inventory's dynamic keys.
     const href = routeKey !== undefined ? resolveHref({ pathname: `/${routeKey}`, params } as Href) : null;
     const destination = href ? workspace?.findOpenHref?.(href) : null;
-    const tab = destination ? workspace?.state.tabs[destination.tabId] : null;
+    const catalog = workspace?.phone?.catalog;
+    const target = React.useMemo(() => href && catalog ? resolveDestinationRefFromHref(catalog, href) : null, [catalog, href]);
+    const state = workspace?.state;
+    const activeTab = focused && state ? state.tabs[state.groups[state.focusedGroupId].activeTabId] : null;
+    const lastTabId = React.useRef<string | null>(null);
+    if (target && activeTab && sameDestinationRef(activeTab.target, target)) lastTabId.current = activeTab.id;
+    const ownedTab = lastTabId.current === null ? null : state?.tabs[lastTabId.current];
+    const tab = target && ownedTab && sameDestinationRef(ownedTab.target, target) ? ownedTab : null;
+    const navigation = tab ? workspace?.navigationForTab(tab.id) : undefined;
+    const nativeIdentity = React.useMemo(() => tab ? { tabId: tab.id, navigation, focused } : null,
+        [focused, navigation, tab]);
+    const titledTab = tab ?? (destination ? state?.tabs[destination.tabId] : null);
     // Keep this nonvisual boundary mounted before/after phone readiness; only
     // its publication identity changes, never the native editable body.
     // The native stack header is this page's pane header: the page's primary scroller shades its lower
@@ -87,7 +102,9 @@ function NativeWorkspaceRouteTitle(props: React.PropsWithChildren) {
     return <NavigationTitleChromeProvider showsTitle={nativeShowsTitle && headerShown} showsBack={nativeShowsBack && headerShown}
         pageTopOpen={nativeShowsTitle && !headerShown}>
         <PaneHeaderScrollScope passThrough={!headerShown}>
-            <DestinationTitlePublication instance={tab ? { tabId: tab.id, ref: tab.target } : null}>{props.children}</DestinationTitlePublication>
+            <DestinationTitlePublication instance={titledTab ? { tabId: titledTab.id, ref: titledTab.target } : null}>
+                <NativeDestinationIdentityContext.Provider value={nativeIdentity}>{props.children}</NativeDestinationIdentityContext.Provider>
+            </DestinationTitlePublication>
             {headerShown ? <View pointerEvents="none" style={NATIVE_HEADER_SHADE_ANCHOR}><PaneHeaderShade /></View> : null}
         </PaneHeaderScrollScope>
     </NavigationTitleChromeProvider>;

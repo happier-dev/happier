@@ -1864,6 +1864,23 @@
       "availabilityDisposition": "available"
     },
     {
+      "serviceId": "homeMedia",
+      "property": "homeMedia",
+      "publicType": "HomeMediaService",
+      "authorEntrypoints": [
+        "."
+      ],
+      "realms": [
+        "any"
+      ],
+      "accountInvocation": {
+        "members": "all"
+      },
+      "producer": "src/services/index.ts",
+      "lifecycle": "invocation-scoped",
+      "availabilityDisposition": "available"
+    },
+    {
       "serviceId": "http",
       "property": "http",
       "publicType": "HttpService",

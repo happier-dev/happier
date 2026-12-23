@@ -97,6 +97,49 @@ describe('rapid Account settings intents', () => {
         expect(loadPendingAccountSettings(scope)).toEqual({});
     });
 
+    it('imports retained favorite presentation before stripping it on the next Settings write', async () => {
+        const serverId = await harness.addHome({ name: 'Favorite migration', serverUrl: 'https://favorite-migration.example',
+            accountId: 'owner', currentAccount: true });
+        const scope = { serverId, accountId: 'owner' };
+        const selection = { v: 1, updatedAt: 5, ref: {
+            agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'my-model',
+        } };
+        const favorite = { selection, reasoningEffort: 'high' };
+        const opaque = { selection: { v: 99, ref: { future: true } } };
+        let raw: Record<string, unknown> = {
+            favoriteModelSelectionsV1: [{ ...favorite, modelLabel: 'Previous name', addedAtMs: 5 }, opaque],
+        };
+        let version = 1;
+        let pending: Partial<Settings> = {};
+        let posts = 0;
+        storage.setState({ settingsScope: scope, settingsVersion: null, settings: settingsParse({}) });
+        harness.answer(serverId, '/v2/account/settings', { select: () => ({ body: {
+            content: { t: 'plain', v: raw }, version,
+        } }) });
+        harness.answer(serverId, 'POST /v2/account/settings', { select: input => {
+            const request = AccountSettingsV2UpdateRequestSchema.parse(input);
+            expect(request.expectedVersion).toBe(version);
+            if (request.content?.t !== 'plain') throw new Error('Expected plain Account settings');
+            raw = request.content.v;
+            posts++;
+            return { body: { success: true, version: ++version } };
+        } });
+        const sync = () => syncSettings({ credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }) },
+            encryption: null, settingsScope: scope, pendingSettings: pending,
+            getPendingSettings: () => pending, clearPendingSettings: next => { pending = next; } });
+
+        await sync();
+        expect(posts).toBe(0);
+        expect(storage.getState().settings.favoriteModelSelectionsV1).toEqual([favorite, opaque]);
+        pending = { analyticsOptOut: true };
+        await sync();
+        expect(posts).toBe(1);
+        expect(raw).toMatchObject({ analyticsOptOut: true, favoriteModelSelectionsV1: [favorite, opaque] });
+        expect(raw.favoriteModelSelectionsV1).toEqual([favorite, opaque]);
+        await sync();
+        expect(posts).toBe(1);
+    });
+
     it('does not echo an unchanged stale preference during refresh or an unrelated write', async () => {
         const serverId = await harness.addHome({ name: 'Stale client', serverUrl: 'https://stale-client.example', accountId: 'owner', currentAccount: true });
         const scope = { serverId, accountId: 'owner' };

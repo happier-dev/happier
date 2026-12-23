@@ -4,13 +4,12 @@ import { resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { resolveAdmissionCheckoutTree } from '../proc/admission_client.mjs';
+import { readAdmissionNextServiceClass, resolveAdmissionCheckoutTree } from '../proc/admission_client.mjs';
 import { killProcessTree, runCaptureResult, spawnProc } from '../proc/proc.mjs';
 import {
   buildRemoteCancelCommand,
   buildRemoteExecCommand,
   buildSshWorkerArgs,
-  commandUsesHostMemoryFloor,
   resolvePackageCommandPolicy,
 } from './remote_commands.mjs';
 import {
@@ -22,8 +21,9 @@ import {
 } from './mutagen_runtime.mjs';
 import { resolveMutagenSessionName } from './mutagen_project.mjs';
 import { appendExecutionProvenance, readExecutionDurationP99 } from './execution_provenance.mjs';
-import { buildDevTargetControlLaunch } from './sync_project.mjs';
+import { buildDevTargetControlLaunch, formatDevTargetSyncServiceScope } from './sync_project.mjs';
 import { classifyDevTargetSshDiagnostic, runDevTargetSshProcess } from './ssh_transport.mjs';
+import { resolveRemoteStackStorageDir } from './stack_paths.mjs';
 
 async function defaultRunCaptureResult({ command, args, env, streamLabel = '', stdoutDiagnosticStream, timeoutMs, forwardParentSignals }) {
   return await runCaptureResult(command, args, {
@@ -47,17 +47,22 @@ export class DevTargetSourceNotReadyError extends Error {
   name = 'DevTargetSourceNotReadyError';
 }
 
-function assertReadySyncStatus(status, { targetName, allowSynchronizing = false, allowRescan = false, allowNeedsFlush = false } = {}) {
+function assertReadySyncStatus(status, options, { allowSynchronizing = false, allowRescan = false, allowNeedsFlush = false } = {}) {
   if (status.state === 'ready' || (allowSynchronizing && status.state === 'synchronizing')) return;
   if (allowNeedsFlush && status.state === 'needs-flush') return;
   if (allowRescan && status.recovery === 'rescan') return;
   const reason = status.lastError || status.error;
   const detail = reason ? `: ${reason}` : '';
-  const recovery = describeDevTargetSyncRecovery(status, targetName);
+  const { target, env = process.env, stackName = env.HAPPIER_STACK_STACK } = options;
+  let recovery = describeDevTargetSyncRecovery(status, target.name);
+  if (!recovery) {
+    const { sourceDir } = resolveDevTargetMutagenRuntime(options);
+    const scope = formatDevTargetSyncServiceScope({ stackName, sourceDir, targetNames: [target.name] });
+    recovery = `run hstack dev-targets sync-service start --detached${scope} to resume synchronization, `
+      + `or run hstack dev-targets sync-service status${scope} for details`;
+  }
   throw new DevTargetSourceNotReadyError(
-    `[dev-targets] ${status.sessionName} synchronization is ${status.state}${detail}; `
-      + (recovery || 'run hstack dev-targets sync-service start --detached to resume synchronization, '
-        + `or run hstack dev-targets status ${targetName} for details`),
+    `[dev-targets] ${status.sessionName} synchronization is ${status.state}${detail}; ${recovery}`,
   );
 }
 
@@ -109,18 +114,15 @@ export async function inspectDevTargetSync(
 /** Shared source admission for commands and finite SSH control helpers. The
  * synchronization owner repairs missing/paused mirrors; consumers only admit
  * a ready mirror and use its existing causal flush barrier. */
-export async function prepareDevTargetSourceCommand(
-  { target, stackBaseDir, sourceDir, syncAlreadyVerified = false, flush = null, env = process.env },
-  { runCaptureResult: runCaptureResultImpl = defaultRunCaptureResult } = {},
-) {
-  const syncEnv = sourceDir ? { ...env, HAPPIER_STACK_SYNC_SOURCE_DIR: sourceDir } : env;
+export async function prepareDevTargetSourceCommand(options, dependencies = {}) {
+  const { syncAlreadyVerified = false, flush = null } = options;
   let status = { state: 'unknown', successfulCycles: 0 };
   if (!syncAlreadyVerified) {
-    status = await inspectDevTargetSync({ target, stackBaseDir, sourceDir, env: syncEnv }, { runCaptureResult: runCaptureResultImpl });
-    assertReadySyncStatus(status, { targetName: target.name, allowRescan: flush !== false, allowNeedsFlush: flush !== false });
+    status = await inspectDevTargetSync(options, dependencies);
+    assertReadySyncStatus(status, options, { allowRescan: flush !== false, allowNeedsFlush: flush !== false });
   }
   if (flush === true || (flush === null && !syncAlreadyVerified)) {
-    await flushDevTarget({ target, stackBaseDir, env: syncEnv }, { runCaptureResult: runCaptureResultImpl });
+    await flushDevTarget(options, dependencies);
   }
   return status;
 }
@@ -177,7 +179,7 @@ export async function watchDevTargetAdmission({ target, stackBaseDir, env = proc
 /** One existing SSH and custody lifetime carries the worker's offers. */
 export function openDevTargetExactAdmission({ worker, env = process.env, signal, onCapacity, onUnavailable }, dependencies = {}) {
   const { name, connection } = worker;
-  const { alias, config, cliHomeDir, executorRepoDir, remotePath, hostMemoryFloorKiB, hostDiskFloorBytes } = connection;
+  const { alias, config, cliHomeDir, executorRepoDir, remotePath, hostDiskFloorBytes } = connection;
   const target = { name, platform: 'posix', ssh: alias, sshConfigFile: config, cliHomeDir, repoDir: executorRepoDir, remotePath };
   const stop = new AbortController();
   const scopeSignal = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
@@ -186,12 +188,21 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
   let child;
   let endCode;
   let capacityWatchId;
+  let placement;
+  let nextServiceClass;
+  let serviceClassSequence = -1;
   let ioPressure;
   let ioObservedAt;
   function observeIo({ ioFullPressureAvg10 }) {
     ioPressure = Number.isFinite(ioFullPressureAvg10) && ioFullPressureAvg10 >= 0 && ioFullPressureAvg10 <= 100
       ? ioFullPressureAvg10 : undefined;
     ioObservedAt = performance.now();
+  }
+  function observeNextServiceClass(value, sequence) {
+    // The grant and placement frames travel on different broker connections.
+    if (!Number.isSafeInteger(sequence) || sequence < 0 || sequence < serviceClassSequence) return;
+    serviceClassSequence = sequence;
+    nextServiceClass = readAdmissionNextServiceClass(value);
   }
   // The carrier already owns a remote lifeline. Closing it joins normal
   // custody teardown without opening another SSH session to send a cancel.
@@ -212,10 +223,18 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
     const { capacityWatchSequence } = frame ?? {};
     if (frame?.kind === 'baseline' && frame.offerVersion === 2 && !endCode
       && typeof frame.capacityWatchId === 'string' && frame.capacityWatchId && capacityWatchSequence === 0) {
+      if (capacityWatchId !== frame.capacityWatchId) serviceClassSequence = -1;
       capacityWatchId = frame.capacityWatchId;
+      placement = frame.placement;
+      observeNextServiceClass(frame.nextServiceClass, capacityWatchSequence);
       observeIo(frame);
       ready.resolve(true);
-      onCapacity?.({ kind: 'baseline', capacityWatchId, capacityWatchSequence });
+      onCapacity?.({ kind: 'baseline', capacityWatchId, capacityWatchSequence, ...(nextServiceClass && { nextServiceClass }) });
+      return;
+    }
+    if (capacityWatchId && frame?.capacityWatchId === capacityWatchId && frame.kind === 'placement') {
+      placement = frame.placement;
+      observeNextServiceClass(placement?.nextServiceClass, capacityWatchSequence);
       return;
     }
     if (capacityWatchId && frame?.capacityWatchId === capacityWatchId
@@ -238,6 +257,8 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
     }
     if (frame?.kind === 'unknown' && !endCode) {
       capacityWatchId = undefined;
+      nextServiceClass = undefined;
+      serviceClassSequence = -1;
       ioPressure = undefined;
       const terminal = frame.terminal === true;
       if (terminal) endCode = frame.code ?? 'worker-exact-scope-ended';
@@ -255,7 +276,13 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
     if (frame.kind === 'grant' && !attempt.granted) {
       observeIo(frame);
       attempt.granted = true;
-      attempt.onGrant?.({ slotId: frame.slotId, admittedAt: frame.admittedAt });
+      const grantWatch = frame.capacityWatchId === attempt.capacityWatchId
+        && Number.isSafeInteger(capacityWatchSequence) && capacityWatchSequence >= 0;
+      const service = readAdmissionNextServiceClass(frame.nextServiceClass);
+      if (grantWatch && frame.capacityWatchId === capacityWatchId) observeNextServiceClass(service, capacityWatchSequence);
+      attempt.onGrant?.({ slotId: frame.slotId, admittedAt: frame.admittedAt, ...(frame.paired === true && { paired: true }),
+        ...(grantWatch && { capacityWatchId: frame.capacityWatchId, capacityWatchSequence,
+          ...(service && { nextServiceClass: service }) }) });
     } else if (frame.kind === 'transfer' && attempt.granted && !attempt.preparation && !attempt.transfer.signal.aborted) {
       attempt.preparation = Promise.resolve().then(async () => {
         const launch = await attempt.preparePayload({ signal: attempt.transfer.signal });
@@ -266,6 +293,9 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
         attempt.preparationError = error?.code ?? 'worker-exact-transfer-failed';
         send({ kind: 'cancel', attemptId: attempt.id });
       });
+    } else if (frame.kind === 'test-start' && attempt.preparation && !attempt.transfer.signal.aborted) {
+      const { workerElapsedMs } = frame;
+      if (Number.isSafeInteger(workerElapsedMs) && workerElapsedMs >= 0) attempt.onTestStart?.({ workerElapsedMs });
     } else if (frame.kind === 'stream' && (frame.stream === 'stdout' || frame.stream === 'stderr')) {
       if (attempt.transfer.signal.aborted) return;
       // The per-attempt consumer can wait for its own pipe without pausing
@@ -297,6 +327,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
     commandArgs: ['node', './apps/stack/scripts/utils/dev_targets/exact_admission_scope.mjs', '--scope', cliHomeDir, name],
     environment: {
       HAPPIER_DEV_TARGET_EXECUTION: '1',
+      HAPPIER_STACK_STORAGE_DIR: resolveRemoteStackStorageDir(cliHomeDir),
       HAPPIER_STACK_PM_CACHE_BASE_DIR: `${cliHomeDir}/cache`,
     },
   }, { ...dependencies, spawnProcess: input => {
@@ -316,17 +347,21 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
   });
   return {
     completion,
-    get ioFullPressureAvg10() {
+    get placement() { return capacityWatchId ? placement : undefined; },
+    get nextServiceClass() { return capacityWatchId ? nextServiceClass : undefined; },
+    get ioSample() {
+      if (!capacityWatchId || ioPressure === undefined) return undefined;
+      const ageMs = performance.now() - ioObservedAt;
       // Ignore a sample older than the kernel's ten-second averaging window.
-      return capacityWatchId && performance.now() - ioObservedAt < 10_000 ? ioPressure : undefined;
+      return { ageMs: Math.floor(ageMs), pressure: ageMs < 10_000 ? ioPressure : undefined };
     },
     dropCapacityHead({ watchId, capacityHeadId }) {
       if (watchId === capacityWatchId && !endCode && !scopeSignal.aborted && child?.stdin.writable) {
         send({ kind: 'drop-capacity-head', capacityWatchId, capacityHeadId });
       }
     },
-    async attempt({ attemptId, admission, arrivedAt, queueFirst, capacityHeadId, capacityOfferId, signal: attemptSignal,
-      floors = { hostMemoryFloorKiB, hostDiskFloorBytes }, onGrant, preparePayload, onOutput }) {
+    async attempt({ attemptId, admission, pairGrant, arrivedAt, queueFirst, capacityHeadId, capacityOfferId, signal: attemptSignal,
+      floors = { hostDiskFloorBytes }, onGrant, preparePayload, onTestStart, onOutput }) {
       const offeredWatchId = capacityWatchId;
       const cancelled = Promise.withResolvers();
       const cancel = () => cancelled.resolve(false);
@@ -341,8 +376,8 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
       if (!capacityWatchId || (offeredWatchId && offeredWatchId !== capacityWatchId)) {
         return { worker: name, status: 75, code: 'worker-admission-broker-disconnected' };
       }
-      const attempt = { id: attemptId, capacityHeadId, done: Promise.withResolvers(), transfer: new AbortController(),
-        onGrant, preparePayload, onOutput };
+      const attempt = { id: attemptId, capacityHeadId, capacityWatchId, done: Promise.withResolvers(), transfer: new AbortController(),
+        onGrant, preparePayload, onTestStart, onOutput };
       attempt.cancel = () => {
         if (attempt.transfer.signal.aborted) return;
         attempt.transfer.abort();
@@ -351,7 +386,9 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
       attempts.set(attemptId, attempt);
       try {
         send({ kind: 'offer', attemptId, admission, arrivedAt, queueFirst, capacityWatchId, capacityHeadId, capacityOfferId,
-          hostMemoryFloorKiB: floors.hostMemoryFloorKiB, hostDiskFloorBytes: floors.hostDiskFloorBytes });
+          ...(pairGrant && { pairGrant: true }),
+          ...(onTestStart && { testStart: true }),
+          hostDiskFloorBytes: floors.hostDiskFloorBytes });
         attemptSignal?.addEventListener('abort', attempt.cancel, { once: true });
         if (attemptSignal?.aborted) attempt.cancel();
         return await attempt.done.promise;
@@ -361,10 +398,11 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
 }
 
 async function flushDevTarget(
-  { target, stackBaseDir, env = process.env, timeoutMs = null },
+  options,
   { runCaptureResult: runCaptureResultImpl = defaultRunCaptureResult } = {},
 ) {
-  const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir, env });
+  const { target, timeoutMs = null } = options;
+  const runtime = resolveDevTargetMutagenRuntime(options);
   const sessionName = resolveMutagenSessionName(target.name, runtime.sourceDir);
   const launch = buildDevTargetControlLaunch({
     command: 'mutagen',
@@ -389,14 +427,14 @@ async function flushDevTarget(
     }
     if (process.platform === 'win32') {
       const postFlushStatus = await inspectDevTargetSync(
-        { target, stackBaseDir, env, timeoutMs },
+        options,
         { runCaptureResult: runCaptureResultImpl },
       );
       if (postFlushStatus.recovery === 'rescan' && !recoveryUsed) {
         console.error(`[dev-targets] ${target.name} rescanning reported problems through one fresh flush`);
         continue;
       }
-      assertReadySyncStatus(postFlushStatus, { targetName: target.name });
+      assertReadySyncStatus(postFlushStatus, options);
     }
     return { state: 'ready', sessionName, flushed: true };
   }
@@ -407,7 +445,7 @@ export async function syncDevTarget(
   dependencies = {},
 ) {
   const status = await inspectDevTargetSync(options, dependencies);
-  assertReadySyncStatus(status, { targetName: options.target.name, allowSynchronizing: true, allowRescan: true, allowNeedsFlush: true });
+  assertReadySyncStatus(status, options, { allowSynchronizing: true, allowRescan: true, allowNeedsFlush: true });
   return await flushDevTarget(options, dependencies);
 }
 
@@ -621,9 +659,6 @@ export async function runDevTargetCommand(
       [RETAINED_QA_CUTS_ENV]: JSON.stringify([...await readRetainedNamedQaCuts({
         repoDir: sourceDir, stacksRoot: resolveStacksStorageRoot(env), env,
       })]),
-      ...(target.autoHostMemoryFloorKiB > 0 && commandUsesHostMemoryFloor(commandPolicy, commandArgs) ? {
-        HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB: String(target.autoHostMemoryFloorKiB),
-      } : {}),
       ...(sourceTree ? { HAPPIER_ADMISSION_SOURCE_TREE: sourceTree } : {}),
       ...(durationP99 === null ? {} : {
         HAPPIER_ADMISSION_DURATION_CLASS: commandPolicy.commandClass,

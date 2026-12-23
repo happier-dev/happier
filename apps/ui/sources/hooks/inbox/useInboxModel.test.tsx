@@ -129,7 +129,8 @@ let executionRunRelay: Awaited<ReturnType<typeof createExternalActionAccountHttp
 let artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 let attentionConflict = false;
 let accountSignInRows: readonly AccountSignIn[] = [];
-let accountSignInLists = 0;
+const accountSignInListQueries: string[] = [];
+let advertiseSignInChangeFeed = false;
 let refuseAccountSignInList = false;
 function seedArtifacts(artifacts: Record<string, DecryptedArtifact>, opaqueRows: readonly Artifact[] = []) {
     artifactStore.clear();
@@ -1251,7 +1252,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         executed.length = 0;
         attentionConflict = false;
         accountSignInRows = [];
-        accountSignInLists = 0;
+        accountSignInListQueries.length = 0;
+        advertiseSignInChangeFeed = false;
         refuseAccountSignInList = false;
         listRuns.mockReset();
         automationBoundary.request.mockReset();
@@ -1308,11 +1310,16 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             const path = new URL(String(url)).pathname;
             const relayed = await executionRunRelay?.handle(new URL(String(url)), init);
             if (relayed) return relayed;
-            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json({
+                ...features, features: { ...features.features, account: {
+                    publicProfiles: features.features.account.publicProfiles,
+                    ...(advertiseSignInChangeFeed ? { signInsChangeFeed: { enabled: true } } : {}),
+                } },
+            });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1) {
-                accountSignInLists++;
+                accountSignInListQueries.push(new URL(String(url)).search);
                 if (refuseAccountSignInList) return Response.json({ error: 'unavailable' }, { status: 503 });
                 return Response.json({ signIns: accountSignInRows, legacySignIns: 'none' });
             }
@@ -2068,7 +2075,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 expect.objectContaining({ focus: expect.objectContaining({ id: notices[1].id }),
                     context: expect.stringContaining('Work browser') }),
             ]));
-            expect(accountSignInLists).toBe(readFails ? 2 : 1);
+            expect(accountSignInListQueries).toEqual(readFails ? ['', ''] : ['']);
             expect(model?.accountSignIns?.names.has(other.id)).toBe(true);
             await act(async () => { await model?.accountSignIns?.signOut(other.id, other.label); });
             expect(executed).toContainEqual({ actionId: ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, input: { signInId: other.id } });
@@ -2079,8 +2086,15 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         }
     });
 
-    it('refreshes for late terminal sign-in notices once and offers targeted sign-out in the mounted detail', async () => {
+    it.each([false, true])('refreshes for late terminal sign-in notices once and offers targeted sign-out in the mounted detail (committed feed: %s)', async (hasFeed) => {
         listRuns.mockResolvedValue(page([]));
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+        const serverId = appliedSnapshot().serverId;
+        const publishMembership = () => publishHomeAccountChange(serverId, [ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+            { feedPageConsumed: true, changeKinds: ['account'] });
+        advertiseSignInChangeFeed = hasFeed;
+        expect((await getServerFeaturesSnapshot({ serverId, force: true })).status).toBe('ready');
         const { InboxItemDetail } = await import('@/components/inbox/detail/InboxItemDetail');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
         const credentials = await TokenStorage.getCredentialsForServerUrl(appliedSnapshot().serverUrl);
@@ -2114,28 +2128,33 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce({ confirmed: true, checked: false });
         try {
             await vi.waitFor(() => expect(model?.accountSignIns?.names.get(current.id)).toBe(current.label));
-            expect(accountSignInLists).toBe(1);
+            expect(accountSignInListQueries).toEqual(['']);
 
             accountSignInRows = [current, terminal];
             await act(async () => { showNotices(ownNotice, terminalNotice); });
+            if (hasFeed) {
+                expect(accountSignInListQueries).toEqual(['']);
+                await act(async () => { publishMembership(); });
+            }
             const cli = t('settingsAccount.deviceSignIns.kinds.cli');
             const description = `${cli} · ${t('settingsAccount.deviceSignIns.methods.terminalPairing')}`;
             await vi.waitFor(() => expect({
-                lists: accountSignInLists,
+                lists: accountSignInListQueries,
                 name: model?.accountSignIns?.names.get(terminal.id),
                 excerpt: model?.items.find(item => item.focus.id === terminalNotice.id)?.excerpt,
                 detailShowsDescription: screen.getTextContent().includes(description),
                 detailOffersSignOut: screen.findByTestId('inbox.notice.sign-out') !== null,
-            }).toEqual({ lists: 2, name: cli, excerpt: description, detailShowsDescription: true, detailOffersSignOut: true }));
+            }).toEqual({ lists: ['', ''], name: cli, excerpt: description, detailShowsDescription: true, detailOffersSignOut: true }));
 
             await act(async () => { showNotices(ownNotice, terminalNotice, revokedNotice); });
-            await vi.waitFor(() => expect(accountSignInLists).toBe(3));
+            if (hasFeed) expect(accountSignInListQueries).toEqual(['', '']);
+            else await vi.waitFor(() => expect(accountSignInListQueries).toEqual(['', '', '']));
             expect(model?.accountSignIns?.names.has(revokedSignInId)).toBe(false);
             accountSignInRows = [current];
             await screen.pressByTestIdAsync('inbox.notice.sign-out');
             expect(executed).toContainEqual({ actionId: ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, input: { signInId: terminal.id } });
             expect(screen.findByTestId('inbox.notice.sign-out')).toBeNull();
-            expect(accountSignInLists).toBe(3);
+            expect(accountSignInListQueries).toEqual(hasFeed ? ['', ''] : ['', '', '']);
         } finally {
             confirm.mockRestore();
             await screen.unmount();

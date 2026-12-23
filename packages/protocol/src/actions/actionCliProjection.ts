@@ -52,6 +52,8 @@ export type ActionCliBindContext = Readonly<{
   commandPath?: readonly string[];
   /** Caller presentation mode; binders may request data needed only by human output. */
   output?: 'human' | 'json';
+  /** Validated fields from whole-input JSON, available when deciding whether to supply a CLI default. */
+  canonicalInput?: Readonly<Record<string, unknown>>;
 }>;
 
 /**

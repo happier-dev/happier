@@ -4,7 +4,7 @@ import { readAuthTokenProvenance, RestrictedMachineCredentialScopeV1Schema } fro
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { ENCRYPTED_DATA_KEY_V1_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { verifyHostedRestrictedRunGrantOriginV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { type RestrictedArmingDelegationContextV1, verifyHostedRestrictedRunGrantOriginV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -62,18 +62,30 @@ export async function verifyRestrictedBootstrapEnrollment(input: Readonly<{
   }
   const { accountMlDsa65Pk, accountXWingPk } = registration;
   if (registration.managedId !== enrollment.managedId || registration.installationId !== installationId) mismatch();
-  const accountRecipient = decodeCanonicalBase64UrlFixedLength(accountXWingPk, XWING_DRAFT11_PUBLIC_KEY_BYTES);
-  if (!accountRecipient || !await verifyMachineInstallationBindingV1({ binding: installationBinding, expected, accountMlDsa65Pk })) mismatch();
   const restrictedRunGrant = 'restrictedRunGrant' in registration ? registration.restrictedRunGrant : undefined;
+  let delegated: RestrictedArmingDelegationContextV1 | undefined;
+  if (installationBinding.v === 2) {
+    const { delegation } = installationBinding;
+    const controller = enrollment.controller;
+    const { mlDsa65Pk: _delegateKey, ...delegate } = delegation.delegate;
+    if (!restrictedRunGrant || delegate.kind !== 'teamController' || !controller
+      || delegate.accountId !== accountId || delegate.machineId !== controller.machineId
+      || delegate.installationId !== controller.installationId) mismatch();
+    const { v: _version, originProof: _proof, sealedContent: _content, ...runScope } = restrictedRunGrant;
+    delegated = { scope: { ...runScope, installationEd25519Pk, installationXWingPk },
+      currentArm: { ...delegation, armingDelegation: delegation }, presetId: delegation.presetId, delegate };
+  }
+  const accountRecipient = decodeCanonicalBase64UrlFixedLength(accountXWingPk, XWING_DRAFT11_PUBLIC_KEY_BYTES);
+  if (!accountRecipient || !await verifyMachineInstallationBindingV1({ binding: installationBinding, expected, accountMlDsa65Pk, delegated })) mismatch();
   if (restrictedRunGrant) {
     const { v: _version, originProof, sealedContent, ...runScope } = restrictedRunGrant;
     if (runScope.managedId !== enrollment.managedId || runScope.homeId !== homeId || runScope.accountId !== accountId
       || runScope.machineId !== machineId || runScope.installationId !== installationId
       || runScope.runId !== enrollment.requestId || runScope.automationRunId !== enrollment.requestId
       || !await verifyHostedRestrictedRunGrantOriginV1({ scope: { ...runScope, installationEd25519Pk, installationXWingPk },
-        sealedContent, proof: originProof, accountMlDsa65Pk })) mismatch();
+        sealedContent, proof: originProof, accountMlDsa65Pk, delegated })) mismatch();
   }
-  return { kind: 'direct' as const, registration, enrollment, expected, identity, accountRecipient, restrictedRunGrant };
+  return { kind: 'direct' as const, registration, enrollment, expected, identity, accountRecipient, restrictedRunGrant, delegated };
 }
 
 export async function registerAndPersistRestrictedBootstrapEnrollment(input: Readonly<{
@@ -108,7 +120,7 @@ export async function registerAndPersistRestrictedBootstrapEnrollment(input: Rea
     const dataKey = randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
     try {
       const installationKey = await sealMachineInstallationDataKeyEnvelopeV1({ dataKey, binding: installationBinding,
-        expected, accountMlDsa65Pk, scope: { purpose: 'machine' }, randomBytes });
+        expected, accountMlDsa65Pk, delegated: verified.delegated, scope: { purpose: 'machine' }, randomBytes });
       if (!installationKey) mismatch();
       const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'machine', dataKey,
         recipientPublicKey: accountRecipient, kem: await loadXWingDraft11(), randomBytes });
@@ -133,14 +145,16 @@ export async function registerAndPersistRestrictedBootstrapEnrollment(input: Rea
     || registered.installationId !== installationId
     || registered.installationPublicKey !== Buffer.from(identity.publicKey, 'base64url').toString('base64')) mismatch();
   signal?.throwIfAborted();
-  if (verified.kind === 'direct' && !await recordPairedInstallationBinding({
+  if (verified.kind === 'direct' && !verified.delegated && !await recordPairedInstallationBinding({
     binding: verified.registration.installationBinding, token, homeServerIdentityId: homeId,
     accountMlDsa65PublicKey: Buffer.from(verified.registration.accountMlDsa65Pk, 'base64url'),
   })) mismatch();
   await updateMachineRegistration(current => ({ ...current, machineId, accountId, confirmedByServer: true,
-    ...(verified.kind === 'hosted' ? {
+    ...(verified.kind === 'hosted' || verified.delegated ? {
       machineIdByAccountId: { ...current.machineIdByAccountId, [accountId]: machineId },
       installationBindingByMachineId: { ...current.installationBindingByMachineId, [machineId]: installationBinding },
+      ...(verified.kind === 'direct' ? { accountMlDsa65PkByMachineId: { ...current.accountMlDsa65PkByMachineId,
+        [machineId]: verified.registration.accountMlDsa65Pk } } : {}),
     } : {}),
     restrictedRunGrant: verified.kind === 'direct' ? verified.restrictedRunGrant : undefined }), serverId);
   signal?.throwIfAborted();

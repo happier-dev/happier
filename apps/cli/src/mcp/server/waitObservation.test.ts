@@ -32,6 +32,6 @@ it('MCP cancellation reaches the same observation Action without cancelling work
   const result = z.object({ content: z.array(z.object({ type: z.literal('text'), text: z.string() })) }).parse(await handler!({
     target: { kind: 'execution_run', serverId: 'home', machineId: 'machine', sessionId: 'session', runId: 'run' },
     condition: { kind: 'terminal' },
-  }, { signal: controller.signal }));
+  }, { mcpReq: { signal: controller.signal } }));
   expect(JSON.parse(result.content[0]!.text)).toMatchObject({ disposition: 'cancelled' });
 });

@@ -1,3 +1,5 @@
+import { HOME_CERTIFICATE_SETTING_KEYS } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
+
 export const FEATURE_ENV_KEYS = Object.freeze({
   accountPublicProfilesEnabled: 'HAPPIER_FEATURE_ACCOUNT_PUBLIC_PROFILES__ENABLED',
   machinesPoolsEnabled: 'HAPPIER_FEATURE_MACHINES_POOLS__ENABLED',
@@ -220,7 +222,8 @@ export const FEATURE_ENV_KEYS = Object.freeze({
   authMtlsMode: 'HAPPIER_FEATURE_AUTH_MTLS__MODE',
   authMtlsAutoProvision: 'HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION',
   authMtlsTrustForwardedHeaders: 'HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS',
-  authMtlsIdentitySource: 'HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE',
+  authMtlsForwardedFormat: HOME_CERTIFICATE_SETTING_KEYS.forwardedFormat,
+  authMtlsIdentitySource: HOME_CERTIFICATE_SETTING_KEYS.identitySource,
   authMtlsAllowedEmailDomains: 'HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS',
   authMtlsAllowedIssuers: 'HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS',
   authMtlsForwardedEmailHeader: 'HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_EMAIL_HEADER',

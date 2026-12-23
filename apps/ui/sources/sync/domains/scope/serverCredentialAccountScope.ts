@@ -324,3 +324,13 @@ function projectServerCredentialAccountScope(
         return { kind: 'signed_out' };
     }
 }
+
+// Process-global credential lifetimes: the test setup wipes persistent profile and
+// credential backing before each test without emitting profile/credential mutations,
+// so retire held lifetimes here to cascade teardown through their canonical onRetire owners.
+(globalThis as unknown as { [key: symbol]: Map<string, () => void> | undefined })[Symbol.for('happier.vitest.testResets')]
+    ?.set('serverCredentialAccountScope.accountLifetimes', () => {
+        for (const entry of [...accountLifetimes.values()]) entry.retire();
+        inFlightCredentialReads.clear();
+        reportedReadFailures.clear();
+    });

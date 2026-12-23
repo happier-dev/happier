@@ -4,8 +4,7 @@ import type { RegistryItemPointerV1 } from '@happier-dev/protocol/registries';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { HostCatalogMark } from '@/components/ui/media/HappierBrandMark';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
-import { useRegistryItems } from '@/registries/useRegistryItems';
-import { useAppList, useStarterList } from './storeRegistryLists';
+import { useAppList, useStarterList, useStoreRegistryItems } from './storeRegistryLists';
 import { usePluginCatalog, type PluginCatalogState } from '@/components/settings/plugins/model/usePluginCatalog';
 import type { PluginMarketplaceCatalogEntry } from '@/components/settings/plugins/readPluginMarketplaceCatalog';
 import { getResolvedAgentCatalogEntries, type ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -29,7 +28,7 @@ import { storeBuiltInPets, storePetSummary, type StorePetItem } from './storePet
 import type { StoreListingReference } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import {
     StoreAgentKindListing, StoreArtifactKindListing, StoreBrowserExtensionKindListing, StoreContributedKindListing,
-    StoreContributionListing, StoreMcpKindListing, StorePetKindListing, StorePluginKindListing, StoreSkillKindListing,
+    StoreContributionListing, StoreCrewKindListing, StoreMcpKindListing, StorePetKindListing, StorePluginKindListing, StoreSkillKindListing,
     StoreSoftwareKindListing, StoreStarterKindListing, StoreThemeKindListing, type RegistryListingProps, type StoreKindListingProps,
 } from '../StoreListingController';
 import {
@@ -54,7 +53,8 @@ export type StoreInstalledInput = Readonly<{
     machine: MachineAdministrationTargetV1 | null;
     projectKey: string | null;
 }>;
-export type StoreListInput = Readonly<{ query: string; sourceIds?: readonly string[]; softwareTarget?: StoreSoftwareTarget | null; refreshKey?: string; scope?: ServerAccountScope }>;
+export type StoreListInput = Readonly<{ query: string; sourceIds?: readonly string[]; softwareTarget?: StoreSoftwareTarget | null;
+    refreshKey?: string; scope?: ServerAccountScope; interactiveSearch?: true }>;
 export type StoreItemSummary<Ref> = Readonly<{
     key: string;
     ref: Ref;
@@ -70,9 +70,9 @@ function registrySummary(item: RegistryCatalogItemSummary): StoreItemSummary<Reg
     return { key: JSON.stringify([item.kind, item.sourceId, item.itemId]), ref: item,
         title: item.title, description: item.description, mark: item.brandMark };
 }
-type RegistryList = ReturnType<typeof useRegistryItems>;
+type RegistryList = ReturnType<typeof useStoreRegistryItems>;
 function useThemeList(input: StoreListInput, demand: StoreDemand): Omit<RegistryList, 'items'> & Readonly<{ items: readonly StoreThemeItem[] }> {
-    const registry = useRegistryItems({ kind: 'theme', query: input.query, sourceIds: input.sourceIds }, demand.presented);
+    const registry = useStoreRegistryItems('theme', input, demand);
     const plugins = usePluginThemeList(demand.presented);
     const items = React.useMemo<readonly StoreThemeItem[]>(() => {
         const query = input.query.trim().toLocaleLowerCase();
@@ -87,32 +87,32 @@ function useThemeList(input: StoreListInput, demand: StoreDemand): Omit<Registry
 }
 /** Built-in pets lead (they need no catalog); registry pets follow from every pet catalog the Account holds. */
 function usePetList(input: StoreListInput, demand: StoreDemand): Omit<RegistryList, 'items'> & Readonly<{ items: readonly StorePetItem[] }> {
-    const registry = useRegistryItems({ kind: 'pet', query: input.query, sourceIds: input.sourceIds }, demand.presented);
+    const registry = useStoreRegistryItems('pet', input, demand);
     const items = React.useMemo<readonly StorePetItem[]>(() => [
         ...(demand.presented && input.sourceIds === undefined ? storeBuiltInPets(input.query) : []), ...registry.items,
     ], [demand.presented, input.sourceIds, input.query, registry.items]);
     return { ...registry, items };
 }
 function useBrowserExtensionList(input: StoreListInput, demand: StoreDemand): RegistryList {
-    return useRegistryItems({ kind: 'browserExtension', query: input.query, sourceIds: input.sourceIds }, demand.presented);
+    return useStoreRegistryItems('browserExtension', input, demand);
 }
 function useMcpList(input: StoreListInput, demand: StoreDemand): RegistryList {
-    return useRegistryItems({ kind: 'mcpServer', query: input.query, sourceIds: input.sourceIds }, demand.presented);
+    return useStoreRegistryItems('mcpServer', input, demand);
 }
 function useDesignSystemList(input: StoreListInput, demand: StoreDemand): RegistryList {
-    return useRegistryItems({ kind: 'designSystem', query: input.query, sourceIds: input.sourceIds }, demand.presented);
+    return useStoreRegistryItems('designSystem', input, demand);
 }
 function useDesignTemplateList(input: StoreListInput, demand: StoreDemand): RegistryList {
-    return useRegistryItems({ kind: 'designTemplate', query: input.query, sourceIds: input.sourceIds }, demand.presented);
+    return useStoreRegistryItems('designTemplate', input, demand);
 }
 function useWorkflowList(input: StoreListInput, demand: StoreDemand): RegistryList {
-    return useRegistryItems({ kind: 'workflow', query: input.query, sourceIds: input.sourceIds }, demand.presented);
+    return useStoreRegistryItems('workflow', input, demand);
 }
 function useAssetList(input: StoreListInput, demand: StoreDemand): RegistryList {
-    return useRegistryItems({ kind: 'asset', query: input.query, sourceIds: input.sourceIds }, demand.presented);
+    return useStoreRegistryItems('asset', input, demand);
 }
 function useSkillList(input: StoreListInput, demand: StoreDemand): RegistryList {
-    return useRegistryItems({ kind: 'skill', query: input.query, sourceIds: input.sourceIds }, demand.presented);
+    return useStoreRegistryItems('skill', input, demand);
 }
 /** A built-in Agent, carrying the outcome line of the registry row that names it (folded into it, never listed twice). */
 export type StoreBuiltInAgentItem = ResolvedAgentCatalogEntry & Readonly<{ registryDescription?: string }>;
@@ -155,7 +155,7 @@ function agentSummary(item: StoreAgentItem): StoreItemSummary<StoreAgentItem> {
 }
 type AgentList = Omit<RegistryList, 'items'> & Readonly<{ items: readonly StoreAgentItem[] }>;
 function useAgentList(input: StoreListInput, demand: StoreDemand): AgentList {
-    const registry = useRegistryItems({ kind: 'agent', query: input.query, sourceIds: input.sourceIds }, demand.presented);
+    const registry = useStoreRegistryItems('agent', input, demand);
     // Portable declarations do not imply an installed executable or require Machine discovery.
     const bundled = React.useMemo(() => demand.presented && input.sourceIds === undefined
         ? getResolvedAgentCatalogEntries({ enabledAgentIds: [] }).filter(item =>
@@ -206,7 +206,7 @@ function registryListing(Listing: React.ComponentType<RegistryListingProps>): St
 
 type StoreKindBinding = Readonly<{
     summary: (item: never) => StoreItemSummary<unknown>;
-    useList: (input: StoreListInput, demand: StoreDemand) => unknown;
+    useList: ((input: StoreListInput, demand: StoreDemand) => unknown) | undefined;
     openListing: StoreOpenListing;
     primaryAction: StorePrimaryAction;
     useInstalled: ((...args: never[]) => unknown) | undefined;
@@ -232,6 +232,9 @@ export const storeKinds = {
         openListing: registryListing(StoreArtifactKindListing), primaryAction: openStoreListingPrimaryAction },
     asset: { summary: registrySummary, useList: useAssetList, useInstalled: useInstalledAssets,
         openListing: registryListing(StoreArtifactKindListing), primaryAction: openStoreListingPrimaryAction },
+    // Crew browse lives in the Crews collection. Store reference links still use this listing binding.
+    crew: { summary: registrySummary, useList: undefined, useInstalled: undefined,
+        openListing: registryListing(StoreCrewKindListing), primaryAction: openStoreListingPrimaryAction },
     starter: { summary: registrySummary, useList: useStarterList, useInstalled: undefined,
         openListing: registryListing(StoreStarterKindListing), primaryAction: openStoreStarterPrimaryAction },
     browserExtension: { summary: registrySummary, useList: useBrowserExtensionList, useInstalled: useInstalledBrowserExtensions,
@@ -264,3 +267,7 @@ export function getStoreKindBinding(reference: StoreListingReference): StoreKind
 export type StoreKind = keyof typeof storeKinds;
 /** Adapter declaration order is the shared browse/search order. */
 export const STORE_KIND_ORDER: readonly StoreKind[] = Object.keys(storeKinds) as StoreKind[];
+/** The kinds the Store itself lists. Crews are browsed from their own collection, so they have no Store list. */
+export type StoreBrowseKind = { [Kind in StoreKind]: (typeof storeKinds)[Kind]['useList'] extends undefined ? never : Kind }[StoreKind];
+export const STORE_BROWSE_KIND_ORDER: readonly StoreBrowseKind[] =
+    STORE_KIND_ORDER.filter((kind): kind is StoreBrowseKind => storeKinds[kind].useList !== undefined);

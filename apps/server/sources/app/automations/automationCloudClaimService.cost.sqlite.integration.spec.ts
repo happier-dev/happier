@@ -414,8 +414,8 @@ describe('Cloud Automation hosted SQL admission cost contract', () => {
             expect(dataViewFindManyCalls).toBe(0);
             expect(dataViewFindManyRows).toBe(0);
             expect(dataViewFindManyBytes).toBe(0);
-            expect(queryRawCalls).toBeGreaterThanOrEqual(6);
-            expect(queryRawRows).toBe(6);
+            expect(queryRawCalls).toBe(4);
+            expect(queryRawRows).toBe(4);
             expect(queryRawBytes).toBeLessThan(1024);
         } finally {
             (db as unknown as { $transaction: typeof db.$transaction }).$transaction = origTx;

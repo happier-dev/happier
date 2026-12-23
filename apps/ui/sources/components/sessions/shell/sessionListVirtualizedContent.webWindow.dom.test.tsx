@@ -14,6 +14,8 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionOwnerViewerFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
+import { createCompactSessionListRowFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { installClampedWebScrollGeometry } from '@/dev/testkit/legend/webScrollGeometry';
 
 import type { SessionListVirtualizedNode } from './sessionListVirtualizedContent';
 import { focusNamedPaneRegion } from '@/components/appShell/panes/paneRegionFocus';
@@ -25,6 +27,7 @@ installDisconnectedServerSocketBoundary();
 
 // The browser list runtime is the boundary under test, so react-native resolves to react-native-web.
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
@@ -260,6 +263,7 @@ describe('session list web window while row and header heights change', () => {
       writable: true,
       value() {},
     });
+    installClampedWebScrollGeometry();
   });
 
   afterEach(async () => {
@@ -279,6 +283,8 @@ describe('session list web window while row and header heights change', () => {
       'clientTop',
       'clientLeft',
       'scrollHeight',
+      'scrollTo',
+      'scrollBy',
     ]) {
       Reflect.deleteProperty(HTMLElement.prototype, name);
     }
@@ -489,11 +495,158 @@ describe('session list web window while row and header heights change', () => {
         sessionListIdentityDisplay: 'projectWithAgent', sessionListStatusWords: true }); });
       await settle();
       expect(query('session-list-row-context-checkout')?.textContent).toContain('live-branch');
-      expect(query('session-list-agent-logo', '-project-fallback')).not.toBeNull();
-      expect(query('session-list-agent-logo', '-agent-badge')).not.toBeNull();
+      // The Project has no favicon, so the existing identity owner renders the Agent mark.
+      expect(query('session-list-agent-logo')).not.toBeNull();
       expect(query('session-list-status-word')).not.toBeNull();
       expect(query('session-list-item')).toBe(row);
       expect(document.activeElement).toBe(row);
+    } finally {
+      await act(async () => root.render(null));
+      const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+      await disconnectActiveServerConnection();
+      await account.dispose();
+      storage.setState(previous, true);
+      await home.reset();
+    }
+  });
+
+  it('keeps unchanged Session rows stable after pin, tag, or standing changes in a 1,000-Session list', async () => {
+    vi.useRealTimers();
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { SessionListVirtualizedContent } = await import('./sessionListVirtualizedContent');
+    const rowModels = await import('./sessionListRowViewModels');
+    const appearance = await import('@/hooks/session/useSessionAppearance');
+    const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+    await prepareSessionDraftPersistenceStorage();
+    const previous = storage.getState();
+    await home.reset();
+    await loadSyncSingletonForTests();
+    const serverUrl = 'https://web-row-updates.test';
+    const serverId = await home.addHome({ name: 'Session row updates', serverUrl, accountId: 'u1' });
+    const now = Date.now();
+    const sessions = Array.from({ length: 1_000 }, (_, index) => {
+      const id = `web-updates-${index}`;
+      return createSessionFixture({ id, serverId, owner: 'u1', seq: 1,
+        active: true, activeAt: now - index, updatedAt: now - index, presence: 'online',
+        metadata: { name: id, host: 'dev', path: '/repo/updates' } });
+    });
+    const [target, peer] = [sessions[0]!, sessions[1]!];
+    const settings = { sessionListLayoutV1: 'recent_activity', sessionListAttentionPlacementV1: 'inPlace',
+      sessionTagsEnabled: true, hideInactiveSessions: false } as const;
+    const http = createHomeHubArtifactHttpBoundary('u1');
+    // Any bootstrap refresh must see the same inventory as the local Session index.
+    const listing = sessions.map(session => ({
+      ...createCompactSessionListRowFixture(createPlainSessionByIdResponseFixture(session).session),
+      viewer: createSessionOwnerViewerFixture(session),
+    }));
+    const account = await restoreServerAccountForTest({ serverUrl, accountId: 'u1', request: async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: settings }, version: 1 });
+      if (path === '/v2/sessions') return Response.json({ sessions: listing, nextCursor: null, hasNext: false,
+        attentionNextCursor: null, attentionHasNext: false });
+      if (['/v2/sessions/active', '/v2/sessions/attention'].includes(path)) return Response.json({ sessions: [], nextCursor: null, hasNext: false });
+      return createEmptyAccountBootstrapHttpResponse(path, init) ?? http.request(input, init);
+    } });
+    const assignedToPeer = { sessionId: peer.id, tagIds: ['tag'] };
+    const snapshot = {
+      schemaVersion: 1 as const, version: 1, pins: [], folders: [], folderAssignments: [], orderEntries: [], labels: [],
+      tags: [{ tagId: 'tag', tagKey: 'tag', sortKey: null, archivedAt: null,
+        display: { t: 'plain' as const, v: { label: 'Existing label' } }, createdAt: now, updatedAt: now }],
+      tagAssignments: [assignedToPeer],
+    };
+    let indexedSessions = 0;
+    const stopScrollPropagation = () => {};
+    function CurrentList() {
+      const state = useSessionListViewState('all', { pathname: '/' });
+      React.useLayoutEffect(() => {
+        indexedSessions = state.nodes.filter(node => node.kind === 'session').length;
+      }, [state.nodes]);
+      return <div id="host"><SessionListRowFactsProvider value={state.rowFacts}><SessionListVirtualizedContent
+        nodes={state.nodes} rowHeight={48} safeAreaBottom={0} renderItem={state.renderVirtualizedItem}
+        rowExtraData={state.virtualizedRowExtraData} onStopScrollEventPropagationOnWeb={stopScrollPropagation}
+        showDrafts={false} showReminders={false} /></SessionListRowFactsProvider></div>;
+    }
+    const projectRow = vi.spyOn(rowModels, 'buildSessionListRowViewModel');
+    // The boundary calls this real hook once on each render, including renders that reuse the model.
+    const renderRow = vi.spyOn(appearance, 'useEffectiveSessionAppearanceColor');
+    const readCounts = () => ({
+      targetRenders: renderRow.mock.calls.filter(([home, id]) => home === serverId && id === target.id).length,
+      siblingRenders: renderRow.mock.calls.filter(([home, id]) => home === serverId && id !== target.id).length,
+      rowProjections: projectRow.mock.calls.length,
+    });
+    try {
+      await storage.getState().activateSettingsScope({ serverId, accountId: 'u1' });
+      storage.getState().applySettingsLocal(settings);
+      storage.getState().applySessions(sessions);
+      const rows = storage.getState().sessionListRowsByServerId[serverId]!;
+      storage.getState().applyServerScopedSessionListRows(serverId, sessions.map(session => rows[session.id]!),
+        { source: 'ordinary', mode: 'replace' });
+      storage.getState().applySessionOrganizationSnapshot(serverId, snapshot);
+      vi.useFakeTimers();
+      await act(async () => root.render(<InjectedAuthProvider credentials={account.credentials}>
+        <InboxSummaryProvider><AppPaneProvider><CommandPaletteProvider><CurrentList /></CommandPaletteProvider></AppPaneProvider></InboxSummaryProvider>
+      </InjectedAuthProvider>));
+      await settle();
+      expect(indexedSessions).toBe(sessions.length);
+      const mountedRows = container.querySelectorAll('[data-testid^="session-list-item-"]').length;
+      expect(mountedRows).toBeGreaterThan(2);
+      expect(mountedRows).toBeLessThan(indexedSessions);
+      const baseId = buildSessionListIndexNodeId({ type: 'session', serverId, sessionId: target.id });
+      const findTarget = () => Array.from(container.querySelectorAll<HTMLElement>('[data-testid^="session-list-item-"]'))
+        .find(element => element.dataset.testid === `session-list-item-${baseId}`) ?? null;
+      const mountedTarget = findTarget();
+      expect(mountedTarget).not.toBeNull();
+
+      const tagged = { ...snapshot, version: 2, tagAssignments: [assignedToPeer, { sessionId: target.id, tagIds: ['tag'] }] };
+      projectRow.mockClear();
+      renderRow.mockClear();
+      await act(async () => { storage.getState().applySessionOrganizationSnapshot(serverId, tagged); });
+      const tagAssignment = readCounts();
+      const tagRows = projectRow.mock.results.flatMap(result => result.type === 'return' ? [result.value] : []);
+
+      projectRow.mockClear();
+      renderRow.mockClear();
+      await act(async () => { storage.getState().applySessionOrganizationSnapshot(serverId,
+        { ...tagged, version: 3, attentionStandings: [{ sessionId: target.id, standing: true, updatedAt: now }] }); });
+      const standing = readCounts();
+      const standingRows = projectRow.mock.results.flatMap(result => result.type === 'return' ? [result.value] : []);
+      console.info('Session organization update cost', { indexedSessions, mountedRows, tagAssignment, standing });
+      expect(tagRows.find(row => row.session?.id === target.id)?.tags).toEqual(['Existing label']);
+      expect(standingRows.find(row => row.session?.id === target.id)?.isAttentionStanding).toBe(true);
+      expect(findTarget()).toBe(mountedTarget);
+
+      const onlyTarget = { targetRenders: 1, siblingRenders: 0, rowProjections: 1 };
+      expect({ tagAssignment, standing }).toEqual({ tagAssignment: onlyTarget, standing: onlyTarget });
+
+      // Pinning the first Session creates a Pinned section and changes its former neighbor's
+      // boundary. Count only the other sibling rows that keep the same mounted DOM identity.
+      const mountedByTestId = new Map(Array.from(container.querySelectorAll<HTMLElement>('[data-testid^="session-list-item-"]'))
+        .map(row => [row.dataset.testid, row] as const));
+      const mountedBeforePin = new Map(sessions.slice(2).flatMap(({ id }) => {
+        const nodeId = buildSessionListIndexNodeId({ type: 'session', serverId, sessionId: id });
+        const element = mountedByTestId.get(`session-list-item-${nodeId}`);
+        return element ? [[id, element] as const] : [];
+      }));
+      projectRow.mockClear();
+      renderRow.mockClear();
+      await act(async () => { storage.getState().applySessionOrganizationSnapshot(serverId, {
+        ...tagged,
+        version: 4,
+        attentionStandings: [{ sessionId: target.id, standing: true, updatedAt: now }],
+        pins: [{ sessionId: target.id, pinnedAt: now, sortKey: null, listPinned: true, railPinned: false }],
+      }); });
+      const mountedAfterPin = new Set(container.querySelectorAll('[data-testid^="session-list-item-"]'));
+      const stableSiblingIds = new Set(Array.from(mountedBeforePin).flatMap(([id, element]) =>
+        mountedAfterPin.has(element) ? [id] : []));
+      const pinRows = projectRow.mock.results.flatMap(result => result.type === 'return' ? [result.value] : []);
+      const stableSiblingRenders = renderRow.mock.calls.filter(([home, id]) => home === serverId && stableSiblingIds.has(id)).length;
+      const stableSiblingProjections = pinRows.filter(row => row.session && stableSiblingIds.has(row.session.id)).length;
+      console.info('Session pin update cost', {
+        indexedSessions, mountedRows, stableSiblings: stableSiblingIds.size, ...readCounts(), stableSiblingRenders, stableSiblingProjections,
+      });
+      expect(stableSiblingIds.size).toBeGreaterThan(2);
+      expect(pinRows.find(row => row.session?.id === target.id)?.pinned).toBe(true);
+      expect({ stableSiblingRenders, stableSiblingProjections }).toEqual({ stableSiblingRenders: 0, stableSiblingProjections: 0 });
     } finally {
       await act(async () => root.render(null));
       const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');

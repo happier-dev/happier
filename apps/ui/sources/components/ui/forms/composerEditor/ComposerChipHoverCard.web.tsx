@@ -9,6 +9,7 @@ import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import type { HoverPreviewHandlers } from '@/components/ui/popover/useHoverPreviewPopover';
 import { resolveReferenceChipIconName } from '@/components/ui/referenceChip/referenceChipIcon';
+import { resolveReferenceKindLabel } from '@/components/ui/referenceChip/referenceKindLabel';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -25,6 +26,7 @@ export type ComposerChipHoverTarget = Readonly<{
 
 /** What the chip stands for, in one quiet line under its name. */
 function describeReference(reference: ComposerEditorReference): string | null {
+  if (reference.stateDetail) return reference.stateDetail;
   if (reference.state === 'removed')
     return t('composerReferences.removedDetail');
   if (reference.state === 'unavailable')
@@ -33,25 +35,15 @@ function describeReference(reference: ComposerEditorReference): string | null {
   switch (parsed?.scheme) {
     case 'file':
       return parsed.opaque.endsWith('/')
-        ? `${t('composerReferences.kindFolder')} · ${parsed.opaque}`
+        ? `${resolveReferenceKindLabel(reference.ref)} · ${parsed.opaque}`
         : parsed.opaque;
-    case 'session':
-      return t('composerReferences.kindSession');
-    case 'skill':
-      return t('composerReferences.kindSkill');
-    case 'vendorPlugin':
-      return t('composerReferences.kindPlugin');
-    case 'workflow':
-      return t('composerReferences.kindWorkflow');
-    case 'widget':
-      return t('composerReferences.kindWidget');
     case INLINE_REFERENCE_ATTACHMENT_SCHEME_V1:
       return reference.accessibilityLabel &&
         reference.accessibilityLabel !== reference.label
         ? reference.accessibilityLabel
         : null;
     default:
-      return null;
+      return resolveReferenceKindLabel(reference.ref);
   }
 }
 

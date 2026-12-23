@@ -1,4 +1,3 @@
-import proxyAddr from '@fastify/proxy-addr';
 import type {
     FastifyRateLimitOptions,
     FastifyRateLimitStore,
@@ -432,19 +431,4 @@ export function resolveRouteRateLimit(
     };
 }
 
-export type ApiProxyTrust = boolean | ((address: string, hop: number) => boolean);
-
-export function resolveApiTrustProxy(env: Record<string, string | undefined>): ApiProxyTrust | undefined {
-    const value = readServerConfig(env, RATE_LIMIT_CONFIG.HAPPIER_SERVER_TRUST_PROXY)?.trim();
-    if (!value) return undefined;
-    const keyword = value.toLowerCase();
-    if (["true", "yes", "on"].includes(keyword)) return true;
-    if (["false", "no", "off"].includes(keyword)) return false;
-    if (/^\d+$/.test(value)) {
-        throw new Error(
-            `Invalid HAPPIER_SERVER_TRUST_PROXY: ${value}. Hop counts are not supported; ` +
-                "list your proxies' addresses or CIDRs instead, comma-separated (for example 127.0.0.1 or 10.0.0.0/8).",
-        );
-    }
-    return proxyAddr.compile(value.split(",").map((address) => address.trim()));
-}
+export { resolveApiTrustProxy, type ApiProxyTrust } from './apiProxyTrust';

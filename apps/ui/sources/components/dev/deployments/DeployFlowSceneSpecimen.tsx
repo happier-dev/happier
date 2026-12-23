@@ -51,6 +51,7 @@ import {
 } from '@/components/projects/deployments/DeploymentEnvironmentDraft';
 import {
   DeploymentFirstDeployCardView,
+  deploymentFirstDeployFooter,
   type DeploymentFirstDeployFramedHead,
   type DeploymentFirstDeployPhase,
 } from '@/components/projects/deployments/DeploymentFirstDeployCard';
@@ -61,6 +62,7 @@ import type { DeploymentReadLogs } from '@/components/projects/deployments/useDe
 import type { DeploymentRailpackPreparation } from '@/components/projects/deployments/DeploymentRailpackFields';
 import { DEPLOYMENT_TARGET_PLAN_FIXTURES } from '@/dev/testkit/fixtures/deploymentTargetPlanFixtures';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { NewAppDeployResultFooter } from '@/components/projects/starters/NewAppDeployResultFooter';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -86,26 +88,41 @@ export type DeployFlowSceneId =
   | 'f-c1'
   | 'f-d1'
   | 'f-e1'
+  | 'f-e1-compose'
+  | 'f-e1-canceling'
+  | 'f-e2-unknown'
   | 'f-e3'
+  | 'f-e3-compose'
   | 'f-e6'
   | 'f-e7'
   | 'f-e9'
+  | 'f-e9-refused'
   | 'f-e12'
   | 'f-e14'
   | 'f-e15'
+  | 'f-e15-compose'
   | 'f-e16';
+
+/** The scenes whose stop never reached the deploy card: they draw the refused hand-off instead. */
+type RefusedSceneId = 'f-e9-refused' | 'f-e12';
 
 const VALID_SCENES: ReadonlySet<string> = new Set<DeployFlowSceneId>([
   'f-c1',
   'f-d1',
   'f-e1',
+  'f-e1-compose',
+  'f-e1-canceling',
+  'f-e2-unknown',
   'f-e3',
+  'f-e3-compose',
   'f-e6',
   'f-e7',
   'f-e9',
+  'f-e9-refused',
   'f-e12',
   'f-e14',
   'f-e15',
+  'f-e15-compose',
   'f-e16',
 ]);
 
@@ -174,7 +191,7 @@ const PARTIAL_LOG_LINES = [
 type FirstDeploySceneConfig = Readonly<{
   platformTitle: string | null;
   builder: Readonly<{ name: string; machine: boolean }>;
-  state: 'running' | 'cancelled' | 'failed' | 'succeeded';
+  state: 'running' | 'cancelled' | 'failed' | 'succeeded' | 'outcome_unknown';
   steps: readonly DeploymentStepV1[];
   activeLogStepId: string;
   logLines: readonly string[];
@@ -182,16 +199,50 @@ type FirstDeploySceneConfig = Readonly<{
   liveUrl: string | null;
   pendingDomain?: boolean;
   durationMs: number;
-  note: string | null;
-  secondaryLabel: string | null;
-  primaryLabel: string | null;
+  /** A Cancel the receipt already records, still on its way. */
+  canceling?: boolean;
+  /** A passed health check, the only thing that lets an app without an address say it answers. */
+  healthy?: boolean;
   showDots: boolean;
 }>;
 
+const PULL_LOG_LINES = [
+  '0a69011ed158: Pull complete',
+  '3b257880febe: Pull complete',
+  'c088b11f575c: Pull complete',
+  'Digest: sha256:e123d49d13f666b842ae2b925bf30703910481c67c89edc0a6b41d8ff7b5d8f1',
+  'Status: Downloaded newer image for python:3.13-slim',
+];
+
+/** A Compose app on a Machine: the four steps its executor records, the last of which needs a health check to apply. */
+const composeSteps = (states: readonly DeploymentStepV1['state'][], durations: readonly (number | undefined)[]): readonly DeploymentStepV1[] =>
+  ['Acquire images', 'Create containers', 'Start containers', 'Check health'].map((label, index) => ({
+    id: `compose-${index + 1}`, label, state: states[index]!,
+    ...(durations[index] === undefined ? {} : { durationMs: durations[index] }),
+  }));
+
+const COMPOSE_RUN: FirstDeploySceneConfig = {
+  platformTitle: null,
+  builder: { name: 'vps-ams', machine: true },
+  state: 'running',
+  steps: composeSteps(['running', 'pending', 'pending', 'pending'], [38_000]),
+  activeLogStepId: 'compose-1',
+  logLines: PULL_LOG_LINES,
+  logLineStart: 14,
+  liveUrl: null,
+  durationMs: 38_000,
+  showDots: true,
+};
+
 const FIRST_DEPLOY_SCENES: Record<
-  Exclude<DeployFlowSceneId, 'f-c1' | 'f-d1' | 'f-e12'>,
+  Exclude<DeployFlowSceneId, 'f-c1' | 'f-d1' | RefusedSceneId>,
   FirstDeploySceneConfig
 > = {
+  'f-e1-compose': COMPOSE_RUN,
+  'f-e1-canceling': { ...COMPOSE_RUN, canceling: true },
+  'f-e2-unknown': { ...COMPOSE_RUN, state: 'outcome_unknown', steps: composeSteps(['succeeded', 'outcome_unknown', 'pending', 'pending'], [38_000]) },
+  'f-e3-compose': { ...COMPOSE_RUN, state: 'cancelled', steps: composeSteps(['cancelled', 'pending', 'pending', 'pending'], [38_000]) },
+  'f-e15-compose': { ...COMPOSE_RUN, state: 'succeeded', steps: composeSteps(['succeeded', 'succeeded', 'succeeded', 'skipped'], [19_000, 2_000, 3_000]) },
   'f-e1': {
     platformTitle: null,
     builder: { name: 'vps-ams', machine: true },
@@ -208,9 +259,6 @@ const FIRST_DEPLOY_SCENES: Record<
     logLineStart: 4,
     liveUrl: null,
     durationMs: 41_000,
-    note: 'You can close this; it keeps going',
-    secondaryLabel: 'Open environment',
-    primaryLabel: 'Done',
     showDots: true,
   },
   'f-e3': {
@@ -229,9 +277,6 @@ const FIRST_DEPLOY_SCENES: Record<
     logLineStart: 9,
     liveUrl: null,
     durationMs: 62_000,
-    note: 'Nothing changed on vps-ams',
-    secondaryLabel: 'Open environment',
-    primaryLabel: 'Done',
     showDots: true,
   },
   'f-e6': {
@@ -250,9 +295,6 @@ const FIRST_DEPLOY_SCENES: Record<
     logLineStart: 21,
     liveUrl: null,
     durationMs: 192_000,
-    note: 'You can close this; it keeps going',
-    secondaryLabel: 'Open environment',
-    primaryLabel: 'Done',
     showDots: true,
   },
   'f-e7': {
@@ -270,9 +312,6 @@ const FIRST_DEPLOY_SCENES: Record<
     logLineStart: 11,
     liveUrl: null,
     durationMs: 38_000,
-    note: 'You can close this; it keeps going',
-    secondaryLabel: 'Open environment',
-    primaryLabel: 'Done',
     showDots: true,
   },
   'f-e9': {
@@ -291,9 +330,6 @@ const FIRST_DEPLOY_SCENES: Record<
     logLineStart: 9,
     liveUrl: null,
     durationMs: 117_000,
-    note: 'The fix and Deploy again are on the environment',
-    secondaryLabel: null,
-    primaryLabel: 'Open environment',
     showDots: true,
   },
   'f-e14': {
@@ -310,9 +346,6 @@ const FIRST_DEPLOY_SCENES: Record<
     logLines: VERCEL_LOG_LINES,
     liveUrl: 'https://storefront-fathom.vercel.app',
     durationMs: 120_000,
-    note: null,
-    secondaryLabel: 'Open environment',
-    primaryLabel: 'Done',
     showDots: true,
   },
   'f-e15': {
@@ -331,9 +364,7 @@ const FIRST_DEPLOY_SCENES: Record<
     logLineStart: 4,
     liveUrl: null,
     durationMs: 180_000,
-    note: null,
-    secondaryLabel: 'Open environment',
-    primaryLabel: 'Done',
+    healthy: true,
     showDots: true,
   },
   'f-e16': {
@@ -351,9 +382,6 @@ const FIRST_DEPLOY_SCENES: Record<
     liveUrl: 'https://storefront-fathom.vercel.app',
     pendingDomain: true,
     durationMs: 120_000,
-    note: null,
-    secondaryLabel: 'Open environment',
-    primaryLabel: 'Done',
     showDots: true,
   },
 };
@@ -468,6 +496,9 @@ function createFirstDeployTransport(config: FirstDeploySceneConfig): DeploymentR
       name: 'Production',
     },
     targetLinks: [{ targetLink, content: baseDetail.targetLinks[0]!.content }],
+    ...(config.healthy ? { healthAggregate: { v: 1, environmentId: ENVIRONMENT_ID, targetLinkId: TARGET_LINK_ID, protection: 'production',
+      status: 'up', n: 1, down: 0, degraded: 0, unknown: 0, members: [], affectedMachineIds: [], edgeUnreachable: false,
+      authoritativeRecovery: false } } : {}),
   });
 
   const baseReceipt = createDeploymentReceiptDetailV1();
@@ -479,6 +510,7 @@ function createFirstDeployTransport(config: FirstDeploySceneConfig): DeploymentR
     requestedAtMs: startedAtMs - 1_000,
     startedAtMs,
     settledAtMs,
+    ...(config.canceling ? { cancelRequestedAtMs: now } : {}),
   });
 
   const stageLogEntry = {
@@ -673,7 +705,7 @@ function createFirstDeployTransport(config: FirstDeploySceneConfig): DeploymentR
     listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
     readEnvironment: async () => ({ ok: true, value: detail }),
     listHistory: async () => ({ ok: true, value: historyPage }),
-    readReceipt: async () => ({ ok: true, value: receiptDetail }),
+    readReceipt: async () => ({ ok: true, value: { ...receiptDetail, cancellable: config.state === 'running' && !config.canceling } }),
     listDomains: async () => ({ ok: true, value: { items: domains, nextCursor: null } }),
   };
 }
@@ -697,14 +729,20 @@ function createFixtureReadLogs(lines: readonly string[]): DeploymentReadLogs {
 
 /** A fixture deploy has nothing to stop: the press is answered with a refusal, never left waiting. */
 const cancelSpecimenDeploy: NonNullable<React.ComponentProps<typeof DeploymentFirstDeployCardView>['cancel']> =
-  async () => ({ ok: false, error: 'deployment_unavailable' });
+  async () => ({ ok: false, error: 'deployment_cancel_too_late' });
+
+const FOOTER_WORDS = {
+  close: () => t('common.close'),
+  done: () => t('common.done'),
+  openEnvironment: () => t('projects.deployments.openEnvironment'),
+  cancelDeploy: () => t('projects.deployments.receipt.cancelAnyway'),
+} as const;
 
 function FirstDeploySceneModal(
-  props: CustomModalInjectedProps & Readonly<{ scene: Exclude<DeployFlowSceneId, 'f-c1' | 'f-d1' | 'f-e12'> }>,
+  props: CustomModalInjectedProps & Readonly<{ scene: Exclude<DeployFlowSceneId, 'f-c1' | 'f-d1' | RefusedSceneId> }>,
 ) {
   const { theme } = useUnistyles();
   const phone = useDeviceType() === 'phone';
-  const gutterPx = useFlowSheetGutterPx();
   const config = FIRST_DEPLOY_SCENES[props.scene];
   const { setChrome, onClose } = props;
 
@@ -756,7 +794,10 @@ function FirstDeploySceneModal(
   const title = runHead?.title ?? t(config.state === 'succeeded' ? 'newApp.deploy.liveTitle' : 'newApp.deploy.liveDeploying', { name: 'storefront' });
   const subtitle = runHead?.lead ?? t('newApp.deploy.setupTitle', { name: 'Production', target: config.builder.name });
 
-  const handlePhase = React.useCallback((_phase: DeploymentFirstDeployPhase, _liveAddress: string | null) => {}, []);
+  // The footer is the sheet's own decision for each phase, so a scene never types its buttons.
+  const [phase, setPhase] = React.useState<DeploymentFirstDeployPhase>('deploying');
+  const ways = deploymentFirstDeployFooter(phase);
+  const cancel = runHead?.cancel ?? null;
 
   React.useEffect(() => {
     setChrome?.({
@@ -781,33 +822,33 @@ function FirstDeploySceneModal(
           }
         : {}),
       footer: (
-        <HappierNodeOutletView outlet={footerLogOutlet} render={lead => (
-          <ModalCardFooterActions lead={lead} note={config.note}>
-            {config.secondaryLabel ? (
-              <RoundButton
-                testID="deploy-scene.secondary"
-                size="small"
-                display="secondary"
-                title={config.secondaryLabel}
-                onPress={onClose}
-              />
-            ) : null}
-            {config.primaryLabel ? (
-              <RoundButton
-                testID="deploy-scene.primary"
-                title={config.primaryLabel}
-                onPress={onClose}
-              />
-            ) : null}
+        <HappierNodeOutletView outlet={footerLogOutlet} render={lead => props.scene === 'f-e15' ? (
+          <NewAppDeployResultFooter
+            lead={lead}
+            openEnvironment={{ testID: 'deploy-scene.secondary', onPress: onClose }}
+            done={{ testID: 'deploy-scene.primary', onPress: onClose }}
+          />
+        ) : (
+          <ModalCardFooterActions lead={lead} note={phase !== 'deploying' ? null : cancel?.busy ? t('newApp.cancelingNote') : t('newApp.keepsGoing')}>
+            <RoundButton
+              testID="deploy-scene.secondary"
+              display="secondary"
+              title={FOOTER_WORDS[ways.secondary]()}
+              {...(ways.secondary === 'cancelDeploy' ? { loading: cancel?.busy ?? false, disabled: !cancel || cancel.busy || cancel.disabled } : {})}
+              onPress={() => { if (ways.secondary === 'cancelDeploy') cancel?.press(); else onClose(); }}
+            />
+            <RoundButton testID="deploy-scene.primary" title={FOOTER_WORDS[ways.primary]()} onPress={onClose} />
           </ModalCardFooterActions>
         )} />
       ),
     });
-  }, [config, footerLogOutlet, onClose, props.scene, setChrome, subtitle, title]);
+  }, [cancel, footerLogOutlet, onClose, phase, props.scene, setChrome, subtitle, title, ways.primary, ways.secondary, config]);
 
   return (
     <CorePluginUiPresentationScope>
-      <View style={{ paddingHorizontal: gutterPx, paddingBottom: 0 }}>
+      {/* The card in the same bare section the Deploy an app sheet gives it, so its lines stand on the same edge. */}
+      <ItemList>
+      <ItemGroup surface="none" header="none">
         <DeploymentFirstDeployCardView
           serverId={SERVER_ID}
           environmentId={ENVIRONMENT_ID}
@@ -828,12 +869,45 @@ function FirstDeploySceneModal(
           logLineStart={config.logLineStart}
           runCaption={runCaption}
           onOpenEnvironment={onClose}
-          onPhase={handlePhase}
+          onPhase={setPhase}
           onFramedHead={setRunHead}
           cancel={cancelSpecimenDeploy}
           onAddAddress={onClose}
         />
-      </View>
+      </ItemGroup>
+      </ItemList>
+    </CorePluginUiPresentationScope>
+  );
+}
+
+/** A Deploy refused before it had a receipt: the title names the stop and the line its way out, over the saved Environment. */
+function RefusedSceneModal(props: CustomModalInjectedProps) {
+  const { setChrome, onClose } = props;
+  React.useEffect(() => {
+    setChrome?.({
+      kind: 'card', header: 'question', screenKey: 'f-e9-refused', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto',
+      title: t('projects.deployments.receipt.couldntDeployApp', { app: 'storefront' }),
+      subtitle: t('newApp.deploy.setupTitle', { name: 'Production', target: 'vps-ams' }),
+      headerTop: <WizardStepDots kind="flow" currentStepIndex={2} stepCount={3} complete />,
+      back: { testID: 'deploy-scene.back', title: t('common.back'), onPress: onClose },
+      footer: (
+        <ModalCardFooterActions>
+          <RoundButton testID="deploy-scene.primary" title={t('projects.deployments.openEnvironment')} onPress={onClose} />
+        </ModalCardFooterActions>
+      ),
+    });
+  }, [onClose, setChrome]);
+  return (
+    <CorePluginUiPresentationScope>
+      <ItemList>
+        <ItemGroup surface="none" header="none">
+          <DeploymentPartialProgress testID="deploy-scene.refused" framedInModal environmentTitle="Production"
+            progress={{ kind: 'partial', phase: 'deploy', environmentId: ENVIRONMENT_ID, savedSecrets: [], errorCode: 'docker_buildx_not_installed' }}
+            // The executing Machine's own refusal of a build without Buildx.
+            failure={{ errorCode: 'docker_buildx_not_installed', error: 'docker_buildx_not_installed',
+              details: { kind: 'systemToolUnavailable', toolId: 'docker-buildx', remedy: 'install_docker_buildx_plugin_on_machine' } }} />
+        </ItemGroup>
+      </ItemList>
     </CorePluginUiPresentationScope>
   );
 }
@@ -1606,6 +1680,7 @@ export function DeployFlowSceneModal(
   if (props.scene === 'f-c1') return <WhereSceneModal {...props} />;
   if (props.scene === 'f-d1') return <SetupSceneModal {...props} />;
   if (props.scene === 'f-e12') return <PartialSceneModal {...props} />;
+  if (props.scene === 'f-e9-refused') return <RefusedSceneModal {...props} />;
   return <FirstDeploySceneModal {...props} scene={props.scene} />;
 }
 

@@ -1,6 +1,7 @@
+import { readCrewRunRowSelectorV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { completeActionResult, settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID, isSessionSpawnNewActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID, isComputerVoiceShareActionId, isSessionSpawnNewActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentAccountMachineTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -17,7 +18,11 @@ export const readUiAdmittedActionId = (actionId: string, input: unknown) =>
         && 'actionId' in input && typeof input.actionId === 'string' ? input.actionId : actionId;
 
 /** The originating UI delegates these declarations to the receiving Machine. */
-export function isUiMachineOwnedAdmissionAction(actionId: string, input: unknown): boolean {
+export function isUiMachineOwnedAdmissionAction(actionId: string, input: unknown, context?: ActionExecutorContext): boolean {
+    // The selected desktop lives on the Machine. Forward the whole mounted Action
+    // so the private selection read stays with its parent and admitted requester.
+    if (context?.surface === 'voice' && context.voiceActionTransport === 'mounted_client'
+        && context.externalActionTarget?.kind === 'machine' && isComputerVoiceShareActionId(actionId)) return true;
     // Approval creation is account-owned. Its nested target is dispatched only
     // after the person decides; routing the request itself to the daemon loses
     // the account executor's machine-access capability and reports a false
@@ -26,8 +31,10 @@ export function isUiMachineOwnedAdmissionAction(actionId: string, input: unknown
     if (isWorkspaceSyncRelationshipWriteActionId(actionId)) return true;
     const parsed = ActionIdSchema.safeParse(readUiAdmittedActionId(actionId, input));
     if (!parsed.success) return false;
-    if (projectExternalSessionCloudActionScopeV1(parsed.data, input)) return true;
-    if (isSessionSpawnNewActionIdV1(parsed.data)) return true;
+    if (projectExternalSessionCloudActionScopeV1(parsed.data, input) || readCrewRunRowSelectorV1(parsed.data, input)) return true;
+    if (isSessionSpawnNewActionIdV1(parsed.data)) {
+        return resolveActionExecutionPlacementForInput(getActionSpec(parsed.data), input, undefined, 'ui') === 'machine';
+    }
     if (isDeploymentAccountMachineTransportActionIdV1(parsed.data)) return true;
     if (parsed.data === SESSION_RUNTIME_REFRESH_ACTION_ID_V1 || parsed.data === EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID) {
         return doesExternalActionConsumeRequesterAccountContentV1({ actionId: parsed.data, input });
@@ -44,6 +51,8 @@ type ExecuteAction = (input: unknown, reviewDigest?: string, reviewedDeploymentI
 type ConfirmPresentUserAction = NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>;
 /** The person's executor's own approval preview builder: the one owner of facts only this device knows (requester custody). */
 type BuildCarriedPreview = NonNullable<ActionExecutorDeps['buildApprovalPreview']>;
+/** Tells the receiving executor its carried review ended without a yes, so it frees what it held for that answer. */
+type DeclineCarriedReview = (preview: unknown) => Promise<void>;
 const REVIEW_DIGEST = /^[A-Za-z0-9_-]{43}$/u;
 
 /** The exact review a receiving executor carried back with its refusal, if it carried one. */
@@ -75,7 +84,7 @@ function readCarriedReview(result: Extract<ActionExecuteResult, { ok: false }>):
 export async function confirmOwnUiRefusal(actionId: ActionId, input: unknown, context: ActionExecutorContext,
     result: ActionExecuteResult, confirm: ConfirmPresentUserAction | undefined,
     executeConfirmed: (confirmedInput: unknown, reviewDigest: string, reviewedDeploymentInput?: unknown) => Promise<ActionExecuteResult>,
-    buildPreview?: BuildCarriedPreview): Promise<ActionExecuteResult> {
+    buildPreview?: BuildCarriedPreview, decline?: DeclineCarriedReview): Promise<ActionExecuteResult> {
     if (result.ok || result.errorCode !== 'action_interactive_review_required' || !confirm || context.surface !== 'ui'
         || context.interactivePresentation === 'unavailable' || !isPresentUserHostInvocation(context)
         || context.presentUserConfirmation || context.requesterReviewRequired) return result;
@@ -94,12 +103,19 @@ export async function confirmOwnUiRefusal(actionId: ActionId, input: unknown, co
     const confirmationInput = liveOnly || compactCandidate || actionId === ACTION_INVOKE_ACTION_ID_V1 ? review.actionArgs : parsed.data;
     // The receiving executor cannot know what only this device knows (who the requester is, whose sign-in the host will
     // use). The same builder that proposes an Approval Artifact completes the carried preview before the person decides.
-    const preview = buildPreview
-        ? await buildPreview({ actionId, input: confirmationInput, context, defaultPreview: review.preview })
-        : review.preview;
-    const previewFailure = readActionFailureEnvelope(preview);
-    if (previewFailure) return previewFailure;
-    const confirmed = await confirm({ actionId, input: confirmationInput, context, preview });
+    let confirmed = false;
+    try {
+        const preview = buildPreview
+            // The carried preview is wire data; its own fields win over these required defaults.
+            ? await buildPreview({ actionId, input: confirmationInput, context,
+                defaultPreview: { actionId, actionArgs: confirmationInput, summary: '', ...readRecord(review.preview) } })
+            : review.preview;
+        const previewFailure = readActionFailureEnvelope(preview);
+        if (previewFailure) return previewFailure;
+        confirmed = await confirm({ actionId, input: confirmationInput, context, preview }) && !context.signal?.aborted;
+    } finally {
+        if (!confirmed) await decline?.(review.preview);
+    }
     if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled', effectAttempted: false };
     if (!confirmed) return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled', effectAttempted: false };
     const executed = compactCandidate
@@ -110,7 +126,7 @@ export async function confirmOwnUiRefusal(actionId: ActionId, input: unknown, co
     if (actionId === 'projects.open' && !executed.ok && executed.errorCode === 'action_interactive_review_required') {
         const next = readCarriedReview(executed);
         if (next && !sameStrictJsonValue(next.actionArgs, parsed.data)) {
-            return confirmOwnUiRefusal(actionId, parsed.data, context, executed, confirm, executeConfirmed, buildPreview);
+            return confirmOwnUiRefusal(actionId, parsed.data, context, executed, confirm, executeConfirmed, buildPreview, decline);
         }
     }
     return executed;
@@ -124,6 +140,7 @@ export async function executeMachineActionAtDaemon(
     execute: ExecuteAction,
     confirm?: ConfirmPresentUserAction,
     buildPreview?: BuildCarriedPreview,
+    decline?: DeclineCarriedReview,
 ): Promise<ActionExecuteResult> {
     if (context.externalActionCredential || context.externalActionExecutionAuthorization || context.rpcSessionAuthorization) {
         return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
@@ -135,5 +152,5 @@ export async function executeMachineActionAtDaemon(
     const result = completeActionResult(await execute(parsed.data));
     return result.ok ? settle(result) : confirmOwnUiRefusal(actionId, parsed.data, context, result, confirm,
         async (confirmedInput, reviewDigest, reviewedDeploymentInput) =>
-            settle(completeActionResult(await execute(confirmedInput, reviewDigest, reviewedDeploymentInput))), buildPreview);
+            settle(completeActionResult(await execute(confirmedInput, reviewDigest, reviewedDeploymentInput))), buildPreview, decline);
 }

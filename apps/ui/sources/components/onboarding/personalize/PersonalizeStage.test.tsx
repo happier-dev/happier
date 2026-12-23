@@ -117,9 +117,10 @@ describe('Personalize stage material', () => {
                 .toContain('--happier-glass-sidebar-opacity');
             standardCleanup();
         }
-        expect(painted.map(style => style['--happier-glass-content-opacity'])).toEqual(['100%', '90%', '80%', '0%']);
+        expect(painted.map(style => style['--happier-glass-content-opacity'])).toEqual(['100%', '90%', '75%', '0%']);
         const sidebarOpacity = painted.map(style => Number.parseFloat(String(style['--happier-glass-sidebar-opacity'])));
-        for (const [index, expected] of [100, 83.6, 80, 80].entries()) {
+        // The sidebar column stands on the chrome coat, without a lighter plate of its own (owner 2026-11-11).
+        for (const [index, expected] of [100, 75, 75, 75].entries()) {
             expect(sidebarOpacity[index]).toBeCloseTo(expected);
         }
         expect(painted[3]['--happier-glass-content-blur']).toBe('24px');

@@ -18,9 +18,10 @@ export function createSessionSystemRecordHttpFixture(params: Readonly<{
     encryptionMode?: 'plain' | 'e2ee';
     dataEncryptionKey?: string | null;
     effectiveAccess?: SessionEffectiveAccessV1;
+    accountRequest?: NonNullable<Parameters<typeof import('@/utils/system/runtimeFetch').setRuntimeFetch>[0]>;
 }>) {
     const recordReads: string[] = [];
-    const readSingle: NonNullable<Parameters<typeof import('@/utils/system/runtimeFetch').setRuntimeFetch>[0]> = async url => {
+    const readSingle: NonNullable<Parameters<typeof import('@/utils/system/runtimeFetch').setRuntimeFetch>[0]> = async (url, init) => {
         const parsed = new URL(String(url));
         const prefix = `/v2/sessions/${encodeURIComponent(params.sessionId)}`;
         if (parsed.pathname === prefix) {
@@ -55,7 +56,7 @@ export function createSessionSystemRecordHttpFixture(params: Readonly<{
                 ? { count: matching.length }
                 : { records: matching, nextCursor: null, hasNext: false });
         }
-        return new Response('{}', { status: 404 });
+        return params.accountRequest?.(url, init) ?? new Response('{}', { status: 404 });
     };
     // Session reads arrive on the batch wire; it composes the same single-Session facts.
     const request = createSessionReadBatchFetchBoundary(readSingle);
@@ -111,15 +112,20 @@ function connectServerSocketBoundary(socket: Socket, options: Readonly<{ initial
                     const witness = scope && socketBoundary.initialCurrentness
                         ? socketBoundary.initialCurrentness(scope, token) ?? null
                         : null;
-                    const update = UpdateContainerSchema.parse({ id: 'connect-currentness', seq: 1, createdAt: 1,
+                    deliverServerSocketUpdate(socket, { id: 'connect-currentness', seq: 1, createdAt: 1,
                         body: { t: 'update-account', id: parseToken(token), encryptionCurrentness: witness } });
-                    for (const listener of [...socket.listeners('update')]) listener.call(socket, update);
-                    for (const listener of socket.listenersAny()) listener('update', update);
                 });
             }
         }
         return socket;
     });
+}
+
+/** Deliver a schema-checked Home update through the registered SDK listeners. */
+export function deliverServerSocketUpdate(socket: Socket, raw: unknown): void {
+    const update = UpdateContainerSchema.parse(raw);
+    for (const listener of [...socket.listeners('update')]) listener.call(socket, update);
+    for (const listener of socket.listenersAny()) listener('update', update);
 }
 
 /** Socket and HTTP fixtures consume the same Home-owned Account fact. */
@@ -373,13 +379,24 @@ export async function restoreServerAccountForTest(params: Readonly<{
         webLocks?.restore();
         throw new Error('Test Home credentials could not be stored');
     }
-    const socketResponder = params.configureSocket
-        ? installDisconnectedServerSocketBoundary(params.configureSocket, { serverUrl: home.serverUrl, token: credentials.token }) : null;
+    let restoredCredentials = credentials;
+    let socketResponder: ReturnType<typeof installDisconnectedServerSocketBoundary> | null = null;
     try {
         await setActiveServer({ serverId: home.id });
+        if (params.activation !== 'switch') {
+            // Cold restore consumes the selected Home's prepared vault credential, as at app boot.
+            const { Platform } = await import('react-native');
+            const { resolveBootCredentials } = await import('@/boot/resolveBootCredentials');
+            const prepared = await resolveBootCredentials(Platform.OS);
+            if (!prepared) throw new Error('Test Home has no prepared boot credentials');
+            restoredCredentials = prepared;
+        }
+        if (params.configureSocket) {
+            socketResponder = installDisconnectedServerSocketBoundary(params.configureSocket, { serverUrl: home.serverUrl, token: restoredCredentials.token });
+        }
         if (params.activation === 'switch') await switchConnectionToActiveServer();
-        else if (params.retainFailedColdRestore) void restoreConnectionToActiveServer(credentials).catch(() => undefined);
-        else await restoreConnectionToActiveServer(credentials);
+        else if (params.retainFailedColdRestore) void restoreConnectionToActiveServer(restoredCredentials).catch(() => undefined);
+        else await restoreConnectionToActiveServer(restoredCredentials);
     } catch (error) {
         socketResponder?.dispose();
         if (currentRuntimeFetchBoundary === requestBoundary) {
@@ -408,7 +425,7 @@ export async function restoreServerAccountForTest(params: Readonly<{
     return {
         home: restoredHome,
         serverId: getActiveServerSnapshot().serverId,
-        credentials,
+        credentials: restoredCredentials,
         async dispose() {
             try {
                 if (currentRuntimeFetchBoundary === requestBoundary

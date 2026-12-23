@@ -1,4 +1,4 @@
-import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { normalizePublicReleaseRingId, PUBLIC_RELEASE_RING_IDS, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { MACHINE_PROVISIONER_NATIVE_STDERR_MAX_LENGTH_V1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
@@ -246,6 +246,9 @@ function buildFreshManagedGuestCliPromotionCommand(params: Readonly<{
     'absent() { test ! -e "$1" && test ! -L "$1"; }',
     `test ! -L ${quote(shimDir)} || exit 2`,
     ...absentPaths.map(path => `absent ${quote(path)} || exit 2`),
+    // Executable mode does not prove that the native loader can resolve its libraries.
+    // Qualify before publishing; the SEA version fast path does not start the CLI graph.
+    `${binary} --version > /dev/null || exit $?`,
     ...(params.tracePromotion ? [`printf '%s\\n' ${PROMOTION_BRANCH_PREFIX}shell || :`] : []),
     // Sealed source archives can have 0555 directories and 0444 files. Apply the same
     // published modes as the runtime installer, batching only entries that need a change.
@@ -377,6 +380,25 @@ export function resolveRemoteInstalledFirstPartyBinaryPath(params: Readonly<{
     versionId: 'current',
     remoteHomeDir: params.remoteHomeDir,
   }).binaryPath;
+}
+
+const REMOTE_CLI_INSTALL_BINARY_SUFFIXES = PUBLIC_RELEASE_RING_IDS.map((channel) => {
+  const component = getFirstPartyComponentCatalogEntry('happier-cli');
+  const variant = resolveFirstPartyComponentPublicReleaseVariant({ componentId: 'happier-cli', channel });
+  return `/${variant.installRootName}/current/${component.binaryRelativePath}`;
+});
+
+/** Derive the managed first-party install home when a remote binary lives outside $HOME/.happier. */
+export function resolveRemoteFirstPartyInstallHomeFromBinaryPath(binaryPath: string): string | undefined {
+  const trimmed = String(binaryPath ?? '').trim();
+  if (!trimmed) return undefined;
+  for (const suffix of REMOTE_CLI_INSTALL_BINARY_SUFFIXES) {
+    if (!trimmed.endsWith(suffix)) continue;
+    const installHome = trimmed.slice(0, -suffix.length);
+    if (!installHome || installHome === '$HOME/.happier' || installHome === '~/.happier') return undefined;
+    return installHome;
+  }
+  return undefined;
 }
 
 export function normalizeRemoteReleaseOs(value: unknown): 'linux' | 'darwin' {

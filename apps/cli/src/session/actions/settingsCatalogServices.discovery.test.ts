@@ -188,8 +188,10 @@ async function createNativeCatalog() {
                             providerModels: [{ selection: { kind: 'team_credential_provider_model', resourceId: 'team-resource',
                                 teamId: 'team', expectedResourceRevision: 7, deliveryMode: 'brokered', agentTargetKey: application.agentTargetKey, modelId: 'gpt-5.6-luna' },
                                 descriptor: { id: 'gpt-5.6-luna', name: 'Luna',
-                                    capabilities: { reasoningControls: 'supported',
-                                        ...(teamModelSupportsStructuredOutput ? { structuredOutput: 'supported' } : {}) },
+                                    capabilities: { reasoningControls: 'supported' },
+                                    ...(teamModelSupportsStructuredOutput ? {
+                                        apiCapabilities: { openaiResponses: { structuredOutput: 'supported' } },
+                                    } : {}),
                                     modelOptions: [{ id: PROVIDER_REASONING_EFFORT_OPTION_ID, type: 'select', name: 'Effort',
                                         options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }], currentValue: 'high' }] },
                                 sourceRevision: 'source-7', availability: 'available', application,

@@ -12,9 +12,7 @@ import {
 } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import {
     storage,
-    useMachinePoolAccountIdByServerId,
-    useMachinePoolListByServerId,
-    useMachinePoolListStatusByServerId,
+    useMachinePoolStateForServers,
 } from '@/sync/domains/state/storage';
 import type { MachinePoolListStatus } from '@/sync/store/domains/machinePools';
 import { rawInventorySelection, useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -82,19 +80,21 @@ const MACHINE_POOL_CREDENTIAL_SCOPE_LIFECYCLE: ServerCredentialAccountScopeProje
 export function useMachinePoolProjections(
     scopes: readonly MachinePoolProjectionScope[],
 ): readonly MachinePoolProjection[] {
-    const poolListByServerId = useMachinePoolListByServerId();
-    const poolListStatusByServerId = useMachinePoolListStatusByServerId();
-    const poolAccountIdByServerId = useMachinePoolAccountIdByServerId();
     const serverIds = React.useMemo(() => scopes.map((scope) => scope.serverId), [scopes]);
     const features = useServerFeaturesMainSelectionSnapshot(serverIds);
     // Credentials, Pool Actions and the Pool store key a Home by its portable scope id, while a
     // consumer may name it by its local profile id. Read every one of those owners by the scope id.
-    const profilesGeneration = useServerProfilesGeneration();
+    const profilesGeneration = useServerProfilesGeneration(scopes.length > 0);
     const scopeIds = React.useMemo(
         () => serverIds.map((serverId) => resolveServerProfileScopeIdForIdentifier(serverId) || serverId),
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [serverIds, profilesGeneration],
     );
+    const {
+        listByServerId: poolListByServerId,
+        statusByServerId: poolListStatusByServerId,
+        accountIdByServerId: poolAccountIdByServerId,
+    } = useMachinePoolStateForServers(scopeIds);
     const accountScopes = useServerCredentialAccountScopeResolutions(
         scopeIds,
         MACHINE_POOL_CREDENTIAL_SCOPE_LIFECYCLE,

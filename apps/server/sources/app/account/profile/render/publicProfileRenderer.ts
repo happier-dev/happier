@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { StyleSheet } from 'react-native-web';
 import { HappierUiEnvironmentProvider, HappierUiTypographyProvider } from '@happier-dev/plugin-ui/environment';
 import { HappierPublicProfile } from '@happier-dev/plugin-ui/components';
-import { HAPPIER_PAGE_METRICS, HAPPIER_PUBLIC_PROFILE_HERO_METRICS, usagePlanetMeridianWeight } from '@happier-dev/plugin-ui/presentation';
+import { formatHappierCapabilityCount, HAPPIER_PAGE_METRICS, HAPPIER_PUBLIC_PROFILE_HERO_METRICS, usagePlanetMeridianWeight } from '@happier-dev/plugin-ui/presentation';
 import type {
     HappierPublicProfileHeroGeometry,
     HappierPublicProfileStorePublishedHost,
@@ -11,6 +11,7 @@ import type {
 } from '@happier-dev/plugin-ui/presentation';
 import { buildHappierSeriesPath, createHappierSeriesCategoryPoint, resolveHappierSeriesGeometry, resolveHappierSeriesRampColor } from '@happier-dev/plugin-ui/presentation';
 import { createPlanetDots, createPlanetScene, planetLightForProgress } from '@happier-dev/brand/planet';
+import { registryKindWordEn } from '@happier-dev/protocol/registries/registryKindCopy';
 import type { PublicProfileReadResultV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { isPluginDeclarativeDataNodeV1, readPluginDeclarativeDataFieldV1, readPluginDeclarativeDataRowsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/publicTypes';
@@ -34,6 +35,19 @@ export type PublicProfileBodyInput = Readonly<{
     storePublished?: HappierPublicProfileStorePublishedHost;
 }>;
 
+/** A Published in Store card's kind and adoption facts, in the words the Store's own cards use. */
+const PUBLIC_PROFILE_STORE_CARD_LABELS = {
+    kindLabel: registryKindWordEn,
+    usesLabel: (count: number) => `${formatHappierCapabilityCount(count)} ${count === 1 ? 'use' : 'uses'}`,
+    likesLabel: (count: number) => `${formatHappierCapabilityCount(count)} ${count === 1 ? 'like' : 'likes'}`,
+} satisfies Pick<HappierPublicProfileStorePublishedHost, 'kindLabel' | 'usesLabel' | 'likesLabel'>;
+
+/** A listing cover as a plain image: the page paints it before any script runs. */
+function renderStoreCover(url: string) {
+    return createElement('img', { src: url, alt: '', loading: 'lazy', decoding: 'async',
+        style: { display: 'block', width: '100%', height: '100%', objectFit: 'cover' } });
+}
+
 /** The same portable page as owner preview, rendered before any client effects or measurement. */
 export function renderPublicProfileBody(input: PublicProfileBodyInput): { markup: string; css: string } {
     const hero = input.hero;
@@ -51,7 +65,7 @@ export function renderPublicProfileBody(input: PublicProfileBodyInput): { markup
             labels: publicProfileUsageLabels(input.result.view),
             renderPlanet: (spec: UsagePlanetSpec) => renderUsagePlanet(spec, input.scheme),
         },
-        ...(input.storePublished ? { storePublished: input.storePublished } : {}),
+        ...(input.storePublished ? { storePublished: { ...PUBLIC_PROFILE_STORE_CARD_LABELS, renderCover: renderStoreCover, ...input.storePublished } } : {}),
         ...(hero ? { renderHero: (geometry: HappierPublicProfileHeroGeometry) => {
             const images = hero.editions[input.scheme][geometry.singleColumn ? 'phone' : 'wide'];
             return createElement('img', { src: images.one.src, srcSet: `${images.one.src} 1x, ${images.two.src} 2x`,
@@ -167,8 +181,13 @@ function renderReportNode(node: unknown, charts: ReportChart[]): ReturnType<type
                 return createElement('section', null, createElement('h3', null, label), series.map(entry =>
                     createElement('div', { key: entry.id },
                         namedSeries ? createElement('h4', null, entry.label) : null,
-                        createElement('ul', null, entry.points.map((point, index) => createElement('li', { key: index },
-                            `${point.x}: ${point.y === null ? '' : formatReportValue(point.y)}${point.annotation ? ` (${point.annotation})` : ''}`))))));
+                        createElement('ul', null, entry.points.map((point, index) => {
+                            const coordinate = String(point.x);
+                            const annotation = point.annotation && !coordinate.endsWith(` ${point.annotation}`)
+                                ? ` (${point.annotation})` : '';
+                            const value = point.y === null ? '' : formatReportValue(point.y);
+                            return createElement('li', { key: index }, `${coordinate}: ${value}${annotation}`);
+                        })))));
             }
             if (record.kind === 'table' || record.kind === 'rows') {
                 return createElement('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 14 } },
@@ -220,9 +239,17 @@ function renderReportChartsSvg(charts: readonly ReportChart[]): string {
                         run = [];
                     }
                 }
-                return runs.map((samples, index) => samples.length === 1
+                const strokes = runs.map((samples, index) => samples.length === 1
                     ? createElement('circle', { key: `${series.id}-${index}`, cx: samples[0]!.x, cy: samples[0]!.y, r: 2, fill: color })
                     : createElement('path', { key: `${series.id}-${index}`, d: buildHappierSeriesPath(samples), fill: 'none', stroke: color, strokeWidth: 3, strokeLinecap: 'round', strokeLinejoin: 'round' }));
+                const partialIds = new Set(series.points.filter(point => point.annotation).map(point => point.id));
+                const marks = points.flatMap((point, index) => {
+                    const { id } = geometry.buckets[index]!;
+                    if (!point || !partialIds.has(id)) return [];
+                    return [createElement('circle', { key: `${series.id}-partial-${id}`, cx: point.x, cy: point.y,
+                        r: 3.5, fill: '#ffffff', stroke: color, strokeWidth: 1.6 })];
+                });
+                return [...strokes, ...marks];
             });
             return createElement('g', { key: chartIndex },
                 createElement('text', { x: 36, y: originY - 10, fill: '#24222a', fontSize: 14, fontWeight: 600 }, chart.label),

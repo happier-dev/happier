@@ -355,21 +355,22 @@ async function main() {
         '  hstack dev-targets doctor [NAME] [--stack=NAME]',
         '  hstack dev-targets status NAME [--stack=NAME]',
         '  hstack dev-targets qa setup NAME --stack=QA_STACK [--json]',
-        '  hstack dev-targets browser start SESSION --stack=QA_STACK [--url=QA_UI_URL] [--target=NAME] [--gpu] [--forward-url=LOOPBACK_URL] [--worker-loopback-url=HTTP_LOOPBACK_URL] [--trust-cert=PEM_PATH] [--fake-audio[=WAV_PATH]]',
+        '  hstack dev-targets browser start SESSION --stack=QA_STACK [--url=QA_UI_URL] [--target=NAME] [--gpu] [--forward-url=LOOPBACK_URL] [--worker-loopback-url=HTTP_LOOPBACK_URL] [--trust-cert=PEM_PATH] [--fake-audio[=WAV_PATH]] [--extension=WORKER_DIR]',
         '    Defaults to the current Stack-info UI endpoint and canonical Home URL; --url selects an explicit diagnostic URL.',
         '    Keeps the lane browser and CDP forward alive; Ctrl+C closes only this session.',
-        '  hstack dev-targets browser signin SESSION --stack=QA_STACK --cdp=CDP_HTTP_URL [--confirm-home-alias=PREVIOUS_HOME_URL]',
-        '    Read the Account secret key from stdin; SESSION is an attached agent-browser session.',
+        '  hstack dev-targets browser signin SESSION --stack=QA_STACK --cdp=CDP_HTTP_URL [--target-id=PAGE_ID] [--url=UI_URL] [--home=HOME_URL] [--confirm-home-alias=PREVIOUS_HOME_URL]',
+        '    Read the Account secret key from stdin; SESSION labels the operation. Select a recorded target on shared browsers; a sole page is selected automatically.',
         '    --confirm-home-alias explicitly accepts that saved address changing to this Stack Home through the normal confirmation UI.',
         '    Use it only for an intentional Home address change; it cannot override a stale descriptor revision or a profile origin mismatch.',
         '    Sign-in succeeds only when the loaded Account profile comes from this Stack canonical Home origin.',
         '    --gpu requires --target: headed Chromium on a host with an active GPU display, without software rasterization.',
         '    --trust-cert pins the supplied certificate SPKI for this browser lifetime.',
-        '    --worker-loopback-url routes one observed listener on the selected browser host directly, while Home/Expo use the controller route.',
+        '    --worker-loopback-url lets one observed browser-host listener bypass reverse SOCKS when the browser uses SSH forwarding.',
         '    --fake-audio uses a synthetic microphone; =WAV_PATH copies controller speech to the worker. Permission is still required.',
+        '    --extension loads an unpacked extension from an absolute worker directory in headed Chromium.',
         '  hstack dev-targets capacity show NAME [--stack=NAME]',
         '  hstack dev-targets capacity set NAME shared|dedicated [--shared-cpus=N --shared-memory-gib=N --dedicated-cpus=N --dedicated-memory-gib=N] [--force] [--stack=NAME]',
-        '  hstack dev-targets sync NAME [--stack=NAME]',
+        '  hstack dev-targets sync NAME [--stack=NAME] [--repo=SOURCE]',
         '  hstack dev-targets sync-service start [--detached] [--stack=NAME] [--repo=ABSOLUTE_SOURCE --targets=NAME,...]',
         '  hstack dev-targets sync-service status [--stack=NAME] [--repo=ABSOLUTE_SOURCE --targets=NAME,...]',
         '  hstack dev-targets sync-service stop [--stack=NAME]',
@@ -381,6 +382,8 @@ async function main() {
         '  hstack dev-targets placement apply expo TARGET/STACK --rev=SHA [--stack=NAME]',
         '  hstack dev-targets placement retire expo [--stack=NAME]',
         '  hstack dev-targets move-server TARGET [--stack=NAME]',
+        '  hstack dev-targets placement set focused-primary TARGET [--stack=NAME]',
+        '  hstack dev-targets placement clear focused-primary [--stack=NAME]',
         '  hstack dev-targets placement set server|expo local|TARGET [--stack=NAME]',
         '  hstack dev-targets placement set build local|prefer-target [--stack=NAME]',
         '  hstack dev-targets placement set qa local|TARGET|ordered|auto [--targets=NAME,...] [--fallback=local] [--stack=NAME]',
@@ -406,10 +409,10 @@ async function main() {
   }
 
   if (command === 'browser' && positionals[1] === 'signin') {
-    const { runQaBrowserSignin } = await import('./utils/dev_targets/qa_browser.mjs');
+    const { runQaBrowserSignin, writeQaBrowserSigninResult } = await import('./utils/dev_targets/qa_browser_signin.mjs');
     const result = await runQaBrowserSignin({ sessionName: positionals[2], stackName,
-      rootDir: executorRepoRoot, cdpHttpUrl: kv.get('--cdp'), confirmHomeAliasUrl: kv.get('--confirm-home-alias') });
-    process.stdout.write(`${JSON.stringify(result)}\n`);
+      rootDir: executorRepoRoot, uiUrl: kv.get('--url'), homeUrl: kv.get('--home'), cdpHttpUrl: kv.get('--cdp'), targetId: kv.get('--target-id'), confirmHomeAliasUrl: kv.get('--confirm-home-alias') });
+    await writeQaBrowserSigninResult(result);
     if (!result.ok) process.exitCode = 1;
     return;
   }
@@ -476,6 +479,9 @@ async function main() {
     if (flags.has('--worker-loopback-url') && !kv.get('--worker-loopback-url')) {
       throw new Error('[dev-targets] browser --worker-loopback-url requires an HTTP loopback URL');
     }
+    if (flags.has('--extension') || kv.get('--extension') === '') {
+      throw new Error('[dev-targets] browser --extension requires an absolute worker directory');
+    }
     const { readStackEnvObject } = await import('./stack/stack_environment.mjs');
     const { resolveControlledQaBrowserTarget } = await import('./utils/dev_targets/service_placement.mjs');
     const { resolveQaBrowserUrl, runQaBrowserSession } = await import('./utils/dev_targets/qa_browser.mjs');
@@ -490,6 +496,7 @@ async function main() {
     await runQaBrowserSession({ target, stackName, stackBaseDir: controlled.authority.producerStackBaseDir,
       sessionName: positionals[2], url, extraUrls,
       workerLoopbackUrl: kv.get('--worker-loopback-url'),
+      extensionPath: kv.get('--extension'),
       trustCertPath: kv.get('--trust-cert'), fakeAudio: kv.has('--fake-audio') ? kv.get('--fake-audio') : flags.has('--fake-audio'), gpu, env: browserEnv });
     return;
   }
@@ -701,7 +708,9 @@ async function main() {
     const { syncDevTarget } = await import('./utils/dev_targets/executor.mjs');
     const sync = await syncDevTarget({
       target,
+      stackName,
       stackBaseDir: dirname(loaded.path),
+      sourceDir: kv.has('--repo') ? commandRepoRoot : undefined,
       env: process.env,
     });
     printResult({
@@ -916,6 +925,21 @@ async function main() {
       });
       return;
     }
+    if (positionals[2] === 'focused-primary' && (action === 'set' || action === 'clear')) {
+      const name = action === 'set' ? String(positionals[3] ?? '').trim().toLowerCase() : undefined;
+      if (action === 'set' && (!name || !loaded.config.targets.some(target => target.name === name
+        && target.platform === 'posix' && loaded.config.commandExecution?.mode === 'auto'
+        && loaded.config.commandExecution.targets.includes(name)))) {
+        throw new Error('[dev-targets] focused primary must be a POSIX target in the AUTO command pool');
+      }
+      const targets = loaded.config.targets.map(({ focusedPrimary, ...target }) =>
+        target.name === name ? { ...target, focusedPrimary: true } : target);
+      const config = parseDevTargetsConfig({ ...loaded.config, targets });
+      await writeConfig(path, config);
+      printResult({ json, data: { path, stackName, config },
+        text: `[dev-targets] focused primary ${name ?? 'cleared'} for stack ${stackName}` });
+      return;
+    }
     if (action === 'set') {
       const options = {
         targets: parseTargetNames(kv.get('--targets')),
@@ -1116,6 +1140,8 @@ async function main() {
       : previousTarget?.hostDiskFloorBytes;
     const autoResourceClasses = explicitClasses ?? previousTarget?.autoResourceClasses;
     if (hostDiskFloorBytes !== undefined) candidate = { ...candidate, hostDiskFloorBytes };
+    if (previousTarget?.focusedPrimary) candidate = { ...candidate, focusedPrimary: true };
+    if (previousTarget?.focusedSlots) candidate = { ...candidate, focusedSlots: previousTarget.focusedSlots };
     if (autoResourceClasses !== undefined) candidate = { ...candidate, autoResourceClasses };
     const config = withTargets(loaded.config, [...remaining, candidate]);
     await writeConfig(path, config);

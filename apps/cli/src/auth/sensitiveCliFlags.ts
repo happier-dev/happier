@@ -10,6 +10,8 @@ export const SENSITIVE_CLI_VALUE_FLAG_DEFINITIONS = Object.freeze([
   { flag: '--invitation-token', stdinField: 'invitationToken' },
   { flag: '--verification-token', stdinField: 'verificationToken' },
   { flag: '--reauth-proof-json' },
+  { flag: '--client-certificate' },
+  { flag: '--client-key' },
 ] as const);
 
 export const SENSITIVE_CLI_VALUE_FLAG_NAMES = Object.freeze(

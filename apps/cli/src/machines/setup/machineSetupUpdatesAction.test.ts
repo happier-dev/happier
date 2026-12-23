@@ -12,6 +12,47 @@ import { createMachineSetupUpdatesAction } from './machineSetupUpdatesAction';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 
 describe.runIf(process.platform === 'linux')('reviewed Machine OS update Action', () => {
+  it.each(['denied', 'failed', 'busy', 'unsupported', 'empty'] as const)(
+    'preserves a %s native check outcome at the shared Updates review boundary', async outcome => {
+      const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
+      // Substitute only the native command boundary; preparation, publication
+      // and the Action result consumed by individual and fleet review stay real.
+      packageOs.runNative = async command => {
+        if (command.executable === 'apt-get') return outcome === 'busy' || outcome === 'unsupported'
+          ? { code: 1, stdout: '', stderr: '', errorCode: 'ENOENT' }
+          : { code: 0, stdout: 'apt 2.6', stderr: '' };
+        if (command.executable === 'dnf') return outcome === 'unsupported'
+          ? { code: 1, stdout: '', stderr: '', errorCode: 'ENOENT' }
+          : command.args[0] === '--version' ? { code: 0, stdout: '4.0', stderr: '' }
+          : { code: 200, stdout: '', stderr: '' };
+        if (command.executable === 'rpm') return { code: 0, stdout: 'x86_64', stderr: '' };
+        if (command.executable === 'python3') return outcome === 'empty'
+          ? { code: 0, stdout: JSON.stringify({ architecture: 'amd64', packages: [] }), stderr: '' }
+          : { code: 1, stdout: '', stderr: '', ...(outcome === 'denied' ? { errorCode: 'EACCES' } : {}) };
+        return null;
+      };
+      const result = await fixture.machineSetupPlan({
+        input: MachineSetupPlanInputV1Schema.parse({ homeId: 'srv_home', machineId: fixture.machine.id,
+          mode: 'effects', updates: { scope: 'all' } }),
+        context: fixture.context('machines.setup.plan'),
+      });
+      if (outcome === 'empty') {
+        expect(result).not.toHaveProperty('errorCode');
+        expect(MachineSetupPlanResultV1Schema.parse(result).updates).toMatchObject({
+          observation: { status: 'satisfied', pendingAll: 0 }, plan: { steps: [] },
+        });
+      } else {
+        const reason = outcome === 'denied' ? 'needs_admin_to_check'
+          : outcome === 'busy' ? 'package_manager_busy' : 'required_fact_unavailable';
+        expect(result).toMatchObject({ ok: false, errorCode: reason });
+        expect(fixture.machine.daemonState?.setup?.updates).toMatchObject({
+          status: outcome === 'unsupported' ? 'unsupported' : 'unavailable', reason,
+        });
+      }
+      expect(fixture.rootLaunches).toEqual([]);
+    },
+  );
+
   it('returns one exact hold for individual Apply and refuses it as a Fleet upgrade target', async () => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
     const state = JSON.parse(await readFile(fixture.statePath, 'utf8'));

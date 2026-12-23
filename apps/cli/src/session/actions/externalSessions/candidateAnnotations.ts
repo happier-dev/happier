@@ -174,6 +174,7 @@ export async function annotateExternalSessionCandidateGroups(
         credentials: StoredCredentials;
         machineId: string;
         groups: readonly CandidateAnnotationGroup[];
+        accountEncryptionCurrentness?: Awaited<ReturnType<typeof readAccountEncryptionCurrentnessForRead>>;
         signal?: AbortSignal;
     }>,
     dependencies: AnnotationDependencies = annotationDependencies,
@@ -265,7 +266,7 @@ export async function annotateExternalSessionCandidateGroups(
         } else {
             await Promise.all(Array.from({ length: maxConcurrency }, () => worker()));
         }
-        let currentness: Awaited<ReturnType<typeof readAccountEncryptionCurrentnessForRead>> | undefined;
+        let currentness: Awaited<ReturnType<typeof readAccountEncryptionCurrentnessForRead>> | undefined = params.accountEncryptionCurrentness;
         let anyPageUnavailable = false;
         for (const lookup of pageResults) {
             if (!lookup || lookup.state === 'unavailable') {
@@ -323,12 +324,15 @@ export async function annotateExternalSessionCandidates(
     params: CandidateAnnotationGroup & Readonly<{
         credentials: StoredCredentials;
         machineId: string;
+        accountEncryptionCurrentness?: Awaited<ReturnType<typeof readAccountEncryptionCurrentnessForRead>>;
         signal?: AbortSignal;
     }>,
     dependencies: AnnotationDependencies = annotationDependencies,
 ): Promise<CandidateAnnotationResult> {
     const { annotations: [annotations], annotationsIncomplete } = await annotateExternalSessionCandidateGroups({
-        credentials: params.credentials, machineId: params.machineId, groups: [params], signal: params.signal,
+        credentials: params.credentials, machineId: params.machineId, groups: [params],
+        ...(params.accountEncryptionCurrentness ? { accountEncryptionCurrentness: params.accountEncryptionCurrentness } : {}),
+        signal: params.signal,
     }, dependencies);
     return {
         candidates: params.candidates.map((candidate) => {

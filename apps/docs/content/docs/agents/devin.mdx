@@ -46,15 +46,17 @@ separate model choices rather than being guessed.
 
 ## Run a Devin Cloud Session
 
-Devin Cloud is experimental in 0.3 development builds. A paired Happier
-Machine connects the Session to Devin's hosted runtime. Connect an organization
-service-user key under **Connected services → Devin Cloud**. Use the organization
-that issued the key and a repository that the organization can access.
+Devin Cloud is experimental in 0.3 development builds. Connect an organization
+service-user key under **Connected services → Devin Cloud**. With a plaintext
+Account you can start through Home without a paired Machine. Allow Home to
+use the saved credential for Cloud Sessions. Use the organization that issued
+the key and a repository that the organization can access.
 [Devin's API authentication guide](https://docs.devin.ai/api-reference/authentication)
 
 In a new Devin Session, choose **In Devin Cloud** under **Where**, enter the
 organization ID and repository as `owner/repository`, then send a text prompt.
-Follow-up messages continue the same Devin Session. Refresh the Session to read
+Follow-up messages continue the same Devin Session. You can stop the Happier
+publisher and reopen the same Devin Session. Refresh with edit access to read
 its latest messages, status, usage in ACUs, and pull request links.
 
 When a refresh shows that Devin is waiting for approval or input, the turn

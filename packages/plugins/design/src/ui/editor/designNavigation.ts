@@ -7,7 +7,7 @@
  */
 import type { CanvasEditProposeInputV1Schema } from '@happier-dev/plugin-sdk/actions';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
-import { designLayerName } from './designWorkProjection.js';
+import { designPartName } from '../../artifacts/designLayerNames.js';
 
 export type DesignLevelOption = Readonly<{
   id: string;
@@ -192,6 +192,8 @@ export type DesignMixPart = Readonly<{
   variantIndex: number;
   frameId: string;
   layerId: string;
+  /** The part's own name ("Plans"); `label` puts the variant number in front of it. */
+  name: string;
   label: string;
   source?: DesignMixFrame;
   componentKey?: string;
@@ -207,15 +209,13 @@ export function designMixPart(
 ): DesignMixPart {
   const frame = work.frames[frameId];
   const layer = frame?.layerTree.nodes[layerId];
-  const name =
-    layer?.kind === 'element'
-      ? (layer.attributes['data-component'] ?? designLayerName(frame!, layerId))
-      : 'Layer';
+  const name = frame ? designPartName(frame, layerId) : 'Layer';
   const componentKey = mixComponentKey(layer);
   return {
     variantIndex,
     frameId,
     layerId,
+    name,
     label: `#${variantIndex} · ${name}`,
     ...(pinned && frame ? { source: { ...pinned, frameId, frameRevision: frame.frameRevision } } : {}),
     ...(componentKey === undefined ? {} : { componentKey }),
@@ -241,16 +241,6 @@ export function designMixCounts(
   for (const part of parts)
     counts.set(part.variantIndex, (counts.get(part.variantIndex) ?? 0) + 1);
   return counts;
-}
-
-/**
- * The turn card's density: the newest result is the hero of its turn (B, a 420 px live preview); once the
- * conversation moves past it, or it is open in Details, it settles into the boxed strip (A).
- */
-export function designPanelCardDensity(
-  input: Readonly<{ newest: boolean; inDetails: boolean }>,
-): 'A' | 'B' {
-  return input.newest && !input.inDetails ? 'B' : 'A';
 }
 
 /** The frame of the neighbouring screen ("‹ 9 of 23 ›"), keeping the variant position; null at either end. */

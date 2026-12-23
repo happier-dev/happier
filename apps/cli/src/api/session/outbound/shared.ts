@@ -1,3 +1,5 @@
+import { buildUserTextTranscriptEnvelope } from '@happier-dev/agent-session-host/transcriptPort';
+
 import type {
     MessageContent,
 } from '../../types';
@@ -41,9 +43,5 @@ export function resolveUsageObservationExternalKey(params: Readonly<{
 }
 
 export function buildUserTextMessageContent(text: string, meta?: Record<string, unknown>): MessageContent {
-    return {
-        role: 'user',
-        content: { type: 'text', text },
-        meta: buildCliMessageMeta(meta),
-    };
+    return buildUserTextTranscriptEnvelope(text, buildCliMessageMeta(meta));
 }

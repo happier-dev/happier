@@ -40,8 +40,8 @@ import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import type { useDiscussionParticipantManagement } from './useDiscussionParticipantManagement';
 import { ShareRowAction } from '@happier-dev/plugin-ui/components';
 import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
-import { SelectionList, type SelectionListOption, type SelectionListSectionDescriptor } from '@/components/ui/selectionList';
-import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import { renderSelectionListAccessory, SelectionList, type SelectionListOption, type SelectionListSectionDescriptor } from '@/components/ui/selectionList';
+import type { AuthoredExecutableParticipantSelectionV1, ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { ContextualStartComposerBody, useContextualStartComposer, useContextualStartParticipantSource,
   type ContextualStartAdmissibleSet } from '@/components/sessions/authoring/ContextualStartComposer';
 import { isDiscussionParticipantMuted, setDiscussionParticipantMuted } from './discussionParticipantMute';
@@ -63,9 +63,10 @@ const NO_MACHINES: readonly never[] = [];
 const NO_SECTIONS: readonly SelectionListSectionDescriptor[] = Object.freeze([]);
 const NO_AGENT_SELECTIONS: readonly ExecutableParticipantSelectionV1[] = Object.freeze([]);
 const noAgentChange = () => undefined;
-/** The Agents tab adds Sessions, Bots and new agents; people join through the participants sheet. */
+const AGENTS_TAB_START_AS = { kinds: ['role', 'preset'] } as const;
+/** The Agents tab adds Sessions, Bots and new agents, saved Roles and Presets included; people join through the participants sheet. */
 const AGENTS_TAB_ADMISSIBLE = {
-  who: ['newAgent', 'session', 'bot'], machine: 'fixed', folder: 'fixed',
+  who: ['role', 'preset', 'newAgent', 'session', 'bot'], machine: 'fixed', folder: 'fixed',
 } as const satisfies ContextualStartAdmissibleSet;
 
 export function resolveDiscussionOwnerTransferAvatar(
@@ -103,6 +104,7 @@ const styles = StyleSheet.create((theme) => ({
   panelBody: { flex: 1, minHeight: 0, minWidth: 0 },
   agentsContent: { paddingBottom: theme.space.s12 },
   agentsPicker: { paddingHorizontal: theme.space.s12, paddingTop: theme.space.s12 },
+  agentsLeadNote: { alignItems: 'flex-start', paddingHorizontal: theme.space.s12, paddingTop: theme.space.s8 },
   resolutionBody: {
     ...Typography.variant('body'),
     color: theme.colors.text.secondary,
@@ -468,7 +470,7 @@ export const DiscussionParticipantsPopover = React.memo(
                       }}
                     />
                   ) : props.roster ? (
-                    <DiscussionRoster
+                    <DiscussionRosterWithAgents
                       scope={props.scope}
                       {...(props.accountLifetime ? { accountLifetime: props.accountLifetime } : {})}
                       discussionId={props.discussionId}
@@ -666,7 +668,7 @@ function useDiscussionRosterAgentSections(
           : getMachineSentenceName(machineById?.get(machineId) ?? { id: machineId, absence: 'unlisted' });
         // A model left at its agent's own settings is named by its agent (lab T2-S names the model).
         const namedModel = view !== null && view.display.modelLabel !== t('agentInput.model.useCliSettings');
-        const name = namedModel ? view?.display.modelLabel : view?.display.agentLabel;
+        const name = view?.display.name ?? (namedModel ? view?.display.modelLabel : view?.display.agentLabel);
         const birth = sessionId ? 'started' : view?.birth.kind ?? 'unknown';
         const state =
           birth === 'started'
@@ -690,7 +692,7 @@ function useDiscussionRosterAgentSections(
           label: privateSession ? t('session.collaboration.discussion.participants.session')
             : name ?? agentTitles[index] ?? t('session.collaboration.discussion.participants.model'),
           subtitle: [privateSession ? t('session.collaboration.discussion.participants.session')
-            : namedModel ? view?.display.agentLabel : t('session.collaboration.discussion.participants.model'), privateSession ? null : state, manager ? null : policy]
+            : view?.display.name || namedModel ? view?.display.agentLabel : t('session.collaboration.discussion.participants.model'), privateSession ? null : state, manager ? null : policy]
             .filter(Boolean).join(' · '),
           loading: birth === 'starting',
           icon: () => <ParticipantAgentMark
@@ -781,29 +783,32 @@ function useDiscussionRosterAgentSections(
   return afterAccess;
 }
 
+type DiscussionRosterProps = Readonly<{
+  scope: ServerAccountScope;
+  accountLifetime?: ServerAccountScopeLifetime;
+  discussionId: string;
+  discussionTitle: string;
+  viewerAccountId: string;
+  roster: DiscussionParticipantRoster;
+  presentAccountIds: ReadonlySet<string>;
+  management: DiscussionParticipantManagement | null;
+  onChanged?: () => void;
+  onRequestClose: () => void;
+  /** A pane's measured height for the roster's own scroll. */
+  maxHeight?: number;
+}>;
+
+/** The header's open roster includes the agents alongside people and access. */
+function DiscussionRosterWithAgents(props: DiscussionRosterProps & Readonly<{ serverId: string; canManage: boolean }>) {
+  const afterAccess = useDiscussionRosterAgentSections(props);
+  return <DiscussionRoster {...props} management={props.canManage ? props.management : null} afterAccess={afterAccess} />;
+}
+
 function DiscussionRoster(
-  props: Readonly<{
-    scope: ServerAccountScope;
-    accountLifetime?: ServerAccountScopeLifetime;
-    discussionId: string;
-    discussionTitle: string;
-    serverId: string;
-    viewerAccountId: string;
-    roster: DiscussionParticipantRoster;
-    presentAccountIds: ReadonlySet<string>;
-    management: DiscussionParticipantManagement | null;
-    canManage: boolean;
-    onChanged?: () => void;
-    onRequestClose: () => void;
-    /** False where the Agents tab lists the agents instead. */
-    agents?: boolean;
-    /** A pane's measured height for the roster's own scroll. */
-    maxHeight?: number;
-  }>,
+  props: DiscussionRosterProps & Readonly<{ afterAccess?: readonly SelectionListSectionDescriptor[] }>,
 ) {
   const { roster } = props;
   const facts = summarizeDiscussionRoster(roster);
-  const manager = props.canManage ? props.management : null;
   const principalTags = React.useCallback(
     (principal: SharePrincipalPresentation) =>
       principal.ref.kind === 'account' &&
@@ -813,9 +818,6 @@ function DiscussionRoster(
         : [],
     [props.presentAccountIds, props.viewerAccountId],
   );
-  const agentSections = useDiscussionRosterAgentSections(props);
-  // The Discussion page's rail lists agents in their own tab; the header's sheet keeps them here.
-  const afterAccess = props.agents === false ? NO_SECTIONS : agentSections;
   return (
     <DiscussionParticipantsSheet
       scope={props.scope}
@@ -823,9 +825,8 @@ function DiscussionRoster(
       discussionId={props.discussionId}
       discussionTitle={props.discussionTitle}
       roster={roster}
-      // Without agents the sheet invites people only; the Agents tab invites agents.
-      management={props.agents === false ? null : manager}
-      afterAccess={afterAccess}
+      management={props.management}
+      afterAccess={props.afterAccess ?? NO_SECTIONS}
       principalTags={principalTags}
       notes={[facts.inherited
         ? t('session.collaboration.discussion.participants.inheritedNote')
@@ -1069,7 +1070,6 @@ export function DiscussionParticipantsPanel(
     accountLifetime?: ServerAccountScopeLifetime;
     discussionId: string;
     discussionTitle: string;
-    serverId: string;
     viewerAccountId: string;
     roster: DiscussionParticipantRoster | null;
     onChanged?: () => void;
@@ -1078,7 +1078,6 @@ export function DiscussionParticipantsPanel(
     resolveAccountLabel: (accountId: string) => string | null;
     onLeave?: () => void;
     management?: DiscussionParticipantManagement | null;
-    canManage?: boolean;
     onLeft?: () => void;
   }>,
 ) {
@@ -1108,15 +1107,13 @@ export function DiscussionParticipantsPanel(
             {...(props.accountLifetime ? { accountLifetime: props.accountLifetime } : {})}
             discussionId={props.discussionId}
             discussionTitle={props.discussionTitle}
-            serverId={props.serverId}
             viewerAccountId={props.viewerAccountId}
             roster={props.roster}
             presentAccountIds={props.presentAccountIds}
-            management={management}
-            canManage={props.canManage === true && management !== null}
+            // This sheet invites people. The Agents tab owns agent invitations.
+            management={null}
             {...(props.onChanged ? { onChanged: props.onChanged } : {})}
             onRequestClose={() => undefined}
-            agents={false}
             {...(bodyHeight === null ? {} : { maxHeight: bodyHeight })}
           />
         ) : (
@@ -1176,20 +1173,25 @@ function DiscussionAgentsList(
   const manager = props.canManage ? props.management : null;
   const current = useDiscussionRosterAgentSections(props);
   const inviteExecutable = manager?.inviteExecutable;
-  const onChoose = React.useCallback((selection: ExecutableParticipantSelectionV1) => {
+  const onChoose = React.useCallback((selection: AuthoredExecutableParticipantSelectionV1) => {
     void inviteExecutable?.(selection);
   }, [inviteExecutable]);
   // Who answers here is the roster; who can be added is chosen in the one shared Who picker under it.
   const source = useContextualStartParticipantSource({ accountLifetime: props.accountLifetime, enabled: manager !== null,
     roster: props.roster, busy: manager?.operation.kind === 'working',
-    sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'), onChoose,
+    sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'), onChoose, startAs: AGENTS_TAB_START_AS,
     selected: NO_AGENT_SELECTIONS, onReplace: noAgentChange, question: '', onQuestionChange: noAgentChange,
     showWhere: false, onProject: noAgentChange });
   const picker = useContextualStartComposer({ ...source, question: undefined }, AGENTS_TAB_ADMISSIBLE);
-  const rootStep = React.useMemo(() => ({ id: 'root', sections: current }), [current]);
+  // The tab's own title already says Agents: its roster group goes untitled here, as one list under it, and the
+  // note the roster gives that group's heading (where the heading has room for it) leads the list instead.
+  const agentsSection = current.find(section => section.kind === 'static' && section.id === 'agents');
+  const rootStep = React.useMemo(() => ({ id: 'root', sections: current.map(section => section.kind === 'static' && section.id === 'agents'
+    ? { ...section, title: undefined, rightAccessory: undefined, count: undefined } : section) }), [current]);
   return (
     <View testID="discussion-agents-tab" style={styles.panel}>
       <ScrollView style={styles.panelBody} contentContainerStyle={styles.agentsContent} keyboardShouldPersistTaps="handled">
+        {agentsSection?.rightAccessory ? <View style={styles.agentsLeadNote}>{renderSelectionListAccessory(agentsSection.rightAccessory)}</View> : null}
         <SelectionList
           testID="discussion-agents-list"
           rootStep={rootStep}

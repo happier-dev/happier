@@ -98,37 +98,68 @@ beforeEach(async () => {
 });
 afterEach(async () => { account?.dispose(); machineRpc.mockReset(); clearBrowserRuntimeControlRegistryForTests(); await homes.reset(); });
 
-it('opens a page from the normal Session workspace front door on its Machine', async () => {
+it.each(['sessionDetails', 'workspaceDetails'] as const)('opens a managed page from the %s front door on its Machine', async scope => {
     await homes.setActionPolicy(account.serverId, ['browser.workspace.open', 'browser.view.open'], 'ui', 'allowed');
     const features = createRootLayoutFeaturesResponse({ features: { browser: { enabled: true,
         internal: { enabled: true }, viewTargets: { enabled: true }, sidecar: { enabled: true } } } });
     homes.answer(account.serverId, '/v1/features', { body: features });
     homes.answer(account.serverId, '/v1/features/authenticated', { body: features });
     primeServerFeaturesSnapshot({ serverId: account.serverId, snapshot: { status: 'ready', features } });
-    const target = { ...external, url: 'https://example.com/docs' };
-    const facts = { scope: 'sessionDetails' as const, platform: 'web' as const, browserFeatureDecision,
-        localServiceAddressScope: { machineId: service.machineId, sessionId: service.sessionId } };
+    const target = scope === 'sessionDetails' ? { ...external, url: 'https://example.com/docs' } : external;
+    const sessionId = scope === 'sessionDetails' ? service.sessionId : undefined;
+    const facts = { scope, platform: 'web' as const, browserFeatureDecision, localServiceTargets: [],
+        localServiceAddressScope: { machineId: service.machineId, ...(sessionId ? { sessionId } : {}) } };
     const resolved = resolveBrowserViewTargetOpen(facts, target);
-    const daemonView = { browserSessionId: service.sessionId, viewId: resolved.viewId, sourceId: 'browser_capture',
-        target, platform: 'web', adapterKind: 'chromiumSidecar', events: [], captureSource: {
-            v: 1, sourceKind: 'browser', sourceId: 'browser_capture', supportedCodecs: ['image.mjpeg'],
-            inputMode: 'shared', health: { status: 'available' },
-        } };
-    machineRpc.mockResolvedValue({ protocolVersion: 1, views: [daemonView] });
+    const dispatches: unknown[] = [];
+    machineRpc.mockImplementation(async ({ payload }) => {
+        const dispatch = dispatches.at(-1);
+        expect(dispatch).toMatchObject({ browserSessionId: payload.browserSessionId, viewId: resolved.viewId });
+        return { protocolVersion: 1, views: [{ browserSessionId: payload.browserSessionId,
+            viewId: resolved.viewId, sourceId: 'browser_capture', target, platform: 'web', adapterKind: 'chromiumSidecar',
+            events: [], captureSource: { v: 1, sourceKind: 'browser', sourceId: 'browser_capture',
+                supportedCodecs: ['image.mjpeg'], inputMode: 'shared', health: { status: 'available' } },
+        }] };
+    });
     await answerExternalActionAccountForHome(homes, account.serverId, { machineId: service.machineId,
         actionId: 'browser.view.open', tokenEpoch: 0, requesterInvocation: 'none',
-        execute: input => ({ v: 1, commandId: (input as { commandId: string }).commandId,
-            status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] }) });
+        execute: input => {
+            dispatches.push(input);
+            return { v: 1, commandId: (input as { commandId: string }).commandId,
+                status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] };
+        } });
     const openDetailsTab = vi.fn();
     const executor = createDefaultActionExecutor();
-    const open = createOpenBrowserTargetInWorkspace({ ...facts, scopeId: 'normal-session', accountLifetime: lifetime,
+    const open = createOpenBrowserTargetInWorkspace({ ...facts, scopeId: 'exact-workspace', accountLifetime: lifetime,
         openDetailsTab, actionExecute: (id, input, context) => executor.execute(id, input, context) });
     const dispose = registerBrowserRuntimeWorkspaceOpeningAdapter(open.runtimeAdapter);
     try {
-        const result = await open(target);
+        const result = await open(target, { engineOverride: 'managed' });
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { outcome: 'workspaceTab' } });
-        expect(openDetailsTab.mock.calls[0]?.[0]).toMatchObject({ resource: { target: { kind: 'streamedBrowser' } } });
+        const browserSessionId = sessionId ?? resolved.browserSessionId;
+        expect(dispatches).toEqual([expect.objectContaining({ browserSessionId, engineOverride: 'managed', target })]);
+        expect(machineRpc).toHaveBeenCalledOnce();
+        expect(openDetailsTab.mock.calls[0]?.[0]).toMatchObject({ resource: { browserSessionId,
+            target: { kind: 'streamedBrowser' } } });
     } finally { dispose(); }
+});
+
+it.each(['serverId', 'runtimeAccountId'] as const)('refuses a sessionless workspace open from another %s before Machine dispatch', async key => {
+    const executeOnMachine = vi.fn<RuntimeActionExecute>();
+    const openDetailsTab = vi.fn();
+    const fixture = createBrowserWorkspaceOpeningFixture({ scope: 'workspaceDetails', platform: 'web', openDetailsTab,
+        accountLifetime: lifetime, localServiceTargets: [], localServiceAddressScope: { machineId: service.machineId } }, {
+        runtimeActionExecute: createBrowserRuntimeActionExecutor({ executeOnMachine }),
+    });
+    try {
+        const result = await fixture.executor.execute('browser.workspace.open', { scopeId: 'workspace_1', commandId: 'wrong-scope',
+            target: external, engineOverride: 'managed' }, { ...actionContext(), surface: 'ui', defaultSessionId: undefined,
+            [key]: 'other-scope' });
+        expect(result).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled',
+            error: 'runtime_action_disabled:browser:browser_view_unavailable' });
+        expect(executeOnMachine).not.toHaveBeenCalled();
+        expect(machineRpc).not.toHaveBeenCalled();
+        expect(openDetailsTab).not.toHaveBeenCalled();
+    } finally { fixture.dispose(); }
 });
 
 it('opens an unregistered Project Service identically from Services Open and a workspace address', async () => {

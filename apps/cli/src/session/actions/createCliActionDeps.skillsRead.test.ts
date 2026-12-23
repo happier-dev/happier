@@ -13,11 +13,9 @@ import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@
 import { createServer } from 'node:http';
 import { writeDaemonState } from '@/persistence';
 import { RecordSkillUseInputSchema, RecordSkillUseResultSchema } from '@/prompts/skills/store/controlRoutes';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
-import type { z } from 'zod/mini';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
+import { Client } from "@modelcontextprotocol/client";
 import { createHappierToolInventory } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { prepareHappierMcpToolInventory, registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
@@ -180,7 +178,7 @@ describe('CLI skills.read real dependencies', () => {
     const bridge = createActionToolExecutorBridge({ executor, surface: 'agent', actionsSettings, actionToolNameToId: toolInventory.actionToolNameToId });
     const mcpServer = new McpServer({ name: 'skill-read-contract', version: '1' });
     registerHappierMcpBuiltInTools({ registerTool: (name, meta, handler) => {
-      mcpServer.registerTool(name, meta as { inputSchema: z.ZodMiniType }, async (args, extra) => CallToolResultSchema.parse(await handler(args, extra)));
+      mcpServer.registerTool(name, meta, async (args, ctx) => CallToolResultSchema.parse(await handler(args, ctx)));
     } }, { sessionId: runId, surface: 'agent', actionsSettings, toolInventory,
       deps: { ...bridge, resolveActionOptions: args => bridge.resolveActionOptions(args, runId),
         changeTitle: async () => ({ success: true }) } });

@@ -1,16 +1,13 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { access, chmod, mkdir, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { access, chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, win32 } from 'node:path';
 import { promisify } from 'node:util';
 import {
   resolveInstalledFirstPartyComponentPaths,
   resolveManagedCliReleaseChannelSync,
 } from '@happier-dev/cli-common/firstPartyRuntime';
-
-import { projectPath } from '@/projectPath';
-import { extensionIdFromPublicKey } from '../extensions/crx';
 
 const execFileAsync = promisify(execFile);
 
@@ -111,51 +108,12 @@ export function resolveDefaultNativeHostExecutablePath(options?: Readonly<{
 
 export function resolveDefaultNativeHostExtensionIds(options?: Readonly<{
   processEnv?: NodeJS.ProcessEnv;
-  extensionDir?: string;
+  browsers?: readonly SupportedNativeHostBrowser[];
 }>): readonly string[] {
   const processEnv = options?.processEnv ?? process.env;
-  const ids: string[] = [];
-  const envRaw = processEnv.HAPPIER_BROWSER_EXTENSION_IDS?.trim();
-  if (envRaw) {
-    for (const part of envRaw.split(',')) {
-      const trimmed = part.trim();
-      if (trimmed) ids.push(trimmed);
-    }
-  }
-
-  const extensionDir = options?.extensionDir ?? resolve(projectPath(), '..', 'browser-extension');
-  const chromiumManifestPath = join(extensionDir, 'manifest.json');
-  if (existsSync(chromiumManifestPath)) {
-    try {
-      const manifest = JSON.parse(readFileSync(chromiumManifestPath, 'utf8')) as { key?: unknown };
-      if (typeof manifest.key === 'string' && manifest.key.trim().length > 0) {
-        ids.push(extensionIdFromPublicKey(Buffer.from(manifest.key.trim(), 'base64')));
-      } else {
-        ids.push(extensionIdFromPublicKey(Buffer.from(resolve(extensionDir), 'utf8')));
-      }
-    } catch {
-      // Ignore unreadable companion manifest; explicit IDs or fail-closed validation still applies.
-    }
-  }
-
-  let firefoxId = DEFAULT_FIREFOX_EXTENSION_ID;
-  const firefoxManifestPath = join(extensionDir, 'manifest.firefox.json');
-  if (existsSync(firefoxManifestPath)) {
-    try {
-      const manifest = JSON.parse(readFileSync(firefoxManifestPath, 'utf8')) as {
-        browser_specific_settings?: { gecko?: { id?: unknown } };
-      };
-      const geckoId = manifest.browser_specific_settings?.gecko?.id;
-      if (typeof geckoId === 'string' && geckoId.trim().length > 0) {
-        firefoxId = geckoId.trim();
-      }
-    } catch {
-      // Fall back to DEFAULT_FIREFOX_EXTENSION_ID.
-    }
-  }
-  ids.push(firefoxId);
-
-  return [...new Set(ids)];
+  const configured = processEnv.HAPPIER_BROWSER_EXTENSION_IDS ?? '';
+  const includeFirefox = options?.browsers?.includes('firefox') === true;
+  return [...new Set(configured.split(',').map(id => id.trim()).filter(id => id && (includeFirefox || !isFirefoxAddonId(id))))];
 }
 
 const DARWIN_BROWSER_DIRS: Record<SupportedChromiumBrowser, string> = {
@@ -358,6 +316,41 @@ async function writeWindowsRegistryKeyDefault(registryKey: string, manifestPath:
   await execFileAsync('reg.exe', ['add', registryKey, '/ve', '/t', 'REG_SZ', '/d', manifestPath, '/f']);
 }
 
+async function readWindowsRegistryKeyDefault(registryKey: string): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync('reg.exe', ['query', registryKey, '/ve']);
+    return /^\s*[^\r\n]+?\s+REG_SZ\s+([^\r\n]+)$/m.exec(stdout)?.[1]?.trim() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+type ReadWindowsRegistryKey = (registryKey: string) => Promise<string | null>;
+
+async function hasExistingChromiumRegistration(
+  target: NativeHostManifestTarget,
+  wrapperPath: string,
+  readRegistry: ReadWindowsRegistryKey | undefined,
+): Promise<boolean> {
+  if (target.registryKey) {
+    const registeredPath = await readRegistry?.(target.registryKey);
+    if (!registeredPath || win32.normalize(registeredPath).toLowerCase() !== win32.normalize(target.manifestPath).toLowerCase()) return false;
+  }
+
+  try {
+    const manifest: unknown = JSON.parse(await readFile(target.manifestPath, 'utf8'));
+    return typeof manifest === 'object' && manifest !== null
+      && 'name' in manifest && manifest.name === HAPPIER_NATIVE_HOST_NAME
+      && 'type' in manifest && manifest.type === 'stdio'
+      && 'path' in manifest && manifest.path === wrapperPath
+      && 'allowed_origins' in manifest && Array.isArray(manifest.allowed_origins)
+      && manifest.allowed_origins.length > 0
+      && manifest.allowed_origins.every(origin => typeof origin === 'string' && /^chrome-extension:\/\/[a-p]{32}\/$/.test(origin));
+  } catch {
+    return false;
+  }
+}
+
 async function deleteWindowsRegistryKeyDefault(registryKey: string): Promise<void> {
   try {
     await execFileAsync('reg.exe', ['delete', registryKey, '/f']);
@@ -374,6 +367,7 @@ export async function installNativeHostManifests(input: Readonly<{
   localAppDataDir?: string;
   browsers?: readonly SupportedNativeHostBrowser[];
   onlyExistingBrowserDirs?: boolean;
+  readWindowsRegistryKey?: ReadWindowsRegistryKey;
   writeWindowsRegistryKey?: (registryKey: string, manifestPath: string) => Promise<void> | void;
 }>): Promise<Readonly<{ written: readonly NativeHostManifestTarget[]; wrapperPath: string }>> {
   const platform: NativeHostPlatform =
@@ -401,14 +395,25 @@ export async function installNativeHostManifests(input: Readonly<{
     platform,
     homeDir: input.homeDir,
     localAppDataDir: input.localAppDataDir,
-    browsers: input.browsers,
+    browsers: input.browsers ?? (input.extensionIds.length > 0 && input.extensionIds.every(id => isFirefoxAddonId(id.trim()))
+      ? SUPPORTED_FIREFOX_BROWSERS : undefined),
   });
 
   const hasChromiumTarget = targets.some((target) => target.browser !== 'firefox');
   const hasFirefoxTarget = targets.some((target) => target.browser === 'firefox');
 
-  const chromiumExtensionIds = input.extensionIds.filter((id) => !isFirefoxAddonId(id.trim()));
-  const chromiumPayload = hasChromiumTarget
+  const chromiumExtensionIds = input.extensionIds.map(id => id.trim()).filter(id => id && !isFirefoxAddonId(id));
+  const repairExistingChromium = hasChromiumTarget && chromiumExtensionIds.length === 0;
+  if (repairExistingChromium) {
+    const chromiumTargets = targets.filter(target => target.browser !== 'firefox');
+    const readRegistry = input.readWindowsRegistryKey ?? (process.platform === 'win32' ? readWindowsRegistryKeyDefault : undefined);
+    const registered = await Promise.all(chromiumTargets.map(target => hasExistingChromiumRegistration(target, wrapperPath, readRegistry)));
+    if (input.browsers ? !registered.every(Boolean) : !registered.some(Boolean)) {
+      throw new Error('Chromium extension ID is missing. Copy the Happier extension ID from your browser’s extensions page and run happier browser bridge install --extension-ids <extension-id> on this Machine.');
+    }
+  }
+
+  const chromiumPayload = hasChromiumTarget && !repairExistingChromium
     ? buildNativeHostManifestPayload({
         hostExecutablePath: wrapperPath,
         extensionIds: chromiumExtensionIds,
@@ -444,7 +449,8 @@ export async function installNativeHostManifests(input: Readonly<{
   const eligibleFlags = input.onlyExistingBrowserDirs
     ? await Promise.all(targets.map((target) => pathExists(dirname(dirname(target.manifestPath)))))
     : targets.map(() => true);
-  const eligibleTargets = targets.filter((_, index) => eligibleFlags[index]);
+  // Repair the launcher only when reusing local registration. Each browser retains its own allowlist.
+  const eligibleTargets = targets.filter((target, index) => eligibleFlags[index] && (target.browser === 'firefox' || !repairExistingChromium));
 
   for (const target of eligibleTargets) {
     if (target.registryKey && !writeRegistry) {

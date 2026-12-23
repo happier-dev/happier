@@ -1311,7 +1311,7 @@ export async function getPluginCollectionInTx(tx: Tx, input: Readonly<{
         const keys = row && current.account.encryptionMode === 'e2ee'
             ? await readCollectionRecipientKeysInTx(tx, { ownerAccountId: input.accountId, actorAccountId: input.accountId,
                 pluginId: input.request.pluginId, collectionId: input.request.collectionId, rowIds: [row.rowId],
-                recipient: current.account.recipient })
+                recipient: current.account.recipient, recipientEnvelopeUse: 'ordinary_read' })
             : undefined;
         return {
             // Rows were admitted at the persisted-row boundary. Only the
@@ -1355,7 +1355,7 @@ export async function queryPluginCollection(input: Readonly<{
         const keys = current.account.encryptionMode === 'e2ee'
             ? await readCollectionRecipientKeysInTx(tx, { ownerAccountId: input.accountId, actorAccountId: input.accountId,
                 pluginId: input.request.pluginId, collectionId: input.request.collectionId, rowIds: page.pageEntries.map(entry => entry.rowId),
-                recipient: current.account.recipient })
+                recipient: current.account.recipient, recipientEnvelopeUse: 'ordinary_read' })
             : undefined;
         const resultRows = page.pageEntries.map((entry) => {
             const row = page.rowsById.get(entry.rowId);
@@ -1456,7 +1456,7 @@ export async function queryPluginCollectionUiQuery(input: Readonly<{
         const keys = hasPrivateProjectedFields && current.account.encryptionMode === 'e2ee'
             ? await readCollectionRecipientKeysInTx(tx, { ownerAccountId: input.accountId, actorAccountId: input.accountId,
                 pluginId: input.request.pluginId, collectionId: input.request.collectionId, rowIds: page.pageEntries.map(entry => entry.rowId),
-                recipient: current.account.recipient })
+                recipient: current.account.recipient, recipientEnvelopeUse: 'ordinary_read' })
             : undefined;
         const resultRows = page.pageEntries.map((entry) => {
             const row = page.rowsById.get(entry.rowId);

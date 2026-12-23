@@ -3,15 +3,17 @@ export { ARTIFACT_ACCESS_ACTION_IDS_V1, ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1,
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ArtifactCoarseKindV1Schema } from './artifactKindV1.js';
+import { ArtifactOwnerV1Schema } from './artifactOwnerV1.js';
+import type { ArtifactOwnerV1 } from './artifactOwnerV1.js';
 import { BotTemplateVersionV1Schema } from '../bots/templates/templateVersionV1.js';
 import { ProjectSourcePublicationPatchV1Schema } from '../projects/sources/projectSourceV1.js';
 
 import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
 import { ResourceAccessLevelV1Schema, ResourceCallerAccessV1Schema, ResourceContributedAccessLevelV1Schema, ResourceAccessGrantRowV1Schema,
-  ResourceRecipientKeyEnvelopeInputV1Schema, ResourceRecipientCensusRowV1Schema,
+  ResourceRecipientKeyEnvelopeInputV1Schema, ResourceRecipientCensusWithProvenanceRowV1Schema,
   ResourceRecipientKeyEnvelopeCommitResponseV1Schema, ResourceRecipientKeyEnvelopeCommitInputV1Schema,
-  ResourceAccessRecipientCensusV1Schema, resourceRecipientAccountIdsAreUnique, ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
+  ResourceAccessRecipientCensusWithProvenanceV1Schema, resourceRecipientAccountIdsAreUnique, ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
 import {
   SessionDataKeyEnvelopeBytesV1Schema,
 } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
@@ -22,6 +24,20 @@ export const ArtifactAccessLevelV1Schema = ResourceAccessLevelV1Schema;
 export type ArtifactAccessLevelV1 = z.infer<typeof ArtifactAccessLevelV1Schema>;
 export const ArtifactCallerAccessV1Schema = ResourceCallerAccessV1Schema;
 export type ArtifactCallerAccessV1 = z.infer<typeof ArtifactCallerAccessV1Schema>;
+
+/** A sealed Team's private revision metadata uses the managing audience. */
+export function canWriteArtifactRevisionProvenanceV1(input: Readonly<{
+  owner?: ArtifactOwnerV1;
+  mode?: 'plain' | 'e2ee';
+  canManageGrants?: boolean;
+}>): boolean {
+  return input.mode !== 'e2ee' || input.owner?.kind !== 'team' || input.canManageGrants === true;
+}
+
+/** Who may delete an item: its owner Account, or for a Team's item whoever Home says may. Home decides again on the delete. */
+export function canDeleteArtifactV1(input: Readonly<{ owner?: ArtifactOwnerV1; access?: ArtifactCallerAccessV1; canDelete?: boolean }>): boolean {
+  return input.owner?.kind === 'team' ? input.canDelete === true : input.access === 'owner';
+}
 
 /** Authorized inventory metadata survives unavailable encryption material. */
 export const ArtifactLockedAvailabilityV1Schema = z.strictObject({ kind: z.literal('locked'),
@@ -58,6 +74,8 @@ export const ArtifactTemplateAcceptedVersionSummaryV1Schema = lazyZodSchema(() =
   reportedAt: z.number().check(z.int(), z.nonnegative()),
 }));
 export const ArtifactAccessGrantRowV1Schema = lazyZodSchema(() => z.extend(ResourceAccessGrantRowV1Schema, {
+  /** Team grants can retain access after their author Account is erased. */
+  createdByAccountId: z.nullable(ResourceAccessGrantRowV1Schema.shape.createdByAccountId),
   /** Set once by Team policy at Review creation; clients cannot set this operand. */
   requiredByTeamPolicy: z.optional(z.boolean()),
   /** Owner-only direct Account reports; absent on other kinds or self-only recipient projections. */
@@ -67,8 +85,12 @@ export type ArtifactAccessGrantRowV1 = z.infer<typeof ArtifactAccessGrantRowV1Sc
 
 const ArtifactAccessGrantsSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
   artifactId: z.string().check(z.minLength(1)),
-  ownerAccountId: z.string().check(z.minLength(1)),
+  /** Older personal projections carry this convenience field; Team ownership uses `owner`. */
+  ownerAccountId: z.optional(z.string().check(z.minLength(1))),
+  owner: z.optional(ArtifactOwnerV1Schema),
   access: ArtifactCallerAccessV1Schema,
+  canManageGrants: z.optional(z.boolean()),
+  canDelete: z.optional(z.boolean()),
   grants: z.array(ArtifactAccessGrantRowV1Schema),
 }));
 export const ArtifactAccessGrantsListResponseV1Schema = lazyZodSchema(() => z.extend(ArtifactAccessGrantsSnapshotV1Schema, {
@@ -114,13 +136,27 @@ export const ArtifactRecipientKeyEnvelopesV1Schema = lazyZodSchema(() => z.array
 export const ArtifactAccessGrantSetStorageInputV1Schema = ArtifactAccessGrantSetInputV1Schema;
 export type ArtifactAccessGrantSetStorageInputV1 = z.infer<typeof ArtifactAccessGrantSetStorageInputV1Schema>;
 
-export const ArtifactAccessRecipientCensusResponseV1Schema = lazyZodSchema(() => z.extend(ResourceAccessRecipientCensusV1Schema, {
+const ArtifactRecipientCensusRowsV1Schema = lazyZodSchema(() => z.array(z.extend(ResourceRecipientCensusWithProvenanceRowV1Schema, {
+  /** Team content readers can receive the document key without private provenance custody. */
+  canReadProvenance: z.optional(z.boolean()),
+})));
+
+export const TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1 = '/v1/artifacts/access/create-recipients';
+export const TeamArtifactCreateRecipientsQueryV1Schema = z.strictObject({ teamId: z.string().check(z.minLength(1)) });
+export const TeamArtifactCreateRecipientsResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  ...TeamArtifactCreateRecipientsQueryV1Schema.shape, recipients: ArtifactRecipientCensusRowsV1Schema,
+}));
+export type TeamArtifactCreateRecipientsResponseV1 = z.infer<typeof TeamArtifactCreateRecipientsResponseV1Schema>;
+
+export const ArtifactAccessRecipientCensusResponseV1Schema = lazyZodSchema(() => z.extend(ResourceAccessRecipientCensusWithProvenanceV1Schema, {
   artifactId: z.string().check(z.minLength(1)),
-  provenanceDataEncryptionKey: z.optional(z.nullable(SessionDataKeyEnvelopeBytesV1Schema)),
-  callerProvenanceDataEncryptionKey: z.optional(z.nullable(SessionDataKeyEnvelopeBytesV1Schema)),
-  recipients: z.array(z.extend(ResourceRecipientCensusRowV1Schema, {
-    encryptedProvenanceDataKey: z.optional(z.nullable(SessionDataKeyEnvelopeBytesV1Schema)),
-  })),
+  /** Team-owned rows have no Account lifetime owner. */
+  ownerAccountId: z.nullable(z.string().check(z.minLength(1))),
+  /** Absent only on a trusted released personal census projection. */
+  owner: z.optional(ArtifactOwnerV1Schema),
+  canManageGrants: z.optional(z.boolean()),
+  canDelete: z.optional(z.boolean()),
+  recipients: ArtifactRecipientCensusRowsV1Schema,
 }));
 export type ArtifactAccessRecipientCensusResponseV1 = z.infer<typeof ArtifactAccessRecipientCensusResponseV1Schema>;
 /** The owner's owed census page (`GET /v1/artifacts/access/recipients/owed`): only owned Artifacts whose census owes an envelope. */
@@ -142,6 +178,7 @@ export type ArtifactRecipientKeyEnvelopeCommitResponseV1 = z.infer<typeof Artifa
 
 export const ArtifactAccessErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'artifact_not_found', 'artifact_access_forbidden', 'artifact_kind_not_shareable',
+  'team_authentication_required', 'team_authentication_unavailable',
   'artifact_content_unavailable', 'artifact_invalid_recipient_envelope', 'artifact_data_key_changed',
   'artifact_subject_not_found', 'artifact_subject_ineligible', 'artifact_owner_grant_invalid',
   'data_key_not_required', 'recipient_key_unavailable',
@@ -158,7 +195,13 @@ export const ArtifactPlainRecipientReadRefusalV1Schema = lazyZodSchema(() => z.s
 /** Exact authenticated HTTP read, shared by single and selected batch reads. Closed V1 objects;
  * header/body/provenance strings remain opaque content owned by their existing codecs. */
 export const ArtifactHttpReadV1Schema = lazyZodSchema(() => z.strictObject({
-  id: z.string().check(z.minLength(1)), ownerAccountId: z.string().check(z.minLength(1)), access: ArtifactCallerAccessV1Schema,
+  id: z.string().check(z.minLength(1)),
+  /** Present on trusted released personal rows only; never use it as owner authority. */
+  ownerAccountId: z.optional(z.string().check(z.minLength(1))),
+  owner: z.optional(ArtifactOwnerV1Schema),
+  access: ArtifactCallerAccessV1Schema,
+  canManageGrants: z.optional(z.boolean()),
+  canDelete: z.optional(z.boolean()),
   ownerDisplayName: z.optional(z.nullable(z.string())),
   encryptionMode: AccountEncryptionModeSchema,
   kind: z.optional(z.nullable(ArtifactCoarseKindV1Schema)),
@@ -173,6 +216,8 @@ export const ArtifactHttpReadV1Schema = lazyZodSchema(() => z.strictObject({
 export type ArtifactHttpReadV1 = z.infer<typeof ArtifactHttpReadV1Schema>;
 
 export const ArtifactStoredSizeBytesV1Schema = lazyZodSchema(() => z.optional(z.number().check(z.int(), z.nonnegative())));
+/** An opted-in, readable inventory row has a binary carrier at its projected head. */
+export const ArtifactBinaryBodyPresenceV1Schema = lazyZodSchema(() => z.optional(z.literal(true)));
 
 /** No private header, body, provenance or encryption envelope is valid in this branch. */
 export const ArtifactHttpLockedListItemV1Schema = lazyZodSchema(() => z.extend(z.omit(ArtifactHttpReadV1Schema, {
@@ -186,6 +231,23 @@ export const ArtifactCreateHttpResponseV1Schema = lazyZodSchema(() => z.extend(A
   created: z.optional(z.boolean()),
 }));
 
+/** Keep the two-arm owner identity structural; JSON serialization is not an identity rule. */
+function sameArtifactOwnerV1(left: ArtifactOwnerV1, right: ArtifactOwnerV1): boolean {
+  if (left.kind === 'account') return right.kind === 'account' && left.accountId === right.accountId;
+  return right.kind === 'team' && left.teamId === right.teamId;
+}
+
+/** The additive owner arm extends, rather than replaces, the released Account-owner binding. */
+function artifactCensusOwnerMatchesV1(
+  artifact: Readonly<{ ownerAccountId?: string; owner?: ArtifactOwnerV1 }>,
+  census: Readonly<{ ownerAccountId: string | null; owner?: ArtifactOwnerV1 }>,
+): boolean {
+  if (artifact.ownerAccountId !== undefined && artifact.ownerAccountId !== census.ownerAccountId) return false;
+  if (artifact.owner?.kind === 'account' && census.ownerAccountId !== artifact.owner.accountId) return false;
+  if (artifact.owner?.kind === 'team' && census.ownerAccountId !== null) return false;
+  return artifact.owner === undefined || census.owner === undefined || sameArtifactOwnerV1(artifact.owner, census.owner);
+}
+
 /** V1 selected read: one result for every requested identity, in request order. */
 export const ArtifactReadBatchInputV1Schema = lazyZodSchema(() => z.strictObject({
   artifactIds: z.array(z.string().check(z.minLength(1))).check(z.refine(ids => new Set(ids).size === ids.length, {
@@ -198,20 +260,32 @@ export const ArtifactReadHeadersBatchInputV1Schema = lazyZodSchema(() => z.stric
   projection: z.literal('headers'),
 }));
 export const ArtifactHttpHeaderReadV1Schema = lazyZodSchema(() => z.omit(ArtifactHttpReadV1Schema, { body: true }));
+/** An admitted selected header can remain inventory-visible while its private content is unavailable. */
+export const ArtifactHttpSelectedHeaderV1Schema = lazyZodSchema(() => z.union([
+  ArtifactHttpHeaderReadV1Schema,
+  ArtifactHttpLockedListItemV1Schema,
+]));
 const ArtifactReadBatchRefusalV1Schema = lazyZodSchema(() => z.strictObject({
   artifactId: z.string().check(z.minLength(1)), ok: z.literal(false), error: ArtifactAccessErrorCodeV1Schema,
   status: z.union([z.literal(400), z.literal(403), z.literal(404), z.literal(409), z.literal(500)]),
   retryable: z.boolean(),
 }));
+/** Sharing and write-exposure facts from the same snapshot as the exact read. */
+export const ArtifactReadAudienceV1Schema = lazyZodSchema(() => z.strictObject({
+  shared: z.boolean(), othersCanWrite: z.boolean(),
+}));
+export type ArtifactReadAudienceV1 = z.infer<typeof ArtifactReadAudienceV1Schema>;
+
 export const ArtifactReadBatchResponseV1Schema = lazyZodSchema(() => z.strictObject({
   items: z.array(z.discriminatedUnion('ok', [
     z.strictObject({ artifactId: z.string().check(z.minLength(1)), ok: z.literal(true), artifact: ArtifactHttpReadV1Schema,
-      recipientCensus: z.nullable(ArtifactAccessRecipientCensusResponseV1Schema) }),
+      recipientCensus: z.nullable(ArtifactAccessRecipientCensusResponseV1Schema), audience: z.optional(ArtifactReadAudienceV1Schema) }),
     ArtifactReadBatchRefusalV1Schema,
   ])).check(z.refine(items => items.every(item => !item.ok || (item.artifactId === item.artifact.id
-    && (item.artifact.encryptionMode === 'plain' ? item.recipientCensus === null
+    && (item.artifact.encryptionMode === 'plain' || (item.artifact.owner?.kind === 'team'
+      && item.artifact.canManageGrants !== true) ? item.recipientCensus === null
       : item.recipientCensus !== null && item.recipientCensus.artifactId === item.artifactId
-        && item.recipientCensus.ownerAccountId === item.artifact.ownerAccountId
+        && artifactCensusOwnerMatchesV1(item.artifact, item.recipientCensus)
         && item.recipientCensus.access === item.artifact.access
         && item.recipientCensus.encryptionMode === item.artifact.encryptionMode))), {
     message: 'Artifact detail and recipient census do not agree',
@@ -221,7 +295,7 @@ export type ArtifactReadBatchResponseV1 = z.infer<typeof ArtifactReadBatchRespon
 export const ArtifactReadHeadersBatchResponseV1Schema = lazyZodSchema(() => z.strictObject({
   projection: z.literal('headers'),
   items: z.array(z.discriminatedUnion('ok', [
-    z.strictObject({ artifactId: z.string().check(z.minLength(1)), ok: z.literal(true), artifact: ArtifactHttpHeaderReadV1Schema }),
+    z.strictObject({ artifactId: z.string().check(z.minLength(1)), ok: z.literal(true), artifact: ArtifactHttpSelectedHeaderV1Schema }),
     ArtifactReadBatchRefusalV1Schema,
   ])).check(z.refine(items => items.every(item => !item.ok || item.artifactId === item.artifact.id), {
     message: 'Artifact header does not match its addressed identity',

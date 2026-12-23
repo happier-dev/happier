@@ -4,10 +4,10 @@ import { isActionExecuteFailure, type ActionExecuteFailure, type ActionExecuteRe
 import {
     executeSessionSectionActionV1, type SessionSectionActionIdV1, type SessionSectionFolderV1,
 } from "@happier-dev/protocol/actions/sessionFolders";
-import { API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accountApiTokenCredentialV1";
 import {
     parseSessionOwnerMetadataEnvelopeV1, projectSessionOwnerCompatibilityViewV1,
 } from "@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1";
+import { API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accountApiTokenCredentialV1";
 import { readSessionOrganizationBatchResponseV1 } from "@happier-dev/protocol/sessions/organization/batch";
 import { openSessionOrganizationDisplayEnvelopeV1 } from "@happier-dev/protocol/sessions/organization/content";
 import { readSessionFolderProjectFactsV1, type SessionOrganizationFolder } from "@happier-dev/protocol/sessions/organization/folders";
@@ -15,13 +15,12 @@ import { SetWorkflowFolderAssignmentResponseV1Schema } from "@happier-dev/protoc
 import { SessionOrganizationSnapshotRequestSchema } from "@happier-dev/protocol/sessions/organization/snapshot";
 
 import { readSessionDetails } from "@/app/api/routes/session/registerSessionListingRoutes";
-import { isPresentUserAuthTokenKind } from "@/app/api/utils/requirePresentUser";
 import { readAccountStoredContentCompatibilityForHttpRequest } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import {
-    applySessionOrganizationBatch, deleteSessionOrganizationFolder, upsertSessionOrganizationFolder,
+    applySessionOrganizationBatch, deleteSessionOrganizationFolder, isWorkflowFolderFilingAdmitted, upsertSessionOrganizationFolder,
 } from "@/app/session/organization/organizationMutations";
 import { listProjectAccountRowsInTx } from '@/app/projects/projectAccountRowService';
 import { inReadSnapshot } from '@/storage/inTx';
@@ -115,7 +114,7 @@ export async function executeAdmittedSessionSectionAction(params: Readonly<{
                 } }),
             }),
             setWorkflowAssignment: async (entityId, folderId) => {
-                if (!isPresentUserAuthTokenKind(request.authTokenKind)) {
+                if (!isWorkflowFolderFilingAdmitted(request)) {
                     return fail("present_user_required", request.apiTokenPrincipal ? API_TOKEN_PRESENT_USER_REFUSAL : undefined);
                 }
                 const results = await applySessionOrganizationBatch({ accountId, authentication, request: {

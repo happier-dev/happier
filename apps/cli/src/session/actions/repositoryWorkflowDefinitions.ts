@@ -10,8 +10,8 @@ import { WorkflowRepositoryDefinitionUpdateResultV1Schema, type WorkflowReposito
   type WorkflowRepositoryDefinitionUpdateRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, WORKFLOW_REPOSITORY_DIRECTORY_V1,
   WorkflowRepositoryPathV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
-import { parseWorkflowDocumentIngressV1, parseWorkflowDocumentYamlIngressV1,
-  serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
+import { parseWorkflowDocumentIngressV1, parseWorkflowDocumentYamlIngressV1, readWorkflowDocumentAuthoredDetailsV1,
+  serializeWorkflowDocumentYamlV1, type WorkflowDocumentParseResultV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 type ManagedWorkspaceAddressV2 = Extract<WorkspaceAddressV2, { kind: 'managed' }>;
@@ -21,6 +21,10 @@ import { prepareEditableWorkflowDefinitionV1 } from '@happier-dev/protocol/workf
 
 function refuse(code: string, details?: unknown): never {
   throw Object.assign(new Error(code), { code, ...(details === undefined ? {} : { details }) });
+}
+
+function workflowDocumentRefusalDetails({ code, issues, yamlLocation }: Extract<WorkflowDocumentParseResultV1, { ok: false }>) {
+  return { code, issues, ...(yamlLocation === undefined ? {} : { yamlLocation }) };
 }
 
 function filesystemResult(value: unknown): unknown {
@@ -78,7 +82,7 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
   const get = async (workflow: string): Promise<WorkflowRepositoryDefinitionGetResultV1> => {
     const file = await read(workflow);
     if ('failure' in file) return refuse('invalid_input', {
-      code: file.failure.code, issues: file.failure.issues, ...('yaml' in file ? { yaml: file.yaml } : {}),
+      ...workflowDocumentRefusalDetails(file.failure), ...('yaml' in file ? { yaml: file.yaml } : {}),
     });
     const trust = await readTrust();
     return { ...file, consent: readConsent(trust.digestsByPath, file.path, file.digest) };
@@ -141,9 +145,14 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
     },
     async update(input: WorkflowRepositoryDefinitionUpdateRequestV1) {
       const identity = repositoryIdentity(input.workflow);
+      const current = 'definition' in input && (input.title === undefined || input.description === undefined)
+        ? await read(input.workflow) : undefined;
+      const currentDetails = current === undefined ? undefined : 'document' in current ? current.document : current.failure;
       const parsed = 'yaml' in input ? await parseWorkflowDocumentYamlIngressV1(input.yaml, params.ingress)
-        : parseWorkflowDocumentIngressV1({ kind: 'happier.workflow', version: 1, definition: input.definition }, params.ingress);
-      if (!parsed.ok) return refuse('invalid_input', { code: parsed.code, issues: parsed.issues });
+        : parseWorkflowDocumentIngressV1({ kind: 'happier.workflow', version: 1,
+          ...readWorkflowDocumentAuthoredDetailsV1({ ...readWorkflowDocumentAuthoredDetailsV1(currentDetails),
+            ...readWorkflowDocumentAuthoredDetailsV1(input) }), definition: input.definition }, params.ingress);
+      if (!parsed.ok) return refuse('invalid_input', workflowDocumentRefusalDetails(parsed));
       const { definition, editability } = prepareEditableWorkflowDefinitionV1(parsed.document.definition, 'save');
       if (editability) return refuse('invalid_input', { issues: [editability.issue] });
       const bytes = Buffer.from('yaml' in input && definition === parsed.document.definition

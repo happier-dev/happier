@@ -1,6 +1,6 @@
 import type { DaemonVoiceInferenceModelStatus } from '@happier-dev/protocol/daemon/voiceInference';
 import { getModelPackCatalogEntry, resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
-import type { ModelPackKind, ModelPackTask } from '@happier-dev/protocol/modelPacks/manifest';
+import { getVoiceModelPackTask, type ModelPackKind, type ModelPackTask } from '@happier-dev/protocol/modelPacks/manifest';
 
 import {
     buildModelCatalogRowsForKind,
@@ -38,15 +38,11 @@ const TASK_ORDER: readonly ModelPackTask[] = [
     'background-removal', 'automatic-speech-recognition', 'text-to-speech', 'feature-extraction',
 ];
 const KINDS: readonly ModelPackKind[] = ['transformers_onnx', 'stt_sherpa', 'tts_sherpa'];
-const TASK_BY_KIND: Readonly<Record<Exclude<ModelPackKind, 'transformers_onnx'>, ModelPackTask>> = {
-    stt_sherpa: 'automatic-speech-recognition',
-    tts_sherpa: 'text-to-speech',
-};
 
 function readTask(row: ModelCatalogRow, status: DaemonVoiceInferenceModelStatus | undefined): ModelPackTask | null {
     const declared = getModelPackCatalogEntry(row.packId)?.task ?? status?.task;
     if (declared) return declared;
-    return row.kind === 'transformers_onnx' ? null : TASK_BY_KIND[row.kind];
+    return row.kind === 'transformers_onnx' ? null : getVoiceModelPackTask(row.kind);
 }
 
 /**

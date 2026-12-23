@@ -75,7 +75,8 @@ test('alpha attestation writes evidence only for successful canonical manual CI 
     lanes: [{
       id: 'release-contracts', result: 'success',
       outputs: { source_suite: 'release-contracts', source_profile: 'stable', source_policy: 'production', source_sha: sha },
-    }],
+    }, ...['gate-prepare', 'gate-source-policy', 'gate-compiler', 'gate-build-artifacts', 'gate-protocol', 'gate-ui-smoke', 'e2e-core']
+      .map(id => ({ id, result: 'success', outputs: {} }))],
   };
   let evidence = sourceProof;
   let response = trustedRun;
@@ -122,6 +123,8 @@ test('alpha attestation writes evidence only for successful canonical manual CI 
   }
   response = trustedRun;
   for (const invalid of [
+    { ...sourceProof, lanes: [sourceProof.lanes[0]] },
+    ...sourceProof.lanes.slice(1).map(lane => ({ ...sourceProof, lanes: sourceProof.lanes.filter(other => other !== lane) })),
     { ...sourceProof, sourceSha: 'b'.repeat(40) },
     { ...sourceProof, lanes: [{ ...sourceProof.lanes[0], result: 'skipped' }] },
     { ...sourceProof, lanes: [{ ...sourceProof.lanes[0], id: 'binary-smoke' }] },

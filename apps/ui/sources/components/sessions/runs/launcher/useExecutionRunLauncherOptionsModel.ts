@@ -19,10 +19,12 @@ import type { ActionFieldOption } from '@/components/sessions/actions/ActionInpu
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
 import { getValueAtPath, setValueAtTopLevelPatch } from '@/components/sessions/actions/ActionInputFields';
 import type { MachineCapabilitiesCacheState } from '@/hooks/server/useMachineCapabilitiesCache';
-import { getPermissionModeOptionsForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
+import { getGenericPermissionModeOptions, getPermissionModeOptionsForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 import { extractExecutionRunProfilesFromMachineCapabilitiesState } from '@/sync/domains/executionRuns/extractExecutionRunsBackendsFromMachineCapabilities';
 import type { ExecutionRunsBackendSnapshotEntry } from '@/sync/domains/reviews/reviewEngineCatalog';
 import { normalizeActionInputPatch } from '@/sync/domains/actions/normalizeActionInputPatch';
+import { localizeBuiltinInputFieldTitles } from '@/text/builtinInputPrompts';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { resolveExecutionRunActionAllowedPermissionModes } from '@/sync/domains/actions/resolveExecutionRunActionAllowedPermissionModes';
 import { resolveExecutionRunActionDefaultPermissionMode } from '@/sync/domains/actions/resolveExecutionRunActionDefaultPermissionMode';
 import { toExecutionRunActionPermissionMode } from '@/sync/domains/actions/executionRunActionPermissionMode';
@@ -33,6 +35,7 @@ import { doesExecutionRunProfileMatchSelectedBackends, resolveExecutionRunLaunch
 import { resolveExecutionRunPermissionAgentId } from './resolveExecutionRunPermissionAgentId';
 import { readReviewLauncherReviewers, readReviewLauncherEngineIds, selectReviewLauncherEngines, useReviewLauncherEngineConfiguration } from './reviewLauncherSelection';
 import { clearExecutionRunChildSelection } from './executionRunChildChoice';
+import { followExecutionRunCrewRowSetup, readExecutionRunCrewRowId } from './executionRunCrewRow';
 
 export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
     sessionId: string | null;
@@ -95,9 +98,13 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         backendChoices,
     }), [backendChoices, params.intent, profiles]);
     const actionSpec = React.useMemo(() => getActionSpec(actionId), [actionId]);
+    const language = usePreferredLanguage();
     const fields = React.useMemo(
-        () => resolveEffectiveActionInputFields(actionSpec, { sessionId: params.sessionId, ...params.actionInput }),
-        [actionSpec, params.actionInput, params.sessionId],
+        () => localizeBuiltinInputFieldTitles(
+            resolveEffectiveActionInputFields(actionSpec, { sessionId: params.sessionId, ...params.actionInput }),
+            language,
+        ),
+        [actionSpec, language, params.actionInput, params.sessionId],
     );
     const backendOptions = React.useMemo<readonly ActionFieldOption[]>(() => backendChoices.map((choice) => ({
         value: params.intent === 'review' ? choice.reviewEngineId ?? choice.backendId : choice.targetKey,
@@ -144,16 +151,15 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
             : null,
         [backendChoices, params.initialBackendTarget],
     );
+    // A crew's Subagent row brings its own Setup: no Agent, model or permission is filled in for the person.
+    const startsCrewRow = readExecutionRunCrewRowId(params.intent, params.actionInput) !== null;
     // An unanswered Machine leaves every choice unavailable; that must not rewrite the person's
     // selection, which settles against the answer when it arrives.
     const machineAnswered = params.intent === 'review' ? params.reviewEngines !== undefined : params.executionRunsBackends != null;
 
     React.useEffect(() => {
         if (!catalogReady || !machineAnswered) return;
-        if (params.intent === 'review' && readReviewLauncherReviewers(params.actionInput).length > 0) {
-            params.setActionInput(previous => selectReviewLauncherEngines(previous, readReviewLauncherEngineIds(previous), backendChoices));
-            return;
-        }
+        if (params.intent === 'review' && readReviewLauncherReviewers(params.actionInput).length > 0) return;
         const valueOf = (choice: typeof backendChoices[number]) => params.intent === 'review' ? choice.reviewEngineId ?? choice.backendId : choice.targetKey;
         // A saved choice that is not ready on the Machine stays chosen (it says why); defaults pick only fresh ones.
         const keptValues = backendChoices.filter((choice) => !choice.disabled).map(valueOf);
@@ -161,6 +167,10 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         const preserved = selectedValues
             .filter((value) => keptValues.includes(value))
             .slice(0, params.singleTarget ? 1 : undefined);
+        if (startsCrewRow && preserved.length === 0) {
+            if (selectedValues.length > 0) params.setActionInput(followExecutionRunCrewRowSetup);
+            return;
+        }
         const initialChoice = initialBackendTargetKey
             ? fresh.find((choice) => choice.targetKey === initialBackendTargetKey)
             : null;
@@ -174,7 +184,7 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         params.setActionInput(previous => params.intent === 'review' ? selectReviewLauncherEngines(previous, next, backendChoices) : {
             ...previous, ...setValueAtTopLevelPatch(previous, targetFieldPath, next),
         });
-    }, [catalogReady, machineAnswered, backendChoices, initialBackendTargetKey, params.intent, params.setActionInput, params.singleTarget, selectedValues, targetField?.requireExplicitSelection, targetFieldPath]);
+    }, [catalogReady, machineAnswered, backendChoices, initialBackendTargetKey, params.intent, params.setActionInput, params.singleTarget, selectedValues, startsCrewRow, targetField?.requireExplicitSelection, targetFieldPath]);
 
     React.useEffect(() => {
         if (!catalogReady || !machineAnswered || !requestedProfileId) return;
@@ -206,7 +216,9 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
     const permissionModeOptions = React.useMemo(() => {
         const agentId = resolveExecutionRunPermissionAgentId({ selectedBackendChoices, fallbackAgentId: params.fallbackAgentId });
         if (!agentId) return [];
-        return getPermissionModeOptionsForAgentType(agentId).map((option) => ({
+        const declared = getPermissionModeOptionsForAgentType(agentId);
+        // An Agent with no bundled entry (a configured ACP Agent) still chooses among the choices every Run accepts.
+        return (declared.length > 0 ? declared : getGenericPermissionModeOptions()).map((option) => ({
             ...option,
             value: toExecutionRunActionPermissionMode(option.value),
         }));
@@ -223,11 +235,12 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
 
     React.useEffect(() => {
         if (!allowedPermissionModes?.length || allowedPermissionModes.some((mode) => mode === selectedPermissionMode)) return;
+        if (startsCrewRow && !selectedPermissionMode) return;
         const preferred = resolveExecutionRunActionDefaultPermissionMode(actionId);
         const next = preferred && allowedPermissionModes.includes(preferred) ? preferred : allowedPermissionModes[0];
         if (!next) return;
         params.setActionInput((previous) => ({ ...previous, ...setValueAtTopLevelPatch(previous, 'permissionMode', next) }));
-    }, [actionId, allowedPermissionModes, params.setActionInput, selectedPermissionMode]);
+    }, [actionId, allowedPermissionModes, params.setActionInput, selectedPermissionMode, startsCrewRow]);
 
     const onSelectBackend = React.useCallback((targetKey: string) => {
         const choice = backendChoices.find((candidate) => candidate.targetKey === targetKey);
@@ -275,10 +288,11 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         && params.actionInput.connectedServicesByBackendTargetKey === undefined;
     // Review targets are explicitly chosen; an empty default is a missing reviewer, not a
     // permission/scope failure. Send and the control that repairs it consume this one answer.
+    // A crew row without a chosen Agent is complete: its own Setup names one.
     const targetRequirement = React.useMemo(() => (params.intent === 'review'
-        ? readReviewLauncherReviewers(params.actionInput).length > 0 : selectedBackendChoice !== null)
+        ? readReviewLauncherReviewers(params.actionInput).length > 0 : selectedBackendChoice !== null || startsCrewRow && selectedValues.length === 0)
         ? null : { code: params.intent === 'review' ? 'reviewer_required' : 'agent_required', fieldPath: targetFieldPath },
-    [params.intent, params.actionInput, selectedBackendChoice, targetFieldPath]);
+    [params.intent, params.actionInput, selectedBackendChoice, selectedValues.length, startsCrewRow, targetFieldPath]);
     return {
         catalogReady,
         actionId,

@@ -1,6 +1,7 @@
 import { HappyError } from '@/utils/errors/errors';
 
 export type SessionListQueryFailureReason =
+    | 'identity_conflict'
     | 'unsupported'
     | 'invalid_query'
     | 'access_denied'

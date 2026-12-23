@@ -35,6 +35,7 @@ import type {
     AgentInputAttachmentUploadProgress,
 } from '../agentInputContracts';
 import { readAgentInputImageNumbers } from '../agentInputContracts';
+import { resolveAttachmentError, resolveAttachmentNote } from '../agentInputAttachmentIssue';
 import { AGENT_INPUT_CARD_CONTENT_LEADING_INSET } from './agentInputChromeStyles';
 import { ImageNumberBadge } from '@/components/ui/referenceChip/ImageNumberBadge';
 import { HappierUiThemeProvider, HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
@@ -282,11 +283,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.state.danger.textForeground,
         flexShrink: 1,
         ...Typography.variant('micro', 'semiBold'),
-        maxWidth: 180,
     },
     attachmentErrorFeedback: {
         alignItems: 'center',
         flexDirection: 'row',
+        flexShrink: 1,
+        minWidth: 0,
         gap: theme.space.s4,
     },
     attachmentImageSurface: {
@@ -693,17 +695,6 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
         );
     }, [compactRailViewport, contentSurfaceBandTop, props.verticalViewport, surfaceLayouts]);
 
-    const resolveAttachmentError = (item: AgentInputAttachmentsRowItem): string | null => {
-        if (item.status === 'error') return item.error?.trim() || t('common.error');
-        if (item.availability === 'invalid') return t('errors.invalidFormat');
-        return null;
-    };
-    // An item that cannot be read right now (its source is offline, signed out) keeps its last-known name: the
-    // reason is in its accessible name and tooltip, not a red alarm on the chip.
-    const resolveAttachmentNote = (item: AgentInputAttachmentsRowItem): string | null => (
-        // Only a known reason is said: the chip shows no unavailable state of its own (D4).
-        item.availability === 'unavailable' ? item.availabilityReason?.trim() || null : null
-    );
     const resolveAttachmentAccessibilityLabel = (item: AgentInputAttachmentsRowItem): string => {
         const error = resolveAttachmentError(item) ?? resolveAttachmentNote(item);
         const label = item.accessibilityLabel ?? item.label;
@@ -723,6 +714,15 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                 <Text numberOfLines={1} style={styles.attachmentChipError}>{error}</Text>
             </View>
         );
+    };
+
+    /** A chip's upload state beside its name. With no byte sent yet there is nothing to measure, so it only turns. */
+    const renderUploadState = (item: AgentInputAttachmentsRowItem) => {
+        if (item.status !== 'uploading') return null;
+        const percent = resolveUploadProgressPercent(item.uploadProgress);
+        return percent
+            ? <AttachmentUploadRing itemKey={item.key} label={item.label} percent={percent} />
+            : <ActivitySpinner size="small" color={theme.colors.text.secondary} />;
     };
 
     /** One picture's upload state over the tile: progress (or a spinner until the size is known), its number, a failure. */
@@ -820,6 +820,10 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
         );
     };
 
+    // A chip takes the width its name and reason need, up to the whole rail: its remove control stays in view.
+    const chipStyle = compactRailViewport.width > 0
+        ? [styles.attachmentChip, { maxWidth: compactRailViewport.width - ATTACHMENT_CORNER_REMOVE_OVERHANG }]
+        : styles.attachmentChip;
     const renderCompactItem = (item: AgentInputAttachmentsRowItem) => {
         if (isBadgeAttachmentRowItem(item)) {
             const badge = item;
@@ -842,6 +846,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                     {badge.detail ? (
                         <Text numberOfLines={1} style={styles.attachmentChipDetail}>{badge.detail}</Text>
                     ) : null}
+                    {renderUploadState(badge)}
                     {renderAttachmentErrorFeedback(badge)}
                 </>
             );
@@ -870,7 +875,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                         createFocusReturnRef={createFocusReturnRef}
                     >
                         {({ anchorRef, onPress, onRemove }) => (
-                            <View style={styles.attachmentChip} testID={badge.testID}>
+                            <View style={chipStyle} testID={badge.testID}>
                                 <HappierPressable
                                     controlRef={attachmentFocusRef(badge.key, anchorRef)}
                                     accessibilityLabel={resolveAttachmentAccessibilityLabel(badge)}
@@ -889,7 +894,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
             }
 
             return (
-                <View key={badge.key} style={styles.attachmentChip} testID={badge.testID}>
+                <View key={badge.key} style={chipStyle} testID={badge.testID}>
                     {previewContent}
                     {renderRemoveButton(badge.onRemove, true)}
                 </View>
@@ -1014,13 +1019,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                 >
                     {att.label}
                 </Text>
-                {att.status === 'uploading' ? (
-                    percent != null ? (
-                        <AttachmentUploadRing itemKey={att.key} label={att.label} percent={percent} />
-                    ) : (
-                        <ActivitySpinner size="small" color={theme.colors.text.secondary} />
-                    )
-                ) : null}
+                {renderUploadState(att)}
                 {renderAttachmentErrorFeedback(att)}
             </>
         );
@@ -1049,7 +1048,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                     createFocusReturnRef={createFocusReturnRef}
                 >
                     {({ anchorRef, onPress, onRemove }) => (
-                        <View style={styles.attachmentChip} testID={att.testID}>
+                        <View style={chipStyle} testID={att.testID}>
                             <HappierPressable
                                 controlRef={attachmentFocusRef(att.key, anchorRef)}
                                 accessibilityLabel={resolveAttachmentAccessibilityLabel(att)}
@@ -1068,7 +1067,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
         }
 
         return (
-            <View key={att.key} style={styles.attachmentChip} testID={att.testID}>
+            <View key={att.key} style={chipStyle} testID={att.testID}>
                 {fallbackContent}
                 {renderFallbackRemoveButton(att.onRemove, true)}
             </View>

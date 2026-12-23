@@ -1,10 +1,11 @@
 import { projectDeploymentHealthFactsV1, type DeploymentReadTransportV1,
     type DeploymentEnvironmentHealthFeedV1, type DeploymentEnvironmentHealthMemberV1, type DeploymentHealthObservationV1,
-    type DeploymentHealthServicesObservationV1,
+    type DeploymentHealthServicesObservationV1, type DeploymentSavedCheckObservationV1,
     type DeploymentReadScopeV1, type DeploymentReadOptionsV1, type DeploymentReadResultV1 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentHeaderV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentHealthCurrentResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
+import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -226,11 +227,11 @@ function createMachineHealthWatch(lifetime: ServerAccountScopeLifetime, machineI
     const listeners = new Map<() => void, string>();
     let stop: (() => void) | undefined;
     let stopPresence: (() => void) | null = null;
-    let live = environmentId !== undefined;
+    let presence: ReturnType<typeof resolveMachinePresence> = environmentId === undefined ? 'unknown' : 'online';
     let indexedRows: NativeServiceRows | undefined;
     let byEnvironment = new Map<string, NativeServiceRows[number][]>();
     let lastMachineMeta: Readonly<{
-        live: boolean;
+        presence: ReturnType<typeof resolveMachinePresence>;
         kind: MachineServicesList['kind'] | undefined;
         reason: string | undefined;
         freshness: string | undefined;
@@ -259,10 +260,10 @@ function createMachineHealthWatch(lifetime: ServerAccountScopeLifetime, machineI
 
     function notify() {
         const snapshot = selection.getSnapshot();
-        const rows = live && snapshot.value?.kind === 'snapshot' ? snapshot.value.services : NO_NATIVE_ROWS;
+        const rows = presence === 'online' && snapshot.value?.kind === 'snapshot' ? snapshot.value.services : NO_NATIVE_ROWS;
         const previousByEnv = syncRows(rows);
         const nextMeta = retainDeep(lastMachineMeta, {
-            live,
+            presence,
             kind: snapshot.value?.kind,
             reason: snapshot.value?.kind === 'unavailable' ? snapshot.value.reason : undefined,
             freshness: snapshot.freshness,
@@ -280,10 +281,10 @@ function createMachineHealthWatch(lifetime: ServerAccountScopeLifetime, machineI
     function reconcilePresence() {
         const state = readRegisteredStorageState();
         const machine = state && resolveServerScopedMachine(state, lifetime.scope.serverId, machineId);
-        const next = lifetime.isCurrent() && !!machine && resolveMachinePresence(machine) === 'online';
-        if (next === live) return;
-        live = next;
-        if (next) stop = selection.subscribe(notify, true);
+        const next = lifetime.isCurrent() && machine ? resolveMachinePresence(machine) : 'unknown';
+        if (next === presence) return;
+        presence = next;
+        if (next === 'online') stop = selection.subscribe(notify, true);
         else { stop?.(); stop = undefined; }
         notify();
     }
@@ -291,9 +292,9 @@ function createMachineHealthWatch(lifetime: ServerAccountScopeLifetime, machineI
     return {
         read(id: string) {
             const snapshot = selection.getSnapshot();
-            const rows = live && snapshot.value?.kind === 'snapshot' ? snapshot.value.services : NO_NATIVE_ROWS;
+            const rows = presence === 'online' && snapshot.value?.kind === 'snapshot' ? snapshot.value.services : NO_NATIVE_ROWS;
             syncRows(rows);
-            return { snapshot, rows: byEnvironment.get(id) ?? NO_NATIVE_ROWS, live };
+            return { snapshot, rows: byEnvironment.get(id) ?? NO_NATIVE_ROWS, presence };
         },
         subscribe(targetEnvironmentId: string, listener: () => void) {
             listeners.set(listener, targetEnvironmentId);
@@ -340,9 +341,9 @@ function nativeHealthWatch(lifetime: ServerAccountScopeLifetime, machineId: stri
 }
 
 function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime, environment: DeploymentEnvironmentHeaderV1,
-    link: DeploymentTargetLinkHeaderV1, activeMembers: readonly DeploymentTargetLinkHeaderV1['members'][number][]) {
-    const needsEdge = link.targetKind === 'ownServer' && environment.ingress?.kind === 'edgeCaddy';
-    const edge = needsEdge && environment.controllerMachineId
+    link: DeploymentTargetLinkHeaderV1 | null, activeMembers: readonly DeploymentTargetLinkHeaderV1['members'][number][]) {
+    const needsEdge = link?.targetKind === 'ownServer' && environment.ingress?.kind === 'edgeCaddy';
+    const edge = link && needsEdge && environment.controllerMachineId
         ? acquireSharedEdgeHealth(lifetime, { machineId: environment.controllerMachineId,
             environmentId: environment.id, targetLinkId: link.id }) : null;
     const borrowers = new Set<HealthBorrower>();
@@ -351,7 +352,10 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
     let stopEdge: (() => void) | undefined;
     let savedCheckWatch: ReturnType<typeof observeDeploymentSavedChecks> | undefined;
     let savedChecks: DeploymentSavedCheckSnapshot | undefined;
+    let sharedWatch: ReturnType<typeof observeDeploymentSavedChecks> | undefined;
+    let sharedChecks: DeploymentSavedCheckSnapshot['shared'];
     let publishedSavedChecks: DeploymentSavedCheckSnapshot | undefined;
+    let publishedSharedChecks: DeploymentSavedCheckSnapshot['shared'];
     let nativeObservations: readonly EnvironmentHealthObservation[] = [];
     let feed: DeploymentEnvironmentHealthFeedV1 | undefined;
     let facts: ReturnType<typeof projectDeploymentHealthFactsV1> | undefined;
@@ -360,7 +364,7 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
         if (borrowers.size === 0) return;
         const observations: EnvironmentHealthObservation[] = [];
         const members = bindings.map(({ member, owner }): DeploymentEnvironmentHealthMemberV1 => {
-            const { snapshot, rows, live } = owner.read(environment.id);
+            const { snapshot, rows, presence } = owner.read(environment.id);
             const value = snapshot.value;
             // A currently reachable Machine may have replaced the installation the Environment names.
             const services = rows.flatMap(row => row.deployment?.installationId !== member.installationId ? [] : [{ serviceId: row.serviceId,
@@ -368,12 +372,12 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
                 reason: row.health?.reason ?? (row.health ? null : 'coverage_unavailable'),
                 ...(row.health?.expectedDown ? { expectedDown: row.health.expectedDown } : {}),
             }]);
-            const failure = !live ? { code: 'machine_unavailable', retryable: false }
+            const failure = presence !== 'online' ? { code: 'machine_unavailable', retryable: false }
                 : snapshot.error ? { code: snapshot.error.code ?? 'deployment_read_failed', retryable: snapshot.error.retryable ?? false }
                 : value?.kind === 'unavailable' ? { code: value.reason, retryable: false }
                 : services.length !== rows.length ? { code: 'target_mismatch', retryable: false } : undefined;
             const status = failure ? 'unavailable' : value?.kind === 'snapshot' ? 'ready' : 'loading';
-            if (status === 'ready' && snapshot.freshness === 'fresh') {
+            if (link && status === 'ready' && snapshot.freshness === 'fresh') {
                 observations.push({ environmentId: environment.id, targetLinkId: link.id, targetLinkRevision: link.revision,
                     machineId: member.machineId, installationId: member.installationId, role: 'runtime',
                     source: { kind: 'native' }, observedAtMs: services.reduce(
@@ -384,6 +388,11 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
                             ...(service.expectedDown ? { expectedDown: service.expectedDown } : {}),
                         } }),
                     })),
+                });
+            } else if (link && presence === 'offline') {
+                observations.push({ environmentId: environment.id, targetLinkId: link.id, targetLinkRevision: link.revision,
+                    machineId: member.machineId, installationId: member.installationId, role: 'runtime',
+                    source: { kind: 'presence' }, status: 'unknown', reason: 'machine_offline', observedAtMs: Date.now(),
                 });
             }
             return { machineId: member.machineId, installationId: member.installationId, services, status,
@@ -409,12 +418,22 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
             && !(edgeReady && edgeResult.observation?.status === 'down');
         const nativeReady = !awaitingEdge && !awaitingRuntime;
         if (nativeReady) nativeObservations = observations;
-        if (savedChecks && !savedChecks.pending && (nativeReady || publishedSavedChecks !== savedChecks)) {
+        if (savedChecks && !savedChecks.pending
+            && (nativeReady || publishedSavedChecks !== savedChecks || publishedSharedChecks !== sharedChecks)) {
+            const sourceInstanceId = createHealthCheckSourceInstanceIdV1({ kind: 'environment', environmentId: environment.id });
+            const shared = sharedChecks?.kind === 'ready' ? sharedChecks.value : undefined;
+            const observations: DeploymentSavedCheckObservationV1[] = [...savedChecks.observations];
+            for (const { automationId, triggerId, checkId, name, retained, enabled } of shared?.items ?? []) {
+                if (enabled) observations.push({ environmentId: environment.id, sourceInstanceId,
+                    automationId, triggerId, checkId, name: name ?? '', status: retained?.result.status ?? 'unknown' });
+            }
             // Settled Resource snapshots replace withdrawn evidence. Reuse only the published shapes.
             facts = retainDeep(facts, projectDeploymentHealthFactsV1({
-                environment, targetLink: link, observations: nativeObservations, savedChecks: savedChecks.observations,
+                environment, targetLink: link, observations: nativeObservations, savedChecks: observations,
+                savedChecksUnavailable: sharedChecks?.kind === 'failed' || (shared?.unavailable.length ?? 0) > 0,
             }));
             publishedSavedChecks = savedChecks;
+            publishedSharedChecks = sharedChecks;
         }
         const previousFeed = feed;
         feed = retainDeep(feed, facts ? { ...nextFeed, leadingCause: facts.leadingCause } : nextFeed);
@@ -445,6 +464,10 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
             const nativeChanged = syncNative();
             if (first) {
                 stopEdge = edge?.subscribe({ listener: update });
+                sharedWatch = observeDeploymentSavedChecks(lifetime, environment.id, ({ shared }) => {
+                    sharedChecks = shared;
+                    update();
+                }, { definitions: false, shared: 'observe' });
                 savedCheckWatch = observeDeploymentSavedChecks(lifetime, environment.id, next => { savedChecks = next; update(); });
             } else if (nativeChanged) update();
         },
@@ -456,6 +479,7 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
             }
             stopEdge?.();
             savedCheckWatch?.dispose();
+            sharedWatch?.dispose();
             for (const { owner } of bindings) owner.unsubscribe(update);
             return true;
         },
@@ -465,13 +489,14 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
 /** List and detail borrow the same current aggregate for an admitted Environment and runtime basis. */
 function subscribeEnvironmentHealth(lifetime: ServerAccountScopeLifetime, target: EnvironmentHealthTarget, borrower: HealthBorrower) {
     const { environment, runtimeTargetLink: link } = target;
-    if (!link) {
+    if (!link && environment.runtimeTargetLinkId) {
+        // A reader without the named runtime link (a Machine link grant) has no runtime basis to observe here.
         borrower.publish({ environmentId: environment.id, status: 'unavailable', members: [] });
         return () => {};
     }
-    const activeMembers = link.targetKind === 'ownServer' ? link.members.filter(member => member.state === 'active') : [];
-    const key = JSON.stringify([environment.id, environment.protection, link.id,
-        environment.ingress?.kind === 'edgeCaddy'
+    const activeMembers = link?.targetKind === 'ownServer' ? link.members.filter(member => member.state === 'active') : [];
+    const key = JSON.stringify([environment.id, environment.protection, link?.id,
+        link && environment.ingress?.kind === 'edgeCaddy'
             ? [environment.controllerMachineId, environment.ingress.edgeMachineId, link.revision] : null,
         activeMembers.map(member => JSON.stringify([member.machineId, member.installationId])).sort()]);
     const accountLifetime = readServerAccountScopeOwnerLifetime(lifetime);
@@ -483,7 +508,7 @@ function subscribeEnvironmentHealth(lifetime: ServerAccountScopeLifetime, target
     const active = observations;
     let observation = active.get(key);
     if (!observation) {
-        observation = createEnvironmentHealthObservation(accountLifetime, environment, link, activeMembers);
+        observation = createEnvironmentHealthObservation(accountLifetime, environment, link ?? null, activeMembers);
         active.set(key, observation);
     }
     const shared = observation;

@@ -56,7 +56,8 @@ describe('Session semantic display', () => {
       terminalControlServiceabilityV1: { v: 1, state: 'recoverable_unservable', observedAt: 10, reason: 'stopped' },
       sessionUsageLimitRecoveryV1: { v: 1, status: 'waiting', issueFingerprint: 'issue', armedAtMs: 2, resetAtMs: 20,
         nextCheckAtMs: 20, attemptCount: 1, maxAttempts: 3, lastProbeError: null, authSelectionKind: 'profile' },
-      workDisplay: { v: 1, primaryItem: { id: 'task', kind: 'task', title: 'Current task', status: 'blocked', statusReason: 'blocked' }, hasActiveGoal: true },
+      workDisplay: { v: 1, primaryItem: { id: 'task', kind: 'task', title: 'Current task', status: 'blocked', statusReason: 'blocked' }, hasActiveGoal: true,
+        currentGoalTitle: 'Goal', taskProgress: { done: 1, total: 2 } },
       work: { statusReason: 'Preparing release' }, hiddenSystemSession: true,
     });
     const wire = JSON.stringify(projected);

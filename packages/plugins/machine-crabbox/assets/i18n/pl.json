@@ -24,5 +24,6 @@
   "machineCrabbox.presentation.ready": "Gotowe",
   "machineCrabbox.presentation.unavailable": "Konto niedostępne",
   "machineCrabbox.presentation.provider_unavailable": "Crabbox jest niedostępny na tym komputerze",
-  "machineCrabbox.presentation.coordinatorDescription": "Serwery z Twojego koordynatora"
+  "machineCrabbox.presentation.coordinatorDescription": "Serwery z Twojego koordynatora",
+  "plugins.machine.crabbox.actions.install": "Zainstaluj Crabbox"
 }

@@ -13,7 +13,6 @@ import type { Message } from "@happier-dev/session-core/messages";
 import { buildSessionMessageRouteId } from "@happier-dev/session-core/messages";
 import { resolveJumpToBottomAffordanceState } from '@/components/sessions/transcript/scroll/jumpToBottomAffordanceState';
 import { resolveNextJumpToBottomDistanceVisibilityState } from '@/components/sessions/transcript/scroll/jumpToBottomVisibilityDistanceState';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
 import {
     getWebTranscriptDistanceFromBottom,
     type WebTranscriptScrollMetrics,
@@ -144,7 +143,7 @@ type RouteJumpOperation = Readonly<{
     sessionId: string;
     routeMessageId: string | null;
 }>;
-const TRANSCRIPT_SCROLL_JUMP_TO_BOTTOM_REVEAL_VIEWPORT_RATIO_MAX = 4;
+const TRANSCRIPT_SCROLL_JUMP_TO_BOTTOM_REVEAL_VIEWPORT_RATIO = 0.4;
 
 /**
  * `seq` numbers a position within ONE session. A forked transcript renders a concatenation of
@@ -484,18 +483,13 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
     );
     const transcriptScrollJumpToBottomEnabled = useSetting('transcriptScrollJumpToBottomEnabled');
     const transcriptScrollJumpToBottomMinNewCount = useSetting('transcriptScrollJumpToBottomMinNewCount');
-    const transcriptScrollJumpToBottomRevealViewportRatio = useSetting('transcriptScrollJumpToBottomRevealViewportRatio');
     const transcriptScrollJumpToBottomAnimateScroll = useSetting('transcriptScrollJumpToBottomAnimateScroll');
     const jumpEnabled = transcriptScrollJumpToBottomEnabled !== false;
     const jumpMinNewCount =
         typeof transcriptScrollJumpToBottomMinNewCount === 'number' && Number.isFinite(transcriptScrollJumpToBottomMinNewCount)
             ? Math.max(1, Math.trunc(transcriptScrollJumpToBottomMinNewCount))
             : 1;
-    const jumpRevealViewportRatio =
-        typeof transcriptScrollJumpToBottomRevealViewportRatio === 'number' && Number.isFinite(transcriptScrollJumpToBottomRevealViewportRatio)
-            ? Math.max(0, Math.min(TRANSCRIPT_SCROLL_JUMP_TO_BOTTOM_REVEAL_VIEWPORT_RATIO_MAX, transcriptScrollJumpToBottomRevealViewportRatio))
-            : settingsDefaults.transcriptScrollJumpToBottomRevealViewportRatio;
-    const jumpRevealOffsetThresholdPx = Math.max(pinThresholdPx, Math.trunc(jumpToBottomGeometry.viewportHeightPx * jumpRevealViewportRatio));
+    const jumpRevealOffsetThresholdPx = Math.max(pinThresholdPx, Math.trunc(jumpToBottomGeometry.viewportHeightPx * TRANSCRIPT_SCROLL_JUMP_TO_BOTTOM_REVEAL_VIEWPORT_RATIO));
     const jumpAnimateScroll = transcriptScrollJumpToBottomAnimateScroll !== false;
 
     const resolveRouteMessageIdForMessageId = React.useCallback((messageId: string): string | null => {
@@ -661,14 +655,14 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
             const distance = resolveNextJumpToBottomDistanceVisibilityState({
                 previousCommittedDistance: previous.distanceFromBottom,
                 nextDistance: distanceFromBottom,
-                revealThresholdPx: Math.max(pinThresholdPx, Math.trunc(viewportHeight * jumpRevealViewportRatio)),
+                revealThresholdPx: Math.max(pinThresholdPx, Math.trunc(viewportHeight * TRANSCRIPT_SCROLL_JUMP_TO_BOTTOM_REVEAL_VIEWPORT_RATIO)),
                 viewportHeightPx: viewportHeight,
             });
             return distance === previous.distanceFromBottom && viewportHeight === previous.viewportHeightPx
                 ? previous
                 : { distanceFromBottom: distance, viewportHeightPx: viewportHeight };
         });
-    }, [jumpRevealViewportRatio, listLayoutHeight, pinThresholdPx]);
+    }, [listLayoutHeight, pinThresholdPx]);
 
     const promotePendingJumpSeqViewportSnapshot = React.useCallback((params: Readonly<{
         distanceFromBottom: number;

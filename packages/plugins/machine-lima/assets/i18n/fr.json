@@ -8,5 +8,21 @@
   "machineLima.presentation.qemu_unavailable": "QEMU indisponible",
   "machineLima.presentation.qemu_driver_unavailable": "QEMU indisponible",
   "machineLima.presentation.vz_driver_unavailable": "Virtualisation indisponible",
-  "machineLima.presentation.agent_session_memory_too_small": "Mémoire insuffisante pour une session d’agent. Choisis au moins {minimumGiB} Gio. Nous recommandons {recommendedGiB} Gio."
+  "machineLima.presentation.agent_session_memory_too_small": "Mémoire insuffisante pour une session d’agent. Choisis au moins {minimumGiB} Gio. Nous recommandons {recommendedGiB} Gio.",
+  "plugins.machine.lima.actions.prepare-build": "Créer une base préconfigurée Lima",
+  "plugins.machine.lima.actions.prepare-inspect": "Inspecter une base préconfigurée Lima",
+  "plugins.machine.lima.actions.prepare-destroy": "Supprimer une base préconfigurée Lima",
+  "plugins.machine.lima.actions.install": "Installer Lima",
+  "plugins.machine.lima.actions.check": "Vérifier la disponibilité de Lima",
+  "plugins.machine.lima.actions.options": "Consulter les options de lancement de Lima",
+  "plugins.machine.lima.actions.acquire": "Allouer une instance invitée Lima",
+  "plugins.machine.lima.actions.reconcile": "Récupérer l’instance invitée Lima ciblée",
+  "plugins.machine.lima.actions.bootstrap": "Identifier le transport privé d’initialisation de Lima",
+  "plugins.machine.lima.actions.inspect": "Inspecter une instance invitée Lima",
+  "plugins.machine.lima.actions.resize": "Redimensionner une instance invitée Lima",
+  "plugins.machine.lima.actions.power": "Gérer l’alimentation d’une instance invitée Lima",
+  "plugins.machine.lima.actions.destroy": "Supprimer l’instance invitée Lima ciblée",
+  "plugins.machine.lima.actions.exec": "Exécuter les E/S d’initialisation privées de Lima",
+  "plugins.machine.lima.actions.stream": "Ouvrir un canal privé vers l’instance invitée Lima",
+  "plugins.machine.lima.actions.put-file": "Écrire un fichier d’initialisation privé de Lima"
 }

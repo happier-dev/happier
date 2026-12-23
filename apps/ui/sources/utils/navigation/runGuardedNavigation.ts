@@ -62,6 +62,12 @@ export async function prepareMountedTabPresentationTransfer(tabId: string): Prom
     return true;
 }
 
+/** The Home ended this sign-in, so its workspace goes now. Restorable drafts flush locally and nobody is asked. */
+export async function flushMountedWindowDrafts(): Promise<void> {
+    const guards = [...mountedGuards.values()].flatMap(bucket => [...bucket]).concat(activeUnsavedChangesGuard ?? []);
+    await Promise.allSettled(guards.map(async guard => await guard.preparePresentationTransfer?.()));
+}
+
 /** A full window releases every retained editor and its active form through the same guard owner. */
 export async function prepareMountedWindowPresentationTransfer(): Promise<boolean> {
     const guards = new Set([...mountedGuards.values()].flatMap(bucket => [...bucket]));

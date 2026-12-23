@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readClientActionRequesterRefusal } from '@/session/actions/actionPrincipalAccount';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionRealtimeConversation } from '@happier-dev/plugin-sdk/agents/runtime';
-import { UsageEventIngestRequestSchema, type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol';
+import { createActionExecutor, UsageEventIngestRequestSchema, type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
+import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { openStoredReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1, type StoredReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
+import { applyReviewCommentPreparedSensitiveMutationV1, deriveReviewCommentStructuralMutationV1, projectReviewCommentStructuralMutationV1 } from '@happier-dev/protocol/reviews/comments/mutation';
+import { ReviewCommentSetDispositionRequestV1Schema, ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { HostSessionRuntimeHookRuntime } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 import { resolveHostSessionRuntimeFactoryResult } from '@/agent/runtime/session/loop/factoryResult';
@@ -15,6 +21,12 @@ import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { runScmCommand, runWithScmCommandRunner } from '@/scm/runtime';
+import type { Metadata, UserMessage } from '@/api/types';
+import { createHappierActionIngressExecutor } from '@/agent/permissions/happierActionPermission';
+import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';
+import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
+import { SessionInputRequestV2Schema, settleSessionInputRequestV2, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 async function openSession(binding?: SessionTeamCredentialBindingIntentV1, connectedAccounts: NonNullable<AgentSessionOpenRequest['connectedAccounts']> = [], runtimeAuth?: AgentSessionRuntime['runtimeAuth'], attached = false, realtimeConversation?: AgentSessionRealtimeConversation, exec?: ExecService) {
     const agentId = 'acme-applied-reader';
@@ -74,6 +86,116 @@ async function openSession(binding?: SessionTeamCredentialBindingIntentV1, conne
 }
 
 describe('native accepted-open applied selection', () => {
+    it.each([undefined, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID])(
+        'saves advice from a stored Machine-admitted verify turn without approving a decision (profile: %s)',
+        async approvalProfileId => {
+        const { created, session, emit, agentId } = await openSession();
+        const unsubscribe = created.operations.subscribeRuntimeEvents(() => undefined);
+        const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(mode => mode.permissionMode, {
+            batcher: combinePermissionModeQueuedPrompts,
+        });
+        const storedMessage = vi.fn<(message: UserMessage) => void>();
+        registerPermissionModeMessageQueueBinding({
+            session: { sessionId: session.sessionId, onUserMessage: handler => { storedMessage.mockImplementation(handler); },
+                updateMetadata: (updater: (value: Metadata) => Metadata) => updater(session.getMetadataSnapshot() as Metadata) },
+            queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {},
+        });
+        const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedMachine' } as const;
+        const authority = settleSessionInputRequestV2({ inputAdmissionReceipt, currentSessionPermissionCeiling: 'default',
+            request: SessionInputRequestV2Schema.parse({ v: 2, producer: 'workflow', caller: { kind: 'host' },
+                workflow: { purpose: 'invocation', runId: 'workflow', invocationRecordId: 'verify-step' },
+                permission: { requestedPermissionCeiling: 'read-only' }, reviewVerification: { reviewId: 'review', verify: true },
+            }),
+        });
+        try {
+            storedMessage({ role: 'user', localId: 'verify-input', content: { type: 'text', text: 'Verify the finding.' },
+                inputAdmissionReceipt, meta: withSessionInputAuthority({}, authority) });
+            const queued = await queue.waitForMessagesAndGetAsString();
+            if (!queued) throw new Error('Stored verify input did not enter the Session queue');
+            const turnId = 'verify-turn';
+            const { message } = queued;
+            await created.operations.sendTurnPrompt(message.text, { turnId, localId: message.localId,
+                userMessageSeq: message.userMessageSeq, causalPermissionAuthority: message.causalPermissionAuthority });
+            // External Agent acknowledgement binds the real queued input to the provider turn.
+            emit({ kind: 'input-accepted', sequence: 0, sessionId: session.sessionId, emittedAtMs: 1,
+                inputIds: ['verify-input'], delivery: { kind: 'newTurn', turnId } });
+            emit({ kind: 'turn-start', sequence: 1, sessionId: session.sessionId, emittedAtMs: 2, turnId, startedBy: 'host' });
+            const actor = { kind: 'agent' as const, agentId, sessionId: session.sessionId };
+            const commentIds = ['first', 'second', 'third'];
+            const stored = new Map<string, StoredReviewCommentV1>();
+            for (const id of commentIds) {
+                const { structural, sensitive } = splitReviewCommentV1(ReviewCommentV1Schema.parse({
+                    v: 1, id, accountId: 'requester', reviewId: 'review', threadId: id,
+                    anchor: { kind: 'line', filePath: 'a.ts', line: 1 }, snapshot: { kind: 'none', capturedAt: 1 },
+                    body: 'Potential issue', bodyVersion: 1, edits: [], author: { kind: 'user', userId: 'requester' },
+                    state: 'open', flags: {}, dispositions: {}, transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1,
+                }));
+                stored.set(id, { v: 1, structural, sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ structural, sensitive, mode: 'plain' }) });
+            }
+            const approvalsCreate = vi.fn(async () => { throw new Error('Verifier requested approval'); });
+            const notificationsNotifyMe = vi.fn(async () => { throw new Error('Verifier notified the requester'); });
+            const executor = createActionExecutor({
+                approvalsCreate, notificationsNotifyMe,
+                readApprovalProfile: id => bindApprovalProfileV1([], id),
+                async reviewCommentAction({ actionId, input, reviewCommentPrincipal }) {
+                    expect(actionId).toBe('reviews.comments.setDisposition');
+                    expect(reviewCommentPrincipal?.actor).toEqual(actor);
+                    const parsed = ReviewCommentSetDispositionRequestV1Schema.parse(input);
+                    const current = stored.get(parsed.commentId)!;
+                    const opened = openStoredReviewCommentV1({ stored: current, mode: 'plain' });
+                    if (opened.status !== 'available') throw new Error('Home fixture could not open the finding');
+                    const mutation = projectReviewCommentStructuralMutationV1('reviews.comments.setDisposition', parsed);
+                    const [prepared] = deriveReviewCommentStructuralMutationV1({
+                        mutation, actor, accountId: 'requester', current: [current.structural],
+                        runtime: { now: () => 2, createId: prefix => `${prefix}-${parsed.clientMutationId}` },
+                    }).records;
+                    if (!prepared) throw new Error('Home fixture did not prepare a disposition');
+                    const sensitive = applyReviewCommentPreparedSensitiveMutationV1({ mutation, input: parsed, prepared, previous: opened.comment });
+                    const written = { v: 1 as const, structural: prepared.structural,
+                        sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ ...prepared, sensitive, mode: 'plain' }) };
+                    stored.set(parsed.commentId, written);
+                    const saved = openStoredReviewCommentV1({ stored: written, mode: 'plain' });
+                    if (saved.status !== 'available') throw new Error('Home fixture could not reopen the saved finding');
+                    return { comment: saved.comment };
+                },
+            });
+            const readWitness = () => created.operations.readActiveTurnAdmissionWitness?.() ?? null;
+            const ingress = createHappierActionIngressExecutor({
+                executor,
+                readPermission: () => ({ mode: 'default', witness: readWitness() }),
+            });
+            const context = {
+                surface: 'agent' as const, authority: 'account_automation' as const, approvalProfileId,
+                causalPermissionAuthority: readWitness()?.causalPermissionAuthority,
+                callerPermissionMode: readWitness()?.callerPermissionMode,
+                reviewCommentPrincipal: { actor },
+            };
+            for (const commentId of commentIds) {
+                const reason = `The caller checks ${commentId}.`;
+                const choice = { reviewId: 'review', commentId, expectedServerRevision: 1,
+                    disposition: 'suggest_ignore', reason, clientMutationId: `verify-${commentId}` };
+                await expect(ingress.execute('reviews.comments.setDisposition', choice, context))
+                    .resolves.toMatchObject({ ok: true, result: { comment: { id: commentId, state: 'open' } } });
+                expect(openStoredReviewCommentV1({ stored: stored.get(commentId)!, mode: 'plain' })).toMatchObject({
+                    status: 'available', comment: { state: 'open', dispositions: { [`agent:${agentId}:${session.sessionId}`]: 'suggest_ignore' },
+                        dispositionNotes: { [`agent:${agentId}:${session.sessionId}`]: { reason, by: actor, at: 2 } } },
+                });
+            }
+            for (const [actionId, input] of [
+                ['reviews.comments.edit', { reviewId: 'review' }],
+                ['reviews.comments.transition', { reviewId: 'review' }],
+                ['reviews.comments.setDisposition', { reviewId: 'review', disposition: 'blocking' }],
+                ['reviews.comments.setDisposition', { reviewId: 'another-review', disposition: 'suggest_ignore' }],
+            ] as const) {
+                await expect(ingress.execute(actionId, input, context)).resolves.toMatchObject({
+                    ok: false, errorCode: 'permission_exceeds_ceiling',
+                });
+            }
+            expect(approvalsCreate).not.toHaveBeenCalled();
+            expect(notificationsNotifyMe).not.toHaveBeenCalled();
+        } finally { unsubscribe(); await created.operations.resetOrDisposeRuntime(); }
+    });
+
     it('never borrows plugin Exec when host SCM authority is absent, including after recreation', async () => {
         // The separate composed suite proves production runner/daemon SCM wiring.
         // A bare native Session must fail closed rather than borrow plugin authority.
@@ -205,6 +327,40 @@ describe('native accepted-open applied selection', () => {
             complete('next-native-voice-turn');
             start('after-end');
             expect(created.operations.readActiveTurnAdmissionWitness?.()).toBeNull();
+        } finally { unsubscribe(); await created.operations.resetOrDisposeRuntime(); }
+    });
+    it('refuses App Actions on turns that voice left unnamed, and tells the owner what works', async () => {
+        const conversation: AgentSessionRealtimeConversation = { inspect: async () => ({ status: 'available', transport: 'webrtc' }),
+            start: async () => ({ status: 'busy' }) };
+        const { created, hookRuntime, emit } = await openSession(undefined, [], undefined, false, conversation);
+        const unsubscribe = created.operations.subscribeRuntimeEvents(() => undefined);
+        const sessionId = 'applied-reader';
+        const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+        const asked = (accountId: string) => ({ requestRef: `asked-by-${accountId}`, requester: { serverId: 'home', accountId },
+            persona: { serverId: 'home', sessionId }, origin: null });
+        let sequence = 0;
+        const base = (turnId: string) => ({ sequence: ++sequence, sessionId, emittedAtMs: sequence, turnId });
+        const readRefusal = () => {
+            const witness = created.operations.readActiveTurnAdmissionWitness?.();
+            if (!witness) throw new Error('Expected an active turn');
+            return readClientActionRequesterRefusal({ runtimeAccountId: 'owner', actionCaller: witness.agentStartCaller,
+                ...(witness.nativeRealtimeAdmission ? { nativeRealtimeInput: true as const } : {}),
+                actionRequestAttributionV1: witness.actionRequestAttributionV1 });
+        };
+        try {
+            const voice = hookRuntime.admitAgentSessionRealtimeInput?.({ conversation, agentStartCaller: caller, signal: new AbortController().signal,
+                admission: { admissionId: 'voice', occurrenceId: 'occurrence', attemptId: 'attempt' } });
+            if (!voice) throw new Error('Voice was not admitted');
+            // The owner's speech or a goal a contributor set: the Agent starts both by itself and doesn't say which it was.
+            emit({ kind: 'turn-start', ...base('unnamed-turn'), agentTurnId: 'agent-turn', startedBy: 'provider' });
+            // The owner may be the one speaking, so "only the owner may ask" would be a wrong reason; typing it is what works.
+            expect(readRefusal()).toMatchObject({ errorCode: 'client_not_available', error: expect.stringMatching(/voice.*type/i) });
+            emit({ kind: 'turn-complete', ...base('unnamed-turn') });
+            await created.operations.sendTurnPrompt('open the database', { localId: 'contributor-text', turnId: 'contributor-turn',
+                agentStartCaller: caller, userMessageSeq: 1, userMessageSeqs: [1], actionRequestAttributionV1: asked('contributor') });
+            emit({ kind: 'turn-start', ...base('contributor-turn'), agentTurnId: 'agent-text', startedBy: 'host' });
+            expect(created.operations.readActiveTurnAdmissionWitness?.()).toMatchObject({ actionRequestAttributionV1: asked('contributor') });
+            expect(readRefusal()).toMatchObject({ errorCode: 'client_not_available', error: expect.not.stringMatching(/voice/i) });
         } finally { unsubscribe(); await created.operations.resetOrDisposeRuntime(); }
     });
     it('keeps native realtime reachable through the real host adapter and retires it with the Session', async () => {

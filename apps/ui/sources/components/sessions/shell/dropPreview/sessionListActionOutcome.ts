@@ -5,10 +5,17 @@ import { t } from '@/text';
 import { projectSingleSessionActionResult } from '@/sync/ops/sessionOrganization/sessionOrganizationBatch';
 import { describeSessionListDropReason } from './sessionListDropPresentation';
 
+/** A drop files every carried Session in one batch: the first one refused is the drop's refusal. */
+function projectFiledSessionsResult(executed: ActionExecuteResult): ActionExecuteResult {
+    const value = executed.ok ? executed.result as Readonly<{ results?: readonly Readonly<{ ok: boolean }>[] }> | null : null;
+    if (!Array.isArray(value?.results) || value.results.length < 2) return projectSingleSessionActionResult(executed);
+    return projectSingleSessionActionResult({ ok: true, result: { ...value,
+        results: [value.results.find(entry => !entry.ok) ?? value.results[0]] } });
+}
+
 /** Acknowledged applied/refused or unknown, in the owner's words. */
 export function projectActionOutcome(actionId: string, executed: ActionExecuteResult): EntityDropOutcomeV1 {
-    // A dragged Session is a one-Session section batch: its own refusal is the drop's refusal.
-    const result = actionId === 'session.folder.set' ? projectSingleSessionActionResult(executed) : executed;
+    const result = actionId === 'session.folder.set' ? projectFiledSessionsResult(executed) : executed;
     if (!result.ok) {
         if (actionId === 'session.manager.set' && isManagerRefusal(result.errorCode)) {
             return { status: 'refused', reason: { code: result.errorCode, message: describeManagerRefusal(result.errorCode) } };

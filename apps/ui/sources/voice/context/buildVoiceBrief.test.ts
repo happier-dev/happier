@@ -306,7 +306,9 @@ describe('Voice brief from the mounted Inbox', () => {
         const brief = buildBriefFromInboxFixture({ inbox: { ...inbox, sessionPresentation: buildInboxSessionPresentation({
             overview: buildActivityOverviewFromCandidates(candidates),
         }) }, settings: { voice: { privacy: { shareSessionSummary: true } } } });
-        expect(brief.items).toHaveLength(3);
+        // A finished Session whose reports still work isn't Ready yet, so it waits outside the Brief.
+        expect(brief.items.map(item => item.category).sort()).toEqual(reports.working > 0
+            ? ['failed', 'needs_you'] : ['failed', 'needs_you', 'ready']);
         for (const item of brief.items) {
             expect(item.subtitle ?? '').not.toContain(t('sessionWork.strip.stillWorking', { count: reports.total }));
             if (reports.working > 0) expect(item.subtitle).toContain(t('sessionWork.strip.stillWorking', { count: reports.working }));

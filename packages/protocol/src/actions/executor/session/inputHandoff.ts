@@ -1,4 +1,4 @@
-import { SESSION_INPUT_HANDOFF_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
+import { SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import { projectActionExecuteFailure, type ActionExecuteResult } from '../../actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import { completeActionResult } from '../resultProjection.js';
@@ -7,8 +7,10 @@ import { projectSessionReferenceFailure } from '../sessionScope.js';
 import { runSessionInputHandoffV1, resolveSessionInputHandoffSelectionV1,
   type SessionInputHandoffEffectV1 } from '../../../sessions/messages/runSessionInputHandoffV1.js';
 import type { SessionInputHandoffInputV1 } from '../../../sessions/messages/sessionInputHandoffV1.js';
-import { DEFAULT_PENDING_REQUESTED_ACTION_V1 } from '../../../sessions/pending/pendingRequestedActionV1.js';
 import type { ActionSessionAddressV1 } from '../../sessionAddressV1.js';
+
+/** Host-only handoff intent for the ordinary Send child. */
+export const sessionInputHandoffSend = Symbol('sessionInputHandoffSend');
 
 /** The Session owner orchestrates ordinary child Actions; it never inherits their consent. */
 export async function executeSessionInputHandoffV1(args: Readonly<{
@@ -40,20 +42,22 @@ export async function executeSessionInputHandoffV1(args: Readonly<{
   // Existing child request identities are bounded and stable for this authored intent.
   // They also keep a retried create/send on the native owners' dedupe path.
   const childContext = { ...context, actionRequestId: input.idempotencyKey };
-  const child = async <T>(actionId: ActionId, value: unknown, serverId?: string): Promise<SessionInputHandoffEffectV1<T>> => {
-    const result = await args.executeChild(actionId, value, { ...childContext, ...(serverId ? { serverId } : {}) });
+  const child = async <T>(actionId: ActionId, value: unknown, childCaller: ActionExecutorContext = childContext): Promise<SessionInputHandoffEffectV1<T>> => {
+    const result = await args.executeChild(actionId, value, childCaller);
     if (!result.ok) return projectActionExecuteFailure(result);
     // Native Action outputs have already been validated by their canonical owner.
     return result as SessionInputHandoffEffectV1<T>;
   };
   return completeActionResult(await runSessionInputHandoffV1(input, {
-    send: ({ session, input: content, idempotencyKey }) => child('session.message.send', {
-      sessionId: session.sessionId, message: content.text,
-      requestedAction: DEFAULT_PENDING_REQUESTED_ACTION_V1,
-      ...(context.actionCaller?.kind === 'plugin' ? { idempotencyKey } : {}),
-      ...(content.attachments?.length ? { attachments: content.attachments } : {}),
-      ...(content.forgeEvidence ? { forgeEvidence: content.forgeEvidence } : {}),
-    }, session.serverId),
+    send: ({ session, input: content, idempotencyKey }) => {
+      const sendContext = { ...childContext, serverId: session.serverId, [sessionInputHandoffSend]: true };
+      return child(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+        sessionId: session.sessionId, message: content.text,
+        ...(context.actionCaller?.kind === 'plugin' ? { idempotencyKey } : {}),
+        ...(content.attachments?.length ? { attachments: content.attachments } : {}),
+        ...(content.forgeEvidence ? { forgeEvidence: content.forgeEvidence } : {}),
+      }, sendContext);
+    },
     spawn: value => child('session.spawn_new', value),
     ...(prepareMedia ? { prepareMedia: source => prepareMedia({ source, context }) } : {}),
     author: async (seed, content, _signal, media) => {

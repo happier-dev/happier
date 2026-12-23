@@ -1,9 +1,10 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod/mini";
-import { emptyHostedVoiceProviderUsage, hostedVoiceProviderUsageSchema } from "@happier-dev/protocol/voice/hostedVoice";
+import { hostedVoiceProviderUsageReportSchema, hostedVoiceProviderUsageSchema } from "@happier-dev/protocol/voice/hostedVoice";
 import { afterTx, inTx } from "@/storage/inTx";
 import { inHostedVoiceLeaseWrite } from "@/app/voice/inHostedVoiceWrite";
-import { getHostedVoiceLeaseRecoveryDeadlineMs, hostedVoiceHeartbeatCutoff, mergeHostedVoiceProviderUsage, voiceReconnectWindowMs } from "@/app/voice/hostedVoiceLeaseLifecycle";
+import { getHostedVoiceLeaseRecoveryDeadlineMs, hostedVoiceHeartbeatCutoff, hostedVoiceImageInputBindingRef,
+    mergeHostedVoiceProviderUsage, voiceReconnectWindowMs } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Fastify } from "../../types";
@@ -14,7 +15,7 @@ const params = z.object({ leaseId: voiceSessionLeaseIdSchema });
 const duration = z.number().check(z.int(), z.minimum(0), z.maximum(2_147_483_647));
 const timestamp = z.number().check(z.int(), z.minimum(0), z.maximum(8.64e15));
 const reportedUsage = { sessionId: voiceProviderConversationIdSchema, durationSeconds: duration,
-    providerUsage: z.optional(hostedVoiceProviderUsageSchema) };
+    providerUsage: z.optional(hostedVoiceProviderUsageReportSchema) };
 const ok = z.object({ ok: z.literal(true) });
 const refusal = z.object({ ok: z.literal(false), reason: z.string() });
 const response = { 200: ok, 401: refusal, 404: refusal, 503: refusal };
@@ -47,7 +48,7 @@ export function registerVoiceBridgeLeaseRoutes(
             body: z.object({ sessionId: voiceProviderConversationIdSchema }),
             response: {
                 ...response, 200: z.object({ ok: z.literal(true), reservedSeconds: duration, attestedDurationSeconds: duration,
-                    providerUsage: hostedVoiceProviderUsageSchema }), 409: refusal,
+                    providerUsage: hostedVoiceProviderUsageSchema, supportsImageInput: z.optional(z.literal(true)) }), 409: refusal,
             },
         },
     }, async (request, reply) => {
@@ -61,6 +62,7 @@ export function registerVoiceBridgeLeaseRoutes(
                 select: {
                     reservedSeconds: true, attestedDurationSeconds: true, claimedAt: true,
                     endedAt: true, providerConversationId: true, providerUsage: true, expiresAt: true,
+                    providerBindingRef: true,
                 },
             });
             if (!lease) return notFound;
@@ -84,12 +86,13 @@ export function registerVoiceBridgeLeaseRoutes(
                 },
             });
             if (claim.count === 0) return conflict;
-            const providerUsage = lease.providerUsage === null ? emptyHostedVoiceProviderUsage
-                : hostedVoiceProviderUsageSchema.parse(lease.providerUsage);
+            const providerUsage = mergeHostedVoiceProviderUsage(lease.providerUsage);
             if (onLeaseCommitted) {
                 afterTx(tx, () => onLeaseCommitted(getHostedVoiceLeaseRecoveryDeadlineMs({ claimedAt, lastHeartbeatAt: now })));
             }
-            return { ok: true, reservedSeconds: lease.reservedSeconds, attestedDurationSeconds, providerUsage } as const;
+            return { ok: true, reservedSeconds: lease.reservedSeconds, attestedDurationSeconds, providerUsage,
+                ...(lease.providerBindingRef === hostedVoiceImageInputBindingRef ? { supportsImageInput: true as const } : {}),
+            } as const;
         });
         if (result.ok) return reply.send(result);
         return reply.code(result.reason === "already_claimed" ? 409 : 404).send(result);

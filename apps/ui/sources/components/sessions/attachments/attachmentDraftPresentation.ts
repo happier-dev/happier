@@ -20,6 +20,7 @@ export function resolveAttachmentImagePresentation(source: AttachmentUploadSourc
 export function projectAttachmentDraftToAgentInputAttachment(draft: AttachmentDraft, options: Readonly<{
     webPreviewUri?: string;
     onRemove?: () => void;
+    removeAccessibilityLabel?: string;
     stageEdit?: AgentInputAttachment['stageEdit'];
     preparePastedTextEdit?: AgentInputPastedTextAttachment['prepareEdit'];
 }> = {}): AgentInputAttachment {
@@ -45,6 +46,7 @@ export function projectAttachmentDraftToAgentInputAttachment(draft: AttachmentDr
         preview: uri && image ? { kind: 'image', uri, mimeType: image.mimeType } : undefined,
         uploadProgress: draft.uploadProgress, error: draft.error, errorCode: draft.errorCode,
         ...(options.onRemove ? { onRemove: options.onRemove } : {}),
+        ...(options.removeAccessibilityLabel ? { removeAccessibilityLabel: options.removeAccessibilityLabel } : {}),
         ...(image && options.stageEdit ? { stageEdit: options.stageEdit, hasImageMarks: draft.edit !== undefined } : {}),
     };
 }

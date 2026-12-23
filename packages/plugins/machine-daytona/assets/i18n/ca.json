@@ -1,0 +1,17 @@
+{
+  "plugins.machine.daytona.actions.check": "Comprova l'accés a Daytona",
+  "plugins.machine.daytona.actions.options": "Tria una instantània de Daytona",
+  "plugins.machine.daytona.actions.acquire": "Crea un entorn aïllat de Daytona",
+  "plugins.machine.daytona.actions.reconcile": "Recupera l'entorn aïllat de Daytona",
+  "plugins.machine.daytona.actions.bootstrap": "Prepara la instància convidada de Daytona",
+  "plugins.machine.daytona.actions.inspect": "Inspecciona l'entorn aïllat de Daytona",
+  "plugins.machine.daytona.actions.power": "Canvia l'estat d'engegada a Daytona",
+  "plugins.machine.daytona.actions.renew": "Mantén disponible un entorn aïllat actiu de Daytona",
+  "plugins.machine.daytona.actions.destroy": "Suprimeix l'entorn aïllat de Daytona",
+  "plugins.machine.daytona.actions.observe-cleanup": "Segueix la supressió a Daytona",
+  "plugins.machine.daytona.actions.prepare-build": "Genera una instantània preparada de Daytona",
+  "plugins.machine.daytona.actions.prepare-inspect": "Inspecciona la instantània preparada de Daytona",
+  "plugins.machine.daytona.actions.prepare-destroy": "Suprimeix la instantània preparada de Daytona",
+  "plugins.machine.daytona.actions.exec": "Executa a la instància convidada de Daytona",
+  "plugins.machine.daytona.actions.put-file": "Escriu un fitxer a la instància convidada de Daytona"
+}

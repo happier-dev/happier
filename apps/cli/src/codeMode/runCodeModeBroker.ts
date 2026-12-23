@@ -1,13 +1,15 @@
-import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 export type ScriptToolOperation = 'search' | 'describe' | 'call';
 
 export type ScriptToolResult =
   | Readonly<{ ok: true; result: unknown }>
-  | Readonly<{ ok: false; errorCode: string; error: string; failureCause?: ActionFailureCauseV1 }>;
+  | Readonly<{ ok: false; errorCode: string; error: string; details?: ActionExecuteFailure['details']; failureCause?: ActionFailureCauseV1 }>;
 
 export type ScriptToolConnection = Readonly<{
   execute: (operation: ScriptToolOperation, input: Record<string, unknown>, signal: AbortSignal) => Promise<ScriptToolResult>;
+  /** Balanced start/end edges for approval waits, including concurrent calls. */
+  observeApprovalWait?: (listener: (waiting: boolean) => void) => () => void;
   close: () => void | Promise<void>;
 }>;
 
@@ -22,12 +24,14 @@ export type ScriptToolCallRecord = {
 export class ScriptToolRefusal extends Error {
   readonly code: string;
   readonly failureCause?: ActionFailureCauseV1;
+  readonly details?: ActionExecuteFailure['details'];
 
   constructor(result: Extract<ScriptToolResult, { ok: false }>) {
     super(result.error);
     this.name = 'ScriptToolRefusal';
     this.code = result.errorCode;
     this.failureCause = result.failureCause;
+    this.details = result.details;
   }
 }
 

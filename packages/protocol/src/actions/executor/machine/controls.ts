@@ -32,7 +32,7 @@ import { MachineManagedInstallationRespondInputSchema } from '../../specs/machin
 import type { PersonalHomeCreateInputSchema } from '../../specs/machineConnection.js';
 import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1, MACHINE_ACTIVITY_LIST_ACTION_ID, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, MACHINE_PAIRING_CANCEL_ACTION_ID_V1, PERSONAL_HOME_CREATE_ACTION_ID_V1 } from '../../specs/machineConnectionActionIdsV1.js';
 import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '../../specs/machineConnectionActionIdsV1.js';
-import { MachineAddLocalStartInputSchema } from '../../specs/machineConnection.js';
+import { HomeClientCertificateChangeInputSchema, MachineAddLocalStartInputSchema } from '../../specs/machineConnection.js';
 import { isMachineTerminalActionId, MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS } from '../../specs/machineTerminal.js';
 import type { ActionExecuteResult, ActionExecutorContext } from '../types.js';
 import type { ActionApprovalScopeV1 } from '../../actionSettings.js';
@@ -302,6 +302,13 @@ export async function dispatchMachineControls3(inv: Pick<CoreInvocation, 'action
       if (actionId === 'homes.connect') {
         if (!deps.homeConnect) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         return completeActionResult(await deps.homeConnect(parsed.data as z.infer<typeof HomeConnectInputSchema>, ctx));
+      }
+      if (actionId === 'homes.clientCertificate.replace' || actionId === 'homes.clientCertificate.remove') {
+        if (!deps.homeClientCertificateChange) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+        return completeActionResult(await deps.homeClientCertificateChange(
+          actionId === 'homes.clientCertificate.replace' ? 'replace' : 'remove',
+          HomeClientCertificateChangeInputSchema.parse(parsed.data), ctx,
+        ));
       }
       if (actionId === PERSONAL_HOME_CREATE_ACTION_ID_V1) {
         if (!deps.personalHomeCreate) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };

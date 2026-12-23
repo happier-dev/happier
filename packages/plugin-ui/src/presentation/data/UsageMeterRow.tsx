@@ -221,7 +221,8 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
                     <View style={styles.valuePlaceholder} />
                 </View>
             ) : !value ? (
-                resetAt ? <Text tabularNumbers style={[styles.reset, { width: resetWidth }, props.resetTone === 'warning' ? styles.valueWarning : null]} numberOfLines={1}>{resetAt}</Text> : null
+                // The verdict column is held empty or not, so every bar of a list ends on one x (USAGE 346 D3).
+                <Text tabularNumbers style={[styles.reset, { width: resetWidth }, props.resetTone === 'warning' ? styles.valueWarning : null]} numberOfLines={1}>{resetAt}</Text>
             ) : amountMode ? (
                 <>
                     <Text tabularNumbers style={[valueStyle, styles.amount]}>{value}</Text>

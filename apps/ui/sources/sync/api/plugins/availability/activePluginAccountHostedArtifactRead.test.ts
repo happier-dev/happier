@@ -211,7 +211,7 @@ describe('active Account-hosted plugin Artifact reader', () => {
         let response = await createResponse(encryption);
         const request = vi.fn(async () => Response.json(response));
         const current = createReader({ lifetime, request, readAccountIdentity,
-            decryptDataEncryptionKey: value => encryption.decryptEncryptionKey(value) });
+            decryptDataEncryptionKey: value => encryption.decryptEncryptionKey(value, { dataKeyPurpose: undefined }) });
         const candidate = createActivePluginAccountHostedArtifactSourceCandidate({ accountLifetime: lifetime, reader: current.reader });
         const sourceInput = { artifact: { pluginId: release.pluginId, contributionId: slot.contributionId,
             artifactId: slot.artifactId, tier: slot.tier, platform: slot.platform, digest: artifactDigest,
@@ -331,7 +331,7 @@ describe('active Account-hosted plugin Artifact reader', () => {
                 ...(e2ee ? {
                     readAccountIdentity: e2ee.readAccountIdentity,
                     decryptDataEncryptionKey: (value: Parameters<Encryption['decryptEncryptionKey']>[0]) =>
-                        e2ee.encryption.decryptEncryptionKey(value),
+                        e2ee.encryption.decryptEncryptionKey(value, { dataKeyPurpose: undefined }),
                 } : {}),
             });
             const hashing = vi.spyOn(platformDigest, 'digest');

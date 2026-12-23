@@ -126,11 +126,11 @@ it('places an Account Action locally through the shared native HTTP adapter unti
     const originalAdapter = nativeTransfer.resolveTauriRuntimeFetch;
     const { installNativeRuntimeFetchBoundaryForTest } = await import('./nativeRuntimeFetch');
     const { standardCleanup } = await import('../cleanup/standardCleanup');
-    const { executeAccountActionAtRuntimeHost } = await import('@/components/plugins/surfaces/accountActionPlacement');
+    const { executeContributedActionAtRuntimeHost } = await import('@/components/plugins/surfaces/accountActionPlacement');
     installNativeRuntimeFetchBoundaryForTest();
     installNativeRuntimeFetchBoundaryForTest();
     try {
-        const result = await executeAccountActionAtRuntimeHost({ accountScope: { serverId: 'native-fixture', accountId: 'account' },
+        const result = await executeContributedActionAtRuntimeHost({ accountScope: { serverId: 'native-fixture', accountId: 'account' },
             action: { pluginId: 'example.native-fixture', localId: 'read' },
             execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } },
             input: {}, context: { surface: 'ui' }, signal: new AbortController().signal,

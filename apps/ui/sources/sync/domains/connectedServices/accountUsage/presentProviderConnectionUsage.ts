@@ -31,6 +31,7 @@ export type ProviderUsageMeterPresentation = Readonly<{
   amount: ProviderUsageAmount | null;
   /** What is left of the provider's own cap; null without one, so no bar is drawn. */
   remainingPct: number | null;
+  resetAtMs?: number;
   tone: 'neutral' | 'success' | 'warning' | 'danger';
   estimated: boolean;
 }>;
@@ -137,6 +138,7 @@ function presentMeter(
 ): ProviderUsageMeterPresentation {
   const amount = presentAmount(meter);
   const { remainingPct } = deriveQuotaMeterValues(meter);
+  const resetAtMs = meter.resetAtMs ?? meter.resetsAt;
   const overdrawn =
     amount !== null && amount.kind !== 'used' && amount.remaining < 0;
   return {
@@ -146,6 +148,7 @@ function presentMeter(
     ...(meter.currency ? { currency: meter.currency } : {}),
     amount,
     remainingPct,
+    ...(resetAtMs == null ? {} : { resetAtMs }),
     tone: overdrawn
       ? 'danger'
       : resolveQuotaMeterTone({ remainingPct, status: meter.status }),

@@ -1,4 +1,4 @@
-import { projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { isSessionModelRefSourceBound, projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readMachineIsolationPolicyV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
@@ -14,7 +14,7 @@ import { FollowPolicyV1Schema, type FollowPolicyV1 } from '@happier-dev/protocol
 import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/execution/runs/executionRunNotifyParentDefaultV1';
 import type { ExecutionRunOutputObservation } from '@happier-dev/protocol/reviews/reviewNarration';
 import { readExecutionRunOfferedModel, usesExecutionRunProviderModel } from './structuredOutputAdmission';
-import { isExecutionRunInRequesterAccountScope, resolveExecutionRunRequesterAccountId } from './requesterScope';
+import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun, isSideQuestionForAnotherAccount, isUnnamedOwnerExecutionRun, resolveExecutionRunRequesterAccountId } from './requesterScope';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { runWithScmExecutionRunAccountScope } from './profileStart';
 import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparison';
@@ -40,7 +40,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseExecutionRunStartOutsideCallerModelsV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { executionRunChildSelectionNeedsAppliedParent, readExecutionRunAppliedParentModelId, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
+import { EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE, executionRunChildSelectionNeedsAppliedParent, readExecutionRunAppliedParentModelId, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV2, ExecutionRunConnectedServicesLaunchV1, ExecutionRunUserTranscriptDirective, ExecutionRunBridgeLifecycleHookEventIdV1, ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartRequest, ExecutionRunResultContractV1, TeamCredentialProviderModelSelectionV1, SessionRunPromptReadActionIdV1, SessionRunPromptContextV1, SessionInputCausalPermissionAuthorityV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 import { SessionRunPromptContextV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import {
@@ -50,8 +50,8 @@ import {
   type SessionInputRequest,
 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
-import { renderSessionInputContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import { isSessionProviderInputOutcomeTerminal, type DurableProviderInputAcceptanceV1, type SessionProviderInputOutcome } from '@/agent/runtime/session/input/providerInputOutcome';
+import { renderSessionInputContextBlockV1, renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import { isSessionProviderInputOutcomeTerminal, type DurableProviderInputAcceptanceV1, type SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { readActionCompletionRunObservationV1, isActionCompletionRunObservationPendingV1 } from '@happier-dev/protocol/actions/actionCompletion';
@@ -73,6 +73,7 @@ import {
   type ExecutionRunStartResult,
   type ExecutionRunState,
 } from './executionRunTypes';
+import { reviewScopeForInput } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { ExecutionRunStructuredMeta } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
@@ -96,7 +97,8 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildSessionTranscriptRetrievalInvocation } from '@/agent/tools/happierTools/runtime/buildSessionTranscriptRetrievalInvocation';
 import { readBackgroundRunTaskChoice, readLlmTaskRunnerCandidatesOnThisMachine, resolveLlmTaskRunnerOnThisMachine } from '@/agent/executionRuns/tasks/llmTaskRunner';
 import { projectLlmTaskRunnerResolutionWireV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
-import { readRequesterAccountActionTransportContext, readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createUsageObservationPublisher } from '@/usage/createUsageObservationPublisher';
+import { readRequesterAccountActionTransportContext, readRequesterAccountActionContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import {
@@ -172,7 +174,7 @@ import { readExecutionRunParentSessionPermissionResponseTarget } from '@/agent/e
 import { buildRunScopedExecutionPermissionRequestId } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { isAgentStructuredQuestionRequest } from '@/agent/permissions/requestKind';
-import { normalizeStructuredQuestionPermissionAnswers } from '@/agent/permissions/structuredQuestionAnswers';
+import { normalizeStructuredQuestionPermissionAnswers, readStructuredQuestionPermissionQuestions } from '@/agent/permissions/structuredQuestionAnswers';
 import { emitBridgeLifecycleHookEventBestEffort } from '@/agent/runtime/bridges/_shared/emitBridgeLifecycleHookEventBestEffort';
 import { createExecutionRunCodedError, createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorCode, markExecutionRunStartPreparationFailure } from './errors';
 import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
@@ -185,17 +187,19 @@ import type {
 import { runWithExecutionRunTranscriptCustody, createExecutionRunTranscriptProjection } from './messages/sessionStateEmission';
 import { createExecutionRunTranscriptCustodyError, isExecutionRunTranscriptCustodyError } from './executionRunTranscriptPublisher';
 import { logger } from '@/ui/logger';
-import { runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { redactTranscriptSecrets, runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/runPermissionModePromptLoop';
 import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { projectExecutionRunPublicState, readBackendExecutionRunTurnInFlight, type ExecutionRunPublicStateUpdateOptions } from './publicState';
-import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunQuestionOfferSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import {
   LaunchSecretReferenceOverlayError,
   attachLaunchSecretReferenceOverlayProviderError,
+  assertRequiredMachineSecrets,
   resolveSecretReferenceOverlayEnvironment,
 } from '@/settings/secrets/secretReferenceOverlay';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
@@ -257,6 +261,7 @@ export function buildExecutionRunSessionPromptContext(params: Readonly<{
 }
 
 type ExecutionRunRuntimeCreateOptions = Readonly<{
+  reviewVerification?: ExecutionRunManagerStartParams['reviewVerification'];
   backgroundTaskDirect?: true | 'voice_auto';
   runnerAgentTarget?: import('@happier-dev/protocol').AgentExecutionTargetV1;
   nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
@@ -354,7 +359,10 @@ async function prepareExecutionRunManagerStartParams(
   { preparedReviewScmScope, ...params }: ExecutionRunManagerStartParams,
   cwd: string,
   profileCatalog: ExecutionRunProfileContributionCatalog,
-  engineRegistry?: ExecutionRunProfileCatalogResolution['engineRegistry'],
+  { engineRegistry, hasExplicitReviewRunnerBinding }: Readonly<{
+    engineRegistry?: ExecutionRunProfileCatalogResolution['engineRegistry'];
+    hasExplicitReviewRunnerBinding: boolean;
+  }>,
 ): Promise<ExecutionRunManagerStartParams> {
   const runtimeTarget = resolveExecutionRunRuntimeBackendTarget(params.backendTarget, engineRegistry?.contributions);
   if (runtimeTarget) params = { ...params, backendTarget: runtimeTarget };
@@ -364,6 +372,7 @@ async function prepareExecutionRunManagerStartParams(
       agentId: resolveExecutionRunRuntimeBackendId(params.backendTarget),
       profileId: params.profileId,
       profileSourceCustody: params.profileSourceCustody,
+      reviewScope: reviewScopeForInput(params.intentInput),
     });
     if (selection) params = { ...params, profileId: selection.profileId,
       ...(selection.profileSourceCustody ? { profileSourceCustody: selection.profileSourceCustody } : {}) };
@@ -386,6 +395,7 @@ async function prepareExecutionRunManagerStartParams(
   }, () => profile.prepareStartParams?.({
     sessionId: params.sessionId,
     request: omitExecutionRunRoleCompositionContext(params) as unknown as ExecutionRunStartRequest,
+    hasExplicitReviewRunnerBinding,
     ...(preparedReviewScmScope ? { preparedReviewScmScope } : {}),
     ...(params.accountSettings ? { accountSettings: params.accountSettings } : {}),
     cwd,
@@ -475,6 +485,12 @@ export type ExecutionRunHostBridgeOptions = Readonly<{
   resolveProvidersFeatureEnabled?: () => boolean | Promise<boolean>;
   resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;
 }>;
+
+/** The daemon can't open the asker's own Agent or Provider for a Session of another Account yet. */
+const SIDE_QUESTION_RUNNER_UNAVAILABLE = {
+  errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE',
+  error: "Side questions in another person's session aren't available yet. Send a message to the session instead.",
+} as const;
 
 /**
  * Canonical execution-run host-bridge owner. The older March/plan-only
@@ -1723,6 +1739,27 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const canUseInstalledAccount = usesSessionAccount && (scope === 'session_owned'
         || (run && this.runtimeAccountId && resolveExecutionRunRequesterAccountId(run) === this.runtimeAccountId));
     const resolveManagedPurposeBindingIntentSelection = canUseInstalledAccount ? this.resolveManagedPurposeBindingIntentSelection : undefined;
+    const start = opts.start;
+    const workflowUsageBound = start?.workflowUsageBound || Boolean(run?.originWorkflowRunId);
+    const finiteAccountUsage = run && start && run.runClass === 'bounded' ? (() => {
+      const ingress = opts.projectLaunchContext?.ingress;
+      const admitted = run.executionAuthorization;
+      const inbound = readRunRequesterAuthorization(ingress);
+      const requesterAccountId = admitted?.binding.accountId ?? resolveExecutionRunRequesterAccountId(run)
+        ?? inbound?.binding.accountId ?? ingress?.machineAdmission?.actorAccountId;
+      const requester = readRequesterAccountActionTransportContext(admitted)
+        ?? (inbound?.binding.accountId === requesterAccountId ? readRequesterAccountActionTransportContext(inbound) : null);
+      const ownsSession = scope === 'session_owned' && (requesterAccountId === undefined
+        ? usesSessionAccount : requesterAccountId === this.runtimeAccountId);
+      if (ownsSession) return undefined;
+      const bootstrap = ingress?.requesterSessionBootstrap ?? opts.projectLaunchContext?.requester?.bootstrap;
+      const transport = requester ?? (bootstrap?.attribution.accountId === requesterAccountId ? bootstrap : undefined)
+        ?? (requesterAccountId !== undefined && requesterAccountId === this.runtimeAccountId
+          ? sessionAccountSnapshotResolver?.readOperationContext?.() : undefined);
+      if (!transport || workflowUsageBound) return {};
+      return { publish: createUsageObservationPublisher({ token: transport.credentials.token,
+        apiServerUrl: transport.serverHttpBaseUrl, emitUsageEvent: () => null }).publishAccountRuntime };
+    })() : undefined;
     const sessionConfigurationMetadata = (() => {
       if (scope !== 'session_owned') return undefined;
       const metadata = this.sessionInteractionHost?.session.getMetadataSnapshot();
@@ -1732,7 +1769,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ? metadata
         : undefined;
     })();
+    const ownRun = isInstalledAccountExecutionRun({ run, launch: opts.projectLaunchContext, installedAccountId: this.runtimeAccountId });
     const runtime = createExecutionRunBridgeRuntime({
+      filterHostEnvironment: !ownRun,
+      requesterHome: !ownRun && !isUnnamedOwnerExecutionRun(run),
       nativeSandbox: opts.nativeSandbox,
       ...(opts.functionTools ? { functionTools: opts.functionTools } : {}),
       onToolNormalizationSource: (source) => { toolNormalizationSource = source; },
@@ -1771,6 +1811,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       runnerAgentTarget: opts.runnerAgentTarget,
       permissionMode: opts.permissionMode,
       workspaceWrites: opts.workspaceWrites,
+      ...(opts.reviewVerification ? { reviewVerification: opts.reviewVerification } : {}),
       ...(opts.causalPermissionAuthority
         ? { causalPermissionAuthority: opts.causalPermissionAuthority }
         : {}),
@@ -1808,16 +1849,18 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(opts.connectedServicesDefaultServiceIds && opts.connectedServicesDefaultServiceIds.length > 0
         ? { connectedServicesDefaultServiceIds: opts.connectedServicesDefaultServiceIds }
         : {}),
-      start: opts.start && run?.intent === 'review' && run.runClass === 'bounded'
-        && run.retentionPolicy === 'resumable' && run.requesterWorkAttributionV1
-        ? { ...opts.start, openReviewWork: () => openFiniteReviewWork(run, cwd, async () => {
-          const current = this.runs.get(run.runId);
-          if (!current) throw new Error('Review Run disappeared before retaining its checkpoint.');
-          const checkpoint = { ...current, reviewWorkPreparedCwd: cwd };
-          this.runs.set(run.runId, checkpoint);
-          await this.enqueueMarkerWrite(run.runId, () => retainExecutionRunState(checkpoint));
-        }) }
-        : opts.start ?? null,
+      start: start ? { ...start,
+        ...(finiteAccountUsage ? { finiteAccountUsage } : {}),
+        ...(workflowUsageBound ? { workflowUsageBound: true as const } : {}),
+        ...(run?.intent === 'review' && run.runClass === 'bounded' && run.requesterWorkAttributionV1
+          ? { openReviewWork: () => openFiniteReviewWork(run, cwd, async () => {
+            const current = this.runs.get(run.runId);
+            if (!current) throw new Error('Review Run disappeared before retaining its checkpoint.');
+            const checkpoint = { ...current, reviewWorkPreparedCwd: cwd };
+            this.runs.set(run.runId, checkpoint);
+            await this.enqueueMarkerWrite(run.runId, () => retainExecutionRunState(checkpoint));
+          }) } : {}),
+      } : null,
       happyHomeDir: this.happyHomeDir,
       ...(opts.engineRegistry ? { engineRegistry: opts.engineRegistry } : {}),
       ...(opts.providerLaunch ? { providerLaunch: opts.providerLaunch } : {}),
@@ -1946,7 +1989,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     // Keep its private requester ports with the existing runtime lifetime,
     // including cold resume; currentness still checks the admitted authority.
     const releaseRequester = opts.projectLaunchContext?.forRunLifetime ? undefined
-      : (requesterCustody ?? readRequesterAccountActionContext(opts.projectLaunchContext?.ingress?.callerInputAuthorization))?.retain();
+      : (requesterCustody ?? readRequesterAccountActionContext(opts.projectLaunchContext?.ingress?.callerInputAuthorization))?.retain()
+        ?? opts.projectLaunchContext?.requester?.bootstrap.retain?.();
     const retainedRuntime = releaseRequester ? withExecutionRunHostRuntimeCleanup(runtime, releaseRequester) : runtime;
     // Preserve runtime accessors and the host's pending-permission projection.
     return Object.create(retainedRuntime, {
@@ -2419,6 +2463,30 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     };
   }
 
+  projectDetachedQuestionOffers(run: ExecutionRunState, requestIds: readonly string[]): ReturnType<ExecutionRunHostBridgeContract['projectDetachedQuestionOffers']> {
+    const controller = this.controllers.get(run.runId);
+    const store = controller?.kind === 'backend' ? controller.currentInputPermissionRequestStore?.store : undefined;
+    if (!store?.readOutstandingRequest) return [];
+    return runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(run.runId), () => requestIds.flatMap(requestId => {
+      const request = store.readOutstandingRequest?.(requestId);
+      if (!request) return [];
+      const questions = readStructuredQuestionPermissionQuestions(request).map(question => {
+        const prompt = redactTranscriptSecrets(question.prompt);
+        if (question.type === 'text') return { ...question, prompt };
+        return { ...question, prompt, choices: question.choices.map(choice => ({
+          ...choice, label: redactTranscriptSecrets(choice.label),
+          ...(choice.description === undefined ? {} : { description: redactTranscriptSecrets(choice.description) }),
+        })) };
+      });
+      // A legacy answer key may be the prompt or choice text itself. A masked key
+      // would no longer address the original question, so omit that whole form.
+      if (questions.some(question => redactTranscriptSecrets(question.id) !== question.id
+        || (question.type !== 'text' && question.choices.some(choice => redactTranscriptSecrets(choice.id) !== choice.id)))) return [];
+      const offer = ExecutionRunQuestionOfferSchema.safeParse({ requestId, questions });
+      return offer.success ? [offer.data] : [];
+    }));
+  }
+
   projectPublicState(run: ExecutionRunState): ExecutionRunPublicState {
     const ctrl = this.controllers.get(run.runId) ?? null;
     const inputTurns = this.projectInputTurns(run, ctrl ?? undefined);
@@ -2452,6 +2520,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     request: ExecutionRunListRequest,
     scopeSessionId: string | null,
     requester?: ExecutionRunState['requesterWorkAttributionV1'],
+    protectedObservationAccountId?: string | null,
   ): readonly ExecutionRunPublicState[] | null {
     if (scopeSessionId === null && !requester) return null;
     const requestedBackendId =
@@ -2465,6 +2534,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const selected: ExecutionRunState[] = [];
     for (const run of this.runs.values()) {
       if (!this.isRunInRequestScope(run, scopeSessionId, requester)) {
+        continue;
+      }
+      if (protectedObservationAccountId !== undefined
+        && !isExecutionRunInRequesterAccountScope(run, protectedObservationAccountId ?? undefined)) {
         continue;
       }
       if (requestedBackendTargetKey && buildBackendTargetKeyV2(readBackendTargetRefV2(run.backendTarget)) !== requestedBackendTargetKey) {
@@ -2571,7 +2644,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         onWorkerUpdateRetained: async (input) => {
           this.workerUpdates.set(input.localId, input);
           await this.publishWorkerUpdate(input);
-          for (const wake of this.workerUpdateWaiters) wake(input.sessionId);
+          if (!input.parentRunId) for (const wake of this.workerUpdateWaiters) wake(input.sessionId);
         },
         profileCatalog: this.readRunProfileCatalog(runId),
         ...(this.reviewComments ? { reviewComments: this.reviewComments } : {}),
@@ -2665,6 +2738,27 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   private async publishWorkerUpdate(input: RetainedExecutionRunWorkerUpdate): Promise<void> {
+    if (input.parentRunId && shouldWakeParentForExecutionRunUpdate(input)) {
+      const session = this.sessionInteractionHost?.session;
+      if (session?.sessionId !== input.sessionId || !session.enqueueSessionUserMessageWithDisposition) return;
+      try {
+        const result = await session.enqueueSessionUserMessageWithDisposition({
+          localId: input.localId,
+          text: renderWorkerUpdatePromptBlockV1(input.update),
+          recipient: { kind: 'execution_run', runId: input.parentRunId },
+          requestedAction: { v: 1, kind: 'enqueue' },
+          inputAdmission: buildTrustedHostSessionInputAdmissionV1(null),
+        });
+        if (result.status === 'accepted' || result.status === 'alreadyAccepted') {
+          this.projectWorkerUpdate(input).acknowledgeAccepted();
+        } else {
+          logger.warn('[EXECUTION RUN] Exact parent completion admission unavailable', { runId: input.parentRunId, code: result.code });
+        }
+      } catch {
+        logger.warn('[EXECUTION RUN] Exact parent completion admission failed', { runId: input.parentRunId });
+      }
+      return;
+    }
     const binding = this.workerUpdatePublisher;
     if (!binding || binding.sessionId !== input.sessionId) return;
     try {
@@ -2716,7 +2810,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   async takeWorkerUpdate(sessionId: string, signal: AbortSignal): Promise<Extract<HostContextOnlySourceInput, { kind: 'worker_update' }> | null> {
     await this.recoverWorkerUpdates();
     if (signal.aborted) return null;
-    const pending = [...this.workerUpdates.values()].find((input) => input.sessionId === sessionId
+    const pending = [...this.workerUpdates.values()].find((input) => input.sessionId === sessionId && !input.parentRunId
       && shouldWakeParentForExecutionRunUpdate(input));
     return pending ? this.projectWorkerUpdate(pending) : null;
   }
@@ -2726,7 +2820,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (input.signal.aborted) return [];
     const prepared: PreparedWorkerContextItem[] = [];
     for (const pending of this.workerUpdates.values()) {
-      if (pending.sessionId !== sessionId) continue;
+      if (pending.sessionId !== sessionId || (pending.parentRunId && shouldWakeParentForExecutionRunUpdate(pending))) continue;
       const source = this.projectWorkerUpdate(pending);
       prepared.push({ localId: pending.localId, update: pending.update, recheckAdmission: source.recheckAdmission, acknowledgeAccepted: source.acknowledgeAccepted });
     }
@@ -2741,7 +2835,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         signal.removeEventListener('abort', onAbort);
         resolve(changed);
       };
-      const hasWake = () => [...this.workerUpdates.values()].some((pending) => pending.sessionId === sessionId
+      const hasWake = () => [...this.workerUpdates.values()].some((pending) => pending.sessionId === sessionId && !pending.parentRunId
         && shouldWakeParentForExecutionRunUpdate(pending));
       const onChange = (changedSessionId: string) => { if (changedSessionId === sessionId && hasWake()) finish(true); };
       const onAbort = () => finish(false);
@@ -2824,6 +2918,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   ): Promise<ExecutionRunStartResult> {
     if (request.actionRequestAttributionV1) request = { ...request,
       actionRequestAttributionV1: materializeActionRequestAttributionV1(request.actionRequestAttributionV1) };
+    // It would answer with the Session's own Agent sign-in and conversation.
+    if (isSideQuestionForAnotherAccount({ ...request, executionAuthorization: request.requesterExecutionAuthorization }, this.runtimeAccountId)) {
+      throw markExecutionRunStartPreparationFailure(createExecutionRunCodedError(SIDE_QUESTION_RUNNER_UNAVAILABLE.errorCode,
+        SIDE_QUESTION_RUNNER_UNAVAILABLE.error), 'execution_run_profile_preparation_failed');
+    }
     if (request.intent === 'voice_agent') request.signal?.throwIfAborted();
     const accountSnapshotResolver = capturedAccountSource
       ? capturedAccountSource.resolveAccountSettingsSnapshot
@@ -2893,6 +2992,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     } : resolution, options => {
       const projectLaunchContext = bindRetainedRunProjectLaunch(params.projectLaunchContext, admittedAccount?.authorization);
       return this.createExecutionRunRuntime({ ...options, nativeSandbox,
+        ...(params.reviewVerification ? { reviewVerification: params.reviewVerification } : {}),
         resolveAccountSettingsSnapshot: admittedAccount?.read ?? accountSnapshotResolver,
         ...(params.projectSetupOperation && !projectLaunchContext?.forRunLifetime ? { projectSetupOperation: params.projectSetupOperation } : {}),
         ...(projectLaunchContext ? { projectLaunchContext } : {}) });
@@ -2955,9 +3055,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       try {
         if (params.intent === 'scm_diff_summary' && params.sessionId !== null && !params.workflowRunId) {
           const input = ExecutionRunScmDiffSummaryInputV1Schema.parse(params.intentInput ?? {});
-          const needsAppliedParent = executionRunChildSelectionNeedsAppliedParent({ ...params, lifecycle: 'attached' });
+          const lifecycle = params.startedCrewRow ? 'independent' : 'attached';
+          const needsAppliedParent = executionRunChildSelectionNeedsAppliedParent({ ...params, lifecycle });
           const parent = needsAppliedParent
-            ? await Promise.resolve().then(() => this.sessionInteractionHost?.readAppliedChildSelection?.({ waitForReady: true }))
+            ? await Promise.resolve().then(() => this.sessionInteractionHost?.readAppliedChildSelection?.({
+              waitForReady: true, ...(params.signal ? { signal: params.signal } : {}),
+            }))
               .catch(() => ({ status: 'unavailable' as const })) ?? { status: 'unavailable' as const }
             : { status: 'unavailable' as const };
           if (parent.status === 'applied'
@@ -2969,7 +3072,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             // The SCM owner must admit another default Agent through the Action
             // gate; a profile input cannot change the already admitted target.
             throw createExecutionRunCodedError('execution_run_parent_selection_unavailable',
-              'The parent applied model and route are unavailable. Choose an explicit child model and route.');
+              EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE);
           }
           const needsDefaultRoute = params.childSelection === 'agentDefault';
           const accountSettings = params.accountSettings ?? (needsDefaultRoute ? await this.resolveAccountSettings?.() : undefined);
@@ -2977,7 +3080,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           const agentDefaultSelection = needsDefaultRoute
             ? resolveExecutionRunAgentDefaultSelection({ backendTarget: selectionTarget, accountSettings }) : null;
           summarySelection = resolveExecutionRunChildSelection({
-            backendTarget: selectionTarget, lifecycle: 'attached', parent,
+            backendTarget: selectionTarget, lifecycle, parent,
             ...(resolution.engineRegistry ? {
               agentCatalogEntry: resolution.engineRegistry.contributions.agentDefinitionsById
                 .get(resolveExecutionRunRuntimeBackendId(selectionTarget))?.catalogEntry ?? null,
@@ -3012,7 +3115,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         params,
         params.cwd ?? this.cwd,
         resolution.profileCatalog,
-        resolution.engineRegistry,
+        {
+          engineRegistry: resolution.engineRegistry,
+          hasExplicitReviewRunnerBinding: Boolean(request.runnerAgentTarget || request.teamCredentialModel
+            || (request.modelSelection && isSessionModelRefSourceBound(request.modelSelection))),
+        },
       ).catch((error: unknown) => {
         throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed');
       });
@@ -3045,7 +3152,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         // choice. A failed fresh read cannot inherit a predecessor default.
         preparedParams = { ...preparedParams, runReportPolicy: FollowPolicyV1Schema.parse(await this.resolveRunReportPolicy(params.signal)) };
       }
-      const secretReferenceOverlay = preparedParams.secretReferenceOverlay;
+      const { secretReferenceOverlay, requiredMachineSecretNames } = preparedParams;
       let runInteractionStore = preparedParams.getPermissionRequestStore?.() ?? null;
       const startsDetachedInput = preparedParams.sessionId === null
         && preparedParams.initialInput?.kind !== 'deferred_session_pending';
@@ -3161,7 +3268,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                       policy: resolveExecutionRunPolicy(),
                       isExecutionRunsEnabled: () => true,
                       context: {
-                        sessionId, cwd,
+                        sessionId, cwd, ...(this.machineId ? { machineId: this.machineId } : {}),
                         serverId: authorization?.binding.serverIdentityId,
                         serverUrl: requester.serverHttpBaseUrl,
                         runtimeAccountId: this.runtimeAccountId,
@@ -3185,7 +3292,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ...(finalizeStartParamsForRuntime ? { finalizeStartParamsForRuntime } : {}),
         resolveAccountSettingsSnapshot: accountSnapshotResolver,
         childSelectionContext: {
-          lifecycle: preparedParams.sessionId === null || preparedParams.workflowRunId || usesBackgroundTaskRunner ? 'independent' : 'attached',
+          lifecycle: preparedParams.sessionId === null || preparedParams.workflowRunId
+            || preparedParams.startedCrewRow || usesBackgroundTaskRunner ? 'independent' : 'attached',
           readAppliedParentSelection: this.sessionInteractionHost?.readAppliedChildSelection,
           ...(summarySelection ? { resolvedSelection: summarySelection } : {}),
         },
@@ -3197,9 +3305,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         sendAcp: this.sendAcp,
         streamedTranscriptSession: this.streamedTranscriptSession,
         createRuntime: runtimeSnapshot.createRuntime,
-        ...(secretReferenceOverlay
+        ...(secretReferenceOverlay || requiredMachineSecretNames?.length
           ? {
               admitSecretReferenceOverlay: async () => {
+                assertRequiredMachineSecrets(requiredMachineSecretNames ?? [], isInstalledAccountExecutionRun({
+                  run: { ...preparedParams, executionAuthorization: preparedParams.requesterExecutionAuthorization },
+                  launch: preparedParams.projectLaunchContext, installedAccountId: this.runtimeAccountId,
+                }) ? sessionProcessEnvironment() : undefined);
+                if (!secretReferenceOverlay) return {};
                 let snapshot: ActiveAccountSettingsSnapshot | null;
                 try {
                   snapshot = await accountSnapshotResolver?.({
@@ -3423,6 +3536,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (!run || (params.admittedRun && run !== params.admittedRun)) {
       return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
     }
+    if (isSideQuestionForAnotherAccount(run, this.runtimeAccountId)) return { ok: false, ...SIDE_QUESTION_RUNNER_UNAVAILABLE };
     const accountSnapshotResolver = this.bindInvocationAccountSettingsSnapshot(params.projectLaunchContext?.ingress);
     if (params.pendingInput && (run.sessionId === null || run.runClass !== 'bounded'
       || run.status !== 'failed' || params.resume !== true)) {
@@ -3814,6 +3928,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (!params.admittedRun) await this.recoverRetainedRun(runId);
     if (params.admittedRun && this.runs.get(runId) !== params.admittedRun) {
       return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
+    }
+    const retainedRun = this.runs.get(runId);
+    if (retainedRun && isSideQuestionForAnotherAccount(retainedRun, this.runtimeAccountId)) {
+      // This Run can't resume here, so its waiting input shows as blocked instead of waiting forever.
+      return { ok: false, ...SIDE_QUESTION_RUNNER_UNAVAILABLE, resumeFailureKind: 'permanent' };
     }
     this.ensurePermissionResponseTargetHandlerRegistered();
     const accountSnapshotResolver = Object.hasOwn(params, 'resolveAccountSettingsSnapshot')
@@ -4575,6 +4694,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       return await applyExecutionRunAction({
         runId,
         params,
+        readPaidAutomaticWork: async () => {
+          const snapshot = await accountSnapshotResolver?.();
+          return snapshot && snapshot.source !== 'none' ? snapshot.settings.paidAutomaticWorkV1 : undefined;
+        },
         runs: this.runs,
         controllers: this.controllers,
         voiceAgentManager: this.voiceAgentManager,

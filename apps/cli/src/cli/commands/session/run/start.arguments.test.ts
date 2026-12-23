@@ -48,6 +48,28 @@ describe('happier session run start arguments', () => {
     }
   });
 
+  it('refuses a start without an Agent, Preset or Crew row before credential checks', async () => {
+    const output = captureConsoleJsonOutput();
+    const readCredentialsFn = vi.fn(async () => null);
+
+    try {
+      await handleSessionCommand(
+        ['run', 'start', 'sess-1', '--intent', 'delegate', '--instructions', 'Inspect.', '--json'],
+        { readCredentialsFn },
+      );
+
+      expect(output.json()).toMatchObject({
+        v: 1,
+        ok: false,
+        kind: 'session_run_start',
+        error: { code: 'invalid_arguments' },
+      });
+      expect(readCredentialsFn).not.toHaveBeenCalled();
+    } finally {
+      output.restore();
+    }
+  });
+
   it('returns a stable invalid_arguments error for an unsupported intent before reading credentials', async () => {
     const output = captureConsoleJsonOutput();
     const readCredentialsFn = vi.fn(async () => null);

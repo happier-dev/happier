@@ -129,6 +129,41 @@ export const ScmHostingRepositoryResolveAddressResponseV1Schema = lazyZodSchema(
 ]));
 export type ScmHostingRepositoryResolveAddressResponseV1 = z.infer<typeof ScmHostingRepositoryResolveAddressResponseV1Schema>;
 
+type ParsedRepositoryAddress = Readonly<{ kind: 'remote'; url: string; protocol: 'https' | 'ssh' }>;
+
+/** Prepare a credential-free address for the host's SCM provider detector. */
+export function parseScmHostingRepositoryAddressV1(
+  text: string,
+  parseRemote: (url: string) => { syntax: 'scp' } | { syntax: 'url'; protocol: 'https:' | 'ssh:' } | null,
+): ParsedRepositoryAddress | Extract<ScmHostingRepositoryResolveAddressResponseV1, { kind: 'unsupported' | 'invalid' }> {
+  const address = text.trim();
+  const shorthand = !address.includes('://') && !address.includes('@')
+    && /^[^/\\\s?#]+\/[^/\\\s]+\/[^\\\s]+$/.test(address);
+  const url = shorthand ? `https://${address}` : address;
+  if (/^(?:[/\\]|[A-Za-z]:[/\\])/.test(address)) return { success: true, kind: 'unsupported' };
+  if (!isCredentialFreeRepositoryLocator(url)) return { success: true, kind: 'invalid' };
+  const transport = parseRemote(url);
+  if (!transport) return { success: true, kind: 'unsupported' };
+  return { kind: 'remote', url, protocol: transport.syntax === 'scp' || transport.protocol === 'ssh:' ? 'ssh' : 'https' };
+}
+
+/** The provider owns repository identity. Both placements project the same durable selector. */
+export function projectScmHostingRepositoryAddressV1(
+  remote: ParsedRepositoryAddress,
+  provider: z.infer<typeof ScmHostingProviderRefSchema> | null,
+): ScmHostingRepositoryResolveAddressResponseV1 {
+  if (!provider) return { success: true, kind: 'unknown' };
+  if (!provider.nameWithOwner) return { success: true, kind: 'unsupported' };
+  const selector = ScmCredentialFreeRepositorySelectorV1Schema.safeParse({
+    provider: { id: provider.id, kind: provider.kind, displayName: provider.displayName, baseUrl: provider.baseUrl },
+    repository: { nameWithOwner: provider.nameWithOwner,
+      ...(remote.protocol === 'ssh' ? { sshUrl: remote.url } : { cloneUrl: remote.url }),
+      ...(provider.repositoryWebUrl ? { webUrl: provider.repositoryWebUrl } : {}),
+    }, protocol: remote.protocol,
+  });
+  return selector.success ? { success: true, kind: 'resolved', selector: selector.data } : { success: true, kind: 'invalid' };
+}
+
 /** Source-contained folder selection shares clone's traversal boundary. */
 export const ScmRepositoryContainedSubdirV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.refine(value => !hasUnsafePathInput(value) && !/^(?:[/\\]|[A-Za-z]:)/.test(value), 'Repository subdirectory must be relative and contained')));
 

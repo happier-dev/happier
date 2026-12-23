@@ -3,6 +3,7 @@ import fastify from 'fastify';
 import { Server, type Socket } from 'socket.io';
 import { FeaturesResponseSchema, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { ArtifactReadBatchInputV1Schema, type ArtifactHttpReadV1, type ArtifactReadBatchResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
@@ -13,9 +14,11 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { createCliApprovalsArtifactStore } from './artifactStore';
 import { createCredentialedTargetActionCurrentIntent } from './credentialedTargetActionCurrentIntent';
 
-it.each(['unchanged', 'advanced-revision', 'account-mode-changed', 'bearer-revoked', 'decision-bearer-revoked',
+it.each(['unchanged', 'external-mcp', 'advanced-revision', 'account-mode-changed', 'bearer-revoked', 'decision-bearer-revoked',
   'changed-input', 'local-reject', 'presentation-failure', 'home-disconnected'] as const
 )('resumes the original CLI target approval through its published origin (%s)', async mode => {
+  // A standalone external MCP host waits in its own process, like a terminal.
+  const surface = mode === 'external-mcp' ? 'mcp' : 'cli';
   const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'alice', session: 'terminal', tokenEpoch: 1,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
@@ -29,7 +32,7 @@ it.each(['unchanged', 'advanced-revision', 'account-mode-changed', 'bearer-revok
   const calls: string[] = [];
   const artifactTraffic: string[] = [];
   const decisionArtifactTraffic: string[] = [];
-  const rows = new Map<string, Record<string, unknown>>();
+  const rows = new Map<string, ArtifactHttpReadV1>();
   let accountMode: 'plain' | 'e2ee' = 'plain';
   let decisionModeReadsUntilRevoked = 0;
   let decisionBearerRevoked = false;
@@ -58,24 +61,42 @@ it.each(['unchanged', 'advanced-revision', 'account-mode-changed', 'bearer-revok
   app.get('/v1/account/profile', async () => ({ id: 'alice' }));
   app.get('/v1/machines/context-machine', async () => ({ machine: { id: 'context-machine', active: true,
     kind: 'persistent', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null } }));
-  app.get<{ Params: { id: string } }>('/v1/artifacts/:id', async (request, reply) => {
-    const deciding = isDecisionBearer(request.headers.authorization);
+  const admitArtifactRead = (authorization: string | undefined) => {
+    const deciding = isDecisionBearer(authorization);
     const traffic = deciding ? decisionArtifactTraffic : artifactTraffic;
     traffic.push('read');
-    if (deciding ? decisionBearerRevoked : bearerRevoked) return reply.code(401).send({ error: 'Unauthorized' });
+    if (deciding ? decisionBearerRevoked : bearerRevoked) return false;
     if (deciding && traffic.length === 1) {
       // Authorize opening the preview and checking mode for its decision CAS.
       // The Home then retires the bearer before the write arrives.
       decisionModeReadsUntilRevoked = 2;
     }
+    return true;
+  };
+  app.get<{ Params: { id: string } }>('/v1/artifacts/:id', async (request, reply) => {
+    if (!admitArtifactRead(request.headers.authorization)) return reply.code(401).send({ error: 'Unauthorized' });
     return rows.get(request.params.id) ?? reply.code(404).send();
   });
-  app.post<{ Body: { id: string; header: string; body: string; dataEncryptionKey: string } }>('/v1/artifacts', async request => {
-    const row = { ...request.body, ownerAccountId: 'alice', access: 'owner', encryptionMode: 'plain',
+  app.post('/v1/artifacts/read', async (request, reply) => {
+    if (!admitArtifactRead(request.headers.authorization)) return reply.code(401).send({ error: 'Unauthorized' });
+    const { artifactIds } = ArtifactReadBatchInputV1Schema.parse(request.body);
+    const items: ArtifactReadBatchResponseV1['items'] = artifactIds.map(artifactId => {
+      const artifact = rows.get(artifactId);
+      return artifact
+        ? { artifactId, ok: true, artifact, recipientCensus: null }
+        : { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+    });
+    return { items };
+  });
+  type ArtifactCreateBody = Pick<ArtifactHttpReadV1, 'id' | 'header' | 'body' | 'dataEncryptionKey' | 'kind' | 'kindHint'>;
+  app.post<{ Body: ArtifactCreateBody }>('/v1/artifacts', async request => {
+    const { id, header, body, dataEncryptionKey, kind, kindHint } = request.body;
+    const row: ArtifactHttpReadV1 = { id, header, body, dataEncryptionKey, kind, kindHint,
+      ownerAccountId: 'alice', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     rows.set(row.id, row);
     created(row.id);
-    return row;
+    return { ...row, created: true };
   });
   app.post<{ Params: { id: string }; Body: { header: string; body: string; expectedHeaderVersion: number;
     expectedBodyVersion: number } }>('/v1/artifacts/:id', async (request, reply) => {
@@ -160,10 +181,11 @@ it.each(['unchanged', 'advanced-revision', 'account-mode-changed', 'bearer-revok
     })({
       action: { qualifiedId: 'acme.tunnel/actions/configure', pluginId: 'acme.tunnel', localId: 'configure', occurrenceId: 'tunnel',
         sourceCustody: { kind: 'development', registeredRootId: 'tunnel-root' }, dangerLevel: 'writesRemote', scopes: ['global'],
-        surfaces: ['cli'], hostAccess: [], input: { hostname: 'qa.example.test', service: 'http://127.0.0.1:37597' },
+        surfaces: [surface], hostAccess: [], input: { hostname: 'qa.example.test', service: 'http://127.0.0.1:37597' },
         policyFingerprint: 'a'.repeat(64), confirmation: { title: 'Prepare this tunnel?' } },
-      fingerprint: 'b'.repeat(64), surface: 'cli', approvalInputCustody: 'live_only', signal: lifetime.signal,
-      executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
+      fingerprint: 'b'.repeat(64), surface, approvalInputCustody: 'live_only', signal: lifetime.signal,
+      executionOriginV1: { v: 1, ...(surface === 'mcp' ? { authority: 'account_automation', accountId: 'alice' } : { authority: 'present_user' }),
+        surface, caller: { kind: 'host' },
         serverId: 'original-cli', serverIdentityId: 'srv_tunnel', machineId: 'context-machine',
         target: { kind: 'machine', machineId: 'context-machine' }, actionId: 'action.invoke', requestId: 'original-tunnel-invocation' },
     });
@@ -189,8 +211,10 @@ it.each(['unchanged', 'advanced-revision', 'account-mode-changed', 'bearer-revok
   try {
     const artifactId = await Promise.race([published, pending.then(result => { throw new Error(`Original invocation ended before publication: ${JSON.stringify(result)}`); })]);
     // A published live wait must be visible before another device decides it.
-    await notification;
-    expect(pendingApprovals).toEqual([artifactId]);
+    if (surface === 'cli') {
+      await notification;
+      expect(pendingApprovals).toEqual([artifactId]);
+    }
     if (mode === 'home-disconnected') {
       await observationConnected;
       sockets.engine.close();
@@ -258,7 +282,7 @@ it.each(['unchanged', 'advanced-revision', 'account-mode-changed', 'bearer-revok
     } else {
       expect(decided, JSON.stringify({ decided, calls })).toMatchObject({ ok: true });
       expect(await pending).toMatchObject({ status: 'approved' });
-      expect(notificationSignal?.aborted).toBe(true);
+      if (surface === 'cli') expect(notificationSignal?.aborted).toBe(true);
       const executionClaim = artifactTraffic.indexOf('write:2');
       expect(executionClaim).toBeGreaterThanOrEqual(0);
       expect(effects).toBe(1);

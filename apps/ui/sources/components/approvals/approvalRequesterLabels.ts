@@ -48,25 +48,33 @@ export function describeUnnamedApprovalSession(
 }
 
 /**
- * The surface a request arrived through, read once for every approval surface: a current built-in
- * request records it on its immutable execution origin, an older one as its requested surface, and
- * any other family on its creator. The host stamps the agent surface on a Workflow Run's own Action,
- * so a Workflow Run caller reads as the Run in both families, never as an agent that was not involved.
+ * The surface a request arrived through, read once for every approval surface. A signed external
+ * MCP request can replay with a UI origin, so its requested surface names the requester. A Workflow
+ * Run's recorded caller takes precedence in both request families.
  */
 export function readApprovalRequesterSurface(
   request: ApprovalRequest | Readonly<{
     createdBy: Readonly<{ surface?: string }>;
-    executionOriginV1?: Readonly<{ caller?: Readonly<{ kind?: string }> }>;
+    requestedSurface?: string;
+    executionOriginV1?: Readonly<{ authority?: string; caller?: Readonly<{ kind?: string }> }>;
   }> | null,
   builtIn: boolean,
 ): string {
   if (!request) return '';
   // The immutable caller decides first: a contributed Action a Workflow dispatched is the Run's (R21-D2).
-  if ('executionOriginV1' in request && request.executionOriginV1?.caller?.kind === 'workflowRun') return 'workflow_run';
-  if (!builtIn) return request.createdBy.surface ?? '';
+  const origin = 'executionOriginV1' in request ? request.executionOriginV1 : undefined;
+  if (origin?.caller?.kind === 'workflowRun') return 'workflow_run';
+  if (!builtIn) {
+    // A mounted plugin can dispatch on the UI surface without a person's press.
+    if (origin?.caller?.kind === 'plugin') return 'plugin';
+    const surface = 'requestedSurface' in request ? request.requestedSurface : undefined;
+    if (surface === 'ui') return origin?.authority === 'present_user' && origin.caller?.kind === 'host' ? 'ui' : '';
+    if (surface === 'api' || surface === 'plugin' || surface === 'voice') return surface;
+    return request.createdBy.surface ?? '';
+  }
   const approval = request as ApprovalRequest;
   if (approval.v !== 2) return approval.requestedSurface ?? '';
-  return approval.executionOriginV1.surface;
+  return approval.requestedSurface === 'mcp' ? 'mcp' : approval.executionOriginV1.surface;
 }
 
 /**
@@ -98,19 +106,44 @@ export function describeUnnamedApprovalRequester(
 }
 
 /**
- * Whether the person reading a request is the one who asked it: their own press in the app or on the command
- * line, under their Account, with no Agent asking for them. They withdraw it (Cancel request); anyone who did not
- * ask answers it (Deny). One way to say no, decided here for every surface that offers one (R19-D6).
+ * Only a direct request made by a person has a requester who can withdraw it. An Agent
+ * requesting under that same Account still asks the person to decide.
  */
-export function isApprovalAskedByViewer(input: Readonly<{
-  surface: string;
-  agentId?: string | null;
-  requesterAccountId?: string | null;
-  viewerAccountId?: string | null;
-}>): boolean {
-  const surface = input.surface.trim();
-  return (surface === 'ui' || surface === 'cli') && !input.agentId?.trim()
-    && Boolean(input.requesterAccountId) && input.requesterAccountId === input.viewerAccountId;
+export function readDirectApprovalRequesterAccountId(
+  request: Readonly<{
+    createdBy: Readonly<{ agentId?: string | null }>;
+    executionOriginV1?: Readonly<{ accountId?: string | null }>;
+  }> | null,
+  surface: string,
+): string | null {
+  if ((surface !== 'ui' && surface !== 'cli') || request?.createdBy.agentId?.trim()) return null;
+  return request?.executionOriginV1?.accountId || null;
+}
+
+/** The same viewer-relative answer and pending status for the Inbox and the approval page. */
+export function readApprovalRequestViewerDecision(
+  requesterAccountId: string | null,
+  viewerAccountId: string | null | undefined,
+) {
+  const statusLabel = t('inbox.work.rows.approvalNeeded');
+  if (requesterAccountId && requesterAccountId === viewerAccountId) {
+    return {
+      decision: 'cancel',
+      label: t('approvals.cancelRequest'),
+      accessibilityHint: t('approvals.dismissHint'),
+      statusLabel,
+    } as const;
+  }
+  return {
+    decision: 'reject',
+    label: t('common.decline'),
+    statusLabel,
+  } as const;
+}
+
+/** A Workflow Run is the requester even when its host carries an Agent identity. */
+export function isApprovalAgentRequester(surface: string, agentId?: string | null): boolean {
+  return surface !== 'workflow_run' && (surface === 'agent' || surface === 'session_agent' || Boolean(agentId?.trim()));
 }
 
 const ORIGIN_LABEL_KEYS = {
@@ -127,10 +160,10 @@ const ORIGIN_LABEL_KEYS = {
 } as const;
 
 /**
- * Origins whose words name who asked ("Asked by Happier", "Asked by a Workflow Run"). The others (the app, the
- * command line, voice, a connected tool, the API) say only how a person or Agent asked, never who.
+ * Origins that can lead the requester section when no Session or Agent is named.
+ * The recorded MCP and API channels identify tool requests when no individual requester is available.
  */
-const ORIGINS_NAMING_REQUESTER: ReadonlySet<string> = new Set(['system', 'agent', 'session_agent', 'plugin', 'workflow_run']);
+const ORIGINS_NAMING_REQUESTER: ReadonlySet<string> = new Set(['system', 'agent', 'session_agent', 'mcp', 'api', 'plugin', 'voice', 'workflow_run']);
 
 export function approvalOriginNamesRequester(surface: string | null | undefined): boolean {
   return ORIGINS_NAMING_REQUESTER.has(surface?.trim() ?? '');

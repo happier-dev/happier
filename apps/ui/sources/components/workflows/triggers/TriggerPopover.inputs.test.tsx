@@ -1,5 +1,6 @@
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import * as React from 'react';
+import type { View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createSessionFixture, renderScreen } from '@/dev/testkit';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
@@ -120,6 +121,102 @@ const DAILY_TRIGGER = { kind: 'schedule' as const, enabled: true,
     schedule: { kind: 'cron' as const, scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'Europe/Zurich' } };
 
 describe('Run a workflow trigger inputs', () => {
+    it.each(['decision', 'approval', 'blocked', 'decision-or-blocked'] as const)('saves and reopens the Session attachment attention filter (%s), then removes it with Any', async (attentionKind) => {
+        const { AccountTriggerEditorPopover } = await import('./AccountTriggersSection');
+        const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const { createWorkflowAutomationHttpBoundary, createWorkflowAutomationDetailFixture,
+            createWorkflowAutomationTriggerDetailFixture } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const automations = createWorkflowAutomationHttpBoundary();
+        const kinds = attentionKind === 'decision-or-blocked' ? ['decision', 'blocked'] : [attentionKind];
+        const expectedClause = attentionKind === 'decision-or-blocked'
+            ? { field: '/attentionKind', op: 'in', values: kinds }
+            : { field: '/attentionKind', op: 'eq', value: attentionKind };
+        const automationId = `session-attention-${attentionKind}`;
+        const triggerId = AutomationTriggerIdSchema.parse(`attention-${attentionKind}`);
+        const subject = { kind: 'session' as const, serverId, sessionId: 'original-source-session' };
+        const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        }, blocks: [{
+            kind: 'step', id: 'review', document: { text: 'Review the request', references: [], attachments: [] },
+            input: [], result: { kind: 'text' },
+        }] });
+        automations.rows.set(automationId, {
+            ...createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, definition }),
+            triggers: [createWorkflowAutomationTriggerDetailFixture(automationId, {
+                triggerId, trigger: { kind: 'sessionLifecycle', enabled: true, subject,
+                    events: ['userActionRequired'], policy: { kind: 'everyMatch' } },
+            })],
+        });
+        // Requester custody reads the actual assigned Machine's explicit Full access class.
+        const machineId = automations.rows.get(automationId)!.assignments[0]!.machineId;
+        const machine = createPlainMachineRowFixture({ id: machineId, accountId: 'account-a',
+            machine: createMachineFixture({ id: machineId, accessClass: 'full' }) });
+        const { createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        home.answer(serverId, `/v1/machines/${machineId}`, { body: { machine } });
+        home.answer(serverId, 'POST /v1/machines/read-batch', { select: async input => ({
+            body: await createMachineReadBatchResponseFixture(input, id => id === machineId ? machine : null).json(),
+        }) });
+        // Persisted HTTP rows are the boundary; the editor, Action writer and content codecs stay real.
+        setRuntimeFetch(async (url, init) => await automations.handle(new URL(String(url)), init) ?? await home.request(url, init));
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (lifetime === null) throw new Error('Expected the Session attachment Account lifetime');
+        const readSaved = async () => {
+            const sets = await listWorkflowTriggerSets({ automationId }, { accountLifetime: lifetime });
+            const saved = sets.find(set => set.automationId === automationId);
+            if (!saved) throw new Error('Expected the persisted Session attachment');
+            return saved;
+        };
+        type SavedSet = Awaited<ReturnType<typeof readSaved>>;
+        function SavedEditor({ saved }: { saved: SavedSet }) {
+            const anchor = React.useRef<View>(null);
+            const [open, setOpen] = React.useState<React.ComponentProps<typeof AccountTriggerEditorPopover>['open'] | null>(
+                { set: saved, triggerId, anchor });
+            return open === null ? null : <AccountTriggerEditorPopover open={open} setOpen={setOpen}
+                sets={[saved]} workflowOptions={[]} accountLifetime={lifetime} refresh={() => {}}
+                toggle={async () => { throw new Error('Unexpected trigger toggle'); }}
+                openTriggerAsWorkflow={() => { throw new Error('Unexpected workflow conversion'); }} />;
+        }
+        const mount = async () => renderScreen(<ModalProvider><SavedEditor saved={await readSaved()} /></ModalProvider>);
+        let screen = await mount();
+        for (const kind of kinds) {
+            await screen.pressByTestIdAsync('session-lifecycle-attention-kind-' + kind);
+        }
+        await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
+        await waitForHomeGovernance(() => expect(automations.reconciles, screen.getTextContent()).toHaveLength(1));
+        const authored = await readSaved();
+        expect(authored.triggers[0]).toMatchObject({ kind: 'sessionLifecycle', subject, events: ['userActionRequired'],
+            filter: { v: 1, all: [expectedClause] } });
+        await screen.unmount();
+        screen = await mount();
+        // The saved kind is selected by the same When control as the two available alternatives.
+        for (const [kind, checked] of [['needsYou', true], ['schedule', false], ['pluginEvent', false]] as const) {
+            expect(screen.findHostByTestId('workflows-column-trigger-popover-when:' + kind)?.props['aria-checked']).toBe(checked);
+        }
+        for (const kind of kinds) {
+            expect(screen.findHostByTestId('session-lifecycle-attention-kind-' + kind)?.props['aria-pressed']).toBe(true);
+        }
+        expect(screen.findByTestId('automation-event-filter-add-clause')).not.toBeNull();
+        expect(screen.findByTestId('automation-event-filter-clause-persisted-0-value')).toBeNull();
+        if (attentionKind === 'decision') {
+            await screen.pressByTestIdAsync('workflows-column-trigger-popover-when:schedule');
+            expect(screen.findHostByTestId('workflows-column-trigger-popover-when:schedule')?.props['aria-checked']).toBe(true);
+            await screen.pressByTestIdAsync('workflows-column-trigger-popover-when:needsYou');
+            expect(screen.findHostByTestId('session-lifecycle-attention-kind-decision')?.props['aria-pressed']).toBe(true);
+        }
+        await screen.pressByTestIdAsync('session-lifecycle-attention-kind-any');
+        await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
+        await waitForHomeGovernance(() => expect(automations.reconciles).toHaveLength(2));
+        const saved = await readSaved();
+        expect(saved.triggers[0]).toMatchObject({ kind: 'sessionLifecycle', subject, events: ['userActionRequired'] });
+        expect(saved.triggers[0] && 'filter' in saved.triggers[0] ? saved.triggers[0].filter : undefined).toBeUndefined();
+        await screen.unmount();
+        screen = await mount();
+        expect(screen.findHostByTestId('session-lifecycle-attention-kind-any')?.props['aria-pressed']).toBe(true);
+        await screen.unmount();
+    });
+
     it('shows the saved exact-turn policy in the Session attachment editor and preserves it on save', async () => {
         const { readTriggerWhen } = await import('./sessionTriggerForm');
         const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
@@ -291,6 +388,55 @@ describe('Run a workflow trigger inputs', () => {
             kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: expression, timezone: 'Europe/Zurich' },
         });
     });
+    it.each(['account', 'attached'] as const)('keeps the edited weekday and time when the %s trigger switches to Cron and back', async surface => {
+        const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
+        const { buildTriggerDefinition, readScheduleWhen } = await import('./sessionTriggerForm');
+        const initial = readScheduleWhen({ kind: 'cron', scheduleExpr: '15 14 * * 1', everyMs: null, timezone: 'Europe/Zurich' });
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+        let attached = buildTriggerDefinition({ when: initial, enabled: true, sessionId: null });
+        function AttachedSchedule() {
+            const [when, setWhen] = React.useState<Parameters<typeof buildTriggerDefinition>[0]['when']>(initial);
+            return <WorkflowTriggerBlock testID="weekly-cron" title="Schedule" when={when} enabled incomplete={false}
+                startOptions={[]} onSelectStart={() => {}} onRemove={() => {}} machineId={null} serverId={null}
+                onChangeWhen={(next) => {
+                    setWhen(next);
+                    attached = buildTriggerDefinition({ when: next, enabled: true, sessionId: null });
+                }} />;
+        }
+        const screen = await renderScreen(surface === 'attached' ? <AttachedSchedule />
+            : <TriggerPopover testID="weekly-cron" anchorRef={React.createRef()} onRequestClose={() => {}}
+                whenKinds={['schedule']} sessionId={null} showThen={false}
+                initial={{ enabled: true, when: initial, then: { kind: 'runWorkflow', ref: null, inputs: {} } }}
+                workflowOptions={[]} onSubmit={submit} />);
+        const dayMenu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'weekly-cron-day');
+        expect(dayMenu()?.props.selectedId).toBe('1');
+        await act(async () => { dayMenu()!.props.onOpenChange(true); });
+        expect(dayMenu()?.props.items.some((item: { id: string }) => item.id === '4')).toBe(true);
+        await act(async () => { dayMenu()!.props.onSelect('4'); });
+        expect(dayMenu()?.props.selectedId).toBe('4');
+
+        await screen.pressByTestIdAsync('weekly-cron-repeat:custom');
+        await screen.pressByTestIdAsync('weekly-cron-repeat:weekly');
+        expect(dayMenu()?.props.selectedId).toBe('4');
+        if (surface === 'account') await screen.pressByTestIdAsync('weekly-cron-submit');
+        expect(surface === 'attached' ? attached : submit.mock.calls[0]?.[1].trigger).toMatchObject({
+            kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '15 14 * * 4', timezone: 'Europe/Zurich' },
+        });
+    });
+    it.each(['account', 'attached'] as const)('hides the irrelevant interval time zone in the %s editor', async surface => {
+        const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
+        const when = { kind: 'schedule' as const, schedule: null, expression: '', timezone: 'Europe/Paris', everyMs: 3600000 };
+        const screen = await renderScreen(surface === 'attached'
+            ? <WorkflowTriggerBlock testID="interval-zone" title="Schedule" when={when} enabled incomplete={false}
+                startOptions={[]} onSelectStart={() => {}} onRemove={() => {}} machineId={null} serverId={null} onChangeWhen={() => {}} />
+            : <TriggerPopover testID="interval-zone" anchorRef={React.createRef()} onRequestClose={() => {}}
+                whenKinds={['schedule']} sessionId={null} showThen={false}
+                initial={{ enabled: true, when, then: { kind: 'runWorkflow', ref: null, inputs: {} } }}
+                workflowOptions={[]} onSubmit={vi.fn<ExistingTriggerSubmit>(async () => {})} />);
+        expect(screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'interval-zone-timezone')).toBeUndefined();
+        expect(screen.getTextContent()).not.toContain('workflows.triggers.popover.timezone');
+    });
+
     it('sets an interval in minutes, hours or days and rejects a value above the stored schedule limit', async () => {
         const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
         const { createDefaultWhen } = await import('./sessionTriggerForm');
@@ -534,6 +680,41 @@ describe('Run a workflow trigger inputs', () => {
         await act(async () => screen.findByProps({ accessibilityLabel: 'workflows.triggers.popover.at', value: ':15' }).props.onBlur());
         await screen.pressByTestIdAsync('hourly-submit');
         expect(onSubmit.mock.calls[0]?.[1].trigger).toMatchObject({ schedule: { kind: 'cron', scheduleExpr: '15 * * * *' } });
+    });
+    it.each(['account', 'attached', 'hosted'] as const)('handles the time zone of a recurring schedule in the %s editor', async surface => {
+        const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
+        const { buildTriggerDefinition, readScheduleWhen } = await import('./sessionTriggerForm');
+        const initial = readScheduleWhen({ kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'America/Toronto' });
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+        let attached = buildTriggerDefinition({ when: initial, enabled: true, sessionId: null });
+        function AttachedSchedule() {
+            const [when, setWhen] = React.useState<Parameters<typeof buildTriggerDefinition>[0]['when']>(initial);
+            return <WorkflowTriggerBlock testID="schedule-zone" title="Schedule" when={when} enabled incomplete={false}
+                startOptions={[]} onSelectStart={() => {}} onRemove={() => {}} machineId={null} serverId={null}
+                onChangeWhen={(next) => {
+                    setWhen(next);
+                    attached = buildTriggerDefinition({ when: next, enabled: true, sessionId: null });
+                }} />;
+        }
+        const screen = await renderScreen(surface === 'attached' ? <AttachedSchedule />
+            : <TriggerPopover testID="schedule-zone" anchorRef={React.createRef()} onRequestClose={() => {}}
+                whenKinds={['schedule']} sessionId={null} showThen={false}
+                recurringScheduleTimezone={surface === 'hosted' ? 'UTC' : undefined}
+                initial={{ enabled: true, when: initial, then: { kind: 'runWorkflow', ref: null, inputs: {} } }}
+                workflowOptions={[]} onSubmit={submit} />);
+        const zoneMenu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'schedule-zone-timezone');
+        if (surface === 'hosted') {
+            expect(zoneMenu()).toBeUndefined();
+        } else {
+            expect(zoneMenu()?.props.selectedId).toBe('America/Toronto');
+            await act(async () => { zoneMenu()!.props.onOpenChange(true); });
+            expect(zoneMenu()?.props.items.some((item: { id: string }) => item.id === 'Europe/Paris')).toBe(true);
+            await act(async () => { zoneMenu()!.props.onSelect('Europe/Paris'); });
+        }
+        if (surface !== 'attached') await screen.pressByTestIdAsync('schedule-zone-submit');
+        expect(surface === 'attached' ? attached : submit.mock.calls[0]?.[1].trigger).toMatchObject({
+            kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', timezone: surface === 'hosted' ? 'UTC' : 'Europe/Paris' },
+        });
     });
 
     it('stops promising the saved occurrence when the schedule draft changes', async () => {

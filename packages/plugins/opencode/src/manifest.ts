@@ -23,6 +23,7 @@ import { OPEN_CODE_AUTH_SERVICE_SHARING_DESCRIPTOR } from './agent/auth/services
 import { verifyOpenCodeResumeReachable } from './agent/auth/services/resumeReachability.js';
 import {
   OPENCODE_PROVIDER_BINDING_ADAPTER_V1,
+  OPENCODE_PROVIDER_COMPANION_CAPACITY,
   OPENCODE_PROVIDER_OWNED_ENV_KEYS,
 } from './agent/providerBinding/adapter.js';
 import { resolveOpenCodeSessionRuntimePreferences } from './agent/preferences/session.js';
@@ -42,7 +43,7 @@ import {
   resolveOpenCodeSystemToolId,
 } from './agent/systemTool.js';
 import { OPENCODE_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
-import { OPEN_CODE_GO_ACCOUNT_ID, OPEN_CODE_GO_ORIGIN, openCodeGoQuotaRuntime } from './agent/usage/goQuota.js';
+import { OPEN_CODE_GO_ACCOUNT_ID, OPEN_CODE_GO_ORIGIN, openCodeGoAccountAuthentication, openCodeGoQuotaRuntime } from './agent/usage/goQuota.js';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 const {
@@ -96,7 +97,9 @@ export const OPENCODE_PLUGIN = definePlugin({
       declaration: {
         title: 'OpenCode Go',
         capabilities: ['usage'],
+        accountQuota: true,
         authentication: {
+          account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'token',
           modes: [{
             id: 'token', kind: 'manual', title: 'OpenCode Go API key', apiKey: true,
@@ -107,6 +110,7 @@ export const OPENCODE_PLUGIN = definePlugin({
         },
       },
       runtime: openCodeGoQuotaRuntime,
+      accountRuntime: openCodeGoAccountAuthentication,
     },
   },
   agents: {
@@ -182,6 +186,7 @@ export const OPENCODE_PLUGIN = definePlugin({
           required: { streaming: true, toolRoundTrips: true },
           credentialSupport: {
             supportsNoAuth: true,
+            supportsAdditionalCredentials: OPENCODE_PROVIDER_COMPANION_CAPACITY,
             // The Responses driver (`@ai-sdk/openai`) always renders an
             // Authorization header from its configured key, so OpenCode can only
             // honour a credential-free Provider over Chat Completions
@@ -203,6 +208,7 @@ export const OPENCODE_PLUGIN = definePlugin({
           applyPolicy: 'restart_session',
           supportsFreeformModelIds: true,
           supportsReasoningEffort: true,
+          supportsThinkingControl: true,
         },
         surfaces: { externalSession: {
           externalLinkedTakeover: { writerSafety: 'unsupported' },

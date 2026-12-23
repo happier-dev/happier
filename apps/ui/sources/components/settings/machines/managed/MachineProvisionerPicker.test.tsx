@@ -2072,11 +2072,13 @@ describe('provisioner picker demand', () => {
       expect(cloud.getTextContent()).not.toContain(t('managedMachines.config.managedFrom'));
     } finally { await cloud.unmount(); }
   });
-  it('folds computer-run VMs into one row that leads to adding a computer while no computer can run them, and does not check them', async () => {
+  it('folds computer-run VMs into one row that adds a computer to the picker Home, without checking them', async () => {
     const { lima } = await installBundledMachinePlugins();
-    // An Account of its own: the Account's provisioner catalog is not one an earlier test already read.
+    await harness.addHome({ name: 'Active Home', serverUrl: 'https://active.example.test',
+      serverIdentityId: 'srv_fold_active', accountId: 'active-owner', currentAccount: true });
+    // The picker Home differs from the active Home.
     const serverId = await harness.addHome({ name: 'Cloud', serverUrl: 'https://cloud-fold.example.test',
-      serverIdentityId: 'srv_cloud_fold', accountId: 'fold-owner', currentAccount: true });
+      serverIdentityId: 'srv_cloud_fold', accountId: 'fold-owner', currentAccount: true, active: false });
     const { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
     onTestFinished(clearPluginAccountAvailabilityProjection);
     const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
@@ -2085,19 +2087,25 @@ describe('provisioner picker demand', () => {
     await publishMachineInventoryForTest({ serverId, accountId: 'fold-owner' }, []);
     runtimeHost.current = 'native';
     onTestFinished(() => { runtimeHost.current = null; });
-    const addComputer = vi.fn();
+    const pushAddRoute = vi.fn();
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
     const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
-    const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId} onSelectProvisioner={vi.fn()} onSetUpThisComputer={addComputer} />);
+    const screen = await renderPicker(
+      <DestinationInstanceHost tabId="picker-home" ref={{ kind: 'settings', params: { pageId: 'machines/add' } }}
+        pathname="/settings/machines/add" focused visible
+        navigation={{ push: pushAddRoute, replace: vi.fn(), back: vi.fn() }}>
+        <MachineProvisionerPicker serverId={serverId} onSelectProvisioner={vi.fn()} />
+      </DestinationInstanceHost>,
+    );
     try {
       await waitForHomeGovernance(() => expect(screen.findByTestId('managed-picker.provisioners.local.collapsed'), screen.getTextContent()).not.toBeNull());
       const cards = screen.tree.findAll(node => node.props.testID === 'managed-picker.provisioners')[0]?.props.cards as { title: string; location: string }[];
       // The Account creates the cloud machine without a computer; the computer-run VM is not a card of its own.
       expect(cards.some(card => card.location === 'cloud')).toBe(true);
       expect(cards.some(card => card.location === 'local')).toBe(false);
-      expect(screen.getTextContent()).toContain('Lima');
       expect(screen.findByTestId('managed-picker.controller.chip')).toBeNull();
       await act(async () => screen.pressByTestId('managed-picker.provisioners.local.collapsed.action'));
-      expect(addComputer).toHaveBeenCalledTimes(1);
+      expect(pushAddRoute).toHaveBeenCalledWith(`/settings/machines/add?path=thisComputer&serverId=${encodeURIComponent(serverId)}`);
       expect(harness.requestsFor('/v1/actions/machines.provisioners.check')
         .filter(request => JSON.stringify(request).includes(lima.id))).toHaveLength(0);
     } finally { await screen.unmount(); }

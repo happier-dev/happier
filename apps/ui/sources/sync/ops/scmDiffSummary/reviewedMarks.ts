@@ -20,6 +20,7 @@ export function createScmReviewedMarksOperations(params: ScmReviewedMarksSelecti
   /** Every UI intent enters the mounted Action; this observer never writes Account data directly. */
   setReviewedAction: SetReviewedAction;
   getSelection?: () => ScmReviewedMarksSelection;
+  readDemand?: Readonly<{ get: () => boolean; subscribe: (listener: () => void) => () => void }>;
 }>) {
   const scopeId = buildScmReviewScopeId(params.comparison ? { repositoryRootPath: params.comparison.repository.rootPath, source: params.comparison.source } : params.source);
   const key = buildScmReviewedMarksKey(scopeId);
@@ -45,15 +46,16 @@ export function createScmReviewedMarksOperations(params: ScmReviewedMarksSelecti
   };
   const fail = (error: unknown) => apply({ status: current() ? 'error' : 'retired', record: null, version: state.version, errorCode: errorCode(error) });
   let pendingRead: Promise<Awaited<ReturnType<typeof port.read>>> | null = null;
-  let pushedWhileReading = false;
+  let readNeeded = true;
+  const wantsRead = () => params.readDemand?.get() ?? true;
   const read = (): Promise<Awaited<ReturnType<typeof port.read>>> => {
     if (!current()) { const error = new AccountKvScopeRetiredError(); fail(error); return Promise.reject(error); }
     if (pendingRead) return pendingRead;
     pendingRead = (async () => {
       try {
         let snapshot: Awaited<ReturnType<typeof port.read>>;
-        do { pushedWhileReading = false; snapshot = await port.read(); }
-        while (pushedWhileReading && current());
+        do { readNeeded = false; snapshot = await port.read(); }
+        while (readNeeded && wantsRead() && current());
         apply({ status: 'ready', ...snapshot });
         return snapshot;
       } catch (error) { fail(error); throw error; }
@@ -61,14 +63,18 @@ export function createScmReviewedMarksOperations(params: ScmReviewedMarksSelecti
     })();
     return pendingRead;
   };
+  const readWhenPresented = () => {
+    if (readNeeded && wantsRead() && current()) void read().catch(() => { /* the snapshot carries the typed failure */ });
+  };
+  const disposeDemand = params.readDemand?.subscribe(readWhenPresented);
   const disposePush = subscribeKvPrefixChanges(key, changes => {
     // A response already applied this authoritative per-key version. Other observers still
     // fetch a genuinely newer push; error/idle observations retain their recovery read.
     // A catch-up change carries no version (or no key): it is newer than nothing this reader can prove.
     if (!changes.some(change => (change.key === null || change.key === key)
       && (state.status !== 'ready' || change.version === null || change.version > state.version)) || !current()) return;
-    pushedWhileReading = true;
-    void read().catch(() => { /* read publishes the typed failure without exposing old content. */ });
+    readNeeded = true;
+    readWhenPresented();
   }, { credentials: params.credentials, shouldContinue: current });
   const perform = async (operation: () => Promise<ScmReviewedMarkResponse>): Promise<ScmReviewedMarkResponse> => {
     try {
@@ -88,7 +94,7 @@ export function createScmReviewedMarksOperations(params: ScmReviewedMarksSelecti
       ...(selected.comparison ? { comparisonId: selected.comparison.id } : {}) } };
   };
   return {
-    key, read, setReviewed: (refs: readonly string[], reviewed: boolean,
+    key, read, readWhenPresented, setReviewed: (refs: readonly string[], reviewed: boolean,
       view?: Readonly<{ comparison: ScmComparison; setReviewedAction: SetReviewedAction }>) => perform(() => {
       const { selected, input } = selection(view ? { comparison: view.comparison } : undefined);
       if (!selected.comparison) throw new ScmReviewedMarksError('reviewed_marks_invalid_selection', 'Captured evidence is required for occurrence references');
@@ -104,6 +110,6 @@ export function createScmReviewedMarksOperations(params: ScmReviewedMarksSelecti
     },
     subscribeStatus: (listener: () => void) => { statusListeners.add(listener); return () => { statusListeners.delete(listener); }; },
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    retire: () => { retired = true; disposePush(); apply({ status: 'retired', record: null, version: state.version }); listeners.clear(); recordListeners.clear(); statusListeners.clear(); },
+    retire: () => { retired = true; disposeDemand?.(); disposePush(); apply({ status: 'retired', record: null, version: state.version }); listeners.clear(); recordListeners.clear(); statusListeners.clear(); },
   };
 }

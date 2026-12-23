@@ -23,6 +23,9 @@ export type HappierCapabilityCollectionAnatomyInput<Item> = Readonly<{
   /** The item's identity mark or kind glyph, centred in the catalog mark box; omit only for a kind with neither. */
   mark?: (item: Item) => ReactNode;
   action?: (item: Item) => ReactNode;
+  actionContentEndInset?: (item: Item) => number;
+  /** How many lines a row's description may take where its list lets it wrap: one at desktop widths, two on a phone (DESIGN catalog row). */
+  descriptionLines?: 1 | 2;
   accessibilityLabel: (item: Item) => string;
   testID: (item: Item) => string;
 }>;
@@ -46,9 +49,11 @@ export type HappierCapabilityCollectionAnatomy<Item> = Readonly<{
   description: (item: Item, layout?: Readonly<{ narrow: boolean }>) => string | null;
   titleMeta?: (item: Item) => ReactNode;
   kindLabel?: (item: Item) => string | null;
+  descriptionLines?: 1 | 2;
   byline: (item: Item) => ReactNode;
   reason: (item: Item) => ReactNode;
   action?: (item: Item) => ReactNode;
+  actionContentEndInset?: (item: Item) => number;
   accessibilityLabel: (item: Item) => string;
   testID: (item: Item) => string;
   columnTitles: Readonly<{ title: string }>;
@@ -82,6 +87,7 @@ export function buildHappierCapabilityCollectionAnatomy<Item>(
     description: (item, layout) => layout?.narrow && parts.fix !== undefined && speakingStatus(item)?.fix
       ? null : input.description(item),
     ...(input.kindLabel === undefined ? {} : { kindLabel: input.kindLabel }),
+    ...(input.descriptionLines === undefined ? {} : { descriptionLines: input.descriptionLines }),
     ...(whereSummary === undefined && input.count === undefined
       ? {}
       : {
@@ -114,6 +120,7 @@ export function buildHappierCapabilityCollectionAnatomy<Item>(
         return fix === null ? action : action === null ? fix : createElement(View, { style: FIX_AND_ACTION_STYLE }, fix, action);
       },
     }),
+    ...(input.actionContentEndInset === undefined ? {} : { actionContentEndInset: input.actionContentEndInset }),
     accessibilityLabel: input.accessibilityLabel,
     testID: input.testID,
     columnTitles: { title: '' },

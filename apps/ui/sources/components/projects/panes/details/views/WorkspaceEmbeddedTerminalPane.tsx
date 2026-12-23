@@ -7,6 +7,7 @@ import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embed
 import { useMachineTerminalSession } from '@/hooks/machine/useMachineTerminalSession';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { t } from '@/text';
+import { useCheckoutReachabilityAnnouncement } from '@/components/workspaces/reachability/checkoutReachabilityModel';
 import { useEmbeddedTerminalPresentation } from '@/components/terminal/embedded/useEmbeddedTerminalPresentation';
 import { useSessionTerminalActionExecute } from '@/components/sessions/terminal/useSessionTerminalWorkspace';
 
@@ -42,6 +43,7 @@ const WorkspaceEmbeddedTerminalPaneContent = React.memo(function WorkspaceEmbedd
     const terminalRendererRef = React.useRef<EmbeddedTerminalRendererHandle | null>(null);
     const machine = useMachinePresenceSummary(props.serverId, props.machineId);
     const machineReachable = machine.reachability === 'unknown' ? null : machine.reachability === 'reachable';
+    const parentAnnouncesMachine = useCheckoutReachabilityAnnouncement(props.serverId, props.machineId);
 
     const terminalKey = props.terminalKey;
 
@@ -93,7 +95,8 @@ const WorkspaceEmbeddedTerminalPaneContent = React.memo(function WorkspaceEmbedd
                 chrome={props.chrome}
                 ownerStatesExit={props.ownerStatesExit}
                 sizing={props.sizing}
-                machineName={machine.name}
+                machineName={machine.sentenceName ?? machine.name}
+                machineOutageAnnounced={machineReachable === false && parentAnnouncesMachine}
                 focused={props.focused}
                 findSurfaceId={presentation.findSurfaceId}
                 askSelection={askSelection}

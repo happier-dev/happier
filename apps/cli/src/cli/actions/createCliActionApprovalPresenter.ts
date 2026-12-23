@@ -1,5 +1,9 @@
 import { stripVTControlCharacters } from 'node:util';
 
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+
 import type { SessionControlJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import type { CliApprovalRequestedHandler } from '@/session/actions/approvals/deferredResult';
 
@@ -21,7 +25,40 @@ export function createCliActionApprovalPresenter(options: CliActionApprovalPrese
     const { presentCliActionApproval } = await import('./approvalPrompt');
     return await presentCliActionApproval(options, ...args);
   };
-  return Object.assign(present, { presentPendingChild: (approval: { actionId: string; artifactId: string }, requestId: string) => {
+  return Object.assign(present, {
+    ...(options.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? {
+      presentPreparedWorkflowStart: async ({ actionId, input, preview, context }: Parameters<NonNullable<CliApprovalRequestedHandler['presentPreparedWorkflowStart']>>[0]) => {
+        const disclosure = readRecord(readRecord(preview).requesterCredentialDisclosure);
+        const custodian = readRecord(disclosure.custodian);
+        const runId = readNonEmptyString(readRecord(input).runId);
+        const machineId = readNonEmptyString(disclosure.machineId);
+        const custodianId = readNonEmptyString(custodian.accountId);
+        if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !runId || !machineId || !custodianId || typeof disclosure.fullSignIn !== 'boolean') {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' });
+        }
+        if (context.signal?.aborted) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
+        }
+        const prompt = options.approve === true ? null : await import('@/terminal/prompts/promptInput');
+        if (prompt && !prompt.isInteractiveTerminal('stderr')) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required' });
+        }
+        const label = readNonEmptyString(custodian.displayName) ?? custodianId;
+        console.error(`Workflow Run ${terminalText(runId)} will use ${disclosure.fullSignIn ? 'your full sign-in' : 'a sign-in limited to this Run'} on Machine ${terminalText(machineId)}, operated by ${terminalText(label)}. Its operator can inspect the local process.`);
+        if (!prompt) return true;
+        const { promptConfirmYesNo } = await import('@/terminal/prompts/promptConfirmYesNo');
+        try {
+          return await promptConfirmYesNo('Start this reviewed Workflow Run?', { default: 'no', signal: context.signal,
+            promptInputFn: (message, promptOptions) => prompt.promptInput(message, { ...promptOptions, output: 'stderr' }) });
+        } catch (error) {
+          if (context.signal?.aborted || error instanceof Error && error.name === 'AbortError') {
+            throw createActionExecuteFailureError({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
+          }
+          throw error;
+        }
+      },
+    } : {}),
+    presentPendingChild: (approval: { actionId: string; artifactId: string }, requestId: string) => {
     if (options.json) console.error(JSON.stringify({ v: 1, ok: true, kind: options.envelopeKind,
       data: { kind: 'approval_pending', actionId: approval.actionId, artifactId: approval.artifactId, requestId, approveIn: 'app' },
     } satisfies SessionControlJsonEnvelope));

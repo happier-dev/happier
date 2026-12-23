@@ -96,12 +96,13 @@ const providerState = vi.hoisted(() => ({
     visibleModalKind: null as string | null,
     focusedDetailsWorkspace: false,
     settingsTitle: null as string | null,
+    pathname: '/',
 }));
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ params: () => providerState.routeParams,
-        segments: () => providerState.routeSegments }).module;
+        segments: () => providerState.routeSegments, pathname: () => providerState.pathname }).module;
 });
 
 vi.mock('@/modal/ModalProvider', async (importOriginal) => ({
@@ -130,14 +131,20 @@ vi.mock('@/components/appShell/panes/AppPaneProvider', async (importOriginal) =>
     }),
 }));
 
-vi.mock('@/components/settings/catalog/runtime/useResolvedSettingsPageIdentity', () => ({
-    useResolvedSettingsPageIdentity: () => providerState.settingsTitle === null
+type SettingsCatalogHooks = typeof import('@/components/settings/catalog/runtime/useResolvedSettingsPageIdentity');
+let realSettingsCatalog: SettingsCatalogHooks | null = null;
+
+vi.mock('@/components/settings/catalog/runtime/useResolvedSettingsPageIdentity', () => {
+    const settingsTitleFixture = () => providerState.settingsTitle === null
         ? { activePageId: null, tree: [] }
         : {
-            activePageId: 'voice',
-            tree: [{ id: 'voice', title: providerState.settingsTitle, keywords: [] }],
-        },
-}));
+            activePageId: 'voice' as const,
+            tree: [{ id: 'voice' as const, title: providerState.settingsTitle, keywords: [] }],
+        };
+    return {
+        useResolvedSettingsPageNavigation: () => realSettingsCatalog ? realSettingsCatalog.useResolvedSettingsPageNavigation() : settingsTitleFixture(),
+    };
+});
 
 vi.mock('@/components/navigation/mobile/chrome/MainAppTabStateProvider', () => ({
     useMainAppTabState: () => ({ activeTab: null }),
@@ -256,6 +263,8 @@ beforeEach(async () => {
     providerState.visibleModalKind = null;
     providerState.focusedDetailsWorkspace = false;
     providerState.settingsTitle = null;
+    providerState.pathname = '/';
+    realSettingsCatalog = null;
     currentUiHome = await serveActionHomes({ homes: [{ key: 'context',
         serverUrl: 'https://current-ui-context.test', accountId: 'context-account', currentAccount: true }],
         route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
@@ -796,21 +805,70 @@ describe('CurrentUiContextProvider', () => {
             accountLifetime: captureActiveServerAccountScopeLifetime(), connectedAccountProjectionRevision: 1,
             reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
         };
+        let updateProjection: ((next: PluginUiProjectionModel) => void) | undefined;
+        function ProjectionOwner({ children }: React.PropsWithChildren) {
+            const [current, setCurrent] = React.useState(projection);
+            React.useLayoutEffect(() => { updateProjection = setCurrent; return () => { updateProjection = undefined; }; }, []);
+            return React.createElement(AppShellPluginUiProjectionValueProvider, {
+                value: { ...value, pluginUiProjection: current }, children,
+            });
+        }
         let reader: CurrentUiContextReader | null = null;
+        let contextCommits = 0;
         const render = (pathname: string, params: Record<string, string>) =>
             React.createElement(CurrentRouteLocationProvider, { value: { pathname, params } },
-                React.createElement(AppShellPluginUiProjectionValueProvider, { value,
-                    children: React.createElement(PluginUiTranslationRuntimeProvider, { runtime },
-                        React.createElement(CurrentUiContextTestProvider, null,
-                            React.createElement(CurrentUiContextReaderProbe, { onReader: next => { reader = next; } }))) }));
+                React.createElement(ProjectionOwner, null,
+                    React.createElement(PluginUiTranslationRuntimeProvider, { runtime },
+                        React.createElement(React.Profiler, { id: 'current-ui-context', onRender: () => { contextCommits += 1; } },
+                            React.createElement(CurrentUiContextTestProvider, null,
+                                React.createElement(CurrentUiContextReaderProbe, { onReader: next => { reader = next; } }))))));
         const screen = await renderScreen(render('/inbox', {}));
         await flushHookEffects();
+        const inboxCommits = contextCommits;
+        await act(async () => updateProjection?.({ ...projection, surfacePlacementsById: { ...projection.surfacePlacementsById } }));
+        expect(contextCommits - inboxCommits).toBe(0);
         expect(readResourceBytes).not.toHaveBeenCalled();
         await screen.update(render('/plugins/acme.review/inspect', { pluginId: 'acme.review', localId: 'inspect' }));
         await flushHookEffects();
         expect(readResourceBytes.mock.calls.map(([, pluginId]) => pluginId)).toEqual(['acme.review']);
         expect(requireCurrentUiContextReader(reader).readCurrentUiContext()?.navigation.title).toBe('Inspect acme.review');
         await screen.unmount();
+    });
+
+    it('observes Settings preferences and feature policy only while presenting a Settings route', async () => {
+        realSettingsCatalog = await vi.importActual<SettingsCatalogHooks>(
+            '@/components/settings/catalog/runtime/useResolvedSettingsPageIdentity',
+        );
+        let contextCommits = 0;
+        let reader: CurrentUiContextReader | null = null;
+        const render = (pathname: string) => React.createElement(CurrentRouteLocationProvider, { value: { pathname, params: {} } },
+            React.createElement(React.Profiler, { id: 'current-ui-context', onRender: () => { contextCommits += 1; } },
+                React.createElement(CurrentUiContextTestProvider, null,
+                    React.createElement(CurrentUiContextReaderProbe, { onReader: next => { reader = next; } }))));
+        const storage = getStorage();
+        const { experiments, useProfiles } = storage.getState().settings;
+        const apply = (values: { experiments: boolean; useProfiles: boolean }) => act(async () => {
+            storage.setState(state => ({ settings: { ...state.settings, ...values } }));
+        });
+        providerState.pathname = '/inbox';
+        const screen = await renderScreen(render('/inbox'));
+        try {
+            await flushHookEffects();
+            const baseline = contextCommits;
+            await apply({ experiments: !experiments, useProfiles: !useProfiles });
+            expect(contextCommits - baseline).toBe(0);
+
+            providerState.pathname = '/settings/profiles';
+            await screen.update(render(providerState.pathname));
+            await apply({ experiments: !experiments, useProfiles: true });
+            const title = requireCurrentUiContextReader(reader).readCurrentUiContext()?.navigation.title;
+            expect(title).toBeTruthy();
+            await apply({ experiments: !experiments, useProfiles: false });
+            expect(requireCurrentUiContextReader(reader).readCurrentUiContext()?.navigation.title).not.toBe(title);
+        } finally {
+            await screen.unmount();
+            await apply({ experiments, useProfiles });
+        }
     });
 
     it('does not notify current-context readers for a foreground Session activity update that preserves display metadata', async () => {

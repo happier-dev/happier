@@ -4,6 +4,7 @@ import type { PluginDynamicResourceContributionV2, PluginSoundContributionV1 } f
 import type { ParsedPluginEventContributionV1 } from '@happier-dev/protocol/plugins/contributions/events';
 import type { PluginWebhookEndpointAuthoringSetupV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import type { PluginBotTemplateContributionV1 } from '@happier-dev/protocol/plugins/contributions/botTemplates';
+import type { PluginCrewContributionV1 } from '@happier-dev/protocol/plugins/contributions/crews';
 import type { PluginLanguageServerContributionV1 } from '@happier-dev/protocol/plugins/contributions/languageServers';
 import type { ResolvedProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
 import type {
@@ -132,6 +133,7 @@ export type ResolvedComposerReferenceContribution = ResolvedTargetUiContribution
 export type ResolvedRoleContribution = ResolvedTargetUiContribution<PluginRoleDeclarationV1> & Readonly<{ displayName?: string }>;
 export type ResolvedWorkflowContribution = ResolvedTargetUiContribution<PluginWorkflowContributionV1>;
 export type ResolvedBotTemplateContribution = ResolvedTargetUiContribution<PluginBotTemplateContributionV1>;
+export type ResolvedCrewContribution = ResolvedTargetUiContribution<PluginCrewContributionV1>;
 export type ResolvedInputTypeContribution = ResolvedTargetUiContribution<PluginInputTypeContributionV1>;
 export type ResolvedAtmospherePictureContribution = ResolvedTargetUiContribution<PluginAtmospherePictureContributionV1>;
 export type ResolvedSoundContribution = ResolvedTargetUiContribution<PluginSoundContributionV1>;
@@ -794,6 +796,7 @@ export type ResolvedActivatedHookRegistration = Readonly<{
             cwdPrefix?: string;
             machineId?: string;
             eventNames?: readonly string[];
+            actionIds?: readonly string[];
             [key: string]: unknown;
         }>;
         executionKind: HookExecutionKindV1;
@@ -885,6 +888,7 @@ export type ResolvedContributionInputs = Readonly<{
     roles?: readonly ResolvedRoleContribution[];
     workflows?: readonly ResolvedWorkflowContribution[];
     botTemplates?: readonly ResolvedBotTemplateContribution[];
+    crews?: readonly ResolvedCrewContribution[];
     inputTypes?: readonly ResolvedInputTypeContribution[];
     atmospherePictures?: readonly ResolvedAtmospherePictureContribution[];
     sounds?: readonly ResolvedSoundContribution[];
@@ -972,6 +976,7 @@ export type ResolvedContributionRegistry = Readonly<{
     roles?: readonly ResolvedRoleContribution[];
     workflows?: readonly ResolvedWorkflowContribution[];
     botTemplates?: readonly ResolvedBotTemplateContribution[];
+    crews?: readonly ResolvedCrewContribution[];
     inputTypes?: readonly ResolvedInputTypeContribution[];
     atmospherePictures?: readonly ResolvedAtmospherePictureContribution[];
     sounds?: readonly ResolvedSoundContribution[];

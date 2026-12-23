@@ -81,7 +81,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
         const originRun = originKind === 'run_step' ? await db.automationRun.create({ data: {
-            accountId: account.id, scheduledAt: new Date(), dueAt: new Date(), originKind: 'direct', causeKind: null,
+            accountId: account.id, linkedAccountId: account.id, scheduledAt: new Date(), dueAt: new Date(), originKind: 'direct', causeKind: null,
             workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: '{}',
         } }) : null;
         const body = {
@@ -152,7 +152,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                     .toEqual({ ownerMetadata: JSON.stringify(body.ownerMetadata) });
                 if (originRun) {
                     const foreignRun = await db.automationRun.create({ data: {
-                        accountId: stranger.id, scheduledAt: new Date(), dueAt: new Date(), originKind: 'direct', causeKind: null,
+                        accountId: stranger.id, linkedAccountId: stranger.id, scheduledAt: new Date(), dueAt: new Date(), originKind: 'direct', causeKind: null,
                         workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: '{}',
                     } });
                     for (const originRunId of [randomUUID(), foreignRun.id]) {

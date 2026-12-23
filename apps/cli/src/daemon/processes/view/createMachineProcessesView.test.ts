@@ -29,7 +29,9 @@ import { invalidateProcessLaunchDiscovery, PROCESS_LAUNCH_NOTIFICATION_PATH, Pro
 import { createProcessCustodySamplingInvoker } from '@/subprocess/supervision/processCustody';
 import { decodeHelperCensus } from '@/processes/census/decodeHelperCensus';
 import { createGuardLeftBehindFixture, guardLeftBehindOwner } from '../../guard/actuators/leftBehind.testkit';
-import type { RpcHandlerMap } from '@/api/rpc/types';
+import type { RpcHandlerContext, RpcHandlerMap } from '@/api/rpc/types';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { registerDaemonProcessesRpcHandlers } from '@/rpc/handlers/daemonProcesses';
 import { createSessionProcessSummaryAgentFixture } from './sessionProcessSummaryAgent.testkit';
 
@@ -368,7 +370,7 @@ it.each(['session', 'happier', 'all'] as const)('handles a macOS foreign UID ref
     } finally { controller.abort(); view.dispose(); pass.dispose(); await sampler.stop(); }
 });
 
-it('reads Machine grants once per discovery across 20 member Sessions and a viewport replacement', async () => {
+it('batches missing owner labels across 20 member Sessions and reuses them in an overlapping viewport', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1000);
     const authority = { serverId: 'home', machineId: 'm', installationId: 'installation' };
@@ -392,8 +394,8 @@ it('reads Machine grants once per discovery across 20 member Sessions and a view
         monitoring: { mode: 'off', intervalMs: 2000 },
     }), historyStore, readers: { read: async () => { throw new Error('Monitoring Off must not sample'); } } });
     let displayName = 'Initial member';
-    // The existing Home boundary returns the complete grant list on every read.
-    const readRequesterIdentities = vi.fn(async () => new Map(members.map(({ requesterWorkAttributionV1: { accountId } }) =>
+    const accountIds = members.map(({ requesterWorkAttributionV1: { accountId } }) => accountId);
+    const readRequesterIdentities = vi.fn(async (requestedAccountIds: readonly string[] = accountIds) => new Map(requestedAccountIds.map(accountId =>
         [accountId, { accountId, displayName }])));
     const custodian = { accountId: 'custodian', custodianAccountId: 'custodian' };
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
@@ -410,13 +412,15 @@ it('reads Machine grants once per discovery across 20 member Sessions and a view
     try {
         await sampler.start();
         await viewport(0);
-        expect.soft(readRequesterIdentities).toHaveBeenCalledTimes(1);
+        expect.soft(readRequesterIdentities.mock.calls).toEqual([[accountIds.slice(0, 20)]]);
         await viewport(10);
-        expect.soft(readRequesterIdentities).toHaveBeenCalledTimes(1);
+        expect.soft(readRequesterIdentities.mock.calls).toEqual([[accountIds.slice(0, 20)], [accountIds.slice(20)]]);
         displayName = 'Updated member';
         await vi.advanceTimersByTimeAsync(MACHINE_WATCH_WINDOW_MS);
         await viewport(10);
-        expect.soft(readRequesterIdentities).toHaveBeenCalledTimes(2);
+        expect.soft(readRequesterIdentities.mock.calls).toEqual([
+            [accountIds.slice(0, 20)], [accountIds.slice(20)], [accountIds.slice(10)],
+        ]);
     } finally { view.dispose(); pass.dispose(); await sampler.stop(); }
 });
 it('reads Machine grants once per discovery for a custodian broad watch across changed ticks', async () => {
@@ -916,10 +920,14 @@ function createScopedDiscoveryFixture() {
     let native: { pid: number; ppid: number; sessionMarker?: string }[] = [{ pid: 101, ppid: 100 }];
     let cpuTimeUs = 0;
     let discoveries = 0;
+    let discoveryUnavailable = false;
     const selected: number[][] = [];
     boundary.read.mockImplementation(async ({ pids }) => {
         if (pids) selected.push([...pids].sort((a, b) => a - b));
-        else discoveries++;
+        else {
+            discoveries++;
+            if (discoveryUnavailable) return { status: 'unavailable', reason: 'helper_missing' };
+        }
         return { status: 'ok', capturedAtMs: Date.now(), logicalCpus: 2,
             rows: [{ pid: 100, ppid: 1 }, ...native].filter(row => !pids || pids.includes(row.pid))
                 .map(row => ({ pid: row.pid, ppid: row.ppid, start: { startTimeMs: row.pid }, name: 'fixture',
@@ -947,12 +955,104 @@ function createScopedDiscoveryFixture() {
     });
     return { selected, intervalMs, sampler, view, authority, makeSession,
         discoveries: () => discoveries,
+        setDiscoveryUnavailable(unavailable: boolean) { discoveryUnavailable = unavailable; },
         setTracked(session: typeof tracked) { tracked = session; },
         setNative(rows: typeof native) { native = rows; },
         setCpu(cpu: number) { cpuTimeUs = cpu; },
         async stop() { view.dispose(); leftBehind.dispose(); await sampler.stop(); },
     };
 }
+
+it.each(['scoped', 'inventory'] as const)('ends the %s Processes watch when its view closes', async kind => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    const fixture = createScopedDiscoveryFixture();
+    const { sampler, view, authority, selected, discoveries } = fixture;
+    const handlers: RpcHandlerMap = new Map();
+    registerDaemonProcessesRpcHandlers({
+        registerHandler: (method, handler) => { handlers.set(method, handler); },
+    }, { view, target: () => ({ ...authority, custodianAccountId: 'custodian' }) });
+    const admission: RpcHandlerContext = {
+        signal: new AbortController().signal,
+        machineAdmission: { ...authority, custodianAccountId: 'custodian', actorAccountId: 'member-a',
+            role: 'use', encryptionMode: 'plain' },
+    };
+    const handler = handlers.get(kind === 'scoped' ? RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1 : RPC_METHODS.DAEMON_PROCESSES_WATCH);
+    if (!handler) throw new Error('Expected the registered Processes watch');
+    const target = { serverId: authority.serverId, machineId: authority.machineId };
+    const request = kind === 'scoped' ? { ...target, kind: 'summary', sessionIds: ['first'] }
+        : { ...target, scope: 'happier', view: 'tree' };
+    const pending = new AbortController();
+    try {
+        await sampler.start();
+        const schema = kind === 'scoped' ? MachineProcessesScopedWatchResultV1Schema : MachineProcessesWatchResultV1Schema;
+        let rearmableReplies = 0;
+        const watch = async (input: unknown, context: RpcHandlerContext) => {
+            const reply = schema.parse(await handler(input, context));
+            if (!reply.changed) rearmableReplies++;
+            return reply;
+        };
+        const position = await watch(request, admission);
+        if (!position.changed) throw new Error('Expected the initial Processes reply');
+        const next = { ...request, ...('cursor' in position ? { cursor: position.cursor } : { since: position.answer.capturedAtMs }) };
+        let settled = false;
+        const parked = watch(next, { ...admission, signal: pending.signal }).finally(() => { settled = true; });
+        const outcome = parked.catch(error => error);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settled).toBe(false);
+
+        view.dispose();
+        const readsAtClose = [discoveries(), selected.length];
+        const [parkedOutcome, lateOutcome] = await Promise.all([outcome, watch(next, admission).catch(error => error)]);
+        expect(rearmableReplies).toBe(0);
+        const terminal = { rpcErrorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
+        expect(parkedOutcome).toMatchObject(terminal);
+        expect(lateOutcome).toMatchObject(terminal);
+        await vi.advanceTimersByTimeAsync(fixture.intervalMs);
+        expect([discoveries(), selected.length]).toEqual(readsAtClose);
+    } finally { pending.abort(); await fixture.stop(); }
+});
+
+it('recovers a cold ownership failure on the same scoped watch after an equal failure', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(100_000);
+    const fixture = createScopedDiscoveryFixture();
+    const { sampler, view, authority, intervalMs, selected } = fixture;
+    const requester = { accountId: 'member-a', custodianAccountId: 'custodian' };
+    const request = { ...authority, kind: 'summary' as const, sessionIds: ['first'] };
+    const controller = new AbortController();
+    fixture.setDiscoveryUnavailable(true);
+    try {
+        await sampler.start();
+        const opened = await view.watchScoped(request, requester);
+        expect(opened).toMatchObject({ changed: true, answer: { sessions: [{ sessionId: 'first',
+            result: { state: 'unavailable', reason: 'helper_missing' } }] } });
+        if (!opened.changed) throw new Error('Expected the cold failure cursor');
+        expect(fixture.discoveries()).toBe(1);
+        const parked = view.watchScoped({ ...request, cursor: opened.cursor }, requester, controller.signal);
+        const published: Awaited<typeof parked>[] = [];
+        void parked.then(answer => { published.push(answer); });
+        await vi.advanceTimersByTimeAsync(intervalMs * 2);
+        expect(sampler.state()).toMatchObject({ state: 'reporting' });
+        expect(fixture.discoveries()).toBe(1);
+        expect(selected).toEqual([]);
+        await vi.advanceTimersByTimeAsync(MACHINE_WATCH_WINDOW_MS);
+        expect(fixture.discoveries()).toBe(2);
+        expect(published).toEqual([]);
+        expect(selected).toEqual([]);
+
+        fixture.setDiscoveryUnavailable(false);
+        await vi.advanceTimersByTimeAsync(MACHINE_WATCH_WINDOW_MS + intervalMs);
+        expect(fixture.discoveries()).toBe(3);
+        expect(published).toEqual([expect.objectContaining({ changed: true, answer: { kind: 'summary',
+            sessions: [{ sessionId: 'first', result: expect.objectContaining({ state: 'live',
+                total: expect.objectContaining({ processCount: 1, memoryBytes: expect.objectContaining({ value: 101, state: 'known' }) }) }) }],
+        } })]);
+        expect(selected).toEqual([[100, 101]]);
+        await vi.advanceTimersByTimeAsync(MACHINE_WATCH_WINDOW_MS + intervalMs);
+        expect(fixture.discoveries()).toBe(3);
+        expect(selected).toEqual([[100, 101]]);
+    } finally { controller.abort(); await fixture.stop(); }
+});
 
 it('retires scoped metrics when discovery reassigns the same native birth to a different Session and requester', async () => {
     vi.useFakeTimers(); vi.setSystemTime(100_000);

@@ -26,6 +26,7 @@ import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { repairGitWorktreeAdminReference } from './repairGitWorktreeAdminReference.js';
+import { runVerifiedGitFetch } from './connectedAccountPush.js';
 import { buildWorktreeTargetPath } from './worktreeName.js';
 import {
     GIT_WORKTREE_NAME_ATTEMPT_LIMIT,
@@ -46,6 +47,7 @@ type GitWorkspaceCheckoutCreationInput = Readonly<{
 type GitPreparedReviewWorkspaceInput = Readonly<{
     repoRoot: string;
     sourceTip: ScmReviewWorkspaceSourceTip;
+    useConnectedAccount?: boolean;
     signal?: AbortSignal;
     assertFilesystemPathAuthorized?: (targetPath: string) => void;
 }>;
@@ -245,7 +247,7 @@ async function resolveSourceTipRemote(input: Readonly<{
 
 /** Review and deployment share configured-remote admission and exact fetched-object verification. */
 export async function fetchVerifiedGitCommitRef(input: Readonly<{
-    repoRoot: string; cloneUrl: string; ref: string; expectedCommitSha: string; signal?: AbortSignal;
+    repoRoot: string; cloneUrl: string; ref: string; expectedCommitSha: string; useConnectedAccount?: boolean; signal?: AbortSignal;
 }>): Promise<void> {
     const exactObject = input.ref.toLowerCase() === input.expectedCommitSha.toLowerCase();
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(input.expectedCommitSha)
@@ -257,8 +259,25 @@ export async function fetchVerifiedGitCommitRef(input: Readonly<{
     // ref keeps unrelated concurrent fetches out of this approval comparison.
     const fetchedRef = `refs/happier/source-fetch/${randomUUID()}`;
     try {
-        await runGitOrThrow({ cwd: input.repoRoot,
-            args: ['fetch', '--no-tags', '--no-write-fetch-head', '--refmap=', '--', remote, `${input.ref}:${fetchedRef}`], signal: input.signal });
+        const fetched = await runVerifiedGitFetch({
+            remote,
+            cloneUrl: input.cloneUrl,
+            useConnectedAccount: input.useConnectedAccount,
+            commandFor: (destination) => ({
+                bin: 'git',
+                cwd: input.repoRoot,
+                args: ['fetch', '--no-tags', '--no-write-fetch-head', '--refmap=', '--', destination, `${input.ref}:${fetchedRef}`],
+                signal: input.signal,
+                timeoutMs: 30_000,
+                env: buildScmNonInteractiveEnv(),
+            }),
+        });
+        throwIfAborted(input.signal);
+        if (!fetched.success) {
+            const message = fetched.stderr || fetched.stdout || SCM_OPERATION_ERROR_CODES.COMMAND_FAILED;
+            const code = fetched.errorCode ?? getScmCommandIndeterminateErrorCode(fetched);
+            throw code ? reviewWorkspaceOperationError(message, code) : new Error(message);
+        }
         const fetchedHead = await readGitRevision({ cwd: input.repoRoot, revision: fetchedRef, signal: input.signal });
         if (fetchedHead !== input.expectedCommitSha.toLowerCase()) {
             throw Object.assign(new Error('The selected source ref no longer resolves to the approved commit'), { code: 'approval_stale' });
@@ -805,7 +824,8 @@ export async function prepareGitReviewWorkspace(
     });
 
     await fetchVerifiedGitCommitRef({ repoRoot: input.repoRoot, cloneUrl: input.sourceTip.cloneUrl,
-        ref: input.sourceTip.fetchRef, expectedCommitSha: input.sourceTip.sourceHeadSha, signal: input.signal });
+        ref: input.sourceTip.fetchRef, expectedCommitSha: input.sourceTip.sourceHeadSha,
+        useConnectedAccount: input.useConnectedAccount, signal: input.signal });
     if (!await branchExists({
         repoRoot: input.repoRoot,
         branchName,

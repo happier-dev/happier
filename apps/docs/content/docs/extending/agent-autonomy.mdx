@@ -66,7 +66,7 @@ Turning an override switch off does not break inheritance: the child still gets 
 
 Separately, you can set a ceiling that applies **below** the caller's own permission. By default there is none, and the caller's permission is the only limit.
 
-Setting it to **Plan** or **Read-only** is the strongest practical control here: it lets an agent delegate freely while guaranteeing that whatever it spawns cannot write. **Accept edits**, **Safe yolo**, **Bypass permissions** and **Yolo** each allow up to that level *when the caller also has it* — the ceiling can only lower, never raise.
+Setting it to **Plan** or **Read-only** is the strongest practical control here: it lets an agent delegate freely while starting whatever it spawns for reading and planning. Some agents can still make edits; see the Agent notes in [Permissions](/sessions/permissions). **Accept edits**, **Safe yolo**, **Bypass permissions** and **Yolo** each allow up to that level *when the caller also has it* — the ceiling can only lower, never raise.
 
 ## Where you see it happen
 

@@ -104,6 +104,7 @@ const PROTOCOL_FAMILY_PLACEMENTS = {
 
     agent_acp_catalog: { category: 'agents', subgroup: 'configuration' },
     launch_profiles: { category: 'agents', subgroup: 'configuration' },
+    crews: { category: 'agents', subgroup: 'configuration' },
     providers: { category: 'agents', subgroup: 'configuration' },
     model_preferences: { category: 'agents', subgroup: 'configuration' },
     machine_agent_install: { category: 'agents', subgroup: 'setup' },
@@ -150,6 +151,8 @@ const PROTOCOL_FAMILY_PLACEMENTS = {
     collection_space_membership: { category: 'artifacts', subgroup: 'artifacts' },
     doc_collaboration: { category: 'artifacts', subgroup: 'documents' },
     media_annotation: { category: 'artifacts', subgroup: 'documents' },
+    copied_stock_media: { category: 'artifacts', subgroup: 'documents' },
+    unsplash_media: { category: 'artifacts', subgroup: 'documents' },
     capture_viewing: { category: 'artifacts', subgroup: 'documents' },
 
     boards: { category: 'boards', subgroup: 'boards' },

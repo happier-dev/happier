@@ -1,5 +1,11 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import type { Metadata } from '@/api/types';
 import type { TerminalMode } from '@/terminal/runtime/terminalConfig';
+import type { SessionTerminalMetadata } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
+
+export type NativeWriterStopEvidence = Pick<NonNullable<SessionTerminalMetadata['controlServiceabilityV1']>,
+  'nativeWriterExitV1' | 'nativeWriterSessionEndV1'>;
 
 type TerminalControlServiceability =
   | Readonly<{ state: 'servable' }>
@@ -92,6 +98,7 @@ export function clearTerminalControlServiceabilityProjection(params: Readonly<{
   retiredAttachmentId?: string;
   retiredAt: number;
   terminalMode: TerminalMode;
+  nativeWriterStop?: NativeWriterStopEvidence;
 }>): Record<string, unknown> {
   const terminal = asRecord(params.metadata.terminal) ?? {};
   const existing = asRecord(terminal.controlServiceabilityV1);
@@ -100,7 +107,9 @@ export function clearTerminalControlServiceabilityProjection(params: Readonly<{
   if (params.retiredAttachmentId === undefined
     && ((terminal.mode !== undefined && terminal.mode !== 'plain') || existing?.attachmentId !== undefined)) return params.metadata;
   if (existing && existing.attachmentId !== params.retiredAttachmentId) return params.metadata;
-  if (existing?.retired === true && existing.attachmentId === params.retiredAttachmentId) return params.metadata;
+  if (existing?.retired === true && (!params.nativeWriterStop
+    || (isDeepStrictEqual(existing.nativeWriterExitV1, params.nativeWriterStop.nativeWriterExitV1)
+      && isDeepStrictEqual(existing.nativeWriterSessionEndV1, params.nativeWriterStop.nativeWriterSessionEndV1)))) return params.metadata;
   const existingObservedAt = typeof existing?.observedAt === 'number' && Number.isFinite(existing.observedAt)
     ? existing.observedAt
     : Number.NEGATIVE_INFINITY;
@@ -116,6 +125,7 @@ export function clearTerminalControlServiceabilityProjection(params: Readonly<{
         observedAt: Math.max(params.retiredAt, existingObservedAt),
         reason: 'attachment_retired',
         retired: true,
+        ...params.nativeWriterStop,
       },
     },
   };

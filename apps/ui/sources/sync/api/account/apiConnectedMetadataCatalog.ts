@@ -1,3 +1,14 @@
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    invalidateConditionalHttpCacheForScope,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+    type ResolvedHttpConditionalScope,
+} from '@/sync/api/httpConditionalCache';
 import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import { connectedMetadataSourceNeedsCleanupV1, loadConnectedMetadataCatalogV1, type ConnectedMetadataCatalogV1 } from '@happier-dev/protocol/connect/connectedMetadataCatalogV1';
 import {
@@ -35,16 +46,44 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { fetchAccountEncryptionIdentity, type AccountEncryptionReadUsage } from './apiAccountEncryptionMode';
 
 export type ConnectedMetadataAccountContext = Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext').captureLazyActionAccountContext>>;
+const CONNECTED_METADATA_CACHE_NAMESPACE = 'connected-metadata-v1';
+
 type CapturedRead = Pick<CapturedAccountSettingsRequest, 'request' | 'isCurrent'> & Readonly<{
     readTransport?: CapturedServerReadTransport;
     fresh?: boolean;
     purpose?: 'publish-catalog' | 'open-catalog' | 'mutation-baseline';
+    accountId?: string;
+    serverId?: string | null;
+    token?: string;
+    credentials?: AuthCredentials;
+    endpointUrl?: string | null;
 }>;
 const presentationRowReads = createScopedResolutionSingleFlight<ReturnType<typeof ConnectedPresentationRowReadResponseV1Schema.parse>>();
 const acknowledgementRowReads = createScopedResolutionSingleFlight<ReturnType<typeof ConnectedAcknowledgementsRowReadResponseV1Schema.parse>>();
 type MutationResult = ReturnType<typeof ConnectedMetadataRowMutationResponseV1Schema.parse>;
 export class ConnectedMetadataRowOperationError extends Error {
     constructor(readonly code: string, readonly cause?: unknown) { super(code); this.name = 'ConnectedMetadataRowOperationError'; }
+}
+function resolveConnectedMetadataConditionalScope(params: Readonly<{
+    accountId?: string;
+    serverId?: string | null;
+    token?: string;
+    credentials?: AuthCredentials;
+    endpointUrl?: string | null;
+    request?: object;
+}>): ResolvedHttpConditionalScope | null {
+    const token = params.token ?? params.credentials?.token;
+    const accountId = params.accountId;
+    if (!token && !accountId) return null;
+    return resolveHttpConditionalScope({
+        namespace: CONNECTED_METADATA_CACHE_NAMESPACE,
+        token,
+        credentials: params.credentials,
+        accountId,
+        serverId: params.serverId,
+        endpointUrl: params.endpointUrl,
+        request: params.request,
+    });
 }
 function assertReadCurrent(captured: CapturedRead): void {
     if (!captured.isCurrent()) throw new ConnectedMetadataRowOperationError('scope-retired');
@@ -53,24 +92,101 @@ async function rawRead<T>(captured: CapturedRead, route: string, parse: (value: 
     reads: ScopedResolutionSingleFlight<T>, signal?: AbortSignal): Promise<T> {
     assertReadCurrent(captured);
     throwIfAborted(signal);
-    const consume = async (response: Response) => {
-        if (!response.ok) throw new ConnectedMetadataRowOperationError(response.status === 401 ? 'unauthorized'
-            : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
-        const value: unknown = await response.json();
-        return parse(value);
-    };
     const options = { retry: 'none', recoveryRead: false, requestOrigin: {
         owner: 'connected-metadata-catalog', purpose: captured.purpose ?? 'migration-source',
         callSite: 'sync/api/account/apiConnectedMetadataCatalog.ts#rawRead',
     } } satisfies ServerFetchOptions;
     const transport = captured.readTransport;
+    const scope = resolveConnectedMetadataConditionalScope({
+        accountId: captured.accountId,
+        serverId: captured.serverId,
+        token: captured.token,
+        credentials: captured.credentials,
+        endpointUrl: captured.endpointUrl,
+        request: transport ?? captured.request,
+    });
+    const cacheKey = scope ? buildHttpConditionalCacheKey(scope, route) : null;
+    const runRequest = async (
+        sharedSignal: AbortSignal | undefined,
+        canWriteCache: () => boolean,
+        send: (init: RequestInit, consume: (response: Response) => Promise<T>) => Promise<T>,
+    ): Promise<T> => {
+        const cached = cacheKey ? readConditionalHttpCache<T>(cacheKey) : undefined;
+        const consume = async (response: Response): Promise<T> => {
+            if (response.status === 304) {
+                if (cached) {
+                    if (scope && cacheKey && canWriteCache()) {
+                        const nextEtag = response.headers?.get?.('etag')?.trim() || cached.etag;
+                        if (nextEtag !== cached.etag) {
+                            writeConditionalHttpCache(scope, cacheKey, { etag: nextEtag, value: cached.value });
+                        }
+                    }
+                    return cached.value;
+                }
+                if (cacheKey) deleteConditionalHttpCacheEntry(cacheKey);
+                throw new ConnectedMetadataRowOperationError('unreachable');
+            }
+            if (!response.ok) {
+                if (scope && (response.status === 401 || response.status === 403)) {
+                    invalidateConditionalHttpCacheForScope(scope);
+                } else if (scope && cacheKey && canWriteCache() && response.status === 404) {
+                    writeConditionalHttpCache(scope, cacheKey, null);
+                }
+                throw new ConnectedMetadataRowOperationError(response.status === 401 ? 'unauthorized'
+                    : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+            }
+            const parsed = parse(await response.json());
+            if (scope && cacheKey && canWriteCache()) {
+                const etag = response.headers?.get?.('etag')?.trim();
+                writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed } : null);
+            }
+            return parsed;
+        };
+        const init: RequestInit = {
+            method: 'GET',
+            ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
+            signal: sharedSignal,
+        };
+        return await send(init, consume);
+    };
     let value: T;
     if (transport) {
         const key = transport.key;
-        value = await reads.run(JSON.stringify([key, route]), sharedSignal => transport.read(route, { method: 'GET', signal: sharedSignal },
-            options, consume), { scope: transport.scope ?? key, signal, fresh: captured.fresh });
+        value = await reads.run(JSON.stringify([key, route]), sharedSignal => (
+            cacheKey
+                ? runCoalescedConditionalHttpRequest(
+                    cacheKey,
+                    (coalescedSignal, isRequestCurrent) => runRequest(
+                        coalescedSignal,
+                        isRequestCurrent,
+                        (init, consume) => transport.read(route, init, options, consume),
+                    ),
+                    sharedSignal,
+                    { fresh: captured.fresh },
+                )
+                : runRequest(
+                    sharedSignal,
+                    () => false,
+                    (init, consume) => transport.read(route, init, options, consume),
+                )
+        ), { scope: transport.scope ?? key, signal, fresh: captured.fresh });
+    } else if (cacheKey) {
+        value = await runCoalescedConditionalHttpRequest(
+            cacheKey,
+            (sharedSignal, isRequestCurrent) => runRequest(
+                sharedSignal,
+                isRequestCurrent,
+                async (init, consume) => consume(await captured.request(route, init, options)),
+            ),
+            signal,
+            { fresh: captured.fresh },
+        );
     } else {
-        value = await consume(await captured.request(route, { method: 'GET', signal }, options));
+        value = await runRequest(
+            signal,
+            () => false,
+            async (init, consume) => consume(await captured.request(route, init, options)),
+        );
     }
     throwIfAborted(signal);
     assertReadCurrent(captured);
@@ -141,6 +257,14 @@ async function readInventory(context: ConnectedMetadataAccountContext): Promise<
 type Write<Record> = Readonly<{ record: Record; expectedRevision: number | 'absent'; sourceSettingsVersion?: number }>;
 async function writeRow(context: ConnectedMetadataAccountContext, route: string, body: unknown, signal?: AbortSignal): Promise<MutationResult> {
     context.assertCurrent();
+    const cacheScope = resolveConnectedMetadataConditionalScope({
+        accountId: context.accountId,
+        serverId: context.serverId,
+        credentials: context.credentials,
+        endpointUrl: context.endpointUrl,
+        request: context.readTransport ?? context.request,
+    });
+    if (cacheScope) invalidateConditionalHttpCacheForScope(cacheScope);
     try {
         let response: Response;
         try {
@@ -153,6 +277,7 @@ async function writeRow(context: ConnectedMetadataAccountContext, route: string,
         if (!result.success) throw new ConnectedMetadataRowOperationError(response.ok || response.status >= 500 ? 'outcome_unknown' : `connected_metadata_http_${response.status}`);
         return result.data;
     } finally {
+        if (cacheScope) invalidateConditionalHttpCacheForScope(cacheScope);
         // A lost acknowledgement can have committed too. Later reads cannot
         // borrow a pre-write observation while the Account socket wake is pending.
         if (context.readTransport) {
@@ -202,9 +327,17 @@ async function readConnectedMetadataCatalog(context: ConnectedMetadataAccountCon
     return withActionAccountRequestSignal(context, signal, async signal => {
         const storage = await readCatalogStorage(context, 'identity', signal);
         const { mode } = storage;
-        const captured: CapturedRead = { request: context.request, isCurrent: context.accountLifetime.isCurrent,
-            readTransport: context.readTransport, fresh,
-            purpose: fresh ? 'mutation-baseline' : publication ? 'publish-catalog' : 'open-catalog' };
+        const captured: CapturedRead = {
+            request: context.request,
+            isCurrent: context.accountLifetime.isCurrent,
+            readTransport: context.readTransport,
+            fresh,
+            purpose: fresh ? 'mutation-baseline' : publication ? 'publish-catalog' : 'open-catalog',
+            accountId: context.accountId,
+            serverId: context.serverId,
+            credentials: context.credentials,
+            endpointUrl: context.endpointUrl,
+        };
         // The two absent rows are initialized in parallel from the same
         // Settings snapshot. Admit their sealing authority once at that step.
         let initializationAuthority: Promise<CatalogStorage> | undefined;

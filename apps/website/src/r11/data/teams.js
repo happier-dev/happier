@@ -126,7 +126,7 @@ const SHARE_GROUPS = [
       note: 'A shared profile carries references to secrets and refuses a pasted value. Sharing the secret itself is a separate choice.' },
     { id: 'source', g: 'folder', name: 'Project setups', levels: 'Can use', head: 'folder', item: 'northstar/web', sub: 'Project source · ports, scripts, presets',
       rows: [[...P_MAYA, 'Owner'], ['NS', '', 'Northstar Studio', 'Team · 14 people', 'Can use']],
-      note: 'Teammates import the repo’s setup by link onto the clone they have, keep their own choices and review each update. Each worktree gets its own ports.' },
+      note: 'A Team can own a Project Source. Teammates accept the shared setup on their own clone, keep their own choices and review each update.' },
     { id: 'bot', g: 'sparkle', name: 'Bot templates', levels: 'Make my own', head: 'sparkle', item: 'Visual review', sub: 'Bot template · triggers start paused',
       rows: [[...P_MAYA, 'Owner'], ['NS', '', 'Northstar Studio', 'Team · 14 people', 'Can use']],
       note: 'Teammates make their own copy and connect their own accounts: a template carries no credentials.' },
@@ -1214,8 +1214,8 @@ export default {
         {
           time: 'Step 2',
           station: 'Join card',
-          title: 'Clear invitation card',
-          text: 'The invite card names who invited you, the Team, its Home, the role and when it expires. On a mailbox mismatch, switch Accounts or verify the mailbox. Accounts are never silently merged.',
+          title: 'Review the invitation and join the Team',
+          text: 'See who invited you, the Team, its Home and the role on offer. Sign in if asked, then accept to open the Team. If the invite went to another mailbox, switch Accounts or verify that mailbox.',
           pic: { ...JOIN_CARD, alt: 'Invitation card naming the Team, its Home, and Member role.' },
         },
         {
@@ -1271,7 +1271,7 @@ export default {
           id: 'public-links',
           eyebrow: 'External sharing',
           title: 'Show a session to a client with a read-only link that expires',
-          text: 'Need to show a transcript to a client or an outside reviewer? Create a public link from the Share sheet: anyone with it can read along, nobody can steer or approve, and you decide how long it lives and how many times it opens. Embedded visuals load without reaching the network.',
+          text: 'Need to show a transcript to a client or an outside reviewer? Create a read-only link from the Share sheet and choose how long it lives and how many times it opens. When the link requires consent, viewers see who shared it and choose Accept and view before they read, even without signing in. Embedded visuals load without reaching the network.',
           points: [
             '<b>Bounded exposure.</b> Choose 7 days, 30 days, or never; cap opens at 10, 50, or unlimited; regenerate or delete at any time.',
             '<b>Consent &amp; access log.</b> Enable consent to record viewer IP and user agent for 90 days (with consent off, nothing is logged).',
@@ -1363,8 +1363,8 @@ export default {
       type: 'seat',
       id: 'encryption',
       eyebrow: 'End-to-end encrypted Teams',
-      title: 'The Home runs the Team. It cannot read the Team’s work.',
-      lede: 'Home admins govern membership, identity, and policies without ever holding decryption keys for your Sessions.',
+      title: 'The Home runs the Team. Encrypted Session content stays private.',
+      lede: 'Home admins manage membership, identity and policies. For end-to-end encrypted Sessions, decryption keys stay with the people and Machines granted access. The Home can read content stored in plaintext mode.',
       people: [
         { kind: 'person', id: 'you@happier', label: 'You', sub: 'Keyholder' },
         { kind: 'person', id: 'maya@northstar', label: 'Maya', sub: 'Team Owner' },
@@ -1385,8 +1385,8 @@ export default {
           text: 'Encrypted Session sharing stays locked until recipient envelopes are ready, never silently downgrading to plaintext.',
         },
         {
-          title: 'Post-quantum by default',
-          text: 'End-to-end encryption uses a hybrid post-quantum key exchange (X25519 with ML-KEM-768) and post-quantum signatures (ML-DSA-65), while Home admins still hold no session keys.',
+          title: 'Protected Session content',
+          text: 'On encrypted Accounts, Happier encrypts supported Session content end to end. A Home admin role alone does not grant access to it.',
         },
       ],
     },

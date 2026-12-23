@@ -24,8 +24,8 @@ export const HAPPIER_AUTOMATION_EVENT_SOURCES_INVALIDATED_HOST_EVENT_ID_V1 =
 export const HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1 =
   '@happier/session/discussion-invalidated' as const;
 export const HAPPIER_HEALTH_CHECK_HEARTBEAT_RECEIVED_HOST_EVENT_ID_V1 = '@happier/health-check/heartbeat-received' as const;
-export const HealthCheckHeartbeatReceivedHostEventV1Schema = PluginWebhookHeartbeatReceiptHintV1Schema;
-export type HealthCheckHeartbeatReceivedHostEventV1 = z.infer<typeof HealthCheckHeartbeatReceivedHostEventV1Schema>;
+export { PluginWebhookHeartbeatReceiptHintV1Schema as HealthCheckHeartbeatReceivedHostEventV1Schema };
+export type HealthCheckHeartbeatReceivedHostEventV1 = z.infer<typeof PluginWebhookHeartbeatReceiptHintV1Schema>;
 export const DeploymentReceiptCompletionV1Schema = lazyZodSchema(() => z.strictObject({
     state: AutomationActionOutcomeV1Schema, revision: DeploymentRevisionV1Schema, occurredAt: DeploymentTimestampV1Schema,
 }));

@@ -105,6 +105,7 @@ export async function prepareTeamCredentialResourceDisplayNameForWriteInTx(param
             expectedRecipientAccountIds,
             envelopes,
             recipientsById,
+            authorAccountId: params.ownerAccountId,
         }) !== null) return { kind: 'invalid_recipients' };
     }
 

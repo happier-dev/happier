@@ -90,7 +90,7 @@ describe("Team shared Artifact pages on SQLite", () => {
         const batchAdmission = await inReadSnapshot(tx => admitArtifactHintBatchInTx(tx, member.id,
             teamArtifacts.map(artifact => artifact.id), "content", () => tx.artifact.findMany({
                 where: { id: { in: teamArtifacts.map(artifact => artifact.id) } },
-                select: { id: true, accountId: true, kind: true, sharedFolderId: true, _count: { select: { grants: true } } },
+                select: { id: true, accountId: true, ownerTeamId: true, kind: true, sharedFolderId: true, _count: { select: { grants: true } } },
             })));
         expect(batchAdmission.access.size).toBe(teamArtifacts.length);
         expect([...batchAdmission.access.values()].every(access => access?.level === "edit")).toBe(true);

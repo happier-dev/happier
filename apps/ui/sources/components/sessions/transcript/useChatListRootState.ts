@@ -10,6 +10,7 @@ import {
 } from '@/sync/domains/state/storage';
 import { buildSessionMetadataStabilitySignatureValue, buildStableJsonSignature } from '@/sync/domains/session/metadata/sessionMetadataStability';
 import { useActiveServerAccountScope, useServerScopedMachine } from '@/sync/store/hooks';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useSessionTranscriptSource } from './source/SessionTranscriptSourceContext';
 import {
@@ -86,6 +87,8 @@ export function resolveLatestCommittedActivityKey(params: Readonly<{
     }
     return null;
 }
+
+const selectMachineRecordExists = (machine: Machine | null): boolean => machine !== null;
 
 export function resolveExternalSessionOperationMachineSubscriptionTarget(params: Readonly<{
     isExactOwner: boolean;
@@ -189,10 +192,11 @@ export function useChatListRootState(props: ChatListProps) {
             isExactOwner,
             machineId: operationMachineId,
         });
-    const operationMachine = useServerScopedMachine(
+    const operationMachineExists = useServerScopedMachine(
         sessionServerId,
         operationMachineSubscriptionTarget ?? '',
-    );
+        selectMachineRecordExists,
+    ) === true;
     const operationPresence = useMachinePresenceSummary(sessionServerId, operationMachineSubscriptionTarget);
     const operationMachineReachable = operationPresence.reachability === 'reachable';
     // Only this store-owned server-backed deletion fact means the target is
@@ -237,12 +241,12 @@ export function useChatListRootState(props: ChatListProps) {
             : {
                 machineId: operationMachineSubscriptionTarget,
                 machineOnline:
-                    operationMachine !== null && operationMachineReachable,
-                machineStatusKnown: operationMachine !== null && operationPresence.reachability !== 'unknown',
+                    operationMachineExists && operationMachineReachable,
+                machineStatusKnown: operationMachineExists && operationPresence.reachability !== 'unknown',
                 serverId: sessionServerId,
             }
     ), [
-        operationMachine,
+        operationMachineExists,
         operationMachineReachable,
         operationPresence.reachability,
         operationMachineSubscriptionTarget,
@@ -253,7 +257,7 @@ export function useChatListRootState(props: ChatListProps) {
             isExactOwner,
             machineId: operationMachineId,
             machineOnline:
-                operationMachine !== null && operationMachineReachable,
+                operationMachineExists && operationMachineReachable,
             ownerScopeKey: activeServerAccountScope
                 ? serverAccountScopeKeySuffix(activeServerAccountScope)
                 : null,
@@ -315,7 +319,11 @@ export function useChatListRootState(props: ChatListProps) {
         stableSessionMetadata,
     });
     // The shell Session does not move with thinking (it changes several times a turn); this list reads it live.
-    const liveSessionThinking = useStorage((state) => state.sessions[props.session.id]?.thinking, { sessions: [props.session.id] });
+    const liveThinkingScope = React.useMemo(
+        () => ({ sessions: [props.session.id] as const }),
+        [props.session.id],
+    );
+    const liveSessionThinking = useStorage((state) => state.sessions[props.session.id]?.thinking, liveThinkingScope);
     const sessionThinking = (liveSessionThinking ?? props.session.thinking) === true;
     const activeThinkingMessageId = useTranscriptRootThinkingState({
         latestCommittedActivityKey,

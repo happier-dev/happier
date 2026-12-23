@@ -113,6 +113,21 @@ function restoreServices(input: NativeRestoreServiceInput) {
         return native.lifecycle;
     };
     return { lifecycle,
+        async readRunning(names: readonly string[]): Promise<string[] | null> {
+            // Every read borrows the admitted native project until it settles.
+            const signal = input.context.operation.signal;
+            const observations = await Promise.allSettled(names.map(async name => ({
+                name, phase: (await lifecycle(name).inspect({ signal })).phase,
+            })));
+            const running: string[] = [];
+            for (const observation of observations) {
+                if (observation.status === 'rejected') throw observation.reason;
+                const { name, phase } = observation.value;
+                if (phase === 'running') running.push(name);
+                else if (phase !== 'stopped') return null;
+            }
+            return running;
+        },
         async admit(name: string, argv: readonly string[], environmentOverrides?: Readonly<Record<string, string>>,
             sensitiveValues?: readonly string[], containerIdentity = false) {
             const service = lifecycle(name);
@@ -150,13 +165,8 @@ export async function observeOwnServerNativeRestoreDestination(input: NativeRest
     capture: DatabaseObservation & Readonly<{ target: PostgresTarget | SqliteTarget | MongoTarget }>): Promise<DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreSqliteDestinationV1 | DeploymentRestoreMongoDestinationV1> {
     const services = restoreServices(input);
     const readDatabaseWriters = async (targetService: string): Promise<string[]> => {
-        const writers: string[] = [];
-        for (const name of input.activation.services) {
-            if (name === targetService) continue;
-            const observed = await services.lifecycle(name).inspect({ signal: input.context.operation.signal });
-            if (observed.phase === 'running') writers.push(name);
-            else if (observed.phase !== 'stopped') throw new PluginError({ code: 'outcome_unknown', message: 'A database writer has unknown native state' });
-        }
+        const writers = await services.readRunning(input.activation.services.filter(name => name !== targetService));
+        if (!writers) throw new PluginError({ code: 'outcome_unknown', message: 'A database writer has unknown native state' });
         return writers;
     };
     let hasPrimaryError = false;
@@ -175,13 +185,10 @@ export async function observeOwnServerNativeRestoreDestination(input: NativeRest
                     return relative !== '..' && !relative.startsWith('../') && !posix.isAbsolute(relative);
                 }).sort((a, b) => (b.target?.length ?? 0) - (a.target?.length ?? 0))[0];
                 if (!mounted?.source || mounted.type !== 'volume' && mounted.type !== 'bind') return unsupported();
-                const writerServices: string[] = [];
-                for (const service of input.render.review.services) {
-                    if (!service.mounts.some(mount => mount.type === mounted.type && mount.source === mounted.source && !mount.readOnly)) continue;
-                    const state = await services.lifecycle(service.name).inspect({ signal: input.context.operation.signal });
-                    if (state.phase === 'running') writerServices.push(service.name);
-                    else if (state.phase !== 'stopped') throw new PluginError({ code: 'outcome_unknown', message: 'A SQLite writer has unknown native state' });
-                }
+                const writers = input.render.review.services.filter(service => service.mounts.some(mount =>
+                    mount.type === mounted.type && mount.source === mounted.source && !mount.readOnly));
+                const writerServices = await services.readRunning(writers.map(service => service.name));
+                if (!writerServices) throw new PluginError({ code: 'outcome_unknown', message: 'A SQLite writer has unknown native state' });
                 return createNativeSqliteRestore(input, async () => unsupported()).observe(target, { ...capture, writerServices });
             }
             const target = capture.target;
@@ -235,14 +242,11 @@ export async function observeOwnServerNativeVolumeRestoreDestination(input: Nati
     let hasPrimaryError = false;
     try {
         return await machineNativeEffectAdmission.runStage(input.context, async () => {
-            const runningServices: string[] = [], writerServices: string[] = [];
-            for (const service of input.render.review.services) {
-                const observed = await services.lifecycle(service.name).inspect({ signal: input.context.operation.signal });
-                if (observed.phase === 'running') {
-                    runningServices.push(service.name);
-                    if (service.mounts.some(mount => mount.type === 'volume' && mount.source === binding.volume && !mount.readOnly)) writerServices.push(service.name);
-                } else if (observed.phase !== 'stopped') throw new PluginError({ code: 'outcome_unknown', message: 'A volume consumer has unknown native state' });
-            }
+            const runningServices = await services.readRunning(input.render.review.services.map(service => service.name));
+            if (!runningServices) throw new PluginError({ code: 'outcome_unknown', message: 'A volume consumer has unknown native state' });
+            const running = new Set(runningServices);
+            const writerServices = input.render.review.services.filter(service => running.has(service.name) && service.mounts.some(mount =>
+                mount.type === 'volume' && mount.source === binding.volume && !mount.readOnly)).map(service => service.name);
             const identity = createHash('sha256').update(capture.operationId).digest('base64url');
             return { environmentId: capture.environmentId, revision: capture.revision, ...capture.target,
                 currentVolume: binding.physicalName, stagingVolume: `happier_${identity}_stage`,
@@ -426,13 +430,10 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                     const mounted = input.render.review.services.filter(service => service.mounts.some(mount =>
                         mount.type === 'volume' && mount.source === source.volume));
                     if (!mounted.some(service => service.name === source.service)) return unsupported();
-                    const writers: string[] = [];
-                    for (const service of mounted) {
-                        if (!service.mounts.some(mount => mount.type === 'volume' && mount.source === source.volume && !mount.readOnly)) continue;
-                        const observed = await nativeService(service.name).inspect({ signal });
-                        if (observed.phase === 'running') writers.push(service.name);
-                        else if (observed.phase !== 'stopped') return { kind: 'outcome_unknown' };
-                    }
+                    const writable = mounted.filter(service => service.mounts.some(mount =>
+                        mount.type === 'volume' && mount.source === source.volume && !mount.readOnly));
+                    const writers = await services.readRunning(writable.map(service => service.name));
+                    if (!writers) return { kind: 'outcome_unknown' };
                     // Stop, finite copy and writer recovery share the existing
                     // protected stage so ordinary Stop cannot strand a writer.
                     return machineNativeEffectAdmission.runStage(input.context, async () => {

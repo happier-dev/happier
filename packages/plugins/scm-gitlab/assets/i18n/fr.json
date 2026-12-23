@@ -1,4 +1,5 @@
 {
+  "plugins.gitlab.actions.readMergeRequestStatus": "Consulter l’état de la demande de fusion GitLab",
   "plugins.triage.sourceSettings.failure.authentication": "Le compte connecté n’est plus autorisé. Reconnecte-le dans Comptes connectés.",
   "plugins.triage.sourceSettings.failure.permission": "Le compte connecté ne voit pas cette portée. Accorde-lui l’accès chez le fournisseur.",
   "plugins.triage.sourceSettings.failure.rateLimit": "Le fournisseur limite le débit de ce compte. Réessaie dans un instant.",
@@ -260,6 +261,7 @@
   "plugins.gitlab.ui.tabs.overview": "Vue d’ensemble",
   "plugins.gitlab.ui.tabs.pipelines": "Pipelines",
   "plugins.gitlab.ui.tabs.reviews": "Revues",
+  "plugins.gitlab.ui.tabs.review": "Revue",
   "plugins.gitlab.ui.tabs.workSessions": "Sessions de travail",
   "plugins.gitlab.ui.publication.loading": "Lecture des commentaires de revue proposés…",
   "plugins.gitlab.ui.publication.proposalsFailed": "Les commentaires de revue proposés sont indisponibles",
@@ -399,5 +401,17 @@
   "plugins.triage.reviewSkip.authors.bot": "bots",
   "plugins.triage.reviewSkip.authors.unsupported": "autres comptes",
   "plugins.triage.reviewSkip.reviewAnyway": "Examiner quand même",
-  "plugins.triage.reviewSkip.editAutomation": "Modifier l’automatisation"
+  "plugins.triage.reviewSkip.editAutomation": "Modifier l’automatisation",
+  "plugins.gitlab.actions.listProjects": "Lister les projets GitLab",
+  "plugins.gitlab.actions.listDeployments": "Lister les instances GitLab",
+  "plugins.gitlab.actions.readMergeRequestOrIssue": "Consulter une demande de fusion ou un ticket GitLab",
+  "plugins.gitlab.actions.listNotes": "Consulter une page de notes GitLab",
+  "plugins.gitlab.actions.refreshOverview": "Actualiser une vue d’ensemble GitLab",
+  "plugins.gitlab.actions.listActivityEvents": "Consulter une page d’événements d’activité GitLab",
+  "plugins.gitlab.actions.listDiscussions": "Consulter une page de discussions GitLab",
+  "plugins.gitlab.actions.readApprovals": "Consulter les approbations d’une demande de fusion GitLab",
+  "plugins.gitlab.actions.listPipelines": "Consulter une page de pipelines GitLab",
+  "plugins.gitlab.actions.listChangedFiles": "Consulter une page de fichiers modifiés dans GitLab",
+  "plugins.gitlab.actions.readRawDiff": "Consulter un diff GitLab brut",
+  "plugins.gitlab.actions.prepareReviewWorkspace": "Préparer un espace de travail pour relire une demande de fusion GitLab"
 }

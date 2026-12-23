@@ -1,4 +1,5 @@
 {
+  "plugins.gitlab.actions.readMergeRequestStatus": "Consulta l’estat de la sol·licitud de fusió de GitLab",
   "plugins.triage.sourceSettings.failure.authentication": "El compte connectat ja no està autoritzat. Torna’l a connectar a Comptes connectats.",
   "plugins.triage.sourceSettings.failure.permission": "El compte connectat no pot veure aquest àmbit. Concedeix-li accés al proveïdor.",
   "plugins.triage.sourceSettings.failure.rateLimit": "El proveïdor està limitant les peticions d’aquest compte. Torna-ho a provar d’aquí a poc.",
@@ -260,6 +261,7 @@
   "plugins.gitlab.ui.tabs.overview": "Resum",
   "plugins.gitlab.ui.tabs.pipelines": "Pipelines",
   "plugins.gitlab.ui.tabs.reviews": "Revisions",
+  "plugins.gitlab.ui.tabs.review": "Revisió",
   "plugins.gitlab.ui.tabs.workSessions": "Sessions de treball",
   "plugins.gitlab.ui.publication.loading": "S’estan llegint els comentaris de revisió proposats…",
   "plugins.gitlab.ui.publication.proposalsFailed": "Els comentaris de revisió proposats no estan disponibles",
@@ -399,5 +401,17 @@
   "plugins.triage.reviewSkip.authors.bot": "bots",
   "plugins.triage.reviewSkip.authors.unsupported": "altres comptes",
   "plugins.triage.reviewSkip.reviewAnyway": "Revisa igualment",
-  "plugins.triage.reviewSkip.editAutomation": "Edita l’automatització"
+  "plugins.triage.reviewSkip.editAutomation": "Edita l’automatització",
+  "plugins.gitlab.actions.listProjects": "Mostra els projectes de GitLab",
+  "plugins.gitlab.actions.listDeployments": "Mostra els desplegaments de GitLab",
+  "plugins.gitlab.actions.readMergeRequestOrIssue": "Consulta una sol·licitud de fusió o una incidència de GitLab",
+  "plugins.gitlab.actions.listNotes": "Consulta una pàgina de notes de GitLab",
+  "plugins.gitlab.actions.refreshOverview": "Actualitza una vista general de GitLab",
+  "plugins.gitlab.actions.listActivityEvents": "Consulta una pàgina d’activitat de GitLab",
+  "plugins.gitlab.actions.listDiscussions": "Consulta una pàgina de debats de GitLab",
+  "plugins.gitlab.actions.readApprovals": "Consulta les aprovacions d’una sol·licitud de fusió de GitLab",
+  "plugins.gitlab.actions.listPipelines": "Consulta una pàgina de pipelines de GitLab",
+  "plugins.gitlab.actions.listChangedFiles": "Consulta una pàgina de fitxers modificats de GitLab",
+  "plugins.gitlab.actions.readRawDiff": "Consulta les diferències en brut de GitLab",
+  "plugins.gitlab.actions.prepareReviewWorkspace": "Prepara un espai de treball per revisar una sol·licitud de fusió de GitLab"
 }

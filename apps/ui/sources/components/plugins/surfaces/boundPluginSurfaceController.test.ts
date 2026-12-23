@@ -40,8 +40,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { createDeferred, createMachineFixture, renderHook, renderScreen } from '@/dev/testkit';
+import { createAnsweredMachineFixture, createDeferred, createMachineFixture, renderHook, renderScreen } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { log } from '@/log';
@@ -760,6 +761,90 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('routes a cold Account control to the exact Machine Action after its binding arrives', async () => {
+        const { scope } = CURRENT_ACCOUNT_LIFETIME;
+        const action = { pluginId: FACTS.pluginId, localId: 'inspect' };
+        const machine = createHydratedPlainMachineFixture({ id: FACTS.machineId, accountId: scope.accountId });
+        storage.setState({ machineListByServerId: { [scope.serverId]: [machine] } });
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({
+            schemaVersion: 2, id: action.pluginId, version: '1.0.0', displayName: 'Browser',
+            runtime: { apiVersion: 1 }, contributes: {},
+        });
+        const restoreBundle = installBundledPluginUiDeclarationsForTests([{
+            pluginId: manifest.id, pluginVersion: manifest.version, displayName: 'Browser',
+            packageName: '@happier-dev/plugins-browser', normalizedManifest: manifest, entriesById: {},
+        }]);
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+            availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [],
+        } });
+        onTestFinished(() => { clearPluginAccountAvailabilityProjection(); restoreBundle(); });
+        const custody = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(action.pluginId);
+        if (custody.kind !== 'available') throw new Error(`Browser Account fixture unavailable: ${custody.code}`);
+
+        const declaration = { ...resolveDaemonTargetAction(action), occurrenceId: FACTS.occurrenceId };
+        const effects: unknown[] = [];
+        const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+            invokeContributedAction: async ({ context, input }) => {
+                const target = context.externalActionTarget;
+                if (target?.kind !== 'machine') {
+                    return { ok: false, errorCode: 'plugin_surface_action_projection_unavailable',
+                        error: 'plugin_surface_action_projection_unavailable' };
+                }
+                effects.push({ machineId: target.machineId, occurrenceId: context.expectedContributedActionOccurrenceId, input });
+                return { ok: true, result: { inspected: true } };
+            },
+        }), scope.accountId);
+        const executeHostAction = createFrontDoorActionExecute(executor);
+        const ready = {
+            ...FACTS, occurrenceId: custody.custodyId, daemonOccurrenceId: FACTS.occurrenceId,
+            accountExecutionOrigin: { ...scope, custodyId: custody.custodyId, sourceCustody: custody.sourceCustody },
+            resolveContributedAction: () => declaration, isDaemonConnectionPending: () => false,
+        };
+        const connecting = {
+            ...ready, machineId: null, daemonOccurrenceId: undefined, executionOrigin: null,
+            daemonInteractionEnabled: false, resolveContributedAction: () => null, isDaemonConnectionPending: () => true,
+        };
+        const hook = await renderHook(
+            (facts: BoundPluginSurfaceFacts & { actionInputSelectionFactsKey: typeof FACTS.actionInputSelectionFactsKey }) =>
+                useBoundPluginSurfaceController({ facts, binding: { executeHostAction } }),
+            { initialProps: connecting },
+        );
+        const mounted = hook.getCurrent();
+        const events: PluginUiActionControlEventV1[] = [];
+        const operand = { id: 'mounted-item' };
+        const controlRequest = (payload: PluginUiJsonValueV1) => ({
+            ...request('actionControl', payload), surface: mounted.surfaceContext,
+        });
+        try {
+            expect(await mounted.hostApi.handleRequest(controlRequest({
+                kind: 'bind', subscriptionId: 'inspect', action, presentation: { title: 'Inspect' },
+            }), { actionControlSubscription: {
+                retain() {},
+                publish(event) {
+                    events.push(event);
+                    if (event.kind === 'prepare') void mounted.hostApi.handleRequest(controlRequest({
+                        kind: 'prepared', subscriptionId: 'inspect', requestId: event.requestId, preparation: { input: operand },
+                    }));
+                },
+            } })).toBeNull();
+
+            await act(async () => { await mounted.actionControls!.press('inspect'); });
+            expect(events.at(-1)).toMatchObject({
+                kind: 'settled', execution: { ok: false, errorCode: 'plugin_surface_action_projection_unavailable' },
+            });
+            expect(effects).toEqual([]);
+
+            expect((await hook.rerender(ready)).actionControls).toBe(mounted.actionControls);
+            expect(mounted.actionControls!.getSnapshot()).toMatchObject([{ id: 'inspect', busy: false }]);
+            expect(effects).toEqual([]);
+            await act(async () => { await mounted.actionControls!.press('inspect'); });
+            expect(events.at(-1)).toMatchObject({
+                kind: 'settled', execution: { ok: true, result: { inspected: true } },
+            });
+            expect(effects).toEqual([{ machineId: FACTS.machineId, occurrenceId: FACTS.occurrenceId, input: operand }]);
+        } finally { await hook.unmount(); }
+    });
+
     it('withdraws a pending host preparation when the mounted Machine binding changes', async () => {
         storage.setState({ machineListByServerId: { [FACTS.serverId]: [
             createMachineFixture({ id: FACTS.machineId, isShared: false }),
@@ -1315,7 +1400,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         const hook = await renderHook(() => useBoundPluginSurfaceController({ facts: {
             ...FACTS, machineId: null, machineDisplayName: null, occurrenceId: null, executionOrigin: null,
             daemonInteractionEnabled: false, executionOriginSelectionKind: 'unavailable',
-            homeHasMachines: true, pluginDisplayName: 'PRs & Issues',
+            homeMachineAvailability: { kind: 'present' }, pluginDisplayName: 'PRs & Issues',
         } }), { wrapper: ({ children }) => React.createElement(WidgetFrameBodyNoticeContext.Provider, { value: lend }, children) });
         const invocation = request('executeAction', { action: 'refresh-index', input: {} });
         await settlePluginSurfaceHostApiRequest(invocation, () => hook.getCurrent().hostApi.handleRequest(invocation));
@@ -1324,17 +1409,43 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         await hook.unmount();
     });
 
-    it('says the Home’s machines are offline, not that none runs the plugin, when no machine is online', async () => {
+    it('uses the Home Machine owner’s reason when the roster is offline', async () => {
+        const outage = { kind: 'offline' as const, sentence: t('widgetGlances.appUnlistedOffline', { machine: 'Studio Mac' }) };
         const controller = createBoundPluginSurfaceController({ facts: {
             ...FACTS, machineId: null, machineDisplayName: null, occurrenceId: null, executionOrigin: null,
             daemonInteractionEnabled: false, executionOriginSelectionKind: 'unavailable',
-            homeHasMachines: true, homeHasOnlineMachine: false, pluginDisplayName: 'Database', resolveContributedAction: () => null,
+            homeMachineAvailability: { kind: 'unreachable', outage }, homeMachineOutage: outage,
+            pluginDisplayName: 'Database', resolveContributedAction: () => null,
         } });
         try {
             const invocation = request('executeAction', { action: 'refresh-index', input: {} });
             await expect(settlePluginSurfaceHostApiRequest(invocation, () => controller.hostApi.handleRequest(invocation)))
                 .resolves.toMatchObject({ kind: 'error', payload: { code: 'unavailable',
-                    message: t('settingsPlugins.surfaces.noMachineOnline', { plugin: 'Database' }) } });
+                    message: outage.sentence } });
+        } finally { controller.dispose(); }
+    });
+
+    it.each([
+        ['offline', 'machine_offline'],
+        ['unreachable', 'machine_unreachable'],
+    ] as const)('carries a selected Machine’s %s cause to the mounted Action guest', async (kind, code) => {
+        const machine = createMachineFixture({ id: FACTS.machineId, active: false, isShared: false,
+            access: { role: 'manage', resourceMode: 'plain', accessState: 'ready',
+                custodian: { accountId: CURRENT_ACCOUNT_LIFETIME.scope.accountId, displayName: 'Owner' } } });
+        storage.setState({ machineListByServerId: { [FACTS.serverId]: [machine] } });
+        const outage = { kind, sentence: 'Studio Mac cannot answer.' };
+        const controller = createBoundPluginSurfaceController({ facts: {
+            ...FACTS, machineDisplayName: 'Studio Mac', daemonInteractionEnabled: false, daemonReachable: false,
+            homeMachineAvailability: { kind: 'present' }, homeMachineOutage: outage,
+        } });
+        try {
+            const resource = request('readResource', { resource: 'status' });
+            await expect(settlePluginSurfaceHostApiRequest(resource, () => controller.hostApi.handleRequest(resource)))
+                .resolves.toMatchObject({ kind: 'error', payload: { code: 'unavailable' } });
+
+            const action = request('executeAction', { action: 'refresh-index', input: {} });
+            await expect(settlePluginSurfaceHostApiRequest(action, () => controller.hostApi.handleRequest(action)))
+                .resolves.toMatchObject({ kind: 'error', payload: { code, message: outage.sentence } });
         } finally { controller.dispose(); }
     });
 
@@ -1365,7 +1476,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             const mounted = renderHook(() => useBoundPluginSurfaceController({ facts: {
                 ...FACTS, machineId: null, machineDisplayName: null, occurrenceId: null, executionOrigin: null,
                 daemonInteractionEnabled: false, executionOriginSelectionKind: 'unavailable',
-                homeHasMachines: true, pluginDisplayName: 'PRs & Issues', executionOriginRefusal,
+                homeMachineAvailability: { kind: 'present' }, pluginDisplayName: 'PRs & Issues', executionOriginRefusal,
             } }), { wrapper: ({ children }) => React.createElement(WidgetFrameBodyNoticeContext.Provider, { value: lend }, children) });
             return { lend, mounted };
         };
@@ -1704,51 +1815,53 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         expect(executeContributedAction).not.toHaveBeenCalled();
     });
 
-    it('keeps raw daemon reachability factual when projection admission disables actions', async () => {
+    it('reads daemon reachability for an admitted Home with a cold vault', async () => {
         const { restoreServerAccountForTest, installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         const { createHomeHubArtifactHttpBoundary } = await import('@/dev/testkit/harness/homeHubArtifactHttpBoundary');
         installDisconnectedServerSocketBoundary();
         const http = createHomeHubArtifactHttpBoundary('account-a');
         const connection = await restoreServerAccountForTest({ serverUrl: 'https://bound-controller-home',
             accountId: 'account-a', request: http.request });
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { recordMachineRequestFailed, resolveMachineReachability } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const previousState = storage.getState();
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        const machineId = 'machine_1';
+        const getCredentials = TokenStorage.getCredentialsForServerUrl;
+        const vault = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url, options) => {
+            if (url === connection.home.serverUrl && options?.storageReadFailure === 'surface') return null;
+            return getCredentials(url, options);
+        });
         try {
+            if (!accountLifetime?.isCurrent()) throw new Error('Expected the signed Home Account to be current');
+            const { scope } = accountLifetime;
+            const machine = createAnsweredMachineFixture({ id: machineId, active: true, activeAt: Date.now() });
             await act(async () => {
                 storage.setState((state) => ({
                     ...state,
                     endpointStatus: 'online',
-                    machines: {
-                        ...state.machines,
-                        'machine_1': createMachineFixture({
-                            id: 'machine_1',
-                            active: true,
-                            activeAt: Date.now(),
-                            daemonStateVersion: 13,
-                        }),
-                    },
-                    machineListByServerId: { ...state.machineListByServerId,
-                        [connection.home.id]: [createMachineFixture({ id: 'machine_1', active: true,
-                            activeAt: Date.now(), daemonStateVersion: 13 })] },
-                    machineListStatusByServerId: { ...state.machineListStatusByServerId, [connection.home.id]: 'idle' },
+                    machines: { ...state.machines, [machineId]: machine },
+                    machineListByServerId: { ...state.machineListByServerId, [scope.serverId]: [machine] },
+                    machineListStatusByServerId: { ...state.machineListStatusByServerId, [scope.serverId]: 'idle' },
                 }));
             });
-            const hook = await renderHook(() => usePluginSurfaceDaemonInteraction({
-                machineId: 'machine_1',
-                projectionInteractionEnabled: false,
-            }));
-
-            // A projection can withhold Action/Resource admission while the
-            // exact daemon remains reachable for its separately-owned Settings
-            // target. Collapsing these facts would suppress that read.
-            expect(hook.getCurrent()).toEqual({
-                endpointOnline: true,
-                hasAddressedMachine: true,
-                daemonReachable: true,
-                enabled: false,
-                daemonStateVersion: 13,
-            });
-            await hook.unmount();
+            expect(resolveMachineReachability(scope, machine)).toBe('reachable');
+            const input = { machineId, serverId: scope.serverId, accountLifetime };
+            recordMachineRequestFailed({ ...scope, accountId: 'other-account', machineId });
+            const hook = await renderHook(() => usePluginSurfaceDaemonInteraction(input));
+            try {
+                const state = hook.getCurrent();
+                expect(state.endpointOnline).toBe(true);
+                expect(state.hasAddressedMachine).toBe(true);
+                expect(state.daemonReachable).toBe(true);
+                await act(async () => { recordMachineRequestFailed({ ...scope, machineId }); });
+                expect(hook.getCurrent().daemonReachable).toBe(false);
+            } finally {
+                await hook.unmount();
+            }
         } finally {
+            vault.mockRestore();
             await act(async () => {
                 storage.setState(previousState);
             });

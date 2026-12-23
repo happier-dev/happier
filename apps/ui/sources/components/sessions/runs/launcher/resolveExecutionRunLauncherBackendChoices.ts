@@ -193,7 +193,8 @@ export function resolveExecutionRunLauncherBackendChoices(params: ResolveBackend
                     // The engine's declared scopes say where it can be chosen instead (U8 R9 P4).
                     ? { unavailableReason: item.reviewScopes?.includes('repository') && item.reviewScopes.every(scope => scope === 'repository')
                         ? t('reviewWalkthrough.start.scopeRepositoryOnly') : t('reviewWalkthrough.start.scopeChangesOnly') }
-                    : !item.enabled && item.readiness && isMachineAgentExecutionStateBlockingV1(item.readiness)
+                    : !item.enabled && item.readiness && (item.unavailableCode === item.readiness
+                        || isMachineAgentExecutionStateBlockingV1(item.readiness))
                         ? { unavailableReason: formatMachineAgentExecutionState(item.readiness) } : {}),
                 ...(setup ? { setup } : {}),
             };

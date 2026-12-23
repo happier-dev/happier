@@ -139,10 +139,17 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
         // delivery commits instead reuse the canonical retained Pending row.
         && readSessionInputAuthority(content.v.meta, params.requestContentForEquality === undefined ? 'stored' : 'input') !== null;
     // A settled Pending row retains the original request digest beside its final
-    // authority content. Rehashing that final envelope would change input identity.
+    // authority content. Historical action replacement can have removed that
+    // Pending copy after the original transcript was written; recovery may use
+    // only the transcript's matching immutable receipt and equality proof below.
+    const historicalSettledRecoveryWithoutPendingEquality = params.requestContentForEquality === undefined
+        && targetExecutionRunId === null
+        && hasSettledInputAuthority
+        && inputAdmissionReceipt !== undefined
+        && requestEqualityEvidenceV1 === undefined;
     const retainedSettledRequestEvidence = params.requestContentForEquality === undefined
         && hasSettledInputAuthority
-        && requestEqualityEvidenceV1 !== undefined;
+        && (requestEqualityEvidenceV1 !== undefined || historicalSettledRecoveryWithoutPendingEquality);
     const derivedPlainRequestEqualityEvidence = pendingRequestedAction === undefined || retainedSettledRequestEvidence
         ? undefined
         : derivePlainRequestEqualityEvidence({
@@ -183,6 +190,9 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
             updatedAt: true,
         },
     }).then(row => decodeStoredSessionMessage(row));
+    if (historicalSettledRecoveryWithoutPendingEquality && !existing) {
+        return { ok: false, error: "transcript-conflict", conflict: "input-admission" };
+    }
     if (existing && existing.localId) {
         const existingTargetExecutionRunId = existing.targetExecutionRunId ?? null;
         if (existing.sidechainId !== (params.expectedSidechainId ?? null)) {
@@ -224,6 +234,15 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
         const existingInputAdmissionReceipt = existing.inputAdmissionReceipt == null
             ? null
             : STORED_INPUT_ADMISSION_RECEIPT_SCHEMA.safeParse(existing.inputAdmissionReceipt);
+        // Historical Home recovery with no retained Pending equality can only
+        // reuse the matching durable receipt; it cannot backfill a missing
+        // transcript receipt as new custody.
+        if (
+            historicalSettledRecoveryWithoutPendingEquality
+            && existingInputAdmissionReceipt === null
+        ) {
+            return { ok: false, error: "transcript-conflict", conflict: "input-admission" };
+        }
         if (
             inputAdmissionReceipt !== undefined
             && existingInputAdmissionReceipt !== null
@@ -237,6 +256,12 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
         const existingRequestEqualityEvidenceV1 = existing.requestEqualityEvidenceV1 == null
             ? null
             : StoredPendingRequestEqualityEvidenceV1Schema.safeParse(existing.requestEqualityEvidenceV1);
+        if (
+            historicalSettledRecoveryWithoutPendingEquality
+            && (existingRequestEqualityEvidenceV1 === null || !existingRequestEqualityEvidenceV1.success)
+        ) {
+            return { ok: false, error: "transcript-conflict", conflict: "input-admission" };
+        }
         if (
             effectiveRequestEqualityEvidenceV1 !== undefined
             && existingRequestEqualityEvidenceV1 !== null

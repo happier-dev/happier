@@ -108,7 +108,8 @@ function selectSchemaRows(protocol, keys, readSource) {
       return found ? property(found.path, found.node, key) : null;
     }
     if (ts.isCallExpression(node) && node.expression.getText(source(path)) === 'Object.freeze') return property(path, node.arguments[0], key, bindings);
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'lazyDefinition') {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)
+      && (node.expression.text === 'lazyDefinition' || node.expression.text === 'lazyActionSpecRecord')) {
       const create = node.arguments[0];
       if (create && ts.isArrowFunction(create) && !ts.isBlock(create.body)) return property(path, create.body, key, bindings);
     }
@@ -151,10 +152,20 @@ function selectSchemaRows(protocol, keys, readSource) {
     if (!ts.isTypeQueryNode(node) || !ts.isIdentifier(node.exprName)) return null;
     const found = variable(path, node.exprName.text);
     if (!found) return null;
-    // A schema family can derive its maps through a typed shared definition.
-    // Let the same checker infer the keyed schema rather than requiring literal rows.
-    return property(found.path, found.node, key)
-      ?? { path: found.path, node: found.node.parent.name, key };
+    const row = property(found.path, found.node, key);
+    if (row) return row;
+    const initializer = unwrapped(found.node);
+    if (ts.isObjectLiteralExpression(initializer) && initializer.properties.every(member => {
+      if (!ts.isPropertyAssignment(member) && !ts.isShorthandPropertyAssignment(member)) return false;
+      if (!ts.isComputedPropertyName(member.name)) return true;
+      try {
+        return typeof catalogReader.evaluate(found.path, member.name.expression) === 'string';
+      } catch {
+        return false;
+      }
+    })) return null;
+    // Typed factories still need the checker to recover a row from their return type.
+    return { path: found.path, node: found.node.parent.name, key };
   };
   const query = (path, node, key) => {
     if (ts.isIndexedAccessTypeNode(node)) return fromType(path, node, key);
@@ -261,8 +272,15 @@ function selectSchemaRows(protocol, keys, readSource) {
       return found ? stringArray(found.path, found.node) : [];
     }
     if (!ts.isArrayLiteralExpression(node)) return [];
-    return node.elements.flatMap(n => ts.isStringLiteral(n) ? [n.text]
-      : ts.isSpreadElement(n) ? stringArray(path, n.expression) : []);
+    return node.elements.flatMap(element => {
+      if (ts.isSpreadElement(element)) return stringArray(path, element.expression);
+      try {
+        const value = catalogReader.evaluate(path, element);
+        return typeof value === 'string' ? [value] : [];
+      } catch {
+        return [];
+      }
+    });
   };
   const tupleStringArray = (path, expression, index) => {
     const node = unwrapped(expression);

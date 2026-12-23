@@ -128,7 +128,7 @@ export async function prepareManagedMachinePresetAuthoringV1(
     const found = ManagedMachinePresetGetResultV1Schema.safeParse(read.result);
     if (!found.success) return failure('managed_response_invalid');
     if (found.data.kind !== 'found') return failure(found.data.code);
-    if (found.data.preset.revision !== input.expectedRevision) return failure('request_conflict');
+    if (found.data.preset.revision !== input.expectedRevision) return failure('conflict');
     incumbent = found.data.preset;
   }
   const controller = value.controller === undefined ? incumbent?.controller : value.controller;

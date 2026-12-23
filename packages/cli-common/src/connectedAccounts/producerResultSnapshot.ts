@@ -1,3 +1,4 @@
+import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
 import type { ConnectedAccountEstablishedRuntime, ConnectedAccountHealthResult as PluginConnectedAccountHealthResult, ConnectedAccountMaterialization as PluginConnectedAccountMaterialization, ConnectedAccountRuntimeEstablishedOperation, ConnectedAccountRuntimeEstablishedResult, ConnectedAccountRuntimeQuotaBase } from './establishedRuntimeTypes.js';
 
 type PluginConnectedAccountRefreshResult = Awaited<ReturnType<ConnectedAccountEstablishedRuntime<object>['refresh']>>;
@@ -191,11 +192,18 @@ export function snapshotConnectedAccountEstablishedResult<
             }),
         };
         if (result.kind === 'files') {
+            const modelContextWindows = result.modelContextWindows === undefined ? undefined : Object.fromEntries(
+                Object.entries(result.modelContextWindows).flatMap(([id, value]) => {
+                    const parsed = ProviderModelDescriptorV1Schema.shape.contextWindowTokens.safeParse(value);
+                    return id.trim().length > 0 && parsed.success && parsed.data !== undefined ? [[id, parsed.data]] : [];
+                }),
+            );
             return Object.freeze({
                 ...scope,
                 kind: 'files',
                 files: Object.freeze(Object.fromEntries(Object.entries(result.files)
                     .map(([id, bytes]) => [id, new Uint8Array(bytes)]))),
+                ...(modelContextWindows ? { modelContextWindows: Object.freeze(modelContextWindows) } : {}),
             }) as ConnectedAccountRuntimeEstablishedResult<TOperation, TQuota>;
         }
         return Object.freeze(result.kind === 'httpHeaders'

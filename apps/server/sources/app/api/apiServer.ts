@@ -3,12 +3,13 @@ import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protoco
 import { SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 } from '@happier-dev/protocol/server/http/connectionLifetimeV1';
 import { ACTION_OPERATION_REQUEST_ID_MAX_LENGTH_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { logger } from '@/utils/logging/log';
-import { resolveApiTrustProxy } from './utils/apiRateLimitPolicy';
+import { hasDedicatedCertificateGateways, resolveApiTrustProxy } from './utils/apiProxyTrust';
+import { admitCertificateGatewayRequest } from '@/app/net/requestIngress';
 
 /** The HTTP server construction shared by Home startup and route-level checks. */
 export function createApiServer() {
     const trustProxy = resolveApiTrustProxy(process.env);
-    return fastify({
+    const app = fastify({
         loggerInstance: logger,
         bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
         // Deployment ids share the operation-id schema's UTF-16
@@ -22,4 +23,11 @@ export function createApiServer() {
         forceCloseConnections: 'idle',
         ...(typeof trustProxy !== 'undefined' ? { trustProxy } : null),
     });
+    if (typeof trustProxy === 'function' && hasDedicatedCertificateGateways(process.env)) {
+        app.addHook('onRequest', (request, _reply, done) => {
+            admitCertificateGatewayRequest(request.raw, trustProxy);
+            done();
+        });
+    }
+    return app;
 }

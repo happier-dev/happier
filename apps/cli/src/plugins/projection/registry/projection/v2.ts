@@ -54,6 +54,7 @@ import { systemToolsProjectionFamily } from '../systemTools';
 import { workflowsProjectionFamily } from '../workflows';
 import { inputTypesProjectionFamily } from '../inputTypes';
 import { botTemplatesProjectionFamily } from '../botTemplates';
+import { crewsProjectionFamily } from '../crews';
 import { atmospherePicturesProjectionFamily } from '../atmospherePictures';
 import { soundsProjectionFamily } from '../sounds';
 import { themesProjectionFamily } from '../themes';
@@ -83,7 +84,10 @@ import {
     projectPluginContributionIntrospection,
 } from '@/plugins/projection/introspection/project';
 import { mapPluginSourceToDiagnosticSource } from '@/plugins/projection/introspection/source';
-import type { PluginTargetActivationIntrospectionSnapshot } from '@/plugins/projection/introspection/targetActivationFacts';
+import {
+    CLIENT_READ_INTROSPECTION_FAMILIES,
+    type PluginTargetActivationIntrospectionSnapshot,
+} from '@/plugins/projection/introspection/targetActivationFacts';
 import {
     PluginLocalSettingsDeclarationError,
     admitLocalSettingsDeclarations,
@@ -762,6 +766,7 @@ function buildActionsById(
         purposeScopesByKey?: IndexedPurposeScopes;
         parsedActionExecutions?: ParsedActionExecutions;
     }>,
+    secretInputPaths = false,
 ): PluginProjectionV2['actionsById'] {
     const actionsById: PluginProjectionV2['actionsById'] = {};
     const validatedExecutionOrigins = caches?.validatedExecutionOrigins ?? new Map();
@@ -840,6 +845,7 @@ function buildActionsById(
                 : {}),
             ...(action.definition.slash ? { slash: { tokens: [...action.definition.slash.tokens] } } : {}),
             ...(inputHints ? { inputHints } : {}),
+            ...(secretInputPaths && action.definition.secretInputPaths ? { secretInputPaths: [...action.definition.secretInputPaths] } : {}),
             ...(action.definition.sessionTarget === undefined ? {} : { sessionTarget: action.definition.sessionTarget }),
             ...(action.definition.widgetMetric === undefined ? {} : { widgetMetric: action.definition.widgetMetric }),
             ...(action.definition.priority === undefined ? {} : { priority: action.definition.priority }),
@@ -959,6 +965,7 @@ export function buildPluginMountedActionsProjectionV2(params: Pick<
     Parameters<typeof buildPluginProjectionV2>[0],
     'registry' | 'generation' | 'pluginExecutionOriginsByPluginId' | 'resolveActionPresentUserGatePolicy'
     | 'pluginFinalPolicyCurrentRuntimesById' | 'introspectionRuntimeSnapshot' | 'requestedLocale' | 'pluginUiHostRuntime'
+    | 'actionSecretInputPaths'
 > & Readonly<{ actions: readonly PluginContributionIdentityV1[]; callerPluginIds?: readonly string[] }>): PluginProjectionV2 {
     const callerPluginIds = new Set(params.callerPluginIds);
     const actions = readMountedActionContributions(params.registry, params.actions, params.callerPluginIds ?? []);
@@ -966,10 +973,10 @@ export function buildPluginMountedActionsProjectionV2(params: Pick<
     const uiTranslationsV2 = params.registry.uiTranslationsV2?.filter(contribution => pluginIds.has(contribution.pluginId));
     const translationResourceKeys = new Set(uiTranslationsV2?.flatMap(contribution => 'resourceId' in contribution.definition
         ? [qualifiedProjectionKey(contribution.pluginId, contribution.definition.resourceId)] : []));
-    // Carry admitted declarations. The canonical UI family sees only selected
-    // Actions and translations, so unrelated UI and executable owners stay cold.
+    // Carry only the declarations used by these admitted callers and selected Actions.
     const registry: ResolvedContributionRegistry = {
         actions, agents: [], voiceProviders: [], backupDestinations: [], uiTranslationsV2,
+        composerAttachments: params.registry.composerAttachments?.filter(attachment => callerPluginIds.has(attachment.pluginId)),
         // Mounted Resources need their declared scope even when the
         // full Resource namespace was not requested.
         resources: params.registry.resources.filter(resource => resource.pluginId !== undefined && (
@@ -990,9 +997,13 @@ export function buildPluginMountedActionsProjectionV2(params: Pick<
         requestedLocale: params.requestedLocale,
         pluginUiHostRuntime: params.pluginUiHostRuntime,
         pluginExecutionOriginsByPluginId: params.pluginExecutionOriginsByPluginId }, pluginUiProjectionFamily);
+    const composerAttachments = buildPluginProjectionFamilyV2({ registry, generation: params.generation }, composerAttachmentsProjectionFamily);
     return {
         ...createEmptyPluginProjectionV2(params.generation),
-        ...(Object.keys(pluginUi.entriesById).length > 0 ? { familiesById: { pluginUi } } : {}),
+        familiesById: {
+            ...(Object.keys(pluginUi.entriesById).length > 0 ? { pluginUi } : {}),
+            ...(Object.keys(composerAttachments.entriesById).length > 0 ? { composerAttachments } : {}),
+        },
         resourcesById: buildResourcesById(registry, purposeScopes, params.pluginExecutionOriginsByPluginId, {
             validatedExecutionOrigins,
             purposeScopesByKey,
@@ -1008,7 +1019,7 @@ export function buildPluginMountedActionsProjectionV2(params: Pick<
                 validatedExecutionOrigins,
                 purposeScopesByKey,
                 parsedActionExecutions,
-            }),
+            }, params.actionSecretInputPaths),
     };
 }
 
@@ -1016,13 +1027,32 @@ export function buildPluginWorkflowMaterializationProjectionV2(params: Pick<
     Parameters<typeof buildPluginProjectionV2>[0],
     'registry' | 'generation' | 'pluginExecutionOriginsByPluginId' | 'resolveActionPresentUserGatePolicy'
     | 'pluginFinalPolicyCurrentRuntimesById' | 'introspectionRuntimeSnapshot'
->): PluginProjectionV2 {
+> & Readonly<{
+    actionPluginIds?: readonly string[];
+}>): PluginProjectionV2 {
+    const selectedActionPluginIds = params.actionPluginIds ? new Set(params.actionPluginIds) : null;
+    const actionRegistry = selectedActionPluginIds
+        ? {
+            ...params.registry,
+            actions: params.registry.actions.filter(
+                (action) => action.pluginId !== undefined && selectedActionPluginIds.has(action.pluginId),
+            ),
+        }
+        : params.registry;
+    const purposeRegistry = selectedActionPluginIds
+        ? {
+            agents: [],
+            activationTargets: params.registry.activationTargets.filter(
+                (target) => selectedActionPluginIds.has(target.pluginId),
+            ),
+        }
+        : params.registry;
     return {
         ...createEmptyPluginProjectionV2(params.generation),
         agentsById: buildAgentsById(params.registry, params.generation),
         actionsById: buildActionsById(
-            params.registry,
-            deriveRegistryConnectedAccountPurposeAuthorizations(params.registry),
+            actionRegistry,
+            deriveRegistryConnectedAccountPurposeAuthorizations(purposeRegistry),
             params.pluginExecutionOriginsByPluginId,
             params.resolveActionPresentUserGatePolicy,
             params.pluginFinalPolicyCurrentRuntimesById,
@@ -1030,16 +1060,6 @@ export function buildPluginWorkflowMaterializationProjectionV2(params: Pick<
         ),
     };
 }
-
-/**
- * The lifecycle families a client reads from the describe: composer reference
- * discovery needs per-contribution binding and activation evidence that no
- * catalog in the projection carries. Every other row is diagnostic evidence
- * with no client reader (the Agent and Action catalogs already record what is
- * projected), and it was 40% of each describe. The complete table is the CLI
- * inspector's, read from its own catalog snapshot.
- */
-const CLIENT_READ_INTROSPECTION_FAMILIES: ReadonlySet<string> = new Set(['composerReferences']);
 
 function narrowIntrospectionToClientReadFamilies(
     introspection: PluginContributionIntrospectionProjectionV1,
@@ -1117,8 +1137,20 @@ export function buildPluginConnectedAccountAdmissionProjectionV2(params: Readonl
             : {}),
         ...(params.requestedLocale === undefined ? {} : { requestedLocale: params.requestedLocale }),
     };
+    const agentsById: PluginProjectionV2['agentsById'] = {};
+    for (const agent of params.registry.agents) {
+        const connectedAccounts = projectAgentConnectedAccounts(agent);
+        if (!connectedAccounts.length) continue;
+        agentsById[agent.id] = {
+            id: agent.id,
+            identity: agent.identity,
+            providerOwnedEnvironmentKeys: [],
+            connectedAccounts,
+        };
+    }
     return {
         ...createEmptyPluginProjectionV2(params.generation),
+        agentsById,
         installedPackagesById: buildInstalledPackagesById({
             registry: params.registry,
             installedPackages,
@@ -1175,6 +1207,7 @@ export function buildPluginProjectionV2(params: Readonly<{
     registry: ResolvedContributionRegistry;
     generation: number;
     externalSessionNativeImport?: boolean;
+    actionSecretInputPaths?: boolean;
     installedPackages?: readonly PluginCatalogEntry[];
     pluginDiagnosticsByPluginId?: Readonly<Record<string, readonly PluginCompatibilityDiagnostic[]>>;
     /** Immutable admitted brand facts from the Resource owner, never paths or bytes. */
@@ -1228,6 +1261,7 @@ export function buildPluginProjectionV2(params: Readonly<{
         systemToolsProjectionFamily,
         workflowsProjectionFamily,
         botTemplatesProjectionFamily,
+        crewsProjectionFamily,
         inputTypesProjectionFamily,
         atmospherePicturesProjectionFamily,
         soundsProjectionFamily,
@@ -1368,6 +1402,7 @@ export function buildPluginProjectionV2(params: Readonly<{
             params.pluginFinalPolicyCurrentRuntimesById,
             params.introspectionRuntimeSnapshot?.runtimeFactsByQualifiedId,
             { validatedExecutionOrigins, purposeScopesByKey, parsedActionExecutions },
+            params.actionSecretInputPaths,
         ),
         resourcesById: buildResourcesById(
             params.registry,

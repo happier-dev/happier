@@ -166,7 +166,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
             details: { admission: { status: 'accepted', localId }, ...(configIssue ? { runtimeIssueV1: configIssue } : {}) } });
         } else {
           expect(action, JSON.stringify(action)).toMatchObject({ ok: true,
-            result: providerIssue ? { status: 'replied', localId, outcome: { kind: 'failed', runtimeIssueV1: providerIssue } }
+            result: providerIssue ? { status: 'failed', localId, code: 'session_input_turn_failed', runtimeIssueV1: providerIssue }
               : 'exactWithdrawal' in row ? settlementResult : { ...admissionResult, settlementResult },
           });
         }

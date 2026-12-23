@@ -12,7 +12,7 @@ export type SessionWalkthroughViewProps = Omit<ScmWalkthroughViewProps, 'bound' 
 
 /** Session supplies its real authority; saved editing and reading are shared with Projects. */
 export const SessionWalkthroughView = React.memo(function SessionWalkthroughView(props: SessionWalkthroughViewProps) {
-    const bound = useSessionScmDiffSummaryBinding({ sessionId: props.sessionId, serverId: props.serverId, comparison: props.comparison, output: 'walkthrough', paneScopeId: props.scopeId,
+    const bound = useSessionScmDiffSummaryBinding({ sessionId: props.sessionId, serverId: props.serverId, comparison: props.comparison, output: 'walkthrough', paneScopeId: props.scopeId, active: props.active,
         restoration: props.restoreState === undefined ? undefined : {
             restoreState: props.restoreState, retryRestore: props.retryRestore, machineReachability: props.machineReachability,
         } });

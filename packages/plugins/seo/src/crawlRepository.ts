@@ -208,11 +208,14 @@ export function cloudCrawlRows(record: CrawlRecord): GrowthRow[] {
     return rows;
 }
 
-export function readCrawlPages(db: DaemonDatabase, siteId: string, crawlId: string, after: string, signal: AbortSignal, limit?: number) {
+export function readCrawlPages(db: DaemonDatabase, siteId: string, crawlId: string, after: string,
+    signal: AbortSignal, limit?: number, urls?: readonly string[]) {
+    const filter = urls === undefined ? [] : [JSON.stringify(urls)];
     return readJsonPage<PageRow>(db, `
         SELECT p.url, ${pageJson('p')} AS value FROM crawl_pages p JOIN crawls c ON c.id=p.crawl_id
         WHERE c.site_id=? AND p.crawl_id=? AND p.url>?
-    `, [siteId, crawlId, after], 'url', signal, limit);
+        ${urls === undefined ? '' : 'AND p.url IN (SELECT value FROM json_each(?))'}
+    `, [siteId, crawlId, after, ...filter], 'url', signal, limit);
 }
 
 type StoredLink = { source_url: string; target_url: string };
@@ -262,21 +265,33 @@ export function seoHistoryRowId(table: SeoHistoryTable, ...keys: DaemonDatabaseV
     return JSON.stringify([SEO_HISTORY_ORDER.indexOf(table), table, ...keys]);
 }
 
+type CloudCrawlSelection = { row: Crawl; native: boolean };
+
+function readCloudHeader(item: GrowthRow, siteId: string): CloudCrawlSelection | undefined {
+    if (item.kind === 'seoHistory' && item.value.table === 'crawls') {
+        const row = record(item.value.row) as Crawl;
+        return row.site_id === siteId ? { row, native: false } : undefined;
+    }
+    const decoded = readCloudCrawlRow(item, siteId);
+    return decoded?.table === 'crawls' ? { row: decoded.row, native: true } : undefined;
+}
+
+export async function readCloudCrawlHeader(service: CloudHistoryReader, siteId: string, crawlId: string, signal: AbortSignal) {
+    const [native] = await service.listSiteRows(siteId, 'crawl', { ids: [crawlId] }, { signal });
+    if (native) return readCloudHeader(native, siteId);
+    const [imported] = await service.listSiteRows(siteId, 'seoHistory', { ids: [seoHistoryRowId('crawls', crawlId)] }, { signal });
+    return imported ? readCloudHeader(imported, siteId) : undefined;
+}
+
 export async function cloudCrawlHeaders(service: CloudHistoryReader, siteId: string, signal: AbortSignal) {
     const [heads, imported] = await Promise.all([
         listCloudHistory(service, siteId, 'crawl', signal),
         listCloudHistory(service, siteId, 'seoHistory', signal, transferPrefix('crawls')),
     ]);
-    const crawls = new Map<string, { row: Crawl; native: boolean }>();
-    for (const item of imported) {
-        if (item.kind === 'seoHistory' && item.value.table === 'crawls') {
-            const row = record(item.value.row) as Crawl;
-            if (row.site_id === siteId) crawls.set(row.id, { row, native: false });
-        }
-    }
-    for (const item of heads) {
-        const decoded = readCloudCrawlRow(item, siteId);
-        if (decoded?.table === 'crawls') crawls.set(decoded.row.id, { row: decoded.row, native: true });
+    const crawls = new Map<string, CloudCrawlSelection>();
+    for (const item of [...imported, ...heads]) {
+        const selection = readCloudHeader(item, siteId);
+        if (selection) crawls.set(selection.row.id, selection);
     }
     return [...crawls.values()].sort((a, b) => b.row.started_at - a.row.started_at || Number(b.row.id > a.row.id) - Number(b.row.id < a.row.id));
 }
@@ -287,7 +302,16 @@ export async function listCloudCrawls(service: CloudHistoryReader, siteId: strin
         searchSyncedAt: null };
 }
 
-type CloudCrawlSelection = Awaited<ReturnType<typeof cloudCrawlHeaders>>[number];
+export type DeployCrawlHeader = Pick<Crawl,
+    'id' | 'deployment_id' | 'started_at' | 'deployment_observed_at' | 'commit_sha' | 'finished_at'>;
+
+export async function readMachineDeployCrawlHeader(db: DaemonDatabase, siteId: string, crawlId: string, signal: AbortSignal) {
+    const [row] = await db.query<DeployCrawlHeader>(`
+        SELECT id, deployment_id, started_at, deployment_observed_at, commit_sha, finished_at
+        FROM crawls WHERE site_id=? AND id=? AND deployment_id IS NOT NULL
+    `, [siteId, crawlId], { signal });
+    return row;
+}
 
 export function previousSuccessfulCloudCrawl(
     headers: readonly CloudCrawlSelection[], crawlId: string, startedAt: number,
@@ -318,13 +342,27 @@ export async function readCloudCrawlPageRows(service: CloudHistoryReader, siteId
 }
 
 export async function readCloudCrawlPage(service: CloudHistoryReader, siteId: string,
-    { row: crawl, native }: CloudCrawlSelection, signal: AbortSignal, after: string, limit: number) {
+    { row: crawl, native }: CloudCrawlSelection, signal: AbortSignal, after: string, limit: number, urls?: readonly string[]) {
     const kind = native ? 'crawlPage' : 'seoHistory';
+    const maxRows = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
+    const take = Math.min(limit, maxRows);
+    if (urls !== undefined) {
+        const pending = [...new Set(urls)].filter(url => url > after).sort();
+        const items: PageRow[] = [];
+        for (let start = 0; start < pending.length && items.length <= take;) {
+            // Reserve one lookahead match. An absent URL leaves room for the next exact key.
+            const end = start + Math.min(maxRows, take + 1 - items.length);
+            const ids = pending.slice(start, end).map(url =>
+                native ? JSON.stringify([crawl.id, url]) : seoHistoryRowId('crawl_pages', crawl.id, url));
+            const rows = await service.listSiteRows(siteId, kind, { ids }, { signal });
+            items.push(...projectCloudCrawlPages(rows, siteId, crawl.id));
+            start = end;
+        }
+        return { items: items.slice(0, take), hasMore: items.length > take };
+    }
     const idPrefix = native ? crawlMemberPrefix(crawl.id) : transferPrefix('crawl_pages', crawl.id);
     const afterId = after ? native ? JSON.stringify([crawl.id, after])
         : JSON.stringify([SEO_HISTORY_ORDER.indexOf('crawl_pages'), 'crawl_pages', crawl.id, after]) : undefined;
-    const maxRows = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
-    const take = Math.min(limit, maxRows);
     const rows = await service.listSiteRows(siteId, kind, { take: Math.min(take + 1, maxRows), idPrefix, afterId }, { signal });
     const items = rows.slice(0, take);
     const lastId = items.at(-1)?.id;
@@ -334,9 +372,10 @@ export async function readCloudCrawlPage(service: CloudHistoryReader, siteId: st
 }
 
 export async function readCloudAuditSnapshot(service: CloudHistoryReader, siteId: string, signal: AbortSignal, crawlId?: string) {
-    const headers = await cloudCrawlHeaders(service, siteId, signal);
-    const selection = headers.find(({ row }) => row.state === 'succeeded' && (crawlId === undefined || row.id === crawlId));
-    if (!selection) return null;
+    const selection = crawlId === undefined
+        ? (await cloudCrawlHeaders(service, siteId, signal)).find(({ row }) => row.state === 'succeeded')
+        : await readCloudCrawlHeader(service, siteId, crawlId, signal);
+    if (!selection || selection.row.state !== 'succeeded') return null;
     const { row: crawl, native } = selection;
     const links: StoredLink[] = [];
     const [rows, linkRows] = await Promise.all([
@@ -458,43 +497,50 @@ export function readCloudCrawlRow(item: GrowthRow, siteId: string) {
 const ASCII_ROBOTS_SAFE_PREDICATE = 'length(CAST(robots_meta AS BLOB))=length(robots_meta) AND instr(robots_meta,char(11))=0 AND instr(robots_meta,char(12))=0';
 const NORMALIZED_ASCII_ROBOTS_EXPR = "' ' || replace(replace(replace(replace(lower(robots_meta),',',' '),char(9),' '),char(10),' '),char(13),' ') || ' '";
 
+const ASCII_ROBOTS_SAFE_PREDICATE_P = 'length(CAST(p.robots_meta AS BLOB))=length(p.robots_meta) AND instr(p.robots_meta,char(11))=0 AND instr(p.robots_meta,char(12))=0';
+const NORMALIZED_ASCII_ROBOTS_EXPR_P = "' ' || replace(replace(replace(replace(lower(p.robots_meta),',',' '),char(9),' '),char(10),' '),char(13),' ') || ' '";
+
 export async function finalizeGrowthHistoryImport(db: DaemonDatabase, siteId: string, signal: AbortSignal) {
-    type LegacyCrawl = { id: string; total: number };
-    type CrawlAggregateRow = {
-        pages_total: number;
-        pages_2xx: number;
-        pages_3xx: number;
-        pages_4xx: number;
-        pages_5xx: number;
-        pages_fetch_error: number;
-        pages_noindex_ascii: number;
-        pages_noindex_exotic: number;
+    type LegacyCrawlAggregate = {
+        id: string;
+        expectedTotal: number;
+        pagesTotal: number;
+        pages2xx: number;
+        pages3xx: number;
+        pages4xx: number;
+        pages5xx: number;
+        pagesFetchError: number;
+        pagesNoindexAscii: number;
+        pagesNoindexExotic: number;
+        hasLinks: number;
     };
-    const crawls = await collectPages<LegacyCrawl>(last => readJsonPage(db, `
-        SELECT id, json_object('id',id,'total',pages_total) AS value FROM crawls
-        WHERE site_id=? AND graph_observed=0 AND id>?
+    const crawls = await collectPages<LegacyCrawlAggregate>(last => readJsonPage(db, `
+        SELECT c.id, json_object(
+            'id', c.id,
+            'expectedTotal', c.pages_total,
+            'pagesTotal', COUNT(p.url),
+            'pages2xx', COALESCE(SUM(CASE WHEN p.status_code>=200 AND p.status_code<300 THEN 1 ELSE 0 END), 0),
+            'pages3xx', COALESCE(SUM(CASE WHEN p.status_code>=300 AND p.status_code<400 THEN 1 ELSE 0 END), 0),
+            'pages4xx', COALESCE(SUM(CASE WHEN p.status_code>=400 AND p.status_code<500 THEN 1 ELSE 0 END), 0),
+            'pages5xx', COALESCE(SUM(CASE WHEN p.status_code>=500 AND p.status_code<600 THEN 1 ELSE 0 END), 0),
+            'pagesFetchError', COALESCE(SUM(CASE WHEN p.fetch_error IS NOT NULL AND p.fetch_error!='' THEN 1 ELSE 0 END), 0),
+            'pagesNoindexAscii', COALESCE(SUM(CASE WHEN p.robots_meta IS NOT NULL AND ${ASCII_ROBOTS_SAFE_PREDICATE_P}
+                AND (instr(${NORMALIZED_ASCII_ROBOTS_EXPR_P},' noindex ')>0 OR instr(${NORMALIZED_ASCII_ROBOTS_EXPR_P},' none ')>0)
+                THEN 1 ELSE 0 END), 0),
+            'pagesNoindexExotic', COALESCE(SUM(CASE WHEN p.robots_meta IS NOT NULL AND NOT (${ASCII_ROBOTS_SAFE_PREDICATE_P})
+                AND (instr(lower(p.robots_meta),'noindex')>0 OR instr(lower(p.robots_meta),'none')>0)
+                THEN 1 ELSE 0 END), 0),
+            'hasLinks', EXISTS(SELECT 1 FROM crawl_links l WHERE l.crawl_id=c.id)
+        ) AS value
+        FROM crawls c
+        LEFT JOIN crawl_pages p ON p.crawl_id=c.id
+        WHERE c.site_id=? AND c.graph_observed=0 AND c.id>?
+        GROUP BY c.id, c.pages_total
     `, [siteId, last?.id ?? ''], 'id', signal));
-    for (const { id, total } of crawls) {
-        const [summary] = await db.query<CrawlAggregateRow>(`
-            SELECT
-                COUNT(*) AS pages_total,
-                COALESCE(SUM(CASE WHEN status_code>=200 AND status_code<300 THEN 1 ELSE 0 END), 0) AS pages_2xx,
-                COALESCE(SUM(CASE WHEN status_code>=300 AND status_code<400 THEN 1 ELSE 0 END), 0) AS pages_3xx,
-                COALESCE(SUM(CASE WHEN status_code>=400 AND status_code<500 THEN 1 ELSE 0 END), 0) AS pages_4xx,
-                COALESCE(SUM(CASE WHEN status_code>=500 AND status_code<600 THEN 1 ELSE 0 END), 0) AS pages_5xx,
-                COALESCE(SUM(CASE WHEN fetch_error IS NOT NULL AND fetch_error!='' THEN 1 ELSE 0 END), 0) AS pages_fetch_error,
-                COALESCE(SUM(CASE WHEN robots_meta IS NOT NULL AND ${ASCII_ROBOTS_SAFE_PREDICATE}
-                    AND (instr(${NORMALIZED_ASCII_ROBOTS_EXPR},' noindex ')>0 OR instr(${NORMALIZED_ASCII_ROBOTS_EXPR},' none ')>0)
-                    THEN 1 ELSE 0 END), 0) AS pages_noindex_ascii,
-                COALESCE(SUM(CASE WHEN robots_meta IS NOT NULL AND NOT (${ASCII_ROBOTS_SAFE_PREDICATE})
-                    AND (instr(lower(robots_meta),'noindex')>0 OR instr(lower(robots_meta),'none')>0)
-                    THEN 1 ELSE 0 END), 0) AS pages_noindex_exotic
-            FROM crawl_pages WHERE crawl_id=?
-        `, [id], { signal });
-        const pagesTotal = Number(summary?.pages_total ?? 0);
-        if (pagesTotal !== total) continue;
-        let pagesNoindex = Number(summary?.pages_noindex_ascii ?? 0);
-        if (Number(summary?.pages_noindex_exotic ?? 0) > 0) {
+    for (const crawl of crawls) {
+        if (Number(crawl.pagesTotal) !== Number(crawl.expectedTotal)) continue;
+        let pagesNoindex = Number(crawl.pagesNoindexAscii);
+        if (Number(crawl.pagesNoindexExotic) > 0) {
             let after = '';
             for (;;) {
                 type ExoticRobotsRow = { url: string; robotsMeta: string | null };
@@ -503,7 +549,7 @@ export async function finalizeGrowthHistoryImport(db: DaemonDatabase, siteId: st
                     FROM crawl_pages
                     WHERE crawl_id=? AND url>? AND robots_meta IS NOT NULL AND NOT (${ASCII_ROBOTS_SAFE_PREDICATE})
                         AND (instr(lower(robots_meta),'noindex')>0 OR instr(lower(robots_meta),'none')>0)
-                `, [id, after], 'url', signal);
+                `, [crawl.id, after], 'url', signal);
                 for (const row of page.items) {
                     if (noindex(row.robotsMeta)) pagesNoindex += 1;
                 }
@@ -512,9 +558,9 @@ export async function finalizeGrowthHistoryImport(db: DaemonDatabase, siteId: st
             }
         }
         await db.execute(`UPDATE crawls SET pages_2xx=?,pages_3xx=?,pages_4xx=?,pages_5xx=?,pages_fetch_error=?,pages_noindex=?,
-            graph_observed=EXISTS(SELECT 1 FROM crawl_links WHERE crawl_id=?) WHERE id=? AND site_id=?`,
-        [Number(summary?.pages_2xx ?? 0), Number(summary?.pages_3xx ?? 0), Number(summary?.pages_4xx ?? 0),
-            Number(summary?.pages_5xx ?? 0), Number(summary?.pages_fetch_error ?? 0), pagesNoindex,
-            id, id, siteId], { signal });
+            graph_observed=? WHERE id=? AND site_id=?`,
+        [Number(crawl.pages2xx), Number(crawl.pages3xx), Number(crawl.pages4xx),
+            Number(crawl.pages5xx), Number(crawl.pagesFetchError), pagesNoindex,
+            Number(crawl.hasLinks) ? 1 : 0, crawl.id, siteId], { signal });
     }
 }

@@ -1315,7 +1315,7 @@ describe('stable plugin MCP host', () => {
 describe('public MCP DTO schema representation and parse contracts', () => {
     it('uses native Mini host containers and the exact supplier field validators', async () => {
         const z = await import('zod/mini');
-        const sdk = await import('@modelcontextprotocol/sdk/types.js');
+        const sdk = await import('@modelcontextprotocol/core');
         const schemas = await import('./mcpPublicDtoSchemas');
         for (const schema of Object.values(schemas)) expect(schema).toBeInstanceOf(z.ZodMiniObject);
         const items = schemas.publicMcpResourcePageSchema.shape.items;

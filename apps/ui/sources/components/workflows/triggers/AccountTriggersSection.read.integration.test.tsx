@@ -3,9 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import type { View } from 'react-native';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import { AutomationDefinitionDetailsRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionDetailsRequestSchema, AutomationTriggerDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
@@ -13,9 +16,13 @@ import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import {
     createWorkflowAutomationHttpBoundary,
+    createWorkflowAutomationDetailFixture,
     createWorkflowAutomationTriggerDetailFixture,
 } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { summarizeWorkflowTriggerInputsV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
+import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/plugin-sdk/events';
 
 // HTTP, credentials, native rendering and Metro loading are external boundaries.
 // Account currentness, the Action front door, trigger reads and rendering stay real.
@@ -466,6 +473,131 @@ describe('Account trigger HTTP read failure and recovery', () => {
 });
 
 describe('Resource Automations section read states', () => {
+    it.each([
+        { kind: 'github', deployment: 'https://github.com',
+            eventRef: { pluginId: GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId, localId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 },
+            sourceInstanceId: 'github:repository:327' },
+        { kind: 'bitbucket', deployment: 'https://bitbucket.org',
+            eventRef: { pluginId: 'happier.scm.forge.bitbucket', localId: 'automation/pull-request-lifecycle-v1' },
+            sourceInstanceId: 'bitbucket:repository:75a04543-c822-4a05-acac-61324246633c' },
+    ] as const)('shows exact $kind PR triggers on a linked Session and reopens its toggled lifecycle trigger', async ({
+        kind: forgeKind, deployment, eventRef, sourceInstanceId,
+    }) => {
+        await loadSyncSingletonForTests();
+        const { ModalProvider } = await import('@/modal');
+        const { TriggerPopover } = await import('./TriggerPopover');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        disposals.unshift(async () => restorePopoverGlobals());
+        const automations = createWorkflowAutomationHttpBoundary();
+        const accountId = 'linked-pr-triggers';
+        const sessionId = 'linked-pr-session';
+        const serverId = 'srv_linked-pr-home';
+        const repository = { kind: forgeKind, deployment, repository: 'acme/widgets' };
+        const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'action', id: 'notice',
+            actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'PR changed' } } }] });
+        for (const [id, number, nameWithOwner] of [
+            ['selected', 4, 'Acme/Widgets'],
+            ['sibling', 5, 'Acme/Widgets'],
+            ['repository-wide', null, 'Acme/Widgets'],
+            ['other-repository', 4, 'Acme/Other'],
+        ] as const) {
+            const automationId = `pr-${id}`;
+            automations.rows.set(automationId, { ...createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, definition }),
+                scopeSessionId: sessionId, triggers: [createWorkflowAutomationTriggerDetailFixture(automationId, {
+                    kind: 'new', triggerId: AutomationTriggerIdSchema.parse(`${id}-event`), trigger: {
+                        kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId, sourceContractVersion: 1,
+                        sourceConfig: { v: 1, repository: { repositoryId: id === 'other-repository' ? '328' : '327', nameWithOwner } },
+                        displayLabel: nameWithOwner, filter: number === null ? null : { v: 1,
+                            all: [{ field: '/pullRequest/number', op: 'eq', value: number }] },
+                        maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull',
+                            watcherMaterializationRef: { pluginId: eventRef.pluginId, machineId: 'observer', materializationId: 'watcher' } },
+                    },
+                })],
+            });
+        }
+        for (const [kind, number] of [['prComment', 4], ['ciFailed', 4], ['prComment', 5]] as const) {
+            const automationId = `${kind}-${number}`;
+            const triggerId = AutomationTriggerIdSchema.parse(`${automationId}-trigger`);
+            automations.rows.set(automationId, { ...createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, definition }),
+                scopeSessionId: sessionId, triggers: [AutomationTriggerDetailSchema.parse({
+                    id: triggerId, kind, enabled: true, sourceSessionId: sessionId, revision: 0, createdAt: 1, updatedAt: 1,
+                    triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                        mode: 'plain', binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: kind },
+                        definition: { kind, pullRequest: { repository: 'acme/widgets', number } },
+                    })),
+                })],
+            });
+        }
+        const account = await restoreServerAccountForTest({ serverUrl: `https://linked-pr-${crypto.randomUUID()}.test`,
+            serverIdentityId: serverId, accountId, request: async (url, init) => {
+                const parsed = new URL(String(url));
+                if (parsed.pathname === '/v3/automations/query' && init?.method === 'POST' && JSON.parse(String(init.body)).subject?.kind === 'session') {
+                    return json({ automations: [], nextCursor: null, skippedNotSharedCount: 0,
+                        attached: [...automations.rows.values()].flatMap(row => summarizeWorkflowTriggerInputsV1(row).triggers.map(summary => ({
+                            automationId: row.id, triggerId: summary.triggerId, relation: 'direct', workflowDefinitionId: null,
+                            revision: row.triggers[0]!.revision, summary, enabled: summary.enabled,
+                            setUpBy: { accountId, displayName: null },
+                        }))),
+                    });
+                }
+                return await automations.handle(parsed, init) ?? await homeRequest(async () => json({ automations: [], nextCursor: null }))(url, init);
+            },
+        });
+        disposals.push(() => account.dispose());
+        getStorage().getState().applySessions([createSessionFixture({ id: sessionId, serverId, metadataLayoutVersion: 1,
+            ownerMetadataView: { path: '/repo', host: 'test', homeDir: '/home/test', machineId: 'machine-1' },
+        })]);
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        const sectionProps = { subject: { kind: 'session' as const, serverId, sessionId }, subjectName: 'Linked Session', accountLifetime: lifetime };
+        const scope = { repository, number: 4, lifecycleEvent: eventRef };
+        const surface = (prOnly: boolean) => <ModalProvider><PluginSurfaceFocusEligibilityProvider active>
+            <ListPresentationProvider value="page"><SubjectTriggersSection {...sectionProps}
+                {...(prOnly ? { pullRequestScope: scope } : {})} /></ListPresentationProvider>
+        </PluginSurfaceFocusEligibilityProvider></ModalProvider>;
+        const screen = await renderScreen(surface(false));
+        disposals.push(() => screen.unmount());
+        const selected = 'subject-triggers:pr-selected:selected-event';
+        const sibling = 'subject-triggers:pr-sibling:sibling-event';
+        const repositoryWide = 'subject-triggers:pr-repository-wide:repository-wide-event';
+        const otherRepository = 'subject-triggers:pr-other-repository:other-repository-event';
+        const siblingComment = 'subject-triggers:prComment-5:prComment-5-trigger';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(repositoryWide)).not.toBeNull());
+        for (const unrelated of [sibling, repositoryWide, otherRepository, siblingComment]) {
+            expect(screen.findByTestId(unrelated)).not.toBeNull();
+        }
+        await act(async () => screen.update(surface(true)));
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId(selected)).not.toBeNull();
+            for (const kind of ['prComment', 'ciFailed']) {
+                expect(Boolean(screen.findByTestId(`subject-triggers:${kind}-4:${kind}-4-trigger`))).toBe(forgeKind === 'github');
+            }
+        });
+        for (const unrelated of [sibling, repositoryWide, otherRepository, siblingComment]) {
+            expect(screen.findByTestId(unrelated)).toBeNull();
+        }
+        if (forgeKind === 'github') {
+            for (const kind of ['prComment', 'ciFailed']) {
+                await screen.pressByTestIdAsync(`subject-triggers:${kind}-4:${kind}-4-trigger`);
+                await waitForHomeGovernance(() => {
+                    expect(screen.findByTestId('workflows-column-trigger-popover-pull-request')).not.toBeNull();
+                    expect(screen.getTextContent()).toContain('#4');
+                });
+                await act(async () => screen.findByType(TriggerPopover).props.onRequestClose());
+            }
+        }
+        await act(async () => screen.findByTestId(`${selected}-switch`)!.props.onValueChange(false));
+        await waitForHomeGovernance(() => expect(automations.rows.get('pr-selected')?.triggers[0]?.enabled).toBe(false));
+        expect(automations.rows.get('pr-sibling')?.triggers[0]?.enabled).toBe(true);
+        await act(async () => screen.update(<ModalProvider />));
+        await act(async () => screen.update(surface(true)));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${selected}-switch`)?.props.value).toBe(false));
+        await screen.pressByTestIdAsync(selected);
+        await waitForHomeGovernance(() => expect(screen.findByType(TriggerPopover).props.eventEdit)
+            .toEqual({ automationId: 'pr-selected', triggerId: 'selected-event' }));
+    });
+
     it.each(['work-add', 'exact-turn', 'hook-work-add'] as const)('opens %s through the shared Session sentence and retains its typed intake in the full editor', async (source) => {
         await loadSyncSingletonForTests();
         const account = await restoreServerAccountForTest({

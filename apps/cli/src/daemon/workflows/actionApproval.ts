@@ -1,6 +1,7 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
+import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalRequestPublicReadSchema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -107,6 +108,9 @@ export async function readWorkflowActionApprovalSettlement(params: Readonly<{
       return { kind: 'outcome_uncertain', code: execution.errorCode ?? 'approval_execution_outcome_unknown',
         ...(failureCause === undefined ? {} : { failureCause }) };
     }
+    // The approval owner says whether a recorded result may be read, or stayed with the person.
+    const recorded = execution.ok ? buildActionExecuteResultFromRecordedApprovalExecution(request.data) : null;
+    if (recorded && !recorded.ok && recorded.errorCode === 'approval_result_held') return { kind: 'completed', result: {}, resultHeld: true };
     const completion = prepareActionCompletionV1(undefined, execution.ok ? { ok: true, result: execution.result }
       : { ok: false, errorCode: execution.errorCode ?? 'action_failed', error: execution.error ?? 'action_failed',
         ...('details' in execution ? { details: execution.details } : {}),

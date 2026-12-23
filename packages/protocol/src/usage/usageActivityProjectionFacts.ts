@@ -1,7 +1,7 @@
-import type { UsageAnalyticsTokens, UsageAnalyticsContribution, UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageAnalyticsSummary, UsageObservationTokens } from './usageAnalyticsContracts.js';
-import { addUsageMeasuredTokens, addUsageTokens, createEmptyUsageTokens } from './usageAggregation.js';
+import type { UsageAnalyticsTokens, UsageAnalyticsContribution, UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageAnalyticsSummary, UsageTokenCategories } from './usageAnalyticsContracts.js';
+import { addUsageMeasuredTokens, addUsageTokenCategories, createEmptyUsageTokens } from './usageAggregation.js';
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionKey.js';
-import { hasMeasuredUsageTokenCategories } from './usageTokenCategories.js';
+import { hasWholeUsageTokenCategories } from './usageTokenCategories.js';
 
 type Totals = Pick<UsageAnalyticsQueryResponse['totals'], 'tokens' | 'eventCount' | 'context'>;
 type AccountRows = { ref: NonNullable<UsageAnalyticsContribution['connectedAccount']>; rows: UsageAnalyticsContribution[] };
@@ -63,11 +63,11 @@ export function projectUsageContributionTotals(rows: readonly (Pick<UsageAnalyti
     return { eventCount, tokens, cost, context };
 }
 
-/** Category totals include only witnessed nonoverlapping measurements. */
-export function projectUsageContributionTokenCategories(rows: readonly Pick<UsageAnalyticsContribution, 'tokenCategories'>[]): UsageObservationTokens | undefined {
-    let totals: UsageObservationTokens | undefined;
+/** Category totals include only witnessed nonoverlapping measurements. An output whose reasoning part is unknown stays whole. */
+export function projectUsageContributionTokenCategories(rows: readonly Pick<UsageAnalyticsContribution, 'tokenCategories'>[]): UsageTokenCategories | undefined {
+    let totals: UsageTokenCategories | undefined;
     for (const { tokenCategories } of rows) {
-        if (hasMeasuredUsageTokenCategories(tokenCategories)) totals = addUsageTokens(totals ?? createEmptyUsageTokens(), tokenCategories);
+        if (hasWholeUsageTokenCategories(tokenCategories)) totals = addUsageTokenCategories(totals ?? createEmptyUsageTokens(), tokenCategories);
     }
     return totals;
 }

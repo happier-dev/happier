@@ -1,4 +1,5 @@
-import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createDeferred } from '@/testkit/createDeferred';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import type { LookupAddress } from 'node:dns';
 import dns from 'node:dns/promises';
 import { EventEmitter } from 'node:events';
@@ -8,32 +9,48 @@ import { Readable } from 'node:stream';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
-import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { openSessionDataKeyBundleV0, sealAesGcmPayloadWebCrypto, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
+import { cloudCrawlRows, createCrawlRecord } from '@happier-dev/plugins-seo/hosted';
+import type { GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
+import { SOCIAL_SCHEDULED_POST_BODY_PATH_V1 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
+import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { openWorkflowFinalResultStoredEnvelopeV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import {
     PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
     PrivateBrokerDataViewRunV1Schema,
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
+import { GSC_OAUTH_SCOPE } from '@happier-dev/plugins-seo/identity';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { encodeBase64 as encodeBrokerBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createPrivateGscOAuthSigningInput, PRIVATE_BROKER_GSC_EFFECT_PATH,
+    type PrivateGscOAuthIntent } from '@happier-dev/protocol/growth/privateGscOAuth';
+import { createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
+import { createPrivateDeploymentBroker } from '@/app/deployments/privateBroker/privateDeploymentBroker';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { registerCloudScheduledSocialPostRoutes } from '@/app/growth/cloudScheduledSocialPostRoutes';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { cancelAutomationRun } from '@/app/automations/automationRunService';
 import { reconcileAutomationDefinition } from '@/app/automations/automationCrudService';
 import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
-import { admitScheduledArtifactBlobInTx } from '@/app/artifacts/scheduledArtifactBlobCustody';
 import { registerGrowthMediaDeliveryRoute } from '@/app/api/routes/growthMediaDelivery';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { growthPlacementRoutes } from '@/app/api/routes/growthPlacementRoutes';
 import { GROWTH_MEDIA_DELIVERY_PATH } from '@/app/growth/growthMediaDelivery';
@@ -47,7 +64,7 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { isVerifiedCloudGrowthJobKind, selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 import { runAutomationNow } from '@/app/automations/automationCrudService';
@@ -324,6 +341,392 @@ describe('Growth worker SQLite execution', () => {
                 workerId: run.claimedByWorkerId!, attempt: run.attempt }, 1)).toBe(true);
             expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 1 });
         } finally { harness.restoreEnv(); }
+    });
+
+    it('does not admit the next Cloud Learning occurrence after the Account loses its plan', async () => {
+        const owner = await account('pro');
+        const now = new Date();
+        const everyMs = 86_400_000;
+        const automationId = randomUUID();
+        const workflow = formatWorkflowDefinitionRefV1({ kind: 'plugin', contribution: {
+            pluginId: 'happier.social', localId: 'social-weekly-learning',
+        } });
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            await worker.stop();
+            const response = await app.inject({
+                method: 'POST', url: '/v3/automations', headers: { 'x-test-user-id': owner.id },
+                payload: {
+                    automationId, name: 'Weekly Social', enabled: true, assignments: [], workflowDefinitionId: workflow,
+                    cloudGrowth: { jobKind: 'workflow_template', siteId: null, workflow },
+                    triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
+                        schedule: { kind: 'interval', everyMs, scheduleExpr: null, timezone: null } } }],
+                    executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: 'plain', v: {
+                        workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' },
+                    } } },
+                },
+            });
+            expect(response.statusCode, response.body).toBeLessThan(300);
+            let due = new Date(response.json().triggers[0].nextRunAt);
+            expect(due.getTime()).toBeGreaterThan(now.getTime());
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(due.getTime() + 1);
+            await runAutomationScheduleWorkerPass({ now: new Date() });
+            const first = await db.automationRun.findFirstOrThrow({ where: { automationId } });
+            expect(first.state).toBe('queued');
+            worker = execution.startGrowthWorker({ env });
+            expect((await waitSeoRun(first.id)).state).toBe('succeeded');
+            await worker.stop();
+
+            await db.account.update({ where: { id: owner.id }, data: { plan: null } });
+            due = new Date(due.getTime() + everyMs);
+            vi.setSystemTime(due.getTime() + 1);
+            await runAutomationScheduleWorkerPass({ now: new Date() });
+            const runs = await db.automationRun.findMany({ where: { automationId, id: { not: first.id } } });
+            expect(runs).toHaveLength(1);
+            const occurrence = runs[0]!;
+            worker = execution.startGrowthWorker({ env });
+            const settled = await waitSeoRun(occurrence.id);
+            expect({ state: settled.state, errorCode: settled.errorCode, attempt: settled.attempt }).toEqual({
+                state: 'skipped', errorCode: 'growth_plan_required', attempt: 0,
+            });
+            expect(occurrence).toMatchObject({ state: 'skipped', errorCode: 'growth_plan_required' });
+        });
+    });
+
+    it.each([
+        { pluginId: 'happier.social', localId: 'social-weekly-learning', needsSite: false },
+        { pluginId: 'happier.seo', localId: 'seo-deploy-impact-learning', needsSite: true },
+    ].flatMap(template => (['plain', 'e2ee'] as const).map(mode => ({ ...template, mode }))))(
+        'runs an opted-in $localId ($mode) offline, reopens editable output and reveals the admitted Site only on selected detail', async template => {
+        const owner = await account('pro');
+        const rotated = template.mode === 'e2ee' ? await createRotatedE2eeAccount({ existingAccountId: owner.id }) : null;
+        const ownerEncryption = rotated ? {
+            witness: { mode: 'e2ee' as const },
+            material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+                material: { type: 'contentRoot', contentRoot: rotated.rotatedRoot } }),
+        } : null;
+        const runCrypto = async (stored: { keyCensus: Parameters<typeof resolveWorkflowRunDataKeyV1>[0]['census'] }) => {
+            if (!ownerEncryption) return { mode: 'plain' as const };
+            const opened = await resolveWorkflowRunDataKeyV1({ census: stored.keyCensus, encryption: ownerEncryption });
+            if (opened.kind !== 'available') throw new Error('The Account could not open the admitted Workflow Run key');
+            return opened.encryption.runCrypto;
+        };
+        const other = await account('pro');
+        const ownerHeaders = { 'x-test-user-id': owner.id };
+        const otherHeaders = { 'x-test-user-id': other.id };
+        const site = template.needsSite ? await cloudSite(owner.id) : null;
+        const alternateSite = template.needsSite ? await cloudSite(owner.id) : null;
+        const now = new Date();
+        const workflow = formatWorkflowDefinitionRefV1({
+            kind: 'plugin', contribution: { pluginId: template.pluginId, localId: template.localId },
+        });
+        // Use the ordinary publisher to produce two Accounts' distinct retained receipts.
+        // The due learning run may use only the requester's publication.
+        const hasProviderEvidence = template.mode === 'plain' && !template.needsSite;
+        const metricsReads: Array<{ post: string | null; authorization: string | null }> = [];
+        if (hasProviderEvidence) {
+            await db.machine.create({ data: { id: randomUUID(), accountId: other.id, metadata: '{}' } });
+            vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+                const url = new URL(input instanceof Request ? input.url : input);
+                if (url.pathname === '/xrpc/com.atproto.repo.createRecord') {
+                    const { repo } = JSON.parse(String(init?.body));
+                    return Response.json({ uri: `at://${repo}/app.bsky.feed.post/3laaaaaaaaaaa`, cid: 'fixture-cid' });
+                }
+                if (url.hostname === 'public.api.bsky.app' && url.pathname === '/xrpc/app.bsky.feed.getPosts') {
+                    const post = url.searchParams.get('uris');
+                    metricsReads.push({ post, authorization: new Headers(init?.headers).get('authorization') });
+                    return Response.json({ posts: [{ uri: post, likeCount: 17, replyCount: 0 }] });
+                }
+                throw new Error('Unexpected provider request');
+            });
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(now.getTime() - 60 * 3_600_000);
+            try {
+                for (const [publisher, did] of [[owner, 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'],
+                    [other, 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb']] as const) {
+                    const { store, siteId } = await cloudSite(publisher.id);
+                    const postId = randomUUID();
+                    const resourceId = randomUUID();
+                    const storedContent = encodeSensitiveContentForAtRestStorage({
+                        contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+                        content: { t: 'plain', v: { v: 1, name: 'Social publication', kind: 'token',
+                            value: JSON.stringify({ serviceUrl: 'https://bsky.social', session: {
+                                did, handle: 'fixture.bsky.social', accessJwt: 'fixture-access', refreshJwt: 'fixture-refresh',
+                            } }),
+                            hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_bluesky_publish' }] } },
+                        contentSchema: SavedSecretResourceStoredContentV1Schema,
+                    });
+                    await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: publisher.id,
+                        displayName: 'Social publication', kind: 'token', encryptionMode: 'plain', revision: 1,
+                        storedContent } });
+                    const due = new Date(Date.now() - 1_000);
+                    const automation = await db.automation.create({ data: {
+                        accountId: publisher.id, name: 'Publish retained evidence', templateCiphertext: 'opaque-social-definition',
+                        templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: postId,
+                        triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                            scheduledAt: due, nextRunAt: due } },
+                    } });
+                    expect(await store.createScheduledSocialPost({ id: postId, siteId,
+                        account: { service: { pluginId: 'happier.social', localId: 'bluesky' }, accountId: did },
+                        parts: [{ text: 'Publication for the feedback window' }], scheduledAt: due.getTime(),
+                        automationId: automation.id, outcome: null, cloudCredential: { resourceId, revision: 1 },
+                    })).toMatchObject({ ok: true });
+                    expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({
+                        failed: false, progressed: true,
+                    });
+                    const published = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id } });
+                    expect(await waitSeoRun(published.id)).toMatchObject({ state: 'succeeded' });
+                    expect((await store.readScheduledSocialPost(postId))?.value.outcome).toMatchObject({
+                        status: 'published',
+                    });
+                }
+            } finally {
+                vi.useRealTimers();
+            }
+        }
+        if (site) {
+            const origin = 'https://synthetic.example';
+            const observedAt = now.getTime() - 21 * 86_400_000;
+            const evidence = ['synthetic-prior', 'synthetic-release'].flatMap((deploymentId, index) => {
+                const timestamp = observedAt - (index === 0 ? 14 * 86_400_000 : 0);
+                const pages = ['compared', 'sparse', 'unchanged'].map(path => ({
+                    url: `${origin}/${path}`, title: path === 'unchanged' ? path : `${path} ${deploymentId}`,
+                    statusCode: 200, fetchError: null, redirectUrl: null, metaDescription: null,
+                    canonicalUrl: null, h1: null, robotsMeta: null, inSitemap: false, ogTitle: null,
+                    ogDescription: null, ogImage: null, schemaTypes: [], jsonLd: 'absent' as const,
+                    canonicalStatus: null, ttfbMs: null, fetchedAt: timestamp,
+                }));
+                const crawl = createCrawlRecord(randomUUID(), {
+                    trigger: 'deployment', startedAt: timestamp, finishedAt: timestamp, servingUrl: origin,
+                    environmentId: null, deploymentId, deploymentObservedAt: timestamp, receiptRevision: 1, commitSha: null,
+                }, { state: 'succeeded', failureCode: null, discovery: 'links', sitemapStatus: 'absent',
+                    truncated: false, robots: null, llms: null, pages, links: new Map() });
+                const rows = cloudCrawlRows(crawl);
+                const id = randomUUID();
+                const url = `${origin}/compared`;
+                const lab: GrowthRow = { kind: 'seoHistory', id: JSON.stringify([4, 'cwv_lab_runs', id]), value: {
+                    table: 'cwv_lab_runs', row: { site_id: site.siteId, id, url, source: 'psi', strategy: 'mobile',
+                        deploy_id: deploymentId, observed_at: timestamp, value: JSON.stringify({
+                            id, url, source: 'psi', strategy: 'mobile', deployId: deploymentId, observedAt: timestamp,
+                            metrics: { lcp: index === 0 ? 2000 : 1600, tbt: null, cls: null, fcp: null, si: null, ttfb: null, score: null },
+                            lcpElement: null, diagnostics: [], payloadSummary: { auditCount: 1, version: null }, diff: null,
+                        }) },
+                } };
+                return [...rows, lab];
+            });
+            expect(await site.store.writeSiteRows(site.siteId, 1, evidence)).toEqual({ ok: true });
+        }
+        await withAuthenticatedTestApp(app => { automationRoutes(app); artifactsRoutes(app); }, async app => {
+            await worker.stop();
+            const scheduledAt = now.getTime() + 60_000;
+            const workflowInputs = { workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' as const },
+                ...(alternateSite ? { inputs: { siteId: alternateSite.siteId } } : {}) };
+            const workflowContent = rotated ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: now.getTime() }),
+                kind: 'automation_template_payload', material: { type: 'contentRoot', contentRoot: rotated.rotatedRoot },
+                payload: workflowInputs, randomBytes,
+            }) } : { t: 'plain' as const, v: workflowInputs };
+            const create = async (enabled: boolean) => {
+                const automationId = randomUUID();
+                const saved = await app.inject({
+                    method: 'POST', url: '/v3/automations', headers: ownerHeaders,
+                    payload: {
+                        automationId, name: template.localId, enabled, assignments: [], workflowDefinitionId: workflow,
+                        cloudGrowth: { jobKind: 'workflow_template', siteId: site?.siteId ?? null, workflow },
+                        triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
+                            schedule: { kind: 'once', scheduledAt } } }],
+                        executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: workflowContent },
+                    },
+                });
+                expect(saved.statusCode, saved.body).toBeLessThan(300);
+                expect(saved.json()).not.toHaveProperty('hostedWorkflowSiteId');
+                const reopened = await app.inject({ method: 'GET', url: `/v3/automations/${automationId}`, headers: ownerHeaders });
+                expect(reopened.statusCode, reopened.body).toBe(200);
+                expect(reopened.json()).not.toHaveProperty('hostedWorkflowSiteId');
+                const selected = await app.inject({ method: 'GET', url: `/v3/automations/${automationId}?hostedWorkflowSite=1`, headers: ownerHeaders });
+                expect(selected.statusCode, selected.body).toBe(200);
+                const detail = selected.json();
+                expect(detail).toMatchObject({ hostedWorkflow: true });
+                if (site) expect(detail).toMatchObject({ hostedWorkflowSiteId: site.siteId });
+                else expect(detail).not.toHaveProperty('hostedWorkflowSiteId');
+                return automationId;
+            };
+            const setEnabled = async (id: string, enabled: boolean) => {
+                const read = await app.inject({ method: 'GET', url: `/v3/automations/${id}`, headers: ownerHeaders });
+                expect(read.statusCode, read.body).toBe(200);
+                const current = read.json();
+                const saved = await app.inject({
+                    method: 'PUT', url: `/v3/automations/${id}`, headers: ownerHeaders,
+                    payload: {
+                        expectedTemplateVersion: current.templateVersion, name: current.name,
+                        description: current.description ?? null, enabled, assignments: [],
+                        removedTriggers: [], triggers: current.triggers.map(({ id: triggerId, revision }: { id: string; revision: number }) =>
+                            ({ kind: 'existing', triggerId, expectedRevision: revision })),
+                    },
+                });
+                expect(saved.statusCode, saved.body).toBe(200);
+                expect(saved.json()).toMatchObject({ id, enabled, assignments: [],
+                    triggers: current.triggers.map(({ id }: { id: string }) => expect.objectContaining({ id })) });
+            };
+            // Keep reactivation in one case so a reactivation refusal does not mask
+            // the encrypted settlement or the retained SEO evidence.
+            const resumeSavedSchedule = template.mode === 'plain' && !template.needsSite;
+            const enabled = await create(!resumeSavedSchedule);
+            if (resumeSavedSchedule) await setEnabled(enabled, true);
+            const disabled = await create(true);
+            await setEnabled(disabled, false);
+            const cancelled = await create(true);
+            if (site) {
+                const independent = randomUUID();
+                const ordinary = await app.inject({ method: 'POST', url: '/v3/automations', headers: ownerHeaders,
+                    payload: { automationId: independent, name: 'Independent schedule', enabled: false, assignments: [],
+                        workflowDefinitionId: workflow, triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule',
+                            enabled: false, schedule: { kind: 'once', scheduledAt } } }],
+                        executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: workflowContent } } });
+                expect(ordinary.statusCode, ordinary.body).toBeLessThan(300);
+                const census = await app.inject({ method: 'GET', url: '/v3/automations', headers: ownerHeaders });
+                expect(census.statusCode, census.body).toBe(200);
+                expect(AutomationDefinitionListResponseSchema.parse(census.json()).automations).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ id: enabled, hostedWorkflow: true }), expect.objectContaining({ id: independent }),
+                ]));
+                const selected = await app.inject({ method: 'POST', url: '/v3/automations/query?hostedWorkflowSite=1',
+                    headers: ownerHeaders, payload: { details: true, automationIds: [enabled, independent] } });
+                expect(selected.statusCode, selected.body).toBe(200);
+                const details = selected.json().automations as Array<{ id: string }>;
+                expect(details.find(row => row.id === enabled)).toMatchObject({ hostedWorkflowSiteId: site.siteId });
+                expect(details.find(row => row.id === independent)).not.toHaveProperty('hostedWorkflowSiteId');
+            }
+            expect(await db.machine.count({ where: { accountId: owner.id } })).toBe(0);
+            await runAutomationScheduleWorkerPass({ now });
+            expect(await db.automationRun.count({ where: {
+                automationId: { in: [enabled, disabled, cancelled] },
+            } })).toBe(0);
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(scheduledAt + 1);
+            let run;
+            let admittedEnvelope: string | undefined;
+            try {
+                await runAutomationScheduleWorkerPass({ now: new Date() });
+                run = await db.automationRun.findFirstOrThrow({ where: { automationId: enabled } });
+                const toCancel = await db.automationRun.findFirstOrThrow({ where: { automationId: cancelled } });
+                const readStorage = (payload: Record<string, unknown>, headers = ownerHeaders) => app.inject({
+                    method: 'POST', url: '/v3/automations/runs/workflow-storage', headers, payload,
+                });
+                if (rotated) {
+                    const readRunStatus = (automationId: string, runId: string, headers = ownerHeaders) => app.inject({
+                        method: 'GET', url: `/v3/automations/${automationId}/runs/${runId}`, headers,
+                    });
+                    const queued = await readRunStatus(enabled, run.id);
+                    expect(queued.statusCode, queued.body).toBe(200);
+                    expect(queued.json()).toMatchObject({ id: run.id, state: 'queued',
+                        triggerEvidenceEnvelope: null, executionInputEnvelope: null, resultEnvelope: null });
+                    expect(queued.json()).not.toHaveProperty('workflowRun');
+                    expect((await readRunStatus(enabled, run.id, otherHeaders)).statusCode).toBe(404);
+                    expect((await readStorage({ operation: 'get', runId: run.id })).statusCode).toBe(404);
+                    const stop = await app.inject({ method: 'POST', url: `/v3/automations/runs/${toCancel.id}/cancel`,
+                        headers: ownerHeaders });
+                    expect(stop.statusCode, stop.body).toBe(200);
+                    expect(stop.json().run).toMatchObject({ id: toCancel.id, state: 'cancelled' });
+                    const stopped = await readRunStatus(cancelled, toCancel.id);
+                    expect(stopped.statusCode, stopped.body).toBe(200);
+                    expect(stopped.json()).toMatchObject({ id: toCancel.id, state: 'cancelled', resultEnvelope: null });
+                } else {
+                    const queued = await readStorage({ operation: 'get', runId: run.id });
+                    expect(queued.statusCode, queued.body).toBe(200);
+                    const admitted = queued.json();
+                    expect(admitted.run).toMatchObject({ id: run.id, state: 'queued', machineId: null });
+                    const acceptedEnvelope: string = admitted.acceptedEnvelope;
+                    admittedEnvelope = acceptedEnvelope;
+                    expect(openWorkflowRunAcceptedContentStoredEnvelopeV1({ ...await runCrypto(admitted),
+                        binding: { v: 1, purpose: 'accepted_snapshot', accountId: owner.id, runId: run.id },
+                        envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope),
+                    })).toMatchObject({ kind: 'available', content: { machineId: null, source: { automationId: enabled } } });
+                    const list = await readStorage({ operation: 'list', request: { runId: run.id }, pageByteLimit: 65536 });
+                    expect(list.statusCode, list.body).toBe(200);
+                    expect(list.json().runs).toEqual([expect.objectContaining({ id: run.id, state: 'queued' })]);
+                    const stop = await readStorage({ operation: 'cancel', runId: toCancel.id, expectedRevision: toCancel.revision });
+                    expect(stop.statusCode, stop.body).toBe(200);
+                    expect(stop.json().run).toMatchObject({ id: toCancel.id, state: 'cancelled' });
+                    const stopped = await readStorage({ operation: 'get', runId: toCancel.id });
+                    expect(stopped.statusCode, stopped.body).toBe(200);
+                    expect(stopped.json()).toMatchObject({ run: { id: toCancel.id, state: 'cancelled' }, resultEnvelope: null });
+                    expect((await readStorage({ operation: 'get', runId: toCancel.id }, otherHeaders)).statusCode).toBe(404);
+                }
+                worker = execution.startGrowthWorker({ env });
+                expect(await waitSeoRun(run.id)).toMatchObject({ state: 'succeeded' });
+            } finally {
+                vi.useRealTimers();
+            }
+            expect(await db.automationRun.count({ where: { automationId: disabled } })).toBe(0);
+            const readRun = (headers = ownerHeaders) => app.inject({ method: 'POST', url: '/v3/automations/runs/workflow-storage',
+                headers, payload: { operation: 'get', runId: run.id } });
+            const runResponse = await readRun();
+            expect(runResponse.statusCode, runResponse.body).toBe(200);
+            expect((await readRun(otherHeaders)).statusCode).toBe(404);
+            if (admittedEnvelope !== undefined) expect(runResponse.json().acceptedEnvelope).toBe(admittedEnvelope);
+            expect(openWorkflowRunAcceptedContentStoredEnvelopeV1({ ...await runCrypto(runResponse.json()),
+                binding: { v: 1, purpose: 'accepted_snapshot', accountId: owner.id, runId: run.id },
+                envelope: parseWorkflowStoredContentEnvelopeV1(runResponse.json().acceptedEnvelope),
+            })).toMatchObject({ kind: 'available', content: { machineId: null, source: { automationId: enabled } } });
+            const output = openWorkflowFinalResultStoredEnvelopeV1({ ...await runCrypto(runResponse.json()),
+                binding: { v: 1, purpose: 'final_result', accountId: owner.id, runId: run.id },
+                envelope: parseWorkflowStoredContentEnvelopeV1(runResponse.json().resultEnvelope),
+            });
+            if (output.kind !== 'available' || output.content.result.kind !== 'json') {
+                throw new Error('The due Workflow did not return a readable result');
+            }
+            const result = output.content.result.value;
+            expect(result).toHaveProperty('artifactId', expect.any(String));
+            if (result === null || typeof result !== 'object' || !('artifactId' in result) || typeof result.artifactId !== 'string') {
+                throw new Error('The Workflow result did not link its Artifact');
+            }
+            const artifactUrl = `/v1/artifacts/${result.artifactId}`;
+            const requestArtifact = (headers = ownerHeaders) => app.inject({ method: 'GET', url: artifactUrl, headers });
+            const first = await requestArtifact();
+            expect(first.statusCode, first.body).toBe(200);
+            const { body, bodyVersion, dataEncryptionKey } = first.json();
+            const artifactKey = rotated ? await openEncryptedDataKeyEnvelopeV1({
+                envelope: decodeBase64(dataEncryptionKey), recipient: rotated.currentRecipient, purpose: 'artifact', kem: await loadXWingDraft11(),
+            }) : null;
+            if (rotated && !artifactKey) throw new Error('The Account could not open the new Artifact');
+            const openBody = async (stored: string) => {
+                if (!artifactKey) return decodePlainArtifactStoredContent(stored);
+                const opened = await openSessionDataKeyBundleV0(decodeBase64(stored), artifactKey);
+                if (opened.status !== 'authenticated') throw new Error('The Artifact body did not authenticate');
+                return opened.value;
+            };
+            expect(await openBody(body)).toMatchObject({
+                body: expect.stringContaining(site ? 'synthetic-release' : 'Weekly Social takeaways'),
+            });
+            if (hasProviderEvidence) {
+                expect(await openBody(body)).toMatchObject({ body: expect.stringContaining('likes 17') });
+                expect(await openBody(body)).toMatchObject({ body: expect.stringContaining('replies 0') });
+                expect(await openBody(body)).not.toMatchObject({
+                    body: expect.stringContaining('did%3Aplc%3Abbbbbbbbbbbbbbbbbbbbbbbb'),
+                });
+                expect(metricsReads).toEqual([{
+                    post: 'at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3laaaaaaaaaaa', authorization: null,
+                }]);
+                expect(result).toMatchObject({ posts: 1 });
+            }
+            if (site) {
+                const saved = await openBody(body);
+                expect(saved).toMatchObject({ body: expect.stringContaining('Lab vitals LCP 2000 → 1600') });
+                expect(saved).toMatchObject({ body: expect.stringContaining('https://synthetic.example/sparse') });
+                expect(saved).not.toMatchObject({ body: expect.stringContaining('https://synthetic.example/unchanged') });
+                expect(result).toMatchObject({ changedPages: 2, insufficientSample: false });
+            }
+            expect((await requestArtifact(otherHeaders)).statusCode).toBe(404);
+            const edit = 'Reviewed takeaways for the next draft.';
+            const edited = await app.inject({ method: 'POST', url: artifactUrl, headers: ownerHeaders,
+                payload: { expectedBodyVersion: bodyVersion, body: artifactKey
+                    ? encodeBase64(await sealSessionDataKeyBundleV0({ body: edit }, artifactKey))
+                    : encodePlainArtifactStoredContent({ body: edit }) },
+            });
+            expect(edited.statusCode, edited.body).toBe(200);
+            expect(await openBody((await requestArtifact()).json().body)).toEqual({ body: edit });
+            expect((await readRun()).json().resultEnvelope).toBe(runResponse.json().resultEnvelope);
+        });
     });
 
     it('runs a scheduled Cloud SEO Automation on demand and exposes its stored rows', async () => {
@@ -635,7 +1038,12 @@ describe('Growth worker SQLite execution', () => {
         await vi.waitFor(async () => expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
             select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null }), { timeout: 3_000 });
         expect((await store.readSiteRow(siteId, 'site', 'gsc-sync-state:sc-domain:example.com'))?.value)
-            .toMatchObject({ latestFinalDate: nextFinalDate, syncedAt: expect.any(Number) });
+            .toMatchObject({ latestFinalDate: nextFinalDate, windowStart: date(-26), windowEnd: nextFinalDate,
+                syncedAt: expect.any(Number) });
+        await expect(store.listPlacedSiteRows(siteId, 'gscDimension', { take: 10 })).resolves.toEqual(expect.arrayContaining([
+            expect.objectContaining({ value: expect.objectContaining({ dimension: 'query', key: 'happier', windowEnd: nextFinalDate }) }),
+            expect.objectContaining({ value: expect.objectContaining({ dimension: 'page', key: 'https://example.com/', windowEnd: nextFinalDate }) }),
+        ]));
         expect(await store.listSiteRows(siteId, 'gscDay', { take: 10 })).toMatchObject([{
             value: { syncedAt: expect.any(Number) },
         }]);
@@ -690,6 +1098,176 @@ describe('Growth worker SQLite execution', () => {
         expect(fetch.mock.calls.filter(([request]) =>
             String(request).includes('oauth2.googleapis.com/token'))).toHaveLength(tokenRequestsBeforeOauth + 1);
     });
+
+    it.each(['initial sync', 'finalized decline'] as const)('settles a Broker-bound Search Console occurrence for %s without opening its Home credential', async scenario => {
+        const requester = await account('pro');
+        const { store, siteId } = await cloudSite(requester.id);
+        const property = 'sc-domain:example.com';
+        const previousFinalDate = '2025-01-07';
+        const currentFinalDate = '2025-01-08';
+        const day = (offset: number) => new Date(Date.parse(previousFinalDate) + offset * 86_400_000).toISOString().slice(0, 10);
+        if (scenario === 'finalized decline') {
+            expect(await store.writeSiteRows(siteId, 1, [{ kind: 'site', id: `gsc-sync-state:${property}`,
+                value: { property, latestFinalDate: previousFinalDate } }])).toEqual({ ok: true });
+        }
+        const resourceId = `broker:${randomUUID()}`;
+        const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+        await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: requester.id,
+            displayName: 'Matching Home credential', kind: 'token', encryptionMode: 'plain', revision: 1,
+            storedContent: encodeSensitiveContentForAtRestStorage({
+                contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+                content: { t: 'plain', v: { v: 1, name: 'Matching Home credential', kind: 'token',
+                    value: JSON.stringify({ client_email: 'gsc@example.com',
+                        private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }) }),
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_gsc_sync' }] } },
+                contentSchema: SavedSecretResourceStoredContentV1Schema,
+            }),
+        } });
+        const origin = 'https://private-broker.example';
+        const redirectUri = 'https://oauth-broker.example/gsc/callback';
+        const token = randomBytes(32).toString('base64url');
+        const binding = { brokerId: 'private-broker', homeId: 'srv_growth_test', accountId: requester.id,
+            tenantId: requester.id, projectId: siteId, resourceId, resourceRevision: 1 };
+        await worker.stop();
+        worker = execution.startGrowthWorker({ env: { ...env, HAPPIER_SERVER_IDENTITY_ID: binding.homeId } });
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', origin);
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', token);
+        const requests: unknown[] = [];
+        const grants: string[] = [];
+        const queries: string[] = [];
+        const firstPassAt = Date.now();
+        if (scenario === 'initial sync') {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(firstPassAt);
+        }
+        const due = new Date(firstPassAt - 1_000);
+        const schedule = { kind: 'interval' as const, everyMs: 86_400_000, timezone: null, scheduleExpr: null };
+        const target = { siteId, jobKind: 'gsc_sync', gscProperty: property,
+            connectedAccountId: 'private-gsc', secret: { resourceId, revision: 1, issuer: 'private_broker' } };
+        const create = (name: string) => db.automation.create({ data: { accountId: requester.id, name,
+            templateCiphertext: 'opaque-gsc-definition', templateVersion: 1,
+            cloudSiteId: siteId, cloudJobKind: 'gsc_sync', cloudGrowthTarget: target,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'interval', everyMs: schedule.everyMs, nextRunAt: due } },
+        }, include: { triggers: true } });
+        const accepted = await create('Private GSC');
+        const storage = await createBrokerTestDatabase();
+        const signingSeed = randomBytes(32);
+        const { publicKey, secretKey: brokerPrivateKey } = await createXWingDraft11Recipient(randomBytes(32));
+        let latestFinalDate: string | undefined;
+        let closeBroker: (() => Promise<void>) | undefined;
+        try {
+            const broker = await createPrivateDeploymentBroker({
+                databaseUrl: storage.url, brokerId: binding.brokerId, submissionTokens: [{ homeId: binding.homeId, token }],
+                key: { keyId: 'test-gsc-key', publicKey, privateKey: brokerPrivateKey },
+                gscOAuth: { redirectUri, client: { clientId: 'fixture-client', clientSecret: 'fixture-secret' } },
+                async fetchProvider(input, init) {
+                    const url = new URL(String(input));
+                    if (url.href === 'https://oauth2.googleapis.com/token') {
+                        const grant = new URLSearchParams(String(init?.body)).get('grant_type')!;
+                        grants.push(grant);
+                        return Response.json({ access_token: 'fixture-bearer', refresh_token: 'fixture-refresh',
+                            expires_in: 3600, token_type: 'Bearer', scope: GSC_OAUTH_SCOPE });
+                    }
+                    expect(decodeURIComponent(url.pathname)).toContain('/sites/sc-domain:example.com/searchAnalytics/query');
+                    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-bearer');
+                    expect(init?.body).toBeInstanceOf(Uint8Array);
+                    const { dimensions: [dimension], startDate, endDate } = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)) as {
+                        dimensions: [string]; startDate: string; endDate: string;
+                    };
+                    queries.push(dimension);
+                    if (dimension !== 'date') return Response.json({ rows: [] });
+                    const row = (date: string, clicks: number) => ({ keys: [date], clicks, impressions: 100, ctr: clicks / 100, position: 9 });
+                    if (scenario === 'finalized decline' && startDate === day(-55)) {
+                        expect(endDate).toBe(currentFinalDate);
+                        return Response.json({ rows: [row(day(-54), 50), row(day(-27), 10),
+                            row(previousFinalDate, 33), row(currentFinalDate, 2)] });
+                    }
+                    latestFinalDate = scenario === 'finalized decline' ? currentFinalDate : endDate;
+                    return Response.json({ rows: [row(latestFinalDate, 2)] });
+                },
+            });
+            closeBroker = broker.close;
+            const oauth = broker.gscOAuth!;
+            const auth = new URL(await oauth.beginEnrollment({ binding, connectedAccountId: target.connectedAccountId,
+                property: target.gscProperty, proofLifetimeMs: 60_000,
+                accountSigningPublicKey: encodeBrokerBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url') }));
+            const callback = await oauth.callback.inject({ url: new URL(redirectUri).pathname, method: 'GET',
+                query: { state: auth.searchParams.get('state')!, code: 'fixture-code' } });
+            expect(callback.statusCode, callback.body).toBe(200);
+            const approvedTrigger = accepted.triggers[0]!;
+            const issuedAt = Date.now();
+            const intent: PrivateGscOAuthIntent = { ...binding, operation: 'gsc.arm', operationId: randomUUID(), issuedAt,
+                expiresAt: issuedAt + 60_000, startsAt: due.getTime(), schedule, siteId, automationId: accepted.id,
+                triggerId: approvedTrigger.id, triggerRevision: approvedTrigger.revision, property: target.gscProperty,
+                connectedAccountId: target.connectedAccountId };
+            const signature = encodeBrokerBase64(await signAccountMlDsa65(
+                createPrivateGscOAuthSigningInput(intent), signingSeed, randomBytes), 'base64url');
+            const armed = await broker.app.inject({ method: 'POST', url: PRIVATE_BROKER_GSC_EFFECT_PATH,
+                payload: { request: intent, signature }, headers: { authorization: `Bearer ${token}` } });
+            expect(armed.statusCode, armed.body).toBe(200);
+
+            const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => {
+                const url = new URL(String(request));
+                expect(url.origin).toBe(origin);
+                expect(url.pathname).toBe('/v1/private/growth/search-console/run');
+                const body = JSON.parse(String(init?.body));
+                requests.push(body);
+                const result = await broker.app.inject({ method: 'POST', url: url.pathname, payload: JSON.stringify(body),
+                    headers: Object.fromEntries(new Headers(init?.headers)) });
+                return new Response(result.body, { status: result.statusCode });
+            });
+            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+            const read = (automationId: string) => db.automationRun.findFirstOrThrow({ where: { automationId },
+                select: { state: true, errorCode: true } });
+            await vi.waitFor(async () => {
+                expect(await read(accepted.id)).toEqual({ state: 'succeeded', errorCode: null });
+            }, { timeout: 10_000 });
+            const refused = await create('Private GSC refusal');
+            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+            await vi.waitFor(async () => {
+                expect(await read(refused.id)).toEqual({ state: 'failed', errorCode: 'gsc_rearm_required' });
+            }, { timeout: 10_000 });
+            expect(requests).toEqual(expect.arrayContaining([accepted, refused].map(({ id, triggers }) => expect.objectContaining({
+                accountId: requester.id, resourceId, resourceRevision: 1, siteId, automationId: id,
+                triggerId: triggers[0]!.id, triggerRevision: triggers[0]!.revision,
+                property: target.gscProperty, connectedAccountId: target.connectedAccountId,
+                scheduledFor: due.getTime(),
+            }))));
+            if (scenario === 'finalized decline') expect(requests[0]).toMatchObject({ latestFinalDate: previousFinalDate });
+            else expect(requests[0]).not.toHaveProperty('latestFinalDate');
+            expect(fetch).toHaveBeenCalledTimes(2);
+            expect(grants).toEqual(['authorization_code', 'refresh_token']);
+            expect(queries.sort()).toEqual(scenario === 'finalized decline' ? ['date', 'date', 'page', 'query'] : ['date', 'page', 'query']);
+            expect(latestFinalDate).toMatch(/^\d{4}-\d{2}-\d{2}$/u);
+            expect((await store.readSiteRow(siteId, 'site', `gsc-sync-state:${property}`))?.value)
+                .toMatchObject({ latestFinalDate });
+            const artifacts = await db.artifact.findMany({ where: { accountId: requester.id }, select: { kind: true } });
+            const notices = artifacts.filter(row => decodeArtifactKindV1(row.kind).kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1);
+            expect(notices).toHaveLength(scenario === 'finalized decline' ? 1 : 0);
+
+            if (scenario === 'initial sync') {
+                // The worker started after the first tick. Its second claim must still use the signed cadence.
+                const nextTick = due.getTime() + schedule.everyMs;
+                vi.setSystemTime(nextTick + 5_000);
+                expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+                await vi.waitFor(async () => {
+                    const runs = await db.automationRun.findMany({ where: { automationId: accepted.id },
+                        orderBy: { causeScheduledFor: 'asc' }, select: { state: true, errorCode: true, causeScheduledFor: true } });
+                    expect(runs).toEqual([
+                        { state: 'succeeded', errorCode: null, causeScheduledFor: due },
+                        { state: 'succeeded', errorCode: null, causeScheduledFor: new Date(nextTick) },
+                    ]);
+                }, { timeout: 10_000 });
+                expect(requests.filter(item => item && typeof item === 'object' && Reflect.get(item, 'automationId') === accepted.id))
+                    .toMatchObject([{ scheduledFor: due.getTime() }, { scheduledFor: nextTick }]);
+            }
+        } finally {
+            if (scenario === 'initial sync') vi.useRealTimers();
+            signingSeed.fill(0);
+            await closeBroker?.();
+            await storage.close();
+        }
+    }, 60_000);
 
     it.each(['due', 'due_staged', 'due_history_write_failure', 'due_history_recovery', 'manual', 'manual_partial'] as const)('publishes a %s Cloud Social post from one sealed row with zero Machine assignments', async mode => {
         const owner = await account('pro');
@@ -1072,7 +1650,10 @@ describe('Growth worker SQLite execution', () => {
         expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 0 });
     });
 
-    it.each(['e2ee', 'plain'] as const)('publishes admitted %s Artifact media through one Cloud occurrence and revokes its delivery URL', async encryptionMode => {
+    it.each([
+        { encryptionMode: 'e2ee', teamScoped: false }, { encryptionMode: 'plain', teamScoped: false },
+        { encryptionMode: 'e2ee', teamScoped: true },
+    ] as const)('publishes admitted $encryptionMode Artifact media through one Cloud occurrence (Team scope $teamScoped)', async ({ encryptionMode, teamScoped }) => {
         await worker.stop();
         const workerKeys = tweetnacl.box.keyPair();
         const seed = tweetnacl.randomBytes(32);
@@ -1095,7 +1676,16 @@ describe('Growth worker SQLite execution', () => {
         const currentRecipient = rotated && (await inReadSnapshot(tx =>
             readCurrentAccountResourceRecipientsInTx(tx, [owner.id]))).get(owner.id);
         if (rotated && !currentRecipient) throw new Error('Expected the enrolled Artifact owner recipient');
-        const { store, siteId } = await cloudSite(owner.id);
+        const team = teamScoped ? await db.team.create({ data: { name: 'Artifact publishing', paidSeats: 2 } }) : null;
+        const requester = team ? await db.account.create({ data: { encryptionMode: 'e2ee',
+            ...createSignedAccountContentBinding() } }) : owner;
+        if (team) await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner', status: 'active' },
+            { teamId: team.id, accountId: requester.id, role: 'member', status: 'active' },
+        ] });
+        const authorContent = team ? await createRotatedE2eeAccount({ existingAccountId: requester.id }) : rotated;
+        const { siteId } = await cloudSite(requester.id);
+        const automationId = randomUUID();
         const scheduledPostId = randomUUID();
         const artifactId = randomUUID();
         const blobId = randomUUID();
@@ -1118,19 +1708,18 @@ describe('Growth worker SQLite execution', () => {
             blob: { blobId, content: encryptionMode === 'plain'
                 ? { t: 'plain', v: encodeBase64(image) } : { t: 'encrypted', c: encodeBase64(encrypted) } },
         })).toMatchObject({ ok: true });
-        const due = new Date(Date.now() - 1_000);
+        if (team) await db.artifactGrant.create({ data: {
+            principalKind: 'team', teamId: team.id, artifactId, accessLevel: 'view', createdByAccountId: owner.id,
+        } });
+        const due = new Date(Date.now() + 60_000);
         const revision = { headerVersion: 1, bodyVersion: 1 };
         const handoff = await prepareScheduledMediaKeyHandoff({
-            handoff: { request: { requesterAccountId: owner.id, teamId: null, scheduledPostId,
+            handoff: { request: { requesterAccountId: requester.id, teamId: team?.id ?? null, scheduledPostId,
                 scheduledAt: due.getTime(), artifactId, revision, provider: 'instagram' }, prepared: () => {} },
-            accountId: owner.id, recipient, randomBytes: tweetnacl.randomBytes,
+            accountId: requester.id, recipient, randomBytes: tweetnacl.randomBytes,
             artifact: { artifactId, revision, encryptionMode, dataKey: encryptionMode === 'plain' ? null : key,
                 body: { blobId, mime: 'image/jpeg', sizeBytes: image.length, sha256 } },
         });
-        const admitted = await inTx(tx => admitScheduledArtifactBlobInTx(tx, handoff,
-            { maxStoredBytes: 4096, maxPlaintextBytes: 4096 }));
-        expect(admitted).toEqual({ ok: true, ownerAccountId: owner.id, storedSizeBytes: expect.any(Number) });
-        if (!admitted.ok) throw new Error('Artifact admission failed');
         const grant = JSON.stringify({ token: 'test-token', identity: { id: 'ig-1', handle: 'pub',
             displayName: 'Pub', profileUrl: 'https://instagram.com/pub' }, scopes: [] });
         const storedContent = encodeSensitiveContentForAtRestStorage({
@@ -1141,25 +1730,25 @@ describe('Growth worker SQLite execution', () => {
         });
         await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
             displayName: 'Instagram', kind: 'token', encryptionMode: 'plain', revision: 1, storedContent } });
-        const automation = await db.automation.create({ data: {
-            accountId: owner.id, name: 'Artifact Social', templateCiphertext: 'opaque-social-definition',
-            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
-            cloudMediaHandoffs: [{ handoff, ownerAccountId: admitted.ownerAccountId,
-                storedSizeBytes: admitted.storedSizeBytes }],
-            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
-                scheduledAt: due, nextRunAt: due } },
+        if (team) await db.savedSecretTeamGrant.create({ data: {
+            resourceId, teamId: team.id, createdByAccountId: owner.id, allowTeamAutomations: true,
         } });
-        expect(await store.createScheduledSocialPost({ id: scheduledPostId, siteId,
+        const value = { id: scheduledPostId, siteId, ...(team ? { teamId: team.id } : {}),
             account: { service: { pluginId: 'happier.social', localId: 'instagram' }, accountId: 'ig-1' },
             parts: [{ text: 'Image from Home', media: [{ path: 'image.jpg', sha256, size: image.length,
                 mimeType: 'image/jpeg', artifactId, artifactRevision: { headerVersion: 1, bodyVersion: 1 } }] }],
-            scheduledAt: due.getTime(), automationId: automation.id, outcome: null,
+            scheduledAt: due.getTime(), automationId: null, outcome: null,
             cloudCredential: { resourceId, revision: 1 },
-        })).toMatchObject({ ok: true });
-        const api = fastify({ logger: false });
+        };
+        const api = createAuthenticatedTestApp({ authentication: 'real' });
         registerGrowthMediaDeliveryRoute(api, startHostedGrowthMediaDelivery(env).delivery);
+        registerCloudScheduledSocialPostRoutes(api);
+        automationRoutes(api);
+        const signedAccount = async (accountId: string) => ({ authorization: `Bearer ${await createAccountTokenForTests(
+            accountId, { kind: 'account', authority: 'present_user', signIn: 'new' })}` });
         let mediaUrl: URL | undefined;
         let preDeliveryArtifactQueries: string[] = [];
+        let providerPublications = 0;
         observedSql = [];
         const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
             const url = new URL(String(input));
@@ -1176,20 +1765,66 @@ describe('Growth worker SQLite execution', () => {
                 expect(fetched.rawPayload).toEqual(image);
                 return new Response(JSON.stringify({ id: 'ig-container-1' }), { status: 200 });
             }
-            if (url.pathname.endsWith('/media_publish')) return new Response(JSON.stringify({ id: 'ig-post-1' }), { status: 200 });
+            if (url.pathname.endsWith('/media_publish')) {
+                providerPublications += 1;
+                return new Response(JSON.stringify({ id: 'ig-post-1' }), { status: 200 });
+            }
             if (url.pathname.endsWith('/ig-container-1')) return new Response(JSON.stringify({ status_code: 'FINISHED' }), { status: 200 });
             return new Response(JSON.stringify({ permalink: 'https://instagram.com/p/ig-post-1' }), { status: 200 });
         });
         try {
+            const author = await signedAccount(requester.id);
+            const created = await api.inject({ method: 'POST', url: SOCIAL_SCHEDULED_POST_BODY_PATH_V1,
+                headers: author, payload: { value, serverReadableApproved: true } });
+            expect(created.statusCode, created.body).toBe(201);
+            expect(created.json()).toMatchObject({ value: { id: scheduledPostId, outcome: null }, revision: 1 });
+            const workflowDefinitionId = formatWorkflowDefinitionRefV1({ kind: 'plugin', contribution: {
+                pluginId: value.account.service.pluginId, localId: 'publish-scheduled',
+            } });
+            const workflow = { workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' },
+                inputs: { scheduledPostId, account: value.account } };
+            const workflowContent = authorContent ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: Date.now() }),
+                kind: 'automation_template_payload', material: { type: 'contentRoot', contentRoot: authorContent.rotatedRoot },
+                payload: workflow, randomBytes,
+            }) } : { t: 'plain' as const, v: workflow };
+            const armed = await api.inject({ method: 'POST', url: '/v3/automations', headers: author, payload: {
+                automationId, name: 'Artifact Social', enabled: true, assignments: [], workflowDefinitionId,
+                cloudGrowth: { jobKind: 'social_publish', siteId, teamId: team?.id ?? null,
+                    scheduledPostId, mediaHandoffs: [handoff] },
+                triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
+                    schedule: { kind: 'once', scheduledAt: due.getTime() } } }],
+                executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: workflowContent },
+            } });
+            expect(armed.statusCode, armed.body).toBeLessThan(300);
+            const receiptPath = `${SOCIAL_SCHEDULED_POST_BODY_PATH_V1}/${scheduledPostId}`;
+            const linked = await api.inject({ method: 'PUT', url: receiptPath, headers: author,
+                payload: { value: { ...value, automationId }, expectedRevision: 1 } });
+            expect(linked.statusCode, linked.body).toBe(200);
+            expect(linked.json()).toMatchObject({ value: { automationId, outcome: null }, revision: 2 });
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(due.getTime() + 1);
             worker = execution.startGrowthWorker({ env: { ...env, ...workerEnv } });
             expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
-            const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { id: true } });
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId }, select: { id: true } });
             await vi.waitFor(async () => {
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
                     select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null });
             }, { timeout: 3_000 });
-            expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
-            expect(provider).toHaveBeenCalled();
+            const reader = await signedAccount(requester.id);
+            expect(reader.authorization !== author.authorization).toBe(true);
+            const reopened = await api.inject({ method: 'GET', url: receiptPath, headers: reader });
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            const receipt = reopened.json();
+            expect(receipt).toMatchObject({ value: { id: scheduledPostId, ...(team ? { teamId: team.id } : {}),
+                outcome: { status: 'published', posts: [{ id: 'ig-post-1' }] } } });
+            expect(receipt.revision).toBeGreaterThan(linked.json().revision);
+            if (team) {
+                const differentAccount = await api.inject({ method: 'GET', url: receiptPath, headers: await signedAccount(owner.id) });
+                expect(differentAccount.statusCode).toBe(404);
+                expect(differentAccount.json()).toEqual({ error: 'scheduled_post_not_found' });
+            }
+            expect(providerPublications).toBe(1);
             expect(mediaUrl).toBeDefined();
             expect(preDeliveryArtifactQueries).toEqual([]);
             expect((await api.inject({ method: 'GET', url: mediaUrl!.pathname + mediaUrl!.search })).statusCode).toBe(404);
@@ -1312,7 +1947,7 @@ describe('Growth worker SQLite execution', () => {
                 scheduledAt: due, nextRunAt: due } },
         } });
 
-        const viewRead = Promise.withResolvers<void>();
+        const viewRead = createDeferred<void>();
         let viewReads = 0;
         let deliveryReadsWhileViewPending = 0;
         const stopObserving = observeSqliteRequests({ async before({ model, action, args, transactionId }) {

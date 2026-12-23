@@ -5,8 +5,16 @@ import { showAuthHelp } from './auth/help';
 import { wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 
 export async function handleAuthCommand(args: string[], signal?: AbortSignal): Promise<void> {
-  args = await (await import('./auth/stdinSecrets')).expandAuthSecretsFromStdin(args);
   const subcommand = args[0];
+  if (subcommand === 'password') {
+    await (await import('./auth/accountSecurity')).handleAuthPasswordCommand(args.slice(1), signal);
+    return;
+  }
+  if (subcommand === 'email') {
+    await (await import('./auth/nativeEmail')).handleAuthEmailNativeCommand(args.slice(1), signal);
+    return;
+  }
+  args = await (await import('./auth/stdinSecrets')).expandAuthSecretsFromStdin(args);
 
   if (!subcommand || subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
     showAuthHelp();
@@ -21,13 +29,7 @@ export async function handleAuthCommand(args: string[], signal?: AbortSignal): P
       await (await import('./auth/devices')).handleAuthDevices(args.slice(1), signal);
       return;
     case 'security':
-      await (await import('./auth/accountSecurity')).handleAuthSecurityGet(args.slice(1), signal);
-      return;
-    case 'password':
-      await (await import('./auth/accountSecurity')).handleAuthPasswordCommand(args.slice(1), signal);
-      return;
-    case 'email':
-      await (await import('./auth/nativeEmail')).handleAuthEmailNativeCommand(args.slice(1), signal);
+      await (await import('./auth/accountSecurity')).handleAuthSecurityCommand(args.slice(1), signal);
       return;
     case 'recovery-key':
       if (args[1] === 'validate') {
@@ -138,11 +140,15 @@ export async function handleAuthCliCommand(context: CommandContext): Promise<voi
       // enrollment consumes only this credential-free diagnostic projection.
       const { classifyServerEndpointError } = await import('@/api/client/classifyServerEndpointError');
       const availability = classifyServerEndpointError(error);
+      const signInRefusal = (await import('@/api/machine/machineRegistrationErrors')).readMachineSignInRefusal(error);
       const homeUnavailable = phase === 'wait' && ['network', 'timeout', 'server_error', 'dependency_unavailable', 'rate_limited'].includes(availability.kind);
       await writeJsonStdout({ v: 1, ok: false, kind: `auth_${phase}`, error: {
         code: homeUnavailable ? 'AUTH_WAIT_HOME_UNAVAILABLE'
           : readGuestAuthErrorCode(diagnostic.code) ?? (phase === 'wait' ? 'AUTH_WAIT_FAILED' : 'AUTH_REQUEST_FAILED'),
         category,
+        // These texts are the CLI's own next step, never Home or credential data.
+        ...(signInRefusal ? { message: signInRefusal.message }
+          : diagnostic.code === 'HOME_TOO_OLD' ? { message: diagnostic.message } : {}),
         ...(carrierFailure ? { carrierFailure } : {}),
         ...(diagnostic.status !== undefined ? { status: diagnostic.status } : {}),
         ...(diagnostic.serverCode !== undefined ? { serverCode: diagnostic.serverCode } : {}),

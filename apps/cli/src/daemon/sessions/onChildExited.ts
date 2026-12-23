@@ -275,7 +275,9 @@ export function createOnChildExited(params: Readonly<{
       // Native open may still be pending after webhook custody has settled.
       // Retain the producer-validated cause before Home publication or cleanup,
       // so startup settlement does not depend on a later diagnostic HTTP read.
-      if (exit.failureCause) {
+      const nativeOpenPending = tracked.agentRuntimeDaemonServiceAuthorityFilePath
+        && !tracked.agentRuntimeDaemonServiceSessionOpenAttestation;
+      if (exit.failureCause || (nativeOpenPending && (exit.code !== null || exit.signal !== null))) {
         tracked.spawnStartupReadinessFailure ??= buildChildExitBeforeWebhookFailure({ pid, ...exit });
       }
       const startupCustody = tracked.startupCustody;

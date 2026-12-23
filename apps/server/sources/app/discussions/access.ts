@@ -16,7 +16,7 @@ import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionData
 import { backgroundDeliveryAuthentication, resolveQualifiedSessionTeamIdsInTx, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { projectCurrentResourceRecipientEnvelope, projectResourceRecipientEnvelope, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts,
     resolveResourceGrantAudienceFromFacts, readResourceGrantPrincipalAudienceInTx, type ResourceGrantAccess, type ResourceGrantAccessFacts,
-    type ResourceGrantStorageAdapter } from "@/app/teams/resourceGrantAccess";
+    type ResourceGrantStorageAdapter, type ResourceRecipientEnvelopeUse } from "@/app/teams/resourceGrantAccess";
 import type { Tx } from "@/storage/inTx";
 import { inReadSnapshot, TransactionReplayRequiredError } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime as sql } from '@/storage/prisma';
@@ -173,33 +173,40 @@ export interface DiscussionContext {
     taskKey?: DiscussionTaskKeyContextV1;
     /** Complete explicit entitlement audience when the response also projects Account actors. */
     audienceAccountIds?: readonly string[];
+    /** Complete explicit grants in the read snapshot, with direct grants ordered by Account ID. */
     explicitGrantFacts?: ResourceGrantAccessFacts;
     /** Selected Discussion row when the caller requests it alongside access resolution. */
     discussionRow?: DiscussionRow;
 }
 
-function discussionAccessFactsSelect(actorAccountId?: string) {
-    const relations = resourceGrantRelationsSelect(actorAccountId);
+function discussionAccessFactsSelect(input: Readonly<{ actorAccountId?: string; includeActorAudience?: boolean }> = {}) {
+    const relations = resourceGrantRelationsSelect(input.includeActorAudience ? undefined : input.actorAccountId);
     const memberships = relations.grants.select.team.select.memberships;
     const membershipSelect = { ...memberships.select, id: true } as const;
     return {
         id: true, ownerAccountId: true, encryptionMode: true, anchorV1: true,
         ownerAccount: { select: { ...RECIPIENT_READINESS_SELECT, status: true } },
-        grants: { ...relations.grants, select: { ...relations.grants.select,
-            team: { select: { ...relations.grants.select.team.select, id: true, authenticationPolicy: true,
-                memberships: { ...memberships, select: membershipSelect },
-            } },
-            teamGroup: { select: { ...relations.grants.select.teamGroup.select, id: true, team: { select: {
-                ...relations.grants.select.teamGroup.select.team.select, id: true, authenticationPolicy: true,
-            } }, memberships: { ...relations.grants.select.teamGroup.select.memberships,
-                select: { teamGroupId: true, teamMembershipId: true, teamMembership: { select: membershipSelect } } },
-            } },
-        } },
+        grants: {
+            ...relations.grants,
+            // Explicit summary rosters use the database's Account ID ordering.
+            ...(input.includeActorAudience ? { orderBy: { accountId: 'asc' } as const } : {}),
+            select: {
+                ...relations.grants.select,
+                team: { select: { ...relations.grants.select.team.select, id: true, authenticationPolicy: true,
+                    memberships: { ...memberships, select: membershipSelect },
+                } },
+                teamGroup: { select: { ...relations.grants.select.teamGroup.select, id: true, team: { select: {
+                    ...relations.grants.select.teamGroup.select.team.select, id: true, authenticationPolicy: true,
+                } }, memberships: { ...relations.grants.select.teamGroup.select.memberships,
+                    select: { teamGroupId: true, teamMembershipId: true, teamMembership: { select: membershipSelect } } },
+                } },
+            },
+        },
     } as const;
 }
 
 async function readDiscussionAccessFactsBatchInTx(tx: Tx, discussionIds: readonly string[], actorAccountId?: string) {
-    return tx.discussion.findMany({ where: { id: { in: [...discussionIds] } }, select: discussionAccessFactsSelect(actorAccountId) })
+    return tx.discussion.findMany({ where: { id: { in: [...discussionIds] } }, select: discussionAccessFactsSelect({ actorAccountId }) })
         .then(rows => rows.map(row => ({ ...row, ...projectResourceGrantRows(row.grants) })));
 }
 type DiscussionAccessFacts = Awaited<ReturnType<typeof readDiscussionAccessFactsBatchInTx>>[number];
@@ -318,6 +325,7 @@ export async function resolveDiscussionContextInTx(tx: Tx, params: Readonly<{
     includeDiscussionRow?: boolean;
     refusals?: Map<string, DiscussionFailureCode>;
     taskAdmissions?: ReadonlyMap<string, TaskAnchorAdmission>;
+    recipientEnvelopeUse?: ResourceRecipientEnvelopeUse;
 }>): Promise<DiscussionContext | null> {
     const contexts = await resolveDiscussionContextsInTx(tx, { ...params, discussionIds: [params.discussionId] });
     return contexts.get(params.discussionId) ?? null;
@@ -334,6 +342,7 @@ type DiscussionContextSelection = DiscussionViewer & Readonly<{
     qualifiedTeamIds?: ReadonlySet<string>;
     refusals?: Map<string, DiscussionFailureCode>;
     taskAdmissions?: ReadonlyMap<string, TaskAnchorAdmission>;
+    recipientEnvelopeUse?: ResourceRecipientEnvelopeUse;
 }>;
 
 export async function resolveDiscussionContextsInTx(tx: Tx, params: DiscussionContextSelection): Promise<ReadonlyMap<string, DiscussionContext>> {
@@ -351,7 +360,8 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
         where: { id: { in: [...params.discussionIds] }, ...(attentionRows ? { archivedAt: null } : {}) },
         select: {
             ...(attentionRows || params.includeDiscussionRow ? DISCUSSION_SELECT : {}),
-            ...discussionAccessFactsSelect(params.includeActorAudience ? undefined : params.accountId), dataEncryptionKey: true,
+            ...discussionAccessFactsSelect({ actorAccountId: params.accountId, includeActorAudience: params.includeActorAudience }),
+            dataEncryptionKey: true,
             keyEnvelopes: readiness.status === 'available' || account.encryptionMode === 'e2ee'
                 ? { where: { recipientAccountId: params.accountId }, select: {
                     encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
@@ -400,7 +410,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
     const unresolvedTaskRefs = [...taskRefs].filter(([id]) => !params.taskAdmissions?.has(id)).map(([, ref]) => ref);
     const taskAdmissions = unresolvedTaskRefs.length ? await resolveTaskAnchorsInTx(tx, {
         refs: unresolvedTaskRefs, actorAccountId: params.accountId, authentication: params.authentication,
-        includeAudience: params.includeActorAudience, includeKey: true,
+        includeAudience: params.includeActorAudience, includeKey: true, recipientEnvelopeUse: params.recipientEnvelopeUse,
     }) : undefined;
     // Resolve a signed Account binding only when a granted encrypted Discussion has an OTHER envelope.
     let otherRecipient: Awaited<ReturnType<typeof readOtherRecipient>> | undefined;
@@ -452,7 +462,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             : readiness.status === 'available' ? readiness.binding.contentPublicKeyFingerprint : undefined;
         const envelope = isOwner ? ownerFingerprint && { encryptedDataKey: row.dataEncryptionKey,
             recipientContentPublicKeyFingerprint: ownerFingerprint } : row.keyEnvelopes?.[0];
-        const key = envelope ? projectResourceRecipientEnvelope(account, envelope, readiness, otherRecipient ?? undefined) : null;
+        const key = envelope ? projectResourceRecipientEnvelope(account, envelope, readiness, otherRecipient ?? undefined, params.recipientEnvelopeUse) : null;
         contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "e2ee", access: admittedAccess,
             keyReadiness: key !== null, dataEncryptionKey: key ? privacyKit.encodeBase64(key) : null, ...actorAudience,
             ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });

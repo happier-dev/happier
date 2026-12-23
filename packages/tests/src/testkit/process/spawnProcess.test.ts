@@ -36,15 +36,99 @@ async function waitForMarker(path: string, timeoutMs = 10_000): Promise<{ childP
 }
 
 describe('spawnLoggedProcess', () => {
-  it('bounds steady-state process-table scans while retaining descendant cleanup', async () => {
+  it('never invokes synchronous ps while bounding steady-state descendant observation', async () => {
     if (process.platform === 'win32') return;
 
     const rootDir = await mkdtemp(join(tmpdir(), 'happier-spawn-observation-'));
-    // The OS process-list boundary is empty; the polling and cleanup lifecycle stay real.
-    const snapshot = vi.mocked(childProcess.spawnSync).mockReturnValue({
-      pid: 0, output: [null, '', null], stdout: '', stderr: '', status: 0, signal: null,
-    });
+    const spawnSyncSpy = vi.mocked(childProcess.spawnSync);
+    spawnSyncSpy.mockClear();
+    const collectDescendants = vi.fn(async () => [] as number[]);
     vi.useFakeTimers();
+    const proc = spawnLoggedProcess({
+      command: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1000)'],
+      cwd: rootDir,
+      stdoutPath: join(rootDir, 'stdout.log'),
+      stderrPath: join(rootDir, 'stderr.log'),
+      collectDescendants,
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(collectDescendants.mock.calls.length).toBeGreaterThan(0);
+      collectDescendants.mockClear();
+      await vi.advanceTimersByTimeAsync(1_000);
+      // The established steady observation budget is four observations/second.
+      expect(collectDescendants.mock.calls.length).toBeGreaterThan(0);
+      expect(collectDescendants.mock.calls.length).toBeLessThanOrEqual(4);
+      expect(spawnSyncSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      await proc.stop();
+      await rm(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it('never overlaps async descendant scans and backs off after slow scans', async () => {
+    if (process.platform === 'win32') return;
+
+    const rootDir = await mkdtemp(join(tmpdir(), 'happier-spawn-slow-scan-'));
+    let activeScans = 0;
+    let maxActiveScans = 0;
+    const scanStartTimes: number[] = [];
+    const pendingResolvers: Array<() => void> = [];
+    const collectDescendants = vi.fn(async () => {
+      activeScans += 1;
+      maxActiveScans = Math.max(maxActiveScans, activeScans);
+      scanStartTimes.push(Date.now());
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 300);
+        pendingResolvers.push(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      activeScans -= 1;
+      return [] as number[];
+    });
+
+    vi.useFakeTimers();
+    const proc = spawnLoggedProcess({
+      command: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1000)'],
+      cwd: rootDir,
+      stdoutPath: join(rootDir, 'stdout.log'),
+      stderrPath: join(rootDir, 'stderr.log'),
+      collectDescendants,
+    });
+
+    try {
+      // First scan runs for 300ms; no overlapping scan may start while it is in flight.
+      await vi.advanceTimersByTimeAsync(300);
+      expect(maxActiveScans).toBe(1);
+      expect(scanStartTimes).toHaveLength(1);
+
+      // Slow-scan backoff waits 4x scan duration (1200ms) after completion instead of 25ms/250ms.
+      await vi.advanceTimersByTimeAsync(1_199);
+      expect(scanStartTimes).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(scanStartTimes).toHaveLength(2);
+      expect(scanStartTimes[1]! - scanStartTimes[0]!).toBeGreaterThanOrEqual(1_500);
+      expect(maxActiveScans).toBe(1);
+    } finally {
+      while (pendingResolvers.length > 0) pendingResolvers.pop()?.();
+      vi.useRealTimers();
+      await proc.stop();
+      await rm(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses Linux procfs without invoking ps during default spawnLoggedProcess polling', async () => {
+    if (process.platform !== 'linux') return;
+
+    const rootDir = await mkdtemp(join(tmpdir(), 'happier-spawn-linux-no-ps-'));
+    const spawnSyncSpy = vi.mocked(childProcess.spawnSync);
+    spawnSyncSpy.mockClear();
     const proc = spawnLoggedProcess({
       command: process.execPath,
       args: ['-e', 'setInterval(() => {}, 1000)'],
@@ -54,17 +138,11 @@ describe('spawnLoggedProcess', () => {
     });
 
     try {
-      vi.advanceTimersByTime(1_000);
-      expect(snapshot.mock.calls.length).toBeGreaterThan(0);
-      snapshot.mockClear();
-      vi.advanceTimersByTime(1_000);
-      // The established steady observation budget is four snapshots/second.
-      expect(snapshot.mock.calls.length).toBeGreaterThan(0);
-      expect(snapshot.mock.calls.length).toBeLessThanOrEqual(4);
-    } finally {
-      vi.useRealTimers();
-      snapshot.mockRestore();
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      expect(spawnSyncSpy).not.toHaveBeenCalled();
       await proc.stop();
+      expect(spawnSyncSpy).not.toHaveBeenCalled();
+    } finally {
       await rm(rootDir, { recursive: true, force: true });
     }
   });

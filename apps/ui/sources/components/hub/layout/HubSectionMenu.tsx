@@ -54,6 +54,8 @@ export function HubSectionMenu(props: Readonly<{
     /** About this widget, for a copy of one of the Account's own widgets (lab dagent G2). */
     onAbout?: () => void;
     onAddTo?: () => void;
+    /** What the card's charts lend: their exact values (`useWidgetFrameValuesEntries`). */
+    valuesActions?: readonly ItemAction[];
     /**
      * Inside a group (lab widget-groups C): no frame entry, movement steps within the group, and
      * Remove takes the widget off Home rather than hiding a section.
@@ -126,8 +128,9 @@ export function HubSectionMenu(props: Readonly<{
                     ],
                     definition: buildWidgetDefinitionActions({ onAbout: props.onAbout, onAddTo: props.onAddTo }),
                     surface: [
+                        ...(props.valuesActions ?? []),
                         ...(props.onOpen ? [{ id: 'open', title: t('common.open'), icon: 'arrow-square-out' as const, onPress: props.onOpen }] : []),
-                        { id: 'customize', title: t('settingsOverview.homeCustomize'), icon: 'sliders-horizontal' as const, onPress: props.onCustomize },
+                        { id: 'customize', title: t('homeIndex.customizeTitle'), icon: 'sliders-horizontal' as const, onPress: props.onCustomize },
                     ],
                     remove: section.hideable ? [{
                         id: 'hide',

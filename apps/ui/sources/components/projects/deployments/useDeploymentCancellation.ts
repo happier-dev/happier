@@ -15,13 +15,20 @@ export function useDeploymentCancellation(input: Readonly<{
 }>) {
     const press = useDeploymentPress(input.review, input.onOpenReceipt);
     const canCancel = input.cancel !== null && input.receipt?.cancellable === true;
-    const cancelRequested = press.outcome?.kind === 'receipt' || press.outcome?.kind === 'started';
+    // A press answers for the deploy it was made on: a newer one shown in the same place can be canceled again.
+    const deploymentId = input.receipt?.deployment.id;
+    const pressedHere = deploymentId !== undefined && press.isLastPress(deploymentId);
+    // The receipt records an accepted Cancel, so it stays requested here after a reload or a press on another surface.
+    const cancelRequested = (pressedHere && (press.outcome?.kind === 'receipt' || press.outcome?.kind === 'started'))
+        || input.receipt?.deployment.cancelRequestedAtMs !== undefined;
+    const cancelRefusal = pressedHere && press.outcome?.kind === 'refused' ? press.outcome : null;
     const requestCancel = () => {
         const { cancel, receipt } = input;
         if (!cancel || !receipt || !canCancel) return;
         input.onRequest?.();
         void press.press(() => cancel({ environmentId: receipt.deployment.environmentId,
-            deploymentId: receipt.deployment.id, expectedReceiptRevision: receipt.deployment.revision }), { openReceipt: false });
+            deploymentId: receipt.deployment.id, expectedReceiptRevision: receipt.deployment.revision }),
+            { openReceipt: false, controlKey: receipt.deployment.id });
     };
     const pressCancel = () => {
         const consequence = input.receipt?.content ? input.receipt.cancellationConsequence : undefined;
@@ -33,5 +40,5 @@ export function useDeploymentCancellation(input: Readonly<{
                 { text: t('projects.deployments.receipt.cancelAnyway'), style: 'destructive', onPress: requestCancel },
             ]);
     };
-    return { press, canCancel, cancelRequested, pressCancel };
+    return { press, canCancel, cancelRequested, cancelRefusal, pressCancel };
 }

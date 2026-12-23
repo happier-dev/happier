@@ -1,7 +1,14 @@
 import type { LocalDaemonStatusData } from '@/components/settings/machines/localControl/useLocalDaemonControl';
 import { isDaemonOnActiveRelay } from '@/sync/domains/server/relayDrift/relayDriftModel';
+import { getServerProfilesGeneration } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import {
+    readSessionListRowForServerId,
+    readSessionListRowsForServerId,
+} from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { areSessionMachineTargetInputsEqual } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { storage } from '@/sync/domains/state/storage';
-import type { Session } from '@/sync/domains/state/storageTypes';
+import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { readDisplayMachineIdForSession } from '@/sync/ops/sessionMachineTarget';
 import { isSessionActive } from '@/utils/sessions/sessionUtils';
 
@@ -24,21 +31,74 @@ export type AppHomeView = Readonly<{
 
 type SessionMachineCountEntry = Readonly<{
     session: Session;
+    serverId: Session['serverId'];
     active: boolean;
     metadata: Session['metadata'];
     ownerMetadataView: Session['ownerMetadataView'];
     metadataLayoutVersion: Session['metadataLayoutVersion'];
+    rowMetadata: unknown;
     matched: boolean;
 }>;
+
+type SessionListRowsByServerId = ReturnType<typeof storage.getState>['sessionListRowsByServerId'];
 
 let countCache: {
     sessions: Readonly<Record<string, Session>>;
     machineId: string;
-    machines: unknown;
-    sessionListRowsByServerId: unknown;
+    activeServerId: string;
+    profilesGeneration: number;
+    machines: Readonly<Record<string, Machine>>;
+    sessionListRowsByServerId: SessionListRowsByServerId;
+    activeHomeRows: ReturnType<typeof readSessionListRowsForServerId>;
+    allSessionsOnActiveHome: boolean;
+    deltaRevision: number | null;
     entries: Map<string, SessionMachineCountEntry>;
     count: number;
 } | null = null;
+
+function isSessionOnActiveHome(session: Session, activeServerId: string): boolean {
+    const serverId = typeof session.serverId === 'string' ? session.serverId.trim() : '';
+    return !serverId || serverId === activeServerId;
+}
+
+function readSessionListRowMetadata(
+    sessionListRowsByServerId: SessionListRowsByServerId,
+    session: Session,
+    activeServerId: string,
+): unknown {
+    const serverId = (typeof session.serverId === 'string' && session.serverId.trim()) || activeServerId;
+    return serverId ? readSessionListRowForServerId(sessionListRowsByServerId, serverId, session.id)?.metadata : undefined;
+}
+
+function buildCountEntry(
+    session: Session,
+    machineId: string,
+    rowMetadata: unknown,
+    previous: SessionMachineCountEntry | undefined,
+): SessionMachineCountEntry {
+    const active = isSessionActive(session);
+    const matched = (
+        previous
+        && previous.serverId === session.serverId
+        && previous.active === active
+        && previous.metadata === session.metadata
+        && previous.ownerMetadataView === session.ownerMetadataView
+        && previous.metadataLayoutVersion === session.metadataLayoutVersion
+        && previous.rowMetadata === rowMetadata
+    )
+        ? previous.matched
+        : active && readDisplayMachineIdForSession({ sessionId: session.id, metadata: session.metadata ?? null }) === machineId;
+    return {
+        session,
+        serverId: session.serverId,
+        active,
+        metadata: session.metadata,
+        ownerMetadataView: session.ownerMetadataView,
+        metadataLayoutVersion: session.metadataLayoutVersion,
+        rowMetadata,
+        matched,
+    };
+}
 
 /** Agent sessions running on the machine with this id, from the canonical liveness and machine owners. */
 export function countActiveSessionsOnMachine(sessions: Readonly<Record<string, Session>> | null, machineId: string | null): number {
@@ -46,67 +106,166 @@ export function countActiveSessionsOnMachine(sessions: Readonly<Record<string, S
     const state = storage.getState();
     const machines = state.machines;
     const sessionListRowsByServerId = state.sessionListRowsByServerId;
-    // Sessions change far less often than the store notifies; reuse the count until they or machine attribution inputs do.
-    if (
-        countCache
-        && countCache.sessions === sessions
+    const activeServerId = getActiveServerSnapshot().serverId;
+    const profilesGeneration = getServerProfilesGeneration();
+    const activeHomeRows = activeServerId
+        ? readSessionListRowsForServerId(sessionListRowsByServerId, activeServerId)
+        : null;
+    const matchesStoreSessions = state.sessions === sessions;
+    const delta = matchesStoreSessions ? state.sessionListRenderableDelta : undefined;
+    const sameScopeAndMachines = countCache !== null
         && countCache.machineId === machineId
-        && countCache.machines === machines
-        && countCache.sessionListRowsByServerId === sessionListRowsByServerId
-    ) {
-        return countCache.count;
-    }
-    const previousEntries = (
-        countCache
-        && countCache.machineId === machineId
-        && countCache.machines === machines
-        && countCache.sessionListRowsByServerId === sessionListRowsByServerId
-    ) ? countCache.entries : null;
+        && countCache.activeServerId === activeServerId
+        && countCache.profilesGeneration === profilesGeneration
+        && (countCache.machines === machines || areSessionMachineTargetInputsEqual(countCache.machines, machines));
+    const rowsUnchanged = sameScopeAndMachines && (
+        countCache!.sessionListRowsByServerId === sessionListRowsByServerId
+        || (countCache!.allSessionsOnActiveHome && countCache!.activeHomeRows === activeHomeRows)
+    );
 
+    // Exact hit (including machine heartbeats and foreign-Home list-row updates that keep attribution equal).
+    if (rowsUnchanged && countCache!.sessions === sessions) {
+        countCache!.machines = machines;
+        countCache!.sessionListRowsByServerId = sessionListRowsByServerId;
+        countCache!.activeHomeRows = activeHomeRows;
+        if (delta) countCache!.deltaRevision = delta.revision;
+        return countCache!.count;
+    }
+
+    // Consecutive store delta fast path: reconcile only the sessions touched by this revision in place.
+    if (
+        sameScopeAndMachines
+        && delta
+        && countCache!.deltaRevision !== null
+        && delta.revision === countCache!.deltaRevision + 1
+    ) {
+        const entries = countCache!.entries;
+        let allSessionsOnActiveHome = countCache!.allSessionsOnActiveHome;
+        let count = countCache!.count;
+        const reconcileKey = (key: string) => {
+            const session = Object.prototype.hasOwnProperty.call(sessions, key) ? sessions[key] : undefined;
+            const previous = entries.get(key);
+            if (!session) {
+                if (previous) {
+                    entries.delete(key);
+                    if (previous.matched) count -= 1;
+                }
+                return;
+            }
+            if (allSessionsOnActiveHome && !isSessionOnActiveHome(session, activeServerId)) {
+                allSessionsOnActiveHome = false;
+            }
+            const rowMetadata = rowsUnchanged
+                ? (previous ? previous.rowMetadata : readSessionListRowMetadata(sessionListRowsByServerId, session, activeServerId))
+                : readSessionListRowMetadata(sessionListRowsByServerId, session, activeServerId);
+            if (previous && previous.session === session && previous.rowMetadata === rowMetadata) {
+                return;
+            }
+            const nextEntry = buildCountEntry(session, machineId, rowMetadata, previous);
+            entries.set(key, nextEntry);
+            if ((previous?.matched ?? false) !== nextEntry.matched) {
+                count += nextEntry.matched ? 1 : -1;
+            }
+        };
+        for (const id of delta.changedSessionIds) reconcileKey(id);
+        if (delta.hydratedSessionIds) {
+            for (const id of delta.hydratedSessionIds) reconcileKey(id);
+        }
+        for (const id of delta.removedSessionIds) reconcileKey(id);
+        countCache = {
+            sessions,
+            machineId,
+            activeServerId,
+            profilesGeneration,
+            machines,
+            sessionListRowsByServerId,
+            activeHomeRows,
+            allSessionsOnActiveHome,
+            deltaRevision: delta.revision,
+            entries,
+            count,
+        };
+        return count;
+    }
+
+    // Non-delta in-place reconciliation when active-Home list rows and machine targets are unchanged.
+    if (rowsUnchanged) {
+        const entries = countCache!.entries;
+        let allSessionsOnActiveHome = countCache!.allSessionsOnActiveHome;
+        let count = countCache!.count;
+        let seen = 0;
+        for (const key in sessions) {
+            if (!Object.prototype.hasOwnProperty.call(sessions, key)) continue;
+            const session = sessions[key];
+            if (!session) continue;
+            seen += 1;
+            const previous = entries.get(key);
+            if (previous && previous.session === session) continue;
+            if (allSessionsOnActiveHome && !isSessionOnActiveHome(session, activeServerId)) {
+                allSessionsOnActiveHome = false;
+            }
+            const rowMetadata = previous
+                ? previous.rowMetadata
+                : readSessionListRowMetadata(sessionListRowsByServerId, session, activeServerId);
+            const nextEntry = buildCountEntry(session, machineId, rowMetadata, previous);
+            entries.set(key, nextEntry);
+            if ((previous?.matched ?? false) !== nextEntry.matched) {
+                count += nextEntry.matched ? 1 : -1;
+            }
+        }
+        if (entries.size > seen) {
+            for (const [key, entry] of entries) {
+                if (!Object.prototype.hasOwnProperty.call(sessions, key) || !sessions[key]) {
+                    entries.delete(key);
+                    if (entry.matched) count -= 1;
+                }
+            }
+        }
+        countCache = {
+            sessions,
+            machineId,
+            activeServerId,
+            profilesGeneration,
+            machines,
+            sessionListRowsByServerId,
+            activeHomeRows,
+            allSessionsOnActiveHome,
+            deltaRevision: delta ? delta.revision : null,
+            entries,
+            count,
+        };
+        return count;
+    }
+
+    // Cold build (Home/machine/profile changed, structural machine target changed, or non-delta active-Home row replacement).
     const nextEntries = new Map<string, SessionMachineCountEntry>();
+    let allSessionsOnActiveHome = activeServerId.length > 0;
     let count = 0;
     for (const key in sessions) {
         if (!Object.prototype.hasOwnProperty.call(sessions, key)) continue;
         const session = sessions[key];
         if (!session) continue;
-        const previous = previousEntries?.get(key);
-        if (previous && previous.session === session) {
-            nextEntries.set(key, previous);
-            if (previous.matched) count += 1;
-            continue;
+        if (allSessionsOnActiveHome && !isSessionOnActiveHome(session, activeServerId)) {
+            allSessionsOnActiveHome = false;
         }
-        const active = isSessionActive(session);
-        if (
-            previous
-            && previous.active === active
-            && previous.metadata === session.metadata
-            && previous.ownerMetadataView === session.ownerMetadataView
-            && previous.metadataLayoutVersion === session.metadataLayoutVersion
-        ) {
-            nextEntries.set(key, {
-                session,
-                active,
-                metadata: session.metadata,
-                ownerMetadataView: session.ownerMetadataView,
-                metadataLayoutVersion: session.metadataLayoutVersion,
-                matched: previous.matched,
-            });
-            if (previous.matched) count += 1;
-            continue;
-        }
-        const matched = active
-            && readDisplayMachineIdForSession({ sessionId: session.id, metadata: session.metadata ?? null }) === machineId;
-        nextEntries.set(key, {
-            session,
-            active,
-            metadata: session.metadata,
-            ownerMetadataView: session.ownerMetadataView,
-            metadataLayoutVersion: session.metadataLayoutVersion,
-            matched,
-        });
-        if (matched) count += 1;
+        const rowMetadata = readSessionListRowMetadata(sessionListRowsByServerId, session, activeServerId);
+        const entry = buildCountEntry(session, machineId, rowMetadata, undefined);
+        nextEntries.set(key, entry);
+        if (entry.matched) count += 1;
     }
-    countCache = { sessions, machineId, machines, sessionListRowsByServerId, entries: nextEntries, count };
+    countCache = {
+        sessions,
+        machineId,
+        activeServerId,
+        profilesGeneration,
+        machines,
+        sessionListRowsByServerId,
+        activeHomeRows,
+        allSessionsOnActiveHome,
+        deltaRevision: delta ? delta.revision : null,
+        entries: nextEntries,
+        count,
+    };
     return count;
 }
 

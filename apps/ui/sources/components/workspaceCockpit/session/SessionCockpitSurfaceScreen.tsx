@@ -29,12 +29,14 @@ import { usePanePresentation } from '@/components/appShell/panes/panePresentatio
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import {
-    createPluginSurfaceDestinationOpenSurfaceHandler,
+    PluginSurfaceDestinationNavigationBindingProvider,
     PluginSurfacePaneLaunchScope,
     stagePluginSurfacePaneLaunch,
     usePluginSurfacePaneLaunch,
     usePluginSurfacePaneLaunchScope,
     usePluginSurfaceDestinationNavigationBinding,
+    usePluginSurfaceDestinationNavigationBindingForScope,
+    useRegisterPluginSurfaceDestinationNavigationOwner,
 } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import type { PluginSurfaceScopedLaunchFacts } from '@/components/plugins/surfaces/pluginSurfaceLaunchAuthority';
 import { PluginReactNativeUnavailable } from '@/components/plugins/reactNative/PluginReactNativeUnavailable';
@@ -390,25 +392,30 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         },
         openTab: pane.openDetailsTab,
     });
-    const openSurface = React.useMemo(() => createPluginSurfaceDestinationOpenSurfaceHandler({
-        placements: pluginProjection.pluginUiProjection
-            ? selectPluginDestinationSurfacePlacements(pluginProjection.pluginUiProjection)
-            : [],
+    // The phone cockpit is this Session's target scope, as AppPaneScopeHost is on a wide layout. Its one binding is
+    // also installed in context below, so a Board or transcript widget opens Session destinations through it
+    // instead of reaching the App binding, which can't resolve them.
+    const destinationPlacements = React.useMemo(() => pluginProjection.pluginUiProjection
+        ? selectPluginDestinationSurfacePlacements(pluginProjection.pluginUiProjection)
+        : [], [pluginProjection.pluginUiProjection]);
+    const sessionNavigation = usePluginSurfaceDestinationNavigationBindingForScope({
+        projection: pluginProjection.pluginUiProjection,
+        placements: destinationPlacements,
         targetKind: 'session',
         accountLifetime,
         scopedLaunchFacts,
         runtimeAdmission,
-        handlers: { rightSidebarTab: openPluginMobileTab, detailsTab: detailsOwners?.detailsTab },
         enclosingOpenSurface: enclosingNavigation?.openSurface,
-    }), [
-        accountLifetime,
-        detailsOwners,
-        enclosingNavigation,
-        openPluginMobileTab,
-        pluginProjection.pluginUiProjection,
-        runtimeAdmission,
-        scopedLaunchFacts,
-    ]);
+    });
+    const rightSidebarTabOwner = React.useMemo(() => ({
+        container: 'rightSidebarTab' as const, handler: openPluginMobileTab,
+    }), [openPluginMobileTab]);
+    const detailsTabOwner = React.useMemo(() => detailsOwners
+        ? { container: 'detailsTab' as const, handler: detailsOwners.detailsTab }
+        : null, [detailsOwners]);
+    useRegisterPluginSurfaceDestinationNavigationOwner(rightSidebarTabOwner, sessionNavigation);
+    useRegisterPluginSurfaceDestinationNavigationOwner(detailsTabOwner, sessionNavigation);
+    const openSurface = sessionNavigation.openSurface;
     const pluginBinding = React.useMemo<BoundPluginSurfaceBinding>(() => ({ openSurface }), [openSurface]);
 
     const switchSurface = React.useCallback((surface: SessionMobileSurface): 'ownTab' | void => {
@@ -729,24 +736,26 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         catalog={mobileCatalog} activeSurface={props.surface} openDetailsTabCount={openDetailsTabCount}
         onSurfacePress={selectPage} /> : undefined, [cockpit, mobileCatalog, openDetailsTabCount, props.sessionId, props.surface, selectPage, servicesServerId]);
     const renderSessionChrome = React.useCallback((contentOverride?: React.ReactNode) => (
-        <SessionView
-            id={props.sessionId}
-            routeServerId={props.routeServerId ?? undefined}
-            routeHydrationState={props.routeHydrationState}
-            jumpToSeq={props.jumpToSeq}
-            jumpToMessageId={props.jumpToMessageId}
-            initialAttachmentDrafts={props.initialAttachmentDrafts}
-            surfaceSceneActive={cockpit ? sceneFocused || askSheetOpen : true}
-            routeAnchorOverride={cockpit ? Platform.OS === 'web' ? undefined : true : 'surface'}
-            contentOverride={contentOverride}
-            headerAccessory={pageStrip}
-            safeAreaTopMode={safeAreaTopMode}
-            headerSafeAreaTopMode={headerSafeAreaTopMode}
-            chatBottomSpacing={cockpit ? 'none' : undefined}
-            openWorkStateRequestKey={openWorkStateRequestKey}
-            sessionPluginRuntime={boardPluginRuntime}
-            renderComposer={renderPhoneAskComposer}
-        />
+        <PluginSurfaceDestinationNavigationBindingProvider binding={sessionNavigation}>
+            <SessionView
+                id={props.sessionId}
+                routeServerId={props.routeServerId ?? undefined}
+                routeHydrationState={props.routeHydrationState}
+                jumpToSeq={props.jumpToSeq}
+                jumpToMessageId={props.jumpToMessageId}
+                initialAttachmentDrafts={props.initialAttachmentDrafts}
+                surfaceSceneActive={cockpit ? sceneFocused || askSheetOpen : true}
+                routeAnchorOverride={cockpit ? Platform.OS === 'web' ? undefined : true : 'surface'}
+                contentOverride={contentOverride}
+                headerAccessory={pageStrip}
+                safeAreaTopMode={safeAreaTopMode}
+                headerSafeAreaTopMode={headerSafeAreaTopMode}
+                chatBottomSpacing={cockpit ? 'none' : undefined}
+                openWorkStateRequestKey={openWorkStateRequestKey}
+                sessionPluginRuntime={boardPluginRuntime}
+                renderComposer={renderPhoneAskComposer}
+            />
+        </PluginSurfaceDestinationNavigationBindingProvider>
     ), [
         askSheetOpen,
         pageStrip,
@@ -763,6 +772,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         safeAreaTopMode,
         openWorkStateRequestKey,
         boardPluginRuntime,
+        sessionNavigation,
     ]);
 
     if (props.surface === 'chat') {
@@ -1024,6 +1034,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
 
     return renderSessionChrome(
         <View testID="session-details-screen" style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+            {presentedSurfaceTarget}
             {/* The working capsule floats over the File page, so it reads which bottom bar the page keeps. */}
             <PageBottomBarSeatProvider>
             {/* The File scene is this Session's Details: a page opened from it is a Details opener, which a

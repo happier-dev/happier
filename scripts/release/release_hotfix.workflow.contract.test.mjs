@@ -1,3 +1,4 @@
+import { evaluate } from './releaseConditionsTestkit.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -90,7 +91,7 @@ test('native runtime policy consumes the canonical mobile selection and the affe
   for (const paths of [['apps/ui/package.json'], ['apps/ui/app.config.js'], ['apps/ui/src/screens/Fix.tsx'], ['scripts/pipeline/expo/project-fingerprint.mjs']]) {
     assert.equal(selected(paths), true);
     const needs = {ci_plan: {outputs: {run_mobile_native: String(selected(paths))}}};
-    assert.equal(Function('inputs', 'needs', 'github', `return (${condition});`)({select_jobs_explicitly: false}, needs, {event_name: 'push'}), true);
+    assert.equal(evaluate(condition, {select_jobs_explicitly: false}, needs, {event_name: 'push'}), true);
   }
   assert.equal(selected(['apps/server/sources/server.ts']), false);
   assert.equal(jobs.ci_plan.outputs.base_sha, '${{ steps.baseline.outputs.base_sha }}');

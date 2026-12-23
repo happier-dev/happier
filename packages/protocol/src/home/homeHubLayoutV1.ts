@@ -54,8 +54,10 @@ export type HomeHubLayoutIntent = z.infer<typeof HomeHubLayoutIntentSchema>;
 export type HomeHubBuiltinDefinition = Readonly<{ id: string; hideable: boolean; defaultHidden?: boolean; afterWidgets?: boolean; card?: boolean; size?: WidgetSizeV1 }>;
 /** The UI renderer table and daemon consume these same built-in layout rules. */
 export const HOME_HUB_BUILTIN_DEFINITIONS: readonly HomeHubBuiltinDefinition[] = Object.freeze([
-    { id: 'start', hideable: false }, { id: 'attention', hideable: false }, { id: 'reviews', hideable: true }, { id: 'setup', hideable: true },
+    { id: 'start', hideable: false }, { id: 'attention', hideable: false }, { id: 'setup', hideable: true },
     { id: 'automations', hideable: true, afterWidgets: true, card: true, size: 'small' },
+    // Reviews follows the cards: Today leads them right under what needs the person (first-open plan 07 F1).
+    { id: 'reviews', hideable: true, afterWidgets: true },
 ]);
 export type HomeHubWidgetInput = WidgetCandidateIdentityV1 & Readonly<{
     key: string; homeDefault: 'shown' | 'available'; sizeDeclaration?: WidgetSizeDeclarationV1;
@@ -80,30 +82,54 @@ export function readHomeHubCardSizeV1(section: HomeHubSection): WidgetSizeV1 | u
     if (section.kind === 'group') return undefined;
     return HOME_HUB_BUILTIN_DEFINITIONS.find(builtin => builtin.id === section.id)?.size;
 }
+export type HomeHubDefaultUsageBasisV1 = Readonly<{ showResets: boolean }>;
+
+/** The preset consumes the Usage inventory's confirmed membership, including during partial coverage. */
+export function projectHomeHubDefaultUsageBasisV1(confirmedPlanCount: number): HomeHubDefaultUsageBasisV1 {
+    return { showResets: confirmedPlanCount >= 2 };
+}
 let defaultLayout: HomeHubLayoutValue | undefined;
-/** Missing Home only; defer the catalog read until use and retain the shared preset identity. */
-export function getHomeHubDefaultLayoutV1(): HomeHubLayoutValue {
-    return defaultLayout ??= {
+let defaultLayoutWithResets: HomeHubLayoutValue | undefined;
+/** The same scoped preset serves an absent Artifact, its first edit and reset. */
+export function getHomeHubDefaultLayoutV1(basis?: HomeHubDefaultUsageBasisV1): HomeHubLayoutValue {
+    if (basis?.showResets) return defaultLayoutWithResets ??= buildHomeHubDefaultLayout(true);
+    return defaultLayout ??= buildHomeHubDefaultLayout(false);
+}
+
+function buildHomeHubDefaultLayout(showResets: boolean): HomeHubLayoutValue {
+    const today = defaultBuiltinWidget('usage_parallel', 'full', { style: { kind: 'value', value: 'timeline' } });
+    const limits = defaultBuiltinWidget('usage_capacity', 'medium');
+    const yourHome = defaultBuiltinWidget('your_home', 'small');
+    const services = defaultBuiltinWidget('local_services_app', 'small');
+    const resets = showResets ? [defaultBuiltinWidget('usage_resets', 'wide')] : [];
+    const daily = defaultBuiltinWidget('usage_daily', 'wide', { period: { kind: 'value', value: { relative: '30days' } } });
+    return {
         v: 1, hidden: [],
-        // The first-run showcase (owner 10-31): Capacity beside Triage's "New in PRs & Issues" (its plugin
-        // declares it shown), then the row of three smalls: Machines, Local services and Latest runs (`automations`, last).
-        // The preset names the Triage slot so Machines follows it; without Triage the slot stays unresolved.
-        order: [...HOME_HUB_BUILTIN_DEFINITIONS.filter(section => !section.afterWidgets).map(section => section.id),
-            homeHubDefaultWidgetInstanceId('builtin:usage_capacity'), homeHubDefaultWidgetInstanceId('happier.triage/latest'),
-            homeHubDefaultWidgetInstanceId('builtin:machine_fleet'), homeHubDefaultWidgetInstanceId('builtin:local_services_app')],
-        items: [defaultBuiltinWidget('usage_capacity', 'medium'), defaultBuiltinWidget('machine_fleet', 'small'),
-            defaultBuiltinWidget('local_services_app', 'small')],
+        // Get set up follows the preset widgets and Reviews. Saved layouts keep their stored order.
+        order: [...HOME_HUB_BUILTIN_DEFINITIONS.filter(section => !section.afterWidgets && section.id !== 'setup').map(section => section.id),
+            today.instance.id, limits.instance.id, homeHubDefaultWidgetInstanceId('happier.triage/latest'),
+            'automations', yourHome.instance.id, services.instance.id, ...resets.map(getWidgetLayoutItemIdV1), daily.instance.id, 'reviews', 'setup'],
+        items: [today, limits, yourHome, services, ...resets, daily],
     };
 }
-function defaultBuiltinWidget(id: 'usage_capacity' | 'machine_fleet' | 'local_services_app', size: WidgetSizeV1): WidgetLayoutWidgetV1 {
+
+function defaultBuiltinWidget(
+    id: 'usage_parallel' | 'usage_capacity' | 'your_home' | 'local_services_app' | 'usage_resets' | 'usage_daily',
+    size: WidgetSizeV1,
+    bindings?: WidgetInstanceV1['bindings'],
+): WidgetLayoutWidgetV1 {
     const definition = { kind: 'builtin', id } as const;
     return { kind: 'widget', size, instance: { v: 1, id: homeHubDefaultWidgetInstanceId('builtin:' + id), definition,
-        bindings: proposeWidgetInputDefaultBindingsV1(readBuiltinWidgetDescriptorV1(definition)!) } };
+        bindings: proposeWidgetInputDefaultBindingsV1(readBuiltinWidgetDescriptorV1(definition)!, bindings) } };
 }
 /** Normalize stored personal layout content without persisting recovery defaults. */
 export function normalizeHomeHubLayoutV1(value: unknown): HomeHubLayoutValue {
+    return readStoredHomeHubLayoutV1(value) ?? getHomeHubDefaultLayoutV1();
+}
+
+export function readStoredHomeHubLayoutV1(value: unknown): HomeHubLayoutValue | null {
     const parsed = storedLayoutSchema.safeParse(value);
-    if (!parsed.success) return getHomeHubDefaultLayoutV1();
+    if (!parsed.success) return null;
     const layout = parsed.data;
     const retained = new Set([...HOME_HUB_BUILTIN_DEFINITIONS.map(section => section.id),
         ...layout.items.map(getWidgetLayoutItemIdV1), ...flattenWidgetLayoutWidgetsV1(layout.items).map(item => item.instance.id)]);
@@ -315,7 +341,7 @@ function applyItemIntent(layout: HomeHubLayoutValue, builtins: readonly HomeHubB
         ...removedWidgets.map(item => item.instance.id).filter(id => id.startsWith('default:'))])];
     return { ...base, items: nextItems, order: [...new Set(order)], hidden };
 }
-export function applyHomeHubLayoutIntent(layout: HomeHubLayoutValue, builtins: readonly HomeHubBuiltinDefinition[], widgets: readonly HomeHubWidgetInput[], intent: HomeHubLayoutIntent): HomeHubLayoutValue {
+export function applyHomeHubLayoutIntent(layout: HomeHubLayoutValue, builtins: readonly HomeHubBuiltinDefinition[], widgets: readonly HomeHubWidgetInput[], intent: HomeHubLayoutIntent, defaultUsageBasis?: HomeHubDefaultUsageBasisV1): HomeHubLayoutValue {
     const itemIntent = WidgetLayoutItemIntentV1Schema.safeParse(intent);
     if (itemIntent.success) return applyItemIntent(layout, builtins, widgets, itemIntent.data);
     switch (intent.kind) {
@@ -351,7 +377,7 @@ export function applyHomeHubLayoutIntent(layout: HomeHubLayoutValue, builtins: r
             const next = showAllHomeSetupSteps(layout);
             return next === layout ? layout : materialize(next, builtins, widgets);
         }
-        case 'reset': return layout.order.length || layout.hidden.length || layout.items.length || layout.sections ? getHomeHubDefaultLayoutV1() : layout;
+        case 'reset': return layout.order.length || layout.hidden.length || layout.items.length || layout.sections ? getHomeHubDefaultLayoutV1(defaultUsageBasis) : layout;
         case 'widget_add': {
             const base = materialize(layout, builtins, widgets);
             const presentation = {
@@ -375,7 +401,10 @@ export function applyHomeHubLayoutIntent(layout: HomeHubLayoutValue, builtins: r
                 return applyItemIntent(layout, builtins, widgets, { kind: 'add', instance: intent.instance, groupId: intent.groupId, ...presentation, ...(toIndex === undefined ? {} : { toIndex }) });
             }
             const added = applyItemIntent(layout, builtins, widgets, { kind: 'add', instance: intent.instance, ...presentation });
-            const next = { ...added, order: [...added.order.filter(id => id !== intent.instance.id), intent.instance.id] };
+            const rest = added.order.filter(id => id !== intent.instance.id);
+            // R1 (owner): Get set up stays below the widgets, so a widget added without a position goes just above it while it is last.
+            const order = rest.at(-1) === 'setup' ? [...rest.slice(0, -1), intent.instance.id, 'setup'] : [...rest, intent.instance.id];
+            const next = { ...added, order };
             return intent.position ? applyHomeHubLayoutIntent(next, builtins, widgets, { kind: 'move_to', sectionId: intent.instance.id, position: intent.position }) : next;
         }
         case 'widget_remove': case 'widget_size': case 'widget_inputs': case 'widget_inputs_reset': case 'widget_rename': {

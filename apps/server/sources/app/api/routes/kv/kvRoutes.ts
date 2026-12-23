@@ -16,7 +16,7 @@ import {
 } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import {
     classifyAccountJsonKvStoredContent,
-    isAccountJsonKvKey,
+    usesAccountJsonKvStoredContentCompatibility,
     AccountJsonKvStoredContentModeMismatchError,
     AccountJsonKvStoredContentUpgradeRequiredError,
 } from "@/app/kv/accountJsonKvStoredContent";
@@ -51,7 +51,7 @@ function containsCurrentAccountJsonKvStoredContent(
     items: ReadonlyArray<Readonly<{ key: string; value: string }>>,
 ): boolean {
     return items.some((item) => {
-        if (!isAccountJsonKvKey(item.key)) {
+        if (!usesAccountJsonKvStoredContentCompatibility(item.key)) {
             return false;
         }
         const classification = classifyAccountJsonKvStoredContent({

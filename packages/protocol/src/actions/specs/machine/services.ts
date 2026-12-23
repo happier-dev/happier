@@ -104,9 +104,12 @@ export const MachineServicesListInputV1Schema = lazyZodSchema(() => z.strictObje
 })));
 export const MachineServicesDiscoveryInputV1Schema = lazyZodSchema(() => z.strictObject({ ...machineTarget(), adapter: z.optional(MachineServiceWatchV1Schema.shape.adapter) }));
 export const MachineServicesDetailInputV1Schema = lazyZodSchema(() => z.strictObject({ ...machineTarget(), serviceId: id(), expectedGeneration: z.optional(id()) }));
-export const MachineServiceWatchInputV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachineServiceWatchInputV1Schema = lazyZodSchema(() => z.union([z.strictObject({
   ...machineTarget(), candidateId: id(), expectedRevision: id(), lifecyclePurpose: MachineServiceWatchV1Schema.shape.lifecyclePurpose,
-}));
+}), z.strictObject({
+  ...machineTarget(), selection: z.array(z.strictObject({ candidateId: id(), expectedRevision: id() })).check(z.minLength(1)),
+  lifecyclePurpose: MachineServiceWatchV1Schema.shape.lifecyclePurpose,
+})]));
 export const MachineServiceUnwatchInputV1Schema = lazyZodSchema(() => z.strictObject({ ...machineTarget(), watchId: id(), expectedRevision: id() }));
 export type MachineServicesListInputV1 = z.infer<typeof MachineServicesListInputV1Schema>;
 export type MachineServicesDiscoveryInputV1 = z.infer<typeof MachineServicesDiscoveryInputV1Schema>;
@@ -143,10 +146,15 @@ export const MachineServicesDetailResultV1Schema = lazyZodSchema(() => z.discrim
 export const MachineServiceWatchMutationResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.enum(['applied', 'unchanged', 'conflict']), revision: id(), watch: z.optional(MachineServiceWatchV1Schema) }), unavailable,
 ]));
+/** One reviewed selection, preserving the exact mutation result for every picked row. */
+export const MachineServiceWatchResultV1Schema = lazyZodSchema(() => z.union([MachineServiceWatchMutationResultV1Schema, z.strictObject({
+  kind: z.literal('selection'), outcomes: z.array(z.strictObject({ candidateId: id(), result: MachineServiceWatchMutationResultV1Schema })),
+})]));
 export type MachineServicesListResultV1 = z.infer<typeof MachineServicesListResultV1Schema>;
 export type MachineServicesDiscoveryResultV1 = z.infer<typeof MachineServicesDiscoveryResultV1Schema>;
 export type MachineServicesDetailResultV1 = z.infer<typeof MachineServicesDetailResultV1Schema>;
 export type MachineServiceWatchMutationResultV1 = z.infer<typeof MachineServiceWatchMutationResultV1Schema>;
+export type MachineServiceWatchResultV1 = z.infer<typeof MachineServiceWatchResultV1Schema>;
 export const MACHINE_SERVICE_ACTION_INPUT_SCHEMAS = {
   'machines.services.list': MachineServicesListInputV1Schema,
   'machines.services.discovery': MachineServicesDiscoveryInputV1Schema,
@@ -159,7 +167,7 @@ export const MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS = {
   'machines.services.list': MachineServicesListResultV1Schema,
   'machines.services.discovery': MachineServicesDiscoveryResultV1Schema,
   'machines.services.detail': MachineServicesDetailResultV1Schema,
-  'machines.services.watch': MachineServiceWatchMutationResultV1Schema,
+  'machines.services.watch': MachineServiceWatchResultV1Schema,
   'machines.services.unwatch': MachineServiceWatchMutationResultV1Schema,
   get 'machines.services.adopt'() { return MachineServiceAdoptResultV1Schema; },
 } as const;
@@ -176,7 +184,7 @@ const rpcMethods = {
 type ServiceActionSpec<Id extends MachineServiceActionId> = Omit<PreNormalizedActionSpec, 'id' | 'inputSchema' | 'outputSchema'> & {
   id: Id; inputSchema: (typeof MACHINE_SERVICE_ACTION_INPUT_SCHEMAS)[Id]; outputSchema: (typeof MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS)[Id];
 };
-function serviceSpec<const Id extends MachineServiceActionId>(id: Id, title: string, description: string): ServiceActionSpec<Id> {
+function serviceSpec<const Id extends MachineServiceActionId>(id: Id, title: string, description: string, personDescription: string): ServiceActionSpec<Id> {
   const write = id === 'machines.services.watch' || id === 'machines.services.unwatch';
   return { id, title, description, safety: 'safe', sideEffectClass: write ? 'write' : 'read', approval: { result: 'none' },
     approvalScope: 'machine', executionPlacement: 'machine', placements: [], approvalPolicy: { uiConfirmation: 'direct' },
@@ -187,16 +195,17 @@ function serviceSpec<const Id extends MachineServiceActionId>(id: Id, title: str
     inputSchema: MACHINE_SERVICE_ACTION_INPUT_SCHEMAS[id], outputSchema: MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS[id],
     invocationServerIdForInput: actionInputServerId<(typeof MACHINE_SERVICE_ACTION_INPUT_SCHEMAS)[MachineServiceActionId]>(MACHINE_SERVICE_ACTION_INPUT_SCHEMAS[id], input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
-    inputHints: { fields: [
+    inputHints: { description: personDescription, fields: [
       { path: 'serverId', title: 'Home ID', widget: 'text', required: true },
       { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },
       ...(id === 'machines.services.discovery' ? [{ path: 'adapter', title: 'Native adapter', widget: 'json' as const }] : []),
       ...(id === 'machines.services.detail' ? [{ path: 'serviceId', title: 'Service ID', widget: 'text' as const, required: true },
         { path: 'expectedGeneration', title: 'Service generation', widget: 'text' as const }] : []),
-      ...(id === 'machines.services.watch' ? [{ path: 'candidateId', title: 'Candidate ID', widget: 'text' as const, required: true },
+      ...(id === 'machines.services.watch' ? [{ path: 'candidateId', title: 'Candidate ID', widget: 'text' as const },
+        { path: 'selection', title: 'Reviewed selection', widget: 'json' as const },
         { path: 'lifecyclePurpose', title: 'Purpose', widget: 'text' as const, required: true }] : []),
       ...(id === 'machines.services.unwatch' ? [{ path: 'watchId', title: 'Watch ID', widget: 'text' as const, required: true }] : []),
-      ...(write ? [{ path: 'expectedRevision', title: 'Reviewed revision', widget: 'text' as const, required: true }] : []),
+      ...(write ? [{ path: 'expectedRevision', title: 'Reviewed revision', widget: 'text' as const, required: id === 'machines.services.unwatch' }] : []),
     ] },
   };
 }
@@ -231,7 +240,7 @@ function createMachineServiceActionSpecs() {
   bindings: { mcpToolName: 'machines_services_exec', rpcMethod: RPC_METHODS.MACHINES_SERVICE_EXEC },
   inputSchema: MachineServiceExecInputV1Schema, outputSchema: MachineServiceExecResultV1Schema,
   cli: { acceptsServerId: true, commands: [{ path: ['machines', 'services', 'exec'], visibility: 'canonical' }] },
-  inputHints: { fields: [
+  inputHints: { description: 'Run a reviewed command on the selected service and see its redacted output.', fields: [
     { path: 'serverId', title: 'Home', widget: 'text', required: true },
     { path: 'machineId', title: 'Machine', widget: 'text', required: true },
     { path: 'target', title: 'Service', widget: 'json', required: true },
@@ -240,11 +249,11 @@ function createMachineServiceActionSpecs() {
     { path: 'argv', title: 'Command', widget: 'json', required: true },
   ] },
 },
-  serviceSpec('machines.services.list', 'List Machine services', 'Read the admitted service snapshots from this Machine.'),
-  serviceSpec('machines.services.discovery', 'Discover existing services', 'Passively discover native candidates and report partial source failures.'),
-  serviceSpec('machines.services.detail', 'Read service detail', 'Read the exact admitted service and its supported capabilities.'),
-  serviceSpec('machines.services.watch', 'Watch an existing service', 'Save observation intent for the exact discovered native instance without starting it.'),
-  serviceSpec('machines.services.unwatch', 'Stop watching a service', 'Remove observation intent without stopping the native service.'),
+  serviceSpec('machines.services.list', 'List Machine services', 'Read the admitted service snapshots from this Machine.', 'See the services Happier is tracking on this Machine.'),
+  serviceSpec('machines.services.discovery', 'Discover existing services', 'Passively discover native candidates and report partial source failures.', 'Look for existing native services on this Machine without starting any.'),
+  serviceSpec('machines.services.detail', 'Read service detail', 'Read the exact admitted service and its supported capabilities.', 'Read the selected service’s state and supported controls.'),
+  serviceSpec('machines.services.watch', 'Watch an existing service', 'Save observation intent for the exact discovered native instance without starting it.', 'Start tracking an existing service without starting or restarting it.'),
+  serviceSpec('machines.services.unwatch', 'Stop watching a service', 'Remove observation intent without stopping the native service.', 'Stop tracking the selected service while leaving it running.'),
 {
   id: 'machines.services.control', title: 'Control a service',
   automationPrimarySubject: { kind: 'machine', field: 'machineId' },
@@ -259,7 +268,7 @@ function createMachineServiceActionSpecs() {
   bindings: { mcpToolName: 'machines_services_control', rpcMethod: RPC_METHODS.MACHINES_SERVICE_CONTROL },
   inputSchema: MachineServiceControlInputV1Schema, outputSchema: MachineServiceControlResultV1Schema,
   cli: { acceptsServerId: true, commands: [{ path: ['machines', 'services', 'control'], visibility: 'canonical' }] },
-  inputHints: { fields: [
+  inputHints: { description: 'Start, stop or restart the selected service.', fields: [
     { path: 'serverId', title: 'Home ID', widget: 'text', required: true },
     { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },
     { path: 'serviceId', title: 'Service ID', widget: 'text', required: true },
@@ -280,7 +289,7 @@ function createMachineServiceActionSpecs() {
   bindings: { mcpToolName: 'machine_services_logs_read', rpcMethod: RPC_METHODS.MACHINES_SERVICE_LOGS_READ },
   inputSchema: MachineServiceLogsReadInputV1Schema, outputSchema: ManagedServiceNativeLogResultV1Schema,
   cli: { acceptsServerId: true, commands: [{ path: ['machines', 'services', 'logs', 'read'], visibility: 'canonical' }] },
-  inputHints: { fields: [
+  inputHints: { description: 'Read recent logs from the selected service with sensitive details hidden.', fields: [
     { path: 'serverId', title: 'Home ID', widget: 'text', required: true },
     { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },
     { path: 'serviceId', title: 'Service ID', widget: 'text', required: true },

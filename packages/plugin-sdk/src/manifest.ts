@@ -1,5 +1,7 @@
+import type { PluginCrewContributionV1 } from '@happier-dev/protocol/plugins/contributions/crews';
 import type { PluginDatabaseEngineContributionV1 } from './databaseEngines.js';
 import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol';
+import type { PluginRoleDeclarationInputV1, PluginRoleDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/roles';
 export type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol';
 import type { PluginMediaSourceContributionV1 } from './mediaSource.js';
 import type { PluginSubjectKindContributionV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
@@ -678,25 +680,12 @@ export interface PluginManifest {
     languageServers?: readonly PluginLanguageServerContributionV1[];
     skills?: readonly PluginSkillContributionV1[];
     botTemplates?: readonly PluginBotTemplateContributionV1[];
+    crews?: readonly PluginCrewContributionV1[];
     dragSources?: readonly PluginDragSourceContributionV1[];
     workItems?: readonly PluginWorkItemsContributionV1[];
     dropTargets?: readonly PluginDropTargetContributionV1[];
     /** Read-only role sources, overridable through the host's Roles settings. */
-    roles?: readonly Readonly<{
-      id: string;
-      name: string;
-      instructions: string;
-      engine?: Readonly<{ agentTargetKey: string; modelId?: string; effort?: string }>;
-      runsAs: Readonly<{ kind: 'session' }> | Readonly<{
-        kind: 'background_run';
-        intent: 'review' | 'plan' | 'delegate' | 'agent' | 'task' | 'voice_agent' | 'memory_hints' | 'scm_commit_message' | 'scm_diff_summary' | 'side_question';
-      }>;
-      profileId?: string;
-      workspaceWrites: 'allow' | 'deny';
-      secondOpinion: 'off' | 'encouraged';
-      canDelegateToOtherRoles?: boolean;
-      enabled: boolean;
-    }>[];
+    roles?: readonly Readonly<PluginRoleDeclarationInputV1>[];
     promptAssets?: readonly (Readonly<{
       id: string;
       readonly [key: string]: unknown;
@@ -811,7 +800,7 @@ export type PluginContributes = Readonly<{
   settings: NonNullable<NonNullable<PluginManifest['contributes']>['settings']>;
   events: NonNullable<NonNullable<PluginManifest['contributes']>['events']>;
   executionRunProfiles: NonNullable<NonNullable<PluginManifest['contributes']>['executionRunProfiles']>;
-  roles: NonNullable<NonNullable<PluginManifest['contributes']>['roles']>;
+  roles: readonly Readonly<PluginRoleDeclarationV1>[];
   workflows: NonNullable<NonNullable<PluginManifest['contributes']>['workflows']>;
   subjectKinds: NonNullable<NonNullable<PluginManifest['contributes']>['subjectKinds']>;
   inputTypes: NonNullable<NonNullable<PluginManifest['contributes']>['inputTypes']>;
@@ -822,6 +811,7 @@ export type PluginContributes = Readonly<{
   languageServers: NonNullable<NonNullable<PluginManifest['contributes']>['languageServers']>;
   skills: NonNullable<NonNullable<PluginManifest['contributes']>['skills']>;
   botTemplates: NonNullable<NonNullable<PluginManifest['contributes']>['botTemplates']>;
+  crews?: NonNullable<NonNullable<PluginManifest['contributes']>['crews']>;
   dragSources: NonNullable<NonNullable<PluginManifest['contributes']>['dragSources']>;
   workItems: NonNullable<NonNullable<PluginManifest['contributes']>['workItems']>;
   dropTargets: NonNullable<NonNullable<PluginManifest['contributes']>['dropTargets']>;

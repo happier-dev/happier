@@ -44,18 +44,23 @@ For the shared user guide, see [Agent authentication](/agents/provider-authentic
 ## Kilo Cloud in 0.3 development
 
 Select **Kilo** and choose **In Kilo Cloud** under **Where**. Choose a paired
-controller with an eligible native Kilo sign-in. Enter the GitHub repository
-as `owner/repository` and its branch. Kilo uses its own GitHub connection for
-the checkout and runs the task in its cloud.
+controller with a supported Kilo CLI. Enter the GitHub repository as
+`owner/repository` and its branch. Kilo uses its own GitHub connection for the
+checkout and runs the task in its cloud.
 
 See [Cloud Session permissions](/sessions/permissions#cloud-session-permissions)
 for the choices that apply to messages sent to the task.
 
-Before sending the first text message, check whether **Where** shows personal
-billing or the organization selected in Kilo. The selected controller's Kilo
-profile supplies that scope. To change it, switch accounts with `/teams` in Kilo
-on that controller, then check readiness again in Happier. If Happier cannot
-verify the scope, it shows that the billing scope is unavailable.
+To use a personal API key, add **Kilo Cloud** in **Settings → Connected Accounts**
+and select it for Kilo Cloud. The key must have access to Cloud Agents. The
+Cloud model picker reads the models available to that key. The selection applies
+to Cloud Sessions.
+
+With no Kilo Cloud key selected, the controller's eligible native Kilo profile
+supplies the billing scope. Check **Where** for personal or organization billing.
+To change that scope, use `/teams` in Kilo on the controller and check again in
+Happier. If Happier cannot verify the profile, **Where** reports that the billing
+scope is unavailable.
 
 ## Provider models (0.3 development)
 

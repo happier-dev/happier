@@ -27,7 +27,7 @@ import { DestinationBodyLoading } from '@/components/appShell/workspace/Destinat
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { useSessionSelector } from '@/sync/domains/state/storage';
-import { useScmReviewLimits } from '@/scm/review/useScmReviewLimits';
+import { SCM_REVIEW_LIMITS } from '@/scm/review/scmReviewLimits';
 import { useWorkspaceScopeForSession } from '@/sync/domains/session/resolveWorkspaceScopeForSession';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
@@ -88,7 +88,7 @@ export function SessionCapturedScmReviewDetailsView(props: SessionScmReviewDetai
     const marks = useScmReviewedMarks({ comparison: view === 'files' ? captured.comparison : null, serverId: props.serverId ?? null,
         host: { sessionId: props.sessionId }, writeUnavailableReason: reviewDisabledReason });
     const marksAvailable = captured.comparison !== null && marks.record !== null && marks.unavailableReason === null;
-    const { maxFiles, maxChangedLines } = useScmReviewLimits();
+    const { maxFiles, maxChangedLines } = SCM_REVIEW_LIMITS;
     const { mountedInitialReviewState, startedReviewRunIds, explain, setExplain,
         onCollapsedPathsChange, onScrollTopChange } = useSessionScmReviewTabState(
         props.sessionId,

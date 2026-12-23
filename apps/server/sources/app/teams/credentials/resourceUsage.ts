@@ -28,7 +28,7 @@ import {
     toScopedUsageEventRowWithEvidence,
 } from '@/app/usage/query/scopedUsageEventRow';
 import { resolveUsageBucketBounds as resolveBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
-import { projectTeamCredentialUsageLimitsInTx } from './teamCredentialUsageLimits';
+import { projectTeamCredentialUsageLimitV1, projectTeamCredentialUsageLimitsInTx } from './teamCredentialUsageLimits';
 import { parseUsageLimitRows, TEAM_CREDENTIAL_USAGE_LIMIT_SELECT } from './teamCredentialUsageLimitEvaluation';
 import { resolveEffectiveSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
 import { isSessionTranscriptShareable, SESSION_TRANSCRIPT_PUBLICATION_SELECT } from '@/app/session/sessionTranscriptPublicationPolicy';
@@ -367,25 +367,50 @@ export async function queryTeamCredentialUsage(
             || (authorizedBreakdown === 'worker_machine' && !auth.manager);
         const readableSessionIds = new Set<string>();
         if (needsReadableSessions) {
-            const access = await resolveEffectiveSessionAccessWhere({
-                mode: 'effective_access_v1', tx, accountId, capability: 'readTranscript',
-                authentication: {
-                    env: authentication.env ?? process.env,
-                    authority: authentication.authenticationAuthority,
-                    authenticationEvidence: authentication.authenticationEvidence,
-                },
-            });
-            const readable = [];
-            for (const resourceWhere of resourceWheres) {
-                readable.push(...await tx.session.findMany({
-                    where: { AND: [{ usageEvents: { some: resourceWhere } }, access.where] },
-                    select: withSessionContentSelect({ id: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT }),
-                }).then(decodeSessionStoredContent));
+            const sessionResourceIds = new Set<string>();
+            let hasCandidateSession = false;
+            for (const row of totalContributions) {
+                if (!row.sessionId) continue;
+                hasCandidateSession = true;
+                if (row.teamCredentialResourceId) sessionResourceIds.add(row.teamCredentialResourceId);
             }
-            for (const session of readable) {
-                // The portable database predicate is deliberately broader than
-                // publication admission; retain its canonical runtime guard.
-                if (session.accountId === accountId || isSessionTranscriptShareable(session)) readableSessionIds.add(session.id);
+            if (hasCandidateSession) {
+                const access = await resolveEffectiveSessionAccessWhere({
+                    mode: 'effective_access_v1', tx, accountId, capability: 'readTranscript',
+                    authentication: {
+                        env: authentication.env ?? process.env,
+                        authority: authentication.authenticationAuthority,
+                        authenticationEvidence: authentication.authenticationEvidence,
+                    },
+                });
+                const sessionResourceWheres = auth.resourceIds !== null
+                    && sessionResourceIds.size > 0
+                    && sessionResourceIds.size < auth.resourceIds.length
+                    ? (() => {
+                        const activeIds = [...sessionResourceIds];
+                        const narrowed: Prisma.UsageEventWhereInput[] = [];
+                        for (let index = 0; index < activeIds.length; index += SESSION_ACCESS_SESSION_BATCH_SIZE) {
+                            narrowed.push({
+                                teamCredentialResourceId: { in: activeIds.slice(index, index + SESSION_ACCESS_SESSION_BATCH_SIZE) },
+                                observedAt: { gte: new Date(input.startMs), lte: new Date(input.endMs) },
+                                ...(auth.manager ? {} : { teamCredentialActorAccountId: accountId }),
+                            });
+                        }
+                        return narrowed;
+                    })()
+                    : resourceWheres;
+                const readable = [];
+                for (const resourceWhere of sessionResourceWheres) {
+                    readable.push(...await tx.session.findMany({
+                        where: { AND: [{ usageEvents: { some: resourceWhere } }, access.where] },
+                        select: withSessionContentSelect({ id: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT }),
+                    }).then(decodeSessionStoredContent));
+                }
+                for (const session of readable) {
+                    // The portable database predicate is deliberately broader than
+                    // publication admission; retain its canonical runtime guard.
+                    if (session.accountId === accountId || isSessionTranscriptShareable(session)) readableSessionIds.add(session.id);
+                }
             }
         }
         const totals = aggregate(totalContributions, costMode);
@@ -458,6 +483,7 @@ export async function queryTeamCredentialUsage(
             const typedVisibleLimits = parseUsageLimitRows(visibleLimits);
             const limitEvaluation = await projectTeamCredentialUsageLimitsInTx(tx, {
                 resourceId,
+                custodianAccountId: auth.resource?.custodianAccountId,
                 actorAccountId: accountId,
                 limits: typedVisibleLimits,
             });
@@ -468,11 +494,7 @@ export async function queryTeamCredentialUsage(
             return typedVisibleLimits.map((limit) => {
                 const decision = limitDecisions.get(limit.id);
                 if (!decision) throw new Error(`Team credential usage limit was not projected: ${limit.id}`);
-                return {
-                    id: limit.id, subjectKind: limit.subjectKind, subjectId: limit.subjectId, period: limit.period,
-                    metric: limit.metric, maximum: limit.maximum, enabled: limit.enabled,
-                    currentWindow: { recorded: String(decision.recorded), resetsAtUtc: decision.resetsAt.toISOString() },
-                };
+                return projectTeamCredentialUsageLimitV1(limit, decision);
             });
         })();
         if (!Array.isArray(serializedLimits)) return serializedLimits;

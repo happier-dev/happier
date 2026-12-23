@@ -1,12 +1,13 @@
-import type { UsageNativeSourceCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageEventIngestRequestSchema, type UsageNativeSourceCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { AgentExternalSessionAccountingObservation, AgentExternalSessionsReadAccountingRequest, AgentExternalSessionsReadAccountingResult, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
 import type { UsageSourceDateRangeV1, UsageSourceDeleteLocalSettlementV1, UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { NATIVE_USAGE_UPLOAD_WINDOW_ROWS, isNativeUsageIngestRefusalCode, isNativeUsageIngestRowRefusalCode, type createUsageObservationPublisher } from '../createUsageObservationPublisher';
+import { buildUsageEventIngestRequest } from '../buildUsageEventIngestRequest';
 import type { NativeUsageCaptureAuthority, NativeUsageCaptureSource, NativeUsageCaptureStore, NativeUsagePendingEntry, NativeUsagePendingObservation, NativeUsagePendingWrite, NativeUsageThreadLink } from './nativeUsageCaptureState';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
-import { AsyncLock } from '@/utils/lock';
+import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import { isProvenPreDispatchConnectionFailure } from '@/api/client/classifyServerEndpointError';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import { logger } from '@/ui/logger';
@@ -81,6 +82,12 @@ class NativeUsageStateSaveError extends Error {
     }
 }
 
+/** This daemon's own schema accepts the refused record, so an older Home refused a field it does not know, not its content. */
+function isUnknownToHome(request: Parameters<NativeUsageCollectorDependencies['publishNativeBatch']>[0][number] | undefined): boolean {
+    const wire = request && buildUsageEventIngestRequest({ ...request, observedAt: request.observedAt ?? Date.now() });
+    return Boolean(wire) && UsageEventIngestRequestSchema.safeParse(wire).success;
+}
+
 function coverageStatus(source: NativeUsageCaptureSource): UsageNativeSourceCoverage['status'] {
     return source.supported && source.coverage?.complete === true && !source.error && source.pendingCount === 0
         ? 'complete' : 'partial';
@@ -98,6 +105,8 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
     type Lifetime = {
         sourceId: string; controller: AbortController; dirty: boolean; publish: boolean;
         refusedRows: Map<string, string>;
+        /** The refusals of a connection whose Home does not know this source's record shape. A reconnect replaces them. */
+        unknownToHome?: Map<string, string>;
         changedNativeSessions?: Map<string, Set<string> | null>;
         readingViewObserved?: true;
         confirmedCoverageSequence?: number;
@@ -474,6 +483,13 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     break;
                 }
                 failure ??= cause;
+                if (code === 'invalid-params' && isUnknownToHome(batch[offset]?.request)) {
+                    // The next record has the same shape, so offering it would only repeat the refusal.
+                    failure = cause;
+                    life.unknownToHome = refusedRows;
+                    stopped = true;
+                    break;
+                }
                 const refused = batch[offset++];
                 if (refused && code && refused.request.externalKey) refusedRows.set(refused.request.externalKey, cause);
             }
@@ -664,6 +680,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             let continuation = false;
             let capturedPublish = false;
             let stoppedPublication: Lifetime['refusedRows'] | undefined;
+            const publicationStopped = () => stoppedPublication === life.refusedRows || life.unknownToHome === life.refusedRows;
             const heldSessionLinks = new Set<string>();
             while (isActive(life) && (life.publish || capturedPublish || continuation)) {
                 const publishNow = life.publish || capturedPublish;
@@ -679,7 +696,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 life.changedNativeSessions = undefined;
                 const beforeProgress = input.onSourceChanged && life.importRun ? importProgress(life.importRun) : undefined;
                 if (requireSource(life.sourceId).pendingCount) {
-                    let transportStopped = stoppedPublication === life.refusedRows;
+                    let transportStopped = publicationStopped();
                     if (publishNow && !transportStopped) {
                         const attempt = life.refusedRows;
                         const publication = await publish(life, !readNow, heldSessionLinks);
@@ -703,7 +720,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     continuation = progress?.reading === true;
                     life.dirty ||= continuation;
                     if (continuation && !requireSource(life.sourceId).pendingCount) await publishCoverage(life);
-                    capturedPublish = progress?.publishableRows === true && stoppedPublication !== life.refusedRows;
+                    capturedPublish = progress?.publishableRows === true && !publicationStopped();
                 }
                 if (life.importRun && beforeProgress && !isDeepStrictEqual(beforeProgress, importProgress(life.importRun))) {
                     input.onSourceChanged?.();
@@ -968,12 +985,12 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             await initialize();
             await Promise.all([...active.values()].map(life => life.task ?? queue(life, false)));
         },
-        async retryPendingPublication() {
+        async retryPendingPublication({ replayCoverage = true }: Readonly<{ replayCoverage?: boolean }> = {}) {
             await initialize();
             await Promise.all(sources.flatMap(source => {
                 const life = active.get(source.sourceId);
                 if (!life) return [];
-                delete life.confirmedCoverageSequence;
+                if (replayCoverage) delete life.confirmedCoverageSequence;
                 life.refusedRows = new Map();
                 return [queue(life, false)];
             }));

@@ -134,6 +134,10 @@
   "plugins.triage.detailStory.runningSoFar.few": "目前 {count} 项进行中",
   "plugins.triage.detailStory.runningSoFar.many": "目前 {count} 项进行中",
   "plugins.triage.detailStory.runningSoFar.other": "目前 {count} 项进行中",
+  "plugins.github.hosting.repository.create.description": "使用所选的所有者、名称和可见性在 GitHub 上创建仓库。",
+  "plugins.github.hosting.repository.create.title": "创建 GitHub 仓库",
+  "plugins.github.hosting.repository.get.description": "按所有者和名称查看 GitHub 仓库的详细信息。",
+  "plugins.github.hosting.repository.get.title": "获取 GitHub 仓库",
   "plugins.github.ui.readFailed": "GitHub 无法完成此次读取。",
   "plugins.github.ui.capabilities.archived": "此仓库已归档。",
   "plugins.github.ui.capabilities.unsupported": "此仓库不支持此更改。",
@@ -427,6 +431,7 @@
   "plugins.github.ui.field.changed_files": "文件",
   "plugins.github.ui.tab.checks": "检查",
   "plugins.github.ui.tab.feedback": "反馈",
+  "plugins.github.ui.tab.review": "审查",
   "plugins.github.ui.tab.comments": "评论",
   "plugins.github.ui.tab.workSessions": "工作会话",
   "plugins.github.ui.detailTabs": "GitHub 条目详情",
@@ -1212,5 +1217,12 @@
   "plugins.github.actions.bulk.enable": "启用所选项",
   "plugins.github.actions.bulk.disable": "禁用所选项",
   "plugins.github.actions.bulk.disableConfirm": "禁用所选的 {count} 个工作流？",
-  "plugins.github.releases.assets.downloadSelected": "下载所选项"
+  "plugins.github.releases.assets.downloadSelected": "下载所选项",
+  "plugins.scm.forge.github.actions.triage.list-github-scope-units": "列出可用于 PR 和议题的 GitHub 仓库",
+  "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace": "准备 GitHub 拉取请求审查工作区",
+  "plugins.scm.forge.github.actions.github.prepare-repository": "设置 GitHub 通道",
+  "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "等待 GitHub 拉取请求检查完成",
+  "plugins.scm.forge.github.actions.github.inspect-connection": "测试 GitHub 通道连接",
+  "plugins.scm.forge.github.actions.github.choose-thread": "查找 GitHub 议题或拉取请求",
+  "plugins.scm.forge.github.actions.github.inspect-principal": "查找 GitHub 用户身份"
 }

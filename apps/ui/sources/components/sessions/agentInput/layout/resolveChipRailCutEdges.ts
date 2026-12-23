@@ -15,8 +15,9 @@ const START_SCROLL_TOLERANCE_PX = 2;
 /**
  * Where a scrolled chip rail should stop showing chips so that every chip it shows is whole.
  *
- * Edges are relative to the rail's left edge. The result is empty when nothing is cut or when no whole
- * chip would remain (a chip wider than the rail): the rail then keeps its ordinary edge fade.
+ * Edges are relative to the rail's left edge. The result is empty when nothing is cut. Where hiding a cut chip
+ * would leave no whole chip or a gap, the chip stays and fades out before the indicator's room, so the
+ * indicator never stands on its words.
  */
 export function resolveChipRailCutEdges(input: Readonly<{
     viewportWidth: number;
@@ -25,7 +26,8 @@ export function resolveChipRailCutEdges(input: Readonly<{
 }>): ChipRailCutEdges {
     const { viewportWidth, scrollLeft, items } = input;
     const last = items[items.length - 1];
-    if (!last) return {};
+    // A rail not measured yet, or too narrow to fade within, has no edge to place.
+    if (!last || viewportWidth <= 2 * END_INDICATOR_ROOM_PX) return {};
 
     let end: ChipRailCutEdges['end'];
     if (last.right > viewportWidth - END_OVERFLOW_TOLERANCE_PX) {
@@ -35,6 +37,8 @@ export function resolveChipRailCutEdges(input: Readonly<{
         const blankPx = viewportWidth - END_INDICATOR_ROOM_PX - (items[cutIndex]?.left ?? viewportWidth);
         if (previous && previous.left >= 0 && blankPx <= END_INDICATOR_ROOM_PX) {
             end = { solidUntilPx: previous.right, clearFromPx: items[cutIndex]!.left };
+        } else {
+            end = { solidUntilPx: viewportWidth - 2 * END_INDICATOR_ROOM_PX, clearFromPx: viewportWidth - END_INDICATOR_ROOM_PX };
         }
     }
 
@@ -45,8 +49,10 @@ export function resolveChipRailCutEdges(input: Readonly<{
         const next = inViewIndex >= 0 ? items[inViewIndex + 1] : undefined;
         // The trailing edge hides a chip that shows no more than twice the indicator's room of its head (the room
         // plus the clear room the fade needs); the leading edge hides one that shows no more than that of its tail.
-        if (cut && cut.left < 0 && cut.right <= 2 * END_INDICATOR_ROOM_PX && next && next.left >= 0) {
+        if (cut && cut.left < 0 && cut.right <= 2 * END_INDICATOR_ROOM_PX && next && next.left >= END_INDICATOR_ROOM_PX) {
             start = { clearUntilPx: cut.right, solidFromPx: next.left };
+        } else {
+            start = { clearUntilPx: END_INDICATOR_ROOM_PX, solidFromPx: 2 * END_INDICATOR_ROOM_PX };
         }
     }
 

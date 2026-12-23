@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    LaunchProfileV2Schema} from '@happier-dev/protocol/profiles/v2/schema';
+    LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION} from '@happier-dev/protocol/profiles/v2/schema';
 import {
     ProviderBoundModelRefSchema} from '@happier-dev/protocol/providers/selection/v1';
 import {
@@ -44,7 +44,7 @@ describe('resolveLaunchProfileAuthoringIntent', () => {
     });
 
     it('keeps the current native model preference ahead of its historical migration default', () => {
-        const profile = LaunchProfileV2Schema.parse({ v: 2, id: 'work', name: 'Work', createdAt: 1, updatedAt: 30,
+        const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'work', name: 'Work', createdAt: 1, updatedAt: 30,
             preferredAgentTargetKey: 'agent:claude', preferredModelSelection: { v: 1, updatedAt: 30,
                 ref: { ...providerRef, modelId: 'current-model' } } });
         const result = resolveLaunchProfileAuthoringIntent({ profileId: 'work', profiles: [profile],
@@ -54,7 +54,7 @@ describe('resolveLaunchProfileAuthoringIntent', () => {
     });
 
     it('does not resurrect migration preferences after both current native fields are cleared', () => {
-        const profile = LaunchProfileV2Schema.parse({ v: 2, id: 'work', name: 'Work', createdAt: 1, updatedAt: 30 });
+        const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'work', name: 'Work', createdAt: 1, updatedAt: 30 });
         const completed = migration([{ sourceProfileId: 'work', kind: 'connection', connectionId: providerRef.providerConnectionId!,
             sourceRevision: 2, modelSelectionOrigin: 'implicit_default', modelSelection: providerRef }]);
         expect(resolveLaunchProfileAuthoringIntent({ profileId: 'work', profiles: [profile], migration: completed }))
@@ -64,7 +64,7 @@ describe('resolveLaunchProfileAuthoringIntent', () => {
 
     it('applies a slim profile preferred agent and exact provider-bound model selection', () => {
         const profile = LaunchProfileV2Schema.parse({
-            v: 2, id: 'work', name: 'Work', createdAt: 1, updatedAt: 2,
+            v: SESSION_PRESET_BODY_VERSION, id: 'work', name: 'Work', createdAt: 1, updatedAt: 2,
             preferredAgentTargetKey: 'agent:claude',
             preferredModelSelection: { v: 1, updatedAt: 2, ref: providerRef },
         });
@@ -81,7 +81,7 @@ describe('resolveLaunchProfileAuthoringIntent', () => {
 
     it('applies a slim profile’s exact brokered Team model selection', () => {
         const profile = LaunchProfileV2Schema.parse({
-            v: 2, id: 'work', name: 'Work', createdAt: 1, updatedAt: 2,
+            v: SESSION_PRESET_BODY_VERSION, id: 'work', name: 'Work', createdAt: 1, updatedAt: 2,
             preferredAgentTargetKey: 'agent:claude',
             preferredModelSelection: { v: 2, updatedAt: 2, ref: {
                 source: 'team_resource', teamId: 'team', resourceId: 'resource', expectedResourceRevision: 3,
@@ -150,7 +150,7 @@ describe('resolveLaunchProfileAuthoringIntent', () => {
 
     it('does not recover a pre-provenance DeepSeek selection from a retained slim profile', () => {
         const retained = LaunchProfileV2Schema.parse({
-            v: 2,
+            v: SESSION_PRESET_BODY_VERSION,
             id: 'deepseek',
             name: 'DeepSeek',
             preferredAgentTargetKey: 'agent:claude',

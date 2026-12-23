@@ -1,13 +1,16 @@
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, ProfileRowMutationV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, ProfileRowMutationV1Schema, ProfileRowReadRequestV1Schema, ProfileRowReadWithTransferV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryMutationRequestV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { listBuiltInSessionPresets } from '@happier-dev/protocol/profiles/visibilityV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { createCliActionDeps } from './createCliActionDeps';
 import { reloadConfiguration } from '@/configuration';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -114,7 +117,7 @@ describe('CLI Profile entity Action front door', () => {
     expect(revision).toBe(acknowledgedRevision);
     expect(memoryPost).toHaveBeenCalledTimes(2);
   });
-  it('reports unavailable coverage instead of a successful empty list when the Profile catalog is incomplete', async () => {
+  it('returns built-ins with unavailable coverage when the private Profile catalog is incomplete', async () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'profiles-account' })).toString('base64url')}.signature`;
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
@@ -135,7 +138,8 @@ describe('CLI Profile entity Action front door', () => {
     const result = await executor.execute('sessions.spawn.profiles.list', {},
       { serverId: 'profile-home', surface: 'cli', bypassApprovals: true });
     expect(result.ok ? true : result).toBe(true);
-    expect(result).toMatchObject({ ok: true, result: { items: [], coverage: 'unavailable', truncated: false } });
+    const builtIns = listBuiltInSessionPresets().map(({ id }) => ({ id, isBuiltIn: true }));
+    expect(result).toMatchObject({ ok: true, result: { items: builtIns, coverage: 'unavailable', truncated: false } });
     expect(post).not.toHaveBeenCalled();
   });
   it('changes only the desired favorite preference against the admitted current Settings winner', async () => {
@@ -143,6 +147,8 @@ describe('CLI Profile entity Action front door', () => {
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { success: true, version: 6 } });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+      if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
+        contentKeyFingerprint: null, signingKeyFingerprint: null, updatedAt: 0 } };
       if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { version: 5,
         content: { t: 'plain', v: { favoriteProfiles: ['kept'], profileEnabledById: { kept: false }, futurePreference: { keep: true } } } } };
       throw new Error(`unexpected_favorite_get:${url}`);
@@ -207,7 +213,7 @@ describe('CLI Profile entity Action front door', () => {
   it('uses the captured Home row and binds a SavedSecret revision in the same CAS', async () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'profiles-account' })).toString('base64url')}.signature`;
     const record = { v: 1, id: 'private', enabled: false, promptStack: [], secretBindings: { EXISTING: 'secret-kept' },
-      definition: { kind: 'inline', profile: { v: 2, id: 'private', name: 'Private', createdAt: 1, updatedAt: 1,
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'private', name: 'Private', createdAt: 1, updatedAt: 1,
         extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {} } } };
     const transferControl = { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, phase: 'active',
       sourceSettingsVersion: 5, migratedLogicalRevision: 0, inventory: [] } } };
@@ -238,8 +244,17 @@ describe('CLI Profile entity Action front door', () => {
           storedContent: { t: 'plain', v: { v: 1, name: 'Selected', kind: 'token', value: 'selected-boundary-value' } }, recipientEnvelope: null }] }) };
       throw new Error(`unexpected_profile_get:${path}`);
     });
-    const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200,
-      data: { status: 'updated', revision: 4, cursor: 4, referenceGuardRevision: 5 } });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+      const path = new URL(String(url)).pathname;
+      if (path === PROFILE_RECORD_READ_ROUTE_V1) {
+        expect(ProfileRowReadRequestV1Schema.parse(body)).toEqual({ id: record.id, includeTransferControl: true });
+        return { status: 200, data: ProfileRowReadWithTransferV1Schema.parse({
+          row: { status: 'present', revision: 3, content: { t: 'plain', v: record } }, transferControl,
+        }) };
+      }
+      expect(path).toBe(PROFILE_RECORDS_ROUTE_V1);
+      return { status: 200, data: { status: 'updated', revision: 4, cursor: 4, referenceGuardRevision: 5 } };
+    });
     const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'profile-home', serverHttpBaseUrl: 'https://profile-home.test' }));
     const context = { serverId: 'profile-home', surface: 'cli' as const, bypassApprovals: true };
@@ -259,11 +274,57 @@ describe('CLI Profile entity Action front door', () => {
       savedSecretRevisions: [{ resourceId: 'secret-selected', expectedRevision: 7 }],
     });
   });
+  it('creates a Role, a Workflow and a launch profile for the named Team, and passes the Home’s refusal on', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'profiles-account' })).toString('base64url')}.signature`;
+    const owner = { kind: 'team', teamId: 'release' } as const;
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+        contentKeyFingerprint: null, signingKeyFingerprint: null, updatedAt: 0 } };
+      if (path === '/v2/account/settings') return { status: 200, data: { version: 5, content: { t: 'plain', v: {} } } };
+      if (path === '/v1/features') return { status: 200, data: { features: {}, capabilities: {} } };
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), []) };
+      return { status: 404, data: { error: 'Artifact not found' } };
+    });
+    let refuse = false;
+    const created: unknown[] = [];
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+      expect(new URL(String(url)).pathname).toBe('/v1/artifacts');
+      if (!body || typeof body !== 'object' || !('id' in body)) throw new Error('invalid_artifact_create_fixture');
+      if (refuse) return { status: 403, data: { error: 'artifact_access_forbidden' } };
+      created.push(body);
+      return { status: 200, data: { id: body.id, headerVersion: 1, bodyVersion: 1, owner, access: 'admin', canManageGrants: true, canDelete: true } };
+    });
+    // Each CLI command opens its own Account settings, so each gets its own executor.
+    const executor = () => createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
+      sessionId: 'cli-global', mode: 'plain', ctx: null, resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
+        features: FeaturesResponseSchema.parse({ features: { workflows: { enabled: true } }, capabilities: {} }) }), serverId: 'profile-home', serverHttpBaseUrl: 'https://profile-home.test' }));
+    const context = { serverId: 'profile-home', surface: 'cli', bypassApprovals: true } as const;
+    const requests = [
+      ['roles.create', { owner, role: { name: 'Release lead', instructions: roleInstructionsFromTextV1('Lead the release'), runsAs: { kind: 'session' },
+        workspaceWrites: 'deny', secondOpinion: 'off', canDelegateToOtherRoles: true, enabled: true } }],
+      ['workflow.definition.create', { owner, definitionId: '11111111-1111-4111-8111-111111111111', metadata: { title: 'Release' },
+        definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }] } }],
+      ['launch_profiles.create', { owner, expectedRevision: 'absent', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'team-preset', name: 'Team preset', createdAt: 1, updatedAt: 1 } }],
+    ] as const;
+    for (const [action, input] of requests) {
+      const result = await executor().execute(action, input, context);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    }
+    expect(created).toEqual(requests.map(() => expect.objectContaining({ owner })));
+    refuse = true;
+    for (const [action, input] of requests) {
+      // Workflow Actions have their own published code for a refused access.
+      expect(await executor().execute(action, input, context), action).toMatchObject({ ok: false,
+        errorCode: action === 'workflow.definition.create' ? 'run_access_denied' : 'artifact_access_forbidden' });
+    }
+  });
   it('publishes the canonical private row without copying private metadata into the Artifact or writing a Settings mirror', async () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'profiles-account' })).toString('base64url')}.signature`;
     const record = { v: 1, id: 'private', enabled: false, secretBindings: {},
       promptStack: [{ id: 'private-stack', ref: { kind: 'doc', artifactId: 'private-doc' }, enabled: true, placement: 'system_append' }],
-      definition: { kind: 'inline', profile: { v: 2, id: 'private', name: 'Private', createdAt: 1, updatedAt: 1,
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'private', name: 'Private', createdAt: 1, updatedAt: 1,
         extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {} } } };
     const artifactRows = new Map<string, Readonly<Record<string, unknown>>>();
     vi.spyOn(axios, 'get').mockImplementation(async url => {

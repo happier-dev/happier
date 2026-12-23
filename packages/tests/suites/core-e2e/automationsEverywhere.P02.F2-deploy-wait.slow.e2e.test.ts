@@ -163,5 +163,5 @@ describe('AE.P02.F2-deploy-wait', () => {
     await approved.pending;
     await waitFor(async () => (await activations()).length === 1, { context: 'Exactly one real daemon deployment effect' });
     expect(await activations()).toHaveLength(1);
-  }, 0);
+  });
 });

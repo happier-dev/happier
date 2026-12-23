@@ -16,6 +16,9 @@ import { SessionAuthoringOpenResultV1Schema } from '@happier-dev/protocol/plugin
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -49,6 +52,7 @@ vi.mock('./projectsTreeRows', async (importOriginal) => {
     } };
 });
 const { useProjectsListModel } = await import('./useProjectsListModel');
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { ProjectsTree } = await import('./ProjectsTree');
 const { buildProjectsTreeRows } = await import('./projectsTreeRows');
 const { useProjectsTreeCheckoutFactsSource } = await import('./useProjectsTreeCheckoutFacts');
@@ -639,10 +643,33 @@ describe('Projects model Action admission', () => {
         await hook.unmount();
     });
 
+    it('lists a Project that only deploys once, with its Environments, never again as saved and not open (R6-LIVE D-8)', async () => {
+        const machine = createMachineFixture({ id: 'machine', activeAt: Date.now() });
+        storage.setState({ machines: { machine }, machineListByServerId: { [serverId]: [machine] } });
+        const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
+        const deployed = { id: detail.environment.projectSourceId, revision: 1, name: 'Tide tables', owner: { kind: 'account' as const, accountId: 'account-a' }, createdByAccountId: 'account-a', audience: [] };
+        const account = await captureLazyActionAccountContext(serverId);
+        await account.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
+            header: { kind: 'deployment-environment.v1', title: 'Production' }, body: JSON.stringify(detail.content) });
+        // The Home names each Environment's Project beside the list, as it does for a Project with no checkout here.
+        homes.answer(serverId, '/v1/deployments/environments', { body: DeploymentEnvironmentListResultV1Schema.parse({ ok: true,
+            items: [detail.environment], currentDeployments: [], runtimeTargetLinks: [], nextCursor: null,
+            projectSources: [{ id: deployed.id, name: deployed.name }] }) });
+        homes.answer(serverId, `/v1/projects/sources?serverId=${encodeURIComponent(serverId)}&query=`, { body: { ok: true,
+            sources: [deployed, { ...deployed, id: 'saved-only', name: 'Seed library' }], coverage: { complete: true, nextCursor: null } } });
+        homes.answer(serverId, `/v1/projects/sources/${deployed.id}`, { body: { ok: true, canManage: true, source: deployed } });
+        const hook = await renderHook(() => useProjectsListModel());
+        try {
+            await act(async () => { await hook.getCurrent().sourceCreation.controller.load(); });
+            await act(async () => { await vi.waitFor(() => expect(hook.getCurrent().treeProjects.map(project => project.name)).toContain('Tide tables'), { timeout: 10_000 }); });
+            expect(hook.getCurrent().deployOnlyCount).toBe(1);
+            expect(hook.getCurrent().saved?.items.map(item => item.title)).toEqual(['Seed library']);
+        } finally { await hook.unmount(); account.dispose(); }
+    });
+
     it('opens Save as a source on the checkout\'s own repository address', async () => {
         const { useProjectsSourcesComposition } = await import('./useProjectsSourcesComposition');
-        const opened = new Set<string>();
-        const hook = await renderHook(() => useProjectsSourcesComposition(opened));
+        const hook = await renderHook(() => useProjectsSourcesComposition());
         const listed = await renderHook(() => useProjectsListModel());
         const ref = listed.getCurrent().groups.projectGroups[0]!.items[0]!;
         // The SCM owner recorded the cloned checkout's repository on its accepted ref.

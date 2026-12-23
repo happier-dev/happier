@@ -52,7 +52,8 @@ describe('Happier temporary directory ownership', () => {
       expect(statSync(root).mode & 0o777).toBe(beforeMode);
       const owner = readHappierTempDirOwner(directory);
       expect(owner).toEqual({ v: 1, purpose: 'fixture', pid: process.pid,
-        processInstanceFingerprint: readProcessInstanceFingerprintSync(process.pid) });
+        processInstanceFingerprint: readProcessInstanceFingerprintSync(process.pid),
+        ...(process.platform === 'linux' ? { pidNamespace: expect.any(String) } : {}) });
       expect(readHappierTempDirOwnerLiveness(owner!)).toBe(owner?.processInstanceFingerprint ? 'alive' : 'unknown');
       if (process.platform !== 'win32') {
         expect(statSync(dirname(directory)).mode & 0o777).toBe(0o700);
@@ -72,6 +73,18 @@ describe('Happier temporary directory ownership', () => {
       expect(readHappierTempDirOwnerLiveness({ v: 1, purpose: 'fixture', pid: process.pid,
         processInstanceFingerprint: 'different-process-instance' })).toBe('gone');
     }
+  });
+
+  it.skipIf(process.platform !== 'linux')('never treats an owner from another PID namespace as gone', () => {
+    const root = mkdtempSync(join(tmpdir(), 'happier-temp-owner-namespace-'));
+    try {
+      const directory = createHappierTempDir({ purpose: 'fixture', root });
+      const owner = readHappierTempDirOwner(directory)!;
+      const exited = { ...owner, processInstanceFingerprint: 'different-process-instance' };
+      expect(readHappierTempDirOwnerLiveness(owner)).toBe('alive');
+      expect(readHappierTempDirOwnerLiveness(exited)).toBe('gone');
+      expect(readHappierTempDirOwnerLiveness({ ...exited, pidNamespace: 'pid:[1]' })).toBe('unknown');
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   it('resolves an existing trusted temp parent physically without following the private user-root leaf', () => {

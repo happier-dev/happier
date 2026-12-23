@@ -6,6 +6,7 @@ import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1 } from '@h
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { LaunchProfileArtifactV1Schema } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
@@ -29,7 +30,7 @@ afterEach(async () => {
     vi.useRealTimers();
 });
 
-const role = RoleArtifactV1Schema.parse({ name: 'Reviewer', instructions: 'Review the changes.',
+const role = RoleArtifactV1Schema.parse({ name: 'Reviewer', instructions: roleInstructionsFromTextV1('Review the changes.'),
     runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
 const profile = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1',
     profile: { id: 'portable-profile', name: 'Review environment', createdAt: 1, updatedAt: 1 } });

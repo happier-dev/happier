@@ -62,7 +62,7 @@ describe('webhook endpoint ActionSpecs', () => {
     // plugin caller can satisfy the Action: automation callers receive the
     // typed `present_user_required` failure instead of a hidden method.
     // Delivery control is requestable through Agent/MCP with configurable
-    // default approval; direct API/plugin admission remains withheld.
+    // default approval; its direct API/plugin admission remains withheld.
     const HOST_INTERNAL_PRESENT_USER_ACTION_IDS = [
       'plugin.webhook.delivery.movePending',
     ] as const;
@@ -75,7 +75,7 @@ describe('webhook endpoint ActionSpecs', () => {
       expect(spec.surfaces).toEqual(expect.objectContaining({
         ui: true,
         cli: true,
-        api: false,
+        api: hostExposed,
         plugin: hostExposed,
       }));
       expect(spec.inputSchema).toBeDefined();

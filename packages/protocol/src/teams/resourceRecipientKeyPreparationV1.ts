@@ -5,6 +5,7 @@ import { AccountPqCurrentBindingProofSchema, createAccountPqCurrentBindingSignin
   type AccountPqCurrentBinding } from '../crypto/accountPqCurrentBinding.js';
 import type { AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import type { EncryptedDataKeyPurpose } from '../crypto/keyDerivation.js';
 import type { XWingDraft11Kem } from '../crypto/xWingBoxV1.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
@@ -12,6 +13,36 @@ import type { ResourceAccessRecipientCensusV1, ResourceCurrentAccountRecipientV1
   ResourceRecipientKeyEnvelopeInputV1, ResourceRecipientKeyEnvelopeCommitInputV1,
   ResourceRecipientKeyEnvelopeCommitResponseV1, ResourceRecipientReadinessSummaryV1 } from './resourceGrantAccessV1.js';
 import type { AccountEncryptionCurrentnessResponse, AccountRecipientEnvelopeUnavailableReason } from '../account/encryptionMode.js';
+
+/** Translate the Account's public currentness projection for a resource writer. */
+export function readResourceBirthRecipientStateV1(currentness: Pick<AccountEncryptionCurrentnessResponse,
+  'pqEnrollmentAvailable' | 'rotatedContentKeyFingerprint' | 'signedXWingRecipient' | 'recipientEnvelopeReadiness'>) {
+  if (currentness.pqEnrollmentAvailable || currentness.rotatedContentKeyFingerprint || currentness.signedXWingRecipient) {
+    return 'current' as const;
+  }
+  const readiness = currentness.recipientEnvelopeReadiness;
+  return readiness?.status === 'unavailable' && readiness.reason === 'encryption_inconsistent'
+    ? 'unavailable' as const : 'predecessor' as const;
+}
+
+/**
+ * Select the envelope representation for a fresh resource. Recipient proof and
+ * installation readiness are admitted separately. Persisted keys dispatch by tag.
+ */
+export function resolveResourceBirthEnvelopeV1(input: Readonly<{
+  mode: 'plain' | 'e2ee';
+  accountRecipient: 'current' | 'predecessor' | 'unavailable';
+  custody: 'local-root' | 'public-recipient';
+}>) {
+  if (input.mode === 'plain') return { kind: 'plain' } as const;
+  if (input.accountRecipient === 'unavailable') return { kind: 'unavailable' } as const;
+  if (input.accountRecipient === 'predecessor') {
+    return { kind: 'legacy', tag: ENCRYPTED_DATA_KEY_LEGACY_TAG } as const;
+  }
+  return input.custody === 'local-root'
+    ? { kind: 'self', tag: ENCRYPTED_DATA_KEY_SELF_TAG } as const
+    : { kind: 'other', tag: ENCRYPTED_DATA_KEY_OTHER_TAG } as const;
+}
 
 export type VerifiedOtherResourceRecipientV1 = Readonly<{
   recipientAccountId: string;
@@ -50,7 +81,8 @@ export async function resolveVerifiedResourceRecipientV1(input: Readonly<Partial
 export type OwnAccountRecipientCustodyV1 = Readonly<{ accountId: string; xWingPublicKey: Uint8Array }>;
 
 /** Read the Home's result before verifying the returned proof against local custody. */
-export function requireAccountSealCurrentnessProofV1(currentness: AccountEncryptionCurrentnessResponse) {
+export function requireAccountSealCurrentnessProofV1(currentness: Pick<AccountEncryptionCurrentnessResponse,
+  'mode' | 'recipientEnvelopeReadiness' | 'signedXWingRecipient'>) {
   if (currentness.recipientEnvelopeReadiness?.status === 'unavailable') {
     throw new AccountRecipientKeyUnavailableError(currentness.recipientEnvelopeReadiness.reason);
   }
@@ -155,19 +187,20 @@ export function summarizeResourceRecipientReadinessV1(encryptionMode: ResourceAc
  * the resource carries. Unavailable recipients (Plain, setup required, inconsistent) are never owed.
  */
 export function isResourceRecipientEnvelopeOwedV1(
-  recipient: Pick<ResourceRecipientCensusRowV1, 'contentPublicKeyFingerprint' | 'recipientContentPublicKeyFingerprint' | 'encryptedDataKey' | 'signedXWingRecipient'>
-    & Readonly<{ contentKey: Pick<ResourceRecipientCensusRowV1['contentKey'], 'status'>; encryptedProvenanceDataKey?: string | null }>,
+  recipient: Pick<ResourceRecipientCensusRowV1, 'contentPublicKeyFingerprint' | 'recipientContentPublicKeyFingerprint' | 'signedXWingRecipient'>
+    & Readonly<{ contentKey: Pick<ResourceRecipientCensusRowV1['contentKey'], 'status'>;
+      encryptedDataKey: Uint8Array | string | null; encryptedProvenanceDataKey?: string | null; canReadProvenance?: boolean }>,
   channels: Readonly<{ provenance?: boolean }> = {},
 ): boolean {
   if (!recipient.contentPublicKeyFingerprint
     || (recipient.contentKey.status !== 'available' && !recipient.signedXWingRecipient)) return false;
-  return recipient.recipientContentPublicKeyFingerprint !== recipient.contentPublicKeyFingerprint || !recipient.encryptedDataKey
-    || (channels.provenance === true && !recipient.encryptedProvenanceDataKey);
+  return recipient.recipientContentPublicKeyFingerprint !== recipient.contentPublicKeyFingerprint || !recipient.encryptedDataKey?.length
+    || (channels.provenance === true && recipient.canReadProvenance !== false && !recipient.encryptedProvenanceDataKey);
 }
 
 /** A census owes envelopes only for a keyed E2EE resource, and never to its owner. */
 export function listOwedResourceRecipientsV1<Recipient extends ResourceRecipientCensusRowV1 & Readonly<{ encryptedProvenanceDataKey?: string | null }>>(
-  census: Readonly<{ ownerAccountId: string; encryptionMode: ResourceAccessRecipientCensusV1['encryptionMode'];
+  census: Readonly<{ ownerAccountId: string | null; encryptionMode: ResourceAccessRecipientCensusV1['encryptionMode'];
     dataEncryptionKey: string | null; recipients: readonly Recipient[] }>,
   channels: Readonly<{ provenance?: boolean }> = {},
 ): Recipient[] {
@@ -283,7 +316,7 @@ export async function sealResourceRecipientKeyEnvelopesV1(params: Readonly<{
 }
 
 /** Resource address validation and additional key channels remain in the resource adapter. */
-export async function runResourceRecipientKeyPreparationV1<Census extends ResourceAccessRecipientCensusV1>(params: Readonly<{
+export async function runResourceRecipientKeyPreparationV1<Census extends Omit<ResourceAccessRecipientCensusV1, 'ownerAccountId'> & Readonly<{ ownerAccountId: string | null }>>(params: Readonly<{
   dataKey: Uint8Array | null;
   openedDataEncryptionKey: string | null;
   purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
@@ -302,7 +335,12 @@ export async function runResourceRecipientKeyPreparationV1<Census extends Resour
   params.signal?.throwIfAborted();
   params.validateIdentity(census);
   const empty = { appliedRecipientAccountIds: [], skippedRecipientAccountIds: [] };
-  if (census.encryptionMode === 'plain' || !params.dataKey) return empty;
+  if (census.encryptionMode === 'plain') return empty;
+  if (!params.dataKey) {
+    // Without the key nobody who is owed it can receive it, so an owed recipient is a refusal rather than nothing to do.
+    if (!listOwedResourceRecipientsV1(census).length) return empty;
+    throw Object.assign(new Error('resource_encryption_material_unavailable'), { code: 'resource_encryption_material_unavailable' });
+  }
   if (!census.dataEncryptionKey || !census.callerDataEncryptionKey
     || census.callerDataEncryptionKey !== params.openedDataEncryptionKey) {
     throw params.dataKeyChangedError?.() ?? Object.assign(new Error('resource_data_key_changed'), { code: 'resource_data_key_changed' });

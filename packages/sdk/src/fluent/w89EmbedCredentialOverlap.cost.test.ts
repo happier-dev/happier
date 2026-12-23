@@ -6,8 +6,14 @@ import { createEmbed } from './embed.js';
 it('revokes the minted child on Session refusal without requesting Account key material', async () => {
   const events: string[] = [];
   const refusal = new Error('session_read_failed');
-  const material = Promise.withResolvers<{ type: 'dataKey'; machineKey: Uint8Array }>();
-  const firstEffect = Promise.withResolvers<'key requested' | 'child revoked'>();
+  let settleMaterial!: (value: { type: 'dataKey'; machineKey: Uint8Array }) => void;
+  const material = new Promise<{ type: 'dataKey'; machineKey: Uint8Array }>((resolve) => {
+    settleMaterial = resolve;
+  });
+  let settleFirstEffect!: (value: 'key requested' | 'child revoked') => void;
+  const firstEffect = new Promise<'key requested' | 'child revoked'>((resolve) => {
+    settleFirstEffect = resolve;
+  });
   const embed = createEmbed({
     apiTokens: {
       self: async () => ({
@@ -32,24 +38,24 @@ it('revokes the minted child on Session refusal without requesting Account key m
           newChat: { enabled: false },
         },
       }),
-      createChild: async () => ({
-        token: 'hap_child_tok',
-        apiToken: { tokenId: 'tok-child', expiresAt: '2030-01-01T00:00:00.000Z' },
-      }),
       revokeChild: async (tokenId: string) => {
         events.push(`revoked ${tokenId}`);
-        firstEffect.resolve('child revoked');
+        settleFirstEffect('child revoked');
         return { revoked: true };
       },
     } as unknown as Parameters<typeof createEmbed>[0]['apiTokens'],
+    createChildToken: async () => ({
+      token: 'hap_child_tok',
+      apiToken: { tokenId: 'tok-child', expiresAt: '2030-01-01T00:00:00.000Z' },
+    }) as unknown as Awaited<ReturnType<Parameters<typeof createEmbed>[0]['createChildToken']>>,
     machineSessions: () => { throw new Error('unexpected'); },
     sessions: {} as Parameters<typeof createEmbed>[0]['sessions'],
     requireSessionId: (id) => id,
     readSession: async () => { throw refusal; },
     getAccountMaterial: () => {
       events.push('key requested');
-      firstEffect.resolve('key requested');
-      return material.promise;
+      settleFirstEffect('key requested');
+      return material;
     },
   });
   const result = embed.createCredential({
@@ -59,11 +65,11 @@ it('revokes the minted child on Session refusal without requesting Account key m
   }).catch((error: unknown) => error);
 
   try {
-    expect(await Promise.race([firstEffect.promise, result])).toBe('child revoked');
+    expect(await Promise.race([firstEffect, result])).toBe('child revoked');
     expect(await result).toBe(refusal);
     expect(events).toEqual(['revoked tok-child']);
   } finally {
-    material.resolve({ type: 'dataKey', machineKey: new Uint8Array(32) });
+    settleMaterial({ type: 'dataKey', machineKey: new Uint8Array(32) });
     await result;
   }
 }, 30_000);

@@ -1,7 +1,7 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { renderScreen } from '@/dev/testkit';
+import { flattenTestStyle, renderScreen } from '@/dev/testkit';
 import { ListPresentationProvider, useListPresentation } from '@/components/ui/lists/listPresentation';
 import { usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
 import { FLOATING_OVERLAY_METRICS } from './floatingOverlayMetrics';
@@ -229,8 +229,9 @@ describe('FloatingOverlay', () => {
         // floating hairline, so the clipped surface carries no border or flat edge of its own.
         expect(clipStyle.borderWidth).toBe(0);
         expect(clipStyle.borderBottomColor).toBeUndefined();
-        const hairlines = screen.findAll((node) => String(node.type) === 'Rect' && node.props.fill === 'none');
-        expect(hairlines.map((node) => node.props.stroke)).toContain('rgba(0,0,0,0.08)');
+        const hairlines = screen.findAll((node) => typeof node.type === 'string' && node.props.pointerEvents === 'none')
+            .map((node) => flattenTestStyle(node.props.style));
+        expect(hairlines).toContainEqual(expect.objectContaining({ borderColor: 'rgba(0,0,0,0.08)' }));
         expect(hasShadow(frameStyle)).toBe(true);
         expect(hasShadow(clipStyle)).toBe(false);
     });

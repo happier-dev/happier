@@ -322,7 +322,11 @@ describe('daemon to exact mounted UI browser Action', () => {
     expect(actionResult.resultSummary.text).toBe(text);
     expect(actionResult.resultSummary.elements).toEqual(data.elements);
     expect(JSON.stringify(result)).not.toContain('private-token');
-    expect(mounted.controlService.getActionTimeline(view)[0]?.resultSummary).toMatchObject({ textLength: text.length, truncated: true });
+    // The timeline lists every element, but only the length of the page's text and never a selector.
+    const timeline = mounted.controlService.getActionTimeline(view)[0]?.resultSummary;
+    expect(timeline).toMatchObject({ textLength: text.length,
+      elements: data.elements.map(() => ({ selectorAvailable: true, textLength: text.length })) });
+    expect(JSON.stringify(timeline)).not.toMatch(/Observation|#item-|private-token/);
   });
 
   it('takes and hands back the mounted controller through scoped Actions', async () => {

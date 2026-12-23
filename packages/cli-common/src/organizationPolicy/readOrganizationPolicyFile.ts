@@ -9,6 +9,7 @@ import {
   type OrganizationPolicyLoadResult,
   type OrganizationPolicySourceContent,
 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import type { RuntimeAssetPath } from '../process/processCustodySupportExecutable.js';
 import { resolveWindowsProgramFiles } from './windowsProgramFiles.js';
 
 export function resolveOrganizationPolicyFilePath(platform: NodeJS.Platform, resolveProgramFiles: () => string = resolveWindowsProgramFiles): string {
@@ -60,12 +61,15 @@ export function readMacosManagedPreference(
     : invalid('managed_payload_type_invalid');
 }
 
-export function loadOrganizationPolicy(deps: OrganizationPolicyReadDeps = {
-  platform: process.platform,
-  readFile: readFileSync,
-  resolveProgramFiles: resolveWindowsProgramFiles,
-  readManagedPreference: readMacosManagedPreference,
-}): OrganizationPolicyLoadResult {
+export function loadOrganizationPolicy(options: OrganizationPolicyReadDeps | Readonly<{
+  resolveRuntimeAssetPath?: RuntimeAssetPath;
+}> = {}): OrganizationPolicyLoadResult {
+  const deps = 'platform' in options ? options : {
+    platform: process.platform,
+    readFile: readFileSync,
+    resolveProgramFiles: () => resolveWindowsProgramFiles(options.resolveRuntimeAssetPath),
+    readManagedPreference: readMacosManagedPreference,
+  };
   let file: OrganizationPolicySourceContent<Uint8Array>;
   try {
     const path = resolveOrganizationPolicyFilePath(deps.platform, deps.resolveProgramFiles);

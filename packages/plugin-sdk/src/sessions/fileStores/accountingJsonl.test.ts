@@ -19,9 +19,9 @@ async function setup(failProjection?: () => boolean) {
   const root = await mkdtemp(join(tmpdir(), 'happier-accounting-frontier-')); roots.push(root);
   const file = join(root, 'native.jsonl');
   await writeFile(file, line('first', 10));
-  const read = (cursor?: string, changedFiles?: readonly string[], maxSerializedBytes?: number) => {
+  const read = (cursor?: string, changedFiles?: readonly string[], maxSerializedBytes?: number, projection?: string) => {
     const observation = changedFiles === undefined ? {} : { changedFiles };
-    return readAgentAccountingJsonlSource({ roots: [root], sourceKey: root,
+    return readAgentAccountingJsonlSource({ roots: [root], sourceKey: root, ...(projection === undefined ? {} : { projection }),
     invocation: {
       ...observation,
       ...(maxSerializedBytes === undefined ? {} : { maxSerializedBytes }),
@@ -53,6 +53,31 @@ async function setup(failProjection?: () => boolean) {
   };
   return { root, file, read };
 }
+
+it('rereads the whole source once when its projection changes, without reporting a gap', async () => {
+  const { root, file, read } = await setup();
+  const second = join(root, 'second.jsonl');
+  await writeFile(second, line('second', 20));
+  const advance = async (...args: Parameters<typeof read>) => {
+    const result = await read(...args);
+    if (!result.ok || result.value.outcome !== 'advanced') throw new Error(`Expected an advanced read, got ${JSON.stringify(result)}`);
+    return { ids: result.value.observations.map(row => row.inferenceId).sort(), cursor: result.value.nextCursor, coverage: result.value.coverage };
+  };
+  const original = await advance();
+
+  // Only one file changed since, but every record was projected the old way.
+  await appendFile(file, line('appended', 30));
+  const corrected = await advance(original.cursor, [file], undefined, 'next');
+  expect(corrected).toMatchObject({ ids: ['appended', 'first', 'second'], coverage: { complete: true } });
+  await expect(read(corrected.cursor, undefined, undefined, 'next')).resolves.toMatchObject({ ok: true, value: { outcome: 'unchanged' } });
+
+  // History that went missing stays missing, whether it went before the change or with it.
+  await rm(second);
+  const lost = { complete: false, reason: 'native_source_history_unavailable' };
+  expect(await advance(corrected.cursor, undefined, undefined, 'later')).toMatchObject({ ids: ['appended', 'first'], coverage: lost });
+  const before = await advance(corrected.cursor, undefined, undefined, 'next');
+  expect(await advance(before.cursor, undefined, undefined, 'later')).toMatchObject({ ids: ['appended', 'first'], coverage: lost });
+});
 
 it('pages around an oversized observation once while retaining the explicit whole-result limit', async () => {
   const { file, read } = await setup();

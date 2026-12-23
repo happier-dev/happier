@@ -20,15 +20,18 @@ export function useMachinePresetUpdates(input: Readonly<{ serverId: string; mach
   const observation = useMachineField(machineId, 'daemonState', 'setup', { serverId, enabled: active });
   const { binding } = useServerCredentialAccountScopeBinding(serverId);
   const homeId = getServerProfileById(serverId)?.serverIdentityId ?? null;
-  const hasAttachedPresets = observation?.attachedPresets?.some(source => source.kind === 'accountPreset') === true;
+  const presetIds = React.useMemo(() => [...new Set((observation?.attachedPresets ?? [])
+    .flatMap(source => source.kind === 'accountPreset' ? [source.presetId] : []))].sort(), [observation?.attachedPresets]);
+  const filter = React.useMemo(() => ({ presetIds }), [presetIds]);
+  const hasAttachedPresets = presetIds.length > 0;
   React.useEffect(() => active && homeId && binding && hasAttachedPresets
-    ? retainMachinePresets(binding, homeId, undefined, { projection: 'revisions' }) : undefined,
-  [active, homeId, binding, hasAttachedPresets]);
+    ? retainMachinePresets(binding, homeId, undefined, { ...filter, projection: 'revisions' }) : undefined,
+  [active, homeId, binding, hasAttachedPresets, filter]);
   const subscribeRevisions = React.useCallback((listener: () => void) =>
     active && hasAttachedPresets ? subscribeMachinePresets([serverId], listener) : () => {},
   [active, hasAttachedPresets, serverId]);
-  const readRevisions = React.useCallback(() => readMachinePresetRevisionsSnapshot(serverId, homeId ?? '', binding?.accountId),
-    [serverId, homeId, binding?.accountId]);
+  const readRevisions = React.useCallback(() => readMachinePresetRevisionsSnapshot(serverId, homeId ?? '', binding?.accountId, filter),
+    [serverId, homeId, binding?.accountId, filter]);
   const revisions = React.useSyncExternalStore(subscribeRevisions, readRevisions, readRevisions);
   const previousPresetUpdates = React.useRef<readonly MachineSetupPresetUpdateV1[]>([]);
   const notices: MachineSetupPresetUpdateV1[] = [];

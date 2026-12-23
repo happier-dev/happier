@@ -63,7 +63,7 @@ export function ProductKpiStrip(
     <View
       testID={props.testID}
       onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}
-      style={[styles.strip, grid ? styles.grid : styles.stripRule]}
+      style={grid ? undefined : styles.stripRule}
       role={props.impact ? undefined : 'tablist'}
     >
       {props.impact ? (
@@ -77,30 +77,42 @@ export function ProductKpiStrip(
           testID={`${props.testID}.impact`}
         />
       ) : (
-        props.kpis.map((kpi, index) => (
-          <KpiTile
-            key={kpi.id}
-            kpi={kpi}
-            selected={kpi.id === props.selected}
-            onSelect={props.onSelect}
-            windowLabel={props.windowLabel}
-            locale={props.locale}
-            grid={grid}
-            short={short}
-            index={index}
-            count={props.kpis.length}
-            wide={
-              grid &&
-              index === props.kpis.length - 1 &&
-              props.kpis.length % 2 === 1
-            }
-            unavailable={kpi.id === 'visitors' && !props.actorsAvailable}
-            testID={`${props.testID}.${kpi.id}`}
-          />
-        ))
+        <ProductKpiRows grid={grid}>
+          {props.kpis.map((kpi, index) => (
+            <KpiTile
+              key={kpi.id}
+              kpi={kpi}
+              selected={kpi.id === props.selected}
+              onSelect={props.onSelect}
+              windowLabel={props.windowLabel}
+              locale={props.locale}
+              grid={grid}
+              short={short}
+              index={index}
+              count={props.kpis.length}
+              wide={
+                grid &&
+                index === props.kpis.length - 1 &&
+                props.kpis.length % 2 === 1
+              }
+              unavailable={kpi.id === 'visitors' && !props.actorsAvailable}
+              testID={`${props.testID}.${kpi.id}`}
+            />
+          ))}
+        </ProductKpiRows>
       )}
     </View>
   );
+}
+
+function ProductKpiRows({ grid, children }: Readonly<{ grid: boolean; children: React.ReactNode }>) {
+  if (!grid) return <View style={styles.row}>{children}</View>;
+  const tiles = React.Children.toArray(children);
+  const rows: React.ReactNode[] = [];
+  for (let index = 0; index < tiles.length; index += 2) {
+    rows.push(<View key={index} style={styles.row}>{tiles.slice(index, index + 2)}</View>);
+  }
+  return rows;
 }
 
 const KpiTile = React.memo(function KpiTile(
@@ -179,7 +191,6 @@ const KpiTile = React.memo(function KpiTile(
         styles.tile,
         props.grid ? styles.tileGrid : null,
         tileEdges(props.grid, props.index, props.count),
-        props.wide ? styles.tileWide : null,
         hovered && !props.selected ? styles.tileHover : null,
       ]}
     >
@@ -246,7 +257,7 @@ function ImpactSummary(
     meaningfulDrop ? styles.warning : styles.comparison;
   const count = impact.metrics.length + 2;
   return (
-    <>
+    <ProductKpiRows grid={props.grid}>
       {impact.metrics.map((metric, index) => {
         const rate = isProductRateMetric(metric.id);
         const change = rate
@@ -358,18 +369,17 @@ function ImpactSummary(
           </View>
         ) : null}
       </View>
-    </>
+    </ProductKpiRows>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  strip: { flexDirection: 'row', alignItems: 'stretch' },
+  row: { flexDirection: 'row', alignItems: 'stretch' },
   // The strip is the chart's tab row: one divider under it carries the selected tile's rule (lab r2).
   stripRule: {
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: theme.colors.border.divider,
   },
-  grid: { flexWrap: 'wrap' },
   // Tiles pad like the lab's card inset (`native-analytics-1202`); the strip already sits inside the card's own padding.
   tile: {
     flexGrow: 1,
@@ -382,7 +392,6 @@ const styles = StyleSheet.create((theme) => ({
     borderRightColor: theme.colors.border.divider,
   },
   tileGrid: {
-    flexBasis: '50%',
     paddingTop: theme.space.s12,
     paddingHorizontal: theme.space.s14,
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -395,7 +404,6 @@ const styles = StyleSheet.create((theme) => ({
   tileFigures: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto' },
   // Three mono event keys with their changes need more room than a release line.
   tileShifts: { flexGrow: 1.5 },
-  tileWide: { flexBasis: '100%', borderRightWidth: 0 },
   tileHover: { backgroundColor: theme.colors.surface.hover },
   label: { color: theme.colors.text.secondary },
   labelSelected: { color: theme.colors.text.primary },

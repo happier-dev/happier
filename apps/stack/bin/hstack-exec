@@ -24,11 +24,13 @@ fi
 invoked_cwd=$(pwd -P) || exit 1
 executor_repo_root=$repo_root
 command_repo_root=
+command_repo_explicit=0
 case "${1-}" in
   --repo=*) command_repo_root=${1#--repo=}; shift; [ -n "$command_repo_root" ] || exit 64 ;;
   --repo) shift; command_repo_root=${1-}; [ -n "$command_repo_root" ] || exit 64; shift ;;
 esac
 if [ -n "$command_repo_root" ]; then
+  command_repo_explicit=1
   case "$command_repo_root" in
     /*) command_repo_root=$(CDPATH= cd -- "$command_repo_root" && pwd -P) || exit 1 ;;
     *) printf '%s\n' '[preferred-execution] --repo requires an absolute sibling checkout' >&2; exit 1 ;;
@@ -55,7 +57,7 @@ if [ -n "$command_repo_root" ]; then
 fi
 list_execution_workers=0
 list_execution_workers_class=
-list_execution_workers_with_memory_floor=0
+list_execution_worker_fields=0
 select_git_worker=0
 case "${1-}" in
   --select-git-worker) select_git_worker=1; shift ;;
@@ -67,17 +69,17 @@ case "${1-}" in
     [ "$#" -eq 1 ] || exit 64
     list_execution_workers=1
     list_execution_workers_class=${1#*=}
-    list_execution_workers_with_memory_floor=1 ;;
+    list_execution_worker_fields=1 ;;
   --execution-workers-with-resource-floors=?*)
     [ "$#" -eq 1 ] || exit 64
     list_execution_workers=1
     list_execution_workers_class=${1#*=}
-    list_execution_workers_with_memory_floor=2 ;;
+    list_execution_worker_fields=2 ;;
   --execution-worker-endpoints=?*)
     [ "$#" -eq 1 ] || exit 64
     list_execution_workers=1
     list_execution_workers_class=${1#*=}
-    list_execution_workers_with_memory_floor=3 ;;
+    list_execution_worker_fields=3 ;;
   --execution-workers=|--execution-workers-with-memory-floor|--execution-workers-with-memory-floor=|--execution-workers-with-resource-floors|--execution-workers-with-resource-floors=|--execution-worker-endpoints|--execution-worker-endpoints=) exit 64 ;;
 esac
 
@@ -149,17 +151,16 @@ run_remote_ssh_probe() {
 }
 
 score_load_sample() {
-  # A named worker sample supplies the broker's hard-capacity verdict (29),
-  # including compiler headroom and the host reserve. Older and unnamed
-  # samples retain the physical and jobs-slice bounds. Current pressure
-  # orders eligible candidates and leaves temporary waits admissible.
+  # A named worker sample supplies the broker's hard-capacity verdict (29).
+  # Older and unnamed samples can establish the physical bound. Current
+  # pressure orders eligible candidates and leaves temporary waits admissible.
   printf '%s\n' "$1" | awk -v heavy="${2-0}" -v minimum_capacity="${3-0}" '
     {
       if ($1 <= 0 || $2 < 0) exit
       if (minimum_capacity > 0 && $27 ~ /^[0-9]+$/ && $27 > 0) minimum_capacity = $27
       if (minimum_capacity > 0) {
         if ($29 == "0") exit
-        if ($29 != "1" && ($8 < minimum_capacity || ($25 ~ /^[0-9]+$/ && $25 < minimum_capacity))) exit
+        if ($29 != "1" && $8 < minimum_capacity) exit
       }
       ratio = $3
       if ($8 > 0) ratio = $7 / $8
@@ -291,6 +292,63 @@ try_run_self_dispatching_package_command() {
   # package-manager process does neither, including for isolation admission
   # wrappers. Preserve the original argv and the script's terminal result.
   exec "$@"
+}
+
+# A literal Vitest file in a sparse lane. The answer needs no installed packages,
+# so a lane without node_modules can start its own test from the package folder.
+is_sparse_focused_test() {
+  if [ -z "${sparse_focused_status-}" ]; then
+    sparse_focused_status=1
+    focused_component=${invoked_cwd#"$command_cwd_root/"}
+    case "$focused_component: $* " in
+      apps/*:*vitest*|packages/*:*vitest*)
+        run_dependency_free_node "$executor_repo_root/scripts/testing/lib/focusedWorktreeInput.mjs" \
+          --probe "$command_cwd_root" "$focused_component" "$@"
+        sparse_focused_status=$? ;;
+    esac
+  fi
+  return "$sparse_focused_status"
+}
+
+# A package type check from a lane takes a quick slot too, and compares with the lane's base.
+try_run_focused_typecheck() {
+  case "${invoked_cwd#"$command_cwd_root/"}: $* " in packages/protocol:*typecheck*) ;; *) return 1 ;; esac
+  # A linked worktree is a lane. The coordinating checkout holds everybody's edits.
+  [ -f "$command_cwd_root/.git" ] || return 1
+  node "$executor_repo_root/scripts/testing/runFocusedTypecheck.mjs" --probe "$command_cwd_root" packages/protocol "$@" || return 1
+  ensure_launcher_control_scope "$@"
+  HAPPIER_EXEC_CONFIG_PATH="$config_path" \
+    exec node "$executor_repo_root/scripts/testing/runFocusedTypecheck.mjs" --run "$command_cwd_root" packages/protocol
+}
+
+try_run_sparse_focused_test() {
+  [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ] && [ -z "${CI-}" ] \
+    && [ "${command_mode-}" = auto ] && [ "${target_count-0}" -gt 0 ] \
+    && [ -z "$explicit_target" ] && [ "$control_stdin" = 0 ] && [ "$(uname -s 2>/dev/null || true)" = Linux ] || return 1
+  [ -n "${queue_first_option-}" ] || try_run_focused_typecheck "$@" || :
+  if is_sparse_focused_test "$@"; then :
+  else
+    [ "$sparse_focused_status" = 1 ] && return 1
+    exit "$sparse_focused_status"
+  fi
+  ensure_launcher_control_scope "$@"
+
+  # Carry the ordinary dispatcher's named environment to the same worker
+  # command. A caller's explicit `env` assignments retain precedence.
+  focused_environment=0
+  if [ "${1##*/}" = env ]; then shift; focused_environment=1; fi
+  for focused_name in $command_preparation_environment_names $command_payload_environment_names $command_vitest_environment_names; do
+    eval "focused_present=\${$focused_name+x}"
+    [ "$focused_present" = x ] || continue
+    eval "focused_value=\${$focused_name}"
+    set -- "$focused_name=$focused_value" "$@"
+    focused_environment=1
+  done
+  [ "$focused_environment" = 0 ] || set -- env "$@"
+  HAPPIER_EXEC_CONFIG_PATH="$config_path" \
+    exec node "$executor_repo_root/scripts/testing/runExactTree.mjs" --foreground \
+    --focused-worktree "$command_cwd_root" "$focused_component" \
+    ${queue_first_option:+--queue-first} -- "$@"
 }
 
 is_heavyweight_dispatch_class() {
@@ -438,6 +496,7 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
   heavyweight_admission_projects=
   heavyweight_forwarded_options=
   heavyweight_exact_admission=0
+  heavyweight_admission_runner=run_heavyweight_admission
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --admission-root=*) heavyweight_admission_root=${1#--admission-root=} ;;
@@ -461,6 +520,7 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
         heavyweight_forwarded_options="$heavyweight_forwarded_options '$(printf '%s' "$1" | sed "s/'/'\"'\"'/g")'" ;;
       --no-wait) heavyweight_no_wait=1 ;;
       --queue-first) heavyweight_forwarded_options="$heavyweight_forwarded_options --queue-first" ;;
+      --prepare-under-admission) heavyweight_admission_runner=run_prepared_validation_admission ;;
       --measure-full-coherence-memory|--measure-cli-compiler-memory) heavyweight_forwarded_options="$heavyweight_forwarded_options $1" ;;
       --exec-admitted) heavyweight_exec_admitted=1 ;;
       --require-inherited) heavyweight_require_inherited=1 ;;
@@ -536,7 +596,7 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
     resolve_command_policy "$@"
     refuse_controller_local_tests 'local admission' "$@"
   fi
-  run_heavyweight_admission "$heavyweight_admission_root" "$heavyweight_admission_class" "$heavyweight_admission_machine" "$@"
+  "$heavyweight_admission_runner" "$heavyweight_admission_root" "$heavyweight_admission_class" "$heavyweight_admission_machine" "$@"
 fi
 
 mark_public_typecheck_dispatch() {
@@ -924,7 +984,7 @@ restart_launcher() {
     [ "${explicit_tty-0}" != 1 ] || set -- --tty "$@"
     set -- --allow-target "--target=$explicit_target" "$@"
   fi
-  [ -z "$command_repo_root" ] || set -- "--repo=$command_repo_root" "$@"
+  [ "$command_repo_explicit" = 0 ] || set -- "--repo=${command_repo_root:-$executor_repo_root}" "$@"
   [ "$select_git_worker" = 0 ] || set -- --select-git-worker "$@"
   if [ "${restart_via_execution_host-0}" = 1 ]; then
     exec node "$script_dir/../scripts/execution_host_bridge.mjs" "--native-launcher=$launcher_path" -- "$@"
@@ -942,6 +1002,20 @@ ensure_launcher_control_scope() {
   restart_in_control_scope=1
   restart_launcher "$@"
 }
+
+# Check the original cwd before --cwd or package dispatch can select a path in
+# the launcher's checkout. Git worktrees and ordinary clones both have a marker.
+if [ "$command_repo_explicit" = 0 ] && [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ]; then
+  caller_checkout=$invoked_cwd
+  while [ -n "$caller_checkout" ] && [ "$caller_checkout" != "$repo_root" ]; do
+    if [ -f "$caller_checkout/.git" ] || [ -d "$caller_checkout/.git" ]; then
+      printf '[preferred-execution] current Git checkout %s differs from launcher checkout %s. Pass --repo=<absolute sibling checkout> or use the intended checkout launcher.\n' \
+        "$caller_checkout" "$repo_root" >&2
+      exit 64
+    fi
+    caller_checkout=${caller_checkout%/*}
+  done
+fi
 
 explicit_target=
 allow_target=0
@@ -1156,9 +1230,19 @@ if [ "$list_execution_workers" = 0 ]; then
   # An already-placed child or explicitly local publisher may operate on a
   # temporary repository. A controller's Git worker query only selects a
   # target, so allow it even when the caller already runs through hstack.
-  if [ "${HAPPIER_DEV_TARGET_EXECUTION-}" = 1 ] || {
-    [ "${HAPPIER_HSTACK_EXECUTION-}" = 1 ] && [ "$select_git_worker" = 0 ];
+  run_in_placed_context=0
+  if [ "${HAPPIER_DEV_TARGET_EXECUTION-}" = 1 ]; then
+    run_in_placed_context=1
+  elif [ "$select_git_worker" = 0 ] && {
+    [ "${HAPPIER_HSTACK_EXECUTION-}" = 1 ] ||
+      [ -n "${HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT-}${HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN-}" ];
   }; then
+    resolve_command_policy "$@"
+    # Canonical host observations can reach configured hosts from the
+    # controller without acquiring another slot or preparing a worker tree.
+    if [ "$policy_commandClass" != host-observation ]; then run_in_placed_context=1; fi
+  fi
+  if [ "$run_in_placed_context" = 1 ]; then
     if [ -n "$explicit_target" ]; then
       refuse_admitted_worker_redispatch
       printf '%s\n' '[preferred-execution] nested exact-target execution is not allowed' >&2
@@ -1191,10 +1275,11 @@ fi
 # this wrapper makes a second placement decision or reserves local capacity.
 # Explicit target/local requests retain their established placement semantics.
 if [ "${1-}" = -- ]; then shift; fi
-if [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ] && [ -z "$explicit_target" ] && [ "$explicit_relative_cwd_set" != 1 ]; then
+command_cwd_root=${command_repo_root:-$repo_root}
+if [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ] && [ -z "$explicit_target" ] && [ "$explicit_relative_cwd_set" != 1 ] \
+  && ! is_sparse_focused_test "$@"; then
   try_run_self_dispatching_package_command "$@"
 fi
-command_cwd_root=${command_repo_root:-$repo_root}
 case "$invoked_cwd" in
   "$command_cwd_root"|"$command_cwd_root"/*) ;;
   *)
@@ -1241,12 +1326,12 @@ if [ -n "${HAPPIER_EXEC_CONFIG_PATH-}" ]; then
 else
   for candidate_config in "$storage_root"/repo-*/dev-targets.json; do
     if [ -f "$candidate_config" ]; then
-      has_stack_config=1
-      break
+      has_stack_config=$((has_stack_config + 1))
+      [ "$has_stack_config" -lt 2 ] || break
     fi
   done
 fi
-[ "$has_stack_config" -eq 1 ] || run_local_without_target_config "$@"
+[ "$has_stack_config" -gt 0 ] || run_local_without_target_config "$@"
 
 repo_token=${repo_root##*/}
 case "$repo_token" in
@@ -1273,7 +1358,7 @@ load_current_execution_projection() {
     && [ ! "$candidate_config" -nt "$candidate_projection" ] \
     && [ ! "$projection_generator" -nt "$candidate_projection" ] \
     && [ ! "$projection_command_policy" -nt "$candidate_projection" ] || return 1
-  unset projection_config_path configured_target_names
+  unset projection_config_path configured_target_names focused_primary_name
   . "$candidate_projection" || {
     if [ -n "${HAPPIER_EXEC_CONFIG_PATH-}" ]; then
       printf '%s\n' '[preferred-execution] explicit execution projection could not be loaded' >&2
@@ -1283,7 +1368,7 @@ load_current_execution_projection() {
   }
   # A v2 cache uses zero for both an omitted and an explicit host floor.
   # Legacy inventory still accepts it; exact offers require presence.
-  case "${HSTACK_EXEC_PROJECTION_VERSION-}:$list_execution_workers_with_memory_floor" in
+  case "${HSTACK_EXEC_PROJECTION_VERSION-}:$list_execution_worker_fields" in
     2:0|2:1|2:2|3:*) ;;
     *) return 1 ;;
   esac
@@ -1297,8 +1382,19 @@ load_current_execution_projection() {
   config_path=$candidate_config
   projection_path=$candidate_projection
 }
-if [ -n "${HAPPIER_EXEC_CONFIG_PATH-}" ]; then
-  candidate_config=$HAPPIER_EXEC_CONFIG_PATH
+candidate_config=${HAPPIER_EXEC_CONFIG_PATH-}
+if [ "$has_stack_config" -gt 1 ]; then
+  # A sibling can refresh the shared projection with its checkout path.
+  # In ambiguous storage prefer the repository's own config to those mutable
+  # paths. Retain legacy discovery when no repository config exists.
+  candidate_config=$(run_dependency_free_node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const { resolveRepoStackIdentity } = await import(pathToFileURL(process.argv[1]));
+    process.stdout.write(resolveRepoStackIdentity({ repoRoot: process.argv[2], stacksStorageRoot: process.argv[3] }).devTargetsConfigPath);
+  ' "$script_dir/../scripts/utils/stack/repo_stack_identity.mjs" "$repo_root" "$storage_root") || exit $?
+  [ -f "$candidate_config" ] || candidate_config=
+fi
+if [ -n "$candidate_config" ]; then
   candidate_projection=$(dirname -- "$candidate_config")/dev-target-exec-v1.sh
   if [ ! -f "$candidate_config" ]; then
     printf '%s\n' '[preferred-execution] explicit execution config is unavailable' >&2
@@ -1356,9 +1452,10 @@ if [ -z "$projection_path" ]; then
   run_local_without_target_config "$@"
 fi
 
+# Re-entry must precede sibling replica preparation, so it does not bootstrap twice.
+[ -z "$command_repo_root" ] || ensure_launcher_control_scope "$@"
+try_run_sparse_focused_test "$@"
 if [ -n "$command_repo_root" ]; then
-  # Re-entry must precede replica preparation, so it does not bootstrap twice.
-  ensure_launcher_control_scope "$@"
   command_executor_config_path=$config_path
   yarn_predecessor=$(node --input-type=module -e '
     import { writeSync } from "node:fs";
@@ -1380,7 +1477,7 @@ if [ -n "$command_repo_root" ]; then
 fi
 
 if [ "$list_execution_workers" = 1 ]; then
-  print_execution_worker_connections "$list_execution_workers_class" "$list_execution_workers_with_memory_floor"
+  print_execution_worker_connections "$list_execution_workers_class" "$list_execution_worker_fields"
   exit $?
 fi
 
@@ -1399,6 +1496,7 @@ if [ "${target_count-0}" -eq 0 ]; then
   run_local "$@"
 fi
 
+focused_mirror_flush=0
 explicit_target_number=
 if [ -n "$explicit_target" ]; then
   number=1
@@ -1410,6 +1508,18 @@ if [ -n "$explicit_target" ]; then
     fi
     number=$((number + 1))
   done
+  if [ "$explicit_target" = "${focused_primary_name-}" ]; then
+    # The release owner's bare no-op requests the mirror barrier only. Never
+    # send a command (even true) or prepare a sibling on a reserved primary.
+    if [ "$#" = 1 ] && [ "$1" = true ] && [ -z "$explicit_remote_restart_options" ] \
+      && [ "$explicit_tty" = 0 ] && [ "$control_stdin" = 0 ] && [ "$select_git_worker" = 0 ] \
+      && [ -z "$command_repo_root" ]; then
+      focused_mirror_flush=1
+    else
+      printf '%s\n' "[preferred-execution] $explicit_target is reserved as the focused primary" >&2
+      exit 1
+    fi
+  fi
   if [ -z "$explicit_target_number" ]; then
     printf '%s\n' "[preferred-execution] configured target not found: $explicit_target" >&2
     exit 1
@@ -1538,6 +1648,23 @@ if [ -n "$queue_first_option" ] && { [ "$heavyweight_admission_required" -ne 1 ]
   fi
 fi
 heavyweight_placement_class=${policy_placementHeavyClass:-$policy_heavyClass}
+# Keep unclassified command evidence useful without recording arbitrary
+# executable names, script paths or caller arguments.
+unclassified_family=
+if [ "$command_class" = unclassified ]; then
+  case "$requested_command_name" in
+    node|nodejs) unclassified_family=node ;;
+    bun|bunx|corepack|npm|npx|pnpm|pnpx|yarn) unclassified_family=package-manager ;;
+    ash|bash|dash|sh|zsh) unclassified_family=shell ;;
+    *) unclassified_family=other ;;
+  esac
+fi
+# An opaque wrapper has no inferred broker demand. Use the general validation
+# pool for AUTO eligibility only, retaining the actual class for admission.
+auto_resource_class=${heavyweight_placement_class:-unclassified}
+case "$auto_resource_class:$unclassified_family" in
+  unclassified:node|unclassified:package-manager|unclassified:shell) auto_resource_class=validation ;;
+esac
 minimum_memory_capacity_kib=0
 if [ -n "$heavyweight_placement_class" ]; then
   if [ "$heavyweight_placement_class" = source-web-export ]; then
@@ -1698,7 +1825,7 @@ sync_is_available() {
   target_number=$2
   sync_name=$(sync_name_for_target "$target_name" "$target_number") || return 1
   configure_mutagen_environment
-  status_line=$(HSTACK_SYNC_CHECK_VERBOSE=1 "$script_dir/hstack-dev-target-control" --sync-check "$sync_name" || true)
+  status_line=$(HSTACK_SYNC_CHECK_VERBOSE=1 "$script_dir/hstack-dev-target-control" --sync-check "$sync_name" --allow-paused || true)
   [ -n "$status_line" ] || return 1
   IFS='|' read -r s_name s_status _s_paused _s_alpha_connected _s_alpha_scanned _s_alpha_scan _s_alpha_trans _s_beta_connected _s_beta_scanned _s_beta_scan _s_beta_trans _s_active s_cycles _s_error _s_conflicts _s_excluded _s_alpha_watch _s_beta_watch <<EOF
 $status_line
@@ -1742,6 +1869,13 @@ flush_selected_replica() {
     --sync-flush "$selected_sync_name" \
     -- mutagen sync flush "$selected_sync_name"
 }
+
+if [ "$focused_mirror_flush" = 1 ]; then
+  selected_name=$explicit_target
+  selected_number=$explicit_target_number
+  flush_selected_sync
+  exit $?
+fi
 
 remote_load_probe() {
   number=$1
@@ -1853,7 +1987,8 @@ placement_fit=unknown"
   if [ "$heavyweight_placement_required" -eq 1 ]; then
     probe="$probe
 if [ \"\$platform\" = linux ]; then
-  budget=\$(HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB=$(quote_remote "$sample_host_reserve") HAPPIER_COMMIT_GATE_ARRIVED_AT=$(quote_remote "$admission_arrived_at") HAPPIER_ADMISSION_SAMPLE_QUEUE_FIRST=${queue_first_option:+1} HAPPIER_ADMISSION_SAMPLE_EXACT_PREPARATION_SCOPE=$(quote_remote "${HAPPIER_ADMISSION_SAMPLE_EXACT_PREPARATION_SCOPE-}") $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-memory-sample$placement_identity_sample_options) || exit 1
+  # Older worker clients use the retired reserve field to identify a placement probe.
+  budget=\$(HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB=0 HAPPIER_COMMIT_GATE_ARRIVED_AT=$(quote_remote "$admission_arrived_at") HAPPIER_ADMISSION_SAMPLE_QUEUE_FIRST=${queue_first_option:+1} HAPPIER_ADMISSION_SAMPLE_EXACT_PREPARATION_SCOPE=$(quote_remote "${HAPPIER_ADMISSION_SAMPLE_EXACT_PREPARATION_SCOPE-}") $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-memory-sample$placement_identity_sample_options) || exit 1
   achievable_memory=\$(printf '%s\\n' \"\$budget\" | sed -n 's/.*\"achievableMemoryKiB\":\([0-9][0-9]*\).*/\1/p')
   [ -n \"\$achievable_memory\" ] || achievable_memory=unknown
   unreserved_memory=\$(printf '%s\\n' \"\$budget\" | sed -n 's/.*\"unreservedMemoryKiB\":\(-\{0,1\}[0-9][0-9]*\).*/\1/p')
@@ -1884,7 +2019,21 @@ fi"
   probe="$probe
 dependency_busy=0"
   if [ "$policy_bootstrap" = 1 ]; then
-    dependency_probe='const { isDependencyRefreshLockActive } = await import(process.argv[1]); console.log(isDependencyRefreshLockActive({ installDir: process.argv[2] }) ? 1 : 0)'
+    # Rank the installed mirror before sync. The bootstrap still decides
+    # readiness after sync. Private replicas may borrow a different install.
+    dependency_probe='const owner = await import(process.argv[1]);
+const target = { installDir: process.argv[2] };
+let busy = owner.isDependencyRefreshLockActive(target) ? 1 : 0;'
+    if [ -z "$explicit_target_number" ] \
+      && [ -z "$command_repo_root" ] && [ "$select_git_worker" != 1 ]; then
+      dependency_probe="$dependency_probe
+if (!busy && owner.inspectDependencyRefresh) {
+  const state = await owner.inspectDependencyRefresh(target).catch(() => undefined);
+  if (state?.required) busy = 2;
+}"
+    fi
+    dependency_probe="$dependency_probe
+console.log(busy)"
     probe="$probe
 dependency_busy=\$(node --input-type=module -e $(quote_remote "$dependency_probe") $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/proc/dependency_refresh.mjs") $(quote_remote "$remote_repo")) || exit 1"
   fi
@@ -1984,8 +2133,10 @@ read_fresh_cache() {
 }
 
 report_placement_exclusion() {
+  exclusion_class=${heavyweight_placement_class:-$command_class}
+  if [ "$2" = resource-class ]; then exclusion_class=$auto_resource_class; fi
   printf 'HSTACK_PLACEMENT_EXCLUDED target=%s reason=%s class=%s\n' \
-    "$1" "$2" "${heavyweight_placement_class:-$command_class}" >&2
+    "$1" "$2" "$exclusion_class" >&2
 }
 
 report_disk_probe_refusal() {
@@ -2034,11 +2185,9 @@ probe_target() {
   if [ -n "$heavyweight_placement_class" ]; then
     command_key="$command_key:$heavyweight_placement_class"
   fi
-  sample_host_reserve=
   if [ -n "$placement_identity_key" ]; then
-    sample_host_reserve=$(execution_target_host_memory_floor_kib "$number")
     # A carried arrival keeps its own place within its tier.
-    command_key="$command_key:reserve:$sample_host_reserve:rank:${queue_first_option:+1}:$placement_carried_arrival"
+    command_key="$command_key:rank:${queue_first_option:+1}:$placement_carried_arrival"
   fi
   cache_path="$cache_dir/$name.cache"
   now=$(date +%s)
@@ -2213,7 +2362,7 @@ number=1
 while [ "$number" -le "$target_count" ]; do
   if { [ -n "$explicit_target_number" ] && [ "$number" -eq "$explicit_target_number" ]; } || \
      { [ -z "$explicit_target_number" ] && execution_target_is_automatic "$number"; }; then
-    if [ -n "$explicit_target_number" ] || execution_target_accepts_resource_class "$number" "${heavyweight_placement_class:-unclassified}"; then
+    if [ -n "$explicit_target_number" ] || execution_target_accepts_resource_class "$number" "$auto_resource_class"; then
       (probe_target "$number" > "$probe_tmp/$number") &
       probe_pid=$!
       probe_birth=$(heavyweight_process_token "$probe_pid")
@@ -2339,7 +2488,7 @@ acquire_placement_decision "$cache_dir" || {
 }
 : > "$candidates"
 typecheck_running_target=
-mac_cpu_refused=0
+mac_placement_refused=0
 if [ -n "$typecheck_affinity_key" ] && [ -z "$explicit_target_number" ] && [ "$policy_kind" = typecheck ]; then
   for typecheck_active in "$cache_dir"/*.active.*; do
     [ -f "$typecheck_active" ] || continue
@@ -2399,33 +2548,6 @@ for result_path in "$probe_tmp"/[0-9]* "$probe_tmp/local"; do
     candidate_available=0
     candidate_cache=overflow-only
   fi
-  if { [ "$candidate_available" = 1 ] || [ "$candidate_available" = busy ]; } \
-    && [ "$candidate_name" != local ] && [ "$command_class" != host-observation ] \
-    && [ "$command_mode" = auto ] && [ -z "$explicit_target_number" ] \
-    && [ -z "$candidate_placement_fit" ]; then
-    candidate_host_floor=$(execution_target_host_memory_floor_kib "$candidate_number")
-    if [ "${candidate_host_floor:-0}" -gt 0 ]; then
-      candidate_host_memory=$(awk '{print $7, $8, $16}' "$cache_dir/$candidate_name.telemetry" 2>/dev/null) || candidate_host_memory='0 0 unknown'
-      IFS=' ' read -r candidate_host_available candidate_host_total candidate_host_platform <<EOF
-$candidate_host_memory
-EOF
-      if [ "${candidate_host_total:-0}" -lt "$candidate_host_floor" ]; then
-        candidate_available=0
-        candidate_cache=memory-capacity
-      elif [ "${candidate_host_available:-0}" -lt "$candidate_host_floor" ]; then
-        # Prefer a healthy target. Only a Linux job with an existing admission
-        # path can wait at this host for the same headroom to become available.
-        if [ "$candidate_host_platform" = linux ] && [ "$heavyweight_admission_required" = 1 ]; then
-          candidate_available=busy
-          printf 'HSTACK_PLACEMENT_WAIT target=%s reason=host-memory-floor availableKiB=%s floorKiB=%s\n' \
-            "$candidate_name" "$candidate_host_available" "$candidate_host_floor" >&2
-        else
-          candidate_available=0
-          candidate_cache=host-memory-floor
-        fi
-      fi
-    fi
-  fi
   # Linux load counts I/O wait. Its broker uses runnable tasks instead.
   if [ -n "$queue_first_option" ] && { [ "$candidate_name" = local ] ||
     [ "$(awk '{print $16}' "$cache_dir/$candidate_name.telemetry" 2>/dev/null)" != linux ]; }; then
@@ -2452,7 +2574,7 @@ EOF
     darwin\ *)
       candidate_available=0
       candidate_cache=cpu-saturation
-      mac_cpu_refused=1
+      mac_placement_refused=1
       printf 'HSTACK_PLACEMENT_CPU_REFUSED target=%s reason=cpu-saturation %s\n' \
         "$candidate_name" "${candidate_cpu_saturation#darwin }" >&2
       ;;
@@ -2465,12 +2587,16 @@ EOF
     report_placement_exclusion "$candidate_name" "$candidate_cache"
   fi
   if [ "$candidate_available" = 1 ] || [ "$candidate_available" = busy ]; then
-    if [ "$policy_bootstrap" = 1 ] && [ -z "$explicit_target_number" ] \
-      && [ "$(awk '{print $18}' "$cache_dir/$candidate_name.telemetry" 2>/dev/null)" = 1 ]; then
-      # Preparation runs before capacity admission. Observe its canonical
-      # writer too, otherwise an idle worker can block before --no-wait runs.
-      candidate_available=busy
-      printf '[preferred-execution] %s dependency refresh active; considering other workers before waiting\n' "$candidate_name" >&2
+    if [ "$policy_bootstrap" = 1 ] && [ -z "$explicit_target_number" ]; then
+      case "$(awk 'NR == 2 {print $18}' "$result_path")" in
+        1) refresh_reason=active ;;
+        2) refresh_reason=required ;;
+        *) refresh_reason= ;;
+      esac
+      if [ -n "$refresh_reason" ]; then
+        candidate_available=busy
+        printf '[preferred-execution] %s dependency refresh %s; considering other workers before waiting\n' "$candidate_name" "$refresh_reason" >&2
+      fi
     fi
     active_counts=$(count_active_dispatches "$candidate_name")
     candidate_active=${active_counts%% *}
@@ -2535,8 +2661,16 @@ EOF
         # A Mac runs no admission broker, so it never "fits now" ahead of the
         # Linux fleet. It takes test overflow (projected start 0, ahead of every
         # queued Linux worker) while its run queue fits its cores and its free
-        # memory still holds this floor beside one floor per active dispatch.
+        # memory holds the emergency headroom and class reservation for
+        # this job and each active dispatch.
         candidate_native_preference=$((candidate_base_preference + 4))
+        mac_fit=$(awk -v floor="$minimum_memory_capacity_kib" -v active="$candidate_active" \
+          -v emergency="$host_memory_emergency_kib" '
+          NR == 2 {
+            memory=($17 ~ /^[0-9]+$/ ? $17 : $7)
+            if (memory < emergency + (active + 1) * floor) print "memory"
+            else if ($2 < $1) print "ready"
+          }' "$result_path")
         # Tests only: the placement class must be the validation class or a
         # focused test class; package builds and compilers stay on Linux.
         mac_test_class=0
@@ -2544,9 +2678,7 @@ EOF
         case "$mac_test_class:$command_class:$policy_kind" in
           1:targeted-validation:runtime|1:full-validation:runtime|1:validation:runtime|\
           1:targeted-validation:source-test|1:full-validation:source-test|1:validation:source-test)
-            if awk -v floor="$minimum_memory_capacity_kib" -v active="$candidate_active" \
-              '{memory=($17 ~ /^[0-9]+$/ ? $17 : $7); exit !($2 < $1 && memory - active * floor >= floor)}' \
-              "$cache_dir/$candidate_name.telemetry" 2>/dev/null; then
+            if [ "$mac_fit" = ready ]; then
               candidate_native_preference=$((candidate_base_preference + 2))
               candidate_queue_pressure=0
               candidate_expected_start=0
@@ -2555,8 +2687,14 @@ EOF
         # Test overflow only (owner ruling 2026-11-17): a Mac that cannot take this
         # command now is no AUTO candidate for it, as for light commands. Kept, it
         # had no projected start and turned projected-finish placement off for
-        # every Linux worker (P03-SPLIT-AUDIT-A P1-5). Explicit pins still reach it.
-        if [ "$candidate_expected_start" != 0 ] && [ -z "$explicit_target_number" ]; then
+        # every Linux worker (P03-SPLIT-AUDIT-A P1-5). Explicit pins also
+        # require the same memory headroom.
+        if [ "$mac_fit" = memory ] && [ -n "$explicit_target_number" ]; then
+          candidate_available=0
+          candidate_cache=memory-headroom
+          mac_placement_refused=1
+          report_placement_exclusion "$candidate_name" "$candidate_cache"
+        elif [ "$candidate_expected_start" != 0 ] && [ -z "$explicit_target_number" ]; then
           candidate_available=0
           candidate_cache=overflow-only
           report_placement_exclusion "$candidate_name" "$candidate_cache"
@@ -2680,7 +2818,7 @@ selected=$(awk '
 ' "$candidates")
 if [ -z "$selected" ]; then
   release_placement_decision
-  [ "$mac_cpu_refused" = 0 ] || exit 75
+  [ "$mac_placement_refused" = 0 ] || exit 75
   for refusal in ${HSTACK_EXEC_PRE_DISPATCH_REFUSALS-}; do
     case "$refusal" in
       *=ssh) ;;
@@ -2911,17 +3049,6 @@ if [ -s "$provenance_path" ]; then
       || printf '[preferred-execution] audit log rotation failed: %s\n' "$provenance_path" >&2
   fi
 fi
-# Keep unclassified command evidence useful without recording arbitrary
-# executable names, script paths or caller arguments.
-unclassified_family=
-if [ "$command_class" = unclassified ]; then
-  case "$requested_command_name" in
-    node|nodejs) unclassified_family=node ;;
-    bun|bunx|corepack|npm|npx|pnpm|pnpx|yarn) unclassified_family=package-manager ;;
-    ash|bash|dash|sh|zsh) unclassified_family=shell ;;
-    *) unclassified_family=other ;;
-  esac
-fi
 printf '{"schemaVersion":%s,"phase":"admitted","executionId":"%s","timestamp":%s,"target":"%s","commandClass":"%s","syncStatus":"%s","syncSuccessfulCycles":%s,"normalizedLoad":%s,"activeReservations":%s,"activeClassReservations":%s,"effectiveScore":%s,"capacity":%s,"platform":"%s","runQueue":%s,"memAvailableKiB":%s,"memTotalKiB":%s,"swapUsedKiB":%s,"swapTotalKiB":%s,"cpuPsiAvg10":%s,"memoryPsiAvg10":%s,"ioPsiAvg10":%s,"swapInPages":%s,"swapOutPages":%s,"diskFreeKiB":%s%s}\n' \
   "$execution_provenance_schema_version" "$execution_id" "$admitted_at" "$selected_name" "$command_class" "$sync_status" \
   "$sync_successful_cycles" "$selected_base_score" "$selected_active" "$selected_class_active" "$selected_score" \
@@ -2949,14 +3076,6 @@ remote_script="set -euo pipefail; export HAPPIER_DEV_TARGET_EXECUTION=1; export 
 selected_disk_floor=$(value_for_target host_disk_floor_bytes "$selected_number")
 if [ "${selected_disk_floor:-0}" -gt 0 ] && [ "$command_class" != host-observation ]; then
   remote_script="$remote_script export HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES=$(quote_remote "$selected_disk_floor");"
-fi
-selected_host_floor=$(execution_target_host_memory_floor_kib "$selected_number")
-if [ "${selected_host_floor:-0}" -gt 0 ] && [ "$telemetry_platform" = linux ] && [ "$command_class" != host-observation ]; then
-  if [ "$command_mode" = auto ] && [ -z "$explicit_target_number" ]; then
-    remote_script="$remote_script export HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB=$(quote_remote "$selected_host_floor");"
-  else
-    remote_script="$remote_script export HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB=$(quote_remote "$selected_host_floor");"
-  fi
 fi
 # Worker mirrors omit Git metadata. Carry the primary checkout's baseline
 # into both preparation and payload admission without serializing any Git data.
@@ -2990,6 +3109,12 @@ if [ "$rust_toolchain_required" = 1 ]; then
 fi
 remote_prepare_borrowed_validation=0
 sibling_runs_dependency_reader && remote_prepare_borrowed_validation=1
+if [ "$remote_prepare_borrowed_validation" = 1 ]; then
+  remote_stack_storage=$(value_for_target stack_storage_dir "$selected_number")
+  if [ -n "$remote_stack_storage" ]; then
+    remote_script="$remote_script export HAPPIER_STACK_STORAGE_DIR=$(quote_remote "$remote_stack_storage");"
+  fi
+fi
 if [ "$remote_repo" != "$remote_executor_repo" ]; then
   remote_script="$remote_script export HAPPIER_STACK_REPO_DIR=$(quote_remote "$remote_repo");"
 fi
@@ -3046,27 +3171,28 @@ if [ -n "$remote_protocol_preparation" ]; then
   remote_setup_script="$remote_setup_script $remote_protocol_preparation;"
 fi
 remote_validation_preparation_options=
+remote_workspace_preparation_script=
 if [ "$requires_remote_workspace_preparation" -eq 1 ]; then
   remote_validation_preparation_options=" $(quote_remote "--component-relative-dir=$preparation_component_relative_dir") $(quote_remote "--validation-kind=$remote_validation_kind") $(quote_remote "--preparation-scope=$policy_preparationScope") $(quote_remote "--repo-dir=$remote_repo")"
   if [ -n "$policy_requiredTools" ]; then
     remote_validation_preparation_options="$remote_validation_preparation_options $(quote_remote "--required-tools=$(printf '%s' "$policy_requiredTools" | tr ' ' ',')")"
   fi
   if [ "$remote_server_source_preparation" -eq 0 ]; then
-    remote_setup_script="$remote_setup_script cd -- $(quote_remote "$remote_repo"); export HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache"); HAPPIER_ADMISSION_PREPARES_CLASS=$(quote_remote "$heavyweight_remote_class") node \"\$(if [ -f $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs") ]; then printf '%s' $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"); else printf '%s' $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"); fi)\"$remote_validation_preparation_options $(quote_remote "--default-build-mode=$remote_preparation_build_mode");"
+    remote_workspace_preparation_script=" cd -- $(quote_remote "$remote_repo"); export HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache"); HAPPIER_ADMISSION_PREPARES_CLASS=$(quote_remote "$heavyweight_remote_class") node \"\$(if [ -f $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs") ]; then printf '%s' $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"); else printf '%s' $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"); fi)\"$remote_validation_preparation_options $(quote_remote "--default-build-mode=$remote_preparation_build_mode");"
     if [ -n "$policy_uiAssetPreparation" ]; then
-      remote_setup_script="${remote_setup_script%;} $(quote_remote "--ui-asset-preparation=$policy_uiAssetPreparation");"
+      remote_workspace_preparation_script="${remote_workspace_preparation_script%;} $(quote_remote "--ui-asset-preparation=$policy_uiAssetPreparation");"
     fi
     # Focused UI assets prepare inline.
     if heavyweight_focused_test_class "$policy_heavyClass"; then
-      remote_setup_script="${remote_setup_script%;} --focused-test"
+      remote_workspace_preparation_script="${remote_workspace_preparation_script%;} --focused-test"
       if [ -n "$policy_vitestConfig" ]; then
-        remote_setup_script="$remote_setup_script $(quote_remote "--vitest-config=$policy_vitestConfig")"
+        remote_workspace_preparation_script="$remote_workspace_preparation_script $(quote_remote "--vitest-config=$policy_vitestConfig")"
       fi
-      remote_setup_script="$remote_setup_script;"
+      remote_workspace_preparation_script="$remote_workspace_preparation_script;"
     fi
   fi
 fi
-remote_setup_script="$remote_setup_script cd -- $(quote_remote "$remote_cwd");"
+remote_setup_cwd=" cd -- $(quote_remote "$remote_cwd");"
 remote_command_environment=
 mark_public_typecheck_dispatch
 if [ "${HAPPIER_TYPECHECK_DISPATCHED-}" = 1 ]; then
@@ -3143,10 +3269,47 @@ if [ "${policy_workspaceSync-1}" = 0 ]; then
 fi
 heavyweight_admission_prefix=
 remote_workspace_lock_argument=
-if [ "${policy_selfPublisher-0}" != 1 ] && { [ -n "${policy_workspaceLock-}" ] || [ "$policy_bootstrap" = 1 ] || [ "$policy_commandClass" = dependency-input-writer ]; }; then
+remote_before_admission=
+remote_admitted_preparation=
+workspace_lock_class=$policy_commandClass
+if [ "$remote_prepare_borrowed_validation" = 1 ]; then
+  remote_validation_worker="$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs"
+  remote_validation_replica="$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs"
+  validation_init="export HAPPIER_ROUTED_VALIDATION_BORROWED=0 HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache") npm_config_prefix=$(quote_remote "$remote_home/cache/pnpm-toolchain"); validation_view=$(quote_remote "$remote_validation_worker"); if [ ! -f \"\$validation_view\" ]; then validation_view=$(quote_remote "$remote_validation_replica"); fi; validation_runner=(); if [ -f \"\$validation_view\" ]; then validation_runner=(node \"\$validation_view\" $(quote_remote "$remote_repo") $(quote_remote "$remote_executor_repo") $(quote_remote "--component=$preparation_component_relative_dir") --); else printf '%s\n' $(quote_remote "[dev-targets] worker replica uses its own dependency preparation: both borrowed-validation helpers are missing") >&2; fi;"
+  # A shell wrapper can carry Chromium's grant with runtime preparation policy.
+  # Like a private source test, it must surrender the temporary dependency view
+  # before waiting. The payload grant brings the writer for its remount.
+  if [ "$heavyweight_admission_required" = 1 ] \
+    && [ "$preparation_component_relative_dir" != apps/server ] && [ "$yarn_predecessor" != 1 ] \
+    && { [ "$remote_validation_kind:$heavyweight_remote_class" = runtime:playwright-ui ] \
+      || { [ "$remote_validation_kind" = source-test ] \
+        && { [ "${policy_browserRunner-0}" != 1 ] || [ "$preparation_component_relative_dir" = packages/tests ]; }; }; }; then
+    remote_before_admission_mode=--before-admission
+    remote_after_admission=
+    case "$preparation_component_relative_dir" in
+      apps/cli|packages/tests)
+        if [ -n "$remote_workspace_preparation_script" ]; then
+          remote_before_admission_mode=--prepare-under-admission
+          remote_admitted_preparation=' --prepare-under-admission'
+          remote_after_admission=" --after-admission bash -c $(quote_remote "set -euo pipefail;$remote_workspace_preparation_script")"
+          remote_workspace_preparation_script=
+        fi
+        ;;
+    esac
+    remote_script="$remote_script $validation_init"
+    remote_before_admission=" node \"\$validation_view\" $(quote_remote "$remote_repo") $(quote_remote "$remote_executor_repo") $(quote_remote "--component=$preparation_component_relative_dir") $remote_before_admission_mode bash -c $(quote_remote "set -euo pipefail;$remote_setup_script$remote_workspace_preparation_script$remote_setup_cwd")$remote_after_admission --"
+    remote_setup_script=
+    remote_workspace_preparation_script=
+    remote_setup_cwd=
+    workspace_lock_class=dependency-input-writer
+    remote_prepare_borrowed_validation=0
+  fi
+fi
+remote_setup_script="$remote_setup_script$remote_workspace_preparation_script$remote_setup_cwd"
+if [ "${policy_selfPublisher-0}" != 1 ] && { [ -n "${policy_workspaceLock-}" ] || [ "$policy_bootstrap" = 1 ] || [ "$workspace_lock_class" = dependency-input-writer ]; }; then
   # Physical dependency lock identity belongs to the worker filesystem/env,
   # not the controller's spelling of that remote repository path.
-  remote_setup_script="$remote_setup_script remote_workspace_locks=\$(node $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_commands.mjs") --output-fd=3 --workspace-locks $(quote_remote "$remote_repo") $(quote_remote "$policy_workspaceLock") $(quote_remote "$policy_bootstrap") $(quote_remote "$policy_validation") $(quote_remote "$policy_commandClass") 3>&1 1>&2);"
+  remote_setup_script="$remote_setup_script remote_workspace_locks=\$(node $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_commands.mjs") --output-fd=3 --workspace-locks $(quote_remote "$remote_repo") $(quote_remote "$policy_workspaceLock") $(quote_remote "$policy_bootstrap") $(quote_remote "$policy_validation") $(quote_remote "$workspace_lock_class") 3>&1 1>&2);"
   remote_workspace_lock_argument=' "--workspace-locks=$remote_workspace_locks"'
 fi
 admission_failure_id=$execution_id
@@ -3158,7 +3321,7 @@ if [ "$heavyweight_admission_required" -eq 1 ] && [ "${policy_selfPublisher-0}" 
   # A carried arrival belongs to the broker request, before the payload gets its environment.
   arrival_option=
   [ -z "$admission_arrived_at" ] || arrival_option=" $(quote_remote "--arrived-at=$admission_arrived_at")"
-  heavyweight_admission_prefix=" cd -- $(quote_remote "$remote_repo"); $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-admission $(quote_remote "--class=$heavyweight_remote_class") $(quote_remote "--machine=$selected_name") $(quote_remote "--failure-id=$admission_failure_id")$queue_first_option$arrival_option$admission_identity_options$remote_validation_preparation_options --"
+  heavyweight_admission_prefix=" cd -- $(quote_remote "$remote_repo");$remote_before_admission $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-admission $(quote_remote "--class=$heavyweight_remote_class") $(quote_remote "--machine=$selected_name") $(quote_remote "--failure-id=$admission_failure_id")$queue_first_option$arrival_option$admission_identity_options$remote_validation_preparation_options$remote_admitted_preparation --"
   if [ -n "$remote_workspace_lock_argument" ]; then
     heavyweight_admission_prefix="${heavyweight_admission_prefix% --}$remote_workspace_lock_argument --"
   fi
@@ -3170,18 +3333,26 @@ elif [ -n "$remote_workspace_lock_argument" ]; then
   heavyweight_admission_prefix=" node $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/proc/workspace_build_admission.mjs") --standalone \"\$remote_workspace_locks\" $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") $(quote_remote "${heavyweight_remote_class:-validation}") --"
 fi
 if [ -n "$heavyweight_admission_prefix" ]; then
-  # Preparation may wait on a dependency/build lock whose holder still needs
-  # admission. Finish it before reserving the payload's compilation envelope;
-  # Dist producers own joint lease readiness and canonical admission.
+  # Standalone preparation finishes before the payload grant. A borrowed
+  # native setup runs after the broker grants both capacity and the writer.
   heavyweight_command_body="set -euo pipefail; printf '%s\n' $(quote_remote "[preferred-execution] admitted on $selected_name") >&2; cd -- $(quote_remote "$remote_cwd");$remote_command_environment"
+  heavyweight_command_argv=
   if [ "$resource_governor_priority" = background ] && [ "$telemetry_platform" != linux ]; then
     # Keep niceness on the actual child process while the admission wrapper
     # owns its slot. A guest without `nice` still waits and runs normally.
     heavyweight_command_body="$heavyweight_command_body if type nice >/dev/null 2>&1; then nice -n 10$remote_command_arguments; else$remote_command_arguments; fi;"
+  elif [ "$telemetry_platform" = linux ] && [ "$remote_validation_kind" = source-test ] \
+    && [ "$preparation_component_relative_dir:$relative_cwd" = apps/ui:apps/ui ] \
+    && [ "$nested_worker_tool" = vitest ] && [ "$yarn_predecessor" != 1 ] \
+    && [ -z "$explicit_remote_environment" ]; then
+    # Keep argv separate from the setup shell so admission can select the
+    # local runner after the worker mounts this checkout's dependencies.
+    heavyweight_command_body="$heavyweight_command_body"' exec "$@";'
+    heavyweight_command_argv=" hstack-routed-vitest$remote_command_arguments"
   else
     heavyweight_command_body="$heavyweight_command_body$remote_command_arguments;"
   fi
-  remote_script="$remote_script$remote_setup_script$heavyweight_admission_prefix bash -c $(quote_remote "$heavyweight_command_body");"
+  remote_script="$remote_script$remote_setup_script$heavyweight_admission_prefix bash -c $(quote_remote "$heavyweight_command_body")$heavyweight_command_argv;"
 elif [ "$resource_governor_priority" = background ] && [ "$telemetry_platform" != linux ]; then
   # `nice` is available on supported Linux and Darwin targets. Keep the fallback in the
   # remote shell so an unusual minimal guest still executes the command rather
@@ -3192,12 +3363,8 @@ else
 fi
 remote_script="$remote_script command_status=\$?; set +e; exit \"\$command_status\""
 if [ "$remote_prepare_borrowed_validation" = 1 ]; then
-  remote_validation_worker="$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs"
-  remote_validation_replica="$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs"
   remote_validation_body=${remote_script#"$remote_script_prologue"}
-  # Older worker mirrors still use their checkout-owned bootstrap. The
-  # borrowed view encloses preparation and the admitted reader's lifetime.
-  remote_script="$remote_script_prologue export HAPPIER_ROUTED_VALIDATION_BORROWED=0 HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache") npm_config_prefix=$(quote_remote "$remote_home/cache/pnpm-toolchain"); validation_view=$(quote_remote "$remote_validation_worker"); if [ ! -f \"\$validation_view\" ]; then validation_view=$(quote_remote "$remote_validation_replica"); fi; if [ -f \"\$validation_view\" ]; then exec node \"\$validation_view\" $(quote_remote "$remote_repo") $(quote_remote "$remote_executor_repo") $(quote_remote "--component=$preparation_component_relative_dir") -- bash -c $(quote_remote "set -euo pipefail;$remote_validation_body"); else printf '%s\n' $(quote_remote "[dev-targets] worker replica uses its own dependency preparation: both borrowed-validation helpers are missing") >&2;$remote_validation_body; fi"
+  remote_script="$remote_script_prologue $validation_init exec \"\${validation_runner[@]}\" bash -c $(quote_remote "set -euo pipefail;$remote_validation_body");"
 fi
 remote_custody="$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh"
 remote_command="bash $(quote_remote "$remote_custody") run $(quote_remote "$pid_file") $(quote_remote "$execution_id") bash -c"

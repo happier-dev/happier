@@ -8,7 +8,7 @@ import { ModalDialogHost } from './ModalDialogHost';
 import { resolveCustomModalPresentation } from './components/customModalChrome';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { OverlayPortalHost, OverlayPortalProvider } from '@/components/ui/popover/OverlayPortal';
-import { readDocumentFocusReturnTarget } from '@/keyboard/focusReturn';
+import { readDocumentFocusReturnRef } from '@/keyboard/focusReturn';
 import { MODAL_Z_INDEX, MODAL_Z_INDEX_STEP, SCREEN_OVERLAY_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
 import { ModalContentIdProvider, useModalContentId, VisibleModalIdContext } from './context/ModalContentIdContext';
 import { ModalCoveredProvider } from './context/ModalCoveredContext';
@@ -273,7 +273,7 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
         const anchor = chrome?.kind === 'card' ? chrome.anchor : undefined;
         const focusReturnRef = config.focusReturnRef ?? (anchor?.kind === 'view' ? anchor.ref : undefined) ?? (
             Platform.OS === 'web' && typeof document !== 'undefined'
-                ? { current: readDocumentFocusReturnTarget(document) }
+                ? readDocumentFocusReturnRef(document)
                 : undefined
         );
         // A card hung from a control belongs to the dialog that control sits in (the topmost open one).
@@ -316,11 +316,33 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
 
     }, []);
 
-    const hideAllModals = useCallback(() => {
-        const nextState = { modals: [] };
+    /** Close these dialogs at once. Each one's owner hears that its dialog is gone. */
+    const removeModals = useCallback((leaves: (modal: ModalHostEntry) => boolean) => {
+        const ownedModals = stateRef.current.modals.filter(leaves);
+        const nextState = { modals: stateRef.current.modals.filter(modal => !leaves(modal)) };
         stateRef.current = nextState;
         setState(nextState);
+        for (const modal of ownedModals) {
+            try {
+                if (modal.type === 'alert') {
+                    Modal.resolveAlert(modal.id);
+                } else if (modal.type === 'confirm') {
+                    Modal.resolveConfirm(modal.id, false);
+                } else if (modal.type === 'prompt') {
+                    Modal.resolvePrompt(modal.id, null);
+                } else {
+                    modal.onHostUnmount?.();
+                }
+            } catch {
+                // One modal owner must not strand the remaining host-owned work.
+            }
+        }
     }, []);
+
+    // A dialog placed in the root host reports work that outlives the page, such as deleting the Account.
+    const hideAllModals = useCallback(() => {
+        removeModals(modal => modal.type !== 'custom' || modal.host !== 'root');
+    }, [removeModals]);
 
     const updateCustomModalProps = useCallback((id: string, props: Record<string, unknown>) => {
         setState((prev) => {
@@ -363,27 +385,9 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
         return () => {
             // The layout cleanup above has already restored the previous host, so a
             // continuation settled here re-presents through the canonical provider stack.
-            const ownedModals = stateRef.current.modals;
-            const nextState = { modals: [] };
-            stateRef.current = nextState;
-            setState(nextState);
-            for (const modal of ownedModals) {
-                try {
-                    if (modal.type === 'alert') {
-                        Modal.resolveAlert(modal.id);
-                    } else if (modal.type === 'confirm') {
-                        Modal.resolveConfirm(modal.id, false);
-                    } else if (modal.type === 'prompt') {
-                        Modal.resolvePrompt(modal.id, null);
-                    } else {
-                        modal.onHostUnmount?.();
-                    }
-                } catch {
-                    // One modal owner must not strand the remaining host-owned work.
-                }
-            }
+            removeModals(() => true);
         };
-    }, [active]);
+    }, [active, removeModals]);
 
     const topVisibleIndex = findLastIndex(state.modals, modal => modal.visible && !isSuspended(modal, routeHref));
     const presentingModal = topVisibleIndex >= 0;

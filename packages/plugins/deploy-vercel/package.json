@@ -43,11 +43,11 @@
   "dependencies": {
     "@happier-dev/deployment-protocol": "0.0.0",
     "@happier-dev/plugin-sdk": "0.0.0",
-    "@happier-dev/protocol": "0.0.0",
     "@happier-dev/vercel-api": "0.0.0",
     "@happier-dev/plugin-ui": "0.0.0"
   },
   "devDependencies": {
+    "@happier-dev/protocol": "0.0.0",
     "@types/node": "^22.15.3",
     "@types/react": "~19.3.0",
     "react": "19.2.0",

@@ -17,6 +17,7 @@ import {
 } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
 const navigation = vi.hoisted(() => ({ params: {} as Record<string, string> }));
 // Hoisted: the testkit's own imports load the credential store, which must see the web platform to read browser storage.
@@ -134,9 +135,10 @@ async function createHome(name: string, contentOf: ContentOf, owner = ACCOUNT[na
     return Response.json({}, { status: 404 });
   } });
   const store = (next: Content, version: number): DecryptedArtifact => {
-    const artifact: DecryptedArtifact = { id: ID, sourceServerId: fixture.scope.serverId, title: String(next.header.title), isDecrypted: true,
-      header: next.header, rawHeader: next.header, body: next.body, ownerAccountId: owner, access: 'owner', storageMode: 'plain',
-      headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version };
+    const title = String(next.header.title);
+    const artifact = { id: ID, sourceServerId: fixture.scope.serverId, title, isDecrypted: true,
+      header: { ...next.header, title }, rawHeader: next.header, body: next.body, ownerAccountId: owner, access: 'owner', storageMode: 'plain',
+      headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version } satisfies DecryptedArtifact;
     fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, owner));
     return artifact;
   };
@@ -251,6 +253,32 @@ describe('A link naming a Home', () => {
 
     await act(async () => { await TokenStorage.setCredentialsForServerUrl(other.url, { serverId }, other.fixture.credentials); });
     await vi.waitFor(() => expect(page.getTextContent()).toContain('Written on other-home'), WAIT);
+    await page.unmount();
+  });
+
+  it('names the phone header and the tab by its kind once a signed-out Home settles its link, never blank (G3b)', async () => {
+    const { other, current, serverId } = await createHomes(document);
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    await TokenStorage.removeCredentialsForServerUrl(other.url, { serverId });
+    const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+    const { artifactViewRoute } = await import('./artifactViewRoute');
+    const { ArtifactDetailScreen } = await import('@/app/(app)/artifacts/[id]');
+    const { t } = await import('@/text');
+    const chromeTitles: (string | null | undefined)[] = [];
+    const pageTitles: (string | null | undefined)[] = [];
+    const publisher = {
+      setTitle: (value: string | null | undefined) => { chromeTitles.push(value); },
+      setPageTitle: (value: string | null | undefined) => { pageTitles.push(value); },
+    };
+    const url = new URL(artifactViewRoute(ID, { serverId }), 'https://app.test');
+    navigation.params = { id: ID, ...Object.fromEntries(url.searchParams) };
+    const page = await current.fixture.render(<NavigationTitleChromeProvider showsTitle publisher={publisher}>
+      <ArtifactDetailScreen />
+    </NavigationTitleChromeProvider>);
+    expect(await settledText(page)).toContain(t('homeGovernance.signedOutTitle'));
+    await vi.waitFor(() => expect(chromeTitles.at(-1)).toBe(t('artifacts.kind')), WAIT);
+    // The desktop tab has no row to name it either; the settled refusal names it by its kind.
+    expect(pageTitles.at(-1)).toBe(t('artifacts.kind'));
     await page.unmount();
   });
 
@@ -378,7 +406,7 @@ describe('The body of a document on another Home', () => {
     expect(first.getTextContent()).not.toContain('current-home');
     await first.unmount();
 
-    other.store(widget(home => ({ kind: 'declarative', document: { version: 1, root: { kind: 'text', text: `Redrawn on ${home}` } } }))('other-home'), 2);
+    other.store(widget(home => ({ kind: 'declarative', document: { version: 1, root: { kind: 'text', text: `Redrawn on ${home}` } } }))('other-home', serverId), 2);
     const second = await openLink(current, serverId);
     await vi.waitFor(() => expect(second.getTextContent()).toContain('Redrawn on other-home'), WAIT);
     // The page's own read opened the definition; the widget reads no second copy, on either Home.
@@ -401,7 +429,8 @@ describe('The body of a document on another Home', () => {
       const instance = React.useMemo(() => ({ v: 1 as const, id: 'other-home-area', definition: { kind: 'artifact' as const, artifactId: ID },
         bindings: {} }), []);
       return <WidgetSurface scope={scope} instance={instance} descriptor={null} providedContext={EMPTY_CONTEXT}
-        presentation="content" appRuntime={runtime} accountLifetime={props.lifetime} testID="other-home-area" />;
+        presentation="content" appRuntime={runtime} accountLifetime={props.lifetime}
+        recordRevision={stableJsonStringify(instance)} testID="other-home-area" />;
     }
     function Area() {
       const { binding } = useServerCredentialAccountScopeBinding(serverId);

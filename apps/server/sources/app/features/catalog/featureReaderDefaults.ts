@@ -4,6 +4,10 @@ import { DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_BINARY_HEADER_BYTES, DEFAULT_M
 import { PET_PACKAGE_LIMITS_V1 } from '@happier-dev/protocol/pets/constants';
 import { PLUGIN_COLLECTION_DEFAULT_DEPLOYMENT_LIMITS_V1, PLUGIN_COLLECTION_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
 import { type FeatureId } from '@happier-dev/protocol/features/catalog';
+import {
+    HOME_CERTIFICATE_FORWARDED_FORMATS,
+    HOME_CERTIFICATE_IDENTITY_SOURCES,
+} from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import { type ServerConfigEntryInput } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
 
 import type { FEATURE_ENV_KEYS } from './featureEnvSchema';
@@ -17,7 +21,7 @@ import type { FEATURE_ENV_KEYS } from './featureEnvSchema';
  * `HAPPIER_FEATURE_<ID>__ENABLED` for a catalog feature takes its feature id and, unless it states
  * its own, its description from the feature catalog.
  *
- * Every feature key is Home-editable (plan r3): none is needed before the database opens. `apply`
+ * Feature keys are Home-editable unless a registry invariant makes them read-only. `apply`
  * is `restart` where a consumer captures the value when the server starts (socket setup, route
  * body limits, route registration), so a Home change takes effect at the next start.
  */
@@ -690,10 +694,18 @@ export const FEATURE_READER_DEFAULTS = {
         featureId: 'auth.mtls',
         description: 'Trust the identity headers the proxy forwards.',
     },
+    authMtlsForwardedFormat: {
+        type: 'enum',
+        default: 'legacy_headers',
+        bounds: { values: HOME_CERTIFICATE_FORWARDED_FORMATS },
+        ...POLICY,
+        featureId: 'auth.mtls',
+        description: 'Selects the trusted gateway input used for certificate sign-in.',
+    },
     authMtlsIdentitySource: {
         type: 'enum',
         default: 'san_email',
-        bounds: { values: ['san_email', 'san_upn', 'subject_cn', 'fingerprint'] },
+        bounds: { values: HOME_CERTIFICATE_IDENTITY_SOURCES },
         ...POLICY,
         featureId: 'auth.mtls',
         description: 'Certificate field that identifies the account.',

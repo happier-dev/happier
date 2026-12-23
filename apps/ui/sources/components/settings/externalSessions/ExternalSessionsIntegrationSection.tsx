@@ -214,6 +214,8 @@ function IntegrationMonitoringRow(props: Readonly<{
             loading={pending}
             showChevron={false}
             rightElementOutsidePressable
+            accessoryLayout="adaptive"
+            accessoryMaxWidth="row"
             rightElement={(
                 <View style={MONITORING_ROW_CONTROLS}>
                     {menuActions.length > 0 ? (
@@ -543,20 +545,30 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
         || props.inventoryState.status === 'ready';
     const inventoryDemoCopy = inventoryStatus === 'error'
         ? readDemoUnavailableSurfaceCopy(props.inventoryState?.diagnosticCodes[0]) : null;
-    const inventoryTitle = inventoryDemoCopy?.title ?? (inventoryStatus === 'loading'
+    const sourceDiagnostic = inventoryStatus === 'partial' ? props.inventoryState?.autoLinkSourceDiagnostic : undefined;
+    const sourceAccessDenied = sourceDiagnostic?.code === 'permission_denied';
+    const inventoryTitle = sourceDiagnostic
+        ? sourceAccessDenied
+            ? t('externalSessions.settingsAutoLinkSetupDeniedTitle')
+            : t('externalSessions.settingsAutoLinkSetupFailedTitle')
+        : inventoryDemoCopy?.title ?? (inventoryStatus === 'loading'
         ? t('externalSessions.settingsIntegrationInventoryLoadingTitle')
         : inventoryStatus === 'partial'
             ? t('externalSessions.settingsIntegrationInventoryPartialTitle')
             : inventoryStatus === 'error'
                 ? t('externalSessions.settingsIntegrationInventoryErrorTitle')
                 : null);
-    const inventorySubtitle = inventoryDemoCopy?.reason ?? (inventoryStatus === 'loading'
-        ? t('externalSessions.settingsIntegrationInventoryLoadingSubtitle')
-        : inventoryStatus === 'partial'
-            ? t('externalSessions.settingsIntegrationInventoryPartialSubtitle')
-            : inventoryStatus === 'error'
-                ? t('externalSessions.settingsIntegrationInventoryErrorSubtitle')
-                : null);
+    const inventorySubtitle = sourceDiagnostic
+        ? sourceAccessDenied
+            ? t('externalSessions.settingsAutoLinkSetupDeniedSubtitle')
+            : t('externalSessions.settingsAutoLinkSetupFailedSubtitle')
+        : inventoryDemoCopy?.reason ?? (inventoryStatus === 'loading'
+            ? t('externalSessions.settingsIntegrationInventoryLoadingSubtitle')
+            : inventoryStatus === 'partial'
+                ? t('externalSessions.settingsIntegrationInventoryPartialSubtitle')
+                : inventoryStatus === 'error'
+                    ? t('externalSessions.settingsIntegrationInventoryErrorSubtitle')
+                    : null);
     const inventoryAnnouncement = showInventoryStatus && inventoryTitle && inventorySubtitle
         ? `${inventoryTitle}. ${inventorySubtitle}`
         : null;
@@ -842,34 +854,43 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
         theme.colors.text.secondary,
     ]);
 
+    const retryInventory = inventoryStatus !== 'loading' ? props.onRetryInventory : null;
+    const retryInventoryFromRow = !sourceDiagnostic && retryInventory ? retryInventory : undefined;
+    const inventoryLoading = inventoryStatus === 'loading';
+    const inventoryAnnouncementElement = showInventoryStatus && inventoryTitle && inventorySubtitle ? (
+        <View
+            testID="settings-external-sessions-inventory-announcement"
+            accessibilityRole={inventoryLoading ? 'text' : 'alert'}
+            accessibilityLiveRegion={inventoryLoading ? 'polite' : 'assertive'}
+            {...({
+                role: inventoryLoading ? 'status' : 'alert',
+                'aria-live': inventoryLoading ? 'polite' : 'assertive',
+            } as Record<string, unknown>)}
+        >
+            <ItemGroup
+                title={t('externalSessions.settingsIntegrationsGroupTitle')}
+                action={sourceDiagnostic?.retryable && retryInventory ? (
+                    <TextLinkButton
+                        testID="settings-external-sessions-inventory-retry"
+                        label={t('externalSessions.settingsIntegrationActionCheckAgain')}
+                        onPress={retryInventory}
+                    />
+                ) : undefined}
+            >
+                <Item
+                    testID="settings-external-sessions-inventory-status"
+                    mode={retryInventoryFromRow ? 'interactive' : 'info'}
+                    title={inventoryTitle}
+                    subtitle={inventorySubtitle}
+                    loading={inventoryLoading}
+                    showChevron={false}
+                    onPress={retryInventoryFromRow}
+                />
+            </ItemGroup>
+        </View>
+    ) : null;
+
     if (props.virtualized) {
-        const inventoryAnnouncementElement = showInventoryStatus && props.inventoryState ? (
-                <View
-                    testID="settings-external-sessions-inventory-announcement"
-                    accessibilityRole={props.inventoryState.status === 'loading' ? 'text' : 'alert'}
-                    accessibilityLiveRegion={props.inventoryState.status === 'loading' ? 'polite' : 'assertive'}
-                    {...({
-                        role: props.inventoryState.status === 'loading' ? 'status' : 'alert',
-                        'aria-live': props.inventoryState.status === 'loading' ? 'polite' : 'assertive',
-                    } as Record<string, unknown>)}
-                >
-                    <ItemGroup title={t('externalSessions.settingsIntegrationsGroupTitle')}>
-                        <Item
-                            testID="settings-external-sessions-inventory-status"
-                            mode={props.inventoryState.status !== 'loading' && props.onRetryInventory
-                                ? 'interactive'
-                                : 'info'}
-                            title={inventoryTitle ?? t('externalSessions.settingsIntegrationInventoryErrorTitle')}
-                            subtitle={inventorySubtitle ?? t('externalSessions.settingsIntegrationInventoryErrorSubtitle')}
-                            loading={props.inventoryState.status === 'loading'}
-                            showChevron={false}
-                            onPress={props.inventoryState.status !== 'loading' && props.onRetryInventory
-                                ? () => void props.onRetryInventory?.()
-                                : undefined}
-                        />
-                    </ItemGroup>
-                </View>
-            ) : null;
         return (
             <View
                 ref={sectionFocusFallbackRef}
@@ -925,40 +946,7 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
                 onBlur: () => setSectionFallbackFocused(false),
             } : {})}
         >
-            {showInventoryStatus && props.inventoryState ? (
-                    <View
-                        testID="settings-external-sessions-inventory-announcement"
-                        accessibilityRole={props.inventoryState.status === 'loading' ? 'text' : 'alert'}
-                        accessibilityLiveRegion={props.inventoryState.status === 'loading' ? 'polite' : 'assertive'}
-                        {...({
-                            role: props.inventoryState.status === 'loading' ? 'status' : 'alert',
-                            'aria-live': props.inventoryState.status === 'loading' ? 'polite' : 'assertive',
-                        } as Record<string, unknown>)}
-                    >
-                        <ItemGroup title={t('externalSessions.settingsIntegrationsGroupTitle')}>
-                            <Item
-                                testID="settings-external-sessions-inventory-status"
-                                mode={
-                                    props.inventoryState.status !== 'loading'
-                                        && props.onRetryInventory
-                                        ? 'interactive'
-                                        : 'info'
-                                }
-                                title={inventoryTitle ?? t('externalSessions.settingsIntegrationInventoryErrorTitle')}
-                                subtitle={inventorySubtitle ?? t('externalSessions.settingsIntegrationInventoryErrorSubtitle')}
-                                loading={props.inventoryState.status === 'loading'}
-                                showChevron={false}
-                                onPress={
-                                    props.inventoryState.status !== 'loading' && props.onRetryInventory
-                                        ? () => {
-                                            void props.onRetryInventory?.();
-                                        }
-                                        : undefined
-                                }
-                            />
-                        </ItemGroup>
-                    </View>
-                ) : null}
+            {inventoryAnnouncementElement}
             {integrations === null ? (props.targetOffline ? <IntegrationsOfflineGroup /> : null) : (
                 <ItemGroup
                     title={t('externalSessions.settingsIntegrationsGroupTitle')}

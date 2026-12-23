@@ -233,6 +233,24 @@ describe('SessionListIdentity', () => {
         await project.unmount();
     });
 
+    it('grows the leading mark with the row title it stands beside', async () => {
+        const { SessionListIdentity } = await import('./SessionListIdentity');
+        const { CollectionRowContent } = await import('@/components/ui/lists/collection/CollectionRowContent');
+        const session = createSessionFixture({ metadata: { path: '/repo', host: 'test', flavor: 'codex' } });
+        const sizesAt = async (textScale: number) => {
+            const screen = await renderScreen(
+                <CollectionRowContent density="compact" textScale={textScale} title="Session" identity={
+                    <SessionListIdentity session={session} display="agentLogo" serverId="server-a" color="currentColor"
+                        avatarSize={20} agentLogoSize={14} connected testID="identity" />} />,
+            );
+            try {
+                return screen.findAllByType(SessionAgentCatalogIdentityIcon).map(node => node.props.size);
+            } finally { await screen.unmount(); }
+        };
+        expect(await sizesAt(1)).toEqual([14]);
+        expect(await sizesAt(2)).toEqual([28]);
+    });
+
     it.each([
         { width: 390, display: 'projectWithAgent' },
         { width: 390, display: 'project' },

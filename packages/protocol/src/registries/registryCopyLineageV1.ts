@@ -4,6 +4,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
+import { RegistrySourceFailureV1Schema, type RegistrySourceFailureV1, type RegistryUpstreamCheckV1 } from './registryUpstreamV1.js';
 import { RegistryItemPointerV1Schema } from './registryContentRefV1.js';
 
 export const RegistryCopyMemberKeyV1Schema = z.string().check(z.uuid());
@@ -25,9 +26,21 @@ export type RegistryCopyLineageV1 = z.infer<typeof RegistryCopyLineageV1Schema>;
 
 export type StoreCopyUpdateUpstreamV1 =
   | Readonly<{ kind: 'available'; latestVersion: string }>
-  | Readonly<{ kind: 'restricted'; reason?: string; failure?: ActionExecuteFailure }>
+  | Readonly<{ kind: 'restricted'; reason?: string; failure?: ActionExecuteFailure; sourceStatus?: RegistrySourceFailureV1 }>
   | Readonly<{ kind: 'removed' }>
-  | Readonly<{ kind: 'unreachable'; reason?: string; failure?: ActionExecuteFailure }>;
+  | Readonly<{ kind: 'unreachable'; reason?: string; failure?: ActionExecuteFailure; sourceStatus?: RegistrySourceFailureV1 }>;
+
+/** Adapt the Registry owner's observation without re-reading or flattening its typed cause. */
+export function storeCopyUpdateUpstreamV1(upstream: RegistryUpstreamCheckV1, currentVersion: string): StoreCopyUpdateUpstreamV1 {
+  if (upstream.state === 'removed_from_source') return { kind: 'removed' };
+  if (upstream.state === 'unchecked') {
+    if (upstream.reason.state === 'not_found') return { kind: 'removed' };
+    if (upstream.reason.state === 'restricted') return { kind: 'restricted', reason: upstream.reason.reason, sourceStatus: upstream.reason };
+    return { kind: 'unreachable', sourceStatus: upstream.reason };
+  }
+  if (upstream.latest?.kind === 'version') return { kind: 'available', latestVersion: upstream.latest.version };
+  return upstream.state === 'current' ? { kind: 'available', latestVersion: currentVersion } : { kind: 'unreachable' };
+}
 
 /** Registry admission failures have the same meaning for every kind of saved Store copy. */
 export function classifyStoreCopyReadFailureV1(error: unknown): StoreCopyUpdateUpstreamV1 {
@@ -53,9 +66,9 @@ export function createStoreCopyUpdateStatusV1Schema<TExtra extends z.core.$ZodSh
       locallyModified: z.literal(false), recommendedAction: z.literal('replace') }),
     z.strictObject({ ...extra, state: z.literal('needs_choice'), currentVersion: z.string(), latestVersion: z.string(),
       locallyModified: z.literal(true), recommendedAction: z.literal('compare_or_copy') }),
-    z.strictObject({ ...extra, state: z.literal('restricted'), ...current, reason: z.optional(z.string()), failure: z.optional(ActionExecuteFailureSchema) }),
+    z.strictObject({ ...extra, state: z.literal('restricted'), ...current, reason: z.optional(z.string()), failure: z.optional(ActionExecuteFailureSchema), sourceStatus: z.optional(RegistrySourceFailureV1Schema) }),
     z.strictObject({ ...extra, state: z.literal('removed'), ...current }),
-    z.strictObject({ ...extra, state: z.literal('unreachable'), ...current, reason: z.optional(z.string()), failure: z.optional(ActionExecuteFailureSchema) }),
+    z.strictObject({ ...extra, state: z.literal('unreachable'), ...current, reason: z.optional(z.string()), failure: z.optional(ActionExecuteFailureSchema), sourceStatus: z.optional(RegistrySourceFailureV1Schema) }),
   ]);
 }
 export const StoreCopyUpdateStatusV1Schema = lazyZodSchema(() => createStoreCopyUpdateStatusV1Schema({}));
@@ -78,13 +91,13 @@ export function evaluateStoreCopyUpdateV1(input: Readonly<{
       ...(automationNotices === undefined ? {} : { automationNotices: [...automationNotices] }) } };
   }
   if (upstream.kind === 'restricted') {
-    return { state: 'restricted', currentVersion, ...(upstream.reason ? { reason: upstream.reason } : {}), ...typedCause, locallyModified };
+    return { state: 'restricted', currentVersion, ...(upstream.reason ? { reason: upstream.reason } : {}), ...(upstream.sourceStatus ? { sourceStatus: upstream.sourceStatus } : {}), ...typedCause, locallyModified };
   }
   if (upstream.kind === 'removed') {
     return { state: 'removed', currentVersion, locallyModified };
   }
   if (upstream.kind === 'unreachable') {
-    return { state: 'unreachable', currentVersion, ...(upstream.reason ? { reason: upstream.reason } : {}), ...typedCause, locallyModified };
+    return { state: 'unreachable', currentVersion, ...(upstream.reason ? { reason: upstream.reason } : {}), ...(upstream.sourceStatus ? { sourceStatus: upstream.sourceStatus } : {}), ...typedCause, locallyModified };
   }
   if (upstream.latestVersion === currentVersion) {
     return { state: 'up_to_date', currentVersion, locallyModified };

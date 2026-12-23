@@ -18,6 +18,8 @@ import type { z } from 'zod/mini';
 import type { MachineAddSshAnswerSchema } from '@happier-dev/protocol/actions/specs/machineConnection';
 import { buildSshCredentialsDraftFromRemoteHostConfig } from '@/components/settings/remoteHosts/remoteHostOutcomeActions';
 import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { useHomeClientCertificate } from '@/hooks/home/useHomeClientCertificate';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { useThisComputerSetupPreflight } from '@/components/onboarding/checklists/setupThisComputer/useThisComputerSetupPreflight';
 import { buildRemoteSshChecklistItems } from '@/components/onboarding/checklists/remoteSsh/buildRemoteSshChecklistItems';
 import { mapRemoteSshTaskToChecklistExecution } from '@/components/onboarding/checklists/remoteSsh/mapRemoteSshTaskToChecklistExecution';
@@ -198,6 +200,11 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
     watch: { status: 'arrived' | 'idle' | 'watching'; startedAtMs: number | null; notSeeing: boolean };
     arrived: { machineId: string; name: string; facts: string; next: MachineAddArrivalNext } | null;
     draftRow: MachineAddDraftRow | null;
+    /**
+     * The Home may ask a joining computer for a certificate: this device keeps one for it, or the Home offers
+     * certificate sign-in. Its CLI then needs its own certificate files.
+     */
+    certificateFilesNeeded: boolean;
     startThisComputer: () => void;
     resolveOnAnotherHome: (choice: 'move' | 'keep') => void;
     startSsh: () => void;
@@ -240,6 +247,11 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
     }, [detectedOs, options.initialPath, options.initialCreating, paths, runner.mode, serverId, update]);
     const homeTarget = useMachineAddHomeTarget(profile, {
         enabled: connectionPathVisible && draft.creating === false && draft.path !== null,
+    });
+    const homeCertificate = useHomeClientCertificate({
+        address: profile ? resolveHomeConnectionAddress(profile) : '',
+        mode: 'saved',
+        enabled: profile !== null && (draft.path === 'ssh' || draft.path === 'anotherComputer'),
     });
     const commandTargets = React.useMemo(() => Object.fromEntries(MACHINE_ADD_COMMAND_OS.map(os => [os,
         resolveWebDesktopSetupHandoffTarget({ ...homeTarget, os, remote: draft.path !== 'thisComputer' }),
@@ -411,7 +423,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
         },
         thisComputer, run, approval: sshActions.approval,
         watch: { status: draft.startedAtMs === null ? 'idle' as const : arrived ? 'arrived' as const : 'watching' as const, startedAtMs: draft.startedAtMs, notSeeing: draft.startedAtMs !== null && !arrived && notSeeing },
-        arrived, draftRow: progress.row, startThisComputer,
+        arrived, draftRow: progress.row, certificateFilesNeeded: homeCertificate.binding !== null || homeTarget.certificateSignIn === true, startThisComputer,
         resolveOnAnotherHome: (choice: 'move' | 'keep') => choice === 'move' ? startThisComputer() : choosePath('anotherComputer'),
         startSsh, startWatching, retry: () => {
             if (hasRunningTask()) return;

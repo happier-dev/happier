@@ -1,0 +1,12 @@
+import { createApiTokenActionsTranslations } from '../apiTokenActionsTranslations.shared';
+export const apiTokenActions = createApiTokenActionsTranslations({
+    custom: "Eigene Auswahl",
+    customDescription: "Wähle die Aktionen einzeln aus.",
+    customCount: "Gewählte Aktionen: {count}",
+    chooseActions: "Aktionen wählen",
+    allDescription: "Alles, was deine Konto-Einstellungen erlauben, innerhalb der gewählten Sessions, Rechner und Modelle.",
+    sharedDescription: "Es gehört jemand anderem und kann hier nicht verwendet werden. Mach dir eine eigene Kopie.",
+    makeCopy: "Kopie von {name} erstellen",
+    profilesUnread: "Deine Profile konnten nicht gelesen werden. Die Auswahl oben funktioniert trotzdem.",
+    profilesNote: "Profile findest du unter Einstellungen → Aktionen. Eine Änderung gilt für jeden Schlüssel und jede Verbindung mit diesem Profil.",
+});

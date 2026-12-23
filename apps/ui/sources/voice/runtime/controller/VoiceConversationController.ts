@@ -29,6 +29,7 @@ import {
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
+import { createVoiceSpokenDecisionLedger, registerActiveVoiceDecisionLedger, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import {
   normalizeVoiceRuntimeFailureCode,
   recordVoiceRuntimeFailure,
@@ -61,6 +62,7 @@ export type VoiceConversationToolBarrier = Readonly<{
     calls: readonly VoiceRealtimeToolCallV1[];
     signal?: AbortSignal | null;
     turnOrigin?: SpokenActionTurnOrigin;
+    personTurnSeq?: number;
   }>): Promise<Readonly<{ status: 'submitted' | 'cancelled' | 'failed' }>>;
   /** Terminal response/attempt cancellation. */
   cancel(responseId: string): void;
@@ -117,6 +119,7 @@ export type VoiceConversationControllerDeps = Readonly<{
     event: VoiceTranscriptCanonicalEventV1;
   }>): void;
   onTransportEvent?(event: VoiceRealtimeTransportEvent, signal: AbortSignal): Promise<void>;
+  onInputCommitted?(connection: VoiceRealtimeConnection, signal: AbortSignal): Promise<boolean>;
   onConnectionReady?(input: Readonly<{
     controlSessionId: string;
     attemptId: number;
@@ -129,6 +132,7 @@ export type VoiceConversationControllerDeps = Readonly<{
   createToolBarrier?(input: Readonly<{
     controlSessionId: string;
     attemptId: number;
+    decisionLedger: VoiceSpokenDecisionLedger;
   }>): VoiceConversationToolBarrier;
   resources?: Readonly<{
     preflight?(input: Readonly<{
@@ -188,12 +192,14 @@ export type VoiceConversationController = Readonly<{
     turnOrigin: SpokenActionTurnOrigin;
     continuation?: boolean;
     opensResponse?: boolean;
+    personTurnSeq?: number;
   }>): Promise<
     | Readonly<{ status: 'sent' }>
     | Readonly<{ status: 'unavailable'; code: 'voice_connection_not_open' }>
   >;
   noteSyntheticResponseRequested(attemptId: number): void;
   getActiveControlSessionId(): string | null;
+  hasActivePersonInput(): boolean;
   canCommitInput(): boolean;
   canHoldToTalk(): boolean;
   beginHoldToTalk(): VoiceHeldInput | null;
@@ -223,7 +229,7 @@ export type CreateVoiceConversationController = (
   input: VoiceConversationControllerDeps,
 ) => VoiceConversationController;
 
-type ResponseInput = { origin: SpokenActionTurnOrigin; audioItemId?: string };
+type ResponseInput = { origin: SpokenActionTurnOrigin; audioItemId?: string; personTurnSeq?: number };
 
 type Attempt = {
   heldInput: VoiceHeldInput | null;
@@ -259,7 +265,33 @@ type Attempt = {
   /** Last actual input for SDKs that expose call IDs but no response identity. */
   currentTurnInput: ResponseInput | null;
   responseInputs: Map<string, ResponseInput>;
+  decisionLedger: VoiceSpokenDecisionLedger;
+  unregisterDecisionLedger: () => void;
+  currentResponseInterrupted: boolean;
+  pendingReadoutForReply: ReadonlySet<string> | null;
+  replyFinishedForReadout: boolean;
+  outputStoppedForReadout: boolean;
 };
+
+function invalidatePendingReadout(attempt: Attempt): void {
+  attempt.currentResponseInterrupted = true;
+  attempt.pendingReadoutForReply = null;
+  attempt.replyFinishedForReadout = false;
+  attempt.outputStoppedForReadout = false;
+}
+
+function maybeMarkPendingReadoutComplete(attempt: Attempt): void {
+  if (
+    attempt.currentResponseInterrupted
+    || !attempt.replyFinishedForReadout
+    || !attempt.outputStoppedForReadout
+    || !attempt.pendingReadoutForReply?.size
+  ) {
+    return;
+  }
+  attempt.decisionLedger.markObservedRequestsReadOut(attempt.pendingReadoutForReply);
+  attempt.pendingReadoutForReply = null;
+}
 
 function clearInputOrigins(attempt: Attempt): void {
   attempt.pendingResponseInput = null;
@@ -372,10 +404,12 @@ export function createVoiceConversationController(
     attempt.toolBarrier = deps.createToolBarrier?.({
       controlSessionId: attempt.controlSessionId,
       attemptId: attempt.id,
+      decisionLedger: attempt.decisionLedger,
     }) ?? null;
   };
 
   const releaseTerminalOwnership = (attempt: Attempt): void => {
+    attempt.unregisterDecisionLedger();
     attempt.abortController.abort();
     if (current === attempt) current = null;
   };
@@ -549,6 +583,7 @@ export function createVoiceConversationController(
 
     const reconnectPromise = (async () => {
     attempt.reconnecting = true;
+    invalidatePendingReadout(attempt);
     void attempt.heldInput?.cancel().catch(() => undefined);
     const previousConnection = attempt.connection;
     try {
@@ -681,7 +716,8 @@ export function createVoiceConversationController(
           await nextConnection.close({ code: 'error' }).catch(() => {});
           if (!owns(attempt)) return;
           const code = readSafeVoiceRuntimeFailureCode(error);
-          if (code) {
+          // A connection that could not be established is retried with the same backoff; only typed refusals end it.
+          if (code && code !== 'voice_connection_failed') {
             const { failureCause } = readSafeVoiceRuntimeFailureFacts(error);
             await settleReconnectFailure(attempt, code, undefined, failureCause);
             return;
@@ -769,6 +805,7 @@ export function createVoiceConversationController(
             return;
           }
           if (event.type === 'provider_error') {
+            invalidatePendingReadout(attempt);
             if (event.terminal) {
               await settleReconnectFailure(attempt, event.code, event.providerCode, event.failureCause);
               return;
@@ -794,7 +831,7 @@ export function createVoiceConversationController(
             if (event.itemId === undefined) {
               // The SDK's finished mic callback has no independent response
               // identity. A later host input replaces this conservative fallback.
-              const input: ResponseInput = { origin: 'person' };
+              const input: ResponseInput = { origin: 'person', personTurnSeq: attempt.decisionLedger.beginPersonTurn() };
               recordResponseInput(attempt, input, true);
             } else {
               // Transcription can finish after response.created. Mutate only
@@ -811,11 +848,27 @@ export function createVoiceConversationController(
                   break;
                 }
               }
-              if (input) input.origin = 'person';
+              if (input) {
+                input.origin = 'person';
+                if (input.personTurnSeq === undefined) {
+                  input.personTurnSeq = attempt.decisionLedger.beginPersonTurn();
+                }
+              }
             }
             continue;
           }
+          if (event.type === 'input_speech_started') {
+            invalidatePendingReadout(attempt);
+          }
+          if (event.type === 'assistant_output_stopped') {
+            attempt.outputStoppedForReadout = true;
+            maybeMarkPendingReadoutComplete(attempt);
+          }
           if (event.type === 'response_created') {
+            attempt.currentResponseInterrupted = false;
+            attempt.pendingReadoutForReply = attempt.decisionLedger.snapshotPendingReadout();
+            attempt.replyFinishedForReadout = false;
+            attempt.outputStoppedForReadout = false;
             if (!attempt.responseInputs.has(event.responseId)) {
               attempt.responseInputs.set(event.responseId, attempt.pendingResponseInput ?? { origin: unattendedTurnOrigin(attempt) });
               attempt.pendingResponseInput = null;
@@ -825,6 +878,12 @@ export function createVoiceConversationController(
           if (event.type === 'response_finished') {
             // Decoder order admits this response's tool batch before retirement.
             attempt.responseInputs.delete(event.responseId);
+            if (attempt.activeToolResponseIds.has(event.responseId)) {
+              attempt.pendingReadoutForReply = null;
+            } else {
+              attempt.replyFinishedForReadout = true;
+              maybeMarkPendingReadoutComplete(attempt);
+            }
             continue;
           }
           if (event.type === 'transcript') {
@@ -845,15 +904,18 @@ export function createVoiceConversationController(
             if (!responseId) continue;
             const unattributedOrigin = attempt.pendingResponseInput?.origin === 'before_person_input'
               ? 'before_person_input' : unattendedTurnOrigin(attempt);
-            const turnOrigin = (event.responseId === undefined
-              ? attempt.currentTurnInput?.origin
-              : attempt.responseInputs.get(event.responseId)?.origin) ?? unattributedOrigin;
+            const attributedInput = event.responseId === undefined
+              ? attempt.currentTurnInput
+              : attempt.responseInputs.get(event.responseId);
+            const turnOrigin = attributedInput?.origin ?? unattributedOrigin;
+            const personTurnSeq = turnOrigin === 'person' ? attributedInput?.personTurnSeq : undefined;
             attempt.activeToolResponseIds.add(responseId);
             const runBarrier = async () => await barrier.run({
               responseId,
               calls: event.calls,
               signal: attempt.abortController.signal,
               turnOrigin,
+              personTurnSeq,
             });
             const task = runBarrier().then(async (result) => {
               if (!owns(attempt) || result.status === 'cancelled' || result.status === 'submitted') return;
@@ -967,7 +1029,17 @@ export function createVoiceConversationController(
       pendingResponseInput: null,
       currentTurnInput: null,
       responseInputs: new Map(),
+      decisionLedger: (() => {
+        const ledger = createVoiceSpokenDecisionLedger();
+        return ledger;
+      })(),
+      unregisterDecisionLedger: () => {},
+      currentResponseInterrupted: false,
+      pendingReadoutForReply: null,
+      replyFinishedForReadout: false,
+      outputStoppedForReadout: false,
     };
+    attempt.unregisterDecisionLedger = registerActiveVoiceDecisionLedger(attempt.decisionLedger);
     const claiming = claimAttemptOwnership(attempt);
     if (claiming) await claiming;
 
@@ -1175,11 +1247,14 @@ export function createVoiceConversationController(
     if (!attempt.terminalSettled) {
       deps.machine.ending({ controlSessionId: attempt.controlSessionId, attemptId: attempt.id });
     }
-    await closeAttempt(attempt, { code: 'user_stop' });
-    if (current === attempt) current = null;
-    if (!attempt.terminalSettled && sequence === attempt.id) {
-      attempt.terminalSettled = true;
-      deps.machine.disconnected({ controlSessionId: attempt.controlSessionId, attemptId: attempt.id });
+    try {
+      await closeAttempt(attempt, { code: 'user_stop' });
+    } finally {
+      if (current === attempt) current = null;
+      if (!attempt.terminalSettled && sequence === attempt.id) {
+        attempt.terminalSettled = true;
+        deps.machine.disconnected({ controlSessionId: attempt.controlSessionId, attemptId: attempt.id });
+      }
     }
   };
 
@@ -1222,15 +1297,20 @@ export function createVoiceConversationController(
     }
     const encoded = deps.adapter.encodeTurnControl(action, payload);
     if (encoded === null) return { status: 'unavailable', code: 'voice_turn_action_unsupported' };
+    if (action === 'cancel_response' || action === 'truncate_playback') {
+      invalidatePendingReadout(attempt);
+    }
     const connection = attempt.connection;
     await connection.sendControl(encoded);
     if (action === 'commit_input') {
       const ownsConnection = () => owns(attempt) && deps.isSelectionCurrent()
         && attempt.connection === connection && connection.state() === 'open';
       if (!ownsConnection()) return { status: 'unavailable', code: 'voice_connection_not_open' };
-      for (const event of deps.adapter.encodePostInputCommitControls?.() ?? []) {
-        if (!ownsConnection()) return { status: 'unavailable', code: 'voice_connection_not_open' };
-        await connection.sendControl(event);
+      if (!await deps.onInputCommitted?.(connection, attempt.abortController.signal)) {
+        for (const event of deps.adapter.encodePostInputCommitControls?.() ?? []) {
+          if (!ownsConnection()) return { status: 'unavailable', code: 'voice_connection_not_open' };
+          await connection.sendControl(event);
+        }
       }
       if (!ownsConnection()) return { status: 'unavailable', code: 'voice_connection_not_open' };
     }
@@ -1239,7 +1319,7 @@ export function createVoiceConversationController(
 
   const sendClientControl = async (
     event: VoiceRealtimeJsonValue,
-    input?: Readonly<{ turnOrigin: SpokenActionTurnOrigin; continuation?: boolean; opensResponse?: boolean }>,
+    input?: Readonly<{ turnOrigin: SpokenActionTurnOrigin; continuation?: boolean; opensResponse?: boolean; personTurnSeq?: number }>,
   ): Promise<Readonly<{ status: 'sent' }> | Readonly<{
     status: 'unavailable';
     code: 'voice_connection_not_open';
@@ -1249,9 +1329,15 @@ export function createVoiceConversationController(
       return { status: 'unavailable', code: 'voice_connection_not_open' };
     }
     if (input) {
-      // A continuation keeps its opening response's origin, but never turns
-      // a later actual host input back into person speech on an ID-less SDK.
-      recordResponseInput(attempt, { origin: input.turnOrigin }, input.opensResponse !== false, input.continuation);
+      // A continuation keeps its opening response's origin and turn sequence,
+      // and never grants a new person turn proof.
+      const personTurnSeq = input.turnOrigin !== 'person'
+        ? undefined
+        : input.continuation === true
+          ? (input.personTurnSeq ?? attempt.currentTurnInput?.personTurnSeq)
+          : attempt.decisionLedger.beginPersonTurn();
+      recordResponseInput(attempt, { origin: input.turnOrigin, ...(personTurnSeq !== undefined ? { personTurnSeq } : {}) },
+        input.opensResponse !== false, input.continuation);
     }
     await attempt.connection.sendControl(event);
     return { status: 'sent' };
@@ -1393,6 +1479,7 @@ export function createVoiceConversationController(
     sendClientControl,
     noteSyntheticResponseRequested,
     getActiveControlSessionId,
+    hasActivePersonInput: () => current !== null && owns(current) && current.hasPersonInput,
     canCommitInput,
     canHoldToTalk,
     beginHoldToTalk,

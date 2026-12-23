@@ -1,0 +1,10 @@
+{
+  "plugins.analytics-views.actions.create": "Create analytics view",
+  "plugins.analytics-views.actions.list": "List analytics views",
+  "plugins.analytics-views.actions.read": "Read analytics view",
+  "plugins.analytics-views.actions.read-series": "Read analytics view series",
+  "plugins.analytics-views.actions.update": "Update analytics view",
+  "plugins.analytics-views.actions.hosted-consent": "Consent to host analytics view",
+  "plugins.analytics-views.actions.board-place": "Add analytics view to work board",
+  "plugins.analytics-views.actions.open-view": "Open saved view"
+}

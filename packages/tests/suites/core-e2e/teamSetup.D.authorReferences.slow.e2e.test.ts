@@ -191,5 +191,5 @@ describe('Team setup author references', () => {
     if (!detached.ok) throw new Error(`Task removal refused: ${detached.errorCode}`);
     expect(ProjectSourcesReadOutputV1Schema.parse(detached.result)).toMatchObject({ ok: true, source: { attachments: [] } });
   // Server, daemon and Action owners retain their lifecycle budgets.
-  }, 0);
+  });
 });

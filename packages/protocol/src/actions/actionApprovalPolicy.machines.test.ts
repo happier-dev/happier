@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { ACTION_IDS } from './actionIds.js';
+import { ACTION_IDS, ActionIdSchema } from './actionIds.js';
 import type { ActionExecutorContext } from './actionExecutor.js';
-import { getActionSpec } from './actionSpecs.js';
+import { getActionSpec, PublicActionIdSchema } from './actionSpecs.js';
+import { isActionDiscoverableOnToolSurface } from './actionToolExposure.js';
+import { projectActionObservationInput } from './executor/approvalResults.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
@@ -241,4 +243,38 @@ describe('Corridor C approval defaults', () => {
 it('acquire needs no requester-side guest effect for a preset without an Agent start', () => {
   const input = { selection: { kind: 'preset', homeId: 'home', id: 'preset', revision: 1 } };
   expect(getActionSpec('machines.managed.acquire').hostReviewedChildren?.(input)).toEqual([]);
+});
+
+describe('Machine Home certificate file approval', () => {
+  it('requires approval by default and honors the Account settings waiver', () => {
+    const actionId = ActionIdSchema.parse('machines.homeClientCertificate.set');
+    const spec = getActionSpec(actionId);
+    const input = {
+      machineId: 'owner-machine',
+      credential: { certificatePath: 'cert.pem', keyPath: 'key.pem' },
+    };
+    expect(spec.inputSchema.safeParse(input).success).toBe(true);
+    expect(spec.inputSchema.safeParse({ ...input, credential: { certificatePath: 'cert.pem' } }).success).toBe(false);
+    expect(spec.executionPlacement).toBe('machine');
+    expect(spec.originalExecution?.machineAdmission).toBe('custodian_only');
+    expect(PublicActionIdSchema.parse(actionId)).toBe(actionId);
+    for (const surface of ['agent', 'mcp'] as const) {
+      expect(isActionDiscoverableOnToolSurface(spec, surface)).toBe(true);
+    }
+    expect(projectActionObservationInput(actionId, input)).toEqual({ machineId: 'owner-machine', credential: {} });
+    const context = { surface: 'agent', authority: 'account_automation' } as const;
+    expect(resolveActionApprovalRouting({ actionId, spec, input, context,
+      settings: normalizeActionsSettingsV1({ v: 1 }),
+    }).required).toBe(true);
+    expect(resolveActionApprovalRouting({ actionId, spec, input, context,
+      settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }),
+    }).required).toBe(false);
+    const uiContext = { surface: 'ui', authority: 'present_user' } as const;
+    expect(resolveActionApprovalRouting({ actionId, spec, input, context: uiContext,
+      settings: normalizeActionsSettingsV1({ v: 1 }),
+    })).toMatchObject({ required: false, uiConfirmationRequired: true });
+    expect(resolveActionApprovalRouting({ actionId, spec, input, context: uiContext,
+      settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['ui'] } }),
+    }).uiConfirmationRequired ?? false).toBe(false);
+  });
 });

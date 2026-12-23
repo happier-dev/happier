@@ -172,13 +172,6 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
       ? [parsed.data] : [];
   }), [rawNetworks]);
 
-  // Saved Secret catalog for naming credential references without disclosing values (D3).
-  const secretCatalog = useSavedSecretCatalogEntries({ scope: lifetime.scope });
-  const secretName = React.useCallback(
-    (ref: string) => secretCatalog.find((entry) => entry.ref === ref)?.name ?? null,
-    [secretCatalog],
-  );
-
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [selectedTitle, setSelectedTitle] = React.useState<string | null>(null);
   const destinationRecord = useDeploymentEnvironmentRecord(controller, selectedId, DEMAND);
@@ -251,6 +244,18 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
     }
     return { credentialBindings: copied, plainPasswordVariable: plainPassword };
   }, [sourceContent, data.variables]);
+
+  const credentialRefs = credentialBindings.flatMap((binding) =>
+    binding.source.kind === 'secret' ? [binding.source.ref] : [],
+  );
+  const secretCatalog = useSavedSecretCatalogEntries({
+    scope: credentialRefs.length > 0 ? lifetime.scope : null,
+    refs: credentialRefs,
+  });
+  const secretName = React.useCallback(
+    (ref: string) => secretCatalog.find((entry) => entry.ref === ref)?.name ?? null,
+    [secretCatalog],
+  );
 
   const effectiveExportKey = needsShare ? data.service : exportKey;
   const destinationRevision = destinationDetail?.environment.revision ?? null;

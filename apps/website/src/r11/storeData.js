@@ -1,10 +1,13 @@
 import {
+  CommunityIndexGalleryKeyV1Schema,
   CommunityIndexListingReadV1Schema,
+  CommunityIndexReportReceiptV1Schema,
+  communityIndexPublicReportRequestV1,
   CommunityIndexNotFoundV1Schema,
   CommunityIndexRestrictedV1Schema,
-  HAPPIER_COMMUNITY_CATALOG_URL,
   HAPPIER_COMMUNITY_SOURCE_ID,
   RegistryItemV1Schema,
+  communityIndexListingMediaHttpPathV1,
   communityIndexListingUrlV1,
   communityIndexVersionUrlV1,
   parseHappierCatalogV1,
@@ -31,7 +34,7 @@ function projectCommunitySummary(summary, extra = {}) {
   };
 }
 
-export function createStoreData(fetchFile = fetch) {
+export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.meta.env?.HAPPIER_COMMUNITY_CATALOG_URL) {
   const files = new Map();
   let pendingCommunityCatalog = null;
 
@@ -49,8 +52,9 @@ export function createStoreData(fetchFile = fetch) {
   }
 
   function fetchCommunityCatalog(signal) {
+    if (!communityCatalogUrl) return Promise.resolve([]);
     return Promise.resolve()
-      .then(() => fetchFile(HAPPIER_COMMUNITY_CATALOG_URL, { cache: 'no-cache', credentials: 'omit', signal }))
+      .then(() => fetchFile(communityCatalogUrl, { cache: 'no-cache', credentials: 'omit', signal }))
       .then(async response => {
         if (!response.ok) return [];
         const parsed = parseHappierCatalogV1(await response.json());
@@ -73,7 +77,7 @@ export function createStoreData(fetchFile = fetch) {
 
   async function readCommunityListing(slug, signal) {
     const itemId = slug.slice(communityPrefix.length);
-    const url = new URL(communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, itemId));
+    const url = new URL(communityIndexListingUrlV1(communityCatalogUrl, itemId));
     url.searchParams.set('creatorProfile', '1');
     const response = await fetchFile(url.href, { cache: 'no-cache', credentials: 'omit', signal });
     const body = await response.json();
@@ -81,20 +85,24 @@ export function createStoreData(fetchFile = fetch) {
     if (response.status === 404) return CommunityIndexNotFoundV1Schema.parse(body);
     if (!response.ok) throw new Error(`Community listing ${response.status}`);
 
-    const { summary, markdownDescription, creatorProfile } = CommunityIndexListingReadV1Schema.parse(body);
+    const { summary, markdownDescription, creatorProfile, galleryKeys } = CommunityIndexListingReadV1Schema.parse(body);
     if (summary.sourceId !== HAPPIER_COMMUNITY_SOURCE_ID || summary.itemId !== itemId) {
       throw new Error('Community listing identity does not match the request');
     }
+    const galleryImageUrls = galleryKeys.filter(key => CommunityIndexGalleryKeyV1Schema.safeParse(key).success)
+      .map(key => new URL(communityIndexListingMediaHttpPathV1(itemId, key), url).href);
     return projectCommunitySummary(summary, {
       about: markdownDescription,
+      reportItemId: itemId,
+      ...(galleryImageUrls.length ? { galleryImageUrls } : {}),
       ...(creatorProfile ? { creatorProfile } : {}),
     });
   }
 
   async function readCommunityPayload(slug, version, signal) {
-    if (!slug.startsWith(communityPrefix)) return null;
+    if (!communityCatalogUrl || !slug.startsWith(communityPrefix)) return null;
     const itemId = slug.slice(communityPrefix.length);
-    const url = communityIndexVersionUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, itemId, version);
+    const url = communityIndexVersionUrlV1(communityCatalogUrl, itemId, version);
     const response = await fetchFile(url, { cache: 'no-cache', credentials: 'omit', signal });
     const body = await response.json();
     if (response.status === 403) return CommunityIndexRestrictedV1Schema.parse(body);
@@ -125,7 +133,7 @@ export function createStoreData(fetchFile = fetch) {
           id: HAPPIER_COMMUNITY_SOURCE_ID,
           title: 'Happier Community',
           format: 'happier-catalog',
-          url: HAPPIER_COMMUNITY_CATALOG_URL,
+          url: communityCatalogUrl,
           kinds: communityKinds,
         };
       }
@@ -152,9 +160,19 @@ export function createStoreData(fetchFile = fetch) {
       return { ...staticSearch, items: [...added, ...staticItems] };
     },
     payload: (slug, version, signal) => readCommunityPayload(slug, version, signal),
+    async report(itemId, input) {
+      const report = communityIndexPublicReportRequestV1(communityCatalogUrl, itemId, input);
+      const response = await fetchFile(report.url, {
+        method: 'POST', credentials: 'omit', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify(report.body),
+      });
+      const body = await response.json();
+      if (!response.ok) return { ok: false, status: response.status, cause: body };
+      return { ok: true, receipt: CommunityIndexReportReceiptV1Schema.parse(body) };
+    },
     async detail(slug, signal) {
       if (!/^item-[a-zA-Z0-9-]+$/.test(slug)) return null;
-      if (slug.startsWith(communityPrefix)) return readCommunityListing(slug, signal);
+      if (slug.startsWith(communityPrefix)) return communityCatalogUrl ? readCommunityListing(slug, signal) : null;
       let kind = canonicalSlug.exec(slug)?.[1];
       if (!kind) {
         slug = (await read('legacy'))[slug];

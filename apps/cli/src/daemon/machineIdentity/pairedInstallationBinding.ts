@@ -1,15 +1,18 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import {
     MachineInstallationBindingV1Schema,
     MachineInstallationBindingV2Schema,
     computeMachineInstallationPairingAccountDigestV1,
+    signMachineInstallationBindingV1,
     tagMachineInstallationPairingCandidateV1,
     verifyMachineInstallationBindingV1,
     type MachineInstallationBindingV1,
     type MachineInstallationPairingCandidateV1,
+    type MachineInstallationPublicFactsV1,
 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { RestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
@@ -138,6 +141,36 @@ export async function recordPairedInstallationBinding(params: Readonly<{
     return kept;
 }
 
+/**
+ * A recovery-key re-pair holds the Account signing key, so this installation signs the binding an approving
+ * device otherwise supplies. A binding signed before a key replacement no longer verifies at the Home.
+ */
+export async function signOwnInstallationBinding(params: Readonly<{
+    installation: MachineInstallationIdentityV1;
+    machineId: string;
+    token: string;
+    homeServerIdentityId: string;
+    recoverySecret: Uint8Array;
+}>): Promise<boolean> {
+    const { installation, machineId, token, homeServerIdentityId, recoverySecret } = params;
+    const accountId = readAccountIdFromToken(token);
+    if (!accountId) return false;
+    const seed = deriveAccountSigningSeedV2(recoverySecret);
+    try {
+        const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(seed);
+        const binding = await signMachineInstallationBindingV1({
+            payload: {
+                v: 1, homeId: homeServerIdentityId, accountId, machineId, installationId: installation.installationId,
+                installationEd25519Pk: installation.publicKey, installationXWingPk: await readInstallationXWingPublicKey(installation),
+            },
+            recoverySecret, accountMlDsa65Pk: encodeCanonicalBase64Url(accountMlDsa65PublicKey), randomBytes,
+        });
+        return binding !== null && await recordPairedInstallationBinding({ binding, token, homeServerIdentityId, accountMlDsa65PublicKey });
+    } finally {
+        seed.fill(0);
+    }
+}
+
 /** Read the local trust pin for this exact paired Account and Machine. */
 export async function readPairedAccountSigningKey(params: Readonly<{
     machineId: string;
@@ -176,8 +209,11 @@ export async function readConfirmedRestrictedMachineInstallation(params: Readonl
 }>): Promise<Readonly<{
     accountId: string;
     installation: MachineInstallationIdentityV1;
-    hostedDelegation?: RestrictedArmingDelegationV1;
-}> | null> {
+}> & (
+    | Readonly<{ hostedDelegation: RestrictedArmingDelegationV1;
+        installationPublicFacts: Pick<MachineInstallationPublicFactsV1, 'installationEd25519Pk' | 'installationXWingPk'> }>
+    | Readonly<{ hostedDelegation?: never }>
+) | null> {
     const { scope } = params;
     const accountId = readAccountIdFromToken(params.token);
     if (!accountId) return null;
@@ -197,10 +233,26 @@ export async function readConfirmedRestrictedMachineInstallation(params: Readonl
         // Only the authenticated Home registration receipt may populate this
         // entry. The subsequent scoped Home read enforces live credential state.
         const facts = hosted.data;
+        const installationPublicFacts = { installationEd25519Pk: installation.publicKey, installationXWingPk };
+        if (facts.delegation.delegate.kind === 'teamController') {
+            const run = registration.restrictedRunGrant;
+            const { mlDsa65Pk: _delegateKey, ...delegate } = facts.delegation.delegate;
+            if (!accountMlDsa65Pk || !run || !scope.managedEnrollment
+                || delegate.accountId !== accountId || run.managedId !== scope.managedEnrollment.managedId
+                || run.runId !== scope.managedEnrollment.requestId || run.automationRunId !== run.runId) return null;
+            const { v: _version, originProof: _proof, sealedContent: _content, ...runScope } = run;
+            const verified = await verifyMachineInstallationBindingV1({ binding: facts, accountMlDsa65Pk,
+                expected: { v: 1, homeId: scope.homeId, accountId, machineId: scope.machineId,
+                    installationId: scope.installationId, ...installationPublicFacts },
+                delegated: { scope: { ...runScope, ...installationPublicFacts },
+                    currentArm: { ...facts.delegation, armingDelegation: facts.delegation },
+                    presetId: facts.delegation.presetId, delegate } });
+            return verified ? { accountId, installation, hostedDelegation: facts.delegation, installationPublicFacts } : null;
+        }
         return scope.managedEnrollment && facts.delegation.delegate.kind === 'home'
             && facts.homeId === scope.homeId && facts.machineId === scope.machineId && facts.accountId === accountId
             && namesThisInstallation(facts, installation, installationXWingPk)
-            ? { accountId, installation, hostedDelegation: facts.delegation } : null;
+            ? { accountId, installation, hostedDelegation: facts.delegation, installationPublicFacts } : null;
     }
     if (!accountMlDsa65Pk) return null;
     const verified = await verifyMachineInstallationBindingV1({

@@ -22,6 +22,7 @@ import {
 import { HappierDecorativeSvg as Svg } from '../content/DecorativeSvg.js';
 import type { HappierUiTheme } from '../../environment/types.js';
 import { useOptionalHappierUiAccessibility } from '../../environment/context.js';
+import { useHappierSvgTextFaces } from './dataText.js';
 import {
   layoutHappierSunburst,
   type HappierSunburstArc,
@@ -179,6 +180,7 @@ export function Sunburst(props: HappierSunburstProps) {
   const reducedMotion = props.reducedMotion ?? accessibility?.reducedMotion === true;
   const id = `sb-${useId().replace(/[^a-z0-9]/giu, '')}`;
   const { width, height, theme } = props;
+  const fonts = useHappierSvgTextFaces(theme);
   const cx = width / 2;
   const cy = height / 2;
   const scale = Math.min(width, height) / 408;
@@ -472,7 +474,7 @@ export function Sunburst(props: HappierSunburstProps) {
       marks.push(
         <G key={`${key}-chip`}>
           <Rect x={mx - chipWidth / 2} y={my - 9} width={chipWidth} height={18} rx={5} fill={theme.colors.surface} stroke={theme.colors.text} strokeWidth={1} />
-          <SvgText x={mx} y={my + 4} fontSize={11} fontWeight="600" textAnchor="middle" fill={theme.colors.text}>{part.label}</SvgText>
+          <SvgText fontFamily={fonts.strong} x={mx} y={my + 4} fontSize={11} fontWeight="600" textAnchor="middle" fill={theme.colors.text}>{part.label}</SvgText>
         </G>,
       );
       continue;
@@ -492,7 +494,7 @@ export function Sunburst(props: HappierSunburstProps) {
           <Defs>
             <Path id={pathId} d={labelPath(cx, cy, mid, a0, a1)} />
           </Defs>
-          <SvgText
+          <SvgText fontFamily={depth === 0 ? fonts.strong : fonts.regular}
             fontSize={depth === 0 ? 12 : 11}
             fontWeight={depth === 0 ? '600' : '400'}
             fill={theme.colors.text}
@@ -572,7 +574,7 @@ export function Sunburst(props: HappierSunburstProps) {
                 stroke={theme.colors.mutedText}
                 strokeWidth={1}
               />
-              <SvgText
+              <SvgText fontFamily={fonts.regular}
                 x={leader.x + (leader.right ? 12 : -12)}
                 y={leader.y + 4}
                 fontSize={11}
@@ -581,13 +583,13 @@ export function Sunburst(props: HappierSunburstProps) {
                   leader.quiet ? theme.colors.secondaryText : theme.colors.text
                 }
               >
-                <TSpan fontWeight={leader.quiet ? '400' : '600'}>{leader.name}</TSpan>
-                {leader.value ? <TSpan fontWeight="400" fill={theme.colors.secondaryText}>{`  ${leader.value}`}</TSpan> : null}
+                <TSpan fontFamily={leader.quiet ? fonts.regular : fonts.strong} fontWeight={leader.quiet ? '400' : '600'}>{leader.name}</TSpan>
+                {leader.value ? <TSpan fontFamily={fonts.regular} fontWeight="400" fill={theme.colors.secondaryText}>{`  ${leader.value}`}</TSpan> : null}
               </SvgText>
             </G>
           ))}
           {props.upLabel ? (
-            <SvgText
+            <SvgText fontFamily={fonts.regular}
               x={cx}
               y={cy - 22 * scale}
               fontSize={11}
@@ -595,7 +597,7 @@ export function Sunburst(props: HappierSunburstProps) {
               textAnchor="middle"
             >{`↑ ${props.upLabel}`}</SvgText>
           ) : null}
-          <SvgText
+          <SvgText fontFamily={fonts.strong}
             x={cx}
             y={cy + (props.upLabel ? 0 : -4)}
             fontSize={13}
@@ -605,7 +607,7 @@ export function Sunburst(props: HappierSunburstProps) {
           >
             {fitText(props.centerLabel, (rings[0]!.inner - 4) * 2 - 12, 13, 'semibold')}
           </SvgText>
-          <SvgText
+          <SvgText fontFamily={fonts.strong}
             x={cx}
             y={cy + (props.upLabel ? 22 : 18) * Math.max(0.8, scale)}
             fontSize={18}
@@ -620,7 +622,7 @@ export function Sunburst(props: HappierSunburstProps) {
   );
   }, [arcs, byKey, cx, cy, fade, gapRadians, geometry, height, id, outer.outer, parts, pointed, props.accentColor,
     props.centerLabel, props.centerValue, props.gapLabel, props.smallerLabel, props.upLabel, rank, reachByRoot, rootOf,
-    rings, scale, settled, theme, width]);
+    rings, scale, settled, fonts, theme, width]);
   const tooltipAt =
     pointed && pointer && props.renderTooltip
       ? {

@@ -41,9 +41,9 @@ describe('DesignImageSection (U6 remove background)', () => {
     });
 
     const replaceBtn = el.querySelector<HTMLButtonElement>('button[aria-label="Replace image"]');
-    const removeBtn = el.querySelector<HTMLButtonElement>('button[aria-label="Remove background"]');
+    const removeBtn = [...el.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Remove background');
     expect(replaceBtn).not.toBeNull();
-    expect(removeBtn).not.toBeNull();
+    expect(removeBtn).toBeDefined();
     expect(replaceBtn!.disabled).toBe(false);
 
     await act(async () => {

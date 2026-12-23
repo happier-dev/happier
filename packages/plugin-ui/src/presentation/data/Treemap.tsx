@@ -21,6 +21,7 @@ import {
 import { HappierDecorativeSvg as Svg } from '../content/DecorativeSvg.js';
 import type { HappierUiTheme } from '../../environment/types.js';
 import { useOptionalHappierUiAccessibility } from '../../environment/context.js';
+import { useHappierSvgTextFaces } from './dataText.js';
 import { HAPPIER_MOTION_V1 } from '../interaction/motion.js';
 import { fitText, textFits } from './chartText.js';
 import {
@@ -234,6 +235,7 @@ export function Treemap(props: HappierTreemapProps) {
     onKeyDown,
   };
 
+  const fonts = useHappierSvgTextFaces(props.theme);
   const ink = props.theme.colors.text;
   const accentColor = props.accentColor ?? props.theme.colors.accent;
   // One hatch per colour a hatched part is drawn in: a collected part hatches in its own colour, as its legend swatch does.
@@ -296,6 +298,7 @@ export function Treemap(props: HappierTreemapProps) {
               tile={tile}
               part={parts.get(tile.key) ?? null}
               theme={props.theme}
+              fonts={fonts}
               accentColor={accentColor}
               hatchColors={hatchColors}
               rank={rank.get(tile.parentKey ?? tile.key) ?? 0}
@@ -337,6 +340,7 @@ function TreemapTileShape(
     tile: HappierTreemapTile;
     part: HappierChartPart | null;
     theme: HappierUiTheme;
+    fonts: Readonly<{ regular: string | undefined; strong: string | undefined }>;
     accentColor: string;
     hatchColors: readonly string[];
     rank: number;
@@ -344,7 +348,7 @@ function TreemapTileShape(
     smallerLabel: (count: number) => string;
   }>,
 ) {
-  const { tile, part, theme } = props;
+  const { tile, part, theme, fonts } = props;
   const { x, y, width, height } = tile.rect;
   if (width <= 0 || height <= 0) return null;
   const folded = tile.folded !== null;
@@ -426,7 +430,7 @@ function TreemapTileShape(
             stroke={theme.colors.text}
             strokeWidth={1}
           />
-          <SvgText
+          <SvgText fontFamily={fonts.strong}
             x={x + 10}
             y={y + 17}
             fontSize={11}
@@ -439,7 +443,7 @@ function TreemapTileShape(
       ) : tile.labeled ? (
         tile.depth === 0 ? (
           <G>
-            <SvgText
+            <SvgText fontFamily={fonts.strong}
               x={x + 8}
               y={y + 15}
               fontSize={12}
@@ -448,7 +452,7 @@ function TreemapTileShape(
             >
               {fitText(label, room, 12, 'semibold')}
             </SvgText>
-            <SvgText
+            <SvgText fontFamily={fonts.regular}
               x={x + 8}
               y={y + 29}
               fontSize={11}
@@ -458,8 +462,8 @@ function TreemapTileShape(
             </SvgText>
           </G>
         ) : (
-          <SvgText x={x + 6} y={y + 14} fontSize={11} fill={theme.colors.text}>
-            <TSpan fontWeight="600">{kidName}</TSpan>
+          <SvgText fontFamily={fonts.regular} x={x + 6} y={y + 14} fontSize={11} fill={theme.colors.text}>
+            <TSpan fontFamily={fonts.strong} fontWeight="600">{kidName}</TSpan>
             {kidValue ? <TSpan fill={theme.colors.secondaryText}>{`  ${kidValue}`}</TSpan> : null}
           </SvgText>
         )

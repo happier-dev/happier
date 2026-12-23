@@ -2,14 +2,23 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+export function isPluginTestSupportPath(specifier) {
+  const segments = specifier.split(/[\\/]/u);
+  const basename = segments.at(-1) ?? '';
+  return segments.some((segment) => segment === 'test-support' || segment === 'testkit')
+    || /\.(?:test-support|testkit)(?:\.[^/]*)?$/u.test(basename);
+}
+
 // Host-owned imports and direct runtime staging require these packages even when
 // their generated bundled-plugin locator is absent. Review this set whenever a
 // host adds or removes a first-party executable dependency, including generated
 // Voice activation imports. Data-only projections do not make a package required.
 export const REQUIRED_BUNDLED_PLUGIN_PACKAGES = Object.freeze([
   '@happier-dev/plugins-codex',
+  '@happier-dev/plugins-design',
   '@happier-dev/plugins-elevenlabs',
   '@happier-dev/plugins-openai',
+  '@happier-dev/plugins-scm-github',
   '@happier-dev/plugins-xai',
 ]);
 

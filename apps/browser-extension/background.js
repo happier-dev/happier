@@ -4,6 +4,7 @@ import { readBrowserTabGroupStatus } from './tabGroupStatus.js';
 
 export const NATIVE_HOST_NAME = 'dev.happier.browser';
 export const KEEPALIVE_ALARM_NAME = 'happier-debugger-keepalive';
+const TAB_GROUP_RECENT_STEP_MS = 60_000;
 const STORAGE_SESSION_KEY = 'happierAttachedTabsV1';
 const AGENT_POINTER_STORAGE_KEY = 'happierShowAgentPointer';
 const CHUNK_THRESHOLD_BYTES = 900 * 1024;
@@ -12,56 +13,84 @@ const MAX_CONSOLE_ERRORS_PER_TAB = 50;
 const CDP_COMMAND_INTERRUPTED_BY_DETACH = 'Detached while handling command.';
 
 const BLOCKED_NAVIGATION_URL_MESSAGE = 'Only http:, https:, and about:blank URLs are allowed.';
-const BLOCKED_CDP_PREFIXES = ['Browser.', 'Target.', 'SystemInfo.'];
-const BLOCKED_CDP_EXACT = new Set([
+// BEGIN GENERATED browser CDP policy
+const BLOCKED_CDP_DOMAIN_PREFIXES                    = [
+  'Browser.',
+  'Target.',
+  'SystemInfo.',
+];
+
+const BLOCKED_CDP_EXACT_METHODS = new Set        ([
   'Network.getCookies',
   'Network.getAllCookies',
   'Storage.getCookies',
 ]);
 
-export function isAllowedNavigationUrl(rawUrl) {
+const ALLOWED_NAVIGATION_SCHEMES = new Set        (['http:', 'https:']);
+
+function isAllowedExtensionNavigationUrl(rawUrl         )          {
   if (typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
   if (!trimmed) return false;
   if (trimmed.toLowerCase() === 'about:blank') return true;
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    return ALLOWED_NAVIGATION_SCHEMES.has(parsed.protocol.toLowerCase());
   } catch {
     return false;
   }
 }
 
-function isValidCdpMethodShape(method) {
+function isValidCdpMethodShape(method         )                   {
   if (typeof method !== 'string') return false;
-  const trimmed = method.trim();
-  if (!trimmed || trimmed !== method || /\s/.test(method)) return false;
-  const dotIndex = trimmed.indexOf('.');
-  if (dotIndex <= 0 || dotIndex === trimmed.length - 1) return false;
+  if (/\s/.test(method)) return false;
+  const dotIndex = method.indexOf('.');
+  if (dotIndex <= 0 || dotIndex === method.length - 1) return false;
   return true;
 }
 
-export function isAllowedCdpCommand(method, params) {
+function evaluateExtensionCdpPolicy(input
+
+
+  )                             {
+  const { method, params } = input;
+
   if (!isValidCdpMethodShape(method)) {
-    return { allowed: false, code: 'cdp_method_blocked', reason: 'Malformed CDP method.' };
+    return {
+      allowed: false,
+      code: 'cdp_method_blocked',
+      reason: 'CDP method name is empty or malformed.',
+    };
   }
-  for (const prefix of BLOCKED_CDP_PREFIXES) {
-    if (method.startsWith(prefix)) {
-      return { allowed: false, code: 'cdp_method_blocked', reason: `CDP method ${method} is blocked.` };
-    }
+
+  if (BLOCKED_CDP_EXACT_METHODS.has(method) || BLOCKED_CDP_DOMAIN_PREFIXES.some(prefix => method.startsWith(prefix))) {
+    return {
+      allowed: false,
+      code: 'cdp_method_blocked',
+      reason: `CDP method "${method}" is unconditionally blocked on the user-browser extension bridge.`,
+    };
   }
-  if (BLOCKED_CDP_EXACT.has(method)) {
-    return { allowed: false, code: 'cdp_method_blocked', reason: `CDP method ${method} is blocked.` };
-  }
+
   if (method === 'Page.navigate') {
-    const url = params && typeof params === 'object' ? params.url : undefined;
-    if (!isAllowedNavigationUrl(url)) {
-      return { allowed: false, code: 'url_scheme_blocked', reason: BLOCKED_NAVIGATION_URL_MESSAGE };
+    const rawUrl = params && typeof params === 'object' && 'url' in params ? params.url : undefined;
+    if (!isAllowedExtensionNavigationUrl(rawUrl)) {
+      return {
+        allowed: false,
+        code: 'url_scheme_blocked',
+        reason: 'Page.navigate URL must use http:, https:, or about:blank.',
+      };
     }
   }
+
   return { allowed: true };
 }
+// END GENERATED browser CDP policy
 
+export const isAllowedNavigationUrl = isAllowedExtensionNavigationUrl;
+
+export function isAllowedCdpCommand(method, params) {
+  return evaluateExtensionCdpPolicy({ method, params });
+}
 
 function utf8ToBase64(text) {
   if (typeof Buffer !== 'undefined') {
@@ -99,6 +128,7 @@ export function createExtensionController(chromeApi) {
    * Everything the popup and the app show about a group is decided here, next to Chrome's own events.
    * @type {Map<string, { groupId: number, sessionLabel: string, captureSessionId?: string, color?: string,
    *   skippedTabs: Map<number, { tabId: number, title: string, reason: 'browser_page' | 'policy' }>,
+   *   lastStepTabId?: number,
    *   lastStep?: { kind: 'click' | 'type' | 'scroll' | 'open', target?: string, at: number } }>}
    */
   const sessionGroups = new Map();
@@ -193,6 +223,7 @@ export function createExtensionController(chromeApi) {
             sessionLabel: displayLabel,
             captureSessionId: entry.captureSessionId,
             skippedTabs: new Map(),
+            lastStepTabId: undefined,
           });
         }
       }
@@ -212,7 +243,7 @@ export function createExtensionController(chromeApi) {
   function syncKeepaliveAlarm() {
     if (!chromeApi.alarms) return;
     if (attachedTabs.size > 0) {
-      chromeApi.alarms.create(KEEPALIVE_ALARM_NAME, { periodInMinutes: 0.5 });
+      chromeApi.alarms.create(KEEPALIVE_ALARM_NAME, { periodInMinutes: 1 });
     } else {
       void chromeApi.alarms.clear(KEEPALIVE_ALARM_NAME);
     }
@@ -338,10 +369,10 @@ export function createExtensionController(chromeApi) {
     return groups;
   }
 
-  /** Chrome 145 changes a group's colour without sending `tabGroups.onUpdated`, so it is also read when the groups are looked at or used. */
-  async function readGroupColors() {
+  /** Chrome 145 can change a colour without `tabGroups.onUpdated`. Reconcile the groups being viewed or used. */
+  async function readGroupColors(groups = sessionGroups.values()) {
     let changed = false;
-    await Promise.all([...sessionGroups.values()].map(async (group) => {
+    await Promise.all([...groups].map(async (group) => {
       // The group may have closed meanwhile; its tabs then report their own removal.
       const color = (await chromeApi.tabGroups?.get(group.groupId).catch(() => null))?.color;
       if (!color || color === group.color) return;
@@ -351,8 +382,8 @@ export function createExtensionController(chromeApi) {
     return changed;
   }
 
-  function followGroupColors() {
-    void readGroupColors().then((changed) => { if (changed) publishTabGroups(); });
+  function followGroupColors(groups) {
+    void readGroupColors(groups).then((changed) => { if (changed) publishTabGroups(); });
   }
 
   function publishTabGroups() {
@@ -367,8 +398,13 @@ export function createExtensionController(chromeApi) {
   function recordStep(record, kind, target) {
     const group = sessionGroups.get(record.ownerSessionId);
     if (!group) return;
+    // Typing in another tab starts a new step even when this group was already typing.
+    if (kind === 'type' && group.lastStepTabId === record.tabId
+      && group.lastStep?.kind === kind && group.lastStep.target === target
+      && Date.now() - group.lastStep.at < TAB_GROUP_RECENT_STEP_MS) return;
+    group.lastStepTabId = record.tabId;
     group.lastStep = { kind, ...(target ? { target } : {}), at: Date.now() };
-    followGroupColors();
+    followGroupColors([group]);
     publishTabGroups();
   }
 
@@ -505,7 +541,7 @@ export function createExtensionController(chromeApi) {
     } else {
       groupId = await chromeApi.tabs.group({ tabIds: [tabId] });
     }
-    const group = { skippedTabs: new Map(), ...existing, groupId, sessionLabel: label, captureSessionId };
+    const group = { skippedTabs: new Map(), lastStepTabId: undefined, ...existing, groupId, sessionLabel: label, captureSessionId };
     sessionGroups.set(ownerSessionId, group);
     // Chrome picks the colour of a new group and the person may change it; Happier only names the group.
     const native = await chromeApi.tabGroups?.update(groupId, { title: formatGroupTitle(label) });
@@ -650,9 +686,8 @@ export function createExtensionController(chromeApi) {
       const group = sessionGroups.get(record.ownerSessionId);
       if (tab && group && tab.groupId === group.groupId && !isAllowedNavigationUrl(tab.url)) skipTab(group, tab, 'browser_page');
     }
-    publishTabGroups();
-
     if (!skipSync) {
+      publishTabGroups();
       syncKeepaliveAlarm();
     }
     if (!debuggerEnded) {
@@ -868,14 +903,19 @@ export function createExtensionController(chromeApi) {
       }
 
       if (kind === 'detach_all') {
+        let groupsChanged = attachedTabs.size > 0 || pausedTabs.size > 0;
         pausedTabs.clear();
-        for (const group of sessionGroups.values()) group.skippedTabs.clear();
-        const tabIds = [...attachedTabs.keys()];
-        await Promise.all(
-          tabIds.map((tabId) =>
-            detachTabRecord(tabId, { reason: 'user_revoked', closeIfMine: false, skipSync: true }),
-          ),
+        for (const group of sessionGroups.values()) {
+          if (group.skippedTabs.size > 0) {
+            group.skippedTabs.clear();
+            groupsChanged = true;
+          }
+        }
+        const detachments = [...attachedTabs.keys()].map((tabId) =>
+          detachTabRecord(tabId, { reason: 'user_revoked', closeIfMine: false, skipSync: true }),
         );
+        if (groupsChanged) publishTabGroups();
+        await Promise.all(detachments);
         syncKeepaliveAlarm();
         await persistDetachedTabs();
         replyOk({ detached: true });
@@ -1051,10 +1091,13 @@ export function createExtensionController(chromeApi) {
     if (!activeTab || typeof activeTab.id !== 'number') {
       return { ok: false, errorCode: 'no_active_tab', error: 'No active tab available.' };
     }
-    return await submitPopupRequest({
+    const result = await submitPopupRequest({
       kind: 'tab_handoff', tabId: activeTab.id, title: activeTab.title, url: activeTab.url,
       ...(typeof sessionId === 'string' && sessionId.trim() ? { sessionId: sessionId.trim() } : {}),
     });
+    // The accepted handoff continues in the App after the toolbar closes.
+    if (result.ok) explicitlyConnected = true;
+    return result;
   }
 
   async function authorizeDragInWithDaemon({ tabId, ownerSessionId, url }) {
@@ -1150,6 +1193,7 @@ export function createExtensionController(chromeApi) {
         const record = attachedTabs.get(source.tabId);
         if (!record) return;
 
+        // A tab URL can change while this document's isolated world is still live.
         if (method === 'Runtime.executionContextsCleared') pointer.forget(source.tabId);
         if (method === 'Runtime.executionContextCreated') pointer.created(source.tabId, params?.context);
         if (method === 'Runtime.consoleAPICalled' && params?.type === 'error') {
@@ -1199,7 +1243,6 @@ export function createExtensionController(chromeApi) {
     if (chromeApi.tabs?.onUpdated) {
       chromeApi.tabs.onUpdated.addListener(onceRestored((tabId, changeInfo, tab) => {
         if (changeInfo.status === 'loading' || 'url' in changeInfo) {
-          pointer.forget(tabId);
           clearNavigationConsoleErrors(tabId);
         }
         const wasSkipped = ('url' in changeInfo || 'groupId' in changeInfo) && unskipTab(tabId);

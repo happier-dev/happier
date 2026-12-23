@@ -46,12 +46,17 @@ export function describeRuntimeImportFailure(stderr, entrypoint = null) {
  * loadError: {name: string, code: string|null, message: string}|null}>}
  */
 export async function probeRuntimeImport({ entrypoint, args = [], nodeArgs = [],
-  nodeExecutable = process.execPath, cwd, env = process.env, signal, timeoutMs }) {
+  nodeExecutable = process.execPath, cwd, env = process.env, signal, timeoutMs, watchChild }) {
   const started = performance.now();
+  // A watched renderer can leave descendants holding stderr open. Give its
+  // watcher custody of that tree and settle only once custody has closed.
+  const custody = watchChild ? await import('./proc.mjs') : null;
   return await new Promise((resolve, reject) => {
-    const child = spawn(nodeExecutable, [...nodeArgs, entrypoint, ...args], {
+    const child = (custody?.spawnForegroundCommand ?? spawn)(nodeExecutable, [...nodeArgs, entrypoint, ...args], {
+      ...(custody && { ownedProcessGroup: true, terminateGroupOnExit: true, forwardParentSignals: false }),
       windowsHide: true, cwd, env, signal, stdio: ['ignore', 'ignore', 'pipe'],
     });
+    const stopWatching = child.pid && watchChild?.(child);
     let stderr = '';
     let timedOut = false;
     let spawnError = null;
@@ -62,9 +67,13 @@ export async function probeRuntimeImport({ entrypoint, args = [], nodeArgs = [],
     timeout?.unref?.();
     child.stderr?.on('data', chunk => { stderr += String(chunk); });
     child.once('error', error => { spawnError = signal?.aborted ? signal.reason ?? error : error; });
-    child.once('close', (exitCode, exitSignal) => {
+    child.once('close', (status, signalCode) => {
       if (timeout !== null) clearTimeout(timeout);
+      const failure = stopWatching?.();
       if (signal?.aborted) { reject(signal.reason ?? spawnError); return; }
+      if (failure) { reject(failure); return; }
+      const { status: exitCode, signal: exitSignal } = custody?.getForegroundCommandResult(child, status, signalCode)
+        ?? { status, signal: signalCode };
       const failed = timedOut || spawnError !== null || exitCode !== 0;
       const diagnostic = failed ? describeRuntimeImportFailure(stderr, entrypoint) : { firstFailingModule: null, loadError: null };
       if (timedOut) diagnostic.loadError = { name: 'TimeoutError', code: 'import_timeout', message: `Runtime import timed out after ${timeoutMs}ms` };

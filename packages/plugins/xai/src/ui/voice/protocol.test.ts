@@ -317,12 +317,14 @@ describe('xAI Realtime protocol adapter', () => {
 
   it('buffers all function calls for a response and emits one ordered barrier batch at response.done', () => {
     const adapter = createXaiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
-    expect(adapter.decodeControl({
+    const second = {
       type: 'response.function_call_arguments.done', event_id: 't2', response_id: 'r1', call_id: 'c2', name: 'two', arguments: '{}', output_index: 1,
-    })).not.toContainEqual(expect.objectContaining({ type: 'tool_calls' }));
+    };
+    expect(adapter.decodeControl(second)).not.toContainEqual(expect.objectContaining({ type: 'tool_calls' }));
     expect(adapter.decodeControl({
       type: 'response.function_call_arguments.done', event_id: 't1', response_id: 'r1', call_id: 'c1', name: 'one', arguments: '{"x":1}', output_index: 0,
     })).not.toContainEqual(expect.objectContaining({ type: 'tool_calls' }));
+    expect(adapter.decodeControl(second)).toEqual([]);
     expect(adapter.decodeControl({ type: 'response.done', event_id: 'done', response: { id: 'r1' } })).toContainEqual({
       type: 'tool_calls', responseId: 'r1', calls: [
         { v: 1, responseId: 'r1', callId: 'c1', toolName: 'one', order: 0, arguments: { x: 1 } },
@@ -332,6 +334,60 @@ describe('xAI Realtime protocol adapter', () => {
     expect(adapter.decodeControl({ type: 'response.done', event_id: 'duplicate', response: { id: 'r1' } }))
       .not.toContainEqual(expect.objectContaining({ type: 'tool_calls' }));
   });
+
+  it.each([
+    ['equivalent', '{"options":{"limit":5,"includeArchived":false}}', true],
+    ['conflicting', '{"options":{"limit":6,"includeArchived":false}}', false],
+  ] as const)('settles the buffered xAI group with %s final arguments', (_case, args, publish) => {
+    const adapter = createXaiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
+    const first = { type: 'function_call', call_id: 'lookup', name: 'lookup', arguments: '{}' };
+    const second = { type: 'function_call', call_id: 'write', name: 'write', arguments: '{"options":{"includeArchived":false,"limit":5}}' };
+    for (const [output_index, call] of [first, second].entries()) {
+      expect(adapter.decodeControl({ ...call, type: 'response.function_call_arguments.done',
+        event_id: call.call_id, response_id: 'group', output_index })).toEqual([]);
+    }
+
+    const events = adapter.decodeControl({ type: 'response.done', event_id: 'done', response: {
+      id: 'group', output: [first, { ...second, arguments: args }],
+    } });
+    expect(events).toContainEqual({ type: 'response_finished', responseId: 'group' });
+    expect(events.find(event => event.type === 'tool_calls')?.calls.map(call => call.callId))
+      .toEqual(publish ? ['lookup', 'write'] : undefined);
+  });
+
+  it.each(['conflicting call ID', 'missing tool name', 'malformed arguments', 'conflicting IDs in response output',
+    'malformed response output with a buffered call'] as const)(
+    'withholds every xAI tool call when a sibling has %s',
+    (fault) => {
+      const adapter = createXaiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
+      const write = {
+        type: 'response.function_call_arguments.done', event_id: 'settings-write', response_id: 'settings-response',
+        call_id: 'settings-call', output_index: 0, name: 'action_execute',
+        arguments: JSON.stringify({ actionId: 'settings.set', input: { anchor: 'voiceConversations.audibleWaitingCue', value: false } }),
+      };
+      const conflict = {
+        ...write, event_id: 'conflicting-call', output_index: 1,
+        arguments: JSON.stringify({ actionId: 'settings.set', input: { anchor: 'voiceConversations.audibleWaitingCue', value: true } }),
+      };
+      const item = { type: 'function_call', call_id: write.call_id, name: write.name, arguments: write.arguments };
+      const output = fault === 'conflicting IDs in response output' ? [item, { ...item, arguments: conflict.arguments }]
+        : fault === 'malformed response output with a buffered call' ? [item, { ...item, call_id: 'other', arguments: '{' }]
+        : [item];
+      if (fault !== 'conflicting IDs in response output') {
+        expect(adapter.decodeControl(write)).toEqual([]);
+      }
+      if (fault === 'conflicting call ID' || fault === 'missing tool name' || fault === 'malformed arguments') {
+        expect(adapter.decodeControl(fault === 'conflicting call ID' ? conflict : fault === 'missing tool name' ? {
+          ...conflict, call_id: 'malformed-call', name: '',
+        } : { ...conflict, call_id: 'malformed-call', arguments: '{"arguments_json":"{"}' })).toEqual([]);
+      }
+
+      const done = { type: 'response.done', event_id: 'settings-finished', response: { id: write.response_id, output } };
+      expect(adapter.decodeControl(done)).toEqual([{ type: 'response_finished', responseId: write.response_id }]);
+      // Replaying the same provider frame cannot fall back to a formerly withheld write.
+      expect(adapter.decodeControl(done)).toEqual([]);
+    },
+  );
 
   it.each(['cancelled', 'failed', 'incomplete'] as const)(
     'drops a buffered tool batch when xAI explicitly reports the response as %s',

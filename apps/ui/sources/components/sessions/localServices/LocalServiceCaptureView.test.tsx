@@ -786,6 +786,40 @@ describe('LocalServiceCaptureView', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('keeps captured logs and offers Retry when Capture Status cannot refresh after restart', async () => {
+    let restarted = false;
+    let statusUnavailable = true;
+    const log = { id: 'one-log', worktree: 'checkout-main', kind: 'log', source: 'otlp', at: 300,
+      severityNumber: 9, serviceName: 'billing-api', bodyPrefix: 'billing ready', bodyPrefixTruncated: false };
+    const { invoke } = machine(call => {
+      if (!call.actionId.endsWith('/capture/status')) return { ok: true, source, items: [log] };
+      if (restarted && statusUnavailable) throw new Error('Status transport unavailable');
+      return { ok: true, source, coverage, enabled: true, ...(restarted ? {} : { restartRequired: true }) };
+    });
+    const run = async () => {
+      restarted = true;
+      return { status: 'succeeded' };
+    };
+    const screen = await renderScreen(view(invoke, 'logs', undefined, true, { name: 'billing-api', run }));
+    try {
+      await settle();
+      expect(screen.getTextContent()).toContain('billing ready');
+      await screen.pressByTestIdAsync('capture-restart-action');
+      await settle();
+      expect(screen.getTextContent()).toContain('billing ready');
+      expect(screen.findByTestId('capture-stale')).not.toBeNull();
+      expect(screen.findByTestId('capture-failure-details')).not.toBeNull();
+      expect(screen.findByTestId('capture-restart-action')).toBeNull();
+      expect(screen.findByTestId('capture-unavailable')).toBeNull();
+      statusUnavailable = false;
+      await screen.pressByTestIdAsync('capture-stale-action');
+      await settle();
+      expect(screen.getTextContent()).toContain('billing ready');
+      expect(screen.findByTestId('capture-stale')).toBeNull();
+      expect(screen.findByTestId('capture-restart-action')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it('shows that Endpoints is waiting for its first request when capture is empty', async () => {
     const { invoke } = machine(call => call.actionId.endsWith('/capture/status')
       ? { ok: true, source, coverage, enabled: true }

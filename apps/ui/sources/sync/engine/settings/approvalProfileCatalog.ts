@@ -1,4 +1,4 @@
-import { bindApprovalProfileV1, listReadableApprovalProfilesV1, loadReadableApprovalProfilesV1,
+import { listReadableApprovalProfilesV1, readBoundApprovalProfileV1, loadReadableApprovalProfilesV1,
     executeApprovalProfileArtifactChangeV1, APPROVAL_PROFILE_ARTIFACT_KIND_V1,
     type ApprovalProfileArtifactChangeV1, type ApprovalProfileArtifactChangeResultV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -9,6 +9,7 @@ import { serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccoun
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
+import { applySavedApprovalProfileToConnections } from './approvalProfileConnections';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { homeAccountChangeAffectsArtifactKinds } from '@/sync/runtime/orchestration/changesPlanner';
 import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageReadFailure';
@@ -252,12 +253,17 @@ export async function readApprovalProfileCatalog(account: Account) {
 }
 
 export async function readBoundApprovalProfile(account: Account, id: string, signal?: AbortSignal) {
-    const [opened] = await account.readArtifactContents([id], { signal });
+    const bound = await readBoundApprovalProfileV1(id, async artifactId => {
+        const [opened] = await account.readArtifactContents([artifactId], { signal });
+        account.assertCurrent();
+        signal?.throwIfAborted();
+        if (!opened) throw new Error('approval_context_unavailable');
+        if (opened.status === 'rejected') throw opened.reason;
+        return opened.value;
+    });
     account.assertCurrent();
     signal?.throwIfAborted();
-    if (!opened) throw new Error('approval_context_unavailable');
-    if (opened.status === 'rejected') throw opened.reason;
-    return bindApprovalProfileV1(opened.value ? listReadableApprovalProfilesV1([opened.value]) : [], id);
+    return bound;
 }
 
 /** A write updates known display data without claiming an undemanded collection is complete. */
@@ -279,17 +285,30 @@ export function acknowledgeApprovalProfileChange(account: Account, receipt: Appr
 
 /** The host adapts Artifact transport once; content, access and CAS stay with the protocol owner. */
 export async function executeUiApprovalProfileChange(account: Account, change: ApprovalProfileArtifactChangeV1, signal?: AbortSignal) {
+    let credentialRulesChanged = false;
     const result = await executeApprovalProfileArtifactChangeV1({
         read: account.workflowArtifacts.read,
         create: async input => {
             const { artifactId, revision } = await account.createArtifactDocument(input);
             return { artifactId, revision };
         },
-        update: account.workflowArtifacts.update,
+        update: async input => {
+            const update = await account.updateArtifactDocument(input);
+            // Older Homes omit the save's key fact and still need the existing collection read.
+            credentialRulesChanged = update.ok
+                && (update.approvalProfileConnectionsNeedUpdate ?? !input.approvalProfileRulesUnchanged);
+            return update;
+        },
         delete: account.workflowArtifacts.delete,
     }, change, signal);
-    if (result.ok) acknowledgeApprovalProfileChange(account, result.result.profileChange, result.profile);
-    else if (result.errorCode === 'currentness_conflict') {
+    if (result.ok) {
+        acknowledgeApprovalProfileChange(account, result.result.profileChange, result.profile);
+        // The profile is saved from here on. What happens to its keys is reported per key and never turns this
+        // save into a failure: saving again would find nothing to change and leave the keys behind.
+        if (credentialRulesChanged && result.profile?.access === 'owner') {
+            await applySavedApprovalProfileToConnections(account, result.profile, signal);
+        }
+    } else if (result.errorCode === 'currentness_conflict') {
         // The losing editor must display the winning row and use its revision on the next save.
         // Invalidation shares the catalog's existing read and failure presentation lifecycle.
         try { await loader.invalidate(entryForAccount(account).target); }

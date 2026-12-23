@@ -3,11 +3,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ReviewRunReferenceV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
+import { resolveEffectiveReviewFindingFollowUps } from '@happier-dev/protocol/reviews/resolveEffectiveReviewFindings';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 
 import { act, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit }
     from '@/components/sessions/files/views/sessionFilesViewTestkit';
 
@@ -104,6 +107,70 @@ it.each(['settled', 'running', 'legacy'] as const)('%s round reads only the requ
             expect(fixture.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(2);
         }
     } finally { await screen.unmount(); }
+});
+
+it('reads only the actionable settled reviewer and hides Answer when the Machine cannot return its questions', async () => {
+    const sessionId = 'retained-reviewer';
+    const runs = [
+        { kind: 'execution', machineId: 'm1', runId: 'actionable', sessionId },
+        { kind: 'execution', machineId: 'm2', runId: 'other' },
+    ] satisfies ReviewRunReferenceV1[];
+    const question = { id: 'q', text: 'Which boundary?', status: 'open' as const };
+    const runRef = { runId: 'actionable', callId: 'call', backendId: 'claude', retentionPolicy: 'resumable' as const };
+    const round = { ordinal: 1, state: 'completed' as const, startedAt: 1, finishedAt: 2, reviewerIds: ['first', 'second'], runs,
+        reviewerQuestionSummaries: [
+            { reviewerId: 'first', runRef, questions: [question], assumptions: [] },
+            { reviewerId: 'second', runRef: { runId: 'other', callId: 'other-call', backendId: 'claude' }, questions: [question], assumptions: [] },
+        ] };
+    let response: unknown = { ok: false, errorCode: 'execution_run_target_unavailable', error: 'Disconnected' };
+    fixture = await createSessionFilesViewFixture({ serverUrl: 'https://review-actionable.test', sessionId, rpc: request => {
+        if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
+        if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET) return response;
+        return undefined;
+    }, request: createSessionReadBatchFetchBoundary(async url => {
+        const path = new URL(String(url)).pathname;
+        if (path === `/v2/sessions/${sessionId}`) return Response.json(createPlainSessionByIdResponseFixture(
+            createSessionFixture({ id: sessionId, metadata: { path: '/repo', host: 'test', machineId: 'm1' } })));
+        return Response.json({}, { status: 404 });
+    }) });
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { useReviewQuestionRuns } = await import('./useReviewQuestionRuns');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    let latest: ReturnType<typeof useReviewQuestionRuns> | undefined;
+    function Reader() { latest = useReviewQuestionRuns({ runs, round, accountLifetime: lifetime, enabled: true }); return null; }
+    const screen = await fixture.render(<Reader />);
+    const reads = () => fixture!.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET);
+    try {
+        await vi.waitFor(() => expect(latest?.state.kind).toBe('unavailable'));
+        expect(reads()).toHaveLength(1);
+        expect(reads()[0]?.payload).toMatchObject({ runId: 'actionable', includeStructured: true });
+        expect(latest?.members[0]).toMatchObject({ questions: [question], followUp: { available: false } });
+        const effective = resolveEffectiveReviewFindingFollowUps({ runRef, initialFindings: [], initialQuestions: [question],
+            followUps: [{ parentRunRef: runRef, threadId: 'thread', replyToQuestionId: question.id,
+                requestMarkdown: 'The service owns it.', answerMarkdown: 'Understood.', generatedAtMs: 3 }] });
+        response = {
+            run: ExecutionRunPublicStateSchema.parse({ ...runRef, sidechainId: 'side', intent: 'review',
+                backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default',
+                runClass: 'bounded', ioMode: 'streaming', status: 'succeeded', startedAtMs: 1,
+                lifecycle: { v: 1, state: 'unavailable' } }),
+            reviewFindings: { runRef, summary: 'Review result', overviewMarkdown: 'Review result', generatedAtMs: 2, questions: [...effective.questions],
+                assumptions: [], findings: [] } satisfies ReviewFindingsV2,
+        };
+        const { socketApplyFrame } = await import('@/sync/engine/sessions/socketApplyFrame');
+        await act(async () => {
+            notifyExecutionRunActivity({ serverId: lifetime!.scope.serverId, sessionId }, { runId: runRef.runId });
+            socketApplyFrame.flushNow();
+        });
+        await vi.waitFor(() => expect(latest?.members[0]?.questions[0]?.status).toBe('answered'));
+        expect(reads()).toHaveLength(2);
+        expect(latest?.members[0]?.followUp).toMatchObject({ available: false });
+        expect(latest?.members[1]?.questions).toEqual([question]);
+    } finally { await screen.unmount(); }
+    const reopened = await fixture.render(<Reader />);
+    try {
+        await vi.waitFor(() => expect(latest?.members[0]?.questions[0]?.status).toBe('answered'));
+        expect(reads()).toHaveLength(3);
+    } finally { await reopened.unmount(); }
 });
 
 it('reuses settled run reads across tab demand changes and reads lean run headers when requested', async () => {

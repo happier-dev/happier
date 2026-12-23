@@ -1,3 +1,4 @@
+import { z } from 'zod/mini';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
@@ -31,6 +32,8 @@ import { publishSavedSecretUsageChangesInTx } from '@/app/account/savedSecrets/s
 import { prepareDeploymentAppMachineRevocationInTx } from './deploymentAppRevocation';
 import { deleteProjectSourceInTx, resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { recordHostedAnalyticsEnvironmentErasureInTx } from './hostedAnalyticsService';
+import { readDeploymentBrokerGrantClosesInTx } from './privateBroker/deploymentBrokerGrantClose';
+import { DeploymentBrokerGrantCloseV1Schema, type DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 
 type DispositionInput = Pick<DeploymentEnvironmentDeleteInputV1,
     'serverId' | 'environmentId' | 'expectedRevision' | 'requestKey' | 'detachKeepRunning'>;
@@ -56,12 +59,30 @@ async function hasTransferredDeploymentCustodyInTx(tx: Tx, link: Link, runtimeTa
 
 const teardownRequired = () => ({ ok: false as const, error: 'deployment_teardown_required' as const });
 
+/** The acknowledgement keeps the admitted Broker grant closes, so a replay settles the same obligations. */
+function writeAcknowledgement(digest: string, revision: number, targetLinkRevision: number, detached: boolean,
+    closes: readonly DeploymentBrokerGrantCloseV1[]) {
+    const obligations = closes.length ? `:${Buffer.from(JSON.stringify(closes)).toString('base64url')}` : '';
+    return `${digest}:${revision}:${targetLinkRevision}:${detached ? 1 : 0}${obligations}`;
+}
+
 function readAcknowledgement(value: string, digest: string) {
-    const [originalDigest, revisionText, targetRevisionText, detached] = value.split(':');
+    const [originalDigest, revisionText, targetRevisionText, detached, obligations] = value.split(':');
     const revision = Number(revisionText), targetLinkRevision = Number(targetRevisionText);
+    const closes = readAcknowledgedCloses(obligations);
     return originalDigest === digest && Number.isSafeInteger(revision) && revision > 0
-        && Number.isSafeInteger(targetLinkRevision) && targetLinkRevision >= 0 && (detached === '0' || detached === '1')
-        ? { revision, targetLinkRevision, detached: detached === '1' } : null;
+        && Number.isSafeInteger(targetLinkRevision) && targetLinkRevision >= 0 && (detached === '0' || detached === '1') && closes
+        ? { revision, targetLinkRevision, detached: detached === '1', closes } : null;
+}
+
+function readAcknowledgedCloses(obligations: string | undefined): DeploymentBrokerGrantCloseV1[] | null {
+    if (obligations === undefined) return [];
+    try {
+        const parsed = z.array(DeploymentBrokerGrantCloseV1Schema).safeParse(JSON.parse(Buffer.from(obligations, 'base64url').toString('utf8')));
+        return parsed.success ? parsed.data : null;
+    } catch {
+        return null;
+    }
 }
 
 /** Current proof is shared with Source custody; disposition additionally requires its supplied receipt ids. */
@@ -266,10 +287,14 @@ async function dispositionDependenciesInTx(tx: Tx, input: DispositionInput,
     return pending.pendingDeploy ? deploymentFailure('deployment_conflict') : null;
 }
 
-/** Dispose only the association; native resources belong to the teardown owner. */
+/**
+ * Dispose only the association; native resources belong to the teardown owner. A Broker grant the
+ * Link names is added to `grantCloses` for the caller to close after commit.
+ */
 export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
     input: DeploymentTargetUnlinkInputV1,
     authentication: DeploymentAuthentication = {},
+    grantCloses?: DeploymentBrokerGrantCloseV1[],
 ): Promise<DeploymentTargetUnlinkResultV1> {
     const loaded = await admitDispositionInTx(tx, actorAccountId, input, authentication);
     if (!loaded.ok) return loaded;
@@ -279,8 +304,10 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
     const repeated = await fetchRepeatKey(tx, key, now);
     if (repeated) {
         const result = readAcknowledgement(repeated, digest);
-        return result ? { ok: true as const, environmentId: input.environmentId, targetLinkId: input.targetLinkId, ...result }
-            : deploymentFailure('deployment_conflict');
+        if (!result) return deploymentFailure('deployment_conflict');
+        grantCloses?.push(...result.closes);
+        return { ok: true as const, environmentId: input.environmentId, targetLinkId: input.targetLinkId,
+            revision: result.revision, targetLinkRevision: result.targetLinkRevision, detached: result.detached };
     }
     if (loaded.row.deletedAt) return deploymentFailure('deployment_unavailable', { phase: 'deployment.target.unlink.environment', causeKind: 'already_deleted' });
     if (loaded.row.revision !== input.expectedRevision) return deploymentFailure('deployment_conflict');
@@ -300,6 +327,9 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
         : inventory.domains.some(domain => domain.targetLinkId === link.id) ? null
             : await readDeploymentTargetRemovalInTx(tx, link, input.teardownDeploymentId ? [input.teardownDeploymentId] : [], loaded.row.runtimeTargetLinkId, knownLinks);
     if (!disposition) return teardownRequired();
+    const closes = grantCloses ? await readDeploymentBrokerGrantClosesInTx(tx, actorAccountId, {
+        homeId: input.serverId, owner: loaded.admission.owner, projectSourceId: loaded.admission.source.id,
+        environmentId: loaded.row.id }, [link]) : [];
     const selected = loaded.row.runtimeTargetLinkId === link.id;
     // P42 grants serve only the selected runtime and builder. Data/retiring
     // associations cannot retain delivery authority after runtime removal.
@@ -330,20 +360,26 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
         data: { ...(selected ? { runtimeTargetLinkId: null, ...clearedDeploymentTelemetryPendingAssignment } : {}), revision: { increment: 1 } } });
     if (environment.count !== 1) throw new Error('Locked deployment Environment changed during disposition');
     const revision = loaded.row.revision + 1, targetLinkRevision = link.revision + 1;
-    await saveRepeatKey(tx, key, `${digest}:${revision}:${targetLinkRevision}:${input.detachKeepRunning ? 1 : 0}`, defaultRepeatKeyExpiresAt(now));
+    await saveRepeatKey(tx, key, writeAcknowledgement(digest, revision, targetLinkRevision, input.detachKeepRunning === true,
+        closes), defaultRepeatKeyExpiresAt(now));
     if (telemetryAudiences) {
         await publishDeploymentTelemetryMachinesInTx(tx, [loaded.row.telemetryMachineId], telemetryAudiences);
     }
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, revision, undefined, false, sourceAudience);
+    grantCloses?.push(...closes);
     return { ok: true as const, environmentId: loaded.row.id, revision, targetLinkId: link.id,
         targetLinkRevision, detached: input.detachKeepRunning === true };
 }
 
-/** Tombstone an Environment only after every dependent association is admitted. */
+/**
+ * Tombstone an Environment only after every dependent association is admitted. Broker grants its
+ * Links name are added to `grantCloses` for the caller to close after commit.
+ */
 export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: string,
     input: DeploymentEnvironmentDeleteInputV1,
     authentication: DeploymentAuthentication = {},
     forwardManagedWebhook?: ForwardManagedPluginWebhookOperation,
+    grantCloses?: DeploymentBrokerGrantCloseV1[],
 ): Promise<DeploymentEnvironmentDeleteResultV1> {
     const loaded = await admitDispositionInTx(tx, actorAccountId, input, authentication);
     if (!loaded.ok) return loaded;
@@ -353,8 +389,9 @@ export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     const repeated = await fetchRepeatKey(tx, key, now);
     if (repeated) {
         const result = readAcknowledgement(repeated, digest);
-        return result ? { ok: true as const, environmentId: input.environmentId, revision: result.revision, detached: result.detached }
-            : deploymentFailure('deployment_conflict');
+        if (!result) return deploymentFailure('deployment_conflict');
+        grantCloses?.push(...result.closes);
+        return { ok: true as const, environmentId: input.environmentId, revision: result.revision, detached: result.detached };
     }
     if (loaded.row.deletedAt) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.delete', causeKind: 'already_deleted' });
     if (loaded.row.revision !== input.expectedRevision) return deploymentFailure('deployment_conflict');
@@ -377,9 +414,13 @@ export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
         if (!removed) return teardownRequired();
         transferredLinkIds = removed.transferredLinkIds;
     }
+    const closes = grantCloses ? await readDeploymentBrokerGrantClosesInTx(tx, actorAccountId, {
+        homeId: input.serverId, owner: loaded.admission.owner, projectSourceId: loaded.admission.source.id,
+        environmentId: loaded.row.id }, activeLinks) : [];
     const revision = await removeAdmittedDeploymentEnvironmentInTx(tx, { environment: loaded.row,
         source: loaded.admission.source, now, detachKeepRunning: input.detachKeepRunning, transferredLinkIds, forwardManagedWebhook });
     if (typeof revision !== 'number') return revision;
+    grantCloses?.push(...closes);
     if (input.removeEmptyProject) {
         // Server authority: remove the Project only when this Environment's own create atomically minted it and no other active
         // Environment remains, through the canonical Project Source delete owner so cross-person and Team authority stay identical.
@@ -403,7 +444,8 @@ export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
             }
         }
     }
-    await saveRepeatKey(tx, key, `${digest}:${revision}:0:${input.detachKeepRunning ? 1 : 0}`, defaultRepeatKeyExpiresAt(now));
+    await saveRepeatKey(tx, key, writeAcknowledgement(digest, revision, 0, input.detachKeepRunning === true, closes),
+        defaultRepeatKeyExpiresAt(now));
     return { ok: true as const, environmentId: loaded.row.id, revision, detached: input.detachKeepRunning === true };
 }
 

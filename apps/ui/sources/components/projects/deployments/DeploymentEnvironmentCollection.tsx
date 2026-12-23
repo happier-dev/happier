@@ -226,7 +226,7 @@ export function useDeploymentEnvironmentRowParts(items: readonly EnvironmentItem
     const member = selectDeploymentSingleDataMachineV1(item.runtimeTargetLink ?? null);
     return member ? [member.machineId] : [];
   }), [items]);
-  const machineNames = useMachineDisplayNamesById(machineIds);
+  const machineNames = useMachineDisplayNamesById(machineIds, { serverId: lifetime?.scope.serverId });
   // A platform Environment says which platform it runs on (lab d4), read once for every row.
   const anyPlatform = React.useMemo(() => items.some(item => item.runtimeTargetLink?.source.kind === 'plugin' || item.intendedPlatform), [items]);
   const platformTitle = useDeploymentPlatformTargetTitles(lifetime, anyPlatform);

@@ -32,6 +32,8 @@ import {
     useDaemonVoiceModelCatalogState,
     type DaemonVoiceModelCatalogErrorCode,
 } from '@/voice/settings/panels/modelCatalog/useDaemonVoiceModelCatalogState';
+import { isUnfinishedInstall } from '@/voice/settings/panels/modelCatalog/buildModelCatalogRows';
+import { modelCatalogStateLabel } from '@/voice/settings/panels/modelCatalog/formatModelCatalogRowDetail';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -94,6 +96,7 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
     const handleMachineChoice = React.useCallback(() => setTargetScope('machine'), []);
     const selection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels, {
         explicitSelection: 'lastKnown',
+        allowSoleCandidate: false,
         onTargetCommitted: handleMachineChoice,
     });
     const presented = useLayoutPresentationActive();
@@ -418,12 +421,14 @@ function LocalModelItem(props: Readonly<{
     const testID = `local-model-${row.packId}`;
     const size = sizeBytes !== null ? formatSize(sizeBytes) : null;
     const downloading = row.state === 'downloading' || props.actionInFlight;
-    const installLabel = row.state === 'error' ? t('common.retry')
-        : size === null ? t('localModels.download')
-            : t('settingsVoice.local.models.downloadSize', { size });
+    const retrying = isUnfinishedInstall(row.state);
+    const installLabel = retrying ? t('common.retry') : t('localModels.download');
+    const accessibleInstallLabel = retrying || size === null
+        ? installLabel : t('settingsVoice.local.models.downloadSize', { size });
     const use = [taskLabel(task), licenseLabel].filter(Boolean).join(' · ');
     const subtitle = [props.compact && size && !downloading ? `${use} · ${size}` : use,
-        row.state === 'error' ? row.lastError : null].filter(Boolean).join('\n');
+        row.state === 'error' ? row.lastError
+            : row.state === 'stopped' ? modelCatalogStateLabel(row.state) : null].filter(Boolean).join('\n');
 
     const progressLine = downloading && row.progress !== null ? (
         <View style={styles.progress} testID={`${testID}-progress`}>
@@ -459,13 +464,14 @@ function LocalModelItem(props: Readonly<{
             size="small"
             display="secondary"
             title={installLabel}
-            accessibilityLabel={`${installLabel}: ${row.displayName}`}
+            accessibilityLabel={`${accessibleInstallLabel}: ${row.displayName}`}
             disabled={props.actionsDisabled}
             onPress={() => fireAndForget(props.onInstall(props.model), { tag: 'LocalModelItem.install' })}
         />
     ) : row.canRemove ? (
         <ItemRowActions
             title={t('localModels.more', { name: row.displayName })}
+            overflowTriggerAccessibilityLabel={t('common.moreActionsFor', { title: row.displayName })}
             overflowOnly
             overflowTriggerTestID={`${testID}-more`}
             actions={[

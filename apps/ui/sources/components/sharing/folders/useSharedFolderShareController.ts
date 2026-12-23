@@ -80,7 +80,48 @@ export function presentSharedFolderFailure(
         message: t('shareSheet.folders.errors.failed'),
         retryable: true,
       };
+    default:
+      return { code, message: t('shareSheet.folders.errors.failed'), retryable: false };
   }
+}
+
+type PendingKeyPreparation = Readonly<{
+  outcome: SharedFolderKeyPreparationOutcome;
+  onRetried: (() => void) | undefined;
+  retrying?: true;
+}>;
+
+/** Present delivery recovery for a folder mutation that already committed. */
+export function useSharedFolderKeyPreparationNotice() {
+  const [pending, setPending] = React.useState<PendingKeyPreparation | { reason: ShareUiReason }>();
+  const explain = React.useCallback((reason: ShareUiReason) => setPending({ reason }), []);
+  const showKeyPreparation = React.useCallback((outcome?: SharedFolderKeyPreparationOutcome, onRetried?: () => void) => {
+    setPending(outcome?.failedArtifactIds.length ? { outcome, onRetried } : undefined);
+  }, []);
+  const notice = React.useMemo<ShareUiReason | undefined>(() => {
+    if (!pending) return undefined;
+    if ('reason' in pending) return pending.reason;
+    if (pending.retrying) return undefined;
+    const retry = pending.outcome.retry;
+    return {
+      code: 'artifact_folder_keys_pending',
+      message: t('shareSheet.folders.errors.keysPending'),
+      ...(retry ? { action: {
+        label: t('common.retry'),
+        onPress: async () => {
+          const retrying = { ...pending, retrying: true } as const;
+          setPending(retrying);
+          const outcome = await retry();
+          pending.onRetried?.();
+          setPending(current => {
+            if (current !== retrying) return current;
+            return outcome.failedArtifactIds.length ? { ...pending, outcome } : undefined;
+          });
+        },
+      } } : {}),
+    };
+  }, [pending]);
+  return { notice, showKeyPreparation, explain };
 }
 
 type Intent = Readonly<{
@@ -109,7 +150,7 @@ export function useSharedFolderShareController(
   const [confirmingRemoval, setConfirmingRemoval] = React.useState<
     string | null
   >(null);
-  const [notice, setNotice] = React.useState<ShareUiReason | undefined>();
+  const { notice, showKeyPreparation, explain } = useSharedFolderKeyPreparationNotice();
   const [keyProgress, setKeyProgress] = React.useState<Readonly<Record<string, SharedFolderKeyPreparationProgress>>>({});
   const lastIntent = React.useRef(new Map<string, Intent>());
   const mounted = React.useRef(true);
@@ -158,27 +199,6 @@ export function useSharedFolderShareController(
       return next;
     });
   }, []);
-  const showKeyPreparation = React.useCallback(function showKeyPreparation(
-    outcome: SharedFolderKeyPreparationOutcome,
-    key: string,
-  ) {
-    const retry = outcome.retry;
-    setNotice(retry ? {
-      code: 'artifact_folder_keys_pending',
-      message: t('shareSheet.folders.errors.keysPending'),
-      action: {
-        label: t('common.retry'),
-        onPress: async () => {
-          setNotice(undefined);
-          const next = await retry();
-          if (!mounted.current) return;
-          clearKeyProgress(key);
-          showKeyPreparation(next, key);
-        },
-      },
-    } : undefined);
-  }, [clearKeyProgress]);
-
   const mutate = React.useCallback(
     async (intent: Intent) => {
       const key = sessionAccessSubjectKey(intent.principal);
@@ -221,7 +241,9 @@ export function useSharedFolderShareController(
         value: { folder: result.value.folder, grants: result.value.grants },
       });
       // Access is granted; a key the device could not seal yet stays visible with its retry.
-      showKeyPreparation(result.value.keyPreparation, key);
+      showKeyPreparation(result.value.keyPreparation, () => {
+        if (mounted.current) clearKeyProgress(key);
+      });
     },
     [clearKeyProgress, folderId, scope, showKeyPreparation],
   );
@@ -313,7 +335,7 @@ export function useSharedFolderShareController(
       if (confirmingRemoval === sessionAccessSubjectKey(principal))
         setConfirmingRemoval(null);
     },
-    explain: setNotice,
+    explain,
   };
   const preparingKeys = Object.values(keyProgress).reduce(
     (sum, batch) => ({ completed: sum.completed + batch.completed, total: sum.total + batch.total }),

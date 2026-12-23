@@ -1,0 +1,15 @@
+{
+  "plugins.machine.freestyle.actions.check": "檢查 Freestyle 存取權",
+  "plugins.machine.freestyle.actions.options": "選擇 Freestyle 快照",
+  "plugins.machine.freestyle.actions.acquire": "建立 Freestyle VM",
+  "plugins.machine.freestyle.actions.reconcile": "復原 Freestyle VM",
+  "plugins.machine.freestyle.actions.bootstrap": "準備 Freestyle 客體系統",
+  "plugins.machine.freestyle.actions.inspect": "檢查 Freestyle VM",
+  "plugins.machine.freestyle.actions.power": "變更 Freestyle 電源狀態",
+  "plugins.machine.freestyle.actions.destroy": "刪除 Freestyle VM",
+  "plugins.machine.freestyle.actions.prepare-build": "建置 Freestyle 預備快照",
+  "plugins.machine.freestyle.actions.prepare-inspect": "檢查 Freestyle 預備快照",
+  "plugins.machine.freestyle.actions.prepare-destroy": "刪除 Freestyle 預備快照",
+  "plugins.machine.freestyle.actions.exec": "在 Freestyle 客體系統中執行",
+  "plugins.machine.freestyle.actions.put-file": "寫入 Freestyle 客體系統檔案"
+}

@@ -18,8 +18,6 @@ import type {
 import type {
   PluginProjectedAgentConnectedAccountPurposeV2,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import type { WorkflowSessionAuthoringSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import { resolveHappierMinimumInteractiveTargetSize } from '@happier-dev/plugin-ui/environment';
@@ -422,27 +420,6 @@ describe('SessionAuthoringControls', () => {
     expect(summary).not.toContain('agentInput.model.useCliSettings');
     expect(summary).not.toContain(' · ');
     await screen.unmount();
-  });
-
-  it('names the effective reasoning effort next to the named model in the engine detail', async () => {
-    const { screen } = await renderControls({
-      presentation: 'fields',
-      fields: ['agentTarget', 'modelSelection'],
-      facts: { agentTargets: [directCapableClaude()] },
-      onChangeFields: () => {},
-      values: {
-        ...baseValues(),
-        modelSelection: { v: 2, updatedAt: 1, ref: {
-          source: 'native', agentTargetKey: buildBackendTargetKeyV2(CLAUDE_TARGET), modelId: 'claude-fable-5-1',
-        } },
-        sessionConfigOptionOverrides: { v: 1, updatedAt: 1, overrides: {
-          [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: 'low', updatedAt: 1 },
-        } },
-      },
-    });
-    try {
-      expect(screen.getTextContent()).toContain('Claude Code · Fable 5.1 · Low');
-    } finally { await screen.unmount(); }
   });
 
   it('shows a field it cannot offer as explicitly unavailable', async () => {

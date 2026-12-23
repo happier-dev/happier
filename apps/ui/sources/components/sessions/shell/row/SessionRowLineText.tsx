@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { IconsBesideLabel } from '@/components/ui/icons/IconsBesideLabel';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -34,7 +35,7 @@ export const SessionRowLineText = React.memo(function SessionRowLineText(props: 
     return (
         <View testID={props.testID} style={[styles.segment, props.separated ? styles.leadingSegment : null]}>
             {props.afterDot ? <Text style={styles.age}>{' ·'}</Text> : null}
-            {props.icon ? <Icon name={props.icon} size={12} color={theme.colors.text.tertiary} /> : null}
+            {props.icon ? <IconsBesideLabel><Icon name={props.icon} size={12} color={theme.colors.text.tertiary} /></IconsBesideLabel> : null}
             <Text numberOfLines={1} style={[styles.text, { color }]}>{props.children}</Text>
             {typeof props.ageAt === 'number' ? (
                 <SessionRowActivityTime activityAt={props.ageAt} format={formatNoteAge} style={styles.age} />

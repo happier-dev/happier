@@ -16,8 +16,8 @@ export interface Command {
     actionSpecId?: string;
     /** A command with an Action can supply its ordinary child invocation for automation. */
     invokeAction?: (context: ActionExecutorContext) => Promise<ActionExecuteResult>;
-    /** Construction-owned semantic used by Search to avoid duplicate empty-state recents. */
-    kind?: 'recentSession';
+    /** What Search already lists as its own result: a recent Session, or a setting's control. */
+    kind?: 'recentSession' | 'settingOperation';
     /** Intentionally useful before the user has entered a Search query. */
     emptyQuerySuggested?: boolean;
     title: string;

@@ -11,7 +11,10 @@ import type {
 import { resolvePluginLocalizedStringV2Text as readLocalizedString } from '@happier-dev/protocol/plugins/contributions/public-types';
 
 import { logger } from '@/ui/logger';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { TargetHookSessionRequester } from '@/plugins/runtime/lifecycle/contributions/targetHooks';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
+import { resolveAgentRoutingId } from '@/plugins/projection/registry/agentRoutingIdentity';
 import type { ResolvedCatalogEntry } from '@/plugins/projection/registry/types';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -401,35 +404,34 @@ function resolvePromptAssetTarget(params: Readonly<{
 
 function resolveCurrentPluginAgentIdentity(params: Readonly<{
   runtimeRegistry: AgentCompositionRuntimeRegistry;
-  agentId: string;
-}>): Readonly<{ pluginId: string; localId: string }> | null {
+  routingId: string | null;
+}>): PluginContributionIdentityV1 | null {
+  if (params.routingId === null) return null;
   const matches = (params.runtimeRegistry.contributes.agents ?? []).filter((agent) => (
-    agent.id === params.agentId && typeof agent.pluginId === 'string' && agent.pluginId.length > 0
+    agent.id === params.routingId && typeof agent.pluginId === 'string' && agent.pluginId.length > 0
   ));
   if (matches.length !== 1) return null;
+  const agent = matches[0]!;
   return Object.freeze({
-    pluginId: matches[0]!.pluginId!,
-    localId: matches[0]!.definition.id,
+    pluginId: agent.pluginId!,
+    localId: agent.identity?.localId ?? agent.definition.id,
   });
 }
 
 function resolveApplicablePromptAssetIds(params: Readonly<{
   runtimeRegistry: AgentCompositionRuntimeRegistry;
   pluginId: string;
-  agentId: string;
+  promptAgent: PluginContributionIdentityV1 | null;
 }>): readonly string[] {
-  const agent = resolveCurrentPluginAgentIdentity({
-    runtimeRegistry: params.runtimeRegistry,
-    agentId: params.agentId,
-  });
-  if (!agent) return Object.freeze([]);
+  const { promptAgent } = params;
+  if (!promptAgent) return Object.freeze([]);
   return Object.freeze((params.runtimeRegistry.contributes.promptAssets ?? []).flatMap((asset) => {
     if (asset.pluginId !== params.pluginId) return [];
     const target = resolvePromptAssetTarget({
       pluginId: asset.pluginId,
       reference: asset.definition.target.agent,
     });
-    return target.pluginId === agent.pluginId && target.localId === agent.localId
+    return target.pluginId === promptAgent.pluginId && target.localId === promptAgent.localId
       ? [asset.definition.id]
       : [];
   }).slice(0, 128));
@@ -459,9 +461,9 @@ function buildHandlerScopedCompositionEnvelope(params: Readonly<{
   envelope: HookEventEnvelopeV1;
   runtimeRegistry: AgentCompositionRuntimeRegistry;
   toolDelivery: ReturnType<typeof resolveAgentToolsDelivery>;
+  promptAgent: PluginContributionIdentityV1 | null;
 }>): HookEventEnvelopeV1 {
   const payload = isRecord(params.envelope.payload) ? params.envelope.payload : {};
-  const agentId = readOptionalString(payload.agentId);
   return Object.freeze({
     ...params.envelope,
     payload: Object.freeze({
@@ -473,11 +475,11 @@ function buildHandlerScopedCompositionEnvelope(params: Readonly<{
         pluginId: params.handler.pluginId,
         toolDelivery: params.toolDelivery,
       }),
-      declaredPromptAssetIds: agentId ? resolveApplicablePromptAssetIds({
+      declaredPromptAssetIds: resolveApplicablePromptAssetIds({
         runtimeRegistry: params.runtimeRegistry,
         pluginId: params.handler.pluginId,
-        agentId,
-      }) : [],
+        promptAgent: params.promptAgent,
+      }),
     }),
   });
 }
@@ -549,20 +551,23 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
     machineId?: string;
     featureIds?: readonly string[];
     projectId?: string;
+    sessionRequester?: TargetHookSessionRequester;
     signal?: AbortSignal;
   }>,
 ): Promise<AgentCompositionResolution> {
+  const routingId = resolveAgentRoutingId(params.agentId, runtimeRegistry.contributes.agents ?? []);
+  const promptAgent = resolveCurrentPluginAgentIdentity({ runtimeRegistry, routingId });
   const toolDelivery = resolveAgentToolsDelivery(
-    params.agentId,
+    routingId ?? params.agentId,
     params.agentCatalogEntry === undefined ? runtimeRegistry.contributes : params.agentCatalogEntry,
   );
   const envelope = buildAgentCompositionEnvelope(params);
   let dispatch: Awaited<ReturnType<typeof dispatchPluginHookEvent>>;
   try {
-    dispatch = await dispatchPluginHookEvent({
+    const dispatchComposition = () => dispatchPluginHookEvent({
       runtimeRegistry,
       event: envelope,
-      ...(params.signal ? { context: { signal: params.signal } } : {}),
+      context: { signal: params.signal, sessionRequester: params.sessionRequester },
       handlerTimeoutMs: AGENT_COMPOSITION_HANDLER_TIMEOUT_MS,
       aggregateTimeoutMs: AGENT_COMPOSITION_AGGREGATE_TIMEOUT_MS,
       dispatchMode: 'concurrent',
@@ -571,8 +576,12 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
         envelope: event,
         runtimeRegistry,
         toolDelivery,
+        promptAgent,
       }),
     });
+    dispatch = params.sessionRequester
+      ? await runWithServerHttpBaseUrl(params.sessionRequester.account.serverHttpBaseUrl, dispatchComposition)
+      : await dispatchComposition();
   } catch (error) {
     if (params.signal?.aborted) throw error;
     logger.debug('[plugins] Agent composition dispatch failed; preserving the static prompt contribution path', {
@@ -606,7 +615,7 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
     const declaredPromptAssetIds = resolveApplicablePromptAssetIds({
       runtimeRegistry,
       pluginId: handler.pluginId,
-      agentId: params.agentId,
+      promptAgent,
     });
     if (!isDeclaredCompositionSelection({ selected: result.enabledToolIds, declared: declaredToolIds })
       || !isDeclaredCompositionSelection({ selected: result.enabledPromptAssetIds, declared: declaredPromptAssetIds })) {
@@ -692,7 +701,7 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
   const promptAssetBlocks = (await Promise.all([...selectedAssetRefs.values()].map(async (selectedAsset) => {
     try {
       return await runtimeRegistry.resolvePromptAssetBlocks({
-        agentId: params.agentId,
+        agentId: routingId ?? params.agentId,
         sessionId: params.sessionId,
         selectedAsset,
         ...(params.machineId ? { machineId: params.machineId } : {}),

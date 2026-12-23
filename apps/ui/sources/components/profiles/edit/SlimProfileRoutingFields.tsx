@@ -1,19 +1,15 @@
 import * as React from 'react';
+import { backendTargetKeysMatch } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
-import { SafeIonicons } from '@/components/ui/icons/SafeIonicons';
-import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { useExactModelChoice } from '@/components/sessions/modelPicker/useExactModelChoice';
-import { getPermissionModeLabelForAgentType, getPermissionModeOptionsForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
+import { getPermissionModeLabelForAgentType, getPermissionModeOptionsForAgentType, getPermissionModesWithinCeiling, restrictPermissionModeOptions } from '@/sync/domains/permissions/permissionModeOptions';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import { t } from '@/text';
 import { resolveProfileBackendTargetKeyForEntry } from './profileBackendEntryStorage';
-import { ProfilePreferredAgentField } from './ProfilePreferredAgentField';
 
 type Entry = ResolvedBackendCatalogEntry;
 
@@ -24,81 +20,41 @@ function summarizeChanged(agentTitles: readonly string[]): string {
         : t('profiles.agentDefaults.allAccountDefault');
 }
 
-export function SlimProfileRoutingFields(props: Readonly<{
+/**
+ * What the Preset sets for each Agent it doesn't name: they apply once a person switches Agent in the composer. The
+ * chosen Agent's own permission is the Permission row.
+ */
+export function SlimProfileAgentDefaultsFields(props: Readonly<{
     entries: readonly Entry[];
-    machineId: string | null;
-    serverId: string | null;
+    chosenAgentTargetKey?: string;
+    permissionCeiling?: PermissionMode;
     defaultPermissionModeByTargetKey: LaunchProfileV2['defaultPermissionModeByTargetKey'];
     defaultPersistenceModeByTargetKey: LaunchProfileV2['defaultPersistenceModeByTargetKey'];
-    preferredAgentTargetKey?: string;
-    preferredModelSelection?: LaunchProfileV2['preferredModelSelection'];
     onPermissionDefaultsChange: (value: LaunchProfileV2['defaultPermissionModeByTargetKey']) => void;
     onPersistenceDefaultsChange: (value: LaunchProfileV2['defaultPersistenceModeByTargetKey']) => void;
-    onPreferredAgentChange: (value: string | undefined) => void;
-    onPreferredModelChange: (value: LaunchProfileV2['preferredModelSelection'] | undefined) => void;
-    /** Rows of the same start decision owned elsewhere (where it runs, working copy), between the model and the per-agent defaults. */
-    children?: React.ReactNode;
 }>) {
     const [openPermissionTarget, setOpenPermissionTarget] = React.useState<string | null>(null);
     const [openPersistenceTarget, setOpenPersistenceTarget] = React.useState<string | null>(null);
-    const selectedEntry = props.entries.find((entry) => resolveProfileBackendTargetKeyForEntry(entry) === props.preferredAgentTargetKey) ?? null;
-    const preferredModelFieldLabel = t('profiles.preferredModel.title');
-    const preferredModel = useExactModelChoice({
-        purpose: 'preference',
-        agentTargetKey: props.preferredAgentTargetKey ?? null,
-        agentId: selectedEntry?.builtInAgentId ?? selectedEntry?.catalogAgentId ?? null,
-        machineId: props.machineId,
-        serverId: props.serverId,
-        selected: props.preferredModelSelection?.v === 1 ? props.preferredModelSelection.ref : null,
-        title: preferredModelFieldLabel,
-        fallbackLabel: props.preferredModelSelection?.v === 2
-            ? props.preferredModelSelection.ref.modelId
-            : t('profiles.preferredModel.none'),
-    });
-    const preferredModelPresentation = preferredModel.presentation;
-    const onPreferredModelChange = props.onPreferredModelChange;
-    const openModelPicker = React.useCallback(() => {
-        preferredModel.open((ref) => onPreferredModelChange(ref ? {
-            v: 1,
-            updatedAt: Date.now(),
-            ref,
-        } : undefined));
-    }, [onPreferredModelChange, preferredModel.open]);
+    const { permissionCeiling } = props;
     const permissionEntries = React.useMemo(() => {
+        const allowed = getPermissionModesWithinCeiling(permissionCeiling);
         return props.entries.flatMap((entry) => {
+            if (props.chosenAgentTargetKey && backendTargetKeysMatch(resolveProfileBackendTargetKeyForEntry(entry), props.chosenAgentTargetKey)) return [];
             const agentId = entry.builtInAgentId ?? entry.catalogAgentId ?? entry.agentId;
-            const options = getPermissionModeOptionsForAgentType(agentId);
+            const options = restrictPermissionModeOptions(getPermissionModeOptionsForAgentType(agentId), allowed);
             return options.length > 0 ? [{ entry, agentId, options }] : [];
         });
-    }, [props.entries]);
+    }, [permissionCeiling, props.chosenAgentTargetKey, props.entries]);
+    const permissionSubtitle = summarizeChanged(permissionEntries
+        .filter(({ entry }) => props.defaultPermissionModeByTargetKey[resolveProfileBackendTargetKeyForEntry(entry)] != null)
+        .map(({ entry }) => entry.title));
 
     return <>
-        <ItemGroup title={t('profiles.sessionStart.title')} description={t('profiles.sessionStart.description')}>
-            <ProfilePreferredAgentField
-                entries={props.entries}
-                preferredAgentTargetKey={props.preferredAgentTargetKey}
-                onChange={next => {
-                    props.onPreferredAgentChange(next);
-                    if (next !== props.preferredModelSelection?.ref.agentTargetKey) props.onPreferredModelChange(undefined);
-                }}
-            />
-            <Item
-                title={preferredModelFieldLabel}
-                subtitle={props.preferredAgentTargetKey ? preferredModelPresentation.subtitle : t('profilesPage.modelRequiresAgent')}
-                detail={preferredModelPresentation.detail}
-                accessibilityLabel={props.preferredAgentTargetKey ? preferredModelPresentation.accessibilityLabel : `${preferredModelFieldLabel}. ${t('profilesPage.modelRequiresAgent')}`}
-                disabled={!props.preferredAgentTargetKey}
-                loading={preferredModel.loading}
-                onPress={openModelPicker}
-            />
-            {props.children}
         {permissionEntries.length > 0 ? (
             <CountedDisclosureItem
                 testID="profile-routing.permissions"
                 title={t('profiles.defaultPermissions.title')}
-                subtitle={summarizeChanged(permissionEntries
-                    .filter(({ entry }) => props.defaultPermissionModeByTargetKey[resolveProfileBackendTargetKeyForEntry(entry)] != null)
-                    .map(({ entry }) => entry.title))}
+                subtitle={permissionSubtitle}
                 showDivider
             >
             {permissionEntries.map(({ entry, agentId, options }) => {
@@ -178,6 +134,5 @@ export function SlimProfileRoutingFields(props: Readonly<{
                 />;
             })}
             </CountedDisclosureItem>
-        </ItemGroup>
     </>;
 }

@@ -1,9 +1,10 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, type Pressable } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ProcessRowV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
 import { useMachinePageState } from '@/components/machines/page/machinePageContext';
+import { useMachinePagePresenceOnline } from '@/components/machines/page/machinePagePresence';
 import { MachineTabSubHead } from '@/components/machines/page/MachineTabSubHead';
 import type {
   MachinePageTabBodyProps,
@@ -11,20 +12,18 @@ import type {
 } from '@/components/machines/page/machinePageTabQuery';
 import { readMachinePublishedResources } from '@/components/machines/summary/machineResourceSentences';
 import { resolveMachineCpuCapacityCores } from '@/components/machines/vitals/machineVitalsPresentation';
-import { formatVitalsPercent } from '@/components/machines/vitals/vitalsFormat';
-import { VitalsMeterRow } from '@/components/machines/vitals/VitalsMeterRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useMachineProcesses } from '@/sync/domains/machines/processes/useMachineProcesses';
 import { t } from '@/text';
 
-import { ProcessDetail } from './ProcessDetail';
+import { OwnerMeters } from './OwnerMeters';
+import { ProcessesDetailView } from './ProcessesDetailView';
 import { ProcessesStateCard } from './ProcessesStateCard';
 import {
   formatProcessCpu,
@@ -59,9 +58,15 @@ type ProcessesParams = Extract<MachinePageTabParams, { id: 'processes' }>;
  */
 export function ProcessesOwnerPage(
   props: Omit<MachinePageTabBodyProps, 'params'> &
-    Readonly<{ params: ProcessesParams }>,
+    Readonly<{
+      params: ProcessesParams;
+      /** Back is about to show the list: the row that stands for this page there. */
+      onReturnToList: (key: string) => void;
+    }>,
 ) {
-  const { serverId, machineId, machineName, online, setParams, params } = props;
+  const { serverId, machineId, machineName, online: pageOnline, setParams, params, onReturnToList } = props;
+  // The read and its states follow presence, as the tree's do; stopping waits for the Machine to answer.
+  const online = useMachinePagePresenceOnline(pageOnline);
   const { theme } = useUnistyles();
   const { target } = useMachinePageState();
   const daemonState: unknown = target.machine?.daemonState;
@@ -82,7 +87,17 @@ export function ProcessesOwnerPage(
   const answer = processes.answer?.state === 'live' ? processes.answer : null;
   const titles = useProcessOwnerTitles(answer?.owners, serverId);
   const binding = processes.accountBinding;
+  const returnFocus = React.useRef<string | null>(null);
+  const focusReturningRow = React.useCallback((target: React.ComponentRef<typeof Pressable> | null) => {
+    if (!target) return;
+    returnFocus.current = null;
+    target.focus();
+  }, []);
   const back = React.useCallback(() => {
+    returnFocus.current = params.page === 'process' && params.owner ? params.process ?? null : null;
+    if (params.page === 'owner') onReturnToList(`o:${params.owner}`);
+    else if (params.page === 'app') onReturnToList(`a:${params.app}`);
+    else if (!params.owner) onReturnToList(`l:${params.process}`);
     setParams(
       params.page === 'process' && params.owner
         ? { id: 'processes', page: 'owner', owner: params.owner }
@@ -90,7 +105,7 @@ export function ProcessesOwnerPage(
           ? { id: 'processes', scope: 'all', ...(params.sort ? { sort: params.sort } : {}) }
           : { id: 'processes' },
     );
-  }, [params.owner, params.page, params.sort, setParams]);
+  }, [onReturnToList, params.app, params.owner, params.page, params.process, params.sort, setParams]);
   const controller = useProcessesController({
     serverId,
     machineId,
@@ -98,9 +113,10 @@ export function ProcessesOwnerPage(
     answer,
     titles,
     binding,
-    unavailableReason: online === null ? t('common.unknown') : online
-      ? null
-      : t('machineProcesses.states.offlineTitle', { machine: machineName }),
+    // Presence chooses the state card; a failed request blocks the actions, as on the tree.
+    unavailableReason: online === null ? t('common.unknown') : !online
+      ? t('machineProcesses.states.offlineTitle', { machine: machineName })
+      : pageOnline === false ? t('machineProcesses.menu.unavailable', { machine: machineName }) : null,
     focusAfter: () => {},
   });
   const view = React.useMemo(
@@ -147,26 +163,19 @@ export function ProcessesOwnerPage(
       );
     return (
       <View style={styles.page} testID="machine-processes-process-page">
-        <MachineTabSubHead title={describeProcessTitle(row)} back={backTo} />
-        {/* The detail is drawn for a row's own region; on its page the column's gutter is its owner's, once. */}
-        <ItemGroup surface="none" header="none">
-          <ListPresentationProvider value="page" pageInsets="contained">
-            <ProcessDetail
-              row={row}
-              owner={process?.owner.owner ?? left?.owner ?? null}
-              ownerTitle={
-                process ? (titles.get(process.owner.rowId) ?? null) : null
-              }
-              machineName={machineName}
-              platform={answer.platform}
-              homeDir={target.machine?.metadata?.homeDir}
-              samples={answer.history?.[row.ref]}
-              ceiling={process?.owner.ceiling}
-              onCopyCommand={row.level === 'proven' ? controller.copy : null}
-              onOpenSession={controller.openSession}
-            />
-          </ListPresentationProvider>
-        </ItemGroup>
+        <ProcessesDetailView
+          row={row}
+          owner={process?.owner.owner ?? left?.owner ?? null}
+          ownerTitle={process ? (titles.get(process.owner.rowId) ?? null) : null}
+          machineName={machineName}
+          platform={answer.platform}
+          homeDir={target.machine?.metadata?.homeDir}
+          samples={answer.history?.[row.ref]}
+          ceiling={process?.owner.ceiling}
+          onCopyCommand={row.level === 'proven' ? controller.copy : null}
+          onOpenSession={controller.openSession}
+          onBack={back}
+        />
       </View>
     );
   }
@@ -217,6 +226,7 @@ export function ProcessesOwnerPage(
   // An owner whose only top-level process is its root draws that root as the owner row, so the tree has no
   // row for it; the phone page lists it first so the count above the list is true and the process can open.
   const root = owner.rootRef ? owner.owner.members.find((row) => row.ref === owner.rootRef) : undefined;
+  const canStop = controller.canStop(owner);
   const ownerProcesses: readonly Readonly<{ key: string; row: ProcessRowV1; cpuPercent: number | null; memoryBytes: number | null }>[] = [
     ...(root && !members.some((item) => item.kind === 'process' && item.row.ref === root.ref)
       ? [{ key: `p:${root.rowId}`, row: root, cpuPercent: root.cpuPercent ?? null, memoryBytes: root.memoryBytes }]
@@ -263,6 +273,7 @@ export function ProcessesOwnerPage(
               </View>
             }
             detail={formatProcessMemory(item.memoryBytes)}
+            pressableRef={returnFocus.current === item.row.ref ? focusReturningRow : undefined}
             onPress={() =>
               setParams({
                 id: 'processes',
@@ -287,29 +298,33 @@ export function ProcessesOwnerPage(
                   controller.openSession(owner.owner.owner.sessionId)
                 }
               />
-              <RoundButton
-                size="small"
-                display="secondary"
-                title={t('machineProcesses.menu.stopSession')}
-                disabled={!online}
-                onPress={() => {
-                  controller.stop(owner);
-                  back();
-                }}
-              />
+              {canStop ? (
+                <RoundButton
+                  size="small"
+                  display="secondary"
+                  title={t('machineProcesses.menu.stopSession')}
+                  disabled={!pageOnline}
+                  onPress={() => {
+                    controller.stop(owner);
+                    back();
+                  }}
+                />
+              ) : null}
             </>
           ) : null}
-          {owner.owner.owner.kind !== 'happier' ? (
+          {owner.owner.owner.kind !== 'happier' && owner.rootRef ? (
             <RoundButton
               size="small"
               display="destructive"
               title={t('machineProcesses.menu.killTree')}
-              disabled={!online}
+              disabled={!pageOnline}
               onPress={() => controller.killTree(owner)}
             />
           ) : null}
         </View>
-        <Text style={styles.footnote}>{t('machineProcesses.phone.ownerFoot')}</Text>
+        {canStop ? (
+          <Text style={styles.footnote}>{t('machineProcesses.phone.ownerFoot')}</Text>
+        ) : null}
       </ItemGroup>
     </View>
   );
@@ -319,51 +334,6 @@ export function ProcessesOwnerPage(
 function ProcessIdentityText(props: Readonly<{ row: Parameters<typeof describeProcessIdentity>[0] }>) {
   const identity = describeProcessIdentity(props.row);
   return identity ? <Text numberOfLines={1} style={styles.quiet}>{identity}</Text> : null;
-}
-
-function OwnerMeters(
-  props: Readonly<{
-    memoryBytes: number | null;
-    cpuPercent: number | null;
-    memoryTotal: number | null;
-    cores: number | null;
-  }>,
-) {
-  const { memoryBytes, cpuPercent, memoryTotal, cores } = props;
-  return (
-    <ItemGroup header="none">
-      <View style={styles.meters}>
-        <VitalsMeterRow
-          label={t('machineProcesses.tiles.memory')}
-          strongLabel
-          part={formatProcessMemory(memoryBytes)}
-          whole={
-            memoryTotal && memoryBytes !== null
-              ? `· ${t('machineProcesses.phone.memoryOfMachine', { percent: formatVitalsPercent((memoryBytes / memoryTotal) * 100) })}`
-              : ''
-          }
-              used={memoryBytes}
-          capacity={memoryTotal ?? Math.max(1, memoryBytes ?? 1)}
-          tone="calm"
-          accessibilityLabel={`${t('machineProcesses.tiles.memory')} ${formatProcessMemory(memoryBytes)}`}
-        />
-        <VitalsMeterRow
-          label={t('machineProcesses.tiles.cpu')}
-          strongLabel
-          part={formatProcessCpu(cpuPercent)}
-          whole={
-            cores
-              ? `· ${t('machineProcesses.phone.cpuOfCores', { cores })}`
-              : ''
-          }
-              used={cpuPercent}
-          capacity={100}
-          tone="calm"
-          accessibilityLabel={`${t('machineProcesses.tiles.cpu')} ${formatProcessCpu(cpuPercent)}`}
-        />
-      </View>
-    </ItemGroup>
-  );
 }
 
 /** One process of an external app: its name and figures, with the tree's own row menu (copy its name, Kill). */
@@ -426,10 +396,6 @@ function OwnerHeader(
 const styles = StyleSheet.create((theme) => ({
   page: {
     gap: theme.space.s16,
-  },
-  meters: {
-    gap: 14,
-    padding: theme.space.s16,
   },
   inline: {
     flexDirection: 'row',

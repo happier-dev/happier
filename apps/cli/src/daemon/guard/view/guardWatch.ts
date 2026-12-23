@@ -1,4 +1,6 @@
-import type { MachineGuardViewV1, MachineGuardWatchInputV1, MachineGuardWatchResultV1 } from '@happier-dev/protocol/machines/guard/guardRpcV1';
+import { createHash } from 'node:crypto';
+import type { MachineGuardViewV1, MachineGuardWatchInputV1, MachineGuardWatchResultV1,
+  MachineGuardWarningV1, MachineGuardWarningsWatchResultV1 } from '@happier-dev/protocol/machines/guard/guardRpcV1';
 import type { MachineGuardStateV1 } from '@happier-dev/protocol/machines/guard/guardStateV1';
 import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import type { MachineVitalsSampler } from '../../vitals/createMachineVitalsSampler';
@@ -7,7 +9,7 @@ import type { createProcessOwnershipRuntime } from '../../processes/ownership/pr
 import type { GuardFacts, GuardOwnership } from '../guardPlanner';
 import type { ActivityLog } from '../activityLog';
 import { projectGuardActivityRowsForRequester } from '../activityLog';
-import { createParkWatch } from '../../lifecycle/parkWatch';
+import { createParkWatch, parkWatch } from '../../lifecycle/parkWatch';
 import { waitForChangeOrDeadline } from '../../lifecycle/waitForChangeOrDeadline';
 import type { LiveWorkReadScopeV1 } from '../../lifecycle/managedActivity';
 import { projectGuardLadderV1, type GuardTarget } from '../guardPlanner';
@@ -26,6 +28,7 @@ export type GuardTerminalPreview = Readonly<{
 }>;
 
 export type GuardViewRequester = Readonly<{ serverId: string; accountId: string; isCustodian: boolean; machineId?: string; installationId?: string }>;
+type AttributedWarning = MachineGuardWarningV1 & Readonly<{ attribution: GuardTerminalPreview['attribution'] }>;
 export type GuardWatchInput = Readonly<{
   policy: Pick<MachineResourcesPolicyRuntime, 'read' | 'subscribeKey'>;
   sampler: Pick<MachineVitalsSampler, 'latest' | 'demand' | 'subscribe' | 'samplesSince'>;
@@ -36,8 +39,12 @@ export type GuardWatchInput = Readonly<{
   readTarget(): Readonly<{ serverId: string; machineId: string; installationId: string }>;
   activityLog: Pick<ActivityLog, 'list' | 'subscribe'>;
   readLeftBehind(ownership: GuardOwnership): MachineGuardViewV1['leftBehind'];
-  sessionState: Pick<ReturnType<typeof createGuardRuntime>, 'readSessionWarning' | 'readKeepRunningAnchor' | 'observeFacts' | 'planMemory'>;
-  terminalState?: Readonly<{ readPreview(input: Readonly<{ ownership: GuardOwnership; policy: MachineGuardPolicyV1; now: number }>): readonly GuardTerminalPreview[] | undefined }>;
+  sessionState: Pick<ReturnType<typeof createGuardRuntime>, 'readSessionWarning' | 'readActiveSessionWarning' | 'readKeepRunningAnchor' | 'observeFacts' | 'planMemory' | 'subscribe'>;
+  terminalState?: Readonly<{
+    readPreview(input: Readonly<{ ownership: GuardOwnership; policy: MachineGuardPolicyV1; now: number }>): readonly GuardTerminalPreview[] | undefined;
+    readWarnings(): readonly AttributedWarning[];
+    subscribe(listener: () => void): () => void;
+  }>;
   subscribe(listener: () => void): () => void;
   readManagedRetentionRef?: () => string | undefined;
   platform?: NodeJS.Platform;
@@ -115,6 +122,34 @@ export function createGuardWatch(input: GuardWatchInput) {
       && attribution.serverId === requester.serverId && attribution.serverId === target.serverId
       && attribution.accountId === requester.accountId && attribution.machineId === target.machineId
       && attribution.installationId === target.installationId;
+  };
+  const watchWarnings = async (cursor: string | undefined, requester: GuardViewRequester, signal?: AbortSignal): Promise<MachineGuardWarningsWatchResultV1> => {
+    const combined = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+    const snapshot = () => {
+      const policy = input.policy.read();
+      if (policy.status !== 'ready') return null;
+      const current = input.sessionState.readActiveSessionWarning();
+      const pending: readonly AttributedWarning[] = [...(current ? [current] : []),
+        ...(input.terminalState?.readWarnings() ?? [])];
+      const warnings = pending.filter(row => visible(row.attribution, requester)).map(({ attribution: _attribution, ...warning }) => warning);
+      const revision = createHash('sha256').update(JSON.stringify([input.readTarget(), requester.accountId, warnings])).digest('base64url');
+      return { cursor: revision, warnings };
+    };
+    let current = snapshot();
+    const changed = () => current?.cursor !== cursor || current === null;
+    const answer = await parkWatch({ passive: true, signal: combined, isNewer: changed, read: () => current,
+      subscribe(listener) {
+        const check = () => { current = snapshot(); if (changed()) listener(); };
+        const releaseSession = input.sessionState.subscribe(check);
+        const releaseTerminals = input.terminalState?.subscribe(check);
+        const releasePolicy = input.policy.subscribeKey('guard', check);
+        check();
+        return () => { releaseSession(); releaseTerminals?.(); releasePolicy(); };
+      },
+    });
+    if (!answer.changed || combined.aborted) return { changed: false };
+    if (!answer.snapshot) throw new GuardViewUnavailableError('policy_unavailable');
+    return { changed: true, ...answer.snapshot };
   };
   const projectLadder = (facts: GuardFacts, policy: MachineGuardViewV1['policy'], state: MachineGuardStateV1, now: number) => {
     const ladder = projectGuardLadderV1(input.sessionState.planMemory(facts, policy.memoryGuard, now).ladder);
@@ -324,6 +359,7 @@ export function createGuardWatch(input: GuardWatchInput) {
       });
       return result.changed ? { changed: true, ...result.snapshot } : result;
     },
+    watchWarnings,
     dispose() { if (stopped) return; stopped = true; lifetime.abort(); releaseObservation(true); releaseActivity(); },
   };
 }

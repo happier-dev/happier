@@ -222,10 +222,11 @@ export function isConfiguredCheckResultsPartial(reason: unknown): boolean {
  * Saved Checks from the Account's Automation summaries, which name each one whether or not it has run. What a Check
  * watches lives in its private definition, so a Check claims no Machine and is left out of a Machine's own inventory.
  */
-export function useAccountConfiguredChecks(scope: ServerAccountScope | null, presented: boolean, selection?: ConfiguredCheckSelection) {
+export function useAccountConfiguredChecks(scope: ServerAccountScope | null, presented: boolean, selection?: ConfiguredCheckSelection,
+    completeCoverage = false) {
     const input = { scope, projectKey: null, machine: null };
     const admitted = useInstalledScope(input);
-    return useManagedConfiguredChecks(input, { presented }, admitted, selection);
+    return useManagedConfiguredChecks(input, { presented }, admitted, selection, completeCoverage);
 }
 
 export function useManagedConfiguredChecks(input: StoreInstalledInput, demand: StoreDemand, admitted: InstalledScopeAdmission,
@@ -284,7 +285,8 @@ export function useManagedConfiguredChecks(input: StoreInstalledInput, demand: S
         if (!definitions.read) return { rows, coverage: 'loading' };
         if (definitions.read.kind === 'unavailable') return { rows, coverage: { unavailable: definitions.read.reason }, continuation: definitions.retry };
         if (!selection && nextCursor !== null) {
-            return { rows, coverage: { partial: complete ? 'automation_loading' : 'automation_page' }, continuation: definitions.loadNext };
+            return { rows, coverage: { partial: complete ? 'automation_loading' : 'automation_page' },
+                ...(complete ? {} : { continuation: definitions.loadNext }) };
         }
         if (rows.length === 0) return { rows, coverage: 'available' };
         if (rows.some(row => row.definitionFacts.kind !== 'available')) return { rows, coverage: { partial: 'check_definition' } };

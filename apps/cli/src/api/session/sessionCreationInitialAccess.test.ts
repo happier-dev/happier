@@ -11,7 +11,7 @@ import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { decodeBase64, encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
-import { addSessionInitialAccessTeamShareStatement, buildSessionInitialAccessCreateFields, prepareSessionInitialAccessDataKeyEnvelopes } from './sessionCreationInitialAccess';
+import { addSessionInitialAccessShareStatement, buildSessionInitialAccessCreateFields, prepareSessionInitialAccessDataKeyEnvelopes } from './sessionCreationInitialAccess';
 
 const holder = tweetnacl.box.keyPair();
 const credentials = { token: 'token', encryption: { type: 'dataKey' as const, publicKey: holder.publicKey, machineKey: holder.secretKey } };
@@ -51,23 +51,23 @@ it('admits initial sharing through each hosted Session policy and the Home enabl
   }
 });
 
-describe('Session creation Team share statement', () => {
+describe('Session creation share statement', () => {
   const grants = [
     { subject: { kind: 'team' as const, teamId: 'team-a' }, accessLevel: 'view' as const, canApprovePermissions: false },
     { subject: { kind: 'group' as const, teamId: 'team-b', groupId: 'group' }, accessLevel: 'view' as const, canApprovePermissions: false },
     { subject: { kind: 'account' as const, accountId: 'direct' }, accessLevel: 'view' as const, canApprovePermissions: false },
   ];
 
-  it('states every collective audience of an E2EE create', () => {
-    expect(addSessionInitialAccessTeamShareStatement({ path: '/work' }, { primaryTeamId: 'team-a', initialAccess: { grants } }, 'e2ee'))
-      .toEqual({ path: '/work', teamShareStatementV1: { v: 1, teamIds: ['team-a', 'team-b'] } });
+  it('states every recipient of an E2EE create', () => {
+    expect(addSessionInitialAccessShareStatement({ path: '/work' }, { primaryTeamId: 'team-a', initialAccess: { grants } }, 'e2ee'))
+      .toEqual({ path: '/work', teamShareStatementV1: { v: 1, teamIds: ['team-a', 'team-b'], accountIds: ['direct'] } });
   });
 
   it.each([
     ['Plain', { initialAccess: { grants } }, 'plain'],
     ['private E2EE', {}, 'e2ee'],
   ] as const)('states nothing for a %s create', (_case, fields, mode) => {
-    expect(addSessionInitialAccessTeamShareStatement({ path: '/work' }, fields, mode)).toEqual({ path: '/work' });
+    expect(addSessionInitialAccessShareStatement({ path: '/work' }, fields, mode)).toEqual({ path: '/work' });
   });
 });
 
@@ -113,7 +113,7 @@ describe('Session creation recipient pass key binding', () => {
   };
 
   it('seals the returned Session key that opens its shared metadata to the Team member', async () => {
-    const session = returnedRow(sessionKey, encodeBase64(encrypt(sessionKey, 'dataKey', { v: 1 })));
+    const session = returnedRow(sessionKey, encodeBase64(encrypt(sessionKey, 'dataKey', { v: 1, teamShareStatementV1: { v: 1, teamIds: ['team-1'] } })));
 
     const recipient = await createXWingDraft11Recipient(getRandomBytes(32));
     const signingSeed = getRandomBytes(32);

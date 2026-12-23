@@ -1,8 +1,13 @@
 import * as React from 'react';
-import { readSessionStateFieldFromMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import { readSessionStateFieldFromMetadata, resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
 import { BotTemplateActionOutputSchemasV1, type BotTemplateOpenInputV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { projectBotTemplateFaceV1, type BotTemplateSourceSessionRefV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
-import { PromptDocReadResultV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
+import { readSessionRoleIdV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
+import { sessionSelectionToRoleEngineV1, type RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
+import { StoredLaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readSessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotFaceV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
@@ -21,7 +26,7 @@ import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPan
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
-import { selectSessionInstructionsRef } from '@/components/sessions/work/useSessionInstructionsSource';
+import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
 import { readUiBotTemplatePet } from '@/sync/ops/actions/botTemplateActionDeps';
 export { buildBotTemplateEditorRoute, createBotTemplateEditorDetailsTab, readBotTemplateEditorResource } from './botTemplateEditorDestination';
 export type SessionBotTemplateSource = Pick<Session, 'id' | 'metadata' | 'metadataLayoutVersion' | 'ownerMetadataView' | 'access'>;
@@ -37,15 +42,49 @@ export function readSessionTemplateDraftRef(session: SessionBotTemplateSource) {
  * face, Agent and Instructions), then open the private draft in the editor through `template.open`. The person reviews and
  * edits it there; nothing is shared. Never a chat message naming an Action.
  */
+export async function readBotTemplateRole(execute: ReturnType<typeof useMountedActionExecution>['execute'], roleId: string) {
+    const result = await execute('roles.get', { roleId });
+    if (!result.ok) return result;
+    const opened = RoleActionOutputSchemasV1['roles.get'].safeParse(result.result);
+    if (!opened.success) return { ok: false as const, errorCode: 'invalid_result', error: 'invalid_result' };
+    return { ok: true as const, role: opened.data.role };
+}
+
 export async function requestBotTemplateDraft(execute: ReturnType<typeof useMountedActionExecution>['execute'],
     session: SessionBotTemplateSource & Parameters<typeof getSessionName>[0], serverId: string): Promise<ActionExecuteResult> {
     const sourceSessionRef: BotTemplateSourceSessionRefV1 = { serverId, sessionId: session.id };
     const metadata = readSessionOwnerMetadataView(session);
-    const instructionsRef = selectSessionInstructionsRef(metadata).ref;
-    // The Agent this Bot runs on is the template's starting suggestion; the author can change it in the editor.
-    const agentId = metadata ? resolveAgentIdFromSessionMetadata(metadata) : null;
-    const instructions = instructionsRef ? await execute('prompt_doc.get', { artifactId: instructionsRef.artifactId }) : null;
-    const document = instructions?.ok ? PromptDocReadResultV1Schema.safeParse(instructions.result) : null;
+    const name = getSessionName(session, serverId);
+    const profileId = metadata && typeof metadata === 'object' && 'profileId' in metadata
+        && typeof metadata.profileId === 'string' ? metadata.profileId : null;
+    const sourcePreset = profileId ? await execute('launch_profiles.read', { id: profileId }) : null;
+    if (sourcePreset?.ok === false) return sourcePreset;
+    let preset;
+    if (sourcePreset) {
+        const result = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].safeParse(sourcePreset.result);
+        if (!result.success) return { ok: false, errorCode: 'invalid_result', error: 'invalid_result' };
+        if (result.data.status !== 'present') {
+            const code = result.data.status === 'conflict' ? 'currentness_conflict' : result.data.reason;
+            return { ok: false, errorCode: code, error: code };
+        }
+        const body = createStoredReadSchema(StoredLaunchProfileV2Schema).safeParse(result.data.profile);
+        if (!body.success) return { ok: false, errorCode: 'invalid_definition', error: 'invalid_definition' };
+        preset = body.data;
+    } else {
+        preset = { ...createEmptyCustomProfile(), name };
+    }
+    const roleId = readSessionRoleIdV1(metadata) ?? (preset.startsAs?.kind === 'role' ? preset.startsAs.roleId : null);
+    const sourceRole = roleId ? await readBotTemplateRole(execute, roleId) : null;
+    if (sourceRole?.ok === false) return sourceRole;
+    let role: RoleArtifactV1;
+    if (sourceRole) {
+        role = sourceRole.role;
+    } else {
+        const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(metadata) ?? undefined;
+        const engine = sessionSelectionToRoleEngineV1({ agentTarget });
+        role = { name, instructions: [], ...(engine ? { engine } : {}), runsAs: { kind: 'session' },
+            workspaceWrites: 'allow', secondOpinion: 'off', enabled: true };
+    }
     const face = readSessionBotFaceV1(session.metadata?.botFace);
     const pet = face?.pet?.kind === 'accountPet'
         ? await readUiBotTemplatePet(serverId, face.pet.accountPetId).catch((error: unknown) => {
@@ -53,12 +92,12 @@ export async function requestBotTemplateDraft(execute: ReturnType<typeof useMoun
             return { ok: false as const, errorCode, error: errorCode };
         }) : null;
     if (pet && !pet.ok) return pet;
-    const drafted = await execute('template.draft', { sourceSessionRef, content: {
-        v: 1, identity: { name: getSessionName(session, sourceSessionRef.serverId), description: '', ...(face ? { face: projectBotTemplateFaceV1(face) } : {}) },
+    const drafted = await execute('template.draft', { sourceSessionRef,
+        ...(roleId ? { candidates: { roleSourceId: roleId, memoryRules: [], skills: [] } } : {}), content: {
+        v: 1, identity: { name, description: '', ...(face ? { face: projectBotTemplateFaceV1(face) } : {}) },
         ...(pet?.ok ? { pet: pet.pet } : {}),
-        instructions: { markdown: document?.success ? document.data.markdown : '' },
-        memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
-        ...(agentId ? { suggestedAgent: { agentId } } : {}),
+        startsAs: { preset, role, skills: [] },
+        memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
     } });
     if (!drafted.ok) return drafted;
     const draft = BotTemplateActionOutputSchemasV1['template.draft'].safeParse(drafted.result);

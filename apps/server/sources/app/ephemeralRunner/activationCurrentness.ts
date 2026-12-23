@@ -29,9 +29,19 @@ export function isRunnerActivationRecipientCurrent(
     return pluginJsonValuesEqual(classical, previous.data);
 }
 
-type RunnerActivationCurrentnessRow = Pick<
+export const RUNNER_ACTIVATION_CURRENTNESS_SELECT = {
+    id: true,
+    creatorAccountId: true,
+    state: true,
+    creatorTokenEpoch: true,
+    endpointFactsRecipient: true,
+    activationExpiresAt: true,
+    closeReason: true,
+} as const;
+
+export type RunnerActivationCurrentnessRow = Pick<
     ActivationRow,
-    'id' | 'creatorAccountId' | 'state' | 'creatorTokenEpoch' | 'endpointFactsRecipient' | 'activationExpiresAt' | 'closeReason'
+    keyof typeof RUNNER_ACTIVATION_CURRENTNESS_SELECT
 >;
 
 export function readRunnerActivationInvalidationReason(

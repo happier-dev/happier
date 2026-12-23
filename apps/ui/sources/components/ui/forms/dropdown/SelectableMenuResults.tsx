@@ -10,7 +10,7 @@ import { ItemGroupSelectionContext } from '@/components/ui/lists/ItemGroup';
 import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
 import type { SelectableMenuCategory, SelectableMenuCategoryDecorations, SelectableMenuItem, SelectableMenuItemSource } from './selectableMenuTypes';
 import { Text } from '@/components/ui/text/Text';
-import type { ScrollItemLayoutHandler, ScrollViewportSource } from '@/components/ui/scroll/useScrollRectIntoView';
+import type { ScrollItemLayoutHandler, ScrollItemLayoutRegistrar, ScrollViewportSource } from '@/components/ui/scroll/useScrollRectIntoView';
 import { MENU_ROW_METRICS, MENU_ROW_SHAPE } from '@/components/ui/lists/itemDensityMetrics';
 import { MenuGroupSeparator } from '@/components/ui/lists/MenuGroupSeparator';
 import { focusFirstEntryWithin } from '@/keyboard/webOverlayFocusContainment';
@@ -534,7 +534,7 @@ type SelectableMenuResultsProps = {
     itemProps?: Partial<
         Omit<ItemProps, 'title' | 'subtitle' | 'icon' | 'rightElement' | 'selected' | 'disabled' | 'showChevron' | 'showDivider' | 'onPress'>
     >;
-    registerItemLayout?: (key: string) => ScrollItemLayoutHandler;
+    registerItemLayout?: ScrollItemLayoutRegistrar;
     /** Shared DropdownMenu keyboard policy, delegated through each focusable row. */
     onKeyDown?: (event: unknown) => void;
     /**
@@ -730,7 +730,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
     const rowLayoutHandlers = React.useMemo(() => new Map<string, ScrollItemLayoutHandler | undefined>(), [measuring, recordRowHeight, registerItemLayout, rowStructure]);
     const getRowLayoutHandler = (itemId: string, itemIndex: number): ScrollItemLayoutHandler | undefined => {
         if (rowLayoutHandlers.has(itemId)) return rowLayoutHandlers.get(itemId);
-        const registered = registerItemLayout?.(itemId);
+        const registered = registerItemLayout?.(itemId, getRowAnchorRef(itemId));
         const handler: ScrollItemLayoutHandler | undefined = measuring
             ? (event) => {
                 registered?.(event);
@@ -821,11 +821,14 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                     const sourceIndex = props.itemSource?.indexById.get(String(listedItem.id));
                     const item = (sourceIndex === undefined ? undefined : props.itemSource?.getItem(sourceIndex)) ?? listedItem;
                     const isSelected = itemIndex === props.selectedIndex && props.highlightVisible !== false;
-                    const checked = item.checked === true && item.multiSelect !== true ? checkMark : null;
                     // A row's trailing fact (a designation) and its check sit together; the check never displaces it.
-                    const right = item.right != null && checked !== null
-                        ? <View style={styles.trailingWithCheck}>{item.right}{checked}</View>
-                        : item.right ?? checked;
+                    // Read from the item the row draws, which a row renderer may have given its own fact.
+                    const trailingOf = (row: SelectableMenuItem): React.ReactNode => {
+                        const checked = row.checked === true && row.multiSelect !== true ? checkMark : null;
+                        return row.right != null && checked !== null
+                            ? <View style={styles.trailingWithCheck}>{row.right}{checked}</View>
+                            : row.right ?? checked;
+                    };
                     const left = item.left
                         ?? (item.multiSelect === true ? <MenuCheckBox checked={item.checked === true} rowKind={rowKind} /> : null)
                         ?? (reservesLeadingSlot ? <View style={styles.leadingSlot} /> : null);
@@ -987,7 +990,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                                 webRole={item.checked === undefined ? props.itemProps?.webRole : checkRole}
                                 accessibilityChecked={item.checked ?? props.itemProps?.accessibilityChecked}
                                 icon={item.left ?? left}
-                                rightElement={right}
+                                rightElement={trailingOf(item)}
                                 selected={isSelected}
                                 disabled={item.disabled}
                                 showChevron={false}
@@ -1006,7 +1009,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                                 disabled={item.disabled}
                                 left={item.left ?? left}
                                 leftGap={item.leftGap}
-                                right={right}
+                                right={trailingOf(item)}
                                 title={item.titleNode ?? item.title}
                                 subtitle={item.subtitleNode ?? item.subtitle}
                                 accessibilityLabel={item.accessibilityLabel}

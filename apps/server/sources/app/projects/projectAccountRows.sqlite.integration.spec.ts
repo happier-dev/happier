@@ -71,6 +71,43 @@ describe('Project Account rows (SQLite integration)', () => {
         });
     });
 
+    it('retains the qualified Keyword List through an organization rewrite without publishing an unknown change', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const target = { serverId: 'home-a', projectKey: 'launch' };
+        const organization = { ...target, kind: 'project-organization' } as const;
+        const keywords = { ...target, kind: 'project-keyword-lists' } as const;
+        await withAuthenticatedTestApp(registerProjectAccountRowRoutes, async app => {
+            const send = async (operation: string, payload: InjectOptions['payload']) => (await app.inject({
+                method: 'POST', url: `/v1/account/project-rows/${operation}`, headers: { 'x-test-user-id': account.id }, payload,
+            })).json();
+            const write = (value: ReturnType<typeof mutation>) => send('mutate', { expectedRefs: [], topologyChange: false, mutations: [value] });
+            expect(await write(mutation(organization, 'absent', { label: 'Launch' }))).toMatchObject({ status: 'updated' });
+            const readChanges = () => db.accountChange.findMany({
+                where: { accountId: account.id }, orderBy: { cursor: 'asc' }, select: { cursor: true, entityId: true, hint: true },
+            });
+            const originalChanges = await readChanges();
+            expect(originalChanges).toMatchObject([{
+                entityId: buildProjectAccountRowPhysicalKeyV1(organization),
+                hint: { projectAccountRow: true, key: organization, revision: 0 },
+            }]);
+            expect(await write(mutation(keywords, 'absent', { keywordListIds: ['terms'] }))).toMatchObject({ status: 'updated' });
+            expect(await readChanges()).toEqual(originalChanges);
+            expect(await write(mutation(organization, 0, { label: 'Launch', hidden: true }))).toMatchObject({ status: 'updated' });
+            const rewrittenChanges = await readChanges();
+            expect(rewrittenChanges).toMatchObject([{
+                entityId: buildProjectAccountRowPhysicalKeyV1(organization),
+                hint: { projectAccountRow: true, key: organization, revision: 1 },
+            }]);
+            expect(rewrittenChanges[0]?.cursor).toBeGreaterThan(originalChanges[0]!.cursor);
+            expect(await send('list', { serverId: target.serverId })).toMatchObject({
+                status: 'listed', rows: [{ key: organization, revision: 1, content: plain(organization, { label: 'Launch', hidden: true }) }],
+            });
+            expect(await send('list', { kinds: [keywords.kind], serverId: target.serverId })).toMatchObject({
+                status: 'listed', rows: [{ key: keywords, revision: 0, content: plain(keywords, { keywordListIds: ['terms'] }) }],
+            });
+        });
+    });
+
     it('requires the graph to replace an admitted managed checkout controller at the same path', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const key = refKey('managed-checkout');

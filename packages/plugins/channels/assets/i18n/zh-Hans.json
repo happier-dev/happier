@@ -536,6 +536,8 @@
   "plugins.channels.surface.technicalDetails": "技术细节",
   "plugins.channels.surface.providerPluginId": "提供商插件 ID",
   "plugins.channels.surface.selectedMachineId": "选定的机器 ID",
+  "plugins.channels.surface.updateRequired": "请更新此机器上的 Happier 以管理它的连接。",
+  "plugins.channels.surface.contractConflict": "你的 Channels 数据仍已保存，但另一个 Happier 版本以此版本无法读取的格式保存了它。需要修复后的 Happier 版本；仅更新这台机器可能无法解决。",
   "plugins.channels.surface.updateUnavailableTitle": "删除期间无法编辑",
   "plugins.channels.surface.updateUnavailableDescription": "此连接正在协调其停止或删除状态。刷新其当前状态。",
   "plugins.channels.surface.enabledPolicy": "启用",
@@ -698,6 +700,8 @@
   "plugins.channels.settings.openChannels": "打开频道",
   "plugins.channels.surface.openInChannels": "在频道中打开",
   "plugins.channels.widget.loading": "正在加载对话",
+  "plugins.channels.widget.summaryOne": "个已关联的会话",
+  "plugins.channels.widget.summaryMany": "个已关联的会话",
   "plugins.channels.widget.noBotsAnyProvider": "连接机器人，即可在聊天、邮箱、频道或 issue 中与你的会话交流。",
   "plugins.channels.widget.noConversations": "把对话关联到会话。",
   "plugins.channels.widget.paused": "已暂停 · {provider}",
@@ -915,5 +919,14 @@
   "plugins.channels.settings.conversationsDescription": "关联到你的会话的聊天",
   "plugins.channels.settings.conversationsNoneYet": "连接后，在渠道中将其聊天和议题关联到会话。",
   "plugins.channels.surface.connectionFix": "修复",
-  "plugins.channels.settings.conversationsMore": "渠道中还有 {count} 个"
+  "plugins.channels.settings.conversationsMore": "渠道中还有 {count} 个",
+  "plugins.channels.actions.connection.list-v1": "列出对话连接",
+  "plugins.channels.actions.binding.list-v1": "列出对话绑定",
+  "plugins.channels.actions.ingress.attention-v1": "查看需要处理的传入消息",
+  "plugins.channels.actions.delivery.attention-v1": "查看需要处理的消息投递",
+  "plugins.channels.actions.delivery.read-v1": "查看对话消息投递",
+  "plugins.channels.actions.connection.pairing-read-v1": "查看对话配对",
+  "plugins.channels.actions.session-pull-request-relations-v1": "查看会话的拉取请求关联",
+  "plugins.channels.actions.session-pull-request-binding-v1": "管理会话的拉取请求绑定",
+  "plugins.channels.actions.session-pull-request-watch-v1": "管理拉取请求关注"
 }

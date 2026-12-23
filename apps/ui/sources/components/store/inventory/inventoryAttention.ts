@@ -47,10 +47,14 @@ export function collectManagedInventoryAttention(input: Readonly<{
     const scope = query.scope;
     const rows = input.rows;
     const pluginRowById = new Map<string, InstalledRow>();
+    const backupRowByEnvironmentId = new Map<string, InstalledRow>();
     const projectMachineIds = query.projectKey ? new Set<string>() : null;
     for (const row of rows) {
         if (row.kind === 'plugin' && !pluginRowById.has(row.native.pluginId)) {
             pluginRowById.set(row.native.pluginId, row);
+        }
+        if (row.kind === 'configuredBackup') {
+            backupRowByEnvironmentId.set(row.native.environment.id, row);
         }
         if (projectMachineIds) {
             const presented = presentInventoryRow(row, query);
@@ -73,20 +77,25 @@ export function collectManagedInventoryAttention(input: Readonly<{
         const serverId = artifact.sourceServerId ?? scope.serverId;
         if (!areServerProfileIdentifiersEquivalent(serverId, scope.serverId)) continue;
         const source = header.source;
-        const row = source.kind === 'plugin' ? pluginRowById.get(source.pluginId) : undefined;
         const page = header.page;
-        const belongs = source.kind === 'plugin'
-            ? row !== undefined
-            : source.topic === 'resource_limit' && header.notice?.topic === 'resource_limit'
+        const backupRow = source.kind === 'host' && source.topic === 'service_health' && source.subject.kind === 'backup'
+            && header.healthPhase === 'open' && page && 'kind' in page && page.page === 'environment'
+            && areServerProfileIdentifiersEquivalent(page.environment.serverId, serverId)
+            ? backupRowByEnvironmentId.get(source.subject.environmentId) : undefined;
+        const row = source.kind === 'plugin' ? pluginRowById.get(source.pluginId) : backupRow;
+        const belongs = row !== undefined || (source.kind === 'host' && (
+            source.topic === 'resource_limit' && header.notice?.topic === 'resource_limit'
                 ? admittedMachine(serverId, header.notice.machineId)
                 : source.topic === 'service_health' && page && 'kind' in page && page.page === 'machine_service'
                     && areServerProfileIdentifiersEquivalent(page.machine.serverId, serverId)
-                    && admittedMachine(serverId, page.machine.machineId);
+                    && admittedMachine(serverId, page.machine.machineId)));
         if (!belongs) continue;
         const href = resolveInboxNoticePageRoute(artifact.id, header, serverId);
         const item = projectAccountNoticeInboxItemV1({ artifactId: artifact.id, serverId,
             createdAt: artifact.createdAt, header, pageRoute: href });
-        if (item?.view === 'needs_you') attention.push({ kind: 'notice', key: item.key, ...(row ? { row } : {}), native, href });
+        if (item && (item.view === 'needs_you' || backupRow)) {
+            attention.push({ kind: 'notice', key: item.key, ...(row ? { row } : {}), native, href });
+        }
     }
     for (const native of input.machines) {
         if (!admittedMachine(native.serverId, native.machineId)) continue;

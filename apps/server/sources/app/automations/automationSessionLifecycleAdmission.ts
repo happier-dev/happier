@@ -1,7 +1,11 @@
-import { buildLifecycleCause } from './automationSessionLifecycleCause';
+import { buildLifecycleCause, projectSessionLifecycleOccurrenceWithProfile } from './automationSessionLifecycleCause';
 import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { backgroundDeliveryAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { readAutomationSessionLifecycleCandidatesInTx, selectsLifecycleEvent, type AutomationSessionLifecycleSourceFacts, type SessionLifecycleCandidateRow } from './automationSessionLifecycleSubjects';
+import {
+    readAutomationSessionLifecycleCandidatesInTx, readNewbornSessionLifecyclePoolCandidates,
+    readSessionLifecyclePoolCandidatesInTx, selectsLifecycleEvent,
+    type AutomationSessionLifecycleSourceFacts, type SessionLifecycleCandidateRow, type SessionLifecyclePoolDemand,
+} from './automationSessionLifecycleSubjects';
 import { AutomationSessionLifecycleOccurrenceEvidenceV1Schema, type AutomationSessionLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { matchesAutomationSessionLifecycleFilter } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { type SessionTurnFactsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
@@ -10,7 +14,6 @@ import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { parseStoredSessionTurnFacts } from "@/app/session/turns/parseSessionTurnState";
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
-import { db } from '@/storage/db';
 import { log } from '@/utils/logging/log';
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 import type { MachineDaemonPresenceSource } from '@/app/machines/machineDaemonPresence';
@@ -35,17 +38,15 @@ export type SessionLifecyclePoolSelections = ReadonlyMap<string, ReadonlyMap<str
 /** Prepare possible existing trigger targets outside the Session write transaction. Membership stays authoritative in that transaction. */
 export async function prepareSessionLifecyclePoolSelections(params: Readonly<{
     sessionId: string;
-    event: SessionLifecycleOccurrence['event'];
     transport: SessionLifecyclePoolTransport;
-}>): Promise<SessionLifecyclePoolSelections> {
+}> & SessionLifecyclePoolDemand): Promise<SessionLifecyclePoolSelections> {
     const candidates = await inReadSnapshot(async tx => {
         const session = await tx.session.findUnique({
             where: { id: params.sessionId },
-            select: { id: true, accountId: true, projectKey: true, runtimeMachineTarget: true },
+            select: { id: true, accountId: true, projectKey: true, runtimeMachineTarget: true, launchProfileDigest: true },
         });
         if (!session) return [];
-        const [{ rows }] = await readAutomationSessionLifecycleCandidatesInTx(tx, [session]);
-        return rows;
+        return readSessionLifecyclePoolCandidatesInTx(tx, session, params);
     });
     const byAccount = new Map<string, Array<{ automationId: string; requestKey: string }>>();
     for (const row of candidates) {
@@ -69,12 +70,7 @@ export async function prepareNewbornSessionLifecyclePoolSelections(params: Reado
     transport: SessionLifecyclePoolTransport;
 }>): Promise<SessionLifecyclePoolSelections> {
     const accounts = [...new Set([params.accountId, ...params.audienceAccountIds])];
-    const rows = (await Promise.all(automationPortableQueryChunks({ values: accounts, bindingsPerValue: 1,
-        fixedBindings: 2 }).map(accountIds => db.automationTrigger.findMany({
-        where: { kind: 'sessionLifecycle', deletedAt: null,
-            automation: { accountId: { in: [...accountIds] }, deletedAt: null } },
-        select: { id: true, automationId: true, automation: { select: { accountId: true } } },
-    })))).flat();
+    const rows = await readNewbornSessionLifecyclePoolCandidates(accounts);
     type Request = Parameters<typeof resolveAutomationPresetPoolSelections>[0]['requests'][number];
     const requestsByAccount = new Map<string, Request[]>();
     for (const row of rows) {
@@ -151,10 +147,9 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
     presetPoolSelections?: SessionLifecyclePoolSelections;
     providerLimited?: boolean;
 } & SessionLifecycleAdmissionSource>): Promise<ReadonlyArray<SessionLifecycleAdmissionResult>> {
-    const launchProfileId = params.sourceSession.launchProfileDigest;
-    const occurrence = AutomationSessionLifecycleOccurrenceEvidenceV1Schema.parse(launchProfileId
-        ? { ...params.occurrence, facts: { ...params.occurrence.facts, launchProfileId } }
-        : params.occurrence);
+    const occurrence = AutomationSessionLifecycleOccurrenceEvidenceV1Schema.parse(
+        projectSessionLifecycleOccurrenceWithProfile(params.occurrence, params.sourceSession.launchProfileDigest),
+    );
     const providerLimitOccurrence = params.providerLimited && occurrence.event === "parentTurnFailed"
         ? { ...occurrence, event: "usageLimitOrAuthFailed", signalId: occurrence.sourceTurnId } as const
         : null;

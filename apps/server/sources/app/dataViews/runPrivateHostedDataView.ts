@@ -13,7 +13,12 @@ import { PrivateBrokerDataViewResultSchema } from './privateBrokerDataViewResult
 import { HostedDatabaseViewDefinitionSchema } from './hostedDatabaseViewDefinition';
 import type { HostedReportDisplay } from './hostedDataViewReport';
 
-export async function runPrivateHostedDataView(view: DataView, claim: CloudDataViewClaim, env: NodeJS.ProcessEnv, signal: AbortSignal,
+export type PrivateHostedDataViewInput = Pick<
+    DataView,
+    'id' | 'accountId' | 'revision' | 'sourceKind' | 'hostedSourceCiphertext' | 'rowLimit' | 'outputBytesLimit'
+>;
+
+export async function runPrivateHostedDataView(view: PrivateHostedDataViewInput, claim: CloudDataViewClaim, env: NodeJS.ProcessEnv, signal: AbortSignal,
     digest = false) {
     const refuse = (code: string, cleanupCode?: string) => ({ ok: false as const, code, cleanupCode });
     const homeId = await readCurrentServerIdentityId(env);
@@ -55,12 +60,36 @@ export async function runPrivateHostedDataView(view: DataView, claim: CloudDataV
     const result = answer.result;
     if (result.kind === 'refusal') return refuse(result.code, result.cleanupCode);
     if (result.kind !== view.sourceKind) return refuse('data_view_rearm_required', result.cleanupCode);
-    const projectionCiphertext = sealHostedDataViewRunProjection({ accountId: view.accountId, viewId: view.id }, {
-        sourceKind: result.kind, projection: result.projection,
-    });
-    if (projectionCiphertext.byteLength > view.outputBytesLimit || result.rowCount > view.rowLimit) {
+    if (result.rowCount > view.rowLimit) {
         return refuse('data_view_output_limit_exceeded', result.cleanupCode);
     }
-    return { ok: true as const, projectionCiphertext, rowCount: result.rowCount,
-        metricSeries: result.metricSeries, display, cleanupCode: result.cleanupCode };
+    const rawProjection = { sourceKind: result.kind, projection: result.projection } as const;
+    if (digest) {
+        const { freezeHostedDataViewReport } = await import('./hostedDataViewReport');
+        const report = freezeHostedDataViewReport(view, claim.causeScheduledFor, rawProjection, display);
+        if (report) {
+            return {
+                ok: true as const,
+                projectionCiphertext: report.ciphertext,
+                reportSnapshot: report.snapshot,
+                rowCount: result.rowCount,
+                metricSeries: result.metricSeries,
+                display,
+                cleanupCode: result.cleanupCode,
+            };
+        }
+    }
+    const projectionCiphertext = sealHostedDataViewRunProjection({ accountId: view.accountId, viewId: view.id }, rawProjection);
+    if (projectionCiphertext.byteLength > view.outputBytesLimit) {
+        return refuse('data_view_output_limit_exceeded', result.cleanupCode);
+    }
+    return {
+        ok: true as const,
+        projectionCiphertext,
+        reportSnapshot: undefined,
+        rowCount: result.rowCount,
+        metricSeries: result.metricSeries,
+        display,
+        cleanupCode: result.cleanupCode,
+    };
 }

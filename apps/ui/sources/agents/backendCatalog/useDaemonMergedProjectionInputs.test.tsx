@@ -207,6 +207,65 @@ describe('useDaemonMergedProjectionInputs', () => {
         daemonDescribe.mockClear();
     }
 
+    it('shows the Machine contribution title in the real Session Allowed panel', async () => {
+        const { buildSessionApprovalConsentsHeaderV1, serializeSessionApprovalConsentsBodyV1 } =
+            await import('@happier-dev/protocol/actions/sessionApprovalConsentsV1');
+        const { SessionAllowedActionsSection } = await import('@/components/sessions/permissions/SessionAllowedActionsSection');
+        const { ItemList } = await import('@/components/ui/lists/ItemList');
+        const { renderScreen } = await import('@/dev/testkit');
+        const { createArtifactStoreBoundary, createPlainArtifactHttpFixture } =
+            await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const sessionId = 'plugin-allowed-session';
+        const session = createSessionFixture({ id: sessionId, serverId, owner: 'account-a' });
+        const pluginId = 'acme.publisher';
+        const localId = 'publish';
+        const occurrenceId = 'publisher-occurrence';
+        const titleKey = 'plugins.publisher.publish.title';
+        const projection = PluginProjectionV2Schema.parse({
+            v: 2, generation: 1,
+            installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Publisher', enabled: true, source: { kind: 'bundled', locator: '@acme/publisher' } } },
+            actionsById: { [`${pluginId}/${localId}`]: {
+                id: localId, pluginId, occurrenceId,
+                title: { key: titleKey, fallback: 'Publish an update' }, scopes: ['session'], surfaces: ['agent', 'ui'],
+                execution: { target: 'daemon' }, dangerLevel: 'safe', available: true,
+            } },
+            familiesById: { pluginUi: { family: 'pluginUi', entriesById: { [`translations:${pluginId}`]: {
+                id: `translations:${pluginId}`, pluginId, occurrenceId, contributionKind: 'translations',
+                locales: ['en'], bundles: { en: { [titleKey]: 'Publish release notes' } },
+            } } } },
+        });
+        daemonDescribe.mockResolvedValue({ protocolVersion: 1, projection });
+        const header = buildSessionApprovalConsentsHeaderV1(sessionId);
+        const body = serializeSessionApprovalConsentsBodyV1(sessionId, [{
+            actionId: formatQualifiedPluginActionId({ pluginId, localId }), audience: 'agent', mode: 'allowed',
+        }]);
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+            id: '642f4028-f4e2-4581-8f77-f88b21391919', title: null, isDecrypted: true,
+            rawHeader: header, body, seq: 1, createdAt: 1, updatedAt: 1, headerVersion: 1, bodyVersion: 1,
+        }, 'account-a'));
+        await answerRowSession(session, { answerExtra: (url, init) => {
+            const path = new URL(String(url));
+            if (path.pathname === '/v2/sessions' || path.pathname === '/v2/sessions/active') {
+                return Promise.resolve(Response.json({ sessions: [], nextCursor: null, hasNext: false }));
+            }
+            return artifacts.handle(path.pathname + path.search, init);
+        } });
+        const screen = await renderScreen(
+            <ItemList><SessionAllowedActionsSection address={{ serverId, sessionId }} machineId="machine-1" /></ItemList>,
+        );
+        try {
+            const title = await vi.waitFor(() => {
+                const text = screen.getTextContent();
+                const visibleTitle = ['Publish release notes', 'Publish an update'].find(value => text.includes(value));
+                if (!visibleTitle) throw new Error(`The Session's plugin Action title is missing: ${text}`);
+                return visibleTitle;
+            });
+            expect(title).toBe('Publish release notes');
+        } finally {
+            await screen.unmount();
+        }
+    });
     it('keeps unchanged projection reads at zero during Session streaming and still delivers real invalidation', async () => {
         const session = createSessionFixture({ id: 'projection-stream-session', serverId, owner: 'account-a' });
         storage.setState({ sessions: { [session.id]: session } });
@@ -332,11 +391,16 @@ describe('useDaemonMergedProjectionInputs', () => {
         return serverIdentityId;
     }
 
-    async function answerRowSession(session: ReturnType<typeof createSessionFixture>, options?: Readonly<{ withoutMachines?: boolean }>) {
+    async function answerRowSession(session: ReturnType<typeof createSessionFixture>, options?: Readonly<{
+        withoutMachines?: boolean;
+        answerExtra?: (url: string, init?: RequestInit) => Promise<Response> | null;
+    }>) {
         const { createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const { buildSessionTurnsProjectionV1 } = await import('@happier-dev/protocol/sessions/turns/sessionTurnV1');
-        network.setHttpResponder(async url => {
+        network.setHttpResponder(async (url, init) => {
             const path = new URL(String(url)).pathname;
+            const extra = options?.answerExtra?.(String(url), init);
+            if (extra) return extra;
             if (options?.withoutMachines && path === '/v1/machines') return Response.json([]);
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === `/v2/sessions/${session.id}`) return Response.json(createPlainSessionByIdResponseFixture(session));

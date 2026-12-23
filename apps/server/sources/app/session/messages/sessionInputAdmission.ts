@@ -1,3 +1,4 @@
+import { z } from 'zod/mini';
 import { MachineDeletedSessionLifecycleReasonSchema } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE, type EffectiveSessionAccess } from "@/app/session/access/sessionAccess";
 import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -13,7 +14,7 @@ import { resolveMachineAdmissionInTx, resolveMachineTargetAdmissionsInTx } from 
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
-import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
+import { getResolvedLazyDefinitionValue, lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/db';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 
@@ -82,17 +83,29 @@ type PlacementTuple = Readonly<{ accountId: string; sessionId: string; machineId
 type PlacementResolutionOptions = PlacementOptions | Readonly<{ discloseToSessionOwner: true }>;
 type PlacementResolution = SessionInputMachineTargetV1 | 'access_removed' | undefined;
 type SessionPlacementRow = Readonly<{ id: string; accountId: string; runtimeMachineTarget: unknown }>;
+type UnarchivedSessionPlacementRow = SessionPlacementRow & Readonly<{ archivedAt: Date | null }>;
+
+const StoredHomeSessionRuntimePlacementSchema = createStoredReadSchema(lazyZodSchema(() => z.strictObject({
+    kind: z.literal('home'),
+    homeId: SessionInputMachineTargetV1Schema.shape.homeId,
+    accountId: SessionInputMachineTargetV1Schema.shape.accountId,
+    sessionId: SessionInputMachineTargetV1Schema.shape.sessionId,
+})));
+
+export type HomeSessionRuntimePlacement = z.infer<typeof StoredHomeSessionRuntimePlacementSchema>;
+export type SessionRuntimePlacement = SessionInputMachineTargetV1 | HomeSessionRuntimePlacement;
+
 
 /** Record an admitted placement with the row update that establishes it. */
 export async function writeSessionRuntimeMachineTargetInTx(
     tx: Tx,
     where: Readonly<{ id: string }> & Pick<Prisma.SessionWhereInput, 'lastActiveAt' | 'publisherGeneration'>,
-    target: SessionInputMachineTargetV1 | undefined,
+    target: SessionRuntimePlacement | undefined,
     publisher?: Pick<Prisma.SessionUpdateManyMutationInput,
         'active' | 'lastActiveAt' | 'publisherGeneration' | 'publisherGenerationLastActiveAt'>,
 ): Promise<boolean> {
     const updated = await tx.session.updateMany({
-        where: { ...where, archivedAt: null },
+        where: { ...where, ...(target ? { accountId: target.accountId } : {}), archivedAt: null },
         data: { ...publisher, runtimeMachineTarget: target ?? getActivePrismaRuntime().DbNull },
     });
     return updated.count === 1;
@@ -195,8 +208,8 @@ export async function areCurrentSessionInputMachineTargetsInTx(tx: Tx, targets: 
             ? !machine || machine.replacedByMachineId !== null || machine.installationId !== target.installationId
             : !bindings.has(bindingKey(target)) || admission?.kind !== 'admitted' || admission.installationId !== target.installationId) return false;
         if (session.runtimeMachineTarget == null) return true;
-        const committed = getStoredMachineTargetSchema().safeParse(session.runtimeMachineTarget);
-        return committed.success && sameMachineTarget(committed.data, target);
+        const committed = readRetainedSessionMachineBinding(session);
+        return committed !== undefined && sameMachineTarget(committed, target);
     });
 }
 
@@ -205,29 +218,44 @@ function sameMachineTarget(left: SessionInputMachineTargetV1, right: SessionInpu
         && left.machineId === right.machineId && left.installationId === right.installationId;
 }
 
-/** Parsing committed placement is shared by point reads and publication set reads. */
-export function readRetainedCommittedSessionInputMachineTarget(session: Readonly<{
-    id: string; accountId: string; runtimeMachineTarget: unknown;
-}>): SessionInputMachineTargetV1 | undefined {
-    if (session.runtimeMachineTarget == null) return undefined;
-    const stored = getStoredMachineTargetSchema().safeParse(session.runtimeMachineTarget);
-    return stored.success && stored.data.sessionId === session.id && stored.data.accountId === session.accountId
-        ? stored.data : undefined;
+/** Parsing placement is shared by point reads and publication set reads. */
+export function readRetainedCommittedSessionInputMachineTarget(
+    session: SessionPlacementRow,
+): SessionRuntimePlacement | null | undefined {
+    const raw = session.runtimeMachineTarget;
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    // A discriminator commits this row to hosted placement. An invalid hosted
+    // row returns null so callers cannot fall back to a legacy Machine.
+    const hosted = 'kind' in raw;
+    if (hosted && ('machineId' in raw || 'installationId' in raw)) return null;
+    const parsed = hosted ? StoredHomeSessionRuntimePlacementSchema.safeParse(raw)
+        : getStoredMachineTargetSchema().safeParse(raw);
+    if (parsed.success && parsed.data.sessionId === session.id && parsed.data.accountId === session.accountId) return parsed.data;
+    return hosted ? null : undefined;
 }
 
-export function readSessionPlacementLifecycleReason(session: Readonly<{
-    id: string; accountId: string; runtimeMachineTarget: unknown;
-}>) {
+export function readRetainedSessionMachineBinding(session: SessionPlacementRow): SessionInputMachineTargetV1 | undefined {
+    const target = readRetainedCommittedSessionInputMachineTarget(session);
+    return target && 'machineId' in target ? target : undefined;
+}
+
+export function readSessionPlacementLifecycleReason(session: SessionPlacementRow) {
     const stored = session.runtimeMachineTarget;
     if (!stored || typeof stored !== 'object' || !('lifecycleStateReason' in stored)) return undefined;
     const reason = getLifecycleReasonSchema().safeParse(stored.lifecycleStateReason);
-    return reason.success && readRetainedCommittedSessionInputMachineTarget(session) ? reason.data : undefined;
+    return reason.success && readRetainedSessionMachineBinding(session) ? reason.data : undefined;
 }
 
-export function readStoredCommittedSessionInputMachineTarget(session: Readonly<{
-    id: string; accountId: string; archivedAt: Date | null; runtimeMachineTarget: unknown;
-}>): SessionInputMachineTargetV1 | undefined {
-    return session.archivedAt !== null ? undefined : readRetainedCommittedSessionInputMachineTarget(session);
+export function readStoredCommittedSessionInputMachineTarget(
+    session: UnarchivedSessionPlacementRow,
+): SessionRuntimePlacement | null | undefined {
+    const target = readRetainedCommittedSessionInputMachineTarget(session);
+    if (session.archivedAt === null || !target) return target;
+    return 'kind' in target ? null : undefined;
+}
+
+export function readStoredSessionMachineBinding(session: UnarchivedSessionPlacementRow): SessionInputMachineTargetV1 | undefined {
+    return session.archivedAt !== null ? undefined : readRetainedSessionMachineBinding(session);
 }
 
 /** Read the placement committed by native Restricted birth or publisher registration. Keys alone never select it. */
@@ -250,7 +278,7 @@ export async function readCurrentCommittedSessionInputMachineTargetForSessionInT
 export async function resolveCommittedSessionInputMachineTargetInTx(tx: Tx,
     session: Parameters<typeof readStoredCommittedSessionInputMachineTarget>[0],
     options?: PlacementResolutionOptions): Promise<PlacementResolution> {
-    const stored = readStoredCommittedSessionInputMachineTarget(session);
+    const stored = readStoredSessionMachineBinding(session);
     if (!stored) return undefined;
     const current = options && 'discloseToSessionOwner' in options
         ? await resolveSessionInputMachineTargetInTx(tx, stored, undefined, stored)
@@ -322,12 +350,16 @@ export function readStoredSessionInputAdmissionReceipt(value: unknown): SessionI
 }
 
 /** Provider effects use the receipt's selected tuple, not another usable Session publisher. */
-export async function isSessionInputTargetCurrentForPublisherInTx(tx: Tx, value: unknown, publisher: Readonly<{
-    accountId: string; sessionId: string; machineId: string;
-}>): Promise<boolean> {
+export async function isSessionInputTargetCurrentForPublisherInTx(tx: Tx, value: unknown, publisher:
+    | HomeSessionRuntimePlacement
+    | Readonly<{ accountId: string; sessionId: string; machineId: string }>,
+): Promise<boolean> {
     const receipt = readStoredSessionInputAdmissionReceipt(value);
     if (value != null && !receipt) return false;
     const target = receipt?.admittedTarget;
+    // The effect has already fenced this Session's retained Home placement.
+    // Its ordinary Pending rows must have an authenticated Account admission.
+    if ('kind' in publisher) return receipt?.issuer === 'authenticatedAccount' && !target;
     if (!target) {
         // Released target-less input only predates foreign Machine placement.
         // Never infer a foreign target from another usable AccessKey tuple.

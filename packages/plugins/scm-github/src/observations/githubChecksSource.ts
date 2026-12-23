@@ -7,6 +7,7 @@ import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-
 import type { GithubChecksConditionSnapshotV1 } from '../triage/checksCondition.js';
 import type { GithubChecksSurfaceV1 } from '../triage/checks.js';
 import { readGithubCheckOutcomeV1 } from '../triage/checkOutcome.js';
+import { GITHUB_PLUGIN_ID } from './githubProviderContracts.js';
 
 export type GithubChecksEventObservationV1 = Readonly<{
   eventRef: GithubAutomationEventRefV1;
@@ -73,6 +74,14 @@ export function isGithubChecksEvent(localId: string): boolean {
   return localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksCompleted
     || localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksFailed
     || localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksPassed;
+}
+export function isGithubPullRequestChecksEvent(ref: Readonly<{ pluginId: string; localId: string }>): boolean {
+  return ref.pluginId === GITHUB_PLUGIN_ID && isGithubChecksEvent(ref.localId);
+}
+
+export function readGithubPullRequestChecksHead(localId: string, value: unknown): Pick<GithubChecksConditionSnapshotV1, 'headSha' | 'pullRequestNumber'> | null {
+  const snapshot = readGithubChecksSnapshot(value);
+  return snapshot && githubChecksEventMatches(localId, snapshot) ? snapshot : null;
 }
 export function githubChecksEventMatches(localId: string, snapshot: GithubChecksConditionSnapshotV1): boolean {
   if (snapshot.state === 'superseded' || snapshot.state === 'unknown' || snapshot.state === 'none') return false;

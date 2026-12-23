@@ -17,6 +17,7 @@ import {
     settleSpawnAttemptCustodyFromActionOperation,
 } from '@/sync/domains/session/spawn/spawnAttemptNonceStore';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposes';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -71,6 +72,26 @@ const result: SessionSpawnNewResultV1 = {
 };
 
 beforeEach(() => frontDoorExecute.mockReset());
+
+it('sends the one-start account choice through manual Session custody to the Action', async () => {
+    getPersistenceStorage().clearAll();
+    const scope = { serverId: 'server-1', accountId: 'account-1' };
+    const userAttemptId = 'own-account-launch';
+    const purpose: QualifiedConnectedAccountPurposeV1 = {
+        consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'subscription',
+    };
+    frontDoorExecute.mockResolvedValue({ ok: true, result: projectSessionSpawnNewActionResultV1(result) });
+    try {
+        const opening = executeManualSessionSpawnNewAction({ ...input,
+            creationKey: buildManualSessionCreationKey(userAttemptId), useOwnAccountForPurpose: purpose },
+        { surface: 'ui', actionRequestId: userAttemptId }, { scope, machineHomeDir: '/home/tester', userAttemptId });
+        await expect(opening).resolves.toMatchObject({ status: 'executed', action: { ok: true, result },
+            custody: { createdSessionId: result.sessionId } });
+        expect(frontDoorExecute).toHaveBeenCalledWith('session.spawn_new', expect.objectContaining({
+            useOwnAccountForPurpose: purpose, creationKey: buildManualSessionCreationKey(userAttemptId),
+        }), expect.objectContaining({ actionRequestId: userAttemptId }));
+    } finally { getPersistenceStorage().clearAll(); }
+});
 
 it('starts and presents the committed Session when local recovery writes fail', async () => {
     const backing = await installLegacyNativeMmkvBoundaryForTest();
@@ -276,6 +297,19 @@ describe('executeSessionSpawnNewAction tracking', () => {
             ]);
             expect(spawnRequests).toBe(1);
         } finally { actionOperationStore.reset(); }
+    });
+
+    it.each([
+        { read: 'lost connection', failure: { ok: false as const, errorCode: 'action_failed', error: 'Failed to fetch' } },
+        { read: 'gateway error', failure: { ok: false as const, errorCode: 'project_transport_unavailable', error: 'project_transport_unavailable',
+            failureCause: { phase: 'dispatch.delivery', errorClass: 'HttpStatusError' as const, errorCode: 'project_transport_unavailable', httpStatus: 502 } } },
+    ])('keeps an accepted start pending when its outcome read ends in a $read', async ({ failure }) => {
+        const receipt = { type: 'pending' as const, outcome: 'accepted' as const, retryWithSameCreationKey: true as const,
+            operation: { ...input.executionTarget, operationId: 'unanswered-operation' } };
+        frontDoorExecute.mockResolvedValueOnce({ ok: true, result: receipt }).mockResolvedValueOnce(failure);
+        await expect(executeSessionSpawnNewAction(input, { surface: 'ui', expectedAccountId: 'account-1' }))
+            .resolves.toEqual({ ok: true, result: receipt });
+        expect(frontDoorExecute.mock.calls.map(([actionId]) => actionId)).toEqual(['session.spawn_new', 'action.operations.get']);
     });
 
     it('retains an exact-operation authorization refusal without falling back to Session creation', async () => {

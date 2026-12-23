@@ -192,9 +192,7 @@ export function Link({ title, titleKey, url, disabled, testID }: LinkProps): Rea
       onPress={() => hostApi.openExternalLink(url)}
       theme={usePluginTheme()}
       testID={testID}
-    >
-      {label}
-    </HappierLink>
+    />
   );
 }
 

@@ -10,8 +10,11 @@ import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/featu
 
 import { normalizeBaseUrl, withAbortTimeout } from '../diagnostics/httpClient';
 import { decodeBoundedJsonResponseBody, decodeServerFeaturesResponseBody } from './serverFeaturesParse';
-import { isNativeTlsErrorCode } from '@/api/client/tlsError';
+import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { sessionSignInToken } from '@/api/client/sessionSignInToken';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
+import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
 
 export type CliServerFeaturesSnapshot =
   | Readonly<{
@@ -19,6 +22,8 @@ export type CliServerFeaturesSnapshot =
       features: ServerFeatures;
       /** Whether the descriptor-bearing projection was authenticated or public/advisory. */
       provenance?: 'authenticated' | 'public';
+      /** The exact base URL used by the feature request. */
+      observedServerUrl?: string;
     }>
   | Readonly<{ status: 'unsupported'; reason: 'endpoint_missing' | 'invalid_payload' }>
   | Readonly<{
@@ -30,6 +35,24 @@ export type CliServerFeaturesSnapshot =
       /** When the server said how long it will be unavailable (Retry-After on a non-OK response). */
       retryLater?: RetryLaterHints;
     }>;
+
+/** Why no Home identified itself. Only a Home that answered without its identity is too old. */
+export function readMissingHomeIdentityCause(serverUrl: string, snapshot: CliServerFeaturesSnapshot): 'home_not_selected' | 'home_unreachable' | 'unsupported' {
+  if (!serverUrl) return 'home_not_selected';
+  return snapshot.status === 'error' ? 'home_unreachable' : 'unsupported';
+}
+
+export const OLDER_HOME_CODE = 'home_too_old';
+export const OLDER_HOME_MESSAGE = 'This Home is older than this Happier. Update the Home first, then try again.';
+
+/**
+ * Every Home since 0.3 declares which stored Account content it accepts. One that names itself and declares nothing
+ * is older and unsupported. An unreachable Home, an error or an unreadable answer says nothing about its age.
+ */
+export function isOlderHome(snapshot: CliServerFeaturesSnapshot): boolean {
+  return snapshot.status === 'ready' && Boolean(readServerIdentityIdFromFeaturesSnapshot(snapshot))
+    && snapshot.features.capabilities.accountStoredContentCompatibility === undefined;
+}
 
 /** Portable Home identity from an existing observation of the exact bound origin.
  * Undefined preserves retryable context custody; null is a ready older Home
@@ -59,6 +82,8 @@ export type FetchServerFeaturesSnapshotParams = Readonly<{
   /** Caller wait budget for shared public reads; request deadline for fresh authenticated observations. */
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** Exact endpoint observations, including certificate proof, refuse redirects. */
+  redirect?: 'error';
   /** Injectable system boundary for probes/tests. Custom transports are always observed fresh. */
   fetchImpl?: typeof fetch;
   resolveAuthorizationHeaders?: (request: Readonly<{
@@ -124,7 +149,8 @@ async function requestServerFeaturesSnapshot(
   const projection = params.projection ?? (token ? 'authenticated' : 'public');
   const authenticatedPath = '/v1/features/authenticated';
   const publicPath = '/v1/features';
-  const fetchImpl = params.fetchImpl ?? fetch;
+  const fetchImpl = params.fetchImpl ?? fetchWithConfiguredHomeTransport;
+  const observedServerUrl = normalizeBaseUrl(params.serverUrl);
 
   try {
     return await withAbortTimeout<CliServerFeaturesSnapshot>(params.timeoutMs, async (signal) => {
@@ -137,22 +163,22 @@ async function requestServerFeaturesSnapshot(
       const conditionalEtag = projection === 'public' ? conditionalPublic?.retained?.etag : undefined;
       const baseHeaders: Record<string, string> | undefined = authorizationHeaders
         ? { ...authorizationHeaders }
-        : token ? { Authorization: `Bearer ${await sessionSignInToken(token, () => `${normalizeBaseUrl(params.serverUrl)}${requestPath}`)}` } : undefined;
+        : token ? { Authorization: `Bearer ${await sessionSignInToken(token, () => `${observedServerUrl}${requestPath}`)}` } : undefined;
       const requestHeaders = conditionalEtag
         ? { ...(baseHeaders ?? {}), 'If-None-Match': conditionalEtag }
         : baseHeaders;
-      let response = await fetchWithCredentialRedirectRefusal(`${normalizeBaseUrl(params.serverUrl)}${requestPath}`, {
+      let response = await fetchWithCredentialRedirectRefusal(`${observedServerUrl}${requestPath}`, {
         method: 'GET',
-        redirect: 'manual',
+        redirect: params.redirect ?? 'manual',
         ...(requestHeaders ? { headers: requestHeaders } : {}),
         signal,
       }, fetchImpl);
 
       if (projection === 'authenticated' && token && !params.resolveAuthorizationHeaders && isEndpointMissing(response.status)) {
         provenance = 'public';
-        response = await fetchWithCredentialRedirectRefusal(`${normalizeBaseUrl(params.serverUrl)}${publicPath}`, {
+        response = await fetchWithCredentialRedirectRefusal(`${observedServerUrl}${publicPath}`, {
           method: 'GET',
-          redirect: 'manual',
+          redirect: params.redirect ?? 'manual',
           signal,
         }, fetchImpl);
       }
@@ -191,7 +217,7 @@ async function requestServerFeaturesSnapshot(
       signal.throwIfAborted();
       if (!parsed) return { status: 'unsupported', reason: 'invalid_payload' };
 
-      const ready: Extract<CliServerFeaturesSnapshot, { status: 'ready' }> = { status: 'ready', features: parsed, provenance };
+      const ready: Extract<CliServerFeaturesSnapshot, { status: 'ready' }> = { status: 'ready', features: parsed, provenance, observedServerUrl };
       if (conditionalPublic && projection === 'public') {
         const responseEtag = response.headers.get('etag')?.trim();
         if (responseEtag) publicEtags.set(conditionalPublic.key, { etag: responseEtag, snapshot: ready });
@@ -202,12 +228,13 @@ async function requestServerFeaturesSnapshot(
   } catch (error) {
     if (params.signal?.aborted) params.signal.throwIfAborted();
     if (error instanceof CredentialRequestRedirectError) throw error;
+    if (error instanceof HomeClientCertificateUnavailableError || error instanceof InvalidHomeProxyConfigurationError) throw error;
     const isTimeout = error instanceof Error && error.name === 'AbortError';
     const cause = error instanceof Error ? error.cause : undefined;
     const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code
       : error && typeof error === 'object' && 'code' in error ? error.code : undefined;
     return { status: 'error', reason: isTimeout ? 'timeout' : 'network',
-      ...(typeof code === 'string' && isNativeTlsErrorCode(code, params.serverUrl.startsWith('https:'))
+      ...(typeof code === 'string' && isNativeHomeTlsErrorCode(code, params.serverUrl.startsWith('https:'))
         ? { transportCategory: 'tls_error' as const } : {}) };
   }
 }
@@ -258,6 +285,7 @@ export async function fetchServerFeaturesSnapshot(
     params.token?.trim()
     || params.resolveAuthorizationHeaders
     || params.fetchImpl
+    || params.redirect
     || params.projection === 'authenticated'
   ) {
     return await requestServerFeaturesSnapshot(params);
@@ -280,6 +308,7 @@ export async function refreshServerFeaturesSnapshot(
     params.token?.trim()
     || params.resolveAuthorizationHeaders
     || params.fetchImpl
+    || params.redirect
     || params.projection === 'authenticated'
   ) {
     return await requestServerFeaturesSnapshot(params);

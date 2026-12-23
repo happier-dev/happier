@@ -311,7 +311,7 @@ describe('W21-B Automations & Workflow SQL/TX Collapse + 500 Envelope Fix', () =
         const source = await db.automationRun.create({
             data: {
                 id: runId,
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 originKind: 'direct',
                 causeKind: null,
                 state: 'running',
@@ -403,7 +403,7 @@ describe('W21-B Automations & Workflow SQL/TX Collapse + 500 Envelope Fix', () =
         const now = new Date();
         const run = await db.automationRun.create({
             data: {
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 automationId: auto.id,
                 originKind: 'automation',
                 causeKind: 'manual',

@@ -1,8 +1,28 @@
 import * as React from 'react';
+import { createHash } from 'node:crypto';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { WidgetFrameBodyRowsContext } from '@/components/widgets/frame/widgetFrameBody';
+import { getStorage } from '@/sync/domains/state/storage';
+import { MachineServicesListResultV1Schema } from '@happier-dev/protocol';
+import { AutomationDefinitionDetailsResponseSchema, AutomationDefinitionDetailsRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { PluginAccountStorageReadResponseV1Schema } from '@happier-dev/protocol/plugins/data/accountKvV1';
+import { healthResultCheckpointKey, retainHealthResult } from '@happier-dev/plugins-machine-services/health-results';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { installHostResourceWatchSocket } from './resourceWatchSocket.testFixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { act, renderScreen as renderScreenWithoutAuth, standardCleanup, waitForTestEvent } from '@/dev/testkit';
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import {
   buildDeploymentAccountChangeV1,
@@ -327,4 +347,235 @@ describe('deleted Environment tombstone exclusion', () => {
       account.dispose();
     }
   });
+});
+
+it('shares one Machine watch across fitted Status Environments and releases it on hide and Account retirement', async () => {
+  await homes.reset();
+  const serverIdentityId = 'srv_status_home';
+  const accountId = 'status-owner';
+  const serverUrl = 'https://status-home.test';
+  const serverId = await homes.addHome({ name: 'Status Home', serverUrl, serverIdentityId, accountId, currentAccount: true });
+  const features = createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true } },
+    capabilities: { serverIdentity: { serverIdentityId } } });
+  homes.answer(serverId, '/v1/features', { body: features });
+  homes.answer(serverId, '/v1/features/authenticated', { body: features });
+  const paths = PluginAvailabilityActionHttpPathsV1;
+  const pluginId = HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1;
+  const response = {
+    availabilityCursor: 1, hostingCapability: { enabled: false }, release: null, packageAssets: [], uiArtifacts: [],
+    intent: { pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled', writableCollections: [], revision: 'status-home' },
+  };
+  homes.answer(serverId, `POST ${paths['account.plugins.availability.intent.read']}`, { body: response });
+  homes.answer(serverId, `POST ${paths['account.plugins.availability.intents.list']}`, {
+    body: { availabilityCursor: 1, pluginIds: [pluginId], failedPluginIds: [], intentReads: [{ pluginId, response }] },
+  });
+  homes.answer(serverId, `POST ${paths['account.plugins.availability.materializations.read']}`, {
+    body: { availabilityCursor: 1, snapshots: [], inventoryComplete: true, releases: [] },
+  });
+  const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+  const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+  const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
+  if (!credentials) throw new Error('Expected credentials for the Status Account');
+  const connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials, request: homes.request });
+  const lifetime = captureActiveServerAccountScopeLifetime();
+  try {
+    expect(lifetime?.scope).toEqual({ serverId: serverIdentityId, accountId });
+    if (!lifetime) throw new Error('Expected the restored Status Account');
+    const { readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
+    const availability = readPluginAccountAvailability(lifetime.scope);
+    await availability.ensureCurrentAccountExecution(pluginId);
+    expect(availability.readCurrentAccountKvCapability({ pluginId }).kind).toBe('available');
+    const installationId = 'status-installation';
+    const machineId = 'status-serving-machine';
+    const outsideMachineId = 'status-outside-machine';
+    const machines = [machineId, outsideMachineId].map(id => createHydratedPlainMachineFixture({
+      id, accountId, machine: { installationId, active: true, activeAt: Date.now(), presenceProtocolVersion: 1 },
+    }));
+    getStorage().getState().applyMachines(machines, false, { sourceServerId: lifetime.scope.serverId, sourceAccountId: accountId,
+      activityUpdates: machines.map(({ id, active, activeAt }) => ({ id, active, activeAt })) });
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async input => ({
+      body: await createMachineReadBatchResponseFixture(input, id => ({
+        ...createPlainMachineRowFixture({ id, accountId }), installationId,
+      })).json(),
+    }) });
+
+    const links = [machineId, machineId, outsideMachineId].map((id, index) => createDeploymentTargetLinkHeaderV1({
+      id: `status-link-${index}`, environmentId: `status-app-${index}`, machines: [id], activeDeploymentId: `serving-${index}`,
+      members: [{ machineId: id, installationId, state: 'active' }],
+    }));
+    const items = links.map(link => createDeploymentEnvironmentHeaderV1({
+      id: link.environmentId, serverId: lifetime.scope.serverId, runtimeTargetLinkId: link.id, contentRedacted: true,
+      owner: { kind: 'account', accountId },
+    }));
+    homes.answer(serverId, 'GET /v1/deployments/environments', {
+      body: { ok: true, items, runtimeTargetLinks: links, nextCursor: null },
+    });
+
+    const environmentId = items[0]!.id;
+    const subject = { kind: 'environment', environmentId } as const;
+    const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
+    const automationId = '33333333-3333-4333-8333-333333333301';
+    const triggerId = AutomationTriggerIdSchema.parse('33333333-3333-4333-8333-333333333302');
+    const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('33333333-3333-4333-8333-333333333303');
+    const triggerRevision = 1;
+    const eventRef = HEALTH_CHECK_EVENT_REFS_V1.failed;
+    const now = Date.now();
+    const dayMs = 86_400_000;
+    const names = ['Public endpoint', 'Internal endpoint'];
+    const checks = names.map((name, index) => ({
+      checkId: `endpoint-${index}`, name, kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
+      binding: { kind: 'healthCheck' }, config: { endpoint: `https://endpoint-${index}.test`, expectStatus: 200 },
+      periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1,
+    }));
+    const triggerDefinitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+      mode: 'plain',
+      binding: { v: 1, automationId, triggerId, triggerRevision, triggerKind: 'pluginEvent', eventRef, sourceSelectorId },
+      definition: { v: 1, sourceInstanceId, sourceConfig: { v: 1, subject, checks },
+        displayLabel: 'Deployment Checks', filter: null, maximumObservationAgeMs: null },
+    });
+    const automationPage = AutomationDefinitionDetailsResponseSchema.parse({
+      automations: [{ id: automationId, name: 'Deployment Checks', description: null, enabled: true,
+        workflowDefinitionId: null, scopeSessionId: null, targetType: null, existingSessionId: null, templateVersion: 1,
+        observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+        lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
+        triggers: [{ kind: 'pluginEvent', id: triggerId, revision: triggerRevision, enabled: true, createdAt: 1, updatedAt: 1,
+          eventRef, sourceSelectorId, sourceContractVersion: 1,
+          observation: { kind: 'checkpointedPull', watcher: { machineId, machineInstallationId: installationId,
+            pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, materializationId: 'services' } },
+          sourceStatus: null, sourceCatalogStatus: null, triggerDefinitionEnvelope: JSON.stringify(triggerDefinitionEnvelope) }],
+      }],
+      nextCursor: null,
+    });
+    homes.answer(serverId, 'POST /v3/automations/query', { select: input => {
+      const selection = AutomationDefinitionDetailsRequestSchema.safeParse(input);
+      const healthSelection = selection.success ? selection.data.healthCheckSources : undefined;
+      const requested = healthSelection && 'environmentId' in healthSelection ? healthSelection.environmentId : undefined;
+      return { body: selection.success && (requested === undefined || requested === environmentId)
+        ? automationPage : { automations: [], nextCursor: null } };
+    } });
+    const [publicCheck, internalCheck] = checks;
+    if (!publicCheck || !internalCheck) throw new Error('Expected two saved Checks');
+    const evidence = { v: 1 as const, items: [{ source: { kind: 'alert' as const, label: 'HTTP' },
+      author: { kind: 'process' as const }, text: 'Retained HTTP observation' }] };
+    const firstObservation = retainHealthResult(undefined, publicCheck.checkId, { observedAt: now - 2 * dayMs, status: 'up', evidence });
+    const retained = {
+      v: 1,
+      members: [{ automationId, triggerId, triggerRevision, sourceSelectorId }],
+      checks: [
+        retainHealthResult(firstObservation, publicCheck.checkId, { observedAt: now, status: 'down', evidence }),
+        retainHealthResult(undefined, internalCheck.checkId, { observedAt: now, status: 'up', evidence }),
+      ],
+    };
+    homes.answer(serverId, `GET /v1/account/plugin-storage/${HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1}`, {
+      body: PluginAccountStorageReadResponseV1Schema.parse({
+        status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: {
+          [healthResultCheckpointKey(sourceInstanceId)]: { version: 0, value: {
+            source: { sourceInstanceId, subject }, current: retained,
+          } },
+        } } },
+      }),
+    });
+    const actionId = 'machines.services.list';
+    const actionPath = `/v1/actions/${actionId}`;
+    homes.answer(serverId, `${actionPath}/execution-authorization`, { select: input => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse((input as { envelope: unknown }).envelope);
+      if (envelope.target?.kind !== 'machine') throw new Error('Expected Machine Services admission');
+      return { body: { v: 1, token: 'status-service-proof', binding: {
+        serverIdentityId, accountId, authentication: { kind: 'account', tokenEpoch: 0 }, actionId,
+        requestId: envelope.requestId, target: envelope.target, machineId: envelope.target.machineId,
+        installationId, custodianAccountId: accountId, accountEncryptionMode: 'plain',
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      } } };
+    } });
+    const snapshot = MachineServicesListResultV1Schema.parse({
+      kind: 'snapshot',
+      services: links.slice(0, 2).map((link, index) => ({
+        serviceId: `instance-${index}/web`, name: 'Web', authority: 'project', lifecyclePurpose: 'deployment',
+        generation: 'generation-1', state: index === 0 ? 'healthy' : 'stopped', environmentId: link.environmentId,
+        health: index === 0
+          ? { status: 'up', observedAtMs: now, freshness: 'current' }
+          : { status: 'down', observedAtMs: now, freshness: 'current', expectedDown: 'stop' },
+        deployment: { deploymentId: link.activeDeploymentId, installationId, service: { kind: 'deployment', machineId,
+          environmentId: link.environmentId, environmentInstanceId: `instance-${index}`, composeService: 'web',
+          serviceId: `instance-${index}/web` } },
+        capabilities: { start: true, stop: true, restart: true, logs: true, accounting: false },
+      })),
+    });
+    const bytes = Buffer.from(JSON.stringify(snapshot));
+    const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+    const reads: string[] = [];
+    homes.answer(serverId, actionPath, { select: input => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse((input as { envelope: unknown }).envelope);
+      const continuation = envelope.resourceContinuation;
+      if (envelope.target?.kind !== 'machine' || continuation?.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) {
+        throw new Error('Expected Machine Services resource read');
+      }
+      reads.push(envelope.target.machineId);
+      return { body: { v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result: {
+        ok: true, resource: continuation.params.resource, contentType: 'application/json',
+        bytesBase64: bytes.toString('base64'), digest,
+      } } } };
+    } });
+    const opens: string[] = [];
+    let live = 0;
+    const socket = installHostResourceWatchSocket(reference => {
+      if (reference.hostRead !== actionId || !('machineId' in reference.input)) throw new Error('Expected a Machine scope');
+      const target = reference.input.machineId;
+      return { actionId, digest: () => digest, onOpen() { opens.push(target); live++; }, onDisconnect() { live--; } };
+    });
+    const { DeploymentStatusWidget } = await import('./DeploymentStatusWidget');
+    const render = (active: boolean) => <InjectedAuthProvider credentials={credentials}>
+      <PluginSurfaceFocusEligibilityProvider active={active}>
+        <WidgetFrameBodyRowsContext.Provider value={4}>
+          <DeploymentStatusWidget serverId={lifetime.scope.serverId} testID="home-status" />
+        </WidgetFrameBodyRowsContext.Provider>
+      </PluginSurfaceFocusEligibilityProvider>
+    </InjectedAuthProvider>;
+    try {
+      const screen = await renderScreenWithoutAuth(render(true));
+      const { measureMountedCollections } = await import('@/dev/testkit/render/renderInCollectionLayout');
+      await measureMountedCollections(screen, { width: 720 });
+      await vi.waitFor(() => {
+        expect(screen.findByTestId(`home-status.environment.${items[0]!.id}`)).not.toBeNull();
+        expect(screen.findByTestId(`home-status.environment.${items[1]!.id}`)).not.toBeNull();
+        expect(live).toBe(1);
+        expect(screen.getTextContent()).toContain('Public endpoint');
+        expect(screen.getTextContent()).toContain('50%');
+        expect(screen.getTextContent()).toContain('Stopped');
+      });
+      expect(screen.getTextContent()).not.toContain('Internal endpoint');
+      const primaryStrip = screen.root.findAll(node => node.props.size === 'inline'
+        && typeof node.props.label === 'string' && node.props.label.startsWith('Public endpoint')
+        && Array.isArray(node.props.cells) && 'tone' in (node.props.cells[0] ?? {}))[0];
+      const today = Math.floor(now / dayMs) * dayMs;
+      expect(primaryStrip?.props.cells).toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: String(today - 2 * dayMs), tone: 'up', valueLabel: '100%' }),
+        expect.objectContaining({ key: String(today - dayMs), tone: 'unobserved' }),
+        expect.objectContaining({ key: String(today), tone: 'down', valueLabel: '0%' }),
+      ]));
+      expect(screen.findByTestId(`home-status.environment.${items[2]!.id}`)).toBeNull();
+      expect(opens).toEqual([machineId]);
+      expect(reads).toEqual([machineId]);
+      await screen.update(render(false));
+      await vi.waitFor(() => expect(live).toBe(0));
+      expect(opens).toEqual([machineId]);
+      await screen.update(render(true));
+      await vi.waitFor(() => expect(live).toBe(1));
+      expect(opens).toEqual([machineId, machineId]);
+      await act(() => connection.dispose());
+      expect(lifetime?.isCurrent()).toBe(false);
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('home-status.unavailable')).not.toBeNull();
+        expect(live).toBe(0);
+      });
+    } finally {
+      standardCleanup();
+      socket.mockRestore();
+    }
+  } finally {
+    await connection.dispose();
+    await homes.reset();
+  }
 });

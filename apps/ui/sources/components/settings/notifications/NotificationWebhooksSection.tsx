@@ -6,6 +6,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Switch } from '@/components/ui/forms/Switch';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
@@ -38,6 +39,9 @@ type NotificationWebhooksSectionProps = Readonly<{
     executeMutation: ExecuteNotificationConfigurationMutation;
     executeTest: ExecuteWebhookTest;
     canMutate: boolean;
+    /** Whether the Account's webhooks have been read; only a complete read can say there are none. */
+    readState: 'loading' | 'ready' | 'unavailable';
+    retryRead: () => void;
 }>;
 
 export function NotificationWebhooksSection(props: NotificationWebhooksSectionProps): React.ReactElement {
@@ -51,6 +55,8 @@ function AccountNotificationWebhooksSection({
     executeMutation,
     executeTest,
     canMutate,
+    readState,
+    retryRead,
 }: NotificationWebhooksSectionProps): React.ReactElement {
     const { theme } = useUnistyles();
     const navigation = useNavigation();
@@ -162,7 +168,13 @@ function AccountNotificationWebhooksSection({
                     onCancel={() => { setAddingWebhook(false); setNewUrlDirty(false); }}
                 />
             ) : null}
-            {webhookChannels.length === 0 && !addingWebhook ? (
+            {webhookChannels.length === 0 && readState === 'loading' ? (
+                <SurfaceStateCard testID="settings-notifications-webhooks-loading" size="line" kind="loading"
+                    title={t('common.loading')} />
+            ) : webhookChannels.length === 0 && readState === 'unavailable' ? (
+                <SurfaceStateCard testID="settings-notifications-webhooks-unavailable" size="line" kind="unavailable"
+                    title={t('common.unavailable')} action={{ label: t('common.retry'), onPress: retryRead }} />
+            ) : webhookChannels.length === 0 && !addingWebhook ? (
                 <EmptyState
                     testID="settings-notifications-webhooks-empty"
                     layout="line"

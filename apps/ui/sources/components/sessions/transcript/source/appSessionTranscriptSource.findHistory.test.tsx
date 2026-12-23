@@ -1,12 +1,16 @@
 import * as React from 'react';
+import { withSessionInputAuthorityV1, readSessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 import { renderHook, standardCleanup } from '@/dev/testkit';
-import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 import { Encryption } from '@/sync/encryption/encryption';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { encodeBase64 } from '@/encryption/base64';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -129,6 +133,213 @@ describe('source-owned initial Session input', () => {
                 storage.getState().markSessionMessagesHistoryStartLoaded(id);
             });
             expect(hook.getCurrent()).toMatchObject({ kind: 'user-text', seq: 2, text: 'Initial question' });
+        } finally {
+            await hook.unmount();
+            storage.setState(previous);
+        }
+    });
+});
+
+
+describe('source-owned admitted Turn input', () => {
+    it('retains the newer authority input when an older same-turn read finishes later', () => {
+        const previous = storage.getState();
+        const id = 'authority-input-order';
+        const session = { ...createSessionFixture({ id, encryptionMode: 'plain', latestTurnId: 'one-turn',
+            latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: 100 }),
+            latestTurnAuthorityInput: { turnId: 'one-turn', localId: 'newer', observedAt: 300 } };
+        try {
+            storage.getState().applySessions([session], 'projection');
+            storage.getState().applySessions([{ ...session,
+                latestTurnAuthorityInput: { turnId: 'one-turn', localId: 'older', observedAt: 200 },
+            }], 'full');
+            expect(storage.getState().sessions[id].latestTurnAuthorityInput).toMatchObject({
+                localId: 'newer', observedAt: 300,
+            });
+            storage.getState().applySessions([{ ...session,
+                latestTurnAuthorityInput: { turnId: 'one-turn', localId: 'newest', observedAt: 400 },
+            }], 'projection');
+            expect(storage.getState().sessions[id].latestTurnAuthorityInput).toMatchObject({
+                localId: 'newest', observedAt: 400,
+            });
+        } finally { storage.setState(previous); }
+    });
+    it('recovers the exact current authority input beyond the loaded page and after reopening', async () => {
+        const id = 'mid-turn-second-device';
+        const previous = storage.getState();
+        const requests: string[] = [];
+        const activeTurn = { latestTurnId: 'long-turn', latestTurnStatus: 'in_progress' as const,
+            latestTurnStatusObservedAt: 100 };
+        const sessionRecord = SessionCurrentProjectionRecordV1Schema.parse({
+            ...createPlainSessionCurrentProjectionRecordFixture({ id, seq: 350 }), ...activeTurn,
+        });
+        const firstInput = { turnId: activeTurn.latestTurnId, localId: 'first-authority', observedAt: 100 };
+        let latestTurnAuthorityInput = firstInput;
+        const { SESSION_MESSAGES_PAGE_SIZE, SessionMessagesPageV1Schema, SessionMessageV1Schema } =
+            await import('@happier-dev/protocol/sessions/messages/sessionMessagesPageV1');
+        const tailPage = SessionMessagesPageV1Schema.parse({
+            messages: Array.from({ length: SESSION_MESSAGES_PAGE_SIZE }, (_, offset) => {
+                const seq = sessionRecord.seq - offset;
+                return {
+                    id: `tail-${seq}`, seq, localId: null, messageRole: 'user', createdAt: seq,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Later conversation' } } },
+                };
+            }),
+            hasMore: true, nextBeforeSeq: sessionRecord.seq - SESSION_MESSAGES_PAGE_SIZE + 1,
+        });
+        const row = (localId: string) => SessionMessageV1Schema.parse({
+            id: `row-${localId}`, localId, seq: localId === 'first-authority' ? 1 : 175,
+            messageRole: 'user', createdAt: 1, updatedAt: 1,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId },
+                meta: withSessionInputAuthorityV1({}, {
+                    v: 1, producer: 'pluginSession',
+                    caller: { kind: 'plugin', pluginId: 'happier.channels', contributionLocalId: 'inbound' },
+                    sourceAuthority: { mediatorPluginId: 'happier.channels', sourceRef: 'binding',
+                        sourceRevisionOrEpoch: '1', remoteApprovalMaxScope: 'off',
+                        approvalProfileId: localId === 'first-authority' ? 'profile:original' : 'profile:steered' },
+                    permission: { admittedPermissionCeiling: 'default' },
+                }),
+            } },
+        });
+        const rows = new Map(['first-authority', 'steered-authority'].map(id => [id, row(id)]));
+        home = await serveSessionActionHome({
+            homes: [{ key: 'owner', serverUrl: 'https://current-authority.test', accountId: 'account-a',
+                accountMode: 'plain', currentAccount: true }],
+            route: ({ path, url, method, headers }) => {
+                if (path === '/v2/cursor' || path === '/v2/changes')
+                    return createEmptyAccountBootstrapHttpResponse(path, { method, headers }) ?? undefined;
+                if (path === `/v1/sessions/${id}/turns`) return Response.json(SessionTurnsProjectionV1Schema.parse({
+                    v: 1, sessionId: id, latestTurnId: activeTurn.latestTurnId, updatedAt: latestTurnAuthorityInput.observedAt,
+                    turns: [{ turnId: activeTurn.latestTurnId, status: 'in_progress', startedAt: 100, updatedAt: 100 }],
+                    latestTurnAuthorityInput,
+                }));
+                if (path === `/v1/sessions/${id}/messages`) {
+                    if (url.searchParams.has('afterSeq')) {
+                        const afterSeq = Number(url.searchParams.get('afterSeq'));
+                        const messages = tailPage.messages.filter(message => message.seq > afterSeq);
+                        return Response.json({ messages, hasMore: false, nextAfterSeq: messages[0]?.seq ?? null });
+                    }
+                    return Response.json(tailPage);
+                }
+                if (path.startsWith(`/v2/sessions/${id}/messages/by-local-id/`)) {
+                    const localId = decodeURIComponent(path.split('/').at(-1)!);
+                    requests.push(localId);
+                    const message = rows.get(localId);
+                    return message ? Response.json({ message }) : new Response(null, { status: 404 });
+                }
+                if (path === `/v2/sessions/${id}`) return Response.json({ session: sessionRecord });
+                if (path === '/v2/sessions' || path === '/v2/sessions/active')
+                    return Response.json({ sessions: [sessionRecord], nextCursor: null, hasNext: false });
+                return undefined;
+            },
+        });
+        const servedHome = home;
+        const { sync } = await import('@/sync/syncEngine');
+        const serverId = servedHome.serverId;
+        let progress: unknown = 'Home Session and Turn hydration';
+        onTestFailed(() => console.info('[authority input journey]', {
+            progress, requests, sessionPaths: servedHome.httpRequests
+                .filter(request => request.path.includes(id)).map(request => request.path),
+        }));
+        const observe = (stage: string) => {
+            const state = storage.getState();
+            const session = state.sessions[id];
+            const transcript = state.sessionMessages[id];
+            progress = { stage, turn: session?.latestTurnId, authority: session?.latestTurnAuthorityInput,
+                isLoaded: transcript?.isLoaded, loadedRows: transcript?.messageIdsOldestFirst.length };
+        };
+        expect(await sync.ensureSessionVisibleForMessageRoute(id, {
+            serverId, hydrateMessages: false, includeTurnsProjection: true,
+        })).toMatchObject({ kind: 'available' });
+        const session = storage.getState().sessions[id];
+        expect(session).toMatchObject({ ...activeTurn, latestTurnAuthorityInput: firstInput });
+        const mount = () => renderHook(() => useSessionTranscriptSource().useCurrentTurnUserMessage?.(true) ?? null,
+            { wrapper: ({ children }) => <AppSessionTranscriptSourceProvider sessionId={id} serverId={serverId}>{children}</AppSessionTranscriptSourceProvider> });
+        observe('mount');
+        let hook = await mount();
+        const currentProfile = () => resolveSessionApprovalProfileReferenceV1({},
+            readSessionInputCausalPermissionAuthorityV1(hook.getCurrent()?.meta, 'stored'));
+        try {
+            expect(requests).toEqual([]);
+            // Open through the real Home transcript reader. The tail contains neither admitted input.
+            observe('load the Home transcript tail');
+            await act(async () => {
+                expect(await sync.ensureSessionVisibleForMessageRoute(id, {
+                    serverId, forceRefresh: true, includeTurnsProjection: true, awaitMessageHydration: true,
+                })).toMatchObject({ kind: 'available' });
+            });
+            observe('Home transcript tail settled');
+            const transcript = storage.getState().sessionMessages[id];
+            expect(transcript?.isLoaded).toBe(true);
+            expect(Object.values(transcript?.messagesById ?? {})).toContainEqual(
+                expect.objectContaining({ kind: 'user-text', seq: sessionRecord.seq, text: 'Later conversation' }),
+            );
+            await vi.waitFor(() => {
+                observe('first input published');
+                expect(requests).toEqual(['first-authority']);
+                expect(hook.getCurrent()).toMatchObject({ localId: 'first-authority', text: 'first-authority' });
+            });
+            expect(currentProfile()).toBe('profile:original');
+            observe('steered Turn read');
+            latestTurnAuthorityInput = { turnId: 'long-turn', localId: 'steered-authority', observedAt: 200 };
+            await act(async () => {
+                expect(await sync.ensureSessionVisibleForMessageRoute(id, {
+                    serverId, forceRefresh: true, hydrateMessages: false, includeTurnsProjection: true,
+                })).toMatchObject({ kind: 'available' });
+            });
+            await vi.waitFor(() => {
+                observe('steered input published');
+                expect(hook.getCurrent()).toMatchObject({ localId: 'steered-authority', text: 'steered-authority' });
+            });
+            expect(currentProfile()).toBe('profile:steered');
+            expect(requests).toEqual(['first-authority', 'steered-authority']);
+            observe('reopen transcript');
+            await hook.unmount();
+            hook = await mount();
+            expect(hook.getCurrent()).toMatchObject({ localId: 'steered-authority' });
+            expect(currentProfile()).toBe('profile:steered');
+            await act(async () => storage.getState().applySessions([{ ...session,
+                latestTurnId: 'continued-turn', latestTurnStatusObservedAt: 300,
+                latestTurnAuthorityInput: { turnId: 'continued-turn', localId: 'first-authority', observedAt: 300 },
+            }], 'projection'));
+            expect(currentProfile()).toBe('profile:original');
+            expect(requests).toEqual(['first-authority', 'steered-authority']);
+            await act(async () => storage.getState().applySessions([{ ...session,
+                latestTurnStatus: 'completed', latestTurnStatusObservedAt: 400,
+            }], 'projection'));
+            expect(hook.getCurrent()).toBeNull();
+        } finally {
+            await hook.unmount();
+            storage.setState(previous);
+        }
+    });
+    it('uses the exact committed local id and clears it when the Turn stops or changes', async () => {
+        const id = 'active-input-projection';
+        const previous = storage.getState();
+        const input = { turnId: 'external-turn', localId: 'accepted-input', observedAt: 100 };
+        const session = {
+            ...createSessionFixture({ id, latestTurnId: input.turnId, latestTurnStatus: 'in_progress' }),
+            latestTurnAuthorityInput: input,
+        };
+        const hook = await renderHook(() => {
+            const source = useSessionTranscriptSource();
+            return source.useCurrentTurnUserMessage?.(true) ?? null;
+        }, { wrapper: ({ children }) => <AppSessionTranscriptSourceProvider sessionId={id}>{children}</AppSessionTranscriptSourceProvider> });
+        try {
+            await act(async () => {
+                storage.getState().applySessions([session]);
+                storage.getState().applyMessages(id, [
+                    { id: 'm1', seq: 1, localId: input.localId, createdAt: 1, role: 'user', isSidechain: false,
+                        content: { type: 'text', text: 'Admitted request' } },
+                    { id: 'm2', seq: 2, localId: 'later-input', createdAt: 2, role: 'user', isSidechain: false,
+                        content: { type: 'text', text: 'Unrelated request' } },
+                ]);
+            });
+            expect(hook.getCurrent()).toMatchObject({ kind: 'user-text', localId: input.localId, text: 'Admitted request' });
+            await act(async () => storage.getState().applySessions([{ ...session, latestTurnStatus: 'completed', latestTurnStatusObservedAt: 4 }], 'projection'));
+            expect(hook.getCurrent()).toBeNull();
+            await act(async () => storage.getState().applySessions([{ ...session, latestTurnId: 'ordinary-turn', latestTurnStatusObservedAt: 6 }], 'projection'));
+            expect(hook.getCurrent()).toBeNull();
         } finally {
             await hook.unmount();
             storage.setState(previous);

@@ -72,6 +72,17 @@ describe('AgentInput (chip ordering)', () => {
         expect(permissionIndex).toBeLessThan(modeIndex);
     }, 90_000);
 
+    it('uses the Code glyph when Start as has no selected-item glyph', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const { Icon } = await import('@/components/ui/icons/Icon');
+        const screen = await renderScreen(<AgentInput value="" placeholder="Message"
+            onChangeText={() => {}} onSend={() => {}} autocompleteKinds={[]}
+            autocompleteSuggestions={async () => []}
+            profileSelectionLabel="Code" onProfileClick={() => {}} />);
+        const chip = screen.findByTestId('agent-input-profile-chip');
+        expect(chip?.findByType(Icon).props.name).toBe('code');
+    }, 90_000);
+
     it('keeps machine on the secondary wrap row before path/resume, with the trailing cluster read last', async () => {
         const { AgentInput } = await import('./AgentInput');
 

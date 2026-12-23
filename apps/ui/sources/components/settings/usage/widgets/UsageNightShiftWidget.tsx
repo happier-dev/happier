@@ -110,8 +110,7 @@ export function UsageNightShiftWidget(props: UsageBodyProps) {
             accentColor: accent,
             emptyColor: theme.colors.surface.inset,
             weekdayLabel,
-            eventsLabel: (count) =>
-              `${formatHappierDataValue(count)} ${t('usage.events')}`,
+            eventsLabel: (count) => t('usage.eventsCount', { count, shown: formatHappierDataValue(count) }),
           })
         : null,
     [night, buckets, accent, theme.colors.surface.inset],

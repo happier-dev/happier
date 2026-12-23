@@ -3,6 +3,8 @@ import axios from '@/api/client/credentialAxios';
 import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema,
   type SessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyReadResultV1Schema,
+  SessionMessageReplyWaitResultV1Schema, SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, isSessionMessageReplyReadSettledV1,
+  type SessionMessageReplyWaitResultV1,
   SessionMessageReplyMutationResultV1Schema, SessionMessageReplyCapabilityV1Schema,
   SessionMessageReplyMachinePendingPageV1Schema,
   classifySessionMessageReplyPublicationFailureV1,
@@ -112,6 +114,20 @@ export async function readSessionMessageReply(input: ReplyAddress) {
   const response = await axios.get(`${resolveServerHttpBaseUrl()}${path}`, requestOptions(input, { method: 'GET', path }));
   if (response.status !== 200) throw new Error('Session reply custody unavailable');
   return SessionMessageReplyReadResultV1Schema.parse(response.data);
+}
+
+/**
+ * Home's held `?wait=settled` read of original-input custody. A Home without the held wait
+ * answers with its immediate read; an unsettled immediate read is `unsupported`, never a poll.
+ */
+export async function waitForSessionMessageReplySettled(input: ReplyAddress): Promise<SessionMessageReplyWaitResultV1 | 'unsupported'> {
+  const path = `${replyPath(input)}?wait=${SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1}`;
+  const response = await axios.get(`${resolveServerHttpBaseUrl()}${path}`, requestOptions(input, { method: 'GET', path }));
+  if (response.status !== 200) throw new Error('Session reply custody unavailable');
+  const held = SessionMessageReplyWaitResultV1Schema.safeParse(response.data);
+  if (held.success) return held.data;
+  const reply = SessionMessageReplyReadResultV1Schema.parse(response.data);
+  return isSessionMessageReplyReadSettledV1(reply) ? { v: 1, settled: 'reply', reply } : 'unsupported';
 }
 
 /** One exact-result projection shared by recovery and the authenticated return publisher. */

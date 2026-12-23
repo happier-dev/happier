@@ -69,14 +69,15 @@ const account = createProviderSettingsAccountHarness();
 const CODEX_SERVICE = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
 const DEVIN_SERVICE = { pluginId: 'happier.agent.devin', localId: 'devin-account' };
 /** The Account profile's connected accounts and pools, as the profile reader stores them. */
-async function seedConnectedAccounts(services: readonly (typeof CODEX_SERVICE)[], groupIds: readonly string[] = []) {
+async function seedConnectedAccounts(services: readonly (typeof CODEX_SERVICE)[], groupIds: readonly string[] = [], reauthService?: typeof CODEX_SERVICE) {
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
     // The profile belongs to the active Account, as the profile owner hydrates it; account choosers read it only then.
     storage.setState(state => ({ profile: AccountProfileSchema.parse({ ...state.profile,
         ...(state.profileScope?.accountId ? { id: state.profileScope.accountId } : {}),
         connectedAccountsV4: services.map((service, index) => ({ ref: { service, accountId: `35f1d8ec-633c-4bda-9e0d-7055ac95b8a${index}` },
-            status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+            status: service === reauthService ? 'needs_reauth' : 'connected',
+            authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             configurationReady: true, configurationRevision: null, displayName: `Account ${index}`, scopes: [] })),
         connectedAccountGroupsV4: groupIds.map(groupId => ({ v: 1, ref: { service: services[0]!, groupId }, incarnation: `${groupId}:1`,
             displayName: null, policy: {}, activeConnectedAccountId: '35f1d8ec-633c-4bda-9e0d-7055ac95b8a0', generation: 0,
@@ -336,8 +337,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
         account.home.answer(account.serverId, '/v1/account/saved-secrets/resources/materials', { body: { resources: [] } });
         providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async (request) => {
             const payload = request.payload as { authoringPreview?: unknown };
-            if (payload.authoringPreview) return await describeProviderConnections(payload);
-            return createProviderConnectionsDescribeFixture({
+            const description = createProviderConnectionsDescribeFixture({
                 connections: [],
                 available: [{
                     contributionKey: state.contributionKey,
@@ -350,6 +350,10 @@ describe('ProviderConnectionAuthoringScreen', () => {
                     ...(state.websiteUrl ? { websiteUrl: state.websiteUrl } : {}),
                 }],
             });
+            if (!payload.authoringPreview) return description;
+            const review = await describeProviderConnections(payload);
+            return review.status === 'success' && !review.available?.length
+                ? { ...review, available: description.available } : review;
         });
         providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_PROBE, async (request) => (
             await probeProviderDraft(request.payload)
@@ -376,6 +380,20 @@ describe('ProviderConnectionAuthoringScreen', () => {
             titles: screen.findAllByType(Item).map(item => item.props.title),
             requests: providerHarness.state.requests,
         }).toMatchObject({ title: expect.stringContaining('Boundary provider') }));
+    });
+
+    it('uses one Machine describe to open a ready native Provider draft', async () => {
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen contributionKey={state.contributionKey} />);
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('settings-provider-authoring-connect')?.props.disabled).toBe(false);
+            expect(findComposite(screen, 'settings-provider-authoring-header', 'title')?.props.title).toContain(state.providerName);
+        });
+        await React.act(async () => { await flushHookEffects(); });
+        const describes = providerHarness.state.requests.filter(request =>
+            request.machineId === machine.id && request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE);
+        expect(describes).toMatchObject([{ payload: { authoringPreview: { contributionKey: state.contributionKey } } }]);
+        expect(run).not.toHaveBeenCalled();
     });
 
     it('edits a built-in connection name without re-describing its named preview and writes it only on Connect', async () => {
@@ -609,7 +627,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
     // Shorter than the case budget, so a choice that never comes fails on its assertion, not on the case's timeout.
     const GATEWAY_WAIT = { timeout: 10_000 };
     const CODEX_ACCOUNT = { kind: 'account' as const, account: { service: CODEX_SERVICE, accountId: '35f1d8ec-633c-4bda-9e0d-7055ac95b8a0' } };
-    async function renderGatewayDraft(services: readonly (typeof CODEX_SERVICE)[]) {
+    async function renderGatewayDraft(services: readonly (typeof CODEX_SERVICE)[], reauthService?: typeof CODEX_SERVICE) {
         await account.publishMachines(account.serverId, []);
         await account.selectMachine(account.serverId, null);
         // The server advertises qualified accounts (v4), as the account choosers require before they offer anything.
@@ -617,7 +635,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
             features: { providers: { enabled: true } },
             capabilities: { connectedServices: { credentialDelete: { revisionGuard: false }, qualifiedAccounts: { protocolVersion: 4 } } },
         }));
-        await seedConnectedAccounts(services);
+        await seedConnectedAccounts(services, [], reauthService);
         const { ConnectedServiceGatewayPage } = await import('../connectedServices/ConnectedServiceGatewayPage');
         const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
         const screen = await renderScreen(<ConnectedServiceGatewayPage
@@ -645,6 +663,20 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(stored.catalog.connections[0]).toMatchObject({ purposeBindingDefaults: { 'openai-upstream': CODEX_ACCOUNT } });
     });
 
+    it('starts on the sole eligible account when a different gateway family needs reauthentication', async () => {
+        const claudeService = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+        const { screen, chooser } = await renderGatewayDraft([CODEX_SERVICE, claudeService], claudeService);
+        await vi.waitFor(() => expect(chooser()).toHaveLength(2), GATEWAY_WAIT);
+        await vi.waitFor(() => expect(GATEWAY_CREATE(screen)?.props.disabled).toBe(false), GATEWAY_WAIT);
+        const codexChooser = () => chooser().find(row => row.props.declaration.purpose === 'openai-upstream');
+        expect(codexChooser()?.props.value).toEqual(CODEX_ACCOUNT);
+        expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current ?? false).toBe(false);
+        await React.act(async () => { codexChooser()!.props.onChange(null, null); });
+        expect(codexChooser()?.props.value).toBeNull();
+        expect(GATEWAY_CREATE(screen)?.props.disabled).toBe(true);
+        expect(stored.writes).toBe(0);
+    });
+
     it('counts an edit made after the starting choice as unsaved', async () => {
         const { screen, chooser } = await renderGatewayDraft([CODEX_SERVICE]);
         await vi.waitFor(() => expect(chooser()[0]!.props.value).toEqual(CODEX_ACCOUNT), GATEWAY_WAIT);
@@ -668,7 +700,10 @@ describe('ProviderConnectionAuthoringScreen', () => {
             .toBe('settingsProvidersCollection.gateway.createNeedsAccount'), GATEWAY_WAIT);
         expect(GATEWAY_CREATE(screen)?.props.disabled).toBe(true);
         expect(chooser().length).toBeGreaterThan(0);
-        for (const row of chooser()) expect(row.props.onSelectSingleEligible).toBeUndefined();
+        for (const row of chooser()) {
+            expect(row.props.onSelectSingleEligible).toBeUndefined();
+            expect(row.props.value).toBeNull();
+        }
         const service = services[0];
         const selectedRow = chooser().find(row =>
             buildQualifiedPluginContributionKey(row.props.declaration.service) === buildQualifiedPluginContributionKey(service));

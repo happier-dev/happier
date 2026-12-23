@@ -1,3 +1,4 @@
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import {
     CONNECTED_SERVICE_BINDING_UNSUPPORTED,
@@ -33,6 +34,7 @@ import { ExecutionRunErrorSchema, type ExecutionRunError } from '@happier-dev/pr
 import { readHappierActionToolPayload } from '@happier-dev/protocol/actions/happierActionToolResult';
 import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema, type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
+import { readTeamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { presentProviderConnectionIdentity } from '@/providers/connection/presentation';
 import type { ProviderConnectionReviewRecovery } from '@/providers/connection/recovery';
 
@@ -123,6 +125,9 @@ function resolveSessionStartupFailureCause(
     issue?: SessionRuntimeIssueV1,
     failureCause = issue?.failureCause,
 ): string | null {
+    if (code === PAIRING_CONTENT_RELINK_REQUIRED) {
+        return t('settingsAccount.encryptionMachineKeyUnavailable', { name: t('machine.thisMachineInSentence') });
+    }
     if (typeof code === 'string' && Object.hasOwn(SESSION_WORKSPACE_FAILURE_PREVIEWS, code)) {
         const workspaceCode = code as SessionWorkspaceFailureCodeV1;
         return `${t('session.startFailure.phase.workspace')}: ${t(`session.startFailure.cause.${workspaceCode}`)}`;
@@ -153,6 +158,8 @@ function resolveSessionStartupFailureCause(
     if (issue?.teamCredential?.reasonCode === 'access_removed') {
         return presentSessionTeamCredentialBindingRejection(issue.teamCredential.reasonCode);
     }
+    // Every Agent's provider says it this way; only Claude also has its own code.
+    if (code === 'claude_billing_error' || failureCause?.httpStatus === 402) return t('session.runtimeFailure.providerCreditRequired');
     if (code === 'update_required') return resourceStateLabel('update_required');
     if (code === 'ACP_CATALOG_UNAVAILABLE') return t('settings.acpCatalogUnavailable');
     if (code === 'machine_target_not_current') return t('session.startFailure.cause.admission_unavailable');
@@ -184,6 +191,8 @@ function resolveSessionStartupFailureCause(
         });
         if (bindingRejection.success) return presentSessionTeamCredentialBindingRejection(bindingRejection.data.reason);
     }
+    const teamRefusal = readTeamCredentialRefusalCodeV1(code);
+    if (teamRefusal) return presentSessionTeamCredentialBindingRejection(teamRefusal);
     if (code === 'team_credential_provider_binding_unavailable') return t('session.startFailure.cause.teamCredential');
     const provider = ProviderErrorCodeV1Schema.safeParse(code);
     if (provider.success) {
@@ -517,6 +526,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const directTranscriptCopy = providerCode.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[providerCode.data] : undefined;
     const carriedCauseCode = directTranscriptCopy ? undefined : issue?.failureCause?.code;
     const carriedProviderCode = carriedCauseCode ? ProviderErrorCodeV1Schema.safeParse(carriedCauseCode) : undefined;
+    const cursorBillingCause = issue?.code === 'cursor_payment_method_required'
+        ? t('session.runtimeFailure.cursorPaymentMethodRequired') : null;
     const transcriptCopy = directTranscriptCopy
         ?? (carriedProviderCode?.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[carriedProviderCode.data] : undefined);
     const nestedProviderCode = ProviderErrorCodeV1Schema.safeParse(`provider_${issue?.failureCause?.providerErrorCode}`);
@@ -538,11 +549,12 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const withoutRestart = modelTransition && context?.sessionRestart === 'unavailable'
         ? t(MODEL_TRANSITION_FAILURE_WITHOUT_RESTART[modelTransition]) : null;
     const transitionTitle = modelTransition && !withoutRestart ? t('session.modelTransitionFailure.title') : null;
-    const localized = withoutRestart ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const localized = cursorBillingCause ?? withoutRestart ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : presentSessionContinuationFailure(issue)?.message ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined));
     const message = transitionTitle ? formatSessionFailureLine([transitionTitle, localized])
         : presentSessionStartupFailureRecovery([issue?.code])?.message ?? localized ?? issue?.sanitizedPreview ?? null;
     const requestId = issue?.failureCause?.requestId;
+    const httpStatus = issue?.failureCause?.httpStatus;
     const carrierFailure = issue?.failureCause?.carrierFailure;
     // A usage limit is said as the limit itself; the provider's advice stays in Details.
     const usageLimited = isUsageLimitedRuntimeIssue(issue);
@@ -565,11 +577,11 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         recoveryAction,
         ...(providerFailure ? { providerFailure } : {}),
         summary,
-        transcriptSummary: transcriptCopy ? t(transcriptCopy) : null,
+        transcriptSummary: cursorBillingCause ?? (transcriptCopy ? t(transcriptCopy) : null),
         unexplained: summary === t('errors.agentStoppedWithError'),
         cause: message,
         details: issue ? [raw !== summary ? raw : null, issue.code, issue.failureCause?.code, issue.failureCause?.providerErrorCode,
-            issue.failureCause?.phase,
+            issue.failureCause?.phase, httpStatus,
             carrierFailure ? `${carrierFailure.closingSide}: ${carrierFailure.closingStage}` : null,
             requestId ? t('session.startFailure.requestId', { id: requestId }) : null].filter(value => value != null).join('\n') : null,
         technicalLines: issue ? [
@@ -579,6 +591,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
             issue.failureCause?.code && issue.failureCause.code !== issue.code ? { key: 'cause-code', label: t('approvals.failureTechnicalLabels.causeCode'), value: issue.failureCause.code } : null,
             issue.failureCause?.providerErrorCode ? { key: 'provider-code', label: t('approvals.failureTechnicalLabels.providerCode'),
                 value: String(issue.failureCause.providerErrorCode) } : null,
+            httpStatus === undefined ? null : { key: 'http-status', label: t('approvals.failureTechnicalLabels.httpStatus'), value: String(httpStatus) },
             carrierFailure ? { key: 'connection', label: t('approvals.failureTechnicalLabels.connection'),
                 value: `${carrierFailure.closingSide}: ${carrierFailure.closingStage}` } : null,
             requestId ? { key: 'request-id', label: t('approvals.failureTechnicalLabels.requestId'), value: requestId } : null,

@@ -1,3 +1,4 @@
+import { readCrewRunRowSelectorV1 } from '../../agentStartActions.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { selectTeamCredentialSourcesForApproval } from '../teamCredentialApproval.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
@@ -5,7 +6,7 @@ import { PlanStartInputSchema, DelegateStartInputSchema, VoiceAgentStartInputSch
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { delegateStartCompletion, planStartCompletion } from '../executionRunCompletion.js';
-import { EXECUTION_RUN_ACTION_PERMISSION_INPUTS, EXECUTION_RUN_ACTION_PERMISSION_MODE_DESCRIPTION } from '../../executionRunActionPermissionMode.js';
+import { EXECUTION_RUN_ACTION_PERMISSION_INPUTS, EXECUTION_RUN_ACTION_PERMISSION_MODE_DESCRIPTION, readOnlyExecutionRunPermissionFieldV1 } from '../../executionRunActionPermissionMode.js';
 import { SubagentLifecycleDetailV1Schema, SubagentRefInputV1Schema, SubagentRefV1Schema, SubagentStatusV1Schema } from '../../../sessions/subagents/subagentRefV1.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../../../rpc/methods.js';
 import { NativeSubagentControlRequestV1Schema, NativeSubagentControlResultV1Schema } from '../../../sessions/subagents/subagentRefV1.js';
@@ -100,6 +101,7 @@ function createSubagentActionSpecs() {
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Ask a side question',
     description: 'Ask about this Session without interrupting the main conversation.',
+    inputHints: { description: 'Ask about this Session without interrupting the main conversation.', fields: [], },
     sideEffectClass: 'write',
     safety: 'safe',
     approval: { result: 'none' },
@@ -118,6 +120,7 @@ function createSubagentActionSpecs() {
     approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: (input, context) => resolveExecutionRunMachineRuntimeDemand(
       readRecord(readRecord(input).target).kind === 'detached' ? { sessionId: null } : input, context),
+    titleKey: "commandPalette.commands.startPlanRunTitle",
     title: 'Start plan run',
     sideEffectClass: 'external',
     safety: 'safe',
@@ -130,7 +133,7 @@ function createSubagentActionSpecs() {
       fields: [
         {
           path: 'backendTargetKeys',
-          title: 'Agent backend targets',
+          title: 'Agents',
           description: 'Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.',
           widget: 'multiselect',
           required: true,
@@ -144,6 +147,7 @@ function createSubagentActionSpecs() {
           widget: 'textarea',
           required: true,
         },
+        readOnlyExecutionRunPermissionFieldV1('subagents.plan.start'),
         {
           path: 'modelId',
           title: 'Model id',
@@ -207,22 +211,25 @@ function createSubagentActionSpecs() {
     approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
     approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
-    title: 'Start delegate run',
+    originalExecution: { machineAdmission: 'requester_own_work' },
+    requesterAccountContentDemandForInput: (input, context) =>
+      Boolean(readCrewRunRowSelectorV1('subagents.delegate.start', input) && (readRecord(input).sessionId ?? context.defaultSessionId)),
+    title: 'Hand off a task',
     sideEffectClass: 'external',
     safety: 'safe',
     placements: ['agent_input_chips', 'session_action_menu', 'command_palette', 'slash_command', 'voice_panel'],
     slash: { tokens: ['/h.delegate'] },
     bindings: { voiceClientToolName: 'startDelegate', mcpToolName: 'subagents_delegate_start' },
     inputHints: {
-      title: 'Start a delegation run',
-      description: 'Start one or more Happier-managed delegation runs using selected Agent backend targets; targets are Agent choices, not parallelism capacity.',
+      title: 'Hand off a task',
+      description: 'Start Happier-managed delegation from a Crew row or selected Agent backend targets.',
       fields: [
+        { path: 'crewRowId', title: 'Crew row in the attached Session', widget: 'text' },
         {
           path: 'backendTargetKeys',
-          title: 'Agent backend targets',
+          title: 'Agents',
           description: 'Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.',
           widget: 'multiselect',
-          required: true,
           optionsSourceId: 'execution.backends.enabled',
           maxSelections: 1,
         },
@@ -315,7 +322,7 @@ function createSubagentActionSpecs() {
       fields: [
         {
           path: 'backendTargetKeys',
-          title: 'Agent backend targets',
+          title: 'Agents',
           description: 'Select Agent backend targets for the Happier-managed voice agent run; this is not parallelism capacity.',
           widget: 'multiselect',
           required: true,
@@ -361,7 +368,7 @@ function createSubagentActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: SESSION_SUBAGENTS_LIST_ACTION_ID, executionPlacement: 'session', approval: {result: 'required'},
-    title: 'List session subagents',
+    title: 'List Session subagents',
     description: 'List published child activity and children from one parent Session transcript page. Pass nextBeforeSeq as beforeSeq to find older children.',
     safety: 'safe',
     placements: [],
@@ -393,7 +400,7 @@ function createSubagentActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: SESSION_SUBAGENTS_GET_ACTION_ID, returnsContent: 'none', executionPlacement: 'session', approval: {result: 'required'},
-    title: 'Get session subagent',
+    title: 'Get Session subagent',
     description: 'Read one Session child using the operand returned by list, even when the child has no Session id. Use the returned sidechain id and cursor to read earlier messages through the Session transcript Action.',
     safety: 'safe',
     placements: [],
@@ -415,6 +422,7 @@ function createSubagentActionSpecs() {
     outputSchema: SubagentGetOutputSchema,
     inputSchema: SubagentGetInputSchema,
     inputHints: {
+      description: 'See the selected Session subagent’s state and details.',
       title: 'Get session subagent',
       fields: [
         { path: 'sessionId', title: 'Parent session id', widget: 'text', required: true },
@@ -430,8 +438,9 @@ function createSubagentActionSpecs() {
     approval: { result: 'none' },
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     originalExecution: { daemonIngressSurfaces: [] },
-    title: 'Control a session subagent',
+    title: 'Control a Session subagent',
     description: 'Stop or steer an active native child using its tool id from the parent Session. Available commands depend on the Agent.',
+    inputHints: { description: 'Apply the selected control to a subagent in this Session.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'write',
     placements: [],
@@ -446,7 +455,7 @@ function createSubagentActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.subagents.watch', returnsContent: 'none', executionPlacement: 'session', approval: {result: 'required'},
-    title: 'Watch session subagents',
+    title: 'Watch Session subagents',
     description: 'Register the bounded host subagent watcher path and return its initial typed projection snapshot.',
     safety: 'safe',
     placements: [],
@@ -473,7 +482,7 @@ function createSubagentActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.subagents.upsert', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Record session subagent',
+    title: 'Record Session subagent',
     description: 'Create or replace a provider-neutral subagent projection with owner-authority enforcement.',
     safety: 'danger',
     placements: [],
@@ -502,7 +511,7 @@ function createSubagentActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.subagents.updateStatus', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Update session subagent status',
+    title: 'Update Session subagent status',
     description: 'Update subagent lifecycle status with owner-authority enforcement.',
     safety: 'danger',
     placements: [],
@@ -530,7 +539,7 @@ function createSubagentActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.subagents.complete', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Complete session subagent',
+    title: 'Complete Session subagent',
     description: 'Mark a subagent terminal with owner-authority enforcement.',
     safety: 'danger',
     placements: [],

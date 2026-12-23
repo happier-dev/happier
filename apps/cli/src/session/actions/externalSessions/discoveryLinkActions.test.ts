@@ -488,6 +488,44 @@ describe('host-synthesized external session candidate deletion', () => {
         expect(listed).not.toHaveProperty('capabilities');
     });
 
+    it('forwards caller cloudRead.accountEncryptionCurrentness through candidate annotation without refetching currentness', async () => {
+        resolveSourceWith(null);
+        lookupSessionsByTagsMock.mockResolvedValueOnce({
+            state: 'ok',
+            sessions: [{
+                id: 'sess-1',
+                tag: 'ext-tag-1',
+                seq: 1,
+                createdAt: 1,
+                updatedAt: 1,
+                metadata: '{}',
+                metadataVersion: 1,
+                agentState: null,
+                agentStateVersion: 0,
+                dataEncryptionKey: null,
+                active: false,
+                activeAt: 1,
+            }],
+            externalIdentities: [],
+        });
+
+        const listed = await executeExternalSessionCandidatesListAction({
+            machineId: 'machine-1',
+            agentId: 'kimi',
+            source,
+            limit: 10,
+        }, {
+            cloudRead: {
+                credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+                accountEncryptionCurrentness: { mode: 'plain', updatedAt: 1 },
+            },
+        });
+
+        expect(listed).toMatchObject({ ok: true });
+        expect(lookupSessionsByTagsMock).toHaveBeenCalledTimes(1);
+        expect(fetchAccountEncryptionCurrentnessMock).toHaveBeenCalledTimes(0);
+    });
+
     it('deletes through the host lifecycle with the exact opaque candidate id', async () => {
         const deleteCandidate = vi.fn(async () => ({ ok: true as const, value: undefined }));
         resolveSourceWith(candidateLifecycleDouble({ negotiatedDeleteSupport: true, deleteCandidate }));

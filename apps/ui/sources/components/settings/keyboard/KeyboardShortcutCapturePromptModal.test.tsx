@@ -59,6 +59,16 @@ describe('KeyboardShortcutCapturePromptModal', () => {
             dom.window.close();
         }
     });
+    it('names the current shortcut the way the list does and still saves the binding', async () => {
+        const { KeyboardShortcutCapturePromptModal } = await import('./KeyboardShortcutCapturePromptModal');
+        const onResolve = vi.fn();
+        const screen = await renderScreen(<KeyboardShortcutCapturePromptModal title="Set shortcut" platform="linux"
+            defaultValue="Mod+K" onResolve={onResolve} onClose={vi.fn()} />);
+        expect(screen.findByTestId('keyboard-shortcut-capture-input')?.props.value).toBe('Ctrl+K');
+        await screen.pressByTestIdAsync('keyboard-shortcut-capture-confirm');
+        expect(onResolve).toHaveBeenCalledWith('Mod+K');
+    });
+
     it('cancels Escape without binding it', async () => {
         const { KeyboardShortcutCapturePromptModal } = await import('./KeyboardShortcutCapturePromptModal');
         const onResolve = vi.fn();
@@ -119,8 +129,11 @@ describe('KeyboardShortcutCapturePromptModal', () => {
 
         expect(preventDefault).toHaveBeenCalled();
         expect(stopPropagation).toHaveBeenCalled();
-        expect(screen.findByTestId('keyboard-shortcut-capture-input')?.props.value).toBe('Mod+H');
+        // The field names the keys as the list does; the binding behind it is what Confirm saves.
+        expect(screen.findByTestId('keyboard-shortcut-capture-input')?.props.value).toBe('Cmd+H');
         expect(onResolve).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('keyboard-shortcut-capture-confirm');
+        expect(onResolve).toHaveBeenCalledWith('Mod+H');
     });
 
     it('confirms the captured shortcut when the user presses OK', async () => {

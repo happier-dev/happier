@@ -19,9 +19,12 @@ import { COLLECTION_LIST_SEARCH_THRESHOLD } from '@/components/ui/lists/collecti
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { Modal } from '@/modal';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
+import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import type { SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { OlderSecretsNotice, type OlderSecretsState } from './OlderSecretsNotice';
 import { sharedSecretProvenanceSegments, sharedSecretStatusLabel } from './savedSecretRowCopy';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useModalContentId } from '@/modal/ModalProvider';
@@ -30,9 +33,6 @@ import { useModalContentId } from '@/modal/ModalProvider';
 export interface SecretsListProps {
     secrets: readonly SavedSecret[];
     onCreatePersonal?: (input: Readonly<{ name: string; value: string }>) => Promise<string | null>;
-    onRenamePersonal?: (secret: SavedSecret) => Promise<boolean>;
-    onRotatePersonal?: (secret: SavedSecret) => Promise<boolean>;
-    onDeletePersonal?: (secret: SavedSecret) => Promise<boolean>;
 
     title?: string;
     footer?: string | null;
@@ -49,7 +49,6 @@ export interface SecretsListProps {
     onSetDefaultId?: (id: string | null) => void;
 
     allowAdd?: boolean;
-    allowEdit?: boolean;
     onAfterAddSelectId?: (id: string) => void;
 
     /** Shared-resource rows from the canonical Account-scoped catalog; pickers choose among them. */
@@ -58,6 +57,10 @@ export interface SecretsListProps {
     sharedCatalogStale?: boolean;
     sharedCatalogError?: ScopedSnapshotError | null;
     onRetrySharedCatalog?: () => void;
+    /** Older secrets still on their way into the list, so it can't call itself empty yet. */
+    olderSecrets?: OlderSecretsState | null;
+    /** Older secrets this Account can't open: named, never selectable. */
+    unreadableOlderSecrets?: readonly SavedSecretUnreadableImportV1[];
 
     wrapInItemList?: boolean;
 }
@@ -72,11 +75,7 @@ export function SecretsList(props: SecretsListProps) {
         onAfterAddSelectId,
         selectedId,
         onSelectId,
-        onSetDefaultId,
         onCreatePersonal,
-        onRenamePersonal,
-        onRotatePersonal,
-        onDeletePersonal,
     } = props;
 
     // A pick list long enough to need it gets the one search field; it narrows rows by name.
@@ -132,16 +131,6 @@ export function SecretsList(props: SecretsListProps) {
         onAfterAddSelectId?.(createdId);
         resetAddDraft();
     }, [draftName, draftValue, mountedRef, onAfterAddSelectId, onCreatePersonal, resetAddDraft]);
-
-    const deleteSecret = React.useCallback(async (secret: SavedSecret) => {
-        if (!await onDeletePersonal?.(secret)) return;
-        if (selectedId === secret.id) {
-            onSelectId?.('');
-        }
-        if (defaultId === secret.id) {
-            onSetDefaultId?.(null);
-        }
-    }, [defaultId, onDeletePersonal, onSelectId, onSetDefaultId, selectedId]);
 
     const groupTitle = props.title ?? ((props.sharedEntries?.length ?? 0) > 0
         ? t('secrets.catalog.relationship.owner')
@@ -201,6 +190,9 @@ export function SecretsList(props: SecretsListProps) {
 
     // A Home out of reach is one cause for every shared row: it is said once above the rows, not on each.
     const homeUnreachable = !props.sharedCatalogError && sharedChoices.some(({ resolvedStatus, resolution }) => resolvedStatus === 'temporarily_unavailable' && !resolution?.errorCause);
+    const catalogFailure = props.sharedCatalogError ? presentActionExecutionFailure(homeDomainActionFailureFromDomainFailure(
+        'secrets.shared.list', { ...props.sharedCatalogError, code: props.sharedCatalogError.code ?? null }),
+        t('secrets.catalog.operationFailed'), { safeToRetry: true }) : null;
     const renderSharedEntry = ({ entry, resolvedStatus, failureMessage, provenance, subtitle, ready, onPress }: typeof sharedChoices[number], idx: number, total: number) => {
         return (
             <Item
@@ -229,8 +221,8 @@ export function SecretsList(props: SecretsListProps) {
     };
 
     // A group with no rows would be a label over a bare rule; a Home that only shares secrets with you starts at its group.
-    const showsEmptyLine = !noMatches && !unavailableSelection && props.secrets.length === 0 && (props.sharedEntries?.length ?? 0) === 0;
-    const ownGroupHasRows = (props.sharedCatalogStale && props.onRetrySharedCatalog) || homeUnreachable || props.includeNoneRow
+    const showsEmptyLine = !props.olderSecrets && !props.unreadableOlderSecrets?.length && !noMatches && !unavailableSelection && props.secrets.length === 0 && (props.sharedEntries?.length ?? 0) === 0;
+    const ownGroupHasRows = (props.sharedCatalogStale && props.onRetrySharedCatalog) || Boolean(props.olderSecrets) || Boolean(props.unreadableOlderSecrets?.length) || homeUnreachable || props.includeNoneRow
         || unavailableSelection || noMatches || showsEmptyLine || personalChoices.length > 0 || ownerSharedEntries.length > 0;
     const group = (
         <>
@@ -251,10 +243,12 @@ export function SecretsList(props: SecretsListProps) {
                         size="line"
                         kind="error"
                         title={resolveActionExecutionErrorMessage(props.sharedCatalogError, t('secrets.catalog.operationFailed'), { safeToRetry: true })}
+                        diagnosticDetail={catalogFailure?.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n')}
                         accessibilitySemantics="alert"
                         action={{ label: t('common.retry'), onPress: props.onRetrySharedCatalog, testID: 'saved-secret-catalog-retry' }}
                     />
                 ) : null}
+                {props.olderSecrets ? <OlderSecretsNotice state={props.olderSecrets} onRetry={props.onRetrySharedCatalog} /> : null}
                 {homeUnreachable ? (
                     <SurfaceStateCard
                         testID="saved-secret-catalog-unreachable"
@@ -329,8 +323,7 @@ export function SecretsList(props: SecretsListProps) {
                                 showChevron={false}
                                 selected={Boolean(props.onSelectId) ? isSelected : false}
                                 showDivider={idx < orderedSecrets.length - 1 || (props.sharedEntries?.length ?? 0) > 0}
-                                // The accessory owns its own buttons (rename/replace/delete,
-                                // set-default), so it must sit beside the row's activation
+                                // The accessory owns its own set-default button, so it must sit beside the row's activation
                                 // owner rather than inside it. Without this the row stops
                                 // being a button on web — `Item` drops the role to keep the
                                 // markup valid — losing its accessible name and keyboard
@@ -357,19 +350,6 @@ export function SecretsList(props: SecretsListProps) {
                                             />
                                         )}
 
-                                        {props.allowEdit !== false && (onRenamePersonal || onRotatePersonal || onDeletePersonal) && (
-                                            <ItemRowActions
-                                                title={secret.name}
-                                                overflowTriggerTestID={`saved-secret:${secret.id}:more`}
-                                                compactActionIds={['edit']}
-                                                actions={[
-                                                    ...(onRenamePersonal ? [{ id: 'edit', inlineTestID: `saved-secret:${secret.id}:rename`, title: t('common.rename'), icon: 'pencil' as const, onPress: () => { void onRenamePersonal(secret); } }] : []),
-                                                    ...(onRotatePersonal ? [{ id: 'replace', inlineTestID: `saved-secret:${secret.id}:replace`, title: t('secrets.actions.replaceValue'), icon: 'arrow-clockwise' as const, onPress: () => { void onRotatePersonal(secret); } }] : []),
-                                                    ...(onDeletePersonal ? [{ id: 'delete', inlineTestID: `saved-secret:${secret.id}:delete`, title: t('common.delete'), icon: 'trash' as const, destructive: true, onPress: () => { void deleteSecret(secret); } }] : []),
-                                                ]}
-                                            />
-                                        )}
-
                                         {props.onSelectId && (
                                             <View style={{ width: 24, alignItems: 'center', justifyContent: 'center' }}>
                                                 <Icon
@@ -386,6 +366,11 @@ export function SecretsList(props: SecretsListProps) {
                         );
                     })}
                     {ownerSharedEntries.map((entry, idx) => renderSharedEntry(entry, idx, ownerSharedEntries.length))}
+                    {props.unreadableOlderSecrets?.map(secret => (
+                        <Item key={secret.secretId} testID={`saved-secret-older-unreadable:${secret.secretId}`} title={secret.name}
+                            subtitle={t('secrets.catalog.status.resource_corrupt')} mode="info" disabled showChevron={false}
+                            icon={<Icon name="key" size={29} color={theme.colors.text.secondary} />} />
+                    ))}
                     </>
                 )}
             </ItemGroup> : null}

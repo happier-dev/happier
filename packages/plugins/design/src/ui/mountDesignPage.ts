@@ -1,27 +1,34 @@
+import { flushSync } from 'react-dom';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { readHostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
+import { prepareMix } from '../actions/designMixActions.js';
 import type { DesignRepoRef } from '../actions/designRepoContracts.js';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { buildQualifiedPluginContributionKey, isPluginError, isRecord, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
-import { DiscussionListResultV1Schema, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { buildQualifiedPluginContributionKey, isPluginError, isRecord, PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
+import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, DiscussionListResultV1Schema, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
-import { PluginUiActionOperationHostReadResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
-import { PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectSourceV1Schema, readProjectDesignSystemAttachmentV1 } from '@happier-dev/plugin-sdk/actions';
+import { PluginUiActionOperationHostReadResultV1ProtocolSchema, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { ProjectPagesListOutputV1Schema, PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectSourceV1Schema, readProjectDesignSystemAttachmentV1 } from '@happier-dev/plugin-sdk/actions';
 import { DesignPreferencesSchema } from '../actions/designWorkBreakpoints.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { designBrowserMedia } from '../render/designBrowserMedia.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
+import { DesignImprovementRoundIdentitySchema, designDisplayedRevision, sameDesignRevision, type DesignImprovementRoundIdentity } from './designDisplayedRevision.js';
 import { watchDesignAppearance } from './designAppearance.js';
 import { listDesignArtifacts, readDesignWorkDocument } from './designArtifactReads.js';
 import { duplicateDesignArtifact } from './designArtifactWrites.js';
 import { createDesignExpressionHost } from './designExpressionHost.js';
-import { designEditorChrome, mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput } from './mountDesignEditor.js';
-import { DESIGN_DETAILS_ID, DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
-import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioProject, readDesignStudioRoute, readDesignStudioStarter, readDesignStudioSystemTab, readDesignStudioWorkspaceFile } from './designStudioRoutes.js';
+import { designEditorChrome, mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput, type DesignRefinementNote } from './mountDesignEditor.js';
+import { DESIGN_PAGE_ID, DESIGN_DETAILS_ID, DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
+import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, openDesignStudio, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioProject, readDesignStudioProposal, readDesignStudioRoute, readDesignStudioStarter, readDesignStudioSystemTab, readDesignStudioWorkspaceFile, type PublishedDesignSystemScope } from './designStudioRoutes.js';
 import { readRepoDesignEditor } from './repoDesignEditor.js';
-import { designMixApplyInput, designMixPart, type DesignMixPart, type DesignMixPinned } from './editor/designNavigation.js';
+import { designMixApplyInput, designMixPartKey, type DesignMixPart } from './editor/designNavigation.js';
+import type { DesignPanelMix } from './designPanelCard.js';
 import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js';
-import { designActionFailureWords, presentDesignActionFailure, readableDesignMessage } from './designMessages.js';
+import { designPanelMixDraft } from './designPanelMixDraft.js';
+import { createDesignExploreComposer } from './designExploreComposer.js';
+import { designActionFailureWords, presentDesignActionFailure, readDesignHandoff, readableDesignMessage } from './designMessages.js';
 import { mountDesignStudioView, type DesignStudioView } from './systems/mountDesignStudioViews.js';
 
 /** A mount may retire while an issued host read still has no receipt. */
@@ -34,6 +41,37 @@ async function untilReadRetires<T>(read: Promise<T>, signal: AbortSignal): Promi
     });
     try { return await Promise.race([read, retired]); }
     finally { signal.removeEventListener('abort', retire); }
+}
+
+/** The mounted editor shares the page's operation observation owner. */
+export function createDesignBackgroundRemovalWatcher(hostApi: RenderContext['hostApi'], serverId: string):
+    NonNullable<DesignEditorMountInput['watchBackgroundRemoval']> {
+    return (requestId, onProgress, watchOptions) => {
+        const actionId = buildQualifiedPluginContributionKey({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.assetsRemoveBackground });
+        const ref = { hostRead: 'action.operations.get' as const, input: { requestIdentity: { actionId, requestId } } };
+        const readProgress = () => {
+            void hostApi.readResource(ref, watchOptions).then(({ bytes }) => {
+                const snapshot = PluginUiActionOperationHostReadResultV1ProtocolSchema.safeParse(
+                    JSON.parse(new TextDecoder().decode(bytes)));
+                if (!snapshot.success || !snapshot.data.operation) return;
+                const operation = snapshot.data.operation;
+                onProgress(operation.progress, operation.cancellation === 'supported'
+                    ? () => hostApi.executeAction(ACTION_OPERATION_CANCEL_ACTION_ID_V1, {
+                        serverId, machineId: operation.scope.machineId, operationId: operation.operationId,
+                    }, watchOptions)
+                    : undefined);
+            }).catch(() => {
+                // The same operation remains visible in Activity if the inline read retires.
+            });
+        };
+        return hostApi.watchResource(ref, event => {
+            if (event.kind === 'invalidated') readProgress();
+        }, watchOptions).then(subscription => {
+            // Its first snapshot may already have arrived before watch establishment.
+            readProgress();
+            return subscription;
+        });
+    };
 }
 
 export async function mountDesignPage(context: RenderContext) {
@@ -52,7 +90,14 @@ export async function mountDesignPage(context: RenderContext) {
     // The host's resolved colour scheme (kept current through `watchContext`) and the guest width are the appearance
     // facts Design composes from; `html.dark` is a side effect of the theme stylesheet and is absent when the host
     // themes the frame another way.
-    const appearance = watchDesignAppearance(context);
+    const displayed = designDisplayedRevision(hostApi);
+    let active = context.activity?.active;
+    let onPanelActive: (() => void) | undefined;
+    const appearance = watchDesignAppearance(context, window, () => {
+        const previous = active;
+        active = context.activity?.active;
+        if (active && !previous) onPanelActive?.();
+    });
     // The Project a Studio location was opened for (the native Project tab's facts), else the Session's Project.
     const studioProject = readDesignStudioProject(launchInput);
     const source = project?.source;
@@ -62,18 +107,36 @@ export async function mountDesignPage(context: RenderContext) {
     let retryAction: (() => void) | undefined;
     let retryOpen: (() => void) | undefined;
     let presentation: AbortController | undefined;
+    let repoRecovery: { panel: HTMLElement; lifetime: AbortController } | undefined;
     retry.addEventListener('click', () => retryAction?.());
+
+    function clearRepoRecovery() {
+        repoRecovery?.lifetime.abort();
+        repoRecovery?.panel.remove();
+        repoRecovery = undefined;
+    }
 
     /** The one page status line; the hosted shell's stylesheet places it (centred first paint, or a toast over a page). */
     function showStatus(message: string, recovery?: () => void, busy = false, actionLabel?: string) {
         presentation?.abort();
         presentation = undefined;
+        clearRepoRecovery();
         status.setAttribute('role', recovery && !actionLabel ? 'alert' : 'status');
         status.setAttribute('aria-busy', String(busy));
         status.textContent = message;
         retryAction = recovery;
         retry.textContent = actionLabel ?? 'Retry';
         retry.hidden = !recovery;
+    }
+
+    /** Says what happened over the open page. It covers content, so it gives way to the person's next press or key. */
+    function showOutcome(message: string) {
+        showStatus(message);
+        const shown = new AbortController();
+        presentation = shown;
+        const listening = { capture: true, signal: AbortSignal.any([signal, shown.signal]) };
+        document.addEventListener('pointerdown', () => showStatus(''), listening);
+        document.addEventListener('keydown', () => showStatus(''), listening);
     }
 
     const failureWords = (error: PluginError, failureSignal: AbortSignal) =>
@@ -100,6 +163,7 @@ export async function mountDesignPage(context: RenderContext) {
         detachEditor?.();
         detachView?.();
         importDiagnostics?.remove();
+        clearRepoRecovery();
     }, { once: true });
     const executeAction: DesignEditorMountInput['executeAction'] = (actionId, input, actionOptions) =>
         hostApi.executeAction(actionId, input, actionOptions);
@@ -109,26 +173,17 @@ export async function mountDesignPage(context: RenderContext) {
         hostApi.watchResource({ hostRead: 'discussion.get', input: { discussionId } }, event => {
             if (event.kind === 'invalidated') onInvalidated(event.messageSeqs);
         }, watchOptions);
+    const watchDiscussions: DesignEditorMountInput['watchDiscussions'] = (artifactId, onInvalidated, watchOptions) =>
+        hostApi.watchResource({ hostRead: 'discussion.list', input: { anchorCanvasArtifactId: artifactId } }, event => {
+            if (event.kind === 'invalidated') onInvalidated();
+        }, watchOptions);
     const watchLibrary: DesignEditorMountInput['watchLibrary'] = (artifactId, onRevision, watchOptions) =>
         hostApi.watchResource({ hostRead: 'artifact.get', input: { artifactId } }, event => {
             if (event.kind === 'invalidated') onRevision('invalidated');
             if (event.kind === 'error' && event.code === 'denied') onRevision('unavailable');
         }, watchOptions);
-    const watchBackgroundRemoval: DesignEditorMountInput['watchBackgroundRemoval'] = (requestId, onProgress, watchOptions) => {
-        const actionId = buildQualifiedPluginContributionKey({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.assetsRemoveBackground });
-        const ref = { hostRead: 'action.operations.get' as const, input: { requestIdentity: { actionId, requestId } } };
-        return hostApi.watchResource(ref, event => {
-            if (event.kind !== 'invalidated') return;
-            void hostApi.readResource(ref, watchOptions).then(({ bytes }) => {
-                const snapshot = PluginUiActionOperationHostReadResultV1ProtocolSchema.safeParse(
-                    JSON.parse(new TextDecoder().decode(bytes)));
-                if (snapshot.success && snapshot.data.operation?.progress) onProgress(snapshot.data.operation.progress);
-            }).catch(() => {
-                // The same operation remains visible in Activity if the inline read retires.
-            });
-        }, watchOptions);
-    };
-    const expressionHost = createDesignExpressionHost({ hostApi, signal });
+    const watchBackgroundRemoval = createDesignBackgroundRemovalWatcher(hostApi, serverId);
+    const expressionHost = createDesignExpressionHost({ hostApi, signal, postedGifAvailability: appearance.postedGifAvailability });
     const fetchPublicReviewDiscussions: DesignEditorMountInput['fetchPublicReviewDiscussions'] = async (query, fetchOptions) => {
         const listed = await executeAction(
             'discussion.list',
@@ -153,14 +208,32 @@ export async function mountDesignPage(context: RenderContext) {
             .map((discussion) => ({ id: discussion.id }));
         return { discussions, next: parsed.data.nextCursor ?? null };
     };
+    const readSessionEngine = sessionId && typeof hostApi.readSession === 'function'
+        ? async (readSignal: AbortSignal) => {
+            const session = await hostApi.readSession(sessionId, {
+                includeActivity: false, includeModelSelection: true, signal: AbortSignal.any([signal, readSignal]),
+            });
+            return session?.agentTarget && { agentTarget: session.agentTarget,
+                ...(session.modelSelection ? { modelSelection: session.modelSelection } : {}) };
+        } : undefined;
+    const waitForMarkupApproval: NonNullable<DesignEditorMountInput['waitForMarkupApproval']> = async (receipt, signal) => {
+        if (receipt.actionId !== SESSION_INPUT_HANDOFF_ACTION_ID_V1) {
+            throw new PluginError({ code: 'approval_binding_mismatch' });
+        }
+        const { bytes } = await hostApi.readResource({
+            hostRead: 'approval.result', input: { artifactId: receipt.artifactId, actionId: receipt.actionId },
+        }, { signal });
+        return JSON.parse(new TextDecoder().decode(bytes));
+    };
     const baseEditor = {
-        executeAction, watchDiscussion, watchLibrary, watchBackgroundRemoval, appearanceSource: appearance, signal, serverId, chrome: editorChrome, sessionId, hostApi,
+        readSessionEngine,
+        executeAction, watchDiscussion, watchDiscussions, watchLibrary, watchBackgroundRemoval, waitForMarkupApproval, appearanceSource: appearance, signal, serverId, chrome: editorChrome, sessionId, hostApi,
         libraryPresentation: { hostApi, surface: context.surface },
         presentFailure: failureWords,
         expressionHost, fetchPublicReviewDiscussions,
         socialDraftText: readDesignSocialDraft(launchInput)?.text,
         ...(binary ? { binary } : {}),
-        selfAccountId: accountId, onStatus: ((message, action) => {
+        selfAccountId: accountId, onStatus: ((message, action, busy = false) => {
             if (signal.aborted) return;
             if (message && !readableDesignMessage(message)) {
                 unavailable(new PluginError({ code: message }), retryOpen, 'Could not load a Design feature.');
@@ -169,7 +242,8 @@ export async function mountDesignPage(context: RenderContext) {
             const run = action ? () => {
                 void action.run().catch(error => unavailable(error, run, 'The copy could not be opened.'));
             } : undefined;
-            showStatus(message, run, false, action?.label);
+            if (message && !run && !busy) showOutcome(message);
+            else showStatus(message, run, busy, action?.label);
         }) satisfies DesignEditorMountInput['onStatus'],
     };
     function mountWorkEditor(input: Omit<DesignEditorMountInput, keyof typeof baseEditor>) {
@@ -236,12 +310,14 @@ export async function mountDesignPage(context: RenderContext) {
         };
     }
 
-    function readWork(artifactId: string, requested?: ArtifactRevisionV1, readOptions = options,
+    function readWork(artifactId: string, requested?: ArtifactRevisionV1,
+        readOptions: Readonly<{ signal: AbortSignal; includeInitialDiscussions?: true }> = options,
         breakpoints = breakpointReads(readOptions)) {
         // A frozen public preview opens here too (read-only below); writers keep the Work-only default.
         return untilReadRetires(readDesignWorkDocument(executeAction, binary, artifactId, {
             ...projectSource, ...(requested ? { revision: requested } : {}), admitPreview: true,
             ...(signedInLink ? {} : { breakpoints }),
+            ...(readOptions.includeInitialDiscussions ? { discussionServerId: serverId } : {}),
         }, readOptions), readOptions.signal);
     }
 
@@ -257,13 +333,42 @@ export async function mountDesignPage(context: RenderContext) {
         };
     }
 
-    async function sendToAgent(opened: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, frameId: string) {
+    async function deliverToAgent(input: JsonValue) {
+        const handoff = readDesignHandoff(await executeAction(DESIGN_ACTION_IDS.mixHandoff, input, options));
+        if (!handoff.delivered && !handoff.approvalPending) {
+            const words = handoff.failure
+                ? await designActionFailureWords(hostApi, handoff.failure, options.signal).catch(() => undefined)
+                : undefined;
+            throw new Error(words ?? handoff.outcome);
+        }
+        return handoff;
+    }
+
+    async function sendToAgent(opened: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, frameId: string,
+        retained?: DesignPanelCandidateSelection['retainedDraft']) {
         const frame = opened.work.frames[frameId];
         if (!sessionId || !frame) throw new Error('This Design frame could not be sent to the Session.');
-        await executeAction(DESIGN_ACTION_IDS.mixHandoff, {
+        const handoff = await deliverToAgent({
             sessionId, idempotencyKey: globalThis.crypto.randomUUID(), variants: [],
-            destination: { ref: { serverId, artifactId: opened.artifactId }, revision: opened.revision, frameId, frameRevision: frame.frameRevision },
-        }, options);
+            ...(retained ? { draftFrame: frame } : {}),
+            destination: { ref: { serverId, artifactId: opened.artifactId }, revision: opened.revision, frameId,
+                frameRevision: retained?.baseFrameRevision ?? frame.frameRevision },
+        });
+        showOutcome(handoff.outcome);
+    }
+
+    async function checkRefine(artifactId: string, shown: ArtifactRevisionV1,
+        install: (basis: Awaited<ReturnType<typeof readWork>>, show?: (opened: DesignArtifactEditorOpened) => void) => Promise<void>,
+        scope?: Pick<DesignPanelCandidateSelection, 'round' | 'original'>) {
+        const head = await readWork(artifactId);
+        if (sameDesignRevision(head.artifact.revision, shown)) {
+            await install(head);
+            return;
+        }
+        return async (show?: (opened: DesignArtifactEditorOpened) => void) => {
+            await displayed.write({ serverId, artifactId }, head.artifact.revision, { ...options, round: scope?.round }, 'refined', scope?.original);
+            await install(head, show);
+        };
     }
 
     function focusFrame(opened: DesignArtifactEditorOpened, frameId: string): NonNullable<DesignEditorMountInput['editorOptions']> {
@@ -307,9 +412,9 @@ export async function mountDesignPage(context: RenderContext) {
         await hostApi.openResource({ kind: 'artifact', artifactId: result.artifactId }, copyOptions);
     }
 
-    function showSavedSystem(artifactId: string, systemTab?: 'components') {
-        showStudioView({ kind: 'system', artifactId, ...(systemTab ? { systemTab } : {}), ...(binary ? { binary } : {}), onBack: goHome,
-            serverId, onStoreReplace: () => showSavedSystem(artifactId, systemTab),
+    function showSavedSystem(artifactId: string, systemTab?: 'components', scope?: PublishedDesignSystemScope) {
+        showStudioView({ kind: 'system', artifactId, ...(scope ? { scope } : {}), ...(systemTab ? { systemTab } : {}), ...(binary ? { binary } : {}), onBack: goHome,
+            serverId, onStoreReplace: () => showSavedSystem(artifactId, systemTab, scope),
             onStoreCopy: id => { void openSavedSystem(id).catch(unavailable); },
             signedInLink, onDuplicate: (source, copySignal) => duplicateSavedDesign({ ...source, artifactId }, copySignal),
             onShare: () => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share' }, options) });
@@ -329,6 +434,59 @@ export async function mountDesignPage(context: RenderContext) {
     }
 
     const checkoutUnavailable = 'Open this Project on the Machine with this checkout.';
+    function projectForRepo(ref: DesignRepoRef) {
+        const checkout = studioProject?.checkout;
+        return checkout?.serverId === serverId && checkout.workspaceId === ref.workspaceId && checkout.machineId === ref.machineId
+            ? studioProject : undefined;
+    }
+
+    function showRepoRecovery(ref: DesignRepoRef, recover: () => void) {
+        const project = projectForRepo(ref);
+        const panel = document.createElement('section');
+        panel.setAttribute('aria-label', 'Repository checkout');
+        const lifetime = new AbortController();
+        const recoveryOptions = { signal: lifetime.signal };
+        const showRecoveryFailure = (error: unknown) => {
+            if (!lifetime.signal.aborted) unavailable(error, recover);
+        };
+        const description = document.createElement('p');
+        description.textContent = [project?.name, project?.checkout?.rootPath, ref.path, `Machine ${ref.machineId}`]
+            .filter(Boolean).join(' · ');
+        const back = document.createElement('button');
+        back.type = 'button';
+        back.textContent = project ? `Back to ${project.name}` : 'Back to Project';
+        back.addEventListener('click', () => {
+            back.disabled = true;
+            void (async () => {
+                const result = await executeAction('projects.pages.list', {
+                    workspaceRefId: ref.workspaceId, serverId,
+                }, recoveryOptions);
+                if (lifetime.signal.aborted) return;
+                const { pages } = ProjectPagesListOutputV1Schema.parse(result);
+                const destination = pages.find(page => page.kind === 'plugin'
+                    && page.destination.pluginId === DESIGN_PLUGIN_ID && page.destination.localId === DESIGN_PAGE_ID);
+                if (!destination || destination.disabledReason) throw new PluginError({ code: 'source_unavailable',
+                    message: destination?.disabledReason ?? 'The Project Design page could not be opened.' });
+                await executeAction('workspace.tabs.open', { href: destination.href }, recoveryOptions);
+            })().catch(showRecoveryFailure).finally(() => { back.disabled = false; });
+        }, recoveryOptions);
+        const choose = document.createElement('button');
+        choose.type = 'button';
+        choose.textContent = 'Choose checkout';
+        choose.addEventListener('click', () => {
+            choose.disabled = true;
+            void hostApi.selectActionInput({ hostAction: { action: 'externalActionTarget', projection: 'projectCheckout' },
+                projectQuery: { kind: 'saved' } }, recoveryOptions).then(async (selected) => {
+                if (lifetime.signal.aborted || selected.kind !== 'projectCheckout') return;
+                await openRepoLocation({ ...ref, workspaceId: selected.checkout.workspaceId, machineId: selected.checkout.machineId },
+                    designStudioRepoWorkPath(ref), lifetime.signal);
+            }).catch(showRecoveryFailure).finally(() => { choose.disabled = false; });
+        }, recoveryOptions);
+        panel.append(description, back, choose);
+        retry.after(panel);
+        repoRecovery = { panel, lifetime };
+    }
+
     async function openRepo(ref: DesignRepoRef) {
         openRequest?.abort();
         const request = new AbortController();
@@ -349,6 +507,10 @@ export async function mountDesignPage(context: RenderContext) {
             detachEditor = mountWorkEditor({
                 element: selected,
                 opened,
+                repoProjectName: projectForRepo(ref)?.name,
+                openRepoFile: () => hostApi.openResource({
+                    kind: 'workspace_file', workspaceId: ref.workspaceId, machineId: ref.machineId, path: ref.path, viewer: 'text',
+                }, options),
                 openWork: artifactId => hostApi.openResource({ kind: 'artifact', artifactId }, options),
                 openRepoShare: (source, anchor) => hostApi.openResource({ kind: 'design_repo_work', presentation: 'share', ...source },
                     anchor ? { ...options, anchor } : options),
@@ -363,15 +525,20 @@ export async function mountDesignPage(context: RenderContext) {
             if (readSignal.aborted) return;
             unavailable(error, recover, isPluginError(error) && error.code === 'source_unavailable'
                 ? checkoutUnavailable : 'The repository design could not be opened.');
+            if (isPluginError(error) && error.code === 'source_unavailable') showRepoRecovery(ref, recover);
         } finally {
             if (openRequest === request) openRequest = undefined;
         }
     }
 
-    async function openRepoCopy(ref: DesignRepoRef, sourceArtifactId: string) {
+    async function openRepoLocation(ref: DesignRepoRef, backLocation: string, locationSignal = signal) {
         const subPath = designStudioRepoWorkPath(ref);
-        const location = await hostApi.replacePageLocation(subPath, { signal, backLocation: designStudioWorkPath(sourceArtifactId) });
-        if (!signal.aborted && location.subPath === subPath) await openRepo(ref);
+        if (surfaceMount.kind === 'destination') {
+            const project = projectForRepo(ref);
+            return openDesignStudio(hostApi, subPath, project ? { project } : undefined, locationSignal);
+        }
+        const location = await hostApi.replacePageLocation(subPath, { signal: locationSignal, backLocation });
+        if (!locationSignal.aborted && location.subPath === subPath) await openRepo(ref);
     }
 
     async function open(artifactId: string, input: Readonly<{
@@ -380,26 +547,38 @@ export async function mountDesignPage(context: RenderContext) {
         frameId?: string;
         panelRunId?: string;
         diagnostics?: readonly unknown[];
-    }> = {}) {
-        const { followLocation = false, revision, frameId, panelRunId, diagnostics = [] } = input;
+        originalRevision?: ArtifactRevisionV1;
+        round?: DesignImprovementRoundIdentity;
+        displayedRevision?: ArtifactRevisionV1;
+        refinement?: Awaited<ReturnType<typeof readWork>>;
+        refinementNote?: DesignRefinementNote;
+        proposal?: DesignEditorMountInput['initialProposalRef'];
+    }> = {}): Promise<DesignArtifactEditorOpened | undefined> {
+        const { followLocation = false, revision, frameId, panelRunId, diagnostics = [], originalRevision } = input;
+        const ref = { serverId, artifactId };
         openRequest?.abort();
         const request = new AbortController();
         openRequest = request;
         const readSignal = AbortSignal.any([signal, request.signal]);
-        const readOptions = { signal: readSignal };
+        const readOptions = { signal: readSignal, includeInitialDiscussions: true } as const;
         const recover = () => { void open(artifactId, input); };
         showStatus('Loading design work…', undefined, true);
         let preferenceFailure: { error: unknown } | undefined;
         const breakpointReadsForOpen = breakpointReads(readOptions, error => { preferenceFailure ??= { error }; });
         let basis: Awaited<ReturnType<typeof readWork>>;
+        let selectedRevision = revision;
         try {
-            basis = await readWork(artifactId, revision, readOptions, breakpointReadsForOpen);
+            if (originalRevision && revision) {
+                selectedRevision = input.displayedRevision ?? (await displayed.read(ref, originalRevision, { ...readOptions, round: input.round })).revision;
+            }
+            basis = input.refinement ?? await readWork(artifactId, selectedRevision, readOptions, breakpointReadsForOpen);
             if (readSignal.aborted) return;
             if (followLocation && target.kind === 'app') {
                 const path = `work/${encodeURIComponent(artifactId)}`;
                 const location = await hostApi.replacePageLocation(path, { signal: readSignal, backLocation: '' });
                 if (readSignal.aborted) return;
                 if (target.kind === 'app' && location.subPath !== path) {
+                    request.abort();
                     showStatus('');
                     return;
                 }
@@ -418,11 +597,12 @@ export async function mountDesignPage(context: RenderContext) {
         }
         // One decision from the opened Artifact's kind: a `design_preview.v1` is a frozen, read-only, roomless view.
         const frozen = basis.artifact.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1;
-        const opened = () => openedWork(basis);
-        async function reopen() {
-            basis = await readWork(artifactId);
-            return openedWork(basis, basis.breakpointProjection
+        const opened = () => ({ ...openedWork(basis), ...(originalRevision && selectedRevision ? { revision: selectedRevision } : {}) });
+        async function reopen(requested?: ArtifactRevisionV1) {
+            basis = await readWork(artifactId, requested);
+            const current = openedWork(basis, basis.breakpointProjection
                 ? await untilReadRetires(basis.breakpointProjection, signal) : undefined);
+            return requested ? { ...current, revision: requested } : current;
         }
         let regenerating = false;
         async function regenerate(runId: string, sessionId: string) {
@@ -456,43 +636,79 @@ export async function mountDesignPage(context: RenderContext) {
         retryOpen = recover;
         const sourceId = typeof basis.artifact.header.projectSourceId === 'string'
             ? basis.artifact.header.projectSourceId : projectSource.projectSourceId;
+        async function refine(shown: ArtifactRevisionV1, note?: DesignRefinementNote) {
+            try {
+                const latest = await checkRefine(artifactId, shown, async head => {
+                    if (note && !Object.hasOwn(head.work.frames[note.frameId]?.layerTree.nodes ?? {}, note.nodeId)) {
+                        throw new Error('This Design part is unavailable in the latest revision.');
+                    }
+                    if (head.artifact.access === 'view') throw new Error('You need edit access to refine this Design.');
+                    await open(artifactId, { ...input, refinement: head, refinementNote: note,
+                        displayedRevision: head.artifact.revision });
+                }, { round: input.round, original: originalRevision });
+                if (latest) showStatus('This design changed since you reviewed it',
+                    () => { void latest().catch(unavailable); }, false, 'Refine latest');
+            } catch (error) {
+                unavailable(error);
+            }
+        }
         try {
-            detachEditor = mountWorkEditor({
+            const disposeEditor = mountWorkEditor({
                 element: selected,
                 opened: opened(),
-                ...(frameId ? { onImplement: sendToAgent } : {}),
+                initialDiscussions: basis.initialDiscussions,
+                retainSavedRevision: Boolean(originalRevision || input.refinement),
+                ...(!frozen && !signedInLink ? {
+                    onSavedRevision: async (saved: ArtifactRevisionV1) => {
+                        await displayed.write(ref, saved, { ...options, round: input.round }, 'refined', originalRevision);
+                    },
+                } : {}),
+                ...(frameId ? { onImplement: (saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, id: string) =>
+                    sendToAgent(saved, id),
+                } : {}),
                 ...(sourceId ? { readProjectLibrary: () => breakpointReadsForOpen.readProjectLibrary(sourceId) } : {}),
                 ...(basis.breakpointProjection ? {
                     initialBreakpointProjection: basis.breakpointProjection,
                 } : {}),
                 ...(studioProject && !revision && !frozen ? { figmaImport: {
                     projectKey: studioProject.projectKey, ...projectSource,
-                    onImported: (id, issues) => open(id, { followLocation: true, diagnostics: issues }),
+                    onImported: async (id, issues) => { await open(id, { followLocation: true, diagnostics: issues }); },
                 } } : {}),
-                ...(frozen ? { readOnly: true, frozenPreview: true } : revision || signedInLink ? { readOnly: true } : {
+                ...(input.refinement ? { refinement: true, startRefinement: input.refinementNote ?? true } : {}),
+                ...(input.proposal ? { initialProposalRef: input.proposal } : {}),
+                ...(frozen ? { readOnly: true, frozenPreview: true } : (revision && !input.refinement) || signedInLink ? { readOnly: true } : {
                     reopen,
                     async readHistoricalWork(selected: ArtifactRevisionV1) {
                         const historical = await readWork(artifactId, selected);
                         return openedWork(historical, historical.breakpointProjection
                             ? await untilReadRetires(historical.breakpointProjection, signal) : undefined);
                     },
-                    openWork: (id: string) => open(id, { followLocation: true }),
-                    onCreatedWork: (id: string) => open(id, { followLocation: true }),
+                    openWork: async (id: string) => { await open(id, { followLocation: true }); },
+                    onCreatedWork: async (id: string) => { await open(id, { followLocation: true }); },
                     onStoreReplace: recover,
                     ...(['owner', 'admin'].includes(basis.artifact.access) ? {
                         openWorkShare: anchor => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share', ...projectSource },
                             anchor ? { ...options, anchor } : options),
                     } : {}),
                     ...(studioProject?.checkout?.serverId === serverId ? {
-                        copyToRepo: { checkout: studioProject.checkout, onCopied: (ref: DesignRepoRef) => openRepoCopy(ref, artifactId) },
+                        copyToRepo: { checkout: studioProject.checkout, onCopied: (ref: DesignRepoRef) => openRepoLocation(ref, designStudioWorkPath(artifactId)) },
                     } : {}),
                 }),
+                ...(!frozen && !signedInLink && basis.artifact.access !== 'view' ? {
+                    onRefineNote: refine,
+                    ...(frameId && originalRevision && selectedRevision && !input.refinement ? { onRefine: refine } : {}),
+                } : {}),
                 editorOptions: {
-                    ...(frameId ? focusFrame(opened(), frameId) : {}),
+                    ...(input.refinementNote ? {
+                        ...focusFrame(opened(), input.refinementNote.frameId),
+                        initialSelection: { frameId: input.refinementNote.frameId, layerId: input.refinementNote.nodeId },
+                    } : frameId ? focusFrame(opened(), frameId) : {}),
                     ...(!frozen && (signedInLink || basis.artifact.access === 'view') ? {
                         onDuplicate: () => duplicateSavedDesign(opened(), signal),
                     } : {}),
-                    ...(panelRunId && sessionId ? { onRegenerate: () => { void regenerate(panelRunId, sessionId); } } : {}),
+                    ...(panelRunId && sessionId && !frozen && !signedInLink ? {
+                        onRegenerate: () => { void regenerate(panelRunId, sessionId); },
+                    } : {}),
                     ...(target.kind === 'app' && !studioProject && !signedInLink ? { onBack: goHome } : {}),
                 },
                 // The pushed room for this work; a host without presence simply shows nobody.
@@ -501,7 +717,9 @@ export async function mountDesignPage(context: RenderContext) {
                         hostApi.watchPresence(location, listener, watchOptions),
                 } : {}),
             });
+            detachEditor = () => { request.abort(); disposeEditor(); };
         } catch (error) {
+            request.abort();
             unavailable(error, recover);
             return;
         }
@@ -531,88 +749,118 @@ export async function mountDesignPage(context: RenderContext) {
             importDiagnostics.append(heading, list);
             status.after(importDiagnostics);
         }
+        return opened();
     }
 
     async function openPanel(id: string) {
         const { mountDesignPanelWidget } = await import('./mountDesignPanelWidget.js');
         if (signal.aborted) return;
         const card = document.createElement('div');
-        const mix = document.createElement('section');
-        const close = document.createElement('button');
+        card.setAttribute('data-design-panel', '');
+        const editor = document.createElement('section');
         const canvas = document.createElement('div');
-        close.type = 'button';
-        close.textContent = 'Close Mix';
-        mix.hidden = true;
-        mix.append(close, canvas);
-        selected.replaceChildren(card, mix);
-        const proposalThreads = new Map<string, NonNullable<Parameters<NonNullable<DesignEditorMountInput['onProposalThread']>>[0]>>();
-        let draft: { parts: readonly DesignMixPart[]; prompt: string } = { parts: [], prompt: '' };
-        let detachMix: (() => void) | undefined;
-        let active: DesignPanelCandidateSelection | undefined;
-        let resetMixCard: (() => void) | undefined;
-        function closeMix() {
-            detachMix?.();
-            detachMix = undefined;
-            active = undefined;
-            draft = { parts: [], prompt: '' };
-            proposalThreads.clear();
-            mix.hidden = true;
-            if (!signal.aborted) resetMixCard?.();
-            resetMixCard = undefined;
+        editor.hidden = true;
+        editor.append(canvas);
+        selected.replaceChildren(card, editor);
+        let closeMountedEditor: (() => void) | undefined;
+        let onCloseEditor: (() => void) | undefined;
+        function closePanelEditor() {
+            closeMountedEditor?.();
+            closeMountedEditor = undefined;
+            card.hidden = false;
+            editor.hidden = true;
+            const restoreStatus = onCloseEditor;
+            onCloseEditor = undefined;
+            if (!signal.aborted) restoreStatus?.();
         }
-        close.addEventListener('click', closeMix, options);
-        const matches = (source: DesignMixPinned, candidate: DesignPanelCandidateSelection) =>
-            source.ref.serverId === candidate.ref.serverId && source.ref.artifactId === candidate.ref.artifactId
-            && source.revision.headerVersion === candidate.ref.revision.headerVersion
-            && source.revision.bodyVersion === candidate.ref.revision.bodyVersion;
-        function openMix(candidate: DesignPanelCandidateSelection, candidates: readonly DesignPanelCandidateSelection[]) {
-            if (active === candidate || signal.aborted) return;
-            detachMix?.();
-            active = candidate;
-            mix.hidden = false;
-            const annotate = (work: DesignWorkV1, pinned: DesignMixPinned, parts: readonly DesignMixPart[]) =>
-                parts.map(part => part.source ? part : designMixPart(work, part.frameId, part.layerId, candidate.index + 1, pinned));
-            const initialParts = draft.parts.map(part => {
-                if (!part.source || !matches(part.source, candidate)) return part;
-                const { source: _, ...local } = part;
-                return local;
+        function openPanelEditor(label: string, input: Omit<Parameters<typeof mountWorkEditor>[0], 'element'>, onClose: () => void) {
+            closePanelEditor();
+            closeMountedEditor = mountWorkEditor({ ...input, element: canvas,
+                editorOptions: { ...input.editorOptions, onBack: closePanelEditor, backLabel: label },
             });
-            const { opened } = candidate;
-            detachMix = mountWorkEditor({
-                element: canvas, opened, readOnly: true, onImplement: sendToAgent,
-                editorOptions: { ...focusFrame(opened, candidate.frameId), initialTool: 'mix',
-                    initialMix: { parts: initialParts, prompt: draft.prompt }, onBack: closeMix },
-                onMixDraft: (parts, prompt) => {
-                    const { revision, ...ref } = candidate.ref;
-                    draft = { parts: annotate(opened.work, { ref, revision }, parts), prompt };
-                },
-                onProposalThread: thread => {
-                    if (thread) proposalThreads.set(opened.artifactId, thread);
-                    else proposalThreads.delete(opened.artifactId);
-                },
-                async applyMix(work, pinned, parts, prompt) {
-                    const input = designMixApplyInput(work, pinned, annotate(work, pinned, parts), prompt, {
-                        workForSource: source => candidates.find(candidate => matches(source, candidate))?.opened.work,
-                        proposalForDestination: destination => {
-                            const parentMessageRef = proposalThreads.get(destination.ref.artifactId);
-                            return parentMessageRef ? { parentMessageRef, localId: globalThis.crypto.randomUUID() } : undefined;
-                        },
-                    });
-                    if (!input) throw new Error('Pick parts from at least two variants to mix them.');
-                    const result = await executeAction(DESIGN_ACTION_IDS.mixApply, input as unknown as JsonValue, options);
-                    if (signal.aborted || isPluginActionApprovalRequestCreated(result)) return;
-                    if (!isRecord(result) || (result.kind !== 'proposed' && result.kind !== 'applied')) {
-                        throw new Error('The Design mix outcome is unavailable.');
-                    }
-                    status.textContent = result.kind === 'proposed'
-                        ? 'The mix was proposed in the Design discussion.' : 'The mix was saved to the destination variant.';
-                    closeMix();
-                },
-            });
+            onCloseEditor = onClose;
+            card.hidden = true;
+            editor.hidden = false;
+        }
+        async function refine(candidate: DesignPanelCandidateSelection, protection?: { part: DesignMixPart; locked: boolean }) {
+            const part = protection?.part;
+            const { ref, frameId, original } = candidate;
+            return checkRefine(ref.artifactId, ref.revision, async (basis, show) => {
+                const opened = openedWork(basis);
+                if (!opened.canEdit) throw new Error('You need edit access to refine this Design.');
+                if (part && !opened.work.frames[part.frameId]?.layerTree.nodes[part.layerId]) {
+                    throw new Error('This Design part is unavailable in the latest revision.');
+                }
+                if (show) show(openedWork(basis, basis.breakpointProjection
+                    ? await untilReadRetires(basis.breakpointProjection, signal) : undefined));
+                flushSync(() => openPanelEditor(part ? 'Close Work' : 'Close refinement', {
+                    opened, retainSavedRevision: true,
+                    ...(protection ? { initialLayerLock: { frameId: protection.part.frameId, layerId: protection.part.layerId,
+                        lock: protection.locked ? 'full' : null } } : { refinement: true, startRefinement: true }),
+                    editorOptions: { ...focusFrame(opened, part?.frameId ?? frameId),
+                        ...(part ? { initialSelection: { frameId: part.frameId, layerId: part.layerId } } : {}) },
+                    onSavedRevision: async saved => {
+                        await displayed.write(ref, saved, { ...options, round: candidate.round }, 'refined', original);
+                    },
+                    onImplement: (saved, id) => sendToAgent(saved, id),
+                    async reopen(requested) {
+                        const next = await readWork(ref.artifactId, requested);
+                        const current = openedWork(next, next.breakpointProjection
+                            ? await untilReadRetires(next.breakpointProjection, signal) : undefined);
+                        return requested ? { ...current, revision: requested } : current;
+                    },
+                    ...(basis.breakpointProjection ? { initialBreakpointProjection: basis.breakpointProjection } : {}),
+                }, () => onPanelActive?.()));
+            }, candidate);
+        }
+        const composer = typeof hostApi.readComposer === 'function' && typeof hostApi.applyComposer === 'function'
+            ? createDesignExploreComposer(hostApi, id, options) : undefined;
+        async function restoreTurn(candidate: DesignPanelCandidateSelection) {
+            const { original, ref } = candidate;
+            if (!original) return;
+            if (sameDesignRevision(original, ref.revision)) return;
+            const head = await readWork(ref.artifactId);
+            const result = await executeAction(DESIGN_ACTION_IDS.restore, {
+                ref: { serverId: ref.serverId, artifactId: ref.artifactId },
+                expectedRevision: head.artifact.revision,
+                bodyVersion: original.bodyVersion,
+            }, options);
+            if (isPluginActionApprovalRequestCreated(result)) throw new Error('Approve the request to restore this Design.');
+            const revision = ArtifactRevisionV1Schema.parse(isRecord(result) ? result.revision : undefined);
+            await displayed.write(ref, revision, { ...options, round: candidate.round }, 'refined', original);
+            return revision;
         }
         let panelBreakpointReads: ReturnType<typeof breakpointReads> | undefined;
+        const invocationResource = (runId: string) => ({ hostRead: 'workflow.run.invocations.list' as const,
+            input: { runId, includeContent: true as const } });
+        function parseInvocations(bytes: Uint8Array): unknown {
+            return JSON.parse(new TextDecoder().decode(bytes));
+        }
+        async function readInvocations(runId: string, readOptions: typeof options): Promise<unknown> {
+            const { bytes } = await hostApi.readResource(invocationResource(runId), readOptions);
+            readOptions.signal.throwIfAborted();
+            return parseInvocations(bytes);
+        }
+        const panelRunId = isRecord(launchInput) && typeof launchInput.panelRunId === 'string' ? launchInput.panelRunId : undefined;
         const dispose = mountDesignPanelWidget({
+            ...(panelRunId && typeof hostApi.deviceState === 'function' ? { mixDraft: designPanelMixDraft(hostApi, id, panelRunId, options) } : {}),
             element: card, signal, session: { serverId, sessionId: id }, launchInput, executeAction,
+            presentFailure: failureWords,
+            feedbackPresentation: { hostApi, surface: context.surface },
+            readSessionEngine,
+            readInvocations,
+            observeInvocations: async (runId, receive, watchOptions) => {
+                const read = () => readInvocations(runId, watchOptions).then(receive, () => undefined);
+                const observation = await hostApi.watchResource(invocationResource(runId), event => {
+                    if (event.kind === 'invalidated') void read();
+                }, watchOptions);
+                if (observation.initialSnapshot) {
+                    receive(parseInvocations(observation.initialSnapshot.bytes));
+                } else {
+                    void read();
+                }
+                return observation;
+            },
             readCandidate: async (ref, readOptions) => {
                 const basis = await readWork(ref.artifactId, ref.revision, readOptions,
                     panelBreakpointReads ??= breakpointReads(readOptions));
@@ -621,16 +869,173 @@ export async function mountDesignPage(context: RenderContext) {
             },
             onOpenInDetails: candidate => hostApi.openSurface(DESIGN_DETAILS_ID, {
                 artifactId: candidate.ref.artifactId, revision: candidate.ref.revision, frameId: candidate.frameId,
-                ...(isRecord(launchInput) && typeof launchInput.panelRunId === 'string' ? { panelRunId: launchInput.panelRunId } : {}),
-            }, options),
-            onImplement: candidate => sendToAgent(candidate.opened, candidate.frameId),
-            onSelectToMix: (candidate, candidates, onClose) => {
-                openMix(candidate, candidates);
-                resetMixCard = onClose;
+                displayedRevision: candidate.ref.revision,
+                ...(candidate.original ? { originalRevision: candidate.original } : {}),
+                ...(candidate.round ? { round: candidate.round } : {}),
+                ...(panelRunId ? { panelRunId } : {}),
+            // Details is a multiple-instance placement: one tab per Work, so reopening a Work reuses its tab.
+            }, { ...options, instanceKey: candidate.ref.artifactId }),
+            onImplement: candidate => sendToAgent({ ...candidate.opened, revision: candidate.ref.revision }, candidate.frameId,
+                candidate.retainedDraft),
+            onRefine: refine,
+            onPreviewDraft(opened, frameId) {
+                // Never saved, so it is drawn as a frozen preview: read-only, outside the live room and its discussions.
+                openPanelEditor('Close preview', { opened, readOnly: true, frozenPreview: true, editorOptions: focusFrame(opened, frameId) },
+                    () => onPanelActive?.());
             },
-            onFocusVariant: (candidate, candidates) => { if (active) openMix(candidate, candidates); },
+            onFeedbackPart(candidate, part, audience) {
+                openPanelEditor('Close feedback', {
+                    opened: { ...candidate.opened, revision: candidate.ref.revision },
+                    editorOptions: { ...focusFrame(candidate.opened, part.frameId),
+                        initialFeedback: { frameId: part.frameId, layerId: part.layerId, audience } },
+                }, () => onPanelActive?.());
+            },
+            async onShowDrawn(candidate, drawn) {
+                if (!candidate.original || !candidate.refinement) return;
+                const refinement = { ...candidate.refinement, showing: drawn ? 'drawn' as const : 'refined' as const };
+                if (await displayed.write(candidate.ref, refinement.revision, { ...options, round: candidate.round }, refinement.showing, candidate.original)) {
+                    return { revision: drawn ? candidate.original : refinement.revision, original: candidate.original, refinement };
+                }
+            },
+            onRestoreTurn: restoreTurn,
+            displayedRound: displayed,
+            readDisplayedRevision: (ref, readOptions) => displayed.read(ref, ref.revision, readOptions),
+            onActivity: onActive => {
+                onPanelActive = onActive;
+                return () => { if (onPanelActive === onActive) onPanelActive = undefined; };
+            },
+            ...(composer ? { explore: {
+                active: composer.active,
+                open: composer.write,
+                async restore(value, note) { await composer.write(value, { note, restore: true }); },
+            } } : {}),
+            async prepareMix(parts, candidates, controls) {
+                const sources = parts.flatMap(part => part.source ? [part.source] : []);
+                if (sources.length !== parts.length || !sources[0]) throw new Error('A selected Design is unavailable.');
+                const opened = new Map<string, DesignArtifactEditorOpened>();
+                const sourceKey = (source: Pick<typeof sources[number], 'ref' | 'revision'>) => JSON.stringify([source.ref, source.revision]);
+                const uniqueSources = new Map(sources.map(source => [sourceKey(source), source]));
+                await Promise.all([...uniqueSources].map(async ([key, source]) => opened.set(key, await controls.readPinned(source))));
+                function readSource(source: Pick<typeof sources[number], 'ref' | 'revision'>) {
+                    return opened.get(sourceKey(source));
+                }
+                const first = sources[0];
+                const mix = designMixApplyInput(readSource(first)!.work, first, parts, '', {
+                    workForSource: source => readSource(source)?.work,
+                    proposal: { localId: globalThis.crypto.randomUUID() },
+                });
+                if (!mix) throw new Error('Pick parts from at least two variants to mix them.');
+                const input = mix;
+                function selectedFrame(source: typeof input.destination) {
+                    const item = readSource(source);
+                    const frame = item?.work.frames[source.frameId];
+                    if (!item || !frame) throw new Error('A selected Design is unavailable.');
+                    return { opened: item, work: item.work, frame };
+                }
+                const destination = selectedFrame(input.destination);
+                const composed = prepareMix(input, { destination, sources: input.variants.map(selectedFrame) });
+                const { proposal: _proposal, ...recipe } = input;
+                const title = destination.opened.title;
+                const destinationPart = parts.find(part => part.source && sourceKey(part.source) === sourceKey(input.destination));
+                const candidate = candidates.find(row => row.index + 1 === destinationPart?.variantIndex
+                    && row.ref.artifactId === input.destination.ref.artifactId && row.ref.serverId === input.destination.ref.serverId);
+                const original = candidate?.original ?? input.destination.revision;
+                const copied = new Set(composed.mappings.map(mapping => designMixPartKey({
+                    variantIndex: 0, name: '', label: '', frameId: mapping.source.frameId,
+                    layerId: mapping.nodeId, source: mapping.source,
+                })));
+                let appliedRevision: ArtifactRevisionV1 | undefined;
+                let proposal: { receipt: unknown } | undefined;
+                let busy = false;
+                function run(operation: () => Promise<void>) {
+                    if (busy) return;
+                    busy = true;
+                    publishPreview();
+                    void operation().catch(error => {
+                        controls.notice({ tone: 'failed', text: isPluginError(error) && error.code === 'design_mix_apply_first'
+                            ? 'Apply this Mix before sending it to the agent.' : error instanceof Error ? error.message : 'The Mix could not be completed.' });
+                    }).finally(() => {
+                        busy = false;
+                        if (!signal.aborted) publishPreview();
+                    });
+                }
+                async function adoptRevision(revision: ArtifactRevisionV1) {
+                    appliedRevision = revision;
+                    controls.clearSelection();
+                    await displayed.write(input.destination.ref, revision, { ...options, round: candidate?.round }, 'refined', original);
+                    if (candidate) await controls.refresh(candidate, revision);
+                    controls.notice({ tone: 'done', text: `The Mix is now revision ${revision.bodyVersion} of ${title}.` });
+                }
+                function reviewMix() {
+                    const pending = proposal;
+                    if (!pending) return;
+                    try {
+                        openPanelEditor('Close review', {
+                            opened: destination.opened,
+                            initialProposalResult: pending.receipt,
+                            async reopen(revision) {
+                                return revision ? controls.readPinned({ ...input.destination, revision })
+                                    : openedWork(await readWork(destination.opened.artifactId));
+                            },
+                            onInitialProposalDisposition(disposition) {
+                                if (signal.aborted || proposal !== pending) return;
+                                proposal = undefined;
+                                closePanelEditor();
+                                showStatus('');
+                                if (disposition.kind === 'accepted') run(() => adoptRevision(disposition.revision));
+                                else {
+                                    controls.preview(undefined);
+                                    controls.notice({ tone: 'done', text: 'The Mix was declined. Your parts are still selected.' });
+                                }
+                            },
+                        }, () => {});
+                        showStatus('');
+                    } catch (error) {
+                        unavailable(error, reviewMix, 'The Mix review could not be opened.');
+                    }
+                }
+                function publishPreview() {
+                    controls.preview({ ...preview, busy, ...(appliedRevision ? { outcome: 'applied', onApply: undefined }
+                        : proposal ? { outcome: 'proposed', onApply: undefined, onImplement: reviewMix } : {}) });
+                }
+                const preview: DesignPanelMix = {
+                    destination: title, parts: parts.filter(part => copied.has(designMixPartKey(part))),
+                    work: composed.work, frameId: composed.frame.frameId,
+                    ...(destination.opened.media ? designBrowserMedia(destination.opened.media) : {}),
+                    onBack() {
+                        controls.preview(undefined);
+                    },
+                    onApply() {
+                        if (appliedRevision || proposal) return;
+                        run(async () => {
+                            const result = await executeAction(DESIGN_ACTION_IDS.mixApply, projectNativeJsonValueForTransport(input), options);
+                            if (signal.aborted || isPluginActionApprovalRequestCreated(result)) return;
+                            if (isRecord(result) && result.kind === 'proposed') {
+                                proposal = { receipt: result.result };
+                                return;
+                            }
+                            if (!isRecord(result) || result.kind !== 'applied') throw new Error('The Design Mix outcome is unavailable.');
+                            await adoptRevision(ArtifactRevisionV1Schema.parse(result.revision));
+                        });
+                    },
+                    onImplement() {
+                        run(async () => {
+                            if (appliedRevision) {
+                                const saved = await controls.readPinned({ ...input.destination, revision: appliedRevision });
+                                await sendToAgent(saved, composed.frame.frameId);
+                                return;
+                            }
+                            const handoff = await deliverToAgent(projectNativeJsonValueForTransport({
+                                ...recipe, sessionId: id, idempotencyKey: globalThis.crypto.randomUUID(),
+                            }));
+                            controls.notice({ tone: handoff.approvalPending ? 'waiting' : 'done', text: handoff.outcome });
+                        });
+                    },
+                };
+                publishPreview();
+            },
         });
-        detachEditor = () => { closeMix(); dispose(); };
+        detachEditor = () => { closePanelEditor(); dispose(); };
         showStatus('');
     }
 
@@ -684,16 +1089,19 @@ export async function mountDesignPage(context: RenderContext) {
     } else if (widget && sessionId && (launch?.panelRunId !== undefined || !artifactId)) {
         await openPanel(sessionId);
     } else if (route?.kind === 'work') {
-        await open(route.artifactId);
+        await open(route.artifactId, { proposal: readDesignStudioProposal(launchInput) });
     } else if (route?.kind === 'repo-work') {
         await openRepo(route.ref);
     } else if (artifactId) {
         const revision = launch?.revision === undefined ? undefined : ArtifactRevisionV1Schema.parse(launch.revision);
         const frameId = typeof launch?.frameId === 'string' ? launch.frameId : undefined;
         const panelRunId = typeof launch?.panelRunId === 'string' ? launch.panelRunId : undefined;
-        await open(artifactId, { followLocation: true, revision, frameId, panelRunId });
+        const originalRevision = ArtifactRevisionV1Schema.safeParse(launch?.originalRevision).data;
+        const displayedRevision = ArtifactRevisionV1Schema.safeParse(launch?.displayedRevision).data;
+        const round = DesignImprovementRoundIdentitySchema.safeParse(launch?.round).data;
+        await open(artifactId, { followLocation: true, revision, frameId, panelRunId, originalRevision, displayedRevision, round });
     } else if (route?.kind === 'system') {
-        showSavedSystem(route.artifactId, readDesignStudioSystemTab(launchInput));
+        showSavedSystem(route.artifactId, readDesignStudioSystemTab(launchInput), route.scope);
     } else if (route?.kind === 'import') {
         const starter = readDesignStudioStarter(launchInput);
         if (starter === 'figma') {

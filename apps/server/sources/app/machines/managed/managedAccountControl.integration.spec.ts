@@ -177,7 +177,7 @@ describe('Account-owned managed control without a controller', () => {
             .toMatchObject({ active: true, latestTurnStatus: 'in_progress' });
         const ownerRow = await db.session.findUniqueOrThrow({ where: { id: active },
             select: createV2SessionOwnerRowSelect(test.owner.id) });
-        expect(mapV2SessionOwnerRow(ownerRow, "plain")).toMatchObject({
+        expect(mapV2SessionOwnerRow(ownerRow, { ownerAccountMode: "plain" })).toMatchObject({
             active: false, latestTurnStatus: 'cancelled', lifecycleStateReason: 'machine_deleted',
         });
         await expect(reportManagedIntent(report)).rejects.toMatchObject({ code: 'request_conflict' });

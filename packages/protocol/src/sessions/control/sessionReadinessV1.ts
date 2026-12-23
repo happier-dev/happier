@@ -46,6 +46,7 @@ export type SessionReadinessRepairV1 = z.infer<typeof SessionReadinessRepairV1Sc
 export const SessionCredentialReadinessV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('not_required') }),
   z.strictObject({ kind: z.literal('unknown') }),
+  z.strictObject({ kind: z.literal('unselected') }),
   z.strictObject({ kind: z.literal('team'), resourceId: z.string().check(z.minLength(1)),
     teamId: z.string().check(z.minLength(1)), readiness: z.nullable(TeamCredentialResourceReadinessV1Schema),
     recoveryAction: z.nullable(TeamCredentialResourceRecoveryActionV1Schema) }),
@@ -111,8 +112,8 @@ export function readSessionOperationCredentialReadinessV1(input: Omit<Parameters
   }
   const selected = resolveConnectedAccountPurposeSelectedAccountV1({ ...input, serviceRefs: declared.serviceRefs });
   const target = input.bindings.bindings.find(binding => qualifiedPurposeKey(binding.purpose) === key)?.target;
-  if (!target) return { kind: 'unknown' };
-  const account = target?.kind === 'account' ? target.account : selected?.ref;
+  if (!target) return { kind: 'unselected' };
+  const account = target.kind === 'account' ? target.account : selected?.ref;
   const repair: SessionReadinessRepairV1 | null = account && declared.serviceRefs.some(service =>
     service.pluginId === account.service.pluginId && service.localId === account.service.localId)
     ? { actionId: 'connectedServices.authentication.beginReconnect', input: { machineId: input.machineId, account } } : null;
@@ -195,6 +196,7 @@ export function composeSessionReadinessV1(facts: SessionReadinessFactsV1,
   if (facts.agent.state !== 'ready') return result('unknown', 'agent', 'agent_execution_state_unknown');
   if (!facts.invocation) return result('unknown', 'invocation', 'invocation_access_unknown');
   if (credentialRequired && (credential.kind === 'not_required' || credential.kind === 'unknown'
+    || credential.kind === 'unselected'
     || (credential.kind === 'personal' && credential.usable === null))) return result('unknown', 'credential',
     credential.kind === 'personal' ? 'personal_credential_readiness_unknown' : 'credential_selection_unknown');
   return result('ready', null);

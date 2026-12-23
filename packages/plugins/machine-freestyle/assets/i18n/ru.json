@@ -1,0 +1,15 @@
+{
+  "plugins.machine.freestyle.actions.check": "Проверить доступ к Freestyle",
+  "plugins.machine.freestyle.actions.options": "Выбрать снимок Freestyle",
+  "plugins.machine.freestyle.actions.acquire": "Создать виртуальную машину Freestyle",
+  "plugins.machine.freestyle.actions.reconcile": "Восстановить виртуальную машину Freestyle",
+  "plugins.machine.freestyle.actions.bootstrap": "Подготовить гостевую систему Freestyle",
+  "plugins.machine.freestyle.actions.inspect": "Посмотреть сведения о виртуальной машине Freestyle",
+  "plugins.machine.freestyle.actions.power": "Изменить состояние питания виртуальной машины Freestyle",
+  "plugins.machine.freestyle.actions.destroy": "Удалить виртуальную машину Freestyle",
+  "plugins.machine.freestyle.actions.prepare-build": "Создать снимок Freestyle",
+  "plugins.machine.freestyle.actions.prepare-inspect": "Проверить подготовленный снимок Freestyle",
+  "plugins.machine.freestyle.actions.prepare-destroy": "Удалить подготовленный снимок Freestyle",
+  "plugins.machine.freestyle.actions.exec": "Выполнить команду в гостевой системе Freestyle",
+  "plugins.machine.freestyle.actions.put-file": "Записать файл в гостевую систему Freestyle"
+}

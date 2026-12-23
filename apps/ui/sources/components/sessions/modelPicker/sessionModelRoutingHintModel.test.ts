@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { describe, expect, it, vi } from 'vitest';
 import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import {
@@ -98,7 +99,7 @@ describe('Routing hint in the agent/model picker', () => {
     const keys = targets.map(sessionModelRoutingHintPoolKey);
     const answer = { bytes: new TextEncoder().encode(JSON.stringify(ready)),
       contentType: 'application/json', digest: 'selection' };
-    const slow = Promise.withResolvers<typeof answer>();
+    const slow = createDeferred<typeof answer>();
     const store = createPluginUiResourceStore({ client: {
       readResource: async (reference) => reference === keys[12] ? slow.promise : answer,
     } });

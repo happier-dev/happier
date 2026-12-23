@@ -704,7 +704,7 @@ export type ReadAccountScopedPredecessorHistory = () => Promise<RecoverySelected
 export type AccountScopedPredecessorHistorySource = ReadAccountScopedPredecessorHistory
   | Pick<ReturnType<typeof createRecoverySelectedResealHistoryReader>, 'read'>;
 
-function useAccountScopedPredecessorHistory(source?: AccountScopedPredecessorHistorySource) {
+export function useAccountScopedPredecessorHistory(source?: AccountScopedPredecessorHistorySource) {
   return typeof source === 'object'
     ? { read: source.read, dispose: () => {} }
     : createRecoverySelectedResealHistoryReader(source);
@@ -748,6 +748,8 @@ export function createAccountScopedStoredContentHistoryReader(readPredecessorHis
       if (opened.status !== 'unavailable') return opened;
       return await decodePredecessor() ?? opened;
     },
+    // Nested private values use the same selected lease as their containing stored object.
+    readPredecessorHistory: history.read,
     dispose: history.dispose,
   };
 }

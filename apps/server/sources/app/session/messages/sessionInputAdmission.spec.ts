@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { EffectiveSessionAccess } from "@/app/session/access/sessionAccess";
+import { readSessionMachineDriveRefusalInTx, type EffectiveSessionAccess } from "@/app/session/access/sessionAccess";
+import type { Tx } from "@/storage/inTx";
 import { projectSessionAccessCapabilitiesV1, SessionMessagesPageV1Schema, SessionExternalShareableMessagesPageV1Schema, SessionInputAdmissionReceiptV1Schema } from "@happier-dev/protocol";
 import { UpdateBodySchema } from "@happier-dev/protocol/updates";
-import { buildSessionInputAdmissionReceipt, readStoredSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, projectSessionInputAdmissionReceipt } from "./sessionInputAdmission";
+import { buildSessionInputAdmissionReceipt, readStoredSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, projectSessionInputAdmissionReceipt,
+    readStoredCommittedSessionInputMachineTarget } from "./sessionInputAdmission";
 import { buildNewMessageUpdate, buildMessageUpdatedUpdate } from "@/app/events/eventPayloadBuilders";
 import { serializePendingMaterializedMessage } from '@/app/session/pending/serializePendingMaterializedMessage';
 
@@ -12,6 +14,53 @@ const access: EffectiveSessionAccess = {
 };
 
 describe("Session input admission constraints", () => {
+    it('retains a Home-hosted Session target for input and refuses a retargeted or mixed placement', () => {
+        const target = { kind: 'home', homeId: 'home', accountId: 'owner', sessionId: 'hosted' };
+        const row = { id: 'hosted', accountId: 'owner', archivedAt: null, runtimeMachineTarget: target };
+        expect(readStoredCommittedSessionInputMachineTarget(row)).toEqual(target);
+        expect(readStoredCommittedSessionInputMachineTarget({ ...row, archivedAt: new Date(1) })).toBeNull();
+        expect(readStoredCommittedSessionInputMachineTarget({ ...row, runtimeMachineTarget: null })).toBeUndefined();
+        expect(readStoredCommittedSessionInputMachineTarget({
+            ...row, runtimeMachineTarget: { ...target, sessionId: 'another-session' },
+        })).toBeNull();
+        expect(readStoredCommittedSessionInputMachineTarget({
+            ...row, runtimeMachineTarget: { ...target, accountId: 'another-account' },
+        })).toBeNull();
+        expect(readStoredCommittedSessionInputMachineTarget({
+            ...row, runtimeMachineTarget: { ...target, machineId: 'carrier', installationId: 'installation' },
+        })).toBeNull();
+    });
+    it('refuses malformed retained Home placement even with an eligible Restricted carrier', async () => {
+        const accountId = 'owner';
+        const sessionId = 'hosted';
+        const machineId = 'carrier';
+        const target = { kind: 'home', homeId: 'home', accountId, sessionId };
+        let runtimeMachineTarget: unknown = null;
+        // The storage and current-Machine resolver are fixture boundaries. Drive and placement admission are real.
+        const reader = {
+            session: { findUnique: async () => ({ id: sessionId, accountId, archivedAt: null, runtimeMachineTarget }) },
+            machine: { findFirst: async () => ({
+                accessClass: 'restricted', driveReach: { kind: 'own_machine' },
+                installationKeyIsPredecessor: false, signInId: 'signed-in-carrier', account: { machineDriveReach: null },
+            }) },
+        } as unknown as Tx;
+        const admit = () => readSessionMachineDriveRefusalInTx(reader, {
+            accountId, sessionId, callerMachineId: machineId, targetMachineId: machineId,
+            resolveCurrentSessionMachine: async () => machineId,
+        });
+        expect(await admit()).toBeNull();
+        for (const candidate of [
+            target,
+            { ...target, machineId, installationId: 'carrier-installation' },
+            { ...target, accountId: 'another-account' },
+            { ...target, sessionId: 'another-session' },
+        ]) {
+            runtimeMachineTarget = candidate;
+            expect(await admit(), JSON.stringify(candidate)).toMatchObject({
+                code: 'machine_reach_denied', details: { rule: { kind: 'own_machine' } },
+            });
+        }
+    });
     it.each(['authenticatedAccount', 'authenticatedMachine'] as const)('retains only explicit quiet review intent through the %s receipt and transport projection', issuer => {
         const inputAdmissionReceipt = buildSessionInputAdmissionReceipt({
             ...(issuer === 'authenticatedAccount' ? { issuer, access } : { issuer }),

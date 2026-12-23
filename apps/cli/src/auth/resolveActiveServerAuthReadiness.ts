@@ -40,6 +40,8 @@ export type ActiveServerAuthReadiness = Readonly<{
   machineId: string | null;
   machineRegistrationState: MachineRegistrationState;
   machineRegistered: boolean;
+  /** The Home's typed reason for refusing this Machine for the stored sign-in; null when it has none. */
+  machineRegistrationReason: string | null;
 }>;
 
 type ActiveServerAuthReadinessDeps = Readonly<{
@@ -79,6 +81,7 @@ export async function resolveActiveServerAuthReadiness(
       ? 'server-confirmed'
       : 'local-only';
   const machineRegistered = machineRegistrationState === 'server-confirmed';
+  const machineRegistrationReason = registration.signInRefusal ?? null;
 
   if (!credentials) {
     return {
@@ -91,6 +94,7 @@ export async function resolveActiveServerAuthReadiness(
       machineId,
       machineRegistrationState,
       machineRegistered,
+      machineRegistrationReason,
     };
   }
 
@@ -122,5 +126,6 @@ export async function resolveActiveServerAuthReadiness(
     machineId,
     machineRegistrationState,
     machineRegistered,
+    machineRegistrationReason,
   };
 }

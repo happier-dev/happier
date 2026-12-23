@@ -98,4 +98,4 @@ it('L12 rows15/16 keeps checkout worker choices across fresh reads, rejects stal
   if (!serviceAfterReset.ok) throw new Error(serviceAfterReset.errorCode);
   ProjectServicePlacementActionOutputSchemasV1['projects.service.placement.get'].parse(serviceAfterReset.result);
   expect(await read(neighbor)).toEqual(neighborBefore);
-}, 0);
+});

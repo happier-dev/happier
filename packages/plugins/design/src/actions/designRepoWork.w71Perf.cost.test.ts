@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { createDesignPackageAssetV1, type DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { decodeDesignRepoActionMedia, encodeDesignRepoActionMediaForEnvelope } from './designRepoContracts.js';
 import { copyDesignWorkToRepo, openDesignRepoWork, saveDesignRepoWork, type DesignRepoCheckout } from './designRepoWork.js';
 
 function createMemoryDesignCheckout(): DesignRepoCheckout {
@@ -15,6 +16,23 @@ function createMemoryDesignCheckout(): DesignRepoCheckout {
     async listDirectory() { return []; },
   };
 }
+
+it.each([2, 16])('measures a Repo open response fixed projection once while packing %i inline assets', count => {
+  const assets = Array.from({ length: count }, (_, index) =>
+    createDesignPackageAssetV1('image/png', new Uint8Array([137, 80, 78, 71, index])),
+  );
+  let titleReads = 0;
+  const frame = new Proxy({ title: 'Preview 😀' }, {
+    getOwnPropertyDescriptor(target, key) {
+      if (key === 'title') titleReads += 1;
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
+  });
+  const media = encodeDesignRepoActionMediaForEnvelope({ work: { frames: [frame] } }, { assets });
+
+  expect([...decodeDesignRepoActionMedia(media).assets.values()]).toEqual(assets);
+  expect(titleReads).toBe(1);
+});
 
 describe('W71 designRepoWork O(F) fontFaces and O(A) asset lookup cost contracts', () => {
   it('deduplicates and diffs 80 fontFaces and looks up 80 assets in linear O(N) property reads instead of O(N^2)', async () => {

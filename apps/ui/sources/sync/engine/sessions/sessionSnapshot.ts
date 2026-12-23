@@ -22,7 +22,7 @@ import { resolveSessionListDocumentAdmissionScopes as resolveDocumentAdmissionSc
     hasCurrentSessionListDisplayMetadata } from '@/sync/domains/session/sessionDocumentAdmission';
 import { readSessionDetailAccessProjectionVersion } from '@/sync/api/session/sessionDetailAccessProjection';
 import type { AgentStateOpenResult } from '@/sync/encryption/sessionEncryption';
-import { readSessionParts } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
+import { readSessionParts, SessionPartsHttpError, SessionPartsInvalidResponseError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { serverFetch } from '@/sync/http/client';
 import { bindAccountEncryptionObservation, readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
@@ -100,7 +100,7 @@ import { createSessionListOwnerContentReader, createSessionDisplayCrypto } from 
 import type { Encryption } from '@/sync/encryption/encryption';
 import { isSessionListRowVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { resolveSessionLiveConsumption } from '@/sync/runtime/sessionLiveConsumption';
-import { admitOpenedSessionListDisplayProjection, SESSION_LIST_OPENED_OWNER_DISPLAY } from '@/sync/domains/session/sessionDocumentAdmission';
+import { admitOpenedSessionListDisplayProjection, hasNewerObservedSessionMetadata, SESSION_LIST_OPENED_OWNER_DISPLAY } from '@/sync/domains/session/sessionDocumentAdmission';
 import {
     buildSessionOwnerMetadataUnavailableShell,
     projectSessionLayout1LockedOwnerVisibility,
@@ -416,7 +416,7 @@ export function buildRenderableFromRowAndCache(
             cachedEntry,
             undefined,
             knownContentAvailability,
-        ));
+        ), ownerMetadataRead.reason);
         return preserveSessionListRenderableStaleFields(
             existingRenderable ?? cachedRenderable,
             buildSessionListRenderableFromSession(
@@ -434,13 +434,13 @@ export function buildRenderableFromRowAndCache(
             undefined,
             ownerMetadataRead,
         );
-        const renderable = preserveSessionListRenderableStaleFields(
+        return preserveSessionListRenderableStaleFields(
             existingRenderable ?? cachedRenderable,
-            buildSessionListRenderableFromSession(hydratedSession as Session, existingRenderable ?? undefined),
+            buildSessionListRenderableFromSession(
+                hydratedSession,
+                existingRenderable ?? (hydratedSession.metadataUnavailable === true ? cachedRenderable : undefined),
+            ),
         );
-        return hydratedSession.metadataUnavailable === true && renderable.metadata == null
-            ? { ...renderable, metadataUnavailable: true }
-            : renderable;
     }
     // The Session key and shared content stay unopened, while the Account-owned envelope
     // can independently prove visibility. Keep same-layout readable details from the matching
@@ -796,7 +796,7 @@ function buildHydratedSessionRenderablePatch(
     const earlyTupleCurrentness = classifySessionTupleApplyCurrentness(currentRenderable, session);
     if (!earlyTupleCurrentness.metadataCurrent && !earlyTupleCurrentness.agentStateCurrent) return null;
 
-    const hydratedRenderable = buildSessionListRenderableFromSession(session as Session, currentRenderable);
+    const hydratedRenderable = buildSessionListRenderableFromSession(session, currentRenderable);
     const patch: Partial<Omit<SessionListRenderableSession, 'id'>> = {};
     const tupleCurrentness = classifySessionTupleApplyCurrentness(currentRenderable, hydratedRenderable);
     const metadataRevisionAdvances = tupleCurrentness.metadataCurrent
@@ -804,16 +804,16 @@ function buildHydratedSessionRenderablePatch(
 
     // An unopened layout-1 summary can already carry owner-only visibility at this same tuple.
     // Settling content replaces that projection with the full readable summary, not just its flag.
-    const shouldPatchMetadata =
-        hydratedRenderable.metadata != null
-        && tupleCurrentness.metadataCurrent
-        && (
+    const shouldPatchMetadata = tupleCurrentness.metadataCurrent && (
+        session.metadataUnavailable === true
+        || (hydratedRenderable.metadata != null && (
             currentRenderable.metadata == null
             || metadataRevisionAdvances
             || !hasCurrentSessionListDisplayMetadata(currentRenderable)
             || (isSessionContentReadable(readSessionContentAvailability(hydratedRenderable))
                 && !isSessionContentReadable(readSessionContentAvailability(currentRenderable)))
-        );
+        ))
+    );
     if (shouldPatchMetadata) {
         patch.metadata = hydratedRenderable.metadata;
         patch.metadataLayoutVersion = hydratedRenderable.metadataLayoutVersion;
@@ -854,7 +854,8 @@ function buildHydratedSessionRenderablePatch(
             admission = admitOpenedSessionListAgentState(admission, currentAdmission.openedAgentStateVersion);
         }
         if (admission && (!sameDocumentAdmission(currentRenderable[SESSION_LIST_DOCUMENT_ADMISSION], admission)
-            || currentRenderable[SESSION_LIST_DOCUMENT_ADMISSION]?.openedMetadataVersion !== admission.openedMetadataVersion
+            || currentAdmission?.[SESSION_LIST_OPENED_OWNER_DISPLAY] !== admission[SESSION_LIST_OPENED_OWNER_DISPLAY]
+            || currentAdmission?.openedMetadataVersion !== admission.openedMetadataVersion
             || currentRenderable[SESSION_LIST_DOCUMENT_ADMISSION]?.openedAgentStateVersion !== admission.openedAgentStateVersion
             || currentRenderable[SESSION_LIST_DOCUMENT_ADMISSION]?.observedMetadataVersion !== admission.observedMetadataVersion
             || currentRenderable[SESSION_LIST_DOCUMENT_ADMISSION]?.observedAgentStateVersion !== admission.observedAgentStateVersion)) {
@@ -943,46 +944,6 @@ function applyHydratedSessionRenderablePatches(params: Readonly<{
         flush: params.phase === 'flush' ? 1 : 0,
     });
     return patches.length;
-}
-
-function buildMetadataUnavailableRenderablePatches(params: Readonly<{
-    sessions: readonly HydratedSession[];
-    previousRenderables: ReadonlyMap<string, SessionListRenderableSession | null | undefined>;
-}>): SessionListRenderablePatch[] {
-    const patches: SessionListRenderablePatch[] = [];
-    for (const session of params.sessions) {
-        if (session.metadataUnavailable !== true) continue;
-        const previousRenderable = params.previousRenderables.get(session.id);
-        if (previousRenderable && !classifySessionTupleApplyCurrentness(previousRenderable, session).metadataCurrent) continue;
-        if (
-            readSessionMetadataLayoutVersion(session.metadataLayoutVersion) !== 1
-            && previousRenderable?.metadata != null
-        ) {
-            patches.push({
-                sessionId: session.id,
-                patch: {
-                    metadata: previousRenderable.metadata,
-                    metadataVersion: previousRenderable.metadataVersion,
-                    metadataUnavailable: false,
-                },
-            });
-            continue;
-        }
-        patches.push({
-            sessionId: session.id,
-            patch: {
-                ...(readSessionMetadataLayoutVersion(session.metadataLayoutVersion) === 1
-                    ? {
-                        metadata: null,
-                        metadataLayoutVersion: session.metadataLayoutVersion,
-                        metadataVersion: session.metadataVersion,
-                    }
-                    : {}),
-                metadataUnavailable: true,
-            },
-        });
-    }
-    return patches;
 }
 
 export function buildFailedHydrationUnavailableRenderablePatch(
@@ -1106,7 +1067,7 @@ async function decryptSessionRow(
                         cachedEntry,
                         serverId,
                         contentAvailability,
-                    ));
+                    ), ownerMetadataRead.reason);
                 }
                 let metadataAuthenticationFailed = false;
                 const metadataDecryptOptions = { onAuthenticationFailure: () => { metadataAuthenticationFailed = true; } };
@@ -1183,7 +1144,7 @@ async function decryptSessionRow(
                 if (ownerProjection?.kind === 'unavailable') {
                     return buildSessionOwnerMetadataUnavailableShell(buildLockedHydratedSessionFromRow(
                         row, encryptionMode, cachedEntry, serverId, contentAvailability,
-                    ));
+                    ), ownerProjection.reason);
                 }
                 if (metadataLayoutVersion === 1 && !sharedMetadata?.success) {
                     return null;
@@ -1290,16 +1251,20 @@ function applyHydratedSessions(params: {
             const previousRenderablesById = new Map<string, SessionListRenderableSession | null | undefined>();
             for (const session of publishableSessions) {
                 previousSessionsById.set(session.id, params.getExistingSession?.(session.id));
-                previousRenderablesById.set(session.id, params.getCurrentSessionListRenderable?.(session.id));
+                if (session.metadataUnavailable === true) {
+                    previousRenderablesById.set(session.id, params.getCurrentSessionListRenderable?.(session.id));
+                }
             }
             const sessionsForStore = publishableSessions.map(stripHydratedSessionListUiState);
             params.applySessions(sessionsForStore);
-            const metadataUnavailablePatches = buildMetadataUnavailableRenderablePatches({
-                sessions: publishableSessions,
-                previousRenderables: previousRenderablesById,
-            });
-            if (metadataUnavailablePatches.length > 0 && params.applySessionListRenderablePatches) {
-                params.applySessionListRenderablePatches(metadataUnavailablePatches);
+            if (params.applySessionListRenderablePatches && previousRenderablesById.size > 0) {
+                const patches: SessionListRenderablePatch[] = [];
+                for (const session of publishableSessions) {
+                    if (session.metadataUnavailable !== true) continue;
+                    const patch = buildHydratedSessionRenderablePatch(session, previousRenderablesById.get(session.id));
+                    if (patch) patches.push(patch);
+                }
+                if (patches.length > 0) params.applySessionListRenderablePatches(patches);
             }
             for (const session of sessionsForStore) {
                 reportNewAgentRequestsFromSessionTransition(previousSessionsById.get(session.id), session as Session);
@@ -2107,8 +2072,14 @@ async function fetchAndApplySessionsWithOwnerContent(
             const incumbent = readInlineDisplayBase(row);
             return sameDocumentAdmission(incumbent?.[SESSION_LIST_DOCUMENT_ADMISSION], descriptor) ? incumbent : undefined;
         };
+        const isCurrentDisplay = (previous: ReturnType<typeof readPrevious>) =>
+            classifySessionTupleApplyCurrentness(previous, row).metadataCurrent
+            && !hasNewerObservedSessionMetadata({
+                metadataVersion: row.metadataVersion, metadataLayoutVersion: row.metadataLayoutVersion,
+                [SESSION_LIST_DOCUMENT_ADMISSION]: previous?.[SESSION_LIST_DOCUMENT_ADMISSION],
+            });
         let previous = readPrevious();
-        if (previous && !classifySessionTupleApplyCurrentness(previous, row).metadataCurrent) continue;
+        if (!isCurrentDisplay(previous)) continue;
         const previousOwner = previous?.[SESSION_LIST_DOCUMENT_ADMISSION]?.[SESSION_LIST_OPENED_OWNER_DISPLAY];
         const ownerCiphertext = projection.owner?.t === 'encrypted' ? projection.owner.c : undefined;
         const crypto = createSessionDisplayCrypto({ sessionMode: row.encryptionMode === 'plain' ? 'plain' : 'e2ee',
@@ -2116,7 +2087,7 @@ async function fetchAndApplySessionsWithOwnerContent(
         // The admission scope binds the exact Home, credentials, Account identity and Session audience.
         // Compare ciphertext bytes across decoded wire objects; a visible row's shared leaf is admitted separately.
         let owner = row.metadataAudience === 'owner'
-            ? previousOwner && previousOwner.ciphertext === ownerCiphertext
+            ? previousOwner && ownerCiphertext !== undefined && previousOwner.ciphertext === ownerCiphertext
                 ? { ok: true as const, display: previousOwner.display }
                 : accountCurrentness ? ownerContentReader.openOwnerDisplay(projection.owner)
                     : { ok: false as const, reason: 'crypto_unavailable' as const }
@@ -2127,10 +2098,12 @@ async function fetchAndApplySessionsWithOwnerContent(
             if (!isDataKeyHydrationCurrent()) return buildFetchResult();
             if (!isSessionCurrent(row.id)) continue;
             previous = readPrevious();
-            if (previous && !classifySessionTupleApplyCurrentness(previous, row).metadataCurrent) continue;
+            if (!isCurrentDisplay(previous)) continue;
         }
-        const openedOwner = owner?.ok && ownerCiphertext !== undefined
-            ? previousOwner?.ciphertext === ownerCiphertext ? previousOwner : { ciphertext: ownerCiphertext, display: owner.display }
+        const openedOwner = owner?.ok
+            ? previousOwner?.display === owner.display && previousOwner.sourceMetadataVersion === projection.sourceMetadataVersion
+                ? previousOwner
+                : { sourceMetadataVersion: projection.sourceMetadataVersion, ciphertext: ownerCiphertext, display: owner.display }
             : undefined;
         const displayDemanded = row.encryptionMode === 'plain' || hasDisplayDemand(row.id);
         // Account-owned names/visibility do not demand the independent Session cipher.
@@ -2162,7 +2135,7 @@ async function fetchAndApplySessionsWithOwnerContent(
             continue;
         }
         previous = readPrevious();
-        if (previous && !classifySessionTupleApplyCurrentness(previous, row).metadataCurrent) continue;
+        if (!isCurrentDisplay(previous)) continue;
         const observed = mergeSessionListDocumentObservations(previous?.[SESSION_LIST_DOCUMENT_ADMISSION] ?? descriptor, descriptor);
         const admission = admitOpenedSessionListDisplayProjection(openedOwner === observed[SESSION_LIST_OPENED_OWNER_DISPLAY] ? observed
             : { ...observed, [SESSION_LIST_OPENED_OWNER_DISPLAY]: openedOwner }, row.metadataVersion);
@@ -2196,12 +2169,24 @@ async function fetchAndApplySessionsWithOwnerContent(
         openedDisplayRows.clear();
         publishRenderablePage(renderables);
     }
-    const displayDemand = inlineDisplayOnly ? [] : sessions.filter(row => isCompactSessionListRow(row) && isSessionCurrent(row.id)
-        // A missing sidecar is not demand for a Session body. The viewport,
-        // route or explicit query owns the first read; its tuple writer persists
-        // the display so later list reads can use the sidecar directly.
-        && hasDisplayDemand(row.id)
-        && shouldApplyRenderables && needsDisplayHydration(row, readCurrentDisplay(row.id)));
+    const displayDemand: CompactSessionListRow[] = [];
+    const ownerVisibilityDemand: CompactSessionListRow[] = [];
+    if (!inlineDisplayOnly && shouldApplyRenderables) {
+        for (const row of sessions) {
+            if (!isCompactSessionListRow(row) || !isSessionCurrent(row.id)) continue;
+            const current = readCurrentDisplay(row.id);
+            if (hasDisplayDemand(row.id)) {
+                if (needsDisplayHydration(row, current)) displayDemand.push(row);
+            } else if (row.metadataLayoutVersion === 1
+                && row.metadataAudience === 'owner' && row.displayProjectionV1 == null
+                && (current?.metadataVersion !== row.metadataVersion
+                    || current[SESSION_OWNER_METADATA_PROJECTION]?.kind !== 'owner')
+                && needsDisplayHydration(row, current)) {
+                // The historical row needs Account-owned visibility before it can enter the viewport.
+                ownerVisibilityDemand.push(row);
+            }
+        }
+    }
     const displayDemandIds = new Set(displayDemand.map(row => row.id));
     const compactDemand = inlineDisplayOnly ? [] : sessions.filter(row => isCompactSessionListRow(row) && isSessionCurrent(row.id)
         && (!shouldApplyRenderables || displayDemandIds.has(row.id)
@@ -2210,14 +2195,17 @@ async function fetchAndApplySessionsWithOwnerContent(
                 currentRenderable: readCurrentDisplay(row.id),
                 isRequiredHydrationRow: requiredHydrationSessionIds.has(row.id) && !isListProjectionDemand,
                 fullDocumentDemand: !isListProjectionDemand, admissionScope, precomputedAdmission: readRowAdmission(row), ownerMetadataDemand }))));
-    if (compactDemand.length) {
-        const accessProjectionVersion = readSessionDetailAccessProjectionVersion(params.serverId);
-        const parts = await readSessionParts({ request: (path, init) => request(path, { ...init,
+    const accessProjectionVersion = compactDemand.length || ownerVisibilityDemand.length
+        ? readSessionDetailAccessProjectionVersion(params.serverId) : undefined;
+    const snapshotRead = {
+        request: (path: string, init: RequestInit) => request(path, { ...init,
             headers: { ...Object.fromEntries(new Headers(init.headers)), Authorization: `Bearer ${credentials.token}` } }),
-            readTransport: params.readTransport, sessionIds: compactDemand.map(row => row.id), accessProjectionVersion,
-            includeSnapshot: true, includeTurns: false, includeMessages: false, signal: params.signal,
-            assertCurrent: () => { if (!shouldContinue()) throw Object.assign(new Error('Session list read superseded'), { name: 'AbortError' }); },
-        });
+        readTransport: params.readTransport, accessProjectionVersion,
+        includeSnapshot: true, includeTurns: false, includeMessages: false, signal: params.signal,
+        assertCurrent: () => { if (!shouldContinue()) throw Object.assign(new Error('Session list read superseded'), { name: 'AbortError' }); },
+    };
+    if (compactDemand.length) {
+        const parts = await readSessionParts({ ...snapshotRead, sessionIds: compactDemand.map(row => row.id) });
         for (const row of compactDemand) {
             const detail = parts.get(row.id)?.detail;
             if (!isSessionCurrent(row.id)) continue;
@@ -2230,38 +2218,64 @@ async function fetchAndApplySessionsWithOwnerContent(
             if (detail.body.observationCursor !== undefined) fullReadObservationCursors.set(row.id, detail.body.observationCursor);
         }
     }
+    const ownerVisibilityRows = new Map<string, V2SessionRecord>();
+    if (ownerVisibilityDemand.length) {
+        try {
+            const parts = await readSessionParts({ ...snapshotRead, ownerMetadataOnly: true,
+                sessionIds: ownerVisibilityDemand.map(row => row.id) });
+            for (const [id, part] of parts) {
+                if (part.detail?.status === 200 && isSessionCurrent(id)) ownerVisibilityRows.set(id, part.detail.body.session);
+            }
+        } catch (error) {
+            // A failed owner projection leaves visibility undecided. Inline siblings still have usable addresses.
+            if (!(error instanceof SessionPartsHttpError || error instanceof SessionPartsInvalidResponseError)) throw error;
+        }
+    }
     for (const row of sessions) {
         const sessionId = row.id;
         if (!isCompactSessionListRow(row)) fullRows.set(sessionId, row);
     }
-    if (!accountCurrentness && [...fullRows.values()].some(row => row.metadataLayoutVersion === 1
+    const snapshotRows = [...fullRows.values(), ...ownerVisibilityRows.values()];
+    if (!accountCurrentness && snapshotRows.some(row => row.metadataLayoutVersion === 1
         && readSessionAccessRole(row, { allowLegacy: true }) === 'owner' && row.ownerMetadata != null)) {
         accountCurrentness = await readAccountCurrentness();
         ownerContentReader.setCurrentness(accountCurrentness);
         if (!shouldContinue()) return buildFetchResult();
     }
-    if (accountCurrentness?.rotatedContentKeyFingerprint && [...fullRows.values()].some(row =>
+    if (accountCurrentness?.rotatedContentKeyFingerprint && snapshotRows.some(row =>
         row.metadataLayoutVersion === 1 && readSessionAccessRole(row, { allowLegacy: true }) === 'owner')) {
         await ownerContentReader.prepareRotatedMaterial(encryption, dataKeyHydrationSignal, historyRead);
-        await prepareRetainedOwnerMetadata(fullRows.values());
+        await prepareRetainedOwnerMetadata(snapshotRows);
     }
     // Detached hydration consumes the already decoded documents, with no access to the borrowed history keys.
     ownerContentReader.disposeHistory();
     if (!isDataKeyHydrationCurrent()) return buildFetchResult();
 
-    // Older/missing sidecars still use the same admitted full transport parts for
-    // owner names. Project their Account envelope without opening shared content.
-    for (const row of displayDemand) {
-        if (row.encryptionMode === 'plain' || hasDisplayDemand(row.id)) continue;
-        const fullRow = fullRows.get(row.id);
-        if (!fullRow || !isSessionCurrent(row.id) || !shouldContinue()) continue;
+    // Historical rows and encrypted rows whose display demand ended can show
+    // their Account-owned name without opening a Session key.
+    for (const row of [...ownerVisibilityDemand, ...displayDemand]) {
+        const visibilityRow = ownerVisibilityRows.get(row.id)
+            ?? (row.encryptionMode !== 'plain' && !hasDisplayDemand(row.id) ? fullRows.get(row.id) : undefined);
+        if (!visibilityRow || !isSessionCurrent(row.id) || !shouldContinue()) continue;
         const previous = readCurrentDisplay(row.id);
-        if (previous && !classifySessionTupleApplyCurrentness(previous, fullRow).metadataCurrent) continue;
-        openedDisplayRows.set(row.id, {
-            ...buildRenderableFromRowAndCache(fullRow, credentials, accountCurrentness,
+        if (previous && !classifySessionTupleApplyCurrentness(previous, visibilityRow).metadataCurrent) continue;
+        const opened = {
+            ...buildRenderableFromRowAndCache(visibilityRow, credentials, accountCurrentness,
                 cachedSessionListEntries[row.id], params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader),
             [SESSION_LIST_DOCUMENT_ADMISSION]: documentAdmission(row, admissionScope),
-        });
+        };
+        // The narrow projection omits viewer and other page-owned state.
+        openedDisplayRows.set(row.id, previous && ownerVisibilityRows.has(row.id)
+            ? applySessionListRenderablePatch(previous, {
+                metadata: opened.metadata,
+                metadataLayoutVersion: opened.metadataLayoutVersion,
+                metadataVersion: opened.metadataVersion,
+                metadataUnavailable: opened.metadataUnavailable,
+                encryptedContentAvailability: opened.encryptedContentAvailability,
+                [SESSION_OWNER_METADATA_PROJECTION]: opened[SESSION_OWNER_METADATA_PROJECTION],
+                [SESSION_LIST_DOCUMENT_ADMISSION]: opened[SESSION_LIST_DOCUMENT_ADMISSION],
+            })
+            : opened);
     }
     if (openedDisplayRows.size && shouldContinue()) {
         if (params.applySessionListRenderablePatches) {
@@ -2446,14 +2460,8 @@ async function fetchAndApplySessionsWithOwnerContent(
                 const patch = buildHydratedSessionRenderablePatch(session, previousRenderables.get(session.id));
                 if (patch) displayPatches.push(patch);
             }
-            const unavailablePatches = buildMetadataUnavailableRenderablePatches({ sessions: openedDisplays, previousRenderables });
-            const combinedPatches = unavailablePatches.length > 0
-                ? [...displayPatches, ...unavailablePatches]
-                : displayPatches;
-            if (combinedPatches.length > 0) {
-                applySessionListRenderablePatches(combinedPatches);
-            }
             if (displayPatches.length > 0) {
+                applySessionListRenderablePatches(displayPatches);
                 syncPerformanceTelemetry.count('sync.sessions.snapshot.hydrationApply.displayPatch', {
                     sessions: displayPatches.length,
                     batchSize: openedDisplays.length,
@@ -2473,10 +2481,7 @@ async function fetchAndApplySessionsWithOwnerContent(
                     undefined, params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader);
                 if (!previous) return buildSessionListRenderableFromSession(opened);
                 const patch = buildHydratedSessionRenderablePatch(opened, previous);
-                const projected = patch ? applySessionListRenderablePatch(previous, patch.patch) : previous;
-                return buildMetadataUnavailableRenderablePatches({ sessions: [opened],
-                    previousRenderables: new Map([[opened.id, previous]]) })
-                    .reduce((current, unavailable) => applySessionListRenderablePatch(current, unavailable.patch), projected);
+                return patch ? applySessionListRenderablePatch(previous, patch.patch) : previous;
             }), { replace: true });
         }
     }
@@ -2584,6 +2589,19 @@ async function fetchAndApplySessionsWithOwnerContent(
                     && !(holdAwaitedListProjectionFlushes && pendingRequiredHydrationIds.size > 0),
             });
             const hydrationAttribution = createBackgroundHydrationAttribution();
+            const pendingStaleBeforeEnqueueSessions: HydratedSession[] = [];
+            const flushPendingStaleBeforeEnqueuePatches = (): void => {
+                if (pendingStaleBeforeEnqueueSessions.length === 0) return;
+                const batch = pendingStaleBeforeEnqueueSessions.splice(0, pendingStaleBeforeEnqueueSessions.length);
+                applyHydratedSessionRenderablePatches({
+                    sessions: batch,
+                    getCurrentSessionListRenderable: params.getCurrentSessionListRenderable,
+                    applySessionListRenderablePatches,
+                    phase: 'beforeEnqueue',
+                    batchSize: backgroundHydrationApplyBatchSize,
+                    flushDelayMs: backgroundHydrationApplyFlushDelayMs,
+                });
+            };
             const hydrationPromise = syncPerformanceTelemetry.measureAsync(
                 'sync.sessions.snapshot.backgroundHydration',
                 {
@@ -2608,19 +2626,6 @@ async function fetchAndApplySessionsWithOwnerContent(
                     };
                     const markBackgroundRowProcessed = (): void => {
                         backgroundRowsSinceLastYield += 1;
-                    };
-                    const pendingStaleBeforeEnqueueSessions: HydratedSession[] = [];
-                    const flushPendingStaleBeforeEnqueuePatches = (): void => {
-                        if (pendingStaleBeforeEnqueueSessions.length === 0) return;
-                        const batch = pendingStaleBeforeEnqueueSessions.splice(0, pendingStaleBeforeEnqueueSessions.length);
-                        applyHydratedSessionRenderablePatches({
-                            sessions: batch,
-                            getCurrentSessionListRenderable: params.getCurrentSessionListRenderable,
-                            applySessionListRenderablePatches,
-                            phase: 'beforeEnqueue',
-                            batchSize: backgroundHydrationApplyBatchSize,
-                            flushDelayMs: backgroundHydrationApplyFlushDelayMs,
-                        });
                     };
                     const results = await runTasksWithLimit(
                         rowsNeedingHydration.map((row) => async () => {

@@ -6,11 +6,13 @@ import type { ActionsSettingsV1 } from '../actionSettings.js';
 import type { ActionSpec } from '../actionSpecs.js';
 import { isPresentUserHostInvocation } from '../invocationAuthority.js';
 import type { AutomationSubjectContextV1 } from '../../automations/automationSubjectV1.js';
-import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1, isDeploymentActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
+import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
+  DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1, isDeploymentActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
+import { isDeploymentTelemetryCompareAdmissionV1 } from '../../deployments/deploymentReadAdmissionV1.js';
 import { MachineServiceLogsReadInputV1Schema, MachineServiceControlInputV1Schema } from '../specs/machine/services.js';
 import { MachineServiceExecInputV1Schema } from '../specs/machine/services.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { readHostReviewedChildEnvironmentApprovalScopeV1 } from './deploymentRoleChild.js';
+import { readHostAdmittedReviewedChildRoleV1, readHostReviewedChildEnvironmentApprovalScopeV1 } from './deploymentRoleChild.js';
 import type { ActionHomeEquivalence } from './coreInvocation.js';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { resolveSessionControlTarget } from './sessionScope.js';
@@ -123,6 +125,10 @@ export async function readActionApprovalScopeAdmissionV1(args: Readonly<{
   if (environmentScoped && args.phase !== 'replay') {
     const admittedScope = readHostReviewedChildEnvironmentApprovalScopeV1(context, actionId, input);
     if (admittedScope) return { ...operandFacts, approvalScope: admittedScope };
+    // The host already reviewed this exact read. Home enforces the signed Compare scope on the receipt transport.
+    if ((actionId === DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 || actionId === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1)
+      && isDeploymentTelemetryCompareAdmissionV1(context.externalActionExecutionAuthorization?.binding.deploymentReadAdmission)
+      && readHostAdmittedReviewedChildRoleV1(context, actionId, input) === 'actions.execute') return operandFacts;
     if (!deps.resolveEnvironmentApprovalScope) return unavailable();
     const admission = await deps.resolveEnvironmentApprovalScope({ actionId, input, context, phase: args.phase });
     if ('ok' in admission) return admission;

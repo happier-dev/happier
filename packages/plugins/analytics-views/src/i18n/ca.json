@@ -1,0 +1,10 @@
+{
+  "plugins.analytics-views.actions.create": "Crea una vista d'analítica",
+  "plugins.analytics-views.actions.list": "Llista les vistes d'analítica",
+  "plugins.analytics-views.actions.read": "Consulta una vista d'analítica",
+  "plugins.analytics-views.actions.read-series": "Consulta les sèries d'una vista d'analítica",
+  "plugins.analytics-views.actions.update": "Actualitza una vista d'analítica",
+  "plugins.analytics-views.actions.hosted-consent": "Autoritza l'allotjament de la vista d'analítica",
+  "plugins.analytics-views.actions.board-place": "Afegeix la vista d'analítica al tauler de feina",
+  "plugins.analytics-views.actions.open-view": "Obre una vista desada"
+}

@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createResolvedAgentCatalogEntryFixture } from '@/dev/testkit/fixtures/agentCatalogFixtures';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -51,6 +53,7 @@ let accountConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> |
 let hydratedAccountScope: ServerAccountScope | undefined;
 let stopObservingPurposes: (() => void) | undefined;
 let syncBridge: Awaited<ReturnType<typeof loadSyncSingletonForTests>> | undefined;
+let sessions: Record<string, ReturnType<typeof publishSessionDraftPickerFixture>> = {};
 
 async function hydratePurposeCatalog(scope: ServerAccountScope | null) {
     if (!scope || (hydratedAccountScope?.serverId === scope.serverId
@@ -59,11 +62,15 @@ async function hydratePurposeCatalog(scope: ServerAccountScope | null) {
     await accountConnection?.dispose();
     const purposes = createConnectedPurposeCatalogHttpBoundary();
     const accountHttp = createHomeHubArtifactHttpBoundary(scope.accountId);
+    const accountSessions: typeof sessions = {};
+    sessions = accountSessions;
+    const sessionHttp = createSessionMetadataHttpBoundary(() => accountSessions);
     accountConnection = await restoreServerAccountForTest({
         serverUrl: 'https://session-agent-picker.test',
         accountId: scope.accountId,
         credentialScope: 'restored-home',
-        request: async (input, init) => await purposes.handle(input, init) ?? accountHttp.request(input, init),
+        request: createSessionReadBatchFetchBoundary(async (input, init) =>
+            sessionHttp.handle(input, init) ?? await purposes.handle(input, init) ?? accountHttp.request(input, init)),
     });
     hydratedAccountScope = { serverId: accountConnection.home.id, accountId: scope.accountId };
     stopObservingPurposes = observeConnectedAccountCatalog(hydratedAccountScope, 'purposes');
@@ -165,7 +172,8 @@ type HookProps = Readonly<{
 async function renderControls(props: HookProps = {}) {
     await hydratePurposeCatalog(props.accountScope === undefined ? DEFAULT_DRAFT_SCOPE : props.accountScope);
     const fixtureScope = props.accountScope === undefined ? DEFAULT_DRAFT_SCOPE : props.accountScope;
-    if (fixtureScope) publishSessionDraftPickerFixture(fixtureScope, props.sessionId ?? 'session-1');
+    const sessionId = props.sessionId ?? 'session-1';
+    if (fixtureScope) sessions[sessionId] = publishSessionDraftPickerFixture(fixtureScope, sessionId);
     const hook = await renderHook((hookProps: HookProps) => {
         const controls = useInSessionAgentPickerControls({
         sessionId: hookProps.sessionId ?? 'session-1',
@@ -190,7 +198,8 @@ async function renderControls(props: HookProps = {}) {
         async rerender(next: HookProps) {
             await hydratePurposeCatalog(next.accountScope === undefined ? DEFAULT_DRAFT_SCOPE : next.accountScope);
             const fixtureScope = next.accountScope === undefined ? DEFAULT_DRAFT_SCOPE : next.accountScope;
-            if (fixtureScope) publishSessionDraftPickerFixture(fixtureScope, next.sessionId ?? 'session-1');
+            const sessionId = next.sessionId ?? 'session-1';
+            if (fixtureScope) sessions[sessionId] = publishSessionDraftPickerFixture(fixtureScope, sessionId);
             return hook.rerender(next);
         },
     };

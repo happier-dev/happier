@@ -26,6 +26,7 @@ import {
     readTeamKeysetTimeV1,
 } from "@happier-dev/protocol/teams";
 
+import { readTeamArtifactCustodyLossInTx } from "@/app/artifacts/artifactTeamCustody";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { resolveTeamWorkosConnectionRuntimeInTx } from "@/app/auth/providers/workos/teamWorkosConnectionRuntime";
@@ -48,7 +49,11 @@ import {
 } from "./directorySourceService";
 import { deriveWorkosDirectoryExternalSourceKey } from "./directorySourceBinding";
 import { requestEnterpriseIdentitySyncNudge } from "./runtime/directorySyncWake";
-import { isDirectorySourceKindAllowedInTx, isDirectorySourceProjectionComplete } from "./directorySourcePolicy";
+import {
+    isDirectorySourceKindAllowedInTx,
+    isDirectorySourceProjectionComplete,
+    readAllowedDirectorySourceKindsWithPolicyInTx,
+} from "./directorySourcePolicy";
 import { projectTeamGroupNameForRecipient } from "../groups/privateLabels";
 
 type WorkosSetupDirectory = Readonly<{
@@ -173,25 +178,24 @@ export async function listDirectorySourceSetupOptionsForActor(
     const preflight = await inReadSnapshot(async (tx) => {
         const authorized = await authorizeDirectoryAdministrationInTx(tx, input, "view");
         if (!authorized.ok) return authorized;
-        const [workosAllowed, githubAllowed] = await Promise.all([
-            isDirectorySourceKindAllowedInTx(tx, "workos_directory"),
-            isDirectorySourceKindAllowedInTx(tx, "github_organization"),
+        const { allowedKinds, policy: home } = await readAllowedDirectorySourceKindsWithPolicyInTx(tx, [
+            "workos_directory",
+            "github_organization",
         ]);
-        const [connections, home] = await Promise.all([
-            // The connection's own `enabled` flag governs SSO sign-in only. The
-            // directory purpose needs the same-Team WorkOS organization carrier
-            // and an enabled provider instance; `resolveTeamWorkosConnectionRuntimeInTx`
-            // remains the owner of that decision and rejects anything else.
-            workosAllowed ? tx.teamIdentityConnection.findMany({
-                where: {
-                    teamId: input.teamId,
-                    providerInstance: { kind: "workos_sso", enabled: true },
-                },
-                orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-                select: { id: true },
-            }) : Promise.resolve([]),
-            readHomeGovernancePolicyInTx(tx),
-        ]);
+        const workosAllowed = allowedKinds.includes("workos_directory");
+        const githubAllowed = allowedKinds.includes("github_organization");
+        // The connection's own `enabled` flag governs SSO sign-in only. The
+        // directory purpose needs the same-Team WorkOS organization carrier
+        // and an enabled provider instance; `resolveTeamWorkosConnectionRuntimeInTx`
+        // remains the owner of that decision and rejects anything else.
+        const connections = workosAllowed ? await tx.teamIdentityConnection.findMany({
+            where: {
+                teamId: input.teamId,
+                providerInstance: { kind: "workos_sso", enabled: true },
+            },
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+            select: { id: true },
+        }) : [];
         return {
             ok: true as const,
             value: { workosAllowed, githubAllowed, connections, home },
@@ -446,53 +450,49 @@ async function readDirectorySourceRemovalImpactInTx(
     // Count at the relation owner: a source can manage an entire Team, so its
     // membership ids and contribution rosters must not become query parameters
     // or be transferred merely to calculate the confirmation's six numbers.
-    const [teamMembershipsRemoved, directoryCreatedGroupsRetained, nativeMembershipsPreserved,
-        groupContributionsRemoved, ownedParentGroupMembershipsRemoved,
-        sourceOnlyEffectiveMembershipsRemoved, nativeGroupContributionsPreserved] = await Promise.all([
-            tx.teamProvisionedIdentity.count({
-                where: { directorySourceId: input.sourceId, teamMembershipId: { not: null } },
-            }),
-            tx.teamExternalGroupBinding.count({
-                where: { directorySourceId: input.sourceId, bindingMode: "directory_created" },
-            }),
-            tx.teamProvisionedIdentity.count({
-                where: {
-                    directorySourceId: input.sourceId,
-                    boundAccountId: { not: null },
-                    teamMembershipId: null,
-                    boundAccount: { teamMemberships: { some: { teamId: input.teamId } } },
-                },
-            }),
-            tx.teamGroupMembershipExternalContribution.count({
-                where: { OR: [sourceContribution, { membership: { teamMembership: sourceOwnedMembership } }] },
-            }),
-            tx.teamGroupMembership.count({
-                where: { teamMembership: sourceOwnedMembership },
-            }),
-            tx.teamGroupMembership.count({
-                where: {
-                    NOT: { teamMembership: sourceOwnedMembership },
-                    nativeContribution: false,
-                    externalContributions: {
-                        some: sourceContribution,
-                        // A connection-owned binding has NULL directorySourceId.
-                        // Explicitly exclude it: SQL NOT equality in `every`
-                        // otherwise misses NULL and overstates removal impact.
-                        none: { binding: { OR: [
-                            { directorySourceId: null },
-                            { directorySourceId: { not: input.sourceId } },
-                        ] } },
-                    },
-                },
-            }),
-            tx.teamGroupMembership.count({
-                where: {
-                    NOT: { teamMembership: sourceOwnedMembership },
-                    nativeContribution: true,
-                    externalContributions: { some: sourceContribution },
-                },
-            }),
-        ]);
+    const teamMembershipsRemoved = await tx.teamProvisionedIdentity.count({
+        where: { directorySourceId: input.sourceId, teamMembershipId: { not: null } },
+    });
+    const directoryCreatedGroupsRetained = await tx.teamExternalGroupBinding.count({
+        where: { directorySourceId: input.sourceId, bindingMode: "directory_created" },
+    });
+    const nativeMembershipsPreserved = await tx.teamProvisionedIdentity.count({
+        where: {
+            directorySourceId: input.sourceId,
+            boundAccountId: { not: null },
+            teamMembershipId: null,
+            boundAccount: { teamMemberships: { some: { teamId: input.teamId } } },
+        },
+    });
+    const groupContributionsRemoved = await tx.teamGroupMembershipExternalContribution.count({
+        where: { OR: [sourceContribution, { membership: { teamMembership: sourceOwnedMembership } }] },
+    });
+    const ownedParentGroupMembershipsRemoved = await tx.teamGroupMembership.count({
+        where: { teamMembership: sourceOwnedMembership },
+    });
+    const sourceOnlyEffectiveMembershipsRemoved = await tx.teamGroupMembership.count({
+        where: {
+            NOT: { teamMembership: sourceOwnedMembership },
+            nativeContribution: false,
+            externalContributions: {
+                some: sourceContribution,
+                // A connection-owned binding has NULL directorySourceId.
+                // Explicitly exclude it: SQL NOT equality in `every`
+                // otherwise misses NULL and overstates removal impact.
+                none: { binding: { OR: [
+                    { directorySourceId: null },
+                    { directorySourceId: { not: input.sourceId } },
+                ] } },
+            },
+        },
+    });
+    const nativeGroupContributionsPreserved = await tx.teamGroupMembership.count({
+        where: {
+            NOT: { teamMembership: sourceOwnedMembership },
+            nativeContribution: true,
+            externalContributions: { some: sourceContribution },
+        },
+    });
     return {
         teamMembershipsRemoved,
         groupMembershipsRemoved: ownedParentGroupMembershipsRemoved + sourceOnlyEffectiveMembershipsRemoved,
@@ -933,6 +933,9 @@ export async function preflightDirectorySourceRemovalForActor(input: Partial<Tea
                 impact: await readDirectorySourceRemovalImpactInTx(tx, {
                     teamId: input.teamId,
                     sourceId: source.id,
+                }),
+                teamArtifactCustodyLoss: await readTeamArtifactCustodyLossInTx(tx, {
+                    teamId: input.teamId, directorySourceId: source.id,
                 }),
             },
         };

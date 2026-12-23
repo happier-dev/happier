@@ -13,6 +13,7 @@ import {
 } from '@/activity/source/pendingNavigationRuntime';
 import { useActivityActiveServer, useActivityAttentionStoreSelector } from '@/activity/source/useActivityAttentionSource';
 import { storage } from '@/sync/domains/state/storageStore';
+import { readOpenApprovalIdsForSession } from '@/sync/store/hooks';
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
@@ -101,11 +102,13 @@ export function NextPendingNavigationHost() {
             if (!inbox || !isCurrent()) return unavailable(options.signal?.aborted ? 'cancelled' : 'scope_changed');
             const readyFrame = frameRef.current;
             source = readyFrame.readSource();
+            const excluding = options.excluding === undefined ? getFocusedSessionAddress() : options.excluding;
             const selected = await nextPendingRequest({
                 source,
                 inbox,
                 nowMs: Date.now(),
-                excluding: options.excluding === undefined ? getFocusedSessionAddress() : options.excluding,
+                excluding,
+                onScreenApprovalIds: excluding ? readOpenApprovalIdsForSession(storage.getState(), excluding) : undefined,
                 excludingItem: options.excludingItem,
                 signal: controller.signal,
             });

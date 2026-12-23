@@ -7,8 +7,9 @@ Give people on an organization-managed computer the right Account service and Ho
 
 <Callout>
   Organization policy and the `happier policy` commands are unreleased 0.3 development work.
-  The desktop app and CLI/daemon read local policy. Browser and mobile clients see
-  the target Machine's published summary.
+  The desktop app and CLI/daemon read the computer's installed policy. The
+  browser shows the target Machine's published summary. Managed mobile apps can
+  also receive their own policy through device management.
 </Callout>
 
 ## Before you deploy
@@ -76,6 +77,26 @@ Set `locked` to `false` to suggest a default. A person's explicit saved choice w
 The order, from lowest to highest priority, is built-in defaults, the build's defaults, organization policy defaults, explicit user choices, then organization policy locks. A policy lock does not replace the saved choice. Setting `locked` to `false`, or removing the whole field, and restarting restores normal selection behavior.
 
 Locked controls display **Managed by `{organization}`**, with an accessible explanation and your support link when supplied. A Home lock also applies to alternate selection paths such as a URL or QR code; hiding the selection control is not its enforcement boundary.
+
+## Managed certificate policy (0.3 development)
+
+Version 4 accepts a `signInMethod` preference and a `clientCertificate` selector on either a Home or an Account Service entry. The selector holds a local managed identity `reference` and a `locked` flag. It applies to the entry's HTTPS origin, including its port. Use the reference your platform administrator configured for that user. A separate private API origin requires its own association.
+
+The `signInMethod` preference applies to the complete sign-in address, including any path. It raises an available choice on the desktop sign-in screen and marks an available Account Service choice in the interactive CLI. The person still chooses how to sign in.
+
+The interactive CLI uses an identity granted to the signed-in user. A locked selector requires its configured identity even when a file association is saved. Policy inspection reports whether a selector is locked and keeps its reference local. For unattended operation, provision [certificate files for the daemon's service account](/apps/cli#try-a-client-certificate-for-a-home-03-development).
+
+The development CLI connected through a strict gateway on Linux with a SoftHSM2 identity and standard platform verification using a test root. On macOS and Windows, gateway tests used a non-exportable Keychain identity or a virtual TPM identity with trust configured for the test. The standard platform trust route still needs a successful replay on those two systems. Physical hardware qualification is pending.
+
+The Tauri development app can use an approved managed identity for certificate sign-in, Home requests, and sockets. Focused tests cover these routes. A mounted app still needs end-to-end verification with a provisioned managed identity and its gateway and proxy. Unconfigured Homes can use the system browser for certificate sign-in.
+
+### Managed phones
+
+In 0.3 development, the native apps read managed policy before connecting to the Home. To prepare a test device, deliver the Version 4 policy as the `organizationPolicyJson` string in the managed app configuration. Use Android Enterprise app restrictions on Android. On iOS and iPadOS 18.4 or later, use a ManagedApp configuration plist.
+
+For Android, set the certificate `reference` to the KeyChain alias and grant the Happier app access in the same profile. For iOS or iPadOS, provision the identity for the Happier app and use its ManagedApp identifier. Put a separately managed Account Service identity in its own policy entry. Keep certificates and private keys in the operating system's credential store. [Android managed configurations](https://developer.android.com/work/managed-configurations) · [Apple ManagedApp](https://developer.apple.com/documentation/managedapp)
+
+If access is withdrawn or the grant is unavailable, restore the app's authorization through your device management service. A locked selector requires its configured grant. Development checks exercised personal certificates on iOS and Android. Managed enrollment, grant renewal and withdrawal still need testing on enrolled physical devices. Deployments that require authenticated proxies or PAC also need a replay with the managed identity and the deployed network policy.
 
 ## Session defaults
 

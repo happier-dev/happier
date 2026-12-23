@@ -243,6 +243,49 @@ describe('approved Agent/MCP Saved Secret reveal', () => {
     expect(modal.boundary?.spies.show).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the approved reveal sheet idle when another Saved Secret changes', async () => {
+    const { serverId } = await addConnectedHome();
+    const { artifactId, approval } = await requestRevealAsAgent(
+      serverId,
+      'agent-reveal-unrelated-catalog-change',
+    );
+    const { ModalProvider } = await import('@/modal');
+    let commits = 0;
+    const screen = await renderScreen(
+      <React.Profiler id="approved-secret-reveal" onRender={() => { commits += 1; }}>
+        <ModalProvider>{null}</ModalProvider>
+      </React.Profiler>,
+    );
+    const hook = await renderHook(() =>
+      useApprovalDecisionHandler(
+        { id: artifactId, header: null },
+        approval,
+        '',
+        serverId,
+      ),
+    );
+
+    await act(async () => {
+      await hook.getCurrent()('approve');
+    });
+    expect(screen.getTextContent()).toContain(SECRET_VALUE);
+
+    const { getStorage } = await import('@/sync/domains/state/storageStore');
+    const scope = getStorage().getState().settingsScope;
+    if (!scope) throw new Error('Expected the approving Account scope');
+    const { refreshSavedSecretCatalog } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
+    const { readSavedSecretCatalogEntry } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
+    const unrelated = { ...entry, ref: 'happier:shared-secret:v1:unrelated-reveal-resource', name: 'Unrelated key' };
+    home.answer(serverId, 'GET /v1/account/saved-secrets/resources', { body: { resources: [entry, unrelated] } });
+    commits = 0;
+    await act(async () => {
+      await refreshSavedSecretCatalog(scope, { includeMaterial: false });
+    });
+    expect(readSavedSecretCatalogEntry(scope, unrelated.ref)?.name).toBe(unrelated.name);
+    expect(commits).toBe(0);
+    expect(screen.getTextContent()).toContain(SECRET_VALUE);
+  });
+
   it('shows nothing when the person denies the request', async () => {
     const { serverId, exactReads } = await addConnectedHome();
     const { artifactId, approval } = await requestRevealAsAgent(

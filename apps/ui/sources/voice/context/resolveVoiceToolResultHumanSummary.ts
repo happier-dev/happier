@@ -1,7 +1,19 @@
+import {
+    AGENT_BACKENDS_LIST_ACTION_ID_V1,
+    AGENT_MODELS_LIST_ACTION_ID_V1,
+    MACHINE_LIST_ACTION_ID_V1,
+    PATHS_LIST_RECENT_ACTION_ID_V1,
+    SERVERS_LIST_ACTION_ID_V1,
+    SESSION_LIST_ACTION_ID_V1,
+    SESSION_OPEN_ACTION_ID_V1,
+    SESSION_SPAWN_NEW_ACTION_ID_V1,
+    SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1,
+    SESSION_TARGET_TRACKED_SET_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/actionIds';
 import { resolveSpokenActionOutcome, type SpokenActionOutcome } from './spokenActionOutcome';
 import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { resolveVoiceActionExecution, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
+import { resolveVoiceActionExecution, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
 
 function asObject(value: unknown): Record<string, unknown> | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -175,7 +187,7 @@ export function resolveVoiceToolResultHumanSummary(params: VoiceToolResultSummar
     if (!envelope) return null;
     const execution = params.toolName === VOICE_ACTION_EXECUTE_TOOL_NAME
         ? resolveVoiceActionExecution(params.toolInput) : null;
-    const toolName = execution?.toolName ?? params.toolName;
+    const actionId = execution?.spec.id ?? resolveVoiceExecutionSpec(params.toolName)?.id;
     const result = execution ? asObject(envelope.result) ?? envelope : envelope;
     // Keep the runtime boundary fail-closed for untyped, legacy, or malformed callers too.
     const shareFilePaths = params.shareFilePaths === true;
@@ -186,8 +198,8 @@ export function resolveVoiceToolResultHumanSummary(params: VoiceToolResultSummar
     if (outcome) return typeof outcome === 'string' ? maybeRedact(outcome, shareFilePaths)
         : params.outcomeOnly ? outcome : null;
 
-    if (params.outcomeOnly && toolName !== 'spawnSession' && toolName !== 'openSession'
-        && toolName !== 'setPrimaryActionSession' && toolName !== 'setTrackedSessions') return null;
+    if (params.outcomeOnly && actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 && actionId !== SESSION_OPEN_ACTION_ID_V1
+        && actionId !== SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 && actionId !== SESSION_TARGET_TRACKED_SET_ACTION_ID_V1) return null;
 
     // An explicit `result.summary` (or `error.message`) is summary text, so it must honor the
     // `shareSessionSummary` toggle, not only `shareFilePaths` (X-L1). When summary sharing is
@@ -199,8 +211,8 @@ export function resolveVoiceToolResultHumanSummary(params: VoiceToolResultSummar
         return maybeRedact(explicitSummary, shareFilePaths);
     }
 
-    switch (toolName) {
-        case 'listSessions': {
+    switch (actionId) {
+        case SESSION_LIST_ACTION_ID_V1: {
             if (!shareSessionSummary) return null;
             return summarizeLabelList(
                 'Available sessions',
@@ -208,40 +220,40 @@ export function resolveVoiceToolResultHumanSummary(params: VoiceToolResultSummar
                 { hasMore: normalizeText(result.nextCursor) !== null },
             );
         }
-        case 'openSession': {
+        case SESSION_OPEN_ACTION_ID_V1: {
             if (!shareSessionSummary) return null;
             const sessionSummary = summarizeSessionReference(result.session, shareFilePaths);
             return sessionSummary ? `Opened ${sessionSummary}.` : null;
         }
-        case 'listRecentPaths': {
+        case PATHS_LIST_RECENT_ACTION_ID_V1: {
             return summarizeLabelList('Recent paths', collectLabels(result.items, shareFilePaths));
         }
-        case 'listMachines': {
+        case MACHINE_LIST_ACTION_ID_V1: {
             return summarizeLabelList('Available machines', collectLabels(result.items, shareFilePaths));
         }
-        case 'listServers': {
+        case SERVERS_LIST_ACTION_ID_V1: {
             return summarizeLabelList('Available servers', collectLabels(result.items, shareFilePaths));
         }
-        case 'listAgentBackends': {
+        case AGENT_BACKENDS_LIST_ACTION_ID_V1: {
             return summarizeLabelList('Available backends', collectLabels(result.items, shareFilePaths));
         }
-        case 'listAgentModels': {
+        case AGENT_MODELS_LIST_ACTION_ID_V1: {
             const labels = collectLabels(result.items, shareFilePaths);
             const input = asObject(execution?.input ?? params.toolInput);
             const agentLabel = resolveAgentModelsSummaryLabel(input, result);
             const prefix = agentLabel ? `Available ${agentLabel} models` : 'Available models';
             return summarizeLabelList(prefix, labels);
         }
-        case 'setPrimaryActionSession': {
+        case SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1: {
             if (!shareSessionSummary) return null;
             const sessionSummary = summarizeSessionReference(result.session, shareFilePaths);
             return sessionSummary ? `Using ${sessionSummary}.` : null;
         }
-        case 'setTrackedSessions': {
+        case SESSION_TARGET_TRACKED_SET_ACTION_ID_V1: {
             if (!shareSessionSummary) return null;
             return summarizeLabelList('Tracking sessions', collectSessionLabels(result.sessions, shareFilePaths));
         }
-        case 'spawnSession': {
+        case SESSION_SPAWN_NEW_ACTION_ID_V1: {
             if (shareSessionSummary) {
                 const sessionSummary = summarizeSessionReference(result.session, shareFilePaths);
                 if (sessionSummary) {

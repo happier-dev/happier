@@ -81,6 +81,7 @@ import {
   HappierListSection,
   HappierRowActionsReveal,
   resolveHappierPlainListTextInset,
+  type HappierListSectionProps,
 } from '../presentation/collection/List.js';
 import {
   HappierItemGroup,
@@ -118,6 +119,7 @@ import {
 } from '../presentation/collection/Disclosure.js';
 import { HAPPIER_INSTANT_DISCLOSURE_MOTION } from '../presentation/collection/collectionMotion.js';
 import { useOptionalPluginUiPresentationHost, type PluginUiMenuSelection } from '../presentationHost/context.js';
+import { PlainListEdgeDrawn, usePlainListEdgeRemainderPx } from '../presentationHost/plainListEdge.js';
 import { useHappierUiAccessibility } from '../environment/context.js';
 import {
   CollectionVirtualizerContext,
@@ -327,6 +329,8 @@ export type ListSectionData<Item> = Readonly<{
   count?: number;
   /** What the group's rows share ("You act next"), quiet at the header's end. */
   description?: string;
+  /** `section`: a section heading, its description on its own line beneath (`HappierCollectionGroup.heading`). */
+  heading?: 'section';
   /** Content at the far end of the band when the collection has no group action there. */
   trailing?: ReactNode;
   /** Names the rows' end column at the end of the band's name line, over that column (`HappierListSection.columnCaption`). */
@@ -350,6 +354,7 @@ type VirtualizedListSectionMetadata = Readonly<{
   /** A count, or a shared section's quiet fact ("3 environments"). */
   count?: number | string;
   description?: string;
+  heading?: 'section';
   trailing?: ReactNode;
   columnCaption?: ReactNode;
   section?: ListSectionData<unknown>['section'];
@@ -549,7 +554,7 @@ export type ListSectionProps = Readonly<{
   title: string;
   testID?: string;
   style?: HappierStyleProp;
-}>;
+}> & Pick<HappierListSectionProps, 'count' | 'titleRole'>;
 
 type ItemSecondaryAction = Readonly<{
   id: string;
@@ -1067,6 +1072,7 @@ function VirtualizedList<Item>(
     () => plainTextInsetPx === null ? null : { paddingHorizontal: plainTextInsetPx },
     [plainTextInsetPx],
   );
+  const placeEdgePx = usePlainListEdgeRemainderPx(bodyEdge ? null : plainTextInsetPx);
   const { query, control: searchControl } = useListCollectionSearch(
     props.search,
     listRootRef,
@@ -1788,11 +1794,6 @@ function VirtualizedList<Item>(
   // only where this fact changed (the rows just above the old and the new selection).
   const rowKeysRef = useRef(rowKeys);
   rowKeysRef.current = rowKeys;
-  const rowPrecedesSelected = useCallback((rowIndex: number) => {
-    const next = rowKeysRef.current[rowIndex + 1];
-    return selectionEnabled && next !== undefined && (selectedKeyRef.current === next
-      || (multiStore !== null && multiSelectedKeysRef.current.has(next)));
-  }, [multiStore, selectionEnabled]);
   // Page rows use the existing physical page; positioned page mode windows them without another scroller.
   const pageScroll = props.pageLayout !== undefined || collectionControl?.pageScroll === true;
   const pageWidth = useRef<number | null>(null);
@@ -1828,6 +1829,12 @@ function VirtualizedList<Item>(
     : authorPageGeometry.directory === undefined ? undefined : { ...authorPageGeometry.directory, rowGapPx: authorPageGeometry.rowGapPx };
   // Row rules follow the same columns that position the directory cells.
   const catalogDirectoryColumns = catalogDirectory?.columns ?? 1;
+  // The row a rule sits over is the next line's in the same column (DESIGN-ACCEPT-STORE-S10-1218 fix 4).
+  const rowPrecedesSelected = useCallback((rowIndex: number) => {
+    const next = rowKeysRef.current[rowIndex + catalogDirectoryColumns];
+    return selectionEnabled && next !== undefined && (selectedKeyRef.current === next
+      || (multiStore !== null && multiSelectedKeysRef.current.has(next)));
+  }, [catalogDirectoryColumns, multiStore, selectionEnabled]);
   const renderRow = useCallback(
     (
       input: Readonly<{
@@ -1984,7 +1991,7 @@ function VirtualizedList<Item>(
     !selectionEnabled ||
     (visibleSections !== undefined && accessibilityPattern !== 'grid')
       ? undefined
-      : { rowCount: collectionRowCount, columnCount: 1, hierarchical: false };
+      : { rowCount: collectionRowCount, itemCount: collectionRowCount, columnCount: 1, hierarchical: false };
   // A band no collection styles stands on the page row inset (a page sheet's own, else the shared page row
   // inset a table band uses), so a group label lines up with its rows' marks and the pane's title, never the edge.
   // Above it, the pause a group edge makes, so the label reads as the start of its rows rather than a tail of
@@ -2065,7 +2072,8 @@ function VirtualizedList<Item>(
           {...(sectionHeaderStyle === undefined
             ? {}
             : { style: sectionHeaderStyle })}
-          {...(collectionControl?.sectionHeaderTitleRole === undefined
+          {...(section.heading === 'section' ? { titleRole: 'section' as const }
+            : collectionControl?.sectionHeaderTitleRole === undefined
             ? {}
             : { titleRole: collectionControl.sectionHeaderTitleRole })}
           {...(endContent === undefined ? {} : { action: endContent })}
@@ -2163,7 +2171,7 @@ function VirtualizedList<Item>(
       {/* Its title and how many rows it holds, on its rows' edge: a section title, never a filled band (owner rule
           11-15 "no card chrome on lists", lab monitoring-1115 `.msec`; MONITOR-ACCEPT F3). */}
       {section.title === '' || pageSheet === undefined ? null : (
-        <HappierListSection title={section.title} titleRole="group" titleEllipsizeMode="middle"
+        <HappierListSection title={section.title} titleRole={section.heading === 'section' ? 'section' : 'group'} titleEllipsizeMode="middle"
           {...(pageSheet.stackedHeadings === true ? { stacked: true } : {})}
           {...(section.count === undefined ? {} : { count: section.count })}
           style={[indexInPart === 0 ? sheetGroupFirstHeadingStyle : sheetGroupHeadingStyle,
@@ -2188,7 +2196,8 @@ function VirtualizedList<Item>(
     if (section === undefined || section.title === '') return null;
     return (
       <ItemGroupPageColumn style={sectionIndex === 0 ? undefined : { paddingTop: sectionSheetGap }}>
-        <ItemGroupPageHeading takesDefaultSurface title={section.title} description={section.description} action={section.trailing} />
+        <ItemGroupPageHeading takesDefaultSurface title={section.title} {...(section.count === undefined ? {} : { count: section.count })}
+          description={section.description} action={section.trailing} />
       </ItemGroupPageColumn>
     );
   };
@@ -2299,6 +2308,9 @@ function VirtualizedList<Item>(
               : encodeHappierSectionRowCellKey(rows[tabStopIndex]?.key ?? '')
         }
         retainedKeys={retainedVirtualizerKeys}
+        {...(collectionControl?.renderVisibleRows === undefined ? {} : {
+          visibleRows: { keyForItem, render: collectionControl.renderVisibleRows },
+        })}
       />
     ) : pageScroll ? (
       <CollectionRowsElement
@@ -2421,10 +2433,12 @@ function VirtualizedList<Item>(
         {...{ dataSet: { happierSelectionMode: multiSnapshot.isSelectionMode ? 'true' : undefined } }}
         testID={props.pageLayout !== undefined && props.testID !== undefined ? `${props.testID}:stage` : undefined}
         onLayout={props.pageLayout === undefined ? undefined : onPageLayout}
-        style={[pageScroll ? pageScrollListBoxStyle : virtualizedListBoxStyle, tableSheetStyle, tableSheetStyle && { overflow: 'hidden' }]}
+        style={[pageScroll ? pageScrollListBoxStyle : virtualizedListBoxStyle, tableSheetStyle, tableSheetStyle && { overflow: 'hidden' },
+          placeEdgePx > 0 ? { paddingHorizontal: placeEdgePx } : null]}
       >
         {/* A list that scrolls its own rows keeps its footer outside the scroller, so a bar seated there already stands at
             the list's bottom; in a page's scroll content the bar floats over the enclosing page frame instead. */}
+        <PlainListEdgeDrawn edgePx={placeEdgePx}>
         <HappierPageBarFrameProvider scope={pageScroll ? 'inherit' : 'none'}>
         {headerContent}
         {collection}
@@ -2438,6 +2452,7 @@ function VirtualizedList<Item>(
         {/* A live selection's count and way out, when the author mounted no bar of their own. */}
         <ListDefaultSelectionBar store={multiStore} />
         </HappierPageBarFrameProvider>
+        </PlainListEdgeDrawn>
       </View>
       </PreserveListPrepend>
     </ListMultiSelectionProvider>
@@ -2498,7 +2513,12 @@ function ListRoot<Item>(props: ListProps<Item>): ReactElement {
     accessibilityLabel,
     accessibilityLabelKey,
   );
-  const onSheet = listRowsAreSectionRows(useHappierPageSection());
+  const pageSection = useHappierPageSection();
+  const onSheet = listRowsAreSectionRows(pageSection);
+  const bodyEdge = useContext(HappierBodyEdgeContext);
+  const { medium } = usePluginTheme().spacing;
+  const placeEdgePx = usePlainListEdgeRemainderPx(
+    pageSection !== null || bodyEdge || isVirtualizedList(props) ? null : resolveHappierPlainListTextInset(medium));
   if (isVirtualizedList(props)) {
     if (
       props.selection !== undefined &&
@@ -2520,9 +2540,11 @@ function ListRoot<Item>(props: ListProps<Item>): ReactElement {
     <HappierList
       accessibilityLabel={resolvedAccessibilityLabel}
       testID={props.testID}
-      style={[densityStyle, props.style]}
+      style={[densityStyle, placeEdgePx > 0 ? { paddingHorizontal: placeEdgePx } : null, props.style]}
     >
-      {onSheet ? withHappierPageSectionDividers(props.children) : props.children}
+      <PlainListEdgeDrawn edgePx={placeEdgePx}>
+        {onSheet ? withHappierPageSectionDividers(props.children) : props.children}
+      </PlainListEdgeDrawn>
     </HappierList>
   );
 }
@@ -2951,6 +2973,11 @@ export type ItemGroupProps = Readonly<{
   /** One compact section-level action ("Add", "Check now"), aligned with the title. */
   action?: ReactNode;
   /**
+   * Where `action` sits on a narrow column. `inline` (default) drops a labelled action beneath a
+   * description; `trailing` keeps a quiet icon action (a "+", an ⓘ) at the title line's end.
+   */
+  actionLayout?: 'inline' | 'trailing';
+  /**
    * `sheet` draws the rows on the section's sheet; `none` lays them on the page
    * with the same insets and no sheet (a section whose content is its own
    * surface). Omitted, a titled section draws the sheet and an untitled group
@@ -2984,6 +3011,7 @@ export function ItemGroup(props: ItemGroupProps): ReactElement {
     description: descriptionText,
     descriptionKey,
     action,
+    actionLayout,
     surface,
     children,
     style,
@@ -3033,7 +3061,7 @@ export function ItemGroup(props: ItemGroupProps): ReactElement {
   return (
     <ItemGroupPageColumn testID={testID} style={style}>
       {hasHeader ? (
-        <ItemGroupPageHeading takesDefaultSurface={takesDefaultSurface} title={title} description={description} action={action} />
+        <ItemGroupPageHeading takesDefaultSurface={takesDefaultSurface} title={title} description={description} action={action} actionLayout={actionLayout} />
       ) : floating || inSection ? null : (
         // An untitled page section starts one section gap below what precedes it, like a titled one.
         <View style={{ height: HAPPIER_PAGE_METRICS.sectionGapPx }} />
@@ -3105,7 +3133,14 @@ function useFlatPageSection(takesDefaultSurface: boolean | undefined): boolean {
   return useContext(HappierPageSectionDefaultSurfaceContext) === 'flat' && takesDefaultSurface === true;
 }
 
-function ItemGroupPageHeading({ takesDefaultSurface, ...props }: Readonly<{ title?: string; description?: ReactNode; action?: ReactNode; takesDefaultSurface?: boolean }>): ReactElement {
+function ItemGroupPageHeading({ takesDefaultSurface, ...props }: Readonly<{
+  title?: string;
+  count?: number | string;
+  description?: ReactNode;
+  action?: ReactNode;
+  actionLayout?: 'inline' | 'trailing';
+  takesDefaultSurface?: boolean;
+}>): ReactElement {
   const theme = usePluginTheme();
   const palette = useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
   const ruleColor = useFlatPageSection(takesDefaultSurface) ? palette.sheetBorder : undefined;

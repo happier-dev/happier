@@ -48,7 +48,14 @@ export function installEntityDragCancellation(runtime: EntityDragDropRuntime, ev
     let htmlDragStart: Event | null = null;
     const startDrag = (event: Event) => { htmlDragStart = event; };
     const finishDrag = () => { htmlDragStart = null; };
+    // Every lifted finger releases its capture and leaves the window, just before its tap's click. That ends a carry a
+    // pointer holds; a staged one (the Move to sheet, a keyboard move) has none, and the tap is the person choosing.
+    const staged = () => {
+        const input = runtime.getCarryInput();
+        return input !== null && input !== 'pointer';
+    };
     const cancel = (event: Event) => {
+        if ((event.type === 'pointercancel' || event.type === 'lostpointercapture') && staged()) return;
         if (htmlDragStart && !htmlDragStart.defaultPrevented
             && (event.type === 'pointercancel' || event.type === 'lostpointercapture')) return;
         finishDrag();
@@ -75,7 +82,7 @@ export function installEntityDragCancellation(runtime: EntityDragDropRuntime, ev
     const stopEscape = (runtime.subscribePhase ?? runtime.subscribe)(syncEscape);
     syncEscape();
     const leave = (event: Event) => {
-        if ('relatedTarget' in event && event.relatedTarget == null) {
+        if (!staged() && 'relatedTarget' in event && event.relatedTarget == null) {
             finishDrag();
             runtime.cancel('window-leave');
         }

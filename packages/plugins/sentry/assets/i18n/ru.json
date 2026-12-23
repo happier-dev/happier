@@ -204,6 +204,7 @@
   "plugins.sentry.ui.lastObservation": "Показывает последнюю наблюдение",
   "plugins.sentry.ui.sentryNow": "Sentry сейчас",
   "plugins.sentry.ui.spread.users": "Затронуто пользователей",
+  "plugins.sentry.ui.spread.issueLifetime": "С первого появления",
   "plugins.sentry.ui.spread.trend": "События в час",
   "plugins.sentry.ui.spread.window": "За последние 24 часа",
   "plugins.sentry.ui.noTagValues.description": "Sentry не записал значений для этого тега для этого вопроса.",

@@ -50,7 +50,8 @@ import {
     type SessionListKeyboardMoveDirection,
 } from './move-sheet/buildSessionListKeyboardMoveResult';
 import { setTagsForSession } from './sessionTagUtils';
-import { useSessionListStagedMove } from './keyboardMove/useSessionListStagedMove';
+import { useSessionListStagedMove, type SessionListStagedDrop } from './keyboardMove/useSessionListStagedMove';
+import type { SessionListSessionItem } from './drag/resolveSessionListEntityDrop';
 import { useSessionListEntityDragDrop, type SessionListBaseCommitContext, type SessionListCarry } from './useSessionListEntityDragDrop';
 import type {
     UseSessionInlineDragCancelEvent,
@@ -85,6 +86,10 @@ type SessionFolderAssignableSessionItem = Readonly<{
 
 export type UseSessionListRowInteractionsInput = Readonly<{
     presentationScopeKey?: string;
+    /** The rows selected now: dragging one of them files them all. */
+    selectedSessions?: readonly SessionListSessionItem[];
+    /** A keyboard move was released: the list says where the row went. */
+    onKeyboardDrop?: (drop: SessionListStagedDrop) => void;
     folderActionsEnabled: boolean;
     isFolderActionsEnabledForServerId: (serverId: string | null | undefined) => boolean;
     sessionSections: readonly SessionSection[];
@@ -119,7 +124,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
     const reducedMotion = useReducedMotionPreference();
     const [draggingSessionKey, setDraggingSessionKey] = React.useState<string | null>(null);
     const [activeDragSnapshot, setActiveDragSnapshot] = React.useState<SessionListDragSnapshot | null>(null);
-    const [nativeContextMenuSessionKey, setNativeContextMenuSessionKey] = React.useState<string | null>(null);
+    const [nativeContextMenuRowId, setNativeContextMenuRowId] = React.useState<string | null>(null);
     const nativeListScrollInteractionActiveRef = React.useRef(false);
 
     const activeDragSnapshotRef = React.useRef<SessionListDragSnapshot | null>(null);
@@ -214,6 +219,8 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
     setSessionWorkspaceOrderV1Ref.current = input.setSessionWorkspaceOrderV1;
     const pinnedKeySetRef = React.useRef(input.pinnedKeySet);
     pinnedKeySetRef.current = input.pinnedKeySet;
+    const selectedSessionsRef = React.useRef(input.selectedSessions);
+    selectedSessionsRef.current = input.selectedSessions;
     const sessionTagsRef = React.useRef(input.sessionTags);
     sessionTagsRef.current = input.sessionTags;
     const setSessionPinForKeyRef = React.useRef(input.setSessionPinForKey);
@@ -462,6 +469,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         presentationScopeKey: JSON.stringify([input.presentationScopeKey ?? null, input.sessionListLayoutV1]),
         resolvePointerGeometry,
         getCommitContext: buildBaseCommitContext,
+        getSelectedSessions: () => selectedSessionsRef.current ?? [],
         getListBounds: () => viewportBoundsRef.current,
         getSourceBounds: rowId => {
             const row = dropGeometryRegistry.getContentGeometry().rows.find(candidate => candidate.id === rowId);
@@ -526,6 +534,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
             return carry;
         },
         runtime: entityDragRuntime,
+        onDrop: drop => input.onKeyboardDrop?.(drop),
     });
 
     /**
@@ -565,7 +574,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         carryRef.current = entityDragDrop.beginCarry(snapshot, 'pointer');
         if (!carryRef.current) { clearDragState(); return; }
         activateDragSnapshot(snapshot);
-        setNativeContextMenuSessionKey(null);
+        setNativeContextMenuRowId(null);
         setDraggingSessionKey(sessionKey);
         return carryRef.current;
     }, [autoscrollActive, autoscrollPointerY, clearDragState, entityDragDrop, input.folderActionsEnabled, activateDragSnapshot]);
@@ -596,7 +605,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         if (Platform.OS !== 'ios' && Platform.OS !== 'android') return;
         setAttentionGestureHeld(true);
         nativeListScrollInteractionActiveRef.current = true;
-        setNativeContextMenuSessionKey(null);
+        setNativeContextMenuRowId(null);
     }, [setAttentionGestureHeld]);
 
     const handleNativeListScrollInteractionEnd = React.useCallback(() => {
@@ -607,7 +616,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
 
     const handleNativeContextMenuOpenChangeSessionKey = React.useCallback((sessionKey: string, next: boolean) => {
         if (next && nativeListScrollInteractionActiveRef.current) return;
-        setNativeContextMenuSessionKey((prev) => {
+        setNativeContextMenuRowId((prev) => {
             if (next) return sessionKey;
             return prev === sessionKey ? null : prev;
         });
@@ -713,12 +722,11 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         handleSetTagsSessionKey,
         handleNativeListScrollInteractionEnd,
         handleNativeListScrollInteractionStart,
-        nativeContextMenuSessionKey,
+        nativeContextMenuRowId,
         registerTreeRowBounds,
         measureTreeRowViewportOffset,
         resolveDropResult,
         resolveTreeDropResult: resolveDropResult,
-        setNativeContextMenuSessionKey,
         unregisterTreeRowBounds,
         handleNativeContextMenuOpenChangeSessionKey,
     };

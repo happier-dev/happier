@@ -6,6 +6,7 @@ import * as filesystemBoundary from 'node:fs';
 import { mkdir, readFile, realpath, rmdir, symlink, writeFile } from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
 import { createServer } from 'node:http';
+import { homedir } from 'node:os';
 import { WebSocketServer } from 'ws';
 import { CODEX_RAW_PROXY_FIXTURE_SCRIPT, createCodexControlSocketFixture } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/client.test-support';
 
@@ -2029,6 +2030,37 @@ describe('createStablePluginExecService', () => {
         current = false;
 
         await expect(service.run({ executable })).rejects.toMatchObject({ code: 'plugin_generation_stale' });
+    });
+
+    it('supplies the Machine user home only to the daemon-owned Provider child', async () => {
+        const homeKey = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+        const service = createStablePluginExecService({
+            signal: new AbortController().signal,
+            isOccurrenceCurrent: () => true,
+            resolveExecutable: async () => ({ command: process.execPath }),
+            resolvePath: async () => process.cwd(),
+        });
+        const request = {
+            executable,
+            args: ['-e', `process.stdout.write(process.env.${homeKey} ?? '')`],
+        };
+        const readHome = async () => {
+            const child = await service.spawn(request);
+            try {
+                const result = await child.wait();
+                expect(result.termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
+                return Buffer.from(result.stdout).toString();
+            } finally {
+                await child.dispose();
+            }
+        };
+        expect(await readHome()).toBe('');
+        const custody = installManagedProcessCustodyForHost(service, request, null, undefined, undefined, 'machine_native');
+        try {
+            expect(await readHome()).toBe(homedir());
+        } finally {
+            custody.dispose();
+        }
     });
 
     it.each(['source', 'supervisor'] as const)('rechecks the physical %s authority after managed executable resolution before spawning', async retired => {

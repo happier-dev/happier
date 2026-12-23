@@ -2,6 +2,7 @@ import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -54,6 +55,41 @@ it('returns native DNS operands from attached Verify outside the Home transition
         expect(await actions('deployments.domains.verify', input, {})).toMatchObject({ ok: true, domain: settled, dnsComparison });
         expect(transition).toHaveBeenCalledOnce();
     } finally { transition.mockRestore(); }
+});
+
+it('reads certificate renewal from the captured public Caddy without writing a Domain transition', async () => {
+    const content = { contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 };
+    const input = { serverId: 'home', environmentId: 'environment', domainId: 'domain',
+        expectedRevision: 1, expectedDomainRevision: 1, requestKey: 'saved-certificate',
+        projection: 'certificateRenewal' as const };
+    const placement = { serverId: input.serverId, environmentId: input.environmentId, domainId: input.domainId,
+        targetLinkId: 'link', accountId: 'owner', machineId: 'edge', installationId: 'edge-installation',
+        actionOperationId: 'operation', requestId: 'request', nativeServer: 'happier_public' };
+    const capture = { desired: true, listener: 'public' as const, dockerEngineId: 'edge-engine', content, placement };
+    const origin = { ...capture, listener: 'privateOrigin' as const,
+        placement: { ...placement, machineId: 'origin', installationId: 'origin-installation', nativeServer: 'happier_private' } };
+    const domain = DeploymentDomainHeaderV1Schema.parse({
+        v: 1, id: input.domainId, environmentId: input.environmentId, targetLinkId: 'link', state: 'active',
+        revision: 1, ...content, createdAtMs: 1, updatedAtMs: 1, createdByAccountId: 'owner', placements: [origin, capture],
+    });
+    const failed = { kind: 'observed' as const, observedAt: 1797421210213, lastAttemptAt: 1797421208974,
+        failureCode: 'certificate_renewal_failed' as const,
+        currentLeaf: { fingerprint256: 'AA:BB', notBefore: 1797420000000, notAfter: 1797424808000 } };
+    const dispatch = vi.fn<Parameters<typeof createOwnServerDomainActions>[0]['dispatch']>()
+        .mockResolvedValueOnce(failed).mockRejectedValueOnce(new RpcError('edge unavailable', RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE))
+        .mockResolvedValueOnce({ ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied' });
+    const actions = createOwnServerDomainActions({ serverId: input.serverId, machineId: 'controller',
+        serverHttpBaseUrl: 'https://home.test', credentials: { token: 'fixture', encryption: null },
+        storage: async () => ({ ok: true, environmentId: input.environmentId, revision: 1, domain }),
+        open: unexpected, readEnvironment: unexpected, readReceipt: unexpected, readInstallation: unexpected,
+        createContent: unexpected, persistPreparedContent: unexpected, headers: unexpected, dispatch,
+    });
+    expect(await actions('deployments.domains.verify', input, {})).toMatchObject({ ok: true, certificateRenewal: failed });
+    expect(await actions('deployments.domains.verify', input, {})).toMatchObject({ ok: true, certificateRenewal: { kind: 'unknown' } });
+    expect(await actions('deployments.domains.verify', input, {})).toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
+    expect(dispatch.mock.calls).toHaveLength(3);
+    expect(dispatch.mock.calls.map(([job]) => job)).toEqual(Array.from({ length: 3 }, () =>
+        expect.objectContaining({ machineId: 'edge', installationId: 'edge-installation', capture, projection: 'certificateRenewal' })));
 });
 
 describe('Environment Domain retirement', () => {

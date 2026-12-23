@@ -13,13 +13,13 @@ import { readBackendResumableRuntimeId } from '@/agent/executionRuns/controllers
 import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import {
-  retainExecutionRunWorkerUpdate,
   retainExecutionRunState,
   writeExecutionRunMarker,
   type RetainedExecutionRunWorkerUpdate,
 } from '@/daemon/executionRunRegistry';
 import { composeExecutionRunWorkerUpdate } from './executionRunWorkerUpdate';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { ExecutionRunResumeHandle } from '@happier-dev/protocol';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import {
@@ -29,9 +29,9 @@ import {
 } from './executionRunTranscriptPublisher';
 import { buildExecutionRunConnectedServicesCleanupReceipt } from './connectedServicesCleanupReceipt';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
-import { materializeReviewFindings, readExecutionRunWorkflowReviewContext } from './materializeReviewFindings';
+import { materializeReviewFindings, readExecutionRunWorkflowReviewContext, readReviewFindingsMaterializationError } from './materializeReviewFindings';
 import { projectExecutionRunPublicState } from './publicState';
-import { projectExecutionRunError } from './errors';
+import { projectExecutionRunError, readExecutionRunRuntimeIssue } from './errors';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurns } from './runOccurrenceWitness';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
@@ -161,7 +161,7 @@ export async function finishExecutionRun(args: Readonly<{
     expectFindings: next.status === 'succeeded' || (next.status === 'failed'
       && (inputStructuredMeta?.kind === 'review_findings.v2' || inputStructuredMeta?.kind === 'review_findings.v1')),
     reviewComments: args.reviewComments, ...reviewContext });
-  const materialization = projected.materialization;
+  const materializationError = readReviewFindingsMaterializationError(projected.materialization);
   toolResult = projected.toolResult;
   structuredMeta = projected.structuredMeta;
 
@@ -180,13 +180,10 @@ export async function finishExecutionRun(args: Readonly<{
     ...(ownedVendorSessionId ? { ownedVendorSessionId } : {}),
     terminalOccurrenceId: terminalEventId,
     ...(inputTurns ? { inputTurns } : {}),
-    status: materialization && materialization.status !== 'materialized' ? 'failed' : next.status,
+    status: materializationError ? 'failed' : next.status,
     summary: next.summary ?? existing.summary,
     finishedAtMs: next.finishedAtMs,
-    error: next.error,
-    ...(materialization && materialization.status !== 'materialized'
-      ? { error: { code: 'review_comment_materialization_failed', message: 'Review findings could not all be persisted' } }
-      : {}),
+    error: next.error ?? materializationError,
     ...(structuredMeta ? { structuredMeta } : {}),
     latestToolResult: toolResult.output,
     ...(existing.retentionPolicy === 'resumable' ? { resumeHandle } : {}),
@@ -194,7 +191,14 @@ export async function finishExecutionRun(args: Readonly<{
 
   if (!reusesPublishedResult || updated.status !== 'succeeded' || updated.summary !== existing.summary) {
     try { await args.reviewComments?.settleRound(updated); }
-    catch (error) { terminalizationError ??= error; }
+    catch (error) {
+      terminalizationError ??= error;
+      const issue = readExecutionRunRuntimeIssue(error);
+      if (updated.error && issue?.code === PAIRING_CONTENT_RELINK_REQUIRED) {
+        // Surface the Review access issue while retaining the original Run failure.
+        updated = { ...updated, error: { ...updated.error, runtimeIssueV1: issue } };
+      }
+    }
   }
   // Required comment, Review record and transcript writes precede terminal observation.
   if (args.runs.get(args.runId)?.promoted === true) updated = { ...updated, promoted: true };
@@ -246,11 +250,12 @@ export async function finishExecutionRun(args: Readonly<{
       };
     } else {
       const message = terminalizationError instanceof Error ? terminalizationError.message : 'Execution failed';
+      const alreadyFailed = updated.status === 'failed';
       updated = {
         ...updated,
         status: 'failed',
-        summary: next.status === 'failed' ? updated.summary : message,
-        error: next.status === 'failed' && updated.error
+        summary: alreadyFailed ? updated.summary : message,
+        error: alreadyFailed && updated.error
           ? updated.error
           : projectExecutionRunError(terminalizationError, { runId: args.runId }),
       };
@@ -300,13 +305,8 @@ export async function finishExecutionRun(args: Readonly<{
   await args.enqueueMarkerWrite(args.runId, async (): Promise<void> => {
     const promoted = args.runs.get(args.runId)?.promoted === true;
     await retainExecutionRunState(promoted && !updated.promoted ? { ...updated, promoted } : updated,
-      parentWorkerUpdate ? terminalEventId : undefined);
-    if (parentWorkerUpdate) {
-      await retainExecutionRunWorkerUpdate({ ...parentWorkerUpdate,
-        ...(updated.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: updated.requesterWorkAttributionV1 } : {}),
-      });
-      await args.onWorkerUpdateRetained?.(parentWorkerUpdate);
-    }
+      parentWorkerUpdate ?? undefined);
+    if (parentWorkerUpdate) await args.onWorkerUpdateRetained?.(parentWorkerUpdate);
     try {
       await writeExecutionRunMarker(markerPayload);
     } catch (error) {

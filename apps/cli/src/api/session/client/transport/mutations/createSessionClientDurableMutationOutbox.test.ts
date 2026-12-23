@@ -15,6 +15,7 @@ import {
 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { resolveSessionClientConnectionContract } from '../sessionClientConnectionContract';
 import { createRoleActionExecutor } from '@/session/actions/roleActions';
+import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { applyRegisteredSessionStateFieldMutationToMetadata } from './applyRegisteredSessionStateFieldMutation';
 import { readSessionRolesV1, writeSessionRoleConfigurationV1ToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -248,6 +249,21 @@ function createStorageExhaustedError(): NodeJS.ErrnoException {
 }
 
 describe('createRuntimeSessionClientDurableMutationOutbox', () => {
+    it('rejects terminal Turn admission after the mutation journal closes', async () => {
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({
+            token: 'token', sessionId: 'session-1', flushOnReady: false,
+            getSocket: () => null, requestReconnect: () => undefined,
+        });
+        await outbox.awaitReady();
+        const terminal = { v: 1, sessionId: 'session-1', mutationId: 'terminal', action: 'cancel',
+            turnId: 'turn-1', observedAt: 100, reason: 'explicit_stop' } as const;
+        await expect(outbox.enqueueSessionTurnMutation(terminal)).resolves.toBeUndefined();
+        await outbox.close();
+
+        await expect(outbox.enqueueSessionTurnMutation({ ...terminal, mutationId: 'closed-terminal' }))
+            .rejects.toMatchObject({ name: 'SessionMutationJournalAdmissionBlockedError' });
+    });
+
     it('holds accepted Turn publication until the matching Home acknowledgement', async () => {
         const started = createDeferred();
         const release = createDeferred();
@@ -969,6 +985,100 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
             expect(failures()).toBe(1);
         } finally {
             infoFile.mockRestore();
+            await outbox.close();
+        }
+    });
+
+    it.each(['delivery failure', 'authentication pause'] as const)('retains the first transcript write ahead of later rows after a %s', async (failure) => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.stubEnv('HAPPIER_SESSION_MUTATION_OUTBOX_BASE_RETRY_MS', '60000');
+        persistenceMocks.save.mockResolvedValue(undefined);
+        const commits: string[] = [];
+        let rejectFirstWrite = true;
+        const socket = createConnectedSocket();
+        const acknowledge = socket.emitWithAck;
+        socket.emitWithAck = answeringTranscriptBatches(async (event, payload) => {
+            if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
+                const { localId } = SessionTranscriptObservationInputSchema.parse(payload);
+                if (localId === 'tool-result' && rejectFirstWrite) {
+                    if (failure === 'authentication pause') throw createAuthenticationHttpStatusError(401, 'Sign in required');
+                    throw new Error('Relay write failed');
+                }
+                commits.push(localId);
+            }
+            return await acknowledge(event, payload);
+        });
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({
+            token: 'token', sessionId: 'session-1', flushOnReady: false,
+            getSocket: () => socket, requestReconnect: () => undefined,
+        });
+        try {
+            await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+            const first = await outbox.enqueueTranscriptMessage(createTranscriptMutation({
+                localId: 'tool-result', sidechainId: null, text: 'result',
+            }));
+            expect(first).toMatchObject({ persisted: true, delivered: false });
+            expect(persistenceMocks.save.mock.calls.at(-1)?.[1]).toEqual([
+                expect.objectContaining({
+                    mutationId: 'transcript:session-1:tool-result',
+                    ...(failure === 'authentication pause'
+                        ? { paused: expect.objectContaining({ reason: 'session_auth_recovery' }) }
+                        : { attempts: 1 }),
+                }),
+            ]);
+            const later = await outbox.enqueueTranscriptMessage(createTranscriptMutation({
+                localId: 'answer', sidechainId: null, text: 'answer',
+            }));
+            expect(later).toMatchObject({ persisted: true, delivered: false });
+            expect(commits).toEqual([]);
+
+            rejectFirstWrite = false;
+            vi.setSystemTime(Date.now() + 1_000_000);
+            await outbox.flush('connect');
+            expect(commits).toEqual(['tool-result', 'answer']);
+        } finally {
+            await outbox.close();
+            vi.unstubAllEnvs();
+            vi.useRealTimers();
+        }
+    });
+
+    it('parks retained split tool output on a V1 relay until V2 is negotiated', async () => {
+        persistenceMocks.save.mockResolvedValue(undefined);
+        const socket = createConnectedSocket();
+        const acknowledge = socket.emitWithAck;
+        const observations: unknown[] = [];
+        socket.emitWithAck = answeringTranscriptBatches(async (event, payload) => {
+            if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) observations.push(payload);
+            return await acknowledge(event, payload);
+        });
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({
+            token: 'token', sessionId: 'session-1', flushOnReady: false,
+            getSocket: () => socket, requestReconnect: () => undefined,
+        });
+        const v1 = serverContract('session_sync_v2_pending_input_v1');
+        const v2 = { ...v1, transcriptTransport: { mode: 'session_transcript_observation_v2' } } as const;
+        const toolOutputPart = { t: 'encrypted', c: 'c2VhbGVkLW9wYXF1ZS1wYXJ0' } as const;
+        try {
+            await outbox.setSessionSyncPendingInputServerContract(v2);
+            outbox.deactivateDelivery();
+            await expect(outbox.enqueueTranscriptMessage({
+                ...createTranscriptMutation({ localId: 'split-tool', sidechainId: null, text: 'result' }),
+                toolOutputPart,
+            })).resolves.toMatchObject({ persisted: true, delivered: false });
+            await outbox.setSessionSyncPendingInputServerContract({ ...v1, sessionConnectionEpoch: 2 });
+            await outbox.activateDelivery();
+            await expect(outbox.enqueueTranscriptMessage(createTranscriptMutation({
+                localId: 'answer', sidechainId: null, text: 'answer',
+            }))).resolves.toMatchObject({ persisted: true, delivered: true });
+            expect(observations).toEqual([expect.objectContaining({ localId: 'answer' })]);
+
+            await outbox.setSessionSyncPendingInputServerContract({ ...v2, sessionConnectionEpoch: 3 });
+            expect(observations).toEqual([
+                expect.objectContaining({ localId: 'answer' }),
+                expect.objectContaining({ localId: 'split-tool', toolOutputPart }),
+            ]);
+        } finally {
             await outbox.close();
         }
     });

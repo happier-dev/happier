@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { loadCommittedTranscriptLocalIdBaseline } from './committedTranscriptLocalIdBaseline';
+import { loadCommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 
 describe('loadCommittedTranscriptLocalIdBaseline', () => {
   it('collects session-global local ids through the final page', async () => {

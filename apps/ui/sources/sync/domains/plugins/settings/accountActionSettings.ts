@@ -54,6 +54,7 @@ export function createUiAccountActionSettingsService(input: Readonly<{
             try {
                 cancellation.signal.throwIfAborted();
                 const result = await scopedPluginSettingsAdapter.read({ pluginId: input.pluginId, scope, target, fields,
+                    accountLifetime: input.accountLifetime,
                     signal: cancellation.signal });
                 assertCurrent();
                 cancellation.signal.throwIfAborted();
@@ -88,6 +89,7 @@ export function createUiAccountActionSettingsService(input: Readonly<{
                 const baseline = snapshot().then(current => { if (!disposed) previous = current; }).catch(() => {});
                 let serial = Promise.resolve();
                 const subscription = scopedPluginSettingsAdapter.watch?.({ pluginId: input.pluginId, scope, target,
+                    accountLifetime: input.accountLifetime,
                     onInvalidated() {
                         // Keep only this watcher's previous observation, never a Settings authority.
                         // Content-free hints read through the incumbent owner in arrival order.

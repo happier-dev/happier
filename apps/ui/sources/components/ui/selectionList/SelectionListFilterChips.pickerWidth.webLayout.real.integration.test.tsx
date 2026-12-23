@@ -16,6 +16,9 @@ vi.mock('react-native', async () => ({
     useWindowDimensions: () => ({ ...desktop, scale: 1, fontScale: 1 }),
     Dimensions: { get: () => ({ ...desktop, scale: 1, fontScale: 1 }), addEventListener: () => ({ remove() {} }) },
 }));
+vi.mock('@shopify/react-native-skia', async () =>
+    (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaWebHostsMock(),
+);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 // The virtualizer is a third-party boundary (the testkit mock renders every item); the real list body, row and

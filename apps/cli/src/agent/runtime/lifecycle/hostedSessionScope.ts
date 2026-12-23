@@ -35,7 +35,7 @@ export type HostedSessionScope = {
   /** Recovery schedulers share this Session's admitted policy and lifetime. */
   transcriptRecoveryCoordinators?: Map<string, TranscriptRecoveryCoordinator>;
   termination: unknown;
-  /** Content-free runner failure retained until this Session reports its end. */
+  /** Typed, redacted runner failure retained until this Session reports its end. */
   failureCause?: SessionRuntimeIssueV1['failureCause'];
   sessionId?: string;
   /** Monotonic launch timestamps consumed by the first primary target holder. */

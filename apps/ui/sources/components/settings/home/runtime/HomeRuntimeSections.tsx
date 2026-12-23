@@ -16,6 +16,7 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useHomeSettingsSelection } from '@/hooks/home/useHomeSettingsWithCompanion';
 import { Modal } from '@/modal';
 import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
 import type { HomeSettingsRefreshReason } from '@/sync/engine/home/governance/homeSettingsEngine';
@@ -23,6 +24,7 @@ import { useSocketStatus } from '@/sync/domains/state/storage';
 import { getAppliedActiveServerId } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import {
     homeRuntimeExecutorCanAct,
@@ -47,6 +49,36 @@ export function useHomeServerRelease(serverId: string, enabled: boolean): HomeSe
 export function countPendingRestartChanges(settings: HomeSettingsProjectionV1 | null): number {
     return settings?.entries.filter((entry) => entry.applied?.pending === true).length ?? 0;
 }
+
+/** Moving a Home off the sample master secret without losing what it already sealed (self-hosting docs). */
+const SERVER_KEY_ROTATION_GUIDE_URL = 'https://docs.happier.dev/self-hosting/env#server-key-rotation';
+
+function selectConfigurationWarning(settings: HomeSettingsProjectionV1): HomeSettingsProjectionV1['configurationWarning'] {
+    return settings.configurationWarning;
+}
+
+/**
+ * The running server's configuration warning, as the Home reports it to its owner (it sends the
+ * field to nobody else). Shares the page's settings read; the last answer stays while a read fails.
+ */
+export const HomeConfigurationWarningBanner = React.memo(function HomeConfigurationWarningBanner(props: Readonly<{
+    context: HomeAdministrationContext;
+}>) {
+    const warning = useHomeSettingsSelection(props.context.scope, props.context.projection.capabilities.viewAdministration, selectConfigurationWarning).settings;
+    if (warning !== 'server_sample_master_secret') return null;
+    return (
+        <AttentionBanner
+            testID="home-runtime-configuration-warning"
+            title={t('homeGovernance.runtime.sampleSecretTitle')}
+            description={t('homeGovernance.runtime.sampleSecretBody')}
+            points={[[t('homeGovernance.runtime.sampleSecretStays')], [t('homeGovernance.runtime.sampleSecretRotationScope')]]}
+            action={{
+                label: t('homeGovernance.runtime.sampleSecretGuide'),
+                onPress: () => { void requestOpenExternalUrl(SERVER_KEY_ROTATION_GUIDE_URL); },
+            }}
+        />
+    );
+});
 
 function managedElsewhereCopy(executor: HomeRuntimeExecutor): Readonly<{ title: string; body: string }> {
     switch (executor.kind) {

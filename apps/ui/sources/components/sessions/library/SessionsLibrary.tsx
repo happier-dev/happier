@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { StyleSheet } from 'react-native-unistyles';
-import { CollectionCellText, HostCollection as Collection, resolveHappierCollectionTreeShown, useHappierCollection, type HostCollectionProps } from '@happier-dev/plugin-ui';
+import { CollectionCellText, HostCollection as Collection, resolveHappierCollectionTreeShown, useHappierCollection, type HappierCollectionKey, type HostCollectionProps } from '@happier-dev/plugin-ui';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { CollectionSessionsGroupingSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 
 import { useOpenUnscopedExternalSessionsBrowse } from '@/components/appShell/destinations/useCompactAppDestinations';
@@ -44,6 +45,7 @@ import { t, usePreferredLanguage } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { formatCachedDateTime } from '@/components/workflows/presentation/workflowDateFormatCache';
+import { WorkflowRunRowMark } from '@/components/workflows/presentation/WorkflowRunRowMark';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { readSessionListStartedByV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 
@@ -54,9 +56,11 @@ import { composeSessionsLibraryScene, readSessionsLibraryNarrowing, type Session
 import { SESSIONS_LIBRARY_VIEW, useSessionsLibraryCoverage } from './useSessionsLibraryCoverage';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
 import { SessionsLibraryUsage } from './SessionsLibraryUsage';
+import { SessionsLibraryResource, SessionsLibraryResourceViewport, useSessionsLibraryResourceSort } from './SessionsLibraryResources';
 import { SessionsLibraryAge, SessionsLibraryGlyph, SessionsLibraryLeadStatus, SessionsLibraryMachine, SessionsLibraryStarterName, SessionsLibraryStatus, readSessionsLibraryEngine, SessionsLibraryFolderGlyph } from './SessionsLibraryCells';
 
 const COLLECTION_ID = 'happier.sessions';
+const RESOURCE_FIELDS = ['cpu', 'memory'] as const;
 const EMPTY = Object.freeze([]);
 const NO_TAG_SELECTION = { include: EMPTY, exclude: EMPTY };
 const NO_ORGANIZATION = Object.freeze({});
@@ -141,11 +145,16 @@ export function SessionsLibrary() {
     const groups = React.useMemo(() => display.groupBy === 'none' ? undefined : {
         axis: projection.groups, groupOf: groupKey, retainEmpty: !pruneForLibraryFilters && tab !== 'active',
     }, [display.groupBy, projection.groups, pruneForLibraryFilters, tab]);
+    // CPU and Memory sort on the readings delivered when the person sorts (lab r3b `t-sorthelp`); arrivals never reorder.
+    const { readings: resourceReadings, order, sort, capturedTargets } = useSessionsLibraryResourceSort(
+        filters.viewerAccountIdByServerId, byUpdated,
+    );
     const router = useRouter();
     const navigateToSession = useNavigateToSession();
     const runWindow = pane.workflowRunWindow;
     const runsById = React.useMemo(() => new Map(runWindow?.rows.map(run => [run.id, run])), [runWindow?.rows]);
     const runHome = runWindow?.serverId;
+    const runScope = runWindow?.accountLifetime?.scope ?? null;
     const runOf = React.useCallback((item: SessionListIndexItem) => item.type === 'workflow_run' && item.serverId === runHome
         ? runsById.get(item.runId) : undefined, [runHome, runsById]);
     const runTitle = React.useCallback((item: SessionListIndexItem) => {
@@ -169,7 +178,7 @@ export function SessionsLibrary() {
         parentKey,
         branches,
         groups,
-        order: byUpdated,
+        order,
         openKey: null,
         onOpenChange: open,
     });
@@ -182,8 +191,14 @@ export function SessionsLibrary() {
         title: titleOf,
         accessibilityLabel: titleOf,
         // Only folder headings become rows here (Sections and Projects are groups), so a heading row is a folder.
-        glyph: row => row.session ? <SessionsLibraryGlyph session={row.session} serverId={row.item.serverId ?? null} />
-            : row.item.type === 'header' ? <SessionsLibraryFolderGlyph /> : null,
+        glyph: row => {
+            if (row.session) return <SessionsLibraryGlyph session={row.session} serverId={row.item.serverId ?? null} />;
+            if (row.item.type === 'header') return <SessionsLibraryFolderGlyph />;
+            if (row.item.type !== 'workflow_run') return null;
+            return <WorkflowRunRowMark serverId={row.item.serverId} scope={runScope}
+                originSessionId={runOf(row.item)?.summary?.origin.originSessionId}
+                dataActive={active} size={HAPPIER_COLLECTION_LIST_METRICS.rowGlyph} />;
+        },
         columnTitles: { title: t('sessionsList.library.session') },
         byline: row => row.session?.metadata?.path ? formatSessionPath(row.session.metadata.path, row.session.metadata.homeDir ?? undefined)
             : row.session ? t(row.session.active ? 'common.active' : 'common.inactive') : null,
@@ -237,15 +252,22 @@ export function SessionsLibrary() {
                     const path = row.folder?.path.map(segment => segment.title).join(' / ');
                     return path && row.folder?.withLead ? t('sessionsList.library.folderWithLead', { path }) : path;
                 } }] : []),
-            { key: 'usage', title: t('sessionsList.library.usage'), minWidth: 155, align: 'end', priority: 1, defaultHidden: true, visibleOnly: true, render: row => {
+            { key: 'usage', title: t('sessionsList.library.usage'), subtitle: t('session.rightPanel.resources.columnSoFar'), minWidth: 155, align: 'end', priority: 1, defaultHidden: true, visibleOnly: true, render: row => {
                 const { serverId } = row.item;
                 const accountId = serverId ? filters.viewerAccountIdByServerId?.get(serverId) : undefined;
                 return row.item.type === 'session' && serverId && accountId ? <SessionsLibraryUsage
                     key={row.key + ':' + accountId} serverId={serverId} accountId={accountId} sessionId={row.item.sessionId} /> : null;
             } },
+            // Opt-in, like Usage: only fitted cells in view read the Machine (plan Session Resources F3).
+            ...RESOURCE_FIELDS.map(metric => ({ key: metric, title: t(`machineProcesses.columns.${metric}`),
+                subtitle: t('session.rightPanel.resources.columnNow'), minWidth: metric === 'cpu' ? 64 : 88,
+                align: 'end' as const, priority: metric === 'cpu' ? 6 : 1, defaultHidden: true, visibleOnly: true, sortable: true,
+                sortHelp: t('session.rightPanel.resources.sortHelp'), render: (row: SessionsLibraryRow) => row.item.type === 'session' && row.item.serverId
+                    ? <SessionsLibraryResource rowKey={row.key} serverId={row.item.serverId} sessionId={row.item.sessionId} metric={metric}
+                        readings={resourceReadings} /> : null })),
         ],
         };
-    }, [filters.viewerAccountIdByServerId, grouped, homeLifetimes, language, pane.sessionTags, runOf, runTitle]);
+    }, [active, filters.viewerAccountIdByServerId, grouped, homeLifetimes, language, pane.sessionTags, resourceReadings, runOf, runScope, runTitle]);
     const foldBranches = React.useMemo(() => {
         const tree = model.tree;
         if (!tree) return undefined;
@@ -258,6 +280,18 @@ export function SessionsLibrary() {
     }, [branches, model.openBranches, model.tree, runTitle, searchedItems]);
     useSessionListFoldCommands({ branches: foldBranches, collapseContextKey: filters.retentionScopeKey, active });
     const columnsFit = useCollectionColumnsFit();
+    const resourceColumnsFitted = active && !phone && RESOURCE_FIELDS.some(metric => columnsFit.fit?.fittedIds?.includes(metric));
+    const rowsByKey = projection.rowsByKey;
+    const rowsByKeyRef = React.useRef(rowsByKey);
+    rowsByKeyRef.current = rowsByKey;
+    const renderResourceViewport = React.useCallback((keys: readonly HappierCollectionKey[]) => {
+        const currentRows = rowsByKeyRef.current;
+        const sessions = keys.flatMap(rowKey => {
+            const item = currentRows.get(rowKey)?.item;
+            return item?.type === 'session' && item.serverId ? [{ rowKey, serverId: item.serverId, sessionId: item.sessionId }] : [];
+        });
+        return <SessionsLibraryResourceViewport sessions={sessions} />;
+    }, []);
     const menuColumns = React.useMemo(() => collectionColumnsMenuColumns(
         { id: 'title', title: anatomy.columnTitles.title }, anatomy.fields ?? [],
     ), [anatomy]);
@@ -380,9 +414,11 @@ export function SessionsLibrary() {
             <PageContentColumn>
                 <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
                     <SessionListSurfaceDataActiveProvider dataActive={active}>
+                    {capturedTargets}
                     {state}
                     {(!state || showEmptyFolders) && <Collection testID="sessions-library:collection" model={model} anatomy={anatomy} useRowItem={useSessionsLibraryRowItem} accessibilityLabel={title} presentation={phone ? 'list' : 'table'} responsiveBranches
-                        detail="none" scroll="page-virtualized" columns={{ collectionId: COLLECTION_ID }}
+                        detail="none" scroll="page-virtualized" columns={{ collectionId: COLLECTION_ID }} sort={sort}
+                        {...(resourceColumnsFitted ? { renderVisibleRows: renderResourceViewport } : {})}
                         onColumnsFit={columnsFit.onColumnsFit} minListWidth={320} minDetailWidth={320} preferredListRatio={1} />}
                     </SessionListSurfaceDataActiveProvider>
                     {!(scene === 'agentFinished' && phoneContinuation) && recovery && recovery.mode !== 'none' && recovery.titleKey !== 'sessionsList.querySpaceEmptyTitle'

@@ -1,0 +1,15 @@
+{
+  "plugins.machine.superserve.actions.check": "Проверить доступ к Superserve",
+  "plugins.machine.superserve.actions.options": "Выбрать шаблон Superserve",
+  "plugins.machine.superserve.actions.acquire": "Создать песочницу Superserve",
+  "plugins.machine.superserve.actions.reconcile": "Восстановить песочницу Superserve",
+  "plugins.machine.superserve.actions.bootstrap": "Подготовить гостевую систему Superserve",
+  "plugins.machine.superserve.actions.inspect": "Посмотреть сведения о песочнице Superserve",
+  "plugins.machine.superserve.actions.power": "Изменить состояние питания песочницы Superserve",
+  "plugins.machine.superserve.actions.destroy": "Удалить песочницу Superserve",
+  "plugins.machine.superserve.actions.prepare-build": "Создать снимок Superserve",
+  "plugins.machine.superserve.actions.prepare-inspect": "Проверить подготовленный снимок Superserve",
+  "plugins.machine.superserve.actions.prepare-destroy": "Удалить подготовленный снимок Superserve",
+  "plugins.machine.superserve.actions.exec": "Выполнить команду в гостевой системе Superserve",
+  "plugins.machine.superserve.actions.put-file": "Записать файл в гостевую систему Superserve"
+}

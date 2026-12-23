@@ -1,7 +1,7 @@
 import { PluginError, type PluginInvocationContext, type ProtocolActionSchemaInput } from '@happier-dev/plugin-sdk';
 import { withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
-import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1, TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1, TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, databaseActionMetadata, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
 import { selectFunnel } from './analytics/funnels.js';
@@ -12,35 +12,12 @@ import { regressionCompareInputSchema, regressionCompareResultSchema, regression
     regressionScheduleResultSchema, settleIncidentsInputSchema, settleIncidentsResultSchema } from './regressionSchemas.js';
 import { compareProductRegression, compareWindows, inconclusiveRegression, productAnalyticsBreakdownLimit, resolveDeploymentRegression } from './regressionComparison.js';
 import { SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
+import { deploymentRegressionHistory } from './deploymentRegressionHistory.js';
 
-type EnvironmentAddress = { serverId: string; environmentId: string };
-
-function metadata(id: typeof TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 | typeof TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1) {
+function metadata(id: typeof TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 | typeof TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1) {
     const declaration = databaseActionMetadata[id];
     return { ...declaration, scopes: ['global', 'machine'] as const, surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'] as const,
         execution: { target: 'daemon' as const } };
-}
-
-async function readSuccessfulDeployments(context: PluginInvocationContext, address: EnvironmentAddress, cursor?: string) {
-    const result = await context.services.actions.execute('deployments.receipts.list', {
-        ...address, state: 'succeeded', orderBy: 'settledAt', ...(cursor ? { cursor } : {}),
-    }, { signal: context.signal });
-    if (!('ok' in result) || !result.ok) throw withActionFailureDiagnostic(new PluginError({
-        code: 'ok' in result ? result.error : 'approval_required',
-    }), { phase: 'telemetry.regressions.history', causeKind: 'native_failure', error: result });
-    return result;
-}
-
-async function readDeploymentComparisonSource(context: PluginInvocationContext, address: EnvironmentAddress, deploymentId: string) {
-    const result = await context.services.actions.execute('deployments.receipts.get', { ...address, deploymentId,
-        projection: 'investigation' }, { signal: context.signal });
-    if (!('ok' in result) || !result.ok) throw withActionFailureDiagnostic(new PluginError({
-        code: 'ok' in result ? result.error : 'approval_required',
-    }), { phase: 'telemetry.regressions.receipt', causeKind: 'native_failure', error: result });
-    const label = result.investigation?.sourceLabel;
-    if (!label) return undefined;
-    const source = result.investigation?.source;
-    return { label, ...(source?.kind === 'repository' ? { projectSourceId: source.projectSourceId } : {}) };
 }
 
 type ComparisonInput = ProtocolSchemaOutput<typeof regressionCompareInputSchema>;
@@ -51,7 +28,7 @@ function isAnalyticsComparison(input: ComparisonInput): input is Extract<Compari
 
 export const telemetryRegressionActions = {
     [SETTLE_INCIDENTS_LOCAL_ID]: {
-        title: 'Settle incidents after a deployment',
+        title: { key: 'plugins.telemetry.actions.capture.regressions.settle-incidents', fallback: 'Settle incidents after a deployment' },
         description: 'Settle linked incident Tasks using the deployment comparison and their verified pull requests.',
         scopes: ['global', 'machine'] as const, surfaces: ['plugin', 'cli', 'agent'] as const,
         execution: { target: 'daemon' as const }, dangerLevel: 'writesLocal' as const, readOnly: false,
@@ -92,8 +69,9 @@ export const telemetryRegressionActions = {
             return { incidents };
         },
     },
-    [databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1)]: {
-        ...metadata(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1), inputSchema: regressionCompareInputSchema,
+    [databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1)]: {
+        ...metadata(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1), surfaces: ['plugin'] as const,
+        inputSchema: regressionCompareInputSchema,
         resultSchema: regressionCompareResultSchema,
         async run(input: ProtocolActionSchemaInput<typeof regressionCompareInputSchema>, context: PluginInvocationContext) {
             const admit = context.services.deploymentDatabases?.admitTelemetryRead;
@@ -108,10 +86,10 @@ export const telemetryRegressionActions = {
             if (!product && !runtime) return inconclusiveRegression('collector_unavailable');
             const address = { serverId: input.serverId, environmentId: input.environmentId };
             const resolved = await resolveDeploymentRegression({
-                readPage: cursor => readSuccessfulDeployments(context, address, cursor),
-                readSource: id => readDeploymentComparisonSource(context, address, id),
+                ...deploymentRegressionHistory(context, address),
                 invokedAtMs: context.invokedAtMs,
                 windowMs: input.windowMs,
+                servingDeploymentId: admitted.servingDeploymentId,
             });
             if ('status' in resolved) return resolved;
             const { basis, windows } = resolved;

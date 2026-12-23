@@ -4,6 +4,8 @@ export type SecretRequirementAutoPromptEligibilityParams = Readonly<{
     shouldShowSecretSection: boolean;
     isModalOpen: boolean;
     machineEnvPresenceIsLoading: boolean;
+    /** The profile's chosen secret is known, or still being looked up, but its value has not arrived yet. */
+    savedSecretIsLoading: boolean;
     /**
      * Used for prompt-key generation. Not required for eligibility; can be null when no machine is selected.
      */
@@ -25,6 +27,7 @@ export function shouldAutoPromptSecretRequirement(params: SecretRequirementAutoP
 
     // When a machine IS selected, wait for env presence to settle so we don't spuriously prompt.
     if (params.selectedMachineId && params.machineEnvPresenceIsLoading) return false;
+    if (params.savedSecretIsLoading) return false;
 
     return true;
 }

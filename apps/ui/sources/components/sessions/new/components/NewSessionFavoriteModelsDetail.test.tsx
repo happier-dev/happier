@@ -164,6 +164,8 @@ const preflightModelsByTargetKey: Record<string, {
     probePhase?: 'idle' | 'loading' | 'refreshing';
     retainedModelName?: (id: string) => string | null;
 }> = {};
+const preflightListenersByTarget = new Map<string, () => void>();
+
 const providerGroupsByTargetKey: Record<string, any[]> = {};
 const providerFailuresByTargetKey: Record<string, any[]> = {};
 const providerErrorsByTargetKey: Record<string, any> = {};
@@ -206,14 +208,21 @@ vi.mock('@/providers/hooks/useProviderModelProjection', () => ({
 vi.mock('@/components/sessions/new/hooks/screenModel/useNewSessionPreflightModelsState', () => ({
     useNewSessionPreflightModelsState: ({ backendTarget }: { backendTarget: BackendTargetRefV2 }) => {
         const targetKey = buildBackendTargetKeyV2(backendTarget);
+        const snapshot = React.useSyncExternalStore(
+            callback => {
+                preflightListenersByTarget.set(targetKey, callback);
+                return () => { if (preflightListenersByTarget.get(targetKey) === callback) preflightListenersByTarget.delete(targetKey); };
+            },
+            () => preflightModelsByTargetKey[targetKey],
+        );
         return {
-            modelOptions: preflightModelsByTargetKey[targetKey]?.modelOptions ?? [],
-            preflightModels: preflightModelsByTargetKey[targetKey]?.preflightModels ?? {
+            modelOptions: snapshot?.modelOptions ?? [],
+            preflightModels: snapshot?.preflightModels ?? {
                 availableModels: [],
                 supportsFreeform: false,
             },
-            probe: { phase: preflightModelsByTargetKey[targetKey]?.probePhase ?? 'idle',
-                retainedModelName: preflightModelsByTargetKey[targetKey]?.retainedModelName },
+            probe: { phase: snapshot?.probePhase ?? 'idle',
+                retainedModelName: snapshot?.retainedModelName },
         };
     },
 }));
@@ -239,6 +248,43 @@ describe('NewSessionFavoriteModelsDetail', () => {
         providerProjectionInputs.length = 0;
         agentCoreById.claude = { dynamicProbe: 'dynamic' };
         agentCoreById.codex = { dynamicProbe: 'dynamic' };
+    });
+
+    it('publishes one backend settlement without producing work in the other favorite collector', async () => {
+        const claude = 'agent:happier.agent.claude/claude';
+        const codex = 'agent:happier.agent.codex/codex';
+        preflightModelsByTargetKey[codex] = { modelOptions: [], preflightModels: null, probePhase: 'loading' };
+        const { NewSessionFavoriteModelsDetail } = await import('./NewSessionFavoriteModelsDetail');
+
+        const screen = await renderScreen(<NewSessionFavoriteModelsDetail
+            favoriteModelSelections={[favoriteModel(claude, 'claude-opus-4-6'), favoriteModel(codex, 'gpt-5.5')]}
+            resolvedBackendEntries={[createBuiltInEntry('claude', 'Claude'), createBuiltInEntry('codex', 'Codex')]}
+            selectedBackendTargetKey={codex}
+            selectedModelId="gpt-5.5"
+            selectedMachineId="machine-1"
+            capabilityServerId="server-1"
+            projectionCurrent
+            cwd="/repo"
+            settings={settings}
+            onSelectFavoriteModel={vi.fn()}
+            onToggleFavoriteModel={vi.fn()}
+        />);
+        try {
+            expect(preflightListenersByTarget.has(codex)).toBe(true);
+            providerProjectionInputs.length = 0;
+            await act(async () => {
+                preflightModelsByTargetKey[codex] = {
+                    modelOptions: [{ value: 'gpt-5.5', label: 'Settled Codex model', description: '' }],
+                    preflightModels: { availableModels: [{ id: 'gpt-5.5', name: 'Settled Codex model' }], supportsFreeform: false },
+                };
+                preflightListenersByTarget.get(codex)?.();
+            });
+
+            expect(optionPickerOverlayProps.at(-1)?.options.some(option => option.label === 'Settled Codex model')).toBe(true);
+            expect(providerProjectionInputs.filter(input => input.agentTargetKey === claude)).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('renders all available favorite models in one shared favorites group', async () => {

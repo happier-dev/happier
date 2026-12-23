@@ -12,7 +12,6 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import {
   Action,
   Button,
-  CodeBlock,
   ContentInset,
   EmptyState,
   ErrorState,
@@ -36,6 +35,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import {
   Collection,
+  HAPPIER_DRAWN_TEXT_CHARACTERS,
   useHappierCollection,
   useListMultiSelectionController,
   useHappierPageChrome,
@@ -47,25 +47,26 @@ import {
   WorkbenchProvider,
   useRelationPage,
   useWorkbenchColumnWidths,
-  useWorkbenchDraft,
   useWorkbenchInstance,
   useWorkbenchLocation,
   useWorkbenchStagedCell,
   useWorkbenchStagedRow,
+  useWorkbenchTargetKey,
 } from '../hooks.js';
 import { parameterInput, readColumnValue } from '../consoleParameters.js';
 import { sameWorkbenchRowQuery } from '../location.js';
 import type { WorkbenchChange, WorkbenchLocation } from '../models.js';
-import { CellText, presentCell } from './cells.js';
+import { CellText, presentCell, presentGridCell, previewCellText, RESTING_CELL_PREVIEW_CHARACTERS } from './cells.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, namingColumnIndex, useGridAnatomy } from './grid.js';
+import { FullValueDisclosure, InspectedValue, type CellInspector } from './InspectedValue.js';
 import { NewRow } from './NewRow.js';
 import { RelationHeader } from './RelationHeader.js';
 import { RowFilters } from './RowFilters.js';
 import { RowsExportSelectionBar, RowsExportTrigger, useRowsExportController } from './RowsExport.js';
 import { countLabel, formatCount } from './sizes.js';
 import { databaseWriteAccessReason } from './databaseAccessCopy.js';
-import { useWorkbenchReadRecovery, workbenchReadRefusalCode } from './readRecovery.js';
+import { useWorkbenchReadRecovery, workbenchReadRefusal } from './readRecovery.js';
 
 type PageColumn = ReturnType<typeof useRelationPage>['columns'][number];
 type PageRow = ReturnType<typeof useRelationPage>['rows'][number];
@@ -80,13 +81,13 @@ const NO_PREVIOUS_PAGES: readonly WorkbenchLocation[] = Object.freeze([]);
 const StagedCell = React.memo(function StagedCell(
   props: Readonly<{
     reviewKey: string;
-    row: PageRow;
+    rowKey: string;
+    cell: DatabaseCellV1 | undefined;
     column: PageColumn;
-    index: number;
     translate: PluginTranslate;
   }>,
 ) {
-  const { state, staged } = useWorkbenchStagedCell(props.reviewKey, props.row.rowKey, props.column.name);
+  const { state, staged } = useWorkbenchStagedCell(props.reviewKey, props.rowKey, props.column.name);
   const align = props.column.kind === 'number' ? 'end' : 'start';
   if (state.kind === 'edited' || state.kind === 'inserted') {
     const cell: DatabaseCellV1 | undefined =
@@ -106,12 +107,12 @@ const StagedCell = React.memo(function StagedCell(
       </ValueChangeMark>
     );
   }
-  const cell = props.row.cells[props.index];
+  const cell = props.cell;
   if (state.kind === 'removed')
     return (
       <ValueChangeMark change="removed" align={align}>
         <Text
-          value={presentCell(cell, props.translate).text}
+          value={presentGridCell(cell, props.translate).text}
           tone="danger"
           numberOfLines={1}
         />
@@ -160,7 +161,7 @@ function useStagedValueLengths(reviewKey: string, columns: readonly PageColumn[]
 }
 
 /** The row pane: every column, so nothing the table drops is out of reach; editable cells stage locally. */
-function RowDetail(
+const RowDetail = React.memo(function RowDetail(
   props: Readonly<{
     row: PageRow;
     columns: readonly PageColumn[];
@@ -179,8 +180,7 @@ function RowDetail(
 ) {
   const translate = usePluginTranslation();
   const instance = useWorkbenchInstance();
-  const location = useWorkbenchLocation();
-  const draft = useWorkbenchDraft(instance);
+  const targetKey = useWorkbenchTargetKey();
   const identity = props.row.identity;
   const identityLine = rowIdentity(props.row, props.columns, props.uniqueColumns, props.relation, translate);
   // Review names a staged row by its key, then its name ("id 1002 · INV-2026-04812", lab dbEdit-review).
@@ -189,7 +189,7 @@ function RowDetail(
     (column: string, value: DatabaseValueV1 | null) => {
       if (!identity) return;
       const base = {
-        targetKey: location.targetKey,
+        targetKey,
         relation: props.relation,
         rowKey: props.row.rowKey,
         label,
@@ -208,7 +208,7 @@ function RowDetail(
           : []),
       ];
       if (values.length === 0) {
-        draft.takeBack(base);
+        instance.takeBackChanges(base, [base.rowKey]);
         return;
       }
       const originals: DatabaseNamedCellV1[] = [
@@ -226,35 +226,35 @@ function RowDetail(
           original: originals,
         },
       };
-      draft.stage(change);
+      instance.drafts.stage(instance.draftKey(change), change);
     },
     [
-      draft,
       identity,
       instance,
       label,
-      location.targetKey,
       props.columns,
       props.relation,
       props.row,
+      targetKey,
     ],
   );
   const remove = React.useCallback(() => {
     if (!identity) return;
-    draft.stage({
-      targetKey: location.targetKey,
+    const change: WorkbenchChange = {
+      targetKey,
       relation: props.relation,
       rowKey: props.row.rowKey,
       label,
       change: { kind: 'delete', key: identity.key },
-    });
+    };
+    instance.drafts.stage(instance.draftKey(change), change);
   }, [
-    draft,
     identity,
+    instance,
     label,
-    location.targetKey,
     props.relation,
     props.row.rowKey,
+    targetKey,
   ]);
   // The row's name and Close stay put; its fields scroll under them, so a long row (its JSON last) is always reachable.
   return (
@@ -312,52 +312,16 @@ function RowDetail(
       </ScrollArea>
     </Stack>
   );
-}
+});
 
 type ForeignKey = NonNullable<PageColumn['foreignKey']>;
 /** What the row pane can do with a loaded value: the page's own producers (D27 #3, #7). */
 type ValueTools = Readonly<{
-  inspectCell: (rowKey: string, column: string) => Promise<CellInspection>;
+  inspectCell: CellInspector;
   openReference: (rowKey: string, constraintName: string) => void;
   /** The rows of another table that point at this row (D41): opened through the same location and Back. */
   openIncoming: (rowKey: string, reference: DatabaseIncomingForeignKeyV1) => void;
 }>;
-type CellInspection = Awaited<ReturnType<NonNullable<ReturnType<typeof useRelationPage>['inspectCell']>>>;
-
-/**
- * The selected row reads a truncated value to its end and shows the loaded preview until then.
- */
-function InspectedValue(
-  props: Readonly<{ rowKey: string; column: string; loaded: string; tools: ValueTools; translate: PluginTranslate; json: boolean }>,
-) {
-  const { inspectCell } = props.tools;
-  const [shown, setShown] = React.useState<CellInspection | null>(null);
-  React.useEffect(() => {
-    let live = true;
-    inspectCell(props.rowKey, props.column).then(
-      (result) => { if (live) setShown(result); },
-      () => { if (live) setShown({ status: 'unavailable', reason: 'not_json' }); },
-    );
-    return () => { live = false; };
-  }, [inspectCell, props.rowKey, props.column]);
-  const note = shown === null || shown.status === 'complete' ? null
-    : shown.status === 'unavailable' && shown.reason === 'invalid_json'
-      ? props.translate('plugins.database.row.jsonInvalid', 'This value isn’t valid JSON.')
-      : props.json
-        ? props.translate('plugins.database.row.jsonIncomplete', 'The whole value couldn’t be read, so it isn’t formatted.')
-        : props.translate('plugins.database.row.valueIncomplete', 'The whole value couldn’t be read.');
-  return (
-    <Stack gap="xsmall">
-      <CodeBlock
-        code={shown?.status === 'complete' ? shown.formatted : props.loaded}
-        {...(props.json ? { language: 'json' } : {})}
-        copyLabel={props.translate('plugins.database.row.copyValue', 'Copy value')}
-      />
-      {note ? <Text tone="secondary" variant="meta" value={note} /> : null}
-    </Stack>
-  );
-}
-
 /** One reference per pointing table, the first in catalogue order. */
 function firstPerTable(incoming: readonly DatabaseIncomingForeignKeyV1[]): readonly DatabaseIncomingForeignKeyV1[] {
   const seen = new Set<string>();
@@ -423,12 +387,15 @@ function rowIdentity(
   translate: PluginTranslate,
 ): Readonly<{ title: string; subtitle: string; reviewLabel: string }> {
   // A key names its row: digits ungrouped, as the table shows it.
-  const key = row.identity?.key.map((cell) => `${cell.column} ${presentCell(cell.value, translate, { identifier: true }).text}`).join(' · ');
+  const name = (cell: DatabaseCellV1 | undefined, identifier?: boolean) => previewCellText(
+    presentCell(cell, translate, { identifier: identifier === true }).text,
+  );
+  const key = row.identity?.key.map((cell) => `${cell.column} ${name(cell.value, true)}`).join(' · ');
   const naming = namingColumnIndex(columns, uniqueColumns);
   const named = naming >= 0 && row.cells[naming]?.type === 'text' ? naming : -1;
   // A table with no key has no name for its rows: its first value stands in, never the page's internal row position.
-  const unkeyed = key ?? presentCell(row.cells[0], translate, { identifier: columns[0] ? isIdentifierColumn(columns[0]) : false }).text;
-  const title = named >= 0 ? presentCell(row.cells[named], translate).text : unkeyed;
+  const unkeyed = key ?? name(row.cells[0], columns[0] ? isIdentifierColumn(columns[0]) : false);
+  const title = named >= 0 ? name(row.cells[named]) : unkeyed;
   return { title, subtitle: [relation.name, named >= 0 ? key : null].filter(Boolean).join(' · '),
     reviewLabel: [unkeyed, named >= 0 ? title : null].filter(Boolean).join(' · ') };
 }
@@ -445,13 +412,19 @@ function sameValue(next: DatabaseValueV1, loaded: DatabaseCellV1 | undefined): b
   return loaded !== undefined && loaded.type === next.type && 'value' in loaded && loaded.value === next.value;
 }
 
+/** Every keystroke lays the whole field out again, so a text past what a page draws at once is only read here.
+ * The Console writes under the same permission as this row, so it is the way forward. */
+function isTooLongToEdit(cell: DatabaseCellV1 | undefined): boolean {
+  return cell?.type === 'text' && cell.value.length > HAPPIER_DRAWN_TEXT_CHARACTERS;
+}
+
 /** A whole text, number, true/false or time value edits in its row; JSON, binary and cut values are only read here. */
 function isEditableCell(column: PageColumn | undefined, cell: DatabaseCellV1 | undefined): boolean {
   return column !== undefined && column.kind !== 'json' && column.kind !== 'bytes'
     && cell !== undefined && cell.type !== 'partial' && cell.type !== 'binary' && cell.type !== 'json';
 }
 
-function RowField(
+const RowField = React.memo(function RowField(
   props: Readonly<{
     column: PageColumn;
     cell: DatabaseCellV1 | undefined;
@@ -469,16 +442,26 @@ function RowField(
   const { state, staged } = useWorkbenchStagedCell(props.reviewKey, props.rowKey, props.column.name);
   /** The last text left in the field did not read as the column's type; nothing was staged for it. */
   const [refused, setRefused] = React.useState(false);
+  const [editorDisclosure, setEditorDisclosure] = React.useState<Readonly<{
+    request: CollectionTableCell | null;
+    open: boolean;
+  }>>();
   const shown = presentCell(props.cell, props.translate, { identifier: isIdentifierColumn(props.column) });
-  const editable = props.editable && isEditableCell(props.column, props.cell);
-  const focusTarget = usePluginUiFocusTarget();
-  React.useLayoutEffect(() => {
-    if (editable && props.editRequest !== null) focusTarget.focus();
-  }, [focusTarget, props.editRequest, editable]);
+  const editable = props.editable && !props.column.primaryKey && isEditableCell(props.column, props.cell);
   // The field stands for what is staged, else what was loaded. NULL and empty text stay two values: NULL shows as the
   // field's NULL cue, empty text as an empty field, and each is staged by name, never inferred from a blank field.
   const current = state.kind === 'edited' && staged?.kind === 'value' ? staged.cell : props.cell;
   const isNull = current?.type === 'null';
+  // A long text is read in place of its field; setting it to NULL stays here, since only typing in it is slow.
+  const tooLong = editable && isTooLongToEdit(current);
+  const display = editable ? current?.type === 'text' && !props.column.allowedValues ? current.value : '' : shown.text;
+  const preview = display.length > RESTING_CELL_PREVIEW_CHARACTERS ? previewCellText(display) : undefined;
+  const editorOpen = editorDisclosure?.request === props.editRequest ? editorDisclosure.open : props.editRequest !== null;
+  const editorHidden = editable && preview !== undefined && !editorOpen && !tooLong;
+  const focusTarget = usePluginUiFocusTarget();
+  React.useLayoutEffect(() => {
+    if (editable && !editorHidden && !tooLong && props.editRequest !== null) focusTarget.focus();
+  }, [focusTarget, props.editRequest, editable, editorHidden, tooLong]);
   const stage = (next: DatabaseValueV1) =>
     props.onStage(props.column.name, sameValue(next, props.cell) ? null : next);
   // The name leads; its type (and whether it is the key, or where it points) is the quiet line under it, the value
@@ -488,20 +471,24 @@ function RowField(
     props.column.typeLabel,
     props.column.primaryKey ? props.translate('plugins.database.column.key', 'key') : null,
     // In a row that can be edited, a value that can't says so.
-    props.editable && !editable && !props.column.primaryKey ? props.translate('plugins.database.access.readOnly', 'Read only') : null,
+    tooLong ? props.translate('plugins.database.row.tooLongToEdit', 'Too long to edit here, use the Console')
+      : props.editable && !editable && !props.column.primaryKey ? props.translate('plugins.database.access.readOnly', 'Read only') : null,
   ].filter(Boolean).join(' · ') + (reference ? ` → ${reference.table}` : '');
-  const text = shown.incomplete ? `${shown.text}…` : shown.text;
+  const text = shown.incomplete ? `${preview ?? shown.text}${preview === undefined ? '…' : ''}` : preview ?? shown.text;
   // One rule places a value: beside its name while it is short, otherwise beneath (and, when editable, a growing field).
-  const long = text.length > INLINE_VALUE_MAX_CHARACTERS || text.includes('\n');
-  if (!editable || props.column.primaryKey) {
+  const multiline = text.includes('\n');
+  const long = text.length > INLINE_VALUE_MAX_CHARACTERS || multiline;
+  if (!editable) {
     const json = props.column.kind === 'json' && props.cell?.type !== 'null';
-    const partial = props.cell?.type === 'partial';
-    const inspect = partial ? props.hasIdentity : json;
-    const inspectedValue = inspect ? <InspectedValue rowKey={props.rowKey} column={props.column.name}
-      loaded={text} tools={props.tools} translate={props.translate} json={json} /> : null;
+    const range = props.cell?.type === 'partial' ? props.cell.range : undefined;
+    const inspectedValue = range || json || preview !== undefined ? <InspectedValue
+      key={props.rowKey} rowKey={props.rowKey} column={props.column.name}
+      loaded={preview === undefined ? text : shown.text} {...(preview === undefined ? {} : { preview })}
+      inspectCell={props.tools.inspectCell} translate={props.translate} json={json}
+      {...(range ? { range } : {})} canInspect={!range || props.hasIdentity} /> : null;
     if (reference) {
       return (
-        <PropertyListRow label={props.column.name} typeLabel={typeLine} valueBelow={partial}>
+        <PropertyListRow label={props.column.name} typeLabel={typeLine} valueBelow={range !== undefined || preview !== undefined}>
           <Button
             variant="plain"
             size="small"
@@ -513,18 +500,21 @@ function RowField(
               <Icon name="external" size="small" tone="info" />
             </Row>
           </Button>
-          {partial ? inspectedValue : null}
+          {range || preview !== undefined ? inspectedValue : null}
         </PropertyListRow>
       );
     }
-    const beneath = json || long || inspect;
-    const length = props.column.kind === 'text' && text.length > LONG_TEXT_CHARACTERS
-      ? props.translate('plugins.database.row.characters', '{count} characters', { count: String(text.length) })
+    const singleLineTemporal = props.column.kind === 'time' && props.cell?.type === 'temporal' && !multiline;
+    const beneath = inspectedValue !== null || (long && !singleLineTemporal);
+    const length = !range && props.column.kind === 'text' && shown.text.length > LONG_TEXT_CHARACTERS
+      ? props.translate('plugins.database.row.characters', '{count} characters', { count: String(shown.text.length) })
       : undefined;
     return (
       <PropertyListRow label={props.column.name} typeLabel={typeLine} valueBelow={beneath}
         detail={length ? <Text variant="meta" tone="secondary" value={length} /> : null}>
-        {inspectedValue ?? <Text value={text} tone={shown.tone === 'muted' ? 'muted' : 'neutral'} />}
+        {inspectedValue ?? <Stack style={{ flexShrink: 1, minWidth: 0 }}>
+          <Text value={text} tone={shown.tone === 'muted' ? 'muted' : 'neutral'} />
+        </Stack>}
       </PropertyListRow>
     );
   }
@@ -547,10 +537,13 @@ function RowField(
       detail={state.kind === 'edited' ? <Text variant="meta" tone="attention"
         value={props.translate('plugins.database.cell.edited', 'Edited')} /> : null}>
       <Stack gap="small" grow>
-        {/* One field edits every value in place and stages on leaving it (Tab, a click elsewhere) or on
-            submit. A long value is read whole (lab dbBrowse/longValue): the field grows and Return is a new line.
-            The stored text is kept exactly, its spaces included. */}
-        {props.column.kind === 'bool' ? (
+        {preview !== undefined && !tooLong ? <FullValueDisclosure column={props.column.name} translate={props.translate}
+          open={editorOpen} onPress={() => setEditorDisclosure({ request: props.editRequest, open: !editorOpen })} /> : null}
+        {/* One field edits every value in place and stages on leaving it or on submit. Large text opens this
+            same editor on intent, so the complete value and its spaces remain editable. */}
+        {tooLong && current?.type === 'text' ? <InspectedValue key={props.rowKey} rowKey={props.rowKey} column={props.column.name}
+          loaded={current.value} {...(preview === undefined ? {} : { preview })} translate={props.translate} json={false} />
+          : editorHidden ? <Text value={preview} /> : props.column.kind === 'bool' ? (
           <Select
             presentation="segmented"
             label={props.column.name}
@@ -616,7 +609,7 @@ function RowField(
       </Stack>
     </PropertyListRow>
   );
-}
+});
 
 /** The relation's rows: a table with every column a field, the row pane holding all of them. */
 export function RelationData(
@@ -628,7 +621,7 @@ export function RelationData(
   const instance = useWorkbenchInstance();
   const location = useWorkbenchLocation();
   const page = useRelationPage(location);
-  const recovery = useWorkbenchReadRecovery(instance.target(location.targetKey).target, workbenchReadRefusalCode(page.error), page.refresh);
+  const recovery = useWorkbenchReadRecovery(instance.target(location.targetKey).target, workbenchReadRefusal(page.error), page.refresh);
   const [openKey, setOpenKey] = React.useState<string | null>(null);
   const [selectedCell, setSelectedCell] = React.useState<CollectionTableCell | null>(null);
   const [editCell, setEditCell] = React.useState<CollectionTableCell | null>(null);
@@ -653,7 +646,7 @@ export function RelationData(
     if (!page.capabilities.edit) return false;
     const row = rowsByKey.get(rowKey);
     const index = columnKey === null ? 0 : (columnIndexByName.get(columnKey) ?? -1);
-    if (row?.identity === undefined || !isEditableCell(page.columns[index], row.cells[index])) return false;
+    if (row?.identity === undefined || !isEditableCell(page.columns[index], row.cells[index]) || isTooLongToEdit(row.cells[index])) return false;
     setEditCell({ rowKey, columnKey });
     setOpenKey(rowKey);
     return true;
@@ -675,7 +668,7 @@ export function RelationData(
   const priorPage = pageHistory.at(-1);
   const previous = priorPage && sameWorkbenchRowQuery(priorPage, location) ? pageHistory : NO_PREVIOUS_PAGES;
   const renderCell = React.useCallback((row: PageRow, column: PageColumn, index: number) => (
-    <StagedCell reviewKey={reviewKey} row={row} column={column} index={index} translate={translate} />
+    <StagedCell reviewKey={reviewKey} rowKey={row.rowKey} cell={row.cells[index]} column={column} translate={translate} />
   ), [reviewKey, translate]);
   const stagedLengths = useStagedValueLengths(reviewKey, page.columns, translate);
   const gridContent = React.useMemo(
@@ -982,11 +975,13 @@ export function RelationData(
       minListWidth={GRID_MIN_TABLE_WIDTH}
       minDetailWidth={320}
       preferredListRatio={0.66}
+      detailBackLabel={props.relation.name}
       detailHeader={detailHeader}
       renderDetail={() =>
         open ? (
           <WorkbenchProvider instance={instance}>
             <RowDetail
+              key={open.rowKey}
               row={open}
               columns={page.columns}
               relation={props.relation}

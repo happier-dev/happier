@@ -8,7 +8,7 @@ import { systemdRuntime } from './systemd.js';
 import { savedBuiltinHealthCheckActionId } from './actionIds.js';
 import { healthCatalogActions } from './healthCatalog.js';
 import { savedHealthRemovalActions } from './healthRemoval.js';
-import { retainedHealthActions } from './healthResults.js';
+import { environmentHealthActions, retainedHealthActions } from './healthResults.js';
 import { monitorActions } from './monitorWebhooks.js';
 import { monitorCapabilityContributions, monitorDefinitions, monitorKinds, monitorObserved } from './monitorDefinitions.js';
 import { composeRuntime } from './compose.js';
@@ -47,7 +47,7 @@ export const plugin = definePlugin({
         translations: locales.map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` })) },
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     activation: { events: [], configuration: { automationEventSources: true } },
-    actions: { ...httpRequestActions, ...machineOutcomeEventActions, ...monitorActions, ...healthCatalogActions, ...retainedHealthActions, ...savedHealthRemovalActions, ...savedHealthActions, ...checkNowHealthActions, ...savedHealthTransitionActions, ...deploymentEventActions, ...managedSetupEventActions, ...mcpUpdateEventActions, ...machinePresenceEventActions, ...folderArrivalEventActions,
+    actions: { ...httpRequestActions, ...machineOutcomeEventActions, ...monitorActions, ...healthCatalogActions, ...retainedHealthActions, ...environmentHealthActions, ...savedHealthRemovalActions, ...savedHealthActions, ...checkNowHealthActions, ...savedHealthTransitionActions, ...deploymentEventActions, ...managedSetupEventActions, ...mcpUpdateEventActions, ...machinePresenceEventActions, ...folderArrivalEventActions,
         [HEALTH_SETUP_OPEN_ACTION_ID]: {
             title: 'Open health check setup', scopes: ['global', 'machine'], surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'], dangerLevel: 'safe',
             placementBindings: [],
@@ -87,7 +87,7 @@ export const plugin = definePlugin({
                 displayLabel: 'Saved health checks' };
         },
     }, 'health/heartbeat/manage': {
-        title: 'Manage heartbeat address', execution: { target: 'daemon' }, scopes: ['global', 'machine'],
+        title: { key: 'plugins.machine.services.actions.health.heartbeat.manage', fallback: 'Manage heartbeat address' }, execution: { target: 'daemon' }, scopes: ['global', 'machine'],
         approvalScope: 'healthCheck',
         description: 'Inspect status, rotate or revoke one saved heartbeat. Ask the person to reveal and copy its replacement address in saved-check setup; addresses are never returned here.',
         surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'], dangerLevel: 'writesRemote',

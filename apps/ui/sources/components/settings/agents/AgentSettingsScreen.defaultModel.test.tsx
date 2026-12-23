@@ -24,7 +24,7 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 const { ModalProvider } = await import('@/modal');
 const { storage } = await import('@/sync/domains/state/storage');
 const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
-const { SlimProfileRoutingFields } = await import('@/components/profiles/edit/SlimProfileRoutingFields');
+const { PreferredModelRowTestHost } = await import('@/components/sessions/modelPicker/preferredModelRowTestHost');
 const { Item } = await import('@/components/ui/lists/Item');
 const { t } = await import('@/text');
 
@@ -68,13 +68,10 @@ it('selects and persists an Account default without a Machine while the executio
     await waitForHomeGovernance(() => expect(reloaded.getTextContent()).toContain('Manual model'));
     await reloaded.unmount();
 
-    // Profile model preference uses the same decision owner, including with no Machine.
+    // Another saved model preference uses the same decision owner, including with no Machine.
     const onPreferredModelChange = vi.fn();
-    const profile = await renderScreen(<ModalProvider><SlimProfileRoutingFields entries={[]}
-        machineId={null} serverId={account.serverId} preferredAgentTargetKey={agentTargetKey}
-        defaultPermissionModeByTargetKey={{}} defaultPersistenceModeByTargetKey={{}}
-        onPermissionDefaultsChange={vi.fn()} onPersistenceDefaultsChange={vi.fn()}
-        onPreferredAgentChange={vi.fn()} onPreferredModelChange={onPreferredModelChange} /></ModalProvider>);
+    const profile = await renderScreen(<ModalProvider><PreferredModelRowTestHost machineId={null} serverId={account.serverId}
+        agentTargetKey={agentTargetKey} onChange={onPreferredModelChange} /></ModalProvider>);
     await act(async () => {
         profile.findAllByType(Item).find(row => row.props.title === t('profiles.preferredModel.title'))?.props.onPress();
     });

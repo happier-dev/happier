@@ -15,7 +15,7 @@ import type {
 import { mountThroughReactNativeWebAsync, type RnwMount } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
 import { Tasks } from '../../../plugin-sdk/examples/projects-tasks/src/collections.ts';
-import { renderSurface } from '../../../plugin-sdk/examples/projects-tasks/ui/panel.native.tsx';
+import { renderSurface } from '../../../plugin-sdk/examples/projects-tasks/ui/panel.tsx';
 
 const PRIVATE_SURFACE_ENTRY_PROVIDER_KEY = Symbol.for(
   'happier.pluginUi.privateSurfaceEntryProvider.v1',

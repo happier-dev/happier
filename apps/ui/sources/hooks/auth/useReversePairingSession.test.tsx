@@ -221,6 +221,32 @@ describe('useReversePairingSession', () => {
         );
     });
 
+    it.each([
+        { account: 'another-account', accepts: false, phase: 'account_key_kept' },
+        { account: 'another-account', accepts: true, phase: 'succeeded' },
+        { account: 'original-account', accepts: false, phase: 'succeeded' },
+    ])('asks before pairing with $account removes the key saved for this Home (accepts: $accepts)', async ({ account, accepts, phase }) => {
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(accepts);
+        const tokenForAccount = (sub: string, signature: string) =>
+            `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub })))}.${signature}`;
+        const key = new Uint8Array(32).fill(17);
+        const saved = { token: tokenForAccount('original-account', 'previous'), encryption: {
+            machineKey: encodeBase64(key), publicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(key).publicKey) } };
+        const scope = { serverId: profileId };
+        expect(await TokenStorage.setCredentialsForServerUrl(descriptor.canonicalServerUrl, scope, saved)).toBe(true);
+        const hook = await mount();
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('ready'));
+        const token = tokenForAccount(account, 'current');
+        heldResponses[0]!.resolve(await authorized(readyInvite(hook), token));
+
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe(phase));
+        const sameAccount = account === 'original-account';
+        expect(confirm).toHaveBeenCalledTimes(sameAccount ? 0 : 1);
+        expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, scope))
+            .toEqual(sameAccount ? { ...saved, token } : accepts ? { token } : saved);
+    });
+
     it('owns and aborts target verification from the beginning of the generation', async () => {
         const pending = holdResponse();
         http.features.mockImplementation(() => pending.promise);

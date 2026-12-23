@@ -159,5 +159,10 @@
   "plugins.triage.sourceWrite.comment.label": "Комментарий",
   "plugins.triage.sourceWrite.comment.placeholder": "Ответить в {source}…",
   "plugins.triage.sourceWrite.comment.publish": "Опубликовать в {source}",
-  "plugins.triage.sourceWrite.comment.published": "Комментарий опубликован"
+  "plugins.triage.sourceWrite.comment.published": "Комментарий опубликован",
+  "plugins.jira.actions.issues.list-subjects": "Показать заголовки задач Jira",
+  "plugins.jira.actions.issues.create": "Создать задачу в Jira",
+  "plugins.jira.actions.issues.edit": "Изменить задачу в Jira",
+  "plugins.jira.actions.issues.transition": "Изменить статус задачи в Jira",
+  "plugins.jira.actions.issues.comment": "Оставить комментарий к задаче в Jira"
 }

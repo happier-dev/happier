@@ -44,7 +44,9 @@ export function resolveWidgetGroupColumns(
 /**
  * Packs a group's children into bands (lab `widget-groups` wgvar). Children keep their reading
  * order; each half-width child takes the shorter column, so a Medium beside two Smalls fills one band
- * with the Medium's divider spanning both. A full-width child gets its own band. A child left alone
+ * with the Medium's divider spanning both. Wherever both columns end on one line the band closes, so
+ * the next pair starts level and the cells beside each other share one height. A full-width child gets
+ * its own band. A child left alone
  * at the end of a band (nothing beside it in the other column) fills its row in view mode; while
  * customizing it keeps its saved half and the other column offers an empty slot. Sizes are never
  * changed: this only decides where each child is drawn.
@@ -120,6 +122,9 @@ export function packWidgetGroupBands(
     (column === 0 ? left : right).push({ id: cell.id, rowSpan: cell.rowSpan });
     starts[column] = heights[column];
     heights[column] += cell.rowSpan;
+    // Both columns end on one line: the next children start a band of their own, so the cells beside each
+    // other share their top and bottom edges instead of each column stacking on its own (owner 12-20, N3).
+    if (heights[0] === heights[1]) flush();
   }
   flush();
   return bands;

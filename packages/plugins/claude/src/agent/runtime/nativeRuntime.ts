@@ -51,7 +51,7 @@ import type {
   ClaudeRuntimePromptSubmissionOutcome,
   ClaudeRuntimeTurnOperations,
 } from './providerOperations.js';
-import type { ClaudeProviderEvent } from './providerEvents.js';
+import type { ClaudeProviderEvent, ClaudeSourceTranscriptObservation } from './providerEvents.js';
 import { createClaudeConnectedServiceRuntimeAuthAdapter } from '../auth/services/runtime/failure.js';
 import { readClaudeConnectedServiceRuntimeServiceFromEnv } from '../auth/services/runtime/env.js';
 import {
@@ -82,6 +82,7 @@ import type {
   ClaudeRuntimeUsageObservation,
   ClaudeUsageObservationSubscription,
 } from '../usage/types.js';
+import { readClaudeUsageAccounting } from '../usage/buildAssistantObservation.js';
 import {
   isClaudeEffortSupportedForProviderModel,
   isClaudeUltracodeSupportedModelId,
@@ -156,7 +157,7 @@ export type ClaudeNativeSessionOperations = ClaudeRuntimeTurnOperations & Readon
   prepareTerminalPresentation?: AgentSessionRuntime['prepareTerminalPresentation'];
   observeTerminalExecution?: AgentSessionRuntime['observeTerminalExecution'];
   supportsEffort?: boolean;
-  observeSourceTranscript?: AgentSessionRuntime['observeSourceTranscript'];
+  observeSourceTranscript?(input: ClaudeSourceTranscriptObservation): Promise<void>;
   subscribeEffectiveModel?: ClaudeEffectiveModelEvidenceSubscription;
   subscribeUsageObservation?: ClaudeUsageObservationSubscription<ClaudeRuntimeUsageObservation>;
   subscribeCanonicalAgentSessionEvents?: (
@@ -567,9 +568,14 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   const selectedKeyCatalogConfidence = request.connectedAccounts?.some(row => row.purpose === CLAUDE_KIMI_PURPOSE)
     ? 'account_unverified' as const : undefined;
   function readModels() {
-    const effort = observedEffort;
+    const binding = currentProviderBinding;
+    const effort = binding ? null : observedEffort;
+    const currentReasoningEffort = binding?.connectionId && (currentModelId === null || currentModelId === binding.model.id)
+      ? { modelId: binding.model.id, providerConnectionId: binding.connectionId,
+          value: observedEffort?.modelId === binding.model.id ? observedEffort.value : null }
+      : undefined;
     return {
-      // The active witness overlays admitted controls; it never becomes retained catalog truth.
+      // Unbound Sessions still take their active option values from the native catalog.
       models: effort ? models.map(model => (model.id === effort.modelId || model.extendedContextModelId === effort.modelId)
         && model.modelOptions
         ? { ...model, modelOptions: model.modelOptions.map(option => option.id === 'reasoning_effort'
@@ -577,6 +583,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         : model) : models,
       observedAt: 0,
       currentModelId,
+      ...(currentReasoningEffort ? { currentReasoningEffort } : {}),
       ...(currentModelId === null ? {} : { currentModelEvidence: 'provider_observed' as const }),
       ...(selectedKeyCatalogConfidence ? { catalogConfidence: selectedKeyCatalogConfidence } : {}),
     };
@@ -675,6 +682,8 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   const unsubscribeEffectiveModel = operations.subscribeEffectiveModel?.((evidence: ClaudeEffectiveModelEvidence) => {
     const modelId = evidence.modelId.trim();
     if (!modelId || disposed) return;
+    const previousModelId = currentModelId;
+    const previousEffort = observedEffort?.value;
     currentModelId = modelId;
     const index = models.findIndex((model) => model.id === modelId);
     const previous = index >= 0 ? models[index] : undefined;
@@ -693,10 +702,13 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         ? { contextWindowTokens: evidence.contextWindowTokens }
         : {}),
     });
-    models = index >= 0
-      ? models.map((model, modelIndex) => modelIndex === index ? next : model)
-      : [...models, next];
-    publishModels();
+    const modelChanged = !isDeepStrictEqual(previous, next);
+    if (modelChanged) {
+      models = index >= 0
+        ? models.map((model, modelIndex) => modelIndex === index ? next : model)
+        : [...models, next];
+    }
+    if (modelChanged || previousModelId !== currentModelId || previousEffort !== observedEffort?.value) publishModels();
   }) ?? (() => undefined);
   const unsubscribeUsageObservation = operations.subscribeUsageObservation?.(
     (observation) => {
@@ -720,8 +732,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           ...(nativeSessionId ? { nativeSessionId } : {}),
           ...(nativeSessionId && observation.nativeRecordId ? { replayObservationId: observationId } : {}),
           ...(observation.inferenceId ? { inferenceId: observation.inferenceId } : {}),
-          inputIncludesCache: false,
-          outputIncludesReasoning: false,
+          ...readClaudeUsageAccounting(observation),
         },
         source: observation.source,
         scope: observation.scope,
@@ -882,7 +893,19 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           ? operations.runtimeAuthIdentity?.observeSource(input) : null;
         if (identity) enqueueOrEmit({kind: 'connected-account-identity-observed',
           service: {pluginId: 'happier.agent.claude', localId: 'claude-subscription'}, ...identity}, identity.observedAtMs);
-        await operations.observeSourceTranscript?.(input);
+        const { publishHistorical, ...observation } = input;
+        await operations.observeSourceTranscript?.({
+          ...observation,
+          ...(publishHistorical ? { publishHistorical: async (event) => {
+            const mapped = mapEvent(event, null);
+            if (!mapped || (mapped.kind !== 'tool-result' && mapped.kind !== 'transcript-message-committed'
+              && !(mapped.kind === 'context-compaction' && mapped.phase === 'completed'))) {
+              throw new Error('Claude historical source emitted an unsupported event.');
+            }
+            const { turnId: _turnId, ...sourceEvent } = mapped;
+            await publishHistorical({ ...sourceEvent, emittedAtMs: event.emittedAtMs });
+          } } : {}),
+        });
       },
     } : {}),
     async connectedServiceApplicationSettled() {
@@ -1496,11 +1519,12 @@ async function openClaudeNativeAgentSdkSession(input: Readonly<{
     && (requestedUltracode === true || requestedUltracode === 'true')
     && isClaudeUltracodeSupportedModelId(initialModelId, providerModel);
   const forkSource = input.request.kind === 'fork' ? input.request.source : null;
-  const materializedForkChildProviderSessionId = forkSource?.target
+  // The child's own conversation exists before it opens, at the target checkpoint or (latest) in full.
+  const materializedForkChildProviderSessionId = forkSource
     ? await forkClaudeSdkSessionAtMessage({
       directory: forkSource.cwd,
       providerSessionId: forkSource.providerSessionId,
-      checkpoint: forkSource.target.providerCheckpoint,
+      ...(forkSource.target ? { checkpoint: forkSource.target.providerCheckpoint } : {}),
       launchEnv: launchSettings.launchEnv,
       signal: input.context.signal,
     })
@@ -1530,7 +1554,6 @@ async function openClaudeNativeAgentSdkSession(input: Readonly<{
       ? { providerModel: input.request.providerBinding.model }
       : {}),
     ...(materializedForkChildProviderSessionId ? { materializedForkChildProviderSessionId }
-      : forkSource ? { forkSourceProviderSessionId: forkSource.providerSessionId }
       : { initialProviderSessionId: input.request.kind === 'resume' ? input.request.providerSessionId : null }),
     happierSessionId: input.request.sessionId,
     mcpServers: input.request.mcpServers,

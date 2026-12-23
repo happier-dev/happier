@@ -55,6 +55,29 @@ describe('projectAuthenticationMethodCapabilities authentication actions', () =>
         expect(semanticProjection(featuresResult)).toEqual(semanticProjection(authEntryResult));
     });
 
+    it('projects only a currently offered Home operation for automatic entry', () => {
+        const action = {
+            kind: 'authenticate', methodId: 'github', action: 'login', mode: 'keyless',
+            origin: 'home', presentation: { displayName: 'GitHub' },
+        } as const;
+        const entry = {
+            v: 1, state: 'ready', scope: { kind: 'home' }, actions: [action],
+        } as const;
+        const allowed = projectAuthEntryMethodCapabilities({
+            ...entry, actions: [...entry.actions],
+            autoRedirect: { methodId: 'github', action: 'login', mode: 'keyless' },
+        });
+        expect(allowed.automaticAuthenticationAction).toMatchObject({
+            action: { id: 'login', mode: 'keyless' },
+            execution: { kind: 'oauth', providerId: 'github', mode: 'keyless' },
+        });
+        const mismatched = projectAuthEntryMethodCapabilities({
+            ...entry, actions: [...entry.actions],
+            autoRedirect: { methodId: 'github', action: 'provision', mode: 'keyed' },
+        });
+        expect(mismatched.automaticAuthenticationAction).toBeUndefined();
+    });
+
     /**
      * Released 0.2 clients misclassified any unknown method id — including
      * `email_password` — as an external OAuth provider. The features

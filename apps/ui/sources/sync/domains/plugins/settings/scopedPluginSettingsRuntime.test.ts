@@ -4,7 +4,9 @@ import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernance
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { PluginSettingsContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/settings';
-import { qualifyPluginAccountSecretBindingKey } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { applyAccountSettingsSavedSecretMutation, qualifyPluginAccountSecretBindingKey } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { settingsParse } from '@/sync/domains/settings/settings';
 import { act } from 'react-test-renderer';
 import { renderHook, standardCleanup } from '@/dev/testkit';
 
@@ -96,7 +98,99 @@ afterEach(async () => {
     connection = null;
 });
 
+it('keeps mounted media readiness quiet on an unrelated Settings update and observes key withdrawal', async () => {
+    const { KLIPY_PLUGIN_ID } = await import('@/components/plugins/mediaSources/resolvePluginMediaSources');
+    const { usePluginMediaSourceReadiness } = await import('@/components/plugins/mediaSources/usePluginMediaSourceReadiness');
+    const { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
+    const { PluginMediaSourceContributionV1Schema, pluginMediaSourcePresentationId } = await import('@happier-dev/protocol/plugins/contributions/media-source');
+    const { publishAcknowledgedScopedPluginSettingsChange } = await import('./scopedPluginSettingsChangeWatch');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the restored Account lifetime');
+    const { serverId } = lifetime.scope;
+    const id = pluginMediaSourcePresentationId(KLIPY_PLUGIN_ID, 'media');
+    const sources = { [id]: { id, pluginId: KLIPY_PLUGIN_ID, contributionKind: 'mediaSource',
+        mediaSource: PluginMediaSourceContributionV1Schema.parse({ id: 'media', kinds: ['gif'], search: 'search', acquire: 'acquire' }) } } as const;
+    const host = { accountLifetime: lifetime, readProjection: () => null };
+    let revision = 1;
+    let appKey = 'fixture-key';
+    let reads = 0;
+    runtime.serverFetch.mockImplementation(async (path: string) => {
+        if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        if (path !== `/v1/account/plugin-settings/${KLIPY_PLUGIN_ID}`) throw new Error(`Unexpected request: ${path}`);
+        reads++;
+        return Response.json({ status: 'present', revision, content: { t: 'plain', v: { v: 1,
+            values: { 'app-key': appKey, anotherField: revision } } } });
+    });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {
+        happierCloud: { builtInContentServices: { enabled: true } },
+    } }) } });
+    let renders = 0;
+    const hook = await renderHook(() => {
+        renders++;
+        return usePluginMediaSourceReadiness(host, sources);
+    });
+    const notify = () => publishAcknowledgedScopedPluginSettingsChange({ pluginId: KLIPY_PLUGIN_ID, target: ACCOUNT_TARGET, lifetime });
+    try {
+        const mounted = hook.getCurrent();
+        expect(mounted.readKlipyConfigured?.()).toBe(true);
+        const baseline = renders;
+        const initialReads = reads;
+        revision++;
+        await act(async () => { notify(); });
+        expect(reads).toBe(initialReads + 1);
+        expect.soft(renders).toBe(baseline);
+        expect(hook.getCurrent()).toBe(mounted);
+
+        appKey = '';
+        revision++;
+        await act(async () => { notify(); });
+        expect(reads).toBe(initialReads + 2);
+        expect(hook.getCurrent()).not.toBe(mounted);
+        expect(mounted.readKlipyConfigured?.()).toBe(false);
+    } finally {
+        await hook.unmount();
+        deleteServerFeaturesSnapshot({ serverId });
+    }
+});
+
 describe('scopedPluginSettingsAdapter Account currentness', () => {
+    it('reads an Account plugin binding without visiting unrelated preferences', async () => {
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the mounted Account');
+        const { settings, settingsScope, settingsVersion } = storage.getState();
+        const target = { pluginId: 'acme.settings', localId: 'token' };
+        const boundSettings = settingsParse(applyAccountSettingsSavedSecretMutation(settings, {
+            kind: 'bindPluginSecret', target, secretId: formatSharedSavedSecretRefV1('plugin-token-resource'),
+            expectedSecretId: null, expectedSecretUpdatedAt: null,
+        }).settings);
+        let unrelatedReads = 0;
+        storage.setState({
+            settings: {
+                ...boundSettings,
+                get showLineNumbers() {
+                    unrelatedReads++;
+                    return settings.showLineNumbers;
+                },
+            },
+            settingsScope: lifetime.scope,
+            settingsVersion: 6,
+        });
+        unrelatedReads = 0;
+        try {
+            await expect(scopedPluginAccountSecretSettingsAdapter.read({
+                pluginId: target.pluginId, scope: { kind: 'account' }, target: ACCOUNT_TARGET,
+                fields: [{ key: target.localId, redacted: true }],
+            })).resolves.toMatchObject({
+                status: 'ready',
+                snapshot: { revision: { kind: 'account-secret', value: 6 }, secretStates: { token: 'configured' } },
+            });
+            expect(unrelatedReads).toBe(0);
+        } finally {
+            storage.setState({ settings, settingsScope, settingsVersion });
+        }
+    });
+
     it('only invalidates the mounted Account secret reader for Saved Secret or binding changes', () => {
         const scope = { kind: 'account' as const };
         const onInvalidated = vi.fn();

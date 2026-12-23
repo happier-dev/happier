@@ -23,7 +23,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { captureActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-const { assertApprovalExecutionSucceeded, presentApprovalFailure, presentRecordedApprovalFailure, useApprovalDecisionHandler } = await import('./useApprovalDecisionHandler');
+const { alertApprovalFailure, assertApprovalExecutionSucceeded, presentApprovalFailure, presentRecordedApprovalFailure, useApprovalDecisionHandler } = await import('./useApprovalDecisionHandler');
 
 describe('built-in approval decisions through the canonical owner', () => {
     it('presents the typed Workflow reason for both recorded and live approval failures', async () => {
@@ -41,11 +41,12 @@ describe('built-in approval decisions through the canonical owner', () => {
         expect(presentApprovalFailure(caught)).toEqual(expected);
     });
     it.each([
-        ['runtime_action_disabled', 'runtime_action_disabled:browser:browser_automation_runtime_provisioning'],
-        ['target_unavailable', 'target_unavailable'],
-    ])('keeps %s diagnostics out of the human-facing failure fallback', (errorCode, error) => {
+        ['runtime_action_disabled', 'runtime_action_disabled:browser:browser_automation_runtime_provisioning', 'approvals.decisionError'],
+        ['target_unavailable', 'target_unavailable', 'errors.actionTargetUnavailable'],
+        ['computer_target_not_available', 'computer_target_not_available', 'computerUse.picker.closed'],
+    ] as const)('keeps %s diagnostics out of the human-facing failure fallback', (errorCode, error, reason) => {
         expect(presentApprovalFailure({ errorCode, error }, error))
-            .toEqual({ reason: t('approvals.decisionError'), code: errorCode });
+            .toEqual({ reason: t(reason), code: errorCode });
     });
     it('keeps the readable reason apart from its typed code for every Action', () => {
         const failure = { errorCode: 'sandbox_unavailable', error: 'Managed Chromium sandbox is unavailable. Allow it once.' };
@@ -59,6 +60,12 @@ describe('built-in approval decisions through the canonical owner', () => {
         expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.conflictFailure'), code: null });
         expect(presentApprovalFailure(failure, failure.error)).toEqual({ reason: t('approvals.conflictFailure'), code: null });
     });
+    it.each(['coach_remedy_unavailable', 'coach_evidence_not_current'])(
+        'says a Coach fix changed after it was reviewed, never that no reason was recorded (%s)', errorCode => {
+            const failure = { errorCode, error: errorCode };
+            expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.conflictFailure'), code: errorCode });
+            expect(presentApprovalFailure(failure, errorCode)).toEqual({ reason: t('approvals.conflictFailure'), code: errorCode });
+        });
     it.each([
         'database_transaction_conflict_exhausted',
         'project_requester_home_unavailable',
@@ -69,6 +76,20 @@ describe('built-in approval decisions through the canonical owner', () => {
             .toEqual({ reason: t('approvals.transientFailure'), code: errorCode });
         expect(presentRecordedApprovalFailure({ errorCode, error: errorCode }))
             .toEqual({ reason: t('approvals.transientFailure'), code: errorCode });
+    });
+    it.each([
+        ['project_requester_home_unavailable', true],
+        ['database_connection_unavailable', false],
+        ['access_denied', false],
+    ] as const)('offers the same answer again only when nothing ran (%s)', async (code, offered) => {
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockClear();
+        const retry = vi.fn();
+        alertApprovalFailure(new HappyError('transport detail', false, { code }), undefined, retry);
+        const button = vi.mocked(Modal.alert).mock.calls[0]?.[2]?.find(({ text }) => text === t('common.retry'));
+        expect(Boolean(button)).toBe(offered);
+        button?.onPress?.();
+        expect(retry).toHaveBeenCalledTimes(offered ? 1 : 0);
     });
     it('keeps connection loss uncertain for plain, recorded, and decision-executor failures', () => {
         const errorCode = 'database_connection_unavailable';
@@ -443,7 +464,8 @@ describe('built-in approval decisions through the canonical owner', () => {
             } finally { await hook.unmount(); }
         } finally { context.dispose(); }
     });
-    it('reports a durably stale V2 execution with its typed rejection', async () => {
+    it.each(['the press started while it was still open', 'the settled receipt is already on screen'] as const)(
+        'reports a durably stale V2 execution when %s', async shown => {
         const serverId = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://stale-effect.test',
             accountId: 'bob', teamsEnabled: true });
         await harness.requireUiApproval(serverId, 'teams.update');
@@ -464,12 +486,21 @@ describe('built-in approval decisions through the canonical owner', () => {
             if (!basis) throw new Error('Expected the approval before settlement');
             await context.updateArtifact(artifactId, buildApprovalRequestArtifactHeaderV1(settled), JSON.stringify(settled), basis);
         } finally { context.dispose(); }
-        const hook = await renderHook(() => useApprovalDecisionHandler({ id: artifactId, header: null }, settled, '', serverId));
+        const hook = await renderHook(() => useApprovalDecisionHandler({ id: artifactId, header: null },
+            shown === 'the settled receipt is already on screen' ? settled : request, '', serverId));
         try {
-            const decision = hook.getCurrent()('approve');
-            await expect(decision).rejects.toMatchObject({ code: 'approval_stale', canTryAgain: false });
-            const failure: unknown = await decision.catch((error: unknown) => error);
-            expect(presentApprovalFailure(failure).reason).toBe(t('approvals.staleSessionChanged'));
+            if (shown === 'the settled receipt is already on screen') {
+                // Its page already says why. Pressing again only sends the recorded answer; nothing runs.
+                const onExecution = vi.fn();
+                await expect(hook.getCurrent()('approve', { onExecution })).resolves.toBe(true);
+                expect(onExecution.mock.calls[0]?.[0]).toMatchObject({ ok: false, errorCode: 'approval_stale' });
+                expect(presentRecordedApprovalFailure(settled.execution!).reason).toBe(t('approvals.staleSessionChanged'));
+            } else {
+                const decision = hook.getCurrent()('approve');
+                await expect(decision).rejects.toMatchObject({ code: 'approval_stale', canTryAgain: false });
+                const failure: unknown = await decision.catch((error: unknown) => error);
+                expect(presentApprovalFailure(failure).reason).toBe(t('approvals.staleSessionChanged'));
+            }
             expect(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!)).toMatchObject({
                 status: 'failed', decision: { kind: 'approve' }, execution: { ok: false, errorCode: 'approval_stale' },
             });

@@ -1,4 +1,4 @@
-import type { ConnectedAccountReadContext, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import type { ConnectedAccountPortableReadContext, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HttpResponse } from '@happier-dev/plugin-sdk/http';
 
 type Quota = Awaited<ReturnType<NonNullable<ConnectedAccountRuntime['quota']>>>;
@@ -19,7 +19,7 @@ function body(response: HttpResponse): unknown {
   try { return JSON.parse(new TextDecoder().decode(response.body)); } catch { return null; }
 }
 
-async function request(context: ConnectedAccountReadContext, token: string, url: string): Promise<HttpResponse | null> {
+async function request(context: ConnectedAccountPortableReadContext, token: string, url: string): Promise<HttpResponse | null> {
   try {
     const response = await context.services.http.request({ url, method: 'GET', redirect: 'error',
       headers: { authorization: `Bearer ${token}` } }, { signal: context.signal });
@@ -31,7 +31,7 @@ async function request(context: ConnectedAccountReadContext, token: string, url:
   }
 }
 
-export async function readVercelQuota(context: ConnectedAccountReadContext): Promise<Quota> {
+export async function readVercelQuota(context: ConnectedAccountPortableReadContext): Promise<Quota> {
   const observedAtMs = context.invokedAtMs;
   const configuredTeamId = context.configuration.values.teamId;
   const token = await context.credentials.get('token', { signal: context.signal });

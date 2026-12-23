@@ -15,7 +15,9 @@ import type {
     Update,
     UserMessage,
 } from '../../../types';
-import { nativePendingVerifiedPresentOwner, UserMessageSchema } from '../../../types';
+import { projectNativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import type { PendingClaimCustody } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { UserMessageSchema } from '../../../types';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, SessionHumanPresenceSnapshotV1Schema, SessionHumanPresenceVisibleReplaceResultV1Schema } from '@happier-dev/protocol/sessions/presence/sessionHumanPresenceV1';
 import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
@@ -57,10 +59,9 @@ import {
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { SessionCatchUpRequest } from '../../sessionChangesSyncOnConnect';
 import { coerceSessionUserPromptV1 } from '@happier-dev/protocol/sessions/messages/coerceSessionUserPromptV1';
-import { SessionInputAdmissionReceiptV1Schema, SessionInputRequestSchema, assertSessionInputAdmissionReceiptForAuthorityV1, assertSessionInputAdmissionReceiptForRequest, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY, readSessionInputRequest, readSessionInputAuthority, readSessionInputSenderSessionIdV1, readSessionMessageProvenance, settleSessionInputRequestV2, settleSessionMessageProvenanceV1, settleSessionMessageProvenanceV2, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionInputAdmissionReceiptV1Schema, assertSessionInputAdmissionReceiptForRequest, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readProtectedPendingInputAdmission, readSessionInputAuthority, readSessionInputSenderSessionIdV1, projectSettledSessionInputMeta, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
-import { settleSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionBroadcastContainerSchema } from '@happier-dev/protocol/updates';
 import type { SessionInputRequest, SessionInputAuthority, SessionInputSettlementValidationV1, SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol';
 import { buildImmutableSessionInputEqualityEnvelopeV1 } from '@/session/services/sessionInputEqualityEnvelope';
@@ -203,9 +204,7 @@ function readMaterializedPendingUserMessage(params: Readonly<{
     }
     if (!parsed.success) return null;
     const receipt = inputAdmissionReceipt.success ? inputAdmissionReceipt.data : undefined;
-    return receipt?.verifiedPresentUser === true && receipt.sessionRelationship === 'owner'
-        ? { ...parsed.data, [nativePendingVerifiedPresentOwner]: true }
-        : parsed.data;
+    return { ...parsed.data, ...projectNativePendingPresentOwner(receipt) };
 }
 
 type ReconciledPendingInput =
@@ -241,26 +240,6 @@ function readPendingStoredPayload(
     return payload && typeof payload === 'object' && !Array.isArray(payload)
         ? payload as Record<string, unknown>
         : null;
-}
-
-function readProtectedPendingInputAdmission(meta: unknown, inputAdmissionReceipt: unknown): Readonly<{
-    request: SessionInputRequest;
-    settledAuthority?: SessionInputAuthority;
-}> | null {
-    const request = readSessionInputRequest(meta, 'stored');
-    if (request) return { request };
-    const authority = readSessionInputAuthority(meta, 'stored');
-    if (!authority) return null;
-    try {
-        assertSessionInputAdmissionReceiptForAuthorityV1({ authority, inputAdmissionReceipt });
-        // Materialization replaces the request with immutable authority. Recover
-        // its request-shaped facts only for the same receiver revalidation;
-        // never persist the request again or replace the original authority.
-        const { admittedPermissionCeiling: _ceiling, ...permission } = authority.permission;
-        return { request: SessionInputRequestSchema.parse({ ...authority, permission }), settledAuthority: authority };
-    } catch {
-        return null;
-    }
 }
 
 function buildInputSettlementValidation(
@@ -424,9 +403,7 @@ async function reconcileProtectedPendingInput(params: Readonly<{
             const currentSessionPermissionCeiling = runPermissionCeiling
                 ?? resolvePermissionIntentFromSessionMetadata(params.metadata)?.intent
                 ?? 'default';
-            authority = request.v === 2
-                ? settleSessionInputRequestV2({ request, currentSessionPermissionCeiling, inputAdmissionReceipt })
-                : settleSessionInputRequestV1({ request, currentSessionPermissionCeiling, inputAdmissionReceipt });
+            authority = settleSessionInputRequest({ request, currentSessionPermissionCeiling, inputAdmissionReceipt });
         }
     } catch {
         const result = await settlePendingQueueV2Admission({
@@ -468,20 +445,7 @@ async function reconcileProtectedPendingInput(params: Readonly<{
     }
     const finalPayload = settledAuthority ? payload : {
         ...payload,
-        meta: {
-            ...withSessionInputAuthority(meta, authority),
-            [SESSION_MESSAGE_PROVENANCE_META_KEY]: request.v === 2
-                ? settleSessionMessageProvenanceV2({
-                    request,
-                    requestedProvenance: readSessionMessageProvenance(meta, 'stored'),
-                    inputAdmissionReceipt,
-                })
-                : settleSessionMessageProvenanceV1({
-                    request,
-                    requestedProvenance: readSessionMessageProvenance(meta, 'stored'),
-                    inputAdmissionReceipt,
-                }),
-        },
+        meta: projectSettledSessionInputMeta({ meta, request, authority, inputAdmissionReceipt }),
     };
     const finalContent = settledAuthority ? params.message.content : params.message.content.t === 'plain'
         ? { t: 'plain' as const, v: finalPayload }
@@ -591,8 +555,8 @@ export function createSessionClientInteractionApi(
         getProviderInputBacklog: () => UserMessage[];
         setProviderInputConsumer: (callback: SessionProviderInputConsumer | null) => void;
         readRetainedContextLocalIds?: () => readonly string[];
-        /** The host's held Pending localIds whose delivery statuses ride on the claim reply. */
-        readPendingCustodyLocalIdsForClaim?: () => readonly string[];
+        /** The host's held Pending localIds and their witnessed provider acceptances. */
+        readPendingClaimCustody?: () => PendingClaimCustody;
         applyPendingCustodyDeliveryStatuses?: (
             localIds: readonly string[],
             statuses: readonly PendingCustodyDeliveryStatus[],
@@ -766,7 +730,8 @@ export function createSessionClientInteractionApi(
                         return result;
                     }
                     const pendingQueueState = deps.getPendingQueueState();
-                    claimCustodyLocalIds = retainedContextLocalIds.length ? [] : deps.readPendingCustodyLocalIdsForClaim?.() ?? [];
+                    const custody = retainedContextLocalIds.length ? undefined : deps.readPendingClaimCustody?.();
+                    claimCustodyLocalIds = custody?.custodyLocalIds ?? [];
                     return await runWithServerHttpBaseUrl(serverUrl, async () => materializeNextPendingQueueV2Message({
                         signal: deps.signal ?? metadataWaitAbortController.signal,
                         token: deps.token,
@@ -777,7 +742,7 @@ export function createSessionClientInteractionApi(
                         deliveryTiming: deliveryTiming ?? 'after_foreground_ready',
                         foregroundState: deps.getPendingClaimForegroundState(),
                         ...(retainedContextLocalIds.length ? { retainedContext: { localIds: retainedContextLocalIds } } : {}),
-                        ...(claimCustodyLocalIds.length ? { custodyLocalIds: claimCustodyLocalIds } : {}),
+                        ...custody,
                         ...(deliveryTiming === 'after_runtime_idle' && opts.expectedRuntimeActivityRevision !== undefined
                             ? { expectedRuntimeActivityRevision: opts.expectedRuntimeActivityRevision }
                             : {}),
@@ -846,6 +811,10 @@ export function createSessionClientInteractionApi(
             return { didMaterialize: false, result: { type: 'no_pending' } };
         }
         const materializedLocalId = materializeResult.message?.localId ?? materializeResult.localId ?? null;
+        // Older Home versions can rejoin a claim this publisher is already holding.
+        if (materializedLocalId && claimCustodyLocalIds.includes(materializedLocalId)) {
+            return { didMaterialize: false, result: { type: 'no_pending' } };
+        }
         const materializedMessageWithLocalId =
             materializeResult.message && !materializeResult.message.localId && materializedLocalId
                 ? { ...materializeResult.message, localId: materializedLocalId }

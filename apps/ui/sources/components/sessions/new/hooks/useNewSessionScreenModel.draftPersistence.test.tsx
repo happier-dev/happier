@@ -216,6 +216,7 @@ function daemonAgentProjection(input: Readonly<{
     catalogAgentId?: string;
     cloudSession?: true;
     cloudModels?: true;
+    cloudModes?: readonly { id: string; name: string }[];
 }>) {
     const identity = input.identity ?? { pluginId: 'happier.agent.codex', localId: 'codex' };
     const id = identity.pluginId === `happier.agent.${identity.localId}`
@@ -231,6 +232,7 @@ function daemonAgentProjection(input: Readonly<{
                 capabilities: {
                     surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true },
                     ...(input.cloudModels ? { cloudModels: input.cloudModels } : {}),
+                    ...(input.cloudModes ? { cloudModes: input.cloudModes } : {}),
                 },
             },
         },
@@ -1960,6 +1962,39 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         expect(currentComposer().resumeSessionId).toBe(codexId);
     });
 
+    it('offers Cursor Cloud modes and writes the chosen mode into the Cloud launch draft', async () => {
+        const backendTarget = agentTarget('cursor');
+        const backendTargetKey = `agent:${backendTarget.identity.pluginId}/${backendTarget.identity.localId}`;
+        enabledAgentIdsState.value = ['cursor', 'claude'];
+        searchParamsState.value = { dataId: 'cursor-cloud-plan', backendTargetKey, backendTarget: JSON.stringify(backendTarget) };
+        tempSessionDataState.value = {
+            machineId: 'machine-2', agentTarget: backendTarget,
+            backendNewSessionOptionStateByTargetKey: {
+                [backendTargetKey]: { cloudSelected: true, providerEnvironment: { selection: { savedEnvironmentId: 'saved-one' } } },
+            },
+        };
+        machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
+            supported: true,
+            projection: daemonAgentProjection({
+                title: 'Cursor', identity: backendTarget.identity, catalogAgentId: 'cursor', cloudSession: true, cloudModels: true,
+                cloudModes: [{ id: 'agent', name: 'Agent' }, { id: 'plan', name: 'Plan' }],
+            }),
+        });
+
+        const hook = await renderNewSessionScreenModel(() => {});
+        await settleNewSessionScreenModel();
+        const model = hook.getCurrent();
+        if (model.variant !== 'simple') throw new Error('Expected the new-session composer');
+        expect(model.simpleProps.acpSessionModeOptions?.map(mode => mode.id)).toEqual(['agent', 'plan']);
+        await act(async () => model.simpleProps.setAcpSessionModeId?.('plan'));
+        await settleNewSessionScreenModel();
+
+        expect(useCreateNewSessionArgsRef.current?.acpSessionModeId).toBe('plan');
+        expect(useCreateNewSessionArgsRef.current?.authoringDraft).toMatchObject({
+            agentTarget: backendTarget, providerEnvironment: { selection: { savedEnvironmentId: 'saved-one' } },
+        });
+    });
+
     it('retains an authored absent machine and its Agent display until the machine is explicitly cleared', async () => {
         settingsState.useEnhancedSessionWizard = true;
         const projectedTarget = { kind: 'agent' as const, identity: projectedCodexIdentity };
@@ -3673,9 +3708,8 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         expect(model?.wizardProps?.profiles?.getProfileSubtitleExtra?.({ id: 'profile_workspace' })).toBeNull();
     });
 
-    it('keeps an explicit Default Environment selection when last-used profile state changes', async () => {
-        // A saved draft carries its own profile choice (null is "Default Environment"), so the last-used
-        // profile seeds only a composer that has no saved draft yet.
+    it('starts a new draft as Code even when another Preset was used last', async () => {
+        // r16 Q2 makes Code the default for a fresh draft, independent of authoring memory.
         loadNewSessionDraftMock.mockImplementation(() => null);
         onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
         settingsState.useProfiles = true;
@@ -3702,29 +3736,122 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             { ...previousProfile, id: 'profile_new', name: 'New profile' },
         ];
 
-        let model: any = null;
-        const hook = await renderNewSessionScreenModel((nextModel) => {
-            model = nextModel;
-        });
+        const hook = await renderNewSessionScreenModel(() => {});
+        try {
+            const readProfiles = () => {
+                const model = hook.getCurrent();
+                if (model.variant !== 'wizard') throw new Error('Expected the new-session wizard');
+                return model.wizardProps.profiles;
+            };
+            expect(readProfiles().selectedProfileId).toBeNull();
+            expect(readProfiles().startAsLabel).toBe('Code');
 
-        await waitForModelAssertion(() => {
-            expect(model?.wizardProps?.profiles?.profiles).toEqual(expect.arrayContaining([
-                expect.objectContaining({ id: 'profile_previous' }),
-                expect.objectContaining({ id: 'profile_new' }),
-            ]));
-            expect(model?.wizardProps?.profiles?.selectedProfileId).toBe('profile_previous');
-        });
+            authoringMemoryState.lastUsedProfile = 'profile_new';
+            await hook.rerender();
 
-        await act(async () => {
-            model?.wizardProps?.profiles?.onPressDefaultEnvironment?.();
-            await flushHookEffects({ cycles: 1, turns: 2 });
-        });
-        expect(model?.wizardProps?.profiles?.selectedProfileId).toBeNull();
+            expect(readProfiles().selectedProfileId).toBeNull();
+            expect(readProfiles().startAsLabel).toBe('Code');
+        } finally { await hook.unmount(); }
+    });
 
-        authoringMemoryState.lastUsedProfile = 'profile_new';
-        await hook.rerender();
+    it('shows the Code start choice in the simple composer with Launch profiles off', async () => {
+        loadNewSessionDraftMock.mockImplementation(() => null);
+        onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
+        settingsState.useProfiles = false;
+        settingsState.useEnhancedSessionWizard = false;
 
-        expect(model?.wizardProps?.profiles?.selectedProfileId).toBeNull();
+        const hook = await renderNewSessionScreenModel(() => {});
+        try {
+            const model = hook.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+            expect(model.simpleProps.profilePopover).toBeDefined();
+            expect(model.simpleProps.startAsLabel).toBe('Code');
+        } finally { await hook.unmount(); }
+    });
+
+    it.each([
+        { start: 'Code', draft: {}, icon: 'code' },
+        { start: 'Work', draft: { selectedProfileId: 'builtin:work' }, icon: 'sliders-horizontal' },
+        { start: 'a Role', draft: { authoredAgentChoice: { kind: 'role', roleId: 'reviewer' } }, icon: 'user-circle' },
+    ])('draws the selected row’s own mark on the Start as chip for $start', async ({ draft, icon }) => {
+        loadNewSessionDraftMock.mockImplementation(() => ({ ...JSON.parse(JSON.stringify(persistedDraft)), ...draft }));
+        onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
+        settingsState.useProfiles = true;
+        settingsState.useEnhancedSessionWizard = false;
+
+        const hook = await renderNewSessionScreenModel(() => {});
+        try {
+            const model = hook.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+            expect(model.simpleProps.profilePopover?.selectionIcon).toBe(icon);
+        } finally { await hook.unmount(); }
+    });
+
+    it('shows No folder for Work even when the Machine has a remembered folder', async () => {
+        loadNewSessionDraftMock.mockImplementation(() => null);
+        onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
+        settingsState.useProfiles = true;
+        settingsState.useEnhancedSessionWizard = true;
+        const hook = await renderNewSessionScreenModel(() => {});
+        try {
+            const readWizard = () => {
+                const model = hook.getCurrent();
+                if (model.variant !== 'wizard') throw new Error('Expected the new-session wizard');
+                return model;
+            };
+            expect(readWizard().wizardProps.footer.folderChipState?.kind).toBe('folder');
+            const profiles = readWizard().wizardProps.profiles;
+            const { readBuiltInSessionPreset } = await import('@happier-dev/protocol/profiles/visibilityV1');
+            const { projectAiLaunchProfileForLegacyUi } = await import('@/sync/domains/profiles/aiLaunchProfileCollection');
+            const builtIn = readBuiltInSessionPreset('builtin:work');
+            if (!builtIn) throw new Error('Expected the built-in Work Preset');
+            // Built-in rows are supplied by the existing ProfilesList, outside the wizard's private row prop.
+            const work = projectAiLaunchProfileForLegacyUi(builtIn);
+            await act(async () => {
+                profiles.onPressProfile(work);
+                await flushHookEffects({ cycles: 1, turns: 2 });
+            });
+            expect(readWizard().wizardProps.profiles.selectedProfileId).toBe(work.id);
+            expect(readWizard().wizardProps.footer.folderChipState).toEqual({ kind: 'none' });
+        } finally { await hook.unmount(); }
+    });
+
+    it('shows the inherited Agent and managed folder without authoring an Agent override', async () => {
+        loadNewSessionDraftMock.mockImplementation(() => null);
+        onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
+        settingsState.useProfiles = true;
+        settingsState.useEnhancedSessionWizard = true;
+        const { SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+        const profileId = 'alternate-agent-work';
+        settingsState.profiles = [{
+            v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Alternate Agent Work',
+            preferredAgentTargetKey: 'agent:happier.agent.claude/claude',
+            placement: { kind: 'managed' }, createdAt: 1, updatedAt: 1,
+        }];
+        const hook = await renderNewSessionScreenModel(() => {});
+        try {
+            const readWizard = () => {
+                const model = hook.getCurrent();
+                if (model.variant !== 'wizard') throw new Error('Expected the new-session wizard');
+                return model;
+            };
+            await waitForModelAssertion(() => {
+                expect(readWizard().wizardProps.profiles.profiles).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ id: profileId }),
+                ]));
+            });
+            const profiles = readWizard().wizardProps.profiles;
+            const preset = profiles.profiles.find(row => row.id === profileId);
+            if (!preset) throw new Error('Expected the saved Preset');
+            expect(readWizard().wizardProps.footer.folderChipState?.kind).toBe('folder');
+            await act(async () => { profiles.onPressProfile(preset); });
+            expect(readWizard().wizardProps.profiles.selectedProfileId).toBe(profileId);
+            expect(readWizard().wizardProps.footer.folderChipState).toEqual({ kind: 'none' });
+            expect(readWizard().wizardProps.agent.agentType).toBe('claude');
+            expect(useCreateNewSessionArgsRef.current).toEqual(expect.objectContaining({
+                authoringDraft: expect.objectContaining({ agentTarget: null }),
+            }));
+        } finally { await hook.unmount(); }
     });
 
     it('persists updated checkout creation draft state after in-memory changes', async () => {

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { TextInput, View } from 'react-native';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { renderScreen } from '@/dev/testkit';
+import { getStorage } from '@/sync/domains/state/storage';
 import { dispatchEscapeToLayerStack, ESCAPE_LAYER_PRIORITIES, EscapeLayerProvider, useEscapeLayer } from '@/keyboard/escape';
 import {
   SelectionList,
@@ -97,7 +98,7 @@ function shownIds(screen: Awaited<ReturnType<typeof renderScreen>>): string[] {
 }
 
 describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
-  it('closes an inline agent recipe before its enclosing Start draft and preserves the chosen reviewer', async () => {
+  it('closes an agent\'s options before its enclosing Start draft and preserves the chosen reviewer', async () => {
     function Draft() {
       const [open, setOpen] = React.useState(true);
       const layer = useEscapeLayer({ priority: ESCAPE_LAYER_PRIORITIES.modal,
@@ -112,10 +113,12 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     const screen = await renderScreen(<Draft />);
     await screen.pressByTestIdAsync('contextual-start-change:model:0');
     expect(screen.findByTestId('inline-model-recipe')).toBeTruthy();
+    // Esc closes the options popover first; the draft stays.
     await act(async () => { dispatchEscapeToLayerStack({ key: 'Escape', target: { tagName: 'INPUT' } }); });
     expect(screen.findByTestId('start-draft')).toBeTruthy();
     expect(screen.findByTestId('inline-model-recipe')).toBeNull();
-    expect(shownIds(screen)).toEqual(['model:0']);
+    // The open list keeps the chosen reviewer, then the people it can still add.
+    expect(shownIds(screen)).toEqual(['model:0', 'people']);
     await act(async () => { dispatchEscapeToLayerStack({ key: 'Escape', target: { tagName: 'INPUT' } }); });
     expect(screen.findByTestId('start-draft')).toBeNull();
     await screen.unmount();
@@ -156,16 +159,18 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
       return <Composer source={current} />;
     }
     const screen = await renderScreen(<MixedWho />);
+    const chosen = () => [...(screen.findAllByType(SelectionList)
+      .find((node) => node.props.testID === 'contextual-start-who')!.props.selection.selectedIds as Iterable<string>)].sort();
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('Alice'));
     expect(screen.getTextContent()).toContain('session 0');
-    expect(screen.getTextContent()).not.toContain('Bob');
+    expect(chosen()).toEqual(['account:alice', 'session:0']);
     await screen.pressByTestIdAsync('chosen-person-alice');
-    await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Alice'));
+    await vi.waitFor(() => expect(chosen()).toEqual(['session:0']));
     expect(screen.getTextContent()).toContain('session 0');
     await screen.unmount();
   });
 
-  it('in single-choice form draws no boxes, takes one tile and folds back to it until Change', async () => {
+  it('in single-choice form draws no boxes and marks the one tile taken in the open list', async () => {
     function SingleWho() {
       const [chosen, setChosen] = React.useState('model:0');
       const base = source({ models: 3, sessions: 1, bots: 0, selected: [chosen] });
@@ -178,46 +183,40 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     }
     const screen = await renderScreen(<SingleWho />);
     expect(screen.getTextContent()).toContain('model 0');
-    expect(screen.getTextContent()).not.toContain('model 2');
-    await screen.pressByTestIdAsync('contextual-start-change-who');
+    expect(screen.getTextContent()).toContain('model 2');
     const boxes = screen.findAll((node) => typeof node.type === 'string'
       && String(node.props.testID ?? '').includes(':option-checkbox:'));
     expect(boxes).toHaveLength(0);
     const list = () => screen.findAllByType(SelectionList).find((node) => node.props.testID === 'contextual-start-who')!;
     expect(list().props.selection).toEqual({ kind: 'single', selectedId: 'model:0' });
     await screen.pressByTestIdAsync('pick-model:2');
-    // The one choice replaces the last, and the list folds back to it.
-    expect(screen.getTextContent()).toContain('model 2');
-    expect(screen.getTextContent()).not.toContain('model 0');
+    // The one choice replaces the last; the list stays open with every tile.
+    expect(screen.getTextContent()).toContain('model 0');
     expect(list().props.selection).toEqual({ kind: 'single', selectedId: 'model:2' });
-    expect(screen.findByTestId('contextual-start-change-who')).not.toBeNull();
     await screen.unmount();
   });
 
-  it('keeps chosen agents collapsed above the question until Change is pressed', async () => {
+  it('keeps the Who list open with the chosen agents marked in it, with no Done or Change link (lab pcWho)', async () => {
     const screen = await renderScreen(<Composer source={source({ models: 3, sessions: 1, bots: 0, selected: ['model:1'] })} />);
-    expect(screen.getTextContent()).toContain('model 1');
-    expect(screen.getTextContent()).not.toContain('model 0');
-    expect(screen.getTextContent()).not.toContain('model 2');
-    await screen.pressByTestIdAsync('contextual-start-change-who');
     expect(screen.getTextContent()).toContain('model 0');
+    expect(screen.getTextContent()).toContain('model 1');
     expect(screen.getTextContent()).toContain('model 2');
-    await screen.pressByTestIdAsync('contextual-start-done-who');
-    expect(screen.getTextContent()).not.toContain('model 0');
-    expect(screen.getTextContent()).not.toContain('model 2');
+    expect(screen.findByTestId('contextual-start-change-who')).toBeNull();
+    expect(screen.findByTestId('contextual-start-done-who')).toBeNull();
     await screen.unmount();
   });
-  it('shows every chosen kind after Done even when the choices were narrowed to People', async () => {
+  it('shows every chosen kind again when the list returns from People to All', async () => {
     const base = source({ models: 1, sessions: 1, bots: 0, selected: ['model:0', 'account:alice'] });
     const current: ContextualStartSource = { ...base, search: { value: '', onChange: () => undefined },
       sections: [{ category: 'person', section: { kind: 'static', id: 'people', options: [
         { id: 'account:alice', label: 'Alice', onSelect: () => undefined },
       ] } }, ...base.sections.slice(1)] };
     const screen = await renderScreen(<Composer source={current} />);
-    await screen.pressByTestIdAsync('contextual-start-change-who');
+    // The filters stand above the list while it is open.
+    expect(screen.findByTestId('contextual-start-who-filter:person')).not.toBeNull();
     await screen.pressByTestIdAsync('contextual-start-who-filter:person');
     expect(screen.getTextContent()).not.toContain('model 0');
-    await screen.pressByTestIdAsync('contextual-start-done-who');
+    await screen.pressByTestIdAsync('contextual-start-who-filter:all');
     expect(screen.getTextContent()).toContain('model 0');
     expect(screen.getTextContent()).toContain('Alice');
     await screen.unmount();
@@ -233,15 +232,14 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
         })}
       />,
     );
-    await screen.pressByTestIdAsync('contextual-start-change-who');
-    // Two rows of three tiles: what is chosen, then the mixed picks; Show all stays a row under them.
+    // The mixed picks keep their kinds' sections, what is chosen first in its own; Show all stays a row under them.
     expect(shownIds(screen)).toEqual([
-      'session:4',
       'model:0',
       'model:1',
-      'bot:0',
       'model:2',
+      'session:4',
       'session:0',
+      'bot:0',
       'who:show-all',
     ]);
     await screen.pressByTestIdAsync('second-opinion.reviewers-more');
@@ -297,18 +295,44 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     await screen.unmount();
   });
 
-  it('names each tile\'s kind under All and drops it under that kind\'s own filter (lab qa-1216)', async () => {
-    const base = source({ models: 0, sessions: 1, bots: 1 });
+  it('sections the list by kind under each kind\'s heading under All, and a kind\'s chip shows it without one (owner ruling F17)', async () => {
+    const base = source({ models: 1, sessions: 1, bots: 1 });
+    const titles: Record<string, string> = { 'agents-models': 'Models', 'agents-sessions': 'Sessions', 'agents-bots': 'Bots' };
     const described: ContextualStartSource = { ...base, search: { value: '', onChange: () => undefined },
       sections: base.sections.map((entry) => entry.section.kind === 'static' && entry.category !== 'person'
-        ? { ...entry, section: { ...entry.section, options: entry.section.options.map((option) => ({ ...option, subtitle: '41 min ago' })) } }
+        ? { ...entry, section: { ...entry.section, title: titles[entry.section.id],
+          options: entry.section.options.map((option) => ({ ...option, subtitle: '41 min ago' })) } }
         : entry) };
     const screen = await renderScreen(<Composer source={described} />);
-    const facts = () => screen.findAllByType(SelectionList).find((node) => node.props.testID === 'contextual-start-who')!
-      .props.rootStep.sections.flatMap((section: { options?: SelectionListOption[] }) => (section.options ?? []).map((option) => option.subtitle));
-    expect(facts()).toEqual(['Session · 41 min ago', 'Bot · 41 min ago']);
+    const sections = () => (screen.findAllByType(SelectionList).find((node) => node.props.testID === 'contextual-start-who')!
+      .props.rootStep.sections as Array<{ title?: string; options?: SelectionListOption[] }>)
+      .filter((section) => (section.options ?? []).length > 0)
+      .map((section) => [section.title ?? null, ...(section.options ?? []).map((option) => option.subtitle)]);
+    // The heading names the kind, so each line is the tile's own fact.
+    expect(sections()).toEqual([['Models', '41 min ago'], ['Sessions', '41 min ago'], ['Bots', '41 min ago']]);
     await screen.pressByTestIdAsync('contextual-start-who-filter:session');
-    expect(facts()).toEqual(['41 min ago']);
+    expect(sections()).toEqual([[null, '41 min ago']]);
+    await screen.unmount();
+  });
+
+  it('draws the picker as a list or a grid from one Account setting, with its switch at the label\'s end (owner ruling F17)', async () => {
+    const screen = await renderScreen(<Composer source={source({ models: 1, sessions: 1, bots: 0 })} />);
+    const list = () => screen.findAllByType(SelectionList).find((node) => node.props.testID === 'contextual-start-who')!;
+    expect(list().props.optionPresentation).toBe('tile');
+    expect(screen.findByTestId('contextual-start-who-view:table')).not.toBeNull();
+    await act(async () => {
+      const state = getStorage().getState();
+      state.applySettings({ ...state.settings, collectionDisplayPreferencesV1: {
+        ...state.settings.collectionDisplayPreferencesV1, participantPicker: { presentation: 'table' } } }, 1);
+    });
+    expect(list().props.optionPresentation).toBe('row');
+    expect(screen.getTextContent()).toContain('session 0');
+    await act(async () => {
+      const state = getStorage().getState();
+      state.applySettings({ ...state.settings, collectionDisplayPreferencesV1: {
+        ...state.settings.collectionDisplayPreferencesV1, participantPicker: { presentation: 'grid' } } }, 2);
+    });
+    expect(list().props.optionPresentation).toBe('tile');
     await screen.unmount();
   });
 
@@ -328,12 +352,36 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     const screen = await renderScreen(<SetupWho />);
     expect(screen.findByTestId('model-setup')).toBeNull();
     await screen.pressByTestIdAsync('contextual-start-change:model:0');
-    expect(screen.findByTestId('model-setup')).not.toBeNull();
+    // The options open in the shared anchored popover, never as a block under the tiles.
+    const popover = () => screen.findByTestId('contextual-start-options.popover');
+    expect(popover()).not.toBeNull();
+    expect(popover()?.findAll((node) => node.props.testID === 'model-setup').length ?? 0).toBeGreaterThan(0);
     // The choice that cannot run yet carries the same line, which opens its fix.
     expect(screen.findByTestId('contextual-start-change:not-ready')).not.toBeNull();
     await screen.pressByTestIdAsync('contextual-start-change:not-ready');
-    expect(screen.findByTestId('agent-fix')).not.toBeNull();
+    expect(popover()?.findAll((node) => node.props.testID === 'agent-fix').length).toBeGreaterThan(0);
     expect(screen.findByTestId('model-setup')).toBeNull();
+    await screen.unmount();
+  });
+
+  it('opens one tile\'s options without rebuilding the tiles, and closes them from the same line (F6)', async () => {
+    const current = source({ models: 2, sessions: 2, bots: 1 });
+    const setup = () => <View testID="model-0-options" />;
+    function Host() {
+      const model = useContextualStartComposer(current, ADMISSIBLE);
+      const details = React.useMemo(() => new Map([['model:0', setup]]), []);
+      return <ContextualStartComposerBody model={model} details={details} />;
+    }
+    const screen = await renderScreen(<Host />);
+    const step = () => screen.findAllByType(SelectionList).find((node) => node.props.testID === 'contextual-start-who')!.props.rootStep;
+    const before = step();
+    await screen.pressByTestIdAsync('contextual-start-change:model:0');
+    expect(screen.findByTestId('model-0-options')).not.toBeNull();
+    // The list's tiles are the same objects: only the opened line answers.
+    expect(step()).toBe(before);
+    await screen.pressByTestIdAsync('contextual-start-change:model:0');
+    expect(screen.findByTestId('model-0-options')).toBeNull();
+    expect(step()).toBe(before);
     await screen.unmount();
   });
 
@@ -345,13 +393,13 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     await screen.unmount();
   });
 
-  it('flows a search\'s agent kinds into one grid and counts each kind\'s matches on its chip (lab qa-1216 start-search)', async () => {
+  it('keeps a search\'s matches in their kinds\' sections and counts each kind\'s matches on its chip (lab qa-1216 start-search)', async () => {
     const searched = { ...source({ models: 1, sessions: 2, bots: 1 }), search: { value: 'review', onChange: () => undefined } };
     const screen = await renderScreen(<Composer source={searched} />);
     const list = screen.findAllByType(SelectionList).find((node) => node.props.testID === 'contextual-start-who')!;
     const grids = (list.props.rootStep.sections as Array<{ id: string; options?: SelectionListOption[] }>)
       .filter((section) => (section.options ?? []).some((option) => ['model:0', 'session:0', 'bot:0'].includes(option.id)));
-    expect(grids.map((grid) => grid.options!.map((option) => option.id))).toEqual([['model:0', 'session:0', 'session:1', 'bot:0']]);
+    expect(grids.map((grid) => grid.options!.map((option) => option.id))).toEqual([['model:0'], ['session:0', 'session:1'], ['bot:0']]);
     const chips = screen.findAllByType(SelectionListFilterChips)
       .find((node) => node.props.testID === 'contextual-start-who-filters')!.props.filters as Array<{ id: string; count?: string }>;
     expect(Object.fromEntries(chips.map((chip) => [chip.id, chip.count]))).toMatchObject({
@@ -373,6 +421,19 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     expect(chips?.find((chip) => chip.id === 'who:bot')?.count).toBe('0');
     await screen.pressByTestIdAsync('contextual-start-who-filter:all');
     expect(shownIds(screen)).toContain('session:0');
+    await screen.unmount();
+  });
+
+  it('says nobody can be chosen yet when the list is empty before anything is typed, and No matches only for a search', async () => {
+    const { t } = await import('@/text');
+    const empty = source({ models: 0, sessions: 0, bots: 0 });
+    const onChange = () => undefined;
+    const screen = await renderScreen(<Composer source={{ ...empty, search: { value: '', onChange } }} />);
+    expect(screen.getTextContent()).not.toContain(t('selectionList.emptyMatch'));
+    expect(screen.getTextContent()).toContain(t('session.collaboration.discussion.controls.whoEmpty'));
+    await screen.update(<Composer source={{ ...empty, search: { value: 'lint', onChange } }} />);
+    expect(screen.getTextContent()).toContain(t('selectionList.emptyMatch'));
+    expect(screen.getTextContent()).not.toContain(t('session.collaboration.discussion.controls.whoEmpty'));
     await screen.unmount();
   });
 

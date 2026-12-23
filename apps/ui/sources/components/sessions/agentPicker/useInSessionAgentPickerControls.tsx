@@ -28,6 +28,7 @@ import {
 } from '@/components/sessions/modelPicker/reportedModelPresentation';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { randomUUID } from '@/platform/randomUUID';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 import type {
@@ -446,6 +447,9 @@ function resolveTargetRowUnavailableText(
     eligibility: UnavailableEligibility,
     agentLabel: string,
 ): string | null {
+    if (eligibility.kind === 'refused') {
+        return resolveActionExecutionFailureMessage(eligibility.failure, t('session.agentContinuation.unavailable.updateOrReconnect'));
+    }
     if (eligibility.kind === 'continuation') {
         switch (eligibility.presentation) {
             case 'update_cli':
@@ -598,6 +602,7 @@ export function useInSessionAgentPickerControls(
     // its exact selection through the same inspection owner below.
     const inspections = useSessionContinuationInspections({
         sessionId,
+        accountScope: params.accountScope,
         machine: params.machine,
         machinePresence: source.machinePresence,
         targetSelections: inspectableTargetSelections,

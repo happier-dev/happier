@@ -11,7 +11,7 @@ import {
     type PileApplyResultV1,
 } from '@happier-dev/protocol/storage/storageV1';
 import { createStoragePathComparator, storagePathsEqual as canonicalAbsolutePathsEqual, storagePathContains,
-    physicalStoragePathWithoutFollowingLeaf as physicalPathWithoutFollowingLeaf, createStoragePathIndex } from './storagePath';
+    physicalStoragePathWithoutFollowingLeaf as physicalPathWithoutFollowingLeaf, realStoragePathWithAbsentSuffix, createStoragePathIndex } from './storagePath';
 import type { StorageOperationActor, StorageServiceDeps } from './storageService';
 import type { createStorageCategoryCatalog, StorageCategoryItem } from './categoryCatalog';
 import { foldStorageDescendantVerdicts, publicStorageItem } from './categoryCatalog';
@@ -35,6 +35,32 @@ import { agentSessionStorageRef, projectAgentSessionCategoryItem } from './categ
 type ActorOptions = Readonly<{ actor: StorageOperationActor; signal?: AbortSignal }>;
 type Catalog = ReturnType<typeof createStorageCategoryCatalog>;
 type SizedItem = SizedStorageCategoryItem;
+
+export async function readPrivateCapturePaths(happyHomeDir: string): Promise<readonly string[]> {
+    const path = resolveCliHomeStoragePaths(happyHomeDir).privateCaptureRecordingsDir;
+    const physical = await realStoragePathWithAbsentSuffix(path);
+    const paths = canonicalAbsolutePathsEqual(path, physical) ? [physical] : [path, physical];
+    // macOS exposes startup Data directories both at their firmlink and below the Data mount.
+    if (process.platform === 'darwin') {
+        const startupData = '/System/Volumes/Data';
+        const alias = physical.startsWith(`${startupData}/`) ? physical.slice(startupData.length)
+            : storagePathContains('/Volumes', physical) ? physical : `${startupData}${physical}`;
+        if (!paths.includes(alias)) paths.push(alias);
+    }
+    return paths;
+}
+
+export function isStorageItemVisible(
+    item: Pick<StorageCleanupItem, 'requesterAccountId' | 'sessionId'>,
+    scope?: Readonly<{ accountId?: string; sessionIds?: ReadonlySet<string> }>,
+): boolean {
+    if (item.requesterAccountId !== undefined) return item.requesterAccountId === scope?.accountId;
+    return scope?.sessionIds === undefined || item.sessionId !== undefined && scope.sessionIds.has(item.sessionId);
+}
+
+function assertStorageItemVisible(item: StorageCleanupItem, actor: StorageOperationActor): void {
+    if (!isStorageItemVisible(item, actor)) throw Object.assign(new Error('Storage item is not owned by this Account'), { code: 'unauthorized' });
+}
 
 function summarySuggestionPreview(suggestions: readonly StorageItemV1[]) {
     const safe = suggestions.filter(item => item.verdict === 'safe');
@@ -90,12 +116,14 @@ export function createStorageOperations(input: Readonly<{
     const lifecycle = new AbortController();
     const assertActive = () => { if (disposed) throw Object.assign(new Error('Storage owner retired'), { name: 'AbortError' }); };
     const contains = storagePathContains;
-    const permitted = (item: Readonly<{ sessionId?: string }>, actor: StorageOperationActor) => actor.sessionIds === undefined
-        || item.sessionId !== undefined && actor.sessionIds.has(item.sessionId);
     const worktreeItems = (items: readonly SizedItem[], actor: StorageOperationActor) => items
-        .filter(item => item.categoryId === 'worktrees' && permitted(item, actor));
-    function retirementChildren(item: Pick<StorageCleanupItem, 'path' | 'retirementKind'>, discovered: readonly StorageCategoryItem[]) {
+        .filter(item => item.categoryId === 'worktrees' && isStorageItemVisible(item, actor));
+    function retirementChildren(item: Pick<StorageCleanupItem, 'path' | 'retirementKind'>,
+        discovered: readonly StorageCategoryItem[], actor: StorageOperationActor) {
         const children = discovered.filter(child => !canonicalAbsolutePathsEqual(item.path, child.path) && contains(item.path, child.path));
+        for (const child of children) {
+            if (child.requesterAccountId !== undefined) assertStorageItemVisible(child, actor);
+        }
         if (item.retirementKind === 'main' || item.retirementKind === 'common') return children;
         return children.filter(child => !children.some(parent => parent !== child && parent.retirementKind === 'main'
             && contains(parent.path, child.path)));
@@ -103,7 +131,7 @@ export function createStorageOperations(input: Readonly<{
     async function assertActor(actor: StorageOperationActor) { assertActive(); await actor.assertCurrent(); assertActive(); }
     async function assertEffectActor(actor: StorageOperationActor, item?: StorageCleanupItem) {
         assertActive(); await actor.assertCurrentAuthority(); assertActive();
-        if (item && !permitted(item, actor)) throw Object.assign(new Error('Storage item is not owned by this Account'), { code: 'unauthorized' });
+        if (item) assertStorageItemVisible(item, actor);
     }
     async function protectionSnapshot(paths: readonly string[] = [], current?: readonly StorageCategoryItem[], inUse?: StoragePathUse,
         pagePaths?: readonly string[]) {
@@ -187,17 +215,21 @@ export function createStorageOperations(input: Readonly<{
             discovered = await catalog.discover([ref.path]);
             await assertActor(actor);
         }
-        if (actor.sessionIds !== undefined && !discovered.some(item => item.itemId === ref.itemId && permitted(item, actor))) {
+        if (actor.sessionIds !== undefined && !discovered.some(item => item.itemId === ref.itemId && isStorageItemVisible(item, actor))) {
             throw Object.assign(new Error('Storage item is not owned by this Account'), { code: 'unauthorized' });
         }
         const physical = await physicalPathWithoutFollowingLeaf(ref.path);
         for (const item of discovered) {
             if (item.itemId === ref.itemId && canonicalAbsolutePathsEqual(await physicalPathWithoutFollowingLeaf(item.path), physical)) {
-                if (!permitted(item, actor)) throw Object.assign(new Error('Storage item is not owned by this Account'), { code: 'unauthorized' });
+                assertStorageItemVisible(item, actor);
                 return { item, fingerprint: item.fingerprint, fingerprintRequired: item.fingerprintRequired,
                     ownFingerprint: item.ownFingerprint,
-                    retirementChildren: retirementChildren(item, discovered) };
+                    retirementChildren: retirementChildren(item, discovered, actor) };
             }
+        }
+        // Private captures resolve only by their recorder catalog reference above.
+        if ((await readPrivateCapturePaths(deps.catalog.happyHomeDir)).some(path => contains(path, physical))) {
+            throw Object.assign(new Error('Storage item is not owned by this Account'), { code: 'unauthorized' });
         }
         // Global disk refs have no Session scope proof, even when their spelling overlaps a Session.
         if (actor.sessionIds !== undefined) throw Object.assign(new Error('Disk item is custodian-only'), { code: 'unauthorized' });
@@ -209,10 +241,13 @@ export function createStorageOperations(input: Readonly<{
         if (snapshot) snapshot.discovered = discovered;
         await assertActor(actor);
         const exact = discovered.find(item => canonicalAbsolutePathsEqual(item.path, physical));
-        if (exact) return { item: { ...exact, itemId: ref.itemId, canonicalItemId: exact.itemId },
-            fingerprint: exact.fingerprint, fingerprintRequired: exact.fingerprintRequired, ownFingerprint: exact.ownFingerprint,
-            retirementChildren: retirementChildren(exact, discovered) };
-        const children = retirementChildren({ path: physical }, discovered);
+        if (exact) {
+            assertStorageItemVisible(exact, actor);
+            return { item: { ...exact, itemId: ref.itemId, canonicalItemId: exact.itemId },
+                fingerprint: exact.fingerprint, fingerprintRequired: exact.fingerprintRequired, ownFingerprint: exact.ownFingerprint,
+                retirementChildren: retirementChildren(exact, discovered, actor) };
+        }
+        const children = retirementChildren({ path: physical }, discovered, actor);
         const enclosing = discovered.filter(item => contains(item.path, physical)).sort((left, right) => right.path.length - left.path.length);
         const limitation = catalog.groupedCleanupLimitation(physical, discovered) ?? catalog.descendantCleanupLimitation(physical, discovered);
         if (limitation) throw new PileFactError('facts_unavailable', limitation);
@@ -282,7 +317,7 @@ export function createStorageOperations(input: Readonly<{
         for (const ref of state.items) {
             try {
                 const resolved = await resolveRef(ref, actor, snapshot);
-                if (resolved && permitted(resolved.item, actor)) { visible.push({ ...ref, title: resolved.item.title }); bindings.push(resolved.item); }
+                if (resolved && isStorageItemVisible(resolved.item, actor)) { visible.push({ ...ref, title: resolved.item.title }); bindings.push(resolved.item); }
             }
             catch (error) {
                 if (!(error !== null && typeof error === 'object' && 'code' in error && error.code === 'unauthorized')) throw error;
@@ -315,7 +350,7 @@ export function createStorageOperations(input: Readonly<{
         // Never disclose the earlier projection after its private scope proof expired.
         if (droppedUnauthorized && startingSessionIds
             && [...startingSessionIds].some(sessionId => !actor.sessionIds?.has(sessionId))
-            || bindings.some(item => !permitted(item, actor))) {
+            || bindings.some(item => !isStorageItemVisible(item, actor))) {
             throw Object.assign(new Error('Storage item is not owned by this Account'), { code: 'unauthorized' });
         }
         const result: MachineStoragePileResultV1 = { revision: input.revision(), items: visible,
@@ -333,7 +368,7 @@ export function createStorageOperations(input: Readonly<{
         const readCompletedScan = deps.readCompletedStorageScan;
         return createStorageSuggestions({
             readCatalogItems: async () => (suppliedItems ?? await input.readSizedItems())
-                .filter(item => !actor || permitted(item, actor)).map(publicStorageItem),
+                .filter(item => isStorageItemVisible(item, actor)).map(publicStorageItem),
             readProtectionFacts: async () => (snapshot ?? await protectionSnapshot([], suppliedItems)).facts,
             now: deps.nowMs, suggestUnusedAfterDays: () => policy().suggestUnusedAfterDays,
             readCompletedScan: readCompletedScan && (!actor || actor.sessionIds === undefined)
@@ -477,7 +512,7 @@ export function createStorageOperations(input: Readonly<{
             await pile.set(actor.accountId, request, { accountId: actor.accountId, kind: actor.kind }, async ref => fingerprints.get(ref.itemId),
                 async () => {
                     await assertEffectActor(actor);
-                    if (additions.some(item => !permitted(item, actor))) throw Object.assign(new Error('Storage item is not owned by this Account'), { code: 'unauthorized' });
+                    for (const item of additions) assertStorageItemVisible(item, actor);
                 });
             await assertActor(actor); return pileResult(actor, snapshot);
         },
@@ -621,8 +656,11 @@ export function createStorageOperations(input: Readonly<{
                 const volume = volumes.filter(volume => contains(volume.mount, item.ref.path)).sort((a, b) => b.mount.length - a.mount.length)[0];
                 if (volume) byVolume.set(volume.id, (byVolume.get(volume.id) ?? 0) + item.size.allocatedBytes);
             }
-            const visible = (item: StorageItemV1) => actor.sessionIds === undefined
-                || candidates.some(candidate => candidate.itemId === item.itemId && permitted(candidate, actor));
+            const catalogItemsById = new Map(candidates.map(item => [item.itemId, item]));
+            const visible = (item: StorageItemV1) => {
+                const catalogItem = catalogItemsById.get(item.itemId);
+                return catalogItem ? isStorageItemVisible(catalogItem, actor) : actor.sessionIds === undefined;
+            };
             // Recognition and sizes belong to the service's event-invalidated
             // snapshot. Every explicit actor read observes fresh protection,
             // visibility and declines; Vitals capacity edges never call this path.

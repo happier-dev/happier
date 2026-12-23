@@ -4,7 +4,7 @@ import type {
   HostExternalTranscriptFollowEvent,
   HostExternalTranscriptFollowResult,
 } from '@/session/external/privateContract';
-import type { CommittedTranscriptLocalIdBaseline } from '@/api/session/client/transcript/committedTranscriptLocalIdBaseline';
+import type { CommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import {
     invokeBoundedExternalSessionsOperation,
 } from '@/session/external/agentExternalSessionsInvocation';
@@ -185,7 +185,7 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
                             : {};
                         try {
                             if (!admittingSource) {
-                                await params.publish(event, { signal, ...toolPublication });
+                                await params.publish(event, { signal, sourceLifetime: signal, ...toolPublication });
                             } else {
                                 const publication =
                                     await invokeBoundedExternalSessionsOperation({
@@ -200,6 +200,7 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
                                             try {
                                                 await params.publish(event, {
                                                     signal: publicationSignal,
+                                                    sourceLifetime: signal,
                                                     deadlineAtMs,
                                                     ...toolPublication,
                                                     ...(isInitialReplay || isFreshAdmission ? { replay: true as const } : {}),

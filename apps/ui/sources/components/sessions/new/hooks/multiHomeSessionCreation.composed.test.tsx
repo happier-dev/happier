@@ -5,6 +5,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import * as React from 'react';
 import { View } from 'react-native';
 import 'fake-indexeddb/auto';
@@ -2212,6 +2213,9 @@ describe('multi-Home Session creation composition', () => {
     }
 
     it('restores and persists an exact Gemini Provider model through the New Session screen', async () => {
+        const { ASSET_PACK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { packAssetKey } = await import('@/components/store/catalog/resolveAssetPackPickerData');
+        const { storage } = await import('@/sync/domains/state/storage');
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
         sessionHttpBoundary = url => {
             const path = new URL(url).pathname;
@@ -2221,11 +2225,21 @@ describe('multi-Home Session creation composition', () => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('gemini-provider-restore', { applyConnectionManager: true }));
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
         const draftId = crypto.randomUUID();
+        await act(async () => { await sync!.fetchArtifactsList(); });
         const { SessionModelSelectionV1Schema } = await import('@happier-dev/protocol/providers/selection/v1');
         const selection = SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 123, ref: {
             agentTargetKey: 'agent:happier.agent.gemini/gemini',
             providerConnectionId: 'pc_01J00000000000000000000000', modelId: 'gateway/only',
         } });
+        const expression = { kind: 'pack_asset' as const, packId: 'wizard-pack', assetId: 'wizard-stamp', version: '1', label: 'wizardstamp' };
+        storage.getState().applyArtifacts([{
+            id: expression.packId, title: 'Wizard Pack', isDecrypted: true,
+            rawHeader: { kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'Wizard Pack' },
+            body: JSON.stringify({ kind: 'asset', version: expression.version, itemType: 'emoji', items: [{
+                id: expression.assetId, label: expression.label, mediaType: 'image/png', contentBase64: 'cG5n',
+            }] }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }]);
         const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const { flushSessionDraft, resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
@@ -2243,6 +2257,23 @@ describe('multi-Home Session creation composition', () => {
         try {
             await vi.waitFor(() => expect(screen.findByType(NewSessionWizard).props.agent.modelSelection).toEqual(selection));
             expect(screen.findByType(NewSessionWizard).props.agent.modelMode).toBe('gateway/only');
+            const text = 'Use this gateway model :wizardstam';
+            const editor = screen.findAllByTestId('new-session-composer-input').find(node =>
+                typeof node.props.onStateChange === 'function' && typeof node.props.onChangeText === 'function');
+            if (!editor) throw new Error('Expected the mounted Wizard editor');
+            await act(async () => {
+                editor.props.onFocus?.();
+                editor.props.onChangeText(text);
+                editor.props.onStateChange({ text, selection: { start: text.length, end: text.length } });
+            });
+            const row = `agent-input-command-menu:list:command-menu-root:option:expression:pack:${packAssetKey(expression)}`;
+            await flushHookEffects();
+            expect(screen.findByTestId(row)).not.toBeNull();
+            await screen.pressByTestIdAsync(row);
+            await flushHookEffects();
+            expect(screen.findByType(NewSessionWizard).props.footer.composerDocument?.attachments).toEqual([
+                expect.objectContaining({ value: expression }),
+            ]);
             await act(async () => { screen.findByType(NewSessionWizard).props.profiles.openProfileEdit({ profileId: 'profile-edit' }); });
             expect(readNewSessionDraftFromRepository({ scope, draftId })?.modelSelection).toEqual(selection);
             await flushSessionDraft({ scope, address: { kind: 'newSession', draftId } });
@@ -2252,7 +2283,70 @@ describe('multi-Home Session creation composition', () => {
         try {
             await vi.waitFor(() => expect(reopened.findByType(NewSessionWizard).props.agent.modelSelection).toEqual(selection));
             expect(reopened.findByType(NewSessionWizard).props.agent.modelMode).toBe('gateway/only');
+            expect(reopened.findByType(NewSessionWizard).props.footer.composerDocument?.attachments).toEqual([
+                expect.objectContaining({ value: expression }),
+            ]);
             expect(readNewSessionDraftFromRepository({ scope, draftId })?.modelSelection).toEqual(selection);
+        } finally { await reopened.unmount(); }
+    });
+
+    it('reopens an exact Side Chat draft with the rich expression staged by its mounted composer', async () => {
+        const { ASSET_PACK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { packAssetKey } = await import('@/components/store/catalog/resolveAssetPackPickerData');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { flushSessionDraft, resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { SideChatDraft } = await import('../../sideChat/SideChatDraft');
+        const { NewSessionComposerCard } = await import('../components/NewSessionComposerCard');
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        sessionHttpBoundary = url => {
+            const path = new URL(url).pathname;
+            return path === '/v1/machines' ? Response.json([]) : coreHttp(path);
+        };
+        const arranged = await arrangeFocusedHomeA('side-chat-expression-reopen', { applyConnectionManager: true });
+        await act(async () => { await sync!.fetchArtifactsList(); });
+        const scope = { serverId: arranged.homeAScopeId, accountId: 'account-a' };
+        const draftId = '00000000-0000-4000-8000-000000000959';
+        const expression = { kind: 'pack_asset' as const, packId: 'side-chat-pack', assetId: 'side-chat-stamp', version: '1', label: 'sidechatstamp' };
+        storage.getState().applyArtifacts([{
+            id: expression.packId, title: 'Side Chat Pack', isDecrypted: true,
+            rawHeader: { kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'Side Chat Pack' },
+            body: JSON.stringify({ kind: 'asset', version: expression.version, itemType: 'emoji', items: [{
+                id: expression.assetId, label: expression.label, mediaType: 'image/png', contentBase64: 'cG5n',
+            }] }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }]);
+        const element = () => <InjectedAuthProvider credentials={arranged.credentials}>
+            <SideChatDraft scope={scope} route={{ rendererId: null }} params={{ draftId }}
+                onCreated={() => {}} onComposerAgentChange={() => {}} withdrawn={false} />
+        </InjectedAuthProvider>;
+        const screen = await renderScreen(element());
+        try {
+            await vi.waitFor(() => expect(screen.root.findAllByType(NewSessionComposerCard)).toHaveLength(1));
+            const text = 'Ask from Side Chat :sidechatstam';
+            const editor = screen.findAllByTestId('new-session-composer-input').find(node =>
+                typeof node.props.onStateChange === 'function' && typeof node.props.onChangeText === 'function');
+            if (!editor) throw new Error('Expected the mounted Side Chat editor');
+            await act(async () => {
+                editor.props.onFocus?.();
+                editor.props.onChangeText(text);
+                editor.props.onStateChange({ text, selection: { start: text.length, end: text.length } });
+            });
+            const row = `agent-input-command-menu:list:command-menu-root:option:expression:pack:${packAssetKey(expression)}`;
+            await flushHookEffects();
+            expect(screen.findByTestId(row)).not.toBeNull();
+            await screen.pressByTestIdAsync(row);
+            await flushHookEffects();
+            expect(screen.findByType(NewSessionComposerCard).props.panelProps.composerDocument?.attachments).toEqual([
+                expect.objectContaining({ value: expression }),
+            ]);
+            await flushSessionDraft({ scope, address: { kind: 'newSession', draftId } });
+        } finally { await screen.unmount(); }
+        resetSessionDraftRepositoryForTests();
+        const reopened = await renderScreen(element());
+        try {
+            await vi.waitFor(() => expect(reopened.findByType(NewSessionComposerCard).props.panelProps.composerDocument?.attachments).toEqual([
+                expect.objectContaining({ value: expression }),
+            ]));
         } finally { await reopened.unmount(); }
     });
 
@@ -2785,14 +2879,33 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
-    async function runTemporaryTeamModelJourney(journey: 'acquisition' | 'replace-closed-launch' | 'switch-agent' | 'remembered-control' | 'launch' | 'reopen' | 'resume' | 'refresh-selection' | 'run-refresh-selection' | 'empty-team-models' | 'incompatible-team-models' | 'managed-preset' | 'managed-preset-empty' | 'exact-projected-model' | 'retained-incompatible-direct' | 'run-agent-readiness') {
+    /** A one-byte package signed by a throwaway key that only this build trusts. */
+    function signSourceRunner() {
+        const archive = new Uint8Array([7]);
+        const sha256 = createHash('sha256').update(archive).digest('hex');
+        const name = 'happier-runner-v0.3.0-linux-x64.zip';
+        const checksumsText = `${sha256}  ${name}\n# happier-artifact-v1 ${JSON.stringify({ name, sizeBytes: archive.byteLength,
+            entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 1, mode: 0o755 }] })}\n`;
+        const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+        const keyId = Buffer.alloc(8, 7);
+        const signature = sign(null, Buffer.from(checksumsText), privateKey);
+        const comment = 'fixture';
+        const file = (label: string, ...parts: Uint8Array[]) => `untrusted comment: ${label}\n${Buffer.concat(parts).toString('base64')}`;
+        return { archive, sha256, checksumsText,
+            signatureFile: `${file(comment, Buffer.from('Ed'), keyId, signature)}\ntrusted comment: ${comment}\n${
+                sign(null, Buffer.concat([signature, Buffer.from(comment)]), privateKey).toString('base64')}`,
+            publicKeyFile: file(comment, Buffer.from('Ed'), keyId, publicKey.export({ type: 'spki', format: 'der' }).subarray(-32)) };
+    }
+
+    async function runTemporaryTeamModelJourney(journey: 'acquisition' | 'create-activation' | 'replace-closed-launch' | 'switch-agent' | 'remembered-control' | 'launch' | 'reopen' | 'resume' | 'refresh-selection' | 'run-refresh-selection' | 'empty-team-models' | 'incompatible-team-models' | 'managed-preset' | 'managed-preset-empty' | 'exact-projected-model' | 'retained-incompatible-direct' | 'run-agent-readiness') {
         const replaceClosedLaunch = journey === 'replace-closed-launch';
         const incompatibleDirect = journey === 'retained-incompatible-direct';
         const runReadinessCase = journey === 'run-agent-readiness';
         const exactProjectionCase = journey === 'exact-projected-model' || runReadinessCase;
         const managedPresetCase = journey === 'managed-preset' || journey === 'managed-preset-empty';
         const noSelectableTeamModels = journey === 'empty-team-models' || journey === 'incompatible-team-models' || journey === 'managed-preset-empty';
-        const sourceCase = journey !== 'acquisition' && !replaceClosedLaunch;
+        const createsActivation = journey === 'create-activation';
+        const sourceCase = journey !== 'acquisition' && !createsActivation && !replaceClosedLaunch;
         const launchCase = journey === 'launch' || journey === 'reopen' || noSelectableTeamModels || incompatibleDirect;
         const retainedTeamSelection = journey === 'reopen' || incompatibleDirect || !sourceCase || managedPresetCase || noSelectableTeamModels;
         const resourceRevision = journey === 'resume' ? 0 : 7;
@@ -2828,7 +2941,7 @@ describe('multi-Home Session creation composition', () => {
             TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1,
             NO_TEAM_CAPABILITIES_V1, resolveTeamAdmissionProjectionV1 } = await import('@happier-dev/protocol/teams');
         const { RunnerArtifactAvailabilityProjectionV1Schema } = await import('@happier-dev/protocol/ephemeralRunner/runnerArtifact');
-        const { EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1, EPHEMERAL_RUNNER_ACTIVATIONS_PATH_V1 } = await import('@happier-dev/protocol/ephemeralRunner/routes');
+        const { EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1, EPHEMERAL_RUNNER_ACTIVATIONS_PATH_V1, EPHEMERAL_RUNNER_CREATOR_RECIPIENT_PATH_V1 } = await import('@happier-dev/protocol/ephemeralRunner/routes');
         const { writeNewSessionDraft, writeSessionDraftLocalSupplement } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         const { ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
         const scope = { serverId: homeBScopeId, accountId: 'account-a' };
@@ -2972,8 +3085,19 @@ describe('multi-Home Session creation composition', () => {
         }
         // D23: a Team choice never needs either member's experimental consent.
         const providerCatalog = splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog;
+        const signedRunner = createsActivation ? signSourceRunner() : null;
+        if (signedRunner) {
+            vi.stubEnv('EXPO_PUBLIC_HAPPIER_SOURCE_RUNNER_PUBLIC_KEY', signedRunner.publicKeyFile);
+            // The browser's private file system is the only place a download may land.
+            Object.defineProperty(globalThis.navigator, 'storage', { configurable: true, value: { getDirectory: async () => ({
+                getFileHandle: async () => ({ createWritable: async () => ({ write: async () => {}, close: async () => {} }),
+                    getFile: async () => new File([signedRunner.archive], 'happier-runner.zip') }),
+                removeEntry: async () => {},
+            }) } });
+            onTestFinished(() => { vi.unstubAllEnvs(); Reflect.deleteProperty(globalThis.navigator, 'storage'); });
+        }
         const publication = RunnerArtifactAvailabilityProjectionV1Schema.parse({ status: 'available', artifacts: [{
-            identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) }, channel: 'stable',
+            identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: signedRunner?.sha256 ?? 'a'.repeat(64) }, channel: 'stable',
             url: 'https://runner-publication.test/happier-runner-v0.3.0-linux-x64.zip',
             checksumsUrl: 'https://runner-publication.test/checksums.txt', checksumsSignatureUrl: 'https://runner-publication.test/checksums.txt.minisig',
             sizeBytes: 1, entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 1, mode: 0o755 }] }] });
@@ -3052,8 +3176,9 @@ describe('multi-Home Session creation composition', () => {
                 && parsed.pathname.startsWith(EPHEMERAL_RUNNER_ACTIVATIONS_PATH_V1)) return Response.json(closed);
             if (runReadinessCase && parsed.pathname === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json({ status: 'absent' });
             if (parsed.pathname === EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1) return Response.json(publication);
+            if (parsed.pathname === EPHEMERAL_RUNNER_CREATOR_RECIPIENT_PATH_V1) return Response.json({ mode: 'plain', creatorAccountId: 'account-a' });
             if (parsed.pathname === EPHEMERAL_RUNNER_ACTIVATIONS_PATH_V1) {
-                if (init?.method === 'POST') activationEffects.push(url);
+                if (init?.method === 'POST') activationEffects.push(typeof init.body === 'string' ? init.body : url);
                 return Response.json({ error: 'not_found' }, { status: 404 });
             }
             // The Account encryption read is the currentness route since ecd312bfdae.
@@ -3098,6 +3223,8 @@ describe('multi-Home Session creation composition', () => {
         let checksumRequested = false;
         const publicationFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
             const url = String(input);
+            if (signedRunner) return new Response(url === publication.artifacts[0]!.checksumsUrl ? signedRunner.checksumsText
+                : url === publication.artifacts[0]!.checksumsSignatureUrl ? signedRunner.signatureFile : signedRunner.archive);
             if (url === publication.artifacts[0]!.checksumsUrl) { checksumRequested = true; return checksums.promise; }
             // Both authenticated-publication reads must remain pending until
             // credential replacement. A failed signature response would settle
@@ -3433,6 +3560,13 @@ describe('multi-Home Session creation composition', () => {
                     reviewComments: null, attachmentDrafts: [], attachmentDestination: { uploadLocation: 'workspace',
                         workspaceRelativeDir: '.happier/attachments', vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false }, maxFileBytes: 1_000_000,
                 } })); });
+            if (createsActivation) {
+                // The Home's refusal ends this slice; what matters is that the person's launch reached it.
+                await vi.waitFor(() => expect(activationEffects, JSON.stringify(modalBoundary.alert.mock.calls)).toHaveLength(1));
+                await sending;
+                expect(JSON.parse(activationEffects[0]!)).toMatchObject({ draftId, workspace: { kind: 'choose_on_endpoint' } });
+                return;
+            }
             await vi.waitFor(() => expect(checksumRequested, JSON.stringify(modalBoundary.alert.mock.calls)).toBe(true));
             const capturedBeforeAcquisition = [...initiatingAccountReads];
             await TokenStorage.setCredentialsForServerUrl(homeB.serverUrl, { serverId: homeBScopeId }, { token: `${homeBToken}-replacement` });
@@ -3477,6 +3611,10 @@ describe('multi-Home Session creation composition', () => {
 
     it('explains a hydrated incompatible Direct model and offers Choose model', async () => {
         await runTemporaryTeamModelJourney('retained-incompatible-direct');
+    });
+
+    it('asks the Home for a temporary computer although no folder is known yet', async () => {
+        await runTemporaryTeamModelJourney('create-activation');
     });
 
     it('captures the initiating target Account before temporary artifact acquisition can outlive its credential', async () => {

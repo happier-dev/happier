@@ -12,27 +12,50 @@
         "seed": "Issue sorter"
       }
     },
-    "instructions": {
-      "markdown": "Use the repository’s label taxonomy. Compare symptoms and reproductions before proposing duplicates. Show ambiguous cases and ask before updating an issue."
+    "startsAs": {
+      "preset": {
+        "v": 3,
+        "id": "issue-sorter",
+        "name": "Issue sorter",
+        "createdAt": 0,
+        "updatedAt": 0
+      },
+      "role": {
+        "name": "Issue sorter",
+        "instructions": [
+          {
+            "kind": "inline",
+            "id": "inline",
+            "scope": "session",
+            "text": "Use the repository’s label taxonomy. Compare symptoms and reproductions before proposing duplicates. Show ambiguous cases and ask before updating an issue."
+          }
+        ],
+        "runsAs": {
+          "kind": "session"
+        },
+        "workspaceWrites": "allow",
+        "secondOpinion": "off",
+        "enabled": true
+      },
+      "skills": [
+        {
+          "key": "issue-sorter",
+          "title": "Issue sorter guide",
+          "bundleSchemaId": "skills.skill_md_v1",
+          "entries": [
+            {
+              "path": "SKILL.md",
+              "contentKind": "utf8",
+              "contentBase64": "LS0tCm5hbWU6IGlzc3VlLXNvcnRlcgpkZXNjcmlwdGlvbjogSXNzdWUgc29ydGVyIG9wZXJhdGluZyBndWlkZQotLS0KClVzZSB0aGUgcmVwb3NpdG9yeeKAmXMgbGFiZWwgdGF4b25vbXkuIENvbXBhcmUgc3ltcHRvbXMgYW5kIHJlcHJvZHVjdGlvbnMgYmVmb3JlIHByb3Bvc2luZyBkdXBsaWNhdGVzLiBTaG93IGFtYmlndW91cyBjYXNlcyBhbmQgYXNrIGJlZm9yZSB1cGRhdGluZyBhbiBpc3N1ZS4K"
+            }
+          ]
+        }
+      ]
     },
     "memoryRules": [
       {
         "key": "job-context",
         "text": "Remember approved label mappings and who owns ambiguous categories."
-      }
-    ],
-    "skills": [
-      {
-        "key": "issue-sorter",
-        "title": "Issue sorter guide",
-        "bundleSchemaId": "skills.skill_md_v1",
-        "entries": [
-          {
-            "path": "SKILL.md",
-            "contentKind": "utf8",
-            "contentBase64": "LS0tCm5hbWU6IGlzc3VlLXNvcnRlcgpkZXNjcmlwdGlvbjogSXNzdWUgc29ydGVyIG9wZXJhdGluZyBndWlkZQotLS0KClVzZSB0aGUgcmVwb3NpdG9yeeKAmXMgbGFiZWwgdGF4b25vbXkuIENvbXBhcmUgc3ltcHRvbXMgYW5kIHJlcHJvZHVjdGlvbnMgYmVmb3JlIHByb3Bvc2luZyBkdXBsaWNhdGVzLiBTaG93IGFtYmlndW91cyBjYXNlcyBhbmQgYXNrIGJlZm9yZSB1cGRhdGluZyBhbiBpc3N1ZS4K"
-          }
-        ]
       }
     ],
     "needs": {

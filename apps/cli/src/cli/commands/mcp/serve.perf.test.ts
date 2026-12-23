@@ -1,6 +1,7 @@
+import type { McpCommandDeps } from './deps';
 import { describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from "@modelcontextprotocol/server";
 import { runMcpServeCommand } from './serve';
 
 describe('runMcpServeCommand cost contracts (CM2-B5)', () => {
@@ -25,7 +26,7 @@ describe('runMcpServeCommand cost contracts (CM2-B5)', () => {
             return result;
         };
 
-        const connectMcpStdio = vi.fn(async () => undefined);
+        const connectMcpStdio = vi.fn(async (factory: Parameters<McpCommandDeps['connectMcpStdio']>[0]) => { await factory({ era: 'legacy' }); });
         const createExternalMcpServer = vi.fn(() => ({
             mcp: {} as McpServer,
             toolNames: [],

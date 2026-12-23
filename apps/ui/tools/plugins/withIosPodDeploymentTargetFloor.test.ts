@@ -72,3 +72,12 @@ describe('iOS pod deployment-target floor', () => {
         expect(JSON.parse(result)).toEqual(['16.4', '16.4', '16.4', '16.4', '17.0', '$(inherited)', null]);
     });
 });
+
+describe('iOS Home certificate SocketRocket pod', () => {
+    it('applies the tracked source patch through the configured CocoaPods install hook', async () => {
+        const updated = await applyConfiguredPodfile(podfile);
+        const install = updated.match(/^  post_install do \|installer\|\n([\s\S]*?)^  end$/m)?.[1];
+        expect(install).toContain('socketrocket@0.7.1-home-certificate-loopback.patch');
+        expect(await applyConfiguredPodfile(updated)).toBe(updated);
+    });
+});

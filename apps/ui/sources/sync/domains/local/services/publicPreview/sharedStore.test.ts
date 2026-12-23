@@ -20,11 +20,14 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 import {
     getLocalServicePublicPreviewState,
     invalidateLocalServicePublicPreviewStore,
+    publishLocalServicePublicPreviewCreation,
     publishLocalServicePublicPreviewSnapshot,
     resetLocalServicePublicPreviewStoreForTests,
     subscribeLocalServicePublicPreviewStore,
 } from './sharedStore';
 import { selectLocalServicePublicPreviewRows } from './store';
+import { createLocalServicesRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
+import { createLocalServicePublicPreviewExposureViaMachineRpc } from './machineRpc';
 import { handleEphemeralSocketUpdate } from '@/sync/engine/socket/socket';
 
 const exposure = {
@@ -39,6 +42,12 @@ const exposure = {
     expiresAt: 601_000,
     auditEventIds: ['audit_1'],
     rateLimitProfileId: 'default',
+} satisfies LocalServicePublicExposureV1;
+
+const { rateLimitProfileId: _homePolicy, ...binding } = exposure;
+const nativeExposure = { ...binding, exposureId: 'native_share', mode: 'tailnet',
+    publicUrl: 'https://machine.fixture.ts.net/', issuedAt: 3_000, auditEventIds: [],
+    temporaryRoute: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false },
 } satisfies LocalServicePublicExposureV1;
 
 function snapshot(input: Readonly<{
@@ -188,7 +197,7 @@ describe('shared local-service public-preview store', () => {
     beforeEach(() => {
         rpc.machine.mockReset();
         const observation = { status: 'ready' as const,
-            features: createRootLayoutFeaturesResponse({ features: { localServices: { publicPreview: { enabled: true } } } }),
+            features: createRootLayoutFeaturesResponse({ features: { localServices: { publicPreview: { enabled: true }, temporaryPreview: { enabled: true } } } }),
         };
         primeServerFeaturesSnapshot({ snapshot: observation });
         primeServerFeaturesSnapshot({ serverId: 'server_1', snapshot: observation });
@@ -222,6 +231,69 @@ describe('shared local-service public-preview store', () => {
 
         unsubA();
         unsubB();
+    });
+
+    it('settles a native Share receipt in mounted scopes without replacing a Home sibling or rereading status', async () => {
+        const key = { machineId: exposure.machineId, serverId: 'server_1' };
+        const pinnedKey = { ...key, previewId: exposure.previewId, exposureId: 'native_share' };
+        const otherKey = { ...key, previewId: 'different_preview' };
+        rpc.machine.mockResolvedValueOnce({ protocolVersion: 1, snapshot: snapshot() })
+            .mockResolvedValueOnce({ protocolVersion: 1, snapshot: snapshot({ previewId: exposure.previewId, exposures: [] }) })
+            .mockResolvedValueOnce({ protocolVersion: 1, snapshot: snapshot({ previewId: otherKey.previewId, exposures: [] }) });
+
+        const release = [key, pinnedKey, otherKey].map(scope => subscribeLocalServicePublicPreviewStore(scope, () => {}));
+        try {
+            await flushMicrotasks();
+            const home = selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(key))[0];
+            expect(home).toEqual(exposure);
+            rpc.machine.mockClear().mockResolvedValueOnce({ protocolVersion: 1, exposure: nativeExposure });
+
+            const execute = createLocalServicesRuntimeActionExecutor({
+                resolveMachineId: () => exposure.machineId,
+                createPublicPreviewExposure: createLocalServicePublicPreviewExposureViaMachineRpc,
+            });
+            await expect(execute({
+                actionId: 'localServices.publicPreview.create',
+                input: { machineId: exposure.machineId, sessionId: exposure.sessionId, previewId: exposure.previewId,
+                    temporaryProvider: 'tailscaleServe', mode: 'tailnet', ttlMs: 600_000, confirmation: { acknowledged: true } },
+                context: { surface: 'ui', serverId: key.serverId },
+            })).resolves.toEqual({ protocolVersion: 1, exposure: nativeExposure });
+
+            const rows = selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(key));
+            expect(rows).toEqual([home, nativeExposure]);
+            expect(rows[0]).toBe(home);
+            expect(selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(pinnedKey))).toEqual([nativeExposure]);
+            expect(selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(otherKey))).toEqual([]);
+            await flushMicrotasks();
+            expect(rpc.machine.mock.calls.map(([call]) => call.method)).toEqual([RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_CREATE]);
+        } finally {
+            for (const unsubscribe of release) unsubscribe();
+        }
+    });
+
+    it('keeps a Share created during a status read until a later read can retire it', async () => {
+        const key = { machineId: exposure.machineId, serverId: 'server_1' };
+        const pending = createDeferred<unknown>();
+        rpc.machine.mockReturnValueOnce(pending.promise);
+        const unsubscribe = subscribeLocalServicePublicPreviewStore(key, () => {});
+        try {
+            await flushMicrotasks();
+            expect(rpc.machine).toHaveBeenCalledTimes(1);
+            publishLocalServicePublicPreviewCreation(key, nativeExposure);
+            expect(selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(key))).toEqual([nativeExposure]);
+
+            pending.resolve({ protocolVersion: 1, snapshot: snapshot() });
+            await flushMicrotasks();
+            expect(selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(key))).toEqual([exposure, nativeExposure]);
+            expect(rpc.machine).toHaveBeenCalledTimes(1);
+
+            rpc.machine.mockResolvedValueOnce({ protocolVersion: 1, snapshot: snapshot({ generatedAt: 4_000 }) });
+            invalidateLocalServicePublicPreviewStore(key);
+            await flushMicrotasks();
+            expect(selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(key))).toEqual([exposure]);
+        } finally {
+            unsubscribe();
+        }
     });
 
     it('publishes exact public-preview snapshots without waiting for a poll', async () => {

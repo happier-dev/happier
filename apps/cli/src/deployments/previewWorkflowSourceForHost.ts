@@ -23,7 +23,7 @@ import { readDeploymentDomainInventoryForHost } from './targets/ownServer/domain
 
 /** Account reads use the same Action transport and Artifact codecs as native preparation. */
 export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<PreviewWorkflowForHostInput,
-    'templateRef' | 'event' | 'occurrenceKey' | 'sourceEnrollment' | 'readCurrentPullRequest'> & Readonly<{
+    'templateRef' | 'event' | 'occurrenceKey' | 'sourceEnrollment' | 'readCurrentPullRequest' | 'expectedHeadSha'> & Readonly<{
     executor: Pick<ReturnType<typeof createActionExecutor>, 'execute'>;
     credentials: StoredCredentials; serverHttpBaseUrl: string;
     contributes: ResolvedContributionRegistry; signal?: AbortSignal;
@@ -79,6 +79,7 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
         return WorkflowRunGetResultV1Schema.parse(result.result).definition;
     };
     return resolvePreviewWorkflowForHost({ templateRef: input.templateRef, event: input.event, occurrenceKey: input.occurrenceKey,
+        ...(input.expectedHeadSha === undefined ? {} : { expectedHeadSha: input.expectedHeadSha }),
         sourceEnrollment: input.sourceEnrollment, readCurrentPullRequest: input.readCurrentPullRequest,
         readEnvironment: async reference => { selectedTemplate = await readEnvironment(reference); return selectedTemplate; },
         readTargetLink: async ({ targetLinkId }) => {

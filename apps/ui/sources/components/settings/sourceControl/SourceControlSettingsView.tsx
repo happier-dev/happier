@@ -228,6 +228,8 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
     const { setSetting } = useSettingActionFeedback();
     const reviewQualityAggregation = useSetting('reviewQualityAggregation');
     const [explainChanges, setExplainChanges] = useSettingMutable('scm.diffSummary.enabled');
+    // The Walkthrough controls below only act while Explain changes is on.
+    const explainOff = explainChanges === false;
     const [prepareAfterTurn] = useSettingMutable('scm.diffSummary.prefetch');
     const [investigateSurroundingFiles] = useSettingMutable('scm.diffSummary.investigateSurroundingFiles');
     const [outputLanguage] = useSettingMutable('scm.diffSummary.outputLanguage');
@@ -417,6 +419,7 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                     <SettingAnchor setting={SOURCE_CONTROL_SETTINGS.settings.summaryModel}>
                         <LlmTaskRunnerPicker
                             task="scm_diff_summary"
+                            disabled={explainOff}
                             value={summaryRunnerChoice}
                             onChange={next => { void setSetting(SOURCE_CONTROL_SETTINGS.settings.summaryModel, projectNativeJsonValueForTransport(next)); }}
                             onAvailabilityChange={setSummaryModelAvailable}
@@ -444,18 +447,18 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                                 subtitle: t('walkthroughSettings.outputLanguageDescription'),
                                 showSelectedSubtitle: false,
                                 detailFormatter: (item) => item?.title ?? t('walkthroughSettings.appLanguage'),
-                                itemProps: { testID: 'settings.sourceControl.outputLanguage', subtitleLines: 0 },
+                                itemProps: { testID: 'settings.sourceControl.outputLanguage', subtitleLines: 0, disabled: explainOff },
                             }}
                         />
                     </SettingAnchor>
                     <SettingRow setting={SOURCE_CONTROL_SETTINGS.settings.investigateSurroundingFiles} subtitleLines={0} showChevron={false}
-                        rightElement={<Switch value={investigateSurroundingFiles === true}
+                        rightElement={<Switch value={investigateSurroundingFiles === true} disabled={explainOff}
                             onValueChange={value => { void setSetting(SOURCE_CONTROL_SETTINGS.settings.investigateSurroundingFiles, value); }} />}
-                        onPress={() => { void setSetting(SOURCE_CONTROL_SETTINGS.settings.investigateSurroundingFiles, investigateSurroundingFiles !== true); }} />
+                        onPress={explainOff ? undefined : () => { void setSetting(SOURCE_CONTROL_SETTINGS.settings.investigateSurroundingFiles, investigateSurroundingFiles !== true); }} />
                     <WalkthroughSavedSettings machineId={executionTarget?.machine.id ?? null} serverId={executionTarget?.serverId ?? null}
                         machineAvailability={administrationTargetSelection.state.kind}
                         machineName={administrationTargetSelection.candidates.find(candidate => candidate.target.machineId === executionTarget?.machine.id)?.displayName ?? routingScopeMachineName ?? ''}
-                        prepareAfterTurn={prepareAfterTurn === true}
+                        prepareAfterTurn={prepareAfterTurn === true} explainEnabled={!explainOff}
                         onPrepareAfterTurn={value => { void setSetting(SOURCE_CONTROL_SETTINGS.settings.prepareAfterTurn, value); }} modelAvailable={summaryModelAvailable} />
                     </> : null}
                     <SettingAnchor setting={SOURCE_CONTROL_SETTINGS.settings.reviewQualityAggregation}>

@@ -3,23 +3,50 @@ import { describe, expect, it, vi } from 'vitest';
 import { TransferSessionStore } from './transferSessionStore';
 
 describe('native transfer record custody', () => {
-  it('keeps the producer deadline instead of extending native custody from a second host TTL', async () => {
+  it.each(['upload', 'download'] as const)('keeps the %s producer deadline instead of extending native custody from a second host TTL', async direction => {
     vi.useFakeTimers();
     const store = new TransferSessionStore({ ttlMs: 10_000, expiryTrigger: 'self' });
     let expiresAt = Date.now() + 1000;
     let disposed = 0;
     try {
       expect(store.retainNativeSession).toBeTypeOf('function');
-      store.retainNativeSession('download', 'native-deadline', { invoke: async () => undefined, verifyInvocation: async () => {},
+      store.retainNativeSession(direction, 'native-deadline', { invoke: async () => undefined, verifyInvocation: async () => {},
         promote: () => {}, readExpiry: () => expiresAt, dispose: async () => { disposed++; } });
       await vi.advanceTimersByTimeAsync(500);
       expiresAt = Date.now() + 1000;
-      store.refreshDownloadExpiry('native-deadline');
+      if (direction === 'download') store.refreshDownloadExpiry('native-deadline');
+      else store.refreshUploadExpiry('native-deadline');
       await vi.advanceTimersByTimeAsync(999);
       expect(disposed).toBe(0);
       await vi.advanceTimersByTimeAsync(1);
       await store.settleClosures();
       expect(disposed).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { await store.dispose(); vi.useRealTimers(); }
+  });
+
+  it.each(['upload', 'download'] as const)('refreshes a %s native record without a producer deadline through the store’s existing idle TTL', async direction => {
+    vi.useFakeTimers();
+    const store = new TransferSessionStore({ ttlMs: 1000, expiryTrigger: 'self' });
+    let disposed = 0;
+    try {
+      store.retainNativeSession(direction, 'active-native', { invoke: async () => undefined, verifyInvocation: async () => {},
+        promote: () => {}, dispose: async () => { disposed++; } });
+      await vi.advanceTimersByTimeAsync(500);
+      if (direction === 'download') store.refreshDownloadExpiry('active-native');
+      else store.refreshUploadExpiry('active-native');
+      // Progress owns the same idle lifetime as an ordinary local descriptor.
+      await vi.advanceTimersByTimeAsync(500);
+      expect(disposed).toBe(0);
+      const active = store.beginNativeSessionOperation(direction, 'active-native');
+      expect(active).not.toBeNull();
+      active?.release();
+      await vi.advanceTimersByTimeAsync(499);
+      expect(disposed).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      await store.settleClosures();
+      expect(disposed).toBe(1);
+      expect(store.beginNativeSessionOperation(direction, 'active-native')).toBeNull();
       expect(vi.getTimerCount()).toBe(0);
     } finally { await store.dispose(); vi.useRealTimers(); }
   });

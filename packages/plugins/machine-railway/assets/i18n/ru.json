@@ -1,0 +1,16 @@
+{
+  "plugins.machine.railway.actions.check": "Проверить доступ к Railway",
+  "plugins.machine.railway.actions.options": "Выбрать среду Railway",
+  "plugins.machine.railway.actions.acquire": "Создать песочницу Railway",
+  "plugins.machine.railway.actions.reconcile": "Восстановить песочницу Railway",
+  "plugins.machine.railway.actions.bootstrap": "Подготовить гостевую систему Railway",
+  "plugins.machine.railway.actions.inspect": "Посмотреть сведения о песочнице Railway",
+  "plugins.machine.railway.actions.power": "Изменить состояние питания песочницы Railway",
+  "plugins.machine.railway.actions.destroy": "Удалить песочницу Railway",
+  "plugins.machine.railway.actions.observe-cleanup": "Отслеживать удаление песочницы Railway",
+  "plugins.machine.railway.actions.prepare-build": "Создать контрольную точку Railway",
+  "plugins.machine.railway.actions.prepare-inspect": "Проверить подготовленную контрольную точку Railway",
+  "plugins.machine.railway.actions.prepare-destroy": "Удалить подготовленную контрольную точку Railway",
+  "plugins.machine.railway.actions.exec": "Выполнить команду в гостевой системе Railway",
+  "plugins.machine.railway.actions.put-file": "Записать файл в гостевую систему Railway"
+}

@@ -78,14 +78,11 @@ it('shows live bodyless rows in the current Home and opens the exact row once', 
         expect(row()?.textContent).toContain('Initial title');
         expect(document.body.textContent).not.toContain('Other Home');
         expect(document.querySelector('[data-testid="side-chat-switcher-recent-session"]')).toBeNull();
-        const footerActions = [...document.querySelectorAll(
-            '[data-testid="side-chat-switcher-new"], [data-testid="side-chat-switcher-open-session"], [data-testid="side-chat-switcher-open-bot"]',
-        )];
-        expect(footerActions.map(action => action.getAttribute('data-testid'))).toEqual([
-            'side-chat-switcher-new',
-            'side-chat-switcher-open-session',
-            'side-chat-switcher-open-bot',
-        ]);
+        // The lab's footer replaces the nested pickers: New on this screen, and All Sessions beside it.
+        expect(document.querySelector('[data-testid="side-chat-switcher-open-session"]')).toBeNull();
+        expect(document.querySelector('[data-testid="side-chat-switcher-open-bot"]')).toBeNull();
+        expect(document.querySelector('[data-testid="side-chat-switcher-new"]')?.textContent).toContain(t('sideChat.newOnThisScreen'));
+        expect(document.querySelector('[data-testid="side-chat-switcher-all-sessions"]')).not.toBeNull();
         await act(async () => setRows('Title from row push'));
         expect(row()?.textContent).toContain('Title from row push');
         await act(async () => row()?.click());
@@ -199,7 +196,9 @@ it('windows accumulated recent rows and reaches the last row with the shared key
     }
     try {
         await act(async () => root.render(<Harness />));
-        const mounted = document.querySelectorAll('[data-testid^="side-chat-switcher-recent-"]:not([data-testid$=":scroll-frame"])');
+        // Count the rows themselves, not the trailing fact (age, Here, unread) each row carries.
+        const mounted = document.querySelectorAll('[data-testid^="side-chat-switcher-recent-"]:not([data-testid$=":scroll-frame"])'
+            + ':not([data-testid$="-age"]):not([data-testid$="-here"]):not([data-testid$="-unread"])');
         // This fixed desktop viewport materializes its visible range and the shared overscan.
         expect(mounted.length).toBe(41);
         // The search field keeps focus and owns typed text; the arrows move through every row, mounted or not.
@@ -211,8 +210,8 @@ it('windows accumulated recent rows and reaches the last row with the shared key
         };
         expect(last()).toBeNull();
         await press('End');
-        expect(document.querySelector('[data-testid="side-chat-switcher-open-bot"]')).not.toBeNull();
-        for (let index = 0; index < 3; index += 1) await press('ArrowUp');
+        // The last row is the Session pages' More (or Retry) while further pages remain.
+        if (document.querySelector('[data-testid="side-chat-switcher-recent-more"]')) await press('ArrowUp');
         expect(last()).not.toBeNull();
         await press('Enter');
         expect(open).toHaveBeenLastCalledWith(recents[399]);
@@ -225,7 +224,7 @@ it('windows accumulated recent rows and reaches the last row with the shared key
     }
 });
 
-it('finds a chat by name among its grouped rows and keeps the whole-list pickers in reach', async () => {
+it('finds a chat by name among its grouped rows and keeps New and All Sessions in reach', async () => {
     const home = 'side-chat-switcher-search-home';
     const launch = { serverId: home, sessionId: 'launch' };
     const notes = { serverId: home, sessionId: 'notes' };
@@ -268,11 +267,10 @@ it('finds a chat by name among its grouped rows and keeps the whole-list pickers
         await type('launch');
         expect(ids()).toContain('side-chat-switcher-active-launch');
         expect(ids()).not.toContain('side-chat-switcher-recent-notes');
-        expect(ids()).toEqual(expect.arrayContaining(['side-chat-switcher-open-session', 'side-chat-switcher-open-bot']));
-        // Nothing listed matches: the pickers that search every Session and Bot remain the way on.
+        // Nothing listed matches: the footer stays, and All Sessions leads to every Session.
         await type('zzz');
-        expect(ids().filter(id => id?.includes('-active-') || id?.includes('-recent-'))).toEqual([]);
-        expect(ids()).toEqual(expect.arrayContaining(['side-chat-switcher-open-session', 'side-chat-switcher-open-bot']));
+        expect(ids().filter(id => id?.includes('-active-') || (id?.includes('-recent-') && !id.includes('-recent-more')))).toEqual([]);
+        expect(ids()).toEqual(expect.arrayContaining(['side-chat-switcher-all-sessions']));
     } finally {
         await act(async () => root.unmount());
         measure.mockRestore();

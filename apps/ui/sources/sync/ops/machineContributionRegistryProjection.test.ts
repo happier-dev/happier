@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import '@happier-dev/protocol';
 
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
@@ -98,18 +99,20 @@ describe('machine contribution registry projection ops', () => {
             occurrenceId: 'source-current',
             sourceCustody: { kind: 'development', registeredRootId: 'source-root' },
         };
-        machineRpcWithServerScopeMock.mockResolvedValueOnce({
+        // A wire response carries schema bytes without the authoring process's admission identity.
+        machineRpcWithServerScopeMock.mockResolvedValueOnce(structuredClone({
             status: 'sourceDeclarations', pluginId: mountedTarget.pluginId, sourceDeclarations: [row],
-        });
+        }));
         const { machinePluginUiTargetedContributionsRead } = await import('./machineContributionRegistryProjection');
-        const result = await machinePluginUiTargetedContributionsRead('machine-1', {
-            serverId: serverAId, pluginId: mountedTarget.pluginId, readMode: 'sourceDeclarations',
-        });
-        expect(result).toEqual({ supported: true, sourceDeclarations: [row] });
-        if (!result.supported) throw new Error('Expected acquired declarations');
-        const protocol = result.sourceDeclarations[0]!.manifest.contributes.pluginContributionPoints[0]!.protocols[0]!;
         const schemaParses = vi.spyOn(PluginJsonSchemaV2Schema, 'safeParse');
         try {
+            const result = await machinePluginUiTargetedContributionsRead('machine-1', {
+                serverId: serverAId, pluginId: mountedTarget.pluginId, readMode: 'sourceDeclarations',
+            });
+            expect(result).toEqual({ supported: true, sourceDeclarations: [row] });
+            if (!result.supported) throw new Error('Expected acquired declarations');
+            const protocol = result.sourceDeclarations[0]!.manifest.contributes.pluginContributionPoints[0]!.protocols[0]!;
+            expect(schemaParses).not.toHaveBeenCalled();
             expect(rehydratePluginContributionPointSemanticsV1(protocol)?.descriptor?.safeParse({ authority: 'first' }).success).toBe(true);
             expect(schemaParses.mock.calls.length).toBe(1);
             schemaParses.mockClear();
@@ -125,8 +128,8 @@ describe('machine contribution registry projection ops', () => {
                     pluginContributionPoints: [{ ...row.manifest.contributes.pluginContributionPoints[0]!,
                         protocols: [{ ...protocol, descriptor }] }],
                 } } };
-                machineRpcWithServerScopeMock.mockResolvedValueOnce({ status: 'sourceDeclarations',
-                    pluginId: mountedTarget.pluginId, sourceDeclarations: [replacement] });
+                machineRpcWithServerScopeMock.mockResolvedValueOnce(structuredClone({ status: 'sourceDeclarations',
+                    pluginId: mountedTarget.pluginId, sourceDeclarations: [replacement] }));
                 schemaParses.mockClear();
                 const fresh = await machinePluginUiTargetedContributionsRead(machineId, {
                     serverId: serverAId, pluginId: mountedTarget.pluginId, readMode: 'sourceDeclarations',
@@ -403,6 +406,29 @@ describe('machine contribution registry projection ops', () => {
             .resolves.toEqual({ supported: false, reason });
     });
 
+    it.each(['current', 'older', 'failing'] as const)('gives a mounted page its Actions from a %s daemon', async (daemon) => {
+        const { machineContributionRegistryProjectionDescribe } = await import('./machineContributionRegistryProjection');
+        // The closed mountedActions request of a daemon from before `actionSecretInputPaths`.
+        const olderRequest = z.strictObject({ machineId: z.string(), selection: z.literal('mountedActions'), locale: z.optional(z.string()),
+            callers: z.array(z.unknown()), actions: z.array(z.unknown()) });
+        machineRpcWithServerScopeMock.mockImplementation(async ({ payload }: Readonly<{ payload: unknown }>) => {
+            // The daemon's RPC owner answers a thrown handler error with its text and no code.
+            if (daemon === 'failing') return { error: 'The plugin registry could not be read' };
+            const parsed = daemon === 'older' ? olderRequest.safeParse(payload) : { success: true as const };
+            return parsed.success ? { protocolVersion: 1, projection: v2Projection() } : { error: parsed.error.message };
+        });
+        const result = await machineContributionRegistryProjectionDescribe('machine-1', { serverId: serverAId, selection: 'mountedActions',
+            callers: [targetedSnapshot().target], actions: [] });
+        const asked = machineRpcWithServerScopeMock.mock.calls.map(([request]) => request.payload.actionSecretInputPaths);
+        if (daemon === 'failing') {
+            expect(result).toMatchObject({ supported: false });
+            expect(asked).toEqual([true]);
+            return;
+        }
+        expect(result).toMatchObject({ supported: true, projection: { v: 2 } });
+        expect(asked).toEqual(daemon === 'older' ? [true, undefined] : [true]);
+    });
+
     it('preserves the Home Machine availability reason on a refused projection read', async () => {
         const { machineContributionRegistryProjectionDescribe } = await import('./machineContributionRegistryProjection');
         network.setRpcAckResponder(async () => ({
@@ -432,25 +458,24 @@ describe('machine contribution registry projection ops', () => {
             .resolves.toEqual({ supported: false, reason });
     });
 
-    it.each(['machine-row', 'features', 'socket', 'reachability'] as const)('releases shared targeted reads when %s setup never settles, even after abort', async (phase) => {
+    it.each(['machine-row', 'socket', 'reachability'] as const)('releases shared targeted reads when %s setup never settles, even after abort', async (phase) => {
         const { machinePluginUiTargetedContributionsRead } = await import('./machineContributionRegistryProjection');
-        const { deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes');
         const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
         await resetServerReachabilitySupervisors();
-        deleteServerFeaturesSnapshot({ serverId: serverAId });
         let setupAttempts = 0;
         let recovered = false;
+        let answerHeldRequest!: (response: Response) => void;
+        const heldResponse = new Promise<Response>(resolve => { answerHeldRequest = resolve; });
         network.setHttpResponder(async (input, init) => {
             const path = new URL(String(input)).pathname;
             const machineRead = path === '/v1/machines/read-batch' && init?.method === 'POST'
                 && MachineReadBatchRequestV1Schema.parse(JSON.parse(String(init.body))).machineIds.includes('machine-1');
-            const held = phase === 'reachability' ? path === '/health' || path === '/v1/auth/ping'
-                : phase === 'features' ? path === '/v1/features' : machineRead;
+            const held = phase === 'reachability' ? path === '/v1/auth/ping' : machineRead;
             if (!held || phase === 'socket') return null;
             setupAttempts++;
-            // The network boundary deliberately ignores cancellation. The real
-            // setup budget, not a cooperative mock rejection, must release demand.
-            return await new Promise<Response>(() => {});
+            // Hold the real setup path through both caller settlement and recovery.
+            return await heldResponse;
         });
         if (phase === 'socket') network.setSocketConfigurator(({ socket }) => {
             const connect = socket.connect;
@@ -465,26 +490,33 @@ describe('machine contribution registry projection ops', () => {
             accountLifetime: { scope: { serverId: serverAId, accountId: 'account-a' } },
         };
         vi.useFakeTimers();
-        const pending = machinePluginUiTargetedContributionsRead('machine-1', input);
-        const joined = machinePluginUiTargetedContributionsRead('machine-1', input);
-        await vi.waitFor(() => expect(setupAttempts).toBeGreaterThan(0));
-        await vi.advanceTimersByTimeAsync(30_000);
-        await expect(Promise.all([pending, joined])).resolves.toEqual([
-            { supported: false, reason: 'timeout' },
-            { supported: false, reason: 'timeout' },
-        ]);
+        try {
+            const pending = machinePluginUiTargetedContributionsRead('machine-1', input);
+            const joined = machinePluginUiTargetedContributionsRead('machine-1', input);
+            await vi.waitFor(() => expect(setupAttempts).toBeGreaterThan(0));
+            await vi.advanceTimersByTimeAsync(DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS);
+            await expect(Promise.all([pending, joined])).resolves.toEqual([
+                { supported: false, reason: 'timeout' },
+                { supported: false, reason: 'timeout' },
+            ]);
+            expect(network.requests).toHaveLength(0);
 
-        recovered = true;
-        network.setHttpResponder(async (request) => new URL(String(request)).pathname === '/v1/account/encryption'
-            ? Response.json({ mode: 'plain', updatedAt: 0 })
-            : null);
-        machineRpcWithServerScopeMock.mockResolvedValueOnce({
-            status: 'current', targetedContributions: targetedSnapshot(), targetedSurfaceMounts: [],
-        });
-        const recovery = machinePluginUiTargetedContributionsRead('machine-1', input);
-        await vi.advanceTimersByTimeAsync(30_000);
-        await expect(recovery)
-            .resolves.toMatchObject({ supported: true, targetedContributions: targetedSnapshot() });
+            recovered = true;
+            network.setHttpResponder(async (request) => new URL(String(request)).pathname === '/v1/account/encryption'
+                ? Response.json({ mode: 'plain', updatedAt: 0 })
+                : null);
+            machineRpcWithServerScopeMock.mockResolvedValueOnce({
+                status: 'current', targetedContributions: targetedSnapshot(), targetedSurfaceMounts: [],
+            });
+            const recovery = machinePluginUiTargetedContributionsRead('machine-1', input);
+            await vi.advanceTimersByTimeAsync(DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS);
+            await expect(recovery)
+                .resolves.toMatchObject({ supported: true, targetedContributions: targetedSnapshot() });
+            expect(network.requests.map(request => request.method)).toEqual([RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ]);
+            expect(network.httpRequests.some(request => new URL(request.url).pathname === '/v1/features')).toBe(false);
+        } finally {
+            answerHeldRequest(new Response(null, { status: 503 }));
+        }
     });
 
     it.each(['targeted', 'schemas', 'resource', 'action', 'settings', 'secret'] as const)(
@@ -822,6 +854,38 @@ describe('machine contribution registry projection ops', () => {
         expect(network.requests).toHaveLength(2);
     });
 
+    it('reads the cold origin inventory in the initial describe frame', async () => {
+        const { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema,
+            DaemonContributionRegistryProjectionDescribeRequestSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const { machineContributionRegistryProjectionDescribe } = await import('./machineContributionRegistryProjection');
+        const pluginId = 'acme.origin-fixture';
+        const installed = { id: pluginId, displayName: 'Origin fixture', version: '0.0.0', enabled: true,
+            source: { kind: 'development', locator: '/qa/origin-fixture' } };
+        const snapshot = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+            protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: {
+                ...v2Projection(),
+                installedPackagesById: { [pluginId]: installed },
+                agentsById: { codex: { id: 'codex', title: 'Codex' } },
+            },
+        }));
+        machineRpcWithServerScopeMock.mockImplementation(async ({ payload }) => {
+            const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(payload);
+            if (request.deferredSections !== true) throw new Error('Expected a framed describe');
+            const read = request.sectionRead;
+            return read
+                ? snapshot.read(read.digest, read.offset, read.includeDigests)
+                : snapshot.describe(request.sectionDemand);
+        });
+
+        const result = await machineContributionRegistryProjectionDescribe('machine-1', { serverId: serverAId, sections: [] });
+
+        expect(result).toMatchObject({ supported: true, projection: {
+            installedPackagesById: { [pluginId]: installed }, agentsById: {},
+        } });
+        expect(network.requests.filter(request =>
+            request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)).toHaveLength(1);
+    });
+
     it('coalesces concurrent projection reads for the same current scope', async () => {
         let resolveRpc!: (value: unknown) => void;
         machineRpcWithServerScopeMock.mockImplementationOnce(async () => await new Promise((resolve) => {
@@ -865,34 +929,8 @@ describe('machine contribution registry projection ops', () => {
             releaseFirst({ protocolVersion: 1, projection: v2Projection() });
             await Promise.allSettled([first, second]);
         }
-        await expect(first).resolves.toMatchObject({ supported: true });
+        await expect(first).resolves.toEqual({ supported: false, reason: 'encryption-unavailable' });
         await expect(second).resolves.toEqual({ supported: false, reason: 'access-denied' });
-    });
-
-    it('separates captured encryption material with an unchanged bearer and Account', async () => {
-        const { machineContributionRegistryProjectionDescribe } = await import('./machineContributionRegistryProjection');
-        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-        const initial = await TokenStorage.getCredentialsForServerUrl('https://server-a', { serverId: serverAId });
-        if (!initial) throw new Error('Expected the fixture Home credentials');
-        const credentials = (fill: number) => ({ token: initial.token, secret: Buffer.alloc(32, fill).toString('base64url') });
-        await network.addHome('https://server-a', 'account-a', { credentials: credentials(1) });
-        const pending: Array<(value: unknown) => void> = [];
-        machineRpcWithServerScopeMock.mockImplementation(() => new Promise(resolve => pending.push(resolve)));
-        const options = { serverId: serverAId,
-            accountLifetime: { scope: { serverId: serverAId, accountId: 'account-a' } } };
-        const first = machineContributionRegistryProjectionDescribe('machine-1', options);
-        await vi.waitFor(() => expect(pending).toHaveLength(1));
-        await network.addHome('https://server-a', 'account-a', { credentials: credentials(2) });
-        const second = machineContributionRegistryProjectionDescribe('machine-1', options);
-        try {
-            await vi.waitFor(() => expect(pending).toHaveLength(2));
-        } finally {
-            pending.forEach((release, index) => release({ protocolVersion: 1, projection: v2Projection(index + 1) }));
-            await Promise.allSettled([first, second]);
-        }
-        // Replaced key material retires the first captured Account (af4706f44d); it never adopts the second read.
-        await expect(first).resolves.toMatchObject({ supported: false });
-        await expect(second).resolves.toMatchObject({ supported: true, projection: { generation: 2 } });
     });
 
     it('admits each same-credential borrower before reusing a pending Machine projection', async () => {
@@ -937,8 +975,8 @@ describe('machine contribution registry projection ops', () => {
         expect(network.requests.map(({ token }) => token ? parseToken(token) : null)).toEqual(['account-a', 'account-b']);
         for (const resolve of pendingResolvers) resolve({ protocolVersion: 1, projection: v2Projection() });
         await expect(Promise.all(reads)).resolves.toEqual([
-            expect.objectContaining({ supported: true }),
-            expect.objectContaining({ supported: true }),
+            { supported: false, reason: 'encryption-unavailable' },
+            { supported: false, reason: 'encryption-unavailable' },
             expect.objectContaining({ supported: true }),
         ]);
     });
@@ -1496,7 +1534,7 @@ describe('machine contribution registry projection ops', () => {
         expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
     });
 
-    it.each(['worktree', 'manual'] as const)('keeps a mounted selected %s source read on original Account custody when Home denies Machine access', async kind => {
+    it.each(['worktree', 'connection'] as const)('keeps a mounted selected %s source read on original Account custody when Home denies Machine access', async kind => {
         const { createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         network.setHttpResponder(async (input, init) => {
             const path = new URL(String(input)).pathname;
@@ -1511,7 +1549,7 @@ describe('machine contribution registry projection ops', () => {
         const context = { accountId: 'account-a', workspace, installationId: 'installation-1', projectKey: 'project' };
         const target = DatabaseTargetV1Schema.parse(kind === 'worktree'
             ? { kind, ...context, source: { kind: 'sqlite_file', path: 'database.sqlite' } }
-            : { kind, ...context, savedSecretId: 'secret' });
+            : { kind, ownerAccountId: 'account-a', connectionId: 'connection-1' });
         const point = { pointId: 'insights', protocol: { id: 'insights', version: 1 } };
         const contributor = { pluginId: 'acme.insights', contributionId: 'queries', occurrenceId: 'source-1',
             sourceCustody: { kind: 'development', registeredRootId: 'source-root' } };

@@ -9,6 +9,8 @@ export type ComposerEditorReference<TBinding = unknown> = Readonly<{
     kind: string;
     label: string;
     state?: 'ready' | 'pending' | 'removed' | 'unavailable';
+    /** Why the reference is in that state, in the words its owner already shows elsewhere. */
+    stateDetail?: string;
     accessibilityLabel?: string;
     readableMarker?: string;
     thumbnail?: ReactNode;

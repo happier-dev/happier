@@ -39,6 +39,11 @@ installSessionSubagentCommonModuleMocks({
         return createModalModuleMock({ spies: { alert: modalAlert } }).module;
     },
     storage: () => vi.importActual<typeof import('@/sync/domains/state/storage')>('@/sync/domains/state/storage'),
+    text: async () => {
+        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+        return createTextModuleMock({ translate: (key, params) => key === 'session.transcript.planStepPosition'
+            ? `${key}(${String(params?.step)},${String(params?.total)})` : key });
+    },
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
@@ -162,6 +167,119 @@ function workingTurn() {
 }
 
 describe('phone Work List → Map', () => {
+    it('opens the Steps checklist and counts completed tasks without counting the Goal', async () => {
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-steps.test', serverIdentityId: 'srv_work_steps', accountId: 'account',
+            request: async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                return Response.json({}, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const draftScope = getActiveServerAccountScope();
+        if (!draftScope) throw new Error('Expected the restored Account draft scope');
+        await ensureSessionDraftRepositoryHydrated(draftScope);
+        const serverId = connection.home.id;
+        const item = (id: string, kind: 'goal' | 'task' | 'todo', status: 'active' | 'complete' | 'pending', title: string) =>
+            ({ id, kind, status, title, origin: 'vendor' as const, updatedAt: 1 });
+        const lead = createSessionFixture({ id: 'lead', serverId, metadataLayoutVersion: 1,
+            ownerMetadataView: { path: '/repo', host: 'work', sessionWorkStateV1: {
+                v: 1, backendId: 'codex', updatedAt: 1, primaryItemId: 'goal',
+                items: [item('goal', 'goal', 'active', 'Ship the change'), item('build', 'task', 'complete', 'Build the change'),
+                    item('check', 'todo', 'pending', 'Check the outcome')],
+            } },
+        });
+        storage.setState({ sessions: { lead } });
+        const screen = await renderScreen(<WorkHost serverId={serverId} />);
+        try {
+            expect(screen.findHostByTestId('session-work-managed-by')).not.toBeNull();
+            expect(screen.findHostByTestId('session-work-state-item-build')).toBeNull();
+            const steps = screen.findHostByTestId('session-work-steps');
+            expect(steps).not.toBeNull();
+            expect(screen.getTextContent()).toContain('session.transcript.planStepPosition(1,2)');
+            await pressTestInstanceAsync(steps!);
+            expect(screen.findHostByTestId('session-work-state-item-build')).not.toBeNull();
+            expect(screen.findHostByTestId('session-work-state-item-check')).not.toBeNull();
+            expect(screen.findHostByTestId('session-work-state-item-goal')).toBeNull();
+        } finally {
+            await screen.unmount();
+            storage.setState(initial, true);
+            resetSessionDraftRepositoryForTests();
+            await connection.dispose();
+        }
+    });
+
+    it('moves an admitted report into Crew and mounts its own subagents only while expanded', async () => {
+        const { SessionRolesV1Schema } = await import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot');
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-crew.test', serverIdentityId: 'srv_work_crew', accountId: 'account',
+            request: async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                return Response.json({}, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const draftScope = getActiveServerAccountScope();
+        if (!draftScope) throw new Error('Expected the restored Account draft scope');
+        await ensureSessionDraftRepositoryHydrated(draftScope);
+        const { serverId } = connection;
+        const lead = createSessionFixture({ id: 'lead', serverId });
+        const child = createSessionFixture({ id: 'builder', serverId, manager: { sessionId: 'lead' }, ...workingTurn() });
+        lead.metadata = { ...lead.metadata!, work: { sessionRolesV1: SessionRolesV1Schema.parse({
+            overrides: {}, sessionRoles: {}, notes: '', crew: {
+                source: { kind: 'account' },
+                rows: [{ rowId: 'build', as: 'session', label: 'Builder', job: 'Implement the design' }],
+            },
+        }) } };
+        child.metadata = { ...child.metadata!, work: { sessionRolesV1: SessionRolesV1Schema.parse({
+            overrides: {}, sessionRoles: {}, notes: '', startedCrewRow: {
+                rowId: 'build', title: 'Builder', job: 'Implement the design',
+            },
+        }) } };
+        const createdAt = Date.now();
+        const run = createToolCallMessageFixture({ id: 'audit-start', createdAt, tool: {
+            id: 'audit-start', name: 'SubAgentRun', state: 'running', input: { runId: 'audit-run', backendId: 'codex' },
+            createdAt, startedAt: createdAt, completedAt: null, description: null,
+        } });
+        storage.setState({
+            sessions: { lead, builder: child }, sessionListRowsByServerId: {},
+            sessionMessages: { builder: createSessionMessagesFixture({
+                messageIdsOldestFirst: [run.id], messagesById: { [run.id]: run }, messagesVersion: 1,
+            }) },
+        });
+        let sources: ReturnType<typeof useSessionWorkSourcesOwner> | undefined;
+        const screen = await renderScreen(<WorkHost serverId={serverId} onSources={value => { sources = value; }} />, {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
+        });
+        try {
+            const row = () => screen.findHostByTestId('session-crew-open:session:builder');
+            const activity = () => screen.findHostByTestId('session-crew-activity:execution_run:audit-run');
+            expect(row()).not.toBeNull();
+            expect(screen.findHostByTestId('session-work-state-working')).toBeNull();
+            expect(activity()).toBeNull();
+            await pressTestInstanceAsync(row()!);
+            expect(activity()).not.toBeNull();
+            await pressTestInstanceAsync(row()!);
+            expect(activity()).toBeNull();
+            // The lead says its own state, not its member's.
+            const leadWord = () => screen.findAll(node => node.props.titleQualifier === 'crews.lead' && node.props.rightElement)[0]?.props.rightElement.props.word;
+            expect(sources?.leadStatus?.bucket).not.toBe('working');
+            await act(async () => storage.setState({ sessions: { ...storage.getState().sessions, lead: { ...lead, ...workingTurn() } } }));
+            expect(sources?.leadStatus?.bucket).toBe('working');
+            expect(leadWord()).toBe(sources?.leadStatus?.word);
+        } finally {
+            await screen.unmount();
+            storage.setState(initial, true);
+            resetSessionDraftRepositoryForTests();
+            await connection.dispose();
+        }
+    });
     it('submits a blocking Side Conversation question from the parent composer tray', async () => {
         const { buildRunScopedExecutionPermissionRequestId } = await import('@happier-dev/protocol/execution/runs/runPrimitives');
         const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
@@ -572,6 +690,66 @@ describe('phone Work List → Map', () => {
         } finally {
             await screen.unmount();
             storage.setState(initial, true);
+            await connection.dispose();
+        }
+    });
+
+    it('opens a Subagent row of the crew in the Runs launcher, offers it again after it ran, and reopens its unsent text as that row', async () => {
+        const { SessionRolesV1Schema } = await import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot');
+        const { SessionAgentsLaunchMenu } = await import('@/components/sessions/agents/launch/SessionAgentsLaunchMenu');
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-crew-start.test', serverIdentityId: 'srv_work_crew_start', accountId: 'account',
+            request: async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                return Response.json({}, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const serverId = connection.home.id;
+        const draftScope = getActiveServerAccountScope();
+        if (!draftScope) throw new Error('Expected the restored Account draft scope');
+        await ensureSessionDraftRepositoryHydrated(draftScope);
+        const lead = createSessionFixture({ id: 'lead', serverId });
+        lead.metadata = { ...lead.metadata!, work: { sessionRolesV1: SessionRolesV1Schema.parse({
+            overrides: {}, sessionRoles: {}, notes: '', crew: { source: { kind: 'account' },
+                rows: [{ rowId: 'scout', as: 'subagent', label: 'Scout', job: 'Read CI failures' }] },
+        }) } };
+        const createdAt = Date.now();
+        const run = createToolCallMessageFixture({ id: 'scout-start', createdAt, tool: {
+            id: 'scout-start', name: 'SubAgentRun', state: 'completed', createdAt, startedAt: createdAt, completedAt: createdAt, description: null,
+            input: { runId: 'scout-run', backendId: 'codex', launchOrigin: { kind: 'session', sessionId: 'lead', crewRowId: 'scout' } },
+        } });
+        storage.setState({ sessions: { lead }, sessionListRowsByServerId: {}, sessionMessages: { lead: createSessionMessagesFixture({
+            messageIdsOldestFirst: [run.id], messagesById: { [run.id]: run }, messagesVersion: 1,
+        }) } });
+        let pane: AppPaneScopeApi | undefined;
+        const screen = await renderScreen(<WorkHost serverId={serverId} onPane={next => { pane = next; }} />, {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
+        });
+        try {
+            routerPush.mockClear();
+            const scoutTab = createExecutionRunLauncherDetailsTab('delegate', { crewRowId: 'scout', title: 'Scout' });
+            const opened = () => pane!.scopeState?.details.tabs.find(tab => tab.key === pane!.scopeState?.details.activeTabKey);
+            const crew = screen.tree.findByType(SessionAgentsLaunchMenu).props.crew;
+            // It already ran, so no row waits for a first start.
+            expect(screen.findHostByTestId('session-crew-pending')).toBeNull();
+            expect(crew.rows.map((row: { rowId: string }) => row.rowId)).toEqual(['scout']);
+            await act(async () => crew.onStart('scout'));
+            expect(opened()).toMatchObject({ key: scoutTab.key, title: 'Scout', resource: { kind: 'executionRunLauncher', intent: 'delegate', crewRowId: 'scout' } });
+            await act(async () => {
+                writeExistingSessionDraft({ scope: draftScope, sessionId: 'lead', patch: { executionRunLauncher: { key: 'crew-row:scout', patch: { text: 'Read the last run' } } } });
+                pane!.closeDetailsTab(scoutTab.key);
+            });
+            await screen.pressByTestIdAsync('session-work-start-draft:crew-row:scout');
+            expect(opened()).toMatchObject({ key: scoutTab.key, title: 'Scout', resource: { crewRowId: 'scout' } });
+            expect(routerPush).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+            storage.setState(initial, true);
+            resetSessionDraftRepositoryForTests();
             await connection.dispose();
         }
     });

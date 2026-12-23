@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+
 import { Modal } from '@/modal';
 
 import {
     confirmDeleteApprovalProfile,
-    createApprovalProfileFromStart,
+    buildNewApprovalProfileContent,
+    createApprovalProfile,
     renameApprovalProfile,
     type ApprovalProfileWriter,
 } from './approvalProfileWrites';
@@ -25,16 +28,18 @@ describe('approval profile writes', () => {
     beforeEach(() => vi.clearAllMocks());
 
     it('creates a copy with the Artifact receipt identity and no client-supplied id', async () => {
-        vi.mocked(Modal.prompt).mockResolvedValue('  New name  ');
         const write = vi.fn<ApprovalProfileWriter>().mockResolvedValue({
             ok: true,
             result: { profileChange: { kind: 'create', id: 'artifact-created', revision } },
         });
-        const created = await createApprovalProfileFromStart(write, row.profile);
+        const created = await createApprovalProfile(write, buildNewApprovalProfileContent({
+            name: 'New name', start: { kind: 'copy', source: row.profile }, account: normalizeActionsSettingsV1({ v: 1 }),
+        }));
         expect(write).toHaveBeenCalledWith({ profileChange: {
             kind: 'create', profile: { name: 'New name', actions: row.profile.actions },
         } });
-        expect(created).toEqual({ id: 'artifact-created', name: 'New name', actions: row.profile.actions });
+        expect(created).toEqual({ id: 'artifact-created', access: 'owner', revision,
+            profile: { id: 'artifact-created', name: 'New name', actions: row.profile.actions } });
     });
 
     it('renames and deletes the existing Artifact with its revision', async () => {

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
-import { resolveThemeSurfaceState } from '@happier-dev/plugin-ui/presentation';
+import { resolveHappierIconBesideLabelPx, resolveThemeSurfaceState } from '@happier-dev/plugin-ui/presentation';
 import { Dimensions, View, Pressable, StyleProp, ViewStyle, TextStyle, Platform, StyleSheet as RNStyleSheet, type AccessibilityRole, type TextProps, type ViewProps, type LayoutChangeEvent } from 'react-native';
 import { Typography } from '@/constants/Typography';
 import { ListOptionPressable } from './listOptionSetPosition';
@@ -25,7 +25,7 @@ import { Text } from '@/components/ui/text/Text';
 import { metaFigureStyle } from '@/components/ui/text/metaFigures';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { queryRanges } from '@/components/ui/text/queryRanges';
-import { MiddleEllipsisText, splitForWebMiddleEllipsis } from '@/components/ui/text/MiddleEllipsisText';
+import { MiddleEllipsisText, TitleText, splitForWebMiddleEllipsis } from '@/components/ui/text/MiddleEllipsisText';
 import {
     WEB_START_ELLIPSIS_CONTAINER_TEXT_STYLE,
     WEB_START_ELLIPSIS_CONTENT_TEXT_STYLE,
@@ -35,7 +35,7 @@ import { SafeIonicons } from '@/components/ui/icons/SafeIonicons';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { ItemCompactAccessoryContext, type ItemCompactAccessory } from './itemCompactAccessory';
-import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, happierHoverPaintTransitionStyle, happierPageTextMetrics, resolveHappierFocusRingVisible, resolveHappierRowEndFadeStyle, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_FOCUS_RING_V1, happierHoverPaintTransitionStyle, happierPageTextMetrics, resolveHappierFocusRingVisible, resolveHappierRowEndFadeStyle, resolveHappierTreeConnector, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import {
@@ -61,6 +61,8 @@ import { buildActionRowAccessibilityLabel } from './actionRowAccessibility';
 import { Icon } from '@/components/ui/icons/Icon';
 import { DisclosureCaret } from './DisclosureCaret';
 import { ICON_LABEL_OPTICAL_NUDGE_STYLE } from '@/components/ui/icons/iconOpticalAlignment';
+import { IconLabelScaleProvider } from '@/components/ui/icons/iconLabelScale';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { SectionRowBleedContext, useSectionRowBleedStyle } from './bareRowBleed';
 import { BareSectionRowsContext, FieldCardRowsContext, MenuSectionRowsContext, PageDirectoryRowsContext, PageFrameWidthsContext, SIDE_PANE_ROW_GLYPH_BOX_PX, SIDE_PANE_ROW_GLYPH_GAP_PX, useContainedPageGutterPx, useFloatingListSurface, useListPresentation, usePageListInsets, useSidePaneTextEdge, useWidgetBodyRowEdge } from './listPresentation';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
@@ -187,6 +189,14 @@ export interface ItemProps {
      */
     treeIndentPx?: number;
     /**
+     * A row of a drawn tree (lab crewPage, startAs:ext, agentsPanel): one level per entry in `continues`, plus its own.
+     * Its level indents by the row's whole leading column, so a child's mark stands under its parent's title and the
+     * elbow has room. `continues[i]` keeps ancestor level i's line running past this row; `last` ends this row's own.
+     */
+    treeGuide?: Readonly<{ continues: readonly boolean[]; last: boolean }>;
+    /** Rows of the drawn tree hang from this one: its line starts under its own mark. */
+    treeHasChildren?: boolean;
+    /**
      * Render `bottomElement` below the row's Pressable instead of inside it. Use this when the bottom
      * content holds its own controls (a repair button, a link): each keeps its own activation and the
      * row never nests one button inside another on React Native Web.
@@ -199,6 +209,8 @@ export interface ItemProps {
      * same-named machines apart). It stays whole while the title shortens.
      */
     titleQualifier?: string | null;
+    /** Keep a short distinguishing identifier whole while the title gives up space. */
+    titleQualifierWhole?: boolean;
     /**
      * The title line's end-aligned meta (a where-summary, a count): tabular, never truncated. The title gives way
      * first; when the two cannot share the line (`resolveHappierRowTitleMetaPlacement`) the meta wraps under the
@@ -420,6 +432,8 @@ export interface ItemProps {
 const MENU_ROW_HEIGHT_STYLE = { minHeight: MENU_ROW_METRICS.minHeightPx } as const;
 /** A page directory row's edges (`PageDirectoryRowsContext`): its section title stands the heading's optical inset in from the rows' box. */
 const DIRECTORY_ROW_EDGES = resolveHappierCatalogDirectoryRowEdges(PAGE_LIST_METRICS.headingOpticalInsetPx);
+/** Drawn from the row's own content edge, over its full height. */
+const TREE_LINES_STYLE = { position: 'absolute', top: 0, bottom: 0 } as const;
 const DIRECTORY_ROW_CONTENT_STYLE = { paddingHorizontal: DIRECTORY_ROW_EDGES.contentInsetPx } as const;
 const DIRECTORY_ROW_FILL_STYLE = { marginHorizontal: DIRECTORY_ROW_EDGES.fillInsetPx } as const;
 /** A directory row's mark leads its column, so whatever its width it starts on the section title's edge. */
@@ -442,6 +456,24 @@ const MENU_ROW_PADDING_STYLE = {
     paddingHorizontal: MENU_ROW_SHAPE.paddingHorizontal,
 } as const;
 const MENU_ROW_HIGHLIGHT_SHAPE = { marginHorizontal: MENU_ROW_SHAPE.marginHorizontal, borderRadius: MENU_ROW_SHAPE.borderRadius } as const;
+
+/** How far a ring reaches past the box that draws it: its gap and its stroke. */
+const FOCUS_RING_REACH_PX = HAPPIER_FOCUS_RING_V1.gapPx + HAPPIER_FOCUS_RING_V1.widthPx;
+
+/** Keep the outline inside the row's horizontal edges and clear of its contents. */
+const FLAT_ROW_FOCUS_RING_INLINE_INSET_PX = 4;
+
+function FlatRowFocusRing(props: Readonly<{ color: string }>) {
+    const inline = FOCUS_RING_REACH_PX + FLAT_ROW_FOCUS_RING_INLINE_INSET_PX;
+    const frame: ViewStyle = {
+        position: 'absolute',
+        top: FOCUS_RING_REACH_PX,
+        bottom: FOCUS_RING_REACH_PX,
+        left: inline,
+        right: inline,
+    };
+    return <View pointerEvents="none" style={[frame, focusRingStyle({ focused: true, color: props.color, shapeless: true })]} />;
+}
 
 const WRAPPED_DETAIL_TEXT_STYLE: TextStyle & { overflowWrap?: 'anywhere' } =
     Platform.OS === 'web' ? { overflowWrap: 'anywhere' } : {};
@@ -767,13 +799,12 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
     },
-    // Measured whole: the out-of-flow measure has no line to take half of.
-    titleQualifierMeasure: {
-        maxWidth: undefined,
-    },
     titleQualifier: {
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
+        flexShrink: 0,
+    },
+    titleQualifierTruncated: {
         // The title keeps its whole name up to the title floor first (`ITEM_TITLE_META_TITLE_MIN_PX`, owner choice
         // "floor" 2026-11-18); the qualifier then shows what fits, never more than half the line.
         flexShrink: 1,
@@ -973,9 +1004,12 @@ function ItemRow(props: ItemProps & Readonly<{
         bottomElement,
         bottomElementInset,
         treeIndentPx,
+        treeGuide,
+        treeHasChildren,
         bottomElementOutsidePressable = false,
         titleAccessory,
         titleQualifier,
+        titleQualifierWhole = false,
         titleMeta,
         contentAlign,
         subtitleLeading,
@@ -1421,20 +1455,26 @@ function ItemRow(props: ItemProps & Readonly<{
     // A title holds min(its natural width, the title floor) before its qualifier or a quiet end fact ellipsizes
     // (owner choice "floor", UI refinements 2026-11-18 14:58Z); layout reports whole pixels, so the name needs one pixel
     // more than its measured width not to clip.
-    const [titleFloorPx, setTitleFloorPx] = React.useState<number | null>(null);
-    // A repeated layout of the same name (a recycled row, a resize) publishes nothing: an unchanged floor never sets state.
-    const titleFloorRef = React.useRef<number | null>(null);
+    const hasTitleQualifier = Boolean(titleQualifier);
+    const preservesTitleQualifier = hasTitleQualifier && titleQualifierWhole;
+    const [titleLayoutWidthPx, setTitleLayoutWidthPx] = React.useState<number | null>(null);
+    const titleLayoutWidthRef = React.useRef<number | null>(null);
     const handleTitleFloorMeasureLayout = React.useCallback((event: LayoutChangeEvent) => {
         const widthPx = event.nativeEvent.layout.width;
         if (!Number.isFinite(widthPx) || widthPx <= 0) return;
-        const floorPx = Math.min(Math.ceil(widthPx) + 1, ITEM_TITLE_META_TITLE_MIN_PX);
-        if (titleFloorRef.current === floorPx) return;
-        titleFloorRef.current = floorPx;
-        setTitleFloorPx(floorPx);
-    }, []);
-    const titleFloorStyle = React.useMemo(
-        () => (titleFloorPx === null ? null : { minWidth: titleFloorPx }),
-        [titleFloorPx],
+        const naturalWidthPx = Math.ceil(widthPx) + 1;
+        const layoutWidthPx = hasTitleQualifier ? naturalWidthPx : Math.min(naturalWidthPx, ITEM_TITLE_META_TITLE_MIN_PX);
+        if (titleLayoutWidthRef.current === layoutWidthPx) return;
+        titleLayoutWidthRef.current = layoutWidthPx;
+        setTitleLayoutWidthPx(layoutWidthPx);
+    }, [hasTitleQualifier]);
+    const titleFloorPx = titleLayoutWidthPx === null ? null : Math.min(titleLayoutWidthPx, ITEM_TITLE_META_TITLE_MIN_PX);
+    const titleFloorStyle = React.useMemo(() => titleFloorPx === null ? null : { minWidth: titleFloorPx }, [titleFloorPx]);
+    // Reserve the floor and the inline qualifier, then let the name take the rest up to its measured width.
+    const qualifiedTitleStyle = React.useMemo(
+        () => titleLayoutWidthPx === null || preservesTitleQualifier
+            ? null : { ...titleFloorStyle, flexBasis: 0, flexGrow: 1, maxWidth: titleLayoutWidthPx },
+        [preservesTitleQualifier, titleFloorStyle, titleLayoutWidthPx],
     );
     // A passive end (facts that only draw: a folded Project's "2 environments", a state word) gives way to the name:
     // the content column holds the title floor, so the end facts ellipsize first. Controls never yield this way.
@@ -1728,9 +1768,14 @@ function ItemRow(props: ItemProps & Readonly<{
             : isCozy
                 ? [styles.iconContainer, styles.iconContainerCozy, menuIconBoxStyle, pageLeadingColumnStyle, catalogLeadingColumnStyle, leadingMarkFitStyle, iconBoxSizeOverride, firstLineLeadingStyle, directoryEdges ? DIRECTORY_ROW_LEADING_STYLE : null]
             : [styles.iconContainer, menuIconBoxStyle, pageLeadingColumnStyle, catalogLeadingColumnStyle, leadingMarkFitStyle, iconBoxSizeOverride, firstLineLeadingStyle, directoryEdges ? DIRECTORY_ROW_LEADING_STYLE : null];
+    const iconLabelScale = useResolvedUiTextScale();
+    const labelScaledIconBoxStyle = iconLabelScale > 1 && icon != null && leftElement == null
+        ? { minWidth: resolveHappierIconBesideLabelPx(resolvedIconBoxSize, iconLabelScale) }
+        : null;
     // Tight title-only rows align the mark and label on the same centre line.
     const iconContainerStyle = [
         iconContainerBaseStyle,
+        labelScaledIconBoxStyle,
         isTight && !hasSubtitleContent ? null : ICON_LABEL_OPTICAL_NUDGE_STYLE,
         disabledPartFade,
     ];
@@ -1738,14 +1783,19 @@ function ItemRow(props: ItemProps & Readonly<{
         ? MENU_ROW_METRICS.iconMarginRightPx
         : catalogGeometry ? HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markGap
         : ITEM_ICON_MARGIN_RIGHT[resolvedIconDensity];
+    const treeStep = resolvedIconBoxSize + resolvedIconMarginRight;
+    const treeConnector = resolveHappierTreeConnector(theme.colors.border.default);
+    const treeStartPx = treeGuide ? (treeGuide.continues.length + 1) * treeStep : treeIndentPx ?? 0;
     // A page navigation row's glyph is a landmark, not a status: one family, one size and the
     // secondary text colour, whatever tint the call site passed. Identity marks (`leftElement`) and
     // status glyphs on non-navigation rows keep their own colour.
     const pageNavigationIconColor = isPageRow && showAccessory ? theme.colors.text.secondary : undefined;
-    const sizedIcon = React.useMemo(
-        () => resizeItemIconForDensity(icon, resolvedIconGlyphSize, pageNavigationIconColor),
-        [icon, pageNavigationIconColor, resolvedIconGlyphSize],
-    );
+    // The row's glyph stands beside its title, so it grows with the text scale and its box grows with it; an
+    // identity mark (`leftElement`) and the trailing controls keep their size (UI SYSTEM ORCH 2026-12-22 14:04).
+    const sizedIcon = React.useMemo(() => {
+        const resized = resizeItemIconForDensity(icon, resolvedIconGlyphSize, pageNavigationIconColor);
+        return resized == null ? resized : <IconLabelScaleProvider value={iconLabelScale}>{resized}</IconLabelScaleProvider>;
+    }, [icon, iconLabelScale, pageNavigationIconColor, resolvedIconGlyphSize]);
     const subtitleSizeStyle = pageRowStyles
         ? pageRowStyles.subtitle
         : catalogGeometry ? styles.subtitleCatalog
@@ -1868,7 +1918,7 @@ function ItemRow(props: ItemProps & Readonly<{
     const qualifiedTitleLines = titleLines ?? (titleQualifier ? 1 : catalogGeometry ? undefined : columnDescribedRow ? 1 : titleHighlightQuery ? HIGHLIGHTED_TITLE_MAX_LINES : resolveItemTitleMaxLines(Boolean(subtitle), { page: isPageRow, hasAccessory: true })) ?? undefined;
     const titleTrailing = titleQualifier ? (
         <>
-            <Text numberOfLines={1} style={styles.titleQualifier}>{titleQualifier}</Text>
+            <ItemTitleQualifier whole={preservesTitleQualifier}>{titleQualifier}</ItemTitleQualifier>
             {titleAccessory}
         </>
     ) : measuresFieldLabel && titleAccessory != null ? (
@@ -1930,7 +1980,7 @@ function ItemRow(props: ItemProps & Readonly<{
         hovered: isHovered,
     });
     // Where the row's text starts: its own leading padding, then its glyph column.
-    const rowTextStartPx = (readLeadingPadding(style) ?? ITEM_ROW_PADDING_HORIZONTAL[resolvedIconDensity]) + (treeIndentPx ?? 0)
+    const rowTextStartPx = (readLeadingPadding(style) ?? ITEM_ROW_PADDING_HORIZONTAL[resolvedIconDensity]) + treeStartPx
         + (hasLeading ? (iconBoxSize ?? resolvedIconBoxSize) + resolvedIconMarginRight : 0);
     const listRuleStartPx = !listRuleShown ? 0
         : isPageRow && flatDividerInset !== null ? flatDividerInset.marginStart
@@ -1981,6 +2031,8 @@ function ItemRow(props: ItemProps & Readonly<{
         testID?: string;
         highlightQuery?: string;
         dataSet?: ItemProps['titleDataSet'];
+        /** The row's name: a copy's closing bracket ("… (fork 1)") stays when the line is too short for it. */
+        title?: boolean;
         ref?: React.Ref<React.ComponentRef<typeof Text>>;
         /** Inline text that flows after the value's last word (a wrapping title's qualifier). */
         trailing?: React.ReactNode;
@@ -1990,10 +2042,11 @@ function ItemRow(props: ItemProps & Readonly<{
         const useWebStartEllipsis = isWeb && params.ellipsizeMode === 'head';
         // The web draws only a tail ellipsis, so a one-line middle ellipsis is two runs: the head
         // shrinks with its own ellipsis and the end (a path's last segment) stays whole.
-        const webMiddle = isWeb && params.ellipsizeMode === 'middle' && params.numberOfLines === 1
-            ? splitForWebMiddleEllipsis(value)
-            : null;
-        if (webMiddle) return <MiddleEllipsisText testID={params.testID} dataSet={params.dataSet} style={params.style} value={value} />;
+        if (isWeb && params.ellipsizeMode === 'middle' && params.numberOfLines === 1 && splitForWebMiddleEllipsis(value))
+            return <MiddleEllipsisText testID={params.testID} dataSet={params.dataSet} style={params.style} value={value} />;
+        if (params.title && params.ellipsizeMode !== 'head' && params.trailing == null)
+            return <TitleText ref={params.ref} testID={params.testID} dataSet={params.dataSet} style={params.style}
+                numberOfLines={params.numberOfLines} ellipsizeMode={params.ellipsizeMode} highlightRanges={highlightRanges}>{value}</TitleText>;
         const content = highlightRanges?.length ? <FindHighlightedText text={value} ranges={highlightRanges} /> : useWebStartEllipsis ? (
             <Text style={WEB_START_ELLIPSIS_CONTENT_TEXT_STYLE}>{value}</Text>
         ) : value;
@@ -2092,6 +2145,7 @@ function ItemRow(props: ItemProps & Readonly<{
                             <View style={styles.inlineMarkText}>
                                 {renderPrimitiveText({
                                     value: title,
+                                    title: true,
                                     ref: titleRef,
                                     dataSet: titleDataSet,
                                     style: [styles.title, titleSizeStyle, titleColor, titleStyle],
@@ -2116,14 +2170,15 @@ function ItemRow(props: ItemProps & Readonly<{
                             }}
                             aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                             <Text style={[styles.title, titleSizeStyle, titleStyle]} numberOfLines={1}>{title}</Text>
-                            {titleQualifier ? <Text numberOfLines={1} style={[styles.titleQualifier, styles.titleQualifierMeasure]}>{titleQualifier}</Text> : null}
+                            {titleQualifier ? <ItemTitleQualifier whole>{titleQualifier}</ItemTitleQualifier> : null}
                         </View>
                     </>
                 ) : (typeof title === 'string' || typeof title === 'number') && titleTrailing ? (
                     <View style={styles.inlineMarkRow}>
-                        <View style={[styles.inlineMarkText, titleQualifier && qualifiedTitleLines === 1 ? titleFloorStyle : null]}>
+                        <View style={[styles.inlineMarkText, titleQualifier && qualifiedTitleLines === 1 ? qualifiedTitleStyle : null]}>
                             {renderPrimitiveText({
                                 value: title,
+                                title: true,
                                 ref: titleRef,
                                 dataSet: titleDataSet,
                                 style: [styles.title, titleSizeStyle, titleColor, titleStyle],
@@ -2140,6 +2195,7 @@ function ItemRow(props: ItemProps & Readonly<{
                 ) : typeof title === 'string' || typeof title === 'number' ? (
                     renderPrimitiveText({
                         value: title,
+                        title: true,
                         ref: titleRef,
                         dataSet: titleDataSet,
                         style: [styles.title, titleSizeStyle, titleColor, titleStyle],
@@ -2265,8 +2321,9 @@ function ItemRow(props: ItemProps & Readonly<{
                     || (middleDetail && !detailBeneath)) ? styles.rightSectionField : null,
                 detailInlineMaxWidthPx !== null ? { maxWidth: detailInlineMaxWidthPx } : null,
                 isMenuRow && !stackContentAccessory ? MENU_ROW_TRAILING : null,
-                // An empty trailing cell takes no gap, so a directory row's own end stands on its section's edge.
-                directoryEdges && !(detail && !detailBeneath) && !loading && !(includeRightAccessory && rightAccessory != null)
+                // An empty trailing cell takes no gap, so a directory row's own end stands on its section's edge and a
+                // title line's meta (a Machine's readings) ends where a trailing control would.
+                (directoryEdges || titleMetaCell !== null) && !(detail && !detailBeneath) && !loading && !(includeRightAccessory && rightAccessory != null)
                     && chevronAccessory == null ? EMPTY_TRAILING_CELL_STYLE : null,
                 stackContentAccessory || !pageRowStyles ? firstLineTrailingStyle : firstLineBleedTrailingStyle ?? firstLineTrailingStyle]}>
                 {copyFeedback.isCopied() ? (
@@ -2321,13 +2378,19 @@ function ItemRow(props: ItemProps & Readonly<{
                 <View style={[styles.inlineMarkRow, styles.detailMeasure]} onLayout={handleTitleMeasureLayout}
                     aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                     <Text style={[styles.title, titleSizeStyle, titleStyle]} numberOfLines={1}>{title as string | number}</Text>
-                    <Text numberOfLines={1} style={[styles.titleQualifier, styles.titleQualifierMeasure]}>{titleQualifier}</Text>
+                    <ItemTitleQualifier whole>{titleQualifier}</ItemTitleQualifier>
                 </View>
             ) : measuresTitle ? (
                 <Text style={[styles.title, titleSizeStyle, titleStyle, styles.detailMeasure]} numberOfLines={1} onLayout={handleTitleMeasureLayout}
                     aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{title as string | number}</Text>
             ) : null}
-            {(titleQualifier || passiveFactsFloor) && (typeof title === 'string' || typeof title === 'number') ? (
+            {preservesTitleQualifier && passiveFactsFloor ? (
+                <View style={[styles.inlineMarkRow, styles.detailMeasure]} onLayout={handleTitleFloorMeasureLayout}
+                    aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                    <Text style={[styles.title, titleSizeStyle, titleStyle]} numberOfLines={1}>{title}</Text>
+                    <ItemTitleQualifier whole>{titleQualifier}</ItemTitleQualifier>
+                </View>
+            ) : ((titleQualifier && !preservesTitleQualifier) || passiveFactsFloor) && (typeof title === 'string' || typeof title === 'number') ? (
                 <Text style={[styles.title, titleSizeStyle, titleStyle, styles.detailMeasure]} numberOfLines={1}
                     onLayout={handleTitleFloorMeasureLayout}
                     aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{title}</Text>
@@ -2401,7 +2464,8 @@ function ItemRow(props: ItemProps & Readonly<{
         titleAccessory,
         inlineQualifier,
         qualifiedTitleLines,
-        titleFloorStyle,
+        qualifiedTitleStyle,
+        preservesTitleQualifier,
         handleTitleFloorMeasureLayout,
         passiveFactsFloor,
         centerContentStyle,
@@ -2450,10 +2514,39 @@ function ItemRow(props: ItemProps & Readonly<{
     const bottomPaddingLeft = menuBottomText
         ? MENU_ROW_SHAPE.paddingHorizontal + MENU_ROW_METRICS.iconBoxSizePx + MENU_ROW_METRICS.iconMarginRightPx
         : listBottomTextStart ?? PAGE_LIST_METRICS.rowPaddingHorizontalPx + bottomTextInset;
-    const bottom = bottomElement ? <View style={[{ paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx, paddingLeft: bottomPaddingLeft, paddingBottom: PAGE_LIST_METRICS.rowPaddingVerticalPx }, disabledPartFade]}>{bottomElement}</View> : null;
+    const treeBelow = !bottomElement || (!treeGuide && !treeHasChildren) ? null : <View style={[TREE_LINES_STYLE, { left: PAGE_LIST_METRICS.rowPaddingHorizontalPx }]} pointerEvents="none">
+        {[...(treeGuide ? [...treeGuide.continues, !treeGuide.last] : []), treeHasChildren === true].map((runs, index) => runs
+            ? <View key={index} style={[treeConnector.line, { top: 0, bottom: 0, width: treeConnector.stroke, left: index * treeStep + resolvedIconBoxSize / 2 }]} /> : null)}
+    </View>;
+    const bottom = bottomElement ? <View style={[{ paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx, paddingLeft: bottomPaddingLeft, paddingBottom: PAGE_LIST_METRICS.rowPaddingVerticalPx }, disabledPartFade]}>{treeBelow}{bottomElement}</View> : null;
     // The row's own activation covers the row alone; its bottom content and divider follow it as siblings.
     const bottomBelowPressable = Boolean(bottom && bottomElementOutsidePressable && isInteractive);
-    const treeIndentNode = React.useMemo(() => (treeIndentPx ? <View style={{ width: treeIndentPx }} /> : null), [treeIndentPx]);
+    const treeIndentNode = React.useMemo(() => {
+        if (!treeGuide && !treeHasChildren) return treeStartPx ? <View style={{ width: treeStartPx }} /> : null;
+        // Each level is one tree step; a line runs under its parent's glyph centre and turns into this row's glyph.
+        const step = resolvedIconBoxSize + resolvedIconMarginRight;
+        const centre = resolvedIconBoxSize / 2;
+        const level = treeGuide ? treeGuide.continues.length : -1;
+        const left = level * step + centre;
+        const reach = Math.max(0, step - centre - theme.space.s4);
+        const { stroke, line, elbow, elbowRadius } = resolveHappierTreeConnector(theme.colors.border.default, reach);
+        return <>
+            {/* The lines span the whole row, its padding included, so they meet the rows above and below. */}
+            <View style={TREE_LINES_STYLE} pointerEvents="none">
+                {treeGuide?.continues.map((runs, index) => runs
+                    ? <View key={index} style={[line, { top: 0, bottom: 0, width: stroke, left: index * step + centre }]} />
+                    : null)}
+                {!treeGuide ? null : treeGuide.last ? <View style={[elbow, { top: 0, height: '50%', left, width: reach,
+                    borderLeftWidth: stroke, borderBottomWidth: stroke, borderBottomLeftRadius: elbowRadius }]} /> : <>
+                    <View style={[line, { top: 0, bottom: 0, width: stroke, left }]} />
+                    <View style={[line, { top: '50%', height: stroke, left, width: reach }]} />
+                </>}
+                {/* A parent's own line leaves from under its mark. */}
+                {treeHasChildren ? <View style={[line, { top: '50%', marginTop: centre + theme.space.s2, bottom: 0, width: stroke, left: left + step }]} /> : null}
+            </View>
+            {treeStartPx ? <View style={{ width: treeStartPx }} /> : null}
+        </>;
+    }, [resolvedIconBoxSize, resolvedIconMarginRight, theme.colors.border.default, theme.space.s2, theme.space.s4, treeGuide, treeHasChildren, treeStartPx]);
     const content = React.useMemo(() => (
         <>
             <View style={[containerCore, containerPadding, style]} onLayout={measuresRowWidth ? handleRowLayout : undefined}>
@@ -2490,10 +2583,10 @@ function ItemRow(props: ItemProps & Readonly<{
     const pressableBackground = RNStyleSheet.flatten(pressableStyle)?.backgroundColor;
     const resolveInteractiveRowStyle = React.useCallback((pressed: boolean, focused?: boolean) => {
         // A row on a drawn sheet draws its keyboard ring inside its own box, on the sheet's corners: an outset
-        // ring would overhang the rounded sheet and its neighbours. A row of a sheetless section has nothing to
-        // clip it, so it takes the one ring everywhere: outset, with a gap in the page colour.
-        const focusRing = isWeb ? focusRingStyle({ focused: resolveHappierFocusRingVisible(focused), color: theme.colors.border.focus,
-            placement: bareSectionRow ? 'outset' : 'inset' }) : null;
+        // ring would overhang the rounded sheet and its neighbours. A flat row draws it inside its edges
+        // (`FlatRowFocusRing`), never on its full-bleed box, so the browser's own ring stays off that box too.
+        const focusRing = isWeb && !flatRow ? focusRingStyle({ focused: resolveHappierFocusRingVisible(focused), color: theme.colors.border.focus,
+            placement: 'inset' }) : null;
         const backgroundColor = (() => {
             if (pressed && isIOS && !isWeb) return theme.colors.surface.pressedOverlay;
             if (pressed && splitRow) return theme.colors.surface.pressed;
@@ -2522,7 +2615,7 @@ function ItemRow(props: ItemProps & Readonly<{
             typeof pressableBackground === 'string' ? { backgroundColor: paintColor(pressableBackground) } : null,
             // The selected fill's top light on dark (owner 2026-12-11); the keyboard ring, when shown, draws over it.
             backgroundColor === theme.colors.surface.selected && typeof pressableBackground !== 'string' ? resolveThemeSelectedRowRimStyle(theme) : null,
-            focusRing,
+            isWeb && flatRow ? HAPPIER_FOCUS_RING_DELEGATED_STYLE : focusRing,
         ];
     }, [
         theme,
@@ -2534,7 +2627,7 @@ function ItemRow(props: ItemProps & Readonly<{
         directoryEdges,
         paintColor,
         groupCornerRadius,
-        bareSectionRow,
+        flatRow,
         hoverBackgroundColor,
         hoverFill,
         fieldCardField,
@@ -2694,6 +2787,8 @@ function ItemRow(props: ItemProps & Readonly<{
                     >
                         {rightAccessory}
                     </View> : null}
+                    {isWeb && flatRow && resolveHappierFocusRingVisible(isSplitPrimaryFocused)
+                        ? <FlatRowFocusRing color={theme.colors.border.focus} /> : null}
                 </View>
                 {bottom}
                 {dividerNode}
@@ -2767,7 +2862,13 @@ function ItemRow(props: ItemProps & Readonly<{
                     foreground: true
                 } : undefined}
             >
-                {content}
+                {isWeb && flatRow ? (state) => (
+                    <>
+                        {content}
+                        {resolveHappierFocusRingVisible((state as typeof state & { focused?: boolean }).focused)
+                            ? <FlatRowFocusRing color={theme.colors.border.focus} /> : null}
+                    </>
+                ) : content}
             </ListOptionPressable>
         );
         return bottomBelowPressable ? <>{pressable}{bottom}{dividerNode}</> : pressable;
@@ -2799,7 +2900,10 @@ function ItemRow(props: ItemProps & Readonly<{
             aria-selected={interactiveWebRole === 'option' && selected !== undefined ? selected : undefined}
             aria-checked={isRadioRole || isCheckboxRole ? accessibilityChecked ?? selected === true : undefined}
             aria-expanded={accessibilityExpanded}
-            aria-disabled={disabled || loading ? true : undefined}
+            // Busy is not disabled: a row with no press of its own keeps its outside controls (a Cancel) live and
+            // says it is working.
+            aria-disabled={disabled ? true : undefined}
+            aria-busy={loading ? true : undefined}
             tabIndex={isWeb && (webRole || onKeyDown || onContextMenu || webTabIndex !== undefined)
                 ? disabled || loading ? -1 : webTabIndex ?? (onKeyDown || onContextMenu ? 0 : undefined)
                 : undefined}
@@ -2823,6 +2927,17 @@ function ItemRow(props: ItemProps & Readonly<{
  * A list row. In a bare section (`SectionRowBleedContext`) it reaches past the section's content by its bleed, so its
  * mark and text keep the section's edge while its fills and dividers reach into the margin.
  */
+export function ItemTitleQualifier({ children, whole = false }: Readonly<{
+    children: string | null | undefined;
+    whole?: boolean;
+}>) {
+    return (
+        <Text numberOfLines={1} style={[stylesheet.titleQualifier, whole ? null : stylesheet.titleQualifierTruncated]}>
+            {children}
+        </Text>
+    );
+}
+
 export const Item = React.memo<ItemProps>((props) => {
     const sectionBleed = useSectionRowBleedStyle();
     // A page directory row draws the same edges on its own fill (`DIRECTORY_ROW_EDGES`): its cells may stand in

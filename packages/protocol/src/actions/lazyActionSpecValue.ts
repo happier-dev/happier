@@ -17,9 +17,16 @@ export function lazyActionSpecArray<const T extends readonly unknown[]>(create: 
   return lazyActionSpecValue([] as unknown as T, create);
 }
 
+export type LazyActionSpecRecordKeyLookup = (
+  key: string,
+) => Readonly<{ found: true; value: unknown } | { found: false }>;
+
 /** Schema projections share the same first-consumer lifetime as their rows. */
-export function lazyActionSpecRecord<T extends object>(create: () => T): T {
-  return lazyActionSpecValue({} as T, create);
+export function lazyActionSpecRecord<T extends object>(
+  create: () => T,
+  resolveKey?: LazyActionSpecRecordKeyLookup,
+): T {
+  return lazyActionSpecValue({} as T, create, resolveKey);
 }
 
 /** Private native Map/Set indexes retain their own method receivers. */
@@ -37,7 +44,11 @@ function isPlainDenseArray(value: readonly unknown[]): boolean {
   return true;
 }
 
-function lazyActionSpecValue<T extends object>(target: T, create: () => T): T {
+function lazyActionSpecValue<T extends object>(
+  target: T,
+  create: () => T,
+  resolveKey?: LazyActionSpecRecordKeyLookup,
+): T {
   let initialize: (() => T) | undefined = create;
   let hasAccessors = false;
   const resolve = () => {
@@ -79,11 +90,21 @@ function lazyActionSpecValue<T extends object>(target: T, create: () => T): T {
       }
       // Fast Refresh inspects exported values before cyclic modules finish.
       if (key === "$$typeof") return undefined;
+      if (resolveKey !== undefined && typeof key === "string") {
+        const entry = resolveKey(key);
+        if (entry.found) return entry.value;
+        return Reflect.get(t, key, receiver);
+      }
       resolve();
       return hasAccessors ? Reflect.get(t, key, receiver) : (t as Record<PropertyKey, unknown>)[key];
     },
     has(t, key): boolean {
-      if (initialize !== undefined) resolve();
+      if (initialize !== undefined) {
+        if (resolveKey !== undefined && typeof key === "string") {
+          return resolveKey(key).found || key in t;
+        }
+        resolve();
+      }
       return key in t;
     },
     ownKeys(t) {

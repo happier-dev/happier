@@ -33,6 +33,42 @@ export const SupporterAskDueV1Schema = lazyZodSchema(() => z.object({ due: z.nul
 export const SupporterAskCloseInputV1Schema = lazyZodSchema(() => z.strictObject({ ask: SupporterAskKindV1Schema }));
 export const SupporterAskCloseResultV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true) }));
 
+/** The anonymous supporters.json wall. Only numbers, opted-in names and tenure are public. */
+export const SupportersWallV1Schema = lazyZodSchema(() => z.object({
+  schemaVersion: z.int(),
+  generatedAt: z.union([z.string(), z.number()]),
+  total: z.int().check(z.nonnegative()),
+  entries: z.array(z.object({
+    number: z.int(),
+    name: z.optional(z.nullable(z.string())),
+    since: z.optional(z.union([z.string(), z.number()])),
+  })),
+}));
+export type SupportersWallV1 = z.infer<typeof SupportersWallV1Schema>;
+
+export function projectSupporterCreditsResult(wall: SupportersWallV1) {
+  return {
+    ...wall,
+    supporters: wall.entries.flatMap(({ number, name }) => (name ? [{ name, number }] : [])),
+  };
+}
+
+export const SupporterCreditsResultV1Schema = lazyZodSchema(() => z.pipe(
+  z.transform((value: unknown) => {
+    // Released 0.2 App peers returned the wall directly. Earlier 0.3 peers only returned supporters.
+    if (typeof value !== 'object' || value === null || 'supporters' in value) return value;
+    const wall = SupportersWallV1Schema.safeParse(value);
+    return wall.success ? projectSupporterCreditsResult(wall.data) : value;
+  }),
+  z.extend(z.partial(SupportersWallV1Schema), {
+    supporters: z.array(z.object({
+      name: z.string().check(z.minLength(1)),
+      link: z.optional(z.url()),
+      number: z.optional(z.int()),
+    })),
+  }),
+));
+
 export const SUPPORTER_RING_PATH_V1 = '/v1/account/supporter/ring';
 export const SupporterRingSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   visible: z.boolean(),

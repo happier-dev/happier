@@ -257,6 +257,35 @@ describe('useExternalSessionTakeover', () => {
     await harness.unmount();
   });
 
+  it('keeps importing available with a reason when the latest Machine status cannot continue linked', async () => {
+    const unavailable = { ...status, canTakeOverDirect: false, canTakeOverPersist: false };
+    const harness = await renderHarness({
+      externalSessionLink, status, refreshNow: async () => unavailable, sessionServerId: 'server-owned',
+    });
+    const targetAgent = { pluginId: 'happier.agent.codex', localId: 'codex' };
+    const importOnly = vi.fn();
+    const nativeImport = { targets: [{ agent: targetAgent, title: 'Codex' }], execute: vi.fn(async () => null) };
+    chooseTakeoverOnce({ action: 'import' });
+
+    await act(async () => {
+      await harness.getCurrent().requestTakeoverPreflight({
+        importOnly, nativeImport,
+      });
+    });
+
+    expect(takeoverDialog).toHaveBeenCalledWith(expect.objectContaining({
+      props: expect.objectContaining({
+        canTakeOverDirect: false,
+        directUnavailableReason: expect.any(String),
+      }),
+    }));
+    expect(importOnly).toHaveBeenCalledWith();
+    expect(nativeImport.execute).not.toHaveBeenCalled();
+    expect(modalAlertSpy).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
+    await harness.unmount();
+  });
+
   it('shows verified-running process guidance and re-checks through the existing explicit refresh path', async () => {
     const refreshNow = vi.fn()
       .mockResolvedValueOnce({

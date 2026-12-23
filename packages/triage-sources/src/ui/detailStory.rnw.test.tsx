@@ -93,9 +93,9 @@ describe('the shared detail story for an error group', () => {
             locale="en"
             nowMs={NOW_MS}
             tiles={[
-              { id: 'events', label: 'Events', value: '1.2K' },
-              { id: 'users', label: 'Users affected', value: '318' },
-              { id: 'release', label: 'First seen in', value: '4.12.0' },
+              { kind: 'count', id: 'events', label: 'Events', value: '1.2K', windowLabel: 'Retained history' },
+              { kind: 'count', id: 'users', label: 'Users affected', value: '318', windowLabel: 'Since first seen' },
+              { kind: 'text', id: 'release', label: 'First seen in', value: '4.12.0' },
             ]}
             trend={{
               label: 'Events per hour',
@@ -123,8 +123,8 @@ describe('the shared detail story for an error group', () => {
     ).resolves.toBeDefined();
     // The shared Metric exposes the label and its value as one accessible group.
     for (const name of [
-      'Events: 1.2K, Events',
-      'Users affected: 318, Users affected',
+      'Events: 1.2K, Events · Retained history',
+      'Users affected: 318, Users affected · Since first seen',
       'First seen in: 4.12.0, First seen in',
     ]) {
       await expect(page.getByRole('group', { name })).resolves.toBeDefined();

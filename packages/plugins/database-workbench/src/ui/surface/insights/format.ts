@@ -9,9 +9,12 @@ const percent = new Intl.NumberFormat(undefined, {
 
 export { formatCount } from '../counts.js';
 
-/** Milliseconds as the shortest honest unit: 0.21 ms, 41.2 ms, 1.2 s, 12 min 39 s. */
+/** Milliseconds as the shortest honest unit: <0.01 ms, 0.21 ms, 41.2 ms, 1.2 s, 12 min 39 s. */
 export function formatDuration(ms: number | null | undefined): string | null {
   if (ms === null || ms === undefined || !Number.isFinite(ms)) return null;
+  if (ms === 0) return '0 ms';
+  // A mean this small still separates two fast statements, so it keeps its digits until they would read as zero.
+  if (ms > 0 && ms < 0.01) return '<0.01 ms';
   if (ms < 1) return `${ms.toFixed(2)} ms`;
   if (ms < 100) return `${ms.toFixed(1)} ms`;
   if (ms < 1000) return `${Math.round(ms)} ms`;

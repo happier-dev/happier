@@ -19,7 +19,7 @@ type LazyExecutableInput = Readonly<{
 
 /** Families whose consumers prepare the registration before reading its runtime value. */
 const DEFERRED_FAMILIES_BY_REALM = Object.freeze({
-    account: new Set<string>(['actions', 'resources', 'connectedAccountDescriptors']),
+    account: new Set<string>(['actions', 'resources', 'connectedAccountDescriptors', 'providers']),
     client: new Set<string>(['actions']),
 });
 
@@ -101,7 +101,7 @@ export function createLazyPluginUiExecutable(input: Readonly<{
         });
         return pending;
     };
-    const registration = async (family: 'actions' | 'resources' | 'connectedAccountDescriptors', localId: string) => {
+    const registration = async (family: 'actions' | 'resources' | 'connectedAccountDescriptors' | 'providers', localId: string) => {
         const registrations = await prepare();
         assertCurrent();
         const selected = registrations.find(value => value.family === family && value.localId === localId);
@@ -118,7 +118,8 @@ export function createLazyPluginUiExecutable(input: Readonly<{
     };
     return {
         prepareRegistration: async (selected: PluginRuntimeRegistration): Promise<PluginRuntimeRegistration> => {
-            if (selected.family !== 'actions' && selected.family !== 'resources' && selected.family !== 'connectedAccountDescriptors') return selected;
+            if (selected.family !== 'actions' && selected.family !== 'resources'
+                && selected.family !== 'connectedAccountDescriptors' && selected.family !== 'providers') return selected;
             return registration(selected.family, selected.localId);
         },
         activate(api: PluginAccountApi | PluginClientApi) {
@@ -142,6 +143,10 @@ export function createLazyPluginUiExecutable(input: Readonly<{
                     // Consumers prepare this existing registration before reading its
                     // actual mode set; unopened services acquire no executable bytes.
                     api.connectedAccounts.register(right.localId, { authentication: { modes: {} } });
+                } else if (right.family === 'providers' && 'providers' in api) {
+                    const parserNotPrepared = (): never => { throw new Error('plugin_provider_parser_registration_not_prepared'); };
+                    for (const id of right.providerArms?.catalogParserIds ?? []) api.providers.registerCatalogParser(right.localId, id, parserNotPrepared);
+                    for (const id of right.providerArms?.usageParserIds ?? []) api.providers.registerUsageParser(right.localId, id, parserNotPrepared);
                 }
             }
             return dispose;

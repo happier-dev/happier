@@ -49,21 +49,20 @@ export async function readIdentityProviderLoginImpactInTx(
       homeAuthenticationUnavailable: true,
     };
   }
-  const [currentFactsByAccountId, remainingFactsByAccountId] =
-    await Promise.all([
-      readAccountLoginViabilityFactsByAccountIdAfterProviderRemovalInTx(tx, {
-        accountIds,
-        env: input.env,
-        excludedProviderId: null,
-        identityEligibility: 'current',
-      }),
-      readAccountLoginViabilityFactsByAccountIdAfterProviderRemovalInTx(tx, {
-        accountIds,
-        env: input.env,
-        excludedProviderId: input.providerInstanceId,
-        identityEligibility: 'current',
-      }),
-    ]);
+  const currentFactsByAccountId =
+    await readAccountLoginViabilityFactsByAccountIdAfterProviderRemovalInTx(tx, {
+      accountIds,
+      env: input.env,
+      excludedProviderId: null,
+      identityEligibility: 'current',
+    });
+  const remainingFactsByAccountId =
+    await readAccountLoginViabilityFactsByAccountIdAfterProviderRemovalInTx(tx, {
+      accountIds,
+      env: input.env,
+      excludedProviderId: input.providerInstanceId,
+      identityEligibility: 'current',
+    });
   let accountsRequiringAlternateLogin = 0;
   for (const accountId of accountIds) {
     const currentFacts = currentFactsByAccountId.get(accountId);

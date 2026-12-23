@@ -8,6 +8,8 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
+import { StepWayWells, type StepWay } from './StepWayWells';
+
 /** The centred door column shared by welcome, notices and problem steps. */
 export const STEP_DOOR_WIDTH_PX = 380;
 
@@ -98,28 +100,25 @@ export function StepOrDivider(props: Readonly<{ label: string }>) {
 }
 
 /**
- * A step's other ways in under its actions (lab direction A Approve): the "or", then one centred row of round wells
- * (`StepRowWayButton`).
+ * A step's other ways in under its actions (lab direction A Approve): the "or", then the ways row (`StepWayWells`).
  */
-export function StepWaysRow(props: Readonly<{ children: React.ReactNode; label?: string; testID?: string }>) {
+export function StepWaysRow(props: Readonly<{ ways: readonly StepWay[]; label?: string; testID?: string }>) {
     return (
         <View testID={props.testID} style={styles.ways}>
             <StepOrDivider label={t('common.or')} />
-            <View role="group" aria-label={props.label} style={styles.waysRow}>
-                {props.children}
-            </View>
+            <StepWayWells ways={props.ways} label={props.label} />
         </View>
     );
 }
 
 /**
  * A step's quiet way on under its actions ("Lost your key?", "Back to sign in"): the shared text action, centred on
- * the column like the primary above it (lab direction A `.r3-quiet`).
+ * the column like the primary above it (lab direction A `.r3-quiet`), at the flow secondary's label size (ruling 12-19 S3).
  */
 export function StepQuietAction(props: Readonly<{ label: string; onPress: () => void; testID?: string; disabled?: boolean }>) {
     return (
         <View style={styles.quiet}>
-            <TextLinkButton testID={props.testID} label={props.label} onPress={props.onPress} disabled={props.disabled} />
+            <TextLinkButton testID={props.testID} label={props.label} size="label" onPress={props.onPress} disabled={props.disabled} />
         </View>
     );
 }
@@ -176,8 +175,10 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.variant('meta'),
         color: theme.colors.state.danger.textForeground,
     },
+    // Centred along the row: the shared text action hugs its words with its own cross-axis alignment.
     quiet: {
-        alignItems: 'center',
+        flexDirection: 'row',
+        justifyContent: 'center',
     },
     quietLine: {
         maxWidth: '100%',
@@ -219,11 +220,5 @@ const styles = StyleSheet.create((theme) => ({
     ways: {
         width: '100%',
         gap: theme.space.s16,
-    },
-    waysRow: {
-        flexDirection: 'row',
-        alignSelf: 'center',
-        justifyContent: 'center',
-        gap: theme.space.s20,
     },
 }));

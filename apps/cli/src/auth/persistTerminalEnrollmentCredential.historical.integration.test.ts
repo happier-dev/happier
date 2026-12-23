@@ -97,10 +97,10 @@ describe('managed enrollment historical custody', () => {
       await persistTerminalEnrollmentCredential({ token: token('paired'), opened, ...proofContext });
       const restored = await readStoredCredentialsForServerId(configuration.activeServerId);
       expect(restored?.encryption).toEqual({ type: 'rotatedContent', contentRoot, recoveryLocator });
-      if (!restored) throw new Error('Paired custody was not restored');
-      const { resolveMachineEncryptionContext } = await import('@/api/client/encryptionKey');
+      if (restored?.encryption?.type !== 'rotatedContent') throw new Error('Paired custody was not restored');
+      const { createMachineDataEncryptionKeyV1 } = await import('@happier-dev/protocol/machines/machineStoredContent');
       const { openResourceDataKeyEnvelope } = await import('@/api/encryption/resourceDataKey');
-      const machine = await resolveMachineEncryptionContext(restored);
+      const machine = createMachineDataEncryptionKeyV1({ contentRoot: restored.encryption.contentRoot, randomBytes: nacl.randomBytes });
       const envelope = Buffer.from(machine.dataEncryptionKey!).toString('base64');
       await expect(openResourceDataKeyEnvelope({ credentials: restored, dataEncryptionKey: envelope, purpose: 'machine' }))
         .resolves.toEqual(machine.encryptionKey);
@@ -131,7 +131,7 @@ describe('managed enrollment historical custody', () => {
       const { default: axios } = await import('axios');
       const persistence = await import('@/persistence');
       const { configuration } = await import('@/configuration');
-      const { registerAndPersistManagedTerminalEnrollmentCredential } = await import('./persistTerminalEnrollmentCredential');
+      const { registerAndPersistTerminalEnrollmentCredential } = await import('./persistTerminalEnrollmentCredential');
       const { createDaemonMachineRolesRuntime } = await import('@/daemon/roles/machineRolesRuntime');
       const { createMachineRoleActivationRuntime } = await import('@/daemon/roles/machineRoleActivation');
       const { decodePlainMachineStoredContent, encodePlainMachineStoredContent } = await import('@happier-dev/protocol/machines/machineStoredContent');
@@ -183,7 +183,7 @@ describe('managed enrollment historical custody', () => {
       const params = { token: pendingCredential, opened: { type: 'tokenOnly' as const, authenticated: true as const }, pairingMachineId,
         runtimeOrigin: 'https://managed-home.test', initialMachineMetadata: { rolesV1: initialMachineRoles }, managedEnrollment,
         homeRetry: { deadlineMs: Date.now() + 5_000, pollIntervalMs: 1 }, assertCurrent() {} };
-      const { machineId } = await registerAndPersistManagedTerminalEnrollmentCredential(params);
+      const { machineId } = await registerAndPersistTerminalEnrollmentCredential(params);
       expect(await readMachineRegistration()).toMatchObject({ machineId: pairingMachineId, confirmedByServer: true });
       expect((await persistence.readStoredCredentialsForServerId(configuration.activeServerId))?.token).toBe(params.token);
       const roles = await createDaemonMachineRolesRuntime({ serverId: configuration.activeServerId, resolveMachineId: () => machineId, port: {
@@ -268,8 +268,8 @@ describe('managed enrollment historical custody', () => {
         });
         return { status: 200, data: { machine: row } };
       });
-      const { registerAndPersistManagedTerminalEnrollmentCredential } = await import('./persistTerminalEnrollmentCredential');
-      const completion = registerAndPersistManagedTerminalEnrollmentCredential({ token: token('new'), opened: { type: 'tokenOnly', authenticated: true },
+      const { registerAndPersistTerminalEnrollmentCredential } = await import('./persistTerminalEnrollmentCredential');
+      const completion = registerAndPersistTerminalEnrollmentCredential({ token: token('new'), opened: { type: 'tokenOnly', authenticated: true },
         runtimeOrigin: 'https://managed-home.test', managedEnrollment,
         homeRetry: { deadlineMs: Date.now() + 5_000, pollIntervalMs: 1 }, assertCurrent() {} });
       if (denied) await expect(completion).rejects.toMatchObject({ isAxiosError: true, response: { status: 403, data: { error: 'managed_enrollment_not_current' } } });

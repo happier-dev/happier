@@ -51,6 +51,14 @@ export async function observePluginConfigurationActivation(params: Readonly<{
             if (target.manifest.activation?.configuration?.accountCollections?.length) collectionTargets.push(target);
             else directTargets.push(target);
         }
+        let firstEventProbe: Promise<void> | undefined;
+        const probeEventDemand = async (pluginId: string): Promise<void> => {
+            try {
+                if (await params.readAutomationEventSourceDemand(pluginId, params.signal)) demands.add(pluginId);
+            } catch {
+                demands.add(pluginId);
+            }
+        };
         const probeTargetDemand = async (target: ActivationTarget): Promise<void> => {
             const kinds = target.manifest.activation?.configuration?.artifactKinds;
             if (kinds?.length && !demands.has(target.pluginId)) {
@@ -61,11 +69,15 @@ export async function observePluginConfigurationActivation(params: Readonly<{
                 }
             }
             if (!target.manifest.activation?.configuration?.automationEventSources || demands.has(target.pluginId)) return;
-            try {
-                if (await params.readAutomationEventSourceDemand(target.pluginId, params.signal)) demands.add(target.pluginId);
-            } catch {
-                demands.add(target.pluginId);
+            // Let the registry observe a revision-zero Account before the other
+            // sources probe together. It still decides each plugin's demand.
+            if (firstEventProbe) {
+                await firstEventProbe;
+                if (!current()) return;
             }
+            const probe = probeEventDemand(target.pluginId);
+            firstEventProbe ??= probe;
+            await probe;
         };
         const checkCollections = async (): Promise<void> => {
             if (refs.length === 0) return;

@@ -106,6 +106,7 @@ export function ApprovalCheckRunLink(props: Readonly<{
   return <TextLinkButton
     label={t('workflows.triggers.checks.openRun')}
     size="meta"
+    tone="link"
     testID={props.testID}
     onPress={() => onOpenRoute(createWorkflowRunRoute(runId, serverId))}
   />;
@@ -213,6 +214,7 @@ export const ApprovalAutomaticChecks = React.memo(
       checks: PresentedApprovalAutomaticChecks;
       actionTitle: string;
       serverId: string | null;
+      requestedByAgent?: boolean;
       /** Opens an in-app route (a check's Run, a shared check's workflow); absent where the card cannot navigate. */
       onOpenRoute?: (route: string) => void;
       /** The settled request's failure reason, which a refusal's block carries (the card then leaves it out). */
@@ -316,10 +318,15 @@ export const ApprovalAutomaticChecks = React.memo(
       )?.workflowId;
       const title =
         pending.review?.reason === 'steps'
-          ? t('workflows.triggers.checks.consentChangedSteps', { workflow })
+          ? t(props.canAllow ? 'workflows.triggers.checks.consentChangedSteps' : 'workflows.triggers.checks.consentViewerChangedSteps', { workflow })
           : pending.review?.reason === 'match'
             ? t('workflows.triggers.checks.consentChangedMatch', { workflow })
-            : t('workflows.triggers.checks.consentTitle', { workflow });
+            : t(props.canAllow ? 'workflows.triggers.checks.consentTitle' : 'workflows.triggers.checks.consentViewerTitle', { workflow });
+      const guidance = props.canAllow
+        ? props.requestedByAgent ? t('workflows.triggers.checks.consentOnlyYou') : t('workflows.triggers.checks.consentOnlyYouForPerson')
+        : t('workflows.triggers.checks.consentOnlyExecutionAccount', {
+          name: props.automaticChecksExecutionAccountName ?? null,
+        });
       body = (
         <View
           style={styles.block}
@@ -336,9 +343,9 @@ export const ApprovalAutomaticChecks = React.memo(
             </Text>
           </View>
           <Text variant="meta" style={styles.secondary}>
-            {t('workflows.triggers.checks.consentFacts', { name: ownerLabel })}
+            {t(props.canAllow ? 'workflows.triggers.checks.consentFacts' : 'workflows.triggers.checks.consentViewerFacts', { name: ownerLabel })}
           </Text>
-          {pending.review ? (
+          {props.canAllow && pending.review ? (
             <Text variant="meta" style={styles.secondary}>
               {t('workflows.triggers.checks.consentReask')}
             </Text>
@@ -359,7 +366,7 @@ export const ApprovalAutomaticChecks = React.memo(
               testID={props.testID ? `${props.testID}:review-steps` : undefined} />
           ) : null}
           <Text variant="meta" style={styles.secondary}>
-            {t('workflows.triggers.checks.consentOnlyYou')}
+            {guidance}
           </Text>
         </View>
       );
@@ -410,7 +417,7 @@ export const ApprovalAutomaticChecks = React.memo(
             <Text variant="body" style={styles.primary} testID={props.testID ? `${props.testID}:reason` : undefined}>{failureReason}</Text>
           ) : null}
           <View style={styles.line}>
-            <Text variant="meta" style={styles.secondary}>{t('workflows.triggers.checks.overrideNote')}</Text>
+            {props.requestedByAgent ? <Text variant="meta" style={styles.secondary}>{t('workflows.triggers.checks.overrideNote')}</Text> : null}
             {openRun(failed.runId)}
           </View>
         </View>

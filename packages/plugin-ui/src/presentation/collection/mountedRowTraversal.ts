@@ -81,7 +81,10 @@ function createMountedRowTraversal(rtl: boolean) {
 export function useMountedRowTraversal(): MountedRowTraversal | null {
   const localization = useOptionalHappierUiLocalization();
   const rtl = localization?.direction === 'rtl' || (!localization && I18nManager.isRTL);
-  return useMemo(() => Platform.OS === 'web' ? createMountedRowTraversal(rtl) : null, [rtl]);
+  return useMemo(() => {
+    if (Platform.OS !== 'web' || typeof HTMLElement === 'undefined' || typeof Node === 'undefined') return null;
+    return createMountedRowTraversal(rtl);
+  }, [rtl]);
 }
 
 export function useMountedRowTraversalItem(selected: boolean): HappierRovingCollectionItem | undefined {

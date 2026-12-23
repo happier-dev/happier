@@ -130,6 +130,12 @@ export interface NewSessionWizardProfilesProps {
     favoriteProfileIds: string[];
     setFavoriteProfileIds: (ids: string[]) => void | Promise<void>;
     selectedProfileId: string | null;
+    startAsLabel?: string;
+    roleSelection?: Readonly<{ value: string | null; onChange: (roleId: string) => void }>;
+    crewSelection?: import('../startAs/startAsPickerTypes').NewSessionCrewSelection;
+    useOwnAccountForThisStart?: () => void;
+    openStartAs?: () => void;
+    closeStartAs?: () => void;
     onPressDefaultEnvironment: () => void;
     onPressProfile: (profile: AIBackendProfile) => void;
     selectedMachineId: string | null;
@@ -203,6 +209,8 @@ export interface NewSessionWizardAgentProps {
     providerModelProjectionFailures?: React.ComponentProps<typeof NewSessionModelSelectionContent>['providerProjectionFailures'];
     retryProviderModelProjection?: (() => Promise<void> | void) | null;
     providerModelProjectionApproval?: React.ComponentProps<typeof NewSessionModelSelectionContent>['providerProjectionApproval'];
+    providerCombinedProjection?: React.ComponentProps<typeof NewSessionModelSelectionContent>['combinedProjection'];
+    providerCombinedProjectionRequested?: React.ComponentProps<typeof NewSessionModelSelectionContent>['combinedProjectionRequested'];
     providerCurrentSelectionRecovery?: DaemonProviderCurrentSelectionRecoveryV1 | null;
     hiddenNativeModelKeys?: ReadonlySet<string>;
     experimentalModelConfirmation?: SessionModelPickerExperimentalConfirmationController;
@@ -248,6 +256,7 @@ export interface NewSessionWizardMachineProps {
 
 export interface NewSessionWizardFooterProps {
     textOnlyReason?: string;
+    hostedByHome?: boolean;
     isTemporaryComputer?: boolean;
     machineName?: string;
     promptStore: NewSessionPromptStore;
@@ -409,6 +418,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         attachmentsUploadsEnabled,
         filePickerRef,
         hasSendableAttachments,
+        attachmentsLoading,
         agentInputAttachments,
         addWebFiles,
         attachmentDropHint,
@@ -419,6 +429,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
     } = useNewSessionAttachmentsController({
         flowId: props.footer.attachmentFlowId,
         textOnlyReason: props.footer.textOnlyReason,
+        hostedByHome: props.footer.hostedByHome,
         isCreating: props.footer.isCreating,
         promptStore: props.footer.promptStore,
         handleCreateSession: props.footer.handleCreateSession,
@@ -522,6 +533,8 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         providerModelProjectionFailures,
         retryProviderModelProjection,
         providerModelProjectionApproval,
+        providerCombinedProjection,
+        providerCombinedProjectionRequested,
         providerCurrentSelectionRecovery,
         hiddenNativeModelKeys,
         experimentalModelConfirmation,
@@ -684,7 +697,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
             {renderIconNode('check-circle', 24, selectedIndicatorColor, { opacity: selected ? 1 : 0 })}
         </View>
     );
-    const defaultBorderColor = theme.colors.border?.default ?? theme.colors.divider;
+    const defaultBorderColor = theme.colors.border?.default;
     const canvasBackgroundColor = theme.colors.background?.canvas
         ?? theme.colors.groupped?.background
         ?? theme.colors.input?.background
@@ -828,7 +841,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         autocompleteKinds={emptyAutocompleteKinds}
                                         autocompleteSuggestions={emptyAutocompleteSuggestions}
                                         extraActionChips={actionChips}
-                                        attachmentRowItems={projectedAttachmentRowItems}
+                                        attachmentRowItems={projectedAttachmentRowItems} attachmentsLoading={attachmentsLoading}
                                         onAttachmentsAdded={attachmentsUploadsEnabled ? addWebFiles : undefined}
                                         attachmentDropHint={attachmentDropHint}
                                         hasSendableAttachments={hasSendableAttachments
@@ -890,8 +903,9 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         attachmentsUploadsEnabled={attachmentsUploadsEnabled}
                                         filePickerRef={filePickerRef}
                                         onAttachmentsPicked={addPickedAttachments}
-                                        {...(useProfiles ? {
+                                        {...(profilePopover ? {
                                             profileId: selectedProfileId,
+                                            profileSelectionLabel: props.profiles.startAsLabel,
                                             profilePopover,
                                             envVarsCount: undefined,
                                             envVarsPopover: undefined,
@@ -930,7 +944,6 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                     machineId={selectedMachineId}
                                                     serverId={serverId}
                                                     machineName={machineDisplayName}
-                                                    previewDisplay="below-list"
                                                     inlinePreviewSpacingTop={16}
                                                     renderListContent={(profilesListProps) => (
                                                         <ProfilesList {...profilesListProps} presentation="embedded" section={profileSection} />
@@ -1178,6 +1191,8 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                     providerProjectionFailures={providerModelProjectionFailures}
                                                     retryProviderProjection={retryProviderModelProjection}
                                                     providerProjectionApproval={providerModelProjectionApproval}
+                                                    combinedProjection={providerCombinedProjection}
+                                                    combinedProjectionRequested={providerCombinedProjectionRequested}
                                                     currentSelectionRecovery={providerCurrentSelectionRecovery}
                                                     hiddenNativeModelKeys={hiddenNativeModelKeys}
                                                     experimentalConfirmation={experimentalModelConfirmation}

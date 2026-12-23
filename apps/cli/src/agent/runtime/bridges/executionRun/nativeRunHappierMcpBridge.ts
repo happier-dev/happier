@@ -1,4 +1,4 @@
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from "@/mcp/sdk/server";
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { parsePluginHostActionInvocation } from '@happier-dev/plugin-sdk/actions';
@@ -78,7 +78,7 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
         { registerSessionMcpEndpointSession },
         { serveSessionMcpRelayUpgrade },
     ] = await Promise.all([
-        import('@modelcontextprotocol/sdk/server/mcp.js'),
+        import('@/mcp/sdk/server'),
         import('@/mcp/server/registerHappierMcpBuiltInTools'),
         import('@/mcp/runtime/sessionMcpToolsBridge'),
         import('@/mcp/runtime/statelessMcpRequestHandler'),

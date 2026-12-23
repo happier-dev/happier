@@ -11,17 +11,21 @@ import {
 } from './collections.js';
 import { readConversationBindingManagementRows } from './accountLocalBindingPolicy.js';
 import { requireChannelsResourceAccountStorage } from './requiredAccountStorage.js';
+import { createChannelsCollectionAccess } from './collectionUpdateRequired.js';
 
 async function readBindingsResource(
   options: PluginDynamicResourceInvocationOptionsV1,
 ): Promise<string> {
-  const collection = requireChannelsResourceAccountStorage(options, 'bindings').collection(CHANNEL_STATE_COLLECTION);
+  const access = createChannelsCollectionAccess(requireChannelsResourceAccountStorage(options, 'bindings'));
+  const collection = access.storage.collection(CHANNEL_STATE_COLLECTION);
   try {
     return JSON.stringify(await readConversationBindingManagementRows({
       collection,
       signal: options.signal,
     }));
   } catch (cause) {
+    // A refused Collection contract is this section's typed state, like connections-v1.
+    if (!options.signal.aborted && access.updateRequired !== undefined) return JSON.stringify({ status: access.updateRequired });
     if (isPluginError(cause) && cause.code === 'channels_binding_management_row_invalid') {
       throw new PluginError({
         code: 'channels_bindings_resource_binding_row_invalid',

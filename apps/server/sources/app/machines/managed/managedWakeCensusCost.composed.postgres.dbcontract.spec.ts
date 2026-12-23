@@ -96,7 +96,7 @@ it('bounds controllerless census binds while retaining every distinct allocation
         retention: { kind: 'until-delete' } }));
     await db.managedMachine.createMany({ data: managed });
     const origin = await db.session.create({ data: { accountId: custodian.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
-    const run = () => db.automationRun.create({ data: { accountId: custodian.id, state: 'queued',
+    const run = () => db.automationRun.create({ data: { accountId: custodian.id, linkedAccountId: custodian.id, state: 'queued',
         originKind: 'direct', causeKind: null, originSessionId: origin.id, workflowAcceptedSnapshotEnvelope: '{}',
         workflowCustodyState: 'pending', scheduledAt: new Date(), dueAt: new Date() } });
     const [all, repeated] = await Promise.all([run(), run()]);
@@ -180,7 +180,7 @@ it('keeps exact controller context delivery work proportional to selected placem
         return session;
     };
     const run = (originSessionId: string, revision: number) => db.automationRun.create({ data: {
-        accountId: custodian.id, originKind: 'direct', causeKind: null, originSessionId, originDeliveryAckRevision: 0,
+        accountId: custodian.id, linkedAccountId: custodian.id, originKind: 'direct', causeKind: null, originSessionId, originDeliveryAckRevision: 0,
         revision, state: 'succeeded', workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}',
         scheduledAt: new Date(), dueAt: new Date(),
     } });

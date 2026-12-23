@@ -6,7 +6,7 @@ import { openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCipher
 import { PluginAccountSettingsMutationResponseV1Schema, PluginAccountSettingsReadResponseV1Schema, PluginAccountSettingsStorageUnavailableV1Schema, PluginAccountSettingsValuesV1Schema, PluginAccountSettingsValuesV1StoredSchema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
+import { resolveAccountScopedStorageContext, type AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { createSavedSecretResource, deleteSavedSecretResource } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { withProfileAccount, readProfileTransferSourceInContext } from '@/sync/api/account/apiProfileCatalog';
 import { readSavedSecretCatalogInContext } from '@/sync/api/account/apiSavedSecretCatalog';
@@ -15,6 +15,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import {
     captureActiveServerAccountScopeLifetime,
+    getActiveServerAccountScope,
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storage';
@@ -32,6 +33,7 @@ import {
     resolveHttpConditionalScope,
     runCoalescedConditionalHttpRequest,
     writeConditionalHttpCache,
+    type ResolvedHttpConditionalScope,
 } from '@/sync/api/httpConditionalCache';
 import { serverFetch, type ExpectedActiveServerFetchBasis, type ServerFetch } from '@/sync/http/client';
 import { bindAccountEncryptionObservation, captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
@@ -53,6 +55,7 @@ import {
     type ScopedPluginSettingsAccountRecordBoundary,
     type ScopedPluginSettingsAccountRecordRead,
     type ScopedPluginSettingsAccountRecordWriteResult,
+    type ScopedPluginSettingsAccountReadInput,
     type ScopedPluginSettingsAccountTarget,
     type ScopedPluginSettingsAdapter,
     type ScopedPluginSettingsReadInput,
@@ -82,6 +85,13 @@ type ActiveAccountRequestContext = Readonly<{
     token: string;
     credentials: AuthCredentials;
     encryption: NonNullable<typeof sync.encryption> | null;
+}>;
+
+type AccountRecordReadContext = Readonly<{
+    request: ServerFetch;
+    isCurrent(): boolean;
+    readStorage(signal?: AbortSignal): Promise<AccountScopedStorageContext>;
+    readConditionalScope(): ResolvedHttpConditionalScope;
 }>;
 
 function encodePluginId(pluginId: string): string {
@@ -187,7 +197,7 @@ function readAccountPluginSecretSettingsSnapshot(
         revision: settingsVersion,
         // The Protocol SavedSecret owner gets the exact Account Settings raw
         // baseline; this module never projects it to a Settings renderer.
-        settings: { ...state.settings },
+        settings: state.settings,
     };
 }
 
@@ -368,6 +378,23 @@ function createRuntimeAccountPluginSecretSettingsAdapter(
  * Settings. It projects only configured/missing state and delegates binding,
  * CAS, encryption, and persistence to the incumbent Account Settings owners.
  */
+/** A retained Account's record wakes from its own Home even while another Home holds focus. */
+function watchRetainedAccountSettings(
+    input: ScopedPluginSettingsWatchInput & Readonly<{ target: ScopedPluginSettingsAccountTarget }>,
+    lifetime: NonNullable<ScopedPluginSettingsWatchInput['accountLifetime']>,
+): ScopedPluginSettingsWatch {
+    if (resolveScopedPluginSettingsServerIdentity(lifetime.scope.serverId) !== input.target.serverIdentityId) {
+        return unavailableScopedPluginSettingsWatch;
+    }
+    return watchActiveScopedPluginSettingsChanges({
+        pluginId: input.pluginId,
+        target: input.target,
+        lifetime,
+        ...(lifetime !== captureActiveServerAccountScopeLifetime() ? { observeHome: true } : {}),
+        onInvalidated: input.onInvalidated,
+    });
+}
+
 const rawScopedPluginAccountSecretSettingsAdapter: ScopedPluginSettingsAdapter = Object.freeze({
     read(input: ScopedPluginSettingsReadInput): Promise<ScopedPluginSettingsReadResult> {
         return createRuntimeAccountPluginSecretSettingsAdapter(input).read(input);
@@ -379,6 +406,7 @@ const rawScopedPluginAccountSecretSettingsAdapter: ScopedPluginSettingsAdapter =
         if (input.scope.kind !== 'account' || input.target.kind !== 'account') {
             return unavailableScopedPluginSettingsWatch;
         }
+        if (input.accountLifetime) return watchRetainedAccountSettings({ ...input, target: input.target }, input.accountLifetime);
         const context = captureActiveAccountRequestContext(input.target);
         if (!context || typeof storage.subscribe !== 'function') {
             return unavailableScopedPluginSettingsWatch;
@@ -432,39 +460,25 @@ function readPluginSettingsAccountStorage(
 
 async function readAccountRecord(
     input: Readonly<{ pluginId: string; target: ScopedPluginSettingsAccountTarget; signal?: AbortSignal }>,
-    context: ActiveAccountRequestContext | null,
+    context: AccountRecordReadContext | null,
 ): Promise<ScopedPluginSettingsAccountRecordRead> {
-    if (!context || !isCurrent(context)) return { status: 'unavailable' };
+    if (!context?.isCurrent()) return { status: 'unavailable' };
     try {
-        const account = await readPluginSettingsAccountStorage(context, 'identity');
-        if (!isCurrent(context)) return { status: 'unavailable' };
+        const account = await context.readStorage(input.signal);
+        if (!context.isCurrent()) return { status: 'unavailable' };
         const path = `/v1/account/plugin-settings/${encodePluginId(input.pluginId)}`;
-        const conditionalScope = resolveHttpConditionalScope({
-            namespace: 'plugin-account-settings',
-            token: context.token,
-            credentials: context.credentials,
-            serverId: context.expectedActiveServer.serverId,
-            generation: context.expectedActiveServer.generation,
-            request: context.request,
-        });
+        const conditionalScope = context.readConditionalScope();
         const conditionalKey = buildHttpConditionalCacheKey(conditionalScope, path);
         const wireData = await runCoalescedConditionalHttpRequest(conditionalKey, async (sharedSignal) => {
             const cached = readConditionalHttpCache<ReturnType<typeof PluginAccountSettingsReadResponseV1Schema.parse>>(conditionalKey);
-            const response = await serverFetch(
+            const response = await context.request(
                 path,
                 {
                     method: 'GET',
                     signal: sharedSignal,
-                    headers: {
-                        ...requestHeaders(context),
-                        ...(cached ? { 'If-None-Match': cached.etag } : {}),
-                    },
+                    ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
                 },
-                {
-                    includeAuth: false,
-                    retry: 'none',
-                    expectedActiveServer: context.expectedActiveServer,
-                },
+                { retry: 'none' },
             );
             throwIfAborted(sharedSignal);
             if (response.status === 304 && cached) {
@@ -484,7 +498,7 @@ async function readAccountRecord(
             writeConditionalHttpCache(conditionalScope, conditionalKey, etag ? { etag, value: parsedWire.data } : null);
             return parsedWire.data;
         }, input.signal);
-        if (!isCurrent(context) || !wireData) return { status: 'unavailable' };
+        if (!context.isCurrent() || !wireData) return { status: 'unavailable' };
         const parsed = { success: true as const, data: wireData };
         if (parsed.data.status === 'absent') return { status: 'absent' };
         if (parsed.data.status === 'deleted') return { status: 'deleted', revision: parsed.data.revision };
@@ -502,7 +516,7 @@ async function readAccountRecord(
             ciphertext: parsed.data.content.c,
             readPredecessorHistory: account.readPredecessorHistory,
         });
-        if (!isCurrent(context)) return { status: 'unavailable' };
+        if (!context.isCurrent()) return { status: 'unavailable' };
         const values = opened ? PluginAccountSettingsValuesV1StoredSchema.safeParse(opened.value) : null;
         return values?.success
             ? { status: 'present', revision: parsed.data.revision, values: values.data.values }
@@ -591,17 +605,40 @@ async function writeAccountRecord(input: Readonly<{
     }
 }
 
+function createAccountRecordReadContext(context: ActiveAccountRequestContext): AccountRecordReadContext {
+    return {
+        request(path, init, options) {
+            const headers = { ...Object.fromEntries(new Headers(init?.headers)), ...requestHeaders(context) };
+            return context.request(path, { ...init, headers }, options);
+        },
+        isCurrent: () => isCurrent(context),
+        readStorage: () => readPluginSettingsAccountStorage(context, 'identity'),
+        readConditionalScope: () => resolveHttpConditionalScope({
+            namespace: 'plugin-account-settings',
+            token: context.token,
+            credentials: context.credentials,
+            serverId: context.expectedActiveServer.serverId,
+            generation: context.expectedActiveServer.generation,
+            request: context.request,
+        }),
+    };
+}
+
+function createAccountRecordTransport(readContext: AccountRecordReadContext | null, writeContext: ActiveAccountRequestContext | null) {
+    const boundary: ScopedPluginSettingsAccountRecordBoundary = {
+        readRecord: (input) => readAccountRecord(input, readContext),
+        writeRecord: (input) => writeAccountRecord(input, writeContext),
+    };
+    return createAccountScopedPluginSettingsTransport(boundary, {
+        resolveLegacyServerIdentityIds: (selected) => getServerProfileLegacyServerIds(selected.serverIdentityId),
+    });
+}
+
 function createAccountTransport(target: ScopedPluginSettingsAccountTarget) {
     // One logical operation, including migration and settlement readback, must
     // never recapture another Account between its record read and CAS write.
     const context = captureActiveAccountRequestContext(target);
-    const boundary: ScopedPluginSettingsAccountRecordBoundary = {
-        readRecord: (input) => readAccountRecord(input, context),
-        writeRecord: (input) => writeAccountRecord(input, context),
-    };
-    const transport = createAccountScopedPluginSettingsTransport(boundary, {
-        resolveLegacyServerIdentityIds: (selected) => getServerProfileLegacyServerIds(selected.serverIdentityId),
-    });
+    const transport = createAccountRecordTransport(context ? createAccountRecordReadContext(context) : null, context);
     return {
         async read(input: Parameters<typeof transport.read>[0]): Promise<ScopedPluginSettingsReadResult> {
             const result = await transport.read(input);
@@ -614,6 +651,42 @@ function createAccountTransport(target: ScopedPluginSettingsAccountTarget) {
     };
 }
 
+async function readScopedAccountPluginSettings(
+    input: ScopedPluginSettingsAccountReadInput,
+): Promise<ScopedPluginSettingsReadResult> {
+    const { accountLifetime, signal, target } = input;
+    if (!accountLifetime) return createAccountTransport(target).read(input);
+    const unavailable = { status: 'unavailable', reason: 'transport' } as const;
+    if (!accountLifetime.isCurrent() || signal?.aborted) return unavailable;
+    if (areAccountSettingsScopesEqual(getActiveServerAccountScope(), accountLifetime.scope)) {
+        return createAccountTransport(target).read(input);
+    }
+    try {
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(accountLifetime.scope.serverId, signal, undefined, accountLifetime.scope);
+        try {
+            if (account.serverIdentityId !== target.serverIdentityId) return { status: 'unavailable', reason: 'target-mismatch' };
+            const context: AccountRecordReadContext = {
+                request: account.request,
+                isCurrent: () => accountLifetime.isCurrent() && account.accountLifetime.isCurrent() && !signal?.aborted,
+                readStorage: signal => resolveAccountScopedStorageContext(account.credentials, {
+                    usage: 'identity', request: account.request, serverId: account.serverId, serverUrl: account.endpointUrl, signal,
+                }),
+                readConditionalScope: () => resolveHttpConditionalScope({
+                    namespace: 'plugin-account-settings', credentials: account.credentials, serverId: account.serverId,
+                    endpointUrl: account.endpointUrl, request: account.request,
+                }),
+            };
+            const result = await createAccountRecordTransport(context, null).read(input);
+            return context.isCurrent() ? result : unavailable;
+        } finally {
+            account.dispose();
+        }
+    } catch {
+        return unavailable;
+    }
+}
+
 /** The single live owner consumed by all host-rendered plugin Settings. */
 const runtimeScopedPluginSettingsAdapter = createScopedPluginSettingsAdapter({
     daemonSecretStatus: machinePluginSecretStatus,
@@ -621,7 +694,7 @@ const runtimeScopedPluginSettingsAdapter = createScopedPluginSettingsAdapter({
     daemonSecretDelete: machinePluginSecretDelete,
     daemonGet: machinePluginSettingsGet,
     daemonSet: machinePluginSettingsSet,
-    accountRead: (input) => createAccountTransport(input.target).read(input),
+    accountRead: readScopedAccountPluginSettings,
     accountWrite: (input) => createAccountTransport(input.target).write(input),
 });
 
@@ -639,6 +712,7 @@ const rawScopedPluginSettingsAdapter: ScopedPluginSettingsAdapter = Object.freez
         if (input.scope.kind !== 'account' || input.target.kind !== 'account') {
             return unavailableScopedPluginSettingsWatch;
         }
+        if (input.accountLifetime) return watchRetainedAccountSettings({ ...input, target: input.target }, input.accountLifetime);
         const context = captureActiveAccountRequestContext(input.target);
         if (!context) return unavailableScopedPluginSettingsWatch;
         return watchActiveScopedPluginSettingsChanges({

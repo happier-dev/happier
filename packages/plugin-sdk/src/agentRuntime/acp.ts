@@ -6,6 +6,7 @@ import type { PluginAgentAcpTransport, PluginAgentAcpSkillsSessionDeliveryV2 } f
 import type { SessionTaskSnapshotEntry } from '../sessions/taskSnapshotPublisher.js';
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { JsonValue, PluginContributionRef, PluginJsonValueV2 } from '../identity.js';
+import type { AgentNativeLaunchQualifier } from '../exec.js';
 import type {
   AgentAcpMcpInputPolicy,
   AgentAcpStderrRules,
@@ -46,6 +47,31 @@ export type AgentAcpHistorySession = Readonly<{
 
 type ManagedSessionHooks = NonNullable<AgentSessionRuntime['managedSessionHooks']>;
 type ManagedHookFileScope = Extract<Awaited<ReturnType<ManagedSessionHooks['list']>>, { ok: true }>['hooks'][number]['scope'];
+type ManagedAcpHookFileLocation = Readonly<{
+  path: string; scope: ManagedHookFileScope;
+  /** A settings switch that can disable individually configured hooks. */
+  stateScope?: 'all_hooks';
+  /** The source can be read but must be edited with the vendor's configuration tooling. */
+  readOnly?: true;
+}> & (
+  | Readonly<{
+      kind: 'file';
+      /** A read-only legacy source that the vendor uses only if `path` is absent. */
+      legacyPath?: string;
+    }>
+  | Readonly<{ kind: 'directory' }>
+);
+
+type ManagedAcpHookFileEntry = Readonly<{
+  key: string; name: string; event: string;
+  /** Read-only definitions can supply the native state directly, or null when it is unknown. */
+  enabled?: boolean | null;
+  /** A read-only policy entry can disable its event or restrict hooks to managed sources. */
+  policyEffect?: 'disable_event' | 'managed_only';
+  /** Writable definitions are references into the parsed JSON document. */
+  definition: Record<string, PluginJsonValueV2>;
+}>;
+
 
 type AgentAcpHookOperation<Input, Result> = Readonly<{
   methods: readonly [string, ...string[]];
@@ -326,19 +352,29 @@ export type AgentAcpRuntimeDefinition = Readonly<{
       Awaited<ReturnType<NonNullable<ManagedSessionHooks['setEnabled']>>>
     >;
   }>;
-  /** Native JSON hook locations and vendor definitions, applied by the Session hook host. */
+  /** Vendor hook configuration read through the Session's guarded file host. */
   managedHookFiles?: Readonly<{
-    workspaceRoot?: 'git_worktree';
-    booleanState?: Readonly<{ key: string; enabledValue: boolean }>;
-    locations(input: Readonly<{ cwd: string; env: Readonly<Record<string, string | undefined>> }>): readonly Readonly<{
-      kind: 'file' | 'directory'; path: string; scope: ManagedHookFileScope;
-    }>[];
-    readDocument(document: PluginJsonValueV2, path: string): readonly Readonly<{
-      key: string; name: string; event: string;
-      /** The host writes the optional state member. It defaults to `enabled`. */
-      definition: Record<string, PluginJsonValueV2>;
-    }>[] | null;
-  }>;
+    /** Workspace locations can require a Git worktree. User and managed locations still resolve without one. */
+    workspaceRoot?: 'git_worktree' | 'git_worktree_or_cwd';
+    /** Defaults to true for vendors that load hooks at startup. */
+    restartRequired?: boolean;
+    /** Cascading vendors return locations in highest-to-lowest precedence order. */
+    booleanState?: Readonly<{ key: string; enabledValue: boolean; cascading?: true }>;
+    /** `cwd` is the resolved workspace when requested. `launchCwd` is the Agent's actual launch directory. */
+    locations(input: Readonly<{
+      cwd: string; launchCwd?: string; env: Readonly<Record<string, string | undefined>>;
+    }>): readonly ManagedAcpHookFileLocation[];
+  }> & (
+    | Readonly<{
+        readDocument(document: PluginJsonValueV2, path: string): readonly ManagedAcpHookFileEntry[] | null;
+        readTextDocument?: never;
+      }>
+    | Readonly<{
+        readDocument?: never;
+        /** An immutable inventory for a vendor-native text format such as TOML. */
+        readTextDocument(text: string, path: string): readonly ManagedAcpHookFileEntry[] | null;
+      }>
+  );
   permissions?: Readonly<{
     /** Native child requests use the root session; the provider settles the requesting tool. */
     scope?: 'session';
@@ -405,6 +441,8 @@ export type AgentAcpRuntimeDefinition = Readonly<{
       turnText?: string;
       stopReason?: string;
     }>): PluginDiagnosticData | null;
+    /** Recognize one native error chunk that the host consumes as a failure when it is the entire final assistant segment of an end_turn answer. */
+    projectOutputFailureNotice?(text: string): PluginDiagnosticData | null;
     /**
      * Interpret native terminal evidence (request error data, a prompt response's stop reason and
      * `_meta`); null keeps the host default. `providerSessionId` as for `projectOutputDiagnostic`.
@@ -484,6 +522,21 @@ export type AgentAcpRuntimeDefinition = Readonly<{
       minimumAgentVersion: string;
       buildTargetMetadata(checkpoint: AgentSessionProviderCheckpoint): Readonly<Record<string, JsonValue>> | null;
       readRejection?(error: Readonly<{ code: number; data: unknown }>): 'source_unavailable' | 'target_unavailable' | null;
+    } | {
+      /** A vendor operation returns a child ID for the composer to load over ACP. Latest uses ordinary ACP fork. */
+      kind: 'selectedOperation';
+      minimumAgentVersion: string;
+      /** Native store selectors copied from the finalized ACP launch for this operation. */
+      launchEnvironmentKeys: readonly string[];
+      requestSelected(input: Readonly<{
+        sourceProviderSessionId: string;
+        sourceCwd: string;
+        newCwd: string;
+        providerCheckpoint: AgentSessionProviderCheckpoint;
+        environment: Readonly<Record<string, string>>;
+        signal: AbortSignal;
+        nativeLaunch?: AgentNativeLaunchQualifier;
+      }>): Promise<string>;
     }>;
     /** Fork latest through a vendor process, then open the returned child over ACP. */
     forkCommand?: Readonly<{

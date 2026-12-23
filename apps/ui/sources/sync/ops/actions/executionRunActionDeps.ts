@@ -214,6 +214,7 @@ export function createUiExecutionRunActionDeps(scope?: ServerAccountScope, accou
                 ...(scope ? { scope } : {}),
                 ...(opts?.signal ? { signal: opts.signal } : {}),
                 onIssued: () => { issued = true; opts?.onTransportIssued?.(); },
+                ...(opts?.onStartMachine ? { onStartMachine: opts.onStartMachine } : {}),
                 ...(normalizeId(opts?.exactMachineId) ?? normalizeId(opts?.targetMachineId)
                     ? { expectedMachineId: normalizeId(opts?.exactMachineId) ?? normalizeId(opts?.targetMachineId) }
                     : {}),

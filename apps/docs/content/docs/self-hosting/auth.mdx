@@ -247,7 +247,7 @@ Mail-dependent actions (account creation by email, **Forgot password?**, sign-in
 
 Password and recovery-key operations stay local to the host and are unavailable to agents, MCP, generic API callers, and plugins. The read-only `happier auth security get` command also works with an authenticated API token. Password and sign-in-email mutations reject API tokens.
 
-On 0.3 development Homes, open **Account Security** in the Happier app for the selected Home to enroll, change or remove a password or change your sign-in email. Home requires an unbound App sign-in. This applies when you paired the CLI and when you signed in to the CLI directly with a password or recovery key. The CLI directs you to the app with `present_user_required` for `happier auth password enroll`, `happier auth password enroll-email-request`, and `happier auth email connect` before asking for a password or sending a verification email.
+On 0.3 development Homes, open **Account Security** in the Happier app for the selected Home to enroll, change or remove a password or change your sign-in email. Home requires an unbound App sign-in. This applies when you paired the CLI and when you signed in to the CLI directly with a password or recovery key. Password and sign-in email mutation commands return `present_user_required` and direct you to the App before asking for a password or sending a verification email.
 
 ```bash
 # Plain account sign-in and creation on the selected Home (--server/--server-url select the Home)

@@ -366,6 +366,8 @@ describe('fetchSessionByIdWithServerScope', () => {
         expect(requestOverCarrier).toHaveBeenCalledWith(
             'https://ingressless.happier.invalid/v1/sessions/session-iroh',
             expect.objectContaining({ method: 'GET' }),
+            // The carrier marks when the request really leaves.
+            expect.any(Function),
         );
         expect(runtimeFetchSpy).not.toHaveBeenCalled();
         expect(releaseCarrier).toHaveBeenCalledTimes(1);

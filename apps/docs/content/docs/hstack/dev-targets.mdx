@@ -933,8 +933,8 @@ node ./apps/stack/scripts/repo_local.mjs dev-targets browser start design-gpu --
 
 `--target` selects only that host for the browser lifetime, without changing the Machine pin or
 falling back to another host. `--gpu` requires `--target`, opens both Chromium launches headed,
-and disables software rasterization. It retains the same reverse SOCKS route, temporary profile,
-CDP forward and Ctrl+C cleanup. A target without an active GPU display is not suitable for this recipe.
+and disables software rasterization. It uses the managed browser's normal network route, temporary
+profile, and Ctrl+C cleanup. A target without an active GPU display is not suitable for this recipe.
 Before accepting blur or motion evidence, attach to the returned CDP endpoint and inspect
 `SystemInfo.getInfo` on the browser session: confirm the hardware device and enabled GPU compositing,
 not SwiftShader. A headed window alone is not proof of hardware acceleration.
@@ -1104,6 +1104,11 @@ state without an SSH attempt. Cleanup on that worker requires reaching it separa
 Retirement retains replicas when worker process visibility is unavailable, including hosts
 without Linux process observation. A later dispatch recreates a retired replica.
 
+In 0.3 development, releasing a registered lane worktree also retires its command-only
+sync sessions if it has no routed reservations. The controller checks that the sessions
+belong to the lane's current project and leaves the project running if another project is
+still syncing that checkout.
+
 Creating a replica below the target's configured disk floor returns
 `WORKER_DISK_FLOOR_NOT_MET` with the floor and observed free space. Existing ready replicas
 skip this creation check; ordinary command placement and resource admission still apply.
@@ -1216,8 +1221,9 @@ In current 0.3 development source, each execution account's Linux broker owns
 use this same authority. The account must own the private directory; foreign-owned or
 non-private state refuses instead of creating another queue. Broker restart recovers live
 client-held pathname socket listeners, while waiting clients reconnect. A separate startup-only kernel
-mutex protects listener replacement. During the old-launcher transition, the broker also keeps
-the existing old scheduler flock locked throughout its runtime; the cutover transfers the held
+mutex protects listener replacement. During the old-launcher transition, the broker keeps
+the existing scheduler lock throughout its runtime when the execution account owns the legacy
+directory. Other accounts use a lock under their own broker root. The cutover transfers a held
 lock without an unlock gap. Late old launchers remain queued and already-admitted old work finishes.
 
 Runtime service placements do not exclude a host from commands. Current server, Expo, daemon

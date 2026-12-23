@@ -42,12 +42,12 @@ export type CodingPromptBehaviorV1 = z.infer<typeof CodingPromptBehaviorV1Schema
  * Sparse override of the Account coding-prompt behavior. Every key is
  * optional and an absent key inherits the Account value rather than
  * restating it, so an Account-level change still reaches an owner that
- * never expressed an opinion. This carries no prompt text: profile-specific
- * system stacks are owned by `PromptStacksV1.surfaces.profilesById`.
+ * never expressed an opinion. Instructions are owned by Roles.
  */
 export const CodingPromptBehaviorOverridesV1Schema = lazyZodSchema(() => z.strictObject({
     sessionTitleUpdates: z.optional(CodingPromptSessionTitleUpdatesInputV1Schema),
     responseOptions: z.optional(CodingPromptBehaviorModeV1Schema),
+    planStepsGuidance: z.optional(z.boolean()),
   }));
 
 export type CodingPromptBehaviorOverridesV1 = z.infer<typeof CodingPromptBehaviorOverridesV1Schema>;
@@ -95,6 +95,7 @@ export function applyCodingPromptBehaviorOverridesV1(
     ...(overrides.sessionTitleUpdates === undefined
       ? {}
       : { sessionTitleUpdates: overrides.sessionTitleUpdates }),
+    ...(overrides.planStepsGuidance === undefined ? {} : { planStepsGuidance: overrides.planStepsGuidance }),
     ...(overrides.responseOptions === undefined
       ? {}
       : { responseOptions: overrides.responseOptions }),

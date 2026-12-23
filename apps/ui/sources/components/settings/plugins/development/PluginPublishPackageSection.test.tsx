@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -13,8 +15,10 @@ it('keeps the template review visible beside the ordinary package checks before 
     const controller = { preparation: null, pending: null, available: true, prepare: async () => undefined } satisfies React.ComponentProps<typeof PluginPublishPackageSection>['controller'];
     const botTemplate = { draftArtifactId: '20fe6b6d-2a3e-4fdb-ae3d-00c0e7cd664d', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
         release: { v: 1 as const, version: '1.0.0', releasedAtMs: 1, changelog: '', content: {
-            v: 1 as const, identity: { name: 'Garden', description: '' }, instructions: { markdown: 'Review plants' },
-            skills: [], memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
+            v: 1 as const, identity: { name: 'Garden', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Review plants'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+            memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
         } } };
     const screen = await renderScreen(<PluginPublishPackageSection controller={controller} botTemplate={botTemplate} />);
     expect(screen.findByTestId('plugin-publish.template-check')).toBeTruthy();

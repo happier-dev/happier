@@ -7,6 +7,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
@@ -91,13 +92,12 @@ it('answers a side question on the bounded path and resumes the same provider co
 });
 
 it.each([
-  { rowCount: 3_000, assistantOnlyWindow: false, guest: false, summarize: false },
-  { rowCount: 3_000, assistantOnlyWindow: true, guest: true, summarize: false },
-  { rowCount: 0, assistantOnlyWindow: false, guest: true, summarize: false },
-  { rowCount: 2, assistantOnlyWindow: false, guest: true, summarize: true },
-])('carries the asking Account through Start dispatch to Replay (guest $guest, $rowCount rows, summary $summarize)', async ({ rowCount, assistantOnlyWindow, guest, summarize }) => {
-  const guestAccountId = 'guest-account';
-  const guestToken = `header.${Buffer.from(JSON.stringify({ sub: guestAccountId, session: 'side-question-terminal' })).toString('base64url')}.signature`;
+  { rowCount: 3_000, assistantOnlyWindow: false, summarize: false },
+  { rowCount: 3_000, assistantOnlyWindow: true, summarize: false },
+  { rowCount: 0, assistantOnlyWindow: false, summarize: false },
+  { rowCount: 2, assistantOnlyWindow: false, summarize: true },
+])('carries the asking Account through Start dispatch to Replay ($rowCount rows, summary $summarize)', async ({ rowCount, assistantOnlyWindow, summarize }) => {
+  vi.stubEnv('EXAMPLE_HOST_VALUE', 'dummy-value');
   const question = 'What should I know?';
   const rows = Array.from({ length: rowCount }, (_, index): SessionMessageV1 => {
     const seq = rowCount - index;
@@ -115,12 +115,12 @@ it.each([
       permissionMode: 'read_only',
     } } } : {}),
     ...(rowCount ? { busyParentTurn: { id: 'busy-main-turn', observeMutation: mutation => parentTurnMutations.push(mutation) } } : {}),
-    replayTranscript: { guestToken, rows, observeRead: (path, authorization, rows) => reads.push({ path, authorization, rows }) },
+    replayTranscript: { guestToken: 'unused', rows, observeRead: (path, authorization, rows) => reads.push({ path, authorization, rows }) },
     observeTranscriptObservation: payload => observations.push(payload),
     run: async fixture => {
       const attribution = fixture.requesterWorkAttributionV1;
-      const accountId = guest ? guestAccountId : attribution.accountId;
-      const credentials = guest ? { token: guestToken, encryption: null } : fixture.credentials;
+      const { accountId } = attribution;
+      const { credentials } = fixture;
       const sessionId = fixture.session.sessionId;
       const target = { kind: 'machine', machineId: attribution.machineId } as const;
       const input = { sessionId, intent: 'side_question', instructions: question, retentionPolicy: 'resumable',
@@ -145,12 +145,15 @@ it.each([
         const bridge = fixture.bridge!;
         const executor = createExecutionRunRpcActionExecutor({
           manager: bridge, policy: resolveExecutionRunPolicy(), isExecutionRunsEnabled: () => true,
-          context: { sessionId, cwd: fixture.directory, serverId: attribution.serverId, runtimeAccountId: attribution.accountId },
+          context: { sessionId, cwd: fixture.directory, machineId: attribution.machineId, serverId: attribution.serverId, runtimeAccountId: attribution.accountId,
+            readHomeServerIdentityId: () => 'fixture-home' },
         });
+        // The Session transport retains the signed requester it verified.
+        const signed = retainVerifiedExternalActionRequester({ authorization: custody.authorization, isCurrent: custody.isCurrent });
         const start = executor.execute('execution.run.start', input, {
-          surface: 'ui', authority: 'present_user', callerInputAuthorization: custody.authorization,
-          externalActionExecutionAuthorization: custody.authorization, externalActionContinuation: true,
-          rpcSessionAuthorization: { kind: 'session.write', sessionId, ...(!guest ? { authority: 'sessionOwner' as const } : {}) },
+          surface: 'ui', authority: 'present_user', callerInputAuthorization: signed,
+          externalActionExecutionAuthorization: signed, externalActionContinuation: true,
+          rpcSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
         });
         if (summarize) {
           await Promise.race([native.waitForInputs(1), start.then(async result => {
@@ -167,6 +170,10 @@ it.each([
         const expectedInputCount = summarize ? 2 : 1;
         await Promise.race([native.waitForInputs(expectedInputCount), bridge.waitForTerminal(started.runId)]);
         expect(native.inputs, JSON.stringify(bridge.getPublic(started.runId).error)).toHaveLength(expectedInputCount);
+        expect(bridge.get(started.runId)?.admittedAccountId).toBe(accountId);
+        // The summary Run is a child of the same question.
+        expect(fixture.nativeOpen.mock.calls.map(([opened]) => Object.hasOwn(opened.launchEnvironment!.values, 'EXAMPLE_HOST_VALUE')))
+          .toEqual(Array.from({ length: expectedInputCount }, () => true));
         const prompt = JSON.stringify(native.inputs.at(-1));
         expect(prompt).toContain(question);
         if (summarize) expect(prompt).toContain('One summary from the selected runner.');
@@ -198,4 +205,35 @@ it.each([
         await custody.dispose();
       }
     } });
+});
+
+it.each(['start', 'resume'] as const)('refuses to %s a side question for another Account without opening an Agent', async step => {
+  await withAdmittedSessionRun({ directOwner: true, resume: true, fork: true, run: async fixture => {
+    const bridge = fixture.bridge!;
+    const requesterWorkAttributionV1 = { ...fixture.requesterWorkAttributionV1, accountId: 'account-b' };
+    const launchOrigin = { kind: 'session' as const, sessionId: fixture.session.sessionId };
+    const native = createNativeSessionBoundary();
+    fixture.nativeOpen.mockImplementation(native.open);
+    if (step === 'start') {
+      const refused = await fixture.start({ intent: 'side_question', requesterWorkAttributionV1, launchOrigin })
+        .then(() => null, error => error);
+      expect(refused).toMatchObject({ rpcErrorCode: 'LLM_TASK_RUNNER_UNAVAILABLE', details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+      expect(native.opens).toEqual([]);
+      return;
+    }
+    const { runId } = await fixture.start({ intent: 'side_question', retentionPolicy: 'resumable', ioMode: 'streaming',
+      requesterWorkAttributionV1: fixture.requesterWorkAttributionV1, launchOrigin });
+    await Promise.race([native.waitForInputs(1), bridge.waitForTerminal(runId)]);
+    native.complete('An earlier answer.');
+    await bridge.waitForTerminal(runId);
+    // A record saved before the start was refused.
+    const record = bridge.get(runId)!;
+    Object.assign(record, { requesterWorkAttributionV1, admittedAccountId: undefined });
+    // Recovery marks waiting input as blocked only for a permanent refusal; otherwise it waits forever.
+    expect(await bridge.ensure(runId, { resume: true, admittedRun: record }))
+      .toMatchObject({ ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE', resumeFailureKind: 'permanent' });
+    expect(await bridge.send(runId, { message: 'More?', localInputId: 'follow-up', resume: true, admittedRun: record }))
+      .toMatchObject({ ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE' });
+    expect(native.opens).toHaveLength(1);
+  } });
 });

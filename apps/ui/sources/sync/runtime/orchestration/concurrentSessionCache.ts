@@ -1,4 +1,4 @@
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { notifyLocalServicePublicPreviewChange } from '@/sync/domains/local/services/publicPreview/changes';
 import { attachManagedSessionHumanPresenceSocket } from '@/sync/domains/session/humanPresence/attachManagedSessionHumanPresenceSocket';
 import { attachManagedSessionConsumptionSocket } from '@/sync/runtime/attachManagedSessionConsumptionSocket';
@@ -146,6 +146,7 @@ import type { OrdinarySessionListLifecycle } from '@/sync/domains/session/listin
 import { computeNextSessionSeqFromUpdate } from '@/sync/domains/session/sequence/realtimeSessionSeq';
 import { invalidateSessionListQueryHome } from '@/sync/domains/session/listing/sessionListQueryInvalidation';
 import { resolveSessionLiveConsumption } from '@/sync/runtime/sessionLiveConsumption';
+import { isAbortError } from '@/sync/http/abortError';
 
 type ConcurrentTarget = Readonly<{
     id: string;
@@ -333,6 +334,7 @@ function createServerRequest(
         endpointUrl: entry.serverUrl,
         ...(entry.irohLease ? { runtimeOrigin: entry.irohLease.runtimeOrigin } : {}),
         ...(entry.irohLease?.homeCarrier ? { homeCarrier: entry.irohLease.homeCarrier } : {}),
+        ...(entry.irohLease?.certificateEndpoint ? { certificateEndpoint: entry.irohLease.certificateEndpoint } : {}),
         credentials: entry.credentials,
         superviseReachability: true,
         accountEncryptionObservation: entry.accountEncryptionObservation?.binding,
@@ -405,7 +407,7 @@ export function resolveConcurrentTargets(params: Readonly<{
             id: scopeId,
             ...(!selected.has(scopeId) ? { observationOnly: true as const } : {}),
             serverUrl,
-            serverName: resolveHomeDisplayLabel(profile, scopeId),
+            serverName: resolveHomeListDisplayLabel(profile, scopeId),
             ...(profile.canonicalServerUrl ? { canonicalServerUrl: serverUrl } : {}),
             ...(profile.homeConnectionDescriptor
                 ? {
@@ -1256,7 +1258,7 @@ async function runRefresh(
         try {
             await refreshServerSnapshot(entry, abortController.signal, intent);
         } catch (error) {
-            if (abortController.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+            if (abortController.signal.aborted || isAbortError(error)) {
                 return;
             }
             if (!isManagedServerActive(entry)) return;
@@ -1551,6 +1553,7 @@ async function connectManagedServer(
                         ? { runtimeOrigin: entry.irohLease.runtimeOrigin, carrier: entry.irohLease.carrier }
                         : {}),
                     ...(entry.irohLease?.homeCarrier ? { homeCarrier: entry.irohLease.homeCarrier } : {}),
+                    ...(entry.irohLease?.certificateEndpoint ? { certificateEndpoint: entry.irohLease.certificateEndpoint } : {}),
                 });
                 entry.socket = socket;
                 entry.socketTransport = transport;
@@ -1572,10 +1575,12 @@ async function connectManagedServer(
                     credentials, serverId: entry.id,
                     endpointUrl: entry.serverUrl,
                     runtimeOrigin: entry.irohLease?.runtimeOrigin ?? entry.serverUrl,
-                    homeCarrierEndpointId: entry.irohLease?.homeCarrier?.endpointId ?? null,
+                    homeCarrierEndpointId: entry.irohLease?.homeCarrier?.endpointId
+                        ?? entry.irohLease?.certificateEndpoint?.endpoint.leaseId ?? null,
                     request: createServerFetchAtEndpoint({ endpointUrl: entry.serverUrl, serverId: entry.id, credentials,
                         ...(entry.irohLease ? { runtimeOrigin: entry.irohLease.runtimeOrigin } : {}),
                         ...(entry.irohLease?.homeCarrier ? { homeCarrier: entry.irohLease.homeCarrier } : {}),
+                        ...(entry.irohLease?.certificateEndpoint ? { certificateEndpoint: entry.irohLease.certificateEndpoint } : {}),
                     }),
                     isCurrent: () => isManagedServerActive(entry) && entry.socket === socket && entry.credentials === credentials,
                 }) : null;
@@ -1823,6 +1828,7 @@ async function connectManagedServer(
                         accountEncryptionObservation: entry.accountEncryptionObservation?.binding,
                         ...(carrier ? { runtimeOrigin: carrier.runtimeOrigin } : {}),
                         ...(carrier?.homeCarrier ? { homeCarrier: carrier.homeCarrier } : {}),
+                        ...(carrier?.certificateEndpoint ? { certificateEndpoint: carrier.certificateEndpoint } : {}),
                     });
                     fireAndForget((async () => {
                         const encryption = await getOrCreateEncryption(entry);
@@ -1908,6 +1914,7 @@ async function acquireManagedServerReachability(entry: ManagedConcurrentServer):
         // An ingress-less secondary Home has no URL a platform fetch can probe,
         // so readiness is proven over the same carrier its requests will use.
         homeCarrier: entry.irohLease?.homeCarrier ?? null,
+        ...(entry.irohLease.certificateEndpoint ? { certificateEndpoint: entry.irohLease.certificateEndpoint } : {}),
     });
 
     if (

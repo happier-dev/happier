@@ -260,8 +260,10 @@ function observeWorkflowMachineWake(accountId: string, machineId?: string) {
 
 describe("workflowRunService (integration)", () => {
     let harness: LightSqliteHarness;
+    let captureSqliteStatement: ((sql: string) => void) | undefined;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-workflow-runs-", initAuth: true,
+            onSqliteStatementAttempt: sql => captureSqliteStatement?.(sql),
             // Shared-DB QA installs the real query extension, which must preserve
             // provider-native SQL objects through its argument cloning.
             env: { HAPPIER_STACK_SHARED_DB_SOURCE_STACK: "workflow-storage-integration" } });
@@ -3803,10 +3805,12 @@ describe("workflowRunService (integration)", () => {
         await expect(db.automationRun.findUnique({ where: { id: rejectedRunId } })).resolves.toBeNull();
     });
 
-    it("admits caller-bound invocation ids once and rejects conflicting or foreign parents", async () => {
+    it.each([false, true])("admits caller-bound invocation ids once and rejects conflicting or foreign parents (origin Session: %s)", async (withOrigin) => {
         const seeded = await seed();
         const runId = randomUUID();
-        await admitWorkflowRun({ accountId: seeded.accountId, runId, origin: { kind: "direct", originSessionId: seeded.sessionId }, machineId: seeded.machineId, acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId, originSessionId: seeded.sessionId }) });
+        const originSession = withOrigin ? { originSessionId: seeded.sessionId } : {};
+        await admitWorkflowRun({ accountId: seeded.accountId, runId, origin: { kind: "direct", ...originSession },
+            machineId: seeded.machineId, acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId, ...originSession }) });
         const rootId = randomUUID();
         await initializeWorkflowRunExecution({ accountId: seeded.accountId, runId, expectedRevision: 0, checkpointEnvelope: checkpointEnvelope(seeded.accountId, runId, rootId, 1n), rootInvocation: { id: rootId, contentEnvelope: progressEnvelope({ ...seeded, runId, id: rootId, sequence: 0n, parentRecordId: null, memberOrdinal: 0n }) } });
         const childId = `workflow-child-é-${randomUUID()}`;
@@ -3815,10 +3819,29 @@ describe("workflowRunService (integration)", () => {
             runId,
             expectedRevision: 1,
             checkpointEnvelope: checkpointEnvelope(seeded.accountId, runId, rootId, 2n),
-            invocations: [{ id: childId, sequence: 1n, parentRecordId: rootId, memberOrdinal: 0n, contentEnvelope: progressEnvelope({ ...seeded, runId, id: childId, sequence: 1n, parentRecordId: rootId, memberOrdinal: 0n }) }],
+            invocations: [{ id: childId, sequence: 1n, parentRecordId: rootId, memberOrdinal: 0n, lifecycle: "admitting",
+                contentEnvelope: progressEnvelope({ ...seeded, runId, id: childId, sequence: 1n, parentRecordId: rootId, memberOrdinal: 0n }) }],
         } as const;
-        await expect(admitWorkflowInvocationsWithClaim(request)).resolves.toMatchObject({ disposition: "created", parentRevision: 2, invocations: [{ id: childId, sequence: "1" }] });
-        await expect(admitWorkflowInvocationsWithClaim(request)).resolves.toMatchObject({ disposition: "existing", parentRevision: 2, invocations: [{ id: childId, sequence: "1" }] });
+        let invocationSelects = 0;
+        captureSqliteStatement = sql => {
+            if (/^\s*SELECT\b/i.test(sql) && /\bWorkflowRunInvocation\b/.test(sql)) invocationSelects++;
+        };
+        try {
+            await expect(admitWorkflowInvocationsWithClaim(request)).resolves.toMatchObject({ disposition: "created", parentRevision: 2,
+                invocations: [{ id: childId, sequence: "1", lifecycle: "admitting" }] });
+        } finally {
+            captureSqliteStatement = undefined;
+        }
+        const readSessionHint = () => db.accountChange.findFirst({ where: { accountId: seeded.accountId, kind: "session", entityId: seeded.sessionId } });
+        const sessionHint = await readSessionHint();
+        if (withOrigin) {
+            expect(sessionHint).toMatchObject({ hint: { kind: "workflow-run-delivery", runId, revision: 2 } });
+        } else {
+            expect(sessionHint).toBeNull();
+        }
+        await expect(admitWorkflowInvocationsWithClaim(request)).resolves.toMatchObject({ disposition: "existing", parentRevision: 2,
+            invocations: [{ id: childId, sequence: "1", lifecycle: "admitting" }] });
+        await expect(readSessionHint()).resolves.toEqual(sessionHint);
         await expect(admitWorkflowInvocationsWithClaim({
             ...request,
             invocations: [{
@@ -3834,6 +3857,10 @@ describe("workflowRunService (integration)", () => {
         await initializeWorkflowRunExecution({ accountId: seeded.accountId, runId: otherRunId, expectedRevision: 0, checkpointEnvelope: checkpointEnvelope(seeded.accountId, otherRunId, otherRootId, 1n), rootInvocation: { id: otherRootId, contentEnvelope: progressEnvelope({ ...seeded, runId: otherRunId, id: otherRootId, sequence: 0n, parentRecordId: null, memberOrdinal: 0n }) } });
         const foreignChildId = randomUUID();
         await expect(admitWorkflowInvocationsWithClaim({ ...request, expectedRevision: 2, checkpointEnvelope: checkpointEnvelope(seeded.accountId, runId, rootId, 2n), invocations: [{ id: foreignChildId, sequence: 2n, parentRecordId: otherRootId, memberOrdinal: 1n, contentEnvelope: progressEnvelope({ ...seeded, runId, id: foreignChildId, sequence: 2n, parentRecordId: otherRootId, memberOrdinal: 1n }) }] })).rejects.toMatchObject({ code: "invalid_input" });
+        // A no-origin allocation needs the existing-ID lookup and the batched
+        // parent/slot/sequence check. It has no attention or delivery work.
+        console.info("WORKFLOW_ADMIT_INVOCATION_SELECTS", { withOrigin, invocationSelects });
+        if (!withOrigin) expect(invocationSelects).toBeLessThanOrEqual(2);
     });
 
     it.each(["queued", "reclaimed", "started", "summary", "retained_cipher"] as const)("claims the frozen predecessor %s frontier without replaying effects or starving following Workflow work", async (frontier) => {

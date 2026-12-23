@@ -17,16 +17,23 @@ import { runRequesterAttributionCase, withAdmittedSessionRun, type AdmittedSessi
 
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
-import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_WAIT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { listExecutionRunMarkers } from '@/daemon/executionRunRegistry';
+import { createHostWorkerUpdatePublication } from '@/agent/runtime/session/contextOnly/hostWorkerUpdatePublication';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { acquireExecutionRunRuntimeSnapshot } from '@/rpc/handlers/executionRuns/acquireExecutionRunRuntimeSnapshot';
+import type { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import type {
@@ -36,6 +43,8 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { CLAWPATCH_PLUGIN } from '../../../../../../../packages/plugins/review-slices/src/manifest';
+import { ROBOREV_PLUGIN } from '../../../../../../../packages/plugins/review-panels/src/manifest';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 
 const presentUser = { verifiedPeerAuthority: 'present_user' } as const;
 const readRun = async (fixture: AdmittedSessionRunFixture, runId: string) => fixture.bridge
@@ -55,6 +64,48 @@ const rawStart = (fixture: AdmittedSessionRunFixture, input: Record<string, unkn
   }, presentUser);
 
 describe('ExecutionRunHostBridge admitted registry integration', () => {
+  it.each(['runner', 'provider', 'connected-account', 'team'] as const)('refuses an explicit %s on a named native RoboRev panel before creating a Run', async binding => {
+    const runner = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const engine = { kind: 'agent' as const, identity: { pluginId: ROBOREV_PLUGIN.manifest.id, localId: 'roborev' } };
+    await withAdmittedSessionRun({ directOwner: true,
+      runtimePluginIds: [ROBOREV_PLUGIN.manifest.id, runner.identity.pluginId, 'happier.scm.backend.git'],
+      run: async fixture => {
+        runScmExecutable(fixture.directory, 'git', ['init']);
+        await writeFile(join(fixture.directory, 'units.ts'), 'export const units = 1;\n');
+        runScmExecutable(fixture.directory, 'git', ['add', 'units.ts']);
+        runScmExecutable(fixture.directory, 'git', ['-c', 'user.name=Review Fixture', '-c', 'user.email=review@example.test',
+          'commit', '-m', 'Initial units']);
+        await writeFile(join(fixture.directory, 'units.ts'), 'export const units = 100;\n');
+        const engineId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
+          fixture.admittedRuntime.registry.contributes.agents), engine.identity);
+        if (!engineId) throw new Error('The bundled RoboRev runtime was not admitted');
+        const intentInput = ReviewStartInputSchema.parse({
+          sessionId: fixture.session.sessionId,
+          cwd: fixture.directory,
+          scope: 'changes',
+          changeType: 'uncommitted',
+          instructions: 'Review the units conversion.',
+          reviewers: [{ kind: 'engine', engineId, options: { panel: 'checkout' } }],
+        });
+        const selections = {
+          runner: { runnerAgentTarget: runner },
+          provider: { modelSelection: { agentTargetKey: resolveBackendTargetKeyV2(engine),
+            providerConnectionId: 'pc_panel_fixture', modelId: 'selected-model' } },
+          'connected-account': { modelSelection: { source: 'connected_account' as const,
+            purpose: { consumer: runner.identity, purpose: 'review' }, endpointTemplateId: 'fixture-responses',
+            agentTargetKey: resolveBackendTargetKeyV2(engine), modelId: 'selected-model' } },
+          team: { modelSelection: undefined, teamCredentialModel: { kind: 'team_credential_provider_model' as const,
+            teamId: 'review-team', resourceId: 'review-model', expectedResourceRevision: 1,
+            deliveryMode: 'brokered' as const, agentTargetKey: resolveBackendTargetKeyV2(engine), modelId: 'selected-model' } },
+        };
+        await expect(fixture.start({ intent: 'review', backendTarget: engine, intentInput, ...selections[binding] }))
+          .rejects.toMatchObject({ code: 'roborev_panel_account_unsupported',
+            details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+        expect(await listExecutionRunMarkers()).toEqual([]);
+      },
+    });
+  });
+
   it.each([true, false])('completes an attached execution-only Review through the public Action (explicit runner: %s)', async explicitRunner => {
     await withAdmittedSessionRun({ directOwner: true,
       prepareAccountRoleOverrides: true,
@@ -171,6 +222,37 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       } finally { await fixture.bridge!.stop(started.runId); await fixture.bridge!.waitForTerminal(started.runId); }
     } });
   });
+  it('reads the Machine isolation policy for a detached Run started through the registered handlers', async () => {
+    await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
+      let manager: ExecutionRunHostBridge | undefined;
+      const registration = registerExecutionRunHandlers(
+        new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' }), {
+          sessionId: null, cwd: fixture.directory, machineId: fixture.requesterWorkAttributionV1.machineId,
+          serverId: fixture.requesterWorkAttributionV1.serverId, serverUrl: fixture.serverHttpBaseUrl,
+          parentProvider: 'claude', sendAcp: async () => {}, readPromptCredentials: async () => fixture.credentials,
+          resolveExecutionRunProfileCatalog: () => acquireExecutionRunRuntimeSnapshot({ sessionId: null,
+            machineId: fixture.requesterWorkAttributionV1.machineId }),
+          readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {
+            isolationV1: { environment: 'managed-guest', provisionerId: 'example.machine/guest' },
+            isolationPolicyV1: { configuredSandboxes: {}, workKinds: {
+              sessions: { kind: 'directly' }, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' },
+            }, agentNativeSandboxEnabled: true },
+          } }),
+          onManagerCreated: created => { manager = created; },
+        });
+      try {
+        const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
+          fixture.admittedRuntime.registry.contributes.agents), fixture.agentIdentity)!;
+        await expect(manager!.start({ sessionId: null, intent: 'plan', backendTarget: { kind: 'builtInAgent', agentId },
+          instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+          ioMode: 'request_response', modelSelection: null, connectedServices: null, promptCredentials: fixture.credentials,
+        })).rejects.toMatchObject({ rpcErrorCode: 'target_unavailable', details: {
+          issues: [{ code: 'not_available_in_sandbox_type', path: ['configuration', 'nativeSandbox'] }],
+        } });
+        expect(fixture.nativeDetachedOpen).not.toHaveBeenCalled();
+      } finally { registration.dispose(); }
+    } });
+  });
   it('refuses an unavailable Machine sandbox choice before creating a detached Run', async () => {
     await withAdmittedSessionRun({ directOwner: true,
       machineMetadata: {
@@ -210,7 +292,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
           instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
           ioMode: 'request_response', modelSelection: null, connectedServices: null,
           ...(nativeSandbox === undefined ? {} : { nativeSandbox }),
-        }, { surface: 'rpc', authority: 'present_user' });
+        }, { surface: 'rpc', authority: 'present_user', runtimeAccountId: fixture.requesterWorkAttributionV1.accountId });
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
         if (!result.ok) throw new Error(result.errorCode);
         const started = ExecutionRunStartResponseSchema.parse(result.result);
@@ -351,6 +433,56 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     });
   });
 
+  it('publishes a detached finite receipt once, with Workflow usage staying in its invocation', async () => {
+    const received: unknown[] = [];
+    const plan = JSON.stringify({ summary: 'Complete.', sections: [{ title: 'Steps', items: ['Review the change'] }] });
+    await withAdmittedSessionRun({ directOwner: true, machineRunOwner: true,
+      machineRunAgentIsolation: requester => ({
+        requesterIdentity: { kind: 'isolated', requester, separationRequired: false }, read: () => undefined,
+      }),
+      observeUsagePost: (_authorization, body) => received.push(body),
+      run: async fixture => {
+        fixture.nativeDetachedOpen.mockImplementation(async () => {
+          let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+          return {
+            watch(listener) { publish = listener; return { dispose() {} }; },
+            async send(input) {
+              const turnId = input.delivery.turnId;
+              publish?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+              publish?.({ kind: 'turn-start', turnId, startedBy: 'host' });
+              publish?.({ kind: 'usage-observed', observationId: 'native-finite-receipt', turnId,
+                source: 'provider', scope: 'turn_delta',
+                tokens: { input: 8, output: 4, reasoning: null, cacheRead: null, cacheWrite: null, total: null } });
+              publish?.({ kind: 'message-delta', turnId, channel: 'assistant', text: plan });
+              publish?.({ kind: 'turn-complete', turnId });
+              return { status: 'admitted' };
+            },
+            async dispose() {},
+          };
+        });
+        const bridge = fixture.bridge!;
+        const launch = { sessionId: null, intent: 'plan', requesterWorkAttributionV1: fixture.requesterWorkAttributionV1 } as const;
+        const workflow: unknown[] = [];
+        const child = await fixture.start({ ...launch, workflowRunId: 'fixture-workflow', localInputId: 'workflow-input',
+          workflowObservationSink: { workflowRunId: 'fixture-workflow', async commit(event) {
+            if (event.kind === 'usage') workflow.push(event.usage);
+          } } });
+        await bridge.waitForTerminal(child.runId);
+        expect(bridge.getPublic(child.runId)).toMatchObject({ status: 'succeeded' });
+        expect(workflow).toHaveLength(1);
+        expect(received).toEqual([]);
+
+        const direct = await fixture.start(launch);
+        await bridge.waitForTerminal(direct.runId);
+        expect(bridge.getPublic(direct.runId)).toMatchObject({ status: 'succeeded' });
+        await vi.waitFor(() => expect(received).toEqual([expect.objectContaining({
+          subject: { kind: 'account_runtime', v: 1 }, tokens: expect.objectContaining({ input: 8, output: 4, reasoning: null }),
+        })]));
+        expect(received[0]).not.toHaveProperty('sessionId');
+      },
+    });
+  });
+
   it('persists streamed child tool provenance from its admitted runtime through the Run scope', async () => {
     const observations: unknown[] = [];
     await withAdmittedSessionRun({ directOwner: true, observeTranscriptObservation: payload => observations.push(payload), run: async fixture => {
@@ -479,22 +611,71 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     } });
   });
 
-  it('releases a terminal child with an unaccepted parent report while another child stays active', async () => {
-    await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
+  it.each(['failed', 'succeeded'] as const)('delivers one %s Run notice to its launching Session with reporting disabled', async status => {
+    const notices: { sessionId: string; localId: string }[] = [];
+    await withAdmittedSessionRun({ directOwner: true, resume: true,
+      observeTranscriptObservation: input => {
+        const { sessionId, localId } = SessionTranscriptObservationInputSchema.parse(input);
+        if (localId.startsWith('execution-run-worker-update:')) notices.push({ sessionId, localId });
+      }, run: async fixture => {
       const completed = createNativeSessionBoundary();
       const sibling = createNativeSessionBoundary();
       fixture.nativeOpen.mockImplementationOnce(completed.open).mockImplementationOnce(sibling.open);
-      const first = await fixture.start({ notifyParentOnCompletion: true, runReportPolicy: { preset: 'everything' } });
+      const sessionId = fixture.session.sessionId;
+      const first = await fixture.start({ notifyParentOnCompletion: false, retentionPolicy: 'resumable',
+        launchOrigin: { kind: 'session', sessionId } });
       await completed.waitForInputs(1);
       const second = await fixture.start();
       await sibling.waitForInputs(1);
 
-      completed.complete();
-      await wait(fixture, first.runId);
+      const controller = new AbortController();
+      const bridge = fixture.bridge!;
+      const publication = createHostWorkerUpdatePublication({ getSession: () => fixture.session, agentId: 'codex' });
+      fixture.session.setExecutionRunWorkerUpdateSource(bridge);
+      publication.bind(fixture.session);
+      const wake = fixture.session.waitForExecutionRunWorkerUpdateChange(controller.signal);
+      const actions = createExecutionRunRpcActionExecutor({ manager: bridge,
+        context: { cwd: fixture.directory, sessionId },
+        isExecutionRunsEnabled: () => true,
+        policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      });
+      const terminal = actions.execute(EXECUTION_RUN_WAIT_ACTION_ID_V1, { sessionId, runId: first.runId },
+        { surface: 'rpc', authority: 'present_user', signal: controller.signal });
+      try {
+        if (status === 'failed') {
+          completed.end({ cause: 'processExited', retryable: false, diagnostic: {
+            code: 'usage_limit', message: 'Vendor diagnostic with private path', severity: 'error',
+          } });
+        } else {
+          completed.complete();
+        }
+        await expect(terminal).resolves.toMatchObject({ ok: true, result: { ok: true, status, result: { run: {
+          runId: first.runId, status, ...(status === 'failed' ? { error: { code: 'usage_limit' } } : {}),
+        } } } });
+        const pending = await fixture.session.prepareExecutionRunWorkerUpdates({ signal: controller.signal });
+        expect(pending.filter(item => item.update.workerId === first.runId)).toHaveLength(1);
+        await expect(wake).resolves.toBe(true);
+      } finally {
+        controller.abort();
+        publication.dispose();
+      }
       await vi.waitFor(() => expect(completed.isDisposed()).toBe(true));
       const signal = new AbortController().signal;
-      const pending = await fixture.bridge!.prepareWorkerUpdates(fixture.session.sessionId, { signal });
-      expect(pending.map(item => item.update.workerId)).toContain(first.runId);
+      const notice = await fixture.session.takeExecutionRunWorkerUpdate(signal);
+      expect(notice?.update.workerId).toBe(first.runId);
+      await vi.waitFor(() => expect(notices).toEqual([{ sessionId, localId: notice!.localId }]));
+      const update = notice?.update;
+      expect(update).toMatchObject({
+        ownerState: status,
+        executionRunOutcome: { resumeHandle: { kind: 'provider_session.v1', providerSessionId: 'registry-native-session' },
+          ...(status === 'failed' ? { error: { code: 'usage_limit', message: expect.any(String) } } : {}) },
+      });
+      const prompt = renderWorkerUpdatePromptBlockV1(update!);
+      expect(prompt).toContain('"providerSessionId":"registry-native-session"');
+      if (status === 'failed') {
+        expect(prompt).toContain('"code":"usage_limit"');
+        expect(prompt).not.toContain('Vendor diagnostic with private path');
+      }
       expect(sibling.isDisposed()).toBe(false);
       expect(await readRun(fixture, second.runId)).toMatchObject({ status: 'running', turnInFlight: true });
 
@@ -697,7 +878,8 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         context: { cwd: fixture.directory, sessionId: fixture.session.sessionId }, isExecutionRunsEnabled: () => true,
         policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
       });
-      const caller = { surface: 'rpc', authority: 'present_user' } as const;
+      // The registrar names the host's own Account on every call it dispatches.
+      const caller = { surface: 'rpc', authority: 'present_user', runtimeAccountId: fixture.requesterWorkAttributionV1.accountId } as const;
       const started = await actions.execute('execution.run.start', {
         sessionId: fixture.session.sessionId, intent: 'agent', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
         instructions: 'Complete without an Ask.', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',

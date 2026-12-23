@@ -2,6 +2,7 @@ import { THEME_ACTION_IDS, isThemeActionId } from '@happier-dev/protocol/actions
 import { ACCOUNT_CLIENT_VIEW_ACTION_IDS, WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { PROFILE_DRAFT_DISCARD_ACTION_ID_V1 } from '@happier-dev/protocol/profiles/profileActionIdsV1';
 import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import {
   buildUiActionDispatchRequestV1, type UiActionDispatchRequestV1,
@@ -22,7 +23,7 @@ import { isWorkflowAuthoringActionId, workflowDraftClientRpcMethod, WorkflowDraf
 import { PluginExecutionOriginActionIdSchema, PluginExecutionOriginActionInputSchemas } from '@happier-dev/protocol/actions/pluginExecutionOriginActionFamily';
 import type { SocketRpcAnsweringClientV1, SocketRpcAnsweringClientCandidateV1 } from '@happier-dev/protocol/socketRpc';
 import { readCliActionBoundSessionId } from './resolveCliActionCallerSession';
-import { readActionPrincipalAccountId } from './actionPrincipalAccount';
+import { readActionPrincipalAccountId, readClientActionRequesterRefusal } from './actionPrincipalAccount';
 import { retainAdmittedClientActionParent } from './admittedClientActionChildren';
 import { MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS } from '@happier-dev/protocol/browser/automation/reverseDispatchV1';
 import { createBrowserAutomationReverseDispatcher } from '@/daemon/browser/automation/reverseDispatch';
@@ -61,10 +62,9 @@ export function createClientActionReverseDispatcher(
     const sideChatAction = isSideChatActionId(actionId);
     const requesterPlanAppAction = actionId === APP_ICON_LIST_ACTION_ID_V1 || actionId === APP_ICON_SET_ACTION_ID_V1
       || actionId === SUPPORTER_CODE_APPLY_ACTION_ID_V1;
-    if ((currentUiContextAction || sideChatAction || requesterPlanAppAction) && !voiceRun && context.actionCaller?.kind === 'session'
-      && (!principalAccountId || context.actionRequestAttributionV1?.requester?.accountId !== principalAccountId)) {
-      return clientNotAvailable();
-    }
+    const requesterRefusal = (currentUiContextAction || sideChatAction || requesterPlanAppAction) && !voiceRun
+      ? readClientActionRequesterRefusal(context) : null;
+    if (requesterRefusal) return requesterRefusal;
     if (exactUiRoute?.rendererId === null) return clientNotAvailable();
     const requestedClientId: unknown = input && typeof input === 'object' ? Reflect.get(input, 'clientId') : undefined;
     const clientId = typeof requestedClientId === 'string' ? requestedClientId : undefined;
@@ -116,6 +116,8 @@ export function createClientActionReverseDispatcher(
       || isUpdatesActionId(actionId)
       || ACCOUNT_APP_SHELL_ACTION_IDS.some(id => id === actionId)
       || ACCOUNT_CLIENT_VIEW_ACTION_IDS.some(id => id === actionId)
+      // The opened draft belongs to Settings after its editor leaves the Session route.
+      || actionId === PROFILE_DRAFT_DISCARD_ACTION_ID_V1
       || ACTION_ID_FAMILIES_V1.clipboard.some(id => id === actionId)
       || ACTION_ID_FAMILIES_V1.command_palette.some(id => id === actionId)
       || isPlanClientActionId(actionId)
@@ -198,7 +200,7 @@ export function createClientActionReverseDispatcher(
     const releaseParent = context.actionCaller?.kind === 'session' && context.authority !== 'present_user'
       && parentRequestId && parentAccountId && executeChild
       ? retainAdmittedClientActionParent(parentRequestId, {
-        accountId: parentAccountId, sessionId: context.actionCaller.sessionId, actionId, executeChild,
+        accountId: parentAccountId, sessionId: context.actionCaller.sessionId, actionId, executeChild, executeChildAtMachine: executeChild,
       })
       : null;
     let issued = false;

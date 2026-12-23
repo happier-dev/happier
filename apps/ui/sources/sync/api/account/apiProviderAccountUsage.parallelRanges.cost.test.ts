@@ -60,7 +60,7 @@ function makeBaseSnapshot(): ProviderAccountUsageSnapshotV1 {
 }
 
 describe('apiProviderAccountUsage parallel uncovered history ranges cost contract', () => {
-    it('fetches disjoint uncovered daily history ranges with bounded concurrency instead of serially', async () => {
+    it('fetches every disjoint uncovered daily history range in one wave', async () => {
         const { getProviderAccountUsageQuota } = await import('./apiProviderAccountUsage');
         const day = 86_400_000;
         const base = makeBaseSnapshot();
@@ -91,11 +91,14 @@ describe('apiProviderAccountUsage parallel uncovered history ranges cost contrac
         // Six non-adjacent earlier days whose observations fall within the current window,
         // plus the current day => 7 disjoint uncovered ranges from resolveProviderAccountUsageRecentHistoryRangesV1.
         const earlierDays = [0, 2 * day, 4 * day, 6 * day, 8 * day, 10 * day];
-        const earlierSamples = earlierDays.map((dayStart, idx) =>
+        // Each summary retains the last observation. The preceding, steadily rising
+        // witness for each day can reach the pace curve only through its history page.
+        const earlierSamples = earlierDays.flatMap((dayStart, idx) => [
             makeSample(dayStart + 1_000, currentWindowStart + 1_000 + idx * 100, 5 + idx * 5),
-        );
+            makeSample(dayStart + 1_050, currentWindowStart + 1_050 + idx * 100, 6 + idx * 5),
+        ]);
         const current = makeSample(currentAt, currentAt, 50);
-        const allSamples = [...earlierSamples, current];
+        const allSamples = [...earlierSamples, makeSample(currentAt - 100, currentAt - 100, 45), current];
         const source = {
             bindingKind: 'account' as const,
             ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' },
@@ -113,16 +116,14 @@ describe('apiProviderAccountUsage parallel uncovered history ranges cost contrac
                 snapshots: allSamples.filter((s) => s.fetchedAtMs >= dayStartAtMs && s.fetchedAtMs < dayStartAtMs + day),
             }),
         );
-        const record = (snapshot: ProviderAccountUsageSnapshotV1) => ({
+        const historyRecord = (snapshot: ProviderAccountUsageSnapshotV1) => ({
             content: { t: 'plain' as const, v: snapshot },
-            metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: day, status: 'ok' },
-            sources: [source],
+            metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs },
         });
 
         let inFlightHistory = 0;
         let maxConcurrentHistory = 0;
         let totalHistoryRequests = 0;
-        const pendingReleases: Array<() => void> = [];
 
         const request = vi.fn(async (url: string, init?: RequestInit) => {
             const parsed = new URL(url, 'https://test.invalid');
@@ -136,7 +137,8 @@ describe('apiProviderAccountUsage parallel uncovered history ranges cost contrac
                 });
             }
             if (parsed.pathname.endsWith('/record')) {
-                return Response.json(record(current));
+                const { content, metadata } = historyRecord(current);
+                return Response.json({ content, metadata: { ...metadata, status: 'ok' }, sources: [source] });
             }
             if (parsed.pathname.endsWith('/day-summaries')) {
                 parseQualifiedConnectedAccountV4StructuredQueryValue(
@@ -179,27 +181,9 @@ describe('apiProviderAccountUsage parallel uncovered history ranges cost contrac
                 totalHistoryRequests += 1;
                 inFlightHistory += 1;
                 maxConcurrentHistory = Math.max(maxConcurrentHistory, inFlightHistory);
-                await new Promise<void>((resolve) => {
-                    const release = () => {
-                        inFlightHistory -= 1;
-                        resolve();
-                    };
-                    pendingReleases.push(release);
-                    if (pendingReleases.length >= 4) {
-                        const wave = pendingReleases.splice(0);
-                        queueMicrotask(() => {
-                            for (const fn of wave) fn();
-                        });
-                    } else {
-                        setTimeout(() => {
-                            const idx = pendingReleases.indexOf(release);
-                            if (idx !== -1) {
-                                pendingReleases.splice(idx, 1);
-                                release();
-                            }
-                        }, 15);
-                    }
-                });
+                // Keep the HTTP responses outstanding until the current dispatch wave has issued.
+                await new Promise<void>(resolve => setImmediate(resolve));
+                inFlightHistory -= 1;
                 const selected = entries.filter(
                     (entry) =>
                         entry.observedAtMs >= query.history.range.startAtMs
@@ -210,7 +194,7 @@ describe('apiProviderAccountUsage parallel uncovered history ranges cost contrac
                     entries: selected.map((entry) => ({
                         id: entry.id,
                         observedAtMs: entry.observedAtMs,
-                        record: record(entry.snapshot),
+                        record: historyRecord(entry.snapshot),
                     })),
                     nextCursor: null,
                 };
@@ -240,8 +224,13 @@ describe('apiProviderAccountUsage parallel uncovered history ranges cost contrac
 
         expect(result.pageFacts?.historyStatus).toBe('complete');
         expect(totalHistoryRequests).toBe(7);
-        // Bounded concurrency: must run up to 4 disjoint ranges in parallel instead of 1-by-1.
-        expect(maxConcurrentHistory).toBeGreaterThanOrEqual(4);
-        expect(maxConcurrentHistory).toBeLessThanOrEqual(4);
+        expect(result.pace).toMatchObject([{ meterId: 'daily', value: {
+            status: 'available',
+            sampleCount: allSamples.length,
+            observedCurve: allSamples.map(sample => ({
+                observedAtMs: sample.observedAtMs, usedFraction: sample.meters[0]!.used! / 100,
+            })),
+        } }]);
+        expect(maxConcurrentHistory, 'uncovered ranges started before the first response').toBe(7);
     });
 });

@@ -48,11 +48,13 @@ const semanticAdapter: PluginUiSemanticSurfaceAdapter<SemanticSurface> = {
 
 function installDocument() {
     const status = { textContent: '', dataset: {}, lang: '', dir: '' };
+    const mount = { textContent: '' };
     const root = {
         dataset: {} as Record<string, string>,
         lang: '',
         dir: '',
         querySelector(selector: string) {
+            if (selector === '[data-role="mount"]') return mount;
             return selector === '[data-role="status"]' ? status : null;
         },
     };
@@ -65,7 +67,7 @@ function installDocument() {
             documentElement: { style: { setProperty() {} } },
         },
     });
-    return { root, status };
+    return { root, status, mount };
 }
 
 async function importMountedReviewPanel(context: RenderContext): Promise<void> {
@@ -89,13 +91,14 @@ async function settleMount(): Promise<void> {
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
 
-async function createFixture() {
+async function createFixture(subPath?: string) {
     return await createPluginUiTestkit({
         identity: { instanceId: 'fixture-instance-71', mountNonce: 'fixture-mount-71' },
         authorPlugin: { id: 'examples.production-hosted-reference', version: '0.1.0' },
         surface: { kind: 'review-panel-test' },
         surfaceContext: surface,
         adapter: semanticAdapter,
+        ...(subPath === undefined ? {} : { subPath }),
     });
 }
 
@@ -107,6 +110,21 @@ describe('production hosted review panel lifecycle', () => {
             Object.defineProperty(globalThis, 'document', originalDocumentDescriptor);
         } else {
             Reflect.deleteProperty(globalThis, 'document');
+        }
+    });
+
+    it.each([
+        ['history', 'history'],
+        ['', 'overview'],
+    ])('renders host location %j as %s', async (subPath, label) => {
+        const fixture = await createFixture(subPath);
+        try {
+            const { mount } = installDocument();
+            await importMountedReviewPanel(fixture.context);
+            await settleMount();
+            expect(mount.textContent).toContain(label);
+        } finally {
+            await fixture.dispose();
         }
     });
 

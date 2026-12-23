@@ -49,7 +49,7 @@ test('a moving-source CLI entry resolves aliases through the worker checkout rat
     await writeFile(fixture.path(path), text);
   };
   for (const path of ['apps/stack/bin/localToolingPackagePin.mjs', ...[
-    'registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs',
+    'registerSourceRuntime.mjs', 'tsx-esbuild-proxy.cjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs',
     'cliRuntimeSidecars.mjs', 'packageExportMatch.cjs',
   ].map(name => `packages/cli-common/${name}`)]) {
     await mkdir(dirname(fixture.path(path)), { recursive: true });

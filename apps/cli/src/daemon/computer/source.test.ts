@@ -18,6 +18,46 @@ function deferred<T>() {
 }
 
 describe.skipIf(process.platform !== 'linux')('computer source status projection', () => {
+  it.each(['window', 'display', 'legacy', 'at frame limit'] as const)('publishes the %s frame with only its authoritative native geometry', async kind => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    const frameLimit = kind === 'at frame limit' ? Buffer.from(png, 'base64').length : undefined;
+    const selected = kind === 'display' ? { kind: 'display', displayId: target.displayId } as const : target;
+    native.call.mockImplementation(async ({ name }) => {
+      if (name === 'check_permissions') return { structuredContent: { x11: true, xsend_event: true } };
+      return { content: [{ type: 'image', mimeType: 'image/png', data: png }], structuredContent: {
+        screenshot_width: 1, screenshot_height: 1, capture_id: 'picture',
+        ...(kind === 'display' ? { display: 'primary', screen_width: 800, screen_height: 600, scale_factor: 1.5 }
+          : { pid: target.pid, window_id: target.windowId, window_bounds: { x: -40, y: 120, width: 400, height: 300 },
+            ...(kind === 'legacy' ? {} : { screenshot_scale: 2 }) }),
+      } };
+    });
+    const source = createComputerCaptureSource({ sessionId: 'native-geometry', target: selected, executablePath: '/managed/cua-driver' });
+    const frames: MachineLiveStreamFrameV1[] = [];
+    const stream = await source.adapter.start({ streamId: 'native-geometry', streamFamily: 'screen',
+      sourceMachineId: 'machine', targetMachineId: 'machine', caps: {},
+      startRequest: { v: 1, streamId: 'native-geometry', streamFamily: 'screen', sourceId: source.sourceId, codecId: 'image.frame.v1',
+        routeKind: 'loopback_direct', sourceMachineId: 'machine', targetMachineId: 'machine' },
+      startedAtMs: 0, expiresAtMs: 60_000, nowMs: () => 0,
+      getFramePayloadByteLimit: frame => frame.payloadKind === 'image_keyframe' ? frameLimit : undefined,
+      offerFrame(frame) { frames.push(frame); return { ok: true }; }, applyControl: () => ({ ok: true }), emitReceipt() {} });
+    try {
+      expect(stream.ok).toBe(true);
+      const images = frames.filter(frame => frame.payloadKind === 'image_keyframe');
+      expect(images).toHaveLength(1);
+      expect(native.tools.filter(tool => tool.name === 'get_window_state' || tool.name === 'get_desktop_state')).toHaveLength(1);
+      if (kind === 'legacy' || kind === 'at frame limit') {
+        expect(images[0]?.payloadBase64).toBe(png);
+      } else {
+        const bytes = Buffer.from(images[0]!.payloadBase64, 'base64');
+        expect(bytes.toString('ascii', 37, 41)).toBe('hgEO');
+        const computer = await import('@happier-dev/protocol/computer/v1');
+        expect(computer.readComputerPngNativeGeometry(bytes)).toEqual(kind === 'window'
+          ? { kind, bounds: { x: -40, y: 120, width: 400, height: 300 }, scaleFactor: 2 }
+          : { kind, bounds: { x: 0, y: 0, width: 800, height: 600 }, scaleFactor: 1.5 });
+      }
+    } finally { if (stream.ok) await stream.session.stop(); await source.close(); }
+  });
+
   it('grounds viewer clicks without collecting a discarded accessibility tree', async () => {
     native.call.mockImplementation(async ({ name }) => name === 'get_window_state' ? observation()
       : { structuredContent: { effect: 'unverifiable' } });
@@ -36,6 +76,73 @@ describe.skipIf(process.platform !== 'linux')('computer source status projection
       expect(native.tools.filter(tool => tool.name === 'get_window_state' && tool.arguments.include_accessibility_tree === true)).toHaveLength(1);
     } finally { await stream.session.stop(); await source.close(); }
   });
+
+  it('discards a native observation when its request is canceled before the reply', async () => {
+    const entered = deferred<void>();
+    const reply = deferred<ReturnType<typeof observation>>();
+    native.call.mockImplementation(async ({ name }) => {
+      if (name !== 'get_window_state') return { structuredContent: { x11: true, xsend_event: true } };
+      entered.resolve();
+      return reply.promise;
+    });
+    const source = createComputerCaptureSource({ sessionId: 'live-observation', target, executablePath: '/managed/cua-driver' });
+    const controller = new AbortController();
+    const reason = new Error('share stopped');
+    try {
+      const observed = source.observe('agent', controller.signal);
+      await entered.promise;
+      controller.abort(reason);
+      reply.resolve(observation());
+      await expect(observed).rejects.toBe(reason);
+      const reads = native.tools.filter(tool => tool.name === 'get_window_state').length;
+      await expect(source.observe('agent', controller.signal)).rejects.toBe(reason);
+      expect(native.tools.filter(tool => tool.name === 'get_window_state')).toHaveLength(reads);
+      expect(await source.observe('human')).toMatchObject({ geometry: { captureWidth: 200, captureHeight: 100 } });
+    } finally { await source.close(); }
+  });
+
+  it('shares one in-flight native frame between viewers and captures fresh after they stop', async () => {
+    const entered = deferred<void>();
+    const reply = deferred<ReturnType<typeof observation>>();
+    native.call.mockImplementation(async ({ name }) => {
+      if (name !== 'get_window_state') return { structuredContent: { x11: true, xsend_event: true } };
+      entered.resolve();
+      return reply.promise;
+    });
+    const source = createComputerCaptureSource({ sessionId: 'shared-capture', target, executablePath: '/managed/cua-driver' });
+    const frames: MachineLiveStreamFrameV1[] = [];
+    const start = (streamId: string) => source.adapter.start({ streamId, streamFamily: 'screen',
+      sourceMachineId: 'machine', targetMachineId: 'machine', caps: {},
+      startRequest: { v: 1, streamId, streamFamily: 'screen', sourceId: source.sourceId, codecId: 'image.frame.v1',
+        routeKind: 'loopback_direct', sourceMachineId: 'machine', targetMachineId: 'machine' },
+      startedAtMs: 0, expiresAtMs: 60_000, nowMs: () => 0,
+      offerFrame(frame) { frames.push(frame); return { ok: true }; }, applyControl: () => ({ ok: true }), emitReceipt() {} });
+    const reads = () => native.tools.filter(tool => tool.name === 'get_window_state').length;
+    try {
+      const first = start('viewer');
+      await entered.promise;
+      const second = start('observer');
+      reply.resolve(observation());
+      const viewers = await Promise.all([first, second]);
+      try {
+        expect(viewers.map(viewer => viewer.ok)).toEqual([true, true]);
+        const keyframes = frames.filter(frame => frame.payloadKind === 'image_keyframe');
+        expect(keyframes.map(frame => frame.streamId)).toEqual(['viewer', 'observer']);
+        expect(keyframes[0]?.payloadBase64).toBe(keyframes[1]?.payloadBase64);
+        expect(reads()).toBe(1);
+      } finally {
+        await Promise.all(viewers.map(viewer => viewer.ok && viewer.session.stop()));
+      }
+
+      const reopened = await start('reopened');
+      if (!reopened.ok) throw new Error(reopened.reasonCode);
+      try {
+        expect(frames.filter(frame => frame.streamId === 'reopened' && frame.payloadKind === 'image_keyframe')).toHaveLength(1);
+        expect(reads()).toBe(2);
+      } finally { await reopened.session.stop(); }
+    } finally { await source.close(); }
+  });
+
   it.each(['first', 'subsequent'] as const)('preserves safe native capture refusals and hides unknown errors on the %s frame', async phase => {
     for (const failure of ['capture_permission_denied', 'capture_permission_unknown', 'target_mismatch', 'target_not_found', 'capture_unavailable', 'driver_unavailable', 'driver_result_invalid', 'unknown-code', 'exception']) {
       let failCapture = phase === 'first';

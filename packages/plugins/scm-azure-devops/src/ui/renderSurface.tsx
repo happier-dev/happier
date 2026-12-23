@@ -68,6 +68,7 @@ import {
   TriageDetailInstance,
   TriageDetailPanel,
   TriageDetailStory,
+  TriageHappierReviewSummary,
   TriageDetailChangeSummary,
   TriageDetailChecks,
   type TriageActivityEventV1,
@@ -260,11 +261,13 @@ function AzureActionsPanel({
   input,
   overview,
 }: Readonly<{ input: TriageDetailSurfaceInputV1; overview: AzureDetailOverviewV1 }>): React.ReactElement {
+  const [publishing, setPublishing] = React.useState(false);
+  const publicationOffered = overview.state.presentation === 'active';
   return (
     <Stack gap="small">
-      <AzureMutationControls input={input} overview={overview} />
-      {overview.state.presentation === 'active'
-        ? <AzureReviewPublicationControls input={input} />
+      {publishing && publicationOffered ? null : <AzureMutationControls input={input} overview={overview} />}
+      {publicationOffered
+        ? <AzureReviewPublicationControls input={input} open={publishing} onOpenChange={setPublishing} />
         : null}
     </Stack>
   );
@@ -425,6 +428,8 @@ function OverviewPanel({
           * already states what this pull request currently is. A tab of their own would put a
           * destructive control behind a click that says nothing about what is behind it.
           */}
+        <TriageHappierReviewSummary admittedReview={input.admittedReview} reviewSkip={input.reviewSkip}
+          observedHead={input.observation.snapshot.reviewRevision?.headSha} />
         {withWrites ? <AzureActionsPanel input={input} overview={overview} /> : null}
         {story ? null : <>
           <Divider />

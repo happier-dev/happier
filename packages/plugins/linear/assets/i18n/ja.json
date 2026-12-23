@@ -164,5 +164,6 @@
   "plugins.linear.activity.label": "この Linear issue のコメント",
   "plugins.linear.activity.empty.description": "Linear のこの issue へのコメントがここに表示されます。",
   "plugins.linear.activity.more": "さらにコメントを表示",
-  "plugins.linear.activity.refresh": "Linear からコメントを再読み込み"
+  "plugins.linear.activity.refresh": "Linear からコメントを再読み込み",
+  "plugins.linear.actions.linear.list-issue-subjects": "Linear の課題一覧を表示"
 }

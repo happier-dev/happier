@@ -2,6 +2,7 @@ import * as React from 'react';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { View } from 'react-native';
 import type { DeploymentBackupRestoreResultV1 } from '@happier-dev/protocol';
+import { DeploymentBackupManifestSchema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { ActionFailureCauseV1Schema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -37,7 +38,7 @@ import { actionOperationStore } from '@/sync/domains/actionOperations/actionOper
 import { DeploymentRestoreMysqlDestinationV1Schema, type DeploymentBackupSourceV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentUiRestoreInput } from './deploymentActions';
 import { readDeploymentActionError } from './deploymentActionOutcome';
-import { readDeploymentRefusalRecovery } from './deploymentPresentation';
+import { formatDeploymentBackupExcludedSchemas, presentDeploymentRestoreReceiptGuidance, readDeploymentRefusalRecovery } from './deploymentPresentation';
 import {
   isDeploymentRestoreCheckStale,
   readDeploymentRestorePreparation,
@@ -378,6 +379,7 @@ function DeploymentRestoreSheet(
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
 
   const preparation = step.kind === 'prepared' ? step.preparation : null;
+  const preparedExclusions = formatDeploymentBackupExcludedSchemas(preparation?.excludedPostgresSchemas);
   // Every step after Choose holds a chosen backup; an unchosen sheet only ever shows Choose.
   const backup = target?.backup ?? null;
   const takenAtMs = preparation?.takenAtMs ?? backup?.takenAtMs ?? null;
@@ -498,8 +500,12 @@ function DeploymentRestoreSheet(
     const integrityUnavailable = restored && !result.verified;
     const superseded = result.kind === 'superseded';
     const evidence = isRecord(result.evidence) ? result.evidence : null;
+    const source = restored ? DeploymentBackupManifestSchema.safeParse(evidence?.source) : null;
+    const restoredExclusions = formatDeploymentBackupExcludedSchemas(
+      source?.success && source.data.schemaVersion === 2 ? source.data.postgresScope.excludedSchemas : undefined);
     const freshTarget = freshRestore && restored ? DeploymentRestoreMysqlDestinationV1Schema.safeParse(evidence?.destination) : null;
     const code = typeof evidence?.code === 'string' ? evidence.code : result.kind;
+    const guidance = presentDeploymentRestoreReceiptGuidance(result, code, evidence?.safetyBackup);
     const fallbackReason = freshRestore
       ? [freshTarget?.success ? t('projects.deployments.settingsSections.restoreExtended.freshVerifiedTarget', { target: freshTarget.data.targetName }) : '',
         t('projects.deployments.settingsSections.restoreExtended.freshConnections')].filter(Boolean).join(' ')
@@ -520,9 +526,6 @@ function DeploymentRestoreSheet(
         : result.kind === 'outcome_unknown' ? freshRestore ? 'projects.deployments.settingsSections.restoreExtended.freshUnknown'
           : 'projects.deployments.restoreUnknown'
         : 'projects.deployments.restoreRecoveryRequired');
-    const nextStep = result.kind === 'notActivated' ? result.nextAction === 'checkServiceHealth'
-      ? t('projects.deployments.restoreCheckWriters') : result.nextAction === 'retryFreshDatabaseRestore'
-        ? t('projects.deployments.settingsSections.restoreExtended.freshRetry') : undefined : undefined;
     const technicalDetails = failure?.technicalDetails.map(line => `${line.label}: ${line.value}`);
     return (
       <ListPresentationProvider value="page" pageInsets="contained">
@@ -530,9 +533,10 @@ function DeploymentRestoreSheet(
           {attention ? (
             <AttentionBanner
               testID={testID}
-              title={title}
-              description={result.kind === 'notActivated' && failure?.reason === fallbackReason ? undefined : (failure?.reason ?? undefined)}
-              points={nextStep ? [[nextStep]] : undefined}
+              title={guidance.title ?? title}
+              description={guidance.reason
+                ?? (result.kind === 'notActivated' && failure?.reason === fallbackReason ? undefined : failure?.reason ?? undefined)}
+              points={guidance.points}
               details={technicalDetails}
               tone="danger"
               announce="alert"
@@ -550,6 +554,7 @@ function DeploymentRestoreSheet(
               diagnosticDetail={technicalDetails?.join('\n')}
             />
           )}
+          {restoredExclusions ? <Text>{restoredExclusions}</Text> : null}
           {stepRows}
           {setChrome ? null : footer}
         </View>
@@ -575,6 +580,7 @@ function DeploymentRestoreSheet(
             : uploadTarget && !target ? t('projects.deployments.restoreChooseLead', { name: props.name })
             : t('projects.deployments.restoreLead', { name: props.name })}
         </Text>
+        {preparedExclusions ? <Text>{preparedExclusions}</Text> : null}
         {facts.length > 0 ? <ItemGroup testID="project-deployments.restore.facts" header="none">
           {facts.map((fact) => (
             <Item

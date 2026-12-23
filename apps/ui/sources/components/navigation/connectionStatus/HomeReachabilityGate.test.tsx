@@ -56,6 +56,15 @@ describe('HomeReachabilityGate', () => {
         storage.setState(initialStorageState, true);
     });
 
+    it.each(['line', 'pane'] as const)('says that another Home answered, not only that it cannot be reached (%s)', async (variant) => {
+        setHealth('server_unreachable');
+        storage.setState({ endpointReason: 'home-identity-mismatch' });
+        const { HomeReachabilityGate } = await import('./HomeReachabilityGate');
+        const screen = await renderScreen(<HomeReachabilityGate variant={variant}>{null}</HomeReachabilityGate>);
+        expect(screen.getTextContent()).toContain('errors.homeIdentityMismatch');
+        expect(screen.findByTestId('home-unreachable-retry')).not.toBeNull();
+    });
+
     it('keeps the quiet loading state while the Home is still connecting', async () => {
         const { HomeReachabilityGate } = await import('./HomeReachabilityGate');
         const screen = await renderScreen(
@@ -217,20 +226,23 @@ describe('HomeReachabilityGate', () => {
             expect(screen.findByTestId('session-list-query-empty-state')).toBeTruthy();
         });
 
-        it('says so in place of an invitation to start when the column has no Sessions', async () => {
+        it.each([
+            { kind: 'create_session' as const, targetLabel: 'Build box', actionId: 'sessions-empty-state-new-session' },
+            { kind: 'connect_machine' as const, targetLabel: 'Studio', actionId: 'sessions-empty-state-first-run-action' },
+        ])('replaces the $kind invitation with the unreachable Home and Retry', async ({ kind, targetLabel, actionId }) => {
             const { HomeReachabilityGate } = await import('./HomeReachabilityGate');
             const { SessionsListEmptyState } = await import('@/components/sessions/shell/SessionsListEmptyState');
             await act(async () => { storage.setState({ endpointStatus: 'online', socketStatus: 'connected' }); });
             const screen = await renderScreen(
                 <HomeReachabilityGate variant="line">
-                    <SessionsListEmptyState kind="create_session" surface="sidebar" targetLabel="Build box" />
+                    <SessionsListEmptyState kind={kind} surface="sidebar" targetLabel={targetLabel} />
                 </HomeReachabilityGate>,
             );
-            expect(screen.findByTestId('sessions-empty-state-new-session')).toBeTruthy();
+            expect(screen.findByTestId(actionId)).toBeTruthy();
 
             await act(async () => { setHealth('server_unreachable'); });
             expect(screen.getTextContent()).toContain('Studio');
-            expect(screen.findByTestId('sessions-empty-state-new-session')).toBeNull();
+            expect(screen.findByTestId(actionId)).toBeNull();
             expect(screen.findAllByTestId('home-unreachable-retry').length).toBeGreaterThan(0);
         });
     });

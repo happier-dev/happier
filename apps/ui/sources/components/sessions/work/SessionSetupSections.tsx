@@ -4,12 +4,8 @@ import { BotTemplateSourceWorkflowNeeds, SessionTemplateSection } from '@/compon
 import { View } from 'react-native';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
-import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
-import {
-  SessionRoleValueRow,
-  isSessionRoleSnapshotCopiedAcrossOwners,
-} from '@/components/roles/session/sessionRole';
+import { SessionRoleValueRow } from '@/components/roles/session/sessionRole';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -50,7 +46,7 @@ import { SessionContextLayersScope } from './context/SessionContextLayersScope';
 import { SessionInstructionsSection } from './instructions/SessionInstructionsSection';
 import { SessionMemorySection } from './memory/SessionMemorySection';
 import { SessionNotesSection } from './roles/SessionNotesSection';
-import { SessionRolesSection } from './roles/SessionRolesSection';
+import { SessionCrewSetupRow } from './SessionCrewSetupRow';
 import { SessionVoiceSection } from './voice/SessionVoiceSection';
 import {
   WorkSection,
@@ -86,7 +82,7 @@ export const SESSION_SETUP_TRIGGERS_ANCHOR_ID = 'session-setup-triggers';
 
 /**
  * How this agent is set up (calm-shell lab csinfo I2, P2 R06): the Session's Info answers it in the
- * order you'd ask — Role · Instructions · Memory · Context · Voice · Roles · Notes. Habits (what
+ * order you'd ask — Role · Crew · Instructions · Memory · Context · Voice · Notes. Automations (what
  * starts from this session and what writes into it) is its own section, {@link SessionHabitsSection}.
  * The Work pane keeps only what's happening.
  *
@@ -100,21 +96,6 @@ export const SessionSetupSections = React.memo(function SessionSetupSections(
   }>,
 ) {
   const { session, serverId } = props;
-  const inheritedFrom =
-    readSessionRolesV1(readSessionOwnerMetadataView(session))?.inheritedFrom ??
-    '';
-  const inheritedLead = useSessionViewShellSession(inheritedFrom, serverId);
-  const accountScope = useActiveServerAccountScope();
-  const accountId =
-    accountScope &&
-    areServerProfileIdentifiersEquivalent(accountScope.serverId, serverId)
-      ? accountScope.accountId
-      : null;
-  const copiedAtSpawn = isSessionRoleSnapshotCopiedAcrossOwners(
-    session,
-    inheritedLead,
-    accountId,
-  );
   // A Bot reads Instructions · Memory · Voice · Triggers (plan 65, D44), so the Context it inherits
   // follows its Triggers; an ordinary Session keeps Context beside the Memory it reads (lab `c-mem O`).
   const isBot = readSessionBotV1(session.metadata?.bot)?.kind === 'bot';
@@ -136,6 +117,7 @@ export const SessionSetupSections = React.memo(function SessionSetupSections(
         testID="session-setup-role-value"
         icon={<Icon name="person" />}
       />
+      <SessionCrewSetupRow session={session} serverId={serverId} />
       <SessionApprovalProfileSection session={session} serverId={serverId} />
       <SessionContextLayersScope session={session} serverId={serverId}>
         <WorkSectionPlacementProvider value="setup">
@@ -147,11 +129,6 @@ export const SessionSetupSections = React.memo(function SessionSetupSections(
             {isBot ? null : context}
             <SessionVoiceSection session={session} serverId={serverId} />
             {isBot ? context : null}
-            <SessionRolesSection
-              sessionId={session.id}
-              serverId={serverId}
-              copiedAtSpawn={copiedAtSpawn}
-            />
             <SessionNotesSection sessionId={session.id} serverId={serverId} />
           </WorkSectionSetupDisclosureProvider>
         </WorkSectionPlacementProvider>

@@ -3,6 +3,8 @@ import * as React from 'react';
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { PluginProjectionDiagnostic } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { readProjectedAgentUiBehaviorDiagnostics } from '@/agents/registry/agentUiBehaviorProjection';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { t } from '@/text';
 
 import { PluginDiagnosticsSection } from '../diagnostics/PluginDiagnosticsSection';
@@ -38,6 +40,18 @@ function useProjectedAgentUiBehaviorDiagnostics(
     ), [pluginId, machineId]);
 }
 
+export function PluginDetailTechnicalDetails({ pluginId }: Readonly<{ pluginId: string }>) {
+    return (
+        <ItemGroup>
+            <TechnicalDetailsDisclosure
+                testID={`settings.plugins.detail.${pluginId}.technicalDetails`}
+                title={t('approvals.technicalDetails')}
+                lines={[{ key: 'pluginId', label: t('settingsPlugins.developmentCreateIdTitle'), value: pluginId }]}
+            />
+        </ItemGroup>
+    );
+}
+
 export function PluginDetailDiagnosticsSection(props: Readonly<{
     pluginId: string;
     projection: PluginProjectionEntry | null;
@@ -65,6 +79,7 @@ export function PluginDetailDiagnosticsSection(props: Readonly<{
                 diagnostics={agentUiDiagnostics}
                 testIDPrefix={`settings.plugins.detail.${props.pluginId}.agentUiDiagnostic`}
             />
+            <PluginDetailTechnicalDetails pluginId={props.pluginId} />
         </>
     );
 }

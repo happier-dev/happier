@@ -62,6 +62,11 @@ const surfaces = { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc
 const accessPath = '/v1/machines/:machineId/access';
 const disclosure = machineAccessTrustedOsDisclosure('this machine');
 
+/** A finished request still says whose access to which Machine it changed; these operands hold no secret. */
+const retainedReview = (schema: Readonly<{ parse(input: unknown): unknown }>) => ({
+  projectInput: (input: unknown) => schema.parse(input), retainInputOnSettlement: true as const,
+});
+
 function createMachineAccessActionSpecs() {
   return [
   {
@@ -72,7 +77,7 @@ function createMachineAccessActionSpecs() {
     bindings: { mcpToolName: 'machines_work_summary_get', voiceClientToolName: 'getMachineWorkSummary', rpcMethod: RPC_METHODS.MACHINES_WORK_SUMMARY_GET },
     inputSchema: MachineWorkSummaryGetInputV1Schema, outputSchema: asProtocolZod(MachineWorkSummaryGetResultV1Schema),
     invocationServerIdForInput: actionInputServerId(MachineWorkSummaryGetInputV1Schema, input => input.serverId),
-    inputHints: { fields: targetFields },
+    inputHints: { description: 'See who has work on this Machine and how much, with work details kept private.', fields: targetFields },
   },
   {
     id: 'machines.access.grants.list', approval: {result: 'required'}, title: 'Read machine sharing',
@@ -81,7 +86,7 @@ function createMachineAccessActionSpecs() {
     bindings: { mcpToolName: 'machines_access_grants_list', voiceClientToolName: 'listMachineAccessGrants' },
     serverTransport: { method: 'GET', path: accessPath },
     inputSchema: MachineAccessGrantsListInputV1Schema, outputSchema: MachineAccessGrantsListResultV1Schema,
-    inputHints: { fields: targetFields },
+    inputHints: { description: 'Read the current audience as a manager, or your own effective access and readiness as a recipient. No key envelopes or other people’s work are returned.', fields: targetFields },
   },
   {
     id: 'machines.access.grant.set', approvalPolicy: { uiConfirmation: 'direct', uiConfirmationForInput: machineAccessGrantSetRequiresUiConfirmation }, approval: {result: 'required'}, title: 'Share a machine',
@@ -90,7 +95,8 @@ function createMachineAccessActionSpecs() {
     bindings: { mcpToolName: 'machines_access_grant_set', voiceClientToolName: 'setMachineAccessGrant' },
     serverTransport: { method: 'PUT', path: accessPath },
     inputSchema: MachineAccessGrantSetInputV1Schema, outputSchema: MachineAccessMutationResultV1Schema,
-    inputHints: { fields: [...targetFields, { path: 'principal', title: 'Person, Team or group', widget: 'json', required: true },
+    approvalPresentation: retainedReview(MachineAccessGrantSetInputV1Schema),
+    inputHints: { description: 'Give the selected person, Team or Group access to this Machine. Manage access includes administration and sharing.', fields: [...targetFields, { path: 'principal', title: 'Person, Team or group', widget: 'json', required: true },
       { path: 'level', title: 'Access', widget: 'select', required: true, options: [{ value: 'view', label: 'Can use' }, { value: 'admin', label: 'Can manage' }] }] },
   },
   {
@@ -100,7 +106,8 @@ function createMachineAccessActionSpecs() {
     bindings: { mcpToolName: 'machines_access_grant_remove', voiceClientToolName: 'removeMachineAccessGrant' },
     serverTransport: { method: 'DELETE', path: accessPath },
     inputSchema: MachineAccessGrantRemoveInputV1Schema, outputSchema: MachineAccessMutationResultV1Schema,
-    inputHints: { fields: [...targetFields, { path: 'principal', title: 'Person, Team or group', widget: 'json', required: true }] },
+    approvalPresentation: retainedReview(MachineAccessGrantRemoveInputV1Schema),
+    inputHints: { description: 'Remove the selected person, Team or Group’s grant to this Machine.', fields: [...targetFields, { path: 'principal', title: 'Person, Team or group', widget: 'json', required: true }] },
   },
   {
     id: 'machines.access.leave', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'required'}, title: 'Leave a machine share',
@@ -109,7 +116,8 @@ function createMachineAccessActionSpecs() {
     bindings: { mcpToolName: 'machines_access_leave', voiceClientToolName: 'leaveMachineShare' },
     serverTransport: { method: 'DELETE', path: accessPath },
     inputSchema: MachineAccessLeaveInputV1Schema, outputSchema: MachineAccessMutationResultV1Schema,
-    inputHints: { fields: targetFields },
+    approvalPresentation: retainedReview(MachineAccessLeaveInputV1Schema),
+    inputHints: { description: 'Remove your own direct Machine grant. Inherited Team or group access remains; this does not leave a Team.', fields: targetFields },
   },
   {
     id: 'machines.access.prepareKeys', approvalPolicy: { uiConfirmation: 'policy' }, approval: {result: 'required'}, title: 'Prepare secure machine access',
@@ -118,7 +126,7 @@ function createMachineAccessActionSpecs() {
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'machine', placements: [], surfaces,
     bindings: { mcpToolName: 'machines_access_prepare_keys', voiceClientToolName: 'prepareMachineAccessKeys' },
     inputSchema: MachineAccessPrepareKeysInputV1Schema, outputSchema: MachineKeyPreparationResultV1Schema,
-    inputHints: { fields: targetFields },
+    inputHints: { description: 'Retry preparing access keys for the selected Machine’s approved recipients.', fields: targetFields },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[];
 }

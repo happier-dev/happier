@@ -1,0 +1,42 @@
+import { readDeploymentFailureRecoverySentencesV1, readDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1,
+  type DeploymentFailureRecoveryPresentationV1, type DeploymentRecoverySentenceV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+
+import { t } from '@/text';
+
+type RecoveryArgs = Parameters<typeof readDeploymentFailureRecoveryV1>;
+
+/** The Protocol's recovery owner chooses the sentence; here it is said in the person's language. */
+export function readDeploymentFailureRecoveryText(...args: RecoveryArgs): DeploymentFailureRecoveryPresentationV1 {
+  return say(readDeploymentFailureRecoveryV1(...args), args);
+}
+
+/** Null when that owner has no recovery for the code, so the caller keeps its own sentence. */
+export function readDeploymentRefusalRecoveryText(...args: RecoveryArgs): DeploymentFailureRecoveryPresentationV1 | null {
+  const recovery = readDeploymentRefusalRecoveryV1(...args);
+  return recovery && say(recovery, args);
+}
+
+function say(recovery: DeploymentFailureRecoveryPresentationV1, args: RecoveryArgs): DeploymentFailureRecoveryPresentationV1 {
+  const { remedy, action } = readDeploymentFailureRecoverySentencesV1(...args);
+  return { ...recovery,
+    // Without an identity the text was written elsewhere (a provider, an older Machine): it is the detail, shown as it is.
+    remedy: remedy ? remedyText(remedy) : recovery.remedy,
+    nextAction: action ? { ...recovery.nextAction, label: t(`deploymentRecovery.action.${action.id}`) } : recovery.nextAction };
+}
+
+function remedyText(sentence: DeploymentRecoverySentenceV1): string {
+  if (!sentence.values) return t(`deploymentRecovery.remedy.${sentence.id}`);
+  switch (sentence.id) {
+    case 'docker_socket_access_denied_at': return t('deploymentRecovery.remedy.docker_socket_access_denied_at', sentence.values);
+    case 'clone_provider_unsupported': return t('deploymentRecovery.remedy.clone_provider_unsupported', sentence.values);
+    case 'source_file_missing': return t('deploymentRecovery.remedy.source_file_missing', sentence.values);
+    case 'source_file_unreadable': return t('deploymentRecovery.remedy.source_file_unreadable', sentence.values);
+    case 'image_not_found': return t('deploymentRecovery.remedy.image_not_found', sentence.values);
+    case 'image_pull_denied': return t('deploymentRecovery.remedy.image_pull_denied', sentence.values);
+    case 'image_network_unavailable': return t('deploymentRecovery.remedy.image_network_unavailable', sentence.values);
+    case 'image_command_failed': return t('deploymentRecovery.remedy.image_command_failed', sentence.values);
+    case 'service_exited': return t('deploymentRecovery.remedy.service_exited', sentence.values);
+    case 'service_exited_variable_missing': return t('deploymentRecovery.remedy.service_exited_variable_missing', sentence.values);
+    case 'domain_admin_access_on_machine': return t('deploymentRecovery.remedy.domain_admin_access_on_machine', sentence.values);
+  }
+}

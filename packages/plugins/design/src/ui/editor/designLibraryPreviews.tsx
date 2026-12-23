@@ -1,11 +1,11 @@
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
-import type { readDesignSystemDocument } from '../designArtifactReads.js';
+import type { DesignSystemSnapshot } from '../../artifacts/projectDesignPrompt.js';
 import { DesignFramePreview, designImageResolver } from '../designPanelCard.js';
 
 export function designLibraryPreviews(
-  { system, media }: Awaited<ReturnType<typeof readDesignSystemDocument>>,
+  { system, media }: DesignSystemSnapshot,
   height: number | '100%' = 48,
   mode?: 'light' | 'dark',
 ) {

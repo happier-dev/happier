@@ -1,6 +1,8 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { ActionSurfaceSchema } from './metadata.js';
+import { ApprovalProfileActionRowV1Schema, ApprovalProfileSurfaceListV1Schema, type ApprovalProfileActionRowV1 } from './approvalProfileActionRowV1.js';
+export { ApprovalProfileActionRowV1Schema, ApprovalProfileSessionAttentionBoundsV1Schema,
+  type ApprovalProfileActionRowV1, type ApprovalProfileSessionAttentionBoundsV1 } from './approvalProfileActionRowV1.js';
 import { isActionEnabledByActionsSettings, setActionApprovalOverride, setScopedActionApprovalPreference, tightenActionsSettingsV1,
   type ActionSettingsActionId, type ActionSettingsOverride, type ActionsSettingsV1 } from './actionSettings.js';
 import { readExplicitActionApprovalPreferenceFromSettingsV1 } from './actionApprovalPreference.js';
@@ -13,9 +15,10 @@ import { isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { applySessionApprovalConsentsV1 } from './sessionApprovalConsentsV1.js';
 import { FollowNeedsYouTypeV1Schema } from '../sessions/follow/sessionFollowPolicyV1.js';
 import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from './actionIds.js';
-import type { ApprovalProfileActionDefaultV1 } from './actionReadOnlyProfile.js';
+import { isActionAllowedByProfileDefaultV1, type ApprovalProfileActionDefaultV1 } from './actionReadOnlyProfile.js';
 
 import {
+  APPROVAL_PROFILE_CHOICE_FIELDS_V1,
   ApprovalProfileIdV1Schema,
   EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
   READ_ONLY_APPROVAL_PROFILE_ID,
@@ -27,7 +30,8 @@ import {
 } from './approvalProfileIdV1.js';
 import type { SessionInputCausalPermissionAuthorityV1 } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
 import type { AutomationRunCause } from '../automations/automationRunCause.js';
-import type { AutomationTriggerKind } from '../automations/automationTriggerIdentity.js';
+import { AutomationTriggerKindSchema, type AutomationTriggerKind } from '../automations/automationTriggerIdentity.js';
+import { readRecord } from '../inputs/inputRecords.js';
 export {
   ApprovalProfileIdV1ProtocolSchema,
   ApprovalProfileIdV1Schema,
@@ -38,8 +42,6 @@ export {
   type ApprovalProfileResolutionV1,
   type SessionOriginSourceKindV1,
 } from './approvalProfileIdV1.js';
-const ApprovalProfileSurfaceListV1Schema = lazyZodSchema(() => z.array(z.keyof(ActionSurfaceSchema)));
-
 export type ApprovalProfileMergeModeV1 = 'full' | 'tighten-only';
 
 export const EXTERNAL_RESTRICTED_APPROVAL_SURFACES = [
@@ -122,6 +124,31 @@ export function resolveWorkflowTriggerSourceKindV1(triggerKind: AutomationTrigge
   }
 }
 
+/**
+ * Reads a profile wherever an accepted input carries one: reviewers, steps, participants, Crew rows, nested starts, triggers.
+ * Work an outside event starts runs restricted unless a person chose otherwise, so there any other choice counts,
+ * the Agent's own profile and none included.
+ */
+export function choosesApprovalProfileV1(value: unknown, differsFromInherited: (profileId: unknown) => boolean, outsideStart = false): boolean {
+  if (Array.isArray(value)) return value.some(entry => choosesApprovalProfileV1(entry, differsFromInherited, outsideStart));
+  if (!value || typeof value !== 'object' || ArrayBuffer.isView(value)) return false;
+  const outside = outsideStart || 'trigger' in value && isOutsideTriggerV1(value.trigger);
+  return Object.entries(value).some(([key, entry]) => key === APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected && !outside ? differsFromInherited(entry)
+    : key === APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected || key === APPROVAL_PROFILE_CHOICE_FIELDS_V1.outsideStart
+      ? (entry === null || typeof entry === 'string') && !isExternalRestrictedApprovalProfileIdV1(entry)
+      : choosesApprovalProfileV1(entry, differsFromInherited, outside));
+}
+
+export function isOutsideTriggerV1(trigger: unknown): boolean {
+  const kind = AutomationTriggerKindSchema.safeParse(readRecord(trigger).kind);
+  return kind.success && isOutsideStartSourceKindV1(resolveWorkflowTriggerSourceKindV1(kind.data));
+}
+
+/** Whether a saved trigger's change lets an outside event start work under anything but the restricted default. */
+export function loosensOutsideStartV1(trigger: unknown, choices: unknown): boolean {
+  return isOutsideTriggerV1(trigger) && choosesApprovalProfileV1(choices, () => false, true);
+}
+
 export function resolveAutomationRunSourceKindV1(cause: AutomationRunCause | undefined): SessionOriginSourceKindV1 {
   if (cause?.kind === 'trigger') return resolveWorkflowTriggerSourceKindV1(cause.triggerKind);
   return cause?.kind === 'conversation' ? 'external_channel' : 'interactive';
@@ -200,22 +227,6 @@ export function workflowApprovalProfileReachesStepV1(
   return from !== 'trigger' || !writesIntoExistingSession;
 }
 
-/**
- * Narrow, closed auto-decision bounds for session attention actions
- * (`session.permission.respond` / `session.user_action.answer`) inside an
- * ApprovalProfileV1 row. `allowDanger` defaults to `false` so waiving safe
- * question answers never waives `danger`-class permission approvals without an
- * explicit person-authored rule.
- */
-export const ApprovalProfileSessionAttentionBoundsV1Schema = lazyZodSchema(() => z.strictObject({
-  allowedAttentionKinds: z.optional(z.array(FollowNeedsYouTypeV1Schema)),
-  allowDanger: z.optional(z.boolean()),
-  allowedProjectIds: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
-}));
-export type ApprovalProfileSessionAttentionBoundsV1 = z.infer<
-  typeof ApprovalProfileSessionAttentionBoundsV1Schema
->;
-
 export type ApprovalProfileSessionAttentionActionIdV1 = 'session.permission.respond' | 'session.user_action.answer';
 
 export type ApprovalProfileSessionAttentionDecisionV1 =
@@ -231,16 +242,6 @@ export type ApprovalProfileSessionAttentionDecisionV1 =
   }>;
 
 /**
- * The Account Approval-settings policy fields of one Action. Placements and tool exposure
- * stay Account UI, so a stored row keeps only these keys.
- */
-export const ApprovalProfileActionRowV1Schema = lazyZodSchema(() => z.strictObject({
-  enabled: z.optional(z.boolean()),
-  disabledSurfaces: z.optional(ApprovalProfileSurfaceListV1Schema),
-  approvalRequiredSurfaces: z.optional(ApprovalProfileSurfaceListV1Schema),
-  sessionAttention: z.optional(ApprovalProfileSessionAttentionBoundsV1Schema),
-}));
-/**
  * A named per-Action overlay opened from an approval-profile Artifact,
  * never authority or a copy carried by a Session. Only Actions the person changed are stored.
  * Strict, so a row in any other shape (such as a pre-overlay `defaultMode` policy) is unusable
@@ -249,12 +250,12 @@ export const ApprovalProfileActionRowV1Schema = lazyZodSchema(() => z.strictObje
 export const ApprovalProfileV1Schema = lazyZodSchema(() => z.strictObject({
   id: ApprovalProfileIdV1Schema,
   name: z.string().check(z.trim(), z.minLength(1)),
+  description: z.optional(z.string()),
   unlistedDefault: z.optional(z.enum(['inherit', 'off'])),
   actions: z.optional(z.record(z.string(), ApprovalProfileActionRowV1Schema)),
   approvalWaivedSurfaces: z.optional(z.record(z.string(), ApprovalProfileSurfaceListV1Schema)),
 }));
 export type ApprovalProfileV1 = z.infer<typeof ApprovalProfileV1Schema>;
-export type ApprovalProfileActionRowV1 = z.infer<typeof ApprovalProfileActionRowV1Schema>;
 
 export function resolveInheritedApprovalProfileIdV1(
   requestedId: string | null | undefined,
@@ -297,6 +298,10 @@ export function resolveSessionApprovalProfileReferenceV1(
 
 const actionDefaultsByProfile = new WeakMap<ApprovalProfileV1, ApprovalProfileActionDefaultV1>();
 
+export function isBuiltInReadOnlyProfileActionAllowedV1(actionId: string): boolean {
+  return isActionAllowedByProfileDefaultV1(resolveApprovalProfileActionDefaultV1(READ_ONLY_APPROVAL_PROFILE_V1), actionId);
+}
+
 export function resolveApprovalProfileActionDefaultV1(profile: ApprovalProfileV1): ApprovalProfileActionDefaultV1 {
   const cached = actionDefaultsByProfile.get(profile);
   if (cached) return cached;
@@ -326,7 +331,7 @@ export function applyApprovalProfileOverlayV1(settings: ActionsSettingsV1, profi
 }
 
 /** Apply named Action rows for consumers that only read or edit approval preferences. */
-export function applyApprovalProfileActionRowsV1(settings: ActionsSettingsV1, profile: ApprovalProfileV1,
+export function applyApprovalProfileActionRowsV1(settings: ActionsSettingsV1, profile: Pick<ApprovalProfileV1, 'actions' | 'approvalWaivedSurfaces'>,
   mode: ApprovalProfileMergeModeV1 = 'full'): ActionsSettingsV1 {
   const ids = new Set([...Object.keys(profile.actions ?? {}),
     ...(mode === 'full' ? Object.keys(profile.approvalWaivedSurfaces ?? {}) : [])]);
@@ -385,6 +390,7 @@ export type ProfiledActionsSettingsOptionsV1 = Readonly<{
   /** Carries the caller Session's own rows (`sessionApprovalConsents`), bound once by the executor at admission. */
   context?: Pick<ActionExecutorContext, 'surface' | 'callerSurface' | 'actionCaller' | 'actionsSettings' | 'authority' | 'sessionApprovalConsents'>;
   targetApproval?: ActionTargetApprovalV1;
+  credentialActionPolicy?: Readonly<Record<string, ApprovalProfileActionRowV1>>;
   /** True when the Action spec declares a mutating, external, or dangerous effect that the built-in External / Restricted profile must tighten. */
   restrictActionBySpec?: boolean;
   /** Approval routing reads only the explicit rows; enablement resolves the unlisted default separately. */
@@ -427,7 +433,7 @@ function applyAdmittedTargetApproval(account: ActionsSettingsV1, profiled: Actio
 /** The settings an invocation with this profile reference is decided on, and the visible resolution. */
 export function resolveProfiledActionsSettingsV1(settings: ActionsSettingsV1, approvalProfileId: string | null | undefined,
   options: ProfiledActionsSettingsOptionsV1 = {}):
-  Readonly<{ settings: ActionsSettingsV1; profile?: ApprovalProfileResolutionV1 }> {
+  Readonly<{ settings: ActionsSettingsV1; profile?: ApprovalProfileResolutionV1; credentialRequiresApproval?: true }> {
   const builtInProfile = options.boundProfile === undefined ? getBuiltInApprovalProfileV1(approvalProfileId) : null;
   const selected = options.boundProfile !== undefined ? options.boundProfile
     : builtInProfile && approvalProfileId
@@ -437,7 +443,11 @@ export function resolveProfiledActionsSettingsV1(settings: ActionsSettingsV1, ap
   // Ask and the retained invitation below. An inherited Team or Group profile (and the built-in
   // External / Restricted preset) tightens last.
   const sessionConsents = options.context?.sessionApprovalConsents;
-  if (!selected && !sessionConsents?.rows.length && !options.targetApproval
+  const actionId = options.actionId;
+  const policy = options.credentialActionPolicy;
+  const credentialAsk = actionId && policy && Object.hasOwn(policy, actionId)
+    ? policy[actionId]?.approvalRequiredSurfaces : undefined;
+  if (!selected && !sessionConsents?.rows.length && !options.targetApproval && !credentialAsk?.length
     && !(options.context?.actionCaller?.kind === 'workflowRun' && options.context.actionCaller.discussionModelReservation !== undefined)) {
     return { settings };
   }
@@ -461,11 +471,17 @@ export function resolveProfiledActionsSettingsV1(settings: ActionsSettingsV1, ap
   const profiled = isReadOnly && sessionConsents?.rows.length ? tightenActionsSettingsV1(settings, inherited) : inherited;
   const effective = applyAdmittedTargetApproval(settings, profiled, options);
   const context = options.context;
+  const surface = context?.surface;
+  const credentialRequiresApproval = surface != null && credentialAsk?.includes(surface);
   const retainedInvitationPolicy = options.actionId && isDiscussionInviteActionIdV1(options.actionId)
     && context?.actionCaller?.kind === 'workflowRun' && context.actionCaller.discussionModelReservation !== undefined
     ? context.actionsSettings : undefined;
-  return { settings: retainedInvitationPolicy ? tightenActionsSettingsV1(retainedInvitationPolicy, effective) : effective,
-    ...(selected ? { profile: selected.resolution } : {}) };
+  const settingsForAction = retainedInvitationPolicy ? tightenActionsSettingsV1(retainedInvitationPolicy, effective) : effective;
+  return { settings: actionId && credentialAsk?.length
+    ? applyApprovalProfileActionRowsV1(settingsForAction, { actions: { [actionId]: { approvalRequiredSurfaces: credentialAsk } } }, 'tighten-only')
+    : settingsForAction,
+    ...(selected ? { profile: selected.resolution } : {}),
+    ...(credentialRequiresApproval ? { credentialRequiresApproval: true } : {}) };
 }
 
 /**

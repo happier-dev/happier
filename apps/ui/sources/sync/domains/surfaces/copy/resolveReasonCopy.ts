@@ -13,11 +13,21 @@ import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDae
 import type { LocalServiceNativePrerequisiteV1, LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { TranslationKey, TranslationKeyNoParams } from '@/text/i18n';
+import { APPROVAL_NOT_SUPPORTED_REASONS_V1, REQUESTER_READMISSION_REQUIRED_REASON_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 
 export function resolveMachineAccessWithdrawalCopy(code: unknown): string | null {
     return code === 'access_removed' ? t('session.accessWithdrawnBody', { machine: t('machine.thisMachineInSentence') }) : null;
+}
+
+export function resolveApprovalNotSupportedDescriptionKey(
+    code: unknown,
+    cause?: ActionFailureCauseV1 | null,
+): TranslationKeyNoParams | null {
+    if (code !== 'approvals_not_supported') return null;
+    return cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === APPROVAL_NOT_SUPPORTED_REASONS_V1.continuationUnavailable
+        ? 'approvals.continuationNotSupported' : 'approvals.requestNotSupported';
 }
 
 /**
@@ -709,12 +719,10 @@ export function describePluginExecutionOriginRefusal(params: Readonly<{
     machine: string | undefined;
     /** Someone else's Machine: only its owner can confirm an encryption change there. */
     machineShared?: boolean;
+    machineUnavailableSentence?: string;
 }>): Readonly<{ sentence: string; manage: boolean }> | null {
     const reasons = params.reasons.filter((reason): reason is PluginMachineOriginRejectionReasonV1 => reason !== 'no_materialization' && reason !== 'missing');
     if (reasons.length === 0) return null;
-    if (params.machine === undefined) {
-        return { sentence: t('settingsPlugins.surfaces.pluginNotReadyAnywhere', { plugin: params.plugin }), manage: true };
-    }
     const groupOf = (reason: PluginMachineOriginRejectionReasonV1) => {
         switch (reason) {
             case 'activation_refused':
@@ -730,6 +738,12 @@ export function describePluginExecutionOriginRefusal(params: Readonly<{
     };
     // Mixed causes have no single next step: lead to the plugin's page, where each Machine's state is shown.
     const groups = new Set(reasons.map(groupOf));
+    if (groups.size === 1 && groups.has('unreachable') && params.machineUnavailableSentence) {
+        return { sentence: params.machineUnavailableSentence, manage: false };
+    }
+    if (params.machine === undefined) {
+        return { sentence: t('settingsPlugins.surfaces.pluginNotReadyAnywhere', { plugin: params.plugin }), manage: true };
+    }
     const values = { plugin: params.plugin, machine: params.machine };
     if (groups.size === 1 && groups.has('encryption')) {
         return { sentence: params.machineShared ? t('machineDetailPage.recovery.enrollmentMember')
@@ -1001,6 +1015,8 @@ export function resolveMachineAvailabilityReasonCopy(reason: string | null | und
             return machine ? t('errors.machineStoppedNamed', { machine }) : t('errors.machineStopped');
         case 'machine_suspended':
             return machine ? t('errors.machineSuspendedNamed', { machine }) : t('errors.machineSuspended');
+        case 'machine_serves_run_only':
+            return t('machines.destinations.runOnly');
         default:
             return null;
     }
@@ -1038,9 +1054,17 @@ export function resolveRequesterAccountMaterialCauseCopy(
     if (code === PQ_ACCOUNT_FOREIGN_MACHINE || cause?.errorCode === PQ_ACCOUNT_FOREIGN_MACHINE) {
         return t('errors.pqAccountForeignMachine');
     }
-    if (!cause || 'kind' in cause || cause.phase !== 'execution_authorization') return null;
+    // Another person's Machine holds no key for this Account yet: an older Account upgrades first, then the owner's Happier delivers it.
+    if (code === 'recipient_key_pending' || cause?.errorCode === 'recipient_key_pending') return t('errors.machineKeyPending');
+    if (!cause || 'kind' in cause) return null;
+    if (code === 'requester_account_material_unavailable'
+        && cause.nativeErrorReason === REQUESTER_READMISSION_REQUIRED_REASON_V1) return t('errors.requesterReadmissionRequired');
+    if (cause.phase !== 'execution_authorization') return null;
     if ((code === 'requester_account_material_unavailable' || code === 'requester_session_custody_unavailable')
-        && cause.nativeErrorReason === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1) return t('errors.sessionOnOthersMachineUnavailable');
+        && cause.nativeErrorReason === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1) {
+        // Only the reopen refusal concerns a stopped Session; the other also refuses work on a running one.
+        return t(code === 'requester_session_custody_unavailable' ? 'errors.stoppedSessionOnOthersMachine' : 'errors.sessionOnOthersMachineUnavailable');
+    }
     if (code !== 'requester_account_material_unavailable') return null;
     if (cause.nativeErrorReason === 'requester_settings_changed') return t('errors.requesterSettingsChanged');
     // A foreign Session spawn requires Home to affirm the requester's effective Machine class.

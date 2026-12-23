@@ -1,21 +1,18 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { RegistryContentRefV1Schema, type RegistryContentRefV1 } from './registryItemsV1.js';
+import type { RegistryContentRefV1 } from './registryContentRefV1.js';
+import { RegistryUpstreamV1Schema, type RegistryUpstreamV1 } from './registryUpstreamStateV1.js';
+export { RegistryUpstreamV1Schema, type RegistryUpstreamV1 } from './registryUpstreamStateV1.js';
 import { RegistrySourceStatusV1Schema, type RegistrySourceStatusV1 } from './registryListV1.js';
 import { RegistryKindV1Schema, type RegistryKindV1 } from './registrySourcesV1.js';
 
-/** Persisted item state; format readers consume this without importing the checker. */
-export const RegistryUpstreamV1Schema = lazyZodSchema(() => z.strictObject({
-  state: z.enum(['current', 'update_available', 'removed_from_source']),
-  latest: z.optional(RegistryContentRefV1Schema),
-}));
-export type RegistryUpstreamV1 = z.infer<typeof RegistryUpstreamV1Schema>;
-
-const RegistrySourceFailureV1Schema = lazyZodSchema(() => {
+export const RegistrySourceFailureV1Schema = lazyZodSchema(() => {
   // The source-status owner declares success first and a nonempty failure tail.
   const [, firstFailure, ...remainingFailures] = RegistrySourceStatusV1Schema._zod.def.options;
   return z.discriminatedUnion('state', [firstFailure, ...remainingFailures]);
 });
+
+export type RegistrySourceFailureV1 = z.infer<typeof RegistrySourceFailureV1Schema>;
 
 /** Failed checks are session observations, never stored upstream state. */
 export const RegistryUpstreamCheckV1Schema = lazyZodSchema(() => z.union([

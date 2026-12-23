@@ -63,6 +63,7 @@ import {
     DaemonPluginUiResourceWatchCloseRequestSchema,
     PluginProjectedActionV2Schema,
     PluginProjectionV2Schema,
+    type DaemonPluginUiResourceDeclarationsByPluginIdV1,
     type DaemonPluginUiTargetedSurfaceMountV1,
     type DaemonPluginUiComposerSurfaceCatalogEntryV1,
     type DaemonContributionRegistryProjectionAutomationEligibleEventSetupSurfaceV1,
@@ -233,7 +234,7 @@ import {
 import { clearPluginAccountAvailabilityProjection, readPluginAccountAvailability, replacePluginAccountAvailabilityProjection, retirePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { recordAccountStoredContentServerRequirements } from '@/sync/http/accountStoredContentCompatibility';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
-import { machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, readPluginMachineExecutionTargetPreferenceFixture, setPluginMachineExecutionOriginPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
+import { bindMachineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, readPluginMachineExecutionTargetPreferenceFixture, setPluginMachineExecutionOriginPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const directDeclarativeTestEnvironment = Object.freeze({
     theme: projectPluginUiTheme(lightTheme),
@@ -1900,6 +1901,7 @@ beforeEach(async () => {
             reason?: string;
             targetedContributions?: unknown;
             targetedSurfaceMounts?: readonly unknown[];
+            resourceDeclarationsByPluginId?: DaemonPluginUiResourceDeclarationsByPluginIdV1;
         }> | undefined;
         if (!answer || answer.supported !== true) return answer ?? { supported: false, reason: 'error' };
         if (!answer.targetedContributions) return { supported: false, reason: 'invalid-response' };
@@ -1907,6 +1909,7 @@ beforeEach(async () => {
             supported: true,
             targetedContributions: answer.targetedContributions,
             targetedSurfaceMounts: answer.targetedSurfaceMounts ?? [],
+            ...(answer.resourceDeclarationsByPluginId ? { resourceDeclarationsByPluginId: answer.resourceDeclarationsByPluginId } : {}),
         };
     });
     (await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs')).clearDaemonMergedProjectionCacheForTests();
@@ -2379,6 +2382,7 @@ afterAll(installBundledPluginUiDeclarationsForTests([{ pluginId: bundledHostedWe
     entriesById: projectPluginPortableUiDeclarationsV1(bundledHostedWebFixture.releaseManifest, [bundledHostedWebFixture.graph]) }]));
 
 async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
+    accountId?: 'account-a' | 'account-b';
     accountEncryptionMode?: 'plain' | 'e2ee';
     bundled?: boolean;
     pluginId?: string;
@@ -2414,7 +2418,8 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
             }
         };
     }
-    const secret = new Uint8Array(32).fill(47);
+    const accountId = input.accountId ?? 'account-a';
+    const secret = new Uint8Array(32).fill(accountId === 'account-a' ? 47 : 97);
     const encryption = await Encryption.create(secret);
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } });
     const currentness: AccountEncryptionCurrentnessResponse = { mode: 'e2ee', version: 1, settingsVersion: 1,
@@ -2430,11 +2435,11 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     }] });
     const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
     const artifacts = input.mountedRender ? createArtifactStoreBoundary({
-        ownerAccountId: () => 'account-a', encryptionMode: 'e2ee',
+        ownerAccountId: () => accountId, encryptionMode: 'e2ee',
     }) : undefined;
-    if (!input.keepAccountLifetime) await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' }, {
+    if (!input.keepAccountLifetime) await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId }, {
         ...(input.accountEncryptionMode === 'plain' ? {} : {
-            credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') },
+            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') },
             encryptedAccount: { currentness, settings, projectRows, artifacts },
         }),
         hostedWebEnabled: input.hostedWebEnabled,
@@ -2665,6 +2670,7 @@ async function mountEncryptedAccountHostedWeb(
     fixture: Awaited<ReturnType<typeof prepareEncryptedAccountHostedWebFixture>>,
     iframeSource?: ReturnType<typeof createOpaquePluginFrameSource>,
     observeProjection = false,
+    initialLaunch?: Readonly<{ mountInstanceKey: string; subPath: string; retainedVisible?: boolean }>,
 ) {
     const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
     const { usePluginAccountAvailabilityReader } = await import('@/sync/domains/plugins/availability/projection');
@@ -2679,13 +2685,22 @@ async function mountEncryptedAccountHostedWeb(
     vi.stubGlobal('location', location);
     onTestFinished(() => { vi.stubGlobal('window', previousWindow); vi.stubGlobal('location', previousLocation); });
     const frameSources: ReturnType<typeof createOpaquePluginFrameSource>[] = [];
-    const renderSurface = (projection = fixture.projection) => <AppShellPluginUiProjectionValueProvider value={{
-        pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
-        machineId: null, serverId: pluginSurfaceAccountLifetime.value!.scope.serverId, platform: 'web',
-        accountLifetime: pluginSurfaceAccountLifetime.value, reloadConnectedAccountProjection() {},
-        clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
-    }}><PluginSurfacePlacementHost placement={projection.surfacePlacementsById[fixture.placement.id]!}
-        pluginUiProjection={projection} platform="web" /></AppShellPluginUiProjectionValueProvider>;
+    const renderSurface = (
+        projection = fixture.projection,
+        launch = initialLaunch,
+    ) => {
+        const { retainedVisible, ...launchProps } = launch ?? {};
+        const surface = <AppShellPluginUiProjectionValueProvider value={{
+            pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+            machineId: null, serverId: pluginSurfaceAccountLifetime.value!.scope.serverId, platform: 'web',
+            accountLifetime: pluginSurfaceAccountLifetime.value, reloadConnectedAccountProjection() {},
+            clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
+        }}><PluginSurfacePlacementHost placement={projection.surfacePlacementsById[fixture.placement.id]!}
+            pluginUiProjection={projection} platform="web" {...launchProps} /></AppShellPluginUiProjectionValueProvider>;
+        return retainedVisible === undefined ? surface : (
+            <RetainedPanelSurface isActive={retainedVisible} suspendWhenHidden>{surface}</RetainedPanelSurface>
+        );
+    };
     function ObservedSurface() {
         const reader = usePluginAccountAvailabilityReader(pluginSurfaceAccountLifetime.value!.scope,
             fixture.pluginId, { observeOnly: true, exact: true });
@@ -3145,6 +3160,7 @@ function primeExactTargetedContributions(input: Readonly<{
     actionsById?: PluginProjectionV2['actionsById'];
     /** Resource declarations must remain present in the exact mounted namespace. */
     resourcesById?: PluginProjectionV2['resourcesById'];
+    resourceDeclarationsByPluginId?: DaemonPluginUiResourceDeclarationsByPluginIdV1;
     targetedContributions?: Readonly<Record<string, unknown>>;
     targetedSurfaceMounts?: readonly DaemonPluginUiTargetedSurfaceMountV1[];
 }>) {
@@ -3183,6 +3199,7 @@ function primeExactTargetedContributions(input: Readonly<{
         supported: true,
         projection: exactProjection,
         targetedContributions,
+        ...(input.resourceDeclarationsByPluginId ? { resourceDeclarationsByPluginId: input.resourceDeclarationsByPluginId } : {}),
         ...(input.targetedSurfaceMounts === undefined
             ? {}
             : { targetedSurfaceMounts: input.targetedSurfaceMounts }),
@@ -4139,6 +4156,34 @@ describe('PluginSurfacePlacementHost', () => {
         } finally { await screen.unmount(); }
     });
 
+    // An Environment opens its Database page in place of its own, and embeds every other plugin's page as a section.
+    it.each([['happier.database', 'billing_dev'], ['acme.browser', undefined]] as const)(
+        'lets the page %s opens in an Environment name its tab %s', async (pluginId, title) => {
+            const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+            const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+            const placement = surfacePlacementFixture({
+                binding: { pluginId, destinationId: 'page', rendererId: 'native-panel', container: 'appPage', target: { kind: 'deploymentEnvironment' } },
+                renderer: { kind: 'reactNative', contributionId: 'native-panel' },
+            });
+            const target = primeExactTargetedContributions({ pluginId, occurrenceId: placement.occurrenceId! });
+            const model = withMountedTargetPackage(JSON.parse(JSON.stringify(generatedReactNativeProjection)
+                .replaceAll('acme.browser', pluginId)) as PluginUiProjectionModel, target, { displayName: 'Page', version: '3.2.1' });
+            const setPageTitle = vi.fn();
+            const publisher = { setPageTitle };
+            const screen = await renderScreen(<NavigationTitleChromeProvider showsTitle={false} publisher={publisher}>
+                <PluginSurfacePlacementHost placement={placement} pluginUiProjection={model} machineId="machine_1" serverId="server-a" platform="web"
+                    deploymentEnvironment={{ kind: 'deploymentEnvironment', serverId: 'server-a', projectSourceId: 'billing',
+                        environmentId: 'production', controllerMachineId: 'machine_1', machineId: 'machine_1' }} />
+            </NavigationTitleChromeProvider>);
+            try {
+                await vi.waitFor(() => expect(reactNativeSurfaceProps.length, surfaceFixtureDiagnostics(screen, pluginId)).toBeGreaterThan(0));
+                const { privateHostBindings } = reactNativeSurfaceProps.at(-1) as { privateHostBindings: {
+                    presentationHost: { pageChrome: { publishPageName?: (name: string) => void } } } };
+                privateHostBindings.presentationHost.pageChrome.publishPageName?.('billing_dev');
+                expect(setPageTitle.mock.lastCall?.[0]).toBe(title);
+            } finally { await screen.unmount(); }
+        });
+
     it('hands the bound Machine to Connected Account setup and returns the selected reference', async () => {
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
         const { Modal } = await import('@/modal');
@@ -4282,6 +4327,94 @@ describe('PluginSurfacePlacementHost', () => {
             try { await pending; }
             finally { await screen.unmount(); push.mockRestore(); }
         }
+    });
+
+    it.each(['appPage', 'settingsPage'] as const)(
+        'lets a %s Action failure claim the host Add a machine recovery', async container => {
+        const { Action, LoadingState } = await import('@happier-dev/plugin-ui');
+        const { projectPluginActionRejectionV1 } = await import('@happier-dev/plugin-ui/hostApi');
+        const { PluginSettingsPageHost, PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+        const { router } = await import('expo-router');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const pluginId = 'acme.browser';
+        const retry = vi.fn();
+        const retryArchive = vi.fn();
+        const push = vi.spyOn(router, 'push');
+        onTestFinished(() => push.mockRestore());
+        reactNativeSurfaceRuntime.enabled = true;
+        reactNativeSurfaceRuntime.module = {
+            renderSurface: defineUiSurface(function Page(context: RenderContext) {
+                const translate = usePluginTranslation();
+                const [execution, setExecution] = React.useState<ReturnType<typeof projectPluginActionRejectionV1> | null>(null);
+                const read = () => context.hostApi.executeAction('read-index', {}).catch(error => {
+                    setExecution(projectPluginActionRejectionV1(error, translate));
+                });
+                return <>
+                    <LoadingState testID="pending-rows" title="Reading saved items" rows={2} />
+                    <Action.Failure execution={{ status: 'error', code: 'unavailable', message: 'Archive unavailable',
+                        authoredMessage: 'Archive unavailable', retryable: true }} onRetry={retryArchive} retryLabel="Retry archive" />
+                    <Button testID="read-index" title="Read index" onPress={read} />
+                    {execution ? <Action.Failure execution={execution} onRetry={retry} retryLabel="Try again" /> : null}
+                </>;
+            }),
+        };
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' },
+            path => path === '/v1/machines' ? Response.json([]) : undefined);
+        const lifetime = pluginSurfaceAccountLifetime.value!;
+        act(() => storage.getState().applyMachines([], true, { sourceServerId: lifetime.scope.serverId }));
+        replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+            availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [], inventoryComplete: true,
+        } });
+        const { occurrenceId: _occurrence, ...declaration } = surfacePlacementFixture({
+            binding: { pluginId, destinationId: 'page', rendererId: 'native-panel', container: 'appPage', target: { kind: 'app' } },
+            renderer: { kind: 'reactNative', contributionId: 'native-panel', requiredHostMethods: ['executeAction'] },
+        });
+        const placement = { ...declaration, hostSupplies: [], hostCompatibility: 'compatible' as const };
+        const settingsBinding = normalizePluginUiSettingsPageBindingV1({
+            pluginId, pageId: 'page', rendererId: 'native-panel',
+        });
+        if (!settingsBinding) throw new Error('Expected the Settings binding');
+        const page: PluginUiSettingsPageProjection = {
+            ...placement, id: `settingsPage:${pluginId}:page`, contributionKind: 'settingsPage', descriptorId: 'page',
+            page: { id: { pluginId, localId: 'page' }, group: { kind: 'host', id: 'general' }, title: 'Index' },
+            binding: settingsBinding,
+        };
+        const projection = { ...generatedReactNativeProjection, generation: 1,
+            installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Index plugin', version: '1.0.0',
+                enabled: true, source: { kind: 'bundled' as const, locator: pluginId },
+                declaredExecution: { daemonActions: true, contributionPoints: false } } },
+            surfacePlacementsById: container === 'appPage' ? { [placement.id]: placement } : {},
+            settingsPagesById: container === 'settingsPage' ? { [page.id]: page } : {},
+            actionsById: { [`${pluginId}/read-index`]: projectedDaemonUiAction({
+                pluginId, localId: 'read-index', machineId: 'machine_1', materializationId: 'index-installation',
+            }) },
+        } satisfies PluginUiProjectionModel;
+        const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
+            pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+            machineId: null, serverId: lifetime.scope.serverId, platform: 'web', accountLifetime: lifetime,
+            reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
+        }}>
+            {container === 'settingsPage'
+                ? <PluginSettingsPageHost page={page} pluginUiProjection={projection} platform="web"
+                    reactNativeLoaderBackend={{ backendId: 'commonJs', available: true }} />
+                : <PluginSurfacePlacementHost placement={placement} pluginUiProjection={projection} platform="web"
+                    reactNativeLoaderBackend={{ backendId: 'commonJs', available: true }} />}
+        </AppShellPluginUiProjectionValueProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('read-index'), surfaceFixtureDiagnostics(screen, pluginId)).not.toBeNull());
+            expect(screen.findByTestId('pending-rows:skeleton-row')).not.toBeNull();
+            expect(screen.findByTestId('plugin-surface-machine-required-action')).toBeNull();
+            await act(async () => { await screen.findByTestId('read-index')!.props.onPress(); });
+            expect(screen.findByTestId('pending-rows:skeleton-row')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('Retry archive');
+            expect(screen.getTextContent()).not.toContain('Try again');
+            expect(screen.getTextContent()).toContain(t('settingsPlugins.targetSelection.noMachine'));
+            const action = screen.findByTestId('plugin-surface-machine-required-action');
+            expect(action).not.toBeNull();
+            await act(async () => { action!.props.onPress(); });
+            expect(push).toHaveBeenCalledWith('/settings/machines/add');
+            expect(retry).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); }
     });
 
     it.each(['activation_refused', 'no_materialization'] as const)(
@@ -7927,11 +8060,11 @@ describe('PluginSurfacePlacementHost', () => {
             const policies = [...html.matchAll(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/g)]
                 .map(match => match[1]!);
             expect(policies).toHaveLength(2);
-            expect(policies[0]).toMatch(/(?:^|;)\s*script-src 'nonce-[^']+'(?:;|$)/);
+            expect(policies[0]).toMatch(/(?:^|;)\s*script-src 'nonce-[^']+' 'wasm-unsafe-eval'(?:;|$)/);
             expect(policies[0]).not.toContain("'unsafe-inline'");
             expect(policies[0]).not.toContain("'unsafe-eval'");
             expect(policies[1]!.split(';').map(directive => directive.trim()).find(directive => directive.startsWith('script-src ')))
-                .toBe("script-src 'unsafe-inline' data:");
+                .toBe("script-src 'unsafe-inline' 'wasm-unsafe-eval' data:");
             expect(policies[1]).not.toMatch(/nonce-|https?:/);
             expect(policies[1]).not.toContain("'unsafe-eval'");
             expect(pluginDataTransport.request.mock.calls.some(([path]) => path === PluginAvailabilityActionHttpPathsV1[
@@ -7962,7 +8095,9 @@ describe('PluginSurfacePlacementHost', () => {
             expect(policies).toHaveLength(2);
             for (const policy of policies) {
                 const origins = [UNSPLASH_PHOTO_IMAGE_ORIGIN_V1,
-                    ...Object.values(COPIED_STOCK_MEDIA_V1).flatMap(source => source.previewOrigins)];
+                    ...Object.values(COPIED_STOCK_MEDIA_V1).flatMap(source => source.previewOrigins),
+                    'https://static.klipy.com', 'https://static1.klipy.com', 'https://static2.klipy.com',
+                ];
                 expect(policy.match(/(?:^|; )img-src ([^;]+);/u)?.[1]?.split(' ').sort())
                     .toEqual(['data:', ...origins].sort());
                 expect(policy).toContain('connect-src data:;');
@@ -8537,6 +8672,61 @@ describe('PluginSurfacePlacementHost', () => {
             }
         },
     );
+
+    it('reopens a frozen hosted tab and never renders its bytes for a different Account', async () => {
+        const fixture = await prepareEncryptedAccountHostedWebFixture();
+        const screen = await mountEncryptedAccountHostedWeb(fixture, undefined, false, {
+            mountInstanceKey: 'first-launch', subPath: 'figma', retainedVisible: true,
+        });
+        try {
+            const first = await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
+            const firstProxy = screen.frameSources.at(-1);
+            const artifactReads = () => pluginDataTransport.request.mock.calls.filter(([path]) => path
+                === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read']);
+            expect(artifactReads()).toHaveLength(1);
+
+            await screen.update(screen.renderSurface(fixture.projection, {
+                mountInstanceKey: 'first-launch', subPath: 'figma', retainedVisible: false,
+            }));
+            await screen.update(screen.renderSurface(fixture.projection, {
+                mountInstanceKey: 'second-launch', subPath: 'systems/create', retainedVisible: true,
+            }));
+
+            expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
+            expect(screen.root.findAllByType('iframe')).toHaveLength(1);
+            const second = await prepareHostedArtifactDocument(screen);
+            expect(second.frame).not.toBe(first.frame);
+            expect(screen.frameSources.at(-1)).not.toBe(firstProxy);
+            expect(second.html).toContain(fixture.marker);
+            await second.load();
+            expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
+            expect(artifactReads()).toHaveLength(1);
+
+            const nextAccount = await prepareEncryptedAccountHostedWebFixture({ accountId: 'account-b', version: '1.2.4' });
+            await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(0));
+            expect(artifactReads()).toHaveLength(1);
+
+            const pendingAccountArtifact = createDeferred<Response>();
+            const serve = pluginDataTransport.request.getMockImplementation()!;
+            pluginDataTransport.request.mockImplementation(async (path, init) =>
+                path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read']
+                    ? await pendingAccountArtifact.promise
+                    : await serve(path, init));
+            try {
+                await screen.update(screen.renderSurface(nextAccount.projection, {
+                    mountInstanceKey: 'account-b-launch', subPath: 'systems/create', retainedVisible: true,
+                }));
+                await vi.waitFor(() => expect(artifactReads()).toHaveLength(2));
+                expect(screen.root.findAllByType('iframe')).toHaveLength(0);
+
+                await act(async () => { pendingAccountArtifact.resolve(Response.json(nextAccount.response)); });
+                const next = await loadCommittedEncryptedAccountHostedWebGuest(screen, nextAccount);
+                expect(next.html).not.toContain(fixture.marker);
+            } finally {
+                pendingAccountArtifact.resolve(Response.json(nextAccount.response));
+            }
+        } finally { await screen.unmount(); }
+    });
 
     it('retires mounted E2EE Account generated web immediately on pushed release disablement', async () => {
         const fixture = await prepareEncryptedAccountHostedWebFixture();
@@ -9952,6 +10142,8 @@ describe('PluginSurfacePlacementHost', () => {
     it.each([1, 2])('renders a machine-free release-less artifact from %i compatible supplies without an execution choice', async (replicaCount) => {
         const pluginId = `fixture.replicated-render-only-${replicaCount}`;
         const contributionId = 'panel';
+        const accountId = 'account-a';
+        const serverIdentityId = 'srv_server_1';
         const entry = `react-native/${contributionId}/entry.cjs.bundle`;
         const bytes = new TextEncoder().encode("exports.renderSurface = function () { return require('react').createElement(require('react-native').View, { testID: 'replica-artifact-page' }); };");
         const fileDigest = computePluginUiArtifactSha256DigestV1(bytes);
@@ -9971,21 +10163,21 @@ describe('PluginSurfacePlacementHost', () => {
             return DaemonPluginUiArtifactBytesReadResponseSchema.parse({ ok: true, artifactFamily: 'reactNative', cacheIdentity: { artifactDigest },
                 artifact: { artifactKind: 'reactNativeBundle', digest: artifactDigest, format: 'plainJs', byteSize: bytes.byteLength },
                 files: [{ relativePath: entry, digest: fileDigest, byteSize: bytes.byteLength, bytesBase64: encodeBase64(bytes, 'base64') }] });
-        });
+        }, { homeId: serverIdentityId, accountId });
         realResourceTransport.request = async (method, payload) => {
             if (!artifacts.handles(method)) throw new Error(`Unexpected replica RPC: ${method}`);
             const machineId = method.includes(':') ? method.slice(0, method.indexOf(':')) : 'replica-0';
             return artifacts.request({ method, payload, machineId });
         };
         realResourceTransport.settingsEnabled = true;
-        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server_1', accountId: 'account-a' },
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server_1', accountId },
             (path, init) => path === '/v1/features' || path === '/v1/features/authenticated'
                 ? Response.json(createRootLayoutFeaturesResponse({ features: {
                     machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } },
                     plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
                 } }))
-                : createPlainMachineReadHttpResponseFixture(path, init, 'account-a', { daemonState: pluginArtifactTransferDaemonState }) ?? undefined,
-            { serverIdentityId: 'srv_server_1' });
+                : createPlainMachineReadHttpResponseFixture(path, init, accountId, { daemonState: pluginArtifactTransferDaemonState }) ?? undefined,
+            { serverIdentityId });
         replacePluginAccountAvailabilityProjection({
             scope: captureActiveServerAccountScopeLifetime()!.scope,
             snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [] },
@@ -10010,7 +10202,7 @@ describe('PluginSurfacePlacementHost', () => {
                     source: { kind: 'localPath', locator: `replica-root-${index}` }, occurrenceId,
                     sourceCustody: { kind: 'development', registeredRootId: `replica-root-${index}` },
                     executionOrigin: {
-                        serverIdentityId: 'srv_server_1',
+                        serverIdentityId,
                         sourceRef: {
                             pluginId,
                             machineId,
@@ -10031,7 +10223,7 @@ describe('PluginSurfacePlacementHost', () => {
                     },
                 } } },
             }));
-            return { machineId, serverId: 'server_1', serverIdentityId: 'srv_server_1', projection,
+            return { machineId, serverId: 'server_1', serverIdentityId, projection,
                 phase: 'current' as const, interactionEnabled: true };
         });
         const projection = unionPluginUiProjections(members, new Map()).pluginUiProjection!;
@@ -10073,7 +10265,16 @@ describe('PluginSurfacePlacementHost', () => {
     });
 
     it.each(['web', 'desktop'] as const)('mounts generated RNW with the canonical SDK render context and no invented Re.Pack identity on %s', async (hostPlatform) => {
-        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server_1', accountId: 'account-a' }, { serverIdentityId: 'srv_server_1' });
+        const supporterEnabled = hostPlatform === 'web';
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server_1', accountId: 'account-a' }, path => {
+            if (path !== '/v1/features' && path !== '/v1/features/authenticated') return undefined;
+            return Response.json(createRootLayoutFeaturesResponse({ features: {
+                supporter: { enabled: supporterEnabled },
+                plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
+            } }));
+        }, { serverIdentityId: 'srv_server_1' });
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        await getServerFeaturesSnapshot({ serverId: 'server_1' });
         reactNativeSurfaceProps.length = 0;
         surfaceEnvironment.dark = true;
         surfaceEnvironment.rtl = true;
@@ -10350,12 +10551,36 @@ describe('PluginSurfacePlacementHost', () => {
         expect(props.load).toEqual(expect.any(Function));
         await expect(props.load?.()).resolves.toEqual({ renderSurface });
         expect(loadInstalledBundle).toHaveBeenCalledTimes(1);
-        const renderDestinationRow = props.privateHostBindings?.presentationHost?.renderDestinationRow;
+        const bylinePresentationHost = props.privateHostBindings?.presentationHost;
+        if (!bylinePresentationHost) throw new Error('Expected the mounted private presentation host');
+        const { PluginUiProvider } = await import('@happier-dev/plugin-ui/advanced');
+        const { AccountByline } = await import('@happier-dev/plugin-ui/components');
+        const { classifyAccountActorLabelV1 } = await import('@happier-dev/protocol/account/accountDisplayProfileV1');
+        const { createHostApiStub, createSurfaceContext } = await import('../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport');
+        const { PluginUiPresentationHostProviderInternal } = await import('../../../../../../packages/plugin-ui/src/presentationHost/context');
+        const context = createSurfaceContext();
+        const actor = classifyAccountActorLabelV1({
+            accessibility: 'current', profile: { name: 'Mara Chen', supporter: true },
+        }, false);
+        const byline = await renderScreen(
+            <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+                <PluginUiPresentationHostProviderInternal host={bylinePresentationHost}>
+                    <AccountByline actor={actor} testID="generated-rnw-supporter-byline" />
+                </PluginUiPresentationHostProviderInternal>
+            </PluginUiProvider>,
+        );
+        try {
+            expect(Boolean(byline.findHostByTestId('account-avatar-supporter-ring'))).toBe(supporterEnabled);
+        } finally {
+            await byline.unmount();
+        }
+        const renderDestinationRow = bylinePresentationHost.renderDestinationRow;
         if (!renderDestinationRow) throw new Error('Expected the mounted destination row adapter');
         const rowChild = React.createElement('DestinationRowContent');
-        const localRow = renderDestinationRow({ destination: 'notes', subPath: 'issue/2', children: rowChild });
-        if (!React.isValidElement<{ href: string }>(localRow)) throw new Error('Expected a destination row');
+        const localRow = renderDestinationRow({ destination: 'notes', subPath: 'issue/2', backLocation: 'issue', children: rowChild });
+        if (!React.isValidElement<{ href: string; openOptions?: { addressedDestination?: { backHref?: string } } }>(localRow)) throw new Error('Expected a destination row');
         expect(localRow.props.href).toBe('/plugins/acme.browser/notes/issue/2');
+        expect(localRow.props.openOptions).toEqual({ addressedDestination: { backHref: '/plugins/acme.browser/notes/issue' } });
         const qualifiedRow = renderDestinationRow({ destination: { pluginId: 'acme.provider', localId: 'notes' }, children: rowChild });
         if (!React.isValidElement<{ href: string }>(qualifiedRow)) throw new Error('Expected a qualified destination row');
         expect(qualifiedRow.props.href).toBe('/plugins/acme.provider/notes');
@@ -10433,9 +10658,13 @@ describe('PluginSurfacePlacementHost', () => {
                     && method !== 'watchCurrentUiAction'
                     && method !== 'openSideChat'
                     && method !== 'openExpressionPicker'
+                    && method !== 'suggestExpressions'
                     && method !== 'resolveExpression'
                     && method !== 'browseMedia'
                     && method !== 'mutateDiscussionReaction'
+                    // Only a live canvas app page draws the host's Back and Machine chip itself.
+                    && method !== 'openPageMachinePicker'
+                    && method !== 'pageBack'
                 ),
             ),
         });
@@ -10674,7 +10903,42 @@ describe('PluginSurfacePlacementHost', () => {
     });
 
     it('keeps an Account-data RN renderer mounted through an all-daemons-offline cold start while daemon methods stay unavailable', async () => {
-        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' });
+        const pluginId = 'acme.browser';
+        const occurrenceId = 'browser-account-data-offline-generation-91';
+        const resource = { id: 'snapshot', source: 'dynamic', kind: 'config', scope: 'surface', contentType: 'application/json' } as const;
+        const resourcesById: PluginProjectionV2['resourcesById'] = {
+            [buildQualifiedPluginContributionKey({ pluginId, localId: resource.id })]: {
+                id: resource.id, pluginId, occurrenceId, resourceKind: resource.kind,
+                scope: resource.scope, contentType: resource.contentType,
+            },
+        };
+        const { PluginAvailabilityIntentsListActionInputV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+        const emptyIntent = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+            availabilityCursor: 0, hostingCapability: { enabled: false }, intent: null, release: null,
+            packageAssets: [], uiArtifacts: [],
+        });
+        let servedIntent = emptyIntent;
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' }, (path, init) => {
+            const { availabilityCursor } = servedIntent;
+            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                return Response.json({ availabilityCursor, snapshots: [] });
+            }
+            if (path !== PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) return;
+            const { pluginIds, knownPluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(JSON.parse(String(init?.body)));
+            const installed = servedIntent.intent ? [pluginId] : [];
+            const ids = pluginIds ?? [...new Set([...(knownPluginIds ?? []), ...installed])];
+            return Response.json({ availabilityCursor, pluginIds: installed, failedPluginIds: [],
+                intentReads: ids.map(id => ({ pluginId: id,
+                    response: id === pluginId ? servedIntent : { ...emptyIntent, availabilityCursor },
+                })),
+            });
+        });
+        const publishAvailability = (publication: Parameters<typeof replacePluginAccountAvailabilityProjection>[0]) => {
+            servedIntent = publication.snapshot.intentReads[0]!.response;
+            replacePluginAccountAvailabilityProjection(publication);
+            expect(readPluginAccountAvailability(publication.scope).readCurrentAccountDataCapability({ pluginId }))
+                .toEqual({ kind: 'available', availabilityCursor: publication.snapshot.availabilityCursor });
+        };
         reactNativeSurfaceProps.length = 0;
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
         const collectionDefinition = defineAccountCollection({
@@ -10709,6 +10973,15 @@ describe('PluginSurfacePlacementHost', () => {
             schemaVersion: contract.schemaVersion,
             contractDigest: contract.contractDigest,
         };
+        const artifactGraph = generatedReactNativeArtifactGraph;
+        const uiContribution = {
+            renderers: [{ id: 'native-panel', kind: 'reactNative' as const, artifact: artifactGraph.artifactId,
+                requiredHostMethods: ['readResource'] }],
+            views: [{ id: 'native-panel', container: 'browserPanel' as const, title: 'Native panel', renderer: 'native-panel',
+                target: { kind: 'browser' as const, browserViewIdPath: '/browser/viewId' } }],
+        };
+        const uiSlots = [{ contributionId: 'native-panel', artifactId: artifactGraph.artifactId, tier: artifactGraph.tier,
+            platform: 'web' as const, artifactDigest: artifactGraph.digest, hostUiApiRange: artifactGraph.hostUiApiRange, artifactGraph }];
         const admittingAvailability = {
             scope: pluginSurfaceAccountLifetime.value!.scope,
             snapshot: {
@@ -10743,10 +11016,10 @@ describe('PluginSurfacePlacementHost', () => {
                                 displayName: 'Browser Inspector',
                                 engines: { happier: '^1.0.0' },
                                 runtime: { apiVersion: 1 },
-                                contributes: {},
+                                contributes: { ui: uiContribution, resources: [resource] },
                             }),
                             collectionContracts: [contractRef],
-                            uiSlots: [],
+                            uiSlots,
                             packageAssetArchive: {
                                 archiveDigestSha256: `sha256:${'c'.repeat(64)}`,
                                 resources: [],
@@ -10850,19 +11123,18 @@ describe('PluginSurfacePlacementHost', () => {
                 },
             },
         } as unknown as PluginUiProjectionModel;
-        const exactTarget = withExactGeneratedMountedTarget({
-            projection: baseProjection,
-            pluginId: 'acme.browser',
-            occurrenceId: 'browser-account-data-offline-generation-91',
-            projectionGeneration: 91,
-            displayName: 'Browser Inspector',
-            version: '3.2.1',
+        const targetFixture = primeExactTargetedContributions({
+            pluginId, occurrenceId, projectionGeneration: 91, resourcesById,
+            resourceDeclarationsByPluginId: { [pluginId]: resourcesById },
         });
-        const projection = exactTarget.projection;
+        const projection = withMountedTargetPackage(baseProjection, targetFixture, {
+            displayName: 'Browser Inspector', version: '3.2.1',
+        });
         const custodyScope = pluginSurfaceAccountLifetime.value!.scope;
         const retainedProjection = PluginProjectionV2Schema.parse({
             v: 2,
             generation: 91,
+            resourcesById,
             installedPackagesById: {
                 'acme.browser': {
                     id: 'acme.browser',
@@ -10881,7 +11153,7 @@ describe('PluginSurfacePlacementHost', () => {
                         'translations:acme.browser': {
                             id: 'translations:acme.browser',
                             pluginId: 'acme.browser',
-                            occurrenceId: exactTarget.targetFixture.mountedTarget.occurrenceId,
+                            occurrenceId: targetFixture.mountedTarget.occurrenceId,
                             contributionKind: 'translations',
                             locales: ['en'],
                             bundles: { en: { title: 'Browser Inspector' } },
@@ -10891,7 +11163,7 @@ describe('PluginSurfacePlacementHost', () => {
             },
         });
         const retainedTargetedContributions = PluginUiTargetedContributionsV1Schema.parse({
-            target: exactTarget.targetFixture.mountedTarget,
+            target: targetFixture.mountedTarget,
             points: [{
                 pointId: 'account-data',
                 protocols: [{
@@ -10900,8 +11172,8 @@ describe('PluginSurfacePlacementHost', () => {
                         contributor: {
                             pluginId: 'acme.browser',
                             contributionId: 'account-data',
-                            occurrenceId: exactTarget.targetFixture.mountedTarget.occurrenceId,
-                            sourceCustody: exactTarget.targetFixture.mountedTarget.sourceCustody,
+                            occurrenceId: targetFixture.mountedTarget.occurrenceId,
+                            sourceCustody: targetFixture.mountedTarget.sourceCustody,
                         },
                         protocol: { id: 'account/data', version: 1 },
                         operations: [],
@@ -10934,11 +11206,11 @@ describe('PluginSurfacePlacementHost', () => {
             targetedContributions: retainedTargetedContributions,
         });
         const placement = {
-            ...generatedReactNativePlacement({ occurrenceId: exactTarget.targetFixture.mountedTarget.occurrenceId }),
+            ...generatedReactNativePlacement({ occurrenceId: targetFixture.mountedTarget.occurrenceId }),
             runtime: {
                 resourceCapability: { readable: true, dynamic: false },
             },
-            binding: generatedReactNativePlacement({ occurrenceId: exactTarget.targetFixture.mountedTarget.occurrenceId }).binding,
+            binding: generatedReactNativePlacement({ occurrenceId: targetFixture.mountedTarget.occurrenceId }).binding,
         } as PluginUiSurfacePlacementProjection;
         const renderPlacement = (connected: boolean) => {
             // Home HTTP remains available; only every addressed daemon loses
@@ -10962,10 +11234,8 @@ describe('PluginSurfacePlacementHost', () => {
             );
         };
 
-        // A cold start can mount the retained renderer before the Account's
-        // Availability projection has loaded. Its Data client cannot admit
-        // anything yet, and a surface that read on mount has already been
-        // told its Account is unreachable.
+        // The retained renderer mounts before local Availability loads.
+        // Its first Collection read consults Home, which has no declaration yet.
         clearPluginAccountAvailabilityProjection();
         const screen = await renderScreen(renderPlacement(false));
         await vi.waitFor(() => expect(reactNativeSurfaceProps).not.toHaveLength(0));
@@ -10977,16 +11247,17 @@ describe('PluginSurfacePlacementHost', () => {
         const notLoadedDataClient = notLoadedProps.privateHostBindings?.dataClient;
         expect(notLoadedDataClient).toBeDefined();
         await expect(notLoadedDataClient!.collection(collectionDefinition).get('account-item-1'))
-            .rejects.toMatchObject({ code: 'plugin_account_storage_unavailable' });
+            .rejects.toMatchObject({ code: 'plugin_collection_undeclared' });
 
         // When Availability then admits this plugin's Account Data, the mount
         // hands its surface a new Data client: that identity change is the one
         // signal a consumer keyed on its client has to read again, instead of
-        // keeping the not-yet-loaded refusal until a manual retry.
-        replacePluginAccountAvailabilityProjection(admittingAvailability);
+        // keeping the original undeclared refusal until a manual retry.
+        publishAvailability(admittingAvailability);
         await screen.update(renderPlacement(false));
-        await vi.waitFor(() => expect(
+        await waitForHomeGovernance(() => expect(
             (reactNativeSurfaceProps.at(-1) as typeof notLoadedProps).privateHostBindings?.dataClient,
+            surfaceFixtureDiagnostics(screen, pluginId),
         ).not.toBe(notLoadedDataClient));
         const offlineProps = reactNativeSurfaceProps.at(-1) as typeof notLoadedProps;
         expect(offlineProps.interactionEnabled).toBe(true);
@@ -11034,7 +11305,7 @@ describe('PluginSurfacePlacementHost', () => {
         // capability is still Account Data and keeps the mounted UI interactive
         // while every daemon is offline; an empty Collection inventory cannot
         // erase that separate public storage surface.
-        replacePluginAccountAvailabilityProjection({
+        publishAvailability({
             scope: pluginSurfaceAccountLifetime.value!.scope,
             snapshot: {
                 availabilityCursor: 2,
@@ -11068,7 +11339,7 @@ describe('PluginSurfacePlacementHost', () => {
                                 displayName: 'Browser Inspector',
                                 engines: { happier: '^1.0.0' },
                                 runtime: { apiVersion: 1 },
-                                contributes: {},
+                                contributes: { ui: uiContribution, resources: [resource] },
                                 hostAccess: {
                                     required: [{
                                         id: 'account-storage',
@@ -11080,7 +11351,7 @@ describe('PluginSurfacePlacementHost', () => {
                                 },
                             }),
                             collectionContracts: [],
-                            uiSlots: [],
+                            uiSlots,
                             packageAssetArchive: {
                                 archiveDigestSha256: `sha256:${'c'.repeat(64)}`,
                                 resources: [],
@@ -11102,6 +11373,7 @@ describe('PluginSurfacePlacementHost', () => {
         expect(accountKvWrites).toHaveLength(1);
 
         await screen.update(renderPlacement(true));
+        await flushHookEffects();
         const reconnectedProps = reactNativeSurfaceProps.at(-1) as typeof offlineProps;
         expect(reconnectedProps.interactionEnabled).toBe(true);
         expect(reconnectedProps.privateHostBindings?.dataClient).toBe(dataClient);
@@ -11205,7 +11477,7 @@ describe('PluginSurfacePlacementHost', () => {
             displayName: 'Browser Inspector', version: '3.2.1',
         }).projection;
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
-        pluginSurfaceConnectivity.endpointStatus = 'offline';
+        pluginSurfaceConnectivity.endpointStatus = 'online';
         pluginSurfaceConnectivity.machineOnline = false;
         applyPluginSurfaceConnectivity();
         const screen = await renderScreen(<PluginSurfacePlacementHost
@@ -11267,7 +11539,7 @@ describe('PluginSurfacePlacementHost', () => {
             version: '3.2.1',
         }).projection;
         const renderPlacement = (connected: boolean) => {
-            pluginSurfaceConnectivity.endpointStatus = connected ? 'online' : 'offline';
+            pluginSurfaceConnectivity.endpointStatus = 'online';
             pluginSurfaceConnectivity.machineOnline = connected;
             applyPluginSurfaceConnectivity();
             return (
@@ -12345,11 +12617,8 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
         const projection = { ...baseProjection, settingsPagesById: { [page.id]: page } };
         const { storage } = await import('@/sync/domains/state/storage');
 
-        const priorTargets = readMachineAdministrationTargetPreferencesFixture();
-        onTestFinished(() => storage.setState({ settings: { ...storage.getState().settings,
-            ...machineAdministrationTargetPreferencesFixture(priorTargets)} }));
-        storage.setState({ settings: { ...storage.getState().settings,
-            ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture(priorTargets, 'acme.browser', executionOrigin))} });
+        const administration = bindMachineAdministrationTargetPreferencesFixture(pluginSurfaceAccountLifetime.value!.scope);
+        administration.replace(setPluginMachineExecutionOriginPreferenceFixture(administration.read(), 'acme.browser', executionOrigin));
         const { PluginSettingsPageHost } = await import('./PluginSurfaceHost');
         let currentPage = page;
         let currentProjection = projection;
@@ -13207,9 +13476,8 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
             expect((reactNativeSurfaceProps.at(-1) as { interactionEnabled: boolean }).interactionEnabled).toBe(false);
             expect(screen.findHostByTestId('current-ui-lifecycle-probe')).toBe(retainedButton);
             expect(retainedContext.signal.aborted).toBe(false);
-            // The same offline content retains its public active snapshot; current private
-            // presentation eligibility must still pause its invisible busy indicator.
-            expect(observedActivities.at(-1)).toBe(true);
+            // Keep the content and its mount while withdrawing activity during the outage.
+            expect(observedActivities.at(-1)).toBe(false);
             expect(spinnerStrip().props.style.animationName).toBeUndefined();
 
             pluginSurfaceConnectivity.endpointStatus = 'online';
@@ -13493,17 +13761,14 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
         // every daemon is unreachable, so the transport can only fail.
         startFreshProcess();
         reactNativeSurfaceProps.length = 0;
-        pluginSurfaceConnectivity.endpointStatus = 'offline';
+        pluginSurfaceConnectivity.endpointStatus = 'online';
         pluginSurfaceConnectivity.machineOnline = false;
         applyPluginSurfaceConnectivity();
         contributionProjectionDescribeMock.mockReset();
         contributionProjectionDescribeMock.mockResolvedValue({ supported: false, reason: 'error' });
 
         const cold = await renderScreen(renderPlacement(), { flushOptions: { cycles: 0 } });
-        await act(async () => {
-            await Promise.resolve();
-            await Promise.resolve();
-        });
+        await vi.waitFor(() => expect(reactNativeSurfaceProps, surfaceFixtureDiagnostics(cold, 'acme.browser')).not.toHaveLength(0));
         const coldSurface = readMountedSurface();
         expect(coldSurface.targetedContributions).toEqual(targetedContributions);
         const coldProps = reactNativeSurfaceProps.at(-1) as { interactionEnabled?: boolean };
@@ -13579,7 +13844,7 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
 
         startFreshProcess();
         reactNativeSurfaceProps.length = 0;
-        pluginSurfaceConnectivity.endpointStatus = 'offline';
+        pluginSurfaceConnectivity.endpointStatus = 'online';
         pluginSurfaceConnectivity.machineOnline = false;
         applyPluginSurfaceConnectivity();
         contributionProjectionDescribeMock.mockReset();
@@ -15452,11 +15717,8 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
         }
         // The selected target already exists while its optional capability is
         // absent. Hydration must not be confused with a user switching targets.
-        const previousTargets = readMachineAdministrationTargetPreferencesFixture();
-        onTestFinished(() => storage.setState({ settings: { ...storage.getState().settings,
-            ...machineAdministrationTargetPreferencesFixture(previousTargets)} }));
-        storage.setState({ settings: { ...storage.getState().settings,
-            ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture(previousTargets, pluginId, executionOrigin))} });
+        const administration = bindMachineAdministrationTargetPreferencesFixture(pluginSurfaceAccountLifetime.value!.scope);
+        administration.replace(setPluginMachineExecutionOriginPreferenceFixture(administration.read(), pluginId, executionOrigin));
         const { resolveProjectedPluginUiClientExecutables } = await import('@/components/plugins/reactNative/clientExecutableProjection');
         const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
         const { getInstalledPluginReactNativeBundleCache } = await import('@/components/plugins/reactNative/bundleCache');
@@ -15688,8 +15950,7 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
             // owns no admitted Machine yet; Auto finding its first candidate
             // must update optional bindings without cancelling Account work.
             await act(async () => {
-                storage.setState({ settings: { ...storage.getState().settings,
-                    ...machineAdministrationTargetPreferencesFixture({})} });
+                administration.replace({});
             });
             await screen.update(render(initialPublication));
             await vi.waitFor(() => expect(executionSelection?.selectedSupply?.machineId ?? null).toBeNull());
@@ -15828,16 +16089,13 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
         expect(placement, JSON.stringify({ requestedPlacementId: basePlacement.id,
             placementIds: Object.keys(resourceProjection.surfacePlacementsById),
             rendererIds: Object.keys(resourceProjection.reactNativeBundlesById) })).toBeDefined();
+        const scope = pluginSurfaceAccountLifetime.value!.scope;
+        const administration = bindMachineAdministrationTargetPreferencesFixture(scope);
         if (placementKind !== 'browser') {
-            const previousTargets = readMachineAdministrationTargetPreferencesFixture();
-            onTestFinished(() => storage.setState({ settings: { ...storage.getState().settings,
-                ...machineAdministrationTargetPreferencesFixture(previousTargets)} }));
-            const scope = pluginSurfaceAccountLifetime.value!.scope;
             if (placementKind !== 'account') replacePluginAccountAvailabilityProjection({ scope,
                 snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
-            storage.setState({ settings: { ...storage.getState().settings,
-                ...machineAdministrationTargetPreferencesFixture(placementKind === 'app' || placementKind === 'account' ? setPluginMachineExecutionOriginPreferenceFixture(
-                    readMachineAdministrationTargetPreferencesFixture(), pluginId, sourceOrigin) : {})} });
+            administration.replace(placementKind === 'app' || placementKind === 'account'
+                ? setPluginMachineExecutionOriginPreferenceFixture(administration.read(), pluginId, sourceOrigin) : {});
             if (placementKind === 'app-auto' || placementKind === 'account') storage.getState().applyMachines(machineIds.map((id, index) =>
                 createMachineFixture({ id, active: true, activeAt: now - index })), false, { sourceServerId: 'server_1' });
         }
@@ -15889,8 +16147,7 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
                 expect(readCurrentAppShellPluginUiExecutionOriginCandidates(pluginId).sourceCandidates).toHaveLength(3);
                 // Opening a pending page must be stable even before any actual
                 // invocation has supplied the optional last-use preference.
-                await act(async () => storage.setState({ settings: { ...storage.getState().settings,
-                    ...machineAdministrationTargetPreferencesFixture({})} }));
+                await act(async () => administration.replace({}));
                 for (const [index, machineId] of ['machine-1', 'settings-machine', 'machine-1'].entries()) {
                     await act(async () => storage.getState().applyMachines([
                         { ...storage.getState().machines[machineId]!, activeAt: now + index + 1 },
@@ -15901,8 +16158,7 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
                 }
                 // Applying an explicit choice to this same Machine must also
                 // retain the controller while other Machines keep heartbeating.
-                await act(async () => storage.setState({ settings: { ...storage.getState().settings,
-                    ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture({}, pluginId, sourceOrigin))} }));
+                await act(async () => administration.replace(setPluginMachineExecutionOriginPreferenceFixture({}, pluginId, sourceOrigin)));
                 await act(async () => storage.getState().applyMachines([
                     { ...storage.getState().machines['settings-machine']!, activeAt: now + 10 },
                 ], false, { sourceServerId: 'server_1' }));
@@ -15923,7 +16179,7 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('Resource completed'));
             expect(storage.getState().machines.machine_1?.id).toBe('machine_1');
             if (placementKind !== 'browser') expect(readPluginMachineExecutionTargetPreferenceFixture(
-                readMachineAdministrationTargetPreferencesFixture(), pluginId,
+                administration.read(), pluginId,
             )).toEqual({ serverIdentityId: 'srv_server_1', machineId: 'machine_1' });
         } finally { await screen.unmount(); }
     });
@@ -18270,7 +18526,7 @@ describe('Composer physical surface mount', () => {
         ));
     });
 
-    it('tells a Composer-embedded React Native mount that a nested targeted Surface is unsupported, and gives it the chip\'s own content as its state chrome', async () => {
+    it('retains the Composer region fallback and refuses a nested targeted Surface in its React Native mount', async () => {
         reactNativeSurfaceProps.length = 0;
         const scope = pluginSurfaceAccountLifetime.value!.scope;
         const contribution = Object.freeze({
@@ -18353,7 +18609,7 @@ describe('Composer physical surface mount', () => {
                 points: [],
             },
         });
-        const chipOwnContent = React.createElement('ChipOwnContent', { testID: 'chip-own-content' });
+        const regionFallback = React.createElement('ComposerRegionFallback', { testID: 'composer-region-fallback' });
         const rawProjection = PluginProjectionV2Schema.parse({
             v: 2,
             generation: projectionGeneration,
@@ -18395,17 +18651,16 @@ describe('Composer physical surface mount', () => {
                     serverId="server-a"
                     parentLifetime={parentLifetime}
                     transactionApplier={transactionApplier as never}
-                    fallback={chipOwnContent}
+                    fallback={regionFallback}
                 />,
                 { flushOptions: { cycles: 0 } },
             );
             await vi.waitFor(() => expect(reactNativeSurfaceProps).not.toHaveLength(0));
             const mounted = reactNativeSurfaceProps.at(-1) as {
                 privateHostBindings?: Readonly<{ presentationHost?: PluginUiPrivatePresentationHost }>;
+                targetedFallback?: React.ReactNode;
             };
-            // A Composer chip is one pressable, so the renderer draws the chip's own content in place of
-            // any state card (each carries an action button) and never nests a button in it.
-            expect((mounted as { stateFallback?: unknown }).stateFallback).toBe(chipOwnContent);
+            expect(mounted.targetedFallback).toBe(regionFallback);
             // An embedded Composer mount deliberately receives no B->C bridge.
             expect(mounted.privateHostBindings?.presentationHost?.renderTargetedSurface).toBeUndefined();
             // Structurally unsupported must not be silent: the private presentation
@@ -18854,6 +19109,8 @@ describe('installed Session widget through the mounted plugin controller', () =>
     });
 
     it('recovers database discovery in the mounted Session rail when its Machine returns', async () => {
+        const { stubBrowserHTMLElementForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+        stubBrowserHTMLElementForTests();
         const { DATABASE_TARGETS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } = await import('@happier-dev/database-protocol');
         const { createDatabaseDescriptorV1Fixture } = await import('@happier-dev/database-protocol/testing/v1');
         const { action, render } = await mountedCiReadFixture('session', databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1));
@@ -18906,19 +19163,16 @@ describe('installed Session widget through the mounted plugin controller', () =>
                 publishMachineContributionRegistryProjectionInvalidation({ machineId, serverId: 'server-a' }, 'refresh');
                 firstList.resolve({ supported: false, reason: 'unavailable' });
             });
-            await vi.waitFor(() => expect(button('Try again'), screen.getTextContent()).toBeDefined());
-            await vi.waitFor(() => expect(exactReads).toHaveBeenLastCalledWith(false));
-            await flushHookEffects();
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('pluginSurfaces.state.offline.nothingCached')));
+            expect(declarativeActionExecuteMock).toHaveBeenCalledTimes(1);
+            expect(screen.getTextContent()).not.toContain(database.label);
             declarativeActionExecuteMock.mockClear();
             exactReads.mockClear();
             recovered = true;
             online = true;
             pluginSurfaceConnectivity.machineOnlineById.set(machineId, true);
             applyPluginSurfaceConnectivity();
-            const retry = button('Try again');
-            expect(retry).toBeDefined();
-            await act(async () => { retry!.props.onPress(); });
-            await vi.waitFor(() => expect(screen.getTextContent()).toContain(database.label));
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(database.label));
             expect(button('Choose a database')).toBeDefined();
             expect(mounts).toHaveLength(1);
             expect(mounts[0]!.aborted).toBe(false);
@@ -18987,8 +19241,8 @@ describe('installed Session widget through the mounted plugin controller', () =>
         } finally { await screen.unmount(); }
     });
 
-    it('admits a cold Project page read from its checkout absent from initial suppliers through the real host and shared loader', async () => {
-        const { action, manifest, artifactGraph, rawProjection, occurrenceId, sourceCustody } = await mountedCiReadFixture('project');
+    it.each(['project', 'services'] as const)('admits a cold %s placement read from its checkout absent from initial suppliers through the real host and shared loader', async (targetKind) => {
+        const { action, manifest, artifactGraph, rawProjection, occurrenceId, sourceCustody } = await mountedCiReadFixture(targetKind);
         const { readPluginUiContributionSupplies } = await import('@/sync/domains/plugins/ui/projectionUnion');
         const { DaemonPluginTargetedSourceDeclarationV1Schema, DaemonPluginUiTargetedContributionsReadRequestSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
         const { projectPluginUiTargetedContributionsV1 } = await import('@happier-dev/protocol/plugins/ui/targetedContributions');
@@ -19057,7 +19311,10 @@ describe('installed Session widget through the mounted plugin controller', () =>
             }
             if (method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { error: 'Method not found' };
             const selected = payload && typeof payload === 'object' && 'selection' in payload;
-            if (!selected) { manifests += 1; await reply.promise; }
+            if (!selected) {
+                manifests += 1;
+                if (targetKind === 'project') await reply.promise;
+            }
             return { protocolVersion: 1, projection: rawProjection('machine_1') };
         };
         const outcomes: unknown[] = [];
@@ -19086,7 +19343,7 @@ describe('installed Session widget through the mounted plugin controller', () =>
                 suppliers: readPluginUiContributionSupplies(placement).map(supply => ({ machineId: supply.machineId,
                     phase: supply.phase, interactionEnabled: supply.interactionEnabled, occurrenceId: supply.occurrenceId })) };
         };
-        function ColdProject(context: RenderContext) {
+        function ColdPlacement(context: RenderContext) {
             const host = usePluginHostApi();
             sourceCause = React.useContext(PluginSurfaceSourceCauseContext);
             currentContext = context;
@@ -19098,32 +19355,60 @@ describe('installed Session widget through the mounted plugin controller', () =>
             }, [host]);
             return null;
         }
+        let revealServices: (() => void) | undefined;
         function Page() {
+            const [presented, setPresented] = React.useState(targetKind === 'project');
+            revealServices = () => setPresented(true);
             const shell = useAppShellPluginUiProjection(value => value);
             lastProjection = shell.pluginUiProjection;
             const placement = shell.pluginUiProjection?.surfacePlacementsById[`surfacePlacement:${pluginId}:ci-page`];
-            if (!placement) return null;
+            if (!placement || !presented) return null;
             initialSupplierCount ??= readPluginUiContributionSupplies(placement).length;
+            // Project Services addresses the local checkout alongside the Account plugin declaration.
+            const physicalPlacement = targetKind === 'services' ? {
+                machineId: checkoutMachine.id, serverId: scope.serverId, projectionInteractionEnabled: true,
+            } : undefined;
             return <PluginSurfacePlacementHost placement={placement} pluginUiProjection={shell.pluginUiProjection}
-                projectContext={projectContext} platform="web" />;
+                {...physicalPlacement} projectContext={projectContext} platform="web" />;
         }
         reactNativeSurfaceRuntime.enabled = true;
-        reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(ColdProject) };
+        reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(ColdPlacement) };
         declarativeActionExecuteMock.mockResolvedValue({ supported: true, result: { ok: true, result: { read: true } } });
         const screen = await renderScreen(<AppShellPluginUiProjectionProvider><Page /></AppShellPluginUiProjectionProvider>);
         try {
-            await vi.waitFor(() => expect(manifests, surfaceFixtureDiagnostics(screen, pluginId)).toBe(1));
+            if (targetKind === 'services') {
+                // Schedule the panel open and let the Home harness report a settled
+                // missing checkout projection as the failed assertion.
+                await runWithReactScheduler(async () => {
+                    expect(revealServices).toBeDefined();
+                    revealServices?.();
+                    await waitForHomeGovernance(() =>
+                        expect(manifests, 'Project Services must discover its checkout Machine').toBe(1));
+                });
+            } else {
+                await vi.waitFor(() => expect(manifests, JSON.stringify(readFacts())).toBe(1));
+            }
             expect(initialSupplierCount).toBe(0);
-            await vi.waitFor(() => expect(attempts, surfaceFixtureDiagnostics(screen, pluginId)).toBe(1));
-            expect(outcomes).toEqual([]);
-            expect(currentContext?.surface.machineConnectionPending).toBe(true);
-            await act(async () => { reply.resolve(); });
+            if (targetKind === 'project') {
+                await vi.waitFor(() => expect(attempts, JSON.stringify(readFacts())).toBe(1));
+                expect(outcomes).toEqual([]);
+                expect(currentContext?.surface.machineConnectionPending).toBe(true);
+                await act(async () => { reply.resolve(); });
+            }
             await vi.waitFor(() => expect(outcomes, JSON.stringify({ failures, current: readFacts() })).toEqual([{ read: true }]));
-            expect(currentContext?.surface.target).toMatchObject({ kind: 'project', checkout: { machineId: 'machine_1' } });
+            const checkout = { machineId: 'machine_1' };
+            expect(currentContext?.surface.target).toMatchObject(targetKind === 'project'
+                ? { kind: 'project', checkout }
+                : { kind: 'services', project: { checkout } });
             expect(manifests).toBe(1);
             expect(attempts).toBe(1);
             expect(declarativeActionExecuteMock).toHaveBeenCalledTimes(1);
-        } finally { reply.resolve(); await screen.unmount(); }
+        } finally {
+            // renderScreen registered the tree with the suite's standard cleanup. Release the
+            // test's held RPC here without awaiting a second React commit after an assertion.
+            reply.resolve();
+        }
+        await screen.unmount();
     });
 
     it('shares mounted Action demand across surfaces until revision, with no idle or abort reissue', async () => {
@@ -19658,13 +19943,19 @@ describe('installed Session widget through the mounted plugin controller', () =>
             materializationId: 'public-widget-materialization', serverIdentityId: 'srv_server_1',
         });
         const actionsById = { [`${pluginId}/review-summary`]: action };
-        const resourceDeclaration = publicAuthoringDefinition.resources?.['review-session-status'];
+        const resourceId = 'review-session-status';
+        const resourceDeclaration = publicAuthoringDefinition.resources?.[resourceId];
         if (!resourceDeclaration || resourceDeclaration.source !== 'dynamic') throw new Error('Public widget Resource declaration is required');
+        const activeGrant = resourceGranted && !deniedBeforeMount && repair === 'none';
+        const resourceKey = activeGrant ? buildQualifiedPluginContributionKey({ pluginId, localId: resourceId }) : resourceId;
         const resourcesById: PluginProjectionV2['resourcesById'] = {
-            'review-session-status': { id: 'review-session-status', pluginId,
-                resourceKind: resourceDeclaration.kind, contentType: resourceDeclaration.contentType, scope: resourceDeclaration.scope },
+            [resourceKey]: {
+                id: resourceId, pluginId, ...(activeGrant ? { occurrenceId } : {}),
+                resourceKind: resourceDeclaration.kind, contentType: resourceDeclaration.contentType, scope: resourceDeclaration.scope,
+            },
         };
         const target = primeExactTargetedContributions({ pluginId, occurrenceId, actionsById, resourcesById });
+        const executionOrigin = mountedExecutionOrigin(pluginId, 'machine_1', 'public-widget-materialization', 'srv_server_1');
         const placementId = `surfacePlacement:${pluginId}:${declaration.id}`;
         const bundleId = `reactNativeBundle:${pluginId}:${declaration.renderer}`;
         const identity = { ...generatedReactNativeCacheIdentity, pluginId, contributionId: declaration.renderer };
@@ -19675,7 +19966,7 @@ describe('installed Session widget through the mounted plugin controller', () =>
                 [placementId]: {
                     id: placementId, pluginId, occurrenceId, contributionKind: 'surfacePlacement',
                     descriptorId: declaration.id, binding, target: binding.target,
-                    executionOrigin: mountedExecutionOrigin(pluginId, 'machine_1', 'public-widget-materialization', 'srv_server_1'),
+                    executionOrigin,
                     renderer: { kind: 'reactNative', contributionId: declaration.renderer },
                     runtime: { resourceCapability: { readable: resourceGranted, dynamic: resourceGranted } },
                     display: { title: 'Review status' },
@@ -19698,8 +19989,15 @@ describe('installed Session widget through the mounted plugin controller', () =>
             } } },
         });
         const model = withMountedTargetPackage(normalizePluginUiProjection(projected), target, { displayName: createPluginLocalizedTextResolver({ projection: null, locale: 'en' })(pluginId, publicAuthoringDefinition.displayName), version: publicAuthoringDefinition.version });
-        primeExactTargetedContributions({ pluginId, occurrenceId, actionsById,
-            projection: PluginProjectionV2Schema.parse({ ...projected, installedPackagesById: model.installedPackagesById }) });
+        const installedPackagesById = activeGrant ? {
+            ...model.installedPackagesById,
+            [pluginId]: { ...model.installedPackagesById[pluginId]!, executionOrigin },
+        } : model.installedPackagesById;
+        primeExactTargetedContributions({
+            pluginId, occurrenceId, actionsById,
+            projection: PluginProjectionV2Schema.parse({ ...projected, installedPackagesById }),
+            ...(activeGrant ? { resourceDeclarationsByPluginId: { [pluginId]: resourcesById } } : {}),
+        });
         const { getInstalledPluginReactNativeBundleCache } = await import('@/components/plugins/reactNative/bundleCache');
         // Supply installed executable bytes at the platform cache boundary. The
         // incumbent native mount executes the actual public development source.
@@ -19865,7 +20163,11 @@ describe('installed Session widget through the mounted plugin controller', () =>
                     ? executorModule : load.call(loader, request, parent, isMain));
             onTestFinished(() => loaderBoundary.mockRestore());
         }
-        const screen = await renderScreen(render());
+        const surface = render();
+        // WidgetArea supplies foreground eligibility for the current placement.
+        const screen = await renderScreen(activeGrant
+            ? <PluginSurfaceFocusEligibilityProvider active>{surface}</PluginSurfaceFocusEligibilityProvider>
+            : surface);
         await flushHookEffects();
         if (repair !== 'none') {
             await revealWidgetRepairReason(screen, 'public-widget', pluginId);
@@ -19904,17 +20206,15 @@ describe('installed Session widget through the mounted plugin controller', () =>
         });
         const context = (reactNativeSurfaceProps.at(-1) as { renderContext: RenderContext }).renderContext;
         if (!resourceGranted) {
-            // Borrowed Account host reads install these same method names, but
-            // never grant the widget's selected plugin Resource.
-            expect(context.hostApi.version().methods).toContain('readResource');
-            expect(context.hostApi.version().methods).toContain('watchResource');
+            expect(context.hostApi.version().methods).not.toContain('readResource');
+            expect(context.hostApi.version().methods).not.toContain('watchResource');
             await vi.waitFor(() => expect(screen.getTextContent(), surfaceFixtureDiagnostics(screen, pluginId)).toContain('Review status is unavailable'));
             expect(resourceReadMock).not.toHaveBeenCalled();
             expect(resourceWatchOpenMock).not.toHaveBeenCalled();
             await screen.unmount();
             return;
         }
-        await vi.waitFor(() => expect(screen.getTextContent(), surfaceFixtureDiagnostics(screen, pluginId)).toContain('Ready for the public widget review'));
+        await waitForHomeGovernance(() => expect(screen.getTextContent(), surfaceFixtureDiagnostics(screen, pluginId)).toContain('Ready for the public widget review'));
         const statusText = screen.findAll((node) => node.props.value === 'Ready for the public widget review')[0];
         expect(statusText).toBeTruthy();
         // `detail` must reach the author component, whose summary view truncates
@@ -20209,7 +20509,6 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
         const { createActionExecutorBoundaryFixture } = await import('@/dev/testkit/fixtures/actionExecutorBoundary');
         const { createDefaultWorkspaceWorkerPreferenceV1 } = await import('@happier-dev/protocol/workspaces/projectWorkerPreferencesV1');
 
-        const { storage } = await import('@/sync/domains/state/storage');
         const { unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
         const scope = pluginSurfaceAccountLifetime.value!.scope;
@@ -20236,11 +20535,8 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
             },
         };
         const projection = unionPluginUiProjections([machineProjection], new Map([[pluginId, origin]])).pluginUiProjection!;
-        const priorTargets = readMachineAdministrationTargetPreferencesFixture();
-        onTestFinished(() => storage.setState({ settings: { ...storage.getState().settings,
-            ...machineAdministrationTargetPreferencesFixture(priorTargets)} }));
-        storage.setState({ settings: { ...storage.getState().settings,
-            ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture(priorTargets, pluginId, origin))} });
+        const administration = bindMachineAdministrationTargetPreferencesFixture(pluginSurfaceAccountLifetime.value!.scope);
+        administration.replace(setPluginMachineExecutionOriginPreferenceFixture(administration.read(), pluginId, origin));
         const next = { ...createDefaultWorkspaceWorkerPreferenceV1(), allowAdHoc: true };
         const effects: unknown[] = [];
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
@@ -20342,11 +20638,8 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
             interactionEnabled: false,
             projection: { ...machineProjection.projection, actionsById: {} },
         }]).pluginUiProjection!;
-        const priorTargets = readMachineAdministrationTargetPreferencesFixture();
-        onTestFinished(() => storage.setState({ settings: { ...storage.getState().settings,
-            ...machineAdministrationTargetPreferencesFixture(priorTargets)} }));
-        storage.setState({ settings: { ...storage.getState().settings,
-            ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture(priorTargets, pluginId, origin))} });
+        const administration = bindMachineAdministrationTargetPreferencesFixture(pluginSurfaceAccountLifetime.value!.scope);
+        administration.replace(setPluginMachineExecutionOriginPreferenceFixture(administration.read(), pluginId, origin));
         const backend = { backendId: 'commonJs' as const, available: true, loadInstalledBundle: async () => () => null };
         const render = (projection: typeof currentProjection) => <AppShellPluginUiProjectionValueProvider value={{
             pluginUiProjection: projection, pluginBrowserProjection: null, phase: projection === warmCacheEstablishing ? 'establishing' : 'current',
@@ -20541,11 +20834,14 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
         const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
         const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
         const { router } = await import('expo-router');
+        const { Modal } = await import('@/modal');
         resetSessionDraftRepositoryForTests();
         actionOperationStore.reset();
         await prepareSessionDraftPersistenceStorage();
         const push = vi.spyOn(router, 'push');
         onTestFinished(() => push.mockRestore());
+        const show = vi.spyOn(Modal, 'show');
+        onTestFinished(() => show.mockRestore());
         const identity = { pluginId: 'acme.browser', localId: 'refresh-index' };
         const projected = PluginProjectedActionV2Schema.parse({ ...model.actionsById['acme.browser/refresh-index'],
             occurrenceId: 'browser-cross-path-generation-91', surfaces: ['ui', 'plugin'],
@@ -20620,8 +20916,6 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
             [workspaceRouteFiles['']!]: { WorkspaceRouteBody: () => React.createElement('NativeHomeScreen') },
             [workspaceRouteFiles['plugins/[pluginId]/[localId]']!]: { WorkspaceRouteBody: ApprovalOriginRouteBody },
             [workspaceRouteFiles['inbox']!]: { WorkspaceRouteBody: () => React.createElement('NativeInboxScreen') },
-            // Native screen rendering is the platform boundary; its decision still executes against the real Home.
-            [workspaceRouteFiles['inbox/approvals/[id]']!]: { WorkspaceRouteBody: () => React.createElement('NativeApprovalScreen') },
         };
         registerWorkspaceRouteContext(Object.assign((key: string) => modules[key], { keys: () => Object.keys(modules) }));
         let navigation!: import('@/components/appShell/workspace/WorkspaceNavigationContext').WorkspaceNavigationContextValue;
@@ -20677,8 +20971,10 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
                 expect(originContext.signal.aborted).toBe(false);
                 await vi.waitFor(() => expect(screen.findByTestId('plugin-surface-approval-pending.open')).not.toBeNull());
                 await screen.pressByTestIdAsync('plugin-surface-approval-pending.open');
-                await flushHookEffects();
-                expect(screen.root.findAllByType('NativeApprovalScreen')).toHaveLength(1);
+                await vi.waitFor(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({
+                    props: expect.objectContaining({ artifactId: approvalId, serverId: pluginSurfaceAccountLifetime.value!.scope.serverId }),
+                    chrome: expect.objectContaining({ testID: 'approvals.in-place.modal' }),
+                })));
                 expect(await decideApprovalAsInbox(serverId, approvalId!, 'approve')).toMatchObject({
                     ok: true, result: { status: 'executed', execution: { ok: true } },
                 });
@@ -20719,7 +21015,7 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
                 .toBe('Review the selected pull request and explain the changes.');
             expect(originContext.signal.aborted).toBe(false);
             expect(hiddenContext.signal).toBe(originContext.signal);
-            expect(hiddenContext.activity?.active).toBe(false);
+            expect(hiddenContext.activity?.active).toBe(requireApproval);
             await runWithReactScheduler(async () => {
                 navigation.activateTab(originGroupId, originTabId);
                 await vi.waitFor(() => {
@@ -20744,9 +21040,9 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
         const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
         const { buildApprovalHref } = await import('@/components/approvals/approvalNavigation');
-        const { router } = await import('expo-router');
-        const push = vi.spyOn(router, 'push');
-        onTestFinished(() => push.mockRestore());
+        const { Modal } = await import('@/modal');
+        const show = vi.spyOn(Modal, 'show');
+        onTestFinished(() => show.mockRestore());
         const screen = await renderScreen(<PluginSurfacePlacementHost placement={placement} pluginUiProjection={model}
             machineId="machine_1" serverId={serverId} platform="web" reactNativeLoaderBackend={{
                 backendId: 'commonJs', available: true, loadInstalledBundle: vi.fn(async () => () => null),
@@ -20792,7 +21088,10 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
             const { t } = await import('@/text');
             expect(screen.getTextContent()).toContain(t('approvals.waitingForYou'));
             await act(async () => { notice()!.props.onOpenApproval(); });
-            expect(push).toHaveBeenCalledWith(expectedApproval.href);
+            await vi.waitFor(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({
+                props: expect.objectContaining({ artifactId: approvalId, serverId: serverIdentityId }),
+                chrome: expect.objectContaining({ testID: 'approvals.in-place.modal' }),
+            })));
             if (disposition === 'retire') {
                 // React exposes an insertion-phase state update as this console diagnostic, not a typed error.
                 const reactErrors = vi.spyOn(console, 'error');

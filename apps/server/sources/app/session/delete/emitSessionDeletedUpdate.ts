@@ -18,6 +18,8 @@ export async function emitSessionDeletedUpdate(params: {
         updateSeq: updatePayload.seq,
     }, 'Emitting delete-session update to user-scoped connections');
 
+    // A held reply wait on this Session settles with its now-unavailable read.
+    eventRouter.announceSessionInputReplyChange({ sessionId: params.sessionId });
     await eventRouter.emitUpdate({
         userId: params.accountId,
         payload: updatePayload,

@@ -17,7 +17,23 @@ import { ListSessionFollowSourcesResponseSchema } from '@happier-dev/protocol/se
 import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import type { AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
 import { openAccountScopedStoredContentWithHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { assertSessionFollowRulesScope, readSessionFollowRuleCensus, type SessionFollowReadInputs, type SessionFollowRulesSnapshot } from './sessionFollowRulesApi';
+import {
+    assertSessionFollowRulesScope,
+    cloneConditionalJsonValue,
+    readSessionFollowRuleCensus,
+    resolveSessionFollowConditionalScope,
+    type SessionFollowReadInputs,
+    type SessionFollowRulesSnapshot,
+} from './sessionFollowRulesApi';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    invalidateConditionalHttpCacheForScope,
+    readConditionalHttpCache,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+    type ResolvedHttpConditionalScope,
+} from '@/sync/api/httpConditionalCache';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import type { FollowListRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowListV1';
 import { FollowReceiverRefV1Schema, FollowSourceRefV1Schema, type FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
@@ -102,22 +118,13 @@ async function withCurrentFollowRequest<T>(params: Readonly<{
 async function sendFollowRequest(params: Readonly<{
     send(path: string, init?: RequestInit): Promise<Response>;
     request: ReturnType<typeof resolveSessionFollowActionRequest>;
+    conditionalScope: ResolvedHttpConditionalScope | null;
     signal: AbortSignal;
     isCurrent(): boolean;
     ruleTarget?: boolean;
 }>): Promise<SessionFollowApiResult<unknown>> {
-    const response = await params.send(params.request.path, {
-        method: params.request.method,
-        ...(params.request.body === undefined ? {} : {
-            headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(params.request.body),
-        }),
-        signal: params.signal,
-    });
-    if (!params.isCurrent()) return UNAVAILABLE;
-    const payload: unknown = await response.json();
-    if (!params.isCurrent()) return UNAVAILABLE;
-    if (!response.ok) {
-        const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(response.status, payload);
+    const mapFailure = (status: number, payload: unknown): SessionFollowApiResult<unknown> => {
+        const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(status, payload);
         if (scopeDenial) return { kind: 'failed', error: scopeDenial.errorCode };
         if (params.ruleTarget) {
             const error = SessionFollowRuleErrorResponseV1Schema.safeParse(payload);
@@ -126,8 +133,83 @@ async function sendFollowRequest(params: Readonly<{
         const record = typeof payload === 'object' && payload !== null ? payload as Record<string, unknown> : {};
         const error = SessionFollowSourcesErrorCodeV1Schema.safeParse(record.error);
         return error.success ? { kind: 'failed', error: error.data } : UNAVAILABLE;
+    };
+
+    const isConditionalGet = params.request.method === 'GET' && params.request.body === undefined;
+    const scope = params.conditionalScope;
+    if (!isConditionalGet || !scope) {
+        if (!isConditionalGet && scope) {
+            invalidateConditionalHttpCacheForScope(scope);
+        }
+        let response: Response;
+        try {
+            response = await params.send(params.request.path, {
+                method: params.request.method,
+                ...(params.request.body === undefined ? {} : {
+                    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(params.request.body),
+                }),
+                signal: params.signal,
+            });
+        } finally {
+            if (!isConditionalGet && scope) {
+                invalidateConditionalHttpCacheForScope(scope);
+            }
+        }
+        if (!params.isCurrent()) return UNAVAILABLE;
+        if (!response.ok && scope && (response.status === 401 || response.status === 403)) {
+            invalidateConditionalHttpCacheForScope(scope);
+        }
+        const payload: unknown = await response.json();
+        if (!params.isCurrent()) return UNAVAILABLE;
+        if (!response.ok) return mapFailure(response.status, payload);
+        return { kind: 'ok', value: payload };
     }
-    return { kind: 'ok', value: payload };
+
+    const cacheKey = buildHttpConditionalCacheKey(scope, params.request.path);
+    const result = await runCoalescedConditionalHttpRequest<SessionFollowApiResult<unknown>>(
+        cacheKey,
+        async (sharedSignal, isRequestCurrent) => {
+            const cached = readConditionalHttpCache<unknown>(cacheKey);
+            const response = await params.send(params.request.path, {
+                method: 'GET',
+                ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
+                signal: sharedSignal,
+            });
+            if (response.status === 304) {
+                if (!cached) {
+                    deleteConditionalHttpCacheEntry(cacheKey);
+                    return UNAVAILABLE;
+                }
+                const refreshedEtag = response.headers?.get?.('etag')?.trim();
+                if (isRequestCurrent() && !sharedSignal.aborted && refreshedEtag && refreshedEtag !== cached.etag) {
+                    writeConditionalHttpCache(scope, cacheKey, { etag: refreshedEtag, value: cached.value });
+                }
+                return { kind: 'ok', value: cached.value };
+            }
+            if (!response.ok) {
+                if (response.status === 401 || response.status === 403) {
+                    invalidateConditionalHttpCacheForScope(scope);
+                } else if (isRequestCurrent() && response.status === 404) {
+                    deleteConditionalHttpCacheEntry(cacheKey);
+                }
+                const payload: unknown = await response.json();
+                return mapFailure(response.status, payload);
+            }
+            const payload: unknown = await response.json();
+            if (isRequestCurrent() && !sharedSignal.aborted) {
+                const responseEtag = response.headers?.get?.('etag')?.trim();
+                writeConditionalHttpCache(
+                    scope,
+                    cacheKey,
+                    responseEtag ? { etag: responseEtag, value: cloneConditionalJsonValue(payload) } : null,
+                );
+            }
+            return { kind: 'ok', value: payload };
+        },
+        params.signal,
+    );
+    if (!params.isCurrent()) return UNAVAILABLE;
+    return result.kind === 'ok' ? { kind: 'ok', value: cloneConditionalJsonValue(result.value) } : result;
 }
 
 /** Explicit private Account relations only; this does not claim a rule census. */
@@ -138,7 +220,15 @@ export async function readAccountSessionFollowRelations(scope: ServerAccountScop
         operation: async ({ context, signal, isCurrent }) => {
             const send = createServerRequestForResolvedServerScope({ context,
                 activeRequest: async () => { throw new Error('Follow requires an explicit Home'); } });
-            const response = await sendFollowRequest({ send, signal, isCurrent,
+            const conditionalScope = resolveSessionFollowConditionalScope({
+                serverId: context.targetServerId,
+                accountId: context.targetAccountId,
+                token: context.token,
+                credentials: context.credentials,
+                endpointUrl: context.targetServerUrl,
+                request: send,
+            });
+            const response = await sendFollowRequest({ send, conditionalScope, signal, isCurrent,
                 request: resolveSessionFollowActionRequest('follow.list', { direction: 'following', receiver: { kind: 'account' }, ...page }) });
             return response.kind === 'failed' ? response : { kind: 'ok' as const, value: ListAccountSessionFollowsResponseV1Schema.parse(response.value) };
         },
@@ -198,6 +288,14 @@ export async function executeSessionFollowAction<TActionId extends SessionFollow
                 // preferScoped must never fall back to the focused Home transport.
                 activeRequest: async () => { throw new Error('Follow requires an explicit Home'); },
             });
+            const conditionalScope = resolveSessionFollowConditionalScope({
+                serverId: context.targetServerId,
+                accountId: context.targetAccountId,
+                token: context.token,
+                credentials: context.credentials,
+                endpointUrl: context.targetServerUrl,
+                request: send,
+            });
             const parsedSource = FollowSourceRefV1Schema.safeParse('source' in actionInput ? actionInput.source : undefined);
             const ruleTarget = parsedSource.success && parsedSource.data.kind === 'rule' && 'receiver' in actionInput
                 ? { ruleId: parsedSource.data.ruleId, receiver: FollowReceiverRefV1Schema.parse(actionInput.receiver) } : null;
@@ -219,7 +317,7 @@ export async function executeSessionFollowAction<TActionId extends SessionFollow
                         credentialScopeKey: resolveAuthCredentialsScopeKey(context.credentials) });
                     return { mode: admitted.mode, rules: readInputs.rules.rules };
                 }
-                const rules = await readSessionFollowRuleCensus({ ...admitted, request: send, signal: requestSignal,
+                const rules = await readSessionFollowRuleCensus({ ...admitted, request: send, conditionalScope, signal: requestSignal,
                     assertCurrent: () => { if (!isCurrent()) throw new Error('scope-retired'); } });
                 return { mode: admitted.mode, rules };
             };
@@ -259,7 +357,7 @@ export async function executeSessionFollowAction<TActionId extends SessionFollow
                 receiver: ruleTarget.receiver, definition: SessionFollowRuleDefinitionV1Schema.parse({ ...authored.ruleDefinition, policy: authored.policy }),
                 mode: account.mode, material: account.material, writePolicy: account.writePolicy }) : undefined;
             const request = resolveSessionFollowActionRequest(actionId, input, { ...(ruleContent ? { ruleContent } : {}) });
-            const response = await sendFollowRequest({ send, request, signal: requestSignal, isCurrent, ruleTarget: Boolean(ruleTarget) });
+            const response = await sendFollowRequest({ send, request, conditionalScope, signal: requestSignal, isCurrent, ruleTarget: Boolean(ruleTarget) });
             if (response.kind === 'failed') return response;
             const payload = response.value;
             if (ruleTarget && account && (actionId === 'follow.get' || actionId === 'follow.set')) {
@@ -429,12 +527,26 @@ export async function replaceSessionVoiceInclusions(
                 context,
                 activeRequest: async () => { throw new Error('Follow requires an explicit Home'); },
             });
-            const response = await send(SESSION_FOLLOW_HTTP_PATHS_V1.voiceInclusions, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ sessionIds: [...sessionIds] }),
-                signal,
+            const conditionalScope = resolveSessionFollowConditionalScope({
+                serverId: context.targetServerId,
+                accountId: context.targetAccountId,
+                token: context.token,
+                credentials: context.credentials,
+                endpointUrl: context.targetServerUrl,
+                request: send,
             });
+            if (conditionalScope) invalidateConditionalHttpCacheForScope(conditionalScope);
+            let response: Response;
+            try {
+                response = await send(SESSION_FOLLOW_HTTP_PATHS_V1.voiceInclusions, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ sessionIds: [...sessionIds] }),
+                    signal,
+                });
+            } finally {
+                if (conditionalScope) invalidateConditionalHttpCacheForScope(conditionalScope);
+            }
             if (!isCurrent()) return UNAVAILABLE;
             const payload: unknown = await response.json();
             if (!isCurrent()) return UNAVAILABLE;

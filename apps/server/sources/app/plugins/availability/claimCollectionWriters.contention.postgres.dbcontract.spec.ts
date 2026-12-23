@@ -4,6 +4,8 @@ import type { Prisma } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema, PluginAccountCollectionContributionV1Schema, PluginManifestV2Schema, normalizePluginAccountCollectionContractsV1 } from "@happier-dev/protocol";
+import { PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1 } from "@happier-dev/protocol/plugins/availability/actions";
+import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { withAuthenticatedTestApp as withAuthenticatedAppHarness } from "@/app/api/testkit/sqliteFastify";
 import type { Fastify } from "@/app/api/types";
 import { materializePluginCollectionContractsFromManifestTx } from "@/app/plugins/data/collections/contracts";
@@ -239,6 +241,114 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
         });
     });
 
+    it.each([false, true])("holds no connection while a startup batch waits for its busy Account (one refusal: %s)", async refused => {
+        const { account, manifest, headers } = await fixture(false);
+        const claims = Array.from({ length: 16 }, (_, index) => ({ manifest: {
+            ...manifest, id: `${manifest.id}-${String(index).padStart(2, "0")}`, contributes: {},
+        } }));
+        if (refused) await db.accountPluginIntent.create({ data: {
+            accountId: account.id, pluginId: claims[0]!.manifest.id,
+            desiredVersion: manifest.version, enabled: true, writableCollections: [],
+        } });
+        const observer = await createDbMaintenanceClient("postgres");
+        const locked = Promise.withResolvers<number>();
+        const release = Promise.withResolvers<void>();
+        const holder = observer.$transaction(async tx => {
+            const [{ pid }] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+            await tx.$queryRaw`SELECT id FROM "Account" WHERE id = ${account.id} FOR NO KEY UPDATE`;
+            locked.resolve(pid);
+            await release.promise;
+        });
+        void holder.catch(locked.reject);
+        // Genuine transaction boundary: observe when a claim attempt gives its connection back.
+        const transaction = db.$transaction;
+        const returned = Promise.withResolvers<"connection returned">();
+        try {
+            const pid = await locked.promise;
+            await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
+                db.$transaction = new Proxy(transaction, { apply(target, _receiver, args: unknown[]) {
+                    const attempt = Promise.resolve(Reflect.apply(target, db, args));
+                    if (typeof args[0] === "function") void attempt.catch(() => returned.resolve("connection returned"));
+                    return attempt;
+                } });
+                const batch = app.inject({
+                    method: "POST", url: PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
+                    headers, payload: { claims },
+                }).then(response => response);
+                let outcome: string | undefined;
+                void Promise.race([returned.promise, batch.then(() => "batch settled")]).then(value => { outcome ??= value; });
+                while (outcome === undefined) {
+                    const [{ blocked }] = await db.$queryRaw<Array<{ blocked: boolean }>>`
+                        SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                            WHERE datname = current_database() AND ${pid} = ANY(pg_blocking_pids(pid))) AS blocked
+                    `;
+                    if (blocked) outcome ??= "connection waiting for the Account";
+                }
+                release.resolve();
+                await holder;
+                const response = await batch;
+                expect(outcome).toBe("connection returned");
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toEqual({ results: claims.map(({ manifest }, index) => refused && index === 0
+                    ? { pluginId: manifest.id, error: "plugin_intent_release_selected" }
+                    : { pluginId: manifest.id }) });
+                expect(await db.accountPluginIntent.count({ where: { accountId: account.id, desiredVersion: null } }))
+                    .toBe(refused ? 15 : 16);
+            });
+        } finally {
+            db.$transaction = transaction;
+            release.resolve();
+            await holder.catch(() => undefined);
+            await observer.$disconnect();
+        }
+    });
+
+    it("prepares starting daemons' batches in turns without waiting for a busy Account's publication", async () => {
+        const daemons = await Promise.all(Array.from({ length: 4 }, () => fixture(false)));
+        const busy = daemons[0]!;
+        const release = Promise.withResolvers<void>();
+        const locked = Promise.withResolvers<void>();
+        const observer = await createDbMaintenanceClient("postgres");
+        const holder = observer.$transaction(async tx => {
+            await tx.$queryRaw`SELECT id FROM "Account" WHERE id = ${busy.account.id} FOR NO KEY UPDATE`;
+            locked.resolve();
+            await release.promise;
+        });
+        void holder.catch(locked.reject);
+        const turns: string[] = [];
+        const stop = observePrismaRequests(db, { before(request) {
+            if (request.model !== "PluginCollectionContract" || request.action !== "findMany" || request.transactionId) return;
+            const text = JSON.stringify(request.args);
+            const daemon = daemons.find(({ manifest }) => text.includes(manifest.id));
+            if (daemon && turns.at(-1) !== daemon.account.id) turns.push(daemon.account.id);
+        } });
+        try {
+            await locked.promise;
+            await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
+                const batches = daemons.map(({ manifest, headers }) => app.inject({
+                    method: "POST", url: PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1, headers,
+                    payload: { claims: Array.from({ length: 4 }, (_, index) => {
+                        const id = `${manifest.id}-${index}`;
+                        pluginIds.push(id);
+                        return { manifest: { ...manifest, id } };
+                    }) },
+                }).then(response => response));
+                // The busy Account is still locked: the other daemons finish without it.
+                for (const response of await Promise.all(batches.slice(1))) expect(response.statusCode, response.body).toBe(200);
+                expect([...turns].sort()).toEqual(daemons.map(({ account }) => account.id).sort());
+                release.resolve();
+                await holder;
+                const last = await batches[0]!;
+                expect(last.json()).toEqual({ results: Array.from({ length: 4 }, (_, index) => ({ pluginId: `${busy.manifest.id}-${index}` })) });
+            });
+        } finally {
+            stop();
+            release.resolve();
+            await holder.catch(() => undefined);
+            await observer.$disconnect();
+        }
+    });
+
     it.each([false, true])("rejoins an unchanged claim without Account serialization (prepare: %s)", async prepare => {
         const { account, manifest, headers } = await fixture();
         const pending: Promise<unknown>[] = [];
@@ -469,9 +579,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
         try {
             await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
                 const response = await observeTransactions(tx => {
-                    const find = tx.pluginCollectionContract.findFirst.bind(tx.pluginCollectionContract);
+                    const find = tx.pluginCollectionContract.findMany.bind(tx.pluginCollectionContract);
                     let observed = false;
-                    tx.pluginCollectionContract.findFirst = (async (args: Parameters<typeof find>[0]) => {
+                    tx.pluginCollectionContract.findMany = (async (args: Parameters<typeof find>[0]) => {
                         const row = await find(args);
                         if (!observed) {
                             observed = true;
@@ -486,7 +596,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
                             cursorCommittedDuringMaterialization = committed;
                         }
                         return row;
-                    }) as unknown as typeof tx.pluginCollectionContract.findFirst;
+                    }) as unknown as typeof tx.pluginCollectionContract.findMany;
                 }, () => app.inject({ method: "POST", url: route, headers, payload: { manifest } }));
                 expect(response.statusCode, `${response.body}; observed attempts=${interleavings}`).toBe(200);
                 const output = PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(response.json());
@@ -726,10 +836,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
         try {
             await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
                 const first = await observeTransactions(tx => {
-                    const find = tx.pluginCollectionContract.findFirst.bind(tx.pluginCollectionContract);
-                    tx.pluginCollectionContract.findFirst = (async (args: Parameters<typeof find>[0]) => {
+                    const find = tx.pluginCollectionContract.findMany.bind(tx.pluginCollectionContract);
+                    tx.pluginCollectionContract.findMany = (async (args: Parameters<typeof find>[0]) => {
                         const current = await find(args);
-                        if (!observed && current === null) {
+                        if (!observed && current.length === 0) {
                             observed = true;
                             await commitOrBlock(tx, async () => {
                                 const peer = await app.inject({ method: "POST", url: route,
@@ -738,7 +848,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
                             }, pending);
                         }
                         return current;
-                    }) as unknown as typeof tx.pluginCollectionContract.findFirst;
+                    }) as unknown as typeof tx.pluginCollectionContract.findMany;
                 }, () => app.inject({ method: "POST", url: route, headers, payload: { manifest } }));
                 expect(first.statusCode, first.body).toBe(200);
                 PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(first.json());

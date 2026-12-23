@@ -344,7 +344,7 @@ describe('resolveSpawnChildEnvironment provider overlay composition', () => {
           CONNECTED_ONLY: 'connected',
           HAPPIER_HOME_DIR: '/auth-must-not-win',
           HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: 'canonical-selections',
-          HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON: 'canonical-materialized-keys',
+          HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON: '["COLLISION","CONNECTED_ONLY"]',
           HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT: '/canonical/materialized-root',
         },
         cleanupOnFailure: null,
@@ -381,7 +381,7 @@ describe('resolveSpawnChildEnvironment provider overlay composition', () => {
       HAPPIER_TRANSCRIPT_STORAGE: 'direct',
       HAPPIER_SESSION_REQUESTED_DIRECTORY: '/repo',
       HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: 'canonical-selections',
-      HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON: 'canonical-materialized-keys',
+      HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON: '["COLLISION","CONNECTED_ONLY","EMPTY_VALUE","LITERAL_VALUE","PROVIDER_SECRET"]',
       HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT: '/canonical/materialized-root',
     });
     expect(result.extraEnvForChild.HAPPIER_HOME_DIR).toBeUndefined();

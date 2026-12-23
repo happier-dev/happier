@@ -15,7 +15,7 @@ import { WorkflowDefinitionCreateRequestV1Schema, WorkflowDefinitionUpdateReques
 import { WorkflowDefinitionImportRequestV1Schema, WorkflowDefinitionImportResultV1Schema,
   WorkflowDefinitionExportRequestV1Schema } from '../../workflows/actionsV1.js';
 import { parseWorkflowDocumentJsonIngressV1, parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentJsonV1,
-  serializeWorkflowDocumentYamlV1 } from '../../workflows/workflowDocumentV1.js';
+  readWorkflowDocumentAuthoredDetailsV1, serializeWorkflowDocumentYamlV1 } from '../../workflows/workflowDocumentV1.js';
 import { applyWorkflowDefinitionEditsV1, countWorkflowStepsV1, type WorkflowDefinitionEditRequestV1 } from '../../workflows/workflowDefinitionEditV1.js';
 import { workflowDefinitionPreviewAgentsV1, workflowDefinitionPreviewReviewScopesV1, workflowDefinitionPreviewStepsV1 } from '../../workflows/workflowStepLabel.js';
 import type { createWorkflowTriggerActions } from './workflowTriggerActions.js';
@@ -25,11 +25,13 @@ import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1
 import type { WorkflowDefinitionV1, WorkflowIngressContextV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowActionExecuteArgs } from './types.js';
 import type { z } from '../../zodRuntimePolicy.js';
-import type { ArtifactCallerAccessV1 } from '../../artifacts/artifactAccessV1.js';
+import { canDeleteArtifactV1, type ArtifactCallerAccessV1 } from '../../artifacts/artifactAccessV1.js';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, type ArtifactListSelectionOptionsV1 } from '../../artifacts/artifactListSelectionV1.js';
 import type { ArtifactKindCoverageV1 } from '../../artifacts/artifactKindV1.js';
+import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 import { artifactSavedByFromActionContextV1, type ArtifactBodyV1, type ArtifactRevisionProvenanceV1, type ArtifactSavedByV1 } from '../../artifacts/artifactBinaryV1.js';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '../../artifacts/artifactSharingV1.js';
+import { isWorkflowPublicationHeaderV1 } from '../../artifacts/artifactKindV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorTimeV1 } from '../../pagination/keysetCursorV1.js';
@@ -42,7 +44,7 @@ import { deriveWorkflowDestinationsV1, resolveWorkflowDestinationsV1 } from '../
 import { resolveWorkflowDefinitionRefV1, resolveWorkflowPluginSourceV1 } from '../../workflows/workflowDefinitionResolverV1.js';
 import type { CoordinationMessageRefV1 } from '../../discussions/messageRefs.js';
 import { normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
-import { createActionExecuteFailureError, isActionExecuteFailure } from '../actionExecutionResult.js';
+import { createActionExecuteFailureError, isActionExecuteFailure, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import { isConfirmedActionWriteRefusal } from './actionFailureEnvelope.js';
 import { workflowStoredContentReadErrorCodeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { admitAgentStartV1 } from '../../account/settings/admitAgentStartV1.js';
@@ -51,17 +53,22 @@ import { materializeWorkflowDefinitionAuthorityV1, type MaterializeWorkflowAccep
 import { isWorkflowTriggerAgentCallerV1 } from './workflowTriggerActions.js';
 import { collectWorkflowTriggerEventReferencesV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
 import { prepareEditableWorkflowDefinitionV1 } from '../../workflows/workflowDefinitionRunWhenV1.js';
+import type { ArtifactPublicLinkKeyholdingResourceV1 } from './artifactPublicLinkActions.js';
+import { workflowPublicLinkCopyIdentityV1, workflowPublicLinkCopyUnavailable } from './workflowPublicLinkCopy.js';
 
 export type WorkflowDefinitionArtifactHeaderRow = Readonly<{
   artifactId: string; header: Readonly<Record<string, unknown>>; headerVersion: number; updatedAt: number;
-  ownerAccountId: string; access: ArtifactCallerAccessV1;
+  /** A Team-owned row names its Team and has no owner Account. */
+  ownerAccountId?: string; owner?: ArtifactOwnerV1; access: ArtifactCallerAccessV1;
   sharedTeamIds?: readonly string[];
   body?: ArtifactBodyV1 | null; bodyVersion?: number;
   provenance?: ArtifactRevisionProvenanceV1;
 }>;
 export type WorkflowDefinitionArtifactReadResult = Readonly<{
   artifactId: string; header: Readonly<Record<string, unknown>>; body: ArtifactBodyV1 | null; revision: WorkflowArtifactRevisionV1;
-  ownerAccountId: string; access: ArtifactCallerAccessV1;
+  /** A Team-owned row names its Team and has no owner Account. */
+  ownerAccountId?: string; owner?: ArtifactOwnerV1; access: ArtifactCallerAccessV1;
+  canDelete?: boolean;
   sharedTeamIds?: readonly string[];
   shared?: boolean;
   othersCanWrite?: boolean;
@@ -72,13 +79,14 @@ export type WorkflowDefinitionArtifactOperations = Readonly<{
   /** Scope of the Artifact transport, used only for exact-selection continuations. */
   readListScope?: () => Readonly<{ accountId: string; homeId: string }> | null;
   read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) => Promise<WorkflowDefinitionArtifactReadResult | null>;
+  readPublicLinkResource?: (artifactId: string, signal?: AbortSignal) => Promise<ArtifactPublicLinkKeyholdingResourceV1 | null>;
   readMany?: (artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) => Promise<readonly PromiseSettledResult<WorkflowDefinitionArtifactReadResult | null>[]>;
   list: (options: ArtifactListSelectionOptionsV1) => Promise<Readonly<{
     items: readonly WorkflowDefinitionArtifactHeaderRow[]; nextCursor?: string;
     coverage?: 'complete' | 'partial';
     kindCoverage?: ArtifactKindCoverageV1;
   }>>;
-  create: (input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal }>) => Promise<unknown>;
+  create: (input: Readonly<{ artifactId: string; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal }>) => Promise<unknown>;
   update: (input: Readonly<{ artifactId: string; expectedRevision: WorkflowArtifactRevisionV1; header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal }>) => Promise<
     Readonly<{ ok: true; revision: WorkflowArtifactRevisionV1 }> | Readonly<{ ok: false; errorCode: string; error: string }>>;
   delete: (artifactId: string, options?: Readonly<{ expectedRevision?: WorkflowArtifactRevisionV1; signal?: AbortSignal; onTransportIssued?: () => void }>) => Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; errorCode: string; error: string }>>;
@@ -151,7 +159,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
   /** Host-specific Account admission, in addition to the canonical Agent policy below. */
   assertDefinitionWriteAllowed?: (definition: WorkflowDefinitionV1, context?: WorkflowIngressContextV1, caller?: DefinitionCaller) => void | Promise<void>;
   resolveMaterializer?: (target: Readonly<{ machineId: string; directory: string; signal?: AbortSignal }>) => Promise<Pick<MaterializeWorkflowAcceptedSnapshotV1Input, 'effects' | 'roleSelection'>>;
-  removeWorkflowTriggers?: (definitionId: string, caller?: DefinitionCaller) => Promise<void>;
+  removeWorkflowTriggers?: (definitionId: string, caller?: DefinitionCaller) => Promise<ActionExecuteFailure | undefined>;
   saveWorkflowSchedule?: ReturnType<typeof createWorkflowTriggerActions>['saveWorkflowSchedule'];
   readPluginWorkflows?: WorkflowPluginSourceReaderV1;
   readWorkflowTriggerSummaries?: ReturnType<typeof createWorkflowTriggerActions>['readWorkflowSummaries'];
@@ -215,7 +223,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
   const readPluginWorkflows: WorkflowPluginSourceReaderV1 = params.readPluginWorkflows ?? (() => []);
   const parseReadArtifact = (definitionId: string, artifact: NonNullable<Awaited<ReturnType<Store['read']>>>) => {
     const parsedHeader = WorkflowDefinitionArtifactHeaderV1ReadSchema.safeParse(artifact.header);
-    if (!parsedHeader.success) throw contentUnavailable('invalid_header');
+    if (!parsedHeader.success || isWorkflowPublicationHeaderV1(parsedHeader.data)) throw contentUnavailable('invalid_header');
     if (!headerMatchesArtifact({
       artifactId: artifact.artifactId,
       headerVersion: artifact.revision.headerVersion,
@@ -249,11 +257,11 @@ export function createWorkflowDefinitionActions(params: Readonly<{
   // A write receipt describes committed root content; execution discovery is a read concern.
   const receipt = (value: Awaited<ReturnType<typeof read>>) => ({ ...value,
     destinations: deriveWorkflowDestinationsV1({ definition: value.definition }) });
-  const get = async (input: Readonly<{ definitionId: string; signal?: AbortSignal }>) => {
+  const get = async (input: Readonly<{ definitionId: string; signal?: AbortSignal }>, options?: Readonly<{ includeDestinations?: boolean }>) => {
     const value = await read(input);
     const { definition, editability } = prepareEditableWorkflowDefinitionV1(value.definition);
     return { ...value, definition, ...(editability ? { editability } : {}),
-      destinations: await destinations(definition, input.signal ? { signal: input.signal } : {}) };
+      destinations: options?.includeDestinations === false ? deriveWorkflowDestinationsV1({ definition }) : await destinations(definition, input.signal ? { signal: input.signal } : {}) };
   };
   const save = async (input: Pick<UpdateInput, 'definitionId' | 'expectedRevision' | 'metadata'>, definition: WorkflowDefinitionV1,
     existing: Awaited<ReturnType<typeof read>>, caller?: DefinitionCaller) => {
@@ -302,7 +310,9 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       const definition = 'draft' in input ? normalize(input.draft, context) : saved?.definition
         ?? (source?.kind === 'catalog' ? source.definition : undefined);
       if (!definition) throw contentUnavailable('not_found');
-      const document = { kind: 'happier.workflow' as const, version: 1 as const, definition };
+      const details = 'draft' in input ? input : saved?.metadata ?? (source?.kind === 'catalog' ? source.metadata : undefined);
+      const document = { kind: 'happier.workflow' as const, version: 1 as const,
+        ...readWorkflowDocumentAuthoredDetailsV1(details), definition };
       const portable = { document, json: serializeWorkflowDocumentJsonV1(document),
         ...(input.format === 'yaml' ? { yaml: await serializeWorkflowDocumentYamlV1(document) } : {}) };
       return saved === null ? portable
@@ -312,7 +322,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       signal?: AbortSignal): Promise<WorkflowDefinitionListResultV1> => {
       const exactArtifactId = definitionId ?? (workflow !== undefined && parseWorkflowDefinitionRefV1(workflow)?.kind === 'artifact' ? workflow : undefined);
       if (workflow !== undefined && exactArtifactId === undefined) {
-        const source = await resolveWorkflowPluginSourceV1(workflow, { readPluginWorkflows });
+        const source = await resolveWorkflowPluginSourceV1(workflow, { readPluginWorkflows, ...(signal ? { signal } : {}) });
         return { definitions: [], pluginWorkflows: source === null ? [] : [source] };
       }
       const batchIds = definitionIds === undefined ? undefined : [...new Set(definitionIds)];
@@ -334,7 +344,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       const definitions: WorkflowDefinitionListResultV1['definitions'] = [];
       let definitionBytes = 0;
       const pluginPage = async (start: number) => {
-        const sources = await readPluginWorkflows();
+        const sources = await readPluginWorkflows(undefined, signal);
         const pluginWorkflows: WorkflowPluginSourceV1[] = [];
         let pluginBytes = 0;
         for (let index = start; index < sources.length; index += 1) {
@@ -402,32 +412,8 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           }
           throw error;
         }
-        const demandedIds = page.items.filter(artifact => artifact.header.kind === 'workflow-definition.v1'
-          && WorkflowDefinitionIdV1Schema.safeParse(artifact.artifactId).success)
-          .slice(0, limit === undefined ? undefined : limit - definitions.length)
-          // Noncanonical Artifact identities cannot be Automation references;
-          // keep their display rows without poisoning neighboring summaries.
-          .filter(artifact => parseWorkflowDefinitionRefV1(artifact.artifactId)?.kind === 'artifact')
-          .map(artifact => artifact.artifactId);
-        let triggerSummaries: Awaited<ReturnType<NonNullable<typeof params.readWorkflowTriggerSummaries>>> | undefined;
-        let triggerSummaryErrorCode: WorkflowDefinitionListResultV1['definitions'][number]['triggerSummaryErrorCode'];
-        if (demandedIds.length > 0) {
-          try {
-            if (!params.readWorkflowTriggerSummaries) {
-              throw Object.assign(new Error('workflow_trigger_summary_unavailable'), { code: 'target_unavailable' });
-            }
-            triggerSummaries = await params.readWorkflowTriggerSummaries(demandedIds);
-          } catch (error) {
-            // Authorized Artifact content does not depend on scheduler enrichment.
-            // Preserve the typed failure and never retry with an unfiltered census.
-            const failure = normalizeWorkflowActionThrownError(error, undefined, true);
-            if (failure.errorCode === 'cancelled') throw error;
-            // The summary row carries the Workflow operation code set.
-            const operationCode = WorkflowOperationErrorCodeV1Schema.safeParse(failure.errorCode);
-            triggerSummaryErrorCode = operationCode.success ? operationCode.data : 'storage_unavailable';
-          }
-        }
         const listedRows = page.items.filter(artifact => artifact.header.kind === 'workflow-definition.v1'
+          && !isWorkflowPublicationHeaderV1(artifact.header)
           && WorkflowDefinitionIdV1Schema.safeParse(artifact.artifactId).success)
           .slice(0, limit === undefined ? undefined : limit - definitions.length)
           .map(artifact => {
@@ -439,37 +425,67 @@ export function createWorkflowDefinitionActions(params: Readonly<{
             }, parsed.data) ? parsed.data : null;
             return { artifact, parsed, readableHeader };
           });
-        // Every listed legacy body of the page is opened together, so the store's batch
-        // owner answers them in one read instead of one round trip per row.
-        const legacyIds = exactSelection ? [] : listedRows
-          .filter(({ artifact, readableHeader }) => readableHeader && artifact.bodyVersion !== undefined && readableHeader.previewSteps === undefined)
-          .map(({ artifact }) => artifact.artifactId);
-        const legacyOpenings = new Map<string, Readonly<{ ok: true; definition: WorkflowDefinitionV1 } | { ok: false; error: unknown }>>();
-        if (legacyIds.length > 0) {
-          if (params.artifactStore.readMany) {
-            const opened = await params.artifactStore.readMany(legacyIds);
-            if (opened.length !== legacyIds.length) throw new Error('artifact_read_batch_invalid');
-            legacyIds.forEach((definitionId, index) => {
-              const settled = opened[index]!;
-              if (settled.status === 'rejected') {
-                legacyOpenings.set(definitionId, { ok: false, error: settled.reason });
-                return;
+        const demandedIds = listedRows.map(({ artifact }) => artifact.artifactId)
+          // Noncanonical Artifact identities cannot be Automation references.
+          .filter(id => parseWorkflowDefinitionRefV1(id)?.kind === 'artifact');
+        const readTriggerSummaries = async () => {
+          let triggerSummaries: Awaited<ReturnType<NonNullable<typeof params.readWorkflowTriggerSummaries>>> | undefined;
+          let triggerSummaryErrorCode: WorkflowDefinitionListResultV1['definitions'][number]['triggerSummaryErrorCode'];
+          if (demandedIds.length > 0) {
+            try {
+              if (!params.readWorkflowTriggerSummaries) {
+                throw Object.assign(new Error('workflow_trigger_summary_unavailable'), { code: 'target_unavailable' });
               }
-              const row = settled.value;
-              try {
-                if (!row || row.artifactId !== definitionId) throw contentUnavailable('not_found');
-                legacyOpenings.set(definitionId, { ok: true, definition: parseReadArtifact(definitionId, row).definition });
-              } catch (error: unknown) {
-                legacyOpenings.set(definitionId, { ok: false, error });
-              }
-            });
-          } else {
-            const opened = await Promise.all(legacyIds.map(definitionId => read({ definitionId }).then(
-              value => [definitionId, { ok: true as const, definition: value.definition }] as const,
-              (error: unknown) => [definitionId, { ok: false as const, error }] as const)));
-            for (const [definitionId, outcome] of opened) legacyOpenings.set(definitionId, outcome);
+              triggerSummaries = await params.readWorkflowTriggerSummaries(demandedIds);
+            } catch (error) {
+              // Authorized Artifact content does not depend on scheduler enrichment.
+              // Preserve the typed failure and never retry with an unfiltered census.
+              const failure = normalizeWorkflowActionThrownError(error, undefined, true);
+              if (failure.errorCode === 'cancelled') throw error;
+              // The summary row carries the Workflow operation code set.
+              const operationCode = WorkflowOperationErrorCodeV1Schema.safeParse(failure.errorCode);
+              triggerSummaryErrorCode = operationCode.success ? operationCode.data : 'storage_unavailable';
+            }
           }
-        }
+          return { triggerSummaries, triggerSummaryErrorCode };
+        };
+        const openLegacyBodies = async () => {
+          // Every listed legacy body of the page is opened together, so the store's batch
+          // owner answers them in one read instead of one round trip per row.
+          const legacyIds = exactSelection ? [] : listedRows
+            .filter(({ artifact, readableHeader }) => readableHeader && artifact.bodyVersion !== undefined && readableHeader.previewSteps === undefined)
+            .map(({ artifact }) => artifact.artifactId);
+          const legacyOpenings = new Map<string, Readonly<{ ok: true; definition: WorkflowDefinitionV1 } | { ok: false; error: unknown }>>();
+          if (legacyIds.length > 0) {
+            if (params.artifactStore.readMany) {
+              const opened = await params.artifactStore.readMany(legacyIds, signal ? { signal } : undefined);
+              if (opened.length !== legacyIds.length) throw new Error('artifact_read_batch_invalid');
+              legacyIds.forEach((definitionId, index) => {
+                const settled = opened[index]!;
+                if (settled.status === 'rejected') {
+                  legacyOpenings.set(definitionId, { ok: false, error: settled.reason });
+                  return;
+                }
+                const row = settled.value;
+                try {
+                  if (!row || row.artifactId !== definitionId) throw contentUnavailable('not_found');
+                  legacyOpenings.set(definitionId, { ok: true, definition: parseReadArtifact(definitionId, row).definition });
+                } catch (error: unknown) {
+                  legacyOpenings.set(definitionId, { ok: false, error });
+                }
+              });
+            } else {
+              const opened = await Promise.all(legacyIds.map(definitionId => read({ definitionId, ...(signal ? { signal } : {}) }).then(
+                value => [definitionId, { ok: true as const, definition: value.definition }] as const,
+                (error: unknown) => [definitionId, { ok: false as const, error }] as const)));
+              for (const [definitionId, outcome] of opened) legacyOpenings.set(definitionId, outcome);
+            }
+          }
+          return legacyOpenings;
+        };
+        const [{ triggerSummaries, triggerSummaryErrorCode }, legacyOpenings] = await Promise.all([
+          readTriggerSummaries(), openLegacyBodies(),
+        ]);
         for (const { artifact, parsed, readableHeader } of listedRows) {
           const identity = WorkflowDefinitionIdV1Schema.safeParse(artifact.artifactId);
           if (!identity.success) continue;
@@ -564,7 +580,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       const actor = savedBy(caller);
       let accepted;
       try {
-        await params.artifactStore.create({ artifactId: input.definitionId,
+        await params.artifactStore.create({ artifactId: input.definitionId, ...(input.owner ? { owner: input.owner } : {}),
           header: header(input.definitionId, initialRevision, input.metadata, definition),
           body: JSON.stringify({ kind: 'workflow-definition.v1', definition }), savedBy: actor });
         accepted = receipt({
@@ -572,7 +588,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           revision: initialRevision,
           definition,
           metadata: input.metadata,
-          access: 'owner',
+          access: input.owner?.kind === 'team' ? 'admin' : 'owner',
           ...(actor ? { savedBy: actor } : {}),
         });
       } catch (error) {
@@ -587,6 +603,9 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           }
           throw error;
         }
+        // The same content under another owner is not what was asked for.
+        const teamId = (owner: ArtifactOwnerV1 | undefined) => owner?.kind === 'team' ? owner.teamId : null;
+        if (teamId(committed.owner) !== teamId(input.owner)) throw error;
         const existing = parseReadArtifact(input.definitionId, committed);
         if (!sameWorkflowDefinitionAuthoringContentV1(existing.definition, definition)
           || !sameStrictJsonValue(existing.metadata, input.metadata)) {
@@ -635,23 +654,37 @@ export function createWorkflowDefinitionActions(params: Readonly<{
         metadata: { ...existing.metadata, title: name } }, definition, existing, caller);
       return { definition: saved.definition, revision: saved.revision, metadata: saved.metadata, changedBlockIds: [...edited.changedBlockIds] };
     },
-    delete: async ({ definitionId }: Readonly<{ definitionId: string }>, caller?: DefinitionCaller) => {
-      const artifact = await params.artifactStore.read(definitionId);
+    delete: async ({ definitionId, expectedRevision }: Readonly<{ definitionId: string; expectedRevision?: WorkflowArtifactRevisionV1 }>,
+      caller?: DefinitionCaller) => {
+      const options = { signal: caller?.signal, onTransportIssued: caller?.onTransportIssued };
+      const readResource = params.artifactStore.readPublicLinkResource;
+      const resource = await readResource?.(definitionId, caller?.signal);
+      const artifact = readResource ? resource : await params.artifactStore.read(definitionId, options);
       const parsedHeader = artifact ? WorkflowDefinitionArtifactHeaderV1ReadSchema.safeParse(artifact.header) : null;
-      if (!artifact || !parsedHeader?.success) {
+      if (!artifact || !parsedHeader?.success || isWorkflowPublicationHeaderV1(parsedHeader.data)) {
         throw Object.assign(new Error('workflow_definition_not_found'), { code: 'content_unavailable' });
       }
       // Shared read/edit/admin access never grants Artifact ownership.
-      if (artifact.access !== 'owner') {
+      if (!canDeleteArtifactV1(artifact)) {
         throw Object.assign(new Error('workflow_definition_delete_forbidden'), { code: 'artifact_access_forbidden' });
       }
-      await params.removeWorkflowTriggers?.(definitionId, caller);
-      const result = await params.artifactStore.delete(definitionId, {
-        ...(caller?.signal ? { signal: caller.signal } : {}),
-        ...(caller?.onTransportIssued ? { onTransportIssued: caller.onTransportIssued } : {}),
-      });
+      if (expectedRevision) {
+        if (!artifact.revision) workflowPublicLinkCopyUnavailable();
+        assertRevisionMatches(artifact.revision, expectedRevision);
+      }
+      // Only an Account publishes an anonymous copy, so a Team's Workflow has none to remove.
+      const copyIdentity = resource && resource.owner?.kind !== 'team' ? workflowPublicLinkCopyIdentityV1(resource) : undefined;
+      const copy = copyIdentity ? await params.artifactStore.read(copyIdentity.artifactId, options) : null;
+      if (copy && (copy.access !== 'owner' || copy.ownerAccountId !== artifact.ownerAccountId
+          || !isWorkflowPublicationHeaderV1(copy.header))) workflowPublicLinkCopyUnavailable();
+      const postWriteFailure = await params.removeWorkflowTriggers?.(definitionId, caller);
+      if (copy) {
+        const removed = await params.artifactStore.delete(copy.artifactId, options);
+        if (!removed.ok && removed.errorCode !== 'not_found') throw Object.assign(new Error(removed.error), { code: removed.errorCode });
+      }
+      const result = await params.artifactStore.delete(definitionId, { ...options, expectedRevision });
       if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
-      return { deleted: true as const, definitionId };
+      return { deleted: true as const, definitionId, ...(postWriteFailure ? { postWriteFailure } : {}) };
     },
   };
 }

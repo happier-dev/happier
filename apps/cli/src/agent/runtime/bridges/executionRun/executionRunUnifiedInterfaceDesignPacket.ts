@@ -2,7 +2,7 @@ import { EXECUTION_RUN_INTENT_POLICY_MATRIX } from '@happier-dev/protocol/execut
 import {
   RUNTIME_TURN_OPERATION_SET,
   type RuntimeTurnOperation,
-} from '@/agent/runtime/turns/runtimeTurnOperations';
+} from '@happier-dev/agent-session-host/runtimeTurnOperations';
 
 export const EXECUTION_RUN_BRIDGE_OPERATION_SET = RUNTIME_TURN_OPERATION_SET;
 

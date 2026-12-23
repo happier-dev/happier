@@ -1,15 +1,22 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { IconsBesideLabel } from '@/components/ui/icons/IconsBesideLabel';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
 import { SetupBlockPaper, type SetupBlockDismiss } from './SetupBlockPaper';
+
+/**
+ * Web: a title word longer than its tile ("Wiederherstellungsschlüssel") breaks at a syllable with a hyphen, in the
+ * language the document names (`commitPreferredLanguage`), instead of mid-letter. Tiles keep their width.
+ */
+const TITLE_HYPHENATION: Readonly<{ hyphens: 'auto' }> | null = Platform.OS === 'web' ? Object.freeze({ hyphens: 'auto' as const }) : null;
 
 export type SetupBlockAction = Readonly<{ label: string; testID: string; onPress: () => void }>;
 
@@ -89,7 +96,7 @@ export const SetupBlockTile = React.memo(function SetupBlockTile(props: SetupBlo
     return (
         <SetupBlockPaper testID={props.testID} layout={props.layout} dismiss={props.dismiss}>
             <View style={card ? styles.glyphCard : styles.glyphRow}>
-                {props.glyph ?? (props.icon ? <Icon name={props.icon} size={20} color={theme.colors.text.secondary} /> : null)}
+                {props.glyph ?? (props.icon ? <IconsBesideLabel><Icon name={props.icon} size={20} color={theme.colors.text.secondary} /></IconsBesideLabel> : null)}
             </View>
             <View style={card ? styles.textCard : styles.textRow}>
                 <Text style={[styles.title, card ? styles.titleCard : null]}>{props.title}</Text>
@@ -112,7 +119,8 @@ export const SetupBlockTile = React.memo(function SetupBlockTile(props: SetupBlo
 
 const styles = StyleSheet.create((theme) => ({
     glyphCard: {
-        height: 22,
+        // The glyph grows with the title's text scale, so the band holds it rather than clipping it.
+        minHeight: 22,
         flexDirection: 'row',
         alignItems: 'center',
     },
@@ -134,9 +142,13 @@ const styles = StyleSheet.create((theme) => ({
     title: {
         ...Typography.default('semiBold'),
         ...happierPageTextMetrics('rowTitle'),
+        ...TITLE_HYPHENATION,
         color: theme.colors.text.primary,
     },
+    // A tile's title is a step under a row's: the body step, semibold, at the lab's normal tracking
+    // (home-widgets-1212 `.setup b`), so the tiles sit lighter than the widgets above them.
     titleCard: {
+        ...Typography.variant('body', 'semiBold'),
         letterSpacing: 0,
     },
     subtitle: {

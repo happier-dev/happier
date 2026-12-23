@@ -62,6 +62,12 @@ export type SessionAgentContinuationEligibility =
         kind: 'continuation';
         presentation: SessionContinuationUnavailablePresentationV1;
     }>
+    /** The inspection Action was refused; a later open asks again, because the Account can change its policy. */
+    | Readonly<{
+        status: 'indeterminate';
+        kind: 'refused';
+        failure: Extract<SessionContinuationInspectionQueryV1, { status: 'refused' }>['failure'];
+    }>
     | Readonly<{ status: 'unavailable'; kind: 'local'; reason: SessionAgentContinuationLocalReason }>
     | Readonly<{
         status: 'unavailable';
@@ -178,7 +184,7 @@ function resolveContinuationAvailability(
 export function isSessionAgentContinuationInspectionIndeterminate(
     inspection: SessionAgentContinuationInspectionState,
 ): boolean {
-    return inspection.status === 'indeterminate'
+    return inspection.status === 'indeterminate' || inspection.status === 'refused'
         || (inspection.status === 'answered' && inspection.inspection.type === 'unavailable'
             && inspection.inspection.reason === 'operation_unavailable');
 }
@@ -213,6 +219,9 @@ export function resolveSessionAgentContinuationEligibility(params: Readonly<{
     }
     if (inspection.status === 'checking') {
         return { status: 'checking' };
+    }
+    if (inspection.status === 'refused') {
+        return { status: 'indeterminate', kind: 'refused', failure: inspection.failure };
     }
     if (inspection.status === 'indeterminate') {
         return { status: 'indeterminate', kind: 'continuation', presentation: 'update_or_reconnect' };

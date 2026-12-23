@@ -4,6 +4,22 @@ This page owns the registry source architecture in **0.3 development source**.
 It is not a release or loaded-runtime certification. The replacement registry
 UI remains capabilities-program work.
 
+## Community listing gallery media (unreleased 0.3)
+
+The Community Index owns gallery bytes by listing and SHA-256 content key. The
+existing publisher create and metadata update accept the ordered `galleryKeys`,
+an optional `cover`, and `galleryMedia` for new bytes. The Index rejects a key
+outside the listing's gallery with `unknown_gallery_key`. The first image is
+the default cover. A metadata update changes the gallery without creating a
+version. The Account's artifact storage budget includes the gallery bytes.
+
+Read an image at `GET /v1/community-index/listings/:slug/assets/:key`. The
+Index checks that the listing is live before answering a conditional read.
+Live images send an ETag and require revalidation. A missing, restricted, or
+withdrawn listing or an unknown key returns the unavailable response. Account
+erasure removes listing gallery bytes, including when published Asset Pack
+versions are retained for use in messages.
+
 ## Source authority
 
 The Account's existing prompt-library `registry-sources` entity row owns user
@@ -78,19 +94,23 @@ For GitHub repository reads without an explicit source token, source admission
 uses the originating Account's existing forge authentication purpose binding.
 The Connected Account owner materializes authorization for `api.github.com`;
 the transport retains that exact origin and repository path scope. In 0.3
-development, an unbound purpose may use the Machine's native `gh` login when
-authenticated Machine admission identifies the custodian or grants Manage.
-Use-only callers cannot borrow that login; without an available login, the read
-is anonymous. Checking a source never selects a connection or changes defaults.
-Explicit Saved Secret bindings retain precedence. HTTP throttle observations are scoped to the
+development, only the Machine's custodian can use its native `gh` login for an
+unbound purpose. This follows the [December 15 ORCH-TOP owner ruling, item 1](../.project/OWNER-RULINGS.md)
+and supersedes the November 6 Manage-access policy. The same rule applies
+when an Agent acts for the requester. Reads without a credential run
+anonymously. For a private repository, connect your own GitHub account and
+select it for GitHub authentication. Checking a source never selects a
+connection or changes defaults. Explicit Saved Secret bindings retain
+precedence. HTTP throttle observations are scoped to the
 credential actually sent (or the anonymous origin), so an exhausted anonymous
 quota does not suppress an authenticated Check or a rotated credential.
 
-Raw shared-Machine transports retain their authenticated requester/custodian
-admission facts through registry fetch and file preparation. Public sources stay
-available to shared callers; a foreign requester cannot materialize the
-custodian's private source token. Requester-private operations require the
-incumbent original-Account Action transport, not the raw Machine fetch carrier.
+Registry fetch and file preparation use the requester projection already
+admitted at Machine ingress. A shared request that arrives without a requester
+projection uses anonymous public access. Private reads use the original-Account
+Action carrier to supply that projection. When an anonymous GitHub read needs
+access, the registry status carries `github_account_required` and asks the
+requester to connect their GitHub account.
 Machine-local npm profile snapshots and private-profile template acquisition
 are available to admitted Manage callers, including agents acting for their own
 Account. Public template reads without a selected private profile retain Use.
@@ -100,7 +120,7 @@ owner before reading the profile credential; npm requests and retries consume
 that result. A refusal preserves Home's `access_denied` and `requiredRole: manage`
 in the registry status and template Action failure details. This does not
 grant access to another Account's Saved Secrets or Connected Accounts.
-UI tokened list/read uses that carrier. Registry-backed skill installation and
+UI tokened list/read and fallback after a configured GitHub source refuses an anonymous read use that carrier. Registry-backed skill installation and
 update diff/apply keep their pinned file reads inside the whole originating-Account
 Action; the retained registry-install shim uses the same custody with its explicit
 Machine target. A received content ACK survives later cancellation or projection
@@ -529,8 +549,11 @@ ordinary admitted HTTPS user Registry Source, without changing the built-in URL.
 For that dev path, call the same `generateMarketplaceCatalog` with an explicit
 `sourceUrl` for the already-authorized HTTPS catalog location and a scratch
 `publicDir`. The canonical marketplace URL/id helpers and Registry source
-projection bind the output to that location as a user source. The default build
-still emits the canonical curated production binding. Admit the matching native
+projection bind the output to that location as a user source. Exact releases in
+that source carry `unreviewed`; withdraw a release by removing its version from
+the source and publishing the regenerated catalog. After refresh, exact Registry
+reads refuse that version. The default build preserves the canonical curated
+production binding and a release's `withdrawn` status. Admit the matching native
 marketplace source id through the ordinary Registry Source owner; serving the
 production-bound bytes at another URL is correctly rejected, not a dev bypass.
 

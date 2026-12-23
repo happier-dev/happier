@@ -1,8 +1,8 @@
 import { BrowserAutomationActionResultV1Schema, BrowserAutomationTimelineEntryV1Schema, isBrowserAutomationMutatingActionKind } from '@happier-dev/protocol/browser/automation/v1';
 import { redactBrowserAutomationActionResultDetails, redactBrowserAutomationTimelineDetails } from '@happier-dev/protocol/browser/automation/redaction';
-import type { BrowserAutomationActionRequestV1, BrowserAutomationActionResultV1, BrowserAutomationActionStatusV1, BrowserAutomationTimelineEntryV1 } from '@happier-dev/protocol';
+import type { BrowserAutomationActionResultV1, BrowserAutomationActionStatusV1, BrowserAutomationTimelineEntryV1 } from '@happier-dev/protocol';
 
-import type { BrowserAutomationAdapter, BrowserAutomationAdapterExecutionContext, BrowserAutomationAdapterExecuteResult } from './adapters/types';
+import type { BrowserAutomationAdapter, BrowserAutomationAdapterExecutionContext, BrowserAutomationAdapterExecuteResult, BrowserAutomationExecutionRequest } from './adapters/types';
 
 export type BrowserAutomationActionOutcome = Readonly<{
   result: BrowserAutomationActionResultV1;
@@ -23,14 +23,14 @@ function redactDetails(
     : {};
 }
 
-function hasPrivateInteractionContent(request: BrowserAutomationActionRequestV1): boolean {
+function hasPrivateInteractionContent(request: BrowserAutomationExecutionRequest): boolean {
   return request.actionKind === 'clipboardRead' || request.actionKind === 'clipboardCut' || request.actionKind === 'clipboardWrite'
     || request.actionKind === 'answerDialog' || request.actionKind === 'download'
     || request.actionKind === 'getInteractionState'
     || (request.actionKind === 'upload' && typeof request.payload.chooserId === 'string');
 }
 
-function targetSummaryFor(request: BrowserAutomationActionRequestV1): Record<string, unknown> {
+function targetSummaryFor(request: BrowserAutomationExecutionRequest): Record<string, unknown> {
   if (hasPrivateInteractionContent(request)) return { actionKind: request.actionKind };
   return redactDetails({
     actionKind: request.actionKind,
@@ -39,7 +39,7 @@ function targetSummaryFor(request: BrowserAutomationActionRequestV1): Record<str
 }
 
 export async function executeBrowserAutomationAction(input: Readonly<{
-  request: BrowserAutomationActionRequestV1;
+  request: BrowserAutomationExecutionRequest;
   adapter: BrowserAutomationAdapter;
   controlEpoch: number;
   navigationGenerationBefore: number;
@@ -60,9 +60,23 @@ export async function executeBrowserAutomationAction(input: Readonly<{
   const durationMs = Math.max(0, finishedAtMs - startedAtMs);
 
   const navigationGenerationBefore = input.navigationGenerationBefore;
-  const navigationGenerationAfter = input.getNavigationGenerationAfter?.() ?? (isBrowserAutomationMutatingActionKind(input.request.actionKind)
+  const mutating = isBrowserAutomationMutatingActionKind(input.request.actionKind);
+  const navigationGenerationAfter = input.getNavigationGenerationAfter?.() ?? (mutating
     ? input.navigationGenerationAfter ?? navigationGenerationBefore
     : navigationGenerationBefore);
+
+  // A page can change while a read awaits Chromium. Keep its data out of both the reply and the timeline.
+  const requestedGeneration = input.request.navigationGeneration;
+  if (!mutating && requestedGeneration !== undefined && navigationGenerationBefore !== navigationGenerationAfter) {
+    const { status, errorCode, fidelity, trustedInput, interruptionCompletion } = adapterResult;
+    adapterResult = {
+      status: status === 'succeeded' ? 'failed' : status,
+      errorCode: status === 'succeeded' ? 'stale_navigation' : errorCode,
+      fidelity,
+      trustedInput,
+      interruptionCompletion,
+    };
+  }
 
   const status: BrowserAutomationActionStatusV1 = adapterResult.status;
   const resultSummary = redactDetails(adapterResult.resultSummary, { preserveLocatorValues: true });

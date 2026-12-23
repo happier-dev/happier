@@ -28,7 +28,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             const automation = await db.automation.create({ data: { accountId: account.id, name: 'byte storage', enabled: false,
                 targetType: 'existing_session', templateCiphertext } });
             const invokedAt = Date.now();
-            const run = await db.automationRun.create({ data: { accountId: account.id, automationId: automation.id,
+            const run = await db.automationRun.create({ data: { accountId: account.id, linkedAccountId: account.id, automationId: automation.id,
                 originKind: 'automation', ...encodeAutomationRunCause({ kind: 'manual', invokedAt }),
                 state: 'running', attempt: 1, revision: 0,
                 executionInputEnvelope: JSON.stringify({ kind: 'happier_automation_run_execution_input_v1',

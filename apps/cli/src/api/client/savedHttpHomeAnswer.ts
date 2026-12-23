@@ -1,0 +1,195 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
+
+import { configuration } from '@/configuration';
+import { readSavedHttpHomeIdentityId, readSettingsSync, readStoredCredentialsForServerId } from '@/persistence';
+import { isPublishedIrohOrigin, normalizeServerHttpBaseUrl, resolveActiveHomeHttpBaseUrl } from './serverHttpBaseUrl';
+
+/** `descriptorIdentityId`: the Home this entry's descriptor names. It counts for this entry's own sign-in and for no other entry. */
+type SavedEntry = Readonly<{ serverId: string; identityId: string | null; descriptorIdentityId: string | null }>;
+
+/** Who answered each address on the current connection; null when no Home is saved to compare, or the person signs in there. */
+const answered = new Map<string, string | null>();
+/** For each origin, the entries saved for every Home address on it, read once per connection. */
+const savedAddresses = new Map<string, ReadonlyMap<string, readonly SavedEntry[]>>();
+const comparing = new Map<string, Promise<ReadinessProbeResult>>();
+
+/** Reads like a refused connection for the caller: nothing signed was sent. */
+export class SavedHttpHomeUnavailableError extends Error {
+  readonly name = 'SavedHttpHomeUnavailableError';
+  readonly code = 'ECONNREFUSED';
+  readonly retryable = true;
+
+  constructor(readonly readiness: Exclude<ReadinessProbeResult, { status: 'ready' }>) {
+    super(readiness.errorMessage ?? 'The saved Home cannot be reached at its address.');
+  }
+}
+
+/** A Home can be mounted under a path, so its address is the origin with that path. */
+function readAddress(url: string): string {
+  const { origin, pathname } = new URL(normalizeServerHttpBaseUrl(url));
+  return `${origin}${pathname.replace(/\/+$/u, '')}`;
+}
+
+/** Every comparison settles this answer, so a reconnect probe closes or reopens the way for all signed requests. */
+export function recordSavedHttpHomeAnswer(serverUrl: string, answeringIdentityId: string | undefined): void {
+  if (answeringIdentityId) answered.set(readAddress(serverUrl), answeringIdentityId);
+  else forgetSavedHttpHomeAnswer(serverUrl);
+}
+
+/** The person signs in to the Home that just identified itself at this address, so nothing saved is compared there on this connection. */
+export function acceptSignInHome(serverUrl: string): void {
+  answered.set(readAddress(serverUrl), null);
+}
+
+/** A lost connection may come back to another machine, so the next signed request asks again. */
+export function forgetSavedHttpHomeAnswer(serverUrl: string): void {
+  const address = readAddress(serverUrl);
+  answered.delete(address);
+  savedAddresses.delete(new URL(address).origin);
+}
+
+function readAddresses(urls: readonly (string | undefined)[]): string[] {
+  return urls.flatMap(url => {
+    try {
+      return url ? [readAddress(url)] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+function readActiveAddresses(): string[] {
+  return readAddresses([resolveActiveHomeHttpBaseUrl(), configuration.serverUrl, configuration.apiServerUrl]);
+}
+
+/** The entries saved for each Home address on this origin, under either of their addresses. One Home can have several names. */
+function readSavedAddresses(origin: string): ReadonlyMap<string, readonly SavedEntry[]> {
+  const cached = savedAddresses.get(origin);
+  if (cached) return cached;
+  const servers = readSavedServers();
+  const serverIds = new Map<string, Set<string>>();
+  for (const [serverId, addresses] of [[configuration.activeServerId, readActiveAddresses()] as const,
+    ...Object.entries(servers).map(([id, profile]) => [id, readAddresses([profile.serverUrl, profile.localServerUrl])] as const)]) {
+    for (const address of addresses) {
+      if (new URL(address).origin === origin) serverIds.set(address, (serverIds.get(address) ?? new Set<string>()).add(serverId));
+    }
+  }
+  return new Map([...serverIds].map(([address, ids]) => [address, [...ids].map(serverId => ({ serverId,
+    identityId: readSavedHttpHomeIdentityId(serverId, address),
+    descriptorIdentityId: isPublishedIrohOrigin(address) ? null : servers[serverId]?.homeConnectionDescriptor?.homeServerIdentityId ?? null }))]));
+}
+
+/** The Home address a request goes to: the longest saved one that contains it, else its origin. */
+function findHomeAddress(requestUrl: string, saved: ReadonlyMap<string, readonly SavedEntry[]>): string {
+  const target = readAddress(requestUrl);
+  return [...saved.keys()].filter(address => target === address || target.startsWith(`${address}/`))
+    .sort((a, b) => b.length - a.length)[0] ?? new URL(target).origin;
+}
+
+/** The entry's own Home if it has one; otherwise any Home that another entry saved for the same address. */
+function selectIdentityIds(entries: readonly SavedEntry[], serverId: string | undefined): readonly string[] {
+  const own = entries.find(entry => entry.serverId === serverId);
+  const ownIdentityId = own?.identityId ?? own?.descriptorIdentityId;
+  if (ownIdentityId) return [ownIdentityId];
+  return [...new Set(entries.flatMap(entry => entry.identityId ?? []))];
+}
+
+/**
+ * The Homes that may receive this entry's sign-in at this address; empty when there is nothing to compare. The daemon
+ * and its probes compare a descriptor's Home themselves, so an entry with a descriptor has nothing here.
+ */
+export function readSavedHttpHomeIdentityIds(serverId: string, serverUrl: string): readonly string[] {
+  if (!/^http:/iu.test(serverUrl)) return [];
+  const own = readSavedHttpHomeIdentityId(serverId, serverUrl);
+  if (own) return [own];
+  const address = readAddress(serverUrl);
+  const entries = readSavedAddresses(new URL(address).origin).get(address) ?? [];
+  return entries.some(entry => entry.serverId === serverId && entry.descriptorIdentityId) ? [] : selectIdentityIds(entries, serverId);
+}
+
+/** Whether `assertSavedHttpHomeAnswering` compares the active entry's Home here, so nothing signed goes out while another one answers. */
+export function holdsSignedRequests(serverUrl: string): boolean {
+  if (!/^http:/iu.test(serverUrl) || isPublishedIrohOrigin(serverUrl)) return false;
+  const address = readAddress(serverUrl);
+  const entries = readSavedAddresses(new URL(address).origin).get(address) ?? [];
+  return selectIdentityIds(entries, configuration.activeServerId).length > 0;
+}
+
+type SignIn = Readonly<{ serverId?: string; token?: string | null }>;
+
+/** Entries that expect different Homes at one address are told apart by the sign-in itself. */
+async function selectIdentityIdsForSignIn(address: string, entries: readonly SavedEntry[], signIn: SignIn): Promise<readonly string[]> {
+  const expected = entries.map(entry => selectIdentityIds(entries, entry.serverId));
+  if (expected.every(identityIds => isDeepStrictEqual(identityIds, expected[0]))) return expected[0] ?? [];
+  if (signIn.serverId) return selectIdentityIds(entries, signIn.serverId);
+  for (const { serverId } of signIn.token ? entries : []) {
+    const stored = await readStoredCredentialsForServerId(serverId).catch(() => null);
+    if (stored?.token === signIn.token) return selectIdentityIds(entries, serverId);
+  }
+  return selectIdentityIds(entries, readActiveAddresses().includes(address) ? configuration.activeServerId : undefined);
+}
+
+/** A first run has no settings file, so there is no other saved Home yet. */
+function readSavedServers(): NonNullable<ReturnType<typeof readSettingsSync>['servers']> {
+  try {
+    return readSettingsSync().servers ?? {};
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw error;
+  }
+}
+
+/**
+ * Holds a signed request, socket or renewal to a saved plain http Home until that Home has answered once on this
+ * connection, and refuses it when something else answers. Requests that arrive together share one comparison.
+ */
+export async function assertSavedHttpHomeAnswering(
+  requestUrl: string,
+  options: Readonly<{ signal?: AbortSignal; timeoutMs?: number }> & SignIn = {},
+): Promise<void> {
+  if (!/^http:/iu.test(requestUrl)) return;
+  const { origin } = new URL(readAddress(requestUrl));
+  const saved = readSavedAddresses(origin);
+  savedAddresses.set(origin, saved);
+  const address = findHomeAddress(requestUrl, saved);
+  if (answered.get(address) === null) return;
+  const entries = saved.get(address) ?? [];
+  const identityIds = await selectIdentityIdsForSignIn(address, entries, options);
+  if (identityIds.length === 0) {
+    // Another entry here may still have a Home to compare.
+    if (entries.every(entry => !entry.identityId && !entry.descriptorIdentityId)) answered.set(address, null);
+    return;
+  }
+  const answering = answered.get(address);
+  if (answering === null || (answering && identityIds.includes(answering))) return;
+  const key = [address, ...identityIds].join('\0');
+  let comparison = comparing.get(key);
+  if (!comparison) {
+    comparison = import('@/api/connection/createLoopbackReadinessProbe')
+      .then(({ createLoopbackHomeIdentityProbe }) => createLoopbackHomeIdentityProbe({ serverUrl: address, savedServerIdentityIds: identityIds })())
+      .finally(() => { comparing.delete(key); });
+    comparing.set(key, comparison);
+  }
+  const readiness = await withinCallerBudget(comparison, options);
+  if (readiness.status !== 'ready') throw new SavedHttpHomeUnavailableError(readiness);
+}
+
+/** The caller's own cancellation and deadline end its wait; the shared comparison goes on for the others. */
+async function withinCallerBudget<T>(
+  shared: Promise<T>, options: Readonly<{ signal?: AbortSignal; timeoutMs?: number }>,
+): Promise<T> {
+  const signals = [...(options.signal ? [options.signal] : []), ...(options.timeoutMs ? [AbortSignal.timeout(options.timeoutMs)] : [])];
+  if (signals.length === 0) return await shared;
+  const budget = AbortSignal.any(signals);
+  budget.throwIfAborted();
+  let stop = () => {};
+  try {
+    return await Promise.race([shared, new Promise<never>((_resolve, reject) => {
+      stop = () => reject(budget.reason);
+      budget.addEventListener('abort', stop, { once: true });
+    })]);
+  } finally {
+    budget.removeEventListener('abort', stop);
+  }
+}

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { readRoleInlineInstructionsV1, replaceRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { resolveRoleRunsAsKindV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode,
   type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -30,8 +31,8 @@ import { showDocumentShareSheet } from '@/components/sharing/documents/showDocum
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { CommitOnBlurField } from '@/components/ui/forms/CommitOnBlurField';
 import { Switch } from '@/components/ui/forms/Switch';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import {
   PageHeader,
   type PageHeaderMetaFact,
@@ -43,6 +44,7 @@ import {
 } from '@/components/ui/layout/PageHeaderEntityParts';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
+import { ReusableAutomationsSection } from '@/components/workflows/triggers/ReusableAutomationsSection';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -57,7 +59,6 @@ import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { useAiLaunchProfilesForLegacyUi } from '@/sync/store/useAiLaunchProfiles';
 import { roleActions } from '@/sync/ops/roles/roleActions';
 import { isRoleRemovable } from './roleRemoval';
 import { t } from '@/text';
@@ -82,9 +83,9 @@ type RolePatch = Partial<
     RoleArtifactV1,
     | 'name'
     | 'instructions'
+    | 'automations'
     | 'engine'
     | 'runsAs'
-    | 'profileId'
     | 'workspaceWrites'
     | 'secondOpinion'
     | 'canDelegateToOtherRoles'
@@ -142,7 +143,7 @@ async function reportFailure(
 }
 
 /**
- * One role in Settings › Roles: its identity, its instructions, how it runs and its Launch profile.
+ * One role in Settings › Roles: its identity, instructions and runtime settings.
  * Built-in, plugin and view-only shared roles save the reader's changes in the prompt-library
  * role-overrides row (Reset removes the override); editable user/shared roles save to their Artifact
  * under its revision.
@@ -393,9 +394,9 @@ const RoleDetail = React.memo(function RoleDetail(
         }
       >
         <RoleInstructionsField
-          value={role.instructions}
-          onCommit={(instructions) => {
-            void commit({ instructions });
+          value={readRoleInlineInstructionsV1(role.instructions)}
+          onCommit={(text) => {
+            void commit({ instructions: replaceRoleInlineInstructionsV1(role.instructions, text) });
           }}
         />
       </ItemGroup>
@@ -520,14 +521,16 @@ const RoleDetail = React.memo(function RoleDetail(
           />
         ) : null}
       </ItemGroup>
-      <ItemGroup title={t('roles.settings.advancedTitle')}>
-        <RoleLaunchProfileRow
-          profileId={role.profileId ?? null}
-          unavailable={role.profileUnavailable === true}
-          onChange={(profileId) => {
-            void commit({ profileId: profileId ?? undefined });
+      {role.runsAs.kind === 'session' ? (
+        <ReusableAutomationsSection
+          testID="settings.roles.detail.automations"
+          automations={role.automations}
+          onChange={async (automations) => {
+            if (!(await commit({ automations }))) return false;
           }}
         />
+      ) : null}
+      <ItemGroup title={t('roles.settings.advancedTitle')}>
         <RolePreviewDisclosure entry={entry} />
       </ItemGroup>
     </ItemList>
@@ -574,99 +577,6 @@ function RolePreviewBlock(props: Readonly<{ block: string }>) {
   );
 }
 
-
-const NO_PROFILE_ID = '__none__';
-
-/** Advanced › Launch profile: a field select over the reader's profiles; a missing one says so. */
-function RoleLaunchProfileRow(
-  props: Readonly<{
-    profileId: string | null;
-    unavailable: boolean;
-    onChange: (profileId: string | null) => void;
-  }>,
-) {
-  const profiles = useAiLaunchProfilesForLegacyUi();
-  const [open, setOpen] = React.useState(false);
-  const items = React.useMemo(
-    () => [
-      { id: NO_PROFILE_ID, title: t('roles.settings.launchProfileNone') },
-      ...profiles.map((profile) => ({ id: profile.id, title: profile.name })),
-    ],
-    [profiles],
-  );
-  const known =
-    props.profileId !== null &&
-    profiles.some((profile) => profile.id === props.profileId);
-  return (
-    <DropdownMenu
-      open={open}
-      onOpenChange={setOpen}
-      items={items}
-      selectedId={
-        props.profileId === null
-          ? NO_PROFILE_ID
-          : known
-            ? props.profileId
-            : null
-      }
-      onSelect={(id) => props.onChange(id === NO_PROFILE_ID ? null : id)}
-      itemTrigger={{
-        title: t('roles.settings.launchProfileTitle'),
-        subtitle:
-          props.profileId !== null && (props.unavailable || !known)
-            ? t('roles.settings.profileUnavailable')
-            : t('roles.settings.launchProfileDescription'),
-      }}
-    />
-  );
-}
-
-/** A page text field whose draft commits when focus leaves it. */
-function CommitOnBlurField(
-  props: Readonly<{
-    value: string;
-    onCommit: (value: string) => void;
-    accessibilityLabel: string;
-    multiline?: boolean;
-    minLines?: number;
-    editable?: boolean;
-    placeholder?: string;
-    testID?: string;
-    onDraftChange?: (value: string) => void;
-    presentation?: 'field' | 'document';
-    autoFocus?: boolean;
-    /** Focus left the field, after any changed draft was committed. */
-    onBlurred?: () => void;
-  }>,
-) {
-  const [draft, setDraft] = React.useState(props.value);
-  const lastValueRef = React.useRef(props.value);
-  if (lastValueRef.current !== props.value) {
-    lastValueRef.current = props.value;
-    setDraft(props.value);
-  }
-  return (
-    <FieldTextInput
-      testID={props.testID}
-      value={draft}
-      onChangeText={(next) => {
-        setDraft(next);
-        props.onDraftChange?.(next);
-      }}
-      onBlur={() => {
-        if (draft !== props.value) props.onCommit(draft);
-        props.onBlurred?.();
-      }}
-      autoFocus={props.autoFocus}
-      accessibilityLabel={props.accessibilityLabel}
-      multiline={props.multiline}
-      minLines={props.minLines}
-      editable={props.editable}
-      placeholder={props.placeholder}
-      presentation={props.presentation}
-    />
-  );
-}
 
 /**
  * A role's instructions: read as a list, one rule per line (lab `settings-R`), and edited in place by
@@ -734,7 +644,7 @@ const RoleDraft = React.memo(function RoleDraft() {
     setSaving(true);
     const result = await roleActions.create({
       name: name.trim() || t('roles.settings.newRoleName'),
-      instructions,
+      instructions: roleInstructionsFromTextV1(instructions),
       runsAs: { kind: 'session' },
       workspaceWrites: 'allow',
       secondOpinion: 'off',

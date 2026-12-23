@@ -1,7 +1,9 @@
 import {
     SESSION_FOLLOW_RULES_ROUTE_V1, SESSION_FOLLOW_RULE_CIPHER_KIND_V1,
     ListSessionFollowRulesResponseV1Schema,
+    type ListSessionFollowRulesResponseV1,
 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { openSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1';
 import type { OpenedSessionFollowRuleV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { createAccountScopedStoredContentHistoryReader, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -10,12 +12,52 @@ import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { SESSION_FOLLOW_HTTP_PATHS_V1, SessionAutoFollowPreferencesResponseSchema } from '@happier-dev/protocol/sessions/follow/api';
 import type { SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
-import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    invalidateConditionalHttpCacheForScope,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+    type ResolvedHttpConditionalScope,
+} from '@/sync/api/httpConditionalCache';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { readHomeAccountReadRevision } from '@/sync/runtime/orchestration/homeAccountChange';
 
 const followRulesReads = createScopedResolutionSingleFlight<SessionFollowRulesReadResult>();
 const followRuleCensusReads = createScopedResolutionSingleFlight<readonly OpenedSessionFollowRule[]>();
+
+export const SESSION_FOLLOW_HTTP_CONDITIONAL_NAMESPACE = 'session-follow';
+
+export function cloneConditionalJsonValue<T>(value: T): T {
+    return typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value)) as T;
+}
+
+export function resolveSessionFollowConditionalScope(params: Readonly<{
+    serverId: string;
+    accountId: string;
+    token?: string;
+    credentials?: AuthCredentials;
+    endpointUrl?: string | null;
+    request?: object;
+}>): ResolvedHttpConditionalScope | null {
+    const token = params.token ?? params.credentials?.token;
+    if (!token && !params.accountId.trim()) return null;
+    const normalizedServerId = resolveServerProfileScopeIdForIdentifier(params.serverId) || params.serverId;
+    const profile = getServerProfileById(params.serverId) ?? getServerProfileById(normalizedServerId);
+    const endpointUrl = params.endpointUrl ?? profile?.canonicalServerUrl ?? profile?.serverUrl;
+    return resolveHttpConditionalScope({
+        namespace: SESSION_FOLLOW_HTTP_CONDITIONAL_NAMESPACE,
+        serverId: normalizedServerId,
+        accountId: params.accountId,
+        token,
+        credentials: params.credentials,
+        ...(endpointUrl ? { endpointUrl } : {}),
+        request: params.request,
+    });
+}
 
 export type OpenedSessionFollowRule = OpenedSessionFollowRuleV1;
 export type SessionFollowRulesSnapshot = Readonly<{ status: 'ready'; accountId?: string; rules: readonly OpenedSessionFollowRule[];
@@ -54,16 +96,67 @@ export async function readSessionFollowRuleCensus(params: Readonly<{
     material: AccountScopedContentCryptoMaterial | null;
     readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
     request(path: string, init?: RequestInit): Promise<Response>;
+    conditionalScope?: ResolvedHttpConditionalScope | null;
     assertCurrent(): void;
     signal?: AbortSignal;
 }>): Promise<readonly OpenedSessionFollowRule[]> {
     params.assertCurrent();
-    const response = await params.request(SESSION_FOLLOW_RULES_ROUTE_V1, { method: 'GET', signal: params.signal });
-    params.assertCurrent();
-    if (!response.ok) throw new Error(response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden'
-        : response.status === 404 ? 'unsupported' : 'unreachable');
-    const value = ListSessionFollowRulesResponseV1Schema.parse(await response.json());
-    params.assertCurrent();
+    const scope = params.conditionalScope ?? null;
+    let value: ListSessionFollowRulesResponseV1;
+    if (!scope) {
+        const response = await params.request(SESSION_FOLLOW_RULES_ROUTE_V1, { method: 'GET', signal: params.signal });
+        params.assertCurrent();
+        if (!response.ok) throw new Error(response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden'
+            : response.status === 404 ? 'unsupported' : 'unreachable');
+        value = ListSessionFollowRulesResponseV1Schema.parse(await response.json());
+        params.assertCurrent();
+    } else {
+        const cacheKey = buildHttpConditionalCacheKey(scope, SESSION_FOLLOW_RULES_ROUTE_V1);
+        const wireValue = await runCoalescedConditionalHttpRequest<ListSessionFollowRulesResponseV1>(
+            cacheKey,
+            async (sharedSignal, isRequestCurrent) => {
+                const cached = readConditionalHttpCache<ListSessionFollowRulesResponseV1>(cacheKey);
+                const response = await params.request(SESSION_FOLLOW_RULES_ROUTE_V1, {
+                    method: 'GET',
+                    ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
+                    signal: sharedSignal,
+                });
+                if (response.status === 304) {
+                    if (!cached) {
+                        deleteConditionalHttpCacheEntry(cacheKey);
+                        throw new Error('unreachable');
+                    }
+                    const refreshedEtag = response.headers?.get?.('etag')?.trim();
+                    if (isRequestCurrent() && !sharedSignal.aborted && refreshedEtag && refreshedEtag !== cached.etag) {
+                        writeConditionalHttpCache(scope, cacheKey, { etag: refreshedEtag, value: cached.value });
+                    }
+                    return cached.value;
+                }
+                if (!response.ok) {
+                    if (response.status === 401 || response.status === 403) {
+                        invalidateConditionalHttpCacheForScope(scope);
+                    } else if (isRequestCurrent() && response.status === 404) {
+                        deleteConditionalHttpCacheEntry(cacheKey);
+                    }
+                    throw new Error(response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden'
+                        : response.status === 404 ? 'unsupported' : 'unreachable');
+                }
+                const parsed = ListSessionFollowRulesResponseV1Schema.parse(await response.json());
+                if (isRequestCurrent() && !sharedSignal.aborted) {
+                    const responseEtag = response.headers?.get?.('etag')?.trim();
+                    writeConditionalHttpCache(
+                        scope,
+                        cacheKey,
+                        responseEtag ? { etag: responseEtag, value: cloneConditionalJsonValue(parsed) } : null,
+                    );
+                }
+                return parsed;
+            },
+            params.signal,
+        );
+        params.assertCurrent();
+        value = cloneConditionalJsonValue(wireValue);
+    }
     const history = createAccountScopedStoredContentHistoryReader(params.readPredecessorHistory);
     try {
         const rules: OpenedSessionFollowRule[] = [];
@@ -135,15 +228,71 @@ async function runAcquireSessionFollowRules(serverId: string, signal: AbortSigna
             context.assertCurrent();
             const provenance = { serverId: context.serverId, accountId: context.accountId, mode: account.mode,
                 credentialScopeKey: resolveAuthCredentialsScopeKey(context.credentials) };
+            const conditionalScope = resolveSessionFollowConditionalScope({
+                serverId: context.serverId,
+                accountId: context.accountId,
+                token: context.credentials.token,
+                credentials: context.credentials,
+                endpointUrl: context.endpointUrl,
+                request: context.request,
+            });
             if (options?.rules) assertSessionFollowRulesScope(options.rules, provenance);
             const readDefaults = async () => {
                 if (!includeDefaultPreferences) return undefined;
                 if (options?.rules?.status === 'ready' && options.rules.defaultPreferences) return options.rules.defaultPreferences;
-                const response = await context.request(SESSION_FOLLOW_HTTP_PATHS_V1.preferences, { method: 'GET', signal });
+                if (!conditionalScope) {
+                    const response = await context.request(SESSION_FOLLOW_HTTP_PATHS_V1.preferences, { method: 'GET', signal });
+                    context.assertCurrent();
+                    if (!response.ok) throw new Error(response.status === 401 ? 'unauthorized'
+                        : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+                    return SessionAutoFollowPreferencesResponseSchema.parse(await response.json());
+                }
+                const prefsCacheKey = buildHttpConditionalCacheKey(conditionalScope, SESSION_FOLLOW_HTTP_PATHS_V1.preferences);
+                const wirePrefs = await runCoalescedConditionalHttpRequest<unknown>(
+                    prefsCacheKey,
+                    async (sharedSignal, isRequestCurrent) => {
+                        const cachedPrefs = readConditionalHttpCache<unknown>(prefsCacheKey);
+                        const response = await context.request(SESSION_FOLLOW_HTTP_PATHS_V1.preferences, {
+                            method: 'GET',
+                            ...(cachedPrefs ? { headers: { 'If-None-Match': cachedPrefs.etag } } : {}),
+                            signal: sharedSignal,
+                        });
+                        if (response.status === 304) {
+                            if (!cachedPrefs) {
+                                deleteConditionalHttpCacheEntry(prefsCacheKey);
+                                throw new Error('unreachable');
+                            }
+                            const refreshedEtag = response.headers?.get?.('etag')?.trim();
+                            if (isRequestCurrent() && !sharedSignal.aborted && refreshedEtag && refreshedEtag !== cachedPrefs.etag) {
+                                writeConditionalHttpCache(conditionalScope, prefsCacheKey, { etag: refreshedEtag, value: cachedPrefs.value });
+                            }
+                            return cachedPrefs.value;
+                        }
+                        if (!response.ok) {
+                            if (response.status === 401 || response.status === 403) {
+                                invalidateConditionalHttpCacheForScope(conditionalScope);
+                            } else if (isRequestCurrent() && response.status === 404) {
+                                deleteConditionalHttpCacheEntry(prefsCacheKey);
+                            }
+                            throw new Error(response.status === 401 ? 'unauthorized'
+                                : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+                        }
+                        const payload: unknown = await response.json();
+                        SessionAutoFollowPreferencesResponseSchema.parse(payload);
+                        if (isRequestCurrent() && !sharedSignal.aborted) {
+                            const responseEtag = response.headers?.get?.('etag')?.trim();
+                            writeConditionalHttpCache(
+                                conditionalScope,
+                                prefsCacheKey,
+                                responseEtag ? { etag: responseEtag, value: cloneConditionalJsonValue(payload) } : null,
+                            );
+                        }
+                        return payload;
+                    },
+                    signal,
+                );
                 context.assertCurrent();
-                if (!response.ok) throw new Error(response.status === 401 ? 'unauthorized'
-                    : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
-                return SessionAutoFollowPreferencesResponseSchema.parse(await response.json());
+                return SessionAutoFollowPreferencesResponseSchema.parse(cloneConditionalJsonValue(wirePrefs));
             };
             const censusScopeKey = JSON.stringify([
                 'session-follow-rule-census-v1',
@@ -159,7 +308,7 @@ async function runAcquireSessionFollowRules(serverId: string, signal: AbortSigna
                     mode: account.mode,
                     material: account.material,
                     readPredecessorHistory: account.mode === 'e2ee' ? account.readPredecessorHistory : undefined,
-                    request: context.request, assertCurrent: context.assertCurrent, signal: sharedSignal,
+                    request: context.request, conditionalScope, assertCurrent: context.assertCurrent, signal: sharedSignal,
                 }), { scope: 'session-follow-rule-census', signal }), readDefaults()]);
             context.assertCurrent();
             const current = await readAdmission('disclosure');

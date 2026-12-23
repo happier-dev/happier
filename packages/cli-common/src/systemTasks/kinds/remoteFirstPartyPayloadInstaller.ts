@@ -62,6 +62,7 @@ export interface RemoteFirstPartyCommandResult {
 }
 
 export interface RemoteFirstPartyInstallDeps {
+  homeFetchImpl?: typeof fetch;
   resolveRemoteReleaseTarget: (params: Readonly<{
     ssh: SystemTaskSshConnectionConfig;
     knownHostsMode?: 'app' | 'system';
@@ -226,6 +227,7 @@ export async function prepareManagedGuestCliLocalBuildPayload(target: ManagedGue
 }
 
 export type RemoteFirstPartyPayloadInstallDeps = Readonly<{
+  homeFetchImpl?: RemoteFirstPartyInstallDeps['homeFetchImpl'];
   resolveRemoteReleaseTarget: (params: Omit<Parameters<RemoteFirstPartyInstallDeps['resolveRemoteReleaseTarget']>[0], 'ssh' | 'knownHostsMode'>) => ReturnType<RemoteFirstPartyInstallDeps['resolveRemoteReleaseTarget']>;
   runRemoteText: (params: Omit<Parameters<RemoteFirstPartyInstallDeps['runRemoteText']>[0], 'ssh' | 'knownHostsMode'>) => ReturnType<RemoteFirstPartyInstallDeps['runRemoteText']>;
   cleanupRemoteText?: (command: string) => Promise<RemoteFirstPartyCommandResult>;
@@ -309,7 +311,7 @@ export async function installRemoteFirstPartyComponentPayload(
   const guestCliPromise = cliHomeUrl
     ? (params.guestCli !== undefined
       ? Promise.resolve(params.guestCli)
-      : readManagedGuestCliIdentity({ homeUrl: cliHomeUrl, signal: params.signal }))
+      : readManagedGuestCliIdentity({ homeUrl: cliHomeUrl, signal: params.signal, homeFetchImpl: resolvedDeps.homeFetchImpl }))
     : Promise.resolve(undefined);
   const [targetResult, guestCliResult] = await Promise.allSettled([targetPromise, guestCliPromise]);
   if (targetResult.status === 'rejected') throw targetResult.reason;
@@ -319,7 +321,7 @@ export async function installRemoteFirstPartyComponentPayload(
   if (cliHomeUrl && guestCli?.source === 'home-payload' && (guestCli.payloads || !localCliPayloadRoot)) {
     params.onPhase?.('transfer');
     return await installManagedGuestCliViaRemoteDownload({ homeUrl: cliHomeUrl, channel, ...target,
-      guestCli, remoteHomeDir: params.remoteHomeDir, signal: params.signal,
+      guestCli, remoteHomeDir: params.remoteHomeDir, signal: params.signal, homeFetchImpl: resolvedDeps.homeFetchImpl,
       cacheHomeArchive: !!resolvedDeps.transferHomeArchive,
       preferGuestHomeArchiveDownload: params.preferGuestHomeArchiveDownload,
       cleanupRemoteText: resolvedDeps.cleanupRemoteText,

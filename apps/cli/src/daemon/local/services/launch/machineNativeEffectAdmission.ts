@@ -1,3 +1,4 @@
+import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -298,7 +299,7 @@ export function createMachineNativeEffectAdmission() {
                     if (entry.state !== 'unknown') retire(entry);
                 } catch (error) {
                     entry.state = 'unknown';
-                    throw error;
+                    recordFailureCause(error, 'machine.nativeEffect.settle');
                 } finally {
                     // markUnsettled can precede the original pending/native
                     // drains. A retry stays busy until that finally has exited;

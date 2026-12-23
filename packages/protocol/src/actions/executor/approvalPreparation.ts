@@ -1,5 +1,7 @@
 import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
 import { PET_IMPORT_ACTION_ID_V1 } from '../actionIdsPetsV1.js';
+import type { TeamArtifactCustodyReviewV1 } from '../../artifacts/artifactOwnerV1.js';
+import { readTeamArtifactCustodyReview } from './teamArtifactCustodyReview.js';
 import { PetImportInputV1Schema } from '../../pets/importActionV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1, HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '../accountLifecycleActionIdsV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps, ActionPreparedOperation, HostReviewedChildrenPlanV1, HostReviewedChildrenPreparationV1 } from './types.js';
@@ -39,6 +41,9 @@ import { DeploymentRailpackReviewV1Schema } from '../../deployments/deploymentRe
 import { WidgetSurfaceReadV1Schema, readWidgetActionSurfaceV1 } from '../../widgets/actionsV1.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import type { ActionExecuteFailure } from './types.js';
+import { USAGE_COACH_APPLY_ACTION_ID } from '../../usage/usageActionIdsV1.js';
+import type { UsageCoachRemedy } from '../../usage/coach/coachRemedy.js';
+import { resolveUsageCoachRemedy } from './usageCoachActions.js';
 import { LocalServiceStartApprovalReviewV1Schema, type DaemonLocalServiceLauncherStartRequestV1 } from '../../local/services/launcher/v1.js';
 import { admitWidgetActionSurfaceV1, readWidgetActionSurfaceAdmissionV1 } from '../../widgets/widgetActionScopeV1.js';
 import { WidgetInstanceV1Schema } from '../../widgets/widgetInstanceV1.js';
@@ -112,7 +117,8 @@ export function buildApprovalPreviewSummary(spec: ActionSpec, input: unknown, co
 
 /** Project from the same normalized operand that admission and dispatch consume. */
 export function projectPreparedActionOperation(actionId: ActionId, input: unknown,
-  context: ActionExecutorContext, classification: Pick<ActionPreparedOperation, 'safety'>): ActionPreparedOperation {
+  context: ActionExecutorContext, classification: Pick<ActionPreparedOperation, 'safety'>,
+  retainSessionBirth?: true): ActionPreparedOperation {
   const spec = getActionSpec(actionId);
   const normalizedInput = projectNativeJsonValueForTransport(input);
   const capturedTargets = context.sessionTargetsV1;
@@ -120,7 +126,12 @@ export function projectPreparedActionOperation(actionId: ActionId, input: unknow
     targets: capturedTargets.targets.map(target => ({ ...target })),
     ...(capturedTargets.operands ? { operands: capturedTargets.operands.map(operand => ({ ...operand,
       target: { ...operand.target } })) } : {}) } : undefined;
+  const { admittedSessionRolesV1, admittedPresetSecretBindingsV1, sessionCreationDefaults } = context;
+  const admittedSessionBirth = retainSessionBirth && actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+    && (admittedSessionRolesV1 || admittedPresetSecretBindingsV1 || sessionCreationDefaults)
+    ? { admittedSessionRolesV1, admittedPresetSecretBindingsV1, sessionCreationDefaults } : undefined;
   return { actionId, normalizedInput,
+    ...(admittedSessionBirth ? { admittedSessionBirth } : {}),
     inputDigest: computeActionInputApprovalDigestV1(actionId, normalizedInput, sessionTargetsV1),
     summary: buildApprovalPreviewSummary(spec, normalizedInput),
     ...(classification.safety ? { safety: classification.safety } : {}), irreversible: spec.irreversible === true,
@@ -132,14 +143,12 @@ export function projectPreparedActionOperation(actionId: ActionId, input: unknow
 }
 
 export async function resolveComputerActionSelection(
-  deps: ActionExecutorDeps,
+  readSelection: (input: unknown, context: ActionExecutorContext) => Promise<unknown>,
   input: unknown,
   context: ActionExecutorContext,
 ) {
-  if (!deps.runtimeActionExecute) return { ok: false as const, errorCode: 'unsupported_action', error: 'unsupported_action' };
-  const requested = readRecord(input);
-  const rawSelection = await deps.runtimeActionExecute({ actionId: 'computer.target.get',
-    input: { machineId: requested.machineId, ...(requested.provider === undefined ? {} : { provider: requested.provider }) }, context });
+  const { machineId, provider } = readRecord(input);
+  const rawSelection = await readSelection({ machineId, ...(provider === undefined ? {} : { provider }) }, context);
   const failure = readActionFailureEnvelope(rawSelection);
   if (failure) return failure;
   const selection = ComputerSelectedTargetResponseV1Schema.safeParse(rawSelection);
@@ -369,6 +378,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   actionArgs: unknown;
   context: ActionExecutorContext;
   computerApprovalDisplay?: ComputerApprovalDisplayV1;
+  readComputerSelection?: Parameters<typeof resolveComputerActionSelection>[0];
   widgetSurfaceRead?: ReturnType<typeof WidgetSurfaceReadV1Schema.parse>;
   deploymentReview?: JsonValue;
   semanticInput?: unknown;
@@ -377,6 +387,8 @@ export async function prepareApprovalRequest(params: Readonly<{
   forCarriedReview?: boolean;
   carriedContributedSecretInputPaths?: readonly string[];
   handoffTargetReplacementApproval?: NonNullable<ActionExecutorContext['handoffTargetReplacementApproval']>;
+  /** Already read by the caller; null when the step strands nothing. */
+  teamArtifactCustody?: TeamArtifactCustodyReviewV1 | null;
   executeCanonicalAction?: ExecutePreparationAction;
 }>): Promise<Readonly<{ actionArgs: unknown; preview: unknown }> | ActionExecuteFailure | null> {
   const spec = getActionSpec(params.actionId);
@@ -388,6 +400,16 @@ export async function prepareApprovalRequest(params: Readonly<{
       return { actionArgs: { ...review.actionArgs, installPreview: review.installPreview },
         preview: { actionId: params.actionId, summary: buildApprovalPreviewSummary(spec, proposal.data) } };
     }
+  }
+  // The person approves an effect, so the Coach owner names it before the request exists. A finding that no
+  // longer offers one creates no request.
+  let usageCoachRemedy: UsageCoachRemedy | undefined;
+  if (params.actionId === USAGE_COACH_APPLY_ACTION_ID) {
+    if (!params.executeCanonicalAction) return null;
+    const resolved = await resolveUsageCoachRemedy(params.input, (id, input) =>
+      params.executeCanonicalAction!(id, input, { ...params.context, usageQueryReadiness: 'coach_evidence' }));
+    if (!resolved.ok) return resolved.result.ok ? null : resolved.result;
+    usageCoachRemedy = resolved.remedy;
   }
   if (params.actionId === LOCAL_HISTORY_ACTION.setCleanup || params.actionId === LOCAL_HISTORY_ACTION.setRetention) {
     const review = await prepareLocalHistoryApproval(params.actionId, params.input, params.context, params.deps.machineStorageAction);
@@ -582,8 +604,9 @@ export async function prepareApprovalRequest(params: Readonly<{
   let computerApprovalDisplay = params.computerApprovalDisplay;
   if (!computerApprovalDisplay && (params.actionId === 'computer.target.select'
     || params.actionId === 'computer.capture' || params.actionId === 'computer.query' || params.actionId === 'computer.input')) {
-    const selection = await resolveComputerActionSelection(params.deps, params.input, params.context);
-    if (!selection.ok) return null;
+    if (!params.readComputerSelection) return null;
+    const selection = await resolveComputerActionSelection(params.readComputerSelection, params.input, params.context);
+    if (!selection.ok) return selection;
     computerApprovalDisplay = selection.selection.approvalDisplay;
   }
   if (computerApprovalDisplay && params.actionId === 'computer.target.select') {
@@ -690,7 +713,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   }) ?? defaultPreview;
   const preparationFailure = readActionFailureEnvelope(customized);
   if (preparationFailure) return preparationFailure;
-  const { accountErasure: _untrustedErasure, sessionStateFieldBasis: _untrustedFieldBasis, ...customizedRecord } = readRecord(customized);
+  const { accountErasure: _untrustedErasure, teamArtifactCustody: _untrustedCustody, sessionStateFieldBasis: _untrustedFieldBasis, ...customizedRecord } = readRecord(customized);
   let sessionStateFieldBasis;
   if (params.context.surface === 'agent' && params.context.actionCaller?.kind === 'session'
     && isSessionStateFieldActionId(params.actionId)) {
@@ -712,6 +735,8 @@ export async function prepareApprovalRequest(params: Readonly<{
     && typeof erasureAccountId === 'string'
     ? await params.deps.readAccountErasureReview?.({ accountId: erasureAccountId, context: params.context }) : null;
   if (accountErasure && 'ok' in accountErasure) return accountErasure;
+  const teamArtifactCustody = params.teamArtifactCustody !== undefined ? params.teamArtifactCustody
+    : await readTeamArtifactCustodyReview(params.deps, params.actionId, params.input, params.context);
   // The target's passive inspection owns setup review. Caller-provided preview
   // fields cannot become commands, consent, or an independent effect calculator.
   const setupInput = params.actionId === 'projects.prepare' ? ProjectPrepareInputV1Schema.safeParse(params.input) : null;
@@ -771,6 +796,8 @@ export async function prepareApprovalRequest(params: Readonly<{
     ...(widgetPresentation ? { widgetPresentation } : {}),
     ...(setupReview ? { setupReview } : {}),
     ...(accountErasure ? { accountErasure } : {}),
+    ...(teamArtifactCustody ? { teamArtifactCustody } : {}),
+    ...(usageCoachRemedy ? { usageCoachRemedy } : {}),
     ...(machineAccessApprovalDisclosure(params.actionId, params.input)
       ? { machineAccessDisclosure: machineAccessApprovalDisclosure(params.actionId, params.input) } : {}),
   };

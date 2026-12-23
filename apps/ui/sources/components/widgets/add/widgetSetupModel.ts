@@ -77,6 +77,8 @@ export function isLiteralWidgetSetupField(field: InputFieldHint): boolean {
 /** What Add submits atomically: this copy's bindings and its chosen presentation size. */
 export type WidgetSetupDraft = Readonly<{
     bindings: WidgetInputBindingsV1;
+    /** Fields changed since the edit opened, including explicit clears. */
+    changedPaths?: string[];
     size?: WidgetSizeV1;
     /** A group's width (a saved group asks only its inputs and its width). */
     width?: WidgetGroupWidthV1;
@@ -101,6 +103,8 @@ type WidgetSetupPresentation = Readonly<{
     /** Actual host slot declarations, including slots whose current value is unavailable. */
     contextSlots?: readonly string[];
     initial: WidgetSetupDraft;
+    /** A placement edit submits only paths the person changed. */
+    includeChangedPaths?: true;
     /** Resolved once from the declaration and host surface; linear surfaces omit it. */
     sizeChoices?: Readonly<{ surface: WidgetSurfaceRefV1['owner']['kind']; sizes: readonly WidgetSizeV1[] }>;
     /** A group's widths instead of a size; an unavailable one names the widget that prevents it. */
@@ -270,17 +274,17 @@ export function describeWidgetSetupBlocker(
     fields: readonly WidgetSetupField[],
     resolution: WidgetBindingResolutionV1,
     decidingPath?: string,
-): Readonly<{ path: string; title: string; status: WidgetInputIssueV1['status'] }> | null {
+): WidgetInputIssueV1 & Readonly<{ title: string }> | null {
     const blocking = widgetSetupBlockingIssues(fields, resolution);
     if (blocking.length === 0) return null;
     const deciding = blocking.find(issue => issue.path === decidingPath);
-    if (deciding) return { path: deciding.path, title: fields.find(entry => entry.field.path === deciding.path)?.field.title ?? deciding.path, status: deciding.status };
+    if (deciding) return { ...deciding, title: fields.find(entry => entry.field.path === deciding.path)?.field.title ?? deciding.path };
     for (const entry of fields) {
         const issue = blocking.find((candidate) => candidate.path === entry.field.path);
-        if (issue) return { path: issue.path, title: entry.field.title, status: issue.status };
+        if (issue) return { ...issue, title: entry.field.title };
     }
     const first = blocking[0]!;
-    return { path: first.path, title: first.path, status: first.status };
+    return { ...first, title: first.path };
 }
 
 /** Edits one input of a draft: a follow or a pin. */

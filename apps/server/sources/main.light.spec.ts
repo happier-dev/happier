@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({
   applyLightDefaultEnv: vi.fn(),
   applyPackagedLightRuntimeSqliteDefaults: vi.fn(),
   resolveLightDataDir: vi.fn(() => '/tmp/happier-light-main-test'),
-  applySqliteMigrationsFromEnvironment: vi.fn(async () => ({ applied: [] })),
+  applySqliteMigrationsFromEnvironment: vi.fn(async () => ({ applied: [], usesSampleMasterSecret: false })),
   sentryPreload: vi.fn(),
   sentryInit: vi.fn(),
   registerProcessHandlers: vi.fn(),

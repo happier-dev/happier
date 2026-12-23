@@ -167,7 +167,7 @@ describe('execution.run.start correlation freedom', () => {
     });
     const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null,
-      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async (method, input, options) => {
+      machineActionDirectTargetTransport: { machineId: 'machine-1', workflowRunId: 'workflow-1', invoke: async (method, input, options) => {
         if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) return capabilities.describe();
         const localActionContext = { ...options?.localActionContext };
         // Removing this actual in-process binding must reproduce the custody
@@ -213,6 +213,19 @@ describe('execution.run.start correlation freedom', () => {
           .resolves.toMatchObject({ ok: true });
         expect(manager.get(actualRunId)?.status).toBe('cancelled');
         expect(manager.listPublic()).toHaveLength(1);
+        // One step that starts several Agents owns one Run per Agent, and a retry of the step finds the same Runs.
+        const startPanel = async () => {
+          const result = await executor.execute('subagents.plan.start', { target: { kind: 'detached' },
+            instructions: 'Plan the change.', backendTargetKeys: ['agent:claude', 'agent:codex', 'agent:codex'],
+          }, { ...workflowContext, surface: 'cli', actionRequestId: 'workflow-1/panel/0' });
+          expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+          return (result as { result: { results: { result: { runId: string } }[] } }).result.results.map(entry => entry.result?.runId ?? entry);
+        };
+        const panel = await startPanel();
+        expect(panel[0]).toBe(deriveExecutionRunIdFromActionRequestId('workflow-1/panel/0'));
+        expect(new Set(panel).size, JSON.stringify(panel)).toBe(3);
+        expect(await startPanel()).toEqual(panel);
+        expect(manager.listPublic()).toHaveLength(4);
       }
     } finally { releaseTurn(); await manager.dispose(); }
   });

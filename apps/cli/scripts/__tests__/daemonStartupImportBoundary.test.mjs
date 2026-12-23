@@ -48,8 +48,18 @@ function startupImports(...entries) {
 
 const imports = startupImports('index.ts', 'daemon/startDaemon.ts');
 
-test('daemon startup reaches Protocol through domain exports', () => {
-  assert.deepEqual(imports.filter(edge => edge.specifier === '@happier-dev/protocol'), []);
+test('daemon startup and first Session input reach Protocol through domain exports', () => {
+  const launchImports = startupImports(
+    'index.ts',
+    'daemon/startDaemon.ts',
+    'daemon/startup/executeSpawnSessionRequest.ts',
+    'cli/commands/sessionHostReadiness.ts',
+    'agent/runtime/session/loop/runHostSessionRuntime.ts',
+    'agent/runtime/session/loop/lifecycle.ts',
+    'api/session/sessionClient.ts',
+    'session/services/submitSpawnInitialInput.ts',
+  );
+  assert.deepEqual(launchImports.filter(edge => edge.specifier === '@happier-dev/protocol'), []);
 });
 
 test('daemon startup does not evaluate the MCP SDK before an MCP operation', () => {

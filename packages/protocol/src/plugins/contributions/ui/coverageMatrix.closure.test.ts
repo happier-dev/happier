@@ -510,7 +510,7 @@ const DESTINATION_REACHABILITY_SOURCE_PROOFS_V1 = [
     stage: 'productionShell',
     ref: 'PluginAppPageScreen',
     sourcePath: 'apps/ui/sources/components/appShell/plugins/PluginAppPageScreen.tsx',
-    codeIdentifier: '<PluginPageContent {...props} page={page}',
+    codeIdentifier: 'return <PluginPageContent key={machine ?',
     additionalSourceChecks: [{
       sourcePath: 'apps/ui/sources/components/plugins/pages/PluginPageContent.tsx',
       codeIdentifier: 'placement={page.placement}',
@@ -630,7 +630,7 @@ const DESTINATION_REACHABILITY_SOURCE_PROOFS_V1 = [
     stage: 'decidingTest',
     ref: 'BundledDeploymentEnvironmentPage',
     sourcePath: 'apps/ui/sources/sync/domains/plugins/availability/hostBundledAccountPage.composed.test.tsx',
-    codeIdentifier: 'mounts a bundled Environment page only for the exact admitted read and retires it on withdrawal',
+    codeIdentifier: 'mounts an admitted %s Environment page and retires demand on close or withdrawal',
     supportedSlotKeys: ['appPage:deploymentEnvironment'],
   },
   {
@@ -764,6 +764,11 @@ const MAINTAINED_AUTHORED_DESTINATION_DECLARATIONS_V1 = [
     ].join('\n'),
   },
   {
+    slotKey: 'appPage:deploymentEnvironment',
+    sourcePath: 'packages/plugins/deploy-vercel/src/manifest.ts',
+    codeIdentifier: "id: 'environment-provider', container: 'appPage', target: { kind: 'deploymentEnvironment' },",
+  },
+  {
     slotKey: 'settingsPage:app',
     sourcePath: 'packages/plugins/channels/src/manifest.ts',
     codeIdentifier: '  settingsPages: [{',
@@ -860,9 +865,7 @@ const MAINTAINED_AUTHORED_DESTINATION_DECLARATIONS_V1 = [
  * shape, and it could not fail on a gain: a real `detailsPane:session` view
  * added to the public-authoring example left this ceiling green and stale.
  */
-const DESTINATION_SLOTS_WITHOUT_MAINTAINED_AUTHORED_DECLARATION = [
-  'appPage:deploymentEnvironment', // Exercised by the bundled fixture until the provider page lands.
-] as const satisfies readonly DestinationSlotKey[];
+const DESTINATION_SLOTS_WITHOUT_MAINTAINED_AUTHORED_DECLARATION: readonly DestinationSlotKey[] = [];
 
 /**
  * The container/target TUPLE an authored view declares. The tuple, not the

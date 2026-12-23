@@ -87,7 +87,7 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
         ? readBrowserHostedArtifactFrameRequest({ reader: props.reader, admission: props.admission })
         : null;
     const browserFrameSelected = browserRequest !== null;
-    const mountInstanceKey = props.paneProps.mountInstanceKey;
+    const nativeArtifactMountInstanceKey = isNativeHostedArtifactPlatform(props.platform) ? props.paneProps.mountInstanceKey : undefined;
     const artifactRequestFactsKey = createPluginUiHostedWebArtifactRequestFactsKey({
         platform: props.platform,
         admission: props.admission,
@@ -204,7 +204,7 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
         props.reader?.readCurrentArtifact,
         acquisitionRevision,
         isCurrent,
-        mountInstanceKey,
+        nativeArtifactMountInstanceKey,
         artifactRequestFactsKey,
         browserFrameSelected,
     ]);

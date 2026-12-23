@@ -4,6 +4,7 @@ import {
     useHappierMaterialColorResolver,
     HAPPIER_TEXT_INPUT_FOCUS_RESET_STYLE,
     HAPPIER_TEXT_INPUT_WEB_MARKER,
+    resolveHappierLongTextDirection,
     type HappierTypeRole,
     type HappierTypeEmphasis,
 } from '@happier-dev/plugin-ui/presentation';
@@ -22,8 +23,10 @@ import { useGlassBackedInk } from '@/components/ui/glass/glassBackedInk';
 import { settleStepMotionOnNativeInput } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { forwardWebOverlayTab } from '@/keyboard/webOverlayFocusContainment';
+import { forwardStoppedWebTextInputKeyDown } from '@/keyboard/webTextInputKeyDown';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { isUiTextScaleAppliedByStylesheet } from './uiTextScaleStylesheet';
 import { TextGrowthCapContext } from './textGrowthCap';
 import { scaleTextStyle } from './uiFontScale';
 
@@ -114,7 +117,7 @@ export const Text = React.memo(
         const backedInk = useGlassBackedInk();
         // Unistyles compiles all web styles, including plain numeric entries, into CSS.
         // useWebUiFontScale owns their scaling; pre-scaling would apply the preference twice.
-        const metricScale = Platform.OS === 'web' ? 1 : presentation.metricScale;
+        const metricScale = isUiTextScaleAppliedByStylesheet() ? 1 : presentation.metricScale;
         const scaledStyle = React.useMemo(
             () => scaleTextStyle(style, metricScale),
             [metricScale, style],
@@ -174,7 +177,7 @@ const AppTextInput = React.forwardRef<any, AppTextInputProps>(
         const themeFontFamily = Platform.OS === 'web' ? null : theme.typography.fontFamily;
         const placeholderInk = placeholderTextColor ?? theme.colors.input.placeholder;
 
-        const metricScale = Platform.OS === 'web' ? 1 : uiFontScale;
+        const metricScale = isUiTextScaleAppliedByStylesheet() ? 1 : uiFontScale;
         const scaledStyle = React.useMemo(() => scaleTextStyle(style, metricScale), [style, metricScale]);
         const defaultStyle = React.useMemo(() => variant ? Typography.variant(variant, emphasis) : useDefaultTypography ? Typography.default(emphasis) : null, [variant, emphasis, useDefaultTypography]);
         const mergedStyle = React.useMemo(() => {
@@ -206,7 +209,7 @@ const AppTextInput = React.forwardRef<any, AppTextInputProps>(
         }, [defaultStyle, scaledStyle, uiFontScale, paintColor, metricScale, placeholderInk, themeFontFamily]);
 
         const webAccessibilityProps = Platform.OS === 'web'
-            ? { ...HAPPIER_TEXT_INPUT_WEB_MARKER, dataSet: { ...HAPPIER_TEXT_INPUT_WEB_MARKER.dataSet, ...props.dataSet }, ...(disableUiFontScaling ? WEB_FONT_SCALING_DISABLED_PROPS : null) }
+            ? { ...HAPPIER_TEXT_INPUT_WEB_MARKER, ...(props.multiline ? { dir: resolveHappierLongTextDirection(props.value) } : null), dataSet: { ...HAPPIER_TEXT_INPUT_WEB_MARKER.dataSet, ...props.dataSet }, ...(disableUiFontScaling ? WEB_FONT_SCALING_DISABLED_PROPS : null) }
             : {};
         const changeText = React.useCallback((text: string) => {
             settleStepMotionOnNativeInput();
@@ -216,7 +219,9 @@ const AppTextInput = React.forwardRef<any, AppTextInputProps>(
         const handleWebKeyPress = React.useCallback<NonNullable<RNTextInputProps['onKeyPress']>>(event => {
             onKeyPress?.(event);
             // RN Web's TextInput stops keydown before it reaches the document.
-            if (typeof KeyboardEvent !== 'undefined' && event.nativeEvent instanceof KeyboardEvent) forwardWebOverlayTab(event.nativeEvent);
+            if (typeof KeyboardEvent === 'undefined' || !(event.nativeEvent instanceof KeyboardEvent)) return;
+            forwardWebOverlayTab(event.nativeEvent);
+            forwardStoppedWebTextInputKeyDown(event.nativeEvent);
         }, [onKeyPress]);
 
         return (

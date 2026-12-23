@@ -37,6 +37,11 @@ import { applyPluginCollectionAccountEncryptionTransitionInTx } from "@/app/plug
 import { backfillPluginCollectionUsageTotalsInTx } from "@/app/plugins/data/collections/usageTotals";
 import { resolveSessionAccessPrincipalsInTx } from "@/app/session/access/sessionAccessPrincipalResolution";
 import { readSessionAccessTranscriptRowsInTx } from "@/app/session/access/sessionAccess";
+import {
+    readShareEligibleAccountIdsInTx,
+    resolveShareAccountSubjectsInTx,
+    resolveShareSubjectWithDetailsInTx,
+} from "@/app/teams/shareEligibility";
 import { materializeEphemeralRunner } from "@/app/ephemeralRunner/materializeEphemeralRunner";
 import { cleanupPublicProfilePictures } from "@/app/account/profile/publicProfilePicture";
 import { cancelDiscussionAttachmentAccountEncryptionConversion } from "@/app/discussions/attachmentEncryptionConversion";
@@ -721,6 +726,128 @@ describe("W70-SERVER-P10 Scale-to-500k SQL N+1, Set-Wise CASE/INSERT, P2029 Clif
         const largeRows = await inTx((tx) => readSessionAccessTranscriptRowsInTx(tx, sessionIds, actor.id));
         expectPortableBindCeiling("readSessionAccessTranscriptRowsInTx(1050 sessions)");
         expect(largeRows).toHaveLength(1_050);
+    });
+
+    it("7b. Share eligibility single-owner stays <=999 binds at 1,050 account candidates, eliminates secondary Account SELECTs, and short-circuits co-member reads on friends", async () => {
+        const actor = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
+        const team = await db.team.create({
+            data: { name: `W70 Share Eligibility 1050 Team ${randomUUID()}` },
+            select: { id: true },
+        });
+        await db.teamMembership.create({
+            data: { teamId: team.id, accountId: actor.id, role: "owner", status: "active" },
+        });
+
+        const totalCandidates = 1_050;
+        const prefix = `w70elig-${randomUUID().slice(0, 8)}`;
+        const candidateRows = Array.from({ length: totalCandidates }, (_, i) => ({
+            id: `${prefix}-acct-${String(i).padStart(4, "0")}`,
+            publicKey: `${prefix}-pk-${i}`,
+            encryptionMode: "plain" as const,
+        }));
+        for (let offset = 0; offset < candidateRows.length; offset += 200) {
+            await db.account.createMany({ data: candidateRows.slice(offset, offset + 200) });
+        }
+
+        const friendIds = candidateRows.slice(0, 10).map((row) => row.id);
+        const teammateIds = candidateRows.slice(10, 1_040).map((row) => row.id);
+        const strangerIds = candidateRows.slice(1_040).map((row) => row.id);
+        const all1050Ids = candidateRows.map((row) => row.id);
+
+        await db.userRelationship.createMany({
+            data: [
+                ...friendIds.slice(0, 5).map((id) => ({ fromUserId: id, toUserId: actor.id, status: "friend" as const })),
+                ...friendIds.slice(5).map((id) => ({ fromUserId: actor.id, toUserId: id, status: "friend" as const })),
+            ],
+        });
+        const teammateMemberships = teammateIds.map((accountId) => ({
+            teamId: team.id,
+            accountId,
+            role: "member" as const,
+            status: "active" as const,
+        }));
+        for (let offset = 0; offset < teammateMemberships.length; offset += 200) {
+            await db.teamMembership.createMany({ data: teammateMemberships.slice(offset, offset + 200) });
+        }
+
+        const readEligible = readShareEligibleAccountIdsInTx as (
+            tx: Parameters<typeof resolveShareAccountSubjectsInTx>[0],
+            actorAccountId: string,
+            options?: Readonly<{ candidateAccountIds?: readonly string[] }>,
+        ) => Promise<readonly string[]>;
+
+        // Friend fast-path: skips co-member TeamMembership read when all candidates are already friends.
+        const friendFastPath = await captureSqlTelemetry(() =>
+            inTx((tx) => readEligible(tx, actor.id, { candidateAccountIds: friendIds })),
+        );
+        expect([...friendFastPath.result].sort()).toEqual([...friendIds].sort());
+        expect(countTableVerb(friendFastPath.summary!, "SELECT", "TeamMembership")).toBe(1);
+        expect(countTableVerb(friendFastPath.summary!, "SELECT", "Account")).toBe(0);
+
+        // Zero secondary Account SELECT in resolveShareAccountSubjectsInTx & resolveShareSubjectWithDetailsInTx.
+        const batchSmall = await captureSqlTelemetry(() =>
+            inTx((tx) =>
+                resolveShareAccountSubjectsInTx(tx, {
+                    actorAccountId: actor.id,
+                    resourceOwnerAccountId: actor.id,
+                    subjectAccountIds: [friendIds[0]!, teammateIds[0]!, strangerIds[0]!],
+                    hasExistingGrant: false,
+                }),
+            ),
+        );
+        expect(batchSmall.result).toEqual([
+            { ok: true, subject: { kind: "account", accountId: friendIds[0]! } },
+            { ok: true, subject: { kind: "account", accountId: teammateIds[0]! } },
+            { ok: false, error: "subject_ineligible" },
+        ]);
+        expect(countTableVerb(batchSmall.summary!, "SELECT", "Account")).toBe(1);
+
+        const detailedSmall = await captureSqlTelemetry(() =>
+            inTx((tx) =>
+                resolveShareSubjectWithDetailsInTx(tx, {
+                    actorAccountId: actor.id,
+                    resourceOwnerAccountId: actor.id,
+                    subject: { kind: "account", accountId: teammateIds[0]! },
+                    hasExistingGrant: false,
+                }),
+            ),
+        );
+        expect(detailedSmall.result.ok).toBe(true);
+        expect(countTableVerb(detailedSmall.summary!, "SELECT", "Account")).toBe(1);
+
+        // Bind-ceiling safety at 1,050 account candidates across all 3 candidate-scoped surfaces.
+        resetSqlTracker();
+        const eligible1050 = await inTx((tx) => readEligible(tx, actor.id, { candidateAccountIds: all1050Ids }));
+        expectPortableBindCeiling("readShareEligibleAccountIdsInTx(1050 candidates)");
+        expect([...eligible1050].sort()).toEqual([...friendIds, ...teammateIds].sort());
+
+        resetSqlTracker();
+        const batch1050 = await inTx((tx) =>
+            resolveShareAccountSubjectsInTx(tx, {
+                actorAccountId: actor.id,
+                resourceOwnerAccountId: actor.id,
+                subjectAccountIds: all1050Ids,
+                hasExistingGrant: false,
+            }),
+        );
+        expectPortableBindCeiling("resolveShareAccountSubjectsInTx(1050 candidates)");
+        expect(batch1050.filter((entry) => entry.ok)).toHaveLength(1_040);
+        expect(batch1050.filter((entry) => !entry.ok && entry.error === "subject_ineligible")).toHaveLength(10);
+
+        resetSqlTracker();
+        const principals1050 = await inTx((tx) =>
+            resolveSessionAccessPrincipalsInTx({
+                tx,
+                actorAccountId: actor.id,
+                subjects: all1050Ids.map((accountId) => ({ kind: "account" as const, accountId })),
+            }),
+        );
+        expectPortableBindCeiling("resolveSessionAccessPrincipalsInTx(1050 accounts)");
+        expect(principals1050.principals).toHaveLength(1_040);
+        const accountSelectsWithExists = observedStatements.filter(
+            (sql) => /^\s*SELECT\b[\s\S]*\bFROM\s+[`"]?(?:main\.)?[`"]?Account[`"]?/i.test(sql) && /\bEXISTS\b/i.test(sql),
+        );
+        expect(accountSelectsWithExists).toEqual([]);
     });
 
     it("8. materializeEphemeralRunner materialized replay narrows Session, Machine and AccessKey SELECTs (zero wide blob columns)", async () => {

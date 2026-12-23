@@ -20,6 +20,8 @@ export type SelectableMenuItem = Readonly<{
      */
     title: string;
     subtitle?: string;
+    /** Matched after the title and the description, never drawn: an identifier the person may type (an Action's id). */
+    searchText?: string;
     accessibilityLabel?: string;
     /** Optional custom presentation for title/subtitle (web/native Text-compatible). */
     titleNode?: React.ReactNode;

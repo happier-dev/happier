@@ -43,6 +43,8 @@ export type UsageActionPorts = Readonly<{
     refresh(context: ActionExecutorContext): Promise<UsageModelPriceCatalog | ActionExecuteFailure>;
   }>;
   query(request: UsageQueryBatchInput, context: ActionExecutorContext, readChild?: UsageActionReadChild): Promise<UsageQueryBatchResult | ActionExecuteFailure>;
+  /** Mounted Resource acquisition uses the typed result of its own admitted producer. */
+  queryPresentation?: UsageActionPorts['query'];
   /** Returns admitted retained B for selected calendar Accounts. Never refreshes a provider. */
   readQuota?(input: ConnectedServiceQuotaGetInputV1, context: ActionExecutorContext): Promise<ConnectedServiceQuotaGetResultV1 | ActionExecuteFailure>;
   /** Optional client-only rasterization boundary. Headless hosts can read query/B facts without image rendering. */
@@ -100,6 +102,15 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
     if ('ok' in catalog) return readActionFailureEnvelope(catalog) ?? failure('usage_price_catalog_invalid');
     return { ok: true, result: projectUsageModelPriceDelivery(catalog, request) };
   }
+  if (actionId === USAGE_QUERY_ACTION_ID_V1 && ports.queryPresentation && !context.externalActionCredential) {
+    // The front door has admitted the input and caller. The local Resource
+    // consumes its own typed facts without building an external delivery.
+    const result = await ports.queryPresentation(value as UsageQueryBatchInput, context, readChild);
+    if (context.signal?.aborted) return failure('cancelled');
+    // The local producer holds and publishes the answer. The Action settles
+    // with an acknowledgment so its observers never receive presentation data.
+    return 'ok' in result ? result : { ok: true, result: { v: 1, results: [] } };
+  }
   const read = async (input: UsageQueryBatchInput, recapSourceSelection?: readonly string[]): Promise<UsageQueryBatchResult | ActionExecuteFailure> => {
     const grant = context.externalActionCredential?.grant;
     const scope = projectApiTokenUsageQueryV1(grant, input, recapSourceSelection);
@@ -151,7 +162,8 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
         includeAccounting: true, includeContributions: false, includeComparison: false,
         includeQuota: false, includeQuotaHistory: false, includeQuotaExactHistory: false,
         includeInsights: selected.has('activeDays') || selected.has('streak'),
-        includeActivity: selected.has('rhythm') || selected.has('night'), activityResolution: 'both',
+        includeActivity: selected.has('rhythm') || selected.has('night'),
+        activityResolution: selected.has('night') && !selected.has('rhythm') ? 'weekdayHour' : 'both',
         includeSeries: selected.has('highlights'), includeLeaders: false, includeModelTimeline: false, includeEngineTimeline: undefined, includeMessageStats: false,
         includeSessionEvidence: privateDetail, includeTranscriptEvidence: privateDetail, includeCoach: selected.has('coach'),
         deferUnconvertedTranscripts: undefined,

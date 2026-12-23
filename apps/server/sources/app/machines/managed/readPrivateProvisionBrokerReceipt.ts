@@ -22,22 +22,32 @@ export function throwPrivateProvisionRefusal(failure: ActionExecuteFailure): nev
 }
 
 /** Carry the admitted occurrence to the broker that owns the native resource. */
-export async function submitPrivateProvisionLifecycle(
+export function readPrivateProvisionLifecycleRequest(
     row: Pick<StoredManagedMachine, 'id' | 'homeId' | 'custodianAccountId' | 'admittedActionRequestId' | 'admittedInput'>,
     intent: PrivateProvisionBrokerLifecycleRequestV1['intent'],
-    signal: AbortSignal,
-) {
+): PrivateProvisionBrokerLifecycleRequestV1 {
     const stored = readManagedAdmissionState(row.admittedInput).privateProvisionBroker;
     if (!stored) throw new ManagedMachineError('automation_rearm_required');
     const { brokerId, armId, runId, operationId, managedId, homeId, accountId } = stored.arm;
     if (managedId !== row.id || runId !== row.admittedActionRequestId || homeId !== row.homeId || accountId !== row.custodianAccountId) {
         throw new ManagedMachineError('automation_rearm_required');
     }
-    const request = {
-        v: 1, operation: 'managed.lifecycle', brokerId, armId, runId, operationId, managedId, intent,
-    } satisfies PrivateProvisionBrokerLifecycleRequestV1;
+    return { v: 1, operation: 'managed.lifecycle', brokerId, armId, runId, operationId, managedId, intent };
+}
+
+export function submitPrivateProvisionLifecycle(
+    row: Parameters<typeof readPrivateProvisionLifecycleRequest>[0],
+    intent: PrivateProvisionBrokerLifecycleRequestV1['intent'],
+    signal: AbortSignal,
+) {
+    return submitPrivateProvisionLifecycleRequest(readPrivateProvisionLifecycleRequest(row, intent), signal);
+}
+
+export async function submitPrivateProvisionLifecycleRequest(
+    request: PrivateProvisionBrokerLifecycleRequestV1, signal: AbortSignal, env: NodeJS.ProcessEnv = process.env,
+) {
     const result = await submitPrivateBrokerRequest(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
-        request, PrivateProvisionBrokerLifecycleResultV1Schema, signal);
+        request, PrivateProvisionBrokerLifecycleResultV1Schema, signal, env);
     if ('ok' in result) throwPrivateProvisionRefusal(result);
     return result;
 }

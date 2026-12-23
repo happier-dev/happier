@@ -183,7 +183,7 @@ describe('resolveScopedSessionDataKey', () => {
       const params = {
         serverId: 's-id', serverUrl: 'https://server.example.test',
         token: 'token', sessionId: 'session-1',
-        decryptEncryptionKey: (value: string) => encryption.decryptEncryptionKey(value),
+        decryptEncryptionKey: (value: string) => encryption.decryptEncryptionKey(value, { dataKeyPurpose: undefined }),
       };
 
       await expect(resolveScopedSessionDataKey(params)).resolves.toBeNull();
@@ -277,6 +277,8 @@ describe('resolveScopedSessionDataKey', () => {
       expect.objectContaining({
         method: 'GET',
       }),
+      // The carrier marks when the request really leaves.
+      expect.any(Function),
     );
     expect(new Headers(request.mock.calls[0]?.[1].headers).get('Authorization')).toBe('Bearer token');
     expect(runtimeFetchMock).not.toHaveBeenCalled();

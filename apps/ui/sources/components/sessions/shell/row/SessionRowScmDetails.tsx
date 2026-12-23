@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { IconsBesideLabel } from '@/components/ui/icons/IconsBesideLabel';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -35,6 +36,7 @@ export const SessionRowPullRequestChip = React.memo(
     const quiet = theme.colors.text.tertiary;
     return (
       <View testID={props.testID} style={styles.chip}>
+        <IconsBesideLabel>
         <Icon
           name={resolveGitPullRequestStateIconName(state)}
           size={12}
@@ -61,6 +63,7 @@ export const SessionRowPullRequestChip = React.memo(
             style={styles.pending}
           />
         ) : null}
+        </IconsBesideLabel>
       </View>
     );
   },

@@ -106,9 +106,8 @@ export function loadPendingAccountSettingsState(scope: AccountSettingsScope): Pe
         console.warn('[machines] Retained pending target history could not be migrated; keeping its source.');
     }
     const hydrated = hydrateAccountSettingsFromLocalPersistence(parsed);
-    return { settings: stripMigratedSessionOrganizationSettings(
-        parseStoredPendingSettings(hydrated) as Record<string, unknown>,
-    ) as Partial<Settings>, themeProfileMigration };
+    const pending = stripMigratedSessionOrganizationSettings(parseStoredPendingSettings(hydrated) as Record<string, unknown>);
+    return { settings: stripReadOnlyAccountSettingsDelta(pending) as Partial<Settings>, themeProfileMigration };
 }
 
 export function loadPendingAccountSettings(scope: AccountSettingsScope): Partial<Settings> {

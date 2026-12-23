@@ -1,9 +1,8 @@
 import * as React from 'react';
 import { Redirect, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
+import { useShallow } from 'zustand/react/shallow';
 
-import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
-import { actionIdFamilyTitleKey } from '@/components/settings/actions/actionSettingsFamily';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -13,29 +12,29 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useAllMachines, useAllSessions, useAutomations, useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
-import type { Machine } from '@/sync/domains/state/storageTypes';
-import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { RecordFacts } from '@/components/ui/lists/RecordFacts';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { ApiTokenProfileNotice } from './profile/ApiTokenProfileNotice';
+import { ApiTokenAccessSection } from './record/ApiTokenAccessSection';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { getMachineDisplayName, getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
-import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
-import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 
-import { buildApiTokenRowPresentation } from './apiTokenSettingsPresentation';
+import { apiTokenDisplayName, buildApiTokenRowPresentation, resolveApiTokenOperationErrorMessageKey } from './apiTokenSettingsPresentation';
 import type { ApiTokenSettingsToken } from './apiTokenSettingsController';
-import { API_TOKENS_COLLECTION_ROOT, apiTokenEmbedDetailPath } from './collection/apiTokensCollection';
+import { API_TOKENS_COLLECTION_ROOT, API_TOKENS_CONNECT_PATH, apiTokenEmbedDetailPath } from './collection/apiTokensCollection';
 import { useApiTokenSettingsScopeController } from './collection/ApiTokenSettingsScope';
-import { apiTokenGrantModelKey, apiTokenGrantOffersAutomations } from './grant/apiTokenGrantDraft';
-import { useApiTokenGrantModelGroups } from './grant/useApiTokenGrantCatalogs';
-import { readApiTokenGrantActionCatalog } from './grant/apiTokenGrantCatalog';
-import { summarizeApiTokenGrantPermissionModes, useApiTokenGrantModeAgentType } from './grant/apiTokenGrantPermissionModes';
 import { useApiTokenOperations } from './useApiTokenOperations';
+import { readApiTokenGrantComputerReach } from './grant/apiTokenGrantComputerReach';
+import { EncryptedContentRow, readEncryptedContentConsentConnection } from './encryptedContent/EncryptedContentRow';
+import { useEncryptedContentConsentWrite } from './encryptedContent/useEncryptedContentConsentWrite';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
+import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useApiTokenSettingsClock } from './useApiTokenSettingsClock';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
 
@@ -72,7 +71,7 @@ export const ApiTokenDetailScreen = React.memo(function ApiTokenDetailScreen() {
             );
         }
         return (
-            <SurfaceStateCard
+            <SurfaceStateCard replacesContent
                 testID="settings-api-token-detail-missing"
                 kind="unavailable"
                 title={t('settingsApiTokens.detail.missingTitle')}
@@ -108,8 +107,12 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
         if (result !== true) fireAndForget(result, { tag: 'ApiTokenDetail.revoked' });
     }, [operations, router, token]);
 
+    const connection = grant.oauth ?? null;
+    const expired = presentation.status === 'expired';
+    const expiry = token.expiresAt === null ? null : formatInstant(token.expiresAt);
+    const serverId = useActiveServerAccountScope()?.serverId ?? '';
+    const home = resolveHomeSentenceLabel(serverId ? getServerProfileById(serverId) : null, serverId);
     const meta = [
-        { key: 'prefix', text: presentation.displayPrefix },
         { key: 'created', text: t('settingsApiTokens.detail.created', { date: formatInstant(token.createdAt) }) },
         {
             key: 'used',
@@ -117,21 +120,14 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
                 ? t('settingsApiTokens.detail.lastUsed', { date: formatInstant(token.lastUsedAt) })
                 : t('settingsApiTokens.neverUsed'),
         },
-        {
-            key: 'expires',
-            text: token.expiresAt === null
-                ? t('settingsApiTokens.summary.noExpiry')
-                : presentation.status === 'expired'
-                    ? t('settingsApiTokens.summary.expired', { date: formatInstant(token.expiresAt) })
-                    : t('settingsApiTokens.summary.expires', { date: formatInstant(token.expiresAt) }),
-        },
     ];
 
     return (
         <ItemList testID="settings-api-token-detail">
             <SettingsPageHeader
-                title={token.label}
+                title={apiTokenDisplayName(token)}
                 alwaysShowTitle
+                leading={<Icon name={connection ? 'browsers' : 'key'} size={24} color={theme.colors.text.secondary} />}
                 meta={meta}
                 actions={(
                     <RoundButton
@@ -144,47 +140,39 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
                 )}
             />
 
-            <ApiTokenActionsFacts token={token} />
-            {apiTokenGrantOffersAutomations(token.grant) ? <ApiTokenAutomationFacts automationIds={token.grant.automationIds ?? null} /> : null}
-            <ApiTokenTargetFacts token={token} />
-            <ApiTokenModelFacts token={token} />
-            <ApiTokenSessionFacts token={token} />
-
-            <ItemGroup title={t('settingsApiTokens.detail.approvals')}>
-                <Item
-                    testID="settings-api-token-detail-approve"
-                    title={grant.approve ? t('settingsApiTokens.detail.approvesOn') : t('settingsApiTokens.detail.approvesOff')}
-                    subtitle={grant.approve ? t('settingsApiTokens.grant.approve.on') : t('settingsApiTokens.grant.approve.off')}
-                    subtitleLines={0}
-                    mode="info"
-                    showChevron={false}
+            {expired ? (
+                <AttentionBanner
+                    testID="settings-api-token-detail-expired"
+                    iconName="clock"
+                    title={t(connection ? 'apiTokenRecord.expiredTitle' : 'apiTokenRecord.expiredTokenTitle', { date: expiry ?? '' })}
+                    description={t(connection ? 'apiTokenRecord.expiredBody' : 'apiTokenRecord.expiredTokenBody', { label: token.label, home })}
+                    action={connection ? { label: t('apiTokenRecord.reconnect'), testID: 'settings-api-token-detail-reconnect', display: 'default',
+                        onPress: () => router.push(API_TOKENS_CONNECT_PATH) } : null}
                 />
-            </ItemGroup>
+            ) : <ApiTokenProfileNotice token={token} controller={controller} />}
 
-            <ItemGroup title={t('settingsApiTokens.grant.websites.title')} description={t('settingsApiTokens.detail.websitesDescription')}>
-                {grant.origins.length === 0 ? (
-                    <Item title={t('settingsApiTokens.detail.noWebsites')} mode="info" showChevron={false} />
-                ) : grant.origins.map((origin) => (
-                    <Item
-                        key={origin}
-                        title={origin}
-                        icon={<Icon name="globe" size={18} color={theme.colors.text.secondary} />}
-                        mode="info"
-                        showChevron={false}
-                    />
-                ))}
-            </ItemGroup>
+            <ApiTokenAccessSection token={token} home={home} />
+            <ApiTokenEncryptedContent token={token} />
 
-            <ItemGroup title={t('settingsApiTokens.detail.content')}>
-                <Item
-                    title={token.hasEncryptionAccess ? t('settingsApiTokens.encryption.enabled') : t('settingsApiTokens.encryption.bearerOnly')}
-                    subtitle={token.hasEncryptionAccess ? t('settingsApiTokens.detail.contentOn') : t('settingsApiTokens.detail.contentOff')}
-                    mode="info"
-                    showChevron={false}
-                />
-                {token.hasUnattendedTeamAccess ? (
-                    <Item title={t('settingsApiTokens.unattended.authorized')} mode="info" showChevron={false} />
-                ) : null}
+            <ItemGroup surface="none" title={t(connection ? 'apiTokenRecord.connection' : 'apiTokenRecord.token')}>
+                <RecordFacts testID="settings-api-token-detail-identity" facts={connection ? [
+                    { key: 'until', label: t('apiTokenRecord.lastsUntil'), value: expiry ?? t('apiTokenRecord.never'),
+                        ...(expiry && !expired ? { detail: t('apiTokenRecord.lastsUntilDetail') } : {}) },
+                    { key: 'app', label: t('apiTokenRecord.app'), value: token.label,
+                        // Who the name comes from is the Home's record; a key from before it was kept says neither.
+                        detail: t(token.labelSource === 'app' ? 'apiTokenRecord.appDetail'
+                            : token.labelSource === 'person' ? 'apiTokenRecord.appDetailPerson' : 'apiTokenRecord.appDetailUnknown') },
+                    { key: 'how', label: t('apiTokenRecord.how'), value: t('apiTokenRecord.howValue'), detail: t('apiTokenRecord.howDetail') },
+                    { key: 'address', label: t('apiTokenRecord.address'), value: connection.resource, code: true },
+                ] : [
+                    { key: 'expires', label: t('apiTokenRecord.expires'), value: expiry ?? t('apiTokenRecord.never') },
+                    { key: 'prefix', label: t('apiTokenRecord.token'), value: presentation.displayPrefix, code: true, detail: t('apiTokenRecord.tokenDetail') },
+                    { key: 'websites', label: t('settingsApiTokens.grant.websites.title'),
+                        value: grant.origins.length === 0 ? t('settingsApiTokens.detail.noWebsites') : t('settingsApiTokens.summary.websites', { count: grant.origins.length }),
+                        names: grant.origins.map((origin) => ({ key: origin, label: origin })) },
+                ]} />
+                <TechnicalDetailsDisclosure testID="settings-api-token-detail-technical" title={t('apiTokenRecord.developers')}
+                    lines={[{ key: 'tokenId', label: t('apiTokenRecord.tokenId'), value: token.tokenId }]} />
             </ItemGroup>
 
             {token.activeChildCount > 0 ? (
@@ -199,13 +187,13 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
                 </ItemGroup>
             ) : null}
 
-            <ItemGroup surface="none">
-                <SectionButtonRow testID="settings-api-token-detail-closing" footnote={t('settingsApiTokens.detail.revokeFootnote')}>
+            <ItemGroup surface="none" title={t('apiTokenRecord.disconnect')} description={t('apiTokenRecord.disconnectDetail', { label: token.label })}>
+                <SectionButtonRow testID="settings-api-token-detail-closing">
                     <RoundButton
                         testID="settings-api-token-revoke"
                         size="small"
                         display="destructive"
-                        title={t('settingsApiTokens.revoke.confirm')}
+                        title={t('apiTokenRecord.revokeNamed', { label: token.label })}
                         disabled={busy}
                         loading={state.operation === 'revoke' && state.operationTokenId === token.tokenId}
                         onPress={() => void revoke()}
@@ -216,196 +204,42 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
     );
 });
 
-function ApiTokenActionsFacts(props: Readonly<{ token: ApiTokenSettingsToken }>) {
-    const actions = props.token.grant.actions;
+/** Allow encrypted content, for an assistant connection on an encrypted Account (r5b `m-encrypted`, `m-encrypted-older`). */
+function ApiTokenEncryptedContent(props: Readonly<{ token: ApiTokenSettingsToken }>) {
+    const connection = readEncryptedContentConsentConnection(props.token);
+    return connection ? <EligibleApiTokenEncryptedContent token={props.token} resource={connection.resource} /> : null;
+}
+
+function EligibleApiTokenEncryptedContent(props: Readonly<{ token: ApiTokenSettingsToken; resource: string }>) {
+    const accountMode = useAccountEncryptionMode();
+    if (accountMode !== 'e2ee') return null;
     return (
-        <ItemGroup title={t('settingsApiTokens.detail.whatItCanDo')} description={t('settingsApiTokens.detail.whatItCanDoDescription')}>
-            {props.token.grant.approvalProfile ? (
-                <Item title={t('settingsApiTokens.detail.readOnlyActions')} mode="info" showChevron={false} />
-            ) : actions === null ? (
-                <Item title={t('settingsApiTokens.detail.everyAction')} mode="info" showChevron={false} />
-            ) : (
-                <>
-                    {actions.families.map((family) => (
-                        <Item key={`family:${family}`} title={t(actionIdFamilyTitleKey(family))} subtitle={t('settingsApiTokens.detail.wholeGroup')} mode="info" showChevron={false} />
-                    ))}
-                    {actions.ids.map((id) => (
-                        <Item key={`action:${id}`} title={readApiTokenGrantActionCatalog().byId.get(id)?.title ?? id} mode="info" showChevron={false} />
-                    ))}
-                </>
-            )}
+        <ItemGroup>
+            <ApiTokenEncryptedContentSwitch token={props.token} resource={props.resource} />
         </ItemGroup>
     );
 }
 
-/**
- * The session limits a grant may carry (sessions it starts, permission modes), shown whenever they
- * are set so a restricted token never reads as unrestricted. Neither is shown when absent.
- */
-function ApiTokenSessionFacts(props: Readonly<{ token: ApiTokenSettingsToken }>) {
-    const { create, permissionModes } = props.token.grant;
-    const agentType = useApiTokenGrantModeAgentType(create?.agentTargetKey ?? null);
-    if (create === null && permissionModes === null) return null;
-    return (
-        <ItemGroup title={t('settingsApiTokens.detail.sessionLimits')} description={t('settingsApiTokens.detail.sessionLimitsDescription')}>
-            {create ? <ApiTokenCreateFact machineId={create.machineId} /> : null}
-            {permissionModes ? (
-                <Item
-                    testID="settings-api-token-detail-permission-modes"
-                    title={t('settingsEmbeds.capabilities.permissionModes')}
-                    detail={summarizeApiTokenGrantPermissionModes(permissionModes, agentType)}
-                    mode="info"
-                    showChevron={false}
-                />
-            ) : null}
-        </ItemGroup>
-    );
-}
-
-/** Mounted only for a creation grant, so other tokens' pages never subscribe to machines. */
-function ApiTokenCreateFact(props: Readonly<{ machineId: string }>) {
-    const machineName = useAllMachines(React.useCallback((machines: readonly Machine[]) => {
-        const machine = machines.find((candidate) => candidate.id === props.machineId);
-        return machine ? getMachineSentenceName(machine) : null;
-    }, [props.machineId]));
-    return (
-        <Item
-            testID="settings-api-token-detail-create"
-            title={t('settingsApiTokens.detail.createsSessions')}
-            subtitle={t('settingsApiTokens.detail.createsSessionsOn', {
-                computer: machineName ?? t('settingsApiTokens.detail.unknownComputer'),
-            })}
-            subtitleLines={0}
-            mode="info"
-            showChevron={false}
-        />
-    );
-}
-
-function ApiTokenTargetFacts(props: Readonly<{ token: ApiTokenSettingsToken }>) {
-    const { theme } = useUnistyles();
-    const targets = props.token.grant.targets;
-    return (
-        <ItemGroup title={t('settingsApiTokens.detail.where')} description={t('settingsApiTokens.detail.whereDescription')}>
-            {targets === null ? (
-                <Item title={t('settingsApiTokens.grant.targets.all')} mode="info" showChevron={false} />
-            ) : <ApiTokenTargetRows sessions={targets.sessions} machines={targets.machines} iconColor={theme.colors.text.secondary} />}
-        </ItemGroup>
-    );
-}
-
-/** Mounted only for a restricted grant, so an unrestricted token's page never subscribes to every session. */
-function ApiTokenTargetRows(props: Readonly<{ sessions: readonly string[]; machines: readonly string[]; iconColor: string }>) {
-    const allSessions = useAllSessions();
+function ApiTokenEncryptedContentSwitch(props: Readonly<{ token: ApiTokenSettingsToken; resource: string }>) {
+    const controller = useApiTokenSettingsScopeController();
     const scope = useActiveServerAccountScope();
-    const isSessionVisible = useSessionRecordingVisibility();
-    const sessionById = new Map(allSessions.map((session) => [session.id, session]));
-    const visibleSessionIds = new Set(props.sessions.filter((sessionId) =>
-        isSessionVisible({ sessionId, serverId: scope?.serverId })));
-    const machineIds = new Set(props.machines);
-    for (const id of visibleSessionIds) {
-        const session = sessionById.get(id);
-        const machineId = session?.metadata?.machineId;
-        if (machineId) machineIds.add(machineId);
-    }
-    const targets = Array.from(machineIds, (machineId) => ({ serverId: scope?.serverId, machineId }));
-    const machineNameById = useServerScopedMachineRecordSelection(targets, (state) => {
-        const names: Record<string, string> = {};
-        for (const { serverId, machineId } of targets) {
-            const machine = resolveServerScopedMachine(state, serverId, machineId);
-            if (machine && isMachineVisibleForSelection(machine)) names[machineId] = getMachineDisplayName(machine);
-        }
-        return names;
-    }, true);
+    const consent = useEncryptedContentConsentWrite(controller, props.token.tokenId, scope);
+    const serverId = scope?.serverId ?? '';
+    const home = resolveHomeSentenceLabel(serverId ? getServerProfileById(serverId) : null, serverId);
+    const oauth = props.token.grant.oauth;
+    // A consent without its proof (a connection from before the choice) is refused by the Machine, so it shows off.
+    const recorded = oauth?.encryptedContent === 'via_home' && oauth.encryptedContentProof !== undefined;
     return (
-        <>
-            {props.machines.map((machineId) => (
-                <Item
-                    key={`machine:${machineId}`}
-                    title={machineNameById[machineId] ?? t('settingsApiTokens.detail.unknownComputer')}
-                    subtitle={t('settingsApiTokens.detail.computerCovers')}
-                    icon={<Icon name="desktop" size={20} color={props.iconColor} />}
-                    mode="info"
-                    showChevron={false}
-                />
-            ))}
-            {props.sessions.map((sessionId) => {
-                const visible = visibleSessionIds.has(sessionId);
-                const session = visible ? sessionById.get(sessionId) : undefined;
-                const machineId = session?.metadata?.machineId;
-                return (
-                    <Item
-                        key={`session:${sessionId}`}
-                        title={!visible ? t('settings.session') : session ? getSessionName(session) : t('settingsApiTokens.detail.unknownSession')}
-                        subtitle={machineId ? machineNameById[machineId] ?? undefined : undefined}
-                        mode="info"
-                        showChevron={false}
-                    />
-                );
-            })}
-        </>
-    );
-}
-
-/** Mounted only while the token can run an Automation now, so other tokens' pages never read Automations. */
-function ApiTokenAutomationFacts(props: Readonly<{ automationIds: readonly string[] | null }>) {
-    const automations = useAutomations({ read: Boolean(props.automationIds?.length) });
-    const byId = new Map(automations.map((automation) => [automation.id, automation]));
-    return (
-        <ItemGroup
-            testID="settings-api-token-detail-automations"
-            title={t('settingsApiTokens.grant.automations.title')}
-            description={props.automationIds === null ? undefined : t('settingsApiTokens.grant.automations.pickerDescription')}
-        >
-            {props.automationIds === null ? (
-                <Item title={t('settingsApiTokens.grant.automations.any')} mode="info" showChevron={false} />
-            ) : props.automationIds.map((automationId) => {
-                const automation = byId.get(automationId);
-                return (
-                    <Item
-                        key={automationId}
-                        title={automation ? automation.name || t('settingsApiTokens.grant.automations.unnamed') : t('settingsApiTokens.grant.automations.unknown')}
-                        subtitle={automation && !automation.enabled ? t('settingsApiTokens.grant.automations.off') : undefined}
-                        mode="info"
-                        showChevron={false}
-                    />
-                );
-            })}
-        </ItemGroup>
-    );
-}
-
-function ApiTokenModelFacts(props: Readonly<{ token: ApiTokenSettingsToken }>) {
-    const { theme } = useUnistyles();
-    const models = props.token.grant.models;
-    const groups = useApiTokenGrantModelGroups(models);
-    const byKey = new Map(groups.flatMap((group) => group.models.map((model) => [model.key, { model, group }] as const)));
-    return (
-        <ItemGroup title={t('settingsApiTokens.grant.models.title')} description={t('settingsApiTokens.detail.modelsDescription')}>
-            {models === null ? (
-                <Item title={t('settingsApiTokens.grant.models.any')} mode="info" showChevron={false} />
-            ) : models.map((ref) => {
-                const entry = byKey.get(apiTokenGrantModelKey(ref));
-                return (
-                    <Item
-                        key={apiTokenGrantModelKey(ref)}
-                        title={entry?.model.name ?? ref.modelId}
-                        subtitle={entry?.group.title}
-                        icon={entry?.group.entry ? (
-                            <AgentCatalogIdentityIcon
-                                entry={entry.group.entry.agentCatalogEntry}
-                                machineId={null}
-                                serverId={null}
-                                current={false}
-                                size={18}
-                                color={theme.colors.text.secondary}
-                            />
-                        ) : undefined}
-                        mode="info"
-                        showChevron={false}
-                    />
-                );
-            })}
-        </ItemGroup>
+        <EncryptedContentRow
+            testID="settings-api-token-detail-encrypted-content"
+            presentation="manage"
+            computerReach={readApiTokenGrantComputerReach(props.token.grant)}
+            resource={props.resource}
+            home={home}
+            value={recorded}
+            pending={consent.pending}
+            failureMessage={consent.failure ? t(resolveApiTokenOperationErrorMessageKey(consent.failure.errorCode, 'consent')) : undefined}
+            onValueChange={(next) => { void consent.write(next); }}
+        />
     );
 }

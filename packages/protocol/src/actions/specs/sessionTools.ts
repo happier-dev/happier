@@ -45,20 +45,39 @@ const common = {
 } as const;
 
 export const SESSION_TOOLS_ACTION_SPECS_V1 = lazyActionSpecArray(() => [
-  { ...common, id: SESSION_TOOLS_SEARCH_ACTION_ID_V1, title: 'Search session tools',
+  { ...common, id: SESSION_TOOLS_SEARCH_ACTION_ID_V1, title: 'Search Session tools',
     description: 'Find available Happier Actions and configured MCP tools.',
+    inputHints: { description: 'Find Actions and configured tools available in the selected Session.', fields: [] },
     bindings: { mcpToolName: 'tools_search' },
     inputSchema: SessionToolsSearchInputV1Schema, outputSchema: SessionToolsSearchOutputV1Schema,
   },
-  { ...common, id: SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, title: 'Describe a session tool',
+  { ...common, id: SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, title: 'Describe a Session tool',
     description: 'Read the input schema and call signature for one tool.',
+    inputHints: { description: 'See what information a selected Session tool needs.', fields: [] },
     bindings: { mcpToolName: 'tools_describe' },
     inputSchema: SessionToolsDescribeInputV1Schema, outputSchema: SessionToolsDescribeOutputV1Schema,
   },
-  { ...common, id: SESSION_TOOLS_CALL_ACTION_ID_V1, title: 'Call a session tool',
+  { ...common, id: SESSION_TOOLS_CALL_ACTION_ID_V1, title: 'Call a Session tool',
     agentMachineReach: 'drive',
     description: 'Invoke one tool under its own permission and approval policy.',
+    inputHints: { description: 'Run the selected Session tool with its existing permissions and approvals.', fields: [] },
     bindings: { mcpToolName: 'tools_call' },
     inputSchema: SessionToolsCallInputV1Schema, outputSchema: SessionToolsCallOutputV1Schema,
+    approvalResultCustody: 'projected',
+    projectObservationOutput: () => ({ redacted: true }),
+    projectObservationInput: raw => {
+      const { source, tool } = SessionToolsCallInputV1Schema.parse(raw);
+      return { source, tool };
+    },
+    approvalPresentation: {
+      // Pending private review includes exact executable arguments; settled
+      // history consumes the operand-only observation projection above.
+      projectInput: raw => SessionToolsCallInputV1Schema.parse(raw),
+      inputSchema: SessionToolsCallInputV1Schema,
+      summary: raw => {
+        const { source, tool } = SessionToolsCallInputV1Schema.parse(raw);
+        return `Call MCP tool ${source}/${tool}`;
+      },
+    },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[]);

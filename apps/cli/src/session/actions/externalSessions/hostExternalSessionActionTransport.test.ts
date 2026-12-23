@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { AccountEncryptionCurrentnessResponseSchema, EXTERNAL_AGENT_OBSERVATION_MAX_WATCH_FILES_V1, RPC_METHODS, V2SessionByIdResponseSchema,
   projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
+import { resolveSocketRpcCallerAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { loadPersistedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
@@ -58,7 +59,10 @@ vi.mock('@/persistence', async importOriginal => ({
 }));
 // Only the outgoing Machine transport is replaced. Session access, encryption
 // envelopes, linked identity, semantic admission and output projection stay real.
-vi.mock('@/session/transport/rpc/machineRpc', () => ({ callExactMachineRpc: boundary.rpc }));
+vi.mock('@/session/transport/rpc/machineRpc', async original => ({
+  ...await original<typeof import('@/session/transport/rpc/machineRpc')>(),
+  callExactMachineRpc: boundary.rpc,
+}));
 
 const credentials = { token: 'fixture-token', encryption: null } as const;
 const machineId = 'follow-machine';
@@ -108,6 +112,27 @@ beforeEach(() => {
   boundary.get.mockReset(); boundary.patch.mockReset(); boundary.rpc.mockReset(); installSession();
   boundary.rpc.mockResolvedValue({ ok: true, enabled: true, leaseActive: true, updatedAtMs: 42 });
 });
+describe('host External Session operation intent over Machine RPC', () => {
+  it('preserves the caller authority for Resume across the terminal relay', async () => {
+    const actionId = 'sessions.external.operation.resume';
+    const input = { sessionId, operationId: 'operation-1', revision: 1 };
+    const failure = { ok: false, error: { code: 'not_allowed', message: 'Fixture launch refused' } };
+    const receivedAuthorities: string[] = [];
+    boundary.rpc.mockImplementation(async ({ authorityCeiling }: { authorityCeiling?: unknown }) => {
+      receivedAuthorities.push(resolveSocketRpcCallerAuthority({ credentialKind: 'terminal', authorityCeiling }));
+      return failure;
+    });
+    const execute = transport();
+    await expect(execute({ actionId, input, context: { surface: 'cli', authority: 'account_automation' } }))
+      .resolves.toEqual({ ok: true, result: failure });
+    await expect(execute({ actionId, input, context: { surface: 'cli', authority: 'present_user' } }))
+      .resolves.toEqual({ ok: true, result: failure });
+    await expect(execute({ actionId, input, context: { surface: 'cli' } }))
+      .resolves.toEqual({ ok: true, result: failure });
+    expect(receivedAuthorities).toEqual(['account_automation', 'present_user', 'account_automation']);
+  });
+});
+
 describe('host External Session follow semantic continuation', () => {
   it('borrows the connected Account witness for read-only operation presentation and admission', async () => {
     const held = createCredentialAccountEncryptionCurrentness({ accountId: 'follow-account',

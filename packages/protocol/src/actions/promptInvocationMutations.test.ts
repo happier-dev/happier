@@ -113,7 +113,7 @@ describe('prompt invocation mutations through Action admission and catalog CAS',
         actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { enabled: false } } }) })).toMatchObject({ ok: false, errorCode: 'action_disabled' });
       expect(await state.executor.execute(actionId, input, { surface: 'ui', authority: 'present_user',
         actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } }) }))
-        .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+        .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
     }
     expect(state.read().writes).toBe(0);
   });

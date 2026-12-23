@@ -25,6 +25,7 @@ async function openForm(): Promise<void> {
   const spec = await loadActionSpecAsync(REVIEW_IMPORT_ACTION_ID_V1);
   if (!spec) return;
   const form = createActionInputForm({
+    hostAction: true,
     presentation: {
       title: spec.title,
       description: spec.description ?? null,

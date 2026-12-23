@@ -10,7 +10,7 @@ import { sync } from '@/sync/sync';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { formatAutomationErrorMessage } from '@/components/automations/automationErrorFormatting';
-import type { AutomationRunDetailRouteInspection } from '@/sync/domains/automations/automationRunDetailInspection';
+import { readAutomationRunDetailConversationTrigger, type AutomationRunDetailRouteInspection } from '@/sync/domains/automations/automationRunDetailInspection';
 import type { WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -138,10 +138,17 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
     const privateContent = directDetailIsCurrent
         ? directDetail.privateContent
         : null;
+    // The occurrence's start is immutable: a newer cached status never makes it stale, so it keeps its
+    // last opened value instead of falling back to the bare cause between direct reads.
+    const conversationTrigger = readAutomationRunDetailConversationTrigger(directDetail?.privateContent);
     const loading = loadingState.generation !== routeGeneration || loadingState.value
         || (directHome !== null && resolution.kind === 'resolving');
     const loadFailure = loadFailureState.generation === routeGeneration ? loadFailureState.value : false;
     const loadFailed = loadFailure !== false;
+    const readinessHold = directDetailIsCurrent && directDetail.detail.state === 'queued'
+        ? directDetail.detail.retainedReadinessHold : undefined;
+    const heldMachineId = React.useRef<string | undefined>(undefined);
+    heldMachineId.current = readinessHold?.reason === 'machine_delivery_pending' ? readinessHold.machineId : undefined;
     const readNotCurrent = React.useRef(false);
     readNotCurrent.current = loadFailed || directDetail === null;
     const cancelling = cancellingState.generation === routeGeneration && cancellingState.value;
@@ -236,11 +243,16 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
         if (props.active !== false) refresh();
     }, [props.active, refresh]);
     React.useEffect(() => {
-        if (props.active === false || !props.serverId || !accountLifetime || !automationId || !runId) return;
+        // A link that names no Home shows the active one, and its Run changes just the same.
+        if (props.active === false || !accountLifetime || !automationId || !runId) return;
         return subscribeVisibleWorkflowRunListInvalidation({
             lifetime: accountLifetime,
             runId,
-            occurrence: { automationId, readNotCurrent: () => readNotCurrent.current },
+            occurrence: {
+                automationId,
+                readNotCurrent: () => readNotCurrent.current,
+                getHeldMachineId: () => heldMachineId.current,
+            },
             sourceArtifactIds: () => {
                 const summary = getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, accountLifetime.scope)]?.summary;
                 return summary?.sourceArtifactId ? [summary.sourceArtifactId] : [];
@@ -248,7 +260,7 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
             isVisibleWindowLoaded: () => true,
             invalidate: refresh,
         });
-    }, [props.active, props.serverId, accountLifetime, automationId, runId, refresh]);
+    }, [props.active, accountLifetime, automationId, runId, refresh]);
 
     const handleCancel = React.useCallback(async () => {
         if (!runId || !run) return;
@@ -327,7 +339,7 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
         }
     }, [accountLifetime, automationId, isCurrentRoute, props.serverId, refresh, routeGeneration, runId]);
 
-    return { accountLifetime, scopeUnavailable, run, runProblem, privateContent,
+    return { accountLifetime, scopeUnavailable, run, runProblem, privateContent, conversationTrigger, readinessHold,
         currentDetail: directDetailIsCurrent ? directDetail : null,
         loading, loadFailed, loadFailureCode: loadFailure === false ? null : loadFailure.code, cancelling, retryingReplyHandoff, redeliveringResult,
         refresh, handleCancel, handleRetryReplyHandoff, handleDeliverResultAgain };

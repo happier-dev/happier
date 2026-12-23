@@ -1,4 +1,5 @@
 import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '@happier-dev/protocol/profiles/environmentVariables';
+import { isProfileSecretEnvironmentValuePresent } from '@happier-dev/protocol/profiles/profileRequirements';
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
 import { isValidEnvVarKey, sanitizeEnvVarRecord } from '@/terminal/runtime/envVarSanitization';
@@ -123,9 +124,10 @@ export function registerPreviewEnvHandler(rpcHandlerManager: RpcHandlerRegistrar
         const values: Record<string, PreviewEnvValue> = {};
         for (const key of trimmedKeys) {
             const rawValue = effectiveEnv[key];
-            const isSet = typeof rawValue === 'string';
             const isForcedSensitive = secretNameRegex.test(key);
             const hintedSensitive = sensitiveKeySet.has(key);
+            const isSet = typeof rawValue === 'string'
+                && (!hintedSensitive || isProfileSecretEnvironmentValuePresent(rawValue));
             const isSensitive = isForcedSensitive || hintedSensitive;
             const sensitivitySource: PreviewEnvSensitivitySource = isForcedSensitive
                 ? 'forced'

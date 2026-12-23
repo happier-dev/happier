@@ -8,7 +8,8 @@ import { createMachineNativeEffectAdmission } from '@/daemon/local/services/laun
 import { logger } from '@/ui/logger';
 import { projectDeploymentException, projectDeploymentFailure, projectDeploymentReceiptFailure, privateServiceForwardAcquisitionError, stripDurableDeploymentReceiptTextExcerpts } from './deploymentFailure';
 import { inspectNativeComposeStorage } from '@/daemon/local/services/launch/nativeComposeStorage';
-import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { readDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { parseDeploymentComposeSourceV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
 import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
@@ -29,6 +30,16 @@ describe('deployment failure diagnostics', () => {
         const receipt = projectDeploymentReceiptFailure(refusal, 'activate');
         expect(receipt).toMatchObject({ code: 'stateful_service_multi_machine', statefulService: 'database' });
         expect(readDeploymentFailureRecoveryV1(receipt.code, receipt).nextAction.destination).toBe('databaseRecovery');
+    });
+
+    it.each(['services:\n  web:\n    ports: ["80:80"\n', 'web 80:80', '- web\n- 80:80\n'])('tells the App to correct the Compose file after the refusal leaves the Machine: %j', async document => {
+        const refusal = await parseDeploymentComposeSourceV1(document).catch(projectDeploymentException);
+        // Only the serialized failure reaches the App; the in-process diagnostic stays on the Machine.
+        const received = ActionExecuteFailureSchema.parse(JSON.parse(JSON.stringify(refusal)));
+        expect(received).toMatchObject({ errorCode: 'invalid_request', failureCause: { phase: 'deployment.compose.parse' } });
+        expect(readDeploymentRefusalRecoveryV1(received.errorCode, received.details, undefined, received.failureCause)?.remedy)
+            .toMatch(/read this Compose file/);
+        expect(JSON.stringify(received)).not.toContain('80:80');
     });
 
     it('keeps an authored prerequisite refusal public shape while logging its closed cause', () => {

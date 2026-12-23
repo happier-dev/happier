@@ -1,11 +1,16 @@
 import { isAuthenticationStatus } from '@/api/client/httpStatusError';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { isPresentUserApprovalRefusal } from '@happier-dev/cli-common/homeEnrollment';
+import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
+import { HOME_IDENTITY_MISMATCH_FAILURE_CODE } from '@/api/connection/createLoopbackReadinessProbe';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
 
 import type { HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/commandFailure';
 
@@ -63,6 +68,8 @@ function readAccountProfileLabel(body: unknown): string | null {
 }
 
 function readRequestFailureReason(error: unknown): StoredTokenValidationReason {
+  if (error instanceof SavedHttpHomeUnavailableError && error.readiness.status === 'server_unreachable'
+    && error.readiness.failure?.code === HOME_IDENTITY_MISMATCH_FAILURE_CODE) return 'identity_mismatch';
   return error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError') ? 'timeout' : 'request_error';
 }
 
@@ -90,7 +97,7 @@ export async function validateStoredAuthTokenAgainstServer(
   if (!baseUrl) {
     return { state: 'unknown', httpStatus: null, reasonCode: 'missing-server-url' };
   }
-  const fetchImpl = params.fetchImpl ?? fetch;
+  const fetchImpl = params.fetchImpl ?? fetchWithConfiguredHomeTransport;
   try {
     // The body belongs to the same exchange, so its read stays inside this request's deadline.
     const { response, body } = await withAbortTimeout(
@@ -150,11 +157,15 @@ export async function validateStoredAuthTokenAgainstActiveServer(
     });
   }
 
-  const acquired = await acquireTerminalAuthEnrollmentRuntime(
-    target.descriptor,
-    target.preferredTransport,
-    signal,
-  );
+  let acquired: Awaited<ReturnType<typeof acquireTerminalAuthEnrollmentRuntime>>;
+  try {
+    acquired = await acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (!(error instanceof HomeClientCertificateUnavailableError || error instanceof InvalidHomeProxyConfigurationError)) throw error;
+    // The protected transport could not reach the Home to validate this sign-in.
+    return { state: 'unknown', httpStatus: null, reasonCode: readRequestFailureReason(error) };
+  }
   if (!acquired.ok) {
     // The carrier's typed refusal (for example `identity_mismatch`) is the cause.
     return { state: 'unknown', httpStatus: null, reasonCode: acquired.carrierFailure.reason };

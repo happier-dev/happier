@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { storage } from '@/sync/domains/state/storage';
 
@@ -263,20 +264,27 @@ describe('Workspace worker settings through the preference Actions', () => {
     expect(home.writes[0]?.scriptOverrides).toEqual({ release: 'primary' });
   });
 
-  it('waits for Ask-first approval without painting the attempted value as saved', async () => {
+  it('asks before an Ask-first change, writes nothing until Yes, and treats No as no failure', async () => {
     const { home, screen } = await setup({ askFirst: true });
-    await act(async () => {
+    const value = () => screen.findAllByTestId('workers.adHoc.switch')[0]?.props.value;
+    const allowAdHoc = async () => act(async () => {
       screen.findAllByTestId('workers.adHoc.switch')[0]?.props.onValueChange(true);
     });
-    await vi.waitFor(() =>
-      expect(screen.findAllByTestId('workers.notice')[0]?.props.title).toBe(
-        'projectWorkers.approvalPending',
-      ),
-    );
-    expect(screen.findAllByTestId('workers.adHoc.switch')[0]?.props.value).toBe(
-      false,
-    );
+    const declined = holdNativeConfirmation();
+    await allowAdHoc();
+    await vi.waitFor(() => expect(declined.presented).toHaveLength(1));
     expect(home.writes).toEqual([]);
+    await act(async () => { declined.settle(false); });
+    await vi.waitFor(() => expect(value()).toBe(false));
+    expect(screen.findAllByTestId('workers.notice')).toHaveLength(0);
+    expect(home.writes).toEqual([]);
+
+    const approved = holdNativeConfirmation();
+    await allowAdHoc();
+    await vi.waitFor(() => expect(approved.presented).toHaveLength(1));
+    await act(async () => { approved.settle(true); });
+    await vi.waitFor(() => expect(home.writes).toHaveLength(1));
+    await vi.waitFor(() => expect(value()).toBe(true));
   });
 
   it('resets through the waived dangerous Action without an unconditional local confirmation', async () => {

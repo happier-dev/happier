@@ -325,6 +325,25 @@ export const PluginUiHostApiSurfaceContextV1Schema = lazyZodSchema(() => z.stric
     columnVisible: z.boolean(),
     navigation: z.optional(PluginUiPageNavigationProjectionV1Schema),
     sideChatDocked: z.optional(z.boolean()),
+    /**
+     * A `canvas` page's Machine chip, as the host would draw it: the Machine's name and the host's quiet note ("Auto"
+     * when Happier picked it). Present only while the host would show its chip; the page draws it in its own header and
+     * opens the picker through `openPageMachinePicker`. Presentation only, never an execution grant.
+     */
+    machine: z.optional(z.strictObject({
+      label: PluginUiHostApiSurfaceNonBlankStringV1Schema,
+      note: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
+    })),
+    /**
+     * A `canvas` page has a way back: the host would draw Back for it (it was opened from somewhere, or is an entry
+     * pushed on a phone). The page draws its own Back and calls `pageBack`; absent, it draws none.
+     */
+    back: z.optional(z.literal(true)),
+    /**
+     * A `canvas` page's header keeps this much room at its trailing end for a control the host places over it (the
+     * phone Side Chat launcher). Absent when the host places nothing there. Presentation only.
+     */
+    headerEndInsetPx: z.optional(PluginUiHostApiSurfaceMetricV1Schema),
   })),
   /**
    * A companion opened from a page's own navigation item: that page's launch input and current location, as the
@@ -348,6 +367,8 @@ export const PluginUiHostApiSurfaceContextV1Schema = lazyZodSchema(() => z.stric
   machineExecutionReady: z.optional(z.boolean()),
   /** Read-only requester-origin admission, independent of any callee or selected Machine. */
   requesterExecutionReady: z.optional(z.boolean()),
+  /** Bundled Studio presentation only. A changed value retires the displayed posted GIF resolution. */
+  postedGifRevision: z.optional(z.number().check(z.int(), z.nonnegative())),
   /**
    * The Agent a new Session starts with by default for this mount's Account: the host's own preferred-target
    * owner and the Agent catalog's label, so a control can name it from first paint. Presentation only; the

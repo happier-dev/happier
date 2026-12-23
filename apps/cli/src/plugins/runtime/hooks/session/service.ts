@@ -20,7 +20,7 @@ import { registerTranscriptSecret } from '@/api/session/client/transport/transcr
 import type { TranscriptFileFollowPathGrantEvidence } from '../../context/transcripts/fileFollowGrants';
 
 import {
-    startSessionHookServerWithPersistedPortTakeover,
+    startSessionHookServer,
     type PermissionHookPayload,
     type SessionHookPayload,
     type StatuslineHookPayload,
@@ -483,7 +483,7 @@ export function createSessionHooksService(
                 : null;
             const requestedPort = sessionRoot ? await readSessionHookEndpointPort(sessionRoot) : null;
             const serverState: {
-                current: Awaited<ReturnType<typeof startSessionHookServerWithPersistedPortTakeover>> | null;
+                current: Awaited<ReturnType<typeof startSessionHookServer>> | null;
             } = { current: null };
             try {
             const serverOptions = {
@@ -530,9 +530,7 @@ export function createSessionHooksService(
                     ...(requestedPort ? { requestedPort } : {}),
                 } as const;
                 serverState.current =
-                    await startSessionHookServerWithPersistedPortTakeover(
-                        serverOptions,
-                    );
+                    await startSessionHookServer(serverOptions);
                 if (sessionRoot && requestedPort === null) {
                     await writeSessionHookEndpointPort(sessionRoot, serverState.current.port);
                 }

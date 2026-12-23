@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it } from 'vitest';
 import { getActionSpec, isSessionTargetPreparationAction, SessionTargetsResolveInputV1Schema } from './actionSpecs.js';
 import { actionSpecToActionDefinitionV1 } from './actionCatalog.js';
@@ -39,11 +40,8 @@ describe('Session target declaration discovery', () => {
       ['session.role.set', 'one', { roleId: 'orchestrator' }],
       ['session.roles.override.set', 'one', { roleId: 'orchestrator', workspaceWrites: 'deny' }],
       ['session.roles.override.clear', 'one', { roleId: 'orchestrator' }],
-      ['session.roles.add', 'one', { roleId: 'scout', role: {
-        name: 'Scout', instructions: 'Read and report.', runsAs: { kind: 'session' },
-        workspaceWrites: 'deny', secondOpinion: 'off', enabled: true,
-      } }],
-      ['session.roles.remove', 'one', { roleId: 'scout' }],
+      ['session.roles.add', 'one', { row: { rowId: 'scout', as: 'session', label: 'Scout', job: 'Read and report.' } }],
+      ['session.roles.remove', 'one', { rowId: 'scout' }],
       ['session.notes.set', 'one', { notes: 'Verify before reporting.' }],
       ['session.memory.set', 'one', { serverId: 'home', expectedMetadataRevision: 3, enabled: false }],
       ['session.context.update', 'one', { serverId: 'home', expectedMetadataRevision: 3, intent: { kind: 'set_plan', entryId: null } }],

@@ -217,6 +217,11 @@ export const INTERNAL_ONLY_RPC_METHODS = Object.freeze([
         ownerPacket: 'RU2',
     },
     {
+        method: RPC_METHODS.DAEMON_BROWSER_BRIDGE_STATUS_WATCH,
+        rationale: 'Browser group inventory and connectivity updates are delivered from the existing custodian status owner.',
+        ownerPacket: 'BR-C4',
+    },
+    {
         method: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT,
         rationale: 'LSV-6 daemon-owned local-services launcher feed read projection; remains internal transport, not a public action surface.',
         ownerPacket: 'LSV-6',

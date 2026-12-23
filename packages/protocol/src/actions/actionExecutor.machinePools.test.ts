@@ -161,7 +161,9 @@ describe('createActionExecutor (Machine Pools family)', () => {
       await expect(executor.execute('machines.pools.resolve', input, { surface: 'ui', serverId: 'home' }))
         .resolves.toEqual({ ok: true, result: { kind: 'resolved', poolId, machineId: 'busy', priorityTier: 0 } });
     }
-    expect(requests).toHaveLength(8);
+    // A lower tier isn't asked while a better one has an eligible Machine.
+    expect(requests).toHaveLength(6);
+    expect(requests).not.toContainEqual(expect.objectContaining({ destination: { kind: 'machine', machineId: 'idle' } }));
     expect(requests).toContainEqual({ workspace: { serverId: 'home', refId: 'checkout' },
       destination: { kind: 'machine', machineId: 'busy' }, purpose: 'finite' });
     expect(requests).toContainEqual({ workspace: { serverId: 'home', refId: 'checkout' },

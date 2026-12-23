@@ -15,6 +15,8 @@ import { parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/account
 import { type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { DEPLOYMENT_PREVIEW_ARTIFACT_READ_HEADER_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, readSessionOrganizationWorkflowFilingV1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { redactHttpRequestUrlForLog } from "@/utils/logging/redactHttpRequestUrlForLog";
 import {
     isLegacyHomeCredentialDeniedForRoute,
@@ -137,8 +139,8 @@ const INTERNAL_MCP_DISPATCH_HEADER = `x-happier-internal-mcp-${randomBytes(8).to
 const admittedInternalMcpDispatches = new Map<string, AdmittedInternalMcpDispatchContext>();
 
 /**
- * Carries an already-admitted Remote MCP principal across a process-internal
- * Home-domain Action `app.inject` dispatch without re-running `verifyRequestPrincipal`.
+ * Carries an already-admitted Action principal across a process-internal
+ * Home-route `app.inject` dispatch without re-running `verifyRequestPrincipal`.
  * Uses a per-process random header name + single-use 256-bit nonce deleted immediately
  * on consumption (and in `finally`), so no external HTTP caller can ever forge or replay it.
  */
@@ -158,7 +160,7 @@ export async function runWithAdmittedInternalMcpDispatch<T>(
 export function enableAuthentication(app: Fastify) {
     const earlyRequestPrincipals = new WeakMap<FastifyRequest, RequestPrincipalVerification>();
 
-    enableExternalActionHttpBody(app);
+    const readSignedBody = enableExternalActionHttpBody(app);
 
     // Sync callback fast-path avoids allocating an async Promise + microtask on every non-CORS request.
     app.addHook("onRequest", (request, reply, done) => {
@@ -231,9 +233,10 @@ export function enableAuthentication(app: Fastify) {
                 },
             };
             const allowedAction = request.routeOptions.config.allowAdmittedRemoteMcpAction;
+            const routeAcceptsAction = allowedAction === true || allowedAction === internalMcpDispatch.actionId;
             if (isRestrictedAuthTokenDeniedForRoute({
                 ...request,
-                externalActionExecutionAuthorized: allowedAction === true || allowedAction === internalMcpDispatch.actionId,
+                externalActionExecutionAuthorized: routeAcceptsAction,
                 routeOptions: routeOptionsWithInternalMcp,
             })) {
                 const error = request.routeOptions?.config?.allowAccountDirectoryToken === true
@@ -241,6 +244,9 @@ export function enableAuthentication(app: Fastify) {
                     : request.routeOptions?.config?.restrictedAuthFailureError
                         ?? PRESENT_USER_REQUIRED_ERROR;
                 return sendAuthenticationForbidden(reply, { error });
+            }
+            if (routeAcceptsAction) {
+                request.admittedInternalActionId = internalMcpDispatch.actionId;
             }
             captureAccountStoredContentCompatibilityForHttpRequest(request);
             return;
@@ -334,7 +340,10 @@ export function enableAuthentication(app: Fastify) {
             if (encodedReviewedChild !== null && !reviewedChild) return refuseExecution('reviewed_child');
             const sessionBinding = request.routeOptions?.config?.restrictedCredentialBinding;
             const routeActionId = resolveApiTokenSessionActionForRoute(request);
+            const workflowFiling = request.routeOptions?.url === SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1
+                && readSessionOrganizationWorkflowFilingV1(request.body) !== null;
             const routeSessionIds = sessionBinding?.scope === 'session'
+                && !workflowFiling
                 && isExternalActionSessionRoutePurposeAllowed(request, effectActionId)
                 ? readRestrictedCredentialRouteSessionIds(request, sessionBinding) : [];
             if (routeSessionIds === null
@@ -342,7 +351,7 @@ export function enableAuthentication(app: Fastify) {
                 return refuseExecution('verification_purpose');
             }
             const [routeSessionId, ...additionalSessionIds] = routeSessionIds ?? [];
-            const signed = readRestrictedMachineSessionSignedRequest(request, restrictedMachineSessionRoute);
+            const signed = readRestrictedMachineSessionSignedRequest(request, restrictedMachineSessionRoute, readSignedBody(request));
             const proof = {
                 ...(restrictedMachineSessionRoute ? { restrictedMachineSessionRoute: true as const } : {}),
                 onRefusal: (phase: ExternalActionAuthorizationRefusalPhase, failure?: ActionExecuteFailure) => {
@@ -356,6 +365,7 @@ export function enableAuthentication(app: Fastify) {
                 encodedTarget,
                 ...signed,
                 deploymentPreviewArtifactAdmission: readScalarHeader(request.headers[DEPLOYMENT_PREVIEW_ARTIFACT_READ_HEADER_V1]) ?? undefined,
+                ...(readScalarHeader(request.headers[APPROVED_ASK_REPLAY_VERIFY_HEADER_V1]) === '1' ? { approvedAskReplay: true as const } : {}),
                 ...(deploymentChildExecution ? { deploymentChildExecution } : {}),
                 ...(reviewedChild ? { reviewedChild } : {}),
                 ...(restrictedMachineSessionRoute === 'runtime-call' || readScalarHeader(request.headers['idempotency-key']) === null ? {}

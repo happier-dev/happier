@@ -282,7 +282,11 @@
   "plugins.triage.sessionLinks.empty.inviteDescription": "Associe une pull request ou un ticket, ou démarre une session à partir de l’un d’eux. Il reste ici avec son état et ses commentaires, à un geste des détails.",
   "plugins.triage.sessionLinks.browse": "Parcourir PRs & Issues",
   "plugins.triage.widget.needYou": "{count} t’attendent",
+  "plugins.triage.widget.summary.needsYou": "t’attend",
+  "plugins.triage.widget.summary.needYou": "t’attendent",
   "plugins.triage.widget.latest": "Du nouveau pour vous",
+  "plugins.triage.widget.more": "{count} de plus",
+  "plugins.triage.widget.byRepository": "Par dépôt",
   "plugins.triage.widget.loading": "Chargement des dernières entrées",
   "plugins.triage.widget.empty": "Rien de nouveau pour l’instant",
   "plugins.triage.widget.empty.description": "Les pull requests, tickets et alertes apparaissent ici dès leur arrivée.",
@@ -335,6 +339,7 @@
   "plugins.triage.surface.row.state.active": "Actif",
   "plugins.triage.surface.row.state.resolved": "Résolu",
   "plugins.triage.surface.row.state.closed": "Fermé",
+  "plugins.triage.surface.row.state.ignored": "Ignoré",
   "plugins.triage.surface.row.state.suppressed": "Masqué",
   "plugins.triage.surface.row.state.unknown": "État inconnu",
   "plugins.triage.surface.row.stale": "Périmé",
@@ -1097,5 +1102,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "Nettoyage de l’aperçu arrêté",
   "plugins.triage.preview.badge.removed": "Aperçu supprimé",
   "plugins.triage.preview.badge.outdated": "Aperçu en retard",
-  "plugins.triage.preview.badge.unavailable": "Aperçu indisponible"
+  "plugins.triage.preview.badge.unavailable": "Aperçu indisponible",
+  "plugins.triage.surface.detail.taskDeleted": "Cette tâche a été supprimée."
 }

@@ -30,3 +30,23 @@ it('marks real single-line and multiline inputs for the shared forced-colors foc
         container.remove();
     }
 });
+
+it('names the direction of long text in a multiline field, so the browser does not detect it for every line', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const direction = async (value: string) => {
+        await act(async () => root.render(<TextInput testID="notes" multiline value={value} onChangeText={() => {}} />));
+        return container.querySelector('textarea')?.getAttribute('dir');
+    };
+    try {
+        expect(await direction('A short note')).toBe('auto');
+        expect(await direction('A long note. '.repeat(20_000))).toBe('ltr');
+        expect(await direction('הערה ארוכה. '.repeat(20_000))).toBe('rtl');
+        expect(await direction('ملاحظة طويلة. '.repeat(20_000))).toBe('rtl');
+        expect(await direction('A long note.\nהערה ארוכה.\n'.repeat(20_000))).toBe('auto');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});

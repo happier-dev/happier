@@ -6,6 +6,7 @@ import {
     createDiagnosticServerUrlKey,
     createServerUrlComparableKey,
     resolveIndependentHttpsServerOrigin,
+    resolveHomeClientCertificateOrigin,
 } from './serverUrlCanonical';
 import { toServerUrlDisplay } from './serverUrlDisplay';
 
@@ -67,6 +68,17 @@ describe('serverUrlCanonical', () => {
         )).toBe('https://public.example.test/api');
         expect(resolveIndependentHttpsServerOrigin('https://admin:secret@example.test/api')).toBeNull();
         expect(resolveIndependentHttpsServerOrigin('http://example.test/api')).toBeNull();
+    });
+
+    it('keeps certificate scope exact through path edits and TLS transports', () => {
+        expect(resolveHomeClientCertificateOrigin('https://Bücher.example:443/a')).toBe('https://xn--bcher-kva.example');
+        expect(resolveHomeClientCertificateOrigin('https://[::1]:8443/b')).toBe('https://[::1]:8443');
+        expect(resolveHomeClientCertificateOrigin('https://localhost:8443/b')).toBe('https://localhost:8443');
+        expect(resolveHomeClientCertificateOrigin('https://localhost:8444/b')).toBe('https://localhost:8444');
+        expect(resolveHomeClientCertificateOrigin('wss://localhost:8443/b', 'socket')).toBe('https://localhost:8443');
+        expect(resolveHomeClientCertificateOrigin('https://user@localhost:8443/b')).toBeNull();
+        expect(resolveHomeClientCertificateOrigin('http://localhost:8443/b')).toBeNull();
+        expect(resolveHomeClientCertificateOrigin('localhost:8443/b')).toBeNull();
     });
 
     it('normalizes loopback host equivalence for comparable identity keys', () => {

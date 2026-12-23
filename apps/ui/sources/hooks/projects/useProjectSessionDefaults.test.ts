@@ -49,7 +49,8 @@ it('announces a saved model once after Project defaults settle', async () => {
         data: { context: {}, personalDefaultsRow: { revision: 24, defaults: current }, sourceDefaultsRow: null,
             source: null, canManageSource: false, repairRequired: false },
         refresh: async () => {},
-        applyDefaultsReceipt: receipt,
+        applyPersonalDefaultsReceipt: receipt,
+        applySourceReceipt: () => {},
     } }));
     const path = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`;
     homes.answer(serverId, `POST ${path}`, { status: 503, body: {} });
@@ -67,7 +68,7 @@ it('announces a saved model once after Project defaults settle', async () => {
         return { body: { status: 'updated', rows: [{ key: mutation.key, content: mutation.content, revision: 25 }], cursor: 25 } };
     } });
     await act(async () => { await hook.getCurrent().save(next); });
-    expect(receipt).toHaveBeenCalledExactlyOnceWith('personal-project', row);
+    expect(receipt).toHaveBeenCalledExactlyOnceWith(row);
     expect(announce).toHaveBeenCalledExactlyOnceWith(expect.any(String));
 });
 
@@ -82,7 +83,7 @@ it('saves the local checkout choice on the personal Project row', async () => {
         scope: { serverId, accountId }, input: { projectRef }, status: 'ready', error: null,
         data: { context: {}, personalDefaultsRow: { revision: 1, defaults: {} }, sourceDefaultsRow: null,
             source: null, canManageSource: false, repairRequired: false },
-        refresh: async () => {}, applyDefaultsReceipt: receipt,
+        refresh: async () => {}, applyPersonalDefaultsReceipt: receipt, applySourceReceipt: () => {},
     } }));
     const path = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`;
     homes.answer(serverId, `POST ${path}`, { select: input => {
@@ -92,7 +93,7 @@ it('saves the local checkout choice on the personal Project row', async () => {
         return { body: { status: 'updated', rows: [{ key: mutation!.key, content: mutation!.content, revision: 2 }], cursor: 2 } };
     } });
     await act(async () => { await hook.getCurrent().save(next); });
-    expect(receipt).toHaveBeenCalledExactlyOnceWith('personal-project', { revision: 2, defaults: next });
+    expect(receipt).toHaveBeenCalledExactlyOnceWith({ revision: 2, defaults: next });
     await hook.unmount();
 });
 

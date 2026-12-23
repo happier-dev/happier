@@ -38,8 +38,7 @@ import { MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/m
 import { computeContentPublicKeyFingerprint, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
-import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
-import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { artifactKeyFields, sealEnrolledRecipientKey } from './deploymentAccountRecipient.testkit';
 import { readProjectDeploymentDefaultsInTx, setProjectDeploymentDefaultsInTx } from '@/app/projects/projectDeploymentDefaultsService';
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { auth } from '@/app/auth/auth';
@@ -60,12 +59,13 @@ import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResol
     signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-    ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+    ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
     DATABASE_CAPTURE_STATUS_ACTION_ID_V1, TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
-    TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+    TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -80,23 +80,6 @@ import { Server } from 'socket.io';
 import { setDeploymentEnvironmentControllerInTx } from './deploymentControllerService';
 import { unlinkDeploymentTargetInTx, deleteDeploymentEnvironmentInTx } from './deploymentDispositionService';
 import { readDeploymentReadAuthorizationInTx } from './deploymentReadAuthorization';
-
-async function sealEnrolledRecipientKey(accountId: string, dataKey: Uint8Array, purpose: 'artifact' | 'saved-secret' | 'machine') {
-    const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId);
-    if (!recipient) throw new Error('Expected an enrolled Account recipient');
-    return await sealAccountRecipientDataKey({
-        recipient: { kind: 'other', recipient: recipient.recipient }, purpose, dataKey, randomBytes: nacl.randomBytes,
-    });
-}
-
-async function artifactKeyFields(mode: 'plain' | 'e2ee', accountId: string, dataKey: Uint8Array) {
-    if (mode === 'plain') return { dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) };
-    const envelope = await sealEnrolledRecipientKey(accountId, dataKey, 'artifact');
-    return {
-        dataEncryptionKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
-        expectedOwnerContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
-    };
-}
 
 function observeRequesterMachineGrantReads(actorAccountId: string) {
     let count = 0;
@@ -227,8 +210,9 @@ describe('current Source deployment authority', () => {
                 const target = { kind: 'machine' as const, machineId };
                 const material = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
                 const input = operation === 'regression'
-                    ? { action: parseQualifiedPluginActionId(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1),
-                        input: { serverId, environmentId: environment.id, serviceName: 'app', measure: 'http.error_rate', windowMs: 1000 } }
+                    ? { action: parseQualifiedPluginActionId(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1),
+                        input: { serverId, environmentId, serviceName: 'app',
+                            measure: { kind: 'route', routes: [{ method: 'GET', route: '/checkout' }], statistic: 'errorRate' }, windowMs: 1000 } }
                     : { action: parseQualifiedPluginActionId({
                         clear: DATABASE_CAPTURE_CLEAR_ACTION_ID_V1,
                         list: DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1,
@@ -363,8 +347,20 @@ describe('current Source deployment authority', () => {
                 .toMatchObject([{ environmentId: preview.id, clearApproval: { purpose: 'preview',
                     previewTemplateEnvironmentId: environment.id, dataAgentAccess: 'readWriteAsk' } }]);
 
-            const regression = ExternalActionExecutionAuthorizationV1Schema.parse((await admit(readerToken,
-                makeRead(teammate.id, collector.id, 'regression').body)).json());
+            const admitRegression = async () => {
+                const response = await admit(readerToken, makeRead(teammate.id, collector.id, 'regression').body);
+                expect(response.statusCode).toBe(200);
+                return ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+            };
+            const regression = await admitRegression();
+            expect(regression.binding).toMatchObject({
+                accountId: teammate.id, custodianAccountId: owner.id, machineId: collector.id,
+            });
+            expect((await admit(outsiderToken, makeRead(outsider.id, collector.id, 'regression').body)).statusCode).toBe(403);
+            expect.soft(regression.binding.deploymentTelemetryRead).toMatchObject([{
+                environmentId: environment.id, servingDeploymentId: null,
+            }]);
+            expect(signed.binding.deploymentTelemetryRead?.[0]).not.toHaveProperty('servingDeploymentId');
             const readReceipts = (root: typeof regression, environmentId: string) => {
                 const target = root.binding.target;
                 const effectActionId = 'deployments.receipts.list';
@@ -398,7 +394,7 @@ describe('current Source deployment authority', () => {
                     operation: 'deploy', state: 'succeeded', requestKey: crypto.randomUUID(), requestedByAccountId: owner.id,
                     actionOperationId: crypto.randomUUID(), contentArtifactId: content.artifact.id,
                     contentHeaderVersion: 1, contentBodyVersion: 1 } });
-                return { artifactId: content.artifact.id, deploymentId: deployment.id };
+                return { artifactId: content.artifact.id, deploymentId: deployment.id, targetLinkId: link.id };
             };
             const readArtifact = (root: typeof regression, artifactId: string, effectActionId: string = ACTION_INVOKE_ACTION_ID_V1) => {
                 const target = root.binding.target;
@@ -411,6 +407,15 @@ describe('current Source deployment authority', () => {
                     body: undefined });
             };
             const admittedReceipt = await receiptContent(environment.id);
+            // A successful retained receipt on an unselected Link must not pick the live release.
+            await receiptContent(environment.id);
+            await db.deploymentTargetLink.update({ where: { id: admittedReceipt.targetLinkId },
+                data: { activeDeploymentId: admittedReceipt.deploymentId } });
+            await db.deploymentEnvironment.update({ where: { id: environment.id },
+                data: { runtimeTargetLinkId: admittedReceipt.targetLinkId } });
+            expect((await admitRegression()).binding.deploymentTelemetryRead).toMatchObject([{
+                environmentId: environment.id, servingDeploymentId: admittedReceipt.deploymentId,
+            }]);
             const otherEnvironmentReceipt = await receiptContent(preview.id);
             expect((await readArtifact(regression, admittedReceipt.artifactId))?.deploymentChildArtifactRead).toMatchObject({
                 content: { contentArtifactId: admittedReceipt.artifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
@@ -490,7 +495,22 @@ describe('current Source deployment authority', () => {
                 expect(openExternalActionRequesterAccountContextV1({ ...receiver, purpose: { kind: 'external_action' } })).toBeNull();
                 expect(openManagedControllerActionCodecV1(receiver)).toStrictEqual(request.material);
                 const countBefore = relayed.length;
-                const delivered = await post(memberTerminal, route, { ...request.carrier, executionAuthorization });
+                const delivery = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ ...request.carrier, executionAuthorization });
+                const { actionId, installationId, requestId, target } = authorization.binding;
+                const delivered = await app.inject({
+                    method: 'POST', url: route, payload: delivery,
+                    headers: {
+                        [AUTHORITY_CEILING_HEADER_V1]: 'account_automation',
+                        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                        // The Session source signs the exact collector destination in the admitted binding.
+                        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                            authorizationToken: authorization.token, effectActionId: actionId, target, installationId, requestId,
+                            method: 'POST', path: route, body: delivery, privateKey: memberSigning.secretKey,
+                        }),
+                    },
+                });
                 expect(relayed.slice(countBefore), delivered.body).toMatchObject([{ machineId: collector.id, installationId: collector.installationId }]);
             }
             // A plain terminal root does not authorize raw Capture. With no installed Session proof,
@@ -2377,12 +2397,14 @@ describe('current Source deployment authority', () => {
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
             dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
         if (!artifact.ok) throw new Error(artifact.error);
-        const environment = await db.deploymentEnvironment.create({ data: {
+        const createFunnelEnvironment = () => db.deploymentEnvironment.create({ data: {
             projectSourceId: source.source.id, createdByAccountId: owner.id, controllerMachineId: collector.id,
             telemetryMachineId: collector.id, protection: 'nonProduction', purpose: 'standard', dataAgentAccess: 'read',
             deployerMode: 'managers', referencedSavedSecretRevisions: [], contentArtifactId: artifact.artifact.id,
             contentHeaderVersion: 1, contentBodyVersion: 1,
         } });
+        const environment = await createFunnelEnvironment();
+        const otherEnvironment = await createFunnelEnvironment();
         const admission = {
             actionId: ACTION_INVOKE_ACTION_ID_V1,
             action: parseQualifiedPluginActionId(TELEMETRY_FUNNEL_SET_ACTION_ID_V1)!,
@@ -2417,9 +2439,12 @@ describe('current Source deployment authority', () => {
             binding: { accountId: owner.id, serverIdentityId: serverId, actionId: ACTION_INVOKE_ACTION_ID_V1, target,
                 requestId: crypto.randomUUID(), authentication: { kind: 'account', tokenEpoch: 0 } },
         });
-        await withAuthenticatedTestApp(app => registerExternalActionRoutes(app, {
-            dispatch: async () => ({ kind: 'placement_error', code: 'target_unavailable' }),
-        }), async app => {
+        await withAuthenticatedTestApp(app => {
+            registerDeploymentRoutes(app);
+            registerExternalActionRoutes(app, {
+                dispatch: async () => ({ kind: 'placement_error', code: 'target_unavailable' }),
+            });
+        }, async app => {
             const minted = await app.inject({
                 method: 'POST', url: `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}/execution-authorization`,
                 headers: { authorization: `Bearer ${ownerToken}` },
@@ -2427,17 +2452,40 @@ describe('current Source deployment authority', () => {
             });
             expect(minted.statusCode, minted.body).toBe(200);
             const funnelSetRoot = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
-            const verifyFunnelHttp = (effectActionId: string, method: string, path: string, body?: unknown, routeInput?: unknown) => {
-                const signature = signExternalActionMachineRequestV1({ authorizationToken: funnelSetRoot.token, effectActionId, target,
+            const signFunnelHttp = (effectActionId: string, method: string, path: string, body?: unknown) =>
+                signExternalActionMachineRequestV1({ authorizationToken: funnelSetRoot.token, effectActionId, target,
                     installationId: funnelSetRoot.binding.installationId, requestId: funnelSetRoot.binding.requestId,
                     method, path, ...(body === undefined ? {} : { body }), privateKey: collectorSigning.secretKey });
-                return verifyExternalActionDomainExecutionRequest({ authorizationToken: funnelSetRoot.token, effectActionId,
-                    encodedTarget: encodeExternalActionResolvedTargetV1(target), machineSignature: signature,
+            const verifyFunnelHttp = (effectActionId: string, method: string, path: string, body?: unknown, routeInput?: unknown) =>
+                verifyExternalActionDomainExecutionRequest({ authorizationToken: funnelSetRoot.token, effectActionId,
+                    encodedTarget: encodeExternalActionResolvedTargetV1(target), machineSignature: signFunnelHttp(effectActionId, method, path, body),
                     method, path, body, routeInput });
-            };
+            const requestEnvironment = (effectActionId: string, url: string) => app.inject({
+                method: 'GET', url,
+                headers: {
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: funnelSetRoot.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signFunnelHttp(effectActionId, 'GET', url),
+                },
+            });
             const envGetPath = `/v1/deployments/environments/${encodeURIComponent(environment.id)}?serverId=${encodeURIComponent(serverId)}`;
-            expect(await verifyFunnelHttp('deployments.environments.get', 'GET', envGetPath, undefined,
-                { serverId, environmentId: environment.id })).not.toBeNull();
+            const directGet = await requestEnvironment('deployments.environments.get', envGetPath);
+            expect(directGet.statusCode, directGet.body).toBe(200);
+            const parentGet = await requestEnvironment(ACTION_INVOKE_ACTION_ID_V1, envGetPath);
+            expect(parentGet.statusCode, parentGet.body).toBe(200);
+            expect(DeploymentEnvironmentGetResultV1Schema.parse(parentGet.json())).toMatchObject({
+                ok: true, environment: { id: environment.id, revision: environment.revision },
+            });
+            const otherEnvironmentPath = `/v1/deployments/environments/${encodeURIComponent(otherEnvironment.id)}?serverId=${encodeURIComponent(serverId)}`;
+            const ownerGet = await app.inject({ method: 'GET', url: otherEnvironmentPath, headers: { authorization: `Bearer ${ownerToken}` } });
+            expect(ownerGet.statusCode, ownerGet.body).toBe(200);
+            const wrongEnvironment = await requestEnvironment(ACTION_INVOKE_ACTION_ID_V1, otherEnvironmentPath);
+            expect(wrongEnvironment.statusCode, wrongEnvironment.body).toBe(401);
+            expect(wrongEnvironment.json()).toMatchObject({ authorizationRefusal: 'deployment_native_read_purpose' });
+            const widenedGet = await requestEnvironment(ACTION_INVOKE_ACTION_ID_V1, `${envGetPath}&includeRetainedTargetLinkCleanup=true`);
+            expect(widenedGet.statusCode, widenedGet.body).toBe(401);
+            expect(widenedGet.json()).toMatchObject({ authorizationRefusal: 'deployment_native_read_purpose' });
             expect(await verifyFunnelHttp('deployments.environments.update', 'GET', envGetPath, undefined,
                 { serverId, environmentId: environment.id })).not.toBeNull();
             expect(await verifyFunnelHttp('deployments.environments.update', 'GET', `/v1/artifacts/${artifact.artifact.id}`)).not.toBeNull();

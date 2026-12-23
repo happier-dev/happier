@@ -17,12 +17,14 @@ import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { PrivateStorageUnavailableError } from '@/storage/blob/files';
 import type { ApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import type { ArtifactRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { ArtifactKindWriteBatchInputV1, ArtifactKindWriteBatchResponseV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 
 export type ArtifactHttpMutationResult = Awaited<ReturnType<typeof createArtifactHttpMutation | typeof updateArtifactHttpMutation>>;
-export type ArtifactCreateHttpInput = Readonly<{ id: string; idScope?: ArtifactIdScopeV1; kind?: string; reviewMetadata?: ReviewMetadataWriteV1; header: string; body: string; dataEncryptionKey: string; provenance?: string | null; provenanceDataEncryptionKey?: string | null; expectedOwnerContentPublicKeyFingerprint?: string; blob?: ArtifactBlobWriteInput; memoryDecisionSource?: CoordinationMessageRefV1 } & Partial<ApprovalArtifactQueryHintsV1>>;
-export type ArtifactUpdateHttpInput = Readonly<{ updateOperationId?: string; transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1; kind?: string; reviewMetadata?: ReviewMetadataWriteV1; header?: string; expectedHeaderVersion?: number; body?: string; expectedBodyVersion?: number; provenance?: string | null; provenanceDataEncryptionKey?: string | null; expectedOwnerContentPublicKeyFingerprint?: string; blob?: ArtifactBlobWriteInput | null; memoryDecisionSource?: CoordinationMessageRefV1 } & Partial<ApprovalArtifactQueryHintsV1>>;
+export type ArtifactCreateHttpInput = Readonly<{ id: string; owner?: ArtifactOwnerV1; recipientKeyEnvelopes?: readonly ArtifactRecipientKeyEnvelopeInputV1[]; idScope?: ArtifactIdScopeV1; kind?: string; reviewMetadata?: ReviewMetadataWriteV1; header: string; body: string; dataEncryptionKey: string; provenance?: string | null; provenanceDataEncryptionKey?: string | null; expectedOwnerContentPublicKeyFingerprint?: string; blob?: ArtifactBlobWriteInput; memoryDecisionSource?: CoordinationMessageRefV1 } & Partial<ApprovalArtifactQueryHintsV1>>;
+export type ArtifactUpdateHttpInput = Readonly<{ updateOperationId?: string; transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1; kind?: string; reviewMetadata?: ReviewMetadataWriteV1; header?: string; expectedHeaderVersion?: number; body?: string; expectedBodyVersion?: number; expectedMetadataRevision?: import('@happier-dev/protocol/artifacts/artifactRevisionV1').ArtifactRevisionV1; provenance?: string | null; provenanceDataEncryptionKey?: string | null; expectedOwnerContentPublicKeyFingerprint?: string; blob?: ArtifactBlobWriteInput | null; memoryDecisionSource?: CoordinationMessageRefV1 } & Partial<ApprovalArtifactQueryHintsV1>>;
 
 export function readArtifactPrivateStorageHttpRefusal(error: unknown) {
     return error instanceof PrivateStorageUnavailableError
@@ -49,6 +51,7 @@ function memoryDecisionHttpFailure(error: string) {
 
 function artifactUpdateHttpRefusal(result: Extract<UpdateArtifactResult, { ok: false }>) {
     if (result.error === 'artifact_access_forbidden') return { statusCode: 403 as const, body: { error: result.error } };
+    if (result.error === 'artifact_content_unavailable') return { statusCode: 503 as const, body: { error: result.error } };
     const decisionFailure = memoryDecisionHttpFailure(result.error);
     if (decisionFailure) return decisionFailure;
     if (result.error === 'artifact_binary_content_requires_explicit_update') {
@@ -102,6 +105,8 @@ export async function createArtifactHttpMutation(userId: string, input: Artifact
             const result = await createArtifact({
                 actorUserId: userId,
                 artifactId: id,
+                owner: input.owner,
+                recipientKeyEnvelopes: input.recipientKeyEnvelopes,
                 mutationGuard,
                 ...(input.idScope === undefined ? {} : { idScope: input.idScope }),
                 kind: input.kind,
@@ -118,7 +123,9 @@ export async function createArtifactHttpMutation(userId: string, input: Artifact
             });
 
             if (!result.ok) {
-                if (result.error === 'artifact_access_forbidden') return { statusCode: 403 as const, body: { error: result.error } };
+                if (result.error === 'artifact_access_forbidden' || result.error === 'team_authentication_required'
+                    || result.error === 'team_authentication_unavailable') return { statusCode: 403 as const, body: { error: result.error } };
+                if (result.error === 'artifact_content_unavailable') return { statusCode: 503 as const, body: { error: result.error } };
                 const decisionFailure = memoryDecisionHttpFailure(result.error);
                 if (decisionFailure) return decisionFailure;
                 if (result.error === 'quota_exceeded') return { statusCode: 413 as const, body: { error: result.error, budget: result.budget, limitBytes: result.limitBytes, usedBytes: result.usedBytes } };
@@ -162,9 +169,11 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
     mutationGuard?: ArtifactMutationTransactionGuard,
     /** The request's verified credential kind (never request input). */
     writerAuthTokenKind?: unknown,
+    approvalProfileRulesUnchanged?: true,
 ) {
         const id = artifactId;
-        const { header, expectedHeaderVersion, body, expectedBodyVersion, blob } = input;
+        const { header, body, expectedBodyVersion, blob, expectedMetadataRevision } = input;
+        const expectedHeaderVersion = expectedMetadataRevision?.headerVersion ?? input.expectedHeaderVersion;
 
         try {
             if (header !== undefined && expectedHeaderVersion === undefined) {
@@ -194,9 +203,11 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
 
             // The nonce distinguishes independent claims even when their content is identical.
             // Bind it to the entire admitted request; uploaded bytes already belong to blobId.
-            const updateOperationKey = deriveArtifactUpdateOperationKey(input);
+            const operationInput = approvalProfileRulesUnchanged ? { ...input, approvalProfileRulesUnchanged } : input;
+            const updateOperationKey = deriveArtifactUpdateOperationKey(operationInput);
             const result = await updateArtifact({
                 updateOperationKey,
+                approvalProfileRulesUnchanged,
                 transcriptVisualPublication: input.transcriptVisualPublication,
                 actorUserId: userId,
                 artifactId: id,
@@ -206,6 +217,7 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
                 reviewWorkflowLink,
                 approvalState: input.approvalState, approvalSessionId: input.approvalSessionId,
                 expectedHeaderVersion,
+                expectedRevision: expectedMetadataRevision,
                 header: headerParam,
                 body: bodyParam,
                 provenance: input.provenance == null ? undefined : privacyKit.decodeBase64(input.provenance),
@@ -224,6 +236,7 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
                             currentHeaderVersion: result.current.headerVersion,
                             currentHeader: Buffer.from(result.current.header).toString('base64'),
                         }),
+                        ...(expectedMetadataRevision && result.current && { currentBodyVersion: result.current.bodyVersion }),
                         ...(bodyParam && result.current?.body !== undefined && {
                             currentBodyVersion: result.current.bodyVersion,
                             currentBody: Buffer.from(result.current.body).toString('base64'),
@@ -254,7 +267,11 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
             return { statusCode: 200 as const, body: {
                 success: true as const,
                 ...(headerUpdate && { headerVersion: headerUpdate.version }),
-                ...(bodyUpdate && { bodyVersion: bodyUpdate.version }),
+                ...(result.approvalProfileConnectionsNeedUpdate === undefined ? {} : {
+                    approvalProfileConnectionsNeedUpdate: result.approvalProfileConnectionsNeedUpdate,
+                }),
+                ...(bodyUpdate ? { bodyVersion: bodyUpdate.version }
+                    : expectedMetadataRevision && { bodyVersion: expectedMetadataRevision.bodyVersion }),
             } };
         } catch (error) {
             const storageRefusal = readArtifactPrivateStorageHttpRefusal(error);

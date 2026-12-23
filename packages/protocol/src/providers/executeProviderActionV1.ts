@@ -1,7 +1,9 @@
+import { PairingContentRelinkRequiredError } from '../crypto/pairingProvisioning.js';
+import { normalizeActionExecutorThrownError } from '../actions/executor/normalizeActionExecutorThrownError.js';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, type ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../actions/executor/types.js';
 import { RPC_METHODS } from '../rpc/methods.js';
-import { createRpcCallError, readRpcErrorCode, RPC_ERROR_CODES } from '../rpc/errors.js';
+import { readMachineRpcFailureReply, readRpcErrorCode, RPC_ERROR_CODES } from '../rpc/errors.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { createProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailure } from './errors.js';
 import { PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1, resolveProviderActionOwnerV1, type ProviderActionRequestV1 } from './providerActionsV1.js';
@@ -108,7 +110,8 @@ export function createProviderActionExecuteV1(host: Readonly<{
 }>): NonNullable<ActionExecutorDeps['providerActionExecute']> {
   return async (request, context): Promise<ActionExecuteResult> => {
     host.assertCurrent(context, request);
-    if (resolveProviderActionOwnerV1(request) === 'accountCatalog' && host.account) {
+    const owner = resolveProviderActionOwnerV1(request);
+    if (owner === 'accountCatalog' && host.account) {
       const saved = await host.account(request, context);
       if (!saved.ok) return saved;
       return { ...saved, result: await verifySavedProviderConnectionV1(request, saved.result, {
@@ -131,7 +134,7 @@ export function createProviderActionExecuteV1(host: Readonly<{
         : `account_settings_mutation_${outcome.status}`;
       return { ok: false, errorCode, error: errorCode, details: outcome };
     }
-    if (resolveProviderActionOwnerV1(request) !== 'machine') {
+    if (owner !== 'machine') {
       return { ok: false, errorCode: 'provider_account_action_unavailable', error: 'provider_account_action_unavailable' };
     }
     let bindingConfirmation: Omit<SessionProviderBindingSecurityChangeConfirmationV1, 'nextBindingSecurityFingerprint'> | undefined;
@@ -167,13 +170,14 @@ export function createProviderActionExecuteV1(host: Readonly<{
         // refusals. A shorter acknowledgement timer would discard those results.
         ...(method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION ? { operationTimeoutMs: null } : {}),
       });
-      // A successful Home ACK can carry the daemon manager's transport refusal.
+      // A successful Home ACK can carry the daemon manager's failure reply.
       // Decode it before validating this Action's Provider-domain response.
-      const reply = readRecord(result);
-      if (typeof reply.error === 'string' && typeof reply.errorCode === 'string') {
-        throw createRpcCallError({ ...reply, error: reply.error, errorCode: reply.errorCode });
-      }
+      const failed = readMachineRpcFailureReply(result);
+      if (failed) throw failed;
     } catch (caught) {
+      if (caught instanceof PairingContentRelinkRequiredError) {
+        return { ok: false, ...normalizeActionExecutorThrownError(caught) };
+      }
       // Admission/currentness refusals happen before transport and are not uncertain mutations.
       if (caught && typeof caught === 'object' && 'code' in caught &&
         ['action_account_scope_changed', 'scope-retired', 'server_scope_mismatch', 'not_authenticated'].includes(String(caught.code))) throw caught;

@@ -284,7 +284,7 @@ async function mountCockpit(
     listEntries?: () => Promise<unknown>,
     sourceLinks?: () => Promise<unknown>,
     sourceScope?: () => PluginUiEphemeralSharedScope,
-    machinePending = false,
+    machinePending: boolean | 'off' = false,
     observeResource = false,
     surface = renderSessionLinkedEntriesSurface,
     executeUnlink?: (input: unknown) => Promise<unknown>,
@@ -306,7 +306,8 @@ async function mountCockpit(
         }] };
     };
     const surfaceContext = createSurfaceContextFixture({
-        ...(machinePending ? { machineConnectionPending: true, machineExecutionReady: false } : {}),
+        ...(machinePending === 'off' ? { machineExecutionReady: false }
+            : machinePending ? { machineConnectionPending: true, machineExecutionReady: false } : {}),
         mount: {
             kind: 'destination',
             destination: { pluginId: PLUGIN_ID, localId: 'session-linked-entries' },
@@ -787,6 +788,52 @@ describe('expanded PR status from the exact linked source observation', () => {
         expect(parseTriageRouteSubPathV1(surfaceOpens[0]?.subPath).selection).toEqual(rows[0]!.entryRef);
     });
 
+    it('offers no Refresh for a PR status while the Machine that reads it is off', async () => {
+        const scope = createTriageEphemeralSharedScopeFixture();
+        const link = linkRow();
+        const observation = testkitObservation({ entryRef: link.entryRef, outcome: {
+            kind: 'present',
+            locator: { v: 1, displayPath: link.displayPathAtLink, routingToken: 'exact-route', webUrl: 'https://github.com/example/repository/pull/42' },
+            snapshot: testkitSnapshot({ title: 'Key settings modals by route' }),
+            viewer: { involvement: [] },
+        } });
+        const seedHost = { executeAction: async () => ({
+            v: 1, configuredSourcesStatus: 'complete',
+            configuredSources: [{ sourceInstanceId: observation.sourceInstanceId, configurationRowId: observation.sourceInstanceId, source: link.entryRef.source, available: true }],
+            window: { v: 1, assembledAtMs: observation.observedAtMs, coverage: 'complete',
+                lanes: [{ sourceInstanceId: observation.sourceInstanceId, source: link.entryRef.source, health: { kind: 'walkFinished' }, exhausted: true }],
+                rows: toTriageListWireRows(foldTriageListWindow({
+                    observations: [observation], lanes: [], activeSourceInstanceIds: [observation.sourceInstanceId],
+                    configuredSourcesStatus: 'complete', lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: observation.observedAtMs,
+                })),
+            },
+        }) };
+        TriageListEntriesResultV1Schema.parse(await seedHost.executeAction());
+        const lease = acquireTriageListWindow(seedHost, scope);
+        await refreshTriageListWindow('manual', seedHost, scope);
+        // The list has read this entry, but its current search hides it.
+        setTriageListWindowLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: 'unrelated search' }, seedHost, scope);
+        lease.release();
+        const harness = createDataHarness({
+            snapshot: { status: 'ready', rows: [queryRow('link-pr', link.linkedAtMs)] },
+            rowsById: new Map([['link-pr', link]]),
+        });
+        for (const machine of [false, 'off'] as const) {
+            const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID }, null, true, null, { scope, readStatus: async () => {
+                throw new Error('The source is temporarily unavailable.');
+            } }, true, undefined, async () => ({ kind: 'complete', links: [{
+                entryRef: link.entryRef, sessionId: SESSION_ID, linkedAtMs: link.linkedAtMs, displayPath: link.displayPathAtLink,
+            }] }), undefined, machine);
+            await openRow(fixture, 'Key settings modals by route');
+            await act(async () => { await Promise.resolve(); });
+            // The row and what is known of it stay either way.
+            await expect(fixture.getByText('PR status is unavailable.')).resolves.toBeDefined();
+            const refresh = (await fixture.queryAllByRole('button')).filter((button) => button.name === 'Refresh');
+            expect(refresh).toHaveLength(machine === 'off' ? 0 : 1);
+            await act(async () => { await fixture.dispose(); });
+        }
+    });
+
     it('loads only on expansion and retains source facts across collapse and failed refresh, then recovers', async () => {
         const scope = createTriageEphemeralSharedScopeFixture();
         const link = linkRow();
@@ -1065,6 +1112,35 @@ describe('the mounted Session cockpit', () => {
         fail = false;
         await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Refresh' })); });
         await vi.waitFor(async () => { await expect(fixture.getByText('Recovered linked pull request')).resolves.toBeDefined(); });
+    });
+
+    // J39: with the Machine off every row fell back to its bare path.
+    it('keeps what a linked row already said when a new read gets no answer from its Machine', async () => {
+        const scope = createTriageEphemeralSharedScopeFixture();
+        const link = linkRow();
+        const observation = testkitObservation({ entryRef: link.entryRef, outcome: {
+            kind: 'present', locator: { v: 1, displayPath: link.displayPathAtLink },
+            snapshot: testkitSnapshot({ title: 'Keep the cart' }), viewer: { involvement: [] },
+        } });
+        const links = [{ entryRef: link.entryRef, sourceInstanceId: observation.sourceInstanceId, sessionId: SESSION_ID,
+            linkedAtMs: link.linkedAtMs, displayPath: link.displayPathAtLink }];
+        const harness = createDataHarness({ snapshot: { status: 'ready', rows: [], hasMore: false } });
+        let machineOff = false;
+        const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID }, null, true, null,
+            undefined, true, undefined, async () => ({ kind: 'partial', links }), () => scope, false, true, renderSessionLinkedEntriesSurface, undefined, async () => {
+                if (machineOff) throw new Error('The Machine is off.');
+                const { entryRef, ...value } = observation;
+                return { kind: 'observed', entryRef, observation: value };
+            });
+        await vi.waitFor(async () => { await expect(fixture.getByText('Keep the cart')).resolves.toBeDefined(); });
+        const reads = () => actionCalls.filter(call => call.action === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1).length;
+        machineOff = true;
+        const before = reads();
+        await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Refresh' })); });
+        await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+        await expect(fixture.getByText('Keep the cart')).resolves.toBeDefined();
+        await expect(fixture.queryByText(link.displayPathAtLink)).resolves.toBeUndefined();
     });
 
     it('renews a stale off-window linked entry exact read on explicit cockpit Refresh', async () => {

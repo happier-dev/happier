@@ -147,7 +147,7 @@ export const StorageSuggestionsPage = React.memo(
           onRetry={() => { rebuilt.retry(); unused.retry(); outside.retry(); }} onOpenRemedy={props.onOpenAdminAccess} />
         {headline ? (
           <ItemGroup header="none">
-            <StorageVolumeRow volume={headline} compact={layout.compact} />
+            <StorageVolumeRow volume={headline} capacityKey={summary.key} compact={layout.compact} />
           </ItemGroup>
         ) : null}
         {allOffline ? (
@@ -198,6 +198,7 @@ export const StorageSuggestionsPage = React.memo(
           // The pile stays on screen over the list, at the page column's width, however far the list is scrolled.
           bottomOverlay={summary.summary && dockDrawn ? (
             <StoragePileDock
+              capacityKey={summary.key}
               serverId={props.serverId}
               machineId={props.machineId}
               machineName={props.machineName}

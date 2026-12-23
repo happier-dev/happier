@@ -67,6 +67,81 @@ describe('Session turn outbox → real HTTP admission', () => {
         } finally { await outbox.close(); await app.close(); }
     });
 
+    it.each([
+        { name: 'publishes the authority supplier across steering and cold reads', clockOnly: false },
+        { name: 'preserves the Turn status clock during accepted steering', clockOnly: true },
+    ])('$name', async ({ clockOnly }) => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
+        } });
+        const app = createAuthenticatedTestApp();
+        app.addHook('onRequest', async (request: FastifyRequest) => { request.headers['x-test-user-id'] = account.id; });
+        registerSessionTurnMutationRoute(app);
+        const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({ token: 'fixture', serverUrl,
+            sessionId: session.id, getSocket: () => null, requestReconnect: () => undefined });
+        const base = { v: 1 as const, sessionId: session.id, turnId: 'external-turn' };
+        const startingInputId = randomUUID();
+        const steeredInputId = randomUUID();
+        const read = async () => {
+            const response = await app.inject({ method: 'GET', url: `/v1/sessions/${session.id}/turns` });
+            expect(response.statusCode).toBe(200);
+            return SessionTurnsProjectionV1Schema.parse(response.json());
+        };
+        try {
+            await outbox.awaitReady();
+            await outbox.enqueueSessionTurnMutation({
+                ...base, action: 'begin', mutationId: 'external-begin', observedAt: 100, startingInputId, currentAuthorityInputId: startingInputId,
+            }, { awaitDelivery: true });
+            expect(await read()).toMatchObject({
+                latestTurnId: 'external-turn',
+                latestTurnAuthorityInput: { turnId: 'external-turn', localId: startingInputId, observedAt: 100 },
+                turns: [{ turnId: 'external-turn', status: 'in_progress' }],
+            });
+            await outbox.enqueueSessionTurnMutation({
+                ...base, action: 'touch_active', mutationId: 'accepted-steer', observedAt: 150,
+                currentAuthorityInputId: steeredInputId,
+            }, { awaitDelivery: true });
+            if (clockOnly) {
+                expect((await db.session.findUniqueOrThrow({ where: { id: session.id } })).latestTurnStatusObservedAt).toBe(100n);
+                return;
+            }
+            // Every read reconstructs the projection from persisted Turn state.
+            expect(await read()).toMatchObject({
+                latestTurnAuthorityInput: { turnId: 'external-turn', localId: steeredInputId, observedAt: 150 },
+            });
+            await outbox.enqueueSessionTurnMutation({
+                ...base, action: 'append_transcript_anchors', mutationId: 'ordinary-progress', observedAt: 175,
+                transcriptAnchors: { admittedAuthorityInput: { turnId: 'external-turn', localId: startingInputId, observedAt: 999 } },
+            }, { awaitDelivery: true });
+            expect(await read()).toMatchObject({
+                latestTurnAuthorityInput: { turnId: 'external-turn', localId: steeredInputId, observedAt: 150 },
+            });
+            await outbox.enqueueSessionTurnMutation({
+                ...base, action: 'complete', mutationId: 'external-complete', observedAt: 200,
+                transcriptAnchors: { admittedAuthorityInput: { turnId: 'forged', localId: randomUUID(), observedAt: 999 } },
+            }, { awaitDelivery: true });
+            expect(await read()).not.toHaveProperty('latestTurnAuthorityInput');
+            await outbox.enqueueSessionTurnMutation({
+                ...base, turnId: 'ordinary-turn', action: 'begin', mutationId: 'ordinary-begin', observedAt: 300,
+                transcriptAnchors: { admittedAuthorityInput: { turnId: 'forged', localId: randomUUID(), observedAt: 999 } },
+            }, { awaitDelivery: true });
+            const projection = await read();
+            expect(projection.latestTurnId).toBe('ordinary-turn');
+            expect(projection.turns.find(turn => turn.turnId === 'external-turn')).toMatchObject({
+                status: 'completed',
+            });
+            expect(projection).not.toHaveProperty('latestTurnAuthorityInput');
+            for (const turn of projection.turns) {
+                expect(turn).not.toHaveProperty('transcriptAnchors.admittedAuthorityInput');
+            }
+        } finally {
+            await outbox.close();
+            await app.close();
+        }
+    });
+
     it.each(['complete', 'fail', 'cancel'] as const)('retains exact quiet Workflow correspondence after %s through HTTP and the strict reader', async (action) => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const session = await db.session.create({ data: {

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { createInterface } from 'node:readline/promises';
+import { run as runForeground } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { loadPipelineEnv } from './env/load-pipeline-env.mjs';
 import { requireProductionAppKeys } from './env/require-production-app-keys.mjs';
 import { loadSecrets } from './secrets/load-secrets.mjs';
@@ -28,8 +29,10 @@ import {
   formatMobileReleaseEnvironment,
   isMobileReleaseEnvironment,
   MOBILE_RELEASE_ENVIRONMENT_CHOICES,
+  MOBILE_OTA_ENVIRONMENT_CHOICES,
   MOBILE_RELEASE_PROFILE_CHOICES,
   MOBILE_STORE_SUBMIT_ENVIRONMENT_CHOICES,
+  resolveMobileOtaTarget,
   normalizeMobileReleaseEnvironment,
   normalizeMobileReleaseProfile,
   resolveMobileNativeArtifactRelativePath,
@@ -609,13 +612,13 @@ function runReleaseBumpVersionsDev({ repoRoot, env, args, dryRun }) {
 /**
  * @param {{ repoRoot: string; env: Record<string, string>; args: string[]; dryRun: boolean }} opts
  */
-function runExpoOtaUpdate({ repoRoot, env, args, dryRun }) {
+async function runExpoOtaUpdate({ repoRoot, env, args, dryRun }) {
   const scriptPath = path.join(repoRoot, 'scripts', 'pipeline', 'expo', 'ota-update.mjs');
   const fullArgs = [scriptPath, ...args];
   if (dryRun) {
     console.log(`[pipeline] exec: node ${fullArgs.map((a) => JSON.stringify(a)).join(' ')}`);
   }
-  execFileSync(process.execPath, fullArgs, {
+  await runForeground(process.execPath, fullArgs, {
     cwd: repoRoot,
     env,
     stdio: 'inherit',
@@ -2385,11 +2388,12 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         allowPositionals: false,
       });
 
-    const environment = normalizeMobileReleaseEnvironment(values.environment);
-    if (!isUiMobileReleaseEnvironment(environment)) {
-      fail(`--environment must be ${JSON.stringify(MOBILE_RELEASE_ENVIRONMENT_CHOICES)} (got: ${String(values.environment ?? '').trim() || '<empty>'})`);
+    const target = resolveMobileOtaTarget(values.environment);
+    if (!target) {
+      fail(`--environment must be "${MOBILE_OTA_ENVIRONMENT_CHOICES}" (got: ${String(values.environment ?? '').trim() || '<empty>'})`);
     }
-    const environmentArg = formatMobileReleaseEnvironment(environment);
+    const environment = target.appEnvironment;
+    const environmentArg = target.name;
     const runtimeVersion = String(values['runtime-version'] ?? '').trim();
     const platform = String(values.platform ?? '').trim().toLowerCase() || 'all';
     if (platform !== 'ios' && platform !== 'android' && platform !== 'all') {
@@ -2416,6 +2420,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           secretsSource,
           keychainService,
           keychainAccount,
+          includeExpoOtaSigningInput: true,
         });
     if (sources.length > 0) {
       console.log(`[pipeline] using env sources: ${sources.join(', ')}`);
@@ -2432,7 +2437,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
 
     const otaPlatforms = runtimeVersion && platform === 'all' ? ['android', 'ios'] : [platform];
     for (const otaPlatform of otaPlatforms) {
-      runExpoOtaUpdate({
+      await runExpoOtaUpdate({
         repoRoot,
         env: mergedEnv,
         dryRun,
@@ -3011,6 +3016,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         'fingerprint-mode': { type: 'string', default: 'always' },
         'testflight-distribution-mode': { type: 'string', default: 'inline' },
         'preflight-only': { type: 'boolean', default: false },
+        rehearsal: { type: 'boolean', default: false },
         'release-notes-json': { type: 'string', default: '' },
         'source-sha': { type: 'string', default: '' },
         'release-id': { type: 'string', default: '' },
@@ -3028,17 +3034,18 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
       allowPositionals: false,
     });
 
-    const environment = normalizeMobileReleaseEnvironment(values.environment);
-    if (!isUiMobileReleaseEnvironment(environment)) {
-      fail(`--environment must be ${JSON.stringify(MOBILE_RELEASE_ENVIRONMENT_CHOICES)} (got: ${String(values.environment ?? '').trim() || '<empty>'})`);
-    }
-    const environmentArg = formatMobileReleaseEnvironment(environment);
-
     const action = String(values.action ?? '').trim();
     if (!action) fail('--action is required');
     if (action !== 'native' && action !== 'native_submit' && action !== 'ota') {
       fail(`--action must be 'native', 'native_submit', or 'ota' (got: ${action})`);
     }
+
+    const otaTarget = action === 'ota' ? resolveMobileOtaTarget(values.environment) : null;
+    const environment = otaTarget?.appEnvironment ?? normalizeMobileReleaseEnvironment(values.environment);
+    if (!isUiMobileReleaseEnvironment(environment)) {
+      fail(`--environment must be ${JSON.stringify(MOBILE_RELEASE_ENVIRONMENT_CHOICES)} (got: ${String(values.environment ?? '').trim() || '<empty>'})`);
+    }
+    const environmentArg = otaTarget?.name ?? formatMobileReleaseEnvironment(environment);
 
     const platform = String(values.platform ?? '').trim();
     if (!platform) fail('--platform is required');
@@ -3132,6 +3139,10 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
     /** @type {'host' | 'dagger'} */
     const nativeLocalRuntime = nativeLocalRuntimeRaw;
     const dryRun = values['dry-run'] === true;
+    const rehearsal = values.rehearsal === true;
+    if (rehearsal && (action !== 'native' || platform !== 'ios' || nativeBuildMode !== 'local' || nativeLocalRuntime !== 'host')) {
+      fail('--rehearsal requires --action native --platform ios --native-build-mode local on the host.');
+    }
     const preflightOnly = values['preflight-only'] === true;
     if (preflightOnly && action !== 'native_submit') {
       fail('--preflight-only is supported only for --action native_submit.');
@@ -3173,6 +3184,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
       secretsSource,
       keychainService,
       keychainAccount,
+      includeExpoOtaSigningInput: action === 'ota',
     });
     if (sources.length > 0) {
       console.log(`[pipeline] using env sources: ${sources.join(', ')}`);
@@ -3246,7 +3258,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
       if (action === 'ota') {
         const otaPlatforms = platform === 'all' ? ['android', 'ios'] : [platform];
         for (const otaPlatform of otaPlatforms) {
-          runExpoOtaUpdate({
+          await runExpoOtaUpdate({
             repoRoot,
             env: mergedEnv,
             dryRun,
@@ -3256,6 +3268,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               '--platform',
               otaPlatform,
               ...(runtimeVersion ? ['--runtime-version', runtimeVersion] : []),
+              ...(releaseMessage ? ['--message', releaseMessage] : []),
               ...(interactive ? ['--interactive', interactive] : []),
               ...(easCliVersion ? ['--eas-cli-version', easCliVersion] : []),
               ...(dryRun ? ['--dry-run'] : []),
@@ -3349,6 +3362,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               ...(interactive ? ['--interactive', interactive] : []),
               ...(easCliVersion ? ['--eas-cli-version', easCliVersion] : []),
               ...(dumpView ? ['--dump-view', dumpView] : []),
+              ...(rehearsal ? ['--rehearsal'] : []),
               ...(fingerprintMode !== 'always' ? ['--fingerprint-mode', fingerprintMode] : []),
               ...(dryRun ? ['--dry-run'] : []),
             ],
@@ -4650,6 +4664,10 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
   }
 
         if (subcommand === 'release') {
+          if (rest.some((arg) => arg === '--run' || arg.startsWith('--run='))) {
+            const { runLocalRelease } = await import('./release/release-local.mjs');
+            return runLocalRelease(rest, repoRootFromHere());
+          }
           const { values, tokens } = parseArgs({
             args: rest,
             tokens: true,

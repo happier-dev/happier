@@ -8,6 +8,7 @@ export type MinuteHistoryStore = Readonly<{
   append: (record: MachineVitalsMinuteRecordV1) => Promise<boolean>;
   /** Retains the episode in memory before any day-rollover pruning. */
   appendAlert: (episode: MachineVitalsAlertEpisodeV1, since: number) => Promise<void>;
+  hasMinutes: () => boolean;
   minutes: (sinceMs: number) => readonly MachineVitalsMinuteRecordV1[];
   alerts: () => readonly MachineVitalsAlertEpisodeV1[];
   alertTransitions: () => readonly Readonly<{ episode: MachineVitalsAlertEpisodeV1; since: number }>[];
@@ -86,6 +87,7 @@ export async function createMinuteHistoryStore(input: Readonly<{
       transitions.push({ episode, since });
       await pruneAtRollover();
     }),
+    hasMinutes: () => records.length > 0,
     minutes,
     alerts: () => transitions.map(({ episode }) => episode),
     alertTransitions: () => transitions.slice(),

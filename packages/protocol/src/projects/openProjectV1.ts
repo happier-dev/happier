@@ -159,11 +159,20 @@ export function readProjectOpenUnsentRefusalV1(error: unknown): z.infer<typeof O
   };
 }
 
-/** Settlement and operation history consume the same finite Open refusal. */
-/** The refusal stays the typed details so Action operation failures can retain it without re-validation. */
+/** Recovery guidance for checkout choices that can be reviewed and retried. */
+export function readProjectOpenRefusalGuidanceV1(code: string): string | undefined {
+  switch (code) {
+    case 'invalid_materialization': return 'Review the source and checkout options, then try opening the project again.';
+    case 'source_selection_changed': return 'The project source changed. Review the current source, then try opening the project again.';
+    default: return undefined;
+  }
+}
+
+/** Settlement and operation history retain the same typed Open refusal in details. */
 export function projectOpenProjectRefusalV1(result: z.infer<typeof OpenProjectRefusalV1Schema>):
   ActionExecuteFailure & Readonly<{ details: z.infer<typeof OpenProjectRefusalV1Schema> }> {
-  return { ok: false, errorCode: result.code, error: result.remediation?.label ?? result.code, details: result,
+  return { ok: false, errorCode: result.code,
+    error: result.remediation?.label ?? readProjectOpenRefusalGuidanceV1(result.code) ?? result.code, details: result,
     ...(result.effectAttempted !== undefined ? { effectAttempted: result.effectAttempted } : {}),
     ...(result.failureCause ? { failureCause: result.failureCause } : {}) };
 }

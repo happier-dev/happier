@@ -101,8 +101,10 @@ describe('native cache sink resource ownership', () => {
     let closeError: Error | null;
     let openError: Error | null;
     let deleteError: Error | null;
+    let deferWrite: boolean;
     beforeEach(() => {
         files.clear(); closeError = null; openError = null; deleteError = null;
+        deferWrite = false;
         class Directory {
             readonly uri: string;
             constructor(parent: { uri: string } | string, name?: string) {
@@ -123,7 +125,19 @@ describe('native cache sink resource ownership', () => {
             }
             open() {
                 if (openError) throw openError;
-                return { offset: 0, writeBytes: (bytes: Uint8Array) => files.get(this.uri)!.push(...bytes), close: () => { if (closeError) throw closeError; } };
+                const content = files.get(this.uri)!;
+                let closed = false;
+                return {
+                    offset: 0,
+                    async writeBytes(bytes: Uint8Array) {
+                        if (deferWrite) await new Promise<void>(resolve => setImmediate(resolve));
+                        if (!closed) content.push(...bytes);
+                    },
+                    close() {
+                        closed = true;
+                        if (closeError) throw closeError;
+                    },
+                };
             }
             delete() {
                 if (deleteError) throw deleteError;
@@ -133,6 +147,27 @@ describe('native cache sink resource ownership', () => {
         vi.doMock('expo-file-system', () => ({ Directory, File, Paths: { cache: 'file:///cache' } }));
     });
     afterEach(() => { vi.resetModules(); vi.restoreAllMocks(); });
+
+    it('saves the complete Android download after an asynchronous native write', async () => {
+        deferWrite = true;
+        vi.doMock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'android' }));
+        let saved: number[] | undefined;
+        vi.doMock('expo-modules-core', () => ({
+            requireOptionalNativeModule: () => ({
+                async saveFile(uri: string) {
+                    saved = files.get(uri)?.slice();
+                    return { canceled: false };
+                },
+            }),
+        }));
+        const { shareNativeDownload } = await import('./nativeCacheFileSink');
+        const bytes = new Uint8Array([0x00, 0x7f, 0xff]);
+
+        await expect(shareNativeDownload({ name: 'download.bin', action: 'save' }, sink => sink.writeBytes(bytes)))
+            .resolves.toEqual({ status: 'shared', retainCacheFile: false, completion: 'confirmed' });
+        expect(saved).toEqual([...bytes]);
+        expect(files.size).toBe(0);
+    });
 
     it('stages binary upload chunks through the native file owner and removes custody on request failure', async () => {
         vi.doMock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'ios' }));

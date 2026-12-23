@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ScrollView } from 'react-native';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { buildBotMemoryUpkeepInitialTriggerV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -12,6 +13,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
+import { PopoverBoundaryProvider } from '@/components/ui/popover/PopoverBoundary';
 import { Modal } from '@/modal';
 import { readSessionListRenderableSharedMetadata } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -31,6 +33,7 @@ export function SessionAutomationsPaneContent(props: Readonly<{
     children: React.ReactNode;
 }>) {
     const { summary, bot } = props;
+    const contentRef = React.useRef<ScrollView>(null);
     usePaneHeaderSlotContent({
         line: summary ? { segments: [
             t('sessionWork.comingUp.enabledCount', { count: summary.enabledCount }),
@@ -39,7 +42,7 @@ export function SessionAutomationsPaneContent(props: Readonly<{
     });
     const pauseTitle = bot ? t('sessionWork.automationsPane.pauseBot', { name: bot.title }) : '';
     const suggestionsTitle = t('sessionWork.automationsPane.lookAround');
-    return <ItemList testID="session-automations-pane"><SidePaneInspectorSections>
+    return <ItemList ref={contentRef} testID="session-automations-pane"><SidePaneInspectorSections>
         {bot ? <>
             <ItemGroup>
                 <Item title={pauseTitle} subtitle={t('sessionWork.automationsPane.pauseDescription')}
@@ -55,7 +58,7 @@ export function SessionAutomationsPaneContent(props: Readonly<{
                         value={bot.suggestions.value} disabled={bot.suggestions.disabled} onValueChange={bot.suggestions.change} />} />
             </ItemGroup>
         </> : null}
-        {props.children}
+        <PopoverBoundaryProvider boundaryRef={contentRef}>{props.children}</PopoverBoundaryProvider>
     </SidePaneInspectorSections></ItemList>;
 }
 

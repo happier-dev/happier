@@ -13,10 +13,7 @@ import {
     useSessionListRowRenderablesForItems,
 } from '@/sync/domains/state/storage';
 import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
-import { sessionTagKey } from './sessionTagUtils';
 import type { TreeDropOverlaySharedValues } from '@/components/ui/treeDragDrop';
-
-import type { SessionAttentionStandingPolicy } from '@/sync/domains/session/organization/attentionStanding';
 
 import { SessionListSessionItem } from './sessionListSessionItem';
 import { useSessionListSurfaceDataActiveSignal } from './surface/sessionListSurfaceDataActive';
@@ -26,6 +23,7 @@ import {
     readSessionListScmFacts,
     type SessionReachableDisplay,
     type SessionListRowViewModel,
+    type SessionListRowOrganizationFacts,
     type SessionListSelectedRowContextInput,
 } from './sessionListRowViewModels';
 import {
@@ -60,23 +58,23 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     agentSwitchingEnabled: boolean;
     allKnownTags: string[];
     attentionStandingEnabled: boolean;
-    attentionStandingPolicy: SessionAttentionStandingPolicy;
     compact: boolean;
     compactMinimal: boolean;
     rowLayout?: SessionItemProps['rowLayout'];
     sidebarRow?: boolean;
     currentUserId: string | null;
     dragEnabled: boolean;
-    draggingSessionKey: string | null;
-    draggingTreeRowId?: string | null;
+    isBeingDragged: boolean;
+    isDragActive: boolean;
     forkActionContext?: SessionItemProps['forkActionContext'];
     hideInactiveSessions?: boolean | null;
     identityDisplay?: 'avatar' | 'agentLogo' | 'none' | null;
     /** The active Account scope whose drafts this row shows; the row observes its own draft. */
     draftScope: ServerAccountScope | null;
     item: Extract<SessionListIndexItem, { type: 'session' }>;
+    serverName?: string | null;
     unscopedSelectionIsUnique: boolean;
-    nativeContextMenuSessionKey: string | null;
+    nativeContextMenuOpen: boolean;
     onDragCancel?: (event: UseSessionInlineDragCancelEvent) => void;
     onDragStart: UseSessionInlineDragStart;
     onDropResult: (event: UseSessionInlineDragDropResultEvent) => void | Promise<void>;
@@ -94,7 +92,6 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     onTogglePinnedSessionKey: ((sessionKey: string) => void) | null;
     onUnregisterTreeRowBounds: UnregisterSessionListTreeRowBounds;
     overlayShared: TreeDropOverlaySharedValues;
-    pinnedSessionKeys: ReadonlySet<string>;
     reachableSessionDisplay: SessionReachableDisplay | undefined;
     resolveDropResult: (event: UseSessionInlineDragResolveDropResultEvent) => UseSessionInlineDragResolvedDrop;
     /** The list's row membership; the row reads whether it keeps its attention animation live. */
@@ -102,12 +99,11 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     rowHeight: number;
     selectedSessionId: string | null;
     selectedSessionServerId?: string | null;
-    sessionTags: Record<string, string[]>;
     showPinnedServerBadge: boolean;
     showServerBadge: boolean;
     tagsEnabled: boolean;
     treeRowId: string;
-}> & (SessionListSelectedRowContextInput | { [Key in keyof SessionListSelectedRowContextInput]?: undefined });
+}> & SessionListRowOrganizationFacts & (SessionListSelectedRowContextInput | { [Key in keyof SessionListSelectedRowContextInput]?: undefined });
 
 export const SessionListRowViewModelBoundary = React.memo(function SessionListRowViewModelBoundary(
     props: SessionListRowViewModelBoundaryProps,
@@ -145,9 +141,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         selectScmFacts,
         surfaceDataActive,
     );
-    const standing = props.item.serverId
-        ? props.attentionStandingPolicy.overridesBySessionKey[sessionTagKey(props.item.serverId, props.item.sessionId)]
-        : undefined;
+    const standing = props.standingOverride;
     const reminderAtMs = typeof standing === 'object' ? standing.remindAt ?? null : null;
     const readNextRefreshAtMs = React.useCallback((nowMs: number) => (
         readSessionListRowRefreshAtMs({ session, reminderAtMs, homeObservation: props.homeObservation }, nowMs)
@@ -231,14 +225,17 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         identityDisplay: props.identityDisplay === 'agentLogo' || props.identityDisplay === 'none' ? props.identityDisplay : 'avatar',
         activeColorMode: normalizeSessionListActiveColorMode(props.activeColorMode),
         hideInactiveSessions: props.hideInactiveSessions === true,
-        pinnedSessionKeys: props.pinnedSessionKeys,
-        sessionTags: props.sessionTags,
+        rowOrganizationFacts: {
+            pinnedByKey: props.pinnedByKey,
+            rowTags: props.rowTags,
+            defaultStanding: props.defaultStanding,
+            standingOverride: standing,
+        },
         selectedSessionId: props.selectedSessionId,
         selectedSessionServerId: props.selectedSessionServerId,
         showServerBadge: props.showServerBadge,
         showPinnedServerBadge: props.showPinnedServerBadge,
         attentionStandingEnabled: props.attentionStandingEnabled,
-        attentionStandingPolicy: props.attentionStandingPolicy,
         existingDraft: draft,
         scm,
         pluginContext,
@@ -251,16 +248,16 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         rowContext,
         props.activeColorMode,
         props.attentionStandingEnabled,
-        props.attentionStandingPolicy,
+        props.defaultStanding,
         props.hideInactiveSessions,
         props.identityDisplay,
         draft,
         props.item,
-        props.pinnedSessionKeys,
+        props.pinnedByKey,
         props.reachableSessionDisplay,
         props.selectedSessionId,
         props.selectedSessionServerId,
-        props.sessionTags,
+        props.rowTags,
         props.showPinnedServerBadge,
         props.showServerBadge,
         relativeNowMs,
@@ -271,6 +268,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         pluginContext,
         pluginMark,
         props.unscopedSelectionIsUnique,
+        standing,
     ]);
 
     const previewAddress = React.useMemo(() => props.rowDetailLatestMessage
@@ -286,6 +284,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
     const sessionItem = (
         <SessionListSessionItem
             item={props.item}
+            serverName={props.serverName}
             rowViewModel={previewRowViewModel}
             agentSwitchingEnabled={props.agentSwitchingEnabled}
             rowHeight={props.rowHeight}
@@ -298,9 +297,9 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
             onTogglePinnedSessionKey={props.onTogglePinnedSessionKey}
             onSetTagsSessionKey={props.onSetTagsSessionKey}
             onNativeContextMenuOpenChangeSessionKey={props.onNativeContextMenuOpenChangeSessionKey}
-            draggingSessionKey={props.draggingSessionKey}
-            draggingTreeRowId={props.draggingTreeRowId}
-            nativeContextMenuSessionKey={props.nativeContextMenuSessionKey}
+            isBeingDragged={props.isBeingDragged}
+            isDragActive={props.isDragActive}
+            nativeContextMenuOpen={props.nativeContextMenuOpen}
             overlayShared={props.overlayShared}
             onRegisterTreeRowBounds={props.onRegisterTreeRowBounds}
             onUnregisterTreeRowBounds={props.onUnregisterTreeRowBounds}

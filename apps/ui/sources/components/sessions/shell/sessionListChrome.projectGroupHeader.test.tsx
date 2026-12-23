@@ -270,14 +270,14 @@ describe('ProjectGroupHeader menu items', () => {
         const host = (label: string) => () => screen.tree.root.findAll(
             (node) => typeof node.type === 'string' && node.props.accessibilityLabel === label && typeof node.props.onLayout === 'function',
         )[0];
-        // The glyph buttons draw 18x14, 4 px apart (`groupHeaderActionButton`); each takes half the gap toward its neighbour.
+        // The 4 px button margin and the collection label's 2 px action gap both lie between the glyph buttons.
         const menu = await layoutHitArea(host('common.moreActions'), { width: 18, height: 14 });
         const create = await layoutHitArea(host('newSession.title'), { width: 18, height: 14 });
         expect(menu.drawn).toEqual({ width: 18, height: 14 });
         expect(menu.height).toBeGreaterThanOrEqual(24);
-        expect(hitAreaOverlap(menu, create, { axis: 'horizontal', gap: 4 })).toBe(0);
-        expect(menu.insets.right).toBe(0);
-        expect(create.insets.left).toBe(4);
+        expect(create.width).toBeGreaterThanOrEqual(24);
+        expect(create.height).toBeGreaterThanOrEqual(24);
+        expect(hitAreaOverlap(menu, create, { axis: 'horizontal', gap: 6 })).toBe(0);
         expect(create.insets.right).toBe(0);
     });
 
@@ -634,7 +634,7 @@ describe('ProjectGroupHeader menu items', () => {
         const header = (memberCount: number | undefined) => (
             <SessionSectionHeader
                 title="Payments"
-                icon={null}
+                icon="rocket"
                 memberCount={memberCount}
                 collapsed={false}
                 item={{ type: 'header', title: 'Payments', headerKind: 'folder', folderId: 'folder_pay', folderDepth: 0, serverId: 'server_a' }}
@@ -648,6 +648,8 @@ describe('ProjectGroupHeader menu items', () => {
         );
         const empty = await renderScreen(header(0));
         expect(empty.getTextContent()).toContain('sessionsList.sectionDropHint');
+        expect(empty.getTextContent()).not.toContain('0');
+        expect(empty.findAllByProps({ name: 'rocket' })).not.toHaveLength(0);
         standardCleanup();
         // A folder holding only folders is not an empty place: its subfolders are where sessions go (lab fFolders).
         const parent = await renderScreen(React.cloneElement(header(0), { hasFolders: true }));
@@ -795,6 +797,8 @@ describe('ProjectGroupHeader menu items', () => {
             expect(screen.findByType(HappierDisclosureChevron).props.expanded).toBe(false);
             expect.soft(chevronOpacity()).not.toBe(0);
             expect.soft(screen.findHostByTestId(`${headerId}:rollup`) === null).toBe(true);
+            // The one press target names the folder; its expanded state already says what pressing does.
+            expect.soft(screen.findByProps({ testID: `${headerId}:open` }).props.accessibilityLabel).toBe('geometry');
             await act(async () => screen.findByProps({ testID: `${headerId}:open` }).props.onPress());
             expect(screen.findByType(HappierDisclosureChevron).props.expanded).toBe(true);
             expect(chevronOpacity()).not.toBe(0);

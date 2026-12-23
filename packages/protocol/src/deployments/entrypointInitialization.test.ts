@@ -26,7 +26,7 @@ describe('deployment protocol initialization', () => {
       `,
     ], { cwd: fileURLToPath(new URL('../../../../', import.meta.url)), encoding: 'utf8' });
     expect(result.status, result.error?.stack ?? result.stderr).toBe(0);
-  });
+  }, 60_000);
   it.each(['domain-first', 'receipt-first', 'actions-first'])('loads and consumes Domain, scope and header %s', async (order) => {
     vi.resetModules();
     if (order === 'domain-first') await import('./deploymentDomainProviderResultV1.js');

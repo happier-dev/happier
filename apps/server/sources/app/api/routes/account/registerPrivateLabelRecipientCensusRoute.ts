@@ -10,7 +10,10 @@ import {
 
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
-import { readPrivateLabelRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
+import {
+    readPrivateLabelRecipientEnvelopeCensusInTx,
+    type PrivateLabelRecipientCensusPurpose,
+} from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import {
     qualifyTeamOperationAuthenticationInTx,
     readTeamOperationAuthenticationFromRequest,
@@ -92,10 +95,14 @@ function registerRecipientCensusRoute(app: Fastify, input: Readonly<{
             });
             const mode = author && resolveEffectiveAccountEncryptionModeFromAccountRow(author);
             if (!mode || mode.status !== 'ready') return { kind: 'encryption_unavailable' } as const;
+            const teamIds = parsed.data.owner.kind === 'team' ? [parsed.data.owner.teamId] : [];
+            let purpose: PrivateLabelRecipientCensusPurpose = 'classical';
+            if (request.query?.recipient === ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1) {
+                purpose = mode.mode === 'e2ee' && teamIds.length > 0 ? 'team-seal' : 'seal';
+            }
             const recipients = await readPrivateLabelRecipientEnvelopeCensusInTx(tx, {
-                ownerAccountId: request.userId,
-                teamIds: parsed.data.owner.kind === 'team' ? [parsed.data.owner.teamId] : [],
-            }, request.query?.recipient === ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1);
+                ownerAccountId: request.userId, teamIds, purpose,
+            });
             return {
                 kind: 'ready' as const,
                 contentEncryptionMode: mode.mode,

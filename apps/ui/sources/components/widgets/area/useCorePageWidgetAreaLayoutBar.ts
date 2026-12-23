@@ -14,6 +14,7 @@ import type {
 } from './WidgetAreaLayoutBar';
 import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 
 type CorePageBinding = Pick<
   ReturnType<typeof useCorePageWidgetAreaBinding>,
@@ -139,15 +140,17 @@ export function useCorePageWidgetAreaLayoutBar(
         const name = value.trim();
         if (!name) return { ok: true, result: { status: 'unchanged' } };
         const created = await layouts.create(name, source, undefined, confirmedContext);
-        if (!created.ok) return { ok: false, code: created.errorCode, errorCode: created.errorCode };
+        if (!created.ok) return projectActionResultForCurrentUiCommand(created);
         if (created.approvalPending) return { ok: true, result: { status: 'pending' } };
-        const owner = created.dashboard?.surface.owner;
-        if (owner?.kind === 'corePage' && owner.layoutId) await select(owner.layoutId, confirmedContext);
+        if (!created.dashboard) return { ok: false, code: 'invalid_action_output', errorCode: 'invalid_action_output' };
+        // The confirmation already admitted the intent. Select the saved address before the page publishes its command.
+        const selected = await layouts.select(created.dashboard, confirmedContext);
+        if (!selected.ok) return projectActionResultForCurrentUiCommand(selected);
         return { ok: true, result: { status: 'changed' } };
       },
     });
     return { ok: true, result: { status: 'opened' } } as const;
-  }, [commandBridge, layouts, newLayoutBody, newLayoutConfirmText, source, select]);
+  }, [commandBridge, layouts, newLayoutBody, newLayoutConfirmText, source]);
   const selected = options.find((option) => option.id === selectedId) ?? null;
   const renameNamedView = React.useCallback((callerContext: ActionExecutorContext) => {
     const summary = selected?.summary;
@@ -161,7 +164,7 @@ export function useCorePageWidgetAreaLayoutBar(
         const name = value.trim();
         if (!name || name === selected.name) return { ok: true, result: { status: 'unchanged' } };
         const renamed = await layouts.rename(summary, name, undefined, confirmedContext);
-        if (!renamed.ok) return { ok: false, code: renamed.errorCode, errorCode: renamed.errorCode };
+        if (!renamed.ok) return projectActionResultForCurrentUiCommand(renamed);
         return { ok: true, result: { status: renamed.approvalPending ? 'pending' : 'changed' } };
       },
     });

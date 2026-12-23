@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { createSessionAccountActionExecutor } from './createSessionAccountActionExecutor';
 import { createSessionDaemonAuthorityFixture } from './sessionDaemonAuthority.testkit';
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
@@ -52,7 +52,7 @@ it('separates fresh Agent launches with reused MCP ids while same-key recovery r
     manager: { sessionId },
   });
   const invoke = async (executor: ReturnType<typeof create>, value: ReturnType<typeof input>, actionRequestId: string | number) => {
-    const result = CallToolResultSchema.parse(await executor({ actionId: 'session.spawn_new', input: value }, { requestId: actionRequestId }));
+    const result = CallToolResultSchema.parse(await executor({ actionId: 'session.spawn_new', input: value }, { mcpReq: { id: actionRequestId } }));
     const text = result.content.find(block => block.type === 'text');
     if (text?.type !== 'text') throw new Error('Missing Action tool result');
     return { isError: result.isError, value: JSON.parse(text.text) as unknown };

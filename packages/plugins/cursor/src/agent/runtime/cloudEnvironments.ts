@@ -79,20 +79,9 @@ async function listCursorCloudEnvironments(
   });
   signal.throwIfAborted();
 
-  if (response.status === 401 || response.status === 403) {
-    throw new PluginError({ code: 'provider_endpoint_auth_required',
-      message: 'Cursor Cloud refused to list environments with the selected API key.',
-      details: { status: response.status }, effectAttempted: false });
-  }
-  if (response.status < 200 || response.status >= 300) {
-    throw new PluginError({ code: 'cursor_cloud_environment_http_failed',
-      message: `Cursor Cloud could not list environments (HTTP ${response.status}).`,
-      details: { status: response.status }, effectAttempted: false });
-  }
-
   let payload: unknown;
   try {
-    payload = cloud.readJson(response);
+    payload = cloud.readJson(response, 'GET', 'cursor_cloud_environment_http_failed');
   } catch (error) {
     if (error instanceof SyntaxError) throw invalidResponse();
     throw error;
@@ -115,7 +104,7 @@ const run: ActionHandler<ReturnType<typeof inputs.parse>, ReturnType<typeof outp
 
 export const cursorCloudEnvironmentActions = {
   [localId]: {
-    title: 'List Cursor Cloud environments',
+    title: { key: 'plugins.agent.cursor.actions.cloud-environments', fallback: 'List Cursor Cloud environments' },
     surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
     readOnly: true, returnsContent: 'none',
     dangerLevel: 'safe',

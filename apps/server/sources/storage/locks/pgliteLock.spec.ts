@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -34,8 +35,8 @@ describe("storage/pgliteLock", () => {
     it("gives concurrent callers a single database owner", async () => {
         const dbDir = await makeTempDir();
         createdPaths.push(dbDir);
-        const published = Promise.withResolvers<void>();
-        const continueFirst = Promise.withResolvers<void>();
+        const published = createDeferred<void>();
+        const continueFirst = createDeferred<void>();
         lockPublicationBoundary.afterPublish = async (path) => {
             if (path !== getPgliteDirLockPath(dbDir)) return;
             lockPublicationBoundary.afterPublish = undefined;

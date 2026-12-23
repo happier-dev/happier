@@ -1,11 +1,10 @@
 import { randomUUID } from 'crypto';
-import { chmod, mkdir, open, readdir, rm, stat } from 'fs/promises';
-import { tmpdir } from 'os';
-import { dirname, join, relative, isAbsolute } from 'path';
+import { open, rm, stat } from 'fs/promises';
+import { join, relative, isAbsolute, sep, posix } from 'path';
 
-import { isPidPresent } from '@happier-dev/cli-common/process';
+import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
+import { computeCanonicalDomainSeparatedHexDigest, type SessionAttachmentHandleV1 } from '@happier-dev/protocol';
 import type { UploadTransferTarget } from './uploadTransferTarget.js';
-import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol';
 
 type IssuedAttachment = Readonly<{
   handle: SessionAttachmentHandleV1;
@@ -99,8 +98,8 @@ export class TransferSessionStore {
   private readonly completedUploads = new Map<string, {
     artifact: CompletedUploadArtifact; expiresAt: number; activeOperationCount: number; nativeOwner?: NativeTransferSessionOwner;
   }>();
-  private readonly baseTempRoot: string;
-  private readonly tempRoot: string;
+  private readonly tempParent: string | undefined;
+  private tempRoot: string | null = null;
   private readonly ttlMs: number;
   private readonly ownsExpiryTrigger: boolean;
   private readonly pendingClosures = new Set<Promise<void>>();
@@ -108,48 +107,17 @@ export class TransferSessionStore {
   private expiryTimerAt: number | null = null;
   private disposed = false;
   private disposePromise: Promise<void> | null = null;
-  private abandonedRootSweepPromise: Promise<void> | null = null;
 
   constructor(deps: TransferSessionStoreDeps) {
     this.ttlMs = Math.max(1000, Math.floor(deps.ttlMs));
     this.ownsExpiryTrigger = deps.expiryTrigger === 'self';
-    const overrideTempRoot = typeof deps.tempRoot === 'string' && deps.tempRoot.trim().length > 0
-      ? deps.tempRoot.trim()
-      : null;
-    const baseTempRoot = overrideTempRoot ?? join(tmpdir(), 'happier', 'file-transfers');
-    this.baseTempRoot = baseTempRoot;
-    this.tempRoot = join(baseTempRoot, `${process.pid}-${randomUUID()}`);
+    this.tempParent = deps.tempRoot?.trim() || undefined;
   }
 
   private assertOpen(): void {
     if (this.disposed) {
       throw new Error('Transfer session store is disposed');
     }
-  }
-
-  async ensureTempRoot(): Promise<void> {
-    this.assertOpen();
-    this.abandonedRootSweepPromise ??= this.removeDeadProcessRootsBestEffort();
-    await this.abandonedRootSweepPromise;
-    await mkdir(this.tempRoot, { recursive: true, mode: 0o700 });
-    if (process.platform !== 'win32') {
-      // Best effort: keep transfer temp dirs private. Parent traversal also matters, but this is a useful default.
-      await chmod(this.tempRoot, 0o700).catch(() => undefined);
-    }
-  }
-
-  private async removeDeadProcessRootsBestEffort(): Promise<void> {
-    const entries = await readdir(this.baseTempRoot, { withFileTypes: true }).catch(() => []);
-    await Promise.all(entries.map(async (entry) => {
-      if (!entry.isDirectory()) return;
-      const match = /^(?<pid>[1-9]\d*)-[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.exec(entry.name);
-      const ownerPid = Number(match?.groups?.pid ?? Number.NaN);
-      if (!Number.isSafeInteger(ownerPid) || ownerPid <= 0 || isPidPresent(ownerPid)) {
-        // Unowned legacy roots and roots belonging to a possibly-live process are preserved.
-        return;
-      }
-      await rm(join(this.baseTempRoot, entry.name), { recursive: true, force: true }).catch(() => undefined);
-    }));
   }
 
   private beginSessionOperation<TSession extends { activeOperationCount: number }>(
@@ -312,10 +280,9 @@ export class TransferSessionStore {
     hash: UploadSession['hash'];
   }>): Promise<UploadSession> {
     this.assertOpen();
-    await this.ensureTempRoot();
+    this.tempRoot ??= createHappierTempDir({ purpose: 'file-transfers', root: this.tempParent, lifetime: 'process' });
     const uploadId = randomUUID();
     const tempPath = join(this.tempRoot, `${uploadId}.upload`);
-    await mkdir(dirname(tempPath), { recursive: true });
     const file = await open(tempPath, 'w');
     const session: UploadSession = {
       uploadId,
@@ -380,17 +347,45 @@ export class TransferSessionStore {
     return handle;
   }
 
-  /** Directory totals come from this Session's issued files, never a caller-supplied descriptor. */
-  issueDirectoryAttachment(input: Readonly<{ uploadId: string; sessionId: string; filePath: string; name: string; displayPath: string; attachmentId?: string }>): SessionAttachmentHandleV1 {
-    const files = new Map<string, number>();
+  /** Commit the layout created by the receiver and the latest issued files in this Session. */
+  issueDirectoryAttachment(input: Readonly<{
+    uploadId: string; sessionId: string; filePath: string; name: string; displayPath: string;
+    directoryPaths: readonly string[]; attachmentId?: string;
+  }>): SessionAttachmentHandleV1 {
+    const files = new Map<string, IssuedAttachment>();
     for (const issued of this.attachments.values()) {
+      if (issued.handle.sessionId !== input.sessionId || issued.mimeType === 'inode/directory') continue;
       const path = relative(input.filePath, issued.filePath);
-      if (issued.handle.sessionId === input.sessionId && issued.mimeType !== 'inode/directory'
-        && path && path !== '..' && !path.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) && !isAbsolute(path)) {
-        files.set(issued.filePath, issued.sizeBytes);
+      if (path && path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path)) {
+        files.set(path.split(sep).join('/'), issued);
       }
     }
-    return this.issueAttachment({ ...input, sizeBytes: [...files.values()].reduce((sum, size) => sum + size, 0), mimeType: 'inode/directory' });
+    const directories = new Set<string>();
+    const addDirectory = (path: string) => {
+      while (path && path !== '.' && !directories.has(path)) {
+        directories.add(path);
+        path = posix.dirname(path);
+      }
+    };
+    for (const directory of input.directoryPaths) {
+      addDirectory(relative(input.filePath, directory).split(sep).join('/'));
+    }
+
+    const fileParts: string[] = [];
+    let sizeBytes = 0;
+    let hasAllFileDigests = true;
+    for (const path of [...files.keys()].sort()) {
+      const { sizeBytes: fileSize, sha256 } = files.get(path)!;
+      sizeBytes += fileSize;
+      addDirectory(posix.dirname(path));
+      if (sha256) fileParts.push('file', path, String(fileSize), sha256);
+      else hasAllFileDigests = false;
+    }
+    const sha256 = hasAllFileDigests ? computeCanonicalDomainSeparatedHexDigest(
+      'happier.session-attachment.directory.v1',
+      [...[...directories].sort().flatMap(path => ['directory', path]), ...fileParts],
+    ) : undefined;
+    return this.issueAttachment({ ...input, sizeBytes, sha256, mimeType: 'inode/directory' });
   }
 
   getIssuedAttachment(handle: SessionAttachmentHandleV1): IssuedAttachment | null {
@@ -412,7 +407,7 @@ export class TransferSessionStore {
   refreshUploadExpiry(uploadId: string): void {
     const session = this.uploads.get(uploadId);
     if (session) {
-      session.expiresAt = 'nativeOwner' in session ? session.nativeOwner.readExpiry?.() ?? session.expiresAt : Date.now() + this.ttlMs;
+      session.expiresAt = ('nativeOwner' in session ? session.nativeOwner.readExpiry?.() : undefined) ?? Date.now() + this.ttlMs;
     }
   }
 
@@ -551,7 +546,7 @@ export class TransferSessionStore {
   refreshDownloadExpiry(downloadId: string): void {
     const session = this.downloads.get(downloadId);
     if (session) {
-      session.expiresAt = 'nativeOwner' in session ? session.nativeOwner.readExpiry?.() ?? session.expiresAt : Date.now() + this.ttlMs;
+      session.expiresAt = ('nativeOwner' in session ? session.nativeOwner.readExpiry?.() : undefined) ?? Date.now() + this.ttlMs;
     }
   }
 
@@ -600,7 +595,7 @@ export class TransferSessionStore {
           }
         }),
       ]);
-      await rm(this.tempRoot, { recursive: true, force: true }).catch(() => undefined);
+      if (this.tempRoot !== null) await removeHappierTempDirAsync(this.tempRoot).catch(() => undefined);
     })();
 
     return await this.disposePromise;

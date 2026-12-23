@@ -196,6 +196,8 @@ describe('registerWorkspaceFileListHandler', () => {
             [
                 '--no-config',
                 '--files',
+                '--threads',
+                expect.stringMatching(/^[12]$/u),
                 '--hidden',
                 '--line-buffered',
                 '--iglob',
@@ -210,6 +212,7 @@ describe('registerWorkspaceFileListHandler', () => {
             expect.objectContaining({
                 cwd: '/repo',
                 signal: controller.signal,
+                scheduling: 'background',
                 maxStdoutBytes: expect.any(Number),
                 maxStderrBytes: expect.any(Number),
                 terminateOnStdoutLimit: true,
@@ -267,5 +270,37 @@ describe('registerWorkspaceFileListHandler', () => {
         await expect(createHandler()({ rootPath: '/repo' })).resolves.toEqual({
             ok: true, paths: [platform === 'win32' ? 'src/a.ts' : 'src/a.ts\r'], truncated: false,
         });
+    });
+    it('passes bounded threads and background scheduling, works in a home folder, and terminates a real rg process on RPC deadlineAtMs', async () => {
+        runRipgrepMock.mockResolvedValue({ exitCode: 0, stdout: 'a.txt\n', stderr: '' });
+        const fakeHome = await mkdtemp(join(tmpdir(), 'happier-ws-list-home-'));
+        const previousHome = process.env.HOME;
+        try {
+            process.env.HOME = fakeHome;
+            const res = await createHandler()({ rootPath: fakeHome });
+            expect(res).toEqual({ ok: true, paths: ['a.txt'], truncated: false });
+            expect(runRipgrepMock).toHaveBeenCalledTimes(1);
+            const [args, options] = runRipgrepMock.mock.calls[0] as [string[], Record<string, unknown>];
+            const threadsIdx = args.indexOf('--threads');
+            expect(threadsIdx).toBeGreaterThanOrEqual(0);
+            expect(Number(args[threadsIdx + 1])).toBeGreaterThanOrEqual(1);
+            expect(Number(args[threadsIdx + 1])).toBeLessThanOrEqual(2);
+            expect(options.scheduling).toBe('background');
+
+            // Real rg child blocked on a FIFO .gitignore must exit promptly on RPC deadlineAtMs
+            if (process.platform !== 'win32') {
+                await promisify(execFile)('mkfifo', [join(fakeHome, '.gitignore')]);
+                const { run } = await vi.importActual<typeof import('@/integrations/ripgrep/index')>('@/integrations/ripgrep/index');
+                runRipgrepMock.mockImplementation(run);
+                const startedAt = Date.now();
+                await expect(createHandler()({ rootPath: fakeHome }, { signal: new AbortController().signal, deadlineAtMs: Date.now() + 150 }))
+                    .rejects.toMatchObject({ name: 'AbortError' });
+                expect(Date.now() - startedAt).toBeLessThan(3000);
+            }
+        } finally {
+            if (previousHome === undefined) delete process.env.HOME;
+            else process.env.HOME = previousHome;
+            await rm(fakeHome, { recursive: true, force: true });
+        }
     });
 });

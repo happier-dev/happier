@@ -54,6 +54,7 @@ export const VOICE_MACHINE_ERROR_TRANSLATION_KEYS = {
  */
 export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     ...HOSTED_VOICE_STOP_COPY,
+    voice_audio_buffer_limit: 'settingsVoice.local.machineErrors.audio_buffer_limit',
     voice_provider_token_limit: 'session.usageLimitRecovery.banner.title',
     voice_provider_dollar_limit: 'session.usageLimitRecovery.banner.title',
     voice_capture_recovered: 'voice.readiness.voice_capture_recovered',
@@ -72,10 +73,12 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     voice_previous_session_stop_failed: 'settingsVoice.local.machineErrors.previous_session_stop_failed',
     voice_agent_selection_unavailable: 'settingsVoice.local.machineErrors.agent_selection_unavailable',
     voice_provider_agent_unavailable: 'settingsVoice.local.machineErrors.provider_agent_unavailable',
+    voice_session_config_rejected: 'settingsVoice.local.machineErrors.session_config_rejected',
     voice_agent_startup_instructions_unsupported: 'settingsVoice.local.machineErrors.agent_selection_unavailable',
     execution_run_protocol_unsupported: 'settingsVoice.local.machineErrors.agent_selection_unavailable',
     [SERVER_UNREACHABLE_ERROR_CODE]: 'settingsPlugins.targetSelection.unreachableThisHome',
     provider_response_invalid: 'settingsVoice.local.machineErrors.provider_response_invalid',
+    plugin_voice_provider_operation_failed: 'settingsVoice.local.machineErrors.provider_response_invalid',
     source_runtime_reload_required: 'session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED',
 } as const;
 
@@ -102,7 +105,8 @@ export function resolveVoiceMachineErrorTranslationKey(
         || (kind === 'transport_disconnect' && copyReason === 'voice_capture_recovered')
         || (kind === 'provider_error' && (copyReason === 'empty_transcript' || copyReason === 'daemon_streaming_stt_runtime_unavailable' || copyReason === 'usage_limit'
             || copyReason === SERVER_UNREACHABLE_ERROR_CODE
-            || copyReason === 'provider_response_invalid' || copyReason === 'source_runtime_reload_required'
+            || copyReason === 'provider_response_invalid' || copyReason === 'plugin_voice_provider_operation_failed'
+            || copyReason === 'source_runtime_reload_required'
             || isHostedVoiceConversationStopCause(copyReason))))
         && isVoiceMachineErrorReasonWithCopy(copyReason)) {
         return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[copyReason];

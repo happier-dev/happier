@@ -529,6 +529,64 @@ describe('native computer route authority', () => {
     expect(effects).toEqual([]);
     await routes.dispose();
   });
+  it.each(['see', 'use'] as const)('binds standalone Voice with %s access to the admitted person and exact share', async access => {
+    native.call.mockImplementation(async ({ name }) => {
+      if (name === 'list_windows') return { structuredContent: { windows: [{ pid: cuaTarget.pid, window_id: cuaTarget.windowId, title: 'Fixture' }] } };
+      if (name === 'get_window_state') return captureResult();
+      if (name === 'check_permissions') return { structuredContent: { x11: true, xsend_event: true } };
+      return { structuredContent: { effect: 'unverifiable' } };
+    });
+    const registry = createMachineLiveStreamCaptureRegistry();
+    const routes = createComputerRoutes({ machineId: 'machine', registry, executablePath: '/managed/cua-driver', defaultDisplayId: ':73',
+      requesterHost: { custodianAccountId: 'owner', installationId: 'installation',
+        readHomeServerIdentityId: async () => 'home', prepareNativeOperation: async () => { throw new Error('Unneeded'); } } });
+    const machineAdmission = { actorAccountId: 'requester', custodianAccountId: 'owner', role: 'manage' as const,
+      machineId: 'machine', installationId: 'installation', encryptionMode: 'plain' as const };
+    const human = { authority: 'present_user' as const, machineAdmission };
+    const voice = { ...human, authority: 'account_automation' as const, surface: 'voice' as const };
+    const other = { ...voice, machineAdmission: { ...machineAdmission, actorAccountId: 'another-manager' } };
+    const request = { machineId: 'machine' };
+    try {
+      expect(await routes.dispatch('computer.target.select', { ...request, target: cuaTarget, access }, human))
+        .toMatchObject({ selectedTarget: cuaTarget, access });
+      const sourceId = registry.list()[0]!.sourceId;
+      const share = { ...request, sourceId };
+      const view = { streamFamily: 'screen', sourceId };
+      expect(await routes.admitSourceViewing(view, human)).toMatchObject({ ok: true });
+      expect(ComputerCaptureResponseV1Schema.parse(await routes.dispatch('computer.capture', share, human)))
+        .toMatchObject({ status: 'captured', sourceId });
+      const nativeCalls = native.tools.length;
+      expect(await routes.dispatch('computer.capture', share, voice)).toMatchObject({ errorCode: 'computer_consent_required' });
+      expect(await routes.dispatch('computer.capture', request, { ...voice, bypassApprovals: true }))
+        .toMatchObject({ errorCode: 'computer_target_selection_required' });
+      expect(await routes.dispatch('computer.capture', share, { ...other, bypassApprovals: true }))
+        .toMatchObject({ errorCode: 'computer_target_not_open' });
+      expect(await routes.admitSourceViewing(view, other)).toEqual({ ok: false, reasonCode: 'capture_source_denied' });
+      expect(await routes.dispatch('computer.target.select', { ...request, target: cuaTarget }, voice))
+        .toMatchObject({ errorCode: 'present_user_required' });
+      expect(await routes.dispatch('computer.target.get', request, voice))
+        .toMatchObject({ errorCode: 'present_user_required' });
+      expect(native.tools).toHaveLength(nativeCalls);
+      const { executor } = policyExecutor(routes);
+      const mounted = { ...voice, bypassApprovals: true, voiceActionTransport: 'mounted_client',
+        externalActionTarget: { kind: 'machine', machineId: 'machine' } } as const;
+      const capture = await executor.execute('computer.capture', share, mounted);
+      expect(capture).toMatchObject({ ok: true, result: { status: 'captured', sourceId } });
+      if (!capture.ok) throw new Error('Expected a captured picture');
+      const observation = ComputerCaptureResponseV1Schema.parse(capture.result);
+      if (observation.status !== 'captured') throw new Error('Expected a captured picture');
+      expect(await executor.execute('computer.target.get', request, mounted)).toMatchObject({
+        ok: false, errorCode: 'action_disabled', details: { reason: 'unsupported_surface' },
+      });
+      expect(await executor.execute('computer.input', { ...share, captureId: observation.captureId,
+        operation: { kind: 'click', x: 1, y: 1 } }, mounted))
+        .toMatchObject({ ok: true, result: access === 'see'
+          ? { status: 'failed', code: 'computer_access_read_only' } : { status: 'dispatched' } });
+      await routes.dispatch('computer.target.close', share, human);
+      expect(await routes.dispatch('computer.capture', share, { ...voice, bypassApprovals: true }))
+        .toMatchObject({ errorCode: 'computer_target_not_open' });
+    } finally { await routes.dispose(); }
+  });
   it('resolves the native route owner at dispatch without unrelated feature refresh', async () => {
     const routes = createComputerRoutes({ machineId: 'machine', executablePath: '/managed/cua-driver', registry: createMachineLiveStreamCaptureRegistry() });
     const execute = createDaemonRuntimeActionExecutor({ env: { NODE_ENV: 'test' }, resolveRouteOwners: () => ({ computer: routes }), resolveServerFeaturesSnapshot: () => undefined });

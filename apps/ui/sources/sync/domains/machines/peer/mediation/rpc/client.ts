@@ -13,6 +13,7 @@ import { markRpcRequestDisposition, readRpcRequestDisposition } from '@happier-d
 
 import { createMachineRpcPeerFallbackReceipt, type MachineRpcPeerFallbackReceipt } from './fallback';
 import { runAdmittedMachineRpcRead, type AdmittedMachineRpcReadBinding, type MachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
+import { isAbortError } from '@/sync/http/abortError';
 
 export type MachineRpcDirectRouteResolution =
     | Readonly<{
@@ -117,7 +118,7 @@ export function createPrivateContinuationTransportError(
         markRpcRequestDisposition(error, 'outcomeUnknown');
         return error;
     }
-    const isAbort = signal?.aborted === true || (cause instanceof Error && cause.name === 'AbortError');
+    const isAbort = signal?.aborted === true || isAbortError(cause);
     const typedCode = readActionErrorCodeV1(cause);
     const rpcErrorCode = readRpcErrorCode(cause);
     const code = isAbort ? (typedCode ?? 'cancelled') : (typedCode ?? 'internal_error');

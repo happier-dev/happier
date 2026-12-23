@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
 
 import { createEmptyUsageCost, createEmptyUsageTokens } from '../usageMetrics';
+import { buildUsageActivity } from './buildUsagePremiumSections';
 import { resolveScopedUsageContributions, type ScopedUsageEventRow } from './resolveScopedUsageContributions';
 
 function checkpoint(id: string, time: number, input: number, cacheRead: number | null,
@@ -57,4 +58,69 @@ describe('cumulative overlap accounting', () => {
                 return cumulativeTotal;
             })).toEqual(expectedTotals);
         });
+
+    // OpenRouter documents null cache fields; the Claude Agent passes them through and reports zeros in its running total.
+    it.each([
+        ['every turn reports a total', [true, true, true]],
+        ['no turn reports a total', [false, false, false]],
+        ['only the first turn lacks a total', [false, true, true]],
+        ['only the last turn lacks a total', [true, true, false]],
+    ].flatMap(([name, reportsTotal]) => [undefined, false, true].map(outputIncludesReasoning =>
+        [name, outputIncludesReasoning, reportsTotal])) as [string, boolean | undefined, boolean[]][],
+    )('counts each turn once beside a running total when %s (output includes thinking: %s)', (_name, outputIncludesReasoning, reportsTotal) => {
+        const runtime = (id: string, time: number, scope: string, tokens: Partial<ScopedUsageEventRow['tokens']>): ScopedUsageEventRow => ({
+            ...checkpoint(id, time, 0, null, 'same'), source: scope === 'turn_delta' ? 'claude-assistant-usage' : 'claude-sdk-result',
+            scope, isCumulative: scope !== 'turn_delta', turnId: scope === 'turn_delta' ? id : null,
+            metadata: outputIncludesReasoning === undefined ? null
+                : { usageAccounting: { inputIncludesCache: false, outputIncludesReasoning } },
+            tokens: { ...createEmptyUsageTokens(), ...tokens },
+        });
+        const rows = reportsTotal.flatMap((complete, index) => {
+            const turn = index + 1;
+            return [
+                runtime(`turn-${turn}`, turn * 10, 'turn_delta', { input: 1_000, output: 100,
+                    ...(complete ? { cacheRead: 0, cacheWrite: 0, total: 1_100 } : {}) }),
+                runtime(`running-${turn}`, turn * 10 + 1, 'session_final',
+                    { input: turn * 1_000, output: turn * 100, cacheRead: 0, cacheWrite: 0, total: turn * 1_100 }),
+            ];
+        });
+        const { totalContributions } = resolveScopedUsageContributions(rows);
+        const sum = (read: (tokens: ScopedUsageEventRow['tokens']) => number | null) =>
+            totalContributions.reduce((total, { tokens }) => total + (read(tokens) ?? 0), 0);
+        expect({ reported: sum(tokens => tokens.total), measured: sum(tokens => resolveUsageMeasuredTokens(tokens).total) })
+            .toEqual({ reported: 3_300, measured: 3_300 });
+    });
+
+    describe('recorded activity', () => {
+        type Record = Readonly<{ tokens?: number | null; cost?: number; path?: 'native' | 'runtime' }>;
+        const row = (id: string, time: number, scope: string, { tokens, cost, path }: Record): ScopedUsageEventRow => ({
+            ...checkpoint(id, time, 0, null, 'same'), source: `claude-${scope}`, scope, isCumulative: scope !== 'turn_delta',
+            turnId: scope === 'turn_delta' ? id : null,
+            tokens: { ...createEmptyUsageTokens(), ...(tokens == null ? {} : { input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, total: tokens }) },
+            cost: { ...createEmptyUsageCost(), ...(cost === undefined ? {} : { reportedUsd: cost, costSource: 'provider_reported_api_equivalent' }) },
+            metadata: path ? { usageAccounting: { path, status: 'available', historyComplete: true, nativeSessionKey: 'b'.repeat(64) } } : null,
+        });
+        const message = (record: Record) => ['turn_delta', record] as const;
+        const total = (record: Record) => ['session_final', record] as const;
+
+        it.each([
+            ['turns whose result repeats them and adds their cost', [message({ tokens: 10 }), total({ tokens: 10, cost: 1 }), message({ tokens: 5 }), total({ tokens: 15, cost: 2 })], 2],
+            ['several messages in one turn', [message({ tokens: 10 }), message({ tokens: 5 }), total({ tokens: 15, cost: 1 })], 2],
+            ['a total with tokens that no message reported', [message({ tokens: 10 }), total({ tokens: 25, cost: 1 })], 2],
+            ['a total without any message', [total({ tokens: 10 })], 1],
+            ['turns that send only their result', [total({ tokens: 10, cost: 1 }), total({ tokens: 25, cost: 2 }), total({ tokens: 30, cost: 3 })], 3],
+            ['a repeated total with later cost', [total({ tokens: 10, cost: 1 }), total({ tokens: 10, cost: 2 })], 1],
+            ['known zeros, repeated', [message({ tokens: 0 }), total({ tokens: 0 })], 1],
+            ['a source that measures nothing', [message({ tokens: null }), message({ tokens: null })], 2],
+            ['a total after unmeasured messages', [message({ tokens: null }), total({ tokens: 10 })], 2],
+            ['cost without tokens for counted messages', [message({ tokens: 10 }), total({ cost: 1 })], 1],
+            ['cost without tokens or messages', [total({ cost: 1 })], 1],
+            ['captured messages beside a live total', [message({ tokens: 10, path: 'native' }), total({ tokens: 10, cost: 1, path: 'runtime' })], 1],
+        ] as const)('counts %s', (_name, records, expected) => {
+            const rows = records.map(([scope, record], index) => row(`record-${index}`, index + 1, scope, record));
+            const { totalContributions } = resolveScopedUsageContributions(rows);
+            const days = buildUsageActivity(totalContributions, undefined)?.calendarDays ?? [];
+            expect(days.reduce((sum, day) => sum + day.eventCount, 0)).toBe(expected);
+        });
+    });
 });

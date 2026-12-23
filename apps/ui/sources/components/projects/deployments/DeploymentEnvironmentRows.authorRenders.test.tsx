@@ -38,6 +38,7 @@ const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflo
 const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { AllDeploymentsGroups } = await import('./AllDeploymentsGroups');
 const { SERVICES_APPS_COLLECTION_ID } = await import('./DeploymentEnvironmentRows');
+const { ServiceBylineFact } = await import('./ServiceColumnCell');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const declarations = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
 const previous = storage.getState();
@@ -88,6 +89,80 @@ it('draws Services Apps columns in the saved order', async () => {
   const columns = screen.findAll(node => typeof node.type === 'string'
     && typeof node.props.testID === 'string' && node.props.testID.startsWith(prefix));
   expect(columns.map(node => node.props.testID.slice(prefix.length))).toEqual(['state', 'lastDeploy', 'runsOn']);
+});
+
+it('keeps a contributed byline until its column is actually shown', async () => {
+  const serverId = await homes.addHome({ name: 'Services', serverUrl: 'https://services-byline.test', accountId: 'viewer' });
+  storage.setState({ profileScope: { serverId, accountId: 'viewer' } });
+  homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+
+  const authored = createServiceColumnSource().manifest;
+  const manifest = PluginManifestV2Schema.parse({
+    ...authored,
+    contributes: { ...authored.contributes, ui: { ...authored.contributes?.ui,
+      listExtensions: authored.contributes?.ui?.listExtensions?.map(extension => ({
+        ...extension, filterFields: extension.filterFields?.map(field => ({
+          ...field, byline: true, ...(field.column ? { column: { ...field.column, width: 260 } } : {}),
+        })),
+      })),
+    } },
+  });
+  const projection = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest), undefined, {
+    id: manifest.id, version: manifest.version, displayName: 'Requests', enabled: true,
+    source: { kind: 'bundled', locator: manifest.id },
+  });
+  const field = 'com.acme.requests/requests';
+  const columns = { collectionId: SERVICES_APPS_COLLECTION_ID };
+  const setPlacement = (placement: 'pinned' | 'hidden') => storage.setState({ settings: settingsParse({
+    collectionColumnPreferencesV1: {
+      [SERVICES_APPS_COLLECTION_ID]: { orderedIds: ['state', field], placements: { [field]: placement } },
+    },
+  }) });
+  setPlacement('pinned');
+  const items: EnvironmentItem[] = [{
+    environment: createDeploymentEnvironmentHeaderV1({ id: 'release-app', serverId }),
+    title: 'Release App',
+    currentDeployment: createDeploymentReceiptHeaderV1({ state: 'succeeded' }),
+  }];
+  function Rows() {
+    const lifetime = useServerCredentialAccountScopeBindings([serverId]).get(serverId) ?? null;
+    const fallback = declarations.useAppShellPluginUiProjection(value => value);
+    return lifetime ? <declarations.AppShellPluginUiProjectionValueProvider
+      value={{ ...fallback, phase: 'current', accountLifetime: lifetime, pluginUiProjection: projection }}>
+      <AllDeploymentsGroups items={items} serverId={serverId} lifetime={lifetime} columns={columns} />
+    </declarations.AppShellPluginUiProjectionValueProvider> : null;
+  }
+
+  const screen = await renderScreen(<Rows />);
+  const base = 'all-deployments.row.release-app';
+  const stage = screen.findHostByTestId('all-deployments.table:stage');
+  expect(stage).not.toBeNull();
+  const resize = (width: number) => act(async () => {
+    stage!.props.onLayout({ nativeEvent: { layout: { width, height: 100, x: 0, y: 0 } } });
+  });
+  const column = () => screen.findByTestId(`${base}:column:${field}`);
+  // The mounted consumer opens scalar demand. The live replay supplies its real collector value.
+  const byline = () => screen.findAllByType(ServiceBylineFact).filter(node => node.props.testID === `${base}:byline:${field}`);
+  await resize(1100);
+  expect(column()).not.toBeNull();
+  expect(byline()).toHaveLength(0);
+
+  await act(async () => setPlacement('hidden'));
+  expect(column()).toBeNull();
+  expect(byline()).toHaveLength(1);
+
+  await act(async () => setPlacement('pinned'));
+  await resize(600);
+  expect(screen.findByTestId(`${base}:column:state`)).not.toBeNull();
+  expect(column()).toBeNull();
+  expect(byline()).toHaveLength(1);
+
+  await resize(390);
+  expect(column()).toBeNull();
+  expect(byline()).toHaveLength(1);
+  await resize(1100);
+  expect(column()).not.toBeNull();
+  expect(byline()).toHaveLength(0);
 });
 
 it('registers Requests only for the Apps viewport and releases them on scroll and hide', async () => {

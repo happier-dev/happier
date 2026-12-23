@@ -2,6 +2,7 @@ import { addUsageMeasurements } from '@happier-dev/protocol/usage/usageAggregati
 import { bundledUsageModelPriceCatalog, estimateUsageModelCost, repriceUsageAnalyticsResponse,
     UsageAnalyticsQueryRequestSchema, UsageEventIngestRequestSchema } from "@happier-dev/protocol";
 import { getUsageAnalyticsQueryRequestKey } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { readUsageOldestAccountingObservation } from '@happier-dev/protocol/usage/projectUsageQueryDelivery';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
@@ -224,7 +225,7 @@ describe("usageQueryService scoped aggregation", () => {
         expect(account.contributions).toHaveLength(3);
     });
 
-    it('hydrates window fold groups while retaining exact historical coverage and legacy evidence', async () => {
+    it('hydrates admitted subjects and retains legacy bridges across bounded ranges', async () => {
         const owner = await createUsageOwner('thin-history');
         const bridged = await db.session.create({ data: { accountId: owner.accountId, tag: 'thin-history-bridge',
             encryptionMode: 'e2ee', metadata: 'ciphertext' } });
@@ -267,8 +268,8 @@ describe("usageQueryService scoped aggregation", () => {
         }
         const projected = projectUsageAnalytics(scalar, request);
         expect(projected.totals.tokens.total).toBe(20);
-        expect(projected.coverage?.sources.find(source => source.source === 'historical-only')?.eventCount).toBe(1);
-        expect(projected.coverage?.sources.filter(source => source.source === 'historical-only')).toHaveLength(128);
+        expect(projected.coverage?.sources.some(source => source.source === 'historical-only')).toBe(false);
+        expect(projected.coverage?.sources).toContainEqual(expect.objectContaining({ source: 'baseline', eventCount: 1 }));
         expect(projected.coverage?.reasons).toContain('incomplete_history');
         expect(prepareUsageAnalyticsSnapshot(scalar, request).rows, 'post-commit body normalization scales with selected fold history').toHaveLength(2);
         expect(prepareUsageAnalyticsSnapshot(batch.snapshots.get(getUsageAnalyticsQueryRequestKey(request))!, request).rows).toHaveLength(2);
@@ -276,6 +277,30 @@ describe("usageQueryService scoped aggregation", () => {
         expect(mixed.snapshots.get(getUsageAnalyticsQueryRequestKey(allHistory))!.rows).toHaveLength(baseline.rows.length);
         expect(JSON.stringify(projectUsageAnalytics(mixed.snapshots.get(getUsageAnalyticsQueryRequestKey(allHistory))!, allHistory)))
             .toBe(JSON.stringify(projectUsageAnalytics(baseline, allHistory)));
+    });
+
+    it('chooses the same equal-time coverage witness after SQLite native compatibility lookup', async () => {
+        const owner = await createUsageOwner('coverage-witness-tie');
+        const observation = (time: number) => ({
+            ...buildUsageEvent({ ...owner, observedAt: new Date(time).toISOString(), scope: 'turn_delta', totalTokens: 1 }),
+            createdAt: new Date(time),
+        });
+        await db.usageEvent.createMany({ data: [
+            { ...observation(150), id: `${owner.sessionId}-c`, source: 'other',
+                metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true, asOfMs: 155 } } },
+            { ...observation(150), id: `${owner.sessionId}-b`, source: 'preferred',
+                metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true, asOfMs: 155 } } },
+            { ...observation(160), id: `${owner.sessionId}-a`, source: 'other',
+                metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true, asOfMs: 155 } } },
+            { ...observation(170), id: `${owner.sessionId}-d`, source: 'native',
+                metadata: { usageAccounting: { path: 'native', status: 'available', nativeSessionId: 'native-thread', asOfMs: 175 } } },
+        ] });
+        const result = await queryUsageAnalytics(owner.accountId,
+            UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 100, endMs: 200 } }));
+        expect(result.coverage?.sources.map(({ source, eventCount }) => ({ source, eventCount }))).toEqual([
+            { source: 'preferred', eventCount: 1 }, { source: 'other', eventCount: 2 }, { source: 'native', eventCount: 1 },
+        ]);
+        expect(readUsageOldestAccountingObservation(result)).toEqual({ source: 'preferred', asOfMs: 155 });
     });
 
     it('defers full Usage body normalization until its two-phase capture has committed', async () => {
@@ -725,6 +750,41 @@ describe("usageQueryService scoped aggregation", () => {
             expect.objectContaining({ key: "codex_app_server", tokens: expect.objectContaining({ total: 80 }) }),
             expect.objectContaining({ key: "legacy_usage_report", tokens: expect.objectContaining({ total: 40 }) }),
         ]));
+    });
+
+    it('excludes unrelated earlier coverage while retaining the admitted Session baseline', async () => {
+        const owner = await createUsageOwner('coverage-window');
+        const prior = '2026-07-01T10:00:00Z';
+        const inside = '2026-07-02T10:00:00Z';
+        await db.usageEvent.createMany({ data: [
+            { ...buildUsageEvent({ ...owner, observedAt: prior, scope: 'turn_delta', totalTokens: 99 }),
+                sessionId: null, source: 'independent' },
+            ...[prior, inside].map((observedAt, index) => ({
+                ...buildUsageEvent({ ...owner, observedAt, scope: 'session_cumulative', totalTokens: index ? 120 : 100 }),
+                metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true, asOfMs: Date.parse(observedAt) } },
+            })),
+        ] });
+        const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: {
+            startMs: Date.parse('2026-07-02'), endMs: Date.parse('2026-07-03'),
+        } });
+        const result = await queryUsageAnalytics(owner.accountId, query);
+        expect(result.totals.tokens.total).toBe(20);
+        expect(result.coverage?.sources).toEqual([expect.objectContaining({
+            source: 'codex_app_server', eventCount: 2, asOfMs: Date.parse(inside), historyComplete: true,
+        })]);
+        expect(result.coverage?.range.complete).toBe(true);
+
+        await db.usageEvent.createMany({ data: [106, 110, 115].map((totalTokens, index) => {
+            const observedAt = `2026-07-01T1${index + 1}:00:00Z`;
+            return { ...buildUsageEvent({ ...owner, observedAt, scope: 'session_cumulative', totalTokens }),
+                metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true,
+                    asOfMs: Date.parse(observedAt) } } };
+        }) });
+        const replayed = await queryUsageAnalytics(owner.accountId, query);
+        expect(replayed.totals.tokens.total).toBe(5);
+        expect(replayed.coverage?.sources).toEqual([expect.objectContaining({
+            source: 'codex_app_server', eventCount: 5, asOfMs: Date.parse(inside), historyComplete: true,
+        })]);
     });
 
     it("subtracts the pre-range baseline before totals, model filtering and activity", async () => {

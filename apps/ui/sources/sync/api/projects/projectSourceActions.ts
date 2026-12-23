@@ -4,7 +4,7 @@ import {
     PROJECT_SOURCES_READ_BATCH_PATH_V1, ProjectSourcesReadBatchOutputV1Schema, ProjectSourcesFailureV1Schema,
     type ProjectSourcesReadOutputV1,
     ProjectSourcesCreateInputV1Schema, ProjectSourcesCreateOutputV1Schema,
-    ProjectSourcesUpdateInputV1Schema, ProjectSourcesUpdateOutputV1Schema,
+    ProjectSourcesUpdateInputV1Schema, ProjectSourcesUpdateOutputV1Schema, type ProjectSourcesUpdateInputV1,
     ProjectSourcesDeleteInputV1Schema, ProjectSourcesDeleteOutputV1Schema,
     type ProjectSourceListItemV1, type ProjectSourcesFailureV1,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -16,6 +16,7 @@ import type { CredentialAuthorityKind } from '@/auth/context/credentialAuthority
 import type { ServerFetch } from '@/sync/http/client';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { changesProjectSourceAudienceV1, prepareProjectSourceUpdateV1, type ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { withUiPromptLibraryArtifactReader } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -84,6 +85,8 @@ export function createProjectSourceActionDeps(account: SourceAccountPort, option
     listedRequirements?: ListedProjectSourceRequirements;
     /** Keyholder delivery of the Source's deployment content to its committed audience (best effort). */
     prepareDeploymentRecipients?(input: Readonly<{ serverId: string; projectSourceId: string }>, context?: ActionExecutorContext): Promise<unknown>;
+    prepareTelemetryCollectorGrant?(input: ProjectSourcesUpdateInputV1, context?: ActionExecutorContext):
+        ReturnType<NonNullable<Parameters<typeof prepareProjectSourceUpdateV1>[0]['prepareTelemetryCollectorGrant']>>;
 }> = {}) {
     const scopeFailure = (error: unknown): ActionExecuteFailure | null => error instanceof Error
         && 'code' in error && error.code === 'action_account_scope_changed'
@@ -192,12 +195,18 @@ export function createProjectSourceActionDeps(account: SourceAccountPort, option
             return inSourceHome(input.serverId, () => request('/v1/projects/sources', 'POST', input, ProjectSourcesCreateOutputV1Schema, context));
         },
         projectSourcesUpdate: async (raw: Parameters<typeof ProjectSourcesUpdateInputV1Schema.parse>[0], context?: ActionExecutorContext) => {
-            const input = ProjectSourcesUpdateInputV1Schema.parse(raw);
+            let input = ProjectSourcesUpdateInputV1Schema.parse(raw);
             return inSourceHome(input.serverId, async () => {
                 if (input.patch.attachment?.kind === 'attach' || changesProjectSourceAudienceV1(input)) {
                     account.assertCurrent();
+                    const opened = context?.surface === 'ui' && account.credentialAuthorityKind === 'account'
+                        && isPresentUserHostInvocation(context) ? context.openedProjectSourceForUpdate : undefined;
+                    const openedSource = opened?.accountId === account.accountId
+                        && areServerProfileIdentifiersEquivalent(opened.serverId, account.serverId) ? opened.source : undefined;
                     const admission = await prepareProjectSourceUpdateV1({
-                        input, signal: context?.signal,
+                        input, openedSource, signal: context?.signal,
+                        prepareTelemetryCollectorGrant: options.prepareTelemetryCollectorGrant
+                            ? request => options.prepareTelemetryCollectorGrant!(request, context) : undefined,
                         readSource: () => request(`/v1/projects/sources/${encodeURIComponent(input.sourceId)}?serverId=${encodeURIComponent(input.serverId)}`,
                             'GET', undefined, ProjectSourcesReadOutputV1Schema, context),
                         readArtifact: async (ref, options) => {
@@ -214,6 +223,9 @@ export function createProjectSourceActionDeps(account: SourceAccountPort, option
                     });
                     account.assertCurrent();
                     if (!admission.ok) return admission;
+                    if (admission.telemetryCollectorGrant !== undefined) {
+                        input = { ...input, patch: { ...input.patch, telemetryCollectorGrant: admission.telemetryCollectorGrant } };
+                    }
                 }
                 const updated = await request(`/v1/projects/sources/${encodeURIComponent(input.sourceId)}`, 'PATCH', input, ProjectSourcesUpdateOutputV1Schema, context);
                 if (changesProjectSourceAudienceV1(input) && 'ok' in updated && updated.ok === true) {

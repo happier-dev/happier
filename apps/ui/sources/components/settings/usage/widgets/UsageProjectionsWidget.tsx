@@ -20,13 +20,14 @@ import {
   UsageMeterRow,
   UsageMeterStack,
 } from '@/components/settings/connectedServices/usage/UsageMeterRow';
-import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { useWidgetFrameBodyCaption, useWidgetFrameBodySummary } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { NoticeLine } from '@/components/ui/lists/NoticeLine';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Text } from '@/components/ui/text/Text';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { visuallyHiddenStyle } from '@/components/ui/accessibility/visuallyHiddenStyle';
 import { Typography } from '@/constants/Typography';
 import { getPreferredLanguage, t } from '@/text';
@@ -34,6 +35,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { useUsageChartDetails } from './usageMountedControls';
 import { usageSignatureAccent } from '../usageAccent';
 import {
+  joinUsageCaption,
   leadingUsageRows,
   UsageBodyInsufficient,
   UsageBodyReading,
@@ -319,18 +321,6 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
   ] : []);
   const chooseWindow = React.useCallback((key: string) => { void windowCommands.invoke(key); }, [windowCommands.invoke]);
   const details = useUsageChartDetails(t(`usage.widgets.${props.id}`), !list && Boolean(focus?.window.pace), true);
-  if (accounts.length === 0) {
-    return (
-      <View style={styles.body}>
-        <UsagePlansNothingRead
-          testID={`${props.testID}.none`}
-          slice={props.slice}
-          noPlansConnected={projection.noPlansConnected}
-          onRetry={props.model.refresh}
-        />
-      </View>
-    );
-  }
   const stacked = width !== null && width < STACKED_BELOW_PX;
   // A window's row stacks where the shared meter has no room for its projection beside the bar (a half column).
   const rowsStacked = width !== null && width < HAPPIER_PAGE_METRICS.rowStackBelowWidthPx;
@@ -370,6 +360,31 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
   // The chart says where this window stands and where this pace lands at the point it draws them (lab p2burn B1).
   const burnMarks = pace ? readBurnUpMarks(series, pace.depletesAtMs, projectionNowMs) : undefined;
   const depletingStatement = depleting ? planWindowStatement(depleting.window, projectionNowMs) : null;
+  const runOutAt = depleting?.window.pace?.depletesAtMs;
+  const forecast = focus && pace && pace.depletesAtMs === null ? planWindowStatement(focus.window, projectionNowMs) : null;
+  useWidgetFrameBodySummary(depleting && runOutAt != null && depletingStatement ? {
+    figure: formatMoment(runOutAt, projectionNowMs),
+    unit: t('usage.board.plans.projectionRunsOutLabel'),
+    sentence: joinUsageCaption(depleting.name.title, depleting.window.label, depletingStatement.text) || undefined,
+    tone: 'danger',
+  } : focus && focusName && forecast?.kind === 'at_reset' ? {
+    figure: t('common.yes'),
+    unit: t('usage.board.plans.burnProjected'),
+    sentence: joinUsageCaption(focusName.title, focus.window.label, forecast.text, focus.window.resetAtMs === null
+      ? null : t('usage.board.plans.capacityResets', { time: formatMoment(focus.window.resetAtMs, projectionNowMs) })) || undefined,
+  } : null);
+  if (accounts.length === 0) {
+    return (
+      <View style={styles.body}>
+        <UsagePlansNothingRead
+          testID={`${props.testID}.none`}
+          slice={props.slice}
+          noPlansConnected={projection.noPlansConnected}
+          onRetry={props.model.refresh}
+        />
+      </View>
+    );
+  }
   const depletingNote = depleting && depletingStatement ? (
     <NoticeLine
       testID={`${props.testID}.ahead`}
@@ -799,8 +814,12 @@ function PastCycles(props: Readonly<{ account: UsagePlanAccount; window: UsagePl
   );
 }
 
+/** "Ended Dec 14" whole at the default text size; the column grows with the text. */
+const PAST_CYCLE_DATE_WIDTH_PX = 96;
+
 function PastCycleRow(props: Readonly<{ cycle: UsagePlanPastCycle; nowMs: number; testID: string }>) {
   const text = usePlanText();
+  const textScale = useResolvedUiTextScale();
   const { cycle } = props;
   const ended = t('usage.board.plans.pastCycleEnded', {
     time: formatWithCachedDateTimeFormatter(cycle.resetAtMs, undefined, PAST_CYCLE_DATE_FORMAT_OPTIONS),
@@ -820,7 +839,7 @@ function PastCycleRow(props: Readonly<{ cycle: UsagePlanPastCycle; nowMs: number
       : t('usage.board.plans.pastCycleNotMeasured', { reason: planPaceReasonText(value.reason, 'ended') });
   const visual = (
     <View testID={props.testID} style={styles.cycle} accessible accessibilityLabel={`${ended}, ${detail}${value.status === 'available' ? ` · ${formatHappierDataExactShare(value.usedFraction, getPreferredLanguage())}` : ''}`}>
-      <Text style={[styles.cycleWhen, text.detail]} numberOfLines={1}>
+      <Text style={[styles.cycleWhen, text.detail, { width: PAST_CYCLE_DATE_WIDTH_PX * textScale }]} numberOfLines={1}>
         {ended}
       </Text>
       <View style={styles.cycleBody}>
@@ -858,7 +877,6 @@ const ProjectionRow = React.memo(function ProjectionRow(
   const nowMs = Date.now();
   const statement = planWindowStatement(window, nowMs);
   const label = `${props.accountName} · ${window.label}`;
-  const text = usePlanText();
   const expired = window.paceUnavailable === 'stale';
   const statusText = !props.resetOnly && statement.kind === 'unavailable' || statement.kind === 'used_up' ? statement.text : null;
   const reset = statement.kind === 'used_up' ? null : formatPlanResetPhrase(window.resetAtMs, nowMs);
@@ -909,7 +927,7 @@ const ProjectionRow = React.memo(function ProjectionRow(
     <View style={styles.windowRow} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
       {row}
       {caption ? <Text testID={props.staleAtMs !== null ? `${props.testID}.freshness` : `${props.testID}.caption`}
-        style={[styles.quiet, text.detail]} numberOfLines={1}>{caption}</Text> : null}
+        style={styles.rowCaption} numberOfLines={1}>{caption}</Text> : null}
     </View>
   </View>;
 });
@@ -938,6 +956,12 @@ const styles = StyleSheet.create((theme) => ({
     fontVariant: ['tabular-nums'],
   },
   danger: { color: theme.colors.state.danger.textForeground },
+  // A row's own caption ("resets in …") is set at its meter label's size (USAGE 346 N2).
+  rowCaption: {
+    ...Typography.variant('meta'),
+    color: theme.colors.text.tertiary,
+    fontVariant: ['tabular-nums'],
+  },
   multiples: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s16, rowGap: 14 },
   multiple: { flexGrow: 1, minWidth: 0, gap: theme.space.s6, borderRadius: theme.borderRadius.sm },
   multipleTitle: { ...Typography.default('medium'), color: theme.colors.text.secondary },
@@ -947,7 +971,6 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.default('medium'),
     color: theme.colors.text.secondary,
     fontVariant: ['tabular-nums'],
-    width: 96,
   },
   cycleBody: { flex: 1, minWidth: 0, gap: theme.space.s4 },
   targetNote: { ...Typography.default(), color: theme.colors.text.secondary },

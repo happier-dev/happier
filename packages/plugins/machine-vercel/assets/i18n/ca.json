@@ -27,5 +27,8 @@
   "machineVercel.customSize": "Mida personalitzada",
   "machineVercel.signIn": "Inicia la sessió amb Vercel",
   "machineVercel.signInTeamIdDescription": "Deixa-ho buit per triar entre els teus equips després d'iniciar la sessió.",
-  "machineVercel.projectRequired": "Tria un projecte de Vercel per als sandboxes"
+  "machineVercel.projectRequired": "Tria un projecte de Vercel per als sandboxes",
+  "plugins.machine.vercel.actions.prepare-build": "Genera una instantània preparada de Vercel",
+  "plugins.machine.vercel.actions.prepare-inspect": "Inspecciona la instantània preparada de Vercel",
+  "plugins.machine.vercel.actions.prepare-destroy": "Suprimeix la instantània preparada de Vercel"
 }

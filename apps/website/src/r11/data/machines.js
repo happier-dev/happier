@@ -1147,6 +1147,7 @@ export default {
           body: 'Vitals keep a week of history on the machine itself. When memory runs short, review processes and enable Memory Guard from Vitals.',
           specs: [
             ['Stop and kill', 'Checks it is still the same process first'],
+            ['System limits', 'Open More from to see reported limits, including file watches on Linux'],
             ['Storage', '7-day trash per disk, with Undo'],
             ['Linux sessions', 'A memory ceiling per session'],
             ['Keep awake', 'Keep your machine awake while working'],

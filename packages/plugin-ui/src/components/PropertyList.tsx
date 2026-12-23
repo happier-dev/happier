@@ -267,9 +267,7 @@ export function PropertyList(props: PropertyListProps): ReactElement {
             // Decoration: the value's words already name it, so the mark is not announced a second time.
             <View aria-hidden importantForAccessibility="no-hide-descendants">{item.valueLeading}</View>
           )}
-          {/* A value that opens its picker is a quiet button whose words stand on the value edge (its hover slab
-              reaches into the gutter), so editable and read-only values read as one column. */}
-          <View style={{ flexShrink: 1, minWidth: 0 }}><HappierTextActionEdgeContext.Provider value="start">
+          <View style={{ flexShrink: 1, minWidth: 0 }}>
             <PropertyValue
               item={item}
               disabled={props.disabled === true || item.busy === true}
@@ -277,7 +275,6 @@ export function PropertyList(props: PropertyListProps): ReactElement {
                 ? {}
                 : { testID: `${props.testID}.${item.id}.value` })}
             />
-            </HappierTextActionEdgeContext.Provider>
           </View>
         </PropertyListRow>
       ))}
@@ -309,7 +306,9 @@ export function PropertyListRow(props: Readonly<{
         {props.detail}
       </View>
       <View style={{ flex: props.valueBelow ? undefined : 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.xsmall }}>
-        {props.valueBelow ? <View style={{ flex: 1, minWidth: 0 }}>{props.children}</View> : props.children}
+        <HappierTextActionEdgeContext.Provider value="start">
+          {props.valueBelow ? <View style={{ flex: 1, minWidth: 0 }}>{props.children}</View> : props.children}
+        </HappierTextActionEdgeContext.Provider>
       </View>
     </View>
   );

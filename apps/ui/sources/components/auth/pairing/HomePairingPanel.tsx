@@ -330,7 +330,9 @@ export const HomePairingPanel = React.memo(function HomePairingPanel(props: Read
                     presentation="question"
                     testID={head.testID ? `${prefix}-${head.testID}` : undefined}
                     top={<ConnectFamilyHead end="phone" phase={head.phase} />}
-                    title={head.title}
+                    // One message per state: on the Settings page its header already says "Add your phone", so the
+                    // panel names only the states that differ from it (Making a code, Adding…, Joined, the problems).
+                    title={page && (state.kind === 'ready' || state.kind === 'stopped') ? undefined : head.title}
                     subtitle={head.subtitle}
                     titleTestID={`${prefix}-title`}
                     onClose={props.onClose}

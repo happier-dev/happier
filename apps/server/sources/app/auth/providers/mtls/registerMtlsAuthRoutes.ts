@@ -1,30 +1,53 @@
-import { inTx } from "@/storage/inTx";
+import type { FastifyReply, FastifyRequest } from "fastify";
+import { resolveMtlsHomeAdmission } from "@/app/auth/methods/mtlsHomeAdmission";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { z } from "zod/mini";
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
-import { TeamInvitationAccountAdmissionV1Schema } from '@happier-dev/protocol/auth/accountAdmission';
-import { type NativeAccountAdmissionV1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
+import { MtlsDirectSignInInputV1Schema, TeamInvitationAccountAdmissionV1Schema } from '@happier-dev/protocol/auth/accountAdmission';
+import { AccountMtlsIdentityConnectChallengeV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
+import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import {
+    KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH,
+    KeyChallengeProofSuiteSchema,
+} from '@happier-dev/protocol/auth/keyChallenge';
 
 import type { Fastify } from "@/app/api/types";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { accountDirectoryAuthErrorHandler } from "@/app/accountDirectory/accountDirectoryErrors";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { isMtlsLoginEnabled, resolveMtlsIdentityFromForwardedHeaders } from "@/app/auth/providers/mtls/mtlsIdentity";
+import { acceptsMtlsIdentityBinding, isMtlsForwardedAuthenticationEnabled, readMtlsMappingAdmission, readMtlsRequestEvidence, resolveNewMtlsMappingAdmissionInTx } from "@/app/auth/providers/mtls/mtlsIdentity";
+import { PresentUserRequiredResponseSchema, requirePresentUser } from "@/app/api/utils/requirePresentUser";
+import {
+    applySignedInMtlsIdentityInTx,
+    MtlsIdentitySnapshotStaleError,
+    ProviderAlreadyLinkedError,
+    readMtlsIdentityForAccountInTx,
+} from "@/app/auth/providers/accountIdentityLifecycle";
 import { resolveKeylessAccountsEnabled } from "@/app/features/e2ee/resolveKeylessAccountsEnabled";
 import {
     isTrulyKeylessPlainAccountRow,
 } from "@/app/encryption/accountEncryptionMode";
-import { normalizeHttpUrl, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
+import { buildPublicHomeUrl, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import {
-    completeMtlsTeamHandoffInTx,
     acquireMtlsAuthenticationClaimInTx,
-    beginMtlsTeamHandoff,
-    createMtlsAuthenticationClaimCode,
+    beginMtlsBrowserHandoff,
+    completeMtlsBrowserHandoffInTx,
+    consumeAcquiredMtlsAuthenticationClaimInTx,
+    createMtlsAccountClaimCodeInTx,
+    createMtlsBrowserHandoffInTx,
     createMtlsClaimCode,
-    createMtlsTeamHandoff,
+    MtlsBrowserPurposeSchema,
+    MtlsEnrollmentClaimPurposeSchema,
+    type MtlsAuthenticationClaim,
+    type MtlsIdentityClaimAuthorization,
+    MtlsIdentityClaimPurposeSchema,
+    MtlsProofHashSchema,
+    resolveMtlsSecurityBinding,
 } from "./mtlsClaimCode";
-import { isEffectiveHomeAuthMethodActionEnabled } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
+import { readHomeConfigEnvAndPolicyInTx, recordFirstMtlsMappingInTx } from "@/app/home/settings/homeSettings";
 import {
     resolveTeamInvitationFreshAccountAdmissionReferenceInTx,
     TeamInvitationFreshAccountAdmissionAbort,
@@ -36,10 +59,13 @@ import {
     isMtlsAcceptedByCurrentTeamPolicyInTx,
     MtlsFinalizationAbort,
 } from "./finalizeMtlsAuthentication";
-import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import {
+    finalizeMtlsAccountEnrollmentInTx,
+    MtlsEnrollmentIdentityUnavailable,
+    resolveMtlsAccountEnrollmentInTx,
+} from "./finalizeMtlsAccountEnrollment";
+import { readRequestHomeEnv, readRequestHomeGovernancePolicy, readRequestHomeLoginEligibilityEnv } from "@/app/home/settings/requestHomeEnv";
 import { FreshAccountProvisionAbort } from '@/app/auth/provisionFreshAccountInTx';
-
-type ForwardedMtlsIdentity = NonNullable<ReturnType<typeof resolveMtlsIdentityFromForwardedHeaders>>;
 
 const MTLS_STEP_UP_REQUEST_SCHEMA = z.discriminatedUnion("purpose", [
     z.strictObject({
@@ -53,6 +79,114 @@ const MTLS_STEP_UP_REQUEST_SCHEMA = z.discriminatedUnion("purpose", [
         requestDigest: PasswordCredentialMutationDigestV1Schema,
     }),
 ]);
+
+const MTLS_IDENTITY_START_SCHEMA = z.strictObject({
+    purpose: MtlsIdentityClaimPurposeSchema,
+    proofHash: MtlsProofHashSchema,
+});
+
+const MTLS_ENROLLMENT_START_SCHEMA = z.strictObject({
+    purpose: MtlsEnrollmentClaimPurposeSchema,
+    proofHash: MtlsProofHashSchema,
+    teamId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
+    admission: z.optional(TeamInvitationAccountAdmissionV1Schema),
+    credentialKind: MtlsDirectSignInInputV1Schema.shape.credentialKind,
+});
+
+const MTLS_CLAIM_PROOF_FIELDS = {
+    code: z.string(),
+    proof: z.string().check(z.minLength(1)),
+};
+
+const MTLS_IDENTITY_PREVIEW_SCHEMA = z.strictObject({
+    purpose: MtlsIdentityClaimPurposeSchema,
+    ...MTLS_CLAIM_PROOF_FIELDS,
+});
+
+const MTLS_BROWSER_START_BODY_SCHEMA = z.union([
+    z.extend(MTLS_IDENTITY_START_SCHEMA, { returnTo: z.string() }),
+    z.strictObject({
+        returnTo: z.string(),
+        proofHash: MtlsProofHashSchema,
+        teamId: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
+        purpose: z.optional(MtlsEnrollmentClaimPurposeSchema),
+        admission: z.optional(TeamInvitationAccountAdmissionV1Schema),
+    }),
+]);
+
+const MTLS_ENROLLMENT_CLAIM_STEP_SCHEMA = z.strictObject({
+    purpose: MtlsEnrollmentClaimPurposeSchema,
+    ...MTLS_CLAIM_PROOF_FIELDS,
+    admissionReference: z.optional(z.string()),
+});
+
+const MTLS_CLAIM_REQUEST_SCHEMA = z.union([
+    z.strictObject({ ...MTLS_CLAIM_PROOF_FIELDS, admissionReference: z.optional(z.string()) }),
+    MTLS_IDENTITY_PREVIEW_SCHEMA,
+    MTLS_ENROLLMENT_CLAIM_STEP_SCHEMA,
+    z.extend(MTLS_ENROLLMENT_CLAIM_STEP_SCHEMA, {
+        challengeId: z.string(),
+        publicKey: z.string(),
+        signature: z.string().check(z.maxLength(KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH)),
+        proofSuite: KeyChallengeProofSuiteSchema,
+        contentPublicKey: z.string(),
+        contentPublicKeySig: z.string(),
+        termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
+        credentialKind: MtlsDirectSignInInputV1Schema.shape.credentialKind,
+    }),
+]);
+
+function readClaimPurpose(body: unknown): unknown {
+    return typeof body === "object" && body !== null && "purpose" in body ? body.purpose : undefined;
+}
+
+function isEnrollmentPurpose(body: unknown): boolean {
+    return MtlsEnrollmentClaimPurposeSchema.safeParse(readClaimPurpose(body)).success;
+}
+
+function isIdentityPurpose(body: unknown): boolean {
+    return MtlsIdentityClaimPurposeSchema.safeParse(readClaimPurpose(body)).success;
+}
+
+async function canConnectMtlsIdentityInTx(tx: Tx, input: Readonly<{ env: NodeJS.ProcessEnv; homeGovernancePolicy: HomeGovernancePolicyRecord; accountId: string }>): Promise<boolean> {
+    const account = await tx.account.findUnique({
+        where: { id: input.accountId },
+        select: { status: true, encryptionMode: true },
+    });
+    if (account?.status !== "active") return false;
+    const admission = resolveMtlsHomeAdmission({
+        env: input.env, homeAuthenticationPolicy: input.homeGovernancePolicy.authentication,
+    });
+    return admission.connect[account.encryptionMode === "e2ee" ? "e2ee" : "plain"];
+}
+
+async function prepareMtlsIdentityAuthorizationInTx(tx: Tx, input: Readonly<{
+    env: NodeJS.ProcessEnv;
+    homeGovernancePolicy: HomeGovernancePolicyRecord;
+    ingressEnv: NodeJS.ProcessEnv;
+    accountId: string;
+    purpose: MtlsIdentityClaimAuthorization["purpose"];
+}>): Promise<Readonly<{ kind: "not-eligible" | "identity-changed" }> | Readonly<{
+    kind: "prepared";
+    scope: Omit<MtlsIdentityClaimAuthorization, "proofHash">;
+}>> {
+    if (resolveMtlsSecurityBinding(input.env) !== resolveMtlsSecurityBinding(input.ingressEnv)
+        || !await canConnectMtlsIdentityInTx(tx, input)) return { kind: "not-eligible" };
+    const current = await readMtlsIdentityForAccountInTx(tx, input.accountId);
+    if (input.purpose !== (current ? "account_identity_replace" : "account_identity_connect")) {
+        return { kind: "identity-changed" };
+    }
+    return { kind: "prepared", scope: { purpose: input.purpose, accountId: input.accountId, expectedIdentityId: current?.id ?? null } };
+}
+
+function projectMtlsIdentityPreview(pending: string, purpose: MtlsIdentityClaimAuthorization["purpose"], identity: MtlsAuthenticationClaim["identity"]) {
+    return {
+        success: true as const,
+        pending,
+        intent: purpose === "account_identity_connect" ? "connect" as const : "replace" as const,
+        identity: { displayName: identity.providerLogin ?? identity.profile.upn ?? identity.profile.email ?? identity.profile.subject },
+    };
+}
 
 function effectivePort(url: URL): string {
     if (url.port) return url.port;
@@ -135,87 +269,102 @@ function isAllowedReturnTo(params: { returnTo: string; allowPrefixes: readonly s
     return false;
 }
 
-function isAllowedEmailIdentity(params: { providerUserId: string; allowedDomains: readonly string[] }): boolean {
-    if (params.allowedDomains.length === 0) return true;
-    const atIndex = params.providerUserId.lastIndexOf("@");
-    const domain = atIndex >= 0 ? params.providerUserId.slice(atIndex + 1).trim().toLowerCase() : "";
-    return Boolean(domain) && params.allowedDomains.includes(domain);
+function resolveMtlsPublicGateway(env: NodeJS.ProcessEnv): string | null {
+    const url = resolveConfiguredPublicServerUrl(env);
+    return url?.startsWith("https://") ? url : null;
 }
 
-function isAllowedIssuer(params: { issuer: string | null; allowedIssuers: readonly string[] }): boolean {
-    if (params.allowedIssuers.length === 0) return true;
-    if (!params.issuer) return false;
-    const normalizedDnLower = params.issuer.trim().replace(/\s+/g, " ").toLowerCase();
-    if (!normalizedDnLower) return false;
-
-    const cn = (() => {
-        if (!normalizedDnLower.includes("=")) return normalizedDnLower;
-        const match = normalizedDnLower.match(/(?:^|,|\/)\s*cn\s*=\s*([^,\/]+)\s*(?:,|\/|$)/i);
-        const value = match?.[1]?.trim() ?? "";
-        return value || null;
-    })();
-
-    const dnEntry = `dn=${normalizedDnLower}`;
-    const cnEntry = cn ? `cn=${cn}` : null;
-
-    // Allowed list entries are already normalized (via normalizeAuthMtlsIssuerValue at env read time).
-    if (params.allowedIssuers.includes(dnEntry)) return true;
-    if (cnEntry && params.allowedIssuers.includes(cnEntry)) return true;
-    return false;
-}
-
-async function completeMtlsTeamHandoff(params: {
-    admissionReference: string;
+type MtlsBrowserStartQuery = Readonly<{
     returnTo: string;
-    identity: ForwardedMtlsIdentity;
-}): Promise<{ code: string; teamId: string } | { error: "invalid-reference" }> {
-    return await inTx(async (tx) => {
-        const completed = await completeMtlsTeamHandoffInTx(tx, {
-            admissionReference: params.admissionReference,
-            returnTo: params.returnTo,
-            identity: params.identity,
-        });
-        return completed ?? { error: "invalid-reference" as const };
-    });
-}
+    proofHash?: string;
+    admissionReference?: string;
+    handoffReference?: string;
+    purpose?: z.infer<typeof MtlsBrowserPurposeSchema>;
+}>;
 
 export function registerMtlsAuthRoutes(app: Fastify): void {
-    if (!isMtlsLoginEnabled(process.env)) {
-        return;
-    }
+    const authenticateIdentityOperation = async (request: FastifyRequest, reply: FastifyReply) => {
+        await app.authenticate(request, reply);
+        if (!reply.sent) await requirePresentUser(request, reply);
+    };
+
+    const captureIngressHomePolicy = async (request: FastifyRequest) => {
+        await readRequestHomeLoginEligibilityEnv(request);
+    };
+
+    const requireCertificateEntry = async (request: FastifyRequest, reply: FastifyReply) => {
+        const env = await readRequestHomeLoginEligibilityEnv(request);
+        if (!isMtlsForwardedAuthenticationEnabled(env)) return reply.callNotFound();
+        const input = request.method === "POST" ? request.body : request.query;
+        if (isIdentityPurpose(input)) return;
+        const { authentication } = await readRequestHomeGovernancePolicy(request);
+        const admission = resolveMtlsHomeAdmission({ env, homeAuthenticationPolicy: authentication });
+        const offered = isEnrollmentPurpose(input)
+            ? admission.provision.e2ee || admission.restoreExisting
+            : admission.keylessLogin || admission.restoreExisting;
+        if (!offered) {
+            if (request.routeOptions.url === "/v1/auth/mtls") return reply.code(403).send({ error: "not-eligible" });
+            return reply.callNotFound();
+        }
+    };
 
     app.post(
         "/v1/auth/mtls/start",
         {
+            onRequest: captureIngressHomePolicy,
+            preHandler: async (request, reply) => {
+                await requireCertificateEntry(request, reply);
+                if (!reply.sent && isIdentityPurpose(request.body)) await authenticateIdentityOperation(request, reply);
+            },
+            errorHandler: accountDirectoryAuthErrorHandler,
             schema: {
-                body: z.strictObject({
-                    returnTo: z.string(),
-                    teamId: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
-                    admission: z.optional(TeamInvitationAccountAdmissionV1Schema),
-                }),
+                body: MTLS_BROWSER_START_BODY_SCHEMA,
                 response: {
-                    200: z.strictObject({
-                        startUrl: z.string().check(z.minLength(1)),
-                        admissionReference: z.string().check(z.minLength(1)),
-                    }),
+                    200: z.union([
+                        z.strictObject({ startUrl: z.string().check(z.minLength(1)), admissionReference: z.string().check(z.minLength(1)) }),
+                        z.strictObject({ startUrl: z.string().check(z.minLength(1)) }),
+                    ]),
                     400: z.object({ error: z.literal("invalid-returnTo") }),
-                    403: z.object({ error: z.literal("not-eligible") }),
+                    401: z.object({ error: z.string(), code: z.optional(z.string()) }),
+                    403: z.union([z.object({ error: z.literal("not-eligible") }), PresentUserRequiredResponseSchema]),
+                    409: z.object({ error: z.literal("identity-changed") }),
                 },
             },
         },
         async (request, reply) => {
             const requestHomeEnv = await readRequestHomeEnv(request);
-            const body = request.body as {
-                returnTo: string;
-                teamId: string;
-                admission?: NativeAccountAdmissionV1;
-            };
+            const body = request.body;
             const mtlsEnv = readAuthMtlsFeatureEnv(requestHomeEnv);
-            if (!await isTeamMembershipAdmissionEnabled({ env: requestHomeEnv })) {
+            const publicBaseUrl = resolveMtlsPublicGateway(requestHomeEnv);
+            if (!publicBaseUrl || ("teamId" in body && !await isTeamMembershipAdmissionEnabled({ env: requestHomeEnv }))) {
                 return reply.code(403).send({ error: "not-eligible" });
             }
             if (!isAllowedReturnTo({ returnTo: body.returnTo, allowPrefixes: mtlsEnv.returnToAllowPrefixes })) {
                 return reply.code(400).send({ error: "invalid-returnTo" });
+            }
+            const startUrl = buildPublicHomeUrl(publicBaseUrl, "/v1/auth/mtls/start");
+            startUrl.searchParams.set("returnTo", body.returnTo);
+            if (body.purpose) startUrl.searchParams.set("purpose", body.purpose);
+            if (!("teamId" in body)) {
+                const prepared = await inTx(async tx => {
+                    const { env, homeGovernancePolicy } = await readHomeConfigEnvAndPolicyInTx(tx);
+                    const authorization = await prepareMtlsIdentityAuthorizationInTx(tx, {
+                        env, homeGovernancePolicy, ingressEnv: requestHomeEnv, accountId: request.userId, purpose: body.purpose,
+                    });
+                    if (authorization.kind !== "prepared") return authorization;
+                    const reference = await createMtlsBrowserHandoffInTx(tx, {
+                        env, scope: authorization.scope, returnTo: body.returnTo, proofHash: body.proofHash,
+                        ttlMs: mtlsEnv.claimTtlSeconds * 1000,
+                    });
+                    return { kind: "handoff", reference } as const;
+                });
+                if (prepared.kind !== "handoff") {
+                    return prepared.kind === "identity-changed"
+                        ? reply.code(409).send({ error: "identity-changed" })
+                        : reply.code(403).send({ error: "not-eligible" });
+                }
+                startUrl.searchParams.set("handoffReference", prepared.reference);
+                return reply.send({ startUrl: startUrl.toString() });
             }
             const prepared = await inTx(async (tx) => {
                 const invitation = body.admission?.kind === "team_invitation"
@@ -230,20 +379,17 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 if (!team || team.archivedAt !== null
                     || (invitation && team.admissionMode !== "invite_only")
                     || (!invitation && !await isMtlsAcceptedByCurrentTeamPolicyInTx(tx, team, false))) return null;
-                return { teamId: team.id, invitation };
+                return createMtlsBrowserHandoffInTx(tx, {
+                    env: requestHomeEnv,
+                    scope: { purpose: body.purpose ?? "sign_in" },
+                    returnTo: body.returnTo,
+                    proofHash: body.proofHash,
+                    ttlMs: mtlsEnv.claimTtlSeconds * 1000,
+                    team: { teamId: team.id, ...(invitation ? { invitation } : {}) },
+                });
             });
             if (!prepared) return reply.code(403).send({ error: "not-eligible" });
-            const admissionReference = await createMtlsTeamHandoff({
-                returnTo: body.returnTo,
-                teamId: prepared.teamId,
-                ttlMs: mtlsEnv.claimTtlSeconds * 1000,
-                ...(prepared.invitation ? { invitation: prepared.invitation } : {}),
-            });
-            const requestBaseUrl = normalizeHttpUrl(`${request.protocol}://${request.host}`);
-            const publicBaseUrl = resolveConfiguredPublicServerUrl(requestHomeEnv) ?? requestBaseUrl;
-            if (!publicBaseUrl) return reply.code(403).send({ error: "not-eligible" });
-            const startUrl = new URL("/v1/auth/mtls/start", `${publicBaseUrl}/`);
-            startUrl.searchParams.set("returnTo", body.returnTo);
+            const admissionReference = prepared;
             startUrl.searchParams.set("admissionReference", admissionReference);
             return reply.send({
                 startUrl: startUrl.toString(),
@@ -255,10 +401,14 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
     app.get(
         "/v1/auth/mtls/start",
         {
+            onRequest: requireCertificateEntry,
             schema: {
                 querystring: z.object({
+                    purpose: z.optional(MtlsBrowserPurposeSchema),
                     returnTo: z.string(),
+                    proofHash: z.optional(MtlsProofHashSchema),
                     admissionReference: z.optional(z.string()),
+                    handoffReference: z.optional(z.string()),
                 }),
                 response: {
                     302: z.any(),
@@ -269,19 +419,36 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
         async (request, reply) => {
             const requestHomeEnv = await readRequestHomeEnv(request);
             const mtlsEnv = readAuthMtlsFeatureEnv(requestHomeEnv);
-            const returnTo = String((request.query as any)?.returnTo ?? "");
-            if (!isAllowedReturnTo({ returnTo, allowPrefixes: mtlsEnv.returnToAllowPrefixes })) {
+            const { returnTo, proofHash, admissionReference, handoffReference, purpose } = request.query as MtlsBrowserStartQuery;
+            const gateway = resolveMtlsPublicGateway(requestHomeEnv);
+            if (!gateway || !isAllowedReturnTo({ returnTo, allowPrefixes: mtlsEnv.returnToAllowPrefixes })) {
                 return reply.code(400).send({ error: "invalid-returnTo" });
             }
 
-            const admissionReference = String((request.query as { admissionReference?: unknown })?.admissionReference ?? "").trim();
-            if (admissionReference && !await beginMtlsTeamHandoff({ admissionReference, returnTo })) {
+            const existing = admissionReference ?? handoffReference;
+            if ([admissionReference, handoffReference, proofHash].filter(Boolean).length !== 1) {
+                return reply.code(400).send({ error: "invalid-returnTo" });
+            }
+            const entry = MtlsEnrollmentClaimPurposeSchema.safeParse(purpose);
+            if (purpose && !entry.success && !handoffReference) return reply.code(400).send({ error: "invalid-returnTo" });
+            const reference = existing ?? (proofHash && await inTx(tx => createMtlsBrowserHandoffInTx(tx, {
+                env: requestHomeEnv,
+                scope: { purpose: entry.success ? entry.data : "sign_in" },
+                returnTo,
+                proofHash,
+                ttlMs: mtlsEnv.claimTtlSeconds * 1000,
+                initialStage: "browser_started",
+            })));
+            if (!reference || (existing && !await beginMtlsBrowserHandoff({
+                env: requestHomeEnv, reference, returnTo, scope: { purpose: purpose ?? "sign_in" },
+            }))) {
                 return reply.code(400).send({ error: "invalid-returnTo" });
             }
 
-            const completeUrl = new URL("http://mtls.local/v1/auth/mtls/complete");
+            const completeUrl = buildPublicHomeUrl(gateway, "/v1/auth/mtls/complete");
             completeUrl.searchParams.set("returnTo", returnTo);
-            if (admissionReference) completeUrl.searchParams.set("admissionReference", admissionReference);
+            completeUrl.searchParams.set("handoffReference", reference);
+            if (purpose) completeUrl.searchParams.set("purpose", purpose);
             return reply.redirect(`${completeUrl.pathname}${completeUrl.search}`);
         },
     );
@@ -289,10 +456,12 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
     app.get(
         "/v1/auth/mtls/complete",
         {
+            onRequest: requireCertificateEntry,
             schema: {
                 querystring: z.object({
+                    purpose: z.optional(MtlsBrowserPurposeSchema),
                     returnTo: z.string(),
-                    admissionReference: z.optional(z.string()),
+                    handoffReference: z.optional(z.string()),
                 }),
                 response: {
                     302: z.any(),
@@ -305,49 +474,32 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
         async (request, reply) => {
             const requestHomeEnv = await readRequestHomeEnv(request);
             const mtlsEnv = readAuthMtlsFeatureEnv(requestHomeEnv);
-            const returnTo = String((request.query as any)?.returnTo ?? "");
+            const { returnTo, handoffReference, purpose } = request.query as MtlsBrowserStartQuery;
             if (!isAllowedReturnTo({ returnTo, allowPrefixes: mtlsEnv.returnToAllowPrefixes })) {
                 return reply.code(400).send({ error: "invalid-returnTo" });
             }
 
-            const identity =
-                mtlsEnv.mode === "forwarded"
-                    ? resolveMtlsIdentityFromForwardedHeaders({
-                          env: requestHomeEnv,
-                          headers: request.headers,
-                          request: request.raw,
-                      })
-                    : null;
-            if (!identity) {
+            const evidence = readMtlsRequestEvidence({ env: requestHomeEnv, settings: mtlsEnv, headers: request.headers, request: request.raw });
+            if (evidence.status === "certificate_required" || evidence.status === "connection_required") {
                 return reply.code(401).send({ error: "mtls-required" });
             }
-            if (!isAllowedIssuer({ issuer: identity.profile.issuer, allowedIssuers: mtlsEnv.allowedIssuers })) {
+            if (evidence.status !== "recognized") {
                 return reply.code(403).send({ error: "not-eligible" });
             }
-            if ((mtlsEnv.identitySource === "san_email" || mtlsEnv.identitySource === "san_upn") && !isAllowedEmailIdentity({ providerUserId: identity.providerUserId, allowedDomains: mtlsEnv.allowedEmailDomains })) {
-                return reply.code(403).send({ error: "not-eligible" });
-            }
+            if (!handoffReference) return reply.code(403).send({ error: "not-eligible" });
+            const completed = await inTx(tx => completeMtlsBrowserHandoffInTx(tx, {
+                env: requestHomeEnv,
+                settings: mtlsEnv,
+                reference: handoffReference,
+                returnTo,
+                scope: { purpose: purpose ?? "sign_in" },
+                identity: evidence.identity,
+            }));
+            if (!completed) return reply.code(403).send({ error: "not-eligible" });
 
-            const admissionReference = String((request.query as { admissionReference?: unknown })?.admissionReference ?? "").trim();
-            if (admissionReference) {
-                const completed = await completeMtlsTeamHandoff({
-                    admissionReference,
-                    returnTo,
-                    identity,
-                });
-                if ("error" in completed) {
-                    return reply.code(403).send({ error: "not-eligible" });
-                }
-                const url = new URL(returnTo);
-                url.searchParams.set("code", completed.code);
-                url.searchParams.set("admissionReference", admissionReference);
-                return reply.redirect(url.toString());
-            }
-
-            const ttlMs = mtlsEnv.claimTtlSeconds * 1000;
-            const code = await createMtlsAuthenticationClaimCode({ identity, ttlMs });
             const url = new URL(returnTo);
-            url.searchParams.set("code", code);
+            url.searchParams.set("code", completed.code);
+            if (completed.admissionReference) url.searchParams.set("admissionReference", completed.admissionReference);
             return reply.redirect(url.toString());
         },
     );
@@ -355,8 +507,13 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
     app.post(
         "/v1/auth/mtls",
         {
+            onRequest: captureIngressHomePolicy,
             errorHandler: accountDirectoryAuthErrorHandler,
             preHandler: async (request, reply) => {
+                if (isIdentityPurpose(request.body)) return await authenticateIdentityOperation(request, reply);
+                if (isEnrollmentPurpose(request.body)) return;
+                await requireCertificateEntry(request, reply);
+                if (reply.sent) return;
                 if (["account_encryption_first_key", "account_password_enrollment"].includes(String(
                     (request.body as { purpose?: unknown } | undefined)?.purpose ?? "",
                 ))) {
@@ -366,9 +523,12 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             schema: {
                 response: {
                     200: z.union([
+                        AccountMtlsIdentityConnectChallengeV1Schema,
                         z.object({
                             success: z.literal(true),
                             token: z.string(),
+                            teamId: z.optional(z.nullable(z.string())),
+                            teamInvitationContinuation: z.optional(TeamInvitationPostAuthContinuationV1Schema),
                         }),
                         z.object({
                             success: z.literal(true),
@@ -390,30 +550,103 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                             code: z.optional(z.string()),
                         }),
                     ]),
-                    403: z.object({ error: z.union([z.literal("e2ee-required"), z.literal("not-eligible"), z.literal("account-disabled"), z.literal("terms_acceptance_required")]) }),
-                    409: z.object({ error: z.literal("restore-required") }),
+                    403: z.union([
+                        z.object({ error: z.enum(["e2ee-required", "not-eligible", "account-disabled", "terms_acceptance_required"]) }),
+                        PresentUserRequiredResponseSchema,
+                    ]),
+                    409: z.object({ error: z.enum(["restore-required", "identity-changed"]) }),
                 },
             },
         },
         async (request, reply) => {
             const requestHomeEnv = await readRequestHomeEnv(request);
-            const mtlsEnv = readAuthMtlsFeatureEnv(requestHomeEnv);
-            const identity =
-                mtlsEnv.mode === "forwarded"
-                    ? resolveMtlsIdentityFromForwardedHeaders({
-                          env: requestHomeEnv,
-                          headers: request.headers,
-                          request: request.raw,
-                      })
-                    : null;
-            if (!identity) {
+            const preview = MTLS_IDENTITY_PREVIEW_SCHEMA.safeParse(request.body);
+            if (preview.success) {
+                const { purpose, code, proof } = preview.data;
+                const candidate = await inReadSnapshot(tx => acquireMtlsAuthenticationClaimInTx(tx, {
+                    env: requestHomeEnv, code, proof, scope: { purpose, accountId: request.userId },
+                }), { singleStatementRead: true });
+                if (!candidate?.claim.returnTo) return reply.code(401).send({ error: "invalid-code" });
+                return reply.send(projectMtlsIdentityPreview(code, purpose, candidate.claim.identity));
+            }
+            const evidence = readMtlsRequestEvidence({ env: requestHomeEnv, headers: request.headers, request: request.raw });
+            if (evidence.status === "certificate_required" || evidence.status === "connection_required") {
                 return reply.code(401).send({ error: "mtls-required" });
             }
-            if (!isAllowedIssuer({ issuer: identity.profile.issuer, allowedIssuers: mtlsEnv.allowedIssuers })) {
+            if (evidence.status !== "recognized") {
                 return reply.code(403).send({ error: "not-eligible" });
             }
-            if ((mtlsEnv.identitySource === "san_email" || mtlsEnv.identitySource === "san_upn") && !isAllowedEmailIdentity({ providerUserId: identity.providerUserId, allowedDomains: mtlsEnv.allowedEmailDomains })) {
-                return reply.code(403).send({ error: "not-eligible" });
+            const { identity, settings: mtlsEnv } = evidence;
+
+            if (isIdentityPurpose(request.body)) {
+                const parsed = MTLS_IDENTITY_START_SCHEMA.safeParse(request.body);
+                if (!parsed.success) return reply.code(400).send({ error: "invalid-step-up-request" });
+                const { purpose, proofHash } = parsed.data;
+                const prepared = await inTx(async tx => {
+                    const { env, homeGovernancePolicy } = await readHomeConfigEnvAndPolicyInTx(tx);
+                    const authorization = await prepareMtlsIdentityAuthorizationInTx(tx, {
+                        env, homeGovernancePolicy, ingressEnv: requestHomeEnv, accountId: request.userId, purpose,
+                    });
+                    if (authorization.kind !== "prepared") return authorization;
+                    const pending = await createMtlsAccountClaimCodeInTx(tx, {
+                        env,
+                        identity,
+                        authorization: { ...authorization.scope, proofHash },
+                        ttlMs: mtlsEnv.claimTtlSeconds * 1000,
+                    });
+                    return { kind: "pending", pending } as const;
+                });
+                if (prepared.kind !== "pending") {
+                    return prepared.kind === "identity-changed"
+                        ? reply.code(409).send({ error: "identity-changed" })
+                        : reply.code(403).send({ error: "not-eligible" });
+                }
+                return reply.send(projectMtlsIdentityPreview(prepared.pending, purpose, identity));
+            }
+
+            if (isEnrollmentPurpose(request.body)) {
+                const parsed = MTLS_ENROLLMENT_START_SCHEMA.safeParse(request.body);
+                if (!parsed.success) return reply.code(400).send({ error: "invalid-step-up-request" });
+                try {
+                    const prepared = await inTx(async tx => {
+                        const { env, homeGovernancePolicy } = await readHomeConfigEnvAndPolicyInTx(tx);
+                        if (resolveMtlsSecurityBinding(env) !== resolveMtlsSecurityBinding(requestHomeEnv, mtlsEnv)) return null;
+                        const { purpose, proofHash, admission, teamId, credentialKind } = parsed.data;
+                        const invitation = admission ? await resolveTeamInvitationFreshAccountAdmissionReferenceInTx(tx, admission) : null;
+                        if (admission && (!invitation || (teamId && invitation.teamId !== teamId))) return null;
+                        const selectedTeamId = invitation?.teamId ?? teamId;
+                        const team = selectedTeamId ? { teamId: selectedTeamId, ...(invitation ? { invitation } : {}) } : undefined;
+                        const context = {
+                            env, homeGovernancePolicy, identity, requestIp: request.ip,
+                            ...(team ? { team } : {}),
+                        };
+                        const admissionState = await resolveMtlsAccountEnrollmentInTx(tx, context, "sign_in_existing");
+                        if (admissionState.kind === "existing_plain") {
+                            return await finalizeMtlsAuthenticationInTx(tx, { ...context, credentialKind }, admissionState.prepared);
+                        }
+                        const pending = await createMtlsAccountClaimCodeInTx(tx, {
+                            env,
+                            identity,
+                            authorization: { purpose, proofHash, ...(team ? { team } : {}) },
+                            ttlMs: mtlsEnv.claimTtlSeconds * 1000,
+                        });
+                        return { pending };
+                    }, { isolationLevel: "Serializable" });
+                    if (!prepared) return reply.code(403).send({ error: "not-eligible" });
+                    if ("pending" in prepared) return reply.send({ success: true, pending: prepared.pending });
+                    return reply.send({
+                        success: true,
+                        token: prepared.token,
+                        ...(prepared.teamId !== undefined ? { teamId: prepared.teamId } : {}),
+                        ...(prepared.teamInvitationContinuation ? { teamInvitationContinuation: prepared.teamInvitationContinuation } : {}),
+                    });
+                } catch (error) {
+                    if (error instanceof TeamInvitationFreshAccountAdmissionAbort) return reply.code(403).send({ error: "not-eligible" });
+                    if (!(error instanceof MtlsFinalizationAbort)) throw error;
+                    if (error.code === "restore-required") return reply.code(409).send({ error: error.code });
+                    if (error.code === "account-disabled") return reply.code(403).send({ error: error.code });
+                    return reply.code(403).send({ error: "not-eligible" });
+                }
             }
 
             const isStepUpRequest = ["account_encryption_first_key", "account_password_enrollment"].includes(String(
@@ -431,16 +664,9 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             const stepUp = stepUpCandidate.success
                 ? stepUpCandidate.data
                 : null;
-            const admissionCandidate = TeamInvitationAccountAdmissionV1Schema.safeParse(
-                (request.body as { admission?: unknown } | undefined)?.admission,
-            );
-            const invitationAdmission = admissionCandidate.success
-                ? admissionCandidate.data
-                : undefined;
-            if ((request.body as { admission?: unknown } | undefined)?.admission !== undefined
-                && !invitationAdmission) {
-                return reply.code(400).send({ error: "invalid-step-up-request" });
-            }
+            const direct = MtlsDirectSignInInputV1Schema.safeParse(stepUp ? {} : request.body ?? {});
+            if (!direct.success) return reply.code(400).send({ error: "invalid-step-up-request" });
+            const { teamId: selectedTeam, admission: invitationAdmission, credentialKind } = direct.data;
             if (stepUp) {
                 const [linkedIdentity, account] =
                     await Promise.all([
@@ -451,7 +677,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                                 providerUserId:
                                     identity.providerUserId,
                             },
-                            select: { id: true },
+                            select: { providerUserId: true, profile: true, eligibilityStatus: true },
                         }),
                         db.account.findUnique({
                             where: { id: request.userId },
@@ -465,22 +691,23 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                     ]);
                 if (
                     !linkedIdentity
+                    || !acceptsMtlsIdentityBinding(requestHomeEnv, linkedIdentity, identity, mtlsEnv)
                     || !account
                     || !isTrulyKeylessPlainAccountRow(
                         account,
                     )
-                    || !await isEffectiveHomeAuthMethodActionEnabled({
+                    || !resolveMtlsHomeAdmission({
                         env: requestHomeEnv,
-                        methodId: "mtls",
-                        actionId: "login",
-                        mode: "keyless",
-                    })
+                        homeAuthenticationPolicy: (await readRequestHomeGovernancePolicy(request)).authentication,
+                    }).keylessLogin
                 ) {
                     return reply
                         .code(403)
                         .send({ error: "not-eligible" });
                 }
                 const pending = await createMtlsClaimCode({
+                    env: requestHomeEnv,
+                    settings: mtlsEnv,
                     userId: request.userId,
                     ttlMs: mtlsEnv.claimTtlSeconds * 1000,
                     stepUp: {
@@ -500,19 +727,31 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
 
             try {
                 const finalized = await inTx(async (tx) => {
+                    const { env, homeGovernancePolicy } = await readHomeConfigEnvAndPolicyInTx(tx);
+                    if (resolveMtlsSecurityBinding(env) !== resolveMtlsSecurityBinding(requestHomeEnv, mtlsEnv)) {
+                        throw new MtlsFinalizationAbort("not-eligible");
+                    }
                     const invitation = invitationAdmission
                         ? await resolveTeamInvitationFreshAccountAdmissionReferenceInTx(tx, invitationAdmission)
                         : null;
                     if (invitationAdmission && !invitation) throw new MtlsFinalizationAbort("not-eligible");
+                    if (invitation && selectedTeam && invitation.teamId !== selectedTeam) {
+                        throw new MtlsFinalizationAbort("not-eligible");
+                    }
+                    const team = invitation ? { teamId: invitation.teamId, invitation } : selectedTeam ? { teamId: selectedTeam } : undefined;
                     return await finalizeMtlsAuthenticationInTx(tx, {
                         identity,
                         requestIp: request.ip,
-                        ...(invitation ? { team: { teamId: invitation.teamId, invitation } } : {}),
+                        env,
+                        homeGovernancePolicy,
+                        credentialKind,
+                        ...(team ? { team } : {}),
                     });
                 }, { isolationLevel: "Serializable" /* mTLS finalization composes Account creation/currentness with invitation and Team-policy admission. */ });
                 return reply.send({
                     success: true,
                     token: finalized.token,
+                    ...(finalized.teamId !== undefined ? { teamId: finalized.teamId } : {}),
                 });
             } catch (error) {
                 if (error instanceof FreshAccountProvisionAbort && error.code === 'terms_acceptance_required') {
@@ -533,37 +772,96 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
     app.post(
         "/v1/auth/mtls/claim",
         {
+            onRequest: captureIngressHomePolicy,
             errorHandler: accountDirectoryAuthErrorHandler,
+            attachValidation: true,
+            preHandler: async (request, reply) => {
+                if (request.validationError || isEnrollmentPurpose(request.body)) return;
+                if (isIdentityPurpose(request.body)) return await authenticateIdentityOperation(request, reply);
+                return await requireCertificateEntry(request, reply);
+            },
             schema: {
-                body: z.strictObject({ code: z.string(), admissionReference: z.optional(z.string()) }),
+                body: MTLS_CLAIM_REQUEST_SCHEMA,
                 response: {
-                    200: z.strictObject({
-                        success: z.literal(true),
-                        token: z.string(),
-                        teamId: z.optional(z.string()),
-                        teamInvitationContinuation: z.optional(TeamInvitationPostAuthContinuationV1Schema),
-                    }),
-                    401: z.object({ error: z.literal("invalid-code") }),
-                    403: z.object({ error: z.union([z.literal("account-disabled"), z.literal("e2ee-required"), z.literal("terms_acceptance_required")]) }),
-                    409: z.object({ error: z.literal("restore-required") }),
+                    200: z.union([
+                        z.strictObject({
+                            success: z.literal(true),
+                            token: z.string(),
+                            teamId: z.optional(z.nullable(z.string())),
+                            teamInvitationContinuation: z.optional(TeamInvitationPostAuthContinuationV1Schema),
+                        }),
+                        z.strictObject({ success: z.literal(true), pending: z.string() }),
+                        z.strictObject({ success: z.literal(true), connected: z.literal(true) }),
+                    ]),
+                    400: z.object({ error: z.literal("invalid-code") }),
+                    401: z.object({ error: z.string() }),
+                    403: z.union([
+                        z.object({ error: z.enum(["account-disabled", "e2ee-required", "not-eligible", "terms_acceptance_required"]) }),
+                        PresentUserRequiredResponseSchema,
+                    ]),
+                    409: z.object({ error: z.enum(["restore-required", "identity-changed", "identity-unavailable"]) }),
                 },
             },
         },
         async (request, reply) => {
-            const body = request.body as { code?: unknown; admissionReference?: unknown } | undefined;
-            const code = String(body?.code ?? "");
-            const admissionReference = typeof body?.admissionReference === "string"
-                ? body.admissionReference
-                : undefined;
+            if (request.validationError) return reply.code(400).send({ error: "invalid-code" });
+            const body = request.body;
+            const { code, proof } = body;
+            const admissionReference = "admissionReference" in body ? body.admissionReference : undefined;
             try {
                 const finalized = await inTx(async (tx) => {
-                    const acquired = await acquireMtlsAuthenticationClaimInTx(tx, { code, admissionReference });
+                    const { env, homeGovernancePolicy } = await readHomeConfigEnvAndPolicyInTx(tx);
+                    const scope = "purpose" in body
+                        ? body.purpose === "mtls_account_enrollment"
+                            ? { purpose: body.purpose }
+                            : { purpose: body.purpose, accountId: request.userId }
+                        : undefined;
+                    const acquired = await acquireMtlsAuthenticationClaimInTx(tx, {
+                        env, code, proof, admissionReference,
+                        ...(scope ? { scope } : {}),
+                    });
                     if (!acquired) throw new MtlsFinalizationAbort("invalid-code");
+                    const { authorization } = acquired.claim;
+                    if ("accountId" in authorization) {
+                        if (!await canConnectMtlsIdentityInTx(tx, { env, homeGovernancePolicy, accountId: request.userId })) throw new MtlsFinalizationAbort("not-eligible");
+                        if (!await consumeAcquiredMtlsAuthenticationClaimInTx(tx, acquired)) throw new MtlsFinalizationAbort("invalid-code");
+                        const settings = readAuthMtlsFeatureEnv(env);
+                        const mapping = readMtlsMappingAdmission(env, settings);
+                        if (mapping === "changed") throw new MtlsFinalizationAbort("not-eligible");
+                        if (authorization.expectedIdentityId === null
+                            && await resolveNewMtlsMappingAdmissionInTx(tx, mapping) === "first_link") {
+                            await recordFirstMtlsMappingInTx(tx, settings);
+                        }
+                        await applySignedInMtlsIdentityInTx(tx, {
+                            accountId: request.userId,
+                            expectedIdentityId: authorization.expectedIdentityId,
+                            identity: acquired.claim.identity,
+                        });
+                        return { connected: true as const };
+                    }
+                    if (authorization.purpose === "mtls_account_enrollment" && "purpose" in body && body.purpose === authorization.purpose) {
+                        const team = acquired.claim.team ?? authorization.team;
+                        const context = {
+                            env,
+                            homeGovernancePolicy,
+                            identity: acquired.claim.identity,
+                            requestIp: request.ip,
+                            ...(team ? { team } : {}),
+                        };
+                        if ("challengeId" in body) return await finalizeMtlsAccountEnrollmentInTx(tx, context, acquired, body);
+                        const admission = await resolveMtlsAccountEnrollmentInTx(tx, context, "sign_in_existing");
+                        if (admission.kind === "existing_plain") {
+                            return await finalizeMtlsAuthenticationInTx(tx, { ...context, claim: acquired }, admission.prepared);
+                        }
+                        return { pending: body.code };
+                    }
                     const team = acquired.claim.team;
                     return await finalizeMtlsAuthenticationInTx(tx, {
                         identity: acquired.claim.identity,
                         requestIp: request.ip,
                         claim: acquired,
+                        env,
+                        homeGovernancePolicy,
                         ...(team ? {
                             team: {
                                 teamId: team.teamId,
@@ -572,15 +870,21 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         } : {}),
                     });
                 }, { isolationLevel: "Serializable" /* mTLS claim consumption, Account currentness and Team admission form one finalization. */ });
+                if ("connected" in finalized) return reply.send({ success: true, connected: true });
+                if ("pending" in finalized) return reply.send({ success: true, pending: finalized.pending });
                 return reply.send({
                     success: true,
                     token: finalized.token,
-                    ...(finalized.teamId ? { teamId: finalized.teamId } : {}),
-                    ...(finalized.teamInvitationContinuation
+                    ...(finalized.teamId !== undefined ? { teamId: finalized.teamId } : {}),
+                    ...("teamInvitationContinuation" in finalized && finalized.teamInvitationContinuation
                         ? { teamInvitationContinuation: finalized.teamInvitationContinuation }
                         : {}),
                 });
             } catch (error) {
+                if (error instanceof MtlsIdentitySnapshotStaleError) return reply.code(409).send({ error: "identity-changed" });
+                if ("purpose" in body && (error instanceof ProviderAlreadyLinkedError || error instanceof MtlsEnrollmentIdentityUnavailable)) {
+                    return reply.code(409).send({ error: "identity-unavailable" });
+                }
                 if (error instanceof FreshAccountProvisionAbort && error.code === 'terms_acceptance_required') {
                     return reply.code(403).send({ error: 'terms_acceptance_required' });
                 }
@@ -591,6 +895,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 if (error.code === "restore-required") return reply.code(409).send({ error: "restore-required" });
                 if (error.code === "account-disabled") return reply.code(403).send({ error: "account-disabled" });
                 if (error.code === "e2ee-required") return reply.code(403).send({ error: "e2ee-required" });
+                if (error.code === "not-eligible" && "purpose" in body) return reply.code(403).send({ error: "not-eligible" });
                 return reply.code(401).send({ error: "invalid-code" });
             }
         },

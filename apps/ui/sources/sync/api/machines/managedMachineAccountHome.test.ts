@@ -9,8 +9,8 @@ import { createManagedMachinePresetResizeOverrideV1, openManagedMachinePresetRec
     sealManagedMachinePresetContentV1, withManagedMachinePresetRecipientDataKeyV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { prepareManagedOpaquePresetAcquireV1 } from '@happier-dev/cli-common/machines/managed';
-import { deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
-import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -18,6 +18,7 @@ import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/pl
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { encodeBase64 } from '@/encryption/base64';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { admitUiManagedAccountHome, createUiManagedAccountHome } from './managedMachineAccountHome';
 
 // Load the Account transport with the suite so source transformation time is outside the action assertions.
@@ -58,31 +59,22 @@ describe('Account managed admission boundary', () => {
         const { hydrateUiManagedOpaquePreset } = await import('./managedMachineAccountAcquire');
         const accountId = machine.custodianAccountId;
         const presetId = 'preset';
-        const seed = new Uint8Array(32).fill(71);
-        const publicKey = deriveBoxPublicKeyFromSeed(seed);
-        const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(99));
+        // The active writer seals only to a signed current recipient; this Account has no classical key at the Home.
+        const recoverySecret = new Uint8Array(32).fill(71);
+        const signed = await makeSignedAccountResourceRecipient({ homeId: 'srv_managed_home', accountId, recoverySecret });
+        const recipient = await createXWingDraft11Recipient(signed.xWingSeed);
         const kem = await loadXWingDraft11();
         const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
-        const sealed = sealManagedMachinePresetContentV1({
-            mode: 'e2ee', presetId, randomBytes,
+        const classicalPublicKey = deriveBoxPublicKeyFromSeed(recoverySecret);
+        const { content, recipients } = await sealManagedMachinePresetContentV1({
+            mode: 'e2ee', presetId, randomBytes, homeId: 'srv_managed_home', actor: null,
             content: { v: 1, name: 'Private preset', launch },
             recipientCensus: [{ account: { kind: 'account', accountId, name: 'Owner', firstName: 'Owner',
                 lastName: null, username: null, avatarUrl: null },
-            readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey),
-                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }, envelopeStatus: 'missing' }],
+            readiness: { status: 'available', contentPublicKey: encodeBase64(classicalPublicKey),
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(classicalPublicKey) }, envelopeStatus: 'missing',
+            ...signed.projection }],
         });
-        const { content } = sealed;
-        const accountKey = deriveBoxSecretKeyFromSeed(seed);
-        const dataKey = openEncryptedDataKeyEnvelopeV1({
-            envelope: decodeBase64(sealed.recipients[0]!.envelope.encryptedDataKey), recipientSecretKeyOrSeed: accountKey,
-        });
-        accountKey.fill(0);
-        if (!dataKey) throw new Error('Expected predecessor fixture key');
-        const currentEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'machine-preset',
-            recipientPublicKey: recipient.publicKey, dataKey, kem, randomBytes }));
-        dataKey.fill(0);
-        const recipients = [{ accountId, envelope: { encryptedDataKey: currentEnvelope,
-            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.publicKey) } }];
         const openCurrentDataKey = async (envelope: string) => openEncryptedDataKeyEnvelopeV1({
             envelope: decodeBase64(envelope), recipient, kem, purpose: 'machine-preset',
         });
@@ -263,4 +255,81 @@ it.each([false, true])('uses the original admitted continuation to configure a d
     await expect(completeUiManagedAccountGuest({ account: account as LazyActionAccountContext, context: { surface: 'ui' },
         input: {}, machine: enrolled, requestId: 'original-creation', resumeCreation })).resolves.toEqual(enrolled);
     expect(policies).toEqual([MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1, 'machines.agentIsolation.preview', 'machines.agentIsolation.set']);
+});
+
+it('forwards the reviewed managed creation parent on guest enrollment policy dispatches', async () => {
+    const { openExternalActionRequesterAccountContextV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+    const { completeUiManagedAccountGuest } = await import('./managedMachineAccountGuest');
+    const enrolled = ManagedMachineFullV1Schema.parse({ ...machine, enrolledMachineId: 'joined', enrollmentIdentity: {
+        kind: 'dedicatedDaemonUser', role: 'server', username: 'happier', serviceMode: 'user', adminAccessAtCreation: 'preauthorized',
+    } });
+    const installationId = 'installed-guest';
+    const installationKeyPair = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const enrollmentInstallation = { machineId: 'joined', installationId, installationPublicKey: encodeBase64(installationKeyPair.publicKey, 'base64url') };
+    const continuation = { managedId: enrolled.id, creationRequestId: 'original-creation', expectedIntentRevision: enrolled.intentRevision };
+    const reviewedParent = { actionId: 'machines.managed.acquire' as const, input: { homeId: enrolled.homeId, managedId: enrolled.id } };
+    const observedInvocations: Array<Readonly<{ actionId: string; reviewedParent: unknown }>> = [];
+    const request: LazyActionAccountContext['request'] = async (path, init) => {
+        if (path.endsWith('/controller/context')) {
+            return Response.json({ machine: enrolled, requestId: 'original-creation', enrollmentInstallation });
+        }
+        const [, actionId, mint] = /^\/v1\/actions\/([^/]+)(\/execution-authorization)?$/u.exec(path) ?? [];
+        const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+        if (mint) {
+            return Response.json({ v: 1, token: 'guest-creation-proof', binding: { actionId, requestId: body.envelope.requestId,
+                serverIdentityId: enrolled.homeId, accountId: enrolled.custodianAccountId,
+                authentication: { kind: 'account', tokenEpoch: 0 }, target: body.envelope.target,
+                machineId: 'joined', installationId, custodianAccountId: enrolled.custodianAccountId, accountEncryptionMode: 'plain',
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
+                managedContinuation: { ...continuation, acquireRequestEnvelopeDigest: 'a'.repeat(43) },
+            } });
+        }
+        if (!actionId || body.envelope.v !== 1) throw new Error('Expected the plain guest policy action');
+        const opened = body.executionAuthorization
+            ? openExternalActionRequesterAccountContextV1({
+                authorization: body.executionAuthorization,
+                purpose: { kind: 'external_action' },
+                machineId: 'joined',
+                installationId,
+                serverIdentityId: enrolled.homeId,
+                installationPrivateKey: installationKeyPair.secretKey,
+                includeInvocation: true,
+            })
+            : null;
+        observedInvocations.push({ actionId, reviewedParent: opened?.invocation?.reviewedParent });
+        const result = actionId === MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1
+            ? { status: 'applied', policy: { version: 1, mode: 'preauthorized' }, metadataVersion: 1 }
+            : actionId.endsWith('.preview')
+                ? { kind: 'ready', metadataVersion: 1, policy: { enabled: false }, status: { kind: 'disabled' },
+                    plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: false, planDigest: 'review' } }
+                : { kind: 'accepted', operationId: 'isolation', metadataVersion: 2, status: { kind: 'disabled' } };
+        return Response.json({ v: 1, actionId, requestId: body.envelope.requestId, execution: { ok: true, result } });
+    };
+    const account: Pick<LazyActionAccountContext, 'accountId' | 'serverIdentityId' | 'credentialAuthorityKind' | 'credentials'
+        | 'accountLifetime' | 'assertCurrent' | 'resolveAccountMode' | 'resolveAccountEncryption' | 'request' | 'requestEffectReceipt'> = {
+        accountId: enrolled.custodianAccountId, serverIdentityId: enrolled.homeId, credentialAuthorityKind: 'account',
+        credentials: { token: createAccountTokenForTests(enrolled.custodianAccountId, { currentAccount: true }) },
+        accountLifetime: {
+            scope: { serverId: enrolled.homeId, accountId: enrolled.custodianAccountId },
+            onRetire: () => ({ dispose: () => {} }),
+        } as unknown as LazyActionAccountContext['accountLifetime'],
+        assertCurrent: () => {}, resolveAccountMode: async () => 'plain',
+        resolveAccountEncryption: async () => ({ accountMode: 'plain', encryption: null }),
+        request, requestEffectReceipt: async (path, init, options, open) => open(await request(path, init, options)),
+    };
+    await expect(completeUiManagedAccountGuest({
+        account: account as LazyActionAccountContext,
+        context: {
+            surface: 'ui',
+            authority: 'present_user',
+            actionCaller: { kind: 'host' },
+            hostReviewedChild: { parent: reviewedParent, invoke: async () => ({ ok: true, result: {} }) },
+        },
+        input: {}, machine: enrolled, requestId: 'original-creation', resumeCreation: false,
+    })).resolves.toEqual(enrolled);
+    expect(observedInvocations).toEqual([
+        { actionId: MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1, reviewedParent },
+        { actionId: 'machines.agentIsolation.preview', reviewedParent },
+        { actionId: 'machines.agentIsolation.set', reviewedParent },
+    ]);
 });

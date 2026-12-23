@@ -815,25 +815,23 @@ export async function fetchSessionOrganizationSnapshot(params: Readonly<{
             const entityIds = params.request.assignmentEntityIds ?? [];
             const includeAll = params.request.includeAllFolderAssignments;
             const uniqueEntityIds = includeAll ? [] : [...new Set(entityIds)];
-            const [checkpoint, folders, assignments] = await Promise.all([
-                tx.sessionOrganizationCheckpoint.findUnique({ where: { accountId: params.accountId }, select: { version: true } }),
-                params.request.includeFolders ? readOrganizationFolders(tx, params.accountId) : [],
-                includeAll
-                    ? tx.organizationFolderAssignment.findMany({
-                        where: { accountId: params.accountId, entityKind: 'workflow' },
+            const checkpoint = await tx.sessionOrganizationCheckpoint.findUnique({ where: { accountId: params.accountId }, select: { version: true } });
+            const folders = params.request.includeFolders ? await readOrganizationFolders(tx, params.accountId) : [];
+            let assignments: Array<{ entityId: string; folderId: string }>;
+            if (includeAll) {
+                assignments = await tx.organizationFolderAssignment.findMany({
+                    where: { accountId: params.accountId, entityKind: 'workflow' },
+                    select: { entityId: true, folderId: true },
+                });
+            } else {
+                assignments = [];
+                for (const chunk of portableQueryChunks({ values: uniqueEntityIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+                    assignments.push(...await tx.organizationFolderAssignment.findMany({
+                        where: { accountId: params.accountId, entityKind: 'workflow', entityId: { in: [...chunk] } },
                         select: { entityId: true, folderId: true },
-                    })
-                    : (async () => {
-                        const rows: Array<{ entityId: string; folderId: string }> = [];
-                        for (const chunk of portableQueryChunks({ values: uniqueEntityIds, bindingsPerValue: 1, fixedBindings: 3 })) {
-                            rows.push(...await tx.organizationFolderAssignment.findMany({
-                                where: { accountId: params.accountId, entityKind: 'workflow', entityId: { in: [...chunk] } },
-                                select: { entityId: true, folderId: true },
-                            }));
-                        }
-                        return rows;
-                    })(),
-            ]);
+                    }));
+                }
+            }
             return createSessionOrganizationSnapshot({ version: checkpoint?.version ?? 0,
                 folders: projectOrganizationFolders(folders, accountMode),
                 entityFolderAssignments: assignments.map(row => ({ ...row, entityKind: 'workflow' })),
@@ -876,119 +874,106 @@ export async function fetchSessionOrganizationSnapshot(params: Readonly<{
             || params.request.assignmentSessionIds.length > 0
             || params.request.tagIds.length > 0;
 
-        const [
-            checkpoint,
-            pins,
-            folders,
-            folderAssignments,
-            tags,
-            tagAssignments,
-            orderEntries,
-            labels,
-            attentionStandings,
-            sessionAppearances,
-        ] = await Promise.all([
-            pgBundle
-                ? Promise.resolve(pgBundle.checkpoint)
-                : tx.sessionOrganizationCheckpoint.findUnique({
-                    where: { accountId: params.accountId },
-                    select: { version: true },
+        const checkpoint = pgBundle
+            ? pgBundle.checkpoint
+            : await tx.sessionOrganizationCheckpoint.findUnique({
+                where: { accountId: params.accountId },
+                select: { version: true },
+            });
+        const pins = await tx.sessionPin.findMany({
+            where: {
+                accountId: params.accountId,
+                session: visibleSessionWhere,
+            },
+            orderBy: [{ sortKey: "asc" }, { pinnedAt: "asc" }],
+            select: { sessionId: true, sortKey: true, pinnedAt: true, listPinned: true, railPinned: true },
+        });
+        const folders = pgBundle
+            ? pgBundle.folders
+            : params.request.includeFolders
+                ? await readOrganizationFolders(tx, params.accountId)
+                : [];
+        const folderAssignments = shouldReadFolderAssignments
+            ? await readScopedOrganizationAssignments({
+                sessionIds: params.request.assignmentSessionIds,
+                selectedIds: params.request.folderIds,
+                includeAll: params.request.includeAllFolderAssignments,
+                read: (assignmentSessionIds, folderIds) => tx.sessionFolderAssignment.findMany({
+                    where: createFolderAssignmentWhere(sessionWhere, { ...params, request: { ...params.request, assignmentSessionIds, folderIds } }),
+                    orderBy: { sessionId: "asc" },
+                    select: { sessionId: true, folderId: true },
                 }),
-            tx.sessionPin.findMany({
+                identity: row => row.sessionId,
+                compare: (left, right) => left.sessionId.localeCompare(right.sessionId),
+            })
+            : [];
+        const tags = pgBundle
+            ? pgBundle.tags
+            : params.request.includeTags
+                ? await tx.sessionOrganizationTag.findMany({
+                    where: { accountId: params.accountId, archivedAt: null },
+                    orderBy: [{ sortKey: "asc" }, { createdAt: "asc" }],
+                    select: {
+                        id: true,
+                        tagKey: true,
+                        sortKey: true,
+                        displayDbValue: true,
+                        archivedAt: true,
+                        createdAt: true,
+                        updatedAt: true,
+                    },
+                })
+                : [];
+        const tagAssignments = shouldReadTagAssignments
+            ? await readScopedOrganizationAssignments({
+                sessionIds: params.request.assignmentSessionIds,
+                selectedIds: params.request.tagIds,
+                includeAll: params.request.includeAllTagAssignments,
+                read: (assignmentSessionIds, tagIds) => tx.sessionTagAssignment.findMany({
+                    where: createTagAssignmentWhere(sessionWhere, { ...params, request: { ...params.request, assignmentSessionIds, tagIds } }),
+                    orderBy: [{ sessionId: "asc" }, { tagId: "asc" }],
+                    select: { sessionId: true, tagId: true },
+                }),
+                identity: row => JSON.stringify([row.sessionId, row.tagId]),
+                compare: (left, right) => left.sessionId.localeCompare(right.sessionId) || left.tagId.localeCompare(right.tagId),
+            })
+            : [];
+        const orderEntries = pgBundle && includeAllOrderEntries
+            ? pgBundle.orderEntries
+            : await readOrganizationOrderEntriesInTx(tx, params.accountId, params.request.orderScopes);
+        const labels = pgBundle
+            ? pgBundle.labels
+            : params.request.includeLabels
+                ? await tx.sessionOrganizationLabel.findMany({
+                    where: { accountId: params.accountId, archivedAt: null },
+                    orderBy: [{ labelKind: "asc" }, { scopeHash: "asc" }],
+                    select: {
+                        labelKind: true,
+                        scopeKey: true,
+                        displayDbValue: true,
+                        archivedAt: true,
+                        createdAt: true,
+                        updatedAt: true,
+                    },
+                })
+                : [];
+        const attentionStandings = params.request.includeAttentionStandings
+            ? await tx.sessionAttentionStanding.findMany({
                 where: {
                     accountId: params.accountId,
                     session: visibleSessionWhere,
                 },
-                orderBy: [{ sortKey: "asc" }, { pinnedAt: "asc" }],
-                select: { sessionId: true, sortKey: true, pinnedAt: true, listPinned: true, railPinned: true },
-            }),
-            pgBundle
-                ? Promise.resolve(pgBundle.folders)
-                : params.request.includeFolders
-                    ? readOrganizationFolders(tx, params.accountId)
-                    : Promise.resolve([]),
-            shouldReadFolderAssignments
-                ? readScopedOrganizationAssignments({
-                    sessionIds: params.request.assignmentSessionIds,
-                    selectedIds: params.request.folderIds,
-                    includeAll: params.request.includeAllFolderAssignments,
-                    read: (assignmentSessionIds, folderIds) => tx.sessionFolderAssignment.findMany({
-                        where: createFolderAssignmentWhere(sessionWhere, { ...params, request: { ...params.request, assignmentSessionIds, folderIds } }),
-                        orderBy: { sessionId: "asc" },
-                        select: { sessionId: true, folderId: true },
-                    }),
-                    identity: row => row.sessionId,
-                    compare: (left, right) => left.sessionId.localeCompare(right.sessionId),
-                })
-                : Promise.resolve([]),
-            pgBundle
-                ? Promise.resolve(pgBundle.tags)
-                : params.request.includeTags
-                    ? tx.sessionOrganizationTag.findMany({
-                        where: { accountId: params.accountId, archivedAt: null },
-                        orderBy: [{ sortKey: "asc" }, { createdAt: "asc" }],
-                        select: {
-                            id: true,
-                            tagKey: true,
-                            sortKey: true,
-                            displayDbValue: true,
-                            archivedAt: true,
-                            createdAt: true,
-                            updatedAt: true,
-                        },
-                    })
-                    : Promise.resolve([]),
-            shouldReadTagAssignments
-                ? readScopedOrganizationAssignments({
-                    sessionIds: params.request.assignmentSessionIds,
-                    selectedIds: params.request.tagIds,
-                    includeAll: params.request.includeAllTagAssignments,
-                    read: (assignmentSessionIds, tagIds) => tx.sessionTagAssignment.findMany({
-                        where: createTagAssignmentWhere(sessionWhere, { ...params, request: { ...params.request, assignmentSessionIds, tagIds } }),
-                        orderBy: [{ sessionId: "asc" }, { tagId: "asc" }],
-                        select: { sessionId: true, tagId: true },
-                    }),
-                    identity: row => JSON.stringify([row.sessionId, row.tagId]),
-                    compare: (left, right) => left.sessionId.localeCompare(right.sessionId) || left.tagId.localeCompare(right.tagId),
-                })
-                : Promise.resolve([]),
-            pgBundle && includeAllOrderEntries
-                ? Promise.resolve(pgBundle.orderEntries)
-                : readOrganizationOrderEntriesInTx(tx, params.accountId, params.request.orderScopes),
-            pgBundle
-                ? Promise.resolve(pgBundle.labels)
-                : params.request.includeLabels
-                    ? tx.sessionOrganizationLabel.findMany({
-                        where: { accountId: params.accountId, archivedAt: null },
-                        orderBy: [{ labelKind: "asc" }, { scopeHash: "asc" }],
-                        select: {
-                            labelKind: true,
-                            scopeKey: true,
-                            displayDbValue: true,
-                            archivedAt: true,
-                            createdAt: true,
-                            updatedAt: true,
-                        },
-                    })
-                    : Promise.resolve([]),
-            params.request.includeAttentionStandings
-                ? tx.sessionAttentionStanding.findMany({
-                    where: {
-                        accountId: params.accountId,
-                        session: visibleSessionWhere,
-                    },
-                    orderBy: { sessionId: "asc" },
-                    select: { sessionId: true, standing: true, remindAt: true, updatedAt: true },
-                })
-                : Promise.resolve(null),
-            params.request.includeSessionAppearances
-                ? tx.sessionAppearance.findMany({
-                    where: { accountId: params.accountId, session: visibleSessionWhere },
-                    orderBy: { sessionId: "asc" },
-                    select: { sessionId: true, displayDbValue: true, updatedAt: true },
-                })
-                : Promise.resolve(null),
-        ]);
+                orderBy: { sessionId: "asc" },
+                select: { sessionId: true, standing: true, remindAt: true, updatedAt: true },
+            })
+            : null;
+        const sessionAppearances = params.request.includeSessionAppearances
+            ? await tx.sessionAppearance.findMany({
+                where: { accountId: params.accountId, session: visibleSessionWhere },
+                orderBy: { sessionId: "asc" },
+                select: { sessionId: true, displayDbValue: true, updatedAt: true },
+            })
+            : null;
 
         const groupedTagAssignments = new Map<string, string[]>();
         for (const assignment of tagAssignments) {
@@ -1048,12 +1033,16 @@ export async function fetchResourceSpaceMemberships(params: Readonly<{
     return await captureReadSnapshot(async tx => {
         const access = await readArtifactCandidateAccessInTx(tx, params.accountId);
         const arms = [...(access.owned ? [access.owned] : []), ...artifactReceivedCandidateArms(access, params.accountId, 3)];
-        const pages = await Promise.all(arms.map(arm => tx.artifact.findMany({
-            where: { AND: [arm, artifactVisibleWhere, createArtifactResourceSpaceMembershipWhere(params)] },
-            select: { id: true }, orderBy: { id: 'asc' },
-        })));
+        const artifactIds: string[] = [];
+        for (const arm of arms) {
+            const rows = await tx.artifact.findMany({
+                where: { AND: [arm, artifactVisibleWhere, createArtifactResourceSpaceMembershipWhere(params)] },
+                select: { id: true }, orderBy: { id: 'asc' },
+            });
+            for (const row of rows) artifactIds.push(row.id);
+        }
         const ids = await readAccessibleArtifactIdsInTx(tx, { actorAccountId: params.accountId,
-            artifactIds: pages.flatMap(rows => rows.map(row => row.id)) });
+            artifactIds });
         return { resourceIds: [...ids].sort() };
     });
 }

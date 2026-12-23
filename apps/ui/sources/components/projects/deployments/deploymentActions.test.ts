@@ -1,9 +1,10 @@
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
 import { createReactNativeNativeMock } from '@/dev/testkit/mocks/reactNative';
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '@/dev/testkit';
-import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -327,7 +328,7 @@ describe('deployment UI Action callbacks', () => {
             ...(mode === 'e2ee' ? { credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }),
                 secret: encodeBase64(secret, 'base64url') } } : {}) });
         if (mode === 'e2ee') homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
-            body: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+            body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId }),
         });
         const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId,
             owner: ownerKind === 'team' ? { kind: 'team', teamId: 'team-a' } : { kind: 'account', accountId } }) });
@@ -353,6 +354,33 @@ describe('deployment UI Action callbacks', () => {
         if (mode === 'e2ee') expect(JSON.stringify(homes.requestsFor('/v1/actions/deployments.environments.update')))
             .not.toContain('private-owner/private-app');
         expect(homes.artifacts(serverId).list()).toEqual([]);
+    });
+
+    it('carries a watcher pin in a sealed Environment update from an E2EE author', async () => {
+        const accountId = 'health-content-owner';
+        const homeId = `srv_${'9'.repeat(32)}`;
+        const secret = new Uint8Array(32).fill(27);
+        const serverId = await homes.addHome({ name: 'Private watcher pin', serverUrl: 'https://watcher-pin.test',
+            serverIdentityId: homeId, accountId, currentAccount: true, accountEncryptionMode: 'e2ee',
+            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') } });
+        homes.answer(serverId, 'GET /v1/account/encryption/currentness', { body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId }) });
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId: homeId, owner: { kind: 'account', accountId } });
+        const lifetime: ServerAccountScopeLifetime = { scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId },
+            isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, { body: { ok: true, environment, targetLinks: [] } });
+        const pin = { machineId: 'private-watcher', installationId: 'private-installation',
+            installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(new Uint8Array(32).fill(17)) };
+        await answerExternalActionAccountForHome(homes, serverId, { machineId: environment.controllerMachineId,
+            actionId: 'deployments.environments.update', tokenEpoch: 0, execute: raw => {
+                const input = DeploymentActionInputSchemasV1['deployments.environments.update'].parse(raw);
+                expect(input).toMatchObject({ environmentId: environment.id, expectedRevision: environment.revision,
+                    patch: { savedHealthWatcherPin: pin } });
+                return { ok: true, environmentId: environment.id, revision: environment.revision + 1 };
+            } });
+        await expect(createDeploymentActions(lifetime, environment.projectSourceId)
+            .updateEnvironment(environment, { savedHealthWatcherPin: pin }))
+            .resolves.toMatchObject({ ok: true, environmentId: environment.id, revision: environment.revision + 1 });
+        expect(JSON.stringify(homes.requestsFor('/v1/actions/deployments.environments.update'))).not.toContain(pin.installationKeyFingerprint);
     });
 
     it('sends Worker Builds choices and selection through the existing Environment Update', async () => {
@@ -1012,7 +1040,7 @@ describe('deployment UI Action callbacks', () => {
             ...(mode === 'e2ee' ? { credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }),
                 secret: encodeBase64(secret, 'base64url') } } : {}) });
         if (mode === 'e2ee') homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
-            body: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+            body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId: 'owner' }),
         });
         const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
         const environment = detail.environment;
@@ -1203,7 +1231,7 @@ describe('deployment UI Action callbacks', () => {
             ...(accountEncryptionMode === 'e2ee' ? { credentials: { token: createAccountTokenForTests('account-owner', { currentAccount: true }),
                 secret: encodeBase64(secret, 'base64url') } } : {}) });
         if (accountEncryptionMode === 'e2ee') homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
-            body: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+            body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId: 'account-owner' }),
         });
         const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
         homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}`, { body: { ok: true,
@@ -1238,7 +1266,7 @@ describe('deployment UI Action callbacks', () => {
                 ...(accountEncryptionMode === 'e2ee' ? { credentials: { token: createAccountTokenForTests('account-owner', { currentAccount: true }),
                     secret: encodeBase64(secret, 'base64url') } } : {}) });
             if (accountEncryptionMode === 'e2ee') homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
-                body: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+                body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId: 'account-owner' }),
             });
             const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'account-owner' }, isCurrent: () => true,
                 onRetire: () => ({ dispose() {} }) };

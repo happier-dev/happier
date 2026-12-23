@@ -1,13 +1,13 @@
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachineWorkSummaryGetInputV1Schema, type MachineWorkSummaryGetResultV1 } from '@happier-dev/protocol/machines/machineWorkSummaryV1';
 import { WorkerLoadObservationV1Schema, type WorkerLoadObservationV1 } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
 
 import type { ManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
-import { projectMachineWorkSummary } from '@/daemon/machines/machineWorkSummary';
+import { prepareMachineWorkSummary } from '@/daemon/machines/machineWorkSummary';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '../rpc/types';
 import { doesMachineRpcTargetMatchAdmission } from './machineRpcAuthorization';
+import { projectMachineRequesterDisplayIdentities } from './machineRequesterDisplayIdentities';
 
 export type MachineWorkSummaryRpcOwner = Readonly<{
     target: Omit<RequesterWorkAttributionV1, 'accountId'>;
@@ -15,8 +15,8 @@ export type MachineWorkSummaryRpcOwner = Readonly<{
     activity: Pick<ManagedActivityInventory, 'read'>;
     /** Local machine work only; excludes requester-session reads that require another Account's context. */
     summaryActivity?: Pick<ManagedActivityInventory, 'read'>;
-    /** Incumbent access-list reader bound to this Home and custodian credential. */
-    readAccess(signal: AbortSignal): Promise<unknown>;
+    /** Access projection bound to this Home and custodian credential. */
+    readAccess(signal: AbortSignal, requesterAccountIds: readonly string[]): Promise<unknown>;
     /** Pure observation of the same Project admission; never pumps accepted work. */
     readFiniteLoad?: () => Promise<WorkerLoadObservationV1>;
 }>;
@@ -42,16 +42,16 @@ export function registerMachineWorkSummaryRpcHandlers(params: MachineWorkSummary
             { ...params.target, custodianAccountId: params.custodianAccountId })
             || !await current(context) || !context) return refused();
         try {
-            const access = MachineAccessGrantsListResponseV1Schema.safeParse(await params.readAccess(context.signal));
-            if (context.signal.aborted) return refused();
-            if (!access.success || access.data.machineId !== params.target.machineId
-                || access.data.custodian.accountId !== params.custodianAccountId || !access.data.canManage
-                || access.data.access.accessState !== 'ready') return { kind: 'unavailable' };
             const inventory = await (params.summaryActivity ?? params.activity).read();
             if (context.signal.aborted) return refused();
-            const summary = projectMachineWorkSummary({ inventory, target: params.target, custodianAccountId: params.custodianAccountId,
-                requesterIdentities: new Map((access.data.currentRequesterDisplayIdentities ?? []).map(identity => [identity.accountId, identity])),
-            });
+            const target = { ...params.target, custodianAccountId: params.custodianAccountId };
+            const prepared = prepareMachineWorkSummary({ inventory, target, custodianAccountId: params.custodianAccountId });
+            const requesterAccountIds = prepared?.requesterAccountIds ?? [];
+            const access = projectMachineRequesterDisplayIdentities(await params.readAccess(context.signal, requesterAccountIds), target,
+                requesterAccountIds);
+            if (context.signal.aborted) return refused();
+            if (!access) return { kind: 'unavailable' };
+            const summary = prepared?.project(access.identities ?? new Map()) ?? { kind: 'unavailable' as const };
             let finiteLoad: WorkerLoadObservationV1 = { kind: 'unknown' };
             try {
                 const parsed = WorkerLoadObservationV1Schema.safeParse(await params.readFiniteLoad?.());

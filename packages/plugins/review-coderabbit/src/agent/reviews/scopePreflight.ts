@@ -1,6 +1,4 @@
 import type { ReviewScmScopeV1, ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
-import { isPluginActionApprovalRequestCreated, type ActionsService,
-  type ActionApprovalRequestCreatedResult, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 
 import { CODERABBIT_REVIEW_SCOPES } from './profile.js';
 
@@ -19,13 +17,13 @@ function resolveCodeRabbitBaseRef(params: Readonly<{
   return params.scope?.baseRef.ref ?? null;
 }
 
-export async function preflightCodeRabbitReviewScope(params: Readonly<{
+export function preflightCodeRabbitReviewScope(params: Readonly<{
   cwd: string;
   reviewInput: ReviewStartInput;
   scope?: ReviewScmScopeV1;
-  actions?: Pick<ActionsService, 'execute'>;
   signal?: AbortSignal;
-}>): Promise<CodeRabbitReviewScopePreflightResult> {
+}>): CodeRabbitReviewScopePreflightResult {
+  params.signal?.throwIfAborted();
   const cwd = String(params.cwd ?? '').trim();
   if (!cwd) return { ok: false, error: 'CodeRabbit review requires a session working directory.' };
   const scope = params.scope ?? null;
@@ -63,37 +61,15 @@ export async function preflightCodeRabbitReviewScope(params: Readonly<{
   if (scope.comparison || scope.revisionRange) {
     const unsupported = { ok: false as const,
       error: 'CodeRabbit requires the captured comparison to match this checkout HEAD and base or whole working-tree scope. Choose another review engine for a different checkout or partial working-tree scope.' };
-    if (!params.actions) return { ok: false, error: 'CodeRabbit cannot read live SCM checkout facts for this comparison.' };
-    const comparison = scope.comparison;
-    const workingTree = comparison?.source.kind === 'workingTree';
-    if (workingTree && ((comparison.source.area ?? 'both') !== 'both'
-      || !comparison.endpoints.before || !comparison.endpoints.after)) return unsupported;
-    let status: PluginActionResultById['scm.status.snapshot'] | ActionApprovalRequestCreatedResult;
-    try {
-      status = await params.actions.execute('scm.status.snapshot', { cwd, detail: 'facts', includeWorktreeStatus: false,
-        ...(workingTree ? { worktreeComparison: { v: 1, id: comparison.id } } : {}) },
-        params.signal ? { signal: params.signal } : undefined);
-    } finally {
-      params.signal?.throwIfAborted();
-    }
-    if (isPluginActionApprovalRequestCreated(status) || !status.success || !status.snapshot?.repo.isRepo
-      || status.snapshot.repo.mode !== '.git' || !status.snapshot.branch.headOid) {
-      return { ok: false, error: 'CodeRabbit cannot read live SCM checkout facts for this comparison.' };
-    }
-    if (workingTree) {
-      if (status.worktreeComparisonMatches !== true) return unsupported;
+    const checkout = scope.checkout;
+    if (!checkout) return { ok: false, error: 'CodeRabbit cannot read live SCM checkout facts for this comparison.' };
+    if (checkout.status === 'mismatch') return unsupported;
+    if (checkout.status === 'working_tree') {
       changeType = 'uncommitted';
       base = null;
     } else {
-      if (status.snapshot.repo.rootPath !== scope.repositoryRoot) return unsupported;
-      const headOid = status.snapshot.branch.headOid;
-      if (comparison && comparison.source.kind !== 'branch' && comparison.source.kind !== 'commit'
-        && comparison.source.kind !== 'revisionRange' && comparison.source.kind !== 'pullRequest') return unsupported;
-      const before = comparison?.endpoints.before ?? scope.revisionRange?.baseOid;
-      const after = comparison?.endpoints.after ?? scope.revisionRange?.headOid;
-      if (!before || after !== headOid) return unsupported;
       changeType = 'committed';
-      base = { kind: 'commit', ref: before };
+      base = { kind: 'commit', ref: checkout.baseOid };
     }
   }
   if ((changeType === 'committed' || changeType === 'all') && !base) {

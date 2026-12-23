@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createSessionProviderInputOutcomeBinding, createSessionProviderInputOutcomeNormalizer, normalizeHostProviderInputOutcome } from './providerInputOutcome';
+import { createSessionProviderInputOutcomeBinding, createSessionProviderInputOutcomeNormalizer, normalizeHostProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 
 describe('normalizeHostProviderInputOutcome', () => {
   it('settles an attachment refused by the host before a native effect with its exact diagnostic', () => {

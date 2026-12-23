@@ -45,7 +45,7 @@ export const MACHINE_PROVISIONER = {
   title: 'DigitalOcean', icon: 'hard-drives', resourceKind: 'digitalocean-droplet', schemaVersion: 1,
   enrollmentRole: 'server',
   hostedController: true,
-  browserReachable: false,
+  browserReachable: true,
   kindTitle: machinePresentationLabel('kind'), description: machinePresentationLabel('description'),
   launchSchema: dropletLaunchSchema.jsonSchema, resourceSchema: dropletResourceSchema.jsonSchema, resourceIdPath: 'dropletId',
   platforms: ['darwin', 'linux', 'win32'], prerequisites: [],
@@ -89,7 +89,7 @@ export const PLUGIN = definePlugin({
     declaration: { title: 'DigitalOcean', ui: { category: 'cloud-machines', shortName: 'DigitalOcean' }, authentication: {
       account: { artifactId: 'account-runtime', exportName: 'activateAccount' },
       defaultModeId: 'oauth', modes: [{
-        id: 'oauth', browserReachability: 'unreachable', title: 'Sign in with DigitalOcean', kind: 'oauthAuthorizationCode', pkce: 'required', outcomeReconciliation: 'none',
+        id: 'oauth', title: 'Sign in with DigitalOcean', kind: 'oauthAuthorizationCode', pkce: 'required', outcomeReconciliation: 'none',
         scopes: [
             'account:read', 'actions:read', 'block_storage:read', 'block_storage:delete', 'block_storage_snapshot:read',
             'droplet:read', 'droplet:create', 'droplet:update', 'droplet:delete', 'image:read', 'image:create',
@@ -98,7 +98,6 @@ export const PLUGIN = definePlugin({
         ],
       }, {
       id: 'token', kind: 'manual', title: 'API token', outcomeReconciliation: 'none',
-      browserReachability: 'unreachable',
       setup: { url: 'https://cloud.digitalocean.com/account/api/tokens', signupUrl: 'https://www.digitalocean.com/', createKeyTitle: 'Open DigitalOcean API tokens',
         checklist: ['In the DigitalOcean Control Panel, open [Account → API → Tokens] and choose Generate New Token.', 'Choose a name, expiration and permissions for managing Droplets, SSH keys, images, snapshots and tags, and reading sizes and regions.', 'Generate the personal access token, then copy and paste it here.'] },
       credentialFieldKeys: { token: 'token' },
@@ -126,22 +125,22 @@ export const PLUGIN = definePlugin({
   ] },
   machineProvisioners: { [PROVISIONER_ID]: MACHINE_PROVISIONER },
   actions: {
-    'prepare-build': { ...accountDefaults, title: 'Build DigitalOcean prepared snapshot', dangerLevel: 'writesRemote',
+    'prepare-build': { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.prepare-build', fallback: 'Build DigitalOcean prepared snapshot' }, dangerLevel: 'writesRemote',
       confirmation: { title: 'Build this DigitalOcean snapshot?', body: 'This creates a billable temporary Droplet and retains a billable snapshot. See https://www.digitalocean.com/pricing for pricing.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return (await preparationRuntime(context)).build(input); } },
-    'prepare-inspect': { ...accountDefaults, title: 'Inspect DigitalOcean prepared snapshot', dangerLevel: 'safe',
+    'prepare-inspect': { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.prepare-inspect', fallback: 'Inspect DigitalOcean prepared snapshot' }, dangerLevel: 'safe',
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return (await preparationRuntime(context)).inspect('nativeOperation' in input
         ? { nativeOperation: input.nativeOperation.value } : input); } },
-    'prepare-destroy': { ...accountDefaults, title: 'Delete DigitalOcean prepared resources', dangerLevel: 'destructive',
+    'prepare-destroy': { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.prepare-destroy', fallback: 'Delete DigitalOcean prepared resources' }, dangerLevel: 'destructive',
       confirmation: { title: 'Delete these DigitalOcean prepared resources?', body: 'This permanently deletes the owned temporary Droplet and prepared snapshot.' },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return (await preparationRuntime(context)).destroy({
         ...(input.artifact === undefined ? {} : { artifact: input.artifact.value }),
         ...(input.nativeOperation === undefined ? {} : { nativeOperation: input.nativeOperation.value }),
       }); } },
-    snapshot: { ...defaults, surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'], title: 'Snapshot exact DigitalOcean Droplet', dangerLevel: 'externalSideEffect',
+    snapshot: { ...defaults, surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'], title: { key: 'plugins.machine.digitalocean.actions.snapshot', fallback: 'Snapshot exact DigitalOcean Droplet' }, dangerLevel: 'externalSideEffect',
       confirmation: { title: 'Snapshot this DigitalOcean Droplet?', body: 'This creates a billable snapshot of the exact managed Droplet’s root disk. Attached volumes are not included.' },
       inputSchema: ROLE_SCHEMAS.snapshotInput, resultSchema: MachineProvisionerSnapshotResultV1Schema,
       async run(input, context) {
@@ -149,7 +148,7 @@ export const PLUGIN = definePlugin({
           () => context.services.machineProvisioners.waitForNativeObservation());
       },
     },
-    reconcile: { ...accountDefaults, title: 'Recover exact DigitalOcean resource', dangerLevel: 'safe',
+    reconcile: { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.reconcile', fallback: 'Recover exact DigitalOcean resource' }, dangerLevel: 'safe',
       inputSchema: reconciliation.input, resultSchema: reconciliation.result,
       async run(input, context) {
         let recoveryTag: string;
@@ -165,15 +164,15 @@ export const PLUGIN = definePlugin({
         return pending(recoveryTag);
       },
     },
-    check: { ...accountDefaults, title: 'Check DigitalOcean API access', dangerLevel: 'safe',
+    check: { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.check', fallback: 'Check DigitalOcean API access' }, dangerLevel: 'safe',
       inputSchema: ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerCheckResultV1Schema,
       async run(_input, context) { try { return machineCheckPresentation(await (await accountRuntime(context)).check()); } catch (error) { return projectMachineProvisionerActionFailure(error, () => machineCheckPresentation({ available: false, code: 'provider_unavailable' })); } },
     },
-    options: { ...accountDefaults, title: 'Discover DigitalOcean options', dangerLevel: 'safe',
+    options: { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.options', fallback: 'Discover DigitalOcean options' }, dangerLevel: 'safe',
       inputSchema: ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerOptionsResultV1Schema,
       async run(_input, context) { return (await accountRuntime(context)).options(); },
     },
-    acquire: { ...accountDefaults, title: 'Acquire DigitalOcean resource', dangerLevel: 'destructive',
+    acquire: { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.acquire', fallback: 'Acquire DigitalOcean resource' }, dangerLevel: 'destructive',
       confirmation: { title: 'Create this DigitalOcean Droplet?', body: 'This creates the reviewed paid resource. Stopped Droplets remain billable.' },
       inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: ROLE_SCHEMAS.acquireResult,
       async run(input, context) {
@@ -192,7 +191,7 @@ export const PLUGIN = definePlugin({
         finally { await guestHostLease?.dispose(); }
       },
     },
-    bootstrap: { ...accountDefaults, title: 'Resolve protected DigitalOcean bootstrap', dangerLevel: 'writesLocal',
+    bootstrap: { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.bootstrap', fallback: 'Resolve protected DigitalOcean bootstrap' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Prepare this DigitalOcean Droplet for Happier?', body: 'Allow Happier to resolve the protected SSH transport for the exact managed resource.' },
       inputSchema: ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context) { const observed = await (await accountRuntime(context)).bootstrap(input.resource);
@@ -208,7 +207,7 @@ export const PLUGIN = definePlugin({
         context.signal.throwIfAborted();
         return { kind: 'ssh' as const, ...observed.ssh, credentialRef }; },
     },
-    inspect: { ...accountDefaults, title: 'Inspect exact DigitalOcean resource', dangerLevel: 'safe',
+    inspect: { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.inspect', fallback: 'Inspect exact DigitalOcean resource' }, dangerLevel: 'safe',
       inputSchema: ROLE_SCHEMAS.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
       async run(input, context) { try { const result = await (await accountRuntime(context)).inspect(input.resource);
         return observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: result.kind === 'unavailable' ? 'unknown' : result.kind,
@@ -217,7 +216,7 @@ export const PLUGIN = definePlugin({
             ...(result.nativeCause ? { nativeCause: result.nativeCause } : {}) } : {}) });
         } catch (error) { return projectMachineProvisionerActionFailure(error, () => observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'unknown', reason: 'provider_unavailable' })); } },
     },
-    power: { ...accountDefaults, title: 'Change DigitalOcean power', dangerLevel: 'destructive',
+    power: { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.power', fallback: 'Change DigitalOcean power' }, dangerLevel: 'destructive',
       confirmation: { title: 'Change this DigitalOcean Droplet’s power?', body: 'This starts or stops the exact managed resource. Stopped Droplets remain billable.' },
       inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {
@@ -232,7 +231,7 @@ export const PLUGIN = definePlugin({
           ...('nativeCause' in observed && observed.nativeCause ? { nativeCause: observed.nativeCause } : {}) }; } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: 'provider_unavailable' })); }
       },
     },
-    destroy: { ...accountDefaults, title: 'Delete exact DigitalOcean resource', dangerLevel: 'destructive',
+    destroy: { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.destroy', fallback: 'Delete exact DigitalOcean resource' }, dangerLevel: 'destructive',
       confirmation: { title: 'Delete this DigitalOcean Droplet?', body: 'This permanently deletes the exact managed Droplet and its recorded owned volumes.' },
       inputSchema: reconciliation.destroyInput, resultSchema: reconciliation.destroyResult,
       async run(input, context) {

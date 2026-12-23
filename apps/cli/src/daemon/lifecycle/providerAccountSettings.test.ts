@@ -46,6 +46,19 @@ it('applies actual scoped Agent preferences to existing homes and publishes only
     } },
     onError: error => { errors.push(error); },
   });
+  const secondNative = join(root, 'second-machine', 'native');
+  let secondState: DaemonState = { status: 'running', startedAt: 201 };
+  const secondMachine = createProviderAccountSettingsController({
+    scopeKey: 'retention-account', processEnv: { CLAUDE_CONFIG_DIR: secondNative },
+    materializationBaseDir: join(root, 'second-machine', 'materialized'), activeServerDir: join(root, 'second-machine'),
+    apiMachine: { updateDaemonState: async handler => {
+      const next = handler(secondState);
+      if (next === secondState) return 'unchanged';
+      secondState = next;
+      return 'published';
+    } },
+    onError: error => { errors.push(error); },
+  });
   try {
     const entry = await runtime.registry.acquireAgentCatalogEntry!('claude');
     const descriptor = await entry?.getConnectedServiceStateSharingDescriptor?.();
@@ -59,10 +72,16 @@ it('applies actual scoped Agent preferences to existing homes and publishes only
       await mkdir(home, { recursive: true });
       await writeFile(join(home, 'settings.json'), JSON.stringify({ cleanupPeriodDays: 7, theme: 'dark' }));
     }
+    await mkdir(secondNative, { recursive: true });
+    await writeFile(join(secondNative, 'settings.json'), '{"cleanupPeriodDays":730,"theme":"dark"}');
     setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: 'retention-account', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] });
-    await controller.refresh();
+    await Promise.all([controller.refresh(), secondMachine.refresh()]);
     for (const home of homes) expect(JSON.parse(await readFile(join(home, 'settings.json'), 'utf8')))
       .toEqual({ cleanupPeriodDays: 365, theme: 'dark' });
+    expect(await readFile(join(secondNative, 'settings.json'), 'utf8')).toBe('{"cleanupPeriodDays":730,"theme":"dark"}');
+    expect(secondState.providerSettingsV1?.claude).toMatchObject({ policy, targets: expect.arrayContaining([
+      expect.objectContaining({ id: 'native', status: 'applied', currentDays: 730 }),
+    ]) });
     const requesterSettings = runtime.registry.createPluginSettingsService?.({
       pluginId: 'happier.agent.claude', scope: { kind: 'account' },
       accountSettingsRecordAdapter: { bindOperation: async () => ({
@@ -94,15 +113,16 @@ it('applies actual scoped Agent preferences to existing homes and publishes only
       settingsVersion: 2, loadedAtMs: 2, settingsSecretsReadKeys: [] });
     for (const hint of hints) hint();
     await controller.refresh();
-    expect(JSON.parse(await readFile(join(native, 'settings.json'), 'utf8')).cleanupPeriodDays).toBe(120);
+    expect(state.providerSettingsV1?.claude).toMatchObject({ policy: { mode: 'days', days: 120 } });
+    expect(JSON.parse(await readFile(join(native, 'settings.json'), 'utf8')).cleanupPeriodDays).toBe(36500);
     hasScopedPolicy = true; policy = null; revision++;
     for (const hint of hints) hint();
     await controller.refresh();
     expect(state.providerSettingsV1?.claude).toMatchObject({ policy: null });
-    expect(JSON.parse(await readFile(join(native, 'settings.json'), 'utf8')).cleanupPeriodDays).toBe(120);
+    expect(JSON.parse(await readFile(join(native, 'settings.json'), 'utf8')).cleanupPeriodDays).toBe(36500);
     expect(errors).toEqual([]);
   } finally {
-    await controller.stop();
+    await Promise.all([controller.stop(), secondMachine.stop()]);
     resetActiveAccountSettingsSnapshotForTests();
     await runtime.dispose();
     await rm(root, { recursive: true, force: true });

@@ -20,7 +20,7 @@ import { useSectionLeadingColumn } from '@/components/ui/lists/sectionLeadingCol
 import { t } from '@/text';
 
 import { readDemoUnavailableSurfaceCopy } from './demoUnavailablePresentation';
-import { useSurfaceStateCardSize, useSurfaceStateQuietActions } from './surfaceStateSize';
+import { usePageSurfaceStateSize, useSurfaceStateCardSize, useSurfaceStateQuietActions } from './surfaceStateSize';
 import { useSurfaceStateElapsedSeconds } from './useSurfaceStateElapsedSeconds';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useModalContentId } from '@/modal/ModalProvider';
@@ -125,8 +125,9 @@ const stylesheet = StyleSheet.create((theme) => ({
  * content.
  *
  * Size comes from the container: the right sidebar, details drawer and phone panes set it once through
- * `SurfaceStateSizeProvider`, an explicit `size` wins, and outside both the card keeps its unsized
- * centred column. One message per state; the container never resizes around it.
+ * `SurfaceStateSizeProvider`, and an explicit `size` wins. A whole-body replacement outside a sized
+ * container takes the phone page step on phone, while desktop and other cards keep their unsized centred
+ * column. One message per state; the container never resizes around it.
  *
  * i18n is the caller's responsibility: `title` and `reason` are already-translated HUMAN copy (route
  * reason codes through `resolveReasonCopy` first). The raw machine code goes on `diagnosticCode`: it is
@@ -142,6 +143,8 @@ type SurfaceStateCardProps = Readonly<{
     kind: SurfaceStateKind;
     /** This state replaces the body; an empty state can use compact room inside a widget group. */
     replacesContent?: boolean;
+    /** The recovery is the widget body's one way forward, including when a surrounding surface offers it. */
+    ownsWidgetAction?: boolean;
     /** The container step; defaults to the enclosing `SurfaceStateSizeProvider`. */
     size?: SurfaceStateSize;
     /** Existing inline anatomy for a state inside a sheet; whole-pane states stay centered. */
@@ -210,6 +213,12 @@ type SurfaceStateCardProps = Readonly<{
 }>;
 
 export function SurfaceStateCard(input: SurfaceStateCardProps): React.ReactElement {
+    const containerSize = useSurfaceStateCardSize();
+    // The presenter stays mounted when a provider arrives. Ineligible cards use the responsive owner's
+    // disabled mode, so they do not subscribe to Dimensions just to keep their unsized presentation.
+    const pageSize = usePageSurfaceStateSize(
+        input.replacesContent === true && input.size === undefined && containerSize === undefined,
+    );
     // The demo's typed cause has one presentation wherever it lands: "Not in the demo" with Get Happier,
     // in the caller's container and size, without its domain copy or diagnostics.
     const demo = readDemoUnavailableSurfaceCopy(input.diagnosticCode);
@@ -218,10 +227,10 @@ export function SurfaceStateCard(input: SurfaceStateCardProps): React.ReactEleme
         lineDensity: input.lineDensity, accessibilitySemantics: input.accessibilitySemantics, ...demo,
     } : input;
     const { theme } = useUnistyles();
-    const containerSize = useSurfaceStateCardSize();
-    const size = props.size ?? containerSize;
+    const size = props.size ?? containerSize
+        ?? (props.replacesContent && pageSize === 'phone' ? pageSize : undefined);
     const reportedEmpty = (props.kind === 'empty' || (props.kind === 'unavailable' && size !== 'line')) && props.body === undefined;
-    useReportSurfaceStateContent(props.replacesContent === true, reportedEmpty, size === 'line', props.kind === 'loading');
+    useReportSurfaceStateContent(props.replacesContent === true, reportedEmpty, size === 'line', props.kind === 'loading', props.ownsWidgetAction);
     const failureGlyph = resolveHappierStateFailureGlyph(props.kind);
     const kindIconName = failureGlyph ? resolvePluginUiIconName(failureGlyph) : undefined;
     const animationEnabled = props.animationEnabled !== false;
@@ -305,7 +314,11 @@ export function SurfaceStateCard(input: SurfaceStateCardProps): React.ReactEleme
     const emptyScene = quietActions && reportedEmpty && props.kind === 'empty' && props.replacesContent
         ? 'firstRun' : undefined;
     // The demo's boundary keeps its calm glyph: it is not a failure, so it never draws the failed scene.
-    const scene = props.icon === null ? undefined : props.scene ?? emptyScene ?? (!demo && metrics && props.layout !== 'inline' && (props.kind === 'error' || props.kind === 'unavailable')
+    // A failure that replaces the whole body is a surface that could not load at every width: a desktop page's unsized
+    // card draws the same failed scene as its phone step, never the offline cloud its kind glyph means (VC p303). A
+    // caller's own glyph still wins on an unsized card.
+    const wholeSurface = metrics !== null || (props.replacesContent === true && props.iconName === undefined && props.icon === undefined);
+    const scene = props.icon === null ? undefined : props.scene ?? emptyScene ?? (!demo && wholeSurface && props.layout !== 'inline' && (props.kind === 'error' || props.kind === 'unavailable')
         ? HAPPIER_SURFACE_FAILURE_SCENE : undefined);
     const glyphSize = props.layout === 'inline' ? HAPPIER_STATE_LINE_METRICS.glyphPx : metrics?.glyphPx ?? 32;
     // Every kind shares the empty-state anatomy. The glyph stays calm in the secondary colour; the

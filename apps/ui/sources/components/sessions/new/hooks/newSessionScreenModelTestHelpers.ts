@@ -2,13 +2,13 @@ import { beforeEach, vi } from 'vitest';
 import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 
 export function createProfileCatalogHttpResponse(path: string, settings: Readonly<{
-    profiles: readonly Readonly<{ id: string }>[];
+    profiles: readonly Readonly<{ id: string; v?: number }>[];
     profileEnabledById: Readonly<Record<string, boolean>>;
 }>): Response | null {
     if (!path.startsWith(PROFILE_ROWS_ROUTE_V1)) return null;
     const records = settings.profiles.map(profile => ProfileRecordV1Schema.parse({
         v: 1, id: profile.id,
-        definition: { kind: 'legacy', profile },
+        definition: { kind: profile.v === undefined ? 'legacy' : 'inline', profile },
         enabled: settings.profileEnabledById[profile.id] !== false,
         promptStack: [], secretBindings: {},
     }));

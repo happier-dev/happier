@@ -3,17 +3,17 @@ import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/worksp
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import type { WorktreeCheckout } from '@/rpc/handlers/fileSystem/worktreeCheckout';
 import { readProjectAccountRows, type ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
 import type { PluginInvocationServiceBinding, PluginInvocationServicesSeed } from './types';
+import type { WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
 
 export type OpenWorktreeCheckout = (input: Readonly<{
     rootPath: string;
     context: ActionExecutorContext;
     signal: AbortSignal;
     retainCleanup?: PluginInvocationServicesSeed['retainCleanup'];
-}>) => Promise<WorktreeCheckout | undefined>;
+}>) => Promise<NonNullable<Awaited<ReturnType<NonNullable<WorktreeEnvironmentServiceV1['admitCheckout']>>>> | undefined>;
 
 export function bindWorktreeCheckoutAdmission(input: Readonly<{
     machineId: string;
@@ -45,7 +45,8 @@ export function bindWorktreeCheckoutAdmission(input: Readonly<{
         if (!ref || isManagedWorkspaceRefV2(ref) || ref.machineId !== machineId) return undefined;
         const checkout = await input.openFilesystem({ rootPath: ref.rootPath, context, signal, retainCleanup });
         if (!checkout) return undefined;
-        const { readFiles, readFileRange, listDirectory, replaceFile } = checkout;
-        return Object.freeze({ readFiles, readFileRange, listDirectory, ...(access === 'write' && replaceFile ? { replaceFile } : {}) });
+        const { readFiles, readFileRange, listDirectory, replaceFile, openReadTransfer } = checkout;
+        return Object.freeze({ readFiles, readFileRange, listDirectory, ...(openReadTransfer ? { openReadTransfer } : {}),
+            ...(access === 'write' && replaceFile ? { replaceFile } : {}) });
     };
 }

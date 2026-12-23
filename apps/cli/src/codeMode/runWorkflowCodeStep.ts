@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
@@ -48,6 +48,7 @@ export type WorkflowCodeStepResult =
       ok: false;
       errorCode: string;
       error: string;
+      details?: ActionExecuteFailure['details'];
       failureCause?: ActionFailureCauseV1;
       exitCode?: number;
       exitSignal?: NodeJS.Signals;
@@ -76,7 +77,7 @@ type WorkerOutboundMessage =
   | { type: 'tool_request'; id: number; operation: ScriptToolOperation; input: Record<string, unknown> }
   | { type: 'result'; serialized: string }
   | { type: 'exit'; exitCode: number }
-  | { type: 'error'; code: string; message: string; failureCause?: ActionFailureCauseV1 };
+  | { type: 'error'; code: string; message: string; failureCause?: ActionFailureCauseV1; details?: ActionExecuteFailure['details'] };
 
 type WorkerInboundMessage =
   | {
@@ -98,6 +99,7 @@ type WorkerInboundMessage =
       ok: false;
       errorCode: string;
       error: string;
+      details?: ActionExecuteFailure['details'];
       failureCause?: ActionFailureCauseV1;
     }
   | { type: 'abort'; reason?: string };
@@ -385,8 +387,10 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       }
     };
 
+    let stopObservingApprovalWait: (() => void) | undefined;
     const cleanup = () => {
       clearTimeout(timeoutTimer);
+      try { stopObservingApprovalWait?.(); } catch (error) { reportWorkerCleanupFailure(error); }
       if (escalationTimer) {
         clearTimeout(escalationTimer);
         escalationTimer = null;
@@ -482,10 +486,29 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       }
     }
 
-    const timeoutTimer = setTimeout(() => {
-      abortAndKill('timeout', `Code step timed out after ${timeoutMs}ms.`);
-    }, timeoutMs);
-    timeoutTimer.unref?.();
+    let remainingMs = timeoutMs;
+    let runningSince = performance.now();
+    let approvalWaitDepth = 0;
+    let timeoutTimer: ReturnType<typeof setTimeout>;
+    const startTimeout = () => {
+      timeoutTimer = setTimeout(() => {
+        abortAndKill('timeout', `Code step timed out after ${timeoutMs}ms.`);
+      }, remainingMs);
+      timeoutTimer.unref?.();
+    };
+    startTimeout();
+    stopObservingApprovalWait = params.connection.observeApprovalWait?.(waiting => {
+      if (settled || completionScheduled || terminationReason !== null) return;
+      if (waiting) {
+        if (approvalWaitDepth++ === 0) {
+          remainingMs = Math.max(0, remainingMs - (performance.now() - runningSince));
+          clearTimeout(timeoutTimer);
+        }
+      } else if (approvalWaitDepth > 0 && --approvalWaitDepth === 0) {
+        runningSince = performance.now();
+        startTimeout();
+      }
+    });
 
     const completeWorker = (exitCode: number | null, exitSignal: NodeJS.Signals | null) => {
       if (settled || completionScheduled) return;
@@ -529,6 +552,7 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
                 errorCode: error.code,
                 error: error.message,
                 ...(error.failureCause ? { failureCause: error.failureCause } : {}),
+                ...(error.details === undefined ? {} : { details: error.details }),
               });
               return;
             }
@@ -573,6 +597,7 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
           errorCode: message.code,
           error: message.message,
           ...(message.failureCause ? { failureCause: message.failureCause } : {}),
+          ...(message.details === undefined ? {} : { details: message.details }),
           calls: broker.calls,
           logs: getLogs(),
         };

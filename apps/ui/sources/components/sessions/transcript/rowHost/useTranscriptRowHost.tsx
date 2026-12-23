@@ -529,6 +529,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                 <TranscriptEnterWrapper id={item.id} createdAt={item.createdAt}>
                     {item.progress ? (
                         <ExternalImportProgressCard
+                            sessionId={sessionId}
                             progress={item.progress}
                             observationContext="hydrated"
                             originAvailability={operationRowCapabilities.originAvailability}
@@ -570,6 +571,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                         />
                     ) : (
                         <ExternalSessionOperationSharedCard
+                            sessionId={sessionId}
                             presentation={item.presentation}
                             onDismiss={onDismissExternalSessionOperation}
                             onTranscriptOperationActionTransition={(kind) =>

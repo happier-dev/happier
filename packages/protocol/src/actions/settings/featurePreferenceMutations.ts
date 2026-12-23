@@ -45,6 +45,9 @@ export const UI_FEATURE_REGISTRY = {
     'account.publicProfiles': {
         settingsToggle: undefined,
     },
+    'account.signInsChangeFeed': {
+        settingsToggle: undefined,
+    },
     communityIndex: { settingsToggle: undefined },
     automations: {
         settingsToggle: undefined,

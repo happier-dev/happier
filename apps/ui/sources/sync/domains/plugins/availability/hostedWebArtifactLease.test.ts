@@ -15,6 +15,7 @@ import {
 } from '@happier-dev/protocol/plugins/availability';
 
 import { encodeBase64 } from '@/encryption/base64';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import {
     adaptPluginUiPersistentArtifactStoreForReactNativeBundleCache,
     createPluginReactNativeBundleCache,
@@ -374,6 +375,74 @@ function createReader(snapshot: PluginAccountAvailabilitySnapshot) {
 }
 
 describe('verified hosted-web browser projection', () => {
+    it('keeps the incoming widget available when a sibling reader for the same Account leaves', async () => {
+        const current = fixture();
+        const persistent = createPersistentStore(current.record);
+        const started = createDeferred<void>();
+        const resume = createDeferred<void>();
+        const cache = createPluginReactNativeBundleCache({
+            persistentStore: adaptPluginUiPersistentArtifactStoreForReactNativeBundleCache({
+                ...persistent.store,
+                read: async (identity) => {
+                    started.resolve();
+                    await resume.promise;
+                    return persistent.read(identity);
+                },
+            }),
+        });
+        const retireable = () => {
+            const listeners = new Set<() => void>();
+            let current = true;
+            return {
+                scope,
+                isCurrent: () => current,
+                onRetire(cancel: () => void) {
+                    if (current) listeners.add(cancel);
+                    else cancel();
+                    return { dispose() { listeners.delete(cancel); } };
+                },
+                retire() {
+                    current = false;
+                    for (const cancel of listeners) cancel();
+                    listeners.clear();
+                },
+            };
+        };
+        const account = retireable();
+        const outgoingReader = { ...retireable(), accountLifetime: account };
+        const incomingReader = { ...retireable(), accountLifetime: account };
+        const policy = deriveGeneratedHostedWebAssetPolicyV1(current.graph);
+        if (!policy) throw new Error('Expected a generated hosted-web policy');
+
+        const producer = createPluginHostedWebBrowserArtifactAvailabilityProducer({ getCache: () => cache });
+        const result = producer.acquire({
+            reader: createReader(current.snapshot),
+            artifactGraph: current.graph,
+            cacheIdentity: current.cacheIdentity,
+            accountLifetime: incomingReader,
+            isCurrent: () => true,
+            hostedWebPolicy: { ...policy, requestPath: '/' },
+        });
+        await started.promise;
+        // The retiring sidebar can still be the last reader to bind the cache
+        // while the already-current full Board is building its document.
+        cache.bindAccountLifetime(outgoingReader);
+        outgoingReader.retire();
+        resume.resolve();
+
+        const acquired = await result;
+        expect(acquired.kind).toBe('available');
+        if (acquired.kind !== 'available') throw new Error('Expected the incoming widget artifact');
+        try {
+            expect(acquired.handle.bundle.entrypoint).toBe('index.html');
+            expect(acquired.handle.isCurrent()).toBe(true);
+            account.retire();
+            expect(acquired.handle.isCurrent()).toBe(false);
+        } finally {
+            acquired.handle.dispose();
+        }
+    });
+
     it('acquires through the real Account cache operation without native resource registration', async () => {
         const current = fixture();
         const persistent = createPersistentStore(current.record);

@@ -1,3 +1,4 @@
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { TEAM_PRINCIPAL_ROLES_V1 } from "@happier-dev/protocol/teams";
 import { ENCRYPTED_DATA_KEY_OTHER_TAG,
     readEncryptedDataKeyEnvelopeV1Tag } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1";
@@ -38,8 +39,9 @@ export type ResourceRecipientAccountRow = AccountDisplayProfileRow & AccountReci
 export async function attachResourceRecipientPqBindingsInTx<Row extends ResourceRecipientAccountRow>(
     tx: Tx, accounts: readonly Row[],
 ): Promise<readonly (Row & ResourceRecipientAccountRow)[]> {
-    if (!accounts.length) return accounts;
-    const recipients = await readAccountResourceRecipientAdmissionsInTx(tx, accounts.map(account => account.id));
+    const recipientIds = accounts.filter(isResourceEnvelopeRecipientCandidate).map(account => account.id);
+    if (!recipientIds.length) return accounts;
+    const recipients = await readAccountResourceRecipientAdmissionsInTx(tx, recipientIds);
     return accounts.map(account => {
         const admission = recipients.get(account.id);
         if (!admission) return account;
@@ -161,25 +163,11 @@ export async function readTeamResourceRecipientAccountsInTx(
     memberIdsByTeam: ReadonlyMap<string, readonly string[]>;
     accountsById: ReadonlyMap<string, ResourceRecipientAccountRow>;
 }>> {
-    const uniqueTeamIds = [...new Set(teamIds)];
-    const memberIdsByTeam = new Map(uniqueTeamIds.map(teamId => [teamId, [] as string[]]));
-    const accountsById = new Map<string, ResourceRecipientAccountRow>();
-    for (const chunk of portableQueryChunks({ values: uniqueTeamIds, bindingsPerValue: 1, fixedBindings: 16 })) {
-        const memberships = await tx.teamMembership.findMany({
-            where: teamAudienceMembershipWhere(chunk),
-            select: {
-                teamId: true,
-                accountId: true,
-                account: { select: RESOURCE_RECIPIENT_ACCOUNT_SELECT },
-            },
-        });
-        for (const membership of memberships) {
-            memberIdsByTeam.get(membership.teamId)?.push(membership.accountId);
-            if (!accountsById.has(membership.account.id)) {
-                accountsById.set(membership.account.id, membership.account);
-            }
-        }
-    }
+    // A nested Account select can rebind every member ID on SQLite. Both
+    // projections here stay scoped by Team IDs.
+    const memberIdsByTeam = await readTeamAudienceAccountIdsInTx(tx, teamIds);
+    const teamAccounts = await readTeamAudienceAccountsInTx(tx, teamIds);
+    const accountsById = new Map(teamAccounts.map(account => [account.id, account]));
     const additionalAccounts = await readExplicitResourceRecipientRowsInTx(
         tx, additionalAccountIds.filter(id => !accountsById.has(id)),
     );
@@ -241,10 +229,8 @@ export async function resolveSavedSecretAudienceAccountIdsInTx(
     tx: Tx,
     input: SavedSecretAudience,
 ): Promise<readonly string[]> {
-    const [teamMembers, groupAccountIds] = await Promise.all([
-        readTeamAudienceAccountIdsInTx(tx, input.teamIds ?? []),
-        readGroupAudienceAccountIdsInTx(tx, input.groupIds ?? []),
-    ]);
+    const teamMembers = await readTeamAudienceAccountIdsInTx(tx, input.teamIds ?? []);
+    const groupAccountIds = await readGroupAudienceAccountIdsInTx(tx, input.groupIds ?? []);
     return [...new Set([
         ...explicitAudienceAccountIds(input),
         ...[...teamMembers.values()].flat(),
@@ -255,10 +241,8 @@ export async function resolveSavedSecretAudienceAccountIdsInTx(
 /** Read the exact current audience and its Account keys through the grant relations. */
 export async function readSavedSecretAudienceRecipientAccountsInTx(tx: Tx, input: SavedSecretAudience) {
     const explicitIds = explicitAudienceAccountIds(input);
-    const [teamAccounts, groupAccounts] = await Promise.all([
-        readTeamAudienceAccountsInTx(tx, input.teamIds ?? []),
-        readGroupAudienceAccountsInTx(tx, input.groupIds ?? []),
-    ]);
+    const teamAccounts = await readTeamAudienceAccountsInTx(tx, input.teamIds ?? []);
+    const groupAccounts = await readGroupAudienceAccountsInTx(tx, input.groupIds ?? []);
     const accountsById = new Map([...teamAccounts, ...groupAccounts].map(account => [account.id, account]));
     const explicitAccounts = await readExplicitResourceRecipientRowsInTx(
         tx, explicitIds.filter(id => !accountsById.has(id)),
@@ -275,33 +259,52 @@ export async function readSavedSecretAudienceRecipientAccountsInTx(tx: Tx, input
 export async function readSavedSecretAudienceRecipientEnvelopeCensusInTx(
     tx: Tx,
     input: SavedSecretAudience & Readonly<{ envelopes?: readonly ResourceRecipientEnvelopeRow[] }>,
+    purpose: ResourceRecipientReadinessPurpose = 'seal',
 ) {
     const { recipientAccountIds, accountsById } = await readSavedSecretAudienceRecipientAccountsInTx(tx, input);
+    const accounts = recipientAccountIds.flatMap((accountId) => {
+        const account = accountsById.get(accountId);
+        return account ? [account] : [];
+    });
+    const supporterEnabled = accounts.some((account) => account.supporterRing === true)
+        && await isServerFeatureEnabledForHome("supporter", { tx });
     return {
         recipientAccountIds,
         accountsById,
         recipients: projectSavedSecretRecipientEnvelopeCensusRecipientsV1({
-            accounts: recipientAccountIds.flatMap((accountId) => {
-                const account = accountsById.get(accountId);
-                return account ? [account] : [];
-            }),
+            accounts,
             envelopes: input.envelopes ?? [],
+            supporterEnabled,
+            purpose,
         }),
     };
 }
 
-/** Plain Accounts participate in the audience without receiving a private-label data key. */
-export function isPrivateLabelEnvelopeRecipient(account: ResourceRecipientAccountRow | undefined): boolean {
+/** Plain Accounts stay in the audience without receiving a resource data key. */
+function isResourceEnvelopeRecipientCandidate(account: ResourceRecipientAccountRow | undefined): boolean {
     return account?.encryptionMode !== "plain";
 }
 
-export async function readPrivateLabelRecipientEnvelopeCensusInTx(tx: Tx, input: SavedSecretAudience, forSeal = false) {
-    const { accountsById, recipients } = await readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, input);
-    return recipients.flatMap(recipient => {
-        const account = accountsById.get(recipient.account.accountId);
-        if (!isPrivateLabelEnvelopeRecipient(account)) return [];
-        const readiness = forSeal ? account?.sealRecipientRefusal : undefined;
-        return [readiness ? { ...recipient, readiness } : recipient];
+function requiresTeamResourceRecipientEnvelope(
+    account: ResourceRecipientAccountRow | undefined,
+    required: boolean,
+): boolean {
+    return required || account?.sealRecipientRefusal?.reason !== 'encryption_setup_required';
+}
+
+type ResourceRecipientReadinessPurpose = 'classical' | 'seal';
+export type PrivateLabelRecipientCensusPurpose = ResourceRecipientReadinessPurpose | 'team-seal';
+
+export async function readPrivateLabelRecipientEnvelopeCensusInTx(
+    tx: Tx,
+    input: SavedSecretAudience & Readonly<{ purpose: PrivateLabelRecipientCensusPurpose }>,
+): Promise<SavedSecretResourceEnvelopeCensusRecipientV1[]> {
+    const readinessPurpose = input.purpose === 'classical' ? 'classical' : 'seal';
+    const { accountsById, recipients } = await readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, input, readinessPurpose);
+    return recipients.filter(({ account: { accountId } }) => {
+        const account = accountsById.get(accountId);
+        return isResourceEnvelopeRecipientCandidate(account)
+            && (input.purpose !== 'team-seal' || requiresTeamResourceRecipientEnvelope(account, accountId === input.ownerAccountId));
     });
 }
 
@@ -373,22 +376,59 @@ export function readRequiredResourceRecipientEnvelopeRejectionV1(
 }
 
 export function readRequiredPrivateLabelRecipientEnvelopeRejectionV1(
-    input: Parameters<typeof readRequiredResourceRecipientEnvelopeRejectionV1>[0],
+    input: Parameters<typeof readRequiredResourceRecipientEnvelopeRejectionV1>[0] & Readonly<{
+        authorAccountId: string;
+    }>,
 ): RequiredResourceRecipientEnvelopeRejectionV1 | null {
-    return readRequiredResourceRecipientEnvelopeRejectionV1({
+    return readTeamResourceRecipientEnvelopeRejectionV1({
         ...input,
+        requiredAccountIds: [input.authorAccountId],
         expectedRecipientAccountIds: input.expectedRecipientAccountIds.filter(accountId =>
-            isPrivateLabelEnvelopeRecipient(input.recipientsById.get(accountId))),
+            isResourceEnvelopeRecipientCandidate(input.recipientsById.get(accountId))),
     });
+}
+
+/** An unenrolled Team peer can wait. Ready peers and custodians still need their current envelopes. */
+export function readTeamResourceRecipientEnvelopeRejectionV1(
+    input: Parameters<typeof validateTeamResourceRecipientEnvelopeCoverageV1>[0],
+): RequiredResourceRecipientEnvelopeRejectionV1 | null {
+    const coverage = validateTeamResourceRecipientEnvelopeCoverageV1(input);
+    return coverage.kind === 'rejected' ? coverage.reason : null;
+}
+
+export function validateTeamResourceRecipientEnvelopeCoverageV1(
+    input: Parameters<typeof readRequiredResourceRecipientEnvelopeRejectionV1>[0] & Readonly<{
+        requiredAccountIds: readonly string[];
+    }>,
+): Readonly<{ kind: 'accepted'; skippedRecipientAccountIds: string[] }>
+    | Readonly<{ kind: 'rejected'; reason: RequiredResourceRecipientEnvelopeRejectionV1 }> {
+    const required = new Set(input.requiredAccountIds);
+    if (input.requiredAccountIds.some(id => !input.recipientsById.has(id))) {
+        return { kind: 'rejected', reason: 'recipient_set_mismatch' };
+    }
+    const expectedRecipientAccountIds: string[] = [];
+    const skippedRecipientAccountIds: string[] = [];
+    for (const accountId of input.expectedRecipientAccountIds) {
+        if (requiresTeamResourceRecipientEnvelope(input.recipientsById.get(accountId), required.has(accountId))) {
+            expectedRecipientAccountIds.push(accountId);
+        } else {
+            skippedRecipientAccountIds.push(accountId);
+        }
+    }
+    const reason = readRequiredResourceRecipientEnvelopeRejectionV1({ ...input, expectedRecipientAccountIds });
+    return reason === null ? { kind: 'accepted', skippedRecipientAccountIds } : { kind: 'rejected', reason };
 }
 
 /** Project one captured Account binding, before expanding it across any resource audience. */
 export function projectResourceRecipientReadinessV1(
     account: ResourceRecipientAccountRow,
+    supporterEnabled: boolean,
+    purpose: ResourceRecipientReadinessPurpose = 'seal',
 ): Omit<SavedSecretResourceEnvelopeCensusRecipientV1, "envelopeStatus"> {
-    const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
+    const sealRefusal = purpose === 'seal' ? account.sealRecipientRefusal : undefined;
+    const readiness = sealRefusal ?? deriveAccountRecipientEnvelopeReadinessFromRow(account);
     return {
-        account: { kind: "account", accountId: account.id, ...projectAccountDisplayProfileV1(account) },
+        account: { kind: "account", accountId: account.id, ...projectAccountDisplayProfileV1(account, supporterEnabled) },
         readiness: readiness.status === "available"
             ? {
                 status: "available",
@@ -405,8 +445,10 @@ export function projectResourceRecipientReadinessV1(
 export function projectStoredResourceRecipientEnvelopeCensusV1(
     account: ResourceRecipientAccountRow,
     fingerprint: string | null,
+    supporterEnabled: boolean,
+    purpose: ResourceRecipientReadinessPurpose = 'seal',
 ): SavedSecretResourceEnvelopeCensusRecipientV1 {
-    const recipient = projectResourceRecipientReadinessV1(account);
+    const recipient = projectResourceRecipientReadinessV1(account, supporterEnabled, purpose);
     const exactBinding = readResourceRecipientEnvelopeBinding(account);
     return {
         ...recipient,
@@ -426,13 +468,15 @@ export function projectSavedSecretRecipientEnvelopeCensusRecipientsV1(
     input: Readonly<{
         accounts: readonly ResourceRecipientAccountRow[];
         envelopes: readonly ResourceRecipientEnvelopeRow[];
+        supporterEnabled: boolean;
+        purpose?: ResourceRecipientReadinessPurpose;
     }>,
 ): readonly SavedSecretResourceEnvelopeCensusRecipientV1[] {
     const envelopesByAccountId = new Map(input.envelopes.map((envelope) => [envelope.accountId, envelope]));
     return input.accounts.map((account): SavedSecretResourceEnvelopeCensusRecipientV1 => {
         const envelope = envelopesByAccountId.get(account.id);
         const recipient = projectStoredResourceRecipientEnvelopeCensusV1(
-            account, envelope?.recipientContentPublicKeyFingerprint ?? null,
+            account, envelope?.recipientContentPublicKeyFingerprint ?? null, input.supporterEnabled, input.purpose,
         );
         return envelope && readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) === null
             ? { ...recipient, envelopeStatus: "invalid" }

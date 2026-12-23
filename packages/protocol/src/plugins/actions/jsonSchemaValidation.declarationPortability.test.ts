@@ -5,18 +5,24 @@ import { spawnSync } from 'node:child_process';
 
 import { expect, it } from 'vitest';
 
+import { resolveTypeScriptCliInvocation } from '../../../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
+
 const repositoryRoot = resolve(import.meta.dirname, '../../../../..');
 const fixturePath = join(
   repositoryRoot,
   'packages/protocol/fixtures/jsonSchemaValidation.declarationPortability.ts',
 );
-const typeScriptCliPath = join(repositoryRoot, 'scripts/workspaces/runTypeScriptCli.mjs');
+/** Compile these files alone. The CLI entry would first build every workspace package. */
+function compile(args: readonly string[]) {
+  const invocation = resolveTypeScriptCliInvocation({ args, workspaceDir: repositoryRoot, prepareWorkspaceDeclarations: false });
+  return spawnSync(invocation.command, [...invocation.argsPrefix, ...args, ...(invocation.argsSuffix ?? []), ...(invocation.compilerThreadArgs ?? [])],
+    { cwd: repositoryRoot, encoding: 'utf8', env: { ...process.env, ...invocation.compilerThreadEnv } });
+}
 
 it('emits declarations that remain valid for an external NodeNext consumer', async () => {
   const outputDirectory = await mkdtemp(join(tmpdir(), 'happier-protocol-declaration-portability-'));
   try {
-    const result = spawnSync(process.execPath, [
-      typeScriptCliPath,
+    const result = compile([
       join(repositoryRoot, 'packages/protocol/src/auth/tr46.d.ts'),
       fixturePath,
       '--declaration',
@@ -24,6 +30,7 @@ it('emits declarations that remain valid for an external NodeNext consumer', asy
       '--declarationMap', 'false',
       '--sourceMap', 'false',
       '--incremental', 'false',
+      '--rootDir', join(repositoryRoot, 'packages/protocol'),
       '--outDir', outputDirectory,
       '--pretty', 'false',
       '--module', 'ESNext',
@@ -32,10 +39,7 @@ it('emits declarations that remain valid for an external NodeNext consumer', asy
       '--strict',
       '--skipLibCheck',
       '--types', 'node',
-    ], {
-      cwd: repositoryRoot,
-      encoding: 'utf8',
-    });
+    ]);
 
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     const declaration = await readFile(
@@ -52,8 +56,7 @@ it('emits declarations that remain valid for an external NodeNext consumer', asy
       join(outputDirectory, 'node_modules'),
       process.platform === 'win32' ? 'junction' : 'dir',
     );
-    const consumerResult = spawnSync(process.execPath, [
-      typeScriptCliPath,
+    const consumerResult = compile([
       join(outputDirectory, 'fixtures/jsonSchemaValidation.declarationPortability.d.ts'),
       '--noEmit',
       '--pretty', 'false',
@@ -63,10 +66,7 @@ it('emits declarations that remain valid for an external NodeNext consumer', asy
       '--strict',
       '--skipLibCheck', 'false',
       '--types', 'node',
-    ], {
-      cwd: repositoryRoot,
-      encoding: 'utf8',
-    });
+    ]);
     expect(consumerResult.status, `${consumerResult.stdout}\n${consumerResult.stderr}`).toBe(0);
   } finally {
     await rm(outputDirectory, { recursive: true, force: true });

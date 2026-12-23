@@ -85,7 +85,7 @@ describe("Automation worker publisher & claim discovery cost contracts (sqlite)"
         const workflowRun = await db.automationRun.create({
             data: {
                 id: randomUUID(),
-                accountId: owner.id,
+                accountId: owner.id, linkedAccountId: owner.id,
                 originKind: "direct",
                 causeKind: null,
                 state: "claimed",
@@ -106,7 +106,7 @@ describe("Automation worker publisher & claim discovery cost contracts (sqlite)"
         const unassignedWorkflowRun = await db.automationRun.create({
             data: {
                 id: randomUUID(),
-                accountId: custodian.id,
+                accountId: custodian.id, linkedAccountId: custodian.id,
                 originKind: "direct",
                 causeKind: null,
                 state: "claimed",
@@ -137,7 +137,7 @@ describe("Automation worker publisher & claim discovery cost contracts (sqlite)"
         const legacyRun = await db.automationRun.create({
             data: {
                 id: randomUUID(),
-                accountId: custodian.id,
+                accountId: custodian.id, linkedAccountId: custodian.id,
                 originKind: "automation",
                 automationId: legacyAutomation.id,
                 causeKind: "manual",
@@ -395,7 +395,7 @@ describe("Automation worker publisher & claim discovery cost contracts (sqlite)"
         await db.automationRun.create({
             data: {
                 id: prevRunId,
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 originKind: "automation",
                 automationId: automation.id,
                 triggerId,
@@ -422,7 +422,7 @@ describe("Automation worker publisher & claim discovery cost contracts (sqlite)"
             await db.automationRun.create({
                 data: {
                     id: randomUUID(),
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     originKind: "automation",
                     automationId: automation.id,
                     triggerId,

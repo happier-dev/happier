@@ -36,7 +36,7 @@ import type {
 } from './core.js';
 import { forkCodexNativeAppServerConversation } from '../../surfaces/sessions/fork/native.js';
 import { describeOpenedCodexTranscriptSource } from '../../surfaces/sessions/external/models.js';
-import { OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDITS_URL } from '../../auth/services/quota/rateLimitResetCreditsClient.js';
+import { fetchCodexRateLimitResetCredits } from '../../auth/services/quota/rateLimitResetCreditsClient.js';
 import { resolveCodexTerminalPermissionPolicy } from '../terminal/permissionPolicy.js';
 import { createCodexAppServerLaunchPreparation, createCodexNativeAppServerClient, resolveCodexHome, type CodexAppServerLaunchPreparation } from './client.js';
 import { CODEX_TOOL_RESTRICTION_RUNTIME_REMEDY } from '../../cli/supportedRuntime.js';
@@ -68,6 +68,7 @@ import {
   readCanonicalCodexAgentRuntimeDescriptorV1,
   readCodexCloudThreadId,
   readExactCodexProviderSessionId,
+  supportsCodexNativeResetCreditRuntime,
 } from '../../../protocol/runtimeDescriptorV1.js';
 import {
   createCodexSharedAppServer,
@@ -263,22 +264,9 @@ export function createCodexNativeAppServerRuntimeHost(params: Readonly<{
             ? { transport: { kind: 'daemonProxy' as const } }
             : {}),
         }),
-    fetchRateLimitResetCredits: async ({ accessToken, accountId }) => {
-      const response = await params.context.services.http.request({
-        url: OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDITS_URL,
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          ...(accountId ? { 'ChatGPT-Account-Id': accountId } : {}),
-          Accept: 'application/json',
-        },
-        redirect: 'error',
-      }, { signal: params.context.signal });
-      if (response.status < 200 || response.status >= 300) {
-        throw new Error(`OpenAI reset-credit fetch failed (${response.status})`);
-      }
-      return JSON.parse(new TextDecoder().decode(response.body)) as unknown;
-    },
+    fetchRateLimitResetCredits: ({ accessToken, accountId }) => fetchCodexRateLimitResetCredits({
+      accessToken, accountId, runtimeFetch: params.context.services.http, signal: params.context.signal,
+    }),
     accountUsage,
     models: params.context.session.services.models,
     subagents: params.context.session.services.subagents,
@@ -343,6 +331,7 @@ export function createCodexNativeAppServerExecutionRunRuntimeHost(params: Readon
     : undefined;
   return {
     baseProcessEnv: params.processEnv,
+    ...(params.context.executionRun.services.inputFiles ? { inputFiles: params.context.executionRun.services.inputFiles } : {}),
     ...(params.context.executionRun.services.nativeHome
       ? { nativeHome: params.context.executionRun.services.nativeHome }
       : {}),
@@ -669,6 +658,7 @@ export function createCodexNativeAppServerSessionRuntime(
   onDispose?: () => void | Promise<void>,
   initialMcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'],
 ): AgentSessionRuntime {
+  const { usageLimitRecovery, ...sessionCapabilities } = AGENT_DEFINITION.core.sessionCapabilities;
   return {
     ...createCodexNativeAppServerConversationRuntime(
       appServer,
@@ -680,7 +670,11 @@ export function createCodexNativeAppServerSessionRuntime(
     ...(appServer.managedSessionHooks ? { managedSessionHooks: appServer.managedSessionHooks } : {}),
     ...(appServer.controlNativeSubagent ? { controlNativeSubagent: appServer.controlNativeSubagent.bind(appServer) } : {}),
     runtimeCapabilities: {
-      sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
+      sessionCapabilities: {
+        ...sessionCapabilities,
+        // Spending support is added once the opened Session's descriptor is known.
+        usageLimitRecovery: { checkNow: usageLimitRecovery.checkNow },
+      },
       backend: { session: { media: CODEX_NATIVE_SESSION_MEDIA_CAPABILITIES } },
     },
   };
@@ -1218,6 +1212,16 @@ export async function openCodexNativeAppServerSession(
   );
   // A daemon-proxied resume reuses a server this open did not launch.
   const homePath = appServerTransport === 'daemonProxy' ? runtimeDescriptor?.homePath : resolveCodexHome(processEnv);
+  const runtimeDescriptorV1 = buildCodexAgentRuntimeDescriptorV1({
+    backendMode: 'appServer',
+    providerSessionId: providerSessionId ?? runtime.identity.read().providerSessionId,
+    home: runtimeDescriptor?.home,
+    homePath,
+    connectedServiceId: runtimeDescriptor?.connectedServiceId,
+    connectedServiceProfileId: runtimeDescriptor?.connectedServiceProfileId,
+    connectedServiceGroupId: runtimeDescriptor?.connectedServiceGroupId,
+  });
+  const sessionCapabilities = sessionRuntime.runtimeCapabilities?.sessionCapabilities;
   return {
     ...sessionRuntime,
     describeExternalTranscriptSource({ providerSessionId }) {
@@ -1254,17 +1258,15 @@ export async function openCodexNativeAppServerSession(
           },
         }
       : {}),
-    runtimeDescriptorV1: buildCodexAgentRuntimeDescriptorV1({
-      backendMode: 'appServer',
-      providerSessionId: providerSessionId ?? runtime.identity.read().providerSessionId,
-      home: runtimeDescriptor?.home,
-      homePath,
-      connectedServiceId: runtimeDescriptor?.connectedServiceId,
-      connectedServiceProfileId: runtimeDescriptor?.connectedServiceProfileId,
-      connectedServiceGroupId: runtimeDescriptor?.connectedServiceGroupId,
-    }),
+    runtimeDescriptorV1,
     runtimeCapabilities: {
       ...sessionRuntime.runtimeCapabilities,
+      ...(sessionCapabilities?.usageLimitRecovery && supportsCodexNativeResetCreditRuntime(runtimeDescriptorV1) ? {
+        sessionCapabilities: {
+          ...sessionCapabilities,
+          usageLimitRecovery: { ...sessionCapabilities.usageLimitRecovery, consumeResetCredit: 'supported' },
+        },
+      } : {}),
       localControl: sharedAppServer
         ? {
             supported: true,

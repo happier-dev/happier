@@ -19,6 +19,7 @@ import { ActionFailureCauseV1Schema, projectActionFailureCauseV1, type ActionFai
 import type { ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { ScmWorkEvidenceAuthorizationSelectorSchema, type ScmWorkEvidenceAdmission } from '@happier-dev/protocol/scm';
 import { readStructuredMessageActionRoutingV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { StructuredMessageActionRoutingV1Schema, type StructuredMessageActionRoutingV1 } from '@happier-dev/protocol/socketRpc';
@@ -52,7 +53,7 @@ import { computeExternalActionSocketRpcRequestDigestV1, isExternalActionAuthoriz
 import { ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { StrictJsonValueSchema, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
+import { isSessionUsageLimitResetCreditRpcMethodV1, resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { prepareManagedFiniteActionWake } from '@/app/machines/managed/managedWake';
 import { auth } from "@/app/auth/auth";
 import { eventRouter } from '@/app/events/eventRouter';
@@ -90,11 +91,13 @@ import { observeRpcCall, recordRpcCallFailure, recordRpcRegistration, recordRpcU
 import { classifyMachineAvailabilityState, readMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { mintWorkspaceSyncSeedCarrier } from '@/app/machines/peer/mediation/mintWorkspaceSyncSeedCarrier';
 import { resolveSessionAccessForOperation, type SessionAccessOperationDecision } from "@/app/session/access/sessionAccess";
+import type { HomeCloudRequester } from '@/app/session/cloud/homeCloudRequester';
 import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/sessionAccessAuthentication";
 import {
     isCurrentSessionInputMachineTargetInTx,
     readCurrentCommittedSessionInputMachineTargetForSessionInTx,
     readCurrentCommittedSessionInputMachineTargetInTx,
+    type HomeSessionRuntimePlacement,
 } from '@/app/session/messages/sessionInputAdmission';
 import { db } from "@/storage/db";
 import { readMachineAdmissionFactsInTx, resolveMachineAdmission, resolveMachineAdmissionFromFactsInTx } from "@/app/machines/machineAccess";
@@ -110,7 +113,7 @@ import type {
     createSessionPublisherPresence,
 } from "@/app/presence/sessionPublisherPresence";
 import { readSessionPublisherAuthorityProjection } from "@/app/presence/sessionPublisherPresence";
-import { readAdmittedExternalActionHandoffMachineInTx } from '@/app/auth/externalActionHandoffAdmission';
+import { projectAdmittedExternalActionMachineFromRow, readAdmittedExternalActionHandoffMachineInTx } from '@/app/auth/externalActionHandoffAdmission';
 import { publishSessionPublisherClose } from "@/app/presence/publishSessionPublisherClose";
 import {
     authorizeSessionFollowSourceKeyPreparation,
@@ -126,6 +129,7 @@ import {
 
 import { canCallSessionScopedRpcMethod, canRegisterSessionScopedRpcMethod, hasCurrentSessionActionRpcSourceBinding,
     hasCurrentSessionScopedMachineAccessInTx, readCurrentAttachedRunMachineAdmissionInTx, readCurrentSessionScopedMachineAdmissionInTx,
+    readCurrentSessionScopedMachineBindingInTx,
     readSessionScopedSocketBinding } from "../sessionScopedBinding";
 import {
     canEphemeralRunnerMachineRegisterRpcMethod,
@@ -884,6 +888,12 @@ async function hydrateMachineScopedRpcAvailabilityForSocket(params: Readonly<{
     }
 }
 
+export type AdmittedHomeCloudRefresh = Readonly<{
+    placement: HomeSessionRuntimePlacement;
+    requester: HomeCloudRequester;
+    signal?: AbortSignal;
+}>;
+
 export function registerSocketRpcHandlers(params: Readonly<{
     userId: string;
     socket: Socket;
@@ -891,6 +901,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
     sessionPublisherPresence?: SessionPublisherPresenceForRpc;
     forwardExternalActionToMachine?: ExternalActionDaemonDispatcher;
     ephemeralRunnerAdmission?: RestrictedSocketAdmission | null;
+    observeHomeCloudTranscript?: (request: AdmittedHomeCloudRefresh) => Promise<SessionCloudTranscriptObservationResultV1>;
 }>): void {
     const ownedMethods = new Set<string>();
     const pendingRegistrations = new Map<string | null, symbol>();
@@ -1294,6 +1305,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
         let method: string | null = null;
         let callerRequestId: string | undefined;
         let cancellation: ActiveSocketRpcCancellation | undefined;
+        let cancellationKey: string | undefined;
         let releaseModelInventoryAccess: (() => void) | undefined;
         let modelInventoryAccessWithdrawn = false;
         let machineAdmission: SocketRpcMachineAdmissionContextV1 | undefined;
@@ -1356,8 +1368,15 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 callback?.({ ok: false, error: 'Invalid RPC cancellation result policy' });
                 return;
             }
-            if (callerRequestId) {
-                if (activeCancellations.has(callerRequestId)) {
+            method = normalizeRpcMethodName((data as { method?: unknown } | undefined)?.method);
+            const rawSeparator = method?.indexOf(':') ?? -1;
+            const rawUnscopedMethod = rawSeparator > 0 ? method!.slice(rawSeparator + 1) : method;
+            const requiresDisconnectCancellation = rawUnscopedMethod === RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH
+                || rawUnscopedMethod === RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST
+                || rawUnscopedMethod === RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_PREVIEW;
+            cancellationKey = callerRequestId ?? (requiresDisconnectCancellation ? `anon:${randomUUID()}` : undefined);
+            if (cancellationKey) {
+                if (callerRequestId && activeCancellations.has(callerRequestId)) {
                     callback?.({
                         ok: false,
                         error: "RPC request correlation is already active",
@@ -1371,9 +1390,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     targetSocketId: null,
                     cancelled: false,
                 };
-                activeCancellations.set(callerRequestId, cancellation);
+                activeCancellations.set(cancellationKey, cancellation);
             }
-            method = normalizeRpcMethodName((data as { method?: unknown } | undefined)?.method);
             const callParams = (data as { params?: unknown } | undefined)?.params;
             const separator = method?.indexOf(':') ?? -1;
             const usesAnsweringClientRouting = separator > 0
@@ -1762,6 +1780,16 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 : readSessionAccessAuthenticationFromSocket(params.socket);
 
             const inboundAuthorization = rawInboundAuthorization;
+            const spendsNativeResetCredit = isSessionUsageLimitResetCreditRpcMethodV1(originalActionMethod);
+            const resetCreditRoot = spendsNativeResetCredit && verifiedExternalAction
+                && resolveMachineRpcExternalActionEffectV1(originalActionMethod, verifiedExternalAction.binding) === verifiedExternalAction.effectActionId
+                ? verifiedExternalAction.binding : null;
+            // Only the present person can execute a locally reviewed Action without an installed Action proof.
+            if (spendsNativeResetCredit && !resetCreditRoot
+                && (verifiedExternalAction || !isPresentUserLiveApprovalOriginCaller(params.socket))) {
+                callback?.(buildForbiddenRpcResponse('action_interactive_review_required', 'rpc.admission.session_credential'));
+                return;
+            }
             if (inboundAuthorization && typeof inboundAuthorization === 'object'
                 && 'kind' in inboundAuthorization && inboundAuthorization.kind === 'session.browser') {
                 callback?.(buildForbiddenRpcResponse()); return;
@@ -1976,8 +2004,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const sessionAuthorization = machineSessionDelete && methodSessionAuthorization
                 ? { ...methodSessionAuthorization, routeToSessionOwnerDaemon: false }
                 : detachedMachine ? null : methodSessionAuthorization;
-            let attachedRunAdmission: SocketRpcMachineAdmissionContextV1 | undefined;
-            let attachedRunSessionId: string | undefined;
+            let attachedWorkAdmission: SocketRpcMachineAdmissionContextV1 | undefined;
+            let attachedWorkSessionId: string | undefined;
             const isScmWorkEvidenceBatch = method === RPC_METHODS.SCM_WORK_EVIDENCE_READ
                 || method.slice(method.indexOf(':') + 1) === RPC_METHODS.SCM_WORK_EVIDENCE_READ;
             if (isScmWorkEvidenceBatch) {
@@ -2062,6 +2090,26 @@ export function registerSocketRpcHandlers(params: Readonly<{
                             ? "rpc.admission.session_access" : undefined));
                     return;
                 }
+                if (decision.homeCloudRefreshPlacement) {
+                    const result = callParams !== null && typeof callParams === 'object'
+                        && !Array.isArray(callParams) && Object.keys(callParams).length === 0
+                        ? await params.observeHomeCloudTranscript?.({
+                            placement: decision.homeCloudRefreshPlacement,
+                            requester: {
+                                accountId: actorAccountId,
+                                requestId: callerTraceId ?? randomUUID(),
+                                authentication: sessionRequestAuthentication,
+                                sessionActionOrigin,
+                            },
+                            signal: cancellation?.controller.signal,
+                        }) ?? { status: 'unavailable', code: 'target_unavailable' } as const
+                        : { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+                    observeRpcCall({
+                        method, durationMs: Date.now() - startedAt, result: 'ok',
+                    });
+                    callback?.({ ok: true, result });
+                    return;
+                }
                 if (sessionAuthorization.routeToSessionOwnerDaemon) {
                     const startsAgentWork = sessionAuthorization.startsAgentWork === true;
                     const session = decision.routingSession;
@@ -2087,14 +2135,31 @@ export function registerSocketRpcHandlers(params: Readonly<{
                             return;
                         }
                         const binding = { tx: db, accountId: session.accountId, machineId: target.machineId, sessionId };
-                        if (sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_START) {
+                        if (resetCreditRoot) {
+                            if (resetCreditRoot.target.kind !== 'session' || resetCreditRoot.target.sessionId !== sessionId
+                                || resetCreditRoot.machineId !== target.machineId || resetCreditRoot.installationId !== target.installationId) {
+                                callback?.(buildForbiddenRpcResponse());
+                                return;
+                            }
+                        } else if (spendsNativeResetCredit) {
+                            const { receipt, denial } = await readCurrentSessionScopedMachineBindingInTx({
+                                ...binding, rpcMethod: sessionAuthorization.method,
+                            });
+                            if (!receipt || receipt.installationId !== target.installationId) {
+                                callback?.(denial?.code === 'machine_reach_denied' ? buildMachineReachRpcRefusal(denial.details)
+                                    : buildForbiddenRpcResponse(denial?.code, undefined, undefined, denial?.diagnostic));
+                                return;
+                            }
+                            attachedWorkAdmission = receipt;
+                            attachedWorkSessionId = sessionId;
+                        } else if (sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_START) {
                             const admission = await readCurrentAttachedRunMachineAdmissionInTx(binding);
                             if (!admission || admission.installationId !== target.installationId) {
                                 callback?.(buildForbiddenRpcResponse());
                                 return;
                             }
-                            attachedRunAdmission = admission;
-                            attachedRunSessionId = sessionId;
+                            attachedWorkAdmission = admission;
+                            attachedWorkSessionId = sessionId;
                         } else if (!await hasCurrentSessionScopedMachineAccessInTx(binding)) {
                             callback?.(buildForbiddenRpcResponse());
                             return;
@@ -2500,7 +2565,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 if (detachedMachine || (machine && machine.kind !== 'ephemeral_session_runner'
                     // Retained owned rows without an installation keep the predecessor carrier.
                     // Foreign routing never uses this legacy seam.
-                    && (machine.installationId || machine.accountId !== actorAccountId))) {
+                    && (machine.installationId || machine.accountId !== actorAccountId || spendsNativeResetCredit))) {
                     // Reviewed composite effects use their already verified root;
                     // raw method policy must not reinterpret that proof as a new grant.
                     const requiredRole = isHandoffCurrent || moveChildExecution && !deploymentArchiveChild ? 'use' as const : undefined;
@@ -2520,13 +2585,17 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         && !isRetainedMachineOperationRequest({ rpcMethod });
                     const managedTarget = rpcMethod === MANAGED_ACTIVITY_READ_RPC_METHOD ? ManagedActivityReadRequestV1Schema.safeParse(callParams)
                         : rpcMethod === MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD ? ManagedAdmissionDrainConfirmRequestV1Schema.safeParse(callParams) : null;
-                    const readScopedAdmission = isHandoffCurrent && verifiedExternalAction
+                    const readScopedAdmission = resetCreditRoot
+                        ? () => resetCreditRoot.machineId === machinePrefix
+                            ? projectAdmittedExternalActionMachineFromRow(machine, resetCreditRoot, machinePrefix, resetCreditRoot.installationId)
+                            : null
+                        : isHandoffCurrent && verifiedExternalAction
                         ? () => readAdmittedExternalActionHandoffMachineInTx(db, verifiedExternalAction.binding, machinePrefix)
                         : managedTarget?.success ? () => inReadSnapshot(tx => resolveManagedGuestActivityAdmissionInTx(tx, {
                         actorAccountId, machineId: machinePrefix, rpcMethod, target: managedTarget.data, requireOnline,
                     })) : undefined;
                     const scopedAdmission = await readScopedAdmission?.();
-                    const currentAdmission = isHandoffCurrent ? scopedAdmission : scopedAdmission ?? await resolveMachineAdmissionFromFactsInTx(db, machine, { actorAccountId,
+                    const currentAdmission = isHandoffCurrent || resetCreditRoot ? scopedAdmission : scopedAdmission ?? await resolveMachineAdmissionFromFactsInTx(db, machine, { actorAccountId,
                         machineId: machinePrefix, driveCallerMachineId,
                         operationRpcMethod: rpcMethod, ...requester,
                         ...(requiredRole ? { requiredRole } : actionPolicy ? { actionId: actionPolicy } : { rpcMethod }),
@@ -2632,8 +2701,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const signedSessionTarget = verifiedExternalAction?.sessionRpcTarget
                 ?? (transitionSessionTarget ? { sessionId: transitionSessionTarget.sessionId,
                     machineId: verifiedExternalAction!.binding.machineId } : null);
-            const exactSessionTarget = signedSessionTarget ?? (attachedRunAdmission && attachedRunSessionId
-                ? { sessionId: attachedRunSessionId, machineId: attachedRunAdmission.machineId } : null);
+            const exactSessionTarget = signedSessionTarget ?? (attachedWorkAdmission && attachedWorkSessionId
+                ? { sessionId: attachedWorkSessionId, machineId: attachedWorkAdmission.machineId } : null);
             const homeAdmittedAbort = verifiedExternalAction?.sessionRpcTarget?.homeAdmittedAbort === true;
             const decisionMachine = requesterApprovalMachine;
             const targetSpecificGuard = explicitMachineStopRequest
@@ -2736,7 +2805,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 ...(disconnectedMachineDiagnostic ? { disconnectedMachineDiagnostic } : {}),
                 ...(receivingMachineAdmission ? { receivingMachineAdmission } : {}),
                 ...(admittedMachineTarget ? { admittedMachineTarget } : {}),
-                ...(attachedRunAdmission ? { createMachineAdmission: async () => attachedRunAdmission ?? null }
+                ...(attachedWorkAdmission ? { createMachineAdmission: async () => attachedWorkAdmission ?? null }
                     : protectedRawSession ? { createMachineAdmission: protectedRawSession.createMachineAdmission } : {}),
                 ...(transferRouting ? { transferRouting } : {}),
                 ...(workspaceSyncSourceRouting ? { workspaceSyncSourceRouting } : {}),
@@ -2939,11 +3008,11 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 }, machineCall ? "Machine RPC relay completed" : "RPC call completed");
             }
             if (
-                callerRequestId
+                cancellationKey
                 && cancellation
-                && activeCancellations.get(callerRequestId) === cancellation
+                && activeCancellations.get(cancellationKey) === cancellation
             ) {
-                activeCancellations.delete(callerRequestId);
+                activeCancellations.delete(cancellationKey);
             }
         }
     });

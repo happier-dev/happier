@@ -12,7 +12,11 @@ import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoiceProviderId';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
+import { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature } from '@/voice/session/voiceSessionStore';
+import { resolveVoiceRunWatchMessage } from '@/voice/visual/resolveVoiceRunWatchMessage';
+import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { t } from '@/text';
 
 import { useVoiceSurfaceConversationState } from './useVoiceSurfaceConversationState';
 import type { VoiceSurfaceTranscriptEntry } from './mergeVoiceSurfaceTranscriptEntries';
@@ -20,6 +24,24 @@ import type { VoiceSurfaceTranscriptEntry } from './mergeVoiceSurfaceTranscriptE
 export const VOICE_ANNOUNCER_TEST_ID = 'voice-announcer';
 
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
+const noSubscription = () => () => {};
+type RunWatch = Extract<VoiceVisualFeatureRegistration, { available: true }>['runWatch'];
+
+function useRunWatchState(attemptId: string | null) {
+    const [mounted, setMounted] = React.useState<{ attemptId: string; watch: RunWatch } | null>(null);
+    React.useEffect(() => {
+        if (!attemptId) return;
+        let listening = true;
+        void getRegisteredVoiceVisualFeature(attemptId)?.then(feature => {
+            if (listening && feature?.available) setMounted({ attemptId, watch: feature.runWatch });
+        });
+        return () => { listening = false; };
+    }, [attemptId]);
+
+    const watch = mounted?.attemptId === attemptId ? mounted.watch : null;
+    const read = () => watch?.read() ?? null;
+    return React.useSyncExternalStore(watch?.subscribe ?? noSubscription, read, read);
+}
 
 /*
  * The bounded announcement dedupe, moved out of `VoiceActivityPanel` rather than
@@ -278,6 +300,9 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
         control.sessionId ?? '',
     ].join('|'), [accountScope, control.sessionId]);
 
+    const watchState = useRunWatchState(getGlobalVoiceVisualAttemptId(accountScope));
+    const watchMessage = resolveVoiceRunWatchMessage(watchState);
+    const leaseWarningMinutes = snap.hostedLeaseWarningMinutes;
     const recoveryMessage = resolveVoiceListeningNotice(control) ?? (control.recoveryAvailable ? control.recoveryLabel : null);
     const stateAnnouncements = React.useMemo<readonly VoiceStateAnnouncement[]>(() => [
         {
@@ -295,6 +320,17 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
             transitionKey: `voice-recovery:${recoveryMessage ?? 'none'}`,
             text: recoveryMessage,
         },
+        {
+            id: 'quota-warning',
+            transitionKey: `voice-quota-warning:${leaseWarningMinutes ?? 'none'}`,
+            text: leaseWarningMinutes === undefined
+                ? null : t('settingsVoice.pages.minutes.lowLeaseWarning', { minutes: leaseWarningMinutes }),
+        },
+        {
+            id: 'run-watch',
+            transitionKey: `voice-run-watch:${watchState?.status ?? 'idle'}`,
+            text: watchMessage,
+        },
     ], [
         control.statusCell,
         control.statusWord,
@@ -302,6 +338,9 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
         control.micStateLabel,
         control.muted,
         recoveryMessage,
+        leaseWarningMinutes,
+        watchMessage,
+        watchState?.status,
     ]);
     return (
         <VoiceAnnouncerSurface

@@ -11,11 +11,11 @@ import { readTriageActionPlacementV1, resolveTriageActionReferencesV1, resolveTr
 import { triageFailureSubjectEntryV1, triageHealthAlertEntryV1, type TriageSessionHandoffInputV1, type TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
 import { composeSessionInputHandoffV1, resolveSessionInputHandoffDeliveryV1, composeSessionInputV1, SessionMessageSendResultV1ProtocolSchema, type ActionSessionAddressV1, type SessionInputForgeEvidenceV1, type SessionStatusActionResultV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, DatabaseFindingBriefBuildResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
+import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, DatabaseFindingBriefBuildResultV1ProtocolSchema, DatabaseStatsReasonV1Schema, type DatabaseInsightBriefBuildInputV1 } from '@happier-dev/plugin-sdk/database';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/plugin-sdk/errors';
-import { PluginError, isPluginError, type JsonValue, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
-import type { PluginActionInputById, PluginActionResultById, PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
+import { PluginError, isPluginError, type JsonValue, type PluginCancellationOptions, type PluginContributionRef } from '@happier-dev/plugin-sdk';
+import type { ActionExecutionOptions, PluginActionInputById, PluginActionResultById, PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
 import { pluginJsonValuesEqual, projectNativeJsonValueForTransport, ProtocolComposerAttachmentAuthorValueV1Schema, ActionOperationGetV1ResponseProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import { SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1, SessionPullRequestWatchReadResultV1Schema,
@@ -43,6 +43,7 @@ import { evaluateTriageExistingSessionWorkspaceV1 } from './existingSessionEligi
 type HandoffHost = Omit<TriageConfiguredActionRunHostV1, 'context' | 'selectActionInput'>
     & Pick<PluginClientActionUi, 'context' | 'selectActionInput'>
     & Partial<Pick<PluginUiHostApi, 'readComposer' | 'applyComposer'>> & Readonly<{
+        executeAction(action: PluginContributionRef, input: JsonValue, options?: ActionExecutionOptions): Promise<unknown>;
         readSessionStatus?(address: ActionSessionAddressV1, options?: PluginCancellationOptions): Promise<SessionStatusActionResultV1 | null>;
         startEntrySessionWithAdmittedPrepare?(input: TriageStartEntrySessionInputV1,
             operation: TriagePrepareReviewWorkspaceOperationV1): Promise<TriageStartEntrySessionResultV1>;
@@ -265,13 +266,24 @@ export async function runTriageConfiguredHandoffV1(
     }
     let databaseBrief: Extract<ReturnType<typeof DatabaseFindingBriefBuildResultV1ProtocolSchema.parse>, { ok: true }>['brief'] | undefined;
     if (databaseSource !== undefined && options.resumeStart === undefined) {
+        const { source }: { source: DatabaseInsightBriefBuildInputV1 } = databaseSource;
+        const readOptions = 'captureSelection' in source
+            ? { ...cancellation, machineId: source.captureSelection.source.machineId }
+            : cancellation;
         try {
             const read = DatabaseFindingBriefBuildResultV1ProtocolSchema.safeParse(await host.executeAction(
                 { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1) },
-                projectNativeJsonValueForTransport(databaseSource.source), cancellation));
+                projectNativeJsonValueForTransport(source), readOptions));
             if (options.signal.aborted || read.success && !read.data.ok && read.data.status === 'cancelled') return finish({ kind: 'cancelled' });
             if (!read.success) return unavailable('evidenceInvalid');
-            if (!read.data.ok) return finish({ kind: 'unavailable', reason: 'evidenceInvalid' }, undefined, { codes: [read.data.code] });
+            if (!read.data.ok) {
+                const failure = read.data;
+                const statsReason = failure.status === 'unavailable' && failure.code === 'database_stats_unavailable'
+                    ? DatabaseStatsReasonV1Schema.safeParse(failure.reason) : undefined;
+                return finish({ kind: 'unavailable', reason: 'evidenceInvalid' }, undefined, {
+                    codes: statsReason?.success ? [failure.code, statsReason.data] : [failure.code],
+                });
+            }
             databaseBrief = read.data.brief;
         } catch (error) {
             if (options.signal.aborted) return finish({ kind: 'cancelled' });
@@ -776,7 +788,7 @@ export async function runTriageConfiguredActionV1(
             ...(continuation.kind !== 'cancelled' && continuation.failure !== undefined ? { failure: continuation.failure } : {}) };
         const reviewResult = continuation.result;
         if (reviewResult.status === 'refused') return { ...basis, status: 'reviewRefused', reviewResult };
-        if (reviewResult.status === 'started' && reviewResult.failedEngineIds.length > 0) return { ...basis, status: 'reviewPartial', reviewResult };
+        if (reviewResult.status === 'accepted' && reviewResult.partial) return { ...basis, status: 'reviewPartial', reviewResult };
         const opened = await openLinkedSession({ execute: async (id, input, cancellation) => host.executeAction(id, input, cancellation),
             sessionId: pending.sessionId, signal: options?.signal });
         return { ...basis, status: 'reviewStarted', reviewResult, sessionOpen: opened.status,

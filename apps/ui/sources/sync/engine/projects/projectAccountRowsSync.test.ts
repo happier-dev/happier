@@ -387,6 +387,26 @@ describe('Project Account row sync owner', () => {
         settle(); await pending;
         expect(h.projection()?.organizations).toEqual([{ key, revision: 1, value: { hidden: false } }]);
     });
+    it.each(['plain', 'e2ee'] as const)('settles both captured handoff endpoints in one %s Account mutation', async mode => {
+        const h = harness(mode);
+        const selection = { serverId: 'home', sourceMachineId: 'departing', sourceRootPath: '/work/repository', sourceWorkspaceRefId: 'source',
+            targetMachineId: 'receiving', targetRootPath: '/member/repository', targetWorkspaceRefId: 'target' };
+        expect(typeof h.owner.commitHandoffWorkspaceEndpoints).toBe("function");
+        await expect(h.owner.commitHandoffWorkspaceEndpoints(selection)).resolves.toMatchObject({
+            source: { id: 'source', machineId: 'departing', rootPath: '/work/repository' },
+            target: { id: 'target', machineId: 'receiving', rootPath: '/member/repository' },
+        });
+        expect(h.requests.map(request => request.mutations.map(({ key, expectedRevision }) => ({ key, expectedRevision })))).toEqual([[
+            { key: { kind: 'workspace-ref', serverId: 'home', id: 'source' }, expectedRevision: 'absent' },
+            { key: { kind: 'workspace-ref', serverId: 'home', id: 'target' }, expectedRevision: 'absent' },
+            { key: { kind: 'relationship-graph' }, expectedRevision: 'absent' },
+        ]]);
+        expect(h.projection()?.workspaceRefs.map(ref => ref.id)).toEqual(expect.arrayContaining(['source', 'target']));
+        await expect(h.owner.commitHandoffWorkspaceEndpoints(selection)).resolves.toMatchObject({ source: { id: 'source' }, target: { id: 'target' } });
+        await expect(h.owner.commitHandoffWorkspaceEndpoints({ ...selection, targetWorkspaceRefId: 'different-capture' }))
+            .rejects.toMatchObject({ code: 'workspace_ref_not_ready' });
+        expect(h.requests).toHaveLength(1);
+    });
     it('returns explicit ambiguity before any mutation when two accepted refs share an exact scope', async () => {
         const h = harness();
         const key = { kind: 'workspace-ref' as const, serverId: 'home', id: 'other-ref' };

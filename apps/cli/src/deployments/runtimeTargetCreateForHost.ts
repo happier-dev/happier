@@ -1,5 +1,6 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
+import { buildDeploymentTargetDraftInspectInputV1 } from '@happier-dev/deployments';
 import type { DeploymentTargetV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { DeploymentTargetLinkCreateIntentInputV1Schema, DeploymentTargetLinkProviderIntentInputV1Schema,
@@ -25,15 +26,27 @@ export class RuntimeTargetCreationCheckpointError extends Error {
     }
 }
 
-/** Complete Workers' existing explicit repository operands before preparing the exact reviewed child. */
+/** Resolve the provider's source evidence and operands before preparing the exact reviewed child. */
 export async function resolveRuntimeTargetCreateInputForHost(input: DeploymentTargetLinkCreateIntentInputV1,
     target: DeploymentTargetV1 | null, deps: Pick<Parameters<typeof readScmHostingRefForHost>[0],
         'context' | 'acquireRuntimeRegistryLease' | 'executeSourceReadAction'> & {
         readRepository(): Promise<ProjectSourceRepositorySelectorV1 | undefined>;
     }): Promise<DeploymentTargetLinkCreateIntentInputV1> {
-    if (target?.role !== 'runtime' || target.targetKind !== 'cloudflare-workers'
+    if (target?.role !== 'runtime' || resolveDeploymentCreateSourceMethod(input.providerCreate) !== 'gitIntegration') return input;
+    if (target.gitSource?.guarantee === 'branchHead' && !input.providerCreate.existingResource) {
+        const inspect = target.actions.inspect?.kind === 'plugin' ? parseQualifiedPluginActionId(target.actions.inspect.actionId) : null;
+        if (!inspect || !deps.executeSourceReadAction) {
+            throw createActionExecuteFailureError({ ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' });
+        }
+        const checked = await deps.executeSourceReadAction(inspect, buildDeploymentTargetDraftInspectInputV1({
+            ...input.providerCreate, serverId: input.serverId, sourceMethod: 'gitIntegration',
+        }, { ...input.providerCreate.credentialPrincipal.purpose, consumer: inspect }), deps.context);
+        if (!checked.ok) throw createActionExecuteFailureError(checked);
+        return input;
+    }
+    if (target.targetKind !== 'cloudflare-workers'
         || target.source.kind !== 'plugin' || target.source.contribution.pluginId !== 'happier.deploy.cloudflare'
-        || input.providerCreate.repository?.kind !== 'github' || resolveDeploymentCreateSourceMethod(input.providerCreate) !== 'gitIntegration') return input;
+        || input.providerCreate.repository?.kind !== 'github') return input;
     const { providerEnvironment, repository, productionBranch } = input.providerCreate;
     const selection = providerEnvironment.selection;
     if (selection.kind !== 'script') return input;

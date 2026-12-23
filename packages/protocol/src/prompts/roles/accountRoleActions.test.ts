@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from './roleInstructionsV1.js';
 import { describe, expect, it } from 'vitest';
 import { ActionsSettingsV1Schema } from '../../actions/actionSettings.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../../actions/actionExecutor.js';
@@ -117,6 +118,24 @@ function createHarness(readError?: Error, guidanceSource?: Readonly<Record<strin
 const context = { surface: 'ui', authority: 'present_user' } as const;
 
 describe('Account Role Action refusal projection', () => {
+  it('opens a retained Role with the original instructions and removes its retired Profile link', async () => {
+    const artifactId = 'retained-role';
+    const read = createRoleSourceReaderV1({ accountId: 'account', artifactStore: {
+      list: async () => { throw new Error('Selected Role reads do not inventory Artifacts'); },
+      read: async id => id !== artifactId ? null : {
+        artifactId, header: { kind: 'role.v1' }, ownerAccountId: 'account', access: 'owner',
+        revision: { headerVersion: 2, bodyVersion: 3 },
+        body: JSON.stringify({ ...BUILT_IN_ROLES_V1.builder, instructions: 'Keep my instructions', profileId: 'obsolete' }),
+      },
+    } });
+    const inventory = await read(undefined, { roleIds: [artifactId] });
+    expect(inventory).toMatchObject({ status: 'ready', diagnostics: [], entries: [{
+      roleId: artifactId, role: { instructions: [{ kind: 'inline', id: 'inline', scope: 'session', text: 'Keep my instructions' }] },
+      revision: { headerVersion: 2, bodyVersion: 3 },
+    }] });
+    expect(inventory.entries[0]?.role).not.toHaveProperty('profileId');
+  });
+
   it('demands only the selected source and consults legacy Settings only for unresolved custom Roles', async () => {
     const settings = { executionRunsGuidanceEntries: [{ id: 'legacy', description: 'Retained guidance' }] };
     const [legacy] = readLegacyRoleInventoryV1(settings, 'account').entries;
@@ -163,7 +182,7 @@ describe('Account Role Action refusal projection', () => {
     const [legacy] = readLegacyRoleInventoryV1(rawSettings, 'account').entries;
     if (!legacy) throw new Error('Expected legacy Role identity');
     const reads: string[] = [];
-    let instructions = 'First revision';
+    let instructions = roleInstructionsFromTextV1('First revision');
     let revision = { headerVersion: 2, bodyVersion: 3 };
     let outcome: 'ready' | 'missing' | 'wrong-kind' | 'invalid' | 'refused' | 'cancelled' = 'ready';
     const controller = new AbortController();
@@ -195,7 +214,7 @@ describe('Account Role Action refusal projection', () => {
       { roleId: legacy.artifactId, role: legacy.role, shared: false, viewOnly: false, migratedFromV0_2: true },
     ]);
     const execute = createAccountRoleActionExecutorV1({ readRoleSources: read, generateId: () => 'unused' });
-    instructions = 'Fresh revision'; revision = { headerVersion: 4, bodyVersion: 5 };
+    instructions = roleInstructionsFromTextV1('Fresh revision'); revision = { headerVersion: 4, bodyVersion: 5 };
     expect(await execute({ actionId: 'roles.get', input: { roleId: 'custom-a' }, context }))
       .toMatchObject({ roleId: 'custom-a', role: { instructions }, revision });
     for (const unavailable of ['missing', 'wrong-kind'] as const) {
@@ -326,7 +345,7 @@ describe('Account Role Action refusal projection', () => {
     const h = createHarness(undefined, {}, roleId);
     const before = h.state();
     expect(await h.execute('roles.update', {
-      roleId, expectedRevision: before.revision, role: { ...BUILT_IN_ROLES_V1.reviewer, instructions: 'Replace plugin guidance' },
+      roleId, expectedRevision: before.revision, role: { ...BUILT_IN_ROLES_V1.reviewer, instructions: roleInstructionsFromTextV1('Replace plugin guidance') },
     }, context)).toMatchObject({ ok: false, errorCode: 'role_read_only' });
     expect(h.state()).toEqual(before);
   });
@@ -408,7 +427,7 @@ describe('Account Role Action refusal projection', () => {
     } });
   });
   it('mutates the admitted Role catalog without serializing overrides into Account Settings', async () => {
-    let catalog: RoleOverrideCatalogV1 = { overrides: { builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: 'Keep' } } };
+    let catalog: RoleOverrideCatalogV1 = { overrides: { builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('Keep') } } };
     let settingsWrites = 0;
     const artifactStore: RoleArtifactStoreV1 = { list: async () => ({ items: [] }), read: async () => null,
       create: async () => { throw new Error('Unexpected Role Artifact create'); },
@@ -417,11 +436,11 @@ describe('Account Role Action refusal projection', () => {
       readRawAccountSettings: async () => { settingsWrites += 1; throw new Error('Unexpected Settings access'); },
       mutateAccountRoleOverrides: async (mutation: RoleOverrideMutationV1) => { catalog = applyRoleOverrideMutationV1(catalog, mutation); },
     });
-    await execute({ actionId: 'roles.override.set', input: { roleId: 'scout', workspaceWrites: 'deny', instructionsOverride: 'Scout' }, context });
-    expect(catalog.overrides).toEqual({ builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: 'Keep' },
-      scout: { roleId: 'scout', workspaceWrites: 'deny', instructionsOverride: 'Scout' } });
+    await execute({ actionId: 'roles.override.set', input: { roleId: 'scout', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('Scout') }, context });
+    expect(catalog.overrides).toEqual({ builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('Keep') },
+      scout: { roleId: 'scout', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('Scout') } });
     await execute({ actionId: 'roles.override.reset', input: { roleId: 'scout' }, context });
-    expect(catalog.overrides).toEqual({ builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: 'Keep' } });
+    expect(catalog.overrides).toEqual({ builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('Keep') } });
     expect(settingsWrites).toBe(0);
   });
   it('preserves an unavailable Role read while keeping built-in reads available', async () => {
@@ -450,9 +469,13 @@ describe('Account Role Action refusal projection', () => {
     expect(h.state()).toMatchObject({ body: JSON.stringify(BUILT_IN_ROLES_V1.builder), revision: { headerVersion: 1, bodyVersion: 1 }, deleted: false });
     expect(await h.execute(actionId, { ...input, expectedRevision: { headerVersion: 1, bodyVersion: 1 } }, context))
       .toMatchObject({ ok: true });
-    expect(h.state()).toMatchObject(actionId === 'roles.update'
-      ? { body: JSON.stringify(BUILT_IN_ROLES_V1.reviewer), revision: { headerVersion: 2, bodyVersion: 2 }, deleted: false }
-      : { deleted: true });
+    const updated = h.state();
+    if (actionId === 'roles.update') {
+      expect(updated).toMatchObject({ revision: { headerVersion: 2, bodyVersion: 2 }, deleted: false });
+      expect(JSON.parse(updated.body)).toEqual(BUILT_IN_ROLES_V1.reviewer);
+    } else {
+      expect(updated.deleted).toBe(true);
+    }
   });
 
   it('leaves transport exceptions to the public failure normalizer rather than trusting their arbitrary code', async () => {
@@ -463,7 +486,7 @@ describe('Account Role Action refusal projection', () => {
   });
 });
 
-const role = { name: 'Reviewer', instructions: 'Review the change', runsAs: { kind: 'session' },
+const role = { name: 'Reviewer', instructions: roleInstructionsFromTextV1('Review the change'), runsAs: { kind: 'session' },
   workspaceWrites: 'deny', secondOpinion: 'off', canDelegateToOtherRoles: true, enabled: true } as const;
 
 describe('Account Role artifact attribution', () => {
@@ -510,7 +533,7 @@ describe('Account Role artifact attribution', () => {
     } });
     expect((await read()).entries.find(entry => entry.roleId === 'stored-role')?.role).toEqual(role);
     let catalog = StoredRoleOverrideCatalogV1Schema.parse({ future: true, overrides: {
-      builder: { roleId: 'builder', instructionsOverride: 'Keep', future: true },
+      builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Keep'), future: true },
     } });
     const execute = createAccountRoleActionExecutorV1({ accountId: 'account', generateId: () => 'new-role',
       artifactStore: { read: async () => null, list: async () => ({ items: [] }),
@@ -520,7 +543,7 @@ describe('Account Role artifact attribution', () => {
     });
     await execute({ actionId: 'roles.override.set', input: { roleId: 'scout', workspaceWrites: 'deny' }, context: { surface: 'cli' } });
     expect(catalog).toEqual({ overrides: {
-      builder: { roleId: 'builder', instructionsOverride: 'Keep' }, scout: { roleId: 'scout', workspaceWrites: 'deny' },
+      builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Keep') }, scout: { roleId: 'scout', workspaceWrites: 'deny' },
     } });
     await expect(execute({ actionId: 'roles.override.set', input: { roleId: 'scout', future: true }, context: { surface: 'cli' } })).rejects.toThrow();
   });
@@ -558,5 +581,96 @@ describe('Account Role artifact attribution', () => {
       expect(row.header).not.toHaveProperty('savedBy');
       expect(JSON.parse(String(row.body))).not.toHaveProperty('savedBy');
     }
+  });
+
+  it('creates a Role for the named Team and passes the Home’s refusal on', async () => {
+    const owner = { kind: 'team' as const, teamId: 'release' };
+    const created: unknown[] = [];
+    let refusal: Error | undefined;
+    const artifactStore: RoleArtifactStoreV1 = {
+      read: async () => null, list: async () => ({ items: [] }),
+      create: async input => {
+        if (refusal) throw refusal;
+        created.push(input.owner); return { artifactId: input.artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
+      },
+      update: async () => ({ ok: false, errorCode: 'not_found', error: 'not_found' }), delete: async () => ({ ok: true }),
+    };
+    const execute = createAccountRoleActionExecutorV1({ accountId: 'account', artifactStore, generateId: () => 'role', readRawAccountSettings: async () => ({}) });
+    const context = { surface: 'cli' } satisfies ActionExecutorContext;
+    expect(await execute({ actionId: 'roles.create', input: { owner, role }, context })).toEqual({ roleId: 'role', revision: { headerVersion: 1, bodyVersion: 1 } });
+    refusal = Object.assign(new Error('artifact_access_forbidden'), { code: 'artifact_access_forbidden' });
+    await expect(execute({ actionId: 'roles.create', input: { owner, role }, context })).rejects.toBe(refusal);
+    expect(created).toEqual([owner]);
+  });
+});
+
+describe('an Agent changing a Role after the person turned off the Ask for that Action', () => {
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const automation = { target: { kind: 'inline', definition: { version: 1, blocks: [{ kind: 'action', id: 'notify', actionId: 'notifications.notify_me',
+    input: { message: { kind: 'literal', value: 'Ready' } } }] } },
+    trigger: { kind: 'schedule', enabled: false, schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' } } } as const;
+  /** The Account's Artifact rows and approval rows are the boundary; approval routing and the Role writer stay real. */
+  function setup(waivedActionId: string) {
+    const saved: unknown[] = [];
+    const asked: unknown[] = [];
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [waivedActionId]: ['agent'] } });
+    const executor = createActionExecutor({ readActionsSettings: () => settings,
+      approvalsCreate: async ({ request, prepareNewRequest }) => {
+        const stored = await prepareNewRequest?.('ask-1') ?? request;
+        asked.push(stored);
+        return { artifactId: 'ask-1', request: stored };
+      },
+      roleActionExecute: createAccountRoleActionExecutorV1({ accountId: 'account', generateId: () => 'role',
+        readRawAccountSettings: async () => ({}), mutateAccountRoleOverrides: async mutation => { saved.push(mutation); },
+        artifactStore: {
+          read: async artifactId => ({ artifactId, header: { kind: 'role.v1' }, body: JSON.stringify(role), revision, ownerAccountId: 'account', access: 'owner' }),
+          list: async () => ({ items: [] }),
+          create: async input => { saved.push(JSON.parse(String(input.body))); return { artifactId: input.artifactId, revision }; },
+          update: async input => { saved.push(JSON.parse(String(input.body))); return { ok: true, revision: { headerVersion: 2, bodyVersion: 2 } }; },
+          delete: async () => ({ ok: true }),
+        } }) });
+    const run = (actionId: Parameters<typeof executor.execute>[0], input: unknown) => executor.execute(actionId, input, { surface: 'agent',
+      authority: 'account_automation', runtimeAccountId: 'account', expectedAccountId: 'account', serverId: 'home',
+      defaultSessionId: 'session-1', defaultSessionMachineId: 'machine-1', callerPermissionMode: 'default', actionRequestId: 'request-1',
+      workspaceWrites: 'allow',
+      actionCaller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+      sessionInputSource: { sourceSessionId: 'session-1', sourceTurnId: 'turn-1', via: 'action' } });
+    return { run, saved, asked };
+  }
+
+  it.each(['roles.create', 'roles.update'] as const)('saves through %s without another approval', async actionId => {
+    const { run, saved, asked } = setup(actionId);
+    const next = { ...role, name: 'Release reviewer' };
+    const result = await run(actionId, actionId === 'roles.create' ? { role: next } : { roleId: 'role', expectedRevision: revision, role: next });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { roleId: 'role' } });
+    expect(saved).toEqual([next]);
+    expect(asked).toEqual([]);
+  });
+
+  it('saves a Role’s change that keeps both limits', async () => {
+    const { run, saved, asked } = setup('roles.override.set');
+    const override = { roleId: 'coder', secondOpinion: 'off', workspaceWrites: 'deny', automations: [] };
+    expect(await run('roles.override.set', override)).toMatchObject({ ok: true, result: { updated: true } });
+    expect(saved).toEqual([{ kind: 'set', override }]);
+    expect(asked).toEqual([]);
+  });
+
+  it.each([
+    ['lets the Role change files', 'roles.update', { roleId: 'role', expectedRevision: revision, role: { ...role, workspaceWrites: 'allow' } }],
+    ['lets a built-in Role change files', 'roles.override.set', { roleId: 'reviewer', workspaceWrites: 'allow' }],
+    ['leaves out the person’s limit', 'roles.override.set', { roleId: 'coder', secondOpinion: 'off', automations: [] }],
+    ['brings back automations the person turned off', 'roles.override.set', { roleId: 'coder', workspaceWrites: 'deny' }],
+    ['drops the person’s own limits', 'roles.override.reset', { roleId: 'reviewer' }],
+    ['gives its automation another approval profile', 'roles.update', { roleId: 'role', expectedRevision: revision,
+      role: { ...role, automations: [{ ...automation, approvalProfileId: 'builtin:allow-everything' }] } }],
+    ['saves its automation without the profile it had', 'roles.update', { roleId: 'role', expectedRevision: revision, role: { ...role, automations: [automation] } }],
+    ['creates a Role that starts work by itself', 'roles.create', { role: { ...role, automations: [automation] } }],
+    ['gives a built-in Role an automation', 'roles.override.set', { roleId: 'coder', workspaceWrites: 'deny', automations: [automation] }],
+  ] as const)('still asks a person when the change %s', async (_what, actionId, input) => {
+    const { run, saved, asked } = setup(actionId);
+    const result = await run(actionId, input);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(asked).toMatchObject([{ deciderRequirement: 'person' }]);
+    expect(saved).toEqual([]);
   });
 });

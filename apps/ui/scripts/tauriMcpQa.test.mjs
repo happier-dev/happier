@@ -559,6 +559,37 @@ test('tauri MCP QA retries attachability probes when the driver-session helper t
     assert.deepEqual(waits, [25, 25]);
 });
 
+test('tauri MCP QA retries after the name-only selector exhausts its attachment probes', async () => {
+    const { waitForAttachableTauriApp } = await import('./tauriMcpQa.mjs');
+    const { startTargetedDriverSession } = await import('./qa/tauriDriverSessionSelection.mjs');
+    const waits = [];
+    let scans = 0;
+    const result = await waitForAttachableTauriApp({
+        env: { HAPPIER_STACK_STACK: 'qa' },
+        maxAttempts: 2,
+        retryDelayMs: 25,
+        wait: async (delayMs) => waits.push(delayMs),
+        startDriverSession: ({ candidatePorts, env }) => {
+            scans += 1;
+            return startTargetedDriverSession({
+                candidatePorts, env, requireStackOwnedIdentifier: true, statusPollAttempts: 1,
+                appendAttempt: async () => {},
+                runCliJson: async ([, command, , port]) => {
+                    if (command === 'start') return { text: 'No Tauri app found' };
+                    return { text: JSON.stringify(scans === 1 ? { connected: false } : {
+                        connected: true,
+                        port: Number(port),
+                        identifier: 'com.happier.stack.qa',
+                    }) };
+                },
+            });
+        },
+    }).catch(error => ({ attachmentError: error.message }));
+
+    assert.deepEqual(result, { driverSessionPort: 9223, resolvedAppIdentifier: 'com.happier.stack.qa' });
+    assert.deepEqual(waits, [25]);
+});
+
 test('tauri MCP QA attachability wait fails closed after exhausting the configured retries', async () => {
     const scriptsDir = dirname(fileURLToPath(import.meta.url));
     const scriptPath = join(scriptsDir, 'tauriMcpQa.mjs');

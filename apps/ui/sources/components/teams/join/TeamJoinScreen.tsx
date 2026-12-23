@@ -29,6 +29,8 @@ import { HomeCredentialUnreadableCard } from '@/components/sessions/access/Unbou
 import { TeamJoinedContent } from './TeamJoinedContent';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { openAddHome } from '@/components/homes/add/openAddHome';
+import { createHomeCertificateRepairAction } from '@/components/homes/add/homeCertificateRepairAction';
+import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
 
 function accountIdFromToken(token: string): string | null {
     try {
@@ -226,14 +228,17 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
     }
 
     if (target.kind === 'acquisition_failed') {
+        const repair = target.certificateRepair;
+        const problem = repair ? describeHomeCertificateFailure(repair.failure.code) : null;
+        const repairAction = createHomeCertificateRepairAction(repair, 'team-join-use-client-certificate');
         return (
             <TeamJoinStateStep
                 stepId="acquisition-failed"
                 testID="team-join-unreachable-home"
-                title={t('teams.join.unknownHomeTitle')}
-                subtitle={`${target.canonicalServerUrl}\n${t('teams.join.unknownHomeBody')}`}
+                title={problem?.title ?? t('teams.join.unknownHomeTitle')}
+                subtitle={repair ? `${repair.address}\n${problem?.body ?? t('teams.join.unknownHomeBody')}` : `${target.canonicalServerUrl}\n${t('teams.join.unknownHomeBody')}`}
                 onBack={exit}
-                primary={{ testID: 'team-join-retry-home', label: t('common.retry'), onPress: target.retry }}
+                primary={repairAction ?? { testID: 'team-join-retry-home', label: t('common.retry'), onPress: target.retry }}
                 secondary={{ testID: 'team-join-add-home', label: t('server.addServerTitle'), onPress: () => openAddHome(router) }}
             />
         );
@@ -286,7 +291,7 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
             )
             : (
                 <TeamJoinStateShell stepId="destination-unavailable" onBack={exit}>
-                    <SurfaceStateCard
+                    <SurfaceStateCard replacesContent
                         testID="team-join-destination-home"
                         kind="unavailable"
                         title={t('teams.join.offlineTitle')}
@@ -326,7 +331,7 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
     if (props.postAuthContinuation && !matchingScope && scopeResolution.kind !== 'resolving') {
         return (
             <TeamJoinStateShell stepId="post-auth-account-unavailable" onBack={exit}>
-                <SurfaceStateCard
+                <SurfaceStateCard replacesContent
                     testID="team-join-post-auth-account-unavailable"
                     kind="unavailable"
                     title={t('teams.join.inactiveTitle')}

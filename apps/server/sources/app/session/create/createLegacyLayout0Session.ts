@@ -72,7 +72,7 @@ export async function createLegacyLayout0SessionInTx(
     // canonical tuple. A released legacy-credential Session supplies no
     // per-Session key and correctly writes none.
     // The insert's unique tag conflict is how this path finds a Session to rejoin, so judge the key after it.
-    assertSessionOwnerKeyNotRetired(account, params.encryptionMode, params.dataEncryptionKey);
+    await assertSessionOwnerKeyNotRetired(tx, params.accountId, accountMode.mode, params.encryptionMode, params.dataEncryptionKey);
     if (params.encryptionMode !== "plain" && params.dataEncryptionKey) {
         const owner = await writeSessionDataKeyEnvelopeInTx(tx, {
             sessionId: session.id,

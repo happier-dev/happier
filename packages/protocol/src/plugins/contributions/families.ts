@@ -25,6 +25,7 @@ export const PluginContributionFamilyV2Schema = z.enum([
   'languageServers',
   'skills',
   'botTemplates',
+  'crews',
   'dragSources',
   'workItems',
   'dropTargets',

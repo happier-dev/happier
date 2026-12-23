@@ -227,6 +227,7 @@ export function buildWorkflowSessionInputAdmissionV2(
     requestedPermissionCeiling?: SessionInputRequestV2['permission']['requestedPermissionCeiling'];
     replyIntent?: SessionInputRequestV2['replyIntent'];
     discussionAddressing?: SessionInputRequestV2['discussionAddressing'];
+    reviewVerification?: SessionInputRequestV2['reviewVerification'];
     sourceAuthority?: SessionInputSourceAuthorityV1;
     actionRequestAttributionV1?: ActionRequestAttributionV1;
     approvalProfileId?: string | null;
@@ -251,6 +252,7 @@ export function buildWorkflowSessionInputAdmissionV2(
       caller: { kind: 'host' },
       ...(options.replyIntent ? { replyIntent: options.replyIntent } : {}),
       ...(options.discussionAddressing ? { discussionAddressing: options.discussionAddressing } : {}),
+      ...(options.reviewVerification ? { reviewVerification: options.reviewVerification } : {}),
       ...(options.sourceAuthority ? { sourceAuthority: options.sourceAuthority } : {}),
       ...(options.actionRequestAttributionV1 ? { actionRequestAttributionV1: options.actionRequestAttributionV1 } : {}),
       ...(options.approvalProfileId !== undefined ? { approvalProfileId: options.approvalProfileId } : {}),

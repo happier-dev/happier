@@ -271,7 +271,7 @@ export function createSessionListActionDeps(params: Readonly<{
       ...(qualifiedProject ? { project: qualifiedProject, workspaceRefs: await params.readWorkspaceRefs?.({ context, project: qualifiedProject, signal }) } : {}),
       ...(filterCandidates ? { filterCandidates, workspaceRefs, accountSettings: params.resolveAccountSettings?.() ?? null } : {}),
       credentials: requester?.credentials ?? params.credentials,
-      serverFeaturesSnapshot: (includeLastMessagePreview || allowedSessionIds) && !requester
+      serverFeaturesSnapshot: allowedSessionIds && !requester
         ? await params.resolveServerFeaturesSnapshot?.() : undefined,
       resolveAuthorizationHeaders,
       ...(externalActionAccountSettings !== undefined

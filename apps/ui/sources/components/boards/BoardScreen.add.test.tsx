@@ -17,6 +17,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { disconnectActiveServerConnection, restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { BoardScreen, FilteredBoardScreen } from './BoardScreen';
@@ -41,7 +42,7 @@ beforeEach(async () => {
     await prepareSessionDraftPersistenceStorage();
 });
 afterEach(async () => {
-    try { await standardCleanup(); await home?.dispose(); }
+    try { await standardCleanup(); await disconnectActiveServerConnection(); await home?.dispose(); }
     finally { home = undefined; viewport.width = 390; viewport.height = 844; restoreBrowserLocks(); }
 });
 
@@ -51,6 +52,10 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
     // This fixture admits an Account directly instead of starting unrelated cold Sync
     // acquisitions. All Board reads, codecs, navigation and overlay owners remain real.
     home = await createPlainArtifactHomeFixture('https://board-phone.test', { accountId: sharedWidget ? 'viewer' : 'owner', ...(handleRequest ? { handleRequest } : {}) });
+    const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+    if (!credentials) throw new Error('Expected the Board Home credential');
+    // Boards read only for a sign-in the connection has admitted.
+    await restoreConnectionToActiveServer(credentials);
     prepare?.(home.home.id);
     const board: WorkBoardV1 = { ...createWorkBoardV1({ id: 'qa43-board', name: 'QA43 Board' }), ...(desktop ? { mode: 'by_status' as const } : {}), ...(source ? { source } : {}) };
     const storedBoard: WorkBoardV1 = sharedWidget ? { ...board, widgets: [{ kind: 'widget', size: 'medium',
@@ -64,7 +69,6 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
         seq: 1, createdAt: 1, updatedAt: 1, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
     });
     if (sharedWidget) home.boundary.seedAccountGrant(board.id, 'viewer', 'edit');
-    const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);

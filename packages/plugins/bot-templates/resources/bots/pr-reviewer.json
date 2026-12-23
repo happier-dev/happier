@@ -12,27 +12,50 @@
         "seed": "PR reviewer"
       }
     },
-    "instructions": {
-      "markdown": "Read the diff and linked issue. Trace regressions to changed lines. Draft one actionable comment per finding. Ask before posting comments or requesting changes."
+    "startsAs": {
+      "preset": {
+        "v": 3,
+        "id": "pr-reviewer",
+        "name": "PR reviewer",
+        "createdAt": 0,
+        "updatedAt": 0
+      },
+      "role": {
+        "name": "PR reviewer",
+        "instructions": [
+          {
+            "kind": "inline",
+            "id": "inline",
+            "scope": "session",
+            "text": "Read the diff and linked issue. Trace regressions to changed lines. Draft one actionable comment per finding. Ask before posting comments or requesting changes."
+          }
+        ],
+        "runsAs": {
+          "kind": "session"
+        },
+        "workspaceWrites": "allow",
+        "secondOpinion": "off",
+        "enabled": true
+      },
+      "skills": [
+        {
+          "key": "pr-reviewer",
+          "title": "PR reviewer guide",
+          "bundleSchemaId": "skills.skill_md_v1",
+          "entries": [
+            {
+              "path": "SKILL.md",
+              "contentKind": "utf8",
+              "contentBase64": "LS0tCm5hbWU6IHByLXJldmlld2VyCmRlc2NyaXB0aW9uOiBQUiByZXZpZXdlciBvcGVyYXRpbmcgZ3VpZGUKLS0tCgpSZWFkIHRoZSBkaWZmIGFuZCBsaW5rZWQgaXNzdWUuIFRyYWNlIHJlZ3Jlc3Npb25zIHRvIGNoYW5nZWQgbGluZXMuIERyYWZ0IG9uZSBhY3Rpb25hYmxlIGNvbW1lbnQgcGVyIGZpbmRpbmcuIEFzayBiZWZvcmUgcG9zdGluZyBjb21tZW50cyBvciByZXF1ZXN0aW5nIGNoYW5nZXMuCg=="
+            }
+          ]
+        }
+      ]
     },
     "memoryRules": [
       {
         "key": "job-context",
         "text": "Comment on the line and keep comments to what blocks the merge."
-      }
-    ],
-    "skills": [
-      {
-        "key": "pr-reviewer",
-        "title": "PR reviewer guide",
-        "bundleSchemaId": "skills.skill_md_v1",
-        "entries": [
-          {
-            "path": "SKILL.md",
-            "contentKind": "utf8",
-            "contentBase64": "LS0tCm5hbWU6IHByLXJldmlld2VyCmRlc2NyaXB0aW9uOiBQUiByZXZpZXdlciBvcGVyYXRpbmcgZ3VpZGUKLS0tCgpSZWFkIHRoZSBkaWZmIGFuZCBsaW5rZWQgaXNzdWUuIFRyYWNlIHJlZ3Jlc3Npb25zIHRvIGNoYW5nZWQgbGluZXMuIERyYWZ0IG9uZSBhY3Rpb25hYmxlIGNvbW1lbnQgcGVyIGZpbmRpbmcuIEFzayBiZWZvcmUgcG9zdGluZyBjb21tZW50cyBvciByZXF1ZXN0aW5nIGNoYW5nZXMuCg=="
-          }
-        ]
       }
     ],
     "needs": {

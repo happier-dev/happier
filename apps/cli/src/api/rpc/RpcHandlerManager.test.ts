@@ -629,7 +629,7 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
   const machineKey = new Uint8Array(32).fill(7);
   const credentials: StoredCredentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`, encryption: mode === 'plain' ? null
     : { type: 'legacy', secret: new Uint8Array(32).fill(29) } };
-  const encodedCredentials = { ...encodeRequesterCredentials(credentials), token: credentials.token };
+  const encodedCredentials = { ...await encodeRequesterCredentials(credentials), token: credentials.token };
   const method = 'machine:machines.managed.list';
   const purposeMethod = 'machines.managed.list';
   const params = { homeId: 'home' };

@@ -15,7 +15,6 @@ import {
     type TransferFinalizeRecoveryFailure,
 } from '../plumbing/directTransferFinalizeRecovery';
 import { TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE } from '../plumbing/directTransferImportClient';
-import { observeTransferOperation } from '../plumbing/observeTransferOperation';
 
 export type SessionAttachmentTransferContext = Readonly<{
     kind: 'sessionBound';
@@ -51,6 +50,14 @@ export type SessionAttachmentsUploadInitRequest = Readonly<
 export type SessionAttachmentsUploadFinalizeResponse =
     | Readonly<{ success: true; path: string; sizeBytes: number; sha256: string; attachmentHandle?: SessionAttachmentHandleV1 }>
     | SessionRpcFailure;
+
+/**
+ * The person's result never waits for the discard of a failed or stopped transfer: a Machine that stopped answering
+ * the transfer won't answer this either. The request itself keeps running, and the Machine expires what it misses.
+ */
+async function sendDiscard(discard: Promise<unknown>): Promise<void> {
+    void discard.catch(() => undefined);
+}
 
 type SessionAttachmentUploadTarget =
     | Readonly<{ session: SessionMachineTargetIdentity | string }>
@@ -140,8 +147,7 @@ export async function uploadDaemonSessionAttachmentFromReader(params: SessionAtt
             },
             sendChunk: (request, signal) => context.call(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, request, signal),
             finalize,
-            abort: (request) => observeTransferOperation(
-                context.call(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT, request), params.signal),
+            abort: (request) => sendDiscard(context.call(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT, request)),
             retainUploadAfterFinalize: isTransferFinalizeRecoveryFailure,
             signal: params.signal,
             onProgress: params.onProgress,
@@ -208,8 +214,7 @@ export async function downloadDaemonSessionAttachmentToDestination(params: Reado
         }, signal),
         readChunk: (request, signal) => context.call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, request, signal),
         finalize: (request, signal) => context.call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE, request, signal),
-        abort: (request) => observeTransferOperation(
-            context.call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_ABORT, request), params.signal),
+        abort: (request) => sendDiscard(context.call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_ABORT, request)),
         onInit: params.onInit,
         onProgress: params.onProgress ?? null,
         signal: params.signal,

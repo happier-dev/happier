@@ -7,6 +7,7 @@ import type { PluginUiResourceSubscriptionEventV1 } from '@happier-dev/protocol/
 import type { PluginUiReadAuthorityReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { PluginUiResourceContentV1 } from '@happier-dev/protocol/plugins/ui/client';
+import { projectTelemetryCaptureTrendDemandV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
@@ -137,6 +138,14 @@ function invalidatedEvent(subscriptionId: string, digest: string): PluginUiResou
         kind: 'invalidated',
         digest,
     });
+}
+
+function resourceContent(snapshot: Readonly<{ contentType: string; bytes: Uint8Array; digest: PluginUiResourceContentV1['digest'] }>): PluginUiResourceContentV1 {
+    return {
+        contentType: snapshot.contentType,
+        bytesBase64: Buffer.from(snapshot.bytes.buffer, snapshot.bytes.byteOffset, snapshot.bytes.byteLength).toString('base64'),
+        digest: snapshot.digest,
+    };
 }
 
 function terminalErrorEvent(
@@ -396,7 +405,9 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
             if (watch.hostAccountId !== undefined) await watch.cleanup;
             return {
                 status: 'event',
-                event: terminalErrorEvent(watch.subscriptionId, 'stale_surface', ['plugin_generation_stale']),
+                event: watch.hostAccountId !== undefined && !watch.selectedSourcePluginId
+                    ? terminalErrorEvent(watch.subscriptionId, 'unavailable', ['service_transport_unavailable'])
+                    : terminalErrorEvent(watch.subscriptionId, 'stale_surface', ['plugin_generation_stale']),
             };
         }
         const pending = watch.pending;
@@ -571,6 +582,9 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
                 releaseWatch(watch, { status: 'event', event: terminalErrorEvent(watch.subscriptionId,
                     'expired_resource', ['plugin_read_authority_retired']) });
             };
+            const selected = openParams.selectedHostResource;
+            const followsTrend = Boolean(follow && selected?.hostRead === 'telemetry.capture'
+                && projectTelemetryCaptureTrendDemandV1(selected));
             let service: Awaited<ReturnType<StablePluginResourcesOwner['bindForResource']>>;
             try {
                 service = await resources.bindForResource({
@@ -581,6 +595,7 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
                     signal: bindingSignal,
                     isOccurrenceCurrent: isBindingCurrent,
                     onReadAuthorityRetired: endExpiredResourceWatch,
+                    ...(followsTrend ? { preferDemandedSnapshot: true } : {}),
                     ...(openParams.context === undefined ? {} : { context: openParams.context }),
                     ...(openParams.context?.kind === 'session'
                         || (openParams.context?.kind === 'surface' && openParams.context.target?.kind === 'session')
@@ -643,6 +658,14 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
                 listener: async (delivered) => {
                     const payload = delivered.payload as Readonly<{ digest?: unknown }>;
                     if (typeof payload?.digest !== 'string') return;
+                    if (followsTrend) {
+                        // The live producer has already settled these bytes under this admission.
+                        const snapshot = await service.read(resourceId).catch(() => undefined);
+                        if (snapshot) {
+                            await handOff(watch, { version: 1, subscriptionId, kind: 'pages', pages: [resourceContent(snapshot)] });
+                            return;
+                        }
+                    }
                     await handOff(watch, invalidatedEvent(subscriptionId, payload.digest));
                 },
             });
@@ -683,16 +706,10 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
                     return fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
                 }
                 if (follow) {
-                    // The Workbench consumes this descriptor immediately to enable its admitted Actions.
-                    const readInitialContent = openParams.selectedHostResource?.hostRead === 'database.connection'
+                    const readInitialContent = selected?.hostRead === 'database.connection' || followsTrend
                         ? async () => {
                             assertBindingCurrent();
-                            return {
-                                contentType: baseline.contentType,
-                                bytesBase64: Buffer.from(baseline.bytes.buffer, baseline.bytes.byteOffset,
-                                    baseline.bytes.byteLength).toString('base64'),
-                                digest: baseline.digest,
-                            };
+                            return resourceContent(baseline);
                         } : undefined;
                     await deliverHostWatch(watch, baseline.digest, follow, readInitialContent);
                 }
@@ -761,7 +778,9 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
             for (const watch of [...watches.values()]) {
                 releaseWatch(watch, {
                     status: 'event',
-                    event: terminalErrorEvent(watch.subscriptionId, 'stale_surface', ['plugin_generation_stale']),
+                    event: watch.hostAccountId !== undefined && !watch.selectedSourcePluginId
+                        ? terminalErrorEvent(watch.subscriptionId, 'unavailable', ['service_transport_unavailable'])
+                        : terminalErrorEvent(watch.subscriptionId, 'stale_surface', ['plugin_generation_stale']),
                 });
             }
         },

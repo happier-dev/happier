@@ -8,7 +8,7 @@ import { MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/
 import { projectMachineSecurityUpdateV1 } from '@happier-dev/protocol/machines/security/projectMachineSecurityUpdateV1';
 import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
 
-import type { MachineSecurityRepairControls } from '@/components/machines/security/MachineSecuritySection';
+import { describeUpdateCounts, type MachineSecurityRepairControls } from '@/components/machines/security/MachineSecuritySection';
 import { describeMachineSetupReason, type MachineSetupObservationReason } from '@/components/machines/setup/machineSetupReasonText';
 import { HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -621,27 +621,9 @@ export function describeCheck(
     return { title: t(`${key}.fail`), detail: t('machineDetailPage.security.grade.reasons.tailscaleSocketReachable') };
   }
   if (row.check === 'osUpdates') {
-    const security = updates?.pendingSecurity ?? 0;
-    const all = updates?.pendingAll ?? null;
-    if (security > 0) {
-      return {
-        title: t('machineDetailPage.security.securityWaiting', {
-          count: security,
-        }),
-        detail:
-          all !== null && all > security
-            ? t('machineDetailPage.security.inAll', { count: all })
-            : null,
-      };
-    }
-    if (all !== null && all > 0)
-      return {
-        title: t('machineDetailPage.security.updatesWaiting', { count: all }),
-        detail: null,
-      };
-    if (updates?.pendingSecurity === 0 || all === 0) {
-      return { title: t('machineDetailPage.security.noSecurityWaiting'), detail: null };
-    }
+    // The Security tab's updates line owns these words: a passed row with only other updates says none are for security.
+    const counted = describeUpdateCounts(updates?.pendingSecurity ?? null, updates?.pendingAll ?? null);
+    if (counted) return { title: counted.title, detail: counted.subtitle ?? null };
     return { title: t('machineDetailPage.security.countsUnknownTitle'), detail: null };
   }
   return {

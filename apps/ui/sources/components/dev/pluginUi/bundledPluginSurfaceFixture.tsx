@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import type { HostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
+import type { PluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
 import type {
   PluginUiHostApi,
   RenderContext,
@@ -261,6 +263,8 @@ export function BundledPluginSurfaceMount(
     displayName: string;
     context: SurfaceContext;
     hostApi: PluginUiHostApi;
+    ephemeralSharedScope?: PluginUiEphemeralSharedScope;
+    widgetPresentation?: RenderContext['widgetPresentation'];
     launchInput?: RenderContext['launchInput'];
     /** The page location a page surface opens at, as the host's page route would deliver it. */
     subPath?: string;
@@ -268,20 +272,25 @@ export function BundledPluginSurfaceMount(
       Parameters<typeof createPluginUiPrivatePresentationHost>[1],
       'palette' | 'typography'
     >;
+    /** Workbench facts the live App reads from its Machines, for a state no Machine here is in. */
+    databaseWorkbench?: Partial<HostDatabaseWorkbench>;
   }>,
 ): React.ReactElement | null {
   const { theme } = useUnistyles();
   const presentationHost = React.useMemo(
-    () =>
-      createPluginUiPrivatePresentationHost(
+    () => {
+      const host = createPluginUiPrivatePresentationHost(
         { displayName: props.displayName },
         {
           palette: projectPluginUiHostPalette(theme),
           typography: readPluginUiHostTypography(theme),
           ...props.presentation,
         },
-      ),
-    [props.displayName, props.presentation, theme],
+      );
+      return props.databaseWorkbench && host.databaseWorkbench
+        ? { ...host, databaseWorkbench: { ...host.databaseWorkbench, ...props.databaseWorkbench } } : host;
+    },
+    [props.databaseWorkbench, props.displayName, props.presentation, theme],
   );
   return React.useMemo(() => {
     if (!props.module) return null;
@@ -291,6 +300,7 @@ export function BundledPluginSurfaceMount(
       hostApi: props.hostApi,
       activity: Object.freeze({ active: true }),
       signal: new AbortController().signal,
+      ...(props.widgetPresentation === undefined ? {} : { widgetPresentation: props.widgetPresentation }),
       ...(props.launchInput === undefined
         ? {}
         : { launchInput: props.launchInput }),
@@ -300,16 +310,21 @@ export function BundledPluginSurfaceMount(
     return entry
       ? React.cloneElement(
           entry as React.ReactElement<Record<string, unknown>>,
-          { presentationHost },
+          {
+            presentationHost,
+            ...(props.ephemeralSharedScope ? { ephemeralSharedScope: props.ephemeralSharedScope } : {}),
+          },
         )
       : null;
   }, [
     presentationHost,
     props.context,
+    props.ephemeralSharedScope,
     props.hostApi,
     props.launchInput,
     props.module,
     props.pluginId,
     props.subPath,
+    props.widgetPresentation,
   ]);
 }

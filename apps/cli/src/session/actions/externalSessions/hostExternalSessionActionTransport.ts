@@ -4,6 +4,7 @@ import type { ExternalSessionOperationAccountAdmission } from './operationRecord
 import { EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { assertAccountContentKeysAvailable } from '@/api/encryption/resourceDataKey';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID, EXTERNAL_SESSION_STATUS_GET_ACTION_ID, EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ExternalSessionTranscriptReadAfterRequestSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
@@ -13,7 +14,7 @@ import type { CliOriginalAccountMachineActionDispatch } from '../cliActionDeps/m
 import type { StoredCredentials } from '@/persistence';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { resolveExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
-import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
+import { callExactMachineRpc, executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc';
 import { executeBackgroundFollowTransport } from './backgroundFollowTransport';
 import { loadPersistedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
@@ -140,7 +141,13 @@ export function createHostExternalSessionActionTransport(params: Readonly<{
       if (transportInput && !transportInput.success) {
         return { ok: false, errorCode: 'invalid_action_transport_input', error: 'invalid_action_transport_input' };
       }
+      const mayCarryResumeIntent = method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME
+        || method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RETRY;
+      // The relay's terminal credential must preserve the admitted caller for Stop/Resume.
+      const authorityCeiling = mayCarryResumeIntent && !isPresentUserHostInvocation(context)
+        ? executionRunAuthorityCeiling({ authority: 'account_automation' }) : {};
       const response = await callExactMachineRpc({
+        ...authorityCeiling,
         credentials: params.credentials, serverUrl: params.serverHttpBaseUrl,
         machineId: target.machineId, method, request: transportInput?.data ?? input,
         requireCurrentMachine: true, timeoutMs: null, ...(signal ? { signal } : {}),

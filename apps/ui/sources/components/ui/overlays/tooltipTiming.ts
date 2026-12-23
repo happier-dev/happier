@@ -7,9 +7,30 @@ export const TOOLTIP_WARM_WINDOW_MS = 300;
 let pointerTriggers = 0;
 let lastPointerLeave = -Infinity;
 let warm = false;
+let pointerTooltipsShown = 0;
+const pointerTooltipListeners = new Set<() => void>();
 
-/** Called only when the loaded tooltip is actually presented for a pointer. */
-export function markPointerTooltipShown() { warm = true; }
+/** Called only when the loaded tooltip is actually presented for a pointer; the returned call ends that presentation. */
+export function markPointerTooltipShown(): () => void {
+    warm = true;
+    pointerTooltipsShown += 1;
+    pointerTooltipListeners.forEach(listener => listener());
+    return () => {
+        pointerTooltipsShown -= 1;
+        pointerTooltipListeners.forEach(listener => listener());
+    };
+}
+
+const subscribePointerTooltips = (listener: () => void) => {
+    pointerTooltipListeners.add(listener);
+    return () => { pointerTooltipListeners.delete(listener); };
+};
+const pointerTooltipShown = () => pointerTooltipsShown > 0;
+
+/** A pointer's tooltip is the one on screen: a keyboard-focused control's tooltip yields to it and returns when it closes. */
+export function usePointerTooltipShown(): boolean {
+    return React.useSyncExternalStore(subscribePointerTooltips, pointerTooltipShown, pointerTooltipShown);
+}
 
 /** Active triggers share warmth; only a cold, hovered trigger owns a pending timer. */
 export function useTooltipTiming(hovered: boolean, immediate: boolean): boolean {

@@ -246,6 +246,28 @@ export async function waitForIdleObservation(params: Readonly<{
 
     const onUpdate = async (raw: unknown) => {
       if (settled) return;
+      // Route before full Zod validation: unrelated Account/Session traffic must not
+      // pay UpdateContainerSchema parsing on every socket frame. Every candidate frame
+      // for params.sessionId still passes through canonical UpdateContainerSchema.safeParse.
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !('body' in raw)) return;
+      const rawBody = (raw as { body?: unknown }).body;
+      if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody) || !('t' in rawBody)) return;
+      const bodyRecord = rawBody as Record<string, unknown>;
+      const bodyType = bodyRecord.t;
+      if (bodyType === 'pending-changed') {
+        const targetSessionId = typeof bodyRecord.sid === 'string'
+          ? bodyRecord.sid
+          : typeof bodyRecord.sessionId === 'string'
+            ? bodyRecord.sessionId
+            : null;
+        if (targetSessionId !== params.sessionId) return;
+      } else if (bodyType === 'update-session') {
+        if (bodyRecord.id !== params.sessionId) return;
+      } else if (bodyType === 'new-message') {
+        if (bodyRecord.sid !== params.sessionId) return;
+      } else {
+        return;
+      }
       const parsed = UpdateContainerSchema.safeParse(raw);
       if (!parsed.success) return;
       const update: UpdateContainer = parsed.data;
@@ -427,6 +449,7 @@ export async function waitForIdleObservation(params: Readonly<{
         && !requiresTranscriptIdleEvidence
         && pendingInputTurnsAwaitingMaterialization === 0
       ) return;
+      if (isSessionSidechainTranscriptRow(null, messageBody.message.sidechainId)) return;
       const opened = params.openMessage(messageBody.message?.content);
       const decrypted = opened instanceof Promise ? await opened : opened;
       if (settled) return;

@@ -2408,9 +2408,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 requestEnvelopeDigest: 'a'.repeat(43), admittedMachineRole: 'manage',
                 ...(sealedSend ? { machineRuntimeDemand: 'required' } : {}),
             }, managedFiniteWake: { target: wakeTarget, installationPublicKey: installation.publicKey } });
-            const guestCarrier = sealExternalActionRequesterAccountContextV1({ authorization: root, credentials: encodeRequesterCredentials(bob),
+            const guestCarrier = sealExternalActionRequesterAccountContextV1({ authorization: root, credentials: await encodeRequesterCredentials(bob),
                 purpose: { kind: 'external_action' }, installationPublicKey: guest.publicKey, randomBytes: tweetnacl.randomBytes });
-            const controllerCarrier = sealExternalActionRequesterAccountContextV1({ authorization: guestCarrier, credentials: encodeRequesterCredentials(bob),
+            const controllerCarrier = sealExternalActionRequesterAccountContextV1({ authorization: guestCarrier, credentials: await encodeRequesterCredentials(bob),
                 purpose: { kind: 'managed_finite_wake', target: wakeTarget },
                 installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
             if (finiteRpc) {
@@ -2511,7 +2511,7 @@ describe('startDaemonSessionControlRuntime', () => {
                                 accountEncryptionMode: 'plain', serverIdentityId: homeId, machineId,
                                 installationId: installation.installationId, actionId: 'approval.request.decide',
                                 requestId: 'bob-wake-answer', target: { kind: 'machine', machineId }, requestEnvelopeDigest: 'c'.repeat(43),
-                            } }, credentials: encodeRequesterCredentials(bob), purpose: { kind: 'external_action' },
+                            } }, credentials: await encodeRequesterCredentials(bob), purpose: { kind: 'external_action' },
                             installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes }) })
                         : null;
                     if (finiteRpc === 'reviewer-retired-after-ask' && !reviewer) throw new Error('Missing admitted reviewer invocation');

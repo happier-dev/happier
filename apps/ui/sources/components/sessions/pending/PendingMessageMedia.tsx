@@ -5,6 +5,8 @@ import { StyleSheet } from 'react-native-unistyles';
 import { readPendingMessageMeta } from './pendingMessageUserText';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { userMessageBubbleContentPadding } from '@/components/sessions/transcript/UserMessageBubble';
+import { ComposerExpressionRow } from '@/components/sessions/transcript/composerAttachments/ComposerExpressionRow';
+import { useMessageComposerExpressions } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import { SessionMessageMedia, SessionMessagePicturesRow } from '@/components/sessions/media/SessionMessageMedia';
 import { resolveMessageMediaComposition } from '@/components/sessions/media/messageMediaComposition';
 import { readTranscriptAttachmentsMeta, readTranscriptSessionMediaMeta } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
@@ -41,10 +43,27 @@ export const PendingMessageMedia = React.memo(function PendingMessageMedia(props
     const meta = readPendingMessageMeta(props.message);
     const attachments = React.useMemo(() => readTranscriptAttachmentsMeta(meta), [meta]);
     const sessionMedia = React.useMemo(() => readTranscriptSessionMediaMeta(meta), [meta]);
-    if (attachments === null && sessionMedia === null) return null;
+    const expressions = useMessageComposerExpressions(props.part === 'files' ? meta : undefined);
+    const hasFiles = attachments !== null || sessionMedia !== null;
+    if (!hasFiles && expressions.length === 0) return null;
     // The prompt as sent, where inline reference tokens still stand; they number the pictures.
     const text = String((props.message.displayText ?? props.message.text) ?? '');
-    return <PendingMessageMediaContent {...props} meta={meta} text={text} attachments={attachments} sessionMedia={sessionMedia} />;
+    const fileMedia = hasFiles
+        ? <PendingMessageMediaContent {...props} meta={meta} text={text} attachments={attachments} sessionMedia={sessionMedia} />
+        : null;
+    if (props.part === 'pictures') return fileMedia;
+    // The bubble pads its parts. Keep file links and pack controls outside the message button.
+    return (
+        <View style={styles.files}>
+            {fileMedia}
+            <ComposerExpressionRow
+                sessionId={props.sessionId}
+                serverId={props.serverId}
+                messageId={props.message.id}
+                expressions={expressions}
+            />
+        </View>
+    );
 });
 
 const ignorePreview = () => {};
@@ -86,12 +105,7 @@ function PendingMessageMediaContent(props: PendingMessageMediaLinks & Readonly<{
             ? <SessionMessagePicturesRow {...media} testID={`pendingMessages.pictures:${props.message.id}`} pictureNumbering={pictureNumbering} />
             : null;
     }
-    // The bubble pads its parts, not itself: this part carries the sides and the bottom the message button gave up.
-    return (
-        <View style={styles.files}>
-            <SessionMessageMedia {...media} parts={inlineComposition ? 'files' : 'all'} />
-        </View>
-    );
+    return <SessionMessageMedia {...media} parts={inlineComposition ? 'files' : 'all'} />;
 }
 
 const styles = StyleSheet.create(theme => ({

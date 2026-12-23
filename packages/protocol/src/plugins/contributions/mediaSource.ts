@@ -2,6 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { REGISTRY_ASSET_ITEM_TYPES_V1 } from '../../registries/assetItemTypesV1.js';
 import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
+import { formatQualifiedPluginActionId } from '../actions/qualifiedActionId.js';
 import {
   defineProtocolArray,
   defineProtocolJsonValue,
@@ -26,6 +27,18 @@ const MediaKind = defineProtocolUnion([
 ]);
 export const PLUGIN_MEDIA_SOURCE_ACTION_ROLES_V1 = ['search', 'acquire'] as const;
 
+export const KLIPY_MEDIA_SOURCE_PATHS_V1 = {
+  search: '/v1/media-sources/klipy/search',
+  acquire: '/v1/media-sources/klipy/acquire',
+} as const;
+
+/** Media delivery hosts documented by the KLIPY GIF API. Excludes the API host. */
+export const KLIPY_GIF_IMAGE_ORIGINS_V1 = [
+  'https://static.klipy.com',
+  'https://static1.klipy.com',
+  'https://static2.klipy.com',
+] as const;
+
 export const COPIED_STOCK_MEDIA_V1 = {
   pexels: {
     sourceId: 'happier.pexels', kind: 'photo', name: 'Pexels',
@@ -41,6 +54,22 @@ export const COPIED_STOCK_MEDIA_V1 = {
   },
 } as const satisfies Record<string, { kind: PluginMediaKindV1 } & Record<string, unknown>>;
 export type CopiedStockMediaProviderV1 = keyof typeof COPIED_STOCK_MEDIA_V1;
+
+export const CopiedStockMediaSearchInputV1Schema = lazyZodSchema(() => z.strictObject({
+  query: z.string(),
+  cursor: z.optional(z.string()),
+  collection: z.optional(z.string()),
+}));
+
+export const CopiedStockMediaHomeRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('refused'),
+  code: z.templateLiteral([
+    z.enum(Object.keys(COPIED_STOCK_MEDIA_V1) as CopiedStockMediaProviderV1[]),
+    '_',
+    z.enum(['unavailable', 'not_configured']),
+  ]),
+}));
+export type CopiedStockMediaHomeRefusalV1 = z.infer<typeof CopiedStockMediaHomeRefusalV1Schema>;
 
 export const UNSPLASH_MEDIA_SOURCE_PATHS_V1 = {
   search: '/v1/media-sources/unsplash/search',
@@ -190,6 +219,47 @@ export const PluginMediaSourceAcquireInputV1Schema = defineProtocolObject({
 }, { policy: 'closed' });
 export type PluginMediaSourceAcquireInputV1 = ProtocolSchemaOutput<typeof PluginMediaSourceAcquireInputV1Schema>;
 
+type KlipyMediaManifest = Readonly<{
+  id: string;
+  contributes: Readonly<{ mediaSource: readonly Pick<PluginMediaSourceContributionV1, 'search' | 'acquire'>[] }>;
+}>;
+
+function defineKlipyHomeMediaRequest<Schema>(role: keyof typeof KLIPY_MEDIA_SOURCE_PATHS_V1, inputSchema: Schema) {
+  return {
+    path: KLIPY_MEDIA_SOURCE_PATHS_V1[role],
+    method: 'POST',
+    reviewedChildRole: 'actions.execute',
+    actionId: (manifest: KlipyMediaManifest) => formatQualifiedPluginActionId({
+      pluginId: manifest.id,
+      localId: manifest.contributes.mediaSource[0]![role],
+    }),
+    inputSchema,
+  } as const;
+}
+
+/** The route map shared by the CLI transport selector and Home's signed purpose verifier. */
+export const KLIPY_HOME_MEDIA_REQUESTS_V1 = {
+  search: defineKlipyHomeMediaRequest('search', PluginMediaSourceSearchInputV1Schema),
+  acquire: defineKlipyHomeMediaRequest('acquire', PluginMediaSourceAcquireInputV1Schema),
+} as const;
+
+export function readKlipyHomeMediaRequestV1(path: string) {
+  if (path === KLIPY_HOME_MEDIA_REQUESTS_V1.search.path) return KLIPY_HOME_MEDIA_REQUESTS_V1.search;
+  if (path === KLIPY_HOME_MEDIA_REQUESTS_V1.acquire.path) return KLIPY_HOME_MEDIA_REQUESTS_V1.acquire;
+  return null;
+}
+
+const CopiedMedia = defineProtocolObject({
+  kind: defineProtocolLiteral('bytes'),
+  mediaType: defineProtocolString({ pattern: '^image/[a-zA-Z0-9!#$&^_.+-]+$(?![\\s\\S])' }),
+  contentBase64: defineProtocolString({ format: 'byte', minLength: 1 }),
+  rights: Rights,
+  credit: Credit,
+}, { policy: 'closed' });
+
+export const CopiedStockMediaAcquireResultV1Schema = defineProtocolUnion([CopiedMedia, Refusal]);
+export type CopiedStockMediaAcquireResultV1 = ProtocolSchemaOutput<typeof CopiedStockMediaAcquireResultV1Schema>;
+
 export const PluginMediaSourceAcquireResultV1Schema = defineProtocolUnion([
   defineProtocolObject({
     kind: defineProtocolLiteral('link'),
@@ -197,13 +267,7 @@ export const PluginMediaSourceAcquireResultV1Schema = defineProtocolUnion([
     rights: Rights,
     credit: Credit,
   }, { policy: 'closed' }),
-  defineProtocolObject({
-    kind: defineProtocolLiteral('bytes'),
-    mediaType: defineProtocolString({ pattern: '^image/[a-zA-Z0-9!#$&^_.+-]+$(?![\\s\\S])' }),
-    contentBase64: defineProtocolString({ format: 'byte', minLength: 1 }),
-    rights: Rights,
-    credit: Credit,
-  }, { policy: 'closed' }),
+  CopiedMedia,
   Refusal,
 ]);
 export type PluginMediaSourceAcquireResultV1 = ProtocolSchemaOutput<typeof PluginMediaSourceAcquireResultV1Schema>;

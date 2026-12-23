@@ -418,7 +418,7 @@ describe(
                     data: {
                         id: `trigger-invariants-manual-with-trigger-${fixture.suffix}`,
                         automationId: fixture.automationId,
-                        accountId: fixture.accountId,
+                        accountId: fixture.accountId, linkedAccountId: fixture.accountId,
                         causeKind: "manual",
                         triggerId,
                         causeOccurredAt: now,
@@ -436,7 +436,7 @@ describe(
                     data: {
                         id: `trigger-invariants-manual-with-competing-identities-${fixture.suffix}`,
                         automationId: fixture.automationId,
-                        accountId: fixture.accountId,
+                        accountId: fixture.accountId, linkedAccountId: fixture.accountId,
                         causeKind: "manual",
                         causeOccurredAt: now,
                         occurrenceKey: manualOccurrenceKey,
@@ -451,7 +451,7 @@ describe(
                     data: {
                         id: `trigger-invariants-current-manual-${fixture.suffix}`,
                         automationId: fixture.automationId,
-                        accountId: fixture.accountId,
+                        accountId: fixture.accountId, linkedAccountId: fixture.accountId,
                         causeKind: "manual",
                         causeOccurredAt: now,
                         occurrenceKey: manualOccurrenceKey,
@@ -469,7 +469,7 @@ describe(
                     data: {
                         id: `trigger-invariants-manual-${fixture.suffix}`,
                         automationId: fixture.automationId,
-                        accountId: fixture.accountId,
+                        accountId: fixture.accountId, linkedAccountId: fixture.accountId,
                         causeKind: "manual",
                         causeOccurredAt: now,
                         legacyManualIdempotencyKey: `released-manual-${fixture.suffix}`,
@@ -511,7 +511,7 @@ describe(
                     data: {
                         id: `trigger-invariants-conversation-no-handoff-${fixture.suffix}`,
                         automationId: fixture.automationId,
-                        accountId: fixture.accountId,
+                        accountId: fixture.accountId, linkedAccountId: fixture.accountId,
                         causeKind: "conversation",
                         causeOccurredAt: now,
                         occurrenceKey: "N".repeat(43),

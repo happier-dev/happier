@@ -20,6 +20,13 @@
       "import": "./dist/account/accountEncryptionCurrentnessObservation.js",
       "default": "./dist/account/accountEncryptionCurrentnessObservation.js"
     },
+    "./account/accountModeAdmission": {
+      "happier-source": "./src/account/accountModeAdmission.ts",
+      "types": "./dist/account/accountModeAdmission.d.ts",
+      "react-native": "./dist/account/accountModeAdmission.js",
+      "import": "./dist/account/accountModeAdmission.js",
+      "default": "./dist/account/accountModeAdmission.js"
+    },
     "./content/sessionStoredContent": {
       "happier-source": "./src/content/sessionStoredContent.ts",
       "types": "./dist/content/sessionStoredContent.d.ts",

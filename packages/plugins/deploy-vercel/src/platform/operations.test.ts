@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import { DeploymentTargetRoleResultV1ProtocolSchema as DeploymentTargetRoleResultV1Schema } from '@happier-dev/plugin-sdk';
+import * as entry from '../index.js';
+import { vercelHostedDeploymentSupportsRole } from './hostedDeployment.js';
 import * as provider from './operations.js';
 
 // Constructed boundary vectors from the official REST schemas (2026-10-30),
@@ -13,7 +15,7 @@ const gitAccess = { gitAccount: { provider: 'github', namespaceId: 456 },
   repos: [{ id: 123, provider: 'github', namespace: 'example', slug: 'app', defaultBranch: 'main' }] };
 const environment = { kind: 'native', selection: { kind: 'production' } } as const;
 const identity = { providerAccountId: project.accountId, providerResourceId: project.id, providerEnvironment: 'production' };
-const selection = { providerIdentity: identity, providerEnvironment: environment, repository };
+const selection = { providerIdentity: identity, providerEnvironment: environment, repository, purpose: 'publish' as const };
 const preparation = { providerIdentity: identity, providerEnvironment: environment,
   repositoryAccess: { status: 'ready' as const, repository }, projectName: project.name,
   gitSource: { type: 'github' as const, repoId: '123' } };
@@ -197,15 +199,30 @@ describe('Vercel internal platform producer', () => {
     }
   });
 
+  it('refuses to create a Preview from a saved scope when Vercel would make it the first Production deploy', async () => {
+    const h = boundary([{ body: { deployments: [] } }]);
+    const preview = { ...preparation,
+      providerIdentity: { ...identity, providerEnvironment: 'preview:"feature/exact"' },
+      providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: 'feature/exact' } } as const };
+    await expect(provider.deployVercelCommit({ ...preview, sourceIntent: source }, h.context))
+      .rejects.toMatchObject({ code: 'unsupported_action', retryable: false, details: { reason: 'preview_requires_first_production' } });
+    expect(h.requests.map(r => [r.method, r.url])).toEqual([
+      ['GET', 'https://api.vercel.com/v7/deployments?teamId=team_exact&projectId=prj_exact&target=production&limit=1'],
+    ]);
+  });
+
   it('keeps production, branch preview and custom payloads isolated', async () => {
     const cases = [
       { providerEnvironment: { kind: 'native' as const, selection: { kind: 'preview' as const, gitBranch: 'feature/exact' } }, fields: {} },
       { providerEnvironment: { kind: 'native' as const, selection: { kind: 'custom' as const, id: 'env_exact' } }, fields: { customEnvironmentSlugOrId: 'env_exact' } },
     ];
     for (const sample of cases) {
-      const h = boundary([{ body: { id: 'dpl_exact', readyState: 'BUILDING' } }]);
+      const h = boundary([
+        ...(sample.providerEnvironment.selection.kind === 'preview' ? [{ body: { deployments: [{ uid: 'dpl_first', target: 'production' }] } }] : []),
+        { body: { id: 'dpl_exact', readyState: 'BUILDING' } },
+      ]);
       await provider.deployVercelCommit({ ...preparation, providerEnvironment: sample.providerEnvironment, sourceIntent: source }, h.context);
-      const sent = JSON.parse(new TextDecoder().decode(h.requests[0].body));
+      const sent = JSON.parse(new TextDecoder().decode(h.requests.find(request => request.method === 'POST')?.body));
       expect(sent).toEqual({ name: project.name, project: project.id, ...sample.fields,
         gitSource: { type: 'github', repoId: '123', ref: sample.providerEnvironment.selection.kind === 'preview' ? 'feature/exact' : source.sha, sha: source.sha } });
       expect(sent).not.toHaveProperty('target');
@@ -254,6 +271,258 @@ describe('Vercel internal platform producer', () => {
     expect(await provider.prepareVercelProject({ ...selection, repository }, h.context))
       .toMatchObject({ code: 'unsupported_action', phase: 'link', retryable: false });
   });
+
+  it.each([
+    ['structured 404', { status: 404, body: { error: { code: 'not_found', message: 'Not Found' } } }],
+    ['empty 404', { status: 404, body: {} }],
+  ] as const)('reuses authoritative project.link when project-scoped search-repo returns %s', async (_label, searchResponse) => {
+    const h = boundary([{ body: project }, searchResponse]);
+    await expect(provider.prepareVercelProject(selection, h.context)).resolves.toMatchObject({
+      providerIdentity: identity,
+      providerEnvironment: environment,
+      projectName: project.name,
+      repositoryAccess: { status: 'ready', repository },
+      gitSource: { type: 'github', repoId: '123' },
+    });
+    expect(h.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+      ['GET', '/v9/projects/prj_exact'],
+      ['GET', '/v1/integrations/search-repo'],
+    ]);
+  });
+
+  it('preserves a structured installation_not_found 404 as needsGitAccess instead of falling back to project.link', async () => {
+    const h = boundary([
+      { body: project },
+      { status: 404, body: { error: { code: 'installation_not_found', message: 'private' } } },
+    ]);
+    await expect(provider.prepareVercelProject(selection, h.context)).rejects.toMatchObject({
+      code: 'needsGitAccess',
+      data: {
+        details: {
+          phase: 'link',
+          reason: 'vercel_github_app_required',
+          grantUrl: 'https://github.com/apps/vercel/installations/new',
+        },
+        failureCause: { errorCode: 'installation_not_found', httpStatus: 404 },
+      },
+    });
+    expect(h.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+      ['GET', '/v9/projects/prj_exact'],
+      ['GET', '/v1/integrations/search-repo'],
+    ]);
+  });
+
+  it('passes namespaceId and installationId from project.link to search-repo when present', async () => {
+    const orgRepo = { kind: 'github' as const, deployment: 'https://github.com', repository: 'hapier-qa/qa-delta-deploy-core-a-1211-public' };
+    const orgProject = {
+      id: 'prj_exact', accountId: 'team_exact', name: 'qa-delta',
+      link: { type: 'github', org: 'hapier-qa', repo: 'qa-delta-deploy-core-a-1211-public', repoId: 999, repoOwnerId: 777, installationId: 888 },
+    };
+    const h = boundary([
+      { body: orgProject },
+      { body: { repos: [{ id: 999, provider: 'github', namespace: 'hapier-qa', slug: 'qa-delta-deploy-core-a-1211-public' }] } },
+    ]);
+    const prepared = await provider.prepareVercelProject({ ...selection, repository: orgRepo }, h.context);
+    expect(prepared).toMatchObject({
+      repositoryAccess: { status: 'ready', repository: orgRepo },
+      gitSource: { type: 'github', repoId: '999' },
+    });
+    const searchUrl = new URL(h.requests[1]!.url);
+    expect(searchUrl.searchParams.get('query')).toBe('qa-delta-deploy-core-a-1211-public');
+    expect(searchUrl.searchParams.get('namespaceId')).toBe('777');
+    expect(searchUrl.searchParams.get('installationId')).toBe('888');
+  });
+
+  it('resolves the Vercel GitHub namespace via git-namespaces without teamId when search-repo returns installation_not_found for project.link.repoOwnerId', async () => {
+    const orgRepo = { kind: 'github' as const, deployment: 'https://github.com', repository: 'hapier-qa/platforms-qa-1210-fork-133454' };
+    const orgProject = {
+      id: 'prj_exact', accountId: 'team_exact', name: 'qa-fork',
+      link: { type: 'github', org: 'hapier-qa', repo: 'platforms-qa-1210-fork-133454', repoId: 1491350774, repoOwnerId: 21000001 },
+    };
+    const requests: HttpRequest[] = [];
+    const responses = [
+      { body: orgProject },
+      { status: 400, body: { error: { code: 'installation_not_found', message: 'Installation not found' } } },
+      { body: [
+        { id: 99000001, provider: 'github', slug: 'other-org', name: 'Other Org', ownerType: 'team' },
+        { id: 88000002, provider: 'github', slug: 'Hapier-QA', name: 'Hapier QA', ownerType: 'team' },
+      ] },
+      { body: { repos: [{ id: 1491350774, provider: 'github', namespace: 'hapier-qa', slug: 'platforms-qa-1210-fork-133454' }] } },
+    ];
+    const http = createPluginHttpFixture({ async request(request) {
+      requests.push(request);
+      const parsed = new URL(request.url);
+      if (parsed.pathname === '/v1/integrations/git-namespaces' && parsed.searchParams.has('teamId')) {
+        return { status: 400, finalUrl: request.url, headers: {},
+          body: new TextEncoder().encode(JSON.stringify({ error: { code: 'bad_request', message: 'Invalid query parameter teamId' } })) };
+      }
+      const response = responses[requests.length - 1]!;
+      return { status: response.status ?? 200, finalUrl: request.url, headers: {},
+        body: new TextEncoder().encode(JSON.stringify(response.body)) };
+    } });
+    const prepared = await provider.prepareVercelProject({ ...selection, repository: orgRepo },
+      { http, signal: new AbortController().signal, now: () => 1000 });
+    expect(prepared).toMatchObject({
+      repositoryAccess: { status: 'ready', repository: orgRepo },
+      gitSource: { type: 'github', repoId: '1491350774' },
+    });
+    expect(requests.map(r => [r.method, r.url])).toEqual([
+      ['GET', 'https://api.vercel.com/v9/projects/prj_exact?teamId=team_exact'],
+      ['GET', 'https://api.vercel.com/v1/integrations/search-repo?teamId=team_exact&provider=github&query=platforms-qa-1210-fork-133454&namespaceId=21000001'],
+      ['GET', 'https://api.vercel.com/v1/integrations/git-namespaces?provider=github'],
+      ['GET', 'https://api.vercel.com/v1/integrations/search-repo?teamId=team_exact&provider=github&query=platforms-qa-1210-fork-133454&namespaceId=88000002'],
+    ]);
+    expect(new URL(requests[2]!.url).searchParams.has('teamId')).toBe(false);
+    expect(new URL(requests[3]!.url).searchParams.get('teamId')).toBe('team_exact');
+  });
+
+  it('fails closed with installation_not_found when git-namespaces has no matching namespace or the retried search-repo also fails', async () => {
+    const orgRepo = { kind: 'github' as const, deployment: 'https://github.com', repository: 'hapier-qa/platforms-qa-1210-fork-133454' };
+    const orgProject = {
+      id: 'prj_exact', accountId: 'team_exact', name: 'qa-fork',
+      link: { type: 'github', org: 'hapier-qa', repo: 'platforms-qa-1210-fork-133454', repoId: 1491350774, repoOwnerId: 21000001 },
+    };
+    const noMatch = boundary([
+      { body: orgProject },
+      { status: 400, body: { error: { code: 'installation_not_found', message: 'Installation not found' } } },
+      { body: [
+        { id: 99000001, provider: 'github', slug: 'other-org', name: 'Other Org', ownerType: 'team' },
+        { id: 21000001, provider: 'github', slug: 'hapier-qa', name: 'Hapier QA', ownerType: 'team' },
+      ] },
+    ]);
+    await expect(provider.prepareVercelProject({ ...selection, repository: orgRepo }, noMatch.context)).rejects.toMatchObject({
+      code: 'needsGitAccess',
+      data: {
+        details: { phase: 'link', reason: 'vercel_github_app_required', grantUrl: 'https://github.com/apps/vercel/installations/new' },
+        failureCause: { errorCode: 'installation_not_found', httpStatus: 400 },
+      },
+    });
+    expect(noMatch.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+      ['GET', '/v9/projects/prj_exact'],
+      ['GET', '/v1/integrations/search-repo'],
+      ['GET', '/v1/integrations/git-namespaces'],
+    ]);
+
+    const retryFailed = boundary([
+      { body: orgProject },
+      { status: 400, body: { error: { code: 'installation_not_found', message: 'Installation not found' } } },
+      { body: [{ id: 88000002, provider: 'github', slug: 'hapier-qa', name: 'Hapier QA', ownerType: 'team' }] },
+      { status: 400, body: { error: { code: 'installation_not_found', message: 'Installation not found' } } },
+    ]);
+    await expect(provider.prepareVercelProject({ ...selection, repository: orgRepo }, retryFailed.context)).rejects.toMatchObject({
+      code: 'needsGitAccess',
+      data: {
+        details: { phase: 'link', reason: 'vercel_github_app_required', grantUrl: 'https://github.com/apps/vercel/installations/new' },
+        failureCause: { errorCode: 'installation_not_found', httpStatus: 400 },
+      },
+    });
+    expect(retryFailed.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+      ['GET', '/v9/projects/prj_exact'],
+      ['GET', '/v1/integrations/search-repo'],
+      ['GET', '/v1/integrations/git-namespaces'],
+      ['GET', '/v1/integrations/search-repo'],
+    ]);
+  });
+
+  it('does not call git-namespaces when the initial search-repo succeeds with project.link.repoOwnerId', async () => {
+    const orgRepo = { kind: 'github' as const, deployment: 'https://github.com', repository: 'hapier-qa/platforms-qa-1210-fork-133454' };
+    const orgProject = {
+      id: 'prj_exact', accountId: 'team_exact', name: 'qa-fork',
+      link: { type: 'github', org: 'hapier-qa', repo: 'platforms-qa-1210-fork-133454', repoId: 1491350774, repoOwnerId: 21000001 },
+    };
+    const h = boundary([
+      { body: orgProject },
+      { body: { repos: [{ id: 1491350774, provider: 'github', namespace: 'hapier-qa', slug: 'platforms-qa-1210-fork-133454' }] } },
+    ]);
+    const prepared = await provider.prepareVercelProject({ ...selection, repository: orgRepo }, h.context);
+    expect(prepared).toMatchObject({
+      repositoryAccess: { status: 'ready', repository: orgRepo },
+      gitSource: { type: 'github', repoId: '1491350774' },
+    });
+    expect(h.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+      ['GET', '/v9/projects/prj_exact'],
+      ['GET', '/v1/integrations/search-repo'],
+    ]);
+  });
+
+  it('rejects a retried search-repo response whose repo id does not match project.link.repoId', async () => {
+    const orgRepo = { kind: 'github' as const, deployment: 'https://github.com', repository: 'hapier-qa/platforms-qa-1210-fork-133454' };
+    const orgProject = {
+      id: 'prj_exact', accountId: 'team_exact', name: 'qa-fork',
+      link: { type: 'github', org: 'hapier-qa', repo: 'platforms-qa-1210-fork-133454', repoId: 1491350774, repoOwnerId: 21000001 },
+    };
+    const h = boundary([
+      { body: orgProject },
+      { status: 400, body: { error: { code: 'installation_not_found', message: 'Installation not found' } } },
+      { body: [{ id: 88000002, provider: 'github', slug: 'hapier-qa', name: 'Hapier QA', ownerType: 'team' }] },
+      { body: { repos: [{ id: 999999999, provider: 'github', namespace: 'hapier-qa', slug: 'platforms-qa-1210-fork-133454' }] } },
+    ]);
+    const prepared = await provider.prepareVercelProject({ ...selection, repository: orgRepo }, h.context);
+    expect(prepared).toMatchObject({
+      repositoryAccess: { status: 'needsGitAccess', repository: orgRepo, grantUrl: 'https://github.com/apps/vercel/installations/new' },
+    });
+    expect(prepared).not.toHaveProperty('gitSource');
+    expect(h.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+      ['GET', '/v9/projects/prj_exact'],
+      ['GET', '/v1/integrations/search-repo'],
+      ['GET', '/v1/integrations/git-namespaces'],
+      ['GET', '/v1/integrations/search-repo'],
+    ]);
+  });
+
+  it.each([
+    { status: 400, errorCode: 'bad_request', expectedCode: 'provider_request_failed' },
+    { status: 403, errorCode: 'forbidden', expectedCode: 'deployment_access_denied' },
+  ])('surfaces typed provider refusal ($status $errorCode) from git-namespaces instead of swallowing it as needsGitAccess', async sample => {
+    const orgRepo = { kind: 'github' as const, deployment: 'https://github.com', repository: 'hapier-qa/platforms-qa-1210-fork-133454' };
+    const orgProject = {
+      id: 'prj_exact', accountId: 'team_exact', name: 'qa-fork',
+      link: { type: 'github', org: 'hapier-qa', repo: 'platforms-qa-1210-fork-133454', repoId: 1491350774, repoOwnerId: 21000001 },
+    };
+    const h = boundary([
+      { body: orgProject },
+      { status: 400, body: { error: { code: 'installation_not_found', message: 'Installation not found' } } },
+      { status: sample.status, body: { error: { code: sample.errorCode, message: 'Provider refusal' } } },
+    ]);
+    await expect(provider.prepareVercelProject({ ...selection, repository: orgRepo }, h.context)).rejects.toMatchObject({
+      code: sample.expectedCode,
+      data: {
+        failureCause: { errorCode: sample.errorCode, httpStatus: sample.status },
+      },
+    });
+    expect(h.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+      ['GET', '/v9/projects/prj_exact'],
+      ['GET', '/v1/integrations/search-repo'],
+      ['GET', '/v1/integrations/git-namespaces'],
+    ]);
+  });
+
+  it('refuses cleanly with typed causes when project.link is unlinked or search-repo returns an explicit refusal', async () => {
+    const unlinked = boundary([{ body: { id: project.id, accountId: project.accountId, name: project.name } }, { status: 404, body: {} }]);
+    const unlinkedPrepared = await provider.prepareVercelProject(selection, unlinked.context);
+    expect(unlinkedPrepared).toMatchObject({
+      repositoryAccess: { status: 'needsGitAccess', repository, grantUrl: 'https://github.com/apps/vercel/installations/new' },
+    });
+    expect(unlinkedPrepared).not.toHaveProperty('gitSource');
+
+    const repoNotFound = boundary([
+      { body: project },
+      { status: 404, body: { error: { code: 'repo_not_found', message: 'Repository not found' } } },
+    ]);
+    await expect(provider.prepareVercelProject(selection, repoNotFound.context)).rejects.toMatchObject({
+      code: 'needsGitAccess',
+      data: { failureCause: { errorCode: 'repo_not_found', httpStatus: 404 } },
+    });
+
+    const forbidden = boundary([
+      { body: project },
+      { status: 403, body: { error: { code: 'forbidden', message: 'Forbidden' } } },
+    ]);
+    await expect(provider.prepareVercelProject(selection, forbidden.context)).rejects.toMatchObject({
+      code: 'deployment_access_denied',
+      data: { failureCause: { errorCode: 'forbidden', httpStatus: 403 } },
+    });
+  });
 });
 
 
@@ -273,4 +542,284 @@ it.each(['service_unavailable', undefined])('retains the structured provider dia
   await expect(provider.vercelRequest({ http, signal: new AbortController().signal, now: Date.now },
     'https://api.vercel.com/v11/projects', ['write', 'POST'], undefined, 'link')).rejects.toMatchObject({ code: 'outcome_unknown',
       data: { failureCause: { httpStatus: 503, errorCode: code ?? null } } });
+});
+
+describe('Vercel findPreview role (PF-02)', () => {
+  const headSha = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+  const findPreviewInput = {
+    providerIdentity: { ...identity, providerEnvironment: 'preview' },
+    repository,
+    pullRequestNumber: 42,
+    headBranch: 'feat/preview-lookup',
+    headSha,
+  };
+
+  it('matches an exact single PR + SHA preview deployment and normalizes https URL', async () => {
+    const h = boundary([{
+      body: {
+        deployments: [
+          {
+            uid: 'dpl_wrong_pr',
+            url: 'app-wrong-pr.vercel.app',
+            state: 'READY',
+            target: 'preview',
+            meta: { githubPrId: '99', githubCommitSha: headSha },
+          },
+          {
+            uid: 'dpl_wrong_sha',
+            url: 'app-wrong-sha.vercel.app',
+            state: 'READY',
+            target: 'preview',
+            meta: { githubPrId: '42', githubCommitSha: 'f'.repeat(40) },
+          },
+          {
+            uid: 'dpl_pr42_exact',
+            url: 'app-pr42-exact.vercel.app',
+            readyState: 'READY',
+            target: 'preview',
+            meta: { githubPrId: '42', githubCommitSha: headSha.toUpperCase() },
+          },
+        ],
+      },
+    }]);
+    const result = await provider.findVercelPreviewDeployment(findPreviewInput, h.context);
+    expect(result).toEqual({
+      v: 1,
+      kind: 'matched',
+      providerDeploymentId: 'dpl_pr42_exact',
+      url: 'https://app-pr42-exact.vercel.app',
+      state: 'succeeded',
+    });
+    expect(h.requests).toHaveLength(1);
+    const reqUrl = new URL(h.requests[0].url);
+    expect(h.requests[0].method).toBe('GET');
+    expect(reqUrl.pathname).toBe('/v6/deployments');
+    expect(reqUrl.searchParams.get('projectId')).toBe('prj_exact');
+    expect(reqUrl.searchParams.get('teamId')).toBe('team_exact');
+    expect(reqUrl.searchParams.get('target')).toBe('preview');
+    expect(reqUrl.searchParams.get('sha')).toBe(headSha);
+    expect(reqUrl.searchParams.get('limit')).toBe('10');
+  });
+
+  it('returns unmatched when 0 deployments match or only mismatched PR ID / SHA exist', async () => {
+    const empty = boundary([{ body: { deployments: [] } }]);
+    expect(await provider.findVercelPreviewDeployment(findPreviewInput, empty.context)).toEqual({ v: 1, kind: 'unmatched' });
+
+    const mismatched = boundary([{
+      body: {
+        deployments: [
+          { uid: 'dpl_other_pr', url: 'other-pr.vercel.app', state: 'READY', target: 'preview', meta: { githubPrId: '7', githubCommitSha: headSha } },
+          { uid: 'dpl_other_sha', url: 'other-sha.vercel.app', state: 'READY', target: 'preview', meta: { githubPrId: '42', githubCommitSha: 'b'.repeat(40) } },
+          { uid: 'dpl_prod', url: 'prod.vercel.app', state: 'READY', target: 'production', meta: { githubPrId: '42', githubCommitSha: headSha } },
+        ],
+      },
+    }]);
+    expect(await provider.findVercelPreviewDeployment(findPreviewInput, mismatched.context)).toEqual({ v: 1, kind: 'unmatched' });
+  });
+
+  it('returns unmatched when >1 deployments match (ambiguous) or pullRequestNumber is missing', async () => {
+    const ambiguous = boundary([{
+      body: {
+        deployments: [
+          { uid: 'dpl_one', url: 'one.vercel.app', state: 'READY', target: 'preview', meta: { githubPrId: '42', githubCommitSha: headSha } },
+          { uid: 'dpl_two', url: 'two.vercel.app', state: 'BUILDING', target: 'preview', meta: { githubPrId: '42', githubCommitSha: headSha } },
+        ],
+      },
+    }]);
+    expect(await provider.findVercelPreviewDeployment(findPreviewInput, ambiguous.context)).toEqual({ v: 1, kind: 'unmatched' });
+
+    const noPr = boundary([]);
+    const { pullRequestNumber: _omitted, ...withoutPr } = findPreviewInput;
+    expect(await provider.findVercelPreviewDeployment(withoutPr, noPr.context)).toEqual({ v: 1, kind: 'unmatched' });
+    expect(noPr.requests).toHaveLength(0);
+  });
+
+  it('keeps 1 read on a terminal page, follows until=<next> on non-terminal pages, and fails closed on duplicates or malformed pagination', async () => {
+    // Terminal single page -> 1 HTTP request
+    const single = boundary([{
+      body: {
+        deployments: [{
+          uid: 'dpl_single',
+          url: 'single-pr42.vercel.app',
+          readyState: 'READY',
+          target: 'preview',
+          meta: { githubPrId: '42', githubCommitSha: headSha },
+        }],
+        pagination: { count: 1, next: null, prev: null },
+      },
+    }]);
+    expect(await provider.findVercelPreviewDeployment(findPreviewInput, single.context)).toEqual({
+      v: 1, kind: 'matched', providerDeploymentId: 'dpl_single', url: 'https://single-pr42.vercel.app', state: 'succeeded',
+    });
+    expect(single.requests).toHaveLength(1);
+
+    // Non-terminal page 1 with 1 match + hidden duplicate on page 2 -> unmatched (early exit)
+    const hiddenDup = boundary([
+      {
+        body: {
+          deployments: [{
+            uid: 'dpl_page1',
+            url: 'page1-pr42.vercel.app',
+            readyState: 'READY',
+            target: 'preview',
+            meta: { githubPrId: '42', githubCommitSha: headSha },
+          }],
+          pagination: { count: 10, next: 1700000100, prev: null },
+        },
+      },
+      {
+        body: {
+          deployments: [{
+            uid: 'dpl_page2_dup',
+            url: 'page2-pr42.vercel.app',
+            readyState: 'READY',
+            target: 'preview',
+            meta: { githubPrId: '42', githubCommitSha: headSha },
+          }],
+          pagination: { count: 10, next: 1700000000, prev: 1700000100 },
+        },
+      },
+    ]);
+    expect(await provider.findVercelPreviewDeployment(findPreviewInput, hiddenDup.context)).toEqual({ v: 1, kind: 'unmatched' });
+    expect(hiddenDup.requests).toHaveLength(2);
+    expect(new URL(hiddenDup.requests[1].url).searchParams.get('until')).toBe('1700000100');
+
+    // Non-terminal page 1 with 1 match + no duplicate on terminal page 2 -> matched
+    const continuedUnique = boundary([
+      {
+        body: {
+          deployments: [{
+            uid: 'dpl_unique_p1',
+            url: 'unique-p1.vercel.app',
+            readyState: 'READY',
+            target: 'preview',
+            meta: { githubPrId: '42', githubCommitSha: headSha },
+          }],
+          pagination: { count: 10, next: 1700000200, prev: null },
+        },
+      },
+      {
+        body: {
+          deployments: [{
+            uid: 'dpl_other_p2',
+            url: 'other-p2.vercel.app',
+            readyState: 'READY',
+            target: 'preview',
+            meta: { githubPrId: '99', githubCommitSha: headSha },
+          }],
+          pagination: { count: 1, next: null, prev: 1700000200 },
+        },
+      },
+    ]);
+    expect(await provider.findVercelPreviewDeployment(findPreviewInput, continuedUnique.context)).toEqual({
+      v: 1, kind: 'matched', providerDeploymentId: 'dpl_unique_p1', url: 'https://unique-p1.vercel.app', state: 'succeeded',
+    });
+    expect(continuedUnique.requests).toHaveLength(2);
+    expect(new URL(continuedUnique.requests[1].url).searchParams.get('until')).toBe('1700000200');
+
+    // Malformed pagination -> fails closed
+    const malformed = boundary([{
+      body: {
+        deployments: [{
+          uid: 'dpl_malformed',
+          url: 'malformed.vercel.app',
+          readyState: 'READY',
+          target: 'preview',
+          meta: { githubPrId: '42', githubCommitSha: headSha },
+        }],
+        pagination: { next: 'not-a-number' },
+      },
+    }]);
+    expect(await provider.findVercelPreviewDeployment(findPreviewInput, malformed.context)).toEqual({ v: 1, kind: 'unmatched' });
+  });
+
+  it('batches N=4 visible PRs into exactly 1 Vercel list read and correlates each PR locally (C9)', async () => {
+    const sha41 = '1'.repeat(40);
+    const sha42 = '2'.repeat(40);
+    const sha43 = '3'.repeat(40);
+    const sha44 = '4'.repeat(40);
+    const h = boundary([{
+      body: {
+        deployments: [
+          { uid: 'dpl_41', url: 'pr41.vercel.app', readyState: 'READY', target: 'preview', meta: { githubPrId: '41', githubCommitSha: sha41 } },
+          { uid: 'dpl_42', url: 'pr42.vercel.app', readyState: 'BUILDING', target: 'preview', meta: { githubPrId: '42', githubCommitSha: sha42.toUpperCase() } },
+          { uid: 'dpl_43_a', url: 'pr43a.vercel.app', readyState: 'READY', target: 'preview', meta: { githubPrId: '43', githubCommitSha: sha43 } },
+          { uid: 'dpl_43_b', url: 'pr43b.vercel.app', readyState: 'READY', target: 'preview', meta: { githubPrId: '43', githubCommitSha: sha43 } },
+          { uid: 'dpl_44_prod', url: 'prod.vercel.app', readyState: 'READY', target: 'production', meta: { githubPrId: '44', githubCommitSha: sha44 } },
+        ],
+        pagination: { count: 5, next: null, prev: null },
+      },
+    }]);
+    const result = await provider.findVercelPreviewDeployment({
+      providerIdentity: findPreviewInput.providerIdentity,
+      repository,
+      pullRequests: [
+        { key: 'pr:41', pullRequestNumber: 41, headBranch: 'feat/41', headSha: sha41 },
+        { key: 'pr:42', pullRequestNumber: 42, headBranch: 'feat/42', headSha: sha42 },
+        { key: 'pr:43', pullRequestNumber: 43, headBranch: 'feat/43', headSha: sha43 },
+        { key: 'pr:44', pullRequestNumber: 44, headBranch: 'feat/44', headSha: sha44 },
+      ],
+    }, h.context);
+    expect(h.requests).toHaveLength(1);
+    const reqUrl = new URL(h.requests[0].url);
+    expect(reqUrl.pathname).toBe('/v6/deployments');
+    expect(reqUrl.searchParams.get('projectId')).toBe('prj_exact');
+    expect(reqUrl.searchParams.get('target')).toBe('preview');
+    expect(reqUrl.searchParams.get('sha')).toBeNull();
+    expect(result).toEqual({
+      v: 1,
+      kind: 'batch',
+      results: [
+        { key: 'pr:41', result: { v: 1, kind: 'matched', providerDeploymentId: 'dpl_41', url: 'https://pr41.vercel.app', state: 'succeeded' } },
+        { key: 'pr:42', result: { v: 1, kind: 'matched', providerDeploymentId: 'dpl_42', url: 'https://pr42.vercel.app', state: 'running' } },
+        { key: 'pr:43', result: { v: 1, kind: 'unmatched' } },
+        { key: 'pr:44', result: { v: 1, kind: 'unmatched' } },
+      ],
+    });
+  });
+
+  it('exposes findPreview on the Vercel manifest, action handler, and hosted deployment roles', async () => {
+    const target = entry.manifest.contributes?.deploymentTargets?.find(t => t.targetKind === 'vercel');
+    expect(target?.role === 'runtime' && target.actions.findPreview).toBe('find-preview');
+    expect(vercelHostedDeploymentSupportsRole('findPreview')).toBe(true);
+
+    const h = boundary([{
+      body: {
+        deployments: [{
+          uid: 'dpl_kit_42',
+          url: 'https://kit-pr42.vercel.app',
+          readyState: 'BUILDING',
+          target: 'preview',
+          meta: { githubPrId: '42', githubCommitSha: headSha },
+        }],
+      },
+    }]);
+    const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http: h.context.http } });
+    try {
+      const credentialRef = { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'profile' };
+      const outcome = await kit.invokeAction('find-preview', {
+        v: 1, serverId: 'home', environmentId: 'env-1', expectedRevision: 1,
+        targetLinkId: 'link-1', expectedTargetLinkRevision: 1,
+        credentialRef,
+        credentialPrincipal: {
+          kind: 'account', accountId: 'owner',
+          purpose: { consumer: { pluginId: entry.manifest.id, localId: 'find-preview' }, purpose: 'deploy.manage' },
+          target: { kind: 'account', account: credentialRef },
+        },
+        providerIdentity: findPreviewInput.providerIdentity,
+        providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: 'feat/preview-lookup' } },
+        repository,
+        pullRequestNumber: 42,
+        headBranch: 'feat/preview-lookup',
+        headSha,
+      });
+      expect(outcome).toEqual({
+        v: 1,
+        kind: 'matched',
+        providerDeploymentId: 'dpl_kit_42',
+        url: 'https://kit-pr42.vercel.app',
+        state: 'running',
+      });
+    } finally { await kit.dispose(); }
+  });
 });

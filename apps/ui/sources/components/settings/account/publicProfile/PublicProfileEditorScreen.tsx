@@ -74,6 +74,7 @@ import {
 } from './publicProfileDraft';
 import { publicProfileMutationNotice, settlePublicProfileMutation } from './publicProfileMutation';
 import { usePublicProfileOwnerRead } from './usePublicProfileOwnerRead';
+import { usePublicProfileStorePublishedHost } from './publicProfileStorePublished';
 import { usePublicProfileWidgetArea } from './usePublicProfileWidgetArea';
 import { PublicProfileWidgetArea, publicProfilePresetNames, usePublicProfileUsageContext } from './PublicProfileWidgetArea';
 import { usePublicProfileConsent } from './usePublicProfileConsent';
@@ -164,6 +165,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   const read = state.kind === 'ready' ? state.read : null;
   const record = read?.kind === 'ready' ? read.record : null;
   const context = read?.context ?? null;
+  const storePublished = usePublicProfileStorePublishedHost(read?.storePublished);
   const encryption = useAccountEncryptionMode();
   const singleColumn = !useWindowWidthAtLeast(HAPPIER_PUBLIC_PROFILE_HERO_METRICS.singleColumnBelowWidthPx);
   const [privateDraft, setDraft] = React.useState<PublicProfileDraft | null>(null);
@@ -356,8 +358,9 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
     source: { context, policy: mode === 'edit' ? OWNER_POLICY : draft.policy, metadata: previewMetadata, snapshot: previewSnapshot,
       appearance: previewAppearance(draft, appliedAppearance) },
     projection: (mode === 'edit' ? ownerProjection : visitorProjection) ?? undefined,
-    labels, usage, ...(mode === 'edit' && owner ? { owner } : {}),
-  }, [context, previewSnapshot, draft, labels, mode, appliedAppearance, usage, awaitingReason, previewMetadata, owner, ownerProjection, visitorProjection]);
+    labels, usage, ...(mode === 'edit' && owner ? { owner } : {}), ...(storePublished ? { storePublished } : {}),
+  }, [context, previewSnapshot, draft, labels, mode, appliedAppearance, usage, awaitingReason, previewMetadata, owner, ownerProjection,
+    visitorProjection, storePublished]);
 
   const submit = React.useCallback(async () => {
     const candidate = widgetArea.candidate;
@@ -579,6 +582,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
           hiddenBlockIds={views?.hidden ?? new Set()}
           pageLabels={labels}
           usage={usage}
+          storePublished={storePublished}
           renderBand={renderBand}
           singleColumn={singleColumn}
           notice={notice}

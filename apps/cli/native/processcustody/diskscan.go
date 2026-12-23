@@ -54,6 +54,7 @@ var diskOpenDirectoryForScan = diskOpenRoot
 type diskMeasureRequest struct {
 	Paths                []string           `json:"paths"`
 	Unions               []diskMeasureUnion `json:"unions,omitempty"`
+	ExcludedPaths        []string           `json:"excludedPaths,omitempty"`
 	MeasureSharedExtents bool               `json:"measureSharedExtents,omitempty"`
 	LowPower             bool               `json:"lowPower,omitempty"`
 }
@@ -178,6 +179,7 @@ type diskScanRequest struct {
 	PreviousIndexPath    string           `json:"previousIndexPath,omitempty"`
 	ResumeFrom           []string         `json:"resumeFrom,omitempty"`
 	SkippedPaths         []string         `json:"skippedPaths,omitempty"`
+	ExcludedPaths        []string         `json:"excludedPaths,omitempty"`
 	PriorityHints        []string         `json:"priorityHints,omitempty"`
 	AtomicRules          []diskAtomicRule `json:"atomicRules,omitempty"`
 	KeepMinBytes         int64            `json:"keepMinBytes"`
@@ -185,6 +187,24 @@ type diskScanRequest struct {
 	LowPower             bool             `json:"lowPower,omitempty"`
 	UsedBytes            int64            `json:"usedBytes,omitempty"`
 	AllowedDevices       []string         `json:"allowedDevices,omitempty"`
+}
+
+func (request diskScanRequest) excludes(path string) bool {
+	for _, excluded := range request.ExcludedPaths {
+		if diskExclusionContains(excluded, path) {
+			return true
+		}
+	}
+	return false
+}
+
+func (request diskScanRequest) containsExclusion(path string) bool {
+	for _, excluded := range request.ExcludedPaths {
+		if diskExclusionContains(path, excluded) {
+			return true
+		}
+	}
+	return false
 }
 
 // The recognizer table supplies these verified predicates; the helper only
@@ -390,6 +410,13 @@ func diskPathContains(root, path string) bool {
 	rel, err := filepath.Rel(root, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
+func diskExclusionContains(root, path string) bool {
+	// filepath.Rel already compares Windows paths without case distinctions.
+	if runtime.GOOS == "darwin" {
+		root, path = strings.ToLower(root), strings.ToLower(path)
+	}
+	return diskPathContains(root, path)
+}
 func diskAllowedDevice(devices []string, device string) bool {
 	for _, allowed := range devices {
 		if allowed == device {
@@ -447,6 +474,13 @@ func diskMeasureCommand(args []string, input io.Reader, output io.Writer) error 
 		}
 		request.Paths[index] = decoded
 	}
+	for index, path := range request.ExcludedPaths {
+		decoded, err := diskPathFromID(path)
+		if err != nil || !filepath.IsAbs(decoded) || strings.ContainsRune(decoded, 0) {
+			return errors.New("disk-measure exclusions must be absolute")
+		}
+		request.ExcludedPaths[index] = diskNormalizePath(decoded)
+	}
 	unionIDs := map[string]bool{}
 	for index := range request.Unions {
 		union := &request.Unions[index]
@@ -493,6 +527,16 @@ func diskScanCommand(args []string, input io.Reader, output io.Writer) error {
 		return errors.New("invalid disk-scan request")
 	}
 	request.Root = diskNormalizePath(request.Root)
+	for index, path := range request.ExcludedPaths {
+		decoded, err := diskPathFromID(path)
+		if err != nil {
+			return err
+		}
+		if !filepath.IsAbs(decoded) || !diskExclusionContains(request.Root, decoded) || diskExclusionContains(decoded, request.Root) {
+			return errors.New("disk-scan exclusions must be below root")
+		}
+		request.ExcludedPaths[index] = diskNormalizePath(decoded)
+	}
 	// Only the native volume boundary decides which device crossings belong to
 	// this APFS container. Every fresh, resumed and direct-relist command uses it.
 	request.AllowedDevices, err = diskScanAllowedDevices(request.Root)
@@ -644,7 +688,9 @@ func diskMeasure(ctx context.Context, request diskMeasureRequest) (diskMeasureRe
 		roots = append(roots, path)
 	}
 	sort.Strings(roots)
-	walk, err := diskWalk(ctx, roots, request.LowPower, diskScanRequest{measureLinkCounts: true, measureSharedExtents: request.MeasureSharedExtents})
+	walk, err := diskWalk(ctx, roots, request.LowPower, diskScanRequest{
+		measureLinkCounts: true, measureSharedExtents: request.MeasureSharedExtents, ExcludedPaths: request.ExcludedPaths,
+	})
 	if err != nil {
 		return diskMeasureResult{}, err
 	}
@@ -1110,6 +1156,12 @@ func diskWalk(ctx context.Context, roots []string, lowPower bool, request diskSc
 	// own ancestors rather than comparing itself with every selected catalog row.
 	rootsByPhysicalPath := map[string][]string{}
 	rootOrder := map[string]int{}
+	privateRoots := map[string]bool{}
+	for _, root := range roots {
+		if request.excludes(root) {
+			privateRoots[root] = true
+		}
+	}
 	if request.measureLinkCounts {
 		rootFileFacts = map[string]diskMetadata{}
 	}
@@ -1124,6 +1176,9 @@ func diskWalk(ctx context.Context, roots []string, lowPower bool, request diskSc
 			return
 		}
 		for _, member := range roots {
+			if privateRoots[member] != privateRoots[root] {
+				continue
+			}
 			physical := result.aliases[member]
 			if physical == "" {
 				continue
@@ -1133,10 +1188,16 @@ func diskWalk(ctx context.Context, roots []string, lowPower bool, request diskSc
 			}
 		}
 	}
-	observe := func(path string, meta diskMetadata) {
+	// Explicitly selected private files still get individual sizes. Their facts
+	// never enter an enclosing shared root's measurement or reclaimable union.
+	observe := func(path string, meta diskMetadata, private bool) {
 		members := []string{}
 		for ancestor := filepath.Clean(path); ; ancestor = filepath.Dir(ancestor) {
-			members = append(members, rootsByPhysicalPath[diskMembershipPathKey(ancestor)]...)
+			for _, root := range rootsByPhysicalPath[diskMembershipPathKey(ancestor)] {
+				if privateRoots[root] == private {
+					members = append(members, root)
+				}
+			}
 			if parent := filepath.Dir(ancestor); parent == ancestor {
 				break
 			}
@@ -1230,7 +1291,7 @@ func diskWalk(ctx context.Context, roots []string, lowPower bool, request diskSc
 			parent := filepath.Dir(child)
 			for _, selected := range rootsByPhysicalPath[diskMembershipPathKey(parent)] {
 				ancestor := rootMetadata[selected]
-				if (ancestor.kind == "folder" || ancestor.kind == "package") && !ancestor.cloudOnly && ancestor.device == meta.device {
+				if privateRoots[root] == privateRoots[selected] && (ancestor.kind == "folder" || ancestor.kind == "package") && !ancestor.cloudOnly && ancestor.device == meta.device {
 					covered = true
 					break
 				}
@@ -1240,7 +1301,7 @@ func diskWalk(ctx context.Context, roots []string, lowPower bool, request diskSc
 		if covered {
 			continue
 		}
-		observe(root, meta)
+		observe(root, meta, privateRoots[root])
 		visited[root] = map[string]bool{}
 		if (meta.kind == "folder" || meta.kind == "package") && !meta.cloudOnly {
 			visited[root][meta.identity] = true
@@ -1345,7 +1406,12 @@ func diskWalk(ctx context.Context, roots []string, lowPower bool, request diskSc
 					issue(task.root, task.path, diskReason(batch.err))
 					continue
 				}
+				private := privateRoots[task.root]
+				checkExclusions := !private && request.containsExclusion(task.path)
 				for _, entry := range batch.entries {
+					if checkExclusions && request.excludes(entry.path) {
+						continue
+					}
 					if entry.err != nil {
 						issue(task.root, entry.path, diskReason(entry.err))
 						continue
@@ -1364,7 +1430,7 @@ func diskWalk(ctx context.Context, roots []string, lowPower bool, request diskSc
 						visited[task.root][entry.meta.identity] = true
 						tasks = append(tasks, diskTask{path: entry.path, root: task.root, meta: entry.meta})
 					}
-					observe(entry.path, entry.meta)
+					observe(entry.path, entry.meta, private)
 				}
 			}
 		}

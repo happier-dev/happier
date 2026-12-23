@@ -1,4 +1,4 @@
-import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryBatchResponseSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, UsageEventIngestRequestSchema, UsageNativeEventIngestBatchRequestSchema, UsageNativeEventIngestBatchResponseSchema, UsageNativeHistoryDeleteRequestSchema, USAGE_EVENT_INGEST_REFUSALS, USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, type UsageAnalyticsQueryBatchRequest, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryBatchResponseSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, UsageEventHttpIngestRequestSchema, UsageNativeEventIngestBatchRequestSchema, UsageNativeEventIngestBatchResponseSchema, UsageNativeHistoryDeleteRequestSchema, USAGE_EVENT_INGEST_REFUSALS, USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, type UsageAnalyticsQueryBatchRequest, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { FastifyReply } from 'fastify';
 import { UsageModelPriceCatalogSchema } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { z } from "zod/mini";
@@ -263,7 +263,7 @@ export function registerAccountUsageRoutes(app: Fastify): void {
             },
         },
         schema: {
-            body: UsageEventIngestRequestSchema,
+            body: UsageEventHttpIngestRequestSchema,
             response: {
                 200: UsageEventIngestRouteResponseSchema,
                 400: z.object({ error: z.enum(usageEventIngestRefusals.filter(refusal => refusal.status === 400).map(refusal => refusal.body.error)) }),
@@ -273,7 +273,9 @@ export function registerAccountUsageRoutes(app: Fastify): void {
         },
         preHandler: app.authenticate,
     }, async (request, reply) => {
-        const outcome = await ingestUsageEvent(request.userId, request.body);
+        const { subject, ...event } = request.body;
+        const outcome = await ingestUsageEvent(request.userId, subject?.kind === 'account_runtime'
+            ? event : { ...event, subject });
         return reply.code(outcome.status).send(outcome.body);
     });
 

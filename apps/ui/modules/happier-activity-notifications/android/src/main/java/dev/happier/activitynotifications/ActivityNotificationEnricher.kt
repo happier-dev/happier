@@ -127,10 +127,23 @@ object ActivityNotificationEnricher {
     return push.open(null, key, prepared.previewCeiling)
   }
 
+  /** The first signed read of every preview, so it also asks which Home is at the address. */
   private fun isCurrentAccount(authority: ActivityAuthorizedHomePreview): Boolean {
     val prepared = authority.prepared
+    if (!isPreparedHomeAnswering(prepared)) return false
     val endpoint = prepared.apiEndpoint.trimEnd('/') + "/v1/account/encryption/currentness"
     return fetchJson(endpoint, authority.token)?.let { isAccountEncryptionCurrent(it, prepared) } == true
+  }
+
+  /**
+   * A push can arrive on any network, where another machine may have a plain-HTTP Home's address. It is asked for
+   * its public identity, without the sign-in, before a preview is read there. HTTPS proves the address itself.
+   */
+  private fun isPreparedHomeAnswering(prepared: ActivityPreparedHomeContext): Boolean {
+    if (prepared.apiEndpoint.startsWith("https://")) return true
+    val expected = prepared.homeServerIdentityId ?: return false
+    val features = fetchJson(prepared.apiEndpoint.trimEnd('/') + "/v1/features", token = null)
+    return features?.optJSONObject("capabilities")?.optJSONObject("serverIdentity")?.opt("serverIdentityId") == expected
   }
 
   private fun fetchSession(sessionId: String, authority: ActivityAuthorizedHomePreview): Pair<JSONObject, JSONObject>? {
@@ -205,13 +218,13 @@ object ActivityNotificationEnricher {
     return title
   }
 
-  private fun fetchJson(endpoint: String, token: String, machineStoredContent: Boolean = false): JSONObject? {
+  private fun fetchJson(endpoint: String, token: String?, machineStoredContent: Boolean = false): JSONObject? {
     val connection = try { URL(endpoint).openConnection() as HttpURLConnection } catch (_: Throwable) { return null }
     return try {
       connection.connectTimeout = 2_500
       connection.readTimeout = 2_500
       connection.instanceFollowRedirects = false
-      connection.setRequestProperty("Authorization", "Bearer $token")
+      if (token != null) connection.setRequestProperty("Authorization", "Bearer $token")
       connection.setRequestProperty("Accept", "application/json")
       // V2 is the existing Plain Machine stored-content declaration; this read
       // consumes no newer protocol operations or unknown projection authority.

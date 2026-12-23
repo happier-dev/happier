@@ -46,7 +46,7 @@ it('buys the selected store package and makes receipts and management available 
     sdk.getCustomerInfo.mockResolvedValue(customerInfo);
 
     await expect(purchaseProduct({ ...account, offeringId: 'plus', productId: 'plus_monthly' })).resolves.toEqual({ success: true });
-    await expect(restorePurchases(account)).resolves.toBe(true);
+    await expect(restorePurchases(account)).resolves.toMatchObject({ originalAppUserId: customerInfo.originalAppUserId });
     await expect(getManagementURL(account)).resolves.toBe(customerInfo.managementURL);
     expect(sdk.purchasePackage).toHaveBeenCalledExactlyOnceWith(monthly);
     expect(sdk.restorePurchases).toHaveBeenCalledTimes(1);

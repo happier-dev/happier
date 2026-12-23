@@ -1,7 +1,7 @@
 import { resolveAgentRoutingId, resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import type { UsageEventIngestRequest, UsageNativeAccountingSubject, UsageNativeAccountingEvidence, UsageRequestAttribution } from '@happier-dev/protocol';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { readUsageAccountingMetadata } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { readUsageAccountingMetadata, type UsageAccountRuntimeEventIngestRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
 import {
     normalizeUsageObservation,
@@ -62,6 +62,58 @@ function hasUsageData(request: Readonly<{
     );
 }
 
+function buildMeasuredUsageEvent(params: Readonly<{
+    observedAt: number;
+    observation: UsageObservationBoundaryInput;
+    backendMode?: string | null;
+    externalKey?: string | null;
+}>) {
+    const observation = normalizeUsageObservation(params.observation);
+    if (!observation) return null;
+
+    const tokens = resolveUsageTokens(observation);
+    const cost = resolveUsageCost(observation);
+    const context =
+        observation.contextUsedTokens != null || observation.contextWindowTokens != null
+            ? {
+                  usedTokens:
+                      observation.contextUsedTokens != null
+                          ? clampNonNegative(observation.contextUsedTokens)
+                          : null,
+                  windowTokens:
+                      observation.contextWindowTokens != null
+                          ? clampNonNegative(observation.contextWindowTokens)
+                          : null,
+              }
+            : undefined;
+
+    return { observation, event: {
+        observedAt: Math.max(0, Math.trunc(params.observedAt)),
+        agentId: observation.provider,
+        backendMode: asNullableTrimmedString(params.backendMode),
+        modelId: asNullableTrimmedString(observation.modelId),
+        source: observation.source,
+        scope: observation.scope,
+        externalKey: asNullableTrimmedString(params.externalKey),
+        isCumulative: inferIsCumulative(observation.scope),
+        tokens,
+        cost,
+        context,
+        ...(observation.promptCache ? { promptCache: observation.promptCache } : {}),
+    } };
+}
+
+export function buildAccountRuntimeUsageEventIngestRequest(
+    params: Parameters<typeof buildMeasuredUsageEvent>[0],
+): UsageAccountRuntimeEventIngestRequest | null {
+    const measured = buildMeasuredUsageEvent(params);
+    if (!measured) return null;
+    const { event } = measured;
+    // Without a Session or a native-history subject, cumulative counter snapshots cannot be reconciled.
+    if (event.scope !== 'turn_delta' || !event.externalKey || !hasUsageData(event)) return null;
+    return { ...event, subject: { kind: 'account_runtime', v: 1 }, scope: event.scope, isCumulative: false, externalKey: event.externalKey };
+}
+
 export function buildUsageEventIngestRequest(params: Readonly<{
     sessionId?: string;
     subject?: UsageNativeAccountingSubject;
@@ -82,26 +134,11 @@ export function buildUsageEventIngestRequest(params: Readonly<{
     if ((!sessionId && !params.subject) || (sessionId && params.subject)) return null;
     if (params.subject && !asNullableTrimmedString(params.externalKey)) return null;
 
-    const observation = normalizeUsageObservation(params.observation);
-    if (!observation) return null;
+    const measured = buildMeasuredUsageEvent(params);
+    if (!measured) return null;
+    const { observation, event } = measured;
 
-    const tokens = resolveUsageTokens(observation);
-    const cost = resolveUsageCost(observation);
-    const context =
-        observation.contextUsedTokens != null || observation.contextWindowTokens != null
-            ? {
-                  usedTokens:
-                      observation.contextUsedTokens != null
-                          ? clampNonNegative(observation.contextUsedTokens)
-                          : null,
-                  windowTokens:
-                      observation.contextWindowTokens != null
-                          ? clampNonNegative(observation.contextWindowTokens)
-                          : null,
-              }
-            : undefined;
-
-    if (!hasUsageData({ tokens, cost, context }) && !params.subject) {
+    if (!hasUsageData(event) && !params.subject) {
         const accounting = readUsageAccountingMetadata(params.metadata);
         if (!accounting?.nativeSessionId && !accounting?.nativeSessionKey) return null;
     }
@@ -117,26 +154,16 @@ export function buildUsageEventIngestRequest(params: Readonly<{
         : observation.provider;
 
     return {
+        ...event,
         ...(params.subject ? { subject: params.subject } : { sessionId: sessionId! }),
         ...(params.subject && params.nativeSessionLink ? { nativeSessionLink: params.nativeSessionLink } : {}),
         ...(params.subject && params.accounting ? { accounting: params.accounting } : {}),
         ...(!params.subject && params.attribution && observation.scope === 'turn_delta' && params.turnId === params.attribution.turnId ? { attribution: params.attribution } : {}),
-        observedAt: Math.max(0, Math.trunc(params.observedAt)),
         agentId,
-        backendMode: asNullableTrimmedString(params.backendMode),
-        modelId: asNullableTrimmedString(observation.modelId),
         projectKey: asNullableTrimmedString(params.projectKey),
         workspaceId: asNullableTrimmedString(params.workspaceId),
         machineId: params.subject?.machineId ?? asNullableTrimmedString(params.machineId),
-        source: observation.source,
-        scope: observation.scope,
-        externalKey: asNullableTrimmedString(params.externalKey),
         turnId: asNullableTrimmedString(params.turnId),
-        isCumulative: inferIsCumulative(observation.scope),
-        tokens,
-        cost,
-        context,
-        ...(observation.promptCache ? { promptCache: observation.promptCache } : {}),
         metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
     };
 }

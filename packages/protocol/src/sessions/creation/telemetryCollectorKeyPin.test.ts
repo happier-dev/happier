@@ -6,6 +6,7 @@ import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '../../actions/operations/acti
 import { DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1 } from '../../actions/actionIdsDatabaseV1.js';
 import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { parseActionExecuteFailure } from '../../actions/actionExecutionResult.js';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '../../deployments/healthCheckV1.js';
 import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/identity/installationKeySchemas.js';
 import {
   openExternalActionRequesterAccountContextV1,
@@ -204,6 +205,59 @@ describe('Environment-pinned collector key at the codec sealing owner', () => {
         installationPrivateKey: collector.secretKey,
       }),
     ).toEqual(material);
+  });
+});
+
+describe('Environment-pinned saved check watcher at the codec sealing owner', () => {
+  it('seals only to the pinned watcher installation and reports an unpublished pin as retryable', () => {
+    const environmentId = 'environment-a';
+    const target = { kind: 'machine', machineId: 'watcher' };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1,
+      token: 'watcher-read',
+      binding: {
+        accountId: 'reader',
+        custodianAccountId: 'owner',
+        authentication: { kind: 'account', tokenEpoch: 1 },
+        serverIdentityId: 'home',
+        machineId: target.machineId,
+        installationId: 'watcher-installation',
+        accountEncryptionMode: 'e2ee',
+        actionId: ACTION_INVOKE_ACTION_ID_V1,
+        requestId: 'read-check',
+        requestEnvelopeDigest: 'a'.repeat(43),
+        target,
+        telemetryCollectorCodec: true,
+        deploymentReadAdmission: {
+          actionId: ACTION_INVOKE_ACTION_ID_V1,
+          action: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'health/environment/read' },
+          savedHealthWatcher: { serverId: 'home', environmentId, triggerIds: ['check-trigger'] },
+        },
+      },
+    });
+    const pin = {
+      environmentId,
+      watcher: {
+        machineId: 'watcher',
+        installationId: 'watcher-installation',
+        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(collector.publicKey),
+      },
+    };
+    const seal = (installationPublicKey: Uint8Array, savedHealthWatcherPin?: typeof pin) =>
+      sealManagedControllerActionCodecV1({ authorization, material, installationPublicKey,
+        randomBytes: tweetnacl.randomBytes, ...(savedHealthWatcherPin ? { savedHealthWatcherPin } : {}) });
+
+    expect(refusal(() => seal(collector.publicKey))).toMatchObject({ errorCode: 'installation_key_unbound',
+      effectAttempted: false, details: { environmentIds: [environmentId], recovery: 'retry' } });
+    expect(refusal(() => seal(substitute.publicKey, pin))).toMatchObject({ errorCode: 'installation_key_mismatch',
+      effectAttempted: false });
+    expect(refusal(() => seal(collector.publicKey, { ...pin, watcher: { ...pin.watcher, installationId: 'old-installation' } })))
+      .toMatchObject({ errorCode: 'installation_key_mismatch', effectAttempted: false });
+
+    const options = { authorization: seal(collector.publicKey, pin), machineId: 'watcher', installationId: 'watcher-installation',
+      serverIdentityId: 'home', installationPrivateKey: collector.secretKey };
+    expect(openManagedControllerActionCodecV1({ ...options, includeInvocation: true })).toEqual({ material });
+    expect(openExternalActionRequesterAccountContextV1({ ...options, purpose: { kind: 'external_action' } })).toBeNull();
   });
 });
 

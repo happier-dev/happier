@@ -4,24 +4,25 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // HTTP is the system boundary; SDK grant composition, identity binding and
 // result admission stay real beneath this adapter.
-vi.mock('undici', () => ({
-  default: {
-    Agent: class { async destroy() {} },
-    request: async (url: URL, options: RequestInit) => {
-      // These transport fixtures model a predecessor Home. Current and rotated
-      // Home responses run through the loopback HTTP suite in privacy.test.ts.
-      const response = new URL(String(url)).pathname === '/v1/account/encryption/currentness'
-        ? new Response(null, { status: 404 }) : await fetch(url, options);
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      return { statusCode: response.status, headers: {}, body: {
-        destroy() {}, async *[Symbol.asyncIterator]() { yield bytes; },
-      } };
-    },
-  },
-}));
+vi.mock('undici/index.js', async importOriginal => {
+  const { default: undici } = await importOriginal<typeof import('undici/index.js')>();
+  const request = async (url: URL, options: RequestInit) => {
+    // These transport fixtures model a predecessor Home. Current and rotated
+    // Home responses run through the loopback HTTP suite in privacy.test.ts.
+    const response = new URL(String(url)).pathname === '/v1/account/encryption/currentness'
+      ? new Response(null, { status: 404 }) : await fetch(url, options);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return { statusCode: response.status, headers: {}, body: {
+      destroy() {}, async *[Symbol.asyncIterator]() { yield bytes; },
+    } };
+  };
+  return { default: { ...undici, request } };
+});
 
 import { connect } from './index.js';
-import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import {
+  AccountApiTokenSelfV1Schema, formatAccountApiTokenCredentialV1,
+} from '@happier-dev/protocol/auth/accountApiTokens';
 import {
   createActionExecutor,
   deriveBoxPublicKeyFromSeed, openBoxBundle, openEncryptedDataKeyEnvelopeV1,
@@ -31,9 +32,16 @@ import {
 } from '@happier-dev/protocol';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveBoxSecretKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
+import { deriveBoxSecretKeyFromSeed, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
 import { sealSessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions';
-import { EmbedSessionOptionsV1Schema } from '@happier-dev/protocol/embed';
+import { SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+
+import { buildEmbedParentGrantV1, EmbedSessionOptionsV1Schema, EmbedSessionKeyV1Schema, projectEmbedCredentialV1 } from '@happier-dev/protocol/embed';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { PrivateLabelStoredV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { projectVerifiedOtherResourceRecipientV1, resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { createSessionContentEncryption } from './live/openSessionDataKey.js';
 
 const TOKEN_ID = '123e4567-e89b-42d3-a456-426614174000';
 const TOKEN = `hap_v1_${TOKEN_ID}_${encodeBase64(new Uint8Array(32).fill(8), 'base64url')}`;
@@ -63,6 +71,15 @@ function mintResponse(body: Record<string, unknown>) {
       parentTokenId: TOKEN_ID, activeChildCount: 0, embedConfig: null } });
 }
 
+async function createChildLabelRecipientFixture(accountId = self.accountId, homeId = 'srv_embed') {
+  const proof = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+    homeId, accountId, recoverySecret: new Uint8Array(32).fill(37),
+    randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
+  });
+  const recipient = projectVerifiedOtherResourceRecipientV1(proof.binding);
+  return { publicKey: encodeBase64(recipient.publicKey, 'base64'), bindingFingerprint: recipient.bindingFingerprint };
+}
+
 afterEach(() => vi.unstubAllGlobals());
 
 describe('SDK embed helpers', () => {
@@ -79,11 +96,11 @@ describe('SDK embed helpers', () => {
   });
 
   it('attenuates session and new-chat children and sends attribution to the mint owner', async () => {
-    const requests: Array<{ path: string; body?: Record<string, unknown> }> = [];
+    const requests: Array<{ path: string; search: string; body?: Record<string, unknown> }> = [];
     vi.stubGlobal('fetch', vi.fn(async (url: URL, options: RequestInit) => {
       const path = url.pathname;
       const body = options.body ? JSON.parse(String(options.body)) as Record<string, unknown> : undefined;
-      requests.push({ path, body });
+      requests.push({ path, search: url.search, body });
       if (path.endsWith('/self')) return json(self);
       if (path.endsWith('/children/create')) {
         return mintResponse(body ?? {});
@@ -97,6 +114,7 @@ describe('SDK embed helpers', () => {
         expiresInSeconds: 900, requireCreatedBy: TOKEN_ID });
       expect(created).toEqual({ token: expect.stringContaining('hap_v1_'), tokenId: expect.any(String),
         expiresAt: expect.any(String) });
+      expect(projectEmbedCredentialV1(created)).toEqual({ token: created.token, expiresAt: created.expiresAt });
       const sessionMint = requests.find((r) => r.path.endsWith('/children/create'))?.body;
       expect(sessionMint?.requireCreatedByChildTokenId).toBe(TOKEN_ID);
       expect(sessionMint?.grant).toEqual({ ...grant, actions: {
@@ -106,10 +124,59 @@ describe('SDK embed helpers', () => {
       const newChat = await client.embed.createCredential({
         embedPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw', expiresInSeconds: 900 });
       expect(newChat.tokenId).toEqual(expect.any(String));
-      expect(requests.find((r) => r.path.endsWith('/children/create'))?.body?.grant).toEqual({
+      expect(requests.filter(request => request.path.endsWith('/self')).map(request => request.search))
+        .toEqual(['']);
+      const newChatMint = requests.find(request => request.path.endsWith('/children/create'))?.body;
+      expect(newChatMint?.label).toEqual({ content: { t: 'plain', v: 'Embed new chat' }, recipients: [] });
+      expect(newChatMint?.grant).toEqual({
         ...grant, actions: { families: [], ids: ['session.spawn_new'] }, approve: false,
         targets: { sessions: [], machines: ['machine-1'] } });
       expect(requests.some((r) => r.path.endsWith('/revoke'))).toBe(false);
+    } finally { await client.close(); }
+  });
+
+  it('uses the child-mint self lookup for the E2EE label and preserves Home projection refusal', async () => {
+    const childLabelRecipient = await createChildLabelRecipientFixture();
+    const paths: string[] = [];
+    const e2ee = { ...self, accountEncryptionMode: 'e2ee' };
+    let refuseProjection = false;
+    let minted: unknown;
+    vi.stubGlobal('fetch', vi.fn(async (url: URL, options: RequestInit) => {
+      const path = url.pathname + url.search;
+      paths.push(path);
+      if (path === '/v1/auth/api-tokens/self') return json(e2ee);
+      if (path === '/v1/auth/api-tokens/self?recipient=embed-child-label') {
+        if (refuseProjection) return json({ error: 'api_token_encryption_not_ready' }, 409);
+        return json({ ...e2ee, childLabelRecipient });
+      }
+      if (path === '/v1/auth/api-tokens/children/create') {
+        const body = JSON.parse(String(options.body)) as Record<string, unknown>;
+        minted = body.label;
+        return mintResponse(body);
+      }
+      if (path === '/v2/sessions/session-1') return json({ session: plainSession });
+      if (path.endsWith('/children/revoke')) return json({ revoked: true });
+      throw new Error(`Unexpected Embed label request: ${path}`);
+    }));
+    const client = connect({ endpoint: 'https://happier.example', token: TOKEN });
+    const input = { sessionId: plainSession.id, embedPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw', expiresInSeconds: 900 };
+    try {
+      const parentLookups = ['/v1/auth/api-tokens/self', '/v1/auth/api-tokens/self?recipient=embed-child-label'];
+      await expect(client.embed.createCredential(input)).rejects.toMatchObject({ code: 'encryption_credential_required' });
+      expect(paths).toEqual([...parentLookups, '/v1/auth/api-tokens/children/create',
+        '/v2/sessions/session-1', '/v1/auth/api-tokens/children/revoke']);
+      expect(PrivateLabelStoredV1Schema.parse(minted)).toMatchObject({
+        content: { t: 'encrypted' },
+        recipients: [{ accountId: self.accountId, envelope: { recipientContentPublicKeyFingerprint: childLabelRecipient.bindingFingerprint } }],
+      });
+
+      // Exercise the HTTP refusal contract independently of Account enrollment fixtures.
+      paths.length = 0;
+      refuseProjection = true;
+      await expect(client.embed.createCredential(input)).rejects.toMatchObject({
+        code: 'api_token_encryption_not_ready', status: 409,
+      });
+      expect(paths).toEqual(parentLookups);
     } finally { await client.close(); }
   });
 
@@ -342,7 +409,40 @@ describe('SDK embed helpers', () => {
       await expect(client.embed.createCredential(input)).rejects.toMatchObject({ code: 'create_not_granted' });
       currentSelf = { ...self, embedConfig: { ...config, newChat: { enabled: false } } };
       await expect(client.embed.createCredential(input)).rejects.toMatchObject({ code: 'new_chat_disabled' });
-      expect(fetchBoundary.mock.calls).toHaveLength(3);
+      currentSelf = { ...self, grant: { ...grant, targets: { sessions: ['existing-session'], machines: [] } } };
+      await expect(client.embed.createSession({})).rejects.toMatchObject({ code: 'create_not_granted' });
+      await expect(client.embed.createCredential(input)).rejects.toMatchObject({ code: 'create_not_granted' });
+      expect(fetchBoundary.mock.calls).toHaveLength(5);
+    } finally { await client.close(); }
+  });
+
+  it('refuses an encrypted new chat before issuing a frame child', async () => {
+    const childLabelRecipient = await createChildLabelRecipientFixture();
+    const embedConfig = { ...config, v: 1 as const, newChat: { enabled: true as const } };
+    const encryptedParent = AccountApiTokenSelfV1Schema.parse({ ...self, accountEncryptionMode: 'e2ee', embedConfig,
+      grant: buildEmbedParentGrantV1({
+        send: true, approve: true, changeModel: false, models: null,
+        permissionModes: ['default'], sites: grant.origins,
+        create: { ...grant.create, directory: 'managed' },
+      }, embedConfig) });
+    const mint = vi.fn((options: RequestInit) => mintResponse(JSON.parse(String(options.body))));
+    vi.stubGlobal('fetch', async (url: URL, options: RequestInit) => {
+      if (url.pathname.endsWith('/children/create')) return mint(options);
+      if (url.pathname.endsWith('/self')) {
+        return json(url.search ? { ...encryptedParent, childLabelRecipient } : encryptedParent);
+      }
+      throw new Error('Unexpected request in the new-chat fixture');
+    });
+    const client = connect({ endpoint: 'https://happier.example', token: TOKEN });
+    try {
+      const outcome = await client.embed.createCredential({
+        embedPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw', expiresInSeconds: 900,
+      }).then(
+        () => 'issued',
+        (error: unknown) => error instanceof Error && 'code' in error ? error.code : 'unexpected_error',
+      );
+      expect(outcome).toBe('session_key_not_transferable');
+      expect(mint).not.toHaveBeenCalled();
     } finally { await client.close(); }
   });
 
@@ -358,8 +458,8 @@ describe('SDK embed helpers', () => {
         embedPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw',
         expiresInSeconds: 900, requireCreatedBy: TOKEN_ID })).rejects.toMatchObject({
         code: 'api_token_child_invalid', status: 400 });
-      // The mint owner reads the Account mode once more to seal the child's label.
-      expect(paths).toEqual(['/v1/auth/api-tokens/self', '/v1/auth/api-tokens/self', '/v1/auth/api-tokens/children/create']);
+      // The embed flow forwards its already-read Account mode to child creation without a second /self read.
+      expect(paths).toEqual(['/v1/auth/api-tokens/self', '/v1/auth/api-tokens/children/create']);
     } finally { await client.close(); }
   });
 
@@ -388,7 +488,9 @@ describe('SDK embed helpers', () => {
       ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1, nativeSession: { claudeSessionId: 'private-native-id' },
         runtime: { modelOverrideV1, permissionMode: 'read-only', permissionModeUpdatedAt: 321,
           archiveReason: 'private archive reason' } }), randomBytes: randomness });
-    let session = V2SessionByIdResponseSchema.parse({ session: { ...plainSession,
+    const metadata = await createSessionContentEncryption(dataKey).encryptRaw(SessionSharedMetadataV1Schema.parse({ v: 1 }));
+    const childLabelRecipient = await createChildLabelRecipientFixture(context.accountId, context.serverIdentityId);
+    let session = V2SessionByIdResponseSchema.parse({ session: { ...plainSession, metadata,
       metadataLayoutVersion: 1, share: null, encryptionMode: 'e2ee', ownerMetadata,
       dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey,
         recipientPublicKey: deriveBoxPublicKeyFromSeed(accountSeed), randomBytes: randomness }), 'base64') } }).session;
@@ -397,7 +499,9 @@ describe('SDK embed helpers', () => {
     vi.stubGlobal('fetch', vi.fn(async (url: URL, options: RequestInit) => {
       paths.push(url.pathname);
       if (url.pathname.endsWith('/self')) return json({ ...self, accountEncryptionMode: 'e2ee',
-        grant: { ...grant, actions: { ...grant.actions, ids: ['session.spawn_new', ...controls] } } });
+        grant: { ...grant, actions: { ...grant.actions, ids: ['session.spawn_new', ...controls] } },
+        ...(url.searchParams.get('recipient') === 'embed-child-label' ? { childLabelRecipient } : {}),
+      });
       if (url.pathname.endsWith('/children/create')) return mintResponse(JSON.parse(String(options.body)) as Record<string, unknown>);
       if (url.pathname.endsWith('/children/revoke')) return json({ revoked: true });
       if (url.pathname.endsWith('/encryption-access')) {
@@ -409,7 +513,7 @@ describe('SDK embed helpers', () => {
     const client = connect({ endpoint: 'https://happier.example', token: hapc });
     try {
       const standaloneEnvelope = session.dataEncryptionKey;
-      for (let attempt = 0; attempt < 4; attempt++) {
+      for (let attempt = 0; attempt < 3; attempt++) {
         if (attempt === 1) session = { ...session, ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
           writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           material: { type: 'dataKey', machineKey: accountKey }, randomBytes: randomness,
@@ -419,20 +523,13 @@ describe('SDK embed helpers', () => {
           } }),
         }) };
         if (attempt === 2) session = { ...session, encryptionMode: 'plain', dataEncryptionKey: null };
-        if (attempt === 3) {
-          const { ownerMetadata: _ownerMetadata, ...layoutZero } = session;
-          session = V2SessionByIdResponseSchema.parse({ session: { ...layoutZero, metadataLayoutVersion: 0,
-            encryptionMode: 'e2ee', dataEncryptionKey: standaloneEnvelope } }).session;
-        }
-        const issued = await client.embed.createCredential({ sessionId: session.id, expiresInSeconds: 900,
+        const issuance = client.embed.createCredential({ sessionId: session.id, expiresInSeconds: 900,
           embedPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(frameKey), 'base64url') });
+        await expect(issuance.then(() => undefined)).resolves.toBeUndefined();
+        const issued = await issuance;
         if (attempt === 2) expect(issued.sessionKey).toBeUndefined();
         else expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(issued.sessionKey!, 'base64'),
           recipientSecretKeyOrSeed: frameKey })).toEqual(dataKey);
-        if (attempt === 3) {
-          expect(issued.sessionOptions).toBeUndefined();
-          continue;
-        }
         const plaintext = openBoxBundle({ bundle: decodeBase64(issued.sessionOptions!, 'base64url'),
           recipientSecretKeyOrSeed: frameKey });
         expect(plaintext).not.toBeNull();
@@ -446,23 +543,174 @@ describe('SDK embed helpers', () => {
       }
       expect(bootstraps).toBe(1);
       expect(paths.some((path) => path.endsWith('/revoke'))).toBe(false);
+      const { ownerMetadata: _ownerMetadata, ...layoutZero } = session;
+      session = V2SessionByIdResponseSchema.parse({ session: { ...layoutZero, metadataLayoutVersion: 0,
+        encryptionMode: 'e2ee', dataEncryptionKey: standaloneEnvelope } }).session;
+      const input = { sessionId: session.id, expiresInSeconds: 900,
+        embedPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(frameKey), 'base64url') };
+      await expect(client.embed.createCredential(input)).rejects.toMatchObject({ code: 'session_key_not_transferable' });
+      expect(paths.at(-1)).toBe('/v1/auth/api-tokens/children/revoke');
       session = { ...session, metadataLayoutVersion: 1, ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(43) },
         ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1 }), randomBytes: randomness }) };
-      await expect(client.embed.createCredential({ sessionId: session.id, expiresInSeconds: 900,
-        embedPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(frameKey), 'base64url') }))
-        .rejects.toMatchObject({ code: 'session_options_unavailable' });
+      await expect(client.embed.createCredential(input)).rejects.toMatchObject({ code: 'session_options_unavailable' });
       expect(paths.at(-1)).toBe('/v1/auth/api-tokens/children/revoke');
     } finally { await client.close(); }
   });
 
+  it.each(['legacy', 'self', 'other'] as const)(
+    'renews a supported %s envelope or preserves the scoped refusal', async (suite) => {
+      const current = suite !== 'legacy';
+      const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+      const accountSeed = new Uint8Array(32).fill(19);
+      const accountKey = deriveBoxSecretKeyFromSeed(accountSeed);
+      const frameSeed = new Uint8Array(32).fill(23);
+      const frameSecret = deriveBoxSecretKeyFromSeed(frameSeed);
+      const dataKey = new Uint8Array(32).fill(29);
+      const wrappingSecret = new Uint8Array(32).fill(7);
+      const recoverySecret = new Uint8Array(32).fill(37);
+      const contentRoot = deriveAccountContentRootV2(recoverySecret);
+      const context = { serverIdentityId: 'srv_embed', accountId: self.accountId, tokenId: TOKEN_ID,
+        contentPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(accountSeed), 'base64') };
+      const proof = current ? await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        homeId: context.serverIdentityId, accountId: context.accountId, recoverySecret, randomBytes,
+      }) : undefined;
+      // Restricted Embed parents receive v1 content access from Settings.
+      const token = formatAccountApiTokenCredentialV1({ bearer: TOKEN,
+        serverIdentityId: context.serverIdentityId, accountId: context.accountId, contentPublicKey: context.contentPublicKey,
+        wrappingSecret: encodeBase64(wrappingSecret, 'base64url') });
+      const encryptionAccess = wrapApiTokenEncryptionAccessV1({ context, wrappingSecret, contentPrivateKey: accountKey, randomBytes });
+
+      let persistedKey: string;
+      if (suite === 'other') {
+        if (!proof) throw new Error('Expected the addressed owner enrollment');
+        const recipient = await resolveVerifiedResourceRecipientV1({ homeId: context.serverIdentityId,
+          accountId: context.accountId, signedXWingRecipient: proof, recipientEd25519Pk: proof.binding.ed25519Pk });
+        if (!recipient) throw new Error('Fixture enrollment did not verify');
+        persistedKey = (await sealAccountRecipientDataKey({ purpose: 'session', dataKey,
+          recipient: { kind: 'other', recipient }, randomBytes })).encryptedDataKey;
+      } else {
+        persistedKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1(suite === 'self'
+          ? { suite, purpose: 'session', dataKey, contentRoot, randomBytes }
+          : { suite, purpose: 'session', dataKey, recipientPublicKey: deriveBoxPublicKeyFromSeed(accountSeed), randomBytes }), 'base64');
+      }
+      const material = { type: 'dataKey' as const, machineKey: accountKey, ...(current ? { contentRoot } : {}) };
+      const ownerMetadata = (modelId: string, updatedAt: number) => sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: current ? 1 : null }), material,
+        ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1,
+          nativeSession: { claudeSessionId: 'owner-only' },
+          runtime: { modelOverrideV1: { v: 1, modelId, updatedAt }, permissionMode: 'read-only' } }), randomBytes,
+      });
+      const embedConfig = { ...config, v: 1 as const, newChat: null };
+      const parent = AccountApiTokenSelfV1Schema.parse({ ...self, accountEncryptionMode: 'e2ee', embedConfig,
+        grant: buildEmbedParentGrantV1({ send: false, approve: false, changeModel: true, models: null,
+          permissionModes: null, sites: grant.origins, create: null }, embedConfig) });
+      const input = { sessionId: plainSession.id, expiresInSeconds: 900,
+        embedPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(frameSeed), 'base64url') };
+      const message = { role: 'user', content: 'stored before either frame credential' };
+      const sessionContent = createSessionContentEncryption(dataKey);
+      const ciphertext = await sessionContent.encryptRaw(message);
+      const sharedMetadata = SessionSharedMetadataV1Schema.parse({ v: 1 });
+      let metadata = await sessionContent.encryptRaw(sharedMetadata);
+      let metadataLayoutVersion: 0 | 1 = 1;
+      const activeChildren = new Set<string>();
+      let revokeUnavailable = false;
+      let modelId = 'before-refresh';
+      let updatedAt = 123;
+      const labelRecipient = await createChildLabelRecipientFixture();
+      vi.stubGlobal('fetch', vi.fn(async (url: URL, options: RequestInit) => {
+        if (url.pathname.endsWith('/self')) {
+          return json(url.searchParams.has('recipient') ? { ...parent, childLabelRecipient: labelRecipient } : parent);
+        }
+        if (url.pathname.endsWith('/children/create')) {
+          const request = JSON.parse(String(options.body)) as Record<string, unknown>;
+          expect(request.grant).toMatchObject({ targets: { sessions: [plainSession.id], machines: [] }, create: null });
+          activeChildren.add(String(request.tokenId));
+          return mintResponse(request);
+        }
+        if (url.pathname.endsWith('/children/revoke')) {
+          if (revokeUnavailable) return json({ error: 'internal_error' }, 500);
+          const request = JSON.parse(String(options.body)) as { tokenId: string };
+          return json({ revoked: activeChildren.delete(request.tokenId) });
+        }
+        if (url.pathname.endsWith('/encryption-access')) {
+          return json({ v: 1, accountId: context.accountId, tokenId: TOKEN_ID, encryptionAccess });
+        }
+        return json(V2SessionByIdResponseSchema.parse({ session: { ...plainSession, metadata, metadataLayoutVersion, share: null,
+          encryptionMode: 'e2ee', dataEncryptionKey: persistedKey,
+          ...(metadataLayoutVersion === 1 ? { ownerMetadata: ownerMetadata(modelId, updatedAt) } : {}) } }));
+      }));
+      const { embed, close } = connect({ endpoint: 'https://happier.example', token });
+      try {
+        if (suite !== 'legacy') {
+          const attempt = () => embed.createCredential(input).then(
+            () => 'opened',
+            (error: unknown) => error instanceof Error && 'code' in error ? error.code : 'unexpected_error',
+          );
+          expect(await attempt()).toBe('api_token_content_reissue_required');
+          expect(await attempt()).toBe('api_token_content_reissue_required');
+          expect(activeChildren.size).toBe(0);
+          revokeUnavailable = true;
+          await expect(embed.createCredential(input)).rejects.toMatchObject({
+            code: 'api_token_content_reissue_required',
+            cause: expect.any(AggregateError),
+          });
+          return;
+        }
+        const issuedTokenIds: string[] = [];
+        for (const model of ['before-refresh', 'after-refresh']) {
+          modelId = model;
+          updatedAt += 1;
+          const issued = await embed.createCredential(input);
+          expect(issuedTokenIds).not.toContain(issued.tokenId);
+          issuedTokenIds.push(issued.tokenId);
+          const bridge = projectEmbedCredentialV1(issued);
+          expect(bridge.sessionKey !== persistedKey).toBe(true);
+          const openedKey = openEncryptedDataKeyEnvelopeV1({
+            envelope: decodeBase64(EmbedSessionKeyV1Schema.parse(bridge.sessionKey), 'base64'),
+            recipientSecretKeyOrSeed: frameSecret,
+          });
+          if (!openedKey) throw new Error('The frame could not open the bridge key');
+          try {
+            await expect(createSessionContentEncryption(openedKey).decryptRaw(ciphertext)).resolves.toEqual(message);
+          } finally { openedKey.fill(0); }
+          const options = openBoxBundleWithSecretKey({ bundle: decodeBase64(bridge.sessionOptions!, 'base64url'),
+            recipientSecretKey: frameSecret });
+          if (!options) throw new Error('The frame could not open the bridge options');
+          try {
+            expect(EmbedSessionOptionsV1Schema.parse(JSON.parse(new TextDecoder().decode(options)))).toEqual({
+              v: 1, sessionId: plainSession.id, owner: { modelOverrideV1: { v: 1, modelId, updatedAt } },
+            });
+          } finally { options.fill(0); }
+        }
+        const wrongSessionContent = createSessionContentEncryption(new Uint8Array(32).fill(41));
+        const otherSessionMetadata = await wrongSessionContent.encryptRaw(sharedMetadata);
+        const wrongMetadataShape = await sessionContent.encryptRaw({ v: 1, privateResource: 'not Session shared metadata' });
+        for (const [layout, storedMetadata] of [
+          [1, otherSessionMetadata],
+          [1, wrongMetadataShape],
+          [0, metadata],
+        ] as const) {
+          metadataLayoutVersion = layout;
+          metadata = storedMetadata;
+          const outcome = await embed.createCredential(input).then(() => 'issued', (error: unknown) => error);
+          expect(outcome).toMatchObject({ code: 'session_key_not_transferable' });
+          expect([...activeChildren]).toEqual(issuedTokenIds);
+        }
+      } finally { frameSecret.fill(0); await close(); }
+    });
+
   it('fails unavailable E2EE key and credential material closed without treating the row as plain', async () => {
     let session: unknown = { ...plainSession, encryptionMode: 'e2ee' };
     let accountEncryptionMode: 'plain' | 'e2ee' = 'e2ee';
+    const childLabelRecipient = await createChildLabelRecipientFixture();
     const activeChildren = new Set<string>();
     vi.stubGlobal('fetch', vi.fn(async (url: URL, options: RequestInit) => {
-      if (url.pathname.endsWith('/self')) return json({ ...self, accountEncryptionMode });
+      if (url.pathname.endsWith('/self')) return json({ ...self, accountEncryptionMode,
+        ...(accountEncryptionMode === 'e2ee' && url.searchParams.get('recipient') === 'embed-child-label'
+          ? { childLabelRecipient } : {}),
+      });
       if (url.pathname.endsWith('/children/create')) {
         const body = JSON.parse(String(options.body)) as Record<string, unknown>;
         activeChildren.add(String(body.tokenId));

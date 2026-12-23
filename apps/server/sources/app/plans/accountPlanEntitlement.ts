@@ -11,10 +11,10 @@ import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { log, warn } from '@/utils/logging/log';
 import { storageSql } from '@/storage/storageSql';
-import { BUNDLED_HOME_MONITOR_SUBJECT_KINDS, configuredHomeMonitorWhere } from '@/app/workers/homeMonitorStorage';
+import { BUNDLED_HOME_MONITOR_SUBJECT_KINDS, configuredHomeMonitorSqlPredicate, configuredHomeMonitorWhere } from '@/app/workers/homeMonitorStorage';
 import { publishHomeMonitorWake, resumeParkedHomeMonitorsInTx } from '@/app/workers/homeMonitorWake';
 
-import { isSandboxPlanSource, SANDBOX_PLAN_SOURCES, writeAccountPlanStateInTx } from './accountPlanState';
+import { isSandboxPlanSource, SANDBOX_PLAN_SOURCES, writeAccountPlanStatesInTx, type AccountPlanStateWriteEntry } from './accountPlanState';
 
 import {
     resolveAccountAllowances,
@@ -29,8 +29,8 @@ import {
 } from './accountLimits';
 import { lockAlwaysOnCapacityInTx, readAccountPlanAddOnsInTx } from './accountPlanAddOns';
 import { readPendingAlwaysOnAddOnChangesInTx } from './alwaysOnAddOnChange';
-import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS, readHostedUsageEffectiveLimitInTx,
-    reserveHostedUsageBucketInTx, type HostedUsageBucketMetric } from './hostedUsageBucket';
+import { formatUtcUsagePeriod, formatUtcUsageWindow, MAX_HOSTED_USAGE_BUCKET_UNITS, readHostedUsageEffectiveLimitInTx,
+    readHostedUsageGrantAmountsInTx, reserveHostedUsageBucketInTx, type HostedUsageBucketMetric } from './hostedUsageBucket';
 import { readAlwaysOnMonthlyOffer } from './plansConfig';
 import { SEATED_TEAM_ROLE_WHERE } from '@/app/teams/memberships/effectiveMembership';
 import { countTeamRegisteredMachinesInTx, paidTeamGraceCutoff, readAccountEntitlementSqlRowsInTx,
@@ -193,6 +193,33 @@ function resolveWinningAccountEntitlement(
             },
         } : teamResolved,
     };
+}
+
+/** Batched entitlement read through the same SQL winner and resolver as single-Account reads. */
+export async function readAccountPlanEntitlementsInTx(
+    tx: Tx,
+    accountIds: readonly string[],
+    table: LimitTable,
+    now: Date,
+    options: Readonly<{ includeVoiceBilling?: boolean }> = {},
+): Promise<ReadonlyMap<string, ReturnType<typeof resolveWinningAccountEntitlement>>> {
+    const uniqueAccountIds = [...new Set(accountIds)];
+    const entitlements = new Map<string, ReturnType<typeof resolveWinningAccountEntitlement>>();
+    if (uniqueAccountIds.length === 0) return entitlements;
+    // Account entitlement SQL includes knownPlans (2x), higherPlans, sandbox sources, and scalar filters.
+    const fixedBindings = 64 + (table.ok ? table.planOrder.length * 4 : 0);
+    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings })) {
+        const rows = await readAccountEntitlementSqlRowsInTx(tx, {
+            table,
+            now,
+            accountIds: [...chunk],
+            take: chunk.length,
+        });
+        for (const row of rows) {
+            entitlements.set(row.accountId, resolveWinningAccountEntitlement(row, table, now, options));
+        }
+    }
+    return entitlements;
 }
 
 export async function readAccountPlanEntitlementInTx(tx: Tx, accountId: string, table: LimitTable, now: Date,
@@ -378,20 +405,16 @@ export async function countAccountsServerMonitorsInTx(tx: Tx, accountIds: readon
     const uniqueAccountIds = [...new Set(accountIds)];
     const counts = new Map<string, number>();
     if (uniqueAccountIds.length === 0) return counts;
-    const { sql, identifier: id, dialect } = storageSql();
-    const monitor = configuredHomeMonitorWhere;
-    const kind = dialect === 'postgres' ? sql.sql`${monitor.kind}::"AutomationTriggerKind"` : monitor.kind;
+    const { sql, identifier: id } = storageSql();
+    const monitor = configuredHomeMonitorSqlPredicate();
     for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1,
-        fixedBindings: 4 + BUNDLED_HOME_MONITOR_SUBJECT_KINDS.length })) {
+        fixedBindings: monitor.values.length + BUNDLED_HOME_MONITOR_SUBJECT_KINDS.length })) {
         const rows = await tx.$queryRaw<{ accountId: string; current: bigint | number }[]>(sql.sql`
             SELECT automation.${id('accountId')} AS ${id('accountId')}, COUNT(*) AS ${id('current')}
             FROM ${id('AutomationTrigger')} trigger_row
             JOIN ${id('Automation')} automation ON automation.${id('id')} = trigger_row.${id('automationId')}
             WHERE automation.${id('accountId')} IN (${sql.join([...chunk])}) AND automation.${id('deletedAt')} IS NULL
-              AND trigger_row.${id('kind')} = ${kind} AND trigger_row.${id('enabled')} = ${monitor.enabled}
-              AND trigger_row.${id('deletedAt')} IS NULL AND trigger_row.${id('watcherMachineId')} IS NULL
-              AND trigger_row.${id('eventPluginId')} = ${monitor.eventPluginId}
-              AND trigger_row.${id('eventLocalId')} = ${monitor.eventLocalId}
+              AND ${monitor}
               AND (trigger_row.${id('subjectKind')} IS NULL
                    OR trigger_row.${id('subjectKind')} NOT IN (${sql.join([...BUNDLED_HOME_MONITOR_SUBJECT_KINDS])}))
             GROUP BY automation.${id('accountId')}`);
@@ -642,13 +665,12 @@ export async function readTeamLimitsInTx(
     return readTeamLimitsFromTableInTx(tx, teamId, table, now);
 }
 
-async function readTeamLimitsFromTableInTx(tx: Tx, teamId: string, table: ResolvedLimitTable, now: Date):
-    Promise<ResolvedTeamLimits | null> {
-    const team = await tx.team.findUnique({
-        where: { id: teamId },
-        select: { id: true, archivedAt: true, paidSeats: true, planEndsAt: true },
-    });
-    if (!team || team.archivedAt !== null) return null;
+function resolveTeamLimitsFromRow(
+    team: Readonly<{ id: string; archivedAt: Date | null; paidSeats: number; planEndsAt: Date | null }>,
+    table: ResolvedLimitTable,
+    now: Date,
+): ResolvedTeamLimits | null {
+    if (team.archivedAt !== null) return null;
     const selfHosted = table.plans.size === 0;
     const resolved = team.paidSeats > 0 ? resolveTeamPlanLimits(table, team.planEndsAt, now) : null;
     if (!resolved?.plan) {
@@ -678,6 +700,15 @@ async function readTeamLimitsFromTableInTx(tx: Tx, teamId: string, table: Resolv
         allowances: resolveAccountAllowances(teamLimits, { selfHosted }),
         pooledAllowances: resolveAccountAllowances(pooledLimits, { selfHosted }),
     };
+}
+
+async function readTeamLimitsFromTableInTx(tx: Tx, teamId: string, table: ResolvedLimitTable, now: Date):
+    Promise<ResolvedTeamLimits | null> {
+    const team = await tx.team.findUnique({
+        where: { id: teamId },
+        select: { id: true, archivedAt: true, paidSeats: true, planEndsAt: true },
+    });
+    return team ? resolveTeamLimitsFromRow(team, table, now) : null;
 }
 
 export type HostedTeamLimitsResult =
@@ -1047,7 +1078,8 @@ export async function admitHostedHomeCreationInTx(
     return checkFiniteAllowance(hosted.allowances.hostedHomesMax, currentHostedHomesCount, 1, 'hosted_homes_limit');
 }
 
-type HostedGrowthMetric = Extract<HostedUsageBucketMetric, `growth_${string}`>;
+type HostedGrowthSpeedMetric = Extract<HostedUsageBucketMetric, `growth_speed_${string}`>;
+export type HostedGrowthMetric = Exclude<Extract<HostedUsageBucketMetric, `growth_${string}`>, HostedGrowthSpeedMetric>;
 
 const GROWTH_LIMIT_KEY_BY_METRIC = {
     growth_crawl_pages: 'growthCrawlPagesPerMonth',
@@ -1063,8 +1095,8 @@ export class HostedGrowthPlacementPlanError extends Error {
 }
 
 /** Placement uploads retained history without spending a scheduled-job allowance. */
-export async function requireHostedGrowthPlacementPlanInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv): Promise<void> {
-    const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, new Date(), { includeVoiceBilling: false });
+export async function requireHostedGrowthPlacementPlanInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now = new Date()): Promise<void> {
+    const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now, { includeVoiceBilling: false });
     if (!hosted.ok) throw new HostedGrowthPlacementPlanError(hosted.error);
     if (hosted.allowances.growthGscSyncsPerMonth.kind === 'disabled'
         && hosted.allowances.growthSocialJobsPerMonth.kind === 'disabled') {
@@ -1102,10 +1134,15 @@ export async function reserveHostedGrowthUsageInTx(tx: Tx, input: Readonly<{
     accountId: string;
     env: NodeJS.ProcessEnv;
     now: Date;
-    metric: HostedGrowthMetric;
     units: number;
-    teamId?: string | null;
-}>) {
+}> & (Readonly<{ metric: HostedGrowthMetric; teamId?: string | null }>
+    | Readonly<{ metric: HostedGrowthSpeedMetric; requestWindow: Readonly<{ seconds: number; allowance: number }> }>)) {
+    if ('requestWindow' in input) {
+        await requireHostedGrowthPlacementPlanInTx(tx, input.accountId, input.env, input.now);
+        return reserveHostedUsageBucketInTx(tx, { ownerKind: 'account', ownerId: input.accountId,
+            metric: input.metric, delta: input.units, limit: input.requestWindow.allowance, settleImmediately: true,
+            period: formatUtcUsageWindow(input.now, input.requestWindow.seconds), now: input.now });
+    }
     const hosted = await readGrowthUsageOwnerInTx(tx, input.accountId, input.teamId,
         input.metric, input.env, input.now);
     if (!hosted.ok) return hosted;
@@ -1115,6 +1152,133 @@ export async function reserveHostedGrowthUsageInTx(tx: Tx, input: Readonly<{
     return reserveHostedUsageBucketInTx(tx, { ownerKind: hosted.ownerKind, ownerId: hosted.ownerId,
         accountId: input.accountId,
         metric: input.metric, delta: input.units, limit, now: input.now });
+}
+
+function hostedAnalyticsOwnerKey(owner: string | Readonly<{ teamId: string }>): string {
+    return typeof owner === 'string' ? `account:${owner}` : `team:${owner.teamId}`;
+}
+
+function evaluateHostedAnalyticsEventAllowance(
+    base: ResolvedAllowance,
+    grantAmount: number,
+    currentMonthEvents: number,
+    requestedEvents: number,
+): HostedCapAdmissionResult {
+    const baseLimit = base.kind === 'limited' ? base.value : base.kind === 'unlimited' ? Infinity : 0;
+    const effectiveLimit = Math.min(MAX_HOSTED_USAGE_BUCKET_UNITS, Math.max(0, Math.floor(baseLimit)) + grantAmount);
+    const allowance = base.kind === 'unlimited' ? base : { kind: 'limited' as const, value: effectiveLimit };
+    const admission = checkFiniteAllowance(
+        allowance,
+        currentMonthEvents,
+        Math.max(1, requestedEvents),
+        'hosted_analytics_events_limit',
+    );
+    return admission.ok ? { ok: true as const, allowance: base } : admission;
+}
+
+/** Batched canonical `hostedAnalyticsEventsPerMonth` admission owner for multi-owner pages. */
+export async function admitHostedAnalyticsEventsBatchInTx(
+    tx: Tx,
+    owners: readonly (string | Readonly<{ teamId: string }>)[],
+    currentMonthEvents: number,
+    requestedEvents: number,
+    env: NodeJS.ProcessEnv,
+    now = new Date(),
+): Promise<Map<string, HostedCapAdmissionResult>> {
+    const results = new Map<string, HostedCapAdmissionResult>();
+    if (owners.length === 0) return results;
+    const table = resolveLimitTable(env, now);
+    if (!table.ok) {
+        for (const owner of owners) results.set(hostedAnalyticsOwnerKey(owner), { ok: false, error: 'plan_config_unavailable' });
+        return results;
+    }
+    if (table.plans.size === 0) {
+        const unlimited: HostedCapAdmissionResult = { ok: true, allowance: { kind: 'unlimited' } };
+        for (const owner of owners) results.set(hostedAnalyticsOwnerKey(owner), unlimited);
+        return results;
+    }
+    const accountIds = [...new Set(owners.filter((owner): owner is string => typeof owner === 'string'))];
+    const teamIds = [...new Set(owners.filter((owner): owner is Readonly<{ teamId: string }> => typeof owner !== 'string').map((owner) => owner.teamId))];
+    const period = formatUtcUsagePeriod(now);
+
+    if (accountIds.length > 0) {
+        const entitlements = await readAccountPlanEntitlementsInTx(tx, accountIds, table, now, { includeVoiceBilling: false });
+        const baseByAccountId = new Map<string, ResolvedAllowance>();
+        const grantAccountIds: string[] = [];
+        for (const accountId of accountIds) {
+            const key = hostedAnalyticsOwnerKey(accountId);
+            const entitlement = entitlements.get(accountId);
+            if (!entitlement) {
+                results.set(key, { ok: false, error: 'account_not_found' });
+                continue;
+            }
+            const hosted = resolveHostedAccountLimits(table, entitlement, null);
+            if (!hosted.ok) {
+                results.set(key, hosted);
+                continue;
+            }
+            const base = hosted.allowances.hostedAnalyticsEventsPerMonth;
+            baseByAccountId.set(accountId, base);
+            if (base.kind !== 'unlimited') grantAccountIds.push(accountId);
+        }
+        const grants = grantAccountIds.length > 0
+            ? await readHostedUsageGrantAmountsInTx(tx, {
+                ownerKind: 'account',
+                ownerIds: grantAccountIds,
+                period,
+                metric: 'analytics_events',
+            }, now)
+            : new Map<string, number>();
+        for (const [accountId, base] of baseByAccountId) {
+            results.set(
+                hostedAnalyticsOwnerKey(accountId),
+                evaluateHostedAnalyticsEventAllowance(base, grants.get(accountId) ?? 0, currentMonthEvents, requestedEvents),
+            );
+        }
+    }
+
+    if (teamIds.length > 0) {
+        const teamById = new Map<string, ResolvedTeamLimits>();
+        for (const chunk of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await tx.team.findMany({
+                where: { id: { in: [...chunk] } },
+                select: { id: true, archivedAt: true, paidSeats: true, planEndsAt: true },
+            });
+            for (const row of rows) {
+                const resolved = resolveTeamLimitsFromRow(row, table, now);
+                if (resolved) teamById.set(row.id, resolved);
+            }
+        }
+        const baseByTeamId = new Map<string, ResolvedAllowance>();
+        const grantTeamIds: string[] = [];
+        for (const teamId of teamIds) {
+            const key = hostedAnalyticsOwnerKey({ teamId });
+            const resolved = teamById.get(teamId);
+            if (!resolved) {
+                results.set(key, { ok: false, error: 'team_not_found' });
+                continue;
+            }
+            const base = resolved.pooledAllowances.hostedAnalyticsEventsPerMonth;
+            baseByTeamId.set(teamId, base);
+            if (base.kind !== 'unlimited') grantTeamIds.push(teamId);
+        }
+        const grants = grantTeamIds.length > 0
+            ? await readHostedUsageGrantAmountsInTx(tx, {
+                ownerKind: 'team',
+                ownerIds: grantTeamIds,
+                period,
+                metric: 'analytics_events',
+            }, now)
+            : new Map<string, number>();
+        for (const [teamId, base] of baseByTeamId) {
+            results.set(
+                hostedAnalyticsOwnerKey({ teamId }),
+                evaluateHostedAnalyticsEventAllowance(base, grants.get(teamId) ?? 0, currentMonthEvents, requestedEvents),
+            );
+        }
+    }
+
+    return results;
 }
 
 /** Canonical `hostedAnalyticsEventsPerMonth` admission owner. */
@@ -1157,27 +1321,34 @@ export async function admitHostedAnalyticsEventsInTx(
     return admission.ok ? { ok: true as const, allowance: base } : admission;
 }
 
-/** Batched grace-start across one or more Accounts leaving a Team, resolving env & DB clock once. */
+/** Batched grace-start across one or more Accounts leaving a Team, resolving env, DB clock, entitlements & writes in sets. */
 export async function endTeamPlanForMembersInTx(tx: Tx, accountIds: readonly string[], teamId?: string): Promise<void> {
     const uniqueAccountIds = [...new Set(accountIds)];
     if (uniqueAccountIds.length === 0) return;
     const table = resolveLimitTable(await readHomeEffectiveEnv({ tx }));
     if (!table.ok || !table.config?.teams) return;
     const now = await readTransactionDatabaseTime(tx);
+    const entitlements = await readAccountPlanEntitlementsInTx(tx, uniqueAccountIds, table, now);
+    const writes: AccountPlanStateWriteEntry[] = [];
     for (const accountId of uniqueAccountIds) {
-        const entitlement = await readAccountPlanEntitlementInTx(tx, accountId, table, now);
+        const entitlement = entitlements.get(accountId);
         if (!entitlement?.team || (teamId !== undefined && entitlement.team.id !== teamId) || !entitlement.resolved.plan) continue;
         const { account } = entitlement;
         const personal = resolveAccountPlan({ account, table, now });
         if (account.planSource !== 'team' && personal.plan && personal.graceEndsAt === null) continue;
         const previousEnd = entitlement.team.planEndsAt;
-        await writeAccountPlanStateInTx(tx, accountId, {
-            plan: entitlement.resolved.plan.id,
-            planSource: 'team',
-            planEndsAt: previousEnd && previousEnd < now ? previousEnd : now,
-            planRenews: false,
+        writes.push({
+            accountId,
+            current: account,
+            next: {
+                plan: entitlement.resolved.plan.id,
+                planSource: 'team',
+                planEndsAt: previousEnd && previousEnd < now ? previousEnd : now,
+                planRenews: false,
+            },
         });
     }
+    if (writes.length > 0) await writeAccountPlanStatesInTx(tx, writes);
 }
 
 /** Starts ordinary plan grace before a withdrawal removes the Account's paid Team entitlement. */

@@ -7,6 +7,7 @@ import { t } from '@/text';
 
 import { useHomeRuntimeExecutor } from '../runtime/homeRuntimeExecutor';
 import {
+    HomeConfigurationWarningBanner,
     HomeRuntimeRestartSections,
     countPendingRestartChanges,
     useHomeServerRelease,
@@ -47,6 +48,7 @@ const RuntimePage = React.memo(function RuntimePage(props: Readonly<{ context: H
                 action={reads.failure?.retryable ? { label: t('homeGovernance.retry'), onPress: () => { void reads.reload(); }, testID: 'home-runtime-settings-retry' } : undefined}
                 accessibilitySemantics={reads.failure ? 'alert' : 'status'}
             /> : null}
+            <HomeConfigurationWarningBanner context={context} />
             <HomeRuntimeRestartSections
                 context={context}
                 executor={executor}

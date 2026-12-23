@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { View } from 'react-native';
+import { HappierDisclosureToggle } from '@happier-dev/plugin-ui/presentation';
 import type { MachineResourceAttentionV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { MachineFactCells, type MachineFactCell } from '@/components/machines/MachineFactCells';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
@@ -185,9 +187,12 @@ export const MachineMoreFrom = React.memo(function MachineMoreFrom(
     machineName: string;
     extras: MachineVitalsExtras;
     attention: MachineResourceAttentionV1 | null;
+    expanded: boolean;
+    onExpandedChange(expanded: boolean): void;
   }>,
 ) {
   const language = usePreferredLanguage();
+  const disclosure = useCoreDisclosureToggleBinding();
   const cells = React.useMemo((): readonly MachineFactCell[] => {
     const facts = buildMachineMoreFromFacts(props.extras);
     const limits = props.extras.limits;
@@ -195,7 +200,8 @@ export const MachineMoreFrom = React.memo(function MachineMoreFrom(
       ? (['files', 'ptys', 'processes', 'inotify'] as const).flatMap((key) => {
           const limit = limits[key];
           if (!limit) return [];
-          const values = { name: t(LIMIT_KEYS[key]), used: formatWithCachedNumberFormatter(limit.used) };
+          const count = formatWithCachedNumberFormatter(limit.used);
+          const values = { name: t(LIMIT_KEYS[key]), used: key === 'inotify' ? `≈${count}` : count };
           return [{
             // The signed/unsigned 64-bit kernel infinity sentinels round to these JSON numbers.
             value: limit.max === 2 ** 63 || limit.max === 2 ** 64
@@ -226,13 +232,19 @@ export const MachineMoreFrom = React.memo(function MachineMoreFrom(
   if (cells.length === 0) return null;
   return (
     <ItemGroup
-      title={t('machineVitals.more.title', { machine: props.machineName })}
+      title={<HappierDisclosureToggle {...disclosure}
+        caret={disclosure.renderCaret(props.expanded)}
+        testID="machine-vitals-more-toggle"
+        label={t('machineVitals.more.title', { machine: props.machineName })}
+        open={props.expanded}
+        onPress={() => props.onExpandedChange(!props.expanded)}
+      />}
       description={t('machineVitals.more.reported')}
       descriptionPlacement="inline"
     >
-      <View testID="machine-vitals-more">
+      {props.expanded ? <View testID="machine-vitals-more">
         <MachineFactCells cells={cells} />
-      </View>
+      </View> : null}
     </ItemGroup>
   );
 });

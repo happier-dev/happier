@@ -1,16 +1,14 @@
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { Modal } from '@/modal';
+import { describeInlineMachineAgentStartRefusal, presentMachineAgentStartRefusal } from './presentMachineAgentStartRefusal';
 
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock().module;
 });
-vi.mock('@/text', async () => {
-    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock();
-});
-
-import { Modal } from '@/modal';
-import { presentMachineAgentStartRefusal } from './presentMachineAgentStartRefusal';
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -24,5 +22,31 @@ describe('presentMachineAgentStartRefusal', () => {
         expect(buttons.some(button => typeof button.onPress === 'function')).toBe(false);
         expect(presentMachineAgentStartRefusal({ code: 'not_authenticated', ...names, setupTarget: null, openSetup })).toBe(false);
         expect(Modal.alert).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('Machine Agent start refusal recovery', () => {
+    const sharedMachine = {
+        code: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT,
+        agentTitle: 'Claude',
+        machineName: 'Build box',
+        requesterMachine: { owner: 'Avery', machine: 'Build box' },
+    };
+
+    it('sends a scoped requester to their own credential while preserving the Machine name', () => {
+        const failureCause: SessionSpawnLaunchErrorV1['failureCause'] = {
+            code: 'requester_agent_credential_required',
+            phase: 'authentication',
+            failureReason: 'authentication_required',
+        };
+        const refusal = { ...sharedMachine, failureCause };
+        const line = describeInlineMachineAgentStartRefusal(refusal);
+        expect(line).toMatch(/Avery[’']s Build box/u);
+        expect(line).toMatch(/your own (?:Claude )?credential/i);
+        expect(line).not.toMatch(/ask .*owner/i);
+    });
+
+    it('keeps the previous Machine-owner recovery when the daemon gives no requester-specific cause', () => {
+        expect(describeInlineMachineAgentStartRefusal(sharedMachine)).toMatch(/ask .*owner.*sign in/i);
     });
 });

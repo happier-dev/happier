@@ -2,7 +2,7 @@ import { readUiSessionAwarenessWorkStatus, type UiSessionManagedWakeFacts } from
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
-import { projectUiSessionAwareness, type UiSessionAwarenessProjection } from '@/sync/domains/session/awareness/sessionAwareness';
+import { projectUiSessionAwareness, type UiSessionAwarenessContentFacts, type UiSessionAwarenessProjection } from '@/sync/domains/session/awareness/sessionAwareness';
 import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
 import { resolveSessionAwarenessContentLabel } from '@/sync/domains/session/awareness/sessionAwarenessContentLabels';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
@@ -54,6 +54,7 @@ import { createSessionListPresentationSource, readSessionListRenderableOwnerMeta
     type SessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { t } from '@/text';
+import { isSessionContentReadable, isSessionContentUnsettled, readSessionContentAvailability, type SessionContentAvailabilitySubject } from '@/sync/domains/session/encryptedContentAvailability';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatSessionPath, readSessionPathName } from './formatPathRelativeToHome';
 import { useUnistyles } from 'react-native-unistyles';
@@ -74,7 +75,7 @@ export type SessionAwarenessPresentationV1 = Readonly<{
     quiet: boolean;
 }>;
 
-type UiSessionAwareness = SessionAwarenessPresentationFactsV1 & UiSessionManagedWakeFacts;
+type UiSessionAwareness = SessionAwarenessPresentationFactsV1 & UiSessionManagedWakeFacts & UiSessionAwarenessContentFacts;
 
 export function presentSessionGoalLabelV1(title: string): string {
     return t('session.workState.badge.goal', { title });
@@ -124,6 +125,8 @@ type SessionDisplayNameSource = Readonly<{
     access?: Session['access'];
     accessLevel?: Session['accessLevel'];
 }>;
+/** A name that depends on whether the content is read: the caller passes the content facts of the Session it names. */
+type SessionContentNameSource = SessionDisplayNameSource & SessionContentAvailabilitySubject;
 type SessionStatusColors = Readonly<{
     connected: string;
     connecting: string;
@@ -366,6 +369,7 @@ export function presentSessionAwarenessV1(
     const status = readUiSessionAwarenessWorkStatus({ awareness });
     const presented = presentSessionAwarenessStateV1(status.state, {
         ...options, freshness: awareness.freshness, turnRetry: awareness.turnRetry,
+        contentReadFailure: awareness.contentReadFailure,
         quietManualStanding: status.quietManualStanding,
         staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
     });
@@ -383,7 +387,7 @@ function presentSessionStatusLabel(
 /** Localize an already classified state without running a second presentation decision. */
 export function presentSessionAwarenessStateV1(
     state: SessionAwarenessPresentationStateV1,
-    options?: Parameters<typeof presentSessionAwarenessV1>[1],
+    options?: NonNullable<Parameters<typeof presentSessionAwarenessV1>[1]> & UiSessionAwarenessContentFacts,
 ): SessionAwarenessPresentationV1 {
     if (state === 'archived') {
         return { state, statusText: t('session.inactiveArchived'), quiet: true };
@@ -392,7 +396,7 @@ export function presentSessionAwarenessStateV1(
     // Settled content blockers keep their recovery copy; unreadable content must not be guessed
     // into an operational state such as working.
     if (state === 'locked' || state === 'preparing' || state === 'repair_needed' || state === 'access_pending' || state === 'setup_required' || state === 'content_unavailable') {
-        return { state, statusText: resolveSessionAwarenessContentLabel(state) ?? t('status.unknown'), quiet: false };
+        return { state, statusText: resolveSessionAwarenessContentLabel(state, options?.contentReadFailure) ?? t('status.unknown'), quiet: false };
     }
     if (state === 'recoverable_unservable') {
         return { state: 'recoverable_unservable', statusText: t('status.disconnected'), quiet: false };
@@ -468,6 +472,7 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
     const presented = presentSessionAwarenessStateV1(status.state, {
         freshness: awareness.freshness,
         turnRetry: awareness.turnRetry,
+        contentReadFailure: awareness.contentReadFailure,
         quietManualStanding: status.quietManualStanding,
         staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
         lastSeenAtMs: source ? readSessionRuntimeObservation(readSessionListPresentationRuntime(source)).activeAt : session.activeAt,
@@ -566,6 +571,17 @@ export function resolveLockedSessionTitle(title: string): string {
  */
 export function readLockedSessionName(): string {
     return t('session.access.lockedTitleFallback');
+}
+
+/**
+ * A Session's name where a held title stays private until its content is read (Inbox, Activity and what follows them:
+ * the pet's bubble, notifications, the notch, widgets). The one place that decides it: read content gives the name,
+ * content decided unreadable is called encrypted, and content nobody has read yet is only "Session" until its first
+ * read. The Session list and its followers may keep a held title instead (`resolveLockedSessionTitle`).
+ */
+export function readSessionNameOnceRead(session: SessionContentNameSource, serverId?: string | null): string {
+    if (isSessionContentReadable(readSessionContentAvailability(session))) return getSessionName(session, serverId);
+    return isSessionContentUnsettled(session) ? t('message.provenanceSession') : readLockedSessionName();
 }
 
 /**

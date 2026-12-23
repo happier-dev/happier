@@ -1,6 +1,6 @@
 import { RPC_INTERNAL_METHOD_FAMILIES } from '../../../../rpc/methodDescriptors.js';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '../../../../rpc/methods.js';
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '../../../../actions/actionIds.js';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '../../../../actions/actionIds.js';
 import { readSessionActionChildCreationRpcEffectV1 } from '../../../../sessions/creation/sessionCreationActionIdsV1.js';
 import { PET_IMPORT_ACTION_ID_V1 } from '../../../../actions/actionIdsPetsV1.js';
 import { PET_DAEMON_RPC_METHODS } from '../../../../pets/daemonRpc.js';
@@ -10,7 +10,7 @@ import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from
 import { ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1, PROJECT_EXECUTION_OUTPUT_COPY_ACTION_ID_V1,
   PROJECT_EXECUTION_OUTPUT_READ_ACTION_ID_V1 } from '../../../../actions/operations/actionIdsV1.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../../../../rpc/methods.js';
-import { isSignedSideQuestionSessionRpc, resolveSocketRpcSessionAuthorization } from '../../../../rpc/socketSessionAuthorization.js';
+import { isSignedSideQuestionSessionRpc, readSignedSessionRpcActionIdV1, resolveSocketRpcSessionAuthorization } from '../../../../rpc/socketSessionAuthorization.js';
 import { MachineLiveStreamRelayCapsV1Schema, type MachineLiveStreamRelayCaps } from '../stream/v1.js';
 import { MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1, resolveMachineRpcGovernance, type MachineRpcGovernanceClassification } from './governanceV1.js';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '../../../managed/actionIdsV1.js';
@@ -29,9 +29,13 @@ import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from '../../.
 import { CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1, CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from '../../../../connect/configurationActionIdsV1.js';
 import { isApprovalDecisionReviewerBindingV1 } from '../../../../actions/externalActionBindingAuthority.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isBotTemplateCopyOrUpdateActionIdV1 } from '../../../../bots/templates/botTemplateActionIdsV1.js';
-import { isProviderActionIdV1, readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcEffectV1 } from '../../../../providers/providerActionIdsV1.js';
+import { isProviderActionIdV1, resolveProviderActionRpcEffectV1 } from '../../../../providers/providerActionIdsV1.js';
+import { readRequesterProviderMachineActionRoleV1 } from '../../../../providers/providerActionOwnershipV1.js';
+import { MCP_SERVER_TEST_ACTION_ID_V1 } from '../../../../mcp/servers/serverActionIdsV1.js';
 import { PROJECT_WORKER_STATUS_ACTION_ID_V1 } from '../../../../actions/specs/projectWorkersActionIdsV1.js';
 import { LOCAL_HISTORY_READ_ACTION_IDS, LOCAL_HISTORY_WRITE_ACTION_IDS } from '../../../../actions/specs/localHistoryActionIdsV1.js';
+
+import { CREW_UPDATE_ACTION_ID_V1 } from '../../../../sessions/crews/crewActionIdsV1.js';
 
 const WORKFLOW_RUN_START_METHOD = 'workflow.run.start' satisfies WorkflowActionIdV1;
 /** Applies review suggestions to files of one checkout: a repository write like commit (Coordination 2026-11-26 12:32Z). */
@@ -40,6 +44,7 @@ const SCM_SUGGESTION_APPLY_METHOD = 'scm.suggestion.apply' satisfies ActionId;
 export type { MachineRpcGovernanceClassification } from './governanceV1.js';
 
 export type MachineRpcMethod =
+  | typeof CREW_UPDATE_ACTION_ID_V1
   | (typeof LOCAL_HISTORY_READ_ACTION_IDS)[number]
   | (typeof LOCAL_HISTORY_WRITE_ACTION_IDS)[number]
   | (typeof PROJECT_DEFINITION_ACTION_RPC_METHODS_V1)[keyof typeof PROJECT_DEFINITION_ACTION_RPC_METHODS_V1]
@@ -351,6 +356,7 @@ const DIRECT_EPHEMERAL_POLICIES = Object.freeze([
   directEphemeral(RPC_METHODS.MACHINES_GUARD_GET, 'Machine-local requester-filtered guard view.', 'use'),
   directEphemeral(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST, 'Machine-local requester-filtered Activity receipts.', 'use'),
   directEphemeral(RPC_METHODS.DAEMON_GUARD_WATCH, 'Machine-local parked guard view with current Use admission.', 'use'),
+  directEphemeral(RPC_METHODS.DAEMON_GUARD_WARNINGS_WATCH, 'Current requester-filtered Guard warnings without planner demand.', 'use'),
   directEphemeral(RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH, 'Machine-local requester-filtered Activity watch; parks on durable appends without Guard demand.', 'use'),
   actionSpecServerRequired(RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO, 'destructive_or_recovery_mutation', 'Manage restoration re-enters the original Action and its approval.', 'machines.guard.activity.undo', 'manage') satisfies MachineRpcRoutePolicyV1,
   directEphemeral(RPC_METHODS.MACHINES_GUARD_IDLE_STOP_KEEP_RUNNING, 'Custodian cancels a current memory warning without editing policy.', 'use') satisfies MachineRpcRoutePolicyV1,
@@ -415,6 +421,7 @@ const DIRECT_EPHEMERAL_POLICIES = Object.freeze([
   directEphemeral(RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_PERSONAL_RELAY_START, 'Start the existing capture relay only for the exact source and acting viewer in the signed Home admission. Older receivers lack this scoped method.', 'use', undefined, true),
   directEphemeral(RPC_METHODS.DAEMON_BROWSER_VIEW_LIST, 'Session-filtered browser view discovery projects the daemon control owner and live capture readiness without server persistence or mutation.', 'use'),
   directEphemeral(RPC_METHODS.DAEMON_BROWSER_VIEW_WATCH, 'Session-filtered browser discovery parks on native view membership changes at the same daemon control owner, with cancellation and no periodic reads.', 'use'),
+  directEphemeral(RPC_METHODS.DAEMON_BROWSER_BRIDGE_STATUS_WATCH, 'Daemon-local bridge status from the existing personal-browser custodian owner, without server persistence or Session delegation.', 'use'),
   ...([RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES, RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIE_SOURCE_READ,
     RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIES_APPLY, RPC_METHODS.DAEMON_BROWSER_PROFILE_PASSKEYS_APPLY] as const).map(method => (directEphemeral(method,
       'Private native browser login exchange. Manage grants access to the Machine OS user and its browser stores.', 'manage') satisfies MachineRpcRoutePolicyV1)),
@@ -552,6 +559,10 @@ const SESSION_USAGE_LIMIT_RECOVERY_CREDIT_METHODS = [
   RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT,
   SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT,
 ] as const;
+
+export function isSessionUsageLimitResetCreditRpcMethodV1(method: string): boolean {
+  return SESSION_USAGE_LIMIT_RECOVERY_CREDIT_METHODS.some(creditMethod => creditMethod === method);
+}
 
 /** Inbound transfer legs a restricted Runner reaches with input authority. */
 const TRANSFER_CONTROL_INBOUND_METHODS = [
@@ -799,7 +810,7 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
   RPC_METHODS.DAEMON_VOICE_CLIENT_RAW_CREDENTIAL_AUTHORIZATION_INSPECT,
   RPC_METHODS.DAEMON_VOICE_CLIENT_RAW_CREDENTIAL_AUTHORIZATION_REQUEST,
 ], 'auth', 'Voice client credential materialization and authorization expose or mutate credential access state and stay on the authenticated server route.', 'custodian_only'),
-  ...serverRequiredRows(SESSION_USAGE_LIMIT_RECOVERY_CREDIT_METHODS, 'billing', 'Session usage-limit reset-credit consumption spends quota recovery state and stays server-routed.', 'use', SERVER_REQUIRED_SCOPE),
+  ...serverRequiredRows(SESSION_USAGE_LIMIT_RECOVERY_CREDIT_METHODS, 'billing', 'Applying a native usage-limit reset credit spends the Machine custodian’s provider credit.', 'custodian_only', SERVER_REQUIRED_SCOPE),
   ...serverRequiredRows(
     [
       SESSION_RPC_METHODS.SESSION_PENDING_QUEUE_WAKE_CAPABILITY_GET_V1,
@@ -931,6 +942,8 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
   serverRequired(SESSION_RPC_METHODS.SESSION_ROLE_SET, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
+  actionSpecServerRequired(CREW_UPDATE_ACTION_ID_V1, 'durable_session_write',
+    'Session-backed Crew updates use the addressed owner and its edit journal.', CREW_UPDATE_ACTION_ID_V1, 'use'),
   serverRequired(SESSION_RPC_METHODS.SESSION_ROLES_CONFIGURATION_SET, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
   serverRequired(SESSION_RPC_METHODS.SESSION_ROLES_OVERRIDE_SET, 'durable_session_write',
@@ -1181,6 +1194,7 @@ function collectRegisteredMachineRpcMethods(): readonly string[] {
     WORKFLOW_RUN_START_METHOD,
     SCM_SUGGESTION_APPLY_METHOD,
     ACTION_INVOKE_ACTION_ID_V1,
+    CREW_UPDATE_ACTION_ID_V1,
     AGENT_SIGN_IN_STATUS_RPC_METHOD,
     AGENT_SIGN_IN_PREPARE_RPC_METHOD,
     CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD,
@@ -1218,10 +1232,46 @@ export function readSessionOperationGetRpcMethodV1(actionId: string | undefined,
 }
 
 /** Proof-aware effect projection; raw resume never becomes public fresh-spawn input. */
+/** The inventory Action each native capability probe (a `capabilities.invoke` method) answers. */
+export const NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1 = Object.freeze({
+  probeModels: 'agents.models.list',
+  probeModes: 'agents.session_modes.list',
+  probeConfigOptions: 'agents.config_options.list',
+} as const satisfies Record<string, ActionId>);
+
+export type NativeInventoryCapabilityProbeV1 = keyof typeof NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1;
+
+/**
+ * The Action a signed root spends for one native capability invocation on its
+ * own Machine. Only the root's own inventory probe resolves; Home's method-level
+ * resolver above is unchanged.
+ */
+export function resolveCapabilityInvocationExternalActionEffectV1(invocationMethod: string,
+  binding?: ExternalActionExecutionAuthorizationV1['binding']): ActionId | null {
+  if (!binding || !Object.hasOwn(NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1, invocationMethod)) return null;
+  const actionId = NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1[invocationMethod as NativeInventoryCapabilityProbeV1];
+  return binding.actionId === actionId && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+    ? actionId : null;
+}
+
 export function resolveMachineRpcExternalActionEffectV1(method: string,
   binding?: ExternalActionExecutionAuthorizationV1['binding'],
   selectedTarget?: Readonly<{ machineId: string; installationId: string }>,
   reviewedChild?: ReviewedActionChildHttpProofV1): string | null {
+  if (isSessionUsageLimitResetCreditRpcMethodV1(method)) {
+    // Older signed grants may predate custodian-only admission. Match the retained owner identity.
+    return binding?.actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit
+      && binding.target.kind === 'session' && binding.accountId === binding.custodianAccountId
+      && (!selectedTarget || selectedTarget.machineId === binding.machineId && selectedTarget.installationId === binding.installationId)
+      ? binding.actionId : null;
+  }
+  if (method === RPC_METHODS.DAEMON_MCP_SERVERS_TEST) {
+    // The installed Test handler spends this Action's retained requester admission.
+    return binding?.actionId === MCP_SERVER_TEST_ACTION_ID_V1
+      && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+      && (!selectedTarget || selectedTarget.machineId === binding.machineId && selectedTarget.installationId === binding.installationId)
+      ? binding.actionId : null;
+  }
   if (method === CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD) {
     return binding?.actionId === CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION.read
       && binding.sessionActionOrigin && binding.accountId === binding.custodianAccountId
@@ -1381,9 +1431,9 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
     return method === RPC_METHODS.STOP_SESSION || method === RPC_METHODS.SPAWN_HAPPY_SESSION
       || method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE ? binding.actionId : null;
   }
-  if (method === SESSION_RPC_METHODS.SESSION_ROLLBACK) {
-    return binding?.actionId === SESSION_ROLLBACK_ACTION_ID_V1 && binding.target.kind === 'session'
-      ? binding.actionId : null;
+  const signedSessionActionId = readSignedSessionRpcActionIdV1(resolveSocketRpcSessionAuthorization(method));
+  if (signedSessionActionId !== undefined) {
+    return binding?.actionId === signedSessionActionId && binding.target.kind === 'session' ? binding.actionId : null;
   }
   if (binding?.handoffPreflight) {
     const admission = binding.handoffAdmission;

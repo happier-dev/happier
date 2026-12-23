@@ -6,6 +6,7 @@ import { opensInArtifactView, resolveArtifactOpenRoute } from '@/components/arti
 import { ArtifactView } from '@/components/artifacts/ArtifactView';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { AddressedArtifactRoute } from '@/components/artifacts/AddressedArtifactRoute';
+import { t } from '@/text';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useActiveServerAccountScope, useArtifact } from '@/sync/domains/state/storage';
@@ -28,7 +29,7 @@ function HomeArtifactDetail({ serverId, ...props }: Readonly<{ serverId: string;
     // A page already reading its named Home keeps that reader when the app arrives on the same Home.
     const [openedFromStore] = React.useState(current);
     if (openedFromStore && current) return <ActiveArtifactDetail {...props} />;
-    return <AddressedArtifactRoute serverId={serverId}>
+    return <AddressedArtifactRoute serverId={serverId} refusalTitle={t('artifacts.kind')}>
         {lifetime => <ArtifactDetailContent {...props} artifact={null} lifetime={lifetime} />}
     </AddressedArtifactRoute>;
 }

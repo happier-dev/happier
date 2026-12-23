@@ -4,7 +4,7 @@ import { SeoGrowthColumn } from './GrowthColumn.js';
 import { EnvironmentSearchCard } from './EnvironmentSearchCard.js';
 import { overviewKpis, siteRows } from './model.js';
 import { FATHOM, REPORT, SITES } from './fixtures.testSupport.js';
-import { mountSeo, type MountedSeo } from './mount.testSupport.js';
+import { mountSeo, type MountedSeo } from './mount.test-support.js';
 
 let mounted: MountedSeo | undefined;
 afterEach(async () => {

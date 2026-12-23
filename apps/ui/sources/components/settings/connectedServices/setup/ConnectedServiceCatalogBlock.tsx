@@ -3,6 +3,7 @@ import { Pressable, View } from 'react-native';
 import type { HappierPressableProps } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { readCollectionCardMarks } from '@happier-dev/plugin-ui/components';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { SetupBlockPaper } from '@/components/ui/setupBlocks/SetupBlockPaper';
@@ -66,9 +67,14 @@ export const ConnectedServiceCatalogBlock = React.memo(function ConnectedService
     const count = props.showCount && entry.connectedCount > 0
         ? t('connectedServicesSettings.setupConnectedCount', { count: entry.connectedCount })
         : null;
-    const agents = entry.usedByAgentIds.length > 0 ? (
-        <View style={styles.agents} accessibilityLabel={entry.usedBy.join(', ')}>
-            {entry.usedByAgentIds.map((agentId) => <AgentIcon key={agentId} agentId={agentId} size={14} />)}
+    // The shared card rule: at most four distinct marks, then "+N"; the accessible name still lists every agent.
+    const agentMarks = readCollectionCardMarks(entry.usedByAgentIds.map((agentId) => ({ key: agentId })));
+    const agents = agentMarks.shown.length > 0 ? (
+        <View testID={`connected-service-setup:agents:${entry.serviceKey}`} style={styles.agents} accessibilityLabel={entry.usedBy.join(', ')}>
+            {agentMarks.shown.map(({ key }) => (
+                <AgentIcon key={key} agentId={key} size={14} testID={`connected-service-setup:agent:${key}`} />
+            ))}
+            {agentMarks.more > 0 ? <Text style={styles.count}>{`+${agentMarks.more}`}</Text> : null}
         </View>
     ) : null;
     const diagnostic = entry.statusLine ? <Text style={styles.body}>{entry.statusLine}</Text> : null;

@@ -5,26 +5,31 @@ import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
+import type { ProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
 import { t } from '@/text';
 
 import { StartAsFacts } from './StartAsDetails';
-import type {
-  StartAsFact,
-  StartAsRow,
-  StartAsSource,
+import {
+  START_AS_ICONS,
+  type StartAsFact,
+  type StartAsRow,
+  type StartAsSource,
 } from './startAsPickerTypes';
 
 export type StartAsPresetSourceParams = Readonly<{
   profiles: AIBackendProfile[];
   favoriteProfileIds: string[];
+  profileEnabledById?: ProfileEnabledById;
   machineId: string | null;
   serverId?: string | null;
   /** The Preset a new Session starts as when nothing is chosen ("Code"): it carries the "Default" tag. */
   defaultPresetId: string;
   /** Why a Preset cannot start here (a missing secret, an Agent this Machine lacks); null when it can. */
   describeUnavailable?: (profile: AIBackendProfile) => string | null;
-  onEditPreset?: (profileId: string) => void;
+  /** One more thing to know about a Preset that can be chosen (why its last start failed). */
+  describeNote?: (profile: AIBackendProfile) => string | null;
+  onEditPreset?: (profile: AIBackendProfile) => void;
 }>;
 
 export type StartAsPresetSource = Readonly<{
@@ -34,8 +39,8 @@ export type StartAsPresetSource = Readonly<{
 }>;
 
 /**
- * Presets as Start as rows, from the one profile list owner (`useProfilesListModel`): favourites, yours,
- * shared, then Happier's, each once, with the summary every profile list uses.
+ * Presets as Start as rows, from the one profile list owner (`useProfilesListModel`): Happier's (Code leads),
+ * favourites, yours, then shared, each once, with the summary every profile list uses.
  */
 export function useStartAsPresetSource(
   params: StartAsPresetSourceParams,
@@ -44,18 +49,19 @@ export function useStartAsPresetSource(
   const model = useProfilesListModel({
     customProfiles: params.profiles,
     favoriteProfileIds: params.favoriteProfileIds,
+    profileEnabledById: params.profileEnabledById,
     machineId: params.machineId,
     serverId: params.serverId,
   });
   const { describeProfile, describeProfileFacts, groups } = model;
-  const { defaultPresetId, describeUnavailable, onEditPreset } = params;
+  const { defaultPresetId, describeNote, describeUnavailable, onEditPreset } = params;
   return React.useMemo((): StartAsPresetSource => {
     const profileById = new Map<string, AIBackendProfile>();
     const profiles = [
+      ...groups.builtInProfiles,
       ...groups.favoriteProfiles,
       ...groups.customProfiles,
       ...groups.sharedProfiles,
-      ...groups.builtInProfiles,
     ].filter(
       (profile) => !profileById.has(profile.id) && Boolean(profileById.set(profile.id, profile)),
     );
@@ -83,10 +89,10 @@ export function useStartAsPresetSource(
         id: profile.id,
         title: getProfileDisplayName(profile),
         ...(isDefault ? { tag: t('newSession.startAs.default') } : {}),
-        summary: describeProfile(profile),
+        summary: [describeProfile(profile), describeNote?.(profile)].filter(Boolean).join(' · '),
         mark: (
           <Icon
-            name={isDefault ? 'code' : 'sliders-horizontal'}
+            name={isDefault ? START_AS_ICONS.defaultPreset : START_AS_ICONS.preset}
             size={ICON_SIZE.sm}
             color={theme.colors.text.secondary}
           />
@@ -106,13 +112,14 @@ export function useStartAsPresetSource(
           setsFactIds: isDefault ? [] : sets.map((fact) => fact.id),
         },
         ...(onEditPreset && !profile.isBuiltIn
-          ? { onEdit: () => onEditPreset(profile.id) }
+          ? { onEdit: () => onEditPreset(profile) }
           : {}),
       };
     });
     return { source: { status: 'ready', rows }, profileById };
   }, [
     defaultPresetId,
+    describeNote,
     describeProfile,
     describeProfileFacts,
     describeUnavailable,

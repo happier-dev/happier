@@ -15,6 +15,8 @@ import { writeRuntimeSnapshotLayout } from './testkit/core/runtime_snapshot_layo
 import { writeStubHappierCliFiles } from './testkit/core/stub_happier_cli_files.mjs';
 import { getExpoStatePaths, writePidState } from './utils/expo/expo.mjs';
 import { resolveStackCredentialPaths } from './utils/auth/credentials_paths.mjs';
+import { applyStackActiveServerScopeEnv } from './utils/auth/stable_scope_id.mjs';
+import { resolveCliHomeDirForIdentity } from './utils/stack/cli_identities.mjs';
 import {
   assertExpoWebappBundlesOrThrow,
   resolveBestExpoWebappUrlForAuth,
@@ -23,6 +25,48 @@ import {
 import { prepareGuidedLoginWebapp } from './utils/auth/orchestrated_stack_auth_flow.mjs';
 import { withPatchedProcessEnv } from './testkit/core/env_scope.mjs';
 import { resolveStackRuntimeLaunchContext } from './runtime/launch/resolveStackRuntimeLaunchContext.mjs';
+
+test('guided login requests pairing from a configured Home before the named Stack starts', async (t) => {
+  const publicHome = 'https://public-home.example.test';
+  const requests = [];
+  const fixture = await buildGuidedNoExpoFixture({
+    stackName: 'external-home-auth',
+    includeSourceCli: false,
+    successfulLoginWritesCredentials: false,
+    onAuthRequest: ({ req, res }) => {
+      requests.push({ method: req.method, publicHome: req.headers['x-test-public-home'] });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ approvalUrl: `${publicHome}/approve` }));
+    },
+  });
+  t.after(() => fixture.cleanup());
+  const homeUrl = `http://127.0.0.1:${fixture.port}`;
+  const localPort = await reserveUnusedPort();
+  const envPath = fixture.env.HAPPIER_STACK_ENV_FILE;
+  const stackEnv = (await readFile(envPath, 'utf8')).replace(
+    `HAPPIER_STACK_SERVER_PORT=${fixture.port}`, `HAPPIER_STACK_SERVER_PORT=${localPort}`,
+  );
+  await writeFile(envPath, `${stackEnv}HAPPIER_SERVER_URL=${homeUrl}\nHAPPIER_PUBLIC_SERVER_URL=${publicHome}\n`);
+  await rm(fixture.env.HAPPIER_STACK_RUNTIME_STATE_PATH);
+  // The CLI is the process boundary. Stop after requesting pairing, before approval.
+  const cli = `
+    const response = await fetch(process.env.HAPPIER_SERVER_URL + '/v1/auth/request', {
+      method: 'POST', headers: { 'x-test-public-home': process.env.HAPPIER_PUBLIC_SERVER_URL },
+    });
+    console.log((await response.json()).approvalUrl);
+  `;
+  await writeStubHappierCliFiles(fixture.env.HAPPIER_STACK_REPO_DIR, {
+    distIndexScript: cli, binHappierScript: cli,
+  });
+  const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
+  const login = await runNodeCapture([authScriptPath(rootDir), 'login', '--method=mobile', '--no-open'], {
+    cwd: rootDir,
+    env: { ...fixture.env, HAPPIER_STACK_SERVER_PORT: String(localPort), HAPPIER_STACK_TEST_TTY: '0' },
+  });
+  assert.deepEqual(requests, [{ method: 'POST', publicHome }], login.stderr);
+  assert.ok(login.stdout.includes(`${publicHome}/approve`), login.stdout);
+  assert.notEqual(login.code, 0, 'an unapproved request must not report completed login');
+});
 
 async function createHealthyServer({
   rootBody = 'ok',
@@ -509,7 +553,7 @@ export async function startDaemonPostAuth() {
   return registerPath;
 }
 
-async function writeProcRunStubLoader({ dir, markerPath, daemonModulePath }) {
+async function writeProcRunStubLoader({ dir, markerPath, daemonModulePath, stopFailure }) {
   const loaderPath = join(dir, 'proc-run-loader.mjs');
   const registerPath = join(dir, 'register-proc-run-loader.mjs');
   const procStubUrl = `data:text/javascript,${encodeURIComponent(`
@@ -570,8 +614,13 @@ export async function checkDaemonStatePingAware() {
   return { status: 'running', pid: 12345 };
 }
 
-export async function startLocalDaemonWithAuth() {
+export async function startLocalDaemonWithAuth({ cliIdentity, cliHomeDir }) {
+  appendFileSync(${JSON.stringify(markerPath)}, JSON.stringify({ kind: 'daemon.start', cliIdentity, cliHomeDir }) + '\\n');
   return { pid: 999999 };
+}
+
+export async function daemonStatusSummary() {
+  return '';
 }
 
 export async function stopLocalDaemon(options = {}) {
@@ -592,6 +641,8 @@ export async function stopLocalDaemon(options = {}) {
     }) + '\\n',
     'utf-8',
   );
+  const failure = ${JSON.stringify(stopFailure ?? null)};
+  if (failure) throw Object.assign(new Error('Fixture daemon did not retire'), failure);
 }
 `)}`;
 
@@ -1294,6 +1345,98 @@ test('hstack auth login --force fails closed when guided login exits without usa
   }
 });
 
+for (const force of [false, true]) {
+  test(`hstack auth login ${force ? '--force ' : ''}leaves named daemon startup explicit`, async (t) => {
+    const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
+    const identity = 'fixture-named';
+    const fixture = await buildGuidedNoExpoFixture({
+      runtimeSnapshot: true,
+      stackName: 'named-auth-scope',
+      rootBody: '<!doctype html><html><body>runtime ui</body></html>\n<!-- Welcome to Happier Server! -->\n',
+      rootContentType: 'text/html',
+    });
+    t.after(() => fixture.cleanup());
+
+    const markerPath = join(fixture.tmp, 'named-auth-calls.jsonl');
+    const registerPath = await writeProcRunStubLoader({ dir: fixture.tmp, markerPath,
+      daemonModulePath: join(rootDir, 'scripts', 'daemon.mjs') });
+    const cliHomeDir = resolveCliHomeDirForIdentity({ cliHomeDir: fixture.env.HAPPIER_STACK_CLI_HOME_DIR, identity });
+    const credentialPaths = resolveStackCredentialPaths({ cliHomeDir, serverUrl: `http://127.0.0.1:${fixture.port}`,
+      env: applyStackActiveServerScopeEnv({ env: fixture.env, stackName: fixture.stackName, cliIdentity: identity }) });
+    const result = await runNodeCapture(['--import', registerPath, authScriptPath(rootDir), 'login',
+      `--identity=${identity}`, ...(force ? ['--force'] : []), '--method=web', '--webapp=stack', '--no-open'], {
+      cwd: rootDir,
+      env: { ...fixture.env, HAPPIER_TEST_AUTH_SUCCESS_CREDENTIAL_PATH: credentialPaths.serverScopedPath },
+    });
+    assert.equal(result.code, 0, result.stderr);
+    assert.ok(existsSync(credentialPaths.serverScopedPath), 'the named login wrote credentials');
+    const calls = (await readFile(markerPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    const daemonCalls = calls.filter(call => call.kind.startsWith('daemon.'));
+    assert.deepEqual(daemonCalls.map(({ kind, cliIdentity, cliHomeDir }) => ({ kind, cliIdentity, cliHomeDir })),
+      force ? [{ kind: 'daemon.stop', cliIdentity: identity, cliHomeDir }] : []);
+  });
+}
+
+test('hstack auth login --force retains named credentials and typed recovery when daemon stop fails', async (t) => {
+  const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
+  const identity = 'fixture-named';
+  const fixture = await buildGuidedNoExpoFixture({ runtimeSnapshot: true, stackName: 'named-stop-failure',
+    rootBody: '<!doctype html><html><body>runtime ui</body></html>\n<!-- Welcome to Happier Server! -->\n',
+    rootContentType: 'text/html' });
+  t.after(() => fixture.cleanup());
+
+  const markerPath = join(fixture.tmp, 'named-stop-failure.jsonl');
+  const stopFailure = { code: 'daemon_stop_incomplete', reason: 'daemon_liveness_inconclusive' };
+  const registerPath = await writeProcRunStubLoader({ dir: fixture.tmp, markerPath,
+    daemonModulePath: join(rootDir, 'scripts', 'daemon.mjs'), stopFailure });
+  const serverUrl = `http://127.0.0.1:${fixture.port}`;
+  const credentials = cliIdentity => resolveStackCredentialPaths({
+    cliHomeDir: resolveCliHomeDirForIdentity({ cliHomeDir: fixture.env.HAPPIER_STACK_CLI_HOME_DIR, identity: cliIdentity }),
+    serverUrl, env: applyStackActiveServerScopeEnv({ env: fixture.env, stackName: fixture.stackName, cliIdentity }),
+  }).serverScopedPath;
+  const named = credentials(identity);
+  const shared = credentials('default');
+  for (const [file, contents] of [[named, 'named-test-token'], [shared, 'shared-test-token']]) {
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, contents);
+  }
+  const result = await runNodeCapture(['--import', registerPath, authScriptPath(rootDir), 'login',
+    `--identity=${identity}`, '--force', '--method=web', '--webapp=stack', '--no-open'], { cwd: rootDir, env: fixture.env });
+
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /daemon_stop_incomplete/);
+  assert.match(result.stderr, /daemon_liveness_inconclusive/);
+  assert.match(result.stderr, /hstack stack daemon named-stop-failure stop --identity=fixture-named/);
+  assert.equal(await readFile(named, 'utf8'), 'named-test-token');
+  assert.equal(await readFile(shared, 'utf8'), 'shared-test-token');
+  const calls = (await readFile(markerPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(calls.map(({ kind, cliIdentity }) => ({ kind, cliIdentity })), [{ kind: 'daemon.stop', cliIdentity: identity }]);
+});
+
+test('hstack auth login --force on a named identity leaves a starting shared stack running', async (t) => {
+  const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
+  const fixture = await buildGuidedNoExpoFixture({
+    runtimeSnapshot: true,
+    runtimeOwnerAlive: true,
+    onHealthRequest: ({ res }) => { res.writeHead(503).end(); },
+  });
+  t.after(() => fixture.cleanup());
+
+  const markerPath = join(fixture.tmp, 'starting-stack-calls.jsonl');
+  await writeFile(markerPath, '');
+  const registerPath = await writeProcRunStubLoader({ dir: fixture.tmp, markerPath,
+    daemonModulePath: join(rootDir, 'scripts', 'daemon.mjs') });
+  const result = await runNodeCapture(['--import', registerPath, authScriptPath(rootDir), 'login',
+    '--identity=fixture-named', '--force', '--method=web', '--webapp=stack', '--no-open'], {
+    cwd: rootDir,
+    env: { ...fixture.env, HAPPIER_STACK_AUTH_SERVER_READY_TIMEOUT_MS: '1000' },
+  });
+
+  assert.notEqual(result.code, 0, 'the shared Home never became healthy');
+  const calls = await readFile(markerPath, 'utf8');
+  assert.equal(calls, '', 'the named login did not stop, restart, or authenticate through an unhealthy stack');
+});
+
 test('hstack auth login --force stops only the daemon when the running stack server is healthy', async (t) => {
   const scriptsDir = dirname(fileURLToPath(import.meta.url));
   const rootDir = dirname(scriptsDir);
@@ -1978,5 +2121,70 @@ test('hstack auth login --webapp=expo prints progress messages while waiting for
     assert.match(res.stderr, /still starting|Expo dev server is running/i, `stderr:\n${res.stderr}`);
   } finally {
     if (fixture) await fixture.cleanup();
+  }
+});
+
+test('stack auth login leaves named daemon starts to the explicit daemon command', async () => {
+  const identity = 'account-b';
+  const stackName = 'auth-daemon-identity';
+  const stackRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+  const fixture = await buildGuidedNoExpoFixture({
+    stackName,
+    runtimeSnapshot: true,
+    includeSourceCli: false,
+    successfulLoginWritesCredentials: false,
+    runtimeCliScript: [
+      'set -eu',
+      'scope="$HAPPIER_HOME_DIR/servers/$HAPPIER_ACTIVE_SERVER_ID"',
+      'mkdir -p "$scope"',
+      'printf "fixture-token\\n" > "$scope/access.key"',
+      'printf "%s\\n" "$HAPPIER_SESSION_AUTOSTART_DAEMON" > "$HAPPIER_HOME_DIR/auth-autostart"',
+    ].join('\n'),
+  });
+  try {
+    const markerPath = join(fixture.tmp, 'daemon-launches.jsonl');
+    const registerPath = join(fixture.tmp, 'register-daemon-boundary.mjs');
+    const stub = `data:text/javascript,${encodeURIComponent(`
+      import { appendFileSync } from 'node:fs';
+      export async function startLocalDaemonWithAuth({ cliHomeDir, forceRestart }) {
+        appendFileSync(${JSON.stringify(markerPath)}, JSON.stringify({ cliHomeDir, forceRestart }) + '\\n');
+      }
+      export async function checkDaemonStatePingAware() { return { status: 'running', pid: 12345 }; }
+      export async function stopLocalDaemon() { throw new Error('unexpected daemon stop'); }
+    `)}`;
+    await writeFile(registerPath, `
+      import { registerHooks } from 'node:module';
+      registerHooks({ resolve(specifier, context, nextResolve) {
+        if (specifier === './daemon.mjs' || specifier === '../../daemon.mjs') {
+          return { url: ${JSON.stringify(stub)}, shortCircuit: true };
+        }
+        return nextResolve(specifier, context);
+      } });
+    `);
+    const login = async (...flags) => {
+      const result = await runNodeCapture([
+        '--import', registerPath, authScriptPath(stackRoot), 'login', '--webapp=stack', '--no-open', ...flags,
+      ], {
+        cwd: stackRoot,
+        env: { ...fixture.env, HAPPIER_SESSION_AUTOSTART_DAEMON: '1' },
+      });
+      assert.equal(result.code, 0, result.stderr);
+    };
+
+    await login();
+    const defaultHome = join(fixture.storageDir, stackName, 'cli');
+    const launches = await readFile(markerPath, 'utf8');
+    assert.deepEqual(launches.trim().split('\n').map(line => JSON.parse(line)), [
+      { cliHomeDir: defaultHome, forceRestart: true },
+    ]);
+    assert.equal((await readFile(join(defaultHome, 'auth-autostart'), 'utf8')).trim(), '1');
+
+    await login(`--identity=${identity}`);
+    const identityHome = join(fixture.storageDir, stackName, 'cli-identities', identity);
+    assert.equal(await readFile(markerPath, 'utf8'), launches, 'named login issued no default or named daemon start');
+    assert.equal((await readFile(join(identityHome, 'auth-autostart'), 'utf8')).trim(), '0',
+      'the native auth subprocess also leaves daemon start to the explicit Stack command');
+  } finally {
+    await fixture.cleanup();
   }
 });

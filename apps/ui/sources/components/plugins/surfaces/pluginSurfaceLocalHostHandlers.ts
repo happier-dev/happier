@@ -110,6 +110,15 @@ export function createPluginSurfaceLocalHostHandlers(
             if (refusal) return refusal;
             const { resource } = parsed;
             const anchor = await readShareSheetAnchor(parsed.anchor, options);
+            if (resource.kind === 'artifact_shared_folder') {
+                const scope = input.deviceScope;
+                if (!scope) return unavailable('plugin_surface_resource_open_unavailable');
+                const { showSharedFolderShareSheet } = await import('@/components/sharing/folders/showSharedFolderShareSheet');
+                const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');
+                if (retired) return retired;
+                showSharedFolderShareSheet({ scope, folder: resource.folder });
+                return null;
+            }
             if (resource.kind === 'design_repo_work') {
                 const scope = input.deviceScope;
                 if (!scope) return unavailable('plugin_surface_resource_open_unavailable');

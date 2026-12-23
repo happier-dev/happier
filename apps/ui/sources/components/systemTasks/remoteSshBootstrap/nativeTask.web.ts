@@ -5,10 +5,10 @@ function nativeSshUnavailable(): Error {
     return new Error('native_ssh_engine_unavailable');
 }
 
-export function readNativeSshTaskCredentials(_spec: Readonly<{
+export async function readNativeSshTaskCredentials(_spec: Readonly<{
     kind: string;
     params: unknown;
-}>): NativeSshTaskCredentials {
+}>): Promise<NativeSshTaskCredentials> {
     throw nativeSshUnavailable();
 }
 

@@ -7,7 +7,7 @@ import { useSimulatorRelayIngestion, type SimulatorRelayTransport, type UseSimul
 import { useMachineLiveStreamRelaySocket } from '@/components/stream/useMachineLiveStreamRelaySocket';
 import { useMachineLiveStreamId } from '@/components/stream/useMachineLiveStreamId';
 import type { RemoteViewerClipboardShortcut } from '@happier-dev/plugin-ui/presentation';
-import { computerScopeKey, publishComputerStatusFrame, publishComputerStreamInputFailure } from '@/sync/domains/computer/computerControlClient';
+import { computerScopeKey, publishComputerStatusFrame, publishComputerStreamReceipt } from '@/sync/domains/computer/computerControlClient';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ComputerScope } from '@/sync/domains/computer/computerControlClient';
 
@@ -82,9 +82,7 @@ export function useComputerScreenStream(input: ComputerScreenStreamInput): Brows
             if (sourceId && machineId) publishComputerStatusFrame(input.scope, sourceId, frame);
         },
         onReceipt: receipt => {
-            if (sourceId && machineId && receipt.terminal === false && receipt.reasonCode) {
-                publishComputerStreamInputFailure(input.scope, sourceId, receipt.reasonCode);
-            }
+            if (sourceId && machineId) publishComputerStreamReceipt(input.scope, sourceId, receipt);
         },
     });
     const sendControl = React.useMemo(() => {

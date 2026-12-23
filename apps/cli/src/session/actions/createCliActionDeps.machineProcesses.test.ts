@@ -48,10 +48,17 @@ import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/app
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
+import { configuration } from '@/configuration';
+import { readSettings } from '@/persistence';
+import { stat } from 'node:fs/promises';
 
 const io = vi.hoisted(() => vi.fn());
 // HTTP and Socket.IO are genuine boundaries; Action routing, exact targeting and codecs stay real.
 vi.mock('socket.io-client', () => ({ io }));
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, stat: vi.fn(fs.stat) };
+});
 
 const responses: unknown[] = [];
 const requests: { method: string; params: unknown }[] = [];
@@ -96,6 +103,43 @@ describe('CLI machine Processes Action transport', () => {
     } }));
   });
   afterEach(() => { releaseHome(); vi.restoreAllMocks(); });
+
+  it.each([
+    ['machines.reachability.inspect', {}],
+    ['machines.guard.get', {}],
+    ['machines.guard.idleStop.keepRunning', { sessionId: 'stopping' }],
+    ['machines.storage.scan.get', {}],
+    ['machines.processes.list', {}],
+  ] as const)('decides %s Account scope once before credential retirement at dispatch', async (actionId, extra) => {
+    const observedProfileChecks: number[] = [];
+    const deps = createCliActionDeps({ ...params, serverIdentityId: 'home', isCredentialCurrent: async () => {
+      observedProfileChecks.push(vi.mocked(stat).mock.calls.filter(([path]) => path === configuration.settingsFile).length);
+      return false;
+    } });
+    const executor = createActionExecutor(deps);
+    const approved = { ...context, presentUserConfirmation: { actionId } };
+    const input = { serverId: 'home', machineId: 'selected', ...extra };
+    await readSettings();
+    vi.mocked(stat).mockClear();
+    // The local profile read is at the filesystem boundary. The lease stops
+    // dispatch before transport performs its separate exact-target check.
+    await expect(executor.execute(actionId, input, approved))
+      .resolves.toMatchObject({ ok: false, errorCode: 'scope-retired' });
+    // Effects can check credential currency during Automation selection,
+    // before the Machine owner has read any profile.
+    expect(observedProfileChecks.filter(count => count > 0)).toEqual([1]);
+    vi.mocked(stat).mockClear();
+    observedProfileChecks.length = 0;
+    await expect(executor.execute(actionId, input,
+      { ...approved, runtimeAccountId: 'different-account' })).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'project_requester_authority_unavailable',
+      details: { reason: 'runtime_account_mismatch' },
+      failureCause: { phase: 'project.requester_admission', nativeErrorReason: 'runtime_account_mismatch' },
+    });
+    expect(observedProfileChecks.filter(count => count > 0)).toEqual([]);
+    expect(requests).toEqual([]);
+  });
 
   it('routes safe service reads and watch intent to the exact Machine through the real CLI factory', async () => {
     const machine = { serverId: 'home', machineId: 'selected' };

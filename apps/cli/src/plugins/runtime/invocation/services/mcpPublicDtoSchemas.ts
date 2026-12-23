@@ -1,27 +1,6 @@
 import { z } from 'zod/mini';
 
-import {
-    AnnotationsSchema,
-    AudioContentSchema,
-    BlobResourceContentsSchema,
-    EmbeddedResourceSchema,
-    GetPromptResultSchema,
-    IconSchema,
-    ImageContentSchema,
-    ListPromptsResultSchema,
-    ListResourcesResultSchema,
-    ListResourceTemplatesResultSchema,
-    PromptArgumentSchema,
-    PromptMessageSchema,
-    PromptSchema,
-    ReadResourceResultSchema,
-    ResourceLinkSchema,
-    ResourceSchema,
-    ResourceTemplateSchema,
-    ResourceUpdatedNotificationParamsSchema,
-    TextContentSchema,
-    TextResourceContentsSchema,
-} from '@modelcontextprotocol/sdk/types.js';
+import { AnnotationsSchema, AudioContentSchema, BlobResourceContentsSchema, EmbeddedResourceSchema, GetPromptResultSchema, IconSchema, ImageContentSchema, ListPromptsResultSchema, ListResourcesResultSchema, ListResourceTemplatesResultSchema, PromptArgumentSchema, PromptMessageSchema, PromptSchema, ReadResourceResultSchema, ResourceLinkSchema, ResourceSchema, ResourceTemplateSchema, ResourceUpdatedNotificationParamsSchema, TextContentSchema, TextResourceContentsSchema } from "@/mcp/sdk/core";
 
 // Keep the SDK's exact child validators. Host-owned containers are native Mini;
 // functional extend/omit would clone the supplier's Classic constructor instead.

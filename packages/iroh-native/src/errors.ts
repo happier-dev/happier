@@ -141,6 +141,7 @@ export type IrohHomeCarrierFailureClass =
 export type IrohHomeCarrierFailureClassification = Readonly<{
   fallbackAllowed: boolean;
   failureClass: IrohHomeCarrierFailureClass;
+  authRefusal?: 'auth-failed';
 }>;
 
 const FALLBACK_ALLOWED: IrohHomeCarrierFailureClassification = {
@@ -175,7 +176,7 @@ const IROH_ERROR_CLASSIFICATIONS: Readonly<Record<IrohErrorCode, IrohHomeCarrier
 const PROBE_REASON_CLASSIFICATIONS: Readonly<Record<string, IrohHomeCarrierFailureClassification>> = {
   'health-unavailable': FALLBACK_ALLOWED,
   'probe-timeout': FALLBACK_ALLOWED,
-  'auth-failed': failClosed('identity-auth'),
+  'auth-failed': { fallbackAllowed: false, failureClass: 'identity-auth', authRefusal: 'auth-failed' },
   'identity-mismatch': failClosed('identity-auth'),
   'features-unavailable': FALLBACK_ALLOWED,
 };

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import Fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
@@ -32,11 +32,12 @@ import { createSessionInputReplyProgressInTx, projectSessionInputRepliesFromTurn
 import { deriveSessionMessageReplyReturnLocalIdV1, SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationResultV1Schema,
     SessionMessageReplyPendingHintV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, FeaturesResponseSchema } from '@happier-dev/protocol';
-import { decodeBase64, encodeBase64 } from 'privacy-kit';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { decodeBase64 } from 'privacy-kit';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { sessionUpdateHandler } from '@/app/api/socket/sessionUpdateHandler';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
-import { createAuthenticatedFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
+import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { SessionPendingAdmissionSettlementResponseV1Schema, SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1 } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema, SessionInputAdmissionReceiptV1Schema,
     settleSessionInputRequestV1, withSessionInputAuthorityV1, withSessionInputRequestV1,
@@ -62,6 +63,7 @@ import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/regist
 import { registerSessionPatchRoute } from '@/app/api/routes/session/registerSessionPatchRoute';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ApiSessionClient } from '../../../../cli/src/api/session/sessionClient';
@@ -81,7 +83,7 @@ import { createKeyedStreamedTranscriptBridge } from '../../../../cli/src/api/ses
 import { projectRuntimeTranscriptEvent, type RuntimeTranscriptProjectionSession } from '../../../../cli/src/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { createSessionTurnLifecycle } from '../../../../cli/src/agent/runtime/session/turn/lifecycle';
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
-import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeBinding } from '../../../../cli/src/agent/runtime/session/input/providerInputOutcome';
+import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeBinding } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { MessageBuffer } from '../../../../cli/src/ui/ink/messageBuffer';
 import { createInitialHostRuntimeActivityMutation } from '../../../../cli/src/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -208,22 +210,26 @@ describe('First-class Discussions service (SQLite)', () => {
         expect(await db.sessionFollowEdge.count({ where: { sourceDiscussion: { createdByAccountId: owner.id } } })).toBe(2);
     });
     it('creates atomic encrypted first-message addressing without changing key custody', async () => {
-        const keys = tweetnacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
+        const owner = await createEnrolledE2eeFixtureAccount();
         const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'e2ee', metadata: '{}' } });
-        const encryptedDataKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
-            recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }));
+        const recipient = await inTx(tx => readAccountSealRecipientInTx(tx, owner.id));
+        if (recipient.kind !== 'other') throw new Error('Expected the enrolled owner to have a current resource recipient');
+        const { encryptedDataKey, recipientContentPublicKeyFingerprint } = await prepareVerifiedOtherResourceRecipientEnvelopeV1({
+            recipient: recipient.recipient, purpose: 'discussion', dataKey: tweetnacl.randomBytes(32),
+            kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes,
+        });
         const request: DiscussionCreateRequestV1 = {
             creationLocalId: crypto.randomUUID(), creationEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) },
-            dataEncryptionKey: encryptedDataKey, expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey),
+            dataEncryptionKey: encryptedDataKey, expectedOwnerContentPublicKeyFingerprint: recipientContentPublicKeyFingerprint,
             titleContent: { t: 'encrypted', c: 'sealed-title' }, participants: [{ kind: 'session', sessionId: session.id }],
             firstMessage: { localId: crypto.randomUUID(), content: { t: 'encrypted', c: 'sealed-question' },
                 requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'B'.repeat(43) }, mentionedAccountIds: [], mentionedSessionIds: [session.id] },
         };
         const created = await createDiscussion({ actorAccountId: owner.id, authentication, request });
+        expect(created.ok, created.ok ? undefined : created.error).toBe(true);
+        if (!created.ok) throw new Error(created.error);
         expect(created).toMatchObject({ ok: true, value: { firstMessage: { seq: 1, content: request.firstMessage.content,
             addressingV1: { throughSeq: 1, participantSessionIds: [session.id] } } } });
-        if (!created.ok) throw new Error(created.error);
         expect(created.value.discussion).toMatchObject({ encryptionMode: 'e2ee', dataEncryptionKey: encryptedDataKey, keyReadiness: true, messageSeq: 1 });
         expect(await createDiscussion({ actorAccountId: owner.id, authentication, request })).toEqual(created);
         const cursor = (await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq;
@@ -251,7 +257,10 @@ describe('First-class Discussions service (SQLite)', () => {
     }>) {
         const machine = runner ? await db.machine.findUniqueOrThrow({ where: { id: runner.machineId } }) : await plainMachine(accountId);
         if (!runner) await db.accessKey.create({ data: { accountId, machineId: machine.id, sessionId, data: 'encrypted' } });
-        const socket = createAuthenticatedFakeSocket(runner ? { data: { ephemeralRunnerAdmission: { kind: 'session-runtime', principal: runner.principal } } } : {});
+        const socket = createAuthenticatedFakeSocket({
+            nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
+            ...(runner ? { data: { ephemeralRunnerAdmission: { kind: 'session-runtime', principal: runner.principal } } } : {}),
+        });
         const presence = createSessionPublisherPresence();
         // Only Socket.IO is replaced. Current publisher admission and all writes remain real.
         sessionUpdateHandler(accountId, socket as never, { connectionType: 'session-scoped', socket, userId: accountId, sessionId } as never,
@@ -869,14 +878,19 @@ describe('First-class Discussions service (SQLite)', () => {
         expect(await publish(origin, run.revision + 1)).toMatchObject({ ok: false });
     });
     it('settles an opaque E2EE Workflow answer through the same original and fails closed when the Discussion key becomes unavailable', async () => {
-        const keys = tweetnacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
+        // A current E2EE client seals the Discussion key to the owner's enrolled Account recipient.
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const recipient = await inTx(tx => readAccountSealRecipientInTx(tx, owner.id));
+        if (recipient.kind !== 'other') throw new Error('Expected the enrolled owner to have a current resource recipient');
+        const { encryptedDataKey, recipientContentPublicKeyFingerprint } = await prepareVerifiedOtherResourceRecipientEnvelopeV1({
+            recipient: recipient.recipient, purpose: 'discussion', dataKey: tweetnacl.randomBytes(32),
+            kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes,
+        });
         const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
             creationLocalId: crypto.randomUUID(), titleContent: { t: 'encrypted', c: 'opaque-title' },
             creationEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) },
-            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
-                recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes })),
-            expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey),
+            dataEncryptionKey: encryptedDataKey,
+            expectedOwnerContentPublicKeyFingerprint: recipientContentPublicKeyFingerprint,
             firstMessage: { localId: crypto.randomUUID(), content: { t: 'encrypted', c: 'opaque-question' }, mentionedAccountIds: [],
                 requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'B'.repeat(43) } },
         } });
@@ -1274,7 +1288,8 @@ describe('First-class Discussions service (SQLite)', () => {
         app.addHook('onResponse', async (request, response) => {
             transportEvents.push(`${request.method} ${request.url.split('?')[0]} ${response.statusCode}`);
         });
-        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+        // The real API admission owner: /v1/features responses need its serializer.
+        enableSchemaValidation(app);
         // Credential verification and Socket.IO forwarding are boundaries. All
         // resource admission, input custody, CLI preparation and writes stay real.
         app.decorate('authenticate', async (request: FastifyRequest) => {
@@ -1823,7 +1838,7 @@ describe('First-class Discussions service (SQLite)', () => {
         return { owner, discussionId };
     }
 
-    it('binds a reserved model Session with a Workflow display title and denies an ungranted Account', async () => {
+    it('binds the reserved model Session with an empty prompt override and denies changed setup', async () => {
         const { owner, discussionId } = await modelDiscussionFixture();
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: '{}' } });
@@ -1838,7 +1853,7 @@ describe('First-class Discussions service (SQLite)', () => {
             return { discussionId, participantSlotId };
         };
         const birth = async (accountId: string, discussionParticipant: Awaited<ReturnType<typeof reserve>>,
-            discussionParticipantLaunch: typeof launch & { title?: string }) => {
+            discussionParticipantLaunch: typeof launch & { title?: string; codingPromptBehaviorOverrides?: { planStepsGuidance?: boolean } }) => {
             const prepared = prepareLayout1SessionCreate({ accountId, tag: crypto.randomUUID(), metadata: JSON.stringify({ v: 1 }),
                 ownerMetadata: { t: 'plain', v: { v: 1 } }, agentState: null, dataEncryptionKey: null, requestedEncryptionMode: 'plain',
                 requestedStorageState: undefined, organizationPlacement: undefined, accountEncryptionMode: 'plain',
@@ -1849,11 +1864,13 @@ describe('First-class Discussions service (SQLite)', () => {
         expect(await birth(owner.id, await reserve(), launch)).toMatchObject({ kind: 'created' });
 
         const discussionParticipant = await reserve();
-        const titledLaunch = { ...launch, title: 'Generated Workflow step title' };
+        const titledLaunch = { ...launch, title: 'Generated Workflow step title', codingPromptBehaviorOverrides: {} };
         expect(await birth(outsider.id, discussionParticipant, titledLaunch))
             .toEqual({ kind: 'rejected', rejection: { reason: 'session-origin-forbidden' } });
         const changedLaunch = { ...titledLaunch, directory: { ...launch.directory, path: '/changed-workspace' } };
         expect(await birth(owner.id, discussionParticipant, changedLaunch))
+            .toEqual({ kind: 'rejected', rejection: { reason: 'session-origin-forbidden' } });
+        expect(await birth(owner.id, discussionParticipant, { ...titledLaunch, codingPromptBehaviorOverrides: { planStepsGuidance: false } }))
             .toEqual({ kind: 'rejected', rejection: { reason: 'session-origin-forbidden' } });
         expect(await db.discussionParticipant.findUniqueOrThrow({ where: { discussionId_participantSlotId: discussionParticipant } }))
             .toMatchObject({ sessionId: null });

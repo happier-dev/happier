@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { SessionReadBatchResponseV1Schema, type SessionReadBatchRequestV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -9,6 +9,8 @@ import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expr
 import { registerSessionMessageRoutes } from './registerSessionMessageRoutes';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { registerSessionReadBatchRoute } from './registerSessionReadBatchRoute';
+import { portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
+import { SESSION_BATCH_MESSAGE_ROLES, SESSION_MESSAGE_PAGE_DEFAULT_LIMIT } from './sessionMessagePageProjection';
 
 describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
     'PostgreSQL Session read-batch and message-page cost',
@@ -60,6 +62,66 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                 await db.sessionMessage.deleteMany({ where: { session: { accountId: owner.id } } });
                 await db.session.deleteMany({ where: { accountId: owner.id } });
                 await db.account.delete({ where: { id: owner.id } });
+            }
+        });
+
+        it('reads reactions once on both sides of the PostgreSQL page chunk boundary', async () => {
+            const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            const other = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            try {
+                const chunkSize = portableQueryMaxChunkSize({ bindingsPerValue: SESSION_BATCH_MESSAGE_ROLES.length + 3 });
+                const allowed = Array.from({ length: chunkSize + 1 }, () => randomUUID());
+                const [first, last, denied] = [allowed[0]!, allowed.at(-1)!, randomUUID()];
+                const limit = SESSION_MESSAGE_PAGE_DEFAULT_LIMIT;
+                await db.session.createMany({ data: [...allowed, denied].map(id => ({
+                    id, accountId: id === denied ? other.id : owner.id, tag: id, metadata: '{}',
+                    encryptionMode: 'plain', seq: id === first ? limit + 1 : 1,
+                })) });
+                const rows = [...Array.from({ length: limit + 1 }, (_, index) => ({
+                    id: randomUUID(), sessionId: first, seq: index + 1,
+                })), { id: randomUUID(), sessionId: last, seq: 1 }, { id: randomUUID(), sessionId: denied, seq: 1 }];
+                await db.sessionMessage.createMany({ data: rows.map(row => ({ ...row, messageRole: 'user',
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'message' } } },
+                })) });
+                const reaction = { kind: 'unicode' as const, emoji: '👍' };
+                const facts = [rows[limit]!, rows[limit + 1]!, rows[0]!, rows[limit + 2]!].map(row => {
+                    const identity = { targetKind: 'session_message' as const, targetId: row.id,
+                        actorId: row.sessionId === denied ? other.id : owner.id };
+                    return { ...identity, equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, null),
+                        encryptedPayload: { t: 'plain' as const, v: reaction } };
+                });
+                await db.messageReaction.createMany({ data: facts });
+                await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
+                    const read = async (sessionIds: string[], options: Partial<SessionReadBatchRequestV1> = {}) => {
+                        let reactionReads = 0;
+                        const stop = observePrismaRequests(db, { before: request => {
+                            if (request.model === 'MessageReaction' && request.action === 'findMany') reactionReads++;
+                        } });
+                        const response = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch',
+                            headers: { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' },
+                            payload: { sessionIds, includeSnapshot: false, includeMessages: true, ...options },
+                        }).finally(stop);
+                        expect(response.statusCode, response.body).toBe(200);
+                        const { results } = SessionReadBatchResponseV1Schema.parse(response.json());
+                        const projectedFacts = results.flatMap(result => result.messages?.status === 200
+                            ? result.messages.body.messages.flatMap(message => message.reactions ?? []) : []);
+                        return { results, reactionReads, projectedFacts };
+                    };
+                    const single = await read(allowed.slice(0, chunkSize));
+                    expect(single).toMatchObject({ reactionReads: 1, projectedFacts: [facts[0]] });
+                    const requested = [first, denied, ...allowed.slice(1)];
+                    const split = await read(requested);
+                    expect(split.results.map(result => result.messages?.status)).toEqual([200, 404, ...allowed.slice(1).map(() => 200)]);
+                    expect(split).toMatchObject({ reactionReads: 1, projectedFacts: facts.slice(0, 2) });
+                    expect(await read([first, last], { latestMessageOnly: true })).toMatchObject({ reactionReads: 0, projectedFacts: [] });
+                    expect(await read([first, last], { messageAfterSeqs: [1, 0] })).toMatchObject({ reactionReads: 1, projectedFacts: facts.slice(0, 2) });
+                });
+            } finally {
+                const accountId = { in: [owner.id, other.id] };
+                await db.messageReaction.deleteMany({ where: { actorId: accountId } });
+                await db.sessionMessage.deleteMany({ where: { session: { accountId } } });
+                await db.session.deleteMany({ where: { accountId } });
+                await db.account.deleteMany({ where: { id: accountId } });
             }
         });
 

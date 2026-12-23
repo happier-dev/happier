@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { ReviewAssumptionSchema } from '../../reviews/ReviewAssumption.js';
 import { ReviewFindingSchema } from '../../reviews/ReviewFinding.js';
+import { ReviewFindingExtensionsSchema } from '../../reviews/findingExtensions.js';
 import { ReviewQuestionSchema } from '../../reviews/ReviewQuestion.js';
 import { ReviewQualityV1Schema } from '../../reviews/reviewPublicationEvidence.js';
 import { ReviewTriageOverlaySchema } from './reviewFindingsV1.js';
@@ -29,6 +30,8 @@ export const ReviewFindingsV2Schema = lazyZodSchema(() => z.looseObject({
   summary: z.string().check(z.minLength(1)),
   overviewMarkdown: z.string().check(z.minLength(1)),
   findings: z.array(ReviewFindingSchema),
+  /** Plugin-reported evidence about the complete execution result, including zero-finding results. */
+  extensions: z.optional(ReviewFindingExtensionsSchema),
   questions: z._default(z.array(ReviewQuestionSchema), []),
   assumptions: z._default(z.array(ReviewAssumptionSchema), []),
   proposedComments: z.optional(ReviewCommentProposalsV1Schema),

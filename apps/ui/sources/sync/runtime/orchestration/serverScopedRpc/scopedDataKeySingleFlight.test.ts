@@ -127,7 +127,7 @@ describe('scoped data-key resolution coalesces concurrent callers', () => {
             serverUrl: 'https://server-b.example.test',
             token: credentials.token, readTransport, encryption: owner,
             machineId: 'machine-1',
-            decryptEncryptionKey: value => owner.decryptEncryptionKey(value),
+            decryptEncryptionKey: value => owner.decryptEncryptionKey(value, { dataKeyPurpose: undefined }),
         });
         const results = await Promise.all([...Array.from({ length: 8 }, () => request(encryption)),
             request(siblingOwner), request(siblingOwner)]);
@@ -160,7 +160,7 @@ describe('scoped data-key resolution coalesces concurrent callers', () => {
         encryption.captureMachineEncryptionContext('machine-1', original);
         const request = () => resolveScopedMachineTransport({ serverId: 'server-b', serverUrl: 'https://server-b.example.test',
             token: credentials.token, readTransport, encryption, machineId: 'machine-1',
-            decryptEncryptionKey: value => encryption.decryptEncryptionKey(value) });
+            decryptEncryptionKey: value => encryption.decryptEncryptionKey(value, { dataKeyPurpose: undefined }) });
         const pending = request();
         try {
             await requested.promise;
@@ -194,7 +194,7 @@ describe('scoped data-key resolution coalesces concurrent callers', () => {
             serverUrl: 'https://server-b.example.test',
             token: credentials.token, readTransport, encryption,
             machineId,
-            decryptEncryptionKey: value => encryption.decryptEncryptionKey(value),
+            decryptEncryptionKey: value => encryption.decryptEncryptionKey(value, { dataKeyPurpose: undefined }),
         });
 
         const [a, b, c, d] = await Promise.all([
@@ -227,16 +227,16 @@ describe('scoped data-key resolution coalesces concurrent callers', () => {
         const scope = { serverId: 'server-b', serverUrl: 'https://server-b.example.test', token: credentials.token,
             machineId: 'machine-1' };
         expectMachineDataKey(await resolveScopedMachineTransport({ ...scope, encryption, readTransport,
-            decryptEncryptionKey: value => encryption.decryptEncryptionKey(value) }), Array.from(new Uint8Array(32).fill(9)));
+            decryptEncryptionKey: value => encryption.decryptEncryptionKey(value, { dataKeyPurpose: undefined }) }), Array.from(new Uint8Array(32).fill(9)));
 
         const wrongSecret = new Uint8Array(32).fill(12);
         const wrongEncryption = await Encryption.create(wrongSecret);
         wrongEncryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
-        expect(await wrongEncryption.decryptEncryptionKey(envelope)).toBeNull();
+        expect(await wrongEncryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined })).toBeNull();
         const wrongReadTransport = createCapturedServerReadTransport({ serverId: scope.serverId,
             profile: { serverUrl: scope.serverUrl }, credentials: { ...credentials, secret: encodeBase64(wrongSecret, 'base64') } });
         expect(await resolveScopedMachineTransport({ ...scope, encryption: wrongEncryption, readTransport: wrongReadTransport,
-            decryptEncryptionKey: value => wrongEncryption.decryptEncryptionKey(value) })).toBeNull();
+            decryptEncryptionKey: value => wrongEncryption.decryptEncryptionKey(value, { dataKeyPurpose: undefined }) })).toBeNull();
         expect(wrongEncryption.getMachineEncryption(scope.machineId)).toBeNull();
         expect(countCalls('/v1/machines/read-batch')).toBe(2);
     });
@@ -299,7 +299,7 @@ describe('scoped data-key resolution coalesces concurrent callers', () => {
             token: 'token',
             sessionId: 'session-1',
             credentials, readTransport,
-            decryptEncryptionKey: value => encryption.decryptEncryptionKey(value),
+            decryptEncryptionKey: value => encryption.decryptEncryptionKey(value, { dataKeyPurpose: undefined }),
         })));
 
         for (const result of results) {
@@ -332,7 +332,7 @@ describe('scoped data-key resolution coalesces concurrent callers', () => {
             token: 'token',
             sessionId,
             credentials, readTransport,
-            decryptEncryptionKey: value => encryption.decryptEncryptionKey(value),
+            decryptEncryptionKey: value => encryption.decryptEncryptionKey(value, { dataKeyPurpose: undefined }),
         })).sessionDataKey;
 
         const [a, b, c, d] = await Promise.all([

@@ -3,7 +3,8 @@ import type { ResourceSpaceMembershipMutationV1 } from '@happier-dev/protocol/co
 import { resolveArtifactAccessBatchInTx, resolveArtifactAccessInTx } from '@/app/artifacts/artifactAccessService';
 import { getArtifactTeamResourceStoredKindsV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SESSION_ORGANIZATION_MAX_FOLDERS, SESSION_ORGANIZATION_MAX_LABELS, SESSION_ORGANIZATION_MAX_TAGS } from '@happier-dev/protocol/sessions/organization/constants';
-import { type CreateOrUpdateSessionOrganizationFolderRequest, type CreateOrUpdateSessionOrganizationTagRequest, type DeleteSessionOrganizationFolderRequest, type DeleteSessionOrganizationLabelRequest, type DeleteSessionOrganizationTagRequest, type ImportLegacySessionOrganizationRequest, type ImportLegacySessionOrganizationResponse, type MoveSessionFolderAssignmentsResponse, type ReorderSessionOrganizationRequest, type SetSessionPinRequest, type MutateSessionTagAssignmentsRequest, type UpsertSessionOrganizationLabelRequest } from '@happier-dev/protocol/sessions/organization/mutations';
+import { type SessionOrganizationFolderWriteRequest, type CreateOrUpdateSessionOrganizationTagRequest, type DeleteSessionOrganizationFolderRequest, type DeleteSessionOrganizationLabelRequest, type DeleteSessionOrganizationTagRequest, type ImportLegacySessionOrganizationRequest, type ImportLegacySessionOrganizationResponse, type MoveSessionFolderAssignmentsResponse, type ReorderSessionOrganizationRequest, type SetSessionPinRequest, type MutateSessionTagAssignmentsRequest, type UpsertSessionOrganizationLabelRequest } from '@happier-dev/protocol/sessions/organization/mutations';
+import { normalizeLegacySessionFolderSortKeysV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import { SESSION_ATTENTION_CHANGED, type SetSessionAttentionStandingRequest } from '@happier-dev/protocol/sessions/organization/standings';
 import { SESSION_ORGANIZATION_MAX_SESSION_APPEARANCES } from '@happier-dev/protocol/sessions/organization/constants';
 import type { SetSessionAppearanceRequest, SetSessionAppearanceResponse } from '@happier-dev/protocol/sessions/organization/appearances';
@@ -14,6 +15,8 @@ import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere
 import { scheduleAccountActivityBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { applyViewerMarkReadBatchInTx } from "@/app/session/personal/readState";
 import { afterTx, inTx } from "@/storage/inTx";
+import { isPresentUserAuthTokenKind } from "@/app/api/utils/requirePresentUser";
+import { readPrismaUniqueConstraint } from "@/storage/prismaErrors";
 import {
     areSessionOrganizationDisplayEnvelopesAllowedForAccount,
     isSessionOrganizationDisplayEnvelopeAllowedForAccount,
@@ -50,6 +53,7 @@ import { validateSessionOrganizationSessionOrderItems } from "./organizationOrde
 import { createVisibleUnarchivedOrganizationSessionWhere } from "./sessionVisibility";
 import type { SessionOrganizationPinRecord, SessionOrganizationTx } from "./types";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 
 type ImportLegacySessionOrganizationErrorCode =
@@ -58,6 +62,9 @@ type ImportLegacySessionOrganizationErrorCode =
     | "session-organization-folder-limit-exceeded"
     | "session-organization-tag-limit-exceeded"
     | "session-organization-label-limit-exceeded";
+
+// Both write paths must finish rolling back before returning their existing typed refusal.
+class SessionOrganizationFolderIdConflict extends Error {}
 
 class SessionOrganizationImportKnownError extends Error {
     constructor(readonly code: ImportLegacySessionOrganizationErrorCode) {
@@ -215,7 +222,7 @@ export async function importLegacySessionOrganization(params: Readonly<{
             }
 
             let importedFolders = 0;
-            for (const folder of params.request.folders) {
+            for (const folder of normalizeLegacySessionFolderSortKeysV1(params.request.folders)) {
                 const result = await upsertSessionOrganizationFolderInTx(tx, {
                     accountId: params.accountId,
                     request: folder,
@@ -313,6 +320,9 @@ export async function importLegacySessionOrganization(params: Readonly<{
         if (error instanceof SessionOrganizationImportKnownError) {
             return { error: error.code };
         }
+        if (error instanceof SessionOrganizationFolderIdConflict) {
+            return { error: "invalid-session-organization-import" };
+        }
         throw error;
     }
 }
@@ -387,10 +397,8 @@ export async function setSessionPinsInTx(tx: SessionOrganizationTx, params: Read
         else {
             // Count retained pin rows plus new pins already admitted in this request.
             if (!pinBudget) {
-                const [pinnedCount, limit] = await Promise.all([
-                    countAccountPinsInTx(tx, params.accountId),
-                    readSessionPinLimitInTx(tx, params.accountId),
-                ]);
+                const pinnedCount = await countAccountPinsInTx(tx, params.accountId);
+                const limit = await readSessionPinLimitInTx(tx, params.accountId);
                 pinBudget = { pinnedCount, limit };
             }
             const budget: Readonly<{ pinnedCount: number; limit: number }> = pinBudget;
@@ -804,10 +812,35 @@ export async function setSessionAppearance(params: Readonly<{
     return await inTx(tx => setSessionAppearanceInTx(tx, params), { isolationLevel: "ReadCommitted" });
 }
 
+// Account organization admission keeps the verified Folder set stable through these writes.
+async function updateSessionOrganizationFolderSortKeysInTx(
+    tx: SessionOrganizationTx,
+    accountId: string,
+    repairs: NonNullable<SessionOrganizationFolderWriteRequest["sortKeyRepairs"]>,
+    updatedAt: Date,
+): Promise<void> {
+    const { sql, identifier } = storageSql();
+    const idCol = identifier("id");
+    const sortKeyCol = identifier("sortKey");
+    for (const chunk of portableQueryChunks({ values: repairs, bindingsPerValue: 3, fixedBindings: 2 })) {
+        const cases = sql.join(chunk.map(({ folderId, sortKey }) => sql.sql`WHEN ${folderId} THEN ${sortKey}`), " ");
+        const ids = sql.join(chunk.map(({ folderId }) => sql.sql`${folderId}`));
+        await tx.$executeRaw(sql.sql`
+            UPDATE ${identifier("SessionOrganizationFolder")}
+            SET ${sortKeyCol} = CASE ${idCol} ${cases} ELSE ${sortKeyCol} END,
+                ${identifier("updatedAt")} = ${updatedAt}
+            WHERE ${identifier("accountId")} = ${accountId} AND ${idCol} IN (${ids})
+        `);
+    }
+}
+
+type UpsertSessionOrganizationFolderResult = Readonly<{ folder: ReturnType<typeof mapSessionOrganizationFolder> }>
+    | { error: "invalid-parent-folder" | "invalid-display-envelope" | "invalid-session-organization-folder" | "session-organization-folder-limit-exceeded" };
+
 export async function upsertSessionOrganizationFolderInTx(tx: SessionOrganizationTx, params: Readonly<{
     accountId: string;
-    request: CreateOrUpdateSessionOrganizationFolderRequest;
-}>): Promise<Readonly<{ folder: ReturnType<typeof mapSessionOrganizationFolder> }> | { error: "invalid-parent-folder" | "invalid-display-envelope" | "session-organization-folder-limit-exceeded" }> {
+    request: SessionOrganizationFolderWriteRequest;
+}>): Promise<UpsertSessionOrganizationFolderResult> {
     await acquireSessionOrganizationMutationAdmissionInTx(tx, params.accountId);
     if (!await isSessionOrganizationDisplayEnvelopeAllowedForAccount({
         tx,
@@ -848,6 +881,18 @@ export async function upsertSessionOrganizationFolderInTx(tx: SessionOrganizatio
     });
     if (!validParentChange) {
         return { error: "invalid-parent-folder" };
+    }
+
+    const repairs = params.request.sortKeyRepairs;
+    const repairedFolderIds = repairs?.map(repair => repair.folderId) ?? [];
+    if (repairs) {
+        const siblings = await findActiveSessionOrganizationFoldersById({ tx, accountId: params.accountId, folderIds: repairedFolderIds });
+        if (!existingFolder || existingFolder.id !== params.request.folderId
+            || existingFolder.parentKey !== params.request.parentFolderKey
+            || siblings.length !== repairedFolderIds.length
+            || siblings.some(sibling => sibling.parentKey !== existingFolder.parentKey)) {
+            return { error: "invalid-session-organization-folder" };
+        }
     }
 
     const parentHash = params.request.parentFolderKey
@@ -894,12 +939,23 @@ export async function upsertSessionOrganizationFolderInTx(tx: SessionOrganizatio
             createdAt: true,
             updatedAt: true,
         },
+    }).catch((error: unknown) => {
+        if (params.request.folderId) {
+            const constraint = readPrismaUniqueConstraint(error);
+            if (constraint && (constraint.index === "SessionOrganizationFolder_pkey"
+                || constraint.index === "PRIMARY"
+                || (constraint.fields?.length === 1 && constraint.fields[0] === "id"))) {
+                throw new SessionOrganizationFolderIdConflict("Folder id is already in use");
+            }
+        }
+        throw error;
     });
 
+    if (repairs) await updateSessionOrganizationFolderSortKeysInTx(tx, params.accountId, repairs, folder.updatedAt);
     await markSessionOrganizationChanged(tx, {
         accountId: params.accountId,
         scope: "folders",
-        folderIds: [folder.id],
+        folderIds: [folder.id, ...repairedFolderIds],
     });
 
     return { folder: mapSessionOrganizationFolder(folder, parent?.id ?? null) };
@@ -907,9 +963,16 @@ export async function upsertSessionOrganizationFolderInTx(tx: SessionOrganizatio
 
 export async function upsertSessionOrganizationFolder(params: Readonly<{
     accountId: string;
-    request: CreateOrUpdateSessionOrganizationFolderRequest;
-}>): Promise<Readonly<{ folder: ReturnType<typeof mapSessionOrganizationFolder> }> | { error: "invalid-parent-folder" | "invalid-display-envelope" | "session-organization-folder-limit-exceeded" }> {
-    return await inTx(async (tx) => await upsertSessionOrganizationFolderInTx(tx, params), { isolationLevel: "ReadCommitted" });
+    request: SessionOrganizationFolderWriteRequest;
+}>): Promise<UpsertSessionOrganizationFolderResult> {
+    try {
+        return await inTx(tx => upsertSessionOrganizationFolderInTx(tx, params), { isolationLevel: "ReadCommitted" });
+    } catch (error) {
+        if (error instanceof SessionOrganizationFolderIdConflict) {
+            return { error: "invalid-session-organization-folder" };
+        }
+        throw error;
+    }
 }
 
 /** Archive one folder, moving its direct children and own assignments to its parent. */
@@ -996,47 +1059,46 @@ export async function setSessionFolderAssignmentsInTx(tx: SessionOrganizationTx,
     folderId: string | null;
     authentication: SessionAccessAuthentication;
 }>): Promise<SetSessionFolderAssignmentResult[]> {
-    await acquireSessionOrganizationMutationAdmissionInTx(tx, params.accountId, params.sessionIds);
+    const { accountId, folderId } = params;
+    await acquireSessionOrganizationMutationAdmissionInTx(tx, accountId, params.sessionIds);
     const accessible = await readAccessibleOrganizationSessionIdsInTx(tx, params);
-    const folderValid = params.folderId === null || (await findActiveSessionOrganizationFoldersById({
+    const folderValid = folderId === null || (await findActiveSessionOrganizationFoldersById({
         tx,
-        accountId: params.accountId,
-        folderIds: [params.folderId],
+        accountId,
+        folderIds: [folderId],
     })).length === 1;
     const assigned = folderValid ? params.sessionIds.filter(id => accessible.has(id)) : [];
     const chunks = (values: readonly string[]) => portableQueryChunks({ values, bindingsPerValue: 1, fixedBindings: 4 });
+    const existing = new Map<string, string>();
+    for (const chunk of chunks(assigned)) {
+        const rows = await tx.sessionFolderAssignment.findMany({
+            where: { accountId, sessionId: { in: [...chunk] } }, select: { sessionId: true, folderId: true },
+        });
+        for (const row of rows) existing.set(row.sessionId, row.folderId);
+    }
+    const changed = assigned.filter(sessionId => (existing.get(sessionId) ?? null) !== folderId);
 
-    if (params.folderId === null) {
-        for (const chunk of chunks(assigned)) {
-            await tx.sessionFolderAssignment.deleteMany({ where: { accountId: params.accountId, sessionId: { in: [...chunk] } } });
+    if (folderId === null) {
+        for (const chunk of chunks(changed)) {
+            await tx.sessionFolderAssignment.deleteMany({ where: { accountId, sessionId: { in: [...chunk] } } });
         }
-    } else if (assigned.length > 0) {
-        const existing = new Set<string>();
-        for (const chunk of chunks(assigned)) {
-            const rows = await tx.sessionFolderAssignment.findMany({
-                where: { accountId: params.accountId, sessionId: { in: [...chunk] } }, select: { sessionId: true } });
-            for (const row of rows) existing.add(row.sessionId);
-        }
-        for (const chunk of chunks(assigned.filter(id => existing.has(id)))) {
+    } else {
+        for (const chunk of chunks(changed.filter(id => existing.has(id)))) {
             await tx.sessionFolderAssignment.updateMany({
-                where: { accountId: params.accountId, sessionId: { in: [...chunk] } }, data: { folderId: params.folderId } });
+                where: { accountId, sessionId: { in: [...chunk] } }, data: { folderId },
+            });
         }
-        for (const chunk of portableQueryChunks({ values: assigned.filter(id => !existing.has(id)), bindingsPerValue: 6 })) {
-            await tx.sessionFolderAssignment.createMany({ data: chunk.map(sessionId => ({
-                accountId: params.accountId, sessionId, folderId: params.folderId! })) });
+        for (const chunk of portableQueryChunks({ values: changed.filter(id => !existing.has(id)), bindingsPerValue: 6 })) {
+            await tx.sessionFolderAssignment.createMany({ data: chunk.map(sessionId => ({ accountId, sessionId, folderId })) });
         }
     }
 
-    await markSessionFolderAssignmentChanged(tx, {
-        accountId: params.accountId,
-        sessionIds: assigned,
-        folderId: params.folderId,
-    });
+    await markSessionFolderAssignmentChanged(tx, { accountId, sessionIds: changed, folderId });
 
     return params.sessionIds.map((sessionId): SetSessionFolderAssignmentResult => {
         if (!accessible.has(sessionId)) return { error: "session-not-found" };
         if (!folderValid) return { error: "invalid-folder" };
-        return { sessionId, folderId: params.folderId };
+        return { sessionId, folderId };
     });
 }
 
@@ -1050,6 +1112,19 @@ export async function setSessionFolderAssignment(params: Readonly<{
         await setSessionFolderAssignmentsInTx(tx, { ...params, sessionIds: [params.sessionId] }),
         { isolationLevel: "ReadCommitted" });
     return result!;
+}
+
+/**
+ * Who may file a saved Workflow in their Folder tree. A Workflow is no Session, so a scoped
+ * credential's Session or Machine grant cannot admit it: the person's own Account or CLI
+ * credential, or a signed Action admission acting for its requester (ORCH-RUNTIME 12-20 #3).
+ * The batch route and the Plain Action executor both consume this one decision.
+ */
+export function isWorkflowFolderFilingAdmitted(request: Readonly<{
+    authTokenKind?: unknown;
+    externalActionExecutionAuthorized?: unknown;
+}>): boolean {
+    return request.externalActionExecutionAuthorized === true || isPresentUserAuthTokenKind(request.authTokenKind);
 }
 
 type SetWorkflowFolderAssignmentResult = Readonly<{ entityKind: 'workflow'; entityId: string; folderId: string | null; previousFolderId: string | null }>
@@ -1267,25 +1342,23 @@ export async function readSessionOrganizationPlacementInTx(tx: SessionOrganizati
     accountId: string;
     sessionId: string;
 }>): Promise<Readonly<{ folderId: string | null; tagIds: string[] }>> {
-    const [folder, tags] = await Promise.all([
-        tx.sessionFolderAssignment.findUnique({
-            where: {
-                accountId_sessionId: {
-                    accountId: params.accountId,
-                    sessionId: params.sessionId,
-                },
-            },
-            select: { folderId: true },
-        }),
-        tx.sessionTagAssignment.findMany({
-            where: {
+    const folder = await tx.sessionFolderAssignment.findUnique({
+        where: {
+            accountId_sessionId: {
                 accountId: params.accountId,
                 sessionId: params.sessionId,
             },
-            select: { tagId: true },
-            orderBy: { tagId: "asc" },
-        }),
-    ]);
+        },
+        select: { folderId: true },
+    });
+    const tags = await tx.sessionTagAssignment.findMany({
+        where: {
+            accountId: params.accountId,
+            sessionId: params.sessionId,
+        },
+        select: { tagId: true },
+        orderBy: { tagId: "asc" },
+    });
     return {
         folderId: folder?.folderId ?? null,
         tagIds: tags.map((tag) => tag.tagId),

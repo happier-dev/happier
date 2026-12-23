@@ -16,7 +16,10 @@ The App submits ordinary input for a running scoped Session to Home, including
 input that arrives while the Session starts. When the person has stopped that
 Session and the Machine has no admitted requester custody to reopen it, Send
 returns `requester_session_custody_unavailable` before Home takes new input.
-The App shows the cause and preserves the draft. An explicit Queue without a
+The App shows the cause and preserves the draft. An API token's Send to that
+stopped Session is refused by the daemon before it opens the request, with
+`requester_account_material_unavailable` and the same
+`session_runs_without_requester_sign_in` reason. An explicit Queue without a
 wake request can still leave input in Pending.
 
 A definite Machine refusal during resume-and-send settles the carried input as
@@ -43,8 +46,18 @@ publication without executing the approved Action again. The decision answers
 with its run record; delivery is a separate fact carried beside it as the
 Session sender's own receipt (`delivery`: accepted, held on the Machine path,
 refused with its typed code and sanitized cause, or outcome unknown). A refused
-delivery never turns a recorded run into a failed decision, and nothing re-sends
-it later: the result stays readable on the approval record.
+delivery never turns a recorded run into a failed decision, and the result stays
+readable on the approval record.
+
+When the asking Session's computer is away, an answer given in the app to a signed
+Session request waits in the Home's Pending queue as host input of the Account that
+decided. This applies only when that Account also asked and the Machine is not a
+managed one. Every other answer keeps its Machine route and records the refusal,
+including an answer given in the terminal CLI. Happier's edit and withdraw Actions
+refuse a queued answer. A person can press **Send again** on the approval while its
+receipt is refused or its outcome is unknown. That sends the recorded answer again
+under the same identity and never runs the approved Action again; a copy that had
+already arrived counts as delivered only when its text is the same.
 
 ## Composer send choices (0.3 development)
 
@@ -65,6 +78,9 @@ same Pending path, so they show as the same choice, and no stored pair changes h
 a message is sent. An explicit per-message **Steer now** keeps its `steer_now`
 action when the Session is inactive or offline. A `steer_if_active` row that cannot
 steer the active turn shows the `steer_unavailable_waiting_for_turn` wait reason.
+When an ordinary Session is ready for a foreground turn and tracked background
+work is still active, a `steer_if_active` message can start the foreground turn
+ahead of automatic inputs waiting for the background work to finish.
 Automatic resume lives in its own **Inactive sessions** group.
 
 Composer shortcuts in development source use the platform modifier: Command on
@@ -217,6 +233,25 @@ close-time write supplies no replay proof, so replacement keeps the uncertainty
 guard. This development correction requires the composed CLI/daemon replay on
 the loaded runtime; source tests alone do not certify it.
 
+## Explicit actions during live settlement (0.3 development)
+
+On an ordinary Machine-hosted Session claim, the current publisher can include
+`acceptedCustodyLocalIds`, a subset of its existing `custodyLocalIds`. Each item
+is an exact held input with observed provider acceptance and a live settlement.
+Home can grant the next explicit action without considering that accepted item
+an unresolved predecessor. Automatic delivery still waits for settlement, with
+the existing native steer pipeline. The hint does not retire a Pending row.
+Inherited or unknown claims, retained context and exact Run input use their
+existing recovery. Older servers can ignore the optional field and rejoin the
+held row; the publisher keeps its existing settlement without invoking it again.
+
+The claim transaction blocks an input when the same local ID already identifies
+different transcript content or a different transcript target. It keeps both
+the committed transcript and the blocked Pending input, and publishes the
+updated queue state. A reopened Home Cloud publisher retains the original
+requester when it rejoins a claim. Only a fresh Home claim allows a vendor
+dispatch.
+
 ## First-input admission and storage failures (development)
 
 Main-runner input is committed to the transcript at receiver admission, before
@@ -226,7 +261,10 @@ permission authority. Execution Run input keeps its separate sidechain settlemen
 Provider acceptance retires Pending custody. A provider input refusal before
 acceptance can retain the original blocked input for explicit retry. The
 transcript projection places those Pending controls at the user anchor, before
-the corresponding failure. In 0.3 development, when the transition owner
+the corresponding failure. Home Cloud and Machine publishers carry available
+typed provider diagnoses on the refused input through `runtimeIssueV1`. The
+Pending read retains the delivery reason and exposes only the content-free
+runtime issue. In 0.3 development, when the transition owner
 confirms a native model apply refusal before prompt dispatch, the current runner
 settles the exact primary Pending input via pre-dispatch rejection. Home retains
 the original content and records `session_model_transition_apply_failed` for
@@ -426,6 +464,28 @@ answer's exact committed message, not the latest assistant text. A strict
 `SessionMessageRefV1` contains the captured Home, Session, and actual committed
 message id; Pending ids, local ids, and turn ids are never message references.
 Normal current access and content-mode checks still precede disclosure.
+
+An API-token invocation's daemon executor holds Home's minted execution token,
+which Home's Session socket does not admit. In 0.3 development that executor
+observes the input through Home instead:
+`GET /v2/sessions/:sessionId/messages/by-local-id/:localId/reply?wait=settled`
+holds the reply read until the original custody has an outcome or is no longer
+`available`, then answers `SessionMessageReplyWaitResultV1` with
+`settled: 'reply'`. It answers `delivery_blocked` when Pending blocks the
+still-queued input: the input stays retryable and its custody stays open, and
+the executor's Pending reader returns the same blocked result as for a block
+before the read. The held read also ends with `session_archived` when the
+Session is archived and `server_shutdown` when Home closes; a caller that leaves
+gets no answer. Access is admitted once when the read is held. The custody
+writer's outcome change, every committed Pending publication, Session archive
+and delete announce `happier:session-input-reply-changed:v1` on the node and its
+cluster peers, and
+the cluster reconcile after a possibly lost push wakes every held read to
+re-read. The executor's existing readers still decide the result from the
+re-read custody and transcript; Home never decrypts content. Without
+`wait=settled` the read is unchanged. An older Home that ignores the opt-in
+answers an unsettled read at once, and the executor settles it once as
+`result_read_failed` with cause `reply_wait_unsupported` instead of polling.
 
 In 0.3 development, `session.input.result.get` with `projection: 'reply'`
 reads that same original reply custody for agents and CLI callers, including
@@ -945,10 +1005,13 @@ lifetime of the existing Session/runtime authority. These retries settle the sam
 `localId`; they never re-inject input into the Agent. The existing typed server
 delay is retained; internal failures reuse the response-loss retry cadence. On
 the first `turn-publication-pending` for a new Turn, the runner waits for its own
-begin for that Turn (which the accepted lifecycle may queue after acceptance) to
-be queued and offered to the Home, then retries at once; only a Turn still
-unpublished after that falls back to the response-loss cadence. The new publication result requires matching 0.3
-development readers and writers under the all-component upgrade contract.
+Begin, which the lifecycle may queue after acceptance. The Machine outbox
+keeps that wait pending across transient delivery failures so the exact Begin
+can bypass its waiting settlement. A matching applied Home receipt resumes
+settlement immediately, a final refusal delivers its typed cause, and retiring
+the originating handle cancels the wait. If Home still reports publication
+pending after an applied receipt, the runner uses the existing response-loss
+cadence. This contract requires matching 0.3 development readers and writers.
 Retries stop on Session close, connection/consumer replacement, exact retirement,
 or a permanent settlement error. Each retry is recorded in the default Session
 file log without writing to the Agent terminal.
@@ -1050,6 +1113,14 @@ seen before any matching input is registered remains replayable. Native events
 without an evidence identity retain their existing unique-text matching behavior.
 
 ## Live runner wake-up recovery (development)
+
+A hosted Session can schedule a wake from its Agent tools. The shared Session
+runner arms the earliest deadline while waiting for input. It offers due wakes
+as one Pending message when the Session is idle. Stop still holds the Session
+until it resumes. The hosting machine seals the pending schedules and the
+claimed batch together, so a restart can offer the same Pending identity again
+if the previous admission was ambiguous. Cancel removes a scheduled wake before
+it enters a batch. Once claimed, Pending owns message delivery and recovery.
 
 Pending counts and versions come from the server's projection. A materialization
 acknowledgement without that projection retains the last server state; it does
@@ -1330,6 +1401,14 @@ In 0.3 development, native team-member and broadcast recipients have no supporte
 New targeted input is admitted only after the daemon's cached server contract reports Pending Input V3; it does not fetch a second feature snapshot merely to decide one send. An unavailable snapshot is not evidence that a target is unsupported: it withholds the capability claim rather than publishing a false negative. Pending Input V3 writes and target claims additionally require the exact target Machine to advertise the current target-admission capability (`sessionInputAdmission` revision 2). That advertisement is a truthful statement that the claim, settlement, blocking, reconnect, and recovery consumers are installed; schema support alone is not enough. Mixed or incomplete components fail before a row is created or claimed and preserve the released main-conversation send path. The server remains authoritative: an old or incomplete component receives the operation-scoped `session_input_target_update_required` result without creating a row. A current accepted resolution binds the exact execution run and expected sidechain, fences the current publisher, and commits through the existing Pending transcript owner. Retries must agree with the committed sidechain and request identity. An unavailable target is blocked or rejected on that exact target path; it never redirects input into the main conversation or another run.
 
 ### Target classification is the daemon's Run registry
+
+In 0.3 development, a sub-run started by an authenticated Run in the same
+Session retains the caller's exact Run ID with its completion report. When the
+report policy requests a wake, the host enqueues the report through this same
+Pending target, using the terminal event's stable delivery identity. Pending
+admission or a matching prior acceptance releases the retained report. An
+unavailable Run stays on the exact target lifecycle without waking the main
+conversation.
 
 The server stores a structurally valid target without knowing whether that `runId` is current for the Session, so an admitted target row starts unclassified. The daemon Execution Run registry is the only classification authority, and it acts before claim, Provider effect, or transcript settlement.
 

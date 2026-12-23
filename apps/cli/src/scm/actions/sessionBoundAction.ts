@@ -1,4 +1,4 @@
-import { ActionRefusalDiagnosticV1Schema, createActionRefusalDetailsV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionRefusalDiagnosticV1Schema, createActionExecuteFailureError, createActionRefusalDetailsV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readPluginErrorRequestIdV1 } from '@happier-dev/cli-common/plugins/errors';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
@@ -50,6 +50,9 @@ import type { createCliScmReviewedMarkAction } from '@/scm/actions/executeScmRev
 import type { executeScmDiffSummaryAction } from '@/scm/actions/executeScmDiffSummaryAction';
 import type { createRepositoryCheckpointTranscriptPageReader } from '@/scm/checkpoints/readRepositoryCheckpointTranscriptPage';
 import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPullRequestComparisonPage';
+import { scmRpcOperationContextStorage } from '@/scm/rpc/operationContext';
+import { readScmRequesterCredentials, runWithScmRequesterCredentials, selectActionRequesterCustody } from '@/scm/accountScope';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 type CurrentMachineControlIdentity = Readonly<{
   machineId: string | null;
   host: string | null;
@@ -68,7 +71,7 @@ export function createSessionBoundScmAction(
     invokeSessionPullRequestBinding: (input: ResolvedSessionPullRequestBindingInputV1, caller?: ActionExecutorContext) => Promise<SessionPullRequestBindingResultV1>;
     normalizeStringValue: (value: unknown) => string | null;
     readCurrentMachineControlIdentity: () => Promise<CurrentMachineControlIdentity>;
-    readTransportSessionOwnerMetadata: (transport: ResolvedSessionTransport) => ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
+    readTransportSessionOwnerMetadata: (transport: ResolvedSessionTransport, context?: ActionExecutorContext) => ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     resolveTransportForSession: (idOrPrefix: string, signal?: AbortSignal, caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>, expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']) => Promise<ResolvedSessionTransport | Readonly<{
     ok: false;
@@ -173,7 +176,7 @@ export function createSessionBoundScmAction(
       // Manage retains its Account shelf access. Use consumes its admitted read
       // only when the stored scope and the source both have no Session.
       if (machineRequesterReviewAccess && admission?.role !== 'use') return true;
-      if (!sessionId) return Boolean(machineRequesterReviewAccess);
+      if (!sessionId) return Boolean(machineRequesterReviewAccess || localRootReviewAccess);
       const { fetchSessionById } = await import("@/session/transport/http/sessionsHttp");
       if (requesterBootstrap) {
         const [{ isAdmittedRequesterSessionBootstrapCurrent }, { isServerProfileHomeIdentity }] = await Promise.all([
@@ -214,7 +217,7 @@ export function createSessionBoundScmAction(
     };
     const readPullRequestComparisonPage = createPullRequestComparisonPageReader(async (action, input) => {
       const result = await executeCanonicalAction('action.invoke', { action, input }, { requiredContributedActionDangerLevel: 'safe' });
-      if (!result.ok) throw new Error(`Pull-request source Action unavailable: ${result.errorCode}`);
+      if (!result.ok) throw createActionExecuteFailureError(result);
       return result.result;
     });
     const machineInventory = requiresExplicitScmMachineTarget(actionId);
@@ -224,6 +227,13 @@ export function createSessionBoundScmAction(
     const machineContext = context as typeof context & Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'requesterSessionBootstrap'>;
     const admission = machineContext.machineAdmission;
     const requesterBootstrap = machineContext.requesterSessionBootstrap;
+    // The local Machine ingress has already authenticated this root and selected its requester.
+    const localRoot = context.authenticatedLocalRootCustody;
+    const receivingContext = scmRpcOperationContextStorage.getStore()?.context;
+    const localRootReviewAccess = !admission && !requesterBootstrap && localRoot
+      && receivingContext?.localActionContext?.authenticatedLocalRootCustody === localRoot
+      && receivingContext.directWorkspaceRequester?.kind === 'owner_person'
+      && receivingContext.directWorkspaceRequester.requester.accountId === requesterAccountId;
     // Capture the current transport authority once per Action, not once per saved body.
     const signedAuthorization = context.externalActionExecutionAuthorization;
     const signedRequester = signedAuthorization?.requesterHttpProjection;
@@ -296,7 +306,6 @@ export function createSessionBoundScmAction(
       const installedScmOwner = localRuntime !== null;
       await localRuntime?.release();
       // Live work for another Account needs the receiving identity owner.
-      const { scmRpcOperationContextStorage } = await import('@/scm/rpc/operationContext');
       const operation = scmRpcOperationContextStorage.getStore();
       const captureScope = method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && context.rpcSessionAuthorization
         && operation?.context.authorization === context.rpcSessionAuthorization ? operation : undefined;
@@ -433,16 +442,26 @@ export function createSessionBoundScmAction(
       });
       const failure = await admission.actionOnHostWorkspace(context as RpcActionExecutorContext);
       if (failure) return { ok: false, ...failure };
-      const { executeScmActionOperation } = await import("@/scm/actions/executeScmActionOperation");
-      return await executeScmActionOperation({
+      const signal = context.signal ?? new AbortController().signal;
+      const materialize = () => executeScmActionOperation({
         actionId,
         input: inputRecord,
         workingDirectory: selectedRoot,
         executeHostingProviderAction,
         emitFileReviewNote,
         accessPolicy: { kind: 'restrictedRoots', roots: [selectedRoot] },
-        ...(context.signal ? { signal: context.signal } : {}),
+        actionContext: context,
+        signal,
       });
+      if (readScmRequesterCredentials()) return await materialize();
+      const custody = selectActionRequesterCustody(context);
+      if (custody.kind !== 'another_account') return await materialize();
+      return await runWithScmRequesterCredentials({
+        account: readRequesterAccountActionContext(custody.authorization),
+        signal,
+        ...(params.machineActionDirectTargetTransport?.prepareRequesterCredentials
+          ? { prepare: params.machineActionDirectTargetTransport.prepareRequesterCredentials } : {}),
+      }, materialize);
     }
     if (context.externalActionTarget?.kind === 'machine') {
       return await executeMachineScmAction(normalizeStringValue(context.externalActionTarget.machineId), inputRecord);
@@ -462,7 +481,7 @@ export function createSessionBoundScmAction(
       return { ok: false, errorCode: transport.code, error: transport.code };
     }
 
-    const metadata = readTransportSessionOwnerMetadata(transport);
+    const metadata = readTransportSessionOwnerMetadata(transport, context);
     // The bound host's location includes a child Run's cwd. An authored cwd
     // never replaces it, and another Session cannot borrow this host's location.
     const boundHostPath = sessionId === params.sessionId ? normalizeStringValue(params.rawSession?.path) : null;

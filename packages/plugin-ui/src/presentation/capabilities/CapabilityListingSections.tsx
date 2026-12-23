@@ -7,6 +7,8 @@ export type HappierCapabilityListingFacts = Readonly<{
   versionNote?: string | null;
   sourceTitle?: string | null;
   license?: string | null;
+  /** Licence of the catalog template that supplied the listing. */
+  catalogTemplateLicense?: string | null;
   links?: Readonly<{ repository?: string; website?: string }> | null;
 }>;
 
@@ -17,6 +19,10 @@ export type HappierCapabilityListingSectionsLabels = Readonly<{
   sourceOnlyTitle?: string;
   current: string;
   currentIn: (source: string) => string;
+  /** The catalog row's second line: what that catalog is to this listing. */
+  sourceNote?: string;
+  /** The item's own link's second line, after its licence: whose project it is. */
+  projectNote?: string;
 }>;
 
 export type HappierCapabilityListingRowProps = Readonly<{
@@ -59,9 +65,11 @@ function linkLabel(url: string): string {
 /** The same optional closing sections in an Add detail, a standalone listing and plugin-authored pages. */
 export function HappierCapabilityListingSections(props: HappierCapabilityListingSectionsProps): ReactElement {
   const { Group, Row } = props.host;
-  const { version, versionNote, sourceTitle, license } = props.facts;
+  const { version, versionNote, sourceTitle, license, catalogTemplateLicense } = props.facts;
   const link = webLink(props.facts.links?.repository) ?? webLink(props.facts.links?.website);
   const hasSource = Boolean(sourceTitle) || link !== null || Boolean(license);
+  const sourceNote = [catalogTemplateLicense, props.labels.sourceNote].filter(Boolean).join(' · ');
+  const linkNote = [license, props.labels.projectNote].filter(Boolean).join(' · ');
   return (
     <>
       {version ? (
@@ -71,11 +79,13 @@ export function HappierCapabilityListingSections(props: HappierCapabilityListing
         </Group>
       ) : null}
       {hasSource ? (
-        <Group testID={`${props.testID}.source`} title={license ? props.labels.sourceTitle : props.labels.sourceOnlyTitle ?? props.labels.sourceTitle}>
-          {sourceTitle ? <Row kind="source" title={sourceTitle} /> : null}
+        <Group testID={`${props.testID}.source`} title={license || (sourceTitle && catalogTemplateLicense)
+          ? props.labels.sourceTitle : props.labels.sourceOnlyTitle ?? props.labels.sourceTitle}>
+          {sourceTitle ? <Row kind="source" title={sourceTitle}
+            {...(sourceNote ? { subtitle: sourceNote } : {})} /> : null}
           {link ? (
             <Row kind="link" testID={`${props.testID}.source.link`} title={linkLabel(link)}
-              {...(license ? { subtitle: license } : {})} onPress={() => props.onOpenExternal(link)} />
+              {...(linkNote ? { subtitle: linkNote } : {})} onPress={() => props.onOpenExternal(link)} />
           ) : license ? <Row kind="license" title={license} /> : null}
         </Group>
       ) : null}

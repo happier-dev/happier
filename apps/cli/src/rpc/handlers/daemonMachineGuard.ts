@@ -15,13 +15,14 @@ import { MachineGuardKeepRunningInputV1Schema,
 import { MachineGuardActivityListInputV1Schema, MachineGuardActivityUndoInputV1Schema } from '@happier-dev/protocol/actions/specs/machineGuardActivity';
 import { isMachineGuardRestorationWayBackV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 import { MachineGuardGetInputV1Schema, MachineGuardWatchInputV1Schema,
+  MachineGuardWarningsWatchInputV1Schema,
   MachineGuardActivityWatchInputV1Schema, type MachineGuardActivityWatchResultV1 } from '@happier-dev/protocol/machines/guard/guardRpcV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { bindMachineResourceRpcAdmission, type MachineResourceRpcTarget } from './machineResourceRpcAdmission';
 
 export type DaemonMachineGuardRoutes = Readonly<{
   target: () => MachineResourceRpcTarget | null;
-  guard: Pick<ReturnType<typeof createGuardWatch>, 'readView' | 'watch'>;
+  guard: Pick<ReturnType<typeof createGuardWatch>, 'readView' | 'watch' | 'watchWarnings'>;
   activity: ActivityLog;
   keepRunning: (input: Readonly<{ sessionId?: string; terminalId?: string }>, requester: GuardViewRequester,
     signal?: AbortSignal) => Promise<Readonly<{ status: 'kept' | 'not_pending' }>>;
@@ -58,6 +59,13 @@ export function registerDaemonMachineGuardRpcHandlers(rpc: RpcHandlerRegistrar, 
     const request = MachineGuardWatchInputV1Schema.parse(raw);
     const admitted = bindAdmission(request, context, false);
     const result = await options.guard.watch({ ...request, serverId: admitted.target.serverId }, admitted.requester, context?.signal);
+    await admitted.assertCurrent();
+    return result;
+  });
+  rpc.registerHandler(RPC_METHODS.DAEMON_GUARD_WARNINGS_WATCH, async (raw: unknown, context?: RpcHandlerContext) => {
+    const request = MachineGuardWarningsWatchInputV1Schema.parse(raw);
+    const admitted = bindAdmission(request, context, false);
+    const result = await options.guard.watchWarnings(request.cursor, admitted.requester, context?.signal);
     await admitted.assertCurrent();
     return result;
   });

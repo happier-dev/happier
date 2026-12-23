@@ -32,6 +32,7 @@ export async function openOpenCodeServerExecutionRunConversation(
     permissionMode: request.configuration?.permissionIntent.value ?? null,
     mcpServers: request.mcpServers,
     mcpService: context.executionRun.services.mcp,
+    ...(context.executionRun.services.inputFiles ? { inputFiles: context.executionRun.services.inputFiles } : {}),
     request,
     signal: context.signal,
   });

@@ -52,6 +52,9 @@ import { installConnectedAccountDescriptorProjection } from '@/sync/domains/conn
 import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import type { PartialOptions } from '@elevenlabs/client';
 import { answerVoiceRealtimePreparationHttpRequest } from '@/dev/testkit/harness/voiceRealtimePreparationHttpBoundary';
+import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
+import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { ELEVENLABS_AGENT_CLIENT_EVENTS } from '../../../../../../packages/plugins/elevenlabs/src/ui/voice/operations';
 import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '../../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -64,6 +67,23 @@ import {
   type DestinationNavigation,
 } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { Text } from '@/components/ui/text/Text';
+
+const HOSTED_ELEVENLABS_SETTINGS = {
+  ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS,
+  billingMode: 'happier',
+} as const;
+
+const ELEVENLABS_AGENT_ID = 'attempt-agent';
+const ELEVENLABS_API_ORIGIN = 'https://api.elevenlabs.io';
+const ELEVENLABS_TEST_CREDENTIAL_REF = 'happier:shared-secret:v1:attempt-elevenlabs-key';
+const ELEVENLABS_TEST_KEY = 'test-elevenlabs-key';
+const elevenLabsCredentialMaterials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
+  resourceId: 'attempt-elevenlabs-key', encryptionMode: 'plain', recipientEnvelope: null,
+  storedContent: { t: 'plain', v: { v: 1, name: 'Voice', kind: 'apiKey', value: ELEVENLABS_TEST_KEY } },
+  entry: { ref: ELEVENLABS_TEST_CREDENTIAL_REF, source: 'shared_resource', relationship: 'owner', name: 'Voice', kind: 'apiKey',
+    encryptionMode: 'plain', owner: null, accessSources: [{ kind: 'account' }], audience: null, ownerAccountId: null,
+    revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+}] });
 
 vi.mock('socket.io-client', async (importOriginal) =>
   (
@@ -222,7 +242,7 @@ async function installElevenLabsLifecycle(
   const entry = BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES.find(
     (value) => value.pluginId === 'happier.voice.elevenlabs',
   );
-  if (!entry || !connection)
+  if (!entry?.declaration.credentials || !connection)
     throw new Error(
       'ElevenLabs fixture requires its declared adapter and Account',
     );
@@ -232,14 +252,33 @@ async function installElevenLabsLifecycle(
   const { writeVoiceProviderSettingsConfig } =
     await import('@/sync/domains/settings/voiceSettings');
   seedVoiceSettings({
-    ...writeVoiceProviderSettingsConfig(
+    ...acceptHostedVoiceProcessing(writeVoiceProviderSettingsConfig(
       getStorage().getState().settings.voice,
       entry.providerId,
-      ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS,
-    ),
+      { ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS, billingMode: 'byo', agentId: ELEVENLABS_AGENT_ID },
+    )),
     providerId: entry.providerId,
     ui: { activityFeedEnabled: false, scopeDefault: 'global' },
   });
+  const { saveAndUseAccountVoiceCredential } = await import('@/voice/credentials/accountVoiceCredential');
+  const settings = getStorage().getState().settings;
+  const configured = saveAndUseAccountVoiceCredential({
+    settings,
+    contribution: { pluginId: entry.pluginId, localId: entry.declaration.id },
+    credentialSlotId: entry.declaration.credentials.slot.id,
+    currentDeclaration: entry.declaration,
+    expectedSettingsVersion: 0,
+    expectedSecretId: null,
+    expectedSecretUpdatedAt: null,
+    value: ELEVENLABS_TEST_KEY,
+    generateId: () => ELEVENLABS_TEST_CREDENTIAL_REF,
+    now: 1,
+  }).settings;
+  getStorage().getState().applySettingsLocal({ voiceSettingsV1: configured.voiceSettingsV1, secrets: [] });
+  const { refreshSavedSecretCatalog } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
+  const scope = getStorage().getState().settingsScope;
+  if (!scope) throw new Error('ElevenLabs fixture requires its settings scope');
+  await refreshSavedSecretCatalog(scope);
   const metadata = {
     path: '/voice-history',
     host: 'test',
@@ -363,8 +402,31 @@ async function restoreAttemptAccount(accountId = 'attempt-account') {
     accountId,
     credentialScope: 'restored-home',
     activation: 'switch',
+    additionalRequestOrigins: [ELEVENLABS_API_ORIGIN],
     request: createSessionReadBatchFetchBoundary(async (url, init) => {
-      const path = new URL(String(url)).pathname;
+      const { origin, pathname: path } = new URL(String(url));
+      if (origin === ELEVENLABS_API_ORIGIN) {
+        expect(new Headers(init?.headers).get('xi-api-key')).toBe(ELEVENLABS_TEST_KEY);
+        if (path === `/v1/convai/agents/${ELEVENLABS_AGENT_ID}`) return Response.json({
+          agent_id: ELEVENLABS_AGENT_ID, tags: ['happier_voice_config_v2'],
+          conversation_config: { conversation: { client_events: ELEVENLABS_AGENT_CLIENT_EVENTS } },
+          platform_settings: {
+            auth: { enable_auth: true }, overrides: { conversation_config_override: {
+              agent: { first_message: true, language: true, prompt: { prompt: true } },
+              conversation: { text_only: true }, tts: { voice_id: true },
+            } },
+          },
+        });
+        if (path === '/v1/convai/conversation/token') return Response.json({ token: 'elevenlabs-test-token' });
+        return Response.json({}, { status: 404 });
+      }
+      if (path === '/v1/account/entity-rows/connected-accounts/purposes') return Response.json({
+        status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } },
+      });
+      if (path === '/v1/account/saved-secrets/resources') return Response.json({
+        resources: elevenLabsCredentialMaterials.resources.map(resource => resource.entry),
+      });
+      if (path === '/v1/account/saved-secrets/resources/materials') return Response.json(elevenLabsCredentialMaterials);
       if (path === '/v1/features') return Response.json(features);
       if (path === '/v1/machines') return Response.json([machineRow]);
       if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
@@ -388,19 +450,6 @@ async function restoreAttemptAccount(accountId = 'attempt-account') {
         getStorage().getState().settings,
       );
       if (preparation) return preparation;
-      if (path === '/v1/voice/token')
-        return Response.json({
-          allowed: true,
-          token: 'hosted-token',
-          leaseId: 'hosted-lease',
-          bindingNonce: 'hosted-nonce',
-          expiresAtMs: Date.now() + 60_000,
-        });
-      if (
-        path === '/v1/voice/session/complete' ||
-        path === '/v1/voice/session/release'
-      )
-        return Response.json({ ok: true });
       return null;
     }),
   });
@@ -582,6 +631,15 @@ describe('useVoiceAttemptControl start admission', () => {
       capabilities.mockClear();
       admission.mockClear();
       for (let index = 0; index < 5; index++) await hook.rerender();
+      expect(capabilities).toHaveBeenCalledTimes(0);
+      expect(admission).toHaveBeenCalledTimes(0);
+
+      await act(async () => getStorage().setState(state => ({
+        settings: { ...state.settings, voice: {
+          ...state.settings.voice, visual: { ...state.settings.voice.visual, defaultAccess: 'use' },
+        } },
+      })));
+      expect(hook.getCurrent().canStart).toBe(true);
       expect(capabilities).toHaveBeenCalledTimes(0);
       expect(admission).toHaveBeenCalledTimes(0);
 
@@ -1024,7 +1082,7 @@ describe('external provider registration reaches the surface', () => {
       providers: {
         [EXTERNAL_PROVIDER_ID]: {
           schemaVersion: declared.declaration.settings.schemaVersion,
-          config: ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS,
+          config: HOSTED_ELEVENLABS_SETTINGS,
         },
       },
     });
@@ -2467,6 +2525,10 @@ describe('useVoiceAttemptControl capture and caption projection', () => {
         </VoicePresence>
       </PluginUiPresentationHostProviderInternal>,
     );
+    await vi.waitFor(() => {
+      expect(publicAttempt).not.toBeNull();
+      expect(publicScreen.findHostByTestId('plugin-voice-caption')).toBeTruthy();
+    });
     expect(publicAttempt).toMatchObject({
       surfaceState: 'error',
       failureKind: 'provider_setup_required',
@@ -2901,7 +2963,7 @@ describe('useVoiceAttemptControl idle targeting', () => {
     const binding = voiceSessionBindingStore.getState().getByControlSessionId(target.sessionId);
     if (!binding) throw new Error('Expected the admitted conversation binding');
     const conversation = { serverId: target.serverId, sessionId: 'native-voice-conversation' };
-    // Native Agent conversations have a distinct hidden Session; the hosted
+    // Native Agent conversations have a distinct hidden Session; the ElevenLabs
     // fixture's default binding otherwise collapses conversation and target.
     await act(async () => {
       getStorage().setState((state) => ({ sessions: { ...state.sessions,

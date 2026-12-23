@@ -36,6 +36,17 @@ describe('shareApprovalPromptRoom', () => {
         expect([bounds.get('failed'), bounds.get('navigate'), bounds.get('choose-window'), bounds.get('long')]).toEqual([76, 130, 178, 196]);
     });
 
+    it('keeps a long request\'s decision whole when its kept first fact is taller than the tray: the fact scrolls (J12 Team defaults)', () => {
+        // A Team defaults request's lead (the whole permission group) made its minimum 900 in a 600 px tray: the
+        // decision sat below the tray. Its head and decision (floor 140) fit, so the card takes the tray and scrolls.
+        const lone = shareApprovalPromptRoom(600, new Map([['team', { natural: 1400, minimum: 900, floor: 140 }]]));
+        expect(lone.get('team')).toBe(600);
+        const shared = shareApprovalPromptRoom(600, new Map([['team', { natural: 1400, minimum: 900, floor: 140 }],
+            ['short', { natural: 120, minimum: 120, floor: 120 }]]));
+        expect(shared.get('short')).toBe(120);
+        expect(shared.get('team')).toBe(480);
+    });
+
     it('never gives a request less than its head and decision, nor more than the tray can show', () => {
         const bounds = shareApprovalPromptRoom(150, new Map([['a', { natural: 400, minimum: 110 }], ['b', { natural: 500, minimum: 110 }]]));
         expect([bounds.get('a'), bounds.get('b')]).toEqual([150, 150]);

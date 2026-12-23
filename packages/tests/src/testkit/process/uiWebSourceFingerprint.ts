@@ -22,10 +22,11 @@ function shouldIgnoreUiWebSourceDir(name: string): boolean {
 
 function shouldIgnoreUiWebWorkspaceDir(name: string, parentDir: string, workspaceDir: string): boolean {
   if (shouldIgnoreUiWebSourceDir(name)) return true;
-  // iroh-native's build-node-addon and browser WASM build write to this Cargo
-  // workspace output. Keep rust sources/lockfiles and unrelated target directories.
+  // iOS vendor archives and frameworks are never inputs to the browser bundle.
+  if ((name === 'vendor' || name === 'Vendor') && parentDir === resolvePath(workspaceDir, 'ios')) return true;
+  // Both the iroh workspace and nested SSH crate write beside their Cargo.toml.
   if (name === 'target'
-    && parentDir === resolvePath(workspaceDir, 'rust')
+    && (parentDir === resolvePath(workspaceDir, 'rust') || resolvePath(parentDir, '..') === resolvePath(workspaceDir, 'rust'))
     && existsSync(resolvePath(parentDir, 'Cargo.toml'))) return true;
   if (parentDir !== workspaceDir) return false;
 

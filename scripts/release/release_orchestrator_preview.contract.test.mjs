@@ -431,8 +431,8 @@ test('promote-ui prepares OTA bytes without secrets and publishes the exact boun
 
   const script = await loadFile('scripts/pipeline/expo/ota-update.mjs');
   assert.match(script, /eas-cli@\$\{easCliVersion\}/);
-  assert.match(script, /resolveMobileAppEnvironmentConfig\(normalizedEnvironment\)\.updatesChannel/);
-  assert.match(script, /--channel/);
+  assert.match(script, /const updateLane = otaProfileEnv\.EXPO_UPDATES_CHANNEL \|\| resolveMobileAppEnvironmentConfig\(appEnvironment\)\.updatesChannel/);
+  assert.match(script, /'--channel',\s*updateLane/);
   assert.match(script, /resolveExpoInteractivity/);
   assert.match(script, /--message/);
   assert.match(script, /--skip-bundler/);

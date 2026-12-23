@@ -69,6 +69,7 @@ export const serverFeatureRegistry = Object.freeze([
     register([], () => ({ capabilities: { changes: { cursorHeaderVersion: 1 } } })),
     register(['artifacts'], () => resolveArtifactQueryHintsFeature()),
     register(['account'], (env) => resolvePublicProfilesFeature(env)),
+    register(['account'], () => ({ features: { account: { signInsChangeFeed: { enabled: true } } } })),
     register([], () => resolveAccountStoredContentCompatibilityFeature()),
     register([], (env) => resolveAccountDirectoryFeature(env)),
     register([], () => resolveSessionProtocolCapabilitiesFeature()),
@@ -140,6 +141,7 @@ export const serverFeatureRegistry = Object.freeze([
         return {
             capabilities: {
                 mediaSources: {
+                    klipyConfigured: !!readServerConfig(env, INTEGRATIONS_SERVER_CONFIG.HAPPIER_KLIPY_APP_KEY),
                     ...(iconifyApiUrl ? { iconifyApiUrl } : {}),
                     pexelsConfigured: !!readServerConfig(env, INTEGRATIONS_SERVER_CONFIG.HAPPIER_PEXELS_ACCESS_KEY),
                     pixabayConfigured: !!readServerConfig(env, INTEGRATIONS_SERVER_CONFIG.HAPPIER_PIXABAY_ACCESS_KEY),

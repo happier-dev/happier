@@ -92,7 +92,18 @@ it.each([
     }
 });
 
-it('shows only the admitted API credential for the chosen controller and never uses a native Agent probe', async () => {
+it.each([
+    { kind: 'credential', source: 'resource', selected: true, expected: 'API credential ready' },
+    { kind: 'native', source: 'resource', selected: true, expected: 'API credential ready' },
+    { kind: 'credential', source: 'agent', selected: true, expected: 'API credential ready' },
+    { kind: 'native', source: 'agent', selected: true, expected: 'API credential ready' },
+    { kind: 'native', source: 'agent', selected: true, updateNeeded: true, expected: 'Update the Agent' },
+    { kind: 'native', source: 'agent', selected: false, expected: 'Native ready' },
+    { kind: 'native', source: 'missing', selected: false, expected: 'Credential unavailable' },
+    { kind: 'native', source: 'ambiguous', selected: true, expected: 'Credential unavailable' },
+] as const)('reads $source Cloud purpose for $kind Where (selected=$selected)', async (scenario) => {
+    const { kind, source, selected, expected } = scenario;
+    const updateNeeded = 'updateNeeded' in scenario && scenario.updateNeeded;
     const home = createHomeGovernanceHarness();
     installHomeGovernanceBoundaries(home);
     const accountId = 'api-cloud-requester';
@@ -113,19 +124,36 @@ it('shows only the admitted API credential for the chosen controller and never u
         serviceId: service.localId, pluginId: service.pluginId, provenance: 'external', sourceKind: 'package',
         availability: { state: 'available', reason: 'ready' }, diagnostics: [],
     });
-    const { projection } = createReadyMachineAgentInventoryFixture([]);
+    const { projection, capabilities } = createReadyMachineAgentInventoryFixture([{ agentId: 'codex', title: 'Codex' }]);
+    const agent = projection.agentsById.codex!;
+    const cli = capabilities.results['cli.codex']!;
+    home.answer(serverId, ACP_CATALOG_ROWS_ROUTE_V1, {
+        body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } },
+    });
+    network.respond(RPC_METHODS.CAPABILITIES_DETECT, { ...capabilities, results: { 'cli.codex': {
+        ...cli, data: { ...cli.data, cloudSupport: updateNeeded ? 'agent_cli_update_required' : 'supported',
+            // This branch exercises the Agent Setup action. Manual update is covered above.
+            update: { ...cli.data.update, supported: true },
+        },
+    } } });
     network.respond(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, {
         protocolVersion: 1, projection: { ...projection,
             installedPackagesById: { [service.pluginId]: { id: service.pluginId, enabled: true, displayName: 'API Cloud',
                 source: { kind: 'builtin', locator: service.pluginId } } },
-            resourcesById: { [purpose.consumer.localId]: { id: purpose.consumer.localId, pluginId: service.pluginId,
-                resourceKind: 'config', path: 'cloud.json', connectedAccountPurposes: [{ purpose: purpose.purpose, serviceRefs: [service] }] } },
+            agentsById: { codex: source === 'agent' || source === 'ambiguous' ? {
+                ...agent, identity: purpose.consumer,
+                connectedAccounts: [{ purpose: purpose.purpose, service, materializationKinds: ['httpHeaders'], credentialKinds: ['token'] }],
+            } : agent },
+            resourcesById: source === 'resource' || source === 'ambiguous' ? { [purpose.consumer.localId]: {
+                id: purpose.consumer.localId, pluginId: service.pluginId,
+                resourceKind: 'config', path: 'cloud.json', connectedAccountPurposes: [{ purpose: purpose.purpose, serviceRefs: [service] }],
+            } } : {},
             familiesById: { connectedAccounts: { family: 'connectedAccounts', entriesById: { [entry.id]: entry } } },
         },
     });
     home.answer(serverId, '/v1/account/entity-rows/connected-accounts/purposes', {
         body: { status: 'present', revision: 1, content: { t: 'plain', v: {
-            key: 'purposes', value: { v: 1, bindings: [{ purpose, target: { kind: 'account', account: ref } }] },
+            key: 'purposes', value: { v: 1, bindings: selected ? [{ purpose, target: { kind: 'account', account: ref } }] : [] },
         } } },
     });
     home.answer(serverId, '/v1/account/profile', {
@@ -133,23 +161,37 @@ it('shows only the admitted API credential for the chosen controller and never u
             revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz',
             configurationReady: false, configurationRevision: null, scopes: [] }] },
     });
+    const credential = { purpose, checkingKey: 'Checking credential', unavailableKey: 'Credential unavailable',
+        missingKey: 'Connect an API credential', readyKey: 'API credential ready' };
+    const nativeReadiness = { kind: 'native' as const, credential, readyKey: 'Native ready',
+        installKey: 'Install the Agent', updateKey: 'Update the Agent', signInKey: 'Sign in natively' };
     const declaration: AgentUiCloudDeclarationV1 = {
         destination: { labelKey: 'Cloud', titleKey: 'Cloud', mark: 'cloud' },
         environment: { requiredKey: 'Environment required', fields: [{ key: 'id', labelKey: 'Environment', kind: 'text' }], selection: { kind: 'savedId' } },
-        readiness: { kind: 'credential', purpose, checkingKey: 'Checking credential', unavailableKey: 'Credential unavailable',
-            missingKey: 'Connect an API credential', readyKey: 'API credential ready' },
+        readiness: kind === 'native' ? nativeReadiness : { kind: 'credential', ...credential },
         payer: { labelKey: 'Your connected account' },
     };
     const translate = (key: string) => key;
-    const controllerProps = { scope: { serverId, accountId }, targetKey: 'fixture-api-cloud', machineId,
+    const controllerProps = { scope: { serverId, accountId }, targetKey: buildAgentUniverseBackendTargetKey('codex'), machineId,
         awaitingPreparation: false, awaitingWake: false, controller: 'ready' as const, openAgentSetup: () => {} };
+    const nativeProbeCount = () => network.requests.filter(request => request.targetId === machineId
+        && request.method === RPC_METHODS.CAPABILITIES_DETECT).length;
+    const previousNativeProbes = nativeProbeCount();
+    await import('@/sync/ops/actions/defaultActionExecutor');
     const mounted = await renderScreen(<AgentCloudReadiness declaration={declaration} translate={translate} controllerProps={controllerProps} />);
     try {
         await vi.waitFor(() => expect(mounted.getTextContent(), JSON.stringify({
             ui: mounted.tree.toJSON(), home: home.requests.map(request => request.path),
             rpc: network.requests.map(request => request.method),
-        })).toContain('API credential ready'));
-        expect(network.requests.some(request => request.targetId === machineId && request.method === RPC_METHODS.CAPABILITIES_DETECT)).toBe(false);
+        })).toContain(expected), { timeout: 5000 });
+        expect(nativeProbeCount() - previousNativeProbes).toBe(
+            kind === 'native' && (source === 'agent' || source === 'resource') ? 1 : 0,
+        );
+        if (kind === 'native') {
+            expect(mounted.getTextContent()).not.toContain('Sign in natively');
+            if (updateNeeded) expect(mounted.getTextContent()).not.toContain('API credential ready');
+        }
+        if (expected !== 'API credential ready') return;
         const reads = home.requests.length;
         await mounted.update(<AgentCloudReadiness declaration={declaration} translate={translate} controllerProps={{
             ...controllerProps, scope: { serverId, accountId: 'foreign-account' },

@@ -10,7 +10,7 @@ import { createPluginReloadController } from '@/plugins/runtime/reload/controlle
 import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploymentChildRequesterHarness';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -189,7 +189,7 @@ describe('admitted requester Action projection', () => {
       });
       if (!invocation) throw new Error('Missing terminal list invocation');
       const wire = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose, invocation,
-        credentials: encodeRequesterCredentials(terminal, { requesterAccountId: accountId, targetOwnerAccountId: accountId }),
+        credentials: await encodeRequesterCredentials(terminal, { requesterAccountId: accountId, targetOwnerAccountId: accountId }),
         installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
       vi.spyOn(axios, 'get').mockImplementation(async (url: string, options) => {
         expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
@@ -238,7 +238,7 @@ describe('admitted requester Action projection', () => {
   it('restores a projected legacy Terminal only from its own active, matching predecessor', async () => {
     const secret = new Uint8Array(32).fill(41);
     const installed: StoredCredentials = { token: 'installed', encryption: { type: 'legacy', secret } };
-    const requester = persistence.decodeStoredCredentials(encodeRequesterCredentials({ ...installed, token: 'requester' }));
+    const requester = persistence.decodeStoredCredentials(await encodeRequesterCredentials({ ...installed, token: 'requester' }));
     if (requester?.encryption?.type !== 'dataKey') throw new Error('Expected projected Terminal credentials');
     const restore = (credentials: StoredCredentials, owner = 'owner') => restoreLocalRequesterAccountContentRoot({
       requester, requesterAccountId: 'owner', readInstalledCredentials: async () => credentials,
@@ -1008,7 +1008,7 @@ describe('admitted requester Action projection', () => {
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
       const purpose = { kind: 'external_action' } as const;
       const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-        credentials: encodeRequesterCredentials(credentials), installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
+        credentials: await encodeRequesterCredentials(credentials), installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
         randomBytes: nacl.randomBytes });
       // Exercise the exact production initializer without starting a daemon or its background services.
       // This remains sensitive to either call site being wired to the canonical identity address.
@@ -1686,7 +1686,7 @@ describe('admitted requester Action projection', () => {
     const purpose = { kind: 'external_action' } as const;
     const ingress = new AbortController();
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-      credentials: { ...encodeRequesterCredentials(credentials), token: credentials.token },
+      credentials: { ...await encodeRequesterCredentials(credentials), token: credentials.token },
       installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes });
     const prepared = await requesterAccountOwner.prepareInstalledRequesterAccountActionContext({ authorization: sealed,
       purpose, machineId: 'machine', serverId: 'home-profile', serverHttpBaseUrl: 'https://requester-home.test',
@@ -2020,13 +2020,13 @@ describe('admitted requester Action projection', () => {
       directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
     const envelope = sealExternalActionRequestV2({ writePolicy, material, binding, input: spawn,
       projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: nacl.randomBytes });
-    const prepare = (custodianAccountId: string, authenticatedOwnAccountId: string) => {
+    const prepare = async (custodianAccountId: string, authenticatedOwnAccountId: string) => {
       const signedRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'boxed-account-root', binding: {
         ...binding, custodianAccountId, accountEncryptionMode: 'e2ee', machineId: 'machine', installationId: 'installation',
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       } });
       const sealed = sealExternalActionRequesterAccountContextV1({ authorization: signedRoot, purpose,
-        credentials: encodeRequesterCredentials({ token: 'requester-bob', encryption }),
+        credentials: await encodeRequesterCredentials({ token: 'requester-bob', encryption }),
         installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes });
       return requesterAccountOwner.prepareRequesterAccountActionContext({
         authorization: sealed, purpose, machineId: 'machine', installationId: 'installation',
@@ -2093,7 +2093,7 @@ describe('admitted requester Action projection', () => {
       environmentId: 'env-1', deploymentChildRoot: true,
     } });
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: signedRoot, purpose,
-      credentials: encodeRequesterCredentials({ token: 'requester-bob', encryption }),
+      credentials: await encodeRequesterCredentials({ token: 'requester-bob', encryption }),
       installationPublicKey: peerInstallation.publicKey, randomBytes: nacl.randomBytes });
     const prepare = (receivingCustodianAccountId: string | undefined, authenticatedOwnAccountId: string) =>
       requesterAccountOwner.prepareRequesterAccountActionContext({
@@ -2215,7 +2215,7 @@ describe('admitted requester Action projection', () => {
     const openInput = { authorization: sealed, purpose: sealInput.purpose, machineId: 'machine', installationId: 'installation',
       serverIdentityId: 'stable-home', installationPrivateKey: installation.secretKey };
     expect(openExternalActionRequesterAccountContextV1(openInput)).toEqual({
-      ...encodeRequesterCredentials(credentials), token: credentials.token,
+      ...await encodeRequesterCredentials(credentials), token: credentials.token,
     });
     const runStartPurpose = { kind: 'machine_rpc' as const, method: SESSION_RPC_METHODS.EXECUTION_RUN_START };
     await expect(seal({ ...sealInput, purpose: { ...runStartPurpose, params: { approvalProfileId: null } } }))
@@ -2897,7 +2897,7 @@ describe('admitted requester Action projection', () => {
       ...(actionId === ACTION_INVOKE_ACTION_ID_V1 ? {
         deploymentReadAdmission: {
           actionId,
-          action: parseQualifiedPluginActionId(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1),
+          action: parseQualifiedPluginActionId(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1),
           telemetryCollector: { serverId: 'stable-home', environmentIds: [candidate.input.environmentId] },
         },
         deploymentTelemetryRead: [{ environmentId: candidate.input.environmentId, revision: 1, capabilities: { metrics: true } }],

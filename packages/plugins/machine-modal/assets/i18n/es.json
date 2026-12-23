@@ -9,5 +9,17 @@
   "machineModal.presentation.description": "Entornos aislados en la nube bajo demanda",
   "machineModal.presentation.ready": "Cuenta conectada",
   "machineModal.presentation.unavailable": "Cuenta no disponible",
-  "machineModal.presentation.customSize": "Tamaño personalizado"
+  "machineModal.presentation.customSize": "Tamaño personalizado",
+  "plugins.machine.modal.actions.check": "Comprobar disponibilidad de Modal",
+  "plugins.machine.modal.actions.options": "Consultar opciones de Modal",
+  "plugins.machine.modal.actions.acquire": "Aprovisionar un Modal Sandbox de duración limitada",
+  "plugins.machine.modal.actions.reconcile": "Recuperar el Modal Sandbox conservado",
+  "plugins.machine.modal.actions.bootstrap": "Resolver transporte privado de arranque de Modal",
+  "plugins.machine.modal.actions.inspect": "Inspeccionar el Modal Sandbox conservado",
+  "plugins.machine.modal.actions.destroy": "Finalizar el Modal Sandbox específico",
+  "plugins.machine.modal.actions.prepare-build": "Preparar imagen de Modal",
+  "plugins.machine.modal.actions.prepare-inspect": "Inspeccionar imagen preparada de Modal",
+  "plugins.machine.modal.actions.prepare-destroy": "Eliminar imagen preparada de Modal",
+  "plugins.machine.modal.actions.exec": "Ejecutar E/S privada de arranque de Modal",
+  "plugins.machine.modal.actions.put-file": "Escribir el archivo privado de arranque de Modal"
 }

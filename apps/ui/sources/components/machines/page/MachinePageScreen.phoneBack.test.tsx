@@ -31,18 +31,18 @@ const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessi
 beforeEach(() => { installReactDomPortalBoundaryForTests(); });
 afterEach(() => { standardCleanup(); vi.restoreAllMocks(); probe.rpc.mockReset(); });
 
-async function mountMachinePage() {
+async function mountMachinePage(present = true) {
     const serverId = 'srv_machine_back';
     await prepareSessionDraftPersistenceStorage();
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://machine-back.example.test', serverIdentityId: serverId });
     onTestFinished(() => connection.dispose());
     const machine = createMachineFixture({ id: 'back-machine', active: false, activeAt: 0, storageMode: 'plain', isShared: false });
-    storage.setState({ isDataReady: true, isSessionDraftsReady: true, machines: { [machine.id]: machine },
-        machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true, machines: present ? { [machine.id]: machine } : {},
+        machineListByServerId: { [serverId]: present ? [machine] : [] }, machineListStatusByServerId: { [serverId]: 'idle' } });
     probe.rpc.mockImplementation(() => new Promise(() => {}));
     const screen = await renderScreen(<AuthProvider initialCredentials={connection.credentials}><MachinePageScreen /></AuthProvider>);
     onTestFinished(() => screen.unmount());
-    expect(screen.findByTestId('machine-detail-header')).not.toBeNull();
+    if (present) expect(screen.findByTestId('machine-detail-header')).not.toBeNull();
     return screen;
 }
 
@@ -65,4 +65,19 @@ it('a phone Machine page hides the navigation header it replaces, so one way bac
         && 'headerShown' in node.props.options).map(node => node.props.options.headerShown);
     expect(declared).toContain(false);
     expect(declared).not.toContain(true);
+});
+
+it('a removed Machine drops the header that described it and leads back to Machines', async () => {
+    // Live at 390 (App 00d580f5434): "Start sessions here and see what runs on this machine." stood over "Machine not found".
+    probe.width = 390;
+    const screen = await mountMachinePage(false);
+    await vi.waitFor(() => expect(screen.findByTestId('machine-detail-not-found')).not.toBeNull());
+    expect(screen.findByTestId('machine-detail-header')).toBeNull();
+    expect(screen.findByTestId('machine-detail-not-found-back')).not.toBeNull();
+    // The phone hides the navigation header only for the machine's own; with that gone, it keeps the way back.
+    const declared = screen.tree.findAll(node => node.props.options && typeof node.props.options === 'object'
+        && 'headerShown' in node.props.options).map(node => node.props.options.headerShown);
+    expect(declared).toContain(true);
+    // Opened from a link nothing stands behind the page, so the header carries its own way to Machines.
+    expect(screen.tree.findAll(node => typeof node.props.options?.headerLeft === 'function').length).toBeGreaterThan(0);
 });

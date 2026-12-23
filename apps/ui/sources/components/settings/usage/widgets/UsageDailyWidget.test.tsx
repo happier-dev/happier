@@ -1,10 +1,11 @@
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
+import { Dimensions, StyleSheet } from 'react-native';
 import { GestureDetector } from 'react-native-gesture-handler';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
-import { StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FRESHNESS_LINE_METRICS, HappierDataValuesMenuContext, StackedSeriesChart, type HappierDataValuesMenuEntry, resolveHappierWidgetSummaryHeightPx } from '@happier-dev/plugin-ui/presentation';
 import { normalizeUsageQuery, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
@@ -21,6 +22,8 @@ import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { usageSourceTitle } from '@/sync/domains/usage/usageLabels';
 import { UsageDailyWidget } from './UsageDailyWidget';
+import { usagePartialHistoryLabel } from './usageBodyKit';
+import { UsageWidgetPageHeaderContext } from './usageWidgetPageContext';
 import { UsageFlowWidget } from './UsageFlowWidget';
 import { UsageWidgetBody } from './UsageWidgetBody';
 import { ScrubLens } from '../UsageScrubLens';
@@ -77,6 +80,68 @@ function fixture(values: readonly (number | null)[], endMs: number, byAgent = tr
 }
 
 describe('Daily period chart', () => {
+  it('draws the recorded 30-day Home skyline and distinguishes the running Usage day', async () => {
+    const now = start + 29 * day + 3_600_000;
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const props = fixture(Array.from({ length: 30 }, (_, index) => 100 + index), now,
+      true, 'day', undefined, false, { relative: '30days' });
+    const screen = await renderControls(
+      <WidgetPresentationProvider value={{ size: 'wide', footprint: { columns: 2, columnSpan: 2, rowSpan: 1, width: 'full', height: 'regular' },
+        geometry: { width: 900, height: 240 } }}>
+        <UsageDailyWidget {...props} />
+      </WidgetPresentationProvider>,
+    );
+    expect(screen.findHostByTestId('daily.chart-bar-0-0-dots')).toBeTruthy();
+    expect(screen.findHostByTestId('daily.chart-bar-29-0-current-dots')).toBeTruthy();
+    // Like every Home card it leads with its figure: the running day's total beside the skyline.
+    expect(screen.getTextContent()).toMatch(/129\s*tokens today/);
+    await screen.pressByTestIdAsync('daily.chart-values-toggle');
+    expect(screen.findHostByTestId('daily.chart-values-row-29')?.props.accessibilityLabel).toContain('129');
+  });
+
+  it.each([
+    { on: 'a desktop', window: 1440, body: 1046, note: true, stacked: false },
+    { on: 'a phone', window: 390, body: 324, note: false, stacked: true },
+  ])('fits the Home skyline, its dates and its lines into the room the card holds on $on', async ({ window, body, note, stacked }) => {
+    // Home keeps this card at one height while its read settles: 116 px of body (live, 390 and 1440).
+    const room = 116;
+    const now = start + 29 * day + 3_600_000;
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width: window, height: 844, scale: 1, fontScale: 1 });
+    const props = fixture(Array.from({ length: 30 }, (_, index) => 100 + index), now, true, 'day', undefined, false, { relative: '30days' });
+    let caption: string | null = null;
+    // The card's ⋯ menu takes the chart's "Show all", as on Home.
+    let menuEntry: HappierDataValuesMenuEntry | null = null;
+    const lend = (_key: string, entry: HappierDataValuesMenuEntry | null) => { menuEntry = entry; };
+    const screen = await renderControls(
+      <WidgetFrameBodyCaptionContext.Provider value={next => { caption = next; }}>
+      <WidgetPresentationProvider value={{ size: 'wide', footprint: { columns: 2, columnSpan: 2, rowSpan: 1, width: 'full', height: 'compact' },
+        geometry: { width: body, height: room } }}>
+        <HappierDataValuesMenuContext.Provider value={lend}><UsageDailyWidget {...props} /></HappierDataValuesMenuContext.Provider>
+      </WidgetPresentationProvider>
+      </WidgetFrameBodyCaptionContext.Provider>,
+    );
+    expect(screen.getTextContent()).toMatch(/129\s*tokens today/);
+    const noteLine = screen.findAllHostsByTestId('daily.coverage').length > 0;
+    expect(noteLine).toBe(note);
+    // An incomplete history is said once: on its own line, or in the caption where there is no line for it.
+    expect(String(caption).endsWith(usagePartialHistoryLabel())).toBe(!note);
+    // `fitHeight` is the room for the whole closed chart: its plot takes what its dates leave.
+    const fit = screen.findByType(StackedSeriesChart).props.fitHeight as number;
+    const figure = stacked ? resolveHappierWidgetSummaryHeightPx({ unit: true, sentence: false, hairline: false, widthPx: body }) + 8 : 0;
+    expect(fit + figure + (noteLine ? 10 + HAPPIER_FRESHNESS_LINE_METRICS.minHeightPx : 0)).toBeLessThanOrEqual(room);
+    // …and stays a chart: at least 48 px of plot over the dates.
+    expect(fit).toBeGreaterThanOrEqual(48 + 18);
+
+    // Open, the exact values stand where the chart stood, scrolling inside the same held room.
+    await act(async () => { menuEntry!.onPress(); });
+    expect(screen.findHostByTestId('daily.chart-bar-0-0-dots')).toBeNull();
+    expect(screen.findHostByTestId('daily.chart-values-row-0')).toBeTruthy();
+    const values = StyleSheet.flatten(screen.findHostByTestId('daily.chart-values-scroll')!.props.style).height as number;
+    expect(values).toBeGreaterThanOrEqual(60);
+    expect(values + (noteLine ? 10 + HAPPIER_FRESHNESS_LINE_METRICS.minHeightPx : 0)).toBeLessThanOrEqual(room);
+  });
+
   it.each(['tokens', 'cost'] as const)('leaves recorded single-Agent %s bars eligible for peaks in incomplete history', async metric => {
     const endMs = start + 5 * day;
     vi.spyOn(Date, 'now').mockReturnValue(endMs + day);
@@ -248,6 +313,24 @@ describe('Daily period chart', () => {
     </WidgetFrameBodyIdentityContext.Provider>);
     expect(lent.at(-1)?.title).toBe(t('usage.board.page.dailyUsage'));
   });
+  it('names the card for money when its bars draw cost, from the first read and once settled (USAGE 346 D9)', async () => {
+    const { UsageWidgetBody } = await import('./UsageWidgetBody');
+    const query = normalizeUsageQuery({ period: { relative: '7days' }, metric: 'cost' });
+    const first: (WidgetFrameBodyIdentity | null)[] = [];
+    const facts = { authority: { serverId: 'home', accountId: 'usage-account' }, query, slice: null, pending: true, error: null,
+      refresh: async () => {} };
+    await renderScreen(<WidgetFrameBodyIdentityContext.Provider value={(identity) => { first.push(identity); }}>
+      <UsageWidgetBody id="usage_daily" input={{}} serverId="home" testID="daily" facts={facts} />
+    </WidgetFrameBodyIdentityContext.Provider>);
+    expect(first.at(-1)?.title).toBe(t('usage.board.page.dailyCost'));
+    const props = fixture([10, 30], start + 2 * day);
+    const settled: (WidgetFrameBodyIdentity | null)[] = [];
+    await renderScreen(<WidgetFrameBodyIdentityContext.Provider value={(identity) => { settled.push(identity); }}>
+      <UsageDailyWidget {...props} query={{ ...props.query, metric: 'cost' }} />
+    </WidgetFrameBodyIdentityContext.Provider>);
+    expect(settled.at(-1)?.title).toBe(t('usage.board.page.dailyCost'));
+    expect(t('usage.board.page.dailyCost')).not.toBe(t('usage.board.page.dailyUsage'));
+  });
   it('holds the settled chart room on the Usage page, where the header says coverage and the body draws no note (USAGE-DESIGN-PASS-57 #6)', async () => {
     const { UsageBodyReading, USAGE_CHART_FRAME_PX, resolveUsageChartChromePx } = await import('./usageBodyKit');
     const { UsageWidgetBatchProvider } = await import('./usageWidgetBatch');
@@ -264,7 +347,7 @@ describe('Daily period chart', () => {
     const home = await minHeightOf(<UsageBodyReading testID="daily.loading" shape={shape} />);
     const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
     const page = <InjectedAuthProvider credentials={null}>
-      <UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(query)} enabled={false}>
+      <UsageWidgetBatchProvider page clauses={readUsageWidgetQueryOverrides(query)} enabled={false}>
         <UsageBodyReading testID="daily.loading" shape={shape} />
       </UsageWidgetBatchProvider>
     </InjectedAuthProvider>;
@@ -620,11 +703,27 @@ describe('Daily keeps its shape: declared plot height and a chart-shaped first r
     const chart = read.findByType(StackedSeriesChart);
     expect(chart.props.series.flatMap((entry: { points: { y: number | null }[] }) => entry.points.map(point => point.y))).toEqual([0, 0, 0]);
     expect([chart.props.showScaleValues, chart.props.showPeakValue, chart.props.showLegend]).toEqual([false, false, false]);
+    // A flat day is a measured zero, so it never also wears the "not recorded" hatch.
+    expect(read.findAll(node => String(node.props.testID ?? '').startsWith('daily.chart-gap-'))).toHaveLength(0);
     // The flat days say why they are flat (VISUAL-344 HOP D10): never a wordless plot beside cards that say it.
     expect(read.getTextContent()).toContain(t('usage.board.page.noUsageTitle'));
     const unknown = await renderScreen(<WidgetPresentationProvider value={room}><UsageDailyWidget {...empty(['incomplete_history'])} /></WidgetPresentationProvider>);
     expect(unknown.findAllByType(StackedSeriesChart)).toHaveLength(0);
   });
+  // VISUAL-E round 13: Home's Daily card said its empty period as a caption over blank room, beside Your Home's scene.
+  it.each([['wide', false, true], ['medium', false, true], ['small', false, false], ['wide', true, false]] as const)(
+    'draws the shared empty scene for its own empty period (size %s, Usage page %s: %s)', async (size, page, scene) => {
+      vi.spyOn(Date, 'now').mockReturnValue(start + 20 * day);
+      const props = fixture([], start + 3 * day, false);
+      const accounting = props.slice.accounting!;
+      const slice = { ...props.slice, accounting: { ...accounting, coverage: { ...accounting.coverage!, status: 'partial' as const,
+        reasons: ['incomplete_history'] as never, range: { startMs: start, endMs: start + 3 * day, complete: false } } } };
+      const body = <WidgetPresentationProvider value={{ ...medium, size }}><UsageDailyWidget {...props} slice={slice} model={{ ...props.model, slice }} /></WidgetPresentationProvider>;
+      const screen = await renderScreen(<UsageWidgetPageHeaderContext.Provider value={page}>{body}</UsageWidgetPageHeaderContext.Provider>);
+      expect(screen.findByTestId('daily.empty')).not.toBeNull();
+      expect(screen.findByTestId('daily.empty-scene') !== null).toBe(scene);
+      expect(screen.getTextContent()).toContain(t('usage.board.page.noUsageTitle'));
+    });
   it('asks its frame to measure spare room only while it draws its chart, a flat zero week included (ui-refinements r13 P3)', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(start + 20 * day);
     const empty = (reasons: readonly string[]) => {

@@ -28,6 +28,7 @@ describe('DEEPSEEK_PROVIDER_CONTRIBUTION', () => {
         expect.objectContaining({ id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', contextWindowTokens: 1048576,
           capabilities: { imageInput: 'supported', reasoningControls: 'supported' }, modelOptions: [expect.objectContaining({
             id: 'reasoning_effort', currentValue: 'high', options: [
+              { value: 'none', name: 'Off' },
               { value: 'low', name: 'Low' }, { value: 'high', name: 'High' }, { value: 'max', name: 'Max' },
             ],
           })] }),

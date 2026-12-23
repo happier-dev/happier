@@ -20,6 +20,9 @@ vi.mock('react-native-reanimated', async () => {
     hostComponents: { View: HostView, ScrollView },
   });
 });
+vi.mock('@shopify/react-native-skia', async () =>
+    (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaWebHostsMock(),
+);
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );

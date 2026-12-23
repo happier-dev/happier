@@ -40,10 +40,11 @@ describe('ProviderDetectionDescriptorV1Schema', () => {
     expect(ProviderDetectionDescriptorV1Schema.safeParse(value).success).toBe(false);
   });
 
-  it('rejects shell-like basenames', () => {
-    const badLookup = structuredClone(descriptor()) as any;
-    badLookup.installedCheck.lookupNames = ['ollama;evil'];
-    expect(ProviderDetectionDescriptorV1Schema.safeParse(badLookup).success).toBe(false);
+  it('rejects control characters in executable lookup basenames', () => {
+    expect(ProviderDetectionDescriptorV1Schema.safeParse({
+      ...descriptor(),
+      installedCheck: { lookupNames: ['Local\nModel'] },
+    }).success).toBe(false);
   });
 
   it('requires availability probes to name the endpoint candidates use', () => {
@@ -59,22 +60,23 @@ describe('ProviderDetectionDescriptorV1Schema', () => {
     }).success).toBe(false);
   });
 
-  it('accepts only the bounded trusted catalog-command fallback grammar', () => {
-    const value = structuredClone(descriptor()) as any;
-    value.catalogFallback = {
-      endpointTemplateId: 'native',
-      lookupNames: ['ollama'],
-      fixedArgs: ['list'],
-      parser: 'ollama-list-table',
-      endpointEnvName: 'OLLAMA_HOST',
+  it('accepts literal catalog arguments and rejects invalid environment names and control characters', () => {
+    const value = {
+      ...descriptor(),
+      catalogFallback: {
+        endpointTemplateId: 'native',
+        lookupNames: ['ollama'],
+        fixedArgs: ['list', 'model=chat'],
+        parser: 'ollama-list-table',
+        endpointEnvName: 'OLLAMA_HOST',
+      },
     };
-    expect(ProviderDetectionDescriptorV1Schema.safeParse(value).success).toBe(true);
+    expect(ProviderDetectionDescriptorV1Schema.parse(value).catalogFallback?.fixedArgs).toEqual(['list', 'model=chat']);
 
     value.catalogFallback.endpointEnvName = 'OLLAMA_HOST=evil';
     expect(ProviderDetectionDescriptorV1Schema.safeParse(value).success).toBe(false);
     value.catalogFallback.endpointEnvName = 'OLLAMA_HOST';
-    // The command grammar stays bounded; the output *format* is not part of it.
-    value.catalogFallback.fixedArgs = ['list; rm -rf /'];
+    value.catalogFallback.fixedArgs = ['list\nmodels'];
     expect(ProviderDetectionDescriptorV1Schema.safeParse(value).success).toBe(false);
   });
 

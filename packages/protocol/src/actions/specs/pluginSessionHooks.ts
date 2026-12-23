@@ -10,7 +10,7 @@ import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdent
 import { PLUGIN_SESSION_HOOK_STATUS_INVENTORY_DEFAULT_LIMIT, PLUGIN_SESSION_HOOK_STATUS_INVENTORY_MAX_ROWS, PluginSessionHookInstallActionInputV1Schema, PluginSessionHookInstallInputV1Schema, PluginSessionHookInstallResponseV1Schema, PluginSessionHookInstallationMutationActionInputV1Schema, PluginSessionHookInstallationMutationInputV1Schema, PluginSessionHookStatusActionInputV1Schema, PluginSessionHookStatusInputV1Schema, PluginSessionHookStatusResponseV1Schema, PluginSessionHookToggleResponseV1Schema, PluginSessionHookUninstallResponseV1Schema } from '../../sessions/external/hookManagementV1.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../../rpc/methods.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
-import { ManagedSessionHookActionInputV1Schema, ManagedSessionHookRequestV1Schema, ManagedSessionHookResultV1Schema, PluginSessionHookInstallProposalInputV1Schema } from '../../sessions/external/hookManagementV1.js';
+import { ManagedSessionHookActionInputV1Schema, ManagedSessionHookRequestV1Schema, ManagedSessionHookResultV1Schema, PluginSessionHookInstallProposalInputV1Schema, shouldListExternalSessionsAutoLinkSources } from '../../sessions/external/hookManagementV1.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
 import { resolveSessionDriveMachineRuntimeDemandV1 } from '../executor/sessionScope.js';
 
@@ -120,7 +120,7 @@ function createPluginSessionHookManagementActionSpecsV1() {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: ManagedSessionHookActionInputV1Schema,
     outputSchema: ManagedSessionHookResultV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'List the current Agent hooks for a managed Session or enable or disable one reported hook.', fields: [
       { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
       { path: 'operation', title: 'Operation', widget: 'select', required: true, options: [
         { value: 'list', label: 'List' }, { value: 'set_enabled', label: 'Set enabled' },
@@ -132,9 +132,13 @@ function createPluginSessionHookManagementActionSpecsV1() {
   {
     id: 'plugins.sessionHooks.status.get', executionPlacement: 'machine', cli: { commands: [] }, approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: ['cli'] },
-    title: 'Get Agent session-hook status inventory',
+    requesterAccountContentDemandForInput: input => {
+      const parsed = PluginSessionHookStatusActionInputV1Schema.safeParse(input);
+      return parsed.success && shouldListExternalSessionsAutoLinkSources(parsed.data);
+    },
+    title: 'Get Agent Session-hook status inventory',
     description:
-      'Read a bounded, paginated inventory of portable External Session hook installation status rows.',
+      'Read External Session hook installation status for a Machine. Set includeAutoLinkSources on passive_inventory to list automatic-adding sources and their exact settings.set operands, including sources that are off.',
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: RPC_METHODS.DAEMON_PLUGIN_SESSION_HOOKS_STATUS_GET },
@@ -157,14 +161,14 @@ function createPluginSessionHookManagementActionSpecsV1() {
     sideEffectClass: 'read',
     outputSchema: PluginSessionHookStatusResponseV1Schema,
     inputSchema: PluginSessionHookStatusActionInputV1Schema,
-    inputHints: { fields: PLUGIN_SESSION_HOOK_STATUS_INPUT_FIELDS },
+    inputHints: { description: 'See the status of portable Session hooks installed for Agents.', fields: PLUGIN_SESSION_HOOK_STATUS_INPUT_FIELDS },
   },
   {
     id: PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
     cli: { commands: [{ path: ['plugins', 'session-hooks', 'install'], visibility: 'canonical' }] },
     confirmVerb: { key: 'common.install', fallback: 'Install' },
     approvalPolicy: { uiConfirmation: 'policy' },
-    title: 'Install Agent session hooks',
+    title: 'Install Agent Session hooks',
     description: 'Explicitly install External Session hooks for one qualified Agent integration.',
     safety: 'danger',
     placements: [],
@@ -202,7 +206,7 @@ function createPluginSessionHookManagementActionSpecsV1() {
     id: 'plugins.sessionHooks.disable', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
     cli: { commands: [{ path: ['plugins', 'session-hooks', 'disable'], visibility: 'canonical' }] },
     approvalPolicy: { uiConfirmation: 'direct' },
-    title: 'Disable Agent session hooks',
+    title: 'Disable Agent Session hooks',
     description: 'Explicitly disable ingestion for one exact Agent hook installation without deleting its owned config.',
     safety: 'danger',
     placements: [],
@@ -237,7 +241,7 @@ function createPluginSessionHookManagementActionSpecsV1() {
     id: 'plugins.sessionHooks.enable', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
     cli: { commands: [{ path: ['plugins', 'session-hooks', 'enable'], visibility: 'canonical' }] },
     approvalPolicy: { uiConfirmation: 'direct' },
-    title: 'Enable Agent session hooks',
+    title: 'Enable Agent Session hooks',
     description: 'Explicitly enable ingestion for one exact Agent hook installation.',
     safety: 'danger',
     placements: [],
@@ -273,7 +277,7 @@ function createPluginSessionHookManagementActionSpecsV1() {
     cli: { commands: [{ path: ['plugins', 'session-hooks', 'uninstall'], visibility: 'canonical' }] },
     confirmVerb: { key: 'settingsPlugins.uninstall', fallback: 'Uninstall' },
     approvalPolicy: { uiConfirmation: 'policy' },
-    title: 'Uninstall Agent session hooks',
+    title: 'Uninstall Agent Session hooks',
     description: 'Explicitly remove only the owned entries for one exact External Session hook installation.',
     safety: 'danger',
     placements: [],

@@ -318,6 +318,34 @@ authors do not supply currentness flags or destination callbacks. See the
 generated [host Action reference](/plugins/api/host-actions#sessionauthoringopen)
 for the current input and outcome contracts.
 
+### Open Side Chat beside your plugin surface (0.3 development)
+
+Host API 1.5.0 can advertise `openSideChat`. Use the exact Home and Session IDs
+to resume a saved chat, or provide a seed to open an editable draft. Both calls
+can pin the chat to the same record.
+
+```ts
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+
+async function openWorkChat(
+  host: PluginUiHostApi,
+  workId: string,
+  existing?: Readonly<{ serverId: string; sessionId: string }>,
+) {
+  if (!host.version().methods.includes('openSideChat')) return false;
+
+  const record = { kind: 'design-work', id: workId } as const;
+  await host.openSideChat(existing
+    ? { kind: 'existing', ...existing, record }
+    : { kind: 'seed', seed: { prompt: 'Help me refine this Work.' }, record });
+  return true;
+}
+```
+
+Keep the current surface active if the method is absent. If the call rejects,
+show the host error so the person can recover. A seeded draft keeps the
+prompt editable and waits for the person to send it.
+
 
 ### Open the App expression picker (0.3 development)
 
@@ -339,6 +367,14 @@ Pass a saved reference to `resolveExpression` to display it under the mounted
 Account's access and external media settings. A `consent_required` result
 lets the reader choose whether to load an external GIF. Pass `consent: true`
 only after they choose to load it.
+
+### Suggest expressions at the caret (0.3 development)
+
+Host API 1.10.0 can advertise `suggestExpressions` to a mounted hosted page.
+Pass the draft text and selection offsets. Use the edit range and portable
+choice returned for the selected row to update the draft. The App reads the
+installed expressions for the mounted Home and Account. Save pack choices as
+portable references through the existing comment or reply Action.
 
 ### Browse installed media (0.3 development)
 
@@ -550,6 +586,30 @@ the surface loads, in the page's full content area with the table's rows, so not
 surface arrives. On a phone the host draws that page's name as a large title above the toolbar,
 as Happier's Inbox does, so the toolbar row leaves it out. Omit it for a page header (the default).
 
+In the current development build, an `appPage` that draws its own full-bleed header (a canvas editor with its
+own Back, title and actions) declares `headerStyle: 'canvas'`. The host then draws no header row and no route
+actions above it, and on a phone it hides the tab bar while that page is in front, so the page's header is the
+only one. The page draws Back and the host decides where it goes: while the host would draw Back for the page (it shows
+a detail the page pushed with `replacePageLocation`'s `backLocation`, or it is an entry opened on a phone), `context().page.back` is `true` and Host API 1.9.0
+advertises `pageBack`. Draw Back only then, and call `hostApi.pageBack()` when it is pressed, so the page returns to
+whatever opened it. Moving within your own page still uses `openSurface` and `replacePageLocation`. A canvas page cannot also declare
+`headerActions`; the declaration is refused, because the page draws its own actions. A host that does not know
+`canvas` (or any other style it does not recognize) presents the page with its ordinary page header, so the page
+still has Back and the Machine chip there; check `context().page?.machine` before drawing your own chip.
+
+The host still owns the Machine the plugin runs on. While a canvas page is in front, `context().page.machine`
+carries what the host's Machine chip would say (`label`, and `note` such as "Auto" when the host picks the
+Machine), and Host API 1.9.0 advertises `openPageMachinePicker`. Draw the chip where your header has room and,
+when the person presses it, call `hostApi.openPageMachinePicker({ anchor })` with the chip's rect in page
+coordinates (omit `anchor` on a phone; the host presents its picker as a sheet). The host opens its own picker
+and applies the choice through its execution-origin Action, so the page never sees Machine ids. When the host
+has nothing to name, `page.machine` is absent and the method refuses with `unavailable`; draw no chip then.
+
+On a phone the host may place its own control over the top trailing corner of a canvas page (the Side Chat
+button). `context().page.headerEndInsetPx` is then the room, in points, your header keeps clear at its trailing
+end; lay out your last header control before it. It is absent when the host places nothing there, and it can change
+while the page stays open, so read it from `watchContext`.
+
 From an admitted surface, request another declared view through the one host
 dispatcher rather than a local router:
 
@@ -631,7 +691,9 @@ In **0.3 development source**, use `replacePageLocation` for your page's own
 filters, order and selected detail. Filter and order changes replace the current
 entry. Opening a detail whose `backLocation` is the current list adds one history entry; changing the
 selection within that detail replaces it. Back returns to the list, and Forward
-restores the detail. Render the location the host settles on.
+restores the detail. Closing the detail yourself, by replacing it with the list it was
+opened from, goes back in the same way; a detail opened by its link is replaced
+instead. Render the location the host settles on.
 
 ```tsx
 const settled = await hostApi.replacePageLocation(`reviews/${reviewId}`, {
@@ -708,6 +770,19 @@ an instance is one configured copy, with order, size and frame belonging to
 its host layout. Account-library definition edits affect their references;
 Duplicate creates independent content. Setup/edit UI and loaded-platform validation are still
 being completed in the widgets program.
+
+### Put a widget choice in its header
+
+In 0.3 development source, set `headerInputPath` on a `widget` view to put
+one of its existing inputs in the header. The path must match an entry in
+`inputs.fields` with `widget: 'select'`, `contextMode: 'own'`, and a non-empty
+`options` list. Describe the field's values and default in `inputSchema` as
+you would for a select in widget setup.
+
+When the placement allows edits, the header control saves a choice on that
+widget instance through the same input binding as the editor. Two copies of
+the widget can therefore keep different choices. See the [manifest reference](/plugins/manifest)
+for the generated JSON Schema.
 
 ### Start with one read, widget and page
 
@@ -1036,6 +1111,10 @@ Import `SessionStateV1` from `@happier-dev/plugin-sdk/ui`, and `Text` and
 `useSessionStates` and the host's `readSession` and `watchSession` methods.
 `includeActivity: false` omits `latestActivity` and transcript-only invalidations;
 omitting it preserves full activity demand.
+
+`readSession` also accepts `includeModelSelection: true`. The state then carries
+`modelSelection`, the model and connection the Session runs on, when the viewer
+owns that choice. For a Session shared with the viewer the field is absent.
 
 The hooks distinguish a successful `null` snapshot (`status: 'missing'`) from
 a failed read (`status: 'unavailable'`). Keep a missing Session's relationship

@@ -8,13 +8,16 @@ import {
   type PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { readSessionAcceptedMachineWorkspace, SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
+import { SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
+import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1, PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
 import { readSessionPullRequestBindingRows, readSessionPullRequestLinks } from './sessionPullRequestBindings.js';
 import { persistConversationBindingCreation } from './bindingCreation.js';
 import { selectSessionPullRequestRelations } from './sessionPullRequestRelations.js';
+import { applyAccountSessionPullRequestUnlinks, prepareAccountSessionPullRequestUnlink,
+  readPullRequestSessionCheckout } from './sessionPullRequestRelationWrite.js';
 export { observeSessionPullRequestBindingAction } from './sessionPullRequestRelations.js';
 import { parseSessionPullRequestUrl, sessionPullRequestUrl, type SessionPullRequestProvider } from './sessionPullRequestProvider.js';
 import { archiveSessionPullRequestWatchAfterMerge } from './sessionPullRequestWatchLifecycle.js';
@@ -4289,6 +4292,28 @@ async function readSessionPullRequestBindings(sessionId: string, context: Plugin
   return readSessionPullRequestBindingRows({ collection, sessionId, signal: context.signal });
 }
 
+/** The credential of the Session's current PR-link connection for one repository, when it names a Connected Account. */
+async function readSessionRepositoryLinkCredential(input: Readonly<{
+  bindings: readonly ConversationBindingV1[];
+  isRequestedRepository(repository: string): boolean;
+  context: PluginInvocationContext;
+}>): Promise<QualifiedConnectedAccountRef | undefined> {
+  const connectionIds = new Set(input.bindings.flatMap(binding => binding.target.kind === 'session'
+    && binding.target.pullRequestLink !== undefined && input.isRequestedRepository(binding.target.pullRequestLink.repository)
+    ? [binding.connectionId] : []));
+  const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
+  for (const connectionId of connectionIds) {
+    const row = await collection.get(connectionId, { signal: input.context.signal });
+    assertNotAborted(input.context.signal);
+    if (row === null) continue;
+    const admitted = admitBindingResolutionConnection({ row, connectionId });
+    if (admitted.kind !== 'current') continue;
+    const credential = QualifiedConnectedAccountRefSchema.safeParse(own(admitted.connection.payload, 'credentialRef'));
+    if (credential.success) return credential.data;
+  }
+  return undefined;
+}
+
 /** The incumbent poll refreshes retained PR links; the existing Account Actions own settlement. */
 export async function refreshSessionPullRequestBindingsForInvocation(input: Readonly<{
   provider: SessionPullRequestProvider;
@@ -4715,6 +4740,7 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
         : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.pullRequest : undefined;
       const relationKey = (binding: ConversationBindingV1) => JSON.stringify([binding.connectionId, pullRequestOf(binding)]);
       const selectedRelations = new Set<string>();
+      const accountUnlinks = new Map<string, ChannelStateBatchMutation>();
       if ('states' in request) {
         if (bindings.length === 0) return { kind: 'removed' };
         if (providerResult.status === 'rejected') throw providerResult.reason;
@@ -4744,6 +4770,13 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
           if (selected === undefined) {
             const row = missingRows.get(operand.bindingId) ?? null;
             if (row !== null) {
+              const accountUnlink = prepareAccountSessionPullRequestUnlink({
+                row, sessionId, expectedRevision: operand.expectedRevision, now: context.invokedAtMs,
+              });
+              if (accountUnlink !== undefined) {
+                if (accountUnlink !== null) accountUnlinks.set(operand.bindingId, accountUnlink);
+                continue;
+              }
               const { binding } = readConversationBindingUpdateRow({ row, bindingId: operand.bindingId });
               const targetSessionId = binding.target.kind === 'session' ? binding.target.sessionId : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.sessionId : undefined;
               if (targetSessionId !== request.sessionId || binding.deletionState === 'none') throw pluginError('channels_pr_link_binding_not_verified', 'The binding does not identify this Session’s retained PR link.');
@@ -4859,6 +4892,7 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
           }
         }));
       }
+      await applyAccountSessionPullRequestUnlinks(collection, [...accountUnlinks.values()], context.signal);
       return { kind: 'removed' };
     }
     const session = await readSession();
@@ -4895,43 +4929,46 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
   verifySession(sessionResult.value);
   if (selectedResult.status === 'rejected') throw selectedResult.reason;
   const selected = selectedResult.value;
-  const status = await context.services.actions.execute('session.status.get', {
-    sessionId, includeAcceptedWorkspace: true,
-  }, { signal: context.signal });
+  const acceptedWorkspace = await readPullRequestSessionCheckout(sessionId, context.services.actions, context.signal);
   const providerSelection = selected.selection;
   const provider = providerFromSelectedContribution(selected.contribution);
   const native = selected.contribution.descriptor.pullRequests!;
   const requestedRepository = normalizeScmHostingRepositoryIdentity({
     kind: native.repositoryKind, deployment: native.deployment, repository: request.pullRequest.repository,
   });
-  // The optional host read projection is external to this plugin. Admit its
-  // closed authority shape before using it, including with an older host.
-  const acceptedWorkspace = !isPluginActionApprovalRequestCreated(status) && 'session' in status && status.session.id === request.sessionId
-    ? readSessionAcceptedMachineWorkspace(status.acceptedWorkspace) : null;
-  if (acceptedWorkspace?.kind === 'workspace_managed_target_required') {
+  if (acceptedWorkspace.kind === 'workspace_managed_target_required') {
     throw pluginError(acceptedWorkspace.kind, 'Linking a pull request requires a Machine checkout.');
   }
-  if (acceptedWorkspace?.kind !== 'machine'
+  if (acceptedWorkspace.kind !== 'machine'
     || request.pullRequests.some(pr => !sameScmHostingRepositoryIdentity(normalizeScmHostingRepositoryIdentity(acceptedWorkspace.workspace.repository),
       normalizeScmHostingRepositoryIdentity({ kind: native.repositoryKind, deployment: native.deployment, repository: pr.repository })))) {
     throw pluginError('channels_pr_link_checkout_not_verified', 'The pull request repository does not match the Session’s accepted checkout.');
   }
-  const sourceOrigin = request.credentialRef === null ? getSelfStampedPluginCallerExecutionOrigin(context.caller) : undefined;
-  if (request.credentialRef === null && (sourceOrigin === undefined || context.caller?.kind !== 'plugin' || context.caller.pluginId !== provider.pluginId)) {
+  // A Workflow trigger names only the Session and PR, so an attach without a
+  // credential joins the connection this Session already linked for the
+  // repository rather than the purpose-selected default.
+  const credentialRef = request.credentialRef !== undefined ? request.credentialRef : await readSessionRepositoryLinkCredential({
+    bindings: (await readSessionPullRequestBindings(request.sessionId, context)).map(({ binding }) => binding),
+    isRequestedRepository: repository => sameScmHostingRepositoryIdentity(requestedRepository,
+      normalizeScmHostingRepositoryIdentity({ kind: native.repositoryKind, deployment: native.deployment, repository })),
+    context,
+  });
+  const sourceOrigin = credentialRef === null ? getSelfStampedPluginCallerExecutionOrigin(context.caller) : undefined;
+  if (credentialRef === null && (sourceOrigin === undefined || context.caller?.kind !== 'plugin' || context.caller.pluginId !== provider.pluginId)) {
     throw pluginError('channels_pr_link_native_origin_unavailable', 'Native PR attach requires the admitted provider source placement.');
   }
   assertSelectedTransportRoleAvailable({ provider, selectedTransport: 'checkpointedPull' });
   // Admit the native credential and source once; private continuations consume
   // these facts without another setup or a public-input bypass.
   const nativeSetup = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(provider.setup, {
-    repository: request.pullRequest.repository, ...(request.credentialRef === undefined ? {} : { credentialRef: request.credentialRef }),
-  }, { signal: context.signal, ...(request.credentialRef === undefined ? {} : { expectedSelectedConnectedAccountRef: request.credentialRef }),
+    repository: request.pullRequest.repository, ...(credentialRef === undefined ? {} : { credentialRef }),
+  }, { signal: context.signal, ...(credentialRef === undefined ? {} : { expectedSelectedConnectedAccountRef: credentialRef }),
     ...(sourceOrigin === undefined ? {} : { expectedExecutionRouting: getConversationConnectionExecutionRouting(getConversationConnectionTransportOrigin(sourceOrigin), provider.pluginId) }) });
   const setup = ConversationProviderSetupOutcomeV1Schema.parse(nativeSetup.result);
   if ('kind' in setup) throw pluginError('channels_pr_link_provider_not_ready', 'The selected native SCM account is not ready to attach this PR.', true);
   assertProviderSetupTransportFacts(setup);
   assertProviderExecutionOrigin({ provider, executionOrigin: nativeSetup.executionOrigin, operation: 'setup' });
-  if (request.credentialRef !== undefined && !pluginJsonValuesEqual(request.credentialRef, setup.credentialRef)) throw pluginError('channels_pr_link_credential_mismatch', 'The provider did not authenticate the exact configured credential.');
+  if (credentialRef !== undefined && !pluginJsonValuesEqual(credentialRef, setup.credentialRef)) throw pluginError('channels_pr_link_credential_mismatch', 'The provider did not authenticate the exact configured credential.');
   if (request.expectedRepositoryId !== undefined && setup.providerConnectionKey !== `${native.repositoryConnectionKeyPrefix}${request.expectedRepositoryId}`) throw pluginError('channels_pr_link_repository_mismatch', 'The authenticated repository does not match the immutable source identity.');
   const createInput: ConversationConnectionCreateInputV1 = { providerSelection, providerSetupInput: { repository: request.pullRequest.repository, credentialRef: setup.credentialRef }, credentialRef: setup.credentialRef, selectedTransport: 'checkpointedPull' };
   const connectionIdForTest = createConnectionId();
@@ -4957,16 +4994,6 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
       credentialRef: prepared.setup.credentialRef,
     },
   };
-  const retainedBindings = (await readSessionPullRequestBindings(request.sessionId, context)).map(({ binding }) => binding);
-  const bindingsById = new Map(retainedBindings.map(binding => [binding.id, binding]));
-  const retainedSessionPrByNumber = new Map<number, ConversationBindingV1[]>();
-  for (const binding of retainedBindings) {
-    if (binding.connectionId === connectionId && binding.target.kind === 'session' && binding.target.pullRequestLink !== undefined) {
-      const bucket = retainedSessionPrByNumber.get(binding.target.pullRequestLink.number);
-      if (bucket === undefined) retainedSessionPrByNumber.set(binding.target.pullRequestLink.number, [binding]);
-      else bucket.push(binding);
-    }
-  }
   const attachedBindingIds: string[] = [];
   // Admission proved that every operand has this one repository identity.
   // The PR number therefore deduplicates aliases as well as identical operands.
@@ -5008,6 +5035,16 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
   }));
   for (const resolved of resolvedPrs) {
     if (!resolved.ok) throw resolved.error;
+  }
+  const retainedBindings = (await readSessionPullRequestBindings(request.sessionId, context)).map(({ binding }) => binding);
+  const bindingsById = new Map(retainedBindings.map(binding => [binding.id, binding]));
+  const retainedSessionPrByNumber = new Map<number, ConversationBindingV1[]>();
+  for (const binding of retainedBindings) {
+    if (binding.connectionId === connectionId && binding.target.kind === 'session' && binding.target.pullRequestLink !== undefined) {
+      const bucket = retainedSessionPrByNumber.get(binding.target.pullRequestLink.number);
+      if (bucket === undefined) retainedSessionPrByNumber.set(binding.target.pullRequestLink.number, [binding]);
+      else bucket.push(binding);
+    }
   }
   for (const resolved of resolvedPrs) {
     if (!resolved.ok) throw resolved.error;

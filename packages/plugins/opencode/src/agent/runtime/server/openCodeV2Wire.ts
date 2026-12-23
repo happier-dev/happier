@@ -418,9 +418,8 @@ function normalizeV2AssistantContent(params: Readonly<{
  * turn. The ordered timeline is the only evidence for that anchor, so the
  * caller supplies the preceding user message and nothing wider is inferred.
  *
- * Message types with no V1 counterpart the projection consumes
- * (`agent-switched`, `model-switched`, `system`, `shell`) are returned without
- * a role, which the projection already classifies as `unknown` and ignores.
+ * Preserve the discriminator of role-less records so the shared projection
+ * can distinguish known internal records from unsupported transcript content.
  */
 export function normalizeOpenCodeV2Message(params: Readonly<{
   raw: unknown;
@@ -497,7 +496,10 @@ export function normalizeOpenCodeV2Message(params: Readonly<{
     };
   }
 
-  return { info: { ...base, ...(type === 'idle' ? { type, outcome: record.outcome } : {}) }, parts: [] };
+  return {
+    info: { ...base, ...(type ? { type } : {}), ...(type === 'idle' ? { outcome: record.outcome } : {}) },
+    parts: [],
+  };
 }
 
 /** The ordered timeline, normalized with each assistant anchored to its user. */

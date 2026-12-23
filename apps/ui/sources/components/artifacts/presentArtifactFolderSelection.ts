@@ -29,6 +29,7 @@ export async function presentArtifactFolderSelection(input: Readonly<{
     const selected = new Promise<string | null | undefined>(resolve => { settle = resolve; });
     const title = resolveActionTitle(actionId, getActionSpec(actionId));
     const form = createActionInputForm({
+        hostAction: true,
         presentation: { title, description: null, inputHints: { fields, submitLabel: t('common.done') } },
         initialInput: input.folderId ? { folderId: input.folderId } : {},
         accountLifetime, signal: input.signal, isCurrent: input.isCurrent,

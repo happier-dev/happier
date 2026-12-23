@@ -1,55 +1,25 @@
 import * as React from 'react';
 import { Button, List, Stack, Text, useExecutePluginAction, type ListSectionData } from '@happier-dev/plugin-ui';
-import { isNonEmptyString, isRecord, type Translate } from './conversationRows.js';
+import { CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } from '@happier-dev/channels-protocol/v1';
+import { AutomationConversationTargetsListResultV1Schema,
+  type AutomationConversationTargetExecutionV1, type AutomationConversationTargetsListItemV1 } from '@happier-dev/plugin-sdk/automations';
+import type { Translate } from './conversationRows.js';
 import type { SessionCandidate, useDiscussionCandidatePages } from './useSessionCandidatePages.js';
 
 /** Facts projected by the Workflow target-list owner, never inferred here. */
-export type BindingCreateAutomationExecution = Readonly<{
-  targetType: 'new_session' | 'existing_session' | 'execution_run' | null;
-  enabled: boolean;
-}>;
-export type BindingCreateAutomationCandidate = Readonly<{
-  automationId: string;
-  label: string;
-  execution: BindingCreateAutomationExecution;
-}>;
+export type BindingCreateAutomationExecution = Readonly<AutomationConversationTargetExecutionV1>;
+export type BindingCreateAutomationCandidate = Readonly<AutomationConversationTargetsListItemV1>;
 
 type BindingCreateAutomationPage = Readonly<{
   candidates: readonly BindingCreateAutomationCandidate[];
   nextCursor?: string;
 }>;
 
-function parseBindingCreateAutomationExecution(value: unknown): BindingCreateAutomationExecution | undefined {
-  if (!isRecord(value) || typeof value.enabled !== 'boolean') return undefined;
-  if (value.targetType !== null
-    && value.targetType !== 'new_session'
-    && value.targetType !== 'existing_session'
-    && value.targetType !== 'execution_run') {
-    return undefined;
-  }
-  return { targetType: value.targetType, enabled: value.enabled };
-}
-
 function parseBindingCreateAutomationPage(value: unknown): BindingCreateAutomationPage | undefined {
-  if (!isRecord(value) || !Array.isArray(value.items) || value.items.length > 100) return undefined;
-  if (value.nextCursor !== null && !isNonEmptyString(value.nextCursor)) return undefined;
-  const seen = new Set<string>();
-  const candidates: BindingCreateAutomationCandidate[] = [];
-  for (const entry of value.items) {
-    if (!isRecord(entry)
-      || !isNonEmptyString(entry.automationId)
-      || !isNonEmptyString(entry.label)
-      || seen.has(entry.automationId)) {
-      continue;
-    }
-    // The delegated-authority disclosure is part of the target contract, so a
-    // candidate without it is not offered rather than shown without it.
-    const execution = parseBindingCreateAutomationExecution(entry.execution);
-    if (execution === undefined) continue;
-    seen.add(entry.automationId);
-    candidates.push({ automationId: entry.automationId, label: entry.label, execution });
-  }
-  return { candidates, ...(value.nextCursor === null ? {} : { nextCursor: value.nextCursor }) };
+  const parsed = AutomationConversationTargetsListResultV1Schema.safeParse(value);
+  if (!parsed.success) return undefined;
+  const { items, nextCursor } = parsed.data;
+  return { candidates: items, ...(nextCursor === null ? {} : { nextCursor }) };
 }
 
 /** Create and retarget share one Workflow target acquisition and cursor owner. */
@@ -59,7 +29,7 @@ export function useBindingAutomationTargetPages(options: Readonly<{
   onStarted: () => void;
   onUnavailable: () => void;
 }>) {
-  const action = useExecutePluginAction('automation.conversation.targets.list');
+  const action = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList);
   const optionsRef = React.useRef(options);
   optionsRef.current = options;
   const mountedRef = React.useRef(true);

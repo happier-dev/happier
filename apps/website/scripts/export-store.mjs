@@ -7,6 +7,7 @@ import { gzipSync } from 'node:zlib';
 import { buildQualifiedPluginContributionKey, createPluginContributionIdentity, deriveSkillTrustV1, estimateSkillCostV1, normalizePluginActionInputHintsV2, PluginContributesV2Schema, PluginManifestV2Schema } from '@happier-dev/protocol';
 import { decideMarketplaceListingReviewV1 } from '@happier-dev/protocol/marketplace';
 import {
+  createHappierCommunitySourceV1,
   createPluginRegistrySourceDescriptorV1,
   createRegistryHostV1,
   listRegistrySourcesV1,
@@ -17,6 +18,7 @@ import { resolveMachineSetupSoftwareOptions } from '@happier-dev/protocol/inputs
 import { selectAcpRegistryDistributionV1 } from '@happier-dev/protocol/acp/catalog/registry/mapAcpRegistryAgentV1';
 import { readSkillOutsideReferencesV1 } from '@happier-dev/protocol/prompts/library/skills/skillReferencesV1';
 
+import { resolveBuildAccountServiceUrl } from '../../../packages/cli-common/src/happierCloud.ts';
 import { buildMcpAddDetailModel } from '../../ui/sources/components/settings/mcpServers/add/mcpAddModalConfig.ts';
 import { appListingCatalogFacts, appListingImageTag } from '../../ui/sources/components/store/catalog/storeAppListingFacts.ts';
 import { listBundledBotTemplates } from '../../../packages/plugins/bot-templates/src/catalog.ts';
@@ -499,6 +501,7 @@ export async function exportStore({ output = outputDir, editorialFile = editoria
   const { pluginSources, roots, local } = await declarationSources(sourceIds ? [] : await readDeclarations());
   const sources = listRegistrySourcesV1({
     record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources,
+    communitySource: createHappierCommunitySourceV1(resolveBuildAccountServiceUrl()),
   }).filter(source => !sourceIds || sourceIds.includes(source.id));
   const host = createRegistryHostV1({
     host: 'node', http, readSources: async () => sources,

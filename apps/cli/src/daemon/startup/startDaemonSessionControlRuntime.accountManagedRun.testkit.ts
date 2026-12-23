@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { onTestFailed, vi } from 'vitest';
 import axios from 'axios';
+import type { SavedSecretResourceMaterialsResponseV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { ChangesResponseSchema, type ChangesResponse } from '@happier-dev/protocol/changes';
 import { DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { SESSION_FOLLOW_HTTP_PATHS_V1, SessionAutoFollowPreferencesResponseSchema } from '@happier-dev/protocol/sessions/follow/api';
@@ -32,6 +33,7 @@ import { createCurrentRunnerManagedProviderRunServices } from '@/agent/runtime/s
 import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { commitActiveProviderConnectionsCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createSkillUsageRecorder } from '@/prompts/skills/store/skillUsage';
 import { createSkillStore } from '@/prompts/skills/store/skillStore';
 import type { TrackedSession } from '@/daemon/types';
 import type { AgentRuntimeDaemonServiceRoutes, startDaemonControlServer } from '@/daemon/controlServer';
@@ -128,25 +130,26 @@ export type AttachedManagedRunFixture = Readonly<{
  * consumer delivery tests. No source projection, runtime owner or token is
  * fabricated by this fixture. */
 export async function createAttachedManagedRunFixture(input: Readonly<{ directory?: string; issuedRequester?: boolean; coldProviderCatalog?: boolean; includeBundledDeclarations?: boolean;
+  retainRetiringRunner?: boolean;
   materializationFiles?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['materializationFiles'];
+  materializeInNativeHome?: true;
   resolveRunAuthority?(request: SessionExecutionRunBrokerAuthorityRequestV1, signal?: AbortSignal): SessionExecutionRunBrokerAuthorityResponseV1 | Promise<SessionExecutionRunBrokerAuthorityResponseV1>;
   requesterAccountId?: string;
   onEnsureRequesterSettingsCurrent?(): void;
   requesterChanges?: (after: number) => ChangesResponse;
-  sessionSkills?: Parameters<typeof createManagedRunLaunchFixture>[0]['sessionSkills'];
+  sessionSkills?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['sessionSkills'];
   /** An E2EE requester Account on another person's Machine; its Settings are withheld from this installation. */
   requesterEncryption?: 'e2ee';
   /** The requester's current Role override row; absent, the prompt-library read refuses. */
   requesterReviewerRole?: () => Readonly<{ revision: number; instructions: string }>;
   requesterSettings?: Partial<ActiveAccountSettingsSnapshot['settings']>;
+  requesterSavedSecrets?: SavedSecretResourceMaterialsResponseV1;
   providerConnectionsCatalog?: (fixture: ManagedRunLaunchFixture) => NonNullable<ActiveAccountSettingsSnapshot['providerConnectionsCatalog']>;
   requesterInstallationId?: () => Promise<string>;
   browserStartup?: Pick<Parameters<typeof startDaemonSessionControlRuntime>[0],
     'browserSidecarControlAdapterFactory' | 'resolveServerFeaturesSnapshot' | 'onBrowserControlRoutesReady'
     | 'resolveCurrentMachineExecutionOriginContext' | 'agentIsolation' | 'getApiMachineForSessions'
-    | 'openTeamCredentialProviderBinding'> & Readonly<{
-      readMachineMemory?: () => import('@happier-dev/protocol').MachineVitalsSampleV1['memory'] | null;
-    }>;
+    | 'openTeamCredentialProviderBinding'>;
 }> = {}): Promise<AttachedManagedRunFixture> {
   let preparationPhase = 'managed Run fixture';
   onTestFailed(() => { console.info('Attached managed Run fixture phase:', preparationPhase); });
@@ -157,6 +160,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   reloadConfiguration();
   const fixture = await createManagedRunLaunchFixture({ directory, controller: pluginReloadController, physicalGateway: true,
     ...(input.materializationFiles ? { materializationFiles: input.materializationFiles } : {}),
+    ...(input.materializeInNativeHome ? { materializeInNativeHome: true } : {}),
     ...(input.includeBundledDeclarations ? { includeBundledDeclarations: true } : {}),
     ...(input.sessionSkills ? { sessionSkills: input.sessionSkills } : {}) });
   preparationPhase = 'initial Provider authorization';
@@ -216,7 +220,15 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       spawnOptions: { directory: fixture.happyHomeDir, backendTarget: { kind: 'backend', backendId: fixture.agentId } },
       runnerAgentInvocationContext: { cwd: fixture.happyHomeDir, environment: {}, providerBindingActive: false },
       runnerAgentBootstrapIdentity: { agentId: fixture.agentId, backendId: fixture.agentId } };
-    const trackedSessionsByKey = new Map([[tracked.trackingKey, tracked]]);
+    const trackedSessionsByKey = new Map<TrackedSession['trackingKey'], TrackedSession>();
+    if (input.retainRetiringRunner) {
+      const exitedPid = 2_147_483_647;
+      const trackingKey = legacyPidSessionTrackingKey(exitedPid);
+      trackedSessionsByKey.set(trackingKey, { trackingKey, pid: exitedPid, sessionRunnerPid: exitedPid,
+        startedBy: 'daemon', happySessionId: tracked.happySessionId,
+        reportMarkerCustody: { pending: new Promise(() => {}), retiring: true } });
+    }
+    trackedSessionsByKey.set(tracked.trackingKey, tracked);
     const spawnResourceCleanupByKey: SpawnResourceCleanupByKey = new Map();
     const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
     const daemonSkillStore = createSkillStore({ happyHomeDir: fixture.happyHomeDir });
@@ -240,6 +252,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       }),
       connectedServiceRuntimeRegistry,
       skillStore: daemonSkillStore,
+      skillUsageRecorder: createSkillUsageRecorder({ credentials }),
       openAccountConnectionManagedConsumerSource: async (context, admittedRequester) => {
         sourceDiagnostics.stage = 'opening_source';
         try {
@@ -279,7 +292,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       const issuedToken = `e30.${Buffer.from(JSON.stringify({ sub: requesterAccountId, jti: 'issued-requester' })).toString('base64url')}.fixture`;
       const requesterMode = input.requesterEncryption ?? 'plain';
       const requesterKeys = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(23));
-      const requesterCredentials = requesterMode === 'e2ee' ? encodeRequesterCredentials({ token: issuedToken,
+      const requesterCredentials = requesterMode === 'e2ee' ? await encodeRequesterCredentials({ token: issuedToken,
         encryption: { type: 'dataKey', publicKey: requesterKeys.publicKey, machineKey: requesterKeys.secretKey } }) : { token: issuedToken };
       const restoreAxiosRequest = installAxiosRequestMethodAdapter();
       const service = { pluginId: fixture.gateway.pluginId, localId: 'accounts' };
@@ -291,6 +304,9 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
         const { origin, pathname: path, searchParams } = new URL(url);
         if (origin !== 'https://home.test') throw new Error('Unexpected requester Home');
         if (config?.headers?.Authorization !== `Bearer ${issuedToken}`) throw new Error('Wrong requester credential');
+        if (path === '/v1/account/saved-secrets/resources/materials' && input.requesterSavedSecrets) {
+          return { status: 200, data: input.requesterSavedSecrets };
+        }
         if (path === '/v2/changes' && input.requesterChanges) return { status: 200,
           data: ChangesResponseSchema.parse(input.requesterChanges(Number(searchParams.get('after')))) };
         if (path === SESSION_FOLLOW_HTTP_PATHS_V1.preferences) return { status: 200,

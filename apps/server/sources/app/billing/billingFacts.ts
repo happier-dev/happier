@@ -81,8 +81,21 @@ export function isMonthlyRevenueCatPlanProduct(plan: BillingPlan, store: string,
         && readPlanStoreProductId(price, store) === productId);
 }
 
-/** Entitlement ids identify Happier products. Only production purchases earn a permanent number. */
-export function deriveRevenueCatFacts(subscriber: RevenueCatSubscriber | null, plans: readonly BillingPlan[], now: Date): DerivedBillingFacts & { subscriberTerms: readonly SubscriberTerm[] } {
+/** The only reader of `HAPPIER_BILLING__SANDBOX_SUPPORTER_REFS`: comma-separated purchase references (Account ids on a billing server). */
+export function readSandboxSupporterRefs(env: NodeJS.ProcessEnv): ReadonlySet<string> {
+    return new Set((env.HAPPIER_BILLING__SANDBOX_SUPPORTER_REFS ?? "").split(",").map((ref) => ref.trim()).filter(Boolean));
+}
+
+/**
+ * Entitlement ids identify Happier products. Only production purchases earn a permanent number.
+ * `sandboxEarnsSupporter` is the operator's exception for named test accounts, so the whole
+ * purchase flow can be tried from a test build; it changes the Supporter facts only, never the plan.
+ */
+export function deriveRevenueCatFacts(
+    subscriber: RevenueCatSubscriber | null, plans: readonly BillingPlan[], now: Date,
+    options: Readonly<{ sandboxEarnsSupporter?: boolean }> = {},
+): DerivedBillingFacts & { subscriberTerms: readonly SubscriberTerm[] } {
+    const sandboxEarns = options.sandboxEarnsSupporter === true;
     const planOrder = plans.map(({ id }) => id);
     const facts: DerivedBillingFacts[] = [];
     const subscriberTerms: SubscriberTerm[] = [];
@@ -94,7 +107,7 @@ export function deriveRevenueCatFacts(subscriber: RevenueCatSubscriber | null, p
         if (plan && (!subscription || !isMonthlyRevenueCatPlanProduct(plan, subscription.store, entitlement.product_identifier))) continue;
         const qualifies = qualifiesForSupporterPack(kind, planOrder);
         const purchases = kind === "supporter"
-            ? (subscriber?.non_subscriptions[entitlement.product_identifier] ?? []).filter(item => !item.is_sandbox)
+            ? (subscriber?.non_subscriptions[entitlement.product_identifier] ?? []).filter(item => sandboxEarns || !item.is_sandbox)
             : [];
         const expiry = subscription?.expires_date ? new Date(subscription.expires_date) : null;
         const grace = subscription?.grace_period_expires_date ? new Date(subscription.grace_period_expires_date) : null;
@@ -102,7 +115,7 @@ export function deriveRevenueCatFacts(subscriber: RevenueCatSubscriber | null, p
         const endsAt = !sandbox && grace && expiry && grace > expiry ? grace : expiry;
         const live = Boolean(subscription && !subscription.refunded_at && (endsAt ? endsAt > now : !sandbox));
         const store = subscription?.store === "play_store" ? "play" : "app_store";
-        const productionSubscription = plan && qualifies && subscription && !sandbox ? subscription : null;
+        const productionSubscription = plan && qualifies && subscription && (sandboxEarns || !sandbox) ? subscription : null;
         const dates = purchases.map((item) => Date.parse(item.purchase_date));
         if (productionSubscription) dates.push(Date.parse(productionSubscription.purchase_date));
         const currentPlan = plan && live;

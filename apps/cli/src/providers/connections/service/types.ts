@@ -23,6 +23,7 @@ import type {
   ProviderContributionRegistryView,
   ProviderEndpointDnsEvidence,
 } from '@/providers/registry';
+import type { readProviderModelNameCatalog } from '@/providers/registry/contributions';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { ProviderOperationLifetime } from '@/providers/operationLifetime';
 import type { ProviderLocalInstallationReadResult } from '@/providers/discovery/installations';
@@ -124,10 +125,18 @@ export type ProviderConnectionRuntimeSummaryInput = Readonly<{
   resolution: Extract<ProviderConnectionResolution, { status: 'resolved' }>;
   /** Share one runtime-state observation across the connections in this description. */
   readRuntimeState?(read: () => Promise<ProviderRuntimeStateFileV1>): Promise<ProviderRuntimeStateFileV1>;
+  /** Display facts from the exact registry projection held by this description. */
+  modelNameCatalog?: ReturnType<typeof readProviderModelNameCatalog>;
   refreshOnDetailOpen?: boolean;
   /** The public description/mutation budget that admitted this runtime read. */
   lifetime: ProviderOperationLifetime;
 }>;
+
+/** Admitted saved-connection Describe carries one row and no runtime credential material. */
+export type LoadProviderConnectionDescribeProjection = () => Promise<
+  Pick<ProviderConnectionServiceSnapshot, 'providerSettings' | 'providerSettingsDiagnostics' | 'registry'>
+  & Readonly<{ additionalEndpointTemplateIds?: readonly string[] }>
+>;
 
 export type ProviderConnectionServiceDeps = Readonly<{
   /** Account compatibility dispatch delegates the shared Protocol writer; never a legacy fallback. */
@@ -173,6 +182,7 @@ export type ProviderConnectionServiceDeps = Readonly<{
     machineId: string;
     registry: ProviderContributionRegistryView;
     dnsEvidence: ProviderEndpointDnsEvidence;
+    additionalEndpointTemplateIds?: readonly string[];
   }>): ProviderConnectionResolution;
   runtimeSummary(input: ProviderConnectionRuntimeSummaryInput): Promise<ProviderConnectionRuntimeProjection>;
   /** Captured Machine/Account observation of the incumbent shared process owner. */

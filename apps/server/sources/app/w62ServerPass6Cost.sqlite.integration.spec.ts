@@ -6,7 +6,7 @@ import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 
-import { settleAcceptedSessionFollowInputInTx } from "@/app/session/follow/sessionFollowRuleProgress";
+import { settleSessionFollowInputFromReceiptInTx } from "@/app/session/follow/sessionFollowRuleProgress";
 import { beginViewerReadTrackingOnFollowEntriesInTx } from "@/app/session/personal/readState";
 import {
     listReservedAccountScopedKvRowsInTx,
@@ -114,7 +114,7 @@ describe("W62-SERVER-P6 Scale-to-500k SQL N+1, Redundant Reads, SQLite P2029 & H
             select: { id: true },
         });
 
-        // 1a: settleAcceptedSessionFollowInputInTx with 15 distinct (source, destination) pairs -> <=2 Session SELECTs (not 2*15=30)
+        // 1a: settleSessionFollowInputFromReceiptInTx with 15 distinct (source, destination) pairs -> <=2 Session SELECTs (not 2*15=30)
         const destSession = await db.session.create({
             data: { accountId: account.id, tag: `w62-dest-${randomUUID()}`, encryptionMode: "plain", metadata: "{}" },
             select: { id: true },
@@ -142,7 +142,7 @@ describe("W62-SERVER-P6 Scale-to-500k SQL N+1, Redundant Reads, SQLite P2029 & H
         }));
         resetBindTracker();
         const { summary: followSummary } = await captureSqlTelemetry(() =>
-            inTx((tx) => settleAcceptedSessionFollowInputInTx(tx, {
+            inTx((tx) => settleSessionFollowInputFromReceiptInTx(tx, {
                 destinationSessionId: destSession.id,
                 receipt: {
                     v: 1,
@@ -159,7 +159,7 @@ describe("W62-SERVER-P6 Scale-to-500k SQL N+1, Redundant Reads, SQLite P2029 & H
                 } as any,
             })),
         );
-        expectPortableBindCeiling("settleAcceptedSessionFollowInputInTx(15 pairs)");
+        expectPortableBindCeiling("settleSessionFollowInputFromReceiptInTx(15 pairs)");
         expect(countTableVerb(followSummary!, "SELECT", "Session")).toBeLessThanOrEqual(2);
 
         // 1c: beginViewerReadTrackingOnFollowEntriesInTx updating 40 existing rows at the same seq -> 1 UPDATE (not 40)

@@ -282,7 +282,11 @@
   "plugins.triage.sessionLinks.empty.inviteDescription": "Vincule um pull request ou issue, ou inicie uma sessão a partir de um. Ele fica aqui com estado e comentários, a um toque dos detalhes.",
   "plugins.triage.sessionLinks.browse": "Explorar PRs & Issues",
   "plugins.triage.widget.needYou": "{count} precisam de você",
+  "plugins.triage.widget.summary.needsYou": "precisa de você",
+  "plugins.triage.widget.summary.needYou": "precisam de você",
   "plugins.triage.widget.latest": "Novidades para você",
+  "plugins.triage.widget.more": "Mais {count}",
+  "plugins.triage.widget.byRepository": "Por repositório",
   "plugins.triage.widget.loading": "Carregando as entradas mais recentes",
   "plugins.triage.widget.empty": "Nada de novo por agora",
   "plugins.triage.widget.empty.description": "Pull requests, issues e alertas aparecem aqui assim que chegam.",
@@ -335,6 +339,7 @@
   "plugins.triage.surface.row.state.active": "Ativo",
   "plugins.triage.surface.row.state.resolved": "Resolvido",
   "plugins.triage.surface.row.state.closed": "Fechado",
+  "plugins.triage.surface.row.state.ignored": "Ignorado",
   "plugins.triage.surface.row.state.suppressed": "Silenciado",
   "plugins.triage.surface.row.state.unknown": "Estado desconhecido",
   "plugins.triage.surface.row.stale": "Desatualizado",
@@ -1097,5 +1102,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "Limpeza da pré-visualização parada",
   "plugins.triage.preview.badge.removed": "Pré-visualização removida",
   "plugins.triage.preview.badge.outdated": "Pré-visualização desatualizada",
-  "plugins.triage.preview.badge.unavailable": "Pré-visualização indisponível"
+  "plugins.triage.preview.badge.unavailable": "Pré-visualização indisponível",
+  "plugins.triage.surface.detail.taskDeleted": "Esta tarefa foi excluída."
 }

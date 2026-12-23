@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
+import { withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { UserTextMessage } from '@happier-dev/session-core/messages';
 import { createTestSessionTranscriptSource, pressTestInstanceAsync, renderScreen, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -243,6 +244,45 @@ describe('SessionExternalRestrictedBanner (U2)', () => {
         expect(screen.findByTestId('session-external-restricted-trust')).toBeNull();
         expect(JSON.stringify(screen.tree.toJSON())).not.toContain('profile:owner-private');
         expect(useServerCredentialAccountScopeBindingMock).not.toHaveBeenCalled();
+    });
+
+    it('shows the admitted Channel default only for the current Turn without an explicit Session choice', async () => {
+        const sessionWithoutChoice = makeSession(null);
+        const { approvalProfileId: _choice, ...metadata } = sessionWithoutChoice.metadata!;
+        const session = { ...sessionWithoutChoice, metadata };
+        const input = {
+            ...externalInitialMessage, id: 'later-input', localId: 'admitted-input', seq: 5,
+            meta: withSessionInputAuthorityV1(externalInitialMessage.meta, {
+                v: 1, producer: 'pluginSession',
+                caller: { kind: 'plugin', pluginId: 'happier.channels', contributionLocalId: 'inbound' },
+                sourceAuthority: {
+                    mediatorPluginId: 'happier.channels', sourceRef: 'channels:binding:binding-1',
+                    sourceRevisionOrEpoch: '4:7', remoteApprovalMaxScope: 'off',
+                    approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
+                },
+                permission: { admittedPermissionCeiling: 'default' },
+            }),
+        } satisfies UserTextMessage;
+        const source = {
+            ...createTestSessionTranscriptSource({ sessionId: session.id, serverId: 'server-1', messages: [input] }),
+            useCurrentTurnUserMessage: (enabled: boolean) => enabled ? input : null,
+        };
+        const { t } = await import('@/text');
+        const screen = await renderWithSessionTranscriptSource(
+            <SessionExternalRestrictedBanner session={session} serverId="server-1" />,
+            source,
+        );
+        expect(screen.findByTestId('session-external-restricted-banner')).not.toBeNull();
+        expect(JSON.stringify(screen.tree.toJSON())).toContain(t('session.externalRestricted.bannerSubtitle'));
+        await screen.update(<SessionExternalRestrictedBanner session={makeSession('profile:explicit')} serverId="server-1" />);
+        expect(screen.findByTestId('session-external-restricted-banner')).not.toBeNull();
+        expect(JSON.stringify(screen.tree.toJSON())).not.toContain(t('session.externalRestricted.bannerSubtitle'));
+        await screen.update(<SessionExternalRestrictedBanner session={session} serverId="server-1" />);
+        await pressTestInstanceAsync(screen.findByTestId('session-external-restricted-trust'));
+        expect(executeActionMock).toHaveBeenLastCalledWith('session.approval_profile.set', expect.objectContaining({ approvalProfileId: null }));
+        await screen.update(<SessionExternalRestrictedBanner session={sessionWithoutChoice} serverId="server-1" />);
+        expect(screen.findByTestId('session-external-restricted-banner')).toBeNull();
+        expect(screen.findByTestId('session-external-restricted-undo')).toBeNull();
     });
 
     it('does not infer an external source or current restriction from ordinary Workflow provenance', async () => {

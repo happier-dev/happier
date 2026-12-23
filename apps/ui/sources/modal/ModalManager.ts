@@ -22,7 +22,6 @@ type ConfirmWithToggleOptions = NonNullable<ConfirmOptions> & { toggle: ConfirmM
 class ModalManagerClass implements IModal {
     private showModalFn: ((config: ModalShowConfig) => string) | null = null;
     private hideModalFn: ((id: string) => void) | null = null;
-    private hideAllModalsFn: (() => void) | null = null;
     private providerRegistrations: ModalProviderRegistration[] = [];
     private nextProviderRegistrationId = 0;
     private confirmResolvers: Map<string, (confirmed: boolean, checked: boolean) => void> = new Map();
@@ -97,7 +96,6 @@ class ModalManagerClass implements IModal {
 
         this.showModalFn = currentRegistration?.functions.showModal ?? null;
         this.hideModalFn = currentRegistration?.functions.hideModal ?? null;
-        this.hideAllModalsFn = currentRegistration?.functions.hideAllModals ?? null;
     }
 
     alert(title: string, message?: string, buttons?: AlertButton[], options?: Parameters<IModal['alert']>[3]): void {
@@ -287,13 +285,11 @@ class ModalManagerClass implements IModal {
         }
     }
 
+    /** Close every dialog in every host, except one placed in the root host to outlive its page. */
     hideAll(): void {
-        if (!this.hideAllModalsFn) {
-            console.error('ModalManager not initialized. Make sure ModalProvider is mounted.');
-            return;
+        for (const registration of this.providerRegistrations) {
+            registration.functions.hideAllModals();
         }
-
-        this.hideAllModalsFn();
     }
 
     resolveConfirm(id: string, confirmed: boolean, checked = false): void {

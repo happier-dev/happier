@@ -1,9 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createActionExecuteFailureError, createApprovalNotSupportedFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createProviderErrorV1, providerErrorFromRpcFailure, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 
 import { presentProviderError, presentProviderRecoveryAction } from './errorPresentation';
 
 describe('provider error presentation', () => {
+    it('shows approval creation recovery for the host refusal carried through a Provider read', () => {
+        const refusal = createApprovalNotSupportedFailureV1(APPROVAL_NOT_SUPPORTED_REASONS_V1.requestCreationUnavailable);
+        const providerError = providerErrorFromRpcFailure(createActionExecuteFailureError(refusal));
+        expect(presentProviderError(providerError)).toMatchObject({
+            descriptionKey: 'approvals.requestNotSupported',
+            action: null,
+            context: { failureCause: refusal.failureCause },
+        });
+        expect(presentProviderRecoveryAction(providerError, { reviewConnection: true })).toBeNull();
+    });
     it('distinguishes catalog, runtime, materialization, settings and connection failures in picker titles', () => {
         const cases = [
             ['provider_probe_response_invalid', 'settingsProviders.errors.probeResponseInvalidTitle'],

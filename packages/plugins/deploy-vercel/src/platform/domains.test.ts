@@ -12,6 +12,26 @@ const input = { v: 1, serverId: 'home', environmentId: 'environment', expectedRe
   providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'preview:main' },
   providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: 'main' } }, domainId: 'domain', domain: { hostname: 'app.example.test' } };
 
+it('rejects a project-wide Preview Domain selection before accessing Production Domains', async () => {
+  const requests: HttpRequest[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    requests.push(request);
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+      name: input.domain.hostname, projectId: input.providerIdentity.providerResourceId, verified: true, misconfigured: false,
+    })) };
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: { ...entry, activateAccount }, services: { http } });
+  try {
+    const preview = { ...input, providerIdentity: { ...input.providerIdentity, providerEnvironment: 'preview' },
+      providerEnvironment: { kind: 'native', selection: { kind: 'preview' } } };
+    for (const action of ['domains-add', 'domains-read', 'domains-verify', 'domains-remove']) {
+      await expect(kit.invokeAction(action, preview)).rejects.toMatchObject({ code: 'unsupported_action',
+        details: { reason: 'preview_domain_requires_branch' } });
+    }
+    expect(requests).toEqual([]);
+  } finally { await kit.dispose(); }
+});
+
 it('adds, checks and removes only the exact preview Domain without changing DNS configuration', async () => {
   const requests: HttpRequest[] = [];
   let removed = false;
@@ -40,13 +60,38 @@ it('adds, checks and removes only the exact preview Domain without changing DNS 
     await expect(kit.invokeAction('domains-remove', input)).resolves.toMatchObject({ state: 'removed' });
     expect(requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
       ['POST', '/v10/projects/prj_exact/domains'], ['GET', '/v6/domains/app.example.test/config'],
-      ['POST', '/v9/projects/prj_exact/domains/app.example.test/verify'], ['GET', '/v6/domains/app.example.test/config'],
+      ['GET', '/v9/projects/prj_exact/domains/app.example.test'], ['GET', '/v6/domains/app.example.test/config'],
       ['GET', '/v9/projects/prj_exact/domains/app.example.test'],
       ['DELETE', '/v9/projects/prj_exact/domains/app.example.test'],
       ['GET', '/v9/projects/prj_exact/domains/app.example.test'],
     ]);
     expect(requests.every(request => new URL(request.url).searchParams.get('teamId') === 'team_exact')).toBe(true);
     expect(JSON.parse(new TextDecoder().decode(requests[0]!.body))).toEqual({ name: 'app.example.test', gitBranch: 'main' });
+  } finally { await kit.dispose(); }
+});
+
+it('settles an explicitly retried Add only when the exact Preview Domain already exists', async () => {
+  const methods: string[] = [];
+  let branch: string | null = 'main';
+  const http = createPluginHttpFixture({ async request(request) {
+    methods.push(request.method);
+    const config = new URL(request.url).pathname.endsWith('/config');
+    const response = request.method === 'POST' ? { status: 409, data: { error: { code: 'domain_already_in_use' } } }
+      : config ? { status: 200, data: { misconfigured: false } }
+      : branch === null ? { status: 404, data: { error: { code: 'not_found' } } }
+      : { status: 200, data: { name: input.domain.hostname, projectId: 'prj_exact', gitBranch: branch, verified: true } };
+    return { status: response.status, headers: {}, body: new TextEncoder().encode(JSON.stringify(response.data)) };
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: { ...entry, activateAccount }, services: { http } });
+  try {
+    await expect(kit.invokeAction('domains-add', input)).resolves.toEqual({ v: 1, hostname: input.domain.hostname, state: 'active', dns: [] });
+    branch = 'another-branch';
+    await expect(kit.invokeAction('domains-add', input)).rejects.toMatchObject({ code: 'target_mismatch' });
+    branch = null;
+    await expect(kit.invokeAction('domains-add', input)).rejects.toMatchObject({
+      data: { failureCause: { httpStatus: 409, errorCode: 'domain_already_in_use' } },
+    });
+    expect(methods.filter(method => method !== 'GET')).toEqual(['POST', 'POST', 'POST']);
   } finally { await kit.dispose(); }
 });
 
@@ -63,20 +108,20 @@ it.each(['already absent', 'DELETE returns 404'] as const)('settles Domain remov
   finally { await kit.dispose(); }
 });
 
-it('starts both exact Domain reads in one provider round-trip stage', async () => {
+it.each(['domains-read', 'domains-verify'])('starts both exact GETs together through %s', async action => {
   const pending = new Map<string, () => void>();
   let released = false;
   let signalFirstStart!: () => void;
   const firstStart = new Promise<void>(resolve => { signalFirstStart = resolve; });
   const http = createPluginHttpFixture({ async request(request) {
     const path = new URL(request.url).pathname;
-    if (!released) await new Promise<void>(resolve => { pending.set(path, resolve); signalFirstStart(); });
+    if (!released) await new Promise<void>(resolve => { pending.set(`${request.method} ${path}`, resolve); signalFirstStart(); });
     const body = path.endsWith('/config') ? { misconfigured: false }
       : { name: input.domain.hostname, projectId: 'prj_exact', gitBranch: 'main', verified: true };
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: { ...entry, activateAccount }, services: { http } });
-  const result = kit.invokeAction('domains-read', input);
+  const result = kit.invokeAction(action, input);
   await firstStart;
   const firstStage = [...pending.keys()];
   // Release requests even on RED so the losing serial path can finish.
@@ -84,7 +129,7 @@ it('starts both exact Domain reads in one provider round-trip stage', async () =
   for (const release of pending.values()) release();
   try {
     await expect(result).resolves.toMatchObject({ state: 'active', dns: [] });
-    expect(firstStage).toEqual(['/v9/projects/prj_exact/domains/app.example.test', '/v6/domains/app.example.test/config']);
+    expect(firstStage).toEqual(['GET /v9/projects/prj_exact/domains/app.example.test', 'GET /v6/domains/app.example.test/config']);
   } finally { await kit.dispose(); }
 });
 
@@ -121,18 +166,18 @@ it('returns routing records with ownership challenges and stays pending until bo
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: { ...entry, activateAccount }, services: { http } });
   try {
-    await expect(kit.invokeAction('domains-read', input)).resolves.toMatchObject({ state: 'pending', dns: [
+    await expect(kit.invokeAction('domains-verify', input)).resolves.toMatchObject({ state: 'pending', dns: [
       { type: 'TXT', name: '_vercel.app.example.test', value: 'ownership' },
       { type: 'CNAME', name: 'app.example.test', value: 'project.vercel-dns.example' },
     ] });
     misconfigured = false;
-    await expect(kit.invokeAction('domains-read', input)).resolves.toMatchObject({ state: 'pending', dns: [
+    await expect(kit.invokeAction('domains-verify', input)).resolves.toMatchObject({ state: 'pending', dns: [
       { type: 'TXT', name: '_vercel.app.example.test', value: 'ownership' },
     ] });
     verified = true;
-    await expect(kit.invokeAction('domains-read', input)).resolves.toEqual({ v: 1, hostname: 'app.example.test', state: 'active', dns: [] });
+    await expect(kit.invokeAction('domains-verify', input)).resolves.toEqual({ v: 1, hostname: 'app.example.test', state: 'active', dns: [] });
     misconfigured = true;
-    await expect(kit.invokeAction('domains-read', input)).resolves.toMatchObject({ state: 'pending', dns: [
+    await expect(kit.invokeAction('domains-verify', input)).resolves.toMatchObject({ state: 'pending', dns: [
       { type: 'CNAME', name: 'app.example.test', value: 'project.vercel-dns.example' },
     ] });
   } finally { await kit.dispose(); }
@@ -157,41 +202,21 @@ it.each([
   } finally { await kit.dispose(); }
 });
 
-it('requests ownership verification when the person checks the Vercel Domain again', async () => {
-  let verified = false;
-  const methods: string[] = [];
+it('reports an absent exact project Domain before any config refusal on Verify', async () => {
+  const requests: HttpRequest[] = [];
   const http = createPluginHttpFixture({ async request(request) {
-    const path = new URL(request.url).pathname;
-    methods.push(`${request.method} ${path}`);
-    if (request.method === 'POST' && path.endsWith('/verify')) verified = true;
-    const body = path.endsWith('/config') ? { misconfigured: false }
-      : { name: 'app.example.test', projectId: 'prj_exact', gitBranch: 'main', verified,
-        verification: verified ? [] : [{ type: 'TXT', domain: '_vercel.app.example.test', value: 'ownership' }] };
-    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
+    requests.push(request);
+    const isConfig = new URL(request.url).pathname.endsWith('/config');
+    return { status: isConfig ? 403 : 404, headers: {},
+      body: new TextEncoder().encode(JSON.stringify({ error: { code: isConfig ? 'forbidden' : 'not_found' } })) };
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: { ...entry, activateAccount }, services: { http } });
   try {
-    const result = await kit.invokeAction('domains-verify', input);
-    expect(methods).toContain('POST /v9/projects/prj_exact/domains/app.example.test/verify');
-    expect(result).toMatchObject({ state: 'active' });
-  } finally { await kit.dispose(); }
-});
-
-it.each([400, 403])('retains pending ownership instructions and the native verification cause after HTTP %s', async status => {
-  const http = createPluginHttpFixture({ async request(request) {
-    const path = new URL(request.url).pathname;
-    if (request.method === 'POST' && path.endsWith('/verify')) return { status, headers: {},
-      body: new TextEncoder().encode(JSON.stringify({ error: { code: 'verification_failed' } })) };
-    const body = path.endsWith('/config') ? { misconfigured: false }
-      : { name: 'app.example.test', projectId: 'prj_exact', gitBranch: 'main', verified: false,
-        verification: [{ type: 'TXT', domain: '_vercel.app.example.test', value: 'ownership' }] };
-    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
-  } });
-  const kit = await createPluginTestkit({ manifest: entry.manifest, module: { ...entry, activateAccount }, services: { http } });
-  try {
-    await expect(kit.invokeAction('domains-verify', input)).resolves.toMatchObject({ state: 'pending', dns: [
-      { type: 'TXT', name: '_vercel.app.example.test', value: 'ownership' },
-    ], failureCause: { httpStatus: status, errorCode: 'verification_failed' } });
+    await expect(kit.invokeAction('domains-verify', input)).rejects.toMatchObject({ code: 'deployment_unavailable',
+      data: { failureCause: { httpStatus: 404, errorCode: 'not_found' } } });
+    expect(requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
+      ['GET', '/v9/projects/prj_exact/domains/app.example.test'], ['GET', '/v6/domains/app.example.test/config'],
+    ]);
   } finally { await kit.dispose(); }
 });
 
@@ -205,7 +230,7 @@ it('keeps a token denied domain access as a typed refusal rather than pending ow
   try {
     await expect(kit.invokeAction('domains-verify', input)).rejects.toMatchObject({ code: 'deployment_access_denied',
       data: { failureCause: { httpStatus: 403, errorCode: 'forbidden' } } });
-    expect(requests.map(request => request.method)).toEqual(['POST', 'GET']);
+    expect(requests.map(request => request.method)).toEqual(['GET', 'GET']);
   } finally { await kit.dispose(); }
 });
 

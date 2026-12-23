@@ -283,7 +283,11 @@
   "plugins.triage.sessionLinks.empty.inviteDescription": "Link a pull request or issue, or start a session from one. It stays here with its state and comments, one tap from the details.",
   "plugins.triage.sessionLinks.browse": "Browse PRs & Issues",
   "plugins.triage.widget.needYou": "{count} need you",
+  "plugins.triage.widget.summary.needsYou": "needs you",
+  "plugins.triage.widget.summary.needYou": "need you",
   "plugins.triage.widget.latest": "New for you",
+  "plugins.triage.widget.more": "{count} more",
+  "plugins.triage.widget.byRepository": "By repository",
   "plugins.triage.widget.loading": "Loading the latest entries",
   "plugins.triage.widget.empty": "Nothing new right now",
   "plugins.triage.widget.empty.description": "Pull requests, issues and alerts show here as they arrive.",
@@ -336,6 +340,7 @@
   "plugins.triage.surface.row.state.active": "Active",
   "plugins.triage.surface.row.state.resolved": "Resolved",
   "plugins.triage.surface.row.state.closed": "Closed",
+  "plugins.triage.surface.row.state.ignored": "Ignored",
   "plugins.triage.surface.row.state.suppressed": "Suppressed",
   "plugins.triage.surface.row.state.unknown": "State unknown",
   "plugins.triage.surface.row.stale": "Stale",
@@ -1097,5 +1102,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "Preview cleanup stopped",
   "plugins.triage.preview.badge.removed": "Preview removed",
   "plugins.triage.preview.badge.outdated": "Preview behind",
-  "plugins.triage.preview.badge.unavailable": "Preview unavailable"
+  "plugins.triage.preview.badge.unavailable": "Preview unavailable",
+  "plugins.triage.surface.detail.taskDeleted": "This task was deleted."
 }

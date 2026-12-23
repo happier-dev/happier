@@ -1,4 +1,5 @@
 /** @moduleRealm client */
+import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import { normalizeVoiceFailureCode } from '@happier-dev/protocol/voice/providerOperations';
 import { decodeVoiceToolJsonArguments } from '@happier-dev/protocol/voice/realtime/toolArguments';
@@ -44,30 +45,55 @@ export function decodeOpenAiRealtimeToolCall(
   value: unknown, responseId: string, order: number, wrappedArguments = false,
 ): VoiceRealtimeToolCallV1 | null {
   const call = record(value);
-  let args: unknown = null;
-  if (typeof call?.arguments === 'string') {
-    try {
-      const parsed: unknown = JSON.parse(call.arguments);
-      args = VoiceRealtimeJsonValueSchema.parse(wrappedArguments ? decodeVoiceToolJsonArguments(parsed) : parsed);
-    }
-    catch { /* Invalid provider arguments settle as null. */ }
+  if (typeof call?.arguments !== 'string') return null;
+  try {
+    const parsed: unknown = JSON.parse(call.arguments);
+    const args = wrappedArguments ? decodeVoiceToolJsonArguments(parsed) : parsed;
+    if (args === null) return null;
+    const result = VoiceRealtimeToolCallV1Schema.safeParse({
+      v: 1, responseId, callId: call.call_id, toolName: call.name, order, arguments: args,
+    });
+    return result.success ? result.data : null;
+  } catch {
+    return null;
   }
-  const result = VoiceRealtimeToolCallV1Schema.safeParse({
-    v: 1, responseId, callId: call?.call_id, toolName: call?.name, order, arguments: args,
-  });
-  return result.success ? result.data : null;
 }
 
 export function decodeOpenAiRealtimeResponseTools(
   output: unknown, responseId: string, wrappedArguments = false,
 ): readonly VoiceRealtimeToolCallV1[] {
-  if (!Array.isArray(output)) return [];
-  return output.flatMap((item: unknown, order) => {
+  return decodeResponseToolGroup(output, responseId, wrappedArguments);
+}
+
+function decodeResponseToolGroup(
+  output: unknown, responseId: string, wrappedArguments: boolean,
+  buffered?: ReadonlyMap<string, VoiceRealtimeToolCallV1> | null,
+): VoiceRealtimeToolCallV1[] {
+  if (buffered === null || (output !== undefined && !Array.isArray(output))) return [];
+  const calls: VoiceRealtimeToolCallV1[] = [];
+  const seen = new Set<string>();
+  const items: readonly unknown[] = output ?? [];
+  for (const [order, item] of items.entries()) {
     const value = record(item);
-    if (value?.type !== 'function_call' || typeof value.arguments !== 'string') return [];
+    if (value?.type !== 'function_call') continue;
+    if (value.status !== undefined && value.status !== 'completed') return [];
     const call = decodeOpenAiRealtimeToolCall(value, responseId, order, wrappedArguments);
-    return call ? [call] : [];
-  });
+    if (!call || seen.has(call.callId)) return [];
+    seen.add(call.callId);
+    calls.push(call);
+  }
+  if (!buffered?.size) return calls;
+  // xAI supplies complete arguments before response.done. When it also lists
+  // the calls at completion, the list must describe the same group.
+  if (calls.length) {
+    if (calls.length !== buffered.size) return [];
+    for (const call of calls) {
+      const staged = buffered.get(call.callId);
+      if (!staged || staged.toolName !== call.toolName
+        || !pluginJsonValuesEqual(staged.arguments, call.arguments)) return [];
+    }
+  }
+  return [...buffered.values()].sort((left, right) => left.order - right.order || left.callId.localeCompare(right.callId));
 }
 
 const providerErrorCodeSchema = z.object({ code: z.optional(z.nullable(z.string())) });
@@ -81,8 +107,8 @@ type OpenAiRealtimeTurnMapperOptions = Readonly<{
   admitEvent?: (eventId: string) => boolean;
   stopOutput: (trigger: 'provider' | 'speech_started') => boolean;
   hasSdkSocket?: () => boolean;
-  // xAI can signal completion without a status and streams tool calls before response.done.
-  xai?: Readonly<{ takeToolCalls: (responseId: string) => ReadonlyMap<string, VoiceRealtimeToolCallV1> | undefined }>;
+  // xAI streams tool calls before response.done. Null marks a malformed group.
+  xai?: Readonly<{ takeToolCalls: (responseId: string) => ReadonlyMap<string, VoiceRealtimeToolCallV1> | null | undefined }>;
 }>;
 
 /** Projects the shared Realtime turn wire. The leaf keeps its own media and transcript state. */
@@ -161,9 +187,7 @@ export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapper
         } else if (!admit(eventId)) return [];
         const pending = xai?.takeToolCalls(responseId);
         if (status === 'completed' || (xai && status === undefined)) {
-          const calls = pending?.size
-            ? [...pending.values()].sort((left, right) => left.order - right.order || left.callId.localeCompare(right.callId))
-            : decodeOpenAiRealtimeResponseTools(response?.output, responseId, Boolean(xai));
+          const calls = decodeResponseToolGroup(response?.output, responseId, Boolean(xai), pending);
           if (calls.length) events.push({ type: 'tool_calls', responseId, calls: Object.freeze(calls) });
         }
         events.push({ type: 'response_finished', responseId });

@@ -2,7 +2,7 @@ import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { HostTerminalOrchestration } from './contract';
 import { createTerminalRuntimeSwitchHandlerService } from './switchHandler';
 import type { HostSessionTerminalRemoteModeLoop } from '@/agent/runtime/session/loop/terminalRemoteModeRuntime';
-import type { RuntimeTurnOperations, RuntimeTurnDisposeReason, RuntimeTurnSessionOpenIntent } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeTurnOperations, RuntimeTurnDisposeReason, RuntimeTurnSessionOpenIntent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createAgentRuntimeSwitchState } from '@/agent/runtime/mode/switching/createSwitchState';
 import type { HostProviderCliAttachSurface, HostProviderCliAttachRequest } from '@/session/attach/providerCliAttach';
 import { logger } from '@/ui/logger';

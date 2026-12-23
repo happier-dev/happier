@@ -1,10 +1,12 @@
 import { ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import type {
     PluginHostedWebBridgeEnvelopeV1,
     PluginHostedWebBridgeHostMessageEnvelopeV1,
     PluginUiEntityDragDropStateV1,
+    PluginUiCurrentUiActionResultV1,
     PluginUiHostMethodV1,
     PluginUiJsonValueV1,
     PluginUiSurfaceContextV1,
@@ -34,6 +36,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createPluginSurfaceResourceReadHandler } from '@/components/plugins/surfaces/pluginSurfaceResourceRead';
+import { createPluginSurfaceDestinationNavigationBinding } from '../surfaces/pluginSurfaceDestinationNavigation';
 
 /**
  * One settlement rule, two physical carriers.
@@ -228,6 +231,32 @@ function hostedRequest(
 }
 
 describe('outward-effect settlement across the React Native and hosted-web carriers', () => {
+    it.each(['native', 'hosted'] as const)('delivers current UI Action results over %s until the mount unsubscribes', async kind => {
+        let publish: ((event: PluginUiCurrentUiActionResultV1) => void) | undefined;
+        const mount = createMount({ handlers: { watchCurrentUiAction: (_request, options) => {
+            publish = options?.currentUiActionSubscription?.publish;
+            options?.currentUiActionSubscription?.retain(() => { publish = undefined; });
+            return null;
+        } } });
+        const carrier = await createAuthorCarrier(mount, kind);
+        try {
+            const receive = vi.fn();
+            const watcher = carrier.api.watchCurrentUiAction;
+            expect(watcher).toBeDefined();
+            const subscription = await watcher!(receive);
+            const event = { action: 'current-action', input: { frameId: 'current' }, result: { frameRevision: 4 } };
+            const publishFromMountedRecord = publish;
+            expect(publishFromMountedRecord).toBeDefined();
+            publishFromMountedRecord!(event);
+            expect(receive).toHaveBeenCalledExactlyOnceWith(event);
+
+            subscription.dispose();
+            await vi.waitFor(() => expect(publish).toBeUndefined());
+            publishFromMountedRecord!({ ...event, result: { frameRevision: 5 } });
+            expect(receive).toHaveBeenCalledExactlyOnceWith(event);
+        } finally { carrier.dispose(); mount.host.dispose?.(); }
+    });
+
     it.each(['native', 'hosted'] as const)('preserves the canonical Action refusal request id through %s', async kind => {
         let requestId = '';
         const mount = createMount({ handlers: { executeAction: request => {
@@ -946,6 +975,47 @@ describe('outward-effect settlement across the React Native and hosted-web carri
 
 
 describe('Action failure presentation through plugin UI carriers', () => {
+    it('can present the generic refusal when the producer omits a typed cause', async () => {
+        const mount = createMount({});
+        const carrier = await createAuthorCarrier(mount, 'hosted');
+        try {
+            const presentation = await carrier.api.presentActionFailure!({ ok: false, errorCode: 'unavailable' });
+            expect(presentation.reason).toBe(t('common.requestFailed'));
+            expect(presentation.technicalDetails).toEqual([expect.objectContaining({ key: 'code', value: 'unavailable' })]);
+        } finally {
+            carrier.dispose();
+            mount.host.dispose?.();
+        }
+    });
+
+    it.each(['native', 'hosted'] as const)('%s presents why the requested plugin destination could not open', async kind => {
+        const navigation = createPluginSurfaceDestinationNavigationBinding({ placements: [], targetKind: 'app' });
+        const mount = createMount({ openSurface: navigation.openSurface });
+        const carrier = await createAuthorCarrier(mount, kind);
+        try {
+            const refusal = await carrier.api.openSurface(destination).then(
+                () => { throw new Error('Opening an unknown destination must refuse'); },
+                (error: unknown) => error,
+            );
+            if (!isPluginError(refusal)) throw refusal;
+            const failureCause = refusal.data.failureCause;
+            const failure = {
+                ok: false as const,
+                errorCode: refusal.code,
+                ...(failureCause === undefined ? {} : { failureCause }),
+            };
+            const presentation = await carrier.api.presentActionFailure!(failure);
+            expect(failure).toMatchObject({
+                errorCode: 'unavailable',
+                failureCause: { nativeErrorReason: 'plugin_surface_open_destination_unknown' },
+            });
+            expect(presentation.reason).toBe('This plugin destination is no longer available.');
+        } finally {
+            carrier.dispose();
+            mount.host.dispose?.();
+        }
+    });
+
     it.each(['native', 'hosted'] as const)('%s returns the host presenter and disclosure fields', async kind => {
         const mount = createMount({});
         const carrier = await createAuthorCarrier(mount, kind);

@@ -3,7 +3,7 @@ import type { AccountProviderDeclarationV1 } from '@happier-dev/protocol/provide
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ProviderModelPickerSourceKind } from '@happier-dev/protocol/providers/catalog/modelPickerVisibility';
 import type { ProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/v1';
-import { areProviderContributionKeysEqualV1, canonicalizeProviderContributionKeyV1 } from '@happier-dev/protocol/providers/contribution-identity';
+import { areProviderContributionKeysEqualV1, canonicalizeProviderContributionKeyV1, parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -25,9 +25,13 @@ import {
 } from '@/agents/registry/generatedBundledPluginEntries';
 
 const bundledProviderDeclarations: readonly AccountProviderDeclarationV1[] = Object.freeze(Object.values(BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS));
+const bundledProviderPluginIds = Object.freeze([...new Set(bundledProviderDeclarations.flatMap(declaration => {
+    const identity = parseProviderContributionIdentityV1(declaration.contributionKey)?.identity;
+    return identity ? [identity.pluginId] : [];
+}))]);
 
 export type ProviderDeclarationContext =
-    | Readonly<{ kind: 'account'; projection?: PluginProjectionV2 | null }>
+    | Readonly<{ kind: 'account'; projection?: PluginProjectionV2 | null; disabledPluginIds?: ReadonlySet<string> }>
     | Readonly<{ kind: 'machine'; projection: PluginProjectionV2 | null | undefined }>;
 
 /** The Machine projection sections every reader of a machine declaration context reads. */
@@ -39,10 +43,22 @@ export function providerDeclarationContext(machineId: string | null | undefined,
     return machineId ? { kind: 'machine', projection } : { kind: 'account' };
 }
 
+export function readProviderDeclarationPluginIds(projection?: PluginProjectionV2 | null): readonly string[] {
+    const entries = projection?.familiesById.providers?.entriesById;
+    return entries ? [...new Set([...bundledProviderPluginIds, ...Object.values(entries).map(entry => entry.pluginId)])]
+        : bundledProviderPluginIds;
+}
+
+export function isAccountProviderDeclarationDisabled(contributionKey: string | null, context: ProviderDeclarationContext): boolean {
+    if (!contributionKey || context.kind !== 'account' || !context.disabledPluginIds?.size) return false;
+    const identity = parseProviderContributionIdentityV1(contributionKey)?.identity;
+    return identity !== undefined && context.disabledPluginIds.has(identity.pluginId);
+}
+
 /** Admitted portable source facts only. Dynamic plugins need their current declaration authority. */
 export function readAccountProviderDeclarations(context: ProviderDeclarationContext): readonly AccountProviderDeclarationV1[] {
     const projection = context.projection;
-    if (!projection) return context.kind === 'account' ? bundledProviderDeclarations : [];
+    if (!projection) return context.kind === 'account' ? withoutDisabledDeclarations(bundledProviderDeclarations, context) : [];
     const projected = readProjectedProviderDeclarationsV1(projection);
     if (context.kind === 'machine') return projected;
     // Account facts remain available without an execution Machine. An admitted
@@ -50,11 +66,18 @@ export function readAccountProviderDeclarations(context: ProviderDeclarationCont
     const declarations = new Map(bundledProviderDeclarations.map(declaration =>
         [canonicalizeProviderContributionKeyV1(declaration.contributionKey), declaration]));
     for (const declaration of projected) declarations.set(canonicalizeProviderContributionKeyV1(declaration.contributionKey), declaration);
-    return [...declarations.values()];
+    return withoutDisabledDeclarations([...declarations.values()], context);
+}
+
+function withoutDisabledDeclarations(declarations: readonly AccountProviderDeclarationV1[],
+    context: Extract<ProviderDeclarationContext, { kind: 'account' }>): readonly AccountProviderDeclarationV1[] {
+    if (!context.disabledPluginIds?.size) return declarations;
+    return declarations.filter(declaration => !isAccountProviderDeclarationDisabled(declaration.contributionKey, context));
 }
 
 /** Exact declaration reads use the producer's qualified-identity index, without projecting the registry. */
 export function readAccountProviderDeclaration(contributionKey: string, context: ProviderDeclarationContext): AccountProviderDeclarationV1 | null {
+    if (isAccountProviderDeclarationDisabled(contributionKey, context)) return null;
     const entry = context.projection?.familiesById.providers?.entriesById[canonicalizeProviderContributionKeyV1(contributionKey)];
     const definition = entry?.definition;
     return definition && entry.provenance

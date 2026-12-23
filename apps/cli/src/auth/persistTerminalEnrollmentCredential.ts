@@ -1,6 +1,7 @@
 import { readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { MachineAdminAccessFieldV1, type MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
+import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import tweetnacl from 'tweetnacl';
 import type { MachineEnrollmentCorrelationV1, ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { readMachineRolesV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
@@ -17,6 +18,7 @@ import { writeAppliedMachineRoles } from '@/daemon/roles/machineRolesRuntime';
 import {
   prepareCredentialsTokenOnlyForServerId,
   readStoredCredentialCustodyForServerId,
+  saveHttpHomeIdentityId,
   writeCredentialsDataKey,
   writeCredentialsTokenOnly,
   writeRotatedTerminalCredentials,
@@ -32,6 +34,8 @@ type TerminalEnrollmentCredentialInput = Readonly<{
   opened: OpenTerminalProvisioningResponseResult;
   previousAccountId?: string | null;
   runtimeOrigin?: string;
+  /** Home the person signs in to without a connection descriptor; a plain http address remembers it. */
+  httpHomeIdentityId?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
 }>;
@@ -66,8 +70,9 @@ export async function prepareTerminalEnrollmentCredential(
       throw new PairingContentRelinkRequiredError();
     }
   }
+  params.signal?.throwIfAborted();
+  // Saving itself never stops for a cancel: a caller may already have moved the Machine to this sign-in at the Home.
   return { ...prepared, persist: async () => {
-    params.signal?.throwIfAborted();
     if (serverId !== configuration.activeServerId) throw new Error('Terminal enrollment Home selection changed');
     if (encryption?.type === 'dataKey') {
       await writeCredentialsDataKey({ ...encryption, token: params.token });
@@ -78,6 +83,9 @@ export async function prepareTerminalEnrollmentCredential(
     }
     const credentials = await readStoredCredentialCustodyForServerId(serverId);
     if (!credentials || credentials.token !== params.token) throw new Error('Stored credential changed during terminal enrollment');
+    if (params.httpHomeIdentityId && params.runtimeOrigin) {
+      await saveHttpHomeIdentityId({ serverId, serverUrl: params.runtimeOrigin, homeServerIdentityId: params.httpHomeIdentityId, replace: true });
+    }
     return await renewStoredCredentialsForServerId(serverId, {
       ...(params.runtimeOrigin ? { serverHttpBaseUrl: params.runtimeOrigin } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
@@ -118,12 +126,18 @@ function createTerminalEnrollmentCredential(params: TerminalEnrollmentCredential
   };
 }
 
-/** Both normal enrollment lifetimes enforce managed admission before saving a bearer. */
-export async function registerAndPersistManagedTerminalEnrollmentCredential(params: Readonly<{
+/**
+ * Registers the Machine before saving its bearer: a managed enrollment the Home must still admit, or a computer paired
+ * again, whose working sign-in stays stored until the Home has moved the Machine to the new one.
+ */
+export async function registerAndPersistTerminalEnrollmentCredential(params: Readonly<{
   token: string;
   opened: OpenTerminalProvisioningResponseResult;
   runtimeOrigin: string;
-  managedEnrollment: MachineEnrollmentCorrelationV1;
+  httpHomeIdentityId?: string;
+  managedEnrollment?: MachineEnrollmentCorrelationV1;
+  approvedRePairInstallation?: MachineInstallationIdentityV1;
+  initialAdminAccess?: MachineAdminAccessV1;
   pairingMachineId?: string;
   machineDisplayName?: string;
   initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
@@ -146,9 +160,13 @@ export async function registerAndPersistManagedTerminalEnrollmentCredential(para
   params.assertCurrent();
   const machineId = await registerTerminalEnrollmentMachine(credentials, params.runtimeOrigin, params.managedEnrollment,
     params.homeRetry, { machineDisplayName: params.machineDisplayName, deploymentAppBinding: params.deploymentAppBinding,
-      enrollmentMetadata: params.initialMachineMetadata, pairingMachineId: params.pairingMachineId });
-  params.assertCurrent();
+      enrollmentMetadata: params.initialMachineMetadata, pairingMachineId: params.pairingMachineId,
+      initialAdminAccess: params.initialAdminAccess, approvedRePairInstallation: params.approvedRePairInstallation });
+  // Once the Home has moved a re-paired Machine its previous sign-in is over, so the new one is saved before stopping.
+  const replacesWorkingSignIn = params.approvedRePairInstallation !== undefined;
+  if (!replacesWorkingSignIn) params.assertCurrent();
   await prepared.persist();
+  if (replacesWorkingSignIn) params.assertCurrent();
   return { machineId, encryptionType: prepared.encryptionType };
 }
 
@@ -163,9 +181,11 @@ export async function registerTerminalEnrollmentMachine(
     enrollmentMetadata?: ManagedEnrollmentMachineMetadataV1;
     pairingMachineId?: string;
     initialAdminAccess?: MachineAdminAccessV1;
+    approvedRePairInstallation?: MachineInstallationIdentityV1;
   }> = {},
 ): Promise<string> {
-  const { machineDisplayName, deploymentAppBinding, enrollmentMetadata, pairingMachineId, initialAdminAccess } = metadata;
+  const { machineDisplayName, deploymentAppBinding, enrollmentMetadata, pairingMachineId, initialAdminAccess,
+    approvedRePairInstallation } = metadata;
   const register = async () => await runWithServerHttpBaseUrl(runtimeOrigin, async () => {
     // Managed admission retains the Machine ID offered by this installation.
     const { machineId } = await ensureMachineIdForCredentials(credentials, { initialMachineId: pairingMachineId });
@@ -180,6 +200,7 @@ export async function registerTerminalEnrollmentMachine(
       },
       caller: 'auth.wait',
       ...(managedEnrollment ? { managedEnrollment } : {}),
+      ...(approvedRePairInstallation ? { approvedRePairInstallation } : {}),
     });
     if (enrollmentMetadata?.rolesV1) {
       // Startup applies this snapshot before the Machine can read Home or activate roles.

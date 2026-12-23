@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SessionMessageReplyAdmissionV1Schema, SessionMessageReplyProgressV1Schema, SessionMessageReplyMutationV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { ChangeKindSchema } from '../changes/index.js';
-import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 
 import {
   SESSION_DISCUSSION_MUTATION_EQUALITY_HKDF_LABEL_V1 as DISCUSSION_MUTATION_EQUALITY_HKDF_LABEL_V1,
@@ -543,7 +543,7 @@ describe('session discussion API schemas', () => {
   });
 
   it('keeps plain creation keyless and pairs encrypted owner material with its current fingerprint', () => {
-    const ownerEnvelope = Buffer.alloc(SESSION_DATA_KEY_ENVELOPE_BYTES_V1, 7).toString('base64');
+    const ownerEnvelope = Buffer.alloc(SESSION_DATA_KEY_ENVELOPE_BYTES_V1, 7).fill(ENCRYPTED_DATA_KEY_LEGACY_TAG, 0, 1).toString('base64');
     const fingerprint = `content-public-key-sha256:${'a'.repeat(64)}`;
     const plain = { creationLocalId: 'keyless-create', titleContent: { t: 'plain' as const, v: { v: 1, title: 'Keyless' } }, firstMessage: plainMessage };
     expect(DiscussionCreateRequestV1Schema.safeParse(plain).success).toBe(true);

@@ -68,10 +68,9 @@ export function assertTypeScriptCompilationAllowed(args, env) {
   }
 }
 
-export function resolveTypeScriptCliInvocation(params) {
-  const processExecPath = params.processExecPath ?? process.execPath;
-  const requireResolve = params.requireResolve ?? createRequire(import.meta.url).resolve;
-  const readFileSyncImpl = params.readFileSyncImpl ?? readFileSync;
+// Placement can outlive the controller's installation. Resolve the executable
+// only in the process preparing the actual compiler invocation.
+export function selectTypeScriptCompiler(params) {
   const env = params.env ?? process.env;
   assertTypeScriptCompilationAllowed(params.args, env);
   const compilerOverride = env.HAPPIER_TYPESCRIPT_COMPILER || 'auto';
@@ -88,6 +87,21 @@ export function resolveTypeScriptCliInvocation(params) {
     && (supported || compilerOverride === 'tsrs')
     ? typecheckCompilerOptions(params.args, params.workspaceDir ?? process.cwd()) : undefined;
   const compiler = options ? 'tsrs' : 'microsoft';
+  const admissionClass = resolveTypeScriptAdmissionClass(params.admissionClass ?? resolveRemoteCommandPolicy(
+    ['node', 'scripts/workspaces/runTypeScriptCli.mjs', ...(params.admissionArgs ?? params.args ?? [])],
+    { cwd: relative(params.repoRoot ?? REPO_ROOT, params.workspaceDir ?? process.cwd()) || '.',
+      repoRoot: params.repoRoot ?? REPO_ROOT },
+  ).heavyClass, compiler);
+  return { compiler, options, admissionClass };
+}
+
+export function resolveTypeScriptCliInvocation(params) {
+  const { compiler, options, admissionClass } = selectTypeScriptCompiler(params);
+  const processExecPath = params.processExecPath ?? process.execPath;
+  const requireResolve = params.requireResolve ?? createRequire(import.meta.url).resolve;
+  const readFileSyncImpl = params.readFileSyncImpl ?? readFileSync;
+  const env = params.env ?? process.env;
+  const platform = params.platform ?? process.platform;
   const packageName = options ? 'tsrs/package.json' : NATIVE_TYPESCRIPT_PACKAGE_JSON;
   const binaryName = options ? 'tsrs' : 'tsc';
   const packageJsonPath = requireResolve(packageName);
@@ -107,11 +121,6 @@ export function resolveTypeScriptCliInvocation(params) {
   const cacheSuffix = options ? '.tsrs' : '';
   const buildInfoPath = options && ts.getTsBuildInfoEmitOutputFilePath(options);
   const cacheArgs = buildInfoPath ? { argsSuffix: ['--tsBuildInfoFile', `${resolve(params.workspaceDir ?? process.cwd(), buildInfoPath)}.tsrs`] } : {};
-  const admissionClass = resolveTypeScriptAdmissionClass(params.admissionClass ?? resolveRemoteCommandPolicy(
-    ['node', 'scripts/workspaces/runTypeScriptCli.mjs', ...(params.admissionArgs ?? params.args ?? [])],
-    { cwd: relative(params.repoRoot ?? REPO_ROOT, params.workspaceDir ?? process.cwd()) || '.',
-      repoRoot: params.repoRoot ?? REPO_ROOT },
-  ).heavyClass, compiler);
   // Preparation is a phase of this compilation, inside its authenticated
   // admission. Microsoft emission and the consumer never reserve twice.
   const prepare = params.prepareWorkspaceDeclarations && Array.isArray(params.args)

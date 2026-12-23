@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
-import { canRetryDeploymentReceiptObservationOnWake } from '@happier-dev/plugins-machine-services';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import { buildDeploymentTeardownInputV1, DeploymentDeployInputV1Schema, DeploymentReceiptObserveInputV1Schema, DeploymentTeardownDetachInputV1Schema,
     type ActionExecutorContext } from '@happier-dev/protocol';
@@ -9,7 +8,7 @@ import { createActionExecuteFailureError, ActionApprovalRequestCreatedResultSche
     type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { deploymentInProgressStates, isDeploymentSettledV1, DeploymentProviderTeardownContentV1Schema, type DeploymentProviderTeardownContentV1, DeploymentPlatformContentV1Schema, resolveDeploymentSourceMethodV1, type DeploymentPlatformContentV1, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentReceiptFailureV1 } from '@happier-dev/deployments/contracts/v1';
-import { bindPlatformDeploymentReceipt, readPlatformDeploymentProgress } from '@happier-dev/deployments/platform';
+import { bindPlatformDeploymentReceipt, classifyAcceptedDeploymentObservationFailureV1, readPlatformDeploymentProgress } from '@happier-dev/deployments/platform';
 import { readProviderDeploymentCancellationIdV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
     DEPLOYMENT_ROOT_ACTION_ROLES_V1, isDeploymentRootActionRoleAdmittedV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -18,8 +17,10 @@ import { DEPLOYMENT_TEARDOWN_STEPS_V1 } from '@happier-dev/protocol/deployments/
 import { readDeploymentTargetDisplayNameV1, readPlatformResourceName, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
 import type { DeploymentTeardownRequestInputV1 } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 import type { DeploymentExecutionFailureDetailsV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
-import { DeploymentTargetRoleCommonInputV1Schema, DeploymentTargetRoleInputSchemasV1,
-    DeploymentTargetRoleResultV1Schema, type DeploymentTargetRuntimeRoleV1 } from '@happier-dev/protocol/plugins/contributions/v2';
+import { DeploymentTargetFindPreviewInputV1Schema,
+    DeploymentTargetRoleCommonInputV1Schema, DeploymentTargetRoleInputSchemasV1,
+    DeploymentTargetRoleResultV1Schema, type DeploymentTargetFindPreviewInputV1,
+    type DeploymentTargetRuntimeRoleV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { resolvePluginLocalizedStringV2Text, type PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
@@ -58,6 +59,16 @@ const readContributedReceiptContent = (content: unknown): ContributedReceiptCont
     const teardown = DeploymentProviderTeardownContentV1Schema.safeParse(content);
     return teardown.success ? teardown.data : DeploymentPlatformContentV1Schema.parse(content);
 };
+
+function classifyContributedObservationFailure(result: ActionExecuteFailure) {
+    const authored = isPluginErrorData(result.details) ? result.details : undefined;
+    return classifyAcceptedDeploymentObservationFailureV1({
+        code: result.errorCode,
+        details: authored && 'details' in authored && authored.details !== undefined ? authored.details : result.details,
+        retryable: authored?.retryable,
+        httpStatus: result.failureCause?.httpStatus,
+    });
+}
 
 type ContentReference = Pick<ReturnType<typeof DeploymentDeployInputV1Schema.parse>,
     'contentArtifactId' | 'contentHeaderVersion' | 'contentBodyVersion'>;
@@ -109,10 +120,10 @@ function observedReceiptContent(content: ContributedReceiptContent,
     const observed = { ...retained, steps: progress.steps ?? content.steps,
         platform: { ...content.platform, observation: { ...progress,
             ...(uploadProvenance ? { uploadProvenance } : {}) } } };
-    return failureCause && progress.state === 'outcome_unknown'
-        ? receiptFailureContent(observed, { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown',
-            failureCause, effectAttempted: true }, 'observe')
-        : observed;
+    if (!failureCause || (progress.state !== 'failed' && progress.state !== 'outcome_unknown')) return observed;
+    const code = progress.state === 'failed' ? failureCause.errorCode ?? 'deployment_failed' : 'outcome_unknown';
+    return receiptFailureContent(observed, { ok: false, errorCode: code, error: code,
+        failureCause, effectAttempted: true }, 'observe');
 }
 
 function captureControllerBuildLog(content: ContributedReceiptContent, output: DeploymentStageLogWriter | undefined,
@@ -189,7 +200,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             const link = row.targetLink;
             const registry = lease.registry.contributes;
             const descriptor = readRuntimeDescriptor(link, registry);
-            if (absent && role === 'cancel' && descriptor.actions.cancel === undefined) return absent();
+            if (absent && (role === 'cancel' && descriptor.actions.cancel === undefined
+                || role === 'findPreview' && descriptor.actions.findPreview === undefined)) return absent();
             const rootActionId = request.context.externalActionExecutionAuthorization?.binding.actionId;
             if (rootActionId && DEPLOYMENT_ROOT_ACTION_ROLES_V1.has(rootActionId)
                 && !isDeploymentRootActionRoleAdmittedV1(rootActionId, role)) return refuse('action_forbidden');
@@ -197,7 +209,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             // A retry can observe the retained receipt instead of sending it again.
             // Both declarations come from this same selected target and registry lease.
             const children: HostReviewedChildrenPlanV1['children'] = [{ action, role },
-                ...(role !== 'observe' && !role.includes('.') && descriptor.actions.observe
+                ...(role !== 'observe' && role !== 'findPreview' && !role.includes('.') && descriptor.actions.observe
                     ? [{ action: readRoleAction(descriptor, 'observe', registry).action, role: 'observe' }] : [])];
             const principal = row.content?.credentialPrincipal;
             const credentialRef = principal?.kind === 'team' && principal.selection.deliveryMode === 'direct'
@@ -246,6 +258,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 generatedDomains: descriptor.generatedDomains === true,
                 gitSource: descriptor.gitSource, gitProviders: descriptor.sources?.gitIntegration,
                 pendingReceiptEvents: descriptor.statusIntervalMs === undefined ? undefined : lease.registry.stableEventsBroker,
+                statusIntervalMs: descriptor.statusIntervalMs,
             });
         } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.contributed_target.cleanup'); }
     }
@@ -559,17 +572,16 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             const result = await context.hostReviewedChild.invoke({ action, role: 'observe', input });
             if (!result.ok) {
                 context.signal?.throwIfAborted();
-                const authored = isPluginErrorData(result.details) ? result.details : undefined;
-                if (receipt.deployment.operation !== 'deploy' || !deploymentInProgressStates().includes(receipt.deployment.state)
+                const disposition = classifyContributedObservationFailure(result);
+                if (!deploymentInProgressStates().includes(receipt.deployment.state)
                     || result.effectAttempted === false
                     || result.failureCause?.phase?.startsWith('deployment.target.admission')
-                    || canRetryDeploymentReceiptObservationOnWake({ code: result.errorCode,
-                        details: authored && 'details' in authored ? authored.details : undefined,
-                        retryable: authored?.retryable, httpStatus: result.failureCause?.httpStatus })) return result;
-                // The provider has the deploy. A terminal status refusal ends automatic follow
-                // without asserting that the provider build itself failed.
+                    || disposition.kind === 'retry') return result;
+                // The provider already accepted the operation (deploy, rollback, promote, or teardown).
+                // A terminal status refusal ends automatic follow and releases Environment occupancy
+                // without asserting that the provider operation itself failed.
                 const written = await writeObservation(receipt, content, {
-                    ...content.platform.observation, state: 'outcome_unknown', observedAtMs: Date.now(),
+                    ...content.platform.observation, state: disposition.state, observedAtMs: Date.now(),
                 }, context, environmentRevision, controller, { providerRefusal: { ...result, effectAttempted: true } });
                 return written.ok ? { ok: true, result: written } : written;
             }
@@ -757,16 +769,15 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 if (!result.ok) {
                     if (role === 'observe') {
                         request.context.signal?.throwIfAborted();
-                        const authored = isPluginErrorData(result.details) ? result.details : undefined;
+                        const disposition = classifyContributedObservationFailure(result);
                         if (result.effectAttempted === false
                             || result.failureCause?.phase?.startsWith('deployment.target.admission')
-                            || canRetryDeploymentReceiptObservationOnWake({ code: result.errorCode,
-                                details: authored && 'details' in authored ? authored.details : undefined,
-                                retryable: authored?.retryable, httpStatus: result.failureCause?.httpStatus })) return result;
+                            || disposition.kind === 'retry') return result;
                     }
                     const httpStatus = result.failureCause?.httpStatus;
                     const vendorClientRefusal = typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus < 500;
-                    const unknown = isActionOutcomeUnknownErrorCodeV1(result.errorCode)
+                    const unknown = role === 'observe'
+                        || isActionOutcomeUnknownErrorCodeV1(result.errorCode)
                         || (result.effectAttempted === true && !vendorClientRefusal);
                     const failureContent = receiptFailureContent(content, result, result.effectAttempted === false
                         ? 'admission' : role === 'observe' || role === 'teardown' ? role : 'send');
@@ -854,7 +865,12 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                                 } catch (error) { return projectDeploymentException(error, { signal: wakeContext.signal }); }
                             },
                         );
-                    return { pendingPlatformReceipt: written, events: scope.pendingReceiptEvents, observePending };
+                    return {
+                        pendingPlatformReceipt: written,
+                        events: scope.pendingReceiptEvents,
+                        observePending,
+                        statusIntervalMs: scope.statusIntervalMs,
+                    };
                 }
                 return written;
             });
@@ -936,7 +952,10 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                         ? { providerDeploymentId: receipt.content.platform.observation.providerDeploymentId } : {}),
                     ...(address.cursor ? { cursor: address.cursor } : {}),
                     ...(address.kind === 'build' ? { ...(address.ref ? { ref: address.ref } : {}),
-                        ...(address.tail ? { tail: address.tail } : {}) } : address.service ? { service: address.service } : {}) });
+                        ...(address.tail ? { tail: address.tail } : {}) } : {
+                        ...(address.service ? { service: address.service } : {}),
+                        ...(address.follow ? { follow: address.follow } : {}),
+                    }) });
                 await scope.admit(input, 'execution', receipt);
                 return { children: [{ action: scope.action, role, input: normalizeStrictJsonValue(input) }],
                     executeAdmittedAction: async ({ context }) => {
@@ -961,5 +980,35 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 remedy: 'Choose a log kind declared by this deployment target.' } } : projected;
         }
     }
-    return { withTargetRole: withRole, prepareVariablesSyncChild, prepareCandidate, prepareAction, prepareTeardown, prepareTeardownChildren, prepareCancellation, prepareObservation, prepareLogs, execute };
+    /** Admit and build the read-only findPreview child for a contributed runtime target without a deployment receipt. */
+    async function prepareFindPreview(request: Readonly<{
+        environment: DeploymentTargetRoleEnvironment;
+        targetLinkId: string;
+        repository: DeploymentTargetFindPreviewInputV1['repository'];
+        pullRequestNumber?: number;
+        headBranch?: string;
+        headSha?: string;
+        pullRequests?: DeploymentTargetFindPreviewInputV1['pullRequests'];
+        context: ActionExecutorContext;
+    }>): Promise<Readonly<{ child: HostReviewedChildrenPlanV1['children'][number] }> | null> {
+        return await withRole<Readonly<{ child: HostReviewedChildrenPlanV1['children'][number] }> | null>(
+            { environmentId: request.environment.environment.id, targetLinkId: request.targetLinkId, context: request.context },
+            request.environment,
+            'findPreview',
+            async scope => {
+                const input = DeploymentTargetFindPreviewInputV1Schema.parse({
+                    ...scope.common,
+                    repository: request.repository,
+                    ...(request.pullRequestNumber === undefined ? {} : { pullRequestNumber: request.pullRequestNumber }),
+                    ...(request.headBranch === undefined ? {} : { headBranch: request.headBranch }),
+                    ...(request.headSha === undefined ? {} : { headSha: request.headSha }),
+                    ...(request.pullRequests === undefined ? {} : { pullRequests: request.pullRequests }),
+                });
+                await scope.admit(input, 'execution');
+                return { child: { action: scope.action, role: 'findPreview', input: normalizeStrictJsonValue(input) } };
+            },
+            () => null,
+        );
+    }
+    return { withTargetRole: withRole, prepareVariablesSyncChild, prepareCandidate, prepareAction, prepareTeardown, prepareTeardownChildren, prepareCancellation, prepareObservation, prepareLogs, prepareFindPreview, execute };
 }

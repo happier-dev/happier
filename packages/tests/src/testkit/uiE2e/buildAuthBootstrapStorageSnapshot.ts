@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 
 import type { TestAuth } from '../auth';
 import {
@@ -83,6 +84,7 @@ export function buildCredentialsAuthBootstrapStorageSnapshot(params: Readonly<{
     credentials: TestAccountCliAuthCredentials;
     storageScope: string;
     serverIdentityId?: string | null;
+    homeConnectionDescriptor?: HomeConnectionDescriptorV1;
     legacyServerIds?: readonly string[];
 }>): AuthBootstrapStorageSnapshot {
     const now = Date.now();
@@ -101,6 +103,7 @@ export function buildCredentialsAuthBootstrapStorageSnapshot(params: Readonly<{
                 name: defaultServerNameFromUrl(canonicalServerUrl),
                 serverUrl: canonicalServerUrl || params.serverUrl,
                 ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
+                ...(params.homeConnectionDescriptor ? { homeConnectionDescriptor: params.homeConnectionDescriptor } : {}),
                 ...(legacyServerIds.length > 0 ? { legacyServerIds } : {}),
                 createdAt: now,
                 updatedAt: now,
@@ -147,6 +150,7 @@ export function buildAuthBootstrapStorageSnapshot(params: Readonly<{
     mode: TestAccountCliAuthMode;
     storageScope: string;
     serverIdentityId?: string | null;
+    homeConnectionDescriptor?: HomeConnectionDescriptorV1;
     legacyServerIds?: readonly string[];
 }>): AuthBootstrapStorageSnapshot {
     return buildCredentialsAuthBootstrapStorageSnapshot({
@@ -157,6 +161,7 @@ export function buildAuthBootstrapStorageSnapshot(params: Readonly<{
         }),
         storageScope: params.storageScope,
         serverIdentityId: params.serverIdentityId,
+        homeConnectionDescriptor: params.homeConnectionDescriptor,
         legacyServerIds: params.legacyServerIds,
     });
 }

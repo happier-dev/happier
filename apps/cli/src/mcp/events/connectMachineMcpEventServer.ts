@@ -9,7 +9,7 @@ import { readMachineMcpServerEventsObservationV1 } from '@happier-dev/protocol/m
 
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { IssueMcpTestRequestAuth } from '@/daemon/connectedServices/requestAuth/createDaemonMcpRequestAuthForTest';
-import { connectRemoteMcpClient, createRemoteMcpOutputRedaction } from '@/mcp/bridges/connectRemoteMcpClient';
+import type { connectRemoteMcpClient, createRemoteMcpOutputRedaction } from '@/mcp/bridges/connectRemoteMcpClient';
 import type { OutboundMcpTransport } from '@/mcp/bridges/outboundMcpTransport';
 import { MCP_APP_CLIENT_CAPABILITIES } from '@/mcp/mcpAppClientCapabilities';
 import { materializeMcpServerConfigRecord } from '@/mcp/servers/materializeMcpServerConfigRecord';
@@ -76,6 +76,8 @@ export async function connectMachineMcpEventServer(input: Readonly<{
         const materializedRemote = materialized.sessionConnections?.[item.name];
         if (materializedRemote?.kind !== 'remote') throw new Error('mcp_event_source_unavailable');
         const config = materializedRemote.config;
+        // The daemon registers this connector at startup. Only a selected event source needs the remote MCP SDK.
+        const { connectRemoteMcpClient, createRemoteMcpOutputRedaction } = await import('@/mcp/bridges/connectRemoteMcpClient');
         redaction = createRemoteMcpOutputRedaction(config);
         client = await connectRemoteMcpClient(config, redaction, input.signal, MCP_APP_CLIENT_CAPABILITIES);
         await assertCurrent();

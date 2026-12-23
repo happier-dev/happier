@@ -67,7 +67,7 @@ function managedServiceSnapshot(
   };
 }
 
-type RuntimeWithProviderEvents = OpenCodeRuntimeTurnOperations & Readonly<{
+type RuntimeWithProviderEvents = ReturnType<typeof createOpenCodeServerRuntime> & Readonly<{
   handleProviderEvent(event: unknown): Promise<void>;
 }>;
 
@@ -584,6 +584,8 @@ describe('createOpenCodeServerRuntime', () => {
       await operations.handleProviderEvent(assistant('clock-answer-1', user.info.id, 100));
       // The first live assistant completes the existing prompt-acceptance read.
       const historyRead = vi.spyOn(client, 'sessionMessages');
+      // spyOn reuses the fixture's mock, so count only the reads after this point.
+      historyRead.mockClear();
       if (hasTool) {
         await operations.handleProviderEvent({ type: 'message.part.updated', properties: { part: {
           type: 'tool', sessionID: 'ses-1', messageID: 'clock-answer-1', callID: 'clock-tool', tool: 'read',
@@ -2030,6 +2032,34 @@ describe('createOpenCodeServerRuntime', () => {
     });
   });
 
+  it.each(['healthy', 'stopped'] as const)('settles pending first input when the managed server becomes %s', async (state) => {
+    const { ctx, harness } = createContextFixture();
+    const client = createClientFixture();
+    let snapshot = managedServiceSnapshot({ state: 'starting' });
+    const runtime = await createStartedRuntime({ ctx, client, harness, readManagedServiceSnapshot: () => snapshot });
+    beginTestHostTurn(runtime);
+    const dispatch = runtime.sendTurnPrompt('first prompt during managed service startup');
+    const pending = observePromisePending(dispatch);
+    try {
+      await runtime.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+      await flushMicrotasks();
+      expect(pending.isPending()).toBe(true);
+      expect(client.sessionPromptAsync).not.toHaveBeenCalled();
+      snapshot = managedServiceSnapshot({ state });
+      await runtime.observeManagedServiceSnapshot({ snapshot });
+      await expect.poll(pending.isPending).toBe(false);
+      if (state === 'healthy') {
+        await expect(dispatch).resolves.toMatchObject({ providerUserMessageId: expect.any(String) });
+        expect(client.sessionPromptAsync).toHaveBeenCalledOnce();
+      } else {
+        await expect(dispatch).rejects.toThrow('OpenCode server became unavailable before prompt submission');
+        expect(client.sessionPromptAsync).not.toHaveBeenCalled();
+      }
+    } finally {
+      if (pending.isPending()) await runtime.cancelTurn();
+    }
+  });
+
   it('waits for required Happier MCP registration before dispatching the first prompt', async () => {
     const { ctx, harness } = createContextFixture();
     const client = createClientFixture();
@@ -2203,6 +2233,41 @@ describe('createOpenCodeServerRuntime', () => {
     await expect(dispatch).resolves.toMatchObject({
       providerUserMessageId: expect.any(String),
     });
+  });
+
+  it('releases first input after managed health recovers from an unavailable event subscription', async () => {
+    const { ctx, harness } = createContextFixture();
+    const client = createClientFixture();
+    let snapshot = managedServiceSnapshot();
+    let reportUnavailable: (() => void) | undefined;
+    vi.mocked(client.subscribeGlobalEvents).mockImplementation(async ({ onUnavailable, signal }) => {
+      reportUnavailable = () => onUnavailable?.(new Error('SSE transport unavailable'));
+      if (signal.aborted) return;
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+    });
+    const runtime = await createStartedRuntime({ ctx, client, harness, readManagedServiceSnapshot: () => snapshot });
+    beginTestHostTurn(runtime);
+    const dispatch = runtime.sendTurnPrompt('first prompt after the managed service reports healthy');
+    const pending = observePromisePending(dispatch);
+    try {
+      snapshot = managedServiceSnapshot({ state: 'unhealthy' });
+      await runtime.observeManagedServiceSnapshot({ snapshot });
+      expect(reportUnavailable).toBeTypeOf('function');
+      reportUnavailable?.();
+      await flushMicrotasks();
+      expect(pending.isPending()).toBe(true);
+      expect(client.sessionPromptAsync).not.toHaveBeenCalled();
+
+      snapshot = managedServiceSnapshot();
+      await runtime.observeManagedServiceSnapshot({ snapshot });
+
+      await expect.poll(pending.isPending).toBe(false);
+      await expect(dispatch).resolves.toMatchObject({ providerUserMessageId: expect.any(String) });
+      expect(client.sessionPromptAsync).toHaveBeenCalledOnce();
+    } finally {
+      if (pending.isPending()) await runtime.cancelTurn();
+      await runtime.resetOrDisposeRuntime();
+    }
   });
 
   it('keeps retrying the provider event subscription after an authentication rejection', async () => {
@@ -4714,6 +4779,63 @@ describe('createOpenCodeServerRuntime', () => {
     expect(runtimeEvents.some((event) => event.kind === 'turn-complete')).toBe(false);
   });
 
+  it('keeps the permission denial cause when OpenCode aborts the denied assistant message', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const { ctx, harness, runtimeEvents } = createContextFixture({
+      onPermissionDecision: async () => ({ decision: 'denied', rationale: 'QA denied shell access' }),
+    });
+    const client = createClientFixture();
+    vi.mocked(client.sessionPromptImplementation).mockResolvedValueOnce(undefined);
+    const runtime = await createStartedRuntime({ ctx, client, harness });
+
+    beginTestHostTurn(runtime);
+    const { providerUserMessageId } = await runtime.sendTurnPrompt('hello');
+    await runtime.handleProviderEvent({
+      payload: {
+        type: 'permission.asked',
+        properties: { sessionID: 'ses-1', id: 'per_denied_aborted', permission: 'bash', patterns: ['pwd'] },
+      },
+    });
+
+    // OpenCode 2.6 ends a rejected permission by aborting the assistant message.
+    client.setMessages([
+      {
+        info: { id: providerUserMessageId, role: 'user', sessionID: 'ses-1', time: { created: 1_000 } },
+        parts: [{ id: 'part-user-1', type: 'text', text: '[opencode prompt stack]\nhello' }],
+      },
+      {
+        info: {
+          id: 'msg-denied-aborted',
+          parentID: providerUserMessageId,
+          role: 'assistant',
+          sessionID: 'ses-1',
+          time: { created: 1_010, completed: 1_020 },
+          error: { name: 'MessageAbortedError', data: { message: 'The operation was aborted.' } },
+        },
+        parts: [{
+          id: 'part-denied-aborted-tool',
+          type: 'tool',
+          sessionID: 'ses-1',
+          messageID: 'msg-denied-aborted',
+          callID: 'call-denied-aborted-tool',
+          tool: 'bash',
+          state: { status: 'error', input: { command: 'pwd' }, error: 'The user rejected permission to use this specific tool call.' },
+        }],
+      },
+    ]);
+
+    await runtime.waitForTurnCompletion();
+
+    const failures = runtimeEvents.filter((event) => event.kind === 'turn-failed');
+    expect(failures).toEqual([
+      expect.objectContaining({
+        issue: expect.objectContaining({ code: 'opencode_permission_denied', source: 'permission_blocked' }),
+      }),
+    ]);
+    expect(runtimeEvents.some((event) => event.kind === 'turn-complete')).toBe(false);
+  });
+
   it('reports user-denied OpenCode permissions as permission failures when no assistant history is recorded', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
@@ -5084,11 +5206,13 @@ describe('createOpenCodeServerRuntime', () => {
     expect(client.sessionMessages).toHaveBeenCalledTimes(2);
   });
 
+  // The shared projector keeps the decoded turn diagnostic beside the vendor facts.
+  const immediateErrorActionCause = { phase: 'agent.turn', errorClass: 'UnknownThrownValue', errorCode: null, httpStatus: null } as const;
   it.each([
     {
       label: 'Gemini HTTP 400 invalid key',
       error: { name: 'APIError', data: { statusCode: 400, message: 'API key not valid', responseBody: JSON.stringify({ error: { code: 400, message: 'Do not echo private provider prose', details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'API_KEY_INVALID' }] } }) } },
-      failureCause: { phase: 'authentication', failureReason: 'authentication_required', providerErrorCode: 'API_KEY_INVALID', httpStatus: 400 },
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required', actionCause: immediateErrorActionCause, providerErrorCode: 'API_KEY_INVALID', httpStatus: 400 },
     },
     {
       label: 'credential refresh refusal',
@@ -5103,17 +5227,17 @@ describe('createOpenCodeServerRuntime', () => {
     {
       label: 'explicit attestation refusal',
       error: { name: 'APIError', data: { statusCode: 403, message: 'Authentication failed', responseBody: JSON.stringify({ error: { code: 'client_attestation_denied', message: 'Authorization: Bearer sk-live-secret' } }) } },
-      failureCause: { phase: 'turn', code: 'client_attestation_denied', failureReason: 'permission_denied', httpStatus: 403 },
+      failureCause: { phase: 'turn', code: 'client_attestation_denied', failureReason: 'permission_denied', actionCause: immediateErrorActionCause, providerErrorCode: 'client_attestation_denied', httpStatus: 403 },
     },
     {
       label: 'forbidden response without attestation evidence',
       error: { name: 'APIError', data: { statusCode: 403, message: 'Authentication failed', responseBody: JSON.stringify({ error: { code: 'permission_error' } }) } },
-      failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 403 },
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required', actionCause: immediateErrorActionCause, providerErrorCode: 'permission_error', httpStatus: 403 },
     },
     {
       label: 'invalid credential without attestation evidence',
       error: { name: 'APIError', data: { statusCode: 401, message: 'Authentication failed', responseBody: JSON.stringify({ error: { code: 'invalid_api_key' } }) } },
-      failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401, providerErrorCode: 'invalid_api_key' },
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required', actionCause: immediateErrorActionCause, httpStatus: 401, providerErrorCode: 'invalid_api_key' },
     },
   ])('fails and confirms provider acceptance from an immediate assistant error prompt response: $label', async ({ error, failureCause }) => {
     const { ctx, harness, runtimeEvents, transcriptAppends } = createContextFixture();
@@ -6670,6 +6794,80 @@ describe('createOpenCodeServerRuntime', () => {
         failureCause: expect.objectContaining({ failureReason: 'authentication_required', httpStatus: 401 }),
       }),
     })]);
+  });
+
+  it('fails the turn when OpenCode V2 refuses the selected variant before any assistant message', async () => {
+    // OpenCode 2.6.6 with `opencode/mimo-v2.6-flash-free` and variant `low`: the
+    // execution fails at model resolution, so history holds only an idle failure.
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    let providerUserMessageId = '';
+    vi.mocked(client.sessionPromptImplementation).mockImplementationOnce(async input => {
+      providerUserMessageId = input.messageId ?? '';
+    });
+    const runtime = await createStartedRuntime({ ctx, client, harness, dialect: 'v2' });
+    beginTestHostTurn(runtime);
+    await runtime.sendTurnPrompt('hello');
+
+    const refusal = { type: 'provider.no-route', message: 'Variant unavailable for opencode/mimo-v2.6-flash-free: low' };
+    client.setMessages(normalizeOpenCodeV2Messages([
+      { id: 'msg-model', time: { created: 9 }, type: 'model-switched',
+        model: { id: 'mimo-v2.6-flash-free', providerID: 'opencode', variant: 'low' } },
+      { id: providerUserMessageId, time: { created: 10 }, text: 'hello', type: 'user' },
+      { id: 'msg-idle-failed', time: { created: 11 }, type: 'idle', outcome: 'failed', error: refusal },
+    ], 'ses-1'));
+    await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses-1' }));
+    await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.failed', { sessionID: 'ses-1', error: refusal }));
+
+    const terminal = runtimeEvents.filter(event =>
+      event.kind === 'turn-failed' || event.kind === 'turn-complete' || event.kind === 'turn-cancelled');
+    expect(terminal).toEqual([expect.objectContaining({
+      kind: 'turn-failed',
+      issue: expect.objectContaining({
+        code: 'opencode_provider_session_error',
+        sanitizedPreview: expect.stringContaining('Variant unavailable'),
+        failureCause: expect.objectContaining({
+          failureReason: 'model_selection_invalid', providerErrorCode: 'provider.no-route', retryable: false,
+        }),
+      }),
+    })]);
+  });
+
+  it('ends a Run step as failed with the typed refusal when OpenCode V2 refuses the selected variant', async () => {
+    const client = createClientFixture();
+    let providerUserMessageId = '';
+    vi.mocked(client.sessionPromptImplementation).mockImplementationOnce(async input => {
+      providerUserMessageId = input.messageId ?? '';
+    });
+    const operations = await createStartedRuntime({ client, executionRunId: 'variant-refusal-run', dialect: 'v2' });
+    const conversation = createOpenCodeExecutionRunConversation({ operations, executionRunId: 'variant-refusal-run',
+      disposeOperations: () => operations.resetOrDisposeRuntime() });
+    const events: unknown[] = [];
+    const subscription = conversation.watch(event => events.push(event));
+    try {
+      await conversation.send({ inputIds: ['variant-input'], input: { text: 'hello' },
+        delivery: { kind: 'newTurn', turnId: 'variant-turn' } });
+      const refusal = { type: 'provider.no-route', message: 'Variant unavailable for opencode/mimo-v2.6-flash-free: low' };
+      client.setMessages(normalizeOpenCodeV2Messages([
+        { id: providerUserMessageId, time: { created: 10 }, text: 'hello', type: 'user' },
+        { id: 'msg-idle-failed', time: { created: 11 }, type: 'idle', outcome: 'failed', error: refusal },
+      ], 'ses-1'));
+      await operations.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses-1' }));
+      await operations.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.failed', { sessionID: 'ses-1', error: refusal }));
+
+      const terminal = events.filter(event => ['turn-failed', 'turn-complete', 'turn-cancelled']
+        .includes(String((event as { kind?: unknown }).kind)));
+      expect(terminal).toEqual([expect.objectContaining({
+        kind: 'turn-failed',
+        diagnostic: expect.objectContaining({
+          code: 'opencode_provider_session_error',
+          message: expect.stringContaining('Variant unavailable'),
+          details: expect.objectContaining({ failureCause: expect.objectContaining({
+            failureReason: 'model_selection_invalid', providerErrorCode: 'provider.no-route', retryable: false,
+          }) }),
+        }),
+      })]);
+    } finally { subscription.dispose(); await conversation.dispose(); }
   });
 
   it('does not let an uncorrelated live session.error override a valid current assistant completion', async () => {

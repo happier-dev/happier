@@ -1,0 +1,10 @@
+{
+  "plugins.analytics-views.actions.create": "建立分析檢視",
+  "plugins.analytics-views.actions.list": "列出分析檢視",
+  "plugins.analytics-views.actions.read": "查看分析檢視",
+  "plugins.analytics-views.actions.read-series": "查看分析檢視的資料數列",
+  "plugins.analytics-views.actions.update": "更新分析檢視",
+  "plugins.analytics-views.actions.hosted-consent": "同意代管分析檢視",
+  "plugins.analytics-views.actions.board-place": "將分析檢視加入工作看板",
+  "plugins.analytics-views.actions.open-view": "開啟已儲存的檢視"
+}

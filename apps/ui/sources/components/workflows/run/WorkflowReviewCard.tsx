@@ -56,6 +56,7 @@ export type WorkflowReviewCardProps = Readonly<{
     onOpenWaitResource?: (intent: PluginUiOpenResourceIntentV1) => Promise<boolean>;
     /** The exact frozen Wait's authored question and selected occurrence identity. */
     waitIdentity?: Readonly<{
+        allowWithdraw?: boolean;
         /** Omit identity title/subtitle when existing pane/modal chrome already owns them. */
         title?: string;
         subtitle?: string | null;
@@ -439,7 +440,7 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
             {props.waitForYou && props.waitIdentity?.consequence ? <Text style={[styles.secondary, styles.footnote]}>{props.waitIdentity.consequence}</Text>
                 : !noValueNeeded ? <Text style={[styles.secondary, styles.footnote]}>{generatePrimary ? props.parentPaused ? t('workflows.review.startsResume')
                 : t('workflows.review.generateBody') : plan ? t('workflows.review.usePlanBody') : t('workflows.review.useBody')}</Text> : null}
-            {props.waitForYou ? <View style={styles.quietActions}>
+            {props.waitForYou && props.waitIdentity?.allowWithdraw !== false ? <View style={styles.quietActions}>
                 <RoundButton testID={`${prefix}-wait-withdraw`} size="small" display="inverted" title={t('workflows.review.withdrawWait')}
                     disabled={blocked} onPress={withdraw} />
             </View> : null}

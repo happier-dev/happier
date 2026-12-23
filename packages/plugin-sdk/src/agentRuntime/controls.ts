@@ -38,10 +38,14 @@ export type AgentSessionControlContext = Omit<AgentSessionRuntimeContext, 'sessi
     cwd: string;
     activity: 'active' | 'inactive';
     providerSessionId?: string;
+    /** Target Session's recorded Agent runtime, when available. */
+    runtimeDescriptorV1?: AgentSessionOpenRequest['runtimeDescriptorV1'];
     /** Target Session's admitted native scope; never the requesting Session's environment. */
     launchEnvironment?: AgentSessionOpenRequest['launchEnvironment'];
     /** Target Session's native launch identity; a control's native process runs as that Session's runtime does. */
     nativeLaunch?: AgentNativeLaunchQualifier;
+    /** Read-only files declared by the Agent for the admitted target's native home. */
+    nativeHome?: AgentSessionHostServices['nativeHome'];
     connectedAccounts: readonly AgentSessionConnectedAccountSelection[];
   }>;
 }>;
@@ -290,6 +294,8 @@ export interface AgentSessionRuntimeFactory {
   readonly transcriptIdentity?: AgentTranscriptIdentityCodec;
   /** An API-native Cloud launch uses this requester-bound purpose instead of native CLI qualification. */
   readonly cloudCredentialPurpose?: QualifiedConnectedAccountPurposeV1;
+  /** A fresh Cloud launch can use this selected Account in place of Machine login, while still requiring the CLI. */
+  readonly cloudCliCredentialPurpose?: QualifiedConnectedAccountPurposeV1;
   /** Validate Cloud authoring and capture its Agent-owned runtime descriptor before Session birth. */
   readonly resolveCloudSourceDescriptor?: (
     selection: AgentSessionCloudLaunchV1,

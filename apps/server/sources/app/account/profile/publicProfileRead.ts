@@ -1,6 +1,9 @@
-import type { PublicProfileContextV1, PublicProfileOwnerReadV1, PublicProfileOwnerRecordV1, PublicProfileReadResultV1 } from '@happier-dev/protocol/account/publicProfilePublication';
+import type { PublicProfileContextV1, PublicProfileOwnerReadV1, PublicProfileOwnerRecordV1, PublicProfileReadResultV1,
+    PublicProfileStorePublishedItemV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { projectPublicProfile, projectPublicProfileIdentity } from '@happier-dev/protocol/account/projectPublicProfile';
 import { communityStoreListingPageUrlV1 } from '@happier-dev/protocol/registries/communityStoreListingLinkV1';
+import { communityIndexListingMediaHttpPathV1 } from '@happier-dev/protocol/registries';
+import { readLiveListingCards } from '@/app/communityIndex/listingSummaries';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { isHappierCloudDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { parsePublicProfileRecord, type PublicProfileServerDependencies } from './publicProfileStorage';
@@ -10,9 +13,7 @@ import { createHash } from 'node:crypto';
 import { matchesHttpIfNoneMatch as matchesPublicProfileEtag } from '@/app/api/utils/httpEntityTag';
 import { publicProfileSyncedAge } from './render/publicProfileLabels';
 
-export type PublicProfileStorePublished = Readonly<{
-    items: ReadonlyArray<Readonly<{ slug: string; title: string; kind: string; summary?: string; href?: string }>>;
-}>;
+export type PublicProfileStorePublished = Readonly<{ items: readonly PublicProfileStorePublishedItemV1[] }>;
 
 export interface PublicProfileDelivery {
     result: PublicProfileReadResultV1;
@@ -68,10 +69,13 @@ export async function readPublicProfileOwner(accountId: string, env: NodeJS.Proc
     return inReadSnapshot(async (tx): Promise<PublicProfileOwnerReadV1> => {
         const context = await deps.readPublicationContext(tx, accountId, env);
         const row = await tx.accountPublicProfile.findUnique({ where: { accountId } });
-        if (!row) return { kind: 'absent', context };
+        // The owner's preview draws the same Published in Store cards a visitor's page does.
+        const storePublished = context.urls ? (await readStorePublishedInTx(tx, accountId, env, context.urls.page)).items : undefined;
+        const shared = { context, ...(storePublished ? { storePublished: [...storePublished] } : {}) };
+        if (!row) return { kind: 'absent', ...shared };
         const record = parsePublicProfileRecord(row);
         if (!record) throw new Error('invalid_stored_content');
-        return { kind: 'ready', record, context };
+        return { kind: 'ready', record, ...shared };
     });
 }
 
@@ -157,22 +161,29 @@ async function resolvePublicProfileInTx(tx: Tx, handle: string, env: NodeJS.Proc
         || !result.view.layout.items.some(item => item.kind === 'widget' && item.presentation.kind === 'store_published')) {
         return { result, accountId: account.id };
     }
-    const rows = await tx.communityIndexListing.findMany({
-        where: { status: 'live', publisherAccountId: account.id },
-        orderBy: { slug: 'asc' },
-        select: { slug: true, title: true, kind: true, summary: true },
-    });
+    const storePublished = await readStorePublishedInTx(tx, account.id, env, result.view.urls.page);
+    return { result, accountId: account.id, storePublished };
+}
+
+/** The creator's live listings through the Store's own card projection: its byline, adoption counts and selected cover. */
+async function readStorePublishedInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, pageUrl: string): Promise<PublicProfileStorePublished> {
+    const cards = await readLiveListingCards(tx, { publisherAccountId: accountId });
     const isCloudIndex = isHappierCloudDeployment(env);
-    const storePublished: PublicProfileStorePublished = {
-        items: rows.map(row => ({
-            slug: row.slug,
-            title: row.title,
-            kind: row.kind,
-            ...(row.summary ? { summary: row.summary } : {}),
-            ...(isCloudIndex ? { href: communityStoreListingPageUrlV1(row.slug).href } : {}),
+    // Covers are served by this Home beside the page: resolved against the page's base, as its fonts are.
+    const base = new URL('./', pageUrl);
+    return {
+        items: cards.map(({ summary, cover }) => ({
+            slug: summary.itemId,
+            title: summary.title,
+            kind: summary.kind,
+            ...(summary.description ? { summary: summary.description } : {}),
+            ...(isCloudIndex ? { href: communityStoreListingPageUrlV1(summary.itemId).href } : {}),
+            byline: summary.publisher?.name ?? '',
+            uses: summary.adoption?.uses ?? 0,
+            likes: summary.adoption?.likes ?? 0,
+            ...(cover ? { coverUrl: new URL(communityIndexListingMediaHttpPathV1(summary.itemId, cover).slice(1), base).toString() } : {}),
         })),
     };
-    return { result, accountId: account.id, storePublished };
 }
 
 /** Captured Account consumers cannot follow a recycled handle to another Account. */

@@ -6,7 +6,7 @@ import { ManagedControlAdmissionInputV1Schema, ManagedAdmissionOutputV1Schema, M
     type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectActionFailureCauseV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isManagedHomeOwnedControlV1, isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { decodePlainMachineStoredContent, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { admitMachineRowPlainMode } from '@happier-dev/sync-client';
@@ -60,6 +60,11 @@ export async function executeUiManagedAccountControl(params: Readonly<{
         const admission = await post('admit-control', ManagedControlAdmissionInputV1Schema.parse({ ...control, requestId }),
             ManagedAdmissionOutputV1Schema);
         const admittedMachine = admission.machine;
+        // Home's hosted worker performs a funded row's Start, Stop and cleanup.
+        if (isManagedHomeOwnedControlV1(admittedMachine, control.action, control.input)) {
+            return { ok: true, result: { kind: 'accepted', managedId: admittedMachine.id, intentRevision: admittedMachine.intentRevision,
+                ...(params.context.operationAcceptance ? { operation: { operationId: params.context.operationAcceptance.operationId } } : {}) } };
+        }
         const opaqueCarrier = isUiManagedOpaquePresetCarrier(admission) ? admission : null;
         if (isManagedOpaquePresetMachineV1(admittedMachine) && !opaqueCarrier) return failure('content_unavailable');
         const opaque = opaqueCarrier === null ? null : await hydrateUiManagedOpaquePreset({ account: params.account,

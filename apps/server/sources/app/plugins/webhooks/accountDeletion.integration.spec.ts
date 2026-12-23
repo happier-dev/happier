@@ -170,7 +170,7 @@ describe("plugin webhook Account-deletion cleanup", () => {
             });
         }
 
-        await expect(deleteAccountForErasure({ accountId, now: NOW })).resolves.toEqual({ status: "deleted" });
+        await expect(deleteAccountForErasure({ accountId, now: NOW })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
         expect(await db.pluginWebhookRoute.findUnique({ where: { id: accountRouteId } })).toBeNull();
         expect(await db.pluginWebhookEndpoint.findUnique({ where: { id: accountEndpointId } })).toBeNull();
@@ -244,7 +244,7 @@ describe("plugin webhook Account-deletion cleanup", () => {
         })).rejects.toThrow();
     });
 
-    it("rolls back all cleanup on terminal Account failure, then deletes Machine custody on retry", async () => {
+    it("rolls back the webhook cleanup when the last erasure step fails, then completes it on retry", async () => {
         const suffix = randomUUID();
         const accountId = `webhook-delete-rollback-${suffix}`;
         const sharedEndpointId = randomEndpointId();
@@ -296,27 +296,12 @@ describe("plugin webhook Account-deletion cleanup", () => {
                 SELECT RAISE(ABORT, 'injected account deletion failure');
             END
         `);
-        // The injected RAISE(ABORT) is the sole failure source here: the erase
-        // already removed every RESTRICT child (machine, webhook custody), so a
-        // genuine FK violation is impossible at this statement. Prisma's engine
-        // classifies the statement's SQLITE_CONSTRAINT result as its typed
-        // foreign-key rejection and does not surface the trigger's message text
-        // (only raw $executeRawUnsafe statements keep it verbatim), so accept
-        // either the injected message or the engine's typed FK rejection. The
-        // retry below still discriminates: with an erase that forgot a RESTRICT
-        // child, the retry would fail too; with the injected trigger it succeeds.
-        const firstAttempt = await deleteAccountForErasure({ accountId, now: NOW }).then(
-            () => null,
-            (error: unknown) => error,
-        );
-        expect(firstAttempt).toBeInstanceOf(Error);
-        const firstMessage = firstAttempt instanceof Error ? firstAttempt.message : "";
-        expect(
-            firstMessage.includes("injected account deletion failure")
-                || firstMessage.includes("Foreign key constraint violated"),
-        ).toBe(true);
-        await expect(db.account.findUnique({ where: { id: accountId } })).resolves.not.toBeNull();
-        await expect(db.machine.findUnique({ where: { id: `machine-rollback-${suffix}` } })).resolves.not.toBeNull();
+        await expect(deleteAccountForErasure({ accountId, now: NOW })).resolves.toEqual({
+            status: "disabled_pending_completion",
+        });
+        await expect(db.account.findUnique({ where: { id: accountId } })).resolves.toMatchObject({ status: "disabled" });
+        // Machines go in an earlier committed step.
+        await expect(db.machine.findUnique({ where: { id: `machine-rollback-${suffix}` } })).resolves.toBeNull();
         await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: sharedEndpointId } }))
             .resolves.toMatchObject({
                 accountId,
@@ -327,7 +312,7 @@ describe("plugin webhook Account-deletion cleanup", () => {
             });
 
         await db.$executeRawUnsafe("DROP TRIGGER prevent_account_erasure");
-        await expect(deleteAccountForErasure({ accountId, now: NOW })).resolves.toEqual({ status: "deleted" });
+        await expect(deleteAccountForErasure({ accountId, now: NOW })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         await expect(db.machine.findUnique({ where: { id: `machine-rollback-${suffix}` } })).resolves.toBeNull();
         await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: sharedEndpointId } }))
             .resolves.toMatchObject({

@@ -124,8 +124,12 @@ it.each([undefined, 'native-import-machine'])('describes Codex native import thr
         expect(described, described.status === 'unavailable' ? described.code : described.status)
             .toMatchObject({ status: 'described', service, accounts: [] });
         if (described.status !== 'described') throw new Error('Missing Codex service description');
-        expect(resolveConnectNativeImportIntent(described.descriptor.authentication.modes, null))
-            .toEqual({ modeId: 'native-import', fields: { source: 'native' } });
+        // Codex offers two sources, so the person names one with --source.
+        expect(() => resolveConnectNativeImportIntent(described.descriptor.authentication.modes, null)).toThrow(/--source/u);
+        for (const source of ['native', 'happier-profile']) {
+            expect(resolveConnectNativeImportIntent(described.descriptor.authentication.modes, source))
+                .toEqual({ modeId: 'native-import', fields: { source } });
+        }
         expect(nativeRpc).not.toHaveBeenCalled();
         expect(fixture.machineRequests).toBe(0);
         expect(fixture.promotedResourceCount).toBe(0);

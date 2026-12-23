@@ -30,6 +30,6 @@ export async function selectRequesterMcpEnvironment(input: Readonly<{
     const env: ProcessEnvInput = { ...input.machineEnvironment, ...own };
     return { env, expansionEnv: env, machineCustodian: true };
   }
-  const { getDefaultEnvironment } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const { getDefaultEnvironment } = await import('@/mcp/sdk/clientStdio');
   return { env: { ...getDefaultEnvironment(), ...own }, expansionEnv: own, machineCustodian: false };
 }

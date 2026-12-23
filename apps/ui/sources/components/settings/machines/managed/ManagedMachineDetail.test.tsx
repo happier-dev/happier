@@ -3283,6 +3283,63 @@ describe('managed Machine detail', () => {
             await scope.unmount();
         }
     });
+    it.each([
+        { name: 'withdrawn Daytona snapshot', value: 'removed',
+            reason: { code: 'daytona_snapshot_not_found', status: 'The provider has no such snapshot.', fieldPath: 'snapshot' },
+            expected: { kind: 'ready', parent: { providerTitle: 'Virtual machine' } } },
+        { name: 'Lima driver unavailable', value: 'vz',
+            reason: { code: 'lima_driver_unavailable', status: 'VZ driver unavailable', fieldPath: 'vmType' },
+            expected: { kind: 'failed', code: 'lima_driver_unavailable', status: 'VZ driver unavailable' } },
+    ])('settles Reset with the provider outcome for $name', async ({ value, reason, expected }) => {
+        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-gone-value.test', scope: 'tab' });
+        await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_gone_value');
+        await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({
+            id: controller.machineId, installationId: controller.installationId, updatedAt: Date.now() })]);
+        const launch: ManagedMachineFullV1['launch'] = { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1,
+            name: 'Old receipt', choices: { [reason.fieldPath]: value } };
+        const machine: ManagedMachineFullV1 = { id: 'gone-value', homeId: 'srv_managed_gone_value', custodianAccountId: 'owner', launch,
+            controller, allocation: 'bound', creationState: 'active',
+            resource: { contributionRef: launch.provider, schemaVersion: 1, value: {} }, desired: 'start', desiredWhen: 'now',
+            intentRevision: 6, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            reviewedFacts: { launch, controller, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'billed' },
+                prerequisites: [], retentionCapabilities: { supportedIntents: ['start', 'stop'] }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } };
+        const provisioner = { contribution: launch.provider, occurrenceId: 'fresh-occurrence', acquireExecutionTarget: 'daemon' as const, descriptor: {
+            id: 'vm', title: 'Virtual machine', icon: 'server', resourceKind: 'VM', schemaVersion: 1,
+            launchSchema: { type: 'object', properties: { [reason.fieldPath]: { type: 'string' } }, additionalProperties: false },
+            resourceSchema: { type: 'object', properties: {}, additionalProperties: false },
+            platforms: ['linux'], prerequisites: [], billing: { location: 'cloud', stoppedBilling: 'billed' },
+            retention: { supportedIntents: ['start', 'stop', 'delete'] },
+            actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' } } };
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            const machines = managedControllerReadBatch(machine, url, init);
+            if (machines) return machines;
+            const authorization = managedControllerAuthorization(machine, url, init);
+            if (authorization) return authorization;
+            if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            expect(url.pathname.startsWith('/v1/actions/')).toBe(true);
+            const request = readNativeControllerRequest(init);
+            const actionId = url.pathname.slice('/v1/actions/'.length);
+            const result = actionId === 'machines.provisioners.list' ? { provisioners: [provisioner] }
+                : actionId === 'machines.provisioners.check' ? { available: true }
+                    : createMachineProvisionerOptionsFixture({ base: { launch: machine.launch.choices, available: false,
+                        unavailableReason: reason,
+                        billing: { location: 'cloud', stoppedBilling: 'not-billed' } } });
+            return Response.json({ v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } });
+        });
+        const scope = await renderHook(() => useServerCredentialAccountScopeBinding(target.id));
+        await waitForHomeGovernance(() => expect(scope.getCurrent().binding?.isCurrent()).toBe(true));
+        const binding = scope.getCurrent().binding;
+        if (!binding) throw new Error('Expected the current Account binding');
+        const { readManagedMachinePolicyParent } = await import('./managedMachinePolicyParent');
+        expect(await readManagedMachinePolicyParent({ machine, binding, signal: new AbortController().signal,
+            onApprovalPending: () => {} })).toMatchObject(expected);
+        await scope.unmount();
+    });
     it.each(['enrolled-failure', 'enrolled-activation-failure', 'enrolled-retention-failure', 'controller-restart', 'enrolled-observation-unavailable',
         'enrolled-incomplete-retention', 'enrolled-incomplete-no-history', 'enrolled-review-required-no-history'] as const)('keeps one native Check now and same-resource recovery through Ask with %s operation history', async basis => {
         const incomplete = basis.startsWith('enrolled-incomplete') || basis === 'enrolled-review-required-no-history';
@@ -4859,11 +4916,17 @@ describe('managed Machine detail', () => {
         expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.controller').length).toBeGreaterThan(0);
         await act(async () => { await publishMachineInventoryForTest(machineScope, [{ ...controller, installationId: 'replacement-installation',
             seq: controller.seq + 1, updatedAt: controller.updatedAt + 1 }]); });
-        // Online presence for a same-id replacement does not prove the required installation is available.
+        // Online presence for a same-id replacement does not prove the required installation is available, and the page
+        // says what happened there instead of asking for a computer that is already online.
+        expect(screen.getTextContent()).toContain(t('managedMachines.controller.reinstalledLocal', { controller: '\u0000' }).split('\u0000')[1]!);
+        expect(screen.tree.findByType(MachineConfigurationReceipt).props.model.secondary
+            ?.every((action: { disabled?: boolean; disabledReason?: string }) => action.disabled && action.disabledReason)).toBe(true);
         expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.controller')).toHaveLength(0);
         expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.controller-unavailable').length).toBeGreaterThan(0);
         await flushHookEffects({ cycles: 25 });
         expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep.capabilitiesAvailable).toBe(false);
+        // The full reason stands once, under Managed from.
+        expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep.unavailableReason).toBe(t('managedMachines.controller.unmanaged'));
         let saved: unknown;
         await act(async () => { saved = await screen.tree.findByType(ManagedMachinePolicySection).props.keep.onChange({
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
@@ -4971,7 +5034,7 @@ describe('managed Machine detail', () => {
         const checking = await renderScreen(<ManagedCreationProgress machine={stopped} handlers={{ checkNow: () => {} }} checking />);
         expect(check(checking)?.props.loading).toBe(true);
     });
-    it.each(['approval', 'retired', 'plan-failed', 'effects-changed', 'interrupted', 'lost-controller-history', 'still-running', 'installation-replaced'] as const)('prepares a retained setup retry from exact preset revision and current source references before Apply (%s)', async outcome => {
+    it.each(['approval', 'retired', 'plan-failed', 'effects-changed', 'interrupted', 'lost-controller-history', 'still-running', 'installation-replaced', 'runtime-unavailable', 'machine-offline'] as const)('prepares a retained setup retry from exact preset revision and current source references before Apply (%s)', async outcome => {
         const target = await upsertAndActivateServer({ serverUrl: `https://retained-setup-${outcome}.test`, scope: 'tab' });
         const homeId = `srv_retained_setup_${outcome}`;
         await setServerProfileIdentityForUrl(target.serverUrl, homeId);
@@ -5065,6 +5128,7 @@ describe('managed Machine detail', () => {
                     const effects = MachineSetupPlanInputV1Schema.parse(request.input).mode === 'effects';
                     return Response.json({ v: 1, requestId: request.requestId, actionId, execution: outcome === 'plan-failed'
                         ? { ok: false, errorCode: 'unavailable', error: 'unavailable' }
+                        : outcome === 'machine-offline' ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }
                         : effects && outcome === 'effects-changed' ? { ok: false, errorCode: 'plan_changed', error: 'plan_changed' }
                         : { ok: true, result: effects ? MachineSetupPlanResultV1Schema.parse({ ...current, sources, recipePlans: [],
                             review: {
@@ -5076,7 +5140,13 @@ describe('managed Machine detail', () => {
                             },
                         }) : current } });
                 }
-                if (actionId === 'machines.setup.apply') applies.push(request.input);
+                if (actionId === 'machines.setup.apply') {
+                    applies.push(request.input);
+                    if (outcome === 'runtime-unavailable') return Response.json({ v: 1, requestId: request.requestId, actionId,
+                        execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+                            failureCause: { phase: 'workflow.run.start', errorClass: 'Error',
+                                errorCode: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE', httpStatus: null } } });
+                }
                 return Response.json({ v: 1, requestId: request.requestId, actionId, execution: { ok: true,
                     result: actionId === 'machines.managed.get' ? machine : actionId === 'machines.managed.list' ? { machines: [machine] }
                         : { kind: 'approval_request_created', artifactId: 'retained-setup-review', actionId } } });
@@ -5132,8 +5202,24 @@ describe('managed Machine detail', () => {
                 expect(applies).toEqual([expected]);
                 expect(plans).toEqual([{ homeId, machineId: machine.enrolledMachineId },
                     { homeId, machineId: machine.enrolledMachineId, sources, mode: 'effects' }]);
+            } else if (outcome === 'runtime-unavailable') {
+                await waitForHomeGovernance(async () => {
+                    await flushHookEffects();
+                    expect(applies).toEqual([expected]);
+                    // The reason answers beside the row that was pressed, before the page's other sections.
+                    const words = screen.getTextContent();
+                    const reason = words.indexOf(t('settingsProviders.errors.pluginRuntimeUnavailableDescription'));
+                    expect(reason).toBeGreaterThan(-1);
+                    expect(reason).toBeLessThan(words.indexOf(t('managedMachines.config.managedFrom')));
+                    expect(screen.findByTestId('managed-machine.setup-skip')).not.toBeNull();
+                    expect(retryButton().map(node => node.props.disabled)).toEqual([false]);
+                });
             } else {
                 expect(applies).toEqual([]);
+                if (outcome === 'machine-offline') await waitForHomeGovernance(async () => {
+                    await flushHookEffects();
+                    expect(screen.getTextContent()).toContain(t('errors.machineNotAnsweringNamed', { machine: '' }).trim());
+                });
                 if (outcome === 'plan-failed') await waitForHomeGovernance(async () => {
                     await flushHookEffects();
                     expect(screen.tree.findAllByType(SurfaceStateCard).filter(node => node.props.testID === 'managed-machine.control-error')
@@ -5205,6 +5291,29 @@ describe('managed Machine detail', () => {
         expect(titles).toContain(t('managedMachines.detail.recoveryReference'));
         expect(titles).not.toContain(t('managedMachines.detail.happierTag'));
         expect(titles).not.toContain(t('managedMachines.detail.nativeIdentity'));
+    });
+    it('keeps a stopped Setup with an unfinished installation to one action and one fold for everything else', async () => {
+        const code = 'bootstrap.native_status_unreadable';
+        const machine: ManagedMachineFullV1 = { id: 'stopped-setup', homeId: 'home', custodianAccountId: 'owner',
+            launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Stopped', choices: {} },
+            controller: { machineId: 'controller', installationId: 'installation' }, enrolledMachineId: 'guest',
+            resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: { id: 'native' } },
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+            machineSetup: { setup: { scripts: [{ body: 'true' }] }, state: 'failed' },
+            observation: { observedAt: 9, availability: 'present', power: 'running', storage: 'retained', reason: code },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } as unknown as ManagedMachineFullV1;
+        const screen = await renderScreen(<ManagedCreationProgress machine={machine} handlers={{ checkNow: vi.fn(), reinstall: vi.fn() }}
+            setupRecovery={{ retry: vi.fn(), skip: vi.fn() }}
+            operation={null} />);
+        const buttons = () => screen.tree.findAllByType(RoundButton).map(node => node.props.title);
+        expect(screen.findByTestId('managed-machine.setup')).not.toBeNull();
+        expect(screen.findByTestId('managed-machine.installation-retry')).not.toBeNull();
+        expect(buttons()).not.toContain(t('managedMachines.creation.retrySetup'));
+        expect(buttons()).not.toContain(t('managedMachines.inspect.checkNow'));
+        expect(screen.getTextContent().split(t('approvals.technicalDetails'))).toHaveLength(2);
+        expect(screen.getTextContent()).not.toContain(code);
+        await screen.pressByTestIdAsync('managed-machine.setup-more.header');
+        expect(screen.getTextContent()).toContain(code);
     });
     it.each([false, true])('presents a rejected acquisition as nothing created with its actual diagnostic (absence observed: %s)', async absenceObserved => {
         const code = 'native_trial_auto_stop_required';

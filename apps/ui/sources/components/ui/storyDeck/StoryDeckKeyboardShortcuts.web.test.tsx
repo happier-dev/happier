@@ -112,6 +112,35 @@ describe('StoryDeckKeyboardShortcuts (web)', () => {
         });
     });
 
+    it.each([
+        ['a button', '<button><span>Close</span></button>'],
+        ['a tab', '<div role="tab" tabindex="0"><span>List</span></div>'],
+    ])('leaves Enter to %s in focus, and still turns with the arrows from there', async (_control, markup) => {
+        const { JSDOM } = await import('jsdom');
+        const { StoryDeckKeyboardShortcuts } = await import('./StoryDeckKeyboardShortcuts.web');
+        const onAdvance = vi.fn();
+        const fakeWindow = installFakeWindow();
+        const document = new JSDOM(`<main tabindex="-1">${markup}</main>`).window.document;
+        const control = document.querySelector('main')!.firstElementChild;
+
+        let tree: renderer.ReactTestRenderer | null = null;
+        act(() => { tree = renderer.create(<StoryDeckKeyboardShortcuts onAdvance={onAdvance} />); });
+
+        const enter = createFakeKeyboardEvent({ key: 'Enter', target: control });
+        fakeWindow.dispatch(enter);
+        expect(onAdvance).not.toHaveBeenCalled();
+        // The browser turns this key into the button's click; preventing it would leave the control dead.
+        expect(enter.preventDefault).not.toHaveBeenCalled();
+
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'ArrowRight', target: control }));
+        expect(onAdvance).toHaveBeenCalledTimes(1);
+        // The dialog itself holds focus as the deck opens: Enter turns the page there.
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'Enter', target: document.querySelector('main') }));
+        expect(onAdvance).toHaveBeenCalledTimes(2);
+
+        act(() => { tree?.unmount(); });
+    });
+
     it('does not advance while text composition owns the key event', async () => {
         const { StoryDeckKeyboardShortcuts } = await import('./StoryDeckKeyboardShortcuts.web');
         const onAdvance = vi.fn();

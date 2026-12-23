@@ -1,3 +1,4 @@
+import { SCM_VISIBLE_FILES_REFRESH_INTERVAL_MS, SCM_VISIBLE_FILES_REFRESH_MAX_INTERVAL_MS } from '@/scm/scmStatusSync';
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { usePaneContentInsetPx } from '@/components/ui/lists/listPresentation';
@@ -204,7 +205,6 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
             : 'atomic';
     }, [scmCommitStrategySetting]);
     const scmPushRejectPolicy = useSetting('scmPushRejectPolicy');
-    const autoRefreshIntervalSetting = useSetting('scmFilesAutoRefreshIntervalMs');
     const scmWriteEnabled = useFeatureEnabled('scm.writeOperations', props.serverId ? { scopeKind: 'spawn', serverId: props.serverId } : undefined);
     const activeServerSnapshot = useActiveServerSnapshot();
     const project = useProjectForSession(props.sessionId, props.serverId);
@@ -238,13 +238,8 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     const resumeGitSession = inactiveUi.resumeBlockedWhileStarting ? undefined : resumeSession ?? requestSessionResume;
     const checkoutReachability = useSessionCheckoutReachability(props.sessionId, props.serverId);
     const { blocked: branchWritesBlocked, sessionPaused } = useSessionBranchWritesBlocked(props.sessionId, props.serverId);
-    const maxIntervalMs = React.useMemo(() => {
-        const raw = typeof autoRefreshIntervalSetting === 'number' && Number.isFinite(autoRefreshIntervalSetting)
-            ? autoRefreshIntervalSetting
-            : 60_000;
-        return Math.max(0, raw);
-    }, [autoRefreshIntervalSetting]);
-    const baseIntervalMs = React.useMemo(() => Math.max(0, Math.min(10_000, maxIntervalMs)), [maxIntervalMs]);
+    const maxIntervalMs = SCM_VISIBLE_FILES_REFRESH_MAX_INTERVAL_MS;
+    const baseIntervalMs = SCM_VISIBLE_FILES_REFRESH_INTERVAL_MS;
 
     const {
         historyIdentity: commitHistoryInitKey,

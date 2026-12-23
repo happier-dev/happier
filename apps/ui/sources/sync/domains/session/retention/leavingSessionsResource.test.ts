@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
 
 import { createDeferred, flushHookEffects } from '@/dev/testkit';
+import { retentionFeatures } from '@/dev/testkit/fixtures/retentionFeatures';
+import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 
@@ -27,8 +29,12 @@ describe('leavingSessionsResource', () => {
 
     beforeEach(async () => {
         resetLeavingSessionsResourceForTests();
-        useLeavingResponse(async () => response('session-one', 123));
+        resetServerFeaturesClientForTests();
+        setRuntimeFetch(async input => String(input).includes('/v1/features')
+            ? Response.json(retentionFeatures(Date.now(), 60))
+            : response('session-one', 123));
         await upsertAndActivateServer({ serverUrl: 'http://leaving.example.test' });
+        expect((await getServerFeaturesSnapshot()).status).toBe('ready');
     });
 
     afterEach(() => {

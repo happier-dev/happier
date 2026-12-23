@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Platform, useWindowDimensions, View, type PointerEvent, type ViewStyle } from 'react-native';
+import { Platform, View, type PointerEvent, type ViewStyle } from 'react-native';
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import Animated, {
     cancelAnimation,
     Easing,
@@ -170,7 +171,7 @@ export function SupporterPassMoment(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const { width } = useWindowDimensions();
+    const width = useWindowWidth();
     const animate = !useReducedMotionPreference();
     const passWidth = props.width;
     const passHeight = passWidth / PASS_ASPECT_RATIO;

@@ -1,9 +1,12 @@
 import type { AccountSignIn, LegacySignInsStatus } from "@happier-dev/protocol/auth/accountSignIns";
+import { ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
+import type { MachineAccessClassV1 } from "@happier-dev/protocol/machines/machineAccessV1";
 
 import { db, getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/db";
 import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 import { markAccountPushRegistrationsChanged } from "@/app/activity/markAccountPushRegistrationsChanged";
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { resolveJoinedMachineDriveReach } from "@/app/machines/machineDriveReach";
 
 type AccountSignInKind = AccountSignIn["kind"];
@@ -43,6 +46,7 @@ export async function createAccountSignInInTx(tx: Tx, input: Readonly<{
         },
         select: { id: true },
     });
+    await markAccountChanged(tx, { accountId: input.accountId, kind: "account", entityId: ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
     if (input.notify) {
         afterTx(tx, () => {
             void import("./publishAccountSignInNotice")
@@ -77,22 +81,29 @@ export async function retireSignInBoundStateInTx(tx: Tx, accountId: string, scop
 
 export async function revokeAccountSignInInTx(tx: Tx, accountId: string, id: string): Promise<boolean> {
     const removed = await tx.accountSignIn.deleteMany({ where: { id, accountId } });
-    if (removed.count === 1) await retireSignInBoundStateInTx(tx, accountId, { signInId: id });
-    return removed.count === 1;
+    if (removed.count !== 1) return false;
+    await tx.machine.updateMany({ where: { accountId, signInId: id, revokedAt: null }, data: { signInId: null } });
+    await retireSignInBoundStateInTx(tx, accountId, { signInId: id });
+    await markAccountChanged(tx, { accountId, kind: "account", entityId: ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
+    return true;
 }
 
-export async function listAccountSignIns(accountId: string, currentSignInId: string | undefined): Promise<{
-    signIns: AccountSignIn[]; legacySignIns: LegacySignInsStatus;
+export async function listAccountSignIns(
+    accountId: string,
+    currentSignInId: string | undefined,
+    options?: Readonly<{ includeCurrentSignInMachineAccess?: boolean }>,
+): Promise<{
+    signIns: AccountSignIn[];
+    legacySignIns: LegacySignInsStatus;
+    currentSignInMachineAccess?: MachineAccessClassV1;
 }> {
     const { sql, identifier } = accountSignInSql();
+    const readMachineAccessClass = options?.includeCurrentSignInMachineAccess && currentSignInId
+        ? (await import("@/app/machines/machineAccess")).resolveEffectiveMachineAccessClassInTx
+        : undefined;
     // Anchor on Account so legacy status is available even before the first recorded sign-in.
     // A revoked, replaced, or other Account's Machine leaves the sign-in unlinked.
-    const rows = await inReadSnapshot(tx => tx.$queryRaw<Array<Readonly<{
-        legacySignInsRevoked: boolean | number | bigint;
-    }> & ({ id: null } | {
-        id: string; kind: string; method: string | null; label: string | null;
-        createdAt: SignInTimestamp; lastSeenAt: SignInTimestamp | null; machineId: string | null;
-    })>>(sql`
+    const query = sql`
         SELECT a.${identifier("legacySignInsRevoked")}, s.id, s.kind, s.method, s.label,
             s.${identifier("createdAt")}, s.${identifier("lastSeenAt")},
             m.id AS ${identifier("machineId")}
@@ -104,7 +115,20 @@ export async function listAccountSignIns(accountId: string, currentSignInId: str
         WHERE a.id = ${accountId}
         ORDER BY CASE WHEN s.${identifier("lastSeenAt")} IS NULL THEN 1 ELSE 0 END,
             s.${identifier("lastSeenAt")} DESC, s.${identifier("createdAt")} DESC, s.id ASC
-    `), { singleStatementRead: true });
+    `;
+    const { rows, currentSignInMachineAccess } = await inReadSnapshot(async tx => {
+        const rows = await tx.$queryRaw<Array<Readonly<{
+            legacySignInsRevoked: boolean | number | bigint;
+        }> & ({ id: null } | {
+            id: string; kind: string; method: string | null; label: string | null;
+            createdAt: SignInTimestamp; lastSeenAt: SignInTimestamp | null; machineId: string | null;
+        })>>(query);
+        const currentSignIn = readMachineAccessClass ? rows.find(row => row.id === currentSignInId) : undefined;
+        const currentSignInMachineAccess = readMachineAccessClass && currentSignIn?.id && currentSignIn.machineId
+            ? await readMachineAccessClass(tx, { actorAccountId: accountId, machineId: currentSignIn.machineId })
+            : null;
+        return { rows, currentSignInMachineAccess };
+    }, { singleStatementRead: readMachineAccessClass === undefined });
     const account = rows[0];
     if (!account) throw new Error("Account unavailable while listing sign-ins");
     const legacySignIns = account.legacySignInsRevoked ? "none" : currentSignInId ? "possible" : "sign_in_required";
@@ -120,7 +144,11 @@ export async function listAccountSignIns(accountId: string, currentSignInId: str
         machineId: row.machineId,
         current: row.id === currentSignInId,
     }]);
-    return { signIns, legacySignIns };
+    return {
+        signIns,
+        legacySignIns,
+        ...(currentSignInMachineAccess ? { currentSignInMachineAccess } : {}),
+    };
 }
 
 type SignedAccountSignInRawRow = Readonly<{
@@ -134,6 +162,8 @@ type SignedAccountSignInRawRow = Readonly<{
     machineAccessClass: unknown;
     accountMachineDriveReach: unknown;
     tokenEpoch: number | bigint;
+    encryptionMode: string;
+    settingsVersion: number | bigint;
     status: string;
 }>;
 
@@ -142,7 +172,7 @@ const PG_READ_SIGNED_ACCOUNT_SIGN_IN_SQL =
     + 'm."revokedAt" AS "machineRevokedAt", m."replacedByMachineId" AS "machineReplacedByMachineId", '
     + 'm."driveReach" AS "machineDriveReach", CAST(m."accessClass" AS TEXT) AS "machineAccessClass", '
     + 'a."machineDriveReach" AS "accountMachineDriveReach", '
-    + 'a."tokenEpoch", CAST(a.status AS TEXT) AS status '
+    + 'a."tokenEpoch", CAST(a."encryptionMode" AS TEXT) AS "encryptionMode", a."settingsVersion", CAST(a.status AS TEXT) AS status '
     + 'FROM "AccountSignIn" s '
     + 'INNER JOIN "Account" a ON a.id = s."accountId" '
     + 'LEFT JOIN "Machine" m ON m."signInId" = s.id AND m."accountId" = s."accountId" '
@@ -166,7 +196,8 @@ export async function readSignedAccountSignIn(
                 m.${identifier("driveReach")} AS ${identifier("machineDriveReach")},
                 CAST(m.${identifier("accessClass")} AS ${raw(mysql ? "CHAR" : "TEXT")}) AS ${identifier("machineAccessClass")},
                 a.${identifier("machineDriveReach")} AS ${identifier("accountMachineDriveReach")},
-                a.${identifier("tokenEpoch")},
+                a.${identifier("tokenEpoch")}, a.${identifier("settingsVersion")},
+                CAST(a.${identifier("encryptionMode")} AS ${raw(mysql ? "CHAR" : "TEXT")}) AS ${identifier("encryptionMode")},
                 CAST(a.status AS ${raw(mysql ? "CHAR" : "TEXT")}) AS status
             FROM ${identifier("AccountSignIn")} s
             INNER JOIN ${identifier("Account")} a ON a.id = s.${identifier("accountId")}
@@ -188,7 +219,8 @@ export async function readSignedAccountSignIn(
                     ? row.lastSeenAt
                     : new Date(accountSignInTimestampMs(row.lastSeenAt)),
         },
-        account: { tokenEpoch: Number(row.tokenEpoch), status: row.status },
+        account: { tokenEpoch: Number(row.tokenEpoch), status: row.status,
+            encryptionMode: row.encryptionMode, settingsVersion: Number(row.settingsVersion) },
     };
 }
 

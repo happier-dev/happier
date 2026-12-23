@@ -5,6 +5,7 @@ import {
     PluginSessionHookInstallResponseV1Schema,
     PluginSessionHookToggleResponseV1Schema,
     PluginSessionHookUninstallResponseV1Schema,
+    type ExternalSessionsAutoLinkSourceRowV1,
     type PluginSessionHookInstallInputV1,
     type PluginSessionHookInstallResponseV1,
     type PluginSessionHookInstallationMutationInputV1,
@@ -71,10 +72,12 @@ export type ExternalSessionsKnownAgent = Readonly<{
 export type ExternalSessionsIntegrationInventoryState = Readonly<{
     status: 'idle' | 'loading' | 'ready' | 'partial' | 'error';
     diagnosticCodes: readonly string[];
+    autoLinkSourceDiagnostic?: PluginSessionHookManagementDiagnosticV1;
 }>;
 
 export type ExternalSessionsIntegrationControllerState = Readonly<{
     integrations: readonly ExternalSessionsIntegrationDescriptor[] | null;
+    autoLinkSources: readonly ExternalSessionsAutoLinkSourceRowV1[] | null;
     operations: ExternalSessionsIntegrationOperations | null;
     inventoryState: ExternalSessionsIntegrationInventoryState;
     hasMoreInventory: boolean;
@@ -151,6 +154,8 @@ type ExternalSessionsIntegrationInventoryLoadResult = Readonly<{
     diagnosticCodes: readonly string[];
     refusal?: PluginSessionHookManagementDiagnosticV1;
     nextCursor: string | null;
+    autoLinkSources?: readonly ExternalSessionsAutoLinkSourceRowV1[];
+    autoLinkSourceDiagnostic?: PluginSessionHookManagementDiagnosticV1;
 }>;
 
 async function loadExternalSessionsIntegrationInventoryPage(params: Readonly<{
@@ -163,6 +168,7 @@ async function loadExternalSessionsIntegrationInventoryPage(params: Readonly<{
     knownAgents?: readonly ExternalSessionsKnownAgent[];
     transport?: ExternalSessionsHookManagementTransport;
     cursor?: string;
+    includeAutoLinkSources?: boolean;
     nonInstallationCountByAgentState?: Map<string, number>;
 }>): Promise<ExternalSessionsIntegrationInventoryLoadResult> {
     const transport = params.transport ?? machineExternalSessionsHookManagementTransport;
@@ -213,6 +219,7 @@ async function loadExternalSessionsIntegrationInventoryPage(params: Readonly<{
                     ...common,
                     intent: 'passive_inventory',
                     ...(params.agent ? { agent: params.agent.agent } : {}),
+                    ...(params.includeAutoLinkSources ? { includeAutoLinkSources: true } : {}),
                 });
         params.signal?.throwIfAborted();
         if (!result.ok) {
@@ -272,12 +279,16 @@ async function loadExternalSessionsIntegrationInventoryPage(params: Readonly<{
                 nextCursor: null,
             };
         }
-        const diagnosticCodes = result.diagnostics.map((diagnostic) => diagnostic.code);
+        const sourceResult = result.autoLinkSourceResult;
+        const diagnosticCodes: string[] = result.diagnostics.map((diagnostic) => diagnostic.code);
+        if (sourceResult?.ok === false) diagnosticCodes.push(sourceResult.diagnostic.code);
         return {
             status: diagnosticCodes.length > 0 ? 'partial' : 'ready',
             integrations: rows,
             diagnosticCodes,
             nextCursor: result.nextCursor,
+            ...(sourceResult?.ok === true ? { autoLinkSources: sourceResult.rows } : {}),
+            ...(sourceResult?.ok === false ? { autoLinkSourceDiagnostic: sourceResult.diagnostic } : {}),
         };
     } catch (error) {
         return {
@@ -492,6 +503,7 @@ export function useExternalSessionsIntegrationController(params: Readonly<{
     agent?: ExternalSessionsKnownAgent | null;
     knownAgents?: readonly ExternalSessionsKnownAgent[];
     enabled?: boolean;
+    includeAutoLinkSources?: boolean;
     transport?: ExternalSessionsHookManagementTransport;
     isExecutionTargetCurrent?: () => boolean;
 }>): ExternalSessionsIntegrationControllerState {
@@ -536,6 +548,7 @@ export function useExternalSessionsIntegrationController(params: Readonly<{
     const [integrations, setIntegrations] = React.useState<
         readonly ExternalSessionsIntegrationDescriptor[] | null
     >(null);
+    const [autoLinkSources, setAutoLinkSources] = React.useState<readonly ExternalSessionsAutoLinkSourceRowV1[] | null>(null);
     const [loadedTargetScopeSignature, setLoadedTargetScopeSignature] = React.useState<string | null>(null);
     const [hasMoreInventory, setHasMoreInventory] = React.useState(false);
     const [loadingMoreInventory, setLoadingMoreInventory] = React.useState(false);
@@ -594,8 +607,8 @@ export function useExternalSessionsIntegrationController(params: Readonly<{
             // inventory, so a global `loading` here strips the actions off every
             // unrelated row for the duration of one row's round trip.
             setInventoryState((current) => ({
+                ...current,
                 status: 'loading',
-                diagnosticCodes: current.diagnosticCodes,
             }));
         }
         const signal = rowRequest?.signal ?? rootRequestControllerRef.current!.signal;
@@ -616,6 +629,7 @@ export function useExternalSessionsIntegrationController(params: Readonly<{
                 : {}),
             knownAgents: knownAgentsRef.current,
             transport: params.transport,
+            includeAutoLinkSources: !integration && params.includeAutoLinkSources,
             nonInstallationCountByAgentState: !integration
                 ? nonInstallationCountByAgentStateRef.current
                 : undefined,
@@ -652,9 +666,13 @@ export function useExternalSessionsIntegrationController(params: Readonly<{
             setHasMoreInventory(result.nextCursor !== null);
             setLoadedTargetScopeSignature(targetScopeSignature);
             setIntegrations(refreshed);
+            setAutoLinkSources(result.autoLinkSources ?? null);
             setInventoryState({
                 status: result.status,
                 diagnosticCodes: result.diagnosticCodes,
+                ...(result.autoLinkSourceDiagnostic ? {
+                    autoLinkSourceDiagnostic: result.autoLinkSourceDiagnostic,
+                } : {}),
             });
             return;
         }
@@ -673,7 +691,7 @@ export function useExternalSessionsIntegrationController(params: Readonly<{
         });
         // The refreshed row is merged above; the inventory's own status describes the
         // root listing and is not restated from one row's result.
-    }, [enabled, params.machineId, params.serverId, params.transport, startRequest, targetScopeSignature]);
+    }, [enabled, params.includeAutoLinkSources, params.machineId, params.serverId, params.transport, startRequest, targetScopeSignature]);
 
     const loadMoreInventory = React.useCallback((): Promise<void> => {
         const existing = loadMorePromiseRef.current;
@@ -714,6 +732,7 @@ export function useExternalSessionsIntegrationController(params: Readonly<{
                 nextCursorRef.current = null;
                 setHasMoreInventory(false);
                 setInventoryState((current) => ({
+                    ...current,
                     status: 'partial',
                     diagnosticCodes: [
                         ...new Set([
@@ -751,6 +770,7 @@ export function useExternalSessionsIntegrationController(params: Readonly<{
                     ]),
                 ];
                 return {
+                    ...current,
                     status: diagnosticCodes.length > 0 ? 'partial' : 'ready',
                     diagnosticCodes,
                 };
@@ -817,10 +837,10 @@ export function useExternalSessionsIntegrationController(params: Readonly<{
         setInventoryState((current) => (
             current.status === 'loading'
                 ? {
+                    ...current,
                     status: current.diagnosticCodes.length > 0
                         ? 'partial'
                         : 'ready',
-                    diagnosticCodes: current.diagnosticCodes,
                 }
                 : current
         ));
@@ -836,6 +856,7 @@ export function useExternalSessionsIntegrationController(params: Readonly<{
             loadMorePromiseRef.current = null;
             setLoadedTargetScopeSignature(null);
             setIntegrations(null);
+            setAutoLinkSources(null);
             setHasMoreInventory(false);
             setLoadingMoreInventory(false);
             setInventoryState({
@@ -897,6 +918,7 @@ export function useExternalSessionsIntegrationController(params: Readonly<{
 
     return {
         integrations: scopedIntegrations,
+        autoLinkSources: enabled && loadedTargetScopeSignature === targetScopeSignature ? autoLinkSources : null,
         operations,
         inventoryState,
         hasMoreInventory,

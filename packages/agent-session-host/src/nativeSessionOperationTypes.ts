@@ -1,0 +1,88 @@
+import type {
+    RuntimeTurnOperations,
+    RuntimeTurnPromptMeta,
+} from './runtimeTurnOperations.js';
+import type { AgentSessionModelsSource, AgentSessionModesSource, AgentSessionRealtimeConversation, AgentSessionRuntimeAuthControl } from '@happier-dev/plugin-sdk/agents/runtime';
+import type {
+    HostProviderInputOutcomeEvidence,
+} from './providerInputOutcome.js';
+import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { SessionRollbackRpcParams, SessionRollbackRpcResult } from '@happier-dev/protocol';
+import type { ManagedSessionHookRequestV1, ManagedSessionHookResultV1 } from '@happier-dev/protocol/sessions/external/hookManagementV1';
+import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+import type { SessionUsageLimitRecoveryResumePromptModeV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import type { NativeRealtimeInputAdmissionV1 } from './runtimeTurnAdmissionWitness.js';
+
+export type PluginRuntimePromptAcceptedHandler = (info: Readonly<{
+    localIds?: readonly string[];
+    userMessageSeq: number | null;
+    userMessageSeqs?: readonly number[];
+    deliveryBlockedReason?: string;
+}>) => void;
+
+export type PluginRuntimePromptDeliveryOutcome = HostProviderInputOutcomeEvidence;
+
+export type PluginRuntimeClearTerminalComposer = (
+    request: Readonly<{ sessionId: string; expectedStateAtMs?: number }>,
+) => Promise<unknown> | unknown;
+
+export type PluginRuntimeInterruptPendingInputAndRun = NonNullable<
+    (request: Readonly<{ sessionId: string; localId: string; expectedStateAtMs?: number }>) => Promise<unknown> | unknown
+>;
+
+export type PluginRuntimeInFlightConfigApplyOutcome = Readonly<
+    | { status: 'applied' }
+    | { status: 'scheduled_in_turn' }
+    | { status: 'unsupported'; reason?: string | undefined }
+    | { status: 'failed'; reason?: string | undefined }
+>;
+
+export type PluginRuntimeApplyConfigDeltaInFlight = (
+    delta: Readonly<{ permissionMode: string }>,
+) => Promise<PluginRuntimeInFlightConfigApplyOutcome>;
+
+export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
+    runtimeAuth?: AgentSessionRuntimeAuthControl;
+    /** The admitted native facet, withdrawn when this Session incarnation retires. */
+    readAgentSessionRealtimeConversation?: () => AgentSessionRealtimeConversation | null;
+    /** Host-only person Start admission; never an Agent SDK capability. */
+    admitAgentSessionRealtimeInput?: (input: Readonly<{
+        conversation: AgentSessionRealtimeConversation;
+        admission: NativeRealtimeInputAdmissionV1;
+        agentStartCaller: import('@happier-dev/protocol').AgentStartSessionCallerV1;
+        signal: AbortSignal;
+    }>) => Readonly<{ signal: AbortSignal; dispose(): void }> | null;
+    /** null proves native custody; undefined means the applied identity is unavailable. */
+    readAppliedTeamCredentialModel?: () => import('@happier-dev/protocol').TeamCredentialProviderModelSelectionV1 | null | undefined;
+    /** Called once after this runtime opened, never used to infer subsequent auth state. */
+    openedWithoutConnectedServices?: () => boolean;
+    models?: AgentSessionModelsSource;
+    modes?: AgentSessionModesSource;
+    supportsInFlightSteer?: () => boolean;
+    isTurnInFlight?: () => boolean;
+    /** Declared new-turn delivery and canonical live/idle admission state. */
+    canStartNewTurn?: () => boolean;
+    canSteerPrompt?: () => boolean;
+    canInterruptForPendingInput?: () => boolean;
+    notifyPromptQueuedDuringTurn?: () => void;
+    steerPrompt?: (message: string, options?: RuntimeTurnPromptMeta) => Promise<void>;
+    applyConfigDeltaInFlight?: PluginRuntimeApplyConfigDeltaInFlight;
+    setOnPromptDeliveryOutcome: (
+        handler: ((outcome: PluginRuntimePromptDeliveryOutcome) => void) | null,
+    ) => void;
+    setOnPromptTerminallyRejectedBeforeProvider?: (handler: PluginRuntimePromptAcceptedHandler | null) => void;
+    clearTerminalComposer?: PluginRuntimeClearTerminalComposer;
+    interruptPendingInputAndRun?: PluginRuntimeInterruptPendingInputAndRun;
+    rollbackConversation?: (request: SessionRollbackRpcParams) => Promise<SessionRollbackRpcResult>;
+    controlNativeSubagent?: AgentSessionRuntime['controlNativeSubagent'];
+    manageSessionHooks?: (request: ManagedSessionHookRequestV1, options?: Readonly<{ signal?: AbortSignal }>) => Promise<ManagedSessionHookResultV1>;
+    observeCloudTranscript?: (signal?: AbortSignal) => Promise<SessionCloudTranscriptObservationResultV1>;
+    refreshGoal?: () => unknown;
+    refreshSkills?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionRuntime['refreshSkills'];
+    setGoal?: (objective: string | undefined, options?: Readonly<{ status?: string; tokenBudget?: number | null }>) => unknown;
+    clearGoal?: () => unknown;
+    listVendorPlugins?: (options?: Readonly<{ cwd?: string }>) => Promise<unknown>;
+    listSkills?: (options?: Readonly<{ cwd?: string }>) => Promise<unknown>;
+    checkUsageLimitRecoveryNow?: (request: Readonly<{ sessionId: string; agentId?: string; resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1 }>) => Promise<unknown> | unknown;
+    consumeUsageLimitResetCredit?: (request: Readonly<{ sessionId: string; agentId?: string; issueFingerprint?: string; resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1 }>) => Promise<unknown> | unknown;
+}>;

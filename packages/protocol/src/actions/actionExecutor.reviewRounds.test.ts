@@ -227,10 +227,10 @@ describe('Review round preparation', () => {
     expect(denied).toMatchObject({ ok: false, errorCode: 'invalid_path' });
   });
   it.each([
-    { mode: 'native', knownTitle: 'Keep selected changes separate', expectedTitle: 'Keep selected changes separate' },
-    { mode: 'workflow', knownTitle: 'Show retained reviewer outcomes', expectedTitle: 'Show retained reviewer outcomes' },
-    { mode: 'native', knownTitle: undefined, expectedTitle: 'acme/reviews#42' },
-    { mode: 'workflow', knownTitle: undefined, expectedTitle: 'acme/reviews#42' },
+    { mode: 'native', knownTitle: 'Keep selected changes separate', expectedTitle: 'Keep selected changes separate · acme/reviews #42' },
+    { mode: 'workflow', knownTitle: 'Show retained reviewer outcomes', expectedTitle: 'Show retained reviewer outcomes · acme/reviews #42' },
+    { mode: 'native', knownTitle: undefined, expectedTitle: 'acme/reviews #42' },
+    { mode: 'workflow', knownTitle: undefined, expectedTitle: 'acme/reviews #42' },
   ] as const)('stamps the admitted PR subject on a $mode Review ($expectedTitle)', async ({ mode, knownTitle, expectedTitle }) => {
     const records = createInMemoryReviewRecordPortV1();
     const starts = vi.spyOn(records, 'start');
@@ -410,6 +410,43 @@ describe('Review round preparation', () => {
     expect((await records.read(admitted.reviewId))?.rounds[0]).toMatchObject({ comparisonId: captured.id,
       comparisonCapture: { input: { source: captured.source, comparisonId: captured.id } } });
   });
+  it('seals the reviewed head from an explicitly selected retained revision range', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const starts = vi.spyOn(records, 'start');
+    const source = { kind: 'revisionRange' as const, baseOid: '1'.repeat(40), headOid: '2'.repeat(40) };
+    const captured = {
+      id: 'e'.repeat(64), source, repository: { rootPath: '/retained/repository' },
+      endpoints: { before: source.baseOid, after: source.headOid },
+      inventory: { state: 'complete' as const, files: [], reasons: [] },
+    };
+    const capture = vi.fn(async () => ({
+      success: true, comparison: captured, metadata: { source, sourceKey: captured.id },
+    }));
+    const executor = createActionExecutor({
+      reviewRecords: () => records,
+      resolveApiTokenGrantSessionMachineId: async () => 'capture-machine',
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      scmActionExecute: capture,
+      workflowAction: async () => ({ ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' }),
+    });
+
+    await executor.execute('review.start', {
+      sessionId: 'capture-session', cwd: '/retained/repository', comparisonId: captured.id, source,
+      instructions: 'Review the retained revision range.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'codex' }],
+    }, { surface: 'ui' });
+
+    const admitted = starts.mock.calls[0]?.[0];
+    if (!admitted) throw new Error('Expected the durable Review admission');
+    expect((await records.read(admitted.reviewId))?.rounds[0]).toMatchObject({
+      reviewedHead: source.headOid, comparisonId: captured.id,
+    });
+    expect(capture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      actionId: 'scm.diffSummary.capture',
+      input: expect.objectContaining({ source, comparisonId: captured.id, sessionId: 'capture-session' }),
+    }));
+  });
+
   it('captures the selected Session host repository root when no directory was supplied', async () => {
     const records = createInMemoryReviewRecordPortV1();
     const starts = vi.spyOn(records, 'start');

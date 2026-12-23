@@ -7,7 +7,7 @@ import type {
     DatabaseTargetsListInputV1,
 } from '@happier-dev/plugin-sdk/database';
 import { cellStateFromDraft, draftKeyFromReviewKey, type WorkbenchInstance } from './workbench.js';
-import type { WorkbenchChange, WorkbenchLocation, WorkbenchStatementsObservation } from './models.js';
+import type { WorkbenchCellState, WorkbenchChange, WorkbenchLocation, WorkbenchStatementsObservation } from './models.js';
 import { projectWorkbenchStatus, useResource, useTargetCatalogue } from './resourceHooks.js';
 import type { CodeEditorProps, CodeEditorSelectionRange } from '@happier-dev/plugin-ui/components';
 import { useHostDatabaseWorkbench, usePluginHostApi, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
@@ -169,7 +169,6 @@ export function useDatabaseRelationSearch(targetKey: string, search: string) {
     const identity = useMemo(() => ({ targetKey, search }), [targetKey, search]);
     const cursor = usePageCursor<RelationCursor>(identity);
     const resource = useMemo(() => instance.searchRelations(targetKey, search, cursor.after), [instance, targetKey, search, cursor.after]);
-    useEffect(() => resource.cancel, [resource]);
     return useRelationCataloguePage(resource, cursor);
 }
 function useRelationCataloguePage(
@@ -246,6 +245,9 @@ export function useWorkbenchLocation() {
 }
 export function useWorkbenchMode() {
     return useLocationValue(useWorkbenchInstance(), selectMode);
+}
+export function useWorkbenchTargetKey() {
+    return useLocationValue(useWorkbenchInstance(), selectTargetKey);
 }
 export function useWorkbenchPlace() {
     const instance = useWorkbenchInstance();
@@ -343,8 +345,8 @@ export function useDatabaseConsole(targetKey: string) {
     const subscribeExecution = useCallback((listener: () => void) => controller.execution.subscribe('run', listener), [controller]);
     const getExecution = useCallback(() => controller.execution.get('run'), [controller]);
     const execution = useSyncExternalStore(subscribeExecution, getExecution, getExecution);
-    return useMemo(() => ({ history, ...execution, clearHistory: controller.text.clearHistory, setText: controller.setText, setMode: controller.setMode,
-        run: controller.run, explain: controller.explain, cancel: controller.cancel, dismissError: controller.dismissError }), [controller, execution, history]);
+    return useMemo(() => ({ history, ...execution, estimate: controller.estimate, clearHistory: controller.text.clearHistory, setText: controller.setText, setMode: controller.setMode,
+        run: controller.run, next: controller.next, canContinue: controller.canContinue(execution.result), explain: controller.explain, cancel: controller.cancel, dismissError: controller.dismissError }), [controller, execution, history]);
 }
 
 /** The rail marks the open query and refreshes its list after a successful Console mutation. */
@@ -451,16 +453,55 @@ export function useWorkbenchStagedRow(reviewKey: string, rowKey: string) {
     return useSyncExternalStore(subscribe, get, get);
 }
 
-/** A table cell's staged state, from its row's draft. */
+type StagedCellValue = Extract<WorkbenchChange['change'], { kind: 'insert' | 'update' }>['values'][number]['value'];
+type StagedCellSnapshot = Readonly<{ state: WorkbenchCellState; staged: StagedCellValue | undefined }>;
+const UNCHANGED_STAGED_CELL: StagedCellSnapshot = Object.freeze({
+    state: Object.freeze({ kind: 'unchanged' }),
+    staged: undefined,
+});
+const REMOVED_STAGED_CELL: StagedCellSnapshot = Object.freeze({
+    state: Object.freeze({ kind: 'removed' }),
+    staged: undefined,
+});
+
+/** A table cell's staged state, subscribed to this cell's projected slice so sibling edits do not re-render it. */
 export function useWorkbenchStagedCell(reviewKey: string, rowKey: string, column: string) {
-    const row = useWorkbenchStagedRow(reviewKey, rowKey);
-    return useMemo(() => {
-        const state = cellStateFromDraft(row, column);
-        const staged = (state.kind === 'edited' || state.kind === 'inserted') && row && row.change.kind !== 'delete'
-            ? row.change.values.find(value => value.column === column)?.value
-            : undefined;
-        return { state, staged };
-    }, [row, column]);
+    const instance = useWorkbenchInstance();
+    const key = useMemo(() => draftKeyFromReviewKey(reviewKey, rowKey), [reviewKey, rowKey]);
+    const subscribe = useCallback((listener: () => void) => instance.drafts.subscribeRow(key, listener), [instance, key]);
+    const get = useMemo(() => {
+        let lastRow: WorkbenchChange | undefined;
+        let hasLastRow = false;
+        let lastSnapshot: StagedCellSnapshot = UNCHANGED_STAGED_CELL;
+        return () => {
+            const row = instance.drafts.get(key);
+            if (hasLastRow && row === lastRow) return lastSnapshot;
+            hasLastRow = true;
+            lastRow = row;
+            const state = cellStateFromDraft(row, column);
+            if (state.kind === 'unchanged') {
+                lastSnapshot = UNCHANGED_STAGED_CELL;
+                return lastSnapshot;
+            }
+            if (state.kind === 'removed') {
+                lastSnapshot = REMOVED_STAGED_CELL;
+                return lastSnapshot;
+            }
+            const staged = row && row.change.kind !== 'delete'
+                ? row.change.values.find(value => value.column === column)?.value
+                : undefined;
+            if (
+                lastSnapshot.state.kind === state.kind
+                && lastSnapshot.staged === staged
+                && (state.kind !== 'edited' || (lastSnapshot.state.kind === 'edited' && lastSnapshot.state.old === state.old))
+            ) {
+                return lastSnapshot;
+            }
+            lastSnapshot = { state, staged };
+            return lastSnapshot;
+        };
+    }, [instance, key, column]);
+    return useSyncExternalStore(subscribe, get, get);
 }
 
 /** Statements, tables or indexes: one read per open or Refresh. Unavailable is an answer, not a failure. */
@@ -509,7 +550,12 @@ export function useStatementsLastLook(targetKey: string, observation: WorkbenchS
 
 const noActivity = { value: null, loading: true, error: null } as const;
 const useManualActivityRefreshInterval = () => 0;
-const useUnknownActivityMachine = () => false;
+const useUnknownMachine = () => false;
+/** Whether the host says this database's Machine cannot be reached; a host that does not say never calls it offline. */
+export function useDatabaseMachineOffline(serverId: string | undefined, machineId: string | undefined): boolean {
+    const useMachineOffline = useHostDatabaseWorkbench()?.useActivityMachineOffline ?? useUnknownMachine;
+    return useMachineOffline(serverId, machineId);
+}
 type ActivityRead = Extract<DatabaseStatsReadV1, { group: 'activity' }>;
 
 /** Live activity: the host's presented-demand owner refreshes it only while this view is shown. */
@@ -527,7 +573,6 @@ function useRetainedDatabaseActivity(targetKey: string, request: ActivityRead, p
     configuredIntervalMs: number | null, refreshOnReveal = true) {
     const intervalMs = configuredIntervalMs ?? 0;
     const instance = useWorkbenchInstance();
-    const useActivityMachineOffline = useHostDatabaseWorkbench()?.useActivityMachineOffline ?? useUnknownActivityMachine;
     const selected = useMemo(() => {
         if (!presented) return null;
         try {
@@ -535,7 +580,7 @@ function useRetainedDatabaseActivity(targetKey: string, request: ActivityRead, p
         } catch { return null; }
     }, [instance, targetKey, request, presented]);
     const { resource, placement } = selected ?? {};
-    const offline = useActivityMachineOffline(placement?.serverId, placement?.machineId);
+    const offline = useDatabaseMachineOffline(placement?.serverId, placement?.machineId);
     const subscribe = useCallback((listener: () => void) => resource?.subscribe(listener) ?? (() => undefined), [resource]);
     const get = useCallback(() => resource?.getSnapshot() ?? noActivity, [resource]);
     const snapshot = useSyncExternalStore(subscribe, get, get);

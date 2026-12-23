@@ -196,6 +196,38 @@ describe('Workflow sibling read recovery', () => {
         expect(storage.getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId)]?.factsById[invocation.id]?.lifecycle).toBe('completed');
     });
 
+    describe('Test step availability', () => {
+        // Transform the editor overlay before exercising the interaction.
+        beforeAll(async () => { await import('../editor/stepIo/WorkflowStepIoOverlay'); }, 300_000);
+
+        it('offers Test step only for the executable leaf in a Workflow with a failure handler', async () => {
+            const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
+            const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');
+            const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
+            const leaf = (id: string) => ({ kind: 'step' as const, id,
+                document: { text: id, references: [], attachments: [] }, input: [], result: { kind: 'text' as const } });
+            const definition = { ...createWorkflowDefinitionFixture({ blocks: [{ kind: 'group', id: 'group', body: [leaf('work')] }] }),
+                onRunFailure: [{ kind: 'group' as const, id: 'failure', body: [leaf('notify')] }] };
+            const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({
+                draftId: sourceArtifactId, name: 'Files', definition,
+            }));
+            const onTestStep = vi.fn();
+            function Overlay({ blockId }: Readonly<{ blockId: string }>) {
+                return <WorkflowStepIoOverlay draftStore={draftStore} blockId={blockId} editable compact initialTab="settings"
+                    anchorRef={React.useRef(null)} onChange={() => {}} onClose={() => {}} renderStepTab={null} settings={null}
+                    runId={null} runChoices={[]} onSelectRun={() => {}} runDefinition={null} runHistory={useWorkflowRunInvocationHistory(null, null)}
+                    runLifetime={null} debugCut={null} canSeedRun={false} pinScope={null} onTestStep={onTestStep} testIDPrefix="editor" />;
+            }
+            const screen = await renderScreen(<Overlay blockId="group" />);
+            expect(screen.findByTestId('editor-step-io-test-step')).toBeNull();
+            await screen.update(<Overlay blockId="notify" />);
+            expect(screen.findByTestId('editor-step-io-test-step')).toBeNull();
+            await screen.update(<Overlay blockId="work" />);
+            await screen.pressByTestIdAsync('editor-step-io-test-step');
+            expect(onTestStep).toHaveBeenCalledWith({ fromOccurrencePath: { blockId: 'work', scope: [] }, mockOutputs: [] });
+        });
+    });
+
     it.each([false, true])('opens, pins and tests the same selected loop item from the inspected Run (debug: %s)', async (debug) => {
         const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
         const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');
@@ -251,8 +283,24 @@ describe('Workflow sibling read recovery', () => {
                 debugCut={cut} onSelectDebugOccurrence={occurrence => { onSelectDebugOccurrence(occurrence); setCut(occurrence); }}
                 canSeedRun pinScope={{ scope, workflowId: sourceArtifactId }} onTestStep={onTestStep} testIDPrefix="editor" />;
         }
+        const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } =
+            await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+        const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        function Publication() {
+            const commands = useCurrentUiContextComposedCommands();
+            const enrichment = React.useMemo(() => ({ commands }), [commands]);
+            usePublishCurrentUiContext(enrichment);
+            return null;
+        }
+        function PublishedOverlay() {
+            const lifetime = useActiveServerAccountScopeLifetime();
+            return <CurrentUiContextCommandsProvider authority={lifetime}>
+                <Publication /><Overlay />
+            </CurrentUiContextCommandsProvider>;
+        }
         const restorePopoverGlobals = withPopoverWebGlobals();
-        const screen = await renderScreen(<Overlay />, {
+        const screen = await renderMountedCurrentUiContext(<PublishedOverlay />, {
             createNodeMock: element => element.type === 'View' ? {
                 measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(24, 40, 160, 32),
             } : null,

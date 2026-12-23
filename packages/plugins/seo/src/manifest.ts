@@ -2,7 +2,7 @@ import { definePlugin, PluginError, type PluginInvocationContext } from '@happie
 import { defineProtocolObject, growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { seoDatabase, openSeoDatabase } from './database.js';
 import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
-import { readHistoryPlacement, readSite, removeMachineSite, saveSiteInput, siteInput, text, trackAdmittedHistoryWork, trackMachineHistoryWork } from './sites.js';
+import { readHistoryPlacement, readSite, readSiteAndPlacement, removeMachineSite, saveSiteInput, siteInput, text, trackAdmittedHistoryWork, trackMachineHistoryWork } from './sites.js';
 import { saveSite } from './saveSite.js';
 import { accountDefinition, accountStorageAccess, global, gscBindings, gscConnectedAccountAccess, gscNetwork, gscNetworkAccess, readAuditExtensions, safe, type AuditResult } from './accountActions.js';
 import { listCloudCrawls, readAuditSnapshot } from './crawlRepository.js';
@@ -15,8 +15,8 @@ import { GSC_PURPOSE, GSC_SERVICE } from './gscContract.js';
 import { gscAccount } from './gscAccount.js';
 import { BING_ORIGIN, BING_PURPOSE, BING_SERVICE, bingAccount } from './bing.js';
 import { reportSearchPerformance, searchPerformanceProtocol, searchReportInput, searchReportResult, searchSyncInput, syncBing } from './searchPerformance.js';
-import { CRUX_ORIGIN, PSI_ORIGIN, labInput, readCwv, runLab, syncCrux } from './cwv.js';
-import { cwvInput } from './cwvHistory.js';
+import { CRUX_ORIGIN, PSI_ORIGIN, readCwv, runLab, syncCrux } from './cwv.js';
+import { cwvInput, labInput } from './cwvHistory.js';
 import { INDEXNOW_ORIGIN, indexNowInput, indexNowReceiptsInput, readIndexNowReceipts, submitIndexNow } from './indexNow.js';
 import { auditKeywordTargets, removeKeywords, removeKeywordsInput } from './keywords.js';
 import { deployLearningInput, learnDeployImpact } from './deployLearning.js';
@@ -47,10 +47,6 @@ const trackHistoryAction = <I extends { siteId: string }, O>(run: (input: I, con
     (input: I, context: PluginInvocationContext) => trackAdmittedHistoryWork(input.siteId, context, () => run(input, context));
 const trackMachineHistoryAction = <I extends { siteId: string }, O>(run: (input: I, context: PluginInvocationContext) => Promise<O>) =>
     (input: I, context: PluginInvocationContext) => trackMachineHistoryWork(input.siteId, context, () => run(input, context));
-const cwvSyncAction = { ...writesLocal, title: 'Sync Core Web Vitals field history', inputSchema: cwvInput,
-    confirmation: { title: 'Sync field history', body: 'Read weekly field data and retain it on this machine.' },
-    hostAccess: ['crux-api'], run: trackMachineHistoryAction((input: ReturnType<typeof cwvInput.parse>, context: PluginInvocationContext) => syncCrux(input, context, publish)) };
-
 const actions = {
     [ids.searchSync]: { ...writesLocal, title: 'Sync search performance', inputSchema: searchSyncInput,
         confirmation: { title: 'Sync Bing Webmaster', body: 'Read site performance and update local search history.' },
@@ -65,11 +61,15 @@ const actions = {
     [ids.cwvRead]: accountDefinition.actions[ids.cwvRead],
     [ids.cwvReadLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read local Core Web Vitals',
         inputSchema: cwvInput, run: trackMachineHistoryAction(readCwv) },
-    [ids.cwvSync]: { ...cwvSyncAction, cli: { path: ['seo', 'cwv', 'sync'] } },
-    [ids.cwvCruxSync]: cwvSyncAction,
-    [ids.cwvLabRun]: { ...global, dangerLevel: 'externalSideEffect' as const, title: 'Measure lab performance', inputSchema: labInput,
-        confirmation: { title: 'Measure lab performance', body: 'Load the public page using local Chrome or PageSpeed Insights.' },
-        hostAccess: ['psi-api'], run: trackMachineHistoryAction((input: ReturnType<typeof labInput.parse>, context: PluginInvocationContext) => runLab(input, context, publish)) },
+    [ids.cwvSync]: accountDefinition.actions[ids.cwvSync],
+    [ids.cwvCruxSync]: accountDefinition.actions[ids.cwvCruxSync],
+    [ids.cwvLabRun]: accountDefinition.actions[ids.cwvLabRun],
+    [ids.cwvSyncLocal]: { ...writesLocal, surfaces: ['plugin'] as const,
+        title: 'Sync local Core Web Vitals field history', inputSchema: cwvInput, hostAccess: ['crux-api'],
+        run: trackMachineHistoryAction((input: ReturnType<typeof cwvInput.parse>, context) => syncCrux(input, context, publish)) },
+    [ids.cwvLabRunLocal]: { ...global, surfaces: ['plugin'] as const, dangerLevel: 'externalSideEffect' as const,
+        title: 'Measure lab performance on the history Machine', inputSchema: labInput, hostAccess: ['psi-api'],
+        run: trackMachineHistoryAction((input: ReturnType<typeof labInput.parse>, context) => runLab(input, context, publish)) },
     [ids.redirectSuggestions]: { ...safe, surfaces: ['plugin'] as const, title: 'Find live redirect destinations',
         inputSchema: redirectSuggestionInput, resultSchema: redirectSuggestionResult, run: trackMachineHistoryAction(suggestRedirects) },
     [ids.indexNowSubmit]: { ...global, surfaces: ['ui', 'agent', 'mcp', 'cli'] as const, dangerLevel: 'externalSideEffect' as const,
@@ -124,8 +124,7 @@ const actions = {
         run: trackHistoryAction((value: ReturnType<typeof crawlInput.parse>, context: PluginInvocationContext) => runCrawl(value, context, publish)) },
     [ids.crawlsList]: { ...safe, title: 'List SEO crawls', inputSchema: siteInput,
         async run({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) {
-            const { value: site } = await readSite(siteId, context);
-            const { service, placement } = await readHistoryPlacement(siteId, context);
+            const { site, service, placement } = await readSiteAndPlacement(siteId, context);
             if (growthPlacementHasCloudHistory(placement)) return listCloudCrawls(service, siteId, context.signal);
             if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
             const { db } = await history(siteId, context);
@@ -202,23 +201,28 @@ const actions = {
         } },
 };
 
+const sessionProjectAccess = {
+    id: 'session-project', capability: 'sessions', reason: 'Read the Project of the current coding Session.',
+    scope: { access: ['read'] },
+} as const;
+
 export const plugin = definePlugin({
     ...accountDefinition,
     daemonDatabases: { seo: seoDatabase },
     connectedAccountDescriptors: { [GSC_SERVICE]: gscAccount, [BING_SERVICE]: bingAccount },
-    hostAccess: { required: [accountStorageAccess, {
-        id: 'session-project', capability: 'sessions', reason: 'Read the Project of the current coding Session.',
-        scope: { access: ['read'] },
-    }, gscNetworkAccess, ...([['crux-api', CRUX_ORIGIN, 'POST'], ['psi-api', PSI_ORIGIN, 'GET'], ['bing-api', BING_ORIGIN, 'GET'], ['indexnow-api', INDEXNOW_ORIGIN, 'POST']] as const)
+    hostAccess: { required: [accountStorageAccess, sessionProjectAccess, gscNetworkAccess, ...([['crux-api', CRUX_ORIGIN, 'POST'], ['psi-api', PSI_ORIGIN, 'GET'], ['bing-api', BING_ORIGIN, 'GET'], ['indexnow-api', INDEXNOW_ORIGIN, 'POST']] as const)
         .map(([id, origin, method]) => ({ id, capability: 'network' as const, reason: 'Read performance data or publish opted-in URL changes.',
             scope: { targets: [{ kind: 'fixedOrigin' as const, origin }], methods: [method] } })),
-    ], optional: [gscConnectedAccountAccess, {
+        gscConnectedAccountAccess, {
         id: BING_PURPOSE, capability: 'connectedAccounts', reason: 'Read the selected Bing Webmaster property.',
         scope: { serviceRefs: [BING_SERVICE], operations: ['use'], materializationKinds: ['httpHeaders'] },
-    }] },
+    }], optional: [] },
     actions,
     hooks: {
-        'seo-project-context': { declaration: { on: 'agent.composition.resolve', priority: 50 }, handler: composeSeoProjectContext },
+        'seo-project-context': {
+            declaration: { on: 'agent.composition.resolve', priority: 50, hostAccess: [sessionProjectAccess.id, accountStorageAccess.id] },
+            handler: composeSeoProjectContext,
+        },
     },
     contributionPoints: { ...accountDefinition.contributionPoints, 'search-performance': searchPerformanceProtocol.point() },
     workflows: { [CRAWL_AFTER_DEPLOY]: crawlAfterDeploy, [SEO_DEPLOY_IMPACT_LEARNING]: deployImpactLearning },
@@ -244,7 +248,7 @@ export const plugin = definePlugin({
         'site-audit-playbooks': { title: 'Site audit playbooks', format: 'git', kinds: ['skill'], url: 'https://github.com/AgriciDaniel/claude-seo', path: 'skills' },
         'search-playbooks': { title: 'Search playbooks', format: 'git', kinds: ['skill'], url: 'https://github.com/iannuttall/seo', path: 'skills' },
     },
-    resources: { [SEO_RESOURCE_ID]: {
+    resources: { ...accountDefinition.resources, [SEO_RESOURCE_ID]: {
         source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', execution: { target: 'daemon' },
         runtime: {
             read: unavailableResource,

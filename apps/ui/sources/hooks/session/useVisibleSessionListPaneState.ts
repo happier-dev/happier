@@ -143,18 +143,23 @@ export function useVisibleSessionListPaneState(
         [visibleSessionListIndex],
     );
     const settlingHomeServerId = useSettlingHomeServerId();
-    const queryPresentation = React.useMemo(() => query?.active === true || workflowRunWindow !== undefined || workflowRunCoverage?.coversSelection === false
-        ? resolveSessionListQueryPresentation({
-            selectedServerIds: (options.queryHomes ?? []).map((home) => home.serverId),
-            statesByServerId: query?.statesByServerId ?? {},
-            coverageComplete: query?.active === true ? query.coverageComplete : ordinarySummary.sessionsReady,
-            retainedRowCount: visibleSessionCount,
-            sessionsEnabled: options.botsRoster === true || (options.workFilter?.show.includes('sessions') ?? true),
-            workflowRunWindow,
-            workflowRunCoverage,
-            settlingHomeServerId,
-        })
-        : undefined, [settlingHomeServerId, options.botsRoster, options.queryHomes, options.workFilter?.show, ordinarySummary.sessionsReady, query, visibleSessionCount, workflowRunWindow, workflowRunCoverage]);
+    const queryPresentation = React.useMemo<SessionListQueryPresentation | undefined>(() => {
+        if (query?.active === true || workflowRunWindow !== undefined || workflowRunCoverage?.coversSelection === false) {
+            return resolveSessionListQueryPresentation({
+                selectedServerIds: (options.queryHomes ?? []).map((home) => home.serverId),
+                statesByServerId: query?.statesByServerId ?? {},
+                coverageComplete: query?.active === true ? query.coverageComplete : ordinarySummary.sessionsReady,
+                retainedRowCount: visibleSessionCount,
+                sessionsEnabled: options.botsRoster === true || (options.workFilter?.show.includes('sessions') ?? true),
+                workflowRunWindow,
+                workflowRunCoverage,
+                settlingHomeServerId,
+            });
+        }
+        return hasHiddenInactiveSessions && ordinarySummary.sessionsReady
+            ? { kind: 'ready', complete: true }
+            : undefined;
+    }, [hasHiddenInactiveSessions, settlingHomeServerId, options.botsRoster, options.queryHomes, options.workFilter?.show, ordinarySummary.sessionsReady, query, visibleSessionCount, workflowRunWindow, workflowRunCoverage]);
     const summary = React.useMemo(() => queryPresentation
         ? {
             sessionsReady: queryPresentation.kind !== 'initial_loading',
@@ -174,10 +179,11 @@ export function useVisibleSessionListPaneState(
     // unnarrowed query re-resolves or retries and still has no rows, the pane keeps that settled decision instead
     // of trading Home for an empty list on every revalidation (QA-NATIVE F9: on an empty Account the phone tab
     // flipped Home → list → Home, and Back from Settings crashed Android mid-flip). Rows or narrowing decide at once.
+    const filterControlsRequired = options.filterControlsRequired !== false || hasHiddenInactiveSessions;
     const emptyDecided = summary.sessionsReady && visibleSessionCount === 0 && (!queryActive
-        || options.filterControlsRequired === false && queryPresentation?.kind === 'ready' && queryPresentation.complete);
+        || !filterControlsRequired && queryPresentation?.kind === 'ready' && queryPresentation.complete);
     const emptySettles = !queryActive || queryPresentation?.kind === 'ready' && queryPresentation.complete
-        || visibleSessionCount > 0 || options.filterControlsRequired !== false;
+        || visibleSessionCount > 0 || filterControlsRequired;
     const [settledEmpty, setSettledEmpty] = React.useState(() => emptySettles ? emptyDecided : options.retainedEmptyState ?? emptyDecided);
     if (emptySettles && settledEmpty !== emptyDecided) setSettledEmpty(emptyDecided);
     const showEmptyState = emptySettles ? emptyDecided : settledEmpty;

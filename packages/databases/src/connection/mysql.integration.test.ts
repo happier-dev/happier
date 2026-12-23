@@ -4,8 +4,10 @@ import { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
 import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
+import { format } from 'mysql2';
 import { createConnection } from 'mysql2/promise';
 import { withDatabaseConnectionLogin } from '../connection.js';
+import { compileMysqlStatsV1 } from '../mysql/stats.js';
 import { openMysqlConnection } from './mysql.js';
 
 const run = promisify(execFile);
@@ -15,6 +17,26 @@ const maria10 = process.env.HAPPIER_TEST_NATIVE_MARIADB_OLDER_IMAGE;
 const target = { kind: 'connection' as const, ownerAccountId: 'account', connectionId: 'fixture' };
 // This exact bridge uses Bash and cat shipped by the current mysql:8.4 template.
 const proxy = 'exec 3<>/dev/tcp/127.0.0.1/3306; cat <&3 & reader=$!; cat <&0 >&3 & writer=$!; wait -n "$reader" "$writer"; kill "$reader" "$writer" 2>/dev/null; wait';
+
+function executeNativeContainerSql(name: string, client: 'mysql' | 'mariadb', statement: string) {
+    const result = run('docker', ['exec', '-i', name, client, '--protocol=TCP', '--host=127.0.0.1',
+        '--user=root', '--default-character-set=utf8mb4', '--batch', '--skip-column-names']);
+    result.child.stdin!.on('error', () => { /* The process result owns failure. */ });
+    result.child.stdin!.end(`${statement}\n`);
+    return result;
+}
+
+function openNativeContainerStream(name: string, containerLoopback: boolean, onClosed?: () => void) {
+    const child = spawn('docker', ['exec', '-i', name, '/bin/bash', '-c', proxy], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const stream = Duplex.from({ readable: child.stdout, writable: child.stdin });
+    const exit = new Promise<void>((resolve, reject) => {
+        child.once('error', reject); child.once('close', () => resolve());
+    });
+    let closing: Promise<void> | undefined;
+    return { stream, ...(containerLoopback ? { peer: 'container-loopback' as const } : {}), close() {
+        return closing ??= (async () => { stream.destroy(); child.kill(); await exit; onClosed?.(); })();
+    } };
+}
 
 const workbenchFixtures = [
     { image, client: 'mysql', instrumentation: true },
@@ -185,23 +207,60 @@ for (const fixture of workbenchFixtures) {
     }, 120_000);
 }
 
+for (const fixture of workbenchFixtures) {
+    it.skipIf(!fixture.image)(`bounds native index detail work on ${fixture.image ?? fixture.client}`, async () => {
+        const name = `happier-workbench-index-cost-${randomUUID()}`;
+        const database = 'native_fixture';
+        await run('docker', ['run', '--detach', '--rm', '--name', name, '--network', 'none',
+            '--env', 'MYSQL_ALLOW_EMPTY_PASSWORD=yes', '--env', `MYSQL_DATABASE=${database}`,
+            fixture.image!, `--performance-schema=${fixture.instrumentation ? 'ON' : 'OFF'}`, '--innodb-use-native-aio=0']);
+        const sql = (statement: string) => executeNativeContainerSql(name, fixture.client, statement);
+        try {
+            await vi.waitFor(async () => { expect((await sql('SELECT 1')).stdout.trim()).toBe('1'); }, { timeout: 60_000 });
+            const connection = await openMysqlConnection(`${fixture.client}://root@unreachable.invalid/${database}`, undefined, {
+                openStream: async () => openNativeContainerStream(name, true),
+            });
+            try {
+                // Every native engine must return the same page after external DDL.
+                // MySQL also exposes the number of rows through the instrumentation join.
+                const indexNames = Array.from({ length: 30 }, (_, index) => `stats_ix_${index + 10}`);
+                await sql(`CREATE TABLE ${database}.stats_cost (id INT, label VARCHAR(50),
+                    ${indexNames.map(name => `INDEX ${name} (id, label)`).join(', ')}) ENGINE=InnoDB`);
+                const indexRequest = { kind: 'stats.read', group: 'indexes',
+                    selection: { schema: database, search: 'stats_cost', page: { rows: 4, offset: 12 } } } as const;
+                const readIndexPage = async (names: readonly string[]) => {
+                    expect(await connection.execute({ operation: 'stats.read', target, request: indexRequest }))
+                        .toMatchObject({ ok: true, observation: { status: 'available', data: names.map(name => ({
+                            name, columns: ['id', 'label'],
+                        })) } });
+                    if (fixture.client !== 'mysql') return;
+                    const plan = compileMysqlStatsV1(indexRequest);
+                    if (plan.status !== 'compiled') throw new Error('Expected native index stats SQL');
+                    const [statement] = plan.statements;
+                    const explanation = await sql(`EXPLAIN ANALYZE ${format(statement.sql, [...statement.parameters])}`);
+                    const join = explanation.stdout.match(/Left hash join [^\r\n]*?`io`\.OBJECT_SCHEMA[^\r\n]*?actual time=[^\s]+ rows=([\d.]+) loops=(\d+)/iu);
+                    expect(join, 'actual instrumentation join rows').not.toBeNull();
+                    expect.soft(Number(join![1]) * Number(join![2]), 'instrumentation rows for the page and lookahead').toBeLessThanOrEqual(10);
+                };
+                const initialIndexPage = indexNames.slice(12, 16);
+                await readIndexPage(initialIndexPage);
+                await readIndexPage(initialIndexPage);
+                await sql(`CREATE INDEX stats_ix_00 ON ${database}.stats_cost (id, label)`);
+                await readIndexPage(indexNames.slice(11, 15));
+            } finally { await connection.close(); }
+        } finally { await run('docker', ['stop', name]); }
+    }, 120_000);
+}
+
 it.skipIf(!image)('uses container-local MySQL authority with lossless native frames and cancellation on its borrowed streams', async () => {
     const name = `happier-native-mysql-${randomUUID()}`;
     await run('docker', ['run', '--detach', '--rm', '--name', name, '--network', 'none',
         '--env', 'MYSQL_ALLOW_EMPTY_PASSWORD=yes', '--env', 'MYSQL_DATABASE=native_fixture', image!]);
-    const sql = (statement: string) => run('docker', ['exec', name, 'mysql', '--protocol=TCP', '--host=127.0.0.1', '--user=root', '--default-character-set=utf8mb4', '--batch', '--skip-column-names', '-e', statement]);
+    const sql = (statement: string) => executeNativeContainerSql(name, 'mysql', statement);
     let opened = 0; let closed = 0;
     const openStream = async (containerLoopback = false) => {
-        const child = spawn('docker', ['exec', '-i', name, '/bin/bash', '-c', proxy], { stdio: ['pipe', 'pipe', 'ignore'] });
-        const stream = Duplex.from({ readable: child.stdout, writable: child.stdin });
-        const exit = new Promise<void>((resolve, reject) => {
-            child.once('error', reject); child.once('close', () => resolve());
-        });
         opened++;
-        let closing: Promise<void> | undefined;
-        return { stream, ...(containerLoopback ? { peer: 'container-loopback' as const } : {}), close() {
-            return closing ??= (async () => { stream.destroy(); child.kill(); await exit; closed++; })();
-        } };
+        return openNativeContainerStream(name, containerLoopback, () => { closed++; });
     };
     try {
         await vi.waitFor(async () => { expect((await sql('SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=\'native_fixture\'')).stdout.trim()).toBe('1'); }, { timeout: 60_000 });
@@ -240,10 +299,38 @@ it.skipIf(!image)('uses container-local MySQL authority with lossless native fra
                 data: { bytes: expect.stringMatching(/^\d+$/u), measurement: 'table_bytes_estimate' },
             } });
             expect(DatabaseOperationResultV1Schema.safeParse(size).success).toBe(true);
+            const relation = { schema: 'native_fixture', name: 'items' };
+            const coverage = { status: 'partial', reasons: ['visibility_restricted'] };
+            const tables = DatabaseOperationResultV1Schema.parse(await connection.execute({
+                operation: 'stats.read', target, request: { kind: 'stats.read', group: 'tables', selection: { relation } },
+            }));
+            expect.soft(tables).toMatchObject({
+                ok: true, operation: 'stats.read', observation: {
+                    status: 'available', group: 'tables', coverage, data: [{ relation, estimatedRows: '1',
+                        size: { measurement: 'table_bytes_estimate', bytes: expect.stringMatching(/^[1-9][0-9]*$/u) } }],
+                },
+            });
+            if (tables.ok && tables.operation === 'stats.read' && tables.observation.status === 'available'
+                && tables.observation.group === 'tables') {
+                for (const counter of ['rowsRead', 'inserted', 'updated', 'deleted']) {
+                    expect(tables.observation.data[0]).not.toHaveProperty(counter);
+                }
+            }
+            const indexes = DatabaseOperationResultV1Schema.parse(await connection.execute({
+                operation: 'stats.read', target, request: { kind: 'stats.read', group: 'indexes', selection: { relation } },
+            }));
+            expect.soft(indexes).toMatchObject({
+                ok: true, operation: 'stats.read', observation: {
+                    status: 'available', group: 'indexes', coverage,
+                    data: [{ relation, name: 'PRIMARY', columns: ['id'], unique: true, primary: true, constraint: true }],
+                },
+            });
+            if (indexes.ok && indexes.operation === 'stats.read' && indexes.observation.status === 'available'
+                && indexes.observation.group === 'indexes') {
+                expect(indexes.observation.data[0]).not.toHaveProperty('scans');
+            }
             for (const request of [
                 { kind: 'stats.read', group: 'statements', selection: { page: { rows: 10 }, order: 'calls' } },
-                { kind: 'stats.read', group: 'tables', selection: { schema: 'native_fixture', page: { rows: 10 } } },
-                { kind: 'stats.read', group: 'indexes', selection: { schema: 'native_fixture', page: { rows: 10 } } },
                 { kind: 'stats.read', group: 'activity', selection: { page: { rows: 10 } } },
             ] as const) {
                 expect(await connection.execute({ operation: 'stats.read', target, request })).toMatchObject({

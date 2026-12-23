@@ -6,11 +6,13 @@ import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
+import { readUsageMoney, usageMoneyFromNumber, type ExactUsageMoney } from '@happier-dev/protocol/usage/usageMoney';
 import {
     evaluateResourcesFromDatabaseInTx, evaluateTeamCredentialUsageLimits, measureTeamCredentialUsageLimit,
     parseMaximum, parseUsageLimitRows, selectApplicableTeamCredentialUsageLimits,
     type TeamCredentialUsageLimitEvaluation, type TeamCredentialUsageLimitEvent,
-    type TeamCredentialUsageLimitInputRow, type TeamCredentialUsageLimitRow,
+    type TeamCredentialUsageLimitInputRow, type TeamCredentialUsageLimitMeasurement,
+    type TeamCredentialUsageLimitRow,
 } from './teamCredentialUsageLimitEvaluation';
 
 const kind = 'teamSpend';
@@ -21,7 +23,30 @@ const payloadSchema = z.strictObject({
     measurementUnavailable: z.boolean(),
 });
 
-type TeamCredentialUsageCounterValue = z.infer<typeof payloadSchema>;
+type TeamCredentialUsageCounterValue = z.infer<typeof payloadSchema> & { recordedExactUsd?: ExactUsageMoney };
+
+// The persisted shape stays strict and recorded stays a JSON number. Uppercase E
+// distinguishes an exact scaled integer from the old JSON.stringify(Number) output.
+const rawJson = (JSON as JSON & { rawJSON(value: string): object }).rawJSON;
+
+function encodeTeamCredentialUsageCounter({ recordedExactUsd, ...value }: TeamCredentialUsageCounterValue): string {
+    return JSON.stringify(recordedExactUsd === undefined ? value : {
+        ...value, recorded: rawJson(`${recordedExactUsd.units}E-${recordedExactUsd.scale}`),
+    });
+}
+
+function decodeTeamCredentialUsageCounter(payload: string): TeamCredentialUsageCounterValue {
+    let recordedExactUsd: ExactUsageMoney | undefined;
+    const value = payloadSchema.parse(JSON.parse(payload, (key, value: unknown, context?: { source?: string }) => {
+        if (key === 'recorded' && typeof value === 'number' && context?.source) {
+            // Usage scale is inherited from finite decimal operands and per-million rates.
+            const exact = /^(-?(?:0|[1-9]\d*))E-(\d{1,3})$/u.exec(context.source);
+            if (exact) recordedExactUsd = { units: BigInt(exact[1]!), scale: Number(exact[2]) };
+        }
+        return value;
+    }));
+    return recordedExactUsd === undefined ? value : { ...value, recordedExactUsd };
+}
 type TeamCredentialUsageCounterIdentity = Readonly<{
     resourceId: string;
     custodianAccountId: string;
@@ -47,7 +72,7 @@ async function readTeamCredentialUsageCountersInTx(tx: Tx,
         });
         for (const row of rows) {
             if (row.payload !== 'null') {
-                result.set(row.recordKey, payloadSchema.parse(JSON.parse(row.payload)));
+                result.set(row.recordKey, decodeTeamCredentialUsageCounter(row.payload));
             }
         }
     }
@@ -103,7 +128,7 @@ async function writeTeamCredentialUsageCountersInTx(
         ? prismaRuntime.sql`ON DUPLICATE KEY UPDATE ${quote('payload')} = VALUES(${quote('payload')})`
         : prismaRuntime.sql`ON CONFLICT (${quote('recordKey')}) DO UPDATE SET ${quote('payload')} = excluded.${quote('payload')}`;
     for (const chunk of portableQueryChunks({ values: entries, bindingsPerValue: 9, fixedBindings: 0 })) {
-        const tuples = chunk.map(({ identity, value }) => prismaRuntime.sql`(${teamCredentialUsageCounterKey(identity)}, ${identity.custodianAccountId}, ${kind}, ${usageAccountingProjectionKey([identity.resourceId])}, ${usageAccountingProjectionKey([identity.limitId])}, ${BigInt(identity.bucketStartMs)}, ${BigInt(identity.bucketStartMs)}, ${BigInt(identity.bucketEndMs)}, ${JSON.stringify(value)})`);
+        const tuples = chunk.map(({ identity, value }) => prismaRuntime.sql`(${teamCredentialUsageCounterKey(identity)}, ${identity.custodianAccountId}, ${kind}, ${usageAccountingProjectionKey([identity.resourceId])}, ${usageAccountingProjectionKey([identity.limitId])}, ${BigInt(identity.bucketStartMs)}, ${BigInt(identity.bucketStartMs)}, ${BigInt(identity.bucketEndMs)}, ${encodeTeamCredentialUsageCounter(value)})`);
         await tx.$executeRaw(prismaRuntime.sql`
             INSERT INTO ${quote('UsageAccountingProjection')}
                 (${quote('recordKey')}, ${quote('accountId')}, ${quote('kind')}, ${quote('itemKey')}, ${quote('subjectHash')},
@@ -137,7 +162,7 @@ async function listTeamCredentialUsageCountersInTx(tx: Tx, input: Readonly<{ res
         }
     }
     return rows.flatMap(row => row.payload === 'null' ? [] : [{
-        ...payloadSchema.parse(JSON.parse(row.payload)),
+        ...decodeTeamCredentialUsageCounter(row.payload),
         recordKey: row.recordKey,
         bucketStartMs: Number(row.observedAtMs),
         bucketEndMs: Number(row.validUntilMs),
@@ -219,9 +244,14 @@ async function reconstructCountersInTx(tx: Tx, snapshots: readonly CounterSnapsh
             const result = evaluations.get(key);
             if (!result) throw new Error('Team spend reconstruction returned no measurement');
             const measurementUnavailable = !result.ok && 'unavailable' in result;
-            const recorded = 'applied' in result ? result.applied[0]?.recorded : 0;
-            if (recorded === undefined) throw new Error('Team spend reconstruction returned no recorded value');
-            const value = { limitId: snapshot.limitId, actorAccountId: snapshot.actorAccountId, recorded, measurementUnavailable };
+            const decision = 'applied' in result ? result.applied[0] : undefined;
+            if (!decision && !measurementUnavailable) throw new Error('Team spend reconstruction returned no recorded value');
+            const recorded = decision?.recorded ?? 0;
+            const recordedExactUsd = snapshot.limit.metric === 'cost_usd'
+                ? (decision ? readUsageMoney(decision, 'recorded', recorded) : usageMoneyFromNumber(0))
+                : undefined;
+            const value = { limitId: snapshot.limitId, actorAccountId: snapshot.actorAccountId, recorded, measurementUnavailable,
+                ...(recordedExactUsd === undefined ? {} : { recordedExactUsd }) };
             pendingWrites.push({ identity: snapshot, value });
             values.set(key, value);
         }
@@ -245,7 +275,11 @@ export async function evaluateTeamCredentialUsageCountersInTx(tx: Tx, input: Rea
     const snapshots = applicable.filter(limit => parseMaximum(limit.maximum) !== null)
         .map(limit => counterSnapshot(limit, input.actorAccountId, input.custodianAccountId, input.now));
     const values = await readTeamCredentialUsageCountersInTx(tx, snapshots);
-    const missing = snapshots.filter(snapshot => !values.has(teamCredentialUsageCounterKey(snapshot)))
+    const needsReconstruction = (snapshot: CounterSnapshot) => {
+        const value = values.get(teamCredentialUsageCounterKey(snapshot));
+        return !value || (snapshot.limit.metric === 'cost_usd' && value.recordedExactUsd === undefined);
+    };
+    const missing = snapshots.filter(needsReconstruction)
         .sort((left, right) => teamCredentialUsageCounterKey(left).localeCompare(teamCredentialUsageCounterKey(right)));
     if (missing.length > 0) {
         await lockResourcesInTx(tx, [input.resourceId]);
@@ -254,15 +288,84 @@ export async function evaluateTeamCredentialUsageCountersInTx(tx: Tx, input: Rea
         const initialized = await readTeamCredentialUsageCountersInTx(tx, missing);
         for (const [key, value] of initialized) values.set(key, value);
         const reconstructed = await reconstructCountersInTx(tx,
-            missing.filter(snapshot => !values.has(teamCredentialUsageCounterKey(snapshot))));
+            missing.filter(needsReconstruction));
         for (const [key, value] of reconstructed) values.set(key, value);
     }
     const measurements = new Map(snapshots.map(snapshot => {
         const value = values.get(teamCredentialUsageCounterKey(snapshot));
         if (!value) throw new Error('Team spend counter was not initialized');
-        return [snapshot.limitId, value] as const;
+        const recorded = value.recordedExactUsd ?? value.recorded;
+        return [snapshot.limitId, { recorded, measurementUnavailable: value.measurementUnavailable }] as const;
     }));
     return evaluateTeamCredentialUsageLimits({ ...input, limits, events: [], measurements });
+}
+
+/**
+ * Read-only projection for analytics and limit listings: reuses recorded
+ * `teamSpend` period counters without writing, and falls back to database
+ * evaluation strictly for limits whose current-period counter is absent.
+ */
+export async function projectTeamCredentialUsageCountersInTx(tx: Tx, input: Readonly<{
+    resourceId: string;
+    custodianAccountId: string;
+    actorAccountId: string;
+    limits: readonly TeamCredentialUsageLimitInputRow[];
+    now: Date;
+}>): Promise<TeamCredentialUsageLimitEvaluation> {
+    if (input.limits.length === 0) return { ok: true, applied: [] };
+    const limits = parseUsageLimitRows(input.limits);
+    const snapshots = limits
+        .filter((limit) => parseMaximum(limit.maximum) !== null)
+        .map((limit) => counterSnapshot(limit, input.actorAccountId, input.custodianAccountId, input.now));
+    const values = await readTeamCredentialUsageCountersInTx(tx, snapshots);
+    const measurements = new Map<string, TeamCredentialUsageLimitMeasurement>();
+    const missingSnapshots: CounterSnapshot[] = [];
+    for (const snapshot of snapshots) {
+        const value = values.get(teamCredentialUsageCounterKey(snapshot));
+        if (value && (snapshot.limit.metric !== 'cost_usd' || value.recordedExactUsd !== undefined)) {
+            measurements.set(snapshot.limitId, {
+                recorded: value.recordedExactUsd ?? value.recorded,
+                measurementUnavailable: value.measurementUnavailable,
+            });
+        } else {
+            missingSnapshots.push(snapshot);
+        }
+    }
+    if (missingSnapshots.length > 0) {
+        const evaluations = await evaluateResourcesFromDatabaseInTx(tx, {
+            requests: missingSnapshots.map((snapshot) => ({
+                resultKey: snapshot.limitId,
+                resourceId: snapshot.resourceId,
+                actorAccountId: input.actorAccountId,
+                limits: [{ ...snapshot.limit, maximum: '1' }],
+                includeAllSubjects: true,
+                includeDisabled: true,
+            })),
+            now: input.now,
+        });
+        for (const snapshot of missingSnapshots) {
+            const result = evaluations.get(snapshot.limitId);
+            if (!result) throw new Error(`Team credential usage limit was not projected: ${snapshot.limitId}`);
+            const measurementUnavailable = !result.ok && 'unavailable' in result;
+            const decision = 'applied' in result ? result.applied[0] : undefined;
+            if (!decision && !measurementUnavailable) {
+                throw new Error(`Team credential usage limit was not projected: ${snapshot.limitId}`);
+            }
+            measurements.set(snapshot.limitId, {
+                recorded: decision ? readUsageMoney(decision, 'recorded', decision.recorded) : 0,
+                measurementUnavailable,
+            });
+        }
+    }
+    return evaluateTeamCredentialUsageLimits({
+        limits,
+        events: [],
+        measurements,
+        actorAccountId: input.actorAccountId,
+        includeAllSubjects: true,
+        includeDisabled: true,
+        now: input.now,
+    });
 }
 
 /** Source corrections, terminal observations and deletions own their existing consumed projections. */
@@ -346,9 +449,12 @@ export async function recordTeamCredentialAdmissionCountersInTx(tx: Tx, input: R
         groupAdmissions: input.groupIds.map(groupId => ({ groupId, observedAtMs: input.observedAt.getTime() })),
         turnStartedAtMs: null,
     };
-    const snapshots = limits.filter(limit => limit.metric === 'inference_requests'
-        && measureTeamCredentialUsageLimit({ limit, actorAccountId: input.actorAccountId,
-            events: [event], now: input.observedAt }).recorded > 0)
+    const snapshots = limits.filter(limit => {
+        if (limit.metric !== 'inference_requests') return false;
+        const { recorded } = measureTeamCredentialUsageLimit({ limit, actorAccountId: input.actorAccountId,
+            events: [event], now: input.observedAt });
+        return typeof recorded === 'number' && recorded > 0;
+    })
         .map(limit => counterSnapshot(limit, input.actorAccountId, resource.custodianAccountId, input.observedAt))
         .sort((left, right) => teamCredentialUsageCounterKey(left).localeCompare(teamCredentialUsageCounterKey(right)));
     // Producers use the same resource → counter lock order as source corrections.

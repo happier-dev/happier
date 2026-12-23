@@ -1,6 +1,9 @@
 import { defineConfig } from 'vitest/config';
 
 import cliConfig from './vitest.config';
+import { CLI_SOURCE_ONLY_TESTS_ENV, readCliSourceOnlyTests } from './scripts/vitestPreparation.mjs';
+
+const exactSourceFiles = readCliSourceOnlyTests(process.env[CLI_SOURCE_ONLY_TESTS_ENV]);
 
 // Source compositions that open no native process need no distribution/custody.
 export default defineConfig({
@@ -8,6 +11,7 @@ export default defineConfig({
   test: {
     ...cliConfig.test,
     setupFiles: cliConfig.test?.setupFiles,
+    ...(exactSourceFiles ? { include: exactSourceFiles } : {}),
     globalSetup: [],
   },
 });

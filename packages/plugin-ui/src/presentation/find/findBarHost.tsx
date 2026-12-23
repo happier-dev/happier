@@ -17,7 +17,7 @@ function FindInput({ ref, style, ...props }: HappierFindBarInputProps) {
   }, [ref]);
   return <TextInput {...props} ref={bindRef} allowFontScaling={presentation.allowHostFontScaling}
     // The portable Find style crosses the native TextInput style boundary here.
-    style={scaleTextStyleMetrics(style, presentation.metricScale) as TextStyle} />;
+    style={scaleTextStyleMetrics(style, presentation.styleScale) as TextStyle} />;
 }
 
 const ICONS = {

@@ -1,4 +1,6 @@
+import { readInitialMachineRecipientPinContinuityInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
+import { revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { MachineContentRootUpgradeSlotV1Schema } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 import { getActivePrismaRuntime } from "@/storage/db";
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -8,6 +10,8 @@ import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import type { Tx } from "@/storage/inTx";
 import type { MachineReplacementSource } from "./validateMachineReplacement";
 import { validateMachineReplacement } from "./validateMachineReplacement";
+import { matchesMachineInstallationIdentity } from "./installationProof";
+import { removeMachinePluginDeclarationsInTx } from "@/app/plugins/availability/machineDeclarationRemoval";
 import { readMachineAccessKeySessionBindingsInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { catchUpAutomationRunLifecycleSourcesForRestoredMachineTx } from "@/app/automations/automationRunLifecycleAdmission";
 import type { AutomationPresetPoolSelection } from '@/app/automations/automationPresetPoolSelection';
@@ -35,7 +39,7 @@ export class MachineReplacementWriteConflictError extends Error {
     }
 }
 
-export async function applyMachineReplacement(params: ApplyMachineReplacementParams): Promise<void> {
+export async function applyMachineReplacement(params: ApplyMachineReplacementParams): Promise<'applied' | 'alreadyApplied'> {
     // Reciprocal replacements touch different rows. The existing Account admission
     // serializes their one write-boundary validation before either row changes.
     const guestAccountIds = await readManagedWakeControllerPublicationAccountIdsInTx(params.tx, [params.oldMachineId]);
@@ -60,12 +64,16 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
         },
     });
     const oldMachine = machines.find(machine => machine.id === params.oldMachineId) ?? null;
-    const validation = validateMachineReplacement({ accountId: params.accountId,
+    const replacementMachine = machines.find(machine => machine.id === params.replacementMachineId) ?? null;
+    const validation = await validateMachineReplacement({ accountId: params.accountId,
         oldMachine,
-        replacementMachine: machines.find(machine => machine.id === params.replacementMachineId) ?? null,
+        replacementMachine,
         replacementMachineId: params.replacementMachineId, source: params.source,
-        confirmActiveOldMachine: params.confirmActiveOldMachine });
+        confirmActiveOldMachine: params.confirmActiveOldMachine,
+        readInitialRecipientPinContinuity: () => readInitialMachineRecipientPinContinuityInTx(params.tx, params.accountId),
+    });
     if (!validation.ok) throw new MachineReplacementWriteConflictError(validation.reason, validation.statusCode);
+    if (validation.alreadyApplied && params.source === 'automatic') return 'alreadyApplied';
     const replacedAt = params.replacedAt ?? new Date();
     const oldSignInId = oldMachine?.signInId;
     const transferredSignInId = params.source === "automatic" && !oldMachine?.revokedAt && !oldMachine?.deploymentAppDeploymentId
@@ -95,7 +103,18 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
     // replaced machine out of new admission and claim while this marker is
     // present; permanent revoke remains the sole destructive Automation
     // assignment cleanup and stranded-Run settlement boundary.
+    const sameInstallation = !!oldMachine && !!replacementMachine?.installationId && !!replacementMachine.installationPublicKey
+        && matchesMachineInstallationIdentity(oldMachine, {
+            installationId: replacementMachine.installationId,
+            installationPublicKey: replacementMachine.installationPublicKey,
+        });
     if (params.source === "automatic") {
+        // A fresh reauthentication of the same installation retires its previous recorded sign-in.
+        const retiredPredecessorSignIn = params.reason === "reauth" && oldMachine && oldSignInId
+            && !transferredSignInId && !oldMachine.revokedAt && !oldMachine.deploymentAppDeploymentId
+            && params.signInId && replacementMachine?.signInId === params.signInId
+            && sameInstallation
+            && await revokeAccountSignInInTx(params.tx, params.accountId, oldSignInId);
         const update = await params.tx.machine.updateMany({
             where: {
                 accountId: params.accountId,
@@ -105,7 +124,7 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
                     { replacedByMachineId: params.replacementMachineId },
                 ],
             },
-            data: { ...replacementData, ...(transferredSignInId ? { signInId: null } : {}) },
+            data: { ...replacementData, ...(transferredSignInId || retiredPredecessorSignIn ? { signInId: null } : {}) },
         });
         if (update.count === 0) {
             const current = await params.tx.machine.findFirst({
@@ -132,6 +151,11 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
         if (updated.count !== 1) throw new TransactionReplayRequiredError('transaction-account-audience-changed');
     }
 
+    // The same installation now claims under its new Machine id, so the old id never claims again,
+    // even if this replacement is undone. A different installation keeps its declarations for that undo.
+    if (sameInstallation) {
+        await removeMachinePluginDeclarationsInTx(params.tx, { accountId: params.accountId, machineId: params.oldMachineId });
+    }
     await completeAccountContentRootUpgradeInTx(params.tx, params.accountId);
     await invalidateManagedWakeControllerInTx(params.tx, params.oldMachineId);
     const cursor = await markAccountChanged(params.tx, {
@@ -168,6 +192,7 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
             recipientFilter: { type: "user-scoped-only" },
         });
     });
+    return 'applied';
 }
 
 export async function clearMachineReplacement(params: Readonly<{

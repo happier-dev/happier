@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readEnvObjectFromFile } from '../env/read.mjs';
 
 import { getStackName, resolveActiveStackEnvFilePath, resolveStackEnvPath } from '../paths/paths.mjs';
 import { preferStackLocalhostHost, preferStackLocalhostUrl } from '../paths/localhost_host.mjs';
@@ -9,7 +10,19 @@ import { hasTrustedStackRuntimeLifecycle, readStackRuntimeStateFile, resolveTrus
 import { resolveDevServerConnection } from '../dev/resolveDevServerConnection.mjs';
 import { resolvePublicServerUrl } from './public_server_url.mjs';
 
-/** Runtime ingress wins over a retained port; only the process owner can attest it. */
+function resolveExternalHomeEndpoint(env, source) {
+  const connection = resolveDevServerConnection({ flags: new Set(['--no-server']), kv: new Map(), env });
+  const url = new URL(connection.internalServerUrl);
+  return {
+    port: Number(url.port || (url.protocol === 'https:' ? 443 : 80)),
+    runtimePort: null,
+    internalServerUrl: connection.internalServerUrl,
+    publicServerUrl: connection.publicServerUrl,
+    source,
+  };
+}
+
+/** A verified running endpoint wins over the selected Stack's retained configuration. */
 export async function resolveStackServerEndpoint({
   env = process.env,
   stackName = getStackName(env),
@@ -29,17 +42,20 @@ export async function resolveStackServerEndpoint({
   // Daemon-only hosts have no local server listener. Startup publishes the
   // connection it actually admitted, including the forwarded/external URL.
   if (state?.serverConnection && await hasTrustedStackRuntimeLifecycle(state, trustContext, trustOptions)) {
-    const connection = resolveDevServerConnection({
-      flags: new Set(['--no-server']), kv: new Map(),
-      env: { HAPPIER_SERVER_URL: state.serverConnection.internalServerUrl,
-        HAPPIER_PUBLIC_SERVER_URL: state.serverConnection.publicServerUrl },
-    });
-    const url = new URL(connection.internalServerUrl);
-    const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
-    return { port, runtimePort: null, internalServerUrl: connection.internalServerUrl,
-      publicServerUrl: connection.publicServerUrl };
+    return resolveExternalHomeEndpoint({
+      HAPPIER_SERVER_URL: state.serverConnection.internalServerUrl,
+      HAPPIER_PUBLIC_SERVER_URL: state.serverConnection.publicServerUrl,
+    }, 'runtime');
   }
   const runtimePort = await resolveTrustedStackRuntimeServerPort(state, trustContext, trustOptions);
+  if (runtimePort === null) {
+    // Named Stack Auth may run before any process can publish a connection.
+    // Only the selected Stack's configuration can select a Home here.
+    const stackEnv = await readEnvObjectFromFile(envPath);
+    if (stackEnv.HAPPIER_SERVER_URL?.trim()) {
+      return resolveExternalHomeEndpoint(stackEnv, 'env');
+    }
+  }
   const configuredPort = resolveServerPortFromEnv({ env, defaultPort: null });
   const port = runtimePort ?? configuredPort ?? await readPinnedServerPortFromEnvFile(envPath) ?? defaultPort;
   return { port, runtimePort, internalServerUrl: port ? `http://127.0.0.1:${port}` : null };
@@ -149,7 +165,7 @@ export async function resolveServerUrls({ env = process.env, serverPort, allowEn
     if (endpoint.publicServerUrl) {
       return { serverPort: endpoint.port, internalServerUrl: endpoint.internalServerUrl,
         defaultPublicUrl: endpoint.publicServerUrl, envPublicUrl: endpoint.publicServerUrl,
-        publicServerUrl: endpoint.publicServerUrl, publicServerUrlSource: 'runtime',
+        publicServerUrl: endpoint.publicServerUrl, publicServerUrlSource: endpoint.source,
         canonicalServerUrl: await resolveStackCanonicalServerUrl({
           env, serverPort: endpoint.port, envPublicUrl: endpoint.publicServerUrl,
         }) };

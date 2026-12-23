@@ -1,4 +1,5 @@
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import * as React from 'react';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { openChatWithFindSeed } from '@/components/appShell/panes/fileFindSeedHandoff';
@@ -23,6 +24,7 @@ import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugi
 import type { Command } from '@/components/appShell/commandPalette/types';
 import { readCommandPaletteOptionCommand, type CommandPaletteOptionActions } from '@/components/appShell/commandPalette/buildCommandPaletteSelectionListSections';
 import { Modal } from '@/modal';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
@@ -43,10 +45,10 @@ import {
 } from '@/components/ui/selectionList';
 import {
     useSessionJoinFacts,
-    useSessionOrganizationProjection,
     useSessionOrganizationProjections,
     useActiveMachineFacts,
     useMachineListByServerId,
+    useScopedMachineNameInventories,
 } from '@/sync/store/hooks';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { areServerAccountScopesEqual, createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -100,7 +102,7 @@ import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWork
 import { isWorkStatusNeedsYou, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { resolveMachineDisplayNames, resolveSettledMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
+import { getMachineSentenceName, resolveMachineDisplayNames, resolveSettledMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
 import { transcriptSearchUnavailableHint } from './transcriptSearchUnavailableHint';
 import { presentCommitSearchFailure, presentContentSearchError, presentFileSearchError } from './universalSearchMachineFailures';
@@ -185,7 +187,10 @@ const styles = StyleSheet.create(() => ({
     root: { flex: 1, minHeight: 0, width: '100%' },
 }));
 
-type PendingActivation = () => Promise<unknown>;
+type PendingActivation = Readonly<{
+    run(): Promise<PluginSearchActivationOutcome>;
+    machineClientPluginId?: string;
+}>;
 const MEMORY_SEARCH_CORPORA: readonly MemorySearchCorpusV1[] = ['documents', 'sessions', 'external_transcripts'];
 
 function useUniversalSearchDynamicCache(
@@ -410,7 +415,6 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const dirtyTargetMachineLists = useMachineListByServerId();
     const dirtyTargetMachineListStatus = useStorage(state => state.machineListStatusByServerId);
     const workspaceRefs = useWorkspaceRefs();
-    const sessionOrganizationProjection = useSessionOrganizationProjection(canonicalScopeServerId);
     const sessionOrganizationProjections = useSessionOrganizationProjections(sessionSearchServerIds);
     const sessionOrganizationListViewStates = React.useMemo(() => new Map(sessionSearchServerIds.map(serverId => [serverId,
         buildSessionOrganizationListViewState({ serverId, projection: sessionOrganizationProjections[serverId] ?? null }),
@@ -457,10 +461,11 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const machineNameById = React.useMemo(() => resolveMachineDisplayNames(machines), [machines]);
     // A row's line of facts never prints the "Loading…" placeholder as if it were the Machine's name.
     const settledMachineNameById = React.useMemo(() => resolveSettledMachineDisplayNames(machines, machineNameById), [machineNameById, machines]);
-    const sessionMachineNamesByServerId = React.useMemo(() => new Map(sessionSearchServerIds.map(serverId => {
-        const homeMachines = resolveVisibleMachinesForActiveServerFromState(storage.getState(), { serverId });
+    const sessionMachineInventories = useScopedMachineNameInventories(sessionSearchServerIds);
+    const sessionMachineNamesByServerId = React.useMemo(() => new Map(Object.entries(sessionMachineInventories).map(([serverId, rows]) => {
+        const homeMachines = rows ?? [];
         return [serverId, resolveSettledMachineDisplayNames(homeMachines, resolveMachineDisplayNames(homeMachines))];
-    })), [dirtyTargetMachineLists, dirtyTargetMachineListStatus, machines, sessionSearchServerIds]);
+    })), [sessionMachineInventories]);
     const sessionHomeNames = React.useMemo(() => new Map(profiles.map(profile => [resolveServerProfileScopeId(profile), profile.name])), [profiles]);
     const machineHomeById = React.useMemo(() => new Map(
         machines.flatMap((machine) => machine.metadata?.homeDir ? [[machine.id, machine.metadata.homeDir] as const] : []),
@@ -477,10 +482,11 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         };
     }, [rowWorkspaces, workspaceRefs]);
     const hasQuery = query.trim().length > 0;
+    const pinnedSessionIds = canonicalScopeServerId ? sessionOrganizationProjections[canonicalScopeServerId]?.pinnedSessionIds : undefined;
     const pinnedSessionSearchIds = React.useMemo(() => canonicalScopeServerId && scope.accountId && selectedCredentialIsCurrent
-        ? sessionOrganizationProjection?.pinnedSessionIds.map(sessionId =>
+        ? pinnedSessionIds?.map(sessionId =>
             buildUniversalSearchSessionTitleKey(scope.accountId!, canonicalScopeServerId, sessionId))
-        : undefined, [canonicalScopeServerId, scope.accountId, selectedCredentialIsCurrent, sessionOrganizationProjection?.pinnedSessionIds]);
+        : undefined, [canonicalScopeServerId, scope.accountId, selectedCredentialIsCurrent, pinnedSessionIds]);
     const rowSessionEntities = useRowDerivationCache<UniversalSearchSessionEntity>([sessionCredentialBindings,
         sessionMachineNamesByServerId, sessionHomeNames, allHomeSessions, sessionOrganizationListViewStates, readRowWorkspace]);
     const sessionEntities = React.useMemo<readonly UniversalSearchSessionEntity[]>(() => {
@@ -644,7 +650,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const settingsPages = React.useMemo(() => indexSettingsSearchPages(settingsCatalog.tree), [settingsCatalog.tree]);
     const settingsById = React.useMemo(() => settingsPageNodesById(settingsCatalog.tree), [settingsCatalog.tree]);
     // One Settings group: the pages the query names, then individual settings, projected by the
-    // same row owner as the settings rail (title + "Page › Section").
+    // same row owner as the Settings rail.
     const searchSettingsPages = React.useCallback((value: string): UniversalSearchSettingsPageEntity[] => {
         const { pageRows, settingRows } = buildSettingsSearchRows(settingsCatalog.search(value), settingsPages);
         return [...pageRows, ...settingRows].map((row) => ({
@@ -652,10 +658,12 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             route: row.route,
             title: row.title,
             ...(row.subtitle ? { subtitle: row.subtitle } : {}),
+            ...(row.pathLabel ? { pathLabel: row.pathLabel } : {}),
         }));
     }, [settingsCatalog.search, settingsPages]);
 
     const conversationScopeKey = buildUniversalSearchScopeKeyFromSeed(scope);
+    const conversationMachineNames = canonicalScopeServerId ? sessionMachineNamesByServerId.get(canonicalScopeServerId) : undefined;
     const transcript = React.useMemo<UniversalSearchSource>(() => {
         if (!canonicalScopeServerId || !scope.accountId) return { status: 'absent' };
         if (!selectedCredentialIsCurrent || !memoryProvider.queryAvailable || !memoryProvider.conversation) {
@@ -681,7 +689,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                                 // An Agent's own conversation has no Happier title: the Agent names the row, the match says why.
                                 title: resolveAgentCatalogTitle(hit.source.agentId),
                                 conversation: { snippet: hit.summary, query: value, agentId: hit.source.agentId,
-                                    machineLabel: machineNameById.get(row.machineId) ?? row.machineId, atMs: hit.createdAtToMs },
+                                    machineLabel: conversationMachineNames?.get(row.machineId) ?? getMachineSentenceName(undefined), atMs: hit.createdAtToMs },
                                 target: { kind: 'externalConversation', serverId: canonicalScopeServerId,
                                     accountId: lifetime.accountId, machineId: row.machineId, agentId: hit.source.agentId,
                                     sourceKey: hit.source.sourceKey, candidate: { remoteSessionId: hit.source.nativeSessionId, updatedAtMs: hit.createdAtToMs },
@@ -708,7 +716,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     // Which machines were not fully covered, by name and reason. A machine whose index is off
                     // is only worth saying when every machine was asked; otherwise the Home answers for it.
                     const coverage = describeConversationSearchCoverage({ machines: response.machines, homeStatus: response.homeStatus, failures: response.failures,
-                        machineName: (machineId) => machineNameById.get(machineId) ?? machineId,
+                        machineName: (machineId) => conversationMachineNames?.get(machineId),
                         ...(scope.machineScope === 'all' ? {} : { omit: ['disabled-by-settings'] as const }) });
                     const documentHint = response.machines.some(machine => machine.documents === 'ready') ? null
                         : response.machines.some(machine => machine.documents === 'pending') ? t('memorySearchSettings.status.indexing')
@@ -743,7 +751,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 return project(response);
             },
         };
-    }, [canonicalScopeServerId, conversationScopeKey, homeCredentialRevision, machineNameById, memoryProvider, scope.accountId, scope.machineId, scope.machineScope,
+    }, [canonicalScopeServerId, conversationMachineNames, conversationScopeKey, homeCredentialRevision, memoryProvider, scope.accountId, scope.machineId, scope.machineScope,
         isSessionVisible, selectedCredentialBinding, selectedCredentialIsCurrent, sessionNameByTarget]);
     const activeSession = React.useMemo(
         () => scope.serverId && scope.accountId && pluginAccount.lifetime?.isCurrent() === true
@@ -954,11 +962,16 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             },
         };
     }, [activeSession?.id, changedFileLines, fileLimit, loadMoreFiles, machineLabel, workspaceScopeUnreachable, workspaceUnavailableHint, quickOpenSources.changed, quickOpenSources.recent, quickOpenSources.recentPaths, selectedCredentialBinding, source, workspaceRef?.id, workspaceResolverKey, workspaceScope, workspaceScopeReachable, workspaceSearchAvailable]);
+    const [rootTooBroadScopeKey, setRootTooBroadScopeKey] = React.useState<string | null>(null);
+    const isScopeRootTooBroad = Boolean(workspaceScope && rootTooBroadScopeKey === workspaceResolverKey);
+    const hasAlternateProjectFolders = React.useMemo(() => projects.some(
+        (project) => !(workspaceScope && project.machineId === workspaceScope.machineId && project.rootPath === workspaceScope.rootPath),
+    ), [projects, workspaceScope]);
     const fileContentFolderLabel = workspaceScope
         ? workspaceRef?.label?.trim() || workspaceScope.rootPath.split(/[\\/]/).filter(Boolean).pop() : undefined;
     const fileContent = React.useMemo<UniversalSearchSource>(() => {
-        // No folder in scope is not a failure: the section builder offers the recent folders instead.
-        if (!workspaceScope) return { status: 'absent' };
+        // No folder in scope (or a refused broad root when project folders exist): the section builder offers the recent folders instead.
+        if (!workspaceScope || (isScopeRootTooBroad && hasAlternateProjectFolders)) return { status: 'absent' };
         if (!workspaceSearchAvailable || !selectedCredentialBinding) return source === 'fileContent' ? { status: 'unavailable', resolverKey: `${workspaceResolverKey}|missing`, hint: t('universalSearch.content.unavailable') } : { status: 'absent' };
         if (!workspaceScopeReachable) return { status: 'unavailable', resolverKey: `${workspaceResolverKey}|offline`, hint: workspaceUnavailableHint };
         return {
@@ -967,6 +980,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 const page = await searchWorkspaceFileContents({ scope: workspaceScope, accountLifetime: selectedCredentialBinding, query: value, matchCase, regex, signal });
                 if (signal.aborted || !selectedCredentialBinding.isCurrent()) throw Object.assign(new Error('Search cancelled'), { name: 'AbortError' });
                 if (page.error) {
+                    if (page.error === 'root_too_broad') setRootTooBroadScopeKey(workspaceResolverKey);
                     const presented = presentContentSearchError(page.error, { machine: machineLabel, group: t('universalSearch.content.textInFiles') });
                     if (presented.kind === 'failure') throw presented.failure;
                     return { results: [], emptyHint: presented.hint, resultHint: presented.hint };
@@ -984,7 +998,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     ...(page.coverage === 'partial' ? { resultHint: t('universalSearch.content.partial') } : {}) };
             },
         };
-    }, [activeSession?.id, fileContentFolderLabel, matchCase, regex, selectedCredentialBinding, source, workspaceRef?.id, workspaceResolverKey, workspaceScope, workspaceScopeReachable, workspaceSearchAvailable, workspaceUnavailableHint, machineLabel]);
+    }, [activeSession?.id, fileContentFolderLabel, hasAlternateProjectFolders, isScopeRootTooBroad, matchCase, regex, selectedCredentialBinding, source, workspaceRef?.id, workspaceResolverKey, workspaceScope, workspaceScopeReachable, workspaceSearchAvailable, workspaceUnavailableHint, machineLabel]);
     // Replace reviews a folder: with none in scope the scope first offers the recent folders.
     const replaceMatcher = React.useMemo<WorkspaceReplaceMatcher | null>(() => source === 'fileContent' && replaceOpen && workspaceScope
         && query.length > 0 && !terminalJump ? { query, replacement, matchCase, regex } : null, [matchCase, query, regex, replaceOpen, replacement, source, terminalJump, workspaceScope]);
@@ -1053,7 +1067,16 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     }, [accountLifetime]);
     const clientRegistrationRevision = usePluginUiClientExecutableRegistrationRevision();
     const localizePluginText = usePluginLocalizedTextResolver({ projection: pluginProjection.pluginUiProjection });
+    const catalogueProjection = appShellProjectionMatchesScope ? appShellPluginProjection.pluginUiProjection : null;
+    const catalogueProjectionRef = React.useRef(catalogueProjection);
+    catalogueProjectionRef.current = catalogueProjection;
+    const readCurrentCatalogueProjection = React.useCallback(() => catalogueProjectionRef.current, []);
     const pluginSections = React.useMemo(() => buildPluginSearchProviderSections({
+        catalogueProjection: {
+            projection: catalogueProjection,
+            scope: { serverId: scope.serverId, machineId: null, interactionEnabled: appShellPluginProjection.interactionEnabled },
+            readCurrent: readCurrentCatalogueProjection,
+        },
         projection: pluginProjection.pluginUiProjection,
         homeMachines: pluginSearchHomeMachines,
         localize: localizePluginText,
@@ -1067,8 +1090,10 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         isOccurrenceCurrent: pluginScopeIsCurrent,
         readCurrentUiContext: currentUiContextReader?.readCurrentUiContext,
         openSurface: pluginNavigationBinding?.openSurface,
-        onCommitActivation: (activate) => { committedPluginActivationRef.current = activate; },
-    }), [accountLifetime, clientRegistrationRevision, currentUiContextReader, localizePluginText, pluginAccount.revision, pluginNavigationBinding?.openSurface, pluginProjection, pluginScopeIsCurrent, pluginSearchHomeMachines, scope.machineId, scope.serverId]);
+        onCommitActivation: (run, machineClientPluginId) => {
+            committedPluginActivationRef.current = { run, machineClientPluginId };
+        },
+    }), [accountLifetime, appShellPluginProjection.interactionEnabled, catalogueProjection, clientRegistrationRevision, currentUiContextReader, localizePluginText, pluginAccount.revision, pluginNavigationBinding?.openSurface, pluginProjection, pluginScopeIsCurrent, pluginSearchHomeMachines, readCurrentCatalogueProjection, scope.machineId, scope.serverId]);
 
     const accountIdByServerId = React.useMemo(() => new Map(
         [...credentialBindings].map(([serverId, binding]) => [serverId, binding.accountId]),
@@ -1144,17 +1169,13 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         const machineId = conversationMachineId ?? scanAvailability.result?.machines.find(machine => machine.standardSearchEnabled)?.machineId;
         if (!machineId || !canonicalScopeServerId || !scope.accountId
             || !selectedCredentialBinding?.isCurrent() || selectedCredentialBinding.accountId !== scope.accountId) return;
-        const activeScope = pluginAccount.lifetime?.scope;
-        const machineLabel = activeScope?.accountId === scope.accountId
-            && areServerProfileIdentifiersEquivalent(activeScope.serverId, canonicalScopeServerId)
-            ? machineNameById.get(machineId) ?? machineId
-            : machineId;
+        const machineLabel = conversationMachineNames?.get(machineId) ?? getMachineSentenceName(undefined);
         setExternalConversationSearch({
             target: { machineId, serverId: canonicalScopeServerId, accountId: scope.accountId },
             ...(scope.machineScope === 'all' ? { machineIds: scanAvailability.result?.machines.map(machine => machine.machineId) ?? [] } : {}),
             query: value, machineLabel, accountLifetime: selectedCredentialBinding,
         });
-    }, [canonicalScopeServerId, conversationMachineId, machineNameById, pluginAccount.lifetime, scanAvailability.result, scope.accountId, scope.machineScope, selectedCredentialBinding]);
+    }, [canonicalScopeServerId, conversationMachineId, conversationMachineNames, scanAvailability.result, scope.accountId, scope.machineScope, selectedCredentialBinding]);
     const selectSource = React.useCallback((next: string) => {
         activationGeneration.current += 1;
         setSelectedOptionId(null);
@@ -1167,22 +1188,25 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         fileContentFolderLabel,
         machineNameById.get(workspaceScope.machineId) ?? workspaceScope.machineId,
     ].filter(Boolean).join(' · ') : undefined;
-    // No folder in scope: Text in files offers the recent project folders instead of guessing one.
-    const fileContentFolders = React.useMemo<ReadonlyArray<UniversalSearchFolderSuggestion>>(() => workspaceScope
+    // No folder in scope (or a refused broad root): Text in files offers the recent project folders instead of guessing one.
+    const fileContentFolders = React.useMemo<ReadonlyArray<UniversalSearchFolderSuggestion>>(() => workspaceScope && !isScopeRootTooBroad
         ? []
-        : projects.map((project) => ({
-            id: project.workspaceRefId,
-            name: project.title,
-            ...(project.subtitle ? { subtitle: project.subtitle } : {}),
-            onSelect: () => {
-                setSelectedOptionId(null);
-                setScopeChosen(true);
-                setScope(readScopeChoices(workspaceRefs.filter(workspace => workspace.id === project.workspaceRefId))
-                    .find(choice => choice.scope.machineId === project.machineId && choice.scope.rootPath === project.rootPath)?.scope
-                    ?? { accountId: project.accountId, serverId: project.serverId, machineId: project.machineId, rootPath: project.rootPath,
-                        ...(project.workspace ? { workspace: project.workspace } : {}), sessionId: null });
-            },
-        })), [projects, readScopeChoices, workspaceRefs, workspaceScope]);
+        : projects
+            .filter((project) => !(workspaceScope && project.machineId === workspaceScope.machineId && project.rootPath === workspaceScope.rootPath))
+            .map((project) => ({
+                id: project.workspaceRefId,
+                name: project.title,
+                ...(project.subtitle ? { subtitle: project.subtitle } : {}),
+                onSelect: () => {
+                    setRootTooBroadScopeKey(null);
+                    setSelectedOptionId(null);
+                    setScopeChosen(true);
+                    setScope(readScopeChoices(workspaceRefs.filter(workspace => workspace.id === project.workspaceRefId))
+                        .find(choice => choice.scope.machineId === project.machineId && choice.scope.rootPath === project.rootPath)?.scope
+                        ?? { accountId: project.accountId, serverId: project.serverId, machineId: project.machineId, rootPath: project.rootPath,
+                            ...(project.workspace ? { workspace: project.workspace } : {}), sessionId: null });
+                },
+            })), [isScopeRootTooBroad, projects, readScopeChoices, workspaceRefs, workspaceScope]);
     // Opening a reviewed row (its file at the line) goes through the same activation as a Text in files hit.
     const commitReplaceOpen = React.useCallback((path: string, line: number) => {
         if (!workspaceScope || !selectedCredentialBinding) return;
@@ -1213,14 +1237,12 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 standardSearchEnabled: hasConversationSearchScanFallback(scanAvailability.result),
                 // Every machine in scope is scanned when the scope says so; the row then names no single machine.
                 ...(scope.machineScope !== 'all' && conversationMachineId ? {
-                    machineLabel: pluginAccount.lifetime?.scope.accountId === scope.accountId
-                        && areServerProfileIdentifiersEquivalent(pluginAccount.lifetime.scope.serverId, canonicalScopeServerId)
-                        ? machineNameById.get(conversationMachineId) ?? conversationMachineId : conversationMachineId,
+                    machineLabel: conversationMachineNames?.get(conversationMachineId) ?? getMachineSentenceName(undefined),
                 } : {}),
                 onSearch: beginExternalConversationSearch,
             }
             : undefined
-    ), [beginExternalConversationSearch, canonicalScopeServerId, conversationMachineId, machineNameById, pluginAccount.lifetime, scanAvailability.result, scope.accountId, scope.machineScope, selectedCredentialIsCurrent]);
+    ), [beginExternalConversationSearch, canonicalScopeServerId, conversationMachineId, conversationMachineNames, scanAvailability.result, scope.machineScope, selectedCredentialIsCurrent]);
     const previousSearchSections = React.useRef<readonly SelectionListSectionDescriptor[]>([]);
     const baseSearchSections = React.useMemo(() => source === 'files' && !hasQuery && emptyFileProjection?.virtualizedOptionSource
         ? emptyFileProjection : buildUniversalSearchBaseSections({
@@ -1467,6 +1489,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     : command !== null,
             // Shortcut capture keeps this mounted writer's Account context until the person finishes.
             dismiss: commandIntent === 'assign' ? () => {} : props.onRequestClose,
+            machineClientPluginId: pluginActivation?.machineClientPluginId,
             openWithDismissal: commandIntent === 'assign' || (commandIntent === 'ask' && command?.chooseTarget)
                 ? undefined : command?.openWithDismissal,
             activate: async () => {
@@ -1502,8 +1525,8 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     return outcome.ok ? true : outcome.reason === 'cancelled' ? null : false;
                 }
                 if (pluginActivation) {
-                    const outcome = await pluginActivation() as PluginSearchActivationOutcome;
-                    return outcome.ok;
+                    const outcome = await pluginActivation.run();
+                    return outcome.ok ? true : outcome;
                 }
                 if (command) {
                     if (commandIntent === 'assign') {
@@ -1516,7 +1539,18 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 }
                 return false;
             },
-            presentFailure: () => { Modal.alert(t('common.error'), t('errors.searchFailed')); },
+            presentFailure: (failure) => {
+                if (!failure) {
+                    Modal.alert(t('common.error'), t('errors.searchFailed'));
+                    return;
+                }
+                const details = 'details' in failure ? failure.details : undefined;
+                alertActionExecutionFailure({
+                    ...failure,
+                    errorCode: failure.code,
+                    details: { ...(isJsonObject(details) ? details : {}), reason: failure.reason },
+                }, { fallbackMessage: t('errors.searchFailed'), closedCodesOnly: true });
+            },
         });
     });
 

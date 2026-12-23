@@ -1,10 +1,12 @@
 import { isAxiosError } from 'axios';
 import axios from '@/api/client/credentialAxios';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { $ZodError } from 'zod/v4/core';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import type { AccountSettingsPersistedObject } from '@happier-dev/protocol/account/settings/accountSettingsPersistedObject';
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { loadProviderConnectionsCatalogV1, providerConnectionsSourceNeedsCleanupV1 } from '@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -53,6 +55,16 @@ export function projectProviderSavedSecretReadFailure(error: unknown): ActionExe
 }
 
 type CatalogReadPhase = 'admission_currentness' | 'account_currentness' | 'storage_currentness' | 'row' | 'source' | 'history';
+
+/** Single-pass raw Settings capture shared only within one Account's migration/read pass. */
+export type ProviderCatalogObservedSourceSnapshot = Readonly<{
+  raw: AccountSettingsPersistedObject;
+  version: number;
+  envelopeKind: 'plain' | 'encrypted';
+  mode: 'plain' | 'e2ee';
+  material: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>['material'];
+  writePolicy: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>['admittedWritePolicy'];
+}>;
 
 export function projectProviderCatalogReadFailure(error: unknown, signal?: AbortSignal):
   Extract<ProviderConnectionsCatalogSnapshotV1, { status: 'unavailable' }> {
@@ -120,10 +132,25 @@ export async function prepareCliProviderConnectionsStore(input: Readonly<{
   return createCliProviderConnectionsStore(input);
 }
 
-function createCapturedStore(input: Readonly<{
-  credentials: StoredCredentials; scopeKey: string; serverHttpBaseUrl: string; signal?: AbortSignal;
-  operationContext?: SavedSecretOperationContextV1; assertCurrent(): void; verifyCurrent?(): Promise<void>;
-}>) {
+/** An issuer opens only the Provider row in its already-admitted requester Account. */
+export function readCliProviderConnectionsCatalogForInvocation(input: Readonly<{
+  credentials: StoredCredentials;
+  serverHttpBaseUrl: string;
+  authorizationHeaders: Readonly<Record<string, string>>;
+  storage: Pick<Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>, 'mode' | 'material' | 'readPredecessorHistory'>;
+  signal?: AbortSignal;
+}>): Promise<ProviderConnectionsCatalogSnapshotV1> {
+  const { readCatalogRow } = createCapturedCatalogTransport({ ...input, assertCurrent: () => input.signal?.throwIfAborted() });
+  return loadProviderConnectionsCatalogV1({ ...input.storage, signal: input.signal, readRow: readCatalogRow });
+}
+
+type CapturedCatalogTransport = Readonly<{
+  credentials: StoredCredentials; serverHttpBaseUrl: string; signal?: AbortSignal;
+  authorizationHeaders?: Readonly<Record<string, string>>;
+  assertCurrent(): void; verifyCurrent?(): Promise<void>;
+}>;
+
+function createCapturedCatalogTransport(input: CapturedCatalogTransport) {
   const base = input.serverHttpBaseUrl.replace(/\/+$/, '');
   const catalogReadId = randomUUID();
   const observePhase = <T>(phase: CatalogReadPhase, work: () => Promise<T>) => observeProviderCatalogPhase({ catalogReadId, phase }, work);
@@ -132,7 +159,8 @@ function createCapturedStore(input: Readonly<{
     if (input.verifyCurrent) await observePhase('account_currentness', input.verifyCurrent);
     input.assertCurrent();
   };
-  const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials.token}`,
+  const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...input.authorizationHeaders,
+    Authorization: `Bearer ${input.credentials.token}`,
     'Content-Type': 'application/json' };
   const request = async (path: string, body?: unknown): Promise<unknown> => {
     await verifyCurrent();
@@ -159,6 +187,13 @@ function createCapturedStore(input: Readonly<{
   };
   const readRow = () => observePhase('row', async () => ProviderConnectionsRowReadResponseV1Schema.parse(await request(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)));
   const readCatalogRow = () => readRow().catch(error => projectProviderCatalogReadFailure(error, input.signal));
+  return { base, headers, observePhase, request, verifyCurrent, readRow, readCatalogRow };
+}
+
+function createCapturedStore(input: CapturedCatalogTransport & Readonly<{
+  scopeKey: string; operationContext?: SavedSecretOperationContextV1;
+}>) {
+  const { base, headers, observePhase, request, verifyCurrent, readRow, readCatalogRow } = createCapturedCatalogTransport(input);
   const readStorageContext = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
     await verifyCurrent();
     const context = await observePhase('storage_currentness', () => resolveCliAccountContentStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,
@@ -240,14 +275,36 @@ function createCapturedStore(input: Readonly<{
     return admitted.mode === context.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' };
   })();
   const readCatalog = async (options?: Pick<Parameters<typeof loadProviderConnectionsCatalogV1>[0], 'onReadyBeforeCleanup' | 'hasPendingCleanup'>
-    & Readonly<{ sourceCleanupPending?: boolean }>) => (async () => {
+    & Readonly<{
+      sourceCleanupPending?: boolean;
+      initialSourceSnapshot?: ProviderCatalogObservedSourceSnapshot | null;
+      onObservedSourceSnapshot?: (source: ProviderCatalogObservedSourceSnapshot | null) => void;
+    }>) => (async () => {
     const context = await readStorageContext('identity');
     const snapshot = input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
     const previousCatalog = snapshot?.providerConnectionsCatalog;
     const sourceCleanupPending = options?.sourceCleanupPending === true
       || (previousCatalog?.status === 'ready' && previousCatalog.cleanup?.status === 'cleanup-pending');
+    let reusableSource = options?.initialSourceSnapshot ?? null;
+    let sourceMutated = false;
+    const canReuseInitialSource = (
+      candidate: ProviderCatalogObservedSourceSnapshot | null,
+    ): candidate is ProviderCatalogObservedSourceSnapshot =>
+      !sourceMutated && candidate !== null
+      && candidate.mode === context.mode
+      && (context.mode === 'plain') === (candidate.envelopeKind === 'plain')
+      && isDeepStrictEqual(candidate.material, context.material);
+    const reportObservedSource = (observed: ProviderCatalogObservedSourceSnapshot | null) => {
+      options?.onObservedSourceSnapshot?.(sourceMutated ? null : observed);
+    };
+    const {
+      sourceCleanupPending: _sourceCleanupPending,
+      initialSourceSnapshot: _initialSourceSnapshot,
+      onObservedSourceSnapshot: _onObservedSourceSnapshot,
+      ...loadOptions
+    } = options ?? {};
     const catalog = await loadProviderConnectionsCatalogV1({ ...context, signal: input.signal, readRow: readCatalogRow,
-      ...options, onReadyBeforeCleanup: options?.onReadyBeforeCleanup ? async ready => {
+      ...loadOptions, onReadyBeforeCleanup: options?.onReadyBeforeCleanup ? async ready => {
       const admitted = await readStorageContext('identity');
       if (admitted.mode !== context.mode) throw Object.assign(new Error('Provider Account mode changed'), { code: 'account-mode-mismatch' });
       await verifyCurrent();
@@ -255,12 +312,17 @@ function createCapturedStore(input: Readonly<{
     } : undefined, transfer: {
       sourceCleanupPending,
       needsSourceCleanup: () => providerConnectionsSourceNeedsCleanupV1({
-        rawSettings: snapshot?.rawSettings, cleanupPending: sourceCleanupPending,
+        rawSettings: canReuseInitialSource(reusableSource) ? reusableSource.raw : snapshot?.rawSettings,
+        cleanupPending: sourceCleanupPending,
       }),
       readSourceSnapshot: async purpose => {
         // The row and retained source share one read admission. Activation
         // and personal promotion still admit fresh authority.
-        let source = await readSourceSnapshot(context);
+        let source: ProviderCatalogObservedSourceSnapshot = canReuseInitialSource(reusableSource)
+          ? { ...reusableSource, mode: context.mode, material: context.material, writePolicy: context.admittedWritePolicy }
+          : await readSourceSnapshot(context);
+        reusableSource = null;
+        reportObservedSource(source);
         // Only actual personal bindings in this inactive source require S2 promotion.
         if (purpose === 'initialization') {
           const hasPersonalReferences = (catalog: ProviderConnectionsCatalogV1) =>
@@ -268,6 +330,8 @@ function createCapturedStore(input: Readonly<{
               .some(reference => parseSavedSecretRefV1(reference.secretId).kind === 'personal');
           const retained = readRetainedProviderConnectionsCatalogV1(source.raw);
           if (retained.status === 'ready' && hasPersonalReferences(retained.catalog)) {
+            sourceMutated = true;
+            reportObservedSource(null);
             const { importLegacySavedSecretsForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
             await (() => runWithServerHttpBaseUrl(base, () => importLegacySavedSecretsForOperation({ expectedScopeKey: input.scopeKey,
               refreshCatalog: true, operationContext: input.operationContext, signal: input.signal })))();
@@ -279,14 +343,23 @@ function createCapturedStore(input: Readonly<{
           }
         }
         return source;
-      }, initializeCatalog: mutateCatalog, replaceSource: value => (() => replaceSource(value))(),
+      }, initializeCatalog: mutateCatalog, replaceSource: value => {
+        sourceMutated = true;
+        reusableSource = null;
+        reportObservedSource(null);
+        return replaceSource(value);
+      },
       normalizeHistory: value => observePhase('history', () => normalizeCliAccountSettingsHistoryAfterTransfer({ credentials: input.credentials, serverBaseUrl: base,
         signal: input.signal, isCurrent: async () => { try { await verifyCurrent(); return true; } catch { return false; } },
         destinationAuthority: { activeTransferredRoots: value.activeTransferredRoots } })),
     } });
     const admitted = await readStorageContext('identity');
     await verifyCurrent();
-    return admitted.mode === context.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' };
+    if (admitted.mode !== context.mode) {
+      reportObservedSource(null);
+      return { status: 'unavailable' as const, reason: 'account-mode-mismatch' };
+    }
+    return catalog;
   })();
   return { assertCurrent: input.assertCurrent, verifyCurrent, readRow, readStorageContext,
     readSourceSnapshot: () => readSourceSnapshot(), readCatalog,

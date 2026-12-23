@@ -36,8 +36,8 @@ export async function openNativeComputerTransport(executablePath: string, displa
   environment?: Readonly<Record<string, string>> }>) {
   if (context?.signal?.aborted) throw new ComputerDriverError('driver_unavailable');
   const [{ getDefaultEnvironment, StdioClientTransport }, { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS }] = await Promise.all([
-    import('@modelcontextprotocol/sdk/client/stdio.js'),
-    import('@modelcontextprotocol/sdk/types.js'),
+    import('@/mcp/sdk/clientStdio'),
+    import('@/mcp/sdk/server'),
   ]);
   if (context?.signal?.aborted) throw new ComputerDriverError('driver_unavailable');
   const desktopEnvironment: Record<string, string> = {};

@@ -11,7 +11,7 @@ import type { KeepStackKeepResult } from './KeepStack';
 
 const execute = createFrontDoorActionExecute();
 
-export function dismissLeavingNotice(serverId: string, input: { through: number } | { policyStartsAt: number }): void {
+export function dismissLeavingNotice(serverId: string, input: { through: number; batchId?: string } | { policyStartsAt: number }): void {
   const actionId = SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1;
   fireAndForget(execute(actionId, input, { surface: 'ui', serverId }).then(result => requireActionSuccess(result, actionId)), {
     tag: 'retention.dismissLeavingNotice',

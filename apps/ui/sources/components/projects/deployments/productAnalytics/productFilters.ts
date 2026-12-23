@@ -8,6 +8,7 @@ import { t } from '@/text';
 
 import {
   PRODUCT_FILTER_DIMENSIONS,
+  readProductPropertySelection,
   removeProductFilter,
   setProductFilter,
   type ProductAnalyticsData,
@@ -77,7 +78,7 @@ export function buildProductConditionModel(
       const active = filters.find((filter) => filter.dimension === dimension);
       const kept =
         active && !options.some((option) => option.value === active.value)
-          ? [...options, { value: active.value, label: active.value }]
+          ? [...options, { value: active.value, label: String(active.value) }]
           : options;
       return {
         id: dimension,
@@ -88,6 +89,17 @@ export function buildProductConditionModel(
       };
     },
   );
+  const property = filters.find((filter) => filter.dimension === 'property');
+  fields.push({
+    id: 'property',
+    label: property?.key ?? t('deploymentTelemetry.product.cards.columns.property'),
+    kind: 'domain',
+    operators: ['is', 'is_not'],
+    valueOptions: property ? [{
+      value: { key: property.key, value: property.value },
+      label: JSON.stringify(property.value),
+    }] : [],
+  });
   const byId = new Map(fields.map((field) => [field.id, field]));
   return {
     availableFields: fields,
@@ -96,19 +108,25 @@ export function buildProductConditionModel(
       fieldId: filter.dimension,
       field: byId.get(filter.dimension)!,
       operator: filter.operator,
-      values: [filter.value],
+      values: [filter.dimension === 'property'
+        ? { key: filter.key, value: filter.value }
+        : filter.value],
       available: true,
     })),
   };
 }
 
-function dimensionOfRow(rowId: string): ProductFilterDimension | null {
+function filterDimension(value: unknown): ProductFilter['dimension'] | null {
+  if (value === 'property') return value;
+  return (PRODUCT_FILTER_DIMENSIONS as readonly unknown[]).includes(value)
+    ? value as ProductFilterDimension
+    : null;
+}
+
+function dimensionOfRow(rowId: string): ProductFilter['dimension'] | null {
   try {
     const parsed: unknown = JSON.parse(rowId);
-    const dimension = Array.isArray(parsed) ? parsed[0] : null;
-    return (PRODUCT_FILTER_DIMENSIONS as readonly unknown[]).includes(dimension)
-      ? (dimension as ProductFilterDimension)
-      : null;
+    return filterDimension(Array.isArray(parsed) ? parsed[0] : null);
   } catch {
     return null;
   }
@@ -117,19 +135,15 @@ function dimensionOfRow(rowId: string): ProductFilterDimension | null {
 function filterOf(
   condition: Extract<CollectionConditionEdit, { type: 'add' }>['condition'],
 ): ProductFilter | null {
-  const dimension = (PRODUCT_FILTER_DIMENSIONS as readonly string[]).includes(
-    condition.fieldId,
-  )
-    ? (condition.fieldId as ProductFilterDimension)
-    : null;
+  const dimension = filterDimension(condition.fieldId);
+  const { operator } = condition;
   const value = condition.values[0];
-  if (
-    !dimension ||
-    typeof value !== 'string' ||
-    (condition.operator !== 'is' && condition.operator !== 'is_not')
-  )
-    return null;
-  return { dimension, operator: condition.operator, value };
+  if (!dimension || (operator !== 'is' && operator !== 'is_not')) return null;
+  if (dimension === 'property') {
+    const selected = readProductPropertySelection(value);
+    return selected ? { dimension, operator, ...selected } : null;
+  }
+  return typeof value === 'string' ? { dimension, operator, value } : null;
 }
 
 /** One edit of the shared filter menu or a token, applied to the page's one-per-dimension filters. */
@@ -148,11 +162,7 @@ export function applyProductConditionEdit(
     case 'change': {
       const next = filterOf(edit.condition);
       if (next) return setProductFilter(filters, next);
-      const dimension = (
-        PRODUCT_FILTER_DIMENSIONS as readonly string[]
-      ).includes(edit.condition.fieldId)
-        ? (edit.condition.fieldId as ProductFilterDimension)
-        : null;
+      const dimension = filterDimension(edit.condition.fieldId);
       return dimension && edit.condition.values.length === 0
         ? removeProductFilter(filters, dimension)
         : filters;

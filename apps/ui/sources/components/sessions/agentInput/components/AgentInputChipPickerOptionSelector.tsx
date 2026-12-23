@@ -11,9 +11,12 @@ import { AgentInputChipPickerTopSelector } from "./AgentInputChipPickerTopSelect
 import { AgentInputChipPickerSectionLabel } from "./AgentInputChipPickerSectionLabel";
 import { MENU_ROW_METRICS, MENU_ROW_SHAPE } from '@/components/ui/lists/itemDensityMetrics';
 import {
+  AGENT_INPUT_CHIP_PICKER_OPTION_ICON_SIZE,
   createAgentInputChipPickerOptionTransientStyles,
   type AgentInputChipPickerOptionTransientStyles,
 } from "./agentInputChipPickerOptionStyles";
+import { SkeletonMark, SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
+import { t } from '@/text';
 import { normalizeAgentInputChipPickerOptionIcon } from "./agentInputChipPickerOptionIcon";
 import { Icon } from '@/components/ui/icons/Icon';
 
@@ -85,6 +88,9 @@ export function AgentInputChipPickerOptionSelector(
   return <AgentInputChipPickerRail {...props} />;
 }
 
+/** The rail label's line, shared by its text and a pending row's bar, so the row that lands keeps the pending row's height. */
+const RAIL_LABEL_LINE_HEIGHT = 18;
+
 function AgentInputChipPickerRail(props: AgentInputChipPickerOptionSelectorProps) {
   const { theme } = useUnistyles();
   const styles = stylesheet;
@@ -96,8 +102,9 @@ function AgentInputChipPickerRail(props: AgentInputChipPickerOptionSelectorProps
       paddingVertical: theme.space.s6,
     },
   }), [theme]);
+  // Rows still waiting for their place are drawn, not focused: they trail every placed row.
   const railOptions = React.useMemo(
-    () => props.sections.flatMap((section) => section.options),
+    () => props.sections.flatMap((section) => section.options).filter((option) => option.placementPending !== true),
     [props.sections],
   );
   const roving = useAgentInputChipPickerRovingFocus({
@@ -111,17 +118,31 @@ function AgentInputChipPickerRail(props: AgentInputChipPickerOptionSelectorProps
       testID="agent-input-chip-picker.option-rail"
       style={styles.railContainer}
     >
-      {props.sections.map((section, index) => (
+      {props.sections.map((section, index) => {
+        const waiting = section.options.length > 0 && section.options.every((option) => option.placementPending === true);
+        return (
         // A labelled group that follows another ("Not on devbox yet") starts after a hairline, like the stacked
         // selector's divider (lab agent-setup E1p), so its heading reads as a new group, never the row above's caption.
+        // Rows still waiting for their place say so once, as one group.
         <View key={section.id} style={[styles.sectionBlock, index > 0 && section.label ? styles.labelledGroup : null]}
-          testID={index > 0 && section.label ? `agent-input-chip-picker.rail-group:${section.id}` : undefined}>
+          testID={waiting ? 'agent-input-chip-picker.rail-pending' : index > 0 && section.label ? `agent-input-chip-picker.rail-group:${section.id}` : undefined}
+          {...(waiting ? { accessible: true, accessibilityLabel: t('machineAgents.checkingAgents') } : {})}>
           {section.label ? (
             // On the rows' own text edge.
             <AgentInputChipPickerSectionLabel label={section.label} inset={MENU_ROW_METRICS.paddingHorizontalPx} />
           ) : null}
           <View style={styles.railOptionsColumn}>
             {section.options.map((option) => {
+              if (option.placementPending) {
+                return (
+                  <View key={option.id} style={styles.optionRow} testID={`agent-input-chip-picker.option-pending:${option.id}`}>
+                    <View style={styles.optionLeft}>
+                      <SkeletonMark size={AGENT_INPUT_CHIP_PICKER_OPTION_ICON_SIZE} />
+                      <View style={styles.optionTextBlock}><SkeletonTitle lineHeight={RAIL_LABEL_LINE_HEIGHT} /></View>
+                    </View>
+                  </View>
+                );
+              }
               const rovingIndex = nextRovingIndex++;
               return (
                 <AgentInputChipPickerOptionButton
@@ -143,7 +164,8 @@ function AgentInputChipPickerRail(props: AgentInputChipPickerOptionSelectorProps
             })}
           </View>
         </View>
-      ))}
+        );
+      })}
     </View>
   );
 }
@@ -438,7 +460,7 @@ const stylesheet = StyleSheet.create((theme) => ({
   },
   optionLabel: {
     fontSize: 14,
-    lineHeight: 15,
+    lineHeight: RAIL_LABEL_LINE_HEIGHT,
     color: theme.colors.text.primary,
   },
   optionLabelFocused: {

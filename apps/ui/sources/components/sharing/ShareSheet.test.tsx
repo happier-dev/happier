@@ -650,6 +650,18 @@ describe('ShareSheet full presentation', () => {
             addition: { kind: 'allowed' as const }, operation: { kind: 'idle' as const } }], cursor: null, hasMore: false, loadingMore: false }] });
         const peopleModel: ShareSheetModel = { ...model, owner: { principal: viewer }, directory: directory(() => [ari]) };
 
+        it('scrolls the access summary with the People roster and keeps it out of the guest Link tab', async () => {
+            const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST} model={peopleModel} actions={actions}
+                adapter={{ ...peopleAdapter, summary: [{ icon: 'users', text: 'Only you can open it.' }] }}
+                onRequestClose={noop} presentation="full" testID="document-share-editor" />);
+            const rosterFooter = screen.findByTestId('document-share-editor:list:bodyFooter');
+            expect(rosterFooter).not.toBeNull();
+            expect(rosterFooter?.findAll(node => node.props?.testID === 'document-share-summary').length ?? 0).toBeGreaterThan(0);
+            await screen.pressByTestIdAsync('document-share-public-link');
+            expect(screen.findByTestId('document-share-pane:link')).not.toBeNull();
+            expect(screen.findByTestId('document-share-pane:link')?.findAll(node => node.props?.testID === 'document-share-summary')).toEqual([]);
+        });
+
         it('opens on the add field and its Invite, the roster with no heading, the viewer marked you, and no Browse rows', async () => {
             const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST} model={peopleModel} actions={actions}
                 adapter={peopleAdapter} onRequestClose={() => {}} presentation="full" testID="document-share-editor" />);
@@ -714,7 +726,9 @@ describe('ShareSheet full presentation', () => {
 
         it('hands Copy link and the level meanings to the presenting head, not the footer or a resting row', async () => {
             let head: React.ReactNode = null;
-            const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST} model={peopleModel} actions={actions}
+            const desktopHost = { ...SHARE_SHEET_HOST,
+                usePresentation() { return { ...SHARE_SHEET_HOST.usePresentation(), phone: false }; } };
+            const screen = await renderScreen(<ShareSheet host={desktopHost} model={peopleModel} actions={actions}
                 adapter={peopleAdapter} onRequestClose={() => {}} presentation="full" testID="document-share-editor"
                 publishHeaderActions={actions => { head = actions; }} />);
             expect(screen.findByTestId('document-share-help')).toBeNull();
@@ -725,6 +739,26 @@ describe('ShareSheet full presentation', () => {
             expect(menu.props.actions.map((action: { id: string }) => action.id)).toEqual(['access-help']);
             await act(async () => { menu.props.actions[0].onSelect(); });
             expect(screen.findByTestId('document-share-help')).not.toBeNull();
+        });
+
+        it('keeps the signed-in Copy link in the phone menu alongside the guest Link tab', async () => {
+            let head: React.ReactNode = null;
+            const writeClipboard = vi.fn(async (_value: string) => true);
+            const phoneHost = {
+                ...SHARE_SHEET_HOST,
+                usePresentation() { return { ...SHARE_SHEET_HOST.usePresentation(), phone: true, writeClipboard }; },
+            };
+            const screen = await renderScreen(<ShareSheet host={phoneHost} model={peopleModel} actions={actions}
+                adapter={peopleAdapter} onRequestClose={noop} presentation="full" testID="document-share-editor"
+                publishHeaderActions={actions => { head = actions; }} />);
+            const headScreen = await renderScreen(<>{head}</>);
+            expect(headScreen.findByTestId('document-share-copy-link')).toBeNull();
+            const menu = headScreen.find(node => Array.isArray(node.props?.actions) && node.props.testID === 'document-share-more');
+            const copyLink = menu.props.actions.find((action: { id: string }) => action.id === 'copy-link');
+            await act(async () => { copyLink.onSelect(); });
+            expect(writeClipboard).toHaveBeenCalledWith(`${phoneHost.applicationBaseUrl()}/artifacts/wf-1`);
+            await screen.pressByTestIdAsync('document-share-public-link');
+            expect(screen.findByTestId('document-share-pane:link')).not.toBeNull();
         });
     });
 

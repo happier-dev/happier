@@ -1,3 +1,4 @@
+// @happier-test-preparation source
 import { describe, it, expect } from 'vitest';
 
 import { normalizeProxyUrl } from './parseProxyUrl';

@@ -3,6 +3,7 @@ import { describeMachineWorkCounts } from './MachineWorkSummarySection';
 import { machineWorkSummaryKey, useMachineWorkSummaries } from './machineWorkSummary';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useMachineGuestExecution } from '@/hooks/machine/useMachineGuestExecution';
+import { useMachineHostsHome } from '@/hooks/machine/useMachineHostsHome';
 import * as React from 'react';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -60,7 +61,8 @@ const levelLabel = (level: MachineAccessLevelV1) => t(level === 'admin' ? 'machi
 export const accessClassLabel = (accessClass: MachineAccessClassV1) => t(accessClass === 'restricted'
     ? 'machines.sharing.accessClass.restricted' : 'machines.sharing.accessClass.full');
 
-function failure(code: string, machine: string, person = t('shareSheet.person'), change?: UnsavedRoleChange): ShareUiError {
+function failure(code: string, machine: string, person = t('shareSheet.person'), change?: UnsavedRoleChange,
+    actionId?: Mutation['actionId']): ShareUiError {
     // Each cause names who can fix it; none clears by retrying until that person acts.
     if (code === 'content_unpublished') return { code, message: t('machines.sharing.unpublished', { machine }), retryable: false };
     if (code === 'custodian_only') return { code, message: t('machines.sharing.custodianOnly', { machine }), retryable: false };
@@ -69,16 +71,22 @@ function failure(code: string, machine: string, person = t('shareSheet.person'),
     if (code === 'principal_ineligible') return { code, message: t('session.access.subjectIneligible'), retryable: false };
     if (code === 'unsupported_operation') return { code, message: t('machines.sharing.unsupportedOperation'), retryable: false };
     if (code === 'outcome_unknown') return { code, message: t('machines.sharing.outcomeUnknown'), retryable: false };
-    if (code === 'recipient_encryption_incompatible' || code === 'recipient_incompatible') return { code,
+    if (code === 'recipient_encryption_incompatible') return { code,
         message: t('machines.sharing.incompatible', { machine, person }), retryable: false };
+    // Key preparation skipped an encrypted Account whose original key can't receive it; that Account's own upgrade clears it.
+    if (code === 'recipient_incompatible') return { code, message: t('machines.sharing.keyUpgradePending', { machine, person }), retryable: false };
     if (isAuthorityLoss(code) || code === 'custodian_protected') return { code,
         message: code === 'custodian_protected' ? t('machines.sharing.custodianProtected') : t('machines.sharing.denied', { machine }), retryable: false };
     // An issued mutation without acknowledgement cannot safely be replayed by a row Retry, and a
     // phone build without its required native crypto worker cannot open the key until it is updated.
     const retryable = !['outcome_unknown', 'machine_access_stale_scope', 'unsupported_action', 'native_crypto_worker_unavailable'].includes(code);
-    return { code, retryable, message: change && retryable
+    // A failed change says the earlier access still holds and keeps its code for support; only a read "could not be checked".
+    const message = change && retryable
         ? t('machines.sharing.saveFailed', { person, draft: levelLabel(change.draft), current: levelLabel(change.current) })
-        : t('machines.sharing.unavailable', { machine }) };
+        : actionId === 'machines.access.grant.remove' ? t('machines.sharing.removeFailed', { person, machine })
+            : actionId === 'machines.access.grant.set' || actionId === 'machines.access.leave' ? t('machines.sharing.changeFailed')
+                : t('machines.sharing.unavailable', { machine });
+    return { code, retryable, message: actionId ? t('errors.errorWithCode', { message, code }) : message };
 }
 function errorCode(value: unknown): string {
     if (value && typeof value === 'object') {
@@ -147,9 +155,10 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         ? groupDisplayNames.get(source.principal.groupId) ?? null
         : source.displayName;
     const guestExecution = useMachineGuestExecution({ machineId, scope, execute, canManage: response?.canManage === true });
+    const hostsHome = useMachineHostsHome(scope?.serverId ?? null, machineId);
     // The grant confirmation is worded after commit; it reads the current placement, not a render-time copy.
-    const guestExecutionRef = React.useRef(guestExecution);
-    guestExecutionRef.current = guestExecution;
+    const trustRef = React.useRef({ guestExecution, hostsHome });
+    trustRef.current = { guestExecution, hostsHome };
     const stateRef = React.useRef(state);
     stateRef.current = state;
     // The Action policy decides whether a confirmation shows; this only words it. A grant names the
@@ -165,7 +174,8 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             : t('machines.sharing.accessClass.firstUseBody', { machine: machineName,
                 owner: stateRef.current.response?.custodian.displayName || t('shareSheet.person') });
         else if (grant?.success && grant.data.level) {
-            const trust = describeMachineShareTrust(guestExecutionRef.current.placement, false, machineName, guestExecutionRef.current.isolation);
+            const trust = describeMachineShareTrust(trustRef.current.guestExecution.placement, false, machineName,
+                trustRef.current.guestExecution.isolation, trustRef.current.hostsHome);
             message = [[names.current.get(sessionAccessSubjectKey(grant.data.principal)) ?? t('shareSheet.person'), levelLabel(grant.data.level),
                 ...(grant.data.accessClass ? [`${t('machines.sharing.accessClass.grantLabel')}: ${accessClassLabel(grant.data.accessClass)}`] : [])].join(' · '),
                 trust.lead, trust.detail].join('\n\n');
@@ -343,7 +353,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             const row = stateRef.current.response?.grants.find(candidate => sessionAccessSubjectKey(candidate.principal) === key);
             const issue = failure(code, machineName, names.current.get(key) ?? row?.display.name ?? undefined,
                 mutation.actionId === 'machines.access.grant.set' && !('restrictSelf' in mutation) && row && row.level !== mutation.level
-                    ? { draft: mutation.level, current: row.level } : undefined);
+                    ? { draft: mutation.level, current: row.level } : undefined, mutation.actionId);
             // Replace the previous successful mutation's live-region status too.
             announceAccessibilityMessage(issue.message);
             if (isAuthorityLoss(code)) { clearProjection(issue); return; }
@@ -486,7 +496,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         revision, editable: canWrite, stale: state.phase === 'error',
         owner: response ? { principal: principal({ kind: 'account', accountId: response.custodian.accountId }, response.custodian.displayName) } : null,
         grants, directory: { query, sections: directory.sections.map(section => ({ ...section,
-            resolveCandidates: section.resolveCandidates ? async (search, signal) => (await section.resolveCandidates!(search, signal)).map(candidate => {
+            resolveCandidates: section.resolveCandidates ? async (...args) => (await section.resolveCandidates!(...args)).map(candidate => {
                 names.current.set(candidate.principal.key, candidate.principal.displayName);
                 const operation = state.operations[candidate.principal.key];
                 return operation?.kind === 'error' && !operation.error.retryable ? { ...candidate, addition: { kind: 'blocked' as const, reason: operation.error } } : candidate;
@@ -561,7 +571,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         }
         return names;
     }, [canWrite, response, grantDisplayName]);
-    return { model, actions, response, grantCount: response?.grants.length, guestExecution, viewerRow, inherited, canLeave, accessClass, loading: scope !== null && (state.phase === 'initial' || readSettling), issue: scope === null || readSettling ? undefined : state.issue,
+    return { model, actions, response, grantCount: response?.grants.length, guestExecution, hostsHome, viewerRow, inherited, canLeave, accessClass, loading: scope !== null && (state.phase === 'initial' || readSettling), issue: scope === null || readSettling ? undefined : state.issue,
         audience, audienceNames,
         notice: unknownOperation?.kind === 'error' ? unknownOperation.error : notice, retryContent: load, approvalId: approval.approvalId,
         prepareKeys: (ref: PrincipalRefV1) => { if (canWrite && response?.grants.some(row =>

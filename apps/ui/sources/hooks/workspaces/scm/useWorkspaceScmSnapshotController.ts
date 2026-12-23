@@ -1,7 +1,8 @@
+import { SCM_SESSION_REFRESH_INTERVAL_MS } from '@/scm/scmStatusSync';
 import * as React from 'react';
 
 import { scmStatusSync } from '@/scm/scmStatusSync';
-import { useSetting, useWorkspaceScmSnapshot, useWorkspaceScmSnapshotError, useWorkspaceScmSummarySnapshot } from '@/sync/domains/state/storage';
+import { useWorkspaceScmSnapshot, useWorkspaceScmSnapshotError, useWorkspaceScmSummarySnapshot } from '@/sync/domains/state/storage';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useWorkspaceScmRecoveryInFlight, useWorkspaceScmSlotLacksList } from '@/sync/store/scmHooks';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -47,7 +48,6 @@ export function useWorkspaceScmSnapshotController(scope: WorkspaceScopeBase | nu
     const summarySnapshot = useWorkspaceScmSummarySnapshot(summaryOnly ? normalizedScope : null);
     const slotLacksList = useWorkspaceScmSlotLacksList(summaryOnly || waitingForLayout ? null : normalizedScope, entriesPageSize ?? undefined);
     const presented = useLayoutPresentationActive();
-    const intervalMs = useSetting('scmSessionAutoRefreshIntervalMs');
     const snapshot = summaryOnly ? summarySnapshot : listSnapshot;
     const snapshotError = useWorkspaceScmSnapshotError(normalizedScope);
     const recovering = useWorkspaceScmRecoveryInFlight(presented && normalizedScope?.workspace ? normalizedScope : null);
@@ -109,9 +109,9 @@ export function useWorkspaceScmSnapshotController(scope: WorkspaceScopeBase | nu
     watchOnRetain.current = !unreachable;
     React.useEffect(() => {
         if (!retainedScope || !presented || waitingForLayout) return;
-        return scmStatusSync.retainAutoRefresh({ scope: retainedScope, intervalMs, refreshOnRetain: false,
+        return scmStatusSync.retainAutoRefresh({ scope: retainedScope, intervalMs: SCM_SESSION_REFRESH_INTERVAL_MS, refreshOnRetain: false,
             watchOnRetain: watchOnRetain.current });
-    }, [retainedScope, presented, intervalMs, waitingForLayout]);
+    }, [retainedScope, presented, waitingForLayout]);
 
     // Counts cannot reveal a rename or an edit with unchanged totals. Returning is the natural
     // revalidation boundary even when no push replaced the slot; held rows stay on screen meanwhile.

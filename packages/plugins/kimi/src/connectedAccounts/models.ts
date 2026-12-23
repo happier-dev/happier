@@ -78,7 +78,7 @@ export function modelSelectionRequired(): never {
 export function buildKimiSelectedModelConfig(value: unknown, apiBase: string, defaultModel?: string) {
   const parsed = parseKimiModelResponse(value);
   if (!parsed || !parsed.length) return modelSelectionRequired();
-  const models: Record<string, Record<string, unknown>> = {};
+  const models: Record<string, { max_context_size: number } & Record<string, unknown>> = {};
   for (const model of parsed) {
     const capabilities: string[] = [];
     if (model.reasoning?.type === 'only' || model.reasoning?.type === 'both') capabilities.push('thinking');

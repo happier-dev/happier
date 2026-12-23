@@ -12,6 +12,7 @@ import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import {
   DropdownMenu,
   type DropdownMenuItem,
@@ -19,11 +20,13 @@ import {
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { ReviewLabel } from '../ReviewLabel';
 
@@ -31,6 +34,7 @@ import { ReviewLabel } from '../ReviewLabel';
 export type ReviewStartReviewerPresentation = Readonly<{
   name: string;
   mark: React.ReactNode;
+  canReadTranscript?: boolean;
   /** The owner's readiness reason ("CodeRabbit needs an API key"), said on the folded step. */
   warning?: string | null;
 }>;
@@ -96,12 +100,15 @@ function withoutIndex(
  * host's draft in `review.start`'s step schema, and the host owns participant discovery and submission.
  */
 export function ReviewStartSteps(props: ReviewStartStepsProps) {
+  const { theme } = useUnistyles();
+  const compact = useDeviceType() === 'phone';
   const { steps, onStepsChange } = props;
   const [open, setOpen] = React.useState<ReadonlySet<number>>(
     () => new Set([0]),
   );
   const [added, setAdded] =
     React.useState<ReadonlySet<number>>(NO_STEP_INDEXES);
+  const [openFocus, setOpenFocus] = React.useState(NO_STEP_INDEXES);
   const latest = React.useRef(steps);
   latest.current = steps;
   const { onWhoDemandChange } = props;
@@ -126,11 +133,20 @@ export function ReviewStartSteps(props: ReviewStartStepsProps) {
     },
     [onStepsChange],
   );
+  const toggleFocus = React.useCallback((index: number) => {
+    setOpenFocus((current) => {
+      const next = new Set(current);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  }, []);
   const removeStep = React.useCallback(
     (index: number) => {
       onStepsChange(latest.current.filter((_, at) => at !== index));
       setOpen((current) => withoutIndex(current, index));
       setAdded((current) => withoutIndex(current, index));
+      setOpenFocus((current) => withoutIndex(current, index));
     },
     [onStepsChange],
   );
@@ -161,6 +177,9 @@ export function ReviewStartSteps(props: ReviewStartStepsProps) {
           step={step}
           expanded={open.has(index)}
           isNew={added.has(index)}
+          compact={compact}
+          focusExpanded={openFocus.has(index)}
+          onToggleFocus={toggleFocus}
           onToggle={toggle}
           onUpdate={updateStep}
           onRemove={removeStep}
@@ -172,9 +191,10 @@ export function ReviewStartSteps(props: ReviewStartStepsProps) {
       ))}
       <Item
         testID="review-start-add-step"
-        icon={<Icon name="plus" size={ICON_SIZE.sm} />}
         title={t('reviewWalkthrough.start.addStep')}
         subtitle={t('reviewWalkthrough.start.addStepLine', { n: steps.length })}
+        // Its words stand on the step titles' edge; the plus takes the steps' chevron column.
+        rightElement={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
         onPress={() => { void commands.invoke('review.start.steps.add'); }}
         disabled={props.disabled}
         showChevron={false}
@@ -190,6 +210,9 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
     step: ReviewStepV1;
     expanded: boolean;
     isNew: boolean;
+    compact: boolean;
+    focusExpanded: boolean;
+    onToggleFocus: (index: number) => void;
     onToggle: (index: number, expanded: boolean) => void;
     onUpdate: (
       index: number,
@@ -216,15 +239,11 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
   );
   const warning =
     reviewers.find((reviewer) => reviewer.warning)?.warning ?? null;
-  // Every reviewer that takes input (engine, Agent, Session) reads the transcript; people read the Review.
-  const readers = step.reviewers.filter(
-    (reviewer) => reviewer.kind !== 'person',
-  );
-  const transcriptOn =
-    readers.length > 0 &&
-    readers.every(
-      (reviewer) => reviewer.includeSessionTranscript === true,
-    );
+  const transcriptReaders = props.transcriptAvailable ? step.reviewers.flatMap((reviewer, reviewerIndex) => {
+    const presentation = reviewers[reviewerIndex];
+    if (reviewer.kind === 'person' || !presentation?.canReadTranscript) return [];
+    return [{ reviewerIndex, name: presentation.name, enabled: reviewer.includeSessionTranscript === true }];
+  }) : [];
   const [menuOpen, setMenuOpen] = React.useState(false);
   const menuAnchor = React.useRef<View | null>(null);
   const menuItems = React.useMemo<readonly DropdownMenuItem[]>(
@@ -260,15 +279,28 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
     [index, onRemove, onUpdate],
   );
   const commandPrefix = `review.start.step.${index}`;
+  const updateFocus = (instructions: string) => onUpdate(index, current => ({ ...current, instructions }));
+  const onExpandedChange = React.useCallback(
+    (next: boolean) => onToggle(index, next),
+    [index, onToggle],
+  );
   const commands = useCurrentUiContextLocalCommands(props.disabled ? [] : [
+    {
+      key: `${commandPrefix}.expanded`,
+      title: t('reviewWalkthrough.start.stepOptions', { n: index + 1 }),
+      description: `${commandPrefix}.expanded — Expand or collapse this step with {value: boolean}.`,
+      invoke: input => {
+        if (!isJsonObject(input) || typeof input.value !== 'boolean') return false;
+        onExpandedChange(input.value);
+      },
+    },
     {
       key: `${commandPrefix}.focus`,
       title: t('reviewWalkthrough.start.focus'),
       description: `${commandPrefix}.focus — Set this step's Focus with {value: string}.`,
       invoke: input => {
         if (!isJsonObject(input) || typeof input.value !== 'string') return false;
-        const instructions = input.value;
-        onUpdate(index, current => ({ ...current, instructions }));
+        updateFocus(input.value);
       },
     },
     ...(index > 0 ? [{
@@ -287,21 +319,21 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
       description: `${commandPrefix}.remove — Remove this step.`,
       invoke: () => onMenu('remove'),
     }] : []),
-    ...(props.transcriptAvailable && readers.length > 0 ? [{
-      key: `${commandPrefix}.transcript`,
-      title: t('reviewWalkthrough.start.includeTranscript'),
-      description: `${commandPrefix}.transcript — Include the Session transcript with {value: boolean}.`,
+    ...transcriptReaders.map(({ reviewerIndex, name }) => ({
+      key: `${commandPrefix}.reviewer.${reviewerIndex}.transcript`,
+      title: `${name} · ${t('reviewWalkthrough.start.includeTranscript')}`,
+      description: `${commandPrefix}.reviewer.${reviewerIndex}.transcript — Set transcript input for this reviewer with {value: boolean}.`,
       invoke: (input: PluginUiJsonValueV1 | undefined) => {
         if (!isJsonObject(input) || typeof input.value !== 'boolean') return false;
         const include = input.value;
-        onUpdate(index, current => ({ ...current, reviewers: current.reviewers.map(reviewer => withTranscript(reviewer, include)) }));
+        onUpdate(index, current => ({
+          ...current,
+          reviewers: current.reviewers.map((reviewer, position) =>
+            position === reviewerIndex ? withTranscript(reviewer, include) : reviewer),
+        }));
       },
-    }] : []),
+    })),
   ], { unbound: 'local' });
-  const onExpandedChange = React.useCallback(
-    (next: boolean) => onToggle(index, next),
-    [index, onToggle],
-  );
 
   const instruction = verifies ? (
     <View style={styles.instruction}>
@@ -420,13 +452,22 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
       {/* The Who list's menu rows hang their own inset onto the sheet's edge; they are not body-edge rows. */}
       <HappierBodyEdgeContext.Provider value={false}>{props.renderWho(index, step)}</HappierBodyEdgeContext.Provider>
       <View style={styles.field}>
-        <ReviewLabel>
-          {t('reviewWalkthrough.start.focus')}
-        </ReviewLabel>
-        <FieldTextInput
+        {props.compact ? (
+          <RoundButton
+            testID={`${testID}:focus-toggle`}
+            title={t('reviewWalkthrough.start.focus')}
+            size="small"
+            display="secondary"
+            style={styles.focusToggle}
+            expanded={props.focusExpanded}
+            trailing={<DisclosureCaret expanded={props.focusExpanded} density="compact" />}
+            onPress={() => props.onToggleFocus(index)}
+          />
+        ) : <ReviewLabel>{t('reviewWalkthrough.start.focus')}</ReviewLabel>}
+        {(!props.compact || props.focusExpanded) && <FieldTextInput
           testID={`${testID}:focus`}
           value={step.instructions}
-          onChangeText={value => { void commands.invoke(`${commandPrefix}.focus`, { value }); }}
+          onChangeText={updateFocus}
           placeholder={t(
             verifies
               ? 'reviewWalkthrough.start.focusVerifyPlaceholder'
@@ -434,27 +475,28 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
           )}
           accessibilityLabel={t('reviewWalkthrough.start.focus')}
           editable={!props.disabled}
-        />
+        />}
       </View>
-      {props.transcriptAvailable && readers.length > 0 ? (
-        <Item
-          testID={`${testID}:transcript`}
-          title={t('reviewWalkthrough.start.includeTranscript')}
-          subtitle={t('reviewWalkthrough.start.includeTranscriptLine')}
-          accessibilityRole="switch"
-          accessibilityChecked={transcriptOn}
-          onPress={() => { void commands.invoke(`${commandPrefix}.transcript`, { value: !transcriptOn }); }}
-          disabled={props.disabled}
-          showChevron={false}
-          rightElement={
-            <Switch
-              value={transcriptOn}
-              disabled={props.disabled}
-              onValueChange={value => { void commands.invoke(`${commandPrefix}.transcript`, { value }); }}
-            />
-          }
-        />
-      ) : null}
+      {transcriptReaders.map(({ reviewerIndex, name, enabled }) => {
+        const setIncluded = (value: boolean) => {
+          void commands.invoke(`${commandPrefix}.reviewer.${reviewerIndex}.transcript`, { value });
+        };
+        return (
+          <Item
+            key={reviewerIndex}
+            testID={`${testID}:transcript:${reviewerIndex}`}
+            title={name}
+            subtitle={t('reviewWalkthrough.start.includeTranscript')}
+            accessibilityLabel={`${name} · ${t('reviewWalkthrough.start.includeTranscript')}`}
+            accessibilityRole="switch"
+            accessibilityChecked={enabled}
+            onPress={() => setIncluded(!enabled)}
+            disabled={props.disabled}
+            showChevron={false}
+            rightElement={<Switch value={enabled} disabled={props.disabled} onValueChange={setIncluded} />}
+          />
+        );
+      })}
     </ExpandableItem>
   );
 });
@@ -462,6 +504,7 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
 const styles = StyleSheet.create((theme) => ({
   body: { gap: theme.space.s16, paddingBottom: theme.space.s8 },
   field: { gap: theme.space.s8 },
+  focusToggle: { alignSelf: 'flex-start' },
   folded: { gap: theme.space.s2 },
   instruction: {
     flexDirection: 'row',

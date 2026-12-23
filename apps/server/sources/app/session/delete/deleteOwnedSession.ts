@@ -2,7 +2,7 @@ import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import type { Prisma } from '@prisma/client';
 import { log } from '@/utils/logging/log';
 import { acquireAccountChangePublicationLocksInTx, markAccountsChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
-import { readDraftBoundSessionIdsInTx, tombstoneSessionDraftsForLifecycleInTx } from '@/app/account/sessionDrafts/sessionDraftService';
+import { readDraftBoundSessionIdsInTx, tombstoneSessionDraftsForLifecycleInTx, tombstoneSessionDraftsForSessionsInTx } from '@/app/account/sessionDrafts/sessionDraftService';
 import { SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
 
 const SESSION_DELETED_CHANGE_HINT = SessionDeletedChangeHintV1Schema.parse({
@@ -16,12 +16,18 @@ import { hasSessionFollowSessionSource } from '@/app/session/follow/sessionFollo
 import { publishSessionProviderBrokerConsumersChangedInTx } from '@/app/providers/brokerConsumerChanges';
 import { readNativeCredentialPolicyPublicationAccountIdsInTx } from '@/app/teams/credentials/nativePolicyChanges';
 import { publishSessionAfterCommit } from '@/app/session/publishSessionAfterCommit';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
-import { deleteRetiredAccountSessionTreesInTx, deleteSessionTree, SessionDeleteConditionLostError } from './deleteSessionTree';
+import {
+    deleteRetiredAccountSessionTreesInTx,
+    deleteSessionTree,
+    readSessionDeleteFollowEdgesInTx,
+    SessionDeleteConditionLostError,
+} from './deleteSessionTree';
 import { applyManagedCreationScopeEndInTx } from '@/app/machines/managed/managedCreationBirth';
 import { emitSessionDeletedUpdate } from './emitSessionDeletedUpdate';
 import { loadSessionDeleteRecipients } from './loadSessionDeleteRecipients';
-import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
+import { readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import { readMachineOnlineAvailabilityDiagnostic } from '@/app/machines/machineStateGuards';
 
 /**
@@ -96,9 +102,12 @@ export async function deleteRetiredAccountSessionsInTx(
     params: Readonly<{ accountId: string; sessionIds: readonly string[]; scopedLifecycleSessionIds: readonly string[] }>,
 ): Promise<void> {
     if (params.sessionIds.length === 0) return;
-    const [relatedSessions, consentBindings, draftBoundSessionIds] = await Promise.all([
-        tx.session.findMany({
-            where: { accountId: params.accountId, OR: [
+    const lifecycleIds: (string | null)[] = [];
+    // Read only the Sessions of this round: an Account can hold far more of both.
+    for (const chunk of portableQueryChunks({ values: params.sessionIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const ids = [...chunk];
+        const relatedSessions = await tx.session.findMany({
+            where: { accountId: params.accountId, id: { in: ids }, OR: [
                 { grants: { some: {} } },
                 { managedCreationId: { not: null } },
                 { followSourceEdges: { some: {} } },
@@ -107,17 +116,18 @@ export async function deleteRetiredAccountSessionsInTx(
                 { usageEvents: { some: { teamCredentialResourceId: { not: null } } } },
             ] },
             select: { id: true },
-        }),
-        tx.artifact.findMany({
-            where: { accountId: params.accountId, approvalSessionId: { not: null } },
-            select: { approvalSessionId: true },
-        }),
-        readDraftBoundSessionIdsInTx(tx, params.accountId),
-    ]);
+        });
+        const consentBindings = await tx.artifact.findMany({
+            where: { accountId: params.accountId, approvalSessionId: { in: ids } },
+            select: { approvalSessionId: true }, distinct: ['approvalSessionId'],
+        });
+        lifecycleIds.push(...relatedSessions.map(session => session.id),
+            ...consentBindings.map(artifact => artifact.approvalSessionId));
+    }
+    const draftBoundSessionIds = await readDraftBoundSessionIdsInTx(tx, params.accountId);
     const lifecycleSessionIds = new Set([
         ...params.scopedLifecycleSessionIds,
-        ...relatedSessions.map(session => session.id),
-        ...consentBindings.map(artifact => artifact.approvalSessionId),
+        ...lifecycleIds,
         ...draftBoundSessionIds,
     ]);
     const independentSessionIds: string[] = [];
@@ -132,6 +142,41 @@ export async function deleteRetiredAccountSessionsInTx(
         if (!deleted.ok) throw new SessionDeleteConditionLostError();
     }
     await deleteRetiredAccountSessionTreesInTx(tx, params.accountId, independentSessionIds);
+}
+
+/**
+ * Ends other people's access to every Session of a retired Account before its
+ * Sessions are deleted in later transactions. For a recipient the Session is
+ * gone from here on, so they get the same draft tombstone, durable change and
+ * live update as when `deleteSessionWithRecipientsInTx` deletes a shared Session.
+ */
+export async function withdrawRetiredAccountSessionSharingInTx(tx: Tx, accountId: string): Promise<void> {
+    const shared = await tx.session.findMany({ where: { accountId, grants: { some: {} } },
+        select: { id: true }, orderBy: { id: 'asc' } });
+    if (shared.length === 0) return;
+    const recipients = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, {
+        sessionIds: shared.map(session => session.id), includeUnpublishedGrants: true,
+    });
+    await acquireAccountChangePublicationLocksInTx(tx, [...new Set([...recipients.values()].flat())]);
+    await tombstoneSessionDraftsForSessionsInTx(tx, recipients);
+    for (const [sessionId, accountIds] of recipients) {
+        const publications = await markAccountsChanged(tx, { accountIds, kind: 'session', entityId: sessionId,
+            hint: SESSION_DELETED_CHANGE_HINT });
+        publishSessionDeletionAfterCommit(tx, sessionId, publications);
+    }
+    await tx.sessionGrant.deleteMany({ where: { session: { accountId } } });
+}
+
+/** The delete update joins the Session's fan-out queue, after every push committed
+ * before it (a queued turn push must not land after the delete and restore the row). */
+function publishSessionDeletionAfterCommit(tx: Tx, sessionId: string, publications: readonly AccountChangePublication[]): void {
+    afterTx(tx, () => {
+        void publishSessionAfterCommit(sessionId, 'Session delete', async () => {
+            await Promise.all(publications.map(publication => emitSessionDeletedUpdate({
+                sessionId, accountId: publication.accountId, cursor: publication.resolveCursor(),
+            })));
+        });
+    });
 }
 
 /**
@@ -166,7 +211,7 @@ export async function deleteSessionWithRecipientsInTx(
         // A stopped daemon cannot perform native cleanup. The Session's runner
         // may still publish as active; explicit owner deletion may retire that
         // history while its managed folder stays on the offline Machine.
-        const target = readStoredCommittedSessionInputMachineTarget(session);
+        const target = readStoredSessionMachineBinding(session);
         const machine = target ? await tx.machine.findUnique({ where: { id: target.machineId },
             select: { active: true } }) : null;
         if (!machine || !readMachineOnlineAvailabilityDiagnostic(machine, true)) {
@@ -184,22 +229,11 @@ export async function deleteSessionWithRecipientsInTx(
     const recipientAccountIds = new Set<string>(grantedAccountIds);
     recipientAccountIds.add(session.accountId);
 
-    const [allEdges, runnerActivation] = await Promise.all([
-        tx.sessionFollowEdge.findMany({
-            where: { OR: [{ sourceSessionId: params.sessionId }, { destinationSessionId: params.sessionId }] },
-            select: { relation: true, sourceSessionId: true, destinationSessionId: true, sourceWorkflowRunId: true },
-        }),
-        tx.ephemeralRunnerActivation.findFirst({
-            where: { sessionId: params.sessionId, state: 'materialized' },
-            select: { id: true, creatorAccountId: true, machineId: true },
-        }),
-    ]);
-    const followEdges = allEdges.filter((edge) => edge.sourceSessionId === params.sessionId);
-    const managerEdges = allEdges.filter((edge) => edge.relation === 'manager');
-    const hasWorkflowFollowEdge = allEdges.some((edge) =>
-        edge.destinationSessionId === params.sessionId
-        && edge.relation === 'follower'
-        && edge.sourceWorkflowRunId !== null);
+    const { followEdges, managerEdges, hasWorkflowFollowEdge } = await readSessionDeleteFollowEdgesInTx(tx, params.sessionId);
+    const runnerActivation = await tx.ephemeralRunnerActivation.findFirst({
+        where: { sessionId: params.sessionId, state: 'materialized' },
+        select: { id: true, creatorAccountId: true, machineId: true },
+    });
     const relationSessionIds = [
         ...followEdges.map((edge) => edge.destinationSessionId),
         ...managerEdges.filter(hasSessionFollowSessionSource).flatMap((edge) => [edge.sourceSessionId, edge.destinationSessionId]),
@@ -274,18 +308,8 @@ export async function deleteSessionWithRecipientsInTx(
             },
             'Session deleted successfully',
         );
-        // The delete update joins the Session's fan-out queue, after every push committed
-        // before it (a queued turn push must not land after the delete and restore the row).
-        void publishSessionAfterCommit(params.sessionId, 'Session delete', async () => {
-            await Promise.all(recipientCursors.map(publication =>
-                emitSessionDeletedUpdate({
-                    sessionId: params.sessionId,
-                    accountId: publication.accountId,
-                    cursor: publication.resolveCursor(),
-                }),
-            ));
-        });
     });
+    publishSessionDeletionAfterCommit(tx, params.sessionId, recipientCursors);
 
     return { ok: true } as const;
 }

@@ -5,11 +5,13 @@ import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { Modal } from '@/modal';
 import { COMMAND_SURFACE_WEB_PLACEMENT } from '@/modal/components/card/commandSurfaceCard';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import type { QualifiedMachineV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { DeploySuggestionCatalogV1, DeploySuggestionRecommendationV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
 import type { DeploymentRailpackPreparation } from '../deployments/DeploymentRailpackFields';
 import type { StarterReference } from './NewAppScreen';
+import type { StarterCreateOutcome } from './newAppDraft';
 
 const loadNewAppScreen = () => import('./NewAppScreen');
 const LazyNewAppScreen = retryableLazy(async () => {
@@ -36,7 +38,13 @@ export type NewAppSuggestionContext = Readonly<{
   recommendation: DeploySuggestionRecommendationV1;
   catalog: DeploySuggestionCatalogV1;
 }>;
+export type NewAppStarterReceipt = Readonly<{
+  scope: ServerAccountScope;
+  outcome: Extract<StarterCreateOutcome, { kind: 'created' | 'outcomeUnknown' }>;
+}>;
+
 export type NewAppContext = Readonly<{
+  starterReceipt?: NewAppStarterReceipt | null;
   projectSourceId?: string | null; startOn?: 'describe' | null; suggestion?: NewAppSuggestionContext | null;
   projectSourceServerId?: string | null;
   projectCheckout?: NewAppProjectCheckoutContext | null;
@@ -49,7 +57,7 @@ function NewAppDialog(props: CustomModalInjectedProps & NewAppContext & Readonly
     <React.Suspense fallback={null}>
       <LazyNewAppScreen onClose={props.onClose} setChrome={props.setChrome} onClone={props.onClone} starter={props.starter} machine={props.machine}
         projectSourceId={props.projectSourceId} projectSourceServerId={props.projectSourceServerId}
-        projectCheckout={props.projectCheckout}
+        projectCheckout={props.projectCheckout} starterReceipt={props.starterReceipt}
         startOn={props.startOn} suggestion={props.suggestion} prepareRailpack={props.prepareRailpack} />
     </React.Suspense>
   );
@@ -67,7 +75,7 @@ export function useOpenNewApp(onClone?: (() => void) | null): (starter?: Starter
       props: { onClone: onClone ?? null, starter: starter ?? null, machine: machine ?? null,
         projectSourceId: context?.projectSourceId ?? null, projectSourceServerId: context?.projectSourceServerId ?? null,
         projectCheckout: context?.projectCheckout ?? null,
-        startOn: context?.startOn ?? null,
+        startOn: context?.startOn ?? null, starterReceipt: context?.starterReceipt ?? null,
         suggestion: context?.suggestion ?? null, ...(context?.prepareRailpack ? { prepareRailpack: context.prepareRailpack } : {}) },
       ...newAppDialogPresentation(context),
     });

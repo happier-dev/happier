@@ -18,6 +18,8 @@ import { useVoiceSurfaceConversationState } from '@/components/voice/surface/use
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { setFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { getRegisteredVoiceVisualFeature, resetVoiceSessionStoreForTests, retireVoiceSessionAttempt, setVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
+import * as visualRegistration from '@/voice/visual/registerVoiceVisualFeature';
 
 const R115_CONVERSATION = 'r115-conversation';
 // RUN115 restart136: committed pairs captured in final115-brief/transcript-ids.json.
@@ -133,6 +135,124 @@ afterEach(async () => {
 });
 
 describe('VoiceGlance', () => {
+    it.for([false, true])('shows a Computer share admitted while Glance is open and stops it (Browser tools: %s)', async (canUseBrowserTools, { skip }) => {
+        const profileScope = storage.getState().profileScope;
+        const scope = { serverId: 'visual-home', accountId: 'visual-person' };
+        const attemptSnapshot = {
+            adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true,
+        } as const;
+        storage.setState({ profileScope: scope });
+        setVoiceSessionSnapshot(attemptSnapshot, null, { accountScope: scope, conversationScope: null });
+        try {
+            const feature = await getRegisteredVoiceVisualFeature();
+            if (!feature?.available) return skip();
+            screen = await renderScreen(<VoiceGlance presentation="companion" model={surface({
+                ...attempt(), canUseBrowserTools, serviceTitle: 'Voice service',
+            }, { providerLabel: canUseBrowserTools ? null : 'Voice service' })} />);
+            const browserPickerIsVisible = () => screen!.getTextContent().includes(t('voicePresence.browser.chooseTab'));
+            if (canUseBrowserTools) await vi.waitFor(() => expect(browserPickerIsVisible()).toBe(true));
+            else expect(browserPickerIsVisible()).toBe(false);
+            const review = feature.reviewComputerShare({
+                source: { machineId: 'machine', provider: 'cua', target: { kind: 'display', displayId: 'display' } },
+                access: 'see', processingDestination: 'Voice',
+            }, {
+                sourceId: 'shared-display', signal: new AbortController().signal,
+                accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            });
+            await act(async () => { await review.share(); });
+            expect(screen.getTextContent()).toContain(t('computerUse.request.shared', { target: t('computerUse.presentation.tabFallback') }));
+            expect(browserPickerIsVisible()).toBe(false);
+            await screen.pressByTestIdAsync('voice-glance-computer-stop');
+            expect(feature.readComputerShare()).toBeNull();
+            expect(screen.findByTestId('voice-glance-computer-stop')).toBeNull();
+            expect(browserPickerIsVisible()).toBe(canUseBrowserTools);
+        } finally {
+            await screen?.unmount();
+            screen = null;
+            resetVoiceSessionStoreForTests();
+            storage.setState({ profileScope });
+        }
+    });
+
+    describe('Global Voice hold', () => {
+        const previousSettings = storage.getState().localSettings;
+        afterEach(async () => {
+            await act(async () => {
+                resetVoiceSessionStoreForTests();
+                storage.setState({ localSettings: previousSettings });
+            });
+        });
+
+        it.each(['toggle', 'release', 'early-release', 'interrupt', 'end', 'unmount'] as const)('settles its held input on %s', async (outcome) => {
+            const snapshot = { adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true } as const;
+            storage.setState(state => ({ localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true } }));
+            setVoiceSessionSnapshot(snapshot);
+            const feature = await getRegisteredVoiceVisualFeature();
+            let accept!: (accepted: boolean) => void;
+            const ready = new Promise<boolean>(resolve => { accept = resolve; });
+            if (outcome !== 'early-release') accept(true);
+            const held = { ready, release: vi.fn(async () => {}), cancel: vi.fn(async () => { accept(false); }) };
+            const begin = vi.fn(() => held);
+            const end = vi.fn();
+            screen = await renderScreen(<VoiceGlance presentation="companion" model={surface({
+                ...attempt(), canHoldToTalk: true, beginHoldToTalk: begin, onToggle: end,
+            })} />);
+
+            if (!feature?.available) {
+                expect(screen.findByTestId('voice-glance-hold')).toBeNull();
+                expect(screen.findByTestId('voice-glance-transport-end')).not.toBeNull();
+                return;
+            }
+
+            expect(screen.findByTestId('voice-glance-hold')).not.toBeNull();
+            if (outcome === 'toggle') {
+                screen.pressByTestId('voice-glance-hold');
+                expect(end).toHaveBeenCalledOnce();
+                expect(begin).not.toHaveBeenCalled();
+                return;
+            }
+            await act(async () => screen!.findByTestId('voice-glance-hold')!.props.onLongPress());
+            if (outcome === 'release' || outcome === 'early-release') {
+                await act(async () => screen!.findByTestId('voice-glance-hold-gesture')!.props.onPointerUp());
+            } else if (outcome === 'interrupt') {
+                await act(async () => { screen!.pressByTestId('voice-glance-transport-interrupt'); });
+            } else if (outcome === 'end') {
+                await act(async () => retireVoiceSessionAttempt(snapshot.adapterId, snapshot.sessionId));
+            } else {
+                await screen.unmount();
+                screen = null;
+            }
+            expect(held.release).toHaveBeenCalledTimes(outcome === 'release' ? 1 : 0);
+            expect(held.cancel).toHaveBeenCalledTimes(outcome === 'release' ? 0 : 1);
+            expect(end).not.toHaveBeenCalled();
+        });
+
+        it('keeps End usable when the optional feature is unavailable', async () => {
+            storage.setState(state => ({ localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true } }));
+            const unavailable = vi.spyOn(visualRegistration, 'registerVoiceVisualFeature').mockResolvedValue({
+                available: false, reason: 'voice_visual_not_available', message: 'Voice visual assistance is not available in this build.',
+            });
+            try {
+                setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true });
+                const end = vi.fn();
+                screen = await renderScreen(<VoiceGlance presentation="sheet" model={surface({ ...attempt(), canHoldToTalk: true, onToggle: end })} />);
+                expect(screen.findByTestId('voice-glance-hold')).toBeNull();
+                screen.pressByTestId('voice-glance-transport-end');
+                expect(end).toHaveBeenCalledOnce();
+            } finally {
+                unavailable.mockRestore();
+            }
+        });
+
+        it('keeps the existing Glance controls when the device has Hold disabled', async () => {
+            storage.setState(state => ({ localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: false } }));
+            setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true });
+            await getRegisteredVoiceVisualFeature();
+            screen = await renderScreen(<VoiceGlance presentation="sheet" model={surface({ ...attempt(), canHoldToTalk: true })} />);
+            expect(screen.findByTestId('voice-glance-hold')).toBeNull();
+            expect(screen.findByTestId('voice-glance-transport-end')).not.toBeNull();
+        });
+    });
     it.each(['companion', 'popover', 'sheet'] as const)('shows the latest committed R115 turns in owner order across %s lifetimes', async (presentation) => {
         const previousStorage = storage.getState();
         const previousBindings = voiceSessionBindingStore.getState();
@@ -561,5 +681,61 @@ describe('VoiceGlance', () => {
         screen.pressByTestId('voice-glance-new-conversation');
         expect(voice.onNewConversation).toHaveBeenCalledTimes(1);
         expect(voice.onPrimaryAction).not.toHaveBeenCalled();
+    });
+});
+
+
+describe('VoiceNeedsYouHint subscription', () => {
+    it('does not render again for an unrelated visual preference while mounted', async () => {
+        const previous = storage.getState().settings;
+        let commits = 0;
+        try {
+            screen = await renderScreen(<React.Profiler id="approval-hint" onRender={() => { commits += 1; }}>
+                <VoiceGlance presentation="companion" model={surface({
+                    ...attempt(), statusCell: 'needs_you',
+                    pendingRequestSessionAddress: { serverId: 'home', sessionId: 'request' },
+                })} />
+            </React.Profiler>);
+            const before = commits;
+            await act(async () => {
+                storage.setState(state => ({ settings: { ...state.settings, voice: { ...state.settings.voice,
+                    visual: { ...state.settings.voice.visual, summonShare: 'whole_display' as const },
+                } } }));
+            });
+            expect(commits).toBe(before);
+        } finally {
+            storage.setState({ settings: previous });
+        }
+    });
+});
+
+describe('Global Voice Computer summon', () => {
+    it.each(['front_window', 'whole_display'] as const)('offers the Computer source flow for %s without a Machine', async summonShare => {
+        const previousSettings = storage.getState().settings;
+        const previousScope = storage.getState().profileScope;
+        const previousSettingsScope = storage.getState().settingsScope;
+        const scope = { serverId: 'visual-home', accountId: 'visual-person' };
+        try {
+            storage.setState(state => ({ profileScope: scope, settingsScope: scope,
+                settings: { ...state.settings, voice: { ...state.settings.voice,
+                    visual: { ...state.settings.voice.visual, summonShare },
+                } },
+            }));
+            setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true },
+                null, { accountScope: scope, conversationScope: null });
+            const feature = await getRegisteredVoiceVisualFeature();
+            if (!feature?.available) return;
+            screen = await renderScreen(<VoiceGlance presentation="companion" model={surface({
+                ...attempt(), canUseBrowserTools: false, serviceTitle: 'Voice service',
+            })} />);
+            await vi.waitFor(() => expect(screen!.findByTestId('voice-computer-summon-picker')).not.toBeNull());
+            expect(screen!.getTextContent()).toContain(t('accountPopover.noMachines'));
+            expect(screen!.findByTestId('voice-browser-picker')).toBeNull();
+        } finally {
+            await screen?.unmount();
+            screen = null;
+            resetVoiceSessionStoreForTests();
+            storage.setState({ settings: previousSettings, profileScope: previousScope, settingsScope: previousSettingsScope });
+        }
     });
 });

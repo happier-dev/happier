@@ -122,7 +122,7 @@ describe('AE.P02 retained CLI credential', () => {
       expect(await actor.executeAsPerson('account.profile.get', {})).toMatchObject({ ok: true,
         result: { name: 'Retained control' } });
     } finally { socket.close(); }
-  }, 0);
+  });
 
 });
 
@@ -238,4 +238,4 @@ it('returns the original signed API requester’s encrypted terminal approval re
       }
     } finally { await home.stop(); }
   } finally { await postgres.stop(); }
-}, 0);
+});

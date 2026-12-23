@@ -28,6 +28,8 @@ type TerminalConnectApprovalState = Readonly<{
     kind: 'approval';
     isLoading: boolean;
     homeUrl: string;
+    /** The Home's display name, when it has one (`resolveHomeDisplayName`). */
+    homeName?: string | null;
     storageMode: 'plain' | 'e2ee' | null;
     machineName?: string;
     onApprove: () => void | Promise<void>;
@@ -103,7 +105,10 @@ function TerminalConnectHow(props: Readonly<{
     onBack: () => void;
 }>) {
     const sealed = props.approval.storageMode === 'e2ee';
-    const machine = t('terminal.howMachine');
+    // The ends keep the names the question just used: the machine the link names, the Home by its name. The generic
+    // nouns stand in only where there is no name.
+    const home = props.approval.homeName || t('terminal.howHome');
+    const machine = props.approval.machineName || t('terminal.howMachine');
     return (
         <TerminalConnectFrame
             signedIn
@@ -111,11 +116,11 @@ function TerminalConnectHow(props: Readonly<{
             phase="ready"
             captions={sealed ? [
                 { name: t('terminal.howYou'), says: t('terminal.howSealedYou') },
-                { name: t('terminal.howHome'), says: t('terminal.howSealedHome') },
+                { name: home, says: t('terminal.howSealedHome') },
                 { name: machine, says: t('terminal.howSealedMachine') },
             ] : [
                 { name: t('terminal.howYou'), says: t('terminal.howPlainYou') },
-                { name: t('terminal.howHome'), says: t('terminal.howPlainHome') },
+                { name: home, says: t('terminal.howPlainHome') },
                 { name: machine, says: t('terminal.howPlainMachine') },
             ]}
             title={sealed ? t('terminal.howSealedTitle') : t('terminal.howPlainTitle')}

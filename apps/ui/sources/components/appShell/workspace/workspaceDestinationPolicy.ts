@@ -2,7 +2,7 @@ import type { CompactAppDestination, DestinationRef } from '../destinations/comp
 import { hrefForDestinationRef, readWorkspacePluginAppPageAddress } from '../destinations/compactAppDestinationCatalog';
 import { matchWorkspaceDestinationRoute, workspaceMachinePageRouteKey } from './workspaceRoutes';
 import { pruneWorkspaceTabPairs, type SharedWorkspaceTabs } from './workspaceSyncedTabs';
-import { createWorkspaceEmptyTab, reduceWorkspaceState, type WorkspaceState } from './workspaceState';
+import { createWorkspaceEmptyTab, reduceWorkspaceState, type WorkspaceState, type WorkspaceTab } from './workspaceState';
 import { collectSplitCanvasLeaves } from '../splitCanvas/model/splitCanvasTree';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
@@ -86,7 +86,7 @@ function destinationAdmissionKey(target: DestinationRef, singletonKinds: Readonl
  * no longer holds that singleton, and the tab opened there since survives.
  */
 export function normalizeWorkspaceSingletonTabs(record: SharedWorkspaceTabs, catalog: readonly CompactAppDestination[],
-    deviceTabs?: Readonly<Record<string, Readonly<{ target: DestinationRef }>>>): SharedWorkspaceTabs {
+    deviceTabs?: Readonly<Record<string, Pick<WorkspaceTab, 'target' | 'temporaryOpener'>>>): SharedWorkspaceTabs {
     const firstByDestination = new Map<string, string>();
     const singletonKinds = new Set(workspaceSingletonDestinationIds(catalog));
     const retiredIds = new Map<string, string>();
@@ -94,7 +94,8 @@ export function normalizeWorkspaceSingletonTabs(record: SharedWorkspaceTabs, cat
     const order: string[] = [];
     for (const id of record.order) {
         const tab = record.tabsById[id];
-        const key = destinationAdmissionKey(deviceTabs?.[id]?.target ?? tab.target, singletonKinds);
+        const deviceTab = deviceTabs?.[id];
+        const key = deviceTab?.temporaryOpener ? null : destinationAdmissionKey(deviceTab?.target ?? tab.target, singletonKinds);
         const first = key === null ? undefined : firstByDestination.get(key);
         if (first) {
             tabsById ??= { ...record.tabsById };
@@ -127,14 +128,14 @@ export function admitWorkspaceSingletonState(state: WorkspaceState, catalog: rea
     if (retainedState) {
         const retainedKeys = new Set<string>();
         for (const tab of Object.values(retainedState.tabs)) {
-            if (!state.tabs[tab.id]) continue;
+            if (tab.temporaryOpener || !state.tabs[tab.id]) continue;
             const key = destinationAdmissionKey(tab.target, singletonKinds);
             if (key !== null) retainedKeys.add(key);
         }
         if (retainedKeys.size > 0) {
             const groupIdByTabId = buildGroupIdByTabId(state.groups);
             for (const tab of Object.values(state.tabs)) {
-                if (retainedState.tabs[tab.id]) continue;
+                if (tab.temporaryOpener || retainedState.tabs[tab.id]) continue;
                 const key = destinationAdmissionKey(tab.target, singletonKinds);
                 if (key === null || !retainedKeys.has(key)) continue;
                 const groupId = groupIdByTabId.get(tab.id);
@@ -150,12 +151,12 @@ export function admitWorkspaceSingletonState(state: WorkspaceState, catalog: rea
     const localTabs: SharedWorkspaceTabs = { v: 1, order, pairs: state.tabPairs,
         tabsById: Object.fromEntries(order.map(id => {
             const tab = state.tabs[id];
-            const key = destinationAdmissionKey(tab.target, singletonKinds);
+            const key = tab.temporaryOpener ? null : destinationAdmissionKey(tab.target, singletonKinds);
             if (!tab.preview && key !== null) intentionalPinByDestination.set(key, tab.pinned);
             // A preview retarget preserves the intentional pin, just like a known singleton reopen.
             return [id, { id, target: tab.target, pinned: (key === null ? undefined : intentionalPinByDestination.get(key)) ?? tab.pinned }];
         })) };
-    const normalized = normalizeWorkspaceSingletonTabs(localTabs, catalog);
+    const normalized = normalizeWorkspaceSingletonTabs(localTabs, catalog, state.tabs);
     if (normalized === localTabs) return state;
     const retired: string[] = [];
     const retiredSet = new Set<string>();
@@ -173,7 +174,7 @@ export function admitWorkspaceSingletonState(state: WorkspaceState, catalog: rea
     const focusedKey = retiredSet.has(focusedId)
         ? destinationAdmissionKey(state.tabs[focusedId].target, singletonKinds) : null;
     const retainedFocusedId = focusedKey === null ? undefined : normalized.order.find(id =>
-        destinationAdmissionKey(normalized.tabsById[id].target, singletonKinds) === focusedKey);
+        !state.tabs[id].temporaryOpener && destinationAdmissionKey(normalized.tabsById[id].target, singletonKinds) === focusedKey);
     let next = state;
     for (const id of normalized.order) {
         const tab = normalized.tabsById[id];

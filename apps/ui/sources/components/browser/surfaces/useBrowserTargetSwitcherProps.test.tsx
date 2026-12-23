@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, pressTestInstance } from '@/dev/testkit';
+import { t } from '@/text';
 import { createBrowserRuntimeActionExecutor } from '@/sync/domains/browser/actions/runtimeActionExecutor';
 import { selectBrowserTargetAdapter } from '@/sync/domains/browser/adapters/selection';
 
@@ -13,6 +14,14 @@ vi.mock('@/components/ui/popover', async (importOriginal) =>
     placement: 'bottom',
   }),
 );
+
+// The Machine watch stays pending until the switcher unmounts.
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>()),
+  machineRpcWithServerScope: ({ signal }: { signal: AbortSignal }) => new Promise(resolve => {
+    signal.addEventListener('abort', () => resolve(null), { once: true });
+  }),
+}));
 
 const { BrowserTargetSwitcher } = await import('./BrowserTargetSwitcher');
 import { useBrowserTargetSwitcherProps } from './useBrowserTargetSwitcherProps';
@@ -26,6 +35,30 @@ function TestHarness(props: Parameters<typeof useBrowserTargetSwitcherProps>[0])
 }
 
 describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', () => {
+  it.each([
+    { browserName: 'Firefox', supportsCdpAutomation: false },
+    { browserName: 'Chromium', supportsCdpAutomation: false },
+    { browserName: 'Firefox', supportsCdpAutomation: true },
+  ])('explains capture-only availability from the capability for $browserName ($supportsCdpAutomation)', async ({ browserName, supportsCdpAutomation }) => {
+    // The Machine Action transport is the boundary; status parsing, hook and switcher remain real.
+    const executeAction = vi.fn(async () => ({ ok: true, result: {
+      status: 'connected', browserName, attachedTabCount: 0,
+      supportsCdpAutomation,
+    } }));
+    const onSelectTarget = vi.fn();
+    const screen = await renderScreen(<TestHarness enabled machineId="machine-firefox" initialTarget="userBrowser"
+      executeAction={executeAction} onSelectTarget={onSelectTarget} />);
+    try {
+      await vi.waitFor(() => { expect(executeAction).toHaveBeenCalledOnce(); });
+      await act(async () => { await pressTestInstance(screen.findByTestId('browser-target-switcher-trigger')!); });
+      expect(screen.getTextContent()).toContain(browserName);
+      expect(screen.findByTestId('browser-target-option-userBrowser')!.props.disabled).toBe(!supportsCdpAutomation);
+      expect(screen.findByTestId('browser-target-capture-only') !== null).toBe(!supportsCdpAutomation);
+      expect(screen.findByTestId('browser-target-install-host')).toBeNull();
+      expect(onSelectTarget).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); }
+  });
+
   it('makes zero idle browser.bridge.status calls when the browser surface is closed (enabled=false)', async () => {
     const executeAction = vi.fn();
     const screen = await renderScreen(
@@ -50,6 +83,7 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
           result: {
             status: 'connected',
             browserName: 'Chrome',
+            supportsCdpAutomation: true,
             attachedTabCount: 2,
             groups: [
               { browserSessionId: 'sess-2', groupId: 8, title: 'Different Session group', sessionId: 'sess-2', tabCount: 1 },
@@ -78,7 +112,7 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
     });
     expect(executeAction).toHaveBeenCalledWith(
       'browser.bridge.status',
-      { machineId: 'machine-1' },
+      { machineId: 'machine-1', browserSessionId: 'sess-1' },
       expect.objectContaining({ surface: 'ui', authority: 'present_user', serverId: 'server-1' }),
     );
     expect(screen.getTextContent()).toContain('Managed browser');
@@ -96,7 +130,7 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
       await pressTestInstance(userOption!);
     });
     expect(onSelectTarget).toHaveBeenCalledWith('userBrowser');
-    expect(screen.getTextContent()).toContain('Your Chrome tab group Signed in');
+    expect(screen.getTextContent()).toContain(t('browserSurface.targetSwitcher.userBrowserTitle'));
 
     // Who drives the page is the presence capsule's (BrowserShellPresence, from the daemon or in-app
     // controller). The switcher never defaults to, or optimistically flips, an "Agent driving" claim:
@@ -108,7 +142,7 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
 
   it('reaches the Machine through the Browser Action route, which names it by the Action target', async () => {
     // Only the Machine RPC is substituted: the route owner above it refuses a read that names no Machine target.
-    const executeOnMachine = vi.fn(async () => ({ status: 'connected', browserName: 'Chrome', attachedTabCount: 1,
+    const executeOnMachine = vi.fn(async () => ({ status: 'connected', browserName: 'Chrome', supportsCdpAutomation: true, attachedTabCount: 1,
       groups: [{ browserSessionId: 'sess-1', groupId: 7, title: 'happier · Checkout', sessionId: 'sess-1', tabCount: 1 }] }));
     const route = createBrowserRuntimeActionExecutor({ executeOnMachine });
     const screen = await renderScreen(

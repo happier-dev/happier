@@ -73,6 +73,7 @@ describe('providers harness: daemon runner continuity orchestration', () => {
     const effects = new Map<string, number>();
     const sequence: string[] = [];
     let completedTurnId = 'turn-a';
+    let activeTurnId = 'turn-a';
 
     const result = await runDaemonRunnerContinuityAToBToC({
       daemonA: { state: daemonA } as StartedDaemon,
@@ -125,10 +126,11 @@ describe('providers harness: daemon runner continuity orchestration', () => {
         isProcessAlive: vi.fn(() => true),
         enqueuePrompt: vi.fn(async ({ text }) => {
           sequence.push(`enqueue-${text}`);
+          activeTurnId = text === 'prompt-b' ? 'turn-b' : 'turn-c';
         }),
         waitForActiveTurn: vi.fn(async () => {
-          sequence.push('active-turn-b');
-          return 'turn-b';
+          sequence.push(`active-${activeTurnId}`);
+          return activeTurnId;
         }),
         waitForMatchingEffect: vi.fn(async ({ marker }) => {
           sequence.push(`effect-${marker}`);
@@ -302,9 +304,10 @@ describe('providers harness: daemon runner continuity orchestration', () => {
       'replace-101',
       'output-output-b',
       'completed-turn-b',
-      'replace-102',
       'enqueue-prompt-c',
+      'active-turn-c',
       'effect-effect-c',
+      'replace-102',
       'output-output-c',
       'completed-turn-c',
       'count-output-b',

@@ -1135,13 +1135,15 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         }
     });
 
-    it('refuses to send staged local files from the text-only Cloud choice and keeps the local draft', async () => {
+    it('refuses to send staged attachments using bundled Factory Cloud behavior and keeps the draft', async () => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
+        const { resolveAgentUiBehavior } = await import('@/agents/registry/registryUiBehavior');
+        const { translateAgentCloudLabel } = await import('@/agents/registry/agentCloudDeclarationPresentation');
         const handleCreateSession = vi.fn();
         const promptStore = createNewSessionPromptStore('Investigate this issue');
         let textOnlyReason: string | undefined;
         const hook = await renderHook(() => useNewSessionAttachmentsController({
-            flowId: 'flow-codex-cloud-text', isCreating: false, promptStore,
+            flowId: 'flow-factory-cloud-text', isCreating: false, promptStore,
             handleCreateSession, selectedProfileId: null, targetServerId: 'server-b', textOnlyReason,
         }));
         try {
@@ -1151,13 +1153,16 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
                 }]);
                 await flushHookEffects({ cycles: 1, turns: 1 });
             });
-            textOnlyReason = 'Codex Cloud accepts text only';
+            const cloudBehavior = resolveAgentUiBehavior('droid');
+            const textOnlyKey = cloudBehavior.cloud?.textOnlyKey;
+            textOnlyReason = textOnlyKey ? translateAgentCloudLabel(cloudBehavior)(textOnlyKey) : undefined;
             await hook.rerender();
             await act(async () => {
                 hook.getCurrent().handleSend();
                 await flushHookEffects({ cycles: 1, turns: 1 });
             });
             expect(handleCreateSession).not.toHaveBeenCalled();
+            expect(modalAlertSpy).toHaveBeenCalledWith('common.error', expect.any(String));
             expect(hook.getCurrent().drafts).toEqual([expect.objectContaining({ status: 'pending' })]);
             expect(hook.getCurrent().attachmentsUploadsEnabled).toBe(false);
 

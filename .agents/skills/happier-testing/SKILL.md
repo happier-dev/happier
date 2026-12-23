@@ -12,9 +12,23 @@ Use this skill whenever work adds, changes, reviews, deletes, or audits tests, f
 
 Apply strict RED-GREEN-REFACTOR while following Happier-specific lane, fixture, and rerun rules so changes do not silently drift until a late pipeline sweep.
 
-For fixed revisions or patch packets in the 0.3 workspace, use the
-[exact-tree test command](../../../docs/testing.md#run-tests-against-an-exact-tree).
-It runs named tests on an eligible Linux worker and can run RED and GREEN together.
+In the 0.3 workspace, iterate and land ordinary behavior changes on a focused
+RED/GREEN run through `hstack-exec` from the lane worktree. Use the
+[exact-tree test command](../../../docs/testing.md#run-tests-against-an-exact-tree)
+for schema, migration, encryption-envelope and release packets; it runs named
+tests on an eligible Linux worker with RED and GREEN in one submission. See
+[choosing the route](../../../docs/testing.md#choose-a-focused-run-or-an-exact-tree).
+
+**Live QA owns the fix.** A QA agent that finds a defect on its journey
+reproduces it, fixes it at the owning code, lands it, replays it on a build that
+carries it and continues the journey. Before editing a shared owner another lane
+could also fix, add a one-line intent to the programme's `FIXES.md` (failure,
+owner, lane) and continue without waiting. No workaround that only makes QA
+pass: no catch-and-continue, no caller-local copy of a decision, no flag or
+special case at the consumer. The final report lists every fix: symptom, root
+cause, owner and file changed, why that layer is correct, sibling callers
+checked, commit, and live replay. Placement and security reviews batch these
+entries afterwards and never block landing.
 
 ## Workflow
 
@@ -64,6 +78,7 @@ It runs named tests on an eligible Linux worker and can run RED and GREEN togeth
 
 ## Test Value Gate
 
+- When a journey test asserts that something is absent or blocked, also assert that the user can see the way out, such as Back, Cancel, or an actionable error.
 - **Acceptance is each flow's composed test.** Each user flow has one automated test from the real entry (UI or CLI Action executor) through the real server with Postgres to the real daemon. External third parties are stubbed, including model backends (the `packages/tests/suites/agents` stubs such as `acpStubProvider`). Extend an existing suite and testkit ([seam rules](#seam-tests-required-when-a-change-crosses-a-seam)); never build a second harness. Write it first and see it RED after its control passes (Workflow step 3). Iterate on focused owner tests, and run the composed test again at hand-off, never per edit. It gates the lane's acceptance, not its commits. When a flow's first use differs from later use, the test starts from a fresh Account with no connection, Machine or project; seeded fixtures prove later states only. Failure cases assert the typed code where it arrives ([happier-implement §7](../happier-implement/SKILL.md#7-implement-through-a-valid-test-and-real-path)). Keep a unit test only where it is the cheapest real proof of a pure owner rule. One composed test per flow, not a matrix; a Workflow with more than one step has one composed walk through every step in order via the real step admission, so an unadmittable step fails in source and not on the stack. A rendering-only change adds no composed test; [happier-ui-craft](../happier-ui-craft/SKILL.md)'s side-by-side loop proves it.
 - **QA fixtures are live-shaped.** A fixture for a provider resource carries what the live resource carries (provider Variables, writer bindings, opaque encrypted content). A fixture missing a field the production reader requires is a defect in the fixture.
 - Scope-preserving solution economy never caps evidence. Test and QA depth follow materially distinct behavior, reachable failure modes, and risk; implementation size, line count, or a desire for one runnable check cannot justify dropping a required contract, edge/failure/recovery case, compatibility direction, platform path, or live gate.
@@ -143,6 +158,7 @@ Most live failures in 0.3 were correct owners wired together wrongly: an empty e
 - **Producer → consumer contract.** For every wire or persisted shape the change produces, run the real producer's output (including edge inputs) through the exact consumer/strict schema that reads it. A new waiting state gets a test that fails if its advancing edge is unwired; [happier-plan §4](../happier-plan/SKILL.md#4-select-the-smallest-coherent-target-design) owns the state-and-wake design rule.
 - **Wiring sensitivity check.** A seam test must fail if the wiring under test is removed or mis-bound (comment out the registration / pass the wrong dependency once and confirm RED). If it would still pass, it is not testing the seam. Drive the production event: socket status, transport response, approval decision, the default factory. Never call a private lifecycle entry (`(x as any).subscribeToUpdates()`) or inject a test-bound dispatcher. Mock only the OS/process/network boundary beneath the production default factory.
 - **Fixtures:** apply [Fixture And Mock Policy](#fixture-and-mock-policy) at the boundary the seam test proves. Do not force eager startup or synthesize provider artifacts when the behaviour depends on lazy start or real provider output; prefer the real provider fixture, or state what remains unmodelled. Why: synthetic transcripts and forced startup hid FIN row 8e's live failures (2026-11-02–04).
+- **Requester hops.** Compose [the CLI requester hop testkit](../../../apps/cli/src/testkit/auth/requesterHop.ts) for detached Runs, Workflow children, plugin Actions, observers and credential openers. App tests import the same builders from `@/dev/testkit/fixtures/requesterHop`. Exercise the Agent Session requester and a cross-person refusal through the real owners.
 - **Cross-identity features run as the real other identity.** Behaviour that crosses OS users, Accounts or Machines (isolated Agent UIDs, member grants, signed child requests) gets one test that executes as the real different UID/Account/installation. A same-UID or single-Account fixture is not evidence for it (2026-11-04: five same-UID GREEN suites, every isolated live Session failed on socket/IPC access).
 - **UI Actions go through the real dispatch and the real plugin schema.** A UI surface that triggers an Action or a plugin-contributed Action gets one test through the production dispatch path (e.g. `action.invoke`) validated against the plugin's real declared input schema and credential binding, not a hand-built input or a stubbed binding (2026-11-04: Vercel Inspect passed unit tests, failed live four times on route, input shape and binding).
 - **Destructive or stateful live QA runs on a fresh throwaway Machine.** A journey that installs, mutates the host firewall or disk, or deletes uses a fresh product-made throwaway VM, created and deleted by the journey, not a long-lived shared guest whose accumulated state (disk, firewall, payload versions) produces false failures.

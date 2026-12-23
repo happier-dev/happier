@@ -1,3 +1,4 @@
+import { createRequesterHopFixture } from '@/testkit/auth/requesterHop';
 import axios from 'axios';
 import { expect, it, vi } from 'vitest';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -19,9 +20,10 @@ import {
   openDaemonSessionTeamCredentialProviderBinding,
 } from './sessionTeamCredentialProviderBindingComposition';
 
-function fixtureToken(accountId: string): string {
-  return `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`;
-}
+const identities = createRequesterHopFixture({
+  installed: { accountId: 'custodian' }, requester: { accountId: 'guest' },
+  foreign: { accountId: 'outsider' }, sessionId: 'session',
+});
 
 it.each([
   { surface: 'detached Run', requester: 'guest', audience: 'guest', admitted: true },
@@ -30,6 +32,7 @@ it.each([
   { surface: 'detached Run', requester: 'guest', audience: 'custodian', admitted: false, teamHidden: true },
   { surface: 'detached Run', requester: 'guest', audience: 'guest', admitted: false, noModels: true },
   { surface: 'Session', requester: 'guest', audience: 'guest', admitted: true },
+  { surface: 'detached Run', requester: 'guest', audience: 'outsider', admitted: false },
 ])('opens a $surface as $requester against the $audience-only Team offer ($admitted/$teamHidden/$noModels)', async ({
   surface, requester, audience, admitted, teamHidden, noModels,
 }) => {
@@ -66,7 +69,8 @@ it.each([
     }] });
     const daemonHome = 'https://installed-home.example';
     const serverHttpBaseUrl = requester === 'guest' ? 'https://requester-home.example' : daemonHome;
-    const recipientBearer = `Bearer ${fixtureToken(audience)}`;
+    const offerOwner = audience === 'guest' ? identities.requester : audience === 'custodian' ? identities.installed : identities.foreign;
+    const recipientBearer = `Bearer ${offerOwner.credentials.token}`;
     // The Home HTTP boundary exposes the offer to exactly one bearer.
     home.mockImplementation(async config => {
       expect(config.url).toBe(`${serverHttpBaseUrl}/v1/teams/credential-resources/entitled/list`);
@@ -97,7 +101,7 @@ it.each([
         return { status: 200, data: { status: 'unavailable', reason: 'access_removed' } };
       }
       expect(body).toMatchObject({ resourceId: selection.resourceId, sourceMemberKey,
-        consumer: surface === 'Session' ? { kind: 'session', sessionId: 'session' }
+        consumer: surface === 'Session' ? { kind: 'session', sessionId: identities.agentSession.sessionId }
           : { kind: 'execution_run', executionRunId: 'run', workerMachineId: machineId } });
       return { status: 200, data: {
         status: 'ready', recipientMode: 'plain',
@@ -112,18 +116,18 @@ it.each([
       ? { status: 200, data: { mode: 'plain', updatedAt: 1 } }
       : { status: 403, data: {} });
     const operation = requester === 'guest' ? createInvocationSavedSecretOperationContextV1({
-      credentials: { token: fixtureToken(requester), encryption: null }, serverHttpBaseUrl,
-      snapshot: { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(fixtureToken(requester)) },
+      credentials: identities.atHop.credentials, serverHttpBaseUrl,
+      snapshot: { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(identities.atHop.credentials.token) },
       isCurrent: async () => true,
     }) : undefined;
-    const credentials = { token: fixtureToken('custodian'), encryption: null };
+    const { accountId, credentials } = identities.installed;
     const openBinding = (input: Parameters<typeof openDaemonSessionTeamCredentialProviderBinding>[0]) =>
       openDaemonSessionTeamCredentialProviderBinding(input, {
-        machineId, accountId: 'custodian', serverId: 'home', serverHttpBaseUrl: daemonHome, credentials, happyHomeDir,
+        machineId, accountId, serverId: 'home', serverHttpBaseUrl: daemonHome, credentials, happyHomeDir,
         controller, resolveTrustRoots: () => [],
       });
     if (surface === 'Session') {
-      const binding = await openBinding({ ...selection, agentId, sessionId: 'session',
+      const binding = await openBinding({ ...selection, agentId, sessionId: identities.agentSession.sessionId,
         providerSettingsOperationContext: operation, signal: new AbortController().signal });
       await binding.cleanup();
       expect(material).toHaveBeenCalledTimes(1);

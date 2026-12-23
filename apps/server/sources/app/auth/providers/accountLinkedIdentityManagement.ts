@@ -93,14 +93,16 @@ export async function buildLinkedIdentityManagementProjectionInTx(
         orderBy: { teamId: "asc" },
     });
     const teamPresentations = new Map(memberships.map(({ team }) => [team.id, { id: team.id, name: team.name }]));
-    const [managed, homeAvailability, connectionsByTeam] = await Promise.all([
-        readIdentityProviderInstancePresentationsByIdsInTx(tx, { ids: identities.map(({ provider }) => provider) }),
-        captureHomeAuthenticationAvailabilityInTx(tx, {
-            env: input.env,
-            ...(input.homeGovernancePolicy ? { homeGovernancePolicy: input.homeGovernancePolicy } : {}),
-        }),
-        listTeamIdentityConnectionsForTeamsInTx(tx, { teamIds: memberships.map(({ team }) => team.id) }),
-    ]);
+    const managed = await readIdentityProviderInstancePresentationsByIdsInTx(tx, {
+        ids: identities.map(({ provider }) => provider),
+    });
+    const homeAvailability = await captureHomeAuthenticationAvailabilityInTx(tx, {
+        env: input.env,
+        ...(input.homeGovernancePolicy ? { homeGovernancePolicy: input.homeGovernancePolicy } : {}),
+    });
+    const connectionsByTeam = await listTeamIdentityConnectionsForTeamsInTx(tx, {
+        teamIds: memberships.map(({ team }) => team.id),
+    });
     const effectiveHome = homeAvailability.effectiveHome;
     const descriptors = effectiveHome.status === "ready" ? homeAvailability.providerDescriptors
         : await listProviderDescriptorsInTx(tx, input.env, undefined, input.homeGovernancePolicy);
@@ -241,7 +243,7 @@ export async function buildLinkedIdentityManagementProjectionInTx(
                 : teamPresentations.has(instance.owner.teamId)
                     ? { kind: "team" as const, team: teamPresentations.get(instance.owner.teamId)! }
                     : null;
-        const publicationReason = managementUnreadable ? "management_unavailable" as const : null;
+        const publicationReason = managementUnreadable || identity.provider === "mtls" ? "management_unavailable" as const : null;
         return {
             v: 1,
             providerId: identity.provider,

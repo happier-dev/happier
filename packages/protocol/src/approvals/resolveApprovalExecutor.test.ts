@@ -33,6 +33,23 @@ function requestFor(actionId: Parameters<typeof getActionSpec>[0], input: unknow
 }
 
 describe('resolveApprovalExecutor', () => {
+  it('lets the deciding app deliver an unsigned host MCP permission answer while Session requests keep their executor', () => {
+    const actionId = 'session.permission.respond';
+    const request = requestFor(actionId, { sessionId: 'target', requestId: 'permission-1', turnId: 'turn-1', decision: 'deny' }, 'mcp');
+    const origin = { ...request.executionOriginV1, serverIdentityId: 'home', sessionId: 'target',
+      target: { kind: 'machine', machineId: 'machine' } } as const;
+    const host = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: origin });
+    const session = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: { ...origin, caller: {
+      kind: 'session', sessionId: 'requester', starterDepth: 0, turnDepth: 0,
+    } } });
+    expect(resolveApprovalExecutor(host)).toEqual({ kind: 'app', placement: 'session' });
+    expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse(projectApprovalRequestForPublicRead(host))))
+      .toEqual({ kind: 'app', placement: 'session' });
+    expect(resolveApprovalExecutor(session)).toEqual({ kind: 'daemon', machineId: 'machine', sessionId: 'target' });
+    expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse(projectApprovalRequestForPublicRead(session))))
+      .toEqual({ kind: 'daemon', machineId: 'machine', sessionId: 'target' });
+  });
+
   it.each(['plugin', 'any'] as const)('returns a reviewed %s contributed Action trigger to its admitted Machine', selector => {
     const machineId = 'ticket-host';
     const actionId = 'workflow.trigger.add';

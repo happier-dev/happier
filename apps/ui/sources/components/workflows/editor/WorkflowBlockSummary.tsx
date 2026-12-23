@@ -6,7 +6,7 @@ import type { WorkflowBlock, WorkflowStep } from '@happier-dev/protocol/workflow
 import type { WorkflowWaitLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 
 import { useSessionAuthoringEngineSummary } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
-import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
+import { resolveSessionAuthoringAgentId, type SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { resolveEffectiveWorkflowStepExecution } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 
@@ -30,6 +30,16 @@ import { workflowEditorStyles } from './workflowEditorStyles';
 import { WorkflowKindCard } from './WorkflowKindCard';
 import { WorkflowStepEngineChip, WorkflowStepOptionChips } from './WorkflowStepCardChips';
 import { formatWorkflowWorkspaceLabel } from './WorkflowContinuityControls';
+
+/** The catalog identity behind the authored step, including the Workflow's default Agent. */
+export function resolveWorkflowStepAgentId(
+  defaults: WorkflowEditorDraft['defaults'],
+  step: WorkflowStep,
+  facts: SessionAuthoringControlFacts | undefined,
+): string | null {
+  const { agentTarget } = resolveEffectiveWorkflowStepExecution({ defaults }, step);
+  return resolveSessionAuthoringAgentId({ agentTarget, ...(facts === undefined ? {} : { facts }) });
+}
 
 /**
  * The least height a summary row holds (px), also before its words mount: its heading, one prompt

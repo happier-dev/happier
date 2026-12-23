@@ -71,7 +71,7 @@ import { createWorkflowOriginContextInputPort, type WorkflowOriginDeliveryReader
 import { readSessionWorkflowOriginBinding } from '@/api/session/snapshotSync';
 import { createWorkflowRunStorageClient } from '@/daemon/workflows/workflowRunStorageClient';
 import { readAppliedParentConnectedServices } from '@/daemon/controlClient';
-import type { ExecutionRunAppliedParentSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
+import type { ExecutionRunAppliedParentSelection, ExecutionRunAppliedParentSelectionReader } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { filterSuppressedConnectedServiceBindings } from '@/providers/spawn/authorize';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
@@ -124,7 +124,7 @@ import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '@/d
 import { createPreparedDeferredStartupBootstrap } from '@/agent/runtime/startup/createPreparedDeferredStartupBootstrap';
 import { adaptAgentSessionRuntimeAuthControl } from './runtimeAuthControlAdapter';
 import type { DeferredStartupBootstrapResult } from '@/agent/runtime/startup/deferredStartupTypes';
-import type { RuntimeTurnPromptMeta } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { InFlightSteerController } from '@/agent/runtime/permissions/bindModeQueue';
 import {
   runPermissionModePromptLoop,
@@ -169,6 +169,8 @@ import type { ResolvedAgentContribution } from '@/plugins/projection/registry/ty
 import { publishRunnerSkillNotice } from '@/prompts/skills/runtime/publishRunnerSkillNotice';
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
+import { createScheduledSessionWakes } from '@/agent/runtime/session/contextOnly/scheduledSessionWakes';
+import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createAdmittedSkillReader } from '@/prompts/skills/runtime/createAdmittedSkillReader';
 import { bindHappierSessionTasks } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkState';
 import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
@@ -231,7 +233,7 @@ import {
   bindSessionProviderInputOutcome,
   createSessionProviderInputOutcomeBinding,
   type SessionProviderInputOutcomePort,
-} from '@/agent/runtime/session/input/providerInputOutcome';
+} from '@happier-dev/agent-session-host/providerInputOutcome';
 import { createSessionRunnerRestartAdmission, registerSessionProviderInputAdmissionRpc } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { clearSessionGuardStateOnRunnerStart, type SessionGuardNoticeOwner } from '@/agent/runtime/session/input/sessionGuardNoticeRpc';
 import { dispatchActivityNotificationAsync } from '@/notifications/activity/dispatchActivityNotification';
@@ -243,7 +245,7 @@ import { resolveInitialHostSessionModelSelection } from '@/agent/runtime/session
 import { resolveModelSelectionSource } from '@/providers/sessions/resolveModelSelectionSource';
 import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
 import { applySessionRuntimeModes, createSessionRuntimeModesPublisher } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
-import type { RuntimeTurnOperations } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { HostCurrentSessionPresentationService } from '@/agent/runtime/state/currentSessionUiTypes';
 import { createCurrentSessionPresentationHost, type CurrentSessionPresentationHost } from '@/session/presentation/currentSessionPresentationService';
 import {
@@ -523,6 +525,7 @@ function createScopedMachineAdmissionTransport(
 
 export type HostRuntimeReplacementLifecycle = Readonly<{
   beforeReplacement(): Promise<void>;
+  readPersonalModelSelection?: () => SessionModelSelection | undefined;
   onSuccessorProviderBindingAdmitted?: (
     handoff: ProviderBindingLaunchHandoffV1,
   ) => Promise<void>;
@@ -636,6 +639,7 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   /** Explicit runtime credential reader for scoped compositions; ordinary hosts use their existing persistence reader. */
   readCredentials?: () => Promise<import('@/persistence').StoredCredentials | null>;
   providerBindingLaunchHandoff?: ProviderBindingLaunchHandoffV1;
+  replacementPersonalModelSelection?: SessionModelSelection;
   /** True only for the exact matching local cross-agent native-return record. */
   strictNativeResumeIdentity?: boolean;
   pendingQueueDeliveryTiming?: AccountSettings['sessionPendingQueueDeliveryTiming'];
@@ -939,6 +943,7 @@ export type HostSessionRuntimeConfig = {
   onAttachMetadataSnapshotError?: (error: unknown) => void;
   onSessionSwap?: (params: { session: ApiSessionClient }) => void | Promise<void>;
   onAfterStart?: (params: { session: ApiSessionClient; runtime: HostSessionRuntimeHookRuntime }) => void | Promise<void>;
+  onStartupSettled?: () => void;
   onAfterReset?: (params: { session: ApiSessionClient; runtime: HostSessionRuntimeHookRuntime }) => void | Promise<void>;
   onDispose?: (params: { session: ApiSessionClient; runtime: HostSessionRuntimeHookRuntime }) => void | Promise<void>;
   lifecycleHooks?: HostSessionRuntimeLifecycleHooks;
@@ -1320,7 +1325,6 @@ async function runHostedSessionRuntime(
   // Its durable Session changes (incl. workflow origin delivery) address it by id.
   const sessionFollowWake = createSessionFollowWakeSignal(() => session?.sessionId);
   disposeSessionFollowWake = sessionFollowWake.dispose;
-  let ownerActivityDelivery: 'rich_sender' | 'home_required' = 'home_required';
   const runtimeState = { thinking: false };
   let reconnectionHandle: { cancel: () => void } | null = null;
   let publishStartupSkillNotices: (() => Promise<void>) | undefined;
@@ -1406,7 +1410,6 @@ async function runHostedSessionRuntime(
     const previousSession = typeof session === 'undefined' ? null : session;
     const previousMcp = previousSession as import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionWithContext<ApiSessionClient> | null;
     const roleContext = previousMcp?.getSessionRoleContext;
-    newSession.setOwnerActivityDelivery(ownerActivityDelivery);
     if (previousSession && previousSession.sessionId !== newSession.sessionId) {
       latestSessionContextUsage = null;
       idleCompactionScheduler?.dispose();
@@ -1447,7 +1450,8 @@ async function runHostedSessionRuntime(
     session = newSession;
     workerUpdatePublication?.bind(newSession);
     const admittedSkillReader = previousSession?.sessionId === newSession.sessionId ? previousMcp?.readAdmittedSkill : undefined;
-    if (roleContext || previousMcp?.readCodingPromptBehavior || admittedSkillReader) applyRunnerMcpSessionContext(newSession, {
+    if (roleContext || previousMcp?.readCodingPromptBehavior || admittedSkillReader || previousMcp?.sessionWakeControl) applyRunnerMcpSessionContext(newSession, {
+      ...(previousMcp?.sessionWakeControl ? { sessionWakeControl: previousMcp.sessionWakeControl } : {}),
       ...(roleContext ? { getSessionRoleContext: roleContext } : {}),
       ...(admittedSkillReader ? { readAdmittedSkill: admittedSkillReader } : {}),
       ...(previousMcp?.readCodingPromptBehavior ? { readCodingPromptBehavior: previousMcp.readCodingPromptBehavior } : {}),
@@ -1606,6 +1610,8 @@ async function runHostedSessionRuntime(
       : null;
 
   recordStartupPhase('deferred_bootstrap');
+  const deferOwnerStartupMetadata = persistedTakeoverAdmission?.mode === 'persisted';
+  let publishDeferredOwnerStartupMetadata: (() => Promise<void>) | undefined;
   if (startupBootstrap) {
     sessionIsNew = !startupBootstrap.attachedToExistingSession;
     api = startupBootstrap.api;
@@ -1728,6 +1734,7 @@ async function runHostedSessionRuntime(
       startupSideEffectsOrder: config.initializeSession?.startupSideEffectsOrder,
       retainedTerminalRecovery: config.initializeSession?.retainedTerminalRecovery,
       terminalHostOwner: config.initializeSession?.terminalHostOwner,
+      deferOwnerStartupMetadata,
       onAttachMetadataSnapshotMissing: config.onAttachMetadataSnapshotMissing,
       onAttachMetadataSnapshotError: config.onAttachMetadataSnapshotError,
       ...(requireDaemonAckOnAttach
@@ -1736,6 +1743,7 @@ async function runHostedSessionRuntime(
     });
 
     session = initializedSession.session;
+    publishDeferredOwnerStartupMetadata = initializedSession.publishDeferredOwnerStartupMetadata;
     initialSessionId = session.sessionId;
     sessionIsNew = !initializedSession.attachedToExistingSession;
     if (initializedSession.attachedToExistingSession && providerBindingMetadataUpdate !== undefined) {
@@ -1877,6 +1885,7 @@ async function runHostedSessionRuntime(
   };
   const establishClaimedSessionCustody = async (
     claimedSession: ApiSessionClient,
+    publishDeferredMetadata?: () => Promise<void>,
   ): Promise<StartupSessionPublisherAuthorityClaimResult> => {
     // Deferred startup still holds a placeholder until this callback returns.
     // Register on the real claimed client before the Home can route work to it.
@@ -1924,6 +1933,13 @@ async function runHostedSessionRuntime(
       };
       await traceStartupAuthority('takeover_admission', claimedSession,
         () => admitPersistedTakeoverBeforeRuntime(takeoverCorrelation));
+      if (deferOwnerStartupMetadata) {
+        // Admission can change the linked row through the daemon while the
+        // runner still holds its earlier attach snapshot.
+        await claimedSession.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain', afterCurrentRead: true });
+        startupStop.signal.throwIfAborted();
+        await publishDeferredMetadata?.();
+      }
     }
 
     if (
@@ -1958,9 +1974,12 @@ async function runHostedSessionRuntime(
     return publisherAuthority;
   };
 
-  const prepareClaimedSession = async (claimedSession: ApiSessionClient): Promise<void> => {
+  const prepareClaimedSession = async (
+    claimedSession: ApiSessionClient,
+    publishDeferredMetadata?: () => Promise<void>,
+  ): Promise<void> => {
     claimedSessionForAuthorityPreparation = claimedSession;
-    const preparation = establishClaimedSessionCustody(claimedSession);
+    const preparation = establishClaimedSessionCustody(claimedSession, publishDeferredMetadata);
     claimedSessionAuthorityPreparation = preparation;
     try {
       await preparation;
@@ -1973,7 +1992,7 @@ async function runHostedSessionRuntime(
 
   try {
     if (deferredStartupStart) {
-      await deferredStartupStart({ prepareSession: prepareClaimedSession });
+      await deferredStartupStart({ prepareSession: prepareClaimedSession, deferOwnerStartupMetadata });
       deferredStartupStart = null;
       const attachedSession = claimedSessionForAuthorityPreparation;
       if (!attachedSession) {
@@ -1985,7 +2004,7 @@ async function runHostedSessionRuntime(
       initialSessionId = session.sessionId;
       hostOwnsSessionConstructionCleanup = true;
     } else {
-      await prepareClaimedSession(session);
+      await prepareClaimedSession(session, publishDeferredOwnerStartupMetadata);
     }
     if (await terminalizeBeforeAgentAdmission()) return;
     recordStartupPhase('session_custody');
@@ -2026,6 +2045,35 @@ async function runHostedSessionRuntime(
       ? runtimeOpts.accountSettingsContext?.scopeKey ?? resolveAccountSettingsScopeKey(runtimeAuthority.accountCredentials)
       : null,
     lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+  };
+  const scheduledWakeAccountId = readAccountIdFromToken(runtimeAuthority.sessionCredentials.token);
+  let scheduledWakeOwner: { sessionId: string; wakes: ReturnType<typeof createScheduledSessionWakes> } | undefined;
+  const readScheduledWakes = () => {
+    if (!scheduledWakeAccountId) return undefined;
+    const sessionId = currentLifecycleSession.sessionId;
+    if (scheduledWakeOwner?.sessionId !== sessionId) {
+      scheduledWakeOwner = { sessionId, wakes: createScheduledSessionWakes({
+        homeDir: configuration.happyHomeDir, deviceKeyFile: configuration.deviceLocalSecretKeyFile,
+        // Use the startup routing anchor, which is available before the socket reports Home features.
+        home: sessionOpenContext.home.serverUrl,
+        accountId: scheduledWakeAccountId, sessionId,
+        connection: {
+          readEpoch: () => currentLifecycleSession.getEphemeralStreamConnectionEpoch(),
+          subscribe: (listener) => currentLifecycleSession.subscribeToSessionConnectionState((state) => {
+            if (state.phase === 'online') listener();
+          }),
+        },
+        onError: (cause) => logger.warn('[SESSION] Scheduled wake delivery unavailable', {
+          sessionId, cause: typeof cause === 'string' ? cause : cause instanceof Error ? cause.name : 'unknown',
+        }),
+      }) };
+    }
+    return scheduledWakeOwner.wakes;
+  };
+  const sessionWakeControl: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['sessionWakeControl']> = async (input) => {
+    const wakes = readScheduledWakes();
+    if (!wakes || startupRegistrationLifetime.signal.aborted) return { ok: false, errorCode: 'not_authenticated' };
+    return await wakes.control(input);
   };
   const isSessionOpenAccountCurrent = () => sessionOpenContext.scopeKey !== null
     && getActiveAccountSettingsSnapshot()?.scopeKey === sessionOpenContext.scopeKey
@@ -2303,19 +2351,35 @@ async function runHostedSessionRuntime(
       remainingBytes -= measureSessionFollowUtf8Bytes(renderWorkerUpdatePromptBlockV1(update)) + 2;
       return [{ ...candidate, update }];
     });
+    const preparedExecutionRunReports = followDeliveries?.length && workerItems.length
+      ? new Map(workerItems.flatMap(({ localId, update }) => update.workerKind === 'execution_run' ? [[localId, update] as const] : []))
+      : undefined;
     const follow = await defaultSessionFollowContextReconciler({
       signal,
       maxFollowContextUtf8Bytes: remainingBytes,
       deliveryIntent: contextOnlyWorkerUpdate ? 'wake' : deliveryIntent,
       ...(followDeliveries?.length ? { followDeliveries } : {}),
+      ...(preparedExecutionRunReports?.size ? { preparedExecutionRunReports } : {}),
     });
     let acceptedLiveWork: (() => void) | undefined;
-    const workerUpdateEvents = [...workerItems.map(({ localId, update }) => ({ localId, update })), ...(follow?.workerUpdateEvents ?? [])];
+    const followEvents = follow?.workerUpdateEvents ?? [];
+    const followReportIds = followEvents.length && executionRunWorkerUpdates.length
+      ? new Set(followEvents.flatMap(event => event.followInputLocalId && event.update.workerKind === 'execution_run' ? [event.localId] : []))
+      : undefined;
+    const independentWorkerItems = followReportIds?.size
+      ? workerItems.filter(item => !followReportIds.has(item.localId)) : workerItems;
+    // The compact Follow outcome can fit even when its matching parent report does not.
+    // Retire that report on the same provider acceptance without adding its body to the prompt.
+    const acceptedWorkerItems = followReportIds?.size
+      ? [...workerItems, ...executionRunWorkerUpdates.filter(({ localId }) => localId !== contextOnlyWorkerLocalId
+        && followReportIds.has(localId) && !preparedExecutionRunReports?.has(localId))]
+      : workerItems;
+    const workerUpdateEvents = [...independentWorkerItems.map(({ localId, update }) => ({ localId, update })), ...followEvents];
     return {
       updates: follow?.updates ?? [],
       ...(follow?.representedFollowLocalInputIds ? { representedFollowLocalInputIds: follow.representedFollowLocalInputIds } : {}),
       ...(follow?.withdrawnFollowLocalInputIds ? { withdrawnFollowLocalInputIds: follow.withdrawnFollowLocalInputIds } : {}),
-      workerUpdates: [...workerItems.map((item) => item.update), ...(follow?.workerUpdates ?? [])],
+      workerUpdates: [...independentWorkerItems.map((item) => item.update), ...(follow?.workerUpdates ?? [])],
       workerUpdateEvents,
       commitWorkerUpdateEvents: () => commitWorkerUpdateEvents(workerUpdateEvents),
       ...(follow?.wakeEventLocalId ? { wakeEventLocalId: follow.wakeEventLocalId } : {}),
@@ -2337,13 +2401,13 @@ async function runHostedSessionRuntime(
       },
       recheckAdmission: async (recheckSignal) => {
         if (follow && !await follow.recheckAdmission(recheckSignal)) return false;
-        for (const item of workerItems) if (!await item.recheckAdmission(recheckSignal)) return false;
+        for (const item of acceptedWorkerItems) if (!await item.recheckAdmission(recheckSignal)) return false;
         return !recheckSignal.aborted;
       },
       acknowledgeAccepted: (input, pendingSettlement) => {
         acceptedLiveWork?.();
         follow?.acknowledgeAccepted(input, pendingSettlement);
-        for (const item of workerItems) item.acknowledgeAccepted();
+        for (const item of acceptedWorkerItems) item.acknowledgeAccepted();
       },
     };
   };
@@ -2383,13 +2447,6 @@ async function runHostedSessionRuntime(
     };
   };
   const activityPushSender = api.push();
-  // Same rich-sender definition as the incumbent Activity owner
-  // (sendReadyWithPushNotification): null/absence means Home delivery.
-  ownerActivityDelivery = typeof activityPushSender?.sendToAllDevicesAsync === 'function'
-    || typeof activityPushSender?.sendToAllDevices === 'function'
-    ? 'rich_sender'
-    : 'home_required';
-  session.setOwnerActivityDelivery?.(ownerActivityDelivery);
   const roleAccountScopeKey = sessionOpenContext.scopeKey;
   const roleAccountLifetimeToken = sessionOpenContext.lifetimeToken;
   const readRoleAccountSnapshot = () => {
@@ -2448,7 +2505,7 @@ async function runHostedSessionRuntime(
       }
     },
     readDefaultEngine: () => ({ agentTargetKey: modelTargetKey }),
-    readAppliedChildSelection: () => readAppliedChildSelection(),
+    readAppliedChildSelection: options => readAppliedChildSelection(options),
     readAgentCatalogSnapshot: () => config.pluginRuntimeRegistryLease?.registry.contributes ?? readAgentCatalogSnapshot(),
     readOrganization: (signal) => session.readRolePromptOrganization(signal),
   });
@@ -2702,7 +2759,9 @@ async function runHostedSessionRuntime(
       signal.addEventListener('abort', abort, { once: true });
       if (signal.aborted) abort();
       try {
+        const scheduledWakes = startupInputRefusal ? undefined : readScheduledWakes();
         return await Promise.race([
+          ...(scheduledWakes ? [scheduledWakes.waitForDue(controller.signal)] : []),
           // Retain a change between passes until taken; a refused host has no context to take.
           sessionFollowWake.waitForChange(startupInputRefusal
             ? sessionFollowWake.readGeneration() : observedSessionFollowWakeGeneration, controller.signal),
@@ -2717,6 +2776,13 @@ async function runHostedSessionRuntime(
     },
     takeContextOnlyInput: async (signal) => {
       if (startupInputRefusal) return null;
+      const target = session;
+      await readScheduledWakes()?.flushDue((input) => {
+        if (target !== session || signal.aborted) return Promise.resolve({ status: 'held', localId: input.localId, code: 'session_input_target_unavailable' });
+        return target.enqueueSessionUserMessageWithDisposition({ ...input,
+          requestedAction: { v: 1, kind: 'enqueue' }, inputAdmission: buildTrustedHostSessionInputAdmissionV1(null),
+        });
+      }, signal);
       const source = await readWorkflowInputPort()?.take(signal)
         ?? await currentLifecycleSession.takeExecutionRunWorkerUpdate?.(signal);
       if (signal.aborted) return null;
@@ -3138,6 +3204,7 @@ async function runHostedSessionRuntime(
     const skillSessionId = currentLifecycleSession.sessionId;
     const readAdmittedFacts = readProtectedAdmittedFacts();
     const runnerMcpSession = applyRunnerMcpSessionContext(currentLifecycleSession, {
+      ...(scheduledWakeAccountId ? { sessionWakeControl } : {}),
       ...(agentToolsDelivery !== 'unsupported' ? { publishHappierSessionTasks: makeSessionTaskPublisher(session) } : {}),
       getSessionRoleContext: () => sessionRoleContext,
       readCodingPromptBehavior: () => resolveFreshSessionSystemPrompt?.readCodingPromptBehavior?.() ?? null,
@@ -3898,8 +3965,9 @@ async function runHostedSessionRuntime(
       );
     },
     publishActive: async (target, evidence = 'runtime_apply') => {
-      const activeSelectionV1 = evidence === null
-        ? null : createActiveSelectionFact(target, evidence);
+      const activeSelectionV1 = evidence === 'retained'
+        ? latestExactActiveSelectionFact
+        : evidence === null ? null : createActiveSelectionFact(target, evidence);
       const publishActive = () => writeActiveModelFacts(target, activeSelectionV1);
       try {
         if (runtimeModelsPublisher) {
@@ -3922,7 +3990,7 @@ async function runHostedSessionRuntime(
         }
         throw error;
       }
-      if (evidence !== 'runtime_readback') {
+      if (evidence !== 'runtime_readback' && evidence !== 'retained') {
         const retainedTypedIntent = readSessionModelSelectionV2FromMetadata(modelTransitionMetadataSession.getMetadataSnapshot());
         const ref = retainedTypedIntent?.ref;
         const matchesAppliedSource = ref?.source === 'connected_account' || target.connectedAccountSelection
@@ -4077,7 +4145,8 @@ async function runHostedSessionRuntime(
 
       await traceStartupAuthority('active_model_readback', claimedSession,
         () => modelTransitionCoordinator!.reconcileRuntimeModel());
-      if (claimedSession.canWriteOwnerMetadata()) {
+      const writesOwnerMetadata = claimedSession.canWriteOwnerMetadata();
+      if (writesOwnerMetadata) {
         const activeTarget =
           modelTransitionCoordinator!.readActiveTarget();
         const activeSelection = latestExactActiveSelectionFact;
@@ -4105,17 +4174,6 @@ async function runHostedSessionRuntime(
           const publisher = runtimeModelsPublisher;
           await traceStartupAuthority('models_publication', claimedSession, () => publisher.flush());
         }
-        if (!runtimeModesPublisher && hookRuntime.modes) {
-          runtimeModesPublisher = createSessionRuntimeModesPublisher({
-            agentId: config.policyAgentId,
-            session: currentLifecycleSession,
-            source: hookRuntime.modes,
-          });
-        }
-        if (runtimeModesPublisher) {
-          const publisher = runtimeModesPublisher;
-          await traceStartupAuthority('modes_publication', claimedSession, () => publisher.flush());
-        }
       } else if (publishOwnerRuntimeFacts && initialActiveTarget.sessionBindingMetadata
         && modelTransitionCoordinator!.readActiveTarget() === initialActiveTarget
         && latestExactActiveSelectionFact === null) {
@@ -4123,6 +4181,25 @@ async function runHostedSessionRuntime(
         // coordinator confirms an applied model.
         await traceStartupAuthority('active_model_facts', claimedSession, () =>
           writeActiveModelFacts(initialActiveTarget, null));
+      }
+      if (!runtimeModesPublisher && hookRuntime.modes && (writesOwnerMetadata
+        || (publishOwnerRuntimeFacts && claimedSession.hasOwnerMetadataAuthority()))) {
+        runtimeModesPublisher = createSessionRuntimeModesPublisher({
+          agentId: config.policyAgentId,
+          session: currentLifecycleSession,
+          source: hookRuntime.modes,
+          ...(!writesOwnerMetadata && publishOwnerRuntimeFacts ? {
+            publishToDaemon: async snapshot => {
+              await publishOwnerRuntimeFacts({
+                nativeModes: { ...snapshot, agentId: config.policyAgentId, modes: snapshot.modes && [...snapshot.modes] },
+              });
+            },
+          } : {}),
+        });
+      }
+      if (runtimeModesPublisher) {
+        const publisher = runtimeModesPublisher;
+        await traceStartupAuthority('modes_publication', claimedSession, () => publisher.flush());
       }
       return publisherAuthority;
     } finally {
@@ -4208,6 +4285,7 @@ async function runHostedSessionRuntime(
     await coordinator.admitReplacementTarget(admittedTarget);
   };
   hookRuntime.setRuntimeReplacementLifecycle?.({
+    readPersonalModelSelection: () => modelTransitionCoordinator?.readReplacementPersonalModelSelection(),
     beforeReplacement: async () => {
       const epochId = `runtime-replacement:${++runtimeReplacementEpoch}`;
       activeRuntimeReplacementEpoch = epochId;
@@ -4307,7 +4385,9 @@ async function runHostedSessionRuntime(
       metadata: { runtimeDescriptorV1: descriptor }, sessionRunning: true }),
   });
   runtimePublicationMetadata = unsubscribeRuntimePublication;
-  async function readAppliedChildSelection(): Promise<ExecutionRunAppliedParentSelection> {
+  async function readAppliedChildSelection(
+    options?: Parameters<ExecutionRunAppliedParentSelectionReader>[0],
+  ): Promise<ExecutionRunAppliedParentSelection> {
     const unavailable = (
       reason: 'model_coordinator_unavailable' | 'model_transition_unavailable'
         | 'native_applied_selection_unavailable' | 'team_model_mismatch' | 'team_route_mismatch'
@@ -4327,13 +4407,14 @@ async function runHostedSessionRuntime(
     };
     await initialParentSelectionRegistration;
     if (!modelTransitionCoordinator) return unavailable('model_coordinator_unavailable');
-    const teamCredentialModel = hookRuntime.readAppliedTeamCredentialModel?.();
-    if (teamCredentialModel?.deliveryMode === 'direct') return { status: 'unavailable', reason: 'direct_custody' };
-    const before = await modelTransitionCoordinator.readAppliedTarget();
+    if (hookRuntime.readAppliedTeamCredentialModel?.()?.deliveryMode === 'direct') return { status: 'unavailable', reason: 'direct_custody' };
+    const before = await modelTransitionCoordinator.readChildStartTarget(options);
     if (before.status !== 'applied') return unavailable('model_transition_unavailable', {
       phase: 'before_connected_services', reason: before.reason,
     }, { status: 'unavailable', ...(before.failureCause ? { failureCause: before.failureCause } : {}) });
     const appliedTarget = before.target;
+    const teamCredentialModel = hookRuntime.readAppliedTeamCredentialModel?.();
+    if (teamCredentialModel?.deliveryMode === 'direct') return { status: 'unavailable', reason: 'direct_custody' };
     if (teamCredentialModel === undefined) return unavailable('native_applied_selection_unavailable');
     if (teamCredentialModel && teamCredentialModel.modelId !== appliedTarget.selection.modelId) return unavailable('team_model_mismatch');
     const modelSelection = appliedTarget.connectedAccountSelection ?? appliedTarget.selection;
@@ -4343,7 +4424,7 @@ async function runHostedSessionRuntime(
     }, { signal: startupRegistrationLifetime.signal }).catch(() => null);
     if (startupRegistrationLifetime.signal.aborted) return unavailable('session_retired');
     if (!modelTransitionCoordinator) return unavailable('model_coordinator_unavailable');
-    const after = await modelTransitionCoordinator.readAppliedTarget();
+    const after = await modelTransitionCoordinator.readChildStartTarget();
     if (connected === null) return unavailable('connected_services_read_failed');
     if (after.status !== 'applied') return unavailable('model_transition_unavailable', {
       phase: 'after_connected_services', reason: after.reason,
@@ -4454,6 +4535,9 @@ async function runHostedSessionRuntime(
       ...(typeof nativeRuntime.readTurnStartingInputId === 'function'
         ? { readTurnStartingInputId: nativeRuntime.readTurnStartingInputId.bind(nativeRuntime) }
         : {}),
+      ...(typeof nativeRuntime.readCurrentTurnAuthorityInput === 'function'
+        ? { readCurrentTurnAuthorityInput: nativeRuntime.readCurrentTurnAuthorityInput.bind(nativeRuntime) }
+        : {}),
       ...(nativeRuntime.explicitTurnCancellationSupported === false ? {} : {
         cancelActiveTurn: async (options?: Readonly<{ intent: 'stop' }>) => {
           if (options?.intent === 'stop') {
@@ -4555,6 +4639,10 @@ async function runHostedSessionRuntime(
       opts: runtimeOpts,
       config: {
         ...config,
+        onStartupSettled: () => {
+          config.onStartupSettled?.();
+          modelTransitionCoordinator?.markStartupSettled();
+        },
         ...(toolNormalizationSource ? { checkpointToolSource: toolNormalizationSource } : {}),
         mcpServerIdentities,
         readSkillDelivery: () => readAppliedSessionSkillDelivery({ current: runnerSkills,
@@ -4562,6 +4650,7 @@ async function runHostedSessionRuntime(
         skillUsageAccount: runtimeAuthority.scope === 'account' && runtimeAuthority.accountCredentials
           && readAccountIdFromToken(runtimeAuthority.accountCredentials.token)
           ? { accountId: readAccountIdFromToken(runtimeAuthority.accountCredentials.token)!,
+              serverId: currentLifecycleSession.getServerBinding().serverId,
               serverHttpBaseUrl: currentLifecycleSession.getServerBinding().serverUrl }
           : undefined,
         onRuntimeStopReady: (stop) => {

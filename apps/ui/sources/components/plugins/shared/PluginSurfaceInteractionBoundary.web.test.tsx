@@ -151,6 +151,71 @@ describe('PluginSurfaceInteractionBoundary.web', () => {
         expect(screen.findByTestId('claimant')?.props.children.join('')).toBe(`${t('pluginSurfaces.state.offline.nothingCached')} + ${t('common.retry')}`);
     });
 
+    it.each([null, 'home_unreachable'] as const)('names the Machine that is off above the content it keeps (cause %s)', async (cause) => {
+        const { PluginSurfaceInteractionBoundary } = await import('./PluginSurfaceInteractionBoundary.web');
+        const { PluginSurfaceMachineRecoveryContext, PluginSurfaceSourceCauseContext } = await import('./pluginSurfaceInteractionAvailability');
+        const screen = await renderScreen(
+            <PluginSurfaceSourceCauseContext.Provider value={cause}>
+                <PluginSurfaceMachineRecoveryContext.Provider value={{ machineSentence: 'MacBook Pro is offline', retry: { label: t('common.retry'), onPress: vi.fn() } }}>
+                    <PluginSurfaceInteractionBoundary surfaceId="pane" snapshotTitle="PRs & Issues" enabled hasContent>
+                        <span>rows</span>
+                    </PluginSurfaceInteractionBoundary>
+                </PluginSurfaceMachineRecoveryContext.Provider>
+            </PluginSurfaceSourceCauseContext.Provider>,
+        );
+        expect(screen.findByTestId('plugin-surface-machine-unavailable:pane')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('MacBook Pro is offline');
+        expect(screen.getTextContent()).toContain(t('pluginSurfaces.state.offline.reasonUsable'));
+        expect(screen.getTextContent()).toContain('rows');
+    });
+
+    it('does not call a still-usable page read-only while its Machine is unreachable', async () => {
+        // J39 p339: Connect on PRs & Issues works with the Machine offline (Connected Accounts belong to the
+        // Account), so the line names what waits for the Machine instead of a read-only mode that isn't there.
+        const { PluginSurfaceInteractionBoundary } = await import('./PluginSurfaceInteractionBoundary.web');
+        const { PluginSurfaceMachineRecoveryContext } = await import('./pluginSurfaceInteractionAvailability');
+        const retry = { label: t('common.retry'), onPress: vi.fn() };
+        const screen = await renderScreen(
+            <PluginSurfaceMachineRecoveryContext.Provider value={{ retry }}>
+                <PluginSurfaceInteractionBoundary surfaceId="usable" snapshotTitle="PRs & Issues" enabled hasContent>
+                    <span>rows</span>
+                </PluginSurfaceInteractionBoundary>
+            </PluginSurfaceMachineRecoveryContext.Provider>,
+        );
+        expect(screen.findByTestId('plugin-surface-snapshot:usable')?.props).toMatchObject({ inert: false });
+        expect(screen.findByTestId('plugin-surface-machine-unavailable:usable')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('pluginSurfaces.state.offline.reasonUsable'));
+        expect(screen.getTextContent()).not.toContain(t('pluginSurfaces.state.offline.reason'));
+        await screen.update(
+            <PluginSurfaceMachineRecoveryContext.Provider value={{ retry }}>
+                <PluginSurfaceInteractionBoundary surfaceId="usable" snapshotTitle="PRs & Issues" enabled={false} hasContent>
+                    <span>rows</span>
+                </PluginSurfaceInteractionBoundary>
+            </PluginSurfaceMachineRecoveryContext.Provider>,
+        );
+        // An inert snapshot is read-only, and says so.
+        expect(screen.getTextContent()).toContain(t('pluginSurfaces.state.offline.reason'));
+    });
+
+    it('says nothing is offline while its chosen source is still connecting (Design home "Plugin runs on" resolving)', async () => {
+        const { PluginSurfaceInteractionBoundary } = await import('./PluginSurfaceInteractionBoundary.web');
+        const { PluginSurfaceSourceCauseContext } = await import('./pluginSurfaceInteractionAvailability');
+        const { useClaimedPluginUiSurfaceNotice } = await import('@happier-dev/plugin-ui/advanced');
+        function Claimant() {
+            return <span data-testid="claimant">{useClaimedPluginUiSurfaceNotice(true) ?? 'own loading'}</span>;
+        }
+        const screen = await renderScreen(
+            <PluginSurfaceSourceCauseContext.Provider value="connecting">
+                <PluginSurfaceInteractionBoundary surfaceId="design-home" snapshotTitle="Design" enabled={false} hasContent>
+                    <Claimant />
+                </PluginSurfaceInteractionBoundary>
+            </PluginSurfaceSourceCauseContext.Provider>,
+        );
+        expect(screen.findByTestId('claimant')?.props.children).toBe('own loading');
+        expect(screen.findByTestId('plugin-surface-offline-summary:design-home')).toBeNull();
+        expect(screen.findByTestId('plugin-surface-snapshot:design-home')?.props).toMatchObject({ inert: true });
+    });
+
     it('keeps an offline summary perceivable while the executable snapshot is inert', async () => {
         const { PluginSurfaceInteractionBoundary } = await import('./PluginSurfaceInteractionBoundary.web');
         const offlineSnapshot = (enabled: boolean) => (

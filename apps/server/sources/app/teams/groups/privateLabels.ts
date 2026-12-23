@@ -8,7 +8,6 @@ import {
     serializePrivateLabelStoredV1,
     validatePrivateLabelStoredForModeV1,
 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { prepareSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { TeamGroupLabelProjectionV1 } from '@happier-dev/protocol/teams';
 import {
     AccountRecipientKeyUnavailableError,
@@ -107,7 +106,7 @@ export async function prepareTeamGroupLabelsForHumanWriteInTx(params: Readonly<{
         for (const label of supplied) {
             const envelopes = toEnvelopeRows(label);
             if (envelopes === null || readRequiredPrivateLabelRecipientEnvelopeRejectionV1({
-                expectedRecipientAccountIds, envelopes, recipientsById,
+                expectedRecipientAccountIds, envelopes, recipientsById, authorAccountId: params.authorAccountId,
             }) !== null) return { kind: 'invalid_recipients' };
         }
     }
@@ -136,6 +135,7 @@ async function sealTeamGroupNameToCurrentAudienceInTx(params: Readonly<{
     const recipients = await readPrivateLabelRecipientEnvelopeCensusInTx(params.tx, {
         ...(params.ownerAccountId === undefined ? {} : { ownerAccountId: params.ownerAccountId }),
         teamIds: [params.teamId],
+        purpose: 'team-seal',
     });
     if (recipients.length === 0) {
         return { kind: 'recipient_unavailable' };

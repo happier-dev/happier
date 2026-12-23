@@ -27,6 +27,8 @@ import { PluginContentNotImportedV1Schema, PluginGitCatalogPointerV1Schema, Plug
 import { WorkflowDefinitionV1Schema } from '../workflows/workflowV1.js';
 import { projectRegistryAssetPackListingV1, RegistryAssetPackListingV1Schema, RegistryAssetPackPayloadV1Schema } from './registryAssetPackV1.js';
 import { RegistryWorkflowPublicationV1Schema } from './registryWorkflowPublicationV1.js';
+import { CommunityIndexCreatorProfileV1Schema } from './communityIndexCreatorProfileV1.js';
+import { CommunityIndexListingDetailsV1Schema } from './communityIndexListingMetadataV1.js';
 export { RegistryGitTreeRefV1Schema, WellKnownSkillRefV1Schema, RegistrySkillContentRefV1Schema,
   RegistryContentRefV1Schema, RegistryItemPointerV1Schema } from './registryContentRefV1.js';
 export type { WellKnownSkillRefV1, RegistrySkillContentRefV1, RegistryContentRefV1, RegistryItemPointerV1 } from './registryContentRefV1.js';
@@ -105,6 +107,7 @@ export const RegistryItemSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   flags: z.optional(z.strictObject({ deprecated: z.optional(z.literal(true)), pick: z.optional(z.literal(true)) })),
   problem: z.optional(RegistryItemProblemV1Schema),
   appMetadata: z.optional(z.strictObject({ category: z.optional(z.string()), tags: z.optional(z.array(z.string())),
+    catalogTemplateLicense: z.optional(z.string().check(z.minLength(1))),
     upstreamIcon: z.optional(z.string()), upstreamMinimumVersion: z.optional(z.string()),
     containerPort: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(65535))),
     architectures: z.optional(z.array(z.enum(['amd64', 'arm64']))) })),
@@ -234,11 +237,13 @@ export const RegistryItemPayloadV1Schema = lazyZodSchema(() => z.union([z.discri
   z.strictObject({ kind: z.literal('plugin'), git: PluginGitCatalogSourceV1Schema, catalog: PluginGitCatalogPointerV1Schema }),
 ]));
 export type RegistryItemPayloadV1 = z.infer<typeof RegistryItemPayloadV1Schema>;
-const isWave2CommunityPayloadV1 = (payload: RegistryItemPayloadV1): payload is Extract<RegistryItemPayloadV1, { kind: Wave2CommunityArtifactKindV1 }> =>
+export const isWave2CommunityPayloadV1 = (payload: RegistryItemPayloadV1): payload is Extract<RegistryItemPayloadV1, { kind: Wave2CommunityArtifactKindV1 }> =>
   isWave2CommunityArtifactKindV1(payload.kind);
 export const RegistryItemV1Schema = lazyZodSchema(() => z.strictObject({
   summary: RegistryItemSummaryV1Schema, payload: RegistryItemPayloadV1Schema,
   fetchedAt: z.number().check(z.int(), z.nonnegative()),
+  creatorProfile: z.optional(CommunityIndexCreatorProfileV1Schema),
+  listingDetails: z.optional(CommunityIndexListingDetailsV1Schema),
 }).check(z.superRefine((item, ctx) => {
   const version = item.payload.kind === 'skill' ? item.payload.skill.ref.kind === 'gitTree' ? item.payload.skill.ref.commit : item.payload.skill.ref.digest
     : item.payload.kind === 'app' ? item.payload.ref.kind === 'gitTree' ? item.payload.ref.commit

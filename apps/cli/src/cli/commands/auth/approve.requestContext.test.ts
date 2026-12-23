@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -117,10 +118,10 @@ describe('auth approve request pairing context', () => {
       authenticatedRequests += 1;
       if (request.headers.authorization !== `Bearer ${token}`) await reply.code(401).send();
     });
-    app.get('/v1/features', async () => ({ features: {}, capabilities: { serverIdentity: { serverIdentityId: advertisedHomeId } } }));
+    app.get('/v1/features', async () => ({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: advertisedHomeId } } }));
     app.get('/v1/features/authenticated', async () => ({
       features: {},
-      capabilities: { serverIdentity: { serverIdentityId: home.homeServerIdentityId } },
+      capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: home.homeServerIdentityId } },
       homeConnectionDescriptor: home,
     }));
     app.post('/v1/auth/request', async () => ({ state: 'requested' }));
@@ -281,7 +282,7 @@ describe('auth approve request pairing context', () => {
         if (target.pathname === '/v1/features/authenticated') {
           return Response.json({
             features: { auth: { pairing: { boundQrV2: { enabled: true } } } },
-            capabilities: { serverIdentity: { serverIdentityId: home.homeServerIdentityId } },
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: home.homeServerIdentityId } },
             homeConnectionDescriptor: home,
           });
         }

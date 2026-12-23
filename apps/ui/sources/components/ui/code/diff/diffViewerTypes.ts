@@ -168,3 +168,5 @@ export type TextDiffViewerProps = DiffViewerBaseProps & Readonly<{
 }>;
 
 export type DiffViewerProps = UnifiedDiffViewerProps | TextDiffViewerProps;
+
+export const DIFF_FILE_LIST_VIRTUALIZATION_MIN_FILES = 20;

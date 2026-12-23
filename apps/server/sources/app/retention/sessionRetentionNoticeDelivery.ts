@@ -62,8 +62,9 @@ export async function readSessionRetentionNoticeDeadline(
     identity: SessionRetentionNoticeIdentity,
     accountId: string,
     servedAt: Date,
+    reader: Pick<Tx, 'simpleCache'> = db,
 ): Promise<Readonly<{ deadline: number; recorded: boolean }>> {
-    const row = await db.simpleCache.findUnique({ where: { key: noticeKey(accountId) }, select: { value: true } });
+    const row = await reader.simpleCache.findUnique({ where: { key: noticeKey(accountId) }, select: { value: true } });
     const stored = noticeDeadline(identity, policyVersion(identity), row?.value);
     return stored === null
         ? { deadline: servedAt.getTime() + identity.noticeDays * RETENTION_DAY_MS, recorded: false }

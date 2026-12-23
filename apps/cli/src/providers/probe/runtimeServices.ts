@@ -48,7 +48,8 @@ import type { ProviderModelLoadCatalogPort } from '@/providers/modelManagement/l
 import { projectProviderCatalogPresentation } from '@/providers/catalog';
 import { createProviderRuntimeStateStore, type ProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { createProviderCatalogAdmissionError as catalogAdmissionError, readProviderSettingsForCli } from '@/providers/settings/read';
+import { projectAccountProviderConnectionModelsV1 } from '@happier-dev/protocol/providers/catalog/accountModelProjectionV1';
+import { createProviderCatalogAdmissionError as catalogAdmissionError, readProviderProjectionSnapshot, readProviderSettingsForCli } from '@/providers/settings/read';
 import { prepareProviderConnectionsCatalogForCli, refreshProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import type { SavedSecretCatalogResourceInputV1 } from '@/settings/secrets/savedSecretCatalog';
 import { acquireSavedSecretMaterializerForOperation, type SavedSecretOperationReferenceV1 } from '@/settings/secrets/savedSecretCatalogRead';
@@ -125,9 +126,16 @@ import {
   resolveManagedProviderPurposeBindingSnapshot,
 } from '@/providers/managed/resolvePurposeBindingSnapshot';
 
+type AdmittedProbeSecretMaterial = Readonly<{
+  snapshot: ActiveAccountSettingsSnapshot;
+  resolveSavedSecretMaterializer: NonNullable<ProviderProbeOperationScope['resolveSavedSecretMaterializer']>;
+  release(): void;
+}>;
+
 type SavedResolution = Readonly<{
   savedSecretSnapshot?: ActiveAccountSettingsSnapshot;
   resolveSavedSecretMaterializer?: ProviderProbeOperationScope['resolveSavedSecretMaterializer'];
+  acquireProbeSecretMaterial?: () => AdmittedProbeSecretMaterial;
   request: ResolvedProviderProbeRpcRequest;
   connection: ResolvedProviderConnectionRecord;
   providerSettings: ProviderSettingsV1;
@@ -188,6 +196,7 @@ export type RuntimeProviderCatalogContext =
       catalogRuntimeRecord: ProviderCatalogRuntimeStateRecordV1 | null;
       catalogRuntimeKey: ProviderCatalogRuntimeStateRecordV1['key'] | null;
       modelNameCatalog?: ReturnType<typeof readProviderModelNameCatalog>;
+      observationError?: ProviderErrorV1;
       sourceFingerprints?: ProviderSecurityFingerprintValuesV1;
     }>;
 
@@ -220,7 +229,8 @@ export type RuntimeProviderServices = Readonly<{
     scope: Omit<RuntimeProviderOperationScope, 'lifetime'>,
     signal: AbortSignal,
   ): Promise<ProviderBatchResultV1>;
-  refreshUsage(request: DaemonProviderUsageRefreshRequestV1, waiterLifetime?: ProviderProbeWaiterLifetime): Promise<DaemonProviderUsageRefreshResponseV1>;
+  refreshUsage(request: DaemonProviderUsageRefreshRequestV1, waiterLifetime?: ProviderProbeWaiterLifetime,
+    accountScope?: Omit<RuntimeProviderOperationScope, 'lifetime'>): Promise<DaemonProviderUsageRefreshResponseV1>;
   probe(
     rawInput: unknown,
     trigger?: 'manual_refresh' | 'enable',
@@ -1068,10 +1078,11 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
     mode: SavedProbeMode = 'catalog',
     scope: RuntimeProviderOperationScope,
     admittedSnapshot?: ActiveAccountSettingsSnapshot,
+    admittedPrimaryCredential?: RuntimeProviderSavedSecretAdmission,
   ): Promise<SavedResolutionResult> {
     const context = await resolveConnectionContext(identity, scope);
     if (!context.ok) return context;
-    return resolveSavedFromAdmittedContext(identity, context.value, mode, scope, admittedSnapshot);
+    return resolveSavedFromAdmittedContext(identity, context.value, mode, scope, admittedSnapshot, admittedPrimaryCredential);
   }
 
   async function resolveSavedFromAdmittedContext(
@@ -1109,20 +1120,45 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         if (admission.ok) savedSecretSnapshot = admission.snapshot;
         return admission;
       });
-    // This closure belongs to the admitted phase. Metadata resolution leaves it
-    // unused; all authenticated requests in the phase share its acquisition.
-    let materializer: ReturnType<typeof acquireSavedSecretMaterializerForOperation> | undefined;
-    const resolveSavedSecretMaterializer = (signal?: AbortSignal) => materializer ??= acquireSavedSecretMaterializerForOperation({
-      snapshot: savedSecretSnapshot,
-      references,
-      operationContext: scope.savedSecretOperationContext ?? undefined,
-      secretSources: input.secretSources,
-      signal,
-      isCurrent: () => (scope.getAccountSettingsSnapshot ?? getSnapshot)()?.scopeKey === savedSecretSnapshot.scopeKey
-        && !signal?.aborted,
-    });
+    const createMaterializerResolver = (materialSnapshot: ActiveAccountSettingsSnapshot) => {
+      // This closure belongs to the admitted phase. Metadata resolution leaves it
+      // unused; all authenticated requests in the phase share its acquisition.
+      let materializer: ReturnType<typeof acquireSavedSecretMaterializerForOperation> | undefined;
+      return (signal?: AbortSignal) => materializer ??= acquireSavedSecretMaterializerForOperation({
+        snapshot: materialSnapshot,
+        references,
+        operationContext: scope.savedSecretOperationContext ?? undefined,
+        secretSources: input.secretSources,
+        signal,
+        isCurrent: () => (scope.getAccountSettingsSnapshot ?? getSnapshot)()?.scopeKey === materialSnapshot.scopeKey
+          && !signal?.aborted,
+      });
+    };
+    const resolveSavedSecretMaterializer = createMaterializerResolver(savedSecretSnapshot);
+    // Active snapshot refreshes retire and zero shared DEK buffers in place.
+    // An admitted probe copies only its live DEKs for the duration of the
+    // scheduled transport and zeroes those copies when that refresh settles.
+    const acquireProbeSecretMaterial = (): AdmittedProbeSecretMaterial => {
+      const clonedKeys: Uint8Array[] = [];
+      const savedSecretResources = savedSecretSnapshot.savedSecretResources?.map(resource => {
+        if (!resource.resourceDataKey) return resource;
+        const resourceDataKey = new Uint8Array(resource.resourceDataKey);
+        clonedKeys.push(resourceDataKey);
+        return { ...resource, resourceDataKey };
+      });
+      const isolatedSnapshot = savedSecretResources
+        ? { ...savedSecretSnapshot, savedSecretResources }
+        : savedSecretSnapshot;
+      return {
+        snapshot: isolatedSnapshot,
+        resolveSavedSecretMaterializer: createMaterializerResolver(isolatedSnapshot),
+        release() {
+          for (const key of clonedKeys) key.fill(0);
+        },
+      };
+    };
     return resolved.ok
-      ? { ok: true, value: { ...resolved.value, savedSecretSnapshot, resolveSavedSecretMaterializer } }
+      ? { ok: true, value: { ...resolved.value, savedSecretSnapshot, resolveSavedSecretMaterializer, acquireProbeSecretMaterial } }
       : resolved;
   }
 
@@ -1179,7 +1215,8 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         source?.matches ? operationScope.admittedPrimaryCredential : undefined)
       : undefined;
     const projection = await projectPresentationCatalogContext(identity, context,
-      runtimeStateOverride ?? await runtimeStore.read(), settingsBasis?.modelNameCatalog, resolveLocalCatalog);
+      runtimeStateOverride ?? await runtimeStore.read(), settingsBasis?.modelNameCatalog, resolveLocalCatalog,
+      Boolean(operationScope.savedSecretOperationContext?.selectedProviderConnection));
     return projection.status === 'success' && source
       ? { ...projection, sourceFingerprints: source.fingerprints } : projection;
   };
@@ -1190,40 +1227,111 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
     runtimeState: ProviderRuntimeStateFileV1,
     modelNameCatalog?: ReturnType<typeof readProviderModelNameCatalog>,
     resolveLocalCatalog?: () => Promise<SavedResolutionResult>,
+    selectedConnection = false,
   ) {
-    // A remote gateway has no local probe observation to authorize. Its
-    // executing Machine owns probes; presentation consumes the saved grant.
+    const configurationOnly = () => ({
+      status: 'success' as const,
+      connection: context.connection,
+      modelNameCatalog: modelNameCatalog ?? readProviderModelNameCatalog(context.registry),
+      providerSettings: context.providerSettings,
+      runtimeState,
+      allowedObservationAuthorizationFingerprints: [] as const,
+      expectedEndpointObservations: [] as const,
+      catalogFingerprint: null,
+      catalogRuntimeRecord: null,
+      catalogRuntimeKey: null,
+    });
     if (!context.connection.authorization.authorized
       || isRemoteProviderGatewayPlacement(context.connection.connection.gatewayPlacement, identity.machineId)) {
-      return {
-        status: 'success' as const,
-        connection: context.connection,
-        modelNameCatalog: modelNameCatalog ?? readProviderModelNameCatalog(context.registry),
-        providerSettings: context.providerSettings,
-        runtimeState,
-        allowedObservationAuthorizationFingerprints: [] as const,
-        expectedEndpointObservations: [] as const,
-        catalogFingerprint: null,
-        catalogRuntimeRecord: null,
-        catalogRuntimeKey: null,
-      };
+      return configurationOnly();
     }
     const resolved = resolveLocalCatalog ? await resolveLocalCatalog()
       : await resolveSavedFromConnectionContext(identity, context, 'catalog');
-    if (!resolved.ok) return { status: 'error' as const, error: resolved.error };
+    if (!resolved.ok) {
+      // Manual rows belong to the requester. No probe observation is admitted.
+      if (selectedConnection && (resolved.error.code === 'provider_secret_unavailable' || resolved.error.code === 'provider_secret_missing')) {
+        return { ...configurationOnly(), observationError: resolved.error };
+      }
+      return { status: 'error' as const, error: resolved.error };
+    }
     return projectResolvedCatalogContext(identity, resolved.value, runtimeState, modelNameCatalog);
   }
 
-  const runResolvedCatalogProbe = createResolvedProviderProbeRunner({
+  const runScheduledProbeWithSecretMaterial = (
+    catalog: SavedResolution,
+    operationScope: RuntimeProviderOperationScope,
+    trigger: 'enable' | 'detail_open' | 'picker_open' | 'manual_refresh',
+    waiterLifetime: ProviderProbeWaiterLifetime | undefined,
+    operationLifetime: RuntimeProviderOperationScope['lifetime'],
+    run: Readonly<{
+      refresh: Parameters<typeof createResolvedProviderProbeRunner>[0]['refresh'];
+      schedule: Parameters<typeof createResolvedProviderProbeRunner>[0]['schedule'];
+    }>,
+  ): Promise<ProviderCatalogRefreshResult> => {
+    const material = catalog.acquireProbeSecretMaterial?.();
+    let ownedByRefresh = false;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      material?.release();
+    };
+    const resolveSavedSecretMaterializer = material?.resolveSavedSecretMaterializer ?? catalog.resolveSavedSecretMaterializer;
+    const runner = createResolvedProviderProbeRunner({
+      refresh: (request, lifetime) => {
+        ownedByRefresh = true;
+        try {
+          return run.refresh(request, lifetime).finally(release);
+        } catch (error) {
+          release();
+          throw error;
+        }
+      },
+      schedule: run.schedule,
+    });
+    let pending: Promise<ProviderCatalogRefreshResult>;
+    try {
+      pending = runner({
+        ...catalog.request,
+        operationScope: {
+          ...operationScope,
+          ...(resolveSavedSecretMaterializer ? { resolveSavedSecretMaterializer } : {}),
+        },
+      }, trigger, waiterLifetime, operationLifetime);
+    } catch (error) {
+      if (!ownedByRefresh) release();
+      throw error;
+    }
+    if (!ownedByRefresh) {
+      void pending.finally(() => {
+        if (!ownedByRefresh) release();
+      });
+    }
+    return pending;
+  };
+
+  const runResolvedCatalogProbe = (
+    catalog: SavedResolution,
+    operationScope: RuntimeProviderOperationScope,
+    trigger: 'enable' | 'detail_open' | 'picker_open' | 'manual_refresh',
+    waiterLifetime: ProviderProbeWaiterLifetime | undefined,
+    operationLifetime: RuntimeProviderOperationScope['lifetime'],
+  ) => runScheduledProbeWithSecretMaterial(catalog, operationScope, trigger, waiterLifetime, operationLifetime, {
     refresh: (request, lifetime) => catalogService.refresh({
       ...request,
       ...(lifetime?.signal ? { signal: lifetime.signal } : {}),
       ...(lifetime ? { wallDeadlineAtMs: lifetime.wallDeadlineAtMs } : {}),
     }),
-    schedule: (key, trigger, operation, options) => scheduler.runCatalog(key, trigger, operation, options),
+    schedule: (key, t, operation, options) => scheduler.runCatalog(key, t, operation, options),
   });
 
-  const runResolvedHealthProbe = createResolvedProviderProbeRunner({
+  const runResolvedHealthProbe = (
+    health: SavedResolution,
+    operationScope: RuntimeProviderOperationScope,
+    trigger: 'enable' | 'detail_open' | 'picker_open' | 'manual_refresh',
+    waiterLifetime: ProviderProbeWaiterLifetime | undefined,
+    operationLifetime: RuntimeProviderOperationScope['lifetime'],
+  ) => runScheduledProbeWithSecretMaterial(health, operationScope, trigger, waiterLifetime, operationLifetime, {
     refresh: (request, lifetime) => request.probes.length === 1
       ? healthProbeService.refresh({
           ...request,
@@ -1231,7 +1339,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
           ...(lifetime ? { wallDeadlineAtMs: lifetime.wallDeadlineAtMs } : {}),
         })
       : Promise.resolve({ status: 'not_supported' as const }),
-    schedule: (key, trigger, operation, options) => scheduler.runHealth(key, trigger, operation, options),
+    schedule: (key, t, operation, options) => scheduler.runHealth(key, t, operation, options),
   });
 
   async function readPlacedGatewayCatalog<T extends ProviderCatalogRefreshResult | ProviderSavedModelsRpcResult | DaemonProviderModelProjectionResponseV1>(
@@ -1445,13 +1553,14 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
 
   async function refreshUsage(request: DaemonProviderUsageRefreshRequestV1,
     waiterLifetime?: ProviderProbeWaiterLifetime,
+    accountScope?: Omit<RuntimeProviderOperationScope, 'lifetime'>,
   ): Promise<DaemonProviderUsageRefreshResponseV1> {
     const identity = 'connectionId' in request ? request : { machineId: request.machineId };
     if (!isProviderFeatureEnabled()) return { status: 'error',
       error: createProviderErrorV1('provider_feature_disabled', identity) };
     if (identity.machineId !== input.machineId) return { status: 'error',
       error: createProviderErrorV1('provider_not_enabled_on_machine', identity) };
-    const scope = withOperationLifetime(undefined, waiterLifetime?.signal);
+    const scope = { ...withOperationLifetime(undefined, waiterLifetime?.signal), ...accountScope };
     if ('connectedAccountSource' in request) {
       return readConnectedAccountProviderUsage({ selected: request.connectedAccountSource, machineId: request.machineId,
         authority: input.connectedAccountUsage, resolveRegistry, resolveParsers: resolveContributedUsageParsers, client,
@@ -1459,7 +1568,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         isCurrent: () => waiterLifetime?.isCurrent?.() !== false });
     }
     const identityForConnection = request;
-    const unavailable = await refreshAmbientCatalog(identityForConnection, scope.lifetime);
+    const unavailable = scope.getAccountSettingsSnapshot ? null : await refreshAmbientCatalog(identityForConnection, scope.lifetime);
     if (unavailable) return { status: 'error', error: unavailable };
     const context = await resolveConnectionContext(identityForConnection, scope);
     if (!context.ok) return { status: 'error', error: context.error };
@@ -1482,6 +1591,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         if (!snapshot) return { ok: false, error: authorizationChanged(identityForConnection, 'account_snapshot_unavailable') };
         return admitRuntimeProviderSavedSecret({ connection, providerSettings, snapshot,
           getAccountSettingsSnapshot: context.value.readSnapshot, lifetime: scope.lifetime, usageSourceId,
+          ...(scope.getAccountSettingsSnapshot ? { operationContext: scope.savedSecretOperationContext ?? null } : {}),
         });
       },
     });
@@ -1508,22 +1618,21 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         const remote = await readPlacedGatewayCatalog(identity, context.value,
           (reader, target, signal) => reader.probe(target, signal));
         if (remote) return remote;
-        const resolved = await resolveSaved(identity, 'catalog', {
+        const resolved = await resolveSavedFromAdmittedContext(identity, context.value, 'catalog', {
           ...scope, registry: context.value.registry,
           accountSettingsBasis: context.value.accountSettingsBasis,
           dnsEvidenceByConnectionId: new Map([[identity.connectionId, context.value.dnsEvidenceByEndpointUrl]]),
         });
         if (!resolved.ok) return { status: 'error', error: resolved.error };
-        const result = await runResolvedCatalogProbe({ ...resolved.value.request, operationScope: {
+        const result = await runResolvedCatalogProbe(resolved.value, {
           ...scope,
           registry: resolved.value.registry,
-          resolveSavedSecretMaterializer: resolved.value.resolveSavedSecretMaterializer,
           ...(resolved.value.accountSettingsBasis ? { accountSettingsBasis: resolved.value.accountSettingsBasis } : {}),
           dnsEvidenceByConnectionId: new Map([[identity.connectionId, resolved.value.dnsEvidenceByEndpointUrl]]),
           // Shared scheduler work retains the containing deadline, independently
           // of one waiter's cancellation interest.
           lifetime: { wallDeadlineAtMs: scope.lifetime.wallDeadlineAtMs, diagnostics },
-        } }, trigger, waiterLifetime, scope.lifetime);
+        }, trigger, waiterLifetime, scope.lifetime);
         if (result.status !== 'success') return result;
         const { loadedInstanceIds: _loadedInstanceIds, ...response } = result;
         return response;
@@ -1564,12 +1673,23 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
     identity: Readonly<{ connectionId: string; machineId: string }>,
     trigger: 'detail_open' | 'picker_open' | 'manual_refresh',
     scope?: RuntimeProviderOperationScope,
+    admittedCatalog?: SavedResolution,
   ): Promise<ProviderErrorV1 | null> => {
     let catalogUsable = false;
+    let healthSecretMaterial: AdmittedProbeSecretMaterial | undefined;
     try {
       const operationScope = withOperationLifetime(scope);
-      const catalog = await resolveSaved(identity, 'catalog', operationScope);
+      const catalog: SavedResolutionResult = admittedCatalog
+        ? { ok: true, value: admittedCatalog }
+        : await resolveSaved(identity, 'catalog', operationScope);
       if (!catalog.ok) return catalog.error;
+      const healthProbe = savedProbeDeclarations(catalog.value.connection).health;
+      const needsSeparateHealthProbe = Boolean(healthProbe && !catalog.value.request.probes.some(probe =>
+        probe.endpointTemplateId === healthProbe.endpointTemplateId
+        && probe.path === healthProbe.path && probe.parser === healthProbe.parser));
+      if (needsSeparateHealthProbe) {
+        healthSecretMaterial = catalog.value.acquireProbeSecretMaterial?.();
+      }
       const resolvedDnsEvidenceByConnectionId = operationScope.dnsEvidenceByConnectionId
         ?? new Map([[identity.connectionId, catalog.value.dnsEvidenceByEndpointUrl]]);
       const resolvedAccountSettingsBasis = operationScope.accountSettingsBasis
@@ -1578,7 +1698,6 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         const admittedScope: RuntimeProviderOperationScope = {
           ...operationScope,
           registry: catalog.value.registry,
-          resolveSavedSecretMaterializer: catalog.value.resolveSavedSecretMaterializer,
           ...(operationScope.resolveContributedCatalogParsers
             ? { resolveContributedCatalogParsers: operationScope.resolveContributedCatalogParsers }
             : {}),
@@ -1592,7 +1711,8 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
           lifetime: { wallDeadlineAtMs: operationScope.lifetime.wallDeadlineAtMs },
         };
         const catalogRefresh = await runResolvedCatalogProbe(
-          { ...catalog.value.request, operationScope: admittedScope },
+          catalog.value,
+          admittedScope,
           trigger,
           undefined,
           admittedScope.lifetime,
@@ -1603,10 +1723,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       // independent row fact and must never turn that catalog into a failed
       // projection, even when health resolution, admission, or transport fails.
       catalogUsable = true;
-      const healthProbe = savedProbeDeclarations(catalog.value.connection).health;
-      if (!healthProbe || catalog.value.request.probes.some(probe =>
-        probe.endpointTemplateId === healthProbe.endpointTemplateId
-        && probe.path === healthProbe.path && probe.parser === healthProbe.parser)) return null;
+      if (!needsSeparateHealthProbe) return null;
       const health = await resolveSaved(identity, 'health', {
         ...operationScope,
         registry: catalog.value.registry,
@@ -1614,12 +1731,11 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
           ? { accountSettingsBasis: resolvedAccountSettingsBasis }
           : {}),
         dnsEvidenceByConnectionId: resolvedDnsEvidenceByConnectionId,
-      }, catalog.value.savedSecretSnapshot);
+      }, healthSecretMaterial?.snapshot ?? catalog.value.savedSecretSnapshot);
       if (!health.ok || health.value.request.probes.length !== 1) return null;
       const admittedScope: RuntimeProviderOperationScope = {
         ...operationScope,
         registry: health.value.registry,
-        resolveSavedSecretMaterializer: health.value.resolveSavedSecretMaterializer,
         ...(operationScope.resolveContributedCatalogParsers
           ? { resolveContributedCatalogParsers: operationScope.resolveContributedCatalogParsers }
           : {}),
@@ -1630,7 +1746,8 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         lifetime: { wallDeadlineAtMs: operationScope.lifetime.wallDeadlineAtMs },
       };
       await runResolvedHealthProbe(
-        { ...health.value.request, operationScope: admittedScope },
+        health.value,
+        admittedScope,
         trigger,
         undefined,
         admittedScope.lifetime,
@@ -1638,12 +1755,15 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       return null;
     } catch {
       return catalogUsable ? null : providerProbeUnavailable(identity).error;
+    } finally {
+      healthSecretMaterial?.release();
     }
   };
 
   const modelLoadCatalog = createProviderModelLoadCatalogPort<unknown>({
     resolveSaved: async ({ connectionId, machineId, scope }) => {
-      const resolved = await resolveSaved({ connectionId, machineId }, 'catalog', scope);
+      const resolved = await resolveSaved({ connectionId, machineId }, 'catalog', scope,
+        undefined, scope.admittedPrimaryCredential);
       if (!resolved.ok) throw new ProviderProbeRpcResolutionError(resolved.error);
       return resolved.value.request;
     },
@@ -1713,8 +1833,9 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         ? 'hidden_all_agents'
         : 'visible';
     };
+    const modelLoad = projectProviderModelLoadCapability(context.connection, input.modelLoadEnabled?.() === true);
     const models = [
-      ...projected.rows.map(({ row, catalog: rowCatalog, loadState }) => ({
+      ...projected.rows.map(({ row, catalog: rowCatalog, loadState, loadedInstance }) => ({
         id: row.descriptor.id,
         descriptor: projectProviderModelGenerationSettings(row.descriptor, context.connection.connection.modelSettings?.[row.descriptor.id]),
         ...(row.descriptor.name ? { name: row.descriptor.name } : {}),
@@ -1724,6 +1845,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
           && !row.sources.manual
           && row.confidence !== 'verified_static',
         loadState,
+        ...(modelLoad.canUnload && loadedInstance ? { unloadInstanceId: row.descriptor.id } : {}),
         visibility: visibility(row.descriptor.id),
       })),
       ...projected.staleRows.map(({ row, loadState }) => ({
@@ -1765,7 +1887,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         }),
       } : {}),
       manualModelPolicy: sourceCatalog(context.connection).manualModelPolicy,
-      modelLoadAction: projectProviderModelLoadCapability(context.connection, input.modelLoadEnabled?.() === true).action,
+      modelLoadAction: modelLoad.action,
       models,
     };
   };
@@ -1775,6 +1897,30 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
     models: async (identity, signal): Promise<ProviderSavedModelsRpcResult> => {
       if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
       const operationScope = { ...withOperationLifetime(undefined, signal), ...scope };
+      const operation = operationScope.savedSecretOperationContext;
+      const selected = operation?.selectedProviderConnection;
+      if (selected && operation) {
+        if (operationScope.forceRefresh || selected.machineId !== identity.machineId
+          || selected.catalog.connections[0]?.id !== identity.connectionId) {
+          return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', identity) };
+        }
+        const snapshot = readProviderProjectionSnapshot(operation);
+        const selectedScope = { ...operationScope, getAccountSettingsSnapshot: () => snapshot };
+        const resolved = await resolveConnectionContext(identity, selectedScope);
+        if (!resolved.ok) return { status: 'error', error: resolved.error };
+        const { connection, snapshot: admitted } = resolved.value;
+        const catalog = admitted?.providerConnectionsCatalog;
+        if (catalog?.status !== 'ready') return { status: 'error', error: createProviderErrorV1('provider_catalog_unavailable', identity) };
+        const source = connection.source.kind === 'contribution' ? connection.source.definition : connection.source.template;
+        const models = projectAccountProviderConnectionModelsV1({ catalog: catalog.catalog, connection: connection.connection, source });
+        if (!models.length && 'probes' in source.catalog) {
+          const admission = await resolveSavedFromAdmittedContext(identity, resolved.value, 'catalog', selectedScope);
+          if (!admission.ok) return { status: 'error', error: admission.error };
+          return { status: 'error', error: createProviderErrorV1('provider_catalog_unavailable', identity) };
+        }
+        return { status: 'success', connectionId: connection.connectionId, connectionRevision: connection.connection.revision,
+          manualModelPolicy: source.catalog.manualModelPolicy, modelLoadAction: 'machine_required', catalogObserved: false, models };
+      }
       const unavailable = operationScope.forceRefresh && !operationScope.getAccountSettingsSnapshot
         ? await refreshAmbientCatalog(identity, operationScope.lifetime)
         : null;
@@ -1795,25 +1941,32 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         accountSettingsBasis: connection.value.accountSettingsBasis,
         dnsEvidenceByConnectionId: new Map([[identity.connectionId, connection.value.dnsEvidenceByEndpointUrl]]),
       };
-      const context = await resolveCatalogContext(identity, undefined, admittedScope);
-      if (context.status === 'error') return context;
       if (operationScope.forceRefresh) {
+        const resolved = await resolveSavedFromAdmittedContext(identity, connection.value, 'catalog', admittedScope);
+        if (!resolved.ok) return { status: 'error', error: resolved.error };
         const error = await awaitWithinProviderOperation(
-          scheduleDemandRefresh(identity, 'manual_refresh', admittedScope), operationScope.lifetime,
+          scheduleDemandRefresh(identity, 'manual_refresh', admittedScope, resolved.value), operationScope.lifetime,
         );
         if (error) return { status: 'error', error };
-        return projectModels(identity, projectProviderCatalogContextRuntimeState(context, await runtimeStore.read()));
+        return projectModels(identity, projectResolvedCatalogContext(identity, resolved.value, await runtimeStore.read()));
       }
+      if (!connection.value.connection.authorization.authorized) {
+        return { status: 'error', error: createProviderErrorV1(connection.value.connection.authorization.errorCode, identity) };
+      }
+      const runtimeState = await runtimeStore.read();
+      const resolved = await resolveSavedFromAdmittedContext(identity, connection.value, 'catalog', admittedScope);
+      if (!resolved.ok) return { status: 'error', error: resolved.error };
+      const context = projectResolvedCatalogContext(identity, resolved.value, runtimeState);
       const projection = projectModelCatalog(identity, context);
       if (context.catalogFingerprint !== null && context.catalogRuntimeRecord?.state.snapshot == null
         && projection.rows.length === 0) {
         const error = await awaitWithinProviderOperation(
-          scheduleDemandRefresh(identity, 'picker_open', admittedScope), operationScope.lifetime,
+          scheduleDemandRefresh(identity, 'picker_open', admittedScope, resolved.value), operationScope.lifetime,
         );
         if (error) return { status: 'error', error };
         return projectModels(identity, projectProviderCatalogContextRuntimeState(context, await runtimeStore.read()));
       }
-      void scheduleDemandRefresh(identity, 'picker_open', admittedScope);
+      void scheduleDemandRefresh(identity, 'picker_open', admittedScope, resolved.value);
       return projectModels(identity, context, projection);
     },
   })(request, signal);
@@ -1877,6 +2030,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
           lifetime: input.lifetime,
         }
       : { ...withOperationLifetime(undefined), ...scope };
+    let resolvedCatalog: SavedResolution | undefined;
     const context = 'resolution' in input
       ? await (async () => {
           const settingsRead = { settings: input.providerSettings, diagnostics: [] };
@@ -1897,20 +2051,24 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
             registry: input.registry,
             dnsEvidenceByEndpointUrl: input.dnsEvidence,
             lifetime: input.lifetime,
-          }, await (input.readRuntimeState?.(runtimeStore.read) ?? runtimeStore.read()));
+          }, await (input.readRuntimeState?.(runtimeStore.read) ?? runtimeStore.read()), input.modelNameCatalog);
         })()
       : await (async () => {
           const admitted = await resolveConnectionContext(identity, operationScope);
           if (!admitted.ok) return { status: 'error' as const, error: admitted.error };
           return projectPresentationCatalogContext(identity, admitted.value, await runtimeStore.read(), undefined,
-            () => resolveSavedFromAdmittedContext(identity, admitted.value, 'catalog', operationScope));
+            async () => {
+              const resolved = await resolveSavedFromAdmittedContext(identity, admitted.value, 'catalog', operationScope);
+              if (resolved.ok) resolvedCatalog = resolved.value;
+              return resolved;
+            });
         })();
     if (context.status === 'error') return context;
     const authorization = context.connection.authorization;
     if (!authorization.authorized) return { status: 'error' as const,
       error: createProviderErrorV1(authorization.errorCode, identity) };
     if (context.catalogFingerprint !== null && (!('resolution' in input) || input.refreshOnDetailOpen !== false)) {
-      void scheduleDemandRefresh(identity, 'detail_open', operationScope);
+      void scheduleDemandRefresh(identity, 'detail_open', operationScope, resolvedCatalog);
     }
     const probeObservationIdentity = createProviderProbeObservationIdentityV1({
       ...identity,

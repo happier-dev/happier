@@ -1,9 +1,16 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import { decodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
-import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
-import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { resolveExternalSessionsSourceKey, resolveExternalSessionsSourceKeysForPersistedTagLookup } from "@happier-dev/protocol";
+import { buildMachineContentRootUpgradePathV1, computeMachineContentRootRequestIdV1,
+    createMachineContentRootDirectAcknowledgementInputV1, signMachineContentRootRequestV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 import { SESSION_LAUNCH_HEADER_V1 } from "@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1";
 import { sealSessionOwnerMetadataEnvelopeV1 } from "@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1";
 import tweetnacl from "tweetnacl";
@@ -18,6 +25,7 @@ import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
 import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
+import { enrollE2eeFixtureAccount, registerLegacyFullMachine } from "@/testkit/accountEncryption";
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createReadyMachineContentRootSlot, createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { ApiClient } from "../../../../../cli/src/api/api";
@@ -33,7 +41,7 @@ import { buildReplaySeededSpawnRecipe } from "../../../../../cli/src/session/rep
 import { continueSessionWithReplay } from "../../../../../cli/src/session/replay/continueWithReplay";
 import { createSpawnedSession } from "../../../../../cli/src/session/services/createSpawnedSession";
 import { readSessionMetadataViews } from "../../../../../cli/src/session/transport/encryption/sessionEncryptionContext";
-import { fetchSessionByIdCompat } from "../../../../../cli/src/session/transport/http/sessionsHttp";
+import { fetchSessionByIdCompat, getOrCreateSessionByTag } from "../../../../../cli/src/session/transport/http/sessionsHttp";
 
 const CODEX_TARGET = { kind: "backend", backendId: "codex", sourceKind: "built_in" } as const;
 const CODEX_SOURCE = { kind: "codexHome", home: "user" } as const;
@@ -69,8 +77,7 @@ describe("Session starts after the Account's recovery key was rotated", () => {
     let accountSeed = 16;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-rotated-session-starts-", initAuth: true,
-            initEncrypt: false, initFiles: false });
-    }, 300_000);
+            initEncrypt: false, initFiles: false });    }, 300_000);
     beforeEach(() => { harness.resetEnv(); });
     afterAll(async () => { await harness?.close(); });
 
@@ -240,18 +247,213 @@ describe("Session starts after the Account's recovery key was rotated", () => {
         });
     });
 
-    it("starts a Session that names no computer in the current format after the rotation, and not before it", async () => {
+    it("uses the current birth envelope after enrollment while the Account blob stamp is still unset", async () => {
+        const recoverySecret = new Uint8Array(randomBytes(32));
+        const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+        const predecessor = tweetnacl.box.keyPair();
+        const account = await db.account.create({ data: {
+            encryptionMode: "e2ee", publicKey: Buffer.from(signing.publicKey).toString("hex"),
+            contentPublicKey: Buffer.from(predecessor.publicKey),
+            contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({
+                accountSigningSecretKey: signing.secretKey, contentPublicKey: predecessor.publicKey,
+            })),
+        } });
+        const predecessorMachineId = randomUUID();
+        await db.machine.create({ data: { id: predecessorMachineId, accountId: account.id, active: false,
+            installationKeyIsPredecessor: true, metadata: "opaque-predecessor-metadata" } });
+        const homeId = await getOrCreateServerIdentityId();
+        const { binding, incumbentSignature, possessionSignature } = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+            homeId, accountId: account.id, recoverySecret, randomBytes,
+        });
+        const root = deriveAccountContentRootV2(recoverySecret);
+        const dataKey = new Uint8Array(randomBytes(32));
+        const olderEnvelope = (key: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            suite: "legacy", purpose: "session", dataKey: key, recipientPublicKey: predecessor.publicKey, randomBytes,
+        }));
+        const predecessorEnvelope = olderEnvelope(dataKey);
+        const candidateEnvelope = olderEnvelope(new Uint8Array(randomBytes(32)));
+        const currentEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            suite: "self", purpose: "session", dataKey, contentRoot: root, randomBytes,
+        }));
+        const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+            material: { type: "dataKey", machineKey: predecessor.secretKey }, ownerMetadata: { v: 1 }, randomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
+        });
+        const layoutOne = { metadataLayoutVersion: 1, sharedMetadata: { ciphertext: "opaque" }, ownerMetadata };
+        const released = { metadata: "opaque" };
+        const token = await createAccountTokenForTests(account.id, { kind: "account", authority: "present_user" });
+        const credentials = { token, encryption: { type: "dataKey", publicKey: predecessor.publicKey,
+            machineKey: predecessor.secretKey } } as const;
+        const link = () => ensureExternalSessionLink({ credentials, machineId: predecessorMachineId,
+            agentId: "codex", remoteSessionId: "remote-before-enrollment", source: CODEX_SOURCE, directoryHint: harness.baseDir }, {
+            resolveExternalSessionProviderOps: async () => null,
+            resolveCurrentAgent: async () => ({ identity: { pluginId: "happier.agent.codex", localId: "codex" }, sourceKinds: ["codexHome"] }),
+            resolveSourceKeyOwner: async (_agentId, source) => ({ sourceKey: resolveExternalSessionsSourceKey(source),
+                resolveSourceKey: resolveExternalSessionsSourceKey,
+                resolvePersistedSourceKeys: resolveExternalSessionsSourceKeysForPersistedTagLookup }),
+        });
+        await withAuthenticatedTestApp(app => {
+            featuresRoutes(app);
+            registerAccountEncryptionRoutes(app);
+            sessionRoutes(app);
+            accessKeysRoutes(app);
+            kvRoutes(app);
+        }, async app => {
+            const serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+            const create = (tag: string, layout: typeof released | typeof layoutOne, dataEncryptionKey: string | null) =>
+                app.inject({ method: "POST", url: "/v1/sessions",
+                    headers: { authorization: `Bearer ${token}`,
+                        ...("ownerMetadata" in layout ? buildAccountStoredContentCompatibilityHttpHeadersV1(
+                            CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) : {}) },
+                    payload: { encryptionMode: "e2ee", tag, ...layout, dataEncryptionKey },
+                });
+            const retained = [];
+            for (const [tag, layout] of [["retained-layout-0", released], ["retained-layout-1", layoutOne]] as const) {
+                const response = await create(tag, layout, predecessorEnvelope);
+                expect(response.statusCode).toBe(200);
+                retained.push({ tag, layout, id: response.json().session.id });
+            }
+
+            const unenrolledSelf = await create("owner-devices-only", layoutOne, currentEnvelope);
+            expect(unenrolledSelf.statusCode).toBe(400);
+
+            const cli = await ApiClient.create(credentials);
+            const cliArgs = { tag: "retained-cli-before-enrollment", state: null,
+                metadata: { path: harness.baseDir, host: "owner-terminal", flavor: "codex" as const } };
+            const retainedCli = await runWithServerHttpBaseUrl(serverUrl, () => cli.getOrCreateSession(cliArgs));
+            if (!retainedCli || retainedCli.encryptionMode !== "e2ee") throw new Error("Expected the predecessor CLI Session");
+            expect(retainedCli.sessionCreationOutcome?.disposition).toBe("created");
+
+            const linked = await runWithServerHttpBaseUrl(serverUrl, link);
+            expect(linked.created).toBe(true);
+            await db.session.update({ where: { id: linked.sessionId }, data: { active: false, archivedAt: new Date() } });
+
+            const enrolled = await app.inject({ method: "PATCH", url: "/v1/account/encryption",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { operation: "enroll_pq", mlDsa65Pk: binding.mlDsa65Pk, xWingDraft11Pk: binding.xWingDraft11Pk,
+                    incumbentSignature, possessionSignature },
+            });
+            expect(enrolled.statusCode).toBe(200);
+            expect(enrolled.json().status).toBe("enrolled");
+            expect(await db.account.findUniqueOrThrow({ where: { id: account.id },
+                select: { accountScopedWriteV2At: true } })).toEqual({ accountScopedWriteV2At: null });
+            await expect(runWithServerHttpBaseUrl(serverUrl, link)).resolves.toMatchObject({
+                sessionId: linked.sessionId, created: false,
+            });
+            expect(await db.session.findUniqueOrThrow({ where: { id: linked.sessionId },
+                select: { archivedAt: true } })).toEqual({ archivedAt: null });
+            const reopenedCli = await runWithServerHttpBaseUrl(serverUrl, () => cli.getOrCreateSession({
+                ...cliArgs, metadata: { ...cliArgs.metadata, path: "/different-candidate-path" },
+            }));
+            expect(reopenedCli).toMatchObject({ id: retainedCli.id, metadata: { path: harness.baseDir },
+                sessionCreationOutcome: { disposition: "rejoined" } });
+            expect(reopenedCli !== null && reopenedCli.encryptionMode === "e2ee"
+                && Buffer.compare(retainedCli.encryptionKey, reopenedCli.encryptionKey) === 0).toBe(true);
+
+            for (const prior of retained) {
+                const rejoined = await create(prior.tag, prior.layout, candidateEnvelope);
+                expect(rejoined.statusCode).toBe(200);
+                expect(rejoined.json()).toMatchObject({ created: false, session: { id: prior.id } });
+                expect(rejoined.json().session.dataEncryptionKey === predecessorEnvelope).toBe(true);
+                for (const encoding of [null, candidateEnvelope]) {
+                    const refused = await create(randomUUID(), prior.layout, encoding);
+                    expect.soft(refused.statusCode).toBe(409);
+                    expect.soft(refused.json().code).toBe("metadata_privacy_upgrade_required");
+                }
+            }
+
+            const born = await create("owner-devices-only", layoutOne, currentEnvelope);
+            expect(born.statusCode).toBe(200);
+            expect(born.json()).toMatchObject({ created: true });
+            const rejoined = await create("owner-devices-only", layoutOne, candidateEnvelope);
+            expect(rejoined.statusCode).toBe(200);
+            expect(rejoined.json()).toMatchObject({ created: false, session: { id: born.json().session.id } });
+            const opened = openEncryptedDataKeyEnvelopeV1({
+                envelope: decodeBase64(rejoined.json().session.dataEncryptionKey, "base64"),
+                contentRoot: root, purpose: "session",
+            });
+            expect(opened !== null && Buffer.compare(opened, dataKey) === 0).toBe(true);
+            expect(await db.session.count({ where: { accountId: account.id } })).toBe(5);
+        }, { authentication: "real" });
+    });
+
+    it("opens a CLI tag birth on the enrolled Account's registered Machine before the blob stamp", async () => {
+        const recoverySecret = new Uint8Array(randomBytes(32));
+        const root = deriveAccountContentRootV2(recoverySecret);
+        const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+        const predecessor = tweetnacl.box.keyPair();
+        const { id: accountId } = await db.account.create({ data: {
+            encryptionMode: "e2ee", publicKey: Buffer.from(signing.publicKey).toString("hex"),
+            contentPublicKey: Buffer.from(predecessor.publicKey),
+            contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({
+                accountSigningSecretKey: signing.secretKey, contentPublicKey: predecessor.publicKey,
+            })),
+        } });
+        await withAuthenticatedTestApp(app => {
+            featuresRoutes(app);
+            registerAccountEncryptionRoutes(app);
+            machinesRoutes(app);
+            sessionRoutes(app);
+        }, async app => {
+            const installation = await readOrCreateInstallationIdentity();
+            const keys = { publicKey: decodeBase64(installation.publicKey, "base64url"), secretKey: decodeBase64(installation.privateKey, "base64url") };
+            const machine = await registerLegacyFullMachine(app, {
+                accountId, legacySecret: predecessor.secretKey, installation: { id: installation.installationId, keys },
+            });
+            await registerLegacyFullMachine(app, { accountId, legacySecret: predecessor.secretKey });
+            const machineId = machine.payload.id;
+            const enrollment = await enrollE2eeFixtureAccount(accountId, recoverySecret);
+            await updateMachineRegistration(current => ({ ...current, machineId, accountId }));
+            const token = await createAccountTokenForTests(accountId, { kind: "account", authority: "present_user" });
+            const credentials = { token, encryption: { type: "dataKey", contentRoot: root,
+                publicKey: predecessor.publicKey, machineKey: predecessor.secretKey } } as const;
+            if (!machine.signInId) throw new Error("Expected the sign-in produced by registration");
+            const installationRecipient = await createXWingDraft11Recipient(randomBytes(32));
+            const request = { v: 1 as const, homeId: enrollment.binding.homeId, accountId, machineId, signInId: machine.signInId,
+                installationId: installation.installationId, installationEd25519Pk: installation.publicKey,
+                xwingPk: encodeBase64(installationRecipient.publicKey, "base64url") };
+            const ack = { v: 1 as const, requestId: computeMachineContentRootRequestIdV1(request),
+                source: "local-recovery" as const, accountXWingPk: enrollment.binding.xWingDraft11Pk };
+            const ackInput = createMachineContentRootDirectAcknowledgementInputV1(ack);
+            const acknowledged = await app.inject({
+                method: "POST", url: buildMachineContentRootUpgradePathV1(machineId), headers: machine.headers,
+                payload: { op: "acknowledge", request: { op: "request", request,
+                    installationSignature: signMachineContentRootRequestV1(request, keys.secretKey) },
+                    ack, installationSignature: encodeBase64(tweetnacl.sign.detached(ackInput, keys.secretKey), "base64url"),
+                    accountSignature: encodeBase64(await signAccountMlDsa65(ackInput, deriveAccountSigningSeedV2(recoverySecret), randomBytes), "base64url"),
+                },
+            });
+            expect(acknowledged.statusCode).toBe(200);
+            expect(acknowledged.json()).toEqual({ phase: "ready" });
+            expect(await db.account.findUniqueOrThrow({ where: { id: accountId },
+                select: { accountScopedWriteV2At: true } })).toEqual({ accountScopedWriteV2At: null });
+
+            const serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+            await runWithServerHttpBaseUrl(serverUrl, async () => {
+                const args = { credentials, launchMachineId: machineId, tag: randomUUID(), agentState: null,
+                    metadata: { path: harness.baseDir, host: "own-machine", machineId, flavor: "codex" } };
+                const born = await getOrCreateSessionByTag(args);
+                expect(born.created).toBe(true);
+                const returned = await getOrCreateSessionByTag(args);
+                expect(returned).toMatchObject({ created: false, session: { id: born.session.id } });
+                expect(returned.session.dataEncryptionKey === born.session.dataEncryptionKey).toBe(true);
+
+                const secondToken = await createAccountTokenForTests(accountId, { kind: "account", authority: "present_user" });
+                const fromSecondClient = await fetchSessionByIdCompat({ reason: "session-replay", token: secondToken, sessionId: born.session.id });
+                const envelope = fromSecondClient?.dataEncryptionKey;
+                expect(typeof envelope === "string" && openEncryptedDataKeyEnvelopeV1({
+                    envelope: decodeBase64(envelope, "base64"), contentRoot: root, purpose: "session",
+                }) !== null).toBe(true);
+                expect(await db.session.count({ where: { accountId } })).toBe(1);
+            });
+        }, { authentication: "real" });
+    });
+
+    it("starts a Session that names no computer in the current format after recovery rotation", async () => {
         const seed = ++accountSeed;
         const dataKey = new Uint8Array(randomBytes(32));
         await withAuthenticatedTestApp(sessionRoutes, async app => {
-            const account = await createRotatedE2eeAccount({ seed, beforeRotation: async (accountId) => {
-                // The same request while the older recovery key is current still needs a ready launch Machine.
-                const refused = await postCurrentFormatBirth(app, { accountId, dataKey, tag: "before-rotation",
-                    contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(seed)) });
-                expect(refused.statusCode).toBe(400);
-                expect(refused.json()).toEqual({ error: "invalid-params" });
-                expect(await db.session.count({ where: { accountId } })).toBe(0);
-            } });
+            const account = await createRotatedE2eeAccount({ seed });
             const created = await postCurrentFormatBirth(app, { accountId: account.accountId, dataKey, tag: "voice-history",
                 contentRoot: account.rotatedRoot });
             expect(created.statusCode).toBe(200);

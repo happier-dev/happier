@@ -10,7 +10,6 @@ import { reloadConfiguration } from '@/configuration';
 import * as executionRunRegistry from './executionRunRegistry';
 import { createManagedActivityInventory } from './lifecycle/managedActivity';
 import { projectMachineWorkSummary } from './machines/machineWorkSummary';
-import type { RequesterWorkAttributionV1 } from './lifecycle/requesterWorkAttribution';
 import { logger } from '@/ui/logger';
 
 const markerEntry = (runId: string) => `run-${createHash('sha256').update(JSON.stringify([runId])).digest('hex')}.json`;
@@ -24,6 +23,7 @@ const filesystemBoundary = vi.hoisted(() => ({
   readFileSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['readFile']>) => void>(),
   lstatSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['lstat']>) => void>(),
   mkdirSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['mkdir']>) => void>(),
+  rmSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['rm']>) => void>(),
   watchers: new Set<import('node:fs').FSWatcher>(),
 }));
 
@@ -53,6 +53,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     mkdir: async (...args: Parameters<typeof actual.mkdir>) => {
       filesystemBoundary.mkdirSpy(...args);
       return actual.mkdir(...args);
+    },
+    rm: async (...args: Parameters<typeof actual.rm>) => {
+      filesystemBoundary.rmSpy(...args);
+      return actual.rm(...args);
     },
     open: async (...args: Parameters<typeof actual.open>) => {
       filesystemBoundary.openSpy(...args);
@@ -87,7 +91,7 @@ describe('executionRunRegistry', () => {
       runId: 'prior-review', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
       intent: 'review', backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
       profileId: 'acme.review/finite', profileSourceCustody: custody('@acme/review'),
-      instructions: 'Review the repository', permissionMode: 'read_only', retentionPolicy: 'resumable',
+      instructions: 'Review the repository', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
       runClass: 'bounded', ioMode: 'request_response', status: 'failed', startedAtMs: 1, finishedAtMs: 2,
       launch: { cwd: happyHomeDir, projectSourceRef: { serverId: 'home', sourceId: 'review-project' } },
       intentInput: { scope: 'repository', reviewRound: { reviewId: 'review', roundOrdinal: 1 }, reviewReviewerId: 'reviewer-slot' },
@@ -104,17 +108,14 @@ describe('executionRunRegistry', () => {
     if (process.platform !== 'win32') expect(statSync(registryDir).mode & 0o777).toBe(0o700);
     writeFileSync(join(original.directory, 'progress.json'), 'saved progress');
     await original.markPrepared();
+    const expire = () => executionRunRegistry.gcExecutionRunMarkers({ nowMs: 100, terminalTtlMs: 10,
+      expiredEphemeralRunsOnly: true, isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+    await expire();
 
     const next = {
       ...previous, runId: 'retry-review',
       intentInput: { ...previous.intentInput, reviewRound: { reviewId: 'review', roundOrdinal: 2 }, reviewRetryFromRunId: previous.runId },
     };
-    const retry = await executionRunRegistry.openFiniteReviewWork(next, happyHomeDir, async () => {});
-    expect(retry.phase).toBe('continue');
-    expect(readFileSync(join(retry.directory, 'progress.json'), 'utf8')).toBe('saved progress');
-    writeFileSync(join(retry.directory, 'progress.json'), 'new progress');
-    expect(readFileSync(join(original.directory, 'progress.json'), 'utf8')).toBe('saved progress');
-
     const crossAccount = await executionRunRegistry.openFiniteReviewWork({
       ...next, runId: 'cross-account-review', requesterWorkAttributionV1: { ...requester, accountId: 'other' },
     }, happyHomeDir, async () => {});
@@ -136,9 +137,45 @@ describe('executionRunRegistry', () => {
       launch: { ...next.launch, projectSourceRef: { ...next.launch.projectSourceRef, sourceId: 'other-project' } },
     }, happyHomeDir, async () => {})).rejects.toMatchObject({ code: 'review_work_unavailable' });
 
-    await executionRunRegistry.deleteRetainedExecutionRunHistory(previous.runId);
+    await expect(executionRunRegistry.openFiniteReviewWork({ ...next, runId: 'uncommitted-review-copy' },
+      happyHomeDir, async () => { throw new Error('Review checkpoint could not be written'); }))
+      .rejects.toMatchObject({ code: 'review_work_unavailable' });
+    await expire();
+    expect(readFileSync(join(original.directory, 'progress.json'), 'utf8')).toBe('saved progress');
+
+    const retry = await executionRunRegistry.openFiniteReviewWork(next, happyHomeDir,
+      () => executionRunRegistry.retainExecutionRunState({ ...next, reviewWorkPreparedCwd: happyHomeDir }, undefined, requester));
+    expect(retry.phase).toBe('continue');
+    expect(readFileSync(join(retry.directory, 'progress.json'), 'utf8')).toBe('saved progress');
+    writeFileSync(join(retry.directory, 'progress.json'), 'new progress');
+    expect(readFileSync(join(original.directory, 'progress.json'), 'utf8')).toBe('saved progress');
+
+    const sibling = { ...previous, runId: 'independent-expired-review' };
+    const siblingWork = await executionRunRegistry.openFiniteReviewWork(sibling, happyHomeDir,
+      () => executionRunRegistry.retainExecutionRunState(sibling, undefined, requester));
+    await siblingWork.markPrepared();
+    filesystemBoundary.rmSpy.mockImplementation(path => {
+      if (path === join(original.directory, '..')) {
+        throw Object.assign(new Error('Review work directory is busy'), { code: 'EBUSY' });
+      }
+    });
+    try {
+      await expect(expire()).resolves.toEqual({ removedRunIds: [] });
+      expect(await executionRunRegistry.readRetainedExecutionRunRecord(previous.runId)).not.toBeNull();
+      expect(existsSync(original.directory)).toBe(true);
+      expect(await executionRunRegistry.readRetainedExecutionRunRecord(sibling.runId)).toBeNull();
+      expect(existsSync(siblingWork.directory)).toBe(false);
+    } finally {
+      filesystemBoundary.rmSpy.mockReset();
+    }
+
+    await expire();
+    expect(await executionRunRegistry.readRetainedExecutionRunRecord(previous.runId)).toBeNull();
     expect(existsSync(original.directory)).toBe(false);
-    expect(existsSync(retry.directory)).toBe(true);
+    expect(readFileSync(join(retry.directory, 'progress.json'), 'utf8')).toBe('new progress');
+
+    await executionRunRegistry.deleteRetainedExecutionRunHistory(next.runId);
+    expect(existsSync(retry.directory)).toBe(false);
   });
 
   const originalHappyHomeDir = process.env.HAPPIER_HOME_DIR;
@@ -303,10 +340,10 @@ describe('executionRunRegistry', () => {
     await registry.retainExecutionRunState({ runId: 'run-limit', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
       intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Work',
       permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
-      status: 'failed', startedAtMs: 1, finishedAtMs: 20, error,
-    }, 'terminal-limit');
+      status: 'failed', startedAtMs: 1, finishedAtMs: 20, error, terminalOccurrenceId: 'terminal-limit',
+    });
     expect((await registry.readRetainedExecutionRunRecord('run-limit'))?.state.error).toEqual(error);
-    expect(await registry.readRetainedExecutionRunRecords()).toMatchObject([{ terminalEventId: 'terminal-limit', state: { error } }]);
+    expect(await registry.readRetainedExecutionRunRecords()).toMatchObject([{ state: { terminalOccurrenceId: 'terminal-limit', error } }]);
   });
 
   it('invalidates a detached Run once per retained output revision and permission identity change', async () => {
@@ -549,13 +586,11 @@ describe('executionRunRegistry', () => {
       permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
       status: 'running', startedAtMs: 1,
     } satisfies import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
-    const retain: (run: Parameters<typeof retainExecutionRunState>[0], terminalEventId?: string,
-      requesterWorkAttributionV1?: RequesterWorkAttributionV1) => Promise<void> = retainExecutionRunState;
     const inventory = createManagedActivityInventory({ producers: [createExecutionRunLiveWorkProducer()] });
     const project = async () => projectMachineWorkSummary({ inventory: await inventory.read(), target,
       custodianAccountId: 'alice', requesterIdentities: new Map([['bob', { accountId: 'bob', displayName: 'Bob' }]]) });
     try {
-      await retain(state, undefined, attribution);
+      await retainExecutionRunState(state, undefined, attribution);
       expect(await readRetainedExecutionRunRecords()).toEqual([expect.objectContaining({ requesterWorkAttributionV1: attribution })]);
       expect((await inventory.read()).items).toEqual([
         { category: 'execution_run', ownerRef: state.runId, attribution, state: 'active' },
@@ -563,7 +598,7 @@ describe('executionRunRegistry', () => {
       expect(await project()).toEqual({ kind: 'current', requesters: [
         { accountId: 'bob', displayName: 'Bob', sessions: 0, tasks: 1, terminals: 0 },
       ] });
-      await retain({ ...state, status: 'succeeded', finishedAtMs: 2 });
+      await retainExecutionRunState({ ...state, status: 'succeeded', finishedAtMs: 2 });
       expect(await project()).toEqual({ kind: 'current', requesters: [] });
       const delivery = { sessionId: 'origin-session', localId: 'completion', requesterWorkAttributionV1: attribution,
         update: { v: 1 as const, workerKind: 'execution_run' as const, workerId: state.runId,
@@ -984,7 +1019,7 @@ describe('executionRunRegistry', () => {
       permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
       status: 'failed', startedAtMs: 1, finishedAtMs: 2, notifyParentOnCompletion: true,
     } satisfies import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
-    await registry.retainExecutionRunState(state, 'prior-terminal');
+    await registry.retainExecutionRunState(state);
     const directory = join(happyHomeDir, 'tmp', 'daemon-execution-runs');
     const currentPath = join(directory, `state-${createHash('sha256').update(JSON.stringify([state.runId])).digest('hex')}.sealed`);
     const priorPath = join(directory, `state-${Buffer.from(state.runId).toString('base64url')}.sealed`);

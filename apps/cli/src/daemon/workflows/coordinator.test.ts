@@ -3,6 +3,9 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { InternalTaskReadInputSchema, InternalTaskTransitionInputSchema, InternalTaskSnapshotSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { WORK_A_LABELLED_QUEUE_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1 } from '@happier-dev/protocol/workflows/builtins/taskWorkExamples';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -718,6 +721,52 @@ describe('workflow coordinator', () => {
     expect(store.list().find(row => row.blockId === 'cleanup')).toMatchObject({ lifecycle: 'failed', reason: 'timeout' });
   });
 
+  it('runs a shared failure Workflow and gives root Always its result without replacing the original failure', async () => {
+    const resultOf = (blockId: string) => ({
+      kind: 'result' as const, producer: { blockId, scope: { kind: 'current' as const } }, path: [],
+    });
+    const errorWorkflow = {
+      ...definition([{ ...step('explain'), input: [{ kind: 'input' as const, name: 'details' }] }]),
+      inputs: [{ name: 'details', valueType: 'string' as const, required: true }],
+      finalOutput: resultOf('explain'),
+    };
+    const call = {
+      kind: 'workflow' as const, id: 'report-error', workflowRef: 'builtin:incident', input: { details: resultOf('prepare') },
+    };
+    const workflow = {
+      ...definition([step('prepare'), step('publish')]), onRunFailure: [call],
+      alwaysAtEnd: [{ ...step('close'), input: [resultOf('prepare'), resultOf(call.id)] }],
+    };
+    const materializedLeaves: WorkflowMaterializedLeafV1[] = [
+      { sourceKey: '$root', blockId: call.id, kind: 'workflow', authoredWorkspace: { kind: 'inherit' },
+        selection: { agentTarget }, executionTarget, childRef: call.workflowRef },
+      ...[...workflow.blocks, ...workflow.alwaysAtEnd].map(block => ({
+        sourceKey: '$root', blockId: block.id, kind: 'step' as const, authoredWorkspace: { kind: 'inherit' as const },
+        selection: { agentTarget }, executionTarget,
+      })),
+      { sourceKey: call.workflowRef, blockId: 'explain', kind: 'step', authoredWorkspace: { kind: 'inherit' },
+        selection: { agentTarget }, executionTarget },
+    ];
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executions: Array<{ id: string; inputs: readonly WorkflowJsonValue[] }> = [];
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep: async ({ step: current, input }) => {
+      executions.push({ id: current.id, inputs: input.values });
+      return current.id === 'publish' ? { kind: 'failed', code: 'publish_failed' }
+        : { kind: 'completed', result: current.id === 'prepare' ? 'release details' : 'incident filed' };
+    } });
+    const run = { runId: 'shared-failure-workflow', definition: workflow, inputs: {}, executionTarget, authorization,
+      frozenChildren: { [call.workflowRef]: errorWorkflow }, materializedLeaves };
+    await expect(coordinator.run(run)).resolves.toMatchObject({ state: 'failed', reason: 'publish_failed' });
+    await expect(coordinator.run(run)).resolves.toMatchObject({ state: 'failed', reason: 'publish_failed' });
+    expect(executions).toEqual([
+      { id: 'prepare', inputs: [] }, { id: 'publish', inputs: [] },
+      { id: 'explain', inputs: ['release details'] }, { id: 'close', inputs: ['release details', 'incident filed'] },
+    ]);
+    expect(store.list().find(row => row.blockId === 'explain')).toMatchObject({
+      runId: run.runId, lifecycle: 'completed', path: { scope: [{ kind: 'workflow', blockId: call.id }] },
+    });
+  });
+
   it('pauses inside a group without cleanup and runs cleanup on success after resume', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const executed: string[] = [];
@@ -785,6 +834,80 @@ describe('workflow coordinator', () => {
     });
     expect(executions).toEqual(['first']);
   });
+
+  it.each(['acquire-failure', 'work-failure', 'cancel-after-claim'] as const)(
+    'settles the real labelled Task queue claim after %s', async scenario => {
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const runId = `real-task-cleanup-${scenario}`;
+      // Account admission supplies the Agent; the shipped starter's blocks,
+      // references and handlers are used without a lookalike definition.
+      const workflow = { ...WORK_A_LABELLED_QUEUE_EXAMPLE_V1,
+        defaults: { ...WORK_A_LABELLED_QUEUE_EXAMPLE_V1.defaults, agentTarget } };
+      const transitions: { input: ReturnType<typeof InternalTaskTransitionInputSchema.parse>; claimant: unknown }[] = [];
+      const scope = { serverId: 'home', accountId: 'owner' };
+      const snapshot = (version: number, state: 'unstarted' | 'started') => InternalTaskSnapshotSchema.parse({
+        id: 'task-1', title: 'The labelled Task', done: false, createdAt: 1, updatedAt: 1, version, state,
+      });
+      const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+        executeStep: async ({ step: current, onSessionReady }) => {
+          if (current.id === 'acquire-work-session') {
+            if (scenario === 'acquire-failure') return { kind: 'failed', code: 'acquire_failed' };
+            if (!onSessionReady) throw new Error('Expected the acquired Session producer');
+            await onSessionReady({ kind: 'session_ready', sessionId: 'task-worker-session' });
+            return { kind: 'completed', result: '' };
+          }
+          if (current.id !== 'fix') throw new Error(`Unexpected Agent step: ${current.id}`);
+          if (scenario === 'cancel-after-claim') throw new WorkflowControlBoundary('paused');
+          return { kind: 'failed', code: 'work_failed' };
+        },
+        action: {
+          executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
+            // Genuine boundary: the Task authority runs at Home. Keep the real
+            // Action executor, reference resolver and coordinator beneath it.
+            internalTaskAction: async ({ actionId, input, claimant }) => {
+              if (actionId === 'tasks.internal.read') {
+                expect(InternalTaskReadInputSchema.parse(input)).toEqual({ taskId: 'task-1', ownerAccountId: 'owner' });
+                return { status: 'applied', scope, todo: snapshot(17, 'unstarted') };
+              }
+              if (actionId !== 'tasks.internal.transition') throw new Error(`Unexpected Task Action: ${actionId}`);
+              const parsed = InternalTaskTransitionInputSchema.parse(input);
+              transitions.push({ input: parsed, claimant });
+              return { status: 'applied', scope,
+                todo: snapshot(transitions.length === 1 ? 18 : 19, transitions.length === 1 ? 'started' : 'unstarted') };
+            } }),
+          buildContext: async ({ originSessionId }) => ({ surface: 'agent', defaultSessionId: originSessionId ?? null,
+            actionCaller: { kind: 'workflowRun', runId, authorization } }),
+          observeRun: async () => { throw new Error('No detached Run expected'); },
+        },
+      }, {
+        // Account/Machine inventory supplies role inputs; the real built-in builder
+        // role resolver and accepted-snapshot materializer select the executable leaf.
+        defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) },
+        availableAgentTargetKeys: [buildBackendTargetKeyV2(agentTarget)],
+      });
+      const run = { runId, definition: workflow, inputs: { base: 'main', reviewEngine: 'codex' }, executionTarget, authorization,
+        triggerEventValues: [
+          { event: LABELLED_TASK_EVENT_SEED_V1.eventRef, path: ['task', 'taskId'], value: 'task-1' },
+          { event: LABELLED_TASK_EVENT_SEED_V1.eventRef, path: ['task', 'ownerAccountId'], value: 'owner' },
+        ] };
+      if (scenario === 'cancel-after-claim') {
+        await expect(coordinator.run(run)).resolves.toEqual({ state: 'paused' });
+        expect(transitions.map(row => row.input.claim)).toEqual([{ kind: 'take' }]);
+        await expect(coordinator.run({ ...run, cancelCleanup: true })).resolves.toEqual({ state: 'cancelled' });
+        await expect(coordinator.run({ ...run, cancelCleanup: true })).resolves.toEqual({ state: 'cancelled' });
+      } else {
+        await expect(coordinator.run(run)).resolves.toEqual({ state: 'failed',
+          reason: scenario === 'acquire-failure' ? 'acquire_failed' : 'work_failed' });
+      }
+      expect(transitions).toEqual(scenario === 'acquire-failure' ? [] : [
+        { input: { taskId: 'task-1', ownerAccountId: 'owner', expectedVersion: 17, state: 'started', claim: { kind: 'take' } },
+          claimant: { sessionId: 'task-worker-session', runId } },
+        { input: { taskId: 'task-1', ownerAccountId: 'owner', expectedVersion: 18, state: 'unstarted', claim: { kind: 'release' } },
+          claimant: { sessionId: 'task-worker-session', runId } },
+      ]);
+      expect(store.list().filter(row => row.reason === 'referenced_step_did_not_run')).toEqual([]);
+      expect(store.list().some(row => row.blockId === 'finish-task' && row.lifecycle === 'completed')).toBe(false);
+    });
 
   it.each(['root', 'branch', 'loop', 'if'] as const)('runs failure handling in the %s sequence and retains the failed outcome across rejoin', async (placement) => {
     const store = createInMemoryWorkflowCoordinatorStore();
@@ -2131,6 +2254,66 @@ describe('workflow coordinator', () => {
     await expect(running).resolves.toMatchObject({ state: expectedState });
     expect(started).toEqual([0, 1]);
     expect([...baseStore.records.values()].filter(record => record.blockId === 'work')).toHaveLength(2);
+  });
+
+  describe('parallel branch capacity', () => {
+    const capped = (failurePolicy: 'fail_stop' | 'collect_outcomes') => definition([{ kind: 'parallel', id: 'lanes', maxConcurrent: 1,
+      failurePolicy, branches: ['a', 'b', 'c'].map(id => ({ id: `branch-${id}`, blocks: [freshStep(id)] })) }]);
+    /** A capped group that leaks its slot never settles; observe the settlement instead of waiting out the test. */
+    const settle = async <T,>(running: Promise<T>): Promise<T> => {
+      let outcome: { value: T } | undefined;
+      void running.then(value => { outcome = { value }; });
+      await vi.waitFor(() => expect(outcome, 'the capped Parallel group settles').toBeDefined(), { timeout: 3_000 });
+      return outcome!.value;
+    };
+    const branchRows = (store: ReturnType<typeof createInMemoryWorkflowCoordinatorStore>) => [...store.records.values()]
+      .filter(record => record.blockId === 'lanes' && record.path.scope.some(part => part.kind === 'branch'));
+
+    it('settles every queued branch when a fail-stop closes the capped group', async () => {
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const started: string[] = [];
+      const outcome = await settle(createWorkflowCoordinator({ store, resolveWorkspace, executeStep: async ({ step }) => {
+        started.push(step.id);
+        // Both siblings are durably waiting for the one slot before the first branch fails.
+        await vi.waitFor(() => expect(branchRows(store).filter(row => row.lifecycle === 'waiting_for_capacity')).toHaveLength(2));
+        return { kind: 'failed', code: 'command_failed' };
+      } }).run({ runId: 'capped-fail-stop', definition: capped('fail_stop'), inputs: {}, executionTarget, authorization }));
+
+      // A non-collectable branch failure stops the Run as interrupted with its code, like the uncapped fail-stop case.
+      expect(outcome).toEqual({ state: 'interrupted', reason: 'command_failed' });
+      expect(started).toEqual(['a']);
+      // The failing branch settles its own row; the two queued siblings close as fail-stop cancellations.
+      const queued = branchRows(store).filter(row => row.path.scope.some(part => part.kind === 'branch' && part.branchId !== 'branch-a'));
+      expect(queued.map(row => row.lifecycle)).toEqual(['cancelled', 'cancelled']);
+      expect(queued.every(row => row.reason?.startsWith('container_fail_stop:'))).toBe(true);
+    });
+
+    it('starts each queued branch when the slot frees before its waiting record commits', async () => {
+      const baseStore = createInMemoryWorkflowCoordinatorStore();
+      let firstDone!: () => void;
+      const firstSettled = new Promise<void>(resolve => { firstDone = resolve; });
+      const ensureIntent = baseStore.ensureIntent.bind(baseStore);
+      const store = Object.assign(baseStore, {
+        ensureIntent: async (invocation: Parameters<typeof ensureIntent>[0]) => {
+          if (invocation.lifecycle === 'waiting_for_capacity') {
+            // The first branch completes and releases its slot while both waiting records are still in flight.
+            await firstSettled;
+            for (let turn = 0; turn < 5; turn += 1) await new Promise<void>(resolve => setImmediate(resolve));
+          }
+          return await ensureIntent(invocation);
+        },
+      });
+      const started: string[] = [];
+      const outcome = await settle(createWorkflowCoordinator({ store, resolveWorkspace, executeStep: async ({ step }) => {
+        started.push(step.id);
+        if (step.id === 'a') firstDone();
+        return { kind: 'completed', result: step.id };
+      } }).run({ runId: 'capped-late-waiting', definition: capped('collect_outcomes'), inputs: {}, executionTarget, authorization }));
+
+      expect(outcome.state).toBe('succeeded');
+      expect(started.sort()).toEqual(['a', 'b', 'c']);
+      expect(branchRows(store).some(row => row.lifecycle === 'waiting_for_capacity')).toBe(false);
+    });
   });
 
   it('does not invent a concurrency fallback when maxConcurrent is omitted', async () => {

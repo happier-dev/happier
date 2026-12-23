@@ -26,8 +26,8 @@ vi.mock('@/configuration', () => ({ configuration: {
     activeServerDir: '/private/tmp/happier-api-machine-reconnect-race/server',
     happyHomeDir: '/private/tmp/happier-api-machine-reconnect-race',
     installationIdentityFile: '',
+    organizationPolicy: { status: 'absent' },
 } }));
-vi.mock('@/utils/proxy/socketIoProxy', () => ({ getSocketIoProxyOptions: () => ({}) }));
 vi.mock('@/api/connection/createLoopbackReadinessProbe', () => ({ createLoopbackReadinessProbe: () => probeReadiness }));
 vi.mock('@/ui/logger', () => ({ logger: {
     debug: vi.fn(), info: vi.fn(), infoFile: vi.fn(), warn: vi.fn(), warnLocalFile: vi.fn(), debugLargeJson: vi.fn(),
@@ -144,6 +144,17 @@ describe('ApiMachineClient reconnect race handling', () => {
         vi.unstubAllGlobals();
         vi.unstubAllEnvs();
         vi.useRealTimers();
+    });
+
+    it('does not reconnect after the connection was retired for a successor', async () => {
+        const pair = await connectPair();
+        vi.useFakeTimers();
+        pair.first.disconnect();
+        await pair.client.retireServerConnection();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(ioMock).toHaveBeenCalledTimes(1);
+        expect(pair.onConnect).toHaveBeenCalledTimes(1);
+        expect(readState(pair.client).phase).toBe('shutting_down');
     });
 
     it('does not let a queued stale disconnect callback clear a newer transport socket', async () => {

@@ -35,7 +35,7 @@ import {
     readClaudePendingLocalId,
 } from '../../providerOperations.js';
 import { raceWithTimeout } from '@happier-dev/plugin-sdk/async';
-import { projectProviderSessionFailureCause, projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
+import { projectProviderSessionFailureCause, projectSessionRuntimeFailureCause, readProviderErrorDiagnosticFacts } from '@happier-dev/plugin-sdk/sessions';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
@@ -93,7 +93,9 @@ import {
     ClaudeSdkTurnCheckpointSchema,
     ClaudeSdkUuidSchema,
     readClaudeProviderEvent,
+    type ClaudeHistoricalSourceEvent,
     type ClaudeProviderEvent,
+    type ClaudeSourceTranscriptObservation,
 } from '../../providerEvents.js';
 import {
     buildClaudeSessionRuntimeIssue,
@@ -253,6 +255,8 @@ function readSdkAssistantUsage(message: SDKMessage): ClaudeTokenUsage | null {
     const outputTokens = readNonnegativeInteger(usage.output_tokens);
     const cacheCreationTokens = readNonnegativeInteger(usage.cache_creation_input_tokens);
     const cacheReadTokens = readNonnegativeInteger(usage.cache_read_input_tokens);
+    const outputDetails = isRecord(usage.output_tokens_details) ? usage.output_tokens_details : null;
+    const thinkingTokens = readNonnegativeInteger(outputDetails?.thinking_tokens);
     const creation = isRecord(usage.cache_creation) ? usage.cache_creation : null;
     const longWrite = readNonnegativeInteger(creation?.ephemeral_1h_input_tokens);
     const shortWrite = readNonnegativeInteger(creation?.ephemeral_5m_input_tokens);
@@ -269,6 +273,7 @@ function readSdkAssistantUsage(message: SDKMessage): ClaudeTokenUsage | null {
             ? { cache_creation_input_tokens: cacheCreationTokens }
             : {}),
         ...(cacheReadTokens !== null ? { cache_read_input_tokens: cacheReadTokens } : {}),
+        ...(thinkingTokens !== null ? { output_tokens_details: { thinking_tokens: thinkingTokens } } : {}),
         ...(longWrite !== null || shortWrite !== null ? { cache_creation: {
             ...(longWrite !== null ? { ephemeral_1h_input_tokens: longWrite } : {}),
             ...(shortWrite !== null ? { ephemeral_5m_input_tokens: shortWrite } : {}),
@@ -441,6 +446,33 @@ function readSdkFailureUsageLimit(
     return { ...rejectedAllowance, retryAfterMs: terminal.retryAfterMs ?? rejectedAllowance.retryAfterMs };
 }
 
+/** Claude may put a typed provider refusal inside its generic authentication wrapper. */
+function readStructuredProviderRefusal(
+    message: SDKMessage,
+    rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
+): ClaudeProviderFailureEvidence | null {
+    const record = message as Readonly<Record<string, unknown>>;
+    const nativeCode = record.api_error_type ?? record.apiErrorType;
+    const httpStatus = record.api_error_status ?? record.apiErrorStatus;
+    if (typeof nativeCode !== 'string' || typeof httpStatus !== 'number' || !Number.isInteger(httpStatus)
+        || httpStatus < 400 || httpStatus > 599 || httpStatus === 401) return null;
+    const { code: providerErrorCode } = readProviderErrorDiagnosticFacts({ code: nativeCode });
+    if (!providerErrorCode) return null;
+    // Classify the actual type without Claude's generic wrapper or an ambiguous HTTP 403.
+    const decoded = projectProviderSessionFailureCause(undefined, 'turn', { code: providerErrorCode });
+    if (decoded?.phase === 'authentication') return null;
+    return {
+        code: normalizeProviderErrorCode(providerErrorCode),
+        occurredAtMs: readClaudeJsonlRowTimestampMs(record) ?? Date.now(),
+        source: 'agent_session_error',
+        preview: null,
+        failureCause: httpStatus === 429
+            ? projectProviderSessionFailureCause(undefined, 'turn', { code: providerErrorCode, httpStatus })
+            : { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus, providerErrorCode },
+        usageLimit: readSdkFailureUsageLimit(message, rejectedAllowance),
+    };
+}
+
 function readProviderFailureEvidence(
     message: SDKMessage,
     rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null = null,
@@ -449,8 +481,10 @@ function readProviderFailureEvidence(
     const record = message as Readonly<Record<string, unknown>>;
     const providerErrorCode = readString(record.error);
     const isApiErrorMessage = record.isApiErrorMessage === true;
-    if (!providerErrorCode && !isApiErrorMessage) return null;
+    const refusal = readStructuredProviderRefusal(message, rejectedAllowance);
+    if (!providerErrorCode && !isApiErrorMessage && !refusal) return null;
     if (!shouldSurfaceClaudeAgentSdkRuntimeFailure(message)) return null;
+    if (refusal) return refusal;
     const preview = sanitizeProviderErrorPreview(readAssistantText(message));
     const code = normalizeProviderErrorCode(providerErrorCode ?? 'provider_error');
     const status = record.api_error_status ?? record.apiErrorStatus;
@@ -474,6 +508,8 @@ function buildResultFailureEvidence(
     message: SDKResultMessage,
     rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
 ): ClaudeProviderFailureEvidence {
+    const refusal = readStructuredProviderRefusal(message, rejectedAllowance);
+    if (refusal) return refusal;
     const preview = sanitizeProviderErrorPreview(readClaudeAgentSdkResultFailure(message) ?? message.result);
     const code = normalizeProviderErrorCode(readString(message.subtype) ?? 'result_error');
     return {
@@ -748,7 +784,11 @@ function mapSdkToolRuntimeEvents(params: Readonly<{
     turnId: string | null;
     toolNameByCallId: Map<string, string>;
     taskNotificationProjector: ReturnType<typeof createClaudeTaskNotificationToolResultProjector>;
-}>): Readonly<{ events: ProviderEventMessage[]; projectedTaskResult: boolean }> {
+}>): Readonly<{
+    events: ProviderEventMessage[];
+    projectedTaskResult: boolean;
+    historical?: Readonly<{ providerSessionId: string; events: ProviderEventMessage[] }>;
+}> {
     const events: ProviderEventMessage[] = [];
     const sidechainId = readSdkSidechainId(params.message);
     for (const block of extractToolUseBlocksFromSdkMessage(params.message)) {
@@ -765,13 +805,20 @@ function mapSdkToolRuntimeEvents(params: Readonly<{
         }));
     }
     const taskProjection = params.taskNotificationProjector.project(params.message, sidechainId ? { sidechainId } : undefined);
-    events.push(...mapSdkToolResultRuntimeEvents({
+    const historicalProviderSessionId = taskProjection?.historicalProviderSessionId;
+    const toolResults = mapSdkToolResultRuntimeEvents({
         message: params.message,
         resultMessage: taskProjection ? taskProjection.message : params.message,
         sessionId: params.sessionId,
-        turnId: params.turnId,
+        turnId: historicalProviderSessionId ? null : params.turnId,
+        ...(historicalProviderSessionId && taskProjection?.message
+            ? { emittedAtMs: readClaudeJsonlRowTimestampMs(taskProjection.message) ?? undefined } : {}),
         toolNameByCallId: params.toolNameByCallId,
-    }));
+    });
+    if (historicalProviderSessionId && toolResults.length > 0) {
+        return { events, projectedTaskResult: true, historical: { providerSessionId: historicalProviderSessionId, events: toolResults } };
+    }
+    events.push(...toolResults);
     return { events, projectedTaskResult: taskProjection !== null };
 }
 
@@ -800,7 +847,6 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
     initialUltracode?: boolean;
     providerModel?: AgentSessionProviderBinding['model'];
     initialProviderSessionId?: string | null;
-    forkSourceProviderSessionId?: string;
     materializedForkChildProviderSessionId?: string;
     mcpServers?: Readonly<Record<string, unknown>> | null;
     mcpToolPolicy?: Readonly<Record<string, AgentSessionMcpToolPolicy>>;
@@ -836,7 +882,7 @@ export type ClaudeAgentSdkNativeOperations = ClaudeRuntimeTurnOperations & Reado
     canSteerPrompt(): boolean;
     setSteerAvailabilityListener(listener: ((available: boolean) => void) | null): void;
     refreshSkills: NonNullable<AgentSessionRuntime['refreshSkills']>;
-    observeSourceTranscript: NonNullable<AgentSessionRuntime['observeSourceTranscript']>;
+    observeSourceTranscript(input: ClaudeSourceTranscriptObservation): Promise<void>;
     subscribeCanonicalAgentSessionEvents: ReturnType<typeof createClaudeRuntimeActivityPublisher>['subscribe'];
     subscribeEffectiveModel: ClaudeEffectiveModelEvidenceSubscription;
     subscribeUsageObservation: ClaudeUsageObservationSubscription;
@@ -992,6 +1038,7 @@ export function createClaudeAgentSdkTurnOperations(
         replay: 'historical' | 'fresh';
         handle: Readonly<{ dispose(): Promise<void> }> | null;
         acquisition: Promise<void> | null;
+        publishHistorical?: ClaudeSourceTranscriptObservation['publishHistorical'];
     } | null = null;
     const providerActivityLedger = createClaudeProviderActivityLedger();
     const taskNotificationProjector = createClaudeTaskNotificationToolResultProjector();
@@ -1177,7 +1224,6 @@ export function createClaudeAgentSdkTurnOperations(
         ? createClaudeAgentSdkResumeIdentityOwner({
             ctx: sessionContext!,
             expectedInitialProviderSessionId: initialProviderSessionId,
-            forkSourceProviderSessionId: params.forkSourceProviderSessionId,
             onProviderSessionId: observeProviderSessionId,
             onTranscriptCandidateActivated: ({ transcriptPath }) => {
                 if (promotedTranscriptPath !== null && promotedTranscriptPath !== transcriptPath) {
@@ -1300,7 +1346,7 @@ export function createClaudeAgentSdkTurnOperations(
         ownedSubmitSignal?: AbortSignal,
         wakeOwner = ownerScope,
     ): Promise<void> {
-        if (runtimeDisposed || resumeIdentityOwner?.isForkSource(providerSessionId)) return;
+        if (runtimeDisposed) return;
         const observedAt = Date.now();
         if ((wakeOwner !== undefined)
             && providerActivityLedger.observeScheduledWakeHook(payload, observedAt, wakeOwner)) {
@@ -1453,6 +1499,18 @@ export function createClaudeAgentSdkTurnOperations(
         }
     }
 
+    function publishHistoricalSourceEvent(event: ClaudeHistoricalSourceEvent,
+        publishHistorical: ClaudeSourceTranscriptObservation['publishHistorical']): void | Promise<void> {
+        return publishHistorical ? publishHistorical(event) : publishRuntimeEvent(event);
+    }
+
+    async function publishHistoricalToolResults(events: readonly ProviderEventMessage[],
+        publishHistorical: ClaudeSourceTranscriptObservation['publishHistorical']): Promise<void> {
+        for (const event of events) {
+            if (event.kind === 'tool-result') await publishHistoricalSourceEvent(event, publishHistorical);
+        }
+    }
+
     function publishUsageObservation(observation: ClaudeUsageObservation | null): void {
         if (!observation) return;
         for (const listener of usageObservationListeners) listener(observation);
@@ -1587,7 +1645,7 @@ export function createClaudeAgentSdkTurnOperations(
                 },
                 onSessionHook: async (payload, { signal }) => {
                     const nativeSessionId = readClaudeProviderIdentityValue(payload.session_id);
-                    if (!nativeSessionId || resumeIdentityOwner?.isForkSource(nativeSessionId)) return;
+                    if (!nativeSessionId) return;
                     const hooks = sessionContext?.agentRuntime.sessionHooks ?? params.ctx.agentRuntime.hooks;
                     await hooks?.observeSessionHook({ providerSessionId: nativeSessionId, payload });
                     const ownedSubmitSignal = payload.hook_event_name === 'UserPromptSubmit'
@@ -1747,7 +1805,7 @@ export function createClaudeAgentSdkTurnOperations(
         }
     }
 
-    function publishResultEvidence(turn: ResultTurn): void {
+    function publishResultEvidence(turn: ResultTurn, publishTranscript = true): void {
         const observedAtMs = Date.now();
         if (params.publishTranscriptMessages === true) {
             publishRuntimeEvent(mapSdkResultUsageTranscriptEvent({
@@ -1758,7 +1816,7 @@ export function createClaudeAgentSdkTurnOperations(
             }));
         }
         publishResultUsage(turn.message, observedAtMs, turn.modelId);
-        if ((params.publishTranscriptMessages === true || params.publishSdkMessages === true)
+        if (publishTranscript && (params.publishTranscriptMessages === true || params.publishSdkMessages === true)
             && (!turn.publishedTranscriptText || turn.message.structured_output !== undefined)) {
             const resultTranscriptEvent = mapResultTranscriptEvent({
                 message: turn.message,
@@ -1839,7 +1897,7 @@ export function createClaudeAgentSdkTurnOperations(
         if (previousGoalStatusTail) void retireGoalStatusTail(previousGoalStatusTail);
     }
 
-    function observeProviderSessionId(value: unknown, evidence?: 'fork_init'): void {
+    function observeProviderSessionId(value: unknown): void {
         const nextSessionId = readClaudeProviderIdentityValue(value);
         if (!nextSessionId) return;
         const identityChanged = providerSessionId !== nextSessionId;
@@ -1851,7 +1909,6 @@ export function createClaudeAgentSdkTurnOperations(
         }
         providerSessionId = nextSessionId;
         if (identityChanged) clearPromotedTranscriptForRekey();
-        if (evidence === 'fork_init') pendingResumeProviderSessionId = nextSessionId;
         publishProviderSessionId(nextSessionId);
         if (params.enableSessionResumability !== true) ensureGoalStatusTail();
     }
@@ -2120,19 +2177,6 @@ export function createClaudeAgentSdkTurnOperations(
                 const nextMessage = await turnQuery.next();
                 if (nextMessage.done) break;
                 const message = nextMessage.value;
-                if (resumeIdentityOwner?.isForkPending()) {
-                    if (cancelledQueries.has(turnQuery)) return;
-                    if (isSdkSystemMessage(message) && message.subtype === 'init' && isClaudePrimaryNativeActivity(message)) {
-                        resumeIdentityOwner.observeSdkForkInit(message.session_id);
-                        const failure = resumeIdentityOwner.readExplicitResumeFailure();
-                        if (failure) {
-                            publishFailedTerminal(failure, 'stream_error', failure.code);
-                            lastTurnCompletionFailure = failure;
-                            completion.reject(failure);
-                            return;
-                        }
-                    }
-                }
                 const retryProgress = projectRetryProgress(message, readForegroundTurnId(), readRuntimeEventSessionId());
                 if (retryProgress) publishRuntimeEvent(ClaudeProviderEventSchema.parse(retryProgress));
                 if (isSdkResultMessage(message)) {
@@ -2248,6 +2292,7 @@ export function createClaudeAgentSdkTurnOperations(
                     })
                     : null;
                 if (nextProviderFailure?.failureCause?.phase !== 'authentication'
+                    && nextProviderFailure?.preview !== null
                     && (params.publishTranscriptMessages === true || params.publishSdkMessages === true)
                     && toolRuntimeEvents?.projectedTaskResult !== true) {
                     const transcriptEvent = mapSdkTranscriptEvent({
@@ -2302,6 +2347,15 @@ export function createClaudeAgentSdkTurnOperations(
                     for (const runtimeEvent of toolRuntimeEvents?.events ?? []) {
                         publishRuntimeEvent(runtimeEvent);
                     }
+                    const historical = toolRuntimeEvents?.historical;
+                    const sourceBinding = orderedSourceBinding;
+                    if (historical && sourceBinding?.providerSessionId === historical.providerSessionId) {
+                        // The terminal report came from the earlier baseline. Its local custody
+                        // can proceed without blocking the current SDK output stream.
+                        void publishHistoricalToolResults(historical.events, sourceBinding.publishHistorical).catch(error => {
+                            params.ctx.logger.warn('[ClaudeAgentSdk] Historical tool-result custody failed', { error });
+                        });
+                    }
                 }
                 if (completedBackgroundTasks) {
                     completeProviderBackgroundObservation(turnQuery);
@@ -2323,7 +2377,7 @@ export function createClaudeAgentSdkTurnOperations(
                 }
                 if (!isSdkResultMessage(message)) continue;
                 const explicitResumeFailure = resumeIdentityOwner?.validateSdkResultProviderSessionId(
-                    message.session_id, isSuccessfulResultMessage,
+                    message.session_id,
                 );
                 if (explicitResumeFailure) {
                     publishFailedTerminal(
@@ -2367,11 +2421,12 @@ export function createClaudeAgentSdkTurnOperations(
                     && !cancelledQueries.has(turnQuery)
                     && retainForeground
                 ) {
-                    publishResultEvidence(resultTurn);
+                    const failure = isSuccessfulResultMessage ? null : buildResultFailureEvidence(message, rejectedAllowance);
+                    publishResultEvidence(resultTurn, failure?.preview !== null);
                     completedMessageCandidate = null;
-                    if (!isSuccessfulResultMessage) {
+                    if (failure) {
                         params.ctx.logger.warn('[ClaudeAgentSdk] Earlier result failed while user turns remain queued', {
-                            error: createResultError(message, buildResultFailureEvidence(message, rejectedAllowance)),
+                            error: createResultError(message, failure),
                         });
                     }
                     rejectedAllowance = null;
@@ -2655,7 +2710,7 @@ export function createClaudeAgentSdkTurnOperations(
      */
     async function startAgentBeforeFirstPrompt(): Promise<void> {
         const hookPluginDir = await ensureSessionHookPluginDir();
-        if (runtimeDisposed || resumeIdentityOwner?.isForkPending() || readCurrentResumeProviderSessionId() || turnInFlight || pendingSubmission
+        if (runtimeDisposed || readCurrentResumeProviderSessionId() || turnInFlight || pendingSubmission
             || disposeQuery || readLiveRetainedQuery()) return;
         const { options, launchEffort } = buildQueryLaunchOptions(hookPluginDir);
         const idle = new AbortController();
@@ -2806,22 +2861,26 @@ export function createClaudeAgentSdkTurnOperations(
             await binding.hooks.dispose();
         },
         async observeSourceTranscript(input) {
+            const sourceBinding = orderedSourceBinding;
             if (runtimeDisposed || input.phase !== 'initial_replay'
-                || input.providerSessionId !== orderedSourceBinding?.providerSessionId) return;
-            const projection = taskNotificationProjector.project(input.row);
+                || input.providerSessionId !== sourceBinding?.providerSessionId) return;
+            if (input.publishHistorical) sourceBinding.publishHistorical = input.publishHistorical;
+            const projection = taskNotificationProjector.project(input.row, undefined, input.providerSessionId);
             const replayRow = projection?.message ?? input.row;
             const emittedAtMs = isRecord(replayRow) ? readClaudeJsonlRowTimestampMs(replayRow) ?? Date.now() : Date.now();
             const publishTranscript = params.publishTranscriptMessages === true || params.publishSdkMessages === true;
             if (publishTranscript && projection?.message) {
-                for (const event of mapSdkToolResultRuntimeEvents({
+                await publishHistoricalToolResults(mapSdkToolResultRuntimeEvents({
                     message: input.row, resultMessage: projection.message,
                     sessionId: readRuntimeEventSessionId(), turnId: null, emittedAtMs,
-                })) publishRuntimeEvent(event);
+                }), input.publishHistorical);
             } else if (publishTranscript && !projection && readClaudeNativePeerMessage(input.row)?.peer.handback) {
                 const event = mapSdkTranscriptEvent({
                     message: input.row, sessionId: readRuntimeEventSessionId(), sequence: 0, turnId: null,
                 });
-                if (event) publishRuntimeEvent({ ...event, emittedAtMs });
+                if (event?.kind === 'transcript-agent-message-committed') {
+                    await publishHistoricalSourceEvent({ ...event, emittedAtMs }, input.publishHistorical);
+                }
             }
             workflowRuntime?.observeTranscriptMessage(input.row, { historicalReplay: true });
             params.observeTodoWrite?.(input.row);
@@ -2850,7 +2909,7 @@ export function createClaudeAgentSdkTurnOperations(
             return () => usageObservationListeners.delete(listener);
         },
         startHeldAgentAdoption() {
-            if (agentStartAtOpen || resumeIdentityOwner?.isForkPending() || sessionContext?.agentRuntime.adoptsHeldAgent !== true) return;
+            if (agentStartAtOpen || sessionContext?.agentRuntime.adoptsHeldAgent !== true) return;
             agentStartAtOpen = adoptHeldAgent().catch((error: unknown) => {
                 params.ctx.logger.warn('[ClaudeAgentSdk] Held Agent adoption failed', { error });
             });
@@ -3044,11 +3103,9 @@ export function createClaudeAgentSdkTurnOperations(
                     }
                 }
                 const { options, launchEffort } = buildQueryLaunchOptions(hookPluginDir);
-                const fork = resumeIdentityOwner?.takeForkLaunchOptions();
                 const turnQuery = createOwnedQuery({
                     prompt: createPromptStream(promptContent, nativeUserMessageId),
                     options: { ...options, ...(resumeProviderSessionId ? { resume: resumeProviderSessionId } : {}),
-                        ...fork,
                         ...(currentOutputSchema === undefined ? {} : { outputFormat: { type: 'json_schema', schema: currentOutputSchema } }) },
                     onMessageReceived: message => observeSessionQueryMessage(turnQuery, message),
                 }, () => currentTurnId);

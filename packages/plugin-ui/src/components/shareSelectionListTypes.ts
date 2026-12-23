@@ -1,5 +1,5 @@
 import type * as React from 'react';
-import type { GestureResponderEvent } from 'react-native';
+import type { HappierGestureResponderEvent } from '../presentation/portableTypes.js';
 
 /**
  * Type definitions for the SelectionList primitive.
@@ -224,7 +224,7 @@ type SelectionListOptionBase = Readonly<{
 export type SelectionListOption<TInvocation = unknown, TContext = unknown> =
     | (SelectionListOptionBase & Readonly<{
         /** When the option just selects (default), called on press / Enter. */
-        onSelect?(event?: GestureResponderEvent, context?: TContext, invocation?: TInvocation): void;
+        onSelect?(event?: HappierGestureResponderEvent, context?: TContext, invocation?: TInvocation): void;
         openStep?: undefined;
     }>)
     | (SelectionListOptionBase & Readonly<{
@@ -328,6 +328,11 @@ export type SelectionListSection<TInvocation = unknown, TContext = unknown> = Re
     title?: string;
     /** What the section holds, in quieter ink on the heading's own line ("Presets  How a session starts"). */
     description?: string;
+    /**
+     * A small mark drawn before the title, on the heading's row and line (a plugin's mark beside its name). Static
+     * sections only; it is the one leading slot a heading has, never a way to render the heading itself.
+     */
+    titleLeading?: SelectionListLazyVisual;
     /** Quiet scope or context at the trailing edge of the section header. */
     rightAccessory?: SelectionListLazyVisual;
     /** Optional integer rendered as ` · {count}` after the section title. */
@@ -478,6 +483,8 @@ export type SelectionListDynamicSection<TInvocation = unknown, TContext = unknow
      * the raw input.
      */
     seedFromInput?: (input: string) => string;
+    /** Keep an unchanged seed's request while the host filters its rows against new input. */
+    refreshOnInputChange?: false;
     /**
      * Optional virtualization hint consumed by `SelectionListVirtualizedSection`
      * when the dynamic section's resolved rows are rendered. Defaults to `'auto'`.

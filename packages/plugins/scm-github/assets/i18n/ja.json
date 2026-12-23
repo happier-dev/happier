@@ -134,6 +134,10 @@
   "plugins.triage.detailStory.runningSoFar.few": "現時点で {count} 件実行中",
   "plugins.triage.detailStory.runningSoFar.many": "現時点で {count} 件実行中",
   "plugins.triage.detailStory.runningSoFar.other": "現時点で {count} 件実行中",
+  "plugins.github.hosting.repository.create.description": "選択したオーナー、名前、公開範囲で GitHub にリポジトリを作成します。",
+  "plugins.github.hosting.repository.create.title": "GitHub リポジトリを作成",
+  "plugins.github.hosting.repository.get.description": "オーナーと名前を指定して GitHub リポジトリの詳細を確認します。",
+  "plugins.github.hosting.repository.get.title": "GitHub リポジトリを取得",
   "plugins.github.ui.readFailed": "GitHub はこの読み取りを完了できませんでした。",
   "plugins.github.ui.capabilities.archived": "このリポジトリはアーカイブされています。",
   "plugins.github.ui.capabilities.unsupported": "このリポジトリはこの変更をサポートしていません。",
@@ -427,6 +431,7 @@
   "plugins.github.ui.field.changed_files": "ファイル",
   "plugins.github.ui.tab.checks": "チェック",
   "plugins.github.ui.tab.feedback": "フィードバック",
+  "plugins.github.ui.tab.review": "レビュー",
   "plugins.github.ui.tab.comments": "コメント",
   "plugins.github.ui.tab.workSessions": "作業セッション",
   "plugins.github.ui.detailTabs": "GitHub 項目の詳細",
@@ -1212,5 +1217,12 @@
   "plugins.github.actions.bulk.enable": "選択したワークフローを有効化",
   "plugins.github.actions.bulk.disable": "選択したワークフローを無効化",
   "plugins.github.actions.bulk.disableConfirm": "選択した {count} 件のワークフローを無効にしますか？",
-  "plugins.github.releases.assets.downloadSelected": "選択した項目をダウンロード"
+  "plugins.github.releases.assets.downloadSelected": "選択した項目をダウンロード",
+  "plugins.scm.forge.github.actions.triage.list-github-scope-units": "PR と Issue に使う GitHub リポジトリの候補を表示",
+  "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace": "GitHub のプルリクエストレビュー用ワークスペースを準備",
+  "plugins.scm.forge.github.actions.github.prepare-repository": "GitHub Channels を設定",
+  "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "GitHub のプルリクエストチェックの完了を待つ",
+  "plugins.scm.forge.github.actions.github.inspect-connection": "GitHub チャンネルへの接続をテスト",
+  "plugins.scm.forge.github.actions.github.choose-thread": "GitHub の Issue またはプルリクエストを特定",
+  "plugins.scm.forge.github.actions.github.inspect-principal": "GitHub の認証主体を特定"
 }

@@ -27,7 +27,7 @@ import { createPluginJsonSchemaZodValueAdapter } from "@happier-dev/protocol/plu
 import { pluginJsonValuesEqual } from "@happier-dev/protocol/plugins/actions/protocol-composable-schema";
 import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
-import { resolveCurrentMachineRecipientAccountIdsInTx, resolveMachineAccessForActorsInTx } from "@/app/machines/machineAccess";
+import { resolveCurrentMachinesRecipientAccountIdsInTx, resolveMachineAccessForActorsInTx } from "@/app/machines/machineAccess";
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { isMachineOperationSupportedForRequester, type MachineOperationRequesterContext } from '@/app/machines/machineOperationSupport';
@@ -542,9 +542,15 @@ export async function readManagedMachinePublicationAudienceInTx(tx: Tx, target: 
             .filter((id): id is string => typeof id === 'string');
         if (readAdditionalAccountIdsInTx) additionalAccountIds = await readAdditionalAccountIdsInTx(tx, row);
     }
-    const audiences = await Promise.all([...new Set([...machineIds, ...additionalMachineIds])]
-        .map(machineId => resolveCurrentMachineRecipientAccountIdsInTx(tx, machineId)));
-    return [...new Set([...audiences.flat(), ...(creatorAccountId ? [creatorAccountId] : []), ...additionalAccountIds])];
+    const uniqueMachineIds = [...new Set([...machineIds, ...additionalMachineIds])];
+    const audiences = uniqueMachineIds.length > 0
+        ? await resolveCurrentMachinesRecipientAccountIdsInTx(tx, uniqueMachineIds)
+        : new Map<string, string[]>();
+    return [...new Set([
+        ...uniqueMachineIds.flatMap(machineId => audiences.get(machineId) ?? []),
+        ...(creatorAccountId ? [creatorAccountId] : []),
+        ...additionalAccountIds,
+    ])];
 }
 
 export async function acquireManagedMachinePublicationAccountsInTx(tx: Tx, target: ManagedPublicationTarget,
@@ -574,11 +580,27 @@ export async function readMachineDevcontainerChildInTx(tx: Tx, machineId: string
     return (await readMachineDevcontainerChildrenInTx(tx, [machineId])).get(machineId) ?? null;
 }
 
+const CURRENT_MACHINE_MANAGED_ENROLLMENT_SELECT = {
+    id: true,
+    homeId: true,
+    custodianAccountId: true,
+    controllerMachineId: true,
+    enrolledMachineId: true,
+    admittedInput: true,
+    creationState: true,
+    allocation: true,
+    archivedAt: true,
+    resource: true,
+} as const satisfies Prisma.ManagedMachineSelect;
+type CurrentMachineManagedEnrollmentRow = Prisma.ManagedMachineGetPayload<{
+    select: typeof CURRENT_MACHINE_MANAGED_ENROLLMENT_SELECT;
+}>;
+
 /** Fleet projections use the same current-enrollment authority as point reads. */
 export async function readMachineDevcontainerChildrenInTx(
     tx: Tx,
     machineIds: readonly string[],
-    preloadedByEnrolledMachineId?: ReadonlyMap<string, StoredManagedMachine>,
+    preloadedByEnrolledMachineId?: ReadonlyMap<string, CurrentMachineManagedEnrollmentRow>,
 ): Promise<ReadonlyMap<string, DevcontainerChildProjectionV1 | null>> {
     const rows = await readCurrentMachineManagedEnrollmentsInTx(tx, machineIds, preloadedByEnrolledMachineId);
     return new Map([...rows].map(([machineId, row]) => [machineId, readStoredManagedDevcontainerChild(row)]));
@@ -587,7 +609,7 @@ export async function readMachineDevcontainerChildrenInTx(
 /** Openings already hold the enrollment association and its Machine in this snapshot. */
 export async function projectMachineDevcontainerChildrenInTx(tx: Tx, machines: readonly Readonly<
     Pick<Prisma.MachineGetPayload<Record<string, never>>, 'id' | 'accountId' | 'revokedAt' | 'replacedByMachineId'>
-    & { managedResource: StoredManagedMachine | null }
+    & { managedResource: CurrentMachineManagedEnrollmentRow | null }
 >[]): Promise<ReadonlyMap<string, DevcontainerChildProjectionV1 | null>> {
     const enrolled = machines.filter(machine => machine.managedResource !== null);
     if (enrolled.length === 0) return new Map();
@@ -605,11 +627,11 @@ export async function projectMachineDevcontainerChildrenInTx(tx: Tx, machines: r
 async function readCurrentMachineManagedEnrollmentsInTx(
     tx: Tx,
     machineIds: readonly string[],
-    preloadedByEnrolledMachineId?: ReadonlyMap<string, StoredManagedMachine>,
-): Promise<ReadonlyMap<string, StoredManagedMachine>> {
-    const result = new Map<string, StoredManagedMachine>();
+    preloadedByEnrolledMachineId?: ReadonlyMap<string, CurrentMachineManagedEnrollmentRow>,
+): Promise<ReadonlyMap<string, CurrentMachineManagedEnrollmentRow>> {
+    const result = new Map<string, CurrentMachineManagedEnrollmentRow>();
     if (machineIds.length === 0) return result;
-    const rows: StoredManagedMachine[] = [];
+    const rows: CurrentMachineManagedEnrollmentRow[] = [];
     const missingMachineIds: string[] = [];
     for (const machineId of new Set(machineIds)) {
         const preloaded = preloadedByEnrolledMachineId?.get(machineId);
@@ -620,7 +642,10 @@ async function readCurrentMachineManagedEnrollmentsInTx(
         }
     }
     for (const ids of portableQueryChunks({ values: missingMachineIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        rows.push(...await tx.managedMachine.findMany({ where: { enrolledMachineId: { in: [...ids] } } }));
+        rows.push(...await tx.managedMachine.findMany({
+            where: { enrolledMachineId: { in: [...ids] } },
+            select: CURRENT_MACHINE_MANAGED_ENROLLMENT_SELECT,
+        }));
     }
     if (rows.length === 0) return result;
     const homeId = await readCurrentServerIdentityId(process.env, tx);
@@ -746,7 +771,9 @@ function readCurrentStoredManagedResource(
     return resource.success ? resource.data : null;
 }
 
-function readStoredManagedDevcontainerChild(row: StoredManagedMachine): DevcontainerChildProjectionV1 | null {
+function readStoredManagedDevcontainerChild(
+    row: Pick<StoredManagedMachine, 'id' | 'controllerMachineId' | 'enrolledMachineId' | 'creationState' | 'allocation' | 'archivedAt' | 'resource'>,
+): DevcontainerChildProjectionV1 | null {
     if (!row.controllerMachineId) return null;
     const resource = readCurrentStoredManagedResource(row);
     if (!resource) return null;
@@ -767,8 +794,10 @@ export async function requireCurrentManagedMachineInTx(tx: Tx, input: ManagedCur
 }
 
 /** Uses the exact row already read by the caller in this snapshot. */
-export async function requireCurrentManagedMachineRowInTx(tx: Tx, row: StoredManagedMachine,
-    input: Omit<ManagedCurrentnessInput, 'homeId' | 'managedId'>, options: ManagedCurrentnessOptions = {}): Promise<StoredManagedMachine> {
+export async function requireCurrentManagedMachineRowInTx<
+    Row extends Pick<StoredManagedMachine, 'homeId' | 'controllerMachineId' | 'controllerInstallationId' | 'admittedInput' | 'admittedActionRequestId' | 'creationState' | 'archivedAt' | 'intentRevision'>,
+>(tx: Tx, row: Row,
+    input: Omit<ManagedCurrentnessInput, 'homeId' | 'managedId'>, options: ManagedCurrentnessOptions = {}): Promise<Row> {
     // Native work was admitted with the controller's then-current authority.
     // Follow-ups prove the retained controller identity below; fresh admission
     // and the signed-request verifier own controller lifecycle, not this check.

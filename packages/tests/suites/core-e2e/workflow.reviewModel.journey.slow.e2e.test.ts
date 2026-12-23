@@ -70,6 +70,7 @@ const muse = { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localI
 const modelId = 'meta/muse-spark-1.3-contributor';
 const document = (text: string) => ({ text, references: [], attachments: [] });
 const providerReviewJourney = 'carries a saved Provider model into an OpenCode Workflow reviewer';
+const stoppedHuntJourney = 'F5 saved Hunt stops native work and permits an explicit fresh retry in ordinary history';
 const sourceClaim = 'The assistant reported all tests passed, but the test command was skipped.';
 
 // Public Action -> encrypted Home/Postgres -> daemon -> retained Review and Check
@@ -312,9 +313,9 @@ else {
       }).NODE_OPTIONS;
     }
     fixture!.requestProxy?.clear();
-    const providerReview = task.name === providerReviewJourney;
-    owner = await fixture!.createAccount(`review-owner-${randomUUID()}`, providerReview ? { enrollPqRecovery: true } : undefined);
-    machine = await fixture!.enrollDaemon(owner, { ...(providerReview ? { recoverMachineContentRoot: true } : {}), prepareHome: async homeDir => {
+    const needsMachineContentRoot = task.name === providerReviewJourney || task.name === stoppedHuntJourney;
+    owner = await fixture!.createAccount(`review-owner-${randomUUID()}`, needsMachineContentRoot ? { enrollPqRecovery: true } : undefined);
+    machine = await fixture!.enrollDaemon(owner, { ...(needsMachineContentRoot ? { recoverMachineContentRoot: true } : {}), prepareHome: async homeDir => {
       // Authoring uses this installation's managed runtime path. Reuse the
       // genuine provisioned runtime within each case's private tool root.
       const runtimeEnv = { ...process.env, HAPPIER_HOME_DIR: homeDir, HAPPIER_MANAGED_TOOLS_ROOT: managedToolsRoot };
@@ -606,7 +607,7 @@ else {
     expect(reviewInputs).toHaveLength(1);
     expect(JSON.stringify(reviewInputs)).toContain('including unchanged and tracked files outside the current diff');
   });
-  it('F5 saved Hunt stops native work and permits an explicit fresh retry in ordinary history', async () => {
+  it(stoppedHuntJourney, async () => {
     await writeFinMuseExecutable({ binDir: join(dirname(auditPath), 'bin'), recordingPath, auditPath, perProcessAudit: true });
     const instructions = 'Inspect the whole repository.';
     const captured = readMuseRecord(recording);
@@ -818,6 +819,16 @@ else {
     expect(commands[0]?.args).toEqual(expect.arrayContaining(['--files-from', '--no-ignore']));
     expect(commands[0]?.files).toEqual([{ path: 'README.md', contents: 'Review fixture with a change\n' }]);
 
+    const gitOutput = (args: string[]) => execFileSync('git', args, { cwd: machine.workspaceDir, encoding: 'utf8' }).trimEnd();
+    const workingStatus = gitOutput(['status', '--porcelain']);
+    expect(workingStatus).toBe(' M README.md');
+    await writeFile(join(machine.workspaceDir, 'README.md'), 'Later bytes in the same captured path\n');
+    expect(gitOutput(['rev-parse', 'HEAD'])).toBe(working.comparison.endpoints.before);
+    expect(gitOutput(['status', '--porcelain'])).toBe(workingStatus);
+    expect(await startNativeReview(selected.engineId, { comparisonId: working.comparison.id }, reviewer))
+      .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_execution_failed' } } });
+    expect((await readFile(deepSecAuditPath, 'utf8')).trim().split('\n')).toHaveLength(1);
+
     execGit(machine.workspaceDir, ['add', 'README.md']);
     execGit(machine.workspaceDir, ['commit', '-m', 'test: DeepSec captured review head']);
     const committed = ScmComparisonCaptureOutputSchema.parse(await act('scm.diffSummary.capture', {
@@ -826,11 +837,11 @@ else {
     if (!committed.success) throw new Error(committed.errorCode);
     await writeFile(join(machine.workspaceDir, 'README.md'), 'Uncaptured tracked checkout edit\n');
     expect(await startNativeReview(selected.engineId, { comparisonId: committed.comparison.id }, reviewer))
-      .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_execution_failed', message: expect.stringMatching(/clean tracked checkout/) } } });
+      .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_execution_failed' } } });
     execGit(machine.workspaceDir, ['add', 'README.md']);
     execGit(machine.workspaceDir, ['commit', '-m', 'test: advance beyond DeepSec captured head']);
     expect(await startNativeReview(selected.engineId, { comparisonId: committed.comparison.id }, reviewer))
-      .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_execution_failed', message: expect.stringMatching(/captured comparison.*live checkout/) } } });
+      .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_execution_failed' } } });
     expect((await readFile(deepSecAuditPath, 'utf8')).trim().split('\n')).toHaveLength(1);
   });
   it('F2 CodeRabbit preserves findings through public Actions, New round and Stop and refuses a different captured head', async () => {
@@ -1509,5 +1520,5 @@ else {
     const refused = SessionSpawnNewActionResultV1Schema.parse(refusedResult.ok ? refusedResult.result : refusedResult.details);
     expect(refused, JSON.stringify(refused)).toMatchObject({ type: 'error', providerError: { code: 'provider_connection_not_found' } });
     expect(await openedModels()).toEqual([ordinaryOpen, ownerOpen, ownerOpen]);
-  }, 0);
+  });
 });

@@ -74,9 +74,11 @@ Passwords must contain at least 15 Unicode scalar values and fit within 1,024
 UTF-8 bytes. Happier preserves the exact text without trimming or Unicode
 normalization. Spaces, paste, and password managers are supported.
 
-In the 0.3 development CLI, an interactive E2EE password change asks for
-your recovery key when the CLI has only a content key. In scripts, use
-`--recovery-key-stdin` to pass it through standard input.
+In the 0.3 development CLI, run `happier auth password enroll`, `change`, or
+`remove`. Open **Inbox** in the App signed in to the same Account and Home,
+approve the request, and finish the form there. Enter passwords and recovery
+keys only in the App. First-time setup still requires confirmation through your
+sign-in mailbox.
 
 ## Review a new sign-in
 
@@ -97,6 +99,22 @@ signed out until you approve the request. The request names the device from your
 own list, or says when it signed in if it has no name. If the device isn't in
 your list, the request says that instead. If your list can't be read, the request
 says it can't be approved; sign the device out from **Devices** instead.
+
+### If you lose a device that uses a certificate
+
+Ask your Home administrator to revoke the lost device's certificate at the
+gateway and close its existing gateway connections. Revoking the certificate
+blocks new connections using it. Existing connections and Happier sign-ins
+can stay active until they are ended separately.
+
+Open **Settings → Account → Devices** and sign out the lost device. Revoke its
+Machine access separately if it was also a connected Machine. Use **Sign out
+everywhere** to end all your device sign-ins, including the one you are using.
+Select **Also revoke all API tokens** if those credentials should stop working.
+
+Once your replacement device can reach the Home, restore your existing Account.
+Use your recovery key or another supported recovery method to unlock encrypted
+history. Your gateway certificate establishes access to the Home.
 
 ## Automation and plugin boundary
 

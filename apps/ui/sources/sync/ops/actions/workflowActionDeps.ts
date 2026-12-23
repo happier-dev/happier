@@ -1,3 +1,4 @@
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { Platform } from 'react-native';
 import { createUiSessionRead } from './sessionReadAction';
@@ -233,6 +234,8 @@ type UiWorkflowActionInput = Readonly<{
     readAdmittedSettings?: () => Awaited<ReturnType<LazyActionAccountContext['readSettings']>>;
     transport?: AccountActionTransport;
     listContributedActionDefinitions?: ActionExecutorDeps['listContributedActionDefinitions'];
+    /** The ordinary Session start's own default Agent on this Machine. */
+    resolveDefaultAgentTarget?: (machineId: string) => Promise<AgentExecutionTargetV1 | undefined>;
 }>;
 
 export function deferUiWorkflowActionAutomationChecks(
@@ -302,7 +305,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const installationId = machine.installationId;
         const installationPublicKey = readMachineInstallationPublicKey(machine.installationPublicKey);
         if (!installationId || !installationPublicKey) targetUnavailable();
-        const requesterBootstrap = await prepareRequesterSessionForSpawn({ accountContext: account });
+        const requesterBootstrap = await prepareRequesterSessionForSpawn({ accountContext: account,
+            destinationOwnerAccountId: machine.access?.custodian.accountId });
         const payload = sealSessionRequesterBootstrapRpcRequestV1({ request: {
             kind: 'requester_session_bootstrap_v1', scope: 'workflow_trigger',
             input: { executionTarget: { serverId: account.serverId, machineId: input.machineId },
@@ -360,18 +364,18 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 });
                 if (completeCensus !== null) return { automations: [...completeCensus], nextCursor: null };
             }
-            return listAutomationDefinitionDetails(account.credentials, input, account);
+            return listAutomationDefinitionDetails(account.credentials, input, account, { hostedWorkflowSite: true });
         }),
         readTriggerEventDeclarations: (input) => current(() => readAutomationTriggerEventDeclarations(account.credentials, input, account)),
         get: (automationId, options) => current(async () => {
             try {
-                return await getAutomationDefinition(account.credentials, automationId, account, options);
+                return await getAutomationDefinition(account.credentials, automationId, account, { ...options, hostedWorkflowSite: true });
             } catch (error) {
                 if (error instanceof AutomationApiError && error.status === 404) return null;
                 throw error;
             }
         }),
-        create: (input) => current(() => createAutomationDefinition(account.credentials, input, account)),
+        create: (input) => current(() => createAutomationDefinition(account.credentials, input, account, { hostedWorkflowSite: true })),
         reconcile: async (automationId, input, previous, _beforeWrite, signal) => {
             if (previous?.hostedDataViewArtifactId) {
                 await disarmHostedDataViewTriggers(previous, triggerId => !input.enabled
@@ -379,7 +383,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     || input.triggers.some(trigger => trigger.kind === 'existing' && trigger.triggerId === triggerId && trigger.enabled === false),
                 { accountLifetime: account.accountLifetime, signal: signal ?? account.invocationSignal });
             }
-            const detail = await current(() => reconcileAutomationDefinition(account.credentials, automationId, input, account));
+            const detail = await current(() => reconcileAutomationDefinition(account.credentials, automationId, input, account, { hostedWorkflowSite: true }));
             if (areServerAccountScopesEqual(account.accountLifetime.scope, getActiveServerAccountScope())) {
                 storage.getState().applyAutomationDefinitionDetail(detail, { replaceEqualRevision: true });
             }
@@ -410,6 +414,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     const definitions = createWorkflowDefinitionActions({
         artifactStore: {
             ...workflowArtifactStore,
+            readPublicLinkResource: (id, signal) => account.readArtifactPublicLinkResource(id, signal, { prepareRecipientKeys: false }),
             readListScope: () => ({ accountId: account.accountId, homeId: account.serverIdentityId ?? account.serverId }),
         },
         readWorkflowTriggerSummaries: (definitionIds) => triggers.readWorkflowSummaries(definitionIds),
@@ -547,6 +552,48 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         randomBytes: getRandomBytes,
     });
     const triggers = createAccountWorkflowTriggerActions({
+        preparePrivateGscSchedule: async ({ cloudGrowth, automationId, triggerId, triggerRevision, schedule, enrollment: suppliedEnrollment }, signal) => {
+            account.assertCurrent();
+            signal?.throwIfAborted();
+            const unavailable = () => Object.assign(new Error('broker_signer_unavailable'), { code: 'broker_signer_unavailable' });
+            if (Platform.OS === 'web') throw unavailable();
+            const [{ Modal }, { t }, { PrivateGscOAuthEnrollmentSchema }, { writeHostedSearchConsoleConsent }] = await Promise.all([
+                import('@/modal'), import('@/text'), import('@happier-dev/protocol/growth/privateGscOAuth'),
+                import('@/sync/domains/workflows/hostedSearchConsoleBroker'),
+            ]);
+            account.assertCurrent();
+            signal?.throwIfAborted();
+            let raw: unknown = suppliedEnrollment;
+            if (!raw) {
+                const packageText = await Modal.prompt(t('projects.deployments.platformLink.brokerPilot.package'),
+                    t('projects.deployments.platformLink.brokerPilot.packageBody'),
+                    { inputType: 'secure-text', confirmText: t('projects.deployments.platformLink.brokerPilot.usePackage') });
+                account.assertCurrent();
+                signal?.throwIfAborted();
+                if (packageText === null) throw unavailable();
+                try { raw = JSON.parse(packageText); } catch { throw unavailable(); }
+            }
+            const enrollment = PrivateGscOAuthEnrollmentSchema.safeParse(raw);
+            if (!enrollment.success || enrollment.data.binding.homeId !== account.serverIdentityId
+                || enrollment.data.binding.accountId !== account.accountId
+                || enrollment.data.binding.projectId !== cloudGrowth.siteId
+                || enrollment.data.property !== cloudGrowth.gscProperty
+                || enrollment.data.connectedAccountId !== cloudGrowth.connectedAccountId
+                || enrollment.data.binding.resourceId !== cloudGrowth.secret.resourceId
+                || enrollment.data.binding.resourceRevision !== cloudGrowth.secret.revision) throw unavailable();
+            const consent = await writeHostedSearchConsoleConsent(account, enrollment.data, {
+                operation: 'gsc.arm', startsAt: Date.now() + schedule.everyMs, schedule,
+                property: cloudGrowth.gscProperty, connectedAccountId: cloudGrowth.connectedAccountId,
+                siteId: cloudGrowth.siteId, automationId, triggerId, triggerRevision }, signal);
+            if (!('startsAt' in consent)) {
+                throw Object.assign(new Error('broker_operation_outcome_uncertain'), { code: 'broker_operation_outcome_uncertain' });
+            }
+            return { startsAt: consent.startsAt, enrollment: enrollment.data };
+        },
+        withdrawPrivateGscSchedule: async ({ enrollment, ...scope }, signal) => {
+            const { writeHostedSearchConsoleConsent } = await import('@/sync/domains/workflows/hostedSearchConsoleBroker');
+            await writeHostedSearchConsoleConsent(account, enrollment, { operation: 'gsc.disarm', ...scope }, signal);
+        },
         withdrawPrivateProvisionArm: async (arm, signal) => {
             account.assertCurrent();
             signal?.throwIfAborted();
@@ -672,6 +719,12 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 }),
                 readRoleSelection: (roleId, signal) => readUiWorkflowRoleSelection(account, roleId, signal, readRoleSources),
                 readLaunchProfile: (profileId, signal) => readSelectedProfileCatalogProfileInContext(account, profileId, { signal }),
+                ...(params.resolveDefaultAgentTarget ? { readDefaultSessionAgentTarget: machine => params.resolveDefaultAgentTarget!(machine.machineId) } : {}),
+                readSetupConnectedServiceFacts: async (choices, target, overrides, machine) => {
+                    const { readSessionStartConnectedServiceFactsInContext } = await import('./readSessionStartConnectedServiceFacts');
+                    return readSessionStartConnectedServiceFactsInContext(account, choices, target, machine,
+                        { ...caller, signal: machine.signal }, overrides);
+                },
                 readAcpCatalog: async signal => (await readAcpCatalogInContext(account, signal)).catalog,
                 readWorkflowDefinition: async (ref, signal) => {
                     const source = await resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {
@@ -897,6 +950,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const context = normalizeAccountCallerContext(rawArgs.context);
         if (!context) return unavailable;
         const args = context === rawArgs.context ? rawArgs : { ...rawArgs, context };
+        if ('admittedArtifactDeleteRevision' in args && args.admittedArtifactDeleteRevision) return executeAccount(args);
         const restrictedResource = args.context.externalActionTarget && args.context.externalActionTarget.kind !== 'machine';
         const savedOccurrence = args.actionId === 'workflow.trigger.run_now';
         const startingRun = args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;

@@ -71,6 +71,8 @@ const CODEX_RUNTIME_DESCRIPTOR_READER_PROJECTION = {
 
 export const AGENT_DEFINITION = Object.freeze({
   id: CODEX_AGENT_ID,
+  // Live/retained accounting shares response IDs. Source attribution requires the bound transcript.
+  nativeUsageAccounting: { publication: 'response', source: 'bound', projectOpaqueRuntimeIdentity: false } as const,
   acpRegistryIds: ['codex-acp'] as const,
   core: {
     id: CODEX_AGENT_ID,
@@ -100,7 +102,7 @@ export const AGENT_DEFINITION = Object.freeze({
       sessionListing: 'supported',
       sessionFork: { conversation: 'supported', fromMessage: 'supported' },
       sessionRollback: { conversation: 'supported' },
-      usageLimitRecovery: { checkNow: 'supported' },
+      usageLimitRecovery: { checkNow: 'supported', consumeResetCredit: 'supported' },
       usageReporting: 'supported',
       compaction: CODEX_NATIVE_SESSION_COMPACTION_CAPABILITIES,
     } as const,
@@ -115,7 +117,7 @@ export const AGENT_DEFINITION = Object.freeze({
             sessionCapabilities: {
               sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
               sessionRollback: { conversation: 'unsupported' },
-              usageLimitRecovery: { checkNow: 'unsupported' },
+              usageLimitRecovery: { checkNow: 'unsupported', consumeResetCredit: 'unsupported' },
               usageReporting: 'unsupported',
               compaction: null,
             },
@@ -130,7 +132,7 @@ export const AGENT_DEFINITION = Object.freeze({
             sessionCapabilities: {
               sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
               sessionRollback: { conversation: 'unsupported' },
-              usageLimitRecovery: { checkNow: 'unsupported' },
+              usageLimitRecovery: { checkNow: 'unsupported', consumeResetCredit: 'unsupported' },
               usageReporting: 'unsupported',
               compaction: null,
             },

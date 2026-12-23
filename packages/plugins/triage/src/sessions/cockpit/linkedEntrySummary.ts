@@ -6,7 +6,8 @@ import type { TriageEntryDetailInputSourceV1 } from '../../ui/detail/useTriageEn
 
 export type TriageSessionLinkedEntrySummaryV1 = Readonly<{
     kind: TriageSourceWorkflowSubjectV1;
-    number: string | null;
+    /** The entry's own number as its source writes it ("#2481", "!88"). */
+    designation: string | null;
     repository: string | null;
     title: string;
     lifecycle: 'open' | 'draft' | 'merged' | 'closed' | 'done' | 'notPlanned' | 'suppressed' | 'unknown';
@@ -66,9 +67,8 @@ export function projectTriageSessionLinkedEntrySummary(
     const snapshot = content.outcome.snapshot;
     const facts = snapshot.facts;
     const fact = (id: string) => facts.find((candidate) => candidate.id === id)?.value;
-    const number = fact('github/number');
-    const comments = fact('github/comments');
-    const author = fact('github/author');
+    // Every source counts comments under its own namespace ("github/comments", "gitlab/comments").
+    const comments = facts.find((candidate) => candidate.id.endsWith('/comments'))?.value;
     const selected = readTriageSelectedObservationV1(row);
     const kind = workflowSubject;
     const label = display.lifecycleLabel ?? '';
@@ -85,11 +85,11 @@ export function projectTriageSessionLinkedEntrySummary(
         : review.value === 'Changes requested' ? 'changesRequested'
         : review.value === 'Review required' ? 'reviewRequired' : null;
     return Object.freeze<TriageSessionLinkedEntrySummaryV1>({
-        kind, number: number?.kind === 'text' ? number.value.replace(/^#/u, '') : null,
+        kind, designation: display.designation,
         repository: snapshot.scopeLabel.split('/').at(-1) ?? null,
         title: display.title, lifecycle, stateLabel: label,
         comments: comments?.kind === 'number' ? comments.value : null,
-        author: author?.kind === 'actor' ? { name: author.value, avatarUrl: null } : null,
+        author: snapshot.authorLabel === undefined ? null : { name: snapshot.authorLabel, avatarUrl: null },
         updatedAtMs: display.activityAtMs, webUrl: content.outcome.locator.webUrl ?? null,
         checks: null, review: decision === null ? null : { decision },
         entryRef: row.entryRef, sourceInstanceId: selected?.sourceInstanceId ?? null,

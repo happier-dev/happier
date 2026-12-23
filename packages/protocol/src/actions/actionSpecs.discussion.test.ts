@@ -93,6 +93,25 @@ describe('Home Discussion Action catalog rows', () => {
       .resolves.toMatchObject({ ok: true, result: { ok: true, reactions: [] } });
   });
 
+  it('refuses both reactions to a key and an automation caller from the admission owner, and keeps them out of a key’s picker', async () => {
+    const { resolveCredentialActionChoiceV1 } = await import('./decisionAuthority.js');
+    const { createActionExecutor } = await import('./actionExecutor.js');
+    const { API_TOKEN_FULL_GRANT_V1 } = await import('../auth/apiTokenGrant.js');
+    const { SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 } = await import('./actionIds.js');
+    const executor = createActionExecutor({ discussionAction: async () => ({ ok: true, reactions: [] }) });
+    const input = { discussionId: 'discussion-a', messageId: 'message-a', change: { operation: 'add', reaction: { kind: 'unicode', emoji: '👍' } } };
+    for (const id of [DISCUSSION_REACTION_MUTATE_ACTION_ID_V1, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1]) {
+      const spec = getActionSpec(ActionIdSchema.parse(id));
+      // Even the person's own authority, arriving through anything but their press in the app, is refused by the owner.
+      expect(resolveCredentialActionAdmissionV1({ spec, authority: 'present_user', grant: null, surface: 'ui' }))
+        .toEqual({ ok: false, errorCode: 'present_user_required' });
+      expect(resolveCredentialActionChoiceV1(spec)).toBe('person_only');
+    }
+    await expect(executor.execute(DISCUSSION_REACTION_MUTATE_ACTION_ID_V1, input, { surface: 'api', serverId: 'home', authority: 'account_automation',
+      externalActionCredential: { accountId: 'a1', principalId: 't1', credentialId: 't1', grant: API_TOKEN_FULL_GRANT_V1 } }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+  });
+
   it('publishes resource settings through the same family with strict override and inherited reset semantics', () => {
     const get = getActionSpec(ActionIdSchema.parse('discussion.settings.get'));
     const set = getActionSpec(ActionIdSchema.parse('discussion.settings.set'));
@@ -203,7 +222,8 @@ describe('Home Discussion Action catalog rows', () => {
     }
     expect(
       listActionSpecs()
-        .filter((spec) => spec.id.startsWith('discussion.'))
+        // The mounted list's view controls belong to the app, not to the Home Discussion family.
+        .filter((spec) => spec.id.startsWith('discussion.') && !spec.id.startsWith('discussion.list.view.'))
         .map((spec) => spec.id)
         .sort(),
     ).toEqual([...DISCUSSION_ACTION_IDS_V1].sort());
@@ -221,8 +241,9 @@ describe('Home Discussion Action catalog rows', () => {
         MANAGEMENT_ACTION_IDS.some(id => id === actionId) ? 'present_user' : 'account_automation',
       );
       expect(spec.executionPlacement, actionId).toBe(actionId === 'discussion.pass' ? 'session' : 'account');
-      expect(spec.originalExecution?.accountRoot, actionId).toBe(actionId === 'discussion.pass' ? undefined : 'allowed');
-      expect(spec.contextualDefaults, actionId).toBeUndefined();
+      // Archive and Restore act on the Discussion the person has open.
+      expect(spec.contextualDefaults, actionId).toEqual(actionId === 'discussion.archive' || actionId === 'discussion.restore'
+        ? { discussionId: 'current_discussion' } : undefined);
       expect(spec.surfaces.voice, actionId).toBe(true);
       expect(isInternalActionId(actionId), actionId).toBe(false);
       expect(isPluginProvenanceOnlyActionId(actionId), actionId).toBe(false);

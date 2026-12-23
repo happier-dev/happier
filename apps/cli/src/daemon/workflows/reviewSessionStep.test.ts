@@ -1,6 +1,15 @@
 import { expect, it } from 'vitest';
+import { rm } from 'node:fs/promises';
+import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { projectCapturedComparison } from '@/scm/comparisons/projectCapturedComparison';
+import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
+import { runWithScmAccountScope } from '@/scm/accountScope';
+import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ScmDiffFileActionRequest } from '@happier-dev/protocol/scm';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionMessageReplyOutcomeV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 
 import { createProductionWorkflowSessionStepExecutor, createWorkflowSessionStepExecutor } from './sessionStepExecutor';
@@ -11,7 +20,13 @@ import { TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/trans
 
 const reviewRound = { reviewId: 'actual-review', roundOrdinal: 2 };
 
-async function executeSessionReview(reply: string | SessionMessageReplyOutcomeV1) {
+async function executeSessionReview(reply: string | SessionMessageReplyOutcomeV1, setup?: Readonly<{
+  prepared: JsonValue;
+  originSessionId: string;
+  root: string;
+  comments: NonNullable<ActionExecutorDeps['reviewCommentAction']>;
+  executeCapturedFile: (request: ScmDiffFileActionRequest) => Promise<unknown>;
+}>) {
   const execute = createWorkflowSessionStepExecutor({
     credentials: { token: 'token', encryption: null },
     prepareConversation: async () => { throw new Error('An admitted input is observed in place'); },
@@ -24,6 +39,8 @@ async function executeSessionReview(reply: string | SessionMessageReplyOutcomeV1
     materializeReview: input => materializeWorkflowSessionReview({ ...input, context: { surface: 'agent' },
       agentId: 'actual-agent', serverId: 'actual-home', workspace: { machineId: 'machine', path: '/repo' },
       comments: async () => { throw new Error('Empty findings do not publish a comment'); },
+      ...(setup ? { workspace: { machineId: 'machine', path: setup.root }, comments: setup.comments,
+        executeCapturedFile: setup.executeCapturedFile } : {}),
     }),
   });
   return await execute({ runId: 'actual-workflow',
@@ -32,11 +49,12 @@ async function executeSessionReview(reply: string | SessionMessageReplyOutcomeV1
     invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'review', scope: [] },
       attempt: '1', logicalInvocationRecordId: 'actual-invocation',
       execution: { kind: 'session', sessionId: 'actual-session', localInputId: 'actual-input' } },
-    input: { text: 'Inspect', references: [], attachments: [], values: [{ reviewRound },
+    input: { text: 'Inspect', references: [], attachments: [], values: [setup?.prepared ?? { reviewRound },
       { kind: 'review_session.v1', reviewerId: 'step-1-reviewer-1' }] },
     execution: {}, executionTarget: { kind: 'session' },
     authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
-    workspace: { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' },
+    workspace: { machineId: 'machine', directory: setup?.root ?? '/repo', checkoutRootPath: setup?.root ?? '/repo' },
+    ...(setup ? { originSessionId: setup.originSessionId } : {}),
     beforeInputAdmission: async () => { throw new Error('An admitted input is observed in place'); }, onInputAccepted: async () => {},
   });
 }
@@ -51,6 +69,72 @@ it.each(['complete', 'partial'] as const)('publishes a restored Session review a
     perEngineOutcome: [{ key: 'step-1-reviewer-1', outcome: 'completed', reviewOutcome, materialization: { kind: 'complete' },
       finishedAt: expect.any(Number) }],
   } });
+});
+
+it('seals Workflow Session findings with the admitted hosted patch from the originating Session', async () => {
+  const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-session-anchor-' });
+  try {
+    await runWithScmAccountScope('requester', async () => {
+      const root = repository.rootPath;
+      const originSessionId = 'origin-session';
+      const baseOid = 'a'.repeat(40);
+      const headOid = 'b'.repeat(40);
+      const locator = { providerId: 'github', repository: 'owner/repo', number: 17 };
+      const path = 'totals.py';
+      const capture = await captureScmComparison({ cwd: root, sessionId: originSessionId,
+        source: { kind: 'pullRequest', locator: { ...locator, baseOid, headOid,
+          sourceAction: { action: { pluginId: 'happier.scm.forge.github', localId: 'triage/list-github-changed-files' }, input: {} } } },
+        // Only the authenticated forge page and signed comment HTTP transport are boundaries in this witness.
+        readPullRequestComparisonPage: async () => ({ kind: 'changedFiles', omittedRowCount: 0, projectionTruncated: false,
+          rows: [{ path, status: 'added', diffAvailable: true, evidence: { state: 'available',
+            patch: '@@ -0,0 +1,2 @@\n+def average(values):\n+    return sum(values) / len(values)\n' } }],
+          comparison: { beforeOid: baseOid, baseOid, headOid, locator, totalFileCount: 1, enumeratedFileCount: 1,
+            freshness: 'current', inventory: 'complete', content: 'complete', reasons: [] },
+        }),
+      });
+      const projected = projectCapturedComparison(capture, { kind: 'index' });
+      if (!projected.success) throw new Error(projected.error);
+      expect(projected.comparison.inventory.files[0]?.evidence.state).toBe('deferred');
+      const written: unknown[] = [];
+      const reads: string[] = [];
+      const comments: NonNullable<ActionExecutorDeps['reviewCommentAction']> = Object.assign(
+        async () => { throw new Error('Use the batch boundary'); }, {
+          createBatch: async (items: Parameters<NonNullable<NonNullable<ActionExecutorDeps['reviewCommentAction']>['createBatch']>>[0]) =>
+            items.map(item => {
+              written.push(item.input);
+              return { ok: false as const, error: 'Test stop at the signed write boundary', errorCode: 'test_stop' };
+            }),
+        },
+      );
+      const modelFinding = { severity: 'high', category: 'correctness', filePath: path, startLine: 1, endLine: 2,
+        title: 'Empty average raises', summary: 'The empty input divides by zero.' };
+      await executeSessionReview(JSON.stringify({ reviewOutcome: 'complete', summary: 'Inspected.', overviewMarkdown: 'Inspected.',
+        findings: [{ ...modelFinding, id: 'one' },
+          { ...modelFinding, id: 'two', title: 'Zero denominator', startLine: 2 }],
+      }), {
+        prepared: projectNativeJsonValueForTransport({
+          reviewRound, comparisonId: capture.comparison.id, comparison: projected.comparison,
+        }),
+        originSessionId, root, comments,
+        executeCapturedFile: async request => {
+          if (!('captured' in request) || !request.captured) throw new Error('A retained read is required');
+          reads.push(request.captured.path);
+          return await executeScmActionOperation({ actionId: 'scm.diff.file', input: request, workingDirectory: root,
+            authorizeSession: async sessionId => sessionId === originSessionId });
+        },
+      });
+      expect(written).toMatchObject([
+        { anchor: { kind: 'range', filePath: path, startLine: 1, endLine: 2, side: 'after' },
+          snapshot: { kind: 'text', selectedLines: ['def average(values):', '    return sum(values) / len(values)'],
+            diffContext: { baseSha: baseOid, headSha: headOid, side: 'after' } } },
+        { anchor: { kind: 'line', filePath: path, line: 2, side: 'after' },
+          snapshot: { kind: 'text', selectedLines: ['    return sum(values) / len(values)'] } },
+      ]);
+      expect(reads).toEqual([path]);
+    });
+  } finally {
+    await rm(repository.rootPath, { recursive: true, force: true });
+  }
 });
 
 it('names secret masking when the stored Session review reply no longer parses', async () => {

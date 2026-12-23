@@ -1,7 +1,7 @@
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { SOCIAL_PLUGIN_ID } from './actionIds.js';
-import { campaignFields, closed, jsonValue, parts, sha256, text, timestamp } from './postRecords.js';
+import { campaignFields, closed, jsonValue, parts, publicationFields, sha256, text, timestamp } from './postRecords.js';
 import { refusal } from './providers/contract.js';
 
 const account = QualifiedConnectedAccountRefSchema;
@@ -23,12 +23,19 @@ export function composeTarget<Fields extends Parameters<typeof defineProtocolObj
     ]);
 }
 
-export const composeTargets = defineProtocolArray(composeTarget({ parts, contentHash: sha256.optional() }), { minItems: 1 });
+export const composeTargets = defineProtocolArray(composeTarget({ parts, contentHash: sha256.optional(), publicToken: text.optional() }), { minItems: 1 });
 export const publishComposeInput = defineProtocolObject({
-    targets: composeTargets, ...campaignFields,
+    targets: composeTargets, ...publicationFields,
 }, closed);
 export type PublishComposeInput = ReturnType<typeof publishComposeInput.parse>;
 export const nextSlotResult = defineProtocolObject({ scheduledAt: timestamp }, closed);
+
+export const previewPublicationInput = defineProtocolUnion([
+    defineProtocolObject({ siteId: text, ...campaignFields, targets: composeTargets }, closed),
+    defineProtocolObject({
+        parts, tracking: defineProtocolObject({ site: text, network: text, publicToken: text }, closed).optional(),
+    }, closed),
+]);
 
 const retainReceipt = { policy: 'additive-open/preserve' } as const;
 const cause = defineProtocolObject({ code: text, details: jsonValue.optional() }, closed);

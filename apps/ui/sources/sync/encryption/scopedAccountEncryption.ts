@@ -42,7 +42,7 @@ type AccountEncryptionOwner = {
     pending: Promise<Encryption | null>;
     identityInvalidated: boolean;
     checkingIdentity: Promise<Encryption | null> | null;
-    readIdentity: ((onAdmission?: HomeAdmissionReadObservation) => Promise<AccountEncryptionIdentity>) | null;
+    readIdentity: ((onAdmission?: HomeAdmissionReadObservation, seedSocketBootWitness?: true) => Promise<AccountEncryptionIdentity>) | null;
     unsubscribeMode: () => void;
 };
 
@@ -131,6 +131,8 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
     credentials: AuthCredentials;
     onAdmission?: HomeAdmissionReadObservation;
     observedIdentity?: AccountEncryptionIdentity;
+    /** Opt-in for active socket-boot connection attempts (syncInit / switchServer) immediately followed by apiSocket.initialize. */
+    seedSocketBootWitness?: true;
 }>): Promise<Encryption | null> {
     const serverId = resolveServerProfileScopeIdForIdentifier(params.serverId);
     const serverUrl = canonicalizeServerUrl(params.serverUrl);
@@ -148,7 +150,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
             previous.checkingIdentity = previous.pending.then(async encryption => {
                 previous.identityInvalidated = false;
                 if (!previous.readIdentity) throw new AccountEncryptionMaterialUnavailableError();
-                const identity = await previous.readIdentity(params.onAdmission);
+                const identity = await previous.readIdentity(params.onAdmission, params.seedSocketBootWitness);
                 if (!isOwnerCurrent(previous)) {
                     throw new AccountEncryptionMaterialUnavailableError('Captured Account encryption material was retired');
                 }
@@ -205,10 +207,11 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                 // Re-admit on demand; invalidation alone cannot retire material.
                 owner.identityInvalidated = true;
             }, serverId);
-            owner.readIdentity = async (onAdmission) => {
+            owner.readIdentity = async (onAdmission, seedSocketBootWitness) => {
                 // Material survives access renewal. Use the current bearer for each demanded identity read.
                 const credentials = owner.requestCredentials;
                 const observation = captureAccountEncryptionObservationForHome({ serverId, endpointUrl: serverUrl, credentials });
+                let publishedTerminalRefusal = false;
                 const transport = createCapturedServerReadTransport({ serverId, credentials,
                     profile: getServerProfileById(serverId) ?? { serverUrl }, accountEncryptionObservation: observation,
                     ...(onAdmission ? {
@@ -216,34 +219,37 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                         onCarrier: result => onAdmission.publish(homeAdmissionCarrierVerdict(result)),
                         onAuthenticationRefusal: async (response: Response) => {
                             const refusal = await readHomeAdmissionExplicitRefusal(response);
-                            if (refusal) onAdmission.publish(refusal);
+                            if (refusal && !publishedTerminalRefusal) {
+                                publishedTerminalRefusal = true;
+                                onAdmission.publish(refusal);
+                            }
                         },
                     } : {}),
                 });
-                let rejectedResponse: Response | null = null;
                 const request = bindAccountEncryptionObservation(async (path: string, init?: RequestInit) =>
-                    transport.read(path, init, { includeAuth: false, retry: 'none' }, async response => {
-                        const copy = await bufferResponse(response);
-                        if (onAdmission && !copy.ok) rejectedResponse = copy.clone();
-                        return copy;
-                    }), observation);
+                    transport.read(path, init, { includeAuth: false, retry: 'none' }, bufferResponse), observation);
                 try {
-                    const identity = await fetchAccountEncryptionIdentity(credentials, { request, usage: 'identity',
-                        ...(onAdmission?.signal ? { signal: onAdmission.signal } : {}) });
+                    const identity = await fetchAccountEncryptionIdentity(credentials, {
+                        request,
+                        readTransport: transport,
+                        usage: 'identity',
+                        ...(seedSocketBootWitness ? { seedSocketBootWitness: true } : {}),
+                        ...(onAdmission?.signal ? { signal: onAdmission.signal } : {}),
+                    });
                     onAdmission?.publish({ kind: 'ready' });
                     return identity;
                 } catch (error) {
-                    if (onAdmission) {
-                        const failure = readHomeAdmissionRequestRejection(error);
-                        const refusal = rejectedResponse && (!failure || !failure.retryable)
-                            ? await readHomeAdmissionExplicitRefusal(rejectedResponse) : null;
-                        const verdict = refusal ?? failure;
-                        if (verdict) onAdmission.publish(verdict);
+                    if (onAdmission && !publishedTerminalRefusal) {
+                        const verdict = readHomeAdmissionRequestRejection(error);
+                        if (verdict) {
+                            publishedTerminalRefusal = true;
+                            onAdmission.publish(verdict);
+                        }
                     }
                     throw error;
                 }
             };
-            const identity = params.observedIdentity ?? await owner.readIdentity(params.onAdmission);
+            const identity = params.observedIdentity ?? await owner.readIdentity(params.onAdmission, params.seedSocketBootWitness);
             if (!isOwnerCurrent(owner)) {
                 throw new AccountEncryptionMaterialUnavailableError('Captured Account encryption material was retired');
             }

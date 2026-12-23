@@ -8,11 +8,26 @@ import { acquireHomeGovernanceAdmissionInTx, publishHomeGovernanceChangedInTx, r
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
+import { writeCommunityIndexCatalogRevisionInTx } from './catalogRevision';
+import { purgeCommunityIndexListingInTx } from './erase';
 
 type ReportKind = z.infer<typeof CommunityIndexReportKindV1Schema>;
 const notFound = { status: 404, body: { error: 'community_index_not_found' } } as const;
 const forbidden = { status: 403, body: { error: 'home_governance_forbidden' } } as const;
 const accepted = { status: 200, body: { ok: true } } as const;
+const listingOperationStatuses = {
+    restrict: ['live', 'erased'],
+    restore: ['restricted'],
+} as const;
+type ListingOperation = keyof typeof listingOperationStatuses;
+
+const listingOperationByStatus = new Map<string, ListingOperation>(
+    (Object.entries(listingOperationStatuses) as [ListingOperation, readonly string[]][])
+        .flatMap(([operation, statuses]) => statuses.map(status => [status, operation] as const)),
+);
+function readListingOperation(status: string): ListingOperation | null {
+    return listingOperationByStatus.get(status) ?? null;
+}
 
 export async function submitCommunityIndexReport(input: Readonly<{
     slug: string; reporterAccountId: string | null; kind: ReportKind; details: string;
@@ -59,17 +74,19 @@ export async function readCommunityIndexOperatorReports(actorAccountId: string) 
         const rows = await tx.communityIndexReport.findMany({
             where: { status: { in: ['open', 'triaged'] } },
             orderBy: [{ status: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-            select: { id: true, kind: true, details: true, status: true, createdAt: true, listing: { select: { slug: true } } },
+            select: { id: true, kind: true, details: true, status: true, createdAt: true, listing: { select: { slug: true, status: true } } },
         });
         const reports = rows.map(({ listing, createdAt, ...report }) => ({
-            ...report, slug: listing.slug, createdAt: createdAt.getTime(),
+            ...report, slug: listing.slug, createdAt: createdAt.getTime(), listingOperation: readListingOperation(listing.status),
         }));
         return { status: 200, body: { reports } } as const;
     });
 }
 
 export async function moderateCommunityIndex(actorAccountId: string, input: Readonly<{
-    operation: 'restrict' | 'restore'; slug: string; reason: string;
+    operation: ListingOperation; slug: string; reason: string;
+} | {
+    operation: 'purge'; slug: string; reason: string; version?: string;
 } | {
     operation: 'dismiss'; reportId: string; reason: string;
 }>) {
@@ -91,6 +108,7 @@ export async function moderateCommunityIndex(actorAccountId: string, input: Read
         });
         if (admission.status === 'rejected') return admission.code === 'home_account_not_found' ? notFound : forbidden;
         if (!listing) return notFound;
+        if (input.operation === 'purge' && listing.slug !== input.slug) return notFound;
         const audit = {
             actor: { kind: 'account', accountId: actorAccountId } as const,
             target: { kind: 'community_index_listing', id: listing.id } as const,
@@ -105,17 +123,22 @@ export async function moderateCommunityIndex(actorAccountId: string, input: Read
             await recordHomeAdministrationEventInTx(tx, {
                 ...audit, detail: { action: 'community_index.report.dismissed', summary: { ...summary, reportId: input.reportId } },
             });
+        } else if (input.operation === 'purge') {
+            if (!await purgeCommunityIndexListingInTx(tx, { listingId: listing.id, version: input.version })) return notFound;
+            await recordHomeAdministrationEventInTx(tx, {
+                ...audit, detail: { action: 'community_index.listing.purged', summary: {
+                    ...summary, ...(input.version === undefined ? {} : { version: input.version }),
+                } },
+            });
         } else {
             const restrict = input.operation === 'restrict';
             const restoredStatus = listing.publisherAccountId === null ? 'erased' : 'live';
             const result = await tx.communityIndexListing.updateMany({
-                where: restrict
-                    ? { id: listing.id, status: { in: ['live', 'erased'] } }
-                    : {
-                        id: listing.id,
-                        status: 'restricted',
-                        publisherAccountId: listing.publisherAccountId === null ? null : { not: null },
-                    },
+                where: {
+                    id: listing.id,
+                    status: { in: [...listingOperationStatuses[input.operation]] },
+                    ...(restrict ? {} : { publisherAccountId: listing.publisherAccountId === null ? null : { not: null } }),
+                },
                 data: restrict
                     ? { status: 'restricted', restrictionReason: input.reason, restrictedBy: actorAccountId, restrictedAt: new Date() }
                     : { status: restoredStatus, restrictionReason: null, restrictedBy: null, restrictedAt: null },
@@ -124,6 +147,9 @@ export async function moderateCommunityIndex(actorAccountId: string, input: Read
             await recordHomeAdministrationEventInTx(tx, {
                 ...audit, detail: { action: restrict ? 'community_index.listing.restricted' : 'community_index.listing.restored', summary },
             });
+        }
+        if (input.operation !== 'dismiss' && listing.publisherAccountId !== null) {
+            await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
         }
         await publishHomeGovernanceChangedInTx(tx, { facet: 'communityIndex' });
         return accepted;

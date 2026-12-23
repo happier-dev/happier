@@ -27,12 +27,7 @@ export type BeginPluginInvocationDiagnosticScope = (
     secretInputPaths: readonly string[],
 ) => void;
 
-export type AgentInvocationTurnAdmissionWitness =
-    import('@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness').AgentRuntimeDaemonServiceTurnWitnessInputV1
-    & Readonly<{
-        /** Exact host admission lifetime, distinct from the containing runtime. */
-        signal?: AbortSignal;
-    }>;
+export type { AgentInvocationTurnAdmissionWitness } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
 
 /** Exact host Run controller's Workflow identity and existing terminal failure sink. */
 export type WorkflowAgentActionContext = Readonly<{
@@ -59,6 +54,8 @@ export type PluginExternalActionContext = Readonly<{
 }>;
 
 export type PluginInvocationServicesSeed = Readonly<{
+    /** Hook invocations can use only Session inventory custody admitted by their dispatcher. */
+    requireAdmittedSessionInventoryRequester?: true;
     /** Exact Account admitted by the host for a retained Event binding or declared handler. */
     hostEventAccountAudience?: import('./events').HostEventAccountAudience;
     /** Action admission result. Null means the Action has no attributed requester. */
@@ -67,7 +64,10 @@ export type PluginInvocationServicesSeed = Readonly<{
     readCheckpointedSourceAutomation?: import('@happier-dev/plugin-sdk/events').EventsService['readCheckpointedSourceAutomation'];
     /** Account custody retained by the Session admission; never an SDK operand. */
     requesterAccount?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
+    /** Another person's request without their own Saved Secret custody; Account Secret reads refuse. */
+    requesterSavedSecretCustodyWithheld?: true;
     growthPlacementAccount?: import('./growthPlacement').GrowthPlacementAccount;
+    homeMediaReadFeatures?: () => Promise<import('@/features/serverFeaturesClient').CliServerFeaturesSnapshot | undefined>;
     /** Exact host-admitted managed data role; no role, link, or ref reaches plugin input. */
     readDataRole?: NonNullable<PluginServices['secrets']['readDataRole']>;
     /** Captured deployment-owner attachment; no public context or credential operand. */

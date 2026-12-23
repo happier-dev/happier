@@ -1,20 +1,14 @@
+import { ROLE_ARTIFACT_KIND_V1 } from '../../artifacts/artifactKindV1.js';
 import type { ArtifactSharingKindAdapterV1, ArtifactSharingResourceV1 } from '../../artifacts/artifactSharingV1.js';
-import { RoleArtifactV1Schema } from './roleArtifactV1.js';
+import { readStoredRoleBodyV1 } from './roleArtifactV1.js';
 import type { RoleActionEntryV1 } from './roleActionsV1.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 
 function readRole(resource: ArtifactSharingResourceV1) {
-  if (resource.header.kind !== 'role.v1' || typeof resource.body !== 'string') return null;
-  try {
-    const parsed = createStoredReadSchema(RoleArtifactV1Schema).safeParse(JSON.parse(resource.body));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
+  return resource.header.kind === ROLE_ARTIFACT_KIND_V1 ? readStoredRoleBodyV1(resource.body) : null;
 }
 
 export const roleArtifactSharingAdapterV1 = {
-  kind: 'role.v1',
+  kind: ROLE_ARTIFACT_KIND_V1,
   canShare: (resource: ArtifactSharingResourceV1) => readRole(resource) !== null,
 } as const satisfies ArtifactSharingKindAdapterV1;
 

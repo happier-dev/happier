@@ -29,6 +29,7 @@ export type PreviewWorkflowForHostInput = Readonly<{
     event: PreviewLifecycleEventForHost;
     sourceEnrollment: AutomationEventAdmitDefinitionSelectorV1;
     occurrenceKey: string;
+    expectedHeadSha?: string;
     readEnvironment(reference: PreviewTemplateRefForHost): Promise<Pick<Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>, 'environment' | 'content' | 'targetLinks'>>;
     readTargetLink(reference: PreviewTemplateRefForHost & Readonly<{ targetLinkId: string }>): ReturnType<PreviewManagedDataAdmissionHost['readTargetLink']>;
     readTargetDeclaration: PreviewManagedDataAdmissionHost['readTargetDeclaration'];
@@ -129,6 +130,9 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
     const effectiveEvent = { ...current, action: event.action };
     const headSha = effectiveEvent.headSha;
     const headRef = effectiveEvent.headRef;
+    if (input.expectedHeadSha !== undefined && headSha?.toLowerCase() !== input.expectedHeadSha) {
+        return { kind: 'refused', reason: 'committed_revision_unavailable' };
+    }
     if (!headSha || !headRef) return { kind: 'refused', reason: 'deployment_content_unavailable' };
     const admitted = await admit(effectiveEvent);
     if (admitted.kind !== 'admitted') return admitted;

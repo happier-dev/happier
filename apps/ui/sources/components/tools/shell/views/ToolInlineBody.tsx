@@ -1,3 +1,4 @@
+import { CODE_HIGHLIGHTING_LIMITS } from '@/components/ui/code/highlighting/evaluateCodeHighlightingBudget';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import * as React from 'react';
 import { Pressable } from 'react-native';
@@ -21,7 +22,6 @@ import {
     ToolSectionView,
 } from '@/components/tools/shell/presentation/ToolSectionView';
 import { CodeView } from '@/components/ui/media/CodeView';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { useSetting } from '@/sync/domains/state/storage';
 import { Text, TextSelectabilityScope } from '@/components/ui/text/Text';
 import { parseToolUseError } from '@/utils/errors/toolErrorParser';
@@ -135,10 +135,7 @@ export const ToolInlineBody = React.memo(function ToolInlineBody(props: {
     // Agent — not the Session's current one — owns how this body renders.
     const historicalAgentId = useHistoricalTranscriptAgentId();
     const sectionSpacing = props.sectionSpacing ?? 'default';
-    const displayMaxBytesSetting = useSetting('filesDiffTokenizationMaxBytes');
-    const displayMaxChars = typeof displayMaxBytesSetting === 'number' && Number.isFinite(displayMaxBytesSetting) && displayMaxBytesSetting > 0
-        ? Math.trunc(displayMaxBytesSetting)
-        : (settingsDefaults.filesDiffTokenizationMaxBytes as number);
+    const displayMaxChars = CODE_HIGHLIGHTING_LIMITS.maxBytes;
     const headerActionsContextValue = React.useMemo(
         () => ({ setHeaderActions: props.setHeaderActions }),
         [props.setHeaderActions],

@@ -69,7 +69,7 @@ it('imports only this Account/Home into existing launcher keys, preserving colli
     expect(read('s1', 'text')).toBe('Existing\n\nImported editing\n\nImported failed\n\nImported editing\n\nImported failed\n\nImported editing\n\nImported failed');
     expect(read('s1', 'selection')).toEqual(selection);
     expect(read('s2', 'text', 'review:reviewer')).toBe('Addressed');
-    expect(read('s2', 'selection', 'review:reviewer')).toMatchObject({ actionInput: { sessionId: 's2', instructions: '', engineIds: ['selected'], roleId: 'reviewer', permissionMode: 'workspace_write' } });
+    expect(read('s2', 'selection', 'review:reviewer')).toMatchObject({ actionInput: { sessionId: 's2', instructions: '', reviewers: [{ kind: 'engine', engineId: 'selected', roleId: 'reviewer' }], permissionMode: 'workspace_write' } });
     expect(repository.getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 's3' })).toBeNull();
     expect(repository.getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 's4' })).toBeNull();
     expect(device.getString(otherKey)).toBe(source);

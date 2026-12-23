@@ -9,6 +9,7 @@ import type {
 import { buildAuggieAcpArgvFromSessionConfiguration } from '../acp/callbacks.js';
 import { AUGGIE_ACP_RUNTIME_DEFINITION } from '../acp/definition.js';
 import { AUGGIE_ACP_COMMAND } from '../preflight/models.js';
+import { prepareOpenedAuggieTranscriptSource } from '../surfaces/sessions/external/source.js';
 export { auggieExternalSessionsContribution } from '../surfaces/sessions/external/contribution.js';
 
 function createAuggieAcpOptions(configuration: AgentSessionConfigurationSnapshot | undefined, skills?: AgentSessionSkillDelivery): AgentAcpRuntimeOptions {
@@ -38,7 +39,10 @@ function createAuggieAcpOptions(configuration: AgentSessionConfigurationSnapshot
 export const createAuggieAgentRuntime: AgentRuntimeFactory = () => ({
   sessions: {
     async open(request, context) {
-      const runtime = await context.protocols.acp.open(request, createAuggieAcpOptions(request.configuration, request.skills));
+      const runtime = await context.protocols.acp.open(request, {
+        ...createAuggieAcpOptions(request.configuration, request.skills),
+        prepareExternalTranscriptSource: ({ environment }) => prepareOpenedAuggieTranscriptSource(environment),
+      });
       // This custom launch leaf, not the declarative composer, supplied the native carrier.
       return request.skills ? { ...runtime, skillsDelivered: true } : runtime;
     },

@@ -275,6 +275,63 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
         ]);
     });
 
+    it.each(["materialized machine", "Home preset"] as const)(
+        "records the admitted source of a bodyless verified webhook result (%s)",
+        async (placement) => {
+            const account = await db.account.create({ data: { encryptionMode: "plain" } });
+            const machine = await db.machine.create({ data: {
+                id: randomUUID(), accountId: account.id, metadata: "{}", active: false, lastActiveAt: NOW,
+            } });
+            const { route, endpoint } = await seedTelegramPresetEndpoint({
+                accountId: account.id, presetId: randomUUID(), opaqueRouteId: "scope-source-verified-webhook",
+                secret: "scope-source-fixture", sourceInstanceId: "scope-source",
+            });
+            const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+                v: 2, templateVersion: 1, triggerEvidence: null,
+                workflow: { t: "plain", v: { workspace: { directory: "/repo" }, executionTarget: { kind: "session" } } },
+            });
+            if (recipe.kind !== "available") throw new Error("workflow_recipe_invalid");
+            const automation = await db.automation.create({ data: {
+                accountId: account.id, name: "Workflow with no assignments", enabled: true,
+                templateCiphertext: recipe.serialized, templateVersion: 1, workflowDefinitionId: "builtin:keep-going",
+            } });
+            const trigger = await db.automationTrigger.create({ data: {
+                id: randomUUID(), automationId: automation.id, kind: "pluginEvent", enabled: true, revision: 1,
+                eventPluginId: endpoint.pluginId, eventLocalId: "telegram-message", sourceSelectorId: SOURCE_SELECTOR_ID,
+                sourceContractVersion: 1, observationTransport: "durablePush", webhookEndpointId: endpoint.id,
+                observationStartsAt: OBSERVATION_STARTS_AT,
+                definitionEnvelope: JSON.stringify({ t: "plain", v: { v: 1, sourceInstanceId: endpoint.sourceInstanceId } }),
+            } });
+            // The verified-ingress writer consumes an authenticated delivery row.
+            // Keep the endpoint's legacy target fields distinct from its admitted Machine.
+            const sourceMachineId = placement === "materialized machine" ? machine.id : null;
+            const sourceInstanceId = endpoint.sourceInstanceId!;
+            const delivery = await db.pluginWebhookDelivery.create({ data: {
+                accountId: account.id, endpointId: endpoint.id, routeId: route.id,
+                deliveryIdentityDigest: "a".repeat(64), verifierKind: "telegram_secret_token_v1",
+                executionTarget: sourceMachineId ? { kind: "materializedMachine", machineId: sourceMachineId } : endpoint.executionTarget!,
+                targetMachineId: sourceMachineId, targetPluginId: endpoint.pluginId, targetPluginVersion: "1.0.0",
+                endpointRevision: 1, endpointWebhookContributionId: endpoint.webhookContributionId,
+                endpointHandlerActionId: endpoint.handlerActionId, endpointSourceInstanceId: sourceInstanceId,
+                payloadKind: "plain", payload: { t: "plain", v: {} }, payloadBytes: 20n,
+                wireVersion: 1, payloadVersion: 1, state: "queued",
+                nextAttemptAt: NOW, metadataDeleteAt: NOW, receivedAt: NOW,
+            } });
+            await expect(admitAutomationEventV1({
+                kind: "verifiedWebhookIngress", accountId: account.id,
+                delivery: {
+                    deliveryId: delivery.id, providerDeliveryId: "90001", deliveryIdentityDigest: delivery.deliveryIdentityDigest,
+                    endpointId: endpoint.id, routeId: route.id, pluginId: endpoint.pluginId,
+                    verifierKind: "telegram_secret_token_v1", providerInstallationId: null, sourceInstanceId, receivedAt: NOW,
+                },
+            })).resolves.toEqual({ kind: "ineligible", reason: "noEnabledAssignment" });
+            await expect(db.automationTriggerDisposition.findMany({
+                where: { triggerId: trigger.id },
+                select: { sourceMachineId: true, reasonCode: true, runId: true },
+            })).resolves.toEqual([{ sourceMachineId, reasonCode: "noEnabledAssignment", runId: null }]);
+        },
+    );
+
     it("keeps only the latest pending scoped subjectless verified webhook delivery and rejoins its replay", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const presetId = randomUUID();

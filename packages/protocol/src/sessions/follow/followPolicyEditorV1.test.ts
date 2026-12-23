@@ -3,13 +3,13 @@ import * as follow from './index.js';
 import * as triggers from '../../automations/automationTriggerDefinition.js';
 
 describe('shared Follow policy editor', () => {
-  it('preserves real Habit-only choices while exposing only the supported Follow subset', () => {
+  it('preserves Automation-only choices while exposing only the supported Follow subset', () => {
     const choices = triggers.projectFollowEventConditionPickerV1({ usage: 'follow', supportedFollowEvents: ['finished', 'needs_you'] });
     expect(choices.map(choice => choice.condition.kind)).toEqual(['needs_you', 'finished']);
     expect(choices.find(choice => choice.condition.kind === 'finished')?.personalEvents).toEqual(['ready']);
-    const habits = triggers.projectFollowEventConditionPickerV1({ usage: 'habit' });
-    expect(habits.map(choice => choice.condition.kind)).toEqual(expect.arrayContaining(['schedule', 'pluginEvent', 'sessionStarted', 'sessionArchived', 'runLifecycle']));
-    expect(habits.find(choice => choice.condition.kind === 'failed_or_stopped')?.lifecycleEvents)
+    const automations = triggers.projectFollowEventConditionPickerV1({ usage: 'automation' });
+    expect(automations.map(choice => choice.condition.kind)).toEqual(expect.arrayContaining(['schedule', 'pluginEvent', 'sessionStarted', 'sessionArchived', 'runLifecycle']));
+    expect(automations.find(choice => choice.condition.kind === 'failed_or_stopped')?.lifecycleEvents)
       .toEqual(['parentTurnFailed', 'parentTurnCancelled']);
   });
 

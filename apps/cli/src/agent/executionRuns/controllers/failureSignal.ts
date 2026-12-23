@@ -1,3 +1,5 @@
+import type { ExecutionRunHeldChildJobs, HeldChildJobTerminal } from './heldChildJobs';
+
 export type ExecutionRunControllerFailureSignal = Readonly<{
   promise: Promise<never>;
   readError: () => Error | null;
@@ -60,6 +62,19 @@ export async function raceExecutionRunControllerFailure<T>(
 ): Promise<T> {
   const failurePromise = ctrl.failureSignal?.promise ?? NEVER_FAILURE_PROMISE;
   return await Promise.race([task, failurePromise]);
+}
+
+/** Observe host publication and then, for bounded settlement, the child's own terminal event. */
+export async function readExecutionRunControllerHeldChildTerminal(ctrl: Readonly<{
+  heldChildJobs?: ExecutionRunHeldChildJobs;
+  pendingHostBarrier?: Promise<void>;
+  failureSignal?: ExecutionRunControllerFailureSignal;
+}>): Promise<HeldChildJobTerminal | null> {
+  const jobs = ctrl.heldChildJobs;
+  if (!jobs) return null;
+  const publication = readExecutionRunControllerHostBarrier(ctrl);
+  if (publication) await publication;
+  return raceExecutionRunControllerFailure(ctrl, jobs.nextTerminal());
 }
 
 export function throwIfExecutionRunControllerFailed(ctrl: Readonly<{

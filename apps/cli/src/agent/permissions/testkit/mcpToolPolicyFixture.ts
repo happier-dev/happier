@@ -1,10 +1,10 @@
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { readdir } from 'node:fs/promises';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import { McpServer } from "@modelcontextprotocol/server";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
 import {
   applyMcpServerCatalogMutationV1,
   type McpServerCatalogSnapshotV1,
@@ -139,7 +139,7 @@ export function createMcpToolPolicyFixture(pluginId: string, contributionId: str
           calls.push({ server: key, tool: 'mutate', order: ++sequence });
           return { content: [{ type: 'text', text: 'Fixture tool completed' }] };
         });
-        const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+        const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
         response.once('close', () => { void transport.close(); void mcp.close(); });
         await mcp.connect(transport);
         await transport.handleRequest(request, response);

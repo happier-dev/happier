@@ -20,9 +20,12 @@ import { createSharedGatewayRegistryTestkit } from '@/plugins/runtime/sharedGate
 import { retireAdmittedPluginRuntimeRegistry } from '@/plugins/testkit/admittedRuntime';
 import type { AgentProviderRequirementsV1 } from '@happier-dev/protocol/providers/compatibility/v1';
 
+export const MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV = 'RUN_AGENT_HOME';
+
 /** Real committed plugin/Agent/Provider source. Only endpoint transport is
  * supplied by each test; no authorization, registry or materializer is mocked. */
 export async function createManagedRunLaunchFixture(input: Readonly<{ directory?: string; happyHomeDir?: string; controller?: PluginReloadController; remote?: boolean; probeCatalog?: boolean; physicalGateway?: boolean; sourceEnvelopeTransport?: 'cpx-v1'; materializationUrl?: string; materializationFiles?: Extract<AgentProviderBindingMaterializationV1, { kind: 'configFile' }>['files']; signedOutAgentCli?: boolean;
+  materializeInNativeHome?: true;
   reviewEngine?: boolean;
   workspaceWrites?: 'deny';
   engineWorkspaceWrites?: 'deny';
@@ -36,6 +39,8 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
   includeBundledDeclarations?: boolean;
   sessionSkills?: true | 'native_mcp';
   externalProvider?: boolean;
+  credentiallessProvider?: boolean;
+  requiredProbeCredential?: boolean;
   activateAgent?: boolean;
   sessionRunnerFactoryModule?: string;
   holdResponseForInput?: string;
@@ -91,7 +96,8 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
     runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
     hostAccess: { required: [{ id: 'agent-process', capability: 'process',
       reason: 'Admit the external Agent Provider environment through the real host boundary',
-      scope: { envKeys: ['RUN_PROVIDER_TOKEN', 'RUN_PROVIDER_URL'], executables: [{ kind: 'systemTool', id: 'fixture-runtime' }] } }], optional: [] },
+      scope: { envKeys: ['RUN_PROVIDER_TOKEN', 'RUN_PROVIDER_URL', ...(input.materializeInNativeHome ? [MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV] : [])],
+        executables: [{ kind: 'systemTool', id: 'fixture-runtime' }] } }], optional: [] },
     contributes: {
       ...(localAccountServices.length ? { connectedAccountDescriptors: localAccountServices.map(id => ({ id, title: 'Source account',
         authentication: { defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual', outcomeReconciliation: 'none',
@@ -124,12 +130,14 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
           materialization: input.materializationFiles ? 'configFile' : 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: input.supportsFreeformModelIds ?? false } }],
       ...(gateway ? {} : { providers: [{ v: 1, id: 'gateway', name: 'Gateway', kind: input.modelLoad ? 'local' : 'aggregator',
         ...(input.modelLoad ? { modelLoad: input.modelLoad } : {}),
-        credential: { kind: 'apiKey', required: false, slotId: 'apiKey', transports: [{ id: 'bearer',
-          protocols: ['openai-responses'], uses: input.modelLoad ? ['runtime', 'management'] : input.probeCatalog ? ['runtime', 'probe'] : ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }] },
+        ...(input.credentiallessProvider ? {} : {
+          credential: { kind: 'apiKey', required: input.requiredProbeCredential ?? false, slotId: 'apiKey', transports: [{ id: 'bearer',
+            protocols: ['openai-responses'], uses: ['runtime', ...(input.modelLoad ? ['management'] : []), ...(input.probeCatalog ? ['probe'] : [])], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }] },
+        }),
         endpointTemplates: [{ id: 'responses', protocol: 'openai-responses', baseUrl: 'https://example.test/v1',
           capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'supported', reasoningControls: 'supported' } }],
         catalog: input.probeCatalog
-          ? { source: 'probe', sourceRegistryVersion: 'fixture-registry:v1', manualModelPolicy: 'catalog-only',
+          ? { source: 'probe', sourceRegistryVersion: 'fixture-registry:v1', manualModelPolicy: input.manualModelPolicy ?? 'catalog-only',
               probes: [{ endpointTemplateId: 'responses', path: '/models', parser: input.modelLoad ? 'fixture-load-state' : 'openai-models',
                 ...(input.modelLoad ? { reportsModelLoadState: true } : {}) }] }
           : { source: 'static', manualModelPolicy: 'catalog-only', staticModels: input.catalogModels
@@ -227,14 +235,25 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
       async materialize() { return { kind: 'httpHeaders', headers: {} }; }
     });`).join('\n')}
     ${gateway || input.externalProvider ? '' : "api.providers.register('gateway', { async start() { throw new Error('Worker must not start a managed Provider'); } });"}
-    ${input.modelLoad ? "api.providers.registerCatalogParser('gateway', 'fixture-load-state', () => ({ models: [] }));" : ''}
+    ${input.modelLoad ? "api.providers.registerCatalogParser('gateway', 'fixture-load-state', body => body);" : ''}
     api.agents.register('agent', fixtureAgentRuntimeFactory, {
       sessionRunnerFactory: { module: ${JSON.stringify(input.sessionRunnerFactoryModule ?? './agentRuntime.mjs')}, export: 'fixtureAgentRuntimeFactory', runtimeApiVersion: 1 },
+      ${input.materializeInNativeHome ? `connectedAccountLaunch: { stateSharingDescriptor: {
+        providerSupportStatus: 'supported',
+        nativeHome: { environmentKey: '${MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV}', defaultRelativePath: '.fixture-agent', purposes: [] },
+        config: { supported: false, modes: ['isolated'], entries: [], unavailableReason: 'not_implemented' },
+        state: { supported: true, modes: ['isolated', 'shared'],
+          entries: [{ path: 'sessions', mode: 'linked', createIfMissing: 'directory' }],
+          sharedStatePrivacyRiskAcknowledgementRequired: true, symlinkUnavailableDegradePolicy: 'block_continuity' },
+        authIsolation: { mode: 'materialized_home', secretEntries: ['auth.json'] },
+      } },` : ''}
       providerBinding: { v: 1, adapterVersion: 1,
       prepare() { return { v: 1, materialization: ${JSON.stringify(input.materializationFiles ? 'configFile' : 'spawnEnv')} }; },
       async materialize(input) { if (input.credential.kind !== 'apiKey') throw new Error('Expected consumer bearer');
         ${input.materializationUrl ? `await fetch(${JSON.stringify(input.materializationUrl)});` : ''}
-        return { v: 1, kind: ${JSON.stringify(input.materializationFiles ? 'configFile' : 'spawnEnv')}, ${input.materializationFiles ? `files: ${JSON.stringify(input.materializationFiles)},` : ''} env: [
+        return { v: 1, kind: ${JSON.stringify(input.materializationFiles ? 'configFile' : 'spawnEnv')},
+          ${input.materializeInNativeHome ? 'nativeHome: true,' : ''}
+          ${input.materializationFiles ? `files: ${JSON.stringify(input.materializationFiles)},` : ''} env: [
           { name: 'RUN_PROVIDER_TOKEN', value: input.credential.value, source: 'provider' },
           { name: 'RUN_PROVIDER_URL', value: input.binding.endpoint.normalizedUrl, source: 'provider' }
         ] }; }
